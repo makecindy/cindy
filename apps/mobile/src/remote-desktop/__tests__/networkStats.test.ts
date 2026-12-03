@@ -71,6 +71,36 @@ describe("remote desktop receive statistics", () => {
     }
     expect(measure(report(1000, 2000), previous).bytesPerSecond).toBe(0);
   });
+  // Unit (§3.2): byte/RTT coverage doesn't distinguish actual decoded FPS from
+  // settings or interval loss from lifetime loss. Drive the shipped WebView script.
+  it("measures decoded frames and signed packet loss independently", () => {
+    const video = (time: number, values: Record<string, unknown>, path = "pair") => {
+      const stats = report(NaN, time, "host", path);
+      Object.assign(stats.get("video")!, values);
+      return stats;
+    };
+    const previous = measure(video(1000, { framesDecoded: 13, packetsReceived: 3000, packetsLost: -2 })).sample;
+    for (const [time, values, fps, loss, path] of [
+      [2500, { framesDecoded: 15, packetsReceived: 3099, packetsLost: -1 }, 4 / 3, 1],
+      [2500, { framesDecoded: 13, packetsReceived: 3010, packetsLost: -2 }, 0, 0],
+      [2500, { framesDecoded: 10, packetsReceived: 3099, packetsLost: -1 }, null, 1],
+      [2500, { framesDecoded: 15, packetsReceived: 3099, packetsLost: -3 }, 4 / 3, null],
+      [2500, { framesDecoded: 15, packetsReceived: 3000, packetsLost: -2 }, 4 / 3, null],
+      [2500, { packetsReceived: 3099, packetsLost: -1 }, null, 1],
+      [2500, { framesDecoded: 15 }, 4 / 3, null],
+      [1000, { framesDecoded: 15, packetsReceived: 3099, packetsLost: -1 }, null, null],
+      [6500, { framesDecoded: 15, packetsReceived: 3099, packetsLost: -1 }, null, null],
+      [2500, { framesDecoded: 15, packetsReceived: 3099, packetsLost: -1 }, null, null, "new-path"],
+      [2500, { ssrc: 23, framesDecoded: 15, packetsReceived: 3099, packetsLost: -1 }, null, null],
+    ] as const) {
+      expect(measure(video(time, values, path), previous)).toMatchObject({
+        decodedFps: fps, packetLossPercent: loss,
+      });
+    }
+    const noPath = video(2500, { framesDecoded: 15, packetsReceived: 3099, packetsLost: -1 });
+    noPath.delete("transport");
+    expect(measure(noPath, previous)).toMatchObject({ decodedFps: null, packetLossPercent: null });
+  });
   it("rejects unavailable statistics and formats compact byte units", () => {
     const invalid = report(NaN);
     invalid.get("pair")!.currentRoundTripTime = -1;

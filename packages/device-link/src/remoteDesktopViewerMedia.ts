@@ -11,18 +11,39 @@ import {
   type RemoteDesktopVideoSettings,
 } from "./remoteDesktop.js";
 import type { DesktopViewerRequest } from "./remoteDesktopViewerSession.js";
-import type { DesktopIceServer } from "./remoteDesktopIceConfig.js";
+import {
+  selectDesktopAnswerIce,
+  desktopVideoIceIsFresh,
+  type DesktopVideoIceConfig,
+} from "./remoteDesktopIceConfig.js";
 
-/** Signaling adapter shared by both viewer shells. Media recovery retains the
- * lease; only the browser runtime owns ICE retries and frame handoff.
+type MediaAttempt = {
+  id: string;
+  lease: string;
+  offerStarted: boolean;
+  answered: boolean;
+  streaming: boolean;
+  region?: string;
+};
+
+type RegionPlan = {
+  lease: string;
+  region: string;
+  backup?: string;
+  retiring?: Promise<void>;
+};
+
+/** Signaling adapter shared by both viewer shells. It retains the region plan
+ * for the lease; the WebView / native receiver own the existing retry timers.
  */
 export class RemoteDesktopViewerMedia {
-  private attempt: string | null = null;
-  private generation = 0;
+  private attempt: MediaAttempt | null = null;
+  private plan: RegionPlan | null = null;
+  private lastConfig: { id: string; lease: string } | null = null;
   constructor(
     private readonly deps: {
       request: DesktopViewerRequest;
-      loadIce: (attemptId: string) => Promise<DesktopIceServer[]>;
+      loadIce: (attemptId: string) => Promise<DesktopVideoIceConfig>;
       send: (message: object) => void;
       current: () => {
         lease: RemoteDesktopLease;
@@ -36,14 +57,84 @@ export class RemoteDesktopViewerMedia {
     },
   ) {}
   reset(): void {
-    this.generation++;
+    this.retireAttempt();
+    this.plan = null;
+    this.lastConfig = null;
+  }
+  retireAttempt(): void {
     this.attempt = null;
   }
   matches(attempt: unknown): boolean {
-    return attempt === this.attempt;
+    return this.attempt !== null && attempt === this.attempt.id;
   }
   get attemptId(): string | undefined {
-    return this.attempt ?? undefined;
+    return this.attempt?.id;
+  }
+  streaming(attemptId: unknown): boolean {
+    const attempt = this.attempt;
+    if (attemptId === undefined) return true;
+    if (!attempt || attempt.id !== attemptId) return false;
+    attempt.streaming = true;
+    return true;
+  }
+  fallback(message: Record<string, unknown>): boolean {
+    const attempt = this.attempt;
+    if (message.attemptId === undefined) return true;
+    // Unsupported runtimes report failure before requesting ICE configuration.
+    if (!attempt) return message.reason === "unsupported";
+    if (attempt.id !== message.attemptId) return false;
+    const plan = this.plan;
+    if (
+      message.retry !== false &&
+      (message.reason === "connect-timeout" ||
+        message.reason === "transport") &&
+      attempt.answered &&
+      !attempt.streaming &&
+      plan?.lease === attempt.lease &&
+      plan.region === attempt.region &&
+      plan.backup &&
+      !plan.retiring
+    ) {
+      const backup = plan.backup;
+      const check = () => {
+        if (
+          this.plan !== plan ||
+          this.deps.current()?.lease.lease !== plan.lease
+        )
+          throw new Error("DESKTOP_VIDEO_STOPPED");
+      };
+      // The viewer has already closed its PC. The host can still be gathering
+      // primary candidates; never hand out backup credentials before its ACK.
+      plan.retiring = this.deps
+        .request<unknown>(
+          {
+            op: "ice",
+            lease: attempt.lease,
+            attemptId: attempt.id,
+            retire: true,
+            after: 0,
+            candidates: [],
+          },
+          check,
+        )
+        .then((value) => {
+          if (this.plan !== plan) return;
+          const reply = parseDesktopIceReply(value);
+          if (
+            reply.attemptId === attempt.id &&
+            reply.complete &&
+            reply.next === 0 &&
+            !reply.candidates.length
+          )
+            this.plan = { lease: plan.lease, region: backup };
+        })
+        .catch(() => {})
+        .finally(() => {
+          plan.retiring = undefined;
+        });
+    }
+    this.retireAttempt();
+    return true;
   }
   async handle(message: Record<string, unknown>): Promise<boolean> {
     if (!["iceConfig", "offer", "ice"].includes(String(message.type)))
@@ -55,16 +146,28 @@ export class RemoteDesktopViewerMedia {
       !isDesktopAttemptId(message.attemptId)
     )
       return true;
-    const epoch = this.generation;
-    const attempt = message.attemptId;
-    if (message.type !== "ice") {
-      this.attempt = attempt;
-      this.deps.onAttempt?.(attempt);
+    const id = message.attemptId;
+    const lease = current.lease.lease;
+    if (message.type === "iceConfig") {
+      // Requests originate in the ordered local media bridge. Suppress a
+      // repeat even if the last attempt has already failed or been retired.
+      if (this.lastConfig?.id === id && this.lastConfig.lease === lease)
+        return true;
+      this.lastConfig = { id, lease };
+      this.attempt = {
+        id,
+        lease,
+        offerStarted: false,
+        answered: false,
+        streaming: false,
+      };
+      if (this.plan?.lease !== lease) this.plan = null;
+      this.deps.onAttempt?.(id);
     }
+    const attempt = this.attempt;
+    if (!attempt || attempt.id !== id || attempt.lease !== lease) return true;
     const valid = () =>
-      this.generation === epoch &&
-      this.attempt === attempt &&
-      this.deps.current()?.lease === current.lease;
+      this.attempt === attempt && this.deps.current()?.lease.lease === lease;
     const check = () => {
       if (!valid()) throw new Error("DESKTOP_VIDEO_STOPPED");
     };
@@ -72,30 +175,66 @@ export class RemoteDesktopViewerMedia {
       if (valid())
         this.deps.send({
           ...value,
-          epoch: current.lease.lease,
-          attemptId: attempt,
+          epoch: lease,
+          attemptId: id,
         });
     };
     if (message.type === "iceConfig") {
       try {
-        send({
-          type: "iceConfig",
-          iceServers: await this.deps.loadIce(attempt),
-        });
+        if (this.plan?.retiring) await this.plan.retiring;
+        if (!valid() || attempt.offerStarted) return true;
+        const config = await this.deps.loadIce(id);
+        // The receiver already started with its STUN deadline if it offered first.
+        if (!valid() || attempt.offerStarted) return true;
+        const negotiated =
+          current.caps.iceRegion === true && current.caps.trickleIce === true;
+        if (
+          negotiated &&
+          config.kind === "grouped" &&
+          desktopVideoIceIsFresh(config) &&
+          !this.plan
+        ) {
+          const [primary, backup] = config.groups;
+          if (primary)
+            this.plan = {
+              lease,
+              region: primary.region,
+              backup: backup?.region,
+            };
+        }
+        const region = negotiated ? this.plan?.region : undefined;
+        const selected = selectDesktopAnswerIce(config, region);
+        if (selected.kind === "grouped") attempt.region = region;
+        send({ type: "iceConfig", iceServers: selected.iceServers });
       } catch (error) {
-        if (valid()) throw error;
+        if (valid() && !attempt.offerStarted) throw error;
       }
     } else if (message.type === "offer") {
-      if (typeof message.sdp !== "string" || message.sdp.length > 64_000)
+      if (
+        attempt.offerStarted ||
+        typeof message.sdp !== "string" ||
+        message.sdp.length > 64_000
+      )
         return true;
+      attempt.offerStarted = true;
+      if (this.plan?.retiring) {
+        // Bridge deadline: don't start a new host PC while closing the old one.
+        send({ type: "fallback", retry: true });
+        return true;
+      }
+      const region =
+        current.caps.iceRegion === true && current.caps.trickleIce === true
+          ? this.plan?.region
+          : undefined;
       this.deps.onOfferStart?.(current.lease);
       try {
         const answer = await this.deps.request<{ sdp: string }>(
           {
             op: "offer",
-            lease: current.lease.lease,
+            lease,
             sdp: message.sdp,
-            ...(current.caps.trickleIce ? { attemptId: attempt } : {}),
+            ...(current.caps.trickleIce ? { attemptId: id } : {}),
+            ...(region === undefined ? {} : { iceRegion: region }),
             cursorOverlay: current.caps.cursorOverlay === true,
             ...(current.caps.videoSettings
               ? { settings: remoteDesktopVideoSettingsWire(current.settings) }
@@ -103,6 +242,7 @@ export class RemoteDesktopViewerMedia {
           },
           check,
         );
+        attempt.answered = true;
         send({ type: "answer", sdp: answer.sdp });
       } catch (error) {
         const permanent =
@@ -116,7 +256,6 @@ export class RemoteDesktopViewerMedia {
         this.deps.onOfferSettled?.(current.lease);
       }
     } else {
-      if (attempt !== this.attempt) return true;
       if (
         !current.caps.trickleIce ||
         !isDesktopIceCursor(message.after) ||
@@ -128,15 +267,15 @@ export class RemoteDesktopViewerMedia {
           await this.deps.request(
             {
               op: "ice",
-              lease: current.lease.lease,
-              attemptId: attempt,
+              lease,
+              attemptId: id,
               after: message.after,
               candidates: parseDesktopIceCandidates(message.candidates),
             },
             check,
           ),
         );
-        if (reply.attemptId === attempt)
+        if (reply.attemptId === id)
           send({ type: "ice", exchangeId: message.exchangeId, ...reply });
       } catch {
         send({ type: "ice", exchangeId: message.exchangeId, error: true });

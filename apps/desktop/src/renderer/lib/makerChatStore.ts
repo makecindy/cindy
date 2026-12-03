@@ -4,6 +4,8 @@ import { pendingGhostCardFormDelivery } from '@cindy/maker-shared/ghost-card-for
 import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
 import { applySessionRebalancePreferencePatch } from '@/features/provider-group/sessionRebalanceCache';
 import { hasUnpausedQueuedInput } from '@/features/cc-agent/lib/queuedInputStatus';
+import { markInboxDisposition, settleInboxDisposition, type InboxClearOrigin } from '@/features/cc-agent/sidebar/inboxClearCelebration';
+import { sessionRowKey } from '@/features/cc-agent/sidebar/sessionRowKey';
 import { isVoiceCallTaskMessage } from '../../shared/voiceConversation';
 import { remoteAgentLimitErrorKey } from '../../shared/remoteAgentLimits';
 import { chatRemoteErrorGuidanceKey } from './autoReviewUnavailableGuidance';
@@ -219,6 +221,7 @@ import {
   markSessionAutomaticHistoryLoadCompleted,
   readSessionScroll,
   resetSessionAutomaticHistoryLoadCompletion,
+  sessionScrollKey,
 } from '@/lib/sessionScrollStore';
 import {
   isInsideMainContiguousRun,
@@ -1249,6 +1252,7 @@ interface RemoteOptimisticSendRecord {
   steerDispatchUncertain: boolean;
   authRetryPersistOnProjectionError?: SendMessageOpts['authRetryPersistOnProjectionError'];
   onRemoteOptimisticFailure?: SendMessageOpts['onRemoteOptimisticFailure'];
+  settleInboxReply?: SendMessageOpts['settleInboxReply'];
   /** Media needed by either dispatch or composer recovery while this item is pending. */
   attachmentUrls: string[];
   /** 点击时副作用中必须等附件烧录成功的部分（当前为自动起名）。 */
@@ -1825,6 +1829,7 @@ function registerRemoteOptimisticSend(
     steerDispatchUncertain: false,
     authRetryPersistOnProjectionError: opts?.authRetryPersistOnProjectionError,
     onRemoteOptimisticFailure: opts?.onRemoteOptimisticFailure,
+    settleInboxReply: opts?.settleInboxReply,
     attachmentUrls: [
       ...new Set([
         ...collectRemoteOptimisticAttachmentUrls(queued.files),
@@ -2008,6 +2013,9 @@ function markRemoteOptimisticSendAccepted(
   record.phase = 'accepted';
   record.preflightCompleted = true;
   if (queued) record.queued = queued;
+  const settleInboxReply = record.settleInboxReply;
+  record.settleInboxReply = undefined;
+  settleInboxReply?.(true);
 }
 
 function markRemoteOptimisticSendWaiting(sessionId: string, clientId: string): void {
@@ -2255,7 +2263,9 @@ function retainOrClearRemoteOptimisticSendAfterProjection(
 
 function clearRemoteOptimisticSend(sessionId: string, clientId: string): void {
   const records = remoteOptimisticSends.get(sessionId);
+  const record = records?.get(clientId);
   const deleted = records?.delete(clientId) === true;
+  record?.settleInboxReply?.(false);
   if (records?.size === 0) remoteOptimisticSends.delete(sessionId);
   cancelRemoteOptimisticSettlingRetirement(sessionId, clientId);
   const removed = remoteOptimisticLocallyRemoved.get(sessionId);
@@ -2266,7 +2276,9 @@ function clearRemoteOptimisticSend(sessionId: string, clientId: string): void {
 }
 
 function clearRemoteOptimisticSendsForSession(sessionId: string): void {
+  const records = remoteOptimisticSends.get(sessionId);
   const deleted = remoteOptimisticSends.delete(sessionId);
+  for (const record of records?.values() ?? []) record.settleInboxReply?.(false);
   remoteInputProjectionRequests.delete(sessionId);
   remoteInputProjectionProbeStateBySession.delete(sessionId);
   clearRemoteOptimisticRetryTimer(sessionId);
@@ -4262,7 +4274,7 @@ function _trimMessagesIfNeeded(): void {
   for (const [id] of recent) {
     if (retained.size >= WARM_READING_WINDOWS) break;
     const state = sessions.get(id);
-    const scroll = readSessionScroll(id);
+    const scroll = readSessionScroll(sessionScrollKey(id, getStickySessionDeviceId(id)));
     if (!state?.historyLoaded || _activeViewSessions.has(id) || _isSessionBusy(id, state) ||
       scroll?.isNearBottom !== false ||
       state.messages.length <= TRIM_THRESHOLD || state.messages.length > WARM_READING_MAX_MESSAGES) continue;
@@ -4282,6 +4294,7 @@ function _trimMessagesIfNeeded(): void {
 
 const LONG_TURN_RECENT_WINDOW = 60;
 const LONG_TURN_COMPACT_PAYLOAD_CHARS = 4 * 1024;
+const LONG_TURN_COMPACT_SESSION_CHARACTERS = 4 * 1024 * 1024;
 const LONG_TURN_COMPACT_RESULT_PREFIX_CHARS = 512;
 const LONG_TURN_COMPACT_COMMAND_PREVIEW_CHARS = 256;
 const LONG_TURN_COMPACT_EXEMPT_TOOLS: ReadonlySet<string> = new Set([
@@ -4379,12 +4392,22 @@ function canCompactToolResultContent(content: string): boolean {
  * `tool_result` text) on completed, persisted rows far older than the recent window so V8
  * heap stays bounded; clicking/expanding rehydrates the full row on demand from SQLite.
  */
-function _compactLongTurnToolPayloads(sessionId: string): void {
+function _compactLongTurnToolPayloads(sessionId: string, maxCompactEnd?: number): void {
   const state = sessions.get(sessionId);
-  if (!state || state.messages.length <= TRIM_THRESHOLD) return;
-  if (!_rowsAreReloadable(sessionId)) return;
-  const compactableEnd = state.messages.length - LONG_TURN_RECENT_WINDOW;
+  if (!state) return;
+  const recentLimit = state.messages.length - LONG_TURN_RECENT_WINDOW;
+  const compactableEnd =
+    maxCompactEnd === undefined ? recentLimit : Math.min(recentLimit, maxCompactEnd);
   if (compactableEnd <= 0) return;
+  if (state.messages.length <= TRIM_THRESHOLD) {
+    let prefixCharacters = 0;
+    for (let i = 0; i < compactableEnd; i += 1) {
+      prefixCharacters += _messageCharacters(state.messages[i]);
+      if (prefixCharacters >= LONG_TURN_COMPACT_SESSION_CHARACTERS) break;
+    }
+    if (prefixCharacters < LONG_TURN_COMPACT_SESSION_CHARACTERS) return;
+  }
+  if (!_rowsAreReloadable(sessionId)) return;
 
   const completedToolUseIds = new Set<string>();
   for (const row of state.messages) {
@@ -4564,7 +4587,38 @@ async function hydrateCompactedMessage(
 
 function _trimSessionMessages(sessionId: string): void {
   const state = sessions.get(sessionId);
-  if (!state || state.messages.length <= TRIM_THRESHOLD) return;
+  if (!state) return;
+  if (state.messages.length <= TRIM_THRESHOLD) {
+    if (state.messages.length > LONG_TURN_RECENT_WINDOW) {
+      const activeViewCount = _activeViewSessions.get(sessionId) ?? 0;
+      if (activeViewCount === 0) {
+        _compactLongTurnToolPayloads(sessionId);
+      } else {
+        const scroll = readSessionScroll(sessionId);
+        // Only compact rows provably outside EVERY mounted view's rendered window.
+        // Consulting per-view render floors (renderFloorsByView) instead of
+        // session-global isNearBottom prevents a tail view saving true from
+        // compacting an older row still visible in another mounted view.
+        const floorIds = scroll?.renderFloorsByView
+          ? Object.values(scroll.renderFloorsByView)
+          : activeViewCount === 1 && scroll?.windowFloorClientId
+            ? [scroll.windowFloorClientId]
+            : [];
+        if (floorIds.length >= activeViewCount) {
+          const floorIdxs = floorIds
+            .map((id) => messageIndexByClientId(state.messages, id))
+            .filter((idx) => idx >= 0);
+          if (floorIdxs.length === floorIds.length && floorIdxs.length > 0) {
+            const deepestFloorIdx = Math.min(...floorIdxs);
+            if (deepestFloorIdx > 0) {
+              _compactLongTurnToolPayloads(sessionId, deepestFloorIdx);
+            }
+          }
+        }
+      }
+    }
+    return;
+  }
   // 裁剪地板集合:所有约束解析成功才允许裁,start 取 min(len - TRIM_TARGET, 各地板)。
   const floors: number[] = [];
   // 正在被看：读者视口必须在窗口尾部（贴底）。但渲染窗口会折叠工具过程、隐藏子代理
@@ -4572,7 +4626,7 @@ function _trimSessionMessages(sessionId: string): void {
   // 所以还必须按「渲染窗口覆盖地板」裁：窗口外的原始行没有 DOM，裁掉才可证不可见；
   // 上翻阅读中不裁；快照缺地板（旧快照/窗口未建立）时无法证明前缀不可见，同样不裁。
   if (_activeViewSessions.has(sessionId)) {
-    const scroll = readSessionScroll(sessionId);
+    const scroll = readSessionScroll(sessionScrollKey(sessionId, getStickySessionDeviceId(sessionId)));
     // 聚合所有挂载视图的地板：同会话双面板（如 Orca worker 面板 + 侧栏）各自记录，
     // 旧快照/未带 viewId 的写入回退到单槽 windowFloorClientId。
     const floorIds = scroll?.renderFloorsByView
@@ -16426,6 +16480,20 @@ function setQueueEditLock(sessionId: string, clientId: string, locked: boolean):
   ).catch((err) => log.warn('setQueueEditLock failed:', err));
 }
 
+/**
+ * 设置/清除队列停点。clientId = 挂起那一条(它及之后不再自动派发),null = 恢复。
+ * 与其它队列编辑同口径:只靠 main 回填的 projection,本地不预改队列。
+ */
+function setQueueHold(sessionId: string, clientId: string | null): void {
+  if (!sessionId) return;
+  const boundaryOpts = getRemoteInputClearBoundaryOpts(sessionId);
+  runInputProjectionOperation(sessionId, (input) =>
+    boundaryOpts
+      ? input.setHold(sessionId, clientId, boundaryOpts)
+      : input.setHold(sessionId, clientId),
+  ).catch((err) => log.warn('setQueueHold failed:', err));
+}
+
 function moveQueueItem(sessionId: string, clientId: string, targetIndex: number): void {
   if (!sessionId || !clientId) return;
   const boundaryOpts = getRemoteInputClearBoundaryOpts(sessionId);
@@ -17054,6 +17122,8 @@ function maybeAutoNameUnnamedSession(
  * 不能丢)。
  */
 type SendMessageOpts = {
+  sendOrigin?: InboxClearOrigin;
+  settleInboxReply?: (accepted: boolean) => void;
   /** Reuse the bubble already displayed during remote creation. */
   firstMessageIdentity?: { clientId: string; createdAt: string };
   vendorOptions?: Record<string, unknown>;
@@ -17190,6 +17260,16 @@ function sendMessage(
   }
   const clearGenerationAtStart =
     remoteScopeAtStart?.clearGeneration ?? rendererClearGenerationBySession.get(sessionId) ?? 0;
+  const sendOwner = getDataOwnerGeneration();
+  const replyRowKey = opts?.sendOrigin
+    ? sessionRowKey({ id: sessionId, deviceLinkDeviceId: remoteScopeAtStart?.deviceId })
+    : null;
+  const replyAttempt = replyRowKey ? markInboxDisposition(replyRowKey, { origin: opts?.sendOrigin }) : null;
+  const settleInboxReply = (accepted: boolean) => {
+    if (!replyRowKey || !replyAttempt) return;
+    settleInboxDisposition(replyRowKey, replyAttempt, accepted && isDataOwnerGenerationCurrent(sendOwner));
+  };
+  if (replyAttempt && remoteScopeAtStart) opts = { ...opts, settleInboxReply };
 
   // 共享发送边界兜住 composer 之外的入口（编辑重发、恢复等）。ChatInput 会从引用
   // 水合阶段先持有一层 token；这里允许嵌套登记，确保未来新增调用方也不会绕过
@@ -17310,10 +17390,12 @@ function sendMessage(
     },
   ).then(
     (ok) => {
+      if (!remoteScopeAtStart || !ok) settleInboxReply(ok);
       if (!ok) clearSessionStarting(sessionId);
       return ok;
     },
     (err) => {
+      settleInboxReply(false);
       clearSessionStarting(sessionId);
       throw err;
     },
@@ -18046,6 +18128,16 @@ function steerQueuedMessage(sessionId: string, clientId: string): Promise<boolea
     requestInputProjection(sessionId);
     return Promise.resolve(false);
   }
+  if (queued.held === true) {
+    // 这条是用户设的停点:先拦在发起侧,不白跑一次 IPC;宿主仍会按自己的队列再判一次,
+    // 因为投影可能还没收到别处设下的停点。
+    log.warn('steerQueuedMessage rejected: queued message is paused', {
+      sessionId,
+      clientId,
+    });
+    requestInputProjection(sessionId);
+    return Promise.resolve(false);
+  }
   return withAgentSendDispatch(
     sessionId,
     () => Promise.resolve(false),
@@ -18469,7 +18561,11 @@ function clearError(sessionId: string): Promise<boolean> {
   return disposed;
 }
 
-function retryLastError(sessionId: string, expected?: { expectedQueueHeadClientId: string; expectedSwitchRevision: number }): Promise<void> {
+function retryLastError(
+  sessionId: string,
+  expected?: { expectedQueueHeadClientId: string; expectedSwitchRevision: number },
+  opts?: { ownerConfirmed?: boolean; confirmedRecoveryClientId?: string },
+): Promise<void> {
   if (!sessionId) return Promise.resolve();
   // 续跑语义在 main:coordinator 判定失败 turn 已有 assistant 产出时,用共享英文
   // 常量 CONTINUE_AFTER_ERROR_PROMPT 替代重发原文(shared/interruptedTurn.ts),
@@ -18521,7 +18617,19 @@ function retryLastError(sessionId: string, expected?: { expectedQueueHeadClientI
     markLocalSentUserMessage(sessionId, preRetryQueueHeadClientId);
   }
   const boundaryOpts = getRemoteInputClearBoundaryOpts(sessionId);
-  const retryOpts = expected ? { ...boundaryOpts, ...expected } : boundaryOpts;
+  const confirmedRecoveryClientId = opts?.ownerConfirmed === true
+    && typeof opts.confirmedRecoveryClientId === 'string'
+    && opts.confirmedRecoveryClientId.trim().length > 0
+    ? opts.confirmedRecoveryClientId.trim()
+    : undefined;
+  const ownerConfirmed = opts?.ownerConfirmed === true && Boolean(confirmedRecoveryClientId);
+  const retryOpts = expected || ownerConfirmed
+    ? {
+        ...boundaryOpts,
+        ...expected,
+        ...(ownerConfirmed ? { ownerConfirmed: true, confirmedRecoveryClientId } : {}),
+      }
+    : boundaryOpts;
   return runAgentDispatchProjectionOperation(sessionId, (input) =>
     retryOpts ? input.retryLastError(sessionId, retryOpts) : input.retryLastError(sessionId),
   ).then(
@@ -19066,6 +19174,42 @@ function updateSystemCardData(
 // or lost receipt rechecks Host state, keeping a still-pending card and draft.
 const questionDecisionsInFlight = new Set<string>();
 
+function inboxReplyRowKey(sessionId: string, deviceId?: string): string {
+  return sessionRowKey({
+    id: sessionId,
+    deviceLinkDeviceId:
+      deviceId ?? getStickySessionDeviceId(sessionId) ?? remoteProjectsStore.getSessionDeviceId(sessionId),
+  });
+}
+
+function resolveConfirmWithInboxDisposition(
+  sessionId: string,
+  requestId: string,
+  decision: Record<string, unknown>,
+  clearPending: () => void,
+  errorMessage: string,
+  deviceId?: string,
+): void {
+  const owner = getDataOwnerGeneration();
+  const replyRowKey = inboxReplyRowKey(sessionId, deviceId);
+  const replyAttempt = markInboxDisposition(replyRowKey);
+  clearPending();
+
+  makerApiFor(sessionId)
+    .resolveInteraction(requestId, decision)
+    .then((receipt) => {
+      settleInboxDisposition(
+        replyRowKey,
+        replyAttempt,
+        receipt?.accepted === true && isDataOwnerGenerationCurrent(owner),
+      );
+    })
+    .catch((err) => {
+      settleInboxDisposition(replyRowKey, replyAttempt, false);
+      log.error(errorMessage, err);
+    });
+}
+
 function submitQuestionDecision(
   sessionId: string,
   requestId: string,
@@ -19081,6 +19225,9 @@ function submitQuestionDecision(
   const epoch = _messagesEpoch.get(sessionId) ?? 0;
   const authority = _inputProjectionAuthorityEpoch.get(sessionId) ?? 0;
   const origin = remoteProjectsStore.getSessionDeviceId(sessionId);
+  const replyRowKey = decision.dismissed === true ? null : inboxReplyRowKey(sessionId, targetDevice);
+  const replyAttempt = replyRowKey ? markInboxDisposition(replyRowKey) : null;
+  let replyAccepted = false;
   const isSameSession = () => isDataOwnerGenerationCurrent(owner) &&
     (_messagesEpoch.get(sessionId) ?? 0) === epoch &&
     (targetDevice
@@ -19099,6 +19246,7 @@ function submitQuestionDecision(
       ]);
       if (!isCurrent()) return;
       if (receipt?.accepted !== true) throw new Error('Interaction decision was not accepted');
+      replyAccepted = true;
       bumpInteractionReconcileEpoch(sessionId);
       onAccepted();
     } catch (error) {
@@ -19133,6 +19281,7 @@ function submitQuestionDecision(
       toast.warning(i18n.t('newChat.permissionPrompt.submissionFailed'));
     } finally {
       if (timer) clearTimeout(timer);
+      if (replyRowKey && replyAttempt) settleInboxDisposition(replyRowKey, replyAttempt, replyAccepted);
       questionDecisionsInFlight.delete(key);
       // A relay reset invalidates old receipts, but the same pending card must become retryable.
       if (isSameSession()) onSettled?.();
@@ -19431,6 +19580,9 @@ async function sendProtectedQuestionSupplement(
   const owner = getDataOwnerGeneration();
   const epoch = _messagesEpoch.get(sessionId) ?? 0;
   const origin = getStickySessionDeviceId(sessionId);
+  const replyRowKey = inboxReplyRowKey(sessionId, origin);
+  const replyAttempt = markInboxDisposition(replyRowKey);
+  let replyAccepted = false;
   // A protected reply outlives the original turn. Terminal events invalidate
   // queue snapshots, not this draft; operation responses keep their own guard.
   const current = () => isDataOwnerGenerationCurrent(owner) &&
@@ -19463,6 +19615,7 @@ async function sendProtectedQuestionSupplement(
     );
     if (!current()) return;
     if (!needsSupplement) {
+      replyAccepted = true;
       setState(sessionId, (s) => ({ ...s, ...removePendingQuestion(s, requestId, true) }));
       syncAskUserDraftAttachmentUrls();
       return;
@@ -19497,6 +19650,7 @@ async function sendProtectedQuestionSupplement(
         touchUserSend: true, ...getRemoteInputClearBoundaryOpts(sessionId),
       });
       if (steered === true) {
+        replyAccepted = true;
         if (current()) clear();
         return;
       }
@@ -19511,6 +19665,7 @@ async function sendProtectedQuestionSupplement(
       projection = await operation.api.input.resume(sessionId, getRemoteInputClearBoundaryOpts(sessionId));
     }
     if (!current()) return;
+    replyAccepted = true;
     applyInputProjectionOperationResponse(sessionId, operation, projection);
     clear();
   } catch (error) {
@@ -19519,6 +19674,7 @@ async function sendProtectedQuestionSupplement(
       toast.warning(i18n.t('newChat.permissionPrompt.submissionFailed'));
     }
   } finally {
+    settleInboxDisposition(replyRowKey, replyAttempt, replyAccepted);
     questionDecisionsInFlight.delete(key);
   }
 }
@@ -19682,6 +19838,10 @@ function respondToPermission(sessionId: string, result: CCAgentPermissionResult,
     !!sessions.get(sessionId) && selected(sessions.get(sessionId)!)?.requestId === requestId;
   bumpInteractionReconcileEpoch(sessionId);
 
+  const replyRowKey = inboxReplyRowKey(sessionId, stickyDevice ?? origin);
+  const replyAttempt = markInboxDisposition(replyRowKey);
+  let replyAccepted = false;
+
   update({ submitting: true, submissionFailed: false });
 
   // Bound both local IPC and remote delivery; a lost reply must not disable the
@@ -19710,6 +19870,7 @@ function respondToPermission(sessionId: string, result: CCAgentPermissionResult,
           ? result.updatedPermissions
           : undefined,
       }));
+      replyAccepted = receipt?.accepted === true && isCurrent();
       if (!hasCurrentCard()) return;
       if (receipt?.accepted === true) {
         bumpInteractionReconcileEpoch(sessionId);
@@ -19734,6 +19895,8 @@ function respondToPermission(sessionId: string, result: CCAgentPermissionResult,
       }
       if (!hasCurrentCard()) return;
       update({ submitting: false, submissionFailed: true });
+    } finally {
+      settleInboxDisposition(replyRowKey, replyAttempt, replyAccepted);
     }
   })();
 }
@@ -19776,11 +19939,14 @@ function respondToIssueConfirm(
   bumpInteractionReconcileEpoch(sessionId);
 
   // 先清 UI,再回包(同 respondToPermission 的时序)。
-  setState(sessionId, (s) => ({ ...s, pendingIssueConfirm: null }));
-
-  makerApiFor(sessionId)
-    .resolveInteraction(requestId, result)
-    .catch((err) => log.error('Failed to respond to issue confirm:', err));
+  resolveConfirmWithInboxDisposition(
+    sessionId,
+    requestId,
+    result,
+    () => setState(sessionId, (s) => ({ ...s, pendingIssueConfirm: null })),
+    'Failed to respond to issue confirm:',
+    device,
+  );
 }
 
 function parseRenameSessionsConfirmItem(
@@ -19820,11 +19986,13 @@ function respondToRenameSessionsConfirm(
   const { requestId } = state.pendingRenameSessionsConfirm;
   bumpInteractionReconcileEpoch(sessionId);
 
-  setState(sessionId, (s) => ({ ...s, pendingRenameSessionsConfirm: null }));
-
-  makerApiFor(sessionId)
-    .resolveInteraction(requestId, result)
-    .catch((err) => log.error('Failed to respond to rename sessions confirm:', err));
+  resolveConfirmWithInboxDisposition(
+    sessionId,
+    requestId,
+    result,
+    () => setState(sessionId, (s) => ({ ...s, pendingRenameSessionsConfirm: null })),
+    'Failed to respond to rename sessions confirm:',
+  );
 }
 
 /** ghost_grant_confirm 请求 payload 校验(shape 非法整条丢弃,不渲染半残卡)。 */
@@ -19949,11 +20117,14 @@ function respondToGhostGrantConfirm(
   }
 
   bumpInteractionReconcileEpoch(sessionId);
-  setState(sessionId, (s) => removePendingGhostGrantConfirm(s, requestId));
-
-  makerApiFor(sessionId)
-    .resolveInteraction(requestId, { kind: 'ghost_grant_confirm', ...result })
-    .catch((err) => log.error('Failed to respond to ghost grant confirm:', err));
+  resolveConfirmWithInboxDisposition(
+    sessionId,
+    requestId,
+    { kind: 'ghost_grant_confirm', ...result },
+    () => setState(sessionId, (s) => removePendingGhostGrantConfirm(s, requestId)),
+    'Failed to respond to ghost grant confirm:',
+    device,
+  );
 }
 
 /**
@@ -20858,6 +21029,8 @@ export const makerChatStore = {
   setQueueExpanded,
   /** Resume a paused queue and try dispatching the current head. */
   resumeQueue,
+  /** Set (clientId) or clear (null) the queue stop point; held rows never auto-send. */
+  setQueueHold,
   /** Move a queued row to a new insertion index. */
   moveQueueItem,
   /** Toggle a short-lived edit/drag lock that prevents auto-drain races. */

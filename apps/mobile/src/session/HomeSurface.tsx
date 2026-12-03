@@ -2,7 +2,7 @@ import { getColdStartScope, putColdStartValue } from './mobileColdStartCache';
 import { buildRecentWorkspaceOptions } from './newSession';
 import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
 import { useWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
-import { useOrcaQuestionRows } from './orcaQuestionRows';
+import { projectOrcaQuestionRows, useOrcaQuestionRows } from './orcaQuestionRows';
 import { sessionTaskProjectIconDirectory } from '@cindy/maker-shared/worktree-paths';
 import { ProjectPickerIcon } from './ProjectPickerIcon';
 import { ProjectSettingsSheet } from './ProjectSettingsSheet';
@@ -13,7 +13,9 @@ import { ConfettiBurst } from '@/components/ConfettiBurst';
 import { TaskSnoozeSheet } from './TaskSnoozeSheet';
 import { TaskInboxClearedState, randomClearedMood } from './TaskInboxClearedState';
 import {
+  clearMobileInboxCelebrationContext,
   observeInboxClear,
+  publishMobileInboxCelebrationContext,
   subscribeInboxDispositions,
   type InboxClearOrigin,
   type InboxDisposition,
@@ -21,6 +23,10 @@ import {
 import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import { buildInboxHomeSections } from './homeSections';
 import { taskListSessionTarget } from './sessionDrawerNavigation';
+import {
+  collectVisibleHomeSessionItems,
+  type SidebarSessionRemovalBridge,
+} from './sessionRemovalNavigation';
 import type { ViewInstance } from 'react-native';
 import { useTaskListNavigation } from './useTaskListNavigation';
 import { useCloudCompanionHome } from '@/chat/useCloudCompanion';
@@ -156,6 +162,7 @@ import { HomeDisplayMenu } from '@/session/HomeDisplayMenu';
 import type { NativePullDownAction } from '@/platform/chrome/NativePullDownMenu';
 import {
   activeContentFilterCount,
+  activeNarrowFilterCount,
   DEFAULT_HOME_TASK_INFO_FIELDS,
   isPluginHarnessKey,
   sessionHarnessKey,
@@ -546,6 +553,7 @@ export interface MobileHomeProps {
   onSelectSession?: (item: RemoteSessionListItem) => void;
   runNavigation?: (action: () => void) => void;
   newSessionActionRef?: MutableRefObject<(() => void) | null>;
+  sessionRemovalBridgeRef?: MutableRefObject<SidebarSessionRemovalBridge>;
 }
 const ActiveHomeSession = createContext<string | undefined>(undefined);
 /** Nested automation rows share their owning list's scroll invalidation. */
@@ -585,7 +593,7 @@ export function MobileHome(props: MobileHomeProps) {
   </AnimationVisibilityProvider>;
 }
 
-function HomeScreenContent({ active = true, width, newSessionInSystemBar = false, newSessionInHeader = false, onSelectSession, runNavigation, newSessionActionRef }: MobileHomeProps) {
+function HomeScreenContent({ active = true, width, newSessionInSystemBar = false, newSessionInHeader = false, onSelectSession, runNavigation, newSessionActionRef, sessionRemovalBridgeRef }: MobileHomeProps) {
   const ownedSharedTasks = useSharedTasks();
   // The retained page and its visible sidebar must never release each other's subscriptions.
   const HOME_LIST_SUBSCRIPTION_OWNER = `device-list:${useId()}`;
@@ -884,6 +892,14 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     userId: homeCacheUserId,
     isDeviceOffline: (deviceId) =>
       getPresenceAvailability(deviceId) === false || unresponsiveDevicesRef.current.has(deviceId),
+    prepareSessionRemovalAdvance: (session, options) =>
+      sessionRemovalBridgeRef?.current.prepareAdvance?.({
+        sessionId: session.id,
+        deviceId: session.source === 'plugin-page'
+          ? (session.deviceLinkDeviceId ?? session.canonicalDeviceId)
+          : (session.canonicalDeviceId ?? session.deviceLinkDeviceId),
+        source: session.source,
+      }, options) ?? null,
   });
   // 实测 header 高度(onLayout),用于下拉菜单定位;字体放大等导致 header 超过 HOME_HEADER_MIN_HEIGHT 时不再错位。
   const [headerHeight, setHeaderHeight] = useState<number | null>(null);
@@ -1242,14 +1258,19 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       },
       preflightWorktree: async (targetDeviceId, sessionId) => {
         try {
-          const preview = await invoke<{ hasWorktree?: unknown; dirty?: unknown } | null | undefined>(
+          const preview = await invoke<{ hasWorktree?: unknown; dirty?: unknown; state?: unknown } | null | undefined>(
             targetDeviceId,
             'worktree:removal-preview',
             [sessionId],
           );
           if (!preview || typeof preview !== 'object') return 'unknown';
-          if (preview.hasWorktree !== true || preview.dirty !== true) return 'clean';
-          return 'dirty';
+          if (preview.hasWorktree === false) return 'clean';
+          if (preview.hasWorktree !== true || typeof preview.dirty !== 'boolean') return 'unknown';
+          if (preview.state === 'timed-out' || preview.state === 'check-failed') return 'unknown';
+          if (preview.state === 'clean') return preview.dirty === false ? 'clean' : 'unknown';
+          if (preview.state === 'dirty' || preview.state === 'git-operation') return 'dirty';
+          if (preview.state !== undefined) return 'unknown';
+          return preview.dirty ? 'dirty' : 'clean';
         } catch (err) {
           if (isWorktreeChannelNotAllowedError(err)) return 'unknown';
           return isOfflineInboxTransientError(err) ? 'transient' : 'unknown';
@@ -3218,6 +3239,51 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     return () => { if (newSessionActionRef.current === action) newSessionActionRef.current = null; };
   }, [newSessionActionRef, openNewSession]);
 
+  const visibleListSnapshotInputRef = useRef({
+    sections,
+    sharedRows,
+    sharedCollapsed,
+    collapsedProjectKeys,
+    expandedAutomationGroups,
+    dialogueShowAll,
+  });
+  visibleListSnapshotInputRef.current = {
+    sections,
+    sharedRows,
+    sharedCollapsed,
+    collapsedProjectKeys,
+    expandedAutomationGroups,
+    dialogueShowAll,
+  };
+  useLayoutEffect(() => {
+    const bridge = sessionRemovalBridgeRef?.current;
+    if (!bridge) return;
+    const readSnapshot: NonNullable<typeof bridge.readSnapshot> = (options) => collectVisibleHomeSessionItems({
+      ...visibleListSnapshotInputRef.current,
+      projectPreviewLimit: PROJECT_PREVIEW_LIMIT,
+      isSessionRunning: (sessionId) => remoteSessionStore.isSessionRunning(sessionId),
+      ...options,
+    });
+    const prepareNextSelection = (item: RemoteSessionListItem): RemoteSessionListItem => {
+      swipeRegistry.closeOpenRow();
+      holdViewedPriorityRank(homeViewedPriorityHold, item.session.id, priorityContextRef.current);
+      advanceViewedPriorityHold(homeViewedPriorityHold, item.session.id, priorityContextRef.current, Date.now());
+      leftHomeForSessionRef.current = true;
+      setPriorityHoldEpoch((epoch) => epoch + 1);
+      const worker = workerTargets.current.get(item.session.id);
+      if (worker && !('searchFocusClientId' in item) && !('searchLocallyCached' in item)) {
+        return { ...item, session: worker };
+      }
+      return item;
+    };
+    bridge.readSnapshot = readSnapshot;
+    bridge.prepareNextSelection = prepareNextSelection;
+    return () => {
+      if (bridge.readSnapshot === readSnapshot) bridge.readSnapshot = null;
+      if (bridge.prepareNextSelection === prepareNextSelection) bridge.prepareNextSelection = null;
+    };
+  }, [sessionRemovalBridgeRef, swipeRegistry, workerTargets]);
+
   // 掌机模式:首页长按语音键直接开新任务并开始说话(新建页聚焦后接手这次按住)。
   useHandheldVoiceKey({
     start: () => openNewSession(),
@@ -3787,21 +3853,19 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   }, [runDisclosure, swipeRegistry]);
 
   const openProjectSessions = useCallback((project: MobileHomeProjectGroup, search = false) => {
-    if (!project.deviceId) return;
+    if (!project.deviceId || !project.workingDir) return;
     swipeRegistry.closeOpenRow();
     guardedPush({
       pathname: '/devices/[deviceId]',
       // 带上 workingDir + 项目名,让目标页只显示「这个项目」的会话(名副其实地"查看全部 N 条")。
-      // 未归类组(workingDir 为空)不传过滤参数,退化为整台设备的会话列表。
       // statusFilter 跟首页当前筛选走,归档/全部入口不能掉回默认 active。
       params: {
         deviceId: project.deviceId,
         name: project.deviceName,
         statusFilter,
         ...(search ? { search: '1' } : {}),
-        ...(project.workingDir
-          ? { workingDir: project.workingDir, projectName: project.title }
-          : {}),
+        workingDir: project.workingDir,
+        projectName: project.title,
       },
     });
   }, [guardedPush, statusFilter, swipeRegistry]);
@@ -4054,15 +4118,104 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     : (headerHeight ?? (embedded ? spacing.lg : edgePadding.paddingTop)
       + Math.max(HOME_HEADER_MIN_HEIGHT, navigationChrome.target + spacing.md));
   const inboxPendingHeaderRef = useRef<ViewInstance>(null);
-  const inboxContentFiltered = contentFilterCount > 0 || Boolean(searchQuery.trim());
-  const inboxCelebrationEligible = taskListMode === 'inbox' && initialHomeSettled && !inboxContentFiltered
-    && screenFocused && active && homeAppActive;
+  const inboxNarrowFiltered = activeNarrowFilterCount(contentFilters) > 0 || Boolean(searchQuery.trim());
+  const inboxBaseEligible = taskListMode === 'inbox' && initialHomeSettled && !inboxNarrowFiltered;
+  const inboxCelebrationEligible = inboxBaseEligible && screenFocused && active && homeAppActive;
+  const liveInboxPendingInputsRef = useRef({
+    deviceModels,
+    selectedDeviceId,
+    projectAliases,
+    scheduleIndex,
+    ownedSharedTasks,
+    contentFilters,
+    orcaLeadFollowingKeys,
+    unnamedLabel: t('session.menu.unnamedTitle'),
+  });
+  liveInboxPendingInputsRef.current = {
+    deviceModels,
+    selectedDeviceId,
+    projectAliases,
+    scheduleIndex,
+    ownedSharedTasks,
+    contentFilters,
+    orcaLeadFollowingKeys,
+    unnamedLabel: t('session.menu.unnamedTitle'),
+  };
+  const readLiveInboxPendingKeys = useCallback((): readonly string[] => {
+    const inputs = liveInboxPendingInputsRef.current;
+    const now = Date.now();
+    const liveSessions = remoteSessionStore.getHomeSessions();
+    const { pendingCounts, visibleWorkers } = projectOrcaQuestionRows(liveSessions, remoteSessionStore);
+    const liveHomeSessions = excludeOrcaWorkerSessions(liveSessions, visibleWorkers);
+    const liveActivities = new Map<string, RemoteSessionLiveActivity>();
+    const liveRunningIds = new Set<string>();
+    for (const session of liveHomeSessions) {
+      const activity = remoteSessionStore.getSessionLiveActivity(session.id);
+      if (activity) liveActivities.set(session.id, activity);
+      if (remoteSessionStore.isSessionRunning(session.id)
+        || activity?.phase === 'running'
+        || inputs.scheduleIndex.get(session.id)?.running) {
+        liveRunningIds.add(session.id);
+      }
+    }
+    const presentation = buildMobileHomePresentation({
+      inboxMode: true,
+      projectAliases: inputs.projectAliases,
+      devices: inputs.deviceModels,
+      liveActivityIndex: liveActivities,
+      messagePreviewIndex: new Map<string, string>(),
+      pendingInteractionIndex: pendingCounts,
+      scheduleIndex: inputs.scheduleIndex,
+      searchQuery: '',
+      selectedDeviceId: inputs.selectedDeviceId,
+      sessions: liveHomeSessions,
+      statusFilter: 'all',
+      unnamedLabel: inputs.unnamedLabel,
+    });
+    const livePriorityItems = mobileHomeSessionItems(presentation);
+    const livePriorityContext = collectInboxHomePriorityContext(
+      livePriorityItems,
+      liveRunningIds,
+      homeViewedPriorityHold,
+    );
+    const liveSharedGroup = splitSharedHomeGroup(presentation, inputs.ownedSharedTasks, {
+      sessions: liveHomeSessions,
+      searchQuery: '',
+      statusFilter: 'all',
+    });
+    const liveFilteredHome = applyHomeContentFilters(liveSharedGroup.home, inputs.contentFilters, now);
+    const sections = buildInboxHomeSections(
+      liveFilteredHome,
+      EMPTY_INBOX_COLLAPSED,
+      livePriorityContext,
+      now,
+      inputs.orcaLeadFollowingKeys,
+    );
+    return sections.find(section => section.key === 'inbox-inbox')?.data.map(row => row.key) ?? EMPTY_INBOX_PENDING_KEYS;
+  }, []);
+  const inboxCelebrationTokenRef = useRef<symbol | null>(null);
+  if (!inboxCelebrationTokenRef.current) inboxCelebrationTokenRef.current = Symbol('HomeSurface');
   const inboxCelebrationScope = JSON.stringify([
     selectedDeviceId,
     preferenceOwner,
     accountGeneration,
+    hideAutomations,
+    hideTaskCreated,
+    effectiveTeammateFilter === 'none',
     inboxCelebrationEligible,
   ]);
+  useLayoutEffect(() => {
+    publishMobileInboxCelebrationContext(inboxCelebrationTokenRef.current!, {
+      accountGeneration,
+      eligible: inboxBaseEligible,
+      homeObserving: inboxCelebrationEligible,
+      readLivePendingKeys: readLiveInboxPendingKeys,
+    });
+  }, [accountGeneration, inboxBaseEligible, inboxCelebrationEligible, inboxCelebrationScope, readLiveInboxPendingKeys]);
+  useEffect(() => {
+    const token = inboxCelebrationTokenRef.current!;
+    return () => clearMobileInboxCelebrationContext(token);
+  }, []);
   const lastInboxCelebrationScopeRef = useRef(inboxCelebrationScope);
   const lastInboxPendingKeysRef = useRef<readonly string[]>(inboxPendingKeys);
   const inboxDeparturesRef = useRef(new Map<string, InboxDisposition | null>());
@@ -4364,7 +4517,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         }}
         renderSectionFooter={({ section }) => {
           if (section.key === 'inbox-inbox' && !inboxCollapsed.has('inbox-inbox') && section.count === 0 && !initialHomeLoading) {
-            return inboxContentFiltered ? (
+            return inboxNarrowFiltered ? (
               <View style={styles.inboxEmptyFilterRow} testID="home.inboxFilterEmpty">
                 <Text style={styles.inboxEmptyFilterText}>{t('devices.presentation.sessionList.context.noResults')}</Text>
               </View>

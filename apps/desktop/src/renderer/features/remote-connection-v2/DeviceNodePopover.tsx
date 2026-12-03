@@ -139,7 +139,7 @@ function VersionUpdateAction({
   onUpdate?: (target: PeerUpdateConfirmTarget) => void;
 }) {
   const { t } = useTranslation();
-  const updateEntries = useSyncExternalStore(peerUpdateStore.subscribe, selectPeerUpdates);
+  const updateEntries = useSyncExternalStore(peerUpdateStore.subscribe, selectPeerUpdates, selectPeerUpdates);
 
   useEffect(() => {
     syncPeerUpdateVersion(targetId, observedVersion);
@@ -266,7 +266,7 @@ function useSwitchArea(
   onSwitch: ((node: TopologyNode, target: RemoteSwitchTarget) => void) | undefined,
 ): { body: ReactNode; action: ReactNode } {
   const { t } = useTranslation();
-  const probes = useSyncExternalStore(remoteSwitchStore.subscribe, selectProbes);
+  const probes = useSyncExternalStore(remoteSwitchStore.subscribe, selectProbes, selectProbes);
   const availability = remoteSwitchAvailability(node);
   const shouldAsk = !!onSwitch && availability.visible && availability.block === null && entry?.kind !== 'running';
   useEffect(() => {
