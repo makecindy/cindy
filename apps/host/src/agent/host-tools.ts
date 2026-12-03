@@ -136,6 +136,7 @@ export function createHostToolService(options: Options) {
     return result;
   };
   const projectTools = createProjectToolCallbacks({
+    beginProjectImportWait: async id => options.getSession(id)?.beginProjectImportWait(),
     deviceId: () => options.deviceId?.() ?? 'local',
     withAccountDataAccess,
     invokeRemote: async (device, channel, args, request) => {

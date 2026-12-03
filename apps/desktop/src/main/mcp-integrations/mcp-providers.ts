@@ -1173,6 +1173,10 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         return ['update', 'delete'].includes(request.action) ? { ...result, sessions: [] } : result;
       },
       ...createProjectToolCallbacks({
+        beginProjectImportWait: async id => {
+          const { getMakerIfReady } = await import('../maker-host/index.js');
+          return getMakerIfReady()?.getSession(id)?.beginProjectImportWait();
+        },
         deviceId: () => getDeviceId(),
         withAccountDataAccess: (sessionId, operation) => {
           // Capture the caller before the async account gate so Device Link can
