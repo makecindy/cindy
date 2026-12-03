@@ -1187,6 +1187,23 @@ describe('same-Bot capability updates while editing settings', () => {
     expect((screen.getByRole('switch', { name: /SSE Events/ }) as HTMLInputElement).disabled).toBe(true);
   });
 
+  // #15108: a local ACP companion's skill list uses the engine in the IPC response.
+  // A Pi compatibility catalog alone used to hide the plugin engine's Skills.
+  it('loads selectable ACP skills while using the Pi toolset catalog', async () => {
+    mocks.getSession.mockResolvedValue({ agentKind: 'acp', workingDir: '/bot/workspace' });
+    mocks.listCustomMcpServers.mockResolvedValue({ agentKind: 'pi', engineKind: 'acp', servers: [] });
+    renderSettings();
+    await openCapabilities();
+    expect(mocks.listCustomMcpServers).toHaveBeenCalledWith(expect.objectContaining({ agentKind: 'acp' }));
+    expect(mocks.listAgentSkills).toHaveBeenCalledWith('acp', expect.objectContaining({ workingDir: '/bot/workspace' }));
+    expect(mocks.listToolsets).toHaveBeenCalledWith('/bot/workspace', true, expect.objectContaining({ agentKind: 'pi' }));
+    fireEvent.change(screen.getByPlaceholderText('bots.capabilities.search'), { target: { value: 'release-check' } });
+    const skill = screen.getByRole('switch', { name: 'release-check' });
+    expect(skill.getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(skill);
+    await waitFor(() => expect(skill.getAttribute('aria-checked')).toBe('true'));
+  });
+
   it('refreshes an open panel on pending fallback and ignores unrelated session pushes', async () => {
     mocks.listCustomMcpServers.mockResolvedValue(sseCatalog('claude-code'));
     renderSettings();

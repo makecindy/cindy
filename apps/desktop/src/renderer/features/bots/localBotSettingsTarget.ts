@@ -1,5 +1,7 @@
 import { useMemo, useSyncExternalStore } from 'react';
 
+import { dbToMakerEngineKind } from '../../../shared/agentKindConversion';
+import type { BotModelRoute } from '../../../shared/botModelChain';
 import type { ConversationSearchResponse } from '../../../shared/conversationSearch';
 
 import { useAvailableAgents } from '@/hooks/useAvailableAgents';
@@ -34,7 +36,7 @@ const CATALOG_PATCH_KEYS = [
 /** The catalog the capability page lists, read from this computer's runtime. */
 async function loadCatalog(
   bot: { id: string; canonicalSessionId?: string },
-  modelChain: unknown,
+  modelChain: BotModelRoute[],
   isCurrent: () => boolean,
 ): Promise<Partial<Record<BotCapabilityKind, BotCapabilityEntry[]>>> {
   if (!bot.canonicalSessionId) throw new Error('Missing canonical task');
@@ -45,16 +47,16 @@ async function loadCatalog(
     agentKind:
       session.runtimePending?.profile.agentKind ??
       session.runtimeEffective?.agentKind ??
-      (session.agentKind === 'codex' || session.agentKind === 'pi' ? session.agentKind : 'claude-code'),
+      dbToMakerEngineKind(session.agentKind),
     botSessionId: bot.canonicalSessionId,
-    modelChain: modelChain as never,
+    modelChain,
   });
   if (!isCurrent()) return {};
   const agentKind = mcpResult.agentKind;
   if (!agentKind) throw new Error('Missing next-turn route');
   const results = await Promise.allSettled([
     api().listSkills(bot.id),
-    maker.listAgentSkills(agentKind, {
+    maker.listAgentSkills(mcpResult.engineKind ?? agentKind, {
       forceReload: true,
       workingDir: session.workingDir ?? undefined,
       remoteHostId: session.remoteHostId ?? undefined,

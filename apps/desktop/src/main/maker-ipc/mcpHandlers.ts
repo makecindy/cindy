@@ -16,9 +16,10 @@ import { extractIpcError } from '../../shared/ipcError.js';
 import type { IpcErrorCode } from '../../shared/ipc-errors.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
+import { ALL_MAKER_ENGINE_KINDS, type MakerAgentKindWire } from '../../shared/agentKindConversion.js';
 import type { CustomMcpListContext } from '../../shared/customMcp.js';
 import type { McpDuplicateChoice, McpDuplicateReport } from '../../shared/customMcp.js';
-import { BOT_MODEL_CHAIN_INPUT_MAX, type BotModelRoute } from '../../shared/botModelChain.js';
+import { BOT_MODEL_CHAIN_INPUT_MAX, normalizeBotModelRoute, type BotModelRoute } from '../../shared/botModelChain.js';
 import type { BotProfileRuntimeDeps } from './botProfileRuntime.js';
 import {
   createCustomMcpServer,
@@ -36,7 +37,7 @@ export interface McpHandlerDeps {
   listDuplicates?(): Promise<McpDuplicateReport>;
   chooseDuplicate?(id: string, choice: McpDuplicateChoice | null): Promise<boolean>;
   /** Same registered runtime catalog used by Bot capability tools and hydration. */
-  listMcpServers(context: { agentKind: CustomMcpListContext['agentKind']; remoteHostId?: string }): ReturnType<NonNullable<BotProfileRuntimeDeps['listMcpServers']>>;
+  listMcpServers(context: { agentKind: MakerAgentKindWire; remoteHostId?: string }): ReturnType<NonNullable<BotProfileRuntimeDeps['listMcpServers']>>;
   resolveBotContext(sessionId: string, chain?: BotModelRoute[]): Promise<{
     agentKind: CustomMcpListContext['agentKind']; remoteHostId?: string;
   } | null>;
@@ -65,16 +66,17 @@ export interface McpHandlerDeps {
 }
 
 const listContextSchema = z.object({
-  agentKind: z.enum(['claude-code', 'codex', 'pi']),
+  agentKind: z.enum(ALL_MAKER_ENGINE_KINDS),
   botSessionId: z.string().min(1).optional(),
   modelChain: z.array(z.object({
-    harness: z.enum(['claude', 'codex', 'pi']),
+    harness: z.enum(['claude', 'codex', 'pi', 'acp']),
     agentDeviceId: z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/).nullable().optional(),
     model: z.string().trim().min(1),
     providerId: z.string().nullable(),
     effort: z.string(),
     fastMode: z.union([z.boolean(), z.literal('ultrafast')]),
-  })).min(1).max(BOT_MODEL_CHAIN_INPUT_MAX).optional(),
+  }).refine((route) => route.harness !== 'acp' || normalizeBotModelRoute(route) !== null))
+    .min(1).max(BOT_MODEL_CHAIN_INPUT_MAX).optional(),
 }).refine((value) => value.modelChain === undefined || value.botSessionId !== undefined);
 
 /** Internal receipt only; never returned by the public MCP create IPC. */
@@ -128,12 +130,17 @@ export function registerMcpHandlers(registry: IpcHandlerRegistry, deps: McpHandl
     if (input?.botSessionId && !runtime) throwIpcError('NOT_FOUND', 'Canonical Bot task not found');
     const servers = await listCustomMcpServers();
     if (!runtime) return { servers };
-    const { agentKind } = runtime;
-    const catalog = await deps.listMcpServers(runtime);
+    const engineKind = runtime.agentKind;
+    const agentKind = engineKind === 'acp' ? 'pi' : engineKind;
+    const catalog = await deps.listMcpServers({ ...runtime, agentKind });
     const available = new Set(catalog
       .filter((entry) => entry.source === 'custom' && entry.available !== false)
       .map((entry) => entry.name));
-    return { agentKind, servers: servers.map((server) => ({ ...server, available: available.has(server.id) })) };
+    return {
+      agentKind,
+      ...(engineKind !== agentKind ? { engineKind } : {}),
+      servers: servers.map((server) => ({ ...server, available: available.has(server.id) })),
+    };
   });
 
   // CRUD 成功后统一收尾：刷新 provider 数组 + 广播 + 失效 Codex app-server。
