@@ -6,6 +6,7 @@
  *   - analyzePreviousRuns 对 exited / shutdown-begin / running / 活进程 / 损坏
  *     标记的分类与清理
  *   - scanCrashDumps 的递归扫描、时间窗过滤与排序
+ *   - issue #11838:标记的 startedAt 取进程启动时刻,退出报告与弹窗详情读出存活下界
  *
  * 全部走 os.tmpdir 下的临时目录，启动入口测试用 Electron stub 提供隔离路径。
  */
@@ -16,7 +17,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { app } from 'electron';
 
-const { warn } = vi.hoisted(() => ({ warn: vi.fn() }));
+const { info, warn, error } = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }));
 
 vi.mock('electron', () => ({
   app: {
@@ -24,16 +25,21 @@ vi.mock('electron', () => ({
     getVersion: vi.fn(() => '0.0.0-test'),
   },
   crashReporter: { start: vi.fn() },
+  ipcMain: { handle: vi.fn() },
 }));
 
 vi.mock('../logger', () => ({
   createLogger: () => ({
-    info: vi.fn(),
+    info,
     warn,
-    error: vi.fn(),
+    error,
     debug: vi.fn(),
   }),
 }));
+
+// 弹窗详情只依赖标记字段;日志采集与 IPC 校验与本次计时无关,挡掉它们的依赖链。
+vi.mock('../log-upload/collectRuntime', () => ({ collectLogsFromDisk: vi.fn() }));
+vi.mock('../security/trustedAppRenderer', () => ({ assertTrustedAppRendererEvent: vi.fn() }));
 
 import { RunMarkerStore, scanCrashDumps, type RunMarker } from '../startup-diagnostics';
 
@@ -68,13 +74,22 @@ function writeMarker(marker: Partial<RunMarker> & { pid: number }): string {
 }
 
 function makeStore(
-  opts: { pid?: number; alivePids?: number[]; now?: () => Date; bootTimeMs?: number | null } = {},
+  opts: {
+    pid?: number;
+    alivePids?: number[];
+    now?: () => Date;
+    bootTimeMs?: number | null;
+    processStartedAtMs?: () => number | null;
+  } = {},
 ) {
+  const now = opts.now ?? (() => new Date());
   return new RunMarkerStore({
     dir: tmpDir,
     pid: opts.pid ?? 111,
     version: '0.0.2',
-    now: opts.now,
+    now,
+    // 进程启动时刻默认与 now 一致(=进程刚起就写标记);慢启动场景由用例显式注入。
+    processStartedAtMs: opts.processStartedAtMs ?? (() => now().getTime()),
     isPidAlive: (pid) => (opts.alivePids ?? []).includes(pid),
     bootTimeMs: () => opts.bootTimeMs ?? null,
     warn: () => {},
@@ -305,6 +320,88 @@ describe('resolveReusedPids', () => {
     expect(resolved).toEqual([expect.objectContaining({ kind: 'still-running' })]);
     expect(resolved[0].pidReusedSince).toBeUndefined();
     expect(fs.existsSync(file)).toBe(true);
+  });
+});
+
+// issue #11838:标记在 crashReporter 初始化之后才写,慢启动时进程已经跑了几十秒。
+// startedAt 若取写标记时刻,退出报告会把存活时长报成「~0s alive」。
+describe('exit-diagnosis 存活计时(issue #11838)', () => {
+  const processStartedAtMs = Date.parse('2026-07-07T12:00:00.000Z');
+  const markerWrittenAtMs = processStartedAtMs + 21_000;
+
+  it('begin() 的 startedAt 取进程启动时刻,heartbeatAt 仍是写标记时刻', () => {
+    const store = makeStore({
+      pid: 4242,
+      now: () => new Date(markerWrittenAtMs),
+      processStartedAtMs: () => processStartedAtMs,
+    });
+    store.begin();
+
+    const m = readMarker(4242);
+    expect(m.startedAt).toBe('2026-07-07T12:00:00.000Z');
+    expect(m.heartbeatAt).toBe('2026-07-07T12:00:21.000Z');
+    expect(m.heartbeatIntervalMs).toBe(30_000);
+  });
+
+  it.each([
+    ['21 秒', 21_000],
+    // 21.8 秒的间隔只证明进程活了至少 21 个完整秒:存活下界必须向下取整,四舍五入会
+    // 报成 22 秒(维护者在 #11838 里明确要求向下取整)。
+    ['21.8 秒(仍只报 21 秒)', 21_800],
+  ])('重启读回「启动后第 %s 写标记、未等到首个周期心跳」的记录:主日志与弹窗详情都读出存活下界与心跳间隔', async (_label, gapMs) => {
+    // 上一实例:进程启动后才写标记,还没等到首个 30s 周期心跳就异常结束。
+    // 标记由生产写入口 RunMarkerStore.begin() 落盘,不是手写 JSON。
+    const markerWrittenAtMs = processStartedAtMs + gapMs;
+    const markerDir = path.join(tmpDir, 'diagnostics', 'run-markers');
+    fs.mkdirSync(markerDir, { recursive: true });
+    new RunMarkerStore({
+      dir: markerDir,
+      pid: 999999,
+      version: '0.0.2',
+      now: () => new Date(markerWrittenAtMs),
+      processStartedAtMs: () => processStartedAtMs,
+      warn: () => {},
+    }).begin();
+
+    const getPath = vi.mocked(app.getPath);
+    getPath.mockImplementation((name) =>
+      name === 'userData' ? tmpDir : path.join(tmpDir, 'crashDumps'),
+    );
+    error.mockClear();
+    const exitListeners = new Set(process.listeners('exit'));
+    // 假计时器:initStartupDiagnostics() 会起 30s 心跳 interval,真跑会在用例结束后
+    // 继续写盘(afterEach 已删掉临时目录),下面 finally 清掉它。
+    vi.useFakeTimers();
+    try {
+      // reset-modules: 模拟一次重启,重建幂等的诊断单例。
+      vi.resetModules();
+      const { initStartupDiagnostics, getPreviousRunReports } = await import('../startup-diagnostics');
+      initStartupDiagnostics();
+
+      const abnormalLine = error.mock.calls
+        .map((call) => String(call[0]))
+        .find((line) => line.includes('NO exit record'));
+      expect(abnormalLine).toContain('alive at least 21s');
+      expect(abnormalLine).toContain('heartbeat interval 30s');
+
+      const { createCrashDiagnosisService } = await import('../crash-diagnosis');
+      const service = createCrashDiagnosisService({
+        reports: getPreviousRunReports,
+        collect: vi.fn(),
+        currentRunStartedAt: Date.now(),
+      });
+      const details = service.summary()?.details ?? '';
+      expect(details).toContain('"aliveAtLeastSec":21');
+      expect(details).toContain('"heartbeatIntervalSec":30');
+    } finally {
+      for (const listener of process.listeners('exit')) {
+        if (!exitListeners.has(listener)) process.off('exit', listener);
+      }
+      vi.clearAllTimers();
+      vi.useRealTimers();
+      getPath.mockImplementation(() => os.tmpdir());
+      vi.restoreAllMocks();
+    }
   });
 });
 

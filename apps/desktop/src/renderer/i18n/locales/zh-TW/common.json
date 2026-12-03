@@ -1368,6 +1368,7 @@
   "ipcError": {
     "taskActionSourceControlOff": "發起操作的電腦已關閉遠端控制。請開啟目標任務，直接在該任務中操作。",
     "DEVICE_LINK_STANDBY": "本機另一個 Cindy 執行個體正在使用遠端連線。關閉它後，此執行個體會自動接管。",
+    "DEVICE_LINK_NOT_CONNECTED": "遠端連線尚未就緒，請檢查網路後重試。",
     "SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN": "$t(subscriptionAccounts.loginIdentityUnknown)",
     "SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH": "$t(subscriptionAccounts.loginIdentityMismatch)",
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "此 SSH 任務暫不支援切換 Harness。請選擇目前 Harness 下的模型，或使用所需 Harness 建立新的 SSH 任務。",
@@ -1845,6 +1846,7 @@
   },
   "settings": {
     "newChatDefaults": {
+      "followLast": "沿用上次選擇",
       "title": "新任務預設權限"
     },
     "imConnection": {
@@ -3651,7 +3653,13 @@
         "end": "以上是從 {{source}} 匯入的記錄",
         "endHandoff": "以上是從 {{source}} 匯入的記錄，接下來由 {{harness}} 接著做"
       },
-      "projectMenu": "匯入任務…"
+      "projectMenu": "匯入任務…",
+      "timeRangeAria": "時間範圍",
+      "timeRangeAll": "全部時間",
+      "timeRange7d": "最近 7 天",
+      "timeRange30d": "最近 30 天",
+      "quickSelect7d": "勾選最近 7 天（{{count}}）",
+      "quickSelectExistingDir": "僅選資料夾仍在的"
     },
     "connections": {
       "codex": {
@@ -7264,7 +7272,9 @@
             "title": "自動選路規則",
             "faster": "優先選擇延遲更低的路線，低延遲微差時偏好直連。",
             "thresholds": "中轉比直連快 25–50 ms 以上自動切到中轉；直連恢復至相差 15 ms 以內時切回直連。",
-            "cooldown": "常規切換間隔 30 秒防抖；目前路線大幅劣化（慢 2 倍且超 100 ms）時立即切換。",
+            "idle": "兩條路線都按閒置時測得的延遲比較；傳大檔案等忙碌時不因延遲換線。",
+            "cooldown": "連續兩次判斷一致才切換；常規切換間隔 30 秒，大幅劣化（慢 2 倍且超 100 ms）時不等間隔。",
+            "returnToRelay": "應走中轉卻因中轉短暫中斷退回直連時，約 30 秒後自動回到中轉；反覆中斷時等待逐步拉長，最長 10 分鐘。",
             "peerOverride": "若對端手動鎖定了直連或中轉，或對端版本較舊，則以對端設定或能力為準。"
           }
         },
@@ -9577,8 +9587,8 @@
         "subscribeStartTask": "可為新任務選模型",
         "subscribeStartTaskDetail": "新任務選了它提供的模型時，它會看第一則訊息，從你已連接的模型裡選一個。這個節點只在第一則訊息送出前執行一次。",
         "card": "渲染訊息卡片",
-        "cardExternalLink": "卡片內可宣告外鏈，經你確認後開啟瀏覽器",
-        "cardExternalLinkDetail": "卡片中的連結點選後會彈出確認框，你同意後才會在系統瀏覽器中開啟；僅限 http/https 網址。",
+        "cardExternalLink": "點選卡片內的外部連結會直接開啟瀏覽器",
+        "cardExternalLinkDetail": "卡片中的連結點選後會直接在系統瀏覽器中開啟；僅限 http/https 網址。",
         "notify": "可彈出系統提示（螢幕頂部的輕提示）",
         "notifyDetail": "提示內容由這個插件提供，提示上會標註它的名字；自動消失，不會打斷你的操作。",
         "badge": "可在插件入口點亮未讀提醒",
@@ -10771,6 +10781,30 @@
     },
     "navigation": {
       "unavailable": "無法開啟目標電腦的設定。請確認電腦在線上且已允許遠端控制；舊版本請先更新 Cindy。"
+    },
+    "worktreeStorage": {
+      "title": "worktree 空間",
+      "description": "管理本機專案的閒置 worktree，按需開啟自動清理。",
+      "autoCleanTitle": "自動清理閒置 worktree",
+      "autoCleanDesc": "只清理已推送或已合併、無未提交改動且無執行中任務的閒置 worktree。",
+      "idleDaysTitle": "閒置超過",
+      "idleDaysDesc": "超過設定天數未改動才會自動清理。",
+      "daysOption": "{{days}} 天",
+      "daysRecommended": "{{days}} 天（推薦）",
+      "deleteBranchesTitle": "同時刪除已合併分支",
+      "deleteBranchesDesc": "清理後順帶刪除已安全合併的 cindy/* 分支。",
+      "overviewTitle": "本機專案佔用",
+      "overviewNotScanned": "開啟時自動掃描各專案閒置 worktree。",
+      "overviewEmpty": "目前沒有閒置 worktree。",
+      "overviewSummary": "共 {{count}} 個閒置 worktree（約 {{size}}），其中 {{safeCount}} 個可安全清理（約 {{safeSize}}）。",
+      "rescan": "重新掃描",
+      "cleanAllSafe": "清理全部安全項",
+      "repoSummary": "{{idle}} 個閒置（約 {{size}}）· {{safe}} 個可安全清理（約 {{safeSize}}）",
+      "cleanRepoSafe": "清理安全項",
+      "cleanedToast": "已清理 {{count}} 個 worktree，釋放約 {{size}}",
+      "nothingCleanedToast": "沒有可安全清理的 worktree",
+      "cleanFailed": "清理 worktree 失敗",
+      "policySaveFailed": "儲存自動清理設定失敗"
     }
   },
   "remoteDevice": {
@@ -11570,7 +11604,9 @@
     "historyBackUnavailable": "沒有上一個任務",
     "historyForwardUnavailable": "沒有下一個任務",
     "minimize": "最小化",
-    "maximizeOrRestore": "最大化或還原視窗",
+    "maximize": "最大化",
+
+    "restore": "還原",
     "close": "關閉",
     "menuItems": {
       "settings": "設定",
@@ -13503,6 +13539,7 @@
         "settings": {
           "assistantComputer": "執行電腦",
           "chooseComputer": "選擇電腦",
+          "thisComputer": "本機",
           "notifications": {
             "title": "訊息通知",
             "all": "所有訊息",
@@ -13884,7 +13921,8 @@
       "bots": "訊息機器人",
       "botsNote": "匯入後，{{source}} 裡的這些機器人會停用，由夥伴接管。",
       "sourceDisabled": "原本已停用",
-      "botOwner": "主人 ID {{id}}"
+      "botOwner": "主人 ID {{id}}",
+      "loading": "正在尋找已安裝的 Agent…"
     },
     "learning": {
       "memory": "已記住：{{title}}",
@@ -16523,12 +16561,12 @@
       "moreFiles_many": "還有 {{count}} 個檔案",
       "question": "這些變更怎麼處理？",
       "noLoss": "怎麼選都不會遺失",
-      "worktree": "都不動，改用 worktree",
-      "worktreeDescription": "在獨立副本裡從 {{branch}} 開始，這裡不變",
+      "worktree": "不動主目錄，僅本次用 worktree",
+      "worktreeDescription": "基於 {{branch}} 臨時建一份副本，原目錄和預設開關都不變",
       "carryConfirm": "帶著變更切換",
       "stashConfirm": "儲存後切換",
       "startWorktree": "用 worktree 開始",
-      "remoteAutoWorktreeSub": "將在新 worktree 中基於最新程式碼開始",
+      "remoteAutoWorktreeSub": "僅本次用 worktree 從雲端最新開始，不改預設開關",
       "autoWorktreeEnabled": "已開啟 worktree，將基於 {{branch}} 開始",
       "autoWorktreeSaveFailed": "未能儲存 worktree 設定",
       "showFiles": "查看",
@@ -16548,7 +16586,8 @@
       "runningWithWorktree": "它們結束前不能切換分支。用 worktree 現在就能在獨立副本裡開始，互不影響。",
       "runningWithWorktree_one": "它結束前不能切換分支。用 worktree 現在就能在獨立副本裡開始，互不影響。",
       "runningWithWorktree_other": "它們結束前不能切換分支。用 worktree 現在就能在獨立副本裡開始，互不影響。",
-      "runningWithWorktree_many": "它們結束前不能切換分支。用 worktree 現在就能在獨立副本裡開始，互不影響。"
+      "runningWithWorktree_many": "它們結束前不能切換分支。用 worktree 現在就能在獨立副本裡開始，互不影響。",
+      "oneOffWorktreeEnabled": "僅本次改用 worktree（起點 {{branch}}），未改預設開關"
     },
     "sendDelivery": {
       "menuAria": "這條訊息的傳送方式",
@@ -16576,18 +16615,18 @@
       "checkUpdatesAria": "檢查雲端分支最新狀態",
       "openGuideAria": "不熟悉分支和 worktree？查看圖解",
       "back": "返回",
-      "worktreeTitle": "在隔離副本中執行",
-      "worktreeOnDesc": "單獨複製一份工作區，不干擾你目前目錄的檔案",
-      "worktreeOffDesc": "直接在目前專案目錄中改動，切換分支會影響本機檔案",
-      "worktreeCompareToggle": "開啟和關閉有什麼區別？",
-      "compareDirectTitle": "關閉 · 直接修改",
-      "compareIsolatedTitle": "開啟 · 隔離副本",
+      "worktreeTitle": "新建獨立副本",
+      "worktreeOnDesc": "單獨建一個副本，不動主目錄",
+      "worktreeOffDesc": "直接改主目錄，點已有 worktree 直接進入",
+      "worktreeCompareToggle": "三種模式有什麼差別？",
+      "compareDirectTitle": "主目錄",
+      "compareIsolatedTitle": "新建 worktree",
       "badgeCurrent": "目前",
       "badgeOff": "未選用",
       "badgeRecommended": "推薦",
       "compareMainDir": "主目錄",
       "compareDirectWrite": "直接寫入",
-      "compareDirectNote": "適合單任務快速改動，但同時跑兩個任務會互相覆蓋",
+      "compareDirectNote": "直接改原目錄，適合單一任務",
       "compareUntouched": "保持原樣",
       "compareTaskCopy": "任務副本",
       "compareIsolatedRun": "獨立執行",
@@ -16617,7 +16656,7 @@
       "branchSwitchReadOnly": "目前位於 {{branch}} 分支；開啟上方隔離副本後可自由挑選起始分支",
       "remoteGroupHint": "團隊最新合併版本",
       "localGroupHint": "本機已有分支",
-      "remoteOptionSub": "基於團隊已合併的最新程式碼開始",
+      "remoteOptionSub": "基於雲端最新程式碼開始",
       "footerGuideCta": "不熟悉分支與 worktree？30 秒圖解",
       "guideTitle": "分支與 worktree 小指南",
       "guideBranchTitle": "1. 什麼是「分支」？",
@@ -16631,11 +16670,45 @@
       "guideRemoteDesc": "想基於團隊已合併的最新版本開一個全新任務時選它（最省心）。",
       "guideLocalLabel": "本機分支：",
       "guideLocalDesc": "想接著你電腦上還沒上傳的改動繼續往下做時選它。",
-      "guideProHint": "熟悉 Git 的開發者可在同步狀態列點「技術詳情」隨時查看提交計數與執行命令。"
+      "guideProHint": "熟悉 Git 的開發者可在同步狀態列點「技術詳情」隨時查看提交計數與執行命令。",
+      "worktreeOneOffDesc": "僅本次任務新建副本，不改此專案的預設開關",
+      "worktreeExistingDesc": "本次將直接進入已有 worktree，不新建副本",
+      "oneOffBadge": "僅本次",
+      "oneOffDefaultUnchanged": "預設開關未變",
+      "setAsDefault": "設為預設",
+      "perProjectScopeHint": "僅對此專案記住",
+      "compareExistingTitle": "已有 worktree",
+      "compareExistingNote": "進入原目錄接著改，保留未提交改動",
+      "compareIsolatedNote": "另建獨立副本，多任務互不干擾",
+      "pillExisting": "已有 worktree",
+      "pillNew": "新建 worktree",
+      "pillOneOff": "本次 worktree",
+      "exitExistingAria": "退出 worktree，回到主目錄",
+      "exitNewAria": "關閉新建 worktree，回到主目錄",
+      "exitOneOffAria": "取消本次 worktree，回到主目錄",
+      "tooltipExisting": "將直接進入已有 worktree（{{path}}）",
+      "tooltipOneOff": "僅本次任務新建 worktree，不影響此專案預設開關",
+      "dirtySourceTitle": "該分支在已有 worktree 裡有 {{count}} 個未提交改動",
+      "dirtySourceDesc": "新建副本只帶已提交程式碼，不會帶入未提交改動。要接著改，建議直接進入原目錄。",
+      "dirtySourceEnterAction": "直接進入該 worktree",
+      "existingWorktreeGroup": "已有 worktree",
+      "existingGroupHintEnter": "點擊直接進入",
+      "existingGroupHintCopy": "點擊選為起點",
+      "badgeExistingWorktree": "已有 worktree",
+      "badgeMainDir": "主目錄",
+      "uncommittedCount": "{{count}} 個未提交",
+      "workingTreeClean": "無未提交改動",
+      "notCarriedOverShort": "新建不帶入",
+      "existingBusyHint": "這個 worktree 裡有任務在執行，要怎麼做？",
+      "useOnceNewCopy": "僅本次新建副本",
+      "enterAnyway": "仍直接進入",
+      "enteredExistingToast": "已選定進入 {{branch}} 的已有 worktree",
+      "enteredExistingDirtyToast": "已選定進入 {{branch}} 的已有 worktree（含 {{count}} 個未提交改動）",
+      "returnedToMainToast": "已回到主目錄（{{branch}}）"
     },
     "workspaceCleanup": {
-      "entrySuggestTitle": "讓 AI 整理本機分支與 worktree",
-      "entryUrgentTitle": "建議整理本機分支與 worktree",
+      "entrySuggestTitle": "清理閒置 worktree 與分支",
+      "entryUrgentTitle": "建議清理閒置 worktree",
       "entrySub": "已累計 {{cindyBranches}} 個歷史分支與 {{idleWorktrees}} 個閒置副本",
       "entrySubWithFailed": "含 {{cindyBranches}} 個歷史分支、{{idleWorktrees}} 個閒置副本及 {{failed}} 處回收殘留",
       "entryCountBadge": "{{branches}} 分支 · {{worktrees}} 閒置",
@@ -16666,7 +16739,38 @@
       "promptStepFocus": "1. 重點盤點：{{focus}}。",
       "promptStepProtect": "2. 自動排除並保護（三重核驗）：(a) Cindy 未封存活躍任務（含剛建好、乾淨且 ahead=0 的待確認任務，注意區分已結束的舊 Worker）；(b) 本機活躍行程占用的目錄（lsof/控制代碼檢查）與 .worktree-keep 目錄；(c) 關聯 OPEN/DRAFT PR 或含未提交/未合併改動的分支與副本。",
       "promptStepOutput": "3. 按「安全可清理 / 需我確認 / 活躍保護保留」三類通俗回報；數量較多時按前綴/目錄分組聚合併標出空間 Top 項，最後給出編號化的可選清理組合，等我明確回覆後再分步執行。",
-      "promptProtectedList": "4. 目前本機偵測到 {{count}} 個未封存任務占用中的 worktree 目錄，必須全部歸入「活躍保護保留」：{{paths}}。"
+      "promptProtectedList": "4. 目前本機偵測到 {{count}} 個未封存任務占用中的 worktree 目錄，必須全部歸入「活躍保護保留」：{{paths}}。",
+      "entrySubWithSize": "{{idleWorktrees}} 個閒置 worktree · 約佔 {{size}}",
+      "entryCountBadgeWithSize": "{{worktrees}} 個 · {{size}}",
+      "tabDirect": "直接清理",
+      "tabAi": "AI 盤點",
+      "scanning": "正在掃描閒置 worktree…",
+      "reclaimableLabel": "可安全回收",
+      "safeCountLabel": "安全項 {{count}} 個",
+      "apfsEstimateNote": "macOS 上磁碟佔用為估算值，共享區塊按檔案大小統計。",
+      "selectSafeOnly": "僅選安全項",
+      "clearSelection": "取消全選",
+      "groupSafe": "安全可清（{{count}}）",
+      "groupCaution": "請先確認（{{count}}）",
+      "noSafeItems": "目前沒有可安全清理的閒置 worktree。",
+      "badgeMerged": "已合併",
+      "badgeClean": "無改動",
+      "badgeDirty": "{{count}} 個未提交（請先處理）",
+      "badgeUnpushed": "{{count}} 筆未推送",
+      "badgeUnmanaged": "非 Cindy 建立",
+      "badgeResidual": "清理殘留",
+      "idleDaysLabel": "閒置 {{days}} 天",
+      "protectedSummary": "已自動保護 {{count}} 個使用中或保留的 worktree",
+      "autoPolicyOffSummary": "自動清理：關閉",
+      "autoPolicyOnSummary": "自動清理：閒置逾 {{days}} 天",
+      "autoPolicyConfigure": "設定",
+      "confirmUnpushedDesc": "包含 {{count}} 個未推送提交的 worktree。清理前會自動儲存本機還原快照，是否繼續？",
+      "confirmCleanAction": "儲存快照並清理",
+      "directCleanAction": "清理所選 {{count}} 個（約 {{size}}）",
+      "selectFirstHint": "請先勾選要清理的 worktree",
+      "directDoneToast": "已清理 {{count}} 個 worktree，釋放約 {{size}}",
+      "directNothingRemoved": "所選 worktree 目前不可自動清理",
+      "directFailed": "清理 worktree 失敗"
     }
   },
   "onboarding": {
@@ -16701,6 +16805,15 @@
       },
       "detectedLabel": "已偵測到",
       "oauthSub": "在瀏覽器開啟授權頁，登入後自動連線"
+    },
+    "homeEmptyImport": {
+      "title": "把其他工具裡最近的任務接過來繼續",
+      "desc": "在這台電腦上找到最近的外部任務，只讀匯入，不會改動原工具紀錄。",
+      "dismiss": "關閉",
+      "pick": "前往設定挑選",
+      "importRecent_other": "匯入這 {{count}} 個最近任務",
+      "started_other": "已開始在背景匯入 {{count}} 個任務",
+      "startFailed": "匯入未能啟動，可前往「設定 → 任務匯入」重試"
     }
   },
   "voiceInputOverlay": {
@@ -18789,6 +18902,17 @@
       "deleteFailed": "刪除失敗，請重試",
       "deleteUnconfirmed": "暫未確認刪除，請稍後重新整理任務列表查看",
       "archiveFailed": "歸檔失敗，請重試",
+      "offlineArchive": {
+        "queued": "已在本機歸檔，所在電腦上線後自動同步。",
+        "queuedMany": "其中 {{count}} 個任務所在電腦離線，上線後自動同步。",
+        "automationNeedsOnline": "該任務已繫結啟用中的自動化，需等所在電腦上線後再歸檔。",
+        "rejectedDirty": "「{{title}}」未歸檔：worktree 有未提交變更，需確認後再歸檔。",
+        "rejectedNewActivity": "「{{title}}」未歸檔：電腦離線期間該任務有新進展。",
+        "rejectedRunning": "「{{title}}」未歸檔：該任務正在執行中。",
+        "rejectedAttached": "「{{title}}」未歸檔：該任務正被接管或處於共享狀態。",
+        "rejectedPreflight": "「{{title}}」未歸檔：未能核驗 worktree 狀態，需手動確認後歸檔。",
+        "rejectedAutomation": "「{{title}}」未歸檔：該任務已繫結啟用中的自動化，需確認後再歸檔。"
+      },
       "unarchiveFailed": "恢復失敗，請重試",
       "archiveBlocked": {
         "running": "當前任務正在執行，請先停止後再歸檔",
@@ -24501,13 +24625,20 @@
       "body": "下面是在這台電腦的其他 AI 工具裡找到的內容。只讀取原始記錄，不會改動它們。",
       "empty": "這台電腦上沒有找到可以匯入的內容。",
       "tasksHeading": "任務",
-      "tasksHint": "勾選工具，把其中的任務接到 Cindy 接著做。",
+      "tasksHint": "勾選最近的任務或依工具批次匯入，接到 Cindy 接著做。",
       "pick": "逐個挑選",
       "started": "已開始在背景匯入，可在「設定 → 任務匯入」查看進度。",
       "startFailed": "匯入沒有開始。可在「設定 → 任務匯入」重新匯入。",
       "teammatesHeading": "夥伴",
       "teammatesHint": "把其他工具裡的 Agent 連同記憶、技能和自動化匯入成夥伴。",
-      "importTeammate": "匯入成夥伴"
+      "importTeammate": "匯入成夥伴",
+      "viewModeAria": "任務檢視模式",
+      "recentTab": "最近活躍（{{count}}）",
+      "byToolTab": "依工具全部（{{count}}）",
+      "clearSelection": "清除勾選",
+      "runningProgress": "正在背景匯入，可直接前往下一步",
+      "readySummary_other": "{{count}} 個任務已就緒，可直接繼續",
+      "buddyImported_other": "已匯入 {{count}} 位夥伴"
     },
     "finish": {
       "title": "準備好了",
@@ -24515,8 +24646,13 @@
       "modelReady": "模型已連線",
       "modelMissing": "還沒有連線模型。新建任務時可以隨時連線。",
       "importStarted": "其他工具的任務正在背景匯入",
-      "native": "你在 Claude Code、Codex 裡的技能和 MCP 可以直接使用，不需要匯入。",
-      "start": "開始第一個任務"
+      "native": "你在 Claude Code、Codex 和 Pi 裡的技能與 MCP 可以直接使用，不需要匯入。",
+      "start": "開始第一個任務",
+      "importReady_other": "已匯入 {{count}} 個任務，可直接開啟繼續",
+      "importRunning": "背景正在匯入任務（已完成 {{done}} / {{total}}）",
+      "buddyImported_other": "已從其他工具匯入 {{count}} 位夥伴",
+      "openImported": "開啟最近匯入的任務",
+      "newBlank": "新建空白任務"
     },
     "resume": {
       "label": "引導進行中 · {{step}}",
@@ -24925,7 +25061,11 @@
       "lessBusy": "其他來源正在執行任務，先用空閒的它",
       "paygFallback": "訂閱與共享暫不可用，改用按量付費來源兜底",
       "paygReserve": "按量付費來源，其餘來源不可用時再兜底",
-      "standbyQuotaNeutral": "還剩 {{left}}% 配額，{{reset}} 重設，這次沒輪到"
+      "standbyQuotaNeutral": "還剩 {{left}}% 配額，{{reset}} 重設，這次沒輪到",
+      "secondaryFallback": "主力來源暫不可用或較緊，改用備用來源",
+      "secondaryReserve": "備用層級，主力來源可用時暫不使用",
+      "tierFallback": "主力與備用來源暫不可用，改用兜底來源",
+      "tierReserve": "兜底層級，前序來源不可用時再使用"
     },
     "settings": {
       "autoSwitch": {
@@ -25010,7 +25150,17 @@
         "needOtherRoute": "再建一個路由，才能按時段改走它。"
       },
       "sourceEffortFollow": "跟隨路由",
-      "sourceEffort": "這個來源的推理強度"
+      "sourceEffort": "這個來源的推理強度",
+      "tier": "優先順序",
+      "tierAria": "「{{name}}」的優先順序",
+      "tierHint": "依「主力 → 備用 → 兜底」順序選用，同層級內依配額與負載自動分配。",
+      "tierDefault": "預設",
+      "tierFollowSource": "跟隨來源",
+      "tierOptions": {
+        "primary": "主力",
+        "secondary": "備用",
+        "fallback": "兜底"
+      }
     },
     "overview": {
       "mapTitle": "現在怎麼走",

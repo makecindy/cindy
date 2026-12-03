@@ -516,10 +516,10 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
               h: seg.sideH,
             },
           ];
-    // Keep the backing store at stage resolution (capped) so the stretched
-    // edges stay crisp without oversized allocations.
-    bgDpr = Math.min(2, window.devicePixelRatio || 1);
-    const bw = Math.round(stage.clientWidth * bgDpr),
+    // The layer is shown blurred by 16 CSS px, so a quarter-resolution backing
+    // store looks the same while each repaint moves a sixteenth of the pixels.
+    bgDpr = config.desktop ? 0.25 : Math.min(2, window.devicePixelRatio || 1);
+    const bw = Math.round(vw * bgDpr),
       bh = Math.round(vh * bgDpr);
     if (bgCanvas.width !== bw || bgCanvas.height !== bh) {
       bgCanvas.width = bw;
@@ -536,7 +536,12 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     bgAxis = "x",
     bgDpr = 1,
     bgDrawFrame = null,
-    bgLoopFrame = null;
+    bgLoopFrame = null,
+    bgDrawnAt = -Infinity,
+    bgTrailing = null;
+  // Desktop: the blurred bars need no more than this between repaints while
+  // video plays; a trailing repaint still lands the last picture.
+  const bgDesktopIntervalMs = 100;
   function drawBackground() {
     if (!bgContext || !bgRects) return;
     const useVideo =
@@ -550,8 +555,9 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     // Cursor updates can schedule a repaint while the next JPEG is loading.
     // Keep the last backdrop until the replacement has drawable pixels.
     if ((!useVideo && !image.complete) || !(sw > 0 && sh > 0)) return;
+    bgDrawnAt = performance.now();
     bgContext.setTransform(bgDpr, 0, 0, bgDpr, 0, 0);
-    bgContext.clearRect(0, 0, stage.clientWidth, stage.clientHeight);
+    bgContext.clearRect(0, 0, bgCanvas.width / bgDpr, bgCanvas.height / bgDpr);
     const horizontal = bgAxis === "x";
     const sourceLength = horizontal ? sw : sh;
     const cuts = [0, bgEdgeFraction, 1 - bgEdgeFraction, 1];
@@ -591,16 +597,32 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     const frame = video.requestVideoFrameCallback(() => {
       if (bgLoopFrame !== frame) return;
       bgLoopFrame = null;
-      drawBackground();
+      drawStreamingBackground();
       startBackgroundLoop();
     });
     bgLoopFrame = frame;
+  }
+  function drawStreamingBackground() {
+    const wait = config.desktop
+      ? bgDesktopIntervalMs - (performance.now() - bgDrawnAt)
+      : 0;
+    if (wait <= 0) {
+      clearTimeout(bgTrailing);
+      bgTrailing = null;
+      drawBackground();
+    } else if (bgTrailing === null)
+      bgTrailing = setTimeout(() => {
+        bgTrailing = null;
+        drawBackground();
+      }, wait);
   }
   // Only the streaming loop stops here; a pending one-shot draw is harmless
   // (it re-paints the preserved frame) and must survive reconnects.
   function stopBackgroundLoop() {
     if (bgLoopFrame !== null) video.cancelVideoFrameCallback?.(bgLoopFrame);
     bgLoopFrame = null;
+    clearTimeout(bgTrailing);
+    bgTrailing = null;
   }
   function clearBackground() {
     stopBackgroundLoop();
@@ -819,17 +841,10 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   }
   function render() {
     const r = layout();
-    const v = cursorViewport(0),
-      shownX = r.x + cx * r.width,
-      shownY = r.y + cy * r.height;
     shown = {
       ...r,
       stageWidth: stage.clientWidth,
-      cursorVisible:
-        shownX >= v.minX &&
-        shownX <= v.maxX &&
-        shownY >= v.minY &&
-        shownY <= v.maxY,
+      cursorBounds: cursorViewport(0),
     };
     if (config.nativeMedia && epoch)
       post({
@@ -1215,14 +1230,13 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       scrollMouse(e.key === "ArrowUp" ? -120 : 120);
     }
   });
-  function insideDesktop(p) {
-    const r = layout();
+  function insideDesktop(p, r = layout()) {
     return (
       p.x >= r.x && p.x <= r.x + r.width && p.y >= r.y && p.y <= r.y + r.height
     );
   }
-  function point(p, constrain = true) {
-    const r = layout(), x = (p.x - r.x) / r.width, y = (p.y - r.y) / r.height;
+  function point(p, constrain = true, r = layout()) {
+    const x = (p.x - r.x) / r.width, y = (p.y - r.y) / r.height;
     // Host input is bounded to the desktop. A camera gesture may start in the
     // surrounding space and must keep that actual anchor to avoid a jump.
     return { x: constrain ? clamp(x) : x, y: constrain ? clamp(y) : y };
@@ -1341,8 +1355,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     render();
     edgeFrame = requestAnimationFrame(edgePanTick);
   }
-  function trackEdgePointer(e) {
-    const p = desktopPoint(e);
+  function trackEdgePointer(p, picture) {
     if (
       !epoch ||
       desktopPan ||
@@ -1350,7 +1363,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       p.x > viewportLeft() + viewportWidth() ||
       p.y < 0 ||
       p.y > viewportHeight() ||
-      !insideDesktop(p)
+      !insideDesktop(p, picture)
     ) {
       stopEdgePan();
       return;
@@ -1610,15 +1623,15 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         pan(dx, dy);
         return;
       }
-      trackEdgePointer(e);
-      if (!control) return;
       const local = desktopPoint(e);
-      if (!heldMouse.size && !insideDesktop(local)) return;
-      const p = point(local);
+      const picture = shown ?? layout();
+      trackEdgePointer(local, picture);
+      if (!control) return;
+      if (!heldMouse.size && !insideDesktop(local, picture)) return;
+      const p = point(local, true, picture);
       cx = p.x;
       cy = p.y;
       queue({ kind: "move", x: cx, y: cy });
-      render();
       return;
     }
     if (!pointers.has(e.pointerId)) return;
@@ -1869,7 +1882,10 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   // where it was on screen, then move only as far as the new size requires.
   function keepCursorAcrossResize() {
     const before = shown;
-    if (!before?.cursorVisible) {
+    if (!before) return settlePan();
+    const bounds = before.cursorBounds;
+    const x = before.x + cx * before.width, y = before.y + cy * before.height;
+    if (x < bounds.minX || x > bounds.maxX || y < bounds.minY || y > bounds.maxY) {
       settlePan();
       return;
     }
@@ -2955,6 +2971,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       closeRtc(false);
       if (bgDrawFrame !== null) cancelAnimationFrame(bgDrawFrame);
       bgDrawFrame = null;
+      clearTimeout(bgTrailing);
+      bgTrailing = null;
       for (const cleanup of cleanups) cleanup();
     },
   };
