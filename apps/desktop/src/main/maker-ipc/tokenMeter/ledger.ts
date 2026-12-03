@@ -249,10 +249,12 @@ export class TokenMeterLedger {
       // first would grade a sample with parameters that already saw it.
       const refit = fitBefore.get(key) ?? null;
       // 系数只管内容增量；会话常量（系统提示词、工具定义）单算。
+      // body-only 续写体里没有会话常量，估计不得再叠加全上下文截距。
+      const withIntercept = !request.bodyOnly;
       const interceptSum = sessionIntercept ?? 0;
       const errorPct = this.routeErrorPct(this.routeState(key));
       const tokens = (counts: FeatureCounts): number =>
-        Math.max(0, estimateWithFit(refit, counts) + interceptSum);
+        Math.max(0, estimateWithFit(refit, counts) + (withIntercept ? interceptSum : 0));
       if (request.unchanged) {
         const value = Math.round(tokens(request.orig));
         settlements.push({

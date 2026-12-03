@@ -33,8 +33,6 @@ async function waitForMeterBypass(): Promise<void> {
 import type { ToolResultRetention } from '../../cindy-brain/toolResultRetention.js';
 import { FEATURE_PRIOR, MIN_FIT_SAMPLES } from '../tokenMeter/priors.js';
 
-
-
 /** A route whose real tokens follow a fixed composition, so a fitted model can be checked
  *  against a known answer instead of against its own output. */
 function sampleFor(counts: FeatureCounts): number {
@@ -138,9 +136,7 @@ describe('token meter features', () => {
       contents: [
         {
           role: 'user',
-          parts: [
-            { functionResponse: { name: 'read', response: { output: token } } },
-          ],
+          parts: [{ functionResponse: { name: 'read', response: { output: token } } }],
         },
       ],
     };
@@ -476,6 +472,27 @@ describe('token meter ledger', () => {
     expect(settlements).toHaveLength(2);
     expect(settlements[0]!.savedTokens).toBeGreaterThan(settlements[1]!.savedTokens);
     expect(settlements[0]!.scope).toBe('full');
+  });
+
+  it('estimates body-only follow-ups without the session intercept', () => {
+    const ledger = new TokenMeterLedger();
+    // 三条全量请求建立截距池（≥ MIN_INTERCEPT_SAMPLES）。
+    record(ledger, 0);
+    record(ledger, 0);
+    record(ledger, 0);
+    // body-only 续写体里没有会话常量。
+    record(ledger, 0, true);
+    // 带键累计快照（Pi 路径）才能校准：窗口行 ≥2 即不可证序，按设计不进训练。
+    ledger.noteTurnUsage('session-1', {
+      inputTokens: snapshotRows(['k1', 8_000], ['k2', 8_000], ['k3', 8_000], ['k4', 8_000]),
+    });
+
+    const settlements = ledger.takeSettlements('session-1');
+    expect(settlements).toHaveLength(4);
+    expect(settlements[3]!.scope).toBe('body-only');
+    // 全量请求叠加正截距（真实用量高于先验估计）；body-only 只报特征增量。
+    expect(settlements[0]!.origTokens).toBeGreaterThanOrEqual(7_000);
+    expect(settlements[3]!.origTokens).toBeLessThan(5_000);
   });
 
   it('drops the turn when the segment count does not match the recorded requests', () => {
