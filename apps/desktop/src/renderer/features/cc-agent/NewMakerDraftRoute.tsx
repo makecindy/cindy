@@ -4959,7 +4959,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const handleWtEnabledChange = useCallback(
     (enabled: boolean) => {
       if (sendInFlightRef.current || directoryRecoveryRef.current?.isSelecting()) return;
-      setWtOneOff(null);
+      if (!isDeviceLinkDraft || !enabled) setWtOneOff(null);
       setWtSkipOnceForAiCleanup(false);
       if (enabled) setWtExistingWorktree(null);
       const writeSeq = ++wtPreferenceWriteSeqRef.current;
@@ -5181,10 +5181,20 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       wtBranchPreferenceErrorRef.current = false;
       setWtBranchPreferenceError(false);
       setWtSourceBranch('');
+      setWtOneOff(null);
+      setWtExistingWorktree(null);
+      setWtSkipOnceForAiCleanup(false);
       setWtBaseRepo(baseRepo);
     },
     [effectiveDeviceLinkDeviceId, wtBaseRepo],
   );
+  // Clear draft-local ephemeral worktree overrides whenever target directory, device, SSH host, or owner changes
+  // (including external patchDraft calls like deep links, drag-drop, or plugin-engine route switches).
+  useEffect(() => {
+    setWtOneOff(null);
+    setWtExistingWorktree(null);
+    setWtSkipOnceForAiCleanup(false);
+  }, [effectiveWorkingDir, effectiveDeviceLinkDeviceId, effectiveRemoteHostId, dataOwnerId]);
   const handleWtRecoveryKeyDiscardSupportChange = useCallback((supported: boolean | null) => {
     setWtSupportsRecoveryKeyDiscard(supported);
   }, []);
@@ -5205,12 +5215,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   }, []);
   const handleWtPromoteOneOff = useCallback(() => {
     const branch = wtOneOff?.sourceBranch?.trim();
-    setWtOneOff(null);
     setWtSkipOnceForAiCleanup(false);
     setWtExistingWorktree(null);
     if (branch) handleWtSourceBranchChange(branch);
     handleWtEnabledChange(true);
-  }, [wtOneOff, handleWtSourceBranchChange, handleWtEnabledChange]);
+    if (!isDeviceLinkDraft) setWtOneOff(null);
+  }, [wtOneOff, isDeviceLinkDraft, handleWtSourceBranchChange, handleWtEnabledChange]);
   const handleWtSelectExistingWorktree = useCallback((wt: SelectedExistingWorktree | null) => {
     setWtExistingWorktree(wt);
     if (wt) {
@@ -5288,7 +5298,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       }
       const selectedWorktree = { ...wtRef.current };
       const selectedWorkingDir =
-        (selectedWorktree.existingWorktreePath || effectiveWorkingDir)?.trim() || undefined;
+        ((effectiveWorkingDir && !effectiveRemoteHostId
+          ? selectedWorktree.existingWorktreePath
+          : null) || effectiveWorkingDir)?.trim() || undefined;
       // worktree 跟着项目所在的电脑建(与内置引擎同一规则)：项目在本机时由本机主进程检出
       // (引擎在另一台电脑也一样，引擎只拿到检出后的目录)；远程控制的项目由被控端两步预创建。
       // SSH 工作区不提供插件引擎。
@@ -6031,7 +6043,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       // 混合目标创建。这里与 selectedWorkingDir 同步快照，保证整笔创建目标一致。
       const selectedWorktree = { ...wtRef.current };
       const selectedWorkingDir =
-        (selectedWorktree.existingWorktreePath || effectiveWorkingDir)?.trim() || undefined;
+        ((effectiveWorkingDir && !isRemoteProjectDraft
+          ? selectedWorktree.existingWorktreePath
+          : null) || effectiveWorkingDir)?.trim() || undefined;
       // worktree 是用户对本次 project session 的明确选择。探测、分支偏好或远端
       // recovery 能力尚未就绪时保留输入并提示；绝不能把勾选静默降级成普通 session。
       // Checkbox APPLY 是双向门：无论 ON→OFF 还是 OFF→ON，创建都必须等
@@ -7440,7 +7454,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       try {
         const selectedWorktree = { ...wtRef.current };
         const selectedWorkingDir =
-          (selectedWorktree.existingWorktreePath || effectiveWorkingDir)?.trim() || undefined;
+          ((effectiveWorkingDir && !isRemoteProjectDraft
+            ? selectedWorktree.existingWorktreePath
+            : null) || effectiveWorkingDir)?.trim() || undefined;
         // Keep Goal on the exact same worktree contract as Send.  In
         // particular, an in-flight checkbox write blocks both directions,
         // and an in-flight branch choice must settle before comparing it with
@@ -7468,7 +7484,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           }
           if (
             !selectedWorktree.branchPreferenceReady ||
-            wtBranchPreferenceErrorRef.current ||
+            (!selectedWorktree.oneOff && wtBranchPreferenceErrorRef.current) ||
             (isDeviceLinkDraft && selectedWorktree.supportsRecoveryKeyDiscard !== true)
           ) {
             throw new Error(t('ccAgent.draft.deviceStillLoading'));

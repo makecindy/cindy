@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   AlertTriangle,
@@ -900,11 +900,12 @@ export function WorkspaceCleanupPane({
   const supportsDirect =
     !deviceId &&
     !!baseRepo &&
-    summary.idleWorktreeCount > 0 &&
     typeof window.electronAPI?.worktreeCleanupCandidates === 'function' &&
     typeof window.electronAPI?.worktreeCleanupIdle === 'function';
 
-  const [mode, setMode] = useState<'direct' | 'ai'>(supportsDirect ? 'direct' : 'ai');
+  const [mode, setMode] = useState<'direct' | 'ai'>(
+    supportsDirect && summary.idleWorktreeCount > 0 ? 'direct' : 'ai',
+  );
   const [scopes, setScopes] = useState<BranchCleanupFocusScopes>({
     merged: true,
     worktrees: true,
@@ -921,22 +922,36 @@ export function WorkspaceCleanupPane({
   const [cleaning, setCleaning] = useState(false);
   const [confirmingUnpushed, setConfirmingUnpushed] = useState(false);
   const [doneBanner, setDoneBanner] = useState<{ count: number; bytes: number } | null>(null);
+  const loadSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const loadCandidates = useCallback(async () => {
     if (!supportsDirect || !baseRepo) return;
+    const seq = ++loadSeqRef.current;
     setLoadingCandidates(true);
     try {
       const [res, policy] = await Promise.all([
         window.electronAPI.worktreeCleanupCandidates!({ baseRepo }),
         window.electronAPI.worktreeGetAutoCleanupPolicy?.().catch(() => null) ?? Promise.resolve(null),
       ]);
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setCandidatesData(res);
       setSelectedPaths(new Set(res.items.filter((i) => i.category === 'safe').map((i) => i.path)));
       if (policy) setAutoPolicy(policy);
     } catch {
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setCandidatesData(null);
     } finally {
-      setLoadingCandidates(false);
+      if (mountedRef.current && seq === loadSeqRef.current) {
+        setLoadingCandidates(false);
+      }
     }
   }, [supportsDirect, baseRepo]);
 
@@ -1136,8 +1151,7 @@ export function WorkspaceCleanupPane({
                   {safeItems.length > 0 ? (
                     <div className="space-y-1">
                       <div className="flex items-center justify-between px-0.5 text-11 font-medium text-[var(--text-tertiary)]">
-                        <span>{t('newChat.workspaceCleanup.groupSafe')}</span>
-                        <span>{safeItems.length}</span>
+                        <span>{t('newChat.workspaceCleanup.groupSafe', { count: safeItems.length })}</span>
                       </div>
                       {safeItems.map((item) => {
                         const checked = selectedPaths.has(item.path);
@@ -1189,8 +1203,7 @@ export function WorkspaceCleanupPane({
                   {cautionItems.length > 0 && (
                     <div className="space-y-1">
                       <div className="flex items-center justify-between px-0.5 text-11 font-medium text-[var(--text-tertiary)]">
-                        <span>{t('newChat.workspaceCleanup.groupCaution')}</span>
-                        <span>{cautionItems.length}</span>
+                        <span>{t('newChat.workspaceCleanup.groupCaution', { count: cautionItems.length })}</span>
                       </div>
                       {cautionItems.map((item) => {
                         const selectable = isRowSelectable(item);
@@ -1313,29 +1326,27 @@ export function WorkspaceCleanupPane({
                             aria-label={t('settings.worktreeStorage.autoCleanTitle')}
                           />
                         </div>
-                        {autoPolicy.enabled && (
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-11 text-[var(--text-secondary)]">
-                              {t('settings.worktreeStorage.idleDaysTitle')}
-                            </span>
-                            <Select
-                              size="compact"
-                              width="xs"
-                              label={t('settings.worktreeStorage.idleDaysTitle')}
-                              value={String(autoPolicy.idleDays)}
-                              onValueChange={(val) =>
-                                void handleUpdateAutoPolicy({ idleDays: Number(val) as WorktreeAutoCleanupDays })
-                              }
-                              options={WORKTREE_AUTO_CLEANUP_DAYS_OPTIONS.map((days) => ({
-                                value: String(days),
-                                label:
-                                  days === 14
-                                    ? t('settings.worktreeStorage.daysRecommended', { days })
-                                    : t('settings.worktreeStorage.daysOption', { days }),
-                              }))}
-                            />
-                          </div>
-                        )}
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-11 text-[var(--text-secondary)]">
+                            {t('settings.worktreeStorage.idleDaysTitle')}
+                          </span>
+                          <Select
+                            size="compact"
+                            width="xs"
+                            label={t('settings.worktreeStorage.idleDaysTitle')}
+                            value={String(autoPolicy.idleDays)}
+                            onValueChange={(val) =>
+                              void handleUpdateAutoPolicy({ idleDays: Number(val) as WorktreeAutoCleanupDays })
+                            }
+                            options={WORKTREE_AUTO_CLEANUP_DAYS_OPTIONS.map((days) => ({
+                              value: String(days),
+                              label:
+                                days === 14
+                                  ? t('settings.worktreeStorage.daysRecommended', { days })
+                                  : t('settings.worktreeStorage.daysOption', { days }),
+                            }))}
+                          />
+                        </div>
                       </div>
                     )}
                   </div>
@@ -1344,7 +1355,9 @@ export function WorkspaceCleanupPane({
                 {confirmingUnpushed ? (
                   <div className="space-y-2 rounded-xl border border-[var(--border-default)] bg-[var(--warning-bg-soft)] p-2.5">
                     <p className="text-11 leading-[1.4] text-[var(--text-primary)]">
-                      {t('newChat.workspaceCleanup.confirmUnpushedDesc')}
+                      {t('newChat.workspaceCleanup.confirmUnpushedDesc', {
+                        count: selectedItems.filter((i) => i.unpushedCommits > 0).length,
+                      })}
                     </p>
                     <div className="flex items-center justify-end gap-1.5">
                       <Button compact size="sm" variant="secondary" onClick={() => setConfirmingUnpushed(false)}>

@@ -17,6 +17,7 @@ export async function checkDraftBranchBeforeStart({
     confirmedIneligible: boolean | null;
     baseRepo: string | null;
     branchPreferenceReady: boolean;
+    existingWorktreePath?: string | null;
   };
 }): Promise<
   | 'ccAgent.draft.deviceStillLoading'
@@ -50,6 +51,11 @@ export async function checkDraftBranchBeforeStart({
   // Hidden branch controls do not apply to non-Git directories, machines without Git
   // (unless a Git repo was previously confirmed on this page), or existing worktrees.
   if (!current.gitInstalled) return worktree.baseRepo ? 'ccAgent.draft.branchCheckFailed' : null;
+  // When entering an explicit existing linked worktree, fail closed if the directory vanished
+  // (detectCwd returns isGitRepo: false on ENOENT) instead of starting in a deleted folder.
+  if (worktree.existingWorktreePath) {
+    return current.isGitRepo && current.isInsideWorktree ? null : 'ccAgent.draft.branchCheckFailed';
+  }
   if (!current.isGitRepo || current.isInsideWorktree) return null;
   const normalize = (branch?: string) =>
     !branch?.trim() || branch.trim() === 'HEAD' ? 'HEAD' : branch.trim();

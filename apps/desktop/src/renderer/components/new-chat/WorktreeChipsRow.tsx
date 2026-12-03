@@ -7,12 +7,13 @@ import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
  * 2026-07-29 用户裁决(对齐 Claude Code):分支与 worktree 合并为**一个** pill——
  * 左半分支区、竖分隔线、右半 checkbox + "worktree",两个点击区各管各的。
  *
- * 状态不变量:**勾选状态只属于用户**——
- *   - 系统/环境因素(切项目、探测结果、播种)永远不改 checkbox;资格不满足只是
+ * 状态不变量:**持久勾选状态只属于用户显式操作**——
+ *   - 系统/环境因素(切项目、探测结果、播种)永远不改持久开关;资格不满足只是
  *     在 OFF 时禁用开启;
- *   - 用户切换开关、点击「用 worktree 开始」/「都不动，改用 worktree」、或在主目录不可原地切分支
- *     (busy / operation / occupied) 时直接点选列表里的其它分支，均写入同一勾选记忆;
- *   - 主目录可切且未勾时，选分支只切换主目录，不写源分支记忆、不联动开关。
+ *   - 只有用户显式切换开关或点击「设为默认」时，才写入持久化开关（本机按项目独立记住）;
+ *   - 主目录受阻(busy / operation / occupied)或脏改动选择 worktree 时，只进入草稿级
+ *     「仅本次新建 worktree」临时态，绝不污染持久化默认开关；
+ *   - 已有 linked worktree 的分支默认直接进入原目录，保留未提交改动，不重复创建副本。
  *
  * 2026-08-07 用户裁决(取代 2026-07-29「已 ON 保留关闭入口 + fail-closed」形态):
  * 勾选记忆**只对具备 worktree 资格的目录生效**——
@@ -622,6 +623,17 @@ export function WorktreeChipsRow({
       t,
     ],
   );
+  // Reconcile selected existing worktree if it disappears after direct cleanup or external removal.
+  useEffect(() => {
+    if (!effectiveExistingWorktree || !checkout.status) return;
+    const stillPresent = checkout.status.linkedWorktrees?.some(
+      (wt) => wt.path === effectiveExistingWorktree.path,
+    );
+    if (!stillPresent) {
+      setExistingWorktreeSelection(null);
+    }
+  }, [checkout.status, effectiveExistingWorktree, setExistingWorktreeSelection]);
+
   const branchWorktree = showBranchChip ? (
     <>
       <div className="min-w-0">
@@ -644,6 +656,7 @@ export function WorktreeChipsRow({
           branchInteractive={branchInteractive}
           checkoutBusy={checkout.busy}
           checkboxDisabled={switchDisabled || checkout.busy}
+          exitDisabled={disabled || checkout.busy || preferenceSaving}
           cantUseReason={cantUseReason ?? undefined}
           onPick={handleBranchPick}
           onSelectExistingWorktree={(wt) => {
@@ -658,7 +671,7 @@ export function WorktreeChipsRow({
                   : t('newChat.workspaceCapsule.enteredExistingToast', { branch: wt.branch }),
                 { duration: 3500 },
               );
-            } else {
+            } else if (!enabled) {
               toast.info(t('newChat.workspaceCapsule.returnedToMainToast', { branch: actualBranch }));
             }
           }}
@@ -904,6 +917,7 @@ export function BranchWorktreeChip({
   branchInteractive,
   checkoutBusy = false,
   checkboxDisabled,
+  exitDisabled = false,
   cantUseReason,
   onPick,
   onSelectExistingWorktree,
@@ -958,6 +972,7 @@ export function BranchWorktreeChip({
   /** Preserve the chevron slot while checkout temporarily disables the menu. */
   checkoutBusy?: boolean;
   checkboxDisabled?: boolean;
+  exitDisabled?: boolean;
   cantUseReason?: string;
   onPick: (branch: string) => void;
   onSelectExistingWorktree?: (wt: SelectedExistingWorktree | null) => void;
@@ -1338,11 +1353,12 @@ export function BranchWorktreeChip({
 
   const canExitMode =
     !checkoutBusy &&
+    !exitDisabled &&
     (capsuleMode === 'existing'
       ? !!onSelectExistingWorktree
       : capsuleMode === 'oneoff'
         ? !!onCancelOneOff
-        : capsuleMode === 'new');
+        : capsuleMode === 'new' && !checkboxDisabled);
 
   const exitTooltipText =
     capsuleMode === 'existing'
@@ -1801,7 +1817,7 @@ export function BranchWorktreeChip({
                           : effectiveNewCopyMode &&
                             normalizeLocalBranch(branchLabel) === normalizeLocalBranch(wt.branch);
                         const isRunning = wt.sessions.some((s) => s.running);
-                        const dirtyCount = wt.dirtyFiles ?? 0;
+                        const dirtyFiles = wt.dirtyFiles;
                         const shortPath = formatShortWorktreePath(baseRepo, wt.path);
                         const showBusyChoice = !effectiveNewCopyMode && busyChoicePath === wt.path;
 
@@ -1842,18 +1858,22 @@ export function BranchWorktreeChip({
                                   <span className="max-w-[160px] truncate font-mono" title={wt.path}>
                                     {shortPath}
                                   </span>
-                                  <span>·</span>
-                                  {dirtyCount > 0 ? (
-                                    <span className="text-[var(--warning-fg)]">
-                                      {t('newChat.workspaceCapsule.uncommittedCount', {
-                                        count: dirtyCount,
-                                      })}
-                                      {effectiveNewCopyMode
-                                        ? ` · ${t('newChat.workspaceCapsule.notCarriedOverShort')}`
-                                        : ''}
-                                    </span>
-                                  ) : (
-                                    <span>{t('newChat.workspaceCapsule.workingTreeClean')}</span>
+                                  {dirtyFiles !== undefined && (
+                                    <>
+                                      <span>·</span>
+                                      {dirtyFiles > 0 ? (
+                                        <span className="text-[var(--warning-fg)]">
+                                          {t('newChat.workspaceCapsule.uncommittedCount', {
+                                            count: dirtyFiles,
+                                          })}
+                                          {effectiveNewCopyMode
+                                            ? ` · ${t('newChat.workspaceCapsule.notCarriedOverShort')}`
+                                            : ''}
+                                        </span>
+                                      ) : (
+                                        <span>{t('newChat.workspaceCapsule.workingTreeClean')}</span>
+                                      )}
+                                    </>
                                   )}
                                 </div>
                               </div>

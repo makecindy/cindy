@@ -350,8 +350,9 @@ export function normalizeWorktreeProjectKey(repoOrCwd: string | null | undefined
   if (typeof repoOrCwd !== 'string') return null;
   const trimmed = repoOrCwd.trim();
   if (!trimmed) return null;
-  const stripped = trimmed.replace(/[\\/]+$/, '');
-  const canonical = stripped || trimmed;
+  const normalizedSlashes = trimmed.replace(/\\/g, '/');
+  const stripped = normalizedSlashes.replace(/\/+$/, '');
+  const canonical = stripped || normalizedSlashes;
   return /^[A-Za-z]:/.test(canonical) ? canonical.toLowerCase() : canonical;
 }
 
@@ -1179,8 +1180,7 @@ export function setProjectWorktreePreference(repoOrCwd: string, enabled: boolean
   const stored = typeof window !== 'undefined' ? readStoredDraftRecord() : undefined;
   const storedMap = stored ? sanitizeWorktreeEnabledByProject(stored.worktreeEnabledByProject) : {};
   const mergedMap: Record<string, boolean> = {
-    ...(currentDraft.worktreeEnabledByProject ?? {}),
-    ...storedMap,
+    ...(stored ? storedMap : (currentDraft.worktreeEnabledByProject ?? {})),
     [key]: flag,
   };
   // Cap map size by dropping oldest inserted keys first.

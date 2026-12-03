@@ -41,7 +41,7 @@ export interface WorktreeCleanupCandidate {
   hasKeepSentinel: boolean;
   failedRecycle: boolean;
   idleDays: number;
-  protectedReason?: 'running-session' | 'active-session' | 'keep-sentinel';
+  protectedReason?: 'running-session' | 'active-session' | 'keep-sentinel' | 'locked';
 }
 
 export interface WorktreeCleanupCandidatesRequest {
@@ -70,6 +70,7 @@ export type WorktreeDirectCleanupSkipReason =
   | 'not-managed'
   | 'active-session'
   | 'keep-sentinel'
+  | 'locked'
   | 'dirty'
   | 'unpushed'
   | 'missing'

@@ -18,6 +18,7 @@ import {
   listWorktreeCleanupCandidates,
   listWorktreeStorageOverview,
   runIdleWorktreeAutoCleanupIfEnabled,
+  scheduleIdleWorktreeAutoCleanupAfterPolicyChange,
   setWorktreeAutoCleanupPolicy,
 } from './idleWorktreeCleanup';
 import { WORKTREE_AUTO_CLEANUP_DAYS_OPTIONS } from '../../shared/worktreeWorkspaceClutter';
@@ -193,9 +194,7 @@ export function registerWorktreeIpc(
       patch.deleteMergedBranches = body.deleteMergedBranches;
     }
     const updated = setWorktreeAutoCleanupPolicy(patch);
-    if (updated.enabled) {
-      void runIdleWorktreeAutoCleanupIfEnabled().catch(() => undefined);
-    }
+    scheduleIdleWorktreeAutoCleanupAfterPolicyChange();
     return updated;
   });
 

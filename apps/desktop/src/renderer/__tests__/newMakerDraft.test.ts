@@ -2677,5 +2677,9 @@ describe('applyPluginEngineDraftRoute', () => {
     const raw = memStorage.getItem(store.__STORAGE_KEY);
     onStorage?.({ key: store.__STORAGE_KEY, newValue: raw } as StorageEvent);
     expect(store.resolveProjectWorktreeEnabled(store.getDraft(), '/repo/alpha')).toBe(false);
+
+    // Windows drive-letter paths normalize slashes and case identically.
+    store.setProjectWorktreePreference('C:\\Work\\MyRepo\\', true);
+    expect(store.resolveProjectWorktreeEnabled(store.getDraft(), 'c:/work/myrepo')).toBe(true);
   });
 });

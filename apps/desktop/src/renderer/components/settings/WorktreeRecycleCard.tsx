@@ -57,25 +57,40 @@ export function WorktreeRecycleCard() {
   const [overview, setOverview] = useState<WorktreeStorageOverviewResponse | null>(null);
   const [cleaningRepo, setCleaningRepo] = useState<string | null>(null);
   const overviewBusy = useRef(false);
+  const governanceQueued = useRef(false);
+  const policyWriteEpoch = useRef(0);
 
   const refreshGovernance = useCallback(async (): Promise<void> => {
     const api = window.electronAPI;
     if (!api) return;
-    if (overviewBusy.current) return;
+    if (overviewBusy.current) {
+      governanceQueued.current = true;
+      return;
+    }
     overviewBusy.current = true;
+    const epochAtStart = policyWriteEpoch.current;
     try {
-      const [nextPolicy, nextOverview] = await Promise.all([
+      const policyPromise =
         typeof api.worktreeGetAutoCleanupPolicy === 'function'
-          ? api.worktreeGetAutoCleanupPolicy().catch(() => null)
-          : Promise.resolve(null),
+          ? api.worktreeGetAutoCleanupPolicy().then((nextPolicy) => {
+              if (nextPolicy && policyWriteEpoch.current === epochAtStart) {
+                setPolicy(nextPolicy);
+              }
+            }).catch(() => undefined)
+          : Promise.resolve();
+      const overviewPromise =
         typeof api.worktreeStorageOverview === 'function'
-          ? api.worktreeStorageOverview().catch(() => null)
-          : Promise.resolve(null),
-      ]);
-      if (nextPolicy) setPolicy(nextPolicy);
-      if (nextOverview) setOverview(nextOverview);
+          ? api.worktreeStorageOverview().then((nextOverview) => {
+              if (nextOverview) setOverview(nextOverview);
+            }).catch(() => undefined)
+          : Promise.resolve();
+      await Promise.all([policyPromise, overviewPromise]);
     } finally {
       overviewBusy.current = false;
+      if (governanceQueued.current) {
+        governanceQueued.current = false;
+        void refreshGovernance();
+      }
     }
   }, []);
 
@@ -83,9 +98,12 @@ export function WorktreeRecycleCard() {
     async (patch: Partial<Pick<WorktreeAutoCleanupPolicy, 'enabled' | 'idleDays' | 'deleteMergedBranches'>>) => {
       const setter = window.electronAPI?.worktreeSetAutoCleanupPolicy;
       if (typeof setter !== 'function') return;
+      const writeEpoch = ++policyWriteEpoch.current;
       try {
         const next = await setter(patch);
-        setPolicy(next);
+        if (policyWriteEpoch.current === writeEpoch) {
+          setPolicy(next);
+        }
       } catch {
         toast.error(t('settings.worktreeStorage.policySaveFailed'));
       }
@@ -330,14 +348,13 @@ export function WorktreeRecycleCard() {
           <SettingsRow
             title={t('settings.worktreeStorage.idleDaysTitle')}
             hint={t('settings.worktreeStorage.idleDaysDesc')}
-            disabled={!policy.enabled}
             trailing={
               <Select
                 data-setting-id={worktreeRecycleCardSettings.worktreeStorageAutoClean.id}
                 size="compact"
                 width="xs"
                 label={t('settings.worktreeStorage.idleDaysTitle')}
-                disabled={!hasGovernanceApi || !policy.enabled}
+                disabled={!hasGovernanceApi}
                 value={String(policy.idleDays)}
                 onValueChange={(val) =>
                   void updatePolicy({ idleDays: Number(val) as WorktreeAutoCleanupDays })
@@ -355,13 +372,12 @@ export function WorktreeRecycleCard() {
           <SettingsRow
             title={t('settings.worktreeStorage.deleteBranchesTitle')}
             hint={t('settings.worktreeStorage.deleteBranchesDesc')}
-            disabled={!policy.enabled}
             trailing={
               <Switch
                 data-setting-id={worktreeRecycleCardSettings.worktreeStorageAutoClean.id}
                 data-testid="settings-worktree-delete-branches-switch"
                 checked={policy.deleteMergedBranches}
-                disabled={!hasGovernanceApi || !policy.enabled}
+                disabled={!hasGovernanceApi}
                 onCheckedChange={(checked) => void updatePolicy({ deleteMergedBranches: checked })}
                 aria-label={t('settings.worktreeStorage.deleteBranchesTitle')}
               />
@@ -385,6 +401,11 @@ export function WorktreeRecycleCard() {
                           safeSize: formatBytes(overview.safeReclaimableBytes),
                         })}
                 </p>
+                {overview?.isMacOs && totalIdleCount > 0 && (
+                  <p className="mt-0.5 text-11 leading-[1.4] text-[var(--text-tertiary)]">
+                    {t('newChat.workspaceCleanup.apfsEstimateNote')}
+                  </p>
+                )}
               </div>
               <div className="flex shrink-0 items-center gap-2">
                 <Button

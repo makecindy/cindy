@@ -252,11 +252,18 @@ export function createCheckoutService(
         .map(async (block) => {
           const fields = block.split('\0');
           const dir = fields.find((x) => x.startsWith('worktree '))!.slice(9);
-          // A prunable checkout still occupies its branch, but has no running sessions.
+          // A prunable checkout still occupies its branch, but has no running sessions and cannot be entered directly.
+          const prunable = fields.some((x) => x === 'prunable' || x.startsWith('prunable '));
           const physical = await fs.realpath(dir).catch(() => path.resolve(dir));
+          const existsAsDir = !prunable && await fs.lstat(physical).then(
+            (st) => st.isDirectory() && !st.isSymbolicLink(),
+            () => false,
+          );
           return {
             dir: physical,
             branch: fields.find((x) => x.startsWith('branch refs/heads/'))?.slice(18),
+            prunable,
+            existsAsDir,
           };
         }),
     );
@@ -427,7 +434,8 @@ export function createCheckoutService(
     const sessions: CheckoutSession[] = sessionsByDir.get(repo) ?? [];
     // Probe linked worktree dirty counts only during general status refresh (when target is
     // absent) so switch/preflight mutations stay fast and deterministic.
-    const linkedTreeCandidates = trees.filter((t) => t.dir !== repo && t.branch);
+    // Exclude prunable/missing directories so users are never offered a nonexistent worktree.
+    const linkedTreeCandidates = trees.filter((t) => t.dir !== repo && t.branch && t.existsAsDir);
     let linkedWorktrees: LinkedWorktreeInfo[] | undefined;
     if (linkedTreeCandidates.length > 0) {
       const dirtyCounts = new Map<string, number>();
