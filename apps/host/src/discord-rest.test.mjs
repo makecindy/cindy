@@ -30,15 +30,22 @@ test('Host Discord distinguishes REST redirects from CONNECT refusals without re
     }
     return stream;
   });
-  async function finishLogStreams() {
-    await Promise.all(logStreams.map(stream => {
-      if (!stream.writableEnded) stream.end();
-      return finished(stream, { cleanup: true });
+  async function settleLogStreams() {
+    const results = await Promise.allSettled(logStreams.map(stream => {
+      // Observe a write error at close, after the file descriptor is released.
+      const completion = finished(stream, { cleanup: true, error: false });
+      if (!stream.writableEnded && !stream.destroyed) stream.end();
+      return completion;
     }));
+    return results.find(result => result.status === 'rejected');
   }
   t.after(async () => {
-    await finishLogStreams();
-    await rm(profileDir, { recursive: true, force: true });
+    const failure = await settleLogStreams();
+    try {
+      await rm(profileDir, { recursive: true, force: true });
+    } finally {
+      if (failure) throw failure.reason;
+    }
   });
   await mkdir(ownerRoot);
   initLogger({ logDir, level: 'debug', isPackaged: true, version: 'discord-rest-fixture' });
@@ -142,7 +149,8 @@ test('Host Discord distinguishes REST redirects from CONNECT refusals without re
     await platform.close();
   }
 
-  await finishLogStreams();
+  const failure = await settleLogStreams();
+  if (failure) throw failure.reason;
   const mainLogs = new Set(logStreams.map(stream => stream.path).filter(file =>
     /^main-.*[.]log$/.test(path.basename(file))));
   const log = (await Promise.all([...mainLogs].map(file => readFile(file, 'utf8')))).join('\n');
