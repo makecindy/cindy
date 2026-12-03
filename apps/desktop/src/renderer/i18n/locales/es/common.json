@@ -19143,6 +19143,17 @@
       "deleteFailed": "No se pudo eliminar. Vuelve a intentarlo",
       "deleteUnconfirmed": "Aún no se ha confirmado la eliminación. Actualiza la lista de tareas más tarde para comprobarlo.",
       "archiveFailed": "No se pudo archivar. Vuelve a intentarlo",
+      "offlineArchive": {
+        "queued": "Archivada en este ordenador. Se sincronizará cuando su ordenador vuelva a estar en línea.",
+        "queuedMany": "{{count}} de ellas están en un ordenador sin conexión y se sincronizarán cuando vuelva a estar en línea.",
+        "automationNeedsOnline": "Esta tarea está vinculada a una automatización activa. Archívala cuando su ordenador vuelva a estar en línea.",
+        "rejectedDirty": "«{{title}}» no se archivó: hay cambios sin confirmar en su worktree que requieren confirmación.",
+        "rejectedNewActivity": "«{{title}}» no se archivó: hubo actividad nueva mientras su ordenador estaba sin conexión.",
+        "rejectedRunning": "«{{title}}» no se archivó: la tarea está en ejecución.",
+        "rejectedAttached": "«{{title}}» no se archivó: la tarea está conectada o compartida.",
+        "rejectedPreflight": "«{{title}}» no se archivó: no se pudo verificar su worktree. Vuelve a archivarla para confirmar.",
+        "rejectedAutomation": "«{{title}}» no se archivó: está vinculada a una automatización activa. Vuelve a archivarla para confirmar."
+      },
       "unarchiveFailed": "No se pudo restaurar. Vuelve a intentarlo",
       "archiveBlocked": {
         "running": "La sesión actual está en ejecución. Detenla antes de archivarla",

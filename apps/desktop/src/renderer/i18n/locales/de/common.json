@@ -18965,6 +18965,17 @@
       "deleteFailed": "Löschen fehlgeschlagen, bitte erneut versuchen",
       "deleteUnconfirmed": "Die Löschung wurde noch nicht bestätigt. Aktualisiere die Aufgabenliste später, um den Status zu prüfen.",
       "archiveFailed": "Archivieren fehlgeschlagen, bitte erneut versuchen",
+      "offlineArchive": {
+        "queued": "Auf diesem Computer archiviert. Wird synchronisiert, sobald sein Computer wieder online ist.",
+        "queuedMany": "{{count}} davon liegen auf einem Offline-Computer und werden synchronisiert, sobald er wieder online ist.",
+        "automationNeedsOnline": "Diese Aufgabe ist mit einer aktiven Automatisierung verknüpft. Archiviere sie, wenn ihr Computer wieder online ist.",
+        "rejectedDirty": "„{{title}}“ wurde nicht archiviert: Nicht committete Änderungen im Worktree müssen zuerst bestätigt werden.",
+        "rejectedNewActivity": "„{{title}}“ wurde nicht archiviert: Während der Offline-Zeit gab es neue Aktivität.",
+        "rejectedRunning": "„{{title}}“ wurde nicht archiviert: Die Aufgabe wird derzeit ausgeführt.",
+        "rejectedAttached": "„{{title}}“ wurde nicht archiviert: Die Aufgabe ist verbunden oder wird geteilt.",
+        "rejectedPreflight": "„{{title}}“ wurde nicht archiviert: Der Worktree konnte nicht geprüft werden. Archiviere sie erneut, um zu bestätigen.",
+        "rejectedAutomation": "„{{title}}“ wurde nicht archiviert: Sie ist mit einer aktiven Automatisierung verknüpft. Archiviere sie erneut, um zu bestätigen."
+      },
       "unarchiveFailed": "Wiederherstellen fehlgeschlagen, bitte erneut versuchen",
       "archiveBlocked": {
         "running": "Die aktuelle Sitzung läuft. Beende sie vor dem Archivieren.",

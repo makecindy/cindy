@@ -18963,6 +18963,17 @@
       "deleteFailed": "Delete failed. Try again.",
       "deleteUnconfirmed": "Deletion has not been confirmed yet. Refresh the task list later to check.",
       "archiveFailed": "Archive failed. Try again.",
+      "offlineArchive": {
+        "queued": "Archived on this computer. It will sync when its computer is back online.",
+        "queuedMany": "{{count}} of them are on an offline computer and will sync when it is back online.",
+        "automationNeedsOnline": "This task is linked to an active automation. Archive it after its computer is back online.",
+        "rejectedDirty": "“{{title}}” was not archived: uncommitted changes in its worktree need confirmation first.",
+        "rejectedNewActivity": "“{{title}}” was not archived: new activity arrived on its computer while offline.",
+        "rejectedRunning": "“{{title}}” was not archived: the task is currently running.",
+        "rejectedAttached": "“{{title}}” was not archived: the task is currently attached or shared.",
+        "rejectedPreflight": "“{{title}}” was not archived: could not verify its worktree. Archive it again to confirm.",
+        "rejectedAutomation": "“{{title}}” was not archived: it is linked to an active automation. Archive it again to confirm."
+      },
       "unarchiveFailed": "Restore failed. Try again.",
       "archiveBlocked": {
         "running": "This session is running. Stop it before archiving.",

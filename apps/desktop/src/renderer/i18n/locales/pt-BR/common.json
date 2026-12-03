@@ -19143,6 +19143,17 @@
       "deleteFailed": "Falha ao excluir. Tente novamente",
       "deleteUnconfirmed": "A exclusão ainda não foi confirmada. Atualize a lista de tarefas mais tarde para verificar.",
       "archiveFailed": "Falha ao arquivar. Tente novamente",
+      "offlineArchive": {
+        "queued": "Arquivada neste computador. Será sincronizada quando o computador dela voltar a ficar online.",
+        "queuedMany": "{{count}} delas estão em um computador offline e serão sincronizadas quando ele voltar a ficar online.",
+        "automationNeedsOnline": "Esta tarefa está vinculada a uma automação ativa. Arquive-a quando o computador dela voltar a ficar online.",
+        "rejectedDirty": "“{{title}}” não foi arquivada: há alterações não confirmadas no worktree que precisam de confirmação.",
+        "rejectedNewActivity": "“{{title}}” não foi arquivada: houve nova atividade enquanto o computador estava offline.",
+        "rejectedRunning": "“{{title}}” não foi arquivada: a tarefa está em execução.",
+        "rejectedAttached": "“{{title}}” não foi arquivada: a tarefa está conectada ou compartilhada.",
+        "rejectedPreflight": "“{{title}}” não foi arquivada: não foi possível verificar o worktree. Arquive novamente para confirmar.",
+        "rejectedAutomation": "“{{title}}” não foi arquivada: está vinculada a uma automação ativa. Arquive novamente para confirmar."
+      },
       "unarchiveFailed": "Falha ao restaurar. Tente novamente",
       "archiveBlocked": {
         "running": "A sessão atual está em execução. Pare-a antes de arquivar",

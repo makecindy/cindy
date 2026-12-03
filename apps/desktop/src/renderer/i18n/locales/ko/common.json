@@ -18881,6 +18881,17 @@
       "deleteFailed": "삭제 실패, 다시 시도하세요",
       "deleteUnconfirmed": "아직 삭제를 확인하지 못했어요. 잠시 후 세션 목록을 새로고침해 확인해 주세요.",
       "archiveFailed": "보관 실패, 다시 시도하세요",
+      "offlineArchive": {
+        "queued": "이 컴퓨터에서 보관했습니다. 해당 컴퓨터가 다시 온라인이 되면 동기화됩니다.",
+        "queuedMany": "그중 {{count}}개는 오프라인 컴퓨터에 있으며, 다시 온라인이 되면 동기화됩니다.",
+        "automationNeedsOnline": "이 작업은 활성 자동화에 연결되어 있습니다. 해당 컴퓨터가 다시 온라인이 된 뒤 보관하세요.",
+        "rejectedDirty": "“{{title}}”을(를) 보관하지 않았습니다: worktree에 커밋되지 않은 변경 사항이 있어 확인이 필요합니다.",
+        "rejectedNewActivity": "“{{title}}”을(를) 보관하지 않았습니다: 오프라인 동안 이 작업에 새 활동이 있었습니다.",
+        "rejectedRunning": "“{{title}}”을(를) 보관하지 않았습니다: 작업이 현재 실행 중입니다.",
+        "rejectedAttached": "“{{title}}”을(를) 보관하지 않았습니다: 작업이 연결되어 있거나 공유 중입니다.",
+        "rejectedPreflight": "“{{title}}”을(를) 보관하지 않았습니다: worktree 상태를 확인할 수 없습니다. 다시 보관해 확인하세요.",
+        "rejectedAutomation": "“{{title}}”을(를) 보관하지 않았습니다: 활성 자동화에 연결되어 있습니다. 다시 보관해 확인하세요."
+      },
       "unarchiveFailed": "복원 실패, 다시 시도하세요",
       "archiveBlocked": {
         "running": "현재 세션이 실행 중입니다. 보관 전에 먼저 중지하세요",
