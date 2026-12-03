@@ -57,6 +57,7 @@ import {
   resolveCollapsedGroupRightStatus,
 } from './projectCollapsedAttention';
 import { AutomationTimerIcon } from './AutomationTimerIcon';
+import { openRemoteScheduleSettings } from './remoteScheduleNavigation';
 import { SessionCard } from './SessionCard';
 import { sessionRowKey } from './sessionRowKey';
 import type { FolderPickerOption } from '@/components/new-chat/FolderPickerPopover';
@@ -629,11 +630,11 @@ export const AutomationSessionGroupItem = withSidebarNavigation<AutomationSessio
                   aria-label={scheduleBindingLabel}
                   onClick={(event) => {
                     event.stopPropagation();
-                    navigate(
-                      group.scheduleId && !isRemoteGroup
-                        ? scheduleFocusPath(group.scheduleId)
-                        : '/cc-agent/scheduled',
-                    );
+                    if (group.deviceLinkDeviceId) {
+                      openRemoteScheduleSettings(navigate, group.deviceLinkDeviceId);
+                      return;
+                    }
+                    navigate(group.scheduleId ? scheduleFocusPath(group.scheduleId) : '/cc-agent/scheduled');
                   }}
                   onPointerDown={(event) => event.stopPropagation()}
                   className={cn(

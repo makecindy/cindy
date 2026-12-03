@@ -747,6 +747,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
     ) : showAutomationTimer ? (
       <AutomationSessionButton
         sessionId={session.id}
+        deviceLinkDeviceId={session.deviceLinkDeviceId}
         size={iconSize}
         activeForeground={isActive}
         centered

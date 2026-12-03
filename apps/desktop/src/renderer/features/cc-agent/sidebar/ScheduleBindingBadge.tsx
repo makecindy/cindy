@@ -21,9 +21,9 @@ import {
   DEFAULT_CONFIG,
   summarizeConfig,
 } from '@/features/scheduler/lib/cronCodexPreset';
-import { deviceSettingsPath } from '@/features/cloud-settings/cloudInstancesLink';
 import { scheduleFocusPath } from '@/features/scheduler/lib/scheduleSessionBinding';
 import { AutomationTimerIcon } from './AutomationTimerIcon';
+import { openRemoteScheduleSettings } from './remoteScheduleNavigation';
 
 export interface ScheduleBindingBadgeProps {
   /** 绑定到当前会话的 schedules(expired 已由 selector 滤掉)。空数组不渲染。 */
@@ -61,16 +61,6 @@ function frequencyText(
   return summarizeConfig(cronToConfig(schedule.cronExpr), t);
 }
 
-/**
- * 设备设置页「返回」回到当前任务。HashRouter 下当前路由就在 location.hash 里；点击时读取，
- * 避免为这一个跳转让每条任务行订阅路由变化。
- */
-function currentReturnTo(): { returnTo: string } | undefined {
-  if (typeof window === 'undefined') return undefined;
-  const route = window.location.hash.replace(/^#/, '');
-  return route.startsWith('/') && !route.startsWith('//') ? { returnTo: route } : undefined;
-}
-
 export function ScheduleBindingBadge({
   schedules,
   deviceLinkDeviceId,
@@ -97,9 +87,7 @@ export function ScheduleBindingBadge({
             // 防止冒泡触发 SessionItem 行导航(与 WorktreeBadge 同款处理)
             e.stopPropagation();
             if (deviceLinkDeviceId) {
-              navigate(deviceSettingsPath(deviceLinkDeviceId, 'schedules'), {
-                state: currentReturnTo(),
-              });
+              openRemoteScheduleSettings(navigate, deviceLinkDeviceId);
               return;
             }
             navigate(scheduleFocusPath(schedules[0].id));

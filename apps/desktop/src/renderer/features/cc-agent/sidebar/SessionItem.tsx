@@ -1231,7 +1231,12 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
               activeForeground={isActive}
             />
           ) : isAutomationGenerated ? (
-            <AutomationSessionButton sessionId={session.id} size={10} activeForeground={isActive} />
+            <AutomationSessionButton
+              sessionId={session.id}
+              deviceLinkDeviceId={session.deviceLinkDeviceId}
+              size={10}
+              activeForeground={isActive}
+            />
           ) : null}
           <SidebarTitleMarquee
             title={displayTitle}

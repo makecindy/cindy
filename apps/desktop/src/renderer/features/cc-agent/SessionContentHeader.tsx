@@ -748,7 +748,13 @@ export function SessionContentHeader({
         </span>
       ) : isAutomationGeneratedSession(session) ? (
         <span className="mr-1 inline-flex size-4 items-center justify-center" style={WINDOW_NO_DRAG_STYLE}>
-          <AutomationSessionButton sessionId={session.id} size={13} activeForeground={false} centered />
+          <AutomationSessionButton
+            sessionId={session.id}
+            deviceLinkDeviceId={session.deviceLinkDeviceId}
+            size={13}
+            activeForeground={false}
+            centered
+          />
         </span>
       ) : null}
       {!isEditing && (session.deviceLinkDeviceId ? (
