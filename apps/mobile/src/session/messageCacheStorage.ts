@@ -32,6 +32,11 @@ async function removeAll(operations: Array<() => Promise<void>>): Promise<void> 
 // Callers serialize operations per key and fence reads/writes against logout.
 // Both mobile platforms use the same private cache files, with no total quota/TTL.
 export const messageCacheStorage = {
+  async hasItem(key: string): Promise<boolean> {
+    const files = await disk();
+    if ((await files.files()).includes(`${key}.json`)) return true;
+    return (await AsyncStorage.getItem(key)) !== null;
+  },
   async getItem(key: string): Promise<string | null> {
     const files = await disk();
     const current = await files.read(`${key}.json`);

@@ -13,6 +13,7 @@ import { MainWindowActionButton } from '@/components/MobilePrimitives';
 import { useNewSessionCreationTask, usePendingHostDialogueCreation } from './newSessionCreation';
 import { SessionEntryStatus } from './SessionEntryRecovery';
 import { useCachedCompanionSession } from './useCachedCompanionSession';
+import { forgetCachedSessionHistory, useCachedSessionHistory } from './useCachedSessionHistory';
 import { useRemoteSessionDetail } from './remoteSessionStore';
 import type { RemoteSession } from './types';
 import { forgetRemoteResource } from '@/device-link/remoteResourceCache';
@@ -53,9 +54,13 @@ export function CindyMakeSessionGate({ sessionId, deviceId: routeDeviceId, child
   // Entry only depends on this task's source. A roster refresh or another task's
   // token update must not rerender the gate or its whole chat subtree.
   const readSource = useCallback(() => remoteSessionStore.getSessions().find(session => session.id === sessionId
-    && (!deviceId || session.deviceLinkDeviceId === deviceId))?.source, [deviceId, sessionId]);
+    && (!deviceId
+      || session.deviceLinkDeviceId === deviceId
+      || (session.source !== 'plugin-page' && session.canonicalDeviceId === deviceId)))?.source, [deviceId, sessionId]);
   const cachedSource = useSyncExternalStore(remoteSessionStore.subscribe, readSource);
   const knownSource = listed?.source === 'plugin-page' ? listed.source : cachedSource;
+  const cachedHistory = useCachedSessionHistory(deviceId, sessionId, ownsSessionSubscription && knownSource === undefined);
+  const cachedHistoryRef = useRef(cachedHistory); cachedHistoryRef.current = cachedHistory;
   const task = useNewSessionCreationTask(sessionId);
   const pendingDialogueCreation = usePendingHostDialogueCreation(sessionId, deviceId);
   const localCreation = (task?.sessionId === sessionId && task.deviceId === deviceId
@@ -107,12 +112,16 @@ export function CindyMakeSessionGate({ sessionId, deviceId: routeDeviceId, child
       .then(session => {
         if (cancelled()) return;
         if (session?.id === sessionId) {
+          if (!CINDY_MAKE_ENABLED && isCindyMakeSource(session.source) && cachedHistoryRef.current) {
+            forgetCachedSessionHistory(deviceId, sessionId);
+          }
           setBlockedScope(null);
           setLoaded({ scope, source: session.source ?? null, ...(session.source === 'plugin-page' ? { page: session } : {}) });
         }
-        else if (cachedRef.current) {
+        else if (cachedRef.current || cachedHistoryRef.current) {
           setBlockedScope(scope);
-          if (user?.id) void forgetRemoteResource(user.id, cachedRef.current.ref.id);
+          if (user?.id && cachedRef.current) void forgetRemoteResource(user.id, cachedRef.current.ref.id);
+          if (cachedHistoryRef.current) forgetCachedSessionHistory(deviceId, sessionId);
         }
         setLookup(session?.id === sessionId
           ? { key, status: 'loaded' }
@@ -126,6 +135,7 @@ export function CindyMakeSessionGate({ sessionId, deviceId: routeDeviceId, child
         if (denied) {
           setBlockedScope(scope);
           if (user?.id && cachedRef.current) void forgetRemoteResource(user.id, cachedRef.current.ref.id);
+          if (cachedHistoryRef.current) forgetCachedSessionHistory(deviceId, sessionId);
         }
         setLookup({ key, status: denied ? 'missing' : 'failed' });
       })
@@ -141,17 +151,18 @@ export function CindyMakeSessionGate({ sessionId, deviceId: routeDeviceId, child
   // that screen mounted; it also owns automatic draft recovery after failure.
   // File routes still require confirmed remote metadata.
   if (localCreation && ownsSessionSubscription) return children;
-  // Notification routes can precede the home/session mirror on a cold launch.
-  // Mount the real chat so its history cache hydrates while metadata is checked.
-  // A raw push resourceId never grants this path: the saved device/session link must match.
-  if (ownsSessionSubscription && cachedCompanion && source === undefined && blockedScope !== scope
+  // Notification/cached routes can precede the home/session mirror on a cold launch
+  // or while the host is offline. Mount the real chat so its history cache hydrates
+  // while metadata is checked. A raw push resourceId never grants this path: the saved
+  // device/session link or locally cached task history for this account/device/task must match.
+  if (ownsSessionSubscription && (cachedCompanion || cachedHistory) && source === undefined && blockedScope !== scope
     && !(lookup?.key === key && lookup.status === 'missing')) return children;
   const page = listed?.source === 'plugin-page' ? listed : loaded?.scope === scope ? loaded.page : undefined;
   if (source === 'plugin-page' && renderPage && blockedScope !== scope) return page ? renderPage(page, deviceId) : null;
   if (blockedScope === scope || ((!CINDY_MAKE_ENABLED || renderPage) && source === undefined)) {
     const status = blockedScope === scope ? 'missing' : lookup?.key === key ? lookup.status : 'loading';
     return <SessionEntryStatus title={t('session.entry.title')}
-      copy={t(`session.entry.${status}`)} loading={status === 'loading'}>
+      copy={t(`session.entry.${status}`)} loading={status === 'loading'} resetHeader>
       {status !== 'loading' ? <MainWindowActionButton action={{
         label: t('session.entry.retry'), testID: 'session.entryRetry',
         onPress: () => setAttempt(value => value + 1),
