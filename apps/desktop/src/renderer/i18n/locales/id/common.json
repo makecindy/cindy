@@ -2498,6 +2498,10 @@
         "label": "Kartu saat kursor di ikon tray",
         "hint": "Arahkan kursor ke ikon tray Cindy untuk melihat sisa kuota dan tugas yang belum dibaca."
       },
+      "linuxTrayCard": {
+        "label": "Kartu kuota di tray",
+        "hint": "Klik ikon tray Cindy untuk melihat sisa kuota dan tugas yang belum dibaca."
+      },
       "menubar": {
         "label": "Tampilkan sisa penggunaan di menu bar",
         "hint": "Menambahkan ikon Cindy ke menu bar macOS. Klik untuk melihat sisa langganan, saldo Cindy, dan penggunaan hari ini."
@@ -2528,6 +2532,7 @@
         "linuxDetail": "Tugas tetap berjalan ketika jendela disembunyikan; buka Cindy lagi untuk memunculkan jendela, atau ubah pilihan ini nanti di Pengaturan."
       },
       "trayMenu": {
+        "quota": "Kuota & tugas",
         "show": "Buka Cindy",
         "quit": "Keluar dari Cindy"
       },
@@ -6152,6 +6157,8 @@
         "userDefaultToggleHint": "Mengubah default Browser akan menyegarkan Codex lokal secara otomatis saat sedang menganggur. Tugas dan riwayat obrolanmu tetap. Codex memuat ulang semua pengaturan alat bawaan, dengan penggantian tingkat proyek sebagai prioritas. Pi dan Agent lain memakai default Browser saat mulai atau dimulai ulang berikutnya.",
         "noProjectHint": "Buka Pengaturan dari sesi proyek untuk mengaktifkan atau menonaktifkan otomasi browser bagi proyek itu.",
         "detected": "Terdeteksi {{browser}}",
+        "snapDetected": "Terdeteksi {{browser}} versi Snap. Sandbox Snap membatasi browser mandiri untuk mengakses direktori profil khusus Cindy; beralihlah ke browser Sidebar atau pasang versi native (misalnya paket Google Chrome .deb).",
+        "switchToSidebarBrowser": "Gunakan browser Sidebar",
         "notDetected": "Browser lokal tidak terdeteksi. Pasang Chrome untuk memakai otomasi browser.",
         "download": "Unduh Chrome",
         "toast": {
@@ -7816,7 +7823,7 @@
         "hostNote": "Perbarui layanan latar belakang Cindy melalui pengelola paket atau baris perintah komputer. Untuk memperbarui kernel Pi, buka Pengaturan jarak jauh.",
         "openRemoteSettings": "Buka pengaturan jarak jauh",
         "availableNote": "Perbarui dari {{current}} ke {{target}}. Memperbarui sekarang akan mengunduh rilis di perangkat ini dan memulai ulang Cindy.",
-        "busyHint": "Perangkat ini sedang memiliki tugas berjalan atau pekerjaan latar belakang. Memperbarui sekarang akan menghentikannya sementara.",
+        "busyHint": "Perangkat ini sedang menjalankan tugas atau proses latar belakang. Memperbarui sekarang akan menjedanya; tugas percakapan dapat dilanjutkan setelah pembaruan dengan “Lanjutkan tugas”.",
         "downloadingNote": "Mengunduh {{version}} di perangkat ini. Cindy akan memulai ulang otomatis setelah siap. Anda dapat menutup dialog ini.",
         "relaunchingNote": "Memulai ulang untuk menerapkan {{version}}. Koneksi akan terputus sebentar.",
         "upToDateNote": "Versi {{version}} sudah merupakan rilis terbaru di kanal perangkat ini.",
@@ -7829,7 +7836,13 @@
         "legacyPolicyNote": "Perbarui Cindy di perangkat ini ke rilis lebih baru untuk mengelola pembaruan otomatis saat diam dan jendela pembaruan dari jarak jauh.",
         "policySaveFailed": "Gagal menyimpan pengaturan pembaruan otomatis untuk perangkat ini",
         "installNow": "Perbarui sekarang ke {{version}}",
-        "done": "Selesai"
+        "done": "Selesai",
+        "activityIdle": "Tidak ada tugas yang sedang berlangsung. Siap diperbarui.",
+        "activityTasksOnly_one": "Saat ini ada {{count}} tugas yang sedang berlangsung. Mulai ulang untuk pembaruan akan menjedanya sementara, dan Anda dapat mengklik “Lanjutkan tugas” setelah selesai.",
+        "activityTasksOnly_other": "Saat ini ada {{count}} tugas yang sedang berlangsung. Mulai ulang untuk pembaruan akan menjedanya sementara, dan Anda dapat mengklik “Lanjutkan tugas” di tiap tugas setelah selesai.",
+        "activityTasksAndBackground_one": "Saat ini ada {{count}} tugas dan proses latar belakang (perintah, pembuatan, atau jadwal). Tugas percakapan dapat dilanjutkan setelah pembaruan, sedangkan perintah latar belakang dan pembuatan yang sedang berjalan akan dihentikan.",
+        "activityTasksAndBackground_other": "Saat ini ada {{count}} tugas dan proses latar belakang (perintah, pembuatan, atau jadwal). Tugas percakapan dapat dilanjutkan setelah pembaruan, sedangkan perintah latar belakang dan pembuatan yang sedang berjalan akan dihentikan.",
+        "activityBackgroundOnly": "Tidak ada tugas percakapan yang berlangsung, tetapi perintah latar belakang, pembuatan, atau tugas terjadwal sedang aktif dan akan dihentikan saat mulai ulang."
       }
     },
     "imBot": {
@@ -10889,9 +10902,11 @@
     "indicator": {
       "tooltipOnline": "Devices · {{count}} online",
       "tooltipNone": "Devices · No other devices online",
-      "tooltipControllingOne": "{{name}} is connected to this computer",
-      "tooltipControllingMany": "{{name}} and {{count}} devices are connected to this computer",
-      "tooltipManage": "Click to manage linked devices"
+      "tooltipManage": "Click to manage linked devices",
+      "tooltipViewingOne": "{{name}} sedang melihat tugas di komputer ini",
+      "tooltipViewingMany": "{{count}} perangkat (termasuk {{name}}) sedang melihat tugas di komputer ini",
+      "tooltipExecutingOne": "{{name}} sedang menjalankan tugas di komputer ini",
+      "tooltipExecutingMany": "{{count}} perangkat (termasuk {{name}}) sedang menjalankan tugas di komputer ini"
     },
     "newDeviceNotice": {
       "title": "New device connected",
@@ -10926,15 +10941,19 @@
         "connected": "Connected",
         "revoked": "Access revoked",
         "remoteControlOff": "Remote off",
-        "controllingThisMac": "Connected here",
         "newBadge": "New",
-        "controllingBadge": "Connected here"
+        "viewingThisMac": "Melihat di sini",
+        "viewingBadge": "Melihat",
+        "executingThisMac": "Menjalankan di sini",
+        "executingBadge": "Menjalankan di sini"
       },
       "drawer": {
         "ariaLabel": "Device details: {{name}}",
         "close": "Close details",
         "status": "Status",
-        "permissions": "Permissions"
+        "permissions": "Permissions",
+        "viewingThisMac": "Melihat tugas di komputer ini",
+        "executingThisMac": "Menjalankan tugas di komputer ini"
       },
       "thisDeviceTitle": "Perangkat ini",
       "thisDeviceDisabledHint": "Aktifkan kontrol jarak jauh di atas untuk mengatur Desktop Jarak Jauh dan akses SSH.",
@@ -11230,7 +11249,14 @@
     "confirm": "Lanjutkan",
     "migrating": "Memigrasikan data, mohon tunggu…",
     "failedTitle": "Migrasi belum selesai",
-    "failedDescription": "Migrasi data kali ini belum bisa diselesaikan. Kamu bisa tetap memakai {{appName}}; migrasi akan dicoba ulang otomatis saat kamu masuk lagi."
+    "failedDescription": "Migrasi data kali ini belum bisa diselesaikan. Kamu bisa tetap memakai {{appName}}; migrasi akan dicoba ulang otomatis saat kamu masuk lagi.",
+    "continueUsing": "Lanjut menggunakan",
+    "stage": {
+      "db": "Memindahkan basis data…",
+      "media": "Memindahkan file media…",
+      "dialogues": "Memindahkan riwayat obrolan…",
+      "browser": "Memindahkan sesi browser…"
+    }
   },
   "splash": {
     "tips": {
@@ -13419,6 +13445,7 @@
         "threadRecent": "Pesan terbaru di topik",
         "threadNew": "Pesan baru di topik",
         "replyingTo": "Membalas “{{name}}”: {{text}}",
+        "filesUnavailable": "Beberapa tautan mengarah ke folder, berkas kosong, atau berkas yang sudah tidak ada. Item tersebut tidak dilampirkan.",
         "filesOutsideWorkingDir": "Berkas di luar direktori kerja tidak dilampirkan.",
         "modelFallback": "Model yang dipilih tidak ada di komputer ini, jadi balasan ini memakai {{model}}.",
         "modelFallbackUnnamed": "Model yang dipilih tidak ada di komputer ini, jadi balasan ini memakai model yang tersedia di sini.",
@@ -13904,7 +13931,7 @@
     "import": {
       "title": "Impor Rekan",
       "entry": "Impor dari Agent lain",
-      "description": "Pilih apa yang mau dibawa dari Hermes atau OpenClaw.",
+      "description": "Pilih yang ingin dibawa dari Hermes, OpenClaw, atau Grok Bot.",
       "empty": "Tidak ada Agent terpasang yang ditemukan di komputer ini.",
       "personality": "Kepribadian dan kebiasaan kerja",
       "memory": "Memori tentangmu",
@@ -13972,6 +13999,21 @@
       "botsNote": "Setelah impor, bot ini akan nonaktif di {{source}} dan diambil alih oleh Rekan.",
       "sourceDisabled": "Sudah nonaktif sebelumnya",
       "botOwner": "ID pemilik {{id}}",
+      "grokBotTitle": "Impor dari Grok Bot",
+      "grokBotHint": "Grok Bot menyimpan memori dan Skill di cloud. Salin prompt ekspor ke Bot Anda—file yang disimpan ke Unduhan akan muncul otomatis di sini, atau tempel balasan maupun pilih file ekspor.",
+      "grokBotCopyPrompt": "Salin prompt ekspor",
+      "grokBotPromptCopied": "Prompt disalin",
+      "grokBotOpenApp": "Buka Grok Bot",
+      "grokBotImportClipboard": "Impor dari papan klip",
+      "grokBotPasteToggle": "Tempel balasan",
+      "grokBotPastePlaceholder": "Tempel balasan JSON dari Grok Bot…",
+      "grokBotPasteSubmit": "Urai dan lanjutkan",
+      "grokBotChooseFile": "Pilih file ekspor",
+      "grokBotExportInvalid": "Tidak dapat membaca ekspor Grok Bot yang valid. Salin balasan JSON lengkap dari Bot atau pilih file ekspor (.json / .zip).",
+      "grokBotExportSecrets": "Ekspor ini tampak berisi kunci atau token sehingga diblokir. Hapus data sensitif lalu ekspor ulang.",
+      "grokBotReviewNote": "Memori dan otomasi yang tidak dicentang tidak ditulis begitu saja—rekan baru Anda akan membantu meninjau dan menyesuaikan konteksnya di chat.",
+      "grokBotPausedNote": "Otomasi yang diimpor langsung dimulai dalam status dijeda. Matikan tugas aslinya di Grok Bot sebelum mengaktifkannya di sini.",
+      "chatGrokBotReview": "Rekan Anda sudah siap dengan kepribadian dan Skill terpilih yang diimpor. Agar tidak membawa fakta usang atau otomasi yang kurang konteks, sisa {{memories}} memori dan {{automations}} otomasi (beserta daftar konektor lama) disimpan di {{file}} pada ruang kerja ini.\n\nBalas “mulai tinjau” dan saya akan membantu memilih memori yang layak disimpan serta menyesuaikan setiap otomasi dengan alat, ruang kerja, dan pengiriman Cindy.",
       "loading": "Memeriksa Agent yang terpasang…"
     },
     "learning": {
@@ -17319,7 +17361,7 @@
       "piManagerUnavailable": "Manajer Pi jarak jauh belum siap. Coba lagi nanti; jika terus gagal, pasang ulang Pi di “Pengaturan → Mesin jarak jauh”.",
       "piBundledNodeMissing": "Host jarak jauh belum punya runtime (Node.js). Buka “Pengaturan → Mesin jarak jauh”, bentangkan host tersebut, klik “Instal” di baris Claude Code atau Codex (sekaligus memasang Node.js), lalu buat tugas Pi.",
       "remoteCompactEncryptedContent": "Gagal merangkum konteks: model tidak bisa membaca konten terenkripsi di riwayat. Kelanjutan otomatis belum selesai; coba lagi untuk memulihkan.",
-      "contextOverflow": "Pesan ini sendiri sudah melebihi batas konteks model, jadi tidak bisa dilanjutkan otomatis dengan jendela baru di Agent saat ini. Perpendek input atau hapus lampiran yang terlalu besar, lalu coba lagi.",
+      "contextOverflow": "Permintaan ini melebihi batas konteks model. Mulai tugas baru dengan tujuan dan informasi yang diperlukan untuk melanjutkan. Jika teks atau lampiran terlalu besar, kirim dalam beberapa bagian.",
       "attachmentAccessDeniedTitle": "Cindy tidak bisa membaca lampiran sumber, pesan tidak terkirim.",
       "attachmentAccessDeniedRecovery": "Simpan berkas ke “Unduhan” atau folder lain yang bisa diakses, hapus lampiran asli, lalu tambahkan salinannya lewat tombol lampiran sebelum mengirim lagi.",
       "providerSafetyRefusalWithProvider": "Kebijakan keamanan {{provider}} memblokir balasan ini. Sesuaikan permintaanmu lalu coba kirim lagi.",
@@ -17828,7 +17870,9 @@
         "label": "Menyambung ulang",
         "continuingWithProgress": "Melanjutkan otomatis ({{attempt}}/{{total}})…",
         "labelWithProgress": "Menyambung ulang {{attempt}}/{{total}}",
-        "groupSwitch": "Beralih ke komputer lain"
+        "groupSwitch": "Beralih ke komputer lain",
+        "providerRestarting": "Penyedia sedang memulai ulang — menunggu untuk menyambung kembali…",
+        "providerRestartingWithProgress": "Penyedia sedang memulai ulang — menunggu untuk menyambung kembali ({{attempt}}/{{total}})"
       },
       "agentSwitch": {
         "label": "Beralih dari {{from}} ke {{to}}",
@@ -24395,7 +24439,9 @@
       "mcpTokenCopy": "MCP · {{url}} · Kredensial bisa disalin bersama “Kunci”",
       "checklistDescriptionWithKeys": "Status login dan izin sistem tidak meninggalkan komputer asal; kunci disalin hanya setelah “{{name}}” mengizinkan. Setelah pemindahan, lengkapi sisanya dari daftar ini.",
       "partialSections": "Beberapa bagian di komputer tersebut tidak dapat dibaca kali ini ({{sections}}); hanya bagian yang berhasil dibaca yang tercantum di bawah.",
-      "skillLocalTransfer": "Transfer terenkripsi dari “{{name}}” (dikonfirmasi di sana)"
+      "skillLocalTransfer": "Transfer terenkripsi dari “{{name}}” (dikonfirmasi di sana)",
+      "expandDetails": "Tampilkan detail",
+      "collapseDetails": "Sembunyikan detail"
     },
     "permissions": {
       "title": "Konfirmasi izin Plugin",
@@ -24403,13 +24449,15 @@
       "description_other": "Setelah dipasang, {{count}} Plugin di bawah ini mendapat izin ini. Konfirmasi akan memasang semuanya.",
       "pluginTitle": "{{name}} · Versi {{version}}",
       "confirm_one": "Izinkan dan pasang {{count}} Plugin",
-      "confirm_other": "Izinkan dan pasang {{count}} Plugin"
+      "confirm_other": "Izinkan dan pasang {{count}} Plugin",
+      "skipAll": "Lewati plugin dan lanjutkan"
     },
     "running": {
       "progress": "Memindahkan: {{completed}} dari {{total}} selesai",
       "label": "Memindahkan…",
       "confirm": "Klik “Izinkan” di “{{name}}”.",
-      "confirmCode": "Kode verifikasi di kedua komputer harus sama:"
+      "confirmCode": "Kode verifikasi di kedua komputer harus sama:",
+      "confirmRemaining": "Berakhir dalam {{time}}"
     },
     "done": {
       "summary_one": "{{count}} item dipindahkan dari “{{name}}”",
@@ -24422,7 +24470,9 @@
       "checklistDescription": "Daftar ini juga bisa dilihat nanti di “Pengaturan → Umum”.",
       "restartHint": "Beberapa pengaturan berlaku setelah Cindy dibuka lagi.",
       "finish": "Selesai",
-      "finishReload": "Selesai dan muat ulang antarmuka"
+      "finishReload": "Selesai dan muat ulang antarmuka",
+      "retryFailed_one": "Coba lagi {{count}} item yang gagal",
+      "retryFailed_other": "Coba lagi {{count}} item yang gagal"
     },
     "failure": {
       "generic": "Gagal dipindahkan ({{code}})",
@@ -24541,6 +24591,13 @@
         "slack": "Slack",
         "imessage": "iMessage",
         "x": "X"
+      },
+      "completedGroup_one": "{{count}} item selesai",
+      "completedGroup_other": "{{count}} item selesai",
+      "android-automation": {
+        "title": "Aktifkan Otomasi Perangkat Android",
+        "detail": "Siapkan ADB dan otorisasi perangkat Android Anda di komputer ini",
+        "action": "Aktifkan"
       }
     },
     "settingsGroups": {
@@ -24680,7 +24737,8 @@
     "legacy": {
       "title": "Data dari versi sebelumnya sudah dibawa ke sini",
       "body": "Tugas lama, berkas media, dan status login browser Agent sudah dipindahkan ke versi ini dan siap dipakai.",
-      "note": "Kunci dan kredensial pihak ketiga yang sudah kamu otorisasi tidak ikut dipindahkan. Otorisasi atau isi ulang di Pengaturan."
+      "note": "Kunci dan kredensial pihak ketiga yang sudah kamu otorisasi tidak ikut dipindahkan. Otorisasi atau isi ulang di Pengaturan.",
+      "openSettings": "Periksa kredensial di Pengaturan"
     },
     "intro": {
       "lead": "Cindy adalah asisten AI yang mewujudkan apa yang ada di pikiranmu.",
@@ -24705,7 +24763,28 @@
       "manualBody": "Jika kamu pernah memakai Cindy di komputer lain, Asisten Migrasi bisa menyalin Plugin, Skill, pengaturan, dan koneksinya ke komputer ini.",
       "done": "Dimigrasi dari “{{name}}”",
       "from": "Komputer lama",
-      "to": "Komputer ini"
+      "to": "Komputer ini",
+      "readyBody": "“{{name}}” di akun Anda sudah terkonfigurasi. Asisten Pemindahan dapat menyalin konfigurasinya ke komputer ini; kunci hanya disalin setelah Anda memilih Izinkan di komputer tersebut.",
+      "unavailableBody": "Komputer lain di akun Anda sedang offline atau Koneksi Jarak Jauh dimatikan. Buka Cindy di komputer lain lalu periksa lagi, atau buka Asisten Pemindahan.",
+      "startFrom": "Pindahkan dari “{{name}}”",
+      "chooseOther": "Pilih komputer lain",
+      "recheck": "Periksa lagi",
+      "finishChecklist_one": "Selesaikan {{count}} item tersisa",
+      "finishChecklist_other": "Selesaikan {{count}} item tersisa",
+      "summary": {
+        "plugins_one": "{{count}} plugin",
+        "plugins_other": "{{count}} plugin",
+        "skills_one": "{{count}} Skill",
+        "skills_other": "{{count}} Skill",
+        "providers_one": "{{count}} penyedia",
+        "providers_other": "{{count}} penyedia",
+        "mcpServers_one": "{{count}} MCP",
+        "mcpServers_other": "{{count}} MCP",
+        "sshHosts_one": "{{count}} server SSH",
+        "sshHosts_other": "{{count}} server SSH",
+        "settings_one": "{{count}} grup pengaturan",
+        "settings_other": "{{count}} grup pengaturan"
+      }
     },
     "models": {
       "title": "Hubungkan model ke Cindy",
@@ -24769,6 +24848,12 @@
     "settings": {
       "title": "Panduan memulai",
       "description": "Lihat lagi panduan untuk mengenal Cindy, migrasi dari komputer lama, menghubungkan model, dan mengimpor konten yang sudah ada.",
+      "open": "Buka panduan"
+    },
+    "offerBanner": {
+      "ready": "“{{name}}” siap dipindahkan ke komputer ini.",
+      "generic": "Selesaikan penyiapan Cindy di komputer ini.",
+      "migrate": "Mulai pemindahan",
       "open": "Buka panduan"
     }
   },
@@ -25454,7 +25539,12 @@
     "sourceShort_blank": "Proyek kosong",
     "sourceShort_existing": "Folder yang ada",
     "sourceShort_repository": "Impor repositori",
-    "automaticMain": "Direktori utama · dibuat otomatis",
+    "folderExists": "Folder sudah ada",
+    "pathOccupied": "Nama sudah digunakan",
+    "useExistingFolder": "Gunakan folder yang ada",
+    "createNamedFolder": "Buat {{name}}",
+    "checkLocationFailed": "Lokasi tidak dapat diperiksa. Coba lagi.",
+    "automaticMain": "Perkiraan lokasi. Jika folder sudah ada, Cindy menambahkan -2, -3, dan seterusnya pada namanya.",
     "source_local": "Folder lokal",
     "sourceShort_local": "Folder lokal",
     "sourceHint_local": "Isi nama untuk membuat otomatis, atau pilih folder yang sudah ada.",

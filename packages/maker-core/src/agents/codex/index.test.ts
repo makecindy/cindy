@@ -7872,7 +7872,7 @@ describe('CodexAgent thread/settings/update channel', () => {
     await expect(handle.setFastMode?.(false)).rejects.toThrow('native unavailable');
     await handle.close();
   });
-  const settingsCalls = (host: { request: { mock: { calls: Array<[string, unknown]> } } }) =>
+  const settingsCalls = (host: ReturnType<typeof installFakeHost>) =>
     host.request.mock.calls.filter(([m]) => m === Method.ThreadSettingsUpdate).map(([, p]) => p);
 
   it('setFastMode mid-session pushes thread/settings/update (fast then null)', async () => {

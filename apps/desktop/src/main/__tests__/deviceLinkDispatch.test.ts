@@ -3678,9 +3678,10 @@ describe('远程 set-* 持久化回流', () => {
   // 2026-12-03 regression: staging a same-engine local pick while an un-restored
   // scheduledModelBaseline projects a remote agentDeviceId must emit targetAgentDeviceId=null
   // so the renderer switches its effective catalog/device back to the task computer.
-  // Production entry: createHandleSetModel (sessionRuntimeSelectionApply.ts). Tier: unit.
+  // Production entry: createSelectSameAgentModel. Tier: unit.
   it('marks same-engine local intent with explicit targetAgentDeviceId=null under a remote scheduled baseline', async () => {
     const { createHandleSetModel } = await import('../maker-ipc/sessionRuntimeSelectionApply.js');
+    const { createSelectSameAgentModel } = await import('../maker-ipc/sessionRuntimeSelectionLanding.js');
     const { createSharedTaskSettingGuard } = await import('../maker-ipc/sharedTaskSetting.js');
     const { setCurrentDbClient, clearCurrentDbClient } = await import('../localDb/client/current.js');
     const { setSessionProvider, clearSessionProvider } = await import('../maker-host/session-provider-store.js');
@@ -3733,10 +3734,16 @@ describe('远程 set-* 持久化回流', () => {
       persistSessionFields: vi.fn(),
       log: diagnosticLog,
     } as unknown as SelectionPorts));
+    const selectSameAgentModel = createSelectSameAgentModel({
+      applySessionRuntimeSelection: (sessionId, model, providerId, selection, options) =>
+        selector(sessionId, model, providerId, undefined, selection, options),
+    });
     setCurrentDbClient(db as never, 'fixture-owner');
     setSessionProvider(id, row.providerId);
     try {
-      const result = await selector(id, 'gpt-5.4', 'openai', undefined, { effort: 'high', fastMode: false }, { source: 'user' });
+      const result = await selectSameAgentModel(id, {
+        targetAgentKind: 'codex', model: 'gpt-5.4', providerId: 'openai', effort: 'high', fastMode: false,
+      }, false);
       expect(result).toMatchObject({ deferred: true, pendingUntilSend: true });
       expect(pending.get(id)).toMatchObject({
         sameAgentSelection: true,

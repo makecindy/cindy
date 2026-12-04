@@ -2468,6 +2468,10 @@
         "label": "系統匣懸浮卡片",
         "hint": "將滑鼠停在 Cindy 系統匣圖示上，即可查看剩餘配額和未讀任務。"
       },
+      "linuxTrayCard": {
+        "label": "系統匣配額卡片",
+        "hint": "點擊 Cindy 系統匣圖示時，顯示剩餘配額和未讀任務。"
+      },
       "menubar": {
         "label": "在選單列顯示餘量",
         "hint": "在 macOS 選單列放一個 Cindy 圖示，點開查看訂閱餘量、Cindy 餘額和今天的用量。"
@@ -2498,6 +2502,7 @@
         "linuxDetail": "收起視窗後，任務會繼續執行；再次開啟 Cindy 即可恢復視窗，也可以稍後在設定中修改。"
       },
       "trayMenu": {
+        "quota": "配額與任務",
         "show": "開啟 Cindy",
         "quit": "退出 Cindy"
       },
@@ -6109,6 +6114,8 @@
         "userDefaultToggleHint": "變更瀏覽器預設值後，Cindy 會在本機 Codex 閒置時自動重新載入。原任務和對話記錄會保留。Codex 會重新讀取所有內建工具設定，並優先採用專案覆蓋。Pi 等其他 Agent 在下次啟動或重新啟動時採用瀏覽器預設值。",
         "noProjectHint": "從專案任務中開啟「設定」可針對該專案開關瀏覽器自動化。",
         "detected": "已偵測到 {{browser}}",
+        "snapDetected": "偵測到 Snap 版 {{browser}}。Snap 沙箱會限制獨立瀏覽器讀寫 Cindy 專用設定目錄；建議改用「側邊欄瀏覽器」，或安裝原生版本（如 Google Chrome .deb 套件）。",
+        "switchToSidebarBrowser": "改用側邊欄瀏覽器",
         "notDetected": "未偵測到本機瀏覽器。安裝 Chrome 後即可使用瀏覽器自動化。",
         "download": "下載 Chrome",
         "toast": {
@@ -7773,7 +7780,7 @@
         "hostNote": "請在該電腦上透過套件管理員或命令列更新 Cindy 背景服務；如需更新 Pi 核心，請前往遠端設定。",
         "openRemoteSettings": "開啟遠端設定",
         "availableNote": "可從 {{current}} 更新至 {{target}}。立即更新會在該裝置下載安裝檔並重啟 Cindy。",
-        "busyHint": "該裝置目前有執行中的任務或背景工作，立即更新將會中斷。",
+        "busyHint": "該裝置目前有正在進行的任務或背景工作，立即更新會暫時中斷它們。對話任務可在更新完成後點擊「繼續任務」恢復。",
         "downloadingNote": "正在該裝置下載 {{version}}，下載完成後將自動重啟。可關閉視窗在背景等待。",
         "relaunchingNote": "正在重啟以套用 {{version}}，期間連線會短暫中斷。",
         "upToDateNote": "目前已安裝 {{version}}，已是該裝置更新通道的最新版本。",
@@ -7786,7 +7793,13 @@
         "legacyPolicyNote": "將該裝置更新至較新版本的 Cindy 後，即可在此直接設定閒置自動更新與更新時段。",
         "policySaveFailed": "無法儲存該裝置的自動更新設定",
         "installNow": "立即更新至 {{version}}",
-        "done": "完成"
+        "done": "完成",
+        "activityIdle": "目前沒有正在進行的任務，可直接更新。",
+        "activityTasksOnly_one": "目前有 {{count}} 個正在進行的任務。重啟更新會暫時中斷，更新完成後可在對應任務中點擊「繼續任務」恢復。",
+        "activityTasksOnly_other": "目前有 {{count}} 個正在進行的任務。重啟更新會暫時中斷，更新完成後可在對應任務中點擊「繼續任務」恢復。",
+        "activityTasksAndBackground_one": "目前有 {{count}} 個正在進行的任務，以及背景指令、生成或排程任務。對話任務可在更新後點擊「繼續任務」恢復，但背景指令與進行中的生成會被直接中止。",
+        "activityTasksAndBackground_other": "目前有 {{count}} 個正在進行的任務，以及背景指令、生成或排程任務。對話任務可在更新後點擊「繼續任務」恢復，但背景指令與進行中的生成會被直接中止。",
+        "activityBackgroundOnly": "目前沒有進行中的對話任務，但有背景指令、生成或排程任務正在執行，重啟會直接中止它們。"
       }
     },
     "imBot": {
@@ -10864,9 +10877,11 @@
     "indicator": {
       "tooltipOnline": "狀態 · {{count}} 台裝置在線",
       "tooltipNone": "狀態 · 目前沒有其他裝置在線",
-      "tooltipControllingOne": "{{name}} 正在連線至本機",
-      "tooltipControllingMany": "{{name}} 等 {{count}} 台正在連線至本機",
-      "tooltipManage": "點擊開啟裝置管理"
+      "tooltipManage": "點擊開啟裝置管理",
+      "tooltipViewingOne": "{{name}} 正在檢視本機任務",
+      "tooltipViewingMany": "{{name}} 等 {{count}} 台正在檢視本機任務",
+      "tooltipExecutingOne": "{{name}} 正在本機執行任務",
+      "tooltipExecutingMany": "{{name}} 等 {{count}} 台正在本機執行任務"
     },
     "newDeviceNotice": {
       "title": "新裝置已連線",
@@ -10901,15 +10916,19 @@
         "connected": "已連線",
         "revoked": "已撤銷存取",
         "remoteControlOff": "未開遠控",
-        "controllingThisMac": "連入本機",
         "newBadge": "新裝置",
-        "controllingBadge": "連入本機"
+        "viewingThisMac": "檢視本機",
+        "viewingBadge": "檢視中",
+        "executingThisMac": "本機執行中",
+        "executingBadge": "本機執行中"
       },
       "drawer": {
         "ariaLabel": "裝置詳情：{{name}}",
         "close": "關閉詳情",
         "status": "狀態",
-        "permissions": "存取權限"
+        "permissions": "存取權限",
+        "viewingThisMac": "正在檢視本機任務",
+        "executingThisMac": "正在本機執行任務"
       },
       "thisDeviceTitle": "本機設定",
       "thisDeviceDisabledHint": "開啟上方「允許同帳號裝置控制本機」後，即可繼續設定本機的遠端桌面與 SSH 存取。",
@@ -11186,7 +11205,14 @@
     "confirm": "繼續",
     "migrating": "正在遷移資料，請稍候…",
     "failedTitle": "遷移未完成",
-    "failedDescription": "本次資料遷移未能完成。你可以繼續使用 {{appName}}，下次登入時會自動重試。"
+    "failedDescription": "本次資料遷移未能完成。你可以繼續使用 {{appName}}，下次登入時會自動重試。",
+    "continueUsing": "繼續使用",
+    "stage": {
+      "db": "正在遷移資料庫…",
+      "media": "正在遷移媒體檔案…",
+      "dialogues": "正在遷移歷史對話…",
+      "browser": "正在遷移瀏覽器登入狀態…"
+    }
   },
   "splash": {
     "tips": {
@@ -13369,6 +13395,7 @@
         "threadRecent": "話題裡最近的訊息",
         "threadNew": "話題裡的新訊息",
         "replyingTo": "回覆「{{name}}」：{{text}}",
+        "filesUnavailable": "部分連結指向資料夾、空檔案或已不存在的檔案，這些項目未附上。",
         "filesOutsideWorkingDir": "部分檔案不在工作目錄內，未附上。",
         "modelFallback": "這台電腦上沒有選定的模型，這次改用 {{model}} 回覆。",
         "modelFallbackUnnamed": "這台電腦上沒有選定的模型，這次改用本機可用的模型回覆。",
@@ -13854,7 +13881,7 @@
     "import": {
       "title": "匯入夥伴",
       "entry": "從其他 Agent 匯入",
-      "description": "選擇要從 Hermes 或 OpenClaw 帶來的內容。",
+      "description": "選擇要從 Hermes、OpenClaw 或 Grok Bot 帶來的內容。",
       "empty": "這台電腦上沒有找到已安裝的 Agent。",
       "personality": "性格與做事習慣",
       "memory": "關於你的記憶",
@@ -13922,6 +13949,21 @@
       "botsNote": "匯入後，{{source}} 裡的這些機器人會停用，由夥伴接管。",
       "sourceDisabled": "原本已停用",
       "botOwner": "主人 ID {{id}}",
+      "grokBotTitle": "從 Grok Bot 遷移",
+      "grokBotHint": "Grok Bot 的記憶與技能儲存在雲端。複製匯出指令傳給目標 Bot，檔案存到下載資料夾後會自動出現，也可直接貼上回覆或選擇匯出檔案。",
+      "grokBotCopyPrompt": "複製匯出指令",
+      "grokBotPromptCopied": "已複製指令",
+      "grokBotOpenApp": "開啟 Grok Bot",
+      "grokBotImportClipboard": "從剪貼簿匯入",
+      "grokBotPasteToggle": "貼上內容",
+      "grokBotPastePlaceholder": "貼上 Grok Bot 回覆的 JSON 內容…",
+      "grokBotPasteSubmit": "解析並繼續",
+      "grokBotChooseFile": "選擇匯出檔案",
+      "grokBotExportInvalid": "未能識別有效的 Grok Bot 匯出內容。請複製 Bot 的完整 JSON 回覆，或選擇匯出檔案（.json / .zip）。",
+      "grokBotExportSecrets": "匯出內容包含金鑰或權杖欄位，已拒絕讀取。請移除敏感資訊後重新匯出。",
+      "grokBotReviewNote": "未勾選的記憶與自動化不會直接寫入，建立後將交由這位夥伴陪你核對上下文再整理落地。",
+      "grokBotPausedNote": "直接匯入的自動化預設暫停，請先在 Grok Bot 中關閉原任務後再啟用。",
+      "chatGrokBotReview": "夥伴已建立，人設與已選技能已匯入。為避免帶入過時記憶或缺少上下文的自動任務，其餘 {{memories}} 條記憶、{{automations}} 個自動任務（以及原連接器清單）已去敏整理於工作區的 {{file}}，暫未直接寫入。\n\n直接回覆我「開始整理」，我會帶你逐項篩選要保留的記憶，並核對每個自動任務在 Cindy 裡的工具、工作目錄與通知方式後再正式建立。",
       "loading": "正在尋找已安裝的 Agent…"
     },
     "learning": {
@@ -17244,7 +17286,7 @@
       "piManagerUnavailable": "遠端 Pi 管理器未就緒，請稍後重試；若持續失敗請到「設定 → 遠端機器」重新安裝 Pi。",
       "piBundledNodeMissing": "遠端缺少執行環境（Node.js）。請到「設定 → 遠端機器」展開該主機，先在 Claude Code 或 Codex 列點擊「安裝」（會附帶 Node.js），再建立 Pi 任務。",
       "remoteCompactEncryptedContent": "整理上下文失敗：模型無法讀取歷史中的加密內容。自動接續未完成，可重試恢復。",
-      "contextOverflow": "這則訊息本身已超過模型上下文上限，無法在目前 Agent 中自動換窗繼續。請縮短輸入或去掉過大附件後再試。",
+      "contextOverflow": "這次請求超過了模型的上下文上限。可以建立新任務，寫明目標和繼續所需的資訊。如果輸入或附件較大，可以分段傳送。",
       "attachmentAccessDeniedTitle": "Cindy 無法讀取來源附件，訊息未傳送。",
       "attachmentAccessDeniedRecovery": "請將檔案另存到「下載」或其他可存取的資料夾，移除原附件，再用附件按鈕加入副本後傳送。",
       "providerSafetyRefusalWithProvider": "{{provider}} 的安全政策攔截了本次回覆。如需繼續，請調整請求內容後再傳送",
@@ -17753,7 +17795,9 @@
         "label": "重新連線中",
         "continuingWithProgress": "正在自動繼續（{{attempt}}/{{total}}）…",
         "labelWithProgress": "重新連線中 {{attempt}}/{{total}}",
-        "groupSwitch": "正在換一台電腦繼續"
+        "groupSwitch": "正在換一台電腦繼續",
+        "providerRestarting": "供應商正在重新啟動，正在等待恢復…",
+        "providerRestartingWithProgress": "供應商正在重新啟動，等待恢復並自動重試（{{attempt}}/{{total}}）"
       },
       "agentSwitch": {
         "label": "已從 {{from}} 切換到 {{to}}",
@@ -24292,7 +24336,9 @@
       "mcpTokenCopy": "MCP · {{url}} · 存取憑證可隨「金鑰」一起複製",
       "checklistDescriptionWithKeys": "登入狀態和系統權限不會離開原來的電腦；金鑰在「{{name}}」允許後才會複製。遷移完成後，可以依這份清單逐項補上。",
       "partialSections": "那台電腦上有部分內容這次沒能讀取（{{sections}}），下面只列出讀到的內容。",
-      "skillLocalTransfer": "將從「{{name}}」加密傳輸到這台電腦（需在那台電腦確認）"
+      "skillLocalTransfer": "將從「{{name}}」加密傳輸到這台電腦（需在那台電腦確認）",
+      "expandDetails": "展開詳情",
+      "collapseDetails": "收起詳情"
     },
     "permissions": {
       "title": "確認插件權限",
@@ -24300,13 +24346,15 @@
       "description_other": "下面 {{count}} 個插件安裝後會取得這些權限。確認後會一起安裝。",
       "pluginTitle": "{{name}} · 版本 {{version}}",
       "confirm_one": "允許並安裝 {{count}} 個插件",
-      "confirm_other": "允許並安裝 {{count}} 個插件"
+      "confirm_other": "允許並安裝 {{count}} 個插件",
+      "skipAll": "略過插件並繼續"
     },
     "running": {
       "progress": "正在遷移：已完成 {{completed}} / {{total}}",
       "label": "正在遷移…",
       "confirm": "請在「{{name}}」上點「允許」。",
-      "confirmCode": "兩台電腦顯示的驗證碼應一致："
+      "confirmCode": "兩台電腦顯示的驗證碼應一致：",
+      "confirmRemaining": "剩餘 {{time}}"
     },
     "done": {
       "summary_one": "已從「{{name}}」遷移 {{count}} 項",
@@ -24319,7 +24367,9 @@
       "checklistDescription": "這份清單之後也可以在「設定 → 通用」中查看。",
       "restartHint": "部分設定在重新開啟 Cindy 後生效。",
       "finish": "完成",
-      "finishReload": "完成並重新整理介面"
+      "finishReload": "完成並重新整理介面",
+      "retryFailed_one": "重試失敗項目（{{count}} 項）",
+      "retryFailed_other": "重試失敗項目（{{count}} 項）"
     },
     "failure": {
       "generic": "未能遷移（{{code}}）",
@@ -24438,6 +24488,13 @@
         "slack": "Slack",
         "imessage": "iMessage",
         "x": "X"
+      },
+      "completedGroup_one": "已完成 {{count}} 項",
+      "completedGroup_other": "已完成 {{count}} 項",
+      "android-automation": {
+        "title": "開啟 Android 裝置自動化",
+        "detail": "需要在這台電腦上設定 ADB 並授權 Android 裝置",
+        "action": "前往開啟"
       }
     },
     "settingsGroups": {
@@ -24577,7 +24634,8 @@
     "legacy": {
       "title": "舊版本的資料已經帶過來了",
       "body": "歷史任務、媒體檔案和 Agent 瀏覽器的登入狀態已遷到新版本，可以接著用。",
-      "note": "已授權的第三方金鑰與憑證不隨資料遷移，需要在設定中重新授權或填寫。"
+      "note": "已授權的第三方金鑰與憑證不隨資料遷移，需要在設定中重新授權或填寫。",
+      "openSettings": "前往設定檢查憑證"
     },
     "intro": {
       "lead": "Cindy 是助你心想事成的 AI 助手。",
@@ -24602,7 +24660,28 @@
       "manualBody": "在另一台電腦上用過 Cindy 的話，遷移助理可以把它的插件、技能、設定和連線複製到這台電腦。",
       "done": "已從「{{name}}」遷移",
       "from": "舊電腦",
-      "to": "這台電腦"
+      "to": "這台電腦",
+      "readyBody": "偵測到你帳號下的「{{name}}」已經設定好了。遷移助理可以把它的設定複製到這台電腦；金鑰只在你在那台電腦上點「允許」後複製。",
+      "unavailableBody": "你帳號下還有其他電腦，但目前離線或未開啟遠端連線。在舊電腦上開啟 Cindy 後可重新偵測，或直接開啟遷移助理。",
+      "startFrom": "從「{{name}}」遷移",
+      "chooseOther": "選擇其他電腦",
+      "recheck": "重新偵測",
+      "finishChecklist_one": "依次完成剩餘 {{count}} 項",
+      "finishChecklist_other": "依次完成剩餘 {{count}} 項",
+      "summary": {
+        "plugins_one": "{{count}} 個插件",
+        "plugins_other": "{{count}} 個插件",
+        "skills_one": "{{count}} 個技能",
+        "skills_other": "{{count}} 個技能",
+        "providers_one": "{{count}} 個供應商",
+        "providers_other": "{{count}} 個供應商",
+        "mcpServers_one": "{{count}} 個 MCP",
+        "mcpServers_other": "{{count}} 個 MCP",
+        "sshHosts_one": "{{count}} 台 SSH 伺服器",
+        "sshHosts_other": "{{count}} 台 SSH 伺服器",
+        "settings_one": "{{count}} 組設定",
+        "settings_other": "{{count}} 組設定"
+      }
     },
     "models": {
       "title": "給 Cindy 接上模型",
@@ -24662,6 +24741,12 @@
     "settings": {
       "title": "開始引導",
       "description": "重新查看認識 Cindy、從舊電腦遷移、連線模型和匯入已有內容的引導。",
+      "open": "開啟引導"
+    },
+    "offerBanner": {
+      "ready": "「{{name}}」已就緒，可將設定遷移到這台電腦。",
+      "generic": "完成這台電腦的入門設定。",
+      "migrate": "開始遷移",
       "open": "開啟引導"
     }
   },
@@ -25339,7 +25424,12 @@
     "sourceShort_blank": "空白專案",
     "sourceShort_existing": "現有資料夾",
     "sourceShort_repository": "儲存庫匯入",
-    "automaticMain": "主目錄 · 自動建立",
+    "folderExists": "已有同名資料夾",
+    "pathOccupied": "這個名稱已被使用",
+    "useExistingFolder": "使用現有資料夾",
+    "createNamedFolder": "新增 {{name}}",
+    "checkLocationFailed": "無法檢查目標位置，請重試。",
+    "automaticMain": "預計位置。若資料夾已存在，Cindy 會在名稱後依序加上 -2、-3 等編號。",
     "source_local": "本機資料夾",
     "sourceShort_local": "本機資料夾",
     "sourceHint_local": "填寫名稱自動建立，也可以選擇現有資料夾。",

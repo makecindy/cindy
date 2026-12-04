@@ -98,8 +98,13 @@ export function SidebarTabWindowLayout() {
   const [recheck, setRecheck] = useState(0);
   const [windowChromeRevision, setWindowChromeRevision] = useState(0);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
+  const [teardownSeq, setTeardownSeq] = useState(0);
+  const tearingDown = teardownSeq > 0;
+  // 单调不可逆:窗口进入拆卸后永不恢复活跃,避免 React 18 混合优先级 lane 渲染把 ref 覆写回 false。
+  const tearingDownRef = useRef(false);
 
   const applyAssignment = useCallback((next: SidebarTabWindowAssignmentPayload) => {
+    if (tearingDownRef.current) return;
     const previousIds = lastAssignedIdsRef.current;
     const nextIds = new Set(next.tabs.map((tab) => tab.tabId));
     const addedIds = new Set([...nextIds].filter((id) => !previousIds?.has(id)));
@@ -204,17 +209,17 @@ export function SidebarTabWindowLayout() {
 
   // presentation-ready:至少一个被指派页签在场 → main 可以展示窗口。
   useEffect(() => {
-    if (presentationReadySentRef.current || !contentReady || presentTabs.length === 0) return;
+    if (presentationReadySentRef.current || tearingDown || !contentReady || presentTabs.length === 0) return;
     presentationReadySentRef.current = true;
     void api?.presentationReady?.().catch((err) => {
       log.warn('presentation-ready handshake failed', err);
     });
-  }, [api, contentReady, presentTabs.length]);
+  }, [api, contentReady, presentTabs.length, tearingDown]);
 
   // 页签已不在桶 / 全局列表里(本窗口内被关闭 / 别处关掉):请 main 从本窗口摘掉,不交回;
   // 最后一个离开时 main 销毁窗口。
   useEffect(() => {
-    if (!assignment || !contentReady) return;
+    if (!assignment || !contentReady || tearingDown) return;
     let recheckDelay: number | null = null;
     const needRecheck = (ms: number) => {
       recheckDelay = recheckDelay === null ? ms : Math.min(recheckDelay, ms);
@@ -248,7 +253,7 @@ export function SidebarTabWindowLayout() {
     if (recheckDelay === null) return;
     const timer = window.setTimeout(() => setRecheck((n) => n + 1), recheckDelay);
     return () => window.clearTimeout(timer);
-  }, [api, assignment, contentReady, isPresent, recheck]);
+  }, [api, assignment, contentReady, isPresent, recheck, tearingDown]);
 
   const refFor = useCallback(
     (tabId: string) => assignment?.tabs.find((tab) => tab.tabId === tabId) ?? null,
@@ -270,6 +275,7 @@ export function SidebarTabWindowLayout() {
   // 上面的 effect 再请 main 摘掉。
   const closeHostedTab = useCallback(
     async (tabId: string) => {
+      if (tearingDownRef.current) return;
       const ref = refFor(tabId);
       if (!ref) return;
       if (ref.sessionId === null || isGlobalTabId(tabId)) {
@@ -285,7 +291,7 @@ export function SidebarTabWindowLayout() {
 
   /** 原生关窗(红绿灯 / Windows X):关闭窗口里的全部页签;有被否决的就留着。 */
   const closeAllHostedTabs = useCallback(() => {
-    if (!assignment) return;
+    if (!assignment || tearingDownRef.current) return;
     void (async () => {
       for (const ref of assignment.tabs) {
         try {
@@ -301,9 +307,29 @@ export function SidebarTabWindowLayout() {
     return api?.onCloseRequested?.(() => closeAllHostedTabs()) ?? undefined;
   }, [api, closeAllHostedTabs]);
 
+  // 优雅拆卸:收到 main 的 TEARDOWN 后先卸载全部插件面板(触发 webview.remove()、
+  // pagehide 与单活许可释放),待 React commit 并执行完子树清理后再回执 teardown-done。
+  useEffect(() => {
+    return (
+      api?.onTeardown?.(() => {
+        tearingDownRef.current = true;
+        setHostedTabIds([]);
+        setTeardownSeq((n) => n + 1);
+      }) ?? undefined
+    );
+  }, [api]);
+
+  useEffect(() => {
+    if (teardownSeq === 0) return;
+    void api?.teardownDone?.().catch((err) => {
+      log.warn('teardown-done handshake failed', err);
+    });
+  }, [api, teardownSeq]);
+
   // ⌘W / Ctrl+W:关闭当前页签(与侧边栏里 ⌘W 关当前页签同义)。
   useCloseShortcutShellOwner();
   useAppShortcut('close-tab-or-window', () => {
+    if (tearingDownRef.current) return true;
     if (activeTabId) {
       void closeHostedTab(activeTabId).catch((err) => {
         log.warn('close active popped-out tab failed', { tabId: activeTabId, err });
@@ -360,7 +386,7 @@ export function SidebarTabWindowLayout() {
   return (
     <div className="flex h-screen flex-col bg-content-area text-foreground">
       <div className="relative flex flex-1 flex-col overflow-hidden">
-        {assignment && (
+        {assignment && !tearingDown && (
           <RightSidebarShell
             sessionId={sessionId}
             workdir={context?.workdir ?? ''}
@@ -378,10 +404,10 @@ export function SidebarTabWindowLayout() {
             topbarTrailing={topbarTrailing}
           />
         )}
-        {(!windowVisible || !assignment || presentTabs.length === 0) && (
+        {(!windowVisible || !assignment || tearingDown || presentTabs.length === 0) && (
           <div className="absolute inset-0 z-raised flex items-center justify-center bg-[var(--panel-bg)]">
             <span className="text-13 text-[var(--text-tertiary)]">
-              {assignment && contentReady && presentTabs.length === 0
+              {assignment && contentReady && (tearingDown || presentTabs.length === 0)
                 ? t('rightSidebar.tabWindow.closed')
                 : t('rightSidebar.tabWindow.loading')}
             </span>
@@ -389,10 +415,12 @@ export function SidebarTabWindowLayout() {
         )}
       </div>
       <ToastContainer />
-      <GhostMediaLightboxHost
-        key={windowVisible && sessionId ? sessionId : 'hidden'}
-        sessionId={windowVisible && sessionId ? sessionId : undefined}
-      />
+      {!tearingDown && (
+        <GhostMediaLightboxHost
+          key={windowVisible && sessionId ? sessionId : 'hidden'}
+          sessionId={windowVisible && sessionId ? sessionId : undefined}
+        />
+      )}
     </div>
   );
 }

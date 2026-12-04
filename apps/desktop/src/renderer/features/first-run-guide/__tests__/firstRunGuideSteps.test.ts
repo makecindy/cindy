@@ -18,8 +18,10 @@ describe('firstRunGuideSteps', () => {
       .toEqual(['intro', 'models', 'import', 'finish']);
   });
 
-  it('leads a returning user with migration or earlier-version data, without the introduction', () => {
+  it('leads a returning user with migration, other desktops, or earlier-version data, without the introduction', () => {
     expect(firstRunGuideSteps({ ...auto, migration: true }, blank)).toEqual(['migration', 'models', 'finish']);
+    expect(firstRunGuideSteps({ ...auto, hasOtherDesktops: true }, { ...blank, hadModel: true }))
+      .toEqual(['migration', 'finish']);
     expect(firstRunGuideSteps({ ...auto, legacyMigrated: true }, { ...blank, hadModel: true }))
       .toEqual(['legacy', 'finish']);
   });
