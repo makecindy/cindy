@@ -33,6 +33,50 @@ const bundled = await build({
     }
   }]
 });
+// Tier 2: a call, its late receipt and an interleaved thought used to render as
+// three generic message cards. Exercise the actual history projection and disclosure.
+test('expanded task work pairs receipts and keeps individual disclosures through live updates', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace, taskPage } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#expanded-work');
+  let view;
+  const ws = new Workspace(value => { view = value; });
+  const records = [];
+  const add = (id, role, content, toolUseId) => records.push({ id, clientId: 'c-' + id, role, content, toolUseId,
+    sessionId: 'task', createdAt: new Date(1000 * (records.length + 1)).toISOString() });
+  const publish = running => ws.show({ device: 'host', task: 'task', running,
+    messages: taskPage([...records].reverse(), 'task') });
+  add('ask', 'user', 'Check the sample');
+  add('read', 'tool_use', { toolName: 'Read', input: { file_path: 'sample.txt' } }, 'read-id');
+  add('note', 'thinking', { text: '**Reviewing** the sample.\nA second line.' });
+  add('done', 'tool_result', 'The file mentions an error in a historical example.', 'read-id');
+  add('cmd', 'tool_use', { toolName: 'Bash', input: { command: 'sample-check --brief' } }, 'cmd-id');
+  publish(true);
+  const work = () => view.messages.find(row => row.role === 'work');
+  ws.toggleWork(work().id);
+  const steps = () => view.messages.filter(row => row.workStep);
+  assert.deepEqual(steps().map(row => row.id), ['read','note','cmd']);
+  assert.deepEqual([steps()[0].status,steps()[2].status], ['done','running']);
+  assert.match(steps()[0].title, /sample.txt/);
+  assert.equal(view.messages.some(row => row.id === 'done'), false);
+  ws.toggleWork('cmd');
+  records.find(row => row.id === 'cmd').id = 'stored-cmd'; // Host replaces the live id, retaining the client id.
+  add('error', 'tool_result', 'Error: sample is missing', 'cmd-id');
+  publish(true);
+  assert.equal(steps()[2].status, 'error');
+  assert.equal(steps()[2].expanded, true);
+  assert.match(steps()[2].workOutput, /sample is missing/);
+  assert.match(steps()[2].detail, /sample-check/);
+  assert.deepEqual(ws.searchTask('sample is missing'), ['stored-cmd']);
+  ws.toggleWork(work().id);
+  assert.equal(steps().length, 0);
+  add('final', 'assistant', 'Finished.');
+  publish(false);
+  ws.toggleWork(work().id);
+  assert.deepEqual(steps().map(row => row.id), ['read','note','stored-cmd']);
+  assert.ok(view.messages.some(row => row.id === 'final' && row.actions));
+});
+
 // Integration: login can replace visible roster rows while two avatar reads are in flight.
 // Skipping two retired views must leave both download slots available for the visible row.
 test('roster changes during login do not stall the companion avatar queue', async t => {
@@ -618,7 +662,9 @@ test('open a long task, expand its Host range on demand and accept a recommendat
   assert.equal(view.messages.some(m => m.id === 'call'), false);
   app.toggleWork(work.id);
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(view.messages.filter(m => m.id === one.id || m.id === two.id).map(m => m.id), ['call','result']);
+  const historyStep = view.messages.find(m => m.id === one.id);
+  assert.equal(historyStep.workOutput, 'ok');
+  assert.equal(view.messages.some(m => m.id === two.id), false);
   assert.equal(reads('local-db:messages:work-details').length, 1);
   app.toggleWork(work.id);
   assert.equal(view.messages.some(m => m.id === one.id), false);

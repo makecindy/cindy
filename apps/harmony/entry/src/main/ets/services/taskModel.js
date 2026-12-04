@@ -16,6 +16,7 @@ export function messageFileTarget(url, workdir) {
   return { type: candidate.directoryShape ? 'dir' : 'file', relPath, name: relPath.split('/').pop() || workdir, line: candidate.line };
 }
 export { formatDuration as workElapsed } from './protocol.generated';
+export { tokenizeThinkingText } from './protocol.generated';
 
 function decode(content) {
   if (typeof content !== 'string') return content;
@@ -203,7 +204,8 @@ export function taskPage(rows, task, viewer = {}) {
     const emptyText = !row.systemCardType && !row.toolName && !media.length &&
       ((row.role === 'assistant' && emptyTextContent(row.content)) || (row.role === 'thinking' && emptyTextContent(content)));
     page.push({ createdAt: messageTimestamp(row.createdAt), turnCompleted: row.agentMeta?.turnCompleted === true,
-      ...(row.role === 'tool_use' ? { workLabels: toolLabels(row, content, title) } : {}),
+      ...(row.role === 'tool_use' ? { workInput: row.toolInput ?? content?.input, workLabels: toolLabels(row, content, title) } : {}),
+      ...(row.role === 'tool_result' && (content?.isError === true || content?.is_error === true) ? { toolFailed: true } : {}),
       ...(['tool_use','tool_result'].includes(row.role) ? { toolKey } : {}),
       ...(planSource ? { planSource } : {}),
       ...(row.role === 'user' && !isPlanUserBoundary(row) ? { planBoundary: false } : {}),
@@ -218,7 +220,7 @@ export function taskPage(rows, task, viewer = {}) {
       ...(row.role === 'user' ? { realUser, editSource: source, ownBubble: !row.systemCardType && isOwnUserBubble({
       sharedAuthorName: sharedTaskAuthorName(row.agentMeta), sharedAuthorAccountId: sharedTaskAuthorAccountId(row.agentMeta)
     }, viewer) } : {}), ...messageMetadata(row, content, messageText, media.length > 0), ...(detail ? { detail } : {}), ...(media.length ? { media, messageText: content.text || '' } : {}), id: row.id, clientId: row.clientId || '', role: row.role || '',
-      title: emptyText ? '' : (typeof title === 'string' && title) || messageText || row.toolName || '暂不支持显示此消息' });
+      title: emptyText || (row.role === 'thinking' && content?.isRedacted) ? '' : (typeof title === 'string' && title) || messageText || row.toolName || '暂不支持显示此消息' });
   }
   return page.reverse();
 }

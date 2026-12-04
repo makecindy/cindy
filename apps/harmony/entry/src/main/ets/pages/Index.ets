@@ -1114,12 +1114,12 @@ struct Index {
   }
   @Builder
   taskHistory() {
-    List({ space: 14, scroller: this.scroll }) {
+    List({ scroller: this.scroll }) {
       if (this.view.hasOlder && this.view.linked && this.view.messages.length < 10) {
         ListItem() { PillAction({ label: $r('app.string.older'), available: !this.busy,
           onTap: () => this.run(() => this.workspace.older()) }) }
       }
-      LazyForEach(this.historySource, (item: Item) => {
+      LazyForEach(this.historySource, (item: Item, index: number) => {
         ListItem() {
           Column() {
             if (item.stamp) { Text(item.stamp).id('task-time-group').fontSize(12 * this.uiScale).fontColor($r('app.color.muted')).padding(6) }
@@ -1148,7 +1148,7 @@ struct Index {
               loadImage: (file: MediaInfo, visible: () => boolean, refresh: boolean) => this.workspace.thumbnail(file, visible, refresh),
               preview: (file: MediaInfo, thumbnail: string) => this.openMessagePreview(item, file, thumbnail) })
               }.layoutWeight(1)
-            }.id('task-body-' + item.id).padding({ left: (item.depth || 0) * 10 }).borderWidth({ left: item.depth ? 1 : 0 }).borderColor($r('app.color.line')).width('100%').alignItems(VerticalAlign.Top).backgroundColor($r('app.color.canvas'))
+            }.id('task-body-' + item.id).padding({ left: (item.depth || 0) * (item.workStep ? 12 : 10) }).borderWidth({ left: item.workStep ? 2 : item.depth ? 1 : 0 }).borderColor($r('app.color.line')).width('100%').alignItems(VerticalAlign.Top).backgroundColor($r('app.color.canvas'))
             if (item.actions && !this.sharingRows) {
               MessageFooter({ row: item,selectShare:() => { this.sharingRows = true; this.selectedRows = [item.id]; }, task: this.view.task, editing: this.view.editingMessage === item.id,
                 managed:!!this.view.taskTools && this.view.linked, canRewind:!!this.view.canEditHistory,
@@ -1161,7 +1161,7 @@ struct Index {
                 fork: (task: string, id: string) => this.run(() => this.workspace.forkMessage(task, id)) })
             }
           }.width('100%').borderWidth(this.searchHit === item.id ? 1 : 0).borderColor($r('app.color.muted')).borderRadius(8)
-        }.padding({ left: 16, right: 16 })
+        }.padding({ left: 16, right: 16, top: item.workStep || (index === 0 && !(this.view.hasOlder && this.view.linked && this.view.messages.length < 10)) ? 0 : 14 })
       }, (item: Item) => this.historySource.key(item))
     }.id('history').height('100%').width('100%').maintainVisibleContentPosition(true)
       .onAreaChange((_old: Area, area: Area) => {

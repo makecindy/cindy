@@ -10,6 +10,7 @@ import { ChoiceRow, PillAction } from './Controls';
 import { RoomStyledText } from './RoomStyledText';
 import { AnswerBlock } from './AnswerBlock';
 import { TaskTodoCard } from './TaskTodoCard';
+import { TaskWorkActivity } from './TaskWorkActivity';
 import { TaskAnswerCards } from '../services/richCards';
 import { workElapsed, messageBlocks, messageSpans, MessageBlock, MessageSpan } from '../services/taskModel';
 
@@ -209,7 +210,9 @@ export struct HistoryMessage {
   }
 
   build() {
-    if (this.item.role === 'subagent') {
+    if (this.item.workStep) {
+      TaskWorkActivity({ item: this.item, toggle: this.toggleWork })
+    } else if (this.item.role === 'subagent') {
       Button({type:ButtonType.Normal}) {
         Row({space:8}) {
           if (this.item.running) { LoadingProgress().width(16).height(16) }

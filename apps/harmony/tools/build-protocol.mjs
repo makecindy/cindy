@@ -81,6 +81,12 @@ const bundle = await build({
       export { parseHostProjectAliasesSnapshot, resolveProjectDirectories, projectAliasComparisonKey, PROJECT_SETTINGS_SET_CHANNEL, resolveProjectIcon, PROJECT_ALIASES_GET_CHANNEL } from './packages/maker-shared/src/projectAliasSync.ts';
       export { PROJECT_AUTO_ICON_CHANNEL, PROJECT_ICON_IMAGE_CHANNEL, isProjectImage, isProjectImageDraft, parseAutomaticProjectIcon, parseProjectLetters } from './packages/maker-shared/src/projectIcons.ts';
       export { projectHistoryWorkLines } from './packages/maker-shared/src/historyWorkLines.ts';
+      export { projectWorkActivities } from './packages/maker-shared/src/workActivityProjection.ts';
+      export { buildMessageToolResultPairing, parseMessageToolUse } from './packages/maker-shared/src/messageNormalize.ts';
+      export { formatPayloadToolUseSummary } from './packages/maker-shared/src/payloadSummary.ts';
+      export { describeToolUse } from './packages/maker-shared/src/toolUseDescriptor.ts';
+      export { isToolResultFailureLike } from './packages/maker-shared/src/messagePresentation.ts';
+      export { tokenizeThinkingText } from './packages/maker-shared/src/thinkingText.ts';
       export { formatToolRowText, summarizeTodoCardPresentation } from './packages/maker-shared/src/messagePresentation.ts';
       export { TOOL_ROW_VERB_I18N_KEY, INTENT_ROW_VERB_KEY } from './apps/mobile/src/i18n/agentActionVerbKeys.ts';
       export { agentActionRow as englishTool } from './apps/mobile/src/i18n/locales/en/chat.json';

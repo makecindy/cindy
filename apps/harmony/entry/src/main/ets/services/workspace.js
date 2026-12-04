@@ -14,7 +14,7 @@ import { isLocalOnlyProviderForAgent, isSubscriptionDirectRoute, boundAgentRefer
 import { TaskTimeline } from './taskTimeline';
 import { DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1 } from './protocol.generated';
 import { desktopViewer, projectMark, readTaskFiles, TaskFileSearch, taskMedia } from './taskTools';
-import { taskWorkRows } from './taskWork';
+import { cachedWorkRow, taskWorkRows } from './taskWork';
 import { TaskPlanStream } from './taskPlanStream';
 import { HOME_LIST_FOCUS_REUSE_MAX_MS, PeerRecoveryScheduler, isScopedPeer, isTransientRemoteError } from './protocol.generated';
 import { feedbackError, feedbackText, setFeedbackResources } from './interfaceFeedback';
@@ -245,7 +245,7 @@ export class Workspace {
     const query = input.trim().toLocaleLowerCase();
     if (!query) return [];
     const hits = [];
-    const match = row => [row.messageText ?? row.title, row.detail, ...(row.media || []).map(file => file.name)]
+    const match = row => [row.messageText ?? row.title, row.detail, row.workOutput, ...(row.media || []).map(file => file.name)]
       .some(value => typeof value === 'string' && value.toLocaleLowerCase().includes(query));
     for (const row of this.visibleMessages || []) {
       if (match(row) || row.searchChildren?.some(match)) hits.push(row.id);
@@ -253,10 +253,11 @@ export class Workspace {
     return hits;
   }
   toggleWork(id) {
-    const work = this.visibleMessages?.find(row => row.id === id && ['work', 'subagent', 'todo'].includes(row.role));
+    const work = this.visibleMessages?.find(row => row.id === id && (row.workStep || ['work', 'subagent', 'todo'].includes(row.role)));
     if (!work) return;
-    if (this.openWork.has(id)) this.openWork.delete(id);
-    else this.openWork.add(id);
+    const key = work.disclosureKey || id;
+    if (this.openWork.has(key)) this.openWork.delete(key);
+    else this.openWork.add(key);
     this.show({ messages: this.state.messages });
     this.timeline?.syncExpanded();
   }
@@ -1549,7 +1550,7 @@ export class Workspace {
       this.guard(version);
       if (available) {
         const rows = this.state.messages;
-        const cached = rows.slice(-240).map(row => row.rangeKey ? { ...row, rangeRows: undefined, rangeReady: false, rangeError: false } : row);
+        const cached = rows.slice(-240).map(cachedWorkRow);
         this.cachedCount = cached.length;
         await this.cache.write(this.key('history'), { messages: cached, hasOlder: this.state.hasOlder || rows.length > cached.length });
         return;
@@ -1585,7 +1586,7 @@ export class Workspace {
     }
     if (older ? this.state.messages[0]?.id !== before : sequence !== this.readSequence) return;
     this.show({ messages, hasOlder });
-    const cached = messages.slice(-240);
+    const cached = messages.slice(-240).map(cachedWorkRow);
     this.cachedCount = cached.length;
     await this.cache.write(this.key('history'), {messages: cached, hasOlder: hasOlder || messages.length > cached.length});
   }
