@@ -2048,13 +2048,19 @@ export class AgentInputCoordinator {
     return this.projectQueueInspection(state);
   }
 
-  /** The original input is still queued because its working directory was unavailable before dispatch. */
-  getWorkdirBlockedQueueHead(sessionId: string): string | undefined {
+  /** Explain a still-blocked head to a caller that explicitly resumed the queue. */
+  getQueueBlockAfterResume(sessionId: string) {
     const state = this.states.get(sessionId);
-    if (state?.recovery?.kind !== 'queue-head' || !state.error?.startsWith('WORKDIR_MISSING: ')) return;
+    if (state?.recovery?.kind !== 'queue-head' || this.isDispatchBoundaryBusy(sessionId, state)) return;
     const head = state.pendingQueue[0];
-    if (head?.clientId === state.recovery.clientId && !this.isDispatchBoundaryBusy(sessionId, state)) {
-      return head.clientId;
+    if (!head || head.clientId !== state.recovery.clientId) return;
+    if (state.error?.startsWith('WORKDIR_MISSING: ')) {
+      return { code: 'WORKDIR_MISSING', queuedMessageId: head.clientId, nextAction: 'retry',
+        message: 'Restore the working directory, then retry the queued message.' };
+    }
+    if (head.origin?.kind === 'session' && state.error === '[NOT_FOUND] Session does not exist') {
+      return { code: 'NOT_FOUND', queuedMessageId: head.clientId, nextAction: 'list_session_queue',
+        message: 'Check the target queue and history for this message ID. Retry only if the session is available, the same ID is still the failed head, and delivery is confirmed absent.' };
     }
   }
 

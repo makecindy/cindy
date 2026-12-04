@@ -403,7 +403,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       controlWriteHolders = Math.max(0, controlWriteHolders + (active ? 1 : -1));
       syncControlPause();
     },
-    isExecutionPaused: () => controlPaused, getWorkdirBlockedQueueHead: () => undefined,
+    isExecutionPaused: () => controlPaused, getQueueBlockAfterResume: () => undefined,
     resume: () => {}, retryLastErrorWithOutcome: async () => { controlMutations.push('retry'); return { outcome: 'resumed' }; },
   };
   const controlInput = {

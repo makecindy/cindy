@@ -1561,6 +1561,34 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
       errorRetryText: 'queued input',
     });
   });
+  // Unit / #13364: a cross-session pre-accept rejection leaves the original head
+  // in place. The workdir case doesn't cover this error or ordered recovery.
+  it('identifies the unavailable session queue head on resume and retries the original IDs in order', async () => {
+    const h = createHarness(), sid = 'unavailable-teammate';
+    const deps = { coordinator: h.coordinator, persist: async () => {}, compact: async () => {} };
+    const control = (action: 'resume' | 'retry') =>
+      runSessionExecutionAction({ targetSessionId: sid, action, beforeMutation: async () => {} }, deps);
+    h.sendToAgent.mockRejectedValueOnce(new Error('[NOT_FOUND] Session does not exist'));
+    for (const clientId of ['first', 'second']) {
+      h.coordinator.enqueue(sid, makeItem(clientId, clientId, {
+        origin: { kind: 'session', senderSessionId: 'sender', displayText: clientId },
+      }));
+    }
+    await flush();
+    expect(h.coordinator.getQueueControlSnapshot(sid).pendingQueue.map(item => item.clientId)).toEqual(['first', 'second']);
+    expect(await control('resume')).toMatchObject({ ok: true, result: {
+      queuePaused: false, executionPaused: false,
+      queueBlock: { code: 'NOT_FOUND', queuedMessageId: 'first', nextAction: 'list_session_queue' },
+    } });
+    expect(h.onDispatchedUserTurn).not.toHaveBeenCalled();
+    await control('retry');
+    await flush();
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    await flush();
+    expect(h.onDispatchedUserTurn.mock.calls.map(([, item]) => item.clientId)).toEqual(['first', 'second']);
+    expect(h.coordinator.getQueueControlSnapshot(sid).pendingQueue).toEqual([]);
+  });
   const orcaItem = (clientId: string, text: string) =>
     makeItem(clientId, text, {
       origin: { kind: 'orca', senderLabel: 'Lead', displayText: text },
