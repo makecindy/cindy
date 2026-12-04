@@ -3229,15 +3229,19 @@ describe('maker SEND transaction', () => {
     expect(replacementSession.send).toHaveBeenCalledOnce();
   });
 
-  // 回归测试：send 事务准备阶段的异步 await 期间旧会话进入 closing，导致 sess.send() 在落库前抛 SESSION_CLOSING。
-  // 最小失败输入：getSession 初次返回 active 会话，在 send() 抛出 code='SESSION_CLOSING' 且会话已进入 closing。tier: unit。
-  it('rebuilds once and dispatches when an active session begins closing mid-preparation before persistence', async () => {
+  // #15222 (unit): an unavailable handle during queue preparation must deliver
+  // the original clientId exactly once, including when close itself failed.
+  it.each(['SESSION_CLOSING', 'SESSION_CLOSED', 'SESSION_ERROR'] as const)('rebuilds once before provider dispatch when preparation fails with %s', async (code) => {
     let closing = false;
     const retiringSession = createSession({
-      hasStartedClosing: vi.fn(() => closing),
+      hasStartedClosing: () => closing && code === 'SESSION_CLOSING',
+      getStatus: () => {
+        if (!closing || code === 'SESSION_CLOSING') return 'active';
+        return code === 'SESSION_ERROR' ? 'error' : 'closed';
+      },
       send: vi.fn(async () => {
         closing = true;
-        throw Object.assign(new Error('Session session-1 is closing'), { code: 'SESSION_CLOSING' });
+        throw Object.assign(new Error('Session session-1 is closing'), { code });
       }),
     });
     const replacementSession = createSession({ id: 'session-1', workDir: 'C:\\repo' });
@@ -3271,15 +3275,54 @@ describe('maker SEND transaction', () => {
       }),
     });
 
-    await expect(createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'queued next', createOpts)).resolves.toMatchObject({
-      accepted: true,
-      outcome: { kind: 'session-dispatch', dispatched: true },
-    });
+    await expect(createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'queued next', createOpts, {
+      persistUserMessage: { clientId: 'queued-original', content: 'queued next' },
+    })).resolves.toMatchObject({ accepted: true, outcome: { kind: 'session-dispatch', dispatched: true } });
 
+    expect(deps.createDbMessage).toHaveBeenCalledExactlyOnceWith('session-1',
+      expect.objectContaining({ clientId: 'queued-original', content: 'queued next' }), undefined);
     expect(retiringSession.send).toHaveBeenCalledOnce();
     expect(suppressedDuringBootstrap).toBe(true);
     expect(deps.bootstrapSession).toHaveBeenCalledOnce();
     expect(replacementSession.send).toHaveBeenCalledOnce();
+  });
+
+  // #15222 (unit): if the replacement itself closes before dispatch, the
+  // original item stays failed and recoverable without a second bootstrap.
+  it('uses one rebuild budget even when the original session was already closed', async () => {
+    const original = createSession({ getStatus: () => 'closed' });
+    const closed = Object.assign(new Error('Session session-1 is closed'), { code: 'SESSION_CLOSED' });
+    const replacement = createSession({ send: vi.fn(async () => { throw closed; }) });
+    const { deps } = createDeps({
+      getSession: () => original,
+      bootstrapSession: vi.fn(async () => ({
+        session: replacement, didInjectOrcaInstructions: false, didInjectProjectContext: false,
+      })),
+    });
+    await expect(createMakerSendTransaction(deps).sendToAgentAccepted(original.id, 'synthetic input', {
+      agentKind: 'codex', workingDir: original.workDir,
+    })).rejects.toBe(closed);
+    expect(deps.bootstrapSession).toHaveBeenCalledOnce();
+    expect(replacement.send).toHaveBeenCalledOnce();
+  });
+
+  // #15222 (unit): a direct send can cross provider dispatch without a persisted row.
+  // A closed-session failure after that boundary leaves acceptance unknown.
+  it('does not replay a closed session send after provider dispatch starts', async () => {
+    let closed = false;
+    const session = createSession({
+      getStatus: () => closed ? 'closed' : 'active',
+      send: vi.fn(async (_message: UserMessage | string, opts?: SessionSendOptions) => {
+        opts?.onDispatching?.();
+        closed = true;
+        throw Object.assign(new Error('Session session-1 is closed'), { code: 'SESSION_CLOSED' });
+      }),
+    });
+    const { deps } = createDeps({ getSession: () => session });
+    await expect(createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'synthetic input', {
+      agentKind: 'codex', workingDir: session.workDir,
+    })).rejects.toMatchObject({ code: 'SESSION_CLOSED' });
+    expect(deps.bootstrapSession).not.toHaveBeenCalled();
   });
 
   // 负例：旧会话尚未进入 teardown（如仍在等 Host silent-stop 续接的退休态），抛 SESSION_CLOSING 时不能死循环重建。tier: unit。
