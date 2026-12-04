@@ -8,7 +8,7 @@ import { useProcessDisclosureScroll } from './useProcessDisclosureScroll';
  * 话题（Thread）面板：与主时间线同一套消息行（BotGroupTimelineItem）与密度规则——根消息、
  * 「N 条回复」分隔、回复按作者五分钟合并；有新回复且读者在底部时跟到底。
  *
- * 读取：进入读一次，之后本群每条推送重读；同一时刻只有一个读取在飞，期间的推送合并成一次
+ * 读取：可见时读一次，可见期间本群推送触发重读；同一时刻只有一个读取在飞，期间的推送合并成一次
  * 补读。回复用群聊同一个输入框的话题模式（BotGroupComposer `mode="thread"`），发出即乐观插入，
  * 服务器的回复到了原地替换；失败撤掉、文字放回，原因写在输入框上方。
  */
@@ -210,7 +210,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   onClose: () => void;
   resize?: ThreadPanelResize;
   embedded?: boolean;
-  /** False when hosted in a background or collapsed RightSidebar tab so unread receipts are not silently consumed. */
+  /** False when hidden; keep the loaded history without refreshing or acknowledging it. */
   visible?: boolean;
   onRootResolved?: (root: BotGroupMessageView) => void;
 }) {
@@ -262,6 +262,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   const repliesRef = useRef(replies);
   repliesRef.current = replies;
   const aliveRef = useRef(true);
+  const subscribedRef = useRef(false);
   const [reactionReads] = useState(() => new ChatReactionReads());
   const inFlightRef = useRef(false);
   const queuedRef = useRef(false);
@@ -320,6 +321,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
   const read = useCallback(async (before?: number, rereadOnly = false, onAccepted?: () => void) => {
+    if (!visibleRef.current || !aliveRef.current) return;
     const owner = getDataOwnerGeneration();
     const epoch = historyEpochRef.current;
     const latestRead = latestReadRef.current;
@@ -445,6 +447,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
         const settleAttachments = reactionReads.beginRead();
         const received = new Set<BotGroupMessageView>();
         const refreshed = await refreshPendingBotGroupAttachments(shown, floor, async page => {
+          if (!visibleRef.current || !current()) return null;
           const earlierSeq = attachmentSeqRef.current;
           const earlier = await api().thread({ groupId: group.id, rootId, before: page });
           if (!current()) return null;
@@ -473,6 +476,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   readRef.current = read;
   /** One refresh in flight; pushes meanwhile collapse into one follow-up read. */
   const refresh = useCallback(() => {
+    if (!subscribedRef.current || !visibleRef.current) return;
     if (inFlightRef.current) { queuedRef.current = true; return; }
     inFlightRef.current = true;
     void read().finally(() => {
@@ -516,6 +520,14 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   }, [followKey]);
   useEffect(() => {
     aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+      bufferedAttachmentsRef.current.clear();
+    };
+  }, [group.id, rootId]);
+  useEffect(() => {
+    if (!visible) return;
+    subscribedRef.current = true;
     const acknowledgeVisible = () => {
       if (visibleRef.current && document.visibilityState === 'visible' && document.hasFocus() && stickToBottomRef.current)
         refreshRef.current();
@@ -523,7 +535,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
     window.addEventListener('focus', acknowledgeVisible);
     document.addEventListener('visibilitychange', acknowledgeVisible);
     const stop = window.electronAPI.maker.onBotGroupChanged((event, stamp) => {
-      if (!isDataOwnerPushCurrent(stamp) || event.groupId !== group.id) return;
+      if (!visibleRef.current || !isDataOwnerPushCurrent(stamp) || event.groupId !== group.id) return;
       if (event.change === 'attachments') {
         if (event.attachments?.length) {
           const updates = new Map<string, BotGroupAttachment>();
@@ -544,20 +556,13 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
     });
     refreshRef.current();
     return () => {
-      aliveRef.current = false; stop();
-      bufferedAttachmentsRef.current.clear();
+      subscribedRef.current = false;
+      queuedRef.current = false;
+      stop();
       window.removeEventListener('focus', acknowledgeVisible);
       document.removeEventListener('visibilitychange', acknowledgeVisible);
     };
-  }, [group.id, rootId]);
-  const prevVisibleRef = useRef(visible);
-  useEffect(() => {
-    const becameVisible = visible && !prevVisibleRef.current;
-    prevVisibleRef.current = visible;
-    if (becameVisible && document.visibilityState === 'visible' && document.hasFocus() && stickToBottomRef.current) {
-      refreshRef.current();
-    }
-  }, [visible]);
+  }, [group.id, rootId, visible]);
 
   const members = group.members;
   const mentionLabels = useMemo(
@@ -609,7 +614,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   // A share or sidebar preview opened this thread: find its reply, reading back a few pages if needed.
   const focusSearch = useRef<{ nonce: number; pages: number } | null>(null);
   useEffect(() => {
-    if (!focus || !root) return;
+    if (!visible || !focus || !root) return;
     if (focusSearch.current?.nonce !== focus.nonce) focusSearch.current = { nonce: focus.nonce, pages: 0 };
     const search = focusSearch.current;
     if (search.pages < 0) return;
@@ -626,7 +631,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
     // A push refresh may overtake this page; then its replies trigger the next attempt, and
     // only a page that was merged counts against the limit.
     void readRef.current(pageBefore ?? replies[0]?.sequence, false, () => { search.pages += 1; });
-  }, [focus, replies, hasMore, pageBefore, root, error, hasRead, t]);
+  }, [visible, focus, replies, hasMore, pageBefore, root, error, hasRead, t]);
   const onLocated = useCallback((messageId: string, target: HTMLElement) => {
     stickToBottomRef.current = false;
     flashThreadTarget(target);

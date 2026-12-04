@@ -11,6 +11,7 @@ import {
 } from '@/contexts/dataOwnerGeneration';
 import { Spinner } from '@/components/ui/spinner';
 import { Button } from '@/components/ui/button';
+import { useWindowShown } from '@/hooks/useWindowVisible';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { isSidebarTabWindow } from '@/lib/sidebarTabWindow';
 import { toast } from '@/lib/toast';
@@ -138,7 +139,9 @@ export function GroupThreadTabBody({
 }: TabKindBodyProps<GroupThreadTabState>) {
   const { t } = useTranslation();
   const groupId = state.groupId || groupIdFromBotGroupSidebarSessionId(ctx.sessionId) || '';
-  const { group, failed, reload, ownerKey } = useGroupDetailForTopicTab(groupId, false, active && shellVisible);
+  const windowShown = useWindowShown();
+  const visible = active && shellVisible && windowShown;
+  const { group, failed, reload, ownerKey } = useGroupDetailForTopicTab(groupId, false, visible);
   const [stopping, setStopping] = useState(false);
   const workTargets = useBotGroupWorkTargets(group);
   const remoteDevices = useRemoteDevices();
@@ -291,7 +294,7 @@ export function GroupThreadTabBody({
       <ChatThreadPanel
         key={`${group.id}:${state.rootId}:${ownerKey}`}
         embedded
-        visible={Boolean(active && shellVisible)}
+        visible={visible}
         timelineDay={timelineDay}
         group={group}
         rootId={state.rootId}
@@ -329,7 +332,8 @@ export function GroupThreadListTabBody({
 }: TabKindBodyProps<GroupThreadListTabState>) {
   const { t } = useTranslation();
   const groupId = state.groupId || groupIdFromBotGroupSidebarSessionId(ctx.sessionId) || '';
-  const { group, failed, reload, ownerKey } = useGroupDetailForTopicTab(groupId, true, active && shellVisible);
+  const windowShown = useWindowShown();
+  const { group, failed, reload, ownerKey } = useGroupDetailForTopicTab(groupId, true, active && shellVisible && windowShown);
   const filter: BotGroupThreadFilter = state.filter === 'all' ? 'all' : 'mine';
 
   const handleFilterChange = useCallback(
