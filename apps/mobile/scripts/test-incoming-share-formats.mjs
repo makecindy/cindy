@@ -105,6 +105,14 @@ final class Adapter {
         precondition(try! Data(contentsOf: file) == bytes)
       }
     }
+    let article = URL(string: "https://mp.weixin.qq.com/s/example")!
+    let articleProvider = BytesProvider()
+    articleProvider.registerDataRepresentation(forTypeIdentifier: UTType.url.identifier, visibility: .all) { done in
+      done(article.dataRepresentation, nil); return nil
+    }
+    let received = await adapter.parse(articleProvider)
+    precondition(received?.type == .url && received?.value == article.absoluteString)
+    print("PASS: byte-only article URL")
     print("PASS: text, photos and documents available only as data representations")
     // Byte-only providers bypass loadItem. Native UTF-16 accepts a BOM, while
     // the external representation defaults to big-endian without one.

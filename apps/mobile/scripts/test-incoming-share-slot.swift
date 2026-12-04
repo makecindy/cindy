@@ -55,10 +55,8 @@ enum IncomingShareSlotTest {
       }
       FileHandle.standardOutput.write(Data([1]))
       try IncomingShareSlot.withLock(at: lock) {
-        let defaults = UserDefaults(suiteName: arguments[2])!
-        precondition(defaults.synchronize())
-        defaults.set(Data("B".utf8), forKey: IncomingShareSlot.key)
-        precondition(defaults.synchronize())
+        let storage = IncomingShareSlot.Storage(file: lock.deletingLastPathComponent().appendingPathComponent("slot.json"), group: arguments[2])
+        try storage.replace(with: Data("B".utf8))
       }
       return
     }
@@ -76,6 +74,7 @@ enum IncomingShareSlotTest {
     let defaults = UserDefaults(suiteName: suite)!
     defer { defaults.removePersistentDomain(forName: suite); defaults.synchronize() }
     let lock = root.appendingPathComponent("slot.lock")
+    let storage = IncomingShareSlot.Storage(file: root.appendingPathComponent("slot.json"), group: suite)
     let a = Data("A".utf8)
     let b = Data("B".utf8)
     defaults.set(a, forKey: IncomingShareSlot.key)
@@ -87,23 +86,26 @@ enum IncomingShareSlotTest {
     let ready = Pipe()
     writer.standardOutput = ready
     try IncomingShareSlot.withLock(at: lock) {
-      precondition(defaults.data(forKey: IncomingShareSlot.key) == a)
+      precondition((try! storage.snapshot()) == a)
       try writer.run()
       precondition(ready.fileHandleForReading.readData(ofLength: 1) == Data([1]))
       // B has attempted to write after comparison. It must wait for clearing A.
-      let cleared = try IncomingShareSlot.clear(a, from: defaults)
+      let cleared = try storage.clear(a)
       precondition(cleared)
     }
     writer.waitUntilExit()
     precondition(writer.terminationStatus == 0)
     try IncomingShareSlot.withLock(at: lock) {
       precondition(defaults.synchronize())
-      precondition(defaults.data(forKey: IncomingShareSlot.key) == b)
-      let staleCleared = try IncomingShareSlot.clear(a, from: defaults)
-      precondition(!staleCleared && defaults.data(forKey: IncomingShareSlot.key) == b)
-      let currentCleared = try IncomingShareSlot.clear(b, from: defaults)
-      let duplicateCleared = try IncomingShareSlot.clear(b, from: defaults)
+      precondition((try! storage.snapshot()) == b)
+      let staleCleared = try storage.clear(a)
+      precondition(!staleCleared && (try! storage.snapshot()) == b)
+      let currentCleared = try storage.clear(b)
+      let duplicateCleared = try storage.clear(b)
       precondition(currentCleared && !duplicateCleared)
+      // Even a stale preferences value must never resurrect a consumed snapshot.
+      defaults.set(a, forKey: IncomingShareSlot.key)
+      precondition((try! storage.snapshot()) == nil)
     }
     // An error must release the lock as well.
     do { try IncomingShareSlot.withLock(at: lock) { throw POSIXError(.EIO) } } catch {}

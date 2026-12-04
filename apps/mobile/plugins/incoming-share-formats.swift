@@ -49,11 +49,14 @@
     // remains behind a source URL, where it commonly represents a thumbnail.
     if let image = await loadShareFile(provider, format: .image, kind: .image, includeAbstract: false) { return image }
     // Web links may also advertise a thumbnail; retain the actionable URL.
-    if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier),
-       let value = await loadShareItem(provider, identifier: UTType.url.identifier) {
+    if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier) {
+      let value = await loadShareItem(provider, identifier: UTType.url.identifier)
       let text = (value as? String) ?? (value as? Data).flatMap { String(data: $0, encoding: .utf8) }
-      let url = (value as? URL) ?? text.flatMap(URL.init(string:))
-      if let url, !url.isFileURL {
+      var url = (value as? URL) ?? text.flatMap(URL.init(string:))
+      if url == nil, let bytes = await loadShareData(provider, identifier: UTType.url.identifier) {
+        url = URL(dataRepresentation: bytes, relativeTo: nil)
+      }
+      if let url, url.scheme != nil, !url.isFileURL {
         return SharePayload(type: .url, value: url.absoluteString, mimeType: "text/uri-list", metadata: nil)
       }
     }
