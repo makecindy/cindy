@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { MessageStream } from '@/components/chat/MessageStream';
 import { makerChatStore } from '@/lib/makerChatStore';
+import { useWindowShown } from '@/hooks/useWindowVisible';
 import { CindyMakePreflightDialog } from '@/components/cindy-make/CindyMakePreflightDialog';
 import { FieldVoiceInputNotice } from '@/voice-input/FieldVoiceInputNotice';
 import { useFieldVoiceInput } from '@/voice-input/useFieldVoiceInput';
@@ -19,7 +20,7 @@ function useCindyMakeChat(sessionId: string) {
   );
 }
 
-export function CindyMakeTabBody({ ctx }: TabKindBodyProps<CindyMakeState>) {
+export function CindyMakeTabBody({ ctx, active = true, shellVisible = true }: TabKindBodyProps<CindyMakeState>) {
   const { t } = useTranslation();
   const [draft, setDraft] = useState('');
   const [request, setRequest] = useState<string | null>(null);
@@ -27,6 +28,8 @@ export function CindyMakeTabBody({ ctx }: TabKindBodyProps<CindyMakeState>) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const submittingVoiceRef = useRef(false);
   const chat = useCindyMakeChat(ctx.sessionId);
+  const windowShown = useWindowShown();
+  const shown = active && shellVisible && windowShown;
 
   const voice = useFieldVoiceInput({
     draftKey: `cindy-make-tab:${ctx.sessionId}`,
@@ -37,14 +40,17 @@ export function CindyMakeTabBody({ ctx }: TabKindBodyProps<CindyMakeState>) {
   });
 
   useEffect(() => {
-    const leave = ctx.deviceLinkDeviceId ? makerChatStore.enterView(ctx.sessionId) : undefined;
+    // The shell retains inactive bodies, and detached windows can be hidden
+    // without unmounting. Only an actually shown tab consumes this history.
+    if (!shown) return;
+    const leave = makerChatStore.enterView(ctx.sessionId);
     makerChatStore.ensureInitialMessages(ctx.sessionId);
     const previous = makerChatStore.getSnapshot(ctx.sessionId);
     if (ctx.deviceLinkDeviceId && previous.historyLoaded && typeof previous.historyReadSource === 'object') {
       void makerChatStore.reconcileRemoteMessages(ctx.sessionId).catch(() => undefined);
     }
     return leave;
-  }, [ctx.deviceLinkDeviceId, ctx.sessionId]);
+  }, [ctx.deviceLinkDeviceId, ctx.sessionId, shown]);
 
   const send = useCallback(async () => {
     if (!ctx.workdir || chat.isStreaming || submittingVoiceRef.current) return;

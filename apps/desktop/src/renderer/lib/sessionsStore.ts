@@ -49,6 +49,7 @@ import { reconcileSessionListIdentity } from './reconcileSessionIdentity';
  */
 
 import type { Session } from '@/lib/ccAgent.types';
+import { subscribeLocalSessionPatches } from './localSessionPatches';
 import * as sessionService from '@/lib/sessionService';
 import type { ListStatusFilter } from '@/lib/sessionService';
 import { createLogger } from '@/lib/logger';
@@ -1537,8 +1538,7 @@ if (typeof window !== 'undefined') {
 
   const sessionsPush = window.electronAPI?.localDb?.sessionsPush;
   if (sessionsPush) {
-    sessionsPush.onPatched(({ sessionId, patch }, ownerStamp) => {
-      if (!isDataOwnerPushCurrent(ownerStamp)) return;
+    subscribeLocalSessionPatches(({ sessionId, patch }) => {
       applySessionRebalancePreferencePatch(sessionId, patch);
       sessionsStore.patchLocal(sessionId, patch);
       // A follow-up may have been absent from every loaded task list until its first worker committed.

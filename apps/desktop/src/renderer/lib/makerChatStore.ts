@@ -207,6 +207,7 @@ import { setMirrorEffort, setMirrorFast } from '@/state/deviceLinkModelMirror';
 import type { AgentKind } from '@/hooks/useAgentCapabilities';
 import type { Effort } from '@/lib/userPreferences.types';
 import { emitAutoTitlePreview, emitAutoTitlePreviewCleared, emitPatch } from '@/lib/sessionsBus';
+import { subscribeLocalSessionPatches } from './localSessionPatches';
 import { clearSessionStarting, markSessionStarting, noteStartingTerminal } from '@/lib/sessionStartingStore';
 import { createLogger } from '@/lib/logger';
 import {
@@ -228,7 +229,7 @@ import {
   type LoadedWindowIsland,
 } from '@/lib/searchJumpTargeting';
 import { extractIpcError, extractRemoteOptionalReadMiss, hostProfileHoldI18nKey } from '@/utils/ipcError';
-import { tryBeginAgentSendDispatch } from '@/lib/agentSwitchCoordinator';
+import { hasPendingAgentSendDispatch, subscribeAgentSwitchPending, tryBeginAgentSendDispatch } from '@/lib/agentSwitchCoordinator';
 import { getUserPrompt } from '@/lib/userPromptStore';
 import { getMakerMemoryEnabled } from '@/lib/memorySettingsStore';
 import {
@@ -2403,6 +2404,10 @@ export function cancelRemoteOptimisticSendsForDataOwnerBoundary(
  * cannot revive the outgoing task snapshot.
  */
 function finalizeSessionsForDataOwnerBoundary(): void {
+  // Only a committed boundary discards archive decisions. The pre-IPC null
+  // fence and a rejected switch's rollback must retain them. Reset before
+  // finalizing so setState cannot retire old-owner slices into new tombstones.
+  resetLocalArchiveRetirement();
   for (const sessionId of sessions.keys()) {
     // The local Maker teardown cannot stop a device-link session; its runtime
     // remains authoritative on the controlled Desktop. Keep the cached remote
@@ -3675,6 +3680,74 @@ export function setCurrentUserName(name: string | null | undefined): void {
 // ---------------------------------------------------------------------------
 
 const MAX_CACHED_SESSIONS = 20;
+// Pending archives follow existing slices without extending their lifetime.
+// Recently retired IDs reject delayed broadcasts, with the same budget as the
+// chat cache. An evicted old ID is not a permanent protocol tombstone.
+let localArchivedStates = new WeakSet<SessionChatState>();
+const retiredLocalArchives = new Set<string>();
+
+function resetLocalArchiveRetirement(): void {
+  localArchivedStates = new WeakSet();
+  retiredLocalArchives.clear();
+}
+
+function rememberRetiredLocalArchive(sessionId: string): void {
+  retiredLocalArchives.delete(sessionId);
+  retiredLocalArchives.add(sessionId);
+  while (retiredLocalArchives.size > MAX_CACHED_SESSIONS) {
+    retiredLocalArchives.delete(retiredLocalArchives.values().next().value!);
+  }
+}
+
+/** Whole-slice reclamation must not discard mounted or unconfirmed work. */
+function isWholeSliceReclamationProtected(sessionId: string, state: SessionChatState): boolean {
+  return _activeViewSessions.has(sessionId) || _visibleSurfaceSessions.has(sessionId)
+    || hasPendingAgentSendDispatch(sessionId)
+    || _isSessionBusy(sessionId, state) || state.pendingQueue.length > 0
+    || state.streamingClientId !== null
+    || state.messages.some(message => message.isPendingPersist === true || message.isStreaming);
+}
+
+/** Visible archive surfaces consume raw rows without a scroll-window floor. */
+function hasProtectedLocalArchiveRows(sessionId: string, state: SessionChatState): boolean {
+  return localArchivedStates.has(state) && !isRemoteSessionSticky(sessionId)
+    && _visibleSurfaceSessions.has(sessionId);
+}
+
+function retireLocalArchiveIfIdle(sessionId: string): boolean {
+  const state = sessions.get(sessionId);
+  if (!state || !localArchivedStates.has(state) || isRemoteSessionSticky(sessionId)
+    || isWholeSliceReclamationProtected(sessionId, state)) return false;
+  rememberRetiredLocalArchive(sessionId);
+  _purgeSession(sessionId, { preserveSubscriptions: true });
+  // A running/protected slice can retire from setState. Publish its final
+  // absence to mounted light/full consumers as well as global status readers.
+  // A subscription alone does not pin the expensive history cache.
+  listeners.get(sessionId)?.forEach(callback => callback());
+  globalListeners.forEach(callback => callback());
+  return true;
+}
+
+function reopenLocalArchive(sessionId: string): void {
+  if (!retiredLocalArchives.delete(sessionId)) return;
+  // Opening archived history is legal. Retire it again when its last consumer
+  // leaves, unless an authoritative active patch restores the task first.
+  localArchivedStates.add(getOrCreateState(sessionId));
+}
+
+function observeLocalSessionArchive({ sessionId, patch }: {
+  sessionId: string; patch: Partial<import('./ccAgent.types').Session>;
+}): void {
+  if (isRemoteSessionSticky(sessionId)) return;
+  const state = sessions.get(sessionId);
+  if (patch.status === 'active') {
+    retiredLocalArchives.delete(sessionId);
+    if (state) localArchivedStates.delete(state);
+  } else if (patch.status === 'archived' && state) {
+    localArchivedStates.add(state);
+    retireLocalArchiveIfIdle(sessionId);
+  }
+}
 
 /**
  * LRU access order — oldest (least-recently-used) at index 0, newest at end.
@@ -3938,7 +4011,9 @@ function isBeforeOrAtRendererClearBoundary(sessionId: string, createdAt: string)
  * Also exported as `purgeSession` so callers (delete/archive handlers) can
  * explicitly free a specific session.
  */
-function _purgeSession(sessionId: string): void {
+function _purgeSession(sessionId: string, options: { preserveSubscriptions?: boolean } = {}): void {
+  const archivedState = sessions.get(sessionId);
+  if (archivedState) localArchivedStates.delete(archivedState);
   discardPendingTextDelta(sessionId);
   discardDeferredStateWork(sessionId);
   clearIssueConfirmDraftsForSession(sessionId);
@@ -3970,9 +4045,14 @@ function _purgeSession(sessionId: string): void {
   // 不能在缓存里残留(purge 不走 setState,需单独置位)。
   _stopTransitions.delete(sessionId);
   markStatusSnapshotDirty();
-  listeners.delete(sessionId);
+  // Archive retirement only discards reconstructible data. Mounted consumers
+  // must retain their subscriptions/callbacks through a later active restore.
+  // Explicit purge and existing LRU callers keep their previous semantics.
+  if (!options.preserveSubscriptions) {
+    listeners.delete(sessionId);
+    titleUpdateCallbacks.delete(sessionId);
+  }
   lightSnapshotCache.delete(sessionId);
-  titleUpdateCallbacks.delete(sessionId);
   _historyFetchInFlight.delete(sessionId);
   // 会话已被永久移出缓存:在途请求由 sessions.has(sessionId) 守卫作废,token 条目无需
   // 留作墓碑;新建同 id 会用全局递增 token,不会重新放行旧响应。
@@ -4002,19 +4082,12 @@ function _evictLruIfNeeded(protectSessionId?: string): void {
     const candidate = _accessOrder.find((id) => {
       if (id === protectSessionId) return false;
       const s = sessions.get(id);
-      // 与 _trimMessagesIfNeeded / _softEvictIdleSessions 对齐:绝不回收仍被 mounted view
-      // 看着的 session(多窗/分屏副屏钉的 idle 会话),否则 _purgeSession 删 listeners
-      // 会把活 view 打成 stale/blank。
-      // 后台 subagent 空窗(hasBackgroundAgentWork)同样算 in-flight,
-      // 驱逐会丢 taskUpdates 让 sidebar spinner 熄灭。远程会话豁免(同折算口径)。
-      return (
-        s &&
-        !_isSessionBusy(id, s) &&
-        !_activeViewSessions.has(id)
-      );
+      // Count pressure must not bypass archive/view/send retention. This is a
+      // whole-slice guard; ordinary partial history trimming keeps its policy.
+      return s && !isWholeSliceReclamationProtected(id, s);
     });
     if (!candidate) break; // all sessions are active — can't evict safely
-    _purgeSession(candidate);
+    if (!retireLocalArchiveIfIdle(candidate)) _purgeSession(candidate);
   }
 }
 
@@ -4635,7 +4708,7 @@ async function hydrateCompactedMessage(
 
 function _trimSessionMessages(sessionId: string): void {
   const state = sessions.get(sessionId);
-  if (!state) return;
+  if (!state || hasProtectedLocalArchiveRows(sessionId, state)) return;
   if (state.messages.length <= TRIM_THRESHOLD) {
     if (state.messages.length > LONG_TURN_RECENT_WINDOW) {
       const activeViewCount = _activeViewSessions.get(sessionId) ?? 0;
@@ -4669,6 +4742,12 @@ function _trimSessionMessages(sessionId: string): void {
   }
   // 裁剪地板集合:所有约束解析成功才允许裁,start 取 min(len - TRIM_TARGET, 各地板)。
   const floors: number[] = [];
+  if (localArchivedStates.has(state) && !isRemoteSessionSticky(sessionId)) {
+    // Losing the last unconfirmed row could falsely make this archive idle.
+    // Keep that row while still allowing older persisted history to trim.
+    const unconfirmedFloor = state.messages.findIndex(message => message.isPendingPersist === true || message.isStreaming);
+    if (unconfirmedFloor >= 0) floors.push(unconfirmedFloor);
+  }
   // 正在被看：读者视口必须在窗口尾部（贴底）。但渲染窗口会折叠工具过程、隐藏子代理
   // 内部行 —— 贴底不代表原始前缀已离屏（一轮提问+300 条折叠工具行+回答可以同屏），
   // 所以还必须按「渲染窗口覆盖地板」裁：窗口外的原始行没有 DOM，裁掉才可证不可见；
@@ -4912,6 +4991,7 @@ function resolveGatewayRecoveryProviderId(
 }
 
 function enterView(sessionId: string): () => void {
+  reopenLocalArchive(sessionId);
   const entry = remoteHistoryViews.get(sessionId);
   if (entry) entry.mirrorPaused = false;
   const view = getRemoteHistoryView(sessionId);
@@ -5039,6 +5119,7 @@ function leaveView(sessionId: string): void {
     return;
   }
   _activeViewSessions.delete(sessionId);
+  if (retireLocalArchiveIfIdle(sessionId)) return;
   const entry = remoteHistoryViews.get(sessionId);
   if (entry) entry.mirrorPaused = true;
   const view = getRemoteHistoryView(sessionId);
@@ -5090,15 +5171,25 @@ const UNOPENED_SESSION_CHARACTER_BUDGET = 128 * 1024;
  * 直接读某个隐藏 group-lane 会话的 messages）。这样的行不能被后台裁剪丢掉：
  * 丢掉的是用户正在看的界面内容，而不是「打开时能重读」的历史。
  */
-const _visibleSurfaceSessions = new Set<string>();
+const _visibleSurfaceSessions = new Map<string, number>();
 
 /**
  * 登记「有可见界面正在消费这个会话的行」。返回一个注销函数，组件卸载时调用。
  */
 function pinVisibleSurfaceSession(sessionId: string): () => void {
-  _visibleSurfaceSessions.add(sessionId);
+  reopenLocalArchive(sessionId);
+  _visibleSurfaceSessions.set(sessionId, (_visibleSurfaceSessions.get(sessionId) ?? 0) + 1);
+  let released = false;
   return () => {
+    if (released) return;
+    released = true;
+    const count = _visibleSurfaceSessions.get(sessionId) ?? 0;
+    if (count > 1) {
+      _visibleSurfaceSessions.set(sessionId, count - 1);
+      return;
+    }
     _visibleSurfaceSessions.delete(sessionId);
+    retireLocalArchiveIfIdle(sessionId);
   };
 }
 
@@ -5221,6 +5312,7 @@ function _capUnopenedSessionMessages(sessionId: string, state: SessionChatState)
 function _isSoftEvictionCandidate(sessionId: string, state: SessionChatState): boolean {
   return (
     _lastViewedAt.has(sessionId) &&
+    !hasProtectedLocalArchiveRows(sessionId, state) &&
     !_activeViewSessions.has(sessionId) &&
     !_isSessionBusy(sessionId, state) &&
     state.pendingQueue.length === 0 &&
@@ -5302,6 +5394,7 @@ function _softEvictIdleSessions(): void {
   for (const [sessionId, state] of sessions) {
     // Legacy raw-only readers require their contiguous window. A history view
     // refreshes on return; never-opened sessions will read history on first open.
+    if (hasProtectedLocalArchiveRows(sessionId, state)) continue;
     const view = getRemoteHistoryView(sessionId);
     const deviceId = remoteProjectsStore.getSessionDeviceId(sessionId);
     const canRetireUnopenedRemote =
@@ -5413,6 +5506,7 @@ function setState(
   updater: (prev: SessionChatState) => SessionChatState,
   opts: { deferNotification?: boolean; fromInputProjection?: boolean } = {},
 ): void {
+  if (retiredLocalArchives.has(sessionId) && !isRemoteSessionSticky(sessionId)) return;
   const existing = sessions.get(sessionId);
   const prev = existing ?? createInitialState();
   let next = updater(prev);
@@ -5461,6 +5555,10 @@ function setState(
     sessionIncarnations.set(sessionId, nextSessionIncarnation++);
   }
   sessions.set(sessionId, next);
+  if (localArchivedStates.has(prev)) {
+    localArchivedStates.add(next);
+    if (retireLocalArchiveIfIdle(sessionId)) return;
+  }
   if (disposedTailOnHistoryLoad) {
     void markLiveErrorRowDisposed(sessionId, disposedTailOnHistoryLoad);
   }
@@ -9483,6 +9581,14 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
   if (globalListenersInitialized) return; // idempotent for StrictMode / HMR
   globalListenersInitialized = true;
   const ownsRemoteAuthRetry = options.ownsRemoteAuthRetry !== false;
+  ipcUnsubscribers.push(subscribeLocalSessionPatches(observeLocalSessionArchive));
+  // The composer can hold an outer send token across hydration/preflight and
+  // unmount. Recheck on its final release too, not just our inner task's finally.
+  ipcUnsubscribers.push(subscribeAgentSwitchPending(() => {
+    for (const [sessionId, state] of sessions) {
+      if (localArchivedStates.has(state)) retireLocalArchiveIfIdle(sessionId);
+    }
+  }));
 
   // ── Maker 主事件流: 一根管子接所有 vendor → maker AgentEvent ──
   // 老链路是 8 个独立 IPC channel; 新链路一个 maker:event 通道,按 event.type 分发。
@@ -9519,7 +9625,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       (event.data as Record<string, unknown> | undefined)?.isRunning === true &&
       !isTurnContinuationBoundaryEvent(event) &&
       (event.data as Record<string, unknown> | undefined)?.skipTurnReset !== true &&
-      getOrCreateState(sessionId).agentStatus.isRunning === true;
+      getSnapshot(sessionId).agentStatus.isRunning === true;
     flushPendingTextDelta(sessionId, deferNotification || isLiveStatusRefreshFrame);
 
     // session_id: 老链路是单独 IPC channel, 新链路融进 maker:event (Claude / Codex 同源)
@@ -9528,7 +9634,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       // 轮 21-W1 HIGH:与 maker-core 侧同款 fail-closed —— 空串/超长/含控制字符
       // 的 sessionId 不得写入内存与持久化(resume 权威键被污染会跨会话误路由)。
       if (!sdkSessionId || sdkSessionId.length > 4096 || /[\r\n\0]/.test(sdkSessionId)) return;
-      const current = getOrCreateState(sessionId);
+      const current = getSnapshot(sessionId);
       if (current.sdkSessionId === sdkSessionId) return;
       setState(sessionId, (s) => ({ ...s, sdkSessionId }));
       // The sidebar observes the same event through a read-only preload. The
@@ -9604,7 +9710,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       const isGatewayProxyTokenInvalid =
         errData.reason === GATEWAY_PROXY_TOKEN_INVALID_REASON ||
         isGatewayProxyTokenInvalidError(errData.message ?? '');
-      const preSnap = getOrCreateState(sessionId);
+      const preSnap = getSnapshot(sessionId);
       const authRetryCount = preSnap._authRetryCount ?? 0;
       const ownsGatewayProxyTokenRecovery = ownsRemoteAuthRetry && !ingress.remoteDeviceId;
       const recoveryProviderId =
@@ -9719,7 +9825,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
               if (isGatewayProxyTokenInvalid) {
                 await retryLastError(sessionId);
                 if (!isDataOwnerGenerationCurrent(dataOwnerAtIngress)) return;
-                const postRetry = getOrCreateState(sessionId);
+                const postRetry = getSnapshot(sessionId);
                 if (postRetry.error !== null || postRetry.inputRecovery !== null) {
                   throw new Error('gateway credential retry did not take effect');
                 }
@@ -9878,7 +9984,9 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       // 落一条结构化日志,方便从 agent 流 (agent-*.ndjson) 反查"是哪条 user message + 哪个
       // session/model 触发了这次 banner 报错"。state 取的是 reducer 跑完之后的快照
       // (上面 setState 已经写入),所以 messages / lastAgentMeta 都是最新的。
-      const snap = getOrCreateState(sessionId);
+      // The reducer can retire an archived slice while settling this error.
+      // Diagnostics must not recreate it; keep the terminal side effects.
+      const snap = getSnapshot(sessionId);
       const lastUser = [...snap.messages].reverse().find((m) => m.role === 'user');
       const lastUserText = lastUser
         ? typeof lastUser.content === 'string'
@@ -10389,6 +10497,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
     const payload = raw as { sessionId?: string; message?: Message } | null;
     if (!payload?.sessionId || !payload.message) return;
     const { sessionId, message } = payload;
+    if (!ingress.remoteDeviceId && retiredLocalArchives.has(sessionId)) return;
     getRemoteHistoryView(sessionId)?.invalidate();
     if (isBeforeOrAtRendererClearBoundary(sessionId, message.createdAt)) return;
     const [mapped] = mapServerMessages([message]);
@@ -11418,6 +11527,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
 
 /** Primarily for tests — tears down the global listeners. */
 function __teardownGlobalListeners(): void {
+  resetLocalArchiveRetirement();
   for (const unsub of ipcUnsubscribers) unsub();
   ipcUnsubscribers.length = 0;
   globalListenersInitialized = false;
@@ -11743,7 +11853,9 @@ function lightStateEquals(a: SessionChatLightState, b: SessionChatLightState): b
 }
 
 function getLightSnapshot(sessionId: string): SessionChatLightState {
-  const next = selectLightState(getOrCreateState(sessionId));
+  const state = getSnapshot(sessionId);
+  if (state === EMPTY_SESSION_STATE) return EMPTY_LIGHT_STATE;
+  const next = selectLightState(state);
   const cached = lightSnapshotCache.get(sessionId);
   if (cached && lightStateEquals(cached, next)) return cached;
   lightSnapshotCache.set(sessionId, next);
@@ -11761,6 +11873,7 @@ function subscribeLight(sessionId: string, cb: () => void): () => void {
 }
 
 function getSnapshot(sessionId: string): SessionChatState {
+  if (retiredLocalArchives.has(sessionId) && !isRemoteSessionSticky(sessionId)) return EMPTY_SESSION_STATE;
   return getOrCreateState(sessionId);
 }
 
@@ -14123,6 +14236,7 @@ async function prefetchRemoteHistories(deviceId: string, sessionIds?: ReadonlySe
 }
 
 function ensureInitialMessages(sessionId: string): void {
+  if (retiredLocalArchives.has(sessionId) && !isRemoteSessionSticky(sessionId)) return;
   const state = getOrCreateState(sessionId);
   const deviceId = remoteProjectsStore.getSessionDeviceId(sessionId);
   if (deviceId && isRemoteDeviceMarkedDisconnected(deviceId)) {
@@ -17400,6 +17514,9 @@ function withAgentSendDispatch<T>(
   const finishAgentSendDispatch = tryBeginAgentSendDispatch(sessionId);
   if (!finishAgentSendDispatch) return onSwitchPending();
   try {
+    // Admission is synchronous; a rejected switch must not revive a retired
+    // cache. Keep its archive marker until the authoritative active patch.
+    reopenLocalArchive(sessionId);
     return task().finally(finishAgentSendDispatch);
   } catch (err) {
     finishAgentSendDispatch();

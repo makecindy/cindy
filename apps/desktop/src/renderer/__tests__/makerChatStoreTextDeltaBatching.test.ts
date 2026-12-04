@@ -108,6 +108,8 @@ import {
 } from '@/lib/composerTypingActivity';
 import * as messageService from '@/lib/messageService';
 import * as sessionService from '@/lib/sessionService';
+import { subscribeLocalSessionPatches } from '@/lib/localSessionPatches';
+import { beginAgentSendDispatch, beginAgentSwitchOperation } from '@/lib/agentSwitchCoordinator';
 import * as sessionsBus from '@/lib/sessionsBus';
 import { setRemoteOptimisticAttachmentUrls } from '@/lib/composerDraftStore';
 import { getToastSnapshot, toast } from '@/lib/toast';
@@ -119,6 +121,7 @@ import {
 } from '@/features/device-link/stickySessionOrigin';
 import {
   __testing as dataOwnerGenerationTesting,
+  getDataOwnerGeneration,
   setDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '../../shared/interruptedTurn';
@@ -153,6 +156,7 @@ let onDeviceLinkStatusChanged: ((data: unknown) => void) | undefined;
 let onPresenceChanged: ((data: unknown) => void) | undefined;
 let onRemotePush: ((data: unknown, ownerStamp?: unknown) => void) | undefined;
 let onDbMessageCreated: ((data: unknown) => void) | undefined;
+let onLocalSessionPatched: ((data: { sessionId: string; patch: Partial<Session> }, ownerStamp?: unknown) => void) | undefined;
 let onDbMessageDeleted: ((data: unknown) => void) | undefined;
 let onErrorPersisted: ((data: unknown, ownerStamp?: unknown) => void) | undefined;
 let onInputProjection: ((data: unknown) => void) | undefined;
@@ -272,6 +276,7 @@ function installElectronBridge(): void {
   onPresenceChanged = undefined;
   onRemotePush = undefined;
   onDbMessageCreated = undefined;
+  onLocalSessionPatched = undefined;
   onDbMessageDeleted = undefined;
   onErrorPersisted = undefined;
   onInputProjection = undefined;
@@ -341,6 +346,12 @@ function installElectronBridge(): void {
         onStatusChange: vi.fn(),
       },
       localDb: {
+        sessionsPush: {
+          onPatched: (cb: typeof onLocalSessionPatched) => {
+            onLocalSessionPatched = cb;
+            return () => { onLocalSessionPatched = undefined; };
+          },
+        },
         messages: {
           onDeleted: (cb: (data: unknown) => void) => {
             onDbMessageDeleted = cb;
@@ -2818,7 +2829,7 @@ describe('makerChatStore text delta batching', () => {
     });
 
     const backgroundSession = (label: string): string => {
-      const sessionId = `${SESSION_ID}-${label}-${Math.random().toString(36).slice(2, 8)}`;
+      const sessionId = `${SESSION_ID}-${label}-${backgroundSessions.length}`;
       backgroundSessions.push(sessionId);
       return sessionId;
     };
@@ -2848,6 +2859,578 @@ describe('makerChatStore text delta batching', () => {
       expect(rows.length).toBeLessThanOrEqual(10);
       // 最新的行必须留着：用户打开会话时要看到最近发生的事。
       expect(rows[rows.length - 1]?.content).toBe('row-29');
+    });
+
+    // Unit regression: the real local message/authoritative session callbacks
+    // must retire an unused renderer cache, including a prewarmed window. The
+    // existing cap tests only bound active task tails, not archive ownership.
+    it('releases an unviewed local archive tail and rejects its late persisted echo', () => {
+      const sessionId = backgroundSession('local-archive');
+      for (let index = 0; index < 30; index += 1) {
+        broadcastRow(sessionId, `archive-${index}`, 'x'.repeat(4096), index);
+      }
+      expect(makerChatStore.getSnapshot(sessionId).messages).toHaveLength(10);
+      onLocalSessionPatched?.({ sessionId, patch: { status: 'archived' } });
+      expect(makerChatStore.getSnapshot(sessionId).messages).toHaveLength(0);
+      expect(makerChatStore.__hasSessionForTest(sessionId)).toBe(false);
+      broadcastRow(sessionId, 'late-archive', 'late persisted echo', 31);
+      expect(makerChatStore.getSnapshot(sessionId).messages).toHaveLength(0);
+      onLocalSessionPatched?.({ sessionId, patch: { status: 'active' } });
+      broadcastRow(sessionId, 'restored', 'restored task', 32);
+      expect(makerChatStore.getSnapshot(sessionId).messages.at(-1)?.content).toBe('restored task');
+    });
+
+    it.each(['view', 'surface'] as const)('keeps archived history until the last %s consumer leaves, then permits reopening', (kind) => {
+      const sessionId = backgroundSession(`archive-${kind}`);
+      broadcastRow(sessionId, 'kept', 'history in use', 1);
+      const retain = kind === 'view' ? makerChatStore.enterView : makerChatStore.pinVisibleSurfaceSession;
+      const first = retain(sessionId);
+      const second = retain(sessionId);
+      onLocalSessionPatched?.({ sessionId, patch: { status: 'archived' } });
+      first();
+      expect(makerChatStore.getSnapshot(sessionId).messages).toHaveLength(1);
+      second();
+      expect(makerChatStore.getSnapshot(sessionId).messages).toHaveLength(0);
+      const reopened = retain(sessionId);
+      broadcastRow(sessionId, 'reloaded', 'reopened history', 2);
+      expect(makerChatStore.getSnapshot(sessionId).messages.at(-1)?.content).toBe('reopened history');
+      reopened();
+      expect(makerChatStore.getSnapshot(sessionId).messages).toHaveLength(0);
+    });
+
+    it.each(['running', 'permission'] as const)('waits for %s protection to finish before retiring archived history', (protection) => {
+      const sessionId = backgroundSession(`archive-${protection}`);
+      broadcastRow(sessionId, 'protected', 'protected history', 1);
+      if (protection === 'running') emitStatus({ status: 'Running', isRunning: true }, sessionId);
+      else emitInteractionRequest({ kind: 'permission', requestId: 'archive-permission', toolName: 'Read', input: {} }, undefined, sessionId);
+      onLocalSessionPatched?.({ sessionId, patch: { status: 'archived' } });
+      expect(makerChatStore.getSnapshot(sessionId).messages).toHaveLength(1);
+      const changed = vi.fn();
+      const unsubscribe = makerChatStore.subscribeAll(changed);
+      try {
+        if (protection === 'running') emitStatus({ status: 'Done', isRunning: false }, sessionId);
+        else onInteractionDismissed?.({ sessionId, requestId: 'archive-permission', reason: 'session_closed' });
+        expect(changed).toHaveBeenCalled();
+      } finally { unsubscribe(); }
+      expect(makerChatStore.getSnapshot(sessionId).messages).toHaveLength(0);
+    });
+
+    describe('archive LRU pressure regression', () => {
+      const addCachePressure = (): string[] => Array.from({ length: 21 }, () => {
+        const id = backgroundSession('archive-lru-idle');
+        makerChatStore.getSnapshot(id);
+        return id;
+      });
+
+      it('keeps a visible archive and its listener while evicting idle slices under pressure', () => {
+        const sessionId = backgroundSession('archive-lru-surface');
+        broadcastRow(sessionId, 'visible-row', 'visible history', 1);
+        const unpin = makerChatStore.pinVisibleSurfaceSession(sessionId);
+        const changed = vi.fn();
+        const unsubscribe = makerChatStore.subscribe(sessionId, changed);
+        try {
+          onLocalSessionPatched?.({ sessionId, patch: { status: 'archived' } });
+          const idle = addCachePressure();
+          expect(makerChatStore.__hasSessionForTest(sessionId)).toBe(true);
+          expect(makerChatStore.getSnapshot(sessionId).messages.at(-1)?.content).toBe('visible history');
+          expect(idle.filter(id => makerChatStore.__hasSessionForTest(id)).length).toBeLessThanOrEqual(19);
+          expect(makerChatStore.__hasSessionForTest(idle.at(-1)!)).toBe(true);
+          unpin();
+          expect(makerChatStore.__hasSessionForTest(sessionId)).toBe(false);
+          expect(changed).toHaveBeenCalled();
+        } finally { unpin(); unsubscribe(); }
+      });
+
+      it('keeps a local send in preflight while LRU pressure evicts other idle slices', async () => {
+        const sessionId = backgroundSession('archive-lru-send');
+        broadcastRow(sessionId, 'old-row', 'send history', 1);
+        const leave = makerChatStore.enterView(sessionId);
+        onLocalSessionPatched?.({ sessionId, patch: { status: 'archived' } });
+        let finishPreflight!: (value: boolean) => void;
+        const preflight = new Promise<boolean>(resolve => { finishPreflight = resolve; });
+        const sent = makerChatStore.sendMessage(sessionId, 'pending preflight', MODEL, EFFORT, PERMISSION_MODE, WORKING_DIR,
+          undefined, undefined, { beforeEnqueue: () => preflight });
+        leave();
+        try {
+          addCachePressure();
+          expect(makerChatStore.__hasSessionForTest(sessionId)).toBe(true);
+          expect(makerChatStore.getSnapshot(sessionId).messages).toEqual(expect.arrayContaining([
+            expect.objectContaining({ content: 'send history' }),
+            expect.objectContaining({ content: 'pending preflight', role: 'user' }),
+          ]));
+          expect(input.enqueue).not.toHaveBeenCalled();
+        } finally { finishPreflight(false); await sent; }
+        expect(makerChatStore.__hasSessionForTest(sessionId)).toBe(false);
+        expect(input.enqueue).not.toHaveBeenCalled();
+      });
+
+      it('keeps an unpersisted local row through LRU pressure until its durable echo retires the archive', async () => {
+        const sessionId = backgroundSession('archive-lru-persist');
+        emitStatus({ status: 'Running', isRunning: true }, sessionId);
+        input.enqueue.mockImplementationOnce(async () => projection(sessionId, { pendingQueue: [] }));
+        await expect(makerChatStore.sendMessage(sessionId, 'awaiting durable echo', MODEL, EFFORT, PERMISSION_MODE, WORKING_DIR)).resolves.toBe(true);
+        const row = makerChatStore.getSnapshot(sessionId).messages.find(message => message.isPendingPersist === true);
+        expect(row).toBeDefined();
+        onLocalSessionPatched?.({ sessionId, patch: { status: 'archived' } });
+        emitStatus({ status: 'Done', isRunning: false }, sessionId);
+        const changed = vi.fn();
+        const unsubscribe = makerChatStore.subscribe(sessionId, changed);
+        try {
+          addCachePressure();
+          expect(makerChatStore.__hasSessionForTest(sessionId)).toBe(true);
+          expect(makerChatStore.getSnapshot(sessionId).messages).toContainEqual(expect.objectContaining({
+            clientId: row!.clientId, content: 'awaiting durable echo', isPendingPersist: true,
+          }));
+          emitDbMessageCreated({ clientId: row!.clientId, role: 'user', content: 'awaiting durable echo', createdAt: row!.createdAt! }, sessionId);
+          expect(makerChatStore.__hasSessionForTest(sessionId)).toBe(false);
+          expect(changed).toHaveBeenCalled();
+        } finally { unsubscribe(); }
+      });
+    });
+
+    describe('archive partial maintenance regression', () => {
+      const runMaintenance = (): void => {
+        const leave = makerChatStore.enterView(backgroundSession('maintenance-trigger'));
+        leave();
+      };
+
+      it('does not trim the only unpersisted archive row into premature retirement', async () => {
+        const sessionId = backgroundSession('archive-pending-trim');
+        const unpin = makerChatStore.pinVisibleSurfaceSession(sessionId);
+        try {
+          for (let i = 0; i < 200; i += 1) broadcastRow(sessionId, `old-${i}`, `old persisted ${i}`, i);
+          emitStatus({ status: 'Running', isRunning: true }, sessionId);
+          input.enqueue.mockImplementationOnce(async () => projection(sessionId, { pendingQueue: [] }));
+          await makerChatStore.sendMessage(sessionId, 'only unpersisted input', MODEL, EFFORT, PERMISSION_MODE, WORKING_DIR);
+          const row = makerChatStore.getSnapshot(sessionId).messages.find(message => message.isPendingPersist === true);
+          expect(row).toBeDefined();
+          for (let i = 0; i < 301; i += 1) broadcastRow(sessionId, `persisted-${i}`, `persisted reply ${i}`, i,
+            new Date(Date.parse(row!.createdAt!) + i + 1).toISOString());
+          unpin();
+          onLocalSessionPatched?.({ sessionId, patch: { status: 'archived' } });
+          emitStatus({ status: 'Done', isRunning: false }, sessionId);
+          expect(makerChatStore.getSnapshot(sessionId).messages).toHaveLength(502);
+          runMaintenance();
+          expect(makerChatStore.__hasSessionForTest(sessionId)).toBe(true);
+          // Persisted history before the pending row still trims normally.
+          expect(makerChatStore.getSnapshot(sessionId).messages).toHaveLength(302);
+          expect(makerChatStore.getSnapshot(sessionId).messages[0]).toEqual(expect.objectContaining({
+            clientId: row!.clientId, content: 'only unpersisted input', isPendingPersist: true,
+          }));
+          emitDbMessageCreated({ clientId: row!.clientId, role: 'user', content: 'only unpersisted input', createdAt: row!.createdAt! }, sessionId);
+        } finally { unpin(); }
+        expect(makerChatStore.__hasSessionForTest(sessionId)).toBe(false);
+      });
+
+      it('still trims old persisted turns of a previously viewed running archive at the existing turn floor', () => {
+        const sessionId = backgroundSession('archive-running-trim');
+        const unpin = makerChatStore.pinVisibleSurfaceSession(sessionId);
+        try {
+          makerChatStore.enterView(sessionId)();
+          for (let i = 0; i < 250; i += 1) broadcastRow(sessionId, `old-${i}`, `old history ${i}`, i);
+          emitDbMessageCreated({ clientId: 'current-turn', role: 'user', content: 'current input', createdAt: '2026-11-12T00:04:10.000Z' }, sessionId);
+          for (let i = 251; i < 401; i += 1) broadcastRow(sessionId, `current-${i}`, `current turn ${i}`, i);
+          emitStatus({ status: 'Running', isRunning: true }, sessionId);
+          onLocalSessionPatched?.({ sessionId, patch: { status: 'archived' } });
+          unpin();
+          runMaintenance();
+          expect(makerChatStore.getSnapshot(sessionId).messages).toHaveLength(200);
+          expect(makerChatStore.getSnapshot(sessionId).messages.some(row => row.clientId === 'current-turn')).toBe(true);
+          expect(makerChatStore.getSnapshot(sessionId).agentStatus.isRunning).toBe(true);
+          emitStatus({ status: 'Done', isRunning: false }, sessionId);
+        } finally { unpin(); }
+        expect(makerChatStore.__hasSessionForTest(sessionId)).toBe(false);
+      });
+
+      it('keeps all visible archive rows when another view triggers prefix trimming', () => {
+        const sessionId = backgroundSession('archive-visible-trim');
+        const unpin = makerChatStore.pinVisibleSurfaceSession(sessionId);
+        try {
+          for (let i = 0; i < 301; i += 1) broadcastRow(sessionId, `visible-${i}`, `visible note ${i}`, i);
+          expect(makerChatStore.getSnapshot(sessionId).messages).toHaveLength(301);
+          onLocalSessionPatched?.({ sessionId, patch: { status: 'archived' } });
+          runMaintenance();
+          expect(makerChatStore.getSnapshot(sessionId).messages).toHaveLength(301);
+          expect(makerChatStore.getSnapshot(sessionId).messages[0]?.content).toBe('visible note 0');
+        } finally { unpin(); }
+        expect(makerChatStore.__hasSessionForTest(sessionId)).toBe(false);
+      });
+
+      it('keeps a visible archive window when the soft cache budget is exceeded', () => {
+        const sessionId = backgroundSession('archive-visible-soft');
+        const unpin = makerChatStore.pinVisibleSurfaceSession(sessionId);
+        const leave = makerChatStore.enterView(sessionId);
+        broadcastRow(sessionId, 'visible-row', 'visible history', 1);
+        leave();
+        try {
+          onLocalSessionPatched?.({ sessionId, patch: { status: 'archived' } });
+          makerChatStore.__activeViewTest.setSoftEvictionBudget({ messages: 0, characters: 0 });
+          runMaintenance();
+          expect(makerChatStore.getSnapshot(sessionId).messages.at(-1)?.content).toBe('visible history');
+        } finally {
+          makerChatStore.__activeViewTest.setSoftEvictionBudget(null);
+          unpin();
+        }
+        expect(makerChatStore.__hasSessionForTest(sessionId)).toBe(false);
+      });
+
+      // Merging upstream #14851 adds character-budget compaction below 300 rows.
+      // A surface-only visible archive has no active-view render floor; it must
+      // retain the displayed payload rather than taking the new idle branch.
+      it('keeps visible archived tool payloads under the upstream low-row character budget', () => {
+        const sessionId = backgroundSession('archive-visible-low-row');
+        const unpin = makerChatStore.pinVisibleSurfaceSession(sessionId);
+        const content = 'W'.repeat(1_100_000);
+        try {
+          for (let i = 0; i < 4; i += 1) {
+            emitDbMessageCreated({ clientId: `heavy-call-${i}`, role: 'tool_use', toolUseId: `heavy-${i}`,
+              content: { toolUseId: `heavy-${i}`, toolName: 'Write', input: { file_path: `file-${i}.ts`, content } },
+              createdAt: new Date(Date.UTC(2026, 10, 12, 0, 0, i * 2)).toISOString() }, sessionId);
+            emitDbMessageCreated({ clientId: `heavy-result-${i}`, role: 'tool_result', toolUseId: `heavy-${i}`,
+              content: 'ok', createdAt: new Date(Date.UTC(2026, 10, 12, 0, 0, i * 2 + 1)).toISOString() }, sessionId);
+          }
+          for (let i = 0; i < 60; i += 1) broadcastRow(sessionId, `tail-${i}`, 'tail', i + 8);
+          expect(makerChatStore.getSnapshot(sessionId).messages).toHaveLength(68);
+          onLocalSessionPatched?.({ sessionId, patch: { status: 'archived' } });
+          runMaintenance();
+          const call = makerChatStore.getSnapshot(sessionId).messages.find(row => row.clientId === 'heavy-call-0');
+          expect(call?.payloadCompacted).not.toBe(true);
+          expect(call?.toolInput).toEqual({ file_path: 'file-0.ts', content });
+        } finally { unpin(); }
+        expect(makerChatStore.__hasSessionForTest(sessionId)).toBe(false);
+      });
+
+      it('keeps a visible archive tool pair when automatic maintenance retires reloadable details', () => {
+        const sessionId = backgroundSession('archive-visible-tools');
+        const unpin = makerChatStore.pinVisibleSurfaceSession(sessionId);
+        try {
+          emitDbMessageCreated({ clientId: 'visible-call', role: 'tool_use', toolUseId: 'visible-tool',
+            content: { toolUseId: 'visible-tool', toolName: 'Read', input: { file_path: 'visible.ts' } },
+            createdAt: '2026-11-12T00:00:01.000Z' }, sessionId);
+          emitDbMessageCreated({ clientId: 'visible-result', role: 'tool_result', toolUseId: 'visible-tool',
+            content: '', createdAt: '2026-11-12T00:00:02.000Z' }, sessionId);
+          expect(makerChatStore.getSnapshot(sessionId).messages).toHaveLength(2);
+          onLocalSessionPatched?.({ sessionId, patch: { status: 'archived' } });
+          runMaintenance();
+          expect(makerChatStore.getSnapshot(sessionId).messages).toHaveLength(2);
+        } finally { unpin(); }
+        expect(makerChatStore.__hasSessionForTest(sessionId)).toBe(false);
+      });
+    });
+
+    describe('archive terminal and rollback regression', () => {
+      it.each(['error', 'done'] as const)('keeps the resident slice retired through %s finalization and its follow-up work', async (type) => {
+        const sessionId = backgroundSession(`archive-terminal-${type}`);
+        broadcastRow(sessionId, 'old-row', 'old history', 1);
+        emitStatus({ status: 'Running', isRunning: true }, sessionId);
+        onLocalSessionPatched?.({ sessionId, patch: { status: 'archived' } });
+        const titleChanged = vi.fn();
+        makerChatStore.setTitleUpdateCallback(sessionId, titleChanged);
+        if (type === 'done') getPendingInteractions.mockResolvedValueOnce([{ request: {
+          kind: 'permission', requestId: 'late-snapshot', toolName: 'Read', input: {},
+        } }]);
+        try {
+          const payload = { sessionId, event: {
+            type, source: 'codex', data: type === 'error' ? { message: 'terminal fixture failure', isTerminal: true } : {},
+          } };
+          onEvent?.(payload);
+          expect(makerChatStore.__hasSessionForTest(sessionId)).toBe(false);
+          await flushPromises();
+          expect(makerChatStore.__hasSessionForTest(sessionId)).toBe(false);
+          // A duplicate terminal frame also reaches pre-dispatch reads.
+          onEvent?.(payload);
+          await flushPromises();
+          expect(makerChatStore.__hasSessionForTest(sessionId)).toBe(false);
+          if (type === 'done') {
+            expect(titleChanged).toHaveBeenCalledTimes(2);
+            expect(getPendingInteractions).toHaveBeenCalledWith(sessionId);
+          }
+        } finally { makerChatStore.setTitleUpdateCallback(sessionId, undefined); }
+      });
+
+      it.each(['status', 'session_id'] as const)('does not recreate a retired slice for a late %s helper read', (type) => {
+        const sessionId = backgroundSession(`archive-late-${type}`);
+        broadcastRow(sessionId, 'old-row', 'old history', 1);
+        onLocalSessionPatched?.({ sessionId, patch: { status: 'archived' } });
+        onEvent?.({ sessionId, event: { type, source: 'claude-code', data: type === 'status'
+          ? { status: 'Running', isRunning: true } : 'late-sdk-session' } });
+        expect(makerChatStore.__hasSessionForTest(sessionId)).toBe(false);
+      });
+
+      it.each(['view', 'running', 'retired'] as const)('preserves the %s archive across a rejected account transition through null', (protection) => {
+        const sessionId = backgroundSession(`archive-rollback-${protection}`);
+        broadcastRow(sessionId, 'old-row', 'old history', 1);
+        const leave = protection === 'view' ? makerChatStore.enterView(sessionId) : undefined;
+        if (protection === 'running') emitStatus({ status: 'Running', isRunning: true }, sessionId);
+        const owner = getDataOwnerGeneration();
+        const stamp = { dataOwnerId: owner.dataOwnerId!, ownerGeneration: owner.generation };
+        onLocalSessionPatched?.({ sessionId, patch: { status: 'archived' } }, stamp);
+        // AuthContext fences before IPC, then restores Main's exact owner and
+        // generation on rejection; neither operation commits an owner change.
+        makerChatStore.cancelRemoteOptimisticSendsForDataOwnerBoundary({ finalizeSessions: false });
+        setDataOwnerGeneration(null);
+        onLocalSessionPatched?.({ sessionId, patch: { status: 'active' } }, stamp);
+        makerChatStore.cancelRemoteOptimisticSendsForDataOwnerBoundary({ finalizeSessions: false });
+        setDataOwnerGeneration(owner.dataOwnerId, owner.generation);
+        if (leave) leave();
+        else if (protection === 'running') emitStatus({ status: 'Done', isRunning: false }, sessionId);
+        broadcastRow(sessionId, 'late-row', 'late archived history', 2);
+        expect(makerChatStore.__hasSessionForTest(sessionId)).toBe(false);
+        onLocalSessionPatched?.({ sessionId, patch: { status: 'active' } }, stamp);
+        broadcastRow(sessionId, 'restored-row', 'restored active history', 3);
+        expect(makerChatStore.getSnapshot(sessionId).messages.at(-1)?.content).toBe('restored active history');
+      });
+
+      it.each(['owner-b', null])('clears old archive metadata only when owner %s commits', (nextOwner) => {
+        const oldOwner = getDataOwnerGeneration();
+        const protectedId = backgroundSession('archive-commit-protected');
+        const retiredId = backgroundSession('archive-commit-retired');
+        broadcastRow(protectedId, 'protected-row', 'protected history', 1);
+        broadcastRow(retiredId, 'retired-row', 'retired history', 1);
+        emitStatus({ status: 'Running', isRunning: true }, protectedId);
+        onLocalSessionPatched?.({ sessionId: protectedId, patch: { status: 'archived' } });
+        onLocalSessionPatched?.({ sessionId: retiredId, patch: { status: 'archived' } });
+        makerChatStore.cancelRemoteOptimisticSendsForDataOwnerBoundary({ finalizeSessions: false });
+        setDataOwnerGeneration(null);
+        // Also covers null -> null commit after the pre-commit null fence.
+        makerChatStore.cancelRemoteOptimisticSendsForDataOwnerBoundary({ finalizeSessions: true });
+        setDataOwnerGeneration(nextOwner);
+        expect(makerChatStore.getSnapshot(protectedId).agentStatus.isRunning).toBe(false);
+        onLocalSessionPatched?.({ sessionId: protectedId, patch: { status: 'archived' } }, {
+          dataOwnerId: oldOwner.dataOwnerId!, ownerGeneration: oldOwner.generation,
+        });
+        expect(makerChatStore.__hasSessionForTest(protectedId)).toBe(true);
+        broadcastRow(retiredId, 'new-owner-row', 'new owner history', 2);
+        expect(makerChatStore.getSnapshot(retiredId).messages.at(-1)?.content).toBe('new owner history');
+        emitStatus({ status: 'Running', isRunning: true }, protectedId);
+        emitStatus({ status: 'Done', isRunning: false }, protectedId);
+        expect(makerChatStore.__hasSessionForTest(protectedId)).toBe(true);
+      });
+    });
+
+    describe('archive review regression', () => {
+      it('notifies the mounted light subscriber on retirement and keeps it subscribed after restore', () => {
+        const sessionId = backgroundSession('archive-light');
+        broadcastRow(sessionId, 'old-row', 'old history', 1);
+        emitInteractionRequest({ kind: 'permission', requestId: 'old-permission', toolName: 'Read', input: {} }, undefined, sessionId);
+        // BotGroupPendingInteraction uses this public light subscription without
+        // enterView or a visible-surface pin. Its mounted listener must survive.
+        const seen: Array<string | null> = [];
+        const unsubscribe = makerChatStore.subscribeLight(sessionId, () => {
+          seen.push(makerChatStore.getLightSnapshot(sessionId).pendingPermission?.requestId ?? null);
+        });
+        const fullChanged = vi.fn();
+        const unsubscribeFull = makerChatStore.subscribe(sessionId, fullChanged);
+        const titleChanged = vi.fn();
+        makerChatStore.setTitleUpdateCallback(sessionId, titleChanged);
+        try {
+          onLocalSessionPatched?.({ sessionId, patch: { status: 'archived' } });
+          expect(makerChatStore.getLightSnapshot(sessionId).pendingPermission?.requestId).toBe('old-permission');
+          onInteractionDismissed?.({ sessionId, requestId: 'old-permission', reason: 'session_closed' });
+          expect(seen).toEqual([null]);
+          expect(fullChanged).toHaveBeenCalledTimes(1);
+          expect(makerChatStore.__hasSessionForTest(sessionId)).toBe(false);
+          onLocalSessionPatched?.({ sessionId, patch: { status: 'active' } });
+          emitInteractionRequest({ kind: 'permission', requestId: 'new-permission', toolName: 'Read', input: {} }, undefined, sessionId);
+          expect(seen.at(-1)).toBe('new-permission');
+          expect(fullChanged).toHaveBeenCalledTimes(2);
+          onEvent?.({ sessionId, event: { type: 'done', source: 'claude-code', data: {} } });
+          expect(titleChanged).toHaveBeenCalledTimes(1);
+        } finally {
+          unsubscribe();
+          unsubscribeFull();
+          makerChatStore.setTitleUpdateCallback(sessionId, undefined);
+        }
+        const afterUnsubscribe = seen.slice();
+        emitInteractionRequest({ kind: 'permission', requestId: 'after-unsubscribe', toolName: 'Read', input: {} }, undefined, sessionId);
+        expect(seen).toEqual(afterUnsubscribe);
+      });
+
+      it('reads a stable empty light snapshot without materializing a retired slice', () => {
+        const sessionId = backgroundSession('archive-light-read');
+        broadcastRow(sessionId, 'old-row', 'old history', 1);
+        onLocalSessionPatched?.({ sessionId, patch: { status: 'archived' } });
+        const empty = makerChatStore.getLightSnapshot(sessionId);
+        expect(makerChatStore.getLightSnapshot(sessionId)).toBe(empty);
+        expect(empty.pendingPermission).toBeNull();
+        expect(makerChatStore.__hasSessionForTest(sessionId)).toBe(false);
+      });
+
+      it.each(['view', 'running'] as const)('keeps archive markers through same-owner repair until %s protection ends', (protection) => {
+        const sessionId = backgroundSession('archive-same-owner');
+        broadcastRow(sessionId, 'old-row', 'old history', 1);
+        const leave = protection === 'view' ? makerChatStore.enterView(sessionId) : undefined;
+        if (protection === 'running') emitStatus({ status: 'Running', isRunning: true }, sessionId);
+        const owner = getDataOwnerGeneration();
+        const oldStamp = { dataOwnerId: owner.dataOwnerId!, ownerGeneration: owner.generation };
+        onLocalSessionPatched?.({ sessionId, patch: { status: 'archived' } }, oldStamp);
+        setDataOwnerGeneration(owner.dataOwnerId, owner.generation + 1);
+        onLocalSessionPatched?.({ sessionId, patch: { status: 'active' } }, oldStamp);
+        expect(makerChatStore.getSnapshot(sessionId).messages).toHaveLength(1);
+        if (leave) leave();
+        else emitStatus({ status: 'Done', isRunning: false }, sessionId);
+        expect(makerChatStore.__hasSessionForTest(sessionId)).toBe(false);
+        setDataOwnerGeneration(owner.dataOwnerId, owner.generation + 2);
+        broadcastRow(sessionId, 'late-row', 'late old history', 2);
+        expect(makerChatStore.__hasSessionForTest(sessionId)).toBe(false);
+        onLocalSessionPatched?.({ sessionId, patch: { status: 'active' } }, {
+          dataOwnerId: owner.dataOwnerId!, ownerGeneration: owner.generation + 2,
+        });
+        broadcastRow(sessionId, 'restored-row', 'restored history', 3);
+        expect(makerChatStore.getSnapshot(sessionId).messages.at(-1)?.content).toBe('restored history');
+      });
+
+      it('clears a protected archive marker when the data owner really changes', () => {
+        const sessionId = backgroundSession('archive-other-owner');
+        broadcastRow(sessionId, 'old-row', 'old history', 1);
+        const leave = makerChatStore.enterView(sessionId);
+        onLocalSessionPatched?.({ sessionId, patch: { status: 'archived' } });
+        makerChatStore.cancelRemoteOptimisticSendsForDataOwnerBoundary();
+        setDataOwnerGeneration('owner-b');
+        leave();
+        // Owner teardown is handled elsewhere; this module must not apply the
+        // previous owner's pending archive decision to the current lifecycle.
+        expect(makerChatStore.__hasSessionForTest(sessionId)).toBe(true);
+      });
+    });
+
+    it('ignores stale owners and unrelated patches, and clears retirement on owner change or disposal', () => {
+      const sessionId = backgroundSession('archive-owner');
+      broadcastRow(sessionId, 'owner-row', 'owner history', 1);
+      const stamp = { dataOwnerId: 'owner-a', ownerGeneration: getDataOwnerGeneration().generation };
+      onLocalSessionPatched?.({ sessionId, patch: { status: 'archived' } }, { ...stamp, dataOwnerId: 'other' });
+      onLocalSessionPatched?.({ sessionId, patch: { title: 'rename' } }, stamp);
+      expect(makerChatStore.getSnapshot(sessionId).messages).toHaveLength(1);
+      onLocalSessionPatched?.({ sessionId, patch: { status: 'archived' } }, stamp);
+      expect(makerChatStore.getSnapshot(sessionId).messages).toHaveLength(0);
+      makerChatStore.cancelRemoteOptimisticSendsForDataOwnerBoundary();
+      setDataOwnerGeneration('owner-b');
+      broadcastRow(sessionId, 'new-owner', 'new owner data', 2);
+      expect(makerChatStore.getSnapshot(sessionId).messages).toHaveLength(1);
+      onLocalSessionPatched?.({ sessionId, patch: { status: 'archived' } });
+      makerChatStore.__teardownGlobalListeners();
+      makerChatStore.initGlobalListeners();
+      broadcastRow(sessionId, 'new-renderer', 'new renderer data', 3);
+      expect(makerChatStore.getSnapshot(sessionId).messages).toHaveLength(1);
+    });
+
+    it('bounds retired IDs by the existing 20-slice budget without recording unknown archives', () => {
+      const retired: string[] = [];
+      for (let i = 0; i < 21; i += 1) {
+        const id = backgroundSession('archive-budget');
+        retired.push(id);
+        broadcastRow(id, `budget-${i}`, 'one row', i);
+        onLocalSessionPatched?.({ sessionId: id, patch: { status: 'archived' } });
+      }
+      // Unknown list-only patches must not evict a real retirement marker.
+      for (let i = 0; i < 21; i += 1) onLocalSessionPatched?.({ sessionId: `unmaterialized-${i}`, patch: { status: 'archived' } });
+      expect(makerChatStore.__hasSessionForTest('unmaterialized-0')).toBe(false);
+      broadcastRow(retired[20], 'recent-echo', 'recent late row', 30);
+      expect(makerChatStore.getSnapshot(retired[20]).messages).toHaveLength(0);
+      broadcastRow(retired[0], 'old-echo', 'old late row outside budget', 31);
+      expect(makerChatStore.getSnapshot(retired[0]).messages).toHaveLength(1);
+    });
+
+    it('shares the existing authoritative patch subscription with list consumers', () => {
+      const sessionId = backgroundSession('archive-fanout');
+      broadcastRow(sessionId, 'fanout-row', 'one row', 1);
+      const registeredCallback = onLocalSessionPatched;
+      const listConsumer = vi.fn();
+      const unsubscribe = subscribeLocalSessionPatches(listConsumer);
+      try {
+        expect(onLocalSessionPatched).toBe(registeredCallback);
+        onLocalSessionPatched?.({ sessionId, patch: { status: 'archived' } });
+        expect(listConsumer).toHaveBeenCalledOnce();
+        expect(makerChatStore.getSnapshot(sessionId).messages).toHaveLength(0);
+      } finally { unsubscribe(); }
+    });
+
+    it('does not apply a history response begun before retirement and reloads on a new view', async () => {
+      const sessionId = backgroundSession('archive-history');
+      let resolveHistory!: (rows: Message[]) => void;
+      vi.mocked(messageService.list).mockImplementationOnce(() => new Promise(resolve => { resolveHistory = resolve; }));
+      makerChatStore.ensureInitialMessages(sessionId);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(resolveHistory).toBeTypeOf('function');
+      onLocalSessionPatched?.({ sessionId, patch: { status: 'archived' } });
+      const row = serverMessage({ id: 'history-row', sessionId, clientId: 'history-row', role: 'assistant', content: 'persisted history', createdAt: '2026-11-12T00:00:00Z' });
+      resolveHistory([row]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(makerChatStore.__hasSessionForTest(sessionId)).toBe(false);
+      expect(makerChatStore.getSnapshot(sessionId).messages).toHaveLength(0);
+      vi.mocked(messageService.list).mockResolvedValueOnce([row]);
+      const leave = makerChatStore.enterView(sessionId);
+      makerChatStore.ensureInitialMessages(sessionId);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(makerChatStore.getSnapshot(sessionId).messages.at(-1)?.content).toBe('persisted history');
+      leave();
+      expect(makerChatStore.__hasSessionForTest(sessionId)).toBe(false);
+    });
+
+    it('does not apply local archive retirement to a remote-owned slice', () => {
+      const sessionId = backgroundSession('archive-remote');
+      remoteProjectsStore.setDeviceSessions('device-1', 'Test Mac', [{ id: sessionId, status: 'active', title: 'Remote task' } as Session]);
+      onRemotePush?.({ deviceId: 'device-1', channel: 'local-db:messages:created', payload: {
+        sessionId, message: serverMessage({ id: 'remote-row', sessionId, clientId: 'remote-row', role: 'assistant', content: 'remote history', createdAt: '2026-11-12T00:00:00Z' }),
+      } });
+      expect(makerChatStore.getSnapshot(sessionId).messages).toHaveLength(1);
+      onLocalSessionPatched?.({ sessionId, patch: { status: 'archived' } });
+      expect(makerChatStore.getSnapshot(sessionId).messages).toHaveLength(1);
+    });
+
+    it.each(['preflight-false', 'preflight-error', 'agent-switch'] as const)('keeps archive retirement after a send rejected by %s', async (refusal) => {
+      const sessionId = backgroundSession('archive-rejected-send');
+      broadcastRow(sessionId, 'archived-row', 'archived history', 1);
+      const leave = makerChatStore.enterView(sessionId);
+      onLocalSessionPatched?.({ sessionId, patch: { status: 'archived' } });
+      const finishSwitch = refusal === 'agent-switch' ? beginAgentSwitchOperation(sessionId) : () => {};
+      try {
+        const sent = makerChatStore.sendMessage(sessionId, 'new input', MODEL, EFFORT, PERMISSION_MODE, WORKING_DIR, undefined, undefined, {
+          beforeEnqueue: async () => {
+            if (refusal === 'preflight-error') throw new Error('preflight rejected');
+            return false;
+          },
+        });
+        if (refusal === 'preflight-error') await expect(sent).rejects.toThrow('preflight rejected');
+        else await expect(sent).resolves.toBe(false);
+        expect(makerChatStore.getSnapshot(sessionId).messages.some(row => row.content === 'archived history')).toBe(true);
+      } finally {
+        finishSwitch();
+        leave();
+      }
+      expect(makerChatStore.__hasSessionForTest(sessionId)).toBe(false);
+    });
+
+    it('waits for the composer outer send token after a view leaves during preflight', async () => {
+      const sessionId = backgroundSession('archive-preflight');
+      broadcastRow(sessionId, 'old-row', 'archived history', 1);
+      const leave = makerChatStore.enterView(sessionId);
+      onLocalSessionPatched?.({ sessionId, patch: { status: 'archived' } });
+      const finishOuter = beginAgentSendDispatch(sessionId);
+      let finishPreflight!: (accepted: boolean) => void;
+      const preflight = new Promise<boolean>(resolve => { finishPreflight = resolve; });
+      try {
+        const sent = makerChatStore.sendMessage(sessionId, 'new input', MODEL, EFFORT, PERMISSION_MODE, WORKING_DIR, undefined, undefined, { beforeEnqueue: () => preflight });
+        leave();
+        expect(makerChatStore.getSnapshot(sessionId).messages.some(row => row.content === 'archived history')).toBe(true);
+        finishPreflight(false);
+        await expect(sent).resolves.toBe(false);
+        // The inner send is settled, but the composer still owns its request.
+        expect(makerChatStore.__hasSessionForTest(sessionId)).toBe(true);
+      } finally { finishOuter(); }
+      expect(makerChatStore.__hasSessionForTest(sessionId)).toBe(false);
+    });
+
+    it('protects an accepted queued send until authoritative active state restores the archive', async () => {
+      const sessionId = backgroundSession('archive-send-success');
+      broadcastRow(sessionId, 'old-row', 'archived history', 1);
+      onLocalSessionPatched?.({ sessionId, patch: { status: 'archived' } });
+      expect(makerChatStore.__hasSessionForTest(sessionId)).toBe(false);
+      await expect(makerChatStore.sendMessage(sessionId, 'new input', MODEL, EFFORT, PERMISSION_MODE, WORKING_DIR)).resolves.toBe(true);
+      expect(makerChatStore.getSnapshot(sessionId).pendingQueue).toHaveLength(1);
+      onLocalSessionPatched?.({ sessionId, patch: { status: 'active' } });
+      onInputProjection?.(projection(sessionId));
+      expect(makerChatStore.__hasSessionForTest(sessionId)).toBe(true);
     });
 
     it('drops an oversized broadcast row of a session this window never opened', () => {
