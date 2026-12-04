@@ -44,6 +44,25 @@
     }
   },
   "providerAccountUsage": {
+    "bailian": {
+      "dashboard": "启百炼用量页",
+      "title": "百炼账户余量",
+      "connect": "连百炼",
+      "disconnect": "断百炼之连",
+      "cliMissing": "请先装百炼官方命令行（bl），乃可连。",
+      "note": "示所登入百炼之余量，不验模型密钥之所归。闭应用则须再授权。",
+      "error": {
+        "no-credentials": "请先连百炼账户，乃可观其余量。",
+        "auth": "百炼官方命令列授权未成，请再连账户。",
+        "rate-limited": "百炼限余量之询频，请稍后再试。",
+        "network": "Cindy 不得连百炼余量之服务，请察网络。",
+        "server": "百炼暂不能回余量，请稍后再试。",
+        "invalid-response": "百炼命令列所回余量，Cindy 不得读。",
+        "throttled": "百炼余量方询，请稍后再试。",
+        "unknown": "Cindy 不得读百炼账户余量，请再试。",
+        "updating": "百炼之连已变，请刷新以读余量。"
+      }
+    },
     "kimi": {
       "refresh": "重察限额",
       "usage": "察 Kimi Code 耗用",
@@ -961,6 +980,11 @@
       "deleted": "已删 {{provider}} 之机组"
     }
   },
+  "schedulerNodeMissing": {
+    "generate": "请装 Node.js，将其执行档所在目录加入启动 Cindy 所用之 PATH，再启 Cindy，重制执行前检查。",
+    "title": "下列自动化须用 Node.js",
+    "repair": "Cindy 于 PATH 中未寻得 node。若未安装，先装 Node.js。于终端机执行 node -p process.execPath 以取绝对路径。逐项编辑，仅以引号括此路径替换 xdt-node，余参数照旧。测试执行前检查后储存。"
+  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "适宽",
@@ -1131,6 +1155,19 @@
   },
   "appBadge": {
     "attentionCount": "待察之差事：{{count}}"
+  },
+  "deviceTerminal": {
+    "title": "终端",
+    "openFailed": "终端未能开启",
+    "ended": "SSH 连接已终",
+    "disconnected": "连接已断（退出码 {{code}}）",
+    "reconnect": "重连",
+    "retry": "再试",
+    "errors": {
+      "SSH_NOT_READY": "此设备之 SSH 尚未就绪",
+      "SSH_NOT_FOUND": "本机未见 ssh 指令",
+      "SPAWN_FAILED": "终端未能启动"
+    }
   },
   "remoteDesktop": {
     "windowsTitle": "锁屏操控",
@@ -1741,7 +1778,8 @@
     "harness": {
       "claude-code": "Claude Code",
       "codex": "Codex",
-      "pi": "Pi"
+      "pi": "Pi",
+      "acp": "法器引擎"
     },
     "usage": {
       "recordedSpend": "所记支出 {{amount}}",
@@ -1813,7 +1851,8 @@
       "harness": {
         "claude-code": "Claude Code",
         "codex": "Codex",
-        "pi": "Pi"
+        "pi": "Pi",
+        "acp": "法器引擎"
       },
       "dailyAverage": "日均",
       "paid": "实付",
@@ -7838,7 +7877,9 @@
         "updateAria": "察理「{{name}}」之更新",
         "offlineReason": "此器已离线",
         "controlOffReason": "未许遥控此器",
-        "notReadyReason": "今状不可用"
+        "notReadyReason": "今状不可用",
+        "menuAria": "「{{name}}」之余者",
+        "deleteOnlineReason": "此器离线方可删"
       },
       "updateDialog": {
         "title": "更新 · {{name}}",
@@ -10281,6 +10322,42 @@
         "noProjects": "此机尚无可选之案。",
         "projectLoading": "方读案之开关…",
         "projectReadFailed": "案之开关读取未成，请再试。"
+      },
+      "reviews": {
+        "tab": "评",
+        "edit": "改评",
+        "noText": "暂无文评",
+        "moderationPending": "待审 · 惟己可见",
+        "moderationRejected": "审而未准 · 惟己可见",
+        "noPublicReviews": "尚无公开评语",
+        "title": "星评",
+        "view": "阅评",
+        "mine": "吾评",
+        "all": "众评",
+        "reviewPlugin": "评 {{name}}",
+        "rating": "星数",
+        "stars_one": "{{count}} 星",
+        "stars_other": "{{count}} 星",
+        "textOptional": "评语（可略）",
+        "submit": "呈评",
+        "update": "更评",
+        "cancel": "取消",
+        "action": "评",
+        "distribution": "评分分布",
+        "open": "评法器",
+        "collapse": "收评",
+        "choosePlugin": "择所评法器",
+        "loading": "正读评…",
+        "loadFailed": "未能读取或存评。",
+        "notInstalled": "装此法器即可评。",
+        "more": "再载",
+        "count": "{{count}} 人评",
+        "score": "{{value}} · {{count}} 人评",
+        "anonymousToggle": "匿名",
+        "anonymousAuthor": "匿名用户",
+        "noReviews": "暂无评价",
+        "publicName": "将署 {{name}} 公之",
+        "signIn": "登入即可评此法器。"
       },
       "usage": {
         "downloadExplanation": "累计下载请求次数：每成功取得安装包下载地址，计一次，含更新、重新安装及重取地址之重试；非成功安装之数。",
@@ -17243,11 +17320,15 @@
       "label_other": "新讯 {{count}} 条"
     },
     "messageNavRail": {
+      "onlyMine": "但观吾问",
+      "showAll": "尽显诸问",
       "you": "君",
       "aria": "问目导览",
       "jumpAria": "至第 {{index}} 问：{{preview}}",
       "attachmentOnly_one": "附卷 {{count}} 件",
       "attachmentOnly_other": "附卷 {{count}} 件",
+      "hiddenEarlierOwn_one": "其前尚有汝 {{count}} 问",
+      "hiddenEarlierOwn_other": "其前尚有汝 {{count}} 问",
       "hiddenEarlier_one": "其前尚有 {{count}} 问",
       "hiddenEarlier_other": "其前尚有 {{count}} 问"
     },
@@ -19387,7 +19468,7 @@
             "body": "当亲为者皆已理毕，出户行行，沐日之光。"
           },
           "moon": {
-            "title": "可安寝矣",
+            "title": "且享片时清静",
             "body": "暂无待君之务，新果既至，复见于此。"
           },
           "sprout": {

@@ -984,6 +984,7 @@ import { resolveRsbHostContextFromSession } from './right-sidebar-window/resolve
 import { createRightSidebarWindow } from './right-sidebar-window/window.js';
 import { registerRsbWindowIpc } from './right-sidebar-window/ipc.js';
 import { RemoteDesktopViewerWindows } from './remote-desktop-viewer/windows.js';
+import { DeviceTerminalWindows } from './device-terminal-window/windows.js';
 import { ResourceUsageWindowController } from './resource-usage-window/controller.js';
 import { createResourceUsageWindow } from './resource-usage-window/window.js';
 import { registerResourceUsageWindowIpc } from './resource-usage-window/ipc.js';
@@ -1408,6 +1409,7 @@ import {
   getGhostLastActivityAt,
   pluginLiveScreenViews,
   openFileWithPluginFileOpener,
+  peekLivePluginHarnessPids,
 } from './cindy-brain/index.js';
 import { createCodexImageAuthAcquirer, setCodexImageAuthBinding } from './cindy-brain/codexImageAuthBinding.js';
 import { configureMailAttachmentHost } from './cindy-brain/mailAttachmentUpload.js';
@@ -2476,6 +2478,7 @@ function clearAccountBoundaryAbortMark(): void {
 
 async function teardownAuthAccountBoundary(reason: string): Promise<void> {
   remoteDesktopViewerWindows.reset();
+  deviceTerminalWindows.reset();
   cloudLoginWindowLifecycle.reset();
   const blockingFailures: unknown[] = [];
   // Goal timers can dispatch through the outgoing Maker while launch-fence
@@ -2954,7 +2957,7 @@ void reapHistoricalClaudeOrphans().catch((err: unknown) => {
 // 设置(processPriority)为 normal 且无欠恢复进程时,每 tick 零成本(不扫进程表);
 // interval 已 unref,进程退出不被它拖住。所有失败 best-effort,不影响启动。
 try {
-  startAgentProcessPriorityWatcher();
+  startAgentProcessPriorityWatcher({ listAcpHarnessPids: peekLivePluginHarnessPids });
 } catch (err) {
   createLogger('agent-process-priority').warn('watcher start threw', { error: String(err) });
 }
@@ -3142,6 +3145,16 @@ const remoteDesktopViewerWindows = new RemoteDesktopViewerWindows(
   (sender) => !!mainWindowRef && !mainWindowRef.isDestroyed() && mainWindowRef.webContents === sender,
 );
 remoteDesktopViewerWindows.register(pluginLiveScreenViews);
+// 设备「终端」：与远程桌面同一套开窗权限（主窗口或副窗），每台设备一扇 ssh 窗口。
+const deviceTerminalWindows = new DeviceTerminalWindows((sender) =>
+  isResourceUsageOpenSender({
+    sender,
+    mainWindow: mainWindowRef,
+    senderWindow: BrowserWindow.fromWebContents(sender),
+    isSecondaryAppWindow,
+  }),
+);
+deviceTerminalWindows.register();
 
 const rsbBrowserRegistry = getRsbBrowserBridge();
 registerRsbNativePopupSurfaceIpc(rsbBrowserRegistry);
@@ -3367,6 +3380,7 @@ setAppSessionCommitBoundaryHook(() => {
   cancelClaudeCliLogin();
   clearAllSessionAttention();
   remoteDesktopViewerWindows.reset();
+  deviceTerminalWindows.reset();
   cloudLoginWindowLifecycle.reset();
   // 弹出的页签窗口带着旧 owner 的任务指派与 renderer 本地页签缓存:同步销毁,不让新 owner 看到旧内容。
   sidebarTabWindowsController.destroyAllWindows();
@@ -4002,6 +4016,7 @@ ipcMain.handle('app-menu:set-locale', (_event, locale: unknown): { ok: true } =>
   refreshWindowsAppBadge();
   resourceUsageWindowController.setLocale(currentApplicationMenuLocale);
   remoteDesktopViewerWindows.setLocale(currentApplicationMenuLocale);
+  deviceTerminalWindows.setLocale(currentApplicationMenuLocale);
   cloudLoginWindowLifecycle.setLocale(currentApplicationMenuLocale);
   rsbWindowController.setLocale(currentApplicationMenuLocale);
   sidebarTabWindowsController.setLocale(currentApplicationMenuLocale);
@@ -5194,6 +5209,7 @@ const createWindow = () => {
     windowsQuotaPanel?.destroyWindow();
     linuxQuotaPanelLifecycle.onMainWindowClosed();
     remoteDesktopViewerWindows.reset();
+    deviceTerminalWindows.reset();
     cloudLoginWindowLifecycle.destroy();
     rsbWindowController.destroyWindow();
     sidebarTabWindowsController.destroyAllWindows();
@@ -5405,6 +5421,9 @@ const createWindow = () => {
         currentApplicationMenuLocale ?? getInitialApplicationLocale(),
       );
       remoteDesktopViewerWindows.prewarm();
+      // 只在有设备的 ssh 别名可用时才备一扇隐藏终端窗口。
+      deviceTerminalWindows.setLocale(currentApplicationMenuLocale ?? getInitialApplicationLocale());
+      void deviceTerminalWindows.syncSpare();
       cloudLoginWindowLifecycle.setLocale(currentApplicationMenuLocale ?? getPreferredApplicationLocale());
       // 侧栏「弹出」已改为按页签弹出(sidebar tab window):预热一扇未指派的隐藏
       // 窗口,弹出时直接指派 → 首份内容 → show。整栏子窗口(rsbWindowController)
@@ -12682,3 +12701,4 @@ function startReadyWorktreeMaintenance(): void {
 
 onQuit('cloud-login-window', () => cloudLoginWindowLifecycle.destroy(), 'sync');
 onQuit('remote-desktop-viewer', () => remoteDesktopViewerWindows.reset(), 'sync');
+onQuit('device-terminal', () => deviceTerminalWindows.reset(), 'sync');

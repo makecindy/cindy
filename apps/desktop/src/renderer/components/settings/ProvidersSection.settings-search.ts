@@ -138,7 +138,7 @@ export const providersSettings = defineSettings({
       'settings.providers.remote.modelsTitle',
       'settings.providers.menu.appearance', 'settings.providers.menu.icon',
       'settings.providers.menu.ownImage', 'settings.providers.wizard.nameLabel',
-      'settings.providers.order.hint',
+      'settings.providers.order.hint', 'settings.providers.models.advanced.enginesHint',
     ],
     sectionKey: 'settings.sections.providers',
   },

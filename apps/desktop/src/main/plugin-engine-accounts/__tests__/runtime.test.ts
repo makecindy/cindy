@@ -1696,3 +1696,54 @@ it('reads strategies an older version stored for a plugin engine pool under the 
   });
   expect(file.engines['other:engine']?.strategy).toBe('expiring');
 });
+
+// 2026-12-04 规则依据(model-groups.md §3.5)：跨电脑展示插件引擎账号时，通过已核实指纹生成的 accountKey
+// 在本机与另一台同账号电脑间去重。公开/本地安装同一插件共享同一命名空间前缀，企业命名空间保持隔离，
+// 未登录或账号不匹配时不返回 accountKey。
+it('exposes only scoped digests for verified plugin engine logins, never the raw fingerprints', async () => {
+  const localEngine = '_ns__local__dsh-plugin:dsh';
+  const orgEngine = '_ns__acme__dsh-plugin:dsh';
+  h.harnesses.push(
+    { ...h.harnesses[0]!, key: localEngine, ghostId: '_ns__local__dsh-plugin', providerId: `acp-plugin:${localEngine}` },
+    { ...h.harnesses[0]!, key: orgEngine, ghostId: '_ns__acme__dsh-plugin', providerId: `acp-plugin:${orgEngine}` },
+  );
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [
+      { id: A, paused: false, limit: 4, weight: 1 },
+      { id: B, paused: false, limit: 4, weight: 1, reloginIdentity: 'expected@example.com' },
+    ],
+  }));
+  await updatePluginEnginePool(localEngine, pool => ({
+    ...pool,
+    accounts: [{ id: A, paused: false, limit: 4, weight: 1 }],
+  }));
+  await updatePluginEnginePool(orgEngine, pool => ({
+    ...pool,
+    accounts: [{ id: A, paused: false, limit: 4, weight: 1 }],
+  }));
+  h.status.set(A, { state: 'signed-in', identity: { email: 'same@example.com' }, fingerprint: 'fp-123' });
+  h.status.set(B, { state: 'signed-in', identity: { email: 'other@example.com' }, fingerprint: 'fp-mismatch' });
+
+  const rootView = await readPluginEnginePoolView(PROVIDER, undefined, true);
+  const localView = await readPluginEnginePoolView(`acp-plugin:${localEngine}`, undefined, true);
+  const orgView = await readPluginEnginePoolView(`acp-plugin:${orgEngine}`, undefined, true);
+
+  const rootA = rootView.accounts.find(account => account.id === A)!;
+  const rootB = rootView.accounts.find(account => account.id === B)!;
+  const localA = localView.accounts.find(account => account.id === A)!;
+  const orgA = orgView.accounts.find(account => account.id === A)!;
+
+  expect(rootA.accountKey).toMatch(/^plugin:[a-f0-9]{64}$/);
+  expect(JSON.stringify(rootView)).not.toContain('fp-123');
+  expect(localA.accountKey).toBe(rootA.accountKey);
+  expect(orgA.accountKey).toMatch(/^plugin:[a-f0-9]{64}$/);
+  expect(orgA.accountKey).not.toBe(rootA.accountKey);
+  expect(rootB.accountKey).toBeUndefined();
+
+  h.status.set(B, { state: 'signed-in', identity: { email: 'expected@example.com' }, fingerprint: 'fp-other' });
+  const matchedView = await readPluginEnginePoolView(PROVIDER, undefined, true);
+  const matchedB = matchedView.accounts.find(account => account.id === B)!;
+  expect(matchedB.accountKey).toMatch(/^plugin:[a-f0-9]{64}$/);
+  expect(matchedB.accountKey).not.toBe(rootA.accountKey);
+});

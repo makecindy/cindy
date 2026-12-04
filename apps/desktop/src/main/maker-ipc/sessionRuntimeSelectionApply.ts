@@ -1229,6 +1229,16 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           contextTokensKnown,
           contextTokens,
         );
+        // Rebuilding Pi can retire the live source. A preview marked as a rebuild
+        // cannot prove its target capacity using a task budget or a display fallback.
+        if (localWindowRebuild && runtimeAgentKind === 'pi' && runtimeRouteChanged && piPreview?.action === 'rebuild' &&
+            runtimeStatus.sdkSessionId && modelWindowContextNeedsProtection &&
+            resolveConfiguredContextWindow(getActiveCatalog(), 'pi', targetRouteProviderId,
+              model, sessionContextWindowBudget, 'required') === null) {
+          if (rehydratedColdPiRuntime) await withRehydrateCloseSuppressed(sessionId, () => maker.closeSession(sessionId));
+          throwIpcError(localModelWindowSwitchErrorCode('MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN'),
+            'Pi cannot rebuild this task with an unverified target context window');
+        }
         ownerPiFinalWindow = ownerWindowRebuild && runtimeAgentKind === 'pi' &&
           !!runtimeStatus.sdkSessionId && modelWindowContextNeedsProtection;
         const windowGateFailure = ownerWindowRebuild && runtimeAgentKind !== 'codex' &&

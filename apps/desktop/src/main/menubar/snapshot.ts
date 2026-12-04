@@ -1,3 +1,4 @@
+import { usageEngineKey } from '../../shared/usagePluginEngine.js';
 /**
  * Builds the menu bar view model from normalized usage inputs.
  *
@@ -49,7 +50,7 @@ import {
 } from '../../shared/menubarQuota.js';
 
 export type MenubarHarness = 'claude-code' | 'codex' | 'pi' | 'acp';
-export type MenubarFamily = 'claude' | 'codex' | 'grok' | 'kimi' | 'opencode-go' | 'zhipu' | 'plugin' | 'shared';
+export type MenubarFamily = 'claude' | 'codex' | 'grok' | 'kimi' | 'opencode-go' | 'bailian-personal' | 'zhipu' | 'plugin' | 'shared';
 
 export interface MenubarWindowInput {
   kind: 'session' | 'week' | 'scoped' | 'period' | 'custom';
@@ -214,6 +215,7 @@ export interface MenubarTaskInput {
   title: string;
   harness: MenubarHarness;
   logoSvg?: string;
+  engineName?: string;
   model: string;
   tokensToday: number;
   valueToday: number;
@@ -294,13 +296,14 @@ const POOL_MIN_MEMBERS = 3;
 const POOL_LISTED_LOW = 2;
 /** Settings' soft daily limit for a period quota: period total / 30 × 4.5 (a display hint, not a cap). */
 const DAILY_SOFT_LIMIT_FACTOR = 4.5;
-const FAMILY_ORDER: Record<MenubarFamily, number> = { claude: 0, codex: 1, grok: 2, kimi: 3, 'opencode-go': 4, zhipu: 5, plugin: 6, shared: 7 };
+const FAMILY_ORDER: Record<MenubarFamily, number> = { claude: 0, codex: 1, grok: 2, kimi: 3, 'opencode-go': 4, 'bailian-personal': 5, zhipu: 5, plugin: 6, shared: 7 };
 const FAMILY_COLORS: Record<MenubarFamily, MenubarColor[]> = {
   claude: ['claude', 'claude2', 'claude3'],
   codex: ['codex', 'codex2'],
   grok: ['fill', 'fill2', 'fill3'],
   kimi: ['fill', 'fill2', 'fill3'],
   'opencode-go': ['fill', 'fill2', 'fill3'],
+  'bailian-personal': ['fill'],
   zhipu: ['fill', 'fill2', 'fill3'],
   plugin: ['fill', 'fill2', 'fill3'],
   shared: ['fill', 'fill2', 'fill3'],
@@ -765,6 +768,11 @@ class Builder {
     return this.visible.filter((source): source is MenubarSubscriptionInput => source.kind === 'subscription');
   }
 
+  private actionableSubscriptions(): MenubarSubscriptionInput[] {
+    // This console account is independently authorized, not bound to the model key.
+    return this.visibleSubscriptions().filter(source => source.family !== 'bailian-personal');
+  }
+
   private remaining(source: MenubarSubscriptionInput): number | null {
     return this.state(source).remaining;
   }
@@ -784,7 +792,7 @@ class Builder {
   /** The subscription with the most room left, else a balance with money on it. */
   private recommended(): MenubarSourceInput | null {
     // An offline computer's account cannot be used from here until it is back.
-    const subscriptions = this.visibleSubscriptions()
+    const subscriptions = this.actionableSubscriptions()
       .filter((source) => (this.usableRemaining(source) ?? 0) > 0)
       .sort(
         (a, b) =>
@@ -794,13 +802,13 @@ class Builder {
     if (subscriptions[0]) return subscriptions[0];
     const wallet = this.visible.find((source) => source.kind === 'balance' && source.available > 0);
     if (wallet) return wallet;
-    return this.visibleSubscriptions().find((source) => !source.lastSeenAtMs && (this.primaryBalance(source)?.amount ?? 0) > 0) ?? null;
+    return this.actionableSubscriptions().find((source) => !source.lastSeenAtMs && (this.primaryBalance(source)?.amount ?? 0) > 0) ?? null;
   }
 
   /** The subscription closest to empty that still has room. */
   private tightest(): MenubarSubscriptionInput | null {
     return (
-      this.visibleSubscriptions()
+      this.actionableSubscriptions()
         .filter((source) => (this.usableRemaining(source) ?? 0) > 0)
         .sort((a, b) => (this.remaining(a) ?? 0) - (this.remaining(b) ?? 0))[0] ?? null
     );
@@ -814,7 +822,7 @@ class Builder {
    */
   private restores(usableOnly = false): { atMs: number; sources: MenubarSubscriptionInput[] }[] {
     const events: { atMs: number; source: MenubarSubscriptionInput }[] = [];
-    for (const source of this.visibleSubscriptions()) {
+    for (const source of this.actionableSubscriptions()) {
       const { limit, remaining } = this.state(source);
       const atMs = limit?.window.resetsAtMs ?? null;
       if (remaining === null || remaining > QUOTA_WARN_REMAINING_PERCENT || atMs === null) continue;
@@ -840,15 +848,15 @@ class Builder {
     // "Used up" is only true when something was actually measured empty.
     const measured =
       this.visible.some((source) => source.kind === 'balance')
-      || this.visibleSubscriptions().some((source) => this.usableRemaining(source) !== null || (!source.lastSeenAtMs && this.primaryBalance(source) !== null));
+      || this.actionableSubscriptions().some((source) => this.usableRemaining(source) !== null || (!source.lastSeenAtMs && this.primaryBalance(source) !== null));
     if (measured) return 'none';
-    return this.visibleSubscriptions().length > 0 ? 'unread' : 'empty';
+    return this.actionableSubscriptions().length > 0 ? 'unread' : 'empty';
   }
 
   private headline(usableOnly = false): { primary: string; secondary: string | null; alert: boolean } {
     const recommended = this.recommended();
     const groups = this.restores(usableOnly);
-    const soon = this.visibleSubscriptions()
+    const soon = this.actionableSubscriptions()
       .filter((source) => !source.lastSeenAtMs)
       .map((source) => ({ source, eta: this.state(source).limit?.etaMs ?? null }))
       .filter((entry): entry is { source: MenubarSubscriptionInput; eta: number } => entry.eta !== null && entry.eta < SOON_MS)
@@ -866,6 +874,10 @@ class Builder {
       items.length ? this.t('headline.sentence', { text: items.join(this.t('headline.joiner')) }) : null;
     if (!recommended) {
       const state = this.unusable();
+      if (state === 'empty') {
+        const display = this.visibleSubscriptions().find(source => source.family === 'bailian-personal');
+        if (display) return { primary: display.brand, secondary: null, alert: false };
+      }
       if (state !== 'none') {
         return state === 'unread'
           ? { primary: this.t('headline.unread'), secondary: null, alert: false }
@@ -899,7 +911,8 @@ class Builder {
    * what the rows beneath show in color; the all-clear stays quiet.
    */
   private quotaVerdict(cells: MenubarSourceCell[]): MenubarQuotaVerdict {
-    const measured = cells.filter((cell) => cell.fill !== null);
+    const displayIds = new Set(this.visibleSubscriptions().filter(source => source.family === 'bailian-personal').map(source => source.id));
+    const measured = cells.filter((cell) => cell.fill !== null && !displayIds.has(cell.id));
     const count = measured.length > 1 ? this.t('verdict.count', { n: measured.length }) : null;
     // A reading from a computer that cannot be reached stays listed but says nothing about now.
     const reachable = measured.filter((cell) => !cell.stale);
@@ -910,12 +923,13 @@ class Builder {
     if (!recommended && !onCredits) {
       const state = this.unusable();
       if (state === 'unread') return { text: this.t('verdict.unread'), level: 'normal', detail: null, count: null };
+      if (state === 'empty' && displayIds.size) return { text: this.headline().primary, level: 'normal', detail: null, count: null };
       if (state === 'empty') return { text: this.t('verdict.empty'), level: 'normal', detail: this.t('headline.emptyHint'), count: null };
       // The headline's second line already says which reset comes first; here it names only a
       // reset that brings quota back to this computer.
       return { text: this.t('verdict.none'), level: 'error', detail: this.headline(true).secondary, count };
     }
-    const subscriptionsMeasured = this.visibleSubscriptions().some((source) => this.usableRemaining(source) !== null);
+    const subscriptionsMeasured = this.actionableSubscriptions().some((source) => this.usableRemaining(source) !== null);
     if (recommended?.kind === 'balance' && subscriptionsMeasured && !onCredits) {
       return {
         text: this.t('headline.subscriptionsUsed'),
@@ -1028,7 +1042,7 @@ class Builder {
   }
 
   private cell(source: MenubarSourceInput, emphasized: boolean, roomy: boolean): MenubarSourceCell {
-    const base = { id: source.id, kind: source.kind, logoSvg: source.logoSvg, emphasized, active: source.consuming === true };
+    const base = { id: source.id, kind: source.kind, logoSvg: source.logoSvg, emphasized, active: source.consuming === true && !(source.kind === 'subscription' && source.family === 'bailian-personal') };
     if (source.kind === 'payg') {
       const label = this.t(source.billing === 'api' ? 'cell.payg' : 'cell.plan');
       return {
@@ -1309,12 +1323,16 @@ class Builder {
     const handle = this.handle(source);
     const resets = source.resetCredits?.count ?? 0;
     // An account on another computer runs there; this computer cannot start a task on it directly.
-    let actionLabel = source.device || source.shared
+    let actionLabel = source.family === 'bailian-personal'
+      ? this.t('action.manage')
+      : source.device || source.shared
       ? this.t('action.openApp')
       : this.t('action.newTask', {
           name: source.pooled ? (providerName ?? source.brand) : (custom ?? handle ?? source.brand),
         });
-    let action: MenubarDetailAction = source.device || source.shared
+    let action: MenubarDetailAction = source.family === 'bailian-personal'
+      ? { kind: 'open-settings' }
+      : source.device || source.shared
       ? { kind: 'open-app' }
       : { kind: 'new-task', providerId: source.providerId };
     if (!limit) {
@@ -1675,11 +1693,11 @@ class Builder {
     return {
       summary: count ? summary : '',
       tasks: sorted.map((task) => {
-        const metaParts = [task.model, this.tokens(task.tokensToday)];
+        const metaParts = [task.harness === 'acp' ? this.harnessName(task.harness, task.engineName) : '', task.model, this.tokens(task.tokensToday)];
         if (task.contextPercent !== null) metaParts.push(this.t('tasks.context', { n: Math.round(task.contextPercent) }));
         return {
           sessionId: task.sessionId,
-          title: this.input.settings.privacy ? this.t('tasks.private', { harness: this.harnessName(task.harness) }) : task.title,
+          title: this.input.settings.privacy ? this.t('tasks.private', { harness: this.harnessName(task.harness, task.engineName) }) : task.title,
           harness: task.harness,
           logoSvg: task.logoSvg ?? (isAntigravityProviderId(task.providerId) ? ANTIGRAVITY_LOGO : this.input.harnessLogos[task.harness]),
           value: task.valueToday,
@@ -1693,8 +1711,10 @@ class Builder {
     };
   }
 
-  private harnessName(harness: MenubarHarness): string {
-    if (harness === 'acp') return 'ACP';
+  private harnessName(harness: MenubarHarness, engineName?: string): string {
+    if (harness === 'acp') {
+      return engineName || this.t('harness.acp');
+    }
     return this.t(`harness.${harness}`);
   }
 
@@ -1785,7 +1805,7 @@ class Builder {
 
   private statusTexts(): Record<MenubarStatusTextMode, string | null> {
     const tightest = this.tightest();
-    const hasSubscriptions = this.visibleSubscriptions().some((source) => this.usableRemaining(source) !== null);
+    const hasSubscriptions = this.actionableSubscriptions().some((source) => this.usableRemaining(source) !== null);
     const scope = this.input.usage.scopes[this.input.settings.scope];
     const today = scope.daily[scope.daily.length - 1];
     const running = this.input.tasks.filter((task) => task.running);
@@ -1837,7 +1857,7 @@ class Builder {
         if (source.available > 0 && (days === null || days > 1)) return false;
         continue;
       }
-      if (source.kind !== 'subscription') continue;
+      if (source.kind !== 'subscription' || source.family === 'bailian-personal') continue;
       const remaining = this.usableRemaining(source);
       if (remaining === null) {
         if (!source.lastSeenAtMs) {
@@ -1869,16 +1889,22 @@ export function isLowOnEverything(input: MenubarBuildInput): boolean {
  * Merges per-harness model rows into the menu's top models list: the leaders by money and by
  * tokens, so the panel can rank either metric without losing a model that leads only one.
  */
-export function topModels(rows: readonly MenubarModelUsage[], limit = 8): MenubarModelUsage[] {
+export interface MenubarModelUsageInput extends MenubarModelUsage {
+  modelKey?: string;
+  providerId?: string;
+}
+
+export function topModels(rows: readonly MenubarModelUsageInput[], limit = 8): MenubarModelUsage[] {
   const merged = new Map<string, MenubarModelUsage>();
   for (const row of rows) {
-    const key = `${row.harness}:${row.name}`;
+    const key = JSON.stringify([usageEngineKey(row.harness, row.providerId), row.modelKey ?? row.name]);
     const existing = merged.get(key);
     if (existing) {
       existing.money += row.money;
       existing.tokens += row.tokens;
     } else {
-      merged.set(key, { ...row });
+      const { modelKey: _modelKey, providerId: _providerId, ...display } = row;
+      merged.set(key, display);
     }
   }
   const used = [...merged.values()].filter((row) => row.money > 0 || row.tokens > 0);
