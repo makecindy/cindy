@@ -1242,4 +1242,94 @@ describe('RoutedDeviceLinkClient', () => {
       client.stop();
     },
   );
+
+  // 测试价值
+  // - 生产入口与可观察结果：通过 DeviceLinkClient.closeLink 向共享签名认证队列排入无 PendingRequest 的单向 link-close 帧，
+  //   在认证就绪遇到背压、恢复可写后且单向帧已超过自身入队期限时，由对端认证响应抢在下一次定时清理前触发 flushRelayChallenge，
+  //   验证过期单向帧不会被写出（0 条 link-close）且队列帧数与字节数清零。
+  // - 规则/Bug 依据：PR #14634 复审（6194309466 P2）：此前仅在定时清理 pruneRelayChallengeQueue 检查无 pending 单向帧的入队期限，
+  //   收到认证响应直进 flushRelayChallenge 会绕过期限检查发出过期断链通知。
+  // - 现有覆盖缺口：此前用例未覆盖无 PendingRequest 单向帧在背压后过期、且认证响应早于下一次定时清理触发排空的路径。
+  // - 最小失败输入（unit）：t=29s 排入 link-close，t=29.953s 认证 ready 但 socket 背压，t=59.001s 解除背压并收到认证响应；
+  //   旧代码会写出 1 条过期 link-close。
+  // - tier：unit（FakeWs + vitest fake timers，无真实等待）。
+  it('drops an expired one-way link-close when an auth response triggers flushRelayChallenge before timer prune', async () => {
+    const sockets: FakeWs[] = [];
+    let ready = false;
+    const session = {};
+    let verifyOk = false;
+    const client = new DeviceLinkClient({
+      getWsUrl: () => 'ws://self-hosted-relay',
+      getToken: async () => 'unit-test-token',
+      getHello: () => ({ deviceName: 'unit', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false }),
+      createWebSocket: (address, headers) => {
+        const socket = new FakeWs(address, headers);
+        sockets.push(socket);
+        return socket;
+      },
+      frameAuth: () => ({
+        sign: () => ({ signature: 'unit' }),
+        verify: () => verifyOk,
+        peerChallenge: { session, state: () => (ready ? 'ready' : 'needed') },
+      }),
+      timing: { pingIntervalMs: 600_000, requestTimeoutMs: 30_000, transportRetryIntervalMs: 1_000 },
+    });
+    client.start();
+    await vi.advanceTimersByTimeAsync(1);
+    const ws = sockets[0]!;
+    ws.ack();
+    await vi.advanceTimersByTimeAsync(1);
+
+    // t=0s: open a shared standalone probe queue for 'close-peer'.
+    ws.push({
+      v: PROTOCOL_VERSION,
+      kind: 'link-open',
+      id: 'cold-close-peer-open',
+      src: 'close-peer',
+      payload: { controllerName: 'peer', protocolVersion: 1, appVersion: '1' },
+    });
+    const accounting = client as unknown as { relayChallengeFrames: number; relayChallengeBytes: number };
+
+    // t=29s: enqueue one-way link-close (no PendingRequest) while peerChallenge is still 'needed'.
+    await vi.advanceTimersByTimeAsync(29_000);
+    client.closeLink('close-peer', 'user');
+    expect(accounting.relayChallengeFrames).toBe(1);
+    expect(accounting.relayChallengeBytes).toBeGreaterThan(0);
+    expect(ws.sent.filter((frame) => frame.kind === 'link-close' && frame.dst === 'close-peer')).toHaveLength(0);
+
+    // t=29.953s: auth becomes ready while socket is under backpressure.
+    await vi.advanceTimersByTimeAsync(953);
+    ws.bufferedAmount = MAX_TRANSPORT_WEBSOCKET_BUFFERED_BYTES;
+    verifyOk = true;
+    ready = true;
+    ws.push({
+      v: PROTOCOL_VERSION,
+      kind: 'push',
+      id: 'close-auth-resp-1',
+      src: 'close-peer',
+      payload: { channel: RELAY_AUTH_CHANNEL, payload: { type: 'response' } },
+    });
+    expect(ws.sent.filter((frame) => frame.kind === 'link-close' && frame.dst === 'close-peer')).toHaveLength(0);
+    expect(accounting.relayChallengeFrames).toBe(1);
+    expect(accounting.relayChallengeBytes).toBeGreaterThan(0);
+
+    // Advance to t=59.001s (29_048ms later; 1ms past link-close's 30s enqueue deadline, BEFORE the next 25ms timer tick at 59.003s).
+    await vi.advanceTimersByTimeAsync(29_048);
+    expect(accounting.relayChallengeFrames).toBe(1);
+
+    // Socket becomes writable and another auth response arrives before the next scheduled timer prune.
+    ws.bufferedAmount = 0;
+    ws.push({
+      v: PROTOCOL_VERSION,
+      kind: 'push',
+      id: 'close-auth-resp-2',
+      src: 'close-peer',
+      payload: { channel: RELAY_AUTH_CHANNEL, payload: { type: 'response' } },
+    });
+
+    expect(ws.sent.filter((frame) => frame.kind === 'link-close' && frame.dst === 'close-peer')).toHaveLength(0);
+    expect(accounting.relayChallengeFrames).toBe(0);
+    expect(accounting.relayChallengeBytes).toBe(0);
+    client.stop();
+  });
 });

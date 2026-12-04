@@ -5799,6 +5799,15 @@ export class DeviceLinkClient {
     );
   }
 
+  private isRelayQueuedOneWayExpired(
+    entry: { enqueuedAt: number; enqueuedMonotonicAt: number },
+    now = Date.now(),
+    monoNow = this.monotonicNow(),
+  ): boolean {
+    return now - entry.enqueuedAt >= this.timing.requestTimeoutMs
+      || monoNow - entry.enqueuedMonotonicAt >= this.timing.requestTimeoutMs;
+  }
+
   private pruneRelayChallengeQueue(dst: string, queue: RelayChallengeQueue, ready = false): boolean {
     const now = Date.now();
     const monoNow = this.monotonicNow();
@@ -5825,8 +5834,7 @@ export class DeviceLinkClient {
         }
         continue;
       }
-      if (ready && (now - entry.enqueuedAt >= this.timing.requestTimeoutMs
-        || monoNow - entry.enqueuedMonotonicAt >= this.timing.requestTimeoutMs)) {
+      if (ready && this.isRelayQueuedOneWayExpired(entry, now, monoNow)) {
         if (queue.frames.delete(key)) {
           this.relayChallengeBytes -= bytes;
           this.relayChallengeFrames--;
@@ -6080,6 +6088,12 @@ export class DeviceLinkClient {
       }
       // 超时的写请求绝不能因迟到的认证响应在后台继续发送。
       if (pending && (this.pending.get(env.id!) !== pending || pending.expireIfOverdue?.())) {
+        remove(key, bytes);
+        continue;
+      }
+      // 无 PendingRequest 的单向帧（如 link-close / 未建链 push / 旧版结果）同样受入队期限约束，
+      // 避免认证响应抢在定时清理前到达时写出过期帧。
+      if (!pending && this.isRelayQueuedOneWayExpired(entry)) {
         remove(key, bytes);
         continue;
       }
