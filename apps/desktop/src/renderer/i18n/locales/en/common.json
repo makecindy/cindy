@@ -17448,6 +17448,27 @@
         "search_other": "Searched {{count}} times",
         "list_one": "Listed files once",
         "list_other": "Listed files {{count}} times"
+      },
+      "rhythm": {
+        "label": "Work rhythm",
+        "phase": "Phase {{index}} of {{total}}",
+        "running": "In progress",
+        "steps_one": "{{count}} step",
+        "steps_other": "{{count}} steps",
+        "kind": {
+          "thinking": "Thinking",
+          "looking": "Looking",
+          "acting": "Acting",
+          "editing": "Editing",
+          "failed": "Failed"
+        },
+        "edited": "Changed {{files}}",
+        "editedMore_one": "Changed {{files}} and others ({{count}} file)",
+        "editedMore_other": "Changed {{files}} and others ({{count}} files)",
+        "failedStep": "Failed: {{step}}",
+        "openPhase": "Click to open this phase",
+        "openFailure": "Click to see the step that failed",
+        "openFirstFailure": "See the first failed step"
       }
     },
     "agentTask": {

@@ -155,7 +155,7 @@ import {
 import { HighlightedCodeText } from './HighlightedCodeText';
 import { buildComposerTouchLayout } from '@/session/composerTouchLayout';
 import { useFoldableExpandedState } from '@/session/expandedBlockMemory';
-import { WorkRhythmBar, WorkStepText, WorkTimelineHeading, WorkTimelineTrack, workStepLayout, workStepStatusKey } from './WorkTimeline';
+import { WorkOverviewLine, WorkRhythmBar, WorkStepText, WorkTimelineHeading, WorkTimelineTrack, workStepLayout, workStepStatusKey } from './WorkTimeline';
 import { CompactActivityIndicator, ToolActivityRow, toolActivityStyles } from './ToolActivityRow';
 import {
   joinChatQuoteTextSegments,
@@ -424,6 +424,7 @@ import {
 import type { ContinuationInFlightProjectionCapability } from '@/session/types';
 import {
   mobileWorkActivityKey,
+  mobileWorkFoldCounts,
   mobileWorkFoldRhythm,
   projectMobileWorkActivities,
   projectLiveMobileWorkActivities,
@@ -5728,6 +5729,18 @@ function WorkGroupCard({
   // its current narration and group (`openTail`) below the closed header.
   const summary = item.key.startsWith('work-summary-');
   const rhythm = useMemo(() => (summary ? mobileWorkFoldRhythm(item.children) : ''), [summary, item.children]);
+  // Opened, the fold starts with the step counts that name the ticks; a lone step has no bar.
+  const overview = useMemo(() => {
+    if (!summary || !expanded) return null;
+    const counts = mobileWorkFoldCounts(item.children);
+    const steps = counts.slice(0, 4).reduce((sum, count) => sum + count, 0);
+    return steps < 2 ? null : {
+      counts,
+      total: t('chat.workGroup.rhythm.steps', { count: steps }),
+      labels: (['thinking', 'looking', 'acting', 'editing', 'failed'] as const)
+        .map((kind) => t(`chat.workGroup.rhythm.kind.${kind}`)),
+    };
+  }, [summary, expanded, item.children, t]);
   const tailCount = summary ? Math.max(0, Math.min(item.openTail ?? 0, item.children.length)) : 0;
   // A Host older than the three-line preview sends up to five lines; show the rows a current Host would.
   const hostLines = isStreaming ? item.deferred?.lines : undefined;
@@ -5847,7 +5860,7 @@ function WorkGroupCard({
         title={title}
         heading={<WorkTimelineHeading key={item.key} running={isStreaming} title={title}
           elapsed={isStreaming && startedAtIso ? <WorkGroupElapsed sinceIso={startedAtIso} /> : undefined} />}
-        afterChevron={rhythm ? <WorkRhythmBar rhythm={rhythm} running={isStreaming} /> : undefined}
+        afterChevron={rhythm ? <WorkRhythmBar rhythm={rhythm} /> : undefined}
         layout={layout}
         testID="message.workGroupToggle"
         variant={header.variant}
@@ -5858,6 +5871,7 @@ function WorkGroupCard({
             !timeline.size && styles.rail,
             !timeline.size && { borderLeftWidth: 1, paddingLeft: layout.railPaddingLeft },
           ]}>
+            {overview && !holdLines && <WorkOverviewLine {...overview} />}
             {holdLines && lineRows}
             {item.deferred?.loading && (
               <CompactActivityIndicator color={colors.textTertiary} size={header.iconSize} />

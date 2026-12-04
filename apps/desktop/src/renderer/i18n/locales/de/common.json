@@ -17413,6 +17413,27 @@
         "search_other": "{{count}}-mal gesucht",
         "list_one": "Dateien einmal aufgelistet",
         "list_other": "Dateien {{count}}-mal aufgelistet"
+      },
+      "rhythm": {
+        "label": "Arbeitsrhythmus",
+        "phase": "Phase {{index}} von {{total}}",
+        "running": "In Arbeit",
+        "steps_one": "{{count}} Schritt",
+        "steps_other": "{{count}} Schritte",
+        "kind": {
+          "thinking": "Nachdenken",
+          "looking": "Ansehen",
+          "acting": "Ausführen",
+          "editing": "Bearbeiten",
+          "failed": "Fehlgeschlagen"
+        },
+        "edited": "Geändert: {{files}}",
+        "editedMore_one": "Geändert: {{files}} und weitere ({{count}} Datei)",
+        "editedMore_other": "Geändert: {{files}} und weitere ({{count}} Dateien)",
+        "failedStep": "Fehlgeschlagen: {{step}}",
+        "openPhase": "Klicken, um diese Phase zu öffnen",
+        "openFailure": "Klicken, um den fehlgeschlagenen Schritt zu sehen",
+        "openFirstFailure": "Ersten fehlgeschlagenen Schritt anzeigen"
       }
     },
     "agentTask": {

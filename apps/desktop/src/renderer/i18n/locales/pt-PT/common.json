@@ -17572,6 +17572,29 @@
         "read_many": "Leu {{count}} ficheiros",
         "search_many": "Pesquisou {{count}} vezes",
         "list_many": "Listou ficheiros {{count}} vezes"
+      },
+      "rhythm": {
+        "label": "Ritmo de trabalho",
+        "phase": "Fase {{index}} de {{total}}",
+        "running": "Em curso",
+        "steps_one": "{{count}} passo",
+        "steps_many": "{{count}} passos",
+        "steps_other": "{{count}} passos",
+        "kind": {
+          "thinking": "Reflexão",
+          "looking": "Consulta",
+          "acting": "Execução",
+          "editing": "Edição",
+          "failed": "Falhas"
+        },
+        "edited": "Alterações em {{files}}",
+        "editedMore_one": "Alterações em {{files}} e outros ({{count}} ficheiro)",
+        "editedMore_many": "Alterações em {{files}} e outros ({{count}} ficheiros)",
+        "editedMore_other": "Alterações em {{files}} e outros ({{count}} ficheiros)",
+        "failedStep": "Falhou: {{step}}",
+        "openPhase": "Clique para abrir esta fase",
+        "openFailure": "Clique para ver o passo que falhou",
+        "openFirstFailure": "Ver o primeiro passo que falhou"
       }
     },
     "agentTask": {

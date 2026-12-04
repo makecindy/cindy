@@ -17433,6 +17433,27 @@
         "search_other": "Mencari {{count}} kali",
         "list_one": "Membuat daftar direktori {{count}} kali",
         "list_other": "Membuat daftar direktori {{count}} kali"
+      },
+      "rhythm": {
+        "label": "Ritme kerja",
+        "phase": "Fase {{index}} dari {{total}}",
+        "running": "Sedang berlangsung",
+        "steps_one": "{{count}} langkah",
+        "steps_other": "{{count}} langkah",
+        "kind": {
+          "thinking": "Berpikir",
+          "looking": "Melihat",
+          "acting": "Menjalankan",
+          "editing": "Mengedit",
+          "failed": "Gagal"
+        },
+        "edited": "Mengubah {{files}}",
+        "editedMore_one": "Mengubah {{files}} dan lainnya ({{count}} file)",
+        "editedMore_other": "Mengubah {{files}} dan lainnya ({{count}} file)",
+        "failedStep": "Gagal: {{step}}",
+        "openPhase": "Klik untuk membuka fase ini",
+        "openFailure": "Klik untuk melihat langkah yang gagal",
+        "openFirstFailure": "Lihat langkah pertama yang gagal"
       }
     },
     "agentTask": {

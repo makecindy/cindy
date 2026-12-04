@@ -4,7 +4,10 @@ import type { HistoryDetailPage, HistoryMessageSource, HistoryViewPage, HistoryW
 import { renderHistoryView } from '../historyViewRender.js';
 import { HISTORY_WORK_LINE_LIMIT, HISTORY_WORK_LINE_MAX_BYTES, HISTORY_WORK_LINES_MAX_BYTES, projectHistoryWorkLines } from '../historyWorkLines.js';
 
-import { buildWorkRhythm, pickLiveWorkPreview, projectLiveWorkPreview, projectWorkTimeline, workBeatForStep, WORK_RHYTHM_MAX_BEATS } from '../workActivityProjection.js';
+import {
+  buildWorkRhythm, mergeWorkPhaseSummaries, narrationHeadline, pickLiveWorkPreview, projectLiveWorkPreview, projectWorkActivities,
+  projectWorkTimeline, summarizeWorkPhase, workBeatForStep, WORK_RHYTHM_MAX_BEATS, type WorkActivityMessageLike,
+} from '../workActivityProjection.js';
 
 let n = 0;
 function row(role: string, content: unknown, extra: Partial<HistoryMessageSource> = {}): HistoryMessageSource {
@@ -240,6 +243,58 @@ describe('work rhythm bar', () => {
     expect(buildWorkRhythm([[ok], [], [ok, ok]]).map((cluster) => cluster.length)).toEqual([1, 2]);
     // More groups than ticks: neighbouring steps share ticks in one cluster.
     expect(buildWorkRhythm(Array.from({ length: 50 }, () => [ok]))).toEqual([Array.from({ length: 40 }, () => ok)]);
+  });
+
+  // 测试价值：summarizeWorkPhase / mergeWorkPhaseSummaries 是节奏条悬停卡片与展开后总览行的数据来源（Desktop、Mobile 共用）。
+  // 依据：卡片与总览必须和竖条出自同一批步骤、同一条失败判定，否则数字与竖条互相矛盾；现有用例只覆盖竖条分级。
+  // 最小输入：一段含思考、读取、失败命令、同一文件两次编辑和一次失败编辑的步骤。unit tier。
+  it('summarises a phase from the same steps as its ticks: counts, edited files and the first failure', () => {
+    const call = (clientId: string, toolName: string, toolInput: unknown): WorkActivityMessageLike => ({ clientId, content: '', toolName, toolInput });
+    const editOf = (clientId: string, file_path: string) => call(clientId, 'Edit', { file_path, old_string: 'a', new_string: 'b' });
+    const steps = projectWorkActivities([
+      { kind: 'thinking', key: 'th', message: { clientId: 'th', content: 'plan the\n change' } },
+      { kind: 'tools', key: 'seg', toolCalls: [
+        call('read', 'Read', { file_path: '/repo/src/a.ts' }), call('build', 'Bash', { command: 'pnpm build' }),
+        editOf('edit', '/repo/src/a.ts'), editOf('again', '/repo/src/a.ts'), editOf('missed', '/repo/src/b.ts'),
+      ], resultMap: new Map([['read', 'x'], ['build', 'Exit code 2\nTS2304'], ['edit', 'ok'], ['again', 'ok'],
+        ['missed', '<tool_use_error>String to replace not found</tool_use_error>']]) },
+    ], false).activities;
+    const phase = summarizeWorkPhase(steps);
+    expect(phase.beats).toEqual(steps.map(workBeatForStep));
+    expect(phase).toMatchObject({
+      counts: { 1: 1, 2: 1, 3: 1, 4: 3 },
+      failedCount: 2,
+      firstFailure: { stepId: 'build', descriptor: { kind: 'command', command: 'pnpm build' } },
+      firstStepId: 'th',
+      // One name per file, and the edit that failed changed nothing.
+      editedFiles: ['a.ts'],
+      firstThought: 'plan the change',
+    });
+
+    const later = summarizeWorkPhase(projectWorkActivities([{ kind: 'tools', key: 'seg-2', toolCalls: [
+      call('write', 'Write', { file_path: '/repo/src/c.ts', content: 'c' }), editOf('third', '/repo/src/a.ts'),
+    ], resultMap: new Map([['write', 'ok'], ['third', 'ok']]) }], false).activities);
+    expect(mergeWorkPhaseSummaries([phase, later])).toMatchObject({
+      counts: { 1: 1, 2: 1, 3: 1, 4: 5 },
+      failedCount: 2,
+      firstFailure: { stepId: 'build' },
+      firstStepId: 'th',
+      editedFiles: ['a.ts', 'c.ts'],
+    });
+    expect(mergeWorkPhaseSummaries([phase, later]).beats).toHaveLength(8);
+  });
+
+  // 测试价值：narrationHeadline 把阶段前的说明文字变成卡片标题。说明是 Markdown，标题是纯文本的一行；
+  // 不去标记会把 `**`、反引号和链接地址原样塞进提示里，不按显示宽度截断则中文标题比英文长一倍。unit tier。
+  it.each([
+    ['**构建**在类型检查阶段失败，先定位 `config.ts`。\n\n第二段', '构建在类型检查阶段失败，先定位 config.ts。'],
+    ['```sh\npnpm build\n```\n\n---\nThen [the log](https://example.com/log) says *why*.', 'Then the log says why.'],
+    ['- first item\n- second item', 'first item'],
+    ['a'.repeat(100), `${'a'.repeat(84)}…`],
+    ['字'.repeat(60), `${'字'.repeat(42)}…`],
+    ['\n\n', ''],
+  ])('titles a phase with the first line of its narration as plain text: %#', (markdown, headline) => {
+    expect(narrationHeadline(markdown)).toBe(headline);
   });
 });
 

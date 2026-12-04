@@ -17355,6 +17355,27 @@
         "search_other": "尋索 {{count}} 次",
         "list_one": "列目錄 {{count}} 次",
         "list_other": "列目錄 {{count}} 次"
+      },
+      "rhythm": {
+        "label": "勞作節律",
+        "phase": "第 {{index}} 段，凡 {{total}} 段",
+        "running": "方行",
+        "steps_one": "凡 {{count}} 步",
+        "steps_other": "凡 {{count}} 步",
+        "kind": {
+          "thinking": "思",
+          "looking": "閱",
+          "acting": "行",
+          "editing": "改",
+          "failed": "謬"
+        },
+        "edited": "改 {{files}}",
+        "editedMore_one": "改 {{files}} 等 {{count}} 卷",
+        "editedMore_other": "改 {{files}} 等 {{count}} 卷",
+        "failedStep": "謬：{{step}}",
+        "openPhase": "點之即至此段",
+        "openFailure": "點之以觀謬誤之步",
+        "openFirstFailure": "觀首謬之步"
       }
     },
     "agentTask": {

@@ -17572,6 +17572,29 @@
         "read_many": "{{count}} fichiers lus",
         "search_many": "{{count}} recherches",
         "list_many": "Fichiers listés {{count}} fois"
+      },
+      "rhythm": {
+        "label": "Rythme du travail",
+        "phase": "Phase {{index}} sur {{total}}",
+        "running": "En cours",
+        "steps_one": "{{count}} étape",
+        "steps_many": "{{count}} étapes",
+        "steps_other": "{{count}} étapes",
+        "kind": {
+          "thinking": "Réflexion",
+          "looking": "Consultation",
+          "acting": "Exécution",
+          "editing": "Modification",
+          "failed": "Échecs"
+        },
+        "edited": "Fichiers modifiés : {{files}}",
+        "editedMore_one": "Fichiers modifiés : {{files}} et d'autres ({{count}} fichier)",
+        "editedMore_many": "Fichiers modifiés : {{files}} et d'autres ({{count}} fichiers)",
+        "editedMore_other": "Fichiers modifiés : {{files}} et d'autres ({{count}} fichiers)",
+        "failedStep": "Échec : {{step}}",
+        "openPhase": "Cliquez pour ouvrir cette phase",
+        "openFailure": "Cliquez pour voir l'étape en échec",
+        "openFirstFailure": "Voir la première étape en échec"
       }
     },
     "agentTask": {
