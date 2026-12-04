@@ -17,13 +17,14 @@ const tempDir = (prefix: string) => {
 afterAll(() => {
   for (const created of tempDirs) rmSync(created, { recursive: true, force: true });
 });
-import { authorizePluginHostToolCall, createHostToolRuntime, disposePluginHostTools, getPluginHostToolCaller, setHostToolProviders } from '../../mcp-integrations/hostToolCaller.js';
+import { authorizePluginHostToolCall, clearHostToolProviders, createHostToolRuntime, disposePluginHostTools, getPluginHostToolCaller, setHostToolProviders } from '../../mcp-integrations/hostToolCaller.js';
 import { createTaskToolCallAuthorizer } from '../../maker-ipc/taskToolCallAuthorizer.js';
 import { captureTaskActionSyncGuard, captureTaskActionDeliveryGuard, hasTaskActionAuthorization, bindTaskActionInput, taskActionInputGuard } from '../../maker-ipc/taskActionAuthorization.js';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture.js';
 import { createGhostPageBridge } from '../../../shared/ghostPageBridge.js';
 import type { HostToolCaller, HostToolRuntime, SchedulerMcpDeps, SshHostSnapshotLike } from '@cindy/mcps';
+import { createLiziMcpProviders } from '../../../../../../packages/lizi-mcps/src/providers.js';
 import { createSchedulerMcpServer } from '../../../../../../packages/lizi-mcps/src/cindy_schedulerMcpServer.js';
 import { createXdtHelperMcpServer } from '../../../../../../packages/lizi-mcps/src/lizi_xdtHelperMcpServer.js';
 import { createBrowserMcpServer } from '../../../../../../packages/lizi-mcps/src/browser/server.js';
@@ -1119,5 +1120,44 @@ describe('retained tool result readback', () => {
     f.ghost.manifest.subscribe = { hooks: ['did-tool-result'] };
     expect(code(await lifecycleCall(f, store, { token: '../../etc' }))).toBe('INVALID_PARAMS');
     expect(code(await lifecycleCall(f, store, { token: TOKEN }, 'everything'))).toBe('UNKNOWN_TOOL');
+  });
+
+  // Test value:
+  // - Entry & observable result: setHostToolProviders / clearHostToolProviders / createHostToolRuntime;
+  //   switching account owners replaces cached provider hostTools immediately so old owner callers are
+  //   rejected and new owner calls never observe stale owner deps.
+  // - Bug/rule basis: per-provider hostTools cache invalidation across account switches.
+  // - Coverage gap: existing tests checked cindy_computer disposal, not cached cindy_helper provider swap.
+  // - Minimal failing input & tier: two owners with distinct xdtHelper storage deps swapped via
+  //   setHostToolProviders then cleared via clearHostToolProviders; unit tier.
+  it('invalidates cached cindy_helper provider hostTools on account switch and clearHostToolProviders', async () => {
+    const makeProviders = (label: string) => createLiziMcpProviders({
+      xdtHelper: {
+        storage: {
+          call: async () => ({ ok: true, value: label }),
+        },
+      },
+    });
+    const owner1 = { dataOwnerId: 'owner-1', ownerGeneration: 1 };
+    const owner2 = { dataOwnerId: 'owner-2', ownerGeneration: 2 };
+    const caller1 = { kind: 'plugin' as const, pluginId: 'p1', ...owner1 };
+    const caller2 = { kind: 'plugin' as const, pluginId: 'p1', ...owner2 };
+    onTestFinished(() => clearHostToolProviders());
+
+    setHostToolProviders(makeProviders('from-owner-1'), owner1);
+    const rt1 = createHostToolRuntime('cindy_helper', caller1);
+    expect(rt1).not.toBeNull();
+    expect(payload(await rt1!.call('storage_request', { op: 'providers' }))).toMatchObject({ ok: true, value: 'from-owner-1' });
+    await rt1!.close();
+
+    setHostToolProviders(makeProviders('from-owner-2'), owner2);
+    expect(createHostToolRuntime('cindy_helper', caller1)).toBeNull();
+    const rt2 = createHostToolRuntime('cindy_helper', caller2);
+    expect(rt2).not.toBeNull();
+    expect(payload(await rt2!.call('storage_request', { op: 'providers' }))).toMatchObject({ ok: true, value: 'from-owner-2' });
+    await rt2!.close();
+
+    clearHostToolProviders();
+    expect(createHostToolRuntime('cindy_helper', caller2)).toBeNull();
   });
 });
