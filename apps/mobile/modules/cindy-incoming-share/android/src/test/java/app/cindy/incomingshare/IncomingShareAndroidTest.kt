@@ -72,6 +72,7 @@ class IncomingShareAndroidTest {
     val first = slot.write(payloads)
     val firstObj = JSONObject(first)
     assertEquals(1, firstObj.getInt("version"))
+    assertTrue(firstObj.getLong("createdAt") > 0L)
     assertEquals(first, slot.read(wait = false))
 
     val second = slot.write(payloads)

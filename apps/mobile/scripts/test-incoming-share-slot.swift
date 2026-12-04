@@ -60,6 +60,7 @@ enum IncomingShareSlotTest {
     let second = try JSONSerialization.jsonObject(with: IncomingShareSlot.makeSnapshot(payload)) as! [String: Any]
     precondition(first["id"] as? String != second["id"] as? String)
     precondition(first["version"] as? Int == 1)
+    precondition((first["createdAt"] as? NSNumber)?.int64Value ?? 0 > 0)
     precondition((first["payloads"] as? [[String: String]])?.first?["value"] == "same content")
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

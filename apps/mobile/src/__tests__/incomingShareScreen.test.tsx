@@ -4,16 +4,17 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const mock = vi.hoisted(() => ({
-  dismissTo: vi.fn(), select: vi.fn(), dispatch: vi.fn(),
-  routes: [] as Array<{ name: string }>,
+  dismissTo: vi.fn(), replace: vi.fn(), select: vi.fn(), dispatch: vi.fn(),
+  routes: [] as Array<{ name: string; params?: Record<string, string> }>,
   cachedSessions: [] as any[],
   prevent: false, onRemove: undefined as ((event: { data: { action: object }; repeat: () => void }) => void) | undefined,
   acknowledge: vi.fn(), readDevices: vi.fn(), invoke: vi.fn(async () => [] as any[]),
   openLink: vi.fn(async () => undefined), owner: { generation: 1 },
-  revoked: new Set<string>(), roster: { items: [] as any[], loading: false, error: null, refresh: vi.fn() },
+  revoked: new Set<string>(),
+  roster: { items: [] as any[], loading: false, error: null, refresh: vi.fn(), isOnline: vi.fn(() => false) },
 }));
 vi.mock('react-native', () => ({
-  Platform: { OS: 'ios' }, StyleSheet: { create: (x: unknown) => x },
+  Platform: { OS: 'ios' }, StyleSheet: { create: (x: unknown) => x, hairlineWidth: 0.5 },
   View: ({ children }: any) => el('div', null, children),
   ScrollView: ({ children }: any) => el('div', null, children),
   KeyboardAvoidingView: ({ children }: any) => el('div', null, children),
@@ -22,10 +23,10 @@ vi.mock('react-native', () => ({
     typeof children === 'function' ? children({ pressed: false }) : children),
   FlatList: ({ data, renderItem }: any) => el('div', null, data.map((item: any) => el('div', { key: item.key }, renderItem({ item })))),
 }));
-vi.mock('lucide-react-native', () => ({ ChevronRight: () => null, Link: () => null, MessageSquare: () => null,
-  Plus: () => null, Search: () => null, X: () => null }));
+vi.mock('lucide-react-native', () => ({ ChevronRight: () => null, FileText: () => null, Link: () => null, MessageSquare: () => null,
+  Plus: () => null, RotateCw: () => null, Search: () => null, X: () => null }));
 vi.mock('react-native-safe-area-context', () => ({ SafeAreaView: ({ children }: any) => el('div', null, children) }));
-vi.mock('expo-router', () => ({ useIsFocused: () => true, useRouter: () => ({ dismissTo: mock.dismissTo }),
+vi.mock('expo-router', () => ({ useIsFocused: () => true, useRouter: () => ({ dismissTo: mock.dismissTo, replace: mock.replace }),
   useNavigation: () => ({ isFocused: () => true, dispatch: mock.dispatch, getState: () => ({ routes: mock.routes }) }) }));
 vi.mock('expo-router/react-navigation', () => ({ usePreventRemove: (prevent: boolean, callback: typeof mock.onRemove) => {
   mock.prevent = prevent; mock.onRemove = callback;
@@ -156,15 +157,15 @@ it.each(['new', 'task', 'companion'])('hands off a pending share to %s and compl
   await act(() => { expect(consumeIncomingShareBatch('share-1')).toBe(true); });
 });
 
-it.each([false, true])('leaves safely after cancellation (native acknowledgement fails: %s)', async failed => {
+it.each([false, true])('leaves safely and durably dismisses after cancellation (native acknowledgement fails: %s)', async failed => {
   mock.readDevices.mockResolvedValue({ devices: [] });
   if (failed) mock.acknowledge.mockImplementationOnce(() => { throw new Error('INCOMING_SHARE_ACK_FAILED'); });
   await act(async () => root.render(el(IncomingShareScreen)));
   await act(() => { expect(remove()).toBe(true); });
   expect(mock.dispatch).toHaveBeenCalledOnce();
   expect(mock.acknowledge).toHaveBeenCalledOnce();
-  // Failure retains the same batch for retry; success cannot replay it.
-  await act(() => { expect(consumeIncomingShareBatch('share-1')).toBe(failed); });
+  // Explicit cancellation always removes the share from the mailbox so it never replays on reopen.
+  await act(() => { expect(consumeIncomingShareBatch('share-1')).toBe(false); });
 });
 
 // 入口/结果：真实 IncomingShareScreen 过滤离线宿主的伙伴与缓存任务；依据：离线伙伴和离线电脑缓存任务此前仍可点击，选后会永久卡住信箱；
@@ -212,4 +213,64 @@ it('pins the handed-off batch so dismissing the chooser never discards another q
   expect(secondAck).not.toHaveBeenCalled();
   await act(() => { expect(consumeIncomingShareBatch('share-1')).toBe(true); });
   await act(() => { expect(consumeIncomingShareBatch('share-2')).toBe(true); });
+});
+
+// 入口/结果：真实 IncomingShareScreen 在栈内已有带参 sessions/new 时完整保留参数；
+// 依据：expo-router POP_TO 不带 merge 时传入无参路径会把目标页原有 params 覆盖成 {}，导致已选电脑和工作目录丢失；
+// 缺口：原测试 routes 中 sessions/new 未携带 params；最小反例：含 deviceId/workingDir 时 dismissTo 必须原样透传。
+it('preserves existing route params when returning to an already-open new-task screen', async () => {
+  mock.readDevices.mockResolvedValue({ devices: [desktop('first')] });
+  mock.routes = [
+    { name: 'sessions/new', params: { deviceId: 'mac-b', deviceName: 'Mac B', workingDir: '/repo' } },
+    { name: 'incoming-share' },
+  ];
+  await act(async () => root.render(el(IncomingShareScreen)));
+  await act(() => (container.querySelector('[data-testid="incomingShare.newTask"]') as HTMLButtonElement).click());
+  expect(mock.select).toHaveBeenCalledWith('share-1', 'new');
+  expect(mock.dismissTo).toHaveBeenCalledExactlyOnceWith({
+    pathname: '/sessions/new',
+    params: { deviceId: 'mac-b', deviceName: 'Mac B', workingDir: '/repo' },
+  });
+});
+
+// 入口/结果：真实 IncomingShareScreen 电脑不可达时清掉该电脑旧缓存任务；
+// 依据：此前 invoke 失败后仍把 remoteSessionStore 缓存任务留在列表里，点击会卡死交接并导致下次打开反复弹页；
+// 缺口：原测试 invoke 始终成功；最小反例：cachedSessions 有条目但 invoke 抛错后列表不得再显示该缓存任务。
+it('removes stale cached tasks when a computer fails live session lookup', async () => {
+  mock.readDevices.mockResolvedValue({ devices: [desktop('flaky-mac')] });
+  mock.cachedSessions = [{ id: 'stale-1', deviceLinkDeviceId: 'flaky-mac', title: 'Stale Task', status: 'active' }];
+  mock.invoke.mockRejectedValueOnce(new Error('host unreachable'));
+  await act(async () => root.render(el(IncomingShareScreen)));
+  expect(container.textContent).not.toContain('Stale Task');
+  expect(container.textContent).toContain('composer.incomingShare.retry');
+});
+
+// 入口/结果：真实 IncomingShareScreen 在 readDeviceList 失败时允许点新建行重试，而非误报无设备且死锁；
+// 依据：此前网络失败把新建任务置 disabled 并显示 devices.list.error.noDevice；
+// 缺口：原测试未覆盖 readDeviceList 拒绝；最小反例：首次 readDevices reject 后按钮可点重试，重试成功后恢复可用。
+it('offers retry on device list error instead of falsely claiming no computers', async () => {
+  mock.readDevices.mockRejectedValueOnce(new Error('network down'))
+    .mockResolvedValueOnce({ devices: [desktop('first')] });
+  await act(async () => root.render(el(IncomingShareScreen)));
+  const button = container.querySelector('[data-testid="incomingShare.newTask"]') as HTMLButtonElement;
+  expect(button.disabled).toBe(false);
+  expect(button.textContent).toContain('composer.incomingShare.retry');
+  await act(async () => button.click());
+  expect(mock.readDevices).toHaveBeenCalledTimes(2);
+  expect(mock.select).not.toHaveBeenCalled();
+  await act(() => button.click());
+  expect(mock.select).toHaveBeenCalledWith('share-1', 'new');
+});
+
+// 入口/结果：真实 IncomingShareScreen 在搜索无匹配时不硬塞新建任务且不受局部加载失败屏蔽；
+// 依据：此前无匹配搜索仍展示新建任务，且任一主机报错会隐藏 noMatches；
+// 缺口：原测试在无错条件下搜索；最小反例：invoke 报错时搜不存在关键词须展示 noMatches 且隐藏新建任务。
+it('hides unrelated new-task row and shows noMatches on unmatched search even with partial task errors', async () => {
+  mock.readDevices.mockResolvedValue({ devices: [desktop('first')] });
+  mock.invoke.mockRejectedValueOnce(new Error('partial failure'));
+  await act(async () => root.render(el(IncomingShareScreen)));
+  const input = container.querySelector('input')!;
+  await act(() => { input.value = 'zzzz-missing'; input.dispatchEvent(new Event('input', { bubbles: true })); });
+  expect(container.querySelector('[data-testid="incomingShare.newTask"]')).toBeNull();
+  expect(container.textContent).toContain('composer.incomingShare.noMatches');
 });

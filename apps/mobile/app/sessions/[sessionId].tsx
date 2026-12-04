@@ -3639,7 +3639,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
 
   useIncomingShareComposer({
     destination: incomingShareDestinations,
-    ready: composerDraftHydrated && canUseComposer && companionEntry.ready && !queueEditingRef.current && !messageEditingRef.current,
+    ready: composerDraftHydrated && canUseComposer && companionEntry.ready && !queueEditing && !messageEditing,
     appendText: (text) =>
       setComposerDraft((current) => [current, text].filter(Boolean).join('\n\n')),
     attachmentCount: attachments.length,

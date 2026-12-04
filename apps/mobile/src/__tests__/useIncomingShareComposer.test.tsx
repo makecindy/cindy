@@ -133,3 +133,32 @@ it('does not re-run the intake effect when re-rendered with an equivalent fresh 
   act(() => root.render(<Composer destination={['chosen', 'alias']} count={20} />));
   expect(onError).toHaveBeenCalledTimes(1);
 });
+
+// 入口/结果：真实 useIncomingShareComposer 在同步清槽遇到锁竞争时经 acknowledgeAsync 重试落地；
+// 依据：非阻塞 clearSnapshot 偶发 EWOULDBLOCK 曾导致用户转发直接报失败；
+// 缺口：原测试无 acknowledgeAsync 路径；最小反例：sync ack 抛错但 acknowledgeAsync 成功时须正常写入正文且不报错。
+it('retries transient sync acknowledgement failure via acknowledgeAsync before reporting error', async () => {
+  const syncAck = vi.fn(() => { throw new Error('INCOMING_SHARE_ACK_FAILED'); });
+  const asyncAck = vi.fn(async () => undefined);
+  const batch = stageIncomingShareBatch([link], syncAck, 'async-retry', { acknowledgeAsync: asyncAck })!;
+  selectIncomingShareDestination(batch.id, 'chosen');
+  await act(async () => { root.render(<Composer />); });
+  expect(syncAck).toHaveBeenCalledOnce();
+  expect(asyncAck).toHaveBeenCalledOnce();
+  expect(appendText).toHaveBeenCalledExactlyOnceWith(link.value);
+  expect(onError).toHaveBeenCalledWith(null);
+});
+
+// 入口/结果：真实 useIncomingShareComposer 卸载未就绪目标页时丢弃已指派批次；
+// 依据：用户退出未就绪/离线目标页后，若批次滞留原生槽位，下次冷启动会反复弹选择页；
+// 缺口：原测试未断言卸载清理；最小反例：ready=false 卸载后须调用 discard 并清出信箱。
+it('discards an unconsumed assigned batch when the destination screen unmounts', () => {
+  const discard = vi.fn();
+  const batch = stageIncomingShareBatch([link], vi.fn(), 'abandoned-1', { discard, hasNativeId: true })!;
+  selectIncomingShareDestination(batch.id, 'chosen');
+  act(() => root.render(<Composer ready={false} />));
+  expect(discard).not.toHaveBeenCalled();
+  act(() => root.unmount());
+  root = createRoot(document.createElement('div'));
+  expect(discard).toHaveBeenCalledOnce();
+});

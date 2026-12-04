@@ -3,16 +3,22 @@ import { Directory } from 'expo-file-system';
 import type { SharePayload } from 'expo-sharing';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 
+/** Abandon unconsumed native shares older than 30 minutes so stale/failed calls never haunt later launches. */
+export const INCOMING_SHARE_SNAPSHOT_TTL_MS = 30 * 60 * 1000;
+
 const native = requireOptionalNativeModule<{
   readSnapshot(): string | null;
   readSnapshotAsync?(): Promise<string | null>;
   clearSnapshot(expected: string): boolean;
+  clearSnapshotAsync?(expected: string): Promise<boolean>;
   discardSnapshot?(expected: string): boolean;
+  discardSnapshotAsync?(expected: string): Promise<boolean>;
   rejectUnreadableSnapshot?(): void;
   getShareContainerUri?(): string | null;
 }>('CindyIncomingShare');
 const snapshots = new WeakMap<SharePayload[], string>();
 const shareIds = new WeakMap<SharePayload[], string>();
+const shareCreatedAt = new WeakMap<SharePayload[], number>();
 
 export function getShareContainerUri(): string | null {
   try {
@@ -26,20 +32,83 @@ export function getShareContainerUri(): string | null {
 export function getSharedPayloadId(payloads: SharePayload[]): string | undefined {
   return shareIds.get(payloads);
 }
+
+export function getSharedPayloadCreatedAt(payloads: SharePayload[]): number | undefined {
+  return shareCreatedAt.get(payloads);
+}
 let rejectedSnapshot: string | null = null;
 
-/** Account-boundary discard persists an exact tombstone before App Group I/O. */
+function bestEffortDiscardRawSnapshot(snapshot: string): void {
+  rejectedSnapshot = snapshot;
+  try {
+    if (native?.discardSnapshot) {
+      native.discardSnapshot(snapshot);
+      rejectedSnapshot = null;
+      return;
+    }
+    if (native?.clearSnapshot(snapshot)) {
+      rejectedSnapshot = null;
+      return;
+    }
+  } catch {
+    // Fall through to async lock-waiting cleanup when supported.
+  }
+  if (native?.discardSnapshotAsync) {
+    void Promise.resolve(native.discardSnapshotAsync(snapshot))
+      .then(() => { if (rejectedSnapshot === snapshot) rejectedSnapshot = null; })
+      .catch(() => undefined);
+  } else if (native?.clearSnapshotAsync) {
+    void Promise.resolve(native.clearSnapshotAsync(snapshot))
+      .then((cleared) => { if (cleared && rejectedSnapshot === snapshot) rejectedSnapshot = null; })
+      .catch(() => undefined);
+  }
+}
+
+function bestEffortDeleteExpiredCopies(payloads: readonly SharePayload[]): void {
+  const uris = payloads
+    .filter((payload) => payload.shareType !== 'text' && payload.shareType !== 'url')
+    .map((payload) => payload.value)
+    .filter((uri) => uri.startsWith('file://'));
+  if (uris.length === 0) return;
+  void import('expo-file-system/legacy').then((FileSystem) => Promise.all(
+    [...new Set(uris)].map((uri) => FileSystem.deleteAsync(
+      uri.match(/^(file:\/\/.*\/cindy-share-[\da-f-]{36})\/[^/]+$/i)?.[1] ?? uri,
+      { idempotent: true },
+    ).catch(() => undefined)),
+  )).catch(() => undefined);
+}
+
+/** Account-boundary or user-cancel discard persists an exact tombstone before App Group I/O. */
 export function discardSharedPayloads(expected: SharePayload[]): void {
   const snapshot = snapshots.get(expected);
   if (snapshot === undefined) return;
   rejectedSnapshot = snapshot;
   if (native?.discardSnapshot) {
-    native.discardSnapshot(snapshot);
-    rejectedSnapshot = null;
-    return;
+    try {
+      native.discardSnapshot(snapshot);
+      rejectedSnapshot = null;
+      return;
+    } catch (error) {
+      // Lock contention on the App Group still persisted the tombstone; finish clearing off the JS thread.
+      if (native.discardSnapshotAsync) {
+        void Promise.resolve(native.discardSnapshotAsync(snapshot))
+          .then(() => { if (rejectedSnapshot === snapshot) rejectedSnapshot = null; })
+          .catch(() => undefined);
+      }
+      throw error;
+    }
   }
-  clearSharedPayloads(expected);
-  rejectedSnapshot = null;
+  try {
+    clearSharedPayloads(expected);
+    rejectedSnapshot = null;
+  } catch (error) {
+    if (native?.clearSnapshotAsync) {
+      void Promise.resolve(native.clearSnapshotAsync(snapshot))
+        .then((cleared) => { if (cleared && rejectedSnapshot === snapshot) rejectedSnapshot = null; })
+        .catch(() => undefined);
+    }
+    throw error;
+  }
 }
 
 /** Account changed while the App Group was unreadable: fence its next snapshot. */
@@ -76,7 +145,7 @@ export async function getSharedPayloadsAsync(): Promise<SharePayload[]> {
   return parseSnapshot(native?.readSnapshotAsync ? await native.readSnapshotAsync() : native?.readSnapshot());
 }
 
-function parseSnapshot(snapshot: string | null | undefined): SharePayload[] {
+function parseSnapshot(snapshot: string | null | undefined, now = Date.now()): SharePayload[] {
   if (!snapshot) { rejectedSnapshot = null; return []; }
   if (snapshot === rejectedSnapshot) {
     // Fence before filtering deleted files: surviving text is still old content.
@@ -84,17 +153,48 @@ function parseSnapshot(snapshot: string | null | undefined): SharePayload[] {
     return [];
   }
   rejectedSnapshot = null;
-  const decoded = JSON.parse(snapshot);
-  const legacy = Array.isArray(decoded);
-  if (!legacy && (decoded?.version !== 1 || typeof decoded.id !== 'string' || !Array.isArray(decoded.payloads))) {
-    throw new Error('INCOMING_SHARE_INVALID_SNAPSHOT');
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(snapshot);
+  } catch {
+    mobileDebugLog('warn', 'files', 'Discarding corrupt incoming share snapshot (invalid JSON)');
+    bestEffortDiscardRawSnapshot(snapshot);
+    return [];
   }
-  const raw: SharePayload[] = (legacy ? decoded : decoded.payloads).map((item: { value: string; type: SharePayload['shareType']; mimeType?: string }) => ({
-    value: item.value, shareType: item.type, mimeType: item.mimeType,
-  }));
+  const legacy = Array.isArray(decoded);
+  const envelope = !legacy && decoded && typeof decoded === 'object'
+    ? decoded as { version?: unknown; id?: unknown; createdAt?: unknown; payloads?: unknown }
+    : null;
+  if (!legacy && (!envelope || envelope.version !== 1 || typeof envelope.id !== 'string' || !Array.isArray(envelope.payloads))) {
+    mobileDebugLog('warn', 'files', 'Discarding corrupt incoming share snapshot (invalid schema)');
+    bestEffortDiscardRawSnapshot(snapshot);
+    return [];
+  }
+  const rawItems = (legacy ? decoded : envelope!.payloads) as Array<{ value?: unknown; type?: unknown; mimeType?: unknown }>;
+  const raw: SharePayload[] = rawItems
+    .filter((item): item is { value: string; type: SharePayload['shareType']; mimeType?: string } => (
+      !!item && typeof item.value === 'string' && typeof item.type === 'string'
+    ))
+    .map((item) => ({
+      value: item.value,
+      shareType: item.type,
+      mimeType: typeof item.mimeType === 'string' ? item.mimeType : undefined,
+    }));
+  const createdAt = envelope && typeof envelope.createdAt === 'number' && Number.isFinite(envelope.createdAt)
+    ? envelope.createdAt
+    : undefined;
+  if (createdAt !== undefined && now - createdAt > INCOMING_SHARE_SNAPSHOT_TTL_MS) {
+    mobileDebugLog('info', 'files', 'Discarding expired incoming share snapshot');
+    bestEffortDeleteExpiredCopies(raw);
+    bestEffortDiscardRawSnapshot(snapshot);
+    return [];
+  }
   const payloads = raw.filter((payload) => payload.shareType === 'text' || payload.shareType === 'url' || !isMissingShareCopy(payload.value));
   snapshots.set(payloads, snapshot);
-  if (!legacy) shareIds.set(payloads, decoded.id);
+  if (!legacy && envelope) {
+    shareIds.set(payloads, envelope.id as string);
+    if (createdAt !== undefined) shareCreatedAt.set(payloads, createdAt);
+  }
   if (raw.length > 0 && payloads.length === 0) {
     // Do not navigate to an empty draft, even when native acknowledgement fails.
     // The next foreground/start checks again without retaining a JS-only tombstone.
@@ -116,4 +216,21 @@ export function clearSharedPayloads(expected: SharePayload[]): void {
   // Never hand off an unacknowledged batch or mutate individual copies: a partial
   // filesystem fallback could hide unclaimed files after a failed rollback.
   throw new Error('INCOMING_SHARE_ACK_FAILED');
+}
+
+/** Async acknowledgement waits on the cross-process lock off the JS thread, avoiding transient EWOULDBLOCK. */
+export async function clearSharedPayloadsAsync(expected: SharePayload[]): Promise<void> {
+  const snapshot = snapshots.get(expected);
+  if (snapshot === undefined) return;
+  if (native?.clearSnapshotAsync) {
+    try {
+      if (await native.clearSnapshotAsync(snapshot)) return;
+      const current = native.readSnapshotAsync ? await native.readSnapshotAsync() : native.readSnapshot();
+      if (current !== snapshot) return;
+    } catch {
+      mobileDebugLog('warn', 'files', 'Incoming share async acknowledgement failed');
+    }
+    throw new Error('INCOMING_SHARE_ACK_FAILED');
+  }
+  clearSharedPayloads(expected);
 }

@@ -77,6 +77,7 @@ class IncomingShareSlot(
       return JSONObject()
         .put("version", 1)
         .put("id", UUID.randomUUID().toString())
+        .put("createdAt", System.currentTimeMillis())
         .put("payloads", payloads)
         .toString()
     }
@@ -191,10 +192,10 @@ class IncomingShareSlot(
     clearLocked(expected)
   }
 
-  fun discard(expected: String): Boolean {
+  fun discard(expected: String, wait: Boolean = false): Boolean {
     // Persist the exact tombstone before touching the locked slot store.
     persistRejection(expected)
-    val cleared = clear(expected, wait = false)
+    val cleared = clear(expected, wait = wait)
     // A false comparison means the old bytes are already absent or replaced; finish rejection.
     removeRejection(expected)
     return cleared

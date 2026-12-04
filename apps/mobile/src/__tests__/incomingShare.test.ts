@@ -62,16 +62,33 @@ describe('incoming Share Extension payloads', () => {
     convertToJpeg.mockClear();
   });
 
-  it('leaves after native cancellation fails without losing files or the retryable batch', () => {
-    const acknowledge = vi.fn().mockImplementationOnce(() => { throw new Error('storage unavailable'); });
-    const batch = stageIncomingShareBatch([payload({})], acknowledge)!;
+  // 入口/结果：真实 leaveIncomingShareChooser / discardIncomingShareBatch / receiveIncomingShare；
+  // 依据：原生清理失败时若继续保留批次，用户取消后每次重启仍反复弹出；
+  // 缺口：原测试反而断言取消失败保留批次；最小反例：clearSharedPayloads 抛错后，同批次须从信箱移除且后续读取不得重新入队。
+  it('durably dismisses a cancelled share even when native clearing fails so it never replays', async () => {
+    let raw = [{ shareType: 'file' as const, value: 'file:///shared/report.pdf' }];
+    const discardSharedPayloads = vi.fn(() => { throw new Error('storage unavailable'); });
+    const native = {
+      getSharedPayloads: () => raw,
+      getSharedPayloadId: () => 'share-uuid-1',
+      clearSharedPayloads: vi.fn(),
+      discardSharedPayloads,
+    };
+    receiveIncomingShare(native);
     const leave = vi.fn();
-    leaveIncomingShareChooser(batch.id, leave);
+    leaveIncomingShareChooser('share-uuid-1', leave);
     expect(leave).toHaveBeenCalledOnce();
-    expect(deleteAsync).not.toHaveBeenCalled();
-    expect(stageIncomingShareBatch([payload({})], vi.fn())).toBe(batch);
-    expect(consumeIncomingShareBatch(batch.id)).toBe(true);
-    expect(acknowledge).toHaveBeenCalledTimes(2);
+    expect(discardSharedPayloads).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(deleteAsync).toHaveBeenCalledWith('file:///shared/report.pdf', { idempotent: true }));
+    expect(consumeIncomingShareBatch('share-uuid-1')).toBe(false);
+    // Re-reading the still-uncleared native slot must not stage the cancelled share again.
+    receiveIncomingShare(native);
+    expect(consumeIncomingShareBatch('share-uuid-1')).toBe(false);
+    expect(discardSharedPayloads).toHaveBeenCalledTimes(2);
+    // A brand-new share with a new UUID still works normally.
+    raw = [{ shareType: 'file' as const, value: 'file:///shared/report-2.pdf' }];
+    receiveIncomingShare({ ...native, getSharedPayloadId: () => 'share-uuid-2' });
+    expect(consumeIncomingShareBatch('share-uuid-2')).toBe(true);
   });
 
   it('never interprets file-URL text as an upload or cleanup capability', async () => {
@@ -498,13 +515,42 @@ it('never deadlocks a newer share when an earlier batch stays unconsumed or fail
   expect(freshAck).toHaveBeenCalledOnce();
   expect(stuckAck).not.toHaveBeenCalled();
 
-  // Also verify failed cancellation on an earlier unassigned batch does not block a later share.
+  // Also verify failed cancellation on an earlier unassigned batch removes it cleanly without deadlocking a later share.
   const failedCancel = stageIncomingShareBatch([payload({ value: 'file:///shared/fail.pdf', contentUri: 'file:///shared/fail.pdf' })], stuckAck, 'fail-3')!;
-  expect(() => discardIncomingShareBatch(failedCancel.id)).toThrow('storage busy');
+  expect(discardIncomingShareBatch(failedCancel.id)).toBe(true);
+  expect(consumeIncomingShareBatch(failedCancel.id)).toBe(false);
   const thirdAck = vi.fn();
   const third = stageIncomingShareBatch([payload({ value: 'file:///shared/third.pdf', contentUri: 'file:///shared/third.pdf' })], thirdAck, 'third-4')!;
   expect(selectIncomingShareDestination(third.id, 'task-ok')).toBe(true);
   expect(consumeIncomingShareBatch(third.id)).toBe(true);
   expect(thirdAck).toHaveBeenCalledOnce();
   __resetIncomingShareForTest();
+});
+
+// 入口/结果：真实 receiveIncomingShare 在老原生包无 createdAt 时的 TTL 过期丢弃；
+// 依据：旧包写入的快照没有时间戳，未消费时会在每次重启反复弹出；
+// 缺口：原测试无时间推进覆盖；最小反例：首次读取超过 30 分钟后再次读取须丢弃且不入队。
+it('expires legacy native shares without createdAt after 30 minutes', () => {
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(new Date('2026-12-04T00:00:00Z'));
+    authOwnerTesting.reset(); setMobileAuthOwner('account-a'); __resetIncomingShareForTest();
+    const staleRaw = [{ shareType: 'text' as const, value: 'expired text' }];
+    const discardSharedPayloads = vi.fn();
+    const native = {
+      getSharedPayloads: () => staleRaw,
+      getSharedPayloadId: () => 'stale-id',
+      clearSharedPayloads: vi.fn(),
+      discardSharedPayloads,
+    };
+    receiveIncomingShare(native);
+    expect(selectIncomingShareDestination('stale-id', 'new')).toBe(true);
+    // Advance past 30-minute TTL and re-read: should expire and discard instead of keeping alive.
+    vi.advanceTimersByTime(31 * 60 * 1000);
+    receiveIncomingShare(native);
+    expect(discardSharedPayloads).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+    __resetIncomingShareForTest();
+  }
 });

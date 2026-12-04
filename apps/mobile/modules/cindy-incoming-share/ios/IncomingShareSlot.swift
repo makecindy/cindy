@@ -92,15 +92,20 @@ enum IncomingShareSlot {
     let payloads = try JSONSerialization.jsonObject(with: data)
     guard payloads is [[String: Any]] else { throw POSIXError(.EINVAL) }
     return try JSONSerialization.data(withJSONObject: [
-      "version": 1, "id": UUID().uuidString, "payloads": payloads,
+      "version": 1,
+      "id": UUID().uuidString,
+      "createdAt": Int64(Date().timeIntervalSince1970 * 1000),
+      "payloads": payloads,
     ])
   }
 
-  static func write(_ data: Data, group: String) throws {
+  @discardableResult
+  static func write(_ data: Data, group: String) throws -> Data {
     let snapshot = try makeSnapshot(data)
     try withDefaults(group: group) { defaults in
       defaults.set(snapshot, forKey: key)
       guard defaults.synchronize() else { throw POSIXError(.EIO) }
     }
+    return snapshot
   }
 }

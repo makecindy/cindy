@@ -15,7 +15,7 @@ function patchShareFeedback(source) {
   };
   replace(
     "  private var shareStarted = false",
-    "  private var shareStarted = false\n  private var shareClosed = false\n  private var openResultHandled = false",
+    "  private var shareStarted = false\n  private var shareClosed = false\n  private var openResultHandled = false\n  private var savedSnapshot: Data? = nil\n  private var savedPayloads: [SharePayload] = []",
   );
   // Alerts need a presenter that is already on screen (including very fast failures).
   replace("viewWillAppear", "viewDidAppear", 3);
@@ -74,7 +74,23 @@ function patchShareFeedback(source) {
   replace(
     "  private func close() {",
     `  func didSelectCancel() {
+    clearSavedShareSnapshot()
     close()
+  }
+
+  private func clearSavedShareSnapshot() {
+    let snapshot = savedSnapshot
+    let payloads = savedPayloads
+    savedSnapshot = nil
+    savedPayloads = []
+    if let snapshot {
+      _ = try? IncomingShareSlot.withDefaults(group: appGroupId, wait: false) { defaults in
+        try IncomingShareSlot.clear(snapshot, from: defaults)
+      }
+    }
+    if !payloads.isEmpty {
+      cleanupSharedPayloads(payloads)
+    }
   }
 
   private func close() {

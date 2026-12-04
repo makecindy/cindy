@@ -5,8 +5,10 @@ import { useRouter, useSegments } from 'expo-router';
 
 import { useAuth } from '@/auth/AuthContext';
 import { getMobileAuthOwner, subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import {
   currentIncomingShareBatch,
+  hydrateIncomingShareLedger,
   receiveIncomingShare,
   useIncomingShareBatch,
   watchIncomingShareAccount,
@@ -48,11 +50,21 @@ export function IncomingShareBridge() {
                 await cleanupExpiredIncomingShares();
               } catch { /* Older binaries may not expose the shared container. */ }
               if (!active) return;
+              try {
+                await hydrateIncomingShareLedger?.();
+              } catch { /* Keep in-memory ledger active if storage is unavailable. */ }
+              if (!active) return;
               const owner = getMobileAuthOwner();
               try {
                 await receiveIncomingShare(sharing);
                 if (active && owner.accountKey && owner === getMobileAuthOwner()) resolveResumeSource('share', !!currentIncomingShareBatch());
-              } catch { if (active) resolveResumeSource('share', true); }
+              } catch (error) {
+                mobileDebugLog('warn', 'files', 'Incoming share read failed', {
+                  message: error instanceof Error ? error.message : String(error),
+                });
+                // A broken share read must not permanently block cold-start session resume.
+                if (active) resolveResumeSource('share', false);
+              }
             }
           } finally { refreshing = false; }
         })();
@@ -71,7 +83,7 @@ export function IncomingShareBridge() {
       // waits on the shared preferences, and being suspended with that lock held ends the
       // process (0xdead10cc). The 'active' listener above picks the inbox up on first foreground.
       if (AppState.currentState !== 'background') refresh();
-    }).catch(() => { if (active) resolveResumeSource('share', true); });
+    }).catch(() => { if (active) resolveResumeSource('share', false); });
     return () => {
       active = false;
       stopWatchingAccount?.();
@@ -80,10 +92,7 @@ export function IncomingShareBridge() {
   }, []);
 
   useEffect(() => {
-    if (!batch) {
-      presentedBatchIds.current.clear();
-      return;
-    }
+    if (!batch) return;
     resolveResumeSource('share', true);
     if (
       !auth.initialized
@@ -98,8 +107,6 @@ export function IncomingShareBridge() {
       presentedBatchIds.current.add(batch.id);
       return;
     }
-    // A storage error leaves the batch pending. Let the user leave the error
-    // screen and return to retry instead of repeatedly forcing it back open.
     presentedBatchIds.current.add(batch.id);
     router.navigate('/incoming-share');
   }, [auth.initialized, auth.isAuthenticated, batch, router, segments]);

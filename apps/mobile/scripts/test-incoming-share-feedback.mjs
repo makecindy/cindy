@@ -113,11 +113,13 @@ class ShareIntoViewController: UIResponder {
   let hostAppScheme = "cindy"
   var shareClosed = false
   var openResultHandled = false
+  var clearSavedCalls = 0
   var extensionContext: Context? = Context()
   var alerts: [UIAlertController] = []
   func present(_ alert: UIAlertController, animated: Bool) { alerts.append(alert) }
   func shareString(_ key: String) -> String { key }
   func parseProvider(_ provider: NSItemProvider) async -> SharePayload? { provider.payload }
+  func clearSavedShareSnapshot() { clearSavedCalls += 1 }
   ${method("nonisolated private func cleanupSharedPayloads").replace("private func", "func")}
   ${method("nonisolated private func processInputItems").replace("private func", "func")}
   ${method("func openParentApp()")}
@@ -163,11 +165,11 @@ do {
   let (waiting, _) = make(); DispatchQueue.main.expire()
   check(waiting.alerts.count == 1 && waiting.extensionContext!.completions == 0)
 }
-// Cancel is terminal, including timeout and late callback after cancellation.
+// Cancel is terminal, clears any already-written snapshot, and ignores timeout/late reply.
 do {
   let (controller, app) = make(); controller.didSelectCancel()
   app.reply!(false); DispatchQueue.main.flush(); DispatchQueue.main.expire()
-  check(controller.alerts.isEmpty && controller.extensionContext!.completions == 1)
+  check(controller.clearSavedCalls == 1 && controller.alerts.isEmpty && controller.extensionContext!.completions == 1)
 }
 // Reception failure uses its own message, and does not close until Done.
 do {
