@@ -35,31 +35,19 @@ export interface AgentInputQueueSnapshotState {
   items: AgentInputQueueSnapshotItem[];
   orcaReportsStopped: boolean;
 }
-/** Retry copies of one failed batch that dispatch together: the batch source and the
- * follower clientIds behind this head, in order. */
-export interface QueuedReplayBatchSnapshot {
-  source: string;
-  followers: string[];
-}
 export type AgentInputQueueSnapshotItem = AgentInputQueuedMessage & {
   unsentGeneration?: string;
   ownedAttachmentReceipts?: QueuedAttachmentReceipt[];
-  replayBatch?: QueuedReplayBatchSnapshot;
+  /** A retry copy of an accepted history row; its attachments replay that row's owned files. */
+  acceptedReplay?: true;
 };
 
 /** A wrapper keeps old runtimes from loading a retained message into their
  * runnable queue. The row and the pending -> unsent move share one snapshot. */
 const UNSENT_INPUT_TYPE = 'unsent-input';
 const ATTACHMENT_RECEIPTS_TYPE = 'queue-attachment-receipts';
-/** Older readers drop this non-message record and dispatch the copies one by one. */
-const REPLAY_BATCH_TYPE = 'queued-replay-batch';
-function readReplayBatch(value: Record<string, unknown>): QueuedReplayBatchSnapshot | undefined {
-  const { source, followers } = value;
-  if (typeof source !== 'string' || !source || source.length > 512 || !Array.isArray(followers)
-    || followers.length === 0 || followers.length > 16
-    || !followers.every(id => typeof id === 'string' && id.length > 0 && id.length <= 256)) return;
-  return { source, followers: followers as string[] };
-}
+/** Older readers drop this non-message record; the copy then stages its attachments again. */
+const ACCEPTED_REPLAY_TYPE = 'accepted-history-replay';
 function readAttachmentReceipts(value: unknown): QueuedAttachmentReceipt[] {
   return Array.isArray(value) ? value.filter((entry): entry is QueuedAttachmentReceipt => {
     if (!entry || typeof entry !== 'object' || typeof entry.url !== 'string') return false;
@@ -82,10 +70,10 @@ function readSnapshotItem(value: unknown): AgentInputQueueSnapshotItem | undefin
 
 function withoutSnapshotMetadata(value: AgentInputQueueSnapshotItem): AgentInputQueuedMessage {
   // Only the tagged record can give an old queued item an unsent generation.
-  if (!('unsentGeneration' in value) && !('ownedAttachmentReceipts' in value) && !('replayBatch' in value)) return value;
+  if (!('unsentGeneration' in value) && !('ownedAttachmentReceipts' in value) && !('acceptedReplay' in value)) return value;
   const { unsentGeneration: _ignored, ownedAttachmentReceipts: _untrusted, ...item } = value;
-  // Only the tagged record can link replay copies, never an inline message field.
-  delete item.replayBatch;
+  // Only the tagged record marks an accepted replay, never an inline message field.
+  delete item.acceptedReplay;
   return item;
 }
 // Keep the existing array format: older readers ignore this non-message record
@@ -322,12 +310,11 @@ export function saveAgentInputQueueSnapshot(
       const persistableItems = items.map(item => sanitizeQueuedMessageForPersistence(item) as AgentInputQueueSnapshotItem);
       const encode = (rows: AgentInputQueueSnapshotItem[]) => {
         const records = rows.flatMap((row) => {
-          const { unsentGeneration: generation, ownedAttachmentReceipts: receipts, replayBatch, ...item } = row;
+          const { unsentGeneration: generation, ownedAttachmentReceipts: receipts, acceptedReplay, ...item } = row;
           return [
             generation ? { type: UNSENT_INPUT_TYPE, generation, item } : item,
             ...(receipts?.length ? [{ type: ATTACHMENT_RECEIPTS_TYPE, clientId: item.clientId, receipts }] : []),
-            ...(replayBatch && !generation ? [{ type: REPLAY_BATCH_TYPE, clientId: item.clientId,
-              source: replayBatch.source, followers: replayBatch.followers }] : []),
+            ...(acceptedReplay && !generation ? [{ type: ACCEPTED_REPLAY_TYPE, clientId: item.clientId }] : []),
           ];
         });
         return JSON.stringify(orcaReportsStopped ? [...records, ORCA_REPORT_STOP] : records);
@@ -556,14 +543,13 @@ export async function loadAgentInputQueueSnapshotState(
     attachmentMarkers++;
     attachmentReceipts.set(value.clientId, readAttachmentReceipts(value.receipts));
   }
-  const replayBatches = new Map<string, QueuedReplayBatchSnapshot>();
+  const acceptedReplays = new Set<string>();
   let replayMarkers = 0;
   for (const value of parsed) {
-    if (value?.type !== REPLAY_BATCH_TYPE || typeof value.clientId !== 'string'
-      || Object.keys(value).length !== 4) continue;
+    if (value?.type !== ACCEPTED_REPLAY_TYPE || typeof value.clientId !== 'string'
+      || Object.keys(value).length !== 2) continue;
     replayMarkers++;
-    const replayBatch = readReplayBatch(value);
-    if (replayBatch) replayBatches.set(value.clientId, replayBatch);
+    acceptedReplays.add(value.clientId);
   }
   const validItems = parsed.flatMap(value => {
     const item = readSnapshotItem(value);
@@ -572,9 +558,9 @@ export async function loadAgentInputQueueSnapshotState(
   const sanitized = validItems.map(item => sanitizeQueuedMessageForPersistence(item) as AgentInputQueueSnapshotItem);
   const items = sanitized.map(item => {
     const receipts = attachmentReceipts.get(item.clientId);
-    const replayBatch = item.unsentGeneration ? undefined : replayBatches.get(item.clientId);
-    return receipts?.length || replayBatch
-      ? { ...item, ...(receipts?.length ? { ownedAttachmentReceipts: receipts } : {}), ...(replayBatch ? { replayBatch } : {}) }
+    const acceptedReplay = !item.unsentGeneration && acceptedReplays.has(item.clientId);
+    return receipts?.length || acceptedReplay
+      ? { ...item, ...(receipts?.length ? { ownedAttachmentReceipts: receipts } : {}), ...(acceptedReplay ? { acceptedReplay: true as const } : {}) }
       : item;
   });
   const malformedCount = parsed.length - validItems.length - attachmentMarkers - replayMarkers

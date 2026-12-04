@@ -154,9 +154,10 @@ describe('agent input queue snapshot durability boundary', () => {
     } finally { sqlite.close(); }
   });
 
-  // DB tier, PR #15296 review: a queued batch replay must survive restart as one batch. The
-  // link is a separate record that older readers drop; an inline message field never links copies.
-  it('round-trips a batch replay link as a separate record and ignores an inline link', async () => {
+  // DB tier, PR #15296 review: a requeued retry copy must keep replaying its accepted row's
+  // attachments after restart. The mark is a separate record older readers drop; an inline
+  // message field is untrusted and never grants it.
+  it('round-trips the accepted replay mark as a separate record and ignores an inline mark', async () => {
     const sqlite = new Database(':memory:');
     sqlite.exec(`
       CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
@@ -164,17 +165,16 @@ describe('agent input queue snapshot durability boundary', () => {
       CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER);
     `);
     mocks.getDbClient.mockReturnValue({ drizzle: drizzle(sqlite) });
-    const sid = 'replay-link';
-    const head = queued('one', 'head'), follower = queued('two', 'follower');
-    const link = { source: 'orca:lead', followers: ['follower'] };
+    const sid = 'accepted-replay';
+    const copy = queued('two', 'copy'), next = queued('three', 'next');
     const payload = () => JSON.parse((sqlite.prepare('SELECT payload FROM agent_input_queue_snapshots').get() as { payload: string }).payload);
     try {
-      await saveAgentInputQueueSnapshot(sid, [{ ...head, replayBatch: link }, follower]);
-      expect(payload()).toEqual([head, { type: 'queued-replay-batch', clientId: 'head', ...link }, follower]);
-      expect((await loadAgentInputQueueSnapshotState(sid)).items).toEqual([{ ...head, replayBatch: link }, follower]);
+      await saveAgentInputQueueSnapshot(sid, [{ ...copy, acceptedReplay: true }, next]);
+      expect(payload()).toEqual([copy, { type: 'accepted-history-replay', clientId: 'copy' }, next]);
+      expect((await loadAgentInputQueueSnapshotState(sid)).items).toEqual([{ ...copy, acceptedReplay: true }, next]);
       sqlite.prepare('UPDATE agent_input_queue_snapshots SET payload = ?')
-        .run(JSON.stringify([{ ...head, replayBatch: link }, follower]));
-      expect((await loadAgentInputQueueSnapshotState(sid)).items).toEqual([head, follower]);
+        .run(JSON.stringify([{ ...copy, acceptedReplay: true }, next]));
+      expect((await loadAgentInputQueueSnapshotState(sid)).items).toEqual([copy, next]);
     } finally { sqlite.close(); }
   });
 
