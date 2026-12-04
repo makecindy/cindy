@@ -3414,6 +3414,83 @@ export async function setSessionSourceInDb(
   }
 }
 
+/**
+ * Persist external IM channel provenance on sessions.im_channel for tasks whose
+ * sessions.source remains 'desktop' (e.g. official Slack hook) so DB slimming
+ * does not drop their IM classification when messages are purged.
+ */
+export async function setSessionImChannelInDb(
+  sessionId: string,
+  imChannel: string,
+): Promise<void> {
+  const normalized = imChannel.trim();
+  if (!normalized) return;
+  invalidateSessionGetFlight(sessionId);
+  try {
+    const db = getDbClient().drizzle;
+    await db.update(sessions).set({ imChannel: normalized }).where(eq(sessions.id, sessionId));
+  } catch (err) {
+    log.warn(
+      `[localDb] setSessionImChannelInDb failed for ${sessionId}:`,
+      err instanceof Error ? err.message : String(err),
+    );
+  } finally {
+    invalidateSessionGetFlight(sessionId);
+  }
+}
+
+/**
+ * Stamp sessions.im_channel for an IM-relayed plugin task on its first IM turn
+ * (or upgrade a generic 'im' marker to the concrete relay platform). Returns
+ * true only when the row transitioned so callers can broadcast a list patch.
+ */
+export async function persistPluginSessionImChannelInDb(
+  sessionId: string,
+  imChannel: string,
+): Promise<boolean> {
+  const normalized = imChannel.trim();
+  if (!normalized) return false;
+  invalidateSessionGetFlight(sessionId);
+  try {
+    const db = getDbClient().drizzle;
+    const updated = await db
+      .update(sessions)
+      .set({ imChannel: normalized })
+      .where(
+        and(
+          eq(sessions.id, sessionId),
+          eq(sessions.source, 'plugin'),
+          sql`(sessions.im_channel IS NULL OR trim(sessions.im_channel) = '' OR trim(sessions.im_channel) = 'im')`,
+          sql`COALESCE(trim(sessions.im_channel), '') <> ${normalized}`,
+          sql`NOT EXISTS (
+            SELECT 1 FROM messages m
+            WHERE m.session_id = sessions.id
+              AND m.role = 'user'
+              AND (
+                CASE
+                  WHEN json_valid(m.agent_meta)
+                    AND json_type(m.agent_meta, '$.sourcePlugin.relay.platform') = 'text'
+                    AND trim(json_extract(m.agent_meta, '$.sourcePlugin.relay.platform')) <> ''
+                    THEN 1
+                  ELSE 0
+                END
+              ) = 0
+          )`,
+        ),
+      )
+      .returning({ id: sessions.id });
+    return updated.length > 0;
+  } catch (err) {
+    log.warn(
+      `[localDb] persistPluginSessionImChannelInDb failed for ${sessionId}:`,
+      err instanceof Error ? err.message : String(err),
+    );
+    return false;
+  } finally {
+    invalidateSessionGetFlight(sessionId);
+  }
+}
+
 /** Only scheduled wake times are subject to the one-year limit. */
 function validateSnoozeTime(value: unknown): void {
   if (value === undefined || value === null || value === INDEFINITE_SNOOZE_UNTIL) return;

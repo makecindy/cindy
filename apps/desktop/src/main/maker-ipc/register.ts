@@ -1684,7 +1684,7 @@ import {
 import {
   refreshActiveModelContextSettings,
 } from './runtimeSetModel.js';
-import { patchSessionMetaInDb, setSideChatArchiveCleanup, updateSessionInDb } from '../localDb/ipc/sessions.js';
+import { patchSessionMetaInDb, persistPluginSessionImChannelInDb, setSideChatArchiveCleanup, updateSessionInDb } from '../localDb/ipc/sessions.js';
 import {
   codexCustomProviderConfigSignature,
   hasCodexAppliedCustomProviderCapability,
@@ -16962,6 +16962,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             authorizationGuard: { validate, assertCurrent: () => assertPlugin(pluginId) }, onAccepted: validate });
           await awaitAgentInputQueueSnapshotPersistence(taskId);
           assertCurrent();
+          if (sourceRelay?.platform) {
+            const ownerScope = captureDataOwnerBroadcastScope();
+            const updatedImChannel = await persistPluginSessionImChannelInDb(taskId, sourceRelay.platform);
+            assertCurrent();
+            if (updatedImChannel) {
+              broadcastSessionPatched(taskId, { imChannel: sourceRelay.platform }, ownerScope);
+            }
+          }
           return outcome;
         }, { sessionId: taskId, contextItems });
       },

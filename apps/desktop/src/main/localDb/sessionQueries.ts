@@ -117,13 +117,17 @@ export const PLUGIN_SESSION_SOURCE_SQL = sql<string | null>`CASE WHEN sessions.s
 
 /**
  * 补齐无法仅从 sessions.source / companion.role==='channel' 辨认的外部 IM 任务来源：
- *   - source='plugin'：IM 插件转发的 relay.platform（首条用户消息）或建任务时绑定的 imProject；
- *   - source='desktop'：保留 desktop 来源的官方 Slack 等 hook 渠道（首条用户消息的 hookSource.im / imSource.im）。
- * 普通桌面任务被 IM 临时接管时，首条用户消息不带 hookSource / imSource，因此不会误判。
+ *   - 优先读取持久化列 sessions.im_channel（数据库瘦身清空 messages 后仍保留）；
+ *   - source='plugin'：若持久化列为空或仅占位 'im'，补读首条用户消息的 relay.platform，
+ *     否则回退持久化列或建任务时绑定的 imProject；
+ *   - source='desktop'：保留 desktop 来源的官方 Slack 等 hook 渠道，持久化列为空时兜底读
+ *     首条用户消息的 hookSource.im / imSource.im。
+ * 普通桌面任务被 IM 临时接管时，持久化列为空且首条用户消息不带 hookSource / imSource，不会误判。
  */
 export const IM_SESSION_CHANNEL_SQL = sql<string | null>`(
   CASE
     WHEN sessions.source = 'plugin' THEN COALESCE(
+      NULLIF(NULLIF(trim(sessions.im_channel), ''), 'im'),
       (
         SELECT CASE
           WHEN json_valid(m.agent_meta) AND json_type(m.agent_meta, '$.sourcePlugin.relay.platform') = 'text'
@@ -133,6 +137,7 @@ export const IM_SESSION_CHANNEL_SQL = sql<string | null>`(
         WHERE m.session_id = ${OUTER_SESSION_ID_SQL} AND m.role = 'user'
         ORDER BY m.created_at ASC, m.rowid ASC LIMIT 1
       ),
+      NULLIF(trim(sessions.im_channel), ''),
       (
         SELECT CASE
           WHEN json_valid(r.payload) AND json_extract(r.payload, '$.imProject') IS NOT NULL THEN 'im'
@@ -141,19 +146,23 @@ export const IM_SESSION_CHANNEL_SQL = sql<string | null>`(
         WHERE r.id = ${OUTER_SESSION_ID_SQL} AND r.operation = 'create'
       )
     )
-    WHEN sessions.source = 'desktop' THEN (
-      SELECT CASE
-        WHEN json_valid(m.agent_meta) AND json_type(m.agent_meta, '$.hookSource.im') = 'text'
-          THEN NULLIF(trim(json_extract(m.agent_meta, '$.hookSource.im')), '')
-        WHEN json_valid(m.agent_meta) AND json_type(m.agent_meta, '$.imSource.im') = 'text'
-          THEN NULLIF(trim(json_extract(m.agent_meta, '$.imSource.im')), '')
-      END
-      FROM messages m
-      WHERE m.session_id = ${OUTER_SESSION_ID_SQL} AND m.role = 'user'
-      ORDER BY m.created_at ASC, m.rowid ASC LIMIT 1
+    WHEN sessions.source = 'desktop' THEN COALESCE(
+      NULLIF(trim(sessions.im_channel), ''),
+      (
+        SELECT CASE
+          WHEN json_valid(m.agent_meta) AND json_type(m.agent_meta, '$.hookSource.im') = 'text'
+            THEN NULLIF(trim(json_extract(m.agent_meta, '$.hookSource.im')), '')
+          WHEN json_valid(m.agent_meta) AND json_type(m.agent_meta, '$.imSource.im') = 'text'
+            THEN NULLIF(trim(json_extract(m.agent_meta, '$.imSource.im')), '')
+        END
+        FROM messages m
+        WHERE m.session_id = ${OUTER_SESSION_ID_SQL} AND m.role = 'user'
+        ORDER BY m.created_at ASC, m.rowid ASC LIMIT 1
+      )
     )
+    ELSE NULLIF(trim(sessions.im_channel), '')
   END
-)`.as('im_channel');
+)`.as('resolved_im_channel');
 
 function sessionReadSelection(includePluginSession: boolean) {
   return {

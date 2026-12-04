@@ -401,7 +401,8 @@ describe('session list projection backfill SQL', () => {
       sqlite.exec(`
         CREATE TABLE sessions (
           id TEXT PRIMARY KEY,
-          source TEXT NOT NULL DEFAULT 'desktop'
+          source TEXT NOT NULL DEFAULT 'desktop',
+          im_channel TEXT
         );
         CREATE TABLE messages (
           id TEXT PRIMARY KEY,
@@ -459,6 +460,14 @@ describe('session list projection backfill SQL', () => {
       // 7. Built-in IM source (short-circuits SQL; mapper resolves from source)
       insertSession.run('builtin-x', 'x');
 
+      // 8. Persisted sessions.im_channel survives even after all messages are purged (e.g. DB slimming)
+      sqlite
+        .prepare('INSERT INTO sessions (id, source, im_channel) VALUES (?, ?, ?)')
+        .run('slack-slimmed', 'desktop', 'slack');
+      sqlite
+        .prepare('INSERT INTO sessions (id, source, im_channel) VALUES (?, ?, ?)')
+        .run('plugin-slimmed', 'plugin', 'wechat');
+
       const db = drizzle(sqlite);
       const rows = db
         .select({ id: sessions.id, source: sessions.source, imChannel: IM_SESSION_CHANNEL_SQL })
@@ -473,6 +482,8 @@ describe('session list projection backfill SQL', () => {
       expect(byId.get('desktop-takeover')).toBeNull();
       expect(byId.get('desktop-corrupt')).toBeNull();
       expect(byId.get('builtin-x')).toBeNull();
+      expect(byId.get('slack-slimmed')).toBe('slack');
+      expect(byId.get('plugin-slimmed')).toBe('wechat');
     } finally {
       sqlite.close();
     }
