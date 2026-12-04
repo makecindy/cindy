@@ -15,6 +15,9 @@ const MARKDOWN_FILE_LINK_OPEN = /\]\(([ \t]*(?:file:\/\/|xdt-(?:file|image):\/\/
 const FILE_URL_SCHEME = /^(?:file|xdt-(?:file|audio|image)):\/\//i;
 const BARE_URL_LINE_STOP = /[\r\n\x60"'<>]/;
 const BARE_URL_STOP = /[\s\x60"'<>()[\]{}，。、；：！？（）【】《》「」『』“”‘’]/;
+const BARE_URL_STOP_G = /[\s\x60"'<>()[\]{}，。、；：！？（）【】《》「」『』“”‘’]/g;
+const URL_END_G = /[\s\x60"'<>()[\]{}]/g;
+const PATH_END_G = /[\s\x60"'<>()[\]{};|&]/g;
 const FILE_URL_PREFIX_BEFORE_PATH = /(?:file|xdt-(?:file|audio|image)):\/\/(?:localhost)?\/*$/i;
 
 /**
@@ -124,6 +127,7 @@ function splitMarkdownLinkTarget(raw: string, workspace: ExecutorWorkspace): { t
 }
 
 function replaceMarkdownFileLinks(value: string, workspace: ExecutorWorkspace): string {
+  if (!value.includes('](')) return value;
   let result = '';
   let last = 0;
   for (const match of value.matchAll(MARKDOWN_FILE_LINK_OPEN)) {
@@ -251,7 +255,7 @@ function nextUrlMatch(value: string, from: number): { start: number; raw: string
     while (start < sep && !isAsciiLetter(value.charCodeAt(start))) start += 1;
     const bodyStart = sep + 3;
     if (start < sep && bodyStart < value.length) {
-      const fileScheme = FILE_URL_SCHEMES.has(value.slice(start, sep).toLowerCase());
+      const fileScheme = sep - start <= 9 && FILE_URL_SCHEMES.has(value.slice(start, sep).toLowerCase());
       let body: RegExpExecArray | null = null;
       if (fileScheme) {
         FILE_URL_BODY.lastIndex = bodyStart;
@@ -285,17 +289,19 @@ export function localText(value: string, workspace: ExecutorWorkspace, context: 
   // 尖括号链接是明确的完整路径。代码段也可能是命令，含空白时只有已存在的完整
   // 文件/目录才按单一路径处理；其余回到下方逐 token 投影，保留参数和正文中的斜杠。
   // 分隔符沿用 Agent 的写法：Markdown 会把链接里的 `\.git`、`\_x` 当成转义吃掉。
-  value = value.replace(/\x60([^\x60\r\n]+)\x60|<([^<>\r\n]+)>/g, (literal, code: string | undefined, angle: string | undefined) => {
-    const remote = code ?? angle!;
-    if (angle !== undefined && FILE_URL_SCHEME.test(remote)) {
-      const encoded = remote.replace(/\s/g, encodeURIComponent);
-      const local = localFileUrl(encoded, workspace);
-      return local === encoded ? literal : '<' + local + '>';
-    }
-    const local = workspace.mapAliasInText(remote);
-    if (code !== undefined && local !== remote && /\s/.test(remote) && !fs.existsSync(local)) return literal;
-    return local === remote ? literal : code !== undefined ? '\x60' + local + '\x60' : '<' + local + '>';
-  });
+  if (value.includes('\x60') || value.includes('<')) {
+    value = value.replace(/\x60([^\x60\r\n]+)\x60|<([^<>\r\n]+)>/g, (literal, code: string | undefined, angle: string | undefined) => {
+      const remote = code ?? angle!;
+      if (angle !== undefined && FILE_URL_SCHEME.test(remote)) {
+        const encoded = remote.replace(/\s/g, encodeURIComponent);
+        const local = localFileUrl(encoded, workspace);
+        return local === encoded ? literal : '<' + local + '>';
+      }
+      const local = workspace.mapAliasInText(remote);
+      if (code !== undefined && local !== remote && /\s/.test(remote) && !fs.existsSync(local)) return literal;
+      return local === remote ? literal : code !== undefined ? '\x60' + local + '\x60' : '<' + local + '>';
+    });
+  }
   // URL 分词会在裸空格处截断路径，Markdown 文件链接先按括号取完整地址；未映射的保持原文。
   value = replaceMarkdownFileLinks(value, workspace);
   // URL 单独解析；HTTP 与媒体仓标识不得被普通路径替换改写。
@@ -314,10 +320,18 @@ export function localText(value: string, workspace: ExecutorWorkspace, context: 
         mapped = extended.mapped;
       }
     }
-    parts.push(workspace.mapTextFromAgent(value.slice(end, start), context), mapped);
+    if (start > end) {
+      const gap = value.slice(end, start);
+      // projectPathText 仅映射长度 > 2 的目录别名，跳过短分隔符避免 URL 密集输出反复触发路径扫描。
+      parts.push(gap.length > 2 ? workspace.mapTextFromAgent(gap, context) : gap);
+    }
+    parts.push(mapped);
     end = start + raw.length;
   }
-  parts.push(workspace.mapTextFromAgent(value.slice(end), context));
+  if (end < value.length) {
+    const tail = value.slice(end);
+    parts.push(tail.length > 2 ? workspace.mapTextFromAgent(tail, context) : tail);
+  }
   return parts.join('');
 }
 
@@ -366,23 +380,78 @@ function pendingPrefixes(workspace: ExecutorWorkspace): PendingPrefix[] {
   return cached;
 }
 
-function hasClosingParen(suffix: string): boolean {
-  return suffix.includes('\r') || suffix.includes('\n') || findMarkdownLinkEnd(suffix, 0) >= 0;
+function regexMatchesFrom(pattern: RegExp, text: string, start: number): boolean {
+  pattern.lastIndex = start;
+  return pattern.test(text);
 }
 
-function isBareFileUrlEnded(suffix: string, workspace: ExecutorWorkspace): boolean {
-  if (!BARE_URL_STOP.test(suffix)) return false;
-  if (BARE_URL_LINE_STOP.test(suffix)) return true;
+/** 单次前扫判断 Markdown 链接是否已结束（遇到换行或匹配的闭合 `)` 即停，不扫剩余全文）。 */
+function hasClosingParenAt(text: string, start: number): boolean {
+  let depth = 0;
+  let quote: '"' | "'" | null = null;
+  for (let index = start; index < text.length; index += 1) {
+    const ch = text[index];
+    if (ch === '\r' || ch === '\n') return true;
+    if (quote) {
+      if (ch === '\\' && index + 1 < text.length) {
+        index += 1;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if ((ch === '"' || ch === "'") && index > start && (text[index - 1] === ' ' || text[index - 1] === '\t')) {
+      quote = ch;
+      continue;
+    }
+    if (ch === '(') depth += 1;
+    else if (ch === ')') {
+      if (depth === 0) return true;
+      depth -= 1;
+    }
+  }
+  return false;
+}
+
+/**
+ * 判断裸文件 URL 是否已结束；所有检查均按当前位置局部前瞻，避免重复已结束链接在
+ * `BARE_URL_LINE_STOP` 或含空白别名归一化时反复扫描/复制剩余整段文本（O(N²)）。
+ */
+function isBareFileUrlEndedAt(text: string, afterTarget: number, workspace: ExecutorWorkspace): boolean {
+  if (!regexMatchesFrom(BARE_URL_STOP_G, text, afterTarget)) return false;
   const delimited = delimitedAliasPrefixes(workspace);
   if (!delimited.length) return true;
-  const normalized = suffix.replace(/^localhost(?=[\\/])/i, '');
+  const hasLocalhost = afterTarget + 9 < text.length
+    && (text[afterTarget + 9] === '/' || text[afterTarget + 9] === '\\')
+    && text.slice(afterTarget, afterTarget + 9).toLowerCase() === 'localhost';
+  const bodyStart = hasLocalhost ? afterTarget + 9 : afterTarget;
+  let slashes = 0;
+  while (bodyStart + slashes < text.length && (text[bodyStart + slashes] === '/' || text[bodyStart + slashes] === '\\')) {
+    slashes += 1;
+  }
   for (const { target, windows } of delimited) {
-    const body = normalized.slice(fileUrlPathLead(normalized, target, windows)).replace(/\\/g, '/');
-    const compared = windows ? body.toLowerCase() : body;
-    if (target.startsWith(compared)) return false;
-    if (compared.startsWith(target)) {
-      const rest = body.slice(target.length);
-      if (!rest || (/^[\\/?#]/.test(rest) && !BARE_URL_STOP.test(rest))) return false;
+    const lead = target.startsWith('//') ? 0 : Math.max(0, slashes - (windows ? 0 : 1));
+    const pathStart = bodyStart + lead;
+    const remaining = text.length - pathStart;
+    if (remaining <= target.length) {
+      const candidate = text.slice(pathStart).replace(/\\/g, '/');
+      const compared = windows ? candidate.toLowerCase() : candidate;
+      if (target.startsWith(compared) && !BARE_URL_LINE_STOP.test(text.slice(afterTarget))) return false;
+      continue;
+    }
+    const restStart = pathStart + target.length;
+    const next = text[restStart];
+    if (next !== '/' && next !== '\\' && next !== '?' && next !== '#') continue;
+    const first = text[pathStart] === '\\' ? '/' : windows ? text[pathStart].toLowerCase() : text[pathStart];
+    if (first !== target[0]) continue;
+    const candidate = text.slice(pathStart, restStart).replace(/\\/g, '/');
+    const compared = windows ? candidate.toLowerCase() : candidate;
+    if (compared !== target) continue;
+    // BARE_URL_LINE_STOP 是 BARE_URL_STOP 的子集；restStart 之后无 BARE_URL_STOP 时，
+    // 只需核对 [afterTarget, restStart) 内是否出现过行/引号停顿符。
+    if (!regexMatchesFrom(BARE_URL_STOP_G, text, restStart)
+      && !BARE_URL_LINE_STOP.test(text.slice(afterTarget, restStart))) {
+      return false;
     }
   }
   return true;
@@ -395,15 +464,11 @@ function pendingPathIndex(text: string, workspace: ExecutorWorkspace): number {
   if (!prefixes.length) return pending;
   let lowered: string | undefined;
   for (const { prefix, insensitive, target } of prefixes) {
+    if (!target) continue;
     const isUrlScheme = prefix.includes('://');
     const isFileUrlScheme = prefix === 'file://' || prefix === 'xdt-file://' || prefix === 'xdt-image://';
     const source = insensitive ? lowered ??= text.toLowerCase() : text;
-    let start = -1;
-    while ((start = source.indexOf(target[0], start + 1)) >= 0) {
-      if (start && /[A-Za-z0-9_]/.test(text[start - 1])) continue;
-      // 紧跟在 file:// / xdt-file:// 后的路径归对应 URL scheme 统一判断边界，不能把 scheme 和路径拆开刷出。
-      if (!isUrlScheme && start >= 7 && FILE_URL_PREFIX_BEFORE_PATH.test(text.slice(Math.max(0, start - 32), start))) continue;
-      const tail = source.slice(start);
+    const openContext = (start: number) => {
       const quote = text[start - 1];
       const closing = quote === '<' ? '>' : /["'\x60]/.test(quote ?? '') ? quote : undefined;
       let linkOpen = -1;
@@ -414,31 +479,58 @@ function pendingPathIndex(text: string, workspace: ExecutorWorkspace): number {
       }
       const markdownLink = linkOpen >= 0;
       const openStart = markdownLink ? linkOpen : closing ? start - 1 : start;
-      if (target.startsWith(tail)) {
+      return { closing, markdownLink, openStart };
+    };
+    const isCandidateStart = (start: number): boolean => {
+      if (start && /[A-Za-z0-9_]/.test(text[start - 1])) return false;
+      // 紧跟在 file:// / xdt-file:// 后的路径归对应 URL scheme 统一判断边界，不能把 scheme 和路径拆开刷出。
+      if (!isUrlScheme && start >= 7 && FILE_URL_PREFIX_BEFORE_PATH.test(text.slice(Math.max(0, start - 32), start))) return false;
+      return true;
+    };
+    // 完整前缀用 indexOf(target) 直接定位，避免在长文本里按首字符逐个扫描；未闭合半截前缀只在串尾窗口检查。
+    // 同一 target 命中首个未闭合位置后，后续位置的 openStart 只会更大，直接中止可避免重复未闭合前缀退化为 O(N²)。
+    let matchedUnended = false;
+    for (let start = source.indexOf(target); start >= 0; start = source.indexOf(target, start + 1)) {
+      if (!isCandidateStart(start)) continue;
+      const { closing, markdownLink, openStart } = openContext(start);
+      const afterTarget = start + target.length;
+      if (afterTarget === source.length) {
         pending = Math.min(pending, openStart);
-        continue;
+        matchedUnended = true;
+        break;
       }
-      if (!tail.startsWith(target)) continue;
-      if (!isUrlScheme && !/^[\\/]/.test(tail.slice(target.length))) continue;
-      const suffix = text.slice(start + target.length);
+      const nextChar = source[afterTarget];
+      if (!isUrlScheme && nextChar !== '/' && nextChar !== '\\') continue;
       const ended = markdownLink
-        ? hasClosingParen(suffix)
+        ? hasClosingParenAt(text, afterTarget)
         : closing
-          ? suffix.includes(closing)
+          ? text.indexOf(closing, afterTarget) >= 0
           : isFileUrlScheme
-            ? isBareFileUrlEnded(suffix, workspace)
+            ? isBareFileUrlEndedAt(text, afterTarget, workspace)
             : isUrlScheme
-              ? /[\s\x60"'<>()[\]{}]/.test(suffix)
-              : /[\s\x60"'<>()[\]{};|&]/.test(suffix);
+              ? regexMatchesFrom(URL_END_G, text, afterTarget)
+              : regexMatchesFrom(PATH_END_G, text, afterTarget);
       if (!ended) {
         pending = Math.min(pending, openStart);
+        matchedUnended = true;
+        break;
+      }
+    }
+    if (matchedUnended) continue;
+    const tailMin = Math.max(0, source.length - target.length + 1);
+    for (let start = source.indexOf(target[0], tailMin); start >= 0; start = source.indexOf(target[0], start + 1)) {
+      if (!isCandidateStart(start)) continue;
+      if (target.startsWith(source.slice(start))) {
+        pending = Math.min(pending, openContext(start).openStart);
+        break;
       }
     }
   }
   // 引号或 Markdown 链接开括号可能独占一个 delta；保留它们，下一段路径才能按完整引用(含空格)解析。
   if (pending === text.length) {
-    const openLink = /\]\([ \t]*$/.exec(text);
-    if (openLink) pending = openLink.index;
+    let openEnd = text.length;
+    while (openEnd > 0 && (text[openEnd - 1] === ' ' || text[openEnd - 1] === '\t')) openEnd -= 1;
+    if (openEnd >= 2 && text[openEnd - 2] === ']' && text[openEnd - 1] === '(') pending = openEnd - 2;
     else if (text.endsWith(']')) pending = text.length - 1;
     else {
       const trailing = text.at(-1);

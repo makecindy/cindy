@@ -454,12 +454,15 @@ export interface MobileWorktreeDetectCwdResult {
    * 字段却不把它写入元数据，因此省略必须在副作用前视为不支持。
    */
   supportsRecoveryKeyDiscard?: boolean;
+  /** Explicit opt-in for switching the main checkout; old hosts omit this. */
+  supportsCheckout?: boolean;
 }
 
-/** 工作端 worktree:list-branches 回包(本地分支列表 + 当前 HEAD 分支)。 */
+/** 工作端 worktree:list-branches 回包(本地分支列表 + 当前 HEAD 分支 + 可选远端默认分支)。 */
 export interface MobileWorktreeListBranchesResult {
   branches: string[];
   current: string;
+  remoteDefaultBranch?: string;
 }
 
 /** 工作端 worktree:create 元信息(形状对齐被控端 WorktreeMeta)。 */
@@ -754,6 +757,11 @@ export interface MobileMakerTransport {
         | { sessionId: string; path: string; recoveryKey?: never }
         | { sessionId: string; recoveryKey: string; path?: never },
     ): Promise<{ discarded: true; branchDeleted?: boolean }>;
+    branchSyncStatus?(req: import('@/session/useMobileBranchSync').MobileBranchSyncRequest): Promise<import('@/session/useMobileBranchSync').MobileBranchSyncStatus>;
+    syncBranch?(req: import('@/session/useMobileBranchSync').MobileBranchSyncRequest): Promise<import('@/session/useMobileBranchSync').MobileBranchSyncReply>;
+    checkout?(req: import('@/session/useMobileCheckout').MobileCheckoutRequest): Promise<import('@/session/useMobileCheckout').MobileCheckoutReply>;
+    restoreStatus?(sessionId: string): Promise<import('@/session/worktreeRestoreBannerModel').MobileWorktreeRestoreStatus>;
+    restoreForSession?(sessionId: string): Promise<import('@/session/worktreeRestoreBannerModel').MobileWorktreeRestoreResult>;
   };
   listAgentCommands(
     agentKind: MobileAgentKind,
@@ -931,7 +939,10 @@ export interface MobileMakerTransport {
     ): Promise<InputProjection>;
     resume(sessionId: string): Promise<InputProjection>;
     retryImageDelivery(sessionId: string, imageId: string): Promise<void>;
-    retryLastError(sessionId: string): Promise<InputProjection>;
+    retryLastError(
+      sessionId: string,
+      opts?: { ownerConfirmed?: boolean; confirmedRecoveryClientId?: string },
+    ): Promise<InputProjection>;
     clearError(sessionId: string): Promise<InputProjection>;
     /** 取消账号限额重置后的自动继续;老被控端没有该通道时会被拒(调用方只在投影带等待时显示入口)。 */
     cancelUsageLimitWait(sessionId: string): Promise<InputProjection>;
@@ -1548,6 +1559,12 @@ export function createMobileMakerTransport({
         call("worktree:discard-precreated", [input]),
       cancelPrecreated: (input) =>
         call("worktree:cancel-precreated", [input]),
+      branchSyncStatus: (req) => call("worktree:branch-sync-status", [req]),
+      syncBranch: (req) => call("worktree:sync-branch", [req]),
+      checkout: (req) => call("worktree:checkout", [req]),
+      restoreStatus: (sessionId) => call("worktree:restore-status", [sessionId]),
+      restoreForSession: (sessionId) =>
+        call("worktree:restore-for-session", [sessionId]),
     },
     listAgentCommands: (agentKind, opts) =>
       call("maker:list-agent-commands", opts ? [agentKind, opts] : [agentKind]),
@@ -1678,8 +1695,17 @@ export function createMobileMakerTransport({
       },
       resume: (sessionId) => call("maker:input:resume", [sessionId]),
       retryImageDelivery: (sessionId, imageId) => call("maker:images:retry", [sessionId, imageId]),
-      retryLastError: (sessionId) =>
-        call("maker:input:retry-last-error", [sessionId]),
+      retryLastError: (sessionId, opts) => {
+        const confirmedRecoveryClientId = typeof opts?.confirmedRecoveryClientId === "string"
+          ? opts.confirmedRecoveryClientId.trim()
+          : undefined;
+        return call(
+          "maker:input:retry-last-error",
+          opts?.ownerConfirmed === true && confirmedRecoveryClientId
+            ? [sessionId, { ownerConfirmed: true, confirmedRecoveryClientId }]
+            : [sessionId],
+        );
+      },
       clearError: (sessionId) => call("maker:input:clear-error", [sessionId]),
       cancelUsageLimitWait: (sessionId) =>
         call("maker:input:cancel-usage-limit-wait", [sessionId]),

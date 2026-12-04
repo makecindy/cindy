@@ -2,6 +2,7 @@ import type { ReconnectHandoff } from '../../../shared/agentInputQueue';
 import { localizeOutputLimit } from './outputLimitI18n';
 import { type OutputLimitDetails } from '@cindy/maker-shared';
 import { isMemberBudgetPaused } from '../../../shared/providerShareBudget';
+import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
 import { remoteAgentLimitErrorKey } from '../../../shared/remoteAgentLimits';
 import { sharedTaskRecoveryFor } from '../../../shared/sharedTaskRecovery';
 import { pluginEngineKeyFromProviderId, pluginEngineSettingsPath } from '../../../shared/pluginEngines';
@@ -41,6 +42,7 @@ import {
   isAccountUsageLimitReachedText,
   isCindyGatewayProxyTokenInvalidError,
   isProviderSafetyRefusalError,
+  isTlsCertificateError,
   isResponsesLiteParallelToolCallsError,
   isRemoteCompactEncryptedContentError,
   parseAgentErrorCode,
@@ -93,6 +95,7 @@ import type { ToolLoopErrorDetails } from '@cindy/maker-core';
 import type { ErrorDiagnosisSource } from '@/lib/errorDiagnosisPrompt';
 
 interface ErrorBannerProps {
+  onReselectFailedModel?: () => void;
   onChooseComputer?: () => void;
   error: string;
   /** terminal error 的稳定 reason key。'silent-stop-exhausted'(silent-stop 自动
@@ -103,7 +106,9 @@ interface ErrorBannerProps {
   toolLoop?: ToolLoopErrorDetails | null;
   outputLimit?: OutputLimitDetails | null;
   retryText?: string | null;
-  onRetry: (text: string) => void;
+  onRetry: (text: string, confirmedRecoveryClientId?: string | null) => void;
+  /** Captures the live recovery item clientId synchronously at click time, before any switch await. */
+  getRecoveryClientId?: () => string | null;
   queuedSendRecovery?: boolean;
   /** 已停止且有任务上下文，但无原始恢复记录：发送现有隐藏续跑指令。 */
   onContinueAfterError?: () => Promise<void>;
@@ -114,6 +119,8 @@ interface ErrorBannerProps {
   onSilentStopContinue?: () => void;
   /** 账号限额等待中：额度重置后到这个时刻(unix ms)若无人处理，被控端自动继续任务。 */
   usageLimitWait?: { resumeAt: number } | null;
+  /** 断网/远端设备不可达持久化等待：连通恢复后若无人处理，自动继续任务。 */
+  networkRecoveryWait?: { expiresAt: number; reason?: 'network' | 'remote-device' } | null;
   /** 取消自动继续(错误与重试保留)。 */
   onCancelUsageLimitWait?: () => void;
   /**
@@ -197,6 +204,7 @@ function PluginEngineSignInAction({ engineKey }: { engineKey: string }) {
 }
 
 export function ErrorBanner({
+  onReselectFailedModel,
   onChooseComputer,
   error,
   errorReason,
@@ -205,12 +213,14 @@ export function ErrorBanner({
   outputLimit,
   retryText,
   onRetry,
+  getRecoveryClientId,
   queuedSendRecovery,
   onContinueAfterError,
   onCancel,
   dismissOnEscape = false,
   onSilentStopContinue,
   usageLimitWait,
+  networkRecoveryWait,
   onCancelUsageLimitWait,
   usageLimitRecovery,
   modelGroupSwitch,
@@ -449,6 +459,7 @@ export function ErrorBanner({
   // 网络类错误(502/连接失败/fetch failed 等):友好文案 + 原始错误折叠可查。
   // Codex `Reconnecting... N/M` 额外解析次数，让 recoverable 状态持续更新而非裸英文。
   const reconnectAttempt = isProviderSafetyRefusal ? null : parseReconnectAttemptMessage(error);
+  const certificateFailure = isTlsCertificateError(error, errorReason);
   const isNetworkishError =
     !isProviderSafetyRefusal && (reconnectAttempt !== null || isNetworkishErrorMessage(error));
   // 服务过载(模型容量不足 / 上游 529):与网络类分开判定——把容量问题说成"网络
@@ -488,6 +499,8 @@ export function ErrorBanner({
           ? t(errorReasonI18nKey)
           : undefined;
   const ipcRefusal = extractIpcError(new Error(error));
+  const windowRefused = ipcRefusal?.code === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN';
+  const reselectModel = windowRefused ? onReselectFailedModel : undefined;
   const preconditionMessage = ipcRefusal?.code === 'PRECONDITION_FAILED' ? ipcRefusal.message : undefined;
   const remoteErrorCode = parseAgentErrorCode(error)?.code;
   const isRemoteResumeRejected = isRemoteAgentResumeRejectedError(error);
@@ -546,7 +559,7 @@ export function ErrorBanner({
   });
   // 订阅套餐错误保留 Retry：用户重新连接 Anthropic 后可从当前错误卡片重试；
   // Gateway 错误则隐藏 Retry，改走切换到 Claude.ai 的明确恢复动作。
-  const hideRetry = remoteErrorCode === 'REMOTE_AGENT_RESUME_UNAVAILABLE' || isMemberBudgetPaused(error) ||
+  const hideRetry = !!reselectModel || remoteErrorCode === 'REMOTE_AGENT_RESUME_UNAVAILABLE' || isMemberBudgetPaused(error) ||
     isProviderSafetyRefusal ||
     isRemoteResumeRejected ||
     isSilentStopExhausted ||
@@ -561,18 +574,25 @@ export function ErrorBanner({
     // retry alongside settings, without claiming that cached credentials recovered.
     (isCodexLocalOAuthAuthMissing && !independentOpenAiAccount && !openAiConnectionRecoveredSinceError);
   const safeRetryText = !hideRetry && retryText ? retryText : null;
-  const showQueuedSendRecovery = queuedSendRecovery && Boolean(safeRetryText)
-    && !isRecoverable && remoteErrorCode === 'REMOTE_AGENT_UNAVAILABLE';
+  const canRetryQueueHead = queuedSendRecovery && Boolean(safeRetryText) && !isRecoverable;
+  let showQueuedSendRecovery = canRetryQueueHead && remoteErrorCode === 'REMOTE_AGENT_UNAVAILABLE'
+    && Boolean(agentDeviceId && !isProviderShareAgentDeviceId(agentDeviceId));
   const retryAction = safeRetryText
     ? () => onRetry(safeRetryText)
-    : !hideRetry && !isRecoverable && !requiresAgentErrorConfigurationChange(error)
+    : !hideRetry && !isRecoverable && errorReasonI18nKey !== 'chat.errorBanner.contextOverflow' && !requiresAgentErrorConfigurationChange(error)
       ? onContinueAfterError : undefined;
   const retryInFlight = useRef(false);
   const [retrying, setRetrying] = useState(false);
-  const handleRetry = async () => {
+  const handleRetry = async (capturedRecoveryClientId?: string | null) => {
     if (!retryAction || retryInFlight.current) return;
     if (safeRetryText) {
-      onRetry(safeRetryText);
+      if (capturedRecoveryClientId !== undefined) {
+        onRetry(safeRetryText, capturedRecoveryClientId);
+      } else if (getRecoveryClientId) {
+        onRetry(safeRetryText, getRecoveryClientId());
+      } else {
+        onRetry(safeRetryText);
+      }
       return;
     }
     retryInFlight.current = true;
@@ -589,6 +609,7 @@ export function ErrorBanner({
   const [switchingModelGroupSource, setSwitchingModelGroupSource] = useState(false);
   const handleModelGroupSwitch = async () => {
     if (!modelGroupSwitch || switchingModelGroupSource || retryInFlight.current) return;
+    const capturedRecoveryClientId = getRecoveryClientId ? getRecoveryClientId() : undefined;
     setSwitchingModelGroupSource(true);
     let switched = false;
     try {
@@ -599,7 +620,7 @@ export function ErrorBanner({
       setSwitchingModelGroupSource(false);
     }
     // 取消了确认或没换成：什么都不动，错误、等待与重试照旧。
-    if (switched) await handleRetry();
+    if (switched) await handleRetry(capturedRecoveryClientId);
   };
   const [switchingClaudeSubscription, setSwitchingClaudeSubscription] = useState(false);
   useEffect(() => {
@@ -642,7 +663,10 @@ export function ErrorBanner({
   const piCloudContextRecovery = agentKind === 'pi'
     ? /(?:^|: Error: )(?:\[IPC_ERROR\]\s*)?(?:LAZY_CREATE_FAILED:\s*)?\[PI_STARTUP_CLOUD_CONTEXT_FILE\] ([^\r\n]+)\npi rpc timeout after \d+ms: [^\r\n]+$/.exec(error)?.[1]
     : undefined;
-  if (piCloudContextRecovery) {
+  if (windowRefused) {
+    displayError = t('ipcError.MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN');
+    hasSpecialGuidance = false;
+  } else if (piCloudContextRecovery) {
     displayError = piCloudContextRecovery;
   } else if (isProviderSafetyRefusal) {
     displayError = externalProviderName
@@ -841,6 +865,8 @@ export function ErrorBanner({
             : 'chat.errorBanner.streamInterruptedNoRetry',
         );
     explain = buildChatErrorExplain('streamInterrupted', t, { providerName: externalProviderName });
+  } else if (certificateFailure) {
+    displayError = t('providerError.CERT_ERROR');
   } else if (isNetworkishError) {
     // 网络类错误:原始英文报错(502/ECONNREFUSED/fetch failed 等)对用户没有
     // 行动价值,换成友好文案;原始错误折叠可查(下方「查看原始错误」)。
@@ -890,8 +916,14 @@ export function ErrorBanner({
         providerName: externalProviderName,
       });
     } else {
-      displayError = localizedReasonError ?? t(preconditionMessage === undefined
-        ? 'chat.errorBanner.replyFailed' : 'ipcError.PRECONDITION_FAILED');
+      if (canRetryQueueHead && agentKind === 'codex' && isLocalAuthSession
+        && !localizedReasonError && preconditionMessage === undefined) {
+        displayError = t('newChat.pendingQueue.queued');
+        showQueuedSendRecovery = true;
+      } else {
+        displayError = localizedReasonError ?? t(preconditionMessage === undefined
+          ? 'chat.errorBanner.replyFailed' : 'ipcError.PRECONDITION_FAILED');
+      }
     }
     hasSpecialGuidance = false;
   }
@@ -909,6 +941,7 @@ export function ErrorBanner({
   const canShowErrorDetails =
     isReconnectStalled ||
     piCloudContextRecovery ||
+    certificateFailure ||
     isNetworkishError ||
     isOverloadError ||
     isStreamInterrupted ||
@@ -1096,6 +1129,11 @@ export function ErrorBanner({
         <>
           {isLocalAuthSession && remoteErrorCode === 'AUTO_REVIEW_NO_AVAILABLE_MODEL' && <AutoReviewRecoveryActions />}
           {pluginEngineSignInKey && <PluginEngineSignInAction engineKey={pluginEngineSignInKey} />}
+          {reselectModel && (
+            <Button size="sm" compact type="button" onClick={reselectModel}>
+              {t('chat.forkRecovery.selectModel')}
+            </Button>
+          )}
           {sharedRecoveryReason && onChooseComputer && !isRecoverable && (
             <Button size="sm" compact type="button" onClick={onChooseComputer}>
               {t('sharedTaskRecovery.choose')}
@@ -1210,6 +1248,17 @@ export function ErrorBanner({
                 : t('chat.errorBanner.usageLimitAutoContinueAt', { time: usageLimitResumeAt })}
             </span>
           )}
+          {!usageLimitResumeAt && networkRecoveryWait && (
+            <span
+              className="shrink-0 flex select-none items-center gap-1 text-xs text-[var(--text-secondary)]"
+              title={t('chat.errorBanner.networkRecoveryAutoContinueTitle')}
+            >
+              <Timer size={12} />
+              {networkRecoveryWait.reason === 'remote-device'
+                ? t('chat.errorBanner.networkRecoveryRemoteDeviceAutoContinue')
+                : t('chat.errorBanner.networkRecoveryAutoContinue')}
+            </span>
+          )}
           {(manualReset.canReset || manualReset.canRetry) && (
             <Button
               size="sm"
@@ -1224,7 +1273,7 @@ export function ErrorBanner({
                   })}
             </Button>
           )}
-          {usageLimitResumeAt && onCancelUsageLimitWait && (
+          {(usageLimitResumeAt || networkRecoveryWait) && onCancelUsageLimitWait && (
             <Button
               size="sm"
               compact

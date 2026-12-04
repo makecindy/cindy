@@ -131,7 +131,7 @@ async function readLocalLeadWorkersOnce(
   }
 }
 
-async function readRemoteLeadWorkersOnce(
+export async function readRemoteLeadWorkersOnce(
   deviceId: string,
   leadSessionId: string,
   selfDeviceId: string | null,
@@ -147,9 +147,12 @@ async function readRemoteLeadWorkersOnce(
       }),
     ]);
     if (!Array.isArray(raw)) return { workers: [], ok: false };
+    const workers = parseOrcaTeamWorkers(raw);
     return {
-      ok: true,
-      workers: parseOrcaTeamWorkers(raw).map((worker) =>
+      ok: workers.length === raw.length && workers.every((worker, index) =>
+        raw[index].executionDevice == null || worker.executionDevice != null,
+      ),
+      workers: workers.map((worker) =>
         worker.executionDevice
           ? {
               sessionId: worker.executionDevice.remoteSessionId,
@@ -409,15 +412,29 @@ export function archiveConfirmDescription(
   {
     dirtyWorktree,
     unmergedWorktree = false,
+    gitOperationWorktree = false,
+    worktreeCheckStatus,
     scheduleNames,
-  }: { dirtyWorktree: boolean; unmergedWorktree?: boolean; scheduleNames: readonly string[] },
+  }: {
+    dirtyWorktree: boolean;
+    unmergedWorktree?: boolean;
+    gitOperationWorktree?: boolean;
+    worktreeCheckStatus?: 'timed-out' | 'unknown';
+    scheduleNames: readonly string[];
+  },
   baseDescription = t('ccAgent.sidebar.confirmArchive.description'),
 ): string {
   const worktreeWarning = unmergedWorktree
     ? t('ccAgent.sidebar.confirmArchive.unmergedWorktreeWarning')
-    : dirtyWorktree
-      ? t('ccAgent.sidebar.confirmArchive.dirtyWorktreeWarning')
-      : '';
+    : gitOperationWorktree
+      ? t('ccAgent.sidebar.confirmArchive.gitOperationWorktreeWarning')
+      : worktreeCheckStatus === 'timed-out'
+        ? t('ccAgent.sidebar.confirmArchive.timedOutWorktreeWarning')
+        : worktreeCheckStatus === 'unknown'
+          ? t('ccAgent.sidebar.confirmArchive.unknownWorktreeWarning')
+          : dirtyWorktree
+            ? t('ccAgent.sidebar.confirmArchive.dirtyWorktreeWarning')
+            : '';
   return [
     baseDescription,
     worktreeWarning,

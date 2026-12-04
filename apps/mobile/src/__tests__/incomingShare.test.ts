@@ -5,9 +5,12 @@ import { getMobileAuthOwner, invalidateMobileAuthOwnerForSwitch, isMobileAuthOwn
 import {
   __resetIncomingShareForTest,
   consumeIncomingShareBatch,
+  currentIncomingShareBatch,
   discardIncomingShareBatch,
+  incomingShareGroupDestination,
   leaveIncomingShareChooser,
   incomingShareBatchId,
+  removeIncomingSharePayload,
   selectIncomingShareDestination,
   selectIncomingShareUploadCandidates,
   stageIncomingShareBatch,
@@ -220,7 +223,7 @@ describe('incoming Share Extension payloads', () => {
     const reading = receiveIncomingShare({ ...native,
       getSharedPayloadsAsync: () => new Promise<typeof raw>(resolve => { release = resolve; }),
     });
-    expect(selectIncomingShareDestination(firstId, 'task-a')).toBe(true);
+    if (action === 'consume') expect(selectIncomingShareDestination(firstId, 'task-a')).toBe(true);
     expect(action === 'consume' ? consumeIncomingShareBatch(firstId) : discardIncomingShareBatch(firstId)).toBe(true);
     const next = stageIncomingShareBatch([payload({ value: 'next share' })], vi.fn())!;
     release(raw); await reading;
@@ -506,5 +509,59 @@ it('never deadlocks a newer share when an earlier batch stays unconsumed or fail
   expect(selectIncomingShareDestination(third.id, 'task-ok')).toBe(true);
   expect(consumeIncomingShareBatch(third.id)).toBe(true);
   expect(thirdAck).toHaveBeenCalledOnce();
+  __resetIncomingShareForTest();
+});
+
+it('uses native tombstone discard when cancelling a received share, while normal consumption still clears directly', () => {
+  authOwnerTesting.reset(); setMobileAuthOwner('account-a'); __resetIncomingShareForTest();
+  let id = 'cancel-me';
+  const raw = [{ shareType: 'url' as const, value: 'https://example.invalid/invite' }];
+  const clearSharedPayloads = vi.fn();
+  const discardSharedPayloads = vi.fn();
+  const native = {
+    getSharedPayloads: () => raw,
+    getSharedPayloadId: () => id,
+    clearSharedPayloads,
+    discardSharedPayloads,
+  };
+  receiveIncomingShare(native);
+  expect(discardIncomingShareBatch('cancel-me')).toBe(true);
+  expect(discardSharedPayloads).toHaveBeenCalledExactlyOnceWith(raw);
+  expect(clearSharedPayloads).not.toHaveBeenCalled();
+
+  id = 'consume-me';
+  receiveIncomingShare(native);
+  expect(selectIncomingShareDestination('consume-me', 'new')).toBe(true);
+  expect(selectIncomingShareDestination('consume-me', 'other')).toBe(false);
+  expect(discardIncomingShareBatch('consume-me')).toBe(false);
+  expect(discardSharedPayloads).toHaveBeenCalledTimes(1);
+  expect(consumeIncomingShareBatch('consume-me')).toBe(true);
+  expect(clearSharedPayloads).toHaveBeenCalledExactlyOnceWith(raw);
+  expect(discardSharedPayloads).toHaveBeenCalledTimes(1);
+  __resetIncomingShareForTest();
+});
+
+it('removes individual payloads from a multi-item batch and tombstones when the final item is removed', async () => {
+  authOwnerTesting.reset(); setMobileAuthOwner('account-a'); __resetIncomingShareForTest();
+  deleteAsync.mockClear();
+  const acknowledge = vi.fn();
+  const discard = vi.fn();
+  const first = payload({ value: 'file:///shared/cindy-share-11111111-1111-1111-1111-111111111111/a.png', contentUri: 'file:///shared/cindy-share-11111111-1111-1111-1111-111111111111/a.png', shareType: 'image', contentType: 'image', originalName: 'a.png' });
+  const second = payload({ value: 'file:///shared/cindy-share-22222222-2222-2222-2222-222222222222/b.png', contentUri: 'file:///shared/cindy-share-22222222-2222-2222-2222-222222222222/b.png', shareType: 'image', contentType: 'image', originalName: 'b.png' });
+  stageIncomingShareBatch([first, second], acknowledge, 'multi-1', discard);
+
+  expect(removeIncomingSharePayload('multi-1', 0)).toBe(true);
+  expect(discard).not.toHaveBeenCalled();
+  expect(acknowledge).not.toHaveBeenCalled();
+  expect(currentIncomingShareBatch()?.payloads).toEqual([second]);
+  await vi.waitFor(() => expect(deleteAsync).toHaveBeenCalledWith(
+    'file:///shared/cindy-share-11111111-1111-1111-1111-111111111111',
+    { idempotent: true },
+  ));
+
+  expect(removeIncomingSharePayload('multi-1', 0)).toBe(true);
+  expect(discard).toHaveBeenCalledOnce();
+  expect(currentIncomingShareBatch()).toBeNull();
+  expect(incomingShareGroupDestination('mac-1', 'grp-9')).toBe(JSON.stringify(['mac-1', 'bot-group', 'grp-9']));
   __resetIncomingShareForTest();
 });

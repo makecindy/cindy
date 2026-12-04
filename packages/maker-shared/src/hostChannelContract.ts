@@ -344,10 +344,32 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     body: ([sessionId, clientId, options]) => ({ sessionId, clientId, ...(options === undefined ? {} : { options }) }),
   },
   {
+    desktopChannel: 'maker:input:set-hold',
+    webPath: 'maker.input.setHold',
+    hostPath: '/api/input/set-hold',
+    // clientId 有值 = 在该条设置停点, null = 解除停点(同一处入口的两个方向)。
+    // options 带远程控制端的清空边界前置条件,与 remove 一致地转给 Host 核对。
+    body: ([sessionId, clientId, options]) => ({ sessionId, clientId, ...(options === undefined ? {} : { options }) }),
+  },
+  {
     desktopChannel: 'maker:input:retry-last-error',
     webPath: 'maker.input.retryLastError',
     hostPath: '/api/input/retry-last-error',
-    body: ([sessionId]) => ({ sessionId }),
+    body: ([sessionId, opts]) => {
+      const confirmedRecoveryClientId =
+        opts && typeof opts === 'object' && 'confirmedRecoveryClientId' in opts
+        && typeof opts.confirmedRecoveryClientId === 'string' && opts.confirmedRecoveryClientId.trim().length > 0
+          ? opts.confirmedRecoveryClientId.trim()
+          : undefined;
+      const ownerConfirmed = Boolean(
+        opts && typeof opts === 'object' && 'ownerConfirmed' in opts && opts.ownerConfirmed === true
+        && confirmedRecoveryClientId,
+      );
+      return {
+        sessionId,
+        ...(ownerConfirmed ? { ownerConfirmed: true, confirmedRecoveryClientId } : {}),
+      };
+    },
   },
   {
     desktopChannel: 'maker:input:clear-error',
@@ -412,7 +434,7 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
   // --- Project Aliases ---
   { desktopChannel: 'sidebar-settings:get-project-auto-icon', webPath: 'localDb.projectAliases.autoIcon', hostPath: '/api/project-info/auto-icon', body: ([input]) => input ?? {} },
   { desktopChannel: 'sidebar-settings:get-project-icon-image', webPath: 'localDb.projectAliases.iconImage', hostPath: '/api/project-info/image', body: ([input]) => input ?? {} },
-  { desktopChannel: 'sidebar-settings:get-project-aliases', webPath: 'localDb.projectAliases.snapshot', hostPath: '/api/project-info/get', body: () => null },
+  { desktopChannel: 'sidebar-settings:get-project-aliases', webPath: 'localDb.projectAliases.snapshot', hostPath: '/api/project-info/get', body: ([input]) => input ?? null },
   { desktopChannel: 'sidebar-settings:set-project-info', webPath: 'localDb.projectAliases.updateInfo', hostPath: '/api/project-info/set', body: ([input]) => input ?? {}, trustedRenderer: true },
   {
     desktopChannel: 'local-db:project-aliases:list',

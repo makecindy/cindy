@@ -25,6 +25,12 @@ open 结果沿用现有 invokeTransfer gzip 协商，自建中转继续透明转
 
 标准 MCP Apps 使用 `io.modelcontextprotocol/ui` 扩展及官方 `2026-01-26` 协议。
 
+插件页面 CSP 的各 origin 必须由 `network.hosts` 声明覆盖。原普通域名和 `*.domain` 的主机名匹配保留；
+精确 HTTP(S)/WS(S) origin 使用标准 URL 规范化后的协议、主机与端口完全匹配，不允许通配主机或端口。
+不改变 network 声明校验、CSP 生成或已有安装批准。两仓 plugin-protocol 同步该校验修复；
+旧版本会拒绝仅由精确 origin 覆盖的页面清单，新旧版本可以独立升级，不改变现有有效清单的行为。
+
+
 尚未发布的本机插件界面增量在 v3 `mcpApps.host` 声明视图、位置、命令和能力，仍引用
 `mcpApps.ui.resources` 并复用标准 AppBridge。`open-resource` 仅本机支持真正的无任务来源；
 原远程操作继续要求真实任务，不扩大 device-link allowlist、relay 或 Mobile 原生能力。

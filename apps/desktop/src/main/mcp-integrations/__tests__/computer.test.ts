@@ -1521,6 +1521,123 @@ describe('computer mcp integration', () => {
     expect(mcpCallToolMock.mock.calls[0]?.[0]?.arguments).toEqual({ cursor_color: '#DF0C27' });
   });
 
+  it('applies modern cua-driver 0.45+ cursor motion schema without calling removed cursor style tool', async () => {
+    mcpListToolsMock.mockResolvedValueOnce({
+      tools: [
+        ...COMPUTER_TOOLS.map((tool) => ({
+          name: tool.name,
+          inputSchema: { type: 'object', additionalProperties: true },
+        })),
+        {
+          name: 'set_agent_cursor_motion',
+          inputSchema: {
+            type: 'object',
+            required: ['session'],
+            properties: {
+              session: { type: 'string' },
+              style: { type: 'string' },
+              timing: { type: 'string' },
+              effects: { type: 'object' },
+            },
+            additionalProperties: false,
+          },
+        },
+        { name: 'end_session', inputSchema: { type: 'object', additionalProperties: true } },
+      ],
+    });
+    mcpCallToolMock
+      .mockResolvedValueOnce({ content: [{ type: 'text', text: '{"ok":true}' }] })
+      .mockResolvedValueOnce({ content: [{ type: 'text', text: '{"ok":true,"clicked":true}' }] });
+
+    await expect(callComputerDriverTool('click', {
+      pid: 123,
+      window_id: 7,
+      x: 10,
+      y: 20,
+    }, { sessionId: 'session-cursor-v045' })).resolves.toEqual({ ok: true, clicked: true });
+
+    expect(mcpCallToolMock.mock.calls.map((call) => call[0]?.name)).toEqual([
+      'set_agent_cursor_motion',
+      'click',
+    ]);
+    expect(mcpCallToolMock.mock.calls[0]?.[0]?.arguments).toMatchObject({
+      session: expect.stringContaining('session-cursor-v045'),
+      style: 'signature_arc',
+      timing: 'relaxed',
+      effects: { trail: 'on', glow: 'on', ripple: 'on', squish: 'on' },
+    });
+  });
+
+  it('cleans up host-managed get_window_state screenshots on cap, failure, and session close without deleting explicit files', async () => {
+    const actualFs = await vi.importActual<typeof import('node:fs')>('node:fs');
+    const createdPaths: string[] = [];
+    const explicitFile = path.join('/tmp', `explicit-window-shot-${Date.now()}.png`);
+    actualFs.writeFileSync(explicitFile, 'explicit');
+
+    mcpCallToolMock.mockImplementation(async (call) => {
+      if (call.name === 'get_window_state' && typeof call.arguments?.screenshot_out_file === 'string') {
+        const target = call.arguments.screenshot_out_file;
+        if (target !== explicitFile) {
+          actualFs.writeFileSync(target, 'shot');
+          createdPaths.push(target);
+        }
+        return { content: [{ type: 'text', text: JSON.stringify({ ok: true, screenshot_file_path: target }) }] };
+      }
+      return { content: [{ type: 'text', text: '{"ok":true}' }] };
+    });
+
+    try {
+      // 14 host-managed screenshots exceed the per-session retention cap of 12, pruning the oldest two.
+      for (let i = 0; i < 14; i += 1) {
+        await callComputerDriverTool('get_window_state', { pid: 10, window_id: 7, include_screenshot: true }, { sessionId: 'win-shot-sess' });
+      }
+      expect(createdPaths).toHaveLength(14);
+      expect(actualFs.existsSync(createdPaths[0]!)).toBe(false);
+      expect(actualFs.existsSync(createdPaths[1]!)).toBe(false);
+      expect(actualFs.existsSync(createdPaths[13]!)).toBe(true);
+
+      // Caller-supplied screenshot_out_file stays untouched across session cleanup.
+      await callComputerDriverTool('get_window_state', {
+        pid: 10,
+        window_id: 7,
+        include_screenshot: true,
+        screenshot_out_file: explicitFile,
+      }, { sessionId: 'win-shot-sess' });
+
+      await cleanupComputerDriverSession('win-shot-sess');
+      for (const filePath of createdPaths) {
+        expect(actualFs.existsSync(filePath)).toBe(false);
+      }
+      expect(actualFs.existsSync(explicitFile)).toBe(true);
+    } finally {
+      actualFs.rmSync(explicitFile, { force: true });
+      for (const filePath of createdPaths) actualFs.rmSync(filePath, { force: true });
+    }
+  });
+
+  it('guards bring_to_front against recent user input without deadlocking after an off-screen read failure', async () => {
+    powerMonitorState.idleSeconds = 0;
+    await expect(callComputerDriverTool('bring_to_front', {
+      pid: 123,
+      window_id: 7,
+    }, { sessionId: 'front-busy' })).rejects.toMatchObject({ code: 'USER_INPUT_ACTIVE' });
+    expect(mcpCallToolMock).not.toHaveBeenCalled();
+
+    powerMonitorState.idleSeconds = 30;
+    mcpCallToolMock
+      .mockResolvedValueOnce({ content: [{ type: 'text', text: '{"ok":true}' }] })
+      .mockResolvedValueOnce({ content: [{ type: 'text', text: '{"ok":true}' }] })
+      .mockResolvedValueOnce({ content: [{ type: 'text', text: '{"ok":false,"screenshot_frame_valid":false}' }] })
+      .mockResolvedValueOnce({ content: [{ type: 'text', text: '{"ok":true,"effect":"confirmed"}' }] });
+
+    // A failed get_window_state (e.g. minimized window) leaves observation unsatisfied;
+    // bring_to_front must still be allowed once the user is idle so the window can be surfaced.
+    await callComputerDriverTool('get_window_state', { pid: 123, window_id: 7, include_screenshot: true }, { sessionId: 'front-recover' });
+    await expect(callComputerDriverTool('bring_to_front', { pid: 123, window_id: 7 }, { sessionId: 'front-recover' }))
+      .resolves.toMatchObject({ ok: true, effect: 'confirmed' });
+    await cleanupComputerDriverSession('front-recover');
+  });
+
   it('names the run after its first goal and ignores later step descriptions', async () => {
     mcpCallToolMock.mockResolvedValue({ content: [{ type: 'text', text: '{"ok":true}' }] });
     await callComputerDriverTool('list_windows', { session_goal: '提交报销申请' }, { sessionId: 'goal-a' });
@@ -2881,6 +2998,176 @@ describe('computer mcp integration', () => {
       expect(listCalls).toHaveLength(1);
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  // 依据：B12 要求 Linux X11 下 cua-driver 的 list_windows/list_apps 超时或 @ 面板探测失败时，
+  // 经固定路径 /usr/bin/python3 走 EWMH (_NET_CLIENT_LIST + /proc) 回退，且 Wayland 不触发。
+  // 覆盖缺口：computer.test.ts 此前仅覆盖 Windows Win32 回退。
+  // 最小失败输入：Linux X11 下 list_windows/list_apps 超时及 Wayland 下超时。
+  // tier: unit。
+  it('falls back to Linux X11 EWMH snapshot when list_windows or list_apps times out on X11, but never on Wayland', async () => {
+    setPlatform('linux');
+    vi.stubEnv('DISPLAY', ':0');
+    vi.stubEnv('XDG_SESSION_TYPE', 'x11');
+    vi.stubEnv('WAYLAND_DISPLAY', '');
+    vi.useFakeTimers();
+    try {
+      const ewmhPayload = JSON.stringify({
+        Truncated: true,
+        TotalWindowCount: 300,
+        Windows: [
+          {
+            WindowId: 0x01a00003,
+            ProcessId: 5150,
+            Title: 'Terminal — bash',
+            WmClass: 'gnome-terminal-server.Gnome-terminal',
+            Left: 20,
+            Top: 40,
+            Width: 900,
+            Height: 600,
+            ZIndex: 1,
+            IsVisible: true,
+            IsIconic: false,
+            IsOnScreen: true,
+          },
+        ],
+        Processes: [
+          {
+            ProcessId: 5150,
+            ParentProcessId: 1001,
+            Name: 'gnome-terminal-',
+            CommandLine: '/usr/libexec/gnome-terminal-server',
+            ExecutablePath: '/usr/libexec/gnome-terminal-server',
+            Cwd: '/home/alice/work',
+          },
+        ],
+      });
+
+      const timedOutWindows = createDeferred<unknown>();
+      mcpCallToolMock.mockReturnValueOnce(timedOutWindows.promise);
+      mockDriverSpawn({ stdout: ewmhPayload });
+      const winCall = callComputerDriverTool(
+        'list_windows',
+        { query: 'terminal' },
+        { sessionId: 'session-linux-ewmh-windows' },
+      );
+      const winAssert = expect(winCall).resolves.toMatchObject({
+        ok: true,
+        source: 'xdmaker_linux_x11_ewmh_fallback',
+        degraded: true,
+        accessibility_unavailable: true,
+        truncated: true,
+        total_window_count: 300,
+        windows: [
+          {
+            window_id: 0x01a00003,
+            pid: 5150,
+            title: 'Terminal — bash',
+            z_index: 1,
+            source: 'xdmaker_linux_x11_ewmh_fallback',
+            accessibility_unavailable: true,
+          },
+        ],
+      });
+      await vi.advanceTimersByTimeAsync(45_000);
+      await winAssert;
+      expect(
+        spawnMock.mock.calls.some(
+          (call) =>
+            call[0] === '/usr/bin/python3' &&
+            Array.isArray(call[1]) &&
+            call[1][0] === '-I' &&
+            call[1][1] === '-B',
+        ),
+      ).toBe(true);
+
+      const timedOutApps = createDeferred<unknown>();
+      mcpCallToolMock.mockReturnValueOnce(timedOutApps.promise);
+      mockDriverSpawn({ stdout: ewmhPayload });
+      const appsCall = callComputerDriverTool(
+        'list_apps',
+        {},
+        { sessionId: 'session-linux-ewmh-apps' },
+      );
+      const appsAssert = expect(appsCall).resolves.toMatchObject({
+        ok: true,
+        source: 'xdmaker_linux_x11_ewmh_fallback',
+        degraded: true,
+        running_apps_only: true,
+        installed_app_metadata_unavailable: true,
+        accessibility_unavailable: true,
+        truncated: true,
+        total_window_count: 300,
+        apps: [
+          {
+            pid: 5150,
+            window_count: 1,
+            source: 'xdmaker_linux_x11_ewmh_fallback',
+          },
+        ],
+      });
+      await vi.advanceTimersByTimeAsync(45_000);
+      await appsAssert;
+
+      // On Wayland, never invoke X11 EWMH fallback.
+      vi.stubEnv('WAYLAND_DISPLAY', 'wayland-0');
+      vi.stubEnv('XDG_SESSION_TYPE', 'wayland');
+      const pythonCallsBefore = spawnMock.mock.calls.filter((call) => call[0] === '/usr/bin/python3').length;
+      const timedOutWayland = createDeferred<unknown>();
+      mcpCallToolMock.mockReturnValueOnce(timedOutWayland.promise);
+      const waylandCall = callComputerDriverTool(
+        'list_windows',
+        {},
+        { sessionId: 'session-linux-wayland-no-ewmh' },
+      );
+      const waylandAssert = expect(waylandCall).rejects.toThrow(/timed out after/i);
+      await vi.advanceTimersByTimeAsync(45_000);
+      await waylandAssert;
+      expect(spawnMock.mock.calls.filter((call) => call[0] === '/usr/bin/python3')).toHaveLength(
+        pythonCallsBefore,
+      );
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('falls back to Linux X11 EWMH in listComputerWindowsForAtMention when cua-driver CLI fails on X11', async () => {
+    setPlatform('linux');
+    vi.stubEnv('DISPLAY', ':0');
+    vi.stubEnv('XDG_SESSION_TYPE', 'x11');
+    vi.stubEnv('WAYLAND_DISPLAY', '');
+    try {
+      mockDriverSpawn({ stderr: 'Cua Driver daemon is not running\n', exitCode: 1 });
+      mockDriverSpawn({
+        stdout: JSON.stringify({
+          Windows: [
+            {
+              WindowId: 101,
+              ProcessId: 6000,
+              Title: 'Code - cindy',
+              Left: 0,
+              Top: 0,
+              Width: 1400,
+              Height: 900,
+              ZIndex: 0,
+              IsVisible: true,
+              IsIconic: false,
+              IsOnScreen: true,
+            },
+          ],
+          Processes: [{ ProcessId: 6000, Name: 'code', ExecutablePath: '/usr/share/code/code' }],
+        }),
+      });
+      await expect(listComputerWindowsForAtMention()).resolves.toMatchObject({
+        ok: true,
+        source: 'xdmaker_linux_x11_ewmh_fallback',
+        degraded: true,
+        windows: [{ window_id: 101, pid: 6000, title: 'Code - cindy' }],
+      });
+    } finally {
+      vi.unstubAllEnvs();
     }
   });
 

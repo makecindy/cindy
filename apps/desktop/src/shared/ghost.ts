@@ -1,4 +1,23 @@
 import { ghostCardSessionLinkId } from '@cindy/maker-shared/ghost-card-form';
+export {
+  GHOST_HOST_CAPABILITIES_PROTOCOL_VERSION,
+  GHOST_SESSION_TASK_KINDS,
+  buildGhostHostCapabilities,
+  deriveGhostSessionContext,
+  deriveGhostSessionTaskKind,
+  toGhostSessionContextSnapshot,
+  type BuildGhostHostCapabilitiesInput,
+  type GhostHostCapabilitiesResult,
+  type GhostHostCatalogServiceEntry,
+  type GhostHostDeclaredToolService,
+  type GhostHostFeatureFlags,
+  type GhostHostKind,
+  type GhostHostSurfaces,
+  type GhostSessionContextInjected,
+  type GhostSessionContextSnapshotInput,
+  type GhostSessionRawSnapshot,
+  type GhostSessionTaskKind,
+} from '@cindy/plugin-protocol';
 import { getGhostGithubReleaseRepository, declaredGhostHostToolGroups, isGhostCindyModelActionsDeclaration } from '@cindy/plugin-protocol';
 import { isValidGhostNetworkHostPattern as isValidPluginNetworkHostPattern, ghostNetworkTargetMatches } from '@cindy/plugin-protocol';
 export { ghostNetworkTargetMatches } from '@cindy/plugin-protocol';
@@ -974,7 +993,12 @@ export type GhostSubscribeHook = GhostMessageHook | GhostControlPointId;
 export interface GhostSubscribeNeeds {
   topics?: GhostSubscribeTopic[];
   hooks?: GhostSubscribeHook[];
+  /** 纯优化插件默认生效:安装确认通过后对本机所有任务生效,任务里显式选择时以任务为准。 */
+  defaultOn?: true;
 }
+
+/** 可以配合 `subscribe.defaultOn` 的节点:只改写请求或工具结果,失败时不影响任务继续。 */
+export const GHOST_RUNTIME_DEFAULT_ON_HOOKS: readonly GhostSubscribeHook[] = ['will-model-request', 'did-tool-result'];
 
 /* ── network 槽详单(docs/dev-rules/plugin-security-and-authoring.md)──────────────────────────────────
  * 意识自带服务:作者声明域名白名单 + 凭证需求,装入时钉死、确认框逐项展示。
@@ -984,7 +1008,7 @@ export interface GhostSubscribeNeeds {
 /** network 槽:域名白名单条数上限(声明面越小越好,超了说明设计有问题)。 */
 export const GHOST_NETWORK_MAX_HOSTS = 8;
 /** network 槽:凭证声明条数上限。 */
-export const GHOST_NETWORK_MAX_SECRETS = 4;
+export const GHOST_NETWORK_MAX_SECRETS = 6;
 /** network 槽:多连接(connections)声明条数上限(一段意识通常只对接一种自建服务)。 */
 export const GHOST_NETWORK_MAX_CONNECTION_DECLS = 2;
 /** network 槽:每条连接声明下用户可添加的连接数上限(同时是 maxConnections 缺省值)。 */
@@ -2137,6 +2161,11 @@ export interface InstalledGhost {
    * knew the field never starts silently after an upgrade.
    */
   approvedHarnesses?: string[];
+  /**
+   * 安装或更新确认里同意过 `subscribe.defaultOn`(对本机所有任务生效)。旧 receipt 缺字段 = 未同意，
+   * 升级后不会静默生效。
+   */
+  approvedRuntimeDefaultOn?: boolean;
   /** File extensions granted by the host install or update confirmation. */
   approvedFileOpenerExtensions?: string[];
   checksCapabilityApproved?: true;
@@ -2489,6 +2518,39 @@ export function approvedGhostHarnesses(
   return declaredGhostHarnesses(ghost.manifest).filter((harness) => approved.has(harness.id));
 }
 
+/**
+ * 可作为默认生效的纯优化插件:已启用、整包安装批准有效、清单声明 `subscribe.defaultOn`，
+ * 且 receipt 明确同意过(旧 receipt 缺字段 = 未同意)。
+ */
+export function ghostRuntimeDefaultOn(
+  ghost: Pick<InstalledGhost, 'enabled' | 'manifest' | 'approval' | 'approvedRuntimeDefaultOn'>,
+): boolean {
+  return ghost.enabled && ghost.approval.state === 'approved' &&
+    ghost.manifest.subscribe?.defaultOn === true && ghost.approvedRuntimeDefaultOn === true;
+}
+
+export function isGhostRuntimeDefaultOnHook(hook: string): boolean {
+  return (GHOST_RUNTIME_DEFAULT_ON_HOOKS as readonly string[]).includes(hook);
+}
+
+/** 默认生效的插件及其中的优化节点,供派发在任务没有选择时回落;`pluginId` 与任务设置里的一致(身份函数由调用方传入,本模块不能引用 pluginIdentity)。 */
+export interface GhostRuntimeDefaultTarget {
+  pluginId: string;
+  points: string[];
+}
+
+export function runtimePluginDefaultTargets(
+  ghosts: readonly InstalledGhost[],
+  identity: (ghost: InstalledGhost) => string,
+): GhostRuntimeDefaultTarget[] {
+  return ghosts.filter(ghostRuntimeDefaultOn).map((ghost) => ({
+    pluginId: identity(ghost),
+    // 每个节点各自过启用与安装批准:声明了默认生效、但该节点没被批准的,不回落进去。
+    points: (ghost.manifest.subscribe?.hooks ?? []).filter((hook) =>
+      isGhostRuntimeDefaultOnHook(hook) && ghostControlPointActive(ghost, hook as GhostControlPointId)),
+  })).filter((target) => target.points.length > 0);
+}
+
 export function ghostPermissionItems(manifest: GhostManifest): GhostPermissionItem[] {
   const items: GhostPermissionItem[] = [];
   items.push(...ghostHostUiPermissionItems(manifest));
@@ -2685,6 +2747,8 @@ export function ghostPermissionItems(manifest: GhostManifest): GhostPermissionIt
   // labelArgs 取清单原值(不随界面语言变化,它进入权限指纹);ids 不展示,只让引擎集合
   // 本身(而不只是名称)参与指纹——批准事实按 id 记录,换 id 必须重新确认。
   const harnesses = declaredGhostHarnesses(manifest);
+  if (manifest.subscribe?.defaultOn) items.push({ key: 'runtime-default-on', kind: 'subscribe',
+    labelKey: 'runtimeDefaultOn', detailKey: 'runtimeDefaultOnDetail' });
   if (harnesses.length > 0) {
     items.unshift({
       key: 'harnesses',
@@ -3268,8 +3332,14 @@ function withoutUnapprovedControlPoints(installed: InstalledGhost): GhostManifes
   return { ...subscribe, hooks: hooks.length ? hooks : undefined };
 }
 
-/**
- * 声明了但用户从没确认过的执行引擎不算旧权限:Host 认识 `harnesses` 之前就写下的声明,
+/** 声明了 `subscribe.defaultOn` 但用户从没确认过,不算旧权限:下一次更新按新增权限复核。 */
+function withoutUnapprovedDefaultOn(subscribe: GhostManifest['subscribe'], installed: InstalledGhost): GhostManifest['subscribe'] {
+  if (!subscribe?.defaultOn || installed.approvedRuntimeDefaultOn === true) return subscribe;
+  const rest: GhostManifest['subscribe'] = { hooks: subscribe.hooks, topics: subscribe.topics };
+  return rest.hooks || rest.topics ? rest : undefined;
+}
+
+/** 声明了但用户从没确认过的执行引擎不算旧权限:Host 认识 `harnesses` 之前就写下的声明,
  * 下一次更新按新增权限复核,确认后才写入 `approvedHarnesses`。
  */
 function withoutUnapprovedHarnesses(installed: InstalledGhost): GhostManifest['harnesses'] {
@@ -3307,7 +3377,7 @@ export function diffInstalledGhostPermissionItems(
         models: declaredGhostCindyModelActions(installed.manifest).filter(action => installed.approvedCindyModelActions?.includes(action)),
       } : undefined,
       // 仅旧控制节点沿用分项批准；任务运行时节点以已安装 manifest 为比较基线。
-      subscribe: withoutUnapprovedControlPoints(installed),
+      subscribe: withoutUnapprovedDefaultOn(withoutUnapprovedControlPoints(installed), installed),
       tools: withoutUnapprovedAutoTools(installed),
       harnesses: withoutUnapprovedHarnesses(installed),
       fileOpener: installed.approvedFileOpenerExtensions?.length
@@ -6063,7 +6133,7 @@ function validateGhostManifestInput(
       return { ok: false, reason: '声明了 subscribe 订阅详单但 slots 未包含 "subscribe"' };
     }
     const subRaw = raw.subscribe as Record<string, unknown>;
-    subscribe = unknownDeclarationFields(subRaw, ['topics', 'hooks']);
+    subscribe = unknownDeclarationFields(subRaw, ['topics', 'hooks', 'defaultOn']);
     for (const field of ['topics', 'hooks'] as const) {
       const listRaw = subRaw[field];
       if (listRaw === undefined) continue;
@@ -6086,11 +6156,26 @@ function validateGhostManifestInput(
       if (field === 'topics') subscribe.topics = list as GhostSubscribeTopic[];
       else subscribe.hooks = list as GhostSubscribeHook[];
     }
+    if (subRaw.defaultOn !== undefined) {
+      const validDefaultOn = subRaw.defaultOn === true && !!subscribe.hooks?.length &&
+        subscribe.hooks.every((hook) => (GHOST_RUNTIME_DEFAULT_ON_HOOKS as readonly string[]).includes(hook));
+      if (validDefaultOn) {
+        subscribe.defaultOn = true;
+      } else if (!preserveHistoricalTasks && !preserveHistoricalParameterSize) {
+        // 新包严格拒装；已安装快照与历史记录只关闭默认生效能力，插件本身照旧可用。
+        return {
+          ok: false,
+          reason: 'subscribe.defaultOn 只能是 true，且 hooks 只能声明优化节点(will-model-request、did-tool-result)',
+        };
+      }
+    }
     if (Object.keys(subscribe).length === 0) {
-      return { ok: false, reason: 'subscribe 订阅详单不能是空对象' };
+      if (subRaw.defaultOn === undefined) return { ok: false, reason: 'subscribe 订阅详单不能是空对象' };
+      // The only field was a discarded historical defaultOn: no subscription remains.
+      subscribe = undefined;
     }
     // 只有消息钩子挡在用户发送热路径上、要求常驻；控制节点有独立时限，可按需唤醒。
-    if (subscribe.hooks?.some((hook) => (GHOST_MESSAGE_HOOKS as readonly string[]).includes(hook)) && raw.launch !== 'resident') {
+    if (subscribe?.hooks?.some((hook) => (GHOST_MESSAGE_HOOKS as readonly string[]).includes(hook)) && raw.launch !== 'resident') {
       return {
         ok: false,
         reason:
@@ -7552,6 +7637,11 @@ export type GhostPipeHostRequest =
       kind: 'app-context';
     }
   | {
+      /** Tier 0 零权统一宿主能力协商（Desktop / Node Host 同构）。 */
+      type: 'host-request';
+      kind: 'capabilities';
+    }
+  | {
       type: 'host-request';
       kind: 'cindy-preference';
       /** 只能读取本插件已声明的媒体能力配置。 */
@@ -7883,65 +7973,9 @@ export type GhostPipeNodeResult =
     };
 
 /**
- * session-context 槽注入到 tool-call args.session_context 的形态(主机铸造,
- * snake_case 与 dir_deposit / save_deposit 同风格)。
- *
- * workdir_is_local 是本注入的位置安全核心:只有主机能证明「该会话不是远程工作区
- * (sessions.remoteHostId 为空)」时才为 true;证明不了(远程会话 / 查无会话 /
- * 无 sessionId 语境)一律 false——插件此时**不得**把 workdir 当本机路径交给
- * Node 侧读写(fail closed,见 docs/dev-rules/plugin-security-and-authoring.md §6)。
- * workdir_is_read_only 则由同一份会话 permission / plan 状态铸造;为 true 时
- * 插件不得修改当前 workdir。证明不了会话状态时同样 fail closed 为 true。
+ * session-context 槽注入体与推导纯函数正本已收口至 `@cindy/plugin-protocol`
+ * (`packages/plugin-protocol/src/hostCapabilities.ts`)，并在本文件顶部原样再导出。
  */
-export interface GhostSessionContextInjected {
-  session_id: string | null;
-  workdir: string | null;
-  workdir_is_local: boolean;
-  workdir_is_read_only: boolean;
-  /** 仅当宿主实证该会话当前存在活跃 /goal（active 或 usageLimited）时为 true；旧宿主或无活跃目标时省略。 */
-  goal_active?: boolean;
-}
-
-/**
- * session-context 注入体推导(纯函数;main 侧查会话快照后调用):
- * - 无 sessionId 语境 / 查无会话:回落 ALS workdir,但恒 workdir_is_local=false
- *   且 workdir_is_read_only=true(证明不了就不许当本机路径或修改,fail closed);
- * - 有快照:workdir 取会话真身,只有 remoteHostId 为空且 workdir 非空才算本地。
- */
-export function deriveGhostSessionContext(
-  sessionId: string | null,
-  fallbackWorkdir: string | null,
-  snapshot: {
-    workingDir: string | null;
-    remoteHostId: string | null;
-    workdirIsReadOnly: boolean;
-    goalActive?: boolean;
-  } | null,
-): GhostSessionContextInjected {
-  if (!sessionId) {
-    return {
-      session_id: null,
-      workdir: fallbackWorkdir,
-      workdir_is_local: false,
-      workdir_is_read_only: true,
-    };
-  }
-  if (!snapshot) {
-    return {
-      session_id: sessionId,
-      workdir: fallbackWorkdir,
-      workdir_is_local: false,
-      workdir_is_read_only: true,
-    };
-  }
-  return {
-    session_id: sessionId,
-    workdir: snapshot.workingDir,
-    workdir_is_local: snapshot.remoteHostId === null && snapshot.workingDir !== null,
-    workdir_is_read_only: snapshot.workdirIsReadOnly,
-    ...(snapshot.goalActive === true ? { goal_active: true } : {}),
-  };
-}
 
 /** pick 槽:标题(选择框里的用途说明)长度上限。 */
 export const GHOST_PICK_TITLE_MAX_CHARS = 80;

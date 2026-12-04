@@ -15,8 +15,9 @@ import {
   useOutletContext,
 } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { Cloud, MoreHorizontal } from 'lucide-react';
+import { CalendarClock, Cloud, MoreHorizontal } from 'lucide-react';
 import { isCloudDeviceId } from '@cindy/device-link';
+import { deviceDisplayName } from '@/lib/deviceName';
 import { Button } from '@/components/ui/button';
 import {
   CatalogManagementNotice,
@@ -47,6 +48,9 @@ import {
   type CloudSettingsTab,
 } from '../../../shared/cloudSettings';
 import { createCloudSettingsClient, type CloudSettingsClient } from './client';
+import { createDeviceLinkSettingsClient } from './deviceLinkClient';
+import { RemoteSchedulesSection } from './RemoteSchedulesSection';
+import { RemotePiKernelCard } from './RemotePiKernelCard';
 import { toast } from '@/lib/toast';
 import { createCloudSettingsSync } from './cloudSettingsSync';
 import { CloudInstanceSection } from './CloudInstanceSection';
@@ -101,7 +105,9 @@ export function CloudSettingsPanel({
   onOpenDeviceCard,
   upgrading = false,
   plugins,
+  schedules,
   connecting = false,
+  ignoreCisPause = false,
 }: {
   name: string;
   client: CloudSettingsClient;
@@ -121,12 +127,17 @@ export function CloudSettingsPanel({
   upgrading?: boolean;
   /** The native client's plugin page for this instance. Absent in a browser, which opens the desktop. */
   plugins?: (active: boolean) => ReactNode;
+  /** Remote schedules panel over Device Link (available for every controllable device). */
+  schedules?: (active: boolean) => ReactNode;
+  /** Device Link remote settings does not depend on CIS access polling. */
+  ignoreCisPause?: boolean;
 }) {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
   const client = ownClient;
   // Access could not be rechecked: the page and any unsaved input stay, saving waits.
-  const paused = useCloudInstanceAccessUnverified();
+  const cisPaused = useCloudInstanceAccessUnverified();
+  const paused = ignoreCisPause ? false : cisPaused;
   const groups = visibility.tabs;
   const showInstance = visibility.instance && !!client.instance;
   const [tab, setTab] = useState<CloudSettingsPageTab>(
@@ -146,6 +157,7 @@ export function CloudSettingsPanel({
   const pluginPage = tab === 'ghosts' && !!plugins;
   const fills = tab === 'providers' || pluginPage;
   const [deviceId, setDeviceId] = useState('');
+  const [isHostRuntime, setIsHostRuntime] = useState(false);
   const [cpuCount, setCpuCount] = useState<number | undefined>();
   const [states, setStates] = useState<Partial<Record<CloudSettingsDomain, CloudSettingsState>>>(
     {},
@@ -267,6 +279,7 @@ export function CloudSettingsPanel({
         setDomains(cap.domains);
         setCpuCount(cap.cpuCount);
         setDeviceId(cap.deviceId);
+        setIsHostRuntime(cap.runtimeKind === 'host');
         setProviderAuthorization(cap.providerAuthorization === 1);
         setMcpAuthorization(cap.mcpAuthorization === 1);
         setBotAuthorization(cap.botAuthorization === 1);
@@ -574,13 +587,23 @@ export function CloudSettingsPanel({
           ? botAuthorization
           : group === 'ghosts'
             ? true
-            : !domains.length ||
-              cloudTabDomains(visibility, group).some((d) => domains.includes(d)),
+            : group === 'storage' && ignoreCisPause
+              ? true
+              : group === 'about' && isHostRuntime
+                ? true
+              : ignoreCisPause
+                ? cloudTabDomains(visibility, group).some((d) => domains.includes(d))
+                : !domains.length ||
+                  cloudTabDomains(visibility, group).some((d) => domains.includes(d)),
   );
   const tabAvailable =
-    tab === 'instance' || tab === 'more' || !capabilitiesKnown || tabs.includes(tab);
+    tab === 'instance'
+    || (tab === 'schedules' && !!schedules)
+    || tab === 'more'
+    || !capabilitiesKnown
+    || (tab !== 'schedules' && tabs.includes(tab));
   useEffect(() => {
-    if (!tabAvailable) setTab(tabs[0] ?? 'more');
+    if (!tabAvailable) setTab(tabs[0] ?? (schedules ? 'schedules' : 'more'));
   }, [tabAvailable]);
   const visibleDomains = new Set(groups.flatMap((group) => cloudTabDomains(visibility, group)));
   const allowSearchEntry = (entry: SettingsSearchEntry) =>
@@ -631,7 +654,7 @@ export function CloudSettingsPanel({
               tabIds={tabs}
               // A moved setting is found under its original category, then opens where it is.
               searchTabIds={visibility.tabs.includes('general') ? tabs : [...tabs, 'general']}
-              activeTab={tab === 'instance' || tab === 'more' ? null : tab}
+              activeTab={tab === 'instance' || tab === 'schedules' || tab === 'more' ? null : tab}
               leadingTab={
                 showInstance
                   ? {
@@ -646,6 +669,25 @@ export function CloudSettingsPanel({
                         }
                       },
                     }
+                  : undefined
+              }
+              extraTabs={
+                schedules
+                  ? [
+                      {
+                        id: 'schedules',
+                        label: t('remoteDevice.schedules.title'),
+                        icon: CalendarClock,
+                        selected: tab === 'schedules',
+                        onSelect: () => {
+                          if (!pending.current) {
+                            setTab('schedules');
+                            setSearchNavigation({ entry: null, activation: 0 });
+                            setResult(undefined);
+                          }
+                        },
+                      },
+                    ]
                   : undefined
               }
               trailingTab={
@@ -712,6 +754,7 @@ export function CloudSettingsPanel({
                 {/* A category the instance does not offer at all. Groups it offers but could
                     not read say so in their own heading row. */}
                 {activeDomains.length > 0 &&
+                  !(tab === 'about' && isHostRuntime) &&
                   online &&
                   loadedOnce &&
                   !loading &&
@@ -869,8 +912,21 @@ export function CloudSettingsPanel({
                         );
                       })()
                     )}
+                    {group === 'about' && tab === group && online && isHostRuntime && deviceId && (
+                      <RemotePiKernelCard deviceId={deviceId} />
+                    )}
                   </div>
                 ))}
+                {schedules && (
+                  <div
+                    hidden={tab !== 'schedules'}
+                    role="tabpanel"
+                    id="settings-panel-schedules"
+                    aria-labelledby="settings-tab-schedules"
+                  >
+                    {schedules(tab === 'schedules')}
+                  </div>
+                )}
                 {visibility.more && (
                   <div
                     hidden={tab !== 'more'}
@@ -904,10 +960,101 @@ export function CloudSettingsPanel({
 type CloudPluginPage = ComponentType<{ deviceId: string; name: string; active: boolean }>;
 
 export function CloudSettingsView({ plugins }: { plugins?: CloudPluginPage }) {
+  const [params] = useSearchParams();
+  const selected = params.get('deviceId');
+  if (selected && !isCloudDeviceId(selected)) {
+    return <DeviceLinkSettingsView deviceId={selected} plugins={plugins} />;
+  }
+  return <CisCloudSettingsGate plugins={plugins} />;
+}
+
+function CisCloudSettingsGate({ plugins }: { plugins?: CloudPluginPage }) {
   const access = useCloudInstanceAccess();
   if (access === 'checking') return null;
   if (access !== 'allowed') return <Navigate to="/settings" replace />;
   return <AuthorizedCloudSettingsView plugins={plugins} />;
+}
+
+/** Remote settings over Device Link for any controllable computer (desktop, Host, or cloud host). */
+function DeviceLinkSettingsView({
+  deviceId: selected,
+  plugins: Plugins,
+}: {
+  deviceId: string;
+  plugins?: CloudPluginPage;
+}) {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const [params] = useSearchParams();
+  const visibility = CLOUD_SETTINGS_VISIBILITY;
+  const { dataOwnerId } = useAuth();
+  const devices = useDeviceLinkDeviceList();
+  const device = devices?.find((item) => !item.isSelf && item.deviceId === selected);
+  const owner = getDataOwnerGeneration();
+  const scope = JSON.stringify([dataOwnerId, owner.generation, selected]);
+  const current = useRef({ scope });
+  current.current = { scope };
+  const client = useMemo(
+    () =>
+      createDeviceLinkSettingsClient(selected, () => {
+        if (!isDataOwnerGenerationCurrent(owner) || current.current.scope !== scope) {
+          throw new Error('CLOUD_SETTINGS_SCOPE_CHANGED');
+        }
+      }),
+    [scope, selected],
+  );
+  const connecting = devices === null;
+  const online = Boolean(
+    device?.online && device?.remoteControlEnabled && device?.controlEnabled,
+  );
+  const name = device
+    ? deviceDisplayName(device.deviceId, device.name, devices ?? [])
+    : selected;
+  const returnTo: unknown = location.state?.returnTo;
+  const back = () =>
+    navigate(
+      typeof returnTo === 'string' &&
+        returnTo.startsWith('/') &&
+        !returnTo.startsWith('//') &&
+        !returnTo.startsWith('/device-settings') &&
+        !returnTo.startsWith('/cloud-settings')
+        ? returnTo
+        : '/settings?tab=remote-control&devices=open',
+    );
+  const linkedTab = params.get('tab');
+  const initialTab: CloudSettingsPageTab | undefined =
+    linkedTab === 'schedules' ? 'schedules' : cloudTabFromLink(visibility, linkedTab);
+  return (
+    <CloudSettingsPanel
+      key={scope}
+      name={name}
+      plugins={
+        Plugins &&
+        ((active) => (
+          <PluginPageGate active={active}>
+            <Plugins deviceId={selected} name={name} active={active} />
+          </PluginPageGate>
+        ))
+      }
+      schedules={(active) => (
+        <RemoteSchedulesSection
+          deviceId={selected}
+          name={name}
+          online={online}
+          active={active}
+        />
+      )}
+      client={client}
+      online={online}
+      connecting={connecting}
+      ignoreCisPause
+      onBack={back}
+      version={device?.appVersion ?? undefined}
+      initialTab={initialTab}
+      visibility={visibility}
+      onOpenDeviceCard={() => navigate(cloudInstanceDevicePath(selected))}
+    />
+  );
 }
 
 /** Loads the plugin page, and reads the instance for it, only once the category is opened. */

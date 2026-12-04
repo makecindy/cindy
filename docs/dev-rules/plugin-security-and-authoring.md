@@ -216,7 +216,7 @@ Library 请求同时绑定迁移代次和安装批准，根解析、排队及开
   提供对应的设置开关；能力表如实报告 `pdf: false`、`rawProtocol: false`，需要时告知用户可
   改用专用浏览器，由用户决定。大文件上传走分块，不依赖调试接口。新增权限不得改变 Chrome 的
   安装提示（`<all_urls>` 可加，`tabGroups` 只能做可选权限）。Agent 操作的页面显示红光边框与「Cindy 正在自动操作此页面」
-  标签，保持到最后一次动作后约 20 秒。新增 id 或新增 `pageControl` 视为权限变多，删减视为收权。
+  标签，保持到最后一次动作后约 20 秒；带任务归属时标签提供「查看任务」链接，点击可跳回 Cindy 中正在操作该页的任务。新增 id 或新增 `pageControl` 视为权限变多，删减视为收权。
 - 无配置的布尔能力只接受字面量 `true`：`notify`、`badge`、`confirm`、`form`、`fs`、`library`、
   `sessionContext`、`pick`、`workspace`。不用就省略，写 `false` 是无效清单。
 - `card: {}` 与 `agent: {}` 分别表示基础卡片能力和由真实用户点击触发 Agent 回合；
@@ -572,10 +572,12 @@ owner、电子脑和安装批准代次。不新增权限组或批准记录，不
   调用 `ghost_market_install` 安装选定的缺失插件，用户在「迁移助理」中选择并确认的
   市场插件（[新电脑设置](../product-rules/new-device-setup-migration.md)），或服务端为当前
   owner 下发 `defaultInstall`。安装成功默认启用。
-- **后台更新不降级**：市场按客户端兼容性筛选出的 `currentRelease` 可能比已装版本旧，
-  release ID 不同不代表版本更高。普通市场更新、自定义来源更新、默认下发接管和种子交还
-  商店时，按实际已装 manifest 的 SemVer 比较；候选更旧则保留当前安装与账本，不下载覆盖。
-  同版本修复和显式安装沿用既有流程；非 SemVer 历史版本保留原有判法，不猜测大小。
+- **市场更新不降级**：市场按客户端兼容性筛选或线上回退返回的 `currentRelease` 可能比已装版本旧，
+  release ID 不同不代表版本更高。官方市场与自定义来源的状态投影、批量更新、已批准实例的同源显式更新、
+  后台自动更新、默认下发接管和种子交还商店时，按实际已装 manifest 的 SemVer 比较；候选更旧则投影为
+  `installed`（不展示更新提示、不进入「全部更新」），并保留当前安装与账本、拒绝同源覆盖降级。
+  显式换源替换（`conflict`／自定义来源 `sourceSwitch`）、未批准回执恢复、同版本修复与非 SemVer
+  历史版本沿用既有流程，不猜测大小。
   实现与回归见 `main/plugin-market/service.ts`、`__tests__/service.test.ts` 与
   `__tests__/service-custom-sources.test.ts`（均在 `apps/desktop/src/` 下）。
 - **安装／更新确认**（`shared/ghostInstallConsent.ts` 判据，`main/cindy-brain/ghostInstallConsent.ts`
@@ -679,6 +681,14 @@ owner、电子脑和安装批准代次。不新增权限组或批准记录，不
 - 自动对账在 owner 稳定后的启动／登录切换、应用回前台、系统唤醒和 30 分钟周期触发。
   不新增持久化任务队列或“是否自动更新”设置；卸载写下的 opt-out 继续阻止默认安装复活，
   直到用户再次显式从市场安装。
+  后台先对账官方目录与已有缓存，再刷新距上次成功同步至少 30 分钟的自定义 Git 来源，
+  成功后只重新发现自定义来源并沿原安装策略对账，不再重复请求官方目录。普通页面快照不拉取 Git；
+  本地文件夹继续直接发现。
+  Git 刷新失败保留旧缓存，按 owner、来源及添加批次在进程内从 30 分钟起退避、最长 6 小时；
+  手动刷新不受退避影响，成功后清除该添加批次的失败预算；来源删除立即清理预算，
+  每轮后台刷新仅保留当前 owner/generation 的现存来源记录。真正的 Git 拉取在已有缓存对账之后
+  异步执行，认证初始化不等待它完成；后台异常被捕获记录，仍保留周期重试。
+  刷新复用来源锁与版本目录事务，慢仓库期间其它来源操作仍可能排队。
 - 当前组织的历史市场安装即使已指向当前 release，也须恢复遗漏的来源证明：有效批准与
   原始 manifest 仍匹配更新路由，且已完成旧迁移但缺包 SHA，或 `legacy-adopted` 记录与
   批准包 SHA 一致时，通过同一市场更新事务重新下载、校验并原位落位。仅补来源字段不能
@@ -1539,6 +1549,7 @@ topic 路由；产品层多端语义见
    同步 `FORGE_GUIDE` 并在 PR 说明；漏同步 = P1。
 8. 第 7 节的已知缺口是否被触及？触及是否一并修复或留了正式跟踪？
 9. 新增 IPC／推送是否需要远程／手机版？需要就登记 device-link 白名单与 topic 路由。
+10. **宿主能力五问准入闸（见[`host-capabilities-plan.md`](../host-capabilities-plan.md)）**：大方向是宿主能力逐步放开（最终目标为所有界面都可通过插件修改、所有信息都可通过插件获取），但所有新增／扩展宿主能力必须过五问——① 通用不变量是否收回宿主、业务特化是否留在插件；② 是否归位到 Tier 0（零权事实）／Tier 1（绑定在途 `callId` 或 `card-action` 的当前任务窄作用域）／Tier 2（全账号自主）而非往 `session_context` 临时塞补丁或超范围索权；③ 是否复用主干通道与 `@cindy/plugin-protocol` 正本、未新增平行 `*Slot.ts` 或领域专属 `data-ghost-*`；④ Desktop、Node Host（`apps/host`）、Mobile／远程行为是否明确并接入 `cindy.host.capabilities()`；⑤ 是否满足存量无感升级并同步协议与作者手册。
 
 最小验证入口：
 

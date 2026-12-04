@@ -459,3 +459,77 @@ it.each(['files', 'direct'] as const)('keeps %s transport separate and denies ca
   expect(result).toHaveBeenCalledWith(false);
   owner.dispose();
 });
+
+// Production crash CN-5C2Q-K2ZC / unit: forceQuit() destroys every BrowserWindow before
+// before-quit runs stopFilePeers(). Reading win.webContents on a destroyed BrowserWindow
+// throws TypeError("Object has been destroyed") in Electron. Existing tests only mock a
+// plain object property for webContents and never hit a destroyed/half-destroyed getter.
+// Minimal failure: win.isDestroyed() is true (or webContents getter throws) while contents
+// or dispose() is read.
+it('returns null from contents and disposes safely when BrowserWindow is already destroyed externally', async () => {
+  const failed = vi.fn();
+  const owner = new DesktopCaptureWindow(failed, 'files');
+  const ready = owner.start();
+  const win = fake.windows[0];
+  const valid = event(win);
+  owner.registered(valid);
+  await ready;
+
+  // Simulate forceQuit() destroying the native BrowserWindow before webContents 'destroyed' fires:
+  // Electron's native win.webContents getter synchronously throws TypeError("Object has been destroyed").
+  win.destroyed = true;
+  Object.defineProperty(win, 'webContents', {
+    configurable: true,
+    get() {
+      throw new TypeError('Object has been destroyed');
+    },
+  });
+
+  expect(() => owner.contents).not.toThrow();
+  expect(owner.contents).toBeNull();
+  expect(() => owner.assertSender(valid)).toThrow('PERMISSION_DENIED');
+
+  const finishDataTraffic = vi.fn();
+  expect(() => owner.dispose(finishDataTraffic)).not.toThrow();
+  expect(finishDataTraffic).not.toHaveBeenCalled();
+});
+
+it('handles a half-destroyed webContents getter during contents read and dispose, and detaches on closed', async () => {
+  const failed = vi.fn();
+  const owner = new DesktopCaptureWindow(failed, 'files');
+  const ready = owner.start();
+  const win = fake.windows[0];
+  owner.registered(event(win));
+  await ready;
+
+  // Half-destroyed native window: isDestroyed() still false, but webContents getter throws.
+  Object.defineProperty(win, 'webContents', {
+    configurable: true,
+    get() {
+      throw new TypeError('Object has been destroyed');
+    },
+  });
+  expect(owner.contents).toBeNull();
+
+  const finishDataTraffic = vi.fn();
+  const destroySpy = vi.spyOn(win, 'destroy').mockImplementation(() => {
+    win.destroyed = true;
+  });
+  expect(() => owner.dispose(finishDataTraffic)).not.toThrow();
+  expect(finishDataTraffic).not.toHaveBeenCalled();
+  expect(destroySpy).toHaveBeenCalledOnce();
+
+  // Separate owner: external BrowserWindow 'closed' detaches once even if webContents 'destroyed' follows.
+  const failedOnClose = vi.fn();
+  const next = new DesktopCaptureWindow(failedOnClose, 'files');
+  const nextReady = next.start();
+  const nextWin = fake.windows[1];
+  next.registered(event(nextWin));
+  await nextReady;
+
+  nextWin.destroyed = true;
+  nextWin.emit('closed');
+  nextWin.webContents.emit('destroyed');
+  expect(next.contents).toBeNull();
+  expect(failedOnClose).toHaveBeenCalledTimes(1);
+});

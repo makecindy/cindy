@@ -1,5 +1,6 @@
 import { withSessionRouteLock } from '../localDb/sessionRouteLock';
 import { formatTaskTopicTitle } from '@cindy/maker-shared/session-title';
+import { SESSION_CLOSED_MID_TURN_MESSAGE } from '@cindy/maker-core';
 import { imChannelDisplayName } from '../../shared/imMessageSource.js';
 import { createHookQuestionPublisher } from './questionPublisher';
 /**
@@ -85,6 +86,7 @@ import {
   CHANNEL_HISTORY_ATTACHMENT_TEXT_MAX_CHARS,
 } from '@cindy/slack-hook-protocol';
 import {
+  appendTelegramGroupPlainSignature,
   createTelegramMessageLifecycle,
   type StreamingProcessRecord,
   type TelegramMessageLifecycle,
@@ -383,8 +385,20 @@ export interface HookDispatcherDeps {
    * 可选: 为新建 hook 会话预建独立 git worktree(并发隔离 —— 每个
    * thread/会话一个 worktree, 多任务同时跑互不踩工作树)。失败时 dispatcher
    * 回退共享工作区目录, 不拒单(非 git 目录天然走回退)。
+   * `options.signal` 在服务端 `task.cancel`、账号切出或预建超时时触发，实现方应
+   * 将其透传给底层 worktree/git 调用以中止卡住的子进程。
    */
-  prepareWorktree?: (workingDir: string) => Promise<PrepareWorktreeResult>;
+  prepareWorktree?: (
+    workingDir: string,
+    options?: { signal?: AbortSignal },
+  ) => Promise<PrepareWorktreeResult>;
+  /**
+   * 单次 hook 预建 worktree 的兜底超时（毫秒，默认 120_000ms）。
+   * 正常超时取消走 `task.cancel` → signal 立即中止；本上限作为无 cancel 场景
+   * （如 `/new`、断连或漏 cancel）的最后防线，防止单个卡住的 git/multibox 进程
+   * 永久堵死全局 `worktreeChain`。
+   */
+  prepareWorktreeTimeoutMs?: number;
   /**
    * 可选: 为派发组装本地群上下文前缀(group-relay-v1 窗口, 生产为
    * groupWindow.buildGroupContextPrefix)。只影响发给 agent 的 prompt,
@@ -492,6 +506,13 @@ export interface HookDispatcherDeps {
    * 宣告该能力后经 provider.commands.set 下发。省略 = 不下发(服务端照旧用自己的)。
    */
   telegramCommandMenus?: () => TelegramCommandMenu[];
+  /**
+   * 可选: 解析官方共享 Bot 某条群 lane 当前已确认绑定的主人显示名(用于本端直发群聊消息署名)。
+   * 省略或未匹配到已确认绑定时返回 null，安全降级为不拼署名。
+   */
+  resolveOwnerDisplayName?: (connectionId: string, externalKey: string) => string | null;
+  /** 可选: 获取当前界面语言(用于群聊署名的中英文切换，省略按中文)。 */
+  getLocale?: () => string;
   log: { info(msg: string): void; warn(msg: string): void };
 }
 
@@ -627,6 +648,7 @@ function hookFailureReasonForLog(
   }
   if (CODEX_RECONNECT_STALLED_MESSAGE_RE.test(message)) return 'codex_reconnect_stalled';
   if (UPSTREAM_IDLE_TIMEOUT_MESSAGE_RE.test(message)) return 'upstream_response_idle_timeout';
+  if (message.startsWith(SESSION_CLOSED_MID_TURN_MESSAGE)) return 'session_closed_mid_turn';
   if (!message.startsWith(HOOK_ROUTE_UNAVAILABLE_PREFIX)) return 'unclassified';
   return message.replace(/\s+/g, ' ').slice(0, 300);
 }
@@ -692,6 +714,8 @@ export function normalizeTaskSource(source: TaskSource): TaskSource {
     author: entry.author.slice(0, SOURCE_THREAD_AUTHOR_MAX),
     text: entry.text.slice(0, SOURCE_THREAD_TEXT_MAX),
     ...(entry.isBot === true ? { isBot: true } : {}),
+    ...(entry.ownerPrincipalId !== undefined ? { ownerPrincipalId: entry.ownerPrincipalId.slice(0, SOURCE_THREAD_AUTHOR_MAX) } : {}),
+    ...(entry.ownerName !== undefined ? { ownerName: entry.ownerName.slice(0, SOURCE_THREAD_AUTHOR_MAX) } : {}),
   }));
 
   return {
@@ -843,6 +867,8 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     subscribeUiTurnUndispatched,
     accountInitiallyActive,
     telegramCommandMenus,
+    resolveOwnerDisplayName,
+    getLocale,
     log,
   } = deps;
 
@@ -850,29 +876,150 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
    * worktree 预建全局串行链: 不同 externalKey 的新建会并发到达(keyChains 只按
    * key 串行), 同时建两个 worktree 会在 suggestName 上撞名(竞态取同一个名字,
    * 后者建分支失败)。预建本身是秒级操作, 全局串行的吞吐代价可忽略。
+   * 支持调用方 AbortSignal（`task.cancel` / 切账号 / 销毁）与硬超时兜底，
+   * 避免单个挂死的 git/multibox 子进程永久堵死所有官方 IM 渠道的新任务。
    */
+  const DEFAULT_PREPARE_WORKTREE_TIMEOUT_MS = 120_000;
   let worktreeChain: Promise<void> = Promise.resolve();
-  function prepareWorktreeSerial(workingDir: string): Promise<PrepareWorktreeResult> {
+  function prepareWorktreeSerial(
+    workingDir: string,
+    signal?: AbortSignal,
+  ): Promise<PrepareWorktreeResult> {
     const fn = prepareWorktree;
     if (!fn) return Promise.resolve({ ok: false, message: 'prepareWorktree not configured' });
-    const result = worktreeChain.then(
-      () => fn(workingDir),
-      () => fn(workingDir),
-    );
-    worktreeChain = result.then(
-      () => undefined,
-      () => undefined,
-    );
-    return result;
+    if (signal?.aborted) {
+      return Promise.resolve({ ok: false, message: 'Worktree creation aborted' });
+    }
+    const timeoutMs = deps.prepareWorktreeTimeoutMs ?? DEFAULT_PREPARE_WORKTREE_TIMEOUT_MS;
+    const prev = worktreeChain;
+    let release!: () => void;
+    worktreeChain = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+
+    return new Promise<PrepareWorktreeResult>((resolveOuter) => {
+      let outerSettled = false;
+      let started = false;
+      const resolveOnce = (result: PrepareWorktreeResult) => {
+        if (outerSettled) {
+          if (result.ok) void result.cleanup().catch(() => undefined);
+          return;
+        }
+        outerSettled = true;
+        resolveOuter(result);
+      };
+
+      const onQueuedAbort = () => {
+        if (started) return;
+        resolveOnce({ ok: false, message: 'Worktree creation aborted' });
+      };
+      signal?.addEventListener('abort', onQueuedAbort, { once: true });
+
+      const runSlot = () => {
+        signal?.removeEventListener('abort', onQueuedAbort);
+        if (signal?.aborted) {
+          release();
+          resolveOnce({ ok: false, message: 'Worktree creation aborted' });
+          return;
+        }
+        started = true;
+        const attemptController = new AbortController();
+        let timedOut = false;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        let detachTimer: ReturnType<typeof setTimeout> | undefined;
+        let slotSettled = false;
+
+        const finishSlot = (result: PrepareWorktreeResult) => {
+          if (slotSettled) {
+            // 脱离后晚到成功：立即回收，避免孤儿 worktree 泄漏。
+            if (result.ok) void result.cleanup().catch(() => undefined);
+            return;
+          }
+          slotSettled = true;
+          if (timer !== undefined) clearTimeout(timer);
+          if (detachTimer !== undefined) clearTimeout(detachTimer);
+          signal?.removeEventListener('abort', onActiveAbort);
+          release();
+          resolveOnce(result);
+        };
+
+        // gitExec 收到 abort 后在 KILL_CLEANUP_BUDGET_MS(3s) 内收口并清干净进程组；
+        // 宽限 5s（或短超时测试里的较小值）兜底不尊重 signal 的违约实现，防止链永久卡死。
+        const armDetachGrace = (message: string) => {
+          if (detachTimer !== undefined || slotSettled) return;
+          const graceMs = timeoutMs > 0 && Number.isFinite(timeoutMs)
+            ? Math.min(5_000, Math.max(50, timeoutMs))
+            : 5_000;
+          detachTimer = setTimeout(() => {
+            finishSlot({ ok: false, message });
+          }, graceMs);
+          detachTimer.unref?.();
+        };
+
+        const onActiveAbort = () => {
+          attemptController.abort(signal?.reason ?? new Error('Worktree creation aborted'));
+          armDetachGrace('Worktree creation aborted');
+        };
+        signal?.addEventListener('abort', onActiveAbort, { once: true });
+
+        if (timeoutMs > 0 && Number.isFinite(timeoutMs)) {
+          timer = setTimeout(() => {
+            timedOut = true;
+            const msg = `Worktree creation timed out after ${timeoutMs}ms`;
+            attemptController.abort(new Error(msg));
+            armDetachGrace(msg);
+          }, timeoutMs);
+          timer.unref?.();
+        }
+
+        let callPromise: Promise<PrepareWorktreeResult>;
+        try {
+          callPromise = fn(workingDir, { signal: attemptController.signal });
+        } catch (err) {
+          finishSlot({ ok: false, message: err instanceof Error ? err.message : String(err) });
+          return;
+        }
+        callPromise.then(
+          (res) => {
+            if (timedOut && !res.ok) {
+              finishSlot({ ok: false, message: `Worktree creation timed out after ${timeoutMs}ms` });
+              return;
+            }
+            finishSlot(res);
+          },
+          (err) => {
+            if (timedOut) {
+              finishSlot({ ok: false, message: `Worktree creation timed out after ${timeoutMs}ms` });
+              return;
+            }
+            finishSlot({ ok: false, message: err instanceof Error ? err.message : String(err) });
+          },
+        );
+      };
+
+      prev.then(runSlot, runSlot);
+    });
   }
 
-  /** (connectionId, requestId) -> 已回放的 ack(快速幂等表, 进程内)。 */
-  const ackHistory = new Map<string, TaskAckPayload>();
+  /** (connectionId, requestId) -> 可回放的 ack；null 表示在回 ack 前已取消，重投静默忽略。 */
+  const ackHistory = new Map<string, TaskAckPayload | null>();
   /** 幂等表容量上限: 超出淘汰最老条目(Map 迭代序即插入序), 防长驻进程无界增长。 */
   const MAX_ACK_HISTORY = 2000;
   /** 正在处理(尚未回 ack)的请求 —— 同 requestId 在此窗口内重投直接忽略,
    *  首条处理完的 ack 就是应答(封掉 in-flight 幂等窗口)。 */
   const inflightRequests = new Set<string>();
+  /**
+   * 正在预备阶段（拉群上下文 / resolveTarget / 预建 worktree / 等会话受理）的请求，
+   * 尚未移交到 `queues` 或 `runningByRequest`。收到 `task.cancel`、切账号或关闭时
+   * 立即 abort 并标记取消，既中止卡住的 worktree 预建、释放 `worktreeChain`，也防止
+   * 已取消请求在慢操作结束后原地复活启动会话。
+   */
+  interface InflightAdmission {
+    connectionId: string;
+    controller: AbortController;
+    cancelled: boolean;
+  }
+  const inflightAdmissions = new Map<string, InflightAdmission>();
   /**
    * 按 (connectionId, externalKey) 串行化会话定位与入队:
    * resolveTarget 内有 await(inspect), 同 key 两条 dispatch 并发穿插会双双
@@ -1115,10 +1262,16 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       channel === 'feishu' ? HOOK_FEATURE_FEISHU_FINAL_OPS : HOOK_FEATURE_TELEGRAM_FINAL_OPS;
     const ensureCarrier = (): OfficialTelegramTurnCarrier => {
       if (!carrier) {
+        const directMessage = deriveLaneKind(externalKey) === 'dm';
+        const ownerName = directMessage ? null : (resolveOwnerDisplayName?.(connectionId, externalKey) ?? null);
+        const locale = getLocale?.();
         const common = {
           connectionId,
           requestId,
           externalKey,
+          directMessage,
+          ownerName,
+          ...(locale !== undefined ? { locale } : {}),
           getSend: () => sendForGeneration(connectionId, accountGeneration),
           router: telegramOpRouter,
           log,
@@ -1126,10 +1279,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         carrier =
           channel === 'feishu'
             ? createOfficialFeishuTurnCarrier(common)
-            : createOfficialTelegramTurnCarrier({
-                ...common,
-                directMessage: deriveLaneKind(externalKey) === 'dm',
-              });
+            : createOfficialTelegramTurnCarrier(common);
         activeTurnCarriers.add(carrier);
       }
       return carrier;
@@ -1594,14 +1744,18 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     log.warn(`turn.end buffered (connection offline): ${connectionId}`);
   }
 
-  function cacheAck(connectionId: string, ack: TaskAckPayload): void {
-    const key = ackKey(connectionId, ack.requestId);
+  function rememberAck(key: string, ack: TaskAckPayload | null): void {
     ackHistory.set(key, ack);
-    inflightRequests.delete(key);
     if (ackHistory.size > MAX_ACK_HISTORY) {
       const oldest = ackHistory.keys().next().value;
       if (oldest !== undefined) ackHistory.delete(oldest);
     }
+  }
+
+  function cacheAck(connectionId: string, ack: TaskAckPayload): void {
+    const key = ackKey(connectionId, ack.requestId);
+    rememberAck(key, ack);
+    inflightRequests.delete(key);
   }
 
   /**
@@ -2064,10 +2218,17 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       (cards ?? legacyCards).close(interactionId, reason);
     };
 
+    const isDirectMessage = deriveLaneKind(task.externalKey) === 'dm';
+    const groupOwnerName = isDirectMessage
+      ? null
+      : (resolveOwnerDisplayName?.(task.connectionId, task.externalKey) ?? null);
     const notices = task.run.source?.im === 'telegram'
       && telegramOpsNegotiated(task.connectionId, HOOK_FEATURE_TELEGRAM_QUESTION_OPS) === true
       ? createTelegramNoticePublisher({
           connectionId: task.connectionId, requestId: task.requestId, externalKey: task.externalKey,
+          directMessage: isDirectMessage,
+          ownerName: groupOwnerName,
+          ...(getLocale ? { locale: getLocale() } : {}),
           router: telegramOpRouter,
           register: (id, click) => {
             questionActions.set(id, { connectionId: task.connectionId,
@@ -2158,9 +2319,12 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
                 timer.unref?.();
                 recoveryDeliveries.set(opId, settle);
                 try {
+                  const outboundText = groupOwnerName
+                    ? appendTelegramGroupPlainSignature(text, groupOwnerName, getLocale?.())
+                    : text;
                   if (!send(makeMessageOp({ opId,
                     scope: { externalKey: task.run.origin.externalKey },
-                    action: { kind: 'send', text, tier: 'plain' },
+                    action: { kind: 'send', text: outboundText, tier: 'plain' },
                   }))) settle(false);
                 } catch { settle(false); }
               });
@@ -2202,9 +2366,27 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       return;
     }
     // 取消收口: 无论 abort 后 runner 以 ok 还是 error 收口, 对上游统一
-    // 报 cancelled(用户按下的是"停止", 中断导致的 error 不是真错误)
+    // 报 cancelled(用户按下的是"停止", 中断导致的 error 不是真错误)。
+    // 另外, 若桌面端在排队/执行期间归档或删除了该会话导致 session_closed_mid_turn,
+    // 同样按取消收口, 避免往群里报英文内部错误「任务失败：Session closed...」。
     const wasCancelled = cancelRequested.delete(requestKey);
-    const status: 'ok' | 'error' | 'cancelled' = wasCancelled ? 'cancelled' : outcome.status;
+    let closedByArchiveOrDelete = false;
+    if (
+      !wasCancelled &&
+      outcome.status === 'error' &&
+      outcome.errorMessage?.startsWith(SESSION_CLOSED_MID_TURN_MESSAGE)
+    ) {
+      try {
+        const info = await runner.inspect(sessionId);
+        if (!info || !info.usable) {
+          closedByArchiveOrDelete = true;
+        }
+      } catch {
+        // fail closed: 无法核实会话状态时保留原始 error
+      }
+    }
+    const status: 'ok' | 'error' | 'cancelled' =
+      wasCancelled || closedByArchiveOrDelete ? 'cancelled' : outcome.status;
     // 协议约束: error 必须带非空 errorMessage, ok / cancelled 必须为 null
     const isError = status === 'error';
     if (isError) {
@@ -2444,9 +2626,11 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     config: HookConnectionConfig,
     payload: TaskDispatchPayload,
     generation: number,
+    signal?: AbortSignal,
   ): Promise<
     | { run: HookRunRequest; cleanupWorktree?: () => Promise<void> }
     | { reject: TaskRejectReason }
+    | { cancelled: true }
   > {
     // options 四元组原样透传给 runner —— 空值由 runner 按桌面端草稿默认落值
     // (取值链: Slack 按目录偏好 > 草稿默认, 权限缺省 bypass; 见
@@ -2468,6 +2652,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         return { reject: 'disabled' };
       }
       const target = await deps.resolveCompanionTarget(config.companionBotId, payload.externalKey, payload.source.userText, provider);
+      if (signal?.aborted) return { cancelled: true };
       if (!isCurrentGeneration(generation)
         || getConnection(connectionId)?.companionBotId !== config.companionBotId) {
         return { reject: 'disabled' };
@@ -2529,14 +2714,15 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     ) => {
       if (sessionId !== namespacedBound || !deps.restoreArchivedSession) return runner.inspect(sessionId);
       const canRestoreIn = (dir: string | null) =>
-        isCurrentGeneration(generation) && getConnection(connectionId)?.enabled === true && dirAllowed(dir);
+        !signal?.aborted && isCurrentGeneration(generation) && getConnection(connectionId)?.enabled === true && dirAllowed(dir);
       // Done cleanup holds this same lock until its directory reclamation finishes.
       // Inspect and restore together so a pre-cleanup stat cannot revive a removed worktree.
       return withSessionRouteLock(sessionId, async () => {
+        if (signal?.aborted) return null;
         const info = await runner.inspect(sessionId, canRestoreIn);
         if (info?.companionOwned || !info?.resumableArchive || !canRestoreIn(info.workingDir)) return info;
         await deps.restoreArchivedSession!(sessionId, { routeLockHeld: true });
-        return isCurrentGeneration(generation) ? runner.inspect(sessionId) : null;
+        return !signal?.aborted && isCurrentGeneration(generation) ? runner.inspect(sessionId) : null;
       });
     };
     const trackedReplacement = staleTakeoverReplacements.get(laneKey);
@@ -2548,6 +2734,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     // 接管路径: server 显式指定已有 session(对话会话同样可接管)
     if (payload.sessionId !== null) {
       const info = await inspectForMessage(payload.sessionId, (dir) => inWhitelistNow(dir) || inDialogueRoot(dir));
+      if (signal?.aborted) return { cancelled: true };
       if (!isCurrentGeneration(generation)) return { reject: 'disabled' };
       if (info?.companionOwned) return { reject: 'workspace_not_allowed' };
       if (info !== null) awaitingPersist.delete(payload.sessionId);
@@ -2727,9 +2914,17 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     };
     if ((!forceNew || reusesTrackedReplacement) && bound) {
       const info = await inspectForMessage(bound, inRequestedProject);
+      if (signal?.aborted) return { cancelled: true };
       if (!isCurrentGeneration(generation)) return { reject: 'disabled' };
       // 查得到 = 已落库, 此后一律走映射校验
-      if (info?.companionOwned) return { reject: 'workspace_not_allowed' };
+      /**
+       * 绑定指向伙伴私有任务(这条连接曾交给伙伴、之后收回时留下的旧绑定): 普通渠道
+       * 不能进那个任务, 但也不能拒单 —— 绑定不会自己消失, 拒单会让这条会话线此后每条
+       * 消息都被拒。按「绑定失效」处理: 断开绑定, 下面在点名的项目里静默新建; 既不
+       * 复用伙伴任务, 也不把它当交接来源去读它的历史。显式接管(payload.sessionId)
+       * 仍在上面拒绝。
+       */
+      const boundToCompanion = info?.companionOwned === true;
       if (info !== null) awaitingPersist.delete(bound);
       /**
        * 免检窗口里那个会话建在哪 —— 必须拿它跟**当前**映射再比一次: 会话还没
@@ -2798,7 +2993,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
        * 映射 = 断开绑定, 静默换新对话。
        * 在映射**内**换目录仍然无感跟随, 因为那本就在边界内。
        */
-      if (usable && inAllowedRoot) {
+      if (usable && inAllowedRoot && !boundToCompanion) {
         const workingDir = info!.workingDir!;
         migrateLegacyBinding();
         return {
@@ -2825,14 +3020,18 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       if (!forceNew) {
         // 当前 lane 自己的失效绑定可以作为交接来源。legacy namespace 可能来自
         // 另一账号，只允许迁移可用且仍在映射内的任务，绝不从失效 legacy 读历史。
-        if (!info?.usable && bound === namespacedBound) {
+        if (!info?.usable && !boundToCompanion && bound === namespacedBound) {
           replacementOfSessionId = bound;
           replacementPrompt = latestPromptBySession.get(bound) ?? null;
         }
       }
       log.info(
         `hook binding for ${payload.externalKey} dropped: session ${bound} ${
-          info?.usable ? 'is not in the requested project' : 'is gone or archived'
+          boundToCompanion
+            ? 'belongs to a teammate'
+            : info?.usable
+              ? 'is not in the requested project'
+              : 'is gone or archived'
         }`,
       );
     }
@@ -2844,6 +3043,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     // 重校验(inWhitelist(info.workingDir))会拒掉它, 导致同 key 每条消息都
     // 重新建会话 —— 别名映射到仓库子目录时 worktree 建在仓库根下就会越界,
     // 这种配置直接回退共享目录。
+    if (signal?.aborted) return { cancelled: true };
     let sessionId: string = randomUUID();
     let runDir: string;
     if (isChat) {
@@ -2851,6 +3051,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       // 天然无并发踩踏, 不做 worktree 预建
       runDir = await dialogue!.allocateDir(sessionId);
       if (!isCurrentGeneration(generation)) return { reject: 'disabled' };
+      if (signal?.aborted) return { cancelled: true };
       log.info(`hook chat session ${sessionId} gets dialogue dir: ${runDir}`);
     } else {
       runDir = dir as string;
@@ -2858,10 +3059,14 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     /** 预建成功的 worktree 回收句柄, 随任务带下去(见 PendingTask.cleanupWorktree)。 */
     let cleanupWorktree: (() => Promise<void>) | undefined;
     if (prepareWorktree && !isChat && dir !== undefined) {
-      const prep = await prepareWorktreeSerial(dir);
+      const prep = await prepareWorktreeSerial(dir, signal);
       if (!isCurrentGeneration(generation)) {
         if (prep.ok) await prep.cleanup().catch(() => undefined);
         return { reject: 'disabled' };
+      }
+      if (signal?.aborted) {
+        if (prep.ok) await prep.cleanup().catch(() => undefined);
+        return { cancelled: true };
       }
       if (prep.ok && isPathWithin(dir, prep.path)) {
         sessionId = prep.sessionId;
@@ -3032,10 +3237,10 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       return;
     }
 
-    // 幂等: 已回过 ack 的重投只回放, 不重跑
+    // 幂等: 已回过 ack 的重投只回放；回 ack 前已取消的重投静默忽略。
     const replay = ackHistory.get(rKey);
-    if (replay) {
-      send(makeTaskAck(replay));
+    if (replay !== undefined) {
+      if (replay !== null) send(makeTaskAck(replay));
       return;
     }
     // in-flight 窗口(首条还没回 ack)内的重投直接忽略 —— 首条处理完的 ack
@@ -3049,9 +3254,34 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       return;
     }
 
+    const admission: InflightAdmission = {
+      connectionId,
+      controller: new AbortController(),
+      cancelled: false,
+    };
+    inflightAdmissions.set(rKey, admission);
+
     // 同 key 串行化(见 keyChains 注释) —— 定位+入队作为一个原子段执行
     serializeByKey(`${connectionId} ${payload.externalKey}`, async () => {
+      let resolvedToClean: {
+        sessionId: string;
+        isNew: boolean;
+        cleanupWorktree?: () => Promise<void>;
+      } | null = null;
+      const cleanupCancelledNewTarget = async () => {
+        const target = resolvedToClean;
+        resolvedToClean = null;
+        if (!target) return;
+        if (target.isNew) {
+          if (bindings.get(connectionId, payload.externalKey) === target.sessionId) {
+            bindings.remove(connectionId, payload.externalKey);
+          }
+          awaitingPersist.delete(target.sessionId);
+        }
+        await target.cleanupWorktree?.().catch(() => undefined);
+      };
       try {
+        if (!isCurrentGeneration(admittedGeneration) || admission.cancelled) return;
         let contextPrefix = '';
         let contextDisplayGroupPrefix = '';
         let groupMessageCount: number | undefined;
@@ -3060,6 +3290,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         if (buildContextPrefix) {
           try {
             const assembly = await buildContextPrefix(dispatchPayload);
+            if (!isCurrentGeneration(admittedGeneration) || admission.cancelled) return;
             contextPrefix = assembly.prefix;
             contextDisplayGroupPrefix = assembly.prefix;
             groupMessageCount = assembly.messageCount;
@@ -3068,14 +3299,14 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
               const collected = await collectGroupHistoryImages(
                 dispatchPayload,
                 assembly,
-                () => isCurrentGeneration(admittedGeneration),
+                () => isCurrentGeneration(admittedGeneration) && !admission.cancelled,
               ).catch((error) => {
                 log.warn(
                   `official group history images failed, dispatching without them: ${String(error)}`,
                 );
                 return { images: [], unavailable: [] };
               });
-              if (!isCurrentGeneration(admittedGeneration)) return;
+              if (!isCurrentGeneration(admittedGeneration) || admission.cancelled) return;
               if (collected.images.length > 0) {
                 contextImages = collected.images;
               }
@@ -3097,20 +3328,39 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
             log.warn(`group context prefix failed, dispatching without it: ${String(error)}`);
           }
         }
+        if (!isCurrentGeneration(admittedGeneration) || admission.cancelled) return;
         const resolved = await resolveTarget(
           connectionId,
           config,
           dispatchPayload,
           admittedGeneration,
+          admission.controller.signal,
         );
         // Account shutdown may complete while inspect/worktree preparation is
         // awaiting.  Suppress both the stale ack and every downstream write.
-        if (!isCurrentGeneration(admittedGeneration)) return;
+        if (!isCurrentGeneration(admittedGeneration)) {
+          if ('run' in resolved && resolved.cleanupWorktree) {
+            await resolved.cleanupWorktree().catch(() => undefined);
+          }
+          return;
+        }
+        if ('cancelled' in resolved) return;
         if ('reject' in resolved) {
+          if (admission.cancelled) return;
+          inflightAdmissions.delete(rKey);
           reply(connectionId, send, rejected(payload.requestId, resolved.reject));
           log.info(
             `dispatch rejected (${resolved.reject}): conn=${connectionId} requestId=${payload.requestId}`,
           );
+          return;
+        }
+        resolvedToClean = {
+          sessionId: resolved.run.sessionId,
+          isNew: resolved.run.isNew,
+          cleanupWorktree: resolved.cleanupWorktree,
+        };
+        if (admission.cancelled) {
+          await cleanupCancelledNewTarget();
           return;
         }
         const groupHistoryAccess = groupHistoryAccessForExternalKey(payload.externalKey);
@@ -3144,11 +3394,20 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         };
         const sessionId = resolved.run.sessionId;
         await serializeSessionAdmission(sessionId, async () => {
-          if (!isCurrentGeneration(admittedGeneration)) return;
+          if (!isCurrentGeneration(admittedGeneration)) {
+            await cleanupCancelledNewTarget();
+            return;
+          }
+          if (admission.cancelled) {
+            await cleanupCancelledNewTarget();
+            return;
+          }
           const initialQueue = queues.get(sessionId) ?? [];
           const initiallyBusy =
             running.has(sessionId) || runner.isBusy(sessionId) || initialQueue.length > 0;
           if (initiallyBusy && initialQueue.length >= MAX_QUEUE_PER_SESSION) {
+            await cleanupCancelledNewTarget();
+            inflightAdmissions.delete(rKey);
             reply(connectionId, send, rejected(payload.requestId, 'invalid'));
             log.warn(`dispatch queue overflow: session=${sessionId}`);
             return;
@@ -3171,6 +3430,8 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
             rememberSessionPrompt(sessionId, task.run.prompt);
             queue.push(task);
             queues.set(sessionId, queue);
+            resolvedToClean = null;
+            inflightAdmissions.delete(rKey);
             reply(connectionId, send, ack);
             // 排队也要给 👀: 用户看到的是「消息发出去了但没人理」, 分不清是在
             // 排队还是丢了。表情只在**进队列这一刻**发一次 —— 出队启动走的是
@@ -3192,14 +3453,23 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
           };
           const task: PendingTask = { ...taskBase, ack };
           rememberSessionPrompt(sessionId, task.run.prompt);
+          resolvedToClean = null;
+          inflightAdmissions.delete(rKey);
           reply(connectionId, send, ack);
           ackReactions.onAccepted(ackTaskOf(task), send);
           startExecution(task);
         });
       } catch (err) {
-        if (!isCurrentGeneration(admittedGeneration)) return;
+        await cleanupCancelledNewTarget();
+        if (!isCurrentGeneration(admittedGeneration) || admission.cancelled) return;
         log.warn(`handleDispatch failed: ${err instanceof Error ? err.message : String(err)}`);
+        inflightAdmissions.delete(rKey);
         reply(connectionId, send, rejected(payload.requestId, 'invalid'));
+      } finally {
+        if (inflightAdmissions.get(rKey) === admission) {
+          inflightAdmissions.delete(rKey);
+        }
+        inflightRequests.delete(rKey);
       }
     });
   }
@@ -3282,6 +3552,10 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       // 命中, 但留着会让 supportsReopen 对"同名连接"给出上一个账号的答案。
       serverFeatures.clear();
       xMediaRelay.failAll();
+      for (const admission of inflightAdmissions.values()) {
+        admission.cancelled = true;
+        admission.controller.abort(new Error('hook account deactivated'));
+      }
       for (const entry of runningByRequest.values()) {
         entry.relayAbort?.abort();
         entry.cancelAbort?.abort();
@@ -3315,6 +3589,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
 
         ackHistory.clear();
         inflightRequests.clear();
+        inflightAdmissions.clear();
         running.clear();
         runningByRequest.clear();
         pendingGroupAdmissions.clear();
@@ -3438,6 +3713,9 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
               },
               admittedGeneration,
             );
+            if ('cancelled' in resolved) {
+              throw new Error('session creation cancelled');
+            }
             if ('reject' in resolved) {
               throw new Error(`session creation rejected: ${resolved.reject}`);
             }
@@ -3588,7 +3866,18 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         }
         return;
       }
-      // 3) 未知 / 已收口: 静默(server 侧幂等)
+      // 3) 预备中的(拉群上下文 / resolveTarget / 预建 worktree 尚未回 ack):
+      //    立即标记取消并 abort signal, 中止卡住的 worktree 预建、释放 worktreeChain,
+      //    并防止该请求在慢操作结束后原地复活启动会话。
+      const admission = inflightAdmissions.get(requestKey);
+      if (admission !== undefined && admission.connectionId === connectionId) {
+        admission.cancelled = true;
+        rememberAck(requestKey, null);
+        admission.controller.abort(new Error('hook task cancelled'));
+        log.info(`hook task ${requestId} cancelled while preparing`);
+        return;
+      }
+      // 4) 未知 / 已收口: 静默(server 侧幂等)
       log.info(`hook cancel for unknown/finished requestId ${requestId}, ignored`);
     },
     onDisconnected(connectionId) {
@@ -3641,6 +3930,11 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       latestPromptBySession.clear();
       serverFeatures.clear();
       xMediaRelay.failAll();
+      for (const admission of inflightAdmissions.values()) {
+        admission.cancelled = true;
+        admission.controller.abort(new Error('hook dispatcher disposed'));
+      }
+      inflightAdmissions.clear();
       for (const entry of runningByRequest.values()) {
         entry.relayAbort?.abort();
         entry.cancelAbort?.abort();
