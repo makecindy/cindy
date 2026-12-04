@@ -650,7 +650,7 @@ importers:
         specifier: ^9.1.0
         version: 9.1.2(eslint@9.39.5(jiti@1.21.7))
       fast-check:
-        specifier: 4.11.0
+        specifier: ^4.11.0
         version: 4.11.0
       jsdom:
         specifier: ^29.1.1
@@ -1091,6 +1091,9 @@ importers:
       eslint:
         specifier: ^9.0.0
         version: 9.39.5(jiti@2.7.0)
+      fast-check:
+        specifier: ^4.11.0
+        version: 4.11.0
       selfsigned:
         specifier: ^5.5.0
         version: 5.5.0
@@ -1376,6 +1379,9 @@ importers:
       eslint:
         specifier: ^9.0.0
         version: 9.39.5(jiti@2.7.0)
+      fast-check:
+        specifier: ^4.11.0
+        version: 4.11.0
       typescript:
         specifier: ^5.7.0
         version: 5.9.3
@@ -1594,7 +1600,7 @@ importers:
         specifier: ^9.0.0
         version: 9.39.5(jiti@2.7.0)
       fast-check:
-        specifier: 4.11.0
+        specifier: ^4.11.0
         version: 4.11.0
       typescript:
         specifier: ^5.7.0
@@ -1624,6 +1630,9 @@ importers:
       eslint:
         specifier: ^9.0.0
         version: 9.39.5(jiti@2.7.0)
+      fast-check:
+        specifier: ^4.11.0
+        version: 4.11.0
       typescript:
         specifier: ^5.7.0
         version: 5.9.3
