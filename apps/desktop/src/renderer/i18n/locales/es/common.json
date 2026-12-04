@@ -16496,8 +16496,8 @@
       "cancel": "Cancelar"
     },
     "pendingQueue": {
-      "steerAll": "Insertar todos",
-      "steerAllHint": "Enviar los mensajes de la cola al turno actual sin interrumpir el trabajo",
+      "steerAll": "Insertar todos los mensajes de tareas",
+      "steerAllHint": "Insertar los mensajes en cola de otras tareas en el turno actual sin interrumpir el trabajo en curso",
       "steerAllIncluded": "Insertar en este turno ({{count}})",
       "steerAllExcluded": "Mantener en cola ({{count}})",
       "steerAllConfirm": "Insertar {{count}} mensajes",

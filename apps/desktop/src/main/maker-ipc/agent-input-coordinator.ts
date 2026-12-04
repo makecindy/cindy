@@ -3030,10 +3030,9 @@ export class AgentInputCoordinator {
   private queueSteerReason(sessionId: string, state: SessionInputState, item: AgentInputQueuedMessage, ownSteer = false): QueueSteerExclusion | null {
     const index = state.pendingQueue.indexOf(item);
     const heldIndex = state.pendingQueue.findIndex((row) => row.held);
-    if (index < 0) return 'unavailable';
+    if (index < 0 || item.origin?.kind !== 'session') return 'unavailable';
     if (item.originalSyntheticTrigger || syntheticTriggerKind(item.text) || item.autoResume || isHiddenPendingQueueClientId(item.clientId)) return 'synthetic';
     if (heldIndex >= 0 && index >= heldIndex) return 'held';
-    if (item.origin?.kind === 'scheduler') return 'scheduler';
     if (item.sourcePlugin?.pluginId) return 'plugin';
     if (item.botTaskCoordination) return 'coordination';
     if (state.queueEditLocks.includes(item.clientId)) return 'editing';
@@ -3044,12 +3043,19 @@ export class AgentInputCoordinator {
     if (active && (item.model !== active.model || item.effort !== active.effort
       || !samePermission(item.permissionMode, active.permissionMode)
       || !samePermission(item.createOpts.permissionMode, active.createOpts.permissionMode) || item.workingDir !== active.workingDir
-      // A first turn receives its SDK resume identity during execution. It is
-      // an identity, not a model/permission choice made by the sender.
-      || !isDeepStrictEqual(
-        { ...item.createOpts, resumeSessionId: undefined, permissionMode: undefined },
-        { ...active.createOpts, resumeSessionId: undefined, permissionMode: undefined },
-      )
+      // send_to_session rows are built by the host from the target task, not
+      // by the composer. Compare execution settings, not optional bootstrap
+      // fields (system prompt, memory, display mode, SDK session identity).
+      || item.createOpts.agentKind !== active.createOpts.agentKind
+      || item.createOpts.model !== active.createOpts.model
+      || item.createOpts.workingDir !== active.createOpts.workingDir
+      || (item.createOpts.providerId ?? null) !== (active.createOpts.providerId ?? null)
+      || (item.createOpts.agentDeviceId ?? null) !== (active.createOpts.agentDeviceId ?? null)
+      || (item.createOpts.remoteHostId ?? null) !== (active.createOpts.remoteHostId ?? null)
+      || (item.createOpts.orcaRole ?? null) !== (active.createOpts.orcaRole ?? null)
+      || (item.createOpts.fastMode ?? false) !== (active.createOpts.fastMode ?? false)
+      || (item.createOpts.planMode ?? false) !== (active.createOpts.planMode ?? false)
+      || !isDeepStrictEqual(item.createOpts.vendorOptions, active.createOpts.vendorOptions)
       || !isDeepStrictEqual(item.vendorOptions, active.vendorOptions))) return 'settings';
 
     // Direct Orca/other-task sends can own a live vendor turn without a
@@ -3121,7 +3127,7 @@ export class AgentInputCoordinator {
       ? JSON.stringify([this.projectionHost, state.generation, instanceId, generation]) : null;
     return {
       token,
-      rows: state.pendingQueue.filter((row) => !isHiddenPendingQueueClientId(row.clientId)).map((row) => ({
+      rows: state.pendingQueue.filter((row) => row.origin?.kind === 'session' && !isHiddenPendingQueueClientId(row.clientId)).map((row) => ({
         clientId: row.clientId,
         reason: this.queueSteerReason(sessionId, state, row) ?? (token ? null : 'unavailable'),
       })),
@@ -3154,7 +3160,7 @@ export class AgentInputCoordinator {
     const turnGeneration = this.deps.getTurnGeneration?.(sessionId);
     let steered = 0;
     if (!session || turnGeneration == null || token !== this.queueSteerPreview(sessionId, state).token
-      || this.queueSteerInFlight.has(sessionId)) return { steered, remaining: targets.size };
+      || this.queueSteerInFlight.has(sessionId) || ordered.some(item => item.origin?.kind !== 'session')) return { steered, remaining: targets.size };
     // No mutation until every requested row passes the shared-task author check.
     for (const item of ordered) assertSharedTaskQueueMutation(sharedTask, sessionId, 'input.edit', item);
     this.queueSteerInFlight.add(sessionId);

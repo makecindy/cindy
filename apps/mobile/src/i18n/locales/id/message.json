@@ -369,8 +369,8 @@
     "annotateImageUnavailable": "Anotasi gambar (belum tersedia)"
   },
   "queue": {
-    "steerAll": "Sisipkan semua",
-    "steerAllHint": "Kirim pesan antrean ke giliran saat ini tanpa mengganggu pekerjaan",
+    "steerAll": "Sisipkan semua pesan tugas",
+    "steerAllHint": "Sisipkan pesan antrean dari tugas lain ke giliran saat ini tanpa mengganggu pekerjaan yang sedang berlangsung",
     "steerAllIncluded": "Sisipkan ke giliran ini ({{count}})",
     "steerAllExcluded": "Tetap dalam antrean ({{count}})",
     "steerAllConfirm": "Sisipkan {{count}} pesan",

@@ -369,8 +369,8 @@
     "annotateImageUnavailable": "Anotar imagem (indisponível)"
   },
   "queue": {
-    "steerAll": "Inserir todos",
-    "steerAllHint": "Enviar as mensagens da fila para o turno atual sem interromper o trabalho",
+    "steerAll": "Inserir todas as mensagens de tarefas",
+    "steerAllHint": "Inserir as mensagens em fila de outras tarefas no turno atual sem interromper o trabalho em andamento",
     "steerAllIncluded": "Inserir neste turno ({{count}})",
     "steerAllExcluded": "Manter na fila ({{count}})",
     "steerAllConfirm": "Inserir {{count}} mensagens",

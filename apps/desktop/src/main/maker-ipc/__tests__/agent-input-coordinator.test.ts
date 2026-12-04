@@ -9837,6 +9837,10 @@ describe('AgentInputCoordinator steer transaction', () => {
     expect(h.coordinator.getQueueInspection(sid)).toEqual([]);
   });
 
+  const makeSessionItem = (id: string, text: string, patch: Partial<AgentInputQueuedMessage> = {}) => makeItem(id, text, {
+    origin: { kind: 'session', senderSessionId: 'sender', displayText: text }, ...patch,
+  });
+
   // Contract: batch steering uses the real live queue and provider boundary (tier: unit).
   // Product requirement: batch-steer must preserve queue order and stop on a hold,
   // a changed turn or uncertain ACK. Existing individual steer coverage does
@@ -9856,9 +9860,9 @@ describe('AgentInputCoordinator steer transaction', () => {
       getEffort: () => 'medium', stablePermissionModeState: { mode: 'default' },
       stablePlanModeState: { enabled: false },
     });
-    h.coordinator.enqueue(sid, makeItem('one', 'one'));
-    h.coordinator.enqueue(sid, makeItem('different', 'different', { model: 'another-model' }));
-    h.coordinator.enqueue(sid, makeItem('two', 'two'));
+    h.coordinator.enqueue(sid, makeSessionItem('one', 'one'));
+    h.coordinator.enqueue(sid, makeSessionItem('different', 'different', { model: 'another-model' }));
+    h.coordinator.enqueue(sid, makeSessionItem('two', 'two'));
     await flush();
     expect(latestProjection(h.projections).queueSteerAll?.eligibleCount).toBe(2);
     const preview = await h.coordinator.previewQueueSteer(sid);
@@ -9872,7 +9876,7 @@ describe('AgentInputCoordinator steer transaction', () => {
     const h = createHarness({ supportsQueueSteerAll: true });
     const sid = 'batch-permission-alias';
     const item = (id: string, mode: string) => {
-      const row = makeItem(id, id, { permissionMode: mode });
+      const row = makeSessionItem(id, id, { permissionMode: mode });
       row.createOpts.permissionMode = mode;
       return row;
     };
@@ -9898,11 +9902,11 @@ describe('AgentInputCoordinator steer transaction', () => {
     await h.coordinator.ensureQueueRestored(sid);
     h.coordinator.enqueue(sid, makeItem('first', 'first'));
     await flush();
-    h.coordinator.enqueue(sid, makeItem('a', 'a'));
-    h.coordinator.enqueue(sid, makeItem('b', 'b'), {
+    h.coordinator.enqueue(sid, makeSessionItem('a', 'a'));
+    h.coordinator.enqueue(sid, makeSessionItem('b', 'b'), {
       queueSteerDeferredSelection: { agentKind: 'claude-code', model: 'different-model' },
     });
-    h.coordinator.enqueue(sid, makeItem('c', 'c'), {
+    h.coordinator.enqueue(sid, makeSessionItem('c', 'c'), {
       queueSteerDeferredSelection: { agentKind: 'claude-code', model: 'claude-opus-4-7' },
     });
     await flush();
@@ -9919,7 +9923,7 @@ describe('AgentInputCoordinator steer transaction', () => {
     const h = createHarness({ supportsQueueSteerAll: true });
     const sid = 'batch-deferred-source';
     const item = (id: string) => {
-      const row = makeItem(id, id);
+      const row = makeSessionItem(id, id);
       row.createOpts.providerId = from;
       return row;
     };
@@ -9983,12 +9987,12 @@ describe('AgentInputCoordinator steer transaction', () => {
       { kind: 'route', selection: { type: 'route', id: route.id }, options: { effort: 'medium' } },
       { routes: [route] },
     );
-    h.coordinator.enqueue(sid, makeItem('a', 'a'));
-    h.coordinator.enqueue(sid, makeItem('b', 'b'), { queueSteerDeferredSelection: snapshot });
+    h.coordinator.enqueue(sid, makeSessionItem('a', 'a'));
+    h.coordinator.enqueue(sid, makeSessionItem('b', 'b'), { queueSteerDeferredSelection: snapshot });
     const currentRoute = { ...route, id: 'current', parent: { ...route.parent, model: 'claude-opus-4-7' },
       candidates: [{ ...route.candidates[0], model: 'byok/claude-opus-4-7' },
         { ...route.candidates[1], model: 'claude-opus-4-7' }] };
-    h.coordinator.enqueue(sid, makeItem('c', 'c'), { queueSteerDeferredSelection: queueSteerDeferredRouteSelection(
+    h.coordinator.enqueue(sid, makeSessionItem('c', 'c'), { queueSteerDeferredSelection: queueSteerDeferredRouteSelection(
       { kind: 'route', selection: { type: 'route', id: 'current' }, options: { effort: 'medium' } },
       { routes: [currentRoute] },
     ) });
@@ -10013,7 +10017,7 @@ describe('AgentInputCoordinator steer transaction', () => {
     await h.coordinator.ensureQueueRestored(sid);
     h.coordinator.enqueue(sid, makeItem('first', 'first'));
     await flush();
-    h.coordinator.enqueue(sid, makeItem('next', 'next'), { queueSteerDeferredSelection: queueSteerDeferredRouteSelection(choice, { routes: [uniform] }) });
+    h.coordinator.enqueue(sid, makeSessionItem('next', 'next'), { queueSteerDeferredSelection: queueSteerDeferredRouteSelection(choice, { routes: [uniform] }) });
     await flush();
     expect((await h.coordinator.previewQueueSteer(sid)).rows.map(row => row.reason)).toEqual(['settings']);
     expect(queueSteerDeferredRouteSelection({ ...choice, options: { taskEffort: true, effort: 'medium' } }, { routes: [route] })).toMatchObject({ effort: 'medium' });
@@ -10024,8 +10028,8 @@ describe('AgentInputCoordinator steer transaction', () => {
     const sid = 'batch-unknown-runtime';
     await h.coordinator.ensureQueueRestored(sid);
     h.setRunning(true);
-    h.coordinator.enqueue(sid, makeItem('one', 'one'));
-    h.coordinator.enqueue(sid, makeItem('two', 'two'));
+    h.coordinator.enqueue(sid, makeSessionItem('one', 'one'));
+    h.coordinator.enqueue(sid, makeSessionItem('two', 'two'));
     await flush();
     expect((await h.coordinator.previewQueueSteer(sid)).rows.map((row) => row.reason)).toEqual(['unavailable', 'unavailable']);
   });
@@ -10040,7 +10044,7 @@ describe('AgentInputCoordinator steer transaction', () => {
     await h.coordinator.ensureQueueRestored(sid);
     h.coordinator.enqueue(sid, makeItem('first', 'first'));
     await flush();
-    for (const id of ['next', 'one', 'two']) h.coordinator.enqueue(sid, makeItem(id, id));
+    for (const id of ['next', 'one', 'two']) h.coordinator.enqueue(sid, makeSessionItem(id, id));
     await flush();
     h.setRunning(false);
     h.coordinator.onTurnEvent(sid, 'done');
@@ -10060,17 +10064,50 @@ describe('AgentInputCoordinator steer transaction', () => {
     expect(latestProjection(h.projections).queueSteerAll?.eligibleCount).toBe(0);
   });
 
+  // Unit: batch preview and execution only include send_to_session rows;
+  // the smallest mixed queue has two task rows plus user and Orca rows.
+  it('batch steering only inserts other-task messages and leaves other sources in order', async () => {
+    const h = createHarness({ supportsQueueSteerAll: true });
+    const sid = 'batch-session-only';
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, makeItem('first', 'first'));
+    await flush();
+    // Actual send_to_session snapshots omit composer bootstrap fields.
+    const taskRow = (id: string) => {
+      const row = makeSessionItem(id, id);
+      delete row.createOpts.userPrompt;
+      delete row.createOpts.makerMemoryEnabled;
+      delete row.createOpts.displayReasoning;
+      row.createOpts.orcaRole = null;
+      return row;
+    };
+    for (const item of [makeItem('user', 'user'), taskRow('a'),
+      makeItem('orca', 'orca', { origin: { kind: 'orca', senderLabel: 'Lead' } }),
+      taskRow('b'), makeItem('last-user', 'last-user')]) h.coordinator.enqueue(sid, item);
+    await flush();
+    const preview = await h.coordinator.previewQueueSteer(sid);
+    expect(preview.rows).toEqual([{ clientId: 'a', reason: null }, { clientId: 'b', reason: null }]);
+    expect(latestProjection(h.projections).queueSteerAll?.eligibleCount).toBe(2);
+    expect(await h.coordinator.executeQueueSteer(sid, preview.token!, ['a', 'user'])).toEqual({ steered: 0, remaining: 2 });
+    expect(await h.coordinator.executeQueueSteer(sid, preview.token!, ['user', 'orca'])).toEqual({ steered: 0, remaining: 2 });
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    expect(await h.coordinator.executeQueueSteer(sid, preview.token!, ['b', 'a'])).toEqual({ steered: 2, remaining: 0 });
+    expect(h.steerToAgent.mock.calls.map(call => call[1])).toEqual([{ type: 'user', content: 'a' }, { type: 'user', content: 'b' }]);
+    expect(h.coordinator.getQueueControlSnapshot(sid).pendingQueue.map(row => row.clientId)).toEqual(['user', 'orca', 'last-user']);
+    expect(latestProjection(h.projections).queueSteerAll?.eligibleCount).toBe(0);
+  });
+
   it('batch steers only selected eligible rows in host queue order, stopping before the hold', async () => {
     const h = createHarness();
     const sid = 'batch-steer';
     h.coordinator.enqueue(sid, makeItem('first', 'first'));
     await flush();
     for (const item of [
-      makeItem('a', 'a', { createOpts: { ...makeItem('a', 'a').createOpts, resumeSessionId: 'new-sdk-id' } }),
-      makeItem('other-model', 'other model', { model: 'different' }),
-      makeItem('b', 'b'),
-      makeItem('hold', 'hold'),
-      makeItem('c', 'c'),
+      makeSessionItem('a', 'a', { createOpts: { ...makeSessionItem('a', 'a').createOpts, resumeSessionId: 'new-sdk-id' } }),
+      makeSessionItem('other-model', 'other model', { model: 'different' }),
+      makeSessionItem('b', 'b'),
+      makeSessionItem('hold', 'hold'),
+      makeSessionItem('c', 'c'),
     ]) h.coordinator.enqueue(sid, item);
     await flush();
     h.coordinator.hold(sid, 'hold');
@@ -10088,9 +10125,9 @@ describe('AgentInputCoordinator steer transaction', () => {
     const sid = 'batch-steer-turn-ended';
     h.coordinator.enqueue(sid, makeItem('first', 'first'));
     await flush();
-    h.coordinator.enqueue(sid, makeItem('a', 'a'));
-    h.coordinator.enqueue(sid, makeItem('b', 'b'));
-    h.coordinator.enqueue(sid, makeItem('c', 'c'));
+    h.coordinator.enqueue(sid, makeSessionItem('a', 'a'));
+    h.coordinator.enqueue(sid, makeSessionItem('b', 'b'));
+    h.coordinator.enqueue(sid, makeSessionItem('c', 'c'));
     await flush();
     const preview = await h.coordinator.previewQueueSteer(sid);
     h.steerToAgent.mockImplementationOnce(async () => { h.setTurnGeneration(1); });
@@ -10106,8 +10143,8 @@ describe('AgentInputCoordinator steer transaction', () => {
     const sid = 'batch-steer-uncertain';
     h.coordinator.enqueue(sid, makeItem('first', 'first'));
     await flush();
-    h.coordinator.enqueue(sid, makeItem('a', 'a'));
-    h.coordinator.enqueue(sid, makeItem('b', 'b'));
+    h.coordinator.enqueue(sid, makeSessionItem('a', 'a'));
+    h.coordinator.enqueue(sid, makeSessionItem('b', 'b'));
     await flush();
     const preview = await h.coordinator.previewQueueSteer(sid);
     h.steerToAgent.mockRejectedValueOnce(new Error('Codex turn/steer did not acknowledge within 10000ms'));

@@ -106,7 +106,7 @@ export function InlineQueueSection({
 
   const showQueueSteer = !!queueSteerActions && !readOnlyReason && !projection.queuePaused && !projection.queueAbortPending
     && !projection.steerUnsupported && (projection.queueSteerAll?.eligibleCount ?? 0) >= 2
-    && (pendingQueue ?? []).filter((item) => !isHiddenPendingQueueClientId(item.clientId)).length >= 2;
+    && (pendingQueue ?? []).filter((item) => item.origin?.kind === 'session' && !isHiddenPendingQueueClientId(item.clientId)).length >= 2;
   const hasBanner = queueSteerRetained || showQueueSteer || !!projection.error
     || !!projection.credentialSwitchWait
     || projection.queueAbortPending

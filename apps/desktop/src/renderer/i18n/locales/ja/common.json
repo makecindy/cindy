@@ -16303,8 +16303,8 @@
       "cancel": "キャンセル"
     },
     "pendingQueue": {
-      "steerAll": "すべて割り込む",
-      "steerAllHint": "上の待機メッセージを実行中のターンにまとめて送信します。作業は中断しません",
+      "steerAll": "タスクからのメッセージをすべて割り込ませる",
+      "steerAllHint": "他のタスクから届いた待機中のメッセージを、作業を中断せず現在のターンにまとめて送信します",
       "steerAllIncluded": "このターンに追加（{{count}}）",
       "steerAllExcluded": "待機を継続（{{count}}）",
       "steerAllConfirm": "{{count}} 件割り込む",

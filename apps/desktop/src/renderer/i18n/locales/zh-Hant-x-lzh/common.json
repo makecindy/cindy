@@ -16303,8 +16303,8 @@
       "cancel": "罷"
     },
     "pendingQueue": {
-      "steerAll": "盡數插話",
-      "steerAllHint": "合上列待遣之訊插於今輪，不斷方行之工",
+      "steerAll": "差事之訊盡數插話",
+      "steerAllHint": "合他差事所遣待發之訊插於今輪，不斷方行之工",
       "steerAllIncluded": "插於此輪（{{count}}）",
       "steerAllExcluded": "仍候（{{count}}）",
       "steerAllConfirm": "插話 {{count}} 條",

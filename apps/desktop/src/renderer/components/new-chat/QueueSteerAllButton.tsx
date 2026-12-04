@@ -29,7 +29,7 @@ export function QueueSteerAllButton({ sessionId, queue, available, onRetain }: {
   const load = async () => {
     setBusy(true);
     setPreview(null);
-    const rows = [...queue];
+    const rows = queue.filter(row => row.origin?.kind === 'session');
     setPreviewQueue(rows);
     try {
       const result = await api.previewQueueSteer(sessionId);

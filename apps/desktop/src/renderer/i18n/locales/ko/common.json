@@ -16303,8 +16303,8 @@
       "cancel": "취소"
     },
     "pendingQueue": {
-      "steerAll": "모두 끼어들기",
-      "steerAllHint": "대기 중인 메시지를 작업 중단 없이 현재 턴에 함께 보냅니다",
+      "steerAll": "작업 메시지 모두 끼어들기",
+      "steerAllHint": "다른 작업에서 온 대기 메시지를 진행 중인 작업을 중단하지 않고 현재 턴에 함께 보냅니다",
       "steerAllIncluded": "현재 턴에 추가 ({{count}})",
       "steerAllExcluded": "대기 유지 ({{count}})",
       "steerAllConfirm": "{{count}}개 끼어들기",

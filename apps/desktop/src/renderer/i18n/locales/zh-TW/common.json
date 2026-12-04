@@ -16303,8 +16303,8 @@
       "cancel": "取消"
     },
     "pendingQueue": {
-      "steerAll": "全部插話",
-      "steerAllHint": "把上面排隊的訊息一起插到目前這一輪，不打斷正在執行的工作",
+      "steerAll": "任務訊息全部插話",
+      "steerAllHint": "把其他任務發來的排隊訊息一起插到目前這一輪，不打斷正在執行的工作",
       "steerAllIncluded": "會插到這一輪（{{count}}）",
       "steerAllExcluded": "繼續排隊（{{count}}）",
       "steerAllConfirm": "插話 {{count}} 則",

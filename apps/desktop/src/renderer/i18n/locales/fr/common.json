@@ -16496,8 +16496,8 @@
       "cancel": "Annuler"
     },
     "pendingQueue": {
-      "steerAll": "Tout insérer",
-      "steerAllHint": "Envoyer les messages en attente dans le tour actuel sans interrompre le travail",
+      "steerAll": "Insérer tous les messages de tâches",
+      "steerAllHint": "Insérer les messages en attente des autres tâches dans le tour actuel sans interrompre le travail en cours",
       "steerAllIncluded": "Insérer dans ce tour ({{count}})",
       "steerAllExcluded": "Garder en attente ({{count}})",
       "steerAllConfirm": "Insérer {{count}} messages",

@@ -12715,7 +12715,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                               return result;
                             },
                             notice: showTransientNotice,
-                            pendingRows: outboxDisplayItems.filter((row) => !row.failed),
                           }}
                           onResume={resumeQueue}
                           onRetryError={retryQueueError}

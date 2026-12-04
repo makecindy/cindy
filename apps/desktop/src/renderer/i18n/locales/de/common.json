@@ -16365,8 +16365,8 @@
       "cancel": "Abbrechen"
     },
     "pendingQueue": {
-      "steerAll": "Alle einfügen",
-      "steerAllHint": "Alle obigen Nachrichten in den aktuellen Durchlauf einfügen, ohne die Arbeit zu unterbrechen",
+      "steerAll": "Alle Aufgabennachrichten einfügen",
+      "steerAllHint": "Die wartenden Nachrichten anderer Aufgaben in den aktuellen Durchlauf einfügen, ohne die laufende Arbeit zu unterbrechen",
       "steerAllIncluded": "Jetzt einfügen ({{count}})",
       "steerAllExcluded": "In Warteschlange lassen ({{count}})",
       "steerAllConfirm": "{{count}} Nachrichten einfügen",

@@ -4,7 +4,8 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { InlineQueueSection, type InlineQueueSectionProps } from '@/session/InlineQueueSection';
-import type { InputProjection } from '@/session/types';
+import type { InputProjection, QueuedRemoteMessage } from '@/session/types';
+import { EMPTY_INPUT_PROJECTION } from '@/session/inputProjection';
 import { i18n } from '@/i18n';
 
 vi.mock('react-native', async () => {
@@ -213,11 +214,18 @@ it('shows the steer-unsupported notice only while running with queued items and 
 });
 
 
+const taskMessage = (clientId: string): QueuedRemoteMessage => ({
+  clientId, text: clientId, persistedContent: clientId, model: 'model', effort: 'medium', permissionMode: 'ask', workingDir: '/repo',
+  createOpts: { agentKind: 'codex', workingDir: '/repo', model: 'model' },
+  chatMessage: { clientId, role: 'user', content: clientId, createdAt: '2026-12-04T00:00:00Z' },
+  origin: { kind: 'session', senderSessionId: 'sender', displayText: clientId },
+});
+
 // Compatibility contract (unit): an older host can report a live turn and queued rows
 // without the new capability. Rendering must not offer an unsupported RPC.
 it('does not offer batch steer on an older controlled host', async () => {
   const actions = { preview: vi.fn(), execute: vi.fn(), notice: vi.fn() };
-  const live = { pendingQueue: [{ clientId: 'a' }, { clientId: 'b' }], queuePaused: false } as InputProjection;
+  const live = { ...EMPTY_INPUT_PROJECTION, pendingQueue: [taskMessage('a'), taskMessage('b')], queuePaused: false };
   await show({ projection: live, isRunning: true, queueSteerActions: actions });
   expect(host.textContent).not.toContain('message.queue.steerAll');
   // Host eligibility is authoritative even if this window's running status is delayed.
@@ -226,12 +234,15 @@ it('does not offer batch steer on an older controlled host', async () => {
   await show({ projection: { ...live, pendingQueue: live.pendingQueue.slice(0, 1), queueSteerAll: { eligibleCount: 2 } },
     isRunning: true, queueSteerActions: actions });
   expect(host.textContent).not.toContain('message.queue.steerAll');
+  await show({ projection: { ...live, pendingQueue: [live.pendingQueue[0], { ...live.pendingQueue[1], origin: { kind: 'orca' } }], queueSteerAll: { eligibleCount: 2 } },
+    isRunning: true, queueSteerActions: actions });
+  expect(host.textContent).not.toContain('message.queue.steerAll');
 });
 
 // Unit: host drops eligibility as soon as the first row starts steering; the
 // pending execute response must still produce the partial-success notice.
 it('retains the batch confirmation until execution settles even if eligibility drops', async () => {
-  const live = { pendingQueue: [{ clientId: 'a', text: 'a' }, { clientId: 'b', text: 'b' }], queuePaused: false, queueSteerAll: { eligibleCount: 2 } } as InputProjection;
+  const live = { ...EMPTY_INPUT_PROJECTION, pendingQueue: [taskMessage('a'), taskMessage('b')], queuePaused: false, queueSteerAll: { eligibleCount: 2 } };
   let finish!: (value: { steered: number; remaining: number }) => void;
   const actions = { preview: vi.fn(async () => ({ token: 'turn', rows: [{ clientId: 'a', reason: null }, { clientId: 'b', reason: null }] })), execute: vi.fn(() => new Promise<{ steered: number; remaining: number }>(resolve => { finish = resolve; })), notice: vi.fn() };
   const click = async (label: string) => act(async () => { [...host.querySelectorAll('button')].find(b => b.textContent === label)!.click(); });

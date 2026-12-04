@@ -7000,7 +7000,7 @@ function CCAgentSessionContent({
 
   const pendingMcpSetup = useMcpSetupRequest(sessionId ?? null, !remoteDeviceId && !readOnly);
   const [queueSteerRetainedSession, setQueueSteerRetainedSession] = useState<string | null>(null);
-  const queueSteerAvailable = queueSteerEligibleCount >= 2 && visiblePendingQueue.length >= 2 && !readOnly && !remoteWritesBlocked && !steerUnsupported && !queuePaused && !queueAbortPending;
+  const queueSteerAvailable = queueSteerEligibleCount >= 2 && visiblePendingQueue.filter(row => row.origin?.kind === 'session').length >= 2 && !readOnly && !remoteWritesBlocked && !steerUnsupported && !queuePaused && !queueAbortPending;
   const messageStreamEl = (
     <BotChatQuoteProvider value={botChatQuote}>
     <MessageReadAloudContext.Provider value={messageReadAloud.value}>

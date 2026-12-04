@@ -6,7 +6,6 @@ import { useThemedStyles, type ThemeColors, lineHeight, fontWeight } from '@/the
 import { radius, spacing, typeScale } from '@/theme/tokens';
 import { SheetModal } from './SheetModal';
 import type { InputProjection } from './types';
-import { stripChatQuoteMarkerLines } from '@cindy/maker-shared/chat-quotes';
 import { syntheticTriggerKind } from '@cindy/maker-shared/synthetic-trigger';
 import { queueItemVisibleText } from '@cindy/maker-shared/queue';
 import type { QueueSteerPreview, QueueSteerResult } from '@cindy/maker-shared/queue';
@@ -15,28 +14,21 @@ export interface QueueSteerActions {
   preview(): Promise<QueueSteerPreview>;
   execute(token: string, ids: string[]): Promise<QueueSteerResult>;
   notice(message: string): void;
-  pendingRows?: readonly { clientId: string; text: string }[];
 }
 export function QueueSteerAllButton({ projection, actions, disabled, onRetain }: { projection: InputProjection; actions: QueueSteerActions; disabled: boolean; onRetain: (running: boolean) => void }) {
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
-  const [previewPending, setPreviewPending] = useState<readonly { clientId: string; text: string }[]>([]);
   const [previewQueue, setPreviewQueue] = useState(projection.pendingQueue);
   const [preview, setPreview] = useState<QueueSteerPreview | null>(null);
   const [busy, setBusy] = useState(false);
   const open = async () => {
     onRetain(true);
     setBusy(true);
-    const rows = [...projection.pendingQueue];
+    const rows = projection.pendingQueue.filter(row => row.origin?.kind === 'session');
     setPreviewQueue(rows);
-    const pending = [...(actions.pendingRows ?? [])].filter((row) => !rows.some((entry) => entry.clientId === row.clientId));
-    setPreviewPending(pending);
     try {
       const result = await actions.preview();
-      setPreview({ ...result, rows: [
-        ...result.rows.filter((row) => rows.some((entry) => entry.clientId === row.clientId)),
-        ...pending.map((row) => ({ clientId: row.clientId, reason: 'pending' as const })),
-      ] });
+      setPreview({ ...result, rows: result.rows.filter((row) => rows.some((entry) => entry.clientId === row.clientId)) });
     }
     catch { onRetain(false); actions.notice(t('message.queue.steerAllError')); }
     finally { setBusy(false); }
@@ -45,7 +37,7 @@ export function QueueSteerAllButton({ projection, actions, disabled, onRetain }:
   const remaining = preview?.rows.filter((row) => row.reason) ?? [];
   const textFor = (id: string) => {
     const row = previewQueue.find((item) => item.clientId === id);
-    if (!row) return stripChatQuoteMarkerLines(previewPending.find((item) => item.clientId === id)?.text ?? '');
+    if (!row) return '';
     if (syntheticTriggerKind(row.text) || preview?.rows.find((item) => item.clientId === id)?.reason === 'synthetic') return t('message.queue.systemInstruction');
     return queueItemVisibleText(row);
   };
@@ -62,7 +54,7 @@ export function QueueSteerAllButton({ projection, actions, disabled, onRetain }:
   };
   const close = () => { if (!busy) { setPreview(null); onRetain(false); } };
   return <>
-    <Pressable style={styles.button} disabled={busy || disabled} onPress={() => void open()}><Text style={styles.title}>{t('message.queue.steerAll')}</Text></Pressable>
+    <Pressable style={styles.button} accessibilityHint={t('message.queue.steerAllHint')} disabled={busy || disabled} onPress={() => void open()}><Text style={styles.title}>{t('message.queue.steerAll')}</Text></Pressable>
     <SheetModal nativePresentation visible={preview !== null} onBackdropPress={close} onRequestClose={close}>
       <View style={styles.surface}>
         <ScrollView>
