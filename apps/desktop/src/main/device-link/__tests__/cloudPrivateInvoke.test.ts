@@ -456,4 +456,183 @@ describe('Remote terminal channel admission', () => {
       setRemoteBotSessionLookup(null);
     }
   });
+
+  it('drops stale outbox reply when remote terminal toggles OFF->ON while bot authorization is pending, and fails closed when auth epoch is missing', async () => {
+    const sentResults: Array<{ dst: string; requestId: string; result: InvokeResultPayload }> = [];
+    let backpressureSend = true;
+    const fakeClient = {
+      getStatus: () => 'online',
+      hasAcceptedLink: () => true,
+      hasActiveLink: () => true,
+      canSendPush: () => true,
+      sendInvokeResult: vi.fn((dst: string, requestId: string, result: InvokeResultPayload) => {
+        if (backpressureSend) {
+          throw new DeviceLinkError('BACKPRESSURE', 'send queue full');
+        }
+        sentResults.push({ dst, requestId, result });
+      }),
+      sendPush: vi.fn(),
+    };
+    __testing.setActiveClient(fakeClient as unknown as Parameters<typeof __testing.setActiveClient>[0]);
+
+    state.remoteTerminal!.handleInvoke.mockResolvedValueOnce({
+      version: 1,
+      sessionId: 'term_12345678',
+      generation: 'g1',
+      chunks: [{ seq: 1, data: 'TOP_SECRET_BEFORE_REVOKE' }],
+      cursor: 1,
+      hasMore: false,
+      resetRequired: false,
+      truncated: false,
+      droppedBytes: 0,
+      exit: null,
+    });
+
+    await __testing.handleInvoke(fakeClient as never, 'phone', 'req-read-bot-race', {
+      channel: DL_REMOTE_TERMINAL_CHANNEL,
+      args: [{ op: 'read', sessionId: 'term_12345678', cursor: 0 }],
+    });
+    expect(__testing.remoteInvokeResultOutboxSize()).toBe(1);
+
+    let releaseBotCheck!: () => void;
+    const botGate = new Promise<'ordinary'>((resolve) => {
+      releaseBotCheck = () => resolve('ordinary');
+    });
+    backpressureSend = false;
+    setRemoteBotSessionLookup(() => botGate);
+    try {
+      // Launch flushAuthorizedBotOutboxEntry; it suspends on botGate while holding the pre-revocation ok reply.
+      __testing.flushRemoteInvokeResultOutbox();
+
+      // Revoke and immediately re-enable while the bot authorization callback is still pending.
+      state.settings.remoteTerminalEnabled = false;
+      invalidateRemoteTerminalAuthorization();
+      state.settings.remoteTerminalEnabled = true;
+
+      // Resume the pending authorization check.
+      releaseBotCheck();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      // The old callback must NOT send the pre-revocation terminal output.
+      expect(JSON.stringify(sentResults)).not.toContain('TOP_SECRET_BEFORE_REVOKE');
+
+      // Next outbox flush delivers REMOTE_TERMINAL_DISABLED from the replacement entry.
+      __testing.flushRemoteInvokeResultOutbox();
+      expect(__testing.remoteInvokeResultOutboxSize()).toBe(0);
+      const delivered = sentResults.find((r) => r.requestId === 'req-read-bot-race');
+      expect(delivered?.result).toMatchObject({
+        ok: false,
+        error: { code: 'IPC_ERROR', message: expect.stringContaining('REMOTE_TERMINAL_DISABLED') },
+      });
+    } finally {
+      setRemoteBotSessionLookup(null);
+    }
+
+    // Fail-closed guard: an output-bearing ok reply without remoteTerminalAuthEpoch must be rejected even when enabled.
+    const beforeMissingEpoch = sentResults.length;
+    __testing.sendInvokeResultSafe(
+      fakeClient as never,
+      'phone',
+      'req-read-missing-epoch',
+      {
+        ok: true,
+        result: {
+          version: 1,
+          sessionId: 'term_12345678',
+          generation: 'g1',
+          chunks: [{ seq: 2, data: 'MISSING_EPOCH_SECRET' }],
+          cursor: 2,
+          hasMore: false,
+          resetRequired: false,
+          truncated: false,
+          droppedBytes: 0,
+          exit: null,
+        },
+      },
+      DL_REMOTE_TERMINAL_CHANNEL,
+      [{ op: 'read', sessionId: 'term_12345678', cursor: 1 }],
+      undefined,
+      false,
+      undefined,
+    );
+    expect(sentResults.length).toBe(beforeMissingEpoch + 1);
+    expect(sentResults[sentResults.length - 1]!.result).toMatchObject({
+      ok: false,
+      error: { code: 'IPC_ERROR', message: expect.stringContaining('REMOTE_TERMINAL_DISABLED') },
+    });
+    expect(JSON.stringify(sentResults)).not.toContain('MISSING_EPOCH_SECRET');
+  });
+
+  it('deduplicates retried terminal writes without retaining plaintext input in dedup cache or outbox', async () => {
+    const sentResults: Array<{ dst: string; requestId: string; result: InvokeResultPayload }> = [];
+    let backpressureSend = false;
+    const fakeClient = {
+      getStatus: () => 'online',
+      hasAcceptedLink: () => true,
+      hasActiveLink: () => true,
+      canSendPush: () => true,
+      sendInvokeResult: vi.fn((dst: string, requestId: string, result: InvokeResultPayload) => {
+        if (backpressureSend) {
+          throw new DeviceLinkError('BACKPRESSURE', 'send queue full');
+        }
+        sentResults.push({ dst, requestId, result });
+      }),
+      sendPush: vi.fn(),
+    };
+    __testing.setActiveClient(fakeClient as unknown as Parameters<typeof __testing.setActiveClient>[0]);
+
+    let writeCount = 0;
+    state.remoteTerminal!.handleInvoke.mockImplementation(async () => {
+      writeCount += 1;
+      return { ok: true };
+    });
+
+    const maskedSecret = 'MASKED_SECRET_TOKEN_999\r';
+    await __testing.handleInvoke(fakeClient as never, 'phone', 'req-write-secret', {
+      channel: DL_REMOTE_TERMINAL_CHANNEL,
+      args: [{ op: 'write', sessionId: 'term_12345678', data: maskedSecret }],
+    });
+    expect(writeCount).toBe(1);
+
+    const cached = __testing.completedRemoteInvokeResultSnapshot('phone', 'req-write-secret');
+    expect(cached).toBeDefined();
+    expect('args' in (cached as object)).toBe(false);
+    expect(cached?.remoteTerminalOp).toBe('write');
+    expect(cached?.fingerprint.startsWith('sha256:')).toBe(true);
+    expect(JSON.stringify(cached)).not.toContain('MASKED_SECRET_TOKEN_999');
+
+    // Survives toggle OFF -> ON and still deduplicates identical retry without executing write twice.
+    state.settings.remoteTerminalEnabled = false;
+    invalidateRemoteTerminalAuthorization();
+    state.settings.remoteTerminalEnabled = true;
+
+    await __testing.handleInvoke(fakeClient as never, 'phone', 'req-write-secret', {
+      channel: DL_REMOTE_TERMINAL_CHANNEL,
+      args: [{ op: 'write', sessionId: 'term_12345678', data: maskedSecret }],
+    });
+    expect(writeCount).toBe(1);
+    expect(sentResults[sentResults.length - 1]!.result).toEqual({ ok: true, result: { ok: true } });
+
+    // Reusing the same requestId with different input still rejects as payload mismatch.
+    await __testing.handleInvoke(fakeClient as never, 'phone', 'req-write-secret', {
+      channel: DL_REMOTE_TERMINAL_CHANNEL,
+      args: [{ op: 'write', sessionId: 'term_12345678', data: 'DIFFERENT_INPUT\r' }],
+    });
+    expect(writeCount).toBe(1);
+    expect(sentResults[sentResults.length - 1]!.result).toMatchObject({
+      ok: false,
+      error: { code: 'INTERNAL', message: 'request id reused with different payload' },
+    });
+
+    // Backpressured write in outbox also strips plaintext terminal data.
+    backpressureSend = true;
+    await __testing.handleInvoke(fakeClient as never, 'phone', 'req-write-bp', {
+      channel: DL_REMOTE_TERMINAL_CHANNEL,
+      args: [{ op: 'write', sessionId: 'term_12345678', data: 'BACKPRESSURE_SECRET_42\r' }],
+    });
+    const queued = __testing.remoteInvokeResultOutboxSnapshot('phone', 'req-write-bp');
+    expect(queued).toBeDefined();
+    expect(JSON.stringify(queued)).not.toContain('BACKPRESSURE_SECRET_42');
+  });
 });

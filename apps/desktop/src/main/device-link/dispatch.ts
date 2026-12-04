@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   orcaWorkerModelSessionIds, readOrcaWorkerModelIdentity,
   parseSessionDeletionStatusRequest, SESSION_DELETE_STATUS_CHANNEL,
@@ -410,7 +411,7 @@ interface CachedRemoteInvokeResult {
   bytes: number;
   fingerprint: string;
   channel?: string;
-  args?: unknown[];
+  remoteTerminalOp?: string;
   remoteTerminalAuthEpoch?: number;
 }
 interface InFlightRemoteInvoke {
@@ -1692,11 +1693,34 @@ const REMOTE_TERMINAL_DISABLED_RESULT: InvokeResultPayload = {
   },
 };
 
-function isRemoteTerminalOutputBearingReply(
+function extractRemoteTerminalOp(
+  channel: string | undefined,
   args?: unknown[],
+): string | undefined {
+  if (channel !== DL_REMOTE_TERMINAL_CHANNEL) return undefined;
+  const op = (args?.[0] as { op?: unknown } | undefined)?.op;
+  return typeof op === 'string' ? op : undefined;
+}
+
+function sanitizeArgsForOutbox(
+  channel: string | undefined,
+  args?: unknown[],
+): unknown[] | undefined {
+  if (channel !== DL_REMOTE_TERMINAL_CHANNEL || !Array.isArray(args)) return args;
+  const req = args[0];
+  if (!req || typeof req !== 'object' || Array.isArray(req)) return undefined;
+  const record = req as Record<string, unknown>;
+  const minimal: Record<string, unknown> = {};
+  if (typeof record.op === 'string') minimal.op = record.op;
+  if (typeof record.sessionId === 'string') minimal.sessionId = record.sessionId;
+  if (typeof record.makerSessionId === 'string') minimal.makerSessionId = record.makerSessionId;
+  return [minimal];
+}
+
+function isRemoteTerminalOutputBearingReply(
+  op?: string,
   result?: InvokeResultPayload,
 ): boolean {
-  const op = (args?.[0] as { op?: unknown } | undefined)?.op;
   if (op === 'write' || op === 'close') return false;
   if (op === 'status' && result?.ok) {
     const enabled = (result.result as { enabled?: unknown } | undefined)?.enabled;
@@ -1705,8 +1729,8 @@ function isRemoteTerminalOutputBearingReply(
   return true;
 }
 
-function isRemoteTerminalAuthCurrent(capturedEpoch?: number): boolean {
-  if (capturedEpoch !== undefined && capturedEpoch !== remoteTerminalAuthEpoch) return false;
+function isRemoteTerminalAuthCurrent(capturedEpoch: number | undefined): boolean {
+  if (capturedEpoch === undefined || capturedEpoch !== remoteTerminalAuthEpoch) return false;
   const target = remoteTerminal?.() ?? null;
   if (target?.isTerminalEnabled && !target.isTerminalEnabled()) return false;
   return true;
@@ -1717,7 +1741,7 @@ function invalidateRemoteTerminalAuthorization(): void {
   for (const [key, cached] of completedRemoteInvokeResults) {
     if (
       cached.channel === DL_REMOTE_TERMINAL_CHANNEL &&
-      isRemoteTerminalOutputBearingReply(cached.args, cached.result)
+      isRemoteTerminalOutputBearingReply(cached.remoteTerminalOp, cached.result)
     ) {
       completedRemoteInvokeResults.delete(key);
       completedRemoteInvokeResultBytes -= cached.bytes;
@@ -1727,15 +1751,22 @@ function invalidateRemoteTerminalAuthorization(): void {
     if (
       queued.channel === DL_REMOTE_TERMINAL_CHANNEL &&
       queued.result.ok &&
-      isRemoteTerminalOutputBearingReply(queued.args, queued.result)
+      isRemoteTerminalOutputBearingReply(
+        extractRemoteTerminalOp(queued.channel, queued.args),
+        queued.result,
+      )
     ) {
       const nextResult = REMOTE_TERMINAL_DISABLED_RESULT;
       const nextBytes = invokeResultOutboxBytes(nextResult, queued.fingerprint);
       remoteInvokeResultOutboxBytes += nextBytes - queued.bytes;
-      queued.result = nextResult;
-      queued.bytes = nextBytes;
-      queued.remoteTerminalAuthEpoch = undefined;
-      remoteInvokeResultOutbox.set(key, queued);
+      const { remoteTerminalAuthEpoch: _droppedEpoch, ...rest } = queued;
+      // 必须替换队列项对象引用：若此前已有挂起的异步 bot 授权回调持有旧对象与旧成功回包，
+      // 替换引用后其对象身份检查会立即失效，不会在关后重开时误发旧回包。
+      remoteInvokeResultOutbox.set(key, {
+        ...rest,
+        result: nextResult,
+        bytes: nextBytes,
+      });
     }
   }
 }
@@ -4194,7 +4225,12 @@ async function handleInvoke(
 ): Promise<void> {
   const cacheKey = `${src}\u0000${requestId}`;
   const invokeLinkEpoch = remoteInvokeLinkEpoch.get(src) ?? 0;
-  const fingerprint = JSON.stringify(payload) ?? '';
+  const payloadJson = JSON.stringify(payload) ?? '';
+  // 远程终端请求（尤其是 write）可能含明文口令/掩码输入，去重指纹必须走摘要而非原文。
+  const fingerprint =
+    payload?.channel === DL_REMOTE_TERMINAL_CHANNEL
+      ? `sha256:${createHash('sha256').update(payloadJson, 'utf8').digest('hex')}`
+      : payloadJson;
   const admissionFailure = currentRemoteInvokeAdmissionFailure(src);
   if (admissionFailure) {
     if (!await sendAuthorizedInvokeResultSafe(
@@ -4339,7 +4375,7 @@ async function handleInvoke(
     return;
   }
 
-  const invokeBytes = encodedByteLength(fingerprint);
+  const invokeBytes = encodedByteLength(payloadJson);
   const listingKey = canCoalesceRemoteListing(payload)
     ? remoteListingFlightKey(src, payload)
     : null;
@@ -4734,7 +4770,7 @@ function rememberRemoteInvokeResult(
   fingerprint: string,
   result: InvokeResultPayload,
   channel?: string,
-  args?: unknown[],
+  remoteTerminalOp?: string,
   remoteTerminalAuthEpochAtCapture?: number,
 ): void {
   const serialized = safeJsonStringify(result);
@@ -4750,7 +4786,7 @@ function rememberRemoteInvokeResult(
     bytes,
     fingerprint,
     ...(channel !== undefined ? { channel } : {}),
-    ...(args !== undefined ? { args } : {}),
+    ...(remoteTerminalOp !== undefined ? { remoteTerminalOp } : {}),
     ...(remoteTerminalAuthEpochAtCapture !== undefined
       ? { remoteTerminalAuthEpoch: remoteTerminalAuthEpochAtCapture }
       : {}),
@@ -4963,6 +4999,7 @@ function sendInvokeResultSafe(
   // 远程 Agent 的每个 op 自带幂等(poll 按游标、其余按各自 id 去重)，高频的事件流结果不进
   // 全局去重缓存，免得冲掉其它控制端非幂等调用的去重记录。Agent-Net 会话上的文件块
   // (stream-read / stream-rpc)同理：会话不重发，块又多又大，不进这份缓存。
+  const remoteTerminalOp = extractRemoteTerminalOp(channel, args);
   if (
     fingerprint !== undefined
     && channel !== REMOTE_AGENT_CHANNEL
@@ -4971,7 +5008,7 @@ function sendInvokeResultSafe(
     && !(
       channel === DL_REMOTE_TERMINAL_CHANNEL
       && !attempt.result.ok
-      && isRemoteTerminalOutputBearingReply(args, reused)
+      && isRemoteTerminalOutputBearingReply(remoteTerminalOp, reused)
     )
   ) {
     rememberRemoteInvokeResult(
@@ -4979,7 +5016,7 @@ function sendInvokeResultSafe(
       fingerprint,
       attempt.result,
       channel,
-      args,
+      remoteTerminalOp,
       remoteTerminalAuthEpochAtCapture,
     );
   }
@@ -4992,7 +5029,7 @@ function sendInvokeResultSafe(
     requestId,
     result: attempt.result,
     channel,
-    args,
+    args: sanitizeArgsForOutbox(channel, args),
     fingerprint,
     bytes: invokeResultOutboxBytes(attempt.result, fingerprint),
     queuedAt: Date.now(),
@@ -5031,7 +5068,7 @@ function trySendInvokeResult(
   if (
     channel === DL_REMOTE_TERMINAL_CHANNEL &&
     result.ok &&
-    isRemoteTerminalOutputBearingReply(args, result) &&
+    isRemoteTerminalOutputBearingReply(extractRemoteTerminalOp(channel, args), result) &&
     !isRemoteTerminalAuthCurrent(remoteTerminalAuthEpochAtCapture)
   ) {
     result = REMOTE_TERMINAL_DISABLED_RESULT;
@@ -5227,11 +5264,21 @@ function flushAuthorizedBotOutboxEntry(key: string, queued: QueuedRemoteInvokeRe
   botInvokeOutboxChecks.add(key);
   const owner = broadcastTap.captureDataOwnerBroadcastScope();
   const epoch = remoteInvokeLinkEpoch.get(queued.src) ?? 0;
+  const capturedTerminalAuthEpoch = queued.remoteTerminalAuthEpoch;
   void authorizeRemoteBotResult(queued.channel, queued.args, queued.result).then((result) => {
     if (remoteInvokeResultOutbox.get(key) !== queued || activeClient !== client ||
         (remoteInvokeLinkEpoch.get(queued.src) ?? 0) !== epoch || !broadcastTap.isDataOwnerBroadcastScopeCurrent(owner)) return;
-    sendInvokeResultSafe(client, queued.src, queued.requestId,
-      currentRemoteInvokeAdmissionFailure(queued.src) ?? result, queued.channel, queued.args, queued.fingerprint, queued.coalescedWaiter, queued.remoteTerminalAuthEpoch);
+    sendInvokeResultSafe(
+      client,
+      queued.src,
+      queued.requestId,
+      currentRemoteInvokeAdmissionFailure(queued.src) ?? result,
+      queued.channel,
+      queued.args,
+      queued.fingerprint,
+      queued.coalescedWaiter,
+      capturedTerminalAuthEpoch,
+    );
   }).catch(() => log.warn('remote Bot reply authorization failed')).finally(() => {
     botInvokeOutboxChecks.delete(key);
     if (remoteInvokeResultOutbox.size > 0) scheduleRemoteInvokeResultOutboxFlush();
@@ -5287,8 +5334,11 @@ function flushRemoteInvokeResultOutbox(onlySrc?: string): void {
       if (attempt.result !== queued.result) {
         const bytes = invokeResultOutboxBytes(attempt.result, queued.fingerprint);
         remoteInvokeResultOutboxBytes += bytes - queued.bytes;
-        queued.result = attempt.result;
-        queued.bytes = bytes;
+        remoteInvokeResultOutbox.set(key, {
+          ...queued,
+          result: attempt.result,
+          bytes,
+        });
       }
       continue;
     }
@@ -7224,6 +7274,10 @@ const __testing = {
   remoteInvokeResultOutboxLimit: REMOTE_INVOKE_RESULT_OUTBOX_LIMIT,
   remoteInvokeResultOutboxPerControllerLimit: REMOTE_INVOKE_RESULT_OUTBOX_PER_CONTROLLER_LIMIT,
   remoteInvokeResultOutboxSize: () => remoteInvokeResultOutbox.size,
+  completedRemoteInvokeResultSnapshot: (src: string, requestId: string) =>
+    completedRemoteInvokeResults.get(`${src}\u0000${requestId}`),
+  remoteInvokeResultOutboxSnapshot: (src: string, requestId: string) =>
+    remoteInvokeResultOutbox.get(`${src}\u0000${requestId}`),
   flushRemoteInvokeResultOutbox,
   outboxEntryMaxAgeMs,
   linkAcceptRetryDelaysMs: LINK_ACCEPT_RETRY_DELAYS_MS,
