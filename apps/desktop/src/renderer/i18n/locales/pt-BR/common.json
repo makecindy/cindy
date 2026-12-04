@@ -14965,6 +14965,7 @@
         "busy": "A voz está em uso por outra chamada, leitura, prévia ou ditado. Encerre e tente novamente.",
         "connection": "Conexão de voz interrompida. Seu texto não enviado foi mantido abaixo.",
         "microphone": "O microfone parou. Verifique a permissão e a conexão e retome.",
+        "quota": "Cota ou saldo esgotado. Verifique sua conta no provedor ou troque para outro modelo.",
         "send": "Esta mensagem não foi aceita. Seu texto foi mantido abaixo.",
         "speech": "Não foi possível ler a resposta em voz alta. A resposta em texto permanece na conversa.",
         "speechTimeout": "Tempo esgotado para a resposta de fala"

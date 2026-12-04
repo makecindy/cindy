@@ -14830,6 +14830,7 @@
         "busy": "Voice is in use by another call, read-aloud, preview or dictation. End it and try again.",
         "connection": "Voice connection interrupted. Your unsent text is kept below.",
         "microphone": "Microphone stopped. Check its permission and connection, then resume.",
+        "quota": "Quota or balance exhausted. Check your provider account or switch to another model.",
         "send": "This message was not accepted. Your text is kept below.",
         "speech": "Could not read the reply aloud. The text reply remains in the conversation.",
         "speechTimeout": "Speech response timed out"

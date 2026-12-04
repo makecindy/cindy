@@ -775,9 +775,19 @@ async function runSingleModel(
   try {
     await session.start();
   } catch (err) {
+    const disconnect = session.getLastDisconnect();
     session.stop();
     const baseMsg = err instanceof Error ? err.message : String(err);
-    const connectError = lastWireError ? `${baseMsg} (${lastWireError})` : baseMsg;
+    const diagParts: string[] = [];
+    if (disconnect?.stage) diagParts.push(`stage=${disconnect.stage}`);
+    if (disconnect?.reason) diagParts.push(`reason=${disconnect.reason}`);
+    if (disconnect?.httpStatus !== undefined) diagParts.push(`http=${disconnect.httpStatus}`);
+    if (disconnect?.closeCode !== undefined) diagParts.push(`close=${disconnect.closeCode}`);
+    if (disconnect?.closeReasonToken) diagParts.push(`closeReason=${disconnect.closeReasonToken}`);
+    if (disconnect?.errorType) diagParts.push(`type=${disconnect.errorType}`);
+    if (disconnect?.errorCode) diagParts.push(`code=${disconnect.errorCode}`);
+    if (lastWireError) diagParts.push(lastWireError);
+    const connectError = diagParts.length ? `${baseMsg} (${diagParts.join(' ')})` : baseMsg;
     const failedTurns = buildConnectFailedTurns(scenarios, protocol, connectError);
     const skippedCount = failedTurns.filter((t) => t.skipped).length;
     return {
