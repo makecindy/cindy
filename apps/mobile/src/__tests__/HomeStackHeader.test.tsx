@@ -31,10 +31,10 @@ vi.mock('@/theme', async () => {
   const { lightColors, darkColors } = await import('@/theme/tokens');
   return { useTheme: () => ({ colors: h.dark ? darkColors : lightColors }) };
 });
-vi.mock('@/session/HomeHeaderGlassButton', () => ({ HomeHeaderGlassButton: ({ onPress, testID, accessibilityLabel, accessibilityValue, children }: any) =>
-  el('button', { onClick: onPress, 'data-testid': testID, 'aria-label': accessibilityLabel, 'aria-valuetext': accessibilityValue }, children) }));
+vi.mock('@/session/HomeHeaderGlassButton', () => ({ HomeHeaderGlassButton: ({ onPress, testID, accessibilityLabel, accessibilityValue, artworkSize, children }: any) =>
+  el('button', { onClick: onPress, 'data-testid': testID, 'aria-label': accessibilityLabel, 'aria-valuetext': accessibilityValue, 'data-artwork-size': artworkSize }, children) }));
 import { HomeStackHeader } from '@/platform/chrome/HomeStackHeader';
-import { lightColors, darkColors } from '@/theme/tokens';
+import { darkColors, lightColors, navigationChrome } from '@/theme/tokens';
 
 let root: Root;
 let node: HTMLDivElement;
@@ -84,6 +84,8 @@ it('exposes the signed-in avatar and its live connection value on the native men
   expect(menu.textContent).toBe('V');
   expect(menu.getAttribute('aria-label')).toBe('Open menu');
   expect(menu.getAttribute('aria-valuetext')).toBe('Connecting');
+  // Full-bleed 44pt toolbar avatar avoids nested circular rings inside the 44pt Liquid Glass shell.
+  expect(menu.getAttribute('data-artwork-size')).toBe(String(navigationChrome.target));
   await render('Connected to a computer');
   expect(menu.getAttribute('aria-valuetext')).toBe('Connected to a computer');
   await act(async () => menu.click());
