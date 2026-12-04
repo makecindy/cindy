@@ -6,7 +6,7 @@ import { getDataOwnerLifetime } from './appSessionState.js';
 import { BrowserWindow } from 'electron';
 import { isTrustedAppRendererWindow } from './security/trustedAppRenderer.js';
 import { getGatewayModelPricing } from './usage/modelPricing';
-import { clearRotatedProviderCapacity } from './usage/subscriptionCapacityQuota.js';
+import { clearXaiAccountCapacity } from './usage/subscriptionCapacityQuota.js';
 import { bindUsageBroadcastPorts } from './usageBroadcastPorts.js';
 import { clearXaiSubscriptionUsageSnapshot as clearXaiQuotaSnapshot } from './usageBroadcasterCore.js';
 
@@ -20,6 +20,6 @@ bindUsageBroadcastPorts({
 export * from './usageBroadcasterCore.js';
 
 export function clearXaiSubscriptionUsageSnapshot(): Promise<void> {
-  clearRotatedProviderCapacity('xai');
+  clearXaiAccountCapacity('xai');
   return clearXaiQuotaSnapshot();
 }

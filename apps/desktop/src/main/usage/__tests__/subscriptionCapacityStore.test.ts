@@ -25,17 +25,16 @@ vi.mock('../../appSessionState.js', () => ({
 
 import { SubscriptionCapacityStore } from '../subscriptionCapacityStore.js';
 import {
-  clearRotatedProviderCapacity,
+  clearXaiAccountCapacity,
   extractCodexCapacityWindows,
-  extractOpenCodeGoCapacityWindows,
   extractPluginCapacityWindows,
-  extractZhipuCapacityWindows,
   observeCodexProviderCapacityQuota,
   observePluginEngineCapacityQuota,
-  observeZhipuCapacityQuota,
-  providerCapacityAccountKey,
+  observeXaiCapacityQuota,
+  xaiCapacityAccountKey,
   readMenubarCapacityEstimates,
   readPluginEngineCapacityEstimates,
+  readSubscriptionCapacityForTarget,
   recordSubscriptionCapacityTurn,
 } from '../subscriptionCapacityRuntime.js';
 
@@ -229,33 +228,62 @@ describe('SubscriptionCapacityStore & runtime extraction', () => {
       .toMatchObject([{ poolKey: CAPACITY_WEEKLY_POOL_KEY, status: 'ready', fullUsd: 75 }]);
   });
 
-  it('reads a ready five-hour menubar estimate and discards it durably on key rotation', () => {
-    const fileFor = () => path.join(tmpDir, 'provider-pools.json');
+  it('does not attribute a second engine or expose a legacy coding-plan pool keyed only by provider', () => {
+    const fileFor = () => path.join(tmpDir, 'unverified-provider.json');
     const store = new SubscriptionCapacityStore(fileFor, 0);
     const providerId = 'zhipu-coding';
+    const sessionId = 'pi-separate-account';
     const now = Date.UTC(2026, 11, 2, 12);
-    const resetsAt = now + 5 * 3_600_000;
-    const snapshot = {
-      kind: 'zhipu-coding-plan-quota' as const, noPlan: false, level: 'pro' as const,
-      fiveHour: { usedPercent: 10, resetsAt }, weekly: { usedPercent: 80, resetsAt: now - 1 }, fetchedAt: now,
-    };
-    observeZhipuCapacityQuota(providerId, snapshot, now, store);
+    const resetsAtMs = now + 5 * 3_600_000;
+    const window = { accountScopeKey: 'provider:zhipu-coding', poolKey: CAPACITY_FIVE_HOUR_POOL_KEY, windowMinutes: 300, resetsAtMs };
+    store.observeQuota({ ...window, usedPercent: 10, atMs: now });
+    store.recordTurn({ ...window, usd: 15, tokens: 100_000, cacheReadTokens: 0, atMs: now + 1_000 });
+    store.observeQuota({ ...window, usedPercent: 30, atMs: now + 2_000 });
+    store.flush();
+    const restarted = new SubscriptionCapacityStore(fileFor);
+    expect(restarted.readPoolRecords(window.accountScopeKey)[0]?.samples).toHaveLength(1);
+
     expect(recordSubscriptionCapacityTurn({
-      sessionId: 'capacity-zhipu-session', agentKind: 'claude-code', providerId,
-      model: 'glm', billingRoute: 'provider-api', atMs: now + 1_000,
+      providerId, sessionId, agentKind: 'pi', model: 'glm', billingRoute: 'provider-api', atMs: now + 3_000,
       money: { amount: 15, currency: 'USD', kind: 'actual-cost', approximate: false },
       tokens: { inputTokens: 90_000, outputTokens: 10_000, cacheReadTokens: 0, cacheCreateTokens: 0 },
-    }, store)).toBe(true);
-    observeZhipuCapacityQuota(providerId, { ...snapshot, fiveHour: { usedPercent: 30, resetsAt } }, now + 2_000, store);
-    const restarted = new SubscriptionCapacityStore(fileFor);
+    }, restarted)).toBe(false);
+    expect(readSubscriptionCapacityForTarget({ providerId, sessionId }, now + 3_000, restarted)).toEqual([]);
     expect(readMenubarCapacityEstimates({
       kind: 'subscription', id: providerId, providerId, family: 'zhipu', logoSvg: '', brand: 'GLM',
       account: null, plan: null, credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: now + 2_000,
-      windows: [{ kind: 'session', usedPercent: 30, resetsAtMs: resetsAt, windowMinutes: 300 }],
-    }, now + 2_000, restarted)).toMatchObject([{ poolKey: CAPACITY_FIVE_HOUR_POOL_KEY, status: 'ready', fullUsd: 75 }]);
+      windows: [{ kind: 'session', usedPercent: 30, resetsAtMs, windowMinutes: 300 }],
+    }, now + 3_000, restarted)).toEqual([]);
+  });
 
-    clearRotatedProviderCapacity(providerId, restarted);
-    expect(new SubscriptionCapacityStore(fileFor).readPoolRecords(providerCapacityAccountKey(providerId))).toEqual([]);
+  it('reads the native Grok estimate and discards it durably when the signed-in account changes', () => {
+    const fileFor = () => path.join(tmpDir, 'provider-pools.json');
+    const store = new SubscriptionCapacityStore(fileFor, 0);
+    const providerId = 'xai';
+    const now = Date.UTC(2026, 11, 2, 12);
+    const resetsAt = now + 4 * 86_400_000;
+    const snapshot = {
+      creditUsagePercent: 10, resetsAt: resetsAt / 1000, updatedAt: now,
+    };
+    observeXaiCapacityQuota(providerId, snapshot, now, store);
+    expect(recordSubscriptionCapacityTurn({
+      sessionId: 'capacity-xai-session', agentKind: 'pi', providerId,
+      model: 'grok', billingRoute: 'subscription', atMs: now + 1_000,
+      money: { amount: 15, currency: 'USD', kind: 'actual-cost', approximate: false },
+      tokens: { inputTokens: 90_000, outputTokens: 10_000, cacheReadTokens: 0, cacheCreateTokens: 0 },
+    }, store)).toBe(true);
+    observeXaiCapacityQuota(providerId, { ...snapshot, creditUsagePercent: 30, updatedAt: now + 2_000 }, now + 2_000, store);
+    const restarted = new SubscriptionCapacityStore(fileFor);
+    expect(readMenubarCapacityEstimates({
+      kind: 'subscription', id: providerId, providerId, family: 'grok', logoSvg: '', brand: 'Grok',
+      account: null, plan: null, credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: now + 2_000,
+      windows: [{ kind: 'week', usedPercent: 30, resetsAtMs: resetsAt, windowMinutes: 10_080 }],
+    }, now + 2_000, restarted)).toMatchObject([{ poolKey: CAPACITY_WEEKLY_POOL_KEY, status: 'ready', fullUsd: 75 }]);
+    expect(readSubscriptionCapacityForTarget({ providerId }, now + 2_000, restarted))
+      .toMatchObject([{ poolKey: CAPACITY_WEEKLY_POOL_KEY, status: 'ready', fullUsd: 75 }]);
+
+    clearXaiAccountCapacity(providerId, restarted);
+    expect(new SubscriptionCapacityStore(fileFor).readPoolRecords(xaiCapacityAccountKey(providerId))).toEqual([]);
   });
 
   it('extracts Codex webSnapshot, isolates 5h pools, and blocks BYOK provider-api turns from polluting subscription pools', () => {
@@ -273,28 +301,10 @@ describe('SubscriptionCapacityStore & runtime extraction', () => {
     expect(codexWeb[0]?.poolKey).toBe(CAPACITY_WEEKLY_POOL_KEY);
     expect(codexWeb[0]?.usedPercent).toBe(35);
 
-    const zhipuFiveHour = extractZhipuCapacityWindows(
-      {
-        kind: 'zhipu-coding-plan-quota',
-        noPlan: false,
-        level: 'pro',
-        fiveHour: { usedPercent: 40, resetsAt: now + 3 * 3_600_000 },
-        weekly: null,
-        fetchedAt: now,
-      },
-      now,
-    );
-    expect(zhipuFiveHour[0]?.poolKey).toBe(CAPACITY_FIVE_HOUR_POOL_KEY);
-
-    const ocgFiveHour = extractOpenCodeGoCapacityWindows(
-      {
-        kind: 'opencode-go-quota',
-        fetchedAt: now,
-        windows: [{ id: 'rolling', usedPercent: 25, limited: false, resetsAt: now + 3 * 3_600_000 }],
-      },
-      now,
-    );
-    expect(ocgFiveHour[0]?.poolKey).toBe(CAPACITY_FIVE_HOUR_POOL_KEY);
+    const codexFiveHour = extractCodexCapacityWindows({
+      primary: { usedPercent: 40, windowMinutes: 300, resetsAt: futureSec },
+    }, now);
+    expect(codexFiveHour[0]?.poolKey).toBe(CAPACITY_FIVE_HOUR_POOL_KEY);
 
     const store = new SubscriptionCapacityStore(
       () => path.join(tmpDir, 'byok-isolation.json'),

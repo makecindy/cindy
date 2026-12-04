@@ -27,7 +27,7 @@ import {
   codexCapacityAccountKey,
   getSubscriptionCapacityStore,
   pluginCapacityAccountKey,
-  providerCapacityAccountKey,
+  xaiCapacityAccountKey,
   resolveObservedPluginCapacityPool,
   resolveLocalPluginAccountId,
   resolveLocalSubscriptionAccountId,
@@ -229,18 +229,18 @@ function resolveTurnTarget(
     };
   }
 
-  if (model.startsWith(CHATGPT_MODEL_PREFIX) || (signal.agentKind === 'codex' && !providerId)) {
+  const implicitSubscription = !providerId || providerId === 'xd';
+  if ((implicitSubscription && model.startsWith(CHATGPT_MODEL_PREFIX)) || (signal.agentKind === 'codex' && !providerId)) {
     if (isProviderApi) return null;
     const binding = readAccountBinding(`task:${signal.sessionId}`, 'openai');
-    return resolveCodexTurnTarget(providerId ?? 'openai', binding?.accountId ?? 'default', 'default', model, signal.agentKind, nowMs);
+    return resolveCodexTurnTarget('openai', binding?.accountId ?? 'default', 'default', model, signal.agentKind, nowMs);
   }
-  if (
-    isXaiSubscriptionProviderId(providerId) ||
-    model.startsWith(XAI_MODEL_PREFIX) ||
-    isExclusiveXaiModelId(model)
-  ) {
-    if (isProviderApi && !isXaiSubscriptionProviderId(providerId)) return null;
-    const scopeKey = providerCapacityAccountKey(providerId || 'xai');
+  const xaiProviderId = providerId && isXaiSubscriptionProviderId(providerId) ? providerId : null;
+  if (xaiProviderId || (
+    implicitSubscription && signal.billingRoute === 'subscription' &&
+    (model.startsWith(XAI_MODEL_PREFIX) || isExclusiveXaiModelId(model))
+  )) {
+    const scopeKey = xaiCapacityAccountKey(xaiProviderId ?? 'xai');
     return {
       accountScopeKey: scopeKey,
       poolKeys: activePoolKeysOrWeekly(scopeKey, store),
@@ -254,22 +254,6 @@ function resolveTurnTarget(
       accountScopeKey: scopeKey,
       poolKeys: activePoolKeysOrWeekly(scopeKey, store),
     };
-  }
-
-  // Coding-plan providers (Kimi Coding, Zhipu GLM, OpenCode Go) bill via `provider-api`
-  // keys backed by quota windows; only attribute when a quota pool is already bracketed.
-  if (providerId && providerId !== 'xd') {
-    const scopeKey = providerCapacityAccountKey(providerId);
-    const existing = store.readPoolRecords(scopeKey).filter((record) => record.active !== null);
-    if (existing.length > 0) {
-      return {
-        accountScopeKey: scopeKey,
-        poolKeys: existing.map((record) => ({
-          poolKey: record.poolKey,
-          ...(record.poolLabel ? { poolLabel: record.poolLabel } : {}),
-        })),
-      };
-    }
   }
 
   return null;

@@ -14,7 +14,7 @@ import {
 import type { ClaudeSubscriptionUsageSnapshot } from '../../shared/claudeSubscriptionUsage.js';
 import type { XaiSubscriptionUsageSnapshot } from '../../shared/xaiSubscriptionUsage.js';
 import {
-  clearRotatedProviderCapacity,
+  clearXaiAccountCapacity,
   observeXaiCapacityQuota,
 } from './subscriptionCapacityQuota.js';
 
@@ -43,7 +43,7 @@ function createReader(providerId: string) {
     if (value && 'creditUsagePercent' in value) {
       observeXaiCapacityQuota(providerId, value, value.updatedAt ?? Date.now());
     } else if (value === null) {
-      clearRotatedProviderCapacity(providerId);
+      clearXaiAccountCapacity(providerId);
     }
     broadcast(providerId, value);
   };

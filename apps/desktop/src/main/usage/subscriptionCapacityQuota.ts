@@ -2,8 +2,8 @@
  * Lightweight quota observation & capacity estimate queries for local subscriptions.
  *
  * Kept intentionally free of pricing/catalog/override-store imports so account pool runtimes
- * (`subscription-accounts/runtime.ts`, `plugin-engine-accounts/runtime.ts`, `provider-account-usage.ts`,
- * `quota-overview/service.ts`) stay decoupled from model-pricing modules.
+ * (`subscription-accounts/runtime.ts`, `plugin-engine-accounts/runtime.ts`, `quota-overview/service.ts`)
+ * stay decoupled from model-pricing modules.
  */
 import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
 import { CODEX_DEFAULT_LIMIT_BUCKET, codexLimitBucketKey, GENERIC_BUCKET_KEYS, isCodexBucketStale, matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
@@ -30,12 +30,8 @@ import {
   type XaiSubscriptionUsageSnapshot,
 } from '@cindy/maker-shared/subscription-usage';
 
-import type { KimiCodingUsageSnapshot } from '../../shared/kimiCodingUsage.js';
-import { kimiUsageWindowMinutes } from '../../shared/kimiCodingUsage.js';
-import type { OpenCodeGoUsageSnapshot } from '../../shared/opencodeGoUsage.js';
-import type { ZhipuCodingPlanQuotaSnapshot } from '../../shared/providerAccountUsage.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
-import { isClaudeSubscriptionProviderId } from '../maker-host/subscription-account-kind.js';
+import { isClaudeSubscriptionProviderId, isXaiSubscriptionProviderId } from '../maker-host/subscription-account-kind.js';
 import type { MenubarSubscriptionInput } from '../menubar/snapshot.js';
 import { parsePluginEngineProviderId, type PluginEngineProviderRef } from '../plugin-engine-accounts/ids.js';
 import { readPluginEngineBinding, readPluginEnginePool } from '../plugin-engine-accounts/store.js';
@@ -44,7 +40,6 @@ import { readAccountBinding } from '../subscription-accounts/store.js';
 import { SubscriptionCapacityStore } from './subscriptionCapacityStore.js';
 
 const WEEK_MINUTES = 10_080;
-const MONTH_MINUTES = 43_200;
 
 export interface LiveCapacityWindow {
   poolKey: string;
@@ -132,7 +127,7 @@ export function pluginCapacityAccountKey(baseEngineKey: string, accountId = 'def
   return `plugin:${baseEngineKey}:${accountId || 'default'}`;
 }
 
-export function providerCapacityAccountKey(providerId: string): string {
+export function xaiCapacityAccountKey(providerId: string): string {
   return `provider:${providerId}`;
 }
 
@@ -186,20 +181,12 @@ export function clearPluginEngineAccountCapacity(
   store.clearAccount(scopeKey);
 }
 
-export function clearProviderAccountCapacity(
+export function clearXaiAccountCapacity(
   providerId: string,
   store: SubscriptionCapacityStore = defaultStore,
 ): void {
   if (isAppSessionBoundaryPending()) return;
-  store.clearAccount(providerCapacityAccountKey(providerId));
-}
-
-export function clearRotatedProviderCapacity(
-  providerId: string,
-  store: SubscriptionCapacityStore = defaultStore,
-): void {
-  if (isAppSessionBoundaryPending()) return;
-  if (store.clearAccount(providerCapacityAccountKey(providerId))) store.flush();
+  if (store.clearAccount(xaiCapacityAccountKey(providerId))) store.flush();
 }
 
 function epochSecondsToMs(value: number | null | undefined): number | null {
@@ -353,85 +340,6 @@ export function extractXaiCapacityWindows(
   ];
 }
 
-export function extractZhipuCapacityWindows(
-  snapshot: ZhipuCodingPlanQuotaSnapshot | null | undefined,
-  nowMs: number,
-): LiveCapacityWindow[] {
-  if (!snapshot || snapshot.noPlan) return [];
-  const weekly = snapshot.weekly && (snapshot.weekly.resetsAt === null || snapshot.weekly.resetsAt > nowMs)
-    ? snapshot.weekly
-    : null;
-  const chosen = weekly ?? snapshot.fiveHour;
-  if (!chosen || typeof chosen.usedPercent !== 'number' || !Number.isFinite(chosen.usedPercent)) {
-    return [];
-  }
-  const resetsAtMs = epochMs(chosen.resetsAt);
-  if (resetsAtMs !== null && resetsAtMs <= nowMs) return [];
-  const windowMinutes = weekly ? WEEK_MINUTES : 300;
-  return [
-    {
-      poolKey: capacityPoolKeyForWindow(windowMinutes),
-      windowMinutes,
-      usedPercent: chosen.usedPercent,
-      resetsAtMs,
-    },
-  ];
-}
-
-export function extractKimiCapacityWindows(
-  snapshot: KimiCodingUsageSnapshot | null | undefined,
-  nowMs: number,
-): LiveCapacityWindow[] {
-  if (!snapshot?.windows.length) return [];
-  const live = snapshot.windows.filter(
-    (w) =>
-      typeof w.usedPercent === 'number' &&
-      Number.isFinite(w.usedPercent) &&
-      (w.resetsAt === null || w.resetsAt > nowMs),
-  );
-  if (live.length === 0) return [];
-  const weekly = live.find((w) => kimiUsageWindowMinutes(w.id) === WEEK_MINUTES);
-  const monthly = live.find((w) => w.id.includes('month'));
-  const chosen = weekly ?? monthly ?? live[0]!;
-  const minutes = kimiUsageWindowMinutes(chosen.id) ?? (monthly ? MONTH_MINUTES : WEEK_MINUTES);
-  const poolKey = capacityPoolKeyForWindow(minutes);
-  return [
-    {
-      poolKey,
-      windowMinutes: minutes,
-      usedPercent: chosen.usedPercent,
-      resetsAtMs: epochMs(chosen.resetsAt),
-    },
-  ];
-}
-
-export function extractOpenCodeGoCapacityWindows(
-  snapshot: OpenCodeGoUsageSnapshot | null | undefined,
-  nowMs: number,
-): LiveCapacityWindow[] {
-  if (!snapshot?.windows.length) return [];
-  const live = snapshot.windows.filter(
-    (w) =>
-      typeof w.usedPercent === 'number' &&
-      Number.isFinite(w.usedPercent) &&
-      (w.resetsAt === null || w.resetsAt > nowMs),
-  );
-  if (live.length === 0) return [];
-  const weekly = live.find((w) => w.id === 'weekly');
-  const monthly = live.find((w) => w.id === 'monthly');
-  const chosen = weekly ?? monthly ?? live[0]!;
-  const minutes = chosen.id === 'weekly' ? WEEK_MINUTES : chosen.id === 'monthly' ? MONTH_MINUTES : 300;
-  const poolKey = capacityPoolKeyForWindow(minutes);
-  return [
-    {
-      poolKey,
-      windowMinutes: minutes,
-      usedPercent: chosen.usedPercent,
-      resetsAtMs: epochMs(chosen.resetsAt),
-    },
-  ];
-}
-
 function observeLiveWindows(
   accountScopeKey: string,
   windows: readonly LiveCapacityWindow[],
@@ -528,34 +436,7 @@ export function observeXaiCapacityQuota(
   nowMs = Date.now(),
   store: SubscriptionCapacityStore = defaultStore,
 ): void {
-  observeLiveWindows(providerCapacityAccountKey(providerId || 'xai'), extractXaiCapacityWindows(snapshot, nowMs), nowMs, store);
-}
-
-export function observeZhipuCapacityQuota(
-  providerId: string,
-  snapshot: ZhipuCodingPlanQuotaSnapshot | null | undefined,
-  nowMs = Date.now(),
-  store: SubscriptionCapacityStore = defaultStore,
-): void {
-  observeLiveWindows(providerCapacityAccountKey(providerId), extractZhipuCapacityWindows(snapshot, nowMs), nowMs, store);
-}
-
-export function observeKimiCapacityQuota(
-  providerId: string,
-  snapshot: KimiCodingUsageSnapshot | null | undefined,
-  nowMs = Date.now(),
-  store: SubscriptionCapacityStore = defaultStore,
-): void {
-  observeLiveWindows(providerCapacityAccountKey(providerId), extractKimiCapacityWindows(snapshot, nowMs), nowMs, store);
-}
-
-export function observeOpenCodeGoCapacityQuota(
-  providerId: string,
-  snapshot: OpenCodeGoUsageSnapshot | null | undefined,
-  nowMs = Date.now(),
-  store: SubscriptionCapacityStore = defaultStore,
-): void {
-  observeLiveWindows(providerCapacityAccountKey(providerId), extractOpenCodeGoCapacityWindows(snapshot, nowMs), nowMs, store);
+  observeLiveWindows(xaiCapacityAccountKey(providerId), extractXaiCapacityWindows(snapshot, nowMs), nowMs, store);
 }
 
 export function readCapacityEstimatesForWindows(
@@ -612,7 +493,9 @@ export function readMenubarCapacityEstimates(
   }
   const scopeKey = source.family === 'claude' ? claudeCapacityAccountKey()
     : source.family === 'codex' ? codexCapacityAccountKey()
-    : providerCapacityAccountKey(source.providerId);
+    : source.family === 'grok' && isXaiSubscriptionProviderId(source.providerId) ? xaiCapacityAccountKey(source.providerId)
+    : null;
+  if (!scopeKey) return [];
   const main = limits.find((window) => window.kind === 'week') ?? limits.reduce((longest, window) =>
     window.windowMinutes > longest.windowMinutes ? window : longest);
   const windowMinutes = main.windowMinutes || WEEK_MINUTES;
@@ -697,11 +580,12 @@ export function readSubscriptionCapacityForTarget(
     } else if (isClaudeSubscriptionProviderId(providerId)) {
       const binding = sessionId ? readAccountBinding(`task:${sessionId}`, 'anthropic') : undefined;
       accountScopeKey = claudeCapacityAccountKey(binding?.accountId ?? 'default');
-    } else {
-      accountScopeKey = providerCapacityAccountKey(providerId);
+    } else if (isXaiSubscriptionProviderId(providerId)) {
+      accountScopeKey = xaiCapacityAccountKey(providerId);
     }
   }
 
+  if (!accountScopeKey) return [];
   return store
     .readPoolRecords(accountScopeKey)
     .map((record) => computeCapacityEstimate(record, { nowMs }));
