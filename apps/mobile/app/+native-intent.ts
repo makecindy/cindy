@@ -23,6 +23,7 @@ import {
 import { isRelayJoinPath, RELAY_JOIN_ROUTE, receiveRelayJoinIntent } from '@/device-link/relayJoinIntent';
 import { WECHAT_APP_ID, WECHAT_UNIVERSAL_LINK } from '@/config/env';
 import { isWechatSdkCallback } from '@/auth/wechatCallback';
+import { isQrLoginLinkPath, receiveQrLoginIntent } from '@/auth/qrLoginIntent';
 import { isChatInviteLinkPath, receiveChatInviteLink } from '@/chat/chatInviteIntent';
 import { isGiftCardLinkPath, receiveGiftCardLink } from '@/gift-card/giftCardIntent';
 import { parseSharedTaskPeer } from '@cindy/device-link';
@@ -39,6 +40,10 @@ export function redirectSystemPath({ path, initial }: { path: string; initial: b
       appId: WECHAT_APP_ID,
       universalLink: WECHAT_UNIVERSAL_LINK,
     })) return '/';
+    // 手机相机（Universal Links / App Links）或官网落地页拉起的扫码登录：
+    // 一次性扫码凭据只留在内存，不进路由状态；冷启动回首页由 NavigationGate 接手，
+    // 热唤起保留当前页面，不闪 404。
+    if (receiveQrLoginIntent(path)) return initial ? '/' : null;
     // Group invitations stay in memory across login. A warm link preserves the
     // current page; the single root Host presents the invitation after auth.
     if (receiveChatInviteLink(path)) return initial ? '/' : null;
@@ -138,6 +143,7 @@ export function redirectSystemPath({ path, initial }: { path: string; initial: b
     }
     return path;
   } catch {
+    if (isQrLoginLinkPath(path)) return initial ? '/' : null;
     if (isChatInviteLinkPath(path)) return initial ? '/' : null;
     if (isGiftCardLinkPath(path)) return initial ? '/' : null;
     // 分享口令与中转加入码绝不随原始链接进路由状态。

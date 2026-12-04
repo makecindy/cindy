@@ -22,6 +22,7 @@ import {
   type Logger,
   type StartSessionOptions,
 } from '@cindy/maker-core';
+import type { PluginUsageSource } from '@cindy/plugin-protocol';
 import { observePluginEngineContextWindow, observePluginEngineModelDetails, rememberPluginHarnessModels } from './pluginEngineModelCache.js';
 import { createPluginEngineContextWatermarkStore } from './pluginEngineBriefingState.js';
 import {
@@ -74,6 +75,7 @@ export interface BuildAcpAgentCoreOpts {
   contextWatermarkStore?: AcpAgentDeps['contextWatermarkStore'];
   /** Called on real task/turn activity for a plugin engine (used for adaptive usage refresh). */
   onActivity?(key: string, accountDir?: string): void;
+  observeEngineTurn?(ghostId: string, sessionId?: string): ((source: PluginUsageSource) => void) | undefined;
 }
 
 function withPluginHarnessActivityTracking(
@@ -164,6 +166,18 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
     onSessionCapabilities: rememberCapabilities,
     observeModelDetails: observePluginEngineModelDetails,
     observeContextWindow: observePluginEngineContextWindow,
+    observeTurnStart: opts.observeEngineTurn && ((key, sessionId) => {
+      const ref = parsePluginEngineProviderId(`acp-plugin:${key}`);
+      const record = ref && opts.observeEngineTurn?.(ref.ghostId, sessionId);
+      if (!record) return undefined;
+      return (origin, channel, delegated) => {
+        if (delegated || origin === 'scheduler' || origin === 'goal' || channel === 'scheduler' || channel === 'hook') {
+          record('automatic');
+        } else {
+          record(origin === 'user' || channel === 'desktop' || channel === 'im' ? 'user' : 'unspecified');
+        }
+      };
+    }),
   });
   const tracked = withPluginEngineTurnTracking(agent);
   return opts.onActivity ? withPluginHarnessActivityTracking(tracked, opts.onActivity) : tracked;
@@ -248,6 +262,7 @@ export interface InstallPluginEnginesCoreOpts {
   verificationForTask?: AcpAgentDeps['verificationForTask'];
   wrapAgent?: (agent: AcpAgent) => AcpAgent;
   onActivity?: (key: string, accountDir?: string) => void;
+  observeEngineTurn?: BuildAcpAgentCoreOpts['observeEngineTurn'];
 }
 
 /**
@@ -277,6 +292,7 @@ export function installPluginEnginesCore(opts: InstallPluginEnginesCoreOpts): ()
       ...(opts.verificationForTask ? { verificationForTask: opts.verificationForTask } : {}),
       spawnHarness: (key, options) => (options ? registry.spawn(key, options) : registry.spawn(key)),
       onActivity: opts.onActivity ?? ((key, accountDir) => recordPluginHarnessActivity(key, accountDir)),
+      observeEngineTurn: opts.observeEngineTurn,
     });
     // Engines whose plugin keeps accounts apart run on accounts like built-in providers
     // (subscription-account-pools.md 插件引擎的账号); all others start exactly as before.

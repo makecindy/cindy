@@ -107,6 +107,7 @@ vi.mock("../useAutoUnlockSettings", () => ({
       biometricVerification: true,
       available: true,
       busy: fixture.securityBusy,
+      isAuthenticating: () => fixture.securityBusy,
       notice: fixture.securityNotice,
       clearNotice: fixture.clearSecurityNotice,
       onAutoUnlock: vi.fn(),
@@ -4389,6 +4390,19 @@ describe("remote desktop controls", () => {
     expect(requests().some((r) => r.lockScreen)).toBe(false);
     await act(async () => fixture.appState?.("background"));
     expect(requests().some((r) => r.lockScreen)).toBe(false);
+  });
+  it("keeps the security panel and lease while Face ID temporarily interrupts active native PiP viewing", async () => {
+    fixture.nativeMedia = true;
+    fixture.pipEnabled = true;
+    fixture.securityBusy = true;
+    await act(async () => root.render(<RemoteDesktopScreen />));
+    await connect();
+    await nativePresentation("pipCapability", { supported: true });
+    act(() => button("operations").click());
+    await act(async () => fixture.appState?.("inactive"));
+    await act(async () => vi.advanceTimersByTimeAsync(4500));
+    expect(requests().filter((r) => r.op === "presentation" && r.enabled)).toHaveLength(0);
+    expect(requests().filter((r) => r.op === "stop")).toHaveLength(0);
   });
   it.each([true, false])(
     "handles route unmount with lock support %s",

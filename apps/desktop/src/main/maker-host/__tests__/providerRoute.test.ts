@@ -252,6 +252,17 @@ describe('Pi per-model protocol routing', () => {
     },
   });
 
+  // Unit #15359: even a previously selected hosted-search ID must fail before reaching Responses.
+  it('blocks a stored OpenAI search selection at dispatch while retaining ordinary Responses routes', () => {
+    const runtime = { baseUrl: 'https://api.openai.com/v1', wireProtocol: 'openai-responses' as const,
+      models: ['gpt-5-search-api', 'gpt-6.2-sol'].map(id => ({ id, name: id })) };
+    const account = buildUserProvider({ id: 'test-search', name: 'OpenAI', runtimes: { codex: runtime, pi: runtime } });
+    for (const agent of ['codex', 'pi'] as const) {
+      expect(() => providerRoutingForModel(account, agent, 'gpt-5-search-api')).toThrow('MODEL_INTERFACE_UNAVAILABLE');
+      expect(providerRoutingForModel(account, agent, 'gpt-6.2-sol')?.upstream).toBe(runtime.baseUrl);
+    }
+  });
+
   it('uses the model override before the provider default', () => {
     expect(providerRoutingForModel(provider, 'pi', 'messages')).toMatchObject({
       upstream: 'https://pi.example.com/anthropic',

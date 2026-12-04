@@ -98,6 +98,7 @@ const defaultSubscribeFn: WatcherSubscribeFn = async (dir, ignore, onEvents, onE
 const STOP_GRACE_MS = 1500;
 
 interface WatcherEntry {
+  offClosed: () => void;
   /** 订阅句柄;starting 完成前为 null。 */
   handle: WatcherHostSubscription | null;
   matcher: Matcher;
@@ -326,7 +327,11 @@ export class WatcherManager {
     });
     const ignore = buildIgnoreList({ showIgnoredDirs });
 
+    const onClosed = () => {
+      void this.enqueue(k, () => this.scheduleStop(k));
+    };
     const entry: WatcherEntry = {
+      offClosed: () => window.removeListener('closed', onClosed),
       handle: null,
       matcher,
       hideMetaFiles,
@@ -386,11 +391,12 @@ export class WatcherManager {
     entry.handle = handle;
     this.entries.set(k, entry);
 
-    // Window closed → tear down (covers refresh / quit without explicit stop)
-    const cleanup = () => {
-      void this.stop(window.id, workdir);
-    };
-    window.once('closed', cleanup);
+    // The window can close while the matcher or native subscription is starting.
+    if (window.isDestroyed()) {
+      await this.doStop(k, { onlyIfScheduled: false });
+      return;
+    }
+    window.once('closed', onClosed);
 
     log.info(
       `watcher started: ${k} via=watcher-host subscribe=${Date.now() - startedAt}ms ignorePrefilter=${ignore.length}`,
@@ -407,6 +413,7 @@ export class WatcherManager {
     if (!entry) return;
     if (opts.onlyIfScheduled && entry.state !== 'stop-scheduled') return;
     this.entries.delete(k);
+    entry.offClosed();
     if (entry.graceTimer) clearTimeout(entry.graceTimer);
     try {
       await entry.handle?.unsubscribe();

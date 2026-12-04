@@ -472,6 +472,12 @@ export function managedToolMediaKind(url: unknown): 'image' | 'video' | 'audio' 
 
 /** Portable read-only card references; the Host resolves their content in the owning task. */
 export function extractPayloadToolCardIds(text: string): string[] {
+  if (
+    !text ||
+    (!text.includes('xdt_card_id') && !text.includes('xdt_anchor_card_id') && !text.includes('\\u'))
+  ) {
+    return [];
+  }
   const parsed = parseToolResultPayload(text);
   if (!parsed) return [];
   return [...new Set([parsed.xdt_card_id, parsed.xdt_anchor_card_id]
@@ -622,6 +628,16 @@ function* quotedSourceRanges(text: string): Generator<{ start: number; end: numb
 
 /** Existing 3D attachments and managed file references retain a usable file entry on Mobile. */
 export function extractPayloadToolResultFiles(text: string): PayloadToolFile[] {
+  if (
+    !text ||
+    (!text.includes('xdt-file:') &&
+      !text.includes('cindy-media:') &&
+      !text.includes('_xdt_model_files') &&
+      !text.includes('xdt_media_produced') &&
+      !text.includes('\\u'))
+  ) {
+    return [];
+  }
   const parsed = parseToolResultPayload(text);
   if (parsed?._xdt_render_image === false) return [];
   const files: PayloadToolFile[] = [];

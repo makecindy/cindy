@@ -39,6 +39,7 @@ export function readCanonicalSessionActivity(
  */
 export function createCanonicalSessionActivityBatchReader(
   persisted: ReadonlyMap<string, PersistedSessionActivityFacts>,
+  getLatestTerminal: typeof readLatestSessionTerminal = readLatestSessionTerminal,
 ) {
   const live = new Map(
     (getAgentIslandService()?.getSessionActivitySnapshots() ?? []).map((item) => [item.sessionId, item]),
@@ -47,6 +48,6 @@ export function createCanonicalSessionActivityBatchReader(
     getLiveSnapshot: (sessionId) => live.get(sessionId) ?? null,
     getProvisioningSnapshot: (sessionId) => provisioningSnapshotLookup?.(sessionId) ?? null,
     getPersistedFacts: async (sessionId) => persisted.get(sessionId) ?? null,
-    getLatestTerminal: readLatestSessionTerminal,
+    getLatestTerminal,
   });
 }

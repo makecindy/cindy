@@ -17,6 +17,7 @@ import path from 'node:path';
 
 import { app } from 'electron';
 
+import { createPeerRestartClientObserver } from './peerRestartNotice.js';
 import {
   DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
   PROVIDER_METADATA_TRUST_MS,
@@ -70,9 +71,15 @@ const ONLINE_WAIT_MS = 8_000;
 const MARKER_FILE = 'provider-share-regions.json';
 const GROUP_RECOVERY_INTERVAL_MS = 30_000;
 
+export interface CrossRegionPeerRestartEvent {
+  type: 'restarting' | 'recovered' | 'terminally-closed';
+  peer: string;
+}
+
 export interface CrossRegionEvents {
   changed(): void;
   catalogChanged?(agentDeviceId: string): void;
+  peerRestart?(event: CrossRegionPeerRestartEvent): void;
 }
 
 interface RegionState {
@@ -556,8 +563,17 @@ function createClient(rt: Runtime, state: RegionState): DeviceLinkClient {
     },
     timing: { pingIntervalMs: 15_000 },
   });
+  const restartObserver = createPeerRestartClientObserver(
+    (event) => rt.events.peerRestart?.(event),
+    () => current(rt) && state.client === client,
+  );
+  client.onPeerStreamAccepted?.((peer) => {
+    restartObserver.onPeerStreamAccepted(peer);
+  });
   client.onFrame?.(frame => {
-    if (!current(rt) || state.client !== client || frame.kind !== 'push' || !frame.src) return;
+    if (!current(rt) || state.client !== client || !frame.src) return;
+    if (restartObserver.onFrame(frame)) return;
+    if (frame.kind !== 'push') return;
     noteHostOnline(rt, state, client, frame.src, true);
     const peer = parseProviderSharePeer(frame.src);
     const payload = frame.payload as { channel?: unknown };
