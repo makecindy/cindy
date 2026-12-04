@@ -112,8 +112,10 @@ cindy.onHostMessage(function (msg) {
     // 可选 requests[] = 宿主侧逐请求输入量估计（tokenMeter，默认关闭；只有会话
     //   挂了 will-model-request 插件时才有值）:
     //   { origTokens, sentTokens, savedTokens, errorPct, scope }
-    //   savedTokens = origTokens − sentTokens（同一模型对原始正文 vs 折叠后正文的
-    //   token 估计差）；scope: 'full' | 'body-only'（full=整个发送体，body-only=增量续写只计本次请求体）。
+    //   savedTokens：节省的估算 Token = max(0, origTokens − sentTokens)（同一模型
+    //   对原始正文 vs 折叠后正文的估计差；负值归 0——本字段只表节省量，不表涨落，
+    //   要看净变化请自行用 origTokens − sentTokens 计算）；scope: 'full' | 'body-only'
+    //   （full=整个发送体，body-only=增量续写只计本次请求体）。
     //   errorPct=null 表示该路由尚未通过残差门控，数字只是粗略值，别当精确
     //   账单数字展示。聚合字段是引擎上报的真实用量，requests[] 是特征模型估计，
     //   两者来源不同，别互相推算。

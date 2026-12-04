@@ -9,11 +9,15 @@
  *
  * 占位符按「特征计数」缓存而不是按原文缓存：原文只读一次、算完就丢，
  * 重复请求不再碰盘，堆上也不会长期持有几 MB 的历史文本。
+ *
+ * 读盘与计数都在正式走查前的预热阶段完成（warmRetainedCounts，分片让步）：
+ * 正式走查只查缓存，主循环里既没有磁盘读，也没有整段保留文本的同步计数
+ * （Codex 第 18 轮：两者会被占位符数量放大成请求路径阻塞）。
  */
 import type { ToolResultRetention } from '../../cindy-brain/toolResultRetention.js';
 import { tokenMeter, type TokenMeterRouteKey } from './index.js';
 import {
-  countFeatureChars,
+  countTextAsync,
   emptyFeatureCounts,
   featureCountsOfRequestBodyAsync,
   type FeatureCounts,
@@ -37,42 +41,84 @@ export function resetRetainedCountsCache(): void {
   retainedCountsCache.clear();
 }
 
-function retainedCountsOf(
-  token: string,
-  retention: ToolResultRetention,
-  ownerId: string | undefined,
-): { counts?: FeatureCounts; unfilled: boolean } {
-  const cached = retainedCountsCache.get(token);
-  if (cached) return { counts: cached, unfilled: false };
-  const meta = retention.meta(token);
-  if (!meta) return { unfilled: true };
-  const text = retention.readFull(token, ownerId ?? meta.ownerId);
-  if (text === undefined) return { unfilled: true };
-  const counts = emptyFeatureCounts();
-  countFeatureChars(counts, text);
-  // 文本到此就用完了：只留计数，不留原文。
-  retainedCountsCache.set(token, counts);
+/** 按条数封顶，逐出最旧的计数（原文从不进缓存）。 */
+function evictRetainedCache(): void {
   while (retainedCountsCache.size > CACHE_ENTRIES) {
     const oldest = retainedCountsCache.keys().next();
     if (oldest.done) break;
     retainedCountsCache.delete(oldest.value);
   }
-  return { counts, unfilled: false };
+}
+
+function retainedCountsOf(token: string): { counts?: FeatureCounts; unfilled: boolean } {
+  // 只查缓存：正式走查绝不做同步磁盘读或整段计数——预热（warmRetainedCounts）
+  // 已把本请求可见的占位符全部算好；未命中按还原不全处理，样本 fail-closed 丢弃。
+  const cached = retainedCountsCache.get(token);
+  return cached ? { counts: cached, unfilled: false } : { unfilled: true };
+}
+
+/** 单个占位符的预热：读原文一次，分片计数、片间让步；文本到此用完，只留计数。 */
+async function warmRetainedCount(
+  token: string,
+  retention: ToolResultRetention,
+  ownerId: string | undefined,
+): Promise<void> {
+  if (retainedCountsCache.has(token)) return;
+  const meta = retention.meta(token);
+  if (!meta) return; // 读不到的保持未预热 → 正式走查按 unfilled 丢弃样本
+  const text = retention.readFull(token, ownerId ?? meta.ownerId);
+  if (text === undefined) return;
+  const counts = emptyFeatureCounts();
+  await countTextAsync(counts, text, undefined, async () => {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  });
+  retainedCountsCache.set(token, counts);
+  evictRetainedCache();
+}
+
+/**
+ * 正式走查前的预热：对请求体做一次只识别、不计数、无 I/O 的走查收集占位符，
+ * 再逐个读原文并分片让步计数。之后 featureCountsOfRequestBodyAsync 的 resolver
+ * 只查缓存，主循环里不再有磁盘读，也不会被整段保留文本的同步计数阻塞。
+ */
+export async function warmRetainedCounts(
+  body: Record<string, unknown>,
+  retention: ToolResultRetention,
+  ownerId: string | undefined,
+): Promise<void> {
+  const tokens = new Set<string>();
+  const collect = (value: unknown): void => {
+    if (Array.isArray(value)) {
+      for (const item of value) collect(item);
+      return;
+    }
+    if (value !== null && typeof value === 'object') {
+      for (const item of Object.values(value)) collect(item);
+      return;
+    }
+    if (typeof value === 'string' && isRetainedPlaceholder(value)) {
+      tokens.add(value.slice(RETAINED_PREFIX.length));
+    }
+  };
+  collect(body);
+  for (const token of tokens) {
+    await warmRetainedCount(token, retention, ownerId);
+  }
 }
 
 // 占位符是整串值，不是嵌在更长文本里的片段；识别规则与
 // maker-core 的 tool-lifecycle（rehydrateModelRequestPayload）一致。
-function retainedCountsOfValue(
-  value: string,
-  retention: ToolResultRetention,
-  ownerId: string | undefined,
-): FeatureCounts | null | undefined {
-  if (
+function isRetainedPlaceholder(value: string): boolean {
+  return (
     value.length === RETAINED_PREFIX.length + 16 &&
     value.startsWith(RETAINED_PREFIX) &&
     RETAINED_TOKEN_PATTERN.test(value.slice(RETAINED_PREFIX.length))
-  ) {
-    const resolved = retainedCountsOf(value.slice(RETAINED_PREFIX.length), retention, ownerId);
+  );
+}
+
+function retainedCountsOfValue(value: string): FeatureCounts | null | undefined {
+  if (isRetainedPlaceholder(value)) {
+    const resolved = retainedCountsOf(value.slice(RETAINED_PREFIX.length));
     // 还原不全返回 null（区分于普通字符串的 undefined）：该样本稍后按 unfilled 丢弃，
     // 35 字符的错计不会外流。
     return resolved.counts ?? null;
@@ -94,9 +140,10 @@ export async function measureRetained(
   retention: ToolResultRetention,
   ownerId: string | undefined,
 ): Promise<{ counts: FeatureCounts; unfilled: number }> {
+  await warmRetainedCounts(body, retention, ownerId);
   let unfilled = 0;
   const counts = await featureCountsOfRequestBodyAsync(body, (value) => {
-    const resolved = retainedCountsOfValue(value, retention, ownerId);
+    const resolved = retainedCountsOfValue(value);
     if (resolved === null) unfilled += 1;
     return resolved;
   });

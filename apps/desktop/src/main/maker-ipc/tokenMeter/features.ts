@@ -153,10 +153,38 @@ function countText(
   countFeatureChars(counts, text);
 }
 
+/**
+ * 严格 data URI 判定（RFC 2397）：`data:` 后 256 字符内出现逗号，且逗号前只含
+ * 媒体类型字符集（type/subtype;param，含空媒体类型）。正文里以 "data:" 开头的
+ * 普通讨论文本（代码示例、说明文字）不再被整串误跳过（Codex 第 18 轮）。
+ */
+export function isDataUri(value: string): boolean {
+  if (!value.startsWith('data:')) return false;
+  const comma = value.indexOf(',');
+  if (comma < 5 || comma > 256) return false;
+  for (let i = 5; i < comma; i++) {
+    const code = value.charCodeAt(i);
+    const isAlnum =
+      (code >= 0x41 && code <= 0x5a) ||
+      (code >= 0x61 && code <= 0x7a) ||
+      (code >= 0x30 && code <= 0x39);
+    const isMediaType =
+      code === 0x2b ||
+      code === 0x2f ||
+      code === 0x3b ||
+      code === 0x2e ||
+      code === 0x3d ||
+      code === 0x3a ||
+      code === 0x2d;
+    if (!isAlnum && !isMediaType) return false;
+  }
+  return true;
+}
+
 /** countUnknown / countUnknownAsync 共用的序列化口径：跳过键名与 data: URI。 */
 const SKIP_REPLACER = (key: string, item: unknown): unknown => {
   if (SKIP_KEYS.has(key)) return undefined;
-  if (typeof item === 'string' && item.startsWith('data:')) return undefined;
+  if (typeof item === 'string' && isDataUri(item)) return undefined;
   return item;
 };
 
@@ -536,7 +564,7 @@ export function countsTotalOf(counts: FeatureCounts): number {
  */
 
 /** 字符串分片计数：每片之间按基线让步，超长字符串不再原子阻塞。 */
-async function countTextAsync(
+export async function countTextAsync(
   counts: FeatureCounts,
   text: string,
   resolve: FeatureCountsResolver | undefined,

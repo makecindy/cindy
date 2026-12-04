@@ -169,6 +169,65 @@ describe('token meter features', () => {
     expect(result.counts).toEqual(expected);
   });
 
+  it('warms first-seen retained tokens up front; the formal walk never reads the store', async () => {
+    // Codex 第 18 轮：读盘与计数都在预热阶段完成，正式走查只查缓存。最小失败输入：
+    // 同一体第二次计量时换成关掉读盘的 store——若正式走查还在读盘，还原失败
+    // （unfilled=1）→ 红；只查缓存则计数与首次逐字节相等。
+    const text = (t: string): string => ` retained 汉字正文 ${t} plus ascii tail `;
+    const retention = {
+      meta: (t: string) => ({ token: t, ownerId: 'owner-1', sessionId: 'session-1' }) as never,
+      readFull: (t: string) => text(t),
+    } as unknown as ToolResultRetention;
+    const body = {
+      messages: [{ role: 'tool', content: '__cindy_retained__:aaaa111122223333' }],
+    };
+    const first = await measureRetained(body as Record<string, unknown>, retention, undefined);
+    expect(first.unfilled).toBe(0);
+    const expected = featureCountsOfRequestBody(
+      rehydrateModelRequestPayload(body, (t) => text(t)) as Record<string, unknown>,
+    );
+    expect(first.counts).toEqual(expected);
+
+    const closedStore = {
+      meta: () => undefined,
+      readFull: () => undefined,
+    } as unknown as ToolResultRetention;
+    const second = await measureRetained(body as Record<string, unknown>, closedStore, undefined);
+    expect(second.unfilled).toBe(0);
+    expect(second.counts).toEqual(first.counts);
+  });
+
+  it('yields the event loop while warming multi-megabyte retained texts', async () => {
+    // 预热读到的保留文本按 512k 分片计数、片间让步。宏任务计数器判别真让步：
+    // 两个 1.5M 文本 → ≥6 次片间让步加走查自身让步 ≥8；退化成同步整串计数
+    // （第 17 轮形态）时计数只来自走查自身的条目让步（≤5）→ 红。
+    const retention = {
+      meta: (t: string) => ({ token: t, ownerId: 'owner-1', sessionId: 'session-1' }) as never,
+      readFull: (t: string) => `a${'y'.repeat(1_500_000)}z${t}`,
+    } as unknown as ToolResultRetention;
+    const body = {
+      messages: [
+        {
+          role: 'tool',
+          content: ['__cindy_retained__:cccc111122223333', '__cindy_retained__:dddd111122223333'],
+        },
+      ],
+    };
+    let macrotasks = 0;
+    let ticking = true;
+    const tick = (): void => {
+      if (!ticking) return;
+      macrotasks += 1;
+      setImmediate(tick);
+    };
+    setImmediate(tick);
+    const result = await measureRetained(body as Record<string, unknown>, retention, undefined);
+    ticking = false;
+    expect(result.unfilled).toBe(0);
+    expect(result.counts.latin).toBeGreaterThan(2_000_000);
+    expect(macrotasks).toBeGreaterThanOrEqual(8);
+  });
+
   it('fails the sample closed when an unknown block holds an unresolvable token', async () => {
     const token = '__cindy_retained__:0f0f0f0f0f0f0f0f';
     const body = {
@@ -390,6 +449,28 @@ describe('token meter features', () => {
     const asyncCounts = await featureCountsOfRequestBodyAsync(body);
     expect(asyncCounts).toEqual(syncCounts);
     expect(syncCounts.digits).toBeGreaterThan(1_000);
+  });
+
+  it('skips only strict data URIs; prose that opens with "data:" stays counted', () => {
+    // Codex 第 18 轮：旧判定 startsWith('data:') 会把未知块里以 data: 开头的普通
+    // 讨论文本整串跳过。严格判定只认 RFC 2397 形态：逗号在 256 字符内、逗号前全为
+    // 媒体类型字符集。最小失败输入：'data: not a uri, just prose' —— 旧实现整串
+    // 计 0，新实现与把前缀改拼的控制组逐字符相等。
+    const prose = (prefix: string): Record<string, unknown> => ({
+      messages: [
+        { role: 'tool', content: { output: `${prefix} 这是讨论前缀 not a uri, just prose` } },
+      ],
+    });
+    expect(featureCountsOfRequestBody(prose('data:'))).toEqual(
+      featureCountsOfRequestBody(prose('datx:')),
+    );
+    // 真 data URI 仍然整串跳过：8000 个 base64 字符不能出现在计数里。
+    const uri = {
+      messages: [
+        { role: 'tool', content: { output: `data:image/png;base64,${'Q'.repeat(8_000)}` } },
+      ],
+    };
+    expect(featureCountsOfRequestBody(uri).latin).toBeLessThan(100);
   });
 
   it('yields the event loop while assembling a large unknown block', async () => {
@@ -925,6 +1006,19 @@ describe('token meter ledger', () => {
     // 强收缩（alpha=30）在小样本上本来就留几个百分点的偏差；关键是不被折叠掉的那
     // 九千字符带偏。若拿 orig 校准，这里的误差会是数倍。
     expect(error).toBeLessThan(0.08);
+  });
+
+  it('clamps savings at zero when the sent body is bigger than the original', () => {
+    // dash（#15610）：savedTokens 只表节省量，负差（折叠后反而更大）必须归 0，
+    // 不能让插件端展示负「节省」；净变化由插件自行用两字段相减。最小失败输入：
+    // savedChars=-2000（orig 10k latin、sent 12k latin）——无归零时 savedTokens
+    // 会是负数 → 红。
+    const ledger = new TokenMeterLedger();
+    record(ledger, -2_000);
+    ledger.noteTurnUsage('session-1', { inputTokens: usageRows(12_000) });
+    const [settlement] = ledger.takeSettlements('session-1');
+    expect(settlement!.origTokens).toBeGreaterThan(0);
+    expect(settlement!.savedTokens).toBe(0);
   });
 
   it('omits the fitted intercept from body-only estimates', () => {
