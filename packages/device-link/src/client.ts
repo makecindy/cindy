@@ -400,7 +400,7 @@ export interface DeviceLinkClientOptions {
    * 自建中转的设备签名。每帧取值:返回 null(官方中转)时不签名也不核对,wire 行为与旧版完全相同。
    * host 在官方与自建中转之间切换时与 `getToken` / `authorizationScheme` 同一轮生效。
    */
-  frameAuth?: () => DeviceLinkFrameAuth | null;
+  frameAuth?: (socket: WsLike | null) => DeviceLinkFrameAuth | null;
   /** 每次(重)连时的 hello payload(host 持有 deviceName / 开关 / busy 的真相) */
   getHello(): HelloPayload;
   createWebSocket: WsFactory;
@@ -2485,7 +2485,7 @@ export class DeviceLinkClient {
       throw error;
     };
     if (!bypassInvokeScheduling(payload)) {
-      const scopeKey = `${this.connEpoch}\u0000${this.opts.frameAuth?.()?.peerChallenge ? 'signed' : 'plain'}`;
+      const scopeKey = `${this.connEpoch}\u0000${this.opts.frameAuth?.(this.ws)?.peerChallenge ? 'signed' : 'plain'}`;
       const coalesced = this.listingReadCoalescer.run(
         scopeKey,
         dst,
@@ -2919,7 +2919,7 @@ export class DeviceLinkClient {
         channel: invokePayload?.channel,
         linkGeneration: env.dst ? this.getPeerLinkGeneration(env.dst) : undefined,
       };
-      const relaySigningSession = this.opts.frameAuth?.()?.peerChallenge?.session;
+      const relaySigningSession = this.opts.frameAuth?.(this.ws)?.peerChallenge?.session;
       if (env.kind === 'link-open' && relaySigningSession) {
         pendingRequest.relayLinkRetry = { envelope: { ...env, id }, session: relaySigningSession };
       }
@@ -3638,7 +3638,7 @@ export class DeviceLinkClient {
       return;
     }
     // 自建中转:对端帧必须带发送设备的有效签名(在任何解码与分发之前核对,中转改不了内容)。
-    const frameAuth = this.opts.frameAuth?.();
+    const frameAuth = this.opts.frameAuth?.(this.ws);
     if (typeof parsed.src === 'string' && ROUTED_KINDS.has(parsed.kind)) {
       if (frameAuth && !frameAuth.verify(parsed as unknown as Record<string, unknown>)) {
         this.noteRejectedSignature(parsed.src, parsed.kind);
@@ -4990,7 +4990,7 @@ export class DeviceLinkClient {
       lastSentAt: 0,
       sent: false,
       enqueuedAt: this.monotonicNow(),
-      relaySigningSession: this.opts.frameAuth?.()?.peerChallenge?.session,
+      relaySigningSession: this.opts.frameAuth?.(this.ws)?.peerChallenge?.session,
       lastBlockedBy: willSendNow ? undefined : !this.isPeerSendReady(peer) ? 'link'
         : this.isOutsideReceiveWindow(peer, seq) ? 'receive-window'
         : this.shouldHoldRecoverySend(peer, additionalFrames) ? 'recovery-ack' : 'relay-budget',
@@ -5092,7 +5092,7 @@ export class DeviceLinkClient {
    * 一分片都没写出才抛;中途竞态只返回已上网的帧数,让恢复预算能结算部分突发。
    */
   private sendReliableFrames(peer: PeerTransportState, pending: PendingReliableMessage): number {
-    const frameAuth = this.opts.frameAuth?.();
+    const frameAuth = this.opts.frameAuth?.(this.ws);
     if (pending.relaySigningSession !== frameAuth?.peerChallenge?.session) {
       pending.relaySigningSession = frameAuth?.peerChallenge?.session;
       const id = pending.envelope.id!;
@@ -5524,7 +5524,7 @@ export class DeviceLinkClient {
     const peers = this.getReadyReliablePeers(target).filter(id =>
       id === target || !this.directChannelForSend(id, this.peerTransport.get(id)!));
     if (!peers.includes(target)) peers.push(target);
-    const challenge = this.opts.frameAuth?.()?.peerChallenge;
+    const challenge = this.opts.frameAuth?.(this.ws)?.peerChallenge;
     for (const [dst, queue] of this.relayChallenges) {
       if (queue.frames.size > 0 && challenge?.state(dst) === 'ready' && !peers.includes(dst)) peers.push(dst);
     }
@@ -5668,7 +5668,7 @@ export class DeviceLinkClient {
     const retry = () => {
       queue!.timer = null;
       if (this.relayChallenges.get(dst) !== queue) return;
-      const current = this.opts.frameAuth?.();
+      const current = this.opts.frameAuth?.(this.ws);
       if (current?.peerChallenge?.session !== session) {
         this.clearRelayChallenge(dst, new DeviceLinkError('NOT_CONNECTED', 'relay signing identity changed'));
         return;
@@ -5747,7 +5747,7 @@ export class DeviceLinkClient {
     };
     for (const [key, { env, bytes, pending }] of queue.frames) {
       if (this.relayChallenges.get(dst) !== queue) return;
-      if (this.opts.frameAuth?.()?.peerChallenge?.session !== queue.session) {
+      if (this.opts.frameAuth?.(this.ws)?.peerChallenge?.session !== queue.session) {
         this.clearRelayChallenge(dst, new DeviceLinkError('NOT_CONNECTED', 'relay signing identity changed'));
         return;
       }
@@ -5790,7 +5790,7 @@ export class DeviceLinkClient {
     if (!ws) throw new DeviceLinkError('NOT_CONNECTED', 'no active connection');
     let wire = encodeScopedEnvelope(env, this.scopeSupport());
     if (wire.dst && ROUTED_KINDS.has(wire.kind)) {
-      const frameAuth = this.opts.frameAuth?.();
+      const frameAuth = this.opts.frameAuth?.(ws);
       if (frameAuth?.peerChallenge && !relayAuthHandshake(wire) && frameAuth.peerChallenge.state(wire.dst) !== 'ready') {
         const bytes = byteLength(JSON.stringify(wire));
         if (bytes > MAX_FRAME_BYTES) throw new DeviceLinkError('PAYLOAD_TOO_LARGE', 'frame exceeds relay authentication budget');
