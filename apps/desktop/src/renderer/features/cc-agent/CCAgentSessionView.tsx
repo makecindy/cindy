@@ -962,11 +962,16 @@ function LocalHistoryLoading({ sessionId }: { sessionId: string }) {
 export function CCAgentSessionView(props: CCAgentSessionViewProps) {
   const { sessionId } = useParams<{ sessionId: string }>();
   const provisionalDraftId = useSyncExternalStore(subscribeProvisionalDraftTaskId, getProvisionalDraftTaskId);
+  const hasLocalCreationPreview = useSyncExternalStore(
+    sessionsStore.subscribe,
+    () => Boolean(sessionsStore.getCreationPreview(sessionId)),
+  );
   const location = useLocation();
   const jump = props.searchJumpProp !== undefined ? props.searchJumpProp : parseSearchJumpState(location.state);
   // 新建页里还没发送的任务从任何入口(侧栏、搜索、深链)打开都回到新建页继续编辑:
-  // 工作区、协同等草稿选项只在新建页上有。
-  if (!props.sessionIdProp && sessionId && sessionId === provisionalDraftId) {
+  // 工作区、协同等草稿选项只在新建页上有。已进入乐观发送交接(存在本地 creationPreview)时
+  // 不得再重定向回新建页。
+  if (!props.sessionIdProp && sessionId && sessionId === provisionalDraftId && !hasLocalCreationPreview) {
     return <Navigate to="/cc-agent/new" replace />;
   }
   return (
@@ -1028,6 +1033,25 @@ function CCAgentSessionContent({
   const remoteCreationPreview = useSyncExternalStore(remoteProjectsStore.subscribe, () =>
     remoteProjectsStore.getCreationPreview(sessionId));
   const creationPreview = localCreationPreview ?? remoteCreationPreview;
+  // 普通本机任务乐观秒切通常在 <200ms 内完成：延迟 280ms 再显示左下角「正在启动…」，
+  // 避免正常创建闪一下 spinner；本机 worktree 检出与远程创建仍立即提示。
+  const localTaskStartingPreview =
+    !!localCreationPreview &&
+    !localCreationPreview.editAfterFailure &&
+    localCreationPreview.kind !== 'worktree';
+  const [showDelayedLocalCreationStatus, setShowDelayedLocalCreationStatus] = useState(false);
+  useEffect(() => {
+    if (!localTaskStartingPreview) {
+      setShowDelayedLocalCreationStatus(false);
+      return;
+    }
+    const timer = setTimeout(() => setShowDelayedLocalCreationStatus(true), 280);
+    return () => clearTimeout(timer);
+  }, [localTaskStartingPreview, sessionId]);
+  const showCreationStatusFooter =
+    !!creationPreview &&
+    !creationPreview.editAfterFailure &&
+    (!localTaskStartingPreview || showDelayedLocalCreationStatus);
   const awaitingCreation = (!!creationPreview && !creationPreview.handedOff)
     || awaitingSessionCreation
     || creationFailed;
@@ -7858,14 +7882,17 @@ function CCAgentSessionContent({
                 <div
                   className={cn(
                     'mt-1.5 flex w-full items-center justify-between gap-3 px-1',
-                    !creationPreview && !session?.workingDir && !worktreeCreation && !hasPluginStatusbar && 'invisible',
+                    !showCreationStatusFooter && !session?.workingDir && !worktreeCreation && !hasPluginStatusbar && 'invisible',
                   )}
                 >
                   {/* Left: workingDir — 点击在系统文件管理器中打开;
                   click 区域宽度与文本一致(不拉伸到整行) */}
-                  {creationPreview && !creationPreview.editAfterFailure ? (
+                  {showCreationStatusFooter ? (
                     <span role="status" className="inline-flex items-center gap-1.5 text-12 text-muted-foreground">
-                      <Spinner size={12} />{localCreationPreview ? t('ccAgent.layout.worktreeCreating') : t('goal.newGoalDialog.starting')}
+                      <Spinner size={12} />
+                      {localCreationPreview?.kind === 'worktree'
+                        ? t('ccAgent.layout.worktreeCreating')
+                        : t('goal.newGoalDialog.starting')}
                     </span>
                   ) : worktreeCreation?.status === 'creating' ? (
                     <div className="flex min-w-0 items-center gap-1.5">
