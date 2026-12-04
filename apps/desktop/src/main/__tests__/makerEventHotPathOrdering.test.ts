@@ -16,6 +16,7 @@ import {
   withRehydrateCloseSuppressed,
 } from '../maker-host/rehydrateCloseSuppression.js';
 import { redactEventForRenderer } from '../maker-ipc/rendererEventRedaction.js';
+import { discardLocalDeltaBroadcastForSession } from '../maker-ipc/localDeltaBroadcast.js';
 
 const sourcePath = resolve(__dirname, '..', 'maker-ipc', 'register.ts');
 const source = readFileSync(sourcePath, 'utf8').replace(/\r\n?/g, '\n');
@@ -41,6 +42,7 @@ describe('maker:event hot path ordering', () => {
     const appliedContextWindowBudgets = new Map<string, number | null>([['departing-task', 300_000]]);
     const pendingSessionContextWindowBudgetReconciles = new Set<string>(['departing-task']);
     const deps = {
+      discardLocalDeltaBroadcastForSession,
       pendingCredentialSwitchHolder: null, deferredCodexRestartHolder: null,
       gatewayCodexRestartHolder: { onSessionSettled: vi.fn() },
       agentInputCoordinatorHolder: null,

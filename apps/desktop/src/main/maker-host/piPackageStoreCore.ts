@@ -726,6 +726,8 @@ interface InspectionCacheEntry {
   readonly identity: string;
   /** When the inspection ran, so every caller can cap its own reuse window. */
   readonly computedAt: number;
+  /** The window the entry was stored under: a longer-window (palette preview) entry must not serve shorter-window readers. */
+  readonly reuseMs: number;
   readonly value: InspectedPackage[];
 }
 let inspectionCache: InspectionCacheEntry | undefined;
@@ -2578,6 +2580,7 @@ async function inspectAllPackagesServed(
   // computed against, so a token edge or a local mutation invalidates it.
   const identityAtStart = await inspectionIdentity();
   if (inspectionCache && inspectionCache.identity === identityAtStart
+    && inspectionCache.reuseMs <= reuseMs
     && Date.now() - inspectionCache.computedAt < reuseMs) {
     return { inspected: inspectionCache.value, computedAt: inspectionCache.computedAt };
   }
@@ -2597,7 +2600,7 @@ async function inspectAllPackagesServed(
     // A mutation or token edge during the walk must not let the stale result
     // become cacheable under the identity it started with.
     if (!incomplete && await inspectionIdentity() === identityAtStart) {
-      inspectionCache = { identity: identityAtStart, computedAt, value };
+      inspectionCache = { identity: identityAtStart, computedAt, value, reuseMs };
     }
     return { inspected: value, computedAt };
   }).finally(() => {
