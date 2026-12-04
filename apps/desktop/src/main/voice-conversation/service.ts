@@ -76,6 +76,8 @@ type Call = {
   realtimeReconnecting?: boolean;
   realtimeStandby?: boolean;
   realtimeWakePromise?: Promise<void>;
+  /** Initial realtime connection (including dial retry waits) has not settled yet. */
+  realtimeInitialDialing?: boolean;
   suspendedForDictation?: boolean;
   cancelRealtimeReconnect?: () => void;
   realtimeConnectionIdentity?: string;
@@ -320,6 +322,7 @@ export class VoiceConversationService {
       realtimeQuestion: false,
       realtimeReconnecting: false,
       realtimeStandby: false,
+      realtimeInitialDialing: true,
       suspendedForDictation: false,
       realtimeConnectionIdentity: JSON.stringify(initialConnection),
       subtitleInput: null,
@@ -457,6 +460,8 @@ export class VoiceConversationService {
         }
       }
       call.realtime = connectedSession!;
+      call.realtimeInitialDialing = false;
+      if (call.realtimeMuted || call.suspendedForDictation) call.realtime.setMuted(true);
       const realtimeStartMs = Date.now() - realtimeStartedAt;
       assertCurrent();
       this.deps.log?.info('realtime call ready', {
@@ -1413,7 +1418,7 @@ export class VoiceConversationService {
           await this.wakeRealtimeFromStandby(call, selection, assertCurrent).catch(() => undefined);
         }
         if (this.call !== call || this.deps.owner() !== call.owner || call.suspendedForDictation) return;
-        if (!call.realtime && !call.realtimeReconnecting) return;
+        if (!call.realtime && !call.realtimeReconnecting && !call.realtimeInitialDialing) return;
         if (!call.realtimeMuted && call.realtime) {
           call.realtime.setMuted(false);
           call.subtitleRestartAttempts = 0;

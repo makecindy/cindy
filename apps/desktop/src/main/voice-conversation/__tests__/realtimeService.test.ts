@@ -991,6 +991,49 @@ it('suspends and resumes local realtime calls for dictation while preserving pri
   await f.service.end('remote:phone-1');
 });
 
+// Regression: dictation that starts and ends before the initial realtime dial
+// settles must still emit dictation-suspended=false, otherwise the renderer keeps
+// capture and playback suspended for the rest of the call.
+it('emits dictation-suspended=false when dictation ends while the initial realtime dial is pending', async () => {
+  const f = await fixture('openai-realtime');
+  let releaseDialogue!: () => void;
+  f.dialogue.start.mockImplementation(
+    () =>
+      new Promise<void>((resolve) => {
+        releaseDialogue = resolve;
+      }),
+  );
+  const starting = f.service.start(1, { ...f.selection, callId: 'dictation-initial-dial' });
+  await vi.waitFor(() => expect(f.deps.assertCompanion).toHaveBeenCalled());
+  expect(await f.service.suspendForDictation()).toBe(true);
+  expect(f.deps.emit).toHaveBeenCalledWith(
+    1,
+    expect.objectContaining({
+      callId: 'dictation-initial-dial',
+      event: { type: 'dictation-suspended', suspended: true },
+    }),
+  );
+
+  f.deps.emit.mockClear();
+  await f.service.resumeFromDictation();
+  expect(f.deps.emit).toHaveBeenCalledWith(
+    1,
+    expect.objectContaining({
+      callId: 'dictation-initial-dial',
+      event: { type: 'dictation-suspended', suspended: false },
+    }),
+  );
+
+  releaseDialogue();
+  await starting;
+  const resumedGeneration = f.deps.emit.mock.calls.at(-1)![1].inputGeneration;
+  f.service.audio(1, 'dictation-initial-dial', new ArrayBuffer(640), undefined, resumedGeneration);
+  await vi.waitFor(() =>
+    expect(f.received.filter((e) => e.type === 'input_audio_buffer.append').length).toBeGreaterThan(0),
+  );
+  await f.service.end(1);
+});
+
 // Regression (#332/#333 gateway follow-up): verify HTTP 429 quota/x-should-retry
 // handshake denials stop retries across initial dial, reconnect, standby wake,
 // and preview without leaking raw upstream body text; verify transient 429 and
