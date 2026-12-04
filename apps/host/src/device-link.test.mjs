@@ -333,6 +333,14 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   const controlMutations = [];
   let controlGeneration = 0;
   let controlPaused = false;
+  let controlOwnerPaused = false;
+  let controlWriteHolders = 0;
+  const syncControlPause = () => {
+    const held = controlOwnerPaused || controlWriteHolders > 0;
+    if (held === controlPaused) return;
+    controlPaused = held;
+    controlMutations.push(held ? 'pause' : 'resume');
+  };
   let controlTurnRunning = true;
   let beforeControlMetaRead;
   let controlProviderGroupBound = false;
@@ -364,7 +372,12 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     steerControlInput: async () => { controlMutations.push('queue-steer'); return 'steered'; },
     move: (_id, clientId, targetIndex) => { const index = controlItems.findIndex(item => item.clientId === clientId);
       if (index >= 0) { controlItems.splice(targetIndex, 0, controlItems.splice(index, 1)[0]); controlMutations.push('queue-move'); } },
-    setExecutionPaused: (_id, paused) => { controlPaused = paused; controlMutations.push(paused ? 'pause' : 'resume'); },
+    // Two holders share the execution lock (#15052): the owner's pause and in-flight writes.
+    setExecutionPaused: (_id, paused) => { controlOwnerPaused = paused; syncControlPause(); },
+    setInputWritePause: (_id, active) => {
+      controlWriteHolders = Math.max(0, controlWriteHolders + (active ? 1 : -1));
+      syncControlPause();
+    },
     isExecutionPaused: () => controlPaused, getWorkdirBlockedQueueHead: () => undefined,
     resume: () => {}, retryLastErrorWithOutcome: async () => { controlMutations.push('retry'); return { outcome: 'resumed' }; },
   };

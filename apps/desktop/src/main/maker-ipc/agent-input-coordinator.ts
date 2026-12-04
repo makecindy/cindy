@@ -962,6 +962,12 @@ interface SessionInputState {
   uncertainDeliveryClientId: string | null;
   queueExpanded: boolean;
   queueInteractionLocks: string[];
+  /**
+   * 谁在持有 `execution-pause`（#15052）：用户显式暂停与排队写盘守卫各自登记，
+   * 先释放的一方不能替另一方解除暂停。
+   */
+  executionPausedByOwner: boolean;
+  executionPauseWriteHolders: number;
   /** Interaction locks that must survive a later user Stop. */
   interactionLocksPreservedOnStop: string[];
   queueEditLocks: string[];
@@ -1148,6 +1154,8 @@ function createInitialInputState(
     uncertainDeliveryClientId: null,
     queueExpanded: false,
     queueInteractionLocks: [],
+    executionPausedByOwner: false,
+    executionPauseWriteHolders: 0,
     interactionLocksPreservedOnStop: [],
     queueEditLocks: [],
     queueAbortPending: false,
@@ -5357,10 +5365,35 @@ export class AgentInputCoordinator {
 
   /** A durable owner-controlled pause survives ordinary queue Resume/Stop. */
   setExecutionPaused(sessionId: string, paused: boolean): void {
-    this.setInteractionLock(sessionId, 'execution-pause', paused, { preserveOnStop: true });
+    const state = this.getState(sessionId);
+    state.executionPausedByOwner = paused;
+    this.syncExecutionPauseLock(sessionId, state, paused);
+  }
+
+  /**
+   * A queue write is in flight: hold dispatch so a send cannot overtake the durable write.
+   * The guard registers as its own holder, so a pause the owner asks for while the write
+   * is pending still owns the lock when the write finishes (#14970, #15052).
+   */
+  setInputWritePause(sessionId: string, active: boolean): void {
+    const state = this.getState(sessionId);
+    state.executionPauseWriteHolders = Math.max(
+      0,
+      state.executionPauseWriteHolders + (active ? 1 : -1),
+    );
+    this.syncExecutionPauseLock(sessionId, state, active);
+  }
+
+  private syncExecutionPauseLock(
+    sessionId: string,
+    state: SessionInputState,
+    abortWhenPausing: boolean,
+  ): void {
+    const held = state.executionPausedByOwner || state.executionPauseWriteHolders > 0;
+    this.setInteractionLock(sessionId, 'execution-pause', held, { preserveOnStop: true });
     // Propagate the hold through async normalization/authorization in the Host
     // adapter and harness, including steers already admitted before the pause.
-    if (paused) this.abortSteerTransactions(sessionId);
+    if (held && abortWhenPausing) this.abortSteerTransactions(sessionId);
   }
 
   setInteractionLock(
