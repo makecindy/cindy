@@ -25,6 +25,14 @@ export {
   serializeAuthSessionRecord,
 } from "./sessionRealm.js";
 export { isValidEmail } from "./email.js";
+export {
+  decodeQrLoginUrl,
+  encodeQrLoginUrl,
+  QR_LOGIN_PATH,
+  QR_LOGIN_QUERY_PARAM,
+  resolveQrLoginBaseUrl,
+} from "./qrLoginPayload.js";
+export type { QrLoginPayload } from "./qrLoginPayload.js";
 export type {
   AccountMetadataVault,
   StoredAccountMetadata,
@@ -61,7 +69,10 @@ export {
   meResponseSchema,
   membershipSchema,
   providerConfigSchema,
+  qrHandoffStateSchema,
+  qrLoginPollSchema,
   reduceAuthFlow,
+  SIGNUP_CONFIRMATION_CAPABILITY,
   socialProviderSchema,
   ssoOrgConnectionSchema,
   ssoOrgDiscoverySchema,
@@ -71,10 +82,14 @@ export {
   tokenPairSchema,
 } from "./types.js";
 export type {
+  AccountContact,
   AccountDeletionAvailability,
   AccountDeletionChallenge,
   AccountDeletionStatus,
   AccountMembership,
+  ContactChangeCodeSent,
+  ContactChangeTarget,
+  ContactChangeTicket,
   AccountTokenPair,
   AuthClientType,
   AuthFlowAction,
@@ -90,6 +105,11 @@ export type {
   LoginMethod,
   LoginOutcome,
   ProviderConfig,
+  QrHandoffState,
+  QrLoginHandoffCreated,
+  QrLoginPoll,
+  QrRequesterInfo,
+  SignupRequiredOutcome,
   SocialProvider,
   SsoLoginMethod,
   SsoOrgConnection,

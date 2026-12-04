@@ -1,3 +1,4 @@
+import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import { creationOperation, remoteSessionCreationSchema, type RemoteSessionCreation, type RemoteSessionCreated } from '../../shared/remoteSessionCreation.js';
 import type { CapturedAgentRequest } from '../maker-ipc/forwardedRequest.js';
 import type { ForwardedRequestSource } from '../../shared/forwardedRequest.js';
@@ -23,7 +24,7 @@ export interface RemoteSessionHandoffRequest {
   action?: 'create';
   create?: RemoteSessionCreation;
   message: string;
-  sender: { sessionId: string; title?: string };
+  sender: { sessionId: string; title?: string } | { kind: 'plugin'; pluginId: string; name?: string };
   requestSource?: ForwardedRequestSource;
   taskActionReceipt?: string;
 }
@@ -31,7 +32,7 @@ export interface RemoteSessionHandoffRequest {
 export type RemoteSessionHandoffResult =
   | ({
       ok: true;
-      agentKind: 'claude-code' | 'codex' | 'pi';
+      agentKind: 'claude-code' | 'codex' | 'pi' | 'acp';
       wakeKind: 'resumed' | 'already-active' | 'queued' | 'created';
       targetTitle: string | null;
       targetLastUserSendAt: string | null;
@@ -70,7 +71,7 @@ const TARGET_REJECTIONS = new Set<string>([
   'BUDGET_MODEL_REQUIRES_API_MODE',
   'PROVIDER_ROUTE_UNAVAILABLE',
 ]);
-const AGENT_KINDS = new Set(['claude-code', 'codex', 'pi']);
+const AGENT_KINDS = new Set(['claude-code', 'codex', 'pi', 'acp']);
 const WAKE_KINDS = new Set(['resumed', 'already-active', 'queued']);
 
 function encodedIpcCode(message: string): string | null {
@@ -162,7 +163,7 @@ export function createRemoteSessionHandoff(deps: {
       assertCurrent = deps.captureAccess();
       sender = await request.sender();
       if (request.create) creation = remoteSessionCreationSchema.parse(await request.create());
-      captured = await deps.captureRequest?.(sender.sessionId, request.message, { sessionId: target.sessionId });
+      if ('sessionId' in sender) captured = await deps.captureRequest?.(sender.sessionId, request.message, { sessionId: target.sessionId });
       assertCurrent();
     } catch {
       return notSent();
@@ -191,17 +192,35 @@ export function createRemoteSessionHandoff(deps: {
       const support = await deps.invoke(target.deviceId, DL_SESSION_HANDOFF_CHANNEL,
         [{ action: 'task-action-capability', sessionId: target.sessionId }], { preSend: assertCurrent });
       if (!support.ok) return capabilityProbeFailure(support.error.code, support.error.message);
-      const capability = support.result as { taskActionVersion?: unknown; plainRequestBody?: unknown; ordinaryCreateVersion?: unknown } | null;
+      const capability = support.result as {
+        taskActionVersion?: unknown; plainRequestBody?: unknown; ordinaryCreateVersion?: unknown;
+        ordinaryCreatePluginEngine?: unknown; ordinaryCreateAutoTitle?: unknown; pluginCaller?: unknown;
+        ordinaryCreateBaseRef?: unknown;
+      } | null;
       if (capability?.taskActionVersion !== 1)
         return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'The other computer must support task-action authorization before a message can be sent.' };
       if (creation && capability.ordinaryCreateVersion !== 1)
         return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'Update the destination computer to support ordinary task creation. No task was created.' };
+      if (creation && (creation.agentKind === 'acp' || creation.providerId !== undefined) && capability.ordinaryCreatePluginEngine !== 1)
+        return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'Update the destination computer to support plugin-engine task creation. No task was created.' };
+      // An older destination would reject the unknown key or, worse, cut the worktree from its
+      // default branch. Refuse before anything is created.
+      if (creation?.baseRef !== undefined && capability.ordinaryCreateBaseRef !== 1)
+        return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'Update the destination computer to support base_ref for new task worktrees. No task was created.' };
+      if ('pluginId' in sender && capability.pluginCaller !== 1)
+        return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'The other computer does not support Plugin callers; no message was sent.' };
       assertCurrent();
       // Older hosts verify the quoted 用户原话 / Agent补充 envelope; keep it for them unchanged.
       const delivered = capability.plainRequestBody === 1 || !captured?.legacy ? captured : { ...captured, ...captured.legacy };
       const body = delivered?.message ?? request.message;
       const source = delivered?.autoReviewUserText.request;
-      taskActionReceipt = issueRemoteTaskActionReceipt({ ...target, senderSessionId: sender.sessionId, message: body, ...(creation ? { operation: creationOperation(creation) } : {}) }, assertCurrent);
+      // Bind the fallback to the same receipt as the create that older hosts will persist.
+      if (creation && !creation.title?.trim() && 'sessionId' in sender && capability.ordinaryCreateAutoTitle !== 1) {
+        creation = { ...creation, title: normalizeAutoTitle(request.message) };
+      }
+      taskActionReceipt = issueRemoteTaskActionReceipt({ ...target, ...('pluginId' in sender
+        ? { senderPluginId: sender.pluginId } : { senderSessionId: sender.sessionId }), message: body,
+        ...(creation ? { operation: creationOperation(creation) } : {}) }, assertCurrent);
       const wire: RemoteSessionHandoffRequest = {
         sessionId: target.sessionId,
         ...(creation ? { action: 'create' as const, create: creation } : {}),
@@ -276,13 +295,21 @@ export function createRemoteSessionHandoff(deps: {
         workspaceKind: result.workspaceKind === 'project' ? 'project' as const : 'dialogue' as const,
         workingDir: typeof result.workingDir === 'string' ? result.workingDir : '',
         worktreePath: typeof result.worktreePath === 'string' ? result.worktreePath : null,
+        ...(typeof result.worktreeBaseRef === 'string' && result.worktreeBaseRef
+          ? { worktreeBaseRef: result.worktreeBaseRef.slice(0, 1024) } : {}),
+        ...(typeof result.worktreeBaseStaleReason === 'string' && result.worktreeBaseStaleReason
+          ? { worktreeBaseStaleReason: result.worktreeBaseStaleReason.slice(0, 200) } : {}),
+        // Older destinations do not report the provider location: leave it unknown, never assume local.
+        ...(result.agentDeviceId === null || (typeof result.agentDeviceId === 'string' && result.agentDeviceId)
+          ? { agentDeviceId: typeof result.agentDeviceId === 'string' ? result.agentDeviceId.slice(0, 128) : null } : {}),
+        ...(result.worktreeStatus === 'provisioning' ? { worktreeStatus: 'provisioning' as const } : {}),
         model: typeof result.model === 'string' ? result.model : undefined,
         providerId: typeof result.providerId === 'string' ? result.providerId : null,
         effort: remoteSessionCreationSchema.shape.effort.safeParse(result.effort).data ?? null,
         fastMode: remoteSessionCreationSchema.shape.fast.safeParse(result.fastMode).data ?? false,
       } : {}),
       ok: true,
-      agentKind: result.agentKind as 'claude-code' | 'codex' | 'pi',
+      agentKind: result.agentKind as 'claude-code' | 'codex' | 'pi' | 'acp',
       wakeKind: result.wakeKind as 'resumed' | 'already-active' | 'queued' | 'created',
       targetTitle: typeof result.targetTitle === 'string' ? result.targetTitle : null,
       targetLastUserSendAt:

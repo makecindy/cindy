@@ -6,6 +6,7 @@
  */
 import type { ProviderView } from '@cindy/model-providers';
 import { describe, expect, it, vi } from 'vitest';
+import { readTurnUsageResetAt } from '../../goal-host/usageLimit';
 import { createAutomaticContinueEligibility, type CompanionFailoverSnapshot } from '../../maker-ipc/automaticContinueEligibility';
 
 import type { ProviderGroupConfig, ProviderGroupMember } from '../../../shared/providerGroup';
@@ -62,6 +63,8 @@ const STUDIO = member('share', 'share:s1', 'anthropic');
 
 function harness(options: {
   members?: ProviderGroupMember[];
+  /** 组的选法；默认「按顺序」。 */
+  strategy?: ProviderGroupConfig['strategy'];
   row?: Partial<ProviderGroupSessionRow>;
   offline?: string[];
   autoSwitch?: boolean;
@@ -71,10 +74,11 @@ function harness(options: {
   codexUsage?: Record<string, ProviderGroupCodexUsageSnapshot>;
   /** 这些组内电脑按「那台用不了」报；stale 表示这条判定来自有界快照，不是现读。 */
   cachedUnavailable?: { members: string[]; stale: boolean };
+  stale?: string[];
 } = {}) {
   let now = 1_000_000;
   const config: ProviderGroupConfig = {
-    strategy: 'order',
+    strategy: options.strategy ?? 'order',
     autoSwitch: options.autoSwitch ?? true,
     members: options.members ?? [LOCAL, MINI, STUDIO],
   };
@@ -98,6 +102,7 @@ function harness(options: {
           ? { member: m, label: `${m.key}-name`, state: 'unavailable',
             ...(options.cachedUnavailable.stale ? { providerContinuity: { stale: true, remainingMs: 600_000 } } : {}) }
           : { member: m, label: `${m.key}-name`, state: 'ok', view: view(m.providerId, options.unusableModel?.[m.key]),
+            ...(options.stale?.includes(m.key) ? { providerContinuity: { stale: true, remainingMs: 600_000 } } : {}),
             claudeUsage: options.usage?.[m.key], codexUsage: options.codexUsage?.[m.key] });
     },
     async listCandidates() {
@@ -116,7 +121,6 @@ function harness(options: {
     listBindings: () => Object.fromEntries(bindings),
     isTurnRunning: () => false,
     now: () => now,
-    random: () => 0,
   });
   const row: ProviderGroupSessionRow = {
     agentKind: 'claude-code',
@@ -155,7 +159,7 @@ function harness(options: {
     isLeaseCurrent: vi.fn(() => true),
     rearmContinue: vi.fn((): number | null => 99),
     cancelContinue: vi.fn(),
-    switchAgentLocation: vi.fn(async (_id: string, route: { agentDeviceId: string | null; providerId: string | null }) => {
+    switchAgentLocation: vi.fn<ProviderGroupServiceDeps['switchAgentLocation']>(async (_id, route) => {
       row.agentDeviceId = route.agentDeviceId;
       row.providerId = route.providerId;
     }),
@@ -163,7 +167,7 @@ function harness(options: {
     hasLiveSession: vi.fn((_id: string) => true),
     continueSession: vi.fn(async () => 'resumed' as const),
     fallback: vi.fn(),
-    readResetAt: vi.fn(() => null),
+    readResetAt: vi.fn<ProviderGroupServiceDeps['readResetAt']>(() => null),
     readAutoRebalance: vi.fn((id: string) => autoRebalance.has(id)),
     readRebalanceDisabled: vi.fn((id: string) => disabledRebalance.has(id)),
     writeRebalanceEnabled: vi.fn(async (id: string, enabled: boolean) => {
@@ -212,6 +216,69 @@ describe('companion group failover eligibility', () => {
     expect(h.deps.continueSession).toHaveBeenCalledTimes(1);
     expect(h.deps.fallback).not.toHaveBeenCalled();
     expect(await h.eligibility.usageLimit('s1')).toBe(false);
+  });
+
+  // Unit regression: the real eligibility gate used to reject every shared
+  // task before the group could move an exhausted/offline member to another.
+  it.each([{ sdkError: 'rate_limit' }, { message: '[REMOTE_AGENT_UNAVAILABLE] offline' }])(
+    'relocates shared ordinary tasks but keeps delayed quota waits disabled: %j', async signals => {
+      const h = companionHarness();
+      h.state.source = 'desktop';
+      h.eligibilityDeps.isShared = () => true;
+      await h.service.onTurnError('s1', signals, 1);
+      expect(h.row.agentDeviceId).toBe('mini');
+      expect(h.deps.continueSession).toHaveBeenCalledOnce();
+      expect(h.deps.fallback).not.toHaveBeenCalled();
+      expect(await h.eligibility.usageLimit('s1')).toBe(false);
+      expect(await h.eligibility.providerGroup('s1', { kind: 'rebalance' })).toBe(false);
+    },
+  );
+
+  // Unit regression (#11111): restart bypasses normal group lookup, while a
+  // one-member group's reconnect has no switch candidate. Exercise the real
+  // policy + service; shared recovery must require a live selected group.
+  it.each(['remote_agent_restarted', 'remote_agent_lost'])(
+    'reconnects a shared one-member group after %s', async reason => {
+      const h = companionHarness();
+      h.state.source = 'desktop';
+      h.eligibilityDeps.isShared = () => true;
+      h.config.members = [MINI];
+      Object.assign(h.row, { agentDeviceId: MINI.agentDeviceId, providerId: MINI.providerId });
+      h.bindings.set('s1', { providerId: 'anthropic', memberKey: MINI.key, at: 1 });
+      await h.service.onTurnError('s1', { reason }, 1);
+      expect(h.deps.continueSession).toHaveBeenCalledExactlyOnceWith('s1', 99,
+        expect.objectContaining({ agentReconnect: expect.any(Object) }));
+      expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
+      expect(h.deps.fallback).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['unbound', 'removed-member', 'disabled-group'])(
+    'does not restart a shared remote task with %s', async condition => {
+      const h = companionHarness();
+      h.state.source = 'desktop';
+      h.eligibilityDeps.isShared = () => true;
+      Object.assign(h.row, { agentDeviceId: MINI.agentDeviceId, providerId: MINI.providerId });
+      if (condition === 'unbound') h.bindings.delete('s1');
+      else h.bindings.set('s1', { providerId: 'anthropic', memberKey: MINI.key, at: 1 });
+      if (condition === 'removed-member') h.config.members = [LOCAL];
+      if (condition === 'disabled-group') h.config.autoSwitch = false;
+      await h.service.onTurnError('s1', { reason: 'remote_agent_restarted' }, 1);
+      expect(h.deps.continueSession).not.toHaveBeenCalled();
+      expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
+      expect(h.deps.fallback).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('does not use ungrouped reconnect when a shared task cannot read its selected group', async () => {
+    const h = companionHarness();
+    h.state.source = 'desktop';
+    h.eligibilityDeps.isShared = () => true;
+    Object.assign(h.row, { agentDeviceId: MINI.agentDeviceId, providerId: MINI.providerId });
+    h.bindings.set('s1', { providerId: 'anthropic', groupDeviceId: 'unreachable-owner', memberKey: MINI.key, at: 1 });
+    await h.service.onTurnError('s1', { reason: 'remote_agent_lost' }, 1);
+    expect(h.deps.continueSession).not.toHaveBeenCalled();
+    expect(h.deps.fallback).toHaveBeenCalledOnce();
   });
 
   it('moves a retry away from the exhausted member before sending, without balancing healthy inputs', async () => {
@@ -364,6 +431,10 @@ describe('assignBeforeStart', () => {
     expect(context?.route).toEqual({ agentDeviceId: null, providerId: null });
     expect(h.deps.persistRoute).not.toHaveBeenCalled();
     expect(h.bindings.get('s1')).toMatchObject({ providerId: 'anthropic', memberKey: 'local' });
+    // Reopening the binding must still resolve the local default (#11088).
+    const reopened = await h.service.assignBeforeStart({ sessionId: 's1', agentKind: 'claude-code', model: MODEL });
+    expect(reopened?.member.key).toBe('local');
+    expect(h.deps.markReleased).not.toHaveBeenCalled();
   });
 
   it('leaves tasks that already run elsewhere alone and never moves a started task', async () => {
@@ -540,6 +611,46 @@ describe('assignBeforeStart', () => {
 });
 
 describe('nextAfterStartFailure', () => {
+  // Unit, PR #10223: stable subscription-limit errors must retain their reset
+  // across startup and both handoff paths. Existing cases only used generic
+  // startup failures, so dropping resetAt silently imposed the 30-minute fallback.
+  // Minimum: a member reports resetAtMs five minutes away; the real router must
+  // select it again at that time. Use the production error parser, not a stubbed date.
+  it.each(['start', 'before-send-target', 'running-target'] as const)(
+    'expires subscription cooling at the reported reset after %s failure', async phase => {
+      const h = harness({ members: phase === 'start' ? [LOCAL] : [LOCAL, MINI, STUDIO] });
+      const now = Date.parse('2026-11-12T13:00:00Z');
+      h.advance(now - h.deps.now());
+      h.deps.readResetAt.mockImplementation(signals => readTurnUsageResetAt(signals, now, { localTimeZoneTrusted: false }));
+      const resetAt = now + 5 * 60_000;
+      const error = new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset'
+        + `\nresetAtMs=${resetAt}`);
+      const failedMember = phase === 'start' ? LOCAL : MINI;
+      if (phase === 'start') {
+        const context = await h.service.assignBeforeStart({ sessionId: 's1', agentKind: 'claude-code', model: MODEL });
+        expect(await h.service.nextAfterStartFailure(context!, error)).toBeNull();
+      } else {
+        h.bindings.set('s1', { providerId: 'anthropic', memberKey: LOCAL.key, at: now });
+        h.deps.switchAgentLocation.mockRejectedValueOnce(error);
+        if (phase === 'before-send-target') {
+          h.router.markCooling('anthropic', LOCAL.key, now + PROVIDER_GROUP_DEFAULT_COOLDOWN_MS, MODEL);
+          await h.service.beforeSend('s1');
+        } else {
+          await h.service.onTurnError('s1', { sdkError: 'rate_limit' }, 1);
+        }
+        expect(h.bindings.get('s1')?.memberKey).toBe(STUDIO.key);
+      }
+      expect(h.router.coolingUntil('anthropic', failedMember.key, MODEL)).toBe(resetAt);
+      expect(h.router.coolingUntil('anthropic', failedMember.key, 'claude-sonnet-5')).toBeNull();
+      h.advance(resetAt - now);
+      const retry = await h.router.pick({
+        providerId: 'anthropic',
+        agentKind: 'claude-code', model: MODEL, exclude: new Set(),
+      });
+      expect(retry.kind === 'member' && retry.member.key).toBe(failedMember.key);
+    },
+  );
+
   it('moves to the next computer when the assigned one could not start the agent', async () => {
     const h = harness({ offline: ['local'] });
     const context = await h.service.assignBeforeStart({ sessionId: 's1', agentKind: 'claude-code', model: MODEL });
@@ -577,13 +688,11 @@ describe('onTurnError (automatic switch)', () => {
       agentSwitch: { from: 'local-name', to: `${MINI.key}-name`, cause },
     }));
     expect(h.deps.fallback).not.toHaveBeenCalled();
-    // 限额按模型冷却，过载按账号短暂冷却；其他任务不会立即回到这台。
+    // 限额与过载均按模型冷却（过载为短冷却），避免单个模型容量紧张误伤同机其他可用模型。
     expect(h.router.coolingUntil('anthropic', 'local', MODEL)).toBe(
       1_000_000 + (cause === 'overload' ? PROVIDER_GROUP_FAILURE_COOLDOWN_MS : PROVIDER_GROUP_DEFAULT_COOLDOWN_MS),
     );
-    expect(h.router.coolingUntil('anthropic', 'local', 'claude-sonnet-5')).toBe(
-      cause === 'overload' ? 1_000_000 + PROVIDER_GROUP_FAILURE_COOLDOWN_MS : null,
-    );
+    expect(h.router.coolingUntil('anthropic', 'local', 'claude-sonnet-5')).toBeNull();
   });
 
   it('switches back to this computer with its provider when a remote member fails', async () => {
@@ -698,6 +807,24 @@ describe('onTurnError (automatic switch)', () => {
     expect(none.deps.continueSession).not.toHaveBeenCalled();
   });
 
+  // Unit, PR #12569: both declined and exhausted/rearmed turn recovery must use
+  // the caller-owned fallback. The global fallback cannot carry a Schedule run.
+  it.each(['declined', 'rearmed'] as const)('retains the turn-owned quota fallback: %s', async mode => {
+    const h = harness({ members: mode === 'rearmed' ? [LOCAL] : [LOCAL, MINI], autoSwitch: mode === 'rearmed' });
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: 'local', at: 1 });
+    if (mode === 'rearmed') {
+      h.deps.leaseRecovery.mockReturnValueOnce(LEASE).mockReturnValue(null);
+      h.deps.rearmContinue.mockReturnValue(42);
+    }
+    const service = createProviderGroupService({ ...h.deps, readAccountSwitch: async () => null });
+    const fallback = vi.fn();
+    await service.onTurnError('s1', { sdkError: 'rate_limit' }, 1, { fallback });
+    expect(fallback).toHaveBeenCalledOnce();
+    expect(fallback.mock.calls[0][0]).toBe(mode === 'rearmed' ? 42 : 1);
+    expect(fallback.mock.calls[0][1]).toEqual(mode === 'rearmed' ? { accountSwitchChecked: true } : undefined);
+    expect(h.deps.fallback).not.toHaveBeenCalled();
+  });
+
   it('stops without blaming the target when the handoff fails for an unrelated reason', async () => {
     const h = harness();
     h.bindings.set('s1', { providerId: 'anthropic', memberKey: 'local', at: 1 });
@@ -794,13 +921,24 @@ describe('onTurnError (automatic switch)', () => {
     expect(h.deps.fallback).not.toHaveBeenCalled();
   });
 
-  it('never switches between two accounts on the same computer', async () => {
+  // #10893, unit: a connection failure must not exclude a healthy account on
+  // the same host. The previous regression required skipping that connection.
+  it('switches to another independent connection on the same computer', async () => {
     const MINI2 = member('device', 'mini', 'anthropic-9f9f9f9f');
-    const h = harness({ members: [MINI, MINI2, LOCAL], row: { agentDeviceId: 'mini', providerId: MINI.providerId } });
+    const h = harness({ members: [MINI, MINI2], row: { agentDeviceId: 'mini', providerId: MINI.providerId } });
     h.bindings.set('s1', { providerId: 'anthropic', memberKey: MINI.key, at: 1 });
+    expect(h.service.mayHandleTurnError('s1', { sdkError: 'rate_limit' })).toBe(true);
     h.service.onTurnError('s1', { sdkError: 'rate_limit' }, 1);
     await flush();
-    expect(h.deps.switchAgentLocation).toHaveBeenCalledWith('s1', expect.objectContaining({ agentDeviceId: null }), expect.anything());
+    expect(h.deps.switchAgentLocation).toHaveBeenCalledWith('s1', expect.objectContaining({
+      agentDeviceId: 'mini', providerId: MINI2.providerId,
+    }), expect.anything());
+    expect(h.row.providerId).toBe(MINI2.providerId);
+    expect(h.bindings.get('s1')?.memberKey).toBe(MINI2.key);
+    expect(h.router.coolingUntil('anthropic', MINI.key, MODEL)).not.toBeNull();
+    expect(h.router.coolingUntil('anthropic', MINI2.key, MODEL)).toBeNull();
+    expect(h.deps.continueSession).toHaveBeenCalledOnce();
+    expect(h.deps.fallback).not.toHaveBeenCalled();
   });
 
   it('reports the group of a task bound to this computer’s group', async () => {
@@ -1321,6 +1459,24 @@ describe('beforeSend', () => {
     expect(h.router.coolingUntil('anthropic', 'local')).toBeNull();
   });
 
+  // Unit: bounded directory fallback cannot relocate an existing task using old
+  // quota (provider-groups.md, continuity contract). Existing cases only covered
+  // stale unavailable state, not a usable directory plus an exhausted quota.
+  it('ignores stale quota before sending but still honors a real failure cooldown', async () => {
+    const h = harness({ members: [MINI, LOCAL], stale: [MINI.key],
+      row: { agentDeviceId: 'mini', providerId: MINI.providerId, sdkSessionId: 'native' },
+      usage: { [MINI.key]: { updatedAt: 1_000_000, fiveHour: { utilization: 100, resetsAt: 3_000 } } },
+    });
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: MINI.key, at: 1 });
+    await h.service.beforeSend('s1');
+    expect(h.row.agentDeviceId).toBe('mini');
+    expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
+    h.router.markCooling('anthropic', MINI.key, 2_000_000, MODEL);
+    await h.service.beforeSend('s1');
+    expect(h.row.agentDeviceId).toBeNull();
+    expect(h.deps.switchAgentLocation).toHaveBeenCalledOnce();
+  });
+
   // Unit: beforeSend must use the task's bridge quota, not the unrelated native Codex bucket.
   // Router-only coverage cannot detect dropping agentKind between the session and this check.
   it.each([[100, 20, 'mini'], [20, 100, null]])('checks the OpenAI bridge quota before sending (web=%s, native=%s)', async (web, native, device) => {
@@ -1383,6 +1539,44 @@ describe('beforeSend', () => {
     expect(h.deps.switchAgentLocation).toHaveBeenCalledTimes(1);
   });
 
+  // Unit, 2026-12-04 incident (provider-groups.md §5/§9): pausing or removing a non-local member
+  // must immediately move existing bound tasks to another member before send, or block sending
+  // when no replacement exists or autoSwitch is off.
+  it.each(['paused', 'removed'] as const)('moves or blocks an existing task before send when its non-local member is %s', async (state) => {
+    const members = state === 'paused' ? [LOCAL, { ...MINI, paused: true }] : [LOCAL];
+    const h = harness({
+      members,
+      row: { agentDeviceId: 'mini', providerId: MINI.providerId, sdkSessionId: 'native' },
+    });
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: MINI.key, at: 1 });
+    await h.service.beforeSend('s1');
+    expect(h.bindings.get('s1')?.memberKey).toBe(LOCAL.key);
+    expect(h.deps.switchAgentLocation).toHaveBeenCalledTimes(1);
+
+    // No usable replacement (local offline): must reject instead of falling through to the paused/removed member.
+    const blocked = harness({
+      members,
+      offline: ['local'],
+      row: { agentDeviceId: 'mini', providerId: MINI.providerId, sdkSessionId: 'native' },
+    });
+    blocked.bindings.set('s1', { providerId: 'anthropic', memberKey: MINI.key, at: 1 });
+    await expect(blocked.service.beforeSend('s1')).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]');
+    expect(blocked.deps.switchAgentLocation).not.toHaveBeenCalled();
+    // Binding is preserved so a subsequent retry stays blocked until a replacement is available.
+    expect(blocked.bindings.get('s1')?.memberKey).toBe(MINI.key);
+    await expect(blocked.service.beforeSend('s1')).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]');
+
+    // autoSwitch disabled: also blocks rather than silently sending to the paused/removed member.
+    const manual = harness({
+      members,
+      autoSwitch: false,
+      row: { agentDeviceId: 'mini', providerId: MINI.providerId, sdkSessionId: 'native' },
+    });
+    manual.bindings.set('s1', { providerId: 'anthropic', memberKey: MINI.key, at: 1 });
+    await expect(manual.service.beforeSend('s1')).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]');
+    expect(manual.deps.switchAgentLocation).not.toHaveBeenCalled();
+  });
+
   it('keeps the binding when the move fails for a reason that is not about the target, so the send reports it', async () => {
     const h = harness({ offline: ['local'] });
     h.bindings.set('s1', { providerId: 'anthropic', memberKey: 'local', at: 1 });
@@ -1405,6 +1599,7 @@ describe('beforeSend', () => {
 // 2026-10-21 用户裁决(provider-groups.md §6.2「任务进行中换号」)：上一轮结束后用户发下一条消息前，另一个账号的配额明显
 // 更该先用时提议换号；用户确认才换(可选这个任务以后自动换)，定时任务的消息不换。确认、等待与失败都在这里决定，
 // 客户端只问与转达选择，所以从服务入口验证。
+// 为了先用另一台的配额而换号只属于「快作废的先用」(2026-11-26)：这一段都按这个选法建组。
 describe('switching accounts between messages to balance quota', () => {
   // 本机：周配额才用 10%，快一周后才重置；mini：一天后重置，还剩 80%(明显更该先用)。时间单位与 harness 的 now 一致。
   const paceUsage = (updatedAt: number): Record<string, ClaudeSubscriptionUsageSnapshot> => ({
@@ -1413,10 +1608,67 @@ describe('switching accounts between messages to balance quota', () => {
   });
   function paced() {
     const usage = paceUsage(1_000_000);
-    const h = harness({ members: [LOCAL, MINI], usage });
+    const h = harness({ members: [LOCAL, MINI], usage, strategy: 'expiring' });
     h.bindings.set('s1', { providerId: 'anthropic', memberKey: 'local', at: 1_000_000 });
     return { ...h, usage };
   }
+
+  // 2026-11-26 用户裁决：选了别的选法就完全按那个选法，不再为了配额劝换(回归：「按顺序」的组仍被劝着换到更急的那台)。
+  it('does not suggest moving for quota unless the group picks by expiring quota', async () => {
+    const h = harness({ members: [LOCAL, MINI], usage: paceUsage(1_000_000), strategy: 'order' });
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: 'local', at: 1_000_000 });
+    expect(await h.service.rebalanceSuggestion('s1')).toBeNull();
+  })
+
+  // #10893: physical-device equality must not hide a more urgent independent
+  // account. The accepted message must retain that exact connection binding.
+  it('balances quota between two independent connections on the same computer', async () => {
+    const second = member('device', 'mini', 'anthropic-second');
+    const usage = paceUsage(1_000_000);
+    const h = harness({ members: [MINI, second], strategy: 'expiring',
+      row: { agentDeviceId: 'mini', providerId: MINI.providerId, sdkSessionId: 'native' },
+      usage: { [MINI.key]: usage.local, [second.key]: usage[MINI.key] },
+    });
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: MINI.key, at: 1 });
+    expect(await h.service.rebalanceSuggestion('s1')).toMatchObject({ memberKey: second.key });
+    expect(await h.service.rebalanceDecision('s1', second.key, false, 'message-a')).toBe(true);
+    await h.service.beforeSend('s1', { clientId: 'message-a' });
+    expect(h.row).toMatchObject({ agentDeviceId: 'mini', providerId: second.providerId });
+    expect(h.bindings.get('s1')?.memberKey).toBe(second.key);
+  });
+
+  // Unit: both sides of quota balancing must be live. The original fixtures
+  // always returned live members and missed stale origins/targets and expiry
+  // between the suggestion and the actual send.
+  const backup = member('device', 'backup', 'anthropic-backup');
+  function remotePaced(stale: string[]) {
+    const usage = paceUsage(1_000_000);
+    const h = harness({ members: [MINI, backup, LOCAL], stale, strategy: 'expiring',
+      row: { agentDeviceId: 'mini', providerId: MINI.providerId, sdkSessionId: 'native' },
+      usage: { [MINI.key]: usage.local, [backup.key]: usage[MINI.key] },
+    });
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: MINI.key, at: 1 });
+    return h;
+  }
+
+  it.each([MINI.key, backup.key])('does not propose balancing with a stale member: %s', async key => {
+    const stale = [key];
+    const h = remotePaced(stale);
+    expect(await h.service.rebalanceSuggestion('s1')).toBeNull();
+    stale.length = 0;
+    expect(await h.service.rebalanceSuggestion('s1')).toMatchObject({ memberKey: backup.key });
+  });
+
+  it.each([MINI.key, backup.key])('rechecks stale evidence after a balancing suggestion was accepted: %s', async key => {
+    const stale: string[] = [];
+    const h = remotePaced(stale);
+    expect(await h.service.rebalanceSuggestion('s1')).toMatchObject({ memberKey: backup.key });
+    expect(await h.service.rebalanceDecision('s1', backup.key, false, 'message-a')).toBe(true);
+    stale.push(key);
+    await h.service.beforeSend('s1', { clientId: 'message-a' });
+    expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
+    expect(h.row.agentDeviceId).toBe('mini');
+  });
 
   it('automatically offers native relocation and binds the move to the next user message', async () => {
     const h = paced();
@@ -1562,6 +1814,36 @@ describe('switching accounts between messages to balance quota', () => {
 });
 
 describe('onTurnError — one decision for every failure (failurePolicy)', () => {
+  // Unit, §6.1: existing stay coverage used invalid_request, which hides this
+  // gap. A terminal shared-provider scope refusal with a healthy spare must
+  // preserve the original error rather than move the task or enqueue a retry.
+  it('returns an explicit shared-provider scope refusal without relocating or continuing', async () => {
+    const h = harness();
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: 'local', at: 1 });
+    const signals = { message: 'unexpected status 403 Forbidden: [SHARED_PROVIDER_SCOPE_DENIED] This request is outside the provider shared with you.', errorStatus: 403 };
+    await h.service.onTurnError('s1', signals, 7);
+    expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
+    expect(h.deps.continueSession).not.toHaveBeenCalled();
+    expect(h.deps.fallback).toHaveBeenCalledTimes(1);
+    expect(h.bindings.get('s1')?.memberKey).toBe('local');
+    expect(h.router.coolingUntil('anthropic', 'local')).toBeNull();
+  });
+
+  // Unit, §6.1 / review 4614256549: a disappearing model used the same old
+  // 403 sentence as a scope denial. A healthy spare must still receive the task.
+  it('continues on a healthy member after an ambiguous legacy model refusal', async () => {
+    const h = harness();
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: 'local', at: 1 });
+    await h.service.onTurnError('s1', {
+      message: 'unexpected status 403 Forbidden: This request is outside the provider shared with you.', errorStatus: 403,
+    }, 7);
+    expect(h.bindings.get('s1')?.memberKey).toBe(MINI.key);
+    expect(h.deps.switchAgentLocation).toHaveBeenCalledTimes(1);
+    expect(h.deps.continueSession).toHaveBeenCalledTimes(1);
+    expect(h.deps.fallback).not.toHaveBeenCalled();
+    expect(h.router.coolingUntil('anthropic', 'local')).toBeNull();
+  });
+
   it('switches when the agent there ends mid-turn without a terminal event (default: switch), without cooling it', async () => {
     const h = harness();
     h.bindings.set('s1', { providerId: 'anthropic', memberKey: 'local', at: 1 });
@@ -1621,7 +1903,7 @@ describe('onTurnError for a shared user (the sharer’s group picks the computer
       model: MODEL,
       providerId: 'alice-anthropic',
       agentDeviceId: SHARE_ROUTE,
-    }, { isCurrent: expect.any(Function), relocate: true });
+    }, { isCurrent: expect.any(Function), relocate: true, recoveryToken: 7 });
     // 交接时重新打开带上凭证(这里交接是假的，凭证仍在等打开)。
     expect(h.guestSwitch.takeForOpen('s1')).toBe('token-aaaaaaaaaaaaaaaa');
     expect(h.deps.continueSession).toHaveBeenCalledWith('s1', 99, expect.objectContaining({
@@ -1981,6 +2263,18 @@ describe('using the state the group keeps (2026-10-11)', () => {
 });
 
 describe('moving a task into a group on this computer from the model list (2026-10-11)', () => {
+  it('preserves a selected connection on the current computer instead of falling back to the group provider', async () => {
+    const h = harness({ members: [MINI], row: { agentDeviceId: 'mini', providerId: 'anthropic-other' } });
+    const route = await h.service.resolveSwitchTarget('s1', {
+      agentKind: 'claude-code', model: MODEL, providerId: 'anthropic', agentDeviceId: null,
+      current: { agentDeviceId: 'mini', providerId: 'anthropic-other' },
+    });
+    expect(route).toMatchObject({ agentDeviceId: 'mini', providerId: MINI.providerId });
+    expect(h.bindings.size).toBe(0);
+    await route?.commitBinding();
+    expect(h.bindings.get('s1')?.memberKey).toBe(MINI.key);
+  });
+
   it('picks a computer by the group state, skipping one that is cooling down', async () => {
     const h = harness({ members: [LOCAL, MINI, STUDIO], row: { agentDeviceId: 'elsewhere', providerId: 'openai', sdkSessionId: 'native' } });
     h.router.markCooling('anthropic', 'local', 2_000_000);
@@ -2015,6 +2309,65 @@ describe('moving a task into a group on this computer from the model list (2026-
 // as group suppliers. Previously only a group binding could enter this path.
 describe('supplier process restart', () => {
   const signals = { reason: 'remote_agent_restarted' };
+  // Unit regression: onTurnError used to hand back after restart probes even
+  // when an authorized group target remained, and used to give up after a single
+  // 'unavailable' probe while the restarted host was still warming up its providers.
+  it.each(['offline', 'unavailable'] as const)('relocates a bound task after its restarted executor remains %s', async outcome => {
+    const h = harness({ members: [MINI, STUDIO], row: { agentDeviceId: MINI.agentDeviceId, providerId: MINI.providerId } });
+    h.bindings.set('task', { providerId: 'anthropic', memberKey: MINI.key, at: 1 });
+    h.probe.mockResolvedValue(outcome);
+    await h.service.onTurnError('task', signals, 1);
+    expect(h.row.agentDeviceId).toBe(STUDIO.agentDeviceId);
+    expect(h.deps.continueSession).toHaveBeenCalledOnce();
+    expect(h.deps.fallback).not.toHaveBeenCalled();
+    expect(h.probe).toHaveBeenCalledTimes(PROVIDER_GROUP_RECONNECT_MAX_ATTEMPTS + 1);
+  });
+
+  // Unit regression (remote host restart warmup): after an app upgrade restart the
+  // remote device is online before its plugin/provider catalog finishes loading, so
+  // initial probes return 'unavailable'. Minimal input: 2x 'unavailable' then 'ok'; tier: unit.
+  it('retries transient unavailable probes after a supplier restart and resumes on the original computer', async () => {
+    const h = harness({ row: { agentDeviceId: MINI.agentDeviceId, providerId: MINI.providerId } });
+    const reconnecting = vi.fn();
+    h.probe
+      .mockResolvedValueOnce('unavailable')
+      .mockResolvedValueOnce('unavailable')
+      .mockResolvedValueOnce('ok');
+    await h.service.onTurnError('task', signals, 1, { reconnecting });
+    expect(h.probe).toHaveBeenCalledTimes(3);
+    expect(reconnecting).toHaveBeenCalledTimes(2);
+    expect(h.deps.continueSession).toHaveBeenCalledExactlyOnceWith('task', 99, expect.objectContaining({
+      attempt: 1, maxAttempts: 1, agentReconnect: { computer: '' },
+    }));
+    expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
+    expect(h.deps.fallback).not.toHaveBeenCalled();
+  });
+
+  // Unit regression (smart-routing fallback after restart exhaustion): when a restarted
+  // remote host never recovers and no computer-group relocation applies, hand off to
+  // hooks.notHandled so smart routing (model groups) can fall back instead of stranding the turn.
+  it.each(['unbound', 'bound', 'failed relocation'] as const)('hands off after restart and group exhaustion (%s)', async mode => {
+    const h = harness({ members: mode === 'failed relocation' ? [MINI, STUDIO] : [MINI],
+      row: { agentDeviceId: MINI.agentDeviceId, providerId: MINI.providerId } });
+    if (mode !== 'unbound') h.bindings.set('task', { providerId: 'anthropic', memberKey: MINI.key, at: 1 });
+    h.probe.mockResolvedValue('unavailable');
+    if (mode === 'failed relocation') {
+      h.deps.switchAgentLocation.mockImplementationOnce(async (_id, _route, options) => {
+        options?.onRelocationMutationStart?.();
+        h.deps.leaseRecovery.mockReturnValue(null);
+        throw new Error('[REMOTE_AGENT_UNAVAILABLE] the agent did not start on that computer');
+      });
+    }
+    const notHandled = vi.fn(() => true);
+    const beforeFallback = vi.fn();
+    await h.service.onTurnError('task', signals, 1, { notHandled, beforeFallback });
+    expect(h.probe).toHaveBeenCalledTimes(PROVIDER_GROUP_RECONNECT_MAX_ATTEMPTS + 1);
+    expect(notHandled).toHaveBeenCalledExactlyOnceWith(mode === 'failed relocation' ? 99 : 1);
+    expect(h.deps.switchAgentLocation).toHaveBeenCalledTimes(mode === 'failed relocation' ? 1 : 0);
+    if (mode !== 'unbound') expect(h.bindings.get('task')?.memberKey).toBe(MINI.key);
+    expect(beforeFallback).not.toHaveBeenCalled();
+    expect(h.deps.fallback).not.toHaveBeenCalled();
+  });
   it('continues on the original computer without a group binding or relocation', async () => {
     const h = harness({ row: { agentDeviceId: MINI.agentDeviceId, providerId: MINI.providerId } });
     expect(h.service.mayHandleTurnError('task', signals)).toBe(true);
@@ -2026,8 +2379,64 @@ describe('supplier process restart', () => {
     expect(h.deps.fallback).not.toHaveBeenCalled();
   });
 
+  it.each(['stop', 'close', 'disabled'] as const)('does not relocate a bound restarted task after %s', async outcome => {
+    const h = harness({ members: [MINI, STUDIO], autoSwitch: outcome !== 'disabled',
+      row: { agentDeviceId: MINI.agentDeviceId, providerId: MINI.providerId } });
+    h.bindings.set('task', { providerId: 'anthropic', memberKey: MINI.key, at: 1 });
+    h.probe.mockImplementation(async () => {
+      if (outcome === 'stop') h.service.noteUserAction('task');
+      if (outcome === 'close') h.deps.leaseRecovery.mockReturnValue(null);
+      return 'unavailable';
+    });
+    await h.service.onTurnError('task', signals, 1);
+    expect(h.row.agentDeviceId).toBe(MINI.agentDeviceId);
+    expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
+    expect(h.deps.continueSession).not.toHaveBeenCalled();
+    expect(h.deps.fallback).toHaveBeenCalledTimes(outcome === 'disabled' ? 1 : 0);
+  });
+
+  // Closing clears the restart candidate but deliberately retains its recovery
+  // lease. Cover the async selection/handoff gap, absent from probe-only cases.
+  it.each(['selection', 'handoff', 'own-close'] as const)('preserves the restart close fence during %s', async phase => {
+    const h = harness({ members: [MINI, STUDIO], row: { agentDeviceId: MINI.agentDeviceId, providerId: MINI.providerId } });
+    h.bindings.set('task', { providerId: 'anthropic', memberKey: MINI.key, at: 1 });
+    h.probe.mockResolvedValue('unavailable');
+    if (phase === 'selection') h.deps.isFailoverEligible.mockImplementation(async (_id, context) => {
+      if (context.kind === 'failure') h.deps.leaseRecovery.mockReturnValue(null);
+      return true;
+    });
+    const switchAgentLocation = vi.fn<ProviderGroupServiceDeps['switchAgentLocation']>(async (_id, route, options) => {
+      if (phase === 'handoff') h.deps.leaseRecovery.mockReturnValue(null);
+      if (!options?.isCurrent?.()) throw new Error('provider group: superseded by user action');
+      options.onRelocationMutationStart?.();
+      h.deps.leaseRecovery.mockReturnValue(null);
+      expect(options.isCurrent()).toBe(true);
+      h.row.agentDeviceId = route.agentDeviceId;
+      h.row.providerId = route.providerId;
+    });
+    const service = createProviderGroupService({ ...h.deps, switchAgentLocation });
+    await service.onTurnError('task', signals, 1);
+    expect(h.row.agentDeviceId).toBe(phase === 'own-close' ? STUDIO.agentDeviceId : MINI.agentDeviceId);
+    expect(h.deps.continueSession).toHaveBeenCalledTimes(phase === 'own-close' ? 1 : 0);
+    expect(h.deps.fallback).not.toHaveBeenCalled();
+  });
+
   // Unit: the persisted share:<id> route identifies O; only a live direct
   // handle can probe its pinned M. Expiry during the probe must cancel recovery.
+  it('does not arm a guest switch token when closed while requesting it', async () => {
+    const route = 'share:restart-close';
+    const h = harness({ row: { agentDeviceId: route, providerId: 'shared-provider' } });
+    const guestSwitch = createProviderGroupGuestSwitch();
+    const direct = { ownerRoute: route, probeReconnect: async () => 'unavailable' as const,
+      requestSwitch: async () => { h.deps.leaseRecovery.mockReturnValue(null); return 'late-token'; } };
+    const service = createProviderGroupService({ ...h.deps, guestSwitch, directGuestSession: () => direct });
+    await service.onTurnError('task', signals, 1);
+    expect(guestSwitch.takeForOpen('task')).toBeUndefined();
+    expect(guestSwitch.hasOffer('task')).toBe(false);
+    expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
+    expect(h.deps.continueSession).not.toHaveBeenCalled();
+  });
+
   it.each(['returns', 'expires'] as const)('probes the direct executor instead of its share owner: %s', async outcome => {
     const SHARE_ROUTE = 'share:direct-restart';
     let live = true;
@@ -2061,5 +2470,215 @@ describe('supplier process restart', () => {
     if (outcome === 'offline') expect(h.probe).toHaveBeenCalledTimes(PROVIDER_GROUP_RECONNECT_MAX_ATTEMPTS + 1);
     if (outcome !== 'stop' && outcome !== 'close' && outcome !== 'close-probe-rejected') expect(h.deps.fallback).toHaveBeenCalledOnce();
     else expect(h.deps.fallback).not.toHaveBeenCalled();
+  });
+});
+
+describe('local multi-account pool overload failover', () => {
+  // 测试价值：依据 subscription-account-pools.md「账号间自动换号」与本次 #14052 过载修复，本机多账号池
+  // （含混合 OpenAI 池与纯订阅多账号池）遇到 upstream-overload 时，有可用兄弟账号应立即换号续跑；
+  // 若无兄弟账号或任务归智能路由托管（readAccountSwitch 返回 null），必须通过 notHandled 交回智能路由/中断自愈，
+  // 绝不能落入 usageLimitAutoResume 而静默丢掉恢复。
+  // 生产入口 createProviderGroupService (mayHandleTurnError / onTurnError)；最小失败输入为 upstream-overload；tier: unit。
+  it.each(['mixed', 'pure-subscription'] as const)(
+    'immediately switches sibling account on overload in a %s local pool',
+    async poolKind => {
+      const h = harness({ row: { providerId: 'openai', agentKind: 'codex', model: 'gpt-6' } });
+      const readAccountSwitch = vi.fn(async () => 'local#openai:sub-1');
+      const commitExternalAutomaticRecovery = vi.fn();
+      const notHandled = vi.fn(() => true);
+      const fallback = vi.fn();
+      const service = createProviderGroupService({
+        ...h.deps,
+        readAccountSwitch,
+        isLocalAccountPoolTurn: () => poolKind === 'mixed',
+        isLocalSubscriptionMultiAccountTurn: () => poolKind === 'pure-subscription',
+        commitExternalAutomaticRecovery,
+      });
+      const signals = { reason: 'upstream-overload', codexErrorInfo: 'serverOverloaded' };
+      expect(service.mayHandleTurnError('s1', signals)).toBe(true);
+      await service.onTurnError('s1', signals, 7, { notHandled, fallback });
+      expect(readAccountSwitch).toHaveBeenCalledWith('s1');
+      expect(h.deps.continueSession).toHaveBeenCalledWith(
+        's1',
+        99,
+        expect.objectContaining({ attempt: 1 }),
+        ...(poolKind === 'mixed' ? [true] : []),
+      );
+      expect(notHandled).not.toHaveBeenCalled();
+      expect(fallback).not.toHaveBeenCalled();
+      expect(h.deps.fallback).not.toHaveBeenCalled();
+      expect(commitExternalAutomaticRecovery).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each(['mixed', 'pure-subscription'] as const)(
+    'declines via notHandled on overload when no sibling account is available or Smart Routing owns the %s task',
+    async poolKind => {
+      const h = harness({ row: { providerId: 'openai', agentKind: 'codex', model: 'gpt-6' } });
+      const readAccountSwitch = vi.fn(async () => null);
+      const notHandled = vi.fn(() => true);
+      const fallback = vi.fn();
+      const beforeFallback = vi.fn();
+      const releaseExternalAutomaticRecovery = vi.fn();
+      const service = createProviderGroupService({
+        ...h.deps,
+        readAccountSwitch,
+        isLocalAccountPoolTurn: () => poolKind === 'mixed',
+        isLocalSubscriptionMultiAccountTurn: () => poolKind === 'pure-subscription',
+        releaseExternalAutomaticRecovery,
+      });
+      const signals = { reason: 'upstream-overload', errorStatus: 529 };
+      await service.onTurnError('s1', signals, 7, { notHandled, fallback, beforeFallback });
+      expect(readAccountSwitch).toHaveBeenCalledWith('s1');
+      expect(notHandled).toHaveBeenCalledOnce();
+      expect(releaseExternalAutomaticRecovery).toHaveBeenCalledOnce();
+      expect(fallback).not.toHaveBeenCalled();
+      expect(beforeFallback).not.toHaveBeenCalled();
+      expect(h.deps.fallback).not.toHaveBeenCalled();
+      expect(h.deps.continueSession).not.toHaveBeenCalled();
+    },
+  );
+
+  it('keeps a computer-group member uncooled on overload when another local account on that computer can take over', async () => {
+    const h = harness();
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: 'local', at: 1 });
+    const service = createProviderGroupService({
+      ...h.deps,
+      readAccountSwitch: vi.fn(async () => 'local#anthropic:acc-1'),
+    });
+    await service.onTurnError('s1', { reason: 'upstream-overload', codexErrorInfo: 'serverOverloaded' }, 7);
+    expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
+    expect(h.deps.continueSession).toHaveBeenCalledOnce();
+    expect(h.router.coolingUntil('anthropic', 'local', MODEL)).toBeNull();
+  });
+});
+
+describe('unbound remote & plugin-engine provider restart silent wait', () => {
+  // Unit: non-grouped remote tasks (shared providers, plugin engines `acp`, standalone remote devices)
+  // must skip extra RPCs when healthy, and silently wait with `providerRestarting: true` progress and
+  // instant recovery wakeup when a restart notice is active.
+  it('skips probing unbound healthy remote sessions, and waits with providerRestarting progress when restarting', async () => {
+    const h = harness();
+    let restarting = false;
+    let wakeCb: (() => void) | null = null;
+    const progress = vi.fn();
+    let resolveSleep!: () => void;
+    const service = createProviderGroupService({
+      ...h.deps,
+      readSessionRow: async () => null,
+      readRemoteSessionRow: async () => ({
+        agentKind: 'acp',
+        model: MODEL,
+        providerId: 'acp-plugin:cindy-antigravity:agy',
+        agentDeviceId: 'share:s1',
+        remoteHostId: null,
+        sdkSessionId: null,
+      }),
+      isPeerRestarting: () => restarting,
+      isPeerLocallyOffline: () => false,
+      onPeerRecovered: (_id, wake) => {
+        wakeCb = wake;
+        return () => { if (wakeCb === wake) wakeCb = null; };
+      },
+      sleep: () => new Promise<void>((r) => { resolveSleep = r; }),
+    });
+
+    // Healthy fast path: zero probes.
+    await service.beforeSend('s-acp', { progress });
+    expect(h.probe).not.toHaveBeenCalled();
+    expect(progress).not.toHaveBeenCalled();
+
+    // Restart noticed: probes with agentKind='acp', reports providerRestarting progress, and wakes immediately on recovery.
+    restarting = true;
+    h.probe.mockResolvedValueOnce('offline').mockResolvedValueOnce('ok');
+    const pending = service.beforeSend('s-acp', { progress });
+    await vi.waitFor(() => expect(wakeCb).toBeTypeOf('function'));
+    expect(progress).toHaveBeenCalledWith({ attempt: 1, maxAttempts: 6, providerRestarting: true });
+    expect(h.probe).toHaveBeenCalledWith('share:s1', 'acp-plugin:cindy-antigravity:agy', { agentKind: 'acp' });
+
+    wakeCb!();
+    await pending;
+    expect(h.probe).toHaveBeenCalledTimes(2);
+    resolveSleep?.();
+  });
+
+  // Unit: in-turn `remote_agent_restarted` also works for plugin engines (`acp`) without a built-in providerId,
+  // even when built-in `readSessionRow` returns null (production `readProviderGroupSessionRow` excludes `acp`).
+  it('recovers in-turn remote_agent_restarted for plugin engine (acp) sessions even when providerId is null', async () => {
+    const h = harness();
+    const service = createProviderGroupService({
+      ...h.deps,
+      readSessionRow: async () => null,
+      readRemoteSessionRow: async () => ({
+        agentKind: 'acp',
+        model: MODEL,
+        providerId: null,
+        agentDeviceId: 'share:acp-1',
+        remoteHostId: null,
+        sdkSessionId: null,
+      }),
+    });
+    const reconnecting = vi.fn();
+    h.probe.mockResolvedValueOnce('ok');
+    await service.onTurnError('s-acp-turn', { reason: 'remote_agent_restarted' }, 1, { reconnecting });
+    expect(h.probe).toHaveBeenCalledWith('share:acp-1', '', { agentKind: 'acp' });
+    expect(reconnecting).toHaveBeenCalledWith(1, PROVIDER_GROUP_RECONNECT_MAX_ATTEMPTS, { providerRestarting: true });
+    expect(h.deps.continueSession).toHaveBeenCalledOnce();
+  });
+
+  // Regression (R6-B #1): an unbound same-account remote built-in Codex task with `providerId: null`
+  // (resolved via the remote device's default source for its agentKind + model) must wait on
+  // `beforeSend` and auto-recover on mid-turn `remote_agent_restarted` after receiving shutdown,
+  // instead of returning `gone` before the first probe or bailing out at `:1450`.
+  it('waits on beforeSend and auto-recovers mid-turn for unbound same-account remote Codex tasks with providerId=null', async () => {
+    const h = harness();
+    let restarting = true;
+    let wakeCb: (() => void) | null = null;
+    const progress = vi.fn();
+    let resolveSleep!: () => void;
+    const codexRow = {
+      agentKind: 'codex' as const,
+      model: 'gpt-5.4',
+      providerId: null,
+      agentDeviceId: 'dev-remote-codex',
+      remoteHostId: null,
+      sdkSessionId: 'sdk-codex-1',
+    };
+    const service = createProviderGroupService({
+      ...h.deps,
+      readSessionRow: async () => codexRow,
+      readRemoteSessionRow: async () => codexRow,
+      isPeerRestarting: () => restarting,
+      isPeerLocallyOffline: () => false,
+      onPeerRecovered: (_id, wake) => {
+        wakeCb = wake;
+        return () => { if (wakeCb === wake) wakeCb = null; };
+      },
+      sleep: () => new Promise<void>((r) => { resolveSleep = r; }),
+    });
+
+    // 1) beforeSend: waits while remote Codex computer is restarting, then wakes and proceeds.
+    h.probe.mockResolvedValueOnce('offline').mockResolvedValueOnce('ok');
+    const pendingSend = service.beforeSend('s-codex-default', { progress });
+    await vi.waitFor(() => expect(wakeCb).toBeTypeOf('function'));
+    expect(progress).toHaveBeenCalledWith({ attempt: 1, maxAttempts: 6, providerRestarting: true });
+    expect(h.probe).toHaveBeenCalledWith('dev-remote-codex', '', { agentKind: 'codex', model: 'gpt-5.4' });
+    wakeCb!();
+    await pendingSend;
+    expect(h.probe).toHaveBeenCalledTimes(2);
+    resolveSleep?.();
+
+    // 2) mid-turn `remote_agent_restarted`: probes default source on the same device and continues.
+    h.probe.mockClear();
+    h.probe.mockResolvedValueOnce('offline').mockResolvedValueOnce('ok');
+    const reconnecting = vi.fn();
+    const pendingTurn = service.onTurnError('s-codex-default-turn', { reason: 'remote_agent_restarted' }, 2, { reconnecting });
+    await vi.waitFor(() => expect(wakeCb).toBeTypeOf('function'));
+    expect(h.probe).toHaveBeenCalledWith('dev-remote-codex', '', { agentKind: 'codex', model: 'gpt-5.4' });
+    expect(reconnecting).toHaveBeenCalledWith(1, 6, { providerRestarting: true });
+    wakeCb!();
+    await pendingTurn;
+    expect(h.deps.continueSession).toHaveBeenCalledOnce();
+    restarting = false;
   });
 });

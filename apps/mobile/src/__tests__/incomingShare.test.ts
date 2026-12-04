@@ -483,3 +483,28 @@ it('keeps identical text from separate system shares separate from an already ch
   expect(consumeIncomingShareBatch('share-two')).toBe(false);
   __resetIncomingShareForTest();
 });
+
+// 入口/结果：真实 mailbox (stage/select/consume/discard)；依据：头条目卡在未消费目标或取消写回失败时曾永久锁死后续分享；
+// 缺口：既有测试均顺序消费 pendingBatches[0]；最小反例：batch-1 选定未消费目标后，batch-2 仍须独立选目标并完成消费。
+it('never deadlocks a newer share when an earlier batch stays unconsumed or fails cancellation', () => {
+  authOwnerTesting.reset(); setMobileAuthOwner('account-a'); __resetIncomingShareForTest();
+  const stuckAck = vi.fn().mockImplementationOnce(() => { throw new Error('storage busy'); });
+  const freshAck = vi.fn();
+  const stuck = stageIncomingShareBatch([payload({ value: 'file:///shared/old.pdf', contentUri: 'file:///shared/old.pdf' })], stuckAck, 'stuck-1')!;
+  expect(selectIncomingShareDestination(stuck.id, 'full-task')).toBe(true);
+  const fresh = stageIncomingShareBatch([payload({ value: 'file:///shared/new.pdf', contentUri: 'file:///shared/new.pdf' })], freshAck, 'fresh-2')!;
+  expect(selectIncomingShareDestination(fresh.id, 'new')).toBe(true);
+  expect(consumeIncomingShareBatch(fresh.id)).toBe(true);
+  expect(freshAck).toHaveBeenCalledOnce();
+  expect(stuckAck).not.toHaveBeenCalled();
+
+  // Also verify failed cancellation on an earlier unassigned batch does not block a later share.
+  const failedCancel = stageIncomingShareBatch([payload({ value: 'file:///shared/fail.pdf', contentUri: 'file:///shared/fail.pdf' })], stuckAck, 'fail-3')!;
+  expect(() => discardIncomingShareBatch(failedCancel.id)).toThrow('storage busy');
+  const thirdAck = vi.fn();
+  const third = stageIncomingShareBatch([payload({ value: 'file:///shared/third.pdf', contentUri: 'file:///shared/third.pdf' })], thirdAck, 'third-4')!;
+  expect(selectIncomingShareDestination(third.id, 'task-ok')).toBe(true);
+  expect(consumeIncomingShareBatch(third.id)).toBe(true);
+  expect(thirdAck).toHaveBeenCalledOnce();
+  __resetIncomingShareForTest();
+});

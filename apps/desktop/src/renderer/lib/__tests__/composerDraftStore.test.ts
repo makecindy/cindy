@@ -15,6 +15,7 @@ import {
   getAllDraftAttachmentUrls,
   getDraft,
   getDraftPresence,
+  getComposerDraftSessionIds,
   getOrCreateRemoteOptimisticTransitionCheckpoint,
   isDraftDiscardTokenCurrent,
   plainTextToTiptapDoc,
@@ -24,15 +25,44 @@ import {
   saveDraft,
   saveComposerTextAfterAsyncTransition,
   setComposerDraftOwner,
+  setDraftPermissionOverride,
   setBotGroupThreadAttachmentUrls,
   setRemoteOptimisticAttachmentUrls,
   subscribeDraft,
   subscribeDraftPresence,
+  subscribeAllDraftPresence,
   tiptapDocHasContent,
   type ComposerDraft,
 } from '@/lib/composerDraftStore';
+import { appendMcpAppComposerAttachment } from '@/lib/mcpAppComposerAttachment';
 
 const emptyDoc: JSONContent = { type: 'doc', content: [{ type: 'paragraph' }] };
+
+// Tier: unit at the renderer's production draft boundary. The minimum input
+// is one Main-delivered attachment, and the observable result is that the
+// existing unsent draft survives while a repeated receipt stays idempotent.
+it('appends a local MCP attachment without replacing the existing draft', () => {
+  const key = 'mcp-composer-attachment';
+  const existing = {
+    text: plainTextToTiptapDoc('/cindy:cindy-plugin-creator make a page'),
+    attachments: [attachment('existing')],
+    quotes: [],
+    browserComments: [],
+    builtInSkillIntent: { name: 'cindy-plugin-creator', commandName: 'cindy:cindy-plugin-creator' },
+    pendingGhostId: 'plugin-1',
+    focusAtEnd: true,
+  } satisfies ComposerDraft;
+  const added = {
+    id: 'mcp-1', name: 'notes.txt', path: '/cache/notes.txt', ext: '.txt', size: 5,
+    category: 'text' as const, mimeType: 'text/plain',
+  };
+  saveDraft(key, existing);
+  appendMcpAppComposerAttachment(key, added);
+  expect(getDraft(key)).toEqual({ ...existing, attachments: [...existing.attachments, added] });
+  appendMcpAppComposerAttachment(key, added);
+  expect(getDraft(key)?.attachments).toHaveLength(2);
+  clearDraft(key);
+});
 
 // Unit: a routed built-in must survive the editor/attachment snapshot saves, but
 // cease owning the draft when the user replaces its command (PR #6433).
@@ -204,19 +234,49 @@ describe('draftHasContent', () => {
 });
 
 describe('owner isolation', () => {
-  it('does not expose a New Maker draft across data-owner switches', () => {
+  // #10310, unit: the archive bridge needs current-owner identifiers and one
+  // notification per presence change, never the draft content or every keystroke.
+  it('reports draft identifiers without leaking another owner or emitting per keystroke', () => {
+    setComposerDraftOwner('archive-owner');
+    const listener = vi.fn(); const unsubscribe = subscribeAllDraftPresence(listener);
+    try {
+      saveDraft('archive-draft', draft({ text: textDoc }));
+      saveDraft('archive-draft', draft({ text: plainTextToTiptapDoc('more text') }));
+      expect(getComposerDraftSessionIds()).toEqual(['archive-draft']);
+      expect(listener).toHaveBeenCalledTimes(1);
+      setComposerDraftOwner('archive-other-owner');
+      expect(getComposerDraftSessionIds()).toEqual([]);
+      setComposerDraftOwner('archive-owner');
+      clearDraft('archive-draft');
+      expect(getComposerDraftSessionIds()).toEqual([]);
+      expect(listener).toHaveBeenCalledTimes(2);
+    } finally { unsubscribe(); clearDraft('archive-draft'); setComposerDraftOwner(null); }
+  });
+  it('keeps a New Maker permission override with its draft until send or discard', () => {
     const key = '__new_maker_draft__';
     setComposerDraftOwner('owner-a');
-    saveDraft(key, draft({ text: textDoc }));
-    expect(getDraft(key)).toBeDefined();
+    try {
+      setDraftPermissionOverride(key, 'auto');
+      expect(getDraftPresence(key)).toBe(false);
+      saveDraft(key, draft({ text: textDoc }), { silent: true });
+      expect(getDraft(key)?.permissionModeOverride).toBe('auto');
 
-    setComposerDraftOwner('local-v1');
-    expect(getDraft(key)).toBeUndefined();
+      setComposerDraftOwner('local-v1');
+      expect(getDraft(key)).toBeUndefined();
 
-    setComposerDraftOwner('owner-a');
-    expect(getDraft(key)).toBeDefined();
-    clearDraft(key);
-    setComposerDraftOwner(null);
+      setComposerDraftOwner('owner-a');
+      expect(getDraft(key)).toMatchObject({ text: textDoc, permissionModeOverride: 'auto' });
+      clearDraftAndNotify(key);
+      saveDraft(key, draft({ text: textDoc }));
+      expect(getDraft(key)?.permissionModeOverride).toBeUndefined();
+      setDraftPermissionOverride(key, 'auto');
+      discardDraft(key);
+      expect(getDraft(key)).toBeUndefined();
+    } finally {
+      setComposerDraftOwner('owner-a');
+      clearDraft(key);
+      setComposerDraftOwner(null);
+    }
   });
 
   it('merges current-owner draft URLs with pending remote attachment URLs', () => {

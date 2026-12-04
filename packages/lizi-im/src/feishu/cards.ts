@@ -16,6 +16,7 @@
 
 import type { InteractiveCardSpec, StreamingProcessRecord } from '../types.js';
 import { collectXdtImageRefs } from '../xdtRefs.js';
+import { messages as transportMessages } from './messages.js';
 
 /**
  * 去掉 markdown inline code 的反引号，保留 fenced code block（```）不动。
@@ -76,11 +77,19 @@ interface ButtonValueWrapper {
   [key: string]: unknown;
 }
 
-function buttonElement(text: string, type: 'primary' | 'default' | 'danger', value: ButtonValueWrapper): unknown {
+function buttonElement(
+  text: string,
+  type: 'primary' | 'default' | 'danger',
+  value: ButtonValueWrapper,
+  fill: boolean,
+): unknown {
   return {
     tag: 'button',
     text: { tag: 'plain_text', content: text },
     type,
+    // fill: 按钮按卡片最大宽度展开(JSON 1.0 按钮的 width 属性), 选项列表
+    // 一行一个, 文字不再因同行挤多个按钮而被压缩省略。
+    ...(fill ? { width: 'fill' } : {}),
     value,
   };
 }
@@ -100,10 +109,15 @@ function chunkButtons<T>(items: readonly T[], size: number): T[][] {
 /**
  * Build a feishu v1 interactive card JSON from an InteractiveCardSpec.
  * Buttons are split across action modules of FEISHU_V1_ACTION_MAX_COMPONENTS
- * (同一模块内飞书会自动换行, 但单模块不能超过 5 个).
+ * (单模块不能超过 5 个).
+ *
+ * 默认横排: 同一模块内的按钮按窄屏自适应布局挤在一行, 按钮多、文案长时
+ * 飞书会压缩文字。`buttonLayout: 'list'` 的选项卡改为 flow 布局 + 满宽按钮,
+ * 每个选项独占一行、完整显示文案; 按钮 value 与回调路径不变。
  */
 export function buildInteractiveCardV1(spec: InteractiveCardSpec): unknown {
   const elements: unknown[] = [];
+  const list = spec.buttonLayout === 'list';
 
   if (spec.title) {
     elements.push({
@@ -121,11 +135,17 @@ export function buildInteractiveCardV1(spec: InteractiveCardSpec): unknown {
     for (const group of chunkButtons(spec.buttons, FEISHU_V1_ACTION_MAX_COMPONENTS)) {
       elements.push({
         tag: 'action',
+        ...(list ? { layout: 'flow' } : {}),
         actions: group.map((b) =>
-          buttonElement(b.label, b.type ?? 'default', {
-            id: b.id,
-            ...(b.payload ?? {}),
-          }),
+          buttonElement(
+            b.label,
+            b.type ?? 'default',
+            {
+              id: b.id,
+              ...(b.payload ?? {}),
+            },
+            list,
+          ),
         ),
       });
     }
@@ -146,17 +166,25 @@ export function buildInteractiveCardV1(spec: InteractiveCardSpec): unknown {
  * Build a feishu v2 markdown-only card. Used by streamingText for high-frequency
  * patches (v2 is more efficient for pure-text rendering).
  */
-export function buildMarkdownCardV2(text: string): unknown {
+export function buildMarkdownCardV2(text: string, footerNote?: string): unknown {
+  const elements: unknown[] = [
+    {
+      tag: 'markdown',
+      content: stripInlineCode(text),
+    },
+  ];
+  if (footerNote) {
+    elements.push({
+      tag: 'markdown',
+      content: `<font color='grey'>${footerNote.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</font>`,
+      text_size: 'notation',
+    });
+  }
   return {
     schema: '2.0',
     config: { update_multi: true },
     body: {
-      elements: [
-        {
-          tag: 'markdown',
-          content: stripInlineCode(text),
-        },
-      ],
+      elements,
     },
   };
 }
@@ -195,7 +223,7 @@ function mixedBodyElements(
     } else {
       elements.push({
         tag: 'markdown',
-        content: `_[图片加载失败:${alt || url}]_`,
+        content: transportMessages.card.imageLoadFailed(alt || url),
       });
     }
     lastIdx = ref.end;
@@ -257,18 +285,20 @@ export interface ReplyCardSpec {
   process?: StreamingProcessRecord;
   /** 分条送达时每张卡片底部的页码附注。 */
   partNote?: string;
+  /** 共享官方 Bot 群聊卡片底部的归属署名附注（私聊与个人 Bot 省略）。 */
+  footerNote?: string;
 }
 
 /**
- * 终稿卡片: [过程记录(折叠)] + 正文 + [页码附注]。没有过程记录、图片也不分条时,
- * 结果与 buildMarkdownCardV2 完全一致。
+ * 终稿卡片: [过程记录(折叠)] + 正文 + [页码附注] + [共享 Bot 归属署名]。
+ * 没有过程记录、图片、署名也不分条时, 结果与 buildMarkdownCardV2 完全一致。
  */
 export function buildReplyCardV2(spec: ReplyCardSpec): unknown {
   const body =
     spec.imageMap === null && !spec.appendImageKeys?.length
       ? [{ tag: 'markdown', content: stripInlineCode(spec.text) }]
       : mixedBodyElements(spec.text, spec.imageMap ?? new Map(), spec.appendImageKeys);
-  if (body.length === 0) body.push({ tag: 'markdown', content: '_(空回复)_' });
+  if (body.length === 0) body.push({ tag: 'markdown', content: transportMessages.streaming.emptyReply });
   const elements: unknown[] = [];
   if (spec.process) elements.push(processPanelElement(spec.process));
   elements.push(...body);
@@ -276,6 +306,13 @@ export function buildReplyCardV2(spec: ReplyCardSpec): unknown {
     elements.push({
       tag: 'markdown',
       content: `<font color='grey'>${spec.partNote}</font>`,
+      text_size: 'notation',
+    });
+  }
+  if (spec.footerNote) {
+    elements.push({
+      tag: 'markdown',
+      content: `<font color='grey'>${spec.footerNote.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</font>`,
       text_size: 'notation',
     });
   }

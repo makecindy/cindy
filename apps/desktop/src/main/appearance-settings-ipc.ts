@@ -31,9 +31,32 @@ import {
   resetAppearanceSettings,
   updateAppearanceSettingsAtomic,
   writeAppearanceSettingsPatch,
+  appearanceService,
+  readSelectedThemeFont,
 } from './appearance-settings-store.js';
+import {
+  COMPANION_WALLPAPERS_CHANGED_CHANNEL,
+  isValidCompanionWallpaperKey,
+  type CompanionWallpaperMap,
+  type CompanionWallpaperPatch,
+} from '../shared/companionWallpapers.js';
+import {
+  patchCompanionWallpaper,
+  readCompanionWallpapers,
+  resetCompanionWallpaper,
+} from './companion-wallpaper-settings.js';
+import {
+  deleteCompanionWallpaper,
+  importCompanionCustomWallpaper,
+  importCustomWallpaper,
+  removeCompanionCustomWallpaper,
+  removeCustomWallpaper,
+} from './custom-wallpaper.js';
+import { parseThemeSelection } from '../shared/appearanceDefinition.js';
+import { APPEARANCE_RESET_FIELDS, appearanceResetPatch } from './appearance/definition.js';
 import { applyDockIcon } from './app-icon.js';
 import { pluginAppearanceRevision } from './cindy-brain/pluginAppearanceRevision.js';
+import { LOCAL_THEME_SUFFIX } from '../shared/local-themes.js';
 
 export { writeAppearanceSettingsPatch } from './appearance-settings-store.js';
 
@@ -69,6 +92,8 @@ export function registerAppearanceSettingsIpc(): void {
 
   ipcMain.handle('appearance-settings:plugin-font', async (event, role: unknown) => {
     if (!isTrustedAppearanceSettingsReadEvent(event) || typeof role !== 'string') throwIpcError('INVALID_PARAMS', 'Appearance font reader required');
+    const themeFont = await readSelectedThemeFont(role);
+    if (themeFont) return themeFont;
     const { readSelectedPluginFont } = await import('./mcp-apps/appearance.js');
     return readSelectedPluginFont(role);
   });
@@ -96,7 +121,6 @@ export function registerAppearanceSettingsIpc(): void {
     const parent = BrowserWindow.fromWebContents(event.sender);
     if (!parent) throwIpcError('INVALID_PARAMS', 'Wallpaper picker requires an application window');
     try {
-      const { importCustomWallpaper } = await import('./custom-wallpaper.js');
       if (!(await importCustomWallpaper(parent))) return null;
       const settings = readAppearanceSettings();
       broadcast(settings);
@@ -112,7 +136,6 @@ export function registerAppearanceSettingsIpc(): void {
   ipcMain.handle('appearance-settings:remove-wallpaper', async (event) => {
     assertTrustedAppRendererEvent(event);
     try {
-      const { removeCustomWallpaper } = await import('./custom-wallpaper.js');
       await removeCustomWallpaper();
       const settings = readAppearanceSettings();
       broadcast(settings);
@@ -130,6 +153,108 @@ export function registerAppearanceSettingsIpc(): void {
   ipcMain.handle('appearance-settings:reset', async (event) => {
     assertTrustedAppRendererEvent(event);
     return resetAppearanceFromSettings();
+  });
+
+  ipcMain.handle('appearance-settings:select-theme', async (event, raw: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const selection = raw === null ? null : parseThemeSelection(raw);
+    if (raw !== null && (!selection || !selection.familyId.endsWith(LOCAL_THEME_SUFFIX)))
+      throwIpcError('INVALID_PARAMS', 'Invalid theme package selection');
+    try {
+      const settings = await appearanceService.select(selection);
+      publishAppearanceFromOwner(settings);
+      return settings;
+    } catch { throwIpcError('INTERNAL', 'Unable to prepare theme package'); }
+  });
+  ipcMain.handle('appearance-settings:reset-fields', async (event, raw: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    if (!Array.isArray(raw) || !raw.length || raw.length > APPEARANCE_RESET_FIELDS.length ||
+        raw.some(field => !APPEARANCE_RESET_FIELDS.includes(field))) throwIpcError('INVALID_PARAMS', 'Invalid appearance reset');
+    const settings = await writeAppearanceSettingsPatch(appearanceResetPatch(raw));
+    publishAppearanceFromOwner(settings);
+    return settings;
+  });
+
+  // Per-buddy wallpapers: trusted app-content windows only; utility windows never see custom media URLs.
+  ipcMain.on('companion-wallpapers:get-sync', (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    event.returnValue =
+      isTrustedAppearanceSettingsReadEvent(event) && isAppContentWindow(win)
+        ? readCompanionWallpapers()
+        : {};
+  });
+
+  ipcMain.handle('companion-wallpapers:get', (event) => {
+    assertTrustedAppRendererEvent(event);
+    return readCompanionWallpapers();
+  });
+
+  ipcMain.handle('companion-wallpapers:set-patch', async (event, key: unknown, rawPatch: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    if (!isValidCompanionWallpaperKey(key)) {
+      throwIpcError('INVALID_PARAMS', 'Invalid buddy wallpaper key');
+    }
+    const patch = parseCompanionWallpaperPatch(rawPatch);
+    const map = await patchCompanionWallpaper(key, patch);
+    broadcastCompanionWallpapers(map);
+    return map;
+  });
+
+  ipcMain.handle('companion-wallpapers:reset', async (event, key: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    if (!isValidCompanionWallpaperKey(key)) {
+      throwIpcError('INVALID_PARAMS', 'Invalid buddy wallpaper key');
+    }
+    const map = await resetCompanionWallpaper(key);
+    broadcastCompanionWallpapers(map);
+    return map;
+  });
+
+  ipcMain.handle('companion-wallpapers:import-wallpaper', async (event, key: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    if (!isValidCompanionWallpaperKey(key)) {
+      throwIpcError('INVALID_PARAMS', 'Invalid buddy wallpaper key');
+    }
+    const parent = BrowserWindow.fromWebContents(event.sender);
+    if (!parent) throwIpcError('INVALID_PARAMS', 'Wallpaper picker requires an application window');
+    try {
+      const map = await importCompanionCustomWallpaper(parent, key);
+      if (!map) return null;
+      broadcastCompanionWallpapers(map);
+      return map;
+    } catch (error) {
+      throwIpcError(
+        extractIpcError(error)?.code === 'INVALID_PARAMS' ? 'INVALID_PARAMS' : 'INTERNAL',
+        'Unable to import wallpaper image',
+      );
+    }
+  });
+
+  ipcMain.handle('companion-wallpapers:remove-wallpaper', async (event, key: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    if (!isValidCompanionWallpaperKey(key)) {
+      throwIpcError('INVALID_PARAMS', 'Invalid buddy wallpaper key');
+    }
+    try {
+      const map = await removeCompanionCustomWallpaper(key);
+      broadcastCompanionWallpapers(map);
+      return map;
+    } catch {
+      throwIpcError('INTERNAL', 'Unable to remove wallpaper image');
+    }
+  });
+
+  ipcMain.handle('companion-wallpapers:delete-entry', async (event, key: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    if (!isValidCompanionWallpaperKey(key)) {
+      throwIpcError('INVALID_PARAMS', 'Invalid buddy wallpaper key');
+    }
+    try {
+      const map = await deleteCompanionWallpaper(key);
+      broadcastCompanionWallpapers(map);
+    } catch {
+      throwIpcError('INTERNAL', 'Unable to delete buddy wallpaper');
+    }
   });
 }
 
@@ -237,6 +362,8 @@ function parsePatch(rawPatch: unknown): AppearanceOverrides {
     'wallpaperBlur',
     'wallpaperMotion',
     'appIcon',
+    'density',
+    'motion',
   ]);
   for (const key of Object.keys(raw)) {
     if (!allowed.has(key)) throwIpcError('INVALID_PARAMS', `unknown appearance field: ${key}`);
@@ -244,8 +371,13 @@ function parsePatch(rawPatch: unknown): AppearanceOverrides {
   const patch: AppearanceOverrides = {};
   if ('uiFamily' in raw) { patch.uiFamily = parseFamily(raw.uiFamily, 'uiFamily'); patch.uiFontResource = undefined; }
   if ('codeFamily' in raw) { patch.codeFamily = parseFamily(raw.codeFamily, 'codeFamily'); patch.codeFontResource = undefined; }
-  if ('terminalFamily' in raw)
+  if ('terminalFamily' in raw) {
     patch.terminalFamily = parseFamily(raw.terminalFamily, 'terminalFamily');
+    patch.terminalFontResource = undefined;
+  }
+  for (const [key, min, max] of [['density', 0.75, 1.25], ['motion', 0, 2]] as const) {
+    if (key in raw) patch[key] = parseNumber(raw[key], key, value => Math.min(max, Math.max(min, value)), { min, max });
+  }
   if ('uiSize' in raw)
     patch.uiSize = parseNumber(
       raw.uiSize,
@@ -362,12 +494,114 @@ function parseNumber(
   return clamp(value);
 }
 
-export const __testing = { parsePatch };
+export function broadcastCompanionWallpapers(map: CompanionWallpaperMap): void {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!isAppContentWindow(win) || win.isDestroyed() || win.webContents.isDestroyed()) continue;
+    try {
+      win.webContents.send(COMPANION_WALLPAPERS_CHANGED_CHANNEL, map);
+    } catch {
+      // A window may be torn down between enumeration and send.
+    }
+  }
+}
+
+function parseCompanionWallpaperPatch(rawPatch: unknown): CompanionWallpaperPatch {
+  if (!rawPatch || typeof rawPatch !== 'object' || Array.isArray(rawPatch)) {
+    throwIpcError('INVALID_PARAMS', 'buddy wallpaper patch must be an object');
+  }
+  const raw = rawPatch as Record<string, unknown>;
+  const allowed = new Set([
+    'wallpaperId',
+    'wallpaperOverlay',
+    'wallpaperVisibility',
+    'desktopVisibility',
+    'wallpaperBlur',
+    'wallpaperMotion',
+  ]);
+  for (const key of Object.keys(raw)) {
+    if (!allowed.has(key)) throwIpcError('INVALID_PARAMS', `unknown buddy wallpaper field: ${key}`);
+  }
+  const patch: CompanionWallpaperPatch = {};
+  if ('wallpaperId' in raw) {
+    if (raw.wallpaperId === null) {
+      patch.wallpaperId = null;
+    } else if (
+      typeof raw.wallpaperId === 'string' &&
+      (WALLPAPER_IDS as readonly string[]).includes(raw.wallpaperId)
+    ) {
+      patch.wallpaperId = raw.wallpaperId as WallpaperId;
+    } else {
+      throwIpcError('INVALID_PARAMS', 'wallpaperId is not supported');
+    }
+  }
+  if ('wallpaperOverlay' in raw) {
+    patch.wallpaperOverlay = parseNumber(
+      raw.wallpaperOverlay,
+      'wallpaperOverlay',
+      clampAppearanceWallpaperOverlay,
+      APPEARANCE_LIMITS.wallpaperOverlay,
+    );
+  }
+  if ('wallpaperMotion' in raw) {
+    if (raw.wallpaperMotion !== 'static' && raw.wallpaperMotion !== 'dynamic') {
+      throwIpcError('INVALID_PARAMS', 'wallpaperMotion is not supported');
+    }
+    patch.wallpaperMotion = raw.wallpaperMotion;
+  }
+  if ('wallpaperVisibility' in raw) {
+    patch.wallpaperVisibility =
+      raw.wallpaperVisibility === null
+        ? null
+        : parseNumber(
+            raw.wallpaperVisibility,
+            'wallpaperVisibility',
+            clampAppearanceWallpaperVisibility,
+            APPEARANCE_LIMITS.wallpaperVisibility,
+          );
+  }
+  if ('desktopVisibility' in raw) {
+    patch.desktopVisibility =
+      raw.desktopVisibility === null
+        ? null
+        : parseNumber(
+            raw.desktopVisibility,
+            'desktopVisibility',
+            clampAppearanceWallpaperVisibility,
+            APPEARANCE_LIMITS.wallpaperVisibility,
+          );
+  }
+  if ('wallpaperBlur' in raw) {
+    patch.wallpaperBlur =
+      raw.wallpaperBlur === null
+        ? null
+        : parseNumber(
+            raw.wallpaperBlur,
+            'wallpaperBlur',
+            clampAppearanceWallpaperBlur,
+            APPEARANCE_LIMITS.wallpaperBlur,
+          );
+  }
+  return patch;
+}
+
+export const __testing = { parsePatch, parseCompanionWallpaperPatch };
 
 /** Plugin settings use the same profile owner and existing window broadcast. */
 export function publishAppearanceFromOwner(settings: AppearanceSettings): void {
   applyAppearanceToWindows(settings);
+  applyDockIcon(settings);
   broadcast(settings);
+}
+
+/** Refresh only a package projection already requested by the renderer. */
+export function refreshAppearanceTheme(): Promise<AppearanceSettings> | undefined {
+  const preparation = appearanceService.refresh();
+  if (!preparation) return undefined;
+  const previous = pluginAppearanceRevision(readAppearanceSettings());
+  return preparation.then(settings => {
+    if (pluginAppearanceRevision(settings) !== previous) publishAppearanceFromOwner(settings);
+    return settings;
+  });
 }
 
 /** UI and Agent edits share validation, persistence, live windows and broadcasts. */
@@ -381,15 +615,11 @@ export async function updateAppearanceFromSettings(rawPatch: unknown, options?: 
     }
     return patch;
   }) : await writeAppearanceSettingsPatch(patch);
-  applyAppearanceToWindows(settings);
-  applyDockIcon(settings);
-  broadcast(settings);
+  publishAppearanceFromOwner(settings);
   return settings;
 }
 export async function resetAppearanceFromSettings() {
   const settings = await resetAppearanceSettings();
-  applyAppearanceToWindows(settings);
-  applyDockIcon(settings);
-  broadcast(settings);
+  publishAppearanceFromOwner(settings);
   return settings;
 }

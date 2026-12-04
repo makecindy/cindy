@@ -149,7 +149,7 @@ export function createChatAttachments(ports: ChatAttachmentPorts) {
       {
         sessionId: params.sessionId,
         urls,
-        originKind: params.role === 'user' ? 'user' : 'tool',
+        originKind: params.role === 'user' || params.role === 'ask_user' ? 'user' : 'tool',
       },
       db,
     );

@@ -171,3 +171,122 @@ it('captures only the 代输入 window, never the display, and returns to the di
   await vi.waitFor(() => expect(h.spawn).toHaveBeenCalledTimes(2));
   expect(h.spawn.mock.calls[1][1].at(-1)).toBe('7,8');
 });
+
+// Unit: a still screen used to cost a 1-2 MB JPEG per frame through the helper
+// pipe, main and IPC. The helper now answers {"same":true} for a picture this
+// process already has. Only the caller that keeps its picture may receive
+// "unchanged"; relay viewers and recording still get pixels, and a picture the
+// caller has not drawn (taken by another caller, or a keyframe request) is resent.
+// Minimum input: one full frame, then "same" replies to each kind of caller.
+it('answers unchanged pictures without resending them to the caller that drew them', async () => {
+  const { child, owner } = setup(true);
+  const settings = { fps: 30, quality: 'auto', audio: false } as const;
+  const pointer = {
+    visible: true,
+    x: 0.5,
+    y: 0.5,
+    width: 16,
+    height: 16,
+    hotX: 0,
+    hotY: 0,
+    png: 'iVBORw0KGgo=',
+    shape: 'default',
+  };
+  const reply = async <T>(read: Promise<T>, line: object, chunks = 1) => {
+    await vi.waitFor(() => expect(h.spawn).toHaveBeenCalledOnce());
+    // The line may arrive split over several pipe chunks.
+    const text = JSON.stringify(line) + '\n';
+    const size = Math.ceil(text.length / chunks);
+    for (let i = 0; i < text.length; i += size) child.stdout.write(text.slice(i, i + size));
+    return read;
+  };
+  const aware = (keyframe = false) =>
+    owner.frame('1', true, settings, { unchanged: true, keyframe });
+  await expect(
+    reply(aware(true), { jpeg: 'anBlZw==', change: 1, cursor: null }, 3),
+  ).resolves.toEqual({ jpeg: 'anBlZw==', cursor: null, change: 1 });
+  await expect(reply(aware(), { same: true, cursor: pointer })).resolves.toEqual({
+    unchanged: true,
+    cursor: pointer,
+  });
+  await expect(reply(aware(), { same: true })).resolves.toEqual({
+    unchanged: true,
+    cursor: pointer,
+  });
+  // After clearing its canvas the caller asks for the picture again.
+  await expect(reply(aware(true), { same: true, cursor: null })).resolves.toEqual({
+    jpeg: 'anBlZw==',
+    cursor: null,
+  });
+  // Relay viewers always receive pixels, never the private change share.
+  await expect(
+    reply(owner.frame('1', true, settings), { same: true, cursor: null }),
+  ).resolves.toEqual({
+    jpeg: 'anBlZw==',
+    cursor: null,
+  });
+  await expect(
+    reply(owner.frame('1', true, settings), { jpeg: 'bmV3', change: 0.5, cursor: null }),
+  ).resolves.toEqual({ jpeg: 'bmV3', cursor: null });
+  // That newer picture never reached the aware caller: it is resent, and the
+  // helper's change share (measured from a picture it did not draw) is dropped.
+  await expect(reply(aware(), { same: true, cursor: null })).resolves.toEqual({
+    jpeg: 'bmV3',
+    cursor: null,
+  });
+  await expect(reply(aware(), { jpeg: 'bGFzdA==', change: 0.01, cursor: null })).resolves.toEqual({
+    jpeg: 'bGFzdA==',
+    cursor: null,
+    change: 0.01,
+  });
+  expect(h.spawn).toHaveBeenCalledOnce();
+  // A "same" reply before any picture is a broken helper, not a frame.
+  owner.stop();
+  const fresh = setup(true);
+  h.spawn.mockClear().mockReturnValue(fresh.child);
+  const broken = fresh.owner.frame('1', true, settings, { unchanged: true });
+  await vi.waitFor(() => expect(h.spawn).toHaveBeenCalledOnce());
+  fresh.child.stdout.write(JSON.stringify({ same: true, cursor: null }) + '\n');
+  await expect(broken).resolves.toBeNull();
+  expect(fresh.child.stdin.writableEnded).toBe(true);
+});
+
+// Regression: at unlock the helper exited with code 5 (ScreenCaptureKit during
+// the login-state switch) and the next frame pull respawned it at once, failing
+// again. A failed helper now waits a growing pause; an orderly exit does not.
+// Minimum input: exit code 5, then frames inside and after the pause.
+it('pauses restarts after a failed helper and after an unlock request', async () => {
+  vi.useFakeTimers();
+  const { child, owner } = setup(true);
+  const settings = { fps: 30, quality: 'auto', audio: false } as const;
+  const first = owner.frame('1', true, settings);
+  await vi.advanceTimersByTimeAsync(0);
+  child.emit('exit', 5, null);
+  await expect(first).rejects.toThrow('DESKTOP_VIDEO_UNAVAILABLE');
+  h.spawn.mockReturnValue(makeChild());
+  await expect(owner.frame('1', true, settings, { unchanged: true })).resolves.toBeNull();
+  expect(h.spawn).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(250);
+  // Pending reads below end with their helper; only the spawn count matters.
+  void owner.frame('1', true, settings).catch(() => {});
+  await vi.advanceTimersByTimeAsync(0);
+  expect(h.spawn).toHaveBeenCalledTimes(2);
+  // An orderly exit (idle parent) restarts on the next request.
+  h.spawn.mock.results[1].value.emit('exit', 0, null);
+  const next = makeChild();
+  h.spawn.mockReturnValue(next);
+  void owner.frame('1', true, settings).catch(() => {});
+  await vi.advanceTimersByTimeAsync(0);
+  expect(h.spawn).toHaveBeenCalledTimes(3);
+  owner.stop();
+  const unlocked = makeChild();
+  h.spawn.mockReturnValue(unlocked);
+  owner.deferRestart(750);
+  const resumed = owner.frame('1', true, settings, { unchanged: true, keyframe: true });
+  await vi.advanceTimersByTimeAsync(749);
+  expect(h.spawn).toHaveBeenCalledTimes(3);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(h.spawn).toHaveBeenCalledTimes(4);
+  unlocked.stdout.write('{"jpeg":"anBlZw==","cursor":null}\n');
+  await expect(resumed).resolves.toEqual({ jpeg: 'anBlZw==', cursor: null });
+});

@@ -16,6 +16,7 @@ import { MainWindowActionButton, MainWindowEmptyState } from '@/components/Mobil
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { getRemoteResource, invokeRemoteResourceAction, isMobileRemoteCollectionSupported, type RemoteResourceHostTarget } from '@/device-link/remoteResources';
 import { createRemoteReadRecovery } from '@/device-link/remoteReadRecovery';
+import { useTaskListBack } from '@/utils/useTaskListBack';
 import { humanizeRemoteError } from '@/device-link/remoteStatus';
 import { SimpleStackHeader, simpleScreenSafeAreaEdges } from '@/platform/chrome';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
@@ -24,6 +25,7 @@ import { fontWeight, useTheme, useThemedStyles, type ThemeColors } from '@/theme
 import { iconSize, lineHeight, spacing, typeScale } from '@/theme/tokens';
 import { goBackGuarded } from '@/utils/backGuard';
 import { CompanionProfileSheet } from '@/session/CompanionProfileSheet';
+import { PiKernelResourceScreen } from '@/device-link/pi-kernel-resource-screen';
 
 function firstParam(value: string | string[] | undefined): string {
   return Array.isArray(value) ? value[0] ?? '' : value ?? '';
@@ -31,7 +33,9 @@ function firstParam(value: string | string[] | undefined): string {
 
 export default function RemoteResourceResolverScreen() {
   const params = useLocalSearchParams<{ collectionId?: string | string[] }>();
-  if (!isMobileRemoteCollectionSupported(firstParam(params.collectionId))) return <Redirect href="/devices" />;
+  const collectionId = firstParam(params.collectionId);
+  if (!isMobileRemoteCollectionSupported(collectionId)) return <Redirect href="/devices" />;
+  if (collectionId === 'pi-kernel') return <PiKernelResourceScreen />;
   return <RemoteResourceResolverScreenContent />;
 }
 
@@ -40,6 +44,7 @@ function RemoteResourceResolverScreenContent() {
   const { colors } = useTheme();
   const { t, i18n } = useTranslation();
   const router = useRouter();
+  const returnToList = useTaskListBack();
   const { invoke, openLink, connectionEpoch, status, onRemoteResourceChanged, subscribe, unsubscribe } = useDeviceLink();
   const { accountGeneration } = useAuth();
   const binding = `${accountGeneration}:${connectionEpoch}`;
@@ -252,7 +257,7 @@ function RemoteResourceResolverScreenContent() {
         onOpenSearch={historySessionId ? () => { pendingHistory.current = historySessionId; setProfileOpen(false); } : undefined}
         resource={visiblePreparation.resource}
         collectionId={collectionId} deviceId={deviceId} deviceName={deviceName} online={status === 'online'}
-        onDeleted={() => goBackGuarded(router)}
+        onDeleted={returnToList}
       /> : null}
     </SafeAreaView>
   );

@@ -17,6 +17,7 @@ import { getActiveCatalog, setActiveCatalog, setOpenAiImagesApiKeyConfigured } f
 import { deriveCindyMediaConfig } from '../cindyMediaCatalog.js';
 
 import { GhostCindySlot, type CindySlotDeps } from '../cindySlot';
+import { GhostPipeDispatcher } from '../pipeDispatcher';
 import { sniffMediaMime } from '../../cindy-media/sniffMediaMime';
 import { probeImageSize } from '../imageProbe.js';
 import type { LegacyMediaResult } from '../../cindy-media/legacyMediaInvocation.js';
@@ -38,6 +39,7 @@ function fakeGhost(
       media?: string[];
       text?: string[];
       embed?: string[];
+      models?: string[];
       search?: string[];
       oneshotModel?: string;
     } | null;
@@ -65,6 +67,7 @@ function fakeGhost(
           }),
     },
     dir: '/fake/brain/art',
+    approval: { state: 'approved', revision: 'test-revision' },
     enabled: overrides.enabled ?? true,
   } as InstalledGhost;
 }
@@ -580,6 +583,60 @@ describe('Cindy Web Search', () => {
     expect(switching.settlePipeCallClaim).not.toHaveBeenCalled();
   });
 
+  // #7730 review:首次登录凭证还在下发或同步暂时失败时,搜索服务因缺 key 回
+  // NOT_CONFIGURED。这是马上会好的临时状态,按账号切换同一口径回 UPSTREAM_UNAVAILABLE,
+  // 且未出网,binding 仍可重试。已就绪时的 NOT_CONFIGURED(服务端未配置)原样透传。
+  it.each([
+    [false, true, 'UPSTREAM_UNAVAILABLE'],
+    [false, false, 'NOT_CONFIGURED'],
+    [true, true, 'NOT_CONFIGURED'],
+  ] as const)('搜索未就绪 NOT_CONFIGURED、模型服务就绪=%s、凭证暂时不可用=%s → %s', async (ready, transient, errorCode) => {
+    const { slot, settlePipeCallClaim } = makeSlot({
+      getGhost: searchGhost,
+      searchWeb: vi.fn(async () => ({
+        ok: false as const,
+        errorCode: 'NOT_CONFIGURED' as const,
+        message: '搜索尚未就绪',
+        requestStarted: false,
+      })),
+      isModelAccessReady: () => ready,
+      isModelAccessTransientlyUnavailable: () => transient,
+    });
+    expect(await slot.handleModelRequest('art', SEARCH_REQ)).toMatchObject({ ok: false, errorCode });
+    expect(settlePipeCallClaim).toHaveBeenLastCalledWith(
+      'art',
+      'call-search-1',
+      'research',
+      'cindy.search.web',
+      expect.stringMatching(/^[a-f0-9]{64}$/),
+      true,
+    );
+  });
+
+  // #7730 review:凭证在 await 期间写入时,事后探测已是就绪;调用开始时的临时状态
+  // 仍然算数,否则一次马上能成的请求会被报成终态。
+  it('搜索出网前凭证暂时不可用、返回前凭证已写入 → 仍按临时状态回 UPSTREAM_UNAVAILABLE', async () => {
+    let provisioning = true;
+    const { slot } = makeSlot({
+      getGhost: searchGhost,
+      searchWeb: vi.fn(async () => {
+        provisioning = false;
+        return {
+          ok: false as const,
+          errorCode: 'NOT_CONFIGURED' as const,
+          message: '搜索尚未就绪',
+          requestStarted: false,
+        };
+      }),
+      isModelAccessReady: () => !provisioning,
+      isModelAccessTransientlyUnavailable: () => provisioning,
+    });
+    expect(await slot.handleModelRequest('art', SEARCH_REQ)).toMatchObject({
+      ok: false,
+      errorCode: 'UPSTREAM_UNAVAILABLE',
+    });
+  });
+
   it('仅明确未出网的失败允许重试；已出网错误保留错误码并消费 binding', async () => {
     const notStartedSearch = vi.fn(async () => ({
       ok: false as const,
@@ -867,6 +924,32 @@ describe('目录空清单 = 能力暂不可用', () => {
     expect(editImage).not.toHaveBeenCalled();
   });
 
+  // #7581:模型服务不再是插件级前置门禁,未登录时媒体代办要在调用这一刻给出对因的错误,
+  // 而不是"目录暂时取不到、重启试试"。已登录但目录为空仍是旧口径的临时状态。
+  // 账号切换期间网关能力暂时为否:仍按临时状态回复,不能误判为未登录。
+  // 首次登录凭证还在下发(key 未写入)或同步暂时失败(同账号可重试)同理。
+  it.each([
+    [false, false, false, 'NO_CANDIDATE', 'Cindy 模型服务未登录'],
+    [true, false, false, undefined, '模型目录暂时取不到'],
+    [false, true, false, undefined, '模型目录暂时取不到'],
+    [false, false, true, undefined, '模型目录暂时取不到'],
+  ] as const)('图像清单空、模型服务就绪=%s、账号切换中=%s、凭证暂时不可用=%s → 对因的拒单', async (ready, switching, provisioning, errorCode, text) => {
+    const { slot, generateImage } = makeSlot({
+      getImageConfig: vi.fn(() => EMPTY_CONFIG) as unknown as CindySlotDeps['getImageConfig'],
+      isModelAccessReady: () => ready,
+      isModelAccessTransientlyUnavailable: () => provisioning,
+      isOwnerBoundaryPending: () => switching,
+    });
+    const result = (await slot.handleModelRequest('art', REQ)) as {
+      ok: boolean;
+      message: string;
+      errorCode?: string;
+    };
+    expect(result).toMatchObject({ ok: false });
+    expect(result.errorCode).toBe(errorCode);
+    expect(result.message).toContain(text);
+    expect(generateImage).not.toHaveBeenCalled();
+  });
 });
 
 describe('媒体选型没有逐插件覆盖(2026-10 起只走系统默认)', () => {
@@ -1916,6 +1999,54 @@ describe('快问快答(oneshot_text)', () => {
       ...deps,
     });
 
+  // Unit: cancelling the original tool must reach the existing model signal,
+  // suppress a late success and release the inflight budget. No real model IO.
+  it('propagates tool cancellation to oneshot text and releases the inflight budget', async () => {
+    const controller = new AbortController();
+    const model = vi.fn(async ({ signal }: { signal?: AbortSignal }) => {
+      expect(signal).toBe(controller.signal);
+      await new Promise<void>(resolve => signal!.addEventListener('abort', () => resolve(), { once: true }));
+      return { ok: true as const, text: 'Late' };
+    });
+    const { slot } = withText({ oneshotText: model, getInflightLimit: () => 1,
+      getPendingCallSignal: (_ghost, callId) => callId === 'active-call' ? controller.signal : null });
+    const pending = slot.handleModelRequest('art', { ...ONESHOT, callId: 'active-call' });
+    await vi.waitFor(() => expect(model).toHaveBeenCalledOnce());
+    controller.abort();
+    expect(await pending).toMatchObject({ ok: false, errorCode: 'CANCELLED' });
+    model.mockImplementation(async () => ({ ok: true, text: 'Next' }));
+    expect(await slot.handleModelRequest('art', ONESHOT)).toMatchObject({ ok: true, text: 'Next' });
+    expect(await slot.handleModelRequest('art', { ...ONESHOT, callId: 'active-call' }))
+      .toMatchObject({ ok: false, errorCode: 'CANCELLED' });
+    expect(model).toHaveBeenCalledTimes(2);
+  });
+
+  // Unit integration: use the real dispatcher lifetime instead of inventing an
+  // AbortSignal. A cancelled/missing call must not start another model request.
+  it('cancels the model through the real pipe lifetime and rejects a late request', async () => {
+    const controller = new AbortController();
+    const ghost = fakeGhost({ model: { text: ['oneshot'] } });
+    const dispatcher = new GhostPipeDispatcher({ getGhost: () => ghost, runtimeStateOf: () => 'running',
+      spawn: async () => ({ ok: true }), sendToGhost: () => true });
+    const model = vi.fn(async ({ signal }: { signal?: AbortSignal }) => {
+      await new Promise<void>((_resolve, reject) => signal!.addEventListener('abort', () => reject(signal!.reason), { once: true }));
+      return { ok: true as const, text: 'never' };
+    });
+    const { slot } = withText({ oneshotText: model,
+      getPendingCallSignal: (id, callId) => dispatcher.getPendingCallSignal(id, callId) });
+    const tool = dispatcher.callGhostTool({ ghostId: 'art', tool: 'gen_image', args: {}, callId: 'text-call', signal: controller.signal });
+    const request = { ...ONESHOT, callId: 'text-call' };
+    const result = slot.handleModelRequest('art', request);
+    await vi.waitFor(() => expect(model).toHaveBeenCalledOnce());
+    controller.abort();
+    expect(await tool).toMatchObject({ ok: false, errorCode: 'CANCELLED' });
+    expect(await result).toMatchObject({ ok: false, errorCode: 'CANCELLED' });
+    expect(dispatcher.pendingCount()).toBe(0);
+    expect(slot.hasInflightWorkFor('art')).toBe(false);
+    expect(await slot.handleModelRequest('art', request)).toMatchObject({ ok: false, errorCode: 'CANCELLED' });
+    expect(model).toHaveBeenCalledOnce();
+  });
+
   it('未声明 text.oneshot → PERMISSION_DENIED,不触发链路', async () => {
     const oneshotText = vi.fn();
     const { slot } = makeSlot({ oneshotText });
@@ -2046,7 +2177,7 @@ describe('快问快答(oneshot_text)', () => {
     expect(oneshotText.mock.lastCall?.[0]?.route).toBeUndefined();
   });
 
-  it('每单现读用户选择:改回跟随默认后下一单即走系统辅助模型链', async () => {
+  it('无官方网关仍使用用户选择:改回跟随默认后下一单即走系统辅助模型链', async () => {
     const oneshotText = vi.fn(async (_params: { route?: unknown }) => ({ ok: true as const, text: 'ok' }));
     let selection: { providerId: string; agentKind: 'codex'; model: string } | null = {
       providerId: 'openai', agentKind: 'codex', model: 'gpt-5.5',
@@ -2055,9 +2186,13 @@ describe('快问快答(oneshot_text)', () => {
       getGhost: () => fakeGhost({ model: { text: ['oneshot'] } }),
       getOneshotModelSelection: () => selection,
       oneshotText,
+      isModelAccessReady: () => false,
+      isModelAccessTransientlyUnavailable: () => false,
     });
-    await slot.handleModelRequest('art', ONESHOT);
-    expect(oneshotText.mock.lastCall?.[0]?.route).toMatchObject({ model: 'gpt-5.5' });
+    expect(await slot.handleModelRequest('art', ONESHOT)).toMatchObject({ ok: true, text: 'ok' });
+    expect(oneshotText.mock.lastCall?.[0]?.route).toMatchObject({
+      providerId: 'openai', model: 'gpt-5.5',
+    });
     selection = null;
     await slot.handleModelRequest('art', ONESHOT);
     expect(oneshotText.mock.lastCall?.[0]?.route).toBeUndefined();
@@ -2078,6 +2213,75 @@ describe('快问快答(oneshot_text)', () => {
         message: '不行',
       });
     }
+  });
+
+  // #7730 review:插件级的模型服务门禁拿掉后,首次登录凭证还在下发、或同步暂时失败
+  // (同账号可重试)时,插件会在 key 写入前打到链上无候选。这是马上会好的临时状态,
+  // 不能报 NO_CANDIDATE(手册要求插件对它不重试、直接让用户去登录)。
+  it.each([
+    [false, false, 'NO_CANDIDATE'],
+    [false, true, 'INTERNAL'],
+    [true, true, 'NO_CANDIDATE'],
+  ] as const)('链上无候选、模型服务就绪=%s、凭证暂时不可用=%s → %s', async (ready, transient, errorCode) => {
+    const { slot } = withText({
+      oneshotText: vi.fn(async () => ({ ok: false as const, reason: 'no_candidate' as const, message: '不行' })),
+      isModelAccessReady: () => ready,
+      isModelAccessTransientlyUnavailable: () => transient,
+    });
+    expect(await slot.handleModelRequest('art', ONESHOT)).toMatchObject({ ok: false, errorCode });
+  });
+
+  // #7730 review:oneshot 快照了缺 key 的状态回 no_candidate,CredentialsSync 在 promise
+  // 续体之前写好 key。事后看已就绪,但这单仍是临时失败,不能报终态 NO_CANDIDATE。
+  it('链上无候选时凭证在 await 期间写入 → 仍回 INTERNAL', async () => {
+    let provisioning = true;
+    const { slot } = withText({
+      oneshotText: vi.fn(async () => {
+        provisioning = false;
+        return { ok: false as const, reason: 'no_candidate' as const, message: '不行' };
+      }),
+      isModelAccessReady: () => !provisioning,
+      isModelAccessTransientlyUnavailable: () => provisioning,
+    });
+    expect(await slot.handleModelRequest('art', ONESHOT)).toMatchObject({ ok: false, errorCode: 'INTERNAL' });
+  });
+
+  // #7730 review:插件钉在停用的非 Cindy 供应商上,requestUtilityText 对显式选择 fail closed、
+  // 不回落 Cindy;凭证下发窗口救不回这条路由,不能改报临时失败。钉在 xd 上则仍是临时口径。
+  it.each([
+    ['byo', 'NO_CANDIDATE'],
+    ['xd', 'INTERNAL'],
+  ] as const)('凭证暂时不可用时钉在 %s 上链上无候选 → %s', async (providerId, errorCode) => {
+    const { slot } = withText({
+      oneshotText: vi.fn(async () => ({ ok: false as const, reason: 'no_candidate' as const, message: '不行' })),
+      getOneshotModelSelection: () => ({ providerId, agentKind: 'codex' as const, model: 'm' }),
+      isModelAccessReady: () => false,
+      isModelAccessTransientlyUnavailable: () => true,
+    });
+    expect(await slot.handleModelRequest('art', ONESHOT)).toMatchObject({ ok: false, errorCode });
+  });
+
+  // #11001 review:handleModelRequest 必须按执行层推断的供应商分类,不能将缺 key 的
+  // 自配路线误报为等待 Cindy。现有用例只覆盖显式 providerId;最小输入是仅 agent/model
+  // 的固定选择 + no_candidate + Cindy 凭证下发中。unit,不出网。
+  it.each([
+    ['byo', 'NO_CANDIDATE'],
+    ['xd', 'INTERNAL'],
+    [undefined, 'NO_CANDIDATE'],
+  ] as const)('缺供应商的固定路线实际解析为 %s 时无候选 → %s', async (providerId, errorCode) => {
+    const oneshotText = vi.fn(async () => ({
+      ok: false as const, reason: 'no_candidate' as const, message: '不行', providerId,
+    }));
+    const { slot } = withText({
+      oneshotText,
+      getOneshotModelSelection: () => ({ agentKind: 'codex' as const, model: 'm' }),
+      isModelAccessReady: () => false,
+      isModelAccessTransientlyUnavailable: () => true,
+    });
+    expect(await slot.handleModelRequest('art', ONESHOT)).toMatchObject({ ok: false, errorCode });
+    expect(oneshotText).toHaveBeenCalledWith(expect.objectContaining({
+      route: { kind: 'catalog', agentKind: 'codex', model: 'm' },
+    }));
   });
 
   it('expectJson:剥围栏后可解析 → 返回清洗后的 JSON 文本;不可解析 → BAD_MODEL_OUTPUT', async () => {
@@ -2397,6 +2601,46 @@ describe('文本转向量(embed_text)', () => {
       errorCode: 'NO_CANDIDATE',
     });
     expect(embedText).not.toHaveBeenCalled();
+  });
+
+  // #7730 review:向量目录来自网关,凭证还在下发或同步暂时失败时目录为空、执行层
+  // 报 AUTH_FAILED,都是马上会好的临时状态,不能报 NO_CANDIDATE。
+  it.each([
+    ['目录为空', { getEmbedConfig: vi.fn(() => ({ models: [], defaults: null })) }],
+    [
+      '执行层 AUTH_FAILED',
+      {
+        embedText: vi.fn(async () => {
+          throw Object.assign(new Error('no key'), { code: 'AUTH_FAILED' });
+        }),
+      },
+    ],
+  ] as const)('%s + 凭证暂时不可用 → INTERNAL', async (_label, deps) => {
+    const { slot } = withEmbed({
+      ...deps,
+      isModelAccessReady: () => false,
+      isModelAccessTransientlyUnavailable: () => true,
+    } as unknown as Partial<CindySlotDeps>);
+    expect(await slot.handleModelRequest('art', EMBED)).toMatchObject({
+      ok: false,
+      errorCode: 'INTERNAL',
+    });
+  });
+
+  it('执行层 AUTH_FAILED 时凭证在 await 期间写入 → 仍回 INTERNAL', async () => {
+    let provisioning = true;
+    const { slot } = withEmbed({
+      embedText: vi.fn(async () => {
+        provisioning = false;
+        throw Object.assign(new Error('no key'), { code: 'AUTH_FAILED' });
+      }),
+      isModelAccessReady: () => !provisioning,
+      isModelAccessTransientlyUnavailable: () => provisioning,
+    } as unknown as Partial<CindySlotDeps>);
+    expect(await slot.handleModelRequest('art', EMBED)).toMatchObject({
+      ok: false,
+      errorCode: 'INTERNAL',
+    });
   });
 
   it('能力未接线(deps 缺 embedText / getEmbedConfig)→ 结构化拒绝,fail closed', async () => {
@@ -2719,5 +2963,52 @@ describe('文本转向量(embed_text)· 失败码与时间预算', () => {
     expect(embedDocuments.mock.calls[0][0]).toMatchObject({
       timeoutMs: GHOST_CINDY_EMBED_TIMEOUT_MS,
     });
+  });
+});
+
+// Unit: new paid model requests must enforce the plugin declaration and the existing
+// inflight limit. Legacy media/oneshot tests do not exercise the new kind dispatch.
+it('requires declared model API and shares the existing inflight limit', async () => {
+  const evaluate = vi.fn(async () => ({ ok: true, models: [{ id: 'example', provider_id: 'xd', name: 'Example' }] }));
+  const denied = makeSlot({ evaluate, readEvaluationImage: async () => Buffer.alloc(0) });
+  expect(await denied.slot.handleModelRequest('art', { kind: 'list_models', api: 'rerank' })).toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+  expect(evaluate).not.toHaveBeenCalled();
+  const legacy = makeSlot({ evaluate, readEvaluationImage: async () => Buffer.alloc(0), getGhost: () => fakeGhost({ model: { image: ['generate'], models: ['rerank'] } }) });
+  for (const request of [{ kind: 'list_models', api: 'rerank' }, { kind: 'rerank', query: 'q', documents: ['d'] }]) {
+    expect(await legacy.slot.handleModelRequest('art', request)).toMatchObject({ errorCode: 'PERMISSION_DENIED' });
+  }
+  expect(evaluate).not.toHaveBeenCalled();
+  const allowed = makeSlot({ evaluate, readEvaluationImage: async () => Buffer.alloc(0), getGhost: () => ({ ...fakeGhost({ model: { models: ['rerank'] } }), approvedCindyModelActions: ['rerank'] }) });
+  expect(await allowed.slot.handleModelRequest('art', { kind: 'list_models', api: 'rerank' })).toEqual({ ok: true, models: [{ model: 'example', providerId: 'xd', name: 'Example' }] });
+  const busy = makeSlot({ evaluate, readEvaluationImage: async () => Buffer.alloc(0), getGhost: () => ({ ...fakeGhost({ model: { models: ['rerank'] } }), approvedCindyModelActions: ['rerank'] }), getInflightLimit: () => 0 });
+  expect(await busy.slot.handleModelRequest('art', { kind: 'rerank', query: 'q', documents: ['d'] })).toMatchObject({ ok: false, errorCode: 'BUSY' });
+  expect(evaluate).toHaveBeenCalledTimes(1);
+});
+
+describe('plugin direct media request', () => {
+  const request = {
+    kind: 'media_request',
+    operation: 'image.generate',
+    model: 'test-image',
+    body: { prompt: 'a square' },
+  };
+
+  it('requires the recorded media-request permission before dispatch', async () => {
+    const ghost = fakeGhost({ model: { models: ['media_request'] } });
+    const dispatchMediaRequest = vi.fn(async () => ({
+      ok: true as const, status: 200, contentType: 'application/json', body: '{}', encoding: 'utf8' as const,
+    }));
+    const { slot } = makeSlot({ getGhost: () => ghost, dispatchMediaRequest });
+    expect(await slot.handleModelRequest('art', request)).toMatchObject({
+      ok: false, errorCode: 'PERMISSION_DENIED',
+    });
+    expect(dispatchMediaRequest).not.toHaveBeenCalled();
+
+    ghost.approvedCindyModelActions = ['media_request'];
+    expect(await slot.handleModelRequest('art', request, 'media-source-session')).toMatchObject({ ok: true, status: 200 });
+    expect(dispatchMediaRequest).toHaveBeenCalledTimes(1);
+    expect(dispatchMediaRequest).toHaveBeenCalledWith(request, expect.objectContaining({
+      instance: 'art', sessionId: 'media-source-session',
+    }));
   });
 });

@@ -1,5 +1,7 @@
 {
   "permission": {
+    "install": "Instalar",
+    "installSourceUnverified": "Este computador não informou o repositório deste marketplace personalizado, então não dá para instalar pelo celular. Você pode atualizar a Cindy nesse computador, atualizar este marketplace e pedir ao Agent para tentar de novo; aqui você só pode recusar. Para instalar, confirme no computador.",
     "mcpComplete": "Concluído",
     "mcpCancel": "Cancelar",
     "mode": {
@@ -88,7 +90,7 @@
     "submitAnswerAccessibility": "Enviar resposta",
     "next": "Próximo",
     "answerRequired": "Selecione ou digite uma resposta para continuar.",
-    "submit": "Enviar",
+    "submit": "Enviar resposta",
     "sendAndContinue": "Enviar e continuar",
     "closeAnswer": "Fechar",
     "planReviewTitle": "Revisar o plano do Claude",
@@ -118,7 +120,22 @@
       "tooShort": "Digite pelo menos {{count}} caracteres.",
       "tooLong": "Digite no máximo {{count}} caracteres."
     },
-    "askRestrictedMetaCaption": "{{options}} · {{mode}}"
+    "askRestrictedMetaCaption": "{{options}} · {{mode}}",
+    "questionSkipped": "Pulada",
+    "answeredByCollaborator": "Respondido por outro membro",
+    "answeredByCollaboratorNamed": "Respondido por {{name}}",
+    "partiallyAnswered": "Parcialmente respondido ({{answered}}/{{total}})",
+    "answerAsFollowUp": "Responder agora",
+    "cancelFollowUp": "Cancelar",
+    "sendFollowUp": "Enviar resposta",
+    "followUpDisclaimer": "Esta pergunta expirou. Sua resposta será enviada como uma nova mensagem com a pergunta original para que o Agent verifique se ainda se aplica.",
+    "answeredByOwner": "Respondido pelo proprietário",
+    "closeAllAsync": "Fechar tudo",
+    "jumpToSourceImages": "Ver imagens relacionadas",
+    "jumpToSourceContext": "Ir para a pergunta original",
+    "followedUpBelow": "Respondido abaixo",
+    "followUpSending": "Enviando resposta…",
+    "addFollowUp": "Complementar"
   },
   "kinds": {
     "permission": {
@@ -134,7 +151,7 @@
       "label": "Plano"
     },
     "issue_confirm": {
-      "title": "O problema precisa de confirmação",
+      "title": "A Issue precisa de confirmação",
       "label": "Issue"
     },
     "rename_sessions_confirm": {
@@ -154,8 +171,8 @@
       "label": "Solicitação"
     },
     "input_handoff": {
-      "title": "Transferência de controle de entrada necessária",
-      "label": "Transferência de controle de entrada"
+      "title": "Entrada manual necessária",
+      "label": "Entrada manual"
     }
   },
   "rewind": {
@@ -211,7 +228,7 @@
     "goalObjectiveAccessibility": "Conteúdo do objetivo",
     "goalPlaceholder": "O que você quer alcançar? O Agent continua trabalhando nesse objetivo até concluí-lo ou atingir um limite.",
     "advancedSettings": "Configurações avançadas",
-    "limitsHint": "Se não forem alterados, serão usados os limites padrão do computador remoto; o objetivo para automaticamente quando qualquer limite é atingido e pode ser interrompido manualmente a qualquer momento; \"Ilimitado\" significa que nenhum limite foi definido.",
+    "limitsHint": "Se não forem alterados, serão usados os limites padrão do computador remoto; o objetivo para automaticamente quando qualquer limite é atingido e pode ser interrompido manualmente a qualquer momento; “Ilimitado” significa que nenhum limite foi definido.",
     "maxTurns": "Máximo de turnos",
     "tokenBudget": "Limite de tokens",
     "noProgressLimit": "Limite sem progresso",
@@ -233,7 +250,7 @@
     "photoNotReadable": "Não é possível ler esta foto agora (talvez o download do iCloud ainda não tenha terminado). Tente novamente mais tarde."
   },
   "pluginSetup": {
-    "remoteDesktop": "Abrir aplicativo de computador",
+    "remoteDesktop": "Abrir área de trabalho remota",
     "completeOnDesktop": "Use a área de trabalho remota para concluir a configuração no computador. O login, a autorização e as credenciais permanecem nesse computador; este cartão é atualizado automaticamente.",
     "chooseOne": "Escolha um método de configuração",
     "progress": "{{satisfied}}/{{total}} concluídos",
@@ -273,6 +290,7 @@
     "inlineFormActionGeneric": "Insira uma configuração no seu computador"
   },
   "inputHandoff": {
+    "refreshVerification": "Atualizar código QR",
     "originWarning": {
       "insecure": "Esta página não usa uma conexão segura. O que você inserir pode ser lido por outras pessoas.",
       "ip-address": "Esta página usa um endereço IP em vez de um domínio. Verifique se é o site esperado.",
@@ -290,17 +308,17 @@
     },
     "terminal": {
       "succeeded": "Controle devolvido ao Agent.",
-      "cancelled": "Transferência de controle de entrada cancelada.",
-      "failed": "Transferência de controle de entrada encerrada.",
-      "expired": "Transferência de controle de entrada encerrada por tempo de espera excedido."
+      "cancelled": "Entrada manual cancelada.",
+      "failed": "Entrada manual encerrada.",
+      "expired": "Entrada manual encerrada por tempo de espera excedido."
     },
     "failure": {
-      "permission": "O Cindy não consegue ler a tela deste computador. Permita o acesso do Cindy em Acessibilidade nas Configurações do Sistema.",
+      "permission": "O Cindy não consegue ler a interface deste Mac. Verifique a permissão de controle da cópia do Cindy em execução. No macOS 27.3 ou posterior, a permissão de controle fica em “System & App Protection Override”. Nas versões anteriores, abra Acessibilidade. Se o Cindy só puder controlar alguns apps, adicione este também.",
       "target_gone": "A janela de destino foi fechada.",
       "unreadable": "Não é possível ler esta tela. Você pode concluir esta etapa no computador host e devolver o controle ao Agent.",
       "action_failed": "Essa ação não teve efeito. Verifique a tela e tente novamente.",
-      "timeout": "Transferência de controle de entrada encerrada por tempo de espera excedido.",
-      "unsupported": "Este computador ainda não oferece transferência de entrada.",
+      "timeout": "Entrada manual encerrada por tempo de espera excedido.",
+      "unsupported": "Este computador ainda não oferece entrada manual.",
       "origin_changed": "A página mudou antes que Cindy pudesse preenchê-la, então nada foi inserido. Verifique a página atual e tente novamente.",
       "picture_unavailable": "Não foi possível mostrar esta etapa como imagem. Permita que Cindy grave a tela nas Configurações do Sistema e verifique se a janela não está minimizada.",
       "screen_locked": "A tela deste computador está bloqueada (a suspensão da tela também a bloqueia). Ative e desbloqueie a tela e peça ao Agent para tentar novamente.",
@@ -347,11 +365,11 @@
       "donePhone_other": "O proprietário concluiu {{count}} etapas de entrada em um celular",
       "doneElsewhere_one": "O proprietário concluiu {{count}} etapa de entrada em outro dispositivo",
       "doneElsewhere_other": "O proprietário concluiu {{count}} etapas de entrada em outro dispositivo",
-      "done": "Transferência de entrada concluída",
+      "done": "Entrada manual concluída",
       "nothingToFill": "Nada para digitar; controle devolvido ao Agent",
-      "cancelled": "Transferência de entrada cancelada",
-      "expired": "O tempo da transferência de entrada esgotou",
-      "failed": "A transferência de entrada não foi concluída",
+      "cancelled": "Entrada manual cancelada",
+      "expired": "O tempo da entrada manual esgotou",
+      "failed": "A entrada manual não foi concluída",
       "doneOn_many": "O proprietário concluiu {{count}} etapas de entrada em {{device}}",
       "doneHost_many": "O proprietário concluiu {{count}} etapas de entrada no computador host",
       "donePhone_many": "O proprietário concluiu {{count}} etapas de entrada em um celular",
@@ -431,7 +449,7 @@
       "singleSelect": "Selecione uma resposta ou insira outra resposta.",
       "emptyTitle": "Nenhuma pergunta específica",
       "emptyDetail": "Você pode enviar uma resposta vazia para que o computador continue.",
-      "waiting": "Agent está aguardando confirmação"
+      "waiting": "O Agent está aguardando confirmação"
     },
     "plan": {
       "outlineCount": "{{count}} seções",

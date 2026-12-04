@@ -47,6 +47,7 @@ import { cn } from '@/lib/utils';
 import type { QueuedMessage } from '@/lib/makerChatStore';
 import { QueueSourceDeviceTag } from '@/components/chat/MessageSourceLabels';
 import { messageSourceIdEntries } from '@cindy/maker-shared/message-source';
+import { isHiddenPendingQueueClientId, mapVisibleQueueTargetIndex } from '@cindy/maker-shared/queue';
 import {
   activatePendingQueueRowFocus,
   activatePendingQueueRowHover,
@@ -203,15 +204,19 @@ export function PendingQueuePanel({
   const interactionLockOwnerRef = useRef<QueueInteractionLockOwner | null>(null);
   const onInteractionLockRef = useRef(onInteractionLock);
 
+  const displayQueue = useMemo(
+    () => queue.filter((entry) => !isHiddenPendingQueueClientId(entry.clientId)),
+    [queue],
+  );
   const visibleQueue = useMemo(
     () =>
-      expanded || queue.length <= COLLAPSE_THRESHOLD_ROWS
-        ? queue
-        : queue.slice(0, COLLAPSED_VISIBLE_ROWS),
-    [expanded, queue],
+      expanded || displayQueue.length <= COLLAPSE_THRESHOLD_ROWS
+        ? displayQueue
+        : displayQueue.slice(0, COLLAPSED_VISIBLE_ROWS),
+    [displayQueue, expanded],
   );
-  const hiddenCount = Math.max(0, queue.length - visibleQueue.length);
-  const hasCollapsibleTail = queue.length > COLLAPSE_THRESHOLD_ROWS;
+  const hiddenCount = Math.max(0, displayQueue.length - visibleQueue.length);
+  const hasCollapsibleTail = displayQueue.length > COLLAPSE_THRESHOLD_ROWS;
   const showFooter = hasCollapsibleTail || paused;
 
   useEffect(() => {
@@ -311,12 +316,12 @@ export function PendingQueuePanel({
       const currentVisibleIds = visibleQueue.map(getQueuedMessageId);
       const move = resolveSingleMove(currentVisibleIds, nextVisibleIds);
       if (!move) return;
-      onReorder(move.clientId, move.targetIndex);
+      onReorder(move.clientId, mapVisibleQueueTargetIndex(queue, displayQueue, move.targetIndex));
     },
-    [onReorder, visibleQueue],
+    [displayQueue, onReorder, queue, visibleQueue],
   );
 
-  if (queue.length === 0) return null;
+  if (displayQueue.length === 0) return null;
 
   return (
     <div
@@ -326,7 +331,7 @@ export function PendingQueuePanel({
         'w-full overflow-hidden',
         mergedWithBelow
           ? 'border-b border-[var(--chat-input-border)]'
-          : 'rounded-[12px] border border-[var(--chat-input-border)] bg-[var(--chat-input-bg)]',
+          : 'rounded-xl border border-[var(--chat-input-border)] bg-[var(--chat-input-bg)]',
       )}
     >
       <SortableList
@@ -447,22 +452,22 @@ export function PendingQueuePanel({
           const handleDragHandleKeyDown = (e: ReactKeyboardEvent<HTMLButtonElement>) => {
             if (isPendingQueueSteerShortcut(e)) return;
             if (dragDisabled || !onReorder) return;
-            const fullIndex = queue.findIndex((item) => item.clientId === entry.clientId);
-            if (fullIndex < 0) return;
+            const visibleIndex = displayQueue.findIndex((item) => item.clientId === entry.clientId);
+            if (visibleIndex < 0) return;
 
             let targetIndex: number | null = null;
             switch (e.key) {
               case 'ArrowUp':
-                if (fullIndex > 0) targetIndex = fullIndex - 1;
+                if (visibleIndex > 0) targetIndex = visibleIndex - 1;
                 break;
               case 'ArrowDown':
-                if (fullIndex < queue.length - 1) targetIndex = fullIndex + 2;
+                if (visibleIndex < displayQueue.length - 1) targetIndex = visibleIndex + 2;
                 break;
               case 'Home':
-                if (fullIndex > 0) targetIndex = 0;
+                if (visibleIndex > 0) targetIndex = 0;
                 break;
               case 'End':
-                if (fullIndex < queue.length - 1) targetIndex = queue.length;
+                if (visibleIndex < displayQueue.length - 1) targetIndex = displayQueue.length;
                 break;
               case 'Enter':
               case ' ':
@@ -480,7 +485,7 @@ export function PendingQueuePanel({
             e.preventDefault();
             e.stopPropagation();
             setRowActivity((activity) => activatePendingQueueRowFocus(activity, entry.clientId));
-            onReorder(entry.clientId, targetIndex);
+            onReorder(entry.clientId, mapVisibleQueueTargetIndex(queue, displayQueue, targetIndex));
           };
 
           return (
@@ -527,7 +532,7 @@ export function PendingQueuePanel({
               }}
               aria-selected={isRowActive}
               className={cn(
-                'group flex gap-1.5 rounded-[8px] border border-transparent px-2 py-0.5',
+                'group flex gap-1.5 rounded-lg border border-transparent px-2 py-0.5',
                 // 单行展示态整行垂直居中, 让 drag handle / 文字 / actions 光学对齐;
                 // 编辑态仅保留行高亮与取消入口，正文统一在主输入框修改。
                 'items-center',
@@ -541,7 +546,7 @@ export function PendingQueuePanel({
                 aria-label={t('newChat.pendingQueue.dragAria', { index: originalIdx + 1 })}
                 aria-keyshortcuts="ArrowUp ArrowDown Home End"
                 className={cn(
-                  'pending-queue-drag-handle flex h-5 w-5 shrink-0 touch-none select-none items-center justify-center rounded-[6px]',
+                  'pending-queue-drag-handle flex h-5 w-5 shrink-0 touch-none select-none items-center justify-center rounded-lg',
                   'appearance-none border-0 bg-transparent p-0',
                   'text-[var(--cmd-palette-item-meta)] opacity-0 transition-opacity',
                   !dragDisabled &&
@@ -691,6 +696,7 @@ export function PendingQueuePanel({
                 </>
               )}
 
+              {entry.waitingForRemoteAccount && <span className="text-12 text-[var(--text-secondary)]">{t('newChat.pendingQueue.waitingForDevice')}</span>}
               {isPendingEnqueue ? (
                 <span
                   aria-hidden

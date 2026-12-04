@@ -61,10 +61,15 @@ export interface FeishuIMOptions {
   secretKeyPrefix?: string;
   /** 是否注册 `feishuBot:*` 设置卡 IPC 并广播状态(缺省 true; 第二份实例必须关掉)。 */
   ipc?: boolean;
-  /** 允许非主人的群 @ 进业务层；私聊只认已绑定主人，命令仍只认主人。 */
-  guests?: boolean;
+  /**
+   * 允许非主人的群 @ 进业务层；私聊只认已绑定主人，命令仍只认主人。函数形式按群现读（个人机器人的
+   * 「群成员也能提问」）。
+   */
+  guests?: boolean | ((chatId: string) => boolean);
   /** Process-local notice ownership; secondary hosts may chat without announcing global presence. */
   shouldAnnounceLifecycle?: () => boolean;
+  /** Remove credentials and platform text from REST SDK failures before they escape. */
+  redactRestErrors?: boolean;
 }
 
 export class FeishuIM extends BaseIM implements ChannelIM {
@@ -103,8 +108,9 @@ export class FeishuIM extends BaseIM implements ChannelIM {
       log: this.log,
       secretKeyPrefix: options.secretKeyPrefix ?? '',
       ipc: options.ipc !== false,
-      guests: options.guests === true,
+      ...(options.guests !== undefined ? { guests: options.guests } : {}),
       shouldAnnounceLifecycle: options.shouldAnnounceLifecycle,
+      redactRestErrors: options.redactRestErrors,
     });
     // 设置页那份(无前缀、带 IPC)就是默认作用域: 单测直接调模块函数、Electron IPC 进来
     // 没有作用域时都落在它上面。
@@ -409,6 +415,11 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     }
   }
 
+  /** Stop the socket while retaining this instance's message subscriptions. */
+  async pause(): Promise<void> {
+    await wsClient.stop({ announceOffline: false, reason: 'host-pause' });
+  }
+
   async dispose(): Promise<void> {
     this.log.info('dispose');
     this.disposed = true;
@@ -692,17 +703,21 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     spec: InteractiveCardSpec,
     opts?: {
       threadTs?: string;
+      questionRespondentId?: string;
       fallbackOpenerId?: string;
       deliverToOwnerDm?: boolean;
       ownerDmNote?: string;
     },
   ): Promise<{ messageId: string }> {
-    return this.sendWithDeferredOpenerConsume(
+    const epoch = outbound.getAccountEpoch();
+    const result = await this.sendWithDeferredOpenerConsume(
       userId,
       'spec',
       () => outbound.sendInteractive(userId, spec, opts),
       opts?.fallbackOpenerId,
     );
+    if (opts?.questionRespondentId && epoch === outbound.getAccountEpoch()) outbound.registerQuestion(result.messageId, opts.questionRespondentId);
+    return result;
   }
 
   /**
@@ -815,7 +830,9 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     }
   }
 
-  updateInteractiveCard(messageId: string, spec: InteractiveCardSpec): Promise<void> {
+  updateInteractiveCard(messageId: string, spec: InteractiveCardSpec, opts?: { questionRespondentId?: string; questionClosed?: boolean }): Promise<void> {
+    if (opts?.questionRespondentId && !outbound.canAnswerQuestion(messageId, opts.questionRespondentId)) return Promise.reject(new Error('stale question'));
+    if (opts?.questionClosed) outbound.closeQuestion(messageId);
     return outbound.updateInteractive(messageId, spec);
   }
 

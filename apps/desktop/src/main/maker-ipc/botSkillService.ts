@@ -8,9 +8,10 @@
  */
 
 import path from 'node:path';
-import { app } from 'electron';
+import { getUserDataDir } from '../userDataPath.js';
 import { collectTeammateGuideMount } from './teammateGuideStore.js';
 import { botSkillRuntimeSummary, projectBotSkillMounts } from './botSkillRuntimeProjection.js';
+import { isStandardProjectSkill } from './botProjectSettingsGuide.js';
 import { queryBotSkillIndex } from './botSkillQueryIndex.js';
 import { cachedBotSkillRuntime } from './botSkillRuntimeCache.js';
 import { iterateBotSkillRuntimeSummaries } from './botSkillRuntimeSource.js';
@@ -70,7 +71,7 @@ function toWire(item: BotSkillSummary): BotSkillWireSummary {
   };
 }
 
-/** 测试注入用:默认取 Electron 的 userData 根。 */
+/** 默认由启动器绑定 userData 根，测试也可注入。 */
 export interface BotSkillServiceDeps {
   userDataDir?: string;
   ownerScopeKey?: () => string;
@@ -134,7 +135,7 @@ async function skillHomeOf(
   await migrateBotSkillsIntoProfileFolder(
     dir,
     botId,
-    deps.userDataDir ? undefined : app.getPath('userData'),
+    deps.userDataDir ? undefined : getUserDataDir(),
   ).catch(() => {});
   // Every entry decides the skills folder from the stored profile: a cloud upload or take-over
   // may come before anything else registered it, and must never read the old `skills/` folder
@@ -274,7 +275,10 @@ export async function listBotSkillsForSession(
     assertOwnerBoundary(deps, boundary);
     await owner.refresh?.();
     assertOwnerBoundary(deps, boundary);
-    return { ok: true, ...result };
+    const project = botSkillsDir(home, owner.botId) !== path.join(botSkillRootDir(home, owner.botId), 'skills');
+    const skills = project ? result.skills.map(skill => ({ ...skill,
+      ownership: isStandardProjectSkill(skill.slug) ? 'project-standard' : 'personal' })) : result.skills;
+    return { ok: true, ...result, skills };
   } catch (cause) {
     return storeError(cause);
   }

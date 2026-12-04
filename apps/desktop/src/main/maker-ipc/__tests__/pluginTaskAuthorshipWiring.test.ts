@@ -1,6 +1,8 @@
 import { createMakerSteerTransaction } from '../makerSteerTransaction.js';
+import { TurnDispatchRejectedError } from '@cindy/maker-core';
 import { createWireNoteMemory } from '../wireNoteMemory.js';
 import { DEFAULT_CLASSICAL_REPLY_STYLE } from '@cindy/maker-shared/classical-reply';
+import { readMessageSourcePlugin, readMessageSourcePluginRelay, sanitizeSourceName } from '@cindy/maker-shared/message-source';
 import { bindTaskActionInput } from '../taskActionAuthorization.js';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -17,6 +19,8 @@ import { restoreAutoReviewUserIntent, type AutoReviewHistoryMessage } from '../a
 import { AgentInputCoordinator } from '../agent-input-coordinator.desktop.js';
 import { createPluginTargetReviewLoader } from '../../cindy-brain/pluginTargetReview.js';
 import { createPluginTaskReviewResolver } from '../pluginTaskReviewContext.js';
+import { createOrcaWorkerApprovalContext } from '../orcaWorkerApprovalContext.js';
+import { canRecoverDirectSessionOrigin } from '../queuedInputOrigin.js';
 
 const source = readFileSync(resolve(__dirname, '..', 'register.ts'), 'utf8');
 const compile = (code: string) => ts.transpileModule(code, {
@@ -87,6 +91,7 @@ it.each([false, true])('preserves target scope through accepted delivery (delega
   let review!: ReturnType<typeof createPluginTaskReviewResolver>;
   const bindings = {
     createPluginTargetReviewLoader, createPluginTaskReviewResolver,
+    orcaWorkerApproval: createOrcaWorkerApprovalContext({ readInput: () => null, captureTargetScope: () => () => null }),
     setAutoReviewContextResolver: (resolver: typeof review) => { review = resolver; },
     getCurrentDbClientSnapshot: () => owner, drainPersistQueue: vi.fn(), assertPluginTargetQueuedDelivery: vi.fn(),
     pluginDelegationAuthorizationRevision: () => 'approved', getPluginTaskDefaults: vi.fn(), inputCoordinator,
@@ -129,6 +134,14 @@ function sharedSteer(steer: (content: never, options: SendOptions & { beforeProv
     publishUiSessionIntervention: () => {}, log: { info() {}, warn() {}, debug() {} },
   });
 }
+
+// #13471 (unit): queue recovery depends on the typed refusal surviving the actual steer
+// transaction. The coordinator's injected steer alone cannot detect IPC error wrapping.
+it('preserves the image-size refusal for steer queue recovery', async () => {
+  const refusal = new TurnDispatchRejectedError('Oversized image prompt', { diagnostic: 'acp-image-prompt-too-large' });
+  const steer = sharedSteer(async () => { throw refusal; });
+  await expect(steer('task', 'Review the attached images')).rejects.toBe(refusal);
+});
 
 it.each(['Do not publish.', '', undefined])('keeps live authority through the final delegated steer boundary: %j', async previous => {
   const invoke = async (delegated: boolean) => {
@@ -202,8 +215,8 @@ it('uses accepted plugin task text for Auto review and preserves it through queu
   // Context may decorate the model message; the reviewed task instruction is the plugin's text.
   expect(pluginDispatch).toContain('autoReviewUserText: text, forceQueue: true');
   const queues = [...dispatch.matchAll(/await enqueueSendToSessionMessage\(\{([\s\S]*?)\}\);/g)];
-  // Verified create handoffs add a fifth durable entry; all must retain provenance.
-  expect(queues).toHaveLength(5);
+  // Worktree provisioning adds two durable queue paths; all must retain provenance.
+  expect(queues).toHaveLength(7);
   for (const call of queues) {
     expect(call[1]).toContain('autoReviewUserText: params.autoReviewUserText');
     // 插件来源随每个入队回退分支传递(含 queued-before-dispatch 竞态),排队项不丢插件身份。
@@ -213,9 +226,58 @@ it('uses accepted plugin task text for Auto review and preserves it through queu
   expect(dispatch.match(/agentMeta: inputAgentMeta/g)).toHaveLength(2);
 });
 
+// PR #10952 regression: the service accepted an attachment-only send, but the real internal
+// dispatcher rejected it before enqueue. Execute the production dispatcher and queue builder;
+// the prior adapter test mocked the dispatcher. Minimal input: empty text + one image. Tier: unit.
+it('queues attachment-only internal sends while rejecting empty and context-only sends', async () => {
+  const queueStart = source.indexOf('  async function buildSessionControlInputItem(params: {');
+  const queueEnd = source.indexOf('  const orcaInterAgentDispatcher:', queueStart);
+  const build = new Function('buildCreateOptsForQueuedSession', 'permissionModeOrAsk', 'UI_ACTION_TRIGGER_PREFIX', 'HOST_ONLY_AGENT_PREFIX', 'bindTaskActionInput',
+    compile(source.slice(queueStart, queueEnd) + '\nreturn buildSessionControlInputItem;'))(
+    async () => ({ agentKind: 'codex', model: 'm', permissionMode: 'auto', workingDir: '/answer' }),
+    (mode: string) => mode, '[UI_ACTION_TRIGGER]', HOST_ONLY_AGENT_PREFIX, bindTaskActionInput,
+  );
+  const enqueue = vi.fn(async (params) => build(params));
+  const bindings = {
+    assertTaskActionCurrent: async () => {}, hasTaskActionAuthorization: () => false,
+    sessionQueueOriginForDispatcher: () => undefined, readSenderIdentity: async () => ({}),
+    extractPlainText: (text: string) => text,
+    getDbClient: () => ({ drizzle: { select: () => ({ from: () => ({ where: () => ({ limit: async () => [] }) }) }) } }),
+    botSessionLinks: {}, eq: () => undefined, isShadowedCompanionSession: () => false,
+    isCompanionShadowed: () => false, assertReviewExternalInputAllowed: async () => {},
+    syncBotLanePermission: async () => {}, reconcileBotModelRoute: async () => {},
+    runDesktopModelGroupBeforeSend: async () => ({ switched: false }),
+    modelChoiceStore: { read: async () => null },
+    maker: { getSession: () => undefined, getSessionMeta: async () => ({ agentKind: 'codex' }) },
+    assertSessionNotRestarting: () => {}, sendToSessionLocks: new Map(),
+    waitForSendToSessionLock: async () => {}, scheduledModelScope: { restore: async () => {} },
+    getSessionRowSnapshot: async () => ({ status: 'active', title: 'task', userSendAt: null }),
+    canRecoverDirectSessionOrigin,
+    inputCoordinator: { ensureQueueRestored: async () => {} },
+    handoffProvisioningHolder: null,
+    enqueueSendToSessionMessage: enqueue,
+    trackSendToSessionLockRun: (_id: string, run: Promise<unknown>) => run,
+  };
+  const start = source.indexOf('  async function sendToSessionInternal(params: {');
+  const end = source.indexOf('  const welcomeDispatchReceipts', start);
+  const send = new Function(...Object.keys(bindings), compile(source.slice(start, end) + '\nreturn sendToSessionInternal;'))(...Object.values(bindings));
+  const image = { id: 'image', name: 'photo.png', path: '', ext: '.png', size: 4,
+    category: 'image', mimeType: 'image/png', url: 'cindy-media://blobs/photo.png' };
+  const base = { targetSessionId: 'task', clientId: 'plugin-task:image', message: '', forceQueue: true };
+  await expect(send({ ...base, files: [image] })).resolves.toMatchObject({ ok: true, wakeKind: 'queued' });
+  const queued = await enqueue.mock.results[0]!.value;
+  expect(queued.text).toBe('');
+  expect(buildMakerUserMessage(queued)).toMatchObject({ type: 'user', content: [
+    { type: 'image', path: image.url },
+  ] });
+  await expect(send(base)).resolves.toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+  await expect(send({ ...base, contextFiles: [image] })).resolves.toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+  expect(enqueue).toHaveBeenCalledOnce();
+});
+
 it('keeps empty receipts distinct from missing authorship on direct persistence', () => {
   const start = source.indexOf('const inputAgentMeta: AgentMeta');
-  const end = source.indexOf('    if (!message)', start);
+  const end = source.indexOf('    if (!message', start);
   expect(start).toBeGreaterThan(0);
   const build = new Function('params', 'queuedOrigin', compile(source.slice(start, end) + '\nreturn inputAgentMeta;'));
   expect(build({ autoReviewUserText: { kind: 'delegated-continuation' } }, undefined)).toEqual({ autoReviewUserText: { kind: 'delegated-continuation' }, delivery: 'turn' });
@@ -243,6 +305,33 @@ it('builds a durable queued plugin input with its accepted task text', async () 
   const fromPlugin = await build({ ...base, sourcePlugin: { pluginId: 'gh-1', name: 'Reviewer' } });
   expect(fromPlugin).toMatchObject({ sourcePlugin: { pluginId: 'gh-1', name: 'Reviewer' } });
   expect(fromPlugin).not.toHaveProperty('origin');
+});
+
+// unit (production register adapter): message-source.md「插件转发的 IM 消息」(2026-11-16). The Host stamps
+// sourcePlugin; a plugin-claimed relay is sanitized with the reader both persistence paths share
+// (steer persists this stamp as-is, drain re-reads it), and a relay-free stamp keeps its old shape.
+it('stamps a sanitized tasks.send relay beside the Host-named plugin and leaves relay-free stamps unchanged', async () => {
+  const start = source.indexOf('      dispatch: async (pluginId, taskId, clientId, text, images = [], context');
+  expect(start).toBeGreaterThan(0);
+  const adapter = source.slice(start, source.indexOf('      inspect:', start));
+  const sendToSessionInternal = vi.fn(async (_params: { sourcePlugin?: Record<string, unknown> }) => ({ ok: true }));
+  const bindings = {
+    assertPlugin: vi.fn(), assertCurrent: vi.fn(), sanitizeSourceName, readMessageSourcePluginRelay,
+    getInstalledGhostName: () => '微信群里的\nCindy', buildPluginMessage, t: () => 'Attached context',
+    pluginTaskServiceForCurrentOwner: () => ({ assertDispatch: vi.fn(async () => {}) }),
+    withPluginMessageAttachments: async (_images: unknown, guard: () => void, run: (files: []) => Promise<unknown>) => { guard(); return run([]); },
+    sendToSessionInternal, awaitAgentInputQueueSnapshotPersistence: vi.fn(async () => {}),
+  };
+  const dispatch = new Function(...Object.keys(bindings), compile(`return ({${adapter}}).dispatch;`))(...Object.values(bindings));
+  const relay = { platform: ' wechat ', chatType: 'group', chatName: '产品「群」\n',
+    sender: { id: 'wxid_a', name: `Chris${String.fromCharCode(7)}`, isOwner: false } };
+  await dispatch('cindy-wechat-groups', 'task', 'plugin-task:r', '发布时间定了吗？', [], 'ctx', relay);
+  await dispatch('cindy-wechat-groups', 'task', 'plugin-task:s', '发布时间定了吗？', [], undefined);
+  const [relayed, legacy] = sendToSessionInternal.mock.calls.map(([params]) => params.sourcePlugin);
+  expect(relayed).toEqual({ pluginId: 'cindy-wechat-groups', name: '微信群里的 Cindy',
+    relay: { platform: 'wechat', chatType: 'group', chatName: '产品"群"', sender: { id: 'wxid_a', name: 'Chris', isOwner: false } } });
+  expect(readMessageSourcePlugin({ sourcePlugin: relayed })).toEqual(relayed);
+  expect(JSON.stringify(legacy)).toBe('{"pluginId":"cindy-wechat-groups","name":"微信群里的 Cindy"}');
 });
 
 it('reviews accepted plugin task text alongside earlier user restrictions', () => {
@@ -355,7 +444,7 @@ it('registers the plugin plan under the Lead send lock', () => {
 
 
 it('routes trusted script follow-ups through durable authorization restoration, without trusting wire labels', async () => {
-  const start = source.indexOf('    sendToSession: async (params) => {');
+  const start = source.indexOf('    sendToSession: async (params, fromSessionTool) => {');
   const end = source.indexOf('    enableOrca: enableOrcaInternal,', start);
   expect(start).toBeGreaterThan(0);
   expect(end).toBeGreaterThan(start);

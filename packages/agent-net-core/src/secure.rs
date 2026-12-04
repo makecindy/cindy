@@ -12,8 +12,8 @@
 //! **握手准入。** 请求末尾的 mac1 证明发起方知道响应方的公钥，mac2 证明它收得到发往来源地址的包；响应方忙时先回 cookie，
 //! 发起方带着它马上重发。在 DH 之前挡掉伪造请求，见 `admission` 模块。
 //!
-//! 附带数据加密前是 `[发送方的连接号 4][长度 2][数据][填充]`。请求填满到 `max_packet_size`，回复填到和请求一样长。
-//! 握手因此顺便确认了这条路径两个方向都能过满长度的包。
+//! 附带数据加密前是 `[发送方的连接号 4][长度 2][数据][填充]`。请求填满到这一端发包的上限（`Config::send_limit`），
+//! 回复填到和请求一样长、也不超过回复方自己的发包上限。握手因此顺便确认了这条路径两个方向都能过这么长的包。
 //!
 //! **连接号。** 每一端自己选一个号（`Config::connection_id`），握手时告诉对端，之后对端发来的每个数据包都带着它。
 //! 一个端口上有多条连接时，调用方用 [`destination_id`] 取出连接号找连接，不按来源地址找：NAT 换了端口、
@@ -49,6 +49,12 @@
 //! 这一端之后再悄悄换地址也不会失联，NAT 的映射也不会过期。知道自己换了网络时调用
 //! [`SecureConnection::on_local_address_change`]，马上就发。
 //!
+//! **空闲的连接也判死。** 探测过、到 `dead_after_us`（默认 30 秒）对端仍然没有任何回音，这条连接就算断了，
+//! 和有数据没确认时一样。2026-11-21 以前只有可靠层在有数据在途时判死：两端都没事做的时候对端没了
+//! （进程被强行结束、电脑休眠、断网），这一端探测满 30 秒就不再探测、也不判死，上层一直显示对端在线、不再重拨，
+//! 直到哪天有数据要发、又等满判死时限。对端只是没东西要发时每 15 秒有一来一回，不会被误判；
+//! 判死前那次探测丢了的话，之后每秒一次，还有十几次机会。
+//!
 //! **定期换密钥。** 包号每过 2^20 个，两个方向各自按 Noise 的 `Rekey` 推导新密钥，旧密钥随即丢弃。
 //! 这样同一个密钥加密的包数远低于 AES-GCM 的安全上限，用过的密钥也不会一直留在内存里。
 //! 换密钥只看包号，线上不需要任何额外字段，两端也不需要协调。
@@ -56,7 +62,8 @@
 //! **关闭通知。** 调用 [`SecureConnection::close`] 以后，`poll_transmit` 先发两个只含关闭帧的包（加密、认证，和数据包一样），
 //! 然后这条连接就停了。对端认证通过就马上停（[`SecureConnection::closed_by_peer`]），不用等 15–30 秒判死。
 //! 两个都丢了，对端照旧靠判死发现。关闭是立刻的：还没送到的数据不再重传，要对端收全，先结束流、等确认再关。
-//! 对端还没确认在线（响应方）或者握手还没完成时不发，只在这一端停下。进程被强行结束时发不出来，对端仍要等判死。
+//! 对端还没确认在线（响应方）或者握手还没完成时不发，只在这一端停下。进程被强行结束时发不出来，对端仍要等判死
+//! （有数据在途时由可靠层判，空闲时见上面「空闲的连接也判死」）。
 
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
@@ -68,7 +75,7 @@ use crate::connection::{Config, Connection, PacketError, Stats};
 use crate::crypto::{Crypto, HASH_LEN, PUBLIC_KEY_LEN, TAG_LEN};
 use crate::ids::ConnectionIds;
 use crate::noise::{FIRST_MESSAGE_FIXED_LEN, Handshake, HandshakeError, SECOND_MESSAGE_FIXED_LEN, TransportKeys};
-use crate::stream::{Priority, StreamEvent};
+use crate::stream::{Priority, SendProgress, StreamEvent, StreamProgress};
 use crate::wire;
 
 const INITIATION: u8 = 0x81;
@@ -87,6 +94,9 @@ const RESPONSE_OVERHEAD: usize = RESPONSE_PREFIX + SECOND_MESSAGE_FIXED_LEN + PA
 const DATA_PREFIX: usize = wire::PACKET_HEADER_LEN + CONNECTION_ID_LEN;
 /// 最短的路径验证包。
 const MIN_PROBE_LEN: usize = DATA_PREFIX + wire::PATH_FRAME_LEN + TAG_LEN;
+/// 路径 MTU 回退探测长度：常规满长探测（1309/1400 字节）连续两次无回音时，退到常见 1280 MTU 隧道（IPv6/WireGuard/PPPoE/AnyConnect）
+/// 安全可通过的长度继续验证；通过后将该路径的发包上限收窄到此长度，切回满长路径时自动恢复。
+pub const SMALL_MTU_PROBE_LEN: usize = 1180;
 /// 一轮路径验证最多发几次。第 n 次（从 0 数）之后隔 `initial_rto_us << n` 再发下一次。
 const MAX_CHALLENGES: u32 = 4;
 /// 一轮验证从开始到判定失败的时间是 `initial_rto_us` 的这么多倍，即四次间隔 1 + 2 + 4 + 8。
@@ -107,6 +117,8 @@ const CLOSE_COPIES: u8 = 2;
 pub(crate) const CLOSE_PACKET_LEN: usize = DATA_PREFIX + wire::CLOSE_FRAME_LEN + TAG_LEN;
 /// 备用路径最多记这么多条，见 [`SecureConnection::set_path_cost`]。
 const MAX_ALTERNATES: usize = 4;
+/// 最多缓存这么多条未取走的路径测速结果（`poll_probe_rtt`）。
+const MAX_PROBE_RTTS: usize = 16;
 /// 数据路径这么久（也至少这么多个往返）没收到对端的包，才算安静，见 `SecureConnection::set_path_cost`。
 /// 打洞成功、这一端先换到直连时，对端要一两个往返才跟过来，这期间它的包还从中继来，不能把这一端拉回去。
 /// 刚换过路径时新路径的往返还没量出来，按换之前那条路径的往返算。
@@ -114,9 +126,12 @@ const ACTIVE_QUIET_US: u64 = 300_000;
 const ACTIVE_QUIET_RTTS: u64 = 3;
 /// 连续超时这么多次、又安静了，才算数据路径断了。换路径时往返从头量，长往返的路径上第一次超时常常是误判，确认随后就到；
 /// 换过去以后从头冲的那一阵挤爆了窄路径时也会连着超时，但对端的包照样从这条路径来，路是通的（2026-11-05 随机矩阵的种子 860）。
-const FAILING_TIMEOUTS: u32 = 2;
-/// 自己退回备用路径时要求的安静时间下限。已经连续超时了，只需确认对端的包也不从这条路径来，不用等对端跟过来的那段时间。
-const DEAD_QUIET_US: u64 = 100_000;
+/// macOS Wi-Fi（AWDL/扫描）与 5G 蜂窝网常见 100～180ms 短暂尖峰；低 RTT 路径上 `min_rto_us = 30ms`，2 次超时 + 100ms 静默
+/// 只需 75～100ms 就会误判直连已死而反复切回中继（2026-12-01 真机日志 2.7 小时内抖动 454 次）。提高到 3 次超时 + 300ms 静默，
+/// 既能扛住常见无线抖动，也能在直连真正中断时于 500ms 内退回中继。
+const FAILING_TIMEOUTS: u32 = 3;
+/// 自己退回备用路径时要求的安静时间下限。已经连续超时了，只需确认对端的包也不从这条路径来，同时避开 100～200ms 无线抖动尖峰。
+const DEAD_QUIET_US: u64 = 300_000;
 /// 对端忽然安静多久以后探测：至少这么久，也至少这么多个往返。之后没有回音就隔这么久再探测，不退避，
 /// 默认是安静后每秒一次，到对端判死的 `dead_after_us`（默认 30 秒）为止。断网多久不知道，网络一恢复，
 /// 下一次探测最多再等一个间隔；丢包三成的新网络上，探测、验证、回复丢掉一个就白试一次，试得越多越不会断。
@@ -125,6 +140,10 @@ const DEAD_QUIET_US: u64 = 100_000;
 /// 代价是对端不回话的 30 秒里最多约 30 个小包，见 `sim/results/2026-11-05-port-change/`。
 const SILENCE_PING_US: u64 = 1_000_000;
 const SILENCE_PING_RTTS: u64 = 4;
+/// 空闲的连接判死之前，至少要这样一次接一次地探测过这么多个间隔都没有回音，见模块说明「空闲的连接也判死」。
+/// 这一端自己停过（手机进程被冻结、电脑休眠）再醒来时，离上次听到对端可能早就超过判死时限，那段时间这一端并没有在听：
+/// 醒来先照常探测这么久，对端还在就会回。
+const SILENCE_PROBE_INTERVALS: u64 = 3;
 /// 防重放窗口，单位是包号。比这更旧的包直接丢弃，可靠层会重传里面的数据。
 /// 1 Gbit/s 下这是约 45 毫秒的乱序，比判丢需要的乱序容忍大得多。
 const REPLAY_WINDOW: u64 = 4096;
@@ -157,9 +176,9 @@ pub fn destination_id(packet: &[u8]) -> Option<u32> {
     }
 }
 
-/// 握手附带数据的上限：请求和回复都要放进一个包。`max_packet_size` 太小放不下握手时是 0。
+/// 握手附带数据的上限：请求和回复都要放进这一端发的一个包（[`Config::send_limit`]）。太小放不下握手时是 0。
 pub fn max_handshake_payload(config: &Config) -> usize {
-    config.max_packet_size.saturating_sub(INITIATION_OVERHEAD)
+    config.send_limit().saturating_sub(INITIATION_OVERHEAD)
 }
 
 fn read_id(bytes: &[u8], at: usize) -> Option<u32> {
@@ -443,7 +462,7 @@ struct Accepted {
 /// 写回复并导出密钥。回复和请求一样长，不会更大。
 fn respond<C: Crypto>(crypto: &C, config: &Config, incoming: Incoming<C>, payload: &[u8], now_us: u64) -> Result<(Phase<C>, Accepted), HandshakeError> {
     let Incoming { mut handshake, payload: remote_payload, initiation, remote_id } = incoming;
-    let total = config.max_packet_size.min(initiation.len());
+    let total = config.send_limit().min(initiation.len());
     if total < RESPONSE_OVERHEAD || payload.len() > total - RESPONSE_OVERHEAD {
         return Err(HandshakeError::PayloadTooLarge);
     }
@@ -522,6 +541,21 @@ enum Phase<C: Crypto> {
     },
 }
 
+/// 只有对端的普通包要求跟到更贵的路径时才有。原路径有过回音就撤销这次跟随；
+/// 新路径先回复则保留已验证的 MTU，到期直接使用，不再向中继多要一个往返。
+#[derive(Clone, Copy)]
+struct IdlePathCheck {
+    active_heard: u64,
+    until: Option<u64>,
+    validated_limit: Option<usize>,
+}
+
+impl IdlePathCheck {
+    fn needs_probe(self, active_heard: u64) -> bool {
+        self.active_heard == active_heard && self.until.is_none()
+    }
+}
+
 /// 对端像是换到了这条路径，正在验证。
 struct Candidate {
     path: u64,
@@ -531,6 +565,11 @@ struct Candidate {
     /// 这一轮发出的验证值是从 `first` 起连续 `challenges` 个，对端回哪一个都算。
     first: u64,
     challenges: u32,
+    /// 每次发出验证包的时间戳（微秒），收到对应回复时算路径往返。
+    sent_at: [u64; MAX_CHALLENGES as usize],
+    /// 每次发出验证包的实际长度，以及是否因满长探测超时而主动降档到小 MTU 探测。
+    sent_size: [usize; MAX_CHALLENGES as usize],
+    stepped_down: [bool; MAX_CHALLENGES as usize],
     due_at: u64,
     interval_us: u64,
     deadline: u64,
@@ -540,6 +579,9 @@ struct Candidate {
     /// 地址来自已认证的对端或这一端自己，不受放大限制，每轮最多发 `MAX_CHALLENGES` 个满长度的验证包，顺便确认这条路径过得了满长度的包；
     /// 数据路径来了新包也接着验证。
     proactive: bool,
+    /// 验证通过后是否按代价切换数据路径；`false` 表示仅测速与验证可达性（`measure_path`）。
+    switch_on_pass: bool,
+    idle_check: Option<IdlePathCheck>,
 }
 
 /// 往哪条路径发，以及正在验证的新路径。路径是调用方编的号，见模块说明。
@@ -550,6 +592,12 @@ struct Paths {
     candidates: Vec<Candidate>,
     /// 还没回的路径验证：（来自哪条路径，值，包长）。回复发回验证来的那条路径。
     responses: VecDeque<(u64, u64, usize)>,
+    /// 最近刚发出路径验证回复的非活跃路径及连接号保留截止时间：（路径号，截止微秒）。
+    /// 回复发往比当前数据路径更慢的备用路径（如直连时经中转测速）时，不能在下一轮 poll 立刻作废刚用过的目的连接号，
+    /// 否则作废通知会经更快的活跃路径抢先到达对端，导致仍在途的回复被当成未知连接号丢弃。
+    recent_responses: Vec<(u64, u64)>,
+    /// 最近验证通过并算出的路径往返：（路径号，微秒）。
+    probe_rtts: VecDeque<(u64, u64)>,
     next_value: u64,
     /// 调用方给的路径代价，没给的是 0。
     costs: Vec<(u64, u8)>,
@@ -567,6 +615,8 @@ impl Paths {
             active: 0,
             candidates: Vec::new(),
             responses: VecDeque::new(),
+            recent_responses: Vec::new(),
+            probe_rtts: VecDeque::new(),
             next_value: 0,
             costs: Vec::new(),
             alternates: Vec::new(),
@@ -611,7 +661,8 @@ impl Paths {
 
     /// 这条验证现在能不能发：次数没用完，跟着对端的路径还要额度够发最短的验证包。
     fn can_challenge(&self, candidate: &Candidate) -> bool {
-        candidate.challenges < MAX_CHALLENGES && (candidate.proactive || self.room(candidate.path).is_some_and(|room| room >= MIN_PROBE_LEN))
+        candidate.idle_check.is_none_or(|check| check.validated_limit.is_none())
+            && candidate.challenges < MAX_CHALLENGES && (candidate.proactive || self.room(candidate.path).is_some_and(|room| room >= MIN_PROBE_LEN))
     }
 
     fn on_received(&mut self, now_us: u64, path: u64, bytes: usize) {
@@ -629,45 +680,46 @@ impl Paths {
         }
     }
 
-    fn push_candidate(&mut self, now_us: u64, path: u64, interval_us: u64, same_route: bool, proactive: bool) {
+    fn push_candidate(&mut self, now_us: u64, path: u64, interval_us: u64, same_route: bool, proactive: bool, switch_on_pass: bool) -> &mut Candidate {
         if self.candidates.len() == MAX_CANDIDATES {
             let index = self.candidates.iter().position(|candidate| !candidate.proactive).unwrap_or(0);
             self.candidates.remove(index);
         }
         let deadline = now_us + interval_us * VALIDATION_RTOS;
-        self.candidates.push(Candidate { path, received: 0, sent: 0, first: self.next_value, challenges: 0, due_at: now_us, interval_us, deadline, same_route, proactive });
+        self.candidates.push(Candidate {
+            path,
+            received: 0,
+            sent: 0,
+            first: self.next_value,
+            challenges: 0,
+            sent_at: [0; MAX_CHALLENGES as usize],
+            sent_size: [0; MAX_CHALLENGES as usize],
+            stepped_down: [false; MAX_CHALLENGES as usize],
+            due_at: now_us,
+            interval_us,
+            deadline,
+            same_route,
+            proactive,
+            switch_on_pass,
+            idle_check: None,
+        });
         self.next_value += MAX_CHALLENGES as u64;
-    }
-
-    /// 对端最新的包（或者它从数据路径以外来的重复）从 `path` 来。从数据路径来就不用再验证对端换过去的别的路径：说明对端还在那里，
-    /// 刚才从别处来的多半是路上的人抢先送到的复制包；这一端自己要验证的接着验证。从别的路径来就开始验证它，已经在验证的接着验证。
-    /// 那条路径的代价比数据路径高、数据路径又没断（`active_failing` 为 false）时不跟过去：多半是对端还没从那里换过来。
-    /// 验证满了就放弃最早开始的那条跟着对端的。返回是否开始了新一轮验证。
-    fn observe(&mut self, now_us: u64, path: u64, interval_us: u64, same_route: bool, active_failing: bool) -> bool {
-        if path == self.active {
-            self.candidates.retain(|candidate| candidate.proactive);
-            return false;
-        }
-        if self.candidate(path).is_some() {
-            return false;
-        }
-        if self.cost(path) > self.cost(self.active) && !active_failing {
-            return false;
-        }
-        self.push_candidate(now_us, path, interval_us, same_route, false);
-        true
+        self.candidates.last_mut().expect("just inserted")
     }
 
     /// 这一端自己要验证 `path`。已经在跟着对端验证的改成这一端自己要的。返回是否开始了新一轮验证。
-    fn probe(&mut self, now_us: u64, path: u64, interval_us: u64) -> bool {
+    fn probe(&mut self, now_us: u64, path: u64, interval_us: u64, switch_on_pass: bool) -> bool {
         if path == self.active {
             return false;
         }
         if let Some(candidate) = self.candidates.iter_mut().find(|candidate| candidate.path == path) {
             candidate.proactive = true;
+            if switch_on_pass {
+                candidate.switch_on_pass = true;
+            }
             return false;
         }
-        self.push_candidate(now_us, path, interval_us, false, true);
+        self.push_candidate(now_us, path, interval_us, false, true, switch_on_pass);
         true
     }
 
@@ -678,25 +730,46 @@ impl Paths {
     }
 
     /// 到期要发的验证：发往的路径、值、包长、是否只换了端口。放大限制连最短的验证包都不允许的路径跳过。
+    /// 前两次按 `max_packet_size` 发满长包；若连续两次无回音且 `max_packet_size > SMALL_MTU_PROBE_LEN`，
+    /// 第 3、4 次自动降档到 `SMALL_MTU_PROBE_LEN` 以穿透小 MTU 隧道/VPN。
     fn next_challenge(&mut self, now_us: u64, max_packet_size: usize) -> Option<(u64, u64, usize, bool)> {
         let index = self.candidates.iter().position(|candidate| candidate.due_at <= now_us && self.can_challenge(candidate))?;
-        // 只用一半额度：验证包丢了还要重发，从这条路径收到更多之前得留着。这一端自己要验证的发满长度。
+        let step_down = self.candidates[index].challenges >= 2 && max_packet_size > SMALL_MTU_PROBE_LEN;
+        let budget = if step_down { SMALL_MTU_PROBE_LEN } else { max_packet_size };
+        // 只用一半额度：验证包丢了还要重发，从这条路径收到更多之前得留着。这一端自己要验证的按当前档位发满。
         let size = match self.room(self.candidates[index].path) {
-            Some(room) => (room / 2).clamp(MIN_PROBE_LEN, max_packet_size),
-            None => max_packet_size,
+            Some(room) => (room / 2).clamp(MIN_PROBE_LEN, budget),
+            None => budget,
         };
         let candidate = &mut self.candidates[index];
+        let challenge_index = candidate.challenges as usize;
         let value = candidate.first + candidate.challenges as u64;
+        if challenge_index < candidate.sent_at.len() {
+            candidate.sent_at[challenge_index] = now_us;
+            candidate.sent_size[challenge_index] = size;
+            candidate.stepped_down[challenge_index] = step_down;
+        }
         candidate.due_at = now_us + (candidate.interval_us << candidate.challenges);
         candidate.challenges += 1;
         Some((candidate.path, value, size, candidate.same_route))
     }
 
-    /// 对端回了验证：返回是哪一条正在验证的路径发出的值、它是否只换了端口、是不是这一端自己要验证的；不是任何一条的值时返回 `None`。
-    /// 换不换过去由调用方决定（[`switch_to`](Self::switch_to) 或 [`keep_alternate`](Self::keep_alternate)）。
-    fn on_response(&self, value: u64) -> Option<(u64, bool, bool)> {
+    /// 对端回了验证：记录往返，返回发出该挑战的路径和它已验证的发包上限。
+    fn on_response(&mut self, now_us: u64, value: u64, response_size: usize, full_limit: usize) -> Option<(u64, usize)> {
         let candidate = self.candidates.iter().find(|candidate| (candidate.first..candidate.first + candidate.challenges as u64).contains(&value))?;
-        Some((candidate.path, candidate.same_route, candidate.proactive))
+        let offset = (value - candidate.first) as usize;
+        let rtt_us = candidate.sent_at.get(offset).copied().map(|sent| now_us.saturating_sub(sent)).unwrap_or(0);
+        let stepped_down = candidate.stepped_down.get(offset).copied().unwrap_or(false);
+        let sent_size = candidate.sent_size.get(offset).copied().unwrap_or(0);
+        // 满长发送能力仅在未降档且（本端发出了满长验证，或跟随端受放大限制时对端在活跃路径上回了满长回复）时成立。
+        // 主动端已降档到 1180 B 时，它回给跟随端的验证回复同样受限在 1180 B，跟随端不得把短验证误当成 1309 B 满长证明。
+        let full_proven = !stepped_down && (sent_size >= full_limit || (!candidate.proactive && response_size >= full_limit));
+        let limit = if full_proven { full_limit } else { full_limit.min(SMALL_MTU_PROBE_LEN) };
+        if self.probe_rtts.len() == MAX_PROBE_RTTS {
+            self.probe_rtts.pop_front();
+        }
+        self.probe_rtts.push_back((candidate.path, rtt_us));
+        Some((candidate.path, limit))
     }
 
     /// 数据换到 `path`，其余的验证都不用了。从代价更高的路径换到更便宜的时，原来那条留作备用。`srtt_us` 是原来那条路径的往返。
@@ -706,6 +779,7 @@ impl Paths {
         self.active_heard = now_us;
         self.previous_srtt_us = srtt_us;
         self.candidates.clear();
+        self.recent_responses.retain(|&(known, _)| known != path);
         self.alternates.retain(|&known| known != path);
         if self.cost(previous) > self.cost(path) {
             self.remember_alternate(previous);
@@ -735,14 +809,31 @@ impl Paths {
         self.responses.push_back((path, value, size));
     }
 
+    fn record_response(&mut self, path: u64, until: u64) {
+        if path == self.active {
+            return;
+        }
+        if let Some(entry) = self.recent_responses.iter_mut().find(|(known, _)| *known == path) {
+            entry.1 = entry.1.max(until);
+            return;
+        }
+        if self.recent_responses.len() == MAX_PENDING_RESPONSES
+            && let Some((index, _)) = self.recent_responses.iter().enumerate().min_by_key(|(_, (_, at))| *at)
+        {
+            self.recent_responses.remove(index);
+        }
+        self.recent_responses.push((path, until));
+    }
+
     /// 下一个要发的验证回复：发往哪条路径、值、包长。发回数据路径时填满到 `max_packet_size`：
     /// 对端在验证这一端的新地址，正受放大限制，回复越长它能发的越多，验证包丢了才重发得出来，
     /// 也顺便确认了这个方向能过满长度的包。发往别的路径时和验证包一样长，放大不了；
     /// 发往这一端自己也跟着对端在验证的路径时还要守那里的额度，不够就缩短，再短不了就不回，对端会重发。
-    fn next_response(&mut self, max_packet_size: usize) -> Option<(u64, u64, usize)> {
+    fn next_response(&mut self, now_us: u64, max_packet_size: usize, hold_us: u64) -> Option<(u64, u64, usize)> {
         while let Some((path, value, size)) = self.responses.pop_front() {
             let size = if path == self.active { max_packet_size } else { self.room(path).map_or(size, |room| room.min(size)) };
             if size >= MIN_PROBE_LEN {
+                self.record_response(path, now_us.saturating_add(hold_us));
                 return Some((path, value, size));
             }
         }
@@ -753,15 +844,29 @@ impl Paths {
     fn expire(&mut self, now_us: u64) -> u64 {
         let before = self.candidates.len();
         self.candidates.retain(|candidate| candidate.deadline > now_us);
+        if !self.recent_responses.is_empty() {
+            self.recent_responses.retain(|&(_, until)| until > now_us);
+        }
         (before - self.candidates.len()) as u64
     }
 
     /// 路径验证下一次要做事的时间：重发验证，或者判定失败。额度连最短的验证包都不够的路径只等失败。
     fn wake_at(&self) -> Option<u64> {
-        self.candidates
+        let candidates = self
+            .candidates
             .iter()
-            .map(|candidate| if self.can_challenge(candidate) { candidate.due_at.min(candidate.deadline) } else { candidate.deadline })
-            .min()
+            .map(|candidate| match candidate.idle_check {
+                Some(check) if check.needs_probe(self.active_heard) => 0,
+                Some(check) if check.validated_limit.is_some() => check.until.unwrap_or(0),
+                _ if self.can_challenge(candidate) => candidate.due_at.min(candidate.deadline),
+                _ => candidate.deadline,
+            })
+            .min();
+        let recent = self.recent_responses.iter().map(|&(_, until)| until).min();
+        match (candidates, recent) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 }
 
@@ -801,6 +906,10 @@ pub struct SecureConnection<C: Crypto> {
     silence_heard: u64,
     /// 最近一次因为安静发出探测的时间。
     silence_sent_at: Option<u64>,
+    /// 眼下这一串一次接一次的探测是从什么时候开始的：对端回了、或者隔了很久才再探测，都重新算。
+    silence_started_at: u64,
+    /// 上一次处理计时器的时间：隔得太久说明这一端停过，见 `tick_established`。
+    ticked_at: u64,
     /// 最近一次因为这一端换了网络而从头量的时间。
     moved_at: Option<u64>,
     /// 最近一次路径验证通过、数据换到新路径的时间。
@@ -838,6 +947,8 @@ impl<C: Crypto> SecureConnection<C> {
             paths: Paths::new(now_us),
             silence_heard: 0,
             silence_sent_at: None,
+            silence_started_at: 0,
+            ticked_at: 0,
             moved_at: None,
             switched_at: None,
             last_id_challenge: None,
@@ -858,12 +969,12 @@ impl<C: Crypto> SecureConnection<C> {
         payload: &[u8],
         now_us: u64,
     ) -> Result<Self, HandshakeError> {
-        if config.max_packet_size < INITIATION_OVERHEAD || payload.len() > max_handshake_payload(&config) {
+        if config.send_limit() < INITIATION_OVERHEAD || payload.len() > max_handshake_payload(&config) {
             return Err(HandshakeError::PayloadTooLarge);
         }
         let mut handshake = Handshake::initiator(&crypto, prologue, remote_static);
         let mut message = vec![INITIATION];
-        handshake.write_first(&crypto, &padded(config.connection_id, payload, config.max_packet_size - 1 - FIRST_MESSAGE_FIXED_LEN - MACS_LEN), &mut message)?;
+        handshake.write_first(&crypto, &padded(config.connection_id, payload, config.send_limit() - 1 - FIRST_MESSAGE_FIXED_LEN - MACS_LEN), &mut message)?;
         let mac1 = admission::mac(&crypto, &admission::mac1_key(&crypto, remote_static), &message);
         message.extend_from_slice(&mac1);
         message.extend_from_slice(&[0; MAC_LEN]);
@@ -978,6 +1089,11 @@ impl<C: Crypto> SecureConnection<C> {
         self.paths.active
     }
 
+    /// 当前活跃路径实际使用的发包上限（默认等于 `config.send_limit()`，小 MTU 路径验证通过后会收窄到已验证长度）。
+    pub fn active_send_packet_size(&self) -> usize {
+        self.connection.effective_send_limit()
+    }
+
     /// 正在验证的新路径，先开始的在前。验证通过之前数据照旧发往 [`path`](Self::path)，发往新路径的只有验证包，受放大限制。
     pub fn validating(&self) -> impl Iterator<Item = u64> + '_ {
         self.paths.candidates.iter().map(|candidate| candidate.path)
@@ -991,8 +1107,9 @@ impl<C: Crypto> SecureConnection<C> {
     /// 设一条路径的代价，越小越优先，没设过的是 0。比如直连 0、经中继转发 1。
     ///
     /// - 对端最新的包从代价更高的路径来时，数据路径还好好的就不跟过去：多半是对端还没换过来。
-    ///   数据路径安静了 `max(300 毫秒, 3 个往返)`、在途的包又连续两次超时（或者没有包在途）才照常验证、换过去。
-    /// - 从代价更高的路径换到更便宜的以后，原来那条留作备用。数据路径安静了、在途的包又连续两次超时，
+    ///   数据路径安静了 `max(300 毫秒, 3 个往返)` 且没有包在途时，同时在原路径发一个会被确认的小包、验证新路径。
+    ///   原路径有回音就留在原处；没有回音，等一个初始重传间隔（最多 300 毫秒）就用已验证的新路径，不再验证一遍。
+    /// - 从代价更高的路径换到更便宜的以后，原来那条留作备用。数据路径安静了、在途的包又连续三次超时，
     ///   就去验证最便宜的那条更贵的备用路径，通了就换过去。只是丢包、对端的包照样从数据路径来时不退。
     /// - [`probe_path`](Self::probe_path) 验证通过的路径比数据路径便宜（或一样）才换过去，否则留作备用。
     ///
@@ -1009,11 +1126,34 @@ impl<C: Crypto> SecureConnection<C> {
         if !self.is_established() {
             return false;
         }
-        let started = self.paths.probe(now_us, path, self.config.initial_rto_us);
+        let started = self.paths.probe(now_us, path, self.config.initial_rto_us, true);
         if started {
             self.stats.path_probes += 1;
         }
         started
+    }
+
+    /// 仅探测 `path` 的可达性与往返时间（不切数据路径）；测完后往返经 [`poll_probe_rtt`](Self::poll_probe_rtt) 取出，
+    /// 可达时保留为备用路径。
+    pub fn measure_path(&mut self, now_us: u64, path: u64) -> bool {
+        if !self.is_established() {
+            return false;
+        }
+        let started = self.paths.probe(now_us, path, self.config.initial_rto_us, false);
+        if started {
+            self.stats.path_probes += 1;
+        }
+        started
+    }
+
+    /// 取走一条刚测得的路径往返：（路径号，微秒）。
+    /// 有没取走的路径测速结果（[`poll_probe_rtt`](Self::poll_probe_rtt)）：宿主据此决定要不要叫应用来读。
+    pub fn has_probe_rtt(&self) -> bool {
+        !self.paths.probe_rtts.is_empty()
+    }
+
+    pub fn poll_probe_rtt(&mut self) -> Option<(u64, u64)> {
+        self.paths.probe_rtts.pop_front()
     }
 
     /// 这么久（至少 `floor_us`，也至少 3 个往返）没从数据路径收到对端的包。
@@ -1027,10 +1167,39 @@ impl<C: Crypto> SecureConnection<C> {
         connection.timeouts_in_a_row() >= FAILING_TIMEOUTS && Self::active_quiet(connection, paths, now_us, DEAD_QUIET_US)
     }
 
-    /// 可以跟着对端去代价更高的路径：数据路径断了，或者没有包在途、又安静了（对端多半已经换走，这一端没有包在途就看不出路通不通）。
-    /// 有包在途、确认照常回来时路是通的，对端的包从哪条路径来都不跟。
-    fn active_failing(connection: &Connection, paths: &Paths, now_us: u64) -> bool {
-        Self::active_quiet(connection, paths, now_us, ACTIVE_QUIET_US) && (connection.timeouts_in_a_row() >= FAILING_TIMEOUTS || connection.bytes_in_flight() == 0)
+    fn observe_peer_path(&mut self, now_us: u64, path: u64, same_route: bool) {
+        let paths = &mut self.paths;
+        if path == paths.active {
+            paths.candidates.retain(|candidate| candidate.proactive);
+            return;
+        }
+        let idle_check = if paths.cost(path) > paths.cost(paths.active) {
+            let current_check = |candidate: &Candidate| candidate.idle_check.filter(|check| check.active_heard == paths.active_heard);
+            if paths.candidate(path).and_then(current_check).is_some() {
+                return;
+            }
+            let until = if Self::active_dead(&self.connection, paths, now_us) {
+                Some(now_us)
+            } else if let Some(check) = paths.candidates.iter().find_map(current_check) {
+                check.until
+            } else {
+                if self.connection.bytes_in_flight() != 0 || !Self::active_quiet(&self.connection, paths, now_us, ACTIVE_QUIET_US) {
+                    return;
+                }
+                None
+            };
+            Some(IdlePathCheck { active_heard: paths.active_heard, until, validated_limit: None })
+        } else {
+            None
+        };
+        if let Some(candidate) = paths.candidates.iter_mut().find(|candidate| candidate.path == path) {
+            if idle_check.is_some() {
+                candidate.idle_check = idle_check;
+            }
+            return;
+        }
+        paths.push_candidate(now_us, path, self.config.initial_rto_us, same_route, false, true).idle_check = idle_check;
+        self.stats.path_challenges += 1;
     }
 
     pub fn send(&mut self, now_us: u64, data: &[u8]) -> usize {
@@ -1051,6 +1220,22 @@ impl<C: Crypto> SecureConnection<C> {
 
     pub fn finish_stream(&mut self, stream: u32) -> bool {
         self.connection.finish_stream(stream)
+    }
+
+    pub fn stream_buffered(&self, stream: u32) -> usize {
+        self.connection.stream_buffered(stream)
+    }
+
+    pub fn stream_progress(&self, now_us: u64, stream: u32) -> Option<StreamProgress> {
+        self.connection.stream_progress(now_us, stream)
+    }
+
+    pub fn send_progress(&self, now_us: u64) -> SendProgress {
+        self.connection.send_progress(now_us)
+    }
+
+    pub fn abandon_stream(&mut self, stream: u32) -> Option<usize> {
+        self.connection.abandon_stream(stream)
     }
 
     pub fn poll_event(&mut self) -> Option<StreamEvent> {
@@ -1074,6 +1259,8 @@ impl<C: Crypto> SecureConnection<C> {
     /// 往返和带宽从头量，并马上发一个包：对端从新地址收到就会跟过来。
     pub fn on_local_address_change(&mut self, now_us: u64) {
         if self.is_established() {
+            self.paths.recent_responses.clear();
+            self.retain_connection_id_paths(now_us);
             self.rotate_connection_ids();
             self.last_id_challenge = None;
             self.moved_at = Some(now_us);
@@ -1148,9 +1335,8 @@ impl<C: Crypto> SecureConnection<C> {
             return Err(Self::forgery(&mut self.dead, &self.stats));
         }
         if duplicate {
-            let failing = Self::active_failing(&self.connection, &self.paths, now_us);
-            if !wire::is_path_frame(&self.scratch[DATA_PREFIX..body_end]) && self.paths.observe(now_us, path, self.config.initial_rto_us, same_route, failing) {
-                self.stats.path_challenges += 1;
+            if !wire::is_path_frame(&self.scratch[DATA_PREFIX..body_end]) {
+                self.observe_peer_path(now_us, path, same_route);
             }
             self.paths.on_received(now_us, path, packet.len());
             return Err(PacketError::Replayed);
@@ -1180,9 +1366,8 @@ impl<C: Crypto> SecureConnection<C> {
         if ConnectionIds::is_frame(frames) {
             self.stats.connection_ids_retired += self.ids.receive(frames, destination)?;
             self.connection.on_probe_received(packet.len());
-            let failing = Self::active_failing(&self.connection, &self.paths, now_us);
-            if newest && self.paths.observe(now_us, path, self.config.initial_rto_us, same_route, failing) {
-                self.stats.path_challenges += 1;
+            if newest {
+                self.observe_peer_path(now_us, path, same_route);
             }
             self.paths.on_received(now_us, path, packet.len());
             return Ok(());
@@ -1190,9 +1375,8 @@ impl<C: Crypto> SecureConnection<C> {
         // 可靠层要的是包头紧跟着帧：把包头挪到连接号的位置上。
         self.scratch.copy_within(..wire::PACKET_HEADER_LEN, CONNECTION_ID_LEN);
         let result = self.connection.on_packet_numbered(now_us, Some(number), &self.scratch[CONNECTION_ID_LEN..body_end]);
-        let failing = Self::active_failing(&self.connection, &self.paths, now_us);
-        if result.is_ok() && newest && self.paths.observe(now_us, path, self.config.initial_rto_us, same_route, failing) {
-            self.stats.path_challenges += 1;
+        if result.is_ok() && newest {
+            self.observe_peer_path(now_us, path, same_route);
         }
         self.paths.on_received(now_us, path, packet.len());
         result
@@ -1202,6 +1386,9 @@ impl<C: Crypto> SecureConnection<C> {
     fn on_probe(&mut self, now_us: u64, path: u64, size: usize, destination: u32, frame: wire::PathFrame, value: u64) {
         self.connection.on_probe_received(size);
         self.paths.on_received(now_us, path, size);
+        if path == self.paths.active {
+            self.paths.candidates.retain(|candidate| candidate.proactive || candidate.idle_check.is_none());
+        }
         match frame {
             wire::PathFrame::Challenge { same_route } => {
                 self.paths.queue_response(path, value, size);
@@ -1213,6 +1400,8 @@ impl<C: Crypto> SecureConnection<C> {
                 let window = self.config.initial_rto_us * VALIDATION_RTOS;
                 let recently_switched = self.switched_at.is_some_and(|at| now_us.saturating_sub(at) < window);
                 if path == self.paths.active && self.last_id_challenge != Some(destination) {
+                    self.paths.recent_responses.clear();
+                    self.retain_connection_id_paths(now_us);
                     self.rotate_connection_ids();
                     self.last_id_challenge = Some(destination);
                 }
@@ -1224,31 +1413,43 @@ impl<C: Crypto> SecureConnection<C> {
                 }
             }
             wire::PathFrame::Response => {
-                // 验证通过才换路径，这时才重量往返和带宽。抢先送到的复制包只换来几个发往假地址的验证包，数据一直在原路径上。
-                // 只换了端口时在途的包照样重传，往返和带宽照旧，并马上补一个确认：对端没有重来，窗口还满着，
-                // 验证期间的确认又都发往了旧端口。真换了网络时不补：自己知道换了网络的对端已经重来，补的确认只确认旧路径上的包，
-                // 2026-11-05 模拟里这时上传反而慢 2%、双向慢 3%。
-                // 这一端自己要验证的路径比数据路径贵、数据路径又还好好的：留作备用，不换。
-                let Some((path, same_route, proactive)) = self.paths.on_response(value) else { return };
-                // 断了的判断和发起退回时一样：自己连续超时、又安静了，或者可以跟着对端走了。
-                let failing = Self::active_dead(&self.connection, &self.paths, now_us) || Self::active_failing(&self.connection, &self.paths, now_us);
-                if proactive && self.paths.cost(path) > self.paths.cost(self.paths.active) && !failing {
-                    self.paths.keep_alternate(path);
-                    self.stats.alternates_kept += 1;
-                    return;
+                if let Some((path, limit)) = self.paths.on_response(now_us, value, size, self.config.send_limit()) {
+                    self.finish_validation(now_us, path, limit);
                 }
-                self.paths.switch_to(now_us, path, self.connection.srtt_us());
-                self.switched_at = Some(now_us);
-                if same_route {
-                    self.connection.on_port_change();
-                    self.connection.ack_now(now_us);
-                    self.stats.port_migrations += 1;
-                } else {
-                    self.connection.on_path_change(now_us);
-                }
-                self.stats.migrations += 1;
             }
         }
+    }
+
+    fn finish_validation(&mut self, now_us: u64, path: u64, limit: usize) {
+        let costlier = self.paths.cost(path) > self.paths.cost(self.paths.active);
+        let dead = costlier && Self::active_dead(&self.connection, &self.paths, now_us);
+        let Some(candidate) = self.paths.candidates.iter_mut().find(|candidate| candidate.path == path) else { return };
+        let same_route = candidate.same_route;
+        let mut switch = candidate.switch_on_pass && (!costlier || dead);
+        if let Some(check) = &mut candidate.idle_check
+            && check.active_heard == self.paths.active_heard
+        {
+            if costlier && !dead && check.until.is_none_or(|at| now_us < at) {
+                check.validated_limit = Some(limit);
+                return;
+            }
+            switch = true;
+        }
+        if !switch || !self.connection.try_set_send_packet_size(limit) {
+            self.paths.keep_alternate(path);
+            self.stats.alternates_kept += 1;
+            return;
+        }
+        self.paths.switch_to(now_us, path, self.connection.srtt_us());
+        self.switched_at = Some(now_us);
+        if same_route {
+            self.connection.on_port_change();
+            self.connection.ack_now(now_us);
+            self.stats.port_migrations += 1;
+        } else {
+            self.connection.on_path_change(now_us);
+        }
+        self.stats.migrations += 1;
     }
 
     /// 认证失败太多次时放弃连接，计数本身由 `on_packet` 加。
@@ -1394,7 +1595,8 @@ impl<C: Crypto> SecureConnection<C> {
 
     /// 确认以后要发的包：先发路径验证，再发数据。
     fn poll_established(&mut self, now_us: u64, out: &mut [u8]) -> Option<(usize, u64)> {
-        self.retain_connection_id_paths();
+        self.retain_connection_id_paths(now_us);
+        let mut sent_idle_probe = false;
         let (size, number, path) = match self.write_probe(now_us, out) {
             Some(probe) => probe,
             None => {
@@ -1407,13 +1609,25 @@ impl<C: Crypto> SecureConnection<C> {
                     return Some((size, path));
                 }
                 // 可靠层写的是包头紧跟着帧，在两者之间插进对端的连接号。
-                let size = self.connection.poll_transmit(now_us, &mut out[CONNECTION_ID_LEN..])?;
+                let active_heard = self.paths.active_heard;
+                let probe = self.paths.candidates.iter().any(|candidate| candidate.idle_check.is_some_and(|check| check.needs_probe(active_heard)));
+                let (size, ping_sent) = self.connection.poll_transmit_with_probe(now_us, &mut out[CONNECTION_ID_LEN..], probe)?;
+                sent_idle_probe = probe && ping_sent;
                 out.copy_within(CONNECTION_ID_LEN..DATA_PREFIX, 0);
                 self.address(out, self.paths.active);
                 (size + CONNECTION_ID_LEN, self.connection.last_packet_number(), self.paths.active)
             }
         };
         let sealed = self.seal_into(out, size, number)?;
+        if sent_idle_probe {
+            let until = now_us + self.config.initial_rto_us.min(ACTIVE_QUIET_US);
+            let active_heard = self.paths.active_heard;
+            for check in self.paths.candidates.iter_mut().filter_map(|candidate| candidate.idle_check.as_mut()) {
+                if check.needs_probe(active_heard) {
+                    check.until = Some(until);
+                }
+            }
+        }
         self.paths.on_sent(path, sealed);
         Some((sealed, path))
     }
@@ -1446,9 +1660,17 @@ impl<C: Crypto> SecureConnection<C> {
         self.stats.connection_id_exhaustions += exhausted;
     }
 
-    fn retain_connection_id_paths(&mut self) {
+    fn retain_connection_id_paths(&mut self, now_us: u64) {
+        if !self.paths.recent_responses.is_empty() {
+            self.paths.recent_responses.retain(|&(_, until)| until > now_us);
+        }
         let paths = &self.paths;
-        self.ids.retain_paths(|path| path == paths.active || paths.candidate(path).is_some() || paths.responses.iter().any(|(reply, _, _)| *reply == path));
+        self.ids.retain_paths(|path| {
+            path == paths.active
+                || paths.candidate(path).is_some()
+                || paths.responses.iter().any(|(reply, _, _)| *reply == path)
+                || paths.recent_responses.iter().any(|&(reply, _)| reply == path)
+        });
     }
 
     fn write_connection_ids(&mut self, now_us: u64, out: &mut [u8]) -> Option<(usize, u64, u64)> {
@@ -1464,10 +1686,11 @@ impl<C: Crypto> SecureConnection<C> {
 
     /// 路径验证包的明文：先回对端的验证，再在没验证过的新路径上发验证。返回明文长度、包号和发往的路径。
     fn write_probe(&mut self, now_us: u64, out: &mut [u8]) -> Option<(usize, u64, u64)> {
-        let (frame, path, value, size) = match self.paths.next_response(self.config.max_packet_size) {
+        let hold_us = (self.config.initial_rto_us * VALIDATION_RTOS).max(1);
+        let (frame, path, value, size) = match self.paths.next_response(now_us, self.connection.effective_send_limit(), hold_us) {
             Some((path, value, size)) => (wire::PathFrame::Response, path, value, size),
             None => {
-                let (path, value, size, same_route) = self.paths.next_challenge(now_us, self.config.max_packet_size)?;
+                let (path, value, size, same_route) = self.paths.next_challenge(now_us, self.config.send_limit())?;
                 (wire::PathFrame::Challenge { same_route }, path, value, size)
             }
         };
@@ -1492,13 +1715,34 @@ impl<C: Crypto> SecureConnection<C> {
             // 这一端之后再悄悄换了地址，对端就再也找不到这里，所以隔对端判死时限的一半再探测一次，顺便让 NAT 的映射不过期。
             return Some(heard + self.config.dead_after_us / 2);
         }
-        let base = SILENCE_PING_US.max(SILENCE_PING_RTTS * self.connection.srtt_us());
+        let base = self.silence_interval();
         let last = match self.silence_sent_at {
             Some(sent) if self.silence_heard == heard => sent,
             _ => heard,
         };
         let at = last + base;
-        (at - heard < self.config.dead_after_us).then_some(at)
+        // 过了判死时限也要把眼下这一串探测发够（`silent_past_deadline`）：这一端停了很久刚醒来时，这一串才刚开始。
+        (at - heard < self.config.dead_after_us || at < self.silence_started_at + SILENCE_PROBE_INTERVALS * base).then_some(at)
+    }
+
+    fn silence_interval(&self) -> u64 {
+        SILENCE_PING_US.max(SILENCE_PING_RTTS * self.connection.srtt_us())
+    }
+
+    /// 探测过、到判死时限对端仍然没有任何回音：没有数据在途的连接也算断了。可靠层只在有数据没确认时判死
+    /// （[`Connection::tick`]），两端都没事做的时候对端没了（被强行结束、休眠、断网），这一端就一直当它连着：
+    /// 上层显示对端在线，也不再重拨。2026-11-21 真机：手机被强杀以后，电脑抱着那条连接 44 秒到 15 分钟，
+    /// 直到有数据要发、又等满判死时限才发现。对端只是没东西要发时会回探测（见 `silence_ping_at`），不会走到这里。
+    fn silent_past_deadline(&self, now_us: u64) -> bool {
+        let heard = self.connection.last_heard();
+        self.silence_sent_at.is_some_and(|sent| sent >= heard)
+            && now_us.saturating_sub(heard) >= self.config.dead_after_us
+            && now_us >= self.silence_deadline(heard)
+    }
+
+    /// 探测一直没有回音时判死的时刻：离上次听到对端满了判死时限，眼下这一串探测也发够了。
+    fn silence_deadline(&self, heard: u64) -> u64 {
+        (heard + self.config.dead_after_us).max(self.silence_started_at + SILENCE_PROBE_INTERVALS * self.silence_interval())
     }
 
     /// 处理到期的计时器。握手在 `dead_after_us` 内没有完成就放弃。
@@ -1520,22 +1764,52 @@ impl<C: Crypto> SecureConnection<C> {
 
     fn tick_established(&mut self, now_us: u64) {
         self.stats.path_failures += self.paths.expire(now_us);
-        self.retain_connection_id_paths();
+        while let Some((path, limit)) = self.paths.candidates.iter().filter_map(|candidate| {
+            let check = candidate.idle_check.filter(|check| check.until.map_or(check.active_heard != self.paths.active_heard, |at| at <= now_us))?;
+            Some((candidate.path, check.validated_limit?))
+        }).min_by_key(|(path, _)| self.paths.cost(*path)) {
+            self.finish_validation(now_us, path, limit);
+        }
+        self.retain_connection_id_paths(now_us);
         self.connection.tick(now_us);
+        // 这一端停过（两次处理计时器之间隔了两个探测间隔以上，探测还没有回音时本来每个间隔都要醒一次）：
+        // 停之前发的探测不算数，那段时间这一端没有在听，醒来从头探测（`SILENCE_PROBE_INTERVALS`）。
+        if now_us.saturating_sub(self.ticked_at) > 2 * self.silence_interval()
+            && self.silence_sent_at.is_some_and(|sent| sent >= self.connection.last_heard())
+        {
+            self.silence_sent_at = None;
+        }
+        self.ticked_at = now_us;
+        if self.silent_past_deadline(now_us) {
+            self.dead = true;
+            return;
+        }
         // 数据路径断了、又有代价更高的备用路径（比如中继）：去验证它，通了就换过去；数据路径在验证期间恢复了就不换。
         if Self::active_dead(&self.connection, &self.paths, now_us)
             && let Some(path) = self.paths.fallback()
-            && self.paths.probe(now_us, path, self.config.initial_rto_us)
+            && self.paths.probe(now_us, path, self.config.initial_rto_us, true)
         {
             self.stats.path_probes += 1;
             self.stats.fallback_probes += 1;
         }
         if self.silence_ping_at().is_some_and(|at| at <= now_us) {
-            self.silence_heard = self.connection.last_heard();
+            let heard = self.connection.last_heard();
+            // 接着上一次探测发的才算同一串：对端回过，或者这一端隔了两个间隔以上才醒来再探测，都从这一次重新算。
+            let continues = self.silence_heard == heard
+                && self.silence_sent_at.is_some_and(|sent| now_us.saturating_sub(sent) <= 2 * self.silence_interval());
+            if !continues {
+                self.silence_started_at = now_us;
+            }
+            self.silence_heard = heard;
             self.silence_sent_at = Some(now_us);
             self.stats.silence_pings += 1;
             self.ping();
         }
+    }
+
+    /// 见 [`Connection::needs_fine_timer`]。握手阶段只有几个包，不用。
+    pub fn needs_fine_timer(&self, granularity_us: u64) -> bool {
+        matches!(self.phase, Phase::Established { confirmed: true, .. }) && self.connection.needs_fine_timer(granularity_us)
     }
 
     /// 下一次需要调用 `tick` 和 `poll_transmit` 的时间。
@@ -1568,6 +1842,10 @@ impl<C: Crypto> SecureConnection<C> {
                 }
                 if let Some(at) = self.silence_ping_at() {
                     consider(at);
+                }
+                // 探测发出去了还没有回音：到判死的时刻要醒来判一次（`silent_past_deadline`）。
+                if self.silence_sent_at.is_some_and(|sent| sent >= self.connection.last_heard()) {
+                    consider(self.silence_deadline(self.connection.last_heard()));
                 }
                 if let Some(at) = self.ids.next_wake() {
                     consider(at);

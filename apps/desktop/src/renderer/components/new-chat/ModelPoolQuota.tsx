@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { subscriptionQuotaOverview } from '@cindy/maker-shared/subscription-selection';
 import { Tip } from '@/components/ui/tooltip';
+import { MixedBalanceSummary, useMixedBalanceLookup } from './MixedBalance';
 import { useModelPickerAccount } from './ModelPickerAccount';
 import { useModelSourceNow, useModelSourceUsage } from './ModelSourceDetails';
 import type { SubscriptionAccountUsage } from '../../../shared/subscriptionAccounts';
@@ -26,7 +27,7 @@ export function useModelPoolQuota(providerId: string, deviceId?: string | null, 
         })),
       } } : null;
   const accounts = account?.members ?? (account?.usage ? [account] : legacyUsage ? [{ usage: legacyUsage, identity: providerId }] : []);
-  const quotaProviderId = legacy?.source === 'codex' ? 'openai' : legacy?.source === 'claude' ? 'anthropic' : providerId;
+  const quotaProviderId = account?.kind ?? (legacy?.source === 'codex' ? 'openai' : legacy?.source === 'claude' ? 'anthropic' : providerId);
   const members = accounts.map((member, index) => {
     const quota = pickerAccountWeeklyQuota(quotaProviderId, member, now);
     const status = modelAccountQuotaStatus(quotaProviderId, member.usage, now);
@@ -72,7 +73,8 @@ export function useModelPoolQuota(providerId: string, deviceId?: string | null, 
 }
 export type ModelPoolQuota = NonNullable<ReturnType<typeof useModelPoolQuota>>;
 
-export function ModelPoolQuotaDetails({ pool }: { pool: ModelPoolQuota }) {
+/** accountInTitle: the caller's title already names the only account, so its line would repeat it. */
+export function ModelPoolQuotaDetails({ pool, accountInTitle = false }: { pool: ModelPoolQuota; accountInTitle?: boolean }) {
   const { t } = useTranslation();
   return (
     <div className="space-y-2">
@@ -81,7 +83,7 @@ export function ModelPoolQuotaDetails({ pool }: { pool: ModelPoolQuota }) {
       </div>
       {pool.members.map((member, index) => (
         <div key={index}>
-          {pool.hasAccountDetails && <div>
+          {pool.hasAccountDetails && (pool.isPool || !accountInTitle) && <div>
             {member.identity} ·{' '}
             {member.remaining === null
               ? '—'
@@ -106,10 +108,14 @@ export function ModelPoolQuotaDetails({ pool }: { pool: ModelPoolQuota }) {
 }
 
 /** One overview per provider section. Opening details never changes the model or account. */
-export function ModelPoolQuotaSummary({ providerId }: { providerId: string }) {
+export function ModelPoolQuotaSummary({ providerId, sourceName }: { providerId: string; sourceName?: string }) {
   const { t } = useTranslation();
   const pool = useModelPoolQuota(providerId);
   const [open, setOpen] = useState(false);
+  // 一条路由、或有几个账号的供应商：与左栏那一格一样写成员的平均余额。
+  // 非供应商分组标题(如「推荐」)里写上简洁来源名，让用户一眼看清是谁的额度。
+  const mixed = useMixedBalanceLookup()(providerId);
+  if (mixed) return <MixedBalanceSummary balance={mixed} {...(sourceName ? { sourceName: mixed.name || sourceName } : {})} />;
   if (!pool) return null;
   const warning = pool.resetSoonCount ? t('subscriptionAccounts.quotaResetSoon') : null;
   return (
@@ -124,10 +130,11 @@ export function ModelPoolQuotaSummary({ providerId }: { providerId: string }) {
         type="button"
         data-pool-quota-summary
         aria-expanded={open}
-        aria-label={[pool.label, pool.warningLabel, warning, pool.resetDescription].filter(Boolean).join(' · ')}
+        aria-label={[sourceName, pool.label, pool.warningLabel, warning, pool.resetDescription].filter(Boolean).join(' · ')}
         onClick={() => setOpen((value) => !value)}
         className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-x-1.5 gap-y-1 rounded-full text-12 font-normal text-[var(--text-secondary)]"
       >
+        {sourceName && <span className="truncate" data-quota-source-name>{sourceName}</span>}
         <span className="tabular-nums">{pool.average === null ? pool.label : `${pool.average}%`}</span>
         {pool.warningLabel && <span data-quota-warning className={pool.warning?.kind === 'limited' ? 'text-[var(--quota-bar-crit)]' : 'text-[var(--quota-bar-warn)]'}>· {pool.warningLabel}</span>}
         {!pool.warningLabel && pool.reset && (

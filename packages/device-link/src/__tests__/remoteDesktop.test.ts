@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   isDesktopInput,
+  runningLiveScreens,
   parseRemoteDesktopRequest,
   REMOTE_DESKTOP_CHANNEL,
   isDesktopPermission,
@@ -11,6 +12,14 @@ import {
   isLiveScreenOnlyInput,
 } from "../remoteDesktop";
 import { REMOTE_INVOKE_ALLOWLIST, PUSH_FORWARD_ALLOWLIST } from "../allowlist";
+import { mergeAgentNetDeviceRow, normalizeAgentNetReportedName } from "../deviceNameMerge";
+
+it('normalizes Agent-Net hello names to the relay metadata contract', () => {
+  expect(normalizeAgentNetReportedName('x'.repeat(100))).toHaveLength(64);
+  expect(normalizeAgentNetReportedName(' \u0000\u001f ')).toBe('Cindy Host');
+  expect(normalizeAgentNetReportedName('👩‍💻'.repeat(40))).toBe('👩‍💻'.repeat(12));
+});
+import type { DeviceView } from "../protocol";
 describe("remote desktop wire boundary", () => {
   it.each([
     { op: "start", displayId: "1" },
@@ -181,6 +190,7 @@ describe("remote desktop channel requests", () => {
   it("allows only small lease-scoped control operations", () => {
     const allowed = [
       { op: "control", lease: "l", enabled: true },
+      { op: "heartbeat", lease: "l", lockOnExit: true },
       { op: "presentation", lease: "l", enabled: false },
       { op: "hostMute", lease: "l", enabled: true },
       { op: "privacyScreen", lease: "l", enabled: true },
@@ -194,7 +204,6 @@ describe("remote desktop channel requests", () => {
     for (const request of [
       { op: "capabilities" },
       { op: "start", displayId: "1" },
-      { op: "heartbeat", lease: "l" },
       { op: "offer", lease: "l", sdp: "x" },
       { op: "frame", lease: "l" },
       { op: "stop", lease: "l" },
@@ -350,4 +359,91 @@ describe("remote desktop live screens", () => {
     expect(isLiveScreenOnlyInput(touch as never)).toBe(true);
     expect(isLiveScreenOnlyInput({ kind: "text", text: "a" })).toBe(false);
   });
+});
+
+it("validates attested logical identity separately from physical screen routing", () => {
+  const screen = {
+    plugin: "helper",
+    pluginName: "Helper",
+    id: "phone",
+    name: "Phone",
+    platform: "ios",
+    state: "running",
+    taskIds: [],
+  };
+  expect(
+    runningLiveScreens({
+      screens: [{ ...screen, pluginIdentity: "_ns__acme__helper" }],
+    }),
+  ).toHaveLength(1);
+  for (const pluginIdentity of [null, 1, {}, "bad/source"])
+    expect(
+      runningLiveScreens({ screens: [{ ...screen, pluginIdentity }] }),
+    ).toEqual([]);
+  // Legacy metadata is readable by general viewers, but is not proof for plugin authorization.
+  expect(runningLiveScreens({ screens: [screen] })).toHaveLength(1);
+});
+
+it("preserves the expected source constraint on a device start", () => {
+  const screen = {
+    plugin: "helper",
+    id: "phone",
+    pluginIdentity: "_ns__acme__helper",
+  };
+  expect(
+    parseRemoteDesktopRequest({
+      op: "start",
+      displayId: "live-screen",
+      screen,
+    }),
+  ).toMatchObject({ screen });
+  expect(() =>
+    parseRemoteDesktopRequest({
+      op: "start",
+      displayId: "live-screen",
+      screen: { ...screen, pluginIdentity: 1 },
+    }),
+  ).toThrow("INVALID_REQUEST");
+});
+
+// 测试价值：经真实 mergeAgentNetDeviceRow 验证 V1/V2 合并时可选 remoteDesktopEnabled 的兼容规则：
+// V2 在线缺省时不继承离线 V1 的 false，V2 显式值优先，双在线 V2 缺省时继承在线 V1。tier: unit。
+it("merges optional remoteDesktopEnabled across V1 and V2 rows without leaking offline V1 false", () => {
+  const base = (over: Partial<DeviceView>): DeviceView => ({
+    deviceId: "peer-1",
+    name: "Peer",
+    selfName: "Peer",
+    platform: "win32",
+    appVersion: "0.1.150",
+    lastSeenAt: null,
+    online: true,
+    busy: false,
+    remoteControlEnabled: true,
+    isSelf: false,
+    ...over,
+  });
+
+  // Offline V1 false must not poison an online V2 row from an older V2 relay.
+  const onlineV2Only = mergeAgentNetDeviceRow(
+    base({ online: false, remoteControlEnabled: false, remoteDesktopEnabled: false }),
+    base({ online: true }),
+  ).device;
+  expect(onlineV2Only.online).toBe(true);
+  expect(onlineV2Only).not.toHaveProperty("remoteDesktopEnabled");
+
+  // Online V2 without flag inherits online V1 flag.
+  expect(
+    mergeAgentNetDeviceRow(
+      base({ online: true, remoteDesktopEnabled: false }),
+      base({ online: true }),
+    ).device.remoteDesktopEnabled,
+  ).toBe(false);
+
+  // Explicit V2 flag wins over V1.
+  expect(
+    mergeAgentNetDeviceRow(
+      base({ online: true, remoteDesktopEnabled: false }),
+      base({ online: true, remoteDesktopEnabled: true }),
+    ).device.remoteDesktopEnabled,
+  ).toBe(true);
 });

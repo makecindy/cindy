@@ -1,5 +1,7 @@
 {
   "permission": {
+    "install": "Installieren",
+    "installSourceUnverified": "Dieser Computer hat das Repository dieses benutzerdefinierten Marktplatzes nicht angegeben. Installieren vom Handy ist daher nicht möglich. Du kannst zuerst Cindy auf diesem Computer und dann den Marktplatz aktualisieren und den Agent es erneut versuchen lassen; hier kannst du nur ablehnen. Zum Installieren bestätige am Computer.",
     "mcpComplete": "Fertig",
     "mcpCancel": "Abbrechen",
     "mode": {
@@ -45,7 +47,7 @@
   "panel": {
     "questionUnanswered": "Unbeantwortet",
     "questionWithdrawn": "Keine Antwort mehr nötig",
-    "withdrawnDraft": "Diese Frage braucht keine Antwort mehr.\n{{reason}}\nIhr Entwurf bleibt erhalten und kann als Ergänzung gesendet werden.",
+    "withdrawnDraft": "Diese Frage braucht keine Antwort mehr.\n{{reason}}\nDein Entwurf bleibt erhalten; du kannst ihn als Ergänzung senden.",
     "sendSupplement": "Ergänzung senden",
     "readOnlyKind": "Ausstehend",
     "readOnlyTitle": "Warten auf Bestätigung auf deinem Computer",
@@ -88,11 +90,11 @@
     "submitAnswerAccessibility": "Antwort senden",
     "next": "Weiter",
     "answerRequired": "Wähle eine Antwort aus oder gib eine ein, um fortzufahren.",
-    "submit": "Absenden",
+    "submit": "Antwort senden",
     "sendAndContinue": "Senden und fortfahren",
     "closeAnswer": "Schließen",
     "planReviewTitle": "Claudes Plan prüfen",
-    "planExpand": "Plan erweitern",
+    "planExpand": "Plan aufklappen",
     "planEditHint": "Passe den Plan im Bearbeitungsmodus an",
     "planBrowseHint": "Tippe auf einen Abschnitt, um dorthin zu springen",
     "planEditToggle": "Plan bearbeiten",
@@ -113,12 +115,27 @@
     "planFeedbackSubmit": "Feedback zum Plan senden",
     "planFeedbackAccessibility": "Gib Feedback, um den Plan zu ändern",
     "validation": {
-      "required": "Füllen Sie dieses Pflichtfeld aus.",
-      "choice": "Wählen Sie eine der aufgeführten Optionen.",
-      "tooShort": "Geben Sie mindestens {{count}} Zeichen ein.",
-      "tooLong": "Geben Sie höchstens {{count}} Zeichen ein."
+      "required": "Fülle dieses Pflichtfeld aus.",
+      "choice": "Wähle eine der aufgeführten Optionen.",
+      "tooShort": "Gib mindestens {{count}} Zeichen ein.",
+      "tooLong": "Gib höchstens {{count}} Zeichen ein."
     },
-    "askRestrictedMetaCaption": "{{options}} · {{mode}}"
+    "askRestrictedMetaCaption": "{{options}} · {{mode}}",
+    "questionSkipped": "Übersprungen",
+    "answeredByCollaborator": "Von einem anderen Mitglied beantwortet",
+    "answeredByCollaboratorNamed": "Beantwortet von {{name}}",
+    "partiallyAnswered": "Teilweise beantwortet ({{answered}}/{{total}})",
+    "answerAsFollowUp": "Nachträglich beantworten",
+    "cancelFollowUp": "Abbrechen",
+    "sendFollowUp": "Antwort senden",
+    "followUpDisclaimer": "Diese Frage ist abgelaufen. Deine Antwort wird zusammen mit der ursprünglichen Frage als neue Nachricht gesendet, damit der Agent prüfen kann, ob sie noch gilt.",
+    "answeredByOwner": "Vom Eigentümer beantwortet",
+    "closeAllAsync": "Alle schließen",
+    "jumpToSourceImages": "Zugehörige Bilder anzeigen",
+    "jumpToSourceContext": "Zur ursprünglichen Frage springen",
+    "followedUpBelow": "Unten nachträglich beantwortet",
+    "followUpSending": "Antwort wird gesendet…",
+    "addFollowUp": "Weiter ergänzen"
   },
   "kinds": {
     "permission": {
@@ -134,7 +151,7 @@
       "label": "Plan"
     },
     "issue_confirm": {
-      "title": "Problem muss bestätigt werden",
+      "title": "Issue muss bestätigt werden",
       "label": "Issue"
     },
     "rename_sessions_confirm": {
@@ -242,7 +259,7 @@
     "phase": {
       "pending": "Ausstehend",
       "action_running": "In Bearbeitung…",
-      "waiting_external": "Warte auf Autorisierung…",
+      "waiting_external": "Wartet auf Autorisierung…",
       "verifying": "Wird überprüft…",
       "satisfied": "Abgeschlossen",
       "failed": "Fehlgeschlagen",
@@ -273,6 +290,7 @@
     "inlineFormActionGeneric": "Eine Einstellung auf deinem Computer eingeben"
   },
   "inputHandoff": {
+    "refreshVerification": "QR-Code aktualisieren",
     "originWarning": {
       "insecure": "Diese Seite verwendet keine sichere Verbindung. Deine Eingaben könnten von anderen mitgelesen werden.",
       "ip-address": "Diese Seite verwendet eine IP-Adresse statt einer Domain. Prüfe, ob es die erwartete Website ist.",
@@ -282,7 +300,7 @@
       "embedded-frame": "Diese Felder befinden sich auf einer anderen Website, die in die Seite eingebettet ist. Prüfe, ob die Quelle vertrauenswürdig ist."
     },
     "agentControlled": "Der Agent hat diesen Bildschirm geöffnet. Prüfe vor dem Ausfüllen, ob du dich wirklich hier anmelden möchtest.",
-    "agentPicture": "Dieser Code stammt aus einem Screenshot des Agent, daher kann Cindy den ursprünglichen Bildschirm nicht sehen oder erkennen, wann du fertig bist. Prüfe, ob er zur gewünschten Anmeldeseite führt, und wähle nach dem Scannen „An Agent zurückgeben“.",
+    "agentPicture": "Dieser Code stammt aus einem Screenshot des Agents, daher kann Cindy den ursprünglichen Bildschirm nicht sehen oder erkennen, wann du fertig bist. Prüfe, ob er zur gewünschten Anmeldeseite führt, und wähle nach dem Scannen „An Agent zurückgeben“.",
     "error": {
       "decision": "Das hat nicht geklappt. Versuch es erneut.",
       "stale": "Der Bildschirm hat sich geändert. Verwende die neueste Version.",
@@ -295,7 +313,7 @@
       "expired": "Eingabeübergabe wegen zu langer Wartezeit beendet."
     },
     "failure": {
-      "permission": "Cindy kann den Bildschirm dieses Computers nicht lesen. Erlaube Cindy den Zugriff unter „Bedienungshilfen“ in den Systemeinstellungen.",
+      "permission": "Cindy kann die Oberfläche auf diesem Mac nicht lesen. Prüfe die Steuerungsberechtigung für die laufende Cindy-App. Die Steuerungsberechtigung findest du ab macOS 27.3 unter „System & App Protection Override“, auf älteren Versionen unter „Bedienungshilfen“. Darf Cindy nur ausgewählte Apps steuern, füge auch diese App hinzu.",
       "target_gone": "Das Zielfenster wurde geschlossen.",
       "unreadable": "Dieser Bildschirm kann nicht gelesen werden. Du kannst den Schritt auf dem Host-Computer abschließen und dann an den Agent zurückgeben.",
       "action_failed": "Diese Aktion hatte keine Wirkung. Prüfe den Bildschirm und versuche es erneut.",

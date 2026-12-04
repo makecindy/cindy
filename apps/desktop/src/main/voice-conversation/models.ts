@@ -24,17 +24,22 @@ import {
 } from '../../shared/voiceConversation.js';
 import { gatewayReferenceSpeechVoices, referenceSpeechVoices } from '../../shared/speechVoices.js';
 import type { SpeechConnection } from './speech.js';
-import { openRouterSpeechBaseUrl } from './openrouter.js';
+import { openRouterSpeechBaseUrl, openRouterSpeechRequiresMp3 } from './openrouter.js';
 import { withProviderAppAttribution } from '../maker-host/provider-app-attribution.js';
+import type { XdGatewayModelInfo } from '../maker-host/active-catalog.js';
 
 export type SpeechCatalogDeps = {
   catalog: Catalog;
+  /** Optional raw Gateway `/models` snapshot for live per-minute realtime pricing. */
+  gatewayModels?: readonly XdGatewayModelInfo[];
   gatewayAllowed: boolean;
   disabled(providerId: string, modelId: string): boolean;
   visibilityOverride?(agent: AgentKind, providerId: string, modelId: string): boolean | undefined;
   gatewayConnection(): { baseUrl: string; apiKey: string };
   readKey(providerId: string, agent: AgentKind): string | null;
+  /** Status/snapshot only; never refresh while listing models or checking a live call. */
   readOAuthToken?(providerId: string, oauth: OAuthProviderDescriptor): string | null;
+  readOAuthTokenForRequest?(providerId: string, oauth: OAuthProviderDescriptor): Promise<string | null>;
 };
 type Binding = { model: VoiceConversationModel; connection: SpeechConnection | null };
 
@@ -246,6 +251,7 @@ function bindings(deps: SpeechCatalogDeps, selection?: SpeechModelSelection): Bi
           agent,
           protocol: detectedProtocol ?? undefined,
           protocolLocked: !!fixedProtocol,
+          ...(openRouterSpeechRequiresMp3(base.toString(), media.id) ? { outputFormat: 'mp3' } : {}),
           // OpenRouter's voices come from supported_voices, not vendor references.
           defaultVoice: openRouterBase
             ? '' : referenceSpeechVoices(media.id, protocol ?? undefined)[0] ?? '',
@@ -286,4 +292,20 @@ export function resolveSpeechConnection(
   )
     throw new Error('invalid_speech_speed');
   return binding.connection;
+}
+
+/** Request-only binding: refresh the selected OAuth login before exposing its Bearer.
+ * Listing and synchronous live-call guards keep using the cache-only snapshot. */
+export async function resolveSpeechConnectionForRequest(
+  deps: SpeechCatalogDeps,
+  selection: SpeechModelSelection | VoiceConversationSelection,
+): Promise<SpeechConnection> {
+  const connection = resolveSpeechConnection(deps, selection);
+  const provider = deps.catalog.providers.find(p => p.id === selection.providerId);
+  if (provider?.auth.method !== 'oauth' || !provider.auth.oauth) return connection;
+  const token = (await deps.readOAuthTokenForRequest?.(provider.id, provider.auth.oauth))?.trim();
+  if (!token) throw new Error('model_unavailable');
+  return resolveSpeechConnection({ ...deps, readOAuthToken: (id, oauth) =>
+    id === provider.id ? token : deps.readOAuthToken?.(id, oauth) ?? null,
+  }, selection);
 }

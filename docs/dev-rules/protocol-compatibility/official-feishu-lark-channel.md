@@ -13,6 +13,13 @@
   `pending` 仍要求 `connectUrl`（飞书为网页授权地址），关联码只是网页授权不可用时的兜底。
 - `query.request` 新增可选 `recipient = { scopeId, principalId }`：多个组织共用的服务（官方飞书）发出的查询
   代表哪个应用的哪个账号；带上时两项都须是非空字符串。其它服务不发，旧桌面端忽略。
+- `query.response` 的 `agents[].models[]` 新增可选 `provider`（`string | null`，2026-11-17）：提供该模型的
+  供应商展示名，飞书 `/model` 选择卡写成「供应商 / 模型」，用来区分不同供应商的同名模型。只用于展示：
+  选中后回传的仍只有模型 id。桌面端取未指定来源时默认会走的那一家
+  （`effectiveSourceIdForModel(providers, null, model, agent)`），解析不出时不带这个键。旧桌面端不发，
+  服务端只显示模型名、同名的继续按 `group` 加后缀；旧服务端的校验不拒绝未知字段，新桌面端先发不受影响。
+  其它 IM 服务不读这个字段。实现见 `apps/desktop/src/main/hook-control/modelProviderName.ts`，回归见同目录
+  `__tests__/queryResponder.test.ts` 与协议包的 `protocol-v2.test.ts`。
 - 客户端端点清单新增 `feishuHookWsUrl`（`wss:`），登记为跨区域端点：服务只在海外部署一套，
   两份区域清单都指向 `cindy.app`。服务部署并核验后，在两份正式清单同时填写并发布该字段；
   缺省或清空后，重启读取新清单会停止连接；未开启的用户不显示入口，已开启的用户保留卡片并提示
@@ -109,3 +116,11 @@ Feishu confirmed 状态及 `provider.bind.selection` 成功帧可选追加 `work
 
 多应用连接在最后一个账号解绑后，只要权威应用集合仍非空，就保留渠道启用和连接，用户可继续选择允许的 bot 关联。
 解绑仅撤回该账号；关闭整个渠道仍由用户显式关闭开关。旧单应用连接的关闭行为保持原样。
+
+## 云端 Cindy 的本机入口
+
+Node Host 沿用同一 hook 协商、快照、选机与派发规则。绑定只由本机 CLI 指定 App ID 发起，
+一次性链接只在交互终端出现，遇到替换确认自动取消。选机和解绑只使用当条连接确认的本机绑定，
+选机须等匹配回执，结果不明时重新查询。单应用协议只展示当前可确认的范围。
+没有已确认绑定也没有当次绑定请求时关闭连接，最后一条绑定解绑后也关闭。
+Device Link、自建中转和桌面设置入口沿用现有接口。

@@ -1,0 +1,194 @@
+{
+  "title": "Automatisierungen",
+  "create": "Neu",
+  "computer": "Computer",
+  "allComputers": "Alle Computer",
+  "offline": "Offline",
+  "searchPlaceholder": "Automatisierungen suchen",
+  "partialLoadError": "Automatisierungen konnten von {{devices}} nicht geladen werden.",
+  "projectManagedHint": "Wird über die Projektkonfiguration verwaltet. Bitte in der Projektdatei auf dem Computer bearbeiten.",
+  "a11y": {
+    "chooseComputer": "Nach Computer filtern",
+    "toggleSchedule": "Automatisierung {{name}} umschalten",
+    "clearSearch": "Suche löschen"
+  },
+  "filters": {
+    "all": "Alle",
+    "active": "Aktiv",
+    "paused": "Pausiert"
+  },
+  "actions": {
+    "runNow": "Jetzt ausführen",
+    "pause": "Pausieren",
+    "resume": "Fortsetzen",
+    "edit": "Bearbeiten",
+    "delete": "Löschen",
+    "cancel": "Abbrechen",
+    "retry": "Erneut versuchen",
+    "markAllRead": "Alle als gelesen markieren"
+  },
+  "delete": {
+    "title": "„{{name}}“ löschen?"
+  },
+  "empty": {
+    "noComputerTitle": "Keine Computer verbunden",
+    "noComputerCopy": "Verbinde einen Computer mit aktivierter Fernsteuerung, um dessen Automatisierungen zu verwalten.",
+    "connectComputer": "Computer verwalten",
+    "offlineTitle": "Computer sind offline",
+    "offlineCopy": "Sobald ein Computer online ist, kannst du seine Automatisierungen verwalten.",
+    "noneTitle": "Noch keine Automatisierungen",
+    "noneCopy": "Erstelle eine geplante oder manuelle Automatisierung für Aufgaben auf deinem Computer.",
+    "filteredTitle": "Keine passenden Automatisierungen",
+    "filteredCopy": "Passe Suche oder Filter an.",
+    "clearFilters": "Filter zurücksetzen"
+  },
+  "detail": {
+    "selectPrompt": "Wähle eine Automatisierung aus, um Details und Verlauf anzuzeigen.",
+    "linkedTask": "Verknüpfte Aufgabe",
+    "configuration": "Konfiguration",
+    "runs": "Letzte Ausführungen",
+    "noRuns": "Noch keine Ausführungen.",
+    "unread": "Neu",
+    "expandPrompt": "Vollständig anzeigen",
+    "collapsePrompt": "Weniger anzeigen",
+    "loadMoreRuns": "Weitere Ausführungen laden",
+    "loadConfigError": "Vollständige Konfiguration konnte nicht geladen werden. Bitte erneut versuchen."
+  },
+  "form": {
+    "createTitle": "Neue Automatisierung",
+    "editTitle": "Automatisierung bearbeiten",
+    "computer": "Computer",
+    "basics": "Details",
+    "name": "Name",
+    "namePlaceholder": "z. B. Morgendlicher PR-Check",
+    "prompt": "Anweisungen",
+    "promptPlaceholder": "Beschreibe, was diese Automatisierung tun soll",
+    "scriptModeHint": "Diese Automatisierung führt ein auf dem Computer konfiguriertes Skript aus. Anweisungen sind optional.",
+    "schedule": "Zeitplan",
+    "presets": {
+      "daily": "Täglich",
+      "weekdays": "Werktags",
+      "interval": "Intervall",
+      "manual": "Manuell",
+      "custom": "Benutzerdefiniert"
+    },
+    "time": "Uhrzeit (24h)",
+    "intervalChip": "{{count}} Min.",
+    "intervalMinutes": "Alle N Minuten",
+    "cron": "Cron-Ausdruck",
+    "timezone": "Zeitzone",
+    "manualHint": "Wird nur bei manuellem Start ausgeführt.",
+    "workspace": "Arbeitsbereich",
+    "workspaceDialogue": "Dialog",
+    "workspaceProject": "Projektordner",
+    "workingDir": "Ordnerpfad auf dem Computer",
+    "workingDirPlaceholder": "/pfad/zum/projekt",
+    "options": "Verhalten",
+    "persistentSession": "Dieselbe Aufgabe wiederverwenden",
+    "silentWhenIdle": "Still bleiben, wenn sich nichts ändert",
+    "optionsHint": "Bei Wiederverwendung bleibt der Verlauf erhalten. Der stille Modus vermeidet unnötige Hinweise.",
+    "save": "Änderungen speichern",
+    "create": "Automatisierung erstellen",
+    "saving": "Wird gespeichert…",
+    "selectComputerRequired": "Wähle zuerst einen Computer aus, der online ist.",
+    "invalidTime": "Gib eine gültige Uhrzeit im Format HH:MM ein.",
+    "selectTime": "Ausführen um",
+    "selectInterval": "Wiederholen alle",
+    "hourLabel": "{{value}} Std.",
+    "minuteLabel": "{{value}} Min.",
+    "intervalHourChip": "{{count}} Std."
+  },
+  "presentation": {
+    "delete": {
+      "noSessions": "Diese Automatisierung hat keine Aufgaben erstellt.",
+      "sessions": "Diese Automatisierung hat {{count}} Aufgabe(n) erstellt. Bestehende Aufgaben bleiben erhalten.",
+      "withInflight": "{{sessions}} {{count}} Ausführung(en) laufen noch."
+    },
+    "duration": {
+      "days": "{{count}} T.",
+      "hours": "{{count}} Std.",
+      "minutes": "{{count}} Min.",
+      "minutesSeconds": "{{minutes}} Min. {{seconds}} Sek.",
+      "seconds": "{{count}} Sek."
+    },
+    "pause": {
+      "title": "„{{name}}“ pausieren?",
+      "detail": "{{count}} Ausführung(en) laufen derzeit. Durch Pausieren werden sie gestoppt und weitere Auslösungen verhindert.",
+      "preview": "Aktive Ausführungen: {{count}}"
+    },
+    "relative": {
+      "justNow": "gerade eben",
+      "minutesAgo": "vor {{count}} Min.",
+      "hoursAgo": "vor {{count}} Std.",
+      "daysAgo": "vor {{count}} T."
+    },
+    "run": {
+      "canRestart": "Erneut ausführbar",
+      "delete": "Löschen",
+      "duration": "Dauer {{duration}}",
+      "durationUnknown": "Dauer unbekannt",
+      "markRead": "Gelesen",
+      "noSession": "Keine Aufgabe erstellt",
+      "open": "Öffnen",
+      "restart": "Erneut starten",
+      "runningFor": "Läuft seit {{duration}}",
+      "session": "Aufgabe {{id}}",
+      "unknownTime": "Unbekannte Zeit",
+      "status": {
+        "running": "Wird ausgeführt",
+        "success": "Erfolgreich",
+        "failed": "Fehlgeschlagen",
+        "aborted": "Abgebrochen",
+        "interrupted": "Unterbrochen",
+        "skipped": "Übersprungen"
+      }
+    },
+    "schedule": {
+      "dialogueWorkspace": "Dialog",
+      "every": "Alle {{duration}}",
+      "imminent": "Steht an",
+      "lastRun": "Zuletzt {{relative}}",
+      "manual": "Manuell",
+      "nextRun": "In {{duration}}",
+      "noDirectory": "Kein Ordner",
+      "once": "Einmalig",
+      "paused": "Pausiert",
+      "recurring": "Geplant",
+      "waitingFirstRun": "Wartet auf ersten Lauf",
+      "webhook": "Webhook",
+      "status": {
+        "active": "Aktiv",
+        "paused": "Pausiert",
+        "expired": "Abgeschlossen"
+      },
+      "session": {
+        "bound": "Verknüpfte Aufgabe",
+        "boundWithId": "Verknüpft mit {{id}}",
+        "fresh": "Neue Aufgabe",
+        "persistent": "Fortlaufende Aufgabe",
+        "persistentDetail": "Nutzt nach dem ersten Lauf dieselbe Aufgabe weiter",
+        "persistentWithId": "Fortlaufend {{id}}"
+      }
+    },
+    "validation": {
+      "boundSession": "Wähle eine verknüpfte Aufgabe.",
+      "cron": "Gib einen Cron-Ausdruck ein.",
+      "effort": "Aufwand muss einer der folgenden Werte sein: {{values}}.",
+      "intervalPositiveInteger": "Gib eine ganze Minutenzahl ein.",
+      "intervalUnsupported": "Wähle ein unterstütztes Minutenintervall.",
+      "name": "Gib einen Namen ein.",
+      "preRunHookTimeout": "Das Prüflimit muss eine positive Ganzzahl in Millisekunden sein.",
+      "prompt": "Gib Anweisungen ein.",
+      "templateParameter": "Gib einen Vorlagenwert ein: {{label}}",
+      "timezone": "Gib eine Zeitzone ein.",
+      "workingDir": "Gib einen Projektordnerpfad ein."
+    }
+  },
+  "syncingDevices": "{{devices}} wird synchronisiert…",
+  "loadMoreItems": "{{shown}} von {{total}} angezeigt · Mehr laden",
+  "computerStatus": {
+    "syncing": "Synchronisierung…",
+    "failed": "Laden fehlgeschlagen",
+    "count": "{{count}} Automationen"
+  }
+}

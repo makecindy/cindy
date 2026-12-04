@@ -18,6 +18,14 @@ import { SELECTION_CONTEXT_MENU_ADD_TO_CHAT_CHANNEL } from '../shared/selectionC
  */
 
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
+import {
+  SECONDARY_WINDOW_HANDOFF_RIGHT_SIDEBAR_CHANNEL,
+  SECONDARY_WINDOW_YIELD_RIGHT_SIDEBAR_CHANNEL,
+  type SecondaryWindowRightSidebarHandoffPayload,
+  type SecondaryWindowYieldRightSidebarPayload,
+} from '../shared/secondaryWindow.js';
+import { createRemoteReadBridge } from './remoteReadBridge';
+import { workerPrefsOwnerScopeKey } from './workerPrefsOwnerScope';
 
 import { createAppearanceSnapshotBridge } from './appearanceSnapshot';
 import { PROVIDER_SHARE_IPC, type ProviderShareCommand } from '../shared/providerShare';
@@ -48,6 +56,8 @@ import {
   SIDEBAR_TAB_WINDOW_CLOSE_REQUESTED_CHANNEL,
   SIDEBAR_TAB_WINDOW_PRESENTATION_READY_CHANNEL,
   SIDEBAR_TAB_WINDOW_RENDERER_READY_CHANNEL,
+  SIDEBAR_TAB_WINDOW_TEARDOWN_CHANNEL,
+  SIDEBAR_TAB_WINDOW_TEARDOWN_DONE_CHANNEL,
   SIDEBAR_TAB_WINDOW_VISIBILITY_CHANGED_CHANNEL,
 } from '../shared/sidebarTabWindow';
 import type {
@@ -117,8 +127,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return off;
   },
   preferredSystemLocale: readPreferredSystemLocale(),
+  workerPrefsOwnerScopeKey: (ownerId: string): string => workerPrefsOwnerScopeKey(ownerId),
+  setForegroundLightboxOpen: (layerId: number, open: boolean): void =>
+    ipcRenderer.send('voice-input:foreground-lightbox-state', { layerId, open }),
   windowMinimize: (): void => ipcRenderer.send('window-minimize'),
   windowMaximize: (): void => ipcRenderer.send('window-maximize'),
+  onWindowMaximizedChange: (cb: (isMaximized: boolean) => void): (() => void) =>
+    onPayload('window-maximized-change', cb),
+  getWindowMaximizedState: (): Promise<boolean> =>
+    ipcRenderer.invoke('get-window-maximized-state'),
   windowClose: (): void => ipcRenderer.send('window-close'),
   logToMain: (
     level: 'trace' | 'debug' | 'info' | 'warn' | 'error' | 'fatal',
@@ -176,8 +193,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   deviceLink: {
     getState: (): Promise<unknown> => ipcRenderer.invoke(DEVICE_LINK_INVOKE.GET_STATE),
     listDevices: (): Promise<unknown> => ipcRenderer.invoke(DEVICE_LINK_INVOKE.LIST_DEVICES),
-    invoke: (deviceId: string, channel: string, args: unknown[], scheduling?: { background?: boolean }): Promise<unknown> =>
-      ipcRenderer.invoke(DEVICE_LINK_INVOKE.INVOKE, { deviceId, channel, args, ...(scheduling ? { scheduling } : {}) }),
+    invoke: createRemoteReadBridge(ipcRenderer).invoke,
     subscribe: (deviceId: string, topics: string[]): Promise<{ ok: true }> =>
       ipcRenderer.invoke(DEVICE_LINK_INVOKE.SUBSCRIBE, { deviceId, topics }),
     unsubscribe: (deviceId: string, topics: string[]): Promise<{ ok: true }> =>
@@ -242,6 +258,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
       clear: (deviceId: string): Promise<{ ok: true }> =>
         ipcRenderer.invoke(DEVICE_LINK_INVOKE.MIRROR_CACHE_CLEAR, { deviceId }),
     },
+    offlineInboxIntents: {
+      list: (): Promise<unknown> =>
+        ipcRenderer.invoke(DEVICE_LINK_INVOKE.OFFLINE_INBOX_INTENTS_LIST),
+      upsert: (intent: unknown): Promise<unknown> =>
+        ipcRenderer.invoke(DEVICE_LINK_INVOKE.OFFLINE_INBOX_INTENTS_UPSERT, { intent }),
+      remove: (deviceId: string, sessionId: string): Promise<unknown> =>
+        ipcRenderer.invoke(DEVICE_LINK_INVOKE.OFFLINE_INBOX_INTENTS_REMOVE, { deviceId, sessionId }),
+      clearDevice: (deviceId: string): Promise<unknown> =>
+        ipcRenderer.invoke(DEVICE_LINK_INVOKE.OFFLINE_INBOX_INTENTS_CLEAR_DEVICE, { deviceId }),
+      onChanged: (cb: (payload: unknown) => void): (() => void) =>
+        onPayload(DEVICE_LINK_PUSH.OFFLINE_INBOX_INTENTS_CHANGED, cb),
+    },
   },
 
   // Right-sidebar plugin capabilities. These are intentionally limited to the
@@ -296,6 +324,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
   openExternal: (url: string): Promise<unknown> => ipcRenderer.invoke('shell:open-external', url),
   openFileInBrowser: (pathOrUrl: string): Promise<unknown> => ipcRenderer.invoke('shell:open-file-in-browser', pathOrUrl),
   openPath: (pathOrUrl: string) => invokeOpenPath(ipcRenderer.invoke.bind(ipcRenderer), pathOrUrl),
+  openSystemPreview: (filePath: string): Promise<boolean> =>
+    ipcRenderer.invoke('file:system-preview', filePath),
+  getFileThumbnail: (params: { path: string; size: number; revalidate?: boolean }): Promise<{
+    dataUrl: string | null; byteSize: number;
+  } | null> => ipcRenderer.invoke('file:thumbnail', params),
   showItemInFolder: (params: unknown): Promise<unknown> => ipcRenderer.invoke('shell:show-item-in-folder', params),
   copyPngToClipboard: (params: CopyPngToClipboardParams): Promise<void> =>
     ipcRenderer.invoke(COPY_PNG_TO_CLIPBOARD_CHANNEL, params),
@@ -331,8 +364,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
       onPayload('ghosts:model-picker:request', cb),
     onModelPickerDismissed: (cb: (payload: { requestId: string }) => void) =>
       onPayload('ghosts:model-picker:dismissed', cb),
-    resolveModelPicker: (requestId: string, route: import('../shared/pluginModelPicker').PluginModelPickerRoute | null) =>
-      ipcRenderer.invoke('ghosts:model-picker:resolve', { requestId, route }),
+    resolveModelPicker: (
+      requestId: string,
+      route: import('../shared/pluginModelPicker').PluginModelPickerRoute | null,
+      options?: { cleared?: true },
+    ) =>
+      ipcRenderer.invoke('ghosts:model-picker:resolve', {
+        requestId,
+        route,
+        ...(options?.cleared ? { cleared: true } : {}),
+      }),
     listSync: (): { ghosts: unknown[] } => ipcRenderer.sendSync('ghosts:list'),
     reload: (id: string): Promise<{ state: string }> => ipcRenderer.invoke('ghosts:reload', id),
     openRetirement: (id: string): Promise<{ ok: true }> =>
@@ -351,6 +392,24 @@ contextBridge.exposeInMainWorld('electronAPI', {
       : instanceId === undefined
         ? ipcRenderer.invoke('ghosts:resolve-panel-media', uri, purpose)
         : ipcRenderer.invoke('ghosts:resolve-panel-media', uri, purpose, instanceId),
+    acquirePanelSlot: (
+      instanceKey: string,
+      requestId?: string,
+      scope?: string,
+    ): Promise<{ acquired: boolean; token: string | null }> =>
+      scope !== undefined
+        ? ipcRenderer.invoke('ghosts:acquire-panel-slot', instanceKey, requestId, scope)
+        : requestId === undefined
+          ? ipcRenderer.invoke('ghosts:acquire-panel-slot', instanceKey)
+          : ipcRenderer.invoke('ghosts:acquire-panel-slot', instanceKey, requestId),
+    releasePanelSlot: (
+      instanceKey: string,
+      token: string,
+      scope?: string,
+    ): Promise<{ released: boolean }> =>
+      scope === undefined
+        ? ipcRenderer.invoke('ghosts:release-panel-slot', instanceKey, token)
+        : ipcRenderer.invoke('ghosts:release-panel-slot', instanceKey, token, scope),
     runtimeStates: (): Promise<{ states: Record<string, string> }> =>
       ipcRenderer.invoke('ghosts:runtime-states'),
     onChanged: (cb: (payload: unknown) => void): (() => void) => onPayload('ghosts:changed', cb),
@@ -407,6 +466,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ): (() => void) => onPayload(RSB_WINDOW_COMMAND_CHANNEL, cb),
     onTabHandoff: (cb: (handoff: RsbWindowTabHandoff) => void): (() => void) =>
       onPayload(RSB_WINDOW_TAB_HANDOFF_CHANNEL, cb),
+    onYieldToSecondaryWindow: (cb: (payload: SecondaryWindowYieldRightSidebarPayload) => void) =>
+      onPayload(SECONDARY_WINDOW_YIELD_RIGHT_SIDEBAR_CHANNEL, cb),
+    handoffToSecondaryWindow: (payload: SecondaryWindowRightSidebarHandoffPayload): Promise<boolean> =>
+      ipcRenderer.invoke(SECONDARY_WINDOW_HANDOFF_RIGHT_SIDEBAR_CHANNEL, payload),
     sendCommand: (request: unknown): Promise<string> =>
       ipcRenderer.invoke('maker:rsb-window:send-command', request),
     /** 闅愯棌/鏄剧ず鏃堕€氱煡瀛愮獥鍙ｅ埛鏂?context + 閲嶇疆鐬椂浜や簰鎬併€?*/
@@ -447,6 +510,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke(SIDEBAR_TAB_WINDOW_ADOPT_TAB_CHANNEL, request),
     onCloseRequested: (cb: () => void): (() => void) =>
       onPayload(SIDEBAR_TAB_WINDOW_CLOSE_REQUESTED_CHANNEL, cb),
+    onTeardown: (cb: () => void): (() => void) =>
+      onPayload(SIDEBAR_TAB_WINDOW_TEARDOWN_CHANNEL, cb),
+    teardownDone: (): Promise<void> =>
+      ipcRenderer.invoke(SIDEBAR_TAB_WINDOW_TEARDOWN_DONE_CHANNEL),
     onVisibilityChanged: (cb: (payload: { visible: boolean }) => void): (() => void) =>
       onPayload(SIDEBAR_TAB_WINDOW_VISIBILITY_CHANGED_CHANNEL, cb),
     onLocaleChanged: (cb: (locale: SupportedLocale) => void): (() => void) =>
@@ -480,6 +547,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // 鈹€鈹€ RSB browser bridge(WebView 鎵胯浇) 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
 
   rsbBrowserBridge: {
+    reportPreviewOpener: (input: import('../shared/rsbBrowserBridge').RsbFilePreviewReportPayload): Promise<unknown> =>
+      ipcRenderer.invoke('rsb-browser-bridge:report-file-preview-opener', input),
     report: (input: {
       sessionId: string;
       tabId: string;
@@ -710,7 +779,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Only read operations required by the model selector; sharing/group management stays in the main UI.
   providerShare: {
     command: (command: ProviderShareCommand) => {
-      if (!['received', 'received-snapshot', 'quota-account'].includes(command.action) &&
+      if (!['received', 'received-snapshot', 'retry-model-catalog', 'quota-account'].includes(command.action) &&
           !(command.action === 'insights' && command.includeUsage === false))
         return Promise.reject(new Error('Unsupported model catalog operation'));
       return ipcRenderer.invoke(PROVIDER_SHARE_IPC.COMMAND, command);

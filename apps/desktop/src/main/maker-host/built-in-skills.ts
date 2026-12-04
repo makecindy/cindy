@@ -11,6 +11,7 @@ import {
   CINDY_SKILL_CREATOR_NAME,
   CINDY_BUILT_IN_SKILL_NAMES,
   CINDY_PLUGIN_CREATOR_NAME,
+  CINDY_THEME_CREATOR_NAME,
 } from '../../shared/cindyBuiltInSkills';
 import { withSkillMutation } from '../skillhub/sharedMutationLease';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile';
@@ -29,10 +30,11 @@ const BUILT_IN_SKILL_MUTATION_WAIT_MS = 5_000;
  * The version is this base plus the number of record files shipped in
  * `<bundled root>/_versions/`, see readBuiltInSkillsBundleVersion.
  */
-export const BUILT_IN_SKILLS_BUNDLE_VERSION_BASE = 107;
+export const BUILT_IN_SKILLS_BUNDLE_VERSION_BASE = 108;
 /** Directory beside the bundled Skills holding one record file per bundle change. */
 export const BUILT_IN_SKILLS_VERSION_RECORDS_DIRECTORY = '_versions';
 const PLUGIN_CREATOR_FIRST_BUNDLE_VERSION = 13;
+const THEME_CREATOR_FIRST_BUNDLE_VERSION = 113;
 
 export interface BuiltInSkillDescriptor {
   name: string;
@@ -57,6 +59,12 @@ export interface PrepareBuiltInSkillsResult {
   projectionSafe: boolean;
   changed: boolean;
   warnings: string[];
+  /**
+   * Subset of `warnings` describing stable state that retrying cannot clear (for example,
+   * preserving a verified newer installed bundle on an older build). Callers may cache past
+   * them and report each distinct set once instead of on every run.
+   */
+  persistentWarnings: string[];
 }
 
 export interface RefreshBuiltInClaudeSkillLinksOptions {
@@ -100,14 +108,16 @@ interface PublishedMaterializationManifest extends MaterializationManifest {
   activeBundle: string;
 }
 
-/** A pre-creator release legitimately contains only the two older Skills. */
+/** Releases before each creator legitimately omit that Skill. */
 function committedSkillDescriptors(
   descriptors: BuiltInSkillDescriptor[],
   manifest: MaterializationManifest,
 ): BuiltInSkillDescriptor[] {
   return descriptors.filter((descriptor) => !(
-    descriptor.name === CINDY_PLUGIN_CREATOR_NAME
-    && manifest.bundleVersion < PLUGIN_CREATOR_FIRST_BUNDLE_VERSION
+    (descriptor.name === CINDY_PLUGIN_CREATOR_NAME
+      && manifest.bundleVersion < PLUGIN_CREATOR_FIRST_BUNDLE_VERSION
+      || descriptor.name === CINDY_THEME_CREATOR_NAME
+      && manifest.bundleVersion < THEME_CREATOR_FIRST_BUNDLE_VERSION)
     && !Object.prototype.hasOwnProperty.call(manifest.fingerprints, descriptor.name)
   ));
 }
@@ -144,7 +154,65 @@ export function builtInSkillDescriptors(
   }
 }
 
-/** List discovery yields during full content verification, without caching trust. */
+const VERIFIED_BUILT_IN_STAMPS_MAX = 8;
+const VERIFIED_BUILT_IN_STAMPS_TTL_MS = 5 * 60_000;
+
+interface VerifiedBuiltInBundleStamps {
+  raw: string;
+  target: string;
+  realTarget: string;
+  targetDev: number;
+  targetIno: number;
+  entries: Map<string, fs.BigIntStats>;
+  until: number;
+}
+
+/**
+ * Bounded per-root table of metadata stamps from the last full SHA-256 verification.
+ * Subsequent async reads re-verify the manifest, active symlink, and EVERY directory/file
+ * `(dev, ino, mode, size, mtimeNs, ctimeNs)` asynchronously via `fsp.lstat`; any mismatch
+ * invalidates the entry and falls back to full content hashing.
+ */
+const verifiedBuiltInBundleStamps = new Map<string, VerifiedBuiltInBundleStamps>();
+
+function sameBigIntStat(before: fs.BigIntStats, after: fs.BigIntStats): boolean {
+  return before.dev === after.dev
+    && before.ino === after.ino
+    && before.mode === after.mode
+    && before.size === after.size
+    && before.mtimeNs === after.mtimeNs
+    && before.ctimeNs === after.ctimeNs;
+}
+
+async function verifyCachedBundleStampsAsync(entries: ReadonlyMap<string, fs.BigIntStats>): Promise<boolean> {
+  const pairs = [...entries.entries()];
+  const workerCount = Math.min(4, pairs.length);
+  if (workerCount === 0) return false;
+  let nextIndex = 0;
+  let valid = true;
+  const worker = async (): Promise<void> => {
+    while (valid) {
+      const index = nextIndex;
+      nextIndex += 1;
+      if (index >= pairs.length) return;
+      const [entry, before] = pairs[index]!;
+      try {
+        const after = await fsp.lstat(entry, { bigint: true });
+        if (!sameBigIntStat(before, after)) {
+          valid = false;
+          return;
+        }
+      } catch {
+        valid = false;
+        return;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  return valid;
+}
+
+/** List discovery yields during full content verification, without trusting unverified paths. */
 export async function builtInSkillDescriptorsAsync(
   userDataDir: string,
   appDataDir?: string,
@@ -152,13 +220,52 @@ export async function builtInSkillDescriptorsAsync(
   try {
     const snapshot = readBuiltInSkillSnapshot(userDataDir, appDataDir);
     if (!snapshot) return [];
+    const cacheKey = `${snapshot.realTarget}\0${userDataDir}`;
+    const cached = verifiedBuiltInBundleStamps.get(cacheKey);
+    if (
+      cached
+      && Date.now() < cached.until
+      && cached.raw === snapshot.raw
+      && cached.target === snapshot.target
+      && cached.realTarget === snapshot.realTarget
+      && cached.targetDev === snapshot.targetStat.dev
+      && cached.targetIno === snapshot.targetStat.ino
+    ) {
+      if (await verifyCachedBundleStampsAsync(cached.entries)) {
+        const current = readBuiltInSkillSnapshot(userDataDir, appDataDir);
+        if (
+          current
+          && current.raw === snapshot.raw
+          && current.target === snapshot.target
+          && current.realTarget === snapshot.realTarget
+          && current.targetStat.dev === snapshot.targetStat.dev
+          && current.targetStat.ino === snapshot.targetStat.ino
+        ) {
+          // Refresh LRU position.
+          verifiedBuiltInBundleStamps.delete(cacheKey);
+          verifiedBuiltInBundleStamps.set(cacheKey, cached);
+          return snapshot.descriptors;
+        }
+      }
+      verifiedBuiltInBundleStamps.delete(cacheKey);
+    }
+
     const entries = new Map<string, fs.BigIntStats>();
-    for (const descriptor of snapshot.descriptors) {
-      // Pin reads to the version selected before yielding, not a moving .active link.
-      const directory = path.join(snapshot.target, descriptor.name);
-      if (!(await fsp.lstat(directory)).isDirectory()) return [];
-      if (await hashDirectory(directory, entries) !== snapshot.manifest.fingerprints[descriptor.name]) return [];
-      if (!(await fsp.lstat(path.join(directory, 'SKILL.md'))).isFile()) return [];
+    // Independent Skills can yield together; keep file hashing within each
+    // directory ordered and cap I/O at four lanes.
+    for (let offset = 0; offset < snapshot.descriptors.length; offset += 4) {
+      const verified = await Promise.all(snapshot.descriptors.slice(offset, offset + 4).map(async descriptor => {
+        try {
+          // Pin reads to the version selected before yielding, not a moving .active link.
+          const directory = path.join(snapshot.target, descriptor.name);
+          if (!(await fsp.lstat(directory)).isDirectory()) return false;
+          if (await hashDirectory(directory, entries) !== snapshot.manifest.fingerprints[descriptor.name]) return false;
+          return (await fsp.lstat(path.join(directory, 'SKILL.md'))).isFile();
+        } catch {
+          return false;
+        }
+      }));
+      if (verified.some(valid => !valid)) return [];
     }
     const current = readBuiltInSkillSnapshot(userDataDir, appDataDir);
     if (!current || current.raw !== snapshot.raw || current.target !== snapshot.target
@@ -171,9 +278,20 @@ export async function builtInSkillDescriptorsAsync(
     // same-size writes even when a writer restores the original mtime.
     for (const [entry, before] of entries) {
       const after = fs.lstatSync(entry, { bigint: true });
-      if (before.dev !== after.dev || before.ino !== after.ino || before.mode !== after.mode
-        || before.size !== after.size || before.mtimeNs !== after.mtimeNs
-        || before.ctimeNs !== after.ctimeNs) return [];
+      if (!sameBigIntStat(before, after)) return [];
+    }
+    verifiedBuiltInBundleStamps.delete(cacheKey);
+    verifiedBuiltInBundleStamps.set(cacheKey, {
+      raw: snapshot.raw,
+      target: snapshot.target,
+      realTarget: snapshot.realTarget,
+      targetDev: snapshot.targetStat.dev,
+      targetIno: snapshot.targetStat.ino,
+      entries,
+      until: Date.now() + VERIFIED_BUILT_IN_STAMPS_TTL_MS,
+    });
+    while (verifiedBuiltInBundleStamps.size > VERIFIED_BUILT_IN_STAMPS_MAX) {
+      verifiedBuiltInBundleStamps.delete(verifiedBuiltInBundleStamps.keys().next().value!);
     }
     return snapshot.descriptors;
   } catch {
@@ -189,7 +307,8 @@ function readBuiltInSkillSnapshot(userDataDir: string, appDataDir?: string) {
   // existence, including after preparation failed or another process changed it.
   try {
     const raw = readAtomicFileSync(path.join(root, MANIFEST_FILE));
-    const manifest = raw === null ? null : parseManifest(raw);
+    if (raw === null) return null;
+    const manifest = parseManifest(raw);
     if (manifest?.schemaVersion !== 3 || !manifest.activeBundle) return null;
     const active = path.join(root, ACTIVE_BUNDLE_LINK);
     const target = activeBundleTarget(root, manifest.activeBundle);
@@ -321,6 +440,22 @@ async function hashDirectory(root: string, observed?: Map<string, fs.BigIntStats
   };
   await visit(root);
   return hash.digest('hex');
+}
+
+/** Finish a verification phase before any recovery/publication can mutate it. */
+async function readSkillFingerprints(
+  descriptors: readonly BuiltInSkillDescriptor[],
+): Promise<Map<string, string | null>> {
+  const fingerprints = new Map<string, string | null>();
+  for (let offset = 0; offset < descriptors.length; offset += 4) {
+    const batch = descriptors.slice(offset, offset + 4);
+    const results = await Promise.all(batch.map(descriptor =>
+      hashDirectory(descriptor.absolutePath).catch(() => null)));
+    for (let index = 0; index < batch.length; index++) {
+      fingerprints.set(batch[index]!.name, results[index]!);
+    }
+  }
+  return fingerprints;
 }
 
 function emptyManifest(): MaterializationManifest {
@@ -769,6 +904,11 @@ function realPathOrNormalized(value: string): string {
   catch { return normalizeForCompare(value); }
 }
 
+async function realPathOrNormalizedAsync(value: string): Promise<string> {
+  try { return normalizeForCompare(await fsp.realpath(value)); }
+  catch { return normalizeForCompare(value); }
+}
+
 function builtInCommandName(skill: AgentSkillCommand): string {
   return skill.name.startsWith('cindy:') && skill.runtimeCommandName === skill.name
     ? skill.name.slice('cindy:'.length)
@@ -795,6 +935,73 @@ export function markCindyBuiltInAgentSkills(
   });
 }
 
+const BUILT_IN_IO_CONCURRENCY = 4;
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  const workerCount = Math.min(Math.max(1, limit), items.length);
+  let nextIndex = 0;
+  const worker = async (): Promise<void> => {
+    while (true) {
+      const index = nextIndex;
+      nextIndex += 1;
+      if (index >= items.length) return;
+      results[index] = await fn(items[index]!, index);
+    }
+  };
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  return results;
+}
+
+/** Async built-in attestation for IPC paths to avoid synchronous realpath calls on the main loop. */
+export async function markCindyBuiltInAgentSkillsAsync(
+  skills: readonly AgentSkillCommand[],
+  descriptors: readonly BuiltInSkillDescriptor[],
+): Promise<AgentSkillCommand[]> {
+  if (skills.length === 0) return [];
+  const trustedEntries = await mapWithConcurrency(
+    descriptors,
+    BUILT_IN_IO_CONCURRENCY,
+    async (descriptor) => [
+      descriptor.name,
+      await realPathOrNormalizedAsync(path.join(descriptor.absolutePath, 'SKILL.md')),
+    ] as const,
+  );
+  const trustedSkillFiles = new Map<string, string>(trustedEntries);
+  const candidatePaths = new Set<string>();
+  for (const skill of skills) {
+    if (skill.path && trustedSkillFiles.has(builtInCommandName(skill))) {
+      candidatePaths.add(skill.path);
+    }
+  }
+  const resolvedByPath = new Map<string, string>();
+  if (candidatePaths.size > 0) {
+    const entries = await mapWithConcurrency(
+      [...candidatePaths],
+      BUILT_IN_IO_CONCURRENCY,
+      async (skillPath) => [
+        skillPath,
+        await realPathOrNormalizedAsync(skillPath),
+      ] as const,
+    );
+    for (const [skillPath, resolved] of entries) resolvedByPath.set(skillPath, resolved);
+  }
+  return skills.map((skill) => {
+    const trustedPath = trustedSkillFiles.get(builtInCommandName(skill));
+    const builtIn = Boolean(skill.path && trustedPath && resolvedByPath.get(skill.path) === trustedPath);
+    if (builtIn) return { ...skill, builtIn: true };
+    if (skill.builtIn === undefined) return skill;
+    const rest = { ...skill };
+    delete rest.builtIn;
+    return rest;
+  });
+}
+
 /** Mark trusted Cindy entries, then apply the live activation override to those entries only. */
 export function activeCindyBuiltInAgentSkills(
   skills: readonly AgentSkillCommand[],
@@ -803,6 +1010,21 @@ export function activeCindyBuiltInAgentSkills(
 ): AgentSkillCommand[] {
   const descriptorsByName = new Map(descriptors.map((descriptor) => [descriptor.name, descriptor]));
   return markCindyBuiltInAgentSkills(skills, descriptors).filter((skill) => {
+    if (skill.builtIn !== true) return true;
+    const descriptor = descriptorsByName.get(builtInCommandName(skill));
+    return descriptor ? isEnabled(descriptor.absolutePath) : false;
+  });
+}
+
+/** Async variant of `activeCindyBuiltInAgentSkills` for IPC listing paths. */
+export async function activeCindyBuiltInAgentSkillsAsync(
+  skills: readonly AgentSkillCommand[],
+  descriptors: readonly BuiltInSkillDescriptor[],
+  isEnabled: (source: string) => boolean,
+): Promise<AgentSkillCommand[]> {
+  const descriptorsByName = new Map(descriptors.map((descriptor) => [descriptor.name, descriptor]));
+  const marked = await markCindyBuiltInAgentSkillsAsync(skills, descriptors);
+  return marked.filter((skill) => {
     if (skill.builtIn !== true) return true;
     const descriptor = descriptorsByName.get(builtInCommandName(skill));
     return descriptor ? isEnabled(descriptor.absolutePath) : false;
@@ -852,6 +1074,20 @@ export async function refreshBuiltInClaudeSkillLinks(
   };
 }
 
+/** Remove a legacy directory symlink or Windows junction only while its target matches `expectedTarget`. */
+async function unlinkBuiltInDirectoryLink(linkPath: string, expectedTarget: string): Promise<void> {
+  if (await fsp.readlink(linkPath) !== expectedTarget) return;
+  try {
+    await fsp.unlink(linkPath);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (process.platform !== 'win32' || (code !== 'EPERM' && code !== 'EISDIR')) throw err;
+    const current = await fsp.lstat(linkPath);
+    if (!current.isSymbolicLink() || await fsp.readlink(linkPath) !== expectedTarget) throw err;
+    await fsp.rmdir(linkPath);
+  }
+}
+
 /** Remove only old Cindy-owned links, inspecting fanout before its source. */
 export async function migrateBuiltInGlobalSkillLinks(options: {
   userDataDir: string; appDataDir?: string; homeDir?: string;
@@ -869,7 +1105,7 @@ export async function migrateBuiltInGlobalSkillLinks(options: {
         const before = await fsp.readlink(entry);
         if (!await isCindyManagedSystemSkillTarget(entry, descriptor, options.userDataDir, options.appDataDir,
           sharedManaged ? [shared] : [])) continue;
-        if (await fsp.readlink(entry) === before) await fsp.unlink(entry);
+        await unlinkBuiltInDirectoryLink(entry, before);
       } catch (error) {
         if (!['ENOENT', 'EINVAL'].includes((error as NodeJS.ErrnoException).code ?? '')) warnings.push(String(error));
       }
@@ -1079,6 +1315,7 @@ export async function prepareBuiltInSkills(
     ? sharedBuiltInSkillsRoot(options.appDataDir)
     : builtInSkillsRoot(options.userDataDir);
   const warnings: string[] = [];
+  const persistentWarnings: string[] = [];
   let changed = false;
   let projectionSafe = false;
   const bundleVersion = options.bundleVersion ?? await readBuiltInSkillsBundleVersion(options.bundledRoot);
@@ -1132,14 +1369,9 @@ export async function prepareBuiltInSkills(
         activeBundleTarget(root, committedBundle),
         options.userDataDir,
       ), manifest);
-      committedBundleVerified = true;
-      for (const descriptor of committedDescriptors) {
-        const installed = await hashDirectory(descriptor.absolutePath).catch(() => null);
-        if (installed !== manifest.fingerprints[descriptor.name]) {
-          committedBundleVerified = false;
-          break;
-        }
-      }
+      const committedFingerprints = await readSkillFingerprints(committedDescriptors);
+      committedBundleVerified = committedDescriptors.every(descriptor =>
+        committedFingerprints.get(descriptor.name) === manifest.fingerprints[descriptor.name]);
       if (committedBundleVerified) {
         try {
           changed = await switchActiveBundle(
@@ -1158,13 +1390,9 @@ export async function prepareBuiltInSkills(
       }
       descriptors = stableDescriptors;
     }
-    const installedFingerprints = new Map<string, string | null>();
-    for (const descriptor of descriptors) {
-      installedFingerprints.set(
-        descriptor.name,
-        await hashDirectory(descriptor.absolutePath).catch(() => null),
-      );
-    }
+    // Re-read after pointer recovery: committed bytes and the active projection
+    // are separate facts, even when they normally resolve to the same directory.
+    const installedFingerprints = await readSkillFingerprints(descriptors);
     const existingDescriptors = committedSkillDescriptors(descriptors, manifest);
     projectionSafe = !isEmptyManifest(manifest) && committedBundleVerified && existingDescriptors.every((descriptor) => (
       typeof manifest.fingerprints[descriptor.name] === 'string'
@@ -1200,9 +1428,11 @@ export async function prepareBuiltInSkills(
     }
     const newerBundleIsInstalled = manifest.bundleVersion > bundleVersion;
     if (newerBundleIsInstalled) {
-      warnings.push(
-        `kept built-in Skill bundle ${manifest.bundleVersion}; this build only carries older bundle ${bundleVersion}`,
-      );
+      const warning =
+        `kept built-in Skill bundle ${manifest.bundleVersion}; this build only carries older bundle ${bundleVersion}`;
+      warnings.push(warning);
+      // Only treat the kept newer bundle as stable state when its projections were verified.
+      if (projectionSafe) persistentWarnings.push(warning);
       return true;
     }
 
@@ -1212,30 +1442,39 @@ export async function prepareBuiltInSkills(
       fingerprint: string;
       installedFingerprint: string | null;
     }> = [];
-    for (const descriptor of descriptors) {
-      const source = path.join(options.bundledRoot, descriptor.name);
-      try {
-        if (!(await fsp.stat(path.join(source, 'SKILL.md')).catch(() => null))?.isFile()) {
-          throw new Error(`bundled Skill is missing SKILL.md: ${source}`);
+    // Only source reads overlap. Drain every lane and preserve descriptor order
+    // before any materialization or publication, including when a read fails.
+    for (let offset = 0; offset < descriptors.length; offset += 4) {
+      const outcomes = await Promise.all(descriptors.slice(offset, offset + 4).map(async (descriptor): Promise<
+        { plan: (typeof plans)[number] } | { warning: string }
+      > => {
+        const source = path.join(options.bundledRoot, descriptor.name);
+        try {
+          if (!(await fsp.stat(path.join(source, 'SKILL.md')).catch(() => null))?.isFile()) {
+            throw new Error(`bundled Skill is missing SKILL.md: ${source}`);
+          }
+          const fingerprint = await hashDirectory(source);
+          const installedFingerprint = installedFingerprints.get(descriptor.name) ?? null;
+          const recordedFingerprint = manifest.fingerprints[descriptor.name];
+          const sameVersionConflict =
+            manifest.bundleVersion === bundleVersion &&
+            recordedFingerprint !== undefined &&
+            recordedFingerprint !== fingerprint;
+          if (sameVersionConflict) {
+            return { warning:
+              `kept built-in Skill ${descriptor.name} because bundle version ${bundleVersion} was reused for different bytes`,
+            };
+          }
+          return { plan: { descriptor, source, fingerprint, installedFingerprint } };
+        } catch (error) {
+          return { warning:
+            `could not materialize built-in Skill ${descriptor.name}: ${error instanceof Error ? error.message : String(error)}`,
+          };
         }
-        const fingerprint = await hashDirectory(source);
-        const installedFingerprint = installedFingerprints.get(descriptor.name) ?? null;
-        const recordedFingerprint = manifest.fingerprints[descriptor.name];
-        const sameVersionConflict =
-          manifest.bundleVersion === bundleVersion &&
-          recordedFingerprint !== undefined &&
-          recordedFingerprint !== fingerprint;
-        if (sameVersionConflict) {
-          warnings.push(
-            `kept built-in Skill ${descriptor.name} because bundle version ${bundleVersion} was reused for different bytes`,
-          );
-          continue;
-        }
-        plans.push({ descriptor, source, fingerprint, installedFingerprint });
-      } catch (error) {
-        warnings.push(
-          `could not materialize built-in Skill ${descriptor.name}: ${error instanceof Error ? error.message : String(error)}`,
-        );
+      }));
+      for (const outcome of outcomes) {
+        if ('plan' in outcome) plans.push(outcome.plan);
+        else warnings.push(outcome.warning);
       }
     }
 
@@ -1338,5 +1577,6 @@ export async function prepareBuiltInSkills(
     projectionSafe,
     changed,
     warnings,
+    persistentWarnings,
   };
 }

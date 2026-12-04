@@ -6,8 +6,9 @@
  * 分享来的读收到的分享 + `share:<id>` 的目录(新版分享者带上本账号在那台正在运行的任务数 `guestRunning`)。
  * 目录短时缓存，避免设置页刷新与连续分配时反复读远端。
  */
-import type { ProviderView } from '@cindy/model-providers';
+import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import { readProviderRunningTurns, readProviderShareGuestRunning, type ProviderMetadataContinuity, type ProviderShareReceived } from '@cindy/device-link';
+import { resolveRemoteProviderRoute } from '../remote-agent/controller/deviceCatalog.js';
 
 import {
   PROVIDER_SHARE_AGENT_DEVICE_PREFIX,
@@ -23,9 +24,10 @@ import {
 } from '../../shared/providerGroup.js';
 import type { DeviceLinkDeviceView } from '../../shared/deviceLinkIpc.js';
 import type { ClaudeSubscriptionUsageSnapshot } from '../../shared/claudeSubscriptionUsage.js';
-import { providerWeeklyQuotaSource } from '../../shared/providerQuotaSource.js';
+import { providerUsageReaderSource } from '../../shared/providerQuotaSource.js';
 import { isSameProvider } from './matching.js';
-import type { ProviderGroupCodexUsageSnapshot } from './usage.js';
+import type { PluginEngineView } from '../../shared/pluginEngines.js';
+import type { ProviderGroupCodexUsageSnapshot, ProviderGroupShareQuotaSnapshot, ProviderGroupUsageInvalidation } from './usage.js';
 
 export interface ProviderGroupDirectoryDeps {
   /** 本机供应商(含未连接 / 停用的，便于给出原因)。 */
@@ -39,8 +41,17 @@ export interface ProviderGroupDirectoryDeps {
   /** Rich read used by new-task assignment: separates a stale continuity reply from a live directory. */
   readDeviceProviderCatalog?(agentDeviceId: string, options?: { live: true }):
     Promise<{ views: ProviderView[]; stale: boolean; remainingMs?: number }>;
-  listReceivedShares(): readonly ProviderShareReceived[];
+  /** Live plugin engine catalog read for probing remote `acp` plugin engines (own computer or share). */
+  readDevicePluginEngines?(agentDeviceId: string, options?: { live: true }): Promise<PluginEngineView[]>;
+  listReceivedShares(options?: { retainUnavailable?: true }): readonly ProviderShareReceived[];
   isMobilePlatform(platform: string | null): boolean;
+  /** Captures the owner and service endpoint for the entire add-computer query. */
+  captureCandidateScope?(): () => boolean;
+  /** The add-computer list left this computer out because its directory could not be read. */
+  onCandidateReadFailed?(agentDeviceId: string, error: unknown): void;
+  /** Captures the user's link-close generation; the returned check is false once that link was closed
+   *  (or when a live retry should not be tried for this target at all). */
+  captureLinkCloseEpoch?(agentDeviceId: string): () => boolean;
   /** 本机这个供应商正在运行一轮的任务数(localLoad.ts)；不提供或读不到时为 null。 */
   localRunning?(providerId: string): Promise<number | null>;
   /** Same-account subscription snapshots only; absence/failure keeps the member usable. */
@@ -48,7 +59,12 @@ export interface ProviderGroupDirectoryDeps {
   readCodexUsage?(member: ProviderGroupMember): Promise<ProviderGroupCodexUsageSnapshot | null>;
   /** At the quick-pick deadline, include completed sources without waiting for a pending sibling. */
   peekCodexUsage?(member: ProviderGroupMember): ProviderGroupCodexUsageSnapshot | null;
-  invalidateUsage?(): void;
+  /**
+   * 分享来的电脑：分享者开放「允许查看剩余额度」时经该分享自己的授权读到的额度(provider-groups.md §5「分享边界」)。
+   * 未开放、读不到、超时为 null，按读不到用量处理。
+   */
+  readShareQuota?(member: ProviderGroupMember): Promise<ProviderGroupShareQuotaSnapshot | null>;
+  invalidateUsage?(scope?: ProviderGroupUsageInvalidation): void;
   now(): number;
   /** Monotonic clock paired with now() for bounded budgets and cache deadlines. */
   mono?(): number;
@@ -85,6 +101,8 @@ export interface ResolvedProviderGroupMember {
   /** Internal only: never included in the group wire projection or shared with guests. */
   claudeUsage?: ClaudeSubscriptionUsageSnapshot | null;
   codexUsage?: ProviderGroupCodexUsageSnapshot | null;
+  /** Internal only, like the snapshots above: guests and the group wire view never receive it. */
+  shareQuota?: ProviderGroupShareQuotaSnapshot | null;
   /**
    * 选电脑时到点还没读完(那台慢或不响应)：这次按不能用算，不代表读到了离线；读取照常在后台完成、留在缓存里。
    */
@@ -92,6 +110,8 @@ export interface ResolvedProviderGroupMember {
 }
 
 export interface ResolveMembersOptions {
+  /** Read base availability before fetching optional quota for the settings row. */
+  skipUsage?: boolean;
   /**
    * 最多等多久：到点已经有一台 `enough` 的电脑就不再等其余的(没读完的标 `pending`)；一台都还没有时照旧等全部读完。
    * 不给 = 等全部读完。
@@ -134,7 +154,11 @@ export interface ProviderGroupDirectory {
    * 本机现在连不连得上那台电脑上的这个供应商：不用缓存，现读设备列表与那台的目录(同账号电脑、分享来的电脑；
    * `agentDeviceId` 用任务记录里的写法)。自动换电脑前等那台恢复时用。
    */
-  probe(agentDeviceId: string, providerId: string): Promise<ResolvedMemberState>;
+  probe(
+    agentDeviceId: string,
+    providerId: string,
+    options?: { agentKind?: string; model?: string },
+  ): Promise<ResolvedMemberState>;
   /**
    * 组员给人看的名字(换电脑的活动记录用)：分享来的电脑只用分享者的昵称，不用电脑名
    * (provider-sharing.md §6)，读不到这条分享时为空；其余沿用加入时的快照。
@@ -146,7 +170,16 @@ export interface ProviderGroupDirectory {
    */
   offlineForMs?(agentDeviceId: string): Promise<number | null>;
   /** 忘掉缓存(换账号、组内电脑失败后需要现读)。 */
-  invalidate(agentDeviceId?: string): void;
+  invalidate(agentDeviceId?: string, options?: Omit<ProviderGroupUsageInvalidation, 'agentDeviceId'>): void;
+}
+
+/**
+ * A read that may answer if asked again live: its metadata scope moved while it was in flight
+ * (device-link/providerMetadataContinuity.ts), or a directory snapshot was not ready or ran out.
+ */
+function isInterruptedCatalogRead(error: unknown): boolean {
+  const row = error && typeof error === 'object' ? error as { code?: unknown; message?: unknown } : {};
+  return row.message === 'Metadata scope changed' || row.code === 'MODEL_VISIBILITY_NOT_READY';
 }
 
 export function createProviderGroupDirectory(deps: ProviderGroupDirectoryDeps): ProviderGroupDirectory {
@@ -284,7 +317,16 @@ export function createProviderGroupDirectory(deps: ProviderGroupDirectoryDeps): 
     const share = deps.listReceivedShares().find((s) => s.shareId === shareId);
     // 分享来的电脑只用分享者的昵称称呼，不用电脑名(provider-sharing.md §6)：服务端仍存着旧链接的电脑名，
     // 旧版本加入时的快照(member.label)也可能是电脑名，都不再用。
-    if (!share) return { member, label: '', state: 'unavailable', reason: 'share-removed' };
+    if (!share) {
+      if (options?.live) {
+        const retained = deps.listReceivedShares({ retainUnavailable: true }).find((s) => s.shareId === shareId);
+        if (retained?.status === 'active') {
+          const ownerName = retained.owner.displayName;
+          return { member, label: ownerName, ownerName, state: 'offline' };
+        }
+      }
+      return { member, label: '', state: 'unavailable', reason: 'share-removed' };
+    }
     const ownerName = share.owner.displayName;
     const label = ownerName;
     if (share.status === 'paused') return { member, label, ownerName, state: 'unavailable', reason: 'share-paused' };
@@ -322,7 +364,9 @@ export function createProviderGroupDirectory(deps: ProviderGroupDirectoryDeps): 
     views: readonly ProviderView[],
   ): ResolvedProviderGroupMember {
     const base = { member, label, ...(ownerName ? { ownerName } : {}) };
-    const view = views.find((v) => v.id === member.providerId);
+    const view = member.providerId
+      ? views.find((v) => v.id === member.providerId)
+      : views.find((v) => v.connected && !v.suspended);
     if (!view) return { ...base, state: 'unavailable', reason: 'provider-off' };
     if (!view.connected || view.suspended) return { ...base, state: 'unavailable', reason: 'disconnected' };
     return { ...base, state: 'ok', view };
@@ -372,7 +416,7 @@ export function createProviderGroupDirectory(deps: ProviderGroupDirectoryDeps): 
       if (settled[index]) return settled[index];
       const value = partial[index];
       if (value?.state === 'ok' && member.kind !== 'share' && value.view
-        && providerWeeklyQuotaSource(value.view) === 'codex' && deps.peekCodexUsage) {
+        && providerUsageReaderSource(value.view) === 'codex' && deps.peekCodexUsage) {
         return { ...value, codexUsage: deps.peekCodexUsage(member) };
       }
       return value ?? pendingMember(member);
@@ -385,7 +429,9 @@ export function createProviderGroupDirectory(deps: ProviderGroupDirectoryDeps): 
     async resolveMembers(_providerId, config, options) {
       if (options?.fresh) {
         devices = null;
-        deps.invalidateUsage?.();
+        for (const member of config.members) deps.invalidateUsage?.({
+          agentDeviceId: member.agentDeviceId ?? '', providerIds: [member.providerId],
+        });
         for (const member of config.members) if (member.agentDeviceId) catalogs.delete(member.agentDeviceId);
       }
       const needsDevices = config.members.some((m) => m.kind === 'device');
@@ -400,11 +446,16 @@ export function createProviderGroupDirectory(deps: ProviderGroupDirectoryDeps): 
         if (member.kind === 'share') return resolveShare(member);
         return deviceListPromise.then((deviceList) => resolveDevice(member, deviceList));
       });
+      if (options?.skipUsage) return Promise.all(partialReads);
       const reads = partialReads.map(async (read, index) => {
         const member = config.members[index]!;
         const resolved = await read;
-        if (member.kind === 'share' || resolved.state !== 'ok' || !resolved.view?.auth) return resolved;
-        const source = providerWeeklyQuotaSource(resolved.view);
+        if (member.kind === 'share') {
+          return resolved.state === 'ok' && deps.readShareQuota
+            ? { ...resolved, shareQuota: await deps.readShareQuota(member).catch(() => null) } : resolved;
+        }
+        if (resolved.state !== 'ok' || !resolved.view?.auth) return resolved;
+        const source = providerUsageReaderSource(resolved.view);
         if (source === 'codex' && deps.readCodexUsage) {
           return { ...resolved, codexUsage: await deps.readCodexUsage(member).catch(() => null) };
         }
@@ -434,15 +485,36 @@ export function createProviderGroupDirectory(deps: ProviderGroupDirectoryDeps): 
     },
 
     async listCandidates(providerId, config) {
+      const isCurrent = deps.captureCandidateScope?.() ?? (() => true);
       const local = await localGroupProvider(providerId);
-      if (!local) return [];
+      if (!local || !isCurrent()) return [];
       const memberKeys = new Set(config?.members.map((m) => m.key) ?? []);
       const candidates: ProviderGroupCandidate[] = [];
+      // The quick read answers from its last snapshot after 2s, but fails outright when that
+      // computer's metadata scope moved meanwhile, or when the snapshot budget ran out. Listing is
+      // an explicit user action: on exactly those failures ask that computer once more, live, so a
+      // computer that could join never silently disappears (2026-11-17 field report: a computer
+      // with a 3–7s directory read was missing on every attempt). Refusals and timeouts are final;
+      // a link the user closed meanwhile is not reopened (device-link/index.ts closeRemoteLink).
+      const candidateCatalog = (agentDeviceId: string) => {
+        const linkStillOpen = deps.captureLinkCloseEpoch?.(agentDeviceId) ?? (() => true);
+        return readCatalog(agentDeviceId)
+          .catch((error: unknown) => {
+            if (!isCurrent() || !isInterruptedCatalogRead(error) || !linkStillOpen()) throw error;
+            return readCatalog(agentDeviceId, true);
+          })
+          .catch((error: unknown) => {
+            if (isCurrent()) deps.onCandidateReadFailed?.(agentDeviceId, error);
+            return [] as ProviderView[];
+          });
+      };
       const deviceList = await readDevices().catch(() => [] as readonly DeviceLinkDeviceView[]);
+      if (!isCurrent()) return [];
       const deviceReads = deviceList.filter(isControllable).map(async (device) => {
-        const views = await readCatalog(device.deviceId).catch(() => [] as ProviderView[]);
+        const views = await candidateCatalog(device.deviceId);
         for (const view of views) {
-          if (!view.connected || view.suspended || !isSameProvider(local, view)) continue;
+          // Merged connection IDs remain in the catalog for existing group members and shares.
+          if (!view.connected || view.suspended || view.subscriptionPoolAlias || !isSameProvider(local, view)) continue;
           const key = providerGroupMemberKey(device.deviceId, view.id);
           candidates.push({
             key,
@@ -475,12 +547,13 @@ export function createProviderGroupDirectory(deps: ProviderGroupDirectoryDeps): 
           return;
         }
         if (share.status !== 'active' || !share.hostOnline) return;
-        const views = await readCatalog(agentDeviceId).catch(() => [] as ProviderView[]);
+        const views = await candidateCatalog(agentDeviceId);
         const view = views.find((v) => v.id === share.providerId);
         if (!view || !view.connected || view.suspended || !isSameProvider(local, view)) return;
         candidates.push({ ...base, providerName: view.name });
       });
       await Promise.all([...deviceReads, ...shareReads]);
+      if (!isCurrent()) return [];
       // 同账号电脑在前，分享来的在后；各自按名称排序，结果稳定。
       return candidates.sort((a, b) =>
         a.kind === b.kind ? a.label.localeCompare(b.label) : a.kind === 'device' ? -1 : 1);
@@ -489,9 +562,82 @@ export function createProviderGroupDirectory(deps: ProviderGroupDirectoryDeps): 
     readDeviceCatalog: readCatalog,
     readDeviceCatalogState: readCatalogState,
 
-    async probe(agentDeviceId, providerId) {
+    async probe(agentDeviceId, providerId, options) {
       catalogs.delete(agentDeviceId);
       const share = isProviderShareAgentDeviceId(agentDeviceId);
+      if (options?.agentKind === 'acp') {
+        if (share) {
+          const shareId = agentDeviceId.slice(PROVIDER_SHARE_AGENT_DEVICE_PREFIX.length);
+          const received = deps.listReceivedShares().find((s) => s.shareId === shareId);
+          if (!received) {
+            const retained = deps.listReceivedShares({ retainUnavailable: true }).find((s) => s.shareId === shareId);
+            return retained?.status === 'active' ? 'offline' : 'unavailable';
+          }
+          if (received.status === 'paused') return 'unavailable';
+          noteShareOnline(shareId, received.hostOnline);
+        } else {
+          devices = null;
+          const deviceList = await readDevices().catch(() => null);
+          const device = deviceList?.find((d) => d.deviceId === agentDeviceId);
+          if (device?.online && !isControllable(device)) return 'unavailable';
+          if (!device || !isControllable(device)) return 'offline';
+        }
+        if (!deps.readDevicePluginEngines) return 'offline';
+        try {
+          const engines = await deps.readDevicePluginEngines(agentDeviceId, { live: true });
+          const ready = (engine: PluginEngineView) =>
+            !engine.suspended && engine.availability?.state !== 'unavailable';
+          if (!providerId) return engines.some(ready) ? 'ok' : 'unavailable';
+          return engines.some((engine) => ready(engine) && (engine.providerId === providerId || engine.key === providerId))
+            ? 'ok'
+            : 'unavailable';
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          const code = (error as { code?: unknown } | null)?.code;
+          const shareReason = SHARE_REASON.exec(message)?.[1];
+          if (
+            shareReason === 'PAUSED'
+            || shareReason === 'REMOVED'
+            || shareReason === 'UNAVAILABLE'
+            || code === 'REMOTE_DISABLED'
+            || code === 'ACCESS_REVOKED'
+            || /\[(?:REMOTE_DISABLED|ACCESS_REVOKED|REMOTE_AGENT_ACCESS_DENIED|REMOTE_AGENT_PROVIDER_NOT_ALLOWED)\]/.test(message)
+          ) {
+            return 'unavailable';
+          }
+          return 'offline';
+        }
+      }
+      // Unbound same-account remote built-in tasks may leave `providerId` unset (`null`/`''`)
+      // and resolve their default source from the remote device's authorized catalog by
+      // `(agentKind, model)` using the exact `deviceCatalog.ts:resolveRemoteProviderRoute` rule.
+      if (!share && !providerId && options?.agentKind && options?.model) {
+        devices = null;
+        const deviceList = await readDevices().catch(() => null);
+        const device = deviceList?.find((d) => d.deviceId === agentDeviceId);
+        if (device?.online && !isControllable(device)) return 'unavailable';
+        if (!device || !isControllable(device)) return 'offline';
+        let catalog: ProviderGroupCatalogRead;
+        try {
+          catalog = await readCatalogState(agentDeviceId, true);
+        } catch {
+          return 'offline';
+        }
+        try {
+          resolveRemoteProviderRoute(
+            {
+              agentDeviceId,
+              agentKind: options.agentKind as AgentKind,
+              providerId: null,
+              model: options.model,
+            },
+            { views: catalog.views, stale: catalog.stale },
+          );
+          return 'ok';
+        } catch {
+          return 'unavailable';
+        }
+      }
       const member: ProviderGroupMember = {
         key: providerGroupMemberKey(agentDeviceId, providerId),
         kind: share ? 'share' : 'device',
@@ -517,15 +663,15 @@ export function createProviderGroupDirectory(deps: ProviderGroupDirectoryDeps): 
       return deps.listReceivedShares().find((s) => s.shareId === shareId)?.owner.displayName ?? '';
     },
 
-    invalidate(agentDeviceId) {
-      deps.invalidateUsage?.();
+    invalidate(agentDeviceId, options) {
+      deps.invalidateUsage?.({ ...options, agentDeviceId });
       if (agentDeviceId === undefined) {
         catalogs.clear();
         devices = null;
         return;
       }
       catalogs.delete(agentDeviceId);
-      if (!isProviderShareAgentDeviceId(agentDeviceId)) devices = null;
+      if (agentDeviceId && !isProviderShareAgentDeviceId(agentDeviceId)) devices = null;
     },
   };
 }

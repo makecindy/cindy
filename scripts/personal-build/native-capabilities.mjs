@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {prepareRuntime, verifyRuntime, treeIdentity} from './runtime-store.mjs';
+import {deriveMacAppMachoUuid, patchMachoUuid} from '../macos-macho-uuid.mjs';
 const receiptPath = root => path.join(root, 'apps/desktop/resources/personal-native.json');
 const digest = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 export function sdkSupported(version) {
@@ -61,6 +62,20 @@ export function personalOpenTypes(region = 'global') {
         'public.mime-type':['application/x-xd-cindy']}}],
   };
 }
+/**
+ * Privacy usage strings shared with the Forge package. macOS silently refuses some protected
+ * resources when the key is absent: without NSLocalNetworkUsageDescription the personal runtime
+ * (and every agent/scheduled child process it is responsible for) gets EHOSTUNREACH even to the
+ * LAN gateway, which broke SSH hosts, direct device paths and LAN health checks (2026-11).
+ */
+export function personalUsageDescriptions(root) {
+  const locales = JSON.parse(fs.readFileSync(path.join(root, 'apps/desktop/resources/mac-permission-locales.json'), 'utf8'));
+  const english = locales?.en;
+  if (!english || typeof english !== 'object') throw Error('Missing macOS permission descriptions');
+  const entries = Object.entries(english).filter(([key, value]) => /^NS[A-Za-z]+UsageDescription$/.test(key) && typeof value === 'string' && value.trim());
+  if (!entries.some(([key]) => key === 'NSLocalNetworkUsageDescription')) throw Error('Missing local network usage description');
+  return Object.fromEntries(entries);
+}
 /** Build the input helper into the app before sealing it; no profile cache identity. */
 export function preparePersonalInput(root, app, run) {
   const caller = fs.readFileSync(path.join(root, 'packages/remote-credentials-native/Sources/DesktopNativeCaller/DesktopNativeCaller.swift'), 'utf8');
@@ -71,9 +86,26 @@ export function preparePersonalInput(root, app, run) {
   try {
     const main = path.join(temporary, 'main.swift');
     fs.writeFileSync(main, caller + '\n' + input);
+    // The linked Info.plist names Cindy in the owner-verification prompt; identifier unchanged.
     run('xcrun', ['swiftc', '-D', 'DESKTOP_INPUT_PERSONAL', '-O', main,
-      '-o', path.join(directory, 'cindy-macos-desktop-input')]);
+      '-o', path.join(directory, 'cindy-macos-desktop-input'),
+      '-Xlinker', '-sectcreate', '-Xlinker', '__TEXT', '-Xlinker', '__info_plist',
+      '-Xlinker', path.join(root, 'apps/desktop/native/remote-desktop/macos-input-Info.plist')]);
   } finally { fs.rmSync(temporary, {recursive:true,force:true}); }
+}
+
+const credentialBinary = 'cindy-macos-remote-credentials';
+const credentialBundle = 'CindyRemoteCredentials_CindyRemoteCredentials.bundle';
+export function preparePersonalCredentials(root, app, run) {
+  const pkg = path.join(root, 'packages/remote-credentials-native');
+  const scratch = path.join(pkg, '.build/personal');
+  run('xcrun', ['swift', 'build', '--package-path', pkg, '--scratch-path', scratch,
+    '--disable-automatic-resolution', '-c', 'release', '--product', credentialBinary,
+    '-Xswiftc', '-DDESKTOP_INPUT_PERSONAL']);
+  const destination = path.join(app, 'Contents/Resources/tools/remote-desktop');
+  fs.mkdirSync(destination, { recursive: true });
+  fs.copyFileSync(path.join(scratch, 'release', credentialBinary), path.join(destination, credentialBinary));
+  fs.cpSync(path.join(scratch, 'release', credentialBundle), path.join(destination, credentialBundle), { recursive: true });
 }
 
 export function prepareNativeCapabilities(root, {name = 'personal', region = 'global', runtimeApp, signingIdentity} = {}) {
@@ -102,8 +134,12 @@ export function prepareNativeCapabilities(root, {name = 'personal', region = 'gl
   run('/usr/libexec/PlistBuddy',['-c','Set :CFBundleIconFile cindy.icns',path.join(app,'Contents/Info.plist')]);
   // Import structured fields without replacing Electron's existing plist or signing a live app.
   execFileSync('python3', ['-c', 'import json,plistlib,sys; p=sys.argv[1]; d=plistlib.load(open(p,"rb")); d.update(json.load(sys.stdin)); plistlib.dump(d,open(p,"wb"))',
-    path.join(app,'Contents/Info.plist')], {input:JSON.stringify(personalOpenTypes(region))});
+    path.join(app,'Contents/Info.plist')], {input:JSON.stringify({...personalOpenTypes(region), ...personalUsageDescriptions(root)})});
   fs.copyFileSync(path.join(desktop,'resources/icon.icns'),path.join(app,'Contents/Resources/cindy.icns'));
+  // Give the personal runtime its own Mach-O LC_UUID before signing so macOS
+  // Local Network privacy does not confuse it with stock Electron.app or other Electron apps.
+  const electronVersion = fs.readFileSync(path.join(root,'node_modules/electron/dist/version'),'utf8').trim();
+  patchMachoUuid(path.join(app,'Contents/MacOS/Electron'), deriveMacAppMachoUuid(bundleId, electronVersion));
   // Some developer Electron distributions omit resource seals. Seal the base
   // runtime before adding the separately sandbox-signed WidgetKit extension.
   run('codesign',['--force','--deep','--sign','-','--preserve-metadata=entitlements',app]);
@@ -122,12 +158,16 @@ export function prepareNativeCapabilities(root, {name = 'personal', region = 'gl
   run(process.execPath,[build,'extension',app,'arm64']);
   const extension = path.join(app,'Contents/PlugIns/CindyAgentActivity.appex');
   if (!fs.existsSync(extension)) throw Error('Required Live Activity widget extension was skipped');
-  if (signingIdentity) preparePersonalInput(root, app, run);
+  if (signingIdentity) {
+    preparePersonalInput(root, app, run);
+    preparePersonalCredentials(root, app, run);
+  }
   // Preserve the extension's sandbox signature; do not use --deep to re-sign it.
   run('codesign',['--force','--sign','-',app]);
   if (signingIdentity) {
     signDeveloperRuntime(app, signingIdentity);
     verifyDeveloperSignature(path.join(app,'Contents/Resources/tools/remote-desktop/cindy-macos-desktop-input'), signingIdentity);
+    verifyDeveloperSignature(path.join(app,'Contents/Resources/tools/remote-desktop',credentialBinary), signingIdentity);
   }
   run('codesign',['--verify','--deep','--strict',app]);
   const files = {};
@@ -136,7 +176,7 @@ export function prepareNativeCapabilities(root, {name = 'personal', region = 'gl
   if (!runtimeApp) { if (signingIdentity) collect(path.join(app,'Contents/Resources/tools/remote-desktop')); collect(extension); collect(packagedResources);
   for(const f of [path.join(app,'Contents/Info.plist'),path.join(app,'Contents/Resources/cindy.icns'),path.join(app,'Contents/Resources/cindy-live-activity-silent.caf')])files[path.relative(root,f)]=digest(f);
   }
-  const report=save({state:'built',capabilities:{desktopInput:!!signingIdentity},bundleId,sdk,developerDir:env.DEVELOPER_DIR || null,files});
+  const report=save({state:'built',capabilities:{desktopInput:!!signingIdentity,remoteCredentials:!!signingIdentity},bundleId,sdk,developerDir:env.DEVELOPER_DIR || null,files});
   console.log('PERSONAL_NATIVE_CAPABILITY=live-activity:built'); return report;
 }
 
@@ -145,6 +185,8 @@ export function prepareNativeCapabilities(root, {name = 'personal', region = 'gl
 export function signDeveloperRuntime(app, identity) {
   if (!/^[A-F0-9]{40}$/.test(identity)) throw Error('A developer signing certificate is required');
   const sign = (file, preserve = false) => execFileSync('/usr/bin/codesign', ['--force', '--sign', identity,
+    ...(file === path.join(app,'Contents/Resources/tools/remote-desktop',credentialBinary)
+      ? ['--identifier', 'co.cindy.remote-credentials.development'] : []),
     ...(preserve ? ['--preserve-metadata=entitlements'] : []), file], {stdio:'inherit'});
   const walk = dir => {
     for (const e of fs.readdirSync(dir, {withFileTypes:true})) {
@@ -198,10 +240,12 @@ export function prepareStableNativeCapabilities(root, options = {}) {
   if (result.status !== 0 || !identity) throw Error('Stable personal builds require a developer signing certificate');
   const store = path.join(env.PERSONAL_STATE_DIR,'runtimes',personalBundleId(options.name || 'personal', options.region || 'global'));
   execFileSync('git',['lfs','pull','--include=apps/desktop/native/agent-island/**','--exclude='],{cwd:root,stdio:'inherit'});
-  const names = execFileSync('git',['ls-files','-z','--','apps/desktop/native/agent-island'],{cwd:root,encoding:'utf8'}).split('\0').filter(Boolean);
+  const names = execFileSync('git',['ls-files','-z','--','apps/desktop/native/agent-island',
+    'packages/remote-credentials-native/Package.swift', 'packages/remote-credentials-native/Package.resolved',
+    'packages/remote-credentials-native/Sources'],{cwd:root,encoding:'utf8'}).split('\0').filter(Boolean);
   names.push('apps/desktop/resources/icon.icns',
     'apps/desktop/native/remote-desktop/macos-input.swift',
-    'packages/remote-credentials-native/Sources/DesktopNativeCaller/DesktopNativeCaller.swift');
+    'apps/desktop/native/remote-desktop/macos-input-Info.plist');
   const toolchain = resolveNativeToolchain();
   const inputs = {protocol:1, platform:process.platform, arch:process.arch, node:process.versions.node,
     electronBytes:treeIdentity(path.join(root,'node_modules/electron/dist/Electron.app')),
@@ -210,7 +254,8 @@ export function prepareStableNativeCapabilities(root, options = {}) {
     compiler:execFileSync('xcrun',['swiftc','--version'],{env:toolchain.env,encoding:'utf8'}).trim(),
     bundleId:personalBundleId(options.name || 'personal', options.region || 'global'), signingIdentity:identity,
     sources:names.sort().map(name => [name,digest(path.join(root,name))]),
-    builder:digest(fileURLToPath(import.meta.url)), storeBuilder:digest(path.join(here,'runtime-store.mjs'))};
+    builder:digest(fileURLToPath(import.meta.url)), storeBuilder:digest(path.join(here,'runtime-store.mjs')),
+    machoUuidHelper:digest(path.join(here,'../macos-macho-uuid.mjs'))};
   const runtime = prepareRuntime({store, inputs, signingIdentity:identity,
     build:app => prepareNativeCapabilities(root, {...options,runtimeApp:app,signingIdentity:identity}), verifySignature:verifyDeveloperSignature});
   const resources = path.join(root,'apps/desktop/resources/tools/agent-island');
@@ -219,7 +264,7 @@ export function prepareStableNativeCapabilities(root, options = {}) {
   const collect = dir => { for (const e of fs.readdirSync(dir,{withFileTypes:true})) {
     const f=path.join(dir,e.name); if(e.isDirectory())collect(f); else if(e.isFile())files[path.relative(root,f)]=digest(f);
   } }; collect(resources);
-  const report = {version:2,state:'built',capabilities:{desktopInput:true},bundleId:inputs.bundleId,runtime,files};
+  const report = {version:2,state:'built',capabilities:{desktopInput:true,remoteCredentials:true},bundleId:inputs.bundleId,runtime,files};
   fs.writeFileSync(file,JSON.stringify(report,null,2)+'\n');
   nativeIdentity(root); return report;
 }

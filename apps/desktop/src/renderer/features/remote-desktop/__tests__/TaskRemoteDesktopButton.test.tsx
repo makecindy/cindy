@@ -13,7 +13,13 @@ import { toast } from '@/lib/toast';
 import { ContentHeader } from '@/components/layout/ContentHeader';
 import { TaskRemoteDesktopButton } from '../TaskRemoteDesktopButton';
 
-const fixture = vi.hoisted(() => ({ devices: [] as DeviceLinkDeviceView[] }));
+const fixture = vi.hoisted(() => ({
+  devices: [] as DeviceLinkDeviceView[] | null,
+  requestState: { status: 'ready', error: null } as {
+    status: 'loading' | 'ready' | 'error';
+    error: string | null;
+  },
+}));
 vi.mock('@/features/feature-context', () => ({
   useFeatureContentHeader: () => 'Task title',
 }));
@@ -22,7 +28,7 @@ vi.mock('@/hooks/useMacFullscreen', () => ({
 }));
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
   useDeviceLinkDeviceList: () => fixture.devices,
-  useDeviceLinkDeviceListRequestState: () => ({ status: 'ready', error: null }),
+  useDeviceLinkDeviceListRequestState: () => fixture.requestState,
 }));
 vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn(), info: vi.fn() } }));
 
@@ -53,6 +59,7 @@ beforeEach(async () => {
   revokedDevicesStore.clearAll();
   unresponsiveDevicesStore.clearAll();
   fixture.devices = [device()];
+  fixture.requestState = { status: 'ready', error: null };
   invoke.mockReset().mockResolvedValue(capabilities);
   open.mockReset().mockResolvedValue(undefined);
   Object.assign(window, { electronAPI: { deviceLink: { invoke }, openRemoteDesktop: open } });
@@ -226,4 +233,141 @@ it('keeps the remote desktop action clickable in the mac titlebar trailing slot'
   fireEvent.click(action);
   expect(open).toHaveBeenCalledExactlyOnceWith({ deviceId: 'remote', name: 'Remote computer' });
   await act(async () => {});
+});
+
+// 测试价值：经真实 TaskRemoteDesktopButton/useRemoteDesktopAvailability 入口保护
+// (1) 目录 30 分钟续期 (list -> null/loading -> same list) 不触发全员并发重探；
+// (2) remoteDesktopEnabled=false 直接短路为零 Wire RPC，翻为 true 或旧端 undefined 时按需探测；
+// (3) 真实离线/版本变更/断连/目录失效仍正确失效并重探。tier: unit (jsdom)。
+it('preserves confirmed availability across routine directory expiry renewals without re-probing', async () => {
+  invoke.mockResolvedValue({ ...capabilities, enabled: false });
+  const view = render(<TaskRemoteDesktopButton deviceId="remote" />);
+  await act(async () => {});
+  expect(invoke).toHaveBeenCalledOnce();
+  expect(unavailable().getAttribute('aria-label')).toContain(i18n.t('remoteDesktop.disabled'));
+
+  // Routine 30-minute display-budget renewal: directory briefly enters null/loading then restores the same peer.
+  fixture.devices = null;
+  fixture.requestState = { status: 'loading', error: null };
+  view.rerender(<TaskRemoteDesktopButton deviceId="remote" />);
+  await act(async () => {});
+  expect(unavailable().getAttribute('aria-label')).toContain(i18n.t('remoteDesktop.disabled'));
+
+  fixture.devices = [device()];
+  fixture.requestState = { status: 'ready', error: null };
+  view.rerender(<TaskRemoteDesktopButton deviceId="remote" />);
+  await act(async () => {});
+  expect(invoke).toHaveBeenCalledOnce();
+
+  // Genuine version bump invalidates the cached probe and re-checks.
+  invoke.mockResolvedValueOnce(capabilities);
+  fixture.devices = [{ ...device(), appVersion: '2' }];
+  view.rerender(<TaskRemoteDesktopButton deviceId="remote" />);
+  await act(async () => {});
+  expect(invoke).toHaveBeenCalledTimes(2);
+  expect(screen.getByRole('button', { name: 'Open remote desktop' })).toBeTruthy();
+
+  // Genuine offline/online edge invalidates and re-checks.
+  fixture.devices = [{ ...device(), appVersion: '2', online: false }];
+  view.rerender(<TaskRemoteDesktopButton deviceId="remote" />);
+  await act(async () => {});
+  fixture.devices = [{ ...device(), appVersion: '2', online: true }];
+  view.rerender(<TaskRemoteDesktopButton deviceId="remote" />);
+  await act(async () => {});
+  expect(invoke).toHaveBeenCalledTimes(3);
+});
+
+it('short-circuits remoteDesktopEnabled=false with zero RPCs and re-probes when enabled or on link reset', async () => {
+  let onStatusChanged!: (payload: { status: 'stopped' | 'connecting' | 'online' }) => void;
+  let onDirectoryInvalidated!: () => void;
+  let onPresenceChanged!: (payload: DeviceLinkPresenceSnapshot) => void;
+  Object.assign(window, {
+    electronAPI: {
+      deviceLink: {
+        invoke,
+        onStatusChanged: (cb: typeof onStatusChanged) => {
+          onStatusChanged = cb;
+          return () => {};
+        },
+        onDeviceDirectoryInvalidated: (cb: typeof onDirectoryInvalidated) => {
+          onDirectoryInvalidated = cb;
+          return () => {};
+        },
+        onPresenceChanged: (cb: typeof onPresenceChanged) => {
+          onPresenceChanged = cb;
+          return () => {};
+        },
+      },
+      openRemoteDesktop: open,
+    },
+  });
+  fixture.devices = [{ ...device(), remoteDesktopEnabled: false }];
+  const view = render(<TaskRemoteDesktopButton deviceId="remote" />);
+  await act(async () => {});
+  expect(unavailable().getAttribute('aria-label')).toContain(i18n.t('remoteDesktop.disabled'));
+  expect(invoke).not.toHaveBeenCalled();
+
+  fixture.devices = [{ ...device(), remoteDesktopEnabled: true }];
+  view.rerender(<TaskRemoteDesktopButton deviceId="remote" />);
+  await act(async () => {});
+  expect(invoke).toHaveBeenCalledOnce();
+  expect(screen.getByRole('button', { name: 'Open remote desktop' })).toBeTruthy();
+
+  // Real relay disconnect invalidates even if directory rows stay unchanged.
+  await act(async () => {
+    onStatusChanged({ status: 'connecting' });
+  });
+  await act(async () => {});
+  expect(invoke).toHaveBeenCalledTimes(2);
+
+  // Authoritative directory invalidation also invalidates.
+  await act(async () => {
+    onDirectoryInvalidated();
+  });
+  await act(async () => {});
+  expect(invoke).toHaveBeenCalledTimes(3);
+
+  // Legacy relay directory omits remoteDesktopEnabled while direct peer presence
+  // sends false then true: re-enabling must recover out of cached disabled state,
+  // and repeated true presence while already available must not re-probe.
+  invoke.mockResolvedValueOnce({ ...capabilities, enabled: false });
+  fixture.devices = [device()];
+  view.rerender(<TaskRemoteDesktopButton deviceId="remote" />);
+  await act(async () => {});
+  expect(invoke).toHaveBeenCalledTimes(4);
+  expect(unavailable().getAttribute('aria-label')).toContain(i18n.t('remoteDesktop.disabled'));
+
+  invoke.mockResolvedValueOnce(capabilities);
+  await act(async () => {
+    onPresenceChanged({
+      deviceId: 'remote',
+      deviceName: 'Remote computer',
+      platform: 'win32',
+      appVersion: '1',
+      online: true,
+      busy: false,
+      remoteControlEnabled: true,
+      remoteDesktopEnabled: true,
+      lastSeenAt: 2_000,
+    });
+  });
+  await act(async () => {});
+  expect(invoke).toHaveBeenCalledTimes(5);
+  expect(screen.getByRole('button', { name: 'Open remote desktop' })).toBeTruthy();
+
+  await act(async () => {
+    onPresenceChanged({
+      deviceId: 'remote',
+      deviceName: 'Remote computer',
+      platform: 'win32',
+      appVersion: '1',
+      online: true,
+      busy: true,
+      remoteControlEnabled: true,
+      remoteDesktopEnabled: true,
+      lastSeenAt: 3_000,
+    });
+  });
+  await act(async () => {});
+  expect(invoke).toHaveBeenCalledTimes(5);
 });

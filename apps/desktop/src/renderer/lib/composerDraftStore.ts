@@ -20,9 +20,15 @@
  *   `onUpdate` hook (every keystroke; cheap Map.set).
  * - `getDraft` is called by `useAttachments` and `ChatInput` after the
  *   sessionId switches, to restore whatever the user left in the new session.
- * - `clearDraft` is called from `dispatchSend` (after a successful send) and
- *   from the session delete/archive flow in `CCAgentSidebarUpper` (to avoid
- *   the Map holding orphan entries for sessions that no longer exist).
+ * - `clearDraft` is called from `dispatchSend` (after a successful send).
+ * - `discardDraft` is called when a session is deleted: the draft and the
+ *   staged attachment copies it owns are released, since the session can no
+ *   longer be opened.
+ * - Archive deliberately keeps the draft. Archive is reversible and asks
+ *   nothing about the draft, so Restore (or opening the archived task, whose
+ *   composer stays usable) must bring back the text and attachments. Kept
+ *   entries are bounded by the renderer lifetime like any other draft; delete
+ *   still releases them.
  *
  * Why a separate module instead of expanding `makerChatStore`:
  * - `makerChatStore` is the chat business state (messages, streaming flags,
@@ -33,6 +39,9 @@
 import type { AttachedFile } from '@/lib/fileTypes';
 import type { BrowserCommentDraftItem } from '@/lib/browserComments';
 import type { ChatQuote } from '@/lib/chatQuotes';
+import type { PermissionMode } from '@/lib/userPreferences.types';
+import type { BotGroupTrackedMention } from '@cindy/maker-shared/botGroupMentions';
+import type { BotGroupQuoteView } from '../../shared/botGroupChat';
 import {
   appendQuoteToComposerDocument,
   prependLegacyQuotesToComposerDocument,
@@ -60,6 +69,7 @@ export interface ComposerDraft {
   text: JSONContent | null;
   /** Snapshot of attachments at save time. Empty array means no attachments. */
   attachments: AttachedFile[];
+  permissionModeOverride?: PermissionMode;
   /** Failed companion send being edited; follows this owner-scoped, in-memory draft only. */
   botGroupEdit?: {
     clientId: string;
@@ -79,6 +89,9 @@ export interface ComposerDraft {
   focusAtEnd?: boolean;
   /** @deprecated 旧 renderer 的独立引用数组;saveDraft 会提升为正文节点。 */
   quotes?: ChatQuote[];
+  /** Unsent group reply reference, scoped to the same owner/group as this draft. */
+  botGroupQuote?: BotGroupQuoteView;
+  botGroupMentions?: BotGroupTrackedMention[];
   /**
    * 内置浏览器页面评论(browser-comment-chip):待随下一条消息发送的评论列表,
    * composer 渲染为「N 条注释」胶囊,发送时序列化为 `# Browser comments:` 段
@@ -109,8 +122,9 @@ export interface RemoteOptimisticDraftSnapshot {
  * Process-local discard boundary captured by async composer work. A successful
  * send uses `clearDraft` and deliberately does not invalidate this token:
  * files added while the send is settling are newer composer input. Explicit
- * discard (session delete/archive) advances the generation so late work can
- * recycle its files instead of resurrecting the removed draft.
+ * discard (e.g. session delete; archive keeps the draft) advances the
+ * generation so late work can recycle its files instead of resurrecting the
+ * removed draft.
  */
 export interface ComposerDraftDiscardToken {
   ownerScopedKey: string;
@@ -291,6 +305,18 @@ const presenceListeners = new Map<string, Set<DraftListener>>();
  *  detection in `recomputeDraftPresence`. NOT the read source of truth
  *  (`getDraftPresence` always computes fresh). */
 const presenceCache = new Map<string, boolean>();
+const allPresenceListeners = new Set<DraftListener>();
+
+/** Task housekeeping only needs identifiers, never composer contents. */
+export function getComposerDraftSessionIds(): string[] {
+  const prefix = ownerPrefix();
+  return [...drafts.entries()].filter(([key, draft]) => key.startsWith(prefix) && draftHasContent(draft))
+    .map(([key]) => key.slice(prefix.length));
+}
+export function subscribeAllDraftPresence(listener: DraftListener): () => void {
+  allPresenceListeners.add(listener);
+  return () => { allPresenceListeners.delete(listener); };
+}
 
 /**
  * Whether a Tiptap JSON doc carries any real content. Mirrors `isEditorEmpty`
@@ -323,6 +349,7 @@ export function draftHasContent(draft: ComposerDraft | undefined): boolean {
   if (!draft) return false;
   if (draft.attachments.length > 0) return true;
   if (draft.quotes && draft.quotes.length > 0) return true;
+  if (draft.botGroupQuote) return true;
   if (draft.browserComments && draft.browserComments.length > 0) return true;
   return tiptapDocHasContent(draft.text);
 }
@@ -380,6 +407,9 @@ function recomputeDraftPresence(sessionId: string, key = draftKey(sessionId)): v
   if (next === prev) return;
   if (next) presenceCache.set(key, true);
   else presenceCache.delete(key);
+  for (const listener of allPresenceListeners) {
+    try { listener(); } catch { log.warn('Draft protection observer failed'); }
+  }
   const set = presenceListeners.get(key);
   if (set)
     for (const fn of set) {
@@ -398,6 +428,14 @@ function recomputeDraftPresence(sessionId: string, key = draftKey(sessionId)): v
  */
 export function getDraft(sessionId: string): ComposerDraft | undefined {
   return drafts.get(draftKey(sessionId));
+}
+
+export function setDraftPermissionOverride(sessionId: string, mode: PermissionMode): void {
+  const key = draftKey(sessionId);
+  const draft = drafts.get(key);
+  if (draft?.permissionModeOverride === mode) return;
+  drafts.set(key, { ...(draft ?? { text: null, attachments: [] }), permissionModeOverride: mode });
+  recomputeDraftPresence(sessionId, key);
 }
 
 /** Capture the current process-local discard generation for async draft work. */
@@ -507,9 +545,11 @@ function saveDraftAtKey(
     ? (firstBlock.content ?? []).map((node) => node.type === 'text' ? node.text ?? '' : '\uFFFC').join('')
     : '';
   const { builtInSkillIntent: _previousIntent, ...withoutIntent } = withQuotes;
+  const permissionModeOverride = withoutIntent.permissionModeOverride ?? drafts.get(key)?.permissionModeOverride;
+  const nextDraft = permissionModeOverride === undefined ? withoutIntent : { ...withoutIntent, permissionModeOverride };
   drafts.set(key, intent && leadingSlashInvocation(leadingText)?.name === intent.commandName
-    ? { ...withoutIntent, builtInSkillIntent: intent }
-    : withoutIntent);
+    ? { ...nextDraft, builtInSkillIntent: intent }
+    : nextDraft);
   if (!opts?.silent) {
     const set = listeners.get(key);
     if (set)
@@ -532,7 +572,8 @@ function saveDraftAtKey(
  *
  * Call sites:
  * - After successful send (the composer is already cleared).
- * - When a session is deleted or archived (avoid Map leak).
+ *
+ * Session delete uses `discardDraft` instead; archive keeps the draft.
  */
 export function clearDraft(sessionId: string): void {
   const key = draftKey(sessionId);

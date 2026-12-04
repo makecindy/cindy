@@ -5,9 +5,9 @@ import { updateSessionInDb } from '../localDb/ipc/sessions.js';
 import { bindingStore } from '../im/binding.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import type { DbClient } from '../localDb/client/DbClient.js';
+import { validateTaskProject } from './projectManagementCore.js';
 import { assertTaskActionCurrent } from '../maker-ipc/taskActionAuthorization.js';
 import {
-  validateExistingLocalProjectDirectory,
   validateLocalProjectDirectory,
   withLocalProjectContext,
 } from './createProject.js';
@@ -107,7 +107,7 @@ export async function assertSessionMovable(
 
 async function moveSessionProject(
   isSessionRunning: (sessionId: string) => boolean,
-  contextSessionId: string,
+  contextSessionId: string | undefined,
   sessionId: string,
   workingDir: string | null,
   assertAuthority: () => void = () => {},
@@ -125,7 +125,7 @@ async function moveSessionProject(
     const assertMoveAllowed = async () => {
       await assertSessionMovable(context.client, sessionId, isSessionRunning, assertCurrent);
       if (targetDir) {
-        const physicalDirectory = await validateExistingLocalProjectDirectory(targetDir);
+        const physicalDirectory = await validateTaskProject(context, targetDir);
         if (!physicalDirectory.ok) throwIpcError('INVALID_PARAMS', physicalDirectory.message);
       }
       await beforeMutation?.();
@@ -139,10 +139,12 @@ async function moveSessionProject(
       assertCurrent,
       beforeUpdate: assertMoveAllowed,
       beforeWrite: assertMoveAllowed,
+      ...(context.preSend && { preSend: assertCurrent }),
     });
     return {
       ok: true,
       sessionId: updated.id,
+      projectDir: updated.projectDir ?? null,
       workingDir: updated.workingDir ?? null,
       workspaceKind: updated.workspaceKind ?? 'project',
     };

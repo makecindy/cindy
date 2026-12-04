@@ -1,6 +1,7 @@
 import { isTeammateTask } from './teammateTaskSource';
+import type { MobileLinkedTaskStatus } from './companionStartedTasks';
 import { applyMobileSessionRebalancePreferencePatch } from './sessionRebalanceCache';
-import { readTokenSpeedSnapshot, type TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
+import { receiveTokenSpeedSnapshot, type TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
 import { historyTurnEnded, nextHistoryCacheReceipt } from '@cindy/maker-shared/message-window';
 import { normalizeTaskTags, reconcileTaskTags } from '@cindy/maker-shared';
 import {
@@ -64,6 +65,7 @@ import {
 import { readComposerDocumentDraftSync, readComposerDraftSync } from '@/session/composerDraftStore';
 import { composerDocumentHasContent } from '@/session/composerDocument';
 import { getQuotes } from '@/session/chatQuoteStore';
+import { companionReplyQuoteScope, getPendingCompanionReplyQuote, setPendingCompanionReplyQuote } from '@/session/companionReplyQuote';
 import {
   sessionMessageLifecycle,
   type SessionMessageAuthority,
@@ -77,10 +79,19 @@ import { clearHistoryDisk } from '@/session/remoteHistoryDiskCache';
 import { contentToPreview } from '@/utils/contentPreview';
 import type { MobileSystemCardType } from '@/session/systemCard';
 import type { InputProjection, PendingInteraction, RemoteMessage, RemoteSession } from '@/session/types';
+import { sessionAgentSwitchIntentPatch } from '@/session/sessionAgentSwitch';
 import { clampLiveRowCreatedAt, compareMessageOrder, MESSAGE_PAGE_SIZE } from '@/session/messagePaging';
 import { normalizeRemoteMoney } from '@/session/remoteMoney';
 import { projectLargeSettledToolInputs } from '@/session/messageToolPayloadProjection';
 import { setRemoteSessionStoreSizeSource } from '@/debug/jankMetrics';
+import {
+  projectSessionWithOfflineInboxIntent,
+  type OfflineInboxIntent,
+} from '@cindy/maker-shared/offline-inbox-intent';
+import {
+  getMobileOfflineInboxIntent,
+  subscribeMobileOfflineInboxIntents,
+} from '@/session/offlineInboxIntents';
 
 interface DeviceShard {
   deviceId: string;
@@ -736,9 +747,9 @@ const sessionGoalStatus = new Map<string, MobileGoalStatusPayload | null>();
 // 这份边界,构成闭环:孤儿只在 maker turn 运行中渲染,而 maker turn start 必然先清 stale。
 const sessionMakerTurnRunning = new Map<string, boolean>();
 const sessionDeviceIndex = new Map<string, string>();
-// 已收到 error-persisted 脏信号且缓存消息仍在的会话集合。session 页面监听此 Set,
+// 已收到历史脏信号且缓存消息仍在的会话。token 让多个历史读取者各自观察每次失效,
 // 检测到自身 sessionId 被加入时调 load() 触发整窗刷新(含 error 行),避免先清空导致空白帧。
-const pendingRefreshSessions = new Set<string>();
+const pendingRefreshSessions = new Map<string, object>();
 const reseedHandlers = new Map<string, Set<() => void>>();
 // A whole-list read after app start or a reconnect reseed may follow a gap in live pushes.
 // Listeners read changed tasks ahead; ordinary list refreshes while pushes flow do not fire.
@@ -1191,7 +1202,7 @@ function invalidateSessionMessageWindowState(
   changed = sessionLiveStreamAcked.delete(sessionId) || changed;
   sessionLastAccessOrder.delete(sessionId);
   if (requestRefresh && !pendingRefreshSessions.has(sessionId)) {
-    pendingRefreshSessions.add(sessionId);
+    pendingRefreshSessions.set(sessionId, {});
     changed = true;
   } else if (!requestRefresh) {
     changed = pendingRefreshSessions.delete(sessionId) || changed;
@@ -1440,12 +1451,54 @@ const mergedSessionById = new Map<string, RemoteSession>();
 // List-only projection. Detail consumers keep reading mergedSessions, including
 // live usage. Usage pushes must not rebuild Home's grouping/localization tree.
 let homeSessions: RemoteSession[] = [];
-const SESSION_USAGE_FIELDS = new Set(['totalMoney', 'totalCostUsd', 'totalTokenUsage']);
-// These fields cannot change shard ownership, visibility or retention. Timestamps
-// still update this task's live-row anchor; titles still reconcile local previews.
-const SESSION_METADATA_FIELDS = new Set([...SESSION_USAGE_FIELDS, 'title', 'updatedAt', 'userSendAt']);
+const SESSION_USAGE_FIELDS = new Set([
+  'totalMoney',
+  'totalCostUsd',
+  'totalCostUsdIsApproximate',
+  'totalTokenUsage',
+  'contextTokens',
+  'contextWindow',
+]);
+// These fields cannot change shard ownership, visibility, retention, or unpin reseed.
+// Updating only the patched session avoids rebuilding the full merged list across all hosts.
+const SESSION_METADATA_FIELDS = new Set([
+  ...SESSION_USAGE_FIELDS,
+  'title',
+  'updatedAt',
+  'userSendAt',
+  'preview',
+  'summary',
+  'lastActivityAt',
+  'activeTurnStartedAt',
+  'interruptedTurnStartedAt',
+  'lastTurnEndedAt',
+  'clearedAt',
+  'sdkSessionId',
+  '_count',
+  'model',
+  'providerId',
+  'effort',
+  'permissionMode',
+  'fastMode',
+  'planModeEnabled',
+  'runtimeGeneration',
+  'runtimeBaseline',
+  'runtimeEffective',
+  'runtimePending',
+  'agentSwitchIntent',
+  'pluginEngineSwitchIntent',
+  'modelGroupBinding',
+  'snoozedUntil',
+  'snoozedAt',
+  'imAttached',
+  'tags',
+  'hasDraft',
+  'hasPausedQueue',
+  'composerDraft',
+]);
 const homeSessionProjectionCache = new Map<string, {
   source: RemoteSession;
+  intent: OfflineInboxIntent | undefined;
   projected: RemoteSession;
 }>();
 
@@ -1453,17 +1506,25 @@ function reconcileHomeSessions(): void {
   const activeSessionIds = new Set<string>();
   const next = visibleSessions.map((session) => {
     activeSessionIds.add(session.id);
+    const intent = getMobileOfflineInboxIntent(
+      session.canonicalDeviceId ?? session.deviceLinkDeviceId,
+      session.id,
+    );
     const cached = homeSessionProjectionCache.get(session.id);
-    if (cached?.source === session) return cached.projected;
+    if (cached?.source === session && cached.intent === intent) return cached.projected;
 
-    const projected = { ...session };
+    let projected = { ...session };
     delete projected.totalMoney;
     delete projected.totalCostUsd;
+    delete projected.totalCostUsdIsApproximate;
     delete projected.totalTokenUsage;
+    delete projected.contextTokens;
+    delete projected.contextWindow;
+    projected = projectSessionWithOfflineInboxIntent(projected, intent);
     const stableProjected = cached && remoteSessionEqual(cached.projected, projected)
       ? cached.projected
       : projected;
-    homeSessionProjectionCache.set(session.id, { source: session, projected: stableProjected });
+    homeSessionProjectionCache.set(session.id, { source: session, intent, projected: stableProjected });
     return stableProjected;
   });
   for (const sessionId of homeSessionProjectionCache.keys()) {
@@ -1473,6 +1534,11 @@ function reconcileHomeSessions(): void {
   homeSessions = next;
   bumpHomeStatusVersion();
 }
+
+subscribeMobileOfflineInboxIntents(() => {
+  reconcileHomeSessions();
+  emit();
+});
 let messageVersion = 0;
 let storeVersion = 0;
 // A single remote snapshot often updates both the session shard and its
@@ -1481,6 +1547,11 @@ let storeVersion = 0;
 // same device twice in one turn.
 let emitBatchDepth = 0;
 let emitBatchPending = false;
+// A running task pushes `sessions:activity` for every step (about once a second per task, in
+// bursts when several run). Its state is written at once; subscribers are told within this
+// window, or sooner when anything else emits. Phase changes that need the user still emit now.
+const RUNNING_ACTIVITY_EMIT_WINDOW_MS = 200;
+let runningActivityEmitTimer: ReturnType<typeof setTimeout> | null = null;
 
 type LiveRowCreatedAtAnchor = {
   createdAt: string | undefined;
@@ -1559,8 +1630,21 @@ function userMessageCanConsumePendingLiveReply(
 // 当前权威设备列表(由首页从设备列表 API reconcile 后注入)。每次重算会话时基于它 + 当前 shards(stale 侧)
 // 重建身份索引,用于给会话算展示用 canonicalDeviceId(把 re-link 后残留 stale shard 认领回当前设备);
 // 为 null 时不归一,安全退化。
+export interface RemoteDeviceDirectoryEntry {
+  deviceId: string;
+  name: string;
+  online?: boolean;
+  isSelf?: boolean;
+}
+
+export interface RemoteDeviceDirectorySnapshot {
+  devices: readonly RemoteDeviceDirectoryEntry[];
+  authoritative: boolean;
+}
+
 const EMPTY_DEVICE_IDENTITY: readonly { deviceId: string; name: string }[] = [];
 let deviceList: readonly { deviceId: string; name: string }[] | null = null;
+let deviceDirectory: RemoteDeviceDirectorySnapshot | null = null;
 let conversationSearchDeviceModels: readonly {
   canOpen: boolean;
   deviceId: string;
@@ -1569,6 +1653,10 @@ let conversationSearchDeviceModels: readonly {
 }[] = [];
 
 function emitNow(): void {
+  if (runningActivityEmitTimer !== null) {
+    clearTimeout(runningActivityEmitTimer);
+    runningActivityEmitTimer = null;
+  }
   const notifyHomeStatus = homeStatusNotifyPending;
   const notifyAllMessagePreviews = notifyAllMessagePreviewsPending;
   const changedPreviewSessionIds = [...pendingMessagePreviewSessionIds];
@@ -1601,6 +1689,18 @@ function emit(): void {
     return;
   }
   emitNow();
+}
+
+function emitRunningActivitySoon(): void {
+  if (emitBatchDepth > 0) {
+    emitBatchPending = true;
+    return;
+  }
+  if (runningActivityEmitTimer !== null) return;
+  runningActivityEmitTimer = setTimeout(() => {
+    runningActivityEmitTimer = null;
+    emit();
+  }, RUNNING_ACTIVITY_EMIT_WINDOW_MS);
 }
 
 function batch<T>(work: () => T): T {
@@ -1794,7 +1894,7 @@ function isDetailOnlySession(session: RemoteSession): boolean {
 }
 
 function reconcileVisibleSessions(): void {
-  const next = mergedSessions.filter((session) => !isDetailOnlySession(session)
+  const next = mergedSessions.filter((session) => !session.creationPreviewOnly && !isDetailOnlySession(session)
     && sessionListRemovalPreviews.pendingFields(session.id).length === 0
     && (CINDY_MAKE_ENABLED || !isCindyMakeSource(session.source)));
   if (!sameElementRefs(visibleSessions, next)) visibleSessions = next;
@@ -1841,6 +1941,8 @@ function preserveSessionRuntimeFields(
     'companion',
     'taskTeammate',
     'agentSwitchIntent',
+    'pluginEngineSwitchIntent',
+    'modelGroupBinding',
     'runtimeGeneration',
     'runtimeBaseline',
     'runtimeEffective',
@@ -3391,6 +3493,37 @@ export const remoteSessionStore = {
     return deviceList ?? EMPTY_DEVICE_IDENTITY;
   },
 
+  /** Live device directory with online/self flags and authoritative status; null until populated. */
+  getDeviceDirectory(): RemoteDeviceDirectorySnapshot | null {
+    return deviceDirectory;
+  },
+
+  setDeviceDirectory(devices: readonly RemoteDeviceDirectoryEntry[], authoritative: boolean): void {
+    const normalized = devices.map((device) => ({
+      deviceId: device.deviceId,
+      name: device.name,
+      ...(typeof device.online === 'boolean' ? { online: device.online } : {}),
+      ...(typeof device.isSelf === 'boolean' ? { isSelf: device.isSelf } : {}),
+    }));
+    if (
+      deviceDirectory
+      && deviceDirectory.authoritative === authoritative
+      && deviceDirectoryEntriesEqual(deviceDirectory.devices, normalized)
+    ) return;
+    deviceDirectory = { devices: normalized, authoritative };
+    emit();
+  },
+
+  /** Apply a confirmed account-level deletion to the current directory. */
+  removeDeviceFromDirectory(deviceId: string): void {
+    if (!deviceDirectory?.devices.some((device) => device.deviceId === deviceId)) return;
+    deviceDirectory = {
+      ...deviceDirectory,
+      devices: deviceDirectory.devices.filter((device) => device.deviceId !== deviceId),
+    };
+    emit();
+  },
+
   getConversationSearchDeviceModels(): readonly {
     canOpen: boolean;
     deviceId: string;
@@ -3688,8 +3821,21 @@ export const remoteSessionStore = {
   },
 
   renameDevice(deviceId: string, deviceName: string): void {
+    let directoryChanged = false;
+    if (deviceDirectory?.devices.some((device) => device.deviceId === deviceId && device.name !== deviceName)) {
+      deviceDirectory = {
+        ...deviceDirectory,
+        devices: deviceDirectory.devices.map((device) =>
+          device.deviceId === deviceId ? { ...device, name: deviceName } : device,
+        ),
+      };
+      directoryChanged = true;
+    }
     const shard = shards.get(deviceId);
-    if (!shard || shard.deviceName === deviceName) return;
+    if (!shard || shard.deviceName === deviceName) {
+      if (directoryChanged) emit();
+      return;
+    }
     shard.deviceName = deviceName;
     shard.sessions = shard.sessions.map((session) => stamp(session, deviceId, deviceName));
     recomputeSessions();
@@ -3764,13 +3910,19 @@ export const remoteSessionStore = {
             reconcileVisibleSessions();
             reconcileHomeSessions();
           }
-          bindPendingHostAnchorSendAt(sessionId, updated.userSendAt);
-          if (reanchorPendingLiveAssistantRows(sessionId,
-            updated.userSendAt ?? updated.updatedAt ?? updated.createdAt, { consumePending: false })) {
-            bumpMessageVersion();
+          if (Object.prototype.hasOwnProperty.call(patch, 'userSendAt')
+            || Object.prototype.hasOwnProperty.call(patch, 'updatedAt')) {
+            bindPendingHostAnchorSendAt(sessionId, updated.userSendAt);
+            if (reanchorPendingLiveAssistantRows(sessionId,
+              updated.userSendAt ?? updated.updatedAt ?? updated.createdAt, { consumePending: false })) {
+              bumpMessageVersion();
+            }
           }
         }
         emit();
+        if (turnEnded) {
+          for (const listener of sessionListRefreshListeners) listener(deviceId, sessionId);
+        }
         return;
       }
       shouldReseedAfterPatch = wasPinned && unpinned;
@@ -4102,6 +4254,11 @@ export const remoteSessionStore = {
     return pendingRefreshSessions.has(sessionId);
   },
 
+  /** Non-consuming signal: group histories must not steal the task page's repair. */
+  getHistoryInvalidationToken(sessionId: string): object | undefined {
+    return pendingRefreshSessions.get(sessionId);
+  },
+
   /** 消费 pending refresh 标记,返回 true 表示确实有待刷新,由调用方触发 load()。 */
   consumePendingRefresh(sessionId: string): boolean {
     if (!pendingRefreshSessions.has(sessionId)) return false;
@@ -4275,6 +4432,14 @@ export const remoteSessionStore = {
     const next = existing.filter((message) => (
       !deletedClientIds.has(message.clientId) && !deletedClientIds.has(message.id)
     ));
+    const resolvedDeviceId = deviceId ?? sessionDeviceIndex.get(sessionId);
+    if (resolvedDeviceId) {
+      const scope = companionReplyQuoteScope(resolvedDeviceId, sessionId);
+      const pendingQuote = getPendingCompanionReplyQuote(scope);
+      if (pendingQuote && deletedClientIds.has(pendingQuote.clientId)) {
+        setPendingCompanionReplyQuote(scope, null);
+      }
+    }
     const syncMarkerChanged = sessionMessageSyncMarkers.delete(sessionId);
     // 连续性结论随窗口一起失效:rewind 可能删掉中间的行,清空/回收更是整窗重来。
     // 重置为未知,下一次最新窗口同步会重建(见 sessionWindowCoverage)。
@@ -4317,11 +4482,8 @@ export const remoteSessionStore = {
     // epoch，使更晚触发的旧 debounce/unmount flush 失去提交资格。
     if (retentionForSession(sessionId) === 'schedule' || !messagesChanged) {
       clearSessionMessageCache(sessionId, deviceId);
-    } else {
-      const resolvedDeviceId = deviceId ?? sessionDeviceIndex.get(sessionId);
-      if (resolvedDeviceId) {
-        void replaceCachedSessionMessages(resolvedDeviceId, sessionId, next).catch(() => undefined);
-      }
+    } else if (resolvedDeviceId) {
+      void replaceCachedSessionMessages(resolvedDeviceId, sessionId, next).catch(() => undefined);
     }
     if (messagesChanged) {
       applyMessageWriteRetention(sessionId);
@@ -4747,7 +4909,7 @@ export const remoteSessionStore = {
         invalidateHistory: (sessionId) => {
           sessionMessageSyncMarkers.delete(sessionId);
           narrowWindowCoverageToStart(sessionId);
-          pendingRefreshSessions.add(sessionId);
+          pendingRefreshSessions.set(sessionId, {});
           bumpMessageVersion(sessionId);
           emit();
         },
@@ -4808,7 +4970,12 @@ export const remoteSessionStore = {
           localRow as unknown as Record<string, unknown> | undefined,
         );
         if (Object.keys(filtered).length > 0) {
-          this.applySessionPatch(deviceId, sessionId, filtered as Partial<RemoteSession>);
+          // 意图投影拆成内置 / 插件引擎两个字段(sessionAgentSwitchIntentPatch)，既有内置链路
+          // 永远看不到 targetAgentKind = 'acp'。
+          const split = Object.prototype.hasOwnProperty.call(filtered, 'agentSwitchIntent')
+            ? { ...filtered, ...sessionAgentSwitchIntentPatch(filtered.agentSwitchIntent) }
+            : filtered;
+          this.applySessionPatch(deviceId, sessionId, split as Partial<RemoteSession>);
         }
       }
       return;
@@ -4851,7 +5018,7 @@ export const remoteSessionStore = {
           // 连续性结论随窗口一起失效:rewind 可能删掉中间的行,清空/回收更是整窗重来。
           // 重置为未知,下一次最新窗口同步会重建(见 sessionWindowCoverage)。
           forgetWindowCoverage(sessionId);
-          pendingRefreshSessions.add(sessionId);
+          pendingRefreshSessions.set(sessionId, {});
         } else {
           // 未缓存:清 sync marker + 标记待刷新。
           // 若 session 页面正在首次 listMessages(messages 尚未填充),需要 pendingRefreshSessions
@@ -4864,7 +5031,7 @@ export const remoteSessionStore = {
           // 连续性结论随窗口一起失效:rewind 可能删掉中间的行,清空/回收更是整窗重来。
           // 重置为未知,下一次最新窗口同步会重建(见 sessionWindowCoverage)。
           forgetWindowCoverage(sessionId);
-          pendingRefreshSessions.add(sessionId);
+          pendingRefreshSessions.set(sessionId, {});
         }
         bumpMessageVersion(sessionId);
         emit();
@@ -4954,7 +5121,11 @@ export const remoteSessionStore = {
         bumpDeviceSessionListMutationEpoch(deviceId);
         this.applySessionPatch(deviceId, sessionId, {
           totalMoney,
-          ...(totalMoney.currency === 'USD' ? { totalCostUsd: totalMoney.amount } : {}),
+          ...(totalMoney.currency === 'USD' ? { totalCostUsd: totalMoney.amount }
+            : totalCostUsd !== null && totalCostUsd >= 0 ? { totalCostUsd } : {}),
+          ...(typeof payload.totalCostUsdIsApproximate === 'boolean' && {
+            totalCostUsdIsApproximate: payload.totalCostUsdIsApproximate,
+          }),
         });
       } else if (sessionId && totalCostUsd !== null && totalCostUsd >= 0) {
         bumpDeviceSessionListMutationEpoch(deviceId);
@@ -4973,16 +5144,17 @@ export const remoteSessionStore = {
       return;
     }
     if (channel === 'usage:message-model-mismatch' && isRecord(payload)) {
-      // 本轮模型降级标记(桌面被控端 turn 结束检测命中时推送):patch 进
-      // agent_meta,messageNormalize 的 readModelMismatch 据此渲染降级提示行。
+      // 本轮模型改派标记(桌面被控端 turn 结束检测命中时推送):patch 进
+      // agent_meta,messageNormalize 的 readModelMismatch 据此渲染提示行。
       const sessionId = readString(payload, 'sessionId');
       const clientId = readString(payload, 'clientId');
       const mm = isRecord(payload.modelMismatch) ? payload.modelMismatch : null;
       const selected = mm ? readString(mm, 'selected') : null;
       const actual = mm ? readString(mm, 'actual') : null;
+      const providerName = mm ? readString(mm, 'providerName')?.trim() || undefined : undefined;
       if (sessionId && clientId && selected && actual) {
         this.patchMessageAgentMeta(sessionId, clientId, {
-          modelMismatch: { selected, actual },
+          modelMismatch: { selected, actual, ...(providerName ? { providerName } : {}) },
         });
       }
       return;
@@ -5108,7 +5280,9 @@ export const remoteSessionStore = {
         startedAt: null,
       }) || changed;
     }
-    if (changed) emit();
+    if (!changed) return;
+    if (phase === 'running') emitRunningActivitySoon();
+    else emit();
   },
 
   applyMakerEvent(
@@ -5397,7 +5571,7 @@ export const remoteSessionStore = {
         : (isTurnStart ? true : current.generationReliable);
       // 速度属于产生它的那一轮：新一轮清掉，没带字段的帧沿用最近一次（含收尾平均）。
       // 标记不可靠又不带速度的帧，表示电脑端撤回了速度（休眠／时钟异常）。
-      const tokenSpeed = readTokenSpeedSnapshot(data?.tokenSpeed)
+      const tokenSpeed = receiveTokenSpeedSnapshot(data?.tokenSpeed, isTurnStart ? undefined : current.tokenSpeed)
         ?? (isTurnStart || data?.generationReliable === false ? undefined : current.tokenSpeed);
       // maker turn 边界 false→true 时清掉上一轮残留的 live task updates:它们是 turn 级
       // live 状态,残留到下一轮会被渲染层的孤儿兜底当作"仍在运行的子 agent"追加到消息流
@@ -5538,12 +5712,18 @@ export const remoteSessionStore = {
       && !removedSession
       && !hadWorktreePreference
       && !hadWorktreeBranchPreferences
-    ) return;
+    ) {
+      return;
+    }
     bumpMessageVersion();
     recomputeSessions();
   },
 
   clear(): void {
+    if (runningActivityEmitTimer !== null) {
+      clearTimeout(runningActivityEmitTimer);
+      runningActivityEmitTimer = null;
+    }
     clearAllInteractionDrafts();
     clearRemoteHistoryViews();
     deviceSessionListMutationEpochFloor = ++nextDeviceSessionListMutationEpoch;
@@ -5584,6 +5764,7 @@ export const remoteSessionStore = {
     sessionMakerActivityEpochs.clear();
     makerActivityEpoch = 0;
     sessionMessageSyncMarkers.clear();
+    pendingRefreshSessions.clear();
     sessionWindowCoverage.clear();
     sessionLiveStreamAcked.clear();
     sessionTaskUpdates.clear();
@@ -5618,6 +5799,7 @@ export const remoteSessionStore = {
       bumpHomeStatusVersion();
     }
     deviceList = null;
+    deviceDirectory = null;
     bumpMessageVersion();
     emit();
   },
@@ -5663,6 +5845,10 @@ export const remoteSessionStore = {
 
   getSessions(): RemoteSession[] {
     return mergedSessions;
+  },
+
+  getPluginSessionOnDevice(deviceId: string, sessionId: string): RemoteSession | undefined {
+    return shards.get(deviceId)?.sessions.find(session => session.id === sessionId && session.source === 'plugin-page');
   },
 
   getVisibleSessions(): RemoteSession[] {
@@ -5974,6 +6160,22 @@ function deviceListsEqual(
   if (!a || a.length !== b.length) return false;
   for (let i = 0; i < a.length; i += 1) {
     if (a[i].deviceId !== b[i].deviceId || a[i].name !== b[i].name) return false;
+  }
+  return true;
+}
+
+function deviceDirectoryEntriesEqual(
+  a: readonly RemoteDeviceDirectoryEntry[],
+  b: readonly RemoteDeviceDirectoryEntry[],
+): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (
+      a[i].deviceId !== b[i].deviceId
+      || a[i].name !== b[i].name
+      || a[i].online !== b[i].online
+      || a[i].isSelf !== b[i].isSelf
+    ) return false;
   }
   return true;
 }
@@ -6352,6 +6554,14 @@ export function useRemoteSessions(): RemoteSession[] {
   return usePausableRemoteSessionStoreSnapshot('sessions', remoteSessionStore.getVisibleSessions);
 }
 
+/** Native deep links must resolve hidden/detail-only sessions after the mirror hydrates. */
+export function useRemoteSessionLinkTarget(sessionId: string): RemoteSession | null {
+  const read = useCallback(() => remoteSessionStore.getSessions().find(session =>
+    session.id === sessionId,
+  ) ?? null, [sessionId]);
+  return usePausableRemoteSessionStoreSnapshot(read, read);
+}
+
 /** Link chips observe only their visible targets, not every task's activity. */
 export function useRemoteSessionTitles(ids: readonly string[]): Record<string, string> | undefined {
   const read = useCallback(() => {
@@ -6375,9 +6585,32 @@ export function useRemoteSessionTitles(ids: readonly string[]): Record<string, s
 /** A hidden child can be opened without making it an ordinary Home list row. */
 export function useRemoteSessionDetail(deviceId: string, sessionId: string): RemoteSession | null {
   const read = useCallback(() => remoteSessionStore.getSessions().find(session =>
-    session.id === sessionId && session.deviceLinkDeviceId === deviceId) ?? null,
-  [deviceId, sessionId]);
+    session.id === sessionId && session.deviceLinkDeviceId === deviceId)
+    ?? remoteSessionStore.getPluginSessionOnDevice(deviceId, sessionId) ?? null, [deviceId, sessionId]);
   return usePausableRemoteSessionStoreSnapshot(read, read);
+}
+
+function linkedTaskStatus(sessionId: string, deviceId: string | undefined, session: RemoteSession | undefined): MobileLinkedTaskStatus | null {
+  if (session?.status === 'archived' || session?.status === 'deleted') return null;
+  const phase = remoteSessionStore.getSessionLiveActivity(sessionId, deviceId)?.phase;
+  const sameDevice = sessionStateReadAllowed(sessionId, deviceId, sessionRuntimeSources);
+  if (phase === 'needs-interaction' || (sameDevice && remoteSessionStore.getVisiblePendingInteractions(sessionId).length)) return 'needs-action';
+  if (phase === 'running' || remoteSessionStore.isSessionRunning(sessionId, deviceId)) return 'running';
+  if (phase === 'error' || (session && sameDevice && remoteSessionStore.getSessionRunStatus(sessionId).hasTerminalError)) return 'error';
+  return session?.status === 'active' || phase === 'completed' ? 'idle' : null;
+}
+
+export function useLinkedSession(sessionId: string | undefined, deviceId: string | undefined, showStatus: boolean) {
+  const snapshot = useRef<{ title: string | null; status: MobileLinkedTaskStatus | null }>({ title: null, status: null });
+  const read = useCallback(() => {
+    const row = sessionId ? sessionById(sessionId) : undefined;
+    const session = !deviceId || row?.deviceLinkDeviceId === deviceId || row?.canonicalDeviceId === deviceId ? row : undefined;
+    const title = session?.title?.trim() || null;
+    const status = showStatus && sessionId ? linkedTaskStatus(sessionId, deviceId, session) : null;
+    if (title !== snapshot.current.title || status !== snapshot.current.status) snapshot.current = { title, status };
+    return snapshot.current;
+  }, [deviceId, sessionId, showStatus]);
+  return usePausableRemoteSessionStoreSnapshot(read, read, sessionId ? remoteSessionStore.subscribe : NOOP_SUBSCRIBE);
 }
 
 /** Home rows/actions do not consume usage; session details must use useRemoteSessions. */
@@ -6387,12 +6620,13 @@ export function useRemoteHomeSessions(): RemoteSession[] {
   );
 }
 
-export type RemoteSessionUsage = Pick<RemoteSession, 'totalMoney' | 'totalCostUsd' | 'totalTokenUsage'>;
+export type RemoteSessionUsage = Pick<RemoteSession, 'totalMoney' | 'totalCostUsd' | 'totalCostUsdIsApproximate' | 'totalTokenUsage'>;
 const EMPTY_SESSION_USAGE: RemoteSessionUsage = {};
 
 function sessionUsageEqual(a: RemoteSessionUsage, b: RemoteSessionUsage): boolean {
   return a.totalTokenUsage === b.totalTokenUsage
     && a.totalCostUsd === b.totalCostUsd
+    && a.totalCostUsdIsApproximate === b.totalCostUsdIsApproximate
     && a.totalMoney?.amount === b.totalMoney?.amount
     && a.totalMoney?.currency === b.totalMoney?.currency
     && a.totalMoney?.kind === b.totalMoney?.kind
@@ -6409,7 +6643,7 @@ export function useRemoteSessionUsage(sessionId: string, enabled = true): Remote
   const readUsage = useCallback(() => {
     const session = enabled ? sessionById(sessionId) : undefined;
     const next: RemoteSessionUsage = session
-      ? { totalCostUsd: session.totalCostUsd, totalMoney: session.totalMoney, totalTokenUsage: session.totalTokenUsage }
+      ? { totalCostUsd: session.totalCostUsd, totalCostUsdIsApproximate: session.totalCostUsdIsApproximate, totalMoney: session.totalMoney, totalTokenUsage: session.totalTokenUsage }
       : EMPTY_SESSION_USAGE;
     if (sessionUsageEqual(previousRef.current, next)) return previousRef.current;
     previousRef.current = next;
@@ -6421,6 +6655,11 @@ export function useRemoteSessionUsage(sessionId: string, enabled = true): Remote
 /** Device identity can change without changing any session's reconciled reference. */
 export function useRemoteDeviceIdentity() {
   return usePausableRemoteSessionStoreSnapshot('device-identity', remoteSessionStore.getDeviceIdentity);
+}
+
+/** Live device directory (names, online state, authoritative flag) without re-computing session lists. */
+export function useRemoteDeviceDirectory() {
+  return usePausableRemoteSessionStoreSnapshot('device-directory', remoteSessionStore.getDeviceDirectory);
 }
 
 /** Search reachability changes independently of message and home-status updates. */

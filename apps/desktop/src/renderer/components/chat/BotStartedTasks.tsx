@@ -4,18 +4,30 @@
  * without this the owner had only the reply text to find the task. Read from the `send_to_session`
  * receipts of the turn, not from what the reply says.
  */
-import { useSyncExternalStore } from 'react';
+import { useId, useSyncExternalStore } from 'react';
 import { ChevronDown, ChevronRight, CornerDownLeft, CornerDownRight } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
 import type { ChatMessage } from '@/hooks/useCCAgentChat';
-import { useSessionNavigationMode } from '@/features/cc-agent/embeddedSessionNavigation';
-import { remoteProjectsStore, useRemoteSessionTitle } from '@/features/device-link/remoteProjectsStore';
+import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
+import { AttentionDot } from '@/components/sidebar/AttentionDot';
+import { useRemoteSessionTitle } from '@/features/device-link/remoteProjectsStore';
+import { useRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
+import { makerChatStore } from '@/lib/makerChatStore';
+import type { SessionStatusInfo } from '@/lib/makerChatStore';
+import { useSessionAttentionKind } from '@/lib/sessionAttentionStore';
+import type { AttentionKind } from '@/lib/sessionAttentionStore';
 import { sessionsStore } from '@/lib/sessionsStore';
+import { useAgentIslandActivity } from '@/state/agentIslandActivity';
+import type { AgentIslandSessionPhase } from '../../../shared/agentIsland';
 import { cn } from '@/lib/utils';
-import { isCrossDeviceSourceSessionId } from '@cindy/maker-shared/message-source';
+import { isSharedTaskPeer } from '@cindy/device-link';
+import { buildSessionDeepLink, parseSessionDeepLinkHref } from '@/lib/deepLink';
+import { toast } from '@/lib/toast';
+import { useSessionLinkTarget } from './SessionLinkChip';
+import { parseSourceSessionTarget } from '@cindy/maker-shared/message-source';
+import { canonicalBotSessionId, useBotProfiles } from '@/features/bots/botStore';
 
 import { CHAT_COLOR_TRANSITION_CLASS, CHAT_FOCUS_CLASS } from './chatChrome';
 import type { RenderItem } from './messageWorkGroups';
@@ -54,6 +66,13 @@ function receiptOf(content: unknown): Record<string, unknown> | null {
   return receipt?.ok === true && typeof receipt.target_session_id === 'string' ? receipt : null;
 }
 
+function parseLinkedSessionTarget(sessionId: string | undefined): { sessionId: string; deviceId?: string } | null {
+  if (!sessionId) return null;
+  const link = parseSessionDeepLinkHref(sessionId);
+  if (link) return { sessionId: link.sessionId, ...(link.deviceId ? { deviceId: link.deviceId } : {}) };
+  return parseSourceSessionTarget(sessionId);
+}
+
 /** The tasks one turn started or sent work to, in order, once each. */
 export function collectBotStartedTasks(turn: readonly ChatMessage[]): BotStartedTask[] {
   const sends = new Set(turn.filter((message) => message.role === 'tool_use' && isSendToSession(message))
@@ -63,40 +82,151 @@ export function collectBotStartedTasks(turn: readonly ChatMessage[]): BotStarted
     if (message.role !== 'tool_result' || !message.toolUseId || !sends.has(message.toolUseId)) continue;
     const receipt = receiptOf(message.content);
     if (!receipt) continue;
-    const sessionId = receipt.target_session_id as string;
+    const taskLink = typeof receipt.task_link === 'string' && parseSessionDeepLinkHref(receipt.task_link.trim())
+      ? receipt.task_link.trim()
+      : null;
+    const sessionId = taskLink ?? (receipt.target_session_id as string);
     const previous = tasks.get(sessionId);
     tasks.set(sessionId, {
       sessionId,
       title: typeof receipt.target_title === 'string' && receipt.target_title.trim()
         ? receipt.target_title.trim() : previous?.title ?? null,
-      created: previous?.created === true || receipt.wake_kind === 'created',
+      created: previous?.created === true || receipt.wake_kind === 'created' || receipt.wake_kind === 'provisioning',
     });
   }
   return [...tasks.values()];
 }
 
-/** The live title of a task this chat refers to; remote chats read that computer's mirror. */
+/**
+ * The buddy behind this session, when that session lives on this computer. A remote
+ * session can carry the same bare id as a local buddy's canonical chat, so the
+ * device has to agree before a local name may replace the remote title.
+ */
+export function currentBuddyName(
+  sessionId: string | undefined,
+  onThisComputer: boolean,
+  bots: ReturnType<typeof useBotProfiles>,
+): string | null {
+  if (!sessionId || !onThisComputer) return null;
+  const bare = sessionId.includes('::') ? sessionId.slice(sessionId.lastIndexOf('::') + 2) : sessionId;
+  const name = bots.find((bot) => {
+    const canonical = canonicalBotSessionId(bot);
+    return canonical === sessionId || canonical === bare;
+  })?.name.trim();
+  return name || null;
+}
+
+/** The live title of a task this chat refers to; reads the target computer's store, never mixing local and remote IDs. */
 export function useLinkedTaskTitle(sessionId: string | undefined, hostSessionId: string | undefined, fallback: string | null): string | null {
+  const selfDeviceId = useOptionalAuthDeviceId();
+  const target = parseLinkedSessionTarget(sessionId);
+  const resolvedId = target?.sessionId ?? sessionId;
   const hostDeviceId = getStickySessionDeviceId(hostSessionId);
+  // An explicit receipt device wins over the computer hosting the chat.
+  // Only a session owned by this computer may read a local buddy's name or local task title.
+  const deviceId = target?.deviceId ?? hostDeviceId ?? getStickySessionDeviceId(resolvedId);
+  const onThisComputer = !deviceId || deviceId === selfDeviceId || deviceId === 'local';
+  const buddyName = currentBuddyName(resolvedId, onThisComputer, useBotProfiles());
   const localTitle = useSyncExternalStore(
     (onChange) => sessionsStore.subscribe(onChange),
-    () => (hostDeviceId || !sessionId ? null : sessionsStore.getTitleById(sessionId)),
+    () => (onThisComputer && resolvedId ? sessionsStore.getTitleById(resolvedId) : null),
   );
-  const remoteTitle = useRemoteSessionTitle(hostDeviceId ? sessionId : undefined);
-  return (hostDeviceId ? remoteTitle : localTitle) || fallback;
+  const remoteTitle = useRemoteSessionTitle(onThisComputer ? undefined : resolvedId, deviceId ?? undefined);
+  return buddyName || (onThisComputer ? localTitle : remoteTitle) || fallback;
 }
 
 /** Opens a task this chat refers to, or null where the chat cannot navigate there. */
 export function useOpenLinkedTask(sessionId: string | undefined, hostSessionId: string | undefined): (() => void) | null {
-  const navigate = useNavigate();
-  const navigationMode = useSessionNavigationMode();
-  if (!sessionId || navigationMode === 'sidebar-embedded' || isCrossDeviceSourceSessionId(sessionId)) return null;
+  const { t } = useTranslation();
+  const target = parseLinkedSessionTarget(sessionId);
+  // An explicit receipt device wins over the computer hosting the teammate chat.
+  const deviceId = target?.deviceId ?? getStickySessionDeviceId(hostSessionId);
+  const { openTarget, navigationMode } = useSessionLinkTarget(
+    target ? buildSessionDeepLink(target.sessionId, { deviceId }) : '',
+  );
+  if (!target || navigationMode === 'sidebar-embedded') return null;
   return () => {
-    // A remote chat's tasks live on that computer, like the message source labels.
-    const hostDeviceId = getStickySessionDeviceId(hostSessionId);
-    if (hostDeviceId) remoteProjectsStore.pinSessionOrigin(hostDeviceId, sessionId);
-    navigate(`/cc-agent/${encodeURIComponent(sessionId)}`);
+    void openTarget(false).catch(() => toast.error(t('chat.markdownRenderer.openLinkFailed')));
   };
+}
+
+export type LinkedTaskStatus = 'running' | 'needs-action' | 'error' | 'idle';
+
+/**
+ * The state of a started task right now, from the stores the task list already keeps (2026-11-21):
+ * the renderer's run state, the host's live activity feed and the attention dot. A local task this
+ * computer knows reads as idle once none of them says otherwise; a remote task only shows what that
+ * computer's live feed reports, and nothing when the feed is silent. Null means "don't say".
+ */
+export function resolveLinkedTaskStatus({ run, livePhase, attention, known }: {
+  run: SessionStatusInfo | undefined;
+  livePhase: AgentIslandSessionPhase | undefined;
+  attention: AttentionKind | undefined;
+  known: boolean;
+}): LinkedTaskStatus | null {
+  const pending = run !== undefined && (run.hasPendingPermission || run.hasPendingAskUser || run.hasPendingPlanReview
+    || run.hasPendingPluginSetup || run.hasActionableInputHandoff === true);
+  if (pending || livePhase === 'needs-interaction' || attention === 'awaiting') return 'needs-action';
+  if (run?.isRunning || livePhase === 'running') return 'running';
+  if (run?.hasError || livePhase === 'error' || attention === 'error') return 'error';
+  return known || livePhase === 'completed' ? 'idle' : null;
+}
+
+export function useLinkedTaskStatus(sessionId: string, hostSessionId: string | undefined): LinkedTaskStatus | null {
+  const selfDeviceId = useOptionalAuthDeviceId();
+  const target = parseLinkedSessionTarget(sessionId);
+  const id = target?.sessionId ?? sessionId;
+  // Same choice as useOpenLinkedTask: the receipt's device wins over the computer hosting the chat;
+  // only then is this computer's own id read as local.
+  const targetDevice = target?.deviceId ?? getStickySessionDeviceId(hostSessionId);
+  const deviceId = targetDevice && targetDevice !== selfDeviceId ? targetDevice : undefined;
+  const run = useSyncExternalStore(makerChatStore.subscribeAll,
+    () => (deviceId ? undefined : makerChatStore.getRunningSnapshot().get(id)));
+  const localLive = useAgentIslandActivity(deviceId ? '' : id);
+  const remoteLive = useRemoteSessionActivity(deviceId ? id : '', deviceId);
+  const attention = useSessionAttentionKind(deviceId ? '' : id);
+  const record = useSyncExternalStore(
+    (onChange) => sessionsStore.subscribe(onChange),
+    () => (deviceId ? undefined : sessionsStore.findById(id)?.status),
+  );
+  // Archived or deleted tasks keep only the link, even with an error dot still on them: archiving
+  // keeps the attention (only deletion clears it), and an unloaded archive list must not read Idle.
+  if (record === 'archived' || record === 'deleted') return null;
+  return resolveLinkedTaskStatus({
+    run,
+    livePhase: deviceId ? remoteLive?.phase : localLive?.phase,
+    attention: deviceId ? undefined : attention,
+    known: record === 'active',
+  });
+}
+
+const STATUS_DOT: Partial<Record<LinkedTaskStatus, 'awaiting' | 'error'>> = { 'needs-action': 'awaiting', error: 'error' };
+const STATUS_LABEL = {
+  running: 'chat.botStartedTasks.status.running',
+  'needs-action': 'chat.botStartedTasks.status.needsAction',
+  error: 'chat.botStartedTasks.status.error',
+  idle: 'chat.botStartedTasks.status.idle',
+} as const satisfies Record<LinkedTaskStatus, string>;
+
+/**
+ * "· Running" after a started task's title, in the secondary ink of the "Started" label beside it: it is
+ * read, not de-emphasized metadata. Colour (a static AttentionDot) only where the owner may need to act.
+ */
+function LinkedTaskStatusLabel({ sessionId, hostSessionId }: { sessionId: string; hostSessionId?: string }) {
+  return <LinkedTaskStatusText status={useLinkedTaskStatus(sessionId, hostSessionId)} />;
+}
+
+function LinkedTaskStatusText({ status, id }: { status: LinkedTaskStatus | null; id?: string }) {
+  const { t } = useTranslation();
+  if (!status) return null;
+  const dot = STATUS_DOT[status];
+  return (
+    <span id={id} className="inline-flex shrink-0 items-center gap-1 text-[var(--text-secondary)]" data-testid="bot-started-task-status" data-status={status}>
+      <span aria-hidden>·</span>
+      {dot ? <AttentionDot tone={dot} /> : null}
+      <span>{t(STATUS_LABEL[status])}</span>
+    </span>
+  );
 }
 
 /** The pill every task reference in a teammate chat uses: a started task, a letter from a task. */
@@ -106,10 +236,13 @@ function TaskChip({ task, hostSessionId }: { task: BotStartedTask; hostSessionId
   const { t } = useTranslation();
   const title = useLinkedTaskTitle(task.sessionId, hostSessionId, task.title) || t('chat.botStartedTasks.untitled');
   const open = useOpenLinkedTask(task.sessionId, hostSessionId);
+  const status = useLinkedTaskStatus(task.sessionId, hostSessionId);
+  const statusId = useId();
   const content = (
     <>
       <CornerDownRight size={14} strokeWidth={1.75} aria-hidden className="shrink-0 text-[var(--text-secondary)]" />
       <span className="min-w-0 truncate font-medium">{title}</span>
+      <LinkedTaskStatusText status={status} id={statusId} />
       {open ? <ChevronRight size={14} aria-hidden className="shrink-0 text-[var(--text-tertiary)]" /> : null}
     </>
   );
@@ -120,6 +253,8 @@ function TaskChip({ task, hostSessionId }: { task: BotStartedTask; hostSessionId
       data-split-pane-route-action=""
       title={t('chat.botStartedTasks.open', { title })}
       aria-label={t('chat.botStartedTasks.open', { title })}
+      // The label names the action; the state inside would be hidden behind it, so it describes the button.
+      aria-describedby={status ? statusId : undefined}
       onClick={open}
       className={cn(BOT_TASK_PILL_CLASS, 'max-w-[320px]', CHAT_FOCUS_CLASS, CHAT_COLOR_TRANSITION_CLASS, 'hover:bg-[var(--cmd-palette-item-hover)]')}
     >
@@ -144,6 +279,7 @@ function TaskLink({ task, hostSessionId }: { task: BotStartedTask; hostSessionId
           <ChevronRight size={14} aria-hidden className="shrink-0 text-[var(--text-tertiary)]" />
         </button>
       ) : <span className="min-w-0 truncate font-medium text-[var(--msg-assistant-text)]">{title}</span>}
+      <LinkedTaskStatusLabel sessionId={task.sessionId} hostSessionId={hostSessionId} />
     </div>
   );
 }
@@ -153,6 +289,7 @@ function TaskLink({ task, hostSessionId }: { task: BotStartedTask; hostSessionId
  * the reply's last sentence rather than a separate card (owner's pick, 2026-11-10).
  */
 export function BotStartedTasksFooter({ tasks, hostSessionId }: { tasks: readonly BotStartedTask[]; hostSessionId?: string }) {
+  if (tasks.length === 0 || isSharedTaskPeer(getStickySessionDeviceId(hostSessionId) ?? '')) return null;
   return (
     <div className="mt-2 flex flex-col gap-1" data-testid="bot-started-tasks">
       {tasks.map((task) => <TaskLink key={task.sessionId} task={task} hostSessionId={hostSessionId} />)}
@@ -184,7 +321,7 @@ export function attachBotStartedTasks(items: RenderItem[]): RenderItem[] {
 /** Standalone row for a turn whose tasks have no reply to sit in. */
 export function BotStartedTasks({ tasks, hostSessionId }: { tasks: readonly BotStartedTask[]; hostSessionId?: string }) {
   const { t } = useTranslation();
-  if (tasks.length === 0) return null;
+  if (tasks.length === 0 || isSharedTaskPeer(getStickySessionDeviceId(hostSessionId) ?? '')) return null;
   return (
     <div className="my-1 flex max-w-[680px] flex-col gap-2" data-testid="bot-started-tasks">
       <span className="text-12 font-medium text-[var(--text-secondary)]">

@@ -40,8 +40,18 @@ export interface WorktreeMeta {
    * 进程崩溃后可从该字段继续回收 quarantine 目录。
    */
   quarantinePath?: string;
+  /**
+   * Set while a staged `createWorktree` still has an unfinished background full checkout
+   * (`git worktree add --no-checkout` followed by async `git checkout HEAD -- .`).
+   * Cleared once that background checkout succeeds.
+   */
+  backgroundCheckoutPending?: boolean;
   /** true = scheduler 创建的临时 worktree，session 关闭时可池化复用而非销毁。 */
   ephemeral?: boolean;
+  /** true = 该 worktree 由 Multibox 创建或恢复（用于卸载/清理决策）。 */
+  multibox?: boolean;
+  /** Multibox 返回的引擎环境变量（如 Unity 的 `UNITY_PROJECT_PATH`），供终端等子进程注入。 */
+  multiboxEnv?: Record<string, string>;
 }
 
 export type WorktreeErrorKind =
@@ -95,6 +105,8 @@ export interface DetectCwdResp {
    * 旧 Desktop 会省略该字段；控制端必须在创建副作用前把省略视为不支持。
    */
   supportsRecoveryKeyDiscard?: boolean;
+  /** Explicit opt-in for switching the main checkout; old hosts omit this. */
+  supportsCheckout?: boolean;
 }
 
 export interface ListBranchesReq {

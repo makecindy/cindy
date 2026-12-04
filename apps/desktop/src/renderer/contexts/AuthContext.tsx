@@ -1,3 +1,9 @@
+import { closeFirstRunGuide } from '@/features/first-run-guide/firstRunGuideStore';
+import {
+  clearSetupMigrationOfferBanner,
+  closeSetupMigration,
+  stopSetupMigrationWalkthrough,
+} from '@/features/setup-migration/setupMigrationStore';
 import { resetTaskTagCatalogCache } from '@/features/task-tags/taskTagEvents';
 import {
   createContext,
@@ -15,6 +21,7 @@ import { soleLoginMethod } from '@cindy/auth-client';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { clearWorkersCache } from '@/features/cc-agent/hooks/useWorkers';
 import { setSelectedMachineOwner } from '@/features/device-link/selectedMachineStore';
+import { setCurrentAuthDeviceId, useCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { createLogger } from '@/lib/logger';
 import { getLoginEmailCaptchaGate } from '@/lib/loginCaptchaGate';
 import { toast } from '@/lib/toast';
@@ -27,6 +34,7 @@ import {
   type DesktopAccountSwitcherSnapshot,
   type User,
 } from '@/lib/authService';
+import type { HostStartFailureReason } from '../../shared/hostStartFailure';
 import {
   cancelRemoteOptimisticSendsForDataOwnerBoundary,
   reconcileSessionsAfterDataOwnerRollback,
@@ -114,12 +122,15 @@ export interface AuthContextValue {
   switchAccount: (accountKey: string) => Promise<void>;
   beginAddAccount: () => Promise<DesktopLoginActionResult>;
   cancelAddAccount: () => Promise<void>;
-  enterLocalMode: () => Promise<void>;
+  /** null explicitly marks clients that cannot create a local identity. */
+  enterLocalMode: (() => Promise<void>) | null;
   exitLocalMode: () => Promise<void>;
   hasAccountDeletionReceipt: boolean;
   accountDeletionRestored: boolean;
   /** 持久凭证库(safeStorage)连续多个刷新周期不可用(#1687);全局警示条据此显隐。 */
   credentialStoreUnavailable: boolean;
+  /** Client mode only: why the Host serving this window did not start; null otherwise. */
+  hostUnavailableReason: HostStartFailureReason | null;
   getAccountDeletionAvailability: ReturnType<
     typeof createAuthService
   >['getAccountDeletionAvailability'];
@@ -146,6 +157,10 @@ function publishDataOwnerGeneration(
   const previousOwnerId = getDataOwnerGeneration().dataOwnerId;
   const ownerChanged = previousOwnerId !== dataOwnerId;
   if (ownerChanged) {
+    closeFirstRunGuide();
+    closeSetupMigration();
+    stopSetupMigrationWalkthrough();
+    clearSetupMigrationOfferBanner();
     resetTaskTagCatalogCache();
     invalidateRemoteCatalogSnapshots();
   }
@@ -183,6 +198,7 @@ export function AuthProvider({
   const [hasAccountDeletionReceipt, setHasAccountDeletionReceipt] = useState(false);
   const [accountDeletionRestored, setAccountDeletionRestored] = useState(false);
   const [credentialStoreUnavailable, setCredentialStoreUnavailable] = useState(false);
+  const [hostUnavailableReason, setHostUnavailableReason] = useState<HostStartFailureReason | null>(null);
   const [loginState, setLoginState] = useState<DesktopLoginState | null>(null);
   // Main rejects superseded credentials; this also prevents late IPC responses
   // from repainting a login page the user has already left.
@@ -388,9 +404,11 @@ export function AuthProvider({
       setIsAuthenticated(state.isAuthenticated);
       setIsCanary(state.isCanary);
       setDeviceId(state.deviceId);
+      setCurrentAuthDeviceId(state.deviceId);
       setHasAccountDeletionReceipt(state.hasAccountDeletionReceipt);
       setAccountDeletionRestored(state.accountDeletionRestored);
       setCredentialStoreUnavailable(state.credentialStoreUnavailable);
+      setHostUnavailableReason(state.hostUnavailable?.reason ?? null);
       setOwnerBoundaryPending(state.ownerBoundaryPending === true);
       // An IPC completion is not a stable auth decision while Main is changing owners.
       // Once resolved, runtime boundaries keep their own flag without replaying startup.
@@ -501,6 +519,8 @@ export function AuthProvider({
         description: payload.message || t(descriptionKey),
         confirmText: t('logic.confirm.sessionExpiredConfirm'),
         showCancel: false,
+        // 不处理就无法继续使用:盖过任何已打开的弹窗,也不排在普通确认后面。
+        blocking: true,
       }).then(() => {
         activeUserIdRef.current = null;
         sessionsStore.reset();
@@ -707,11 +727,13 @@ export function AuthProvider({
       switchAccount,
       beginAddAccount,
       cancelAddAccount,
-      enterLocalMode,
+      // The web shim synthesizes methods, so method presence is not a capability.
+      enterLocalMode: window.electronAPI?.hostConnection?.client === 'browser' ? null : enterLocalMode,
       exitLocalMode,
       hasAccountDeletionReceipt,
       accountDeletionRestored,
       credentialStoreUnavailable,
+      hostUnavailableReason,
       getAccountDeletionAvailability,
       requestAccountDeletionChallenge,
       confirmAccountDeletion,
@@ -745,6 +767,7 @@ export function AuthProvider({
       hasAccountDeletionReceipt,
       accountDeletionRestored,
       credentialStoreUnavailable,
+      hostUnavailableReason,
       getAccountDeletionAvailability,
       requestAccountDeletionChallenge,
       confirmAccountDeletion,
@@ -758,12 +781,12 @@ export function AuthProvider({
 }
 
 /**
- * 本机设备 id（与 device-link 的本机 deviceId 同源）；不在 AuthProvider 内（独立预览、
- * 单测）或尚未初始化时为 null。只读展示用途（如判断一条消息是不是本机发出的），
- * 不抛错，便于在任意聊天视图里调用。
+ * 本机设备 id（与 device-link 的本机 deviceId 同源）。复用 AuthProvider 写入的只读快照，
+ * 全局确认框等 Provider 外的视图也保持相同设备身份；尚无快照的独立预览／单测为 null。
+ * 仅供展示与本机读取归一化，不替代 Main 的授权判断。
  */
 export function useOptionalAuthDeviceId(): string | null {
-  return useContext(AuthContext)?.deviceId ?? null;
+  return useCurrentAuthDeviceId() ?? null;
 }
 
 /** Data owner generation; 0 outside AuthProvider. Lets account-scoped views reload on a switch. */

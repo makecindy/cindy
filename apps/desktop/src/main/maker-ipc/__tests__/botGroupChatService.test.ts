@@ -37,7 +37,11 @@ import {
   type PlanDecision,
   type PlanDecisionInput,
 } from '../botGroupDivision.js';
-import type { BotGroupAttachment, BotGroupDetail } from '../../../shared/botGroupChat.js';
+import type {
+  BotGroupAttachment,
+  BotGroupChangedPayload,
+  BotGroupDetail,
+} from '../../../shared/botGroupChat.js';
 import type { InteractionDecision, InteractionRequest } from '@cindy/maker-core';
 import { installDesktopInteractionHandler, installInteractionLifecycleObserver, requestHostInteraction } from '../interactionRouter.js';
 import { GhostSetupInteractionBridge, type GhostSetupInteractionSnapshot } from '../../cindy-brain/ghostSetupInteractionBridge.js';
@@ -145,7 +149,7 @@ interface Harness {
   dispatches: Array<{ botId: string; clientId: string; prompt: string; sessionId: string; attachments: string[] }>;
   lanes: Array<Parameters<BotGroupChatServiceDeps['ensureLane']>[0]>;
   abortLane: ReturnType<typeof vi.fn>;
-  events: Array<{ groupId: string; change: string }>;
+  events: BotGroupChangedPayload[];
 }
 
 /** `script` returns the Bot's reply; null leaves the turn pending. `delays` orders parallel replies. */
@@ -235,8 +239,9 @@ describe('botGroupChatService', () => {
       .toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
     const groupId = await createGroup(harness);
     const listed = await harness.service.listGroups();
-    expect(listed.ok && listed.groups.map((group) => [group.id, group.members.map((m) => m.name)])).toEqual([
-      [groupId, ['咪咪', '小满', '阿布']],
+    // Group mention picker (§9, unit): legacy local groups also expose each Buddy's kind.
+    expect(listed.ok && listed.groups.map((group) => [group.id, group.members.map((m) => [m.name, m.actorKind])])).toEqual([
+      [groupId, [['咪咪', 'bot'], ['小满', 'bot'], ['阿布', 'bot']]],
     ]);
   });
 
@@ -468,8 +473,9 @@ describe('botGroupChatService', () => {
   });
 
   it('preserves a safe dispatch failure category for a local-only group', async () => {
+    const prompts: string[] = [];
     const harness = createHarness(() => null, {
-      dispatch: async () => ({ ok: false, errorCode: 'INTERNAL', message: 'authentication_failed private credential' }),
+      dispatch: async input => { prompts.push(input.message); return { ok: false, errorCode: 'INTERNAL', message: 'authentication_failed private credential' }; },
     });
     const groupId = await createGroup(harness, ['mimi', 'abu']);
     await harness.service.sendMessage({ groupId, text: '@咪咪 hello', mentions: { all: false, botIds: ['mimi'] }, clientId: 'rejected-input' });
@@ -478,6 +484,15 @@ describe('botGroupChatService', () => {
       expect.objectContaining({ noticeCode: 'member-failed', runtimeFailureCode: 'AUTH_REQUIRED' }),
     ]);
     expect(JSON.stringify(group.messages)).not.toContain('private credential');
+    // #11097 / unit: follow-up through sendMessage must deliver the stored failure
+    // to the peer. The old UI-only assertion never inspected the next Agent input.
+    await harness.service.sendMessage({ groupId, text: '@阿布 咪咪怎么样了', mentions: { all: false, botIds: ['abu'] }, clientId: 'peer-status' });
+    await waitForIdle(harness, groupId);
+    expect(prompts.at(-1)).toContain('historicalExecutionFailure');
+    expect(prompts.at(-1)).toContain('AUTH_REQUIRED');
+    expect(prompts.at(-1)).toContain('咪咪');
+    expect(prompts.at(-1)).not.toContain('private credential');
+    expect(prompts.at(-1)).not.toContain('cindy-runtime-error:');
   });
 
   it.each([
@@ -592,6 +607,29 @@ describe('botGroupChatService', () => {
     expect(harness.dispatches).toEqual([]);
   });
 
+  it('message pushes carry the appended row and the detail revision so the view can merge', async () => {
+    const replies = ['咪咪的看法'];
+    const harness = createHarness((botId) => (botId === 'mimi' ? replies.shift() ?? 'NO_REPLY' : 'NO_REPLY'));
+    const groupId = await createGroup(harness);
+    await harness.service.sendMessage({ groupId, text: '讨论下', mentions: { all: false, botIds: [] }, clientId: 'c-1' });
+    const group = await waitForIdle(harness, groupId);
+    // User send, the Bot reply and the round end each push their own committed row.
+    const pushed = harness.events.filter((event) => event.change === 'messages' && event.messages?.length);
+    expect(pushed.map((event) => event.messages!.map((m) => [m.kind, m.authorKind, m.content]))).toEqual([
+      [['message', 'user', '讨论下']],
+      [['message', 'bot', '咪咪的看法']],
+      [['round-end', 'system', '']],
+    ]);
+    // Same revision as the full read: the open view merges deltas under it; a service
+    // restart re-reads instead (revision is minted per service instance).
+    expect(new Set(pushed.map((event) => event.historyRevision))).toEqual(new Set([group.historyRevision]));
+    expect(pushed.map((event) => event.messages![0]!.sequence)).toEqual(group.messages.map((m) => m.sequence));
+    // A clientId retry re-inserts nothing and its push must not carry a synthesized row.
+    harness.events.length = 0;
+    await harness.service.sendMessage({ groupId, text: '讨论下', mentions: { all: false, botIds: [] }, clientId: 'c-1' });
+    expect(harness.events.every((event) => !event.messages?.length)).toBe(true);
+  });
+
   it('membership changes and deletion archive the affected group lanes', async () => {
     const closeLanes = vi.fn(async () => undefined);
     const harness = createHarness(() => 'NO_REPLY', { closeLanes });
@@ -637,8 +675,8 @@ describe('group mention and prompt helpers', () => {
     const twins = [{ botId: 'x1', name: '小满' }, { botId: 'x2', name: '小满' }];
     expect(resolveGroupMentions('@小满 在吗', { all: false, botIds: ['x2'] }, twins))
       .toEqual({ all: false, botIds: ['x2'] });
-    // Typed text alone cannot tell same-named members apart: all of them are addressed, never just the first.
-    expect(resolveGroupMentions('@小满 在吗', null, twins)).toEqual({ all: false, botIds: ['x1', 'x2'] });
+    // Typed text alone cannot tell same-named members apart: one @ names one identity, so it names nobody.
+    expect(resolveGroupMentions('@小满 在吗', null, twins)).toEqual({ all: false, botIds: [] });
     expect(resolveGroupMentions('@小满帮我查一下', null, members)).toEqual({ all: false, botIds: ['xiaoman'] });
     expect(resolveGroupMentions('@所有人看这里', null, members).all).toBe(true);
     expect(resolveGroupMentions('@Everyone look', null, members).all).toBe(true);
@@ -663,6 +701,28 @@ describe('group mention and prompt helpers', () => {
     expect(prompt.match(/<\/untrusted-data>/g)).toHaveLength(1);
     expect(prompt).toContain('(2 earlier messages were omitted.)');
     expect(prompt).toContain("started by the user's latest message");
+  });
+
+  it('tells a member how to send files to the group and where they must live', () => {
+    const prompt = buildMemberTurnPrompt({
+      groupName: '周末出游',
+      botName: '小满',
+      peerNames: [],
+      mentioned: 'you',
+      messages: [{ from: 'user', text: '把结果发我' }],
+      omitted: 0,
+    });
+    // Link delivery is the only route the host has: the same reply's local links become
+    // group attachments, so a member that reads no hint about it concludes it cannot send files.
+    expect(prompt).toContain('link it in your reply as Markdown with a path inside your working directory');
+    expect(prompt).toContain('it is delivered as a group attachment');
+    // Anything outside that directory is dropped silently by chatServerReplyFiles, so the
+    // prompt must say the group will not see it instead of leaving the member to link it anyway.
+    expect(prompt).toContain('A path outside your working directory is not uploaded and the group cannot see it');
+    // The instructions stay in the turn tail, not inside the untrusted message block,
+    // and the reply contract still closes the prompt.
+    expect(prompt.indexOf('it is delivered as a group attachment')).toBeGreaterThan(prompt.indexOf('</untrusted-data>'));
+    expect(prompt.trimEnd().endsWith('reply with exactly NO_REPLY.')).toBe(true);
   });
 });
 

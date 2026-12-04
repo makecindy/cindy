@@ -6,11 +6,13 @@
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
 
+import { getPluginToolUi } from '@cindy/plugin-protocol';
 import {
   ghostContentKeys,
   ghostFallbackDisplayAuthor,
   ghostPermissionItems,
   type GhostInstallApproval,
+  type GhostManifest,
   type GhostPermissionItem,
   type GhostTrustInfo,
   type GhostToolDecl,
@@ -52,6 +54,7 @@ export interface GhostPluginListItem {
   retirement?: InstalledGhost['retirement'];
   oauthAuthorizationExpired?: boolean;
   trust?: GhostTrustInfo;
+  installationSource?: InstalledGhost['installationSource'];
   iconDataUrl?: string;
 }
 
@@ -96,7 +99,7 @@ export interface GhostPluginDetail extends GhostPluginListItem {
  * 展示投影只覆盖用户能看到的四个字段；运行时仍完全来自本地安装包。
  *
  * `iconDataUrl` 是有意要求存在的字段：服务端市场项的 `icon: null` 仍覆盖本地
- * 包图标。Git 市场是窄例外：精确匹配到已安装版本时，可复用安装包里已验证的图标。
+ * 包图标。Git 和本地文件夹市场精确匹配已安装版本时，可复用安装包里已验证的图标。
  */
 export interface GhostPluginMarketPresentation {
   name: string;
@@ -156,7 +159,7 @@ export function marketPresentationForInstalledGhost(
     author: publicAnonymous ? null : marketItem.author,
     publisherKind,
     iconDataUrl:
-      marketItem.sourceType === 'git-market' && !marketItem.icon
+      (marketItem.sourceType === 'git-market' || marketItem.sourceType === 'local-market') && !marketItem.icon
         ? ghostPluginIconSource(ghost.iconDataUrl)
         : ghostPluginIconSource(marketItem.icon?.url, marketItem.icon?.sha256),
   };
@@ -331,6 +334,7 @@ export function toGhostPluginListItem(
     mainViewTitle: manifest.mainView ? (manifest.mainView.title ?? manifest.name) : null,
     retirement: ghost.retirement,
     oauthAuthorizationExpired: ghost.oauthAuthorizationExpired !== undefined,
+    installationSource: ghost.installationSource,
     trust: ghost.trust ?? {
       level: 'unverified',
       publisherSigned: false,
@@ -339,6 +343,11 @@ export function toGhostPluginListItem(
     },
     ...(display.iconDataUrl !== undefined ? { iconDataUrl: display.iconDataUrl } : {}),
   };
+}
+
+export function pluginDetailTools(manifest: GhostManifest): GhostToolDecl[] {
+  const pageTools = getPluginToolUi(manifest)?.tools;
+  return (manifest.tools ?? []).filter(tool => pageTools?.[tool.name]?.visibility?.includes('model') !== false);
 }
 
 /**
@@ -361,7 +370,7 @@ export function toGhostPluginDetail(
       ? null : presentation ? presentation.author : ghostFallbackDisplayAuthor(ghost),
     contents: ghostContentKeys(manifest),
     permissions: ghostPermissionItems(manifest),
-    tools: manifest.tools ?? [],
+    tools: pluginDetailTools(manifest),
     hasSettingsUi: Boolean(manifest.settingsHtml),
     hasTaskPreferences:
       manifest.showTaskPreferences !== false &&

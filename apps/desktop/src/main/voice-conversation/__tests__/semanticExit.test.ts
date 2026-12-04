@@ -20,7 +20,13 @@ vi.mock('../../utility-model/oneShotCandidates.js', () => ({
 }));
 vi.mock('../../logger.js', () => ({ createLogger: () => h.log }));
 
-import { classifyVoiceExit } from '../semanticExit.js';
+import {
+  classifyVoiceExit,
+  isVoiceCompanionBindingValid,
+  isVoiceSessionBindingValid,
+  readVoiceCompanionRoute,
+  readVoiceSessionRoute,
+} from '../semanticExit.js';
 
 const row = {
   hiddenAt: null,
@@ -77,7 +83,8 @@ describe('ephemeral semantic voice exit', () => {
       disableReasoning: true,
       timeoutMs: 2_000,
     });
-    expect(opts).not.toHaveProperty('sessionId');
+    // Attribution is host-only; it does not load Agent/history context or enter the prompt.
+    expect(opts).toMatchObject({ source: 'voice-exit', sessionId: 'canonical' });
     expect(opts).not.toHaveProperty('systemPrompt');
     expect(opts.beforeDispatch).toBeTypeOf('function');
     expect(JSON.stringify(h.log.info.mock.calls)).not.toContain(request.text);
@@ -144,6 +151,43 @@ describe('ephemeral semantic voice exit', () => {
     h.query.mockResolvedValue({ ...row, agentKind });
     expect(await classifyVoiceExit(input())).toBe(true);
     expect(h.request.mock.calls[0]![1].agentKind).toBe(agentKind === 'cc' ? 'claude-code' : 'pi');
+  });
+
+  // Review #14723: a companion session can have a visible session row while its
+  // profile is hidden. The existing companion cases exercise the botId path.
+  it('requires the companion binding for an active bot session', async () => {
+    const taskRow = {
+      providerId: row.providerId,
+      agentKind: row.agentKind,
+      model: row.model,
+      source: 'desktop',
+      status: 'active',
+      hiddenAt: null,
+      remoteHostId: null,
+      agentDeviceId: null,
+      orcaRole: null,
+    };
+    h.query.mockResolvedValue(taskRow);
+    expect(await isVoiceSessionBindingValid('ordinary-task')).toBe(true);
+    expect(await readVoiceSessionRoute('ordinary-task')).toMatchObject({ model: row.model });
+
+    h.query.mockResolvedValue({ ...taskRow, source: 'bot' });
+    expect(await isVoiceSessionBindingValid('canonical')).toBe(false);
+    expect(await readVoiceSessionRoute('canonical')).toBeNull();
+  });
+
+  // Regression (P0-2): ACP plugin-engine companions are valid bindings for
+  // realtime voice calls & handoff_task even though utility-text exit returns null.
+  it('accepts local ACP companion bindings while keeping utility-text route null', async () => {
+    h.query.mockResolvedValue({ ...row, agentKind: 'acp', providerId: 'plugin-engine:ag', model: '' });
+    expect(await readVoiceCompanionRoute('bot', 'canonical')).toBeNull();
+    expect(await isVoiceCompanionBindingValid('bot', 'canonical')).toBe(true);
+
+    h.query.mockResolvedValue({ ...row, agentKind: 'acp', providerId: null, model: '' });
+    expect(await isVoiceCompanionBindingValid('bot', 'canonical')).toBe(false);
+
+    h.query.mockResolvedValue({ ...row, agentKind: 'acp', botStatus: 'archived' });
+    expect(await isVoiceCompanionBindingValid('bot', 'canonical')).toBe(false);
   });
 
   it.each([

@@ -77,6 +77,8 @@ export interface BuiltinProvisionerLogger {
 export interface BuiltinStoreInstallFact {
   version: string;
   ownsInstalledBytes: boolean;
+  /** A legacy physical directory belongs to another namespace, not the root seed. */
+  preserveInstance?: boolean;
 }
 
 export interface ProvisionIdentity {
@@ -125,15 +127,16 @@ export interface ProvisionDeps {
   /** 当前登录身份(登出传 null;缺省 null)。 */
   identity?: ProvisionIdentity | null;
   /** 回收删除某个意识目录之前的钩子(index.ts 用它先熄灯沙箱,防 Windows 文件锁)。 */
-  beforeRemove?: (id: string) => void | Promise<void>;
+  beforeRemove?: (id: string, installedRelId: string) => void | Promise<void>;
   /** Replacing existing bundled bytes must revoke the old Host receipt first. */
-  beforeReplace?: (id: string) => void | Promise<void>;
+  beforeReplace?: (id: string, installedRelId: string) => void | Promise<void>;
   /** Production path publishes through GhostManager's durable pending journal. */
   publishSeed?: (
     id: string,
     seedDir: string,
     options: {
       disabled: boolean;
+      installedRelId: string;
       trust?: typeof CINDY_OFFICIAL_GHOST_TRUST;
     },
   ) => void | Promise<void>;
@@ -146,7 +149,8 @@ export interface ProvisionDeps {
    * 已装实例对应的商店安装(null = 没有已装的商店记录;抛错 = 账本读不了,本轮不动它)。
    * 缺省 = 不看商店,行为与旧版一致。
    */
-  storeInstall?: (id: string, installedDir: string) => BuiltinStoreInstallFact | null;
+  storeInstall?: (id: string, installedDir: string, seedDir?: string) =>
+    BuiltinStoreInstallFact | null | Promise<BuiltinStoreInstallFact | null>;
   log?: BuiltinProvisionerLogger;
 }
 
@@ -155,6 +159,8 @@ export interface ProvisionOutcome {
   approved: GhostManifest[];
   /** Immutable seed source for each approved manifest; receipt baselines must use it. */
   approvedSourceDirs: Record<string, string>;
+  /** Exact physical targets; a bare id can belong to a coexisting enterprise instance. */
+  approvedInstallRelIds: Record<string, string>;
   /** 本次首装的意识(装完默认唤醒;调用方负责停靠面板 + 广播 + 常驻点火)。 */
   installed: GhostManifest[];
   /** 本次覆盖更新的意识(`.disabled` 已保留;调用方负责广播)。 */
@@ -188,8 +194,13 @@ interface ProvisioningStateRead {
   readable: boolean;
 }
 
+type RealDirectoryPathState = 'ok' | 'absent-or-not-dir' | 'transient-error';
+
 /** Managed roots must not traverse a symlink/junction in any path segment. */
-function isRealDirectoryPath(absPath: string, allowMissingLeaf = false): boolean {
+function classifyRealDirectoryPath(
+  absPath: string,
+  allowMissingLeaf = false,
+): RealDirectoryPathState {
   const resolved = path.resolve(absPath);
   const parsed = path.parse(resolved);
   let current = parsed.root;
@@ -200,27 +211,32 @@ function isRealDirectoryPath(absPath: string, allowMissingLeaf = false): boolean
     try {
       stat = fs.lstatSync(current);
     } catch (err) {
-      if (
-        allowMissingLeaf &&
-        index === segments.length - 1 &&
-        (err as NodeJS.ErrnoException).code === 'ENOENT'
-      ) {
-        return true;
+      const code = (err as NodeJS.ErrnoException).code;
+      if (allowMissingLeaf && index === segments.length - 1 && code === 'ENOENT') {
+        return 'ok';
       }
-      return false;
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        return 'absent-or-not-dir';
+      }
+      return 'transient-error';
     }
     if (stat.isSymbolicLink()) {
-      if (!isExternalTempAncestor(current, resolved)) return false;
+      if (!isExternalTempAncestor(current, resolved)) return 'absent-or-not-dir';
       try {
-        if (!fs.statSync(current).isDirectory()) return false;
-      } catch {
-        return false;
+        if (!fs.statSync(current).isDirectory()) return 'absent-or-not-dir';
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        return code === 'ENOENT' || code === 'ENOTDIR' ? 'absent-or-not-dir' : 'transient-error';
       }
       continue;
     }
-    if (!stat.isDirectory()) return false;
+    if (!stat.isDirectory()) return 'absent-or-not-dir';
   }
-  return true;
+  return 'ok';
+}
+
+function isRealDirectoryPath(absPath: string, allowMissingLeaf = false): boolean {
+  return classifyRealDirectoryPath(absPath, allowMissingLeaf) === 'ok';
 }
 
 /**
@@ -243,11 +259,11 @@ function isExternalTempAncestor(segment: string, target: string): boolean {
 }
 
 /**
- * 根 namespace 实例的已装目录:旧布局 `<id>` 优先(与 GhostManager 的物理定位一致),
- * 其次新布局 `_ns/_root/<id>`;都没有 ghost.json 时返回 null。
+ * 优先选择明确的 root 布局；旧布局可能属于同名企业实例，由 storeInstall 核对。
+ * 都没有 ghost.json 时返回 null。选中的物理目录必须贯穿后续写入与批准。
  */
 export function resolveBuiltinInstalledDir(repoRootDir: string, id: string): string | null {
-  for (const dir of [path.join(repoRootDir, id), path.join(repoRootDir, ...PLUGIN_ROOT_INSTALL_ROOT.split('/'), id)]) {
+  for (const dir of [path.join(repoRootDir, ...PLUGIN_ROOT_INSTALL_ROOT.split('/'), id), path.join(repoRootDir, id)]) {
     if (!isRealDirectoryPath(dir)) continue;
     try {
       if (classifyGhostDirEntrySync(path.join(dir, GHOST_MANIFEST_FILE)) === 'file') return dir;
@@ -303,6 +319,71 @@ export function listBuiltinSeedIds(seedRootDirs: string[]): string[] {
   return [...ids].sort();
 }
 
+export interface TrustedBundledIdMatcher {
+  isTrusted(id: string): boolean;
+  createScanMatcher(): (id: string) => boolean;
+}
+
+/**
+ * 随包种子 id 匹配器：
+ * - 打包模式（`isPackaged() === true`）：种子目录位于只读应用资源目录（与 `ghost-trust.json`
+ *   同生命周期），按解析后的种子根集合惰性预计算一次 `ReadonlySet`，消除每次列表/单实例投影
+ *   反复执行 `isRealDirectoryPath`（逐段 `lstatSync`）与 `readdirSync`。
+ * - 开发 / 测试模式（`isPackaged() === false`）：单次 `isTrusted(id)` 始终现扫磁盘，保证
+ *   开发改仓或测试增删种子目录立即生效；`createScanMatcher()` 仅在单次列表扫描内惰性复用
+ *   一份扫描快照，不跨扫描缓存。
+ */
+export function createTrustedBundledIdMatcher(options: {
+  getSeedRootDirs: () => string[];
+  isPackaged: () => boolean;
+  listIds?: (seedRootDirs: string[]) => string[];
+  getListIds?: () => (seedRootDirs: string[]) => string[];
+}): TrustedBundledIdMatcher {
+  let packagedCache: { key: string; ids: ReadonlySet<string> } | null = null;
+  const resolveListIds = (): ((seedRootDirs: string[]) => string[]) =>
+    options.getListIds?.() ?? options.listIds ?? listBuiltinSeedIds;
+
+  const packagedSet = (): ReadonlySet<string> => {
+    const roots = options.getSeedRootDirs();
+    const key = roots.join('\0');
+    if (packagedCache && packagedCache.key === key) {
+      return packagedCache.ids;
+    }
+    const listIds = resolveListIds();
+    if (listIds === listBuiltinSeedIds) {
+      const scanned = scanBuiltinSeedIds(roots);
+      if (scanned.complete) {
+        packagedCache = { key, ids: scanned.ids };
+      }
+      return scanned.ids;
+    }
+    const ids = new Set(listIds(roots));
+    packagedCache = { key, ids };
+    return ids;
+  };
+
+  return {
+    isTrusted(id: string): boolean {
+      if (!isValidGhostId(id)) return false;
+      if (options.isPackaged()) {
+        return packagedSet().has(id);
+      }
+      return resolveListIds()(options.getSeedRootDirs()).includes(id);
+    },
+    createScanMatcher(): (id: string) => boolean {
+      if (options.isPackaged()) {
+        return (id: string) => isValidGhostId(id) && packagedSet().has(id);
+      }
+      let scanIds: ReadonlySet<string> | null = null;
+      return (id: string) => {
+        if (!isValidGhostId(id)) return false;
+        scanIds ??= new Set(resolveListIds()(options.getSeedRootDirs()));
+        return scanIds.has(id);
+      };
+    },
+  };
+}
+
 /** 列出当前身份本轮会播种的 command(已墓碑的 id 由调用方排除)。 */
 export function listEligibleBuiltinCommands(
   seedRootDirs: string[],
@@ -329,19 +410,41 @@ export function listEligibleBuiltinCommands(
   return [...commands].sort();
 }
 
-/** 列出单个种子根下的意识 id(= 子目录名;点开头跳过)。种子根缺失返回空。 */
-function listSeedIdsInRoot(seedRootDir: string): string[] {
-  if (!isRealDirectoryPath(seedRootDir)) return [];
+function scanBuiltinSeedIds(seedRootDirs: string[]): { ids: ReadonlySet<string>; complete: boolean } {
+  const ids = new Set<string>();
+  let complete = true;
+  for (const root of seedRootDirs) {
+    const scanned = scanSeedIdsInRoot(root);
+    if (!scanned.complete) complete = false;
+    for (const id of scanned.ids) ids.add(id);
+  }
+  return { ids, complete };
+}
+
+/** 列出单个种子根下的意识 id(= 子目录名;点开头跳过)，并区分确实缺失与瞬时 I/O 失败。 */
+function scanSeedIdsInRoot(seedRootDir: string): { ids: string[]; complete: boolean } {
+  const dirState = classifyRealDirectoryPath(seedRootDir);
+  if (dirState === 'transient-error') return { ids: [], complete: false };
+  if (dirState !== 'ok') return { ids: [], complete: true };
   let entries: fs.Dirent[];
   try {
     entries = fs.readdirSync(seedRootDir, { withFileTypes: true });
-  } catch {
-    return [];
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    return { ids: [], complete: code === 'ENOENT' || code === 'ENOTDIR' };
   }
-  return entries
-    .filter((e) => e.isDirectory() && !e.name.startsWith('.'))
-    .map((e) => e.name)
-    .sort();
+  return {
+    ids: entries
+      .filter((e) => e.isDirectory() && !e.name.startsWith('.'))
+      .map((e) => e.name)
+      .sort(),
+    complete: true,
+  };
+}
+
+/** 列出单个种子根下的意识 id(= 子目录名;点开头跳过)。种子根缺失返回空。 */
+function listSeedIdsInRoot(seedRootDir: string): string[] {
+  return scanSeedIdsInRoot(seedRootDir).ids;
 }
 
 /**
@@ -619,6 +722,7 @@ export async function provisionBuiltinGhosts(deps: ProvisionDeps): Promise<Provi
   const outcome: ProvisionOutcome = {
     approved: [],
     approvedSourceDirs: {},
+    approvedInstallRelIds: {},
     installed: [],
     updated: [],
     removed: [],
@@ -703,8 +807,9 @@ export async function provisionBuiltinGhosts(deps: ProvisionDeps): Promise<Provi
         await withGhostInstallLock(id, async () => {
           const existingDir = resolveBuiltinInstalledDir(repoRootDir, id);
           const installedDir = existingDir ?? path.join(repoRootDir, id);
+          const installedRelId = path.relative(repoRootDir, installedDir).split(path.sep).join('/');
           const installedExists = existingDir !== null;
-          const store = existingDir ? (deps.storeInstall?.(id, existingDir) ?? null) : null;
+          const store = existingDir ? (await deps.storeInstall?.(id, existingDir, seedDir) ?? null) : null;
 
           // 3) 受众:不命中 → 回收"播种装的"(seeded 台账内),手动装的不动。
           //    同 id 有商店安装时交给商店,不删(已是商店字节就摘台账)。
@@ -714,7 +819,7 @@ export async function provisionBuiltinGhosts(deps: ProvisionDeps): Promise<Provi
               outcome.skipped.push(id);
             } else if (seeded.has(id) && installedExists) {
               markApplyStart();
-              await deps.beforeRemove?.(id);
+              await deps.beforeRemove?.(id, installedRelId);
               await fs.promises.rm(installedDir, { recursive: true, force: true });
               seeded.delete(id);
               outcome.removed.push(id);
@@ -725,10 +830,10 @@ export async function provisionBuiltinGhosts(deps: ProvisionDeps): Promise<Provi
             return;
           }
 
-          // 4) 商店同名安装:种子版本更新才覆盖;相同或更旧让给商店,不动它的字节。
+          // 4) 物理目录属于非 root 市场实例时不播种；root 种子版本严格更新才覆盖。
           //    已装的是商店字节就摘台账(此后是普通商店插件);仍是种子字节时保留台账,
           //    等商店自动更新覆盖回来。
-          if (store && !seedIsNewerThanStore(manifest.version, store.version)) {
+          if (store && (store.preserveInstance || !seedIsNewerThanStore(manifest.version, store.version))) {
             if (store.ownsInstalledBytes) seeded.delete(id);
             outcome.skipped.push(id);
             log?.info('builtin seed yields to the store install', {
@@ -757,6 +862,7 @@ export async function provisionBuiltinGhosts(deps: ProvisionDeps): Promise<Provi
             if (contentMatches && !trustNeedsRepair) {
               outcome.approved.push(manifest);
               outcome.approvedSourceDirs[id] = seedDir;
+              outcome.approvedInstallRelIds[id] = installedRelId;
               outcome.skipped.push(id);
               return;
             }
@@ -778,15 +884,17 @@ export async function provisionBuiltinGhosts(deps: ProvisionDeps): Promise<Provi
               throw new Error('builtin seeded ledger could not be persisted before replacement');
             }
             ownershipClaimPersisted = true;
-            if (!contentMatches) await deps.beforeReplace?.(id);
+            if (!contentMatches) await deps.beforeReplace?.(id, installedRelId);
             const options = {
               disabled: wasDisabled,
+              installedRelId,
               ...(trust ? { trust } : {}),
             };
             if (deps.publishSeed) await deps.publishSeed(id, seedDir, options);
             else await swapInSeed(seedDir, installedDir, repoRootDir, id, options);
             outcome.approved.push(manifest);
             outcome.approvedSourceDirs[id] = seedDir;
+            outcome.approvedInstallRelIds[id] = installedRelId;
             if (contentMatches) {
               outcome.skipped.push(id);
             } else {
@@ -805,12 +913,14 @@ export async function provisionBuiltinGhosts(deps: ProvisionDeps): Promise<Provi
           ownershipClaimPersisted = true;
           const options = {
             disabled: false,
+            installedRelId,
             ...(trust ? { trust } : {}),
           };
           if (deps.publishSeed) await deps.publishSeed(id, seedDir, options);
           else await swapInSeed(seedDir, installedDir, repoRootDir, id, options);
           outcome.approved.push(manifest);
           outcome.approvedSourceDirs[id] = seedDir;
+          outcome.approvedInstallRelIds[id] = installedRelId;
           outcome.installed.push(manifest);
           log?.info('builtin ghost installed', { id, version: manifest.version });
         });
@@ -857,7 +967,7 @@ export async function provisionBuiltinGhosts(deps: ProvisionDeps): Promise<Provi
         // 保留台账,等商店自动更新覆盖回来后下一轮再摘。
         let store: BuiltinStoreInstallFact | null;
         try {
-          store = deps.storeInstall?.(id, installedDir) ?? null;
+          store = await deps.storeInstall?.(id, installedDir) ?? null;
         } catch (err) {
           outcome.retryPending = true;
           log?.warn('builtin ghost orphan store lookup failed', {
@@ -872,7 +982,7 @@ export async function provisionBuiltinGhosts(deps: ProvisionDeps): Promise<Provi
         }
         try {
           markApplyStart();
-          await deps.beforeRemove?.(id);
+          await deps.beforeRemove?.(id, path.relative(repoRootDir, installedDir).split(path.sep).join('/'));
           await fs.promises.rm(installedDir, { recursive: true, force: true });
           outcome.removed.push(id);
           log?.info('builtin ghost removed: seed no longer bundled', { id });

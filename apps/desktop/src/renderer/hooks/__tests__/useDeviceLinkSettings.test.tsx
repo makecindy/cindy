@@ -3,6 +3,7 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { setDataOwnerGeneration, __testing as ownerTesting } from '@/contexts/dataOwnerGeneration';
 import { useDeviceLinkSettings } from '../useDeviceLinkSettings';
 
 const translate = vi.hoisted(() => (key: string) => key);
@@ -123,6 +124,36 @@ describe('useDeviceLinkSettings deletion', () => {
       expect(effects.removeDevice).not.toHaveBeenCalled();
       expect(effects.error).toHaveBeenCalledWith('settings.devices.toast.deleteFailed');
     }
+    unmount();
+  });
+
+  // #10671: the encrypted write may commit before the legacy write fails.
+  // Unit tier through the real hook; success-only tests miss reconciliation.
+  it.each(['rename', 'delete'] as const)('refreshes actual state after a partial %s failure without claiming success', async op => {
+    const subscribe = vi.fn(() => vi.fn());
+    const listed = (name: string) => ({ devices: [{ deviceId: 'target', name, platform: 'darwin',
+      appVersion: null, lastSeenAt: null, online: true, busy: false, remoteControlEnabled: true,
+      controlEnabled: true, isSelf: false }] });
+    const api = {
+      getState: vi.fn(() => new Promise<never>(() => {})),
+      listDevices: vi.fn().mockResolvedValueOnce(listed('before')).mockResolvedValue(listed(op === 'rename' ? 'after' : 'before')),
+      renameDevice: vi.fn().mockRejectedValue(new Error('[INTERNAL] legacy write failed')),
+      deleteDevice: vi.fn().mockRejectedValue(new Error('[INTERNAL] legacy write failed')),
+      onOwnershipChanged: subscribe, onPresenceChanged: subscribe, onStatusChanged: subscribe,
+      onConnectionIssue: subscribe, onControlledState: subscribe, onControlTargetChanged: subscribe,
+    };
+    (window as unknown as { electronAPI: { deviceLink: typeof api } }).electronAPI = { deviceLink: api };
+    const { result, unmount } = renderHook(() => useDeviceLinkSettings());
+    await waitFor(() => expect(result.current.devices?.[0]?.name).toBe('before'));
+    await act(async () => {
+      if (op === 'rename') await result.current.rename('target', 'after');
+      else expect(await result.current.remove('target')).toBe(false);
+    });
+    expect(api.listDevices).toHaveBeenCalledTimes(2);
+    expect(result.current.devices?.[0]?.name).toBe(op === 'rename' ? 'after' : 'before');
+    expect(effects.error).toHaveBeenCalledWith(`settings.devices.toast.${op === 'rename' ? 'renameFailed' : 'deleteFailed'}`);
+    expect(effects.success).not.toHaveBeenCalled();
+    expect(effects.removeDevice).not.toHaveBeenCalled();
     unmount();
   });
 
@@ -257,5 +288,183 @@ describe('useDeviceLinkSettings deletion', () => {
     await act(async () => { newer.resolve({ devices: [device(true, 'Renamed')] }); });
     expect(result.current.devices?.[0]).toMatchObject({ name: 'Renamed', online: true });
     unmount();
+  });
+
+  it('preserves cached devices across active=false close/reopen without flashing empty, and clears on owner switch', async () => {
+    setDataOwnerGeneration('owner-a', 1);
+    try {
+      const subscribe = vi.fn(() => vi.fn());
+      const device = (name: string) => ({
+        deviceId: 'mac-1',
+        name,
+        platform: 'darwin',
+        appVersion: '0.1.155',
+        lastSeenAt: null,
+        online: true,
+        busy: false,
+        remoteControlEnabled: true,
+        controlEnabled: true,
+        isSelf: false,
+      });
+      const secondLoad = deferred<{ devices: ReturnType<typeof device>[] }>();
+      const api = {
+        getState: vi.fn(async () => ({
+          remoteControlEnabled: true,
+          keepAwake: false,
+          linkStatus: 'online' as const,
+          connectionIssue: null,
+          standby: false,
+          controlledBy: [],
+          revokedControllers: [],
+          disabledControlDeviceIds: [],
+          unresponsiveDeviceIds: [],
+        })),
+        listDevices: vi.fn()
+          .mockResolvedValueOnce({ devices: [device('Studio Mac')] })
+          .mockReturnValueOnce(secondLoad.promise),
+        onOwnershipChanged: subscribe,
+        onControlEnabledChanged: subscribe,
+        onPresenceChanged: subscribe,
+        onStatusChanged: subscribe,
+        onConnectionIssue: subscribe,
+        onControlledState: subscribe,
+        onControlTargetChanged: subscribe,
+      };
+      (window as unknown as { electronAPI: { deviceLink: typeof api } }).electronAPI = { deviceLink: api };
+
+      const { result, rerender, unmount } = renderHook(
+        ({ active }: { active: boolean }) => useDeviceLinkSettings(active),
+        { initialProps: { active: true } },
+      );
+      await waitFor(() => expect(result.current.devices?.[0]?.name).toBe('Studio Mac'));
+      expect(result.current.enabled).toBe(true);
+
+      // Closing the modal stops polling/listeners without wiping cached devices to [].
+      rerender({ active: false });
+      expect(result.current.devices?.[0]?.name).toBe('Studio Mac');
+
+      // Reopening hydrates cached devices immediately while the background refresh is still in flight.
+      rerender({ active: true });
+      expect(result.current.devices?.[0]?.name).toBe('Studio Mac');
+      expect(result.current.enabled).toBe(true);
+
+      // Background refresh seamlessly updates the list in place.
+      await act(async () => {
+        secondLoad.resolve({ devices: [device('Studio Mac Renamed')] });
+        await secondLoad.promise;
+      });
+      expect(result.current.devices?.[0]?.name).toBe('Studio Mac Renamed');
+
+      // Switching accounts immediately drops the previous account's cached devices and re-fetches for the new owner.
+      const ownerBLoad = deferred<{ devices: ReturnType<typeof device>[] }>();
+      api.listDevices.mockReturnValueOnce(ownerBLoad.promise);
+      api.getState.mockResolvedValueOnce({
+        remoteControlEnabled: false,
+        keepAwake: false,
+        linkStatus: 'online' as const,
+        connectionIssue: null,
+        standby: false,
+        controlledBy: [],
+        revokedControllers: [],
+        disabledControlDeviceIds: [],
+        unresponsiveDeviceIds: [],
+      });
+      act(() => setDataOwnerGeneration('owner-b', 2));
+      expect(result.current.devices).toBeNull();
+      expect(result.current.enabled).toBe(false);
+
+      await act(async () => {
+        ownerBLoad.resolve({ devices: [device('Owner B Mac')] });
+        await ownerBLoad.promise;
+      });
+      expect(result.current.devices?.[0]?.name).toBe('Owner B Mac');
+      unmount();
+    } finally {
+      ownerTesting.reset();
+    }
+  });
+
+  it('does not corrupt cached enabled/revoked state when listDevices settles before getState or across stopped -> online', async () => {
+    setDataOwnerGeneration('owner-a', 1);
+    try {
+      let statusCb: ((p: { status: 'stopped' | 'connecting' | 'online' }) => void) | undefined;
+      const makeDevice = (name: string) => ({
+        deviceId: 'mac-self',
+        name,
+        platform: 'darwin',
+        appVersion: '0.1.155',
+        lastSeenAt: null,
+        online: true,
+        busy: false,
+        remoteControlEnabled: true,
+        controlEnabled: true,
+        isSelf: true,
+      });
+      const slowState = deferred<{
+        remoteControlEnabled: boolean;
+        linkStatus: 'stopped' | 'connecting' | 'online';
+        controlledBy: never[];
+        revokedControllers: string[];
+        disabledControlDeviceIds: string[];
+      }>();
+      const getState = vi.fn().mockReturnValueOnce(slowState.promise).mockResolvedValue({
+        remoteControlEnabled: true,
+        linkStatus: 'online',
+        controlledBy: [],
+        revokedControllers: ['peer-revoked'],
+        disabledControlDeviceIds: [],
+      });
+      const listDevices = vi.fn().mockResolvedValue({
+        devices: [makeDevice('Studio Mac')],
+      });
+      (window as unknown as { electronAPI: { deviceLink: unknown } }).electronAPI = {
+        deviceLink: {
+          getState,
+          listDevices,
+          onOwnershipChanged: () => () => {},
+          onControlEnabledChanged: () => () => {},
+          onControlledState: () => () => {},
+          onPresenceChanged: () => () => {},
+          onStatusChanged: (cb: (p: { status: 'stopped' | 'connecting' | 'online' }) => void) => {
+            statusCb = cb;
+            return () => { statusCb = undefined; };
+          },
+          onConnectionIssue: () => () => {},
+          onControlTargetChanged: () => () => {},
+        },
+      };
+
+      const { result, rerender, unmount } = renderHook(({ active }) => useDeviceLinkSettings(active), {
+        initialProps: { active: true },
+      });
+
+      // listDevices resolves before getState: must not synthesize enabled=false / revoked=[] into full state cache.
+      await waitFor(() => expect(result.current.devices).toHaveLength(1));
+      await act(async () => {
+        slowState.resolve({
+          remoteControlEnabled: true,
+          linkStatus: 'online',
+          controlledBy: [],
+          revokedControllers: ['peer-revoked'],
+          disabledControlDeviceIds: [],
+        });
+        await slowState.promise;
+      });
+      expect(result.current.enabled).toBe(true);
+      expect(result.current.revokedControllers).toEqual(['peer-revoked']);
+
+      // Transient stopped -> online preserves enabled/revokedControllers and re-fetches state.
+      act(() => statusCb?.({ status: 'stopped' }));
+      act(() => statusCb?.({ status: 'online' }));
+      await waitFor(() => expect(getState).toHaveBeenCalledTimes(2));
+
+      rerender({ active: false });
+      rerender({ active: true });
+      expect(result.current.enabled).toBe(true);
+      expect(result.current.revokedControllers).toEqual(['peer-revoked']);
+      unmount();
+    } finally {
+      ownerTesting.reset();
+    }
   });
 });

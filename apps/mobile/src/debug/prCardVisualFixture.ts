@@ -3,15 +3,16 @@ import { UI_MOCK_PR_CARD_IDS } from "@cindy/maker-shared/ui-mock";
 
 /**
  * Card resources for the shared "PR 卡片各状态" mock task. The blocks are what a rich desktop host
- * sends for the GitHub plugin's PR card (asking with settings open, draft, following, merged with the archive button),
- * generated from the plugin's HTML through the desktop projection, so the phone renders real data.
+ * sends for the GitHub plugin's PR card (asking, draft, following, merged with settings open and
+ * the archive button), generated from the plugin's HTML through the desktop projection, so the
+ * phone renders real data.
  */
 const BLOCKS: Record<keyof typeof UI_MOCK_PR_CARD_IDS, unknown[]> = {
   "ask": [
     {
       "id": "text",
       "primitive": "markdown",
-      "fallbackMarkdown": "要发 PR 吗？\ncindy\\-demo/web\n\nfix/login\\-width → main · 1 个提交 · 1 个文件\n\nPR 设置"
+      "fallbackMarkdown": "要发 PR 吗？\ncindy\\-demo/web\n\nfix/login\\-width → main · 1 个提交 · 1 个文件"
     },
     {
       "id": "actions",
@@ -27,7 +28,7 @@ const BLOCKS: Record<keyof typeof UI_MOCK_PR_CARD_IDS, unknown[]> = {
         "items": [
           {
             "id": "prui:settings",
-            "label": "收起 PR 设置",
+            "label": "PR 设置",
             "disabled": false
           },
           {
@@ -40,26 +41,6 @@ const BLOCKS: Record<keyof typeof UI_MOCK_PR_CARD_IDS, unknown[]> = {
             "label": "发 PR",
             "disabled": false,
             "primary": true
-          },
-          {
-            "id": "prset:rename",
-            "label": "开启「发完自动改名」",
-            "disabled": false,
-            "toggle": {
-              "on": false,
-              "title": "发完自动改名",
-              "hint": "任务标题改成 PR 号和标题"
-            }
-          },
-          {
-            "id": "prset:follow",
-            "label": "关闭「发完自动跟进」",
-            "disabled": false,
-            "toggle": {
-              "on": true,
-              "title": "发完自动跟进",
-              "hint": "后台修 CI 和 review 意见，需要你时再通知"
-            }
           }
         ]
       }
@@ -243,12 +224,14 @@ const BLOCKS: Record<keyof typeof UI_MOCK_PR_CARD_IDS, unknown[]> = {
           {
             "id": "prset:model",
             "label": "指定模型（当前）",
-            "disabled": false
+            "disabled": false,
+            "displayParts": ["指定模型"]
           },
           {
             "id": "prset:modelPick",
             "label": "更换模型（当前：Sonnet 5.5 · Anthropic）",
-            "disabled": false
+            "disabled": false,
+            "displayParts": ["Sonnet 5.5 · Anthropic", "高"]
           }
         ],
         "taskArchive": { "auto": true }

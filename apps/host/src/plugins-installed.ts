@@ -9,7 +9,7 @@
 
 import path from 'node:path';
 
-import { GhostManager } from '../../desktop/src/main/cindy-brain/GhostManager.ts';
+import { GhostManager, type GhostManagerOptions } from '../../desktop/src/main/cindy-brain/GhostManager.ts';
 import { dataOwnerStorageKey } from '../../desktop/src/main/dataOwnerPath.ts';
 import type { InstalledGhost } from '../../desktop/src/shared/ghost.ts';
 
@@ -17,6 +17,8 @@ export interface HostGhostManagerOptions {
   readonly userDataDir: string;
   readonly ownerId: string;
   readonly onChanged?: (ghosts: InstalledGhost[]) => void;
+  readonly onUninstallSourceState?: GhostManagerOptions['onUninstallSourceState'];
+  readonly log?: GhostManagerOptions['log'];
 }
 
 /** One manager per process: the receipt store memoizes owner-scoped roots. */
@@ -42,6 +44,12 @@ export function createHostGhostManager(options: HostGhostManagerOptions): GhostM
     getStateDir: () => path.join(ownerRoot, 'ghost-install-state'),
     getOwnerContextKey: () => ownerKey,
     getLocale: () => 'en',
+    // A listing-only caller has no vault. Keep the existing journal isolated
+    // until the runtime can revoke references; never delete first and forget it.
+    onUninstallSourceState: options.onUninstallSourceState ?? (async () => {
+      throw new Error('Plugin account cleanup is unavailable');
+    }),
+    ...(options.log ? { log: options.log } : {}),
     ...(options.onChanged ? { onChanged: options.onChanged } : {}),
   });
   return manager;

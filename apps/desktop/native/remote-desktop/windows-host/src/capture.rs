@@ -56,52 +56,96 @@ fn scale_size(width: i32, height: i32, max_edge: i32) -> (i32, i32) {
     )
 }
 
-fn resize_bgra(data: &[u8], width: i32, height: i32, next_width: i32, next_height: i32) -> Vec<u8> {
-    let mut resized = vec![0; (next_width * next_height * 4) as usize];
-    for y in 0..next_height {
-        for x in 0..next_width {
-            let from = ((y * height / next_height * width + x * width / next_width) * 4) as usize;
-            let to = ((y * next_width + x) * 4) as usize;
-            resized[to..to + 4].copy_from_slice(&data[from..from + 4]);
+fn resize_bgra(
+    data: &[u8],
+    width: usize,
+    height: usize,
+    next_width: usize,
+    next_height: usize,
+    resized: &mut Vec<u8>,
+    columns: &mut Vec<usize>,
+) {
+    columns.clear();
+    columns.extend((0..next_width).map(|x| (x * width / next_width) * 4));
+    resized.resize(next_width * next_height * 4, 0);
+    for (y, row) in resized.chunks_exact_mut(next_width * 4).enumerate() {
+        let offset = (y * height / next_height) * width * 4;
+        let source = &data[offset..offset + width * 4];
+        for (dest, &column) in row.chunks_exact_mut(4).zip(columns.iter()) {
+            dest.copy_from_slice(&source[column..column + 4]);
         }
     }
-    resized
 }
 
-fn encode_line(
-    overlay: bool,
-    data: &[u8],
-    width: i32,
-    height: i32,
-    quality: u8,
-    cursor: &Option<serde_json::Value>,
-) -> Result<Option<Vec<u8>>> {
-    let mut jpeg = Vec::new();
-    jpeg_encoder::Encoder::new(&mut jpeg, quality)
-        .encode(
-            data,
-            width as u16,
-            height as u16,
-            jpeg_encoder::ColorType::Bgra,
-        )
-        .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidData))?;
-    if jpeg.len()
-        > if overlay {
-            OVERLAY_JPEG_LIMIT
-        } else {
-            LEGACY_JPEG_LIMIT
+#[derive(Default)]
+struct FrameEncoder {
+    key: Option<(i32, i32, bool, OverlayBudget)>,
+    previous: Vec<u8>,
+    resized: Vec<u8>,
+    columns: Vec<usize>,
+    jpeg: Vec<u8>,
+    line: Vec<u8>,
+    jpeg_end: usize,
+}
+
+// The memory DC and its selected DIB belong to one bound desktop and monitor.
+struct CaptureSurface {
+    target: HDC,
+    dib: HBITMAP,
+    old: HGDIOBJ,
+    pixels: ptr::NonNull<u8>,
+    size: (i32, i32),
+}
+
+impl CaptureSurface {
+    unsafe fn new(source: HDC, width: i32, height: i32) -> Result<Self> {
+        let target = CreateCompatibleDC(source);
+        if target.is_null() {
+            return Err(error());
         }
-    {
-        return Ok(None);
+        let mut info: BITMAPINFO = mem::zeroed();
+        info.bmiHeader = BITMAPINFOHEADER {
+            biSize: mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width,
+            biHeight: -height,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            ..mem::zeroed()
+        };
+        let mut bits = ptr::null_mut();
+        let dib = CreateDIBSection(source, &info, DIB_RGB_COLORS, &mut bits, ptr::null_mut(), 0);
+        let pixels = ptr::NonNull::new(bits.cast::<u8>());
+        if let Some(pixels) = pixels.filter(|_| !dib.is_null()) {
+            let old = SelectObject(target, dib);
+            if !old.is_null() && old as isize != -1 {
+                SetStretchBltMode(target, HALFTONE);
+                return Ok(Self {
+                    target,
+                    dib,
+                    old,
+                    pixels,
+                    size: (width, height),
+                });
+            }
+        }
+        let failure = error();
+        if !dib.is_null() {
+            DeleteObject(dib);
+        }
+        DeleteDC(target);
+        Err(failure)
     }
-    let encoded = base64::engine::general_purpose::STANDARD.encode(jpeg);
-    let mut line = if overlay {
-        serde_json::to_vec(&serde_json::json!({"jpeg":encoded, "cursor":cursor}))?
-    } else {
-        encoded.into_bytes()
-    };
-    line.push(b'\n');
-    Ok(Some(line))
+}
+
+impl Drop for CaptureSurface {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.target, self.old);
+            DeleteObject(self.dib);
+            DeleteDC(self.target);
+        }
+    }
 }
 
 pub struct Capture {
@@ -109,6 +153,11 @@ pub struct Capture {
     rect: [i32; 4],
     overlay: bool,
     budget: OverlayBudget,
+    encoder: FrameEncoder,
+    cursor: crate::cursor::CursorCache,
+    cursor_png: bool,
+    monitor: HMONITOR,
+    surface: Option<CaptureSurface>,
 }
 impl Capture {
     pub fn new(init: &serde_json::Value) -> Result<Self> {
@@ -137,6 +186,11 @@ impl Capture {
             desktop: desktop::InputDesktop::new(),
             rect: values,
             overlay: init["cursorOverlay"] == true,
+            encoder: FrameEncoder::default(),
+            cursor: crate::cursor::CursorCache::default(),
+            cursor_png: init["cursorPng"] == true,
+            monitor: ptr::null_mut(),
+            surface: None,
             budget: OverlayBudget::new(match init["bitrate"].as_u64() {
                 Some(20_000_000) => 95,
                 Some(8_000_000) => 80,
@@ -144,10 +198,27 @@ impl Capture {
             }),
         })
     }
-    pub fn frame(&mut self) -> Result<Vec<u8>> {
-        self.desktop
+    pub fn frame(&mut self) -> Result<&[u8]> {
+        if let Err(err) = self.capture_current() {
+            self.clear_cache();
+            return Err(err);
+        }
+        Ok(&self.encoder.line)
+    }
+    fn clear_cache(&mut self) {
+        self.surface = None;
+        self.encoder = FrameEncoder::default();
+        self.cursor = crate::cursor::CursorCache::default();
+    }
+
+    fn capture_current(&mut self) -> Result<()> {
+        if self
+            .desktop
             .bind()
-            .map_err(|_| std::io::Error::from(std::io::ErrorKind::PermissionDenied))?;
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::PermissionDenied))?
+        {
+            self.clear_cache();
+        }
         let [x, y, width, height] = self.rect;
         unsafe {
             // Verify the requested region remains exactly one physical monitor.
@@ -163,6 +234,10 @@ impl Capture {
                 || info.rcMonitor.bottom - y != height
             {
                 return denied();
+            }
+            if self.monitor != monitor {
+                self.clear_cache();
+                self.monitor = monitor;
             }
             // The negotiated path is also the normal video source. Do not force
             // it through the legacy 1280px compatibility-preview ceiling.
@@ -181,40 +256,17 @@ impl Capture {
             if source.is_null() {
                 return Err(error());
             }
-            let target = CreateCompatibleDC(source);
-            if target.is_null() {
-                ReleaseDC(ptr::null_mut(), source);
-                return Err(error());
-            }
-            let mut bitmap: BITMAPINFO = mem::zeroed();
-            bitmap.bmiHeader = BITMAPINFOHEADER {
-                biSize: mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: w,
-                biHeight: -h,
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB,
-                ..mem::zeroed()
-            };
-            let mut pixels = ptr::null_mut();
-            let dib = CreateDIBSection(
-                source,
-                &bitmap,
-                DIB_RGB_COLORS,
-                &mut pixels,
-                ptr::null_mut(),
-                0,
-            );
-            if dib.is_null() || pixels.is_null() {
-                if !dib.is_null() {
-                    DeleteObject(dib);
+            if self.surface.as_ref().map(|s| s.size) != Some((w, h)) {
+                match CaptureSurface::new(source, w, h) {
+                    Ok(surface) => self.surface = Some(surface),
+                    Err(err) => {
+                        ReleaseDC(ptr::null_mut(), source);
+                        return Err(err);
+                    }
                 }
-                DeleteDC(target);
-                ReleaseDC(ptr::null_mut(), source);
-                return Err(error());
             }
-            let old = SelectObject(target, dib);
-            SetStretchBltMode(target, HALFTONE);
+            let surface = self.surface.as_ref().unwrap();
+            let target = surface.target;
             let ok = StretchBlt(
                 target,
                 0,
@@ -228,6 +280,7 @@ impl Capture {
                 height,
                 SRCCOPY | CAPTUREBLT,
             );
+            ReleaseDC(ptr::null_mut(), source);
             // The cursor is not necessarily included in the screen DC.
             let mut cursor: CURSORINFO = mem::zeroed();
             cursor.cbSize = mem::size_of::<CURSORINFO>() as u32;
@@ -257,23 +310,20 @@ impl Capture {
                     }
                 }
             }
-            GdiFlush();
-            let data = if ok != 0 {
-                Some(std::slice::from_raw_parts(pixels.cast::<u8>(), (w * h * 4) as usize).to_vec())
-            } else {
-                None
-            };
-            SelectObject(target, old);
-            DeleteObject(dib);
-            DeleteDC(target);
-            ReleaseDC(ptr::null_mut(), source);
-            let data = data.ok_or_else(error)?;
+            if GdiFlush() == 0 || ok == 0 {
+                return Err(error());
+            }
+            // GDI has finished writing. The selected 32-bit top-down DIB owns this
+            // contiguous allocation until its CaptureSurface is dropped.
+            let data = std::slice::from_raw_parts(surface.pixels.as_ptr(), (w * h * 4) as usize);
+            self.encoder
+                .update(data, w, h, self.overlay, &mut self.budget)?;
             let cursor = if self.overlay {
-                crate::cursor::read(self.rect)
+                self.cursor.read(self.rect, self.cursor_png)
             } else {
                 None
             };
-            encode_frame(self.overlay, data, w, h, &mut self.budget, &cursor)
+            self.encoder.finish(self.overlay, cursor)
         }
     }
 }
@@ -310,47 +360,129 @@ fn fit_overlay_frame(
     Ok(None)
 }
 
-fn encode_frame(
-    overlay: bool,
-    data: Vec<u8>,
-    width: i32,
-    height: i32,
-    budget: &mut OverlayBudget,
-    cursor: &Option<serde_json::Value>,
-) -> Result<Vec<u8>> {
-    if overlay {
-        let mut line = None;
-        let chosen =
-            fit_overlay_frame(width, height, budget, |next_width, next_height, quality| {
-                let resized = if next_width == width && next_height == height {
-                    None
-                } else {
-                    Some(resize_bgra(&data, width, height, next_width, next_height))
-                };
-                let pixels = resized.as_deref().unwrap_or(&data);
-                match encode_line(true, pixels, next_width, next_height, quality, cursor)? {
-                    Some(encoded) => {
-                        line = Some(encoded);
-                        Ok(true)
-                    }
-                    None => Ok(false),
-                }
-            })?;
-        return line
-            .filter(|_| chosen.is_some())
-            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidData));
-    }
-    for quality in [65, 45, 25, 10] {
-        if let Some(encoded) = encode_line(false, &data, width, height, quality, cursor)? {
-            return Ok(encoded);
+impl FrameEncoder {
+    fn update(
+        &mut self,
+        data: &[u8],
+        width: i32,
+        height: i32,
+        overlay: bool,
+        budget: &mut OverlayBudget,
+    ) -> Result<()> {
+        if self.key == Some((width, height, overlay, *budget)) && self.previous == data {
+            return Ok(());
         }
+        self.key = None;
+        let mut attempt = |next_width: i32, next_height: i32, quality: u8| -> Result<bool> {
+            let pixels = if (width, height) == (next_width, next_height) {
+                data
+            } else {
+                resize_bgra(
+                    data,
+                    width as usize,
+                    height as usize,
+                    next_width as usize,
+                    next_height as usize,
+                    &mut self.resized,
+                    &mut self.columns,
+                );
+                &self.resized
+            };
+            self.jpeg.clear();
+            jpeg_encoder::Encoder::new(&mut self.jpeg, quality)
+                .encode(
+                    pixels,
+                    next_width as u16,
+                    next_height as u16,
+                    jpeg_encoder::ColorType::Bgra,
+                )
+                .map_err(|_| std::io::ErrorKind::InvalidData)?;
+            Ok(self.jpeg.len()
+                <= if overlay {
+                    OVERLAY_JPEG_LIMIT
+                } else {
+                    LEGACY_JPEG_LIMIT
+                })
+        };
+        if overlay {
+            fit_overlay_frame(width, height, budget, attempt)?
+                .ok_or(std::io::ErrorKind::InvalidData)?;
+        } else {
+            let mut fits = false;
+            for quality in [65, 45, 25, 10] {
+                if attempt(width, height, quality)? {
+                    fits = true;
+                    break;
+                }
+            }
+            if !fits {
+                return Err(std::io::ErrorKind::InvalidData.into());
+            }
+        }
+        self.line.clear();
+        if overlay {
+            self.line.extend_from_slice(br#"{"jpeg":""#);
+        }
+        let start = self.line.len();
+        self.jpeg_end = start + self.jpeg.len().div_ceil(3) * 4;
+        self.line.resize(self.jpeg_end, 0);
+        base64::engine::general_purpose::STANDARD
+            .encode_slice(&self.jpeg, &mut self.line[start..])
+            .map_err(|_| std::io::ErrorKind::InvalidData)?;
+        self.previous.clear();
+        self.previous.extend_from_slice(data);
+        self.key = Some((width, height, overlay, *budget));
+        Ok(())
     }
-    Err(std::io::Error::from(std::io::ErrorKind::InvalidData))
+
+    fn finish(&mut self, overlay: bool, cursor: Option<&serde_json::Value>) -> Result<()> {
+        self.line.truncate(self.jpeg_end);
+        if overlay {
+            self.line.extend_from_slice(br#"","cursor":"#);
+            serde_json::to_writer(&mut self.line, &cursor)?;
+            self.line.push(b'}');
+        }
+        self.line.push(b'\n');
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn static_video_keeps_cursor_updates_and_reencodes_changed_pixels_or_layout() {
+        let mut encoder = FrameEncoder::default();
+        let mut budget = OverlayBudget::new(95);
+        let mut pixels: Vec<u8> = (0..16 * 16 * 4).map(|i| (i * 31) as u8).collect();
+        let mut frame = |pixels: &[u8], w, h, quality, x| {
+            budget.quality = quality;
+            encoder.update(pixels, w, h, true, &mut budget).unwrap();
+            encoder
+                .finish(true, Some(&serde_json::json!({"x": x})))
+                .unwrap();
+            serde_json::from_slice::<serde_json::Value>(&encoder.line).unwrap()
+        };
+        let first = frame(&pixels, 16, 16, 95, 0);
+        let moved = frame(&pixels, 16, 16, 95, 1);
+        assert_eq!(first["jpeg"], moved["jpeg"]);
+        assert_eq!(moved["cursor"]["x"], 1);
+        pixels[0] ^= 255;
+        let changed = frame(&pixels, 16, 16, 95, 1);
+        assert_ne!(first["jpeg"], changed["jpeg"]);
+        let reshaped = frame(&pixels, 32, 8, 95, 1);
+        assert_ne!(changed["jpeg"], reshaped["jpeg"]);
+        let lower = frame(&pixels, 32, 8, 45, 1);
+        assert_ne!(reshaped["jpeg"], lower["jpeg"]);
+
+        encoder.update(&pixels, 32, 8, false, &mut budget).unwrap();
+        encoder.finish(false, None).unwrap();
+        let legacy = base64::engine::general_purpose::STANDARD
+            .decode(encoder.line.strip_suffix(b"\n").unwrap())
+            .unwrap();
+        assert!(legacy.starts_with(&[0xff, 0xd8]) && legacy.ends_with(&[0xff, 0xd9]));
+    }
 
     #[test]
     fn overlay_quality_ladder_drops_full_res_retries_after_first_overflow() {

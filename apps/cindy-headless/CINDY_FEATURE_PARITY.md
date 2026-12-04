@@ -86,6 +86,10 @@ instructions belong to Desktop tool discovery and receipts. This focused prompt
 sync does not add Desktop settings tools to Headless or advance the broader
 upstream baseline.
 
+The host prompt also carries one paragraph asking for tappable options on
+questions to the user (2026-11-12). All three frozen prompts and their profile
+digests include it; no Headless tool or runtime behavior changes.
+
 | Cindy capability | Claude Code | Codex | Pi | Headless evidence |
 |---|---:|---:|---:|---|
 | Multi-turn Maker session | Yes | Yes | Yes | `run --turns-file`, structured terminal events |
@@ -120,7 +124,7 @@ can be claimed for benchmark runs:
 - fork, rewind, Pi session-tree navigation, and HTML export;
 - manual compact and runtime extension/command discovery;
 - managed Pi packages and runtime extensions;
-- vision-bridge routing;
+- native image input (the retired Vision Bridge adds no image-to-text requests);
 - Orca worker creation and subagent control APIs.
 
 The `a28f9762..b91b78c5` audit identified two runtime candidates that still need

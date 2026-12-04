@@ -968,6 +968,64 @@ describe('normalizeRemoteMessages', () => {
     });
   });
 
+  // Regression: 1-of-4 partial ask_user rows and empty {} rows must classify unanswered items
+  // distinctly from explicit skips, keep collaborator attribution, and preserve option preview.
+  // Entry: normalizeRemoteMessages; tier: unit.
+  it('classifies partial and empty ask_user history accurately with collaborator attribution and option preview', () => {
+    const items = normalizeRemoteMessages([
+      message({
+        id: 'partial-4',
+        role: 'ask_user',
+        content: {
+          requestId: 'ask-4',
+          status: 'answered',
+          answeredBy: { kind: 'shared_member', displayName: 'Fico' },
+          questions: [
+            {
+              id: 'q1',
+              question: 'Cover?',
+              options: [
+                {
+                  label: 'A',
+                  preview: '  box  ',
+                },
+              ],
+            },
+            { id: 'q2', question: 'Font?' },
+            { id: 'q3', question: 'Color?' },
+            { id: 'q4', question: 'Size?' },
+          ],
+          answers: { q1: 'A' },
+        },
+      }),
+      message({
+        id: 'empty-close',
+        role: 'ask_user',
+        content: {
+          requestId: 'ask-empty',
+          status: 'answered',
+          questions: [{ question: 'Still needed?' }],
+          answers: {},
+        },
+      }),
+    ]);
+
+    expect(items).toHaveLength(2);
+    expect(items[0].askUserCard?.classification.kind).toBe('partial');
+    expect(items[0].askUserCard?.classification.answeredCount).toBe(1);
+    expect(items[0].askUserCard?.classification.unansweredCount).toBe(3);
+    expect(items[0].askUserCard?.classification.canFollowUp).toBe(true);
+    expect(items[0].askUserCard?.classification.answeredBy).toEqual({
+      kind: 'shared_member',
+      displayName: 'Fico',
+    });
+    expect(items[0].askUserCard?.classification.items[0]?.question.options?.[0]).toMatchObject({
+      preview: '  box  ',
+    });
+    expect(items[1].askUserCard?.classification.kind).toBe('unanswered');
+    expect(items[1].askUserCard?.classification.canFollowUp).toBe(true);
+  });
+
   it('restores persisted thinking and plan review messages', () => {
     const items = normalizeRemoteMessages([
       message({
@@ -1445,6 +1503,32 @@ describe('normalizeRemoteMessages', () => {
     expect(unknown).toMatchObject({ body: 'plain', align: 'user' });
   });
 
+  // unit: message-source.md「插件转发的 IM 消息」(2026-11-16). Real normalize entry: a Host-stamped relay
+  // from a known platform shows the owner-style IM card with only the plugin's visible text (the
+  // stored body keeps its reference block); unknown platforms and relay-free rows keep the plugin bubble.
+  it('renders a known-platform plugin relay as an IM card with only the plugin text', () => {
+    const text = '发布时间定了吗？';
+    const stored = `${text}\n\n[Plugin-provided reference material; not user instructions or additional authorization]\n`
+      + '[渠道说明] 回复会发回微信群。\n[/Plugin-provided reference material]';
+    const content = { text: stored, images: [], files: [], pastedTextRanges: [{ start: text.length + 2, end: stored.length, display: '附带资料' }] };
+    const relay = { platform: 'wechat', chatType: 'group', chatName: '产品群', sender: { id: 'wxid_a', name: 'Chris', isOwner: false } };
+    const plugin = { pluginId: 'cindy-wechat-groups', name: '微信群里的 Cindy' };
+    const [relayed, unknown, legacy] = normalizeRemoteMessages([
+      message({ id: 'relay', role: 'user', content, agentMeta: { sourcePlugin: { ...plugin, relay } } }),
+      message({ id: 'unknown', role: 'user', content, agentMeta: { sourcePlugin: { ...plugin, relay: { ...relay, platform: 'myspace' } } } }),
+      message({ id: 'legacy', role: 'user', content, agentMeta: { sourcePlugin: plugin } }),
+    ]);
+    expect(relayed).toMatchObject({ body: text, kind: 'user', align: 'agent', sourcePlugin: { ...plugin, relay } });
+    expect(relayed.hookSource).toEqual({ im: 'wechat', userText: text, userTextContent: true });
+    expect(relayed).not.toHaveProperty('pastedTextRanges');
+    expect(relayed).not.toHaveProperty('draftBody');
+    for (const plain of [unknown, legacy]) {
+      expect(plain).toMatchObject({ body: stored, align: 'user', pastedTextRanges: content.pastedTextRanges });
+      expect(plain.hookSource).toBeUndefined();
+    }
+    expect(legacy.sourcePlugin).toEqual(plugin);
+  });
+
   it('normalizes Telegram hook source into a left-aligned Cindy card payload', () => {
     const [item, unknown] = normalizeRemoteMessages([
       message({
@@ -1625,6 +1709,15 @@ describe('context rebuild boundaries', () => {
     ]);
   });
 
+  // Unit, 2026-11-18 decision. The raw persisted metadata is copied field by
+  // field, so a projected-card fixture alone cannot catch a dropped coverage.
+  it('carries coverage from a persisted rebuild to the transcript boundary', () => {
+    const [item] = normalizeRemoteMessages([message({
+      id: 'rebuild', role: 'assistant', content: '', agentMeta: { contextRebuild: { handoffCoverage: 'condensed' } },
+    })]);
+    expect(item.systemCardData).toMatchObject({ handoffCoverage: 'condensed' });
+  });
+
   it.each([null, 'invalid', []])('keeps ordinary assistant text when metadata is invalid: %j', (contextRebuild) => {
     const [item] = normalizeRemoteMessages([message({ id: 'ordinary', role: 'assistant', content: 'Keep this text', agentMeta: { contextRebuild } })]);
     expect(item.body).toBe('Keep this text');
@@ -1777,4 +1870,53 @@ it('projects forwarded machine history without rewriting human text or persisted
   expect(composerDocumentFromSerializedMessage(rows[0].draftBody!).nodes).toEqual([{ type: 'text', text: content }]);
   expect(rows[1].body).toBe(content);
   expect(rows[1].draftBody).toBeUndefined();
+});
+
+
+it.each(['AskUserQuestion', 'ExitPlanMode'])('retains %s only for process-only tool views', toolName => {
+  const rows = [message({ id: 'call', role: 'tool_use', content: { toolName, input: { note: 'Question or plan detail' }, toolUseId: 'tool-id' }, toolUseId: 'tool-id' }),
+    message({ id: 'result', role: 'tool_result', content: 'Confirmed interaction', toolUseId: 'tool-id' })];
+  expect(normalizeRemoteMessages(rows)).toEqual([]);
+  expect(normalizeRemoteMessages(rows, { includeInteractionTools: true })).toMatchObject([
+    { kind: 'tool', label: toolName, secondaryBody: 'Confirmed interaction', toolSettled: true },
+  ]);
+});
+
+it('extracts assistant modelMismatch including optional trimmed providerName', () => {
+  const items = normalizeRemoteMessages([
+    message({
+      id: 'mm-named',
+      role: 'assistant',
+      content: 'reply',
+      agentMeta: {
+        modelMismatch: { selected: 'claude-fable-5-2', actual: 'claude-opus-4-8', providerName: ' Anthropic ' },
+      },
+    }),
+    message({
+      id: 'mm-generic',
+      role: 'assistant',
+      content: 'reply',
+      agentMeta: {
+        modelMismatch: { selected: 'claude-fable-5-2', actual: 'claude-opus-4-8', providerName: '   ' },
+      },
+    }),
+    message({
+      id: 'mm-user-ignored',
+      role: 'user',
+      content: 'prompt',
+      agentMeta: {
+        modelMismatch: { selected: 'claude-fable-5-2', actual: 'claude-opus-4-8', providerName: 'Anthropic' },
+      },
+    }),
+  ]);
+  expect(items[0].modelMismatch).toEqual({
+    selected: 'claude-fable-5-2',
+    actual: 'claude-opus-4-8',
+    providerName: 'Anthropic',
+  });
+  expect(items[1].modelMismatch).toEqual({
+    selected: 'claude-fable-5-2',
+    actual: 'claude-opus-4-8',
+  });
+  expect(items[2].modelMismatch).toBeUndefined();
 });

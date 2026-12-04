@@ -1,3 +1,4 @@
+import { isLightboxCovered, useLightboxLayerPresence } from '@/lib/lightboxLayer';
 import { usePreviewFocusReturn } from './PreviewChrome';
 import { PlaintextEditor } from '@/components/markdown/PlaintextEditor';
 /**
@@ -45,6 +46,7 @@ import {
   wheelZoomFactor,
   zoomAtPoint,
 } from './lightboxGestures';
+import { Z_INDEX_LAYERS } from '@/styles/generated/token-mappings';
 
 interface MermaidLightboxProps {
   svg: string;
@@ -73,6 +75,7 @@ export function MermaidLightbox({ svg, source, onAnnotate, onClose }: MermaidLig
   const isWheelingRef = useRef(false);
   const wheelIdleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
+  useLightboxLayerPresence();
   const stageRef = useRef<HTMLDivElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef<LightboxViewport>({ scale: 1, tx: 0, ty: 0 });
@@ -132,7 +135,12 @@ export function MermaidLightbox({ svg, source, onAnnotate, onClose }: MermaidLig
   // Esc closes
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !e.defaultPrevented) handleClose();
+      if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing) return;
+      const overlay = overlayRef.current;
+      if (!overlay || isLightboxCovered(overlay)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      handleClose();
     };
     document.addEventListener('keydown', handler);
     return () => document.removeEventListener('keydown', handler);
@@ -266,7 +274,7 @@ export function MermaidLightbox({ svg, source, onAnnotate, onClose }: MermaidLig
       className={PREVIEW_PANEL_CLASS}
       style={{
         ...PREVIEW_PANEL_STYLE,
-        zIndex: 9999,
+        zIndex: Z_INDEX_LAYERS.fullscreen,
         transition: 'opacity 200ms ease',
         opacity: isVisible ? 1 : 0,
         display: 'flex',
@@ -298,7 +306,7 @@ export function MermaidLightbox({ svg, source, onAnnotate, onClose }: MermaidLig
         <div
           ref={cardRef}
           className={cn(
-            'rounded-[12px] border border-[var(--msg-code-block-border)]',
+            'rounded-xl border border-[var(--msg-code-block-border)]',
             'bg-[var(--msg-code-block-bg)]',
             'p-6',
             // Force the inner mermaid <svg> (which comes with intrinsic

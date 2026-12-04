@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  askQuestionOptions,
   splitQuestionReferences,
   asyncQuestionNeedsSupplement,
   asyncQuestionReplyDisplayText,
@@ -8,7 +9,12 @@ import {
   withdrawnQuestionDraftText,
   buildAskQuestionProgressSummary,
   buildAskQuestionReviewPresentation,
+  buildAskUserFollowUpIndex,
   buildAskUserQuestionDecision,
+  classifyAskUserCard,
+  findAskQuestionContextTarget,
+  normalizeAndStampAskUserDecision,
+  parseAskUserFollowUpClientId,
   buildIssueConfirmDecision,
   buildIssueConfirmDecisionSummary,
   buildIssueConfirmReviewPresentation,
@@ -139,6 +145,20 @@ describe('interaction shared model', () => {
       .toBe('> Q?\n\nA');
     const unreadable = '<send_user_message_question_reply>\nnot a reply list\n</send_user_message_question_reply>';
     expect(asyncQuestionReplyDisplayText(unreadable)).toBe(unreadable);
+  });
+
+  // Issue #13109: pure-image async answers carry no answer text yet must still quote the question.
+  // Entry: formatAsyncQuestionSupplement / formatAsyncQuestionReplyDisplay; tier: unit.
+  it('formats pure-image async answers with question context and no fabricated path text', () => {
+    const plain = { question: 'Which layout looks right?' };
+    const native = { id: '["request_user_input_async","item",0]', question: 'Which layout looks right?' };
+    expect(formatAsyncQuestionSupplement([plain], {}, { hasAttachments: true })).toBe('> Which layout looks right?');
+    expect(formatAsyncQuestionReplyDisplay([plain], {}, { hasAttachments: true })).toBe('> Which layout looks right?');
+    const nativePure = formatAsyncQuestionSupplement([native], {}, { late: true, hasAttachments: true });
+    expect(nativePure).toContain('<send_user_message_question_reply>');
+    expect(nativePure).toContain('"answer":""');
+    expect(nativePure).toContain('<cindy_question_context>');
+    expect(asyncQuestionReplyDisplayText(nativePure)).toBe('> Which layout looks right?');
   });
 
   it('never supplements an accepted native answer', async () => {
@@ -538,14 +558,19 @@ describe('interaction shared model', () => {
         header: '选择',
         multiSelect: true,
         options: [
-          { label: 'React Native', description: '原生端' },
-          { label: 'Expo' },
+          { label: 'React Native', description: '原生端', preview: '  const app = true;\n' },
+          { label: 'Expo', preview: '   \n  ' },
         ],
       },
       { question: 123 },
     ]);
 
     expect(questions).toHaveLength(1);
+    expect(questions[0].options).toEqual([
+      { label: 'React Native', description: '原生端', preview: '  const app = true;\n' },
+      { label: 'Expo' },
+    ]);
+    expect(askQuestionOptions(questions[0])).toEqual(questions[0].options);
     const answer = encodeMultiSelectAnswer(
       questions[0].options ?? [],
       new Set(['Expo']),
@@ -787,7 +812,7 @@ describe('interaction shared model', () => {
     ]);
   });
 
-  it('normalizes issue confirmation and builds bridge-compatible decisions', () => {
+  it.each(['Claude Code', 'ACP'])('normalizes issue confirmation for %s and builds bridge-compatible decisions', (harness) => {
     const payload = normalizeIssueConfirm({
       kind: 'issue_confirm',
       requestId: 'i1',
@@ -796,7 +821,7 @@ describe('interaction shared model', () => {
         appVersion: '0.1.0',
         platform: 'darwin',
         arch: 'arm64',
-        harness: 'Claude Code',
+        harness,
         modelId: ' custom\nmodel ',
       },
     });
@@ -807,7 +832,7 @@ describe('interaction shared model', () => {
         appVersion: '0.1.0',
         platform: 'darwin',
         arch: 'arm64',
-        harness: 'Claude Code',
+        harness,
         modelId: 'custom model',
       },
     });
@@ -852,6 +877,17 @@ describe('interaction shared model', () => {
     expect(remoteInteractionHandling(feedback)).toBe('resolvable');
     expect(pendingInteractionsBlockRemoteComposer([feedback])).toBe(false);
     expect(pendingInteractionsBlockRemoteComposer([feedback,
+      { request: { kind: 'permission', requestId: 'p1' } },
+    ])).toBe(true);
+
+    // Remote file-grant confirmation is resolvable only when opted in, and never locks older clients' composer.
+    const remoteGrant = { request: { kind: 'ghost_grant_confirm', requestId: 'ghost-grant-1', remoteConfirmSupported: true } };
+    const legacyGrant = { request: { kind: 'ghost_grant_confirm', requestId: 'desktop-confirm-1' } };
+    expect(remoteInteractionHandling(remoteGrant)).toBe('resolvable');
+    expect(remoteInteractionHandling(legacyGrant)).toBe('desktop-only');
+    expect(interactionBlocksRemoteComposer(remoteGrant)).toBe(false);
+    expect(pendingInteractionsBlockRemoteComposer([remoteGrant])).toBe(false);
+    expect(pendingInteractionsBlockRemoteComposer([remoteGrant,
       { request: { kind: 'permission', requestId: 'p1' } },
     ])).toBe(true);
   });
@@ -1095,5 +1131,206 @@ describe('interaction shared model', () => {
       stepCount: 0,
       terminal: false,
     });
+  });
+
+  // Regression: partial 1-of-4 answers and empty {} closes rendered as fully answered / skipped.
+  // Entry: classifyAskUserCard (single source of truth for Desktop and Mobile history cards).
+  // Minimum: 4-question partial card, explicit skip, legacy "", empty close, withdrawal, collaborator; tier: unit.
+  it('classifies answered, partial, skipped, unanswered, withdrawn, and collaborator states accurately', () => {
+    const fourQuestions = [
+      { id: 'q1', question: 'Q1?' },
+      { id: 'q2', question: 'Q2?' },
+      { id: 'q3', question: 'Q3?' },
+      { id: 'q4', question: 'Q4?' },
+    ];
+    const partial = classifyAskUserCard({
+      status: 'answered',
+      questions: fourQuestions,
+      answers: { q1: 'A' },
+      answeredBy: { kind: 'shared_member', displayName: 'Alice' },
+    });
+    expect(partial.kind).toBe('partial');
+    expect(partial.answeredCount).toBe(1);
+    expect(partial.unansweredCount).toBe(3);
+    expect(partial.skippedCount).toBe(0);
+    expect(partial.canFollowUp).toBe(true);
+    expect(partial.answeredBy).toEqual({ kind: 'shared_member', displayName: 'Alice' });
+    expect(partial.items.map((item) => item.status)).toEqual([
+      'answered',
+      'unanswered',
+      'unanswered',
+      'unanswered',
+    ]);
+    expect(partial.unansweredQuestions.map((q) => q.id)).toEqual(['q2', 'q3', 'q4']);
+
+    const explicitSkip = classifyAskUserCard({
+      status: 'answered',
+      questions: fourQuestions.slice(0, 2),
+      answers: { q1: 'A' },
+      skippedKeys: ['q2'],
+    });
+    expect(explicitSkip.kind).toBe('answered');
+    expect(explicitSkip.items.map((item) => item.status)).toEqual(['answered', 'skipped']);
+    expect(explicitSkip.canFollowUp).toBe(false);
+
+    const legacySkip = classifyAskUserCard({
+      status: 'answered',
+      questions: [{ question: 'Deploy?' }, { question: 'Notify?' }],
+      answers: { 'Deploy?': 'yes', 'Notify?': '' },
+    });
+    expect(legacySkip.kind).toBe('answered');
+    expect(legacySkip.items.map((item) => item.status)).toEqual(['answered', 'skipped']);
+
+    const emptyClose = classifyAskUserCard({
+      status: 'answered',
+      questions: [{ question: 'Pick one?' }],
+      answers: {},
+    });
+    expect(emptyClose.kind).toBe('unanswered');
+    expect(emptyClose.items[0]?.status).toBe('unanswered');
+    expect(emptyClose.canFollowUp).toBe(true);
+
+    const withdrawn = classifyAskUserCard({
+      status: 'cancelled',
+      questions: [{ question: 'Logged in?' }],
+      withdrawalReason: 'Already verified in logs',
+    });
+    expect(withdrawn.kind).toBe('withdrawn');
+    expect(withdrawn.items[0]?.status).toBe('withdrawn');
+    expect(withdrawn.canFollowUp).toBe(false);
+  });
+
+  // Regression: PR #12995 option preview must stay intact, responder attribution must strip
+  // client-forged answeredBy, follow-up detection must handle colons in requestId while rejecting
+  // the keyless 'history' fallback, and context jump links must target same-turn or explicitly
+  // referenced images without crossing turns into unrelated screenshots.
+  // Entry: normalizeAskQuestions + normalizeAndStampAskUserDecision + buildAskUserFollowUpIndex + findAskQuestionContextTarget; tier: unit.
+  it('preserves option preview, stamps verified responders, indexes follow-ups, and resolves lightweight context jump targets', () => {
+    const normalized = normalizeAskQuestions([
+      {
+        question: 'Select layout',
+        options: [{ label: 'A', preview: '  +---+\n  | A |\n  +---+' }],
+      },
+    ]);
+    expect(normalized[0]?.options?.[0]?.preview).toBe('  +---+\n  | A |\n  +---+');
+
+    // Responder spoofing stripped & empty {} marked dismissed.
+    const stamped = normalizeAndStampAskUserDecision(
+      {
+        kind: 'ask_user_question',
+        answers: { q1: 'A' },
+        answeredBy: { kind: 'owner', displayName: 'Spoof' },
+      },
+      { sharedTaskAuthor: { memberId: 'mem-1', displayName: 'Fico' }, isSharedTaskActive: true },
+    );
+    expect(stamped.answeredBy).toEqual({ kind: 'shared_member', memberId: 'mem-1', displayName: 'Fico' });
+    expect(stamped.dismissed).toBeUndefined();
+
+    const emptyClose = normalizeAndStampAskUserDecision(
+      { kind: 'ask_user_question', answers: {} },
+      { isSharedTaskActive: true },
+    );
+    expect(emptyClose.dismissed).toBe(true);
+    expect(emptyClose.answeredBy).toBeUndefined();
+
+    // Follow-up clientId parsing handles colons in requestId and excludes keyless 'history'.
+    expect(parseAskUserFollowUpClientId('question-reply:followup:async-question:abc-123:0:deadbeef')).toBe(
+      'async-question:abc-123:0',
+    );
+    expect(parseAskUserFollowUpClientId('question-reply:followup:history:deadbeef')).toBeNull();
+
+    const followUps = buildAskUserFollowUpIndex(
+      [{ role: 'user', clientId: 'question-reply:followup:async-question:abc:0:1111' }],
+      ['question-reply:followup:async-question:abc:1:2222', 'question-reply:followup:history:3333'],
+    );
+    expect(followUps.get('async-question:abc:0')).toEqual({
+      status: 'sent',
+      clientId: 'question-reply:followup:async-question:abc:0:1111',
+    });
+    expect(followUps.get('async-question:abc:1')).toEqual({
+      status: 'sending',
+      clientId: 'question-reply:followup:async-question:abc:1:2222',
+    });
+    expect(followUps.has('history')).toBe(false);
+
+    // Lightweight jump targets: paired tool_result -> tool_use image in same turn, explicit
+    // filename across turns, never crossing user boundary for plain text questions, and pending scrolled context.
+    const blobA = 'cindy-media://blobs/' + 'a'.repeat(64) + '.png';
+    const timeline = [
+      { clientId: 'u-1', role: 'user' },
+      { clientId: 'tu-old', role: 'tool_use', toolUseId: 'call-old' },
+      { clientId: 'tr-old', role: 'tool_result', toolUseId: 'call-old', hasImage: true, imageRefs: ['old-cover.png'] },
+      { clientId: 'u-2', role: 'user' },
+      { clientId: 'asst-text', role: 'assistant', text: 'Let us pick a database.' },
+      { clientId: 'ask-text', role: 'ask_user', askUserRequestId: 'req-text' },
+      { clientId: 'u-3', role: 'user' },
+      { clientId: 'tu-new', role: 'tool_use', toolUseId: 'call-new' },
+      { clientId: 'tr-new', role: 'tool_result', toolUseId: 'call-new', hasImage: true, imageRefs: [blobA] },
+      { clientId: 'ask-img', role: 'ask_user', askUserRequestId: 'req-img' },
+      { clientId: 'u-4', role: 'user' },
+    ];
+
+    // Text question in turn 2 must NOT link back to turn 1's unrelated image.
+    expect(
+      findAskQuestionContextTarget(timeline, {
+        messageClientId: 'ask-text',
+        requestId: 'req-text',
+        questions: [{ question: 'Pick a database', options: [{ label: 'Postgres' }, { label: 'SQLite' }] }],
+        isPending: false,
+      }),
+    ).toBeNull();
+
+    // Pending text question with newer messages after it offers a scrolled-context jump link.
+    expect(
+      findAskQuestionContextTarget(timeline, {
+        messageClientId: 'ask-text',
+        requestId: 'req-text',
+        questions: [{ question: 'Pick a database' }],
+        isPending: true,
+      }),
+    ).toEqual({ clientId: 'asst-text', kind: 'context' });
+
+    // Same-turn tool_result image links to its paired tool_use clientId.
+    expect(
+      findAskQuestionContextTarget(timeline, {
+        messageClientId: 'ask-img',
+        requestId: 'req-img',
+        questions: [{ question: 'Which cover do you prefer?' }],
+        isPending: true,
+      }),
+    ).toEqual({ clientId: 'tu-new', kind: 'image' });
+
+    // Explicit filename reference can jump directly to an earlier session turn's image message.
+    expect(
+      findAskQuestionContextTarget(timeline, {
+        messageClientId: 'ask-text',
+        requestId: 'req-text',
+        questions: [{ question: 'Should we reuse old-cover.png?' }],
+        isPending: false,
+      }),
+    ).toEqual({ clientId: 'tu-old', kind: 'image' });
+  });
+
+  // CodeQL #578/#579: the context jump must still recognize Markdown destinations
+  // that filename and managed-URL detection cannot see. Simplifying the regex
+  // dropped ![](preview(v2)). Entry: findAskQuestionContextTarget (unit, 1.25s file run).
+  it.each([
+    ['plain', '![](https://example.test/preview)'],
+    ['parentheses', '![](https://example.test/preview(v2))'],
+    ['angle brackets', '![](<https://example.test/preview (v2)>)'],
+    ['multiline label', '![first\nsecond](https://example.test/preview)'],
+    ['after an incomplete destination', '![unfinished](\n![](https://example.test/preview)'],
+  ])('resolves Markdown image context: %s', (_, markdown) => {
+    const assistant = { role: 'assistant', clientId: 'preview', text: markdown };
+    const question = { role: 'ask_user', clientId: 'ask' };
+    const target = { clientId: 'preview', kind: 'image' };
+
+    expect(findAskQuestionContextTarget([assistant, question], {
+      messageClientId: 'ask',
+    })).toEqual(target);
+    expect(findAskQuestionContextTarget([assistant, { role: 'user' }, question], {
+      messageClientId: 'ask',
+      questions: [{ question: markdown }],
+    })).toEqual(target);
   });
 });

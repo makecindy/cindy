@@ -9,9 +9,15 @@
  * 状态以 main 为准(`window.electronAPI.selfHostedRelay`):命令返回最新状态,另有 CHANGED 推送;
  * 连接问题(被移出中转)来自 device-link 链路,低频轮询兜底。
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { useTranslation } from 'react-i18next';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  subscribeDataOwnerGeneration,
+  type DataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import {
   ArrowRightLeft,
   Check,
@@ -35,6 +41,7 @@ import {
   Users,
 } from 'lucide-react';
 
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { presentRelayApproval } from '@/features/relay-share/relayApprovalStore';
 import { RelayShareDialog } from '@/features/relay-share/RelayShareDialog';
@@ -68,51 +75,77 @@ import {
 
 const STATE_POLL_MS = 3_000;
 
+let relayStateCacheByApi = new WeakMap<object, { owner: DataOwnerGeneration; state: SelfHostedRelayState }>();
+subscribeDataOwnerGeneration(() => {
+  relayStateCacheByApi = new WeakMap<object, { owner: DataOwnerGeneration; state: SelfHostedRelayState }>();
+});
+
+function readCachedRelayState(api: object | undefined): SelfHostedRelayState | null {
+  if (!api) return null;
+  const cached = relayStateCacheByApi.get(api);
+  return cached && isDataOwnerGenerationCurrent(cached.owner) ? cached.state : null;
+}
+
 export function useSelfHostedRelayState(enabled: boolean) {
-  const [state, setState] = useState<SelfHostedRelayState | null>(null);
+  const owner = useSyncExternalStore(
+    subscribeDataOwnerGeneration,
+    getDataOwnerGeneration,
+    getDataOwnerGeneration,
+  );
+  const [state, setState] = useState<SelfHostedRelayState | null>(() => {
+    const api = typeof window !== 'undefined' ? window.electronAPI?.selfHostedRelay : undefined;
+    return readCachedRelayState(api);
+  });
   const [error, setError] = useState<SelfHostedRelayErrorCode | null>(null);
   const [errorDetail, setErrorDetail] = useState<string | undefined>();
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     const api = window.electronAPI?.selfHostedRelay;
-    if (!enabled || !api) return;
+    const cached = readCachedRelayState(api);
+    if (!enabled || !api) {
+      if (!cached) setState(null);
+      return;
+    }
+    setState(cached);
     let active = true;
+    const commit = (next: SelfHostedRelayState) => {
+      if (!active || !isDataOwnerGenerationCurrent(owner)) return;
+      relayStateCacheByApi.set(api, { owner, state: next });
+      setState(next);
+    };
     const refresh = () => {
       void api
         .command({ type: 'state' })
-        .then((result) => {
-          if (active) setState(result.state);
-        })
+        .then((result) => commit(result.state))
         .catch(() => undefined);
     };
     refresh();
     // 打开中转页时重读一次同账号其他电脑正在用的中转;之后的变化由 main 推送。
     void api
       .command({ type: 'refresh-account-relays' })
-      .then((result) => {
-        if (active) setState(result.state);
-      })
+      .then((result) => commit(result.state))
       .catch(() => undefined);
-    const off = api.onChanged((next) => {
-      if (active) setState(next);
-    });
+    const off = api.onChanged((next) => commit(next));
     const timer = setInterval(refresh, STATE_POLL_MS);
     return () => {
       active = false;
       off();
       clearInterval(timer);
     };
-  }, [enabled]);
+  }, [enabled, owner]);
 
   const request = useCallback(async (command: SelfHostedRelayCommand): Promise<SelfHostedRelayCommandResult | null> => {
     const api = window.electronAPI?.selfHostedRelay;
     if (!api) return null;
+    const ownerAtStart = getDataOwnerGeneration();
     setBusy(true);
     setError(null);
     setErrorDetail(undefined);
     try {
       const result = await api.command(command);
+      if (!isDataOwnerGenerationCurrent(ownerAtStart)) return null;
+      relayStateCacheByApi.set(api, { owner: ownerAtStart, state: result.state });
       setState(result.state);
       if (result.error) {
         setError(result.error);
@@ -120,7 +153,7 @@ export function useSelfHostedRelayState(enabled: boolean) {
       }
       return result;
     } catch {
-      setError('FAILED');
+      if (isDataOwnerGenerationCurrent(ownerAtStart)) setError('FAILED');
       return null;
     } finally {
       setBusy(false);
@@ -185,13 +218,13 @@ function FormDialog({
       }}
     >
       <Dialog.Portal>
-        <Dialog.Overlay className="modal-scrim fixed inset-0 z-[10000]" />
+        <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
         <Dialog.Content
           onPointerDownOutside={(event) => event.preventDefault()}
-          className="modal-panel fixed left-1/2 top-1/2 z-[10001] flex max-h-[88vh] w-[min(480px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col outline-none"
+          className="modal-panel fixed left-1/2 top-1/2 z-modal-raised flex max-h-[88vh] w-[min(480px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col outline-none"
         >
           <div className="flex flex-col gap-1 px-4 pb-4 pt-4">
-            <Dialog.Title className="text-16 font-semibold text-[var(--confirm-title)]">{title}</Dialog.Title>
+            <Dialog.Title className="text-16 font-medium text-[var(--confirm-title)]">{title}</Dialog.Title>
             <Dialog.Description className="text-12 leading-[1.5] text-[var(--text-tertiary)]">{description}</Dialog.Description>
           </div>
           {children}
@@ -1089,14 +1122,14 @@ function DeployDialog({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="modal-scrim fixed inset-0 z-[10000]" />
+        <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
         <Dialog.Content
           onPointerDownOutside={(event) => event.preventDefault()}
-          className="modal-panel fixed left-1/2 top-1/2 z-[10001] flex h-[min(560px,88vh)] w-[min(600px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col outline-none"
+          className="modal-panel fixed left-1/2 top-1/2 z-modal-raised flex h-[min(560px,88vh)] w-[min(600px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col outline-none"
         >
           {/* 三步共用一个固定高度:内容在中间区域滚动,换步骤、步骤推进时窗口不变高也不重新居中。 */}
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 pb-3 pt-4">
-            <Dialog.Title className="text-16 font-semibold text-[var(--confirm-title)]">{t(`${DEPLOY}.title`)}</Dialog.Title>
+            <Dialog.Title className="text-16 font-medium text-[var(--confirm-title)]">{t(`${DEPLOY}.title`)}</Dialog.Title>
             <DialogSteps current={view === 'form' ? 0 : view === 'progress' ? 1 : 2} />
           </div>
           {controller.error ? (
@@ -1387,9 +1420,9 @@ function RouteRow({
             <span aria-hidden className="shrink-0 text-[var(--text-tertiary)]">{icon}</span>
             <span className="truncate text-13 font-medium text-[var(--text-primary)]">{title}</span>
             {tag ? (
-              <span className="shrink-0 rounded-full border border-[var(--border-default)] px-1.5 text-11 leading-[1.636] text-[var(--text-secondary)]">
+              <Badge tone="outline">
                 {tag}
-              </span>
+              </Badge>
             ) : null}
             {selected ? <InUse /> : null}
           </div>

@@ -70,6 +70,21 @@ export interface HostConfig {
   source: HostSource;
   /** True only for a unique single-alias block in Cindy's managed SSH file. */
   managedByCindy: boolean;
+  /** Display-only: this alias is declared in both managed and external SSH files. */
+  managedAliasConflict?: boolean;
+  /**
+   * OpenSSH `HostKeyAlias`, honoured only when it is written in the host's own block of Cindy's managed file:
+   * Cindy's host-key store then trusts the key under this name instead of `hostname:port`. Hosts from the
+   * person's own SSH config keep the `hostname:port` identity they always had.
+   */
+  hostKeyAlias?: string;
+  /**
+   * OpenSSH `StrictHostKeyChecking yes` in the host's own managed block: the host key must already be pinned,
+   * and no connection path (explicit or automatic) trusts an unknown key on first use.
+   */
+  strictHostKeyChecking?: boolean;
+  /** Writer only: the OpenSSH `UserKnownHostsFile` written next to `hostKeyAlias` for the terminal alias. */
+  userKnownHostsFile?: string;
 }
 
 /** Local verification result; never inferred from server-provided error text. */
@@ -79,11 +94,54 @@ export interface HostKeyMismatch {
   presented: string;
 }
 
+/**
+ * Which auth-failure explanation applies. Chosen from local facts only (auth
+ * shape + what the filtered agent recorded), never from server-provided text.
+ *  - `agent-not-loaded`: pinned agent, none of the pinned keys was in the agent
+ *  - `agent-sign-failed`: pinned agent, the agent failed to sign (local problem)
+ *  - `agent-signed-not-accepted`: pinned agent signed after the server said it
+ *    would accept that key, yet authentication still did not complete
+ *  - `agent-pinned`: pinned agent, outcome unknown → neutral wording
+ *  - `agent-unpinned`: unfiltered agent → install the pubkey with ssh-copy-id
+ *  - `key-rejected`: identity-file auth was rejected
+ *  - `generic`: any other auth shape
+ */
+export type AuthFailureKind =
+  | 'agent-not-loaded'
+  | 'agent-sign-failed'
+  | 'agent-signed-not-accepted'
+  | 'agent-pinned'
+  | 'agent-unpinned'
+  | 'key-rejected'
+  | 'generic';
+
+/**
+ * Structured form of `authFailureHint()` so the renderer can localize the
+ * explanation (#4201). `lastError` keeps the canonical English text for logs,
+ * failure classification (`isAuthFailure`) and the cindy_ssh MCP hint.
+ */
+export interface AuthFailureDetail {
+  kind: AuthFailureKind;
+  user: string;
+  hostname: string;
+  /**
+   * Display labels of the identities the attempt was limited to (`~/.ssh/x`
+   * or a basename; never a raw absolute path). Empty when none is known.
+   */
+  identities: string[];
+  /** Shell command the user can run. English by design (it is a command). */
+  command?: string;
+  /** Underlying ssh2 failure text, verbatim (library text, English). */
+  cause?: string;
+}
+
 /** Snapshot of a host's runtime state for renderer. */
 export interface HostSnapshot {
   config: HostConfig;
   status: RemoteStatus;
   lastError?: string;
+  /** Present only while `lastError` is an auth-failure hint built from it. */
+  authFailure?: AuthFailureDetail;
   hostKeyMismatch?: HostKeyMismatch;
   /**
    * Human-readable label for the credential that succeeded on the most

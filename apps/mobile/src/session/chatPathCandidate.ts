@@ -41,6 +41,9 @@ const BARE_FILE_REF_RE = /^[^\s:<>()[\]{}"'`]+?\.[a-z0-9]{1,10}$/i;
 const HAS_EXT_RE = /\.[a-z0-9]{1,10}(\?.*)?$/i;
 const POSITIVE_LINE_NUMBER_RE = /^[1-9]\d{0,6}$/;
 const LINE_RANGE_SUFFIX_RE = /^([1-9]\d{0,6})-([1-9]\d{0,6})$/;
+/** GitHub / 编辑器风格行号锚点(与桌面 markdownTarget.ts 同形)。 */
+const LINE_ANCHOR_SUFFIX_RE =
+  /#L([1-9]\d{0,6})(?:[C:]([1-9]\d{0,6}))?(?:-L?([1-9]\d{0,6})(?:[C:]([1-9]\d{0,6}))?)?$/;
 
 export interface ChatPathLineSuffix {
   href: string;
@@ -48,12 +51,32 @@ export interface ChatPathLineSuffix {
   column?: number;
 }
 
-/** 拆 `path:line[:column]` / `path:start-end` 后缀(与桌面 splitLocalLineSuffix 同语义)。 */
-export function splitChatPathLineSuffix(raw: string): ChatPathLineSuffix {
+/** 拆本地路径的位置后缀，区间沿用预览页的起始行定位。 */
+export function splitChatPathLineSuffix(raw: string, allowFragment = true): ChatPathLineSuffix {
   const href = raw.trim();
   if (!href) return { href };
   if (URL_SCHEME_RE.test(href) && !href.toLowerCase().startsWith('file://')) {
     return { href };
+  }
+
+  const anchor = allowFragment ? LINE_ANCHOR_SUFFIX_RE.exec(href) : null;
+  if (anchor && anchor.index > 0) {
+    const line = Number(anchor[1]);
+    const column = anchor[2] !== undefined ? Number(anchor[2]) : undefined;
+    const endLine = anchor[3] !== undefined ? Number(anchor[3]) : undefined;
+    const endColumn = anchor[4] !== undefined ? Number(anchor[4]) : undefined;
+    if (
+      endLine !== undefined &&
+      (endLine < line ||
+        (endLine === line && column !== undefined && endColumn !== undefined && endColumn < column))
+    ) {
+      return { href };
+    }
+    return {
+      href: href.slice(0, anchor.index),
+      line,
+      ...(column !== undefined ? { column } : {}),
+    };
   }
 
   const lastColon = href.lastIndexOf(':');
@@ -252,7 +275,8 @@ export function classifyInlineCodePathCandidate(text: string): ChatPathCandidate
  */
 export function classifyChatPathLinkTarget(url: string): ChatPathCandidate | null {
   let raw = url.trim();
-  if (/^xdt-file:\/\//i.test(raw)) {
+  const managedFile = /^xdt-file:\/\//i.test(raw);
+  if (managedFile) {
     try {
       // Parse triple-slash spelling directly: Electron's standard-scheme URL parser can
       // incorrectly treat the first path component as a hostname.
@@ -268,7 +292,8 @@ export function classifyChatPathLinkTarget(url: string): ChatPathCandidate | nul
   if (raw.startsWith('#')) return null;
   if (hasUnsupportedScheme(raw)) return null;
 
-  const lineInfo = splitChatPathLineSuffix(raw);
+  // A decoded xdt-file path can contain a literal percent-encoded '#'.
+  const lineInfo = splitChatPathLineSuffix(raw, !managedFile);
   const href = lineInfo.href;
   if (looksLikeDirectoryPath(href)) {
     const stripped = href.replace(/[\\/]+$/, '');
@@ -285,35 +310,73 @@ export function classifyChatPathLinkTarget(url: string): ChatPathCandidate | nul
   };
 }
 
+function safeDecodeChatPath(value: string): string {
+  // 非法百分号序列(`50%off.md` 的 `%of`)会让 decodeURIComponent 抛 URIError,
+  // 而 resolveChatAbsPath 在 chip 组件 useMemo 里同步跑,异常会崩整条消息渲染——
+  // 解码失败回退原文(bot review 实捉);路径若真不存在由远端 stat 判 nonfile 兜底。
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+/**
+ * `file://` URL → 路径文本(与桌面 localPathResolver 的 fileUrlToPath 同语义,两端需同步):
+ *   - `file:///abs`、`file://localhost/abs` → `/abs`;`/C:/x` → `C:/x`
+ *   - `file://C:/x`(常见的盘符误写)→ `C:/x`
+ *   - `file://host/share/x` → UNC `\\host\share\x`:host 是另一台机器,**不是** workdir
+ *     下的相对路径——拼到 workdir 上会打开一个无关的本地文件。
+ *   - host(原文或解码后)为 `.` / `..`(模型常见的相对链接误写 `file://./docs/a.md`)
+ *     或 `?`:不当 UNC,维持改 UNC 前的解码原文——否则会拼出 Windows 设备命名空间
+ *     `\\.\` / `\\?\`。
+ */
+function fileUrlToChatPath(href: string, windowsWorkdir: boolean): string {
+  const rest = href.slice('file://'.length);
+  const authorityEnd = rest.search(/[\\/]/);
+  const host = authorityEnd >= 0 ? rest.slice(0, authorityEnd) : rest;
+  // 仅在被控端为 Windows 时剥离盘符前的多余前导斜杠(`file:////C:/...`);
+  // POSIX 宿主下 `//C:/...` 是合法绝对路径,剥掉会退化成相对路径。
+  const stripDriveSlash = (p: string) => {
+    if (windowsWorkdir) {
+      if (/^[\\/]+[A-Za-z]:$/.test(p)) return `${p.replace(/^[\\/]+/, '')}/`;
+      if (/^[\\/]+[A-Za-z]:[\\/]/.test(p)) return p.replace(/^[\\/]+/, '');
+    }
+    return /^\/[A-Za-z]:[\\/]/.test(p) ? p.slice(1) : p;
+  };
+  if (!host) return stripDriveSlash(safeDecodeChatPath(rest));
+  if (/^[A-Za-z]:$/.test(host)) return safeDecodeChatPath(rest);
+  if (host.toLowerCase() === 'localhost') {
+    // localhost 只指本机、不可能是共享:`file://localhost//nas/x` 是本机 `/nas/x`,不是 `//nas/x`。
+    return stripDriveSlash(safeDecodeChatPath(rest.slice(host.length) || '/').replace(/^[\\/]+/, '/'));
+  }
+  // host 单独解码,转义出的分隔符不得挪动共享边界。
+  const decodedHost = safeDecodeChatPath(host);
+  if (decodedHost === '.' || decodedHost === '..' || decodedHost === '?') return safeDecodeChatPath(rest);
+  const uncHost = /[\\/]/.test(decodedHost) ? host : decodedHost;
+  return `\\\\${uncHost}${safeDecodeChatPath(rest.slice(host.length)).replace(/\//g, '\\')}`;
+}
+
 /**
  * href → 被控端绝对路径(与桌面 resolveLocalPath 同语义):
- * file:// 解包;Windows workdir 下 /C:/… 去多余前导斜杠;其余绝对路径原样;
+ * file:// 解包(带 host 的 `file://host/share/…` → UNC);Windows workdir 下 /C:/… 去多余
+ * 前导斜杠;其余绝对路径(含 UNC)原样;
  * 相对路径按 workdir 分隔符风格 join
  * (workdir 含 `\` → Windows join 并把 href 的 `/` 归一为 `\`)。
  * 不做存在性检查——那是 remotePathVerdict 的事。
  */
 export function resolveChatAbsPath(href: string, workdir: string): string {
-  if (href.startsWith('file://')) {
-    // 非法百分号序列(`50%off.md` 的 `%of`)会让 decodeURIComponent 抛 URIError,
-    // 而本函数在 chip 组件 useMemo 里同步跑,异常会崩整条消息渲染——解码失败
-    // 回退原文(bot review 实捉);路径若真不存在由远端 stat 判 nonfile 兜底。
-    let p: string;
-    try {
-      p = decodeURIComponent(href.slice(7));
-    } catch {
-      p = href.slice(7);
-    }
-    if (/^\/[A-Za-z]:[\\/]/.test(p)) p = p.slice(1);
-    return p;
-  }
   // Match Desktop's model-authored /C:/ compatibility using the file owner's
   // workdir, not the phone OS. POSIX hosts may have a literal /C: directory.
   const windowsWorkdir = WIN_ABS_RE.test(workdir) || workdir.startsWith('\\\\') || workdir.startsWith('//');
+  if (href.startsWith('file://')) return fileUrlToChatPath(href, windowsWorkdir);
   // Directory classification strips /C:/ to /C:; C: alone would be drive-relative.
   if (windowsWorkdir && /^\/[A-Za-z]:$/.test(href)) return `${href.slice(1)}/`;
   if (windowsWorkdir && /^\/[A-Za-z]:[\\/]/.test(href)) return href.slice(1);
   if (href.startsWith('/')) return href;
   if (WIN_ABS_RE.test(href)) return href;
+  // UNC 共享(`\\server\share\…`)本身就是绝对路径,拼到 workdir 上只会得到错误地址。
+  if (href.startsWith('\\\\')) return href;
 
   const isWin = workdir.includes('\\');
   const sep = isWin ? '\\' : '/';
@@ -322,6 +385,25 @@ export function resolveChatAbsPath(href: string, workdir: string): string {
   const base = trimmed || (workdir.startsWith('/') ? '/' : workdir);
   const normalizedHref = isWin ? href.replace(/\//g, '\\') : href;
   return base === '/' ? `/${normalizedHref}` : `${base}${sep}${normalizedHref}`;
+}
+
+/**
+ * resolveChatAbsPath 得到的 UNC(含 Windows 文件拥有端的正斜杠、混合分隔符及设备前缀)且不在 workdir 内 → true。
+ * 这类路径不得在渲染时自动 stat / 取件:被控 Windows 桌面会向消息内容点名的主机发起 SMB
+ * 连接(可能送出 NTLM 凭据);只在用户显式点开时访问。workdir 本身在共享上时,其子路径照常。
+ * 含 `..` 段的一律算 workdir 外:`\\nas\share\proj\..\secret.svg` 字面上以 workdir 开头,
+ * 被控端规范化后却落在 workdir 之外(与 toWorkdirRel 拒绝 `..` 同一口径)。
+ */
+export function isUncPathOutsideWorkdir(workdir: string, absPath: string): boolean {
+  // Use the file owner's path style, not the phone OS. Windows accepts both
+  // slash directions (including mixed UNC prefixes); POSIX // remains local.
+  const windowsWorkdir = WIN_ABS_RE.test(workdir) || /^[\\/]{2}/.test(workdir);
+  const candidate = windowsWorkdir ? absPath.replace(/\//g, '\\') : absPath;
+  if (!candidate.startsWith('\\\\')) return false;
+  if (candidate.split(/[\\/]/).includes('..')) return true;
+  const base = workdir.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+  const normalized = candidate.replace(/\//g, '\\').toLowerCase();
+  return !(base.startsWith('\\\\') && normalized.startsWith(`${base}\\`));
 }
 
 /** 去掉路径里的 `.` 段(`/w/./a` → `/w/a`),避免同路径两形态。 */

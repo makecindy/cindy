@@ -9,9 +9,19 @@ const native = requireOptionalNativeModule<{
   clearSnapshot(expected: string): boolean;
   discardSnapshot?(expected: string): boolean;
   rejectUnreadableSnapshot?(): void;
+  getShareContainerUri?(): string | null;
 }>('CindyIncomingShare');
 const snapshots = new WeakMap<SharePayload[], string>();
 const shareIds = new WeakMap<SharePayload[], string>();
+
+export function getShareContainerUri(): string | null {
+  try {
+    const uri = native?.getShareContainerUri?.();
+    return typeof uri === 'string' && uri.startsWith('file://') ? uri : null;
+  } catch {
+    return null;
+  }
+}
 
 export function getSharedPayloadId(payloads: SharePayload[]): string | undefined {
   return shareIds.get(payloads);

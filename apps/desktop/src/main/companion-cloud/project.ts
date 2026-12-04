@@ -6,7 +6,8 @@
  *
  * The file and scheduler side is injected (host.ts) so the rules here stay testable.
  */
-import { errorCode, type CompanionLog } from './types.js';
+import { parseScheduleUnsupportedReason } from '@cindy/maker-shared/schedule-errors';
+import { errorCode, type CompanionAutomationRestoreIssue, type CompanionLog } from './types.js';
 import {
   COMPANION_AUTOMATION_PREFIX, COMPANION_PROJECT_CARRYOVER_KEY, COMPANION_PROJECT_RULES_KEY, canonicalJson, type CompanionPreferenceValue,
 } from './uploader.js';
@@ -90,8 +91,8 @@ export async function applyProjectRules(input: {
   input.assertCurrent();
   await input.io.writeRules(workingDir, input.content);
   // Each computer keeps its own history: the arrival is one more version in it.
-  await input.io.snapshot(workingDir, 'Rules from the teammate\'s main computer').catch(error => {
-    input.log?.warn('Teammate rules arrived without a project version', { code: errorCode(error) });
+  await input.io.snapshot(workingDir, 'Rules from the buddy\'s main computer').catch(error => {
+    input.log?.warn('Buddy rules arrived without a project version', { code: errorCode(error) });
   });
 }
 
@@ -119,7 +120,7 @@ export async function mergeProjectRules(input: {
   input.assertCurrent();
   await input.io.writeRules(workingDir, `${current.trimEnd()}\n\n## From ${input.from}\n\n${added}\n`);
   await input.io.snapshot(workingDir, `Rules merged from ${input.from}`).catch(error => {
-    input.log?.warn('Merged teammate rules without a project version', { code: errorCode(error) });
+    input.log?.warn('Merged buddy rules without a project version', { code: errorCode(error) });
   });
 }
 
@@ -149,14 +150,22 @@ function localRoute(config: ProjectAutomationValue['config'], selfDeviceId: stri
 export async function applyProjectAutomations(input: {
   botId: string; rows: Array<{ id: string; value: unknown }>; io: CompanionProjectIo;
   selfDeviceId: string | null; assertCurrent: () => void; log?: CompanionLog;
-}): Promise<void> {
+}): Promise<Map<string, CompanionAutomationRestoreIssue>> {
   const { io } = input;
+  const unrestored = new Map<string, CompanionAutomationRestoreIssue>();
   const workingDir = await io.prepareProject(input.botId, input.assertCurrent);
   input.assertCurrent();
   const current = new Map((await io.automations(workingDir)).map(entry => [entry.config.id, entry]));
+  async function keepUnrestored(id: string, here: ProjectAutomationEntry | undefined, reason: CompanionAutomationRestoreIssue) {
+    // The former local definition may still be active from before a hand-over.
+    // Keep the newer cloud value and prevent the old prompt from running here.
+    input.assertCurrent();
+    if (here && !here.paused) await io.setAutomationPaused(workingDir, id, true);
+    unrestored.set(id, reason);
+  }
   for (const { id, value } of input.rows) {
     input.assertCurrent();
-    if (!CONFIG_ID.test(id)) continue;
+    if (!CONFIG_ID.test(id)) { unrestored.set(id, 'configuration'); continue; }
     const here = current.get(id);
     if (value === null) {
       if (here) await io.removeAutomation(workingDir, id);
@@ -164,7 +173,8 @@ export async function applyProjectAutomations(input: {
     }
     const arrived = readAutomation(id, value);
     if (!arrived) {
-      input.log?.warn('Teammate automation skipped: unreadable definition');
+      await keepUnrestored(id, here, 'configuration');
+      input.log?.warn('Buddy automation skipped: unreadable definition');
       continue;
     }
     const config = localRoute(arrived.config, input.selfDeviceId);
@@ -175,10 +185,16 @@ export async function applyProjectAutomations(input: {
     if (!here || canonicalJson(here.config) !== canonicalJson(config)) {
       try { await io.upsertAutomation(workingDir, config); } catch (error) {
         if ((error as { code?: unknown } | null)?.code !== 'INVALID_PARAMS') throw error;
-        input.log?.warn('Teammate automation skipped: invalid definition');
+        const reason = error instanceof Error
+          ? parseScheduleUnsupportedReason(error.message.replace(/^\[INVALID_PARAMS\] /, ''))
+          : undefined;
+        await keepUnrestored(id, here, reason === 'agent-location' || reason === 'bound-model-selection'
+          ? reason : 'configuration');
+        input.log?.warn('Buddy automation skipped: invalid definition');
         continue;
       }
     }
     if (here ? here.paused !== paused : paused) await io.setAutomationPaused(workingDir, id, paused);
   }
+  return unrestored;
 }

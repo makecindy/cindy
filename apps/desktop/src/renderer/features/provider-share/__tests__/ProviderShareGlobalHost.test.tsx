@@ -15,6 +15,7 @@ import type {
   ProviderShareReceivedSnapshot,
 } from '../../../../shared/providerShare';
 import { ProviderShareGlobalHost } from '../ProviderShareGlobalHost';
+import { resetPluginEnginesStoreForTests } from '@/hooks/usePluginEngines';
 import { resetProviderShareStoreForTests } from '../providerShareStore';
 
 vi.mock('react-i18next', () => ({
@@ -28,6 +29,7 @@ vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn(), info:
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => bus.auth }));
 vi.mock('@/lib/remoteCatalogSnapshot', () => ({ refreshRemoteCatalogSnapshot: vi.fn(async () => undefined) }));
 vi.mock('@/hooks/useDeviceProviders', () => ({
+  hasDeviceProvidersInterest: () => false,
   getCachedDeviceProviders: () => null,
   isSubscriptionShareCatalogStale: () => false,
   hasSubscriptionShareCatalog: () => false,
@@ -93,6 +95,7 @@ const receivedShare: ProviderShareReceived = {
 const membership = (): ProviderShareReceivedSnapshot => ({
   ownerStamp: { dataOwnerId: bus.auth.dataOwnerId, ownerGeneration: bus.auth.dataOwnerGeneration },
   confirmedRegions: ['global'], received: bus.received,
+  leftMemberIds: bus.received.length ? [] : [receivedShare.memberId],
 });
 
 beforeEach(() => {
@@ -140,7 +143,13 @@ beforeEach(() => {
   });
 });
 
-afterEach(() => { cleanup(); resetProviderShareStoreForTests(); vi.restoreAllMocks(); });
+afterEach(() => {
+  cleanup();
+  resetProviderShareStoreForTests();
+  resetPluginEnginesStoreForTests();
+  localProviderGroupsTesting.reset();
+  vi.restoreAllMocks();
+});
 
 function LocationProbe() {
   const location = useLocation();
@@ -188,7 +197,7 @@ describe('ProviderShareGlobalHost', () => {
     });
     const view = renderHost();
     await waitFor(() => expect(finish).toBeTypeOf('function'));
-    const old = { ...membership(), received: [] };
+    const old = { ...membership(), received: [], leftMemberIds: [receivedShare.memberId] };
     bus.auth = { ...bus.auth, dataOwnerGeneration: 2 };
     setDataOwnerGeneration('recipient', 2);
     view.rerender(<MemoryRouter><ProviderShareGlobalHost /><LocationProbe /></MemoryRouter>);
@@ -206,12 +215,17 @@ describe('ProviderShareGlobalHost', () => {
   });
 
   it('queues pending requests found at startup and approves from the dialog', async () => {
+    const groups = Promise.withResolvers<Record<string, never>>();
+    vi.mocked(window.electronAPI.providerGroup.command).mockReturnValueOnce(groups.promise);
     renderHost();
     const dialog = await screen.findByTestId('provider-share-approve-dialog');
     expect(dialog.textContent).toContain('providerShare.approve.title');
     expect(screen.getByTestId('provider-share-pairing-code').textContent).toBe('4827');
 
-    fireEvent.click(screen.getByRole('button', { name: 'providerShare.approve.approve' }));
+    await act(async () => { groups.resolve({}); });
+    const approve = screen.getByRole('button', { name: 'providerShare.approve.approve' }) as HTMLButtonElement;
+    expect(approve.disabled).toBe(false);
+    fireEvent.click(approve);
     await waitFor(() => expect(screen.queryByTestId('provider-share-approve-dialog')).toBeNull());
     expect(bus.command).toHaveBeenCalledWith({ action: 'approve', requestId: 'req-1' });
     const { toast } = await import('@/lib/toast');
@@ -315,7 +329,9 @@ describe('ProviderShareGlobalHost', () => {
     expect(dialog.textContent).toContain('Kai');
     expect(dialog.textContent).toContain('providerShare.approve.calloutRemote:');
     expect(dialog.textContent).not.toContain('providerShare.approve.callout:');
-    fireEvent.click(screen.getByRole('button', { name: 'providerShare.approve.approve' }));
+    const approve = screen.getByRole('button', { name: 'providerShare.approve.approve' }) as HTMLButtonElement;
+    await waitFor(() => expect(approve.disabled).toBe(false));
+    fireEvent.click(approve);
     await waitFor(() => expect(screen.queryByTestId('provider-share-approve-dialog')).toBeNull());
     expect(groupCommand).toHaveBeenCalledWith({
       action: 'remote-manage',
@@ -406,7 +422,7 @@ describe('ProviderShareGlobalHost', () => {
     expect(screen.getByTestId('provider-share-approve-dialog').textContent).toContain('providerShare.approve.calloutClaudeEmail');
   });
 
-  const groupConfig = { strategy: 'least', autoSwitch: true, members: [{ kind: 'local' }] };
+  const groupConfig = { strategy: 'expiring', autoSwitch: true, members: [{ kind: 'local' }] };
 
   it('waits for local group settings before enabling approval', async () => {
     let finish!: (groups: Record<string, unknown>) => void;
@@ -417,6 +433,7 @@ describe('ProviderShareGlobalHost', () => {
     await screen.findByTestId('provider-share-approve-dialog');
     const approve = screen.getByRole('button', { name: 'providerShare.approve.approve' }) as HTMLButtonElement;
     expect(approve.disabled).toBe(true);
+    await waitFor(() => expect(finish).toBeTypeOf('function'));
     await act(async () => finish({ xd: groupConfig }));
     await waitFor(() => expect(approve.disabled).toBe(false));
     expect(screen.getByTestId('provider-share-approve-dialog').textContent).toContain('providerShare.approve.calloutGroup:');
@@ -437,6 +454,7 @@ describe('ProviderShareGlobalHost', () => {
     await waitFor(() => expect(approve.disabled).toBe(false));
     expect(screen.getByTestId('provider-share-approve-dialog').textContent).toContain('providerShare.approve.callout:');
     await act(async () => changed());
+    await waitFor(() => expect(finish).toBeTypeOf('function'));
     expect(approve.disabled).toBe(true);
     expect((screen.getByRole('button', { name: 'providerShare.approve.reject' }) as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(approve);
@@ -454,10 +472,10 @@ describe('ProviderShareGlobalHost', () => {
     });
     renderHost();
     await screen.findByTestId('provider-share-approve-dialog');
-    await waitFor(() => expect(window.electronAPI.providerGroup.command).toHaveBeenCalled());
+    expect((await screen.findByRole('status')).textContent).toBe('providerGroup.section.loadFailed');
+    expect(window.electronAPI.providerGroup.command).toHaveBeenCalled();
     expect((screen.getByRole('button', { name: 'providerShare.approve.approve' }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole('button', { name: 'providerShare.approve.reject' }) as HTMLButtonElement).disabled).toBe(false);
-    expect(screen.getByRole('status').textContent).toBe('providerGroup.section.loadFailed');
     groups.mockResolvedValue({ xd: groupConfig });
     await act(async () => changed());
     await waitFor(() => expect((screen.getByRole('button', { name: 'providerShare.approve.approve' }) as HTMLButtonElement).disabled).toBe(false));
@@ -516,5 +534,52 @@ describe('ProviderShareGlobalHost', () => {
       for (const listener of bus.manage) listener({ providerId: 'xd' });
     });
     expect(screen.getByTestId('location').textContent).toBe('/settings?tab=providers&shareProvider=xd');
+  });
+
+  it('enables approval with the plugin-engine callout only when the shareSupported plugin engine is present', async () => {
+    localCatalog.providers = [];
+    let engines = [{
+      key: 'dsh-acp:dsh',
+      providerId: 'acp-plugin:dsh-acp:dsh',
+      ghostId: 'dsh-acp',
+      harnessId: 'dsh',
+      name: 'DeepSeek Harness',
+      availability: { state: 'available' as const },
+      remoteUse: { supported: true, shareSupported: false, enabled: true },
+      models: [],
+      permissionModes: [],
+      defaultPermissionMode: 'default',
+    }];
+    let notifyEngines: ((list: typeof engines) => void) | null = null;
+    Object.assign(window.electronAPI, {
+      maker: {
+        listPluginEngines: vi.fn(async () => engines),
+        onPluginEnginesChanged: (cb: (list: typeof engines) => void) => { notifyEngines = cb; return () => { notifyEngines = null; }; },
+      },
+    });
+    currentOwner = {
+      ready: true,
+      shares: [{
+        shareId: 'share-plugin',
+        providerId: 'acp-plugin:dsh-acp:dsh',
+        providerLabel: 'DeepSeek Harness',
+        createdAt: '2026-10-01T00:00:00Z',
+        members: [],
+        requests: [request],
+      }],
+    };
+    renderHost();
+    const dialog = await screen.findByTestId('provider-share-approve-dialog');
+    const approve = screen.getByRole('button', { name: 'providerShare.approve.approve' }) as HTMLButtonElement;
+    // Non-shareSupported engine keeps Approve disabled.
+    await waitFor(() => expect(window.electronAPI.maker.listPluginEngines).toHaveBeenCalled());
+    expect(approve.disabled).toBe(true);
+
+    engines = [{ ...engines[0]!, remoteUse: { supported: true, shareSupported: true, enabled: true } }];
+    await act(async () => { notifyEngines?.(engines); });
+    await waitFor(() => expect(approve.disabled).toBe(false));
+    expect(dialog.textContent).toContain('providerShare.approve.calloutPluginEngine');
+    fireEvent.click(approve);
+    await waitFor(() => expect(bus.command).toHaveBeenCalledWith({ action: 'approve', requestId: 'req-1' }));
   });
 });

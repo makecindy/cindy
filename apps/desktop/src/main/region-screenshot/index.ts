@@ -50,12 +50,13 @@ import { registerRecordingAudioIpc } from './recordingAudio';
  * 定格所有显示器 (同时拍下窗口列表) → 每块屏一个按需创建、隐藏复用的框选浮层 → 选区、标注后
  * 复制 / 保存 / 贴图, 或交给 Cindy 新任务 (问 / 翻译 / 解释 / 提取文字)。
  *
- * 只在 macOS / Windows 启用 (registry 的 platforms 决定)。快捷键在设置页录制
+ * 仅在 macOS / Windows / Linux X11 启用。快捷键在设置页录制
  * 期间暂时注销, 让录制能收到当前组合; 注册失败 (多为被其它应用占用) 上报给
  * app-shortcuts, 设置页在该行提示。
  */
 
 const log = createLogger('region-screenshot');
+const DISABLE_GLOBAL_SHORTCUTS = process.env.XDT_DISABLE_GLOBAL_SHORTCUTS === '1';
 const SHORTCUT_ID = 'region-screenshot' as const;
 const CAPTURE_TIMEOUT_MS = 5000;
 
@@ -133,6 +134,10 @@ function desiredAccelerator(): string | null {
 
 function syncShortcut(): void {
   if (!initialized) return;
+  if (DISABLE_GLOBAL_SHORTCUTS) {
+    setGlobalShortcutRegistrationFailures([]);
+    return;
+  }
   const desired = recording ? null : desiredAccelerator();
   if (desired === registeredAccelerator) return;
   if (registeredAccelerator) globalShortcut.unregister(registeredAccelerator);
@@ -242,7 +247,7 @@ async function startRegionScreenshot(): Promise<void> {
       // Windows frames and window queries share one serial native helper. Do
       // not let a slow optional query consume a queued frame's timeout (or kill
       // its helper): finish every native frame first. Electron capture (macOS,
-      // HDR / wide gamut, or after native frames fail) does not use the helper,
+      // unsupported colors, or after native frames fail) does not use the helper,
       // so the queries stay parallel with it.
       if (!nativeScreenshotPrecheck(displays, h)) await helperFree;
       const result = await measureTraceOperation('region-screenshot:windows', async () => ({
@@ -356,8 +361,8 @@ async function runAction({ action, image, display, selection, ownerScope, transl
 }
 
 /**
- * Electron 在 macOS 上只区分已授权 / 未授权。未授权时先枚举一次屏幕源, 让
- * Cindy 出现在系统的屏幕录制列表里 (首次还会弹出系统询问), 再说明去哪里开启。
+ * Give macOS a real capture request before offering Settings. Whether a prompt
+ * appears or the application is already listed is up to the system.
  */
 async function ensureMacScreenRecordingPermission(): Promise<boolean> {
   if (systemPreferences.getMediaAccessStatus('screen') === 'granted') return true;

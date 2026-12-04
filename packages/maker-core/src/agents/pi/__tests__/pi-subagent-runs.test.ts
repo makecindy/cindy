@@ -1,5 +1,5 @@
-import { appendFile, chmod, mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
-import { existsSync, readFileSync } from 'node:fs';
+import { appendFile, chmod, mkdtemp, mkdir, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   canHostControlPiSubagentRun,
   controlPiSubagentRuns,
+  hasActivePiSubagentRuns,
   hasActivePiSubagentRunsSync,
   killVerifiedPiSubagentRunner,
   verifyPiSubagentRunnerIdentity,
@@ -23,6 +24,7 @@ import {
   clearPiSubagentDeletedTombstone,
   isPiSubagentRunStale,
   piSubagentControlOwnership,
+  piSubagentApprovalScope,
   piSubagentLaunchFencePath,
   piSubagentOwnerHostPid,
   piSubagentOwnerIdentity,
@@ -66,6 +68,7 @@ const childProcess = vi.hoisted(() => ({
    */
   /** Delay every async probe by this much; tests raise it to expose ordering. */
   probeDelayMs: 0,
+  asyncProbe: undefined as undefined | ((file: string, args: string[]) => Promise<{ stdout: string; stderr: string }>),
   execFile: Object.assign(
     vi.fn(),
     {
@@ -74,6 +77,7 @@ const childProcess = vi.hoisted(() => ({
       // rather than a bare string. So the shape has to be right here, and any
       // per-case behaviour has to come from state this closure reads later.
       [Symbol.for('nodejs.util.promisify.custom')]: async (file: string, args: string[]) => {
+        if (childProcess.asyncProbe) return childProcess.asyncProbe(file, args);
         if (childProcess.probeDelayMs > 0) {
           await new Promise((resolve) => { setTimeout(resolve, childProcess.probeDelayMs); });
         }
@@ -106,6 +110,8 @@ const fsKnobs = vi.hoisted(() => ({
   /** Fails the next `remaining` unlinks with `code`, the shape of a file lock. */
   rmFailures: null as null | { remaining: number; code: string },
   rmAttempts: 0,
+  /** Intercepts `fs.open` for targeted race/sharing-conflict regression tests. */
+  onOpen: null as null | ((file: string) => Promise<void> | void),
   /** Receipt tests stub OS inventory; never mix it with the CI host's procfs. */
   isolateProcfs: false,
 }));
@@ -128,6 +134,10 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     }
     return actual.writeFile(...args);
   };
+  const open: typeof actual.open = async (...args) => {
+    await fsKnobs.onOpen?.(String(args[0]));
+    return actual.open(...args);
+  };
   const rm: typeof actual.rm = async (...args) => {
     const gate = fsKnobs.holdRmOnce;
     if (gate) {
@@ -145,7 +155,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     }
     return actual.rm(...args);
   };
-  return { ...actual, default: { ...actual, readFile, readdir, writeFile, rm }, readFile, readdir, writeFile, rm };
+  return { ...actual, default: { ...actual, readFile, readdir, writeFile, open, rm }, readFile, readdir, writeFile, open, rm };
 });
 
 const roots: string[] = [];
@@ -194,6 +204,7 @@ async function readControls(root: string, runId: string): Promise<Array<Record<s
 }
 
 afterEach(async () => {
+  childProcess.asyncProbe = undefined;
   // Disarm the fs injections, so an assertion that failed mid-scenario cannot
   // leave the next case holding a suspended unlink.
   fsKnobs.failWriteFileOnce = false;
@@ -201,6 +212,7 @@ afterEach(async () => {
   fsKnobs.onRmHeld = null;
   fsKnobs.rmFailures = null;
   fsKnobs.rmAttempts = 0;
+  fsKnobs.onOpen = null;
   fsKnobs.isolateProcfs = false;
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
@@ -217,8 +229,10 @@ describe('PI durable subagent run store', () => {
     await writeStatus(root, older);
     await writeStatus(root, newer);
     const discovered = [];
-    for await (const run of scanPiSubagentRuns(root, { latestPerTask: true })) discovered.push(run);
+    const observed: string[] = [];
+    for await (const run of scanPiSubagentRuns(root, { latestPerTask: true, onRead: run => { observed.push(run.runId); } })) discovered.push(run);
     expect(discovered.map((run) => run.runId)).toEqual([newer.runId]);
+    expect(observed.sort()).toEqual([older.runId, newer.runId].sort());
   });
 
   it('streams historical status files lazily and closes the directory after early cancellation', async () => {
@@ -313,6 +327,42 @@ describe('PI durable subagent run store', () => {
       runtimeOwnerId: 'owner-a',
       permissionSnapshot: { mode: 'ask', readOnlyRoots: [] },
     })).rejects.toThrow(/parent task was deleted/i);
+  });
+
+  /* Test value (engineering-conventions §3.2): resumePiSubagentRun is the
+   * production durable resume entry. A profile hold after the queued record
+   * is written must reject before spawn and remove that new generation. The
+   * existing launch-fence cases only cover quit/update, not Desktop takeover.
+   * Tier: unit with this file's isolated run store and fake runner. */
+  it.each([2, 3])('removes a queued resume and never spawns after the profile owner changes at check %i', async rejectAt => {
+    const agentHome = await makeRoot();
+    const root = piSubagentRunRoot(agentHome, 'session-1');
+    const runId = '123e4567-e89b-42d3-a456-4266141740ac';
+    const sourceDir = path.join(root, runId);
+    const configHome = path.join(sourceDir, 'pi-home');
+    const sessionDir = path.join(sourceDir, 'sessions');
+    await mkdir(configHome, { recursive: true });
+    await mkdir(sessionDir);
+    await writeStatus(root, status(runId, { state: 'completed',
+      tasks: [{ childId: 'child-1', sessionId: 'native-1', agent: 'scout', status: 'completed' }] }));
+    await writeFile(path.join(sourceDir, 'config.json'), JSON.stringify({
+      version: 1, runId, runDir: sourceDir, taskId: 'tool-1', parentSessionId: 'session-1',
+      cwd: root, binary: '/pi', tasks: [{ childId: 'child-1', sessionId: 'native-1',
+        sessionDir, agent: 'scout', task: 'old', tools: 'read', profilePrompt: 'scout', provider: 'cindy' }],
+    }));
+    await writeFile(path.join(configHome, 'models.json'), '{}');
+    await writeFile(path.join(sourceDir, 'cindy-bridge.ts'), 'export {}');
+    await writeFile(path.join(sourceDir, 'runner.cjs'), '');
+    const spawn = vi.fn(noopRunnerLaunch);
+    let checks = 0;
+    await expect(resumePiSubagentRun(root, 'tool-1', 'continue', {
+      launchRunner: spawn, env: {}, runtimeOwnerId: 'owner-a',
+      permissionSnapshot: { mode: 'ask', readOnlyRoots: [] },
+      assertWriteAuthority: () => { if (++checks === rejectAt) throw new Error('profile held'); },
+    })).rejects.toThrow('profile held');
+    expect(checks).toBeGreaterThanOrEqual(rejectAt);
+    expect(spawn).not.toHaveBeenCalled();
+    expect(await readdir(root)).toEqual([runId]);
   });
 
   it('checks the deleted-task tombstone after publishing queued on host resume', () => {
@@ -453,6 +503,27 @@ describe('PI durable subagent run store', () => {
       action: string;
     };
     expect(control.action).toBe('stop');
+  });
+
+  it('polls completed history without inspecting its owner process', async () => {
+    const agentHome = await makeRoot();
+    const root = piSubagentRunRoot(agentHome, 'session-1');
+    const runId = '123e4567-e89b-42d3-a456-426614174005';
+    const scope = { hostPid: process.pid };
+    await writeStatus(root, status(runId, {
+      state: 'completed',
+      runtimeOwnerId: `${process.ppid}.100:other-window`,
+    }));
+
+    childProcess.spawnSync.mockClear();
+    expect(hasActivePiSubagentRunsSync(agentHome, scope)).toBe(false);
+    expect(childProcess.spawnSync).not.toHaveBeenCalled();
+    await expect(hasActivePiSubagentRuns(agentHome, scope)).resolves.toBe(false);
+    expect(childProcess.spawnSync).not.toHaveBeenCalled();
+
+    // A run directory can exist before the launcher finishes publishing its status.
+    await rm(path.join(root, runId, 'status.json'));
+    await expect(hasActivePiSubagentRuns(agentHome, scope)).resolves.toBe(true);
   });
 
   it('only treats a missing runs directory as idle; other scan failures stay active', () => {
@@ -680,6 +751,49 @@ describe('PI durable subagent run store', () => {
         .resolves.toBe(true);
     });
 
+    // #10849 review: async discovery must retain the existing runner-query
+    // budget across both latest-generation passes and diagnostics. Unit tier;
+    // unlike owner start times, runner presence already has bounded reuse.
+    it('reuses asynchronous runner identity across scans but checks exit before the cache', async () => {
+      const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+      Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+      restores.push(() => Object.defineProperty(process, 'platform', platform));
+      let now = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+      restores.push(() => clock.mockRestore());
+      let alive = true;
+      const realKill = process.kill.bind(process);
+      const kill = vi.spyOn(process, 'kill').mockImplementation(((pid: number, signal?: NodeJS.Signals | number) => {
+        if (pid !== runnerPid || signal !== 0) return realKill(pid, signal);
+        if (!alive) throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+        return true;
+      }) as typeof process.kill);
+      restores.push(() => kill.mockRestore());
+      const probe = vi.fn(async () => ({ stdout: `node ${runnerScript} config.json`, stderr: '' }));
+      childProcess.asyncProbe = probe;
+      const root = await makeRoot();
+      const run = expired();
+      await writeStatus(root, run);
+      const collect = async () => {
+        const found = [];
+        for await (const item of scanPiSubagentRuns(root, { latestPerTask: true })) found.push(item.runId);
+        return found;
+      };
+      await expect(collect()).resolves.toEqual([run.runId]);
+      await expect(collect()).resolves.toEqual([run.runId]);
+      await expect(listPiSubagentRunDiagnostics(root)).resolves.toEqual([]);
+      expect(probe).toHaveBeenCalledTimes(1);
+      now += 10_001;
+      await expect(collect()).resolves.toEqual([run.runId]);
+      expect(probe).toHaveBeenCalledTimes(2);
+      alive = false;
+      await expect(collect()).resolves.toEqual([]);
+      await expect(listPiSubagentRunDiagnostics(root)).resolves.toEqual([
+        expect.objectContaining({ kind: 'stale', runId: run.runId }),
+      ]);
+      expect(probe).toHaveBeenCalledTimes(2);
+    });
+
     it('reports a reclaim when the recorded pid now runs something else', async () => {
       // Nothing of ours is left at that pid, and the replacement is not ours to
       // signal — refusing forever would wedge every boundary behind it.
@@ -763,6 +877,77 @@ describe('PI durable subagent run store', () => {
       restores.splice(0).forEach((restore) => restore());
       childProcess.spawnSync.mockReset();
       childProcess.spawnSync.mockImplementation((..._args: unknown[]) => ({ status: 0, stdout: '' }));
+    });
+
+    // #10787: a live foreign owner used to synchronously spawn PowerShell on
+    // every approval poll. Deferred OS replies must leave the event loop free,
+    // share only in-flight queries, and never cache away PID reuse. Unit tier.
+    it.each(['win32', 'darwin', 'linux'] as const)('checks approval identity without blocking on %s', async (platform) => {
+      const original = Object.getOwnPropertyDescriptor(process, 'platform')!;
+      Object.defineProperty(process, 'platform', { ...original, value: platform });
+      restores.push(() => Object.defineProperty(process, 'platform', original));
+      const ownerPid = nextOwnerPid++;
+      stubAliveOwner(ownerPid);
+      const started = nowSec() - 600;
+      const foreign = run(foreignOwnerId(ownerPid, started));
+      const scope = () => piSubagentApprovalScope(foreign, 'current-handle', process.pid, 'session-1');
+      let answer!: (value: { stdout: string; stderr: string }) => void;
+      const probe = vi.fn((_file: string, _args: string[]) => new Promise<{ stdout: string; stderr: string }>((resolve) => { answer = resolve; }));
+      childProcess.asyncProbe = probe;
+      childProcess.spawnSync.mockClear();
+      const first = scope();
+      const second = scope();
+      // A real event-loop turn can run before either OS query resolves.
+      await new Promise<void>((resolve) => { setImmediate(resolve); });
+      expect(childProcess.spawnSync).not.toHaveBeenCalled();
+      expect(probe).toHaveBeenCalledTimes(1);
+      expect(probe.mock.calls[0]?.[0]).toBe(platform === 'win32' ? 'powershell.exe' : 'ps');
+      answer({ stdout: platform === 'win32' ? String(started) : '10:00', stderr: '' });
+      await expect(first).resolves.toBe('refused');
+      await expect(second).resolves.toBe('refused');
+
+      // A new query sees the replacement incarnation immediately, without TTL.
+      const recycled = scope();
+      expect(probe).toHaveBeenCalledTimes(2);
+      answer({ stdout: platform === 'win32' ? String(nowSec() - 5) : '00:05', stderr: '' });
+      await expect(recycled).resolves.toBe('adopted');
+      childProcess.asyncProbe = async () => { throw new Error('unreadable'); };
+      await expect(scope()).resolves.toBe('refused');
+      await expect(piSubagentApprovalScope(foreign, 'current-handle', process.pid, 'other-session'))
+        .resolves.toBe('refused');
+    });
+
+    it('keeps polling a queued foreign launch active while querying its owner asynchronously', async () => {
+      const original = Object.getOwnPropertyDescriptor(process, 'platform')!;
+      Object.defineProperty(process, 'platform', { ...original, value: 'win32' });
+      restores.push(() => Object.defineProperty(process, 'platform', original));
+      const ownerPid = nextOwnerPid++;
+      stubAliveOwner(ownerPid);
+      const started = nowSec() - 600;
+      const root = await makeRoot();
+      const launch = status('123e4567-e89b-42d3-a456-4266141740e1', {
+        state: 'queued', runnerInstanceId: 'launch-pending-fixture', runnerPid: undefined,
+        runtimeOwnerId: foreignOwnerId(ownerPid, started),
+      });
+      await writeStatus(root, launch);
+      childProcess.asyncProbe = async () => ({ stdout: String(started), stderr: '' });
+      childProcess.spawnSync.mockClear();
+      const collect = async () => {
+        const found = [];
+        for await (const item of scanPiSubagentRuns(root, { latestPerTask: true })) found.push(item.runId);
+        return found;
+      };
+      await expect(collect()).resolves.toEqual([launch.runId]);
+      // refresh's missing-record fallback and the Desktop durable reconciler
+      // also scan diagnostics; neither may restore the synchronous probe.
+      await expect(listPiSubagentRunDiagnostics(root)).resolves.toEqual([]);
+      expect(childProcess.spawnSync).not.toHaveBeenCalled();
+      // Recycled owner, no runner ever launched: the abandoned record disappears.
+      childProcess.asyncProbe = async () => ({ stdout: String(nowSec() - 5), stderr: '' });
+      await expect(collect()).resolves.toEqual([]);
+      await expect(listPiSubagentRunDiagnostics(root)).resolves.toEqual([
+        expect.objectContaining({ runId: launch.runId, kind: 'stale' }),
+      ]);
     });
 
     it('round-trips the minted id and still parses the legacy two-part form', () => {
@@ -871,6 +1056,33 @@ describe('PI durable subagent run store', () => {
       // Three runs, one owner pid, one spawn. Without the memo this is a `ps`
       // per run per pass, which shows up as logout latency.
       expect(childProcess.spawnSync).toHaveBeenCalledTimes(1);
+    });
+
+    it('checks a shared live owner asynchronously once per update poll and notices PID reuse', async () => {
+      const ownerPid = nextOwnerPid++;
+      stubAliveOwner(ownerPid);
+      const started = nowSec() - 600;
+      const agentHome = await makeRoot();
+      const root = piSubagentRunRoot(agentHome, 'session-1');
+      for (const runId of ['123e4567-e89b-42d3-a456-4266141740a5', '123e4567-e89b-42d3-a456-4266141740a6']) {
+        await writeStatus(root, status(runId, {
+          runtimeOwnerId: foreignOwnerId(ownerPid, started),
+          updatedAt: Date.now(),
+        }));
+      }
+      let startTimeOutput = process.platform === 'win32' ? String(started) : '10:00';
+      const probe = vi.fn(async () => ({
+        stdout: startTimeOutput,
+        stderr: '',
+      }));
+      childProcess.asyncProbe = probe;
+      const scope = { hostPid: process.pid };
+      await expect(hasActivePiSubagentRuns(agentHome, scope)).resolves.toBe(false);
+      expect(probe).toHaveBeenCalledTimes(1);
+      startTimeOutput = process.platform === 'win32' ? String(nowSec() - 5) : '00:05';
+      await expect(hasActivePiSubagentRuns(agentHome, scope)).resolves.toBe(true);
+      expect(probe).toHaveBeenCalledTimes(2);
+      expect(childProcess.spawnSync).not.toHaveBeenCalled();
     });
 
     it('re-probes on the next sweep, so a recycled pid cannot hide behind a memo', async () => {
@@ -3164,5 +3376,266 @@ describe('PI durable subagent run store', () => {
 
     await expect(controlPiSubagentRuns(root, runId, 'stop')).rejects.toThrow(/control directory is unavailable/);
     await expect(readdir(outside)).resolves.toEqual([]);
+  });
+
+  it('parses valid usageSegments on status.json while dropping malformed entries', async () => {
+    const root = await makeRoot();
+    const runId = '123e4567-e89b-42d3-a456-426614174019';
+    const rawStatus = {
+      ...status(runId),
+      usageSegments: [
+        { id: 'c1:1', model: 'claude-haiku-4-5', input: 100, output: 40, cacheRead: 200, cacheWrite: 10, cost: 0.01 },
+        { id: '', input: 50 },
+        'bad-entry',
+      ],
+      tasks: [{
+        ...status(runId).tasks[0]!,
+        usageSegments: [
+          { id: 'c1:1', model: 'claude-haiku-4-5', input: 100, output: 40, cacheRead: 200, cacheWrite: 10, cost: 0.01 },
+        ],
+      }],
+    };
+    await writeStatus(root, rawStatus as unknown as ReturnType<typeof status>);
+    const scanned = [];
+    for await (const entry of scanPiSubagentRuns(root)) scanned.push(entry);
+    expect(scanned).toHaveLength(1);
+    expect(scanned[0]?.usageSegments).toEqual([
+      { id: 'c1:1', model: 'claude-haiku-4-5', input: 100, output: 40, cacheRead: 200, cacheWrite: 10, cost: 0.01 },
+    ]);
+    expect(scanned[0]?.tasks[0]?.usageSegments).toEqual([
+      { id: 'c1:1', model: 'claude-haiku-4-5', input: 100, output: 40, cacheRead: 200, cacheWrite: 10, cost: 0.01 },
+    ]);
+  });
+
+  it('reads status.json cleanly when an atomic publish grows it between lstat and open', async () => {
+    const root = await makeRoot();
+    const runId = '123e4567-e89b-42d3-a456-426614174015';
+    const statusPath = path.join(root, runId, 'status.json');
+    await writeStatus(root, status(runId, { toolUses: 0 }));
+
+    let swapped = false;
+    fsKnobs.onOpen = async (file) => {
+      if (swapped || file !== statusPath) return;
+      swapped = true;
+      const tmp = `${statusPath}.tmp-grow`;
+      await writeFile(tmp, `${JSON.stringify(status(runId, {
+        toolUses: 1,
+        stopRequested: true,
+        description: 'runner published a larger status snapshot during concurrent read',
+      }))}\n`);
+      await rename(tmp, statusPath);
+    };
+
+    const runs = await listPiSubagentRuns(root);
+    expect(swapped).toBe(true);
+    expect(runs).toHaveLength(1);
+    expect(runs[0]).toMatchObject({ runId, toolUses: 1, stopRequested: true });
+  });
+
+  it('rides out transient Windows sharing conflicts while waiting for a control receipt', async () => {
+    const root = await makeRoot();
+    const runId = '123e4567-e89b-42d3-a456-426614174016';
+    const statusPath = path.join(root, runId, 'status.json');
+    await writeStatus(root, status(runId, { runnerPid: process.pid, updatedAt: Date.now() }));
+
+    let statusBusyLeft = 0;
+    let receiptBusyLeft = 0;
+    let receiptPath = '';
+    let requestId = '';
+    fsKnobs.onOpen = async (file) => {
+      if (file === statusPath && statusBusyLeft > 0) {
+        statusBusyLeft -= 1;
+        if (statusBusyLeft === 0 && receiptPath) {
+          await mkdir(path.dirname(receiptPath), { recursive: true });
+          await writeFile(receiptPath, `${JSON.stringify({ version: 1, requestId, accepted: true })}\n`);
+        }
+        throw Object.assign(new Error('EBUSY: simulated sharing conflict on status.json'), { code: 'EBUSY' });
+      }
+      if (receiptPath && file === receiptPath && receiptBusyLeft > 0) {
+        receiptBusyLeft -= 1;
+        throw Object.assign(new Error('EPERM: simulated sharing conflict on receipt'), { code: 'EPERM' });
+      }
+    };
+
+    const delivered = await controlPiSubagentRuns(root, runId, 'stop', {
+      onMailboxWritesSettled: () => {
+        statusBusyLeft = 1;
+        receiptBusyLeft = 1;
+        const controlsDir = path.join(root, runId, 'controls');
+        const [controlFile] = readdirSync(controlsDir).filter((file) => file.endsWith('.json'));
+        const control = JSON.parse(readFileSync(path.join(controlsDir, controlFile!), 'utf8')) as { requestId: string };
+        requestId = control.requestId;
+        receiptPath = path.join(root, runId, 'control-receipts', `${requestId}.json`);
+      },
+    });
+    expect(statusBusyLeft).toBe(0);
+    expect(receiptBusyLeft).toBe(0);
+    expect(delivered).toBe(1);
+  });
+
+  it('honors a control receipt written right before the runner records a terminal status', async () => {
+    const root = await makeRoot();
+    const runId = '123e4567-e89b-42d3-a456-426614174017';
+    const statusPath = path.join(root, runId, 'status.json');
+    await writeStatus(root, status(runId, { runnerPid: process.pid, updatedAt: Date.now() }));
+
+    let waitingForReceipt = false;
+    let transitioned = false;
+    fsKnobs.onOpen = async (file) => {
+      if (!waitingForReceipt || transitioned || file !== statusPath) return;
+      transitioned = true;
+      const [control] = await readControls(root, runId);
+      const requestId = String(control!.requestId);
+      const receiptsDir = path.join(root, runId, 'control-receipts');
+      await mkdir(receiptsDir, { recursive: true });
+      await writeFile(
+        path.join(receiptsDir, `${requestId}.json`),
+        `${JSON.stringify({ version: 1, requestId, accepted: true })}\n`,
+      );
+      await writeStatus(root, status(runId, {
+        runnerPid: process.pid,
+        state: 'stopped',
+        stopRequested: true,
+        updatedAt: Date.now(),
+      }));
+    };
+
+    const delivered = await controlPiSubagentRuns(root, runId, 'stop', {
+      onMailboxWritesSettled: () => { waitingForReceipt = true; },
+    });
+    expect(transitioned).toBe(true);
+    expect(delivered).toBe(1);
+  });
+
+  it('honors a control receipt when the runner already exited before the post-write liveness check', async () => {
+    const root = await makeRoot();
+    const runId = '123e4567-e89b-42d3-a456-426614174018';
+    const runnerPid = 424_242;
+    let runnerAlive = true;
+    const killSpy = vi.spyOn(process, 'kill').mockImplementation(((pid: number, signal?: NodeJS.Signals | number) => {
+      if (pid === runnerPid && signal === 0) {
+        if (runnerAlive) return true;
+        throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' });
+      }
+      return true;
+    }) as typeof process.kill);
+    try {
+      await writeStatus(root, status(runId, { runnerPid, updatedAt: Date.now() }));
+      const deliveredWithoutReceipt = await controlPiSubagentRuns(root, runId, 'stop', {
+        onMailboxWritesSettled: () => { runnerAlive = false; },
+      });
+      expect(deliveredWithoutReceipt).toBe(0);
+
+      // Now simulate a runner that wrote the receipt and exited right before
+      // controlPiSubagentRuns checked isProcessAlive after writing the mailbox.
+      runnerAlive = true;
+      const seenControls = new Set(readdirSync(path.join(root, runId, 'controls')));
+      const deliveredAfterFastExit = await controlPiSubagentRuns(root, runId, 'stop', {
+        onMailboxWritesSettled: () => {
+          runnerAlive = false;
+          const controlsDir = path.join(root, runId, 'controls');
+          const nextFile = readdirSync(controlsDir).find((file) => file.endsWith('.json') && !seenControls.has(file))!;
+          const control = JSON.parse(readFileSync(path.join(controlsDir, nextFile), 'utf8')) as { requestId: string };
+          const receiptsDir = path.join(root, runId, 'control-receipts');
+          mkdirSync(receiptsDir, { recursive: true });
+          writeFileSync(
+            path.join(receiptsDir, `${control.requestId}.json`),
+            `${JSON.stringify({ version: 1, requestId: control.requestId, accepted: true })}\n`,
+          );
+        },
+      });
+      expect(deliveredAfterFastExit).toBe(1);
+    } finally {
+      killSpy.mockRestore();
+    }
+  });
+
+  it('keeps retrying a locked control receipt within the remaining deadline after terminal status or fast exit', async () => {
+    const root = await makeRoot();
+    const terminalRunId = '123e4567-e89b-42d3-a456-426614174019';
+    const statusPath = path.join(root, terminalRunId, 'status.json');
+    await writeStatus(root, status(terminalRunId, { runnerPid: process.pid, updatedAt: Date.now() }));
+
+    let waitingForReceipt = false;
+    let transitioned = false;
+    let receiptPath = '';
+    // Exceed a single readSmallJson() 5-attempt retry budget so the first
+    // readControlReceipt() call returns 'transient' after runnerStopped is true.
+    let receiptBusyLeft = 6;
+    fsKnobs.onOpen = async (file) => {
+      if (waitingForReceipt && !transitioned && file === statusPath) {
+        transitioned = true;
+        const [control] = await readControls(root, terminalRunId);
+        const requestId = String(control!.requestId);
+        const receiptsDir = path.join(root, terminalRunId, 'control-receipts');
+        receiptPath = path.join(receiptsDir, `${requestId}.json`);
+        await mkdir(receiptsDir, { recursive: true });
+        await writeFile(
+          receiptPath,
+          `${JSON.stringify({ version: 1, requestId, accepted: true })}\n`,
+        );
+        await writeStatus(root, status(terminalRunId, {
+          runnerPid: process.pid,
+          state: 'stopped',
+          stopRequested: true,
+          updatedAt: Date.now(),
+        }));
+        return;
+      }
+      if (receiptPath && file === receiptPath && receiptBusyLeft > 0) {
+        receiptBusyLeft -= 1;
+        throw Object.assign(new Error('EBUSY: prolonged sharing lock on receipt'), { code: 'EBUSY' });
+      }
+    };
+
+    const deliveredAfterTerminal = await controlPiSubagentRuns(root, terminalRunId, 'stop', {
+      onMailboxWritesSettled: () => { waitingForReceipt = true; },
+    });
+    expect(transitioned).toBe(true);
+    expect(receiptBusyLeft).toBe(0);
+    expect(deliveredAfterTerminal).toBe(1);
+
+    // Same prolonged sharing lock on the fast-exit path (runner already gone
+    // before controlPiSubagentRuns checks isProcessAlive).
+    const fastExitRunId = '123e4567-e89b-42d3-a456-426614174020';
+    const runnerPid = 424_243;
+    let runnerAlive = true;
+    let fastExitReceiptPath = '';
+    let fastExitBusyLeft = 6;
+    fsKnobs.onOpen = (file) => {
+      if (fastExitReceiptPath && file === fastExitReceiptPath && fastExitBusyLeft > 0) {
+        fastExitBusyLeft -= 1;
+        throw Object.assign(new Error('EPERM: prolonged sharing lock on fast-exit receipt'), { code: 'EPERM' });
+      }
+    };
+    const killSpy = vi.spyOn(process, 'kill').mockImplementation(((pid: number, signal?: NodeJS.Signals | number) => {
+      if (pid === runnerPid && signal === 0) {
+        if (runnerAlive) return true;
+        throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' });
+      }
+      return true;
+    }) as typeof process.kill);
+    try {
+      await writeStatus(root, status(fastExitRunId, { runnerPid, updatedAt: Date.now() }));
+      const deliveredAfterFastExit = await controlPiSubagentRuns(root, fastExitRunId, 'stop', {
+        onMailboxWritesSettled: () => {
+          runnerAlive = false;
+          const controlsDir = path.join(root, fastExitRunId, 'controls');
+          const [controlFile] = readdirSync(controlsDir).filter((file) => file.endsWith('.json'));
+          const control = JSON.parse(readFileSync(path.join(controlsDir, controlFile!), 'utf8')) as { requestId: string };
+          const receiptsDir = path.join(root, fastExitRunId, 'control-receipts');
+          fastExitReceiptPath = path.join(receiptsDir, `${control.requestId}.json`);
+          mkdirSync(receiptsDir, { recursive: true });
+          writeFileSync(
+            fastExitReceiptPath,
+            `${JSON.stringify({ version: 1, requestId: control.requestId, accepted: true })}\n`,
+          );
+        },
+      });
+      expect(fastExitBusyLeft).toBe(0);
+      expect(deliveredAfterFastExit).toBe(1);
+    } finally {
+      killSpy.mockRestore();
+    }
   });
 });

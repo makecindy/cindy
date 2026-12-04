@@ -217,6 +217,8 @@ async function startRewindableSession(
     providerId?: string;
     resolveModelCompactionPct?: AgentDeps['resolveModelCompactionPct'];
     resolveModelEfforts?: AgentDeps['resolveModelEfforts'];
+    needsClaudeMidConversationSystemFallback?: AgentDeps['runtimeConfig']['needsClaudeMidConversationSystemFallback'];
+    resumeSessionId?: string;
     shouldHandoffAfterContextAssessment?: (tokens: number, window: number) => boolean;
     stream?: ReturnType<typeof createControlledStream>;
   } = {},
@@ -242,6 +244,7 @@ async function startRewindableSession(
     ...createDeps(
       {
         autoCompactThresholdPct: options.autoCompactThresholdPct,
+        needsClaudeMidConversationSystemFallback: options.needsClaudeMidConversationSystemFallback,
         shouldHandoffAfterContextAssessment: options.shouldHandoffAfterContextAssessment,
       },
       (message) => {
@@ -265,6 +268,7 @@ async function startRewindableSession(
     permissionMode: 'acceptEdits',
     ...(options.fastMode !== undefined ? { fastMode: options.fastMode } : {}),
     ...(options.fastModePolicy ? { fastModePolicy: options.fastModePolicy } : {}),
+    ...(options.resumeSessionId ? { resumeSessionId: options.resumeSessionId } : {}),
     ...(options.remoteHostId ? { remoteHostId: options.remoteHostId } : {}),
   });
 
@@ -290,6 +294,49 @@ afterEach(async () => {
 });
 
 describe('ClaudeCodeAgent runtime settings during rewind window', () => {
+  // Unit, #14219: inspect the SDK spawn options from real ClaudeCodeAgent startup.
+  // Existing rewind cases did not cover a resumed task on a route that rejects system turns.
+  it.each([undefined, '00000000-0000-4000-8000-000000000001'])(
+    'uses the route fallback only for the matching child (resume %s)',
+    async (resumeSessionId) => {
+      const key = 'CLAUDE_CODE_MODEL_CAPABILITIES';
+      vi.stubEnv(key, undefined);
+      const { handle } = await startRewindableSession({
+        model: resumeSessionId ? 'deepseek/deepseek-v4.1-flash[1m]' : 'deepseek/deepseek-v4.1-flash',
+        providerId: 'fixture-messages',
+        resumeSessionId,
+        needsClaudeMidConversationSystemFallback: ({ providerId }) => providerId === 'fixture-messages',
+      });
+      try {
+        const options = sdkMock.query.mock.calls[0][0].options;
+        expect(options.resume).toBe(resumeSessionId);
+        // The same process can also make Agent/Task calls through other providers.
+        expect(options.env[key]).toBe('deepseek/deepseek-v4.1-flash=-mid_conv_system');
+        expect(process.env[key]).toBeUndefined();
+        expect(await handle.requiresModelSwitchRebuild?.(handle.model!, { providerId: 'fixture-other' })).toBe(true);
+        expect(await handle.requiresModelSwitchRebuild?.(handle.model!, { providerId: 'fixture-messages' })).toBe(false);
+        expect(await handle.requiresModelSwitchRebuild?.('another/model', { providerId: 'fixture-messages' })).toBe(true);
+      } finally {
+        await handle.close();
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  it.each([undefined, '*=mid_conv_system'])('preserves the child env for an unrelated route or an explicit value (%s)', async (value) => {
+    const key = 'CLAUDE_CODE_MODEL_CAPABILITIES';
+    vi.stubEnv(key, value);
+    const { handle } = await startRewindableSession({
+      needsClaudeMidConversationSystemFallback: () => value !== undefined,
+    });
+    try {
+      expect(sdkMock.query.mock.calls[0][0].options.env[key]).toBe(value);
+      expect(await handle.requiresModelSwitchRebuild?.(handle.model!, { providerId: 'fixture-other' })).toBe(false);
+    } finally {
+      await handle.close();
+      vi.unstubAllEnvs();
+    }
+  });
   it.each([false, true])('fences an in-flight rewind preview and releases the fence on completion (failure: %s)', async (fail) => {
     const { agent, handle, firstQuery, workingDir } = await startRewindableSession();
     let finish!: () => void;
@@ -372,12 +419,13 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     } finally { await handle.close(); }
   });
 
-  it('restores the original output environment when a live model switch removes the route limit', async () => {
+  it.each([false, true])('restores the original output environment when a live model switch removes the route limit (Messages fallback %s)', async (fallback) => {
     const original = process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS;
     process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS = '20000';
     const { handle, firstQuery } = await startRewindableSession({
       providerId: 'connection-a',
       resolveModelMaxOutputTokens: (_provider, model) => model === 'claude-opus-4-6' ? 48_000 : null,
+      needsClaudeMidConversationSystemFallback: () => fallback,
     });
     try {
       void (async () => { for await (const _event of handle.events()) { /* drain */ } })();
@@ -1032,6 +1080,75 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     await handle.close();
   });
 
+  /**
+   * 测试价值
+   * - 生产入口与可观察结果：ClaudeCodeAgent.startSession 的 SDK query options.effort；未声明能力的自定义模型仍把用户选择传给 Claude Code。
+   * - Bug／规则依据：#10621；effortsUnknown=true 时空 efforts 只是能力未知的占位值。
+   * - 现有覆盖缺口：已有用例只覆盖显式声明档位的模型，没有覆盖未知能力的空占位数组。
+   * - 最小失败输入：efforts=[]、effortsUnknown=true、effort=max。
+   * - tier：unit；实测耗时记录在 PR 验证项中。
+   */
+  it('passes an explicit effort through when model effort support is unknown', async () => {
+    const customModel: ModelDescriptor = {
+      id: 'custom/claude-compatible',
+      displayName: 'Custom Claude-compatible model',
+      contextWindow: 200_000,
+      efforts: [],
+      effortsUnknown: true,
+      defaultEffort: null,
+    };
+    const { handle } = await startRewindableSession({
+      model: customModel.id,
+      effort: 'max',
+      availableModels: [customModel],
+    });
+
+    expect(sdkMock.query.mock.calls[0]?.[0]?.options?.effort).toBe('max');
+
+    await handle.close();
+  });
+
+  it('omits effort when model explicitly declares no effort support', async () => {
+    const customModel: ModelDescriptor = {
+      id: 'custom/no-effort',
+      displayName: 'Custom model without effort support',
+      contextWindow: 200_000,
+      efforts: [],
+      effortsUnknown: false,
+      defaultEffort: null,
+    };
+    const { handle } = await startRewindableSession({
+      model: customModel.id,
+      effort: 'max',
+      availableModels: [customModel],
+    });
+
+    expect(sdkMock.query.mock.calls[0]?.[0]?.options?.effort).toBeUndefined();
+
+    await handle.close();
+  });
+
+  it('uses concrete route effort support over a flattened descriptor', async () => {
+    const customModel: ModelDescriptor = {
+      id: 'shared/model',
+      displayName: 'Shared model',
+      contextWindow: 200_000,
+      efforts: [],
+      effortsUnknown: true,
+      defaultEffort: null,
+    };
+    const { handle } = await startRewindableSession({
+      model: customModel.id,
+      effort: 'max',
+      availableModels: [customModel],
+      resolveModelEfforts: () => [],
+    });
+
+    expect(sdkMock.query.mock.calls[0]?.[0]?.options?.effort).toBeUndefined();
+
+    await handle.close();
+  });
+
   it('clamps a carried-over xhigh to the target model efforts on start and live change (#5402)', async () => {
     const glm: ModelDescriptor = {
       id: 'z-ai/glm-5.3',
@@ -1218,6 +1335,29 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     expect(secondQuery.applyFlagSettings).toHaveBeenLastCalledWith({ effortLevel: 'low' });
 
     await handle.close();
+  });
+
+  // Unit regression for #14827. The hosted confirmation uses the result from
+  // the real adapter's SDK control request, including an explicit max downgrade.
+  it.each([false, true])('confirms hosted max only if the SDK applies max=%s', async acceptsMax => {
+    const { handle, firstQuery } = await startRewindableSession({ model: 'claude-sonnet-5', effort: 'high' });
+    let appliedEffort = 'high';
+    firstQuery.applyFlagSettings.mockImplementation(async (settings: Record<string, unknown>) => {
+      if (settings.effortLevel === 'max' && !acceptsMax) throw new Error('invalid effortLevel: max');
+      if (typeof settings.effortLevel === 'string') appliedEffort = settings.effortLevel;
+    });
+    try {
+      const operation = handle.applyHostedRuntimeSelection!('claude-sonnet-5', { providerId: 'fp', effort: 'max', fastMode: false });
+      if (acceptsMax) {
+        await expect(operation).resolves.toEqual({ model: 'claude-sonnet-5', effort: 'max', fastMode: false });
+      } else {
+        await expect(operation).rejects.toThrow('Claude applied a different effort');
+      }
+      expect(appliedEffort).toBe(acceptsMax ? 'max' : 'xhigh');
+      expect(handle.getEffort?.()).toBe(acceptsMax ? 'max' : 'high');
+    } finally {
+      await handle.close();
+    }
   });
 
   it('falls back to the model-supported xhigh when an older runtime rejects max', async () => {

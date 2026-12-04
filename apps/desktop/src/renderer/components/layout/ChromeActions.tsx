@@ -10,7 +10,7 @@
  *   - Windows：恒定 x = 8（左上角无红绿灯）。
  *   侧栏关闭 / 打开 / peek 临时浮出,按钮簇位置一律不变 —— peek 的 hover
  *   触发钮(折叠按钮)因此有稳定的触发区域。唯一的位移是 mac 进出全屏
- *   （78 ↔ 8）,保留 250ms 过渡与红绿灯出现/消失同步。
+ *   （78 ↔ 8）,保留 base 档(200ms)过渡与红绿灯出现/消失同步。
  *
  * 顺序：折叠按钮在左（紧贴红绿灯,对齐 Codex）,菜单（三横杠）在其右,
  * 再往右是任务浏览历史的「后退 / 前进」（见 SessionHistoryButtons）。
@@ -79,21 +79,22 @@ export function ChromeActions({
   const sidebarToggleLabel = t(
     isSidebarCollapsed ? 'contentHeader.expandSidebar' : 'contentHeader.collapseSidebar',
   );
+  const sidebarToggleShortcut = useAppShortcutDisplay('toggle-sidebar');
 
   return (
     <div
-      className="absolute top-0 z-20 flex h-[46px] items-center gap-1"
+      className="absolute top-0 z-page-float flex h-[46px] items-center gap-1"
       data-plugin-ui-element="header"
       style={
         {
           left: x,
           // 仅 mac 进出全屏时产生位移(78↔8),与红绿灯让位过渡同步。
-          transition: 'left 250ms cubic-bezier(0.4, 0, 0.2, 1)',
+          transition: 'left var(--motion-base) var(--motion-ease-move)',
           WebkitAppRegion: 'no-drag',
         } as React.CSSProperties
       }
     >
-      <Tip text={sidebarToggleLabel} side="bottom">
+      <Tip text={sidebarToggleLabel} shortcut={sidebarToggleShortcut} side="bottom">
         <button
           {...peekTriggerProps}
           className={cn(
@@ -136,9 +137,6 @@ export function SessionHistoryButtons({
   const { t } = useTranslation();
   const backShortcut = useAppShortcutDisplay('session-history-back');
   const forwardShortcut = useAppShortcutDisplay('session-history-forward');
-  // 与其它快捷键提示同形:动作 + 生效组合(跟随用户改绑)。
-  const withShortcut = (label: string, shortcut: string) =>
-    shortcut ? `${label} (${shortcut})` : label;
 
   return (
     <>
@@ -146,7 +144,8 @@ export function SessionHistoryButtons({
         className="disabled:opacity-40"
         disabled={!canBack}
         onClick={goBack}
-        tooltip={withShortcut(t('titleBar.historyBack'), backShortcut)}
+        tooltip={t('titleBar.historyBack')}
+        tooltipShortcut={backShortcut}
         disabledTooltip={t('titleBar.historyBackUnavailable')}
         tooltipSide="bottom"
         aria-label={t('titleBar.historyBack')}
@@ -157,7 +156,8 @@ export function SessionHistoryButtons({
         className="disabled:opacity-40"
         disabled={!canForward}
         onClick={goForward}
-        tooltip={withShortcut(t('titleBar.historyForward'), forwardShortcut)}
+        tooltip={t('titleBar.historyForward')}
+        tooltipShortcut={forwardShortcut}
         disabledTooltip={t('titleBar.historyForwardUnavailable')}
         tooltipSide="bottom"
         aria-label={t('titleBar.historyForward')}

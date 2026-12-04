@@ -26,7 +26,8 @@ import {
 import { readExistingTextSync } from '../executor/files';
 import type { ExecutorAction, ExecutorGateDecision } from '../executor/gate';
 import { resolveExecutorShell } from '../executor/shell';
-import type { ExecutorAgentProjection, ExecutorWorkspace } from '../executor/workspace';
+import { ExecutorPathError, type ExecutorAgentProjection, type ExecutorWorkspace } from '../executor/workspace';
+import { applyManagedSkillOverlay, managedSkillOverlayRequest, type ManagedSkillOverlay, type ManagedSkillOverlayRequest } from './managedSkillOverlay';
 
 export const EXEC_SERVER_WS_PATH = '/ws/exec-server';
 /** exec-server 单行(一条 JSON-RPC 消息)上限：大文件读写的 base64 也在这里面。 */
@@ -46,7 +47,7 @@ export interface ExecServerRelayDeps {
   cwd: string;
   workspace: ExecutorWorkspace;
   authorize(action: ExecutorAction): ExecutorGateDecision;
-  /** 凭证类操作在本机补问(供应商分享的受邀者任务)；允许后再 authorize 一次即放行。 */
+  /** 权限上限拦下的操作在本机补问(含供应商分享的受邀者任务里的凭证类操作)；允许后再 authorize 一次即放行。 */
   confirm?(action: ExecutorAction): Promise<boolean>;
   push(frames: RemoteAgentPushFrame[]): Promise<void>;
   env?: NodeJS.ProcessEnv;
@@ -57,6 +58,8 @@ export interface ExecServerRelayDeps {
    * 启动失败、确认处理完、带着工作的连接被整条关掉。对连接池来说这是一次活动。
    */
   onProcessesEnded?(): void;
+  /** 带给对方的托管 Skill(对方路径 → 本机目录)：Codex 找项目 Skill 时在它们的上级目录里补齐(见 managedSkillOverlay)。 */
+  managedSkillOverlays?(): readonly ManagedSkillOverlay[];
 }
 
 /**
@@ -73,7 +76,16 @@ export interface ExecServerRelayStats {
   slowPushes: number;
 }
 
+// 每条连接限量观察未完成的读取；闸门等待与子进程等待分别计时标记。
+const READ_STALL_MS = 15_000;
+const MAX_TRACKED_READS = 128;
+interface PendingRead {
+  phase: 'awaiting-admission' | 'awaiting-child-reply' | 'preparing-reply' | 'awaiting-push';
+  timer: ReturnType<typeof setTimeout>;
+}
+
 interface Connection {
+  reads: Map<string | number, PendingRead>;
   child: ChildProcessWithoutNullStreams;
   buffer: string;
   closed: boolean;
@@ -88,6 +100,8 @@ interface Connection {
   processes: Set<string>;
   /** 启动请求 id → 进程编号(启动失败时据此移除)。 */
   starting: Map<string, string>;
+  /** 要补齐托管 Skill 的请求 id → 请求(回包到达时处理)。 */
+  overlays: Map<string, ManagedSkillOverlayRequest>;
 }
 
 /** `["/bin/zsh","-lc","cmd"]` → `cmd`；其它形态按空格拼接。 */
@@ -390,6 +404,7 @@ function projectExecServerResult(value: unknown, projection: ExecutorAgentProjec
 export class ExecServerRelay {
   private readonly connections = new Map<string, Connection>();
   private outbox: RemoteAgentPushFrame[] = [];
+  private readonly readCompletions = new WeakMap<RemoteAgentPushFrame, () => void>();
   private flushing: Promise<void> | null = null;
   private closed = false;
   private readonly counts = { requests: 0, rejected: 0, pushes: 0, pushTotalMs: 0, pushMaxMs: 0, slowPushes: 0 };
@@ -468,7 +483,7 @@ export class ExecServerRelay {
       this.send({ connId, kind: 'close' });
       return;
     }
-    const connection: Connection = { child, buffer: '', closed: false, processes: new Set(), starting: new Map() };
+    const connection: Connection = { child, buffer: '', closed: false, processes: new Set(), starting: new Map(), overlays: new Map(), reads: new Map() };
     this.connections.set(connId, connection);
     // 只记耗时、字节数与退出码(不记输出内容)：首次握手失败时能分清是本机进程起得慢、异常退出，还是链路慢。
     const now = this.deps.now ?? Date.now;
@@ -532,9 +547,19 @@ export class ExecServerRelay {
       message = null;
     }
     let actions: ExecutorAction[] = [];
+    let read: PendingRead | undefined;
     if (message && typeof message.method === 'string' && message.id !== undefined) {
       this.counts.requests += 1;
-      message.params = mapExecServerParams(message.params, this.deps.workspace, message.method, false);
+      const overlay = managedSkillOverlayRequest(message.method, message.params, this.deps.managedSkillOverlays?.() ?? []);
+      if (overlay) connection.overlays.set(JSON.stringify(message.id), overlay);
+      try {
+        message.params = mapExecServerParams(message.params, this.deps.workspace, message.method, false);
+      } catch (error) {
+        if (!(error instanceof ExecutorPathError)) throw error;
+        this.rejectInvalidPath(connId, message.id, error.message);
+        return;
+      }
+      if (message.method === 'fs/readFile') read = this.trackRead(connection, message.id);
       data = JSON.stringify(message);
       actions = execServerActions(message.method, message.params, this.deps.cwd);
       if (message.method === 'process/start') {
@@ -546,6 +571,7 @@ export class ExecServerRelay {
     // 延迟到所有 action 获准之后，不能为了内容保真提前读取被拒绝的目标。
     const line = () => {
       if (message && typeof message.method === 'string' && message.id !== undefined) {
+        if (read) read.phase = 'awaiting-child-reply';
         return JSON.stringify({ ...message, params: mapExecServerFileData(message.params, this.deps.workspace, message.method) }) + '\n';
       }
       return data + '\n';
@@ -561,12 +587,28 @@ export class ExecServerRelay {
         this.reject(connId, id, decision);
         return;
       }
-      // 等本机用户确认(凭证类)：这一条与之后的消息都按顺序等它。已放行的操作不再检查(批准只能用一次)。
+      // 等本机用户确认：这一条与之后的消息都按顺序等它。已放行的操作不再检查(批准只能用一次)。
       const rest = actions.slice(index);
       this.enqueue(connection, () => this.deliver(connId, connection, id, line, rest));
       return;
     }
     connection.child.stdin.write(line());
+  }
+
+  private trackRead(connection: Connection, id: unknown): PendingRead | undefined {
+    const log = this.deps.log;
+    if (!log || (typeof id !== 'number' && typeof id !== 'string') || connection.reads.has(id)
+      || connection.reads.size >= MAX_TRACKED_READS) return;
+    const now = this.deps.now ?? Date.now;
+    const started = now();
+    const timer = setTimeout(() => {
+      log.warn('remote agent: exec-server fs/readFile pending', { phase: read.phase, elapsedMs: now() - started });
+      connection.reads.delete(id);
+    }, READ_STALL_MS);
+    timer.unref();
+    const read: PendingRead = { phase: 'awaiting-admission', timer };
+    connection.reads.set(id, read);
+    return read;
   }
 
   private enqueue(connection: Connection, task: () => Promise<void>): void {
@@ -636,20 +678,49 @@ export class ExecServerRelay {
 
   private reject(connId: string, id: unknown, decision: ExecutorGateDecision): void {
     this.counts.rejected += 1;
+    const connection = this.connections.get(connId);
     // 被闸门拦下的启动没有到 exec-server，不会有进程。
-    this.connections.get(connId)?.starting.delete(JSON.stringify(id));
+    connection?.starting.delete(JSON.stringify(id));
+    connection?.overlays.delete(JSON.stringify(id));
     this.sendMessage(connId, JSON.stringify({
       id,
       error: { code: -32001, message: this.deps.workspace.mapTextForAgent(decision.reason ?? 'Not allowed in this workspace.') },
-    }));
+    }), this.observePush(connection, id));
+  }
+
+  private observePush(connection: Connection | undefined, id: unknown): (() => void) | undefined {
+    if (!connection || (typeof id !== 'string' && typeof id !== 'number')) return;
+    const read = connection.reads.get(id);
+    if (!read) return;
+    read.phase = 'awaiting-push';
+    return () => {
+      clearTimeout(read.timer);
+      if (connection.reads.get(id) === read) connection.reads.delete(id);
+    };
+  }
+
+  private rejectInvalidPath(connId: string, id: unknown, message: string): void {
+    this.counts.rejected += 1;
+    this.connections.get(connId)?.overlays.delete(JSON.stringify(id));
+    this.sendMessage(connId, JSON.stringify({ id, error: { code: -32602, message: this.deps.workspace.mapTextForAgent(message) } }));
   }
 
   private enqueueOutput(connId: string, connection: Connection, line: string): void {
+    let value: unknown;
+    if (connection.reads.size) {
+      try { value = JSON.parse(line); } catch { /* 非 JSON 行由投影器处理。 */ }
+    }
+    const reply = asJsonRecord(value);
+    const id = reply?.id;
+    const read = (typeof id === 'string' || typeof id === 'number') && reply?.method === undefined
+      ? connection.reads.get(id) : undefined;
+    if (read) read.phase = 'preparing-reply';
     connection.child.stdout.pause();
     const next = (connection.output ?? Promise.resolve()).then(async () => {
       if (connection.closed) return;
-      const projected = await this.projectOutbound(line);
-      if (!connection.closed) this.sendMessage(connId, projected);
+      const projected = await this.projectOutbound(line, connId, connection, value);
+      if (connection.closed) return;
+      this.sendMessage(connId, projected, read && connection.reads.get(id as string | number) === read ? this.observePush(connection, id) : undefined);
     }).catch(() => {
       // 不发送未投影的本机路径；只结束这条连接，不能影响同一设备上的其它任务。
       if (!connection.closed) {
@@ -665,15 +736,27 @@ export class ExecServerRelay {
     });
   }
 
-  private async projectOutbound(line: string): Promise<string> {
-    let value: unknown;
-    try {
-      value = JSON.parse(line);
-    } catch {
-      const projection = await this.deps.workspace.prepareAgentProjection();
-      return projection.mapTextForAgent(line);
+  private async projectOutbound(line: string, connId: string, connection: Connection, value: unknown): Promise<string> {
+    if (value === undefined) {
+      try { value = JSON.parse(line); } catch {
+        const projection = await this.deps.workspace.prepareAgentProjection();
+        return projection.mapTextForAgent(line);
+      }
     }
-    return JSON.stringify(await mapExecServerResult(value, this.deps.workspace));
+    const reply = asJsonRecord(value);
+    const error = asJsonRecord(reply?.error);
+    if (error?.code === -32602 && error.message === 'sandbox intent cannot be enforced on this executor') {
+      this.deps.log?.warn('remote agent: exec-server cannot enforce sandbox', {
+        connId, platform: process.platform, code: error.code,
+      });
+      error.message += '. Check sandbox support and the Codex version on the executing computer before retrying with the requested restrictions.';
+    }
+    const projected = await mapExecServerResult(value, this.deps.workspace);
+    const key = reply && reply.method === undefined && reply.id !== undefined ? JSON.stringify(reply.id) : undefined;
+    const overlay = key === undefined ? undefined : connection.overlays.get(key);
+    if (!overlay || !key) return JSON.stringify(projected);
+    connection.overlays.delete(key);
+    return JSON.stringify(await applyManagedSkillOverlay(overlay, projected as Record<string, unknown>));
   }
 
   private dropConnection(connId: string, notifyRemote: boolean): void {
@@ -682,6 +765,8 @@ export class ExecServerRelay {
     // 连接带着在跑的进程、启动中的请求或待确认的消息被整条删掉(异常退出、交付失败、对方关闭)，同样是一次
     // 由忙转闲。只看各连接上的工作：本机这侧断开时紧接着排进去的关闭帧不算忙。
     const hadWork = this.hasWork();
+    for (const read of connection.reads.values()) clearTimeout(read.timer);
+    connection.reads.clear();
     connection.closed = true;
     this.connections.delete(connId);
     try {
@@ -695,11 +780,13 @@ export class ExecServerRelay {
   }
 
   /** 一条消息：超过单帧上限时拆成多段(除最后一段外带 more)。 */
-  private sendMessage(connId: string, data: string): void {
+  private sendMessage(connId: string, data: string, onDelivered?: () => void): void {
     for (let offset = 0; offset < data.length; offset += FRAME_CHARS) {
       const part = data.slice(offset, offset + FRAME_CHARS);
       const more = offset + FRAME_CHARS < data.length;
-      this.send({ connId, kind: 'message', data: part, ...(more ? { more: true as const } : {}) });
+      const frame: RemoteAgentPushFrame = { connId, kind: 'message', data: part, ...(more ? { more: true as const } : {}) };
+      if (!more && onDelivered) this.readCompletions.set(frame, onDelivered);
+      this.send(frame);
     }
   }
 
@@ -734,6 +821,7 @@ export class ExecServerRelay {
       const startedAt = now();
       try {
         await this.deps.push(batch);
+        for (const frame of batch) this.readCompletions.get(frame)?.();
         const elapsed = now() - startedAt;
         this.counts.pushes += 1;
         this.counts.pushTotalMs += elapsed;

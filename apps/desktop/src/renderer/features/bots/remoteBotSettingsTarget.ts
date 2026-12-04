@@ -14,6 +14,7 @@ import { normalizeDbProfile, type BotProfile, type BotProfileUpdatePatch } from 
 import type { BotCapabilityEntry, BotCapabilityKind, BotSettingsTarget } from './botSettingsTarget';
 import { invokeBotSettings, splitProfilePatch } from './remoteBotSettingsClient';
 import { useRemoteBots } from './useRemoteBots';
+import { prepareRemoteCompanionWallpaperCleanup } from './companionWallpaperKey';
 
 export interface RemoteBotSettingsInput {
   deviceId: string;
@@ -34,7 +35,7 @@ export function createRemoteProfileStore(deviceId: string, botId: string, accept
   const emit = () => listeners.forEach((listener) => listener());
   const adopt = (raw: unknown): BotProfile => {
     const next = normalizeDbProfile((raw as { profile?: unknown } | null)?.profile);
-    if (!next) throw createIpcError('INTERNAL', 'Invalid teammate profile');
+    if (!next) throw createIpcError('INTERNAL', 'Invalid buddy profile');
     // Re-reads that change nothing keep the same object so the pages do not reconcile for nothing.
     if (profile && JSON.stringify(profile) === JSON.stringify(next)) return profile;
     profile = next;
@@ -66,7 +67,7 @@ export function createRemoteProfileStore(deviceId: string, botId: string, accept
       const acceptSelection = acceptModelSelection && acceptsModelSelection;
       if (acceptModelSelection && !acceptsModelSelection && !botProfileModelSelectionChanged(
         { ...before.capabilities }, { ...before.capabilities, ...profilePatch.capabilities },
-      )) throw createIpcError('UNSUPPORTED_CAPABILITY', 'Update the teammate computer to reselect the configured model');
+      )) throw createIpcError('UNSUPPORTED_CAPABILITY', 'Update the buddy computer to reselect the configured model');
       const generation = ++writeGeneration;
       writing += 1;
       profile = { ...before, ...profilePatch, capabilities: { ...before.capabilities, ...profilePatch.capabilities } };
@@ -94,7 +95,7 @@ export function createRemoteProfileStore(deviceId: string, botId: string, accept
           saved += 1;
         }
         const next = normalizeDbProfile((raw as { profile?: unknown } | null)?.profile);
-        if (!next) throw createIpcError('INTERNAL', 'Invalid teammate profile');
+        if (!next) throw createIpcError('INTERNAL', 'Invalid buddy profile');
         // A newer write on this profile is closer to what the person wants now.
         if (generation === writeGeneration) {
           profile = next;
@@ -164,12 +165,13 @@ function pollWhileVisible<T>(read: () => Promise<T>, listener: (value: T) => voi
     clearInterval(timer);
   };
 }
-const hostOnly = () => Promise.reject(createIpcError('PRECONDITION_FAILED', 'This is done on the teammate’s computer'));
+const hostOnly = () => Promise.reject(createIpcError('PRECONDITION_FAILED', 'This is done on the buddy’s computer'));
 
 /** Pages the host can serve, from the operations it implements. */
 export function remoteBotSettingsPages(ops: ReadonlySet<BotSettingsOp>): Set<string> {
   const has = (...needed: BotSettingsOp[]) => needed.every((op) => ops.has(op));
-  const pages = new Set<string>();
+  // Wallpaper is a client-local preference on this computer, available for every buddy.
+  const pages = new Set<string>(['wallpaper']);
   if (has('profile.get', 'profile.update')) {
     pages.add('profile');
     pages.add('personality');
@@ -180,6 +182,7 @@ export function remoteBotSettingsPages(ops: ReadonlySet<BotSettingsOp>): Set<str
   if (has('history.search')) pages.add('history');
   if (has('voice.models', 'voice.voices', 'voice.preference', 'voice.setPreference')) pages.add('voice');
   if (has('channels.im.list', 'channels.im.remove')) pages.add('channels');
+  if (has('project.repository', 'project.retryRepository')) pages.add('advanced');
   return pages;
 }
 
@@ -226,6 +229,13 @@ export function createRemoteBotSettingsTarget(input: RemoteBotSettingsInput) {
     resetLane: (payload) => call2('channels.im.resetLane', { ...payload }),
     listAdoptable: () => invokeBotSettings(deviceId, 'channels.im.listAdoptable', null),
     adopt: (payload) => call2('channels.im.adopt', { channel: payload.channel }),
+    // 扫码授权必须在那台电脑上完成, 远程页不发起。
+    feishuRegistrationBegin: hostOnly,
+    feishuRegistrationCancel: hostOnly,
+    onFeishuRegistrationStatus: () => {
+      hostOnly().catch(() => undefined);
+      return () => undefined;
+    },
     onChanged: (listener) => pollWhileVisible(() => call2<{ connections: unknown[] }>('channels.im.list'), listener as never),
   };
   let wechatRead: { at: number; value: Promise<{ state: WechatBotState; channelSettings: WechatChannelSettingsState }> } | null = null;
@@ -266,6 +276,10 @@ export function createRemoteBotSettingsTarget(input: RemoteBotSettingsInput) {
       return input.online();
     },
     pages: remoteBotSettingsPages(input.ops),
+    ...(input.ops.has('project.repository') && input.ops.has('project.retryRepository') ? {
+      projectRepository: (botId: string, retry: boolean) => invokeBotSettings<import('../../../shared/botProjectMode').BotProjectRepositoryStatus>(
+        deviceId, retry ? 'project.retryRepository' : 'project.repository', botId),
+    } : {}),
     profile: {
       update: (_id, patch) => profiles.update(patch),
       async chooseAvatar(_id, avatarImageBase64) {
@@ -280,13 +294,17 @@ export function createRemoteBotSettingsTarget(input: RemoteBotSettingsInput) {
     },
     lifecycle: {
       async run(request) {
+        const cleanWallpaper = request.action === 'delete'
+          ? prepareRemoteCompanionWallpaperCleanup(deviceId, botId)
+          : undefined;
         const result = await call<Awaited<ReturnType<BotSettingsTarget['lifecycle']['run']>>>('lifecycle.run', {
           action: request.action,
           confirmName: request.confirmName,
           worktreeDisposition: request.worktreeDisposition,
           keepTaskHistory: request.keepTaskHistory,
         });
-        if (result.status !== 'deleted') await profiles.refresh();
+        if (result.status === 'deleted') await cleanWallpaper?.();
+        else await profiles.refresh();
         return result;
       },
     },

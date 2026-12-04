@@ -18,7 +18,13 @@ const PEER = 'https://device-link.cindy.app';
 const state = vi.hoisted(() => ({
   calls: [] as Array<{ path: string; opts: Record<string, unknown> }>,
   responses: new Map<string, unknown>(),
-  clients: [] as Array<{ opts: Record<string, unknown>; started: boolean; stopped: boolean; onFrame?: (frame: Envelope) => void }>,
+  clients: [] as Array<{
+    opts: Record<string, unknown>;
+    started: boolean;
+    stopped: boolean;
+    onFrame?: (frame: Envelope) => void;
+    onPeerStreamAccepted?: (peer: string, streamId?: string) => void;
+  }>,
   localReceivedError: false,
   localHasGroupShare: false,
   localReceivedReads: 0,
@@ -41,6 +47,7 @@ vi.mock('electron', () => ({ app: { getVersion: () => '0.0.0-test' } }));
 vi.mock('ws', () => ({ default: class {} }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() }) }));
 vi.mock('../../appSessionState.js', () => ({
+  getDataOwnerLifetime: () => 0,
   activeOwnerScopeKey: () => state.userId,
   isAppSessionBoundaryPending: () => false,
   getActiveDataOwnerPushStamp: () => ({ dataOwnerId: state.userId, ownerGeneration: 1 }),
@@ -63,7 +70,8 @@ vi.mock('../../serverApiClient.desktop.js', () => ({
     state.calls.push({ path: apiPath, opts });
     const key = apiPath.replace('/api/device-link/provider-shares/x', '');
     if (!state.responses.has(key)) throw Object.assign(new Error('not found'), { code: 'NOT_FOUND' });
-    const response = await state.responses.get(key);
+    const entry = state.responses.get(key);
+    const response = typeof entry === 'function' ? await (entry as (fetchOpts: Record<string, unknown>) => unknown)(opts) : await entry;
     if (response instanceof Error) throw response;
     return response;
   },
@@ -93,7 +101,13 @@ vi.mock('../providerShareApi.js', () => ({
 vi.mock('@cindy/device-link', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@cindy/device-link')>()),
   DeviceLinkClient: class {
-    record: { opts: Record<string, unknown>; started: boolean; stopped: boolean; onFrame?: (frame: Envelope) => void };
+    record: {
+      opts: Record<string, unknown>;
+      started: boolean;
+      stopped: boolean;
+      onFrame?: (frame: Envelope) => void;
+      onPeerStreamAccepted?: (peer: string, streamId?: string) => void;
+    };
     constructor(opts: Record<string, unknown>) {
       this.record = { opts, started: false, stopped: false };
       state.clients.push(this.record);
@@ -101,14 +115,16 @@ vi.mock('@cindy/device-link', async (importOriginal) => ({
     start() { this.record.started = true; }
     stop() { this.record.stopped = true; }
     onFrame(callback: (frame: Envelope) => void) { this.record.onFrame = callback; }
+    onPeerStreamAccepted(callback: (peer: string, streamId?: string) => void) { this.record.onPeerStreamAccepted = callback; }
     async waitUntilOnline() {}
     hasOfflineDirectPath() { return false; }
     isLinkReady() { return false; }
     async openLink() {}
-    async invoke(target: string, request: { channel: string }, _timeout?: number, options?: { preSend?: () => void }) {
+    async invoke(target: string, request: { channel: string }, _timeout?: number, options?: { preSend?: () => void; beforeDispatch?: () => void }) {
       state.invokeEntered?.();
       await state.invokeGate;
       options?.preSend?.();
+      options?.beforeDispatch?.();
       state.invokes.push({ target, channel: request.channel });
       if (state.invokeError) throw state.invokeError;
       return state.invokeResult ?? { ok: true, result: { providers: [{ id: 'openai' }], providerContinuity: { stale: false, remainingMs: 30 * 60_000 } } };
@@ -120,21 +136,24 @@ import {
   __testing,
   crossRegionOfIntent,
   crossRegionInvoke,
+  crossRegionLeave,
   crossRegionSendRequest,
   getCrossRegionReceived,
   getConfirmedCrossRegionRegionBudgets,
   getConfirmedCrossRegionReceivedRegions,
   isCrossRegionReceivedReady,
   refreshProviderShareCrossRegion,
+  restoreCrossRegionReceivedForRemoteGroup,
   waitForCrossRegionReceived,
   isCrossRegionProviderShareTarget,
   renewCrossRegionProviderShareLink,
   startProviderShareCrossRegion,
   stopProviderShareCrossRegion,
 } from '../providerShareCrossRegion';
-import { DeviceLinkError, PROVIDER_METADATA_TRUST_MS, providerShareHostPeer } from '@cindy/device-link';
+import { DeviceLinkError, PROVIDER_METADATA_TRUST_MS, REMOTE_CATALOG_FRESH_MS, providerShareHostPeer } from '@cindy/device-link';
 import { sha256Hex } from '../providerShareApi';
-import { captureProviderShareGroupRecovery, getConfirmedReceivedShareIds, getReceivedSharesSnapshot, onProviderShareReceivedChanged, isReceivedSharesReady, previewProviderShare, refreshReceivedShares, resolveRemoteAgentTargetWhenReady, sendProviderShareRequest, startProviderShareGuest, stopProviderShareGuest } from '../providerShareGuest';
+import { captureProviderShareGroupRecovery, findReceivedShare, getConfirmedReceivedShareIds, getReceivedShares, getReceivedSharesSnapshot, onProviderSharePeerRestart, onProviderShareReceivedChanged, isReceivedSharesReady, previewProviderShare, refreshReceivedShares, resolveRemoteAgentTarget, resolveRemoteAgentTargetWhenReady, sendProviderShareRequest, startProviderShareGuest, stopProviderShareGuest } from '../providerShareGuest';
+import { createPeerRestartNoticeTracker, reconcileReceivedShareRestartState } from '../peerRestartNotice';
 import { createProviderGroupRemoteClient } from '../../provider-group/remoteClient';
 
 const share = {
@@ -182,6 +201,7 @@ let dir: string;
 beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'provider-share-x-'));
   __testing.setUserDataDir(dir);
+  __testing.clearRateLimitCooldowns();
   state.calls = [];
   state.responses = new Map();
   state.clients = [];
@@ -206,12 +226,50 @@ afterEach(() => {
   vi.restoreAllMocks();
   stopProviderShareGuest();
   stopProviderShareCrossRegion();
+  __testing.clearRateLimitCooldowns();
   vi.useRealTimers();
   __testing.setUserDataDir(null);
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
 describe('cross-region provider share', () => {
+  // Unit: leave must fence an earlier /session response without closing another
+  // share's client. Prior coverage only fenced new applications/account changes.
+  it.each([
+    { fails: false, hasNeighbour: true },
+    { fails: true, hasNeighbour: true },
+    { fails: true, hasNeighbour: false },
+  ])('retires a departed share despite a stale session reply ($fails, $hasNeighbour)', async ({ fails, hasNeighbour }) => {
+    const neighbour = { ...share, shareId: 'share-y', memberId: 'member-y' };
+    const remaining = hasNeighbour ? [neighbour] : [];
+    const old = { credential: CREDENTIAL, expiresAt: new Date(Date.now() + 86_400_000).toISOString(), shares: [share, ...remaining] };
+    state.responses.set('/session', old);
+    startProviderShareCrossRegion({ changed: vi.fn() }, { userDataDir: dir });
+    await refreshProviderShareCrossRegion('global');
+    const client = state.clients[0];
+    const response = deferred<unknown>();
+    state.responses.set('/session', response.promise);
+    const polling = refreshProviderShareCrossRegion('global');
+    await vi.waitFor(() => expect(state.calls.filter(call => call.path.endsWith('/session'))).toHaveLength(2));
+    state.responses.set('/received/member-x/leave', {});
+    state.responses.set('/session', fails ? new Error('temporarily unavailable') : { ...old, shares: remaining });
+    const leaving = crossRegionLeave('member-x');
+    try {
+      await vi.waitFor(() => expect(getCrossRegionReceived()).toEqual(remaining));
+      response.resolve(old);
+      await Promise.all([polling, leaving]);
+      expect(getCrossRegionReceived()).toEqual(remaining);
+      expect(state.calls.filter(call => call.path.endsWith('/session'))).toHaveLength(3);
+      expect(client.stopped).toBe(!hasNeighbour);
+      await expect(crossRegionInvoke(providerShareHostPeer('share-x', 'owner-pc'), 'maker:provider:list', []))
+        .rejects.toThrow();
+      if (hasNeighbour) {
+        await expect(crossRegionInvoke(providerShareHostPeer('share-y', 'owner-pc'), 'maker:provider:list', []))
+          .resolves.toMatchObject({ ok: true });
+      }
+    } finally { response.resolve(old); await Promise.all([polling, leaving]); }
+  });
+
   // Regression 2026-10-30, provider-sharing.md §8: membership belongs to the
   // account, not the accepting computer. Unit: real guest startup must publish
   // existing peer shares without an invitation, a group or a local region marker.
@@ -288,8 +346,16 @@ describe('cross-region provider share', () => {
     expect(flagged()).toHaveLength(2);
   });
 
-  it('automatically discovers a first share accepted on another computer after an empty startup', async () => {
+  // Regression 2026-11-30: empty discovery ran every 5m without jitter, causing
+  // multi-device accounts with no cross-region shares to hit 429 RATE_LIMITED.
+  // Unit: real startProviderShareCrossRegion empty timer across jitter samples
+  // (30m-60m); minimal failing input is an empty /session reply + 5m elapsed.
+  it.each([
+    { random: 0, expectedMs: 30 * 60_000 },
+    { random: 0.5, expectedMs: 45 * 60_000 },
+  ])('spreads automatic empty discovery across 30-60m with jitter (random=$random)', async ({ random, expectedMs }) => {
     vi.useFakeTimers();
+    vi.spyOn(Math, 'random').mockReturnValue(random);
     try {
       state.responses.set('/session', { credential: null, expiresAt: null, shares: [] });
       const changed = vi.fn();
@@ -303,7 +369,10 @@ describe('cross-region provider share', () => {
       });
       const discovered = deferred();
       changed.mockImplementation(() => discovered.resolve());
-      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      // Must not fire at the old 5-minute interval or before its jittered slot.
+      await vi.advanceTimersByTimeAsync(expectedMs - 1);
+      expect(state.calls.filter(call => call.path.endsWith('/session'))).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
       await discovered.promise;
       expect(getCrossRegionReceived()).toEqual([share]);
       expect(state.calls.map(call => call.path)).toEqual(Array(2).fill('/api/device-link/provider-shares/x/session'));
@@ -498,7 +567,7 @@ describe('cross-region provider share', () => {
   function remoteGroup(response?: Promise<unknown>) {
     const member = { key: 'share:share-x:openai', kind: 'share', agentDeviceId: 'share:share-x',
       providerId: 'openai', limit: 4, weight: 1, paused: false };
-    const view = { providerId: 'openai', config: { strategy: 'least', autoSwitch: true, members: [member] },
+    const view = { providerId: 'openai', config: { strategy: 'expiring', autoSwitch: true, members: [member] },
       members: [{ ...member, label: 'Ann', state: 'available', running: 0 }] };
     const client = createProviderGroupRemoteClient(async (_device, _channel, args) => ({
       ok: true,
@@ -530,6 +599,24 @@ describe('cross-region provider share', () => {
     expect(Object.values(__testing.readMarkers())).toEqual([['global']]);
     await client.view('group-owner', 'openai');
     expect(state.calls).toHaveLength(1);
+  });
+
+  // Unit: an empty directory predating a verified group hint cannot prune that
+  // member while the new cross-region membership read is still pending.
+  it('withholds group removal evidence during discovery after an empty peer list', async () => {
+    await startGuestAfterEmptyDiscovery({ changed: vi.fn(), settled: vi.fn() }, { userDataDir: dir });
+    expect(getConfirmedReceivedShareIds()?.has(share.shareId)).toBe(false);
+    const response = deferred<unknown>();
+    state.responses.set('/session', response.promise);
+    const restoring = restoreCrossRegionReceivedForRemoteGroup([share.shareId]);
+    try {
+      await refreshReceivedShares('poll');
+      expect(getConfirmedReceivedShareIds()).toBeNull();
+    } finally {
+      response.resolve({ credential: CREDENTIAL, expiresAt: new Date(Date.now() + 86_400_000).toISOString(), shares: [share] });
+      await restoring;
+    }
+    expect(getConfirmedReceivedShareIds()?.has(share.shareId)).toBe(true);
   });
 
   it('refreshes a newly received same-region group share without contacting the peer region', async () => {
@@ -565,7 +652,9 @@ describe('cross-region provider share', () => {
 
   // Unit: the same wrapper is used by reads, metadata mirrors and the remote
   // agent; a caller close or a known pause must stop it before any physical send.
-  it('applies caller and share revocation guards at every cross-region send boundary', async () => {
+  // #11345: the cross-region adapter must forward dispatch-only cancellation too;
+  // existing preSend-only coverage missed a dropped optional callback.
+  it.each(['preSend', 'beforeDispatch'] as const)('applies %s and share revocation guards at the cross-region send boundary', async guard => {
     state.responses.set('/session', { credential: CREDENTIAL, expiresAt: new Date(Date.now() + 86_400_000).toISOString(), shares: [share] });
     startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() }, { userDataDir: dir });
     await refreshReceivedShares('test');
@@ -573,11 +662,11 @@ describe('cross-region provider share', () => {
     let checks = 0;
     const preSend = vi.fn(() => {
       checks += 1;
-      if (checks > 1) throw new Error('closed during wait');
+      if (checks > (guard === 'preSend' ? 1 : 0)) throw new Error('closed during wait');
     });
-    await expect(crossRegionInvoke(target, 'maker:provider:list', [{ capabilities: ['send-boundary'] }], undefined, { preSend }))
+    await expect(crossRegionInvoke(target, 'maker:provider:list', [{ capabilities: ['send-boundary'] }], undefined, { [guard]: preSend }))
       .rejects.toThrow();
-    expect(preSend.mock.calls.length).toBeGreaterThan(1);
+    expect(preSend.mock.calls.length).toBeGreaterThan(guard === 'preSend' ? 1 : 0);
     expect(state.invokes).toEqual([]);
 
     await crossRegionInvoke(target, 'maker:provider:list', [{ capabilities: ['cached-boundary'] }]);
@@ -706,6 +795,29 @@ describe('cross-region provider share', () => {
     expect(state.calls).toHaveLength(1);
     await expect(resolveRemoteAgentTargetWhenReady('share:share-local')).resolves.toBe(providerShareHostPeer('share-local', 'owner-pc'));
     expect(state.clients).toEqual([]);
+  });
+
+  // Unit: a group view of a previously discovered member must not start a
+  // second list lookup on a 503. The unknown-member tests above need that lookup.
+  it.each(['local', 'peer'] as const)('does not rediscover a known %s group member during a list failure', async (source) => {
+    state.localHasGroupShare = source === 'local';
+    if (source === 'peer') state.responses.set('/session', {
+      credential: CREDENTIAL, expiresAt: new Date(Date.now() + 86_400_000).toISOString(), shares: [share],
+    });
+    startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() }, { userDataDir: dir });
+    await refreshReceivedShares('initial');
+    await refreshProviderShareCrossRegion('global');
+    if (source === 'local') {
+      state.localReceivedError = true;
+      await refreshReceivedShares('failed');
+    } else {
+      state.responses.set('/session', Object.assign(new Error('unavailable'), { statusCode: 503 }));
+      await refreshProviderShareCrossRegion('global');
+    }
+    const reads = [state.localReceivedReads, state.calls.length];
+    await remoteGroup().client.view('group-owner', 'openai');
+    await expect(resolveRemoteAgentTargetWhenReady('share:share-x')).rejects.toThrow('DEVICE_LINK_NOT_CONNECTED');
+    expect([state.localReceivedReads, state.calls.length]).toEqual(reads);
   });
 
   it('resolves a newly loaded local share while an unrelated cross-region recovery is pending', async () => {
@@ -980,6 +1092,28 @@ describe('cross-region provider share', () => {
     await expect(resolveRemoteAgentTargetWhenReady(`share:${usable}`)).resolves.toBe(providerShareHostPeer(usable, 'owner-pc'));
   });
 
+
+  // Unit: a known peer-region share can recover after one network error, while a rate limit
+  // follows the existing regional backoff. The ordinary read never starts the extra session.
+  it.each([
+    ['network', '[DEVICE_LINK_NOT_CONNECTED] Provider share service unreachable', 1],
+    ['rate limit', '[PRECONDITION_FAILED] Provider share request rejected', 0],
+  ])('bounds explicit catalog retries after a peer-region %s failure', async (_kind, message, expected) => {
+    state.responses.set('/session', { shares: [share], credential: CREDENTIAL, expiresAt: new Date(Date.now() + 60_000).toISOString() });
+    startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() }, { userDataDir: dir });
+    await refreshProviderShareCrossRegion('global');
+    state.responses.set('/session', new Error(message));
+    await refreshProviderShareCrossRegion('global');
+    const sessions = () => state.calls.filter(({ path }) => path.endsWith('/session')).length;
+    const before = sessions();
+    await expect(resolveRemoteAgentTargetWhenReady('share:share-x')).rejects.toThrow('DEVICE_LINK_NOT_CONNECTED');
+    expect(sessions()).toBe(before);
+    const retry = () => resolveRemoteAgentTargetWhenReady('share:share-x', { retryDirectory: true });
+    await Promise.all([retry(), retry()].map(result => expect(result).rejects.toThrow('DEVICE_LINK_NOT_CONNECTED')));
+    await expect(retry()).rejects.toThrow('DEVICE_LINK_NOT_CONNECTED');
+    expect(sessions() - before).toBe(expected);
+  });
+
   it('does not confirm an incomplete or failed peer list for favorite cleanup', async () => {
     expect(getConfirmedCrossRegionReceivedRegions()).toEqual([]);
     state.responses.set('/requests', { requestId: 'r1', status: 'pending', pairingCode: '0042', expiresAt: new Date().toISOString(), requestToken: TOKEN });
@@ -1035,12 +1169,54 @@ describe('cross-region provider share', () => {
     expect(getCrossRegionReceived()).toEqual([]);
     expect(getConfirmedCrossRegionReceivedRegions()).toEqual(['global']);
     expect(events.changed).toHaveBeenCalled();
+    expect(() => resolveRemoteAgentTarget('share:share-x')).toThrow(/REMOTE_AGENT_SHARE_UNAVAILABLE/);
 
     // A later authoritative list is a real new confirmation, not a revival.
     state.responses.set('/session', { credential: CREDENTIAL,
       expiresAt: new Date(Date.now() + 86_400_000).toISOString(), shares: [share] });
     await refreshProviderShareCrossRegion('global');
     expect(getCrossRegionReceived().map(item => item.shareId)).toEqual(['share-x']);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：真实受邀者名单刷新与 findReceivedShare 入口，覆盖跨区拒绝后的租约与新任务分流。
+  // - Bug／规则依据：跨区名单暂时拒绝时已有 Agent Net 租约仍可继续，新的选择必须立即停用来源。
+  // - 现有覆盖缺口：拒绝测试只检查目标错误和恢复，未锁住 existingLease 对 findReceivedShare 的区别。
+  // - 最小失败输入：一次完整跨区名单成功后，下一次 /session 暂时返回 503。
+  // - tier：unit；使用假的服务端接口，但走生产名单刷新和路由判断。
+  it('keeps an existing cross-region lease during an unavailable list refresh', async () => {
+    state.responses.set('/session', { credential: CREDENTIAL,
+      expiresAt: new Date(Date.now() + 86_400_000).toISOString(), shares: [share] });
+    startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() }, { userDataDir: dir });
+    await refreshReceivedShares('initial');
+    await refreshProviderShareCrossRegion('global');
+    expect(findReceivedShare('share-x')).toMatchObject({ shareId: 'share-x' });
+
+    state.responses.set('/session', Object.assign(new Error('unavailable'), { statusCode: 503 }));
+    await refreshProviderShareCrossRegion('global');
+    expect(state.calls.filter(call => call.path.endsWith('/session'))).toHaveLength(2);
+    expect(getCrossRegionReceived()).toMatchObject([{ shareId: 'share-x' }]);
+    expect(findReceivedShare('share-x')).toBeNull();
+    expect(findReceivedShare('share-x', { existingLease: true })).toMatchObject({ shareId: 'share-x' });
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：真实本区 Guest 启动、跨区 /session 刷新和远程目标解析入口。
+  // - Bug／规则依据：跨区名单尚未完整确认时，缺少的分享只能暂不可用；两个区域都确认为空后才报已删除。
+  // - 现有覆盖缺口：原拒绝用例只启动跨区运行时，本区 Guest 未启动，无法验证跨区未确认会影响完整 Guest 路由。
+  // - 最小失败输入：本区完整确认、跨区首次 403，随后跨区完整空名单。
+  // - tier：unit；删除跨区未确认判定实现后该断言必须失败。
+  it('classifies an unconfirmed cross-region list as unavailable until both regions confirm absence', async () => {
+    state.responses.set('/session', Object.assign(new Error('denied'), { code: 'PERMISSION_DENIED', statusCode: 403 }));
+    startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() }, { userDataDir: dir });
+    await refreshReceivedShares('local-ready');
+    await refreshProviderShareCrossRegion('global');
+    expect(getReceivedSharesSnapshot().confirmedRegions).toContain('cn');
+    expect(() => resolveRemoteAgentTarget('share:share-x')).toThrow(/REMOTE_AGENT_SHARE_UNAVAILABLE/);
+
+    state.responses.set('/session', { credential: null, expiresAt: null, shares: [] });
+    await refreshProviderShareCrossRegion('global');
+    expect(() => resolveRemoteAgentTarget('share:share-x')).toThrow(/REMOTE_AGENT_SHARE_REMOVED/);
   });
 
   it('keeps the bounded peer directory when the cross-region switch is disabled', async () => {
@@ -1120,6 +1296,14 @@ describe('cross-region provider share', () => {
     expect(getCrossRegionReceived()).toEqual([{ ...offline, hostOnline: true, hostCapable: true }, paused]);
     expect(changed).toHaveBeenCalledOnce();
     expect(catalogChanged).toHaveBeenCalledExactlyOnceWith('share:share-x');
+    const session = state.responses.get('/session');
+    state.responses.set('/session', new Error('network unavailable'));
+    await refreshProviderShareCrossRegion('global');
+    oldPush(push(share.shareId));
+    expect(catalogChanged).toHaveBeenCalledOnce();
+    expect(state.clients[0].stopped).toBe(false);
+    state.responses.set('/session', session);
+    await refreshProviderShareCrossRegion('global');
     stopProviderShareCrossRegion();
     startProviderShareCrossRegion({ changed }, { userDataDir: dir });
     await refreshProviderShareCrossRegion('global');
@@ -1150,6 +1334,7 @@ describe('cross-region provider share', () => {
   });
 
   it('keeps a cached model list from claiming the offline host is online', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'performance'] });
     state.responses.set('/session', {
       credential: CREDENTIAL, expiresAt: new Date(Date.now() + 86_400_000).toISOString(), shares: [share],
     });
@@ -1157,6 +1342,8 @@ describe('cross-region provider share', () => {
     await refreshProviderShareCrossRegion('global');
     const peer = providerShareHostPeer(share.shareId, share.hostDeviceId);
     await crossRegionInvoke(peer, 'maker:provider:list', []);
+    // Past the shared fresh window the next catalog read reaches the (now offline) host again.
+    vi.advanceTimersByTime(REMOTE_CATALOG_FRESH_MS);
     state.invokeError = new DeviceLinkError('DEVICE_OFFLINE', 'offline');
     await expect(crossRegionInvoke(peer, 'maker:provider:list', [])).resolves.toMatchObject({
       ok: true, result: { providerContinuity: { stale: true } },
@@ -1354,6 +1541,318 @@ describe('cross-region identity request owner boundary', () => {
       expect(getReceivedSharesSnapshot().regionBudget?.global?.id).toBe(first?.id);
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  // Regression 2026-11-30: 429 RATE_LIMITED previously retried at 1m without
+  // respecting Retry-After or jitter, amplifying multi-device rate-limit storms.
+  // Unit: real refreshRegion timer/backoff across 429 shapes (no Retry-After,
+  // Retry-After, capped far-future Retry-After, confirmed-empty floor, header-only
+  // onRetryAfter); minimal failing input is one 429 /session reply.
+  it.each([
+    {
+      name: 'initial 429 without Retry-After uses 5m+jitter then 10m+jitter',
+      confirmedEmpty: false,
+      makeError: () => Object.assign(new Error('[PRECONDITION_FAILED] Provider share request rejected'), {
+        code: 'PRECONDITION_FAILED', statusCode: 429,
+      }),
+      firstDelayMs: 5 * 60_000 + Math.floor(0.5 * Math.round(5 * 60_000 * 0.25)),
+      secondDelayMs: 10 * 60_000 + Math.floor(0.5 * Math.round(10 * 60_000 * 0.25)),
+    },
+    {
+      name: '429 with Retry-After honors server deadline plus jitter',
+      confirmedEmpty: false,
+      makeError: () => Object.assign(new Error('[PRECONDITION_FAILED] Provider share request rejected'), {
+        code: 'PRECONDITION_FAILED', statusCode: 429, retryAt: Date.now() + 15 * 60_000,
+      }),
+      firstDelayMs: 15 * 60_000 + Math.floor(0.5 * Math.round(15 * 60_000 * 0.25)),
+      secondDelayMs: 15 * 60_000 + Math.floor(0.5 * Math.round(15 * 60_000 * 0.25)),
+    },
+    {
+      name: '429 with far-future Retry-After caps at 60m plus jitter',
+      confirmedEmpty: false,
+      makeError: () => Object.assign(new Error('[PRECONDITION_FAILED] Provider share request rejected'), {
+        code: 'PRECONDITION_FAILED', statusCode: 429, retryAt: Date.now() + 24 * 60 * 60_000,
+      }),
+      firstDelayMs: 60 * 60_000 + Math.floor(0.5 * 5 * 60_000),
+      secondDelayMs: 60 * 60_000 + Math.floor(0.5 * 5 * 60_000),
+    },
+    {
+      name: 'confirmed-empty region backs off at least 30m then 60m on 429',
+      confirmedEmpty: true,
+      makeError: () => Object.assign(new Error('[PRECONDITION_FAILED] Provider share request rejected'), {
+        code: 'PRECONDITION_FAILED', statusCode: 429,
+      }),
+      firstDelayMs: 30 * 60_000 + Math.floor(0.5 * 5 * 60_000),
+      secondDelayMs: 60 * 60_000 + Math.floor(0.5 * 5 * 60_000),
+    },
+    {
+      name: 'header-only 429 observed via onRetryAfter enforces Retry-After',
+      confirmedEmpty: false,
+      makeError: (opts: Record<string, unknown>) => {
+        (opts.onRetryAfter as ((retryAt: number, base: string) => void) | undefined)?.(Date.now() + 12 * 60_000, PEER);
+        return new Error('[DEVICE_LINK_NOT_CONNECTED] Provider share service unreachable');
+      },
+      firstDelayMs: 12 * 60_000 + Math.floor(0.5 * Math.round(12 * 60_000 * 0.25)),
+      secondDelayMs: 12 * 60_000 + Math.floor(0.5 * Math.round(12 * 60_000 * 0.25)),
+    },
+  ])('backs off cross-region discovery on 429 ($name)', async ({ confirmedEmpty, makeError, firstDelayMs, secondDelayMs }) => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    const sessions = () => state.calls.filter(call => call.path.endsWith('/session')).length;
+    if (confirmedEmpty) {
+      state.responses.set('/session', { credential: null, expiresAt: null, shares: [] });
+      startProviderShareCrossRegion({ changed: vi.fn() }, { userDataDir: dir });
+      await waitForCrossRegionReceived();
+      state.calls = [];
+      state.responses.set('/session', (opts: Record<string, unknown>) => makeError(opts));
+      await vi.advanceTimersByTimeAsync(45 * 60_000);
+      await waitForCrossRegionReceived();
+    } else {
+      state.responses.set('/session', (opts: Record<string, unknown>) => makeError(opts));
+      startProviderShareCrossRegion({ changed: vi.fn() }, { userDataDir: dir });
+      await waitForCrossRegionReceived();
+    }
+    expect(sessions()).toBe(1);
+    await vi.advanceTimersByTimeAsync(firstDelayMs - 1);
+    expect(sessions()).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await waitForCrossRegionReceived();
+    expect(sessions()).toBe(2);
+    await vi.advanceTimersByTimeAsync(secondDelayMs - 1);
+    expect(sessions()).toBe(2);
+    await vi.advanceTimersByTimeAsync(1);
+    await waitForCrossRegionReceived();
+    expect(sessions()).toBe(3);
+  });
+
+  // Regression 2026-11-30: non-explicit events (restart, favorite/group recovery,
+  // WS token refresh) must not reset or bypass a 429 cooldown, while switching
+  // accounts and explicit user actions must remain immediately responsive.
+  // Unit: real cross-region + guest entry points; minimal failing input is one
+  // 429 followed by restart / background recovery / explicit user action.
+  it('holds 429 cooldown across restarts and background triggers, honors rollback, and keeps explicit actions immediate', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    const sessions = () => state.calls.filter(call => call.path.endsWith('/session')).length;
+    state.responses.set('/session', () => Object.assign(
+      new Error('[PRECONDITION_FAILED] Provider share request rejected'),
+      { code: 'PRECONDITION_FAILED', statusCode: 429, retryAt: Date.now() + 12 * 60_000 },
+    ));
+    startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() }, { userDataDir: dir });
+    await waitForCrossRegionReceived();
+    expect(sessions()).toBe(1);
+
+    // Same-account restart, favorite snapshot, and remote-group recovery stay inside 429 cooldown.
+    stopProviderShareGuest();
+    startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() }, { userDataDir: dir });
+    getReceivedSharesSnapshot({ ownerStamp: { dataOwnerId: 'user-1', ownerGeneration: 1 }, regions: ['global'] });
+    await restoreCrossRegionReceivedForRemoteGroup([share.shareId]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(sessions()).toBe(1);
+
+    // Another account is isolated from user-1's 429 cooldown.
+    state.userId = 'user-2';
+    state.responses.set('/session', { credential: null, expiresAt: null, shares: [] });
+    startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() }, { userDataDir: dir });
+    await waitForCrossRegionReceived();
+    expect(sessions()).toBe(2);
+
+    // Returning to user-1 still respects its remaining cooldown (11m left), even if wall clock rolls back.
+    state.userId = 'user-1';
+    // Return a credential inside CREDENTIAL_REFRESH_MARGIN_MS (30m left) so getToken() will attempt a refresh.
+    state.responses.set('/session', () => ({
+      credential: CREDENTIAL, expiresAt: new Date(Date.now() + 30 * 60_000).toISOString(), shares: [share],
+    }));
+    startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() }, { userDataDir: dir });
+    expect(sessions()).toBe(2);
+    const realDateNow = Date.now();
+    vi.setSystemTime(realDateNow - 2 * 60 * 60_000);
+    // Advance monotonic timer past the remaining 11m; monotonic clock unlocks despite wall-clock rollback.
+    await vi.advanceTimersByTimeAsync(11 * 60_000);
+    await waitForCrossRegionReceived();
+    expect(sessions()).toBe(3);
+    expect(getCrossRegionReceived()).toEqual([share]);
+
+    // Put active share region into 429 cooldown; catalog retry and WS near-expiry getToken must not bypass it.
+    state.responses.set('/session', () => Object.assign(
+      new Error('[PRECONDITION_FAILED] Provider share request rejected'),
+      { code: 'PRECONDITION_FAILED', statusCode: 429, retryAt: Date.now() + 10 * 60_000 },
+    ));
+    await refreshProviderShareCrossRegion('global');
+    const afterCooldownStart = sessions();
+    expect(afterCooldownStart).toBe(4);
+    await expect(resolveRemoteAgentTargetWhenReady('share:share-x', { retryDirectory: true })).rejects.toThrow('DEVICE_LINK_NOT_CONNECTED');
+    const getToken = state.clients[0].opts.getToken as () => Promise<string | null>;
+    await expect(getToken()).resolves.toBe(CREDENTIAL);
+    expect(sessions()).toBe(afterCooldownStart);
+
+    // Forced explicit refresh failing with a transient network error must keep the original 429 cooldown
+    // intact for subsequent background timers and restarts; only a successful refresh clears it.
+    state.responses.set('/session', () => new Error('[DEVICE_LINK_NOT_CONNECTED] Provider share service unreachable'));
+    await refreshProviderShareCrossRegion('global');
+    expect(sessions()).toBe(afterCooldownStart + 1);
+    stopProviderShareGuest();
+    startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() }, { userDataDir: dir });
+    await vi.advanceTimersByTimeAsync(9 * 60_000);
+    expect(sessions()).toBe(afterCooldownStart + 1);
+
+    // Explicit approval/manual refresh runs immediately and restores list (clearing cooldown on success).
+    state.responses.set('/session', { credential: CREDENTIAL, expiresAt: new Date(Date.now() + 86_400_000).toISOString(), shares: [share] });
+    await refreshProviderShareCrossRegion('global');
+    expect(sessions()).toBe(afterCooldownStart + 2);
+    expect(getCrossRegionReceived()).toEqual([share]);
+
+    // 2) Explicit invitation preview hitting ALREADY_MEMBER runs immediately despite active 429 cooldown.
+    state.responses.set('/session', () => Object.assign(
+      new Error('[PRECONDITION_FAILED] Provider share request rejected'),
+      { code: 'PRECONDITION_FAILED', statusCode: 429, retryAt: Date.now() + 10 * 60_000 },
+    ));
+    await refreshProviderShareCrossRegion('global');
+    const beforePreview = sessions();
+    const alreadyMember = Object.assign(new Error('already a member'), { code: 'PROVIDER_SHARE_ALREADY_MEMBER' });
+    state.responses.set('/preview', alreadyMember);
+    state.responses.set('/session', { credential: CREDENTIAL, expiresAt: new Date(Date.now() + 86_400_000).toISOString(), shares: [share] });
+    await expect(previewProviderShare({ invitation: TOKEN, server: PEER })).rejects.toBe(alreadyMember);
+    expect(sessions()).toBe(beforePreview + 1);
+
+    // 3) Explicit leave runs immediately despite active 429 cooldown.
+    state.responses.set('/session', () => Object.assign(
+      new Error('[PRECONDITION_FAILED] Provider share request rejected'),
+      { code: 'PRECONDITION_FAILED', statusCode: 429, retryAt: Date.now() + 10 * 60_000 },
+    ));
+    await refreshProviderShareCrossRegion('global');
+    const beforeLeave = sessions();
+    state.responses.set('/received/member-x/leave', {});
+    state.responses.set('/session', { credential: null, expiresAt: null, shares: [] });
+    await expect(crossRegionLeave('member-x')).resolves.toBe(true);
+    expect(sessions()).toBe(beforeLeave + 1);
+    expect(getCrossRegionReceived()).toEqual([]);
+  });
+
+  // Regression 2026-11-30: rethrowProviderShareError previously dropped statusCode=429
+  // and retryAt when mapping RATE_LIMITED -> PRECONDITION_FAILED, hiding 429 from backoff.
+  // Unit: real rethrowProviderShareError preserves 429 metadata in-process without changing
+  // the IPC error code/message or leaking upstream text.
+  it('preserves 429 statusCode and retryAt in rethrowProviderShareError without altering IPC errors', async () => {
+    const actual = await vi.importActual<typeof import('../providerShareApi.js')>('../providerShareApi.js');
+    const retryAt = Date.now() + 90_000;
+    const rateLimited = Object.assign(new Error('secret upstream body'), { code: 'RATE_LIMITED', statusCode: 429, retryAt });
+    expect(() => actual.rethrowProviderShareError(rateLimited)).toThrow('[PRECONDITION_FAILED] Provider share request rejected');
+    try {
+      actual.rethrowProviderShareError(rateLimited);
+    } catch (error) {
+      expect(error).toMatchObject({ code: 'PRECONDITION_FAILED', statusCode: 429, retryAt });
+      expect((error as Error).message).not.toContain('secret upstream body');
+    }
+
+    const aborted429 = Object.assign(new Error('aborted body'), { code: 'NETWORK_ERROR', httpStatus: 429, retryAt });
+    try {
+      actual.rethrowProviderShareError(aborted429);
+    } catch (error) {
+      expect(error).toMatchObject({ code: 'DEVICE_LINK_NOT_CONNECTED', statusCode: 429, retryAt });
+    }
+
+    const conflict = Object.assign(new Error('conflict'), { code: 'CONFLICT', statusCode: 409 });
+    try {
+      actual.rethrowProviderShareError(conflict);
+    } catch (error) {
+      expect(error).toMatchObject({ code: 'PRECONDITION_FAILED' });
+      expect(error).not.toHaveProperty('statusCode');
+    }
+  });
+
+  // Regression (P1 #3): cross-region shares run on a dedicated DeviceLinkClient.
+  // Its real `onFrame` and `onStreamAccepted` hooks must forward shutdown / terminal-close /
+  // stream-accepted lifecycle events for the concrete peer, while ignoring frames from a
+  // stale or stopped client.
+  it('forwards cross-region link-close shutdown/terminal and stream-accepted events while gating stale clients', async () => {
+    state.responses.set('/session', {
+      credential: CREDENTIAL,
+      expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+      shares: [share],
+    });
+    const observed: Array<{ type: string; peer: string }> = [];
+    const peer = providerShareHostPeer('share-x', 'exec-cross-m');
+    startProviderShareCrossRegion({
+      changed: vi.fn(),
+      peerRestart: (event: { type: string; peer: string }) => { observed.push(event); },
+    } as Parameters<typeof startProviderShareCrossRegion>[0], { userDataDir: dir });
+    await refreshProviderShareCrossRegion('global');
+    await crossRegionInvoke(peer, 'maker:remote-agent:v1', [{ op: 'caps' }], 5_000);
+
+    const client = state.clients[0];
+    expect(client?.onFrame).toBeTypeOf('function');
+    expect(client?.onPeerStreamAccepted).toBeTypeOf('function');
+
+    client!.onFrame!({ kind: 'link-close', src: peer, payload: { reason: 'shutdown' } } as unknown as Envelope);
+    client!.onPeerStreamAccepted!(peer, 'stream-2');
+    client!.onFrame!({ kind: 'link-close', src: peer, payload: { reason: 'revoked' } } as unknown as Envelope);
+    client!.onFrame!({ kind: 'link-close', src: peer, payload: { reason: 'transport-timeout' } } as unknown as Envelope);
+
+    expect(observed).toEqual([
+      { type: 'restarting', peer },
+      { type: 'recovered', peer },
+      { type: 'terminally-closed', peer },
+    ]);
+
+    // After runtime stops, stale frames from the old client must be ignored.
+    stopProviderShareCrossRegion();
+    client!.onFrame!({ kind: 'link-close', src: peer, payload: { reason: 'shutdown' } } as unknown as Envelope);
+    client!.onPeerStreamAccepted!(peer, 'stream-3');
+    expect(observed).toHaveLength(3);
+  });
+
+  // Regression (P1 #3 + #4): verifies the real providerShareGuest bridge forwards cross-region
+  // shutdown notices via `onProviderSharePeerRestart`, and keeps the peer's restart grace
+  // intact when local/cross-region directory REST polling fails temporarily (`listUnavailable`).
+  it('bridges cross-region shutdown through providerShareGuest and retains restart grace across transient REST failure', async () => {
+    state.responses.set('/session', {
+      credential: CREDENTIAL,
+      expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+      shares: [share],
+    });
+    const tracker = createPeerRestartNoticeTracker({ now: () => 0 });
+    const lastObserved = new Map<string, boolean>();
+    const offRestart = onProviderSharePeerRestart((event) => {
+      if (event.type === 'restarting') tracker.noteRestarting(event.peer);
+      else if (event.type === 'recovered') tracker.noteRecovered(event.peer);
+      else if (event.type === 'terminally-closed') tracker.noteTerminallyClosed(event.peer);
+    });
+    const offChanged = onProviderShareReceivedChanged(() => {
+      reconcileReceivedShareRestartState(
+        tracker,
+        lastObserved,
+        getReceivedShares(),
+        getReceivedShares({ retainUnavailable: true }),
+        getConfirmedReceivedShareIds(),
+      );
+    });
+    try {
+      startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() }, { userDataDir: dir });
+      await refreshReceivedShares('initial');
+      await refreshProviderShareCrossRegion('global');
+      const peer = providerShareHostPeer('share-x', 'exec-cross-m');
+      await crossRegionInvoke(peer, 'maker:remote-agent:v1', [{ op: 'caps' }], 5_000);
+
+      // Cross-region executor sends shutdown frame -> tracked via real guest bridge.
+      state.clients[0]!.onFrame!({ kind: 'link-close', src: peer, payload: { reason: 'shutdown' } } as unknown as Envelope);
+      expect(tracker.isRestarting(peer)).toBe(true);
+      expect(tracker.wasRecentlyRestarted(peer)).toBe(true);
+
+      // Transient REST failure masks `getReceivedShares()`, but retained view keeps share-x active:
+      // reconciliation must NOT invoke noteTerminallyClosed or wipe peer's restart grace.
+      state.localReceivedError = true;
+      state.responses.set('/session', Object.assign(new Error('unavailable'), { statusCode: 503 }));
+      await refreshReceivedShares('transient-failure');
+      await refreshProviderShareCrossRegion('global');
+      expect(getReceivedShares()).toEqual([]);
+      expect(getReceivedShares({ retainUnavailable: true }).some(s => s.shareId === 'share-x')).toBe(true);
+      expect(tracker.isRestarting(peer)).toBe(true);
+      expect(tracker.wasRecentlyRestarted(peer)).toBe(true);
+    } finally {
+      offRestart();
+      offChanged();
     }
   });
 

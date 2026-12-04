@@ -608,6 +608,54 @@ describe('mobileAttachmentUpload', () => {
     expect(uploadFile).toHaveBeenCalledTimes(2);
   });
 
+  // Overseas accelerate fallback: presign-put may return an optional accelerateUrl (same bucket/key).
+  // Only the existing retry switches to it, for both production upload entries; a non-retryable
+  // rejection never touches it, and a missing/malformed one keeps the original same-URL retry.
+  it.each([
+    { name: 'file: retry via accelerate route', path: 'file', accelerateUrl: 'https://bucket.oss-accelerate.example/upload', first: 'network', urls: ['put', 'accelerate'], ok: true },
+    { name: 'memory: retry via accelerate route', path: 'body', accelerateUrl: 'https://bucket.oss-accelerate.example/upload', first: 'network', urls: ['put', 'accelerate'], ok: true },
+    { name: '403 never uses accelerate route', path: 'file', accelerateUrl: 'https://bucket.oss-accelerate.example/upload', first: 403, urls: ['put'], ok: false },
+    { name: 'no accelerate: retry signed URL', path: 'file', accelerateUrl: undefined, first: 'network', urls: ['put', 'put'], ok: true },
+    { name: 'malformed accelerate is ignored', path: 'body', accelerateUrl: 'ftp://oss.example/upload', first: 'network', urls: ['put', 'put'], ok: true },
+    { name: 'invalid HTTPS accelerate preserves the normal retry', path: 'file', accelerateUrl: 'https://[bad', first: 'network', urls: ['put', 'put'], ok: true },
+  ] as const)('$name', async ({ path, accelerateUrl, first, urls, ok }) => {
+    vi.useFakeTimers();
+    try {
+      const putUrl = 'https://oss.example/upload';
+      const key = 'cindy/device-link/u/accelerate.txt';
+      const apiFetch = vi.fn(async (endpoint: string) => endpoint === '/api/device-link/media/presign-put'
+        ? { putUrl, key, expiresAt: 'x', ...(accelerateUrl ? { accelerateUrl } : {}) }
+        : { deleted: true });
+      const seen: string[] = [];
+      const respond = (url: string) => {
+        seen.push(url === putUrl ? 'put' : url === accelerateUrl ? 'accelerate' : url);
+        if (seen.length > 1) return 200;
+        if (first === 'network') throw new Error('The network connection was lost.');
+        return first;
+      };
+      const uploadFile = vi.fn(async (url: string) => ({ status: respond(url) }));
+      const fetchPut = vi.fn(async (url: string) => {
+        const status = respond(url);
+        return { ok: status === 200, status, text: async () => '' } as unknown as Response;
+      });
+      const candidate = { name: 'accelerate.txt', size: 3, mimeType: 'text/plain' };
+      const options = { token: 'token', deps: { apiFetch: apiFetch as unknown as typeof apiFetchRaw, uploadFile, fetch: fetchPut as unknown as typeof fetch, readFileChunk: async () => 'eHh4' } };
+      const pending = path === 'file'
+        ? uploadMobileAttachmentFromFile(candidate, 'file:///accelerate.txt', options)
+        : uploadMobileAttachment(candidate, new Uint8Array([120, 120, 120]).buffer, options);
+      const settled = pending.then((attachment) => ({ attachment }), (error: Error) => ({ error }));
+      await vi.advanceTimersByTimeAsync(1_000);
+      const result = await settled;
+      if (ok) {
+        expect('attachment' in result && parseAttachmentOssRef(result.attachment.path)?.ossKey).toBe(key);
+      } else {
+        expect('error' in result && result.error.message).toContain('HTTP 403');
+        expect(apiFetch).toHaveBeenCalledWith('/api/device-link/media', expect.objectContaining({ body: { key } }));
+      }
+      expect(seen).toEqual(urls);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('bounds Blob uploads even when fetch ignores abort', async () => {
     vi.useFakeTimers();
     try {
@@ -784,5 +832,50 @@ describe('deleteMobileAttachmentUpload', () => {
       getOfficialDeviceLinkApiBaseUrl(),
       'https://relay.home.example',
     ]);
+  });
+});
+
+// 入口/结果：真实 presignMobileAttachmentUpload / uploadMobileAttachmentFromFile 等待 Agent-Net 偏好就绪；
+// 依据：冷启动从系统分享进应用时 AsyncStorage 尚未读完，mobileAgentNetRequiresEncryption() 曾误判为 true 抛出 AGENT_NET_ENCRYPTED_MEDIA_REQUIRED；
+// 缺口：原测试均假设 Agent-Net 偏好已就绪；最小反例：初始 requiresEncryption=true，prepare() 完成后翻为 false，上传必须正常成功。
+describe('Agent-Net preferences readiness before attachment upload', () => {
+  it('awaits backend.prepare before checking encryption requirements on cold start', async () => {
+    let ready = false;
+    const prepare = vi.fn(async () => {
+      await Promise.resolve();
+      ready = true;
+    });
+    const uninstall = installMobileAgentNetMedia({
+      prepare,
+      available: () => false,
+      requiresEncryption: () => !ready,
+      upload: async () => null,
+    });
+    const apiFetch = vi.fn(async () => ({
+      putUrl: 'https://oss.example.test/put',
+      key: 'cindy/device-link/u1/cold-start.pdf',
+      expiresAt: '2026-12-01T00:00:00Z',
+    }));
+    const uploadFile = vi.fn(async () => ({ status: 200 }));
+    try {
+      const attachment = await uploadMobileAttachmentFromFile(
+        { name: 'cold-start.pdf', size: 4, mimeType: 'application/pdf' },
+        'file:///share/cold-start.pdf',
+        {
+          token: 'token-1',
+          deviceId: 'mac-1',
+          deps: {
+            apiFetch: apiFetch as unknown as typeof apiFetchRaw,
+            uploadFile,
+            readFileChunk: async () => Buffer.from('%PDF').toString('base64'),
+          },
+        },
+      );
+      expect(prepare).toHaveBeenCalled();
+      expect(attachment.name).toBe('cold-start.pdf');
+      expect(uploadFile).toHaveBeenCalledOnce();
+    } finally {
+      uninstall();
+    }
   });
 });

@@ -41,6 +41,8 @@ export interface SharedQuotaDeps {
   read(shareId: string): Promise<unknown>;
   subscribe(changed: () => void): () => void;
   publish(sources: MenubarSubscriptionInput[]): void;
+  /** Delay before the next read; the quota overview reads more often while a panel is on screen. */
+  pollMs(): number;
 }
 
 interface SharedQuotaReading {
@@ -49,7 +51,10 @@ interface SharedQuotaReading {
   raw: unknown;
 }
 
-/** Visible-panel lease. Closing/revocation clears immediately and rejects every late response. */
+/**
+ * Authorized reads of received shares' quotas, held by the quota overview while it collects.
+ * Closing, revocation or an owner change clears immediately and rejects every late response.
+ */
 export class SharedQuotaReader {
   private revision = 0;
   private open = false;
@@ -58,8 +63,10 @@ export class SharedQuotaReader {
   private identity: string | null = null;
   private directoryIdentity: string | null = null;
   private inFlightRevision: number | null = null;
+  private pending: Promise<void> | null = null;
   private readings: SharedQuotaReading[] = [];
   private expiryTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastReadAtMs: number | null = null;
   constructor(private readonly deps: SharedQuotaDeps) {}
 
   private currentIdentity(): string {
@@ -118,6 +125,7 @@ export class SharedQuotaReader {
 
   private clear(): void {
     this.invalidateRead();
+    this.lastReadAtMs = null;
     this.clearReadings();
   }
 
@@ -145,12 +153,38 @@ export class SharedQuotaReader {
     this.startRead(this.revision);
   }
 
+  /** A panel opened or closed: the poll already waiting follows the new cadence from now. */
+  repace(): void {
+    if (!this.timer) return;
+    clearTimeout(this.timer);
+    const revision = this.revision;
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      this.startRead(revision);
+    }, this.deps.pollMs());
+  }
+
+  /** True when active online received shares have not been read within `maxAgeMs`. */
+  isStale(maxAgeMs: number): boolean {
+    if (!this.open || maxAgeMs <= 0) return false;
+    const hasTargets = this.deps.shares().some((share) => share.status === 'active' && share.hostOnline && share.hostCapable);
+    if (!hasTargets) return false;
+    return this.lastReadAtMs === null || Date.now() - this.lastReadAtMs >= maxAgeMs;
+  }
+
+  /** Resolves when the batch now being read has been published; at once when none is. */
+  settled(): Promise<void> {
+    return this.pending ?? Promise.resolve();
+  }
+
   private startRead(revision: number): void {
     this.inFlightRevision = revision;
-    void this.read(revision).finally(() => {
+    const run: Promise<void> = this.read(revision).catch(() => {}).finally(() => {
       // A late previous lease must not release a newer lease's single flight.
       if (this.inFlightRevision === revision) this.inFlightRevision = null;
+      if (this.pending === run) this.pending = null;
     });
+    this.pending = run;
   }
 
   private async read(revision: number): Promise<void> {
@@ -180,13 +214,14 @@ export class SharedQuotaReader {
       }));
     }
     if (!current()) return;
+    this.lastReadAtMs = Date.now();
     this.readings = results.filter(reading => this.isCurrentReading(reading));
     this.publishReadings();
     if (!current()) return;
     this.timer = setTimeout(() => {
       this.timer = null;
       this.startRead(revision);
-    }, 5_000);
+    }, this.deps.pollMs());
   }
 
   private publishReadings(): void {

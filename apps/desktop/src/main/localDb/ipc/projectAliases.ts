@@ -1,12 +1,21 @@
+import { rendererProjectRequest } from '../../projectConfirmation.desktop.js';
+import { inspectProjectFolder, projectCreationRoot } from '../../projectCreation.js';
+import { readProjectDirectories } from '../../projectDirectoryStore.js';
+import { resolveAutomaticProjectIcon } from '../../projectAutomaticIcon.desktop.js';
+import { readProjectIconImage, updateProjectInfo as updateProjectInfoCore } from '../../projectInfoCore.js';
+import { readProjectIcons } from '../../projectIconStore.js';
+import { PROJECT_SETTINGS_SET_CHANNEL, PROJECT_ICON_IMAGE_CHANNEL } from '@cindy/maker-shared/project-alias-sync';
 import { BrowserWindow, ipcMain } from 'electron';
 import * as core from './projectAliasesCore.js';
 import {
+  HOST_PROJECT_SETTINGS_VERSION,
   PROJECT_ALIASES_GET_CHANNEL,
   PROJECT_ALIASES_CHANGED_CHANNEL,
   type HostProjectAliasesSnapshot,
 } from '@cindy/maker-shared/project-alias-sync';
 
 import type { ProjectAlias } from '../../../shared/projectAliases.js';
+import { emitProjectCatalogChanged } from '../../projectCatalogEvents.js';
 import type { DbClient } from '../client/DbClient.js';
 import { getDbClient } from '../client/current';
 import { requireObject, throwIpcError } from '../../utils/ipcValidate';
@@ -18,9 +27,11 @@ import {
 } from '../../device-link/broadcast-tap.js';
 import { assertTrustedAppRendererEvent, isTrustedAppRendererWindow } from '../../security/trustedAppRenderer.js';
 import { isDeviceLinkInvoke } from '../../device-link/invoke-context.js';
+import type { ProjectInfoAuthorization } from '../../projectInfoAuthorization.js';
 
-function broadcastProjectAliasesChanged(scope: DataOwnerBroadcastScope): void {
+export function broadcastProjectAliasesChanged(scope: DataOwnerBroadcastScope): void {
   if (!isDataOwnerBroadcastScopeCurrent(scope)) return;
+  emitProjectCatalogChanged();
   for (const w of BrowserWindow.getAllWindows()) {
     if (isTrustedAppRendererWindow(w)) {
       w.webContents.send(PROJECT_ALIASES_CHANGED_CHANNEL, {}, scope.ownerStamp);
@@ -37,7 +48,7 @@ export async function listProjectAliases(client: DbClient = getDbClient()): Prom
 }
 
 /** Read-only host projection; controller-local overrides never propagate to a third device. */
-export async function readHostProjectAliasesSnapshot(): Promise<HostProjectAliasesSnapshot> {
+export async function readHostProjectAliasesSnapshot(previewName?: unknown): Promise<HostProjectAliasesSnapshot> {
   const scope = captureDataOwnerBroadcastScope();
   const rows = await listProjectAliases().catch((error: unknown) => {
     if (!isDataOwnerBroadcastScopeCurrent(scope)) {
@@ -48,10 +59,19 @@ export async function readHostProjectAliasesSnapshot(): Promise<HostProjectAlias
   if (!isDataOwnerBroadcastScopeCurrent(scope)) {
     throwIpcError('PRECONDITION_FAILED', 'active account changed during project alias read');
   }
+  const creationRoot = await projectCreationRoot();
+  const folderAvailability = previewName === undefined ? undefined : await inspectProjectFolder(previewName, creationRoot);
+  if (!isDataOwnerBroadcastScopeCurrent(scope)) throwIpcError('PRECONDITION_FAILED', 'Project account changed');
   return {
     aliases: rows
       .filter((row) => row.projectKey.startsWith('local:') || row.projectKey.startsWith('remote:'))
       .map(({ projectKey, alias }) => ({ projectKey, alias })),
+    icons: Object.fromEntries(Object.entries(readProjectIcons()).filter(([key]) => !key.startsWith('device:'))),
+    settingsSupported: true,
+    settingsVersion: HOST_PROJECT_SETTINGS_VERSION,
+    creationRoot,
+    ...(folderAvailability && { folderAvailability }),
+    directories: readProjectDirectories(),
     platform: process.platform,
     ...(scope.ownerStamp ? { ownerStamp: scope.ownerStamp } : {}),
   };
@@ -71,10 +91,40 @@ export async function deleteProjectAlias(
   await upsertProjectAlias(projectKeyRaw, '', localPlatform);
 }
 
+export async function updateProjectInfo(
+  input: unknown,
+  authorization?: ProjectInfoAuthorization,
+): Promise<HostProjectAliasesSnapshot> {
+  const scope = captureDataOwnerBroadcastScope();
+  const result = await updateProjectInfoCore(input, authorization);
+  broadcastProjectAliasesChanged(scope);
+  const body = requireObject(input, 'input');
+  if (body.create === true && isDataOwnerBroadcastScopeCurrent(scope)) {
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (isTrustedAppRendererWindow(window))
+        window.webContents.send('local-db:recent-workdirs:changed', {}, scope.ownerStamp);
+    }
+    tapWindowBroadcast('local-db:recent-workdirs:changed', {}, scope.ownerStamp);
+  }
+  return result;
+}
+
 export function registerProjectAliasesIpc(): void {
-  ipcMain.handle(PROJECT_ALIASES_GET_CHANNEL, async (event) => {
+  ipcMain.handle('sidebar-settings:get-project-auto-icon', (event, input: unknown) => {
     if (!isDeviceLinkInvoke()) assertTrustedAppRendererEvent(event);
-    return readHostProjectAliasesSnapshot();
+    return resolveAutomaticProjectIcon(input);
+  });
+  ipcMain.handle(PROJECT_ICON_IMAGE_CHANNEL, (event, input: unknown) => {
+    if (!isDeviceLinkInvoke()) assertTrustedAppRendererEvent(event);
+    return readProjectIconImage(input);
+  });
+  ipcMain.handle(PROJECT_SETTINGS_SET_CHANNEL, (event, input: unknown) => {
+    if (isDeviceLinkInvoke()) return updateProjectInfo(input, { kind: 'host' });
+    return updateProjectInfo(input, rendererProjectRequest(event, input));
+  });
+  ipcMain.handle(PROJECT_ALIASES_GET_CHANNEL, async (event, input?: { previewName?: unknown }) => {
+    if (!isDeviceLinkInvoke()) assertTrustedAppRendererEvent(event);
+    return readHostProjectAliasesSnapshot(input?.previewName);
   });
   ipcMain.handle('local-db:project-aliases:list', async () => {
     const rows = await listProjectAliases();

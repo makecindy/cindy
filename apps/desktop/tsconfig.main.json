@@ -1,0 +1,30 @@
+// desktop typecheck 分片之一：主进程 / preload / 共享层，以及 tsconfig.main-tests.json
+// 之外的主进程测试。
+// 单个 tsconfig.json 全量检查的实测峰值：2026-11-13 堆 11.6 GiB（12288 上限的 96.4%），
+// 当天按进程边界拆成 main / renderer 两片，main 片实测堆 8.5 GiB。到 2026-11-29 main 片
+// 涨到 10.35 GiB，越过 10240MB 上限，CI 上随机 OOM。主进程代码几乎是一张连通的
+// 依赖图，从任意目录出发都会带进约 7,700 个文件（源码约 5.7 GiB），按目录切源码省不了
+// 多少；真正能分出去的是测试（约 1.1M 行）。所以把四个最大的测试目录拆到
+// tsconfig.main-tests.json，本片 2026-11-29 实测堆 9.07 GiB，那一片 8.25 GiB。
+// 每片的实际堆用量由 scripts/typecheck-shard.mjs 在每次运行时报出，超过上限 85%
+// 会在 CI 上打 warning，届时继续按测试目录拆。
+// 与 renderer 片互相看不到对方的实现文件（共享层与 src/renderer/vite-env.d.ts 两边都要）。
+// 新增 src 顶层目录时必须同步各片，否则 scripts/check-typecheck-shards.mjs 会失败。
+{
+  "extends": "./tsconfig.json",
+  "include": [
+    "src/main/**/*",
+    "src/shared/**/*",
+    "src/preload/**/*",
+    "src/test/**/*",
+    "src/renderer/vite-env.d.ts",
+    "*.d.ts"
+  ],
+  // 这四个目录的测试由 tsconfig.main-tests.json 检查；两边列表必须一致。
+  "exclude": [
+    "src/main/__tests__/**/*",
+    "src/main/maker-ipc/**/__tests__/**/*",
+    "src/main/maker-host/**/__tests__/**/*",
+    "src/main/cindy-brain/**/__tests__/**/*"
+  ]
+}

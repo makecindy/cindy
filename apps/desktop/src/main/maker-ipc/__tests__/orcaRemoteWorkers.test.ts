@@ -9,6 +9,7 @@ import { createOrcaRemoteWorkerHost, type OrcaRemoteWorkerExistingSession } from
 import { orcaModelDiscoveryFailure } from '../orcaServiceFailure.js';
 
 const store = vi.hoisted(() => ({
+  readInputDeliveryReceipts: vi.fn(async (_lead: string, ids: string[]) => ids.map(clientId => ({ clientId, state: 'pending' as const }))),
   archiveSingleWorkerSession: vi.fn(async () => undefined),
   getRemoteWorkerByProxySession: vi.fn(async () => null),
   listActiveRemoteWorkers: vi.fn(async () => []),
@@ -25,6 +26,7 @@ const store = vi.hoisted(() => ({
   removeWorker: vi.fn(async () => undefined),
 }));
 vi.mock('../../localDb/orcaTeamStore.js', () => store);
+vi.mock('../../localDb/agentInputQueueSnapshots.js', () => ({ readInputDeliveryReceipts: store.readInputDeliveryReceipts }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ info: vi.fn(), warn: vi.fn() }) }));
 
 import {
@@ -56,6 +58,7 @@ const fail = (code: string, message: string): InvokeResultPayload =>
 function setup(opts: {
   getOwnerToken?: () => unknown;
   devices?: DeviceLinkDeviceView[];
+  directoryState?: { stale?: boolean; partial?: boolean };
   handle?: (deviceId: string, channel: string, args: unknown[]) => InvokeResultPayload | undefined | Promise<InvokeResultPayload | undefined>;
   getTeamService?: () => OrcaTeamService | null;
 } = {}) {
@@ -86,6 +89,8 @@ function setup(opts: {
         const agentKind = acceptedInputs.get(clientId);
         return ok(agentKind ? [{ clientId, role: 'user', agentKind }] : []);
       }
+      case 'maker:orca:remote-worker:archive':
+        return ok({ runtimeClosed: true });
       case 'maker:abort-session':
         return ok(undefined);
       case 'maker:orca:remote-worker:release':
@@ -97,8 +102,9 @@ function setup(opts: {
   const workers = createOrcaRemoteWorkers({
     getOwnerToken: opts.getOwnerToken,
     remoteInvoke,
-    listDevices: async () => ({ devices }),
+    listDevices: async () => ({ devices, ...opts.directoryState }),
     getTeamService: opts.getTeamService ?? (() => null),
+    notifyBlockedInput: vi.fn(),
     broadcastOrcaWorkerChanged: vi.fn(),
     readLeadTitle: async () => '访谈整理',
     log: { info: vi.fn(), warn: vi.fn() },
@@ -222,6 +228,20 @@ describe('execution devices', () => {
       'old-pc',
     ]);
   });
+
+  // A usable display row from a degraded directory must not prove membership to Auto review.
+  it.each([
+    [{}, true],
+    [{ stale: true }, false],
+    [{ partial: true }, false],
+  ] as const)('keeps lookup provenance for directory state %j', async (directoryState, authoritative) => {
+    const { workers, remoteInvoke } = setup({ directoryState });
+    await expect(workers.listExecutionDirectory()).resolves.toEqual({
+      authoritative,
+      devices: [{ deviceId: 'mac-mini', name: 'Mac mini', platform: 'darwin', supported: true }],
+    });
+    expect(remoteInvoke).toHaveBeenCalledExactlyOnceWith('mac-mini', 'maker:orca:remote-worker:caps', []);
+  });
 });
 
 describe('openRemoteWorker', () => {
@@ -246,6 +266,34 @@ describe('openRemoteWorker', () => {
       expect(remoteInvoke.mock.calls.filter(([, channel]) => channel === 'maker:orca:remote-worker:open')).toHaveLength(1);
       expect(store.addRemoteWorker).not.toHaveBeenCalled();
       expect(store.removeRemoteWorkerOpen).not.toHaveBeenCalled();
+    } finally { workers.stop(); }
+  });
+
+  // #13225, unit: the ACP route is only sent after the execution computer advertises it.
+  it.each([false, true])('opens the plugin Worker on a compatible host only (%s)', async supported => {
+    const route = { agent: 'acp' as const, model: 'plugin-model', agentDeviceId: 'provider-pc',
+      providerId: 'acp-plugin:example:engine' };
+    const { workers, remoteInvoke } = setup({ handle: (_device, channel, args) => {
+      if (channel === 'maker:orca:remote-worker:caps') return ok({ version: 1, agentDevice: true,
+        ...(supported ? { pluginEngines: true } : {}) });
+      if (channel === 'maker:orca:remote-worker:open') return ok({
+        sessionId: (args[0] as { sessionId: string }).sessionId, agentKind: 'acp',
+        model: route.model, workingDir: '/worker', agentDeviceId: route.agentDeviceId, providerId: route.providerId,
+      });
+      return undefined;
+    } });
+    try {
+      const result = await workers.openRemoteWorker({ ...openInput, ...route });
+      const open = remoteInvoke.mock.calls.find(call => call[1] === 'maker:orca:remote-worker:open');
+      if (supported) {
+        expect(open?.[2][0]).toMatchObject({ agentKind: 'acp', model: route.model, providerId: route.providerId,
+          agentDeviceId: route.agentDeviceId });
+        expect(result).toMatchObject({ ok: true, agent: 'acp', model: route.model,
+          proxySession: { agentKind: 'acp', agentDeviceId: route.agentDeviceId, providerId: route.providerId } });
+      } else {
+        expect(open).toBeUndefined();
+        expect(result).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+      }
     } finally { workers.stop(); }
   });
 
@@ -480,6 +528,27 @@ describe('wrapTeamDeps', () => {
     } finally { workers.stop(); }
   });
 
+  // #13619, unit: losing both ACK and lookup must keep the original delivery tracked.
+  it('preserves the remote input when its first-task receipt cannot be confirmed', async () => {
+    const { workers, remoteInvoke } = setup({ handle: (_device, channel) =>
+      channel === 'maker:input:enqueue' ? fail('INVOKE_TIMEOUT', 'lost acknowledgement') : undefined });
+    store.listActiveRemoteWorkers.mockResolvedValueOnce([restoredRow] as never);
+    const rollback = vi.fn();
+    try {
+      await workers.start();
+      const result = await workers.wrapTeamDeps(baseDeps()).dispatchWorkerMessage({
+        targetSessionId: 'proxy-1', message: 'work', workerId: 'w-1',
+        dispatchMeta: { source: 'orca', context: 'create_worker/proxy-1/initial_task' },
+        onAcceptedRollback: rollback,
+      });
+      expect(result).toMatchObject({ ok: false, dispatchOutcome: { code: 'DELIVERY_UNKNOWN' } });
+      expect(result).not.toHaveProperty('clientId');
+      expect(rollback).not.toHaveBeenCalled();
+      expect(workers.runtime.hasPendingReport('proxy-1')).toBe(true);
+      expect(remoteInvoke.mock.calls.filter(([, channel]) => channel === 'maker:input:enqueue')).toHaveLength(1);
+    } finally { workers.stop(); }
+  });
+
   it('rejects image attachments for cross-device workers instead of silently dropping them', async () => {
     // 图片是 Lead 本机文件, 运行设备上的 Agent 读不到; 必须显式拒错, 不能只发文本返回 ok。
     const { workers, remoteInvoke } = setup();
@@ -634,6 +703,18 @@ describe('wrapTeamDeps', () => {
       listWorkersByLead: async () => [worker],
       getManualInterrupt: () => null,
       clearManualInterrupt: vi.fn(),
+      hasSendToSessionLock: () => false,
+      markWorkerIdle: vi.fn(async () => { worker = { ...worker, status: 'idle' }; }),
+      markWorkerIdleIfStatus: vi.fn(async (_id: string, expected: string) => {
+        if (worker.status !== expected) return false;
+        worker = { ...worker, status: 'idle' };
+        return true;
+      }),
+      restoreWorkerDoneIfIdle: vi.fn(async () => {
+        if (worker.status !== 'idle') return false;
+        worker = { ...worker, status: 'done' };
+        return true;
+      }),
       updateWorkerStatus: vi.fn(async (_id: string, status: OrcaWorkerRecordSnapshot['status']) => {
         worker = { ...worker, status };
       }),
@@ -645,6 +726,187 @@ describe('wrapTeamDeps', () => {
     service = createOrcaTeamService(ctx.workers.wrapTeamDeps(deps));
     return { ...ctx, service, deps, getWorker: () => worker };
   }
+
+  // #13619, unit: the creation dispatch must keep the accepted receipt when the Agent lookup fails.
+  it('returns an accepted first task without inferring its Agent from the session', async () => {
+    const h = await trackedTeam({ handle: (_device, channel, args) => {
+      if (channel === 'maker:input:enqueue') return fail('INVOKE_TIMEOUT', 'lost ACK');
+      if (channel === 'maker:input:get-projection') {
+        const { deliveryClientIds } = args[1] as { deliveryClientIds: string[] };
+        return ok({ deliveryReceipts: deliveryClientIds.map(clientId => ({ clientId, state: 'accepted' })) });
+      }
+      if (channel === 'local-db:messages:around-client-id') return fail('INVOKE_TIMEOUT', 'history unavailable');
+    } });
+    try {
+      const result = await h.service.dispatchWorkerTask({ targetSessionId: 'proxy-1', message: 'work',
+        dispatchMeta: { source: 'orca', context: 'create_worker/proxy-1/initial_task' } });
+      expect(result).toMatchObject({ dispatched: false, queued: true, queuedMessageId: expect.any(String) });
+      if (!result.queued || !result.queuedMessageId) throw new Error('Expected a queued message ID');
+      // #14549 (unit): an accepted remote ID must not look absent when Lead cannot inspect it.
+      const target = { callerLeadSessionId: 'lead-1', workerRef: 'w-1' };
+      await expect(h.service.listWorkerQueuedMessages(target)).resolves.toMatchObject({
+        ok: false, errorCode: 'UNSUPPORTED_CAPABILITY',
+      });
+      await expect(h.service.cancelWorkerQueuedMessage({
+        ...target, queuedMessageId: result.queuedMessageId,
+      })).resolves.toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+      await expect(h.service.mergeWorkerQueuedMessages({
+        ...target, queuedMessageIds: [result.queuedMessageId, 'another-id'], message: 'combined',
+      })).resolves.toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+      expect(h.remoteInvoke.mock.calls.filter(([, channel]) => channel === 'maker:input:enqueue')).toHaveLength(1);
+    } finally { h.workers.stop(); }
+  });
+  // #13619 (unit): a durable user row may exist while the engine's pre-dispatch hooks still run.
+  it.each(['queued', 'persisted', 'different-turn', 'started'] as const)(
+    'reports a newly created remote Worker task at the %s boundary', async boundary => {
+      const h = await trackedTeam({ handle: (_device, channel, args) => {
+        if (channel !== 'maker:input:get-projection') return undefined;
+        const [clientId] = (args[1] as { deliveryClientIds: string[] }).deliveryClientIds;
+        return ok({
+          deliveryReceipts: [{ clientId, state: boundary === 'queued' ? 'pending' : 'accepted' }],
+          ...(boundary === 'started' || boundary === 'different-turn'
+            ? { dispatchedInput: { clientId: boundary === 'started' ? clientId : 'unrelated', agentKind: 'pi' } }
+            : {}),
+        });
+      } });
+      try {
+        const result = await h.service.dispatchWorkerTask({
+          targetSessionId: 'proxy-1', message: 'initial assignment',
+          dispatchMeta: { source: 'test', context: 'create_worker/proxy-1/initial_task' },
+        });
+        expect(result).toMatchObject(boundary === 'started'
+          ? { dispatched: true, agentKind: 'pi' }
+          : { dispatched: false, queued: true, queuedMessageId: expect.any(String) });
+        expect(h.remoteInvoke.mock.calls.filter(([, channel]) => channel === 'maker:input:enqueue')).toHaveLength(1);
+      } finally {
+        h.workers.stop();
+      }
+    },
+  );
+
+  // #11042 / PR #11060: unit, real TeamService + remote adapter. Existing report
+  // tests never acknowledged done. A foreground-idle remote has no background
+  // signal, so automatic acknowledgement must preserve done. Explicit idle and
+  // idle-only release must still stop/archive it (#11060 review regression).
+  it.each(['idle', 'release'] as const)('retains remote done without background evidence but honors explicit %s', async (action) => {
+    const report = reportService();
+    const h = await trackedTeam({ handle: report.handle });
+    try {
+      await h.service.sendToWorker({ callerLeadSessionId: 'lead-1', targetSessionId: 'proxy-1', message: 'A' });
+      report.history.push({ id: 'reply-a', role: 'assistant', content: 'Background work started' });
+      await h.workers.runtime.pollNow();
+      expect(h.getWorker().status).toBe('done');
+      expect(h.workers.runtime.isTurnRunning('proxy-1')).toBe(false);
+      const result = await h.service.idleWorker({ callerLeadSessionId: 'lead-1', workerId: 'w-1', expectedStatus: 'done' });
+      expect(result).toMatchObject({ ok: false, errorCode: 'WORKER_STATE_CHANGED' });
+      expect(h.getWorker().status).toBe('done');
+      expect(h.remoteInvoke.mock.calls.some(([, channel]) => channel === 'maker:abort-session')).toBe(false);
+
+      if (action === 'release') store.getRemoteWorkerByProxySession.mockResolvedValueOnce(restoredRow as never);
+      await expect(action === 'idle'
+        ? h.service.idleWorker({ callerLeadSessionId: 'lead-1', workerId: 'w-1' })
+        : h.service.archiveWorker({ callerLeadSessionId: 'lead-1', workerId: 'w-1', onlyIfIdle: true }))
+        .resolves.toMatchObject({ ok: true });
+      expect(h.getWorker().status).toBe(action === 'idle' ? 'idle' : 'done');
+      expect(h.remoteInvoke.mock.calls.some(([, channel]) => channel === 'maker:abort-session')).toBe(action === 'idle');
+      if (action === 'release') {
+        expect(store.archiveSingleWorkerSession).toHaveBeenCalledWith('proxy-1', expect.any(Function));
+        expect(h.remoteInvoke.mock.calls.some(([, channel]) => channel === 'maker:orca:remote-worker:archive')).toBe(true);
+        expect(store.markWorkerRemoteReleased).toHaveBeenCalledWith('w-1');
+        expect(h.workers.runtime.isRemote('proxy-1')).toBe(false);
+      }
+    } finally { h.workers.stop(); }
+  });
+
+  // Explicit release must keep both remote foreground and pending-report gates.
+  it.each(['running', 'pending-report'] as const)('refuses explicit remote release with %s', async (state) => {
+    const report = reportService();
+    const h = await trackedTeam({ handle: report.handle });
+    let restoreRunning = () => {};
+    try {
+      await h.service.sendToWorker({ callerLeadSessionId: 'lead-1', targetSessionId: 'proxy-1', message: 'A' });
+      if (state === 'running') {
+        report.history.push({ id: 'reply-a', role: 'assistant', content: 'Reported' });
+        await h.workers.runtime.pollNow();
+        const running = vi.spyOn(h.workers.runtime, 'isTurnRunning').mockReturnValue(true);
+        restoreRunning = () => running.mockRestore();
+      }
+      await expect(h.service.archiveWorker({ callerLeadSessionId: 'lead-1', workerId: 'w-1', onlyIfIdle: true }))
+        .resolves.toMatchObject({ ok: false, errorCode: 'WORKER_STATE_CHANGED' });
+      expect(store.archiveSingleWorkerSession).not.toHaveBeenCalled();
+      expect(h.remoteInvoke.mock.calls.some(([, channel]) => channel === 'maker:abort-session')).toBe(false);
+      expect(h.workers.runtime.isRemote('proxy-1')).toBe(true);
+    } finally { restoreRunning(); h.workers.stop(); }
+  });
+
+  // #9346 P1, unit: real terminal → TeamService → wrapped send handoff. The old
+  // settlement-only tests missed the crash after queue ownership transferred.
+  it('reconciles an automatic handoff without sending twice after retirement fails', async () => {
+    const report = reportService();
+    const h = await trackedTeam({ handle: report.handle });
+    try {
+      await h.service.sendToWorker({ callerLeadSessionId: 'lead-1', targetSessionId: 'proxy-1', message: 'A' });
+      let deliveryId: string | undefined;
+      h.deps.sendAutoBridgeToLead.mockImplementation(async (...args: unknown[]) => {
+        const saved = store.saveWorkerRemoteReport.mock.calls.at(-1)?.[1];
+        deliveryId = saved?.delivery?.clientId;
+        expect(deliveryId).toBeTruthy();
+        expect(args[4]).toBe(deliveryId);
+        store.saveWorkerRemoteReport.mockRejectedValueOnce(new Error('crash after Lead queue commit'));
+        return { accepted: true };
+      });
+      report.history.push({ id: 'reply-a', role: 'assistant', content: 'A completed' });
+      await h.workers.runtime.pollNow();
+      expect(h.workers.runtime.hasPendingReport('proxy-1')).toBe(true);
+      expect(h.service.hasPendingWorkerReports('lead-1')).toBe(true);
+      await h.workers.runtime.pollNow();
+      expect(store.readInputDeliveryReceipts).toHaveBeenCalledWith('lead-1', [deliveryId]);
+      expect(h.deps.sendAutoBridgeToLead).toHaveBeenCalledOnce();
+      expect(h.workers.runtime.hasPendingReport('proxy-1')).toBe(false);
+      expect(h.service.hasPendingWorkerReports('lead-1')).toBe(false);
+      expect(h.getWorker().status).toBe('done');
+    } finally { h.workers.stop(); }
+  });
+
+  it('does not auto-report a turn retired by an in-flight manual report', async () => {
+    const report = reportService();
+    let releaseHistory!: () => void, historyEntered!: () => void;
+    const historyGate = new Promise<void>(resolve => { releaseHistory = resolve; });
+    const historyStarted = new Promise<void>(resolve => { historyEntered = resolve; });
+    let pauseHistory = false;
+    const h = await trackedTeam({ handle: async (device, channel, args) => {
+      if (pauseHistory && channel === 'local-db:history:messages' && (args[0] as { roles: string[] }).roles.includes('user')) {
+        historyEntered(); await historyGate;
+      }
+      return report.handle(device, channel, args);
+    } });
+    try {
+      await h.service.sendToWorker({ callerLeadSessionId: 'lead-1', targetSessionId: 'proxy-1', message: 'A' });
+      const input = h.remoteInvoke.mock.calls.find(([, channel]) => channel === 'maker:input:enqueue')![2][1] as { clientId: string };
+      report.history.push({ id: 'reply-a', role: 'assistant', content: 'A completed' });
+      pauseHistory = true;
+      const poll = h.workers.runtime.pollNow();
+      await historyStarted;
+      let releaseManual!: () => void, manualEntered!: () => void, autoEntered!: () => void;
+      const manualGate = new Promise<void>(resolve => { releaseManual = resolve; });
+      const manualStarted = new Promise<void>(resolve => { manualEntered = resolve; });
+      const autoStarted = new Promise<void>(resolve => { autoEntered = resolve; });
+      const run = h.workers.runtime.runReportDelivery;
+      const spy = vi.spyOn(h.workers.runtime, 'runReportDelivery').mockImplementation((...args) => { autoEntered(); return run(...args); });
+      const manualSend = vi.fn(async () => { manualEntered(); await manualGate; return true; });
+      const manual = h.workers.runReportDelivery('proxy-1', [input.clientId], manualSend, Boolean);
+      await manualStarted;
+      releaseHistory();
+      await autoStarted;
+      releaseManual();
+      await Promise.all([manual, poll]);
+      expect(manualSend).toHaveBeenCalledOnce();
+      expect(h.deps.sendAutoBridgeToLead).not.toHaveBeenCalled();
+      expect(h.workers.runtime.hasPendingReport('proxy-1')).toBe(false);
+      expect(h.service.hasPendingWorkerReports('lead-1')).toBe(false);
+      spy.mockRestore();
+    } finally { releaseHistory(); h.workers.stop(); }
+  });
 
   // PR #6659 / discussion_r4334849858: deleting runtime/durable pending before Team
   // settlement loses the only retry after a DB lookup/write failure. The inverse
@@ -1107,21 +1369,64 @@ describe('wrapTeamDeps', () => {
     await workers.wrapTeamDeps(base).archiveWorkerSession('proxy-1');
     expect(base.archiveWorkerSession).not.toHaveBeenCalled();
     expect(store.archiveSingleWorkerSession).toHaveBeenCalledWith('proxy-1', expect.any(Function));
-    expect(remoteInvoke.mock.calls.some(([, channel]) => channel === 'maker:orca:remote-worker:release')).toBe(true);
+    expect(remoteInvoke).toHaveBeenCalledWith('mac-mini', 'maker:orca:remote-worker:archive', [{ sessionId: 'remote-1' }]);
     expect(store.markWorkerRemoteReleased).toHaveBeenCalledWith('w-1');
     expect(workers.runtime.isRemote('proxy-1')).toBe(false);
   });
 
-  it('keeps remote routing when archive persistence or authorization fails', async () => {
-    const { workers } = await trackedWorker();
+  it.each([
+    fail('CHANNEL_NOT_ALLOWED', 'old host'),
+    fail('DEVICE_OFFLINE', 'offline'),
+    ok({ released: true }),
+  ])('keeps the proxy available to retry until the host confirms close', async response => {
+    let next = response;
+    const { workers, remoteInvoke } = await trackedWorker({ handle: (_device, channel) =>
+      channel === 'maker:orca:remote-worker:archive' ? next : undefined });
+    store.getRemoteWorkerByProxySession.mockResolvedValue(restoredRow as never);
+    try {
+      const wrapped = workers.wrapTeamDeps(baseDeps());
+      await expect(wrapped.archiveWorkerSession('proxy-1')).rejects.toThrow();
+      expect(store.archiveSingleWorkerSession).not.toHaveBeenCalled();
+      expect(store.markWorkerRemoteReleased).not.toHaveBeenCalled();
+      expect(workers.runtime.isRemote('proxy-1')).toBe(true);
+      next = ok({ runtimeClosed: true });
+      await wrapped.archiveWorkerSession('proxy-1');
+      expect(store.archiveSingleWorkerSession).toHaveBeenCalledOnce();
+      expect(remoteInvoke.mock.calls.map(([, channel]) => channel)).toEqual([
+        'maker:orca:remote-worker:archive', 'maker:orca:remote-worker:archive',
+      ]);
+    } finally {
+      store.getRemoteWorkerByProxySession.mockResolvedValue(null);
+      workers.stop();
+    }
+  });
+
+  it('refuses dispatch from a closed proxy while the local archive is retried', async () => {
+    let releasedAt: number | undefined;
+    const { workers, remoteInvoke } = await trackedWorker({ handle: (_device, channel) => {
+      if (channel === 'maker:orca:remote-worker:archive') {
+        releasedAt = 123;
+        return ok({ runtimeClosed: true });
+      }
+      if (channel === 'local-db:sessions:get') {
+        return ok({ status: 'active', orcaRemoteLead: { releasedAt } });
+      }
+      return undefined;
+    } });
+    store.getRemoteWorkerByProxySession.mockResolvedValueOnce(restoredRow as never).mockResolvedValueOnce(restoredRow as never);
     store.archiveSingleWorkerSession.mockRejectedValueOnce(new Error('permission revoked'));
     const base = baseDeps();
     const wrapped = workers.wrapTeamDeps(base);
-    await expect(wrapped.archiveWorkerSession('proxy-1')).rejects.toThrow('permission revoked');
-    expect(workers.runtime.isRemote('proxy-1')).toBe(true);
-    await wrapped.dispatchWorkerMessage({ targetSessionId: 'proxy-1', message: 'task', dispatchMeta: { source: 'mcp' } } as never);
-    expect(base.dispatchWorkerMessage).not.toHaveBeenCalled();
-    workers.stop();
+    try {
+      await expect(wrapped.archiveWorkerSession('proxy-1')).rejects.toThrow('permission revoked');
+      expect(workers.runtime.isRemote('proxy-1')).toBe(true);
+      await expect(wrapped.dispatchWorkerMessage({ targetSessionId: 'proxy-1', message: 'task',
+        dispatchMeta: { source: 'mcp' } } as never)).resolves.toMatchObject({ ok: false });
+      expect(remoteInvoke.mock.calls.some(([, channel]) => channel === 'maker:input:enqueue')).toBe(false);
+      expect(base.dispatchWorkerMessage).not.toHaveBeenCalled();
+      await wrapped.archiveWorkerSession('proxy-1');
+      expect(workers.runtime.isRemote('proxy-1')).toBe(false);
+    } finally { workers.stop(); }
   });
 
   it('retries a Lead refusal until its captured report identity is settled', async () => {
@@ -1409,7 +1714,7 @@ describe('remote open recovery', () => {
     let first = true;
     const workers = createOrcaRemoteWorkers({ getOwnerToken: () => owner, remoteInvoke: invoke,
       listDevices: async () => { if (first) { first = false; entered(); await gate; } return { devices: [device({})] }; },
-      getTeamService: () => null, broadcastOrcaWorkerChanged: vi.fn(), readLeadTitle: async () => 'Old Lead',
+      getTeamService: () => null, notifyBlockedInput: vi.fn(), broadcastOrcaWorkerChanged: vi.fn(), readLeadTitle: async () => 'Old Lead',
       log: { info: vi.fn(), warn: vi.fn() } });
     const opening = workers.openRemoteWorker(openInput);
     // Attach the rejection assertion before allowing the old asynchronous request to resume.
@@ -1456,6 +1761,19 @@ describe('remote open recovery', () => {
     const { workers } = setup({ handle: (_device, channel) =>
       channel === 'maker:orca:remote-worker:open' ? fail('INVOKE_TIMEOUT', 'reply lost') : undefined });
     await expect(workers.openRemoteWorker(openInput)).resolves.toMatchObject({ ok: false });
+    expect(store.saveRemoteWorkerOpen).toHaveBeenCalledOnce();
+    expect(store.removeRemoteWorkerOpen).not.toHaveBeenCalled();
+    workers.stop();
+  });
+
+  // The cloud receiver returns this envelope after it may have written the
+  // remote row. It is enough to retain the receipt without making a new open.
+  it('keeps the receipt and does not replay an open that may have persisted', async () => {
+    const { workers, remoteInvoke } = setup({ handle: (_device, channel) =>
+      channel === 'maker:orca:remote-worker:open'
+        ? fail('IPC_ERROR', '[DELIVERY_UNKNOWN] Worker creation was not confirmed') : undefined });
+    await expect(workers.openRemoteWorker(openInput)).resolves.toMatchObject({ ok: false, errorCode: 'DELIVERY_UNKNOWN' });
+    expect(remoteInvoke.mock.calls.filter(([, channel]) => channel === 'maker:orca:remote-worker:open')).toHaveLength(1);
     expect(store.saveRemoteWorkerOpen).toHaveBeenCalledOnce();
     expect(store.removeRemoteWorkerOpen).not.toHaveBeenCalled();
     workers.stop();
