@@ -656,9 +656,13 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     const origin = { kind: 'scheduler' as const, scheduleId: 'schedule-1', scheduleName: 'Nightly', runId: 'interrupted-run' };
     const accepted = vi.fn();
     const dispatched = vi.fn();
+    const claimed = vi.fn();
+    const uiRetry = vi.fn();
     const callbacks = new Map<string, () => Promise<void>>();
     const coordinator = new AgentInputCoordinator(createCoordinatorDeps({
       onAcceptedQueuedMessage: async (_id, queued) => { await callbacks.get(queued.clientId)?.(); },
+      onSchedulerQueueHeadRetryClaim: claimed,
+      onUiRetry: uiRetry,
       sendToAgent: async (_id, _message, createOpts, options) => {
         await options.persistUserMessage?.onPersisted?.(options.signal);
         dispatched(createOpts.planMode);
@@ -715,8 +719,11 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       if (mode === 'scheduled') {
         expect(trackPrompt).toHaveBeenCalledWith(item.clientId, expect.objectContaining({ origin }));
         expect(accepted).toHaveBeenCalledWith(expect.objectContaining({ planMode: true }));
+        expect(claimed).toHaveBeenCalledWith(sessionId, item.clientId, origin.runId);
+        expect(uiRetry).not.toHaveBeenCalled();
       } else {
         expect(trackPrompt).not.toHaveBeenCalled();
+        expect(claimed).not.toHaveBeenCalled();
       }
     }
   });

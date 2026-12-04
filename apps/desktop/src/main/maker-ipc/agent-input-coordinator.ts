@@ -786,6 +786,17 @@ export interface AgentInputCoordinatorDeps {
     source: 'manual' | 'auto',
     attemptToken?: number,
   ) => void;
+  /**
+   * A queue-head scheduler recovery is about to redispatch its original input.
+   * Claim that exact clientId for the run before the wait clears, so the host's
+   * projection observer does not mistake the handoff for a failed recovery.
+   * Queue-head retries deliberately do not call onUiRetry.
+   */
+  onSchedulerQueueHeadRetryClaim?: (
+    sessionId: string,
+    clientId: string,
+    runId: string,
+  ) => void;
   /** 真人输入/重试更新活跃时间时同步通知；不依赖消息落库，也不认领渠道续跑。 */
   onUserAction?: (sessionId: string) => void;
   /**
@@ -4715,6 +4726,21 @@ export class AgentInputCoordinator {
         return { projection: this.getProjection(sessionId), outcome: 'superseded' };
       }
       state.pendingQueue[0] = continuation;
+    }
+    if (automatic && (usageWait || networkWait) && recovery.kind === 'queue-head') {
+      const schedulerHead = state.pendingQueue[0];
+      const schedulerOrigin = schedulerHead?.origin ?? this.quotaScheduleOrigins.get(schedulerHead);
+      if (
+        schedulerHead?.clientId === recovery.clientId &&
+        schedulerOrigin?.kind === 'scheduler' &&
+        schedulerOrigin.runId
+      ) {
+        this.deps.onSchedulerQueueHeadRetryClaim?.(
+          sessionId,
+          schedulerHead.clientId,
+          schedulerOrigin.runId,
+        );
+      }
     }
     state.error = null;
     clearErrorProjectionSignals(state);
