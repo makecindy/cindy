@@ -990,6 +990,10 @@
       "addedAccounts_many": "{{count}} comptes ajoutés au groupe de fournisseurs {{provider}}"
     }
   },
+  "schedulerNodeMissing": {
+    "title": "Ces automatisations nécessitent Node.js",
+    "repair": "Cindy ne trouve pas node dans son PATH. Installez Node.js si nécessaire et exécutez node -p process.execPath dans un terminal. Pour chaque automatisation, remplacez uniquement xdt-node par ce chemin absolu entre guillemets. Conservez les arguments, testez la vérification préalable puis enregistrez."
+  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "Ajuster à la largeur",

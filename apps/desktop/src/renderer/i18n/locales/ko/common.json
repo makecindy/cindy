@@ -961,6 +961,10 @@
       "deleted": "{{provider}} 컴퓨터 그룹을 삭제했습니다"
     }
   },
+  "schedulerNodeMissing": {
+    "title": "다음 자동화에 Node.js가 필요합니다",
+    "repair": "Cindy의 PATH에서 node를 찾을 수 없습니다. 필요한 경우 Node.js를 설치하고 터미널에서 node -p process.execPath를 실행하세요. 각 자동화에서 xdt-node만 따옴표로 감싼 절대 경로로 바꾸고 인수는 유지하세요. 사전 검사를 테스트한 후 저장하세요."
+  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "너비에 맞추기",

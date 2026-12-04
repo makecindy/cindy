@@ -961,6 +961,10 @@
       "deleted": "已刪除 {{provider}} 的電腦組"
     }
   },
+  "schedulerNodeMissing": {
+    "title": "以下自動化的執行前檢查需要 Node.js",
+    "repair": "Cindy 的 PATH 中找不到 node。如未安裝，請先安裝 Node.js。在終端機執行 node -p process.execPath 取得絕對路徑。編輯每項自動化，僅將 xdt-node 換成加引號的該路徑，保留後續參數。在執行前檢查中按「測試」，再儲存。"
+  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "適合寬度",
