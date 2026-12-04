@@ -13,6 +13,8 @@ import {
   isValidPluginResourceId,
   isValidPluginNamespace,
   PLUGIN_PREFIX_PATTERN,
+  parsePutMyPluginReview,
+  type PluginReviewStars,
   type OrganizationPluginAccessError,
   type PluginCurrentOrganization,
   type GhostReadmeContent,
@@ -56,6 +58,8 @@ import type {
   OfficialModelPluginPage,
   PluginMarketQuery,
   PluginMarketPage,
+  PluginReviewTarget,
+  PluginReviewTargetRequest,
   PluginMarketCounts,
   PluginMarketSortFields,
   PluginRemovalUserNotice,
@@ -134,6 +138,7 @@ import {
   findInstalledGhostByInstanceId,
   hasDeliveryNamespace,
   installedGhostPhysicalRelId,
+  installedGhostLogicalIdentity,
   installedGhostStoragePart,
   pluginInstallStoragePart,
   pluginNewInstallRelId,
@@ -2759,6 +2764,113 @@ export class PluginMarketService {
     });
   }
 
+  private reviewOwnerKey(owner: ActiveAppSession): string {
+    return crypto.createHash('sha256').update(JSON.stringify([owner.mode, owner.dataOwnerId, owner.generation])).digest('hex');
+  }
+
+  private reviewContext(owner: ActiveAppSession, target?: PluginReviewTarget) {
+    this.requireConfigured();
+    const serverRoot = getClientEndpoint('pluginApiBaseUrl').replace(/\/+$/, '');
+    const assertCurrent = () => {
+      requireSameMarketOwner(owner);
+      if (getClientEndpoint('pluginApiBaseUrl').replace(/\/+$/, '') !== serverRoot ||
+          (target && (target.serverRoot !== serverRoot || target.ownerKey !== this.reviewOwnerKey(owner)))) {
+        throwIpcError('PRECONDITION_FAILED', 'Plugin review target changed');
+      }
+    };
+    assertCurrent();
+    return { serverRoot, token: owner.mode === 'cloud' ? getAccessToken() : null, assertCurrent };
+  }
+
+  /** Resolve only on demand. An instance may never be joined to a market by its bare name. */
+  async reviewTarget(request: PluginReviewTargetRequest): Promise<PluginReviewTarget> {
+    return this.runForOwner(async (owner) => {
+      const context = this.reviewContext(owner);
+      let pluginId: string;
+      if ('instanceId' in request) {
+        if (typeof request.instanceId !== 'string' || request.instanceId.length > 512) throwIpcError('INVALID_PARAMS', 'Invalid Plugin instance');
+        const local = await this.readLocalInstallSnapshot(owner);
+        context.assertCurrent();
+        const ghost = local.ghosts.find(candidate => installedGhostStoragePart(candidate) === request.instanceId);
+        const record = ghost ? snapshotInstallation(local, installedGhostLogicalIdentity(ghost)) : undefined;
+        if (!ghost || !record?.installed || (record.source !== 'market' && record.source !== 'legacy-adopted') ||
+            (record.serverRoot && record.serverRoot !== context.serverRoot)) throwIpcError('PLUGIN_NOT_INSTALLED', 'Plugin has no matching market installation');
+        pluginId = record.pluginId;
+      } else pluginId = request.pluginId;
+      if (!isValidPluginResourceId(pluginId)) throwIpcError('INVALID_PARAMS', 'Invalid Plugin ID');
+      const listed = await this.resolveSummary(pluginId);
+      context.assertCurrent();
+      const plugin = visiblePluginsForOwner(owner, listed.plugins).find(candidate => candidate.id === pluginId);
+      if (!plugin) throwIpcError('instanceId' in request ? 'PLUGIN_NOT_INSTALLED' : 'NOT_FOUND', 'Plugin is unavailable');
+      const local = await this.readLocalInstallSnapshot(owner);
+      context.assertCurrent();
+      const binding = this.serverMarketBinding(plugin, local);
+      const installed = binding.matchesUpdateRoute && binding.record?.installed && binding.ghost &&
+        (!binding.record.serverRoot || binding.record.serverRoot === context.serverRoot);
+      if ('instanceId' in request && (!installed || installedGhostStoragePart(binding.ghost!) !== request.instanceId)) {
+        throwIpcError('PLUGIN_NOT_INSTALLED', 'Plugin has no matching market installation');
+      }
+      return { pluginId, serverRoot: context.serverRoot, ownerKey: this.reviewOwnerKey(owner),
+        installedVersion: installed ? binding.ghost!.manifest.version : null, canReadOwnReview: Boolean(context.token) };
+    });
+  }
+
+  async reviews(target: PluginReviewTarget, cursor: string | null = null) {
+    return this.runForOwner(async owner => {
+      const context = this.reviewContext(owner, target);
+      if (!isValidPluginResourceId(target.pluginId) || (cursor !== null && (typeof cursor !== 'string' || !cursor || cursor.length > 4096))) throwIpcError('INVALID_PARAMS', 'Invalid reviews request');
+      return this.api.reviews(target.pluginId, cursor, context);
+    });
+  }
+
+  async myReview(target: PluginReviewTarget) {
+    return this.runForOwner(async owner => {
+      const context = this.reviewContext(owner, target);
+      if (owner.mode !== 'cloud') throwIpcError('PERMISSION_DENIED', 'Sign in to review');
+      if (!isValidPluginResourceId(target.pluginId)) throwIpcError('INVALID_PARAMS', 'Invalid Plugin ID');
+      return this.api.myReview(target.pluginId, context);
+    });
+  }
+
+  async putMyReview(target: PluginReviewTarget, input: { anonymous: boolean; stars: PluginReviewStars; text: string }) {
+    return this.runForOwner(async owner => {
+      const context = this.reviewContext(owner, target);
+      if (owner.mode !== 'cloud') throwIpcError('PERMISSION_DENIED', 'Sign in to review');
+      if (!isValidPluginResourceId(target.pluginId)) throwIpcError('INVALID_PARAMS', 'Invalid Plugin ID');
+      // Validate before reading installations; caller-supplied version/author are never used.
+      let draft: import('@cindy/plugin-protocol').PutMyPluginReview;
+      try { draft = parsePutMyPluginReview({ anonymous: input.anonymous, stars: input.stars, text: input.text, installedVersion: 'pending' }); }
+      catch { throwIpcError('INVALID_PARAMS', 'Invalid Plugin review'); }
+      const listed = await this.resolveSummary(target.pluginId);
+      context.assertCurrent();
+      const plugin = visiblePluginsForOwner(owner, listed.plugins).find(candidate => candidate.id === target.pluginId);
+      if (!plugin) throwIpcError('PLUGIN_NOT_INSTALLED', 'Plugin has no matching market installation');
+      // Fresh facts at the write boundary; disabled and older installed versions remain eligible.
+      const local = await this.readLocalInstallSnapshot(owner, true);
+      context.assertCurrent();
+      const binding = this.serverMarketBinding(plugin, local);
+      if (!binding.matchesUpdateRoute || !binding.ghost || !binding.record?.installed ||
+          (binding.record.serverRoot && binding.record.serverRoot !== context.serverRoot)) {
+        throwIpcError('PLUGIN_NOT_INSTALLED', 'Plugin has no matching market installation');
+      }
+      // The catalog preflight may have renewed the token for this owner.
+      const writeContext = this.reviewContext(owner, target);
+      return this.api.putMyReview(target.pluginId, { anonymous: draft.anonymous, stars: draft.stars, text: draft.text,
+        installedVersion: binding.ghost.manifest.version,
+        ...(binding.record.version === binding.ghost.manifest.version ? { installedReleaseId: binding.record.releaseId } : {}) }, writeContext);
+    });
+  }
+
+  async deleteMyReview(target: PluginReviewTarget): Promise<void> {
+    return this.runForOwner(async owner => {
+      const context = this.reviewContext(owner, target);
+      if (owner.mode !== 'cloud') throwIpcError('PERMISSION_DENIED', 'Sign in to withdraw a review');
+      if (!isValidPluginResourceId(target.pluginId)) throwIpcError('INVALID_PARAMS', 'Invalid Plugin ID');
+      // Withdrawal depends on ownership, including after uninstall or delisting.
+      await this.api.deleteMyReview(target.pluginId, context);
+    });
+  }
+
   /** Read the server's author-authorized aggregate, independent of catalog visibility. */
   async authorUsage(pluginId: string) {
     if (!isValidPluginResourceId(pluginId) || !canCaptureMarketOwner()) return null;
@@ -4600,6 +4712,9 @@ export class PluginMarketService {
     return withInstallSnapshot({
       ...(plugin.usageStatistics ? { usageStatistics: plugin.usageStatistics } : {}),
       ...(plugin.downloadStatistics ? { downloadStatistics: plugin.downloadStatistics } : {}),
+      ...(plugin.ratingStatistics ? { ratingStatistics: plugin.ratingStatistics } : {}),
+      reviewSource: { serverRoot: getClientEndpoint('pluginApiBaseUrl').replace(/\/+$/, ''),
+        ownerKey: this.reviewOwnerKey(getActiveAppSession()) },
       ...(plugin.sortValue === undefined ? {} : { sortValue: plugin.sortValue }),
       pluginId: plugin.id,
       ghostId: plugin.ghostId,

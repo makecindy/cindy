@@ -146,12 +146,14 @@ export function usePluginDetailChoice(key?: string) {
   ] as const;
 }
 
-export function PluginDetailSection({ title, titleEnd, children }: {
+export function PluginDetailSection({ title, titleId: providedTitleId, titleEnd, children }: {
   title: string;
+  titleId?: string;
   titleEnd?: ReactNode;
   children: ReactNode;
 }) {
-  const titleId = useId();
+  const generatedTitleId = useId();
+  const titleId = providedTitleId ?? generatedTitleId;
   const heading = <h2 id={titleId} className="text-16 font-medium leading-[1.2] text-[var(--text-primary)]">{title}</h2>;
   return (
     <section aria-labelledby={titleId} className="mt-11 space-y-4">
