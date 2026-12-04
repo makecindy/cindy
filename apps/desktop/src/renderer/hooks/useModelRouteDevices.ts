@@ -11,7 +11,7 @@ import { useMemo } from 'react';
 import { useControlledModelLocations } from './useControlledModelLocations';
 import type { ControlledModelFavoriteSource } from '../../shared/controlledModelCatalog';
 
-import { useAuth } from '@/contexts/AuthContext';
+import { useCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { useSelectableDevices } from '@/hooks/useControllableDevices';
 import {
   controlledTaskAgentLocationReadable,
@@ -38,7 +38,8 @@ export function useModelRouteDevices(input: {
   const { controlledDeviceId, sshRemote } = input;
   const lead = input.leadAgentDeviceId ?? null;
   const pending = input.pendingAgentDeviceId ?? null;
-  const { deviceId: selfDeviceId } = useAuth();
+  // Global confirmation content renders outside AuthProvider (fork recovery).
+  const selfDeviceId = useCurrentAuthDeviceId();
   const { devices: selectableDevices } = useSelectableDevices();
   const { devices: shareDevices, isReceived } = useProviderShareAgentDevices([lead, pending], controlledDeviceId);
   const hostLocations = useControlledModelLocations(sshRemote ? undefined : controlledDeviceId, selfDeviceId);
