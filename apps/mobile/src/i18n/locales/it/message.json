@@ -38,7 +38,8 @@
     },
     "hint": {
       "speakNow": "Parla quando vuoi",
-      "muted": "Microfono disattivato — tocca il microfono per parlare"
+      "muted": "Microfono disattivato — tocca il microfono per parlare",
+      "tapForMore": "Parla quando vuoi · Tocca per trascrizione e Impostazioni"
     },
     "actions": {
       "mute": "Disattiva microfono",
@@ -49,7 +50,12 @@
       "dismiss": "Chiudi",
       "showTranscript": "Mostra trascrizione della chiamata",
       "hideTranscript": "Nascondi la trascrizione della chiamata",
-      "openConversation": "Apri conversazione"
+      "openConversation": "Apri conversazione",
+      "stopTask": "Interrompi l’attività corrente",
+      "collapse": "Comprimi la barra della chiamata",
+      "expand": "Espandi la barra della chiamata",
+      "sendUtterance": "Invia ora ciò che hai detto",
+      "more": "Altro"
     },
     "notice": {
       "reconnecting": "Connessione vocale interrotta - riconnessione in corso ({{attempt}}/{{max}})…",
@@ -69,7 +75,8 @@
       "modelUnavailable": "Nessun modello vocale in tempo reale disponibile sul tuo computer. Controlla le Impostazioni vocali dell'assistente sul desktop.",
       "hostOffline": "Il tuo computer è offline o disconnesso. Riconnettiti e riprova.",
       "invalidCompanion": "Le chiamate vocali non sono disponibili in questa conversazione.",
-      "connection": "Connessione vocale interrotta. Tocca Riconnetti per riprovare."
+      "connection": "Connessione vocale interrotta. Tocca Riconnetti per riprovare.",
+      "invalidSession": "Questa attività non è disponibile o non supporta le chiamate vocali."
     },
     "settings": {
       "title": "Impostazioni delle chiamate vocali",
@@ -79,8 +86,8 @@
       "cindyProvider": "Cindy AI",
       "cindyStandard": "Voce in tempo reale · Cindy AI",
       "cindyPro": "Voce in tempo reale Pro · Cindy AI",
-      "cindyStandardHint": "Livello standard · risposta rapida e costo inferiore",
-      "cindyProHint": "Livello Pro · comprensione migliore con una tariffa di utilizzo più alta addebitata al tuo account",
+      "cindyStandardHint": "Livello standard · ~{{price}}/min (risposta rapida, fatturazione in base all'utilizzo)",
+      "cindyProHint": "Livello Pro · ~{{price}}/min (comprensione più avanzata, tariffa più alta con fatturazione in base all'utilizzo)",
       "byokBadge": "Usa la tua chiave (BYOK)",
       "modelSection": "Modello vocale in tempo reale",
       "protocolSection": "Protocollo API in tempo reale",
@@ -101,7 +108,19 @@
       "hostUpgrade": "Cindy su “{{device}}” non supporta ancora le Impostazioni vocali da remoto. Aggiorna l'app desktop e riprova.",
       "loadFailed": "Impossibile caricare le impostazioni vocali. Riprova.",
       "saveFailed": "Impossibile salvare le impostazioni vocali. Riprova.",
-      "retry": "Riprova"
+      "retry": "Riprova",
+      "globalCurrentSection": "Impostazioni vocali globali attuali",
+      "editGlobalVoice": "Modifica le Impostazioni vocali globali",
+      "voiceFallbackNotice": "La voce salvata per l’amico non corrisponde al modello globale attuale ed è stata sostituita dalla voce globale.",
+      "companionModeSection": "Modalità di conversazione dell’amico",
+      "companionVoiceSection": "Voce dell’amico",
+      "followGlobal": "Usa le preferenze globali",
+      "modeRealtime": "Voce in tempo reale",
+      "modeRealtimeShort": "Audio full-duplex a bassa latenza",
+      "modeSpeech": "Sintesi vocale",
+      "modeSpeechShort": "Usa il modello di chat dell’attività con TTS",
+      "restoreFollowGlobal": "Ripristina le preferenze globali",
+      "companionOverrideFootnote": "Per questo amico vengono salvate solo le personalizzazioni della modalità e della voce. I modelli, la velocità e la riproduzione delle frasi si gestiscono nelle Impostazioni vocali globali."
     }
   },
   "piSubagentControl": {

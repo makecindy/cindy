@@ -110,7 +110,9 @@
     "planDone_many": "Tutti i {{count}} passaggi sono completati",
     "planDoneGeneric": "Suddivisione del lavoro completata",
     "olderOnComputer": "I messaggi precedenti sono sul tuo computer",
-    "endTalk": "Termina"
+    "endTalk": "Termina",
+    "today": "Oggi",
+    "yesterday": "Ieri"
   },
   "quote": {
     "label": "Citazione di {{name}}: {{summary}}",
@@ -690,7 +692,8 @@
     "saveFailed": "Impossibile salvare. Riprova.",
     "authorizeTitle": "Consentire a questo gruppo di usare gli strumenti e le informazioni di {{name}}?",
     "toolsHint": "I membri possono usare gli strumenti esistenti e le informazioni private di questo compagno. I risultati sono visibili a tutti. Le regole di approvazione esistenti restano valide. La revoca interrompe le richieste attive, ma non può annullare le azioni completate.",
-    "yourTeammate": "Il tuo amico"
+    "yourTeammate": "Il tuo amico",
+    "thisComputer": "Questo computer"
   },
   "invitation": {
     "join": "Unisciti al gruppo",

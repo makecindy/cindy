@@ -135,7 +135,9 @@
     "jumpToSourceContext": "Vai alla domanda originale",
     "followedUpBelow": "Risposta di approfondimento qui sotto",
     "followUpSending": "Invio del messaggio di seguito…",
-    "addFollowUp": "Aggiungi un messaggio successivo"
+    "addFollowUp": "Aggiungi un messaggio successivo",
+    "recommended": "Consigliato",
+    "recommendedOption": "{{label}} (Consigliato)"
   },
   "kinds": {
     "permission": {

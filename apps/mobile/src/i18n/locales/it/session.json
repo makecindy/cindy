@@ -407,7 +407,8 @@
       "preparing": "Preparazione…",
       "failed": "Cambio non riuscito",
       "usingPrevious": "Questo messaggio usa {{actual}}; {{target}} non è pronto."
-    }
+    },
+    "thinkingShare": "Ragionamento"
   },
   "shareImage": {
     "title": "Condividi conversazione",
@@ -636,7 +637,13 @@
     "renameSubmit": "Rinomina",
     "confirm": "Rinomina",
     "cancelRename": "Annulla rinomina",
-    "backToMenu": "Torna al menu della sessione"
+    "backToMenu": "Torna al menu della sessione",
+    "fork": "Crea una diramazione dell’attività",
+    "forkDescription": "Avvia una nuova attività con la conversazione fino all’ultima risposta completata.",
+    "forkFailed": "Impossibile creare una diramazione di questa attività",
+    "forkNoReply": "Non è stata trovata alcuna risposta completata nella cronologia recente. Apri l’attività per scegliere una risposta.",
+    "forkPending": "Il computer non ha ancora confermato la creazione. Puoi verificare di nuovo questa richiesta.",
+    "forkCheckList": "Controlla l’elenco delle attività prima di creare un’altra diramazione. Il computer potrebbe averla già creata."
   },
   "messageMenu": {
     "addToChat": "Aggiungi alla chat",
@@ -696,7 +703,8 @@
     "modelAccessDeniedWithProvider": "Il tuo account {{provider}} non ha accesso a questo modello. Cambia modello o verifica l'accesso al modello.",
     "providerQuotaExhausted": "Quota o saldo insufficienti sul tuo account presso il fornitore del modello. Controlla il tuo account presso il fornitore.",
     "providerQuotaExhaustedWithProvider": "Il tuo account {{provider}} ha una quota o un saldo insufficiente. Controlla il tuo account.",
-    "usageLimitReachedWithProvider": "Il tuo account {{provider}} ha raggiunto il limite di utilizzo"
+    "usageLimitReachedWithProvider": "Il tuo account {{provider}} ha raggiunto il limite di utilizzo",
+    "contextOverflow": "Questa richiesta supera il limite di contesto del modello. Avvia una nuova attività indicando il tuo obiettivo e i dettagli necessari per continuare. Se il testo inserito o gli allegati sono di grandi dimensioni, suddividili in parti più piccole."
   },
   "row": {
     "markRead": "Segna come letto",

@@ -588,7 +588,12 @@
     "sourceShort_local": "Cartella locale",
     "sourceHint_local": "Inserisci un nome per creare una cartella o scegline una esistente.",
     "chooseExistingFolder": "Scegli una cartella esistente",
-    "changeMainDirectory": "Cambia"
+    "changeMainDirectory": "Cambia",
+    "folderExists": "La cartella esiste già",
+    "pathOccupied": "Nome già in uso",
+    "useExistingFolder": "Usa la cartella esistente",
+    "createNamedFolder": "Crea {{name}}",
+    "checkLocationFailed": "Impossibile verificare il nome della cartella. Riprova."
   },
   "navigation": {
     "unavailable": "Impossibile aprire le Impostazioni sul computer di destinazione. Verifica che sia online e consenta il controllo remoto; aggiorna Cindy se è una versione precedente."
@@ -601,5 +606,35 @@
     "grantCamera": "Consenti l'accesso alla fotocamera",
     "openSettings": "Apri Impostazioni",
     "wrongCode": "Questo non è un codice di accesso a Cindy"
+  },
+  "voice": {
+    "sectionTitle": "Voce",
+    "label": "Conversazione e riconoscimento vocale",
+    "screenTitle": "Voce",
+    "entryHint": "Gestisci la modalità vocale globale, i modelli e le voci, oltre al dizionario vocale personale e al filtro dell'impronta vocale.",
+    "openAccessibility": "Apri le Impostazioni vocali",
+    "hostSection": "Computer sincronizzato",
+    "hostHint": "Le Impostazioni della conversazione vocale vengono salvate sul computer selezionato e mantenute sincronizzate.",
+    "hostOnline": "Online",
+    "hostOffline": "Offline",
+    "noOnlineHost": "Al momento nessun computer è online. Riconnettiti per configurare i modelli vocali e le voci.",
+    "conversationModeTitle": "Modalità di conversazione predefinita",
+    "conversationModeHint": "La voce in tempo reale offre la latenza più bassa; la sintesi vocale usa il modello di chat dell'attività con riproduzione TTS.",
+    "realtimeModelTitle": "Modello vocale in tempo reale",
+    "speechModelTitle": "Modello di sintesi vocale",
+    "speechModelHint": "Usato per le chiamate con sintesi vocale e la lettura ad alta voce sul desktop.",
+    "speedTitle": "Velocità di riproduzione",
+    "sentencePlayback": "Riproduzione frase per frase",
+    "sentencePlaybackHint": "Inizia a leggere ogni frase appena completata per ridurre l'attesa.",
+    "callPromptsTitle": "Avvisi di chiamata",
+    "callPromptsHint": "Riproduce un breve segnale sonoro all'inizio della registrazione, seguito da un breve saluto vocale per farti sapere che puoi parlare. Sui telefoni con VoiceOver o TalkBack attivi, il saluto vocale viene sospeso automaticamente.",
+    "interactionSound": "Segnali sonori",
+    "openingGreeting": "Saluto iniziale",
+    "secondaryModeHint": "Puoi configurare un modello e una voce di riserva per l'altra modalità.",
+    "configureSpeechFallback": "Configura la sintesi vocale di riserva",
+    "configureRealtimeFallback": "Configura la voce in tempo reale di riserva",
+    "restoreDefaults": "Ripristina le Impostazioni vocali predefinite",
+    "sharedSectionTitle": "Riconoscimento condiviso",
+    "sharedSectionHint": "Il dizionario vocale personale e il filtro dell'impronta vocale si applicano sia alla conversazione vocale sia all'input vocale."
   }
 }

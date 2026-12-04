@@ -103,7 +103,6 @@
     "missingRefinerTargetProvider": "La rielaborazione vocale non è disponibile. Accedi di nuovo a {{appName}} e riprova.",
     "emptyTranscript": "Il riconoscimento vocale non ha restituito alcun testo. Registra di nuovo.",
     "speakerFiltered": "Voce di un'altra persona ignorata",
-    "undoRefinement": "Ripristina l'originale",
     "connectionInterrupted": "La connessione vocale è stata interrotta. Controlla la rete e riprova.",
     "recognitionStalled": "Il riconoscimento vocale ha smesso di restituire risultati. Riprova.",
     "transcriptKept": "{{message}} Il testo riconosciuto finora è stato conservato — puoi modificarlo direttamente.",

@@ -179,7 +179,9 @@
       "autoBalance": "Gestisce il carico quando le altre fonti hanno poca disponibilità o sono occupate",
       "autoBalanceQuota": "Bilanciato in base alla quota disponibile e al carico ({{left}}% di quota residua)",
       "lessBusy": "Le altre fonti stanno eseguendo attività, quindi questa fonte inattiva ha la precedenza",
-      "paygFallback": "Gli abbonamenti e le fonti condivise non sono disponibili, si passa al pagamento a consumo"
+      "paygFallback": "Gli abbonamenti e le fonti condivise non sono disponibili, si passa al pagamento a consumo",
+      "secondaryFallback": "Le fonti primarie non sono disponibili o hanno risorse limitate, utilizzo della fonte di riserva",
+      "tierFallback": "Le fonti primarie e di riserva non sono disponibili, utilizzo della fonte alternativa"
     },
     "picker": {
       "switched": "“{{name}}” ha cambiato il modello di questa attività in {{model}}",
@@ -191,8 +193,9 @@
       "detached": "Scollegato dall’instradamento intelligente. Il modello attuale viene mantenuto.",
       "autoTab": "Automatico",
       "routeDefault": "Predefinito dell'instradamento",
-      "taskEffortHint": "Si applica solo a questa attività; il modello predefinito dell’instradamento “{{name}}” resta invariato",
-      "draftEffortHint": "Si applica solo a questa nuova attività; il modello predefinito dell’instradamento “{{name}}” resta invariato"
+      "taskEffortHint": "Solo questa attività",
+      "draftEffortHint": "Solo questa attività",
+      "customEffort": "Personalizzato"
     },
     "anotherDevice": "Un altro computer",
     "sourceRouteTitle_one": "{{name}} · Instradamento intelligente ({{count}} fonte)",

@@ -1099,7 +1099,12 @@
     "bots": "Bot di messaggistica",
     "botsNote": "Dopo l'importazione, questi bot si arrestano in {{source}} e l'amico ne assume la gestione.",
     "sourceDisabled": "Già disattivato",
-    "botOwner": "ID proprietario {{id}}"
+    "botOwner": "ID proprietario {{id}}",
+    "grokBotExportInvalid": "Impossibile leggere un'esportazione valida di Grok Bot. Copia la risposta JSON completa del Bot o scegli un file di esportazione (.json / .zip).",
+    "grokBotExportSecrets": "Questa esportazione sembra contenere segreti o token ed è stata bloccata. Rimuovi i valori sensibili ed esporta di nuovo.",
+    "grokBotReviewNote": "I ricordi e le automazioni non selezionati non verranno salvati alla cieca: il tuo nuovo amico ti aiuterà a rivederne e adattarne il contesto in chat.",
+    "grokBotPausedNote": "Le automazioni importate direttamente sono inizialmente in pausa. Disattiva quelle originali in Grok Bot prima di attivarle qui.",
+    "loading": "Verifica degli Agent installati…"
   },
   "glance": {
     "open": "{{name}} a colpo d'occhio",
