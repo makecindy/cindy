@@ -49,4 +49,4 @@ export type BranchSyncReply = BranchSyncResult | { pending: true; operationId: s
 
 export const BRANCH_SYNC_ERROR_PREFIX = 'branch-sync:';
 export type BranchSyncFailureReason =
-  'git' | 'timeout' | 'auth' | 'network' | 'missing' | 'busy' | 'changed';
+  'git' | 'unsupportedGit' | 'timeout' | 'auth' | 'network' | 'missing' | 'busy' | 'changed';

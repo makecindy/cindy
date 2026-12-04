@@ -82,6 +82,15 @@ export class GitExecError extends Error {
   }
 }
 
+// The worktree readers use LC_ALL=C. Match Git's diagnostic and arguments,
+// since its usage text also mentions lock and is not evidence of contention.
+export function isUnsupportedWorktreeListOption(error: GitExecError): boolean {
+  return error.exitCode === 129 &&
+    error.args[0] === 'worktree' && error.args[1] === 'list' &&
+    error.args.includes('--porcelain') && error.args.includes('-z') &&
+    /^error: (?:unknown switch|unknown option) [`'"](?:-)?z['"`][ \t]*\r?$/m.test(error.stderr);
+}
+
 export interface GitExecOpts {
   /** Keep automatic Git maintenance from running as part of managed checkout. */
   disableAutoMaintenance?: boolean;
