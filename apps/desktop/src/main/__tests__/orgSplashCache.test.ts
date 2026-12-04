@@ -373,6 +373,51 @@ describe('orgSplashCache (Desktop)', () => {
     }
   });
 
+  /*
+   * 测试价值
+   * - 生产入口与可观察结果：readOrgSplashMediaFile 拒绝文件身份不一致的读取。
+   * - Bug／规则依据：PR #15452 评审及工程约定 §3.4 的 64 位文件身份精度要求。
+   * - 现有覆盖缺口：普通文件身份和符号链接用例未覆盖大文件 ID 的精度。
+   * - 最小失败输入：路径和句柄返回两个不同但会被 Number 舍入为同一值的文件 ID。
+   * - tier：unit，仅模拟文件系统返回的身份，仍调用真实读取入口。
+   */
+  it('distinguishes file identities above the Number safe-integer range', async () => {
+    await syncDesktopOrgSplashCache({
+      userDataPath: tmpDir,
+      membership: makeOrgMembership(),
+      fetchImpl: vi.fn(async () => new Response(PNG_BYTES)),
+    });
+    const url = readActiveDesktopOrgSplashSync(tmpDir)!.lightSrc!;
+    const target = path.join(fs.realpathSync(tmpDir), ORG_SPLASH_CACHE_DIR, parseOrgSplashMediaUrl(url)!.filename);
+    const lstat = fs.promises.lstat.bind(fs.promises);
+    const open = fs.promises.open.bind(fs.promises);
+    const pathIno = 2n ** 53n;
+    const handleIno = pathIno + 1n;
+    const statSpy = vi.spyOn(fs.promises, 'lstat').mockImplementation(async (candidate, opts) => {
+      const stat = await lstat(candidate, opts);
+      if (candidate === target) stat.ino = typeof stat.ino === 'bigint' ? pathIno : Number(pathIno);
+      return stat;
+    });
+    const openSpy = vi.spyOn(fs.promises, 'open').mockImplementation(async (candidate, flags, mode) => {
+      const handle = await open(candidate, flags, mode);
+      if (candidate === target) {
+        const statHandle = handle.stat.bind(handle);
+        vi.spyOn(handle, 'stat').mockImplementation(async (opts) => {
+          const stat = await statHandle(opts);
+          stat.ino = typeof stat.ino === 'bigint' ? handleIno : Number(handleIno);
+          return stat;
+        });
+      }
+      return handle;
+    });
+    try {
+      await expect(readOrgSplashMediaFile(tmpDir, url)).rejects.toThrow('media changed while opening');
+    } finally {
+      openSpy.mockRestore();
+      statSpy.mockRestore();
+    }
+  });
+
   it.each(['dir', 'file'] as const)(
     'rejects internal %s symlink without reading, overwriting, or deleting external bytes',
     async (level) => {

@@ -36,16 +36,12 @@ function noFollowReadFlags(): number {
   return fs.constants.O_RDONLY | (process.platform === 'win32' ? 0 : (fs.constants.O_NOFOLLOW ?? 0));
 }
 
-function isZeroDev(value: number | bigint): boolean {
-  return typeof value === 'bigint' ? value === 0n : value === 0;
-}
-
-function sameFileIdentity(left: fs.Stats, right: fs.Stats, platform = process.platform): boolean {
+function sameFileIdentity(left: fs.BigIntStats, right: fs.BigIntStats): boolean {
   if (left.ino !== right.ino) return false;
   if (left.dev === right.dev) return true;
   // Windows path-based stat can report dev=0 while fd-based stat reports a
   // real volume serial; treat either-side 0 as unknown device (matches blobStore).
-  return platform === 'win32' && (isZeroDev(left.dev) || isZeroDev(right.dev));
+  return process.platform === 'win32' && (left.dev === 0n || right.dev === 0n);
 }
 
 function assertRegularDirStats(st: fs.Stats, label: string): void {
@@ -186,10 +182,10 @@ function readManifestSync(userDataPath: string): PersistedDesktopOrgSplashManife
   try {
     const physicalUserData = resolvePhysicalUserDataSync(userDataPath);
     const mPath = ensureContainedChildPath(physicalUserData, ORG_SPLASH_MANIFEST_FILE, 'org-splash manifest');
-    const pathStat = fs.lstatSync(mPath);
+    const pathStat = fs.lstatSync(mPath, { bigint: true });
     if (pathStat.isSymbolicLink() || !pathStat.isFile()) return null;
     fd = fs.openSync(mPath, noFollowReadFlags());
-    const fdStat = fs.fstatSync(fd);
+    const fdStat = fs.fstatSync(fd, { bigint: true });
     if (!fdStat.isFile() || !sameFileIdentity(pathStat, fdStat)) return null;
     const raw = fs.readFileSync(fd, 'utf-8');
     const parsed = JSON.parse(raw) as Partial<PersistedDesktopOrgSplashManifest>;
@@ -302,7 +298,7 @@ export async function readOrgSplashMediaFile(
   const cacheDir = ensureContainedChildPath(physicalUserData, ORG_SPLASH_CACHE_DIR, 'org-splash cache dir');
   await assertRegularDir(cacheDir, 'org-splash cache dir');
   const fullPath = ensureContainedChildPath(cacheDir, parsed.filename, 'org-splash file');
-  const before = await fs.promises.lstat(fullPath);
+  const before = await fs.promises.lstat(fullPath, { bigint: true });
   if (before.isSymbolicLink()) {
     throw Object.assign(new Error('cindy-media: org-splash file is a symlink'), { code: 'ELOOP' });
   }
@@ -319,9 +315,9 @@ export async function readOrgSplashMediaFile(
     throw err;
   }
   try {
-    const opened = await handle.stat();
+    const opened = await handle.stat({ bigint: true });
     await assertRegularDir(cacheDir, 'org-splash cache dir');
-    const after = await fs.promises.lstat(fullPath);
+    const after = await fs.promises.lstat(fullPath, { bigint: true });
     if (
       !opened.isFile()
       || after.isSymbolicLink()
@@ -331,7 +327,7 @@ export async function readOrgSplashMediaFile(
     ) {
       throw new Error('cindy-media: org-splash media changed while opening');
     }
-    if (opened.size > ORG_SPLASH_MAX_BYTES) {
+    if (opened.size > BigInt(ORG_SPLASH_MAX_BYTES)) {
       throw new Error('cindy-media: org-splash file exceeds size limit');
     }
     const buffer = await handle.readFile();
