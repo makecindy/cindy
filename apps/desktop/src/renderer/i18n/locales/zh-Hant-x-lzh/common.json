@@ -1857,7 +1857,7 @@
       "usage": "耗用史",
       "personalization": "個性",
       "apiKeys": "工具金鑰",
-      "voiceInput": "聲入",
+      "voiceInput": "聲語",
       "shortcuts": "快捷鍵",
       "agentIsland": "動態島",
       "import": "差事匯入",
@@ -1900,7 +1900,7 @@
       "linkOpen": "啟連結",
       "streamFade": "應答之態",
       "compatMode": "小訣",
-      "voiceInput": "聲入",
+      "voiceInput": "聲語",
       "import": "差事匯入",
       "providers": "模型供方",
       "remote": "遠方之機",
@@ -3138,8 +3138,8 @@
       "hideKey": "隱金鑰"
     },
     "voiceInput": {
-      "title": "語音輸入",
-      "description": "設識別語言、麥克風、快捷鍵、語音潤色，及語音輸入時靜音。",
+      "title": "聲語",
+      "description": "設全域語音對談、共參辨識（麥克風、語言、聲紋、詞典）及語音聽寫所好。",
       "saveFailed": "語音輸入之設未能存：{{message}}",
       "sections": {
         "serviceSource": "服務之源",
@@ -3148,7 +3148,11 @@
         "preferences": "所好",
         "usageData": "耗用",
         "speakerFilter": "聲紋濾別",
-        "offlineAsr": "離線辨識"
+        "offlineAsr": "離線辨識",
+        "conversation": "語音對談",
+        "shared": "共參辨識與音訊",
+        "dictionary": "私家語音詞典",
+        "dictation": "語音聽寫"
       },
       "serviceSource": {
         "label": "語音服務",
@@ -3303,7 +3307,7 @@
       },
       "interactionSound": {
         "label": "互動示音",
-        "hint": "語音輸入始末時，奏短提示音。",
+        "hint": "語音輸入始末，及通話啟始、斷絕與復通時，奏短提示音。",
         "ariaLabel": "啟閉互動示音"
       },
       "fastActivation": {
@@ -3332,7 +3336,7 @@
         },
         "dictionary": {
           "label": "自定詞典",
-          "hint": "錄常用人名、產品名、術語或易誤識之詞，潤色時優先參酌。",
+          "hint": "錄常用人名、產品名、術語或易誤識之詞，語音對談與聽寫潤飾皆優先參酌。",
           "ariaLabel": "自定詞典",
           "autoLearning": {
             "label": "自學",
@@ -3565,6 +3569,41 @@
             "unavailable": "暫不能得辨識模型，稍後再試。"
           }
         }
+      },
+      "conversation": {
+        "caption": "通用於諸般常事之語音模式與訊息朗讀；夥伴常隨此處，亦得別定對談之法或音色。",
+        "mode": {
+          "label": "常例對談之法",
+          "hint": "即時語音雙工低延直通；語音合成則承本事之模型配 TTS 朗讀。",
+          "realtime": "即時語音",
+          "speech": "語音合成"
+        },
+        "realtimeModel": {
+          "label": "即時語音模型",
+          "hint": "供雙工即時語音對談之用。"
+        },
+        "speechModel": {
+          "label": "語音合成模型",
+          "hint": "供語音合成對談與訊息朗讀之用。"
+        },
+        "voice": {
+          "label": "常例音色",
+          "hint": "選單之中即可試聽其聲。"
+        },
+        "sentencePlayback": {
+          "label": "語音合成逐句朗讀"
+        },
+        "openingGreeting": {
+          "label": "開場問候",
+          "hint": "入場示音既畢，由 AI 致簡短開場問候，示已就緒可言。"
+        },
+        "byok": {
+          "label": "理模型供應商（BYOK）"
+        },
+        "secondarySpeechTitle": "備用：語音合成與訊息朗讀",
+        "secondarySpeechHint": "供訊息朗讀及別擇語音合成之夥伴用。",
+        "secondaryRealtimeTitle": "備用：即時語音模型與音色",
+        "secondaryRealtimeHint": "供別擇即時語音之夥伴用。"
       }
     },
     "sessionImport": {
@@ -14328,11 +14367,15 @@
         "add": "增即時聲模型",
         "off": "用語音合成",
         "proTitle": "即時語音·上階",
-        "proCostHint": "上階之選，聽辨解意尤精，資費高於常階，悉按實耗自計。",
+        "standardCostHint": "常階應答迅捷而費省，通常約每分鐘 {{price}}（按實際 token 用量計費，隨對話疏密與時長浮動）。",
+        "proCostHint": "上階（Pro）聽辨解意尤精，通常約每分鐘 {{price}}（按實際 token 用量計費，單價高於常階，隨對話疏密與時長浮動）。",
+        "standardOptionHint": "通常約每分鐘 {{price}} · 常階，應答迅捷、按實耗計費",
+        "proOptionHint": "通常約每分鐘 {{price}} · 上階，聽辨解意尤精、按實耗計費",
         "byokHint": "亦許自備 OpenAI、阿里雲百煉、智譜 GLM 及諸相容驛站之密鑰。",
         "manageByok": "自備密鑰"
       },
       "openConversation": "啟言談",
+      "dragFloatingBar": "曳以移位，再擊復原",
       "inCallWith": "正與 {{name}} 通話",
       "showDetails": "展通話錄",
       "hideDetails": "收通話錄",
@@ -14352,6 +14395,9 @@
       },
       "settingsTitle": "聲",
       "openSettings": "語音規制",
+      "expand": "展",
+      "collapse": "收",
+      "tapForMoreHint": "點此覽通語錄並調設定",
       "startConversation": "始語音言談",
       "settingsHint": "以合成語音通話，則通話與誦讀消息同用下列模型及音色。",
       "previewNeedsChat": "與同伴始言談後方可試聽。",
@@ -14448,6 +14494,20 @@
       "callHistoryTitle": "聲通",
       "you": "君",
       "companion": "同伴",
+      "companionOverride": {
+        "globalSummaryTitle": "今全域語音之設",
+        "globalUnconfigured": "未設可用語音模型",
+        "openGlobalSettings": "修全域語音之設",
+        "modeLabel": "對談之法",
+        "modeHint": "常隨全域；若欲此夥伴獨用即時語音或語音合成，可於此別定。",
+        "followGlobalMode": "隨全域（{{mode}}）",
+        "voiceLabel": "夥伴音色",
+        "followGlobalVoice": "隨全域（{{voice}}）",
+        "voiceFallbackNotice": "前所存自訂音色與今全域模型不合，已復歸全域音色，君可另擇之。",
+        "modeModelUnavailable": "此對談之法未設可用模型，請先赴全域語音設之。",
+        "resetToGlobal": "復歸隨全域",
+        "footerHint": "此處唯存此夥伴之對談法與音色別定；模型、語速與逐句朗讀皆統於「設定 → 聲語」。"
+      },
       "callInProgress": "方通話",
       "callSendFailed": "遣送未成，原話已留。",
       "handoff": {
@@ -14460,7 +14520,15 @@
       "taskFromCall": "通話所生之事",
       "viewTaskProgress": "覽進度",
       "liveDraft": "方辨識",
-      "questionDraft": "待確認"
+      "questionDraft": "待確認",
+      "refreshModels": "重新整理語音模型",
+      "protocols": {
+        "openai": "OpenAI 語音合成",
+        "elevenlabs": "ElevenLabs",
+        "minimax": "MiniMax",
+        "qwen-tts": "Qwen3-TTS",
+        "dashscope-tts": "DashScope 語音合成"
+      }
     },
     "dmThread": {
       "newReply": "有新答",

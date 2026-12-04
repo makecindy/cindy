@@ -2152,6 +2152,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
     realtimeCustomVoices: (route, id) => ipcRenderer.invoke('voice-conversation:realtime-custom-voices', route, id),
     cancelRealtimeCustomVoices: (id) => ipcRenderer.invoke('voice-conversation:cancel-realtime-custom-voices', id),
     realtimeModels: () => ipcRenderer.invoke('voice-conversation:realtime-models'),
+    globalPreference: () => ipcRenderer.invoke('voice-conversation:global-preference'),
+    setGlobalMode: (mode) => ipcRenderer.invoke('voice-conversation:set-global-mode', mode),
+    setGlobalRealtimePreference: (selection) => ipcRenderer.invoke('voice-conversation:set-global-realtime', selection),
+    setGlobalSpeechPreference: (selection, sentencePlayback) =>
+      ipcRenderer.invoke('voice-conversation:set-global-speech', selection, sentencePlayback),
+    setGlobalOpeningGreeting: (enabled) =>
+      ipcRenderer.invoke('voice-conversation:set-global-opening-greeting', enabled),
+    playOpeningGreeting: (callId) =>
+      ipcRenderer.invoke('voice-conversation:play-opening-greeting', callId),
+    setCompanionOverride: (botId, override) =>
+      ipcRenderer.invoke('voice-conversation:set-companion-override', botId, override),
+    effectiveConfig: (botId) => ipcRenderer.invoke('voice-conversation:effective-config', botId),
     setRealtimePreference: (botId, selection) => ipcRenderer.invoke('voice-conversation:set-realtime-preference', botId, selection),
     setRealtimeQuestion: (callId, pending) => ipcRenderer.invoke('voice-conversation:realtime-question', callId, pending),
     promoteTurn: (callId, inputId) => ipcRenderer.invoke("voice-conversation:promote-turn", callId, inputId),
@@ -2191,6 +2203,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.on('voice-conversation:event', listener);
       return () => ipcRenderer.removeListener('voice-conversation:event', listener);
     },
+    runVoiceConductorBenchmark: (input) => ipcRenderer.invoke('voice-conversation:benchmark-run', input),
   } satisfies VoiceConversationApi,
   voiceInput: {
     supportsGlobalShortcut: readVoiceGlobalShortcutSupportedFromArgv(
