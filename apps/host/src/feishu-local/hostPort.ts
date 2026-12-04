@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { createNodeFeishuLocalPort } from '@cindy/mcps/feishu-local';
 import type {
@@ -26,6 +27,7 @@ interface HostPortOptions {
   t?(key: string): string;
   createStore?: typeof createCredentialStore;
   spawnFn?: NodeFeishuLocalPortOptions['spawnFn'];
+  platform?: string;
 }
 
 interface BoundCredentialAdapter {
@@ -110,12 +112,20 @@ export function createFeishuLocalHostPort(options: HostPortOptions): FeishuLocal
 
   let setupAdapter: ((input: FeishuLocalSetupInput) => Promise<SetupResult>) | undefined;
   const port = createNodeFeishuLocalPort({
+    ...(options.platform ? { platform: options.platform } : {}),
     homeDir,
     profileDir: options.profileDir,
     deviceId: () => options.deviceId?.() ?? 'node-host',
     credentials,
     managedBinaryPath: path.join(options.profileDir, 'managed-tools', 'lark-cli', 'current', process.platform === 'win32' ? 'lark-cli.exe' : 'lark-cli'),
     ...(options.spawnFn ? { spawnFn: options.spawnFn } : {}),
+    nodeLauncher: (entrypoint, argv, env, cwd) => (options.spawnFn ?? spawn)(process.execPath, [entrypoint, ...argv], {
+      cwd,
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      shell: false,
+      windowsHide: true,
+    }) as unknown as ReturnType<NonNullable<NodeFeishuLocalPortOptions['nodeLauncher']>>,
     resolveManagedImage: async (imageRef) => {
       try {
         const resolved = resolveImageUrl(imageRef);

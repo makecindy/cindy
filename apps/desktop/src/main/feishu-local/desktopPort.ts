@@ -13,6 +13,7 @@ import {
 import { getSelfDeviceId } from '../device-link/index.js';
 import { resolveGhostAttachmentUrl } from '../mcp-integrations/ghostAttachmentResolve.js';
 import { getBotAuthorizationService } from '../maker-ipc/botAuthorizationService.js';
+import { launchFeishuLocalNodeWithUtilityProcess } from './utilityNodeLauncher.desktop.js';
 
 let singleton: FeishuLocalHostPort | null = null;
 const CREDENTIAL_KEY = 'feishu_local_cli_profile_v1';
@@ -97,6 +98,7 @@ export function getFeishuLocalDesktopPort(): FeishuLocalHostPort {
     deviceId: () => getSelfDeviceId() ?? 'desktop-local',
     credentials: { read: readCredential, write: writeCredential, bind: bindCredential },
     managedBinaryPath: path.join(profileDir, 'managed-tools', 'lark-cli', 'current', process.platform === 'win32' ? 'lark-cli.exe' : 'lark-cli'),
+    nodeLauncher: launchFeishuLocalNodeWithUtilityProcess,
     resolveManagedImage: async (imageRef) => {
       try {
         const resolved = resolveGhostAttachmentUrl(imageRef);
