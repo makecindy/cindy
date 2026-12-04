@@ -93,6 +93,7 @@ import {
 } from '@/update/manualUpdateCheck';
 import { runSelfHostedOtaRequest } from '@/update/otaRequestCoordinator';
 import { useBundleUpdatePrompt } from '@/update/useBundleUpdatePrompt';
+import { useTestFlightUpdatePrompt } from '@/update/useTestFlightUpdatePrompt';
 import { useUpdateChannelGate } from '@/update/useUpdateChannelGate';
 import { useBetaChannel } from '@/update/useBetaChannel';
 import { MobileChoicePickerList } from '@/session/MobileChoicePickerList';
@@ -239,6 +240,10 @@ export default function SettingsScreen() {
     auto: false,
     channel: updateChannel.channel,
   });
+  const {
+    enabled: tfUpdateCheckEnabled,
+    checkNow: checkTestFlightUpdate,
+  } = useTestFlightUpdatePrompt({ auto: false });
   const playManagedUpdates = Platform.OS === 'android' && isGooglePlayInstallation();
   const bundleCheckEnabled = shouldCheckBundleUpdate({
     isSelfHosted: IS_OTA_SELFHOST,
@@ -246,7 +251,7 @@ export default function SettingsScreen() {
     isTestFlightBuild: IS_TESTFLIGHT_BUILD,
     isGooglePlayInstallation: playManagedUpdates,
   });
-  const updateCheckEnabled = bundleCheckEnabled || updatesEnabled;
+  const updateCheckEnabled = bundleCheckEnabled || tfUpdateCheckEnabled || updatesEnabled;
   // 保存未翻译的结果，语言切换触发重渲染时用当前 t() 重新生成提示。
   const updateMessage = useMemo(
     () => updateOutcome && manualUpdateCheckMessage(updateOutcome, {
@@ -374,7 +379,11 @@ export default function SettingsScreen() {
     setUpdateOutcome(null);
     try {
       const outcome = await runManualUpdateCheck({
-        checkBundleUpdate: bundleCheckEnabled ? checkBundleUpdate : undefined,
+        checkBundleUpdate: bundleCheckEnabled
+          ? checkBundleUpdate
+          : tfUpdateCheckEnabled
+            ? checkTestFlightUpdate
+            : undefined,
         otaEnabled: updatesEnabled,
         // 自建线由事务协调器覆盖共享 UUID，因此不再借用 analytics consent；EAS /
         // TestFlight 仍保留原同意闸门，TapDB 的 consent 状态也完全不在这里修改。
@@ -415,8 +424,10 @@ export default function SettingsScreen() {
   }, [
     bundleCheckEnabled,
     checkBundleUpdate,
+    checkTestFlightUpdate,
     currentlyRunning.isEmergencyLaunch,
     t,
+    tfUpdateCheckEnabled,
     updateChannel.channel,
     updateCheckEnabled,
     updatesEnabled,

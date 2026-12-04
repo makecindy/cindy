@@ -99,6 +99,7 @@ import {
 } from '@/update/forcedUpdateStore';
 import { useForcedUpdateRecheck } from '@/update/useForcedUpdateRecheck';
 import { useResumeUpdateCheck } from '@/update/useResumeUpdateCheck';
+import { useTestFlightUpdatePrompt } from '@/update/useTestFlightUpdatePrompt';
 import {
   markStartupOtaLaunchSuccess,
   useStartupOtaGate,
@@ -492,6 +493,9 @@ function RootAfterUpdateChannel({ channel }: { channel: UpdateChannel }) {
   // 自建变体:后台切回前台时静默补一次检查(OTA 静默 fetch 不 reload、整包仅强更提示)。
   // TestFlight 保留 OTA、跳过整包分支；非自建为 no-op。见 useResumeUpdateCheck。
   useResumeUpdateCheck(channel);
+  // 专用 0.999.0 TestFlight 外测包: 检查独立 tf-release.json 并在有新 build 时引导跳官方 TestFlight。
+  // 正式包(含苹果审核沙盒)、自建包与 Android 均为严格 no-op(0 请求、0 监听)。
+  useTestFlightUpdatePrompt({ auto: true, enabled: otaReady });
   // 热更门未就绪(自建变体冷启动正在 check/fetch/reload)时不挂载业务树,避免闪旧 UI;
   // 期间根部常驻 splash 覆盖层在上面顶着,这里返回 null 即可。
   if (!otaReady) {
