@@ -1640,6 +1640,7 @@ function scheduleDesktopOrgSplashSync(
   void syncDesktopOrgSplashCache({
     userDataPath,
     membership,
+    fetchImpl: (input, init) => desktopAuthFetch(input, { ...init, credentials: 'omit' }),
   });
 }
 

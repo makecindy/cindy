@@ -152,7 +152,8 @@ function getDefaultFsAdapter(): MobileOrgSplashFsAdapter | null {
         exists: boolean;
         uri: string;
         textSync(): string;
-        write(content: string | Uint8Array): void;
+        write(content: Uint8Array): Promise<void>;
+        writeSync(content: string): void;
         delete(): void;
       };
       Paths: { document: unknown };
@@ -191,11 +192,13 @@ function getDefaultFsAdapter(): MobileOrgSplashFsAdapter | null {
       },
       async writeText(filename, text) {
         ensureDir();
-        fileOf(filename).write(text);
+        // Publish within the current sync generation, without yielding to
+        // logout or an account switch during the manifest write.
+        fileOf(filename).writeSync(text);
       },
       async writeBytes(filename, bytes) {
         ensureDir();
-        fileOf(filename).write(bytes);
+        await fileOf(filename).write(bytes);
       },
       deleteFile(filename) {
         try {
