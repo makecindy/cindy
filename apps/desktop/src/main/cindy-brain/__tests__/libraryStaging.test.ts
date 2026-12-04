@@ -766,6 +766,59 @@ describe('LibraryStagingStore 故障恢复', () => {
     }
   });
 
+  it('win32 release 原件已删除后账本落盘退避期间 staging 根被换成库外链接时，停止续删，不删库外同名元数据', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    const root = path.join(tmp, 'win32-release-root-swap', ghostId);
+    const store = makeStore(root);
+    const { stagingId, commit } = await commitOne(store);
+    // 库外放一份同结构的任务元数据：staging 根被换成指向它的链接后，按新根续删会删到这里。
+    const outside = path.join(tmp, 'outside-staging-root');
+    const outsideTask = path.join(outside, 'tasks', stagingId);
+    await fs.promises.mkdir(outsideTask, { recursive: true });
+    for (const name of ['manifest.json', 'intent.json', 'tombstone.json']) {
+      await fs.promises.writeFile(path.join(outsideTask, name), `outside-${name}`);
+    }
+    let ledgerLocked = false;
+    const realUnlink = fs.promises.unlink.bind(fs.promises);
+    const unlinkSpy = vi.spyOn(fs.promises, 'unlink').mockImplementation(async (target) => {
+      await realUnlink(target);
+      if (String(target) === blobAbs(root, stagingId)) {
+        // 让这次删除恰好触发每 32 次一落盘的账本写入。
+        (store as unknown as { vault: { usage: { mutations: number } } }).vault.usage.mutations = 31;
+      }
+    });
+    const realRename = fs.promises.rename.bind(fs.promises);
+    const renameSpy = vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+      if (!ledgerLocked && path.basename(String(to)) === 'usage.json' && !fs.existsSync(blobAbs(root, stagingId))) {
+        // 原件删除成功后账本 rename 遇锁；退避期间整个 staging 根被换成库外链接。
+        ledgerLocked = true;
+        await realRename(root, `${root}-old`);
+        await fs.promises.symlink(outside, root, 'junction');
+        throw Object.assign(new Error('usage locked'), { code: 'EPERM' });
+      }
+      await realRename(from, to);
+    });
+    try {
+      const res = await driveFakeRetryTimers(() => store.release({
+        ghostId, stagingId, ack: matchingAck(commit), confirmLibrary: () => null,
+      }));
+      expect(ledgerLocked).toBe(true);
+      expect(res).toMatchObject({ ok: false, errorCode: 'LIBRARY_UNAVAILABLE' });
+      for (const name of ['manifest.json', 'intent.json', 'tombstone.json']) {
+        expect(await fs.promises.readFile(path.join(outsideTask, name), 'utf8')).toBe(`outside-${name}`);
+      }
+      // 原目录里保留释放标记，供下次加载续删。
+      expect(fs.existsSync(path.join(`${root}-old`, 'tasks', stagingId, 'tombstone.json'))).toBe(true);
+    } finally {
+      await store.dispose();
+      unlinkSpy.mockRestore();
+      renameSpy.mockRestore();
+      platform.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it('有效 tombstone+残留 blob/manifest:新 Store 成功清理后立即归还全部 bytes,不得把已删除 leftover 计入 orphan', async () => {
     const root = path.join(tmp, 'tombstone-quota', ghostId);
     const maxTotalBytes = 40;

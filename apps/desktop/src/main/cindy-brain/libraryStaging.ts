@@ -6,6 +6,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { lstat } from 'node:fs/promises';
+import * as path from 'node:path';
 import { isStrictBase64Chars } from '@cindy/maker-shared';
 import type { GhostLibraryErrorReason } from '../../shared/ghost.js';
 import { relocateLibraryMetaOwner } from './libraryBinding.js';
@@ -15,6 +16,7 @@ import {
   DEFAULT_LIBRARY_LIMITS,
   type LibraryVaultDeps,
 } from './libraryVault.js';
+import { captureWin32RetryAnchors } from '../utils/renameWithTransientRetry.js';
 
 export type LibraryStagingErrorCode =
   | 'PATH_INVALID'
@@ -842,6 +844,13 @@ export class LibraryStagingStore {
     stagingId: string,
     confirmLibrary?: () => Promise<LibraryStagingFailure | null>,
   ): Promise<{ failure: LibraryStagingFailure | null; libraryUnconfirmed: boolean }> {
+    // 删原件后的账本落盘可能在 win32 上退避；等待期间 staging 根若被换成库外链接，续删元数据会按新根
+    // 解析、删到库外。先锚定 staging 根到任务目录的目录链，续删每一项前复验。
+    const isTaskChainCurrent = await captureWin32RetryAnchors([
+      this.deps.rootDir,
+      path.join(this.deps.rootDir, 'tasks'),
+      path.join(this.deps.rootDir, 'tasks', stagingId),
+    ]);
     // win32 删原件遇锁会退避重试：每次重试前重新确认 Library 正本，等待期间正本被删或被改时不再删原件。
     const confirmState: { failure: LibraryStagingFailure | null } = { failure: null };
     const blob = await this.vault.delete({
@@ -862,18 +871,27 @@ export class LibraryStagingStore {
     // 复核只在原件删除前有意义：删除成功后账本落盘的退避也会调用同一复核，此时原件已不在，
     // 撤回释放标记会留下没有 blob 的 manifest，故只在删除未成功时按复核失败处理。
     if (confirmState.failure && !blob.ok) return { failure: confirmState.failure, libraryUnconfirmed: true };
-    return { failure: await this.finishReleaseMetadataUnlocked(stagingId, blob), libraryUnconfirmed: false };
+    return {
+      failure: await this.finishReleaseMetadataUnlocked(stagingId, blob, isTaskChainCurrent),
+      libraryUnconfirmed: false,
+    };
   }
 
   private async finishReleaseMetadataUnlocked(
     stagingId: string,
     blob: Awaited<ReturnType<LibraryVault['delete']>>,
+    isTaskChainCurrent: () => Promise<boolean>,
   ): Promise<LibraryStagingFailure | null> {
     if (!blob.ok && blob.errorCode !== 'NOT_FOUND') return vaultFail(blob);
+    // 目录链变了就停止清理、保留释放标记，由下次加载在原目录里续删。
+    const chainChanged = () => fail('LIBRARY_UNAVAILABLE', 'staging 目录在等待期间已变更，已停止清理');
+    if (!(await isTaskChainCurrent())) return chainChanged();
     const manifest = await this.vault.delete({ path: manifestPath(stagingId) });
     if (!manifest.ok && manifest.errorCode !== 'NOT_FOUND') return vaultFail(manifest);
+    if (!(await isTaskChainCurrent())) return chainChanged();
     const intent = await this.vault.delete({ path: intentPath(stagingId) });
     if (!intent.ok && intent.errorCode !== 'NOT_FOUND') return vaultFail(intent);
+    if (!(await isTaskChainCurrent())) return chainChanged();
     await this.vault.delete({ path: tombstonePath(stagingId) }).catch(() => {});
     return null;
   }
