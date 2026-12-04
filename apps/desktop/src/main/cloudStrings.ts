@@ -39,6 +39,11 @@ const CLOUD: Record<SupportedLocale, Bundle> = {
   'zh-TW': zhTWCloud,
 };
 
+/** Single language's common bundle with its cloud copy folded in. common.json keys win. */
+export function withCloudStringsForLocale(locale: SupportedLocale, common: Bundle): Bundle {
+  return mergeCloudStrings(common, CLOUD[locale]);
+}
+
 /** Each language's common bundle with its cloud copy folded in. common.json keys win. */
 export function withCloudStrings(
   resources: Record<SupportedLocale, Bundle>,
@@ -46,7 +51,7 @@ export function withCloudStrings(
   return Object.fromEntries(
     Object.entries(resources).map(([locale, common]) => [
       locale,
-      mergeCloudStrings(common, CLOUD[locale as SupportedLocale]),
+      withCloudStringsForLocale(locale as SupportedLocale, common),
     ]),
   ) as Record<SupportedLocale, Bundle>;
 }

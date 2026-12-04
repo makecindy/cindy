@@ -596,7 +596,12 @@
     "sourceShort_local": "本地文件夹",
     "sourceHint_local": "填写名称自动创建，也可以选择已有文件夹。",
     "chooseExistingFolder": "选择已有文件夹",
-    "changeMainDirectory": "更改"
+    "changeMainDirectory": "更改",
+    "muteNotifications": "消息免打扰",
+    "unmuteNotifications": "允许消息通知",
+    "muteNotificationsHint": "此项目下的任务默认静默：正常完成不发通知、不亮未读绿点，也不进入收件箱「待处理」；出错或需要你确认时仍会照常提醒。",
+    "muteFailed": "无法更新项目免打扰状态，请重试。",
+    "mutedBadge": "已免打扰"
   },
   "navigation": {
     "unavailable": "无法打开目标电脑的设置。请确认电脑在线并已允许远程控制；旧版本请先更新 Cindy。"

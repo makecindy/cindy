@@ -14947,7 +14947,8 @@
         "microphone": "Il microfono si è fermato. Controlla l'autorizzazione e la connessione, poi riprendi.",
         "send": "Questo messaggio non è stato accettato. Il tuo testo è conservato qui sotto.",
         "speech": "Impossibile leggere la risposta ad alta voce. La risposta testuale rimane nella conversazione.",
-        "speechTimeout": "Tempo di attesa per la risposta vocale scaduto"
+        "speechTimeout": "Tempo di attesa per la risposta vocale scaduto",
+        "quota": "Quota o saldo esauriti. Controlla il tuo account presso il fornitore o passa a un altro modello."
       },
       "voiceIdHint": "Inserisci l’ID di una voce disponibile per questo account del fornitore.",
       "speed": "Velocità della voce",
@@ -19825,7 +19826,8 @@
         "compactResumeFirst": "Invia un messaggio per riprendere questa sessione prima di compattarne il contesto.",
         "compactNothing": "Ancora nulla da compattare",
         "sessionBranches": "Rami della sessione",
-        "copySessionLink": "Copia link della sessione"
+        "copySessionLink": "Copia link della sessione",
+        "mutedByProject": "Dal progetto"
       },
       "sessionBranches": {
         "title": "Rami della sessione",
@@ -26324,7 +26326,13 @@
     "pathOccupied": "Nome già in uso",
     "useExistingFolder": "Usa la cartella esistente",
     "createNamedFolder": "Crea {{name}}",
-    "checkLocationFailed": "Impossibile verificare il nome della cartella. Riprova."
+    "checkLocationFailed": "Impossibile verificare il nome della cartella. Riprova.",
+    "muteNotifications": "Disattiva le notifiche",
+    "muteNotificationsHint": "Le attività di questo progetto restano silenziose per impostazione predefinita: quando vengono completate normalmente, non inviano notifiche, non mostrano il pallino dei non letti e non compaiono in In sospeso. Gli errori e le richieste che richiedono il tuo intervento continuano a generare avvisi come al solito.",
+    "mutedToast": "Notifiche disattivate per questo progetto",
+    "unmutedToast": "Notifiche consentite per questo progetto",
+    "muteFailed": "Impossibile aggiornare l'impostazione delle notifiche del progetto. Riprova.",
+    "alreadyMutedByProject": "Le notifiche di questo progetto sono già disattivate. Riattivale nelle Impostazioni del progetto."
   },
   "taskManagement": {
     "scope": "Si applica a questo account solo su questo computer.",

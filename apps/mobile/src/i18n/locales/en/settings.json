@@ -596,7 +596,12 @@
     "sourceShort_local": "Local folder",
     "sourceHint_local": "Enter a name to create a folder, or choose an existing one.",
     "chooseExistingFolder": "Choose existing folder",
-    "changeMainDirectory": "Change"
+    "changeMainDirectory": "Change",
+    "muteNotifications": "Mute notifications",
+    "unmuteNotifications": "Allow notifications",
+    "muteNotificationsHint": "Tasks in this project stay silent by default: normal completions send no notifications, show no unread dot, and stay out of Pending. Errors and requests needing your input still alert as usual.",
+    "muteFailed": "Could not update project notification setting. Try again.",
+    "mutedBadge": "Muted"
   },
   "navigation": {
     "unavailable": "Could not open settings on the target computer. Check that it is online and allows remote control; update Cindy if it is an older version."

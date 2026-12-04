@@ -596,7 +596,12 @@
     "sourceShort_local": "Lokaler Ordner",
     "sourceHint_local": "Einen Namen zum Erstellen eingeben oder einen vorhandenen Ordner wählen.",
     "chooseExistingFolder": "Vorhandenen Ordner wählen",
-    "changeMainDirectory": "Ändern"
+    "changeMainDirectory": "Ändern",
+    "muteNotifications": "Benachrichtigungen stummschalten",
+    "unmuteNotifications": "Benachrichtigungen erlauben",
+    "muteNotificationsHint": "Aufgaben in diesem Projekt bleiben standardmäßig still: normale Abschlüsse senden keine Benachrichtigungen, zeigen keinen ungelesenen Punkt und landen nicht in Ausstehend. Fehler und Rückfragen melden sich wie gewohnt.",
+    "muteFailed": "Projektbenachrichtigungen konnten nicht aktualisiert werden. Bitte erneut versuchen.",
+    "mutedBadge": "Stummgeschaltet"
   },
   "navigation": {
     "unavailable": "Die Einstellungen des Zielcomputers konnten nicht geöffnet werden. Prüfe, ob er online ist und Fernsteuerung erlaubt. Aktualisiere Cindy bei einer älteren Version."

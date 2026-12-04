@@ -14816,6 +14816,7 @@
         "busy": "Suara sedang dipakai panggilan, pembacaan, pratinjau, atau dikte lain. Akhiri dulu lalu coba lagi.",
         "connection": "Koneksi suara terputus. Teks yang belum terkirim tetap disimpan.",
         "microphone": "Mikrofon berhenti. Periksa izin dan koneksi perangkat, lalu lanjutkan.",
+        "quota": "Kuota atau saldo habis. Periksa akun penyedia atau beralih ke model lain.",
         "send": "Pesan ini tidak diterima. Teksnya tetap disimpan.",
         "speech": "Gagal membacakan balasan. Balasan teks tetap ada di obrolan.",
         "speechTimeout": "Respons suara kehabisan waktu"
@@ -19626,7 +19627,8 @@
         "compactResumeFirst": "Kirim pesan dulu untuk melanjutkan sesi sebelum memadatkan konteks.",
         "compactNothing": "Belum ada yang bisa dipadatkan",
         "sessionBranches": "Branch sesi",
-        "copySessionLink": "Salin tautan sesi"
+        "copySessionLink": "Salin tautan sesi",
+        "mutedByProject": "Dari proyek"
       },
       "sessionBranches": {
         "title": "Branch sesi",
@@ -26035,7 +26037,13 @@
     "sourceShort_local": "Folder lokal",
     "sourceHint_local": "Isi nama untuk membuat otomatis, atau pilih folder yang sudah ada.",
     "chooseExistingFolder": "Pilih folder yang ada",
-    "changeMainDirectory": "Ubah"
+    "changeMainDirectory": "Ubah",
+    "muteNotifications": "Bisukan notifikasi",
+    "muteNotificationsHint": "Tugas di proyek ini hening secara default: penyelesaian normal tidak mengirim notifikasi, tidak menampilkan titik belum dibaca, dan tidak masuk ke Tertunda. Kesalahan dan permintaan konfirmasi tetap memberi peringatan seperti biasa.",
+    "mutedToast": "Notifikasi untuk proyek ini dibisukan",
+    "unmutedToast": "Notifikasi untuk proyek ini diizinkan",
+    "muteFailed": "Tidak dapat memperbarui pengaturan notifikasi proyek. Coba lagi.",
+    "alreadyMutedByProject": "Proyek ini sudah dibisukan. Nonaktifkan di Pengaturan Proyek."
   },
   "taskManagement": {
     "scope": "Hanya berlaku untuk tugas akun ini di komputer ini.",

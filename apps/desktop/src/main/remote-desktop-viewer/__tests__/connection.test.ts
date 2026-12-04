@@ -1119,8 +1119,8 @@ describe('device screen view', () => {
       'CREDENTIAL_UNAVAILABLE',
     );
     expect(credentials.run).not.toHaveBeenCalled();
-    // Closing, even for a local lock, never locks the computer showing the device.
-    connection.close(generation, true);
+    // Closing never locks the computer showing the device.
+    connection.close(generation);
     await vi.waitFor(() =>
       expect(request).toHaveBeenLastCalledWith(
         'computer-a',

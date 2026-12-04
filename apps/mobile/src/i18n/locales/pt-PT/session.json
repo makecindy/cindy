@@ -32,7 +32,8 @@
       "failed": "Não foi possível atualizar as ligações de PR"
     },
     "urlPlaceholder": "Ligação de PR do GitHub ou MR do GitLab",
-    "moveUp": "Mover para cima"
+    "moveUp": "Mover para cima",
+    "strip": "PRs associados a esta tarefa"
   },
   "paneResize": {
     "label": "Largura da coluna",

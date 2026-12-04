@@ -14761,6 +14761,7 @@
         "busy": "语音正为他处通话、朗读、试听或听写所占，请毕之再试。",
         "connection": "语音连接中断，未遣之文已留。",
         "microphone": "麦克风已止，请查权柄与设备连接后再续。",
+        "quota": "限额或余资不足，请察供方账户或易他模型。",
         "send": "此讯未获接收，文已留。",
         "speech": "回复朗读未成，文字回复仍留言谈中。",
         "speechTimeout": "声应逾时"
@@ -19539,7 +19540,8 @@
         "compactResumeFirst": "请先遣一讯以续此差事，再压缩上下文。",
         "compactNothing": "无可压缩者",
         "sessionBranches": "差事分支",
-        "copySessionLink": "录差事链接"
+        "copySessionLink": "录差事链接",
+        "mutedByProject": "随业"
       },
       "sessionBranches": {
         "title": "差事分支",
@@ -25921,7 +25923,13 @@
     "sourceShort_local": "本地文件夹",
     "sourceHint_local": "填写名称自动创建，也可以选择已有文件夹。",
     "chooseExistingFolder": "选择已有文件夹",
-    "changeMainDirectory": "更改"
+    "changeMainDirectory": "更改",
+    "muteNotifications": "讯免扰",
+    "muteNotificationsHint": "此业下诸差事悉默：常成不报、不点绿标、不入待理；遇错或待君裁夺则仍告之。",
+    "mutedToast": "已启此业讯免扰",
+    "unmutedToast": "已闭此业讯免扰",
+    "muteFailed": "改此业免扰未成，请重试。",
+    "alreadyMutedByProject": "所属之业已启免扰，请于业设中闭之。"
   },
   "taskManagement": {
     "scope": "仅用於本机当前名籍之差事。",

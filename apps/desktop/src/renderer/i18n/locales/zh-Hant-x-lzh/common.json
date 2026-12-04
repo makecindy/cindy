@@ -14761,6 +14761,7 @@
         "busy": "語音正為他處通話、朗讀、試聽或聽寫所占，請畢之再試。",
         "connection": "語音連線中斷，未遣之文已留。",
         "microphone": "麥克風已止，請查權柄與裝置連線後再續。",
+        "quota": "限額或餘資不足，請察供方帳戶或易他模型。",
         "send": "此訊未獲接收，文已留。",
         "speech": "回覆朗讀未成，文字回覆仍留言談中。",
         "speechTimeout": "聲應逾時"
@@ -19539,7 +19540,8 @@
         "compactResumeFirst": "請先遣一訊以續此差事，再壓縮上下文。",
         "compactNothing": "無可壓縮者",
         "sessionBranches": "差事分支",
-        "copySessionLink": "錄差事連結"
+        "copySessionLink": "錄差事連結",
+        "mutedByProject": "隨業"
       },
       "sessionBranches": {
         "title": "差事分支",
@@ -25921,7 +25923,13 @@
     "sourceShort_local": "本機資料夾",
     "sourceHint_local": "填寫名稱自動建立，也可以選擇現有資料夾。",
     "chooseExistingFolder": "選擇現有資料夾",
-    "changeMainDirectory": "更改"
+    "changeMainDirectory": "更改",
+    "muteNotifications": "訊免擾",
+    "muteNotificationsHint": "此業下諸差事悉默：常成不報、不點綠標、不入待理；遇錯或待君裁奪則仍告之。",
+    "mutedToast": "已啟此業訊免擾",
+    "unmutedToast": "已閉此業訊免擾",
+    "muteFailed": "改此業免擾未成，請重試。",
+    "alreadyMutedByProject": "所屬之業已啟免擾，請於業設中閉之。"
   },
   "taskManagement": {
     "scope": "僅用於本機當前名籍之差事。",

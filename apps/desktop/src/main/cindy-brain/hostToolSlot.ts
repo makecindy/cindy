@@ -16,6 +16,14 @@ export interface PluginHostToolPorts {
   /** A headless host may lack the service entirely rather than be starting it. */
   unavailableRuntimeError?: { errorCode: string; message: string };
   recordCall?(pluginId: string, server: string, tool: string): void;
+  /** Optional host-side pacing for repetitive background idle polling of read-only tools. */
+  paceIdlePoll?(input: {
+    pluginId: string;
+    server: string;
+    tool: string;
+    argsJson: string;
+    current: () => boolean;
+  }): Promise<{ suppressInfoLog?: boolean }>;
   /** Oversized payloads in Host custody; defaults to the process-local store. */
   retainedToolResults?(): ToolResultRetention;
   /** Check whether `pluginId` is still selected for `point` on `sessionId`; defaults to task runtime settings. */
@@ -140,13 +148,19 @@ export async function handlePluginHostToolRequest(id: string, payload: unknown, 
   const ghost = ports.getGhost(id);
   const installDir = ghost?.dir;
   const revision = ghostInstallApprovalToken(ghost?.approval);
+  const isOwnerCurrent = () => {
+    const activeOwner = ports.owner();
+    return activeOwner.dataOwnerId === owner.dataOwnerId && activeOwner.ownerGeneration === owner.ownerGeneration;
+  };
   const installationCurrent = () => {
-    const latest = ports.getGhost(id), activeOwner = ports.owner();
+    const latest = ports.getGhost(id);
     return latest?.enabled === true && latest.approval.state === 'approved' &&
       latest.dir === installDir && ghostInstallApprovalToken(latest.approval) === revision &&
-      activeOwner.dataOwnerId === owner.dataOwnerId && activeOwner.ownerGeneration === owner.ownerGeneration;
+      isOwnerCurrent();
   };
   const current = () => pageCurrent() && installationCurrent();
+  // Pure in-memory liveness check for sleep cancellation (zero getGhost disk I/O during 250ms ticks).
+  const sleepCurrent = () => pageCurrent() && isOwnerCurrent();
   if (!ghost || !current()) return fail('PERMISSION_DENIED');
   if (server === LIFECYCLE_SERVER) return readRetainedOriginal(id, ghost, tool, args, ports, current);
   const serviceGroup = SERVICE_GROUPS[server];
@@ -166,6 +180,10 @@ export async function handlePluginHostToolRequest(id: string, payload: unknown, 
       if (!installationCurrent() || !hasPluginHostToolGroupApproval(ports.getGhost(id), group))
         throw new Error('PERMISSION_DENIED');
     };
+    const pollControl = ports.paceIdlePoll
+      ? await ports.paceIdlePoll({ pluginId: id, server, tool: definition.name, argsJson, current: sleepCurrent })
+      : undefined;
+    assertCurrent();
     const result = await runPluginHostToolCall({
       caller, server, tool: definition.name, argsJson,
       ...(callId !== undefined ? { callId } : {}),
@@ -175,7 +193,7 @@ export async function handlePluginHostToolRequest(id: string, payload: unknown, 
     await runtime.close();
     // Cleanup is an async boundary too; old-owner data must not escape it.
     assertCurrent();
-    ports.recordCall?.(id, server, definition.name);
+    if (!pollControl?.suppressInfoLog) ports.recordCall?.(id, server, definition.name);
     return result;
   } catch (error) {
     return fail((error instanceof Error && error.message === 'PERMISSION_DENIED') || !current()

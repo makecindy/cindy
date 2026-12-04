@@ -596,7 +596,12 @@
     "pathOccupied": "Nome già in uso",
     "useExistingFolder": "Usa la cartella esistente",
     "createNamedFolder": "Crea {{name}}",
-    "checkLocationFailed": "Impossibile verificare il nome della cartella. Riprova."
+    "checkLocationFailed": "Impossibile verificare il nome della cartella. Riprova.",
+    "muteNotifications": "Silenzia le notifiche",
+    "unmuteNotifications": "Consenti le notifiche",
+    "muteNotificationsHint": "Le attività di questo progetto sono silenziose per impostazione predefinita: quando vengono completate correttamente, non inviano notifiche, non mostrano il pallino dei non letti e non compaiono in In sospeso. Gli errori e le richieste che richiedono il tuo intervento continuano a generare avvisi come di consueto.",
+    "muteFailed": "Impossibile aggiornare l’impostazione delle notifiche del progetto. Riprova.",
+    "mutedBadge": "Silenziato"
   },
   "navigation": {
     "unavailable": "Impossibile aprire le Impostazioni sul computer di destinazione. Verifica che sia online e consenta il controllo remoto; aggiorna Cindy se è una versione precedente."

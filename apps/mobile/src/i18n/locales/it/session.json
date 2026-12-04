@@ -32,7 +32,8 @@
       "failed": "Impossibile aggiornare i link alle PR"
     },
     "urlPlaceholder": "URL di una PR di GitHub o di una MR di GitLab",
-    "moveUp": "Sposta su"
+    "moveUp": "Sposta su",
+    "strip": "PR collegate a questa attività"
   },
   "paneResize": {
     "label": "Larghezza della colonna",

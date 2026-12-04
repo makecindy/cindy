@@ -14761,6 +14761,7 @@
         "busy": "語音正被其他通話、朗讀、試聽或聽寫占用，請結束後重試。",
         "connection": "語音連線中斷，未傳送的文字已保留。",
         "microphone": "麥克風已停止，請檢查權限和裝置連線後繼續。",
+        "quota": "配額或餘額不足，請檢查供應商帳戶或切換其他模型。",
         "send": "這則訊息未被接收，文字已保留。",
         "speech": "回覆朗讀失敗，文字回覆仍保留在對話中。",
         "speechTimeout": "語音回應逾時"
@@ -19539,7 +19540,8 @@
         "compactResumeFirst": "請先傳送一則訊息恢復任務，再壓縮上下文。",
         "compactNothing": "暫無可壓縮內容",
         "sessionBranches": "任務分支",
-        "copySessionLink": "複製任務連結"
+        "copySessionLink": "複製任務連結",
+        "mutedByProject": "跟隨專案"
       },
       "sessionBranches": {
         "title": "任務分支",
@@ -25916,7 +25918,13 @@
     "sourceShort_local": "本機資料夾",
     "sourceHint_local": "填寫名稱自動建立，也可以選擇現有資料夾。",
     "chooseExistingFolder": "選擇現有資料夾",
-    "changeMainDirectory": "更改"
+    "changeMainDirectory": "更改",
+    "muteNotifications": "訊息免打擾",
+    "muteNotificationsHint": "此專案下的任務預設靜默：正常完成不發通知、不亮未讀綠點，也不進入收件匣「待處理」；出錯或需要你確認時仍會照常提醒。",
+    "mutedToast": "已開啟專案訊息免打擾",
+    "unmutedToast": "已關閉專案訊息免打擾",
+    "muteFailed": "無法更新專案免打擾狀態，請重試。",
+    "alreadyMutedByProject": "所屬專案已開啟訊息免打擾，請在專案設定中關閉。"
   },
   "taskManagement": {
     "scope": "僅套用於目前帳號在這台電腦上的任務。",
