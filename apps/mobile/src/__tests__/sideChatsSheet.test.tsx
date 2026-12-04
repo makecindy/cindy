@@ -1,4 +1,5 @@
 import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
+import { resolveProjectNotificationsMuted } from '@cindy/maker-shared/project-alias-sync';
 // @vitest-environment jsdom
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -85,6 +86,7 @@ const nativeTitle = vi.fn((_props: unknown) => null);
 const toolbar = Object.assign(native, { View: native });
 const headerBindings = {
   sessionNavigationTitleMaxWidth,
+  resolveProjectNotificationsMuted,
   ...bindings, isSharedTaskPeer: () => false, useRemoteProjectAliases: () => new Map(), projectDirectoryName: (s: string) => s.split("/").pop(), deviceDisplayName: () => "PC", ProjectSettingsSheet: icon, sessionProjectDirectory, ProjectPickerIcon: icon, MessagesSquare: icon, summarizeSessionOverview, projectMobileSessionActions, Platform: headerPlatform,
   Pressable: native,
   useAdaptiveWindow: () => ({ width: 400, height: 800, insets: { top: 0, bottom: 0, left: 0, right: 0 } }),
