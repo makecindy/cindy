@@ -1255,6 +1255,7 @@ function safeMarkdownChunkBoundary(
 function analyzeMarkdown(text: string, blocks = scanMarkdownBlocks(text), extraAtoms: MarkdownChunkSpan[] = []): {
   blocks: MarkdownBlocks;
   code: ReturnType<typeof scanMarkdownInline>["code"];
+  opaque: ReturnType<typeof scanMarkdownInline>["opaque"];
   supported: boolean;
   links: MarkdownChunkSpan[];
   formatting: MarkdownChunkSpan[];
@@ -1416,6 +1417,7 @@ function analyzeMarkdown(text: string, blocks = scanMarkdownBlocks(text), extraA
   return {
     blocks,
     code,
+    opaque,
     supported: /^[ \t]{0,3}(?:#{1,6}|>|[-+*]|\d+\.)[ \t]+\S/m.test(syntax) ||
       formatting.length > 0 || linksFound.length > 0 || blocks.emptyItems.some(({ start }) => {
         const end = syntax.indexOf("\n", start);
@@ -1738,10 +1740,18 @@ function scanMarkdownInline(text: string, blockContext: MarkdownBlocks): {
   const angles: Array<{ start: number }> = [];
   const autolinkEnds = new Map<number, number>();
   let autolinkOpen: number | undefined;
+  const htmlEnds = { tag: -1, comment: -1, instruction: -1, cdata: -1 };
   // Index destination syntax once, including oversized links. Length limits
   // constrain chunk atoms, not whether URL punctuation can manufacture code.
   for (const match of text.matchAll(/\\[\s\S]|[()<>\s]/g)) {
     const char = match[0];
+    if (char.endsWith(">")) {
+      const end = match.index + char.length;
+      htmlEnds.tag = end - 1;
+      if (text.endsWith("-->", end)) htmlEnds.comment = end - 1;
+      if (text.endsWith("?>", end)) htmlEnds.instruction = end - 1;
+      if (text.endsWith("]]>", end)) htmlEnds.cdata = end - 1;
+    }
     // Autolink delimiters are literal even after a backslash. Reuse this
     // indexing pass; only the nearest '<' can precede a valid closing '>'.
     if (char.endsWith("<")) autolinkOpen = match.index + char.length - 1;
@@ -1762,6 +1772,9 @@ function scanMarkdownInline(text: string, blockContext: MarkdownBlocks): {
   let tickIndex = 0;
   const labelOpeners: number[] = [];
   let activeLinkStart = 0;
+  // Reuse the existing Markdown renderer's inline-tag grammar. This only
+  // assigns syntax ownership; it does not enable HTML rendering or support.
+  const html = /<!--(?:-?>|[\s\S]*?-->)|<\/[a-zA-Z][\w:-]*\s*>|<[a-zA-Z][\w-]*(?:\s+[a-zA-Z:_][\w.:-]*(?:\s*=\s*"[^"]*"|\s*=\s*'[^']*'|\s*=\s*[^\s"'=<>`]+)?)*?\s*\/?>|<\?[\s\S]*?\?>|<![a-zA-Z]+\s[\s\S]*?>|<!\[CDATA\[[\s\S]*?\]\]>/y;
   for (let index = 0; index < syntax.length; index += 1) {
     while (blocks[blockIndex] && blocks[blockIndex].end <= index) blockIndex += 1;
     if (blocks[blockIndex] && blocks[blockIndex].start <= index) {
@@ -1795,6 +1808,23 @@ function scanMarkdownInline(text: string, blockContext: MarkdownBlocks): {
         if (address.length <= 2048) atoms.push({ start: index, end: autolinkEnd + 1, opening: "", closing: "" });
         activeLinkStart = index;
         index = autolinkEnd;
+        continue;
+      }
+    }
+    if (char === "<") {
+      // Unclosed comments/PI/CDATA must not rescan the remaining reply for
+      // every '<'. Their possible terminators were indexed in the same pass.
+      const closer = text.startsWith("<!--", index) && !text.startsWith("<!-->", index) && !text.startsWith("<!--->", index)
+        ? htmlEnds.comment : text.startsWith("<?", index) ? htmlEnds.instruction
+          : text.startsWith("<![CDATA[", index) ? htmlEnds.cdata : htmlEnds.tag;
+      if (closer < index) continue;
+      html.lastIndex = index;
+      const tag = html.exec(text);
+      if (tag) {
+        const end = index + tag[0].length;
+        opaque.push({ start: index, end });
+        if (tag[0].length <= 2048) atoms.push({ start: index, end, opening: "", closing: "" });
+        index = end - 1;
         continue;
       }
     }
@@ -1856,12 +1886,15 @@ function maskMarkdownCode(text: string, ranges: Array<{ start: number; end: numb
 }
 
 function escapeMarkdownImages(text: string, analysis: ReturnType<typeof analyzeMarkdown>): { text: string; atoms: MarkdownChunkSpan[] } {
-  const { code } = analysis;
+  const { code, opaque } = analysis;
   const insertions: Array<{ start: number }> = [];
   let codeIndex = 0;
+  let opaqueIndex = 0;
   const escaped = text.replace(/!\[/g, (opener, index: number) => {
     while (code[codeIndex] && code[codeIndex].end <= index) codeIndex += 1;
-    if (markdownEscaped(text, index) || (code[codeIndex] && code[codeIndex].start <= index)) return opener;
+    while (opaque[opaqueIndex] && opaque[opaqueIndex].end <= index) opaqueIndex += 1;
+    if (markdownEscaped(text, index) || (code[codeIndex] && code[codeIndex].start <= index) ||
+      (opaque[opaqueIndex] && opaque[opaqueIndex].start <= index)) return opener;
     insertions.push({ start: index + 1 });
     return "!\\[";
   });

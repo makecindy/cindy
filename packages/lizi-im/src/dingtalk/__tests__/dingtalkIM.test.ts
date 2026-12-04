@@ -507,6 +507,43 @@ describe("DingTalkIM", () => {
     } finally { await im.dispose(); }
   });
 
+  it.each([
+    ["<https://example.com/![preview]>", "<https://example.com/![preview]>"],
+    ["[docs](https://example.com/![preview])", "[docs](https://example.com/![preview])"],
+    ['[docs](../guide.md "![preview]")', '[docs](../guide.md "![preview]")'],
+    ["![alt](https://example.com/![preview])", "!\\[alt](https://example.com/![preview])"],
+    ["lead <![CDATA[`]]> ![alt](https://example.com/image.png) tail`", "lead <![CDATA[`]]> !\\[alt](https://example.com/image.png) tail`"],
+  ])("preserves image-shaped text owned by %s", async (content, expected) => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text: `# Result\n${content}`, terminal: "done" });
+      const body = fetcher.mock.calls.filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(String(init?.body)))[0];
+      expect(body.msgKey).toBe("sampleMarkdown");
+      expect(JSON.parse(body.msgParam).text).toBe(`# Result\n${expected}`);
+    } finally { await im.dispose(); }
+  });
+
+  it("retains long literal text with unclosed HTML comments", async () => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const text = `# Result\n${"lead <!-- x".repeat(4000)} ![alt](url)`;
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      const bodies = fetcher.mock.calls.filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(String(init?.body)));
+      expect(bodies.every((body) => body.msgKey === "sampleMarkdown")).toBe(true);
+      const chunks = bodies.map((body) => JSON.parse(body.msgParam).text as string);
+      expect(chunks.join("")).toBe(text.replace("![alt]", "!\\[alt]"));
+      expect(chunks.every((chunk) => chunk.length <= 3500)).toBe(true);
+    } finally { await im.dispose(); }
+  });
+
   // #14742 review: a spaced thematic break must not create list frames.
   // Real commitFinal chunks expose the bad prefix; quote/outer-list controls
   // retain genuine containers. Unit fixtures, no network or new test tier.
@@ -1100,6 +1137,15 @@ describe("DingTalkIM", () => {
     ["literal autolink backslash", "<https://example.com/`\\> ![alt](https://example.com/image.png) tail`", true],
     ["oversized URI autolink", `<https://example.com/${"q".repeat(2050)}\`> ![alt](https://example.com/image.png) tail\``, true],
     ["autolink deactivates outer link", "[<https://example.com/>](https://example.com/`) ![alt](https://example.com/image.png) tail`", false],
+    ["inline HTML attribute", 'lead <span title="`">x</span> ![alt](https://example.com/image.png) tail`', true],
+    ["single-quoted HTML attribute", "lead <span title='`'>x</span> ![alt](https://example.com/image.png) tail`", true],
+    ["HTML quoted angle", 'lead <span title=">`">x</span> ![alt](https://example.com/image.png) tail`', true],
+    ["HTML comment", "lead <!-- ` --> ![alt](https://example.com/image.png) tail`", true],
+    ["HTML processing instruction", "lead <?x `?> ![alt](https://example.com/image.png) tail`", true],
+    ["HTML declaration", "lead <!DOCTYPE `> ![alt](https://example.com/image.png) tail`", true],
+    ["earlier code owns HTML", '`lead <span title="x"> ![alt](https://example.com/image.png) tail`', false],
+    ["invalid HTML is literal", 'lead <span title="` ![alt](https://example.com/image.png) tail`', false],
+    ["escaped HTML opener", 'lead \\<span title="`"> ![alt](https://example.com/image.png) tail`', false],
     ["code closed in apparent URL", "`[docs](https://example.com/`) ![alt](https://example.com/image.png) tail`", true],
     ["code opened in label", "[docs `label](https://example.com/) ![alt](https://example.com/image.png) tail`", false],
   ])("keeps the image boundary with %s", async (_name, content, escapeImage) => {
