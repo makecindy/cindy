@@ -239,6 +239,15 @@ describe('useGhostCardTaskArchive', () => {
     expect(mocks.runSessionAction).toHaveBeenCalledTimes(1);
   });
 
+  // #14888, unit: without a mounted card, continuing an already merged task must keep it active.
+  it.each(['send', 'synced message'])('keeps an unarmed merged task after a human %s', async (input) => {
+    const view = renderHook(() => useGhostCardTaskArchive({ session, archive: vi.fn(), remoteWritesBlocked: false, autoArchive: true }));
+    if (input === 'send') cancelPendingGhostCardTaskAutoArchive(session.id);
+    else await act(async () => chatChanged([{ role: 'user', clientId: 'u2' }]));
+    await act(async () => view.unmount());
+    expect(mocks.runSessionAction).not.toHaveBeenCalled();
+  });
+
   // Review (#9147): a message sent before the PR merged must not cancel a later auto-archive.
   it('only a message sent after auto-archive became pending cancels it', async () => {
     cancelPendingGhostCardTaskAutoArchive(session.id);

@@ -94,6 +94,30 @@ describe('auto-archive when leaving the phone task page', () => {
     expect(patches.map(({ patch }) => patch)).toEqual([{ status: 'archived' }]);
   });
 
+  // #14888, unit: the earlier visit test doesn't send a message before cleanup.
+  it.each([true, false])('leaves a continued task active if already merged (merged=%s)', async (merged) => {
+    vi.useFakeTimers();
+    try {
+      h.sessions = [session];
+      patches.length = 0;
+      h.hostAuto = merged ? true : 'waiting';
+      const root = createRoot(document.createElement('div'));
+      const render = (clientId: string) => act(async () => root.render(createElement(Page, {
+        id: 's',
+        messages: [{ role: 'user', clientId }],
+      })));
+      await render('history');
+      await render('follow-up');
+      await act(async () => root.unmount());
+      expect(patches).toEqual([]);
+      h.hostAuto = true;
+      await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000); });
+      expect(patches.map(({ patch }) => patch)).toEqual(merged ? [] : [{ status: 'archived' }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   // The phone already left before the PR merged. No card component was mounted in either phase.
   it.each([false, true])('checks human input after leaving when a scheduled run reports the merge (human=%s)', async (human) => {
     vi.useFakeTimers();

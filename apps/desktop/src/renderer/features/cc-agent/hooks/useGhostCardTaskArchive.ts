@@ -91,9 +91,12 @@ export function useGhostCardTaskArchive({
     const owner = getDataOwnerGeneration();
     const disable = enableGhostCardTaskAutoArchive(sessionId);
     return () => {
-      disable();
+      const continuedWithoutCard = disable();
       const snapshot = latest.current.get(sessionId);
-      const readStatus = taskArchiveStatusForVisit(() => window.electronAPI.ghosts.taskArchiveStatus(sessionId));
+      const readStatus = taskArchiveStatusForVisit(
+        () => window.electronAPI.ghosts.taskArchiveStatus(sessionId),
+        continuedWithoutCard,
+      );
       if (snapshot) checkGhostTaskAfterLeave(
         sessionId,
         (current) => autoArchiveLeftTask(snapshot, readStatus, () => current() && isDataOwnerGenerationCurrent(owner)),
@@ -110,7 +113,7 @@ export function useGhostCardTaskArchive({
     };
     report();
     return makerChatStore.subscribe(sessionId, report);
-  }, [sessionId]);
+  }, [sessionId, canAutoArchive]);
 }
 
 /**

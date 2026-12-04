@@ -22,11 +22,20 @@ export interface TaskArchiveSnapshot {
 }
 
 /** Scope the authoritative comparison to one departure, across polls and the last write check. */
-export function taskArchiveStatusForVisit(read: () => Promise<TaskArchiveSnapshot>): () => Promise<TaskPrArchiveStatus> {
+export function taskArchiveStatusForVisit(
+  read: () => Promise<TaskArchiveSnapshot>,
+  continuedWithoutCard: boolean,
+): () => Promise<TaskPrArchiveStatus> {
   let baseline: string | undefined;
   return async () => {
     const { status, humanRevision } = await read();
     if (status === 'disabled') return status;
+    // Without a card, departure is the first time we know the PR state. Keep a continued
+    // task if it is already merged, but allow a later merge when it is still open.
+    if (continuedWithoutCard) {
+      if (status === 'ready') return 'disabled';
+      continuedWithoutCard = false;
+    }
     baseline ??= humanRevision;
     return baseline === humanRevision ? status : 'disabled';
   };
@@ -44,8 +53,8 @@ export interface GhostCardTaskAutoArchive {
   onArchiveRequest(listener: Listener): () => void;
   /** 自动归档的状态变了(登记、待生效、取消):卡片据此重画提示。 */
   onChange(listener: Listener): () => void;
-  /** 普通任务页登记:离开这里时可以自动归档。返回注销函数。 */
-  enable(sessionId: string): () => void;
+  /** 登记任务视图。注销最后一个视图时，返回本次是否在没有卡片判据时继续发过消息。 */
+  enable(sessionId: string): () => boolean;
   /** 一张卡片是否(不再)符合自动归档:宿主查到已合并、插件标了 -auto。 */
   setArmed(sessionId: string, cardId: string, on: boolean): void;
   /** 当前符合条件的卡片(手机离开时据此重新核对宿主的最新判断)。 */
@@ -71,7 +80,7 @@ export function createGhostCardTaskAutoArchive(): GhostCardTaskAutoArchive {
   const archiveRequests = new Set<Listener>();
   const changeListeners = new Set<Listener>();
   /** 可以自动归档的任务页(按任务计数:同一任务可能有不止一个视图)。 */
-  const enabledViews = new Map<string, number>();
+  const enabledViews = new Map<string, { count: number; lastMessage?: string | null; continuedWithoutCard: boolean }>();
   /**
    * 待生效:按任务记着哪些卡片符合条件(任一张符合就待生效,一张退出不影响其它张),以及进入
    * 待生效时最后一条用户消息的 clientId(undefined = 当时还不知道)。
@@ -115,13 +124,16 @@ export function createGhostCardTaskAutoArchive(): GhostCardTaskAutoArchive {
     },
     enable(sessionId) {
       stopChecking(sessionId);
-      enabledViews.set(sessionId, (enabledViews.get(sessionId) ?? 0) + 1);
+      const view = enabledViews.get(sessionId) ?? { count: 0, continuedWithoutCard: false };
+      view.count += 1;
+      enabledViews.set(sessionId, view);
       changed(sessionId);
       return () => {
-        const count = (enabledViews.get(sessionId) ?? 1) - 1;
-        if (count > 0) enabledViews.set(sessionId, count);
-        else enabledViews.delete(sessionId);
+        view.count -= 1;
+        if (view.count > 0) return false;
+        enabledViews.delete(sessionId);
         changed(sessionId);
+        return view.continuedWithoutCard;
       };
     },
     setArmed(sessionId, cardId, on) {
@@ -147,10 +159,20 @@ export function createGhostCardTaskAutoArchive(): GhostCardTaskAutoArchive {
     cancel,
     cancelPending(sessionId) {
       if (isPending(sessionId)) cancel(sessionId);
+      else {
+        const view = enabledViews.get(sessionId);
+        if (view && !armed.has(sessionId)) view.continuedWithoutCard = true;
+      }
     },
     noteUserMessage(sessionId, clientId) {
       lastUserMessage.set(sessionId, clientId);
       const entry = armed.get(sessionId);
+      const view = enabledViews.get(sessionId);
+      if (view) {
+        if (!entry && clientId !== null && view.lastMessage !== undefined && clientId !== view.lastMessage)
+          view.continuedWithoutCard = true;
+        view.lastMessage = clientId;
+      }
       if (!entry) return;
       if (entry.baseline === undefined) entry.baseline = clientId;
       else if (entry.baseline !== clientId) cancel(sessionId);

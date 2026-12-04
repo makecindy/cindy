@@ -88,7 +88,7 @@ export function useTaskAutoArchive({
     const disable = taskAutoArchive.enable(sessionId);
     return () => {
       const cards = taskAutoArchive.armedCards(sessionId);
-      disable();
+      const continuedWithoutCard = disable();
       const snapshot = latest.current.get(sessionId);
       if (!snapshot) return;
       let hostTracksChanges = false;
@@ -96,7 +96,7 @@ export function useTaskAutoArchive({
         const facts = await hostArchiveStatus(snapshot.invoke, snapshot.deviceId, sessionId, cards);
         hostTracksChanges = facts.humanRevision !== undefined;
         return facts;
-      });
+      }, continuedWithoutCard);
       taskAutoArchive.checkAfterLeave(
         sessionId,
         async (current) => {
@@ -111,7 +111,7 @@ export function useTaskAutoArchive({
   const lastUserMessage = historyLoaded ? lastUserAuthoredClientId(messages) : undefined;
   useEffect(() => {
     if (sessionId && lastUserMessage !== undefined) taskAutoArchive.noteUserMessage(sessionId, lastUserMessage);
-  }, [sessionId, lastUserMessage]);
+  }, [sessionId, canAutoArchive, lastUserMessage]);
 }
 
 /** 任务页路径是 `/sessions/<id>`(含新建页 `/sessions/new`);文件、设置等路径不是。 */
