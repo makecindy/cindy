@@ -336,8 +336,11 @@ export function BillingSettingsSection({
   }>({ records: [], nextCursor: null, previousCursors: [] });
   const [loadingOrders, setLoadingOrders] = useState(true);
   const [ordersError, setOrdersError] = useState(false);
-  const ordersGenerationRef = useRef(0);
-  const ordersRequestRef = useRef<{ cursor?: string; previousCursors: (string | undefined)[] }>({ previousCursors: [] });
+  const ordersRequestRef = useRef<{
+    cursor?: string;
+    previousCursors: (string | undefined)[];
+    invoiceChanges?: Map<string, BillingTaxInvoice>;
+  }>({ previousCursors: [] });
   const [subscriptionDialogOpen, setSubscriptionDialogOpen] = useState(false);
   const [topupDialogOpen, setTopupDialogOpen] = useState(false);
   const [giftCardDialog, setGiftCardDialog] = useState<{ open: boolean; code: string | null }>({
@@ -456,22 +459,40 @@ export function BillingSettingsSection({
   }, []);
 
   const loadOrders = useCallback(async (cursor?: string, previousCursors: (string | undefined)[] = []) => {
-    const generation = ++ordersGenerationRef.current;
-    ordersRequestRef.current = { cursor, previousCursors };
+    // Only the active read collects write receipts that arrive while it is pending.
+    const invoiceChanges = new Map<string, BillingTaxInvoice>();
+    const request = { cursor, previousCursors, invoiceChanges };
+    ordersRequestRef.current = request;
     setLoadingOrders(true);
     setOrdersError(false);
     try {
       const list = await billingApi.listPaymentHistory(ORDER_HISTORY_LIMIT, cursor);
-      if (generation !== ordersGenerationRef.current) return;
-      setOrderHistory({ ...list, cursor, previousCursors });
+      if (ordersRequestRef.current !== request) return;
+      const records = invoiceChanges.size === 0 ? list.records : list.records.map((order) => {
+        const updated = invoiceChanges.get(order.recordId);
+        // Billing projects both timestamps as canonical UTC ISO strings.
+        return updated && (!order.taxInvoice || updated.updatedAt >= order.taxInvoice.updatedAt)
+          ? { ...order, taxInvoice: updated }
+          : order;
+      });
+      setOrderHistory({
+        ...list,
+        records,
+        ...(invoiceChanges.size > 0 && { taxInvoiceSupported: true }),
+        cursor,
+        previousCursors,
+      });
     } catch {
-      if (generation === ordersGenerationRef.current) setOrdersError(true);
+      if (ordersRequestRef.current === request) setOrdersError(true);
     } finally {
-      if (generation === ordersGenerationRef.current) setLoadingOrders(false);
+      if (ordersRequestRef.current === request) {
+        ordersRequestRef.current = { cursor, previousCursors };
+        setLoadingOrders(false);
+      }
     }
   }, []);
 
-  useEffect(() => () => { ordersGenerationRef.current += 1; }, []);
+  useEffect(() => () => { ordersRequestRef.current = { previousCursors: [] }; }, []);
 
   const loadSubscription = useCallback(async (fallback: BillingSubscription | null = null) => {
     setLoadingSubscription(true);
@@ -1331,40 +1352,32 @@ export function BillingSettingsSection({
 
           {creditUsage && <PromotionalGrantsCard usage={creditUsage} />}
 
-          {(orderHistory.records.length > 0 || ordersError) && <BillingGroup
-            title={t('billing.orders.title')}
-            description={t('billing.orders.description')}
-            badge={
-              <Badge size="xs">
-                {t('billing.orders.count', { count: orderHistory.records.length })}
-              </Badge>
-            }
-          >
-            <OrderHistoryCard
-              orders={orderHistory.records}
-              taxInvoiceSupported={Boolean(orderHistory.taxInvoiceSupported)}
-              defaultInvoiceEmail={accountEmail ?? ''}
-              hasMore={orderHistory.nextCursor !== null}
-              page={orderHistory.previousCursors.length + 1}
-              loading={loadingOrders}
-              error={ordersError}
-              onTaxInvoiceChange={(recordId, invoice) => {
-                setOrderHistory((current) => ({
-                  ...current,
-                  records: current.records.map((item) =>
-                    item.recordId === recordId ? { ...item, taxInvoice: invoice } : item,
-                  ),
-                }));
-              }}
-              onRetry={() => void loadOrders(ordersRequestRef.current.cursor, ordersRequestRef.current.previousCursors)}
-              onNext={() => {
-                if (orderHistory.nextCursor) void loadOrders(orderHistory.nextCursor, [...orderHistory.previousCursors, orderHistory.cursor]);
-              }}
-              onPrevious={orderHistory.previousCursors.length > 0 ? () => {
-                void loadOrders(orderHistory.previousCursors.at(-1), orderHistory.previousCursors.slice(0, -1));
-              } : undefined}
-            />
-          </BillingGroup>}
+          <OrderHistoryCard
+            showHeading
+            orders={orderHistory.records}
+            taxInvoiceSupported={Boolean(orderHistory.taxInvoiceSupported)}
+            defaultInvoiceEmail={accountEmail ?? ''}
+            hasMore={orderHistory.nextCursor !== null}
+            page={orderHistory.previousCursors.length + 1}
+            loading={loadingOrders}
+            error={ordersError}
+            onTaxInvoiceChange={(recordId, invoice) => {
+              ordersRequestRef.current.invoiceChanges?.set(recordId, invoice);
+              setOrderHistory((current) => ({
+                ...current,
+                records: current.records.map((item) =>
+                  item.recordId === recordId ? { ...item, taxInvoice: invoice } : item,
+                ),
+              }));
+            }}
+            onRetry={() => void loadOrders(ordersRequestRef.current.cursor, ordersRequestRef.current.previousCursors)}
+            onNext={() => {
+              if (orderHistory.nextCursor) void loadOrders(orderHistory.nextCursor, [...orderHistory.previousCursors, orderHistory.cursor]);
+            }}
+            onPrevious={orderHistory.previousCursors.length > 0 ? () => {
+              void loadOrders(orderHistory.previousCursors.at(-1), orderHistory.previousCursors.slice(0, -1));
+            } : undefined}
+          />
         </div>
 
         <p className="mt-6 text-12 leading-5 text-[var(--text-secondary)]">
@@ -2176,6 +2189,7 @@ type BillingRequest = {
 
 export function OrderHistoryCard({
   orders,
+  showHeading = false,
   taxInvoiceSupported = false,
   defaultInvoiceEmail = '',
   hasMore,
@@ -2188,6 +2202,7 @@ export function OrderHistoryCard({
   onRetry,
 }: {
   orders: readonly BillingPaymentHistoryRecord[];
+  showHeading?: boolean;
   taxInvoiceSupported?: boolean;
   defaultInvoiceEmail?: string;
   hasMore: boolean;
@@ -2202,10 +2217,12 @@ export function OrderHistoryCard({
   const { t, i18n } = useTranslation();
   const billingLocale = i18n.resolvedLanguage ?? i18n.language;
   const [request, setRequest] = useState<BillingRequest | null>(null);
-  const [taxInvoiceRecordId, setTaxInvoiceRecordId] = useState<string | null>(null);
-  const activeTaxInvoiceOrder = taxInvoiceRecordId
-    ? (orders.find((order) => order.recordId === taxInvoiceRecordId) ?? null)
-    : null;
+  const [selectedInvoiceOrder, setSelectedInvoiceOrder] = useState<BillingPaymentHistoryRecord | null>(null);
+  // Drafts belong to the order chosen at open. An existing invoice can show
+  // fresh details while its original order remains on the visible page.
+  const activeTaxInvoiceOrder = selectedInvoiceOrder && isActiveTaxInvoice(selectedInvoiceOrder.taxInvoice)
+    ? orders.find((order) => order.recordId === selectedInvoiceOrder.recordId) ?? selectedInvoiceOrder
+    : selectedInvoiceOrder;
   const openRequest = (order: BillingPaymentHistoryRecord, kind: BillingRequest['kind']) => {
     setRequest({
       kind,
@@ -2217,7 +2234,7 @@ export function OrderHistoryCard({
   };
   const openInvoiceAction = (order: BillingPaymentHistoryRecord) => {
     if (taxInvoiceSupported || isActiveTaxInvoice(order.taxInvoice)) {
-      setTaxInvoiceRecordId(order.recordId);
+      setSelectedInvoiceOrder(order);
       return;
     }
     openRequest(order, 'invoice');
@@ -2231,7 +2248,7 @@ export function OrderHistoryCard({
     }
   };
   const showPaymentMethod = orders.some((order) => isSupportedBillingProvider(order.provider ?? undefined));
-  return (
+  const history = (
     <section className="overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)]">
       {error && (
         <div role="alert" className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-default)] px-5 py-3">
@@ -2353,21 +2370,38 @@ export function OrderHistoryCard({
           </div>
         </div>
       )}
+    </section>
+  );
+
+  const showHistory = orders.length > 0 || error;
+  return (
+    <>
+      {showHeading ? (
+        showHistory && (
+          <BillingGroup
+            title={t('billing.orders.title')}
+            description={t('billing.orders.description')}
+            badge={<Badge size="xs">{t('billing.orders.count', { count: orders.length })}</Badge>}
+          >
+            {history}
+          </BillingGroup>
+        )
+      ) : history}
       <TaxInvoiceDialog
         order={activeTaxInvoiceOrder}
         defaultEmail={defaultInvoiceEmail}
-        onClose={() => setTaxInvoiceRecordId(null)}
+        onClose={() => setSelectedInvoiceOrder(null)}
         onInvoiceChange={(recordId, invoice) => {
           onTaxInvoiceChange?.(recordId, invoice);
         }}
         onRefresh={onRetry}
         onFallbackToMail={(fallbackOrder) => {
-          setTaxInvoiceRecordId(null);
+          setSelectedInvoiceOrder(null);
           openRequest(fallbackOrder, 'invoice');
         }}
       />
       <BillingRequestDialog request={request} onClose={() => setRequest(null)} />
-    </section>
+    </>
   );
 }
 

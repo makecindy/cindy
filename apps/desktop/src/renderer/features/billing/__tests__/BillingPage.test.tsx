@@ -9,6 +9,7 @@ import type {
   BillingPurchasedGiftCardCode,
   BillingSubscription,
   BillingSubscriptionPortalResult,
+  BillingTaxInvoice,
 } from '../../../../shared/billing';
 
 import en from '../../../i18n/locales/en/common.json';
@@ -4215,6 +4216,107 @@ describe('BillingPage order history', () => {
     fireEvent.click(screen.getByRole('button', { name: 'billing.orders.history.previous' }));
     await screen.findByText('CN¥33.00');
     expect(history).toHaveBeenLastCalledWith({ limit: 10 });
+  });
+
+  // In the real billing page, a delayed page response can arrive while an
+  // invoice draft is open. Unit/jsdom covers the otherwise untested empty page.
+  it('keeps the invoice draft open when a pending page returns no records', async () => {
+    const history = install([order()], 'page_two');
+    const [first] = (await history()).records;
+    let finishPage!: (value: unknown) => void;
+    history.mockResolvedValueOnce({ records: [first], nextCursor: 'page_two', taxInvoiceSupported: true })
+      .mockImplementationOnce(() => new Promise((resolve) => { finishPage = resolve; }));
+    render(<BillingPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'billing.orders.history.next' }));
+    await openBillingRequest('invoice');
+    const title = screen.getByLabelText('billing.orders.invoice.fields.invoiceTitle');
+    fireEvent.change(title, { target: { value: 'Draft invoice title' } });
+
+    await act(async () => {
+      finishPage({ records: [], nextCursor: null });
+    });
+
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByLabelText('billing.orders.invoice.fields.invoiceTitle')).toHaveProperty(
+      'value', 'Draft invoice title',
+    );
+    fireEvent.click(within(dialog).getByRole('button', { name: 'billing.actions.close' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'billing.orders.title' })).toBeNull();
+  });
+
+  // Unit/jsdom: the real page must apply an order refresh without undoing a
+  // later write. The older pagination tests only vary read completion order.
+  it.each([
+    { action: 'submit', laterStatus: null, expectedStatus: 'REQUESTED' },
+    { action: 'withdraw', laterStatus: 'REQUESTED', expectedStatus: null },
+    { action: 'submit', laterStatus: 'ISSUED', expectedStatus: 'ISSUED' },
+  ] as const)('reconciles a pending history response with a $action receipt ($laterStatus)', async ({
+    action, laterStatus, expectedStatus,
+  }) => {
+    const history = install([order()]);
+    const [first] = (await history()).records;
+    history.mockClear();
+    const invoice: BillingTaxInvoice = {
+      id: 'inv_1',
+      sourceType: 'CREDIT_TOPUP',
+      sourceId: first.sourceId,
+      status: 'REQUESTED',
+      titleType: 'personal',
+      title: 'Invoice title',
+      deliveryEmail: 'user@example.com',
+      amount: '33',
+      currency: 'cny',
+      invoiceNumber: null,
+      issuedAt: null,
+      createdAt: '2026-08-01T14:00:00.000Z',
+      updatedAt: '2026-08-01T14:00:00.000Z',
+    };
+    const withdrawing = action === 'withdraw';
+    let finishRefresh!: (value: unknown) => void;
+    history.mockResolvedValueOnce({
+      records: [{ ...first, taxInvoice: withdrawing ? invoice : null }],
+      nextCursor: null,
+      taxInvoiceSupported: true,
+    }).mockImplementationOnce(() => new Promise((resolve) => { finishRefresh = resolve; }));
+    window.electronAPI.billing.createTaxInvoice = vi.fn().mockResolvedValue({ ok: true, invoice });
+    window.electronAPI.billing.cancelTaxInvoice = vi.fn().mockResolvedValue({
+      ok: true, invoice: { ...invoice, status: 'CANCELED', updatedAt: '2026-08-01T15:00:00.000Z' },
+    });
+
+    render(<BillingPage />);
+    const invoiceAction = withdrawing ? 'billing.orders.invoice.selfService.statuses.REQUESTED' : 'billing.orders.invoice.action';
+    const orderButton = await screen.findByRole('button', { name: invoiceAction });
+    fireEvent.click(screen.getByRole('button', { name: 'billing.actions.refreshCatalog' }));
+    fireEvent.click(orderButton);
+    const dialog = screen.getByRole('dialog');
+    if (!withdrawing) {
+      fireEvent.change(within(dialog).getByLabelText('billing.orders.invoice.fields.invoiceTitle'), {
+        target: { value: 'Invoice title' },
+      });
+      fireEvent.change(within(dialog).getByLabelText('billing.orders.invoice.selfService.deliveryEmail'), {
+        target: { value: 'user@example.com' },
+      });
+    }
+    const submit = withdrawing ? 'cancelAction' : 'submitAction';
+    fireEvent.click(within(dialog).getByRole('button', { name: `billing.orders.invoice.selfService.${submit}` }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    await act(async () => {
+      const taxInvoice = laterStatus === 'ISSUED'
+        ? { ...invoice, status: laterStatus, updatedAt: '2026-08-01T16:00:00.000Z' }
+        : laterStatus === 'REQUESTED' ? invoice : null;
+      finishRefresh({
+        records: [{ ...first, amount: '44', amountPaidMinor: 4400, taxInvoice }],
+        nextCursor: null,
+        taxInvoiceSupported: true,
+      });
+    });
+    expect(screen.getByText('CN¥44.00')).toBeTruthy();
+    expect(screen.getByRole('button', {
+      name: expectedStatus ? `billing.orders.invoice.selfService.statuses.${expectedStatus}` : 'billing.orders.invoice.action',
+    })).toBeTruthy();
+    expect(history).toHaveBeenCalledTimes(2);
   });
 
   it('retains the visible page when the next page fails and retries that request', async () => {
