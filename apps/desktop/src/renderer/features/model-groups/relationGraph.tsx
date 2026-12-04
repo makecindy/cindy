@@ -11,6 +11,7 @@ import { Monitor, UserRound } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { earliestExpiringPerAccount } from '@cindy/maker-shared/mixed-balance';
 import { verifiedCodexQuota, verifiedQuotaMember } from './verifiedCodexQuota';
+import { verifiedPluginQuota } from './verifiedPluginQuota';
 
 import { agentOptionOf } from '@/components/new-chat/agentOptions';
 import type { ProviderOpener } from '@/components/settings/ProviderLink';
@@ -538,9 +539,13 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       liveQuota, liveNames, namesOf, onOpenRoute, onOpenSourceRoute, providerOpener, t, locale, scopedModel = null,
     } = input;
     const now = Date.now();
-    const resolveAccount = verifiedCodexQuota([...input.pools.values(), ...input.remotePools.values()]);
+    const accountPools = [...input.pools.values(), ...input.remotePools.values()];
+    const resolveCodexQuota = verifiedCodexQuota(accountPools);
+    const resolvePluginQuota = verifiedPluginQuota(accountPools);
     const normalizePools = (source: ReadonlyMap<string, SubscriptionPoolView>) => new Map(
-      Array.from(source, ([key, pool]) => [key, { ...pool, accounts: pool.accounts.map(resolveAccount) }] as const),
+      Array.from(source, ([key, pool]) => [key, {
+        ...pool, accounts: pool.accounts.map((account) => resolvePluginQuota(resolveCodexQuota(account))),
+      }] as const),
     );
     const pools = normalizePools(input.pools);
     const remotePools = normalizePools(input.remotePools);

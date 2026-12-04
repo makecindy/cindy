@@ -746,9 +746,16 @@ it('scopes merged model reference edges, source counts, and hover highlights str
 // 2026-12-04 规则依据(model-groups.md §3.5)：自己另一台电脑上的插件引擎(如 Antigravity · Cindy's Mac mini)
 // 在关系图里把读得到的账号画在最右侧、按 accountKey 与本机同登录去重、带上远端插件图标，
 // 并在「只用同名模型」成员格与自定义路由单模型来源格上按对应模型组算 scopedLeft。
-it('draws remote own-computer plugin engine accounts, deduplicates matching logins, preserves remote icons, and computes per-model scopedLeft', () => {
+it.each([
+  { localReading: 'older', expectedLeft: 20, expectedClaude: 20, expectedGemini: 23 },
+  { localReading: 'missing', expectedLeft: 20, expectedClaude: 20, expectedGemini: undefined },
+  { localReading: 'newer', expectedLeft: 23, expectedClaude: 87, expectedGemini: 23 },
+])('deduplicates remote plugin accounts and combines scoped readings when the local reading is $localReading', ({
+  localReading, expectedLeft, expectedClaude, expectedGemini,
+}) => {
   const agyProviderId = 'acp-plugin:antigravity:agy';
-  const resetMs = Date.now() + 3 * HOUR * 1000;
+  const now = Date.now();
+  const resetMs = now + 3 * HOUR * 1000;
   const agyAcc = (id: string, identity: string, accountKey: string, geminiLeft: number, claudeLeft: number): SubscriptionAccountView => ({
     id,
     identity,
@@ -761,17 +768,26 @@ it('draws remote own-computer plugin engine accounts, deduplicates matching logi
     running: 0,
     usage: {
       plugin: {
+        updatedAt: now - 1000,
         windows: [
           { label: 'Gemini', remainingPercent: geminiLeft, resetsAt: resetMs, models: ['gemini-4-neon'] },
           { label: 'Claude', remainingPercent: claudeLeft, resetsAt: resetMs, models: ['claude-opus-5-5'] },
         ],
       },
     },
-  } as unknown as SubscriptionAccountView);
+  });
 
   const localShared = agyAcc('local-1', 'sub1@huang.co', 'plugin:antigravity:agy:fp-sub1', 23, 87);
   const localOther = agyAcc('local-2', 'dash@gmail.com', 'plugin:antigravity:agy:fp-dash', 58, 91);
-  const remoteShared = agyAcc('mini-1', 'sub1@huang.co', 'plugin:antigravity:agy:fp-sub1', 23, 87);
+  const remoteShared = {
+    ...agyAcc('mini-1', 'sub1@huang.co', 'plugin:antigravity:agy:fp-sub1', 23, 20),
+    usage: { plugin: { updatedAt: now - 500, windows: [
+      { label: 'Claude', remainingPercent: 20, resetsAt: resetMs, models: ['claude-opus-5-5'] },
+    ] } },
+  };
+  const localPoolShared = localReading === 'missing' ? { ...localShared, usage: undefined }
+    : localReading === 'newer' ? { ...localShared, usage: { plugin: { ...localShared.usage!.plugin!, updatedAt: now } } }
+      : localShared;
   const remoteOnly = agyAcc('mini-2', 'cindy@huang.co', 'plugin:antigravity:agy:fp-cindy', 40, 100);
 
   const anthropicRoute: ModelGroupSourceRoute = {
@@ -840,7 +856,7 @@ it('draws remote own-computer plugin engine accounts, deduplicates matching logi
     ],
     standalone: [],
     pools: new Map<string, SubscriptionPoolView>([
-      [agyProviderId, { providerId: agyProviderId, configured: true, strategy: 'expiring', accounts: [localShared, localOther] } as unknown as SubscriptionPoolView],
+      [agyProviderId, { providerId: agyProviderId, configured: true, strategy: 'expiring', accounts: [localPoolShared, localOther] }],
     ]),
     remotePools: new Map<string, SubscriptionPoolView>([
       [`cindy-mini\u0000${agyProviderId}`, { providerId: agyProviderId, configured: true, strategy: 'expiring', accounts: [remoteShared, remoteOnly] } as unknown as SubscriptionPoolView],
@@ -862,6 +878,10 @@ it('draws remote own-computer plugin engine accounts, deduplicates matching logi
 
   // 三个独立账号：本机两个(其中 sub1 与远端共享同一格) + 远端独有一个(cindy@huang.co)。
   expect(graph.accounts.map((acc) => acc.name)).toEqual(['sub1@huang.co', 'dash@gmail.com', 'cindy@huang.co']);
+  const sharedAccount = graph.accounts.find((acc) => acc.name === 'sub1@huang.co')!;
+  expect(sharedAccount.left).toBe(expectedLeft);
+  expect(sharedAccount.usageCard?.windows.find((window) => window.title === 'Gemini')?.window.utilization)
+    .toBe(expectedGemini === undefined ? undefined : 100 - expectedGemini);
   const cindyAccount = graph.accounts.find((acc) => acc.name === 'cindy@huang.co')!;
   expect(cindyAccount.detail).toBe("Cindy's Mac mini");
   expect(cindyAccount.left).toBe(40);
@@ -871,12 +891,10 @@ it('draws remote own-computer plugin engine accounts, deduplicates matching logi
   const remoteWhole = providerSources.find((node) => node.detail === "Cindy's Mac mini")!;
   const remoteSameOnly = providerSources.find((node) => node.detail?.startsWith("Cindy's Mac mini · "))!;
 
-  // 整引擎格按各账号最紧窗口(23% 与 40%)平均 = 32%。
-  expect(remoteWhole.left).toBe(32);
-  // 「只用同名模型」格按 Claude 组(87% 与 100%)平均 = 94%，且 scopedLeft 指向去重后的本机账号格与远端独有账号格。
-  expect(remoteSameOnly.left).toBe(94);
+  expect(remoteWhole.left).toBe(Math.round((expectedLeft + 40) / 2));
+  expect(remoteSameOnly.left).toBe(Math.round((expectedClaude + 100) / 2));
   expect(remoteSameOnly.scopedLeft).toEqual({
-    [`account:${agyProviderId}\u0000local-1`]: 87,
+    [`account:${agyProviderId}\u0000local-1`]: expectedClaude,
     [`account:cindy-mini\u0000${agyProviderId}\u0000mini-2`]: 100,
   });
 });
