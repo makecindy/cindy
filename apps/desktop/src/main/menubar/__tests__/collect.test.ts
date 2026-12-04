@@ -845,6 +845,178 @@ describe('collectMenubarInputs', () => {
 
     expect(collected.tasks.map((entry) => entry.sessionId)).toEqual(ordinaryIds.slice(0, 30));
   });
+
+  // 2026-12-03 回归：
+  // - 生产入口与结果：readRemoteSubscriptions + collectMenubarInputs 保留菜单栏去重展示，同时在
+  //   collected.routing 中保留去重前的远端订阅读数和完整的账号池健康/冷却状态（含暂停、登出、受限）。
+  // - 回归依据：menubar distinctRemoteSubscriptions 会剔除与本机同账号的远端已满额来源，
+  //   subscriptionPoolSources 会丢弃暂停账号与 status/coolingScopes，导致智能路由误判远端可用。
+  // - 最小输入：本机 100% 满额 Claude + 远端同账号 100% 满额 Claude + 远端全暂停/带冷却账号池；tier: unit。
+  it('preserves pre-deduplication remote readings and full remote pool health in routing metadata without changing menubar tubes', async () => {
+    const resetSec = Math.floor((NOW + 4 * 3_600_000) / 1000);
+    const fullClaude = {
+      updatedAt: NOW,
+      fiveHour: { utilization: 98, resetsAt: resetSec },
+      sevenDay: { utilization: 100, resetsAt: resetSec },
+      scoped: [],
+      rateLimitStatus: 'rejected',
+      representativeClaim: 'five_hour',
+      accountFingerprint: 'same-claude-fp',
+    };
+    const remotePool: SubscriptionPoolView = {
+      providerId: 'anthropic',
+      kind: 'anthropic',
+      configured: true,
+      strategy: 'expiring',
+      accounts: [
+        {
+          id: 'default',
+          paused: false,
+          limit: 4,
+          weight: 1,
+          directory: '/remote/.claude',
+          status: 'limited',
+          running: 0,
+          identity: 'same@example.test',
+          accountKey: 'fp-same',
+          coolingScopes: JSON.parse(JSON.stringify({
+            'claude:fable': NOW + 3_600_000,
+            '__proto__': NOW + 3_600_000,
+            constructor: NOW + 3_600_000,
+            bad: -1,
+            'model:huge': 1e20,
+            [`model:${'x'.repeat(260)}`]: NOW + 3_600_000,
+            ...Object.fromEntries(Array.from({ length: 70 }, (_, idx) => [`model:m-${idx}`, NOW + 3_600_000])),
+          })) as Record<string, number>,
+          usage: { claude: fullClaude as never },
+        },
+        {
+          id: 'paused-slot',
+          paused: true,
+          limit: 4,
+          weight: 1,
+          directory: '/remote/.claude-2',
+          status: 'ready',
+          running: 0,
+          identity: 'paused@example.test',
+        },
+        {
+          id: 'signed-out-slot',
+          paused: false,
+          limit: 4,
+          weight: 1,
+          directory: '/remote/.claude-3',
+          status: 'signed-out',
+          running: 0,
+        },
+      ],
+    };
+    const remoteRead = await readRemoteSubscriptions(
+      remoteDeps(async () => ({ ok: true, result: remotePool }), [], 'anthropic'),
+    );
+    expect(remoteRead.pools).toHaveLength(1);
+    const firstPoolAccount = remoteRead.pools![0]!.accounts[0]!;
+    expect(remoteRead.pools![0]).toMatchObject({
+      deviceId: 'peer',
+      providerId: 'anthropic',
+      accounts: [
+        { id: 'default', paused: false, status: 'limited', windows: [
+          expect.objectContaining({ kind: 'session', usedPercent: 100, resetsAtMs: resetSec * 1000 }),
+          expect.objectContaining({ kind: 'week', usedPercent: 100 }),
+        ] },
+        { id: 'paused-slot', paused: true, status: 'ready', windows: [] },
+        { id: 'signed-out-slot', paused: false, status: 'signed-out', windows: [] },
+      ],
+    });
+    expect(firstPoolAccount.coolingScopes?.['claude:fable']).toBe(NOW + 3_600_000);
+    expect(Object.keys(firstPoolAccount.coolingScopes ?? {})).toHaveLength(64);
+    expect(Object.prototype.hasOwnProperty.call(firstPoolAccount.coolingScopes, '__proto__')).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(firstPoolAccount.coolingScopes, 'constructor')).toBe(false);
+    expect(firstPoolAccount.coolingScopes).not.toHaveProperty('bad');
+    expect(firstPoolAccount.coolingScopes).not.toHaveProperty('model:huge');
+
+    // Backward compatibility: older host omitting coolingScopes & custom remote subscriptionPool without providerWeeklyQuotaSource.
+    const customRemotePool: SubscriptionPoolView = {
+      providerId: 'custom-sub-pool',
+      kind: 'openai',
+      configured: true,
+      strategy: 'expiring',
+      accounts: [{
+        id: 'default',
+        paused: false,
+        limit: 4,
+        weight: 1,
+        directory: '/remote/.codex',
+        status: 'ready',
+        running: 0,
+      }],
+    };
+    const customRemoteRead = await readRemoteSubscriptions({
+      nowMs: NOW,
+      listDevices: async () => ({
+        devices: [{
+          deviceId: 'peer',
+          name: 'Peer',
+          platform: 'darwin',
+          online: true,
+          lastSeenAt: new Date(NOW).toISOString(),
+          busy: false,
+          isSelf: false,
+          remoteControlEnabled: true,
+          controlEnabled: true,
+          appVersion: '1.0.0',
+        }],
+      }),
+      invoke: async (_deviceId, channel) => {
+        if (channel === 'maker:provider:list') {
+          return {
+            ok: true,
+            result: {
+              providers: [{
+                id: 'custom-sub-pool',
+                name: 'Custom Sub Pool',
+                source: 'user',
+                connected: true,
+                remoteInvocationEnabled: true,
+                subscriptionPool: 'openai',
+                agents: ['codex'],
+                models: { codex: [{ id: 'gpt-6', name: 'GPT-6' }] },
+              }],
+            },
+          };
+        }
+        if (channel === 'maker:subscription-accounts') return { ok: true, result: customRemotePool };
+        return { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: 'unsupported' } };
+      },
+    });
+    expect(customRemoteRead.pools).toEqual([{
+      deviceId: 'peer',
+      providerId: 'custom-sub-pool',
+      accounts: [{ id: 'default', paused: false, status: 'ready', windows: [] }],
+    }]);
+
+    const localProvider = provider({
+      id: 'anthropic',
+      name: 'Anthropic',
+      subscriptionAccountPool: 'anthropic',
+      auth: { method: 'oauth', native: 'claude' },
+    });
+    const localPool: SubscriptionPoolView = {
+      ...remotePool,
+      accounts: [remotePool.accounts[0]!],
+    };
+    const collected = await collectMenubarInputs(deps({
+      listProviders: async () => [localProvider],
+      readSubscriptionPool: async () => localPool,
+      readRemoteSubscriptions: async () => remoteRead.sources,
+      readRemoteRoutingPools: async () => remoteRead.pools ?? [],
+    }));
+    // Menubar still deduplicates the identical remote account to a single tube.
+    expect(collected.sources.filter(source => source.kind === 'subscription')).toHaveLength(1);
+    // Routing snapshot retains BOTH the local and remote readings plus both pools.
+    expect(collected.routing?.subscriptions.some(source => source.device?.id === 'peer' && source.providerId === 'anthropic')).toBe(true);
+    expect(collected.routing?.pools.find(pool => pool.deviceId === 'peer' && pool.providerId === 'anthropic')?.accounts).toHaveLength(3);
+  });
 });
 
 describe('distinctRemoteSubscriptions', () => {
@@ -1085,6 +1257,151 @@ describe('plugin engine quota collection', () => {
       balances: [{ currency: 'USD', amount: 9.25 }],
     });
     expect(collected.sources.map((s) => s.id)).toEqual([dsh.providerId, gemini.providerId]);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：collectMenubarInputs → buildMenubarView → buildUsageWidgetSnapshot；
+  //   菜单栏/托盘液柱与手机小组件的数字和倒计时。
+  // - 依据：群友反馈 Antigravity 只在用 Gemini（5h 96%／周 91%），液柱却显示 Claude and GPT 组的周 21%；
+  //   docs/design-rules/macos-menu-bar-quota.md「Every subscription tube shows its weekly window」多组插件条。
+  // - 覆盖缺口：既有 #14509 用例只覆盖单组或无用量信号，液柱一律取几组里最紧的周窗。
+  // - 最小失败输入：两组周窗 91%／21%，近 7 天只有 Gemini 模型的 acp 用量 → 旧逻辑读 21。
+  //   #14837 回归：任务已切到 Claude 但历史仍是 Gemini → 读 21；两个独立供应商共用模型且
+  //   历史无供应商 ID → 不跨账号猜测；同一池只有一个运行账号 → 不更新空闲账号的分组。
+  //   本机账本也含借用电脑执行的 ACP 用量 → 只认执行端账号证据，控制端的远端任务
+  //   及任务结束后其账本记录均不能把本机 Claude 21% 误报为 Gemini 91%。
+  //   同一账号同时报告 Gemini 与无法匹配的模型 → 不能只按已知模型选组。
+  // - tier：unit，纯函数投影，无 I/O。
+  describe('multi-group plugin account reads the group in use', () => {
+    const DAY_MS = 86_400_000;
+    const agy = engine({
+      key: 'agy:agy', providerId: 'acp-plugin:agy:agy', ghostId: 'agy', harnessId: 'agy', name: 'Antigravity',
+      models: [
+        { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' },
+        { id: 'claude-sonnet-5-5', displayName: 'Claude Sonnet 5.5' },
+      ],
+    });
+    const windows = [
+      { label: 'Gemini Models · 5h', remainingPercent: 96, resetsAt: NOW + 4 * 3_600_000, windowMinutes: 300 },
+      { label: 'Gemini Models · weekly', remainingPercent: 91, resetsAt: NOW + 5 * DAY_MS, windowMinutes: 10_080 },
+      { label: 'Claude and GPT models · 5h', remainingPercent: 66, resetsAt: NOW + 2 * 3_600_000, windowMinutes: 300 },
+      { label: 'Claude and GPT models · weekly', remainingPercent: 21, resetsAt: NOW + 6 * DAY_MS + 3 * 3_600_000, windowMinutes: 10_080 },
+    ];
+    const money = { amount: 0, currency: 'USD', approximate: false, kind: 'value-estimate' } as const;
+    const acpRow = (day: string, model: string, tokens: number) =>
+      ({ day, agentKind: 'acp' as const, model, tokens, money, apiMoney: money, subscriptionEstimateMoney: money });
+    const history = (modelDaily: ReturnType<typeof acpRow>[]) =>
+      ({ todayKey: '2026-10-11', generatedAt: NOW, estimatesPending: false, days: [], models: [], modelDaily }) as unknown as UsageHistoryPayload;
+
+    const pooledAgy = {
+      ...agy, accounts: { methods: [{ id: 'oauth', label: 'Login', kind: 'browser' as const }] },
+    };
+    const detached = {
+      ...pooledAgy, key: agy.key + '~second', providerId: agy.providerId + '~second', accountProviderOf: agy.key,
+    };
+    const account = (id: string, running = 0): SubscriptionPoolView['accounts'][number] => ({
+      id, running, paused: false, status: 'ready', limit: 1, weight: 1, directory: '',
+      usage: { plugin: { updatedAt: NOW, windows } },
+    });
+
+    async function view(options: {
+      usage?: UsageHistoryPayload;
+      allUsage?: UsageHistoryPayload;
+      runningModel?: string;
+      accountModels?: Record<string, string[]>;
+      pools?: Record<string, SubscriptionPoolView['accounts']>;
+    }) {
+      const raw = (key: string) => rawMainString(key, 'en');
+      const collected = await collectMenubarInputs({
+        nowMs: NOW,
+        listProviders: async () => [],
+        listPluginEngines: () => !options.pools ? [agy]
+          : options.pools[detached.providerId] ? [pooledAgy, detached] : [pooledAgy],
+        readPluginEnginePool: async (providerId) => ({
+          providerId, configured: true, strategy: 'rotate', accounts: options.pools?.[providerId] ?? [],
+        }),
+        readLocalPluginAccountQuotaModels: (_key, accountId) => options.accountModels?.[accountId] ?? [],
+        readPluginEngineUsage: async () => ({ updatedAt: NOW, windows }),
+        readCodex: async () => null,
+        readClaude: async () => null,
+        readXai: async () => null,
+        readBalance: async () => null,
+        readUsage: async (scope) => scope === 'all' && options.allUsage ? options.allUsage : options.usage ?? null,
+        activities: () => options.runningModel ? [{ sessionId: 'agy-run', phase: 'running' } as never] : [],
+        sessionRow: async (sessionId) => sessionId === 'agy-run' && options.runningModel
+          ? { title: 'Antigravity task', model: options.runningModel, agentKind: 'acp', providerId: agy.providerId }
+          : null,
+        selfDeviceName: 'Mac',
+      });
+      const built = buildMenubarView({
+        ...collected,
+        nowMs: NOW, locale: 'en', moneySymbol: '$', settings: DEFAULT_MENUBAR_SETTINGS,
+        harnessLogos: MENUBAR_HARNESS_LOGOS, uiStrings: buildMenubarUiStrings(mainStringKeysUnder('menubar.ui'), raw, 'en'),
+        t: createMenubarTranslate('en', raw),
+      });
+      return { built, widget: buildUsageWidgetSnapshot(built, NOW, () => null)! };
+    }
+
+    it.each([
+      ['an executor receipt from the local Gemini account', {
+        usage: history([acpRow('2026-10-11', 'claude-sonnet-5-5', 9_000)]),
+        accountModels: { default: ['gemini-4-neon'] },
+        pools: { [agy.providerId]: [account('default')] },
+      }, '91', NOW + 5 * DAY_MS],
+      ['a legacy engine without an account pool keeps its tightest weekly limit', {
+        runningModel: 'gemini-4-neon',
+      }, '21', NOW + 6 * DAY_MS + 3 * 3_600_000],
+      ['a running pooled Claude task despite Gemini appearing in usage charts', {
+        usage: history([acpRow('2026-10-11', 'gemini-4-neon', 500)]),
+        accountModels: { default: ['claude-sonnet-5-5'] },
+        pools: { [agy.providerId]: [account('default', 1)] },
+      }, '21', NOW + 6 * DAY_MS + 3 * 3_600_000],
+      ['a matched model cannot hide the limits of an unmatched model', {
+        accountModels: { default: ['gemini-4-neon', 'unmapped-model'] },
+        pools: { [agy.providerId]: [account('default', 2)] },
+      }, '21', NOW + 6 * DAY_MS + 3 * 3_600_000],
+      ['a finished remote task in the controller ledger is not account evidence', {
+        usage: history([acpRow('2026-10-11', 'gemini-4-neon', 9_000)]),
+        pools: { [agy.providerId]: [account('default')] },
+      }, '21', NOW + 6 * DAY_MS + 3 * 3_600_000],
+      ['peer usage is not account evidence', {
+        allUsage: history([acpRow('2026-10-11', 'gemini-4-neon', 9_000)]),
+        pools: { [agy.providerId]: [account('default')] },
+      }, '21', NOW + 6 * DAY_MS + 3 * 3_600_000],
+    ])('%s', async (_name, options, value, resetsAtMs) => {
+      const { built, widget } = await view(options);
+      expect(built.sources[0]).toMatchObject({ id: agy.providerId, value, valueUnit: '%', resetsAtMs });
+      expect(widget.sources[0]).toMatchObject({ id: agy.providerId, value, unit: '%' });
+      // Both groups remain available in the detail tabs, independent of the compact bar.
+      expect(built.details[agy.providerId].groups?.map(({ label, legend }) =>
+        [label, legend.map(item => item.label)],
+      )).toEqual([
+        ['Gemini', ['Weekly 91%', '5-hour 96%']],
+        ['Claude & GPT', ['Weekly 21%', '5-hour 66%']],
+      ]);
+    });
+
+    it('keeps the tightest weekly limit on both providers when historical usage has no owner', async () => {
+      const { widget } = await view({
+        usage: history([acpRow('2026-10-11', 'gemini-4-neon', 500)]),
+        pools: { [agy.providerId]: [account('default')], [detached.providerId]: [account('second')] },
+      });
+      expect(Object.fromEntries(widget.sources.map(({ id, value }) => [id, value]))).toEqual({
+        [agy.providerId]: '21',
+        [agy.providerId + ':account:second']: '21',
+      });
+    });
+
+    it('follows the current model only on the running account when a provider has two slots', async () => {
+      const { widget } = await view({
+        accountModels: { second: ['gemini-4-neon'] },
+        pools: { [agy.providerId]: [account('default'), account('second', 1)] },
+      });
+      expect(Object.fromEntries(widget.sources.map(({ id, value }) => [id, value]))).toEqual({
+        [agy.providerId]: '21',
+        [agy.providerId + ':account:second']: '91',
+      });
+    });
   });
 
   // Unit: quota cards must keep the Antigravity silhouette across installed,

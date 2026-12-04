@@ -6,6 +6,7 @@ import { beforeAll, describe, expect, it, afterEach } from 'vitest';
 
 import { listenOnAvailableLoopbackPort } from './test-loopback-server.js';
 import {
+  CINDY_CLI_PROXY_BRIDGE_ENV_KEY,
   createEnvOutboundProxyResolver,
   formatAuthority,
   formatHostHeader,
@@ -14,6 +15,7 @@ import {
   outboundProxyAgentKey,
   parseOutboundProxyUrl,
   redactProxyUrlForLog,
+  stripInheritedCliProxyBridgeEnv,
   TunnelingHttpsAgent,
   type OutboundProxyTarget,
 } from './outbound-proxy.js';
@@ -230,6 +232,76 @@ describe('hasProxyEnvConfig', () => {
     expect(hasProxyEnvConfig({ HTTPS_PROXY: 'http://x:1' })).toBe(true);
     expect(hasProxyEnvConfig({ all_proxy: 'http://x:1' })).toBe(true);
     expect(hasProxyEnvConfig({ HTTPS_PROXY: '   ' })).toBe(false);
+  });
+
+  // 回归：旧 Cindy 的 cli-proxy-bridge 经子进程/常驻终端泄漏给新实例时，不能把死桥当成用户显式代理。
+  it.each([
+    [
+      'ignores matching inherited cli-proxy-bridge proxy vars',
+      {
+        HTTPS_PROXY: 'http://127.0.0.1:54620',
+        https_proxy: 'http://127.0.0.1:54620/',
+        NO_PROXY: 'localhost,127.0.0.1,::1',
+        [CINDY_CLI_PROXY_BRIDGE_ENV_KEY]: 'http://127.0.0.1:54620',
+      },
+      false,
+      null,
+    ],
+    [
+      'keeps user-overridden HTTPS_PROXY while ignoring stale lowercase bridge',
+      {
+        HTTPS_PROXY: 'http://127.0.0.1:7890',
+        https_proxy: 'http://127.0.0.1:54620',
+        [CINDY_CLI_PROXY_BRIDGE_ENV_KEY]: 'http://127.0.0.1:54620',
+      },
+      true,
+      'http://127.0.0.1:7890',
+    ],
+    [
+      'never ignores a non-loopback proxy even if bridge marker was spoofed',
+      {
+        HTTPS_PROXY: 'http://corp.proxy:8080',
+        [CINDY_CLI_PROXY_BRIDGE_ENV_KEY]: 'http://corp.proxy:8080',
+      },
+      true,
+      'http://corp.proxy:8080',
+    ],
+  ])('%s', (_name, env, expectedHasConfig, expectedResolved) => {
+    expect(hasProxyEnvConfig(env)).toBe(expectedHasConfig);
+    expect(createEnvOutboundProxyResolver(env)('https://api.example.test/v1')).toBe(expectedResolved);
+  });
+});
+
+describe('stripInheritedCliProxyBridgeEnv', () => {
+  it('strips matching bridge proxy vars and marker while keeping user overrides and NO_PROXY', () => {
+    const env: NodeJS.ProcessEnv = {
+      HTTPS_PROXY: 'http://127.0.0.1:7890',
+      https_proxy: 'http://127.0.0.1:54620/',
+      Https_Proxy: 'http://127.0.0.1:54620',
+      ALL_PROXY: 'http://127.0.0.1:54620',
+      NO_PROXY: 'localhost,127.0.0.1,::1',
+      [CINDY_CLI_PROXY_BRIDGE_ENV_KEY]: 'http://127.0.0.1:54620',
+    };
+    const stripped = stripInheritedCliProxyBridgeEnv(env);
+    expect(stripped).toEqual(expect.arrayContaining([
+      'https_proxy',
+      'Https_Proxy',
+      'ALL_PROXY',
+      CINDY_CLI_PROXY_BRIDGE_ENV_KEY,
+    ]));
+    expect(env).toEqual({
+      HTTPS_PROXY: 'http://127.0.0.1:7890',
+      NO_PROXY: 'localhost,127.0.0.1,::1',
+    });
+  });
+
+  it('drops an invalid non-loopback marker without touching user proxy vars', () => {
+    const env: NodeJS.ProcessEnv = {
+      HTTPS_PROXY: 'http://corp.proxy:8080',
+      [CINDY_CLI_PROXY_BRIDGE_ENV_KEY]: 'http://corp.proxy:8080',
+    };
+    expect(stripInheritedCliProxyBridgeEnv(env)).toEqual([CINDY_CLI_PROXY_BRIDGE_ENV_KEY]);
+    expect(env).toEqual({ HTTPS_PROXY: 'http://corp.proxy:8080' });
   });
 });
 

@@ -659,8 +659,7 @@ describe('ModelSelector trigger variants', () => {
     const modelButton = { name: /Current: Opus 4\.8/ };
     const { rerender } = render(React.createElement(ModelSelector, props));
     expect(screen.getByRole('button', modelButton)).toBeTruthy();
-    // 这个文件里的 Popover 是常开的替身:只核对强度按钮带着「拉杆」这份内容;开合与 Esc 逐层关闭
-    // 由 ui:check 的 model-quick-config 场景在真实窗口里验证。
+    fireEvent.click(screen.getByRole('button', effortButton));
     const menu = document.querySelector('[data-effort-quick-menu]') as HTMLElement;
     expect(within(menu).getByRole('slider').getAttribute('aria-valuetext')).toBeTruthy();
 

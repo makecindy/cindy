@@ -315,8 +315,74 @@ export const DEFAULT_VOICE_INPUT_REFINEMENT_INSTRUCTIONS = [
   '遇到“不对”“不是”“我的意思是”等自我修正，以后面的说法为准。',
 ].join('\n');
 
-export function getDefaultVoiceInputShortcut(platform?: string): VoiceInputShortcut | null {
-  if (platform === 'linux') {
+export interface VoiceInputNormalizationOptions {
+  /** Whether the current Linux desktop session is X11 (enables global voice shortcut). */
+  linuxX11Supported?: boolean;
+}
+
+export function isLinuxX11GlobalVoiceSupported(
+  platform?: string,
+  env?: Readonly<Record<string, string | undefined>>,
+): boolean {
+  if (platform !== 'linux' || !env) return false;
+  const display = typeof env.DISPLAY === 'string' ? env.DISPLAY.trim() : '';
+  if (!display) return false;
+  const sessionType = typeof env.XDG_SESSION_TYPE === 'string'
+    ? env.XDG_SESSION_TYPE.trim().toLowerCase()
+    : '';
+  if (sessionType === 'wayland') return false;
+  const waylandDisplay = typeof env.WAYLAND_DISPLAY === 'string' ? env.WAYLAND_DISPLAY.trim() : '';
+  if (waylandDisplay) return false;
+  return true;
+}
+
+export function supportsGlobalVoiceShortcut(
+  platform?: string,
+  env?: Readonly<Record<string, string | undefined>>,
+): boolean {
+  if (platform === 'darwin' || platform === 'win32') return true;
+  return isLinuxX11GlobalVoiceSupported(platform, env);
+}
+
+const VOICE_GLOBAL_SHORTCUT_SUPPORTED_ARGUMENT = '--cindy-voice-global-shortcut-supported=';
+
+/**
+ * Build the BrowserWindow `webPreferences.additionalArguments` flag conveying
+ * whether global voice shortcuts are supported in the current desktop session.
+ *
+ * Sandboxed preloads have an empty `process.env`, so main computes session
+ * availability once and passes it through argv (mirroring windowBackdropMaterial).
+ */
+export function createVoiceGlobalShortcutSupportedArgument(supported: boolean): string {
+  return `${VOICE_GLOBAL_SHORTCUT_SUPPORTED_ARGUMENT}${supported ? '1' : '0'}`;
+}
+
+/**
+ * Read global voice shortcut support from preload `process.argv`.
+ * Prefers the trailing BrowserWindow-injected argument; when absent or invalid,
+ * falls back to `platform === 'darwin' || platform === 'win32'` (fail-closed
+ * `false` on Linux).
+ */
+export function readVoiceGlobalShortcutSupportedFromArgv(
+  argv: readonly string[],
+  platform?: string,
+): boolean {
+  for (let index = argv.length - 1; index >= 0; index -= 1) {
+    const argument = argv[index];
+    if (!argument?.startsWith(VOICE_GLOBAL_SHORTCUT_SUPPORTED_ARGUMENT)) continue;
+    const raw = argument.slice(VOICE_GLOBAL_SHORTCUT_SUPPORTED_ARGUMENT.length);
+    if (raw === '1') return true;
+    if (raw === '0') return false;
+    break;
+  }
+  return platform === 'darwin' || platform === 'win32';
+}
+
+export function getDefaultVoiceInputShortcut(
+  platform?: string,
+  options?: VoiceInputNormalizationOptions,
+): VoiceInputShortcut | null {
+  if (platform === 'linux' && !options?.linuxX11Supported) {
     return null;
   }
   if (platform === 'darwin') {
@@ -535,6 +601,7 @@ function getMacNativeShortcutKey(shortcut: VoiceInputShortcut): string | null {
 export function getDefaultVoiceInputSettings(
   platform?: string,
   region: CindyRegion = CURRENT_CINDY_REGION,
+  options?: VoiceInputNormalizationOptions,
 ): VoiceInputSettings {
   return {
     // Global cannot assume a spoken language; the Mainland China build uses
@@ -558,7 +625,7 @@ export function getDefaultVoiceInputSettings(
     dictionaryEntries: [],
     dictionaryCandidates: [],
     suppressedAutomaticDictionaryTexts: [],
-    shortcut: getDefaultVoiceInputShortcut(platform),
+    shortcut: getDefaultVoiceInputShortcut(platform, options),
   };
 }
 
@@ -566,8 +633,9 @@ export function normalizeVoiceInputSettings(
   raw: unknown,
   platform?: string,
   region: CindyRegion = CURRENT_CINDY_REGION,
+  options?: VoiceInputNormalizationOptions,
 ): VoiceInputSettings {
-  const defaults = getDefaultVoiceInputSettings(platform, region);
+  const defaults = getDefaultVoiceInputSettings(platform, region, options);
   if (!raw || typeof raw !== 'object') return defaults;
   const candidate = raw as Partial<VoiceInputSettings>;
   const conversationSelections = normalizeVoiceConversationPreferences(candidate.conversationSelections);
@@ -642,23 +710,24 @@ export function normalizeVoiceInputSettings(
     suppressedAutomaticDictionaryTexts: normalizeSuppressedAutomaticDictionaryTexts(
       candidate.suppressedAutomaticDictionaryTexts,
     ),
-    shortcut: platform === 'linux' ? null : shortcut,
+    shortcut,
   };
 }
 
 export function normalizeVoiceInputDataSnapshot(
   raw: unknown,
   platform?: string,
+  options?: VoiceInputNormalizationOptions,
 ): VoiceInputDataSnapshot {
   if (!raw || typeof raw !== 'object') {
     return {
-      settings: getDefaultVoiceInputSettings(platform),
+      settings: getDefaultVoiceInputSettings(platform, undefined, options),
       history: [],
     };
   }
   const candidate = raw as Partial<VoiceInputDataSnapshot>;
   return {
-    settings: normalizeVoiceInputSettings(candidate.settings, platform),
+    settings: normalizeVoiceInputSettings(candidate.settings, platform, undefined, options),
     history: normalizeVoiceInputHistory(candidate.history),
   };
 }

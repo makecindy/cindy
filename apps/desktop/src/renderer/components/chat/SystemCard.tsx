@@ -1047,11 +1047,22 @@ function AutoResumeActionRow({
     ? t('chat.systemCard.autoResume.labelUsageReset')
     : live
     ? hasProgress
-      ? t(info.reconnectStalled ? 'chat.systemCard.autoResumePending.continuingWithProgress' : 'chat.systemCard.autoResumePending.labelWithProgress', {
-          attempt: info.attempt,
-          total: info.maxAttempts,
-        })
-      : t('chat.systemCard.autoResumePending.label')
+      ? t(
+          info.providerRestarting
+            ? 'chat.systemCard.autoResumePending.providerRestartingWithProgress'
+            : info.reconnectStalled
+            ? 'chat.systemCard.autoResumePending.continuingWithProgress'
+            : 'chat.systemCard.autoResumePending.labelWithProgress',
+          {
+            attempt: info.attempt,
+            total: info.maxAttempts,
+          },
+        )
+      : t(
+          info.providerRestarting
+            ? 'chat.systemCard.autoResumePending.providerRestarting'
+            : 'chat.systemCard.autoResumePending.label',
+        )
     : outcome === 'succeeded'
       ? t('chat.systemCard.autoResume.label')
       : outcome === 'failed'
@@ -1415,7 +1426,8 @@ function SessionImportCard({ data }: { data?: Record<string, unknown> }) {
   const source = typeof data?.source === 'string' && isImportSourceId(data.source) ? data.source : null;
   const sourceLabel = source ? IMPORT_SOURCE_NAMES[source] : typeof data?.sourceLabel === 'string' ? data.sourceLabel : '';
   if (data?.phase === 'end') {
-    const harness = typeof data.harness === 'string' ? IMPORT_HARNESS_LABEL[data.harness] : undefined;
+    const customHarness = typeof data.harnessLabel === 'string' && data.harnessLabel.trim() ? data.harnessLabel.trim() : undefined;
+    const harness = customHarness ?? (typeof data.harness === 'string' ? IMPORT_HARNESS_LABEL[data.harness] : undefined);
     const label = data.mode === 'handoff' && harness
       ? t('settings.sessionImport.marker.endHandoff', { source: sourceLabel, harness })
       : t('settings.sessionImport.marker.end', { source: sourceLabel });
