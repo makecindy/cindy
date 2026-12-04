@@ -137,26 +137,6 @@ export function stripGroupTitleMentions(
   });
 }
 
-/**
- * Derive a readable topic seed for a group task from a triggering or root message:
- * strip leading `@mentions`, and when bare `@bot` replies with a quote, fall back to the quote excerpt.
- */
-export function groupTitleSubject(
-  message: Message | undefined,
-  members: readonly Member[],
-  labelOf: (member: Member, all: readonly Member[]) => string,
-): string {
-  if (!message || message.deleted || message.origin === 'system') return '';
-  const mentionMembers = titleMentionMembers(members, labelOf);
-  const strip = (text: string) => stripLeadingBotGroupMentions(text, {
-    members: mentionMembers,
-    allLabels: BOT_GROUP_BROADCAST_MENTION_LABELS,
-  });
-  const own = strip(titleWords(message));
-  if (own) return own;
-  const quoted = readBotGroupQuote(message.content)?.excerpt?.trim();
-  return quoted ? strip(quoted) : '';
-}
 /** What people read: attachments render from the media blocks (`messageViews`), not as text. */
 export const displayText = (m: Message) => contentText(m, false);
 // The server makes a caption optional; an unnamed attachment still needs a visible name.
