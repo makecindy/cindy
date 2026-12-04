@@ -1662,24 +1662,25 @@
       "sentence": "{{text}}。",
       "joiner": "，"
     },
-    "verdict": {
-      "none": "餘量都用完了",
-      "unread": "還沒讀到餘量",
-      "empty": "還沒有帶餘量的帳號",
-      "low": "{{n}} 個帳號快見底",
-      "usedOne": "{{name}} 用完了",
-      "usedMany": "{{n}} 個帳號用完了",
-      "fineOne": "{{name}} 餘量充足",
-      "fineBoth": "兩個帳號餘量都充足",
-      "fineAll": "{{n}} 個帳號餘量都充足",
-      "count": "{{n}} 個帳號"
+    "routing": {
+      "scopeMerged": "供應商",
+      "scopeRoutes": "智慧路由",
+      "left": "{{name}} 還剩 {{n}}%。",
+      "unread": "{{name}} 還沒讀到餘量。",
+      "expiring_other": "{{count}} 份配額快過期，還沒用完",
+      "expiringShort": "快過期",
+      "expiringBadge_other": "{{count}} 份快過期",
+      "accounts_other": "{{count}} 個帳號",
+      "sources_other": "{{count}} 個來源",
+      "models_other": "{{count}} 個模型",
+      "modelSource": "{{model}} · {{name}}",
+      "unreadable": "讀不到",
+      "a11y": "{{name}}，剩餘 {{n}}%，{{detail}}"
     },
-    "pool": {
-      "lowAll": "都快見底",
-      "low": "{{n}} 個快見底",
-      "usedAll": "都用完了",
+    "alert": {
+      "none": "餘量都用完了",
       "used": "{{n}} 個已用完",
-      "nextReset": "最早重置"
+      "usedOne": "{{name}} 用完了"
     },
     "cell": {
       "payg": "按量",
@@ -1936,6 +1937,9 @@
       "reorderHint": "拖動，或用操作選單調整順序",
       "moveUp": "上移",
       "moveDown": "下移",
+      "routingScope": "餘量範圍",
+      "routingManage": "管理智慧路由",
+      "routingOpenLayer": "查看 {{name}} 的組成",
       "needsInput_other": "{{n}} 個任務等你確認",
       "unreadCount_other": "{{n}} 個未讀",
       "moreRunning": "+{{n}} 個執行中",
@@ -14793,6 +14797,7 @@
         "busy": "語音正被其他通話、朗讀、試聽或聽寫占用，請結束後重試。",
         "connection": "語音連線中斷，未傳送的文字已保留。",
         "microphone": "麥克風已停止，請檢查權限和裝置連線後繼續。",
+        "quota": "配額或餘額不足，請檢查供應商帳戶或切換其他模型。",
         "send": "這則訊息未被接收，文字已保留。",
         "speech": "回覆朗讀失敗，文字回覆仍保留在對話中。",
         "speechTimeout": "語音回應逾時"

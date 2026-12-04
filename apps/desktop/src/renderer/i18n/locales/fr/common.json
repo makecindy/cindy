@@ -1708,24 +1708,35 @@
       "sentence": "{{text}}.",
       "joiner": ", "
     },
-    "verdict": {
-      "none": "Tout est épuisé",
-      "unread": "Quota pas encore lu",
-      "empty": "Aucune source avec quota pour l'instant",
-      "low": "{{n}} comptes sont presque épuisés",
-      "usedOne": "{{name}} est épuisé",
-      "usedMany": "{{n}} comptes sont épuisés",
-      "fineOne": "{{name}} a de la marge",
-      "fineBoth": "Les deux comptes ont de la marge",
-      "fineAll": "Les {{n}} comptes ont de la marge",
-      "count": "{{n}} comptes"
+    "routing": {
+      "scopeMerged": "Fournisseurs",
+      "scopeRoutes": "Routage intelligent",
+      "left": "Il reste {{n}} % sur {{name}}.",
+      "unread": "{{name}} n'a pas encore été lu.",
+      "expiring_one": "{{count}} quota bientôt réinitialisé sans être utilisé",
+      "expiring_many": "{{count}} quotas bientôt réinitialisés sans être utilisés",
+      "expiring_other": "{{count}} quotas bientôt réinitialisés sans être utilisés",
+      "expiringShort": "Expire bientôt",
+      "expiringBadge_one": "{{count}} expire",
+      "expiringBadge_many": "{{count}} expirent",
+      "expiringBadge_other": "{{count}} expirent",
+      "accounts_one": "{{count}} compte",
+      "accounts_many": "{{count}} comptes",
+      "accounts_other": "{{count}} comptes",
+      "sources_one": "{{count}} source",
+      "sources_many": "{{count}} sources",
+      "sources_other": "{{count}} sources",
+      "models_one": "{{count}} modèle",
+      "models_many": "{{count}} modèles",
+      "models_other": "{{count}} modèles",
+      "modelSource": "{{model}} · {{name}}",
+      "unreadable": "Illisible",
+      "a11y": "{{name}}, {{n}} % restants, {{detail}}"
     },
-    "pool": {
-      "lowAll": "Tous presque épuisés",
-      "low": "{{n}} presque épuisés",
-      "usedAll": "Tous épuisés",
+    "alert": {
+      "none": "Tout est épuisé",
       "used": "{{n}} épuisés",
-      "nextReset": "première réinitialisation"
+      "usedOne": "{{name}} est épuisé"
     },
     "cell": {
       "payg": "API",
@@ -2006,6 +2017,9 @@
       "wideCaptionTokens_other": "{{n}} derniers jours · Consommation de tokens",
       "wideCaptionTokens_many": "{{n}} derniers jours · Consommation de tokens",
       "listModels_many": "Modèles · {{n}} jours",
+      "routingScope": "Vue des quotas",
+      "routingManage": "Gérer le routage intelligent",
+      "routingOpenLayer": "Voir la composition de {{name}}",
       "needsInput_one": "{{n}} tâche attend votre réponse",
       "needsInput_other": "{{n}} tâches attendent votre réponse",
       "needsInput_many": "{{n}} tâches attendent votre réponse",
@@ -14988,6 +15002,7 @@
         "busy": "La voix est utilisée par un autre appel, une lecture, un aperçu ou une dictée. Terminez-le et réessayez.",
         "connection": "Connexion vocale interrompue. Votre texte non envoyé est conservé ci-dessous.",
         "microphone": "Le micro s'est arrêté. Vérifiez son autorisation et sa connexion, puis reprenez.",
+        "quota": "Quota ou solde épuisé. Vérifiez votre compte fournisseur ou passez à un autre modèle.",
         "send": "Ce message n'a pas été accepté. Votre texte est conservé ci-dessous.",
         "speech": "Impossible de lire la réponse à voix haute. La réponse écrite reste dans la conversation.",
         "speechTimeout": "Délai de réponse vocale dépassé"

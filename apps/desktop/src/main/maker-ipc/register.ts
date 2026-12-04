@@ -267,7 +267,7 @@ import { clearPersonalChannelsForCompanion } from '../im/shared/personalChannelI
 import { clearOfficialCompanionAssignments } from '../hook-control/ipc.js';
 import { configureBotImLaneRuntime } from '../im/shared/botImLaneRuntime.js';
 import { markImSessionManualRouteOverride } from '../im/shared/manualRouteOverride.js';
-import { configureAppDefaultModelSelection, configureTaskModelGroupPreview, inspectAppDefaultModel, teammatePluginEngineModelChoices } from './appDefaultModelControl.js';
+import { configureAppDefaultModelLocations, configureAppDefaultModelSelection, configureTaskModelGroupPreview, inspectAppDefaultModel, teammatePluginEngineModelChoices } from './appDefaultModelControl.js';
 import { configureCloudMemoryManagement, configureCloudMcpCredentials } from '../host-settings/managementData.js';
 import { cloudMcpCredentialStore } from '../secrets/providerSecretStore.js';
 import { cloudManagementProviderRegistry, isCloudManagementInvocation, cloudManagementExecution, registerPrivateCloudManagementCall } from '../host-settings/managementCalls.js';
@@ -1001,6 +1001,7 @@ import {
   getWorkerDefaultsFromNewMaker,
   getWorkerCreationSelection,
   getSelectedNewMakerRoute,
+  getSelectedAppDefaultRoute,
   getSelectedNewMakerModelGroup,
   getSelectedNewMakerPermissionMode,
   getGroupAssistantPluginSelection,
@@ -6267,6 +6268,7 @@ let pendingAgentSwitchApplyHolder:
     scheduledInput?: boolean,
     hasImages?: boolean,
     skipPrepareUnhealthySession?: boolean,
+    assertModelCurrent?: () => void,
   ) => Promise<{ release: () => void; selection?: ScheduledModelSelection }>) | null = null;
 let cancelPendingAgentSwitchHolder: ((sessionId: string) => Promise<void>) | null = null;
 type ScheduledBillingFallback = (sessionId: string, model: string, providerId: string) => Promise<ScheduledModelSelection | null>;
@@ -6648,6 +6650,13 @@ export function disposeRemoteStartupRecoveriesForOwnerBoundary(): void {
   agentInputCoordinatorHolder?.disposeRemoteStartupRecoveries();
 }
 
+type DirectSendSwitchOptions = {
+  scheduled?: boolean;
+  hasImages?: boolean;
+  skipPrepareUnhealthySession?: boolean;
+  assertModelCurrent?: () => void;
+};
+
 /**
  * Goal / IM / scheduler 直发 `Session.send()` 的 deferred agent-switch 锁桥。
  *
@@ -6661,28 +6670,28 @@ export function acquirePendingAgentSwitchForDirectSend(
   signal?: AbortSignal,
   selection?: undefined,
   scheduledModelOverride?: boolean,
-  options?: { scheduled?: boolean; hasImages?: boolean; skipPrepareUnhealthySession?: boolean },
+  options?: DirectSendSwitchOptions,
 ): Promise<() => void>;
 export function acquirePendingAgentSwitchForDirectSend(
   sessionId: string,
   signal: AbortSignal | undefined,
   selection: ScheduledModelSelection,
   scheduledModelOverride?: boolean,
-  options?: { scheduled?: boolean; hasImages?: boolean; skipPrepareUnhealthySession?: boolean },
+  options?: DirectSendSwitchOptions,
 ): Promise<ScheduledModelSelectionLease>;
 export function acquirePendingAgentSwitchForDirectSend(
   sessionId: string,
   signal?: AbortSignal,
   selection?: ScheduledModelSelection,
   scheduledModelOverride?: boolean,
-  options?: { scheduled?: boolean; hasImages?: boolean; skipPrepareUnhealthySession?: boolean },
+  options?: DirectSendSwitchOptions,
 ): Promise<(() => void) | ScheduledModelSelectionLease>;
 export async function acquirePendingAgentSwitchForDirectSend(
   sessionId: string,
   signal?: AbortSignal,
   selection?: ScheduledModelSelection,
   scheduledModelOverride?: boolean,
-  options?: { scheduled?: boolean; hasImages?: boolean; skipPrepareUnhealthySession?: boolean },
+  options?: DirectSendSwitchOptions,
 ): Promise<(() => void) | ScheduledModelSelectionLease> {
   if (selection && !pendingAgentSwitchApplyHolder) throw new Error('Scheduled model selection is not initialized');
   const scheduled = options?.scheduled ?? Boolean(selection || scheduledModelOverride);
@@ -6695,6 +6704,7 @@ export async function acquirePendingAgentSwitchForDirectSend(
     scheduled,
     options?.hasImages,
     options?.skipPrepareUnhealthySession,
+    options?.assertModelCurrent,
   );
   if (!selection) return lease?.release ?? (() => {});
   if (!lease?.selection) {
@@ -8401,6 +8411,11 @@ export function applyNewMakerDraftRoute(route: BotModelRoute): void {
 export function registerModelVisibilitySyncIpc(): void {
   registerPreferenceControlIpc();
   registerModelFavoritesSync(broadcastToAllWindows);
+  configureAppDefaultModelLocations({
+    listLocations: listWorkerAgentLocations,
+    getSelfDeviceId,
+    findShareProviderId: (shareId) => findReceivedShare(shareId)?.providerId,
+  });
   configureAppDefaultModelSelection((appDefaultSelection) => {
     broadcastToAllWindows(MAKER_PUSH.DRAFT_PREF_APPLY, {
       agent: appDefaultSelection.route.harness === 'claude' ? 'claude-code' : appDefaultSelection.route.harness,
@@ -14181,7 +14196,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return { ...target, ...route, agentDeviceId: route.agentDeviceId ?? null, effort: route.effort ?? '' };
   });
   const applyScheduledProfile = async (
-    sessionId: string, selection: ScheduledModelSelection, signal?: AbortSignal,
+    sessionId: string, selection: ScheduledModelSelection, signal?: AbortSignal, assertModelCurrent?: () => void,
   ) => applyScheduledModelSelection(await resolveScheduledExecutionSelection(sessionId, selection), {
     getTarget: async () => {
       const row = await agentSwitchDeps.getSessionRow(sessionId);
@@ -14266,7 +14281,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const thinking = route.agentKind === 'pi' ? route.thinking : undefined;
       const result = await applySessionRuntimeSelection(sessionId, route.model, route.providerId,
         { effort: route.effort, fastMode: route.fastMode, ...(thinking !== undefined ? { thinking } : {}) },
-        { source: 'user', configStaged: true, sessionLockHeld: true, applyingUserSelectionOnSend: true }).catch(error => {
+        { source: 'user', configStaged: true, sessionLockHeld: true, applyingUserSelectionOnSend: true, assertScheduledModelCurrent: assertModelCurrent }).catch(error => {
         if (isCredentialModeSwitchBusyError(error)) {
           throw new ScheduledModelSelectionBusyError('Scheduled model selection deferred', { cause: error });
         }
@@ -14429,7 +14444,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   let recoverRenamedSessionModelOnSend: (sessionId: string) => Promise<void> = async () => {
     throw new Error('session model recovery is not ready');
   };
-  pendingAgentSwitchApplyHolder = async (sessionId, signal, selection, beforeApply, scheduledModelOverride, scheduledInput, hasImagesInput, skipPrepareUnhealthySession) => {
+  pendingAgentSwitchApplyHolder = async (sessionId, signal, selection, beforeApply, scheduledModelOverride, scheduledInput, hasImagesInput, skipPrepareUnhealthySession, assertModelCurrent) => {
     await takeOverLocalAgentVisibleSession(sessionId);
     let stage = 'direct-send:acquire';
     let deferPendingApply = false;
@@ -14490,7 +14505,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (selection) {
         stage = 'direct-send:applyScheduledModelSelection';
         await scheduledModelScope.begin(sessionId);
-        resolvedSelection = await applyScheduledProfile(sessionId, selection, signal);
+        resolvedSelection = await applyScheduledProfile(sessionId, selection, signal, assertModelCurrent);
       }
       stage = 'direct-send:prepareUnhealthySession';
       const recovered = skipPrepareUnhealthySession ? false : await prepareUnhealthySessionForSend(sessionId);
@@ -16484,7 +16499,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         resolveLocal: input => resolveSessionExecution({ agentKind: input.agentKind, model: input.model, effort: input.effort, fastMode: input.fast }),
         readDefault: () => {
           const route = getSelectedNewMakerRoute(activeOwnerScopeKey());
-          return route ? { agentKind: route.harness === 'claude' ? 'claude-code' : route.harness,
+          return route && !route.agentDeviceId ? { agentKind: route.harness === 'claude' ? 'claude-code' : route.harness,
             model: route.model, effort: (route.effort || undefined) as Effort | undefined, fastMode: route.fastMode } : undefined;
         },
         readRemoteRouting: async (id, agent) => deviceWorkerRoutingContext(await readDeviceProviderViews(remoteBackgroundInvoke, id), agent),
@@ -16786,6 +16801,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         let remoteEngine = false;
         try { pluginSelection = getGroupAssistantPluginSelection(ownerScope); }
         catch (error) { if (!(error instanceof GroupCindyRemoteEngineError)) throw error; remoteEngine = true; }
+        const effectiveDefault = getSelectedAppDefaultRoute(ownerScope);
         const route = remoteEngine ? undefined : getSelectedNewMakerRoute(ownerScope);
         const agentKind = route ? (route.harness === 'claude' ? 'claude-code' : route.harness) : undefined;
         let modelFallback: { name?: string } | undefined;
@@ -16793,8 +16809,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const openAvailableModel = async (from: string) => {
           const { available } = await inspectAppDefaultModel();
           assertOwner();
-          const pick = available[0]?.route;
-          if (!pick) {
+          const pick = available.find((option) => option.route.harness !== 'acp' && !option.route.agentDeviceId)?.route;
+          if (!pick || pick.harness === 'acp') {
             // Reuse the local picker policy, including hidden/disabled models and engine defaults.
             const engines = listPluginEngineViews();
             const plugin = teammatePluginEngineModelChoices(engines)[0];
@@ -16820,7 +16836,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             permissionMode: permissionModeOrAsk(getRemoteNewMakerDefaults(pickEngineKind).permissionMode),
           } });
         };
-        const draftSource = pluginSelection ?? route;
+        const draftSource = effectiveDefault ?? pluginSelection ?? route;
+        const draftFastMode = effectiveDefault
+          ? (effectiveDefault.harness === 'acp' ? undefined : effectiveDefault.fastMode)
+          : (pluginSelection ? undefined : route?.fastMode);
         const group = getSelectedNewMakerModelGroup(ownerScope);
         if (group && !group.deviceId) {
           await refreshAutoModelGroupRoutes({ waitRemote: true });
@@ -16829,7 +16848,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const prepared = group && !group.deviceId ? await modelGroupSessionStart.prepare(group.id, {
           keptModelName: draftSource?.model ?? '',
           throwOnResolveError: true,
-          context: { effort: draftSource?.effort || undefined, fastMode: route?.fastMode || undefined },
+          context: { effort: draftSource?.effort || undefined, fastMode: draftFastMode || undefined },
         }).catch(() => {
           assertOwner();
           throw new SessionModelUnavailableError('MODEL_UNAVAILABLE');
@@ -16859,7 +16878,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               effort: tuning.effort, fastMode: picked.fastMode, permissionMode: tuning.permissionMode,
             } });
           }
-          if (group?.deviceId || remoteEngine || (!pluginSelection && route?.agentDeviceId)) return openAvailableModel('remote-engine');
+          if (group?.deviceId || remoteEngine || (!pluginSelection && (effectiveDefault?.agentDeviceId || route?.agentDeviceId))) return openAvailableModel('remote-engine');
           try {
             if (pluginSelection) {
               const { model, effort, permissionMode } = admitPluginEngineSwitchTarget(
@@ -17422,7 +17441,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     readDefault: () => {
       const route = getSelectedNewMakerRoute(activeOwnerScopeKey());
-      return route ? { agentKind: route.harness === 'claude' ? 'claude-code' : route.harness,
+      return route && !route.agentDeviceId ? { agentKind: route.harness === 'claude' ? 'claude-code' : route.harness,
         model: route.model, providerId: route.providerId, effort: (route.effort || undefined) as Effort | undefined,
         fastMode: route.fastMode } : undefined;
     },

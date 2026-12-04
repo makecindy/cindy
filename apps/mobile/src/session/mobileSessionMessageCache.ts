@@ -148,6 +148,25 @@ export async function replaceCachedSessionMessages(
   return cacheSessionMessagesIfCurrent(authority, messages, false);
 }
 
+// 仅检查某 (host, session) 是否已有本地消息缓存(不解析正文);无缓存或读取失败返回 false。
+export async function hasCachedSessionMessages(
+  deviceId: string,
+  sessionId: string,
+): Promise<boolean> {
+  const authority = captureSessionMessageCacheWriteAuthority(deviceId, sessionId);
+  if (!authority) return false;
+  let exists = false;
+  await enqueueCacheOperation(authority.key, async () => {
+    if (!isSessionMessageCacheWriteAuthorityCurrent(authority)) return;
+    if (typeof messageCacheStorage.hasItem === 'function') {
+      exists = await messageCacheStorage.hasItem(authority.key);
+      return;
+    }
+    exists = (await messageCacheStorage.getItem(authority.key)) !== null;
+  });
+  return exists && isSessionMessageCacheWriteAuthorityCurrent(authority);
+}
+
 // 读取某 (host, session) 的缓存消息;无缓存 / 解析失败一律返回空数组(乐观 hydrate 不应抛错)。
 export async function getCachedSessionMessages(
   deviceId: string,

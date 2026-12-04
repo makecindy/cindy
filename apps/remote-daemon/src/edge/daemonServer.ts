@@ -202,6 +202,15 @@ export class RemoteDaemonServer {
   private activeMediaTransfers = 0;
   private inFlightCriticalOps = 0;
   private readonly inFlightUpstreamInvokes = new Map<string, PendingUpstreamInvoke | null>();
+  private readonly pendingOutboundPreSendChecks = new Map<
+    string,
+    {
+      ws: WebSocket;
+      resolve: () => void;
+      reject: (err: Error) => void;
+      timer: ReturnType<typeof setTimeout>;
+    }
+  >();
 
   constructor(options: RemoteDaemonServerOptions) {
     this.version = options.version ?? REMOTE_DAEMON_VERSION;
@@ -841,6 +850,7 @@ export class RemoteDaemonServer {
           instanceId: this.instanceId,
           activeRemoteDesktop: this.remoteDesktop.getActiveSummary(),
           upgrade: this.upgradeController.getSnapshot(),
+          outboundPreSendCheck: true,
           ...(edge
             ? {
                 connectionEpoch: edge.getConnectionEpoch(),
@@ -951,8 +961,11 @@ export class RemoteDaemonServer {
           });
           return;
         }
+        const outboundPreSendOptions = msg.requirePreSend
+          ? this.createOutboundPreSendOptions(callerWs, msg.id)
+          : undefined;
         void edge
-          .openOutboundLink(msg.targetDeviceId, msg.payload, msg.timeoutMs)
+          .openOutboundLink(msg.targetDeviceId, msg.payload, msg.timeoutMs, outboundPreSendOptions)
           .then((result) => {
             sendReply({ type: 'outbound-open-link-result', id: msg.id, ok: true, result });
           })
@@ -986,8 +999,11 @@ export class RemoteDaemonServer {
           });
           return;
         }
+        const outboundPreSendOptions = msg.requirePreSend
+          ? this.createOutboundPreSendOptions(callerWs, msg.id)
+          : undefined;
         void edge
-          .invokeOutbound(msg.targetDeviceId, msg.payload, msg.timeoutMs)
+          .invokeOutbound(msg.targetDeviceId, msg.payload, msg.timeoutMs, outboundPreSendOptions)
           .then((result) => {
             sendReply({ type: 'outbound-invoke-result', id: msg.id, ok: true, result });
           })
@@ -1000,6 +1016,26 @@ export class RemoteDaemonServer {
               error: err instanceof Error ? err.message : String(err),
             });
           });
+        return;
+      }
+
+      if (msg.type === 'outbound-pre-send-check-result') {
+        const pending = this.pendingOutboundPreSendChecks.get(msg.checkId);
+        if (!pending || pending.ws !== ws) return;
+        this.pendingOutboundPreSendChecks.delete(msg.checkId);
+        clearTimeout(pending.timer);
+        if (msg.ok) {
+          pending.resolve();
+        } else if (typeof msg.errorCode === 'string' && msg.errorCode) {
+          pending.reject(
+            new DeviceLinkError(
+              msg.errorCode as DeviceLinkErrorCode,
+              msg.error || 'OUTBOUND_PRE_SEND_REJECTED',
+            ),
+          );
+        } else {
+          pending.reject(new Error(msg.error || 'OUTBOUND_PRE_SEND_REJECTED'));
+        }
         return;
       }
 
@@ -1026,6 +1062,7 @@ export class RemoteDaemonServer {
     });
 
     ws.on('close', () => {
+      this.rejectPendingOutboundPreSendChecks('Upstream disconnected during outbound pre-send verification', ws);
       if (this.upstream?.ws === ws) {
         this.upstream = null;
         this.upstreamDetachedAt = this.now();
@@ -1042,6 +1079,77 @@ export class RemoteDaemonServer {
     });
   }
 
+  private createOutboundPreSendOptions(
+    callerWs: WebSocket,
+    requestId: string,
+  ): { preSend: () => void; preSendAsync: () => Promise<void> } {
+    const assertCallerConnected = (): void => {
+      if (this.upstream?.ws !== callerWs || callerWs.readyState !== callerWs.OPEN) {
+        throw new DeviceLinkError('NOT_CONNECTED', 'Upstream disconnected before outbound dispatch');
+      }
+    };
+    return {
+      preSend: assertCallerConnected,
+      preSendAsync: () => this.verifyOutboundPreSend(callerWs, requestId),
+    };
+  }
+
+  private verifyOutboundPreSend(
+    callerWs: WebSocket,
+    requestId: string,
+    timeoutMs = 5_000,
+  ): Promise<void> {
+    if (this.upstream?.ws !== callerWs || callerWs.readyState !== callerWs.OPEN) {
+      return Promise.reject(
+        new DeviceLinkError('NOT_CONNECTED', 'Upstream disconnected before outbound pre-send verification'),
+      );
+    }
+    const checkId = crypto.randomUUID();
+    return new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (!this.pendingOutboundPreSendChecks.delete(checkId)) return;
+        reject(new DeviceLinkError('INVOKE_TIMEOUT', 'Outbound pre-send verification timed out'));
+      }, timeoutMs);
+      timer.unref?.();
+      this.pendingOutboundPreSendChecks.set(checkId, { ws: callerWs, resolve, reject, timer });
+      try {
+        callerWs.send(
+          JSON.stringify({
+            type: 'outbound-pre-send-check',
+            id: requestId,
+            checkId,
+          } satisfies DaemonToUpstreamMessage),
+          (err) => {
+            if (!err) return;
+            const pending = this.pendingOutboundPreSendChecks.get(checkId);
+            if (!pending) return;
+            this.pendingOutboundPreSendChecks.delete(checkId);
+            clearTimeout(pending.timer);
+            pending.reject(new DeviceLinkError('NOT_CONNECTED', err.message));
+          },
+        );
+      } catch (err) {
+        const pending = this.pendingOutboundPreSendChecks.get(checkId);
+        if (pending) {
+          this.pendingOutboundPreSendChecks.delete(checkId);
+          clearTimeout(pending.timer);
+          pending.reject(
+            new DeviceLinkError('NOT_CONNECTED', err instanceof Error ? err.message : String(err)),
+          );
+        }
+      }
+    });
+  }
+
+  private rejectPendingOutboundPreSendChecks(message: string, onlyWs?: WebSocket): void {
+    for (const [checkId, pending] of this.pendingOutboundPreSendChecks) {
+      if (onlyWs && pending.ws !== onlyWs) continue;
+      this.pendingOutboundPreSendChecks.delete(checkId);
+      clearTimeout(pending.timer);
+      pending.reject(new DeviceLinkError('NOT_CONNECTED', message));
+    }
+  }
+
   private sendToUpstream(message: DaemonToUpstreamMessage): void {
     if (!this.upstream || this.upstream.ws.readyState !== this.upstream.ws.OPEN) return;
     this.upstream.ws.send(JSON.stringify(message));
@@ -1052,6 +1160,7 @@ export class RemoteDaemonServer {
     this.upgradeController.dispose();
     this.remoteDesktop.dispose();
     this.rejectPendingUpstreamInvokes('REMOTE_DAEMON_STOPPED');
+    this.rejectPendingOutboundPreSendChecks('REMOTE_DAEMON_STOPPED');
     if (this.upstream) {
       this.upstream.ws.close(1001, 'daemon-shutdown');
       this.upstream = null;

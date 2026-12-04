@@ -8,6 +8,8 @@
 不能取消锁屏，撤权与认证身份变化仍可取消。旧请求缺少字段时保留原行为（旧手机的
 `privacyScreen.lockOnExit` 继续兼容），新字段优先于该隐私屏幕附带偏好。
 旧被控端忽略新字段，主动退出仍发送原 `stop.lockScreen`；断网兜底需要被控端升级。
+显式 `lockOnExit: false` 优先于 `hostIdle` / `idleTimeoutMinutes` 的退出保护兜底，
+不能因启用了空闲策略而在断线时强制保护；真正达到空闲时限仍独立执行锁屏。
 不带 `lockScreen` 的协议 `stop` 仍用于重连和切显示器的清理，不执行锁屏。
 Desktop 本地关窗不等待远端停止回执，后台清理只作用于原 peer / lease，不重置共享链路。
 此扩展沿用已有业务通道，不改变 relay、服务端协议或权限范围。

@@ -38,8 +38,11 @@ import { subscriptionProviderAccountKeys, hasConnectedSubscriptionPool, hasUnava
   refreshSubscriptionPoolClaudeModels, isStandaloneApiKeyPoolConnection,
   resetDefaultSubscriptionCodexDiscovery } from '../subscription-accounts/runtime.js';
 import { readPool } from '../subscription-accounts/store.js';
+import { apiKeyPoolMembers } from '../subscription-accounts/apiKeyMembers.js';
+import { subscriptionProviderContainerName } from '../../shared/subscriptionProviderName.js';
 import {
   accountProviderId,
+  providerAccounts,
   readCreatedSubscriptionProviders,
   readCreatedSubscriptionProvidersIfReadable,
   readMergedProviderAccount,
@@ -906,7 +909,20 @@ function getDesktopSelectableBaseCatalog(): Catalog {
  * stay in the catalog so old tasks keep resolving; the provider view marks them as merged.
  */
 export function publishSubscriptionPoolProviders(): void {
-  publishSubscriptionPoolProvidersWith({ readCreatedSubscriptionProvidersIfReadable, setSubscriptionPoolProviders, log });
+  publishSubscriptionPoolProvidersWith({
+    readCreatedSubscriptionProvidersIfReadable,
+    setSubscriptionPoolProviders,
+    poolMembership: (kind, providerId) => {
+      const pool = readPool(kind);
+      const native = pool ? providerAccounts(kind, pool.accounts, providerId) : [];
+      const api = kind === 'openai' ? apiKeyPoolMembers(providerId).length : 0;
+      return {
+        count: native.length + api,
+        identities: native.map((account) => account.lastConfirmedIdentity),
+      };
+    },
+    log,
+  });
 }
 
 /**
@@ -1042,8 +1058,22 @@ export function getDesktopProviderService(options: { allowSideEffects?: boolean 
       // Clients manage this provider's accounts through the account pool (2026-11-13).
       // A Key split out of a pool retains its historical member identity, but not the group UI.
       const pool = resolveSubscriptionPoolProvider(provider.id);
-      return pool && readPool(pool.kind) && (!pool.apiKey || !isStandaloneApiKeyPoolConnection(provider.id))
-        ? { ...projected, subscriptionAccountPool: pool.kind } : projected;
+      if (pool && readPool(pool.kind) && (!pool.apiKey || !isStandaloneApiKeyPoolConnection(provider.id))) {
+        const storedPool = readPool(pool.kind)!;
+        const native = providerAccounts(pool.kind, storedPool.accounts, provider.id);
+        const apiCount = pool.kind === 'openai' ? apiKeyPoolMembers(provider.id).length : 0;
+        const multiAccount = native.length + apiCount >= 2;
+        const withPool = { ...projected, subscriptionAccountPool: pool.kind };
+        if (multiAccount && !withPool.customName) {
+          const cleaned = subscriptionProviderContainerName(
+            withPool,
+            native.map((account) => account.lastConfirmedIdentity),
+          );
+          if (cleaned && cleaned !== withPool.name) return { ...withPool, name: cleaned };
+        }
+        return withPool;
+      }
+      return projected;
     },
     getProviderConnectionIcons: readProviderConnectionIcons,
     getOrganizationProviderLogoKind: (provider) => {

@@ -9,6 +9,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./model-route": "./src/modelRoute.ts",
+    "./model-name-cache": "./src/modelNameCache.ts",
     "./agent-capabilities": "./src/agentCapabilities.ts",
     "./inbox-cleared-mood": "./src/inboxClearedMood.ts",
     "./app-icons": "./src/appIcons.ts",

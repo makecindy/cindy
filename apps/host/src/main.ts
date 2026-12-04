@@ -2247,6 +2247,10 @@ const hostScheduler = createHostScheduler({
         worktreePath,
       );
     },
+    modelGroupStart: {
+      prepare: (...args) => hostModelGroups.sessionStart.prepare(...args),
+      attach: (...args) => { hostModelGroups.sessionStart.attach(...args); },
+    },
     broadcastCreated: (sessionId) => sessionDraftPorts.emitSessionCreated(sessionId),
   }),
   teammateProjects: {
