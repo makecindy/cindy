@@ -2,7 +2,7 @@ import { Directory, File, Paths } from "expo-file-system";
 
 export const DEBUG_FILE_BYTES = 1024 * 1024;
 export const DEBUG_FILE_COUNT = 8;
-const RETENTION_MS = 7 * 86400_000;
+export const DEBUG_RETENTION_MS = 7 * 86400_000;
 const FILE_NAME = /^mobile-debug-(\d{13})-(\d+)\.ndjson$/;
 let sequence = 0;
 
@@ -26,7 +26,7 @@ function retainedFiles(now = Date.now()): File[] {
   return files.filter((file, index) => {
     const created = Number(FILE_NAME.exec(file.name)![1]);
     if (
-      created < now - RETENTION_MS ||
+      created < now - DEBUG_RETENTION_MS ||
       created > now ||
       file.size > DEBUG_FILE_BYTES ||
       index < files.length - DEBUG_FILE_COUNT
@@ -82,4 +82,45 @@ export function copyMobileDebugFiles(destination: File): void {
       handle.close();
     }
   }
+}
+
+/** Read only existing sanitized NDJSON records, preserving their line boundaries. */
+export async function readMobileDebugRange(since: number, until: number): Promise<string> {
+  const chunks: string[] = [];
+  for (const file of retainedFiles()) {
+    const contents = await file.text();
+    for (const line of contents.split("\n")) {
+      if (!line) continue;
+      try {
+        const record = JSON.parse(line);
+        if (typeof record.at === "number" && record.at >= since && record.at <= until) chunks.push(line + "\n");
+      } catch { /* Ignore an incomplete record rather than exporting arbitrary data. */ }
+    }
+  }
+  return chunks.join("");
+}
+
+const DIAGNOSTIC_ARCHIVE_NAME = /^cindy-mobile-debug-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.ndjson\.gz$/i;
+function uploadDirectory(): Directory {
+  return new Directory(Paths.cache, "cindy-phone-diagnostics");
+}
+
+/** Cold-start cleanup is restricted to temporary archives owned by this feature. */
+export function clearInterruptedDiagnosticUploads(): void {
+  const dir = uploadDirectory();
+  if (!dir.exists) return;
+  for (const file of dir.list()) {
+    if (file instanceof File && DIAGNOSTIC_ARCHIVE_NAME.test(file.name)) file.delete();
+  }
+}
+
+export function createDiagnosticUploadFile(requestId: string): File {
+  const name = `cindy-mobile-debug-${requestId}.ndjson.gz`;
+  if (!DIAGNOSTIC_ARCHIVE_NAME.test(name)) throw new Error("invalid diagnostic request");
+  const dir = uploadDirectory();
+  dir.create({ intermediates: true, idempotent: true });
+  const file = new File(dir, name);
+  if (file.exists) file.delete();
+  file.create();
+  return file;
 }

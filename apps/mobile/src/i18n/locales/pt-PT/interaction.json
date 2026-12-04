@@ -1,4 +1,23 @@
 {
+  "phoneDiagnostics": {
+    "recordingInfo": "Regista dados de ligação, dispositivos de áudio e desempenho com informações privadas ocultadas, sem conteúdo de conversas. Usa até {{mb}} MB durante {{days}} dias e pode aumentar ligeiramente o consumo de bateria.",
+    "autoClose": "Parar o registo automaticamente após 24 horas",
+    "reproduce": "Reproduza o problema e toque em Enviar.",
+    "uploadInfo": "Envie os registos depurados de {{range}} (cerca de {{size}} KB) para {{computer}}.",
+    "sinceEnabled": "o período desde a ativação do registo",
+    "recent": "os últimos 30 minutos",
+    "all": "Todos os registos (até {{days}} dias)",
+    "noUpload": "Não enviar",
+    "noThanks": "Agora não",
+    "enable": "Ativar registo",
+    "upload": "Enviar",
+    "working": "A preparar…",
+    "uploading": "A enviar…",
+    "sending": "A enviar para a tarefa…",
+    "failed": "Não foi possível concluir. Tente novamente.",
+    "retry": "Tentar novamente",
+    "message": "Registos de diagnóstico do telemóvel"
+  },
   "permission": {
     "install": "Instalar",
     "installSourceUnverified": "Este computador não indicou o repositório deste mercado personalizado, por isso não é possível instalar a partir do telemóvel. Pode atualizar a Cindy nesse computador, atualizar este mercado e pedir ao Agent para tentar novamente; aqui só pode recusar. Para instalar, confirme no computador.",
@@ -171,6 +190,10 @@
     "fallback": {
       "title": "O pedido remoto requer atenção",
       "label": "Pedido"
+    },
+    "phone_diagnostics": {
+      "title": "Registos de diagnóstico do telemóvel",
+      "label": "Diagnóstico"
     },
     "input_handoff": {
       "title": "Introdução manual necessária",

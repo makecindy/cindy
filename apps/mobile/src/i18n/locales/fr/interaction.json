@@ -1,4 +1,23 @@
 {
+  "phoneDiagnostics": {
+    "recordingInfo": "Enregistre des données de connexion, de périphériques audio et de performance expurgées, sans contenu de conversation. Utilise jusqu’à {{mb}} Mo pendant {{days}} jours et peut légèrement augmenter la consommation de batterie.",
+    "autoClose": "Arrêter automatiquement l’enregistrement après 24 heures",
+    "reproduce": "Reproduisez le problème, puis appuyez sur Envoyer.",
+    "uploadInfo": "Envoyer les journaux expurgés pour {{range}} (environ {{size}} Ko) à {{computer}}.",
+    "sinceEnabled": "la période depuis le début de l’enregistrement",
+    "recent": "les 30 dernières minutes",
+    "all": "Tous les journaux (jusqu’à {{days}} jours)",
+    "noUpload": "Ne pas envoyer",
+    "noThanks": "Pas maintenant",
+    "enable": "Activer l’enregistrement",
+    "upload": "Envoyer",
+    "working": "Préparation…",
+    "uploading": "Envoi…",
+    "sending": "Envoi à la tâche…",
+    "failed": "Impossible de terminer. Réessayez.",
+    "retry": "Réessayer",
+    "message": "Journaux de diagnostic du téléphone"
+  },
   "permission": {
     "install": "Installer",
     "installSourceUnverified": "Cet ordinateur n’a pas indiqué le dépôt de ce marketplace personnalisé : l’installation depuis le téléphone n’est pas possible. Vous pouvez mettre Cindy à jour sur cet ordinateur, actualiser ce marketplace et demander à l’Agent de réessayer ; ici, vous ne pouvez que refuser. Pour installer, confirmez sur l’ordinateur.",
@@ -171,6 +190,10 @@
     "fallback": {
       "title": "Une demande distante requiert votre attention",
       "label": "Demande"
+    },
+    "phone_diagnostics": {
+      "title": "Journaux de diagnostic du téléphone",
+      "label": "Diagnostic"
     },
     "input_handoff": {
       "title": "Saisie déléguée requise",

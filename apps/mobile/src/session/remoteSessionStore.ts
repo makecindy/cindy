@@ -4995,7 +4995,7 @@ export const remoteSessionStore = {
     // Only a reconnect snapshot that actually restores a visible pending card may
     // finalize streaming. A snapshot containing only an already-dismissed stale
     // request must not close the current assistant row.
-    const streamingChanged = options.finalizeStreaming === true && next.length > 0
+    const streamingChanged = options.finalizeStreaming === true && next.some(item => item.request.kind !== 'phone_diagnostics')
       ? flushAndFinalizeRemoteStreamingMessages(sessionId)
       : false;
     // 权威性先落:哪怕内容一字未变(典型是重连后的 [] → []),消费方也必须知道
@@ -5221,8 +5221,9 @@ export const remoteSessionStore = {
     // push 重放 / reseed 在乐观提交窗口内不得复活这张卡(见 inFlightInteractionResolves);
     // 本端已对某 revision 做过决定时,更旧的快照也不得把它带回来(见 interactionRevisionFloors)。
     if (isInteractionResolveSuppressed(sessionId, item)) return;
-    const streamingChanged = flushAndFinalizeRemoteStreamingMessages(sessionId);
-    const reconnectCleared = clearSessionReconnectAttempt(sessionId);
+    const nonBlockingDiagnostics = item.request.kind === 'phone_diagnostics';
+    const streamingChanged = !nonBlockingDiagnostics && flushAndFinalizeRemoteStreamingMessages(sessionId);
+    const reconnectCleared = !nonBlockingDiagnostics && clearSessionReconnectAttempt(sessionId);
     const existing = pendingInteractions.get(sessionId) ?? [];
     // 早发晚到的旧 push 不得把手上更新的那份换回旧版本。
     const requestId = item.request.requestId;

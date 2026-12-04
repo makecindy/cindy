@@ -1,4 +1,23 @@
 {
+  "phoneDiagnostics": {
+    "recordingInfo": "记连接、语音设备、性能等已脱敏之运行信息，不记对话。至多占 {{mb}} MB，留 {{days}} 日，稍增耗电。",
+    "autoClose": "24 小时后自动止录",
+    "reproduce": "请先复现其事，乃点上传。",
+    "uploadInfo": "将{{range}}之脱敏日志（约 {{size}} KB）上传至{{computer}}。",
+    "sinceEnabled": "自开录以来",
+    "recent": "近 30 分钟",
+    "all": "全录（至多 {{days}} 日）",
+    "noUpload": "不上传",
+    "noThanks": "毋须",
+    "enable": "开录",
+    "upload": "上传",
+    "working": "方备…",
+    "uploading": "方上传…",
+    "sending": "方送任务…",
+    "failed": "未成，请重试。",
+    "retry": "重试",
+    "message": "手机诊断日志"
+  },
   "permission": {
     "install": "纳",
     "installSourceUnverified": "此机未示此自订之坊之库，不能自手机纳之。可先于彼机更新 Cindy 并刷新此坊，再令 Agent 试之；此处唯可却之，欲纳请于电脑定之。",
@@ -171,6 +190,10 @@
     "fallback": {
       "title": "远程之请待理",
       "label": "请"
+    },
+    "phone_diagnostics": {
+      "title": "手机诊断日志",
+      "label": "诊断日志"
     },
     "input_handoff": {
       "title": "待君代书",

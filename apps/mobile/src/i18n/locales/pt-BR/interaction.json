@@ -1,4 +1,23 @@
 {
+  "phoneDiagnostics": {
+    "recordingInfo": "Registra dados de conexão, dispositivos de áudio e desempenho com informações privadas ocultadas, sem conteúdo de conversas. Usa até {{mb}} MB por {{days}} dias e pode aumentar um pouco o consumo da bateria.",
+    "autoClose": "Parar o registro automaticamente após 24 horas",
+    "reproduce": "Reproduza o problema e toque em Enviar.",
+    "uploadInfo": "Envie os registros depurados de {{range}} (cerca de {{size}} KB) para {{computer}}.",
+    "sinceEnabled": "o período desde a ativação do registro",
+    "recent": "os últimos 30 minutos",
+    "all": "Todos os registros (até {{days}} dias)",
+    "noUpload": "Não enviar",
+    "noThanks": "Agora não",
+    "enable": "Ativar registro",
+    "upload": "Enviar",
+    "working": "Preparando…",
+    "uploading": "Enviando…",
+    "sending": "Enviando à tarefa…",
+    "failed": "Não foi possível concluir. Tente novamente.",
+    "retry": "Tentar novamente",
+    "message": "Registros de diagnóstico do celular"
+  },
   "permission": {
     "install": "Instalar",
     "installSourceUnverified": "Este computador não informou o repositório deste marketplace personalizado, então não dá para instalar pelo celular. Você pode atualizar a Cindy nesse computador, atualizar este marketplace e pedir ao Agent para tentar de novo; aqui você só pode recusar. Para instalar, confirme no computador.",
@@ -171,6 +190,10 @@
     "fallback": {
       "title": "A solicitação remota precisa de atenção",
       "label": "Solicitação"
+    },
+    "phone_diagnostics": {
+      "title": "Registros de diagnóstico do celular",
+      "label": "Diagnóstico"
     },
     "input_handoff": {
       "title": "Entrada manual necessária",

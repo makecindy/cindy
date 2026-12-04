@@ -1,4 +1,23 @@
 {
+  "phoneDiagnostics": {
+    "recordingInfo": "记录连接、语音设备、性能等已脱敏的运行信息，不记录聊天内容。最多占用 {{mb}} MB 手机空间，保留 {{days}} 天，会稍微增加耗电。",
+    "autoClose": "24 小时后自动关闭记录",
+    "reproduce": "请先复现问题，再点上传。",
+    "uploadInfo": "将{{range}}的脱敏日志（约 {{size}} KB）上传到{{computer}}。",
+    "sinceEnabled": "开启记录以来",
+    "recent": "最近 30 分钟",
+    "all": "全部记录（最多 {{days}} 天）",
+    "noUpload": "不上传",
+    "noThanks": "不用了",
+    "enable": "打开记录",
+    "upload": "上传",
+    "working": "正在准备…",
+    "uploading": "正在上传…",
+    "sending": "正在发送到任务…",
+    "failed": "未能完成，请重试。",
+    "retry": "重试",
+    "message": "手机诊断日志"
+  },
   "permission": {
     "install": "安装",
     "installSourceUnverified": "这台电脑没有提供这个自定义市场的仓库信息，不能从手机安装。可以先在那台电脑上更新 Cindy 并刷新这个市场，再让 Agent 重试；这里只能拒绝，要安装请在电脑上确认。",
@@ -171,6 +190,10 @@
     "fallback": {
       "title": "需要处理远程请求",
       "label": "请求"
+    },
+    "phone_diagnostics": {
+      "title": "手机诊断日志",
+      "label": "诊断日志"
     },
     "input_handoff": {
       "title": "需要你代为输入",

@@ -1861,6 +1861,14 @@ export class AgentInputCoordinator {
       retrySourceClientId: item.retrySourceClientId ?? item.supersedesUserClientId };
   }
 
+  /** The current accepted input, not a previous history row or queued/failed steer. */
+  getPhoneDiagnosticInputSource(sessionId: string) {
+    const item = this.states.get(sessionId)?.activeTurn?.item;
+    if (item?.sharedTaskAuthor) return { kind: 'guest' as const };
+    if (!this.inputHasOwnerAuthor(item, false) || !item?.sourceDevice || item.sourceDevice.platform !== 'mobile') return null;
+    return { kind: 'mobile' as const, device: item.sourceDevice };
+  }
+
   /** Account-scoped tools use the task's account; shared guests keep their own identity. */
   isActiveInputAccountScoped(sessionId: string): boolean {
     const item = this.states.get(sessionId)?.activeTurn?.item;

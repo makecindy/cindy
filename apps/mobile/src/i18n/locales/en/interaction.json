@@ -1,4 +1,23 @@
 {
+  "phoneDiagnostics": {
+    "recordingInfo": "Records redacted connection, audio device and performance diagnostics, not chat content. Uses up to {{mb}} MB for {{days}} days and may slightly increase battery use.",
+    "autoClose": "Automatically stop recording after 24 hours",
+    "reproduce": "Reproduce the issue, then tap Upload.",
+    "uploadInfo": "Upload redacted logs for {{range}} (about {{size}} KB) to {{computer}}.",
+    "sinceEnabled": "the time since recording was enabled",
+    "recent": "the last 30 minutes",
+    "all": "All records (up to {{days}} days)",
+    "noUpload": "Don’t upload",
+    "noThanks": "Not now",
+    "enable": "Enable recording",
+    "upload": "Upload",
+    "working": "Preparing…",
+    "uploading": "Uploading…",
+    "sending": "Sending to task…",
+    "failed": "Could not finish. Please try again.",
+    "retry": "Retry",
+    "message": "Mobile diagnostic logs"
+  },
   "permission": {
     "install": "Install",
     "installSourceUnverified": "This computer didn’t share the repository for this custom marketplace, so it can’t be installed from your phone. You can update Cindy on that computer, refresh this marketplace and have the Agent try again; here you can only deny it. To install, confirm on the computer.",
@@ -171,6 +190,10 @@
     "fallback": {
       "title": "Remote Request Needs Attention",
       "label": "Request"
+    },
+    "phone_diagnostics": {
+      "title": "Phone diagnostic logs",
+      "label": "Diagnostics"
     },
     "input_handoff": {
       "title": "Input Handoff Needed",

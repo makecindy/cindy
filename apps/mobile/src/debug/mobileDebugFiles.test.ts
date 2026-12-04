@@ -33,6 +33,7 @@ vi.mock("expo-file-system", () => {
         (options?.append ? (disk.files.get(this.uri) ?? "") : "") + text,
       );
     }
+    async text() { return disk.files.get(this.uri) ?? ""; }
     delete() {
       disk.files.delete(this.uri);
     }
@@ -80,6 +81,9 @@ import {
   copyMobileDebugFiles,
   pruneMobileDebugFiles,
   DEBUG_FILE_BYTES,
+  readMobileDebugRange,
+  createDiagnosticUploadFile,
+  clearInterruptedDiagnosticUploads,
 } from "./mobileDebugFiles";
 
 beforeEach(() => {
@@ -88,6 +92,25 @@ beforeEach(() => {
   disk.closed.mockClear();
 });
 describe("bounded debug files readable from the app container", () => {
+  // Unit: a remote upload's start/end consent applies to records, not file
+  // creation time; the manual full export tests cannot expose leaked older lines.
+  it("includes only complete records in the chosen range", async () => {
+    const now = Date.now();
+    const old = JSON.stringify({ at: now - 100_000, args: ["old"] });
+    const selected = JSON.stringify({ at: now - 50_000, args: ["selected"] });
+    const future = JSON.stringify({ at: now + 1, args: ["future"] });
+    appendMobileDebugFile([old, selected, "incomplete", future, ""].join("\n"));
+    expect(await readMobileDebugRange(now - 60_000, now)).toBe(selected + "\n");
+  });
+  it("cleans only interrupted diagnostic upload archives from the dedicated cache directory", () => {
+    const file = createDiagnosticUploadFile("fd0ce681-a7bb-4d0f-98f4-5e94aa954cc5");
+    disk.files.set("file:///cache/cindy-phone-diagnostics/unrelated.txt", "keep");
+    expect(file.exists).toBe(true);
+    expect(() => createDiagnosticUploadFile("../other")).toThrow();
+    clearInterruptedDiagnosticUploads();
+    expect(file.exists).toBe(false);
+    expect(disk.files.get("file:///cache/cindy-phone-diagnostics/unrelated.txt")).toBe("keep");
+  });
   it("does not create storage when pruning a never-enabled journal", () => {
     pruneMobileDebugFiles();
     expect(disk.dirs.size).toBe(0);

@@ -1,4 +1,23 @@
 {
+  "phoneDiagnostics": {
+    "recordingInfo": "연결, 오디오 기기, 성능 등 민감 정보가 제거된 진단 데이터를 기록하며 채팅 내용은 기록하지 않습니다. 최대 {{mb}} MB를 {{days}}일 동안 사용하고 배터리 소비가 조금 늘어날 수 있습니다.",
+    "autoClose": "24시간 후 자동으로 기록 중지",
+    "reproduce": "문제를 재현한 뒤 업로드를 누르세요.",
+    "uploadInfo": "{{range}}의 민감 정보가 제거된 로그(약 {{size}} KB)를 {{computer}}에 업로드합니다.",
+    "sinceEnabled": "기록을 켠 이후",
+    "recent": "최근 30분",
+    "all": "전체 기록(최대 {{days}}일)",
+    "noUpload": "업로드 안 함",
+    "noThanks": "나중에",
+    "enable": "기록 시작",
+    "upload": "업로드",
+    "working": "준비 중…",
+    "uploading": "업로드 중…",
+    "sending": "작업으로 전송 중…",
+    "failed": "완료하지 못했습니다. 다시 시도하세요.",
+    "retry": "다시 시도",
+    "message": "휴대폰 진단 로그"
+  },
   "permission": {
     "install": "설치",
     "installSourceUnverified": "이 컴퓨터가 이 사용자 지정 마켓의 저장소 정보를 보내지 않아 휴대폰에서 설치할 수 없습니다. 그 컴퓨터에서 Cindy를 업데이트하고 이 마켓을 새로 고친 뒤 Agent가 다시 시도하게 할 수 있습니다. 여기서는 거부만 할 수 있으며, 설치하려면 컴퓨터에서 확인하세요.",
@@ -171,6 +190,10 @@
     "fallback": {
       "title": "원격 요청을 처리해야 합니다",
       "label": "요청"
+    },
+    "phone_diagnostics": {
+      "title": "휴대폰 진단 로그",
+      "label": "진단 로그"
     },
     "input_handoff": {
       "title": "대리 입력이 필요합니다",

@@ -1,4 +1,23 @@
 {
+  "phoneDiagnostics": {
+    "recordingInfo": "Erfasst bereinigte Verbindungs-, Audiogeräte- und Leistungsdaten, keine Chatinhalte. Belegt bis zu {{mb}} MB für {{days}} Tage und kann den Akku etwas stärker belasten.",
+    "autoClose": "Aufzeichnung nach 24 Stunden automatisch beenden",
+    "reproduce": "Reproduziere das Problem und tippe dann auf Hochladen.",
+    "uploadInfo": "Bereinigte Protokolle für {{range}} (ca. {{size}} KB) an {{computer}} senden.",
+    "sinceEnabled": "den Zeitraum seit Beginn der Aufzeichnung",
+    "recent": "die letzten 30 Minuten",
+    "all": "Alle Einträge (bis zu {{days}} Tage)",
+    "noUpload": "Nicht hochladen",
+    "noThanks": "Nicht jetzt",
+    "enable": "Aufzeichnung starten",
+    "upload": "Hochladen",
+    "working": "Wird vorbereitet…",
+    "uploading": "Wird hochgeladen…",
+    "sending": "Wird an die Aufgabe gesendet…",
+    "failed": "Nicht abgeschlossen. Bitte erneut versuchen.",
+    "retry": "Erneut versuchen",
+    "message": "Mobilgeräte-Diagnoseprotokolle"
+  },
   "permission": {
     "install": "Installieren",
     "installSourceUnverified": "Dieser Computer hat das Repository dieses benutzerdefinierten Marktplatzes nicht angegeben. Installieren vom Handy ist daher nicht möglich. Du kannst zuerst Cindy auf diesem Computer und dann den Marktplatz aktualisieren und den Agent es erneut versuchen lassen; hier kannst du nur ablehnen. Zum Installieren bestätige am Computer.",
@@ -171,6 +190,10 @@
     "fallback": {
       "title": "Remote-Anfrage erfordert deine Aufmerksamkeit",
       "label": "Anfrage"
+    },
+    "phone_diagnostics": {
+      "title": "Mobilgeräte-Diagnoseprotokolle",
+      "label": "Diagnose"
     },
     "input_handoff": {
       "title": "Eingabeübergabe erforderlich",

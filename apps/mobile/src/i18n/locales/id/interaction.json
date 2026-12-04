@@ -1,4 +1,23 @@
 {
+  "phoneDiagnostics": {
+    "recordingInfo": "Mencatat data koneksi, perangkat audio, dan kinerja yang telah disamarkan, bukan isi percakapan. Memakai hingga {{mb}} MB selama {{days}} hari dan dapat sedikit menambah penggunaan baterai.",
+    "autoClose": "Hentikan pencatatan otomatis setelah 24 jam",
+    "reproduce": "Ulangi masalah, lalu ketuk Unggah.",
+    "uploadInfo": "Unggah log yang disamarkan untuk {{range}} (sekitar {{size}} KB) ke {{computer}}.",
+    "sinceEnabled": "waktu sejak pencatatan diaktifkan",
+    "recent": "30 menit terakhir",
+    "all": "Semua catatan (hingga {{days}} hari)",
+    "noUpload": "Jangan unggah",
+    "noThanks": "Nanti saja",
+    "enable": "Aktifkan pencatatan",
+    "upload": "Unggah",
+    "working": "Menyiapkan…",
+    "uploading": "Mengunggah…",
+    "sending": "Mengirim ke tugas…",
+    "failed": "Tidak dapat menyelesaikan. Coba lagi.",
+    "retry": "Coba lagi",
+    "message": "Log diagnostik ponsel"
+  },
   "permission": {
     "install": "Pasang",
     "installSourceUnverified": "Komputer ini tidak membagikan repositori untuk lokapasar kustom ini, jadi pemasangan tidak dapat dilakukan dari ponselmu. Kamu bisa memperbarui Cindy di komputer tersebut, menyegarkan lokapasar ini, dan meminta Agent mencoba lagi; di sini kamu hanya bisa menolaknya. Untuk memasang, konfirmasikan di komputer.",
@@ -171,6 +190,10 @@
     "fallback": {
       "title": "Permintaan jarak jauh perlu ditangani",
       "label": "Permintaan"
+    },
+    "phone_diagnostics": {
+      "title": "Log diagnostik ponsel",
+      "label": "Diagnostik"
     },
     "input_handoff": {
       "title": "Perlu serah terima input",

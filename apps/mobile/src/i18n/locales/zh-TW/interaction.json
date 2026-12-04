@@ -1,4 +1,23 @@
 {
+  "phoneDiagnostics": {
+    "recordingInfo": "記錄連線、語音裝置、效能等已去識別化的運作資訊，不記錄聊天內容。最多占用 {{mb}} MB 手機空間，保留 {{days}} 天，會稍微增加耗電。",
+    "autoClose": "24 小時後自動關閉記錄",
+    "reproduce": "請先重現問題，再點上傳。",
+    "uploadInfo": "將{{range}}的去識別化日誌（約 {{size}} KB）上傳到{{computer}}。",
+    "sinceEnabled": "開啟記錄以來",
+    "recent": "最近 30 分鐘",
+    "all": "全部記錄（最多 {{days}} 天）",
+    "noUpload": "不上傳",
+    "noThanks": "不用了",
+    "enable": "開啟記錄",
+    "upload": "上傳",
+    "working": "正在準備…",
+    "uploading": "正在上傳…",
+    "sending": "正在傳送到任務…",
+    "failed": "未能完成，請重試。",
+    "retry": "重試",
+    "message": "手機診斷日誌"
+  },
   "permission": {
     "install": "安裝",
     "installSourceUnverified": "這台電腦沒有提供這個自訂市場的儲存庫資訊，無法從手機安裝。可以先在那台電腦上更新 Cindy 並重新整理這個市場，再讓 Agent 重試；這裡只能拒絕，要安裝請在電腦上確認。",
@@ -171,6 +190,10 @@
     "fallback": {
       "title": "需要處理遠端請求",
       "label": "請求"
+    },
+    "phone_diagnostics": {
+      "title": "手機診斷日誌",
+      "label": "診斷日誌"
     },
     "input_handoff": {
       "title": "需要你代為輸入",

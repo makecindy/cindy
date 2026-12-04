@@ -1,4 +1,23 @@
 {
+  "phoneDiagnostics": {
+    "recordingInfo": "Registra datos de conexión, dispositivos de audio y rendimiento con información privada ocultada, no el contenido del chat. Usa hasta {{mb}} MB durante {{days}} días y puede aumentar ligeramente el consumo de batería.",
+    "autoClose": "Detener el registro automáticamente después de 24 horas",
+    "reproduce": "Reproduce el problema y pulsa Subir.",
+    "uploadInfo": "Sube los registros depurados de {{range}} (unos {{size}} KB) a {{computer}}.",
+    "sinceEnabled": "el periodo desde que se activó el registro",
+    "recent": "los últimos 30 minutos",
+    "all": "Todos los registros (hasta {{days}} días)",
+    "noUpload": "No subir",
+    "noThanks": "Ahora no",
+    "enable": "Activar registro",
+    "upload": "Subir",
+    "working": "Preparando…",
+    "uploading": "Subiendo…",
+    "sending": "Enviando a la tarea…",
+    "failed": "No se pudo completar. Inténtalo de nuevo.",
+    "retry": "Reintentar",
+    "message": "Registros de diagnóstico del teléfono"
+  },
   "permission": {
     "install": "Instalar",
     "installSourceUnverified": "Este ordenador no ha indicado el repositorio de este mercado personalizado, así que no se puede instalar desde el teléfono. Puedes actualizar Cindy en ese ordenador, actualizar este mercado y pedir al Agent que lo intente de nuevo; aquí solo puedes rechazarla. Para instalar, confirma en el ordenador.",
@@ -171,6 +190,10 @@
     "fallback": {
       "title": "La solicitud remota necesita atención",
       "label": "Solicitud"
+    },
+    "phone_diagnostics": {
+      "title": "Registros de diagnóstico del teléfono",
+      "label": "Diagnóstico"
     },
     "input_handoff": {
       "title": "Entrada manual necesaria",
