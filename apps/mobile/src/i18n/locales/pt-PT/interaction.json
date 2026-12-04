@@ -214,6 +214,17 @@
     "fromWorkerNamed": "Mensagem do Worker «{{role}}»",
     "fromWorker": "Mensagem do Worker",
     "fromWorkerBatch": "Relatório do sistema: {{count}} resultados de Worker",
+    "sender": {
+      "lead": "Lead",
+      "worker": "Worker",
+      "workers": "{{count}} relatórios de Worker",
+      "task": "Outra tarefa",
+      "autoDone": "Devolvido automaticamente quando o Worker terminou",
+      "autoFailed": "O Worker parou com um erro · devolvido automaticamente",
+      "openTask": "Abrir tarefa",
+      "expand": "Ver mensagem completa",
+      "collapse": "Recolher"
+    },
     "emptyMessageBody": "(Mensagem vazia)"
   },
   "contextSheet": {

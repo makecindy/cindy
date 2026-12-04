@@ -195,6 +195,7 @@ export function createHostUsageRecording(options: HostUsageRecordingOptions) {
     triggerCodexAccountUsageRefresh: () => {},
     triggerXaiSubscriptionUsageRefresh: () => {},
     recordProviderAccountActivity: () => {},
+    recordSubscriptionCapacityTurn: () => false,
   });
 
   // The desktop's per-task usage tables (register.ts :4229–4284, :4802–4804), cleared on close (:6064–6070).

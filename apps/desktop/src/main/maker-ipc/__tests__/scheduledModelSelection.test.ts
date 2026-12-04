@@ -16,6 +16,8 @@ import {
   type ScheduledModelSelection,
   ScheduledModelSelectionBusyError,
 } from '../scheduledModelSelection';
+import { admitRemotePluginEngineSwitchTarget } from '../pluginEngineSessionAdmission';
+import { createDeviceUnresponsiveError } from '../../device-link/responsivenessTracker';
 
 const selection: ScheduledModelSelection = {
   agentKind: 'pi', model: 'test-model', providerId: 'custom', effort: null, fastMode: false,
@@ -1815,5 +1817,79 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
     } finally {
       withRemoteBuiltIn.cleanup();
     }
+  });
+});
+
+// 测试价值
+// - 生产入口与可观察结果：createScheduledModelScope().restoreBeforeSend（普通发送、send_to_session 直投、模型组发送前判定、
+//   调度器无覆盖触发都先调它）+ 真实的远程插件引擎准入。待恢复的基线指向断路的另一台电脑时，消息按当前路线发出、
+//   基线保留；链路恢复后下一次发送切回基线并清掉它。
+// - Bug／规则依据：#15218（2026-12-03 任务 82d281ad：基线指向熔断的远程插件引擎，send_to_session 报 INTERNAL，消息没发出）。
+// - 现有覆盖缺口：restore() 的失败用例只断言抛错与基线保留，发送路径据此整条失败；没有远程插件引擎基线的用例。
+// - 最小失败输入：当前路线为本机 Codex，基线为远程插件引擎，对方 listEngines 抛 DEVICE_UNRESPONSIVE。
+// - tier：unit（注入的读写与对方电脑应答）。
+describe('a send while the saved baseline points at an unreachable computer', () => {
+  const ENGINE = 'acp-plugin:_ns__local__dsh-acp:dsh';
+  const engine = {
+    key: '_ns__local__dsh-acp:dsh', providerId: ENGINE, ghostId: '_ns__local__dsh-acp', harnessId: 'dsh',
+    name: 'DeepSeek Harness', availability: { state: 'available' }, models: [{ id: 'deepseek-v4', displayName: 'DeepSeek V4' }],
+    remoteUse: { supported: true, enabled: true },
+  };
+  function fixture() {
+    const owner: ScheduledModelSelection = {
+      agentKind: 'acp', model: 'deepseek-v4', providerId: ENGINE, agentDeviceId: 'remote-device', effort: null, fastMode: false,
+    };
+    let profile: ScheduledModelSelection = {
+      agentKind: 'codex', model: 'gpt-6.2-sol', providerId: 'openai', agentDeviceId: null, effort: 'high', fastMode: false,
+    };
+    let baseline: string | null = JSON.stringify({ ...owner, scopeId: 'run-1' });
+    let reachable = false;
+    let epoch = 'owner-a';
+    const recoverUnavailableBaseline = vi.fn(async () => true);
+    const onRestoreDeferred = vi.fn();
+    const apply = vi.fn(async (_id: string, saved: ScheduledModelSelection) => {
+      const admitted = await admitRemotePluginEngineSwitchTarget({
+        listEngines: async () => {
+          if (!reachable) throw createDeviceUnresponsiveError(saved.agentDeviceId!);
+          return { ok: true, result: [engine] };
+        },
+        unreachableCode: 'REMOTE_AGENT_DEVICE_UNREACHABLE',
+      }, saved.agentDeviceId!, { providerId: saved.providerId, model: saved.model });
+      profile = { ...saved, model: admitted.model };
+    });
+    const deps = {
+      read: async () => ({ profile, baseline }),
+      write: async (_id: string, value: unknown) => { baseline = value ? JSON.stringify(value) : null; },
+      isBusy: vi.fn(() => false), createId: () => 'run-2', ownerEpoch: () => epoch,
+      apply, recoverUnavailableBaseline, onRestoreDeferred,
+    };
+    return { scope: createScheduledModelScope(deps), deps, owner, recoverUnavailableBaseline, onRestoreDeferred,
+      state: () => ({ profile, baseline }), reconnect: () => { reachable = true; }, switchOwner: () => { epoch = 'owner-b'; } };
+  }
+
+  it('sends on the current route, keeps the baseline, and switches back once the link recovers', async () => {
+    const h = fixture();
+    const before = h.state();
+    await expect(h.scope.restoreBeforeSend('task')).resolves.toBeUndefined();
+    expect(h.state()).toEqual(before);
+    expect(h.onRestoreDeferred).toHaveBeenCalledWith('task', expect.objectContaining({ code: 'REMOTE_AGENT_DEVICE_UNREACHABLE' }));
+    // A network failure is not an unavailable model: the companion fallback never retires the baseline.
+    expect(h.recoverUnavailableBaseline).not.toHaveBeenCalled();
+
+    h.reconnect();
+    await h.scope.restoreBeforeSend('task');
+    expect(h.state()).toMatchObject({ profile: h.owner, baseline: null });
+    expect(h.onRestoreDeferred).toHaveBeenCalledOnce();
+  });
+
+  it('still reports a busy task and an account change to the send', async () => {
+    const busy = fixture();
+    busy.deps.apply.mockRejectedValueOnce(new ScheduledModelSelectionBusyError('waits for the current turn'));
+    await expect(busy.scope.restoreBeforeSend('task')).rejects.toBeInstanceOf(ScheduledModelSelectionBusyError);
+
+    const moved = fixture();
+    moved.deps.apply.mockImplementationOnce(async () => { moved.switchOwner(); throw new Error('offline'); });
+    await expect(moved.scope.restoreBeforeSend('task')).rejects.toThrow('Account changed');
+    expect(moved.onRestoreDeferred).not.toHaveBeenCalled();
   });
 });

@@ -214,6 +214,17 @@
     "fromWorkerNamed": "Worker「{{role}}」からのメッセージ",
     "fromWorker": "Worker からのメッセージ",
     "fromWorkerBatch": "システムから報告された {{count}} 件の Worker 結果",
+    "sender": {
+      "lead": "Lead",
+      "worker": "Worker",
+      "workers": "Worker の報告 {{count}} 件",
+      "task": "別のタスク",
+      "autoDone": "Worker の完了後に自動で返送",
+      "autoFailed": "Worker が異常終了 · 自動で返送",
+      "openTask": "タスクを開く",
+      "expand": "全文を表示",
+      "collapse": "折りたたむ"
+    },
     "emptyMessageBody": "（空のメッセージ）"
   },
   "contextSheet": {

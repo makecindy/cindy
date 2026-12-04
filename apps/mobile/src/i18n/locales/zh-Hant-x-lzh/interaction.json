@@ -214,6 +214,17 @@
     "fromWorkerNamed": "Worker「{{role}}」之訊",
     "fromWorker": "Worker 之訊",
     "fromWorkerBatch": "系統所報 Worker 結果凡 {{count}}",
+    "sender": {
+      "lead": "Lead",
+      "worker": "Worker",
+      "workers": "Worker 所報凡 {{count}}",
+      "task": "他差事",
+      "autoDone": "Worker 事畢，自動回報",
+      "autoFailed": "Worker 中輟 · 自動回報",
+      "openTask": "啟此差事",
+      "expand": "展全文",
+      "collapse": "收之"
+    },
     "emptyMessageBody": "（空訊）"
   },
   "contextSheet": {

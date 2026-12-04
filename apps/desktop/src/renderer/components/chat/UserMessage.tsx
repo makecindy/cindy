@@ -63,7 +63,7 @@ import type {
   MessageSourceDevice,
   MessageSourcePlugin,
 } from '@cindy/maker-shared/message-source';
-import { isRealAutomationOrigin } from '@/lib/messageAutomationOrigin';
+import { isRealAutomationOrigin, orcaMessageSender } from '@/lib/messageAutomationOrigin';
 import { SHARE_SOURCE_ATTR } from '@/lib/shareConversationImage';
 import type { PastedTextRange, SlashCommandRange } from '@/lib/imageRef';
 import type { AgentInputReference } from '../../../shared/agentInputQueue';
@@ -132,6 +132,7 @@ import {
 import { MessageSourceLabels } from './MessageSourceLabels';
 import { BotTaskLetterOpen, BotTaskLetterPill } from './BotStartedTasks';
 import { OrcaMessageHeading } from './OrcaMessageHeading';
+import { UserAgentMessage } from './UserAgentMessage';
 import { UserMessageUrlLink } from './UserMessageUrlLink';
 import { InlineReferenceChip } from './InlineReferenceChip';
 import { QuoteChip } from './QuoteChip';
@@ -947,6 +948,13 @@ export function UserMessage({
   // rendered as a dedicated Chip-Row above the text bubble (per cc-agent-view
   // pen DLGJ9 / s2N4G). The text bubble itself only renders user-typed content.
   const orcaCommunication = parseOrcaCommunicationContent(content);
+  // 宿主盖章的 Orca 发送方（Lead / Worker / 合批）：画成回复侧的发送方一行 + 正文预览。只有信封、没有
+  // 来源的行（手打同格式文本、早期记录）不归属到 Agent，保持既有展示（message-source.md）。
+  const orcaSourceDirection = orcaCommunication?.orcaSource;
+  const orcaSender = useMemo(
+    () => (orcaSourceDirection ? orcaMessageSender(orcaSourceDirection, automationOrigin) : null),
+    [orcaSourceDirection, automationOrigin],
+  );
   // 显示文本推导(Orca JSON 解包 / hook 消息取 userText 或剥 <thread_context>)
   // 与提问导航条预览共用同一实现,规则见 userMessageDisplayText.ts;上面已
   // 解析过的 Orca 结果传入复用,渲染热路径不重复 JSON.parse(Copilot review)。
@@ -1353,6 +1361,21 @@ export function UserMessage({
     />
   );
 
+  // Agent 发来的消息不是本人输入：只留复制、复制链接与加入对话，不提供编辑 / 分叉 / 回退 / 删除
+  // （分叉不会把对方汇报正文填进输入框），也不开分享为图片（与改版前的协同卡片一致）。复制得到存储的全文，
+  // 包括自动回传说明行。
+  const agentMessageActions = orcaSender ? (pendingActions ?? (
+    <MessageActionBar
+      pluginUi={pluginUi}
+      createdAt={createdAt}
+      copyText={copyText}
+      copyLinkText={messageDeepLink}
+      align="left"
+      hovered={hovered}
+      onAddToChat={!isBlocked && messageDeepLink ? handleAddToChat : undefined}
+    />
+  )) : null;
+
   // Define each renderer once, then place it inside the hook / ordinary branch
   // so the ordinary message keeps its established badge-before-attachment order.
   const imageSrcs = hasImages
@@ -1436,6 +1459,8 @@ export function UserMessage({
           'flex flex-col gap-2',
           botLetter || (simplifiedBotConversation && hookSource)
             ? cn(CHAT_BUBBLE_COLUMN_CLASS, 'w-full items-start')
+            : orcaSender
+            ? 'w-full min-w-0 items-start'
             : orcaCommunication || hookSource
             ? 'w-full max-w-[560px] items-start'
             : // 编辑态铺满可用宽度(上限 720px,Codex 同款"气泡展开成编辑器"观感);
@@ -1479,7 +1504,16 @@ export function UserMessage({
             {sharedAuthorName}
           </span>
         )}
-        {orcaCommunication ? (
+        {orcaSender && orcaCommunication ? (
+          <UserAgentMessage
+            sender={orcaSender}
+            text={displayContent}
+            hostSessionId={sessionId}
+            allowPrivilegedLinks={allowPrivilegedLinks}
+            footer={historyNotice}
+            actions={agentMessageActions}
+          />
+        ) : orcaCommunication ? (
           <>
             {/* Orca 卡片标题只说明 Lead / Worker 角色；来源标签补上可跳转的发送方任务。 */}
             <MessageSourceLabels
