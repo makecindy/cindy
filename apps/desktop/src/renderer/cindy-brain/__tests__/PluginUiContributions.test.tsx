@@ -638,8 +638,8 @@ it('hides task-scoped titlebar buttons without a session and renders document ic
             { id: 'hub', title: 'Doc Hub', resourceUri: 'ui://editor/v1', scope: 'global' },
           ],
           contributions: [
-            { id: 'task-edit', title: 'Edit Doc', position: 'window.titlebar', view: 'doc', icon: 'file-pen' },
-            { id: 'global-hub', title: 'Doc Hub', position: 'window.titlebar', view: 'hub', icon: 'book-open' },
+            { id: 'task-edit', title: 'Edit Doc', position: 'window.titlebar', view: 'doc', icon: 'file-pen-line' },
+            { id: 'global-hub', title: 'Doc Hub', position: 'window.titlebar', view: 'hub', icon: 'square-pen' },
           ],
         },
       },
@@ -649,15 +649,17 @@ it('hides task-scoped titlebar buttons without a session and renders document ic
   const view = render(<PluginUiProvider><Chrome sessionId={null} /></PluginUiProvider>);
   expect(screen.queryByRole('button', { name: 'Edit Doc · Editor' })).toBeNull();
   const hubBtn = screen.getByRole('button', { name: 'Doc Hub · Editor' });
-  expect(hubBtn.querySelector('svg')?.getAttribute('width')).toBe('15');
-  expect(hubBtn.querySelector('svg')?.getAttribute('height')).toBe('15');
+  const hubSvg = hubBtn.querySelector('svg');
+  expect(hubSvg?.getAttribute('width')).toBe('15');
+  expect(hubSvg?.getAttribute('height')).toBe('15');
+  expect(hubSvg?.classList.contains('lucide-square-pen')).toBe(true);
 
   view.rerender(<PluginUiProvider><Chrome sessionId="task-1" /></PluginUiProvider>);
   const taskBtn = screen.getByRole('button', { name: 'Edit Doc · Editor' });
   const taskSvg = taskBtn.querySelector('svg');
   expect(taskSvg?.getAttribute('width')).toBe('15');
   expect(taskSvg?.getAttribute('height')).toBe('15');
-  expect(taskSvg?.classList.contains('lucide-file-pen')).toBe(true);
+  expect(taskSvg?.classList.contains('lucide-file-pen-line')).toBe(true);
 });
 
 it('mounts the window host only for enabled and approved host declarations', () => {
