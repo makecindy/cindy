@@ -1320,12 +1320,13 @@ it('inserts queued folders into the mounted editor when the real attachment hook
 });
 
 // 测试价值
-// - 生产入口与可观察结果：真实 ChatInput 分别处理带伪造标记的外部 HTML 和 Cindy 自有剪贴板；
-//   发送结果保留正文、文件引用、消息引用和引用块。
-// - Bug 依据：#14926 / #14934；不可信 HTML 不得绕过折叠，结构化回粘必须保留原子语义。
-// - 现有覆盖缺口：没有真实入口同时验证伪造标记、与后续文件 chip 相同的前置文本、
-//   HTML 转义后仍在上限内的消息引用属性和段内插入。
-// - 最小失败输入与 tier：两种 >2M 剪贴板分别带伪造外部 HTML 和 Cindy 文件/消息/引用原子；unit。
+// - 生产入口与可观察结果：真实 ChatInput 分别处理带伪造标记的外部 HTML、Cindy 自有剪贴板，
+//   并复制超大 chip；发送和复制都保留完整正文及适用的结构化引用。
+// - Bug 依据：#14926 / #14934；不可信 HTML 不得绕过折叠，结构化回粘必须保留原子语义，
+//   只有纯文本 chip 的复制必须让富文本粘贴方也能取到完整正文。
+// - 现有覆盖缺口：没有真实入口覆盖伪造标记、重复 quote projection、复制 MIME 类型、
+//   与后续文件 chip 相同的前置文本、HTML 转义后的消息引用属性和段内插入。
+// - 最小失败输入与 tier：>2M 剪贴板带伪造外部 HTML、重复 quote atom，或只包含超大文本 chip 的复制；unit。
 // - 实测耗时：沿用该文件现有真实 ChatInput mount/send，避免为结构化回粘重复支付初始化成本。
 //   覆盖超限 pasted-text chip 的双属性序列化上限和 chip payload 内重复 wire 文本的偏移对齐。
 it('folds oversized plain text even when external HTML forges a Cindy chip marker', async () => {
@@ -1362,6 +1363,50 @@ it('folds oversized plain text even when external HTML forges a Cindy chip marke
     if (node.type.name === 'pastedTextChip') foldedText = node.attrs.text;
   });
   expect(foldedText).toBe(original);
+});
+
+it('copies a standalone oversized pasted-text chip without lossy HTML', async () => {
+  supplyRangeGeometry();
+  const view = renderComposer({
+    sessionId: 'composer-regression',
+    runtimeAgentKind: 'claude-code',
+    vendorKey: 'cc',
+    initialWorkingDir: '/synthetic-workspace',
+    initialModel: 'paste-model',
+    initialProviderId: 'paste-provider',
+    onSend: vi.fn().mockResolvedValue(true),
+  });
+  await waitFor(() => expect(h.editor).not.toBeNull());
+
+  const original = '"'.repeat(2_000_001);
+  await act(async () =>
+    h.editor!.commands.setContent({
+      type: 'doc',
+      content: [{
+        type: 'paragraph',
+        content: [{
+          type: 'pastedTextChip',
+          attrs: { text: original, display: 'Pasted text (1 line)' },
+        }],
+      }],
+    }),
+  );
+  let chipPosition = -1;
+  h.editor!.state.doc.descendants((node, position) => {
+    if (node.type.name === 'pastedTextChip') chipPosition = position;
+  });
+  expect(chipPosition).toBeGreaterThanOrEqual(0);
+  await act(async () => h.editor!.commands.setNodeSelection(chipPosition));
+
+  const clipboardData = { clearData: vi.fn(), setData: vi.fn() };
+  const copyEvent = new Event('copy', { bubbles: true, cancelable: true });
+  Object.defineProperty(copyEvent, 'clipboardData', { value: clipboardData });
+  h.editor!.view.dom.dispatchEvent(copyEvent);
+
+  expect(copyEvent.defaultPrevented).toBe(true);
+  expect(clipboardData.clearData).toHaveBeenCalledWith('text/html');
+  expect(clipboardData.setData).toHaveBeenCalledOnce();
+  expect(clipboardData.setData).toHaveBeenCalledWith('text/plain', original);
 });
 
 // 测试价值
@@ -1663,6 +1708,76 @@ it('keeps a repeated file reference aligned after an oversized source list marke
   expect(mentions).toEqual([
     { type: 'file', name: 'target.ts', path: '/synthetic-workspace/target.ts' },
   ]);
+});
+
+it('keeps repeated quote references aligned after a large pasted-text chip', async () => {
+  supplyRangeGeometry();
+  h.localProviders = [sshProvider('paste-provider', [sshModel('paste-model')], 'claude-code')];
+  const onSend = vi.fn().mockResolvedValue(true);
+  const view = renderComposer({
+    sessionId: 'composer-regression',
+    runtimeAgentKind: 'claude-code',
+    vendorKey: 'cc',
+    initialWorkingDir: '/synthetic-workspace',
+    initialModel: 'paste-model',
+    initialProviderId: 'paste-provider',
+    onSend,
+  });
+  await waitFor(() => expect(h.editor).not.toBeNull());
+
+  const quoteAttrs = {
+    text: 'same selected quote',
+    sourcePath: '/synthetic-workspace/target.ts',
+    startLine: 1,
+    endLine: 1,
+  };
+  const schema = h.editor!.view.state.schema;
+  const quoteDoc = schema.nodeFromJSON({
+    type: 'doc',
+    content: [{ type: 'paragraph', content: [{ type: 'composerQuote', attrs: quoteAttrs }] }],
+  });
+  const quoteProjection = serializeEditorSlice(h.editor!, new Slice(quoteDoc.content, 0, 0));
+  const pastedBody = `${quoteProjection} ${'x'.repeat(2_000_001)}`;
+  const sourceDoc = schema.nodeFromJSON({
+    type: 'doc',
+    content: [
+      {
+        type: 'paragraph',
+        content: [{
+          type: 'pastedTextChip',
+          attrs: { text: pastedBody, display: 'Pasted text (1 line)' },
+        }],
+      },
+      { type: 'paragraph', content: [{ type: 'composerQuote', attrs: quoteAttrs }] },
+      { type: 'paragraph', content: [{ type: 'composerQuote', attrs: quoteAttrs }] },
+    ],
+  });
+  const clipboardRoot = document.createElement('div');
+  clipboardRoot.appendChild(DOMSerializer.fromSchema(schema).serializeFragment(sourceDoc.content));
+  const clipboardHtml = clipboardRoot.innerHTML;
+  const clipboardText = serializeEditorSlice(h.editor!, new Slice(sourceDoc.content, 0, 0));
+  expect(clipboardText.match(new RegExp(quoteProjection.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g'))).toHaveLength(3);
+
+  await act(async () => h.editor!.commands.setContent({ type: 'doc', content: [{ type: 'paragraph' }] }));
+  fireEvent.paste(h.editor!.view.dom, {
+    clipboardData: {
+      items: [],
+      getData: (type: string) =>
+        type === 'text/html' ? clipboardHtml : type === 'text/plain' ? clipboardText : '',
+    },
+  });
+  await waitFor(() => expect(view.container.querySelectorAll('[data-composer-quote]')).toHaveLength(2));
+  let pastedChipText: string | null = null;
+  h.editor!.state.doc.descendants((node) => {
+    if (node.type.name === 'pastedTextChip') pastedChipText = node.attrs.text;
+  });
+  expect(pastedChipText).toBe(pastedBody);
+
+  const send = screen.getByRole<HTMLButtonElement>('button', { name: 'newChat.sendButton.send' });
+  await waitFor(() => expect(send.disabled).toBe(false));
+  await act(async () => fireEvent.click(send));
+  await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+  expect(onSend.mock.calls[0][6].quotesEncoded).toBe(true);
 });
 
 // Remote-folder regression: the real editor and send pipeline must never

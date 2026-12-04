@@ -287,7 +287,7 @@ import {
   type Node as ProseMirrorNode,
   type Schema,
 } from '@tiptap/pm/model';
-import { Selection, TextSelection } from '@tiptap/pm/state';
+import { NodeSelection, Selection, TextSelection } from '@tiptap/pm/state';
 import type { EditorView } from '@tiptap/pm/view';
 import * as sessionService from '@/lib/sessionService';
 import { classifyCindyMakeCommand, tryStartCindyMakeCommand } from '@/lib/cindyMakeCommand';
@@ -1448,6 +1448,10 @@ function parseOversizedStructuredClipboard(
   const pendingClipboardText: string[] = [];
   let clipboardTextLength = 0;
   let paragraphCount = 0;
+  let paragraphSeparatorIndex: number | null = null;
+  let paragraphHasContent = false;
+  let paragraphIsQuoteOnly = false;
+  let previousParagraphIsQuote = false;
   let clipboardTextDecoder: HTMLTextAreaElement | null = null;
   const flushClipboardText = (): boolean => {
     if (pendingClipboardText.length === 0) return true;
@@ -1476,10 +1480,20 @@ function parseOversizedStructuredClipboard(
   while (index < html.length) {
     const start = html.indexOf('<', index);
     if (start < 0) {
+      if (html.slice(index) && !activeAtom && !activePastedText) {
+        paragraphHasContent = true;
+        paragraphIsQuoteOnly = false;
+      }
       pendingClipboardText.push(html.slice(index));
       break;
     }
-    if (start > index) pendingClipboardText.push(html.slice(index, start));
+    if (start > index) {
+      if (!activeAtom && !activePastedText) {
+        paragraphHasContent = true;
+        paragraphIsQuoteOnly = false;
+      }
+      pendingClipboardText.push(html.slice(index, start));
+    }
     if (html.startsWith('<!--', start)) {
       const endComment = html.indexOf('-->', start + 4);
       if (endComment < 0) return null;
@@ -1582,7 +1596,13 @@ function parseOversizedStructuredClipboard(
       };
     }
     if (!tag.closing && tag.name === 'p') {
-      if (paragraphCount > 0) pendingClipboardText.push('\n');
+      paragraphSeparatorIndex = null;
+      paragraphHasContent = false;
+      paragraphIsQuoteOnly = false;
+      if (paragraphCount > 0) {
+        paragraphSeparatorIndex = pendingClipboardText.length;
+        pendingClipboardText.push(previousParagraphIsQuote ? '\n\n' : '\n');
+      }
       paragraphCount += 1;
       const listItem = clipboardLists.at(-1)?.currentItem;
       if (listItem) {
@@ -1591,7 +1611,11 @@ function parseOversizedStructuredClipboard(
         );
         listItem.firstParagraph = false;
       }
+    } else if (tag.closing && tag.name === 'p') {
+      previousParagraphIsQuote = paragraphIsQuoteOnly;
+      paragraphSeparatorIndex = null;
     } else if (!tag.closing && tag.name === 'br') {
+      paragraphHasContent = true;
       pendingClipboardText.push('\n');
       const listItem = clipboardLists.at(-1)?.currentItem;
       if (listItem) pendingClipboardText.push(listItem.continuationIndent);
@@ -1603,6 +1627,7 @@ function parseOversizedStructuredClipboard(
     const isPastedTextChip = /\bdata-pasted-text-chip(?:\s|=|\/|>)/i.test(tag.raw);
     if (!isMention && !isQuote && !isPastedTextChip) continue;
     if (isPastedTextChip) {
+      paragraphHasContent = true;
       if (tag.name !== 'span' || tag.raw.length > htmlBudget) return null;
       const attributes = readClipboardTagAttributes(
         tag,
@@ -1687,6 +1712,16 @@ function parseOversizedStructuredClipboard(
     }
     if (isMention && tag.name !== 'span') return null;
     if (tag.raw.length > MAX_OVERSIZED_CLIPBOARD_ATOM_TAG_LENGTH) return null;
+
+    if (isQuote && !paragraphHasContent && clipboardLists.length === 0) {
+      paragraphIsQuoteOnly = true;
+      if (paragraphSeparatorIndex !== null) {
+        pendingClipboardText[paragraphSeparatorIndex] = '\n\n';
+      }
+    } else {
+      paragraphHasContent = true;
+      paragraphIsQuoteOnly = false;
+    }
 
     const attributes = readClipboardTagAttributes(tag);
     const allowed = isMention ? MENTION_CLIPBOARD_ATTRIBUTES : QUOTE_CLIPBOARD_ATTRIBUTES;
@@ -3210,6 +3245,27 @@ export function ChatInput({
         ),
       },
       handleDOMEvents: {
+        copy: (view, event) => {
+          const { selection } = view.state;
+          if (!(selection instanceof NodeSelection)) return false;
+          const node = selection.node;
+          if (
+            node.type.name !== 'pastedTextChip' ||
+            (node.attrs as PastedTextChipAttrs).text.length <= LONG_PASTE_MAX_CHARS
+          ) {
+            return false;
+          }
+          const clipboard = event.clipboardData;
+          if (!clipboard) return false;
+
+          // A standalone oversized chip must work in rich editors that prefer
+          // text/html. Sending the chip's compact HTML would paste only its
+          // label, so expose the full payload as plain text and omit HTML.
+          event.preventDefault();
+          clipboard.clearData('text/html');
+          clipboard.setData('text/plain', (node.attrs as PastedTextChipAttrs).text);
+          return true;
+        },
         paste: (view, event) => {
           const clipboard = event.clipboardData;
           if (!clipboard || view.composing || !view.editable) return false;
