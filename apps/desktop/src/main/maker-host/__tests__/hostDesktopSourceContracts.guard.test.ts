@@ -253,7 +253,7 @@ describe('Host engine assembly (runtime.ts) against the desktop construction sit
     for (const line of [
       'claudeAllowedTools: getDesktopClaudeReadOnlyAllowedTools(),',
       'registerClaudeSubagentTask: (task) => claudeSubagentUsageBridge.registerTask(task),',
-      'getClaudeSubagentTaskUsage: (taskId) => claudeSubagentUsageBridge.getTaskUsage(taskId),',
+      'getClaudeSubagentTaskUsage: (taskId, sdkId) => claudeSubagentUsageBridge.getTaskUsage(taskId, sdkId),',
     ]) {
       assert.equal(desktop.split(line).length - 1, 1, `desktop: ${line}`);
       assert.equal(host.split(line).length - 1, 1, `host: ${line}`);
@@ -652,7 +652,9 @@ describe('shared turn files moved out of register.ts', () => {
   // 或只续接型的续接在重建后丢失。
   it('keeps the auto-resume hooks\' attempt, rebuild and unconfirmed-turn steps', () => {
     expect(autoResumeHooksSource).toContain('if (!attempt.isCurrent()) {');
-    expect(autoResumeHooksSource).toContain('if (isContinuationOnlyAutoResumeReason(signals.reason)) {');
+    // 续接型判定读接管时记下的 reason（Antigravity 上游瞬时 404 会从 acp-request-failed 换成只续接型）。
+    expect(autoResumeHooksSource).toContain('const resumeReason = autoResumeReasonForSignals(signals);');
+    expect(autoResumeHooksSource).toContain('if (isContinuationOnlyAutoResumeReason(resumeReason)) {');
     expect(autoResumeHooksSource).toContain(
       'pendingContinuationOnlyAutoResumeRebuilds.set(runtimeSession, decision.attemptToken);',
     );

@@ -4,6 +4,7 @@
  */
 
 import { useEffect, useState } from 'react';
+import { subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 export interface PresenceEvent {
   deviceId: string;
@@ -24,6 +25,7 @@ export function appendPresenceEvent(list: readonly PresenceEvent[], next: Presen
 
 export function useRecentPresence(active: boolean): readonly PresenceEvent[] {
   const [events, setEvents] = useState<readonly PresenceEvent[]>([]);
+  useEffect(() => subscribeDataOwnerGeneration(() => setEvents([])), []);
   useEffect(() => {
     const api = window.electronAPI?.deviceLink;
     if (!active || !api?.onPresenceChanged) return undefined;
