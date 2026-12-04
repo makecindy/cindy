@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { mountPage, subscription } from '../../ui-page/harness';
 import { MessageStream } from '../../../src/renderer/components/chat/MessageStream';
 import type { ChatMessage } from '../../../src/renderer/lib/makerChatStore';
@@ -39,6 +40,23 @@ function rowsFor(scenario: string): ChatMessage[] {
   return phases;
 }
 
+function WorkFoldFixture({ scenario }: { scenario: string }) {
+  const [focusRequestId, setFocusRequestId] = useState(0);
+  return (
+    <div className="flex h-screen w-full min-w-0 flex-col bg-[var(--surface)]" data-ui-page-subject>
+      {scenario === 'focus' ? (
+        <button type="button" data-ui-page-control onClick={() => setFocusRequestId((request) => request + 1)}>
+          Locate early narration
+        </button>
+      ) : null}
+      <MessageStream workingDir="/repo" historyLoaded sessionId="work-fold-fixture" messages={rowsFor(scenario)}
+        isSessionStreaming={scenario === 'default' || scenario === 'single' || scenario === 'focus'}
+        focusMessageClientId={focusRequestId ? 'note-1' : undefined} focusMessageRequestId={focusRequestId}
+        contentWidth={720} />
+    </div>
+  );
+}
+
 void mountPage({
   route: '/fixture',
   host: () => ({
@@ -46,10 +64,5 @@ void mountPage({
     maker: { polishWorkingStatus: async () => null },
     onSelectionContextMenuAddToChat: subscription('selection'),
   }),
-  render: (ctx) => (
-    <div className="flex h-screen w-full min-w-0 flex-col bg-[var(--surface)]" data-ui-page-subject>
-      <MessageStream workingDir="/repo" historyLoaded sessionId="work-fold-fixture" messages={rowsFor(ctx.case)}
-        isSessionStreaming={ctx.case === 'default' || ctx.case === 'single'} contentWidth={720} />
-    </div>
-  ),
+  render: (ctx) => <WorkFoldFixture scenario={ctx.case} />,
 });

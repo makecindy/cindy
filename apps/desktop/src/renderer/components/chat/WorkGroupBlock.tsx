@@ -149,6 +149,7 @@ export interface WorkGroupBlockProps {
   summary?: boolean;
   /** Summary only: trailing children shown while closed (current narration and group). */
   openTail?: number;
+  expandRequestKey?: string;
   /**
    * Running group shown under a summary that already says the turn is working and for how
    * long: only its live steps are drawn, without a second “Working” header.
@@ -612,18 +613,27 @@ function ActivityWorkGroupBlock({
   fitHeader = false,
   summary = false,
   openTail = 0,
+  expandRequestKey,
   headless = false,
 }: WorkGroupBlockProps) {
   const { t } = useTranslation();
   const { expanded: rememberedExpanded, setExpanded } = useExpandedBlockMemory(blockId);
+  const [appliedReveal, setAppliedReveal] = useState<{ requestKey: string; collapseKey?: string }>();
+  const reveal = expandRequestKey !== undefined && appliedReveal?.requestKey !== expandRequestKey;
+  const collapseKey = reveal && !rememberedExpanded ? expandRequestKey : appliedReveal?.collapseKey;
+  useLayoutEffect(() => {
+    if (!reveal) return;
+    setExpanded(true);
+    setAppliedReveal({ requestKey: expandRequestKey, collapseKey });
+  }, [reveal, expandRequestKey, collapseKey, setExpanded]);
   // A headless group is the current phase under a working summary: its own detail toggle is
   // gone, so it always shows the live steps (the summary toggle opens the whole process).
   const liveHeadless = headless && isStreaming && !compact;
   const expanded = liveHeadless
     ? false
-    : deferred?.setVisible
+    : reveal || (deferred?.setVisible
       ? rememberedExpanded
-      : (deferred?.expanded ?? rememberedExpanded);
+      : (deferred?.expanded ?? rememberedExpanded));
   const deferredRef = useRef(deferred);
   deferredRef.current = deferred;
   // A Host that projects running lines makes the folded preview need no detail read.
@@ -818,7 +828,7 @@ function ActivityWorkGroupBlock({
 
         {livePreview}
 
-        <Collapse open={effectiveExpanded}>
+        <Collapse key={collapseKey} open={effectiveExpanded}>
           <div
             className={cn(
               'mt-1 flex min-w-0 flex-col',

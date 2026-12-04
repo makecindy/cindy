@@ -433,10 +433,6 @@ function buildTruncatedTurnPrefix(input: {
   const boundaryMessage = input.messages[boundaryIndex];
   const boundaryItemIndex = findTopLevelMessageItemIndex(input.items, boundaryMessage);
   if (boundaryItemIndex < 0) return null;
-  // A running turn folds its finished phases across ordinary narration as soon as later work
-  // exists, so only delivery prose (never folded) splits it, and only once work follows it:
-  // the rows before it can then no longer become the current phase, its open tail or the answer.
-  if (!isDeliveryProseText(contentToPreview(boundaryMessage.content))) return null;
   if (!input.items.slice(boundaryItemIndex + 1).some((item) => item.type === 'work_group')) return null;
   const prefixMessages = input.messages.slice(0, boundaryIndex + 1);
   return {
@@ -543,13 +539,13 @@ function stableAssistantBoundaryCanSplit(
   cachedPrefixToolUseIds?: ReadonlySet<string>,
   cachedPrefixMarkdownImageUrls?: ReadonlySet<string>,
 ): boolean {
+  const boundaryText = contentToPreview(messages[boundaryIndex]?.content);
+  if (!isDeliveryProseText(boundaryText)) return false;
   // The boundary assistant is rebuilt with the active tail and then discarded as a duplicate.
   // If it contains an inline image, however, full-turn normalization may use it to remove an
   // earlier tool-media row. Keep that boundary in the full build so cross-boundary image dedupe
   // cannot diverge when the completed assistant and its following delta arrive in one batch.
-  if (
-    collectMobileMarkdownImages(contentToPreview(messages[boundaryIndex]?.content)).length > 0
-  ) {
+  if (collectMobileMarkdownImages(boundaryText).length > 0) {
     return false;
   }
 
