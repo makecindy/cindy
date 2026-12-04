@@ -379,7 +379,11 @@ export function botGroupMentionRanges(text: string, rawLabel: string): { start: 
 
 /** Localized broadcast mention labels the composer can insert, plus common typed forms. */
 export const BOT_GROUP_BROADCAST_MENTION_LABELS = [
-  '所有人', '所有伙伴', '所有夥伴', '全員', '모두', 'everyone', 'all', 'all bots', 'bots',
+  '所有人', '所有伙伴', '所有夥伴', '诸人', '诸同伴', '众人', '諸人', '諸同伴', '眾人',
+  '全員', 'すべての仲間', '모두', '모든 동반자', 'Everyone', 'All buddies',
+  'Alle', 'Alle Freunde', 'Todos', 'Todos los amigos', 'Todos os amigos',
+  'Tout le monde', 'Tous les amis', 'Semua orang', 'Semua Rekan',
+  'all', 'all bots', 'bots',
 ] as const;
 
 const LEADING_MENTION_SEPARATORS = /^[\s,，:：、]+/;

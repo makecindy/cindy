@@ -670,7 +670,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     const omitted = replies.omitted ? [t('bots.groupChat.assistant.earlierOmitted')] : [];
     return {
       // Keep the root, then the newest visible messages, when the shared attachment budget fills up.
-      rootTitleText: groupTitleSubject(root, s.members, memberName),
+      rootTitleText: groupTitleSubject(root, s.members, publicMemberName),
       attachmentSources: [...rootContext.included, ...replies.included.reverse()].filter(m => m.id !== quote?.messageId),
       visibleBackground: [...omitted, ...recentLines.filter((_, i) => recentMessages[i].id !== quote?.messageId)],
       heading: t(`bots.groupChat.assistant.${threadRootId ? first ? 'threadRecent' : 'threadNew' : first ? 'groupRecent' : 'groupNew'}`),
@@ -755,7 +755,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       // Words in the Thread of a task card it posted go into that task.
       if (source.threadRootId && await runInCardTask(run, s, Promise.resolve(source))) return;
       const task = await assistantTasks.forRequest(s.room, () => running.get(execution.id) === run && !run.settlement, source.threadRootId ?? undefined,
-        source.authorId === ports.selfId && !source.maskAttribution ? requestRepository(bodyText(source)) : null, groupTitleSubject(source, s.members, memberName));
+        source.authorId === ports.selfId && !source.maskAttribution ? requestRepository(bodyText(source)) : null, groupTitleSubject(source, s.members, publicMemberName));
       if (!live()) throw new Error('STALE_EXECUTOR');
       const sessionId = task.sessionId;
       const threadRootId = source.threadRootId ?? undefined;
@@ -961,8 +961,8 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           ? run.plan.steps.find(step => step.position === execution.plan_step && step.botId === execution.bot_id)?.task || run.plan.request_text
           : undefined;
         const subject = planSubject !== undefined
-          ? (stripGroupTitleMentions(planSubject, s.members, memberName) || groupTitleSubject(source, s.members, memberName))
-          : (threadRootId || !purpose) ? groupTitleSubject(source, s.members, memberName) : undefined;
+          ? (stripGroupTitleMentions(planSubject, s.members, publicMemberName) || groupTitleSubject(source, s.members, publicMemberName))
+          : (threadRootId || !purpose) ? groupTitleSubject(source, s.members, publicMemberName) : undefined;
         const roomTitle = purpose ? `${purpose} · ${s.room.name}` : s.room.name;
         const name = formatGroupTaskName(roomTitle, participant, t('bots.groupChat.mask.catchup.main'), subject);
         const lane = await deps.ensureLane({ botId: bot.id, groupId: s.room.id, ...name,
@@ -1365,7 +1365,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
             throw new Error('STALE_EXECUTOR');
           }
           if (!run.accepted && lane.name.topic) deps.refineTopicTitle?.(lane.sessionId, lane.created ? lane.name.title : undefined, {
-            ...lane.name.topic, text: (!run.plan && groupTitleSubject(thread?.root, s.members, memberName)) || lane.name.topic.text,
+            ...lane.name.topic, text: (!run.plan && groupTitleSubject(thread?.root, s.members, publicMemberName)) || lane.name.topic.text,
           });
           run.accepted = true;
           run.lifecycle.markDispatched();

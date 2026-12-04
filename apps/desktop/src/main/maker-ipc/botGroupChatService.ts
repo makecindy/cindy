@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { stripLeadingBotGroupMentions } from '@cindy/maker-shared/botGroupMentions';
+import { BOT_GROUP_BROADCAST_MENTION_LABELS, stripLeadingBotGroupMentions } from '@cindy/maker-shared/botGroupMentions';
 import { groupTaskName } from './groupTaskNaming.desktop.js';
 import type { GroupTaskTopic } from './groupTaskNaming.js';
 import { readPersistedReplyText as readGroupReplyText, readPersistedInputSenderTask as readGroupInputSenderTask } from './groupTaskPersistence.js';
@@ -2199,7 +2199,7 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
           mentions,
           parallelFirstCircle: isParallelBroadcast(group, mentions, responders),
           scope,
-          subject: stripLeadingBotGroupMentions(text, { members, allLabels: EVERYONE_LABELS }),
+          subject: stripLeadingBotGroupMentions(text, { members, allLabels: BOT_GROUP_BROADCAST_MENTION_LABELS }),
         });
         // Mention-only applies to planning too: ordinary messages must not wake
         // the organizer. Human broadcasts stay quiet; explicit arrangements remain actionable.

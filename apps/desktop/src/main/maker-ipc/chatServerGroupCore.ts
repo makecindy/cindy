@@ -117,6 +117,7 @@ function titleMentionMembers(members: readonly Member[], labelOf: (member: Membe
   const list: BotGroupMentionMember[] = members.map(member => ({
     botId: member.id,
     name: labelOf(member, members),
+    aliases: [member.name],
     displayName: member.displayName || member.name,
     nickname: member.nickname,
   }));
