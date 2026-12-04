@@ -423,7 +423,37 @@ def main():
                 lib.XDestroyWindow(dpy, w)
             lib.XSync(dpy, 0)
 
-        print("x11-test: ok (windows, window-at, scroll-target, XTest scroll + dock/popup occlusion + SSD frame + overlay exclusion)")
+        # 11. Review (#14401): two SSD clients inside one virtual root keep their own
+        # decoration frames. Hovering A's titlebar must snap to A; the shared virtual
+        # root must not be treated as both clients' frame.
+        vroot = lib.XCreateSimpleWindow(dpy, root, 0, 460, 1280, 340, 0, 0, 0)
+        vframe_a = lib.XCreateSimpleWindow(dpy, vroot, 50, 10, 300, 250, 0, 0, 0)
+        vclient_a = lib.XCreateSimpleWindow(dpy, vframe_a, 4, 30, 292, 216, 0, 0, 0)
+        vframe_b = lib.XCreateSimpleWindow(dpy, vroot, 700, 10, 300, 250, 0, 0, 0)
+        vclient_b = lib.XCreateSimpleWindow(dpy, vframe_b, 4, 30, 292, 216, 0, 0, 0)
+        for client, pid in ((vclient_a, 9911), (vclient_b, 9912)):
+            set_ulong_prop(lib, dpy, client, a_wm_pid, XA_CARDINAL, [pid])
+            set_ulong_prop(lib, dpy, client, a_net_frame_extents, XA_CARDINAL, [4, 4, 30, 4])
+        for w in (vroot, vframe_a, vclient_a, vframe_b, vclient_b):
+            lib.XMapWindow(dpy, w)
+        set_ulong_prop(
+            lib, dpy, root, a_stacking, XA_WINDOW,
+            [back_win, hidden_win, dock_win, front_win, vclient_a, vclient_b],
+        )
+        lib.XSync(dpy, 0)
+        try:
+            r_vt = send_req(proc, {"id": 27, "op": "window-at", "x": 150, "y": 480})
+            assert r_vt == {"id": 27, "hwnd": vclient_a}, r_vt
+            r_vt_st = send_req(proc, {"id": 28, "op": "scroll-target", "x": 150, "y": 480})
+            assert r_vt_st == {"id": 28, "ok": False}, r_vt_st
+            r_vc_st = send_req(proc, {"id": 29, "op": "scroll-target", "x": 800, "y": 600})
+            assert r_vc_st == {"id": 29, "hwnd": vclient_b, "pid": 9912}, r_vc_st
+        finally:
+            for w in (vclient_b, vframe_b, vclient_a, vframe_a, vroot):
+                lib.XDestroyWindow(dpy, w)
+            lib.XSync(dpy, 0)
+
+        print("x11-test: ok (windows, window-at, scroll-target, XTest scroll + dock/popup occlusion + SSD frame + overlay exclusion + virtual root frames)")
         return 0
     finally:
         proc.stdin.close()

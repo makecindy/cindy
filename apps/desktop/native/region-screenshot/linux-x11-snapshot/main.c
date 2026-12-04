@@ -268,7 +268,7 @@ static bool has_local_x11_socket(long display_num) {
 /* Window geometry snapshot entry (no titles/classes/content). */
 typedef struct {
   uint32_t hwnd;      /* Client window XID (identity for scroll/exclude). */
-  uint32_t frame;     /* Outer WM frame XID (direct child of root, or hwnd if unreparented). */
+  uint32_t frame;     /* Own decoration frame: outermost ancestor holding no other client, or hwnd. */
   bool has_pid;
   int32_t pid;
   /* Whole-window snap rect (includes WM titlebar/borders, trims CSD shadow). */
@@ -573,22 +573,55 @@ static void maybe_trim_gtk_extents(X11Context *ctx, Window win,
   if (data) ctx->api.XFree(data);
 }
 
-static Window find_root_frame(X11Context *ctx, Window win) {
-  if (win == 0 || win == ctx->root) return 0;
+#define MAX_ANCESTORS 16
+
+/* A client window followed by its ancestors bottom-up, root excluded; len 0 if the walk fails. */
+typedef struct {
+  Window w[MAX_ANCESTORS];
+  size_t len;
+} AncestorChain;
+
+static void collect_ancestors(X11Context *ctx, Window win, AncestorChain *chain) {
+  chain->len = 0;
+  if (win == 0 || win == ctx->root) return;
   Window cur = win;
-  for (int depth = 0; depth < 32; depth++) {
+  while (chain->len < MAX_ANCESTORS) {
+    chain->w[chain->len++] = cur;
     Window root_ret = 0, parent_ret = 0;
     Window *children = NULL;
     unsigned int nchildren = 0;
     g_x11_last_error = 0;
     Status st = ctx->api.XQueryTree(ctx->dpy, cur, &root_ret, &parent_ret, &children, &nchildren);
     if (children) ctx->api.XFree(children);
-    if (!st || g_x11_last_error || parent_ret == 0) return 0;
-    if (parent_ret == ctx->root) return cur;
-    if (parent_ret == cur) return 0;
+    if (!st || g_x11_last_error || parent_ret == 0 || parent_ret == cur) break;
+    if (parent_ret == ctx->root) return;
     cur = parent_ret;
   }
-  return 0;
+  chain->len = 0;
+}
+
+/*
+ * Narrow each entry's frame from its root-level ancestor to its own decoration frame: the
+ * outermost ancestor below root that holds no other snapshotted client. A virtual root or a
+ * shared root-level container holds several clients, so it is nobody's frame, while a WM frame
+ * wrapping only this client still owns its titlebar. Run after sorting by root stacking.
+ */
+static void assign_dedicated_frames(WindowEntry *entries, const AncestorChain *chains,
+                                    size_t count) {
+  for (size_t i = 0; i < count; i++) {
+    Window frame = (Window)entries[i].hwnd;
+    for (size_t a = 1; a < chains[i].len; a++) {
+      Window ancestor = chains[i].w[a];
+      bool shared = false;
+      for (size_t k = 0; k < count && !shared; k++) {
+        if (k == i) continue;
+        for (size_t b = 0; b < chains[k].len && !shared; b++) shared = chains[k].w[b] == ancestor;
+      }
+      if (shared) break;
+      frame = ancestor;
+    }
+    if (frame <= 0xFFFFFFFFUL) entries[i].frame = (uint32_t)frame;
+  }
 }
 
 static bool window_is_same_or_descendant(X11Context *ctx, Window leaf, Window ancestor) {
@@ -793,8 +826,10 @@ static InputOwner find_input_owner_at(X11Context *ctx, const WindowEntry *entrie
                           frame_match);
 }
 
-/* _NET_CLIENT_LIST is in mapping order, not z-order: reorder by the frames' real root stacking. */
-static void sort_by_root_stacking(X11Context *ctx, WindowEntry *entries, size_t count) {
+/* _NET_CLIENT_LIST is in mapping order, not z-order: reorder by the frames' real root stacking.
+ * Runs while entries[i].frame is still the root-level ancestor; chains move with their entries. */
+static void sort_by_root_stacking(X11Context *ctx, WindowEntry *entries, AncestorChain *chains,
+                                  size_t count) {
   Window root_ret = 0, parent_ret = 0;
   Window *children = NULL;
   unsigned int nchildren = 0;
@@ -818,20 +853,23 @@ static void sort_by_root_stacking(X11Context *ctx, WindowEntry *entries, size_t 
   /* Stable insertion sort, topmost (highest root child index) first. */
   for (size_t i = 1; i < count; i++) {
     WindowEntry entry = entries[i];
+    AncestorChain chain = chains[i];
     long r = rank[i];
     size_t j = i;
     while (j > 0 && rank[j - 1] < r) {
       entries[j] = entries[j - 1];
+      chains[j] = chains[j - 1];
       rank[j] = rank[j - 1];
       j--;
     }
     entries[j] = entry;
+    chains[j] = chain;
     rank[j] = r;
   }
 }
 
 static bool inspect_window(X11Context *ctx, Window win, bool allow_override_redirect,
-                           WindowEntry *out) {
+                           WindowEntry *out, AncestorChain *chain) {
   if (win == 0 || win == ctx->root || win > 0xFFFFFFFFUL) return false;
   XWindowAttributes attr;
   memset(&attr, 0, sizeof(attr));
@@ -865,7 +903,10 @@ static bool inspect_window(X11Context *ctx, Window win, bool allow_override_redi
   int snap_right = client_right;
   int snap_bottom = client_bottom;
 
-  Window frame = find_root_frame(ctx, win);
+  /* Root-level ancestor for stacking and the reparented-frame geometry fallback (whose size guard
+   * rejects shared containers); assign_dedicated_frames narrows it for input ownership later. */
+  collect_ancestors(ctx, win, chain);
+  Window frame = chain->len > 0 ? chain->w[chain->len - 1] : 0;
   if (frame == 0 || frame > 0xFFFFFFFFUL) frame = win;
 
   if (!maybe_apply_wm_frame(ctx, win, frame, &snap_left, &snap_top, &snap_right, &snap_bottom)) {
@@ -902,6 +943,8 @@ static bool inspect_window(X11Context *ctx, Window win, bool allow_override_redi
 
 static size_t enumerate_windows(X11Context *ctx, WindowEntry *out, size_t max_out) {
   if (max_out == 0) return 0;
+  if (max_out > MAX_WINDOWS) max_out = MAX_WINDOWS;
+  static AncestorChain chains[MAX_WINDOWS];
 
   /* 1. Try EWMH _NET_CLIENT_LIST_STACKING (bottom-to-top), then _NET_CLIENT_LIST (mapping order). */
   Atom props[2] = {ctx->a_client_list_stacking, ctx->a_client_list};
@@ -942,12 +985,13 @@ static size_t enumerate_windows(X11Context *ctx, WindowEntry *out, size_t max_ou
       size_t count = 0;
       for (unsigned long idx = nitems; idx > 0 && count < max_out; idx--) {
         WindowEntry entry;
-        if (inspect_window(ctx, (Window)wins[idx - 1], true, &entry)) {
+        if (inspect_window(ctx, (Window)wins[idx - 1], true, &entry, &chains[count])) {
           out[count++] = entry;
         }
       }
       ctx->api.XFree(data);
-      if (props[p] == ctx->a_client_list) sort_by_root_stacking(ctx, out, count);
+      if (props[p] == ctx->a_client_list) sort_by_root_stacking(ctx, out, chains, count);
+      assign_dedicated_frames(out, chains, count);
       return count;
     }
     if (data) ctx->api.XFree(data);
@@ -966,11 +1010,12 @@ static size_t enumerate_windows(X11Context *ctx, WindowEntry *out, size_t max_ou
   size_t count = 0;
   for (unsigned int idx = nchildren; idx > 0 && count < max_out; idx--) {
     WindowEntry entry;
-    if (inspect_window(ctx, children[idx - 1], false, &entry)) {
+    if (inspect_window(ctx, children[idx - 1], false, &entry, &chains[count])) {
       out[count++] = entry;
     }
   }
   ctx->api.XFree(children);
+  assign_dedicated_frames(out, chains, count);
   return count;
 }
 
@@ -1511,6 +1556,23 @@ static int run_self_test(void) {
   };
   bool cm_s[2] = {false, false}, fm_s[2] = {true, true};
   if (pick_input_owner(shared, 2, 10, 10, NULL, 0, cm_s, fm_s).entry != NULL) return 55;
+  /* Clients in one virtual root keep their own decoration frames; the virtual root is nobody's. */
+  WindowEntry vroot[3] = {
+      {0x10, 0x99, true, 1, 0, 0, 400, 400, 0, 30, 400, 400},
+      {0x20, 0x99, true, 2, 500, 0, 900, 400, 500, 30, 900, 400},
+      {0x30, 0x31, true, 3, 0, 500, 400, 900, 0, 530, 400, 900},
+  };
+  AncestorChain vchains[3] = {
+      {{0x10, 0x11, 0x99}, 3},
+      {{0x20, 0x21, 0x99}, 3},
+      {{0x30, 0x31}, 2},
+  };
+  assign_dedicated_frames(vroot, vchains, 3);
+  if (vroot[0].frame != 0x11 || vroot[1].frame != 0x21) return 56;
+  if (vroot[2].frame != 0x31) return 57;
+  vchains[2].len = 0; /* failed ancestor walk: the client is its own frame */
+  assign_dedicated_frames(vroot, vchains, 3);
+  if (vroot[2].frame != 0x30) return 58;
 
   XRectangle shape_rects[1] = {{10, 10, 40, 20}};
   if (point_in_xrects(NULL, 0, 15, 15)) return 41;
