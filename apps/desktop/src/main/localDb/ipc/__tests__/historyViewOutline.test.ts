@@ -34,6 +34,25 @@ function legacyStamp(content: string | null): string | null {
 }
 
 describe('SQLite history outline', () => {
+  // Production SQLite outline: deferred plugin calls lost ghost_id/namespace, so
+  // cold history could not rebuild the annotation. Existing cases cover bodies,
+  // not plugin identity. Minimal input: one call with a large private arg; unit.
+  it.each(['mcp:cindy:ghost_call', 'mcp__cindy_ghosts__ghost_call', 'cindy_mcp_call_tool'])(
+    'keeps only the plugin target of %s, preserving missing versus null namespace', (toolName) => {
+      for (const namespace of [undefined, null, 'acme']) {
+        const target = { ghost_id: 'helper', ...(namespace === undefined ? {} : { namespace }) };
+        const args = { ...target, tool: 'ping', args: { private: 'secret'.repeat(20000) } };
+        const input = toolName === 'cindy_mcp_call_tool' ? { server: 'cindy', tool: 'ghost_call', args } : args;
+        const result = outline('tool_use', { toolName, toolUseId: 'call-1', input });
+        expect(toolName === 'cindy_mcp_call_tool' ? result.input.args : result.input).toEqual(target);
+        expect(JSON.stringify(result)).not.toContain('secret');
+        expect(JSON.stringify(result).length).toBeLessThan(250);
+        const outlined = withHistoryArtifacts({ id: 'call', clientId: 'call', role: 'tool_use',
+          content: result, createdAt: '', agentMeta: { replyToClientId: 'origin', sdkSessionId: 'sdk' } });
+        expect(outlined.agentMeta).toEqual({ replyToClientId: 'origin' });
+      }
+    },
+  );
   // 2026-10-25: repeated SDK bookkeeping exhausted the 8 MiB scan before
   // a long child-agent range could reach its header. This is an outline only;
   // grouping metadata and unknown fields must survive, full hydration is unchanged.

@@ -160,6 +160,7 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
             touchUserSendInDb: (...args) => { assertCurrent(); return ports.touchUserSendInDb(...args); },
             setSessionProviderIdInDb: (id, providerId) => writeTaskColumns(id, { providerId }),
             setSessionSourceInDb: (id, source) => writeTaskColumns(id, { source }),
+            setSessionImChannelInDb: (id, imChannel) => writeTaskColumns(id, { imChannel }),
             setWorktreePathInDb: (id, worktreePath) => writeTaskColumns(id, { worktreePath }),
             emitSessionCreated: id => { assertCurrent(); ports.emitSessionCreated(id); },
             getWorktree: getForSession,
@@ -181,7 +182,7 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
             locale: i18n.getResolvedMainLocale,
             translate: i18n.t,
           }),
-          async prepareWorktree(workingDir) {
+          async prepareWorktree(workingDir, options) {
             assertCurrent();
             const worktree = ports.worktree?.();
             if (!worktree) return { ok: false, message: 'Worktree support is unavailable' };
@@ -196,8 +197,9 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
               getForSession, listAll, resolveCommit: revParseCommit, resolveFreshSource: resolveFreshSourceBranch,
               detectCwd: worktree.detect, listBranches: worktree.listBranches, suggestName: worktree.suggestName,
               createId: randomUUID,
-              createWorktree: request => worktree.createWorktree(request, { awaitFullCheckout: true, assertWriteAllowed }),
-            }, undefined, workingDir);
+              createWorktree: (request, createOptions) =>
+                worktree.createWorktree(request, { ...createOptions, awaitFullCheckout: true, assertWriteAllowed }),
+            }, undefined, workingDir, options?.signal ? { signal: options.signal } : undefined);
             if (!prepared.ok) return { ok: false, message: prepared.message };
             return {
               ok: true, sessionId: prepared.sessionId, path: prepared.meta.path,

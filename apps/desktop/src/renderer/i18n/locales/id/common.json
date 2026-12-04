@@ -44,6 +44,25 @@
     }
   },
   "providerAccountUsage": {
+    "bailian": {
+      "dashboard": "Buka dasbor kuota Bailian",
+      "title": "Kuota akun Bailian",
+      "connect": "Hubungkan Bailian",
+      "disconnect": "Putuskan Bailian",
+      "cliMissing": "Instal CLI Bailian resmi (bl) untuk menghubungkan akun.",
+      "note": "Menampilkan kuota akun Bailian yang masuk. Kecocokan dengan kunci model tidak diperiksa. Otorisasi hanya berlaku untuk sesi aplikasi ini.",
+      "error": {
+        "no-credentials": "Hubungkan akun Bailian untuk melihat kuotanya.",
+        "auth": "Bailian tidak dapat mengotorisasi sesi CLI resmi. Hubungkan kembali akun.",
+        "rate-limited": "Bailian membatasi permintaan kuota. Coba lagi nanti.",
+        "network": "Cindy tidak dapat menjangkau layanan kuota Bailian. Periksa jaringan Anda.",
+        "server": "Bailian belum dapat memberikan kuota. Coba lagi nanti.",
+        "invalid-response": "CLI Bailian mengembalikan data kuota yang tidak dapat dibaca Cindy.",
+        "throttled": "Kuota baru saja diperbarui. Coba lagi nanti.",
+        "unknown": "Cindy tidak dapat memuat kuota akun Bailian. Coba lagi.",
+        "updating": "Koneksi Bailian berubah. Segarkan untuk memuat kuota."
+      }
+    },
     "kimi": {
       "refresh": "Segarkan kuota",
       "usage": "Lihat penggunaan Kimi Code",
@@ -1149,6 +1168,19 @@
   "appBadge": {
     "attentionCount": "Tugas yang perlu ditangani: {{count}}"
   },
+  "deviceTerminal": {
+    "title": "Terminal",
+    "openFailed": "Tidak dapat membuka terminal",
+    "ended": "Koneksi SSH ditutup",
+    "disconnected": "Terputus (kode keluar {{code}})",
+    "reconnect": "Sambungkan ulang",
+    "retry": "Coba lagi",
+    "errors": {
+      "SSH_NOT_READY": "SSH untuk perangkat ini belum siap",
+      "SSH_NOT_FOUND": "Perintah ssh tidak ditemukan di komputer ini",
+      "SPAWN_FAILED": "Terminal tidak dapat dimulai"
+    }
+  },
   "remoteDesktop": {
     "windowsTitle": "Kontrol layar kunci",
     "windowsready": "Aktif untuk proses Cindy saat ini. Setelah Cindy dimulai ulang, otorisasi admin diperlukan lagi.",
@@ -1750,7 +1782,19 @@
       "deviceSub": "Salah satu komputer lainmu",
       "full": "Penuh",
       "notStarted": "Mulai saat dipakai",
-      "fromDevice": "Dari {{name}}"
+      "fromDevice": "Dari {{name}}",
+      "weeklyCapacity": "Est. kapasitas mingguan",
+      "monthlyCapacity": "Est. kapasitas bulanan",
+      "windowCapacity": "Est. kapasitas periode",
+      "capacitySub": "Sisa {{remaining}} · ~{{tokens}} token",
+      "capacityTokensOnly": "~{{tokens}} token",
+      "capacityLeftOnly": "Sisa {{remaining}}",
+      "capacityLocalOnly": "Estimasi referensi lokal",
+      "capacityDetail": "Diperkirakan secara lokal dari {{samples}} perubahan kuota (total {{delta}}%) memakai harga referensi API publik. Penggunaan di perangkat lain dikecualikan.",
+      "capacityDetailCache": "Diperkirakan secara lokal dari {{samples}} perubahan kuota (total {{delta}}%, cache read {{cache}}%) memakai harga referensi API publik. Penggunaan di perangkat lain dikecualikan.",
+      "capacityWarmingProgress": "Sampel {{current}}% / {{target}}%",
+      "capacityWarmingEmpty": "Mengkalibrasi dari penggunaan lokal",
+      "capacityWarmingDetail": "Estimasi muncul setelah {{target}}% penggunaan kuota lokal kumulatif teramati pada periode ini."
     },
     "action": {
       "newTask": "Jalankan tugas baru dengan {{name}}",
@@ -1885,7 +1929,13 @@
       "needsInput_other": "{{n}} tugas menunggu konfirmasimu",
       "unreadCount_other": "{{n}} belum dibaca",
       "moreRunning": "+{{n}} berjalan",
-      "runningCount_other": "{{n}} berjalan"
+      "runningCount_other": "{{n}} berjalan",
+      "listPlans": "Paket",
+      "plansNote": "Diperkirakan secara lokal dari harga referensi API publik dan perubahan kuota yang teramati di komputer ini."
+    },
+    "plans": {
+      "meta": "Sisa {{remaining}} · ~{{tokens}} token · {{percent}}%",
+      "metaNoTokens": "Sisa {{remaining}} · {{percent}}%"
     }
   },
   "settings": {
@@ -5941,10 +5991,16 @@
     "composer": {
       "title": "Input pesan",
       "sendShortcut": {
-        "label": "Gunakan {{shortcut}} untuk mengirim",
+        "label": "Pintasan kirim",
         "hint": "Enter mengirim. Shift+Enter menyisipkan baris baru.",
-        "ariaLabel": "Gunakan {{shortcut}} untuk mengirim pesan",
-        "hintModifierEnter": "Kirim dengan {{shortcut}}, Enter untuk baris baru."
+        "hintSmart": "Enter mengirim satu baris. {{shortcut}} mengirim pesan multibaris; Enter menyisipkan baris baru.",
+        "ariaLabel": "Pintasan kirim pesan",
+        "hintModifierEnter": "Kirim dengan {{shortcut}}, Enter untuk baris baru.",
+        "options": {
+          "enter": "Enter",
+          "smart": "Cerdas",
+          "modifierEnter": "{{shortcut}}"
+        }
       },
       "followUp": {
         "label": "Metode kirim saat berjalan",
@@ -10345,6 +10401,41 @@
         "projectLoading": "Membaca pengaturan proyek…",
         "projectReadFailed": "Gagal membaca pengaturan proyek. Coba lagi."
       },
+      "reviews": {
+        "tab": "Ulasan",
+        "edit": "Edit ulasan",
+        "noText": "Belum ada ulasan tertulis",
+        "moderationPending": "Sedang ditinjau · Hanya Anda yang dapat melihatnya",
+        "moderationRejected": "Tidak disetujui · Hanya Anda yang dapat melihatnya",
+        "noPublicReviews": "Belum ada ulasan publik",
+        "title": "Penilaian dan ulasan",
+        "view": "Lihat ulasan",
+        "mine": "Ulasan saya",
+        "all": "Semua ulasan",
+        "reviewPlugin": "Ulas {{name}}",
+        "rating": "Penilaian",
+        "stars_other": "{{count}} bintang",
+        "textOptional": "Teks ulasan (opsional)",
+        "submit": "Kirim ulasan",
+        "update": "Perbarui ulasan",
+        "cancel": "Batal",
+        "action": "Beri ulasan",
+        "distribution": "Distribusi penilaian",
+        "open": "Ulas Plugin",
+        "collapse": "Sembunyikan ulasan",
+        "choosePlugin": "Pilih Plugin",
+        "loading": "Memuat ulasan…",
+        "loadFailed": "Ulasan gagal dimuat atau disimpan.",
+        "notInstalled": "Pasang Plugin ini untuk memberi ulasan.",
+        "more": "Muat lebih banyak",
+        "count": "Penilaian: {{count}}",
+        "score": "{{value}} · Penilaian: {{count}}",
+        "anonymousToggle": "Anonim",
+        "anonymousAuthor": "Pengguna anonim",
+        "noReviews": "Belum ada ulasan",
+        "publicName": "Akan ditampilkan secara publik atas nama {{name}}",
+        "signIn": "Masuk untuk mengulas Plugin ini."
+      },
       "usage": {
         "downloadExplanation": "Jumlah permintaan URL unduhan kumulatif: dihitung sekali setiap URL paket berhasil diterbitkan, termasuk pembaruan, pemasangan ulang, dan percobaan ulang yang meminta URL baru. Ini bukan jumlah pemasangan yang berhasil.",
         "downloadsValue": "{{value}} unduhan",
@@ -11549,6 +11640,7 @@
     "modelWeeklyLabel": "{{model}} mingguan",
     "usedPercent": "Terpakai {{percent}}%",
     "remainingPercent": "Sisa {{percent}}%",
+    "exhausted": "Batas tercapai",
     "resetIn": "Direset dalam {{duration}}",
     "resetPending": "Menunggu data reset diperbarui",
     "resetAt": "Reset {{at}}",
@@ -11571,7 +11663,9 @@
     "paceTrendFast": "Cenderung cepat pada laju rata-rata saat ini (perkiraan kasar)",
     "paceTrendNormal": "Normal pada laju rata-rata saat ini (perkiraan kasar)",
     "paceTrendSlow": "Cenderung lambat pada laju rata-rata saat ini (perkiraan kasar)",
-    "includedLabel": "Termasuk {{name}}"
+    "includedLabel": "Termasuk {{name}}",
+    "capacityLine": "Sisa {{remaining}} / penuh {{full}} (~{{tokens}} token)",
+    "capacityLineNoTokens": "Sisa {{remaining}} / penuh {{full}}"
   },
   "usageDetails": {
     "durationSeconds": "{{value}} detik",
@@ -17426,6 +17520,9 @@
       "usageLimitAutoContinueTitle": "Jika belum ditangani saat batas penggunaan direset, tugas ini dilanjutkan otomatis",
       "usageLimitAutoContinueCancel": "Batal",
       "usageLimitAutoContinueCancelTitle": "Batalkan kelanjutan otomatis. Error dan Coba lagi tetap tersedia.",
+      "networkRecoveryAutoContinue": "Dilanjutkan otomatis saat jaringan pulih",
+      "networkRecoveryRemoteDeviceAutoContinue": "Dilanjutkan otomatis saat perangkat tersambung kembali",
+      "networkRecoveryAutoContinueTitle": "Tugas ini akan dilanjutkan otomatis setelah koneksi pulih, kecuali kamu menanganinya lebih dulu",
       "usageLimitReached": "Akun model ini sudah mencapai batas pemakaian",
       "usageLimitReachedWithReset": "Akun model ini sudah mencapai batas pemakaian. Pemakaian diperkirakan direset pada {{resetAt}}.",
       "usageLimitReachedNoReset": "Akun model ini sudah mencapai batas pemakaian. Tunggu batasnya direset, atau ganti ke model lain sebelum mencoba lagi.",
@@ -17549,6 +17646,10 @@
       "later": "Nanti saja",
       "continueFailed_one": "{{count}} tugas gagal dilanjutkan. Buka tugasnya untuk mencoba lagi.",
       "continueFailed_other": "{{count}} tugas gagal dilanjutkan. Buka tugasnya untuk mencoba lagi."
+    },
+    "interruptedAutoResume": {
+      "resumedToast": "Otomatis melanjutkan {{count}} tugas yang terputus",
+      "waitingNetworkToast": "Ditemukan {{count}} tugas yang terputus; akan dilanjutkan otomatis saat jaringan pulih"
     },
     "unreadFailedScheduleBanner": {
       "modelCatalogUnconfirmed": "Daftar model tidak dapat dikonfirmasi. Model pilihan kamu tetap disimpan. Muat ulang daftar model lalu coba lagi.",
@@ -17981,6 +18082,7 @@
         "labelFailed": "Gagal menyambung kembali",
         "labelNeutral": "Sambungkan lagi",
         "labelUsageReset": "Penggunaan direset, dilanjutkan otomatis",
+        "labelNetworkRecovered": "Jaringan pulih — dilanjutkan otomatis",
         "detail": {
           "reason": "Alasan terputus",
           "attempt": "Percobaan {{attempt}}/{{total}}",
@@ -18151,6 +18253,18 @@
       "orcaFromWorker": "Pesan dari Worker",
       "orcaFromWorkerBatch": "Laporan sistem: {{count}} hasil Worker",
       "orcaFromWorkerNamed": "Pesan dari Worker “{{role}}”",
+      "agentSender": {
+        "lead": "Lead",
+        "worker": "Worker",
+        "workers": "{{count}} laporan Worker",
+        "task": "Tugas lain",
+        "autoDone": "Dikirim balik otomatis saat Worker selesai",
+        "autoFailed": "Worker berhenti karena galat · dikirim balik otomatis",
+        "openWorker": "Lihat di panel kolaborasi",
+        "openTask": "Buka tugas",
+        "expand": "Tampilkan pesan lengkap",
+        "collapse": "Ciutkan"
+      },
       "hookChannelFrom": "Dari {{channel}}",
       "deviceSentMobileNamed": "Dikirim dari ponsel “{{name}}”",
       "deviceSentMobile": "Dikirim dari ponsel",
@@ -19017,12 +19131,14 @@
         "flat": "Daftar datar",
         "device": "Perangkat",
         "dialogue": "Obrolan",
-        "automation": "Otomatisasi"
+        "automation": "Otomatisasi",
+        "im": "IM"
       },
       "filterGroupByHint": {
         "device": "Paling luar",
         "dialogue": "Sesi tanpa proyek",
-        "automation": "Jalan otomasi"
+        "automation": "Jalan otomasi",
+        "im": "Tugas dari kanal IM"
       },
       "filterGroupByDeviceManualTip": "Pengelompokan per perangkat tidak tersedia saat mengurutkan manual",
       "deviceGroup": {
@@ -19082,7 +19198,8 @@
       "hideOptions": {
         "automations": "Tugas otomasi",
         "taskCreated": "Tugas dari tugas lain",
-        "teammates": "Tugas buddy"
+        "teammates": "Tugas buddy",
+        "im": "Tugas IM"
       },
       "filterCreatorsNone": "Sembunyikan semua",
       "filterSelectedCreators": "{{count}} dipilih",
@@ -19402,6 +19519,10 @@
         "rename": "Ganti nama proyek",
         "pin": "Sematkan proyek",
         "unpin": "Batalkan sematan proyek",
+        "hideProject": "Sembunyikan proyek",
+        "hideProjectTitle": "Sembunyikan {{name}} dari daftar proyek?",
+        "hideProjectDescription": "File di {{path}} dan riwayat tugas tetap tersimpan. Gunakan pencarian untuk membuka tugas sebelumnya, termasuk yang diarsipkan.",
+        "hideProjectFailed": "Proyek tidak dapat disembunyikan.",
         "removeFromSidebar": "Hapus proyek dari sidebar",
         "removeFromSidebarConfirmTitle": "Hapus “{{name}}”?",
         "removeFromSidebarConfirmDescription": "Tugas aktif: {{count}}. Kamu bisa melanjutkannya di Obrolan.",
@@ -19438,7 +19559,8 @@
         "project": "Proyek",
         "dialogue": "Obrolan",
         "automation": "Otomatisasi",
-        "device": "Perangkat"
+        "device": "Perangkat",
+        "im": "IM"
       },
       "taskStatusHeading": "Status Sesi",
       "taskStatus": {
@@ -19479,7 +19601,7 @@
             "body": "Semua yang membutuhkanmu sudah ditangani. Keluar sebentar dan berjemur."
           },
           "moon": {
-            "title": "Waktunya beristirahat",
+            "title": "Nikmati sejenak ketenangan",
             "body": "Tidak ada yang menunggumu. Hasil baru akan muncul di sini."
           },
           "sprout": {
@@ -22569,7 +22691,8 @@
       "complete": "Selesai",
       "budgetLimited": "Mencapai batas",
       "usageLimited": "Penggunaan dibatasi",
-      "capacityLimited": "Layanan model sibuk"
+      "capacityLimited": "Layanan model sibuk",
+      "networkWaiting": "Menunggu jaringan"
     },
     "turns": "{{used}} giliran",
     "turnsWithMax": "{{used}} / {{max}} giliran",
@@ -22596,6 +22719,7 @@
     "capacityRetryAt": "{{time}} mencoba lagi",
     "usageResumeNotice": "Batas penggunaan direset, tujuan dilanjutkan",
     "capacityRetryNotice": "Layanan model sibuk, mencoba ulang tujuan",
+    "networkResumeNotice": "Jaringan pulih — melanjutkan target",
     "complete": {
       "record": "Tujuan tercapai · {{turns}} giliran · {{duration}}"
     },
@@ -22980,6 +23104,64 @@
           "contact": "Kontak",
           "phone": "Nomor telepon",
           "email": "Email"
+        },
+        "selfService": {
+          "subtitle": "Masukkan detail faktur untuk mengajukan permintaan secara otomatis.",
+          "orderSummaryLabel": "Ringkasan pesanan",
+          "titleTypeLabel": "Jenis nama faktur",
+          "personalTab": "Pribadi",
+          "companyTab": "Perusahaan",
+          "titlePlaceholder": "Nama Anda atau “Pribadi”",
+          "deliveryEmail": "Email penerima",
+          "emailPlaceholder": "name@example.com",
+          "contactOptional": "Kontak (opsional)",
+          "contactPlaceholder": "Nama kontak",
+          "phoneOptional": "Telepon (opsional)",
+          "phonePlaceholder": "Nomor telepon",
+          "holdHint": "Permintaan dikirim ke keuangan 7 hari setelah pembayaran dan faktur akan dikirim melalui email setelah terbit.",
+          "companyMailHint": "Kirim surat pernyataan penggantian biaya berstempel perusahaan dan detail pesanan ke",
+          "submitAction": "Kirim Permintaan",
+          "submitting": "Mengirim…",
+          "detailTitle": "Status Faktur",
+          "statusLabel": "Status",
+          "invoiceNumber": "Nomor faktur",
+          "copyNumber": "Salin nomor faktur",
+          "issuedAt": "Tanggal terbit",
+          "cancelAction": "Batalkan Permintaan",
+          "canceling": "Membatalkan…",
+          "statuses": {
+            "REQUESTED": "Menunggu",
+            "SENT": "Diproses",
+            "ISSUED": "Terbit",
+            "VOID_REQUESTED": "Pembatalan",
+            "VOIDED": "Dibatalkan",
+            "REJECTED": "Ditolak",
+            "CANCELED": "Ditarik"
+          },
+          "statusHints": {
+            "REQUESTED": "Akan dikirim ke keuangan 7 hari setelah pembayaran. Anda dapat membatalkannya sebelum itu.",
+            "SENT": "Sudah dikirim ke keuangan. Faktur akan dikirim ke email Anda setelah terbit.",
+            "ISSUED": "Faktur telah diterbitkan dan dikirim ke email penerima.",
+            "VOID_REQUESTED": "Menunggu tim keuangan membatalkan faktur ini.",
+            "VOIDED": "Faktur ini telah dibatalkan.",
+            "REJECTED": "Permintaan ditolak. Anda dapat mengajukan ulang.",
+            "CANCELED": "Permintaan ditarik. Anda dapat mengajukan ulang."
+          },
+          "toasts": {
+            "submitted": "Permintaan faktur terkirim",
+            "canceled": "Permintaan faktur dibatalkan",
+            "numberCopied": "Nomor faktur disalin",
+            "numberCopyFailed": "Gagal menyalin nomor faktur"
+          },
+          "errors": {
+            "titleRequired": "Masukkan nama faktur.",
+            "emailInvalid": "Masukkan alamat email yang valid.",
+            "invalidParams": "Periksa nama faktur dan email lalu coba lagi.",
+            "notAvailable": "Faktur tidak dapat diajukan untuk pesanan ini saat ini.",
+            "submitFailed": "Gagal mengirim permintaan faktur. Coba lagi nanti.",
+            "cancelNotAllowed": "Permintaan sudah diproses keuangan dan tidak dapat dibatalkan.",
+            "cancelFailed": "Gagal membatalkan permintaan. Muat ulang lalu coba lagi."
+          }
         }
       },
       "states": {
@@ -25258,7 +25440,19 @@
     "quotaUpdating": "Kuota menunggu pembaruan",
     "quotaResetSoon": "Segera direset",
     "quotaAverageHint": "Kuota mingguan · Bobot sama per akun",
-    "quotaResetHint": "Dengan laju saat ini, kuota mungkin masih tersisa saat reset: kuning dalam 24 jam, merah dalam 6 jam."
+    "quotaResetHint": "Dengan laju saat ini, kuota mungkin masih tersisa saat reset: kuning dalam 24 jam, merah dalam 6 jam.",
+    "capacity": {
+      "weeklyLabel": "Est. kapasitas mingguan",
+      "monthlyLabel": "Est. kapasitas bulanan",
+      "readyFull": "{{full}} (sisa {{remaining}} · ~{{tokens}} token)",
+      "readyTokens": "{{full}} (~{{tokens}} token)",
+      "readyRemaining": "{{full}} (sisa {{remaining}})",
+      "warmingProgress": "Kalibrasi ({{current}}% / {{target}}%)",
+      "warmingEmpty": "Kalibrasi dengan penggunaan lokal",
+      "provenance": "Diperkirakan secara lokal dari {{samples}} perubahan kuota (total {{delta}}%) memakai harga referensi API publik. Jumlah token aktual bergantung pada model dan rasio cache.",
+      "provenanceCache": "Diperkirakan secara lokal dari {{samples}} perubahan kuota (total {{delta}}%, cache read {{cache}}%) memakai harga referensi API publik. Jumlah token aktual bergantung pada model dan rasio cache.",
+      "warmingDetail": "Estimasi tampil setelah {{target}}% penggunaan kuota lokal kumulatif teramati di komputer ini."
+    }
   },
   "sessionNotify": {
     "finished": "Tugas ini sudah menyelesaikan gilirannya. Jawaban akhirnya:",

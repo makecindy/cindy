@@ -44,6 +44,25 @@
     }
   },
   "providerAccountUsage": {
+    "bailian": {
+      "dashboard": "Abrir o painel de uso do Bailian",
+      "title": "Cota da conta do Bailian",
+      "connect": "Conectar Bailian",
+      "disconnect": "Desconectar Bailian",
+      "cliMissing": "Instale a CLI oficial do Bailian (bl) para se conectar.",
+      "note": "Mostra a cota da conta do Bailian conectada. A correspondência com a chave do modelo não é verificada. A autorização vale apenas nesta sessão.",
+      "error": {
+        "no-credentials": "Conecte uma conta do Bailian para ver sua cota.",
+        "auth": "Não foi possível autorizar a sessão da CLI oficial do Bailian. Conecte a conta novamente.",
+        "rate-limited": "O Bailian está limitando consultas de cota. Tente novamente mais tarde.",
+        "network": "O Cindy não conseguiu acessar o serviço de cota do Bailian. Verifique a rede.",
+        "server": "O Bailian não pode retornar a cota agora. Tente novamente mais tarde.",
+        "invalid-response": "A CLI do Bailian retornou dados de cota que o Cindy não conseguiu ler.",
+        "throttled": "A cota foi atualizada recentemente. Tente novamente mais tarde.",
+        "unknown": "O Cindy não conseguiu carregar a cota da conta do Bailian. Tente novamente.",
+        "updating": "A conexão com o Bailian mudou. Atualize para carregar a cota."
+      }
+    },
     "kimi": {
       "refresh": "Atualizar cota",
       "usage": "Ver uso do Kimi Code",
@@ -1166,6 +1185,19 @@
   "appBadge": {
     "attentionCount": "Tarefas que precisam de atenção: {{count}}"
   },
+  "deviceTerminal": {
+    "title": "Terminal",
+    "openFailed": "Não foi possível abrir o terminal",
+    "ended": "Conexão SSH encerrada",
+    "disconnected": "Desconectado (código de saída {{code}})",
+    "reconnect": "Reconectar",
+    "retry": "Tentar novamente",
+    "errors": {
+      "SSH_NOT_READY": "O SSH deste dispositivo ainda não está pronto",
+      "SSH_NOT_FOUND": "O comando ssh não foi encontrado neste computador",
+      "SPAWN_FAILED": "Não foi possível iniciar o terminal"
+    }
+  },
   "remoteDesktop": {
     "windowsTitle": "Controle da tela de bloqueio",
     "windowsready": "Ativado para este processo do Cindy. Reiniciar Cindy exige autorização de administrador novamente.",
@@ -1780,7 +1812,19 @@
       "resetCount_many": "{{n}} renovações",
       "full": "Cheio",
       "notStarted": "Inicia ao usar",
-      "fromDevice": "De {{name}}"
+      "fromDevice": "De {{name}}",
+      "weeklyCapacity": "Capacidade sem. est.",
+      "monthlyCapacity": "Capacidade mens. est.",
+      "windowCapacity": "Capacidade est.",
+      "capacitySub": "{{remaining}} restantes · ~{{tokens}} tokens",
+      "capacityTokensOnly": "~{{tokens}} tokens",
+      "capacityLeftOnly": "{{remaining}} restantes",
+      "capacityLocalOnly": "Estimativa local",
+      "capacityDetail": "Estimado localmente a partir de {{samples}} variações de cota ({{delta}}% no total) com preços públicos de API. O uso em outros dispositivos é excluído da calibração.",
+      "capacityDetailCache": "Estimado localmente a partir de {{samples}} variações de cota ({{delta}}% no total, {{cache}}% leitura de cache) com preços públicos de API. O uso em outros dispositivos é excluído da calibração.",
+      "capacityWarmingProgress": "{{current}}% / {{target}}% medidos",
+      "capacityWarmingEmpty": "Calibrando com uso local",
+      "capacityWarmingDetail": "As estimativas aparecem após observar {{target}}% de uso local de cota nesta janela."
     },
     "action": {
       "newTask": "Iniciar uma tarefa com {{name}}",
@@ -1929,7 +1973,13 @@
       "moreRunning": "+{{n}} em execução",
       "runningCount_one": "{{n}} em execução",
       "runningCount_other": "{{n}} em execução",
-      "runningCount_many": "{{n}} em execução"
+      "runningCount_many": "{{n}} em execução",
+      "listPlans": "Planos",
+      "plansNote": "Estimado localmente com preços públicos de API e variações de cota observadas neste computador."
+    },
+    "plans": {
+      "meta": "{{remaining}} restantes · ~{{tokens}} tokens · {{percent}}%",
+      "metaNoTokens": "{{remaining}} restantes · {{percent}}%"
     }
   },
   "settings": {
@@ -6006,10 +6056,16 @@
     "composer": {
       "title": "Entrada de mensagens",
       "sendShortcut": {
-        "label": "Usar {{shortcut}} para enviar",
+        "label": "Atalho para enviar",
         "hint": "Enter envia. Shift+Enter insere uma nova linha.",
-        "ariaLabel": "Usar {{shortcut}} para enviar mensagens",
-        "hintModifierEnter": "{{shortcut}} envia. Enter insere uma nova linha."
+        "hintSmart": "Enter envia mensagens de uma linha. {{shortcut}} envia mensagens com várias linhas; Enter insere uma nova linha.",
+        "ariaLabel": "Atalho para enviar mensagens",
+        "hintModifierEnter": "{{shortcut}} envia. Enter insere uma nova linha.",
+        "options": {
+          "enter": "Enter",
+          "smart": "Inteligente",
+          "modifierEnter": "{{shortcut}}"
+        }
       },
       "followUp": {
         "label": "Envio durante a execução",
@@ -10432,6 +10488,43 @@
         "projectLoading": "Lendo configurações dos projetos…",
         "projectReadFailed": "Não foi possível ler as configurações dos projetos. Tente novamente."
       },
+      "reviews": {
+        "tab": "Avaliações",
+        "edit": "Editar avaliação",
+        "noText": "Ainda não há avaliações escritas",
+        "moderationPending": "Em análise · Só você pode ver",
+        "moderationRejected": "Não aprovada · Só você pode ver",
+        "noPublicReviews": "Ainda não há avaliações públicas",
+        "title": "Notas e avaliações",
+        "view": "Ver avaliações",
+        "mine": "Minha avaliação",
+        "all": "Todas as avaliações",
+        "reviewPlugin": "Avaliar {{name}}",
+        "rating": "Nota",
+        "stars_one": "{{count}} estrela",
+        "stars_other": "{{count}} estrelas",
+        "stars_many": "{{count}} estrelas",
+        "textOptional": "Texto da avaliação (opcional)",
+        "submit": "Enviar avaliação",
+        "update": "Atualizar avaliação",
+        "cancel": "Cancelar",
+        "action": "Avaliar",
+        "distribution": "Distribuição das notas",
+        "open": "Avaliar plugin",
+        "collapse": "Fechar avaliação",
+        "choosePlugin": "Escolher um plugin",
+        "loading": "Carregando avaliação…",
+        "loadFailed": "Não foi possível carregar ou salvar a avaliação.",
+        "notInstalled": "Instale este plugin para avaliá-lo.",
+        "more": "Carregar mais",
+        "count": "Avaliações: {{count}}",
+        "score": "{{value}} · Avaliações: {{count}}",
+        "anonymousToggle": "Anônimo",
+        "anonymousAuthor": "Usuário anônimo",
+        "noReviews": "Ainda não há avaliações",
+        "publicName": "Será publicado como {{name}}",
+        "signIn": "Entre na sua conta para avaliar este plugin."
+      },
       "usage": {
         "downloadExplanation": "Total acumulado de solicitações de URLs de download. Cada URL de pacote emitida com sucesso conta uma vez, incluindo atualizações, reinstalações e novas tentativas que solicitam uma nova URL. Não é uma contagem de instalações concluídas.",
         "downloadsValue": "{{value}} downloads",
@@ -11636,6 +11729,7 @@
     "modelWeeklyLabel": "{{model}} semanal",
     "usedPercent": "{{percent}}% usados",
     "remainingPercent": "{{percent}}% restantes",
+    "exhausted": "Esgotado",
     "resetIn": "Renova em {{duration}}",
     "resetPending": "Aguardando atualização da redefinição",
     "resetAt": "Redefine em {{at}}",
@@ -11658,7 +11752,9 @@
     "paceTrendFast": "Tendência rápida no ritmo médio atual (estimativa aproximada)",
     "paceTrendNormal": "Tendência normal no ritmo médio atual (estimativa aproximada)",
     "paceTrendSlow": "Tendência lenta no ritmo médio atual (estimativa aproximada)",
-    "includedLabel": "Incluindo {{name}}"
+    "includedLabel": "Incluindo {{name}}",
+    "capacityLine": "{{remaining}} restantes / {{full}} total (~{{tokens}} tokens)",
+    "capacityLineNoTokens": "{{remaining}} restantes / {{full}} total"
   },
   "usageDetails": {
     "durationSeconds": "{{value}}s",
@@ -17549,6 +17645,9 @@
       "usageLimitAutoContinueTitle": "Se você não fizer nada até o limite de uso ser redefinido, esta tarefa continuará automaticamente",
       "usageLimitAutoContinueCancel": "Cancelar",
       "usageLimitAutoContinueCancelTitle": "Cancelar continuação automática. O erro e a opção Tentar novamente continuarão disponíveis.",
+      "networkRecoveryAutoContinue": "Continua automaticamente quando a rede voltar",
+      "networkRecoveryRemoteDeviceAutoContinue": "Continua automaticamente quando o dispositivo reconectar",
+      "networkRecoveryAutoContinueTitle": "Esta tarefa continuará automaticamente assim que a conexão voltar, a menos que você aja antes",
       "usageLimitReached": "A conta do modelo atingiu o limite de uso",
       "usageLimitReachedWithReset": "A conta do modelo atingiu o limite de uso. A redefinição do uso está prevista para {{resetAt}}.",
       "usageLimitReachedNoReset": "A conta do modelo atingiu o limite de uso. Aguarde a redefinição do limite ou mude para outro modelo antes de tentar novamente.",
@@ -17677,6 +17776,10 @@
       "description_many": "O {{appName}} foi encerrado inesperadamente e {{count}} Sessões não foram concluídas. As Sessões selecionadas verificarão a Conversa e continuarão de onde pararam.",
       "continueSelected_many": "Retomar {{count}} Sessões",
       "continueFailed_many": "Não foi possível retomar {{count}} Sessões. Abra-as para tentar novamente."
+    },
+    "interruptedAutoResume": {
+      "resumedToast": "{{count}} tarefa(s) interrompida(s) continuada(s) automaticamente",
+      "waitingNetworkToast": "{{count}} tarefa(s) interrompida(s) encontrada(s); continuarão automaticamente quando a rede voltar"
     },
     "unreadFailedScheduleBanner": {
       "modelCatalogUnconfirmed": "Não foi possível confirmar a lista de modelos. O modelo selecionado foi mantido. Atualize a lista de modelos e tente novamente.",
@@ -18118,6 +18221,7 @@
         "labelFailed": "Falha ao reconectar",
         "labelNeutral": "Reconectar",
         "labelUsageReset": "Limite de uso redefinido, continuação automática",
+        "labelNetworkRecovered": "Rede restabelecida — continuado automaticamente",
         "detail": {
           "reason": "Motivo da interrupção",
           "attempt": "Tentativa {{attempt}}/{{total}}",
@@ -18288,6 +18392,18 @@
       "orcaFromWorker": "Mensagem do Worker",
       "orcaFromWorkerBatch": "Relatório do sistema: {{count}} resultados de Worker",
       "orcaFromWorkerNamed": "Mensagem do Worker “{{role}}”",
+      "agentSender": {
+        "lead": "Lead",
+        "worker": "Worker",
+        "workers": "{{count}} relatórios de Worker",
+        "task": "Outra tarefa",
+        "autoDone": "Devolvido automaticamente quando o Worker terminou",
+        "autoFailed": "O Worker parou com um erro · devolvido automaticamente",
+        "openWorker": "Ver no painel de colaboração",
+        "openTask": "Abrir tarefa",
+        "expand": "Ver mensagem completa",
+        "collapse": "Recolher"
+      },
       "hookChannelFrom": "De {{channel}}",
       "deviceSentMobileNamed": "Enviado do celular “{{name}}”",
       "deviceSentMobile": "Enviado do celular",
@@ -19206,12 +19322,14 @@
         "flat": "Lista simples",
         "device": "Dispositivo",
         "dialogue": "Conversa",
-        "automation": "Automação"
+        "automation": "Automação",
+        "im": "IM"
       },
       "filterGroupByHint": {
         "device": "Nível externo",
         "dialogue": "Sessões sem projeto",
-        "automation": "Execuções de automações"
+        "automation": "Execuções de automações",
+        "im": "Tarefas de canais de IM"
       },
       "filterGroupByDeviceManualTip": "Agrupar por dispositivo não está disponível durante a ordenação manual",
       "deviceGroup": {
@@ -19271,7 +19389,8 @@
       "hideOptions": {
         "automations": "Tarefas automatizadas",
         "taskCreated": "Tarefas criadas por outras tarefas",
-        "teammates": "Tarefas de amigos"
+        "teammates": "Tarefas de amigos",
+        "im": "Tarefas de IM"
       },
       "filterCreatorsNone": "Ocultar tudo",
       "filterSelectedCreators": "{{count}} selecionadas",
@@ -19600,6 +19719,10 @@
         "rename": "Renomear projeto",
         "pin": "Fixar projeto",
         "unpin": "Desafixar projeto",
+        "hideProject": "Ocultar projeto",
+        "hideProjectTitle": "Ocultar {{name}} da lista de projetos?",
+        "hideProjectDescription": "Os arquivos em {{path}} e o histórico de tarefas serão mantidos. Use a busca para abrir tarefas anteriores, inclusive as arquivadas.",
+        "hideProjectFailed": "Não foi possível ocultar o projeto.",
         "removeFromSidebar": "Remover projeto do Cindy…",
         "removeFromSidebarConfirmTitle": "Remover {{name}} do Cindy?",
         "removeFromSidebarConfirmDescription": "Tarefas ativas: {{count}}. Você poderá continuar em Conversas.",
@@ -19636,7 +19759,8 @@
         "project": "Projeto",
         "dialogue": "Conversa",
         "automation": "Automação",
-        "device": "Dispositivo"
+        "device": "Dispositivo",
+        "im": "IM"
       },
       "taskStatusHeading": "Status da sessão",
       "taskStatus": {
@@ -19677,7 +19801,7 @@
             "body": "Tudo o que precisava de você está resolvido. Saia para pegar um pouco de sol."
           },
           "moon": {
-            "title": "Hora de descansar",
+            "title": "Aproveite um momento de calma",
             "body": "Nada está esperando por você. Novos resultados aparecerão aqui."
           },
           "sprout": {
@@ -22795,7 +22919,8 @@
       "complete": "Concluído",
       "budgetLimited": "Limite atingido",
       "usageLimited": "Uso limitado",
-      "capacityLimited": "Serviço do modelo ocupado"
+      "capacityLimited": "Serviço do modelo ocupado",
+      "networkWaiting": "Aguardando rede"
     },
     "turns": "{{used}} turnos",
     "turnsWithMax": "{{used}} / {{max}} turnos",
@@ -22822,6 +22947,7 @@
     "capacityRetryAt": "Nova tentativa às {{time}}",
     "usageResumeNotice": "Limite de uso redefinido — retomando a meta",
     "capacityRetryNotice": "O serviço do modelo estava ocupado — tentando o objetivo novamente",
+    "networkResumeNotice": "Rede restabelecida — retomando o objetivo",
     "complete": {
       "record": "Meta atingida · {{turns}} turnos · {{duration}}"
     },
@@ -23208,6 +23334,64 @@
           "contact": "Pessoa de contato",
           "phone": "Telefone",
           "email": "E-mail"
+        },
+        "selfService": {
+          "subtitle": "Informe os dados da nota fiscal para enviar a solicitação automaticamente.",
+          "orderSummaryLabel": "Resumo do pedido",
+          "titleTypeLabel": "Tipo de titular",
+          "personalTab": "Pessoa física",
+          "companyTab": "Empresa",
+          "titlePlaceholder": "Seu nome ou “Individual”",
+          "deliveryEmail": "E-mail de entrega",
+          "emailPlaceholder": "name@example.com",
+          "contactOptional": "Contato (opcional)",
+          "contactPlaceholder": "Nome do contato",
+          "phoneOptional": "Telefone (opcional)",
+          "phonePlaceholder": "Número de telefone",
+          "holdHint": "A solicitação é enviada ao financeiro 7 dias após o pagamento e a nota fiscal será enviada por e-mail assim que emitida.",
+          "companyMailHint": "Envie a declaração de reembolso carimbada pela empresa e os dados do pedido para",
+          "submitAction": "Enviar solicitação",
+          "submitting": "Enviando…",
+          "detailTitle": "Status da nota fiscal",
+          "statusLabel": "Status",
+          "invoiceNumber": "Número da nota",
+          "copyNumber": "Copiar número da nota",
+          "issuedAt": "Data de emissão",
+          "cancelAction": "Retirar solicitação",
+          "canceling": "Retirando…",
+          "statuses": {
+            "REQUESTED": "Pendente",
+            "SENT": "Em emissão",
+            "ISSUED": "Emitida",
+            "VOID_REQUESTED": "Cancelando",
+            "VOIDED": "Cancelada",
+            "REJECTED": "Recusada",
+            "CANCELED": "Retirada"
+          },
+          "statusHints": {
+            "REQUESTED": "Será enviada ao financeiro 7 dias após o pagamento. Você pode retirá-la antes disso.",
+            "SENT": "Enviada ao financeiro. A nota será enviada por e-mail assim que emitida.",
+            "ISSUED": "Sua nota fiscal foi emitida e enviada ao e-mail informado.",
+            "VOID_REQUESTED": "Aguardando cancelamento pelo financeiro.",
+            "VOIDED": "Esta nota fiscal foi cancelada.",
+            "REJECTED": "Esta solicitação foi recusada. Você pode enviar uma nova.",
+            "CANCELED": "Esta solicitação foi retirada. Você pode enviar uma nova."
+          },
+          "toasts": {
+            "submitted": "Solicitação de nota fiscal enviada",
+            "canceled": "Solicitação retirada",
+            "numberCopied": "Número da nota copiado",
+            "numberCopyFailed": "Não foi possível copiar o número da nota"
+          },
+          "errors": {
+            "titleRequired": "Informe o titular da nota fiscal.",
+            "emailInvalid": "Informe um e-mail válido.",
+            "invalidParams": "Verifique o titular e o e-mail e tente novamente.",
+            "notAvailable": "Não é possível solicitar nota fiscal para este pedido no momento.",
+            "submitFailed": "Falha ao enviar a solicitação. Tente novamente mais tarde.",
+            "cancelNotAllowed": "A solicitação já está com o financeiro e não pode ser retirada.",
+            "cancelFailed": "Falha ao retirar a solicitação. Atualize e tente novamente."
+          }
         }
       },
       "states": {
@@ -25526,7 +25710,19 @@
     "quotaUpdating": "Cota aguardando atualização",
     "quotaResetSoon": "Redefinição em breve",
     "quotaAverageHint": "Cota semanal · Peso igual por conta",
-    "quotaResetHint": "No ritmo atual, pode restar cota na redefinição: amarelo em até 24 horas, vermelho em até 6 horas."
+    "quotaResetHint": "No ritmo atual, pode restar cota na redefinição: amarelo em até 24 horas, vermelho em até 6 horas.",
+    "capacity": {
+      "weeklyLabel": "Capacidade semanal est.",
+      "monthlyLabel": "Capacidade mensal est.",
+      "readyFull": "{{full}} ({{remaining}} restantes · ~{{tokens}} tokens)",
+      "readyTokens": "{{full}} (~{{tokens}} tokens)",
+      "readyRemaining": "{{full}} ({{remaining}} restantes)",
+      "warmingProgress": "Calibrando ({{current}}% / {{target}}%)",
+      "warmingEmpty": "Calibrando com uso local",
+      "provenance": "Estimado localmente com {{samples}} variações de cota ({{delta}}% no total) usando preços públicos de API. O total real de tokens varia conforme modelo e cache.",
+      "provenanceCache": "Estimado localmente com {{samples}} variações de cota ({{delta}}% no total, {{cache}}% leitura de cache) usando preços públicos de API. O total real de tokens varia conforme modelo e cache.",
+      "warmingDetail": "As estimativas aparecem após observar {{target}}% de uso local de cota neste computador."
+    }
   },
   "sessionNotify": {
     "finished": "Esta tarefa concluiu o turno. Resposta final:",

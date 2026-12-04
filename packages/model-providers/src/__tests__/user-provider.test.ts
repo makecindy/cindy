@@ -71,6 +71,18 @@ const LEGACY_REGISTRY: ModelRegistry = {
   models: expandedRegistryEntries(BUNDLED_CATALOG.modelRegistry!),
 };
 
+it('projects deferred tools only for explicitly compatible Messages connections', () => {
+  const runtime = { baseUrl: 'https://example.test', models: [{ id: 'local', name: 'Local' }] };
+  const route = (overrides: Partial<NonNullable<CustomProviderConfig['runtimes']['claude-code']>>) =>
+    buildUserProvider({ id: 'test', name: 'Test', runtimes: { 'claude-code': { ...runtime, ...overrides } } }).routing['claude-code'];
+  expect(route({})?.supportsDeferredTools).toBeUndefined();
+  expect(route({ supportsDeferredTools: true })?.supportsDeferredTools).toBe(true);
+  expect(route({ supportsDeferredTools: true, wireProtocol: 'openai-chat' })?.supportsDeferredTools).toBeUndefined();
+  expect(route({ supportsDeferredTools: true, models: [...runtime.models, {
+    id: 'chat', name: 'Chat', route: { baseUrl: runtime.baseUrl, wireProtocol: 'openai-chat' },
+  }] })?.supportsDeferredTools).toBeUndefined();
+});
+
 const codexOnly: CustomProviderConfig = {
   id: "openrouter",
   name: "OpenRouter",

@@ -44,6 +44,25 @@
     }
   },
   "providerAccountUsage": {
+    "bailian": {
+      "dashboard": "Bailian-Kontingent öffnen",
+      "title": "Bailian-Kontingent",
+      "connect": "Bailian verbinden",
+      "disconnect": "Bailian trennen",
+      "cliMissing": "Installiere zum Verbinden die offizielle Bailian-CLI (bl).",
+      "note": "Zeigt das Kontingent des angemeldeten Bailian-Kontos. Die Zuordnung zum Modellschlüssel wird nicht geprüft. Die Autorisierung gilt nur für diese App-Sitzung.",
+      "error": {
+        "no-credentials": "Verbinde ein Bailian-Konto, um sein Kontingent anzuzeigen.",
+        "auth": "Bailian konnte die offizielle CLI-Sitzung nicht autorisieren. Verbinde das Konto erneut.",
+        "rate-limited": "Bailian begrenzt Kontingentabfragen. Versuche es später erneut.",
+        "network": "Cindy konnte den Bailian-Kontingentdienst nicht erreichen. Prüfe deine Netzwerkverbindung.",
+        "server": "Bailian kann das Kontingent momentan nicht zurückgeben. Versuche es später erneut.",
+        "invalid-response": "Die Bailian-CLI hat Kontingentdaten zurückgegeben, die Cindy nicht lesen konnte.",
+        "throttled": "Das Kontingent wurde kürzlich aktualisiert. Versuche es später erneut.",
+        "unknown": "Cindy konnte das Bailian-Kontingent nicht laden. Versuche es erneut.",
+        "updating": "Die Bailian-Verbindung wurde geändert. Aktualisiere, um das Kontingent zu laden."
+      }
+    },
     "kimi": {
       "refresh": "Kontingent aktualisieren",
       "usage": "Kimi Code-Nutzung anzeigen",
@@ -1149,6 +1168,19 @@
   "appBadge": {
     "attentionCount": "Aufgaben, die Aufmerksamkeit benötigen: {{count}}"
   },
+  "deviceTerminal": {
+    "title": "Terminal",
+    "openFailed": "Terminal konnte nicht geöffnet werden",
+    "ended": "SSH-Verbindung beendet",
+    "disconnected": "Verbindung getrennt (Exit-Code {{code}})",
+    "reconnect": "Neu verbinden",
+    "retry": "Erneut versuchen",
+    "errors": {
+      "SSH_NOT_READY": "SSH für dieses Gerät ist noch nicht bereit",
+      "SSH_NOT_FOUND": "Auf diesem Computer wurde kein ssh-Befehl gefunden",
+      "SPAWN_FAILED": "Das Terminal konnte nicht gestartet werden"
+    }
+  },
   "remoteDesktop": {
     "windowsTitle": "Steuerung des Sperrbildschirms",
     "windowsready": "Für diesen Cindy-Prozess aktiviert. Für den Neustart von Cindy ist erneut eine Administratorberechtigung erforderlich.",
@@ -1750,7 +1782,19 @@
       "deviceSub": "Einer deiner anderen Computer",
       "full": "Voll",
       "notStarted": "Startet bei Nutzung",
-      "fromDevice": "Von {{name}}"
+      "fromDevice": "Von {{name}}",
+      "weeklyCapacity": "Gesch. Wochenumfang",
+      "monthlyCapacity": "Gesch. Monatsumfang",
+      "windowCapacity": "Gesch. Fensterumfang",
+      "capacitySub": "{{remaining}} übrig · ~{{tokens}} Token",
+      "capacityTokensOnly": "~{{tokens}} Token",
+      "capacityLeftOnly": "{{remaining}} übrig",
+      "capacityLocalOnly": "Lokale Schätzung",
+      "capacityDetail": "Lokal geschätzt aus {{samples}} Kontingent-Änderungen ({{delta}}% gesamt) anhand öffentlicher API-Referenzpreise. Nutzung auf anderen Geräten wird ausgeblendet.",
+      "capacityDetailCache": "Lokal geschätzt aus {{samples}} Kontingent-Änderungen ({{delta}}% gesamt, {{cache}}% Cache-Treffer) anhand öffentlicher API-Referenzpreise. Nutzung auf anderen Geräten wird ausgeblendet.",
+      "capacityWarmingProgress": "{{current}}% / {{target}}% erfasst",
+      "capacityWarmingEmpty": "Kalibriert bei lokaler Nutzung",
+      "capacityWarmingDetail": "Schätzungen erscheinen nach {{target}}% kumulierter lokaler Kontingent-Nutzung in diesem Fenster."
     },
     "action": {
       "newTask": "Eine Aufgabe mit {{name}} starten",
@@ -1888,7 +1932,13 @@
       "unreadCount_other": "{{n}} ungelesen",
       "moreRunning": "+{{n}} laufen",
       "runningCount_one": "{{n}} läuft",
-      "runningCount_other": "{{n}} laufen"
+      "runningCount_other": "{{n}} laufen",
+      "listPlans": "Tarife",
+      "plansNote": "Lokal geschätzt anhand öffentlicher API-Referenzpreise und beobachteter Kontingent-Änderungen auf diesem Computer."
+    },
+    "plans": {
+      "meta": "{{remaining}} übrig · ~{{tokens}} Token · {{percent}}%",
+      "metaNoTokens": "{{remaining}} übrig · {{percent}}%"
     }
   },
   "settings": {
@@ -5945,10 +5995,16 @@
     "composer": {
       "title": "Nachrichteneingabe",
       "sendShortcut": {
-        "label": "Mit {{shortcut}} senden",
+        "label": "Senden-Kurzbefehl",
         "hint": "Enter sendet. Shift+Enter fügt einen Zeilenumbruch ein.",
-        "ariaLabel": "Mit {{shortcut}} Nachrichten senden",
-        "hintModifierEnter": "{{shortcut}} sendet. Enter fügt einen Zeilenumbruch ein."
+        "hintSmart": "Einzelne Zeilen werden mit Enter gesendet. Mehrzeilige Nachrichten mit {{shortcut}}; Enter fügt einen Zeilenumbruch ein.",
+        "ariaLabel": "Kurzbefehl zum Senden von Nachrichten",
+        "hintModifierEnter": "{{shortcut}} sendet. Enter fügt einen Zeilenumbruch ein.",
+        "options": {
+          "enter": "Enter",
+          "smart": "Smart",
+          "modifierEnter": "{{shortcut}}"
+        }
       },
       "followUp": {
         "label": "Senden während der Ausführung",
@@ -10349,6 +10405,42 @@
         "projectLoading": "Projekteinstellungen werden gelesen…",
         "projectReadFailed": "Projekteinstellungen konnten nicht gelesen werden. Versuche es erneut."
       },
+      "reviews": {
+        "tab": "Bewertungen",
+        "edit": "Bewertung bearbeiten",
+        "noText": "Noch keine Textbewertungen",
+        "moderationPending": "In Prüfung · Nur für dich sichtbar",
+        "moderationRejected": "Nicht freigegeben · Nur für dich sichtbar",
+        "noPublicReviews": "Noch keine öffentlichen Bewertungen",
+        "title": "Bewertungen und Rezensionen",
+        "view": "Rezensionen ansehen",
+        "mine": "Meine Rezension",
+        "all": "Alle Rezensionen",
+        "reviewPlugin": "{{name}} bewerten",
+        "rating": "Bewertung",
+        "stars_one": "{{count}} Stern",
+        "stars_other": "{{count}} Sterne",
+        "textOptional": "Rezensionstext (optional)",
+        "submit": "Rezension senden",
+        "update": "Rezension aktualisieren",
+        "cancel": "Abbrechen",
+        "action": "Bewerten",
+        "distribution": "Bewertungsverteilung",
+        "open": "Plugin bewerten",
+        "collapse": "Rezension schließen",
+        "choosePlugin": "Plugin auswählen",
+        "loading": "Rezension wird geladen…",
+        "loadFailed": "Die Rezension konnte nicht geladen oder gespeichert werden.",
+        "notInstalled": "Installiere dieses Plugin, um es zu bewerten.",
+        "more": "Mehr laden",
+        "count": "Bewertungen: {{count}}",
+        "score": "{{value}} · Bewertungen: {{count}}",
+        "anonymousToggle": "Anonym",
+        "anonymousAuthor": "Anonymer Nutzer",
+        "noReviews": "Noch keine Bewertungen",
+        "publicName": "Wird als {{name}} veröffentlicht",
+        "signIn": "Melde dich an, um dieses Plugin zu bewerten."
+      },
       "usage": {
         "downloadExplanation": "Kumulierte Anfragen nach Download-URLs. Jede erfolgreich ausgegebene Paket-URL zählt einmal, einschließlich Updates, Neuinstallationen und erneuter Versuche, die eine neue URL anfordern. Dies ist keine Zählung abgeschlossener Installationen.",
         "downloadsValue": "{{value}} Downloads",
@@ -11553,6 +11645,7 @@
     "modelWeeklyLabel": "{{model}} wöchentlich",
     "usedPercent": "{{percent}} % genutzt",
     "remainingPercent": "{{percent}} % verbleibend",
+    "exhausted": "Aufgebraucht",
     "resetIn": "Zurücksetzung in {{duration}}",
     "resetPending": "Warten auf Aktualisierung der Zurücksetzung",
     "resetAt": "Zurücksetzung {{at}}",
@@ -11575,7 +11668,9 @@
     "paceTrendFast": "Schneller Anstieg beim aktuellen Durchschnittstempo (grobe Schätzung)",
     "paceTrendNormal": "Normaler Anstieg beim aktuellen Durchschnittstempo (grobe Schätzung)",
     "paceTrendSlow": "Langsamer Anstieg beim aktuellen Durchschnittstempo (grobe Schätzung)",
-    "includedLabel": "Einschließlich {{name}}"
+    "includedLabel": "Einschließlich {{name}}",
+    "capacityLine": "{{remaining}} übrig / {{full}} gesamt (~{{tokens}} Token)",
+    "capacityLineNoTokens": "{{remaining}} übrig / {{full}} gesamt"
   },
   "usageDetails": {
     "durationSeconds": "{{value}}s",
@@ -17394,6 +17489,9 @@
       "usageLimitAutoContinueTitle": "Wenn du bis zum Zurücksetzen des Nutzungslimits nichts unternommen hast, wird diese Aufgabe automatisch fortgesetzt",
       "usageLimitAutoContinueCancel": "Abbrechen",
       "usageLimitAutoContinueCancelTitle": "Automatische Fortsetzung abbrechen. Der Fehler und „Erneut versuchen“ bleiben verfügbar.",
+      "networkRecoveryAutoContinue": "Wird automatisch fortgesetzt, sobald das Netzwerk zurück ist",
+      "networkRecoveryRemoteDeviceAutoContinue": "Wird automatisch fortgesetzt, sobald das Gerät wieder verbunden ist",
+      "networkRecoveryAutoContinueTitle": "Diese Aufgabe wird automatisch fortgesetzt, sobald die Verbindung wiederhergestellt ist, sofern du nicht vorher eingreifst",
       "usageLimitReached": "Das Modellkonto hat sein Nutzungslimit erreicht",
       "usageLimitReachedWithReset": "Das Modellkonto hat sein Nutzungslimit erreicht. Die Nutzung wird voraussichtlich um {{resetAt}} zurückgesetzt.",
       "usageLimitReachedNoReset": "Das Modellkonto hat sein Nutzungslimit erreicht. Warte, bis das Limit zurückgesetzt wird, oder wechsle vor dem erneuten Versuch zu einem anderen Modell.",
@@ -17517,6 +17615,10 @@
       "later": "Nicht jetzt",
       "continueFailed_one": "{{count}} Sitzung konnte nicht fortgesetzt werden. Öffne sie, um es erneut zu versuchen.",
       "continueFailed_other": "{{count}} Sitzungen konnten nicht fortgesetzt werden. Öffne sie, um es erneut zu versuchen."
+    },
+    "interruptedAutoResume": {
+      "resumedToast": "{{count}} unterbrochene Aufgabe(n) automatisch fortgesetzt",
+      "waitingNetworkToast": "{{count}} unterbrochene Aufgabe(n) gefunden; wird automatisch fortgesetzt, sobald das Netzwerk zurück ist"
     },
     "unreadFailedScheduleBanner": {
       "modelCatalogUnconfirmed": "Die Modellliste konnte nicht bestätigt werden. Das ausgewählte Modell wurde beibehalten. Aktualisiere die Modellliste und versuche es erneut.",
@@ -17949,6 +18051,7 @@
         "labelFailed": "Erneute Verbindung fehlgeschlagen",
         "labelNeutral": "Erneut verbinden",
         "labelUsageReset": "Nutzung zurückgesetzt, automatisch fortgesetzt",
+        "labelNetworkRecovered": "Netzwerk wiederhergestellt — automatisch fortgesetzt",
         "detail": {
           "reason": "Unterbrechungsgrund",
           "attempt": "Versuch {{attempt}}/{{total}}",
@@ -18119,6 +18222,18 @@
       "orcaFromWorker": "Nachricht vom Worker",
       "orcaFromWorkerBatch": "Systemrückmeldung: {{count}} Worker-Ergebnisse",
       "orcaFromWorkerNamed": "Nachricht vom Worker „{{role}}“",
+      "agentSender": {
+        "lead": "Lead",
+        "worker": "Worker",
+        "workers": "{{count}} Worker-Berichte",
+        "task": "Andere Aufgabe",
+        "autoDone": "Nach Abschluss des Workers automatisch zurückgemeldet",
+        "autoFailed": "Worker mit Fehler beendet · automatisch zurückgemeldet",
+        "openWorker": "Im Zusammenarbeitsbereich anzeigen",
+        "openTask": "Aufgabe öffnen",
+        "expand": "Ganze Nachricht anzeigen",
+        "collapse": "Einklappen"
+      },
       "hookChannelFrom": "Aus {{channel}}",
       "deviceSentMobileNamed": "Vom Smartphone „{{name}}“ gesendet",
       "deviceSentMobile": "Vom Smartphone gesendet",
@@ -19022,12 +19137,14 @@
         "flat": "Flache Liste",
         "device": "Gerät",
         "dialogue": "Chat",
-        "automation": "Automatisierung"
+        "automation": "Automatisierung",
+        "im": "IM"
       },
       "filterGroupByHint": {
         "device": "Äußerste Ebene",
         "dialogue": "Sitzungen ohne Projekt",
-        "automation": "Automatisierungsläufe"
+        "automation": "Automatisierungsläufe",
+        "im": "Aufgaben aus IM-Kanälen"
       },
       "filterGroupByDeviceManualTip": "Bei manueller Sortierung ist die Gruppierung nach Gerät nicht verfügbar",
       "deviceGroup": {
@@ -19087,7 +19204,8 @@
       "hideOptions": {
         "automations": "Automatisierte Aufgaben",
         "taskCreated": "Von anderen Aufgaben erstellte Aufgaben",
-        "teammates": "Aufgaben von Freunden"
+        "teammates": "Aufgaben von Freunden",
+        "im": "IM-Aufgaben"
       },
       "filterCreatorsNone": "Alle ausblenden",
       "filterSelectedCreators": "{{count}} ausgewählt",
@@ -19407,6 +19525,10 @@
         "rename": "Projekt umbenennen",
         "pin": "Projekt anheften",
         "unpin": "Projekt lösen",
+        "hideProject": "Projekt ausblenden",
+        "hideProjectTitle": "{{name}} in der Projektliste ausblenden?",
+        "hideProjectDescription": "Die Dateien in {{path}} und der Aufgabenverlauf bleiben erhalten. Über die Suche kannst du frühere Aufgaben öffnen, auch archivierte.",
+        "hideProjectFailed": "Das Projekt konnte nicht ausgeblendet werden.",
         "removeFromSidebar": "Projekt aus Cindy entfernen…",
         "removeFromSidebarConfirmTitle": "{{name}} aus Cindy entfernen?",
         "removeFromSidebarConfirmDescription": "Aktive Aufgaben: {{count}}. Sie bleiben unter Unterhaltungen verfügbar.",
@@ -19443,7 +19565,8 @@
         "project": "Projekt",
         "dialogue": "Chat",
         "automation": "Automatisierung",
-        "device": "Gerät"
+        "device": "Gerät",
+        "im": "IM"
       },
       "taskStatusHeading": "Sitzungsstatus",
       "taskStatus": {
@@ -19484,7 +19607,7 @@
             "body": "Alles, was dich brauchte, ist erledigt. Geh raus und tank etwas Sonne."
           },
           "moon": {
-            "title": "Zeit zum Durchatmen",
+            "title": "Genieß einen ruhigen Moment",
             "body": "Nichts wartet auf dich. Neue Ergebnisse erscheinen hier."
           },
           "sprout": {
@@ -22574,7 +22697,8 @@
       "complete": "Abgeschlossen",
       "budgetLimited": "Limit erreicht",
       "usageLimited": "Nutzung eingeschränkt",
-      "capacityLimited": "Modelldienst ausgelastet"
+      "capacityLimited": "Modelldienst ausgelastet",
+      "networkWaiting": "Warte auf Netzwerk"
     },
     "turns": "{{used}} Runden",
     "turnsWithMax": "{{used}} / {{max}} Runden",
@@ -22601,6 +22725,7 @@
     "capacityRetryAt": "Erneuter Versuch um {{time}}",
     "usageResumeNotice": "Nutzungslimit zurückgesetzt — Ziel wird weiterverfolgt",
     "capacityRetryNotice": "Modelldienst war ausgelastet — Ziel wird erneut versucht",
+    "networkResumeNotice": "Netzwerk wiederhergestellt — Ziel wird fortgesetzt",
     "complete": {
       "record": "Ziel erreicht · {{turns}} Runden · {{duration}}"
     },
@@ -22985,6 +23110,64 @@
           "contact": "Kontaktperson",
           "phone": "Telefonnummer",
           "email": "E-Mail"
+        },
+        "selfService": {
+          "subtitle": "Geben Sie Ihre Rechnungsdaten ein, um die Anfrage automatisch einzureichen.",
+          "orderSummaryLabel": "Bestellübersicht",
+          "titleTypeLabel": "Rechnungsempfänger",
+          "personalTab": "Privatperson",
+          "companyTab": "Unternehmen",
+          "titlePlaceholder": "Ihr Name oder „Privat“",
+          "deliveryEmail": "E-Mail für Zustellung",
+          "emailPlaceholder": "name@example.com",
+          "contactOptional": "Kontakt (optional)",
+          "contactPlaceholder": "Kontaktname",
+          "phoneOptional": "Telefon (optional)",
+          "phonePlaceholder": "Telefonnummer",
+          "holdHint": "Anfragen werden 7 Tage nach Zahlung an die Buchhaltung gesendet und nach Ausstellung per E-Mail zugestellt.",
+          "companyMailHint": "Senden Sie den gestempelten Kostenerstattungsnachweis und die Bestelldaten an",
+          "submitAction": "Anfrage senden",
+          "submitting": "Wird gesendet…",
+          "detailTitle": "Rechnungsstatus",
+          "statusLabel": "Status",
+          "invoiceNumber": "Rechnungsnummer",
+          "copyNumber": "Rechnungsnummer kopieren",
+          "issuedAt": "Ausstellungsdatum",
+          "cancelAction": "Anfrage zurückziehen",
+          "canceling": "Wird zurückgezogen…",
+          "statuses": {
+            "REQUESTED": "Ausstehend",
+            "SENT": "In Bearbeitung",
+            "ISSUED": "Ausgestellt",
+            "VOID_REQUESTED": "Stornierung läuft",
+            "VOIDED": "Storniert",
+            "REJECTED": "Abgelehnt",
+            "CANCELED": "Zurückgezogen"
+          },
+          "statusHints": {
+            "REQUESTED": "Wird 7 Tage nach Zahlung an die Buchhaltung übermittelt. Bis dahin können Sie die Anfrage zurückziehen.",
+            "SENT": "An die Buchhaltung übermittelt. Nach Ausstellung erhalten Sie die Rechnung per E-Mail.",
+            "ISSUED": "Ihre Rechnung wurde ausgestellt und per E-Mail gesendet.",
+            "VOID_REQUESTED": "Wartet auf Stornierung durch die Buchhaltung.",
+            "VOIDED": "Diese Rechnung wurde storniert.",
+            "REJECTED": "Diese Anfrage wurde abgelehnt. Sie können eine neue Anfrage stellen.",
+            "CANCELED": "Diese Anfrage wurde zurückgezogen. Sie können eine neue Anfrage stellen."
+          },
+          "toasts": {
+            "submitted": "Rechnungsanfrage gesendet",
+            "canceled": "Rechnungsanfrage zurückgezogen",
+            "numberCopied": "Rechnungsnummer kopiert",
+            "numberCopyFailed": "Rechnungsnummer konnte nicht kopiert werden"
+          },
+          "errors": {
+            "titleRequired": "Bitte geben Sie einen Rechnungsempfänger ein.",
+            "emailInvalid": "Bitte geben Sie eine gültige E-Mail-Adresse ein.",
+            "invalidParams": "Bitte prüfen Sie Rechnungsempfänger und E-Mail-Adresse.",
+            "notAvailable": "Für diese Bestellung kann derzeit keine Rechnung angefordert werden.",
+            "submitFailed": "Rechnungsanfrage fehlgeschlagen. Bitte versuchen Sie es später erneut.",
+            "cancelNotAllowed": "Diese Anfrage wird bereits bearbeitet und kann nicht mehr zurückgezogen werden.",
+            "cancelFailed": "Zurückziehen fehlgeschlagen. Bitte aktualisieren und erneut versuchen."
+          }
         }
       },
       "states": {
@@ -25263,7 +25446,19 @@
     "quotaUpdating": "Kontingent wird aktualisiert",
     "quotaResetSoon": "Bald zurückgesetzt",
     "quotaAverageHint": "Wochenkontingent · Konten gleich gewichtet",
-    "quotaResetHint": "Beim aktuellen Verbrauch bleibt beim Zurücksetzen voraussichtlich Kontingent übrig: gelb innerhalb von 24 Stunden, rot innerhalb von 6 Stunden."
+    "quotaResetHint": "Beim aktuellen Verbrauch bleibt beim Zurücksetzen voraussichtlich Kontingent übrig: gelb innerhalb von 24 Stunden, rot innerhalb von 6 Stunden.",
+    "capacity": {
+      "weeklyLabel": "Gesch. Wochenumfang",
+      "monthlyLabel": "Gesch. Monatsumfang",
+      "readyFull": "{{full}} ({{remaining}} übrig · ~{{tokens}} Token)",
+      "readyTokens": "{{full}} (~{{tokens}} Token)",
+      "readyRemaining": "{{full}} ({{remaining}} übrig)",
+      "warmingProgress": "Kalibrierung ({{current}}% / {{target}}%)",
+      "warmingEmpty": "Kalibriert bei lokaler Nutzung",
+      "provenance": "Lokal geschätzt aus {{samples}} Kontingent-Änderungen ({{delta}}% gesamt) anhand öffentlicher API-Referenzpreise. Die tatsächliche Token-Menge hängt von Modell und Cache ab.",
+      "provenanceCache": "Lokal geschätzt aus {{samples}} Kontingent-Änderungen ({{delta}}% gesamt, {{cache}}% Cache-Treffer) anhand öffentlicher API-Referenzpreise. Die tatsächliche Token-Menge hängt von Modell und Cache ab.",
+      "warmingDetail": "Schätzungen erscheinen nach {{target}}% kumulierter lokaler Kontingent-Nutzung auf diesem Computer."
+    }
   },
   "sessionNotify": {
     "finished": "Diese Aufgabe hat ihre Runde abgeschlossen. Ihre endgültige Antwort:",
