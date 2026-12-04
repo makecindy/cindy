@@ -162,14 +162,6 @@ export function useMobileReleaseNotice({
 }: UseMobileReleaseNoticeOptions): void {
   const checkedRef = useRef(false);
 
-  // 启动图状态同步到 Sheet Store，确保待更新 Sheet 也在 splash 退场后再平滑升起。
-  useEffect(() => {
-    mobileUpdateNoticeStore.setSplashActive(splashActive);
-    return () => {
-      mobileUpdateNoticeStore.setSplashActive(false);
-    };
-  }, [splashActive]);
-
   const readyToCheck = Boolean(
     IS_OTA_SELFHOST
     && !REVIEW_MODE

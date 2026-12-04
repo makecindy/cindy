@@ -1,8 +1,9 @@
 import { useContext, useEffect, useRef, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
-import { StyleSheet, View } from 'react-native';
+import { ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MainWindowActionButton } from '@/components/MobilePrimitives';
+import { useStartupSplash } from '@/components/StartupSplashOverlay';
 import { FloatingSheetContext, usePaneViewport } from '@/platform/AdaptiveWindowContext';
 import { NativeSheetContext } from '@/session/NativeSheetContext';
 import { SheetModal } from '@/session/SheetModal';
@@ -31,6 +32,7 @@ export function MobileUpdateNoticeSheet() {
     mobileUpdateNoticeStore.subscribe,
     mobileUpdateNoticeStore.getSnapshot,
   );
+  const { splashActive } = useStartupSplash();
   const { i18n } = useTranslation();
 
   useEffect(() => {
@@ -40,7 +42,8 @@ export function MobileUpdateNoticeSheet() {
   }, [i18n.language]);
 
   const lastShown = useRef<MobileUpdateNoticeState | null>(null);
-  const visible = state.entry !== null && !state.splashActive;
+  // 直接读取根部 StartupSplashOverlay 的实时 splashActive，避免 NavigationGate 挂载前弹窗抢盖启动图。
+  const visible = state.entry !== null && !splashActive;
   if (visible) {
     lastShown.current = state;
   }
@@ -127,30 +130,33 @@ function MobileUpdateNoticeCard({
       ]}
       testID={`update.notice.sheet.${entry.mode}`}
     >
-      <UpdateSheetHeader
-        badge={badge}
-        badgeTestID={badge ? 'update.notice.channelBadge' : undefined}
-        subtitle={subtitle}
-        title={title}
-      />
+      {/* 与 AndroidUpdateSheet 同结构：可收缩滚动区包住头部和正文，确保横屏/小窗口中底部操作区始终可达。 */}
+      <ScrollView nestedScrollEnabled style={styles.body}>
+        <UpdateSheetHeader
+          badge={badge}
+          badgeTestID={badge ? 'update.notice.channelBadge' : undefined}
+          subtitle={subtitle}
+          title={title}
+        />
 
-      <MobileNoticeBody
-        compactMaxHeight={isPreUpdate}
-        defaultMessage={defaultMessage}
-        fallbackNotes={isPreUpdate ? entry.fallbackNotes : undefined}
-        notice={state.notice}
-        onRetry={!isPreUpdate ? () => mobileUpdateNoticeStore.retry(i18n.language) : undefined}
-        onSelectVersion={
-          !isPreUpdate
-            ? (ver) => mobileUpdateNoticeStore.selectVersion(ver, i18n.language)
-            : undefined
-        }
-        selectedVersion={!isPreUpdate ? entry.selectedVersion : undefined}
-        showExplicitEmptyAndError={!isPreUpdate}
-        status={state.noticeStatus}
-        versionDates={state.versionDates}
-        versions={!isPreUpdate ? entry.versions : undefined}
-      />
+        <MobileNoticeBody
+          compactMaxHeight={isPreUpdate}
+          defaultMessage={defaultMessage}
+          fallbackNotes={isPreUpdate ? entry.fallbackNotes : undefined}
+          notice={state.notice}
+          onRetry={!isPreUpdate ? () => mobileUpdateNoticeStore.retry(i18n.language) : undefined}
+          onSelectVersion={
+            !isPreUpdate
+              ? (ver) => mobileUpdateNoticeStore.selectVersion(ver, i18n.language)
+              : undefined
+          }
+          selectedVersion={!isPreUpdate ? entry.selectedVersion : undefined}
+          showExplicitEmptyAndError={!isPreUpdate}
+          status={state.noticeStatus}
+          versionDates={state.versionDates}
+          versions={!isPreUpdate ? entry.versions : undefined}
+        />
+      </ScrollView>
 
       <View style={styles.actions} testID="update.notice.actions">
         {isPreUpdate ? (
@@ -199,6 +205,12 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   },
   cardFloating: {
     borderRadius: radius.container,
+  },
+  body: {
+    alignSelf: 'stretch',
+    flexGrow: 0,
+    flexShrink: 1,
+    width: '100%',
   },
   actions: {
     flexDirection: 'row',

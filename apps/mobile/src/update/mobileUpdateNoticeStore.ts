@@ -10,7 +10,7 @@
 // - 强更阻断屏（ForcedUpdateGateContent）最高，不挂载业务树；
 // - 待更新提示（AndroidUpdateSheet 可见态 / bundle-update / testflight-update）高于自动公告；
 //   待更新提示打开时会自动收起正在显示的 `post-update-notice`，反过来自动公告绝不覆盖待更新提示；
-// - `splashActive === true` 期间先保留 entry 但不展示，待启动图释放后再平滑升起；
+// - 根部 MobileUpdateNoticeSheet 直接读取 StartupSplashOverlay 的实时 `splashActive`，启动图未退场前不弹出；
 // - `post-update-notice` 仅在用户主动关闭后推进 `lastSeenVersion`；`bundle-update` / `testflight-update` /
 //   `changelog` 绝不提前推进 `lastSeenVersion`。
 
@@ -82,7 +82,6 @@ export type MobileUpdateSheetEntry =
 
 export interface MobileUpdateNoticeState {
   entry: MobileUpdateSheetEntry | null;
-  splashActive: boolean;
   noticeStatus: NoticeLoadStatus;
   notice: MobileReleaseNotes | null;
   /** 历史版本日期缓存（版本号 → date 字符串），供切换胶囊展示 `v0.1.160 · 2026-12-04`。 */
@@ -102,7 +101,6 @@ function isPreUpdateMode(mode: MobileUpdateSheetMode): boolean {
 export class MobileUpdateNoticeStore {
   private state: MobileUpdateNoticeState = {
     entry: null,
-    splashActive: false,
     noticeStatus: 'idle',
     notice: null,
     versionDates: {},
@@ -132,11 +130,6 @@ export class MobileUpdateNoticeStore {
     for (const listener of this.listeners) {
       listener();
     }
-  }
-
-  setSplashActive(active: boolean): void {
-    if (this.state.splashActive === active) return;
-    this.setState({ ...this.state, splashActive: active });
   }
 
   hasActivePreUpdatePrompt(): boolean {
@@ -440,7 +433,6 @@ export class MobileUpdateNoticeStore {
     this.requestEpoch += 1;
     this.state = {
       entry: null,
-      splashActive: false,
       noticeStatus: 'idle',
       notice: null,
       versionDates: {},
