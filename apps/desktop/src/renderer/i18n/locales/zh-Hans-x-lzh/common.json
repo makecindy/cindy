@@ -18236,6 +18236,7 @@
         "summaryEmpty": "此讯以后未察案卷改动，续之则除后续言谈录。",
         "summaryEmptyWithNote": "后续之讯将弃。",
         "runningNotice": "差事犹方行。确认后先止差事，再依最新之状回退。",
+        "batchRunningNotice": "差事方行，请先止之，再回退此组消息。",
         "runningQueueNotice": "排队之讯留而暂停，不自遣。",
         "summaryPrefix": "凡 {{count}} 卷，",
         "linesSuffix": "行",

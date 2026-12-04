@@ -18286,6 +18286,7 @@
         "summaryEmpty": "Nach dieser Nachricht wurden keine Änderungen an Projektdateien erkannt. Wenn du fortfährst, wird der spätere Chat entfernt.",
         "summaryEmptyWithNote": "Nachfolgende Nachrichten werden verworfen.",
         "runningNotice": "Die Aufgabe läuft noch. Bei Bestätigung wird sie beendet, bevor das Zurücksetzen neu berechnet und ausgeführt wird.",
+        "batchRunningNotice": "Die Aufgabe läuft noch. Beende sie, bevor du diese Nachrichtengruppe zurücksetzt.",
         "runningQueueNotice": "Nachrichten in der Warteschlange bleiben pausiert und werden nicht automatisch gesendet.",
         "summaryPrefix": "{{count}} Dateien, ",
         "linesSuffix": "Zeilen",

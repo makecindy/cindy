@@ -18456,6 +18456,7 @@
         "summaryEmpty": "Aucune modification des fichiers du projet n'a été détectée après ce message. Continuer supprimera la conversation qui suit.",
         "summaryEmptyWithNote": "Les messages suivants seront supprimés.",
         "runningNotice": "La tâche est toujours en cours d'exécution. Confirmer l'arrêtera avant de recalculer et d'appliquer le retour en arrière.",
+        "batchRunningNotice": "La tâche est en cours. Arrêtez-la avant de revenir en arrière sur ce groupe de messages.",
         "runningQueueNotice": "Les messages en file d'attente resteront en pause et ne seront pas envoyés automatiquement.",
         "summaryPrefix": "{{count}} fichiers, ",
         "linesSuffix": "lignes",

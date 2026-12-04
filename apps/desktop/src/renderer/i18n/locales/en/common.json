@@ -18321,6 +18321,7 @@
         "summaryEmpty": "No project file changes were detected after this message. Continuing will remove the later chat.",
         "summaryEmptyWithNote": "Subsequent messages will be discarded.",
         "runningNotice": "The task is still running. Confirming will stop it before recalculating and applying the rewind.",
+        "batchRunningNotice": "The task is running. Stop it before rewinding this group of messages.",
         "runningQueueNotice": "Queued messages will be kept paused and will not be sent automatically.",
         "summaryPrefix": "{{count}} files, ",
         "linesSuffix": "lines",

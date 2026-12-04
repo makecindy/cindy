@@ -18244,6 +18244,7 @@
         "summaryEmpty": "這則訊息之後沒有偵測到專案檔案改動，繼續後會移除後續對話記錄。",
         "summaryEmptyWithNote": "後續訊息會被丟棄。",
         "runningNotice": "任務仍在執行。確認後會先停止任務，再按最新狀態執行回退。",
+        "batchRunningNotice": "任務正在執行。請先停止任務，再回退這組訊息。",
         "runningQueueNotice": "排隊訊息會保留並暫停，不會自動傳送。",
         "summaryPrefix": "共 {{count}} 個檔案，",
         "linesSuffix": "行",

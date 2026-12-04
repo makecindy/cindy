@@ -18245,6 +18245,7 @@
         "summaryEmpty": "이 메시지 이후의 채팅이 삭제됩니다. 프로젝트 파일은 변경되지 않았습니다.",
         "summaryEmptyWithNote": "이 메시지 이후의 대화는 폐기됩니다.",
         "runningNotice": "작업이 아직 실행 중입니다. 확인하면 작업을 중지한 뒤 최신 상태를 기준으로 되돌립니다.",
+        "batchRunningNotice": "작업이 실행 중입니다. 작업을 중지한 후 이 메시지 그룹을 되돌리세요.",
         "runningQueueNotice": "대기 중인 메시지는 일시 중지된 상태로 유지되며 자동 전송되지 않습니다.",
         "summaryPrefix": "총 {{count}}개 파일, ",
         "linesSuffix": "라인",

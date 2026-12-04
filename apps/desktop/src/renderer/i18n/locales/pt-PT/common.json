@@ -18456,6 +18456,7 @@
         "summaryEmpty": "Não foram detetadas alterações nos ficheiros do projeto após esta mensagem. Continuar irá remover a conversa posterior.",
         "summaryEmptyWithNote": "As mensagens seguintes serão descartadas.",
         "runningNotice": "A tarefa ainda está em execução. A confirmação irá pará-la antes de recalcular e aplicar o recuo.",
+        "batchRunningNotice": "A tarefa está em execução. Pare-a antes de recuar este grupo de mensagens.",
         "runningQueueNotice": "As mensagens em fila permanecerão em pausa e não serão enviadas automaticamente.",
         "summaryPrefix": "{{count}} ficheiros, ",
         "linesSuffix": "linhas",

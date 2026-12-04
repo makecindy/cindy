@@ -18317,6 +18317,7 @@
         "summaryEmpty": "Tidak ada perubahan berkas proyek yang terdeteksi setelah pesan ini. Melanjutkan akan menghapus obrolan berikutnya.",
         "summaryEmptyWithNote": "Pesan-pesan setelahnya akan dibuang.",
         "runningNotice": "Tugas masih berjalan. Konfirmasi akan menghentikannya dulu, lalu menghitung ulang dan menerapkan pemunduran.",
+        "batchRunningNotice": "Tugas sedang berjalan. Hentikan tugas sebelum memundurkan grup pesan ini.",
         "runningQueueNotice": "Pesan dalam antrean akan disimpan dan dijeda, tidak dikirim otomatis.",
         "summaryPrefix": "Total {{count}} berkas, ",
         "linesSuffix": "baris",

@@ -41,6 +41,8 @@ import type { Session } from '@/lib/ccAgent.types';
 
 type DialogState =
   | { kind: 'running' }
+  // A batch needs the exact withdrawal list from a stopped task before confirmation.
+  | { kind: 'batch-running' }
   | { kind: 'loading' }
   | {
       kind: 'default';
@@ -80,7 +82,7 @@ export function RewindPreviewDialog({
 }: RewindPreviewDialogProps) {
   const { t } = useTranslation();
   const [state, setState] = useState<DialogState>(
-    sessionRunning ? { kind: 'running' } : { kind: 'loading' },
+    sessionRunning ? { kind: queuedBatch ? 'batch-running' : 'running' } : { kind: 'loading' },
   );
   const [committing, setCommitting] = useState(false);
   const [batchMessages, setBatchMessages] = useState<RewindFilesResultPayload['queuedBatchMessages']>();
@@ -92,7 +94,7 @@ export function RewindPreviewDialog({
     if (!open || committing) return;
     setBatchMessages(undefined);
     if (sessionRunning) {
-      setState(queuedBatch ? { kind: 'error', errorText: t('chat.rewind.errors.sessionRunning') } : { kind: 'running' });
+      setState({ kind: queuedBatch ? 'batch-running' : 'running' });
       setCommitting(false);
       return;
     }
@@ -139,7 +141,7 @@ export function RewindPreviewDialog({
         // Renderer running state can lag the authoritative main guard by one
         // event. Upgrade that race to the same stop-then-rewind confirmation.
         if (code === 'SESSION_RUNNING') {
-          setState(queuedBatch ? { kind: 'error', errorText: t('chat.rewind.errors.sessionRunning') } : { kind: 'running' });
+          setState({ kind: queuedBatch ? 'batch-running' : 'running' });
           return;
         }
         // Other preview-stage errors block confirmation with friendly text.
@@ -190,7 +192,8 @@ export function RewindPreviewDialog({
   const canConfirm =
     (state.kind === 'running' || state.kind === 'default' || state.kind === 'empty') &&
     !committing;
-  const isError = state.kind === 'error';
+  const batchRunning = state.kind === 'batch-running';
+  const isError = state.kind === 'error' || batchRunning;
 
   return (
     <AlertDialog.Root open={open} onOpenChange={onOpenChange}>
@@ -214,20 +217,22 @@ export function RewindPreviewDialog({
               {isError ? t('chat.rewind.dialog.titleError') : t('chat.rewind.dialog.title')}
             </AlertDialog.Title>
             <AlertDialog.Description className="text-14 leading-[1.5] text-[var(--cmd-palette-item-meta)]">
-              {isError
-                ? t('chat.rewind.dialog.errorDescription')
-                : describeSummary(state, t)}
+              {batchRunning
+                ? t('chat.rewind.dialog.batchRunningNotice')
+                : isError
+                  ? t('chat.rewind.dialog.errorDescription')
+                  : describeSummary(state, t)}
             </AlertDialog.Description>
           </div>
 
           {/* Body — 容器固定 240px 高，5 状态切换 */}
-          <div className="mt-5">
+          {!batchRunning && <div className="mt-5">
             {state.kind === 'running' && <BodyRunning />}
             {state.kind === 'loading' && <BodyLoading />}
             {state.kind === 'default' && <BodyDefault files={state.filesChanged} />}
             {state.kind === 'empty' && <BodyEmpty note={state.note} />}
             {state.kind === 'error' && <BodyError errorText={state.errorText} />}
-          </div>
+          </div>}
 
 
           {batchMessages?.length ? (
@@ -251,7 +256,7 @@ export function RewindPreviewDialog({
           )}
 
           {/* Error hint */}
-          {isError && (
+          {state.kind === 'error' && (
             <div className="mt-3 text-12 leading-[1.5] text-[var(--settings-section-desc)]">
               {t('chat.rewind.dialog.errorHint')}
             </div>

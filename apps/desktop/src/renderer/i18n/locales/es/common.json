@@ -18456,6 +18456,7 @@
         "summaryEmpty": "No se detectaron cambios en los archivos del proyecto después de este mensaje. Si continúas, se eliminará el chat posterior.",
         "summaryEmptyWithNote": "Se descartarán los mensajes posteriores.",
         "runningNotice": "La tarea sigue en ejecución. Al confirmar, se detendrá antes de recalcular y aplicar el retroceso.",
+        "batchRunningNotice": "La tarea está en ejecución. Detenla antes de retroceder este grupo de mensajes.",
         "runningQueueNotice": "Los mensajes en cola permanecerán pausados y no se enviarán automáticamente.",
         "summaryPrefix": "{{count}} archivos, ",
         "linesSuffix": "líneas",

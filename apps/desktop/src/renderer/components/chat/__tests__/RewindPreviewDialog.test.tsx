@@ -85,6 +85,24 @@ describe('RewindPreviewDialog running-session flow', () => {
     }));
   });
 
+  // 测试价值：真实弹窗入口，运行中已有批次与预览竞争 SESSION_RUNNING
+  // 均应给出真实下一步而非停止超时，且不能绕过批次确认清单。tier: unit。
+  it.each(['renderer-running', 'authoritative-running'] as const)('explains why a running batch cannot be rewound (%s)', async path => {
+    const running = path === 'renderer-running';
+    if (!running) mocks.rewindPreview.mockRejectedValueOnce(new ApiError('SESSION_RUNNING', 0, 'session running'));
+    const props = { open: true, sessionId: 'session-1', clientId: 'tail', queuedBatch: true,
+      onCommitted: vi.fn(), onOpenChange: vi.fn() };
+    render(<RewindPreviewDialog {...props} sessionRunning={running} />);
+    expect(await screen.findByText('chat.rewind.dialog.batchRunningNotice')).toBeTruthy();
+    expect(screen.queryByText('chat.rewind.errors.sessionRunning')).toBeNull();
+    expect(screen.queryByText('chat.rewind.dialog.errorDescription')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'chat.rewind.dialog.confirm' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'chat.rewind.dialog.confirmRunning' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'chat.rewind.dialog.acknowledge' })).toBeTruthy();
+    expect(mocks.rewindCommit).not.toHaveBeenCalled();
+    expect(mocks.rewindPreview).toHaveBeenCalledTimes(running ? 0 : 1);
+  });
+
   it('confirms stop-then-rewind without requesting a stale running preview', async () => {
     const onCommitted = vi.fn();
     const onOpenChange = vi.fn();

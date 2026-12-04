@@ -506,11 +506,21 @@ async function exercise(page, url) {
       await edit.locator('..').hover();
       await page.getByRole('tooltip').filter({ hasText: /这条和前面的消息在同一轮里发出，请回退这一轮后重新发送|same turn/ }).waitFor();
       await page.screenshot({ path: path.join(evidenceDir, 'P2-edit.png') });
+      // A live turn cannot provide an exact batch withdrawal list. The dialog
+      // must explain the actual next step, not claim a stop timeout.
+      await send(receiver, plan(marker('P2', 'BUSY'), [gate('P2-BUSY')]));
+      await waitHold('P2-BUSY');
       await row(1).getByText(messages[1], { exact: true }).hover();
       await row(1).getByRole('button', { name: /更多消息操作|More message actions/i }).click();
       await page.getByRole('menuitem', { name: /回到此处|Rewind/i }).click();
       const dialog = page.getByRole('alertdialog');
       await dialog.waitFor();
+      await dialog.getByText(/任务正在运行。请先停止任务，再回退这一组消息。|The task is running. Stop it before rewinding this group of messages./).waitFor();
+      assert.equal(await dialog.getByRole('button', { name: /确认回退|停止并回退|Confirm rewind|Stop and rewind/i }).count(), 0);
+      assert.doesNotMatch(await dialog.innerText(), /等待任务停止超时|did not stop in time/);
+      await page.screenshot({ path: path.join(evidenceDir, 'P2-running-batch.png') });
+      release('P2-BUSY');
+      await wait('busy turn finished before rewind preview', () => idle(receiver));
       for (const message of messages) await dialog.getByText(message, { exact: true }).waitFor();
       await page.screenshot({ path: path.join(evidenceDir, 'P2-preview.png') });
       await dialog.getByRole('button', { name: /确认回退|Confirm rewind/i }).click();
