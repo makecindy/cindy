@@ -771,6 +771,47 @@ describe("cindy_helper MCP server", () => {
     } finally { await client.close(); await server.close(); }
   });
 
+  // Unit, real MCP tools/list and list_tools(name/category) through InMemoryTransport.
+  // Regression: Pi's SDK list exposed a host-local handoff in SSH/restricted
+  // tasks, and all harnesses could discover it through auth on SSH. Existing
+  // handoff tests checked admission and the local schema, not remote discovery.
+  // Minimal failure: remoteHostId or a restricted surface with inputHandoff registered.
+  it.each((['codex', 'claude-code', 'pi'] as const).flatMap(agentKind => [
+    { agentKind, state: 'local', remoteHostId: undefined, surface: 'default' as const, available: true },
+    { agentKind, state: 'remote', remoteHostId: 'ssh-host', surface: 'default' as const, available: false },
+    { agentKind, state: 'restricted', remoteHostId: undefined, surface: 'restricted' as const, available: false },
+  ]))('lists input handoff only when available ($agentKind, $state)', async ({ agentKind, remoteHostId, surface, available }) => {
+    const start = vi.fn(async () => ({ ok: true as const, requestId: 'handoff' }));
+    const context: LiziMcpSessionContext = {
+      agentKind, workingDir: '/repo', sessionId: 'task', sessionInstanceId: 'instance', remoteHostId,
+    };
+    const server = createXdtHelperMcpServer({
+      inputHandoff: { start }, resolveSurface: async () => surface,
+    }, { agentKind, workingDir: '/repo', getSessionContext: () => context });
+    const client = new Client({ name: 'handoff-surface-test', version: '1' });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(st), client.connect(ct)]);
+    try {
+      const listing = await client.listTools();
+      expect(listing.tools.some(tool => tool.name === 'request_input_handoff')).toBe(available);
+      expect(listing.tools.map(tool => tool.name)).toEqual(expect.arrayContaining(['list_tools', 'call_tool']));
+      const byName = parsePayload(await client.callTool({ name: 'list_tools', arguments: { name: 'request_input_handoff' } }));
+      expect(byName).toMatchObject(available
+        ? { ok: true, tool: { name: 'request_input_handoff' } }
+        : { ok: false, errorCode: 'CAPABILITY_NOT_AVAILABLE' });
+      const byCategory = parsePayload(await client.callTool({ name: 'list_tools', arguments: { category: 'auth' } }));
+      expect((byCategory.tools as Array<{ name: string }> | undefined)?.some(tool => tool.name === 'request_input_handoff') ?? false).toBe(available);
+      if (!available) {
+        const args = { purpose: 'Sign in', target: {} };
+        expect(parsePayload(await client.callTool({ name: 'request_input_handoff', arguments: args })))
+          .toMatchObject({ ok: false, errorCode: 'CAPABILITY_NOT_AVAILABLE' });
+        expect(parsePayload(await client.callTool({ name: 'call_tool', arguments: { name: 'request_input_handoff', args } })))
+          .toMatchObject({ ok: false, errorCode: 'CAPABILITY_NOT_AVAILABLE' });
+        expect(start).not.toHaveBeenCalled();
+      }
+    } finally { await client.close(); await server.close(); }
+  });
+
   it.each(['default', 'bot-main'] as const)('exposes runtime declarations through the same helper tool for %s', async (surface) => {
     const runtimeCapabilities = vi.fn(async () => ({ ok: true, capabilities: [{ server: 'fixture' }] }));
     const server = createXdtHelperMcpServer({ resolveSurface: async () => surface, runtimeCapabilities }, {

@@ -46,6 +46,9 @@
     }
   },
   "providerAccountUsage": {
+    "stepFunPlan": {
+      "allowance": "Quota do plano"
+    },
     "bailian": {
       "dashboard": "Abrir o painel de utilização do Bailian",
       "title": "Quota da conta do Bailian",
@@ -1853,14 +1856,11 @@
     },
     "usage": {
       "recordedSpend": "Despesa registada {{amount}}",
-      "subscriptionEstimate": "Valor estimado da subscrição {{amount}}",
-      "estimateNote": "Valor da subscrição = o que a utilização custaria aos preços de referência da API. Não é uma fatura.",
       "deviceSelf": "este {{name}} (em direto)",
       "deviceSynced": "{{name}} (sincronizado em {{date}})",
       "deviceNotSynced": "{{name}} (ainda não sincronizado)",
       "deviceJoiner": " + ",
-      "allDevices": "Todos os dispositivos = {{list}}.",
-      "spendLine": "{{spent}} gasto · valor da subscrição {{value}}"
+      "allDevices": "Todos os dispositivos = {{list}}."
     },
     "manage": {
       "balance": "Saldo · não é reposto automaticamente",
@@ -1965,6 +1965,9 @@
       "updatedDays_many": "Atualizado há {{n}} dias",
       "moreTasks_many": "Mais {{n}} tarefas",
       "wideCaptionMoney_many": "Últimos {{n}} dias · Valor da subscrição",
+      "wideCaptionTokens_one": "Último {{n}} dia · Utilização de tokens",
+      "wideCaptionTokens_other": "Últimos {{n}} dias · Utilização de tokens",
+      "wideCaptionTokens_many": "Últimos {{n}} dias · Utilização de tokens",
       "listModels_many": "Modelos · {{n}} dias",
       "needsInput_one": "{{n}} tarefa precisa da sua intervenção",
       "needsInput_other": "{{n}} tarefas precisam da sua intervenção",

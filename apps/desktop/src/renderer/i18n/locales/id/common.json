@@ -46,6 +46,9 @@
     }
   },
   "providerAccountUsage": {
+    "stepFunPlan": {
+      "allowance": "Kuota paket"
+    },
     "bailian": {
       "dashboard": "Buka dasbor kuota Bailian",
       "title": "Kuota akun Bailian",
@@ -1821,14 +1824,11 @@
     },
     "usage": {
       "recordedSpend": "Pengeluaran tercatat {{amount}}",
-      "subscriptionEstimate": "Perkiraan langganan {{amount}}",
-      "estimateNote": "Nilai langganan = biaya pemakaian di langganan bila dihitung dengan harga referensi API, bukan tagihan.",
       "deviceSelf": "{{name}} ini (langsung)",
       "deviceSynced": "{{name}} (disinkronkan {{date}})",
       "deviceNotSynced": "{{name}} (belum disinkronkan)",
       "deviceJoiner": " + ",
-      "allDevices": "Semua perangkat = {{list}}.",
-      "spendLine": "Pengeluaran {{spent}} · nilai langganan {{value}}"
+      "allDevices": "Semua perangkat = {{list}}."
     },
     "manage": {
       "balance": "Saldo · tidak terisi penuh otomatis",
@@ -1888,6 +1888,8 @@
       "usageTitle": "Penggunaan",
       "wideCaptionMoney_one": "{{n}} hari terakhir · Nilai langganan",
       "wideCaptionMoney_other": "{{n}} hari terakhir · Estimasi nilai langganan",
+      "wideCaptionTokens_one": "{{n}} hari terakhir · Penggunaan token",
+      "wideCaptionTokens_other": "{{n}} hari terakhir · Penggunaan token",
       "scopeLocal": "Komputer ini",
       "scopeAll": "Semua perangkat",
       "noUsage": "Tidak ada penggunaan",

@@ -46,6 +46,9 @@
     }
   },
   "providerAccountUsage": {
+    "stepFunPlan": {
+      "allowance": "Cota do plano"
+    },
     "bailian": {
       "dashboard": "Abrir o painel de uso do Bailian",
       "title": "Cota da conta do Bailian",
@@ -1853,14 +1856,11 @@
     },
     "usage": {
       "recordedSpend": "Gasto registrado {{amount}}",
-      "subscriptionEstimate": "Valor estimado da assinatura {{amount}}",
-      "estimateNote": "Valor da assinatura = quanto o uso custaria pelos preços de referência da API. Não é uma cobrança.",
       "deviceSelf": "este {{name}} (ao vivo)",
       "deviceSynced": "{{name}} (sincronizado {{date}})",
       "deviceNotSynced": "{{name}} (ainda não sincronizado)",
       "deviceJoiner": " + ",
-      "allDevices": "Todos os dispositivos = {{list}}.",
-      "spendLine": "{{spent}} gasto · valor da assinatura {{value}}"
+      "allDevices": "Todos os dispositivos = {{list}}."
     },
     "manage": {
       "balance": "Saldo · não é reposto automaticamente",
@@ -1965,6 +1965,9 @@
       "updatedDays_many": "Atualizado há {{n}} dias",
       "moreTasks_many": "Mais {{n}} tarefas",
       "wideCaptionMoney_many": "Últimos {{n}} dias · Valor da assinatura",
+      "wideCaptionTokens_one": "Último {{n}} dia · Uso de tokens",
+      "wideCaptionTokens_other": "Últimos {{n}} dias · Uso de tokens",
+      "wideCaptionTokens_many": "Últimos {{n}} dias · Uso de tokens",
       "listModels_many": "Modelos · {{n}} dias",
       "needsInput_one": "{{n}} tarefa precisa da sua resposta",
       "needsInput_other": "{{n}} tarefas precisam da sua resposta",
