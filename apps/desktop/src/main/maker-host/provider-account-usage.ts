@@ -1,3 +1,4 @@
+import { BAILIAN_PERSONAL_DASHBOARD, isBailianPersonalUsageRoute } from '../../shared/bailianPersonalUsage.js';
 /**
  * provider-account-usage —— 供应商官方余额与订阅配额查询。
  *
@@ -135,6 +136,34 @@ export function setAccountUsageOAuthReader(read: KeyReader, prepare: typeof prep
 let providerReader: ProviderReader = () => undefined;
 let keyReader: KeyReader = () => null;
 let ownerStampReader: OwnerStampReader = () => ({ dataOwnerId: null, generation: 0 });
+type BailianUsageAdapter = {
+  read(owner: string, force: boolean): Promise<ProviderAccountUsageResult>;
+  connect(owner: string): Promise<ProviderAccountUsageResult>;
+  disconnect(owner: string): Promise<ProviderAccountUsageResult>;
+};
+let bailianUsageAdapter: BailianUsageAdapter | undefined;
+export function setBailianPersonalUsageAdapter(adapter: BailianUsageAdapter | undefined): void {
+  bailianUsageAdapter = adapter;
+}
+export async function mutateBailianPersonalUsage(providerId: string, action: 'connect' | 'disconnect'): Promise<ProviderAccountUsageResult> {
+  return readBailianPersonalUsage({ providerId }, action);
+}
+async function readBailianPersonalUsage(
+  request: ProviderAccountUsageRequest,
+  action?: 'connect' | 'disconnect',
+): Promise<ProviderAccountUsageResult> {
+  const owner = ownerStampReader();
+  const provider = providerReader(request.providerId);
+  const eligible = (p: Provider | undefined) => p?.source === 'user' && p.auth.method === 'apiKey' &&
+    (request.agent ? [p.routing[request.agent]] : Object.values(p.routing)).some(isBailianPersonalUsageRoute);
+  if (!owner.dataOwnerId || !eligible(provider) || !bailianUsageAdapter) return { status: 'unsupported' };
+  const scope = JSON.stringify(owner);
+  const result = action
+    ? await bailianUsageAdapter[action](scope)
+    : await bailianUsageAdapter.read(scope, request.forceRefresh === true);
+  if (scope !== JSON.stringify(ownerStampReader()) || !eligible(providerReader(request.providerId))) return { status: 'unsupported' };
+  return { ...result, dashboardUrl: BAILIAN_PERSONAL_DASHBOARD };
+}
 let fetchImpl: typeof fetch = globalThis.fetch;
 
 /** host 注册期接通真实目录读取（active-catalog）。 */
@@ -572,9 +601,14 @@ async function fetchAccountJson<T>(
 export async function readProviderAccountUsage(
   request: ProviderAccountUsageRequest,
   reason?: 'after-limit',
+  allowLocalBailian = true,
 ): Promise<ProviderAccountUsageResult> {
   const ownerStamp = ownerStampReader();
   const provider = providerReader(request.providerId);
+  if (provider?.source === 'user' && provider.auth.method === 'apiKey' &&
+    (request.agent ? [provider.routing[request.agent]] : Object.values(provider.routing)).some(isBailianPersonalUsageRoute)) {
+    return allowLocalBailian ? readBailianPersonalUsage(request) : { status: 'unsupported' };
+  }
   const hasKimiRoute = isKimiCodingProvider(provider, request.agent);
   const providerScope = `${ownerStamp.dataOwnerId}:${ownerStamp.generation}:${request.providerId}`;
   const scope = `${providerScope}:${request.agent ?? ''}`;

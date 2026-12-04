@@ -619,6 +619,7 @@ export const MAKER_INVOKE = {
    * 例外条款:renderer 需要 error 渲染分类文案与重试入口）。快照不含密钥材料;虽只读,
    * 但会把该供应商已存 key 发往其官方端点,不进 device-link 白名单（口径同 test-connection）。
    */
+  PROVIDER_BAILIAN_QUOTA_CONNECTION: 'maker:provider:bailian-quota-connection',
   PROVIDER_ACCOUNT_USAGE: 'maker:provider:account-usage',
   /**
    * 供应商「获取模型列表」—— 用表单值（baseUrl / modelsUrl / key / headers 内存透传）GET

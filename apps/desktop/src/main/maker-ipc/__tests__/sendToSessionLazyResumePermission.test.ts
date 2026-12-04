@@ -294,7 +294,7 @@ function botTaskDispatchHarness(
     syncBotLanePermission: asyncNoop,
     reconcileBotModelRoute: asyncNoop,
     runDesktopModelGroupBeforeSend: async () => ({ switched: false }),
-    scheduledModelScope: { restore: asyncNoop },
+    scheduledModelScope: { restoreBeforeSend: asyncNoop },
     modelChoiceStore: { read: async () => null },
     refreshBotCapabilityEpochBeforeSend: asyncNoop,
     assertSessionNotRestarting: noop,
@@ -500,6 +500,7 @@ it.each(['continue', 'fork'] as const)('preserves stored permissions through plu
 it.each([
   { agentKind: 'acp' as const, storedEffort: 'xhigh', storedFastMode: true, expectedFastMode: false },
   { agentKind: 'codex' as const, storedEffort: 'xhigh', storedFastMode: true, expectedFastMode: true },
+  { agentKind: 'claude-code' as const, storedEffort: 'high', storedFastMode: false, expectedFastMode: false },
 ])('preserves stored effort and fastMode on $agentKind lazy resume via plugin continue', async ({ agentKind, storedEffort, storedFastMode, expectedFastMode }) => {
   const rows = {
     source: {
@@ -507,14 +508,14 @@ it.each([
       planModeEnabled: false,
       effort: storedEffort,
       fastMode: storedFastMode,
-      providerId: agentKind === 'acp' ? 'acp-plugin:_root__cindy-antigravity-acp:agy' : 'openai',
+      providerId: agentKind === 'acp' ? 'acp-plugin:_root__cindy-antigravity-acp:agy' : agentKind === 'claude-code' ? 'anthropic' : 'openai',
     },
   };
   const getSessionMeta = async (id: string) => ({
     id,
     agentKind,
     workDir: '/tmp/fixture/source',
-    model: agentKind === 'acp' ? 'gemini-4-neon' : 'gpt-6.2-sol',
+    model: agentKind === 'acp' ? 'gemini-4-neon' : agentKind === 'claude-code' ? 'claude-opus-fixture' : 'gpt-6.2-sol',
     providerId: rows.source.providerId,
     agentDeviceId: undefined,
     remoteHostId: undefined,
@@ -543,6 +544,7 @@ it.each([
   expect(h.bootstrapped).toHaveLength(1);
   expect(h.bootstrapped[0]).toMatchObject({
     id: 'source',
+    resumeSessionId: 'sdk-source',
     agentKind,
     effort: storedEffort,
     fastMode: expectedFastMode,
@@ -901,7 +903,7 @@ describe('companion internal delivery after automation', () => {
     const h = botTaskDispatchHarness({ child: { permissionMode: 'auto', planModeEnabled: false } }, {}, {
       getDbClient: () => ({ drizzle: { select: () => dbChain } }),
       isShadowedCompanionSession, isCompanionShadowed: () => shadowed,
-      scheduledModelScope: { restore }, reconcileBotModelRoute: reconcile,
+      scheduledModelScope: { restoreBeforeSend: restore }, reconcileBotModelRoute: reconcile,
       waitForSendToSessionLock: async () => { shadowed = true; },
     });
     expect(await h.dispatchBotSessionMessage({ targetSessionId: 'child', message: 'Late cloud input' }))
@@ -925,7 +927,7 @@ describe('companion internal delivery after automation', () => {
     }, {
       getDbClient: () => ({ drizzle: { select: () => dbChain } }),
       isShadowedCompanionSession, isCompanionShadowed: () => shadowed,
-      scheduledModelScope: { restore: async () => { shadowed = true; } },
+      scheduledModelScope: { restoreBeforeSend: async () => { shadowed = true; } },
       inputCoordinator: { ensureQueueRestored: async () => undefined, shouldQueueNewTurn: () => path === 'queued' },
       enqueueSendToSessionMessage: enqueue,
     });

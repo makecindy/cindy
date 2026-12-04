@@ -12,7 +12,7 @@
 import { getDeviceLinkInvokeContext, readDeviceLinkModelSelectionOrigin } from '../device-link/invoke-context.js';
 import { hostSessionIdFor } from '../remote-agent/host/sessionIdentity.js';
 import type { IpcMainInvokeEvent } from 'electron';
-import { ACP_PERMISSION_MODES } from '@cindy/maker-core';
+import { ACP_PERMISSION_MODES, supportsAcpAutoReview } from '@cindy/maker-core';
 import {
   isAntigravityEngine,
   pluginEngineDefaultProviderName,
@@ -102,15 +102,23 @@ function toModeView(mode: (typeof ACP_PERMISSION_MODES)[number]): PluginEnginePe
 }
 
 /**
- * The permission menu of an engine: the agent's own modes the plugin lists, then Cindy's Full
- * access (maker-core acpPermissionModes offers the same once the engine runs); else Cindy's two.
+ * The permission menu of an engine: the agent's own modes the plugin lists, together with Cindy's
+ * Auto-review (`auto`) where supported and Full access (maker-core acpPermissionModes offers the same once the
+ * engine runs); else Cindy's generic modes (`ask` / `auto` / `bypassPermissions`).
  */
 function enginePermissionModes(harness: PluginHarness): Pick<PluginEngineView, 'permissionModes' | 'defaultPermissionMode'> {
   const generic = ACP_PERMISSION_MODES.map(toModeView);
   if (!harness.modes?.length) return { permissionModes: generic, defaultPermissionMode: 'ask' };
+  const modes: PluginEnginePermissionMode[] = harness.modes.map((id) => ({ id, displayName: AGENT_MODE_NAMES[id] }));
+  const auto = generic.find((mode) => mode.id === 'auto');
+  if (auto && !harness.modes.includes('auto') && supportsAcpAutoReview(harness.modes)) {
+    const planIndex = modes.findIndex((mode) => mode.id === 'plan');
+    if (planIndex >= 0) modes.splice(planIndex, 0, auto);
+    else modes.push(auto);
+  }
   return {
     permissionModes: [
-      ...harness.modes.map((id) => ({ id, displayName: AGENT_MODE_NAMES[id] })),
+      ...modes,
       ...generic.filter((mode) => mode.id === 'bypassPermissions'),
     ],
     defaultPermissionMode: harness.defaultMode ?? harness.modes[0]!,

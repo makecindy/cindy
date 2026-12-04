@@ -44,6 +44,25 @@
     }
   },
   "providerAccountUsage": {
+    "bailian": {
+      "dashboard": "Abrir o painel de utilização do Bailian",
+      "title": "Quota da conta do Bailian",
+      "connect": "Ligar ao Bailian",
+      "disconnect": "Desligar do Bailian",
+      "cliMissing": "Instale a CLI oficial do Bailian (bl) para estabelecer ligação.",
+      "note": "Mostra a quota da conta do Bailian com sessão iniciada. A correspondência com a chave do modelo não é verificada. A autorização só se aplica a esta sessão.",
+      "error": {
+        "no-credentials": "Ligue uma conta do Bailian para ver a respetiva quota.",
+        "auth": "Não foi possível autorizar a sessão da CLI oficial do Bailian. Ligue novamente a conta.",
+        "rate-limited": "O Bailian está a limitar as consultas de quota. Tente novamente mais tarde.",
+        "network": "O Cindy não conseguiu contactar o serviço de quota do Bailian. Verifique a rede.",
+        "server": "O Bailian não consegue devolver a quota neste momento. Tente novamente mais tarde.",
+        "invalid-response": "A CLI do Bailian devolveu dados de quota que o Cindy não conseguiu ler.",
+        "throttled": "A quota foi atualizada recentemente. Tente novamente mais tarde.",
+        "unknown": "O Cindy não conseguiu carregar a quota da conta do Bailian. Tente novamente.",
+        "updating": "A ligação ao Bailian foi alterada. Atualize para carregar a quota."
+      }
+    },
     "kimi": {
       "refresh": "Atualizar quota",
       "usage": "Ver utilização do Kimi Code",
@@ -990,6 +1009,11 @@
       "addedAccounts_many": "{{count}} contas adicionadas ao grupo de fornecedores de {{provider}}"
     }
   },
+  "schedulerNodeMissing": {
+    "generate": "Instale o Node.js, adicione a pasta do executável ao PATH usado para iniciar o Cindy e reinicie o Cindy. Gere novamente a verificação prévia.",
+    "title": "Estas automatizações precisam do Node.js",
+    "repair": "O Cindy não encontra node no PATH. Se necessário, instale o Node.js. Execute node -p process.execPath no terminal. Em cada automatização, substitua apenas xdt-node pelo caminho absoluto entre aspas e mantenha os argumentos. Teste a verificação prévia e guarde."
+  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "Ajustar à largura",
@@ -1160,6 +1184,19 @@
   },
   "appBadge": {
     "attentionCount": "Tarefas que precisam de atenção: {{count}}"
+  },
+  "deviceTerminal": {
+    "title": "Terminal",
+    "openFailed": "Não foi possível abrir o terminal",
+    "ended": "Ligação SSH terminada",
+    "disconnected": "Desligado (código de saída {{code}})",
+    "reconnect": "Voltar a ligar",
+    "retry": "Tentar novamente",
+    "errors": {
+      "SSH_NOT_READY": "O SSH deste dispositivo ainda não está pronto",
+      "SSH_NOT_FOUND": "Não foi encontrado o comando ssh neste computador",
+      "SPAWN_FAILED": "Não foi possível iniciar o terminal"
+    }
   },
   "remoteDesktop": {
     "windowsTitle": "Controlo do ecrã de bloqueio",
@@ -6001,10 +6038,16 @@
     "composer": {
       "title": "Introdução de mensagens",
       "sendShortcut": {
-        "label": "Usar {{shortcut}} para enviar",
+        "label": "Atalho para enviar",
         "hint": "Enter envia. Shift+Enter insere uma nova linha.",
-        "ariaLabel": "Usar {{shortcut}} para enviar mensagens",
-        "hintModifierEnter": "{{shortcut}} envia. Enter insere uma nova linha."
+        "hintSmart": "Enter envia mensagens de uma linha. {{shortcut}} envia mensagens de várias linhas; Enter insere uma nova linha.",
+        "ariaLabel": "Atalho para enviar mensagens",
+        "hintModifierEnter": "{{shortcut}} envia. Enter insere uma nova linha.",
+        "options": {
+          "enter": "Enter",
+          "smart": "Inteligente",
+          "modifierEnter": "{{shortcut}}"
+        }
       },
       "followUp": {
         "label": "Envio durante a execução",
@@ -7953,7 +7996,9 @@
         "updateAria": "Verificar e gerir atualizações de {{name}}",
         "offlineReason": "Dispositivo offline",
         "controlOffReason": "O controlo remoto deste dispositivo está desativado",
-        "notReadyReason": "Indisponível no estado atual"
+        "notReadyReason": "Indisponível no estado atual",
+        "menuAria": "Mais ações para {{name}}",
+        "deleteOnlineReason": "Disponível quando o dispositivo estiver offline"
       },
       "updateDialog": {
         "title": "Atualizações · {{name}}",
@@ -10424,6 +10469,43 @@
         "noProjects": "Ainda não há projetos disponíveis neste computador.",
         "projectLoading": "A ler as definições dos projetos…",
         "projectReadFailed": "Não foi possível ler as definições dos projetos. Tente novamente."
+      },
+      "reviews": {
+        "tab": "Avaliações",
+        "edit": "Editar avaliação",
+        "noText": "Ainda não existem avaliações escritas",
+        "moderationPending": "Em análise · Visível só para si",
+        "moderationRejected": "Não aprovada · Visível só para si",
+        "noPublicReviews": "Ainda não existem avaliações públicas",
+        "title": "Classificações e avaliações",
+        "view": "Ver avaliações",
+        "mine": "A minha avaliação",
+        "all": "Todas as avaliações",
+        "reviewPlugin": "Avaliar {{name}}",
+        "rating": "Classificação",
+        "stars_one": "{{count}} estrela",
+        "stars_other": "{{count}} estrelas",
+        "stars_many": "{{count}} estrelas",
+        "textOptional": "Texto da avaliação (opcional)",
+        "submit": "Enviar avaliação",
+        "update": "Atualizar avaliação",
+        "cancel": "Cancelar",
+        "action": "Avaliar",
+        "distribution": "Distribuição das classificações",
+        "open": "Avaliar plugin",
+        "collapse": "Fechar avaliação",
+        "choosePlugin": "Escolher um plugin",
+        "loading": "A carregar avaliação…",
+        "loadFailed": "Não foi possível carregar ou guardar a avaliação.",
+        "notInstalled": "Instale este plugin para o avaliar.",
+        "more": "Carregar mais",
+        "count": "Classificações: {{count}}",
+        "score": "{{value}} · Classificações: {{count}}",
+        "anonymousToggle": "Anónimo",
+        "anonymousAuthor": "Utilizador anónimo",
+        "noReviews": "Ainda não há avaliações",
+        "publicName": "Será publicado como {{name}}",
+        "signIn": "Inicie sessão para avaliar este plugin."
       },
       "usage": {
         "downloadExplanation": "Pedidos acumulados de URL de transferência. Cada URL de pacote emitido com sucesso conta uma vez, incluindo atualizações, reinstalações e novas tentativas que solicitem um novo URL. Não é uma contagem de instalações concluídas.",
@@ -17436,11 +17518,16 @@
       "label_many": "{{count}} novas mensagens"
     },
     "messageNavRail": {
+      "onlyMine": "Mostrar apenas as minhas perguntas",
+      "showAll": "Mostrar todas as perguntas",
       "you": "Eu",
       "aria": "Navegação entre pedidos",
       "jumpAria": "Ir para o pedido {{index}}: {{preview}}",
       "attachmentOnly_one": "{{count}} anexo",
       "attachmentOnly_other": "{{count}} anexos",
+      "hiddenEarlierOwn_one": "{{count}} pergunta anterior tua não apresentada",
+      "hiddenEarlierOwn_other": "{{count}} perguntas anteriores tuas não apresentadas",
+      "hiddenEarlierOwn_many": "{{count}} perguntas anteriores tuas não apresentadas",
       "hiddenEarlier_one": "{{count}} pedido anterior não apresentado",
       "hiddenEarlier_other": "{{count}} pedidos anteriores não apresentados",
       "attachmentOnly_many": "{{count}} anexos",
@@ -17537,6 +17624,9 @@
       "usageLimitAutoContinueTitle": "Se não tiver efetuado nenhuma ação quando o limite de utilização for reposto, esta tarefa continua automaticamente",
       "usageLimitAutoContinueCancel": "Cancelar",
       "usageLimitAutoContinueCancelTitle": "Cancelar continuação automática. O erro e a opção Tentar novamente continuam disponíveis.",
+      "networkRecoveryAutoContinue": "Continua automaticamente quando a rede regressar",
+      "networkRecoveryRemoteDeviceAutoContinue": "Continua automaticamente quando o dispositivo voltar a ligar",
+      "networkRecoveryAutoContinueTitle": "Esta tarefa continuará automaticamente assim que a ligação regressar, salvo se intervier antes",
       "usageLimitReached": "A conta do modelo atingiu o limite de utilização",
       "usageLimitReachedWithReset": "A conta do modelo atingiu o limite de utilização. A reposição da utilização está prevista para {{resetAt}}.",
       "usageLimitReachedNoReset": "A conta do modelo atingiu o limite de utilização. Aguarde a reposição do limite ou mude para outro modelo antes de tentar novamente.",
@@ -17665,6 +17755,10 @@
       "description_many": "O {{appName}} encerrou inesperadamente e {{count}} sessões não foram concluídas. As sessões selecionadas irão verificar a conversa e retomar de onde ficaram.",
       "continueSelected_many": "Retomar {{count}} sessões",
       "continueFailed_many": "Não foi possível retomar {{count}} sessões. Abra-as para tentar novamente."
+    },
+    "interruptedAutoResume": {
+      "resumedToast": "{{count}} tarefa(s) interrompida(s) continuada(s) automaticamente",
+      "waitingNetworkToast": "{{count}} tarefa(s) interrompida(s) encontrada(s); continuarão automaticamente quando a rede regressar"
     },
     "unreadFailedScheduleBanner": {
       "modelCatalogUnconfirmed": "Não foi possível confirmar a lista de modelos. O modelo selecionado foi mantido. Atualiza a lista de modelos e tenta novamente.",
@@ -18106,6 +18200,7 @@
         "labelFailed": "Falha ao restabelecer a ligação",
         "labelNeutral": "Restabelecer ligação",
         "labelUsageReset": "Utilização reposta, continuação automática",
+        "labelNetworkRecovered": "Rede restabelecida — continuado automaticamente",
         "detail": {
           "reason": "Motivo da interrupção",
           "attempt": "Tentativa {{attempt}}/{{total}}",
@@ -19588,6 +19683,10 @@
         "rename": "Mudar nome do projeto",
         "pin": "Fixar projeto",
         "unpin": "Desafixar projeto",
+        "hideProject": "Ocultar projeto",
+        "hideProjectTitle": "Ocultar {{name}} da lista de projetos?",
+        "hideProjectDescription": "Os ficheiros em {{path}} e o histórico de tarefas serão mantidos. Use a pesquisa para abrir tarefas anteriores, incluindo as arquivadas.",
+        "hideProjectFailed": "Não foi possível ocultar o projeto.",
         "removeFromSidebar": "Remover projeto do Cindy…",
         "removeFromSidebarConfirmTitle": "Remover {{name}} do Cindy?",
         "removeFromSidebarConfirmDescription": "Tarefas ativas: {{count}}. Pode continuá-las em Conversas.",
@@ -19665,7 +19764,7 @@
             "body": "Tudo o que precisava de si está tratado. Saia e apanhe um pouco de sol."
           },
           "moon": {
-            "title": "Pode descansar à vontade",
+            "title": "Desfrute de um momento calmo",
             "body": "Nada está à sua espera. Os novos resultados aparecerão aqui."
           },
           "sprout": {
@@ -22783,7 +22882,8 @@
       "complete": "Concluído",
       "budgetLimited": "Limite atingido",
       "usageLimited": "Utilização limitada",
-      "capacityLimited": "Serviço do modelo ocupado"
+      "capacityLimited": "Serviço do modelo ocupado",
+      "networkWaiting": "A aguardar rede"
     },
     "turns": "{{used}} turnos",
     "turnsWithMax": "{{used}} / {{max}} turnos",
@@ -22810,6 +22910,7 @@
     "capacityRetryAt": "Nova tentativa às {{time}}",
     "usageResumeNotice": "Limite de utilização reposto — a retomar o objetivo",
     "capacityRetryNotice": "O serviço do modelo estava ocupado — a tentar o objetivo novamente",
+    "networkResumeNotice": "Rede restabelecida — a retomar o objetivo",
     "complete": {
       "record": "Objetivo alcançado · {{turns}} turnos · {{duration}}"
     },

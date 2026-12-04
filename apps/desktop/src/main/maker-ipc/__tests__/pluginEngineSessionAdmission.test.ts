@@ -22,7 +22,9 @@ import {
   admitDispatchedPluginEngineTarget,
   admitPluginEngineSession as admitWith,
   admitPluginEngineSwitchTarget,
+  admitRemotePluginEngineSwitchTarget,
 } from '../pluginEngineSessionAdmission.js';
+import { createDeviceUnresponsiveError } from '../../device-link/responsivenessTracker.js';
 import type { PluginEngineModel, PluginEngineView } from '../../../shared/pluginEngines.js';
 
 // DSH 的 reasoning_effort 是 off / low / high / max(2026-11-19 实测)；Cindy 只认 low / high / max。
@@ -337,5 +339,44 @@ describe('switching an existing task onto a plugin engine', () => {
       [routedEngine],
       { disabledModels: { 'xai:grok-4.6': true } },
     )).toThrow('所选模型已在「设置 → 模型供应商」中关闭');
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：admitRemotePluginEngineSwitchTarget（任务换到 / 恢复到另一台电脑的插件引擎都经它）；
+  //   读不到对方是网络失败，抛 REMOTE_AGENT_DEVICE_UNREACHABLE（Device Link 控制端为 PRECONDITION_FAILED），
+  //   不是会被当成「模型没了」的 MODEL_SELECTION_UNAVAILABLE。
+  // - Bug／规则依据：#15218（Device Link 熔断时抛出的链路错误被包成 MODEL_SELECTION_UNAVAILABLE，发送被挡住）。
+  // - 现有覆盖缺口：远程准入此前内联在 register.ts，没有用例；本地准入用例不涉及链路失败。
+  // - 最小失败输入：对方电脑熔断（listEngines 抛出 DEVICE_UNRESPONSIVE）。
+  // - tier：unit。
+  const offered = { ...view({ state: 'available' }), remoteUse: { supported: true, enabled: true } };
+  it.each([
+    ['the circuit to that computer is open', () => Promise.reject(createDeviceUnresponsiveError('remote-device'))],
+    ['that computer does not answer', () => Promise.resolve({ ok: false })],
+  ])('treats %s as unreachable, not as an unavailable model', async (_label, listEngines) => {
+    for (const unreachableCode of ['REMOTE_AGENT_DEVICE_UNREACHABLE', 'PRECONDITION_FAILED'] as const) {
+      await expect(admitRemotePluginEngineSwitchTarget({ listEngines, unreachableCode }, 'remote-device', target()))
+        .rejects.toMatchObject({ code: unreachableCode });
+    }
+  });
+  it('admits an offered remote engine and refuses one the user turned off here', async () => {
+    const listEngines = async () => ({ ok: true, result: [offered] });
+    await expect(admitRemotePluginEngineSwitchTarget({ listEngines, unreachableCode: 'REMOTE_AGENT_DEVICE_UNREACHABLE' },
+      'remote-device', target())).resolves.toMatchObject({ model: 'deepseek-v4' });
+    await expect(admitRemotePluginEngineSwitchTarget({ listEngines, unreachableCode: 'REMOTE_AGENT_DEVICE_UNREACHABLE',
+      readSuspended: () => () => true }, 'remote-device', target())).rejects.toThrow('已在「设置 → 模型供应商」中停用');
+  });
+  // 测试价值
+  // - 生产入口与可观察结果：admitRemotePluginEngineSwitchTarget；等对方回复期间用户刚停用的引擎，这次准入也要拒绝。
+  // - Bug／规则依据：PR #15224 审阅（停用设置在等远程回复之前读取，等待期间保存的停用被旧快照放行）。
+  // - 现有覆盖缺口：上一条只覆盖回复前就已停用的情况，不区分读取时机。
+  // - 最小失败输入：listEngines 等待期间把停用开关从关改为开。
+  // - tier：unit。
+  it('applies a turn-off saved while waiting for the other computer', async () => {
+    let turnedOff = false;
+    const listEngines = async () => { turnedOff = true; return { ok: true, result: [offered] }; };
+    await expect(admitRemotePluginEngineSwitchTarget({ listEngines, unreachableCode: 'REMOTE_AGENT_DEVICE_UNREACHABLE',
+      readSuspended: () => { const off = turnedOff; return () => off; } }, 'remote-device', target()))
+      .rejects.toThrow('已在「设置 → 模型供应商」中停用');
   });
 });

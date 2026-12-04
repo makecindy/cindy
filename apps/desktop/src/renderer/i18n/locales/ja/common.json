@@ -44,6 +44,25 @@
     }
   },
   "providerAccountUsage": {
+    "bailian": {
+      "dashboard": "百煉の使用量ページを開く",
+      "title": "百煉アカウントの残り使用枠",
+      "connect": "百煉に接続",
+      "disconnect": "百煉との接続を解除",
+      "cliMissing": "接続するには公式の百煉 CLI（bl）をインストールしてください。",
+      "note": "ログインした百煉アカウントの使用枠です。モデルキーとの一致は確認していません。認証は今回のアプリセッションに限られます。",
+      "error": {
+        "no-credentials": "使用枠を確認するには、百煉アカウントに接続してください。",
+        "auth": "公式 CLI セッションを認証できませんでした。百煉アカウントに再接続してください。",
+        "rate-limited": "百煉の使用枠照会が制限されています。しばらくしてから再試行してください。",
+        "network": "百煉の使用枠サービスに接続できません。ネットワークを確認してください。",
+        "server": "百煉は現在、使用枠を返せません。しばらくしてから再試行してください。",
+        "invalid-response": "百煉 CLI が Cindy で読み取れない使用枠データを返しました。",
+        "throttled": "使用枠は最近更新されています。しばらくしてから再試行してください。",
+        "unknown": "百煉アカウントの使用枠を読み込めませんでした。もう一度お試しください。",
+        "updating": "百煉の接続が変更されました。更新して使用枠を読み込んでください。"
+      }
+    },
     "kimi": {
       "refresh": "クォータを更新",
       "usage": "Kimi Code の使用量を表示",
@@ -961,6 +980,11 @@
       "deleted": "{{provider}} のコンピューターグループを削除しました"
     }
   },
+  "schedulerNodeMissing": {
+    "generate": "Node.js をインストールし、実行ファイルのディレクトリを Cindy の起動時の PATH に追加してください。Cindy を再起動して事前チェックを再生成してください。",
+    "title": "次の自動化には Node.js が必要です",
+    "repair": "Cindy の PATH に node がありません。必要なら Node.js をインストールし、端末で node -p process.execPath を実行してください。各自動化の xdt-node だけを引用符付きの絶対パスに置き換え、引数は保持してください。事前チェックをテストして保存します。"
+  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "幅に合わせる",
@@ -1131,6 +1155,19 @@
   },
   "appBadge": {
     "attentionCount": "対応が必要なセッション：{{count}}"
+  },
+  "deviceTerminal": {
+    "title": "ターミナル",
+    "openFailed": "ターミナルを開けませんでした",
+    "ended": "SSH 接続が終了しました",
+    "disconnected": "切断されました (終了コード {{code}})",
+    "reconnect": "再接続",
+    "retry": "再試行",
+    "errors": {
+      "SSH_NOT_READY": "このデバイスの SSH はまだ準備ができていません",
+      "SSH_NOT_FOUND": "このコンピューターに ssh コマンドが見つかりません",
+      "SPAWN_FAILED": "ターミナルを起動できませんでした"
+    }
   },
   "remoteDesktop": {
     "windowsTitle": "ロック画面の操作",
@@ -5894,10 +5931,16 @@
     "composer": {
       "title": "メッセージ入力",
       "sendShortcut": {
-        "label": "{{shortcut}}で送信",
+        "label": "送信ショートカット",
         "hint": "Enterで送信、Shift+Enterで改行します。",
-        "ariaLabel": "{{shortcut}}でメッセージを送信",
-        "hintModifierEnter": "{{shortcut}}で送信、Enterで改行します。"
+        "hintSmart": "1行のときはEnterで送信、複数行のときは{{shortcut}}で送信し、Enterで改行します。",
+        "ariaLabel": "メッセージ送信ショートカット",
+        "hintModifierEnter": "{{shortcut}}で送信、Enterで改行します。",
+        "options": {
+          "enter": "Enter",
+          "smart": "スマート",
+          "modifierEnter": "{{shortcut}}"
+        }
       },
       "followUp": {
         "label": "実行中の送信方法",
@@ -7837,7 +7880,9 @@
         "updateAria": "「{{name}}」の更新を確認・管理",
         "offlineReason": "デバイスがオフラインです",
         "controlOffReason": "「これを操作」がオフです",
-        "notReadyReason": "現在の状態では利用できません"
+        "notReadyReason": "現在の状態では利用できません",
+        "menuAria": "「{{name}}」のその他の操作",
+        "deleteOnlineReason": "デバイスがオフラインになると削除できます"
       },
       "updateDialog": {
         "title": "更新 · {{name}}",
@@ -10294,6 +10339,42 @@
         "noProjects": "このコンピューターには選択できるプロジェクトがまだありません。",
         "projectLoading": "プロジェクト設定を読み込み中…",
         "projectReadFailed": "プロジェクト設定を読み込めませんでした。再試行してください。"
+      },
+      "reviews": {
+        "tab": "レビュー",
+        "edit": "レビューを編集",
+        "noText": "コメントはまだありません",
+        "moderationPending": "審査中 · 自分にのみ表示",
+        "moderationRejected": "審査を通過しませんでした · 自分にのみ表示",
+        "noPublicReviews": "公開されたレビューはまだありません",
+        "title": "評価とレビュー",
+        "view": "レビューを見る",
+        "mine": "自分のレビュー",
+        "all": "すべてのレビュー",
+        "reviewPlugin": "{{name}} を評価",
+        "rating": "評価",
+        "stars_one": "星{{count}}つ",
+        "stars_other": "星{{count}}つ",
+        "textOptional": "レビュー本文（任意）",
+        "submit": "レビューを投稿",
+        "update": "レビューを更新",
+        "cancel": "キャンセル",
+        "action": "レビュー",
+        "distribution": "評価の分布",
+        "open": "プラグインを評価",
+        "collapse": "レビューを閉じる",
+        "choosePlugin": "評価するプラグインを選択",
+        "loading": "レビューを読み込み中…",
+        "loadFailed": "レビューを読み込み、または保存できませんでした。",
+        "notInstalled": "このプラグインをインストールすると評価できます。",
+        "more": "さらに読み込む",
+        "count": "{{count}} 件の評価",
+        "score": "{{value}} · {{count}} 件の評価",
+        "anonymousToggle": "匿名",
+        "anonymousAuthor": "匿名ユーザー",
+        "noReviews": "まだレビューはありません",
+        "publicName": "{{name}} として公開されます",
+        "signIn": "ログインするとこのプラグインを評価できます。"
       },
       "usage": {
         "downloadExplanation": "ダウンロード URL の累計リクエスト数です。パッケージ URL の発行成功ごとに 1 回と数え、更新、再インストール、新しい URL を取得する再試行も含みます。インストール成功数ではありません。",
@@ -17251,11 +17332,15 @@
       "label_other": "{{count}} 件の新着"
     },
     "messageNavRail": {
+      "onlyMine": "自分の質問だけ表示",
+      "showAll": "すべての質問を表示",
       "you": "あなた",
       "aria": "質問ナビゲーション",
       "jumpAria": "{{index}} 番目の質問へ移動：{{preview}}",
       "attachmentOnly_one": "添付ファイル {{count}} 件",
       "attachmentOnly_other": "添付ファイル {{count}} 件",
+      "hiddenEarlierOwn_one": "これより前にあなたの質問が {{count}} 件",
+      "hiddenEarlierOwn_other": "これより前にあなたの質問が {{count}} 件",
       "hiddenEarlier_one": "これより前に {{count}} 件の質問",
       "hiddenEarlier_other": "これより前に {{count}} 件の質問"
     },
@@ -17342,6 +17427,9 @@
       "usageLimitAutoContinueTitle": "使用量の上限がリセットされるまでに操作がなければ、このタスクを自動で続行します",
       "usageLimitAutoContinueCancel": "キャンセル",
       "usageLimitAutoContinueCancelTitle": "自動続行をキャンセル（エラーと再試行は残ります）",
+      "networkRecoveryAutoContinue": "ネットワーク復旧後に自動で続行",
+      "networkRecoveryRemoteDeviceAutoContinue": "デバイス再接続後に自動で続行",
+      "networkRecoveryAutoContinueTitle": "ネットワークが復旧すると、未操作の場合はこのタスクを自動で続行します",
       "usageLimitReached": "モデルのアカウントは利用上限に達しました",
       "usageLimitReachedWithReset": "モデルのアカウントは利用上限に達しました。{{resetAt}} にリセットされる見込みです。",
       "usageLimitReachedNoReset": "モデルのアカウントは利用上限に達しました。上限のリセットを待つか、別のモデルに切り替えてから再試行してください。",
@@ -17465,6 +17553,10 @@
       "later": "後で",
       "continueFailed_one": "{{count}} 件のセッションを再開できませんでした。セッションを開いて再試行してください。",
       "continueFailed_other": "{{count}} 件のセッションを再開できませんでした。セッションを開いて再試行してください。"
+    },
+    "interruptedAutoResume": {
+      "resumedToast": "前回中断された {{count}} 件のタスクを自動で続行しました",
+      "waitingNetworkToast": "前回中断された {{count}} 件のタスクを検出しました。ネットワーク復旧後に自動で続行します"
     },
     "unreadFailedScheduleBanner": {
       "modelCatalogUnconfirmed": "モデル一覧を確認できませんでした。選択したモデルは保持されています。モデル一覧を更新して再試行してください。",
@@ -17897,6 +17989,7 @@
         "labelFailed": "再接続できませんでした",
         "labelNeutral": "再接続",
         "labelUsageReset": "使用量が回復したため自動で続行しました",
+        "labelNetworkRecovered": "ネットワークが復旧し、自動で続行しました",
         "detail": {
           "reason": "中断の理由",
           "attempt": "今回の再試行 {{attempt}}/{{total}}",
@@ -19309,6 +19402,10 @@
         "rename": "プロジェクト名を変更",
         "pin": "プロジェクトをピン留め",
         "unpin": "プロジェクトのピン留めを解除",
+        "hideProject": "プロジェクトを非表示",
+        "hideProjectTitle": "プロジェクト一覧で「{{name}}」を非表示にしますか？",
+        "hideProjectDescription": "{{path}} のファイルとタスク履歴は保持されます。アーカイブ済みのタスクも含め、過去のタスクは検索から開けます。",
+        "hideProjectFailed": "プロジェクトを非表示にできませんでした。",
         "removeFromSidebar": "Cindy からプロジェクトを削除…",
         "removeFromSidebarConfirmTitle": "Cindy から「{{name}}」を削除しますか？",
         "removeFromSidebarConfirmDescription": "未アーカイブのタスク {{count}} 件は「会話」で引き続き使用できます。",
@@ -19386,7 +19483,7 @@
             "body": "あなたの対応が必要なものはすべて終わりました。少し外の空気を吸ってきましょう。"
           },
           "moon": {
-            "title": "ゆっくり休めます",
+            "title": "静かなひとときを",
             "body": "あなたを待っているタスクはありません。新しい結果はここに届きます。"
           },
           "sprout": {
@@ -22468,7 +22565,8 @@
       "complete": "完了",
       "budgetLimited": "上限到達",
       "usageLimited": "利用上限",
-      "capacityLimited": "モデルサービスが混雑"
+      "capacityLimited": "モデルサービスが混雑",
+      "networkWaiting": "ネットワーク復旧待ち"
     },
     "turns": "{{used}} ターン",
     "turnsWithMax": "{{used}} / {{max}} ターン",
@@ -22495,6 +22593,7 @@
     "capacityRetryAt": "{{time}} に再試行",
     "usageResumeNotice": "利用枠が回復しました。目標を再開します",
     "capacityRetryNotice": "モデルサービスが混雑していました。目標を再試行します",
+    "networkResumeNotice": "ネットワークが復旧しました。目標を再開します",
     "complete": {
       "record": "目標達成 · {{turns}} ターン · {{duration}}"
     },

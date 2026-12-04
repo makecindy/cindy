@@ -471,10 +471,12 @@ function MachinePopoverBody({
             type="button"
             variant="secondary"
             size="sm"
-            className="w-full"
+            compact
+            title={t('remoteDesktop.title')}
+            className="w-full min-w-0"
             onClick={() => onRemoteDesktop(machine.targetId, machine.name)}
           >
-            {t('remoteDesktop.title')}
+            <span className="min-w-0 truncate">{t('remoteDesktop.title')}</span>
           </Button>
         </div>
       ) : null}
@@ -696,10 +698,12 @@ function IdleStandbyPopoverBody({
             type="button"
             variant="secondary"
             size="sm"
-            className="w-full"
+            compact
+            title={t('remoteDesktop.title')}
+            className="w-full min-w-0"
             onClick={() => onRemoteDesktop(provider.targetId, provider.name)}
           >
-            {t('remoteDesktop.title')}
+            <span className="min-w-0 truncate">{t('remoteDesktop.title')}</span>
           </Button>
         </div>
       ) : null}
