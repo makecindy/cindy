@@ -30,6 +30,7 @@ import type {
   RsbWindowTabHandoff,
 } from '../../shared/rightSidebarWindow.js';
 import {
+  RSB_WINDOW_CANCEL_MERGE_BACK_CHANNEL,
   RSB_WINDOW_PREPARE_MERGE_BACK_CHANNEL,
   RSB_WINDOW_STATE_CHANGED_CHANNEL,
   RSB_WINDOW_LOCALE_CHANGED_CHANNEL,
@@ -419,6 +420,22 @@ export class RsbWindowController {
     }
     this.settlePendingMergeBackPrepare();
     return true;
+  }
+
+  /** 主窗转发合并失败（如 setDetached(false) 被拒绝）时，通知分离侧栏清除本次 prepared 标记。 */
+  cancelMergeBackPrepare(): void {
+    if (this.disposed || this.destroyingWindow) return;
+    this.settlePendingMergeBackPrepare();
+    if (!this.deps.settings.read().detached) return;
+    const win = this.winRef;
+    if (!win || win.isDestroyed() || !this.rendererReady) return;
+    try {
+      this.deps.sendToWindow(win, RSB_WINDOW_CANCEL_MERGE_BACK_CHANNEL, undefined);
+    } catch (error) {
+      this.deps.log.warn('right-sidebar cancel-merge-back dispatch failed', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 
   // ── 双阶段就绪握手 ─────────────────────────────────────────────────

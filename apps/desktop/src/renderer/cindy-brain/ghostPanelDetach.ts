@@ -84,6 +84,7 @@ interface RegisteredGhostPanelEntry {
   getSupportsDetachHandshake: () => boolean;
   isAlive: () => boolean;
   inFlight: InFlightGhostPanelDetach | null;
+  preparedClearSeq: number;
   lastPreparedReason: GhostPanelDetachReason | null;
   lastPreparedAt: number | null;
   unregisterListeners: Set<() => void>;
@@ -177,6 +178,7 @@ export function registerGhostPanelForDetach(
       input.getSupportsDetachHandshake ?? (() => input.supportsDetachHandshake),
     isAlive: input.isAlive ?? (() => true),
     inFlight: null,
+    preparedClearSeq: 0,
     lastPreparedReason: null,
     lastPreparedAt: null,
     unregisterListeners: new Set(),
@@ -247,15 +249,21 @@ export function hasGhostPanelsForDetach(
   return matches.some((entry) => !isSkippedPreparedEntry(entry, reason));
 }
 
-/** Clear the merge-back deduplication marker if the merge IPC fails and the panel stays mounted. */
-export function clearGhostPanelDetachPrepared(tabIds: readonly string[]): void {
-  const tabIdSet = new Set(tabIds);
+/**
+ * Clear the merge-back deduplication marker if the merge IPC fails or removal is cancelled
+ * and the panel stays mounted; also suppresses marking when an older in-flight handshake settles.
+ * Passing `undefined` clears all registered panels in the current renderer.
+ */
+export function clearGhostPanelDetachPrepared(tabIds?: readonly string[]): void {
+  const tabIdSet = tabIds ? new Set(tabIds) : null;
   for (const entry of registeredPanels) {
-    const tabId = entry.getTabId();
-    if (tabId !== undefined && tabIdSet.has(tabId)) {
-      entry.lastPreparedReason = null;
-      entry.lastPreparedAt = null;
+    if (tabIdSet !== null) {
+      const tabId = entry.getTabId();
+      if (tabId === undefined || !tabIdSet.has(tabId)) continue;
     }
+    entry.preparedClearSeq += 1;
+    entry.lastPreparedReason = null;
+    entry.lastPreparedAt = null;
   }
 }
 
@@ -266,6 +274,7 @@ function waitForInFlightPanelDetach(
   deadlineMs: number,
 ): Promise<GhostPanelDetachOutcome> {
   const tabId = entry.getTabId();
+  const clearSeqAtStart = entry.preparedClearSeq;
   return new Promise<GhostPanelDetachOutcome>((resolve) => {
     let settled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -287,7 +296,8 @@ function waitForInFlightPanelDetach(
         reason === 'merge-back' &&
         outcome.status !== 'unmounted' &&
         entry.inFlight === null &&
-        registeredPanels.has(entry)
+        registeredPanels.has(entry) &&
+        entry.preparedClearSeq === clearSeqAtStart
       ) {
         entry.lastPreparedReason = 'merge-back';
         entry.lastPreparedAt = Date.now();
@@ -352,6 +362,7 @@ function waitForSinglePanelDetach(
   }
 
   const requestId = `panel-detach-${++nextDetachRequestSeq}`;
+  const clearSeqAtStart = entry.preparedClearSeq;
   const message: GhostPanelLifecycleMessage = {
     type: GHOST_PANEL_LIFECYCLE_CHANNEL,
     phase: 'will-detach',
@@ -384,7 +395,11 @@ function waitForSinglePanelDetach(
         inFlight.settledOutcome = outcome;
         if (entry.inFlight === inFlight) entry.inFlight = null;
       }
-      if (reason === 'merge-back' && status !== 'unmounted') {
+      if (
+        reason === 'merge-back' &&
+        status !== 'unmounted' &&
+        entry.preparedClearSeq === clearSeqAtStart
+      ) {
         entry.lastPreparedReason = 'merge-back';
         entry.lastPreparedAt = Date.now();
       }

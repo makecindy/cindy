@@ -178,6 +178,8 @@ export const RSB_WINDOW_REFRESH_CONTEXT_CHANNEL = 'rsb-window:refresh-context';
 export const RSB_WINDOW_LOCALE_CHANGED_CHANNEL = 'rsb-window:locale-changed';
 /** 主窗 → main(invoke) / main → 子窗口(send)：整栏合并前转发插件 will-detach 握手。 */
 export const RSB_WINDOW_PREPARE_MERGE_BACK_CHANNEL = 'rsb-window:prepare-merge-back';
+/** 主窗 → main(invoke) / main → 子窗口(send)：转发合并失败时清除分离侧栏的 prepared 标记。 */
+export const RSB_WINDOW_CANCEL_MERGE_BACK_CHANNEL = 'rsb-window:cancel-merge-back';
 /** 子窗口 → main(invoke)：分离侧栏已完成本轮 will-detach 握手（含超时放行）。 */
 export const RSB_WINDOW_MERGE_BACK_READY_CHANNEL = 'rsb-window:merge-back-ready';
 /** main → 主 renderer：合并前交接不可持久化 session 的 tab 快照。 */

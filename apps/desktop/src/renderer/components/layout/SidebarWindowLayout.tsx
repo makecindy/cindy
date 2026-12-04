@@ -55,6 +55,7 @@ import {
   ensureGhostPanelsRegistered,
   useGhostPanelsSync,
 } from '@/cindy-brain/ghostPanels';
+import { clearGhostPanelDetachPrepared } from '@/cindy-brain/ghostPanelDetach';
 
 const log = createLogger('SidebarWindowLayout');
 
@@ -129,13 +130,23 @@ export function SidebarWindowLayout() {
       });
     });
     // 主窗触发整栏合并（如旁聊创建）时，面板活在本子窗口里：先在本窗完成声明型插件的
-    // will-detach 握手，再回执 main 放行主窗的 setDetached(false)。
+    // will-detach 握手，再回执 main 放行主窗的 setDetached(false)；若主窗 setDetached(false)
+    // 失败，收到 cancel 通知后立即清除去重标记并作废在途握手写入，确保重试不会跳过握手。
+    let mergeBackCancelSeq = 0;
+    const offCancelMergeBackPrepare = sidebar.onCancelMergeBackPrepare?.(() => {
+      mergeBackCancelSeq += 1;
+      clearGhostPanelDetachPrepared();
+    });
     const offPrepareMergeBack = sidebar.onPrepareMergeBack?.((payload) => {
       const requestId = payload?.requestId;
       if (typeof requestId !== 'string' || !requestId) return;
+      const startCancelSeq = mergeBackCancelSeq;
       void (async () => {
         try {
-          await prepareMountedGhostPanelsForMergeBack();
+          await prepareMountedGhostPanelsForMergeBack(
+            undefined,
+            () => !cancelled && mergeBackCancelSeq === startCancelSeq,
+          );
         } catch {
           // 握手异常不阻塞主窗合并回侧边栏。
         } finally {
@@ -156,6 +167,7 @@ export function SidebarWindowLayout() {
       offCtx();
       offTabHandoff();
       offYield?.();
+      offCancelMergeBackPrepare?.();
       offPrepareMergeBack?.();
     };
   }, []);

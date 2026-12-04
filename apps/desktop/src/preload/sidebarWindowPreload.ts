@@ -36,6 +36,7 @@ import { DEVICE_LINK_INVOKE, DEVICE_LINK_PUSH } from '../shared/deviceLinkIpc';
 import type { LocalThemesResult } from '../shared/local-themes';
 import { DEFAULT_LOCALE, SUPPORTED_LOCALES, type SupportedLocale } from '../shared/locale';
 import {
+  RSB_WINDOW_CANCEL_MERGE_BACK_CHANNEL,
   RSB_WINDOW_MERGE_BACK_READY_CHANNEL,
   RSB_WINDOW_PREPARE_MERGE_BACK_CHANNEL,
   RSB_WINDOW_PRESENTATION_READY_CHANNEL,
@@ -479,6 +480,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     onPrepareMergeBack: (
       cb: (payload: RsbWindowPrepareMergeBackPayload) => void,
     ): (() => void) => onPayload(RSB_WINDOW_PREPARE_MERGE_BACK_CHANNEL, cb),
+    onCancelMergeBackPrepare: (
+      cb: () => void,
+    ): (() => void) => onPayload(RSB_WINDOW_CANCEL_MERGE_BACK_CHANNEL, () => cb()),
     mergeBackReady: (requestId: string): Promise<void> =>
       ipcRenderer.invoke(RSB_WINDOW_MERGE_BACK_READY_CHANNEL, requestId),
     onYieldToSecondaryWindow: (cb: (payload: SecondaryWindowYieldRightSidebarPayload) => void) =>

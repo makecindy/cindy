@@ -14,6 +14,7 @@ import {
   getMountedGhostPanelTabIds,
   hasGhostPanelsForDetach,
   prepareGhostPanelsForDetach,
+  type GhostPanelWebviewHandle,
 } from '@/cindy-brain/ghostPanelDetach';
 import { browserWebviewPool } from './browserWebviewPool';
 import { getBucket, getSingleTabSnapshot, getTabSnapshot } from '../store';
@@ -32,39 +33,52 @@ async function readCurrentSidebarSessionId(): Promise<string | null | undefined>
 
 /**
  * 在当前分离侧栏 renderer 内完成全部已挂载声明型插件面板的 `will-detach` 握手。
- * 等待期间若切到另一项任务并挂载新面板，则在剩余 1500ms 预算内补发一次握手，
- * 守住总耗时不超过 1500ms 上限。
+ * 等待期间若切到另一项任务或陆续挂载新面板，则在剩余 1500ms 总预算内循环复核补发握手，
+ * 守住总耗时不超过 1500ms 上限且不对已握手面板重复发送通知。
  */
 export async function prepareMountedGhostPanelsForMergeBack(
   onAfterPass?: () => Promise<void> | void,
+  shouldContinue?: () => boolean,
 ): Promise<{ waited: boolean; preparedTabIds: string[] }> {
   const startedAt = Date.now();
-  const mountedTabIds = getMountedGhostPanelTabIds();
   const preparedTabIds = new Set<string>();
-  if (!hasGhostPanelsForDetach(mountedTabIds, { reason: 'merge-back' })) {
+  const preparedWebviews = new Set<GhostPanelWebviewHandle>();
+  let pendingTabIds = getMountedGhostPanelTabIds();
+  if (!hasGhostPanelsForDetach(pendingTabIds, { reason: 'merge-back' })) {
     return { waited: false, preparedTabIds: [] };
   }
-  for (const id of mountedTabIds) preparedTabIds.add(id);
-  await prepareGhostPanelsForDetach(mountedTabIds, { reason: 'merge-back' }).catch(
-    () => undefined,
-  );
-  await onAfterPass?.();
-
-  // 握手期间若主窗切到另一项任务并挂载了新的声明型插件面板,在剩余 1500ms 预算内补发一次握手,
-  // 守住总耗时不超过 1500ms 的上限,同时避免新任务的面板未存盘即随窗口销毁;已完成的面板由
-  // merge-back 去重窗口自动跳过,不会重复通知。
-  const remainingMs = GHOST_PANEL_DETACH_DEADLINE_MS - (Date.now() - startedAt);
-  const currentMountedTabIds = getMountedGhostPanelTabIds();
-  if (
-    remainingMs > 0 &&
-    hasGhostPanelsForDetach(currentMountedTabIds, { reason: 'merge-back' })
-  ) {
-    for (const id of currentMountedTabIds) preparedTabIds.add(id);
-    await prepareGhostPanelsForDetach(currentMountedTabIds, {
+  let remainingMs = GHOST_PANEL_DETACH_DEADLINE_MS;
+  while (true) {
+    const preparedBefore = preparedWebviews.size;
+    for (const id of pendingTabIds) preparedTabIds.add(id);
+    await prepareGhostPanelsForDetach(pendingTabIds, {
       reason: 'merge-back',
       deadlineMs: remainingMs,
+      excludeWebviews: preparedWebviews,
+      recordPreparedWebviews: preparedWebviews,
     }).catch(() => undefined);
     await onAfterPass?.();
+
+    // 握手期间若主窗切任务或持续挂载新的声明型插件面板,在剩余 1500ms 总预算内循环复核补发,
+    // 守住总耗时不超过 1500ms 上限,同时避免新挂载面板未存盘即随窗口销毁;已握手面板由
+    // excludeWebviews 自动跳过,不会重复通知。
+    if (shouldContinue && !shouldContinue()) {
+      break;
+    }
+    const nextRemainingMs = GHOST_PANEL_DETACH_DEADLINE_MS - (Date.now() - startedAt);
+    const nextMountedTabIds = getMountedGhostPanelTabIds();
+    if (
+      nextRemainingMs <= 0 ||
+      preparedWebviews.size === preparedBefore ||
+      !hasGhostPanelsForDetach(nextMountedTabIds, {
+        reason: 'merge-back',
+        excludeWebviews: preparedWebviews,
+      })
+    ) {
+      break;
+    }
+    pendingTabIds = nextMountedTabIds;
+    remainingMs = nextRemainingMs;
   }
   return { waited: true, preparedTabIds: [...preparedTabIds] };
 }
@@ -99,12 +113,21 @@ export async function mergeSidebarWindowBack(
 
   // 主窗发起的整栏合并（如旁聊创建/重新打开）：分离侧栏面板活在独立子窗口 renderer 中，
   // 通过 main 把 will-detach 握手转发给实际承载面板的分离窗，再执行 setDetached(false)。
+  // 若 setDetached(false) 被拒绝（如等待期间弹出浏览器原生弹窗），必须同步清除分离窗中的
+  // merge-back 去重标记，避免用户继续编辑并在 5s 内重试时跳过握手。
   if (
     !isSidebarWindow() &&
     typeof window.electronAPI.rightSidebarWindow?.prepareMergeBack === 'function'
   ) {
     await window.electronAPI.rightSidebarWindow.prepareMergeBack().catch(() => undefined);
-    await window.electronAPI.rightSidebarWindow.setDetached(false);
+    try {
+      await window.electronAPI.rightSidebarWindow.setDetached(false);
+    } catch (err) {
+      await window.electronAPI.rightSidebarWindow
+        .cancelMergeBackPrepare?.()
+        .catch(() => undefined);
+      throw err;
+    }
     return;
   }
 

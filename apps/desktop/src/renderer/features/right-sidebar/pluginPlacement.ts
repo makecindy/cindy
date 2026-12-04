@@ -47,6 +47,7 @@ import { getTabGroup } from './tabGroups';
 
 const log = createLogger('rightSidebar.pluginPlacement');
 const placementIntentSeq = new Map<string, number>();
+const tabPlacementIntentSeq = new Map<string, number>();
 const inFlightPopoutSeq = new Map<string, number>();
 
 export function bumpPluginPlacementIntent(instanceId: string): number {
@@ -57,6 +58,16 @@ export function bumpPluginPlacementIntent(instanceId: string): number {
 
 export function isPluginPlacementIntentCurrent(instanceId: string, seq: number): boolean {
   return placementIntentSeq.get(instanceId) === seq;
+}
+
+export function bumpTabPlacementIntent(tabId: string): number {
+  const next = (tabPlacementIntentSeq.get(tabId) ?? 0) + 1;
+  tabPlacementIntentSeq.set(tabId, next);
+  return next;
+}
+
+export function isTabPlacementIntentCurrent(tabId: string, seq: number): boolean {
+  return tabPlacementIntentSeq.get(tabId) === seq;
 }
 
 export type PluginOpenTarget = 'page' | 'sidebar' | 'window';

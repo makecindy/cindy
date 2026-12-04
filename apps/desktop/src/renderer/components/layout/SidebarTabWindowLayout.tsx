@@ -112,7 +112,8 @@ export function SidebarTabWindowLayout() {
   const mergingTabIdsRef = useRef(new Set<string>());
   const closingTabIdsRef = useRef(new Set<string>());
   const closingAllRef = useRef(false);
-  const deferredRemovalIdsRef = useRef(new Set<string>());
+  const deferredRemovalSeqRef = useRef(new Map<string, number>());
+  const nextDeferredRemovalSeqRef = useRef(0);
   const unmountedRef = useRef(false);
 
   useEffect(() => {
@@ -129,7 +130,18 @@ export function SidebarTabWindowLayout() {
     const addedIds = new Set([...nextIds].filter((id) => !previousIds?.has(id)));
     const removedIds = previousIds ? [...previousIds].filter((id) => !nextIds.has(id)) : [];
     lastAssignedIdsRef.current = nextIds;
-    for (const id of nextIds) deferredRemovalIdsRef.current.delete(id);
+    // 若先前被摘除的页签在握手完成前（或刚完成后）又被重新指派回本窗口，
+    // 必须立刻清除其 merge-back prepared 标记并作废旧在途握手写入，避免 5s 内再次摘除或拆窗跳过握手。
+    const reassignedOrAddedIds: string[] = [];
+    for (const id of nextIds) {
+      const hadDeferred = deferredRemovalSeqRef.current.delete(id);
+      if (hadDeferred || (previousIds !== null && addedIds.has(id))) {
+        reassignedOrAddedIds.push(id);
+      }
+    }
+    if (reassignedOrAddedIds.length > 0) {
+      clearGhostPanelDetachPrepared(reassignedOrAddedIds);
+    }
     // 必须早于 Shell 的 ensureHydrated:不可持久化会话只能从这份快照水合。首次指派整桶导入;
     // 后续指派(搬入新页签)只并入新增页签的数据,不抹掉窗口里已有页签刚改的状态。
     if (next.handoff) {
@@ -141,9 +153,10 @@ export function SidebarTabWindowLayout() {
     const pendingDetachIds = removedIds.filter((id) =>
       hasGhostPanelsForDetach([id], { reason: 'merge-back' }),
     );
-    for (const id of pendingDetachIds) deferredRemovalIdsRef.current.add(id);
+    const removalSeq = pendingDetachIds.length > 0 ? ++nextDeferredRemovalSeqRef.current : 0;
+    for (const id of pendingDetachIds) deferredRemovalSeqRef.current.set(id, removalSeq);
     const effectiveHostedIds = new Set<string>(nextIds);
-    for (const id of deferredRemovalIdsRef.current) effectiveHostedIds.add(id);
+    for (const id of deferredRemovalSeqRef.current.keys()) effectiveHostedIds.add(id);
     setHostedTabIds([...effectiveHostedIds]);
     if (pendingDetachIds.length > 0) {
       void (async () => {
@@ -153,11 +166,15 @@ export function SidebarTabWindowLayout() {
           // 握手异常不阻塞页签从独立窗卸载。
         }
         if (tearingDownRef.current || unmountedRef.current) return;
-        for (const id of pendingDetachIds) deferredRemovalIdsRef.current.delete(id);
+        for (const id of pendingDetachIds) {
+          if (deferredRemovalSeqRef.current.get(id) === removalSeq) {
+            deferredRemovalSeqRef.current.delete(id);
+          }
+        }
         const latestIds = lastAssignedIdsRef.current;
         if (!latestIds) return;
         const merged = new Set<string>(latestIds);
-        for (const id of deferredRemovalIdsRef.current) merged.add(id);
+        for (const id of deferredRemovalSeqRef.current.keys()) merged.add(id);
         setHostedTabIds([...merged]);
       })();
     }

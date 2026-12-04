@@ -26,15 +26,20 @@ import {
 } from '../globalTabs';
 import {
   bumpPluginPlacementIntent,
+  bumpTabPlacementIntent,
   isPluginPlacementIntentCurrent,
+  isTabPlacementIntentCurrent,
 } from '../pluginPlacement';
 import { getBucket, getTabSnapshot } from '../store';
 import { markPtyDetached } from '../plugins/terminal/lib/xtermEntries';
 import { browserWebviewPool } from './browserWebviewPool';
 
 const log = createLogger('rightSidebar.detachTab');
-const detachingTabIds = new Set<string>();
 const inFlightGlobalDetach = new Map<
+  string,
+  { intentSeq: number; ownerGen: ReturnType<typeof getDataOwnerGeneration> }
+>();
+const inFlightTabDetach = new Map<
   string,
   { intentSeq: number; ownerGen: ReturnType<typeof getDataOwnerGeneration> }
 >();
@@ -71,12 +76,23 @@ export function detachRightSidebarTab(options: DetachRightSidebarTabOptions): vo
       ) {
         return;
       }
-    } else if (detachingTabIds.has(tabId)) {
-      return;
+    } else {
+      const active = inFlightTabDetach.get(tabId);
+      if (
+        active !== undefined &&
+        isDataOwnerGenerationCurrent(active.ownerGen) &&
+        isTabPlacementIntentCurrent(tabId, active.intentSeq)
+      ) {
+        return;
+      }
     }
-    const intentSeq = instanceId ? bumpPluginPlacementIntent(instanceId) : null;
+    const intentSeq = instanceId
+      ? bumpPluginPlacementIntent(instanceId)
+      : bumpTabPlacementIntent(tabId);
     const isIntentCurrent = () =>
-      !instanceId || intentSeq === null || isPluginPlacementIntentCurrent(instanceId, intentSeq);
+      instanceId
+        ? isPluginPlacementIntentCurrent(instanceId, intentSeq)
+        : isTabPlacementIntentCurrent(tabId, intentSeq);
     const openGlobal = () => {
       void openTabWindow({ tabId, sessionId: null, context, handoff: null, ...target })
         .then(() => {
@@ -91,10 +107,10 @@ export function detachRightSidebarTab(options: DetachRightSidebarTabOptions): vo
       return;
     }
     const ownerGen = getDataOwnerGeneration();
-    if (instanceId && intentSeq !== null) {
+    if (instanceId) {
       inFlightGlobalDetach.set(tabId, { intentSeq, ownerGen });
     } else {
-      detachingTabIds.add(tabId);
+      inFlightTabDetach.set(tabId, { intentSeq, ownerGen });
     }
     void (async () => {
       try {
@@ -104,23 +120,31 @@ export function detachRightSidebarTab(options: DetachRightSidebarTabOptions): vo
         if (!findGlobalTab(tabId) || isTabPoppedOut(tabId)) return;
         openGlobal();
       } finally {
-        if (instanceId && intentSeq !== null) {
+        if (instanceId) {
           if (inFlightGlobalDetach.get(tabId)?.intentSeq === intentSeq) {
             inFlightGlobalDetach.delete(tabId);
           }
-        } else {
-          detachingTabIds.delete(tabId);
+        } else if (inFlightTabDetach.get(tabId)?.intentSeq === intentSeq) {
+          inFlightTabDetach.delete(tabId);
         }
       }
     })();
     return;
   }
 
-  if (detachingTabIds.has(tabId)) return;
+  const activeSessionDetach = inFlightTabDetach.get(tabId);
+  if (
+    activeSessionDetach !== undefined &&
+    isDataOwnerGenerationCurrent(activeSessionDetach.ownerGen) &&
+    isTabPlacementIntentCurrent(tabId, activeSessionDetach.intentSeq)
+  ) {
+    return;
+  }
 
   if (!sessionId) return;
   const tab = getBucket(sessionId).tabs.find((candidate) => candidate.id === tabId);
   if (!tab) return;
+  const intentSeq = bumpTabPlacementIntent(tabId);
   const openSessionTab = () => {
     const currentTab = getBucket(sessionId).tabs.find((candidate) => candidate.id === tabId);
     if (!currentTab || isTabPoppedOut(tabId)) return;
@@ -148,14 +172,17 @@ export function detachRightSidebarTab(options: DetachRightSidebarTabOptions): vo
     return;
   }
   const ownerGen = getDataOwnerGeneration();
-  detachingTabIds.add(tabId);
+  inFlightTabDetach.set(tabId, { intentSeq, ownerGen });
   void (async () => {
     try {
       await prepareGhostPanelsForDetach([tabId], { reason: 'popout' }).catch(() => undefined);
       if (!isDataOwnerGenerationCurrent(ownerGen)) return;
+      if (!isTabPlacementIntentCurrent(tabId, intentSeq)) return;
       openSessionTab();
     } finally {
-      detachingTabIds.delete(tabId);
+      if (inFlightTabDetach.get(tabId)?.intentSeq === intentSeq) {
+        inFlightTabDetach.delete(tabId);
+      }
     }
   })();
 }

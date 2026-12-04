@@ -319,6 +319,7 @@ import type {
   RsbWindowTabHandoff,
 } from '../shared/rightSidebarWindow';
 import {
+  RSB_WINDOW_CANCEL_MERGE_BACK_CHANNEL,
   RSB_WINDOW_COMMAND_CHANNEL,
   RSB_WINDOW_CONTEXT_CHANGED_CHANNEL,
   RSB_WINDOW_PREPARE_MERGE_BACK_CHANNEL,
@@ -2614,6 +2615,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     /** 主窗发起整栏合并前，通知分离侧栏子窗口完成插件 will-detach 存盘握手。 */
     prepareMergeBack: (): Promise<void> =>
       ipcRenderer.invoke(RSB_WINDOW_PREPARE_MERGE_BACK_CHANNEL),
+    /** 主窗转发合并失败时，通知分离侧栏子窗口清除本次 prepared 去重标记。 */
+    cancelMergeBackPrepare: (): Promise<void> =>
+      ipcRenderer.invoke(RSB_WINDOW_CANCEL_MERGE_BACK_CHANNEL),
     /** 子窗口 mount 时拉主窗上报的渲染上下文(main 缓存的最后一份)。 */
     getContext: (): Promise<RsbWindowContext | null> =>
       ipcRenderer.invoke('maker:rsb-window:get-context'),

@@ -24,6 +24,7 @@ import {
   MAX_STATE_JSON_BYTES,
 } from '../../shared/rightSidebarTabState.js';
 import {
+  RSB_WINDOW_CANCEL_MERGE_BACK_CHANNEL,
   RSB_WINDOW_MERGE_BACK_READY_CHANNEL,
   RSB_WINDOW_PREPARE_MERGE_BACK_CHANNEL,
   RSB_WINDOW_PRESENTATION_READY_CHANNEL,
@@ -526,6 +527,16 @@ export function registerRsbWindowIpc(opts: {
     }
     if (hasActiveRsbNativePopupSurfaces()) return;
     return controller.prepareMergeBack();
+  });
+
+  ipcMain.handle(RSB_WINDOW_CANCEL_MERGE_BACK_CHANNEL, (event) => {
+    assertTrustedAppRendererEvent(event);
+    const main = getMainWindow();
+    if (!main || main.isDestroyed() || event.sender !== main.webContents) {
+      log.warn('RSB_WINDOW_CANCEL_MERGE_BACK from non-main-window sender, dropped');
+      return;
+    }
+    controller.cancelMergeBackPrepare();
   });
 
   ipcMain.handle(RSB_WINDOW_MERGE_BACK_READY_CHANNEL, (event, rawRequestId: unknown) => {

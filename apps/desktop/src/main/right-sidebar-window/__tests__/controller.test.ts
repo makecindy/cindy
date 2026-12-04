@@ -12,6 +12,7 @@ import type { BrowserWindow, WebContents } from 'electron';
 
 import { broadcastRsbWindowState, RsbWindowController, type RsbWindowControllerDeps } from '../controller.js';
 import {
+  RSB_WINDOW_CANCEL_MERGE_BACK_CHANNEL,
   RSB_WINDOW_PREPARE_MERGE_BACK_CHANNEL,
   RSB_WINDOW_STATE_CHANGED_CHANNEL,
 } from '../../../shared/rightSidebarWindow.js';
@@ -2198,6 +2199,16 @@ describe('sender guard', () => {
     win.emitWebContentsEvent('did-start-navigation', {}, 'http://localhost', false, true);
     await reloadWait;
     expect(releasedOnReload).toBe(true);
+
+    // 合并失败取消：在 rendererReady 状态下向分离侧栏推送取消事件以清除 prepared 标记。
+    markReady(h.controller, win);
+    const cancelCountBefore = h.sends.filter(
+      (s) => s.channel === RSB_WINDOW_CANCEL_MERGE_BACK_CHANNEL,
+    ).length;
+    h.controller.cancelMergeBackPrepare();
+    expect(
+      h.sends.filter((s) => s.channel === RSB_WINDOW_CANCEL_MERGE_BACK_CHANNEL),
+    ).toHaveLength(cancelCountBefore + 1);
   });
 
 });

@@ -19,6 +19,7 @@ import { ipcMain, type BrowserWindow } from 'electron';
 import { getActiveDataOwnerPushStamp } from '../../appSessionState.js';
 import { MAKER_INVOKE, MAKER_SEND } from '../../maker-ipc/channels.js';
 import {
+  RSB_WINDOW_CANCEL_MERGE_BACK_CHANNEL,
   RSB_WINDOW_MERGE_BACK_READY_CHANNEL,
   RSB_WINDOW_PREPARE_MERGE_BACK_CHANNEL,
 } from '../../../shared/rightSidebarWindow.js';
@@ -32,6 +33,7 @@ type RsbWindowControllerMock = RsbWindowController & {
   getVisibleSidebarWebContents: ReturnType<typeof vi.fn>;
   routeCommand: ReturnType<typeof vi.fn>;
   prepareMergeBack: ReturnType<typeof vi.fn>;
+  cancelMergeBackPrepare: ReturnType<typeof vi.fn>;
   markMergeBackReady: ReturnType<typeof vi.fn>;
 };
 
@@ -42,6 +44,7 @@ function makeController() {
     close: vi.fn(),
     setDetached: vi.fn(),
     prepareMergeBack: vi.fn(async () => undefined),
+    cancelMergeBackPrepare: vi.fn(),
     markMergeBackReady: vi.fn(() => true),
     getContext: vi.fn(),
     getSidebarWebContents: vi.fn(),
@@ -698,14 +701,21 @@ describe('right-sidebar-window IPC', () => {
       }
     ).__handlers;
     const prepare = handlers.get(RSB_WINDOW_PREPARE_MERGE_BACK_CHANNEL);
+    const cancel = handlers.get(RSB_WINDOW_CANCEL_MERGE_BACK_CHANNEL);
     const ready = handlers.get(RSB_WINDOW_MERGE_BACK_READY_CHANNEL);
-    if (!prepare || !ready) throw new Error('merge-back handshake IPC handlers not registered');
+    if (!prepare || !cancel || !ready) throw new Error('merge-back handshake IPC handlers not registered');
 
     await prepare({ sender: sidebarWebContents });
     expect(controller.prepareMergeBack).not.toHaveBeenCalled();
 
     await prepare({ sender: mainWebContents });
     expect(controller.prepareMergeBack).toHaveBeenCalledTimes(1);
+
+    await cancel({ sender: sidebarWebContents });
+    expect(controller.cancelMergeBackPrepare).not.toHaveBeenCalled();
+
+    await cancel({ sender: mainWebContents });
+    expect(controller.cancelMergeBackPrepare).toHaveBeenCalledTimes(1);
 
     expect(() => ready({ sender: sidebarWebContents }, '')).toThrow(/requestId/);
     expect(() => ready({ sender: sidebarWebContents }, 123)).toThrow(/requestId/);

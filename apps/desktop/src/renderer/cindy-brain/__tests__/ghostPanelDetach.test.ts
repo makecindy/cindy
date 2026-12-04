@@ -513,4 +513,44 @@ describe('prepareGhostPanelsForDetach (SC1)', () => {
     expect(hasGhostPanelsForDetach(['g_mivo'], { reason: 'move' })).toBe(false);
     legacyRender.unmount();
   });
+
+  it('suppresses late merge-back prepared marking when clearGhostPanelDetachPrepared is called while handshake is in flight', async () => {
+    const panel = createMockWebview();
+    registerGhostPanelForDetach({
+      webview: panel.webview,
+      instanceId: 'mivo',
+      tabId: 'tab-mivo',
+      supportsDetachHandshake: true,
+    });
+
+    const inFlightMerge = prepareGhostPanelsForDetach(['tab-mivo'], { reason: 'merge-back' });
+    expect(panel.sent).toHaveLength(1);
+
+    // 握手回执前取消/撤销本次合回，随后到达的旧回执不得再写入 5s 去重标记。
+    clearGhostPanelDetachPrepared(['tab-mivo']);
+    const req1 = (panel.sent[0].payload as GhostPanelLifecycleMessage).requestId;
+    panel.emitIpc(GHOST_PANEL_DETACH_READY_CHANNEL, {
+      type: GHOST_PANEL_DETACH_READY_CHANNEL,
+      requestId: req1,
+    });
+    await inFlightMerge;
+
+    expect(hasGhostPanelsForDetach(['tab-mivo'], { reason: 'merge-back' })).toBe(true);
+    expect(hasGhostPanelsForDetach(['tab-mivo'], { reason: 'teardown' })).toBe(true);
+
+    // 取消之后新发起的并发搭车 merge-back 仍能正常写入去重标记，不受更早的清除影响。
+    const inFlight2 = prepareGhostPanelsForDetach(['tab-mivo'], { reason: 'merge-back' });
+    clearGhostPanelDetachPrepared(['tab-mivo']);
+    const coalescedAfterClear = prepareGhostPanelsForDetach(['tab-mivo'], {
+      reason: 'merge-back',
+    });
+    expect(panel.sent).toHaveLength(2);
+    const req2 = (panel.sent[1].payload as GhostPanelLifecycleMessage).requestId;
+    panel.emitIpc(GHOST_PANEL_DETACH_READY_CHANNEL, {
+      type: GHOST_PANEL_DETACH_READY_CHANNEL,
+      requestId: req2,
+    });
+    await Promise.all([inFlight2, coalescedAfterClear]);
+    expect(hasGhostPanelsForDetach(['tab-mivo'], { reason: 'merge-back' })).toBe(false);
+  });
 });
