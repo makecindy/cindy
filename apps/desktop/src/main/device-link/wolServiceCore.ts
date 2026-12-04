@@ -410,7 +410,21 @@ export function createWolService(ports: WolServicePorts) {
   const peerSyncedAt = new Map<string, number>();
   const deviceGeneration = new Map<string, number>();
   const activeSyncCountByPeer = new Map<string, number>();
+  let activeProfileRpcCount = 0;
+  const profileSlotWaiters: Array<() => void> = [];
   const pendingPowerActions = new Map<number, { controllerDeviceId: string; cancel: () => void }>();
+
+  function wakeProfileSlotWaiters(all = false): void {
+    if (all) {
+      while (profileSlotWaiters.length > 0) {
+        profileSlotWaiters.shift()?.();
+      }
+      return;
+    }
+    while (activeProfileRpcCount < MAX_CONCURRENT_PEER_OPS && profileSlotWaiters.length > 0) {
+      profileSlotWaiters.shift()?.();
+    }
+  }
   let nextPowerActionId = 1;
   let accountGeneration = 0;
   let directoryEpoch = 0;
@@ -441,6 +455,7 @@ export function createWolService(ports: WolServicePorts) {
       activeSyncCountByPeer.clear();
       rateLimiter.reset();
       cancelPendingPowerActions();
+      wakeProfileSlotWaiters(true);
     }
     return current;
   }
@@ -945,39 +960,58 @@ export function createWolService(ports: WolServicePorts) {
       && getDeviceGeneration(peerId) === capturedPeerGen
     );
 
-    await mapBounded(batch, MAX_CONCURRENT_PEER_OPS, async ({ peer, capturedPeerGen }) => {
-      try {
-        if (!isPeerSyncStillValid(peer.deviceId, capturedPeerGen)) {
-          return;
-        }
-        peerSyncedAt.set(peer.deviceId, now());
+    // Share a single service-wide MAX_CONCURRENT_PEER_OPS limit across overlapping sync batches
+    // so concurrent directory refreshes never exceed MAX_CONCURRENT_PEER_OPS in-flight profile RPCs.
+    await Promise.all(
+      batch.map(async ({ peer, capturedPeerGen }) => {
         try {
-          const raw = await ports.invokePeerWol(peer.deviceId, { op: 'profile' });
+          while (activeProfileRpcCount >= MAX_CONCURRENT_PEER_OPS) {
+            if (!isPeerSyncStillValid(peer.deviceId, capturedPeerGen)) {
+              return;
+            }
+            await new Promise<void>((resolve) => {
+              profileSlotWaiters.push(resolve);
+            });
+          }
           if (!isPeerSyncStillValid(peer.deviceId, capturedPeerGen)) {
+            wakeProfileSlotWaiters();
             return;
           }
-          const parsed = parseWolProfileReply(raw);
-          if (parsed && parsed.interfaces.length > 0) {
-            registry.upsertDevice(accountScope, peer.deviceId, parsed.interfaces, now());
+          activeProfileRpcCount += 1;
+          try {
+            peerSyncedAt.set(peer.deviceId, now());
+            try {
+              const raw = await ports.invokePeerWol(peer.deviceId, { op: 'profile' });
+              if (!isPeerSyncStillValid(peer.deviceId, capturedPeerGen)) {
+                return;
+              }
+              const parsed = parseWolProfileReply(raw);
+              if (parsed && parsed.interfaces.length > 0) {
+                registry.upsertDevice(accountScope, peer.deviceId, parsed.interfaces, now());
+              }
+            } catch (error) {
+              // Explicit revocation / refusal from the target (e.g. "代发唤醒" revoked, controller
+              // revoked, or remote control disabled) MUST purge cached disk/memory profiles and bump
+              // device generation so stale in-flight syncs/wakes cannot proceed. Transient offline /
+              // timeout / network failures keep the cached profile so normal offline WOL still works.
+              if (
+                isExplicitWolProfileRevocationError(error)
+                && !disposed
+                && observeAccountScope() === accountScope
+                && accountGeneration === capturedAccountGen
+              ) {
+                invalidateTargetProfile(accountScope, peer.deviceId);
+              }
+            }
+          } finally {
+            activeProfileRpcCount = Math.max(0, activeProfileRpcCount - 1);
+            wakeProfileSlotWaiters();
           }
-        } catch (error) {
-          // Explicit revocation / refusal from the target (e.g. "代发唤醒" revoked, controller
-          // revoked, or remote control disabled) MUST purge cached disk/memory profiles and bump
-          // device generation so stale in-flight syncs/wakes cannot proceed. Transient offline /
-          // timeout / network failures keep the cached profile so normal offline WOL still works.
-          if (
-            isExplicitWolProfileRevocationError(error)
-            && !disposed
-            && observeAccountScope() === accountScope
-            && accountGeneration === capturedAccountGen
-          ) {
-            invalidateTargetProfile(accountScope, peer.deviceId);
-          }
+        } finally {
+          releasePeerSync(peer.deviceId);
         }
-      } finally {
-        releasePeerSync(peer.deviceId);
-      }
-    });
+      }),
+    );
   }
 
   async function getControllerStatusSnapshot(
@@ -1299,6 +1333,7 @@ export function createWolService(ports: WolServicePorts) {
     activeSyncCountByPeer.clear();
     rateLimiter.reset();
     cancelPendingPowerActions();
+    wakeProfileSlotWaiters(true);
   }
 
   function dispose(): void {

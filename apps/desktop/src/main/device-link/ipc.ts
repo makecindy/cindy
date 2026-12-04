@@ -88,6 +88,7 @@ import {
   type WolAccountDevice,
   type WolAccountDirectorySnapshot,
 } from './wolService.desktop';
+import { resolveWolExplicitlyDisabledOnline } from './controllerPresenceDirectory.js';
 import type { AgentNetRejoinOutcome } from './deviceRejoin.js';
 import {
   getDeviceLinkStatus,
@@ -857,7 +858,7 @@ export function handleListDevices(
         authoritative && isLatestDirectorySnapshot,
         !isLatestDirectorySnapshot,
       );
-      const wolAuthoritative = authoritative && isLatestDirectorySnapshot;
+      const wolAuthoritative = authoritative && isLatestDirectorySnapshot && Array.isArray(result.devices);
       const wolDevices: WolAccountDevice[] = [];
       const projected = {
         devices: reconciled.devices.map(device => {
@@ -871,14 +872,15 @@ export function handleListDevices(
           // Separate authoritative explicit online disable from UI reachability (`controlAvailable`),
           // so transient transport/control-path unavailability or superseded snapshots never purge
           // cached WOL profiles.
-          const explicitlyDisabledOnline = wolAuthoritative && (
-            presenceFresh
-              ? (current?.online === true && current?.disabled === true)
-              : evidence
-                ? (evidence.online === true && evidence.enabled === false)
-                : (current?.disabled === true && (device.online === true || retained))
-                  || (device.online === true && device.remoteControlEnabled === false)
-          );
+          const explicitlyDisabledOnline = resolveWolExplicitlyDisabledOnline({
+            authoritative: wolAuthoritative,
+            presenceFresh,
+            current,
+            evidence,
+            retained,
+            deviceOnline: device.online === true,
+            deviceRemoteControlEnabled: device.remoteControlEnabled,
+          });
           const projectDesktopFlag = (
             available: boolean,
             preferCurrent: boolean,

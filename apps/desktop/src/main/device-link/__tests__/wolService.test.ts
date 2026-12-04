@@ -1663,4 +1663,106 @@ describe('WolService & WolRegistryStore', () => {
     await hungSync;
     expect(freshReader.getDevice('global:user-1', 'peer-hung-first')).toBeNull();
   });
+
+  it('enforces a single service-wide 4-way profile concurrency cap across overlapping batches while allowing directory pruning to run immediately', async () => {
+    const resolvers = new Map<string, (value: unknown) => void>();
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const h = makeHarness({
+      invokePeerWol: (deviceId) => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        return new Promise((resolve) => {
+          resolvers.set(deviceId, (val) => {
+            inFlight -= 1;
+            resolve(val);
+          });
+        });
+      },
+    });
+    h.registryStore.upsertDevice('global:user-1', 'peer-removed', [
+      { mac: 'A4:83:E7:12:34:00', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+    ]);
+
+    const makePeer = (id: string): WolAccountDevice => ({
+      deviceId: id,
+      online: true,
+      platform: 'win32',
+      remoteControlEnabled: true,
+      controlEnabled: true,
+      isSelf: false,
+    });
+    const selfRow: WolAccountDevice = {
+      deviceId: 'proxy-mac',
+      online: true,
+      platform: 'darwin',
+      remoteControlEnabled: true,
+      controlEnabled: true,
+      isSelf: true,
+    };
+
+    // Batch 1: 4 online devices fill all 4 shared profile slots.
+    const batch1 = h.service.syncOnlinePeers([
+      selfRow,
+      makePeer('peer-1'),
+      makePeer('peer-2'),
+      makePeer('peer-3'),
+      makePeer('peer-4'),
+      makePeer('peer-removed'),
+    ]);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(inFlight).toBe(4);
+    expect(maxInFlight).toBe(4);
+
+    // Batch 2 arrives while Batch 1's 4 RPCs are still hung: adds 4 NEW devices and removes peer-removed.
+    const batch2 = h.service.syncOnlinePeers([
+      selfRow,
+      makePeer('peer-1'),
+      makePeer('peer-2'),
+      makePeer('peer-3'),
+      makePeer('peer-4'),
+      makePeer('peer-5'),
+      makePeer('peer-6'),
+      makePeer('peer-7'),
+      makePeer('peer-8'),
+    ]);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Directory pruning ran immediately (peer-removed purged), while shared profile concurrency stayed capped at 4.
+    const freshReader = createWolRegistryStore({ getUserDataDir: () => tempDir });
+    expect(freshReader.getDevice('global:user-1', 'peer-removed')).toBeNull();
+    expect(inFlight).toBe(4);
+    expect(maxInFlight).toBe(4);
+
+    // Release Batch 1's 4 RPCs -> Batch 2's 4 queued RPCs now take the freed slots without ever exceeding 4.
+    for (let i = 1; i <= 4; i += 1) {
+      resolvers.get(`peer-${i}`)!({
+        version: 1,
+        interfaces: [{ mac: `A4:83:E7:12:34:0${i}`, broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+        remotePowerEnabled: false,
+      });
+    }
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(maxInFlight).toBe(4);
+    expect(inFlight).toBe(4);
+
+    for (let i = 5; i <= 8; i += 1) {
+      resolvers.get(`peer-${i}`)!({
+        version: 1,
+        interfaces: [{ mac: `A4:83:E7:12:34:0${i}`, broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+        remotePowerEnabled: false,
+      });
+    }
+    await Promise.all([batch1, batch2]);
+    expect(inFlight).toBe(0);
+    expect(maxInFlight).toBe(4);
+    for (let i = 1; i <= 8; i += 1) {
+      expect(freshReader.getDevice('global:user-1', `peer-${i}`)).not.toBeNull();
+    }
+    expect(freshReader.getDevice('global:user-1', 'peer-removed')).toBeNull();
+  });
 });

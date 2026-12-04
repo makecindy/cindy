@@ -194,6 +194,7 @@ import {
   projectDirectDataDeviceIds,
   resolveControllerPresence,
   resetControllerPresenceFreshness,
+  resolveWolExplicitlyDisabledOnline,
   runAuthoritativeBackgroundDirectoryRefresh,
   type ControllerPresenceDirectoryDevice,
   type ControllerPresenceEvidence,
@@ -488,7 +489,7 @@ async function runControllerDisplayNamesFromDirectory(
         sshAccessTarget?.noteDeviceList([...deviceIds], startedAt);
         sshAccessController?.noteDeviceList([...deviceIds]);
       },
-      onAuthoritativeResult: (result) => {
+      onAuthoritativeResult: (result, hasDeviceList) => {
         const cachedNames = readLastKnownDeviceNames();
         applyControllerDisplayNameDirectorySnapshot({
           devices: result.devices ?? [],
@@ -504,18 +505,42 @@ async function runControllerDisplayNamesFromDirectory(
             void forgetLastKnownDeviceName(deviceId);
           },
         });
-        applyControllerPresenceListSnapshot(result.devices ?? [], presenceRequestEpoch);
+        const appliedEvidence = applyControllerPresenceListSnapshot(result.devices ?? [], presenceRequestEpoch);
+        if (!hasDeviceList || !Array.isArray(result.devices)) return;
         const disabledControlIds = new Set(readDeviceLinkSettings().disabledControlDeviceIds);
         const selfId = client?.getSelfDeviceId() ?? authManager.getDeviceId();
-        const wolDevices: WolAccountDevice[] = (result.devices ?? []).map((device) => ({
-          deviceId: device.deviceId,
-          online: device.online === true,
-          platform: device.platform ?? null,
-          remoteControlEnabled: device.remoteControlEnabled === true,
-          remoteControlExplicitlyDisabled: device.online === true && device.remoteControlEnabled === false,
-          controlEnabled: !disabledControlIds.has(device.deviceId),
-          isSelf: device.deviceId === selfId,
-        }));
+        const wolDevices: WolAccountDevice[] = result.devices.map((device) => {
+          const deviceId = device.deviceId;
+          const presenceFresh = isPresenceFreshAfterRequest(deviceId, presenceRequestEpoch);
+          const current = getPeerControlState(deviceId);
+          const evidence = appliedEvidence.get(deviceId);
+          const online = presenceFresh
+            ? current.online === true
+            : evidence
+              ? evidence.online
+              : device.online === true;
+          const remoteControlEnabled = presenceFresh
+            ? current.online === true && current.available === true && current.disabled !== true
+            : evidence
+              ? evidence.online && evidence.enabled === true
+              : device.remoteControlEnabled === true;
+          return {
+            deviceId,
+            online,
+            platform: device.platform ?? null,
+            remoteControlEnabled,
+            remoteControlExplicitlyDisabled: resolveWolExplicitlyDisabledOnline({
+              authoritative: true,
+              presenceFresh,
+              current,
+              evidence,
+              deviceOnline: device.online === true,
+              deviceRemoteControlEnabled: device.remoteControlEnabled,
+            }),
+            controlEnabled: !disabledControlIds.has(deviceId),
+            isSelf: deviceId === selfId,
+          };
+        });
         void desktopWolService.syncOnlinePeers({ devices: wolDevices, authoritative: true }).catch(() => undefined);
       },
     });

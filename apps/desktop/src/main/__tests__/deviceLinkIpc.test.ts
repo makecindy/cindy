@@ -2517,6 +2517,130 @@ describe('device-link settings normalize', () => {
       expect(ipcListedAfterBg).toHaveLength(0);
       expect(freshReader.getDevice('global:user-1', 'target-existing')).toBeNull();
       expect(freshReader.getDevice('global:user-1', 'peer-first-inflight')).toBeNull();
+
+      // Regression (PR #15380):
+      // 1) A hung background directory fetch whose stale row says online+disabled MUST NOT purge
+      //    a cached WOL profile after a newer real-time presence already confirmed remoteControlEnabled: true.
+      // 2) Missing/malformed `devices` payloads ({} or non-array) MUST NOT be treated as an
+      //    authoritative empty list, whereas explicit `devices: []` DOES purge.
+      const {
+        applyControllerPresenceDirectorySnapshot,
+        createControllerPresenceFreshnessTracker,
+        markControllerPresenceFresh,
+        resolveWolExplicitlyDisabledOnline,
+      } = await import('../device-link/controllerPresenceDirectory.js');
+
+      await bgWol.syncOnlinePeers([
+        { deviceId: 'self-mac', online: true, platform: 'darwin', remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+        { deviceId: 'target-fresh', online: true, platform: 'win32', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+      ]);
+      expect(freshReader.getDevice('global:user-1', 'target-fresh')).not.toBeNull();
+
+      const freshness = createControllerPresenceFreshnessTracker();
+      const presenceRequestEpoch = freshness.epoch;
+      const presenceState = new Map<string, { online: boolean; available: boolean; disabled: boolean }>();
+      type BgRow = { deviceId: string; online?: boolean; platform?: string | null; remoteControlEnabled?: boolean };
+      let resolveStaleBg!: (value: { devices?: BgRow[] }) => void;
+
+      const staleBgPromise = runAuthoritativeBackgroundDirectoryRefresh({
+        fetchDirectory: () => new Promise<{ devices?: BgRow[] }>((resolve) => { resolveStaleBg = resolve; }),
+        getOwnerScope: () => 'directory-owner-a:0',
+        isGenerationStale: () => false,
+        isSuperseded: () => false,
+        isLinkOnline: () => true,
+        onAuthoritativeResult: (result, hasDeviceList) => {
+          const appliedEvidence = new Map<string, { online: boolean; enabled?: boolean }>();
+          applyControllerPresenceDirectorySnapshot({
+            devices: result.devices ?? [],
+            requestEpoch: presenceRequestEpoch,
+            selfDeviceId: 'self-mac',
+            freshness,
+            getOnline: (id) => presenceState.get(id)?.online,
+            setOnline: (id, online) => {
+              const prev = presenceState.get(id) ?? { online, available: online, disabled: false };
+              presenceState.set(id, { ...prev, online });
+            },
+            forgetOnline: (id) => { presenceState.delete(id); },
+            setPlatform: () => {},
+            setName: () => {},
+            shouldNotifyPeerOnline: () => false,
+            onPeerBecameOnline: () => {},
+            onPeerControlEvidence: (id, ev) => { appliedEvidence.set(id, ev); },
+          });
+          if (!hasDeviceList || !Array.isArray(result.devices)) return;
+          const wolDevices = result.devices.map((d) => {
+            const presenceFresh = (freshness.epochByDevice.get(d.deviceId) ?? 0) > presenceRequestEpoch;
+            const current = presenceState.get(d.deviceId);
+            const evidence = appliedEvidence.get(d.deviceId);
+            return {
+              deviceId: d.deviceId,
+              online: presenceFresh ? current?.online === true : evidence ? evidence.online : d.online === true,
+              platform: d.platform ?? null,
+              remoteControlEnabled: presenceFresh
+                ? current?.online === true && current?.available === true && current?.disabled !== true
+                : evidence
+                  ? evidence.online && evidence.enabled === true
+                  : d.remoteControlEnabled === true,
+              remoteControlExplicitlyDisabled: resolveWolExplicitlyDisabledOnline({
+                authoritative: true,
+                presenceFresh,
+                current,
+                evidence,
+                deviceOnline: d.online === true,
+                deviceRemoteControlEnabled: d.remoteControlEnabled,
+              }),
+              controlEnabled: true,
+              isSelf: d.deviceId === 'self-mac',
+            };
+          });
+          void bgWol.syncOnlinePeers({ devices: wolDevices, authoritative: true });
+        },
+      });
+
+      // Newer real-time presence lands while background directory request is still pending:
+      // target-fresh is online with remote control ENABLED.
+      markControllerPresenceFresh(freshness, 'target-fresh');
+      presenceState.set('target-fresh', { online: true, available: true, disabled: false });
+
+      // Stale background directory response arrives claiming target-fresh is online+disabled.
+      resolveStaleBg({
+        devices: [
+          { deviceId: 'self-mac', online: true, platform: 'darwin', remoteControlEnabled: true },
+          { deviceId: 'target-fresh', online: true, platform: 'win32', remoteControlEnabled: false },
+        ],
+      });
+      await staleBgPromise;
+      expect(freshReader.getDevice('global:user-1', 'target-fresh')).not.toBeNull();
+
+      // Missing `devices` ({}) and non-array `devices` MUST NOT wipe cached WOL profiles.
+      for (const malformed of [{} as { devices?: never[] }, { devices: 'invalid' as unknown as never[] }]) {
+        await runAuthoritativeBackgroundDirectoryRefresh({
+          fetchDirectory: async () => malformed,
+          getOwnerScope: () => 'directory-owner-a:0',
+          isGenerationStale: () => false,
+          isSuperseded: () => false,
+          isLinkOnline: () => true,
+          onAuthoritativeResult: (result, hasDeviceList) => {
+            if (!hasDeviceList || !Array.isArray(result.devices)) return;
+            void bgWol.syncOnlinePeers({ devices: [], authoritative: true });
+          },
+        });
+        expect(freshReader.getDevice('global:user-1', 'target-fresh')).not.toBeNull();
+      }
+
+      // Explicit empty array (`devices: []`) DOES purge cached WOL profiles.
+      await runAuthoritativeBackgroundDirectoryRefresh({
+        fetchDirectory: async () => ({ devices: [] as Array<{ deviceId: string }> }),
+        getOwnerScope: () => 'directory-owner-a:0',
+        isGenerationStale: () => false,
+        isSuperseded: () => false,
+        isLinkOnline: () => true,
+        onAuthoritativeResult: (result, hasDeviceList) => {
+          if (!hasDeviceList || !Array.isArray(result.devices)) return;
+          void bgWol.syncOnlinePeers({ devices: [], authoritative: true });
+        },
+      });
+      expect(freshReader.getDevice('global:user-1', 'target-fresh')).toBeNull();
     } finally {
       fsMod.rmSync(wolTempDir, { recursive: true, force: true });
     }
