@@ -18,7 +18,7 @@ import { createMediaRefCompensationJournal } from '../../../desktop/src/main/cin
 import { createImageCacheStore } from '../../../desktop/src/main/imageCacheStore.ts';
 import { createHostAttachments } from '../attachments.ts';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
-import { saveAgentInputQueueSnapshot, loadAgentInputQueueSnapshot, getPersistedInputClientIds } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
+import { saveAgentInputQueueSnapshot, loadAgentInputQueueSnapshot, loadAgentInputQueueSnapshotState, getPersistedInputClientIds } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
 import { markSessionTurnStartedDurable, markSessionTurnEnded, drainSessionActiveTurnWrites, listInterruptedPendingRows,
   _setBootAtMsForTests } from '../../../desktop/src/main/localDb/sessionActiveTurn.ts';
 import { getSessionInterruptionBootAt } from '../../../desktop/src/main/localDb/sessionInterruptionBoot.ts';
@@ -2495,6 +2495,67 @@ test('restart restores a paused durable queue and deduplicates accepted input', 
     assert.deepEqual(sqlite.prepare('SELECT client_id FROM messages ORDER BY rowid').all()
       .map(row => row.client_id), ['a', 'b']);
   } finally { await restarted.queue.dispose(); }
+});
+
+// Unit, over SQLite snapshot persistence: Host graceful shutdown (service-shutdown) must not
+// turn a normally queued message into an explicit user pause, whereas an explicit user Stop
+// persists across restart and blocks startup auto-resume until explicit resume().
+test('startup auto-resume unlocks unpaused pre-restart queue on Host while preserving explicit Stop pause', async t => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-host-startup-queue-'));
+  let sqlite;
+  const reopen = () => {
+    sqlite = new Database(path.join(root, 'queue.sqlite'));
+    sqlite.exec(`CREATE TABLE IF NOT EXISTS messages(client_id TEXT, session_id TEXT,
+      PRIMARY KEY(session_id, client_id));
+      CREATE TABLE IF NOT EXISTS agent_input_queue_snapshots(session_id TEXT PRIMARY KEY,
+      payload TEXT NOT NULL, updated_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, active_turn_started_at INTEGER, last_turn_ended_at INTEGER,
+      provider_id TEXT);
+      INSERT OR IGNORE INTO sessions(id) VALUES ('unpaused'), ('user-stopped')`);
+    setCurrentDbClient({ drizzle: drizzle(sqlite) }, 'isolated-test');
+  };
+  t.after(() => { clearCurrentDbClient(); sqlite?.close(); rmSync(root, { recursive: true, force: true }); });
+  reopen();
+  const persistence = {
+    persistQueueSnapshot: saveAgentInputQueueSnapshot,
+    loadQueueSnapshot: loadAgentInputQueueSnapshotState,
+    getPersistedClientIds: getPersistedInputClientIds,
+    persistMessage: async (id, row) => {
+      if (row.role === 'user') {
+        sqlite.prepare('INSERT OR IGNORE INTO messages(session_id,client_id) VALUES (?,?)').run(id, row.clientId);
+      }
+    },
+  };
+  const first = createHarness(persistence);
+  await first.queue.enqueue('unpaused', { clientId: 'u-1', text: 'running-u' });
+  await waitFor(() => first.maker.getSession('unpaused')?.sent.length === 1);
+  await first.queue.enqueue('unpaused', { clientId: 'u-2', text: 'queued-u' });
+
+  await first.queue.enqueue('user-stopped', { clientId: 's-1', text: 'running-s' });
+  await waitFor(() => first.maker.getSession('user-stopped')?.sent.length === 1);
+  await first.queue.enqueue('user-stopped', { clientId: 's-2', text: 'queued-s' });
+  await first.queue.stop('user-stopped', { keepQueue: true, pauseQueue: true });
+  await first.queue.dispose();
+  clearCurrentDbClient();
+  sqlite.close();
+  reopen();
+
+  const restarted = createHarness(persistence);
+  try {
+    await restarted.queue.ensureQueueRestored('unpaused');
+    assert.equal(restarted.queue.resumeRestoredQueueForStartup('unpaused'), true);
+    await waitFor(() => restarted.maker.getSession('unpaused')?.sent.length === 1);
+    assert.deepEqual(restarted.maker.getSession('unpaused').sent, ['queued-u']);
+
+    await restarted.queue.ensureQueueRestored('user-stopped');
+    assert.equal(restarted.queue.resumeRestoredQueueForStartup('user-stopped'), false);
+    assert.equal(restarted.maker.getSession('user-stopped'), null);
+    await restarted.queue.resume('user-stopped');
+    await waitFor(() => restarted.maker.getSession('user-stopped')?.sent.length === 1);
+    assert.deepEqual(restarted.maker.getSession('user-stopped').sent, ['queued-s']);
+  } finally {
+    await restarted.queue.dispose();
+  }
 });
 
 // Unit, deterministic IO gates: acceptance may precede model startup, but

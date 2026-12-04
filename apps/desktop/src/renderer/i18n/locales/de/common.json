@@ -1782,7 +1782,19 @@
       "deviceSub": "Einer deiner anderen Computer",
       "full": "Voll",
       "notStarted": "Startet bei Nutzung",
-      "fromDevice": "Von {{name}}"
+      "fromDevice": "Von {{name}}",
+      "weeklyCapacity": "Gesch. Wochenumfang",
+      "monthlyCapacity": "Gesch. Monatsumfang",
+      "windowCapacity": "Gesch. Fensterumfang",
+      "capacitySub": "{{remaining}} übrig · ~{{tokens}} Token",
+      "capacityTokensOnly": "~{{tokens}} Token",
+      "capacityLeftOnly": "{{remaining}} übrig",
+      "capacityLocalOnly": "Lokale Schätzung",
+      "capacityDetail": "Lokal geschätzt aus {{samples}} Kontingent-Änderungen ({{delta}}% gesamt) anhand öffentlicher API-Referenzpreise. Nutzung auf anderen Geräten wird ausgeblendet.",
+      "capacityDetailCache": "Lokal geschätzt aus {{samples}} Kontingent-Änderungen ({{delta}}% gesamt, {{cache}}% Cache-Treffer) anhand öffentlicher API-Referenzpreise. Nutzung auf anderen Geräten wird ausgeblendet.",
+      "capacityWarmingProgress": "{{current}}% / {{target}}% erfasst",
+      "capacityWarmingEmpty": "Kalibriert bei lokaler Nutzung",
+      "capacityWarmingDetail": "Schätzungen erscheinen nach {{target}}% kumulierter lokaler Kontingent-Nutzung in diesem Fenster."
     },
     "action": {
       "newTask": "Eine Aufgabe mit {{name}} starten",
@@ -1920,7 +1932,13 @@
       "unreadCount_other": "{{n}} ungelesen",
       "moreRunning": "+{{n}} laufen",
       "runningCount_one": "{{n}} läuft",
-      "runningCount_other": "{{n}} laufen"
+      "runningCount_other": "{{n}} laufen",
+      "listPlans": "Tarife",
+      "plansNote": "Lokal geschätzt anhand öffentlicher API-Referenzpreise und beobachteter Kontingent-Änderungen auf diesem Computer."
+    },
+    "plans": {
+      "meta": "{{remaining}} übrig · ~{{tokens}} Token · {{percent}}%",
+      "metaNoTokens": "{{remaining}} übrig · {{percent}}%"
     }
   },
   "settings": {
@@ -11649,7 +11667,9 @@
     "paceTrendFast": "Schneller Anstieg beim aktuellen Durchschnittstempo (grobe Schätzung)",
     "paceTrendNormal": "Normaler Anstieg beim aktuellen Durchschnittstempo (grobe Schätzung)",
     "paceTrendSlow": "Langsamer Anstieg beim aktuellen Durchschnittstempo (grobe Schätzung)",
-    "includedLabel": "Einschließlich {{name}}"
+    "includedLabel": "Einschließlich {{name}}",
+    "capacityLine": "{{remaining}} übrig / {{full}} gesamt (~{{tokens}} Token)",
+    "capacityLineNoTokens": "{{remaining}} übrig / {{full}} gesamt"
   },
   "usageDetails": {
     "durationSeconds": "{{value}}s",
@@ -18201,6 +18221,18 @@
       "orcaFromWorker": "Nachricht vom Worker",
       "orcaFromWorkerBatch": "Systemrückmeldung: {{count}} Worker-Ergebnisse",
       "orcaFromWorkerNamed": "Nachricht vom Worker „{{role}}“",
+      "agentSender": {
+        "lead": "Lead",
+        "worker": "Worker",
+        "workers": "{{count}} Worker-Berichte",
+        "task": "Andere Aufgabe",
+        "autoDone": "Nach Abschluss des Workers automatisch zurückgemeldet",
+        "autoFailed": "Worker mit Fehler beendet · automatisch zurückgemeldet",
+        "openWorker": "Im Zusammenarbeitsbereich anzeigen",
+        "openTask": "Aufgabe öffnen",
+        "expand": "Ganze Nachricht anzeigen",
+        "collapse": "Einklappen"
+      },
       "hookChannelFrom": "Aus {{channel}}",
       "deviceSentMobileNamed": "Vom Smartphone „{{name}}“ gesendet",
       "deviceSentMobile": "Vom Smartphone gesendet",
@@ -19104,12 +19136,14 @@
         "flat": "Flache Liste",
         "device": "Gerät",
         "dialogue": "Chat",
-        "automation": "Automatisierung"
+        "automation": "Automatisierung",
+        "im": "IM"
       },
       "filterGroupByHint": {
         "device": "Äußerste Ebene",
         "dialogue": "Sitzungen ohne Projekt",
-        "automation": "Automatisierungsläufe"
+        "automation": "Automatisierungsläufe",
+        "im": "Aufgaben aus IM-Kanälen"
       },
       "filterGroupByDeviceManualTip": "Bei manueller Sortierung ist die Gruppierung nach Gerät nicht verfügbar",
       "deviceGroup": {
@@ -19169,7 +19203,8 @@
       "hideOptions": {
         "automations": "Automatisierte Aufgaben",
         "taskCreated": "Von anderen Aufgaben erstellte Aufgaben",
-        "teammates": "Aufgaben von Freunden"
+        "teammates": "Aufgaben von Freunden",
+        "im": "IM-Aufgaben"
       },
       "filterCreatorsNone": "Alle ausblenden",
       "filterSelectedCreators": "{{count}} ausgewählt",
@@ -19489,6 +19524,10 @@
         "rename": "Projekt umbenennen",
         "pin": "Projekt anheften",
         "unpin": "Projekt lösen",
+        "hideProject": "Projekt ausblenden",
+        "hideProjectTitle": "{{name}} in der Projektliste ausblenden?",
+        "hideProjectDescription": "Die Dateien in {{path}} und der Aufgabenverlauf bleiben erhalten. Über die Suche kannst du frühere Aufgaben öffnen, auch archivierte.",
+        "hideProjectFailed": "Das Projekt konnte nicht ausgeblendet werden.",
         "removeFromSidebar": "Projekt aus Cindy entfernen…",
         "removeFromSidebarConfirmTitle": "{{name}} aus Cindy entfernen?",
         "removeFromSidebarConfirmDescription": "Aktive Aufgaben: {{count}}. Sie bleiben unter Unterhaltungen verfügbar.",
@@ -19525,7 +19564,8 @@
         "project": "Projekt",
         "dialogue": "Chat",
         "automation": "Automatisierung",
-        "device": "Gerät"
+        "device": "Gerät",
+        "im": "IM"
       },
       "taskStatusHeading": "Sitzungsstatus",
       "taskStatus": {
@@ -25347,7 +25387,19 @@
     "quotaUpdating": "Kontingent wird aktualisiert",
     "quotaResetSoon": "Bald zurückgesetzt",
     "quotaAverageHint": "Wochenkontingent · Konten gleich gewichtet",
-    "quotaResetHint": "Beim aktuellen Verbrauch bleibt beim Zurücksetzen voraussichtlich Kontingent übrig: gelb innerhalb von 24 Stunden, rot innerhalb von 6 Stunden."
+    "quotaResetHint": "Beim aktuellen Verbrauch bleibt beim Zurücksetzen voraussichtlich Kontingent übrig: gelb innerhalb von 24 Stunden, rot innerhalb von 6 Stunden.",
+    "capacity": {
+      "weeklyLabel": "Gesch. Wochenumfang",
+      "monthlyLabel": "Gesch. Monatsumfang",
+      "readyFull": "{{full}} ({{remaining}} übrig · ~{{tokens}} Token)",
+      "readyTokens": "{{full}} (~{{tokens}} Token)",
+      "readyRemaining": "{{full}} ({{remaining}} übrig)",
+      "warmingProgress": "Kalibrierung ({{current}}% / {{target}}%)",
+      "warmingEmpty": "Kalibriert bei lokaler Nutzung",
+      "provenance": "Lokal geschätzt aus {{samples}} Kontingent-Änderungen ({{delta}}% gesamt) anhand öffentlicher API-Referenzpreise. Die tatsächliche Token-Menge hängt von Modell und Cache ab.",
+      "provenanceCache": "Lokal geschätzt aus {{samples}} Kontingent-Änderungen ({{delta}}% gesamt, {{cache}}% Cache-Treffer) anhand öffentlicher API-Referenzpreise. Die tatsächliche Token-Menge hängt von Modell und Cache ab.",
+      "warmingDetail": "Schätzungen erscheinen nach {{target}}% kumulierter lokaler Kontingent-Nutzung auf diesem Computer."
+    }
   },
   "sessionNotify": {
     "finished": "Diese Aufgabe hat ihre Runde abgeschlossen. Ihre endgültige Antwort:",

@@ -345,6 +345,12 @@ describe('a task running on a plugin engine', () => {
       permissionModes: [{ id: 'default', displayName: 'Default' }, { id: 'bypassPermissions', displayName: 'Allow all' }],
     }]) as [MobilePluginEngine];
     expect(pluginEngineSessionCapabilities(host, withoutPlan, labels).planModeSupported).toBe(false);
+
+    const [fallbackOnly] = normalizePluginEngines([{
+      ...desktopView,
+      permissionModes: [],
+    }]) as [MobilePluginEngine];
+    expect(fallbackOnly.permissionModes.map((m) => m.id)).toEqual(['ask', 'auto', 'bypassPermissions']);
   });
 
   // 2026-11-20 用户反馈：只安装了插件但尚未登录/不可用(unavailable)的引擎不在模型选择器里占位；仅当前已选该引擎时保留提示。

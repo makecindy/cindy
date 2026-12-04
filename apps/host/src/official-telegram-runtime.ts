@@ -160,6 +160,7 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
             touchUserSendInDb: (...args) => { assertCurrent(); return ports.touchUserSendInDb(...args); },
             setSessionProviderIdInDb: (id, providerId) => writeTaskColumns(id, { providerId }),
             setSessionSourceInDb: (id, source) => writeTaskColumns(id, { source }),
+            setSessionImChannelInDb: (id, imChannel) => writeTaskColumns(id, { imChannel }),
             setWorktreePathInDb: (id, worktreePath) => writeTaskColumns(id, { worktreePath }),
             emitSessionCreated: id => { assertCurrent(); ports.emitSessionCreated(id); },
             getWorktree: getForSession,
