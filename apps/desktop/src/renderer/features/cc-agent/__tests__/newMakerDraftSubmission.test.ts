@@ -2958,7 +2958,8 @@ describe('per-workdir model memory end-to-end linkage', () => {
       vi.stubGlobal('window', { localStorage: storage });
       vi.stubGlobal('localStorage', storage);
       expect(workdirModelMemory.getWorkdirModelChoice(clearedDir)).toBeNull();
-      expect(workdirModelMemory.getWorkdirModelChoiceVersion(clearedDir, { ownerId: 'owner-same' })).toBeNull();
+      const initialEmptyVersion = workdirModelMemory.getWorkdirModelChoiceVersion(clearedDir, { ownerId: 'owner-same' });
+      expect(initialEmptyVersion).toBe('e:0');
 
       const rememberCreatedForReset = runInNewContext(executable('rememberCreatedWorkspace'), {
         dataOwnerId: 'owner-same',
@@ -3005,7 +3006,60 @@ describe('per-workdir model memory end-to-end linkage', () => {
       vi.stubGlobal('localStorage', storage);
       expect(workdirModelMemory.getWorkdirModelChoice(clearedDir)).toBeNull();
       expect(windowBMemory.getWorkdirModelChoice(clearedDir)).toBeNull();
-      expect(workdirModelMemory.getWorkdirModelChoiceVersion(clearedDir, { ownerId: 'owner-same' })).not.toBeNull();
+      expect(workdirModelMemory.getWorkdirModelChoiceVersion(clearedDir, { ownerId: 'owner-same' })).not.toBe(initialEmptyVersion);
+
+      // 场景 4：无记录目录提交 → 另一窗口改选并恢复推荐 → 超过 100 次其它目录清除把该墓碑淘汰 → 原提交晚到完成
+      // 淘汰水位推进后，晚到创建仍须识别过时快照，不得复活 X。
+      const evictedDir = '/work/shared-same-dir-evicted-reset';
+      const versionBeforeEvictSubmit = workdirModelMemory.getWorkdirModelChoiceVersion(evictedDir, { ownerId: 'owner-same' });
+      expect(versionBeforeEvictSubmit?.startsWith('e:')).toBe(true);
+
+      const rememberCreatedForEvict = runInNewContext(executable('rememberCreatedWorkspace'), {
+        dataOwnerId: 'owner-same',
+        effectiveDeviceLinkDeviceId: undefined,
+        effectiveDeviceLinkDeviceName: null,
+        effectiveRemoteHostId: null,
+        effectiveWorkingDir: evictedDir,
+        recordRecentDeviceUsage: vi.fn(),
+        rememberCreatedTaskWorkspace: vi.fn(),
+        isDataOwnerGenerationCurrent: () => true,
+        setWorkdirModelChoice: workdirModelMemory.setWorkdirModelChoice,
+      });
+
+      let finishEvictCreate!: (row: Record<string, unknown>) => void;
+      let evictCreateEntered!: () => void;
+      const evictEntered = new Promise<void>((resolve) => { evictCreateEntered = resolve; });
+      const pendingEvictSubmit = submit({
+        storage,
+        dataOwnerId: 'owner-same',
+        workingDir: evictedDir,
+        latestLocalWorkdirChoice: choiceX,
+        rememberCreatedWorkspace: rememberCreatedForEvict,
+        createLocal: (body) => new Promise((resolve) => {
+          finishEvictCreate = resolve;
+          evictCreateEntered();
+          void body;
+        }),
+      });
+
+      await evictEntered;
+      windowBMemory.setWorkdirModelChoice(evictedDir, choiceY, { ownerId: 'owner-same' });
+      windowBMemory.setWorkdirModelChoice(evictedDir, null, { ownerId: 'owner-same' });
+      for (let i = 0; i < 105; i += 1) {
+        windowBMemory.setWorkdirModelChoice(`/work/shared-evict-other-${i}`, null, { ownerId: 'owner-same' });
+      }
+      const evictedSlotKey = windowBMemory.workdirModelSlotStorageKey(evictedDir, 'owner-same')!;
+      expect(storage.getItem(evictedSlotKey)).toBeNull();
+
+      finishEvictCreate({ id: 'draft-id', workingDir: evictedDir, model: modelId, effort: '', agentKind: 'pi', providerId });
+      const evictResult = await pendingEvictSubmit;
+      expect(evictResult.errors).toEqual([]);
+
+      vi.stubGlobal('window', { localStorage: storage });
+      vi.stubGlobal('localStorage', storage);
+      expect(workdirModelMemory.getWorkdirModelChoice(evictedDir)).toBeNull();
+      expect(windowBMemory.getWorkdirModelChoice(evictedDir)).toBeNull();
+      expect(workdirModelMemory.getWorkdirModelChoiceVersion(evictedDir, { ownerId: 'owner-same' })).not.toBe(versionBeforeEvictSubmit);
     } finally {
       vi.unstubAllGlobals();
     }

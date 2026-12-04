@@ -37,6 +37,9 @@ import { getModel, isModelSelectableForNewRoute, type ProviderView } from '@cind
 
 const STORAGE_KEY = 'xdt:workdirModelMemory:v1';
 const WORKDIR_SLOT_LIMIT = 100;
+const WORKDIR_TOMBSTONE_LIMIT = 100;
+
+export type WorkdirModelChoiceVersion = string;
 
 export interface WorkdirBuiltinChoiceFields {
   vendor: MakerVendor;
@@ -105,6 +108,8 @@ let activeDataOwnerId: string | null = null;
 let lastWrittenAt = 0;
 /** 仅在无 localStorage 或写入抛出配额异常时用于内存降级。 */
 const fallbackSlots = new Map<string, StoredSlot>();
+/** 记录被淘汰清除墓碑的最高版本水位，供内存降级与跨窗口水位取大。 */
+const fallbackEvictedWatermarks = new Map<string, number>();
 const listeners = new Set<() => void>();
 
 function normalizeOwnerId(ownerId: string | null | undefined): string | null {
@@ -115,6 +120,12 @@ function slotPrefix(ownerId: string | null = activeDataOwnerId): string {
   return ownerId
     ? `${STORAGE_KEY}:owner:${encodeURIComponent(ownerId)}:dir:`
     : `${STORAGE_KEY}:anon:dir:`;
+}
+
+function evictedWatermarkKey(ownerId: string | null = activeDataOwnerId): string {
+  return ownerId
+    ? `${STORAGE_KEY}:owner:${encodeURIComponent(ownerId)}:evicted`
+    : `${STORAGE_KEY}:anon:evicted`;
 }
 
 export function workdirModelSlotStorageKey(
@@ -296,44 +307,137 @@ function nextMonotonicTimestamp(existingMax = 0): number {
   return now;
 }
 
-function enforceStorageLruCap(storage: Storage, prefix: string): void {
-  const keys = listStorageKeysWithPrefix(storage, prefix);
-  if (keys.length <= WORKDIR_SLOT_LIMIT) return;
-  const entries = keys.map((key) => {
-    const slot = readSlotFromStorage(storage, key);
-    return { key, updatedAt: slot?.updatedAt ?? -1, valid: slot !== null };
-  });
-  entries.sort((a, b) => {
-    if (a.valid !== b.valid) return a.valid ? -1 : 1;
-    return b.updatedAt - a.updatedAt;
-  });
-  for (const stale of entries.slice(WORKDIR_SLOT_LIMIT)) {
+function readEvictedWatermark(
+  storage: Storage | null,
+  ownerId: string | null = activeDataOwnerId,
+): number {
+  const key = evictedWatermarkKey(ownerId);
+  let stored = 0;
+  if (storage) {
     try {
-      storage.removeItem(stale.key);
+      const raw = storage.getItem(key);
+      if (raw) {
+        const parsed = Number(raw);
+        if (Number.isFinite(parsed) && parsed > 0) stored = parsed;
+      }
     } catch {
-      // 忽略单条清理失败
+      // 忽略受限环境读取失败
+    }
+  }
+  const fallback = fallbackEvictedWatermarks.get(key) ?? 0;
+  return Math.max(stored, fallback);
+}
+
+function formatSlotVersion(slot: StoredSlot | null, evictedWatermark: number): WorkdirModelChoiceVersion {
+  return slot ? `s:${slot.updatedAt}` : `e:${evictedWatermark}`;
+}
+
+function enforceStorageLruCap(
+  storage: Storage,
+  prefix: string,
+  ownerId: string | null = activeDataOwnerId,
+): void {
+  const keys = listStorageKeysWithPrefix(storage, prefix);
+  const activeEntries: Array<{ key: string; updatedAt: number }> = [];
+  const tombstoneEntries: Array<{ key: string; updatedAt: number }> = [];
+  const invalidKeys: string[] = [];
+
+  for (const key of keys) {
+    const slot = readSlotFromStorage(storage, key);
+    if (!slot) {
+      invalidKeys.push(key);
+    } else if (slot.choice === null) {
+      tombstoneEntries.push({ key, updatedAt: slot.updatedAt });
+    } else {
+      activeEntries.push({ key, updatedAt: slot.updatedAt });
+    }
+  }
+
+  for (const key of invalidKeys) {
+    try {
+      storage.removeItem(key);
+    } catch {
+      // 忽略损坏条目的单条清理失败
+    }
+  }
+
+  if (activeEntries.length > WORKDIR_SLOT_LIMIT) {
+    activeEntries.sort((a, b) => b.updatedAt - a.updatedAt);
+    for (const stale of activeEntries.slice(WORKDIR_SLOT_LIMIT)) {
+      try {
+        storage.removeItem(stale.key);
+      } catch {
+        // 忽略单条清理失败
+      }
+    }
+  }
+
+  if (tombstoneEntries.length > WORKDIR_TOMBSTONE_LIMIT) {
+    tombstoneEntries.sort((a, b) => b.updatedAt - a.updatedAt);
+    const staleTombstones = tombstoneEntries.slice(WORKDIR_TOMBSTONE_LIMIT);
+    const evictedMaxAt = staleTombstones.reduce((max, item) => Math.max(max, item.updatedAt), 0);
+    const wmKey = evictedWatermarkKey(ownerId);
+    const nextWatermark = Math.max(readEvictedWatermark(storage, ownerId), evictedMaxAt);
+    // 先持久化淘汰水位再删除旧墓碑：若配额满导致水位写不进去，则保留墓碑不删，避免版本失效被漏判。
+    let watermarkPersisted = false;
+    try {
+      storage.setItem(wmKey, String(nextWatermark));
+      fallbackEvictedWatermarks.delete(wmKey);
+      watermarkPersisted = true;
+    } catch {
+      // 配额满时保留墓碑本身作为版本标记
+    }
+    if (watermarkPersisted) {
+      for (const stale of staleTombstones) {
+        try {
+          storage.removeItem(stale.key);
+        } catch {
+          // 忽略单条清理失败
+        }
+      }
     }
   }
 }
 
-function enforceFallbackLruCap(prefix: string): void {
-  const entries: Array<[string, StoredSlot]> = [];
+function enforceFallbackLruCap(
+  prefix: string,
+  ownerId: string | null = activeDataOwnerId,
+): void {
+  const activeEntries: Array<[string, StoredSlot]> = [];
+  const tombstoneEntries: Array<[string, StoredSlot]> = [];
   for (const entry of fallbackSlots.entries()) {
-    if (entry[0].startsWith(prefix)) entries.push(entry);
+    if (!entry[0].startsWith(prefix)) continue;
+    if (entry[1].choice === null) {
+      tombstoneEntries.push(entry);
+    } else {
+      activeEntries.push(entry);
+    }
   }
-  if (entries.length <= WORKDIR_SLOT_LIMIT) return;
-  entries.sort((a, b) => b[1].updatedAt - a[1].updatedAt);
-  for (const [staleKey] of entries.slice(WORKDIR_SLOT_LIMIT)) {
-    fallbackSlots.delete(staleKey);
+  if (activeEntries.length > WORKDIR_SLOT_LIMIT) {
+    activeEntries.sort((a, b) => b[1].updatedAt - a[1].updatedAt);
+    for (const [staleKey] of activeEntries.slice(WORKDIR_SLOT_LIMIT)) {
+      fallbackSlots.delete(staleKey);
+    }
+  }
+  if (tombstoneEntries.length > WORKDIR_TOMBSTONE_LIMIT) {
+    tombstoneEntries.sort((a, b) => b[1].updatedAt - a[1].updatedAt);
+    const staleTombstones = tombstoneEntries.slice(WORKDIR_TOMBSTONE_LIMIT);
+    const evictedMaxAt = staleTombstones.reduce((max, [, slot]) => Math.max(max, slot.updatedAt), 0);
+    const wmKey = evictedWatermarkKey(ownerId);
+    fallbackEvictedWatermarks.set(wmKey, Math.max(fallbackEvictedWatermarks.get(wmKey) ?? 0, evictedMaxAt));
+    for (const [staleKey] of staleTombstones) {
+      fallbackSlots.delete(staleKey);
+    }
   }
 }
 
 function readCurrentSlot(storage: Storage | null, fullKey: string): StoredSlot | null {
-  if (storage) {
-    const slot = readSlotFromStorage(storage, fullKey);
-    if (slot) return slot;
+  const stored = storage ? readSlotFromStorage(storage, fullKey) : null;
+  const fallback = fallbackSlots.get(fullKey) ?? null;
+  if (stored && fallback) {
+    return fallback.updatedAt > stored.updatedAt ? fallback : stored;
   }
-  return fallbackSlots.get(fullKey) ?? null;
+  return stored ?? fallback;
 }
 
 /** 读取某个本机项目目录上次记忆的模型配置；直读持久化最新记录，无记忆或已清除返回 null。 */
@@ -345,33 +449,36 @@ export function getWorkdirModelChoice(workingDir: string | null | undefined): Wo
 }
 
 /**
- * 读取某个本机项目目录记忆的当前版本（即已落盘记录或主动清除墓碑的 updatedAt；从未记录返回 null）。
- * 用于异步建任务在提交前抓取版本，成功后按该版本做条件回写，避免晚到回调覆盖提交之后的显式选模或「恢复推荐」。
+ * 读取某个本机项目目录记忆的当前版本标记：
+ * - 存在记录或主动清除墓碑时返回 `s:<updatedAt>`；
+ * - 无记录时返回 `e:<evictedWatermark>`（包含该账号已淘汰清除墓碑的最高水位）。
+ * 用于异步建任务在提交前抓取版本，成功后按该版本做条件回写，即使期间发生改选、清除或清除墓碑淘汰也能识别过时快照。
  */
 export function getWorkdirModelChoiceVersion(
   workingDir: string | null | undefined,
   options?: { ownerId?: string | null },
-): number | null {
+): WorkdirModelChoiceVersion | null {
   if (options && 'ownerId' in options) {
     const expectedOwner = normalizeOwnerId(options.ownerId);
     if (expectedOwner !== activeDataOwnerId) return null;
   }
   const key = normalizeWorkdirMemoryKey(workingDir);
   if (!key) return null;
+  const storage = getLocalStorage();
   const fullKey = `${slotPrefix()}${encodeURIComponent(key)}`;
-  return readCurrentSlot(getLocalStorage(), fullKey)?.updatedAt ?? null;
+  return formatSlotVersion(readCurrentSlot(storage, fullKey), readEvictedWatermark(storage));
 }
 
 /**
  * 写入或主动清除（choice=null）某个本机项目目录的模型记忆。
  * 每个目录独立落盘，不整表覆写其它目录，避免多窗口交错写入互相覆盖；
- * 主动清除会推进并持久化 `{ choice: null, updatedAt }` 版本标记以区别于初始空状态；
- * 传入 expectedVersion 时仅在当前存储版本仍等于该版本时写入，防止晚到的异步创建回调覆盖更新的显式选模或清除操作。
+ * 主动清除会推进并持久化 `{ choice: null, updatedAt }` 墓碑标记，与有效偏好分开计算 LRU 容量；
+ * 传入 expectedVersion 时仅在当前版本仍等于该版本时写入，防止晚到的异步创建回调覆盖更新的显式选模或清除操作。
  */
 export function setWorkdirModelChoice(
   workingDir: string | null | undefined,
   choice: WorkdirModelChoice | null,
-  options?: { ownerId?: string | null; expectedVersion?: number | null },
+  options?: { ownerId?: string | null; expectedVersion?: WorkdirModelChoiceVersion | null },
 ): void {
   if (options && 'ownerId' in options) {
     const expectedOwner = normalizeOwnerId(options.ownerId);
@@ -383,8 +490,9 @@ export function setWorkdirModelChoice(
   const fullKey = `${prefix}${encodeURIComponent(key)}`;
   const storage = getLocalStorage();
   const existing = readCurrentSlot(storage, fullKey);
+  const watermark = readEvictedWatermark(storage);
   if (options && 'expectedVersion' in options && options.expectedVersion !== undefined) {
-    const currentVersion = existing?.updatedAt ?? null;
+    const currentVersion = formatSlotVersion(existing, watermark);
     if (currentVersion !== options.expectedVersion) {
       return;
     }
@@ -393,7 +501,7 @@ export function setWorkdirModelChoice(
   const sanitized = choice === null ? null : sanitizeChoice(choice);
   if (choice !== null && !sanitized) return;
 
-  const updatedAt = nextMonotonicTimestamp(existing?.updatedAt ?? 0);
+  const updatedAt = nextMonotonicTimestamp(Math.max(existing?.updatedAt ?? 0, watermark));
   const nextSlot: StoredSlot = { choice: sanitized, updatedAt };
 
   let persisted = false;
@@ -401,14 +509,15 @@ export function setWorkdirModelChoice(
     try {
       storage.setItem(fullKey, JSON.stringify(nextSlot));
       fallbackSlots.delete(fullKey);
-      enforceStorageLruCap(storage, prefix);
       persisted = true;
     } catch {
-      // 仅 UI 偏好记忆，写入失败（如配额满或受限环境）静默降级为内存态。
+      // 写入失败（如配额满或受限环境）保留已持久化的旧记录不删除，仅在当前窗口降级为内存态。
+    }
+    if (persisted) {
       try {
-        storage.removeItem(fullKey);
+        enforceStorageLruCap(storage, prefix);
       } catch {
-        // 忽略受限环境清理失败
+        // LRU 扫描/清理异常不影响刚写入成功的记录。
       }
     }
   }
@@ -631,6 +740,7 @@ export function __resetForTest(): void {
   activeDataOwnerId = null;
   lastWrittenAt = 0;
   fallbackSlots.clear();
+  fallbackEvictedWatermarks.clear();
   listeners.clear();
 }
 

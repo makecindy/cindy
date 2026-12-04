@@ -220,6 +220,7 @@ import {
   normalizeWorkdirMemoryKey,
   setWorkdirModelChoice,
   type WorkdirModelChoice,
+  type WorkdirModelChoiceVersion,
   type WorkdirModelSelectabilityContext,
 } from '@/state/workdirModelMemory';
 import { useAgentDeviceModelMemoryVersion } from '@/state/agentDeviceModelMemory';
@@ -1238,7 +1239,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       ownerId?: string | null;
       workingDir?: string | null;
       workdirChoice?: WorkdirModelChoice | null;
-      workdirChoiceVersion?: number | null;
+      workdirChoiceVersion?: WorkdirModelChoiceVersion | null;
     }) => {
       const ownerId = snapshot?.ownerId !== undefined ? snapshot.ownerId : dataOwnerId;
       const workingDir = snapshot?.workingDir !== undefined ? snapshot.workingDir : effectiveWorkingDir;
