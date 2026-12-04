@@ -71,6 +71,7 @@ vi.mock('./index', () => ({
   waitForNewerControllerDisplayNameDirectoryRefresh: vi.fn(async () => {}),
   isPeerControlAvailable: () => true,
   getPeerControlState: () => ({ online: true, available: true, disabled: false }),
+  captureRemoteControlTargetAccess: () => () => {},
   isPresenceFreshAfterRequest: () => false,
   forgetPeerControlState: () => {},
   clearDeviceResponsiveness: vi.fn(),
@@ -92,6 +93,7 @@ vi.mock('./index', () => ({
 }));
 vi.mock('../device-link/index', () => ({
   getDeviceLinkStatus: () => 'online',
+  noteControllerDisplayName: vi.fn(),
   getDeviceLinkPeerLinks: () => ({ links: [], relayRttMs: null }),
   hasOfflineDirectPath: () => false,
   isDeviceDataPathAvailable: dataPath.available,
@@ -111,6 +113,7 @@ vi.mock('../device-link/index', () => ({
   waitForNewerControllerDisplayNameDirectoryRefresh: vi.fn(async () => {}),
   isPeerControlAvailable: () => true,
   getPeerControlState: () => ({ online: true, available: true, disabled: false }),
+  captureRemoteControlTargetAccess: () => () => {},
   isPresenceFreshAfterRequest: () => false,
   forgetPeerControlState: () => {},
   setRemoteControlEnabled: vi.fn(),
@@ -189,6 +192,7 @@ import {
   normalizeCachedDeviceName,
 } from '../device-link/settings-store.desktop';
 import { __testing as refcountTesting } from '../device-link/subscriptionRefcount';
+import { setSelfHostedRelaySource } from '../device-link/selfHostedRelayRouting';
 import {
   applyControllerDisplayNamePresence,
   createControllerDisplayNameFreshnessTracker,
@@ -401,12 +405,36 @@ describe('device-link IPC handlers', () => {
     const second = handleListDevices(deps);
     expect(apiFetch).toHaveBeenCalledTimes(1);
     resolveFirst?.({ devices: [] });
-    await expect(first).resolves.toEqual({ devices: [],
+    await expect(first).resolves.toEqual({ devices: [], accountDirectory: true,
       displayBudget: { remainingMs: expect.any(Number) } });
-    await expect(second).resolves.toEqual({ devices: [],
+    await expect(second).resolves.toEqual({ devices: [], accountDirectory: true,
       displayBudget: { remainingMs: expect.any(Number) } });
     await handleListDevices(deps);
     expect(apiFetch).toHaveBeenCalledTimes(2);
+  });
+
+  // PR #15182: a complete encrypted-only snapshot covers a transport subset.
+  it('does not mark the encrypted-only directory as an account directory', async () => {
+    __resetDeviceListCoalescingForTests();
+    const apiFetch = vi.fn().mockResolvedValue({ devices: [], encryptedOnly: true });
+    const result = await handleListDevices(makeDeps({ apiFetch }));
+    expect(result.accountDirectory).toBeUndefined();
+    expect(result.partial).toBeUndefined();
+  });
+
+  // PR #15182: a successful private directory only proves membership of that relay.
+  it('does not mark a complete self-hosted directory as an account directory', async () => {
+    __resetDeviceListCoalescingForTests();
+    setSelfHostedRelaySource(() => ({
+      relayId: 'private', name: 'Private', baseUrl: 'https://relay.example.invalid', role: 'member',
+      credential: 'test', deviceId: 'local', signingSeed: 'test', ownerPublicKey: 'test',
+    }));
+    try {
+      const result = await handleListDevices(makeDeps({ apiFetch: vi.fn().mockResolvedValue({ devices: [] }) }));
+      expect(result).toEqual({ devices: [], displayBudget: { remainingMs: expect.any(Number) } });
+    } finally {
+      setSelfHostedRelaySource(null);
+    }
   });
 
   // A directory read that consumes its whole display window (sleep / clock jump
@@ -858,7 +886,7 @@ describe('device-link IPC handlers', () => {
       isMobilePlatform: platform => platform === 'ios' || platform === 'android',
       now: () => 0,
     });
-    const config = { strategy: 'least' as const, autoSwitch: true,
+    const config = { strategy: 'expiring' as const, autoSwitch: true,
       members: [{ key: 'device:member:provider', kind: 'device' as const,
         agentDeviceId: 'member', providerId: 'provider', limit: 1, weight: 1, paused: false }] };
     const resolved = await directory.resolveMembers('provider', config);
@@ -1090,7 +1118,7 @@ describe('device-link IPC handlers', () => {
       isMobilePlatform: platform => platform === 'ios' || platform === 'android',
       now: () => 0,
     });
-    const resolved = await directory.resolveMembers('anthropic', { strategy: 'least', autoSwitch: true,
+    const resolved = await directory.resolveMembers('anthropic', { strategy: 'expiring', autoSwitch: true,
       members: [{ key: 'member', kind: 'device', agentDeviceId: 'executor', providerId: 'anthropic',
         limit: 1, weight: 1, paused: false }] });
     expect(resolved[0].state).toBe('ok');
@@ -1305,6 +1333,7 @@ describe('device-link IPC handlers', () => {
     });
 
     await expect(handleListDevices(deps)).resolves.toEqual({
+      accountDirectory: true,
       devices: [
         {
           deviceId: 'dev-1',
@@ -1348,6 +1377,7 @@ describe('device-link IPC handlers', () => {
     });
 
     await expect(handleListDevices(deps)).resolves.toEqual({
+      accountDirectory: true,
       devices: [
         {
           deviceId: 'dev-1',
@@ -1618,6 +1648,7 @@ describe('device-link IPC handlers', () => {
     });
 
     await expect(handleListDevices(deps)).resolves.toEqual({
+      accountDirectory: true,
       devices: [
         {
           deviceId: 'dev-1',
@@ -1960,7 +1991,7 @@ describe('device-link controller handlers', () => {
     expect(deps.unsubscribe).toHaveBeenCalledWith('dev-2', ['sessions']);
   });
 
-  it('unsubscribe 失败恢复引用:relay 退订失败后引用仍在,后续 unsubscribe 重试转发(防推送泄漏)', async () => {
+  it('unsubscribe 失败不残留 phantom ref：仍允许后续重试转发，但不再被重连重放复活', async () => {
     const deps = makeDeps({
       unsubscribe: vi
         .fn()
@@ -1968,17 +1999,19 @@ describe('device-link controller handlers', () => {
         .mockResolvedValue({ ok: true, result: { ok: true } }),
     });
     await handleSubscribe(deps, 'dev-2', ['sessions'], 1);
-    // 第一次:relay 退订超时 → 抛错,但引用被恢复(不能默默丢掉退订意图)
+    // 第一次:relay 退订超时 → 抛错，同时本地引用降 0（避免重连时被 replayScheduler 反复复活）
     await expect(handleUnsubscribe(deps, 'dev-2', ['sessions'], 1)).rejects.toThrowError(
       /\[DEVICE_LINK_TIMEOUT\]/,
     );
     expect(deps.unsubscribe).toHaveBeenCalledTimes(1);
-    // 第二次(重试):引用还在 → 再次向 relay 转发并成功
+    expect(refcountTesting.refCount('dev-2', 'sessions')).toBe(0);
+    expect(refcountTesting.snapshotSubscriptions('dev-2')).toEqual([]);
+    // 第二次(重试):recordUnsubscribe 对未登记 topic 幂等返回降零 → 仍向 relay 转发并成功
     await expect(handleUnsubscribe(deps, 'dev-2', ['sessions'], 1)).resolves.toEqual({ ok: true });
     expect(deps.unsubscribe).toHaveBeenCalledTimes(2);
   });
 
-  it('unsubscribe 本地背压时恢复引用，避免未发送的退订意图丢失', async () => {
+  it('unsubscribe 本地背压时不残留 phantom ref，且后续重试照常转发', async () => {
     const deps = makeDeps({
       unsubscribe: vi
         .fn()
@@ -1989,6 +2022,7 @@ describe('device-link controller handlers', () => {
     await expect(handleUnsubscribe(deps, 'dev-2', ['sessions'], 1)).rejects.toThrowError(
       /\[DEVICE_LINK_BUSY\]/,
     );
+    expect(refcountTesting.refCount('dev-2', 'sessions')).toBe(0);
     await expect(handleUnsubscribe(deps, 'dev-2', ['sessions'], 1)).resolves.toEqual({ ok: true });
     expect(deps.unsubscribe).toHaveBeenCalledTimes(2);
   });
@@ -2049,8 +2083,9 @@ describe('device-link controller handlers', () => {
     expect(deps.unsubscribe).toHaveBeenCalledWith('dev-2', ['sessions']); // 看得到 ref → 真转发退订
     resolveSub({ ok: true, result: { ok: true } });
     await subPromise;
-    // 关键:无残留 phantom ref(否则后续真实订阅者的 unsubscribe 不转发 → 推送泄漏)。
+    // 关键:无残留 phantom ref，且晚到的 subscribe 成功后再补发一次 best-effort 退订清理被控端残留。
     expect(refcountTesting.refCount('dev-2', 'sessions')).toBe(0);
+    expect(deps.unsubscribe).toHaveBeenCalledTimes(2);
   });
 
   // #8979 r4523117284 / unit: renderer ACK reuse depends on Main retaining the
@@ -2153,7 +2188,7 @@ describe('device-link revoke / restore handlers', () => {
 describe('device-link settings normalize', () => {
   it('非法输入回落默认值,布尔严格校验', () => {
     expect(settingsTesting.normalize(null)).toEqual({
-      agentNetEnabled: false,
+      agentNetEnabled: true,
       agentNetOnlyEncrypted: false,
       remoteDesktopEnabled: false,
       remoteControlEnabled: false,
@@ -2163,6 +2198,16 @@ describe('device-link settings normalize', () => {
       lastKnownDeviceNames: {},
     });
     expect(settingsTesting.normalize({})).toEqual({
+      agentNetEnabled: true,
+      agentNetOnlyEncrypted: false,
+      remoteDesktopEnabled: false,
+      remoteControlEnabled: false,
+      keepAwake: false,
+      revokedControllers: [],
+      disabledControlDeviceIds: [],
+      lastKnownDeviceNames: {},
+    });
+    expect(settingsTesting.normalize({ agentNetEnabled: false })).toEqual({
       agentNetEnabled: false,
       agentNetOnlyEncrypted: false,
       remoteDesktopEnabled: false,
@@ -2173,7 +2218,7 @@ describe('device-link settings normalize', () => {
       lastKnownDeviceNames: {},
     });
     expect(settingsTesting.normalize({ remoteControlEnabled: 'true' })).toEqual({
-      agentNetEnabled: false,
+      agentNetEnabled: true,
       agentNetOnlyEncrypted: false,
       remoteDesktopEnabled: false,
       remoteControlEnabled: false,
@@ -2183,7 +2228,7 @@ describe('device-link settings normalize', () => {
       lastKnownDeviceNames: {},
     });
     expect(settingsTesting.normalize({ remoteControlEnabled: true })).toEqual({
-      agentNetEnabled: false,
+      agentNetEnabled: true,
       agentNetOnlyEncrypted: false,
       remoteDesktopEnabled: false,
       remoteControlEnabled: true,
@@ -2200,7 +2245,7 @@ describe('device-link settings normalize', () => {
         disabledControlDeviceIds: [' dev-1 ', 'dev-1', '', 42, 'dev-2'],
       }),
     ).toEqual({
-      agentNetEnabled: false,
+      agentNetEnabled: true,
       agentNetOnlyEncrypted: false,
       remoteDesktopEnabled: false,
       remoteControlEnabled: false,
@@ -2222,7 +2267,7 @@ describe('device-link settings normalize', () => {
         },
       }),
     ).toEqual({
-      agentNetEnabled: false,
+      agentNetEnabled: true,
       agentNetOnlyEncrypted: false,
       remoteDesktopEnabled: false,
       remoteControlEnabled: false,

@@ -120,6 +120,7 @@ vi.mock('../index', () => ({
   isDeviceDataPathAvailable: () => false,
   isPeerControlAvailable: () => true,
   getPeerControlState: () => ({ online: true, available: true, disabled: false }),
+  captureRemoteControlTargetAccess: () => () => {},
   isPresenceFreshAfterRequest: () => false,
   forgetPeerControlState: () => {},
   getDirectDataDeviceIds: () => [],
@@ -183,6 +184,7 @@ vi.mock('../subscriptionRefcount', () => ({
   recordSubscribe: vi.fn(),
   recordUnsubscribe: vi.fn(() => []),
   recordWindowGone: vi.fn(() => []),
+  snapshotSubscriptions: vi.fn(() => []),
   resetDevice: vi.fn(),
   resetAll: vi.fn(),
 }));

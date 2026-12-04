@@ -104,12 +104,14 @@ export class DesktopCaptureWindow {
 
   registered(event: IpcMainInvokeEvent): void {
     this.assertSender(event);
+    this.takePendingReady()?.resolve();
+  }
+
+  private takePendingReady() {
     const pending = this.ready;
     this.ready = null;
-    if (pending) {
-      clearTimeout(pending.timer);
-      pending.resolve();
-    }
+    if (pending) clearTimeout(pending.timer);
+    return pending;
   }
 
   private getSession(): Session {
@@ -197,6 +199,9 @@ export class DesktopCaptureWindow {
 
   async start(): Promise<void> {
     this.dispose();
+    const fileTransfer = this.mode === 'files';
+    const startedAt = performance.now();
+    if (fileTransfer) windowLog.info('file transfer window starting', { stage: 'create-window' });
     const win = new BrowserWindow({
       show: false,
       focusable: false,
@@ -239,8 +244,19 @@ export class DesktopCaptureWindow {
       // on every interface, which this policy would narrow to one.
       win.webContents.setWebRTCIPHandlingPolicy('default_public_and_private_interfaces');
     }
-    const failed = () => {
+    const id = win.id;
+    let stage: 'load-page' | 'register-renderer' = 'load-page';
+    // Use only local window IDs, fixed labels and monotonic timings. Electron's
+    // raw load and preload failures can contain URLs or local filenames.
+    const progress = () => ({ id, stage, elapsedMs: Math.round(performance.now() - startedAt) });
+    const failed = (reason: 'timeout' | 'load-error' | 'navigation' | 'redirect' | 'renderer-gone' | 'destroyed') => {
       if (this.window !== win) return;
+      if (fileTransfer && this.ready) {
+        windowLog.warn('file transfer window startup failed', { ...progress(), reason });
+        if (reason === 'timeout') {
+          this.takePendingReady()?.reject(new Error(`FILE_PEER_WINDOW_READY_TIMEOUT stage=${stage}`));
+        }
+      }
       this.dispose();
       this.failed();
     };
@@ -248,30 +264,44 @@ export class DesktopCaptureWindow {
     win.webContents.on('will-attach-webview', (event) => event.preventDefault());
     win.webContents.on('will-navigate', (event) => {
       event.preventDefault();
-      failed();
+      failed('navigation');
     });
     win.webContents.on('will-redirect', (event) => {
       event.preventDefault();
-      failed();
+      failed('redirect');
     });
-    win.webContents.on('render-process-gone', failed);
-    win.webContents.on('destroyed', failed);
+    win.webContents.on('render-process-gone', () => failed('renderer-gone'));
+    win.webContents.on('destroyed', () => failed('destroyed'));
+    if (fileTransfer) {
+      win.webContents.once('did-finish-load', () => {
+        if (this.window !== win) return;
+        windowLog.info('file transfer window page loaded', progress());
+        stage = 'register-renderer';
+      });
+      win.webContents.once('preload-error', () => {
+        if (this.window === win && this.ready) windowLog.warn('file transfer window preload failed', progress());
+      });
+    }
     await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(failed, REMOTE_DESKTOP_OFFER_BUDGET.captureReadyMs);
-      this.ready = { resolve, reject, timer };
-      void win.loadURL(this.url).catch(failed);
+      const timer = setTimeout(() => failed('timeout'), REMOTE_DESKTOP_OFFER_BUDGET.captureReadyMs);
+      this.ready = {
+        resolve: () => {
+          if (fileTransfer) windowLog.info('file transfer window ready', { ...progress(), stage: 'register-renderer' });
+          resolve();
+        },
+        reject,
+        timer,
+      };
+      if (fileTransfer) windowLog.info('file transfer window loading', progress());
+      void win.loadURL(this.url).catch(() => failed('load-error'));
     });
   }
 
   dispose(finishDataTraffic?: (contents: Electron.WebContents, destroy: () => void) => void): void {
     const win = this.window;
     this.window = null; // Detach before destruction callbacks; never stop a replacement owner.
-    const pending = this.ready;
-    this.ready = null;
-    if (pending) {
-      clearTimeout(pending.timer);
-      pending.reject(new Error('DESKTOP_VIDEO_STOPPED'));
-    }
+    const pending = this.takePendingReady();
+    pending?.reject(new Error('DESKTOP_VIDEO_STOPPED'));
     if (!win || win.isDestroyed()) return;
     const destroy = () => { if (!win.isDestroyed()) win.destroy(); };
     if (finishDataTraffic && !pending && (this.mode === 'files' || this.mode === 'direct')) {

@@ -62,7 +62,7 @@ const { stopAgentTaskForMock, reportStopFailureMock, canManageMock } = vi.hoiste
   reportStopFailureMock: vi.fn(),
 }));
 vi.mock('@/lib/makerTransport', () => ({
-  isRemoteSessionSticky: () => false,
+  isRemoteSessionSticky: (sessionId: string) => sessionId === 'remote-session',
   getWorkflowProgressFor: getWorkflowProgressForMock,
   readBackgroundTaskOutputTailFor: vi.fn().mockResolvedValue({ ok: false, reason: 'unavailable' }),
 }));
@@ -420,6 +420,7 @@ describe('AgentTaskCard', () => {
     });
     expect(stopAgentTaskForMock).toHaveBeenCalledWith('remote-session', 'bash-remote');
     expect(reportStopFailureMock).toHaveBeenCalledWith(failure, expect.any(Function));
+    expect(btn!.disabled).toBe(false);
   });
 
   it.each(['cc', 'codex'] as const)(
@@ -535,7 +536,7 @@ describe('AgentTaskCard', () => {
   it.each([
     ['claude-code', 'Agent'],
     ['codex', 'collab:spawnAgent'],
-  ] as const)('keeps %s Subagent cards inline without a sidebar jump', (provider, toolName) => {
+  ] as const)('keeps inline details and opens the supported %s run', (provider, toolName) => {
     openSubagentsTabMock.mockClear();
     const { container } = render(
       withPanelHost(
@@ -557,7 +558,13 @@ describe('AgentTaskCard', () => {
         }),
       ),
     );
-    expect(container.querySelector('[data-agent-task-open-subagents="true"]')).toBeNull();
+    const detailButton = container.querySelector<HTMLButtonElement>('[data-agent-task-open-subagents="true"]');
+    expect(detailButton).toBeTruthy();
+    act(() => detailButton!.click());
+    expect(openSubagentsTabMock).toHaveBeenCalledWith(`session-${provider}`, {
+      focusRunId: `${provider}-task`, focusProvider: provider,
+    });
+    openSubagentsTabMock.mockClear();
     const inlineToggle = container.querySelector<HTMLButtonElement>('button[aria-expanded]');
     expect(inlineToggle).not.toBeNull();
     act(() => inlineToggle!.click());

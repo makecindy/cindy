@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserWindow } from 'electron';
 import { isValidPluginResourceId } from '@cindy/plugin-protocol';
 
-import { handleIncomingDeepLink, openMainWindowRemoteControlSettings, openMainWindowSession, setDeepLinkMainWindow, takePendingDeepLink } from '../../main/deepLink';
+import { handleIncomingDeepLink, openMainWindowPluginEngineSettings, openMainWindowRemoteControlSettings, openMainWindowSession, setDeepLinkMainWindow, takePendingDeepLink } from '../../main/deepLink';
 
 vi.mock('electron', () => ({ app: { focus: vi.fn() }, BrowserWindow: class {} }));
 vi.mock('../../main/logger', () => ({ createLogger: () => ({ info: vi.fn(), warn: vi.fn(), debug: vi.fn() }) }));
@@ -181,4 +181,45 @@ it('delivers device-bound settings through the live bridge and cold-start buffer
   setDeepLinkMainWindow(null);
   handleIncomingDeepLink(href, 'argv');
   expect(takePendingDeepLink()).toEqual(expected);
+});
+
+// Unit regression: clicking "Manage in Model Providers" in a plugin's settings page
+// (POST /harnesses/open-settings) returned 200 OK from main, but preload's onDeepLinkNavigate
+// allowlist had no plugin-engine-settings branch and silently dropped the payload.
+// Minimal failure input: openMainWindowPluginEngineSettings('_root__cindy-antigravity-acp:agy')
+// on a loaded main window through the real production preload bridge; also checks legacy root
+// and namespaced instance keys plus rejection of malformed keys and stripping of extra fields.
+it('delivers plugin-engine-settings through the live preload bridge and rejects malformed keys', () => {
+  const { received, deliver } = connect();
+  const validKeys = [
+    '_root__cindy-antigravity-acp:agy',
+    'cindy-antigravity-acp:agy',
+    '_ns__local__cindy-antigravity-acp:agy',
+    '_ns__xd__my-engine:harness-1',
+    '_ns__a__foo:bar',
+  ];
+  for (const engineKey of validKeys) {
+    expect(openMainWindowPluginEngineSettings(engineKey)).toBe(true);
+  }
+  deliver({ type: 'plugin-engine-settings', engineKey: '_root__cindy-antigravity-acp:agy', extra: 'drop-me' });
+  for (const engineKey of [
+    undefined,
+    null,
+    42,
+    '',
+    'cindy-antigravity-acp',
+    ':agy',
+    '_root__cindy-antigravity-acp:',
+    '_root__cindy-antigravity-acp:1bad',
+    '../escape:agy',
+    '_root__cindy-antigravity-acp:agy?tab=general',
+    '_ns__bad_ns__plugin:agy',
+    '_root__cindy-antigravity-acp:agy:extra',
+  ]) {
+    deliver({ type: 'plugin-engine-settings', engineKey });
+  }
+  expect(received).toEqual([
+    ...validKeys.map((engineKey) => ({ type: 'plugin-engine-settings', engineKey })),
+    { type: 'plugin-engine-settings', engineKey: '_root__cindy-antigravity-acp:agy' },
+  ]);
 });

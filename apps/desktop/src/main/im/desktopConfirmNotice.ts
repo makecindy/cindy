@@ -17,7 +17,7 @@
  */
 
 import type { GhostGrantLane } from '../cindy-brain/ghostGrantConfirmBridge';
-import { imText } from './shared/imText';
+import { imText } from './shared/imText.desktop';
 
 const K = 'imBot.text.shared.desktopConfirm';
 

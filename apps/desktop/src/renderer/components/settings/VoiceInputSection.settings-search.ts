@@ -17,6 +17,73 @@ export const voiceInputSettings = defineSettings({
     titleKey: TAB_LABEL_KEY['voice-input'],
     sectionKey: 'settings.sections.voiceInput',
   },
+  conversationMode: {
+    id: 'settings.voiceInput.conversation.mode.label',
+    fallbackTargetId: 'settings-panel-voice-input',
+    tab: 'voice-input',
+    targetId: 'settings-search-voice-conversation-mode',
+    titleKey: 'settings.voiceInput.conversation.mode.label',
+    sectionKey: 'settings.tabs.voiceInput',
+    descriptionKey: 'settings.voiceInput.conversation.mode.hint',
+    options: [
+      { value: 'realtime', labelKey: 'settings.voiceInput.conversation.mode.realtime' },
+      { value: 'speech', labelKey: 'settings.voiceInput.conversation.mode.speech' },
+    ],
+  },
+  conversationRealtimeModel: {
+    id: 'settings.voiceInput.conversation.realtimeModel.label',
+    fallbackTargetId: 'settings-panel-voice-input',
+    tab: 'voice-input',
+    targetId: 'settings-search-voice-conversation-realtime-model',
+    titleKey: 'settings.voiceInput.conversation.realtimeModel.label',
+    sectionKey: 'settings.tabs.voiceInput',
+    descriptionKey: 'settings.voiceInput.conversation.realtimeModel.hint',
+  },
+  conversationSpeechModel: {
+    id: 'settings.voiceInput.conversation.speechModel.label',
+    fallbackTargetId: 'settings-panel-voice-input',
+    tab: 'voice-input',
+    targetId: 'settings-search-voice-conversation-speech-model',
+    titleKey: 'settings.voiceInput.conversation.speechModel.label',
+    sectionKey: 'settings.tabs.voiceInput',
+    descriptionKey: 'settings.voiceInput.conversation.speechModel.hint',
+  },
+  conversationVoice: {
+    id: 'settings.voiceInput.conversation.voice.label',
+    fallbackTargetId: 'settings-panel-voice-input',
+    tab: 'voice-input',
+    targetId: 'settings-search-voice-conversation-voice',
+    titleKey: 'settings.voiceInput.conversation.voice.label',
+    sectionKey: 'settings.tabs.voiceInput',
+    descriptionKey: 'settings.voiceInput.conversation.voice.hint',
+  },
+  conversationSentencePlayback: {
+    id: 'settings.voiceInput.conversation.sentencePlayback.label',
+    fallbackTargetId: 'settings-panel-voice-input',
+    tab: 'voice-input',
+    targetId: 'settings-search-voice-conversation-sentence-playback',
+    titleKey: 'bots.voiceMode.sentencePlayback',
+    sectionKey: 'settings.tabs.voiceInput',
+    descriptionKey: 'bots.voiceMode.sentencePlaybackHint',
+  },
+  conversationOpeningGreeting: {
+    id: 'settings.voiceInput.conversation.openingGreeting.label',
+    fallbackTargetId: 'settings-panel-voice-input',
+    tab: 'voice-input',
+    targetId: 'settings-search-voice-conversation-opening-greeting',
+    titleKey: 'settings.voiceInput.conversation.openingGreeting.label',
+    sectionKey: 'settings.tabs.voiceInput',
+    descriptionKey: 'settings.voiceInput.conversation.openingGreeting.hint',
+  },
+  conversationByok: {
+    id: 'settings.voiceInput.conversation.byok.label',
+    fallbackTargetId: 'settings-panel-voice-input',
+    tab: 'voice-input',
+    targetId: 'settings-search-voice-conversation-byok',
+    titleKey: 'settings.voiceInput.conversation.byok.label',
+    sectionKey: 'settings.tabs.voiceInput',
+    descriptionKey: 'bots.voiceMode.realtime.byokHint',
+  },
   languageLabel: {
     id: 'settings.voiceInput.language.label',
     fallbackTargetId: 'settings-panel-voice-input',
@@ -65,14 +132,16 @@ export const voiceInputSettings = defineSettings({
     descriptionKey: 'settings.voiceInput.refinement.instructions.hint',
   },
   refinementDictionaryLabel: {
-    isVisible: ({ voiceRefinementEnabled }) => voiceRefinementEnabled === true,
     id: 'settings.voiceInput.refinement.dictionary.label',
-    fallbackTargetId: 'settings-search-settings-voiceInput-refinement-enabled-label',
+    fallbackTargetId: 'settings-panel-voice-input',
     tab: 'voice-input',
     targetId: 'settings-search-settings-voiceInput-refinement-dictionary-label',
     titleKey: 'settings.voiceInput.refinement.dictionary.label',
     sectionKey: 'settings.tabs.voiceInput',
     descriptionKey: 'settings.voiceInput.refinement.dictionary.hint',
+    keywordKeys: [
+      'settings.voiceInput.refinement.dictionary.candidates.hint',
+    ],
   },
   muteSystemAudioLabel: {
     id: 'settings.voiceInput.muteSystemAudio.label',
@@ -82,7 +151,7 @@ export const voiceInputSettings = defineSettings({
     titleKey: 'settings.voiceInput.muteSystemAudio.label',
     sectionKey: 'settings.tabs.voiceInput',
     descriptionKey: 'settings.voiceInput.muteSystemAudio.hint',
-    isVisible: ({ platform }) => platform === 'darwin' || platform === 'win32',
+    isVisible: ({ platform }) => platform === 'darwin' || platform === 'win32' || platform === 'linux',
   },
   interactionSoundLabel: {
     id: 'settings.voiceInput.interactionSound.label',
@@ -100,6 +169,11 @@ export const voiceInputSettings = defineSettings({
     targetId: 'settings-search-settings-voiceInput-history-label',
     titleKey: 'settings.voiceInput.history.label',
     sectionKey: 'settings.tabs.voiceInput',
+    keywordKeys: [
+      'settings.voiceInput.history.searchAriaLabel',
+      'settings.voiceInput.history.rawLabel',
+      'settings.voiceInput.history.refinedLabel',
+    ],
   },
   sectionsUsageData: {
     id: 'settings.voiceInput.sections.usageData',
@@ -117,6 +191,21 @@ export const voiceInputSettings = defineSettings({
     titleKey: 'settings.voiceInput.fastActivation.label',
     sectionKey: 'settings.tabs.voiceInput',
     descriptionKey: 'settings.voiceInput.fastActivation.hint',
+  },
+  offlineAsrLabel: {
+    id: 'settings.voiceInput.offlineAsr.label',
+    fallbackTargetId: 'settings-panel-voice-input',
+    tab: 'voice-input',
+    targetId: 'settings-search-settings-voiceInput-offlineAsr-label',
+    titleKey: 'settings.voiceInput.offlineAsr.label',
+    sectionKey: 'settings.tabs.voiceInput',
+    descriptionKey: 'settings.voiceInput.offlineAsr.hint',
+    keywordKeys: [
+      'settings.voiceInput.offlineAsr.ariaLabel',
+      'settings.voiceInput.offlineAsr.alwaysLocal.label',
+      'settings.voiceInput.offlineAsr.alwaysLocal.hint',
+      'settings.voiceInput.offlineAsr.alwaysLocal.ariaLabel',
+    ],
   },
   speakerFilterLabel: {
     id: 'settings.voiceInput.speakerFilter.label',
@@ -151,8 +240,10 @@ export const voiceInputSettings = defineSettings({
     titleKey: 'settings.voiceInput.shortcut.label',
     sectionKey: 'settings.tabs.voiceInput',
     descriptionKey: 'settings.voiceInput.shortcut.hint',
-    descriptionKeyForContext: ({ platform }) => platform === 'linux'
-      ? 'settings.voiceInput.shortcut.linuxUnsupported' : undefined,
+    descriptionKeyForContext: ({ platform, voiceGlobalShortcutSupported }) => {
+      const supported = voiceGlobalShortcutSupported ?? (platform !== 'linux');
+      return supported ? undefined : 'settings.voiceInput.shortcut.linuxUnsupported';
+    },
   },
   serviceSource: {
     id: 'voiceInput.serviceSource',

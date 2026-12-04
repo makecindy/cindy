@@ -1,3 +1,4 @@
+import { ReplyFileUnavailable } from '../chatServerReplyAttachments.js';
 import { describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 const f = vi.hoisted(() => ({ fetch: vi.fn(), read: vi.fn(), ingest: vi.fn() }));
@@ -48,6 +49,19 @@ function uploadServer() {
 }
 
 describe('media prepare conflict recovery', () => {
+  // #14954, unit: concurrent upload still seals the valid sibling and propagates permission failures.
+  it('omits an unavailable reply file while preserving valid uploads and permission errors', async () => {
+    const t = uploadServer();
+    const omitted = vi.fn();
+    const missing = { ...t.file, omitIfUnavailable: true, readBytes: async () => { throw new ReplyFileUnavailable(); } };
+    const upload = () => t.media().upload('room', 'reply', [missing, t.file], 'actor', undefined, omitted);
+    expect(await upload()).toEqual([{ type: 'media', mediaId: 'file-0', caption: t.file.name }]);
+    expect(omitted).toHaveBeenCalledOnce();
+    missing.readBytes = async () => { throw Object.assign(new Error('permission denied'), { code: 'EACCES' }); };
+    await expect(upload()).rejects.toMatchObject({ code: 'EACCES' });
+    expect(omitted).toHaveBeenCalledOnce();
+  });
+
   // #7401 / unit: the signed PUT uses a separate HTTP client from prepare and seal.
   // A 503 with Retry-After must carry its deadline to the caller and skip sealing.
   it.each([429, 503])('preserves a signed PUT retry deadline on %s', async status => {
@@ -473,6 +487,18 @@ describe('chat private media', () => {
     await expect(createChatMedia(api, () => true, 'https://chat.example.test').download('room', 'gone')).rejects.toMatchObject({ message: 'MEDIA_DOWNLOAD_FAILED', status: 404 });
     f.fetch.mockResolvedValueOnce(new Response('', { status: 503 }));
     await expect(createChatMedia(api, () => true, 'https://chat.example.test').download('room', 'later')).rejects.toMatchObject({ message: 'MEDIA_DOWNLOAD_FAILED', status: 503 });
+  });
+
+  it('retries signed media download once on a transient socket reset', async () => {
+    const api = vi.fn(async () => ({ name: 'p.png', type: 'image/png', size: 3, url: 'https://download.example.test/signed' })) as unknown as ChatApi;
+    f.fetch.mockReset()
+      .mockRejectedValueOnce(new Error('net::ERR_CONNECTION_RESET'))
+      .mockResolvedValueOnce(new Response('png'));
+    f.ingest.mockResolvedValueOnce({ url: 'cindy-media://recovered', mimeType: 'image/png' });
+    const result = await createChatMedia(api, () => true, 'https://chat.example.test').download('room', 'flaky');
+    expect(result).toMatchObject({ id: 'flaky', category: 'image', url: 'cindy-media://recovered' });
+    expect(f.fetch).toHaveBeenCalledTimes(2);
+    expect(api).toHaveBeenCalledTimes(1);
   });
 
   it('uploads a send\'s files three at a time and keeps their order', async () => {

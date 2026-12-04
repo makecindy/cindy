@@ -58,7 +58,7 @@ function makeHost(
     directGuestExecution?: Parameters<typeof createRemoteAgentHost>[0]['directGuestExecution'];
     forkHosted?: Parameters<typeof createRemoteAgentHost>[0]['forkHosted'];
     purge?: (ids: readonly string[], nativeIds: readonly string[]) => Promise<void>;
-    events?: AgentEvent[];
+    events?: AgentEvent[] | (() => AsyncIterable<AgentEvent>);
     recordGuestUsage?: Parameters<typeof createRemoteAgentHost>[0]['recordGuestUsage'];
     recordOwnerUsage?: Parameters<typeof createRemoteAgentHost>[0]['recordOwnerUsage'];
     /** 任务开始时的账号是否仍是当前账号(缺省一直是)。 */
@@ -105,6 +105,7 @@ function makeHost(
         },
         // 先吐出预置事件，之后一直挂起：任务保持运行，直到测试结束它。
         events: () => {
+          if (typeof options.events === 'function') return options.events();
           const queued = [...(options.events ?? [])];
           return {
             [Symbol.asyncIterator]: (): AsyncIterator<AgentEvent> => ({
@@ -444,6 +445,57 @@ describe('guest shadow workspace', () => {
       expect(accept).toHaveBeenCalledWith(GUEST, 'standby-task');
       expect(started[0].input.guest).toBe(true);
     } finally { host.dispose(); }
+  });
+
+  // Unit (provider-sharing-direct-execution / decoded open sessionId):
+  // Open wire requests carry sessionId inside request.payload rather than top level,
+  // so runHost must invoke prepareDelegatedOpen with the decoded sessionId before
+  // sessionAllowed, tolerate prepare errors for already-authorized direct tasks,
+  // and skip relayed opens. Minimal failing input: open with payload.json.sessionId.
+  it('passes decoded open sessionId to prepareDelegatedOpen before sessionAllowed and skips relayed opens', async () => {
+    const started: Started[] = [];
+    const leases = new Set(['direct-task']);
+    const events: string[] = [];
+    const prepareDelegatedOpen = vi.fn(async (controller: string, sessionId: string) => {
+      events.push(`prepare:${controller}:${sessionId}`);
+      if (sessionId === 'direct-task') throw new Error('HTTP_404');
+      if (sessionId === 'standby-task-2') leases.add(sessionId);
+    });
+    const sessionAllowed = vi.fn((controller: string, sessionId: string) => {
+      events.push(`allow:${controller}:${sessionId}`);
+      return leases.has(sessionId);
+    });
+    const host = makeHost(started, {
+      directGuestExecution: {
+        ownerScope: () => 'fake-owner',
+        prepareDelegatedOpen,
+        sessionAllowed,
+        sessionDelegated: () => true,
+        allocate: async () => null, status: () => {}, release: async () => {},
+        switch: async () => ({}), usage: async () => {}, delegate: async () => true, forget: () => true,
+      },
+    });
+    try {
+      await host.handle(GUEST, { op: 'open', runId: RUN_1, agentKind: 'claude-code', payload: { json: openPayload('direct-task') } });
+      await waitForStarted(host, GUEST, RUN_1);
+      await host.handle(GUEST, { op: 'open', runId: RUN_2, agentKind: 'claude-code', payload: { json: openPayload('standby-task-2') } });
+      await waitForStarted(host, GUEST, RUN_2);
+      await host.handle(GUEST, {
+        op: 'open', runId: '55555555-5555-4555-8555-555555555555', agentKind: 'claude-code',
+        payload: { json: { ...openPayload('relayed-task'), relay: 'a'.repeat(32) } },
+      });
+      await waitForStarted(host, GUEST, '55555555-5555-4555-8555-555555555555');
+
+      expect(prepareDelegatedOpen.mock.calls).toEqual([
+        [GUEST, 'direct-task'],
+        [GUEST, 'standby-task-2'],
+      ]);
+      expect(events.indexOf(`prepare:${GUEST}:direct-task`)).toBeGreaterThanOrEqual(0);
+      expect(events.indexOf(`prepare:${GUEST}:direct-task`)).toBeLessThan(events.indexOf(`allow:${GUEST}:direct-task`));
+      expect(events.indexOf(`prepare:${GUEST}:standby-task-2`)).toBeGreaterThanOrEqual(0);
+      expect(events.indexOf(`prepare:${GUEST}:standby-task-2`)).toBeLessThan(events.indexOf(`allow:${GUEST}:standby-task-2`));
+      expect(started).toHaveLength(3);
+    } finally { await host.dispose(); }
   });
 
   it('writes only allowlisted, sanitized files for a guest', async () => {
@@ -1006,6 +1058,59 @@ describe('guest provider access and usage', () => {
     }
   });
 
+  // #6777, unit: poll the real run log. A retry of the cursor and a second done for
+  // the same send must not recompute the guest estimate or publish it on an owner run.
+  it.each([[GUEST, false], [GUEST, true], [OWNER, false]] as const)(
+    'publishes one optional Codex estimate on the guest terminal (%s, stopped=%s)', async (controller, stopped) => {
+    const usage = { promptTokens: 10 };
+    const finalData = { usage, raw: { id: 'final-turn' } };
+    const preceding = { usage, raw: { id: 'pre-interaction' } };
+    const done: AgentEvent = { type: 'done', source: 'codex', data: { ...finalData, sharedTurnValue: { amount: 999, currency: 'USD' } } };
+    const estimateTurn = vi.fn(() => ({ amount: 0.12, currency: 'CNY' as const }));
+    let releaseDone!: () => void;
+    const doneGate = new Promise<void>(resolve => { releaseDone = resolve; });
+    const tunnel = vi.spyOn(runTunnel, 'createRunTunnel').mockResolvedValue({
+      url: 'http://127.0.0.1:1', token: 'invalid-fixture', sendWs() {}, closeWs() {},
+      linkActivity: () => new TunnelLinkActivity().snapshot(), mcpHandshakes: () => ({}), async close() {},
+    });
+    const host = makeHost([], {
+      events: async function* () {
+        yield { type: 'text', source: 'codex', data: { text: 'ok' } };
+        const boundary = { ...done, turnContinuationId: 1, data: preceding };
+        yield boundary;
+        yield boundary;
+        await doneGate;
+        yield done;
+        yield done;
+        // The fixture models a persistent engine after the turn finishes.
+        await new Promise<void>(() => {});
+      },
+      bindGuestProviderRoute: async () => ({ routeToken: 'bound', modelIds: ['gpt'], release() {}, estimateTurn }),
+    });
+    try {
+      await host.handle(controller, { op: 'open', runId: RUN_1, agentKind: 'codex',
+        payload: { json: openPayload('value-test', { options: { model: 'gpt' } }) } });
+      await waitForStarted(host, controller, RUN_1);
+      if (stopped) {
+        await host.handle(controller, { op: 'call', runId: RUN_1, callId: CALL_1, method: 'abort', payload: { json: [] } });
+        await vi.waitFor(async () => {
+          const poll = await host.handle(controller, { op: 'poll', runs: [{ runId: RUN_1, cursor: 0 }], waitMs: 0 }) as { runs: { data?: string }[] };
+          expect(Buffer.from(poll.runs[0]?.data ?? '', 'base64').toString()).toContain(`"callId":"${CALL_1}","ok":true`);
+        });
+      }
+      releaseDone();
+      const read = async () => {
+        const poll = await host.handle(controller, { op: 'poll', runs: [{ runId: RUN_1, cursor: 0 }], waitMs: 0 }) as {runs: {data?: string}[]};
+        return Buffer.from(poll.runs[0]?.data ?? '', 'base64').toString('utf8').trim().split('\n').filter(Boolean)
+          .map(line => JSON.parse(line)).filter(item => item.t === 'event' && item.event.type === 'done').map(item => item.event.data);
+      };
+      await vi.waitFor(async () => expect(await read()).toHaveLength(4), { timeout: 10_000 });
+      const extra = controller === GUEST ? { sharedTurnValue: { amount: 0.12, currency: 'CNY' } } : {};
+      expect(await read()).toEqual([{ ...preceding, ...extra }, preceding, { ...finalData, ...extra }, finalData]);
+      expect(estimateTurn).toHaveBeenCalledTimes(controller === GUEST ? 2 : 0);
+    } finally { releaseDone(); host.dispose(); tunnel.mockRestore(); }
+  });
+
   it('meters guest turns into the guest ledger and same-account turns into the owner ledger', async () => {
     const done = {
       type: 'done',
@@ -1189,7 +1294,7 @@ describe('#6479 bounded resume projection', () => {
         return {
           url: 'http://127.0.0.1:1', token: '6479-invalid-fixture-token',
           sendWs() { throw new Error('Unexpected network path in #6479 regression'); },
-          closeWs() {}, linkActivity: () => activity.snapshot(), async close() {},
+          closeWs() {}, linkActivity: () => activity.snapshot(), mcpHandshakes: () => ({}), async close() {},
         };
       });
       const source = (platform === 'win32' ? path.win32 : path.posix).join(workingDir, 'note.md');

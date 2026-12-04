@@ -13,6 +13,10 @@
  *   2. 其它 IO 错误仍保留原有 "failed to read identityFile" 包装。
  */
 
+import { promises as fs } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { utils } from 'ssh2';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -20,12 +24,16 @@ import {
   resolveAuth,
   SSH_CONFIG_AUTH_UNSUPPORTED_CODE,
 } from '../credentials.js';
+import { generateOpenSshEd25519KeyPair } from '../keyPair.js';
 import {
   previewAgentEndpoint,
   resolveAgentEndpoint,
   SSH_AGENT_UNAVAILABLE_CODE,
+  resolveIdentityFingerprints,
 } from '../sshAuthentication.js';
 import type { HostConfig } from '../types.js';
+const TEST_PUBLIC_KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPFqmiBYVCrZsGBJy/djBu4yIr1lYkTuOXI0A9vPN/lD cindy-test\n';
+const TEST_PUBLIC_KEY_2 = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIkv84ni34F924G7htx9qVI7CcGG5xYDJQoabgKUbMiv cindy-test-2\n';
 
 function keyHost(over: Partial<HostConfig> & Pick<HostConfig, 'identityFile'>): HostConfig {
   return {
@@ -85,6 +93,43 @@ describe('resolveAuth key-mode identityFile handling', () => {
     await expect(resolveAuth(host)).rejects.toMatchObject({
       code: SSH_CONFIG_AUTH_UNSUPPORTED_CODE,
     });
+  });
+
+  // SSH access to the person's own devices (decision 7): the dedicated key Cindy generates is an unencrypted
+  // OpenSSH ed25519 key whose public half is the canonical one-line key the device enrolls; resolveAuth reads it
+  // as direct key auth and ssh2 parses it back to the same public key. Unit tier (scratch file).
+  // ssh2 drops a leading zero byte of about one ed25519 key in 256 (found 2026-11-28: 17 of 5000 generated keys
+  // were `AAAAC3NzaC1lZDI1NTE5AAAAH…=`, a 31-byte key), which the device's enrollment and OpenSSH reject.
+  it('generates again when ssh2 returns a shortened ed25519 key', async () => {
+    const shortened = { public: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAH5cDVzorRC1b4Aih8nOS1HCvhqkWzQ8jZa4X6nbuQpQ= c', private: 'short' };
+    const good = await generateOpenSshEd25519KeyPair('c');
+    const calls: string[] = [];
+    const pair = await generateOpenSshEd25519KeyPair('c', async (comment) => {
+      calls.push(comment);
+      return calls.length === 1 ? shortened : { public: `${good.publicKey} c`, private: good.privateKey };
+    });
+    expect(calls).toHaveLength(2);
+    expect(pair).toEqual(good);
+    await expect(generateOpenSshEd25519KeyPair('c', async () => shortened)).rejects.toThrow('canonical ssh-ed25519');
+  });
+
+  it('reads a generated dedicated ed25519 key as direct key auth', async () => {
+    const pair = await generateOpenSshEd25519KeyPair('cindy-device-key');
+    const header = '-----BEGIN OPENSSH ' + 'PRIVATE KEY-----\n';
+    expect(pair.privateKey.startsWith(header)).toBe(true);
+    expect(pair.publicKey).toMatch(/^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}$/);
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-dedicated-key-'));
+    try {
+      const identityFile = path.join(dir, 'id_ed25519');
+      await fs.writeFile(identityFile, pair.privateKey, { mode: 0o600 });
+      const auth = await resolveAuth(keyHost({ identityFile }));
+      const parsed = utils.parseKey(auth.privateKey!);
+      if (parsed instanceof Error) throw parsed;
+      expect(`${parsed.type} ${parsed.getPublicSSH().toString('base64')}`).toBe(pair.publicKey);
+      expect(parsed.isPrivateKey()).toBe(true);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -156,10 +201,55 @@ describe('resolveAuth OpenSSH agent metadata', () => {
           ? '\\\\.\\pipe\\openssh-ssh-agent'
           : '/tmp/cindy-test-agent.sock',
         label: 'ssh-agent',
+        // #4201: an unfiltered agent pins nothing, so the failure hint must not
+        // name the external IdentityFile entries that never reached the agent.
+        pinnedIdentityFiles: [],
       });
     } finally {
       if (previous === undefined) delete process.env.SSH_AUTH_SOCK;
       else process.env.SSH_AUTH_SOCK = previous;
+    }
+  });
+
+  it('pins only the configured identity files whose public key is in the fingerprint set (#4201)', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-pin-'));
+    const previous = process.env.SSH_AUTH_SOCK;
+    process.env.SSH_AUTH_SOCK = '/tmp/cindy-test-agent.sock';
+    try {
+      const pinned = path.join(dir, 'id_ed25519');
+      const other = path.join(dir, 'id_ecdsa');
+      const missing = path.join(dir, 'id_rsa');
+      await fs.writeFile(`${pinned}.pub`, TEST_PUBLIC_KEY);
+      await fs.writeFile(`${other}.pub`, TEST_PUBLIC_KEY_2);
+      const { fingerprints } = await resolveIdentityFingerprints(pinned);
+      const resolved = await resolveAuth({
+        id: 'lab',
+        hostname: '192.0.2.10',
+        port: 22,
+        user: 'developer',
+        authMethod: 'agent',
+        source: 'ssh-config',
+        managedByCindy: false,
+        sshAuthentication: {
+          identitiesOnly: true,
+          // sshConfig lists every default path, but only `pinned` produced a fingerprint.
+          configuredIdentityFiles: [missing, pinned, other],
+          identityFileDirectiveSeen: false,
+          identityFileNoneSeen: false,
+          allowedAgentFingerprints: fingerprints,
+        },
+      });
+      expect(resolved.label).toBe('ssh-agent[filtered]');
+      expect(resolved.pinnedIdentityFiles).toEqual([pinned]);
+      expect(resolved.readAgentAuthOutcome?.()).toEqual({
+        offeredCount: null,
+        signedCount: 0,
+        signFailureCount: 0,
+      });
+    } finally {
+      if (previous === undefined) delete process.env.SSH_AUTH_SOCK;
+      else process.env.SSH_AUTH_SOCK = previous;
+      await fs.rm(dir, { recursive: true, force: true });
     }
   });
 

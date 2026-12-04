@@ -16,6 +16,8 @@ export interface PiKernelCheck {
 }
 export interface PiKernelState {
   currentVersion: string | null;
+  /** A saved selection can be unusable while the management surface remains recoverable. */
+  error?: 'selection-invalid';
   restartRequired: boolean;
   official: PiKernelCheck;
   upstream: PiKernelCheck;

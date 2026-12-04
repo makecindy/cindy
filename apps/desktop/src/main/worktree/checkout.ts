@@ -1,6 +1,6 @@
 import path from 'node:path';
 import fs from 'node:fs/promises';
-import { createReadStream } from 'node:fs';
+import fsSync, { type BigIntStats } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { gitExec, GitExecError } from './gitExec';
 import { fetchCheckoutSource, withBranchMutation } from './branchSync';
@@ -10,11 +10,21 @@ import type {
   CheckoutResult,
   CheckoutReceipt,
   CheckoutBlock,
+  LinkedWorktreeInfo,
 } from '../../shared/worktreeCheckout';
+import { MANAGED_WORKTREE_DIR_NAMES } from '../../shared/managedWorktreePaths';
 
 export interface CheckoutActivity extends CheckoutSession {
   workDir: string;
   remoteHostId?: string | null;
+}
+export interface CheckoutServiceOptions {
+  /** Timeout for full working-tree Git scans (status, read-tree, ls-files, diff). Default 25s. */
+  scanTimeoutMs?: number;
+  /** Maximum dirty files hashed by content bytes before switching to lstat metadata. Default 256. */
+  fingerprintContentFileLimit?: number;
+  /** Maximum cumulative bytes streamed into the fingerprint hash. Default 16 MiB. */
+  fingerprintContentByteBudget?: number;
 }
 type Receipt = CheckoutReceipt & {
   repo: string;
@@ -23,9 +33,41 @@ type Receipt = CheckoutReceipt & {
   carrySnapshot?: string;
   fingerprint: string;
 };
+const DEFAULT_SCAN_TIMEOUT_MS = 25_000;
+const DEFAULT_FINGERPRINT_CONTENT_FILE_LIMIT = 256;
+const DEFAULT_FINGERPRINT_CONTENT_BYTE_BUDGET = 16 * 1024 * 1024;
+const FINGERPRINT_STAT_CONCURRENCY = 32;
+const LINKED_WORKTREE_DIRTY_MAX_COUNT = 12;
+const LINKED_WORKTREE_DIRTY_CONCURRENCY = 4;
+const LINKED_WORKTREE_DIRTY_TIMEOUT_MS = 1_500;
 const readOpts = { timeoutMs: 5_000, extraEnv: { LC_ALL: 'C', GIT_OPTIONAL_LOCKS: '0' } };
+const linkedDirtyOpts = {
+  timeoutMs: LINKED_WORKTREE_DIRTY_TIMEOUT_MS,
+  extraEnv: { LC_ALL: 'C', GIT_OPTIONAL_LOCKS: '0' },
+};
 const writeOpts = { extraEnv: { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' } };
 const stashPrefix = ' [cindy-checkout-v1:';
+const normalizePathForCompare = (value: string): string => {
+  const resolved = path.resolve(value);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+};
+const isUnderManagedWorktreeRoot = (repo: string, dir: string): boolean => {
+  const dirKey = normalizePathForCompare(dir);
+  return MANAGED_WORKTREE_DIR_NAMES.some((folder) => {
+    const parent = normalizePathForCompare(path.join(repo, folder)) + path.sep;
+    return dirKey.startsWith(parent);
+  });
+};
+const countPorcelainEntries = (porcelain: string): number => {
+  const fields = porcelain.split('\0');
+  let count = 0;
+  for (let i = 0; i < fields.length; i++) {
+    if (!fields[i]) continue;
+    count += 1;
+    if (/[RC]/.test(fields[i].slice(0, 2))) i += 1;
+  }
+  return count;
+};
 const inside = (root: string, dir: string) => {
   const rel = path.relative(root, dir);
   return !rel || (!rel.startsWith(`..${path.sep}`) && rel !== '..' && !path.isAbsolute(rel));
@@ -44,11 +86,124 @@ async function optional(repo: string, ...args: string[]) {
   }
 }
 const localBranch = (branch: string) => branch.replace(/^refs\/remotes\/origin\//, '');
+const isGitTimeout = (error: unknown): boolean => error instanceof GitExecError && error.timedOut;
+
+async function hashDirtyFiles(
+  hash: ReturnType<typeof createHash>,
+  repo: string,
+  files: readonly string[],
+  contentFileLimit: number,
+  contentByteBudget: number,
+): Promise<void> {
+  if (!files.length) return;
+  const stats = new Array<BigIntStats | null>(files.length).fill(null);
+  let nextIndex = 0;
+  const workerCount = Math.min(FINGERPRINT_STAT_CONCURRENCY, files.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIndex < files.length) {
+        const index = nextIndex++;
+        stats[index] = await fs
+          .lstat(path.join(repo, files[index]), { bigint: true })
+          .catch(() => null);
+      }
+    }),
+  );
+  // Content-hash normal dirty sets so rewriting identical bytes keeps the same fingerprint;
+  // fall back to lstat metadata once file count or cumulative bytes exceed the budget so large
+  // repos with tens of thousands of modified assets do not stream hundreds of megabytes per read.
+  const allowContent = files.length <= contentFileLimit;
+  let remainingBytes = contentByteBudget;
+  const hashStat = (s: BigIntStats) =>
+    hash.update(`stat:${s.size}:${s.mtimeNs}:${s.ctimeNs}:${s.ino}:${s.mode}`);
+  for (let i = 0; i < files.length; i++) {
+    const file = files[i];
+    const full = path.join(repo, file);
+    const stat = stats[i];
+    hash.update('\0').update(file).update('\0');
+    if (!stat) {
+      hash.update('missing');
+      continue;
+    }
+    if (stat.isSymbolicLink()) {
+      hash.update('link:').update(await fs.readlink(full).catch(() => ''));
+      continue;
+    }
+    if (stat.isFile()) {
+      const size = Number(stat.size);
+      if (allowContent && Number.isSafeInteger(size) && size <= remainingBytes) {
+        const limit = remainingBytes;
+        const fileHash = createHash('sha256');
+        let bytesRead = 0;
+        let exceeded = false;
+        // Inclusive end = limit reads at most limit + 1 bytes so a file growing between lstat
+        // and open cannot stream unbounded data past the remaining byte budget.
+        const stream = fsSync.createReadStream(full, { start: 0, end: limit });
+        try {
+          for await (const chunk of stream) {
+            const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+            bytesRead += buf.byteLength;
+            if (bytesRead > limit) {
+              exceeded = true;
+              stream.destroy();
+              break;
+            }
+            fileHash.update(buf);
+          }
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+            hash.update('missing');
+            continue;
+          }
+          throw error;
+        }
+        if (exceeded) {
+          remainingBytes = 0;
+          const fresh = await fs.lstat(full, { bigint: true }).catch(() => null);
+          if (fresh?.isSymbolicLink()) {
+            hash.update('link:').update(await fs.readlink(full).catch(() => ''));
+          } else if (fresh) {
+            hashStat(fresh);
+          } else {
+            hash.update('missing');
+          }
+        } else {
+          remainingBytes = Math.max(0, remainingBytes - bytesRead);
+          hash.update('bytes:').update(fileHash.digest());
+        }
+      } else {
+        hashStat(stat);
+      }
+      continue;
+    }
+    hash.update(`other:${stat.mode}:${stat.mtimeNs}`);
+  }
+}
 
 /** Checkout owns no preference or database state. Saved changes remain reachable in refs/stash. */
-export function createCheckoutService(listActivity: () => Promise<CheckoutActivity[]>) {
+export function createCheckoutService(
+  listActivity: () => Promise<CheckoutActivity[]>,
+  options: CheckoutServiceOptions = {},
+) {
+  // Full-tree scans stay under device-link's 30s invoke window so remote controllers receive a
+  // structured checkout:timeout rather than a transport drop on genuinely stalled repositories.
+  const scanOpts = {
+    timeoutMs: options.scanTimeoutMs ?? DEFAULT_SCAN_TIMEOUT_MS,
+    extraEnv: { LC_ALL: 'C', GIT_OPTIONAL_LOCKS: '0' },
+  };
+  const fingerprintContentFileLimit =
+    options.fingerprintContentFileLimit ?? DEFAULT_FINGERPRINT_CONTENT_FILE_LIMIT;
+  const fingerprintContentByteBudget =
+    options.fingerprintContentByteBudget ?? DEFAULT_FINGERPRINT_CONTENT_BYTE_BUDGET;
   const receipts = new Map<string, Receipt>();
   const active = new Set<string>();
+  const inFlightStatus = new Map<string, Promise<CheckoutStatus>>();
+  function clearInFlightStatus(repo: string) {
+    const prefix = `${repo}\0`;
+    for (const key of inFlightStatus.keys()) {
+      if (key.startsWith(prefix)) inFlightStatus.delete(key);
+    }
+  }
   async function root(input: string) {
     const repo = await fs.realpath(input);
     const top = await fs.realpath(await git(repo, 'rev-parse', '--show-toplevel'));
@@ -78,8 +233,11 @@ export function createCheckoutService(listActivity: () => Promise<CheckoutActivi
     }
     return result;
   }
-  async function status(input: string, target?: string, ownLock = false): Promise<CheckoutStatus> {
-    const repo = await root(input);
+  async function computeStatus(
+    repo: string,
+    target?: string,
+    ownLock = false,
+  ): Promise<CheckoutStatus> {
     if (target) await git(repo, 'check-ref-format', '--branch', localBranch(target));
     const head = (await optional(repo, 'rev-parse', '--verify', 'HEAD')) ?? '';
     const current = head
@@ -94,11 +252,18 @@ export function createCheckoutService(listActivity: () => Promise<CheckoutActivi
         .map(async (block) => {
           const fields = block.split('\0');
           const dir = fields.find((x) => x.startsWith('worktree '))!.slice(9);
-          // A prunable checkout still occupies its branch, but has no running sessions.
+          // A prunable checkout still occupies its branch, but has no running sessions and cannot be entered directly.
+          const prunable = fields.some((x) => x === 'prunable' || x.startsWith('prunable '));
           const physical = await fs.realpath(dir).catch(() => path.resolve(dir));
+          const existsAsDir = !prunable && await fs.lstat(physical).then(
+            (st) => st.isDirectory() && !st.isSymbolicLink(),
+            () => false,
+          );
           return {
             dir: physical,
             branch: fields.find((x) => x.startsWith('branch refs/heads/'))?.slice(18),
+            prunable,
+            existsAsDir,
           };
         }),
     );
@@ -107,7 +272,7 @@ export function createCheckoutService(listActivity: () => Promise<CheckoutActivi
       await gitExec(
         ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=none'],
         repo,
-        readOpts,
+        scanOpts,
       )
     ).stdout;
     const fields = porcelain.split('\0');
@@ -166,19 +331,17 @@ export function createCheckoutService(listActivity: () => Promise<CheckoutActivi
         await gitExec(
           ['diff', '--cached', '--raw', '-z', ...(head ? ['HEAD'] : []), '--'],
           repo,
-          readOpts,
+          scanOpts,
         )
       ).stdout,
     );
-    // Include untracked bytes: a confirmation must not silently include subsequently edited files.
-    for (const file of files) {
-      const full = path.join(repo, file);
-      const stat = await fs.lstat(full).catch(() => null);
-      if (stat?.isSymbolicLink()) hash.update(await fs.readlink(full));
-      else if (stat?.isFile()) {
-        for await (const chunk of createReadStream(full)) hash.update(chunk);
-      }
-    }
+    await hashDirtyFiles(
+      hash,
+      repo,
+      files,
+      fingerprintContentFileLimit,
+      fingerprintContentByteBudget,
+    );
     let blocked: CheckoutBlock | undefined = fields.some((row) => /^(?:.U|U.|AA|DD) /.test(row))
       ? 'operation'
       : undefined;
@@ -213,8 +376,9 @@ export function createCheckoutService(listActivity: () => Promise<CheckoutActivi
           try {
             // Git's two-tree merge accounts for index contents, working files and
             // untracked collisions, including staged content matching the target.
-            await gitExec(['read-tree', '-m', '-u', '-n', 'HEAD', commit], repo, readOpts);
-          } catch {
+            await gitExec(['read-tree', '-m', '-u', '-n', 'HEAD', commit], repo, scanOpts);
+          } catch (error) {
+            if (isGitTimeout(error)) throw error;
             // A failed or indeterminate dry-run must not enable the carry action.
             carryAllowed = false;
           }
@@ -226,7 +390,7 @@ export function createCheckoutService(listActivity: () => Promise<CheckoutActivi
             await gitExec(
               ['ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z'],
               repo,
-              readOpts,
+              scanOpts,
             )
           ).stdout
             .split('\0')
@@ -234,7 +398,7 @@ export function createCheckoutService(listActivity: () => Promise<CheckoutActivi
             .map((file) => file.replace(/\/$/, ''));
           if (ignored.length) {
             const changes = (
-              await gitExec(['diff', '--name-only', '-z', 'HEAD', commit, '--'], repo, readOpts)
+              await gitExec(['diff', '--name-only', '-z', 'HEAD', commit, '--'], repo, scanOpts)
             ).stdout
               .split('\0')
               .filter(Boolean);
@@ -247,21 +411,69 @@ export function createCheckoutService(listActivity: () => Promise<CheckoutActivi
               blocked ??= 'conflict';
             }
           }
-        } catch {
+        } catch (error) {
+          if (isGitTimeout(error)) throw error;
           carryAllowed = false;
           blocked ??= 'git';
         }
       }
     }
-    const sessions: CheckoutSession[] = [];
+    const sessionsByDir = new Map<string, CheckoutSession[]>();
     for (const s of await listActivity()) {
       if (s.remoteHostId) continue;
       const dir = await fs.realpath(s.workDir).catch(() => null);
-      if (!dir || !inside(repo, dir)) continue;
+      if (!dir) continue;
       const owner = trees
         .filter((t) => inside(t.dir, dir))
         .sort((a, b) => b.dir.length - a.dir.length)[0];
-      if (owner?.dir === repo) sessions.push({ id: s.id, name: s.name, running: s.running });
+      if (!owner) continue;
+      const list = sessionsByDir.get(owner.dir) ?? [];
+      list.push({ id: s.id, name: s.name, running: s.running });
+      sessionsByDir.set(owner.dir, list);
+    }
+    const sessions: CheckoutSession[] = sessionsByDir.get(repo) ?? [];
+    // Probe linked worktree dirty counts only during general status refresh (when target is
+    // absent) so switch/preflight mutations stay fast and deterministic.
+    // Exclude prunable/missing directories so users are never offered a nonexistent worktree.
+    const linkedTreeCandidates = trees.filter((t) => t.dir !== repo && t.branch && t.existsAsDir);
+    let linkedWorktrees: LinkedWorktreeInfo[] | undefined;
+    if (linkedTreeCandidates.length > 0) {
+      const dirtyCounts = new Map<string, number>();
+      if (!target) {
+        const probeTargets = linkedTreeCandidates.slice(0, LINKED_WORKTREE_DIRTY_MAX_COUNT);
+        let cursor = 0;
+        const workers = Array.from(
+          { length: Math.min(LINKED_WORKTREE_DIRTY_CONCURRENCY, probeTargets.length) },
+          async () => {
+            while (cursor < probeTargets.length) {
+              const item = probeTargets[cursor++];
+              try {
+                const stat = await fs.lstat(item.dir);
+                if (!stat.isDirectory() || stat.isSymbolicLink()) continue;
+                const res = await gitExec(
+                  ['status', '--porcelain=v1', '-z', '--untracked-files=normal'],
+                  item.dir,
+                  linkedDirtyOpts,
+                );
+                dirtyCounts.set(item.dir, countPorcelainEntries(res.stdout));
+              } catch {
+                // Best-effort display metadata; skip missing, prunable, or slow worktrees.
+              }
+            }
+          },
+        );
+        await Promise.all(workers);
+      }
+      linkedWorktrees = linkedTreeCandidates.map((t) => {
+        const dirtyFiles = dirtyCounts.get(t.dir);
+        return {
+          path: t.dir,
+          branch: t.branch!,
+          managed: isUnderManagedWorktreeRoot(repo, t.dir),
+          ...(dirtyFiles !== undefined ? { dirtyFiles } : {}),
+          sessions: sessionsByDir.get(t.dir) ?? [],
+        };
+      });
     }
     if (sessions.some((s) => s.running) || (!ownLock && active.has(repo))) blocked = 'busy';
     return {
@@ -272,11 +484,23 @@ export function createCheckoutService(listActivity: () => Promise<CheckoutActivi
       fingerprint: hash.digest('hex'),
       sessions,
       occupied,
+      ...(linkedWorktrees ? { linkedWorktrees } : {}),
       blocked,
       carryAllowed,
       ...(ignoredCollision ? { ignoredCollision } : {}),
       stashes: (await stashes(repo)).filter((s) => s.branch === current),
     };
+  }
+  async function status(input: string, target?: string): Promise<CheckoutStatus> {
+    const repo = await root(input);
+    const key = `${repo}\0${target ?? ''}`;
+    const existing = inFlightStatus.get(key);
+    if (existing) return existing;
+    const pending = computeStatus(repo, target, false).finally(() => {
+      if (inFlightStatus.get(key) === pending) inFlightStatus.delete(key);
+    });
+    inFlightStatus.set(key, pending);
+    return pending;
   }
   async function applyStash(repo: string, id: string) {
     // Apply first, drop only after success; conflicts always leave the named stash recoverable.
@@ -288,15 +512,17 @@ export function createCheckoutService(listActivity: () => Promise<CheckoutActivi
   async function locked<T>(repo: string, fn: () => Promise<T>) {
     if (active.has(repo)) throw new Error('Checkout already running');
     active.add(repo);
+    clearInFlightStatus(repo);
     try {
       return await withBranchMutation(repo, fn);
     } finally {
+      clearInFlightStatus(repo);
       active.delete(repo);
     }
   }
   // The service lock is excluded from its own preflight, while competing callers remain blocked.
   async function preflight(repo: string, target?: string) {
-    return status(repo, target, true);
+    return computeStatus(repo, target, true);
   }
   return {
     status,
@@ -347,7 +573,7 @@ export function createCheckoutService(listActivity: () => Promise<CheckoutActivi
         assertScope();
         const carrySnapshot =
           strategy === 'carry' && before.files.length
-            ? (await git(repo, 'stash', 'create')) || undefined
+            ? (await gitExec(['stash', 'create'], repo, writeOpts)).stdout.trim() || undefined
             : undefined;
         let stash: string | undefined;
         if (strategy === 'stash' && before.files.length) {

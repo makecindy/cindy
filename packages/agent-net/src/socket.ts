@@ -2,7 +2,7 @@ import { sealNotification, type AgentNetClient } from '@cindy/agent-net-relay/cl
 import { verifyCertificate, verifyDelegation } from '@cindy/agent-net-relay';
 import { AgentNetSocket as PortableSocket } from './portableSocket.js';
 import type { PortableSocketOptions } from './socketPorts.js';
-import type { TransportOptions } from './types.js';
+import { isUsableIpv6Candidate, type TransportOptions } from './types.js';
 import { createCoreTransport } from './transport.js';
 import { LanDiscovery } from './lan.js';
 import { BonjourDiscovery } from './bonjour.js';
@@ -11,6 +11,7 @@ import type { KeyObject } from 'node:crypto';
 import { NativeTransport } from './nativeTransport.js';
 import { NodeNativeEngine, loadNodeNativeBinding, type NodeNativeBinding } from './nodeNativeEngine.js';
 import { resolveUdpHost, splitHostPort } from './stun.js';
+import { createPortMapSession } from './portMap.js';
 
 export interface AgentNetSocketOptions extends Omit<PortableSocketOptions, 'client' | 'bindings'> {
   client: AgentNetClient;
@@ -31,7 +32,10 @@ export interface AgentNetSocketOptions extends Omit<PortableSocketOptions, 'clie
    * Tests and benchmarks that tap datagrams or bind an address/port keep the WASM core, which has those.
    */
   native?: { binding: NodeNativeBinding | string; onFallback?(code: string): void };
+  portMapping?: boolean;
   onLog?: TransportOptions['onLog'];
+  webrtcRuntime?: TransportOptions['webrtcRuntime'];
+  webrtcRole?: TransportOptions['webrtcRole'];
 }
 /** Node bindings; device-link routing and framing are shared with mobile. */
 export class AgentNetSocket extends PortableSocket {
@@ -66,24 +70,33 @@ export class AgentNetSocket extends PortableSocket {
         return createCoreTransport({ ...request,
           identity: options.client.identity.transportPrivateKey, module: options.module,
           bindAddress: options.bindAddress, bindPort: options.bindPort, udp: options.udp, stunServers: options.stunServers, tap: options.tap,
-          udpTraffic: options.udpTraffic, onLog: options.onLog,
+          udpTraffic: options.udpTraffic, onLog: options.onLog, portMapping: options.portMapping,
           relayUdpServer: options.relayUdpServer, publicCandidatesOnly: options.publicCandidatesOnly,
+          webrtcRuntime: options.webrtcRuntime, webrtcRole: options.webrtcRole,
         });
       },
       createDiscovery: request => {
         const lan = new LanDiscovery({ ...request, identity: options.client.identity, interfaceAddress: options.bindAddress });
         const bonjour = new BonjourDiscovery(lan, request.port);
-        return { start() { lan.start(); bonjour.start(); }, close() { lan.close(); bonjour.close(); } };
+        return {
+          start() { lan.start(); bonjour.start(); },
+          updatePort(port: number) { lan.updatePort(port); bonjour.updatePort(port); },
+          close() { lan.close(); bonjour.close(); },
+        };
       },
     } }) as Promise<AgentNetSocket>;
   }
 }
 
-/** This computer's IPv4 addresses, as the WASM transport announces them (transport.ts `gatherCandidates`); read again on network changes. */
+/** This computer's IPv4 and usable IPv6 addresses; read again on network changes. */
 async function interfaceAddresses(): Promise<string[]> {
   const found: string[] = [];
   for (const entries of Object.values(os.networkInterfaces())) {
-    for (const entry of entries ?? []) if (entry.family === 'IPv4' && !entry.internal) found.push(entry.address);
+    for (const entry of entries ?? []) {
+      if (entry.internal) continue;
+      if (entry.family === 'IPv4') found.push(entry.address);
+      else if (entry.family === 'IPv6' && isUsableIpv6Candidate(entry.address)) found.push(entry.address);
+    }
   }
   return [...new Set(found)];
 }
@@ -126,7 +139,10 @@ async function createNativeTransport(options: AgentNetSocketOptions, native: Non
     const own = await engine.command<{ transportKey?: string }>({ op: 'identity' });
     if (own.transportKey !== identity.transportKey) throw new Error('AGENT_NET_NATIVE_IDENTITY_MISMATCH');
   } catch (error) { await engine.destroy(); throw error; }
+  const enablePortMap = options.udp !== false && !options.publicCandidatesOnly && options.portMapping !== false;
   return NativeTransport.create(engine, { ...request, stunServers: options.stunServers, relayUdpServer: options.relayUdpServer,
-    udpTraffic: options.udpTraffic, publicCandidatesOnly: options.publicCandidatesOnly, resolveUdpServer },
+    udpTraffic: options.udpTraffic, publicCandidatesOnly: options.publicCandidatesOnly, resolveUdpServer, onLog: options.onLog,
+    webrtcRuntime: options.webrtcRuntime, webrtcRole: options.webrtcRole,
+    ...(enablePortMap ? { createPortMap: createPortMapSession } : {}) },
     interfaceAddresses, true);
 }

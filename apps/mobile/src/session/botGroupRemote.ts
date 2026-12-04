@@ -9,6 +9,8 @@ import { resolveRemoteText, type RemoteActionEffect, type RemoteCollectionItem, 
 import {
   BOT_GROUP_ATTACHMENTS_MAX,
   BOT_GROUP_CHAT_PRIMITIVE,
+  BOT_GROUP_EXECUTION_PRIMITIVE,
+  BOT_GROUP_READ_ONLY_PRIMITIVE,
   BOT_GROUP_MEMBER_LINK_REL,
   BOT_GROUP_REMOTE_COLLECTION_ID,
   BOT_GROUP_REMOTE_RESOURCE_KIND,
@@ -16,12 +18,15 @@ import {
   readBotGroupRuntimeFailureReason,
   isBotGroupCapabilityNoticeCode,
   parseBotGroupQuoteView,
+  parseBotGroupLiveTaskView,
   parseBotGroupTaskCardView,
   parseBotGroupProcessRef,
   type BotGroupAttachment,
   type BotGroupAttachmentCategory,
   type BotGroupErrorCode,
+  type BotGroupFailureDiagnosticStage,
   type BotGroupLastMessage,
+  type BotGroupLocalFailureDiagnostic,
   type BotGroupMemberStatus,
   type BotGroupMemberView,
   type BotGroupMention,
@@ -40,7 +45,7 @@ import { chatGroupMembership } from '@cindy/maker-shared/botGroupPresentation';
 /** Member links point at the teammates collection; avatars come from its cached rows. */
 export const BOT_GROUP_TEAMMATES_COLLECTION_ID = 'teammates';
 /** Declared on `get` so the host sends the structured chat block instead of Markdown. */
-export const BOT_GROUP_CLIENT_PRIMITIVES: readonly string[] = [BOT_GROUP_CHAT_PRIMITIVE];
+export const BOT_GROUP_CLIENT_PRIMITIVES: readonly string[] = [BOT_GROUP_CHAT_PRIMITIVE, BOT_GROUP_READ_ONLY_PRIMITIVE, BOT_GROUP_EXECUTION_PRIMITIVE];
 
 export function botGroupResourceRef(groupId: string): RemoteResourceRef {
   return { collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, kind: BOT_GROUP_REMOTE_RESOURCE_KIND, id: groupId };
@@ -150,11 +155,12 @@ function enumOf<T extends string>(value: unknown, allowed: ReadonlySet<T>): T | 
   return typeof value === 'string' && allowed.has(value as T) ? value as T : null;
 }
 
-function parseMember(value: unknown): BotGroupMemberView | null {
+function parseMember(value: unknown, defaultActorKind?: 'bot'): BotGroupMemberView | null {
   const record = recordOf(value);
   const botId = id(record?.botId);
   const name = text(record?.name, MAX_NAME);
   if (!record || !botId || name === null) return null;
+  const actorKind = record.actorKind ?? defaultActorKind;
   let avatarUrl: string | null = null;
   try {
     const url = new URL(text(record.avatarUrl, 4_096) ?? '');
@@ -172,7 +178,7 @@ function parseMember(value: unknown): BotGroupMemberView | null {
     ...(record.showOrgName === true ? { showOrgName: true } : {}),
     ...(text(record.ownerName, MAX_NAME) ? { ownerName: text(record.ownerName, MAX_NAME)! } : {}),
     ...(id(record.actorId) ? { actorId: id(record.actorId)! } : {}),
-    ...(record.actorKind === 'human' || record.actorKind === 'bot' || record.actorKind === 'integration' ? { actorKind: record.actorKind } : {}),
+    ...(actorKind === 'human' || actorKind === 'bot' || actorKind === 'integration' ? { actorKind } : {}),
     ...(typeof record.isOwned === 'boolean' ? { isOwned: record.isOwned } : {}),
     ...(record.assistant === true ? { assistant: true } : {}),
     // The computer running my companion: its group tasks are read there, not on the route's computer.
@@ -226,6 +232,29 @@ function parseMaskAttribution(value: unknown): BotGroupMessageView['maskAttribut
     companion: { id: id(companion.id)!, name: companion.name, avatarUrl: text(companion.avatarUrl, 4096) } };
 }
 
+const FAILURE_DIAGNOSTIC_STAGES = new Set<BotGroupFailureDiagnosticStage>(['dispatch', 'runtime', 'runtime-closed', 'delivery', 'unknown']);
+
+function parseLocalFailureDiagnostic(value: unknown): BotGroupLocalFailureDiagnostic | undefined {
+  const record = recordOf(value);
+  if (!record) return undefined;
+  const stage = enumOf(record.stage, FAILURE_DIAGNOSTIC_STAGES);
+  const summary = text(record.summary, 400)?.trim();
+  const recordedAt = finite(record.recordedAt);
+  if (!stage || !summary || recordedAt === null) return undefined;
+  const errorCode = text(record.errorCode, 80)?.trim();
+  const rawStatus = finite(record.httpStatus);
+  const httpStatus = rawStatus !== null && Number.isInteger(rawStatus) && rawStatus >= 100 && rawStatus <= 599 ? rawStatus : undefined;
+  const sessionId = optionalId(record.sessionId) ?? undefined;
+  return {
+    stage,
+    ...(errorCode ? { errorCode } : {}),
+    ...(httpStatus !== undefined ? { httpStatus } : {}),
+    summary,
+    ...(sessionId ? { sessionId } : {}),
+    recordedAt,
+  };
+}
+
 function parseMessage(value: unknown): BotGroupMessageView | null {
   const record = recordOf(value);
   const messageId = id(record?.id);
@@ -242,9 +271,14 @@ function parseMessage(value: unknown): BotGroupMessageView | null {
   const quote = parseBotGroupQuoteView(record.quote);
   // A task this teammate started from the group (bot-group-chat.md §10); older computers send none.
   const task = authorKind === 'bot' ? parseBotGroupTaskCardView(record.task) : null;
+  // The live card (revision 2): computers already send it; without it the bubble was empty.
+  const liveTask = authorKind === 'bot' && record.deleted !== true ? parseBotGroupLiveTaskView(record.liveTask) : null;
   const process = authorKind === 'bot' && record.deleted !== true ? parseBotGroupProcessRef(record.process) : null;
   const runtimeFailureReason = kind === 'notice' && authorKind === 'system'
     ? readBotGroupRuntimeFailureReason(record.runtimeFailureCode, record.runtimeFailureReason) : undefined;
+  const runtimeFailureDiagnostic = kind === 'notice' && authorKind === 'system' && isBotGroupRuntimeFailureCode(record.runtimeFailureCode)
+    ? parseLocalFailureDiagnostic(record.runtimeFailureDiagnostic)
+    : undefined;
   return {
     id: messageId,
     sequence,
@@ -261,8 +295,10 @@ function parseMessage(value: unknown): BotGroupMessageView | null {
     noticeCode,
     ...(isBotGroupRuntimeFailureCode(record.runtimeFailureCode) ? { runtimeFailureCode: record.runtimeFailureCode } : {}),
     ...(runtimeFailureReason ? { runtimeFailureReason } : {}),
+    ...(runtimeFailureDiagnostic ? { runtimeFailureDiagnostic } : {}),
     ...(kind === 'notice' && authorKind === 'bot' && record.deleted !== true && isBotGroupCapabilityNoticeCode(record.capabilityNoticeCode)
       ? { capabilityNoticeCode: record.capabilityNoticeCode } : {}),
+    ...(kind === 'notice' && record.capabilityNoticeCode === 'GROUP_ASSISTANT_DEVICE_REQUIRED' && record.canChooseAssistantDevice === true ? { canChooseAssistantDevice: true as const } : {}),
     planId: optionalId(record.planId),
     files: stringList(record.files, MAX_FILES, 1_024),
     // Older computers send no attachments.
@@ -270,6 +306,7 @@ function parseMessage(value: unknown): BotGroupMessageView | null {
     ...(record.deleted === true ? { deleted: true } : {}),
     ...(quote ? { quote } : {}),
     ...(task ? { task } : {}),
+    ...(liveTask ? { liveTask } : {}),
     ...(process ? { process } : {}),
     attachments: Array.isArray(record.attachments)
       ? record.attachments.slice(0, BOT_GROUP_ATTACHMENTS_MAX).flatMap((raw) => {
@@ -404,8 +441,10 @@ export function parseBotGroupChatData(value: unknown): BotGroupRemoteChatData | 
   const groupId = id(record?.id);
   const name = text(record?.name, MAX_NAME);
   if (!record || !groupId || name === null || !Array.isArray(record.members) || !Array.isArray(record.messages)) return null;
+  const serverBacked = record.serverBacked === true;
   const members = record.members.slice(0, 16).flatMap((raw) => {
-    const member = parseMember(raw);
+    // Older local groups contain only bot profiles and omit actorKind.
+    const member = parseMember(raw, serverBacked ? undefined : 'bot');
     return member ? [member] : [];
   });
   const messages = record.messages.slice(0, 500).flatMap((raw) => {
@@ -426,13 +465,18 @@ export function parseBotGroupChatData(value: unknown): BotGroupRemoteChatData | 
     name,
     ...(text(record.orgName, MAX_NAME) ? { orgName: text(record.orgName, MAX_NAME)! } : {}),
     ...(record.external === true ? { external: true } : {}),
-    serverBacked: record.serverBacked === true,
+    serverBacked,
+    ...(record.supportsGroupExecution === false ? { supportsGroupExecution: false } : {}),
+    ...(typeof record.readSequence === 'string' && /^\d{1,30}$/.test(record.readSequence) ? { readSequence: record.readSequence } : {}),
     singleSpeaker: record.singleSpeaker === true,
     independentReplies: record.independentReplies === true,
     canStopAll: false, supportsOwnedStop: record.supportsOwnedStop === true,
     supportsScopedStop: record.supportsScopedStop === true,
     supportsMentionAudiences: record.supportsMentionAudiences === true,
     allowMentionAllBots: record.allowMentionAllBots === true,
+    supportsPersonalMentionHistory: record.supportsPersonalMentionHistory === true,
+    supportsMemberMentionAll: record.supportsMemberMentionAll === true,
+    allowMemberMentionAll: record.allowMemberMentionAll === true,
     supportsMemberInvites: record.supportsMemberInvites === true,
     allowMemberInvites: record.allowMemberInvites === true,
     supportsDivision: record.supportsDivision === true,
@@ -441,15 +485,34 @@ export function parseBotGroupChatData(value: unknown): BotGroupRemoteChatData | 
     supportsDissolve: record.supportsDissolve === true,
     supportsGroupLeave: record.supportsGroupLeave === true,
     supportsListRemoval: record.supportsListRemoval === true,
+    ...(Array.isArray(record.assistantComputers) ? {
+      assistantDeviceId: text(record.assistantDeviceId, 200),
+      assistantComputers: record.assistantComputers.slice(0, 129).flatMap(raw => {
+        const device = recordOf(raw);
+        const id = text(device?.id, 200), name = text(device?.name, 200);
+        return id && name ? [{ id, name }] : [];
+      }),
+      // A newer computer names this account's own requests waiting for a computer; older ones omit it.
+      ...(Array.isArray(record.assistantDeviceWaits) ? { assistantDeviceWaits: record.assistantDeviceWaits.slice(0, 20).flatMap(raw => {
+        const wait = recordOf(raw);
+        const executionId = text(wait?.executionId, 200), sourceMessageId = text(wait?.sourceMessageId, 200);
+        return executionId && sourceMessageId ? [{ executionId, sourceMessageId, requestText: text(wait?.requestText, 500) ?? '' }] : [];
+      }) } : {}),
+    } : {}),
     supportsNotificationSettings: record.supportsNotificationSettings === true,
     ...(record.notificationMode === 'all' || record.notificationMode === 'mentions' || record.notificationMode === 'none'
-      ? { notificationMode: record.notificationMode } : {}),
+      ? { notificationMode: record.notificationMode,
+        ...(typeof record.notificationModeInherited === 'boolean' ? { notificationModeInherited: record.notificationModeInherited } : {}) } : {}),
     ...(Number.isSafeInteger(record.revision) && Number(record.revision) > 0 ? { revision: Number(record.revision) } : {}),
     // 群介绍 shows on the phone; this path only renames (the computer ignores the rest).
     ...(text(record.topic, 250) ? { topic: text(record.topic, 250)! } : {}),
     ...(text(record.description, 2_000) ? { description: text(record.description, 2_000)! } : {}),
     supportsMemberRemoval: record.supportsMemberRemoval === true,
     supportsSettingsManagement: record.supportsSettingsManagement === true,
+    ...(record.supportsGroupAssistant === true && typeof record.assistantEnabled === 'boolean' ? {
+      supportsGroupAssistant: true, assistantEnabled: record.assistantEnabled,
+      supportsAssistantManagement: record.supportsAssistantManagement === true,
+    } : {}),
     supportsOwnBotRemoval: record.supportsOwnBotRemoval === true,
     supportsReadReceipts: record.supportsReadReceipts === true,
     ...(record.supportsLocalReadSync === true ? { supportsLocalReadSync: true } : {}),
@@ -477,8 +540,14 @@ export function parseBotGroupChatData(value: unknown): BotGroupRemoteChatData | 
 
 /** The chat block of a group resource read with `BOT_GROUP_CLIENT_PRIMITIVES`. */
 export function botGroupChatDataFromResource(resource: Pick<RemoteResource, 'blocks'>): BotGroupRemoteChatData | null {
-  const block = resource.blocks?.find((candidate) => candidate.primitive === BOT_GROUP_CHAT_PRIMITIVE);
-  return block ? parseBotGroupChatData(block.data) : null;
+  const block = resource.blocks?.find((candidate) => candidate.primitive === BOT_GROUP_CHAT_PRIMITIVE
+    || candidate.primitive === BOT_GROUP_READ_ONLY_PRIMITIVE || candidate.primitive === BOT_GROUP_EXECUTION_PRIMITIVE);
+  const data = block ? parseBotGroupChatData(block.data) : null;
+  if (!data || !block) return null;
+  if (block.primitive === BOT_GROUP_EXECUTION_PRIMITIVE)
+    return { ...data, supportsGroupExecution: recordOf(block.data)?.supportsGroupExecution === true };
+  if (block.primitive === BOT_GROUP_READ_ONLY_PRIMITIVE) return { ...data, supportsGroupExecution: false };
+  return data;
 }
 
 // ---- Actions ---------------------------------------------------------------
@@ -501,7 +570,7 @@ const ERROR_CODES: readonly BotGroupErrorCode[] = [
   'LAST_OWNER',
   'MEMBER_LIMIT',
   'MEMBER_UNAVAILABLE',
-  'MENTION_UNAVAILABLE', 'ALL_BOTS_MENTION_DISABLED',
+  'MENTION_UNAVAILABLE', 'ALL_BOTS_MENTION_DISABLED', 'ALL_HUMANS_MENTION_FORBIDDEN',
   'PLAN_OPEN',
   'PLAN_CLOSED',
   'TURN_ALREADY_STARTED',

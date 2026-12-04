@@ -48,6 +48,19 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+// #14110: the composer tests mock Markdown. Exercise the final DOM, including inline formatting.
+it('retains line breaks and different paragraph gaps in human group prose', () => {
+  const { container } = render(<MarkdownRenderer workingDir="" allowPrivilegedLinks={false}
+    preserveGroupMessageLines content={'一、甲\n二、乙 docs/report.md\n见附件\n\n三、丙\n\n\n**四、丁**\n\n- docs/a.md\n  docs/b.md\n  - nested'} />);
+  expect(container.querySelector('li')?.querySelectorAll('br')).toHaveLength(1);
+  const paragraphs = container.querySelectorAll('p');
+  expect(paragraphs[0].querySelectorAll('br')).toHaveLength(2);
+  expect(paragraphs[0].lastChild?.textContent).toBe('见附件');
+  expect(paragraphs[1].style.marginTop).toBe('1lh');
+  expect(paragraphs[2].style.marginTop).toBe('2lh');
+  expect(paragraphs[2].querySelector('strong')?.textContent).toBe('四、丁');
+});
+
 describe('message link entry points', () => {
   it('uses the same preference and Shift override for assistant Markdown URLs', async () => {
     render(
@@ -76,7 +89,14 @@ describe('message link entry points', () => {
       workingDir="/workspace" automationOrigin={automationOrigin} /></MemoryRouter>);
     fireEvent.click(screen.getByRole('button', { name: count
       ? `chat.userMessage.orcaFromWorkerBatch:${count}` : 'chat.userMessage.orcaFromWorkerNamed:A' }));
-    expect(await screen.findByText((_content, element) => element?.tagName === 'PRE' && element.textContent === body)).toBeTruthy();
+    // 正文现在走聊天 Markdown 渲染：仍要保住合并后的完整正文，而不是只剩首条摘要。
+    const bodyElement = await waitFor(() => {
+      const element = document.querySelector('[data-selection-quote-body]');
+      expect(element).toBeTruthy();
+      return element as HTMLElement;
+    });
+    expect(bodyElement.textContent).toContain('A full report');
+    expect(bodyElement.textContent).toContain('B full report');
     if (count) expect(screen.queryByRole('button', { name: 'chat.userMessage.sessionSent' })).toBeNull();
     else expect(screen.getByRole('button', { name: 'chat.userMessage.sessionSent' })).toBeTruthy();
   });

@@ -32,24 +32,43 @@ export interface TelegramApiClient {
   callForm<T = unknown>(method: string, form: FormData, signal?: AbortSignal): Promise<T>;
   /** getFile 返回的 file_path → 直链下载地址(含 token, 不入日志)。 */
   fileUrl(filePath: string): string;
+  fetchFile?(filePath: string, signal: AbortSignal): Promise<Response>;
 }
 
-export function createTelegramApiClient(token: string): TelegramApiClient {
+export function createTelegramApiClient(
+  token: string,
+  fetcher: typeof fetch = (input, init) => fetch(input, init),
+): TelegramApiClient {
   const base = `${API_BASE}/bot${token}`;
+  const fileUrl = (filePath: string) => `${API_BASE}/file/bot${token}/${filePath}`;
+  const redact = (value: string) => token
+    ? value.replaceAll(token, '[redacted]').replaceAll(encodeURIComponent(token), '[redacted]')
+    : value;
+
+  async function request(url: string, init: RequestInit): Promise<Response> {
+    try {
+      return await fetcher(url, init);
+    } catch (error) {
+      if (error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError'))
+        throw new DOMException(redact(error.message), error.name);
+      throw new Error(error instanceof Error ? redact(error.message) : 'Telegram request failed');
+    }
+  }
 
   async function parseResponse<T>(method: string, res: Response): Promise<T> {
     const body = (await res.json().catch(() => null)) as
       | { ok?: boolean; result?: T; error_code?: number; description?: string; parameters?: { retry_after?: number } }
       | null;
     if (body?.ok === true) return body.result as T;
-    const errorCode = body?.error_code ?? res.status;
-    const description = body?.description ?? `HTTP ${res.status}`;
-    throw new TelegramApiError(method, errorCode, description, body?.parameters?.retry_after);
+    const errorCode = typeof body?.error_code === 'number' ? body.error_code : res.status;
+    const description = typeof body?.description === 'string' ? redact(body.description) : `HTTP ${res.status}`;
+    const retryAfter = body?.parameters?.retry_after;
+    throw new TelegramApiError(method, errorCode, description, typeof retryAfter === 'number' ? retryAfter : undefined);
   }
 
   return {
     async call<T>(method: string, params?: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
-      const res = await fetch(`${base}/${method}`, {
+      const res = await request(`${base}/${method}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(params ?? {}),
@@ -58,17 +77,20 @@ export function createTelegramApiClient(token: string): TelegramApiClient {
       return parseResponse<T>(method, res);
     },
     async callForm<T>(method: string, form: FormData, signal?: AbortSignal): Promise<T> {
-      const res = await fetch(`${base}/${method}`, {
+      const res = await request(`${base}/${method}`, {
         method: 'POST',
         body: form,
         ...(signal ? { signal } : {}),
       });
       return parseResponse<T>(method, res);
     },
-    fileUrl(filePath: string): string {
-      return `${API_BASE}/file/bot${token}/${filePath}`;
-    },
+    fileUrl,
+    fetchFile: (filePath, signal) => request(fileUrl(filePath), { signal }),
   };
+}
+
+export function fetchTelegramDownload(api: TelegramApiClient, filePath: string, signal: AbortSignal): Promise<Response> {
+  return api.fetchFile ? api.fetchFile(filePath, signal) : fetch(api.fileUrl(filePath), { signal });
 }
 
 // ── Bot API 对象子集(只声明用到的字段) ─────────────────────────────────────
@@ -122,6 +144,36 @@ export interface TgMessageEntity {
   user?: TgUser;
 }
 
+/** Bot API 7.0+ 转发来源(MessageOrigin 联合类型)。 */
+export type TgMessageOrigin =
+  | { type: 'user'; date: number; sender_user: TgUser }
+  | { type: 'hidden_user'; date: number; sender_user_name: string }
+  | { type: 'chat'; date: number; sender_chat: TgChat; author_signature?: string }
+  | {
+      type: 'channel';
+      date: number;
+      chat: TgChat;
+      message_id: number;
+      author_signature?: string;
+    };
+
+/** 跨群/频道/转发引用信息(ExternalReplyInfo): reply_to_message 为空时承载被引媒体与来源。 */
+export interface TgExternalReplyInfo {
+  origin: TgMessageOrigin;
+  chat?: TgChat;
+  message_id?: number;
+  has_protected_content?: boolean;
+  has_media_spoiler?: boolean;
+  photo?: TgPhotoSize[];
+  document?: TgDocument;
+  sticker?: { emoji?: string; set_name?: string };
+  voice?: TgMediaFile & { duration?: number };
+  audio?: TgMediaFile & { file_name?: string };
+  video?: TgMediaFile & { file_name?: string };
+  video_note?: TgMediaFile & { duration?: number };
+  animation?: TgMediaFile & { file_name?: string };
+}
+
 export interface TgMessage {
   message_id: number;
   from?: TgUser;
@@ -147,7 +199,16 @@ export interface TgMessage {
    * Telegram 只在保护开启时下发它。
    */
   has_protected_content?: boolean;
+  /** Bot API 7.0+ 转发来源。 */
+  forward_origin?: TgMessageOrigin;
+  /** 旧版转发字段(Bot API 兼容并存)。 */
+  forward_from?: TgUser;
+  forward_from_chat?: TgChat;
+  forward_sender_name?: string;
+  forward_date?: number;
   reply_to_message?: TgMessage;
+  /** 跨聊天/转发引用: Telegram 在回复其他群/频道消息时填充本字段而非 reply_to_message。 */
+  external_reply?: TgExternalReplyInfo;
   quote?: { text: string; position?: number };
   rich_message?: { blocks?: unknown };
   text?: string;

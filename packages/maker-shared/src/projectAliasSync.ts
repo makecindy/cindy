@@ -19,6 +19,8 @@ import { validProjectIcon } from './projectIcons.js';
 export * from './projectIcons.js';
 export const PROJECT_ALIASES_GET_CHANNEL = 'sidebar-settings:get-project-aliases';
 export const PROJECT_ALIASES_CHANGED_CHANNEL = 'local-db:project-aliases:changed';
+/** Current desktop/host project settings protocol version shared with UI mocks. */
+export const HOST_PROJECT_SETTINGS_VERSION = 8 as const;
 
 export interface HostProjectAliasesSnapshot {
   /** Host identities only: a controller's device: overrides stay on that controller. */
@@ -28,9 +30,19 @@ export interface HostProjectAliasesSnapshot {
   settingsSupported?: boolean;
   settingsVersion?: number;
   creationRoot?: string;
+  folderAvailability?: import("./projectCreation.js").ProjectFolderAvailability;
   createdProjectKey?: string;
   platform: string;
   ownerStamp?: SyncedProjectOrderOwnerStamp;
+}
+
+/** Only names and their comparison platform belong in a session-list cold cache. */
+export type CachedProjectAliases = Pick<HostProjectAliasesSnapshot, 'aliases' | 'platform'>;
+
+export function cachedProjectAliases(raw: unknown): CachedProjectAliases | undefined {
+  if (!raw || typeof raw !== 'object' || !('aliases' in raw) || !('platform' in raw)) return undefined;
+  const snapshot = parseHostProjectAliasesSnapshot({ aliases: raw.aliases, platform: raw.platform });
+  return snapshot?.aliases.length ? { aliases: snapshot.aliases, platform: snapshot.platform } : undefined;
 }
 
 export type ProjectAliasesByDevice = ReadonlyMap<string, HostProjectAliasesSnapshot>;
@@ -44,6 +56,28 @@ export interface ProjectAliasSessionLike {
   remoteHostId?: string | null;
   /** Physical source, never canonicalDeviceId (which is only a display identity). */
   deviceLinkDeviceId?: string | null;
+}
+
+/** Limit each device shard to names referenced by its session rows. */
+export function projectAliasesForSessionList(
+  snapshot: HostProjectAliasesSnapshot | undefined,
+  sessions: readonly ProjectAliasSessionLike[],
+): CachedProjectAliases | undefined {
+  if (!snapshot?.aliases.length) return undefined;
+  const aliases = new Map<string, string>();
+  const index = aliasIndex(snapshot);
+  for (const session of sessions) {
+    const dir = sessionTaskProjectDirectory(session);
+    if (!dir) continue;
+    const projectKey = session.remoteHostId ? `remote:${encodeURIComponent(session.remoteHostId)}:${dir}` : `local:${dir}`;
+    const key = projectAliasComparisonKey(projectKey, snapshot.platform);
+    const name = key && index.get(key);
+    if (key && name) aliases.set(key, name);
+  }
+  return aliases.size ? {
+    platform: snapshot.platform,
+    aliases: Array.from(aliases, ([projectKey, alias]) => ({ projectKey, alias })),
+  } : undefined;
 }
 
 function normalizeAliasPath(raw: string): string | null {
@@ -205,6 +239,7 @@ interface AliasRead {
   isCurrent: IsCurrent;
   revision: number;
   pending?: Promise<void>;
+  fetchedAt?: number;
 }
 
 function missingChannel(error: unknown): boolean {
@@ -239,8 +274,18 @@ function snapshotsEqual(
   );
 }
 
+export interface ProjectAliasMirrorOptions {
+  now?: () => number;
+}
+
+export interface ProjectAliasRefreshOptions {
+  /** Skip starting a new read when an accepted snapshot was fetched within this window. */
+  freshWindowMs?: number;
+}
+
 /** In-memory read model. Hosts own persistence; adapters own authorization and connection recovery. */
-export function createProjectAliasMirror() {
+export function createProjectAliasMirror(options: ProjectAliasMirrorOptions = {}) {
+  const now = options.now ?? Date.now;
   let snapshots: ProjectAliasesByDevice = new Map();
   const reads = new Map<string, AliasRead>();
   const listeners = new Set<() => void>();
@@ -266,7 +311,13 @@ export function createProjectAliasMirror() {
     notify();
   }
 
-  function request(deviceId: string, read: ReadAliases, isCurrent: IsCurrent = () => true, invalidate = false): Promise<void> {
+  function request(
+    deviceId: string,
+    read: ReadAliases,
+    isCurrent: IsCurrent = () => true,
+    invalidate = false,
+    freshWindowMs = 0,
+  ): Promise<void> {
     let state = reads.get(deviceId);
     if (!state) {
       state = { read, isCurrent, revision: 0 };
@@ -274,7 +325,17 @@ export function createProjectAliasMirror() {
     }
     state.read = read;
     state.isCurrent = isCurrent;
-    if (invalidate) state.revision += 1;
+    if (invalidate) {
+      state.fetchedAt = undefined;
+      state.revision += 1;
+    } else if (
+      !state.pending
+      && freshWindowMs > 0
+      && state.fetchedAt !== undefined
+      && now() - state.fetchedAt < freshWindowMs
+    ) {
+      return Promise.resolve();
+    }
     if (state.pending) return state.pending;
     const active = state;
     // Defer execution until pending is assigned, including synchronous reader throws.
@@ -288,21 +349,29 @@ export function createProjectAliasMirror() {
         const revision = active.revision;
         const guard = active.isCurrent;
         const loader = active.read;
+        let accepted = false;
         try {
           const snapshot = parseHostProjectAliasesSnapshot(await loader());
           if (reads.get(deviceId) !== active) return;
           if (revision !== active.revision) continue;
-          if (snapshot && guard(snapshot)) apply(deviceId, snapshot);
+          if (snapshot && guard(snapshot)) {
+            apply(deviceId, snapshot);
+            accepted = true;
+          }
         } catch (error) {
           if (reads.get(deviceId) !== active) return;
           if (revision !== active.revision) continue;
           // A transient failure must not erase a known name. An old host has no aliases to mirror.
-          if (missingChannel(error) && guard()) apply(deviceId, { aliases: [], platform: '' });
+          if (missingChannel(error) && guard()) {
+            apply(deviceId, { aliases: [], platform: '' });
+            accepted = true;
+          }
         } finally {
           release();
         }
         // A synchronous subscriber can invalidate while apply() publishes the snapshot.
         if (revision !== active.revision) continue;
+        if (accepted) active.fetchedAt = now();
         active.pending = undefined;
         return;
       }
@@ -314,12 +383,20 @@ export function createProjectAliasMirror() {
   }
 
   return {
+    hydrate(deviceId: string, cached: CachedProjectAliases): void {
+      if (!snapshots.has(deviceId)) apply(deviceId, cached);
+    },
     getSnapshot: (): ProjectAliasesByDevice => snapshots,
     subscribe(listener: () => void): () => void {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
     },
-    refresh: (deviceId: string, read: ReadAliases, isCurrent?: IsCurrent) => request(deviceId, read, isCurrent),
+    refresh: (
+      deviceId: string,
+      read: ReadAliases,
+      isCurrent?: IsCurrent,
+      refreshOptions?: ProjectAliasRefreshOptions,
+    ) => request(deviceId, read, isCurrent, false, refreshOptions?.freshWindowMs ?? 0),
     invalidate: (deviceId: string, read: ReadAliases, isCurrent?: IsCurrent) => request(deviceId, read, isCurrent, true),
     suspend(deviceId: string): void { reads.delete(deviceId); },
     remove(deviceId: string): void {
@@ -350,4 +427,42 @@ export function resolveProjectDirectories(
     ([candidate]) =>
       projectAliasComparisonKey(candidate, snapshot.platform) === key,
   )?.[1];
+}
+
+export interface ProjectSettingsNamePatchInput {
+  create: boolean;
+  directory: string;
+  name: string;
+  initialName: string;
+  defaultName: string;
+  nameEdited: boolean;
+}
+
+/**
+ * Resolves `value.name` for `sidebar-settings:set-project-info`.
+ *
+ * Preserves an explicit name equal to `defaultName` (the folder basename) so
+ * renaming a disambiguated project (e.g. `ubuntu/source/smg` -> `smg`) or an
+ * aliased colliding project (`smg-host` -> `smg`) saves the alias instead of
+ * silently clearing it. Clearing the field still returns `''` to delete the
+ * alias, while untouched auto-filled names during creation on an existing
+ * directory omit `name` to avoid writing a redundant alias.
+ */
+export function resolveProjectSettingsNamePatch(
+  input: ProjectSettingsNamePatchInput,
+): string | undefined {
+  const trimmed = input.name.trim();
+  if (input.create && !input.directory) {
+    return trimmed || undefined;
+  }
+  if (trimmed === input.initialName) return undefined;
+  if (
+    input.create &&
+    !input.nameEdited &&
+    !input.initialName &&
+    trimmed === input.defaultName
+  ) {
+    return undefined;
+  }
+  return trimmed;
 }

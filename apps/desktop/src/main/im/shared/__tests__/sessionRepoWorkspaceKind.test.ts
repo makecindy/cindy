@@ -71,6 +71,11 @@ vi.mock('../../../localDb/client/current', () => ({
   getCurrentDbClientSnapshot: () => account.current,
 }));
 
+import { broadcastSessionCreated, broadcastSessionPatched } from '../sessionBroadcast';
+import { bindImRuntimeFixture } from '../../__tests__/bindImRuntimeFixture';
+
+bindImRuntimeFixture({ sessionCreated: broadcastSessionCreated, sessionPatched: broadcastSessionPatched });
+
 const { sessions } = await import('../../../localDb/schema');
 const { createImSessionRepo } = await import('../sessionRepo');
 const { switchSessionWorkingDir } = await import('../sessionRepo');
@@ -326,7 +331,7 @@ describe('workspaceKind 在复活 / upsert 冲突时的归属', () => {
     const followsProject = await laneRepo.prepareNewSession('bot1', 'g/oc_1');
     expect(followsProject).toMatchObject({ model: 'claude-opus-5-5', effort: 'xhigh', permissionMode: 'bypassPermissions' });
     expect(followsProject.defaultRouteFingerprint).toBe('fp-project');
-    expect(permissionModeFor).toHaveBeenLastCalledWith('g/oc_1', 'bypassPermissions');
+    expect(permissionModeFor).toHaveBeenLastCalledWith('g/oc_1', 'bypassPermissions', 'bot1');
 
     fixedRoute = { agentKind: 'codex', model: 'gpt-6.2-sol', providerId: null, agentDeviceId: null, effort: 'low' };
     resolveProject.mockClear();

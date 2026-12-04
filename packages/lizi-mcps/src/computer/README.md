@@ -40,15 +40,20 @@ its error code and partial-input progress alongside the new observation. A faile
 observation does not replace the original action error. Cancelled actions and
 unresolved window identities do not trigger this follow-up read.
 
-Cindy MCP supplies the task's stable driver session and is the only desktop
+Cindy MCP supplies the task's stable driver session and is Cindy's desktop
 input entry. The native `cua-driver` CLI/MCP, `osascript` keystrokes, `cliclick`,
 CGEvent scripts and clipboard paste are not alternatives: they skip the session,
 the secure-field refusal, remote-input and user-activity yield and result
-verification. Cindy keeps them out of reach: the user's own `cua-driver` / `cua`
-MCP registrations are always denied for Claude Code (`maker-host/capability-routing.ts`;
+verification. Cindy always denies the user's own `cua-driver` / `cua`
+MCP registrations for Claude Code (`maker-host/capability-routing.ts`;
 Cindy's Computer Use setting is the one switch for driving this desktop, and a
-raw driver server would bypass it exactly when it is off), shell-synthesized
-input is denied by a Claude PreToolUse guard (local runtimes only; full-access
+raw driver server would bypass it exactly when it is off). Cindy-managed driver
+installation skips the upstream automatic Skill/MCP setup and self-test via
+`CUA_DRIVER_NO_CONNECT=1` / `CUA_DRIVER_NO_TEST=1`. Cindy filters the upstream
+Skill from Claude Code and Codex for local tasks and from the ACP briefing and
+`/` list it supplies, including copies discovered in the project. Pi retains
+native Skill activation, and external ACP engines control their own discovery.
+Shell-synthesized input is denied by a Claude PreToolUse guard (local runtimes only; full-access
 included) and, under Ask / Auto, by the shared reviewer policy for the computer
 running Cindy (`maker-core/agents/shared/desktop-input-shell.ts`,
 `continuation-policy.ts`). Codex full access has no host interception point and
@@ -147,6 +152,26 @@ tokens for later actions, uses Markdown diffs with the previous traversal scope.
 The adapter drops `since` for older drivers that do not advertise it. The
 permission-switch locator also discovers the installed schema once per connection
 and explicitly requests structured elements when supported.
+
+## Window utilities and guarded batching (2026-12-04)
+
+- `invoke_menu`, `bring_to_front`, and `set_window_frame` expose the native
+  driver's menu-bar invocation, window activation, and window positioning tools
+  through the same session, contract, and input-ownership path. `bring_to_front`
+  steals foreground focus and is therefore subject to `USER_INPUT_ACTIVE`.
+- `run_steps` runs 1 to 8 sequential window-scoped actions against one exact
+  `pid`/`window_id` through Cindy's normal per-step dispatch guards (Zod,
+  snapshot freshness, password-field refusal, hotkey blocklist, user-input yield)
+  with one optional final `observe` read, halting immediately on the first
+  refusal, error, or uncertain outcome. Desktop targets and nested batches or
+  trajectory replays are rejected before step 0 runs.
+- Automatic post-action evidence (`postcheck`) omits driver `snapshot_id` and
+  structured `elements` so models cannot build unregistered `<snapshot>:<row>`
+  tokens from non-reusable evidence.
+- Password-field protection checks observed AX/UIA secure metadata first (across
+  all platforms), covers printable `press_key` typing as well as `type_text` and
+  `set_value`, and fails closed (`SECURE_FIELD_CHECK_UNAVAILABLE`) if the host
+  secure-target probe throws.
 
 ## Validation and cost, 2026-10-22
 

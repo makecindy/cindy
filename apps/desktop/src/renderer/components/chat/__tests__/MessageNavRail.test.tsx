@@ -123,7 +123,7 @@ describe('MessageNavRail', () => {
     expect(buttons[2].getAttribute('aria-current')).toBeNull();
   });
 
-  // Unit / DESIGN.md §4 Desktop message nav rail preview：原用例只看刻度。
+  // Unit / chat-surfaces.md「Desktop message nav rail preview」：原用例只看刻度。
   // 同一张导轨混入一条非本人输入时，只有本人的预览正文可使用用户气泡底框。
   it('只有本人提问使用用户气泡底框，其他来源展示聊天的署名', async () => {
     const hostId = 'remote-receiver';

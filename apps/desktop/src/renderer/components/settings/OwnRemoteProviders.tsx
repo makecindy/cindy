@@ -1,4 +1,5 @@
 import { useRemoteProviderDisable } from '@/lib/remoteProviderDisable';
+import { Badge } from '@/components/ui/badge';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Eye, EyeOff, Power, MoreHorizontal } from 'lucide-react';
 import { toast } from '@/lib/toast';
@@ -36,7 +37,9 @@ import { ProviderShareEntryButton } from '@/features/provider-share/ProviderShar
 import { useOwnedProviderShares } from '@/features/provider-share/useOwnedProviderShares';
 import { useLocalProviderGroups } from '@/features/provider-group/useLocalProviderGroups';
 import { useControllableDevices, type ControllableDevice } from '@/hooks/useControllableDevices';
+import { useDevicesPluginEngines } from '@/hooks/usePluginEngines';
 import { useDevicesProviders } from '@/hooks/useDevicesProviders';
+import { remotePluginEngineChoices } from '@/lib/pluginEngineSelection';
 import { providerDisplayName } from '@/lib/providerDisplayName';
 import { providerMonogram } from '@/lib/providerModels';
 import { collectRemoteProviderGroups, remoteProviderEntryKey } from '@/lib/remoteProviderGroups';
@@ -52,6 +55,7 @@ import {
   type SubscriptionProvider,
 } from '../../../shared/subscriptionAccounts';
 
+import { PROVIDER_PANE_HEADER_CLASS } from './ProviderAccountHeader';
 import { ReadOnlyProviderModelSection, readOnlyProviderModels } from './ReadOnlyProviderModels';
 import { useDeviceProviderSubscriptionCard } from './useProviderSubscriptionCard';
 
@@ -136,7 +140,14 @@ export function useOwnRemoteProviderList(): OwnRemoteProviderList {
     }
     return { entries, hiddenShareIds };
   }, [catalogs, devices, localGroups]);
-  const ownedShares = useOwnedProviderShares(entries.map(entry => entry.deviceId));
+  // 只开放了插件引擎的电脑也要读它的分享名单，否则分享出去的引擎分不进「我分享的供应商」。
+  // 引擎列表由设置页的 useOwnRemotePluginEngines 读取，这里只看已读到的结果，不另发请求。
+  const { catalogues: engineCatalogues } = useDevicesPluginEngines(deviceIds);
+  const shareDeviceIds = useMemo(() => [
+    ...entries.map(entry => entry.deviceId),
+    ...remotePluginEngineChoices(devices, engineCatalogues, id => id).flatMap(choice => choice.deviceId ? [choice.deviceId] : []),
+  ], [entries, devices, engineCatalogues]);
+  const ownedShares = useOwnedProviderShares(shareDeviceIds);
   const visibleEntries = useMemo(
     // Merged entries still exist for saved routes. Keep management rows for shares and groups.
     () => entries.filter(({ deviceId, provider, group }) =>
@@ -256,7 +267,7 @@ export function OwnRemoteProviderDetail({ entry, pendingShareRequests = 0, onMan
   );
   return (
     <div data-testid="own-remote-provider-detail" className="flex min-h-0 flex-1 flex-col">
-      <div className="shrink-0 px-5 py-4">
+      <div className={PROVIDER_PANE_HEADER_CLASS}>
         <div className="flex flex-wrap items-center gap-3 gap-y-2">
           <div className="flex min-w-0 flex-auto basis-[220px] items-center gap-3">
             <div
@@ -296,8 +307,12 @@ export function OwnRemoteProviderDetail({ entry, pendingShareRequests = 0, onMan
                 ? 'settings.providers.pill.hidden'
                 : 'settings.providers.remote.statusReady')}
           </span>
-          {entry.group && onManage && (
-            <ProviderShareEntryButton groupSize={entry.group.members.length} pendingCount={pendingShareRequests} onOpen={onManage} />
+          {onManage && (
+            <ProviderShareEntryButton
+              groupSize={entry.group ? entry.group.members.length : null}
+              pendingCount={pendingShareRequests}
+              onOpen={onManage}
+            />
           )}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -490,12 +505,13 @@ function OwnRemoteProviderQuota({ entry }: { entry: OwnRemoteProvider }) {
               {status}
             </span>
             {plan && (
-              <span
+              <Badge
                 data-testid="quota-plan-badge"
-                className="ml-auto max-w-[65%] shrink-0 break-words rounded-full border border-[var(--border-default)] px-1.5 py-px text-11 font-medium text-[var(--text-secondary)]"
+                tone="outline"
+                className="ml-auto max-w-[65%] whitespace-normal break-words"
               >
                 {plan}
-              </span>
+              </Badge>
             )}
           </div>
         </div>
@@ -566,12 +582,13 @@ function OwnRemoteProviderQuota({ entry }: { entry: OwnRemoteProvider }) {
                       </span>
                     )}
                     {plan && (
-                      <span
+                      <Badge
                         data-testid="quota-plan-badge"
-                        className="ml-auto max-w-[65%] shrink-0 break-words rounded-full border border-[var(--border-default)] px-1.5 py-px text-11 font-medium text-[var(--text-secondary)]"
+                        tone="outline"
+                        className="ml-auto max-w-[65%] whitespace-normal break-words"
                       >
                         {plan}
-                      </span>
+                      </Badge>
                     )}
                   </div>
                   {hasWindows && usage && (

@@ -1,4 +1,6 @@
 import { Script } from 'node:vm';
+import { defaultTreeAdapter, parseFragment, type DefaultTreeAdapterTypes } from 'parse5';
+import { MCP_APP_RESOURCE_PRESENTED_SCRIPT } from '@cindy/maker-shared/mcp-apps';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { mcpAppDirectSandboxDocument } from '../sandboxBridge.js';
 
@@ -40,6 +42,35 @@ it('changes only the wrapper scheme on an exact theme message from its parent', 
   expect(f.fetch).toHaveBeenCalledOnce(); // Only the initial poll.
 });
 
+// Review P1, unit: emitted proxy distinguishes a served document from a failed or replaced frame.
+it('reports a loaded resource only from its own resource window and origin', () => {
+  const f = fixture();
+  const receive = f.handlers.get('message')!;
+  const data = { type: 'cindy:resource-presented' };
+  const origin = 'cindy-mcp-app://view-view';
+  receive({ source: f.parent, origin, data });
+  receive({ source: f.frame.contentWindow, origin: 'null', data });
+  receive({ source: f.frame.contentWindow, origin, data: {
+    jsonrpc: '2.0', method: 'ui/notifications/sandbox-resource-loaded',
+  } });
+  const callbacks = new Map<string, () => void>();
+  const script = parseFragment(MCP_APP_RESOURCE_PRESENTED_SCRIPT).childNodes
+    .find((node): node is DefaultTreeAdapterTypes.Element => 'tagName' in node && node.tagName === 'script');
+  if (!script) throw new Error('Missing resource-presented script');
+  const resource = script.childNodes.filter(defaultTreeAdapter.isTextNode)
+    .map(defaultTreeAdapter.getTextNodeContent).join('');
+  new Script(resource).runInNewContext({
+    window: { addEventListener: (name: string, callback: () => void) => callbacks.set(name, callback) },
+    parent: { postMessage: (payload: unknown) => receive({ source: f.frame.contentWindow, origin, data: payload }) },
+  });
+  expect(f.parent.postMessage).not.toHaveBeenCalled();
+  callbacks.get('load')!();
+  expect(f.parent.postMessage).toHaveBeenCalledExactlyOnceWith({
+    jsonrpc: '2.0', method: 'ui/notifications/sandbox-resource-loaded',
+  }, '*');
+  expect(f.fetch).toHaveBeenCalledOnce();
+});
+
 it('ignores forged App requests and Host responses from the Renderer, relaying only the inner window', () => {
   const f = fixture();
   // G5: only add form events; top-navigation and popups remain sandboxed.
@@ -58,6 +89,23 @@ it('ignores forged App requests and Host responses from the Renderer, relaying o
   expect(f.parent.postMessage).not.toHaveBeenCalled();
   receive({ source: f.frame.contentWindow, data: { jsonrpc: '2.0', method: 'ui/notifications/sandbox-escape' } });
   expect(f.parent.postMessage).not.toHaveBeenCalled();
+});
+// MCP Apps link contract, unit: a WindowProxy survives a resource navigation.
+// A message from a replacement origin cannot use that identity for Cindy links.
+it('forwards Cindy links only from the mounted resource origin without gating HTTP', () => {
+  const f = fixture();
+  const receive = f.handlers.get('message')!;
+  const send = (origin: string, url: string) => receive({
+    source: f.frame.contentWindow, origin,
+    data: { jsonrpc: '2.0', id: 1, method: 'ui/open-link', params: { url } },
+  });
+  const url = 'cindy://session/target';
+  send('https://different.invalid', url);
+  expect(f.fetch).toHaveBeenCalledOnce();
+  send('cindy-mcp-app://view-view', url);
+  send('https://different.invalid', 'https://example.invalid');
+  expect(f.fetch.mock.calls.slice(1).map(([, request]) => JSON.parse(request.body).message.params.url))
+    .toEqual([url, 'https://example.invalid']);
 });
 // PR #11917, unit: an authenticated poll can report revocation before the
 // document-removal notice arrives. Exercise the script that runs in the frame.

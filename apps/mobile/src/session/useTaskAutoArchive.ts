@@ -136,8 +136,12 @@ async function hostStillAllowsAutoArchive(invoke: RemoteInvoke, deviceId: string
 /** 静默归档没有确认框兜底:查询失败按「有改动」处理,保留任务。 */
 async function worktreeConfirmedClean(invoke: RemoteInvoke, deviceId: string, sessionId: string): Promise<boolean> {
   try {
-    const preview = await invoke<{ hasWorktree?: unknown; dirty?: unknown }>(deviceId, 'worktree:removal-preview', [sessionId]);
-    return !!preview && (preview.hasWorktree !== true || preview.dirty === false);
+    const preview = await invoke<{ hasWorktree?: unknown; dirty?: unknown; state?: unknown }>(deviceId, 'worktree:removal-preview', [sessionId]);
+    if (!preview || typeof preview !== 'object') return false;
+    if (preview.hasWorktree === false) return true;
+    if (preview.hasWorktree !== true || typeof preview.dirty !== 'boolean') return false;
+    if (preview.state !== undefined) return preview.state === 'clean' && preview.dirty === false;
+    return preview.dirty === false;
   } catch {
     return false;
   }
@@ -163,7 +167,13 @@ async function autoArchiveLeftTask({ session, deviceId, invoke, patchSession, t,
   if (!cards.length || !ok()) return;
   // 先核对完再归档:放进列表的归档事务里核对,首页会先移走这一行、核对失败再放回来。
   if (!await hostStillAllowsAutoArchive(invoke, deviceId, sessionId, cards) || !ok()) return;
-  const bound = await loadConfirmedActiveBoundScheduleNames({ deviceId, invoke, sessionId, source: session.source });
+  const bound = await loadConfirmedActiveBoundScheduleNames({
+    deviceId,
+    invoke,
+    sessionId,
+    source: session.source,
+    orcaRole: session.orcaRole,
+  });
   if (!bound || bound.length > 0 || !ok()) return;
   if (await hasComposerDraft(sessionId) || !ok()) return;
   if (!await worktreeConfirmedClean(invoke, deviceId, sessionId) || !ok()) return;

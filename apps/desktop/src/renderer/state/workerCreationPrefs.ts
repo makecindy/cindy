@@ -40,8 +40,9 @@ export interface WorkerCreationPrefs {
   codex: WorkerAgentPrefs;
   'claude-code': WorkerAgentPrefs;
   pi: WorkerAgentPrefs;
-  /** 新 Worker 的默认权限；UI 与 Orca tool 共用。 */
-  workerPermissionMode: OrcaWorkerPermissionMode;
+  /** 从旧版读取的权限偏好；新选择只写当前账号。 */
+  workerPermissionMode: OrcaWorkerPermissionMode | null;
+  workerPermissionOverrideByOwner?: Record<string, OrcaWorkerPermissionMode | null>;
   /** 按账号与任务所在电脑隔离（JSON 二元组）；缺项时继续跟随 Lead 的位置。 */
   modelSelectionByHost?: Record<string, WorkerModelSelection>;
   /** 角色预设的记忆，按账号隔离（key 见 workerRoleOwnerKey）：任务文字是用户内容，不带到另一个账号。 */
@@ -82,8 +83,47 @@ function isPredefinedWorkerRole(role: string): boolean {
   return (ORCA_PREDEFINED_WORKER_ROLES as readonly string[]).includes(role);
 }
 
+const unavailableOwnerScopes = new Map<string, string>();
+let unavailableOwnerSequence = 0;
+
+function scopedOwner(ownerId: string | null): [string, string | null] {
+  if (ownerId === null) return ['v2', null];
+  try {
+    const scope = window.electronAPI?.workerPrefsOwnerScopeKey?.(ownerId);
+    if (typeof scope === 'string' && /^[a-f0-9]{20}$/.test(scope)) return ['v2', scope];
+  } catch { /* Keep the window usable while its main-process bridge is unavailable. */ }
+  let transient = unavailableOwnerScopes.get(ownerId);
+  if (!transient) {
+    transient = `pending-${++unavailableOwnerSequence}`;
+    if (unavailableOwnerScopes.size >= 64) unavailableOwnerScopes.delete(unavailableOwnerScopes.keys().next().value!);
+    unavailableOwnerScopes.set(ownerId, transient);
+  }
+  return ['pending', transient];
+}
+
 export function workerRoleOwnerKey(ownerId: string | null): string {
-  return JSON.stringify([ownerId]);
+  return JSON.stringify(scopedOwner(ownerId));
+}
+
+export function workerPermissionOverride(
+  prefs: WorkerCreationPrefs, ownerId: string | null,
+): OrcaWorkerPermissionMode | null {
+  const override = prefs.workerPermissionOverrideByOwner?.[workerRoleOwnerKey(ownerId)];
+  return override === undefined ? prefs.workerPermissionMode : override;
+}
+
+export function withWorkerPermissionOverride(
+  prefs: WorkerCreationPrefs, ownerId: string | null, mode: OrcaWorkerPermissionMode | null,
+): WorkerCreationPrefs {
+  return {
+    ...prefs,
+    workerPermissionOverrideByOwner: { ...prefs.workerPermissionOverrideByOwner, [workerRoleOwnerKey(ownerId)]: mode },
+  };
+}
+
+/** Versioned account scope shared by local and remote model-selection memories. */
+export function workerModelSelectionScope(ownerId: string | null, host: string): string {
+  return JSON.stringify([...scopedOwner(ownerId), host]);
 }
 
 /** 当前账号的角色预设记忆；没有时返回空表。 */
@@ -203,7 +243,7 @@ export function forgetWorkerRole(
 
 /** 这台电脑上本机任务的模型路线在 modelSelectionByHost 里的 key。 */
 function localModelScope(ownerId: string | null): string {
-  return JSON.stringify([ownerId, 'local']);
+  return workerModelSelectionScope(ownerId, 'local');
 }
 
 /**
@@ -231,7 +271,7 @@ export function toRemoteWorkerRoles(
     }),
     defaults: {
       agent: prefs.lastAgent,
-      permission: prefs.workerPermissionMode,
+      permission: resolveOrcaWorkerPermissionMode(workerPermissionOverride(prefs, ownerId)),
       agents: { codex: prefs.codex, 'claude-code': prefs['claude-code'], pi: prefs.pi },
       ...(route ? { model: route } : {}),
     },
@@ -299,13 +339,13 @@ export function applyWorkerRolesMutation(
     else delete next[scope];
     modelSelectionByHost = next;
   }
-  return {
+  const updated = {
     ...remembered,
     lastAgent: choice.agent,
-    ...(mutation.permission ? { workerPermissionMode: mutation.permission } : {}),
     ...(choice.agentModel ? { [choice.agent]: choice.agentModel } : {}),
     ...(modelSelectionByHost ? { modelSelectionByHost } : {}),
   };
+  return mutation.permission ? withWorkerPermissionOverride(updated, ownerId, mutation.permission) : updated;
 }
 
 // 首次默认值与手机端共用(@cindy/maker-shared/orca-team)。
@@ -314,7 +354,7 @@ export const DEFAULT_WORKER_CREATION_PREFS: WorkerCreationPrefs = {
   codex: { model: DEFAULT_ORCA_WORKER_MODELS.codex, effort: DEFAULT_ORCA_WORKER_EFFORT as Effort, fast: false, providerId: null },
   'claude-code': { model: DEFAULT_ORCA_WORKER_MODELS['claude-code'], effort: DEFAULT_ORCA_WORKER_EFFORT as Effort, fast: false, providerId: null },
   pi: { model: DEFAULT_ORCA_WORKER_MODELS.pi, effort: DEFAULT_ORCA_WORKER_EFFORT as Effort, fast: false, providerId: null },
-  workerPermissionMode: DEFAULT_ORCA_WORKER_PERMISSION_MODE,
+  workerPermissionMode: null,
 };
 
 function defaultPrefs(): WorkerCreationPrefs {
@@ -326,38 +366,123 @@ function defaultPrefs(): WorkerCreationPrefs {
   };
 }
 
+/** Re-key the one legacy localStorage document before any read or write. New
+ * entries win if a previous migration was interrupted after adding them. */
+function migrateStoredScopes<T extends Partial<WorkerCreationPrefs>>(value: T): { prefs: T; changed: boolean } | null {
+  const derive = window.electronAPI?.workerPrefsOwnerScopeKey;
+  // A missing or throwing bridge must never turn legacy account keys into an empty document.
+  if (typeof derive !== 'function') return null;
+  try { return migrateStoredScopesReady(value, derive); }
+  catch { return null; }
+}
+
+function migrateStoredScopesReady<T extends Partial<WorkerCreationPrefs>>(
+  value: T,
+  derive: (ownerId: string) => string,
+): { prefs: T; changed: boolean } {
+  let changed = false;
+  const validOwner = (owner: unknown): owner is string | null =>
+    owner === null || (typeof owner === 'string' && /^[a-f0-9]{20}$/.test(owner));
+  const keyFor = (key: string, kind: 'role' | 'model'): string | null => {
+    let parts: unknown;
+    try { parts = JSON.parse(key); } catch { return null; }
+    if (!Array.isArray(parts)) return null;
+    if (kind === 'role') {
+      if (parts.length === 2 && parts[0] === 'v2' && validOwner(parts[1])) return key;
+      if (parts.length === 1 && (parts[0] === null || typeof parts[0] === 'string')) {
+        const scope = parts[0] === null ? null : derive(parts[0]);
+        if (!validOwner(scope)) throw new Error('Owner scope unavailable');
+        return JSON.stringify(['v2', scope]);
+      }
+    } else {
+      if (parts.length === 3 && parts[0] === 'v2' && validOwner(parts[1])
+        && typeof parts[2] === 'string' && parts[2]) return key;
+      if (parts.length === 2 && (parts[0] === null || typeof parts[0] === 'string')
+        && typeof parts[1] === 'string' && parts[1]) {
+        const scope = parts[0] === null ? null : derive(parts[0]);
+        if (!validOwner(scope)) throw new Error('Owner scope unavailable');
+        return JSON.stringify(['v2', scope, parts[1]]);
+      }
+    }
+    return null;
+  };
+  const rekey = (raw: unknown, kind: 'role' | 'model'): Record<string, unknown> | undefined => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+    const entries = Object.entries(raw).map(([key, item]) => ({ key, item, next: keyFor(key, kind) }));
+    const result = Object.fromEntries(entries
+      .sort((a, b) => Number(a.key === a.next) - Number(b.key === b.next))
+      .flatMap(({ key, item, next }) => {
+        if (next !== key) changed = true;
+        return next === null ? [] : [[next, item]];
+      }));
+    return result;
+  };
+  const modelSelectionByHost = rekey(value.modelSelectionByHost, 'model');
+  const rawRoles = rekey(value.rolesByOwner, 'role');
+  const rolesByOwner = rawRoles && Object.fromEntries(Object.entries(rawRoles).map(([key, raw]) => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return [key, raw];
+    const role = raw as Record<string, unknown>;
+    const memory = role.memory && typeof role.memory === 'object' && !Array.isArray(role.memory)
+      ? Object.fromEntries(Object.entries(role.memory).map(([name, entry]) => {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return [name, entry];
+        const item = entry as Record<string, unknown>;
+        return [name, { ...item, modelSelectionByHost: rekey(item.modelSelectionByHost, 'model') }];
+      }))
+      : role.memory;
+    return [key, { ...role, memory }];
+  }));
+  return { prefs: { ...value, ...(modelSelectionByHost ? { modelSelectionByHost } : {}),
+    ...(rolesByOwner ? { rolesByOwner } : {}) } as T, changed };
+}
+
+function normalizeWorkerCreationPrefs(parsed: Partial<WorkerCreationPrefs>): WorkerCreationPrefs {
+  const overrides = parsed.workerPermissionOverrideByOwner;
+  const entries = overrides && typeof overrides === 'object' && !Array.isArray(overrides)
+    ? Object.entries(overrides).filter(([, mode]) => mode === null || isOrcaWorkerPermissionMode(mode))
+    : [];
+  const agentPrefs = (agent: WorkerAgentKind): WorkerAgentPrefs => {
+    const fallback = DEFAULT_WORKER_CREATION_PREFS[agent];
+    const value = parsed[agent];
+    return {
+      ...fallback,
+      ...(value ?? {}),
+      fast: (value?.fast === 'ultrafast' ? 'ultrafast' : value?.fast === true),
+      providerId:
+        typeof value?.providerId === 'string' && value.providerId.trim()
+          ? value.providerId.trim()
+          : null,
+    };
+  };
+  return {
+    lastAgent:
+      parsed.lastAgent === 'claude-code'
+        ? 'claude-code'
+        : parsed.lastAgent === 'pi'
+          ? 'pi'
+          : 'codex',
+    codex: agentPrefs('codex'),
+    'claude-code': agentPrefs('claude-code'),
+    pi: agentPrefs('pi'),
+    workerPermissionMode: isOrcaWorkerPermissionMode(parsed.workerPermissionMode) ? parsed.workerPermissionMode : null,
+    ...(entries.length ? { workerPermissionOverrideByOwner: Object.fromEntries(entries) } : {}),
+    modelSelectionByHost: readModelSelections(parsed.modelSelectionByHost),
+    ...readRolesByOwner(parsed.rolesByOwner),
+  };
+}
+
 export function readWorkerCreationPrefs(): WorkerCreationPrefs {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return defaultPrefs();
-    const parsed = JSON.parse(raw) as Partial<WorkerCreationPrefs>;
-    const agentPrefs = (agent: WorkerAgentKind): WorkerAgentPrefs => {
-      const fallback = DEFAULT_WORKER_CREATION_PREFS[agent];
-      const value = parsed[agent];
-      return {
-        ...fallback,
-        ...(value ?? {}),
-        fast: (value?.fast === 'ultrafast' ? 'ultrafast' : value?.fast === true),
-        providerId:
-          typeof value?.providerId === 'string' && value.providerId.trim()
-            ? value.providerId.trim()
-            : null,
-      };
-    };
-    return {
-      lastAgent:
-        parsed.lastAgent === 'claude-code'
-          ? 'claude-code'
-          : parsed.lastAgent === 'pi'
-            ? 'pi'
-            : 'codex',
-      codex: agentPrefs('codex'),
-      'claude-code': agentPrefs('claude-code'),
-      pi: agentPrefs('pi'),
-      workerPermissionMode: resolveOrcaWorkerPermissionMode(parsed.workerPermissionMode),
-      modelSelectionByHost: readModelSelections(parsed.modelSelectionByHost),
-      ...readRolesByOwner(parsed.rolesByOwner),
-    };
+    const original = JSON.parse(raw) as Partial<WorkerCreationPrefs>;
+    const migrated = migrateStoredScopes(original);
+    if (!migrated) return normalizeWorkerCreationPrefs(original);
+    const prefs = normalizeWorkerCreationPrefs(migrated.prefs);
+    if (migrated.changed) {
+      try { window.localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs)); }
+      catch { /* Keep the readable in-memory migration if storage is temporarily unavailable. */ }
+    }
+    return prefs;
   } catch {
     return defaultPrefs();
   }
@@ -435,17 +560,28 @@ function readModelSelections(value: unknown): Record<string, WorkerModelSelectio
 
 export function writeWorkerCreationPrefs(prefs: WorkerCreationPrefs): void {
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs));
+    const migrated = migrateStoredScopes(prefs);
+    if (!migrated) return;
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(migrated.prefs));
     window.dispatchEvent(new Event(CHANGE_EVENT));
   } catch {
     // localStorage 在受限上下文中可能不可用；偏好保存是 best-effort。
   }
 }
 
-export function setWorkerPermissionModePreference(mode: OrcaWorkerPermissionMode): void {
+export function setWorkerPermissionModePreference(mode: OrcaWorkerPermissionMode | null, ownerId: string | null): void {
   const prefs = readWorkerCreationPrefs();
-  if (prefs.workerPermissionMode === mode) return;
-  writeWorkerCreationPrefs({ ...prefs, workerPermissionMode: mode });
+  if (workerPermissionOverride(prefs, ownerId) === mode) return;
+  writeWorkerCreationPrefs(withWorkerPermissionOverride(prefs, ownerId, mode));
+}
+
+export function restoreWorkerPermissionModePreference(ownerId: string | null, confirmedFullAccess: boolean): void {
+  const prefs = readWorkerCreationPrefs();
+  const override = workerPermissionOverride(prefs, ownerId);
+  if (override === null) return;
+  if (DEFAULT_ORCA_WORKER_PERMISSION_MODE === 'bypassPermissions' &&
+    !confirmedFullAccess && override !== 'bypassPermissions') return;
+  writeWorkerCreationPrefs(withWorkerPermissionOverride(prefs, ownerId, null));
 }
 
 export function subscribeWorkerCreationPrefs(listener: () => void): () => void {
@@ -464,7 +600,6 @@ export function subscribeWorkerCreationPrefs(listener: () => void): () => void {
 /** Only the current owner's local, submitted route is eligible for tool defaults. */
 export function readLocalWorkerCreationSelection(owner: string | null): WorkerCreationSelection | null {
   try {
-    const raw = JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? 'null');
-    return normalizeWorkerCreationSelection(raw?.modelSelectionByHost?.[JSON.stringify([owner, 'local'])]);
+    return normalizeWorkerCreationSelection(readWorkerCreationPrefs().modelSelectionByHost?.[localModelScope(owner)]);
   } catch { return null; }
 }

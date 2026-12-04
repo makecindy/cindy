@@ -1,6 +1,5 @@
 import { parsePluginInstallationSource } from '@cindy/maker-shared/mcp-apps';
-import { getPluginToolUi, type GhostReadmeContent } from '@cindy/plugin-protocol';
-import { pluginHasToolUi } from '@cindy/plugin-protocol';
+import { pluginHasToolUi, type GhostReadmeContent } from '@cindy/plugin-protocol';
 import type { PreparedPluginContribution } from '../../../shared/pluginContributions';
 import { PluginShareButton } from './PluginShareButton';
 import { PluginUiMenu } from '@/cindy-brain/PluginUiContributions';
@@ -90,7 +89,7 @@ import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 import { ghostPluginSummary } from './lib/ghostPluginDetailModel';
 import { ghostPrimaryAction } from './lib/ghostPluginViewModel';
-import { PluginLimitedList, PluginPermissionList, usePluginPermissionFacts, type PluginPermissionFact } from './PluginPermissionList';
+import { PluginLimitedList, PluginPermissionList, usePluginPermissionFacts, usePluginDetailPermissionFacts, type PluginPermissionFact } from './PluginPermissionList';
 import {
   PluginDetailPermissionRow, PluginDetailRecord, PluginDetailRecordRow, PluginDetailSection,
   usePluginDetailChoice, usePluginDetailLayout, usePluginDetailRelaxed,
@@ -153,6 +152,8 @@ interface GhostPluginDetailViewProps {
 }
 
 const DETAIL_SURFACE_CLASS =
+  'border border-[var(--settings-theme-card-border)] bg-[var(--settings-theme-card-bg)]';
+const TOOL_SURFACE_CLASS =
   'border border-[color-mix(in_srgb,var(--border-default)_72%,transparent)] bg-[color-mix(in_srgb,var(--surface-elevated)_82%,var(--surface))]';
 const DETAIL_SURFACE_INTERACTIVE_CLASS =
   'transition-[background-color,border-color,transform] duration-150 hover:border-[var(--border-default)] hover:bg-[color-mix(in_srgb,var(--surface-elevated)_96%,var(--surface))] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] active:scale-[0.99]';
@@ -255,7 +256,7 @@ export function GhostPluginDetailView({
     ghost ? `${detail.id}@${ghost.manifest.version}@${uiLanguage}` : null,
     ghost?.manifest.readme && !remote ? () => window.electronAPI.ghosts.readme(detail.id, uiLanguage) : null,
   );
-  const permissionFacts = usePluginPermissionFacts(detail.permissions.filter(item => item.kind !== 'tool'));
+  const permissionFacts = usePluginDetailPermissionFacts(detail.permissions.filter(item => item.kind !== 'tool'), ghost?.manifest);
   const toolUiDeclared = Boolean(ghost && pluginHasToolUi(ghost.manifest));
   const accountReuseDeclared = ghost?.manifest.network?.secrets?.some(
     secret => !secret.source || secret.source === 'user' || secret.source === 'oauth',
@@ -650,23 +651,15 @@ export function GhostPluginDetailView({
           />
         ) : null}
 
-        {ghost && toolUiDeclared && <section className="mt-4 space-y-3">
-          {!remote && <PluginUiMenu ghostId={detail.id} />}
-          <h3 className="text-14 font-medium text-[var(--text-primary)]">{t('settings.ghosts.perm.mcpUi')}</h3>
-          <PluginLimitedList items={(ghost.manifest.tools ?? []).filter(tool => getPluginToolUi(ghost.manifest)?.tools[tool.name])}
-            className="space-y-3" choiceKey="interactiveTools" renderItem={tool => (
-              <li key={tool.name} className="text-13 text-[var(--text-secondary)]">
-                <p>{tool.name}</p>
-                <p className="break-all text-12">{getPluginToolUi(ghost.manifest)?.tools[tool.name].visibility && !getPluginToolUi(ghost.manifest)?.tools[tool.name].visibility!.includes('model') ? t('settings.ghosts.perm.mcpAppOnly') : `ghost_call: ${tool.name}`}</p>
-              </li>
-            )} />
-          {!remote && enabled && ghost.uiCapabilityApproved !== true && <Button variant="secondary" size="sm" disabled={taskApprovalPending} onClick={async () => {
+        {ghost && toolUiDeclared && !remote ? <PluginUiMenu ghostId={detail.id} /> : null}
+        {ghost && toolUiDeclared && !remote && enabled && ghost.uiCapabilityApproved !== true ? (
+          <Button className="mt-4" variant="secondary" size="sm" disabled={taskApprovalPending} onClick={async () => {
             setTaskApprovalPending(true);
             try { await window.electronAPI.ghosts.requestUiApproval(detail.id); }
             catch { toast.error(t('settings.ghosts.errors.generic')); }
             finally { setTaskApprovalPending(false); }
-          }}>{t('settings.ghosts.installConsent.updateNeedsConsent')}</Button>}
-        </section>}
+          }}>{t('settings.ghosts.installConsent.updateNeedsConsent')}</Button>
+        ) : null}
 
         {!remote && enabled && ghost?.manifest.agent?.tasks === true && ghost.taskCapabilityApproved !== true ? (
           <Button variant="secondary" size="sm" className="mt-4" disabled={taskApprovalPending} onClick={async () => {
@@ -710,9 +703,22 @@ export function GhostPluginDetailView({
             {t('settings.ghosts.perm.agentCompanionsRequest')}
           </Button>
         ) : null}
+        {!remote && enabled && ghost?.manifest.agent?.checks === true && ghost.checksCapabilityApproved !== true ? (
+          <Button variant="secondary" size="sm" className="mt-4" disabled={taskApprovalPending} onClick={async () => {
+            setTaskApprovalPending(true);
+            try {
+              await window.electronAPI.ghosts.requestTaskApproval(detail.id, 'checks');
+            } catch {
+              toast.error(t('settings.ghosts.errors.generic'));
+            } finally {
+              setTaskApprovalPending(false);
+            }
+          }}>
+            {t('settings.ghosts.perm.agentChecksRequest')}
+          </Button>
+        ) : null}
 
         {!remote ? <GhostAccountReuseSection key={`${detail.id}:${ghostInstallApprovalToken(ghost?.approval)}`} ghostId={detail.id} enabled={enabled} declared={accountReuseDeclared} /> : null}
-        {!remote ? <GhostLibrarySection ghostId={detail.id} enabled={libraryDeclared} /> : null}
         {!remote ? (
           <GhostHandoffFilesSection
             ghostId={detail.id}
@@ -724,6 +730,7 @@ export function GhostPluginDetailView({
 
         <PluginDetailRecord key={`record:${detail.id}`}>
           <PluginPermissionSummary items={permissionFacts} />
+          {!remote && libraryDeclared ? <GhostLibrarySection ghostId={detail.id} /> : null}
           <DetailsSection
             detail={remote ? { ...detail, installDir: null } : detail}
             marketItem={marketItem}
@@ -852,7 +859,8 @@ function ToolDescriptionRow({ tool }: { tool: Pick<GhostToolDecl, 'name' | 'desc
     return () => observer.disconnect();
   }, [expanded, tool.description]);
   return (
-    <li className="grid min-w-0 gap-x-3 gap-y-1 py-3 sm:grid-cols-[minmax(0,11rem)_minmax(0,1fr)_auto]">
+    // 窄屏单列也要显式 minmax(0,1fr)：隐式 auto 列按最长不可断的工具名撑宽，内容会越出卡片。
+    <li className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-x-3 gap-y-1 py-3 sm:grid-cols-[minmax(0,11rem)_minmax(0,1fr)_auto]">
       <code className="break-words text-13 text-[var(--text-primary)]">{tool.name}</code>
       <p ref={ref} className={cn('whitespace-pre-line break-words text-13 leading-[1.54] text-[var(--text-secondary)]', !expanded && 'line-clamp-2')}>
         {tool.description || t('settings.ghosts.detail.noToolDescription')}
@@ -875,7 +883,7 @@ export function ToolDescriptionChip({ tool }: { tool: Pick<GhostToolDecl, 'name'
           type="button"
           aria-label={t('settings.ghosts.detail.openTool', { name: tool.name })}
           className={cn(
-            DETAIL_SURFACE_CLASS,
+            TOOL_SURFACE_CLASS,
             DETAIL_SURFACE_INTERACTIVE_CLASS,
             'inline-flex h-8 max-w-full items-center rounded-full px-3 text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
           )}
@@ -887,7 +895,7 @@ export function ToolDescriptionChip({ tool }: { tool: Pick<GhostToolDecl, 'name'
         align="start"
         sideOffset={8}
         className={cn(
-          DETAIL_SURFACE_CLASS,
+          TOOL_SURFACE_CLASS,
           'w-[320px] rounded-xl p-4 text-[var(--text-primary)] shadow-[shadow:var(--shadow-menu)] data-[state=open]:animate-none data-[state=closed]:animate-none',
         )}
       >
