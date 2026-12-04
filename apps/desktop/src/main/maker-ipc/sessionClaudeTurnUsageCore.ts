@@ -415,6 +415,7 @@ export function recordSessionClaudeTurnUsage(
               agentKind: 'claude-code',
               providerId: directBridge ? null : (sessionProviderForBilling ?? 'anthropic'),
               model: m.model,
+              billingRoute: isSubscriptionValueRow ? 'subscription' : 'provider-api',
               money: m.money,
               tokens: m.deltas,
               atMs: recordedAt,

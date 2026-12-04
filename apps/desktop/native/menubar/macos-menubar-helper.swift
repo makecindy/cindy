@@ -3328,7 +3328,7 @@ struct DetailPage: View {
           .padding(EdgeInsets(top: 14, leading: 20, bottom: 0, trailing: 20))
 
         LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
-          ForEach(content.facts, id: \.self) { fact in
+          ForEach(Array(content.facts.enumerated()), id: \.offset) { _, fact in
             FactCard(fact: fact)
           }
         }
@@ -3736,7 +3736,7 @@ struct UsagePage: View {
   }
 
   private func planList(_ plans: [MBPlanCapacity]) -> some View {
-    let maxFull = max(plans.filter(\.ready).map(\.fullValue).max() ?? 0, 1)
+    let maxFull = max(plans.filter(\.ready).map(\.fullValue).max() ?? 0, 0.01)
     return VStack(spacing: 4) {
       if plans.isEmpty {
         emptyRow(store.s("noUsage"))

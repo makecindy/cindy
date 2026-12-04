@@ -19,7 +19,6 @@ import { CHATGPT_MODEL_PREFIX, isExclusiveXaiModelId, XAI_MODEL_PREFIX } from '.
 import { isAppSessionBoundaryPending } from '../appSessionState.js';
 import { isClaudeSubscriptionProviderId, isXaiSubscriptionProviderId } from '../maker-host/subscription-account-kind.js';
 import { parsePluginEngineProviderId } from '../plugin-engine-accounts/ids.js';
-import { readPluginEngineBinding } from '../plugin-engine-accounts/store.js';
 import { resolveSubscriptionPoolProvider } from '../subscription-accounts/placement.js';
 import { readAccountBinding } from '../subscription-accounts/store.js';
 import { getReferenceModelPricing, getSubscriptionDirectValuePrice } from './referenceModelPricingCore.js';
@@ -30,6 +29,8 @@ import {
   pluginCapacityAccountKey,
   providerCapacityAccountKey,
   readCachedPluginCapacityWindows,
+  resolveLocalPluginAccountId,
+  resolveLocalSubscriptionAccountId,
 } from './subscriptionCapacityQuota.js';
 import type { SubscriptionCapacityStore } from './subscriptionCapacityStore.js';
 import {
@@ -45,6 +46,8 @@ export interface SubscriptionCapacityTurnSignal {
   agentKind: 'claude-code' | 'codex' | 'pi' | 'acp';
   providerId: string | null;
   model: string;
+  /** Distinguishes subscription turns from paid BYOK `provider-api` turns. */
+  billingRoute?: 'subscription' | 'provider-api' | 'cindy';
   /** Precomputed API-equivalent turn money if available (USD or CNY). */
   money?: RegionalMoney | null;
   /** Token deltas for both token tracking and ACP reference USD fallback pricing. */
@@ -176,6 +179,20 @@ function resolvePluginPoolKey(
   return { poolKey: CAPACITY_WEEKLY_POOL_KEY };
 }
 
+function activePoolKeysOrWeekly(
+  scopeKey: string,
+  store: SubscriptionCapacityStore,
+): Array<{ poolKey: string; poolLabel?: string }> {
+  const existing = store.readPoolRecords(scopeKey).filter((record) => record.active !== null);
+  if (existing.length > 0) {
+    return existing.map((record) => ({
+      poolKey: record.poolKey,
+      ...(record.poolLabel ? { poolLabel: record.poolLabel } : {}),
+    }));
+  }
+  return [{ poolKey: CAPACITY_WEEKLY_POOL_KEY }];
+}
+
 function resolveTurnTarget(
   signal: SubscriptionCapacityTurnSignal,
   nowMs: number,
@@ -183,11 +200,13 @@ function resolveTurnTarget(
 ): { accountScopeKey: string; poolKeys: Array<{ poolKey: string; poolLabel?: string }> } | null {
   const providerId = signal.providerId;
   const model = signal.model?.trim() || '';
+  const isProviderApi = signal.billingRoute === 'provider-api';
 
   const pluginRef = parsePluginEngineProviderId(providerId);
   if (pluginRef) {
-    const binding = readPluginEngineBinding(pluginRef.engineKey, `task:${signal.sessionId}`);
-    const accountId = binding?.accountId ?? 'default';
+    if (isProviderApi) return null;
+    const accountId = resolveLocalPluginAccountId(pluginRef, signal.sessionId);
+    if (!accountId) return null;
     const scopeKey = pluginCapacityAccountKey(pluginRef.engineKey, accountId);
     const pool = resolvePluginPoolKey(scopeKey, pluginRef.providerId, model, nowMs, store);
     return { accountScopeKey: scopeKey, poolKeys: [pool] };
@@ -195,22 +214,27 @@ function resolveTurnTarget(
 
   const poolRef = resolveSubscriptionPoolProvider(providerId);
   if (poolRef) {
-    const binding = readAccountBinding(`task:${signal.sessionId}`, poolRef.kind);
-    const accountId = binding?.accountId ?? 'default';
+    // Paid BYOK Anthropic/OpenAI API-key turns must never pollute subscription pools.
+    if (isProviderApi) return null;
+    const accountId = resolveLocalSubscriptionAccountId(poolRef, signal.sessionId);
+    if (!accountId) return null;
+    const scopeKey =
+      poolRef.kind === 'anthropic'
+        ? claudeCapacityAccountKey(accountId)
+        : codexCapacityAccountKey(accountId);
     return {
-      accountScopeKey:
-        poolRef.kind === 'anthropic'
-          ? claudeCapacityAccountKey(accountId)
-          : codexCapacityAccountKey(accountId),
-      poolKeys: [{ poolKey: CAPACITY_WEEKLY_POOL_KEY }],
+      accountScopeKey: scopeKey,
+      poolKeys: activePoolKeysOrWeekly(scopeKey, store),
     };
   }
 
   if (model.startsWith(CHATGPT_MODEL_PREFIX) || (signal.agentKind === 'codex' && !providerId)) {
+    if (isProviderApi) return null;
     const binding = readAccountBinding(`task:${signal.sessionId}`, 'openai');
+    const scopeKey = codexCapacityAccountKey(binding?.accountId ?? 'default');
     return {
-      accountScopeKey: codexCapacityAccountKey(binding?.accountId ?? 'default'),
-      poolKeys: [{ poolKey: CAPACITY_WEEKLY_POOL_KEY }],
+      accountScopeKey: scopeKey,
+      poolKeys: activePoolKeysOrWeekly(scopeKey, store),
     };
   }
   if (
@@ -218,22 +242,28 @@ function resolveTurnTarget(
     model.startsWith(XAI_MODEL_PREFIX) ||
     isExclusiveXaiModelId(model)
   ) {
+    if (isProviderApi && !isXaiSubscriptionProviderId(providerId)) return null;
+    const scopeKey = providerCapacityAccountKey(providerId || 'xai');
     return {
-      accountScopeKey: providerCapacityAccountKey(providerId || 'xai'),
-      poolKeys: [{ poolKey: CAPACITY_WEEKLY_POOL_KEY }],
+      accountScopeKey: scopeKey,
+      poolKeys: activePoolKeysOrWeekly(scopeKey, store),
     };
   }
   if (isClaudeSubscriptionProviderId(providerId)) {
+    if (isProviderApi) return null;
     const binding = readAccountBinding(`task:${signal.sessionId}`, 'anthropic');
+    const scopeKey = claudeCapacityAccountKey(binding?.accountId ?? 'default');
     return {
-      accountScopeKey: claudeCapacityAccountKey(binding?.accountId ?? 'default'),
-      poolKeys: [{ poolKey: CAPACITY_WEEKLY_POOL_KEY }],
+      accountScopeKey: scopeKey,
+      poolKeys: activePoolKeysOrWeekly(scopeKey, store),
     };
   }
 
+  // Coding-plan providers (Kimi Coding, Zhipu GLM, OpenCode Go) bill via `provider-api`
+  // keys backed by quota windows; only attribute when a quota pool is already bracketed.
   if (providerId && providerId !== 'xd') {
     const scopeKey = providerCapacityAccountKey(providerId);
-    const existing = store.readPoolRecords(scopeKey);
+    const existing = store.readPoolRecords(scopeKey).filter((record) => record.active !== null);
     if (existing.length > 0) {
       return {
         accountScopeKey: scopeKey,
@@ -243,10 +273,6 @@ function resolveTurnTarget(
         })),
       };
     }
-    return {
-      accountScopeKey: scopeKey,
-      poolKeys: [{ poolKey: CAPACITY_WEEKLY_POOL_KEY }],
-    };
   }
 
   return null;

@@ -7,6 +7,8 @@
 import { useEffect, useState } from 'react';
 import type { TFunction } from 'i18next';
 import {
+  CAPACITY_FIVE_HOUR_POOL_KEY,
+  CAPACITY_MONTHLY_POOL_KEY,
   CAPACITY_WEEKLY_POOL_KEY,
   capacityGroupPoolKey,
   formatCapacityMoney,
@@ -94,6 +96,31 @@ function isMonthlyLikeWindow(window: UsageCardWindow): boolean {
   );
 }
 
+function isFiveHourLikeWindow(window: UsageCardWindow): boolean {
+  if (window.paceWindowMinutes !== undefined && window.paceWindowMinutes <= 6 * 60) return true;
+  return window.key === 'five-hour' || window.key === '5h' || window.key === 'limit_5h';
+}
+
+function isCompatibleFallbackWindow(
+  window: UsageCardWindow,
+  estimate: SubscriptionCapacityEstimate,
+): boolean {
+  if (estimate.poolKey === CAPACITY_FIVE_HOUR_POOL_KEY || estimate.windowMinutes <= 6 * 60) {
+    return isFiveHourLikeWindow(window);
+  }
+  if (estimate.poolKey === CAPACITY_MONTHLY_POOL_KEY || estimate.windowMinutes >= 28 * 1440) {
+    return isMonthlyLikeWindow(window);
+  }
+  if (estimate.poolKey === CAPACITY_WEEKLY_POOL_KEY || (estimate.windowMinutes >= 6 * 1440 && estimate.windowMinutes <= 8 * 1440)) {
+    return isWeeklyLikeWindow(window);
+  }
+  if (window.paceWindowMinutes !== undefined && window.paceWindowMinutes > 0 && estimate.windowMinutes > 0) {
+    const ratio = Math.max(window.paceWindowMinutes, estimate.windowMinutes) / Math.min(window.paceWindowMinutes, estimate.windowMinutes);
+    return ratio <= 2;
+  }
+  return !isFiveHourLikeWindow(window);
+}
+
 function resolveWindowGroupPoolKey(
   title: string,
   knownPoolKeys: ReadonlySet<string>,
@@ -151,8 +178,10 @@ export function attachCapacityNotesToCard(
     } else if (isWeeklyLikeWindow(win)) {
       estimate = ready.find((item) => item.poolKey === CAPACITY_WEEKLY_POOL_KEY && !matchedPools.has(item.poolKey));
     } else if (isMonthlyLikeWindow(win)) {
-      estimate = ready.find((item) => item.poolKey === 'monthly' && !matchedPools.has(item.poolKey));
-    } else if (ready.length === 1 && !matchedPools.has(ready[0]!.poolKey)) {
+      estimate = ready.find((item) => item.poolKey === CAPACITY_MONTHLY_POOL_KEY && !matchedPools.has(item.poolKey));
+    } else if (isFiveHourLikeWindow(win)) {
+      estimate = ready.find((item) => item.poolKey === CAPACITY_FIVE_HOUR_POOL_KEY && !matchedPools.has(item.poolKey));
+    } else if (ready.length === 1 && !matchedPools.has(ready[0]!.poolKey) && isCompatibleFallbackWindow(win, ready[0]!)) {
       const hasDedicatedWeekly = account.windows.some(isWeeklyLikeWindow);
       const hasDedicatedMonthly = account.windows.some(isMonthlyLikeWindow);
       if (!hasDedicatedWeekly && !hasDedicatedMonthly && account.windows[account.windows.length - 1] === win) {
@@ -161,6 +190,7 @@ export function attachCapacityNotesToCard(
     }
 
     if (!estimate) return win;
+    if (!Number.isFinite(win.window.utilization)) return win;
     matchedPools.add(estimate.poolKey);
     const liveRemaining = 100 - win.window.utilization;
     const note = formatCapacityHoverNote(estimate, liveRemaining, currency, locale, t);

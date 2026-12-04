@@ -1297,8 +1297,7 @@ class Builder {
         sub: source.creditsUnlimited || credits > 0 ? this.t('fact.creditsUsedAfter') : this.t('fact.noCredits'),
       });
     }
-    const primaryCapacity = this.primaryCapacityEstimate(source);
-    if (primaryCapacity) facts.push(this.capacityFact(primaryCapacity));
+    for (const fact of this.ungroupedCapacityFacts(source)) facts.push(fact);
     facts.push(...this.subscriptionExtraFacts(source, resets), ...this.accountFacts(source));
     return {
       id: source.id,
@@ -1575,9 +1574,13 @@ class Builder {
     return this.input.usage.scopes.local.currency ?? (this.input.moneySymbol === '¥' ? 'CNY' : 'USD');
   }
 
-  private primaryCapacityEstimate(source: MenubarSubscriptionInput): SubscriptionCapacityEstimate | null {
-    if (source.device || source.shared || !source.capacity?.length) return null;
-    return source.capacity.find((item) => item.poolKey === 'weekly') ?? source.capacity[0] ?? null;
+  private ungroupedCapacityFacts(source: MenubarSubscriptionInput): MenubarFact[] {
+    if (source.device || source.shared || !source.capacity?.length) return [];
+    if (source.capacity.length >= 2) {
+      return source.capacity.map((estimate) => this.capacityFact(estimate, estimate.poolLabel));
+    }
+    const primary = source.capacity.find((item) => item.poolKey === 'weekly') ?? source.capacity[0];
+    return primary ? [this.capacityFact(primary)] : [];
   }
 
   private groupCapacityEstimate(source: MenubarSubscriptionInput, groupName: string): SubscriptionCapacityEstimate | null {
@@ -1597,8 +1600,9 @@ class Builder {
     return 'fact.windowCapacity';
   }
 
-  private capacityFact(estimate: SubscriptionCapacityEstimate): MenubarFact {
-    const label = this.t(this.capacityFactLabelKey(estimate.windowMinutes));
+  private capacityFact(estimate: SubscriptionCapacityEstimate, poolPrefix?: string): MenubarFact {
+    const baseLabel = this.t(this.capacityFactLabelKey(estimate.windowMinutes));
+    const label = poolPrefix?.trim() ? `${poolPrefix.trim()} · ${baseLabel}` : baseLabel;
     const currency = this.displayCurrency();
     if (estimate.status === 'ready' && estimate.fullUsd !== null) {
       const fullText = formatCapacityMoney(estimate.fullUsd, currency, this.input.locale);
@@ -1643,7 +1647,7 @@ class Builder {
 
   private planCapacities(): MenubarPlanCapacity[] {
     const currency = this.displayCurrency();
-    const localSubs = this.ordered.filter(
+    const localSubs = this.visible.filter(
       (source): source is MenubarSubscriptionInput =>
         source.kind === 'subscription' && !source.device && !source.shared && !!source.capacity?.length,
     );

@@ -14,6 +14,7 @@ import type { GhostHarnessAccountStatus, GhostHarnessUsage } from '@cindy/plugin
 
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import {
+  clearPluginEngineAccountCapacity,
   observePluginEngineCapacityQuota,
   readPluginEngineCapacityEstimates,
 } from '../usage/subscriptionCapacityQuota.js';
@@ -1962,6 +1963,7 @@ export async function runPluginEngineAccountCommand(
         delete placement[command.accountId];
         return { ...current, accounts: current.accounts.filter(entry => entry.id !== command.accountId), placement };
       });
+      clearPluginEngineAccountCapacity(ref.engineKey, command.accountId);
       const key = accountKey(ref.engineKey, command.accountId);
       const login = state.status.get(key)?.quotaLogin;
       if (login) login.recent = undefined;

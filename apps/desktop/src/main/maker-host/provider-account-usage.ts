@@ -48,6 +48,7 @@ import { isKimiCodingProvider, kimiCodingUsageEndpoint, parseKimiCodingUsage } f
 import { isOpenCodeGoProvider, parseOpenCodeGoUsage } from '../../shared/opencodeGoUsage.js';
 import { ADAPTIVE_QUOTA_TIERS, shouldRefreshAdaptiveQuota } from '../usage/adaptiveQuotaRefresh.js';
 import {
+  clearProviderAccountCapacity,
   observeKimiCapacityQuota,
   observeOpenCodeGoCapacityQuota,
   observeZhipuCapacityQuota,
@@ -62,6 +63,7 @@ const MIN_MANUAL_REFRESH_INTERVAL_MS = 15_000;
 const MAX_RETRY_AFTER_MS = 60 * 60_000;
 const MAX_CACHE_ENTRIES = 256;
 const MAX_ACTIVITY_ENTRIES = 128;
+const capacityKeyFingerprintByProvider = new Map<string, string>();
 
 /** 官方账户接口清单。端点是唯一事实源，不从目录 / 用户配置推导。 */
 const INTEGRATIONS = {
@@ -742,6 +744,12 @@ async function readResolvedAccountUsage(
       lastAttemptAt: fetchedAt,
       retryAt: 0,
     });
+    const capacityOwnerKey = `${ownerStamp.dataOwnerId ?? 'local'}:${request.providerId}`;
+    const prevKeyFingerprint = capacityKeyFingerprintByProvider.get(capacityOwnerKey);
+    if (prevKeyFingerprint && prevKeyFingerprint !== keyFingerprint) {
+      clearProviderAccountCapacity(request.providerId);
+    }
+    capacityKeyFingerprintByProvider.set(capacityOwnerKey, keyFingerprint);
     if (snapshot.kind === 'kimi-coding-quota') {
       observeKimiCapacityQuota(request.providerId, snapshot, fetchedAt);
     } else if (snapshot.kind === 'opencode-go-quota') {
@@ -754,6 +762,7 @@ async function readResolvedAccountUsage(
     if (!current()) return { status: 'unavailable', error: 'updating' };
     const code = err instanceof AccountUsageRequestError ? err.code : 'unknown';
     if (structuredQuota && code === 'auth') {
+      clearProviderAccountCapacity(request.providerId);
       setCacheRecord(cacheKey, {
         fetchedAt: 0,
         resetsAtMs: [],

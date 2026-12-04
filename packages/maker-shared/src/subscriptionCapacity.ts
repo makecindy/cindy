@@ -135,6 +135,7 @@ export interface ObserveCapacityQuotaInput {
 
 export const CAPACITY_WEEKLY_POOL_KEY = 'weekly';
 export const CAPACITY_MONTHLY_POOL_KEY = 'monthly';
+export const CAPACITY_FIVE_HOUR_POOL_KEY = '5h';
 export const CAPACITY_MIN_SAMPLE_DELTA_PERCENT = 3;
 export const CAPACITY_REQUIRED_DELTA_PERCENT = 10;
 export const CAPACITY_MIN_SAMPLES_FOR_READY = 2;
@@ -196,7 +197,8 @@ export function recordCapacityTurn(
   const usd = finitePositive(input.usd);
   const tokens = finitePositive(input.tokens);
   const cacheReadTokens = Math.min(tokens, finitePositive(input.cacheReadTokens));
-  if (usd <= 0 && tokens <= 0) return record;
+  // Require positive USD so unpriced $0 turns never inflate segmentTokens and skew fullTokens.
+  if (usd <= 0) return record;
   if (!record || !record.active) return record;
   if (!Number.isFinite(input.atMs)) return record;
 
@@ -271,18 +273,46 @@ export function observeCapacityQuota(
   record: SubscriptionCapacityPoolRecord | undefined,
   input: ObserveCapacityQuotaInput,
 ): { record: SubscriptionCapacityPoolRecord; sampleEmitted: boolean } {
-  const usedPercent = clamp(Number.isFinite(input.usedPercent) ? input.usedPercent : 0, 0, 100);
-  const resetsAtMs =
-    typeof input.resetsAtMs === 'number' && Number.isFinite(input.resetsAtMs) && input.resetsAtMs > 0
-      ? input.resetsAtMs
-      : null;
   const windowMinutes =
     typeof input.windowMinutes === 'number' && Number.isFinite(input.windowMinutes) && input.windowMinutes > 0
       ? input.windowMinutes
       : record?.windowMinutes ?? 10_080;
-  const atMs = Number.isFinite(input.atMs) ? input.atMs : Date.now();
   const poolLabel = input.poolLabel?.trim() || record?.poolLabel;
-  const existingSamples = pruneSamples(record?.samples ?? [], atMs);
+
+  // Reject non-finite percent or timestamp instead of coercing NaN to 0 and triggering a fake reset.
+  if (!Number.isFinite(input.usedPercent) || !Number.isFinite(input.atMs)) {
+    return {
+      sampleEmitted: false,
+      record: record ?? {
+        accountScopeKey: input.accountScopeKey,
+        poolKey: input.poolKey,
+        ...(poolLabel ? { poolLabel } : {}),
+        windowMinutes,
+        active: null,
+        samples: [],
+        updatedAtMs: 0,
+      },
+    };
+  }
+
+  const usedPercent = clamp(input.usedPercent, 0, 100);
+  const resetsAtMs =
+    typeof input.resetsAtMs === 'number' && Number.isFinite(input.resetsAtMs) && input.resetsAtMs > 0
+      ? input.resetsAtMs
+      : null;
+  const atMs = input.atMs;
+
+  // Drop out-of-order lagging snapshots so stale lower percentages never reset the active baseline.
+  if (record?.active && atMs < record.active.lastObservedAtMs) {
+    return { sampleEmitted: false, record };
+  }
+
+  // Never mix incompatible window lengths (e.g. 5h vs 7d) inside one pool's sample history.
+  const windowLengthChanged =
+    record !== undefined &&
+    record.windowMinutes > 0 &&
+    Math.max(record.windowMinutes, windowMinutes) / Math.min(record.windowMinutes, windowMinutes) > 2;
+  const existingSamples = windowLengthChanged ? [] : pruneSamples(record?.samples ?? [], atMs);
 
   const freshActive = (): SubscriptionCapacityActiveWindow => ({
     resetsAtMs,
@@ -300,7 +330,7 @@ export function observeCapacityQuota(
     lastTurnAtMs: null,
   });
 
-  if (!record || !record.active) {
+  if (!record || !record.active || windowLengthChanged) {
     return {
       sampleEmitted: false,
       record: {
@@ -568,12 +598,12 @@ export function formatCapacityMoney(
 export function formatCapacityTokens(tokens: number): string {
   if (!Number.isFinite(tokens) || tokens <= 0) return '0';
   if (tokens < 1_000) return '<1k';
-  if (tokens < 1_000_000) {
-    const k = tokens / 1_000;
+  const k = tokens / 1_000;
+  if (k < 999.5) {
     return k >= 100 ? `${Math.round(k)}k` : `${Number(k.toFixed(1))}k`;
   }
-  if (tokens < 1_000_000_000) {
-    const m = tokens / 1_000_000;
+  const m = tokens / 1_000_000;
+  if (m < 999.5) {
     return m >= 100 ? `${Math.round(m)}M` : `${Number(m.toFixed(1))}M`;
   }
   const b = tokens / 1_000_000_000;

@@ -182,7 +182,7 @@ export function Usage({ view, onOpenDetail }: { view: MenubarView; onOpenDetail?
   const [list, setList] = useState<'models' | 'tasks' | 'plans'>('models');
   const plans = view.usage.plans ?? [];
   const effectiveList = list === 'plans' && plans.length === 0 ? 'models' : list;
-  const maxPlanFull = Math.max(1, ...plans.filter(plan => plan.ready).map(plan => plan.fullValue));
+  const maxPlanFull = Math.max(0.01, ...plans.filter(plan => plan.ready).map(plan => plan.fullValue));
   const scope = view.usage.scopes[view.settings.scope];
   const daily = scope.daily.slice(-range);
   const dates = view.usage.days.slice(-range);

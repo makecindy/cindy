@@ -329,6 +329,90 @@ describe('subscriptionCapacity', () => {
     expect(formatCapacityTokens(42_500_000)).toBe('42.5M');
     expect(formatCapacityTokens(1_250_000_000)).toBe('1.3B');
     expect(formatCapacityTokens(850_000)).toBe('850k');
+    expect(formatCapacityTokens(999_990)).toBe('1M');
+    expect(formatCapacityTokens(999_990_000)).toBe('1B');
     expect(formatCapacityTokens(400)).toBe('<1k');
+  });
+
+  it('guards against NaN usedPercent, out-of-order timestamps, $0 turns, and incompatible window lengths', () => {
+    const t0 = BASE_MS;
+    const weekReset = BASE_MS + 5 * 86_400_000;
+    let rec = observeCapacityQuota(undefined, {
+      accountScopeKey: 'openai:default',
+      poolKey: CAPACITY_WEEKLY_POOL_KEY,
+      usedPercent: 20,
+      resetsAtMs: weekReset,
+      windowMinutes: 10_080,
+      atMs: t0,
+    }).record;
+
+    // $0 turn with tokens must be ignored so it cannot bias fullTokens
+    const afterZero = recordCapacityTurn(rec, {
+      accountScopeKey: 'openai:default',
+      poolKey: CAPACITY_WEEKLY_POOL_KEY,
+      usd: 0,
+      tokens: 5_000_000,
+      atMs: t0 + 10_000,
+    });
+    expect(afterZero?.active?.segmentTokens).toBe(0);
+
+    rec = recordCapacityTurn(rec, {
+      accountScopeKey: 'openai:default',
+      poolKey: CAPACITY_WEEKLY_POOL_KEY,
+      usd: 10,
+      tokens: 1_000_000,
+      atMs: t0 + 20_000,
+    })!;
+
+    // NaN usedPercent must not reset active window
+    const afterNan = observeCapacityQuota(rec, {
+      accountScopeKey: 'openai:default',
+      poolKey: CAPACITY_WEEKLY_POOL_KEY,
+      usedPercent: Number.NaN,
+      resetsAtMs: weekReset,
+      windowMinutes: 10_080,
+      atMs: t0 + 30_000,
+    });
+    expect(afterNan.sampleEmitted).toBe(false);
+    expect(afterNan.record.active?.baselineUsedPercent).toBe(20);
+    expect(afterNan.record.active?.segmentUsd).toBe(10);
+
+    // Out-of-order stale snapshot with lower usedPercent must be dropped
+    const afterStale = observeCapacityQuota(rec, {
+      accountScopeKey: 'openai:default',
+      poolKey: CAPACITY_WEEKLY_POOL_KEY,
+      usedPercent: 12,
+      resetsAtMs: weekReset,
+      windowMinutes: 10_080,
+      atMs: t0 - 60_000,
+    });
+    expect(afterStale.sampleEmitted).toBe(false);
+    expect(afterStale.record.active?.baselineUsedPercent).toBe(20);
+    expect(afterStale.record.active?.segmentUsd).toBe(10);
+
+    // Emit valid sample at t0 + 40s (20% -> 25%, $10 -> fullUsd $200)
+    const emitted = observeCapacityQuota(rec, {
+      accountScopeKey: 'openai:default',
+      poolKey: CAPACITY_WEEKLY_POOL_KEY,
+      usedPercent: 25,
+      resetsAtMs: weekReset,
+      windowMinutes: 10_080,
+      atMs: t0 + 40_000,
+    });
+    expect(emitted.sampleEmitted).toBe(true);
+    expect(emitted.record.samples).toHaveLength(1);
+
+    // Incompatible window length (5h vs 7d) clears incompatible sample history
+    const incompatible = observeCapacityQuota(emitted.record, {
+      accountScopeKey: 'openai:default',
+      poolKey: CAPACITY_WEEKLY_POOL_KEY,
+      usedPercent: 30,
+      resetsAtMs: t0 + 5 * 3_600_000,
+      windowMinutes: 300,
+      atMs: t0 + 50_000,
+    });
+    expect(incompatible.sampleEmitted).toBe(false);
+    expect(incompatible.record.samples).toHaveLength(0);
+    expect(incompatible.record.windowMinutes).toBe(300);
   });
 });

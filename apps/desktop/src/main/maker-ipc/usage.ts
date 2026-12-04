@@ -105,9 +105,11 @@ import { createCodexRateLimitResetService } from '../usage/codexRateLimitReset.j
 import { createElectronIpcHandlerRegistry } from './electronIpcRegistry.js';
 import { registerMakerUsageHandlers } from './usageHandlers.js';
 import {
+  clearClaudeAccountCapacity,
+  clearCodexProviderCapacityQuota,
   flushSubscriptionCapacityStore,
   observeClaudeCapacityQuota,
-  observeCodexCapacityQuota,
+  observeCodexProviderCapacityQuota,
   observeXaiCapacityQuota,
   readSubscriptionCapacityForTarget,
 } from '../usage/subscriptionCapacityQuota.js';
@@ -147,7 +149,10 @@ const claudeSubscriptionUsageReader = createClaudeSubscriptionUsageReader({
     observeClaudeCapacityQuota('default', snapshot, snapshot.updatedAt ?? Date.now());
     await recordClaudeSubscriptionUsageSnapshot(snapshot);
   },
-  clearSnapshot: clearClaudeSubscriptionUsageSnapshot,
+  clearSnapshot: async () => {
+    clearClaudeAccountCapacity('default');
+    await clearClaudeSubscriptionUsageSnapshot();
+  },
   readCachedSnapshot: readClaudeSubscriptionUsageSnapshot,
   now: () => Date.now(),
   onRefreshError: (err) => {
@@ -290,10 +295,14 @@ export function readCodexAccountUsageSnapshotWithWebRefresh(
     fetchWebUsageSnapshot: fetchCodexWebUsageSnapshot,
     recordSnapshot: (snapshot) => {
       if (scope !== activeOwnerScopeKey()) return Promise.resolve();
-      observeCodexCapacityQuota('default', snapshot, snapshot.updatedAt ?? Date.now());
+      observeCodexProviderCapacityQuota(providerId, snapshot, snapshot.updatedAt ?? Date.now());
       return recordCodexAccountUsageSnapshot(snapshot, providerId);
     },
-    clearSnapshot: () => scope === activeOwnerScopeKey() ? clearCodexAccountUsageSnapshot(providerId) : Promise.resolve(),
+    clearSnapshot: () => {
+      if (scope !== activeOwnerScopeKey()) return Promise.resolve();
+      clearCodexProviderCapacityQuota(providerId);
+      return clearCodexAccountUsageSnapshot(providerId);
+    },
     readCachedSnapshot: () => !isAppSessionBoundaryPending() && scope === activeOwnerScopeKey() ? readCodexAccountUsageSnapshot(providerId) : Promise.resolve(null),
     now: () => Date.now(),
     isUnauthorizedError: (err) => err instanceof CodexWebUsageUnauthorizedError,
@@ -381,7 +390,14 @@ export function registerMakerUsageIpc(maker: Maker): void {
       assertScope();
       return { email: identity, accountId };
     },
-    recordRateLimitSnapshot: (snapshot) => scope === activeOwnerScopeKey() ? recordCodexAccountUsageSnapshot(snapshot, providerId) : Promise.resolve(),
+    recordRateLimitSnapshot: (snapshot) => {
+      if (scope !== activeOwnerScopeKey()) return Promise.resolve();
+      if (snapshot && typeof snapshot === 'object') {
+        const typed = snapshot as Parameters<typeof observeCodexProviderCapacityQuota>[1] & { updatedAt?: number };
+        observeCodexProviderCapacityQuota(providerId, typed, typed.updatedAt ?? Date.now());
+      }
+      return recordCodexAccountUsageSnapshot(snapshot, providerId);
+    },
   };
   // The built-in target follows the current authorization for the pool's default account.
   const service = createCodexRateLimitResetService(pooledCodexResetTarget(key)

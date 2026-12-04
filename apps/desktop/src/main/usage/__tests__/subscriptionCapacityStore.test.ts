@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  CAPACITY_FIVE_HOUR_POOL_KEY,
   CAPACITY_WEEKLY_POOL_KEY,
   capacityGroupPoolKey,
 } from '@cindy/maker-shared/subscription-capacity';
@@ -19,9 +20,13 @@ vi.mock('../appSessionState.js', () => ({
 
 import { SubscriptionCapacityStore } from '../subscriptionCapacityStore.js';
 import {
+  extractCodexCapacityWindows,
+  extractOpenCodeGoCapacityWindows,
   extractPluginCapacityWindows,
+  extractZhipuCapacityWindows,
   observePluginEngineCapacityQuota,
   readPluginEngineCapacityEstimates,
+  recordSubscriptionCapacityTurn,
 } from '../subscriptionCapacityRuntime.js';
 
 describe('SubscriptionCapacityStore & runtime extraction', () => {
@@ -193,5 +198,72 @@ describe('SubscriptionCapacityStore & runtime extraction', () => {
     store.flush();
     expect(fs.existsSync(path.resolve(relativeDir))).toBe(false);
     expect(store.readEstimate('openai:default', CAPACITY_WEEKLY_POOL_KEY)?.status).toBe('warming');
+  });
+
+  it('extracts Codex webSnapshot, isolates 5h pools, and blocks BYOK provider-api turns from polluting subscription pools', () => {
+    const now = Date.UTC(2026, 11, 2, 15, 0, 0);
+    const futureSec = Math.floor((now + 4 * 86_400_000) / 1000);
+    const codexWeb = extractCodexCapacityWindows(
+      {
+        webSnapshot: {
+          secondary: { usedPercent: 35, windowMinutes: 10_080, resetsAt: futureSec },
+        },
+      },
+      now,
+    );
+    expect(codexWeb).toHaveLength(1);
+    expect(codexWeb[0]?.poolKey).toBe(CAPACITY_WEEKLY_POOL_KEY);
+    expect(codexWeb[0]?.usedPercent).toBe(35);
+
+    const zhipuFiveHour = extractZhipuCapacityWindows(
+      {
+        kind: 'zhipu-coding-plan-quota',
+        noPlan: false,
+        level: 'pro',
+        fiveHour: { usedPercent: 40, resetsAt: now + 3 * 3_600_000 },
+        weekly: null,
+        fetchedAt: now,
+      },
+      now,
+    );
+    expect(zhipuFiveHour[0]?.poolKey).toBe(CAPACITY_FIVE_HOUR_POOL_KEY);
+
+    const ocgFiveHour = extractOpenCodeGoCapacityWindows(
+      {
+        kind: 'opencode-go-quota',
+        fetchedAt: now,
+        windows: [{ id: 'rolling', usedPercent: 25, limited: false, resetsAt: now + 3 * 3_600_000 }],
+      },
+      now,
+    );
+    expect(ocgFiveHour[0]?.poolKey).toBe(CAPACITY_FIVE_HOUR_POOL_KEY);
+
+    const store = new SubscriptionCapacityStore(
+      () => path.join(tmpDir, 'byok-isolation.json'),
+      0,
+    );
+    store.observeQuota({
+      accountScopeKey: 'anthropic:default',
+      poolKey: CAPACITY_WEEKLY_POOL_KEY,
+      usedPercent: 20,
+      resetsAtMs: now + 4 * 86_400_000,
+      windowMinutes: 10_080,
+      atMs: now,
+    });
+    const polluted = recordSubscriptionCapacityTurn(
+      {
+        sessionId: 'sess-byok',
+        agentKind: 'claude-code',
+        providerId: 'anthropic',
+        model: 'claude-sonnet-4-6',
+        billingRoute: 'provider-api',
+        money: { amount: 15, currency: 'USD', kind: 'actual-cost', approximate: false },
+        tokens: { inputTokens: 100_000, outputTokens: 20_000, cacheReadTokens: 0, cacheCreateTokens: 0 },
+        atMs: now + 10_000,
+      },
+      store,
+    );
+    expect(polluted).toBe(false);
+    expect(store.readPoolRecords('anthropic:default')[0]?.active?.segmentUsd).toBe(0);
   });
 });

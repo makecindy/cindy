@@ -325,6 +325,7 @@ export function recordSessionPiTurnUsage(
                 agentKind: 'pi',
                 providerId: directBridge ? null : effectiveProvider,
                 model,
+                billingRoute: billingRoute === 'subscription' ? 'subscription' : 'provider-api',
                 money,
                 tokens: group.tokens,
                 atMs: recordedAt,

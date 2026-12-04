@@ -116,6 +116,8 @@ import type { CatalogModel } from '@cindy/model-providers';
 import type { CodexModelListItem } from '@cindy/maker-core';
 import { readStoredAccountUsage, writeStoredAccountUsage } from '../usage/accountUsageStorage.js';
 import {
+  clearClaudeAccountCapacity,
+  clearCodexAccountCapacity,
   observeClaudeCapacityQuota,
   observeCodexCapacityQuota,
   readClaudeCapacityEstimates,
@@ -4190,6 +4192,10 @@ export async function runSubscriptionAccountCommand(
       ...pool,
       accounts: pool.accounts.filter((a) => !managed.has(a.id)),
     }));
+    for (const removedId of managed) {
+      if (provider === 'anthropic') clearClaudeAccountCapacity(removedId);
+      else clearCodexAccountCapacity(removedId);
+    }
     // The removal is already committed; a broken placement file must not skip the cleanup below.
     await writeSubscriptionAccountName(provider, [...managed], null).catch((error: unknown) => {
       log.warn('failed to clear removed subscription account names', {

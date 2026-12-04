@@ -11436,8 +11436,8 @@
     "paceTrendNormal": "按目前平均速度正常（粗略趨勢）",
     "paceTrendSlow": "按目前平均速度偏慢（粗略趨勢）",
     "includedLabel": "其中 {{name}}",
-    "capacityLine": "剩餘約 {{remaining}} / 滿額 {{full}}（約 {{tokens}} token）",
-    "capacityLineNoTokens": "剩餘約 {{remaining}} / 滿額 {{full}}"
+    "capacityLine": "剩餘 {{remaining}} / 滿額 {{full}}（約 {{tokens}} token）",
+    "capacityLineNoTokens": "剩餘 {{remaining}} / 滿額 {{full}}"
   },
   "usageDetails": {
     "durationSeconds": "{{value}}秒",

@@ -114,6 +114,7 @@ export function recordSessionAcpTurnUsage(
         agentKind: 'acp',
         providerId,
         model: delta.model,
+        billingRoute: 'subscription',
         money: delta.money,
         tokens: {
           inputTokens: delta.inputTokensDelta,

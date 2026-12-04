@@ -267,7 +267,14 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
   const distinct = distinctLocalSubscriptions(sources);
   if (deps.readSubscriptionCapacity) {
     for (const source of distinct) {
-      if (source.kind === 'subscription' && !source.device && !source.shared && !source.capacity?.length && source.windows.length > 0) {
+      if (
+        source.kind === 'subscription' &&
+        !source.pooled &&
+        !source.device &&
+        !source.shared &&
+        !source.capacity?.length &&
+        source.windows.length > 0
+      ) {
         const capacity = deps.readSubscriptionCapacity(source, collectedAt);
         if (capacity.length > 0) source.capacity = capacity;
       }

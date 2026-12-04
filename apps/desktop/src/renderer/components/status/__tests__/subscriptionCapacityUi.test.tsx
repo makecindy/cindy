@@ -255,4 +255,24 @@ describe('Subscription capacity UI surfaces', () => {
     expect(annotated.windows[2]?.capacityNote).toBeUndefined();
     expect(annotated.windows[3]?.capacityNote).toContain('~$88');
   });
+
+  it('never attaches a weekly capacity estimate onto a 5h-only window or non-finite utilization', () => {
+    const fiveHourOnly: UsageCardAccount = {
+      title: 'Claude',
+      windows: [
+        { key: 'five-hour', title: '5h', window: { utilization: 30, resetsAt: null }, paceWindowMinutes: 300 },
+      ],
+    };
+    const res1 = attachCapacityNotesToCard(fiveHourOnly, [READY], 'USD', 'en-US', t);
+    expect(res1.windows[0]?.capacityNote).toBeUndefined();
+
+    const nanWindow: UsageCardAccount = {
+      title: 'Claude',
+      windows: [
+        { key: 'seven-day', title: 'Weekly', window: { utilization: Number.NaN, resetsAt: null }, paceWindowMinutes: 10_080 },
+      ],
+    };
+    const res2 = attachCapacityNotesToCard(nanWindow, [READY], 'USD', 'en-US', t);
+    expect(res2.windows[0]?.capacityNote).toBeUndefined();
+  });
 });

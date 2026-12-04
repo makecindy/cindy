@@ -98,7 +98,9 @@ export function SubscriptionCapacityStrip({
   const labelKey =
     !multi && primary.windowMinutes >= 28 * 1440
       ? 'subscriptionAccounts.capacity.monthlyLabel'
-      : 'subscriptionAccounts.capacity.weeklyLabel';
+      : !multi && primary.windowMinutes < 6 * 1440
+        ? 'menubar.fact.windowCapacity'
+        : 'subscriptionAccounts.capacity.weeklyLabel';
 
   if (!multi) {
     const value = estimateValueText(primary, locale, t);
@@ -126,31 +128,29 @@ export function SubscriptionCapacityStrip({
     );
   }
 
-  const readyEstimate = estimates.find((item) => item.status === 'ready') ?? primary;
   return (
     <div
       data-testid="subscription-account-capacity"
       className="space-y-1 px-4 pb-2 pt-0.5 text-12 tabular-nums text-[var(--text-secondary)]"
     >
-      <div className="inline-flex items-center gap-1.5 text-[var(--text-tertiary)]">
-        <span>{t(labelKey)}</span>
-        <Tip text={estimateTooltip(readyEstimate, t)}>
-          <span
-            tabIndex={0}
-            aria-label={estimateTooltip(readyEstimate, t)}
-            className="inline-flex cursor-help items-center text-[var(--text-tertiary)] hover:text-[var(--text-secondary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)] rounded"
-          >
-            <Info size={12} aria-hidden="true" />
-          </span>
-        </Tip>
-      </div>
+      <div className="text-[var(--text-tertiary)]">{t(labelKey)}</div>
       <div className="space-y-1">
         {estimates.map((estimate) => {
           const value = estimateValueText(estimate, locale, t);
+          const tipText = estimateTooltip(estimate, t);
           return (
             <div key={estimate.poolKey} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5">
-              <span className="text-[var(--text-secondary)]">
-                {estimate.poolLabel ?? estimate.poolKey}
+              <span className="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
+                <span>{estimate.poolLabel ?? estimate.poolKey}</span>
+                <Tip text={tipText}>
+                  <span
+                    tabIndex={0}
+                    aria-label={tipText}
+                    className="inline-flex cursor-help items-center text-[var(--text-tertiary)] hover:text-[var(--text-secondary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)] rounded"
+                  >
+                    <Info size={12} aria-hidden="true" />
+                  </span>
+                </Tip>
               </span>
               <span className={value.ready ? 'text-[var(--text-primary)]' : 'text-[var(--text-tertiary)]'}>
                 {value.text}

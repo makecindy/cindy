@@ -14,6 +14,7 @@ import {
   type PluginQuotaWindow,
 } from '@cindy/maker-shared/plugin-engine-quota';
 import {
+  CAPACITY_FIVE_HOUR_POOL_KEY,
   CAPACITY_MONTHLY_POOL_KEY,
   CAPACITY_WEEKLY_POOL_KEY,
   capacityGroupPoolKey,
@@ -34,9 +35,9 @@ import type { OpenCodeGoUsageSnapshot } from '../../shared/opencodeGoUsage.js';
 import type { ZhipuCodingPlanQuotaSnapshot } from '../../shared/providerAccountUsage.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { isClaudeSubscriptionProviderId } from '../maker-host/subscription-account-kind.js';
-import { parsePluginEngineProviderId } from '../plugin-engine-accounts/ids.js';
-import { readPluginEngineBinding } from '../plugin-engine-accounts/store.js';
-import { resolveSubscriptionPoolProvider } from '../subscription-accounts/placement.js';
+import { parsePluginEngineProviderId, type PluginEngineProviderRef } from '../plugin-engine-accounts/ids.js';
+import { readPluginEngineBinding, readPluginEnginePool } from '../plugin-engine-accounts/store.js';
+import { resolveSubscriptionPoolProvider, type SubscriptionPoolProviderRef } from '../subscription-accounts/placement.js';
 import { readAccountBinding } from '../subscription-accounts/store.js';
 import { SubscriptionCapacityStore } from './subscriptionCapacityStore.js';
 
@@ -69,6 +70,7 @@ export type CodexCapacityUsageInput =
   | {
       buckets?: Record<string, CodexCapacityBucketShape> | null;
       appServerBuckets?: Record<string, CodexCapacityBucketShape> | null;
+      webSnapshot?: CodexCapacityBucketShape | null;
       primary?: CodexCapacityWindowShape | null;
       secondary?: CodexCapacityWindowShape | null;
     }
@@ -121,6 +123,66 @@ export function providerCapacityAccountKey(providerId: string): string {
   return `provider:${providerId}`;
 }
 
+export function resolveLocalPluginAccountId(
+  pluginRef: PluginEngineProviderRef,
+  sessionId?: string | null,
+): string | null {
+  const binding = sessionId ? readPluginEngineBinding(pluginRef.engineKey, `task:${sessionId}`) : undefined;
+  if (binding?.accountId) return binding.accountId;
+  if (pluginRef.suffix !== null) {
+    const pool = readPluginEnginePool(pluginRef.engineKey);
+    const placed = pool?.accounts.filter((entry) => (pool.placement?.[entry.id] ?? null) === pluginRef.suffix) ?? [];
+    return placed.length === 1 ? placed[0]!.id : null;
+  }
+  return 'default';
+}
+
+export function resolveLocalSubscriptionAccountId(
+  poolRef: SubscriptionPoolProviderRef,
+  sessionId?: string | null,
+): string | null {
+  if (poolRef.apiKey) return null;
+  const binding = sessionId ? readAccountBinding(`task:${sessionId}`, poolRef.kind) : undefined;
+  if (binding?.accountId) return binding.accountId;
+  return poolRef.ownAccount ?? 'default';
+}
+
+export function clearClaudeAccountCapacity(
+  accountId: string,
+  store: SubscriptionCapacityStore = defaultStore,
+): void {
+  if (isAppSessionBoundaryPending()) return;
+  store.clearAccount(claudeCapacityAccountKey(accountId));
+}
+
+export function clearCodexAccountCapacity(
+  accountId: string,
+  store: SubscriptionCapacityStore = defaultStore,
+): void {
+  if (isAppSessionBoundaryPending()) return;
+  store.clearAccount(codexCapacityAccountKey(accountId));
+}
+
+export function clearPluginEngineAccountCapacity(
+  baseEngineKey: string,
+  accountId: string,
+  store: SubscriptionCapacityStore = defaultStore,
+): void {
+  if (isAppSessionBoundaryPending()) return;
+  const scopeKey = pluginCapacityAccountKey(baseEngineKey, accountId);
+  ensurePluginWindowsOwner();
+  latestPluginWindowsByAccount.delete(scopeKey);
+  store.clearAccount(scopeKey);
+}
+
+export function clearProviderAccountCapacity(
+  providerId: string,
+  store: SubscriptionCapacityStore = defaultStore,
+): void {
+  if (isAppSessionBoundaryPending()) return;
+  store.clearAccount(providerCapacityAccountKey(providerId));
+}
+
 function epochSecondsToMs(value: number | null | undefined): number | null {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value * 1000 : null;
 }
@@ -152,7 +214,7 @@ export function extractCodexCapacityWindows(
 ): LiveCapacityWindow[] {
   if (!codex) return [];
   const rawBuckets = codex.buckets ?? codex.appServerBuckets ?? null;
-  const bucket: CodexCapacityBucketShape | null | undefined = rawBuckets
+  const matchedBucket: CodexCapacityBucketShape | null | undefined = rawBuckets
     ? matchCodexBucketForModel(
         rawBuckets as Record<
           string,
@@ -166,30 +228,40 @@ export function extractCodexCapacityWindows(
         >,
         undefined,
         nowMs,
-      ) ?? codex
-    : codex;
-  if (!bucket) return [];
-  const candidates = [bucket.secondary, bucket.primary].filter(
-    (w): w is CodexCapacityWindowShape & { usedPercent: number } =>
-      Boolean(w && typeof w.usedPercent === 'number' && Number.isFinite(w.usedPercent)),
-  );
-  if (candidates.length === 0) return [];
-  const weekly = candidates.find((w) => w.windowMinutes === WEEK_MINUTES);
-  const chosen =
-    weekly ??
-    candidates.reduce((longest, w) =>
-      (w.windowMinutes ?? 0) > (longest.windowMinutes ?? 0) ? w : longest,
+      )
+    : null;
+  const pickFromBucket = (bucket: CodexCapacityBucketShape | null | undefined): LiveCapacityWindow[] => {
+    if (!bucket) return [];
+    const candidates = [bucket.secondary, bucket.primary].filter(
+      (w): w is CodexCapacityWindowShape & { usedPercent: number } =>
+        Boolean(w && typeof w.usedPercent === 'number' && Number.isFinite(w.usedPercent)),
     );
-  const resetsAtMs = epochSecondsToMs(chosen.resetsAt);
-  if (resetsAtMs !== null && resetsAtMs <= nowMs) return [];
-  return [
-    {
-      poolKey: CAPACITY_WEEKLY_POOL_KEY,
-      windowMinutes: chosen.windowMinutes && chosen.windowMinutes > 0 ? chosen.windowMinutes : WEEK_MINUTES,
-      usedPercent: chosen.usedPercent,
-      resetsAtMs,
-    },
-  ];
+    if (candidates.length === 0) return [];
+    const weekly = candidates.find((w) => w.windowMinutes === WEEK_MINUTES);
+    const chosen =
+      weekly ??
+      candidates.reduce((longest, w) =>
+        (w.windowMinutes ?? 0) > (longest.windowMinutes ?? 0) ? w : longest,
+      );
+    const resetsAtMs = epochSecondsToMs(chosen.resetsAt);
+    if (resetsAtMs !== null && resetsAtMs <= nowMs) return [];
+    const windowMinutes =
+      chosen.windowMinutes && chosen.windowMinutes > 0 ? chosen.windowMinutes : WEEK_MINUTES;
+    const poolKey = windowMinutes <= 6 * 60 ? CAPACITY_FIVE_HOUR_POOL_KEY : CAPACITY_WEEKLY_POOL_KEY;
+    return [
+      {
+        poolKey,
+        windowMinutes,
+        usedPercent: chosen.usedPercent,
+        resetsAtMs,
+      },
+    ];
+  };
+  for (const candidate of [matchedBucket, codex, codex.webSnapshot]) {
+    const extracted = pickFromBucket(candidate);
+    if (extracted.length > 0) return extracted;
+  }
+  return [];
 }
 
 export function extractPluginCapacityWindows(
@@ -281,13 +353,16 @@ export function extractZhipuCapacityWindows(
 ): LiveCapacityWindow[] {
   if (!snapshot || snapshot.noPlan) return [];
   const chosen = snapshot.weekly ?? snapshot.fiveHour;
-  if (!chosen || !Number.isFinite(chosen.usedPercent)) return [];
+  if (!chosen || typeof chosen.usedPercent !== 'number' || !Number.isFinite(chosen.usedPercent)) {
+    return [];
+  }
   const resetsAtMs = epochMs(chosen.resetsAt);
   if (resetsAtMs !== null && resetsAtMs <= nowMs) return [];
+  const isWeekly = Boolean(snapshot.weekly);
   return [
     {
-      poolKey: CAPACITY_WEEKLY_POOL_KEY,
-      windowMinutes: snapshot.weekly ? WEEK_MINUTES : 300,
+      poolKey: isWeekly ? CAPACITY_WEEKLY_POOL_KEY : CAPACITY_FIVE_HOUR_POOL_KEY,
+      windowMinutes: isWeekly ? WEEK_MINUTES : 300,
       usedPercent: chosen.usedPercent,
       resetsAtMs,
     },
@@ -299,15 +374,27 @@ export function extractKimiCapacityWindows(
   nowMs: number,
 ): LiveCapacityWindow[] {
   if (!snapshot?.windows.length) return [];
-  const live = snapshot.windows.filter((w) => w.resetsAt === null || w.resetsAt > nowMs);
+  const live = snapshot.windows.filter(
+    (w) =>
+      typeof w.usedPercent === 'number' &&
+      Number.isFinite(w.usedPercent) &&
+      (w.resetsAt === null || w.resetsAt > nowMs),
+  );
   if (live.length === 0) return [];
   const weekly = live.find((w) => kimiUsageWindowMinutes(w.id) === WEEK_MINUTES);
   const monthly = live.find((w) => w.id.includes('month'));
   const chosen = weekly ?? monthly ?? live[0]!;
   const minutes = kimiUsageWindowMinutes(chosen.id) ?? (monthly ? MONTH_MINUTES : WEEK_MINUTES);
+  const poolKey = weekly
+    ? CAPACITY_WEEKLY_POOL_KEY
+    : monthly
+      ? CAPACITY_MONTHLY_POOL_KEY
+      : minutes <= 6 * 60
+        ? CAPACITY_FIVE_HOUR_POOL_KEY
+        : CAPACITY_WEEKLY_POOL_KEY;
   return [
     {
-      poolKey: weekly ? CAPACITY_WEEKLY_POOL_KEY : monthly ? CAPACITY_MONTHLY_POOL_KEY : CAPACITY_WEEKLY_POOL_KEY,
+      poolKey,
       windowMinutes: minutes,
       usedPercent: chosen.usedPercent,
       resetsAtMs: epochMs(chosen.resetsAt),
@@ -320,15 +407,26 @@ export function extractOpenCodeGoCapacityWindows(
   nowMs: number,
 ): LiveCapacityWindow[] {
   if (!snapshot?.windows.length) return [];
-  const live = snapshot.windows.filter((w) => w.resetsAt === null || w.resetsAt > nowMs);
+  const live = snapshot.windows.filter(
+    (w) =>
+      typeof w.usedPercent === 'number' &&
+      Number.isFinite(w.usedPercent) &&
+      (w.resetsAt === null || w.resetsAt > nowMs),
+  );
   if (live.length === 0) return [];
   const weekly = live.find((w) => w.id === 'weekly');
   const monthly = live.find((w) => w.id === 'monthly');
   const chosen = weekly ?? monthly ?? live[0]!;
+  const minutes = chosen.id === 'weekly' ? WEEK_MINUTES : chosen.id === 'monthly' ? MONTH_MINUTES : 300;
+  const poolKey = weekly
+    ? CAPACITY_WEEKLY_POOL_KEY
+    : monthly
+      ? CAPACITY_MONTHLY_POOL_KEY
+      : CAPACITY_FIVE_HOUR_POOL_KEY;
   return [
     {
-      poolKey: weekly ? CAPACITY_WEEKLY_POOL_KEY : monthly ? CAPACITY_MONTHLY_POOL_KEY : CAPACITY_WEEKLY_POOL_KEY,
-      windowMinutes: chosen.id === 'weekly' ? WEEK_MINUTES : chosen.id === 'monthly' ? MONTH_MINUTES : 300,
+      poolKey,
+      windowMinutes: minutes,
       usedPercent: chosen.usedPercent,
       resetsAtMs: epochMs(chosen.resetsAt),
     },
@@ -371,6 +469,41 @@ export function observeCodexCapacityQuota(
   store: SubscriptionCapacityStore = defaultStore,
 ): void {
   observeLiveWindows(codexCapacityAccountKey(accountId), extractCodexCapacityWindows(codex, nowMs), nowMs, store);
+}
+
+export function observeCodexProviderCapacityQuota(
+  providerId: string | null | undefined,
+  codex: CodexCapacityUsageInput,
+  nowMs = Date.now(),
+  store: SubscriptionCapacityStore = defaultStore,
+): void {
+  const effectiveProvider = providerId?.trim() || 'openai';
+  const poolRef = resolveSubscriptionPoolProvider(effectiveProvider);
+  if (poolRef) {
+    const accountId = resolveLocalSubscriptionAccountId(poolRef);
+    if (!accountId) return;
+    observeCodexCapacityQuota(accountId, codex, nowMs, store);
+    return;
+  }
+  if (effectiveProvider === 'openai') {
+    observeCodexCapacityQuota('default', codex, nowMs, store);
+  }
+}
+
+export function clearCodexProviderCapacityQuota(
+  providerId: string | null | undefined,
+  store: SubscriptionCapacityStore = defaultStore,
+): void {
+  const effectiveProvider = providerId?.trim() || 'openai';
+  const poolRef = resolveSubscriptionPoolProvider(effectiveProvider);
+  if (poolRef) {
+    const accountId = resolveLocalSubscriptionAccountId(poolRef);
+    if (accountId) clearCodexAccountCapacity(accountId, store);
+    return;
+  }
+  if (effectiveProvider === 'openai') {
+    clearCodexAccountCapacity('default', store);
+  }
 }
 
 export function observePluginEngineCapacityQuota(
@@ -510,16 +643,17 @@ export function readSubscriptionCapacityForTarget(
   const sessionId =
     typeof query.sessionId === 'string' && query.sessionId.trim() ? query.sessionId.trim() : null;
 
-  let accountScopeKey: string;
+  let accountScopeKey: string | null = null;
   const pluginRef = parsePluginEngineProviderId(providerId);
   if (pluginRef) {
-    const binding = sessionId ? readPluginEngineBinding(pluginRef.engineKey, `task:${sessionId}`) : undefined;
-    accountScopeKey = pluginCapacityAccountKey(pluginRef.engineKey, binding?.accountId ?? 'default');
+    const accountId = resolveLocalPluginAccountId(pluginRef, sessionId);
+    if (!accountId) return [];
+    accountScopeKey = pluginCapacityAccountKey(pluginRef.engineKey, accountId);
   } else {
     const poolRef = resolveSubscriptionPoolProvider(providerId);
     if (poolRef) {
-      const binding = sessionId ? readAccountBinding(`task:${sessionId}`, poolRef.kind) : undefined;
-      const accountId = binding?.accountId ?? 'default';
+      const accountId = resolveLocalSubscriptionAccountId(poolRef, sessionId);
+      if (!accountId) return [];
       accountScopeKey =
         poolRef.kind === 'anthropic'
           ? claudeCapacityAccountKey(accountId)

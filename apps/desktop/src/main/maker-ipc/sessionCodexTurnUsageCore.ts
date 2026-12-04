@@ -345,18 +345,19 @@ export function recordSessionCodexTurnUsage(
             (segment) => (segment.model ?? turnModel) === row.model,
           );
           const money = computePriceQuoteTurnMoney(row, price, rowSegments);
-          if (!money) continue;
           if (!isRemoteCodexSession && (isSubscriptionValue || usesReferencePriceEstimate)) {
             recordSubscriptionCapacityTurn({
               sessionId: session.id,
               agentKind: 'codex',
               providerId: isCodexXaiProviderRoute ? 'xai' : sessionProvider,
               model: rowModel,
+              billingRoute: isSubscriptionValue ? 'subscription' : 'provider-api',
               money,
               tokens: row,
               atMs: recordedAt,
             });
           }
+          if (!money) continue;
           if (isSubscriptionValue || price?.source === 'gateway') {
             await recordModelTurnUsage({
               sessionId: session.id,
@@ -664,6 +665,18 @@ export function recordSessionCodexTurnUsage(
                 : codexUsageSegments
               : [];
             const money = computePriceQuoteTurnMoney(row, price, segments);
+            if (!allSegmentsAlreadyRecorded && !partialReceiptOverlap && !isRemoteCodexSession && (isSubscriptionValue || usesReferencePriceEstimate)) {
+              recordSubscriptionCapacityTurn({
+                sessionId: session.id,
+                agentKind: 'codex',
+                providerId: isCodexXaiProviderRoute ? 'xai' : sessionProvider,
+                model: rowModel,
+                billingRoute: isSubscriptionValue ? 'subscription' : 'provider-api',
+                money,
+                tokens: row,
+                atMs: recordedAt,
+              });
+            }
             if (!money) continue;
             // Only gateway sale prices are actual API spend. Reference quotes
             // remain message-only estimates so history cannot reclassify them.
@@ -683,17 +696,6 @@ export function recordSessionCodexTurnUsage(
             }
             if (!allSegmentsAlreadyRecorded && !partialReceiptOverlap) {
               ledgerCostValues.push(money);
-              if (!isRemoteCodexSession && (isSubscriptionValue || usesReferencePriceEstimate)) {
-                recordSubscriptionCapacityTurn({
-                  sessionId: session.id,
-                  agentKind: 'codex',
-                  providerId: isCodexXaiProviderRoute ? 'xai' : sessionProvider,
-                  model: rowModel,
-                  money,
-                  tokens: row,
-                  atMs: recordedAt,
-                });
-              }
             }
             perModelCost.push({ ...billing, model: row.model, money });
           }
@@ -714,6 +716,18 @@ export function recordSessionCodexTurnUsage(
                 ? unrecordedSegments.filter(segment => (segment.model ?? turnModel) === row.model)
                 : unrecordedSegments;
               const money = computePriceQuoteTurnMoney(row, price, segments);
+              if (!isRemoteCodexSession && (isSubscriptionValue || usesReferencePriceEstimate)) {
+                recordSubscriptionCapacityTurn({
+                  sessionId: session.id,
+                  agentKind: 'codex',
+                  providerId: isCodexXaiProviderRoute ? 'xai' : sessionProvider,
+                  model: rowModel,
+                  billingRoute: isSubscriptionValue ? 'subscription' : 'provider-api',
+                  money,
+                  tokens: row,
+                  atMs: recordedAt,
+                });
+              }
               if (!money) continue;
               if (isSubscriptionValue || price?.source === 'gateway') {
                 await recordModelTurnUsage({
@@ -730,17 +744,6 @@ export function recordSessionCodexTurnUsage(
                 });
               }
               ledgerCostValues.push(money);
-              if (!isRemoteCodexSession && (isSubscriptionValue || usesReferencePriceEstimate)) {
-                recordSubscriptionCapacityTurn({
-                  sessionId: session.id,
-                  agentKind: 'codex',
-                  providerId: isCodexXaiProviderRoute ? 'xai' : sessionProvider,
-                  model: rowModel,
-                  money,
-                  tokens: row,
-                  atMs: recordedAt,
-                });
-              }
             }
           }
           const values = perModelCost.map(row => row.money);
