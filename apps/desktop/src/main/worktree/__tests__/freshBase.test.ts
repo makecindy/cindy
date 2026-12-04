@@ -124,15 +124,17 @@ describe('resolveFreshSourceBranch', () => {
       // fetch 成功并不代表远端有新提交：远端 main 停在 abc123，本地 main 还有未推送提交。
       if (key === 'fetch --quiet origin +refs/heads/main:refs/remotes/origin/main') return '';
       if (key === 'rev-parse --verify refs/remotes/origin/main') return 'abc123';
-      if (key === 'merge-base --is-ancestor refs/remotes/origin/main main') return '';
+      if (key === 'symbolic-ref --quiet --short HEAD') return 'main';
+      if (key === 'rev-parse --verify refs/heads/main^{commit}') return 'def456';
+      if (key === 'rev-parse --verify refs/remotes/origin/main^{commit}') return 'abc123';
+      if (key === 'merge-base --is-ancestor abc123 def456') return '';
       return undefined;
     };
     const res = await resolveFreshSourceBranch(REPO, 'main');
     // 回归：用 origin/main 切出的工作区会静默丢掉本地 main 上未推送的提交。
     expect(res).toEqual({
-      sourceBranch: 'main',
+      sourceBranch: 'refs/heads/main',
       fetched: true,
-      reason: 'local-default-ahead-of-remote',
     });
   });
 

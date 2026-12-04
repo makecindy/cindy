@@ -14,7 +14,8 @@
  *   3. fetch <remote> <默认分支>。超时经 gitExec timeoutMs 真正终止子进程,不会留下
  *      后台 fetch 与紧随其后的 createWorktree/acquireWorktree 争抢仓库锁;ls-remote
  *      与 fetch 共享 NET_TOTAL_BUDGET_MS 一个总预算,离线最坏回退耗时以其为上限。
- *   4. 本地存在 <remote>/<默认分支> ref → 用它作 sourceBranch;fetch 未成功时先比较
+ *   4. fetch 成功且当前本地默认分支严格领先远端时保留本地提交,否则用远端 ref;
+ *      fetch 未成功时先比较
  *      提交祖先关系,该 ref 已落后于 fallback(本地分支领先,如有未推送提交)则保留
  *      fallback,保证回退基底永远不比旧行为更旧;无该 ref 时回退 fallback。fetch 成功
  *      也不等于远端有新提交:主仓正好检出默认分支、且它严格领先刚 fetch 的远端 ref
@@ -54,8 +55,7 @@ export interface FreshSourceResolution {
   /** 建 worktree 用的 sourceBranch(commit-ish,如 `refs/remotes/upstream/main`
    * 完整远端引用,避免与同名本地分支歧义;回退时为 fallback)。 */
   sourceBranch: string;
-  /** true = 基底不落后于远端默认分支:基于刚 fetch 成功的远端 ref,或本地默认分支
-   * 已包含该远端 ref(见 reason=local-default-ahead-of-remote)。 */
+  /** true = 成功刷新远端默认分支。 */
   fetched: boolean;
   /** 基底来源说明,用于日志/排障:非 fetched 时的回退原因,或 fetched 但取自本地默认分支。 */
   reason?: string;
@@ -174,16 +174,26 @@ async function resolveFreshSourceBranchUncached(
     )) !== null
   ) {
     if (fetched) {
-      // fetch 成功不代表远端有新提交:远端默认分支没动时 fetch 同样成功。主仓正好检出
-      // 默认分支本身、且它严格领先刚 fetch 的远端 ref(本地有未推送提交)时,用 remoteRef
-      // 会静默丢掉这些提交——与 fetch 失败分支同一判据,保留 fallback。停在 feature 分支
-      // 时 fallback !== defaultBranch,照旧用远端 ref,不影响多人协作/PR 工作流。
+      // 只保留当前检出的默认分支,且必须严格领先:相等、落后、分叉以及其他
+      // 工作分支仍沿用远端基线。完整本地引用避免与同名 tag 或远端引用歧义。
       if (
         fallback === defaultBranch &&
-        (await tryGit(['merge-base', '--is-ancestor', remoteRef, fallback], baseRepo)) !== null
+        (await tryGit(['symbolic-ref', '--quiet', '--short', 'HEAD'], baseRepo)) === defaultBranch
       ) {
-        // 同提交时两者等价,继续用本地分支名即可;fetched 仍为 true,基底没有落后远端。
-        return { sourceBranch: fallback, fetched: true, reason: 'local-default-ahead-of-remote' };
+        const localRef = `refs/heads/${defaultBranch}`;
+        const localHead = await tryGit(['rev-parse', '--verify', `${localRef}^{commit}`], baseRepo);
+        const remoteHead = await tryGit(
+          ['rev-parse', '--verify', `${remoteRef}^{commit}`],
+          baseRepo,
+        );
+        if (
+          localHead &&
+          remoteHead &&
+          localHead !== remoteHead &&
+          (await tryGit(['merge-base', '--is-ancestor', remoteHead, localHead], baseRepo)) !== null
+        ) {
+          return { sourceBranch: localRef, fetched: true };
+        }
       }
       return { sourceBranch: remoteRef, fetched: true };
     }

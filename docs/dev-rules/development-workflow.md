@@ -15,7 +15,11 @@
 
 ## 1. Dogfooding：在本仓 worktree 会话里工作
 
-托管 worktree 从刚拉取的远端默认分支切出；拉取失败时 `create_task_worktree` 返回
+自动新任务的托管 worktree 默认从刚拉取的远端默认分支切出；如果基础仓库当前检出的是
+本地默认分支，且它严格领先远端默认分支，则从本地默认分支切出，保留未推送的提交。
+两者持平、本地落后或分叉，以及当前检出其他分支时仍选远端默认分支。回归见
+[`freshBase.git-integration.test.ts`](../../apps/desktop/src/main/maker-ipc/__tests__/freshBase.git-integration.test.ts)。
+有远端但拉取失败时按本地已有引用回退，`create_task_worktree` 返回
 `base_fetched: false`，说明起点可能不是最新，要告诉用户。要从别的分支切出时传 `base_ref`
 （`create_task_worktree` 与 `send_to_session` 新建任务同名同义）：`origin/<分支>` 会先拉取这一条
 远端分支，本地分支和提交按本机现状使用；解析不了直接失败，不回退默认分支。
