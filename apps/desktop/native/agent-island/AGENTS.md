@@ -76,6 +76,10 @@ pnpm --filter desktop preview:island-mascots
 放得下几个、不测字体；改芯片字号、logo 尺寸或间距时，同步 `shared/agentIsland.ts` 的 `AGENT_ISLAND_QUOTA_*`
 与 `AgentIslandQuotaRow` 的常量，并重新实测「标称 ≥ 实绘」（见 `agentIslandCompactBadgeWidth.test.ts`）。
 
+含 5 小时／每周窗口的订阅账号在完整芯片上同时显示两个周期，缺失周期留空位；多模型组插件账号按菜单栏快照算出的默认模型组（`MenubarDetail.defaultGroupId`）展示（不跟随详情页的临时切组），不跨组混用窗口，极窄宽度下仍沿用菜单栏最低来源的单个百分比回退。
+沿用余量告警的 30%／10% 分界，超过 30% 且不超过 50% 用绿色，超过 50% 保持原有中性前景。
+展开面板按账号列出刷新时间（超过 4 行内部滚动，不挤占任务列表），按是否有已知重置时刻选择：优先展示 5 小时窗口的重置时刻；若 5 小时窗口无重置时刻而周窗口有，则回退展示标明「周」的重置时刻（陈旧远端读数改展示读数距今时长）。
+
 ## 系统灵动岛（PROLED MacBook Pro）与实时活动
 
 **命名**：本目录做的顶部任务面板，界面上叫「任务胶囊」（繁中「任務膠囊」，其他语言 Agent Notch），原名「灵动岛 / Agent Island」；

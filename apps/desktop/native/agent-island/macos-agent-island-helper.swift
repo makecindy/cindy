@@ -1476,6 +1476,11 @@ struct AgentIslandCompactReminder: Codable {
 
 /// One plan's remaining quota; main decides every value (see `AgentIslandQuotaItem` in
 /// `shared/agentIsland.ts`), including the nominal `width` used to decide what fits.
+struct AgentIslandQuotaPeriodLevels: Codable, Equatable {
+  let fiveHours: String
+  let week: String
+}
+
 struct AgentIslandQuotaItem: Codable, Equatable, Identifiable {
   let id: String
   let logoSvg: String
@@ -1485,6 +1490,9 @@ struct AgentIslandQuotaItem: Codable, Equatable, Identifiable {
   let accessibilityLabel: String
   let lowest: Bool
   var compactText: String? = nil
+  var periodLevels: AgentIslandQuotaPeriodLevels? = nil
+  var accountLabel: String? = nil
+  var resetLabel: String? = nil
   let width: Double
   let textWidth: Double
 }
@@ -1628,6 +1636,10 @@ private let expandedIslandTopResizeInnerHitWidth: CGFloat = 16
 private let expandedIslandPanelResizeInnerHitWidth: CGFloat = 12
 private let expandedIslandResizeOuterHitWidth: CGFloat = 8
 private let expandedIslandMeasuredMinHeight: CGFloat = 118
+private let agentIslandQuotaDetailRowHeight: CGFloat = 25
+private let agentIslandQuotaDetailDividerHeight: CGFloat = 1
+private let agentIslandQuotaDetailVerticalInset: CGFloat = 6
+private let agentIslandQuotaDetailMaxVisibleRows: Int = 4
 private let expandedIslandCenterSnapDistance: CGFloat = 30
 private let expandedIslandLayoutEmitInterval: TimeInterval = 0.033
 private let hardwareNotchTextRevealStartSideWidth: CGFloat = 44
@@ -2285,7 +2297,16 @@ struct AgentIslandLayout: Equatable {
       return max(8, notchBaselineHeight)
     }
     if state.totalCount == 0 {
-      return 154
+      let visibleCount = min(
+        state.displayQuota.filter { $0.resetLabel != nil }.count,
+        agentIslandQuotaDetailMaxVisibleRows
+      )
+      let detailHeight = visibleCount == 0
+        ? 0
+        : CGFloat(visibleCount) * agentIslandQuotaDetailRowHeight
+          + CGFloat(max(0, visibleCount - 1)) * agentIslandQuotaDetailDividerHeight
+          + agentIslandQuotaDetailVerticalInset * 2
+      return min(560, 154 + detailHeight)
     }
     if state.measuredContentHeight > 0 {
       return min(560, max(expandedIslandMeasuredMinHeight, CGFloat(ceil(state.measuredContentHeight + 8))))
@@ -2835,7 +2856,7 @@ struct IdleIslandView: View {
       idleContent
 
       if layout.expanded {
-        idleCreateEntry
+        idleExpandedContent
 
         HStack {
           Spacer(minLength: 0)
@@ -2848,10 +2869,13 @@ struct IdleIslandView: View {
     }
   }
 
-  private var idleCreateEntry: some View {
-    VStack(spacing: 0) {
+  private var idleExpandedContent: some View {
+    VStack(spacing: 8) {
       Color.clear
-        .frame(height: layout.menuBarZoneHeight + 7)
+        .frame(height: layout.menuBarZoneHeight)
+
+      AgentIslandQuotaDetails(items: quota)
+        .padding(.horizontal, expandedIslandCardHorizontalPadding)
 
       IdleCreateConversationRow(strings: strings) {
         eventSink(["type": "new-message"])
@@ -3288,14 +3312,25 @@ struct AgentIslandQuotaRow: View {
           }
         }
         .frame(width: Self.logoSize, height: Self.logoSize)
-        .foregroundColor(Color.white.opacity(0.5))
+        .foregroundColor(Color.white.opacity(0.42))
         .transition(.opacity.combined(with: .scale(scale: 0.5, anchor: .trailing)))
       }
 
-      Text(showsLogo ? item.text : (item.compactText ?? item.text))
-        .font(.system(size: 10, weight: .semibold, design: .monospaced))
-        .foregroundColor(textColor(item.level))
-        .lineLimit(1)
+      let text = showsLogo ? item.text : (item.compactText ?? item.text)
+      let periods = text.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
+      Group {
+        if let levels = item.periodLevels, periods.count == 2 {
+          HStack(spacing: 0) {
+            Text(String(periods[0])).foregroundColor(periodColor(levels.fiveHours, text: periods[0]))
+            Text("/").foregroundColor(Color.white.opacity(0.25))
+            Text(String(periods[1])).foregroundColor(periodColor(levels.week, text: periods[1]))
+          }
+        } else {
+          Text(text).foregroundColor(textColor(item.level))
+        }
+      }
+      .font(.system(size: 10, weight: .semibold, design: .monospaced))
+      .lineLimit(1)
     }
     .opacity(item.stale ? 0.55 : 1)
     .accessibilityElement(children: .ignore)
@@ -3303,11 +3338,77 @@ struct AgentIslandQuotaRow: View {
     .help(item.accessibilityLabel)
   }
 
+  private func periodColor(_ level: String, text: Substring) -> Color {
+    if text.hasPrefix("–") { return Color.white.opacity(0.42) }
+    return level == "normal" ? agentIslandUnreadGreen : textColor(level)
+  }
+
   private func textColor(_ level: String) -> Color {
     switch level {
     case "error": return agentIslandErrorRed
     case "warn": return agentIslandOrange
     default: return Color.white.opacity(0.62)
+    }
+  }
+}
+
+struct AgentIslandQuotaDetails: View {
+  let items: [AgentIslandQuotaItem]
+
+  private var maxViewportHeight: CGFloat {
+    CGFloat(agentIslandQuotaDetailMaxVisibleRows) * agentIslandQuotaDetailRowHeight
+      + CGFloat(max(0, agentIslandQuotaDetailMaxVisibleRows - 1)) * agentIslandQuotaDetailDividerHeight
+  }
+
+  var body: some View {
+    let accounts = items.filter { $0.resetLabel != nil }
+    if !accounts.isEmpty {
+      let rows = VStack(spacing: 0) {
+        ForEach(accounts) { item in
+          if item.id != accounts.first?.id {
+            Rectangle().fill(.white.opacity(0.07)).frame(height: agentIslandQuotaDetailDividerHeight)
+          }
+          HStack(spacing: 8) {
+            AgentIslandQuotaRow(items: [item], maxWidth: CGFloat(item.width))
+              .layoutPriority(2)
+            if let accountLabel = item.accountLabel {
+              Text(accountLabel)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.white.opacity(0.46))
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .opacity(item.stale ? 0.55 : 1)
+                .accessibilityHidden(true)
+            }
+            Spacer(minLength: 4)
+            Text(item.resetLabel ?? "")
+              .font(.system(size: 10).monospacedDigit())
+              .foregroundStyle(.white.opacity(0.58))
+              .lineLimit(1)
+              .minimumScaleFactor(0.85)
+              .truncationMode(.middle)
+              .layoutPriority(1)
+              .opacity(item.stale ? 0.55 : 1)
+              .accessibilityHidden(true)
+          }
+          .frame(height: agentIslandQuotaDetailRowHeight)
+        }
+      }
+
+      Group {
+        if accounts.count > agentIslandQuotaDetailMaxVisibleRows {
+          ScrollView(.vertical, showsIndicators: true) {
+            rows
+              .frame(maxWidth: .infinity, alignment: .topLeading)
+          }
+          .frame(height: maxViewportHeight, alignment: .top)
+        } else {
+          rows
+        }
+      }
+      .padding(.horizontal, 10)
+      .padding(.vertical, agentIslandQuotaDetailVerticalInset)
+      .background(.white.opacity(0.045), in: RoundedRectangle(cornerRadius: 10))
     }
   }
 }
@@ -3544,6 +3645,9 @@ struct ExpandedSessionsView: View {
       )
         .padding(.horizontal, expandedIslandCardHorizontalPadding)
         .padding(.top, expandedIslandTopPadding)
+
+      AgentIslandQuotaDetails(items: quota)
+        .padding(.horizontal, expandedIslandCardHorizontalPadding)
 
       Group {
         if displaySurface == "sessionList" && allSessions.count > 1 {
