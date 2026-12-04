@@ -42,6 +42,9 @@ describe('projectHistoryWorkLines', () => {
     ]);
     expect(lines.at(-1)).toMatchObject({ kind: 'tool', status: 'running' });
     expect(lines[0]).toMatchObject({ kind: 'tool', status: 'done', descriptor: { intent: { action: 'search' } } });
+    expect(summarizeWorkPhase(lines).firstStepId).toBe(codex.clientId);
+    const failed = projectHistoryWorkLines([codex, result(codex, 'Exit code 2')], false);
+    expect(summarizeWorkPhase(failed).firstFailure?.stepId).toBe(codex.clientId);
   });
 
   // Basis: both renderers use the same nodes for full tool rows and compact Host lines, and the
@@ -267,21 +270,22 @@ describe('work rhythm bar', () => {
       firstFailure: { stepId: 'build', descriptor: { kind: 'command', command: 'pnpm build' } },
       firstStepId: 'th',
       // One name per file, and the edit that failed changed nothing.
-      editedFiles: ['a.ts'],
+      editedFiles: [{ fileName: 'a.ts', path: '/repo/src/a.ts' }],
       firstThought: 'plan the change',
     });
 
     const later = summarizeWorkPhase(projectWorkActivities([{ kind: 'tools', key: 'seg-2', toolCalls: [
-      call('write', 'Write', { file_path: '/repo/src/c.ts', content: 'c' }), editOf('third', '/repo/src/a.ts'),
-    ], resultMap: new Map([['write', 'ok'], ['third', 'ok']]) }], false).activities);
+      call('write', 'Write', { file_path: '/repo/test/a.ts', content: 'c' }), editOf('third', '/repo/src/a.ts'),
+      editOf('empty', '/repo/src/empty.ts'), editOf('pending', '/repo/src/pending.ts'),
+    ], resultMap: new Map([['write', 'ok'], ['third', 'ok'], ['empty', '']]) }], true).activities);
     expect(mergeWorkPhaseSummaries([phase, later])).toMatchObject({
-      counts: { 1: 1, 2: 1, 3: 1, 4: 5 },
+      counts: { 1: 1, 2: 1, 3: 1, 4: 7 },
       failedCount: 2,
       firstFailure: { stepId: 'build' },
       firstStepId: 'th',
-      editedFiles: ['a.ts', 'c.ts'],
+      editedFiles: [{ fileName: 'a.ts', path: '/repo/src/a.ts' }, { fileName: 'a.ts', path: '/repo/test/a.ts' }],
     });
-    expect(mergeWorkPhaseSummaries([phase, later]).beats).toHaveLength(8);
+    expect(mergeWorkPhaseSummaries([phase, later]).beats).toHaveLength(10);
   });
 
   // 测试价值：narrationHeadline 把阶段前的说明文字变成卡片标题。说明是 Markdown，标题是纯文本的一行；

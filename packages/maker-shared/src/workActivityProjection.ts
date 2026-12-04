@@ -664,6 +664,7 @@ interface ClassifiedWorkStep {
   stepId: string;
   /** Present for tool steps; a split Codex action carries its own intent. */
   descriptor?: ToolUseDescriptor;
+  completed?: boolean;
   thought?: string;
 }
 
@@ -680,19 +681,23 @@ function classifyWorkStep(step: WorkStep): ClassifiedWorkStep {
     const descriptor = source.kind === 'command' && step.intentOverride
       ? { ...source, intent: step.intentOverride }
       : source;
+    const state = resolveWorkStepState(step, source);
     return {
       beat: {
         level: step.exploration ? 2 : beatLevelForDescriptor(source, step.intentOverride),
-        error: resolveWorkStepState(step, source) === 'error',
+        error: state === 'error',
       },
       stepId: step.message.clientId,
       descriptor,
+      completed: state === 'completed',
     };
   }
+  const state = resolveWorkStepState(step);
   return {
-    beat: { level: beatLevelForDescriptor(step.descriptor), error: resolveWorkStepState(step) === 'error' },
-    stepId: step.key,
+    beat: { level: beatLevelForDescriptor(step.descriptor), error: state === 'error' },
+    stepId: step.descriptor.kind === 'command' ? step.key.replace(/:action:\d+$/, '') : step.key,
     descriptor: step.descriptor,
+    completed: state === 'completed',
   };
 }
 
@@ -717,7 +722,7 @@ export interface WorkPhaseSummary {
   /** First step, where a jump to the phase lands. */
   firstStepId?: string;
   /** Names of the files the phase edited, created or deleted, first touch first. */
-  editedFiles: string[];
+  editedFiles: Array<{ path: string; fileName: string }>;
   /** The phase's first visible thought, for a phase that has no narration. */
   firstThought?: string;
 }
@@ -742,7 +747,7 @@ export function summarizeWorkPhase(steps: readonly WorkStep[]): WorkPhaseSummary
   };
   const editedPaths = new Set<string>();
   for (const step of steps) {
-    const { beat, stepId, descriptor, thought } = classifyWorkStep(step);
+    const { beat, stepId, descriptor, completed, thought } = classifyWorkStep(step);
     summary.beats.push(beat);
     summary.counts[beat.level] += 1;
     summary.firstStepId ??= stepId;
@@ -751,14 +756,13 @@ export function summarizeWorkPhase(steps: readonly WorkStep[]): WorkPhaseSummary
     if (beat.error) {
       summary.failedCount += 1;
       summary.firstFailure ??= { stepId, descriptor };
-      // A failed edit did not change the file.
-      continue;
     }
+    if (!completed) continue;
     for (const file of editedFilesOf(descriptor)) {
       const identity = file.path || file.fileName;
       if (!file.fileName || editedPaths.has(identity)) continue;
       editedPaths.add(identity);
-      summary.editedFiles.push(file.fileName);
+      summary.editedFiles.push(file);
     }
   }
   return summary;
@@ -772,6 +776,7 @@ export function mergeWorkPhaseSummaries(phases: readonly WorkPhaseSummary[]): Wo
     failedCount: 0,
     editedFiles: [],
   };
+  const editedPaths = new Set<string>();
   for (const phase of phases) {
     total.beats.push(...phase.beats);
     for (const level of [1, 2, 3, 4] as const) total.counts[level] += phase.counts[level];
@@ -780,7 +785,10 @@ export function mergeWorkPhaseSummaries(phases: readonly WorkPhaseSummary[]): Wo
     total.firstStepId ??= phase.firstStepId;
     total.firstThought ??= phase.firstThought;
     for (const file of phase.editedFiles) {
-      if (!total.editedFiles.includes(file)) total.editedFiles.push(file);
+      const identity = file.path || file.fileName;
+      if (editedPaths.has(identity)) continue;
+      editedPaths.add(identity);
+      total.editedFiles.push(file);
     }
   }
   return total;

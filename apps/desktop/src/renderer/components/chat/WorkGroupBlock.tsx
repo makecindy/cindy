@@ -743,10 +743,15 @@ function WorkPhaseCard({ summary, title, position, running = false, durationMs }
     : '';
   const separator = t('chat.teammateProcess.separator');
   const files = summary.editedFiles;
+  const nameCounts = new Map<string, number>();
+  for (const { fileName } of files) nameCounts.set(fileName, (nameCounts.get(fileName) ?? 0) + 1);
+  const fileLabels = files.slice(0, CARD_FILE_NAMES).map(({ path, fileName }) =>
+    (nameCounts.get(fileName) ?? 0) > 1 ? path || fileName : fileName,
+  ).join(separator);
   const edited = files.length > CARD_FILE_NAMES
-    ? t('chat.workGroup.rhythm.editedMore', { files: files.slice(0, CARD_FILE_NAMES - 1).join(separator), count: files.length })
+    ? t('chat.workGroup.rhythm.editedMore', { files: fileLabels, count: files.length })
     : files.length > 0
-      ? t('chat.workGroup.rhythm.edited', { files: files.join(separator) })
+      ? t('chat.workGroup.rhythm.edited', { files: fileLabels })
       : '';
   const state = running
     ? t('chat.workGroup.rhythm.running')
@@ -754,7 +759,7 @@ function WorkPhaseCard({ summary, title, position, running = false, durationMs }
   const foot = [position, position ? state : ''].filter(Boolean).join(' · ');
   const hint = failed
     ? t('chat.workGroup.rhythm.openFailure')
-    : position ? t('chat.workGroup.rhythm.openPhase') : '';
+    : t('chat.workGroup.rhythm.openPhase');
   return (
     <div className="work-rhythm-card-body" data-work-rhythm-card="">
       {heading && <div className="work-rhythm-card-title">{heading}</div>}
@@ -1046,11 +1051,8 @@ function ActivityWorkGroupBlock({
   // Rhythm bar click: open the fold and this phase's group, then land on the step that failed, or
   // on the phase's first step. The chat's own locator does the scrolling and the tint.
   const onOpenPhase = useCallback((phase: RhythmPhase | null) => {
-    const target = phase ?? phases.find((candidate) => candidate.summary.firstFailure) ?? null;
-    if (!target) {
-      onToggle();
-      return;
-    }
+    const target = phase ?? phases.find((candidate) => candidate.summary.firstFailure) ?? phases[0];
+    if (!target) return;
     if (deferred && !deferred.setVisible && !deferred.expanded) deferred.toggle();
     setPhaseReveal((current) => ({
       key: target.key,
@@ -1058,7 +1060,7 @@ function ActivityWorkGroupBlock({
     }));
     const stepId = target.summary.firstFailure?.stepId ?? target.summary.firstStepId;
     if (stepId) onJumpToMessage?.(stepId);
-  }, [deferred, onJumpToMessage, onToggle, phases]);
+  }, [deferred, onJumpToMessage, phases]);
   const onOpenFailure = useCallback(() => onOpenPhase(null), [onOpenPhase]);
   // Shown with the strip it explains: a single step has no rhythm to read.
   const overview = useMemo(() => {

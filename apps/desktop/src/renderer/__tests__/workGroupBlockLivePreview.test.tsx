@@ -333,6 +333,24 @@ describe('running work fold (P4-2)', () => {
     expect(card.textContent).toContain('The build fails; checking the config.');
     expect(card.textContent).toContain('chat.workGroup.rhythm.openPhase');
   });
+
+  it('opens a merged success cluster at its first step even when the fold is already open', () => {
+    const onJump = vi.fn();
+    const phases = Array.from({ length: 41 }, (_, index) => [
+      message('phase-' + index, 'assistant', 'Phase ' + index),
+      segment('tool-' + index, 'pnpm test', 'ok'),
+    ]).flat();
+    render(samplingTimeline([message('u1', 'user', 'Check the build'), ...phases,
+      message('final', 'assistant', 'Done', { turnCompleted: true })], false, onJump));
+    const fold = screen.getByTestId('work-summary-tool-0');
+    const cluster = fold.querySelector('.work-rhythm-cluster')!;
+    fireEvent.click(cluster);
+    expect(onJump).toHaveBeenLastCalledWith('tool-0');
+    expect(screen.getAllByTestId('direct-tool').map((node) => node.textContent)).toEqual(['pnpm test']);
+    fireEvent.click(cluster);
+    expect(fold.querySelector('button')!.getAttribute('aria-expanded')).toBe('true');
+    expect(onJump).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('WorkGroupBlock — running latest-three preview', () => {

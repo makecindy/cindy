@@ -1524,8 +1524,8 @@ body.resizing-pane [data-ghost-webview] {
   align-items: center;
   gap: 2px 12px;
   min-height: 24px;
-  font-size: 12px;
-  line-height: 16px;
+  font-size: var(--text-12);
+  line-height: 1.333;
   color: var(--text-secondary);
 }
 .work-rhythm-count-action {
@@ -1552,14 +1552,14 @@ body.resizing-pane [data-ghost-webview] {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  font-size: 12px;
-  line-height: 16px;
+  font-size: var(--text-12);
+  line-height: 1.333;
   color: color-mix(in srgb, var(--tooltip-text) 72%, transparent);
 }
 .work-rhythm-card-title {
-  font-size: 13px;
+  font-size: var(--text-13);
   font-weight: 500;
-  line-height: 18px;
+  line-height: 1.385;
   color: var(--tooltip-text);
 }
 .work-rhythm-card-counts {
