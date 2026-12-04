@@ -555,17 +555,25 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
     const dbClient = tryGetDbClient();
     const plugin = !sessionId ? getPluginHostToolCaller() : undefined;
     if (!dbClient || (!sessionId && !plugin)) throw new Error('Account data caller unavailable');
-    const assertAccess = async (skipPluginCheck = false) => {
-      if (!skipPluginCheck) plugin?.assertCurrent();
+    const assertDbCurrent = () => {
       if (isAppSessionBoundaryPending() || dbClient !== tryGetDbClient()) throw new Error('Account changed');
+    };
+    const assertAccess = async () => {
+      plugin?.assertCurrent();
+      assertDbCurrent();
       if (sessionId) {
         if (await resolveHelperSurface(dbClient, sessionId) === 'restricted')
           throw new Error('Account data is unavailable for this task');
-        if (isAppSessionBoundaryPending() || dbClient !== tryGetDbClient()) throw new Error('Account changed');
+        assertDbCurrent();
       }
     };
-    await assertAccess(Boolean(plugin));
-    const result = await operation(() => assertAccess());
+    // For plugin calls (`!sessionId`), `getPluginHostToolCaller()` above already
+    // ran a fresh `plugin.assertCurrent()` synchronously; avoiding an `await`
+    // before `operation()` prevents any microtask yield between that check and
+    // entering the account-data operation.
+    if (sessionId) await assertAccess();
+    else assertDbCurrent();
+    const result = await operation(assertAccess);
     await assertAccess();
     return result;
   };

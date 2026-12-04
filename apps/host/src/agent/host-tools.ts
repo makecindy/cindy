@@ -120,13 +120,15 @@ export function createHostToolService(options: Options) {
   const withAccountDataAccess: ProjectToolPorts['withAccountDataAccess'] = async (sessionId, operation) => {
     const database = current() ? getCurrentDbClientSnapshot() : null;
     const plugin = sessionId ? undefined : getPluginHostToolCaller();
-    const assertCurrentSync = () => {
-      plugin?.assertCurrent();
+    const assertScopeCurrent = () => {
       if (!current() || !database || database !== getCurrentDbClientSnapshot()) throw new Error('OWNER_SCOPE_CHANGED');
     };
-    const assertCurrent = async (skipPluginCheck = false) => {
-      if (!skipPluginCheck) assertCurrentSync();
-      else if (!current() || !database || database !== getCurrentDbClientSnapshot()) throw new Error('OWNER_SCOPE_CHANGED');
+    const assertCurrentSync = () => {
+      plugin?.assertCurrent();
+      assertScopeCurrent();
+    };
+    const assertCurrent = async () => {
+      assertCurrentSync();
       const db = tryGetDbClient();
       if (!db || (!sessionId && !plugin))
         throw new Error('Account data is unavailable for this task');
@@ -136,8 +138,17 @@ export function createHostToolService(options: Options) {
         assertCurrentSync();
       }
     };
-    await assertCurrent(Boolean(plugin));
-    const result = await operation(() => assertCurrent(), assertCurrentSync);
+    // For plugin calls (`!sessionId`), `getPluginHostToolCaller()` above already
+    // ran a fresh `plugin.assertCurrent()` synchronously; avoiding an `await`
+    // before `operation()` prevents any microtask yield between that check and
+    // entering the account-data operation.
+    if (sessionId) {
+      await assertCurrent();
+    } else {
+      assertScopeCurrent();
+      if (!tryGetDbClient() || !plugin) throw new Error('Account data is unavailable for this task');
+    }
+    const result = await operation(assertCurrent, assertCurrentSync);
     await assertCurrent();
     return result;
   };
