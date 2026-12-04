@@ -336,8 +336,115 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
   let pendingPersist = false;
   let lastPersistErrorCode: string | null = null;
 
+  interface QuarantinedScopeGrant {
+    registrationId: string;
+    scopeOrigin: `disk:${string}`;
+    profileSnapshot: string;
+  }
+  interface PendingQuarantineEntry {
+    scopeKey: string;
+    deviceId: string;
+    directoryScope: string;
+    grant: QuarantinedScopeGrant;
+  }
+  // Per-handle quarantine for unverified `read_failed` omissions:
+  // accountScopeKey -> deviceId -> directoryScope -> QuarantinedScopeGrant
+  const quarantinedScopeGrants = new Map<string, Map<string, Map<string, QuarantinedScopeGrant>>>();
+
   function recordVersionFingerprint(rec: WolStoredDeviceRecord): string {
     return rec.registrationId ?? '';
+  }
+
+  function recordProfileSnapshot(rec: WolStoredDeviceRecord): string {
+    const ifaces = rec.interfaces.map((i) => `${i.mac}|${i.subnetCidr}|${i.broadcastAddress}`).join(',');
+    return `${recordVersionFingerprint(rec)}\0${rec.updatedAt}\0${ifaces}`;
+  }
+
+  function promoteQuarantines(entries?: readonly PendingQuarantineEntry[]): void {
+    if (!entries || entries.length === 0) return;
+    for (const entry of entries) {
+      let byDevice = quarantinedScopeGrants.get(entry.scopeKey);
+      if (!byDevice) {
+        byDevice = new Map();
+        quarantinedScopeGrants.set(entry.scopeKey, byDevice);
+      }
+      let byScope = byDevice.get(entry.deviceId);
+      if (!byScope) {
+        byScope = new Map();
+        byDevice.set(entry.deviceId, byScope);
+      }
+      byScope.set(entry.directoryScope, entry.grant);
+    }
+  }
+
+  function clearQuarantineForDevice(scopeKey: string, deviceId: string, directoryScope?: string): void {
+    const byDevice = quarantinedScopeGrants.get(scopeKey);
+    if (!byDevice) return;
+    if (!directoryScope) {
+      byDevice.delete(deviceId);
+    } else {
+      const byScope = byDevice.get(deviceId);
+      if (byScope) {
+        byScope.delete(directoryScope);
+        if (byScope.size === 0) {
+          byDevice.delete(deviceId);
+        }
+      }
+    }
+    if (byDevice.size === 0) {
+      quarantinedScopeGrants.delete(scopeKey);
+    }
+  }
+
+  function filterQuarantinedRecord(
+    scopeKey: string,
+    record: WolStoredDeviceRecord,
+    replayQuarantinedScopes?: ReadonlySet<string>,
+  ): WolStoredDeviceRecord | null {
+    if (!record.directoryScopes || record.directoryScopes.length === 0) {
+      return {
+        deviceId: record.deviceId,
+        interfaces: record.interfaces.map((item) => ({ ...item })),
+        updatedAt: record.updatedAt,
+      };
+    }
+    const persistedDeviceQ = quarantinedScopeGrants.get(scopeKey)?.get(record.deviceId);
+    const currentRegId = recordVersionFingerprint(record);
+    const currentSnap = recordProfileSnapshot(record);
+    const visibleScopes: string[] = [];
+    for (const scope of record.directoryScopes) {
+      if (replayQuarantinedScopes?.has(scope)) {
+        continue;
+      }
+      const q = persistedDeviceQ?.get(scope);
+      if (q) {
+        const currentOrigin = diskScopeOrigin(record.scopeVersions?.[scope]);
+        if (
+          q.registrationId === currentRegId
+          && q.scopeOrigin === currentOrigin
+          && q.profileSnapshot === currentSnap
+        ) {
+          continue;
+        }
+        persistedDeviceQ?.delete(scope);
+      }
+      visibleScopes.push(scope);
+    }
+    if (persistedDeviceQ && persistedDeviceQ.size === 0) {
+      quarantinedScopeGrants.get(scopeKey)?.delete(record.deviceId);
+      if (quarantinedScopeGrants.get(scopeKey)?.size === 0) {
+        quarantinedScopeGrants.delete(scopeKey);
+      }
+    }
+    if (visibleScopes.length === 0) {
+      return null;
+    }
+    return {
+      deviceId: record.deviceId,
+      interfaces: record.interfaces.map((item) => ({ ...item })),
+      updatedAt: record.updatedAt,
+      directoryScopes: visibleScopes,
+    };
   }
 
   function diskScopeOrigin(token?: string): `disk:${string}` {
@@ -404,6 +511,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
       cachedPath = targetPath;
       cachedFileSignature = null;
       cachedData = null;
+      quarantinedScopeGrants.clear();
       clearPendingMutations();
     }
   }
@@ -485,7 +593,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
 
   interface ReplayedDeviceRecord {
     record: WolStoredDeviceRecord;
-    scopes: Array<{ scope: string; origin: ScopeOrigin; token?: string }>;
+    scopes: Array<{ scope: string; origin: ScopeOrigin; token?: string; quarantined?: boolean }>;
   }
 
   function replayPendingOpsWithOrigins(
@@ -538,8 +646,12 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
           continue;
         }
         // Preserve disk origin if another handle already persisted `op.directoryScope`, and
-        // defer enforcing `MAX_DIRECTORY_SCOPES_PER_DEVICE` until all queued ops finish replaying.
-        if (!entry.scopes.some((s) => s.scope === op.directoryScope)) {
+        // lift any earlier unverified quarantine in this replay because a live confirmed reply
+        // for `op.directoryScope` arrived after the omission.
+        const existingScope = entry.scopes.find((s) => s.scope === op.directoryScope);
+        if (existingScope) {
+          existingScope.quarantined = false;
+        } else {
           entry.scopes.push({ scope: op.directoryScope, origin: op.opId, token: op.scopeToken });
         }
         continue;
@@ -583,23 +695,25 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
         continue;
       }
       // `reconcile_scope` (queued only when disk could not be read):
-      // - If `observedFileSignature` matches the recovered file signature (even when this handle
-      //   held an older `cachedData`), zero writes occurred after the read failure, so every on-disk
-      //   record predates the omission and reconciles normally.
-      // - If `op.knownRecords === null` (cold start with no prior cached baseline), reconcile
-      //   `op.directoryScope` in chronological order so an omitted pre-existing record cannot
-      //   resurrect its stale MAC when re-listed offline (while leaving other scopes untouched).
-      // - When `op.knownRecords !== null` and the file changed or `statSync` failed, only records
-      //   matching a verified pre-failure `registrationId` (and, for disk-origin scopes, matching
-      //   `scopeVersions[directoryScope]`) are adopted or pruned—preserving concurrent new
-      //   registrations and re-acquired scopes written by another handle.
-      // - Unpersisted scopes added earlier by this handle during the same outage
-      //   (`typeof origin === 'number'`) are always undone if omitted.
+      // 1. Persisted disk pruning happens ONLY when we can prove the scope grant predated the
+      //    omission:
+      //    - `observedFileSignature === diskFileSignature` (works for both warm-cache and
+      //      cold-start `readFileSync` failures when zero writes occurred since the failure), OR
+      //    - `knownRecords` matched BOTH `registrationId` AND `scopeVersions[directoryScope]`.
+      // 2. If `knownRecords` observed an older version of `id` and disk now has a different
+      //    `registrationId`, newly added scope, or re-acquired `scopeVersions[directoryScope]`,
+      //    that proves another handle wrote it AFTER our pre-failure read -> keep usable.
+      // 3. Otherwise (unverified: cold-start `statSync EIO`, cold-start `readFileSync EIO` after
+      //    file change, or warm-cache unseen device after file change): DO NOT destructively delete
+      //    on disk (preserving concurrent new registrations for independent readers), and mark the
+      //    scope `quarantined: true` in this handle so this handle suspends using the unverified
+      //    MAC until fresh profile data arrives (while preserving other independent valid scopes).
+      // 4. Unpersisted scopes added earlier by this handle during the same outage
+      //    (`typeof origin === 'number'`) are always undone if omitted.
       const diskUnmodifiedSinceReadFailure =
         op.observedFileSignature !== null
         && options?.diskFileSignature !== undefined
         && op.observedFileSignature === options.diskFileSignature;
-      const allowFullDiskReconcile = diskUnmodifiedSinceReadFailure || op.knownRecords === null;
       for (const [id, entry] of Object.entries(bucket)) {
         const known = op.knownRecords?.get(id);
         const verifiedKnown =
@@ -608,7 +722,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
           if (
             op.tagRegisteredMembers
             && entry.scopes.length === 0
-            && (verifiedKnown || allowFullDiskReconcile)
+            && (verifiedKnown || diskUnmodifiedSinceReadFailure)
           ) {
             entry.scopes = [{ scope: op.directoryScope, origin: op.opId, token: op.scopeToken }];
           }
@@ -616,7 +730,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
         }
         let changed = false;
         let strippedVerified = false;
-        const nextScopes: Array<{ scope: string; origin: ScopeOrigin; token?: string }> = [];
+        const nextScopes: Array<{ scope: string; origin: ScopeOrigin; token?: string; quarantined?: boolean }> = [];
         for (const s of entry.scopes) {
           if (s.scope !== op.directoryScope) {
             nextScopes.push(s);
@@ -624,25 +738,31 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
           }
           if (typeof s.origin === 'number') {
             changed = true;
-            if (verifiedKnown || allowFullDiskReconcile) {
+            if (verifiedKnown || diskUnmodifiedSinceReadFailure) {
               strippedVerified = true;
             }
             continue;
           }
-          if (allowFullDiskReconcile) {
-            changed = true;
-            strippedVerified = true;
-            continue;
-          }
           if (
-            verifiedKnown
-            && known.scopes.has(op.directoryScope)
-            && s.origin === diskScopeOrigin(known.scopeVersions[op.directoryScope])
+            diskUnmodifiedSinceReadFailure
+            || (
+              verifiedKnown
+              && known.scopes.has(op.directoryScope)
+              && s.origin === diskScopeOrigin(known.scopeVersions[op.directoryScope])
+            )
           ) {
             changed = true;
             strippedVerified = true;
             continue;
           }
+          if (known === undefined) {
+            // Unverified disk grant: keep intact on disk, quarantine in this handle until refreshed.
+            nextScopes.push({ ...s, quarantined: true });
+            changed = true;
+            continue;
+          }
+          // `known !== undefined` with changed registrationId or changed/newly-added scope grant:
+          // proven newer write by another handle -> keep intact and unquarantined.
           nextScopes.push(s);
         }
         if (!changed) continue;
@@ -668,15 +788,16 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     return accounts;
   }
 
-  function applyPendingOps(
+  function applyPendingOpsWithQuarantine(
     data: WolRegistryFileData,
     options?: { enforceScopeCap?: boolean; diskFileSignature?: string },
-  ): WolRegistryFileData {
+  ): { data: WolRegistryFileData; quarantined: PendingQuarantineEntry[] } {
     if (pendingOps.length === 0) {
-      return data;
+      return { data, quarantined: [] };
     }
     const replayed = replayPendingOpsWithOrigins(data, options);
     const accounts: Record<string, Record<string, WolStoredDeviceRecord>> = {};
+    const quarantined: PendingQuarantineEntry[] = [];
     for (const [scopeKey, bucket] of Object.entries(replayed)) {
       const materialized: Record<string, WolStoredDeviceRecord> = {};
       for (const [id, entry] of Object.entries(bucket)) {
@@ -695,7 +816,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
             nextScopeVersions = versions;
           }
         }
-        materialized[id] = {
+        const rec: WolStoredDeviceRecord = {
           deviceId: entry.record.deviceId,
           interfaces: entry.record.interfaces,
           updatedAt: entry.record.updatedAt,
@@ -703,10 +824,32 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
           ...(nextScopeVersions ? { scopeVersions: nextScopeVersions } : {}),
           ...(entry.record.registrationId ? { registrationId: entry.record.registrationId } : {}),
         };
+        materialized[id] = rec;
+        for (const s of entry.scopes) {
+          if (s.quarantined && typeof s.origin === 'string') {
+            quarantined.push({
+              scopeKey,
+              deviceId: id,
+              directoryScope: s.scope,
+              grant: {
+                registrationId: recordVersionFingerprint(rec),
+                scopeOrigin: s.origin,
+                profileSnapshot: recordProfileSnapshot(rec),
+              },
+            });
+          }
+        }
       }
       accounts[scopeKey] = materialized;
     }
-    return { version: 1, accounts };
+    return { data: { version: 1, accounts }, quarantined };
+  }
+
+  function applyPendingOps(
+    data: WolRegistryFileData,
+    options?: { enforceScopeCap?: boolean; diskFileSignature?: string },
+  ): WolRegistryFileData {
+    return applyPendingOpsWithQuarantine(data, options).data;
   }
 
   function loadDiskState(): DiskLoadResult {
@@ -749,7 +892,10 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     }
   }
 
-  function writeData(data: WolRegistryFileData): WolRegistryPersistResult {
+  function writeData(
+    data: WolRegistryFileData,
+    promotedQuarantines?: readonly PendingQuarantineEntry[],
+  ): WolRegistryPersistResult {
     const targetPath = filePath();
     syncPathCache(targetPath);
     const dir = path.dirname(targetPath);
@@ -772,6 +918,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
         cachedFileSignature = null;
       }
       cachedData = data;
+      promoteQuarantines(promotedQuarantines);
       clearPendingMutations();
       return { persisted: true };
     } catch (error) {
@@ -848,9 +995,16 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
       if (uncappedExisting) {
         if (!directoryScope || uncappedExisting.directoryScopes?.includes(directoryScope)) {
           if (!pendingPersist) {
+            if (directoryScope) {
+              clearQuarantineForDevice(scopeKey, id, directoryScope);
+            }
             return { outcome: 'preserved', persisted: true, interfacesPersisted: false };
           }
-          const res = writeData(applyPendingOps(loaded.data, { diskFileSignature: loaded.fileSignature }));
+          const applied = applyPendingOpsWithQuarantine(loaded.data, { diskFileSignature: loaded.fileSignature });
+          const res = writeData(applied.data, applied.quarantined);
+          if (res.persisted && directoryScope) {
+            clearQuarantineForDevice(scopeKey, id, directoryScope);
+          }
           return {
             outcome: 'preserved',
             persisted: res.persisted,
@@ -867,8 +1021,11 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
           directoryScope,
           expectedFingerprint: recordVersionFingerprint(uncappedExisting),
         });
-        const merged = applyPendingOps(loaded.data, { diskFileSignature: loaded.fileSignature });
-        const res = writeData(merged);
+        const applied = applyPendingOpsWithQuarantine(loaded.data, { diskFileSignature: loaded.fileSignature });
+        const res = writeData(applied.data, applied.quarantined);
+        if (res.persisted) {
+          clearQuarantineForDevice(scopeKey, id, directoryScope);
+        }
         return {
           outcome: 'preserved',
           persisted: res.persisted,
@@ -878,7 +1035,8 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
       }
     }
 
-    const data = applyPendingOps(loaded.data, { diskFileSignature: loaded.fileSignature });
+    const applied = applyPendingOpsWithQuarantine(loaded.data, { diskFileSignature: loaded.fileSignature });
+    const data = applied.data;
     const bucket = data.accounts[scopeKey] ?? {};
     const existing = bucket[id];
     const existingScopes = existing?.directoryScopes;
@@ -902,6 +1060,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
       && interfacesEqual(existing.interfaces, interfaces)
       && updatedAt - existing.updatedAt < 300_000
     ) {
+      clearQuarantineForDevice(scopeKey, id, directoryScope);
       return { outcome: 'unchanged', persisted: true, interfacesPersisted: true };
     }
 
@@ -943,13 +1102,16 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
         ...(nextRegistrationId ? { registrationId: nextRegistrationId } : {}),
       },
     };
-    const res = writeData({
-      version: 1,
-      accounts: {
-        ...data.accounts,
-        [scopeKey]: nextBucket,
+    const res = writeData(
+      {
+        version: 1,
+        accounts: {
+          ...data.accounts,
+          [scopeKey]: nextBucket,
+        },
       },
-    });
+      applied.quarantined,
+    );
     if (!res.persisted) {
       return {
         outcome: 'write_failed',
@@ -958,6 +1120,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
         ...(res.errorCode ? { errorCode: res.errorCode } : {}),
       };
     }
+    clearQuarantineForDevice(scopeKey, id, directoryScope);
     return {
       outcome: existing ? 'updated' : 'created',
       persisted: true,
@@ -982,15 +1145,17 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     if (!scope || !id) return null;
     const loaded = loadDiskState();
     if (loaded.status !== 'loaded') return null;
-    const data = applyPendingOps(loaded.data, { diskFileSignature: loaded.fileSignature });
-    const record = data.accounts[hashWolAccountScope(scope)]?.[id];
+    const scopeKey = hashWolAccountScope(scope);
+    const applied = applyPendingOpsWithQuarantine(loaded.data, { diskFileSignature: loaded.fileSignature });
+    const record = applied.data.accounts[scopeKey]?.[id];
     if (!record) return null;
-    return {
-      deviceId: record.deviceId,
-      interfaces: record.interfaces.map((item) => ({ ...item })),
-      updatedAt: record.updatedAt,
-      ...(record.directoryScopes ? { directoryScopes: [...record.directoryScopes] } : {}),
-    };
+    const replayQ = new Set<string>();
+    for (const q of applied.quarantined) {
+      if (q.scopeKey === scopeKey && q.deviceId === id) {
+        replayQ.add(q.directoryScope);
+      }
+    }
+    return filterQuarantinedRecord(scopeKey, record, replayQ.size > 0 ? replayQ : undefined);
   }
 
   function listAccountDevices(rawAccountScope: string): WolStoredDeviceRecord[] {
@@ -998,15 +1163,28 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     if (!scope) return [];
     const loaded = loadDiskState();
     if (loaded.status !== 'loaded') return [];
-    const data = applyPendingOps(loaded.data, { diskFileSignature: loaded.fileSignature });
-    const bucket = data.accounts[hashWolAccountScope(scope)];
+    const scopeKey = hashWolAccountScope(scope);
+    const applied = applyPendingOpsWithQuarantine(loaded.data, { diskFileSignature: loaded.fileSignature });
+    const bucket = applied.data.accounts[scopeKey];
     if (!bucket) return [];
-    return Object.values(bucket).map((record) => ({
-      deviceId: record.deviceId,
-      interfaces: record.interfaces.map((item) => ({ ...item })),
-      updatedAt: record.updatedAt,
-      ...(record.directoryScopes ? { directoryScopes: [...record.directoryScopes] } : {}),
-    }));
+    const replayQByDevice = new Map<string, Set<string>>();
+    for (const q of applied.quarantined) {
+      if (q.scopeKey !== scopeKey) continue;
+      let set = replayQByDevice.get(q.deviceId);
+      if (!set) {
+        set = new Set();
+        replayQByDevice.set(q.deviceId, set);
+      }
+      set.add(q.directoryScope);
+    }
+    const out: WolStoredDeviceRecord[] = [];
+    for (const record of Object.values(bucket)) {
+      const visible = filterQuarantinedRecord(scopeKey, record, replayQByDevice.get(record.deviceId));
+      if (visible) {
+        out.push(visible);
+      }
+    }
+    return out;
   }
 
   function removeDevice(rawAccountScope: string, deviceId: string): WolRegistryRemoveResult {
@@ -1025,6 +1203,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     }
     if (loaded.status === 'missing') {
       const wasTombstoned = hasPendingRemove(scopeKey, id);
+      clearQuarantineForDevice(scopeKey, id);
       clearPendingMutations();
       return { removed: wasTombstoned, persisted: true };
     }
@@ -1038,8 +1217,11 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     // Block this device immediately in-process BEFORE touching disk so write/rename failures
     // can never allow subsequent probes or wakes in this process to read the revoked record.
     enqueuePendingOp({ kind: 'remove_device', scopeKey, deviceId: id });
-    const merged = applyPendingOps(loaded.data, { diskFileSignature: loaded.fileSignature });
-    const persist = writeData(merged);
+    const applied = applyPendingOpsWithQuarantine(loaded.data, { diskFileSignature: loaded.fileSignature });
+    const persist = writeData(applied.data, applied.quarantined);
+    if (persist.persisted) {
+      clearQuarantineForDevice(scopeKey, id);
+    }
     return {
       removed: true,
       persisted: persist.persisted,
@@ -1175,7 +1357,8 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
 
     if (pruneTargets.length === 0 && adoptTargets.length === 0) {
       if (!pendingPersist) return { removedIds, prunedScopeIds, persisted: true };
-      const persist = writeData(applyPendingOps(loaded.data, { diskFileSignature: loaded.fileSignature }));
+      const applied = applyPendingOpsWithQuarantine(loaded.data, { diskFileSignature: loaded.fileSignature });
+      const persist = writeData(applied.data, applied.quarantined);
       return {
         removedIds,
         prunedScopeIds,
@@ -1201,8 +1384,13 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
         targets: pruneTargets,
       });
     }
-    const merged = applyPendingOps(loaded.data, { diskFileSignature: loaded.fileSignature });
-    const persist = writeData(merged);
+    const applied = applyPendingOpsWithQuarantine(loaded.data, { diskFileSignature: loaded.fileSignature });
+    const persist = writeData(applied.data, applied.quarantined);
+    if (persist.persisted) {
+      for (const id of prunedScopeIds) {
+        clearQuarantineForDevice(scopeKey, id, directoryScope);
+      }
+    }
     return {
       removedIds,
       prunedScopeIds,
@@ -1243,9 +1431,16 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     }).accounts[scopeKey]?.[id];
     if (!uncappedExisting) return false;
     if (uncappedExisting.directoryScopes?.includes(directoryScope)) {
-      return !pendingPersist
-        ? false
-        : writeData(applyPendingOps(loaded.data, { diskFileSignature: loaded.fileSignature })).persisted;
+      if (!pendingPersist) {
+        clearQuarantineForDevice(scopeKey, id, directoryScope);
+        return false;
+      }
+      const applied = applyPendingOpsWithQuarantine(loaded.data, { diskFileSignature: loaded.fileSignature });
+      const persisted = writeData(applied.data, applied.quarantined).persisted;
+      if (persisted) {
+        clearQuarantineForDevice(scopeKey, id, directoryScope);
+      }
+      return persisted;
     }
     enqueuePendingOp({
       kind: 'attach_scope',
@@ -1256,8 +1451,12 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
       directoryScope,
       expectedFingerprint: recordVersionFingerprint(uncappedExisting),
     });
-    const merged = applyPendingOps(loaded.data, { diskFileSignature: loaded.fileSignature });
-    return writeData(merged).persisted;
+    const applied = applyPendingOpsWithQuarantine(loaded.data, { diskFileSignature: loaded.fileSignature });
+    const persisted = writeData(applied.data, applied.quarantined).persisted;
+    if (persisted) {
+      clearQuarantineForDevice(scopeKey, id, directoryScope);
+    }
+    return persisted;
   }
 
   function clearAccount(rawAccountScope: string): WolRegistryClearResult {
@@ -1273,6 +1472,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     }
     if (loaded.status === 'missing') {
       const wasCleared = hasPendingClear(scopeKey);
+      quarantinedScopeGrants.delete(scopeKey);
       clearPendingMutations();
       return { cleared: wasCleared, persisted: true };
     }
@@ -1281,8 +1481,11 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     const existed = scopeKey in data.accounts;
     if (!existed && !alreadyCleared) return { cleared: false, persisted: true };
     enqueuePendingOp({ kind: 'clear_account', scopeKey });
-    const merged = applyPendingOps(loaded.data, { diskFileSignature: loaded.fileSignature });
-    const persist = writeData(merged);
+    const applied = applyPendingOpsWithQuarantine(loaded.data, { diskFileSignature: loaded.fileSignature });
+    const persist = writeData(applied.data, applied.quarantined);
+    if (persist.persisted) {
+      quarantinedScopeGrants.delete(scopeKey);
+    }
     return {
       cleared: true,
       persisted: persist.persisted,
@@ -1302,8 +1505,8 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
       clearPendingMutations();
       return { persisted: true };
     }
-    const merged = applyPendingOps(loaded.data, { diskFileSignature: loaded.fileSignature });
-    return writeData(merged);
+    const applied = applyPendingOpsWithQuarantine(loaded.data, { diskFileSignature: loaded.fileSignature });
+    return writeData(applied.data, applied.quarantined);
   }
 
   function hasPendingPersistenceFailure(): boolean {
