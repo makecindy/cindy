@@ -903,6 +903,15 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           : (session.canonicalDeviceId ?? session.deviceLinkDeviceId),
         source: session.source,
       }, options) ?? null,
+    onMarkedRead: (sessionId) => {
+      setScheduleIndex((prev) => {
+        const info = prev.get(sessionId);
+        if (!info || info.unreadCount === 0) return prev;
+        const next = new Map(prev);
+        next.set(sessionId, { ...info, unreadCount: 0, unreadRunIds: [] });
+        return next;
+      });
+    },
   });
   // 实测 header 高度(onLayout),用于下拉菜单定位;字体放大等导致 header 超过 HOME_HEADER_MIN_HEIGHT 时不再错位。
   const [headerHeight, setHeaderHeight] = useState<number | null>(null);
@@ -2965,11 +2974,19 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     });
     return () => subscription.remove();
   }, []);
+  const inboxCompletePreviewIds = remoteSessionStore.getInboxCompletePreviewIds();
   const inboxSectionsRaw = useMemo(
     () => (taskListMode === 'inbox'
-      ? buildInboxHomeSections(filteredHome, EMPTY_INBOX_COLLAPSED, priorityContext, inboxNow, orcaLeadFollowingKeys)
+      ? buildInboxHomeSections(
+          filteredHome,
+          EMPTY_INBOX_COLLAPSED,
+          priorityContext,
+          inboxNow,
+          orcaLeadFollowingKeys,
+          inboxCompletePreviewIds,
+        )
       : null),
-    [taskListMode, filteredHome, priorityContext, inboxNow, orcaLeadFollowingKeys],
+    [taskListMode, filteredHome, priorityContext, inboxNow, orcaLeadFollowingKeys, inboxCompletePreviewIds],
   );
   const inboxPendingCount = inboxSectionsRaw?.find(section => section.key === 'inbox-inbox')?.data.length ?? 0;
   const sortedHomeSections = useMemo(

@@ -1172,3 +1172,291 @@ describe('swipe action dispatch haptics', () => {
     }
   });
 });
+
+describe('inbox Done in-place removal (no bounce-back)', () => {
+  it('hides pinned and active-automation inbox rows optimistically in place without closing back, clears local attention on settle, and rolls back cleanly on error', async () => {
+    const pinnedTask = {
+      ...task,
+      id: 'pinned-done',
+      status: 'active',
+      pinnedAt: '2026-12-01T00:00:00Z',
+    } as RemoteSession;
+    const onMarkedRead = vi.fn();
+    const closeRow = vi.fn();
+    let resolveRead: (() => void) | undefined;
+    let rejectRead: ((err: Error) => void) | undefined;
+    mocks.invoke.mockImplementation((_host, channel) => {
+      if (channel === 'notification:clear-session-attention') {
+        return new Promise<void>((resolve, reject) => {
+          resolveRead = resolve;
+          rejectRead = reject;
+        });
+      }
+      if (channel === 'maker:schedule:list-sidebar-index-runs') return Promise.resolve({ runs: [] });
+      return Promise.resolve([]);
+    });
+
+    remoteSessionStore.upsertDeviceSession('old-shard', 'Host', pinnedTask);
+    remoteSessionStore.applySessionActivity('old-shard', {
+      sessionId: 'pinned-done',
+      phase: 'completed',
+      attention: true,
+    });
+    expect(remoteSessionStore.getSessionLiveActivity('pinned-done')?.attention).toBe(true);
+
+    function Probe() {
+      actions = useSessionListActions({
+        inboxMode: true,
+        onMarkedRead,
+      });
+      return null;
+    }
+    act(() => root.render(createElement(Probe)));
+    actions.swipeRegistry.onRowOpen('row:pinned-done', closeRow);
+
+    act(() => {
+      actions.sessionSwipeControls.onComplete?.(pinnedTask);
+    });
+
+    // Must NOT eagerly bounce the swiped row back to 0 while completing in place.
+    expect(closeRow).not.toHaveBeenCalled();
+    // Immediately hides from Inbox pending projection while RPC is in flight.
+    expect(remoteSessionStore.getInboxCompletePreviewIds().has('pinned-done')).toBe(true);
+
+    await vi.waitFor(() => expect(resolveRead).toBeDefined());
+    await act(async () => {
+      resolveRead?.();
+    });
+    expect(closeRow).not.toHaveBeenCalled();
+    expect(remoteSessionStore.getInboxCompletePreviewIds().has('pinned-done')).toBe(false);
+    expect(remoteSessionStore.getSessionLiveActivity('pinned-done')).toBeNull();
+    expect(onMarkedRead).toHaveBeenCalledExactlyOnceWith('pinned-done');
+
+    // Failure case: preview rolls back and row closes back to 0.
+    resolveRead = undefined;
+    rejectRead = undefined;
+    remoteSessionStore.applySessionActivity('old-shard', {
+      sessionId: 'pinned-done',
+      phase: 'completed',
+      attention: true,
+    });
+    expect(remoteSessionStore.getSessionLiveActivity('pinned-done')?.attention).toBe(true);
+    actions.swipeRegistry.onRowOpen('row:pinned-done', closeRow);
+    act(() => {
+      actions.sessionSwipeControls.onComplete?.(pinnedTask);
+    });
+    expect(closeRow).not.toHaveBeenCalled();
+    expect(remoteSessionStore.getInboxCompletePreviewIds().has('pinned-done')).toBe(true);
+
+    await vi.waitFor(() => expect(rejectRead).toBeDefined());
+    await act(async () => {
+      rejectRead?.(new Error('network boom'));
+    });
+    expect(remoteSessionStore.getInboxCompletePreviewIds().has('pinned-done')).toBe(false);
+    expect(closeRow).toHaveBeenCalledOnce();
+    expect(remoteSessionStore.getSessionLiveActivity('pinned-done')?.attention).toBe(true);
+  });
+
+  it('keeps Orca lead rows hidden in place while checking active schedules before archiving', async () => {
+    const leadTask = {
+      ...task,
+      id: 'lead-done',
+      status: 'active',
+      orcaRole: 'lead',
+    } as RemoteSession;
+    const closeRow = vi.fn();
+    let resolveSchedules: ((list: unknown[]) => void) | undefined;
+    mocks.invoke.mockImplementation((_host, channel) => {
+      if (channel === 'maker:schedule:list') {
+        return new Promise<unknown[]>((resolve) => {
+          resolveSchedules = resolve;
+        });
+      }
+      if (channel === 'local-db:sessions:patch-meta') {
+        return Promise.resolve({ ...leadTask, status: 'archived' });
+      }
+      return Promise.resolve([]);
+    });
+
+    remoteSessionStore.upsertDeviceSession('old-shard', 'Host', leadTask);
+    function Probe() {
+      actions = useSessionListActions({ inboxMode: true });
+      return null;
+    }
+    act(() => root.render(createElement(Probe)));
+    actions.swipeRegistry.onRowOpen('row:lead-done', closeRow);
+
+    act(() => {
+      actions.sessionSwipeControls.onComplete?.(leadTask);
+    });
+
+    expect(closeRow).not.toHaveBeenCalled();
+    expect(remoteSessionStore.getInboxCompletePreviewIds().has('lead-done')).toBe(true);
+
+    await vi.waitFor(() => {
+      expect(resolveSchedules).toBeDefined();
+    });
+    await act(async () => {
+      resolveSchedules?.([]);
+    });
+    await vi.waitFor(() => {
+      expect(remoteSessionStore.getSessions().some((s) => s.id === 'lead-done')).toBe(false);
+    });
+    expect(closeRow).not.toHaveBeenCalled();
+    expect(remoteSessionStore.getInboxCompletePreviewIds().has('lead-done')).toBe(false);
+  });
+
+  it('still invokes onMarkedRead when the attention=false relay echo clears liveActivity before the RPC resolves', async () => {
+    const autoTask = {
+      ...task,
+      id: 'auto-echo-done',
+      status: 'active',
+    } as RemoteSession;
+    const onMarkedRead = vi.fn();
+    const closeRow = vi.fn();
+    let resolveRead: (() => void) | undefined;
+    mocks.invoke.mockImplementation((_host, channel) => {
+      if (channel === 'notification:clear-session-attention') {
+        return new Promise<void>((resolve) => {
+          resolveRead = resolve;
+        });
+      }
+      if (channel === 'maker:schedule:list-sidebar-index-runs') return Promise.resolve({ runs: [] });
+      return Promise.resolve([]);
+    });
+
+    remoteSessionStore.upsertDeviceSession('old-shard', 'Host', autoTask);
+    remoteSessionStore.applySessionActivity('old-shard', {
+      sessionId: 'auto-echo-done',
+      phase: 'completed',
+      attention: true,
+    });
+
+    function Probe() {
+      actions = useSessionListActions({
+        inboxMode: true,
+        hasActiveAutomation: () => true,
+        onMarkedRead,
+      });
+      return null;
+    }
+    act(() => root.render(createElement(Probe)));
+    actions.swipeRegistry.onRowOpen('row:auto-echo-done', closeRow);
+
+    act(() => {
+      actions.sessionSwipeControls.onComplete?.(autoTask);
+    });
+    await vi.waitFor(() => expect(resolveRead).toBeDefined());
+
+    // Simulate Host's normal attention=false relay echo arriving before RPC response.
+    act(() => {
+      remoteSessionStore.applySessionActivity('old-shard', {
+        sessionId: 'auto-echo-done',
+        phase: 'completed',
+        attention: false,
+      });
+    });
+    expect(remoteSessionStore.getSessionLiveActivity('auto-echo-done')).toBeNull();
+
+    await act(async () => {
+      resolveRead?.();
+    });
+    expect(onMarkedRead).toHaveBeenCalledExactlyOnceWith('auto-echo-done');
+    expect(closeRow).not.toHaveBeenCalled();
+    expect(remoteSessionStore.getInboxCompletePreviewIds().has('auto-echo-done')).toBe(false);
+  });
+
+  it('closes snoozed pinned rows on Done and avoids closing needs-interaction Orca leads that archive', async () => {
+    const snoozedPinned = {
+      ...task,
+      id: 'snoozed-pinned',
+      status: 'active',
+      pinnedAt: '2026-12-01T00:00:00Z',
+      snoozedUntil: '2099-01-01T00:00:00.000Z',
+    } as RemoteSession;
+    const waitingLead = {
+      ...task,
+      id: 'waiting-lead',
+      status: 'active',
+      orcaRole: 'lead',
+    } as RemoteSession;
+    const closeSnoozed = vi.fn();
+    const closeLead = vi.fn();
+
+    mocks.invoke.mockImplementation((_host, channel, args) => {
+      if (channel === 'maker:schedule:list') return Promise.resolve([]);
+      if (channel === 'local-db:sessions:patch-meta') {
+        const [sessionId] = args as [string];
+        return Promise.resolve({ id: sessionId, status: 'archived' });
+      }
+      if (channel === 'maker:schedule:list-sidebar-index-runs') return Promise.resolve({ runs: [] });
+      return Promise.resolve(undefined);
+    });
+
+    remoteSessionStore.upsertDeviceSession('old-shard', 'Host', snoozedPinned);
+    remoteSessionStore.upsertDeviceSession('old-shard', 'Host', waitingLead);
+    remoteSessionStore.applySessionActivity('old-shard', {
+      sessionId: 'waiting-lead',
+      phase: 'needs-interaction',
+      attention: true,
+    });
+
+    function Probe() {
+      actions = useSessionListActions({ inboxMode: true });
+      return null;
+    }
+    act(() => root.render(createElement(Probe)));
+
+    actions.swipeRegistry.onRowOpen('row:snoozed-pinned', closeSnoozed);
+    act(() => {
+      actions.sessionSwipeControls.onComplete?.(snoozedPinned);
+    });
+    expect(remoteSessionStore.getInboxCompletePreviewIds().has('snoozed-pinned')).toBe(false);
+    await vi.waitFor(() => expect(closeSnoozed).toHaveBeenCalledOnce());
+
+    actions.swipeRegistry.onRowOpen('row:waiting-lead', closeLead);
+    act(() => {
+      actions.sessionSwipeControls.onComplete?.(waitingLead);
+    });
+    await vi.waitFor(() => {
+      expect(remoteSessionStore.getSessions().some((s) => s.id === 'waiting-lead')).toBe(false);
+    });
+    expect(closeLead).not.toHaveBeenCalled();
+  });
+
+  it('closes the held row when archive confirmation is cancelled (non-throwing false return)', async () => {
+    const confirmTask = {
+      ...task,
+      id: 'confirm-cancel',
+      status: 'active',
+      source: 'scheduler',
+    } as RemoteSession;
+    const closeRow = vi.fn();
+    mocks.invoke.mockImplementation((_host, channel) => {
+      if (channel === 'maker:schedule:list') {
+        return Promise.resolve([{ id: 'sch-1', name: 'Daily', status: 'active', targetSessionId: 'confirm-cancel' }]);
+      }
+      if (channel === 'maker:schedule:list-sidebar-index-runs') return Promise.resolve({ runs: [] });
+      return Promise.resolve([]);
+    });
+    vi.mocked(Alert.alert).mockImplementation((_title, _msg, buttons) => {
+      const cancel = buttons?.find((b) => b.style === 'cancel');
+      cancel?.onPress?.();
+    });
+
+    remoteSessionStore.upsertDeviceSession('old-shard', 'Host', confirmTask);
+    function Probe() {
+      actions = useSessionListActions({ inboxMode: false });
+      return null;
+    }
+    act(() => root.render(createElement(Probe)));
+    actions.swipeRegistry.onRowOpen('row:confirm-cancel', closeRow);
+
+    act(() => {
+      actions.sessionSwipeControls.onArchive(confirmTask);
+    });
+
+    await vi.waitFor(() => expect(closeRow).toHaveBeenCalledOnce());
+    expect(remoteSessionStore.getSessions().some((s) => s.id === 'confirm-cancel')).toBe(true);
+  });
+});
