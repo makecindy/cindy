@@ -224,11 +224,50 @@ describe('theme package installation and loading', () => {
     expect(fs.existsSync(path.join(getLocalThemesDir(), '.packages'))).toBe(false);
   });
 
+  // Decorations are v2 package data rendered by the client. Known slots must
+  // survive install/restart; slots from newer clients must not block install.
+  // No earlier coverage: decorations are new. Unit, real ZIP/disk.
+  it('loads v2 decorations and ignores slots this client does not know', async () => {
+    const hover = { placement: 'underline', viewBox: [0, 0, 120, 8], paths: ['M0 4 Q30 0 60 4 T120 4'], tile: true, color: 'accent', revealMs: 160 };
+    const signature = { viewBox: [0, 0, 200, 60], lines: ['M10 40 C40 10 60 50 90 20'], lineWidth: 3, writeMs: 1200 };
+    const theme = { ...light, decorations: { row: { hover: { ...hover, glide: 'future' } }, signature, sticker: { at: 'corner' } } };
+    await installThemePackage(await packageFile([theme], { 'assets/icon.png': icon }, { formatVersion: 2 }), getLocalThemesDir());
+    expect(loadLocalThemesSync().themes[0].decorations).toEqual({ row: { hover }, signature });
+    expect((await loadLocalThemes()).themes).toEqual(loadLocalThemesSync().themes);
+  });
+
+  // Minimal invalid inputs per slot: markup escaping path data, out-of-range
+  // numbers, a misplaced field, a value from a newer schema. None may reach the
+  // loaded theme, and only that slot is dropped, so a package written for a
+  // newer client keeps its colors and other decorations here.
+  const selection = { style: 'wavy-underline', color: '#e8618c' };
+  const frame = { placement: 'frame', viewBox: [0, 0, 40, 40], paths: ['M0 0 L40 40'], slice: 12 };
+  it.each([
+    [{ row: { hover: { placement: 'underline', viewBox: [0, 0, 10, 4], paths: ['M0 2"/><script>'] }, selected: frame } }, { row: { selected: frame } }],
+    [{ row: { selected: { ...frame, slice: 20 } }, selection }, { selection }],
+    [{ row: { hover: { ...frame, placement: 'corner' } }, selection }, { selection }],
+    [{ composer: { rest: { ...frame, placement: undefined, outset: 99 } }, selection }, { selection }],
+    [{ composer: { rest: { viewBox: [0, 0, 4096, 40], paths: ['M0 0 L40 40'], slice: 8 } }, selection }, { selection }],
+    [{ selection: { style: ['highlight'], background: '#ffcc00' }, row: { selected: frame } }, { row: { selected: frame } }],
+    [{ signature: { viewBox: [0, 0, 10, 10], fill: ['M0 0 L10 10 Z'], writeMs: 800 }, selection }, { selection }],
+    [{ signature: { viewBox: [0, 0, 10, 10], lines: ['M0 0 L10 10'], pen: [{ d: 'M0 0 L10 10', delayMs: 1000, durationMs: 900 }] }, selection }, { selection }],
+    [{ signature: { viewBox: [0, 0, 10, 10], lines: ['M0 0 L10 10'], color: 'url(x)' }, selection }, { selection }],
+  ])('drops only the invalid decoration slot: %j', async (decorations, expected) => {
+    await installThemePackage(await packageFile([{ ...light, decorations }], { 'assets/icon.png': icon }, { formatVersion: 2 }), getLocalThemesDir());
+    expect(loadLocalThemesSync().themes[0].decorations).toEqual(expected);
+  });
+
+  it('rejects decorations in a v1 package before publication', async () => {
+    const inspected = await packageFile([{ ...light, decorations: { selection } }], { 'assets/icon.png': icon }, { formatVersion: 1 });
+    await expect(installThemePackage(inspected, getLocalThemesDir())).rejects.toMatchObject({ code: 'invalid' });
+    expect(fs.existsSync(path.join(getLocalThemesDir(), '.packages'))).toBe(false);
+  });
+
   it('loads both variants and local assets, preserves old themes, and repeats without duplication', async () => {
     const dir = getLocalThemesDir();
     fs.mkdirSync(dir, { recursive: true });
     const legacy = JSON.stringify({ ...light, id: 'unrelated', family: 'unrelated', brand: undefined,
-      appearance: { unknown: true, density: 99 } }, null, 4) + '\n';
+      appearance: { unknown: true, density: 99 }, decorations: { selection: { style: 'wavy-underline' } } }, null, 4) + '\n';
     fs.writeFileSync(path.join(dir, 'old.json'), legacy);
     const inspected = await packageFile();
     expect(await installThemePackage(inspected, dir)).toEqual(['Mist']);

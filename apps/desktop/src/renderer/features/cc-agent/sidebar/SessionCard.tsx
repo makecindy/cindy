@@ -48,6 +48,7 @@ import { useTranslation } from 'react-i18next';
 import { withSidebarNavigation, type SidebarNavigationProps } from './sidebarNavigation';
 
 import { cn } from '@/lib/utils';
+import { themeDecorRowProps } from '@/themes/decorationHooks';
 import { SessionStatusIcon } from './SessionStatusIcon';
 import { ScheduleBindingBadge } from './ScheduleBindingBadge';
 import { AutomationSessionButton } from './AutomationSessionButton';
@@ -854,6 +855,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
       )}
       aria-current={isActive ? 'page' : undefined}
       aria-selected={isSelected || undefined}
+      {...themeDecorRowProps(isActive)}
     >
       {variant === 'list' ? (
         // ── list 变体:扁平 Telegram 风行 ── 第 1 行标题 + 右上角时间(hover 让位

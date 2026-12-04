@@ -45,6 +45,7 @@ import { withSidebarNavigation, type SidebarNavigationProps } from './sidebarNav
 import { useStableTranslation as useTranslation } from '@/hooks/useStableTranslation';
 
 import { cn } from '@/lib/utils';
+import { themeDecorRowProps } from '@/themes/decorationHooks';
 import type { Session } from '@/lib/ccAgent.types';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { SessionStatusIcon } from './SessionStatusIcon';
@@ -1131,6 +1132,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
       )}
       aria-current={isActive ? 'page' : undefined}
       aria-pressed={isSelected || undefined}
+      {...themeDecorRowProps(isActive)}
     >
       {/* 左侧状态图标(vendor mark + 运行/需关注/草稿)——与置顶卡片共用 SessionStatusIcon,
           保证两处完全一致。

@@ -53,7 +53,7 @@ function packageDirectory(parent: string, name: string): string {
 function parseTheme(raw: unknown, manifest: CindyThemePackageManifest): LocalThemeDocument {
   try {
     const theme = parseLocalThemeDocument(raw, true);
-    if (theme.appearance && manifest.formatVersion !== 2) throw new CindyFileError('invalid');
+    if ((theme.appearance || theme.decorations) && manifest.formatVersion !== 2) throw new CindyFileError('invalid');
     for (const asset of Object.values(theme.brand ?? {})) {
       if (!isCindyPackagePath(asset)) throw new CindyFileError('invalid');
     }
