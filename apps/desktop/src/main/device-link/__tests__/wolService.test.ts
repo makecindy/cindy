@@ -3668,4 +3668,137 @@ describe('WolService & WolRegistryStore', () => {
       interfaces: [{ mac: 'A4:83:E7:BB:00:99', broadcastAddress: '10.0.11.255', subnetCidr: '10.0.11.0/24' }],
     });
   });
+
+  // Regression (PR #15380): origin-pinned `prune_scope_targets` MUST only remove the specific
+  // unpersisted attachment (`matchOrigin: opId`) that triggered it—preserving an independent
+  // `'official'` scope later persisted by handle B (`origin: 'disk'`) while still pruning or
+  // deleting records that remained untagged on disk.
+  // Tier: unit.
+  it('preserves independent official scope written by handle B after handle A pruned its own unpersisted attach, while still deleting unmodified untagged records', () => {
+    let failRenameOnA = false;
+    const handleA = createWolRegistryStore({
+      getUserDataDir: () => tempDir,
+      fsOps: {
+        renameSync: (oldPath, newPath) => {
+          if (failRenameOnA) {
+            throw Object.assign(new Error('injected handle A renameSync EIO'), { code: 'EIO' });
+          }
+          fs.renameSync(oldPath, newPath);
+        },
+      },
+    });
+    const handleB = createWolRegistryStore({ getUserDataDir: () => tempDir });
+
+    // Seed three untagged records on disk:
+    // - `peer-b-new-official`: handle B will later independently attach `'official'`
+    // - `peer-untagged-dual`: stays untagged on disk, handle A attaches `'official'` + `'relay:b'` then omits `'official'`
+    // - `peer-untagged-solo`: stays untagged on disk, handle A attaches `'official'` then omits `'official'`
+    expect(
+      handleB.upsertDevice('global:user-1', 'peer-b-new-official', [
+        { mac: 'A4:83:E7:CC:00:01', broadcastAddress: '10.0.12.255', subnetCidr: '10.0.12.0/24' },
+      ]),
+    ).toBe(true);
+    expect(
+      handleB.upsertDevice('global:user-1', 'peer-untagged-dual', [
+        { mac: 'A4:83:E7:CC:00:02', broadcastAddress: '10.0.12.255', subnetCidr: '10.0.12.0/24' },
+      ]),
+    ).toBe(true);
+    expect(
+      handleB.upsertDevice('global:user-1', 'peer-untagged-solo', [
+        { mac: 'A4:83:E7:CC:00:03', broadcastAddress: '10.0.12.255', subnetCidr: '10.0.12.0/24' },
+      ]),
+    ).toBe(true);
+
+    // Handle A hits continuous `renameSync EIO`: attaches `'official'` + `'relay:b'` (or `'official'` alone),
+    // then `'official'` omits all three.
+    failRenameOnA = true;
+    expect(handleA.attachDirectoryScope('global:user-1', 'peer-b-new-official', 'official')).toBe(false);
+    expect(handleA.attachDirectoryScope('global:user-1', 'peer-b-new-official', 'relay:b')).toBe(false);
+    expect(handleA.attachDirectoryScope('global:user-1', 'peer-untagged-dual', 'official')).toBe(false);
+    expect(handleA.attachDirectoryScope('global:user-1', 'peer-untagged-dual', 'relay:b')).toBe(false);
+    expect(handleA.attachDirectoryScope('global:user-1', 'peer-untagged-solo', 'official')).toBe(false);
+    expect(
+      handleA.pruneUnregisteredDevices('global:user-1', new Set(['proxy-mac']), 'official', {
+        tagRegisteredMembers: true,
+      }).persisted,
+    ).toBe(false);
+
+    // After handle A's omission, handle B independently attaches `'official'` to `peer-b-new-official`.
+    expect(handleB.attachDirectoryScope('global:user-1', 'peer-b-new-official', 'official')).toBe(true);
+    const readerBeforeRecovery = createWolRegistryStore({ getUserDataDir: () => tempDir });
+    expect(readerBeforeRecovery.getDevice('global:user-1', 'peer-b-new-official')?.directoryScopes).toEqual([
+      'official',
+    ]);
+
+    // Handle A recovers & flushes:
+    // - `peer-b-new-official` MUST keep handle B's `'official'` AND handle A's `'relay:b'`
+    // - `peer-untagged-dual` MUST keep ONLY `'relay:b'`
+    // - `peer-untagged-solo` MUST be deleted (`null`)
+    failRenameOnA = false;
+    expect(handleA.flushPendingChanges()).toEqual({ persisted: true });
+
+    const freshReader = createWolRegistryStore({ getUserDataDir: () => tempDir });
+    expect(freshReader.getDevice('global:user-1', 'peer-b-new-official')).toMatchObject({
+      directoryScopes: ['official', 'relay:b'],
+      interfaces: [{ mac: 'A4:83:E7:CC:00:01', broadcastAddress: '10.0.12.255', subnetCidr: '10.0.12.0/24' }],
+    });
+    expect(freshReader.getDevice('global:user-1', 'peer-untagged-dual')).toMatchObject({
+      directoryScopes: ['relay:b'],
+      interfaces: [{ mac: 'A4:83:E7:CC:00:02', broadcastAddress: '10.0.12.255', subnetCidr: '10.0.12.0/24' }],
+    });
+    expect(freshReader.getDevice('global:user-1', 'peer-untagged-solo')).toBeNull();
+  });
+
+  // Regression (PR #15380): append-only ordered replay MUST preserve inter-op dependencies during
+  // continuous `renameSync EIO`: `['official']` -> attach `'relay:temp'` -> prune `'official'` ->
+  // attach `'relay:survivor'` -> prune `'relay:temp'` -> recover & flush MUST retain `'relay:survivor'`
+  // (never retroactively deleting `'relay:temp'` so `'official'` prune deletes the record prematurely).
+  // Tier: unit.
+  it('preserves ordered replay dependency chain (attach temp -> prune official -> attach survivor -> prune temp) across continuous renameSync EIO', () => {
+    let failRenameWithEio = false;
+    const store = createWolRegistryStore({
+      getUserDataDir: () => tempDir,
+      fsOps: {
+        renameSync: (oldPath, newPath) => {
+          if (failRenameWithEio) {
+            throw Object.assign(new Error('injected continuous renameSync EIO'), { code: 'EIO' });
+          }
+          fs.renameSync(oldPath, newPath);
+        },
+      },
+    });
+
+    expect(
+      store.upsertDevice(
+        'global:user-1',
+        'peer-chain-survivor',
+        [{ mac: 'A4:83:E7:DD:00:01', broadcastAddress: '10.0.13.255', subnetCidr: '10.0.13.0/24' }],
+        undefined,
+        { directoryScope: 'official' },
+      ),
+    ).toBe(true);
+
+    failRenameWithEio = true;
+    expect(store.attachDirectoryScope('global:user-1', 'peer-chain-survivor', 'relay:temp')).toBe(false);
+    expect(
+      store.pruneUnregisteredDevices('global:user-1', new Set(['proxy-mac']), 'official', {
+        tagRegisteredMembers: true,
+      }).persisted,
+    ).toBe(false);
+    expect(store.attachDirectoryScope('global:user-1', 'peer-chain-survivor', 'relay:survivor')).toBe(false);
+    expect(
+      store.pruneUnregisteredDevices('global:user-1', new Set(['proxy-mac']), 'relay:temp', {
+        tagRegisteredMembers: true,
+      }).persisted,
+    ).toBe(false);
+
+    failRenameWithEio = false;
+    expect(store.flushPendingChanges()).toEqual({ persisted: true });
+
+    const freshReader = createWolRegistryStore({ getUserDataDir: () => tempDir });
+    expect(freshReader.getDevice('global:user-1', 'peer-chain-survivor')).toMatchObject({
+      directoryScopes: ['relay:survivor'],
+      interfaces: [{ mac: 'A4:83:E7:DD:00:01', broadcastAddress: '10.0.13.255', subnetCidr: '10.0.13.0/24' }],
+    });
+  });
 });
