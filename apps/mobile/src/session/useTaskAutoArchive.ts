@@ -89,8 +89,11 @@ export function useTaskAutoArchive({
       const cards = taskAutoArchive.armedCards(sessionId);
       disable();
       const snapshot = latest.current.get(sessionId);
-      if (snapshot) taskAutoArchive.checkAfterLeave(sessionId, (current) =>
-        autoArchiveLeftTask({ ...snapshot, cards, owner, current }));
+      if (snapshot) taskAutoArchive.checkAfterLeave(
+        sessionId,
+        () => lastUserAuthoredClientId(remoteSessionStore.getMessages(sessionId)),
+        (current) => autoArchiveLeftTask({ ...snapshot, cards, owner, current }),
+      );
     };
   }, [sessionId, canAutoArchive]);
 
@@ -174,7 +177,7 @@ async function autoArchiveLeftTask({ session, deviceId, invoke, patchSession, t,
   const sessionId = session.id;
   const current = () => remoteSessionStore.getSessions().find((s) => s.id === sessionId && s.deviceLinkDeviceId === deviceId);
   // 用户又回到了这个任务(任务页重新登记),或换了账号:不在眼前收走它。
-  const stillAway = () => visitCurrent() && isMobileAuthOwnerCurrent(owner) && current()?.userSendAt === session.userSendAt;
+  const stillAway = () => visitCurrent() && isMobileAuthOwnerCurrent(owner);
   const ok = () => stillAway() && current()?.status === 'active' && !remoteSessionStore.isSessionRunning(sessionId);
   if (!stillAway() || current()?.status !== 'active') return;
   // 先核对完再归档:放进列表的归档事务里核对,首页会先移走这一行、核对失败再放回来。

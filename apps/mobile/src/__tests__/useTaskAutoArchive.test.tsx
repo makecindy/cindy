@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
+  cached: [] as Array<{ role: string; clientId: string; agentMeta?: unknown }>,
   sessions: [] as Array<Record<string, unknown>>,
   running: false,
   hostAuto: true as boolean | 'error' | 'waiting',
@@ -31,7 +32,7 @@ vi.mock('@/device-link/remoteResources', () => ({
 vi.mock('@/session/archiveScheduleConfirm', () => ({ loadConfirmedActiveBoundScheduleNames: async () => h.bound }));
 vi.mock('@/session/composerDraftStore', () => ({ readComposerDraft: async () => h.draft, readComposerDocumentDraft: async () => null }));
 vi.mock('@/session/remoteSessionStore', () => ({
-  remoteSessionStore: { getSessions: () => h.sessions, isSessionRunning: () => h.running },
+  remoteSessionStore: { getSessions: () => h.sessions, getMessages: () => h.cached, isSessionRunning: () => h.running },
 }));
 vi.mock('@/session/TaskArchiveUndoNotice', () => ({ showTaskArchiveUndo: (...args: unknown[]) => h.undo(...args) }));
 
@@ -40,6 +41,7 @@ import { useTaskAutoArchive } from '../session/useTaskAutoArchive';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 afterEach(() => {
+  h.cached = [];
   taskAutoArchive.setArmed('s', 'card', false);
   Object.assign(h, { focused: true, pathname: '/sessions/s', gate: null, running: false, hostAuto: true, bound: [], draft: null, preview: { hasWorktree: true, dirty: false } });
   vi.clearAllMocks();
@@ -92,7 +94,7 @@ describe('auto-archive when leaving the phone task page', () => {
   });
 
   // The phone already left before the PR merged. No card component was mounted in either phase.
-  it('archives after a later merge without opening the task again', async () => {
+  it.each([false, true])('checks human input after leaving when a scheduled run reports the merge (human=%s)', async (human) => {
     vi.useFakeTimers();
     try {
       h.hostAuto = 'waiting';
@@ -102,9 +104,13 @@ describe('auto-archive when leaving the phone task page', () => {
       await act(async () => root.render(createElement(Page, { id: 's' })));
       await act(async () => root.unmount());
       expect(patches).toEqual([]);
+      // A scheduler result advances the host activity timestamp without human input.
+      h.sessions = [{ ...session, userSendAt: '2026-12-04T09:00:00Z' }];
+      h.cached = [{ role: 'user', clientId: 'scheduler', agentMeta: { origin: { kind: 'scheduler' } } }];
+      if (human) h.cached.push({ role: 'user', clientId: 'human' });
       h.hostAuto = true;
       await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000); });
-      expect(patches.map(({ patch }) => patch)).toEqual([{ status: 'archived' }]);
+      expect(patches.map(({ patch }) => patch)).toEqual(human ? [] : [{ status: 'archived' }]);
     } finally {
       vi.useRealTimers();
     }

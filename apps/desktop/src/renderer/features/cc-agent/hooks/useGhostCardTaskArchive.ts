@@ -92,8 +92,11 @@ export function useGhostCardTaskArchive({
     return () => {
       disable();
       const snapshot = latest.current.get(sessionId);
-      if (snapshot) checkGhostTaskAfterLeave(sessionId, (current) =>
-        autoArchiveLeftTask(snapshot, () => current() && isDataOwnerGenerationCurrent(owner)));
+      if (snapshot) checkGhostTaskAfterLeave(
+        sessionId,
+        () => lastUserAuthoredMessage(makerChatStore.getSnapshot(sessionId).messages),
+        (current) => autoArchiveLeftTask(snapshot, () => current() && isDataOwnerGenerationCurrent(owner)),
+      );
     };
   }, [sessionId, canAutoArchive]);
 
@@ -160,7 +163,7 @@ async function autoArchiveLeftTask(
       if (retryAfterSchedule) return false;
       const preflight = await resolveWorktreeRemovalPreflight(sessionId);
       const latest = await window.electronAPI.localDb.sessions.get(sessionId);
-      if (latest?.status !== 'active' || latest.userSendAt !== session.userSendAt) return false;
+      if (latest?.status !== 'active') return false;
       // 检查期间用户又回到这个任务:不在眼前收走它。输入框里还有没发的草稿时也留着(草稿说明用户还没收尾,不静默把它收出列表;归档本身会保留草稿)。
       if (await window.electronAPI.ghosts.taskArchiveStatus(sessionId) !== 'ready' || !visitCurrent() || !isCurrent() || isSessionRemovalRouteCurrent(sessionId)) return false;
       if (isDirtyWorktree(preflight)) {

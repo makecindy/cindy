@@ -113,15 +113,18 @@ describe('useGhostCardTaskArchive', () => {
   });
 
   // #14888, unit: a PR follow-up schedule may still be active at the first merged result.
-  it('archives after the PR follow-up schedule finishes without another visit', async () => {
+  it.each([false, true])('checks human input when the follow-up ends without another visit (human=%s)', async (human) => {
     vi.useFakeTimers();
     try {
       mocks.schedules = ['PR follow-up'];
       await visit();
       expect(mocks.toastSuccess).not.toHaveBeenCalled();
+      session = { ...session, userSendAt: '2026-12-04T09:00:00Z' };
+      mocks.chat.messages.push({ role: 'user', clientId: 'scheduler', automationOrigin: { kind: 'scheduler' } });
+      if (human) mocks.chat.messages.push({ role: 'user', clientId: 'human' });
       mocks.schedules = [];
       await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000); });
-      expect(mocks.toastSuccess).toHaveBeenCalledTimes(1);
+      expect(mocks.toastSuccess).toHaveBeenCalledTimes(human ? 0 : 1);
     } finally {
       vi.useRealTimers();
     }

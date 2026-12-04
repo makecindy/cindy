@@ -47,7 +47,7 @@ export interface GhostCardTaskAutoArchive {
    */
   noteUserMessage(sessionId: string, clientId: string | null): void;
   /** Last view left. Only an explicitly enabled, unmerged PR warrants a later check. */
-  checkAfterLeave(sessionId: string, check: LeaveCheck): void;
+  checkAfterLeave(sessionId: string, latestHumanMessage: () => string | null, check: LeaveCheck): void;
 }
 
 export function createGhostCardTaskAutoArchive(): GhostCardTaskAutoArchive {
@@ -138,12 +138,18 @@ export function createGhostCardTaskAutoArchive(): GhostCardTaskAutoArchive {
       if (entry.baseline === undefined) entry.baseline = clientId;
       else if (entry.baseline !== clientId) cancel(sessionId);
     },
-    checkAfterLeave(sessionId, check) {
+    checkAfterLeave(sessionId, latestHumanMessage, check) {
       if (enabledViews.has(sessionId) || cancelled.has(sessionId)) return;
       stopChecking(sessionId);
       const visit: { timer?: ReturnType<typeof setTimeout> } = {};
       left.set(sessionId, visit);
-      const current = () => left.get(sessionId) === visit;
+      const baseline = lastUserMessage.get(sessionId);
+      const current = () => {
+        if (left.get(sessionId) !== visit) return false;
+        if (baseline === undefined) return true;
+        const latest = latestHumanMessage();
+        return latest === null || latest === baseline;
+      };
       const run = async () => {
         try {
           if (await check(current) === 'waiting' && current()) {
@@ -153,7 +159,7 @@ export function createGhostCardTaskAutoArchive(): GhostCardTaskAutoArchive {
         } catch {
           // Unknown eligibility or a departed owner never authorizes an archive.
         }
-        if (current()) stopChecking(sessionId);
+        if (left.get(sessionId) === visit) stopChecking(sessionId);
       };
       void run();
     },
