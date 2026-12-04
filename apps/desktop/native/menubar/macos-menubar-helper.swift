@@ -2129,7 +2129,13 @@ struct TubeView: View {
                 .stroke(Palette.ink4, lineWidth: 1)
             }
             .frame(height: cycleHeight)
-            .clipShape(RoundedRectangle(cornerRadius: max(3, Self.outerRadius - Self.inset), style: .circular))
+            .clipShape(UnevenRoundedRectangle(
+              topLeadingRadius: min(4, cycleHeight / 2),
+              bottomLeadingRadius: 0,
+              bottomTrailingRadius: 0,
+              topTrailingRadius: min(4, cycleHeight / 2),
+              style: .continuous
+            ))
           }
           .clipShape(RoundedRectangle(cornerRadius: Self.outerRadius - Self.inset, style: .circular))
           .padding(Self.inset)
@@ -2933,7 +2939,9 @@ struct QuotaLeftPieView: View {
   var size: CGFloat = 8.5
 
   var body: some View {
-    let fraction = max(0, min(1, percent / 100))
+    // 8% minimum visible wedge matches Desktop & Mobile so small pool-total expiring shares stay crisp.
+    let visiblePercent = percent > 0 ? max(8, min(100, percent)) : 0
+    let fraction = visiblePercent / 100
     ZStack {
       Circle().fill(Palette.ink4)
       if fraction >= 0.999 {

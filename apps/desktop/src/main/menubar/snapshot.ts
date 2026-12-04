@@ -13,7 +13,7 @@ import { usageEngineKey } from '../../shared/usagePluginEngine.js';
 
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import { matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
-import { earliestExpiringPerAccount, expiringLeft, scopedLabelAppliesToModel } from '@cindy/maker-shared/mixed-balance';
+import { earliestExpiringPerAccount, scopedLabelAppliesToModel } from '@cindy/maker-shared/mixed-balance';
 import {
   selectPluginWindowsForModel,
   type PluginQuotaModelRef,
@@ -40,6 +40,7 @@ import {
 } from '@cindy/maker-shared/subscription-capacity';
 import {
   computeWeightedQuotaPool,
+  summarizePoolExpiring,
   type QuotaPoolMemberInput,
 } from '@cindy/maker-shared/quota-pool-math';
 import {
@@ -1007,36 +1008,109 @@ class Builder {
       && (window.kind !== 'scoped' || models.some((model) => scopedLabelAppliesToModel(window.label, { id: model.id, displayName: model.name }))));
   }
 
-  /** Governing window for `source` narrowed to `models`: tightest among the weekly/limit window and matched scoped windows. */
-  private routedLimit(source: MenubarSubscriptionInput, models: readonly MenubarRouteModelRef[]): WindowState | null {
-    if (models.length === 0) return null;
-    const state = subscriptionState({ ...source, focusModels: undefined, windows: this.windowsFor(source, models) }, this.input.nowMs);
-    const candidates = [
-      ...(state.limit ? [state.limit] : []),
-      ...state.windows.filter((item) => item.window.kind === 'scoped'),
-    ];
-    if (candidates.length === 0) return null;
-    candidates.sort((a, b) => a.remaining - b.remaining || a.leftMs - b.leftMs);
-    return candidates[0]!;
+  /**
+   * Governing usable and cycle windows for `source` narrowed to `models`: tightest among the
+   * weekly/session limit windows and matched scoped windows so per-model limits cap both scales.
+   */
+  private narrowedState(source: MenubarSubscriptionInput, models: readonly MenubarRouteModelRef[]): {
+    limit: WindowState | null;
+    cycleLimit: WindowState | null;
+    windows: MenubarWindowInput[];
+  } {
+    if (models.length === 0) return { limit: null, cycleLimit: null, windows: [] };
+    const windows = this.windowsFor(source, models);
+    const state = subscriptionState({ ...source, focusModels: undefined, windows }, this.input.nowMs);
+    const scoped = state.windows.filter((item) => item.window.kind === 'scoped');
+    const pick = (candidates: WindowState[]): WindowState | null => {
+      if (candidates.length === 0) return null;
+      return [...candidates].sort((a, b) => a.remaining - b.remaining || a.leftMs - b.leftMs)[0]!;
+    };
+    const cycleLimit = pick([...(state.cycleLimit ? [state.cycleLimit] : []), ...scoped]);
+    const limit = pick([...(state.limit ? [state.limit] : []), ...scoped]);
+    return { limit, cycleLimit, windows };
+  }
+
+  /** Builds a unified capacity-weighted pool member input for a live subscription source. */
+  private poolMemberOf(
+    source: MenubarSubscriptionInput,
+    models?: readonly MenubarRouteModelRef[],
+  ): QuotaPoolMemberInput | undefined {
+    if (source.lastSeenAtMs != null) return undefined;
+    let rawWindows: MenubarWindowInput[];
+    if (models !== undefined) {
+      rawWindows = this.windowsFor(source, models);
+    } else {
+      const state = this.state(source);
+      const limits = state.windows.filter((item) => item.window.kind !== 'scoped');
+      rawWindows = focusedPluginLimits(source, limits, this.input.nowMs).map((item) => item.window);
+    }
+    const liveWindows = rawWindows.filter(
+      (w) => w.resetsAtMs === null || w.resetsAtMs > this.input.nowMs,
+    );
+    if (liveWindows.length === 0) return undefined;
+    return {
+      id: source.id,
+      dedupeKey: source.accountKeys?.[0] ?? source.id,
+      name: this.who(source),
+      family: source.family,
+      plan: source.plan,
+      windows: liveWindows.map((w) => ({
+        remainingPercent: clamp(100 - w.usedPercent, 0, 100),
+        resetsAtMs: w.resetsAtMs,
+        windowMinutes: w.windowMinutes,
+        kind: w.kind,
+        label: w.displayLabel ?? w.label,
+      })),
+      capacity: source.capacity ?? null,
+      hasCreditsBackup: source.creditsUnlimited || (source.credits ?? 0) > 0 || (source.prepaidUsd ?? 0) > 0,
+    };
+  }
+
+  private cycleExpiringOf(
+    source: MenubarSubscriptionInput,
+    cycleLimit: WindowState | null,
+  ): { remaining: number; resetsAtMs: number; level: Exclude<MenubarLevel, 'normal'> } | undefined {
+    if (source.shared || source.lastSeenAtMs != null || !cycleLimit) return undefined;
+    if (cycleLimit.window.resetsAtMs === null || cycleLimit.window.resetsAtMs <= this.input.nowMs) return undefined;
+    const unused = willLeaveQuotaUnused({
+      usedPercent: 100 - cycleLimit.remaining,
+      windowMs: cycleLimit.window.windowMinutes * 60_000,
+      leftMs: cycleLimit.leftMs,
+    });
+    const level = unused ? panelLevel(resetTimeLevel(cycleLimit.leftMs, true)) : 'normal';
+    if (level === 'normal') return undefined;
+    return {
+      remaining: Math.round(cycleLimit.remaining),
+      resetsAtMs: cycleLimit.window.resetsAtMs,
+      level,
+    };
   }
 
   /**
    * Percent left as a tube in the routing tree reads it. Without `models` it is the account's own
-   * tube (the weekly window); with them only the windows governing those models count, and a
-   * per-model weekly limit caps the number, so "Fable · Anthropic" never reads fuller than Fable can run.
+   * tube (`min(cycle, 5h)` + optional upper `cycleFill`); with them only the windows governing
+   * those models count, and a per-model weekly limit caps the number. Also returns the unified
+   * `poolMember` and cycle expiring signal so parent pools apply capacity-weighted math.
    */
   private routedReading(source: MenubarSourceInput, models: readonly MenubarRouteModelRef[] | undefined, roomy: boolean): {
     cell: MenubarSourceCell;
     remaining: number | null;
     backed: boolean;
+    poolMember?: QuotaPoolMemberInput;
+    cycleExpiring?: { remaining: number; resetsAtMs: number; level: Exclude<MenubarLevel, 'normal'> };
   } {
     if (source.kind !== 'subscription') return { cell: this.withLow(this.cell(source, false, roomy), source), remaining: null, backed: false };
-    const limit = models === undefined ? undefined : this.routedLimit(source, models);
-    const cell = this.withLow(this.cell(source, false, roomy, limit), source);
+    const narrowed = models === undefined ? undefined : this.narrowedState(source, models);
+    const cell = this.withLow(this.cell(source, false, roomy, narrowed), source);
+    const cycleLimit = narrowed === undefined ? this.state(source).cycleLimit : narrowed.cycleLimit;
+    const poolMember = this.poolMemberOf(source, models);
+    const cycleExpiring = this.cycleExpiringOf(source, cycleLimit);
     return {
       cell,
-      remaining: source.lastSeenAtMs ? null : limit === undefined ? this.remaining(source) : limit?.remaining ?? null,
+      remaining: source.lastSeenAtMs ? null : narrowed === undefined ? this.remaining(source) : narrowed.limit?.remaining ?? null,
       backed: this.keptWorking(cell, source),
+      ...(poolMember ? { poolMember } : {}),
+      ...(cycleExpiring ? { cycleExpiring } : {}),
     };
   }
 
@@ -1062,7 +1136,7 @@ class Builder {
       ? account
       : `${provider} · ${account}`;
     const state = this.state(source);
-    const governing = models === undefined ? state.limit : this.routedLimit(source, models);
+    const governing = models === undefined ? (state.cycleLimit ?? state.limit) : this.narrowedState(source, models).cycleLimit;
     const pools = groupPoolWindows(source.family, state.windows);
     let detailGroupId: string | undefined;
     let subtitle: string | undefined;
@@ -1195,7 +1269,12 @@ class Builder {
     return days === null ? '' : this.t(roomy ? 'cell.lastsDays' : 'cell.lastsDaysShort', { n: days });
   }
 
-  private cell(source: MenubarSourceInput, emphasized: boolean, roomy: boolean, modelLimit?: WindowState | null): MenubarSourceCell {
+  private cell(
+    source: MenubarSourceInput,
+    emphasized: boolean,
+    roomy: boolean,
+    modelOverride?: { limit: WindowState | null; cycleLimit: WindowState | null },
+  ): MenubarSourceCell {
     const base = { id: source.id, kind: source.kind, logoSvg: source.logoSvg, emphasized, active: source.consuming === true && !(source.kind === 'subscription' && source.family === 'bailian-personal') };
     if (source.kind === 'payg') {
       const label = this.t(source.billing === 'api' ? 'cell.payg' : 'cell.plan');
@@ -1239,10 +1318,11 @@ class Builder {
             : this.t('a11y.balanceDays', { amount, n: days }),
       };
     }
-    const limit = modelLimit === undefined ? this.state(source).limit : modelLimit;
+    const state = this.state(source);
+    const limit = modelOverride === undefined ? state.limit : modelOverride.limit;
     const name = this.who(source);
     if (!limit) {
-      const balance = modelLimit === undefined ? this.primaryBalance(source) : null;
+      const balance = modelOverride === undefined ? this.primaryBalance(source) : null;
       if (balance) {
         const seenAtMs = source.lastSeenAtMs ?? null;
         const formatted = this.currencyMoney(balance.amount, balance.currency);
@@ -1275,7 +1355,7 @@ class Builder {
         level: 'normal',
         fill: null,
         reserve: false,
-        when: this.t(modelLimit === null ? 'routing.unreadable' : 'cell.noData'),
+        when: this.t(modelOverride !== undefined ? 'routing.unreadable' : 'cell.noData'),
         whenLevel: 'normal',
         accessibilityLabel: this.t('a11y.noData', { name: `${source.brand} ${name}`.trim() }),
       };
@@ -1287,8 +1367,8 @@ class Builder {
     const creditValue = source.creditsUnlimited ? '∞' : new Intl.NumberFormat(this.input.locale, {
       notation: 'compact', maximumSignificantDigits: 3,
     }).format(source.credits ?? 0);
-    const state = this.state(source);
-    const cycleLimit = modelLimit === undefined ? (state.cycleLimit ?? limit) : limit;
+    const cycleLimit = modelOverride === undefined ? (state.cycleLimit ?? limit) : (modelOverride.cycleLimit ?? limit);
+    const cycleRemaining = cycleLimit.remaining;
     // Read together with the percentage above: "90% · resets in 6d 7h", for the window shown.
     // An unreachable computer's reading says how old it is instead of a countdown.
     const seenAtMs = source.lastSeenAtMs ?? null;
@@ -1310,8 +1390,8 @@ class Builder {
     const isExpiring = !source.shared && unusedAtReset && whenLevel !== 'normal'
       && cycleLimit.window.resetsAtMs !== null && cycleLimit.window.resetsAtMs > this.input.nowMs;
     const cycleFill =
-      modelLimit === undefined && state.cycleRemaining !== null && state.cycleRemaining > remaining + 0.5
-        ? clamp(state.cycleRemaining / 100, clamp(remaining / 100, 0, 1), 1)
+      cycleRemaining > remaining + 0.5
+        ? clamp(cycleRemaining / 100, clamp(remaining / 100, 0, 1), 1)
         : undefined;
     return {
       ...base,
@@ -2242,38 +2322,63 @@ class Builder {
     expiringItems: MenubarExpiringItem[];
   } | null {
     const byId = new Map(this.visible.map((source) => [source.id, source]));
-    const sharedIds = new Set(
-      this.visible
-        .filter((source): source is MenubarSubscriptionInput => source.kind === 'subscription' && Boolean(source.shared))
-        .map((source) => source.id),
-    );
+    const ownPoolMembers: QuotaPoolMemberInput[] = [];
+    for (const source of this.visible) {
+      if (source.kind !== 'subscription' || source.shared) continue;
+      const member = this.poolMemberOf(source);
+      if (member) ownPoolMembers.push(member);
+    }
     const items = sources.flatMap((cell) => {
-      if (sharedIds.has(cell.id) || cell.stale || cell.unusedAtReset !== true || cell.whenLevel === 'normal') return [];
-      if (typeof cell.expiringPercent !== 'number' || typeof cell.resetsAtMs !== 'number' || cell.resetsAtMs <= this.input.nowMs) return [];
       const source = byId.get(cell.id);
+      if (source?.kind === 'subscription' && source.shared) return [];
+      if (cell.stale) return [];
+      const cycleExpiring = source?.kind === 'subscription'
+        ? this.cycleExpiringOf(source, this.state(source).cycleLimit)
+        : undefined;
+      const remaining = cycleExpiring?.remaining
+        ?? (cell.unusedAtReset === true && cell.whenLevel !== 'normal' && typeof cell.expiringPercent === 'number'
+          ? cell.expiringPercent
+          : null);
+      const resetsAtMs = cycleExpiring?.resetsAtMs
+        ?? (typeof cell.resetsAtMs === 'number' ? cell.resetsAtMs : null);
+      if (remaining === null || resetsAtMs === null || resetsAtMs <= this.input.nowMs) return [];
       const meta = source ? this.expiringMeta(source) : { title: cell.name };
+      const key = source?.kind === 'subscription' ? (source.accountKeys?.[0] ?? source.id) : cell.id;
+      const itemCell: MenubarSourceCell = {
+        ...cell,
+        id: `exp:${cell.id}`,
+        emphasized: false,
+        when: this.shortDuration(resetsAtMs - this.input.nowMs),
+        whenLevel: cycleExpiring?.level ?? cell.whenLevel,
+        resetsAtMs,
+        unusedAtReset: true,
+        expiringPercent: remaining,
+      };
       return [{
-        key: cell.id,
-        remaining: cell.expiringPercent,
-        resetsAt: cell.resetsAtMs,
+        key,
+        name: cell.name,
+        remaining,
+        resetsAt: resetsAtMs,
         item: {
           id: cell.id,
-          cell: { ...cell, id: `exp:${cell.id}`, emphasized: false },
+          cell: itemCell,
           title: meta.title || cell.name,
           ...(meta.subtitle ? { subtitle: meta.subtitle } : {}),
           detailId: cell.id,
           ...(meta.detailGroupId ? { detailGroupId: meta.detailGroupId } : {}),
-          resetsAtMs: cell.resetsAtMs,
+          resetsAtMs,
         },
       }];
     });
     const unique = earliestExpiringPerAccount(items)
       .sort((a, b) => a.resetsAt - b.resetsAt || b.remaining - a.remaining);
-    const percent = expiringLeft(unique);
-    if (percent === null || unique.length === 0) return null;
+    if (unique.length === 0) return null;
+    const ownPool = ownPoolMembers.length > 0 ? computeWeightedQuotaPool(ownPoolMembers, this.input.nowMs) : null;
+    const summary = summarizePoolExpiring(unique, ownPool);
+    if (!summary) return null;
     const count = unique.length;
     return {
-      headlineExpiringPercent: percent,
+      headlineExpiringPercent: summary.poolPercent,
       headlineExpiringBadge: this.t('routing.expiringBadge', { count, n: count }),
       headlineExpiringDetail: this.t('headline.sentence', { text: this.t('routing.expiring', { count, n: count }) }),
       expiringItems: unique.map((entry) => entry.item),

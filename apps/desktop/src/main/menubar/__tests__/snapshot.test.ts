@@ -1147,12 +1147,13 @@ describe('buildMenubarView routing tree', () => {
       // A row the panel reads nothing for stays listed, out of the average: the route is the user's own list.
       ['Gone · Signed out', 'Gone', null, 'No reading'],
     ]);
-    // Group nodes show the earliest upcoming reset across their children (2d from Fable vs 3d from solo),
+    // Group nodes weight accounts by capacity (Codex Pro 10x vs Claude Pro 1x → (1*69 + 10*99)/11 = 96%),
+    // show the earliest upcoming reset across their children (2d from Fable vs 3d from solo),
     // and count only measured subscription accounts (2, leaving out the unread row).
     expect(routing.nodes['r:daily']).toMatchObject({
-      cell: { value: '84', when: '2d', whenLevel: 'normal', resetsAtMs: NOW + 2 * DAY, accountCount: 2 },
+      cell: { value: '96', when: '2d', whenLevel: 'normal', resetsAtMs: NOW + 2 * DAY, accountCount: 2 },
       subtitle: '3 models',
-      headlinePrimary: 'Daily driver has 84% left.',
+      headlinePrimary: 'Daily driver has 96% left.',
     });
     // The scope the user last picked in the panel wins over the default.
     expect(routed([claude, codex('solo', 1)], routes, { routingScope: 'routes' }).routing!.defaultScope).toBe('routes');
@@ -1256,15 +1257,16 @@ describe('buildMenubarView routing tree', () => {
     }]).routing!;
     expect(routing.scopes[0].nodeIds).toEqual(['m:auto:anthropic', 'a:plugin:antigravity']);
     // Inside the provider it reads the Claude pool (44% left, expiring in 14h); on its own it reads its tightest pool (8% left, 4d).
+    // Capacity-weighted across Codex Pro (weight 10, 50%) + Plugin Pro (weight 2, 44% expiring) → 49% total, 7% of pool expiring.
     const provider = routing.nodes['m:auto:anthropic'];
-    expect(provider.cell).toMatchObject({ value: '47', when: '14h', whenLevel: 'warn', expiringPercent: 44, resetsAtMs: NOW + 14 * HOUR });
+    expect(provider.cell).toMatchObject({ value: '49', when: '14h', whenLevel: 'warn', expiringPercent: 7, resetsAtMs: NOW + 14 * HOUR });
     expect(provider.childIds.map((id) => [routing.nodes[id].cell.value, routing.nodes[id].cell.when])).toEqual([['50', '3d'], ['44', '14h']]);
     expect(routing.nodes['a:plugin:antigravity'].cell).toMatchObject({ value: '8', when: '4d' });
     // Even though the engine appears in the merged provider and beside it, the expiring quota is counted once in the scope headline.
     expect(routing.scopes[0]).toMatchObject({
       headlineSecondary: '1 quota expiring unused.',
       headlineAlert: true,
-      headlineExpiringPercent: 44,
+      headlineExpiringPercent: 7,
       headlineExpiringBadge: '1 expiring',
     });
     expect(provider.headlineExpiringBadge).toBe('1 expiring');
@@ -1276,12 +1278,13 @@ describe('buildMenubarView routing tree', () => {
       pooled('openai:account:b', 'openai', 14, { windows: [{ kind: 'week', usedPercent: 14, resetsAtMs: NOW + 20 * HOUR, windowMinutes: 10_080 }] }),
     ];
     const routing = routed(openai, [{ kind: 'merged', id: 'auto:openai', name: 'OpenAI', members: [member('openai', 'default'), member('openai', 'b')] }]).routing!;
+    // Equal-weight 2-account pool: 99% + 86% → 93% total; account b's 86% expiring = 43% of full pool capacity.
     expect(routing.nodes['m:auto:openai']).toMatchObject({
-      cell: { value: '93', level: 'normal', when: '20h', whenLevel: 'warn', resetsAtMs: NOW + 20 * HOUR, unusedAtReset: true, expiringPercent: 86 },
-      headlineSecondary: '1 quota expiring unused.', headlineAlert: true, headlineExpiringPercent: 86,
+      cell: { value: '93', level: 'normal', when: '20h', whenLevel: 'warn', resetsAtMs: NOW + 20 * HOUR, unusedAtReset: true, expiringPercent: 43 },
+      headlineSecondary: '1 quota expiring unused.', headlineAlert: true, headlineExpiringPercent: 43,
     });
     expect(routing.nodes['m:auto:openai'].childIds.map((id) => routing.nodes[id].cell.expiringPercent)).toEqual([undefined, 86]);
-    expect(routing.scopes[0]).toMatchObject({ headlineSecondary: '1 quota expiring unused.', headlineAlert: true, headlineExpiringPercent: 86 });
+    expect(routing.scopes[0]).toMatchObject({ headlineSecondary: '1 quota expiring unused.', headlineAlert: true, headlineExpiringPercent: 43 });
 
     // Without expiring-unused quota, a depleted account's earliest replenish time surfaces on the group in neutral ink.
     const refilling = [
@@ -1330,7 +1333,8 @@ describe('buildMenubarView routing tree', () => {
     expect(view.routing).toBeUndefined();
     expect(view.providersLabel).toBe('Providers');
     expect(view.expiringLabel).toBe('Expiring');
-    expect(view.headlineExpiringPercent).toBe(80);
+    // 3 equal-tier own accounts (shared excluded): own's 80% expiring = 27% of total own capacity.
+    expect(view.headlineExpiringPercent).toBe(27);
     expect(view.headlineExpiringBadge).toBe('1 expiring');
     expect(view.headlineExpiringDetail).toBe('1 quota expiring unused.');
     expect(view.expiringItems).toHaveLength(1);
@@ -1381,5 +1385,88 @@ describe('buildMenubarView routing tree', () => {
     ]);
     expect(routing.nodes['m:auto:anthropic'].expiringItems?.map((item) => item.id)).toEqual(['plugin:antigravity']);
     expect(routing.nodes['m:auto:openai'].expiringItems?.map((item) => item.id)).toEqual(['openai:account:b']);
+  });
+
+  it('weights merged providers by plan capacity and expresses expiring quota as pool-total percent', () => {
+    const accounts = [
+      pooled('anthropic', 'anthropic', 0, {
+        family: 'claude', brand: 'Claude', plan: 'Max 20×',
+        windows: [{ kind: 'week', usedPercent: 0, resetsAtMs: NOW + 5 * DAY, windowMinutes: 10_080 }],
+      }),
+      pooled('anthropic:account:sub2', 'anthropic', 20, {
+        family: 'claude', brand: 'Claude', plan: 'Max 5×',
+        windows: [{ kind: 'week', usedPercent: 20, resetsAtMs: NOW + 12 * HOUR, windowMinutes: 10_080 }],
+      }),
+    ];
+    const routing = routed(accounts, [anthropicRoute]).routing!;
+    const merged = routing.nodes['m:auto:anthropic'];
+    // Max 20× (80% weight, 100% left) + Max 5× (20% weight, 80% left expiring) → 96% total, 16% of pool expiring.
+    expect(merged.cell).toMatchObject({
+      value: '96',
+      fill: 0.96,
+      expiringPercent: 16,
+      when: '12h',
+      whenLevel: 'warn',
+      unusedAtReset: true,
+    });
+    expect(merged.headlineExpiringPercent).toBe(16);
+    // Child Max 5× retains its own 80% expiring reading.
+    expect(routing.nodes[merged.childIds[1]!].cell.expiringPercent).toBe(80);
+  });
+
+  it('keeps multi-account merged tubes on weighted cycle capacity while any account is runnable, and enters dual-layer 5h mode only when all are 5h-blocked', () => {
+    const partialBlocked = [
+      pooled('anthropic', 'anthropic', 20, {
+        family: 'claude', brand: 'Claude', plan: 'Max 20×',
+        windows: [
+          { kind: 'session', usedPercent: 100, resetsAtMs: NOW + 2 * HOUR, windowMinutes: 300 },
+          { kind: 'week', usedPercent: 20, resetsAtMs: NOW + 4 * DAY, windowMinutes: 10_080 },
+        ],
+      }),
+      pooled('anthropic:account:sub2', 'anthropic', 20, {
+        family: 'claude', brand: 'Claude', plan: 'Max 20×',
+        windows: [
+          { kind: 'session', usedPercent: 20, resetsAtMs: NOW + 3 * HOUR, windowMinutes: 300 },
+          { kind: 'week', usedPercent: 20, resetsAtMs: NOW + 5 * DAY, windowMinutes: 10_080 },
+        ],
+      }),
+    ];
+    const partialRouting = routed(partialBlocked, [anthropicRoute]).routing!;
+    const partialMerged = partialRouting.nodes['m:auto:anthropic'];
+    expect(partialMerged.cell).toMatchObject({ value: '80', fill: 0.8, level: 'normal' });
+    expect(partialMerged.cell.cycleFill).toBeUndefined();
+    // Individual 5h-blocked child still displays dual-layer 0% + 0.80 cycleFill with neutral 5h countdown.
+    expect(partialRouting.nodes[partialMerged.childIds[0]!].cell).toMatchObject({
+      value: '0', fill: 0, cycleFill: 0.8, when: '2h', whenLevel: 'normal',
+    });
+    expect(partialRouting.nodes[partialMerged.childIds[0]!].cell.unusedAtReset).toBeUndefined();
+
+    const allBlocked = [
+      pooled('anthropic', 'anthropic', 20, {
+        family: 'claude', brand: 'Claude', plan: 'Max 20×',
+        windows: [
+          { kind: 'session', usedPercent: 100, resetsAtMs: NOW + 1 * HOUR, windowMinutes: 300 },
+          { kind: 'week', usedPercent: 20, resetsAtMs: NOW + 4 * DAY, windowMinutes: 10_080 },
+        ],
+      }),
+      pooled('anthropic:account:sub2', 'anthropic', 40, {
+        family: 'claude', brand: 'Claude', plan: 'Max 20×',
+        windows: [
+          { kind: 'session', usedPercent: 100, resetsAtMs: NOW + 2 * HOUR, windowMinutes: 300 },
+          { kind: 'week', usedPercent: 40, resetsAtMs: NOW + 5 * DAY, windowMinutes: 10_080 },
+        ],
+      }),
+    ];
+    const allRouting = routed(allBlocked, [anthropicRoute]).routing!;
+    const allMerged = allRouting.nodes['m:auto:anthropic'];
+    expect(allMerged.cell).toMatchObject({
+      value: '0',
+      fill: 0,
+      cycleFill: 0.7,
+      level: 'error',
+      when: '1h',
+      whenLevel: 'normal',
+    });
+    expect(allMerged.cell.unusedAtReset).toBeUndefined();
   });
 });

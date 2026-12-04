@@ -148,15 +148,7 @@ instead of passing to the next one (PR #15360 review).
   with a single connection the accounts come directly. Custom route → its rows, named by model (“Fable 5.2”, path title
   “Fable 5.2 · Anthropic”) → the accounts serving that row. A member with one account is that account: no layer of one. An
   account opens its existing detail page; back from the detail returns to the layer it was opened from.
-- **One number per tube, and the layer below adds up to it.** A tube is the average of the tubes directly below it
-  (`averageRemainingPercent`; unread and pay-as-you-go members are left out of the average). An account reads the same weekly
-  window as its flat tube (the panel's one scale, owner decision 2026-10-31), so its number is the same in both views. A row
-  of a custom route reads its accounts for that model only: an engine's pool for the model, and Claude's per-model weekly
-  limit caps the weekly number, so “Fable 5.2 · Anthropic” never reads fuller than Fable can run. A Codex model that a
-  promotion meters in a bucket of its own (GPT-5.3-Codex-Spark) reads that bucket instead of the account's own,
-  picked the way the model picker picks it (`matchCodexBucketForModel`). The routing map and the model
-  picker use each account's tightest window, the 5-hour one included ([model-groups.md](../product-rules/model-groups.md));
-  the panel does not, so the same provider can read higher here while a 5-hour window is the tight one.
+- **One number per tube, unified across every surface.** Every merged provider, pool, or custom route aggregates its measured accounts with capacity-weighted math (`computeWeightedQuotaPool`; unread and pay-as-you-go members stay out of the denominator). While at least one active account in a multi-account pool remains runnable (`usableNowPercent > 0`), the merged tube stays on capacity-weighted full-cycle remaining; only when EVERY active account is 5h-blocked while cycle quota remains behind 5h does the merged tube enter dual-layer 5h-throttled mode (`0%` solid fill + hatched upper `cycleFill` + earliest 5h unlock countdown in neutral ink). Each individual account leaf shows its immediately usable remaining (`min(cycle, 5h)`), adding the hatched upper `cycleFill` whenever 5h throttles below weekly. A row of a custom route reads its accounts for that model only: an engine's pool for the model, and Claude's per-model weekly limit caps both usable and cycle scales, so “Fable 5.2 · Anthropic” never reads fuller than Fable can run. A Codex model that a promotion meters in a bucket of its own (GPT-5.3-Codex-Spark) reads that bucket instead of the account's own, picked the way the model picker picks it (`matchCodexBucketForModel`). This aligns the Mac menu bar, Smart Routing map, model selector, and Mobile picker onto the same unified scale ([model-groups.md](../product-rules/model-groups.md)).
 - **A merged tube is one uniform glass with stacked depth echoes.** Every tube keeps the same standard width (`40pt` max,
   `13pt` radius) — varying tube widths across a row read uneven (owner correction, 2026-12-04). A merged provider or route
   draws one flat liquid at the average level and the number above in the color of the mixed balance (yellow at 30%, red at
@@ -173,9 +165,11 @@ instead of passing to the next one (PR #15360 review).
     percentage points still unused at the current pace (`willLeaveQuotaUnused`, the same rule as the model picker; an
     account that will be nearly empty at the reset, such as 8% left a few hours out, is not expiring — owner decision
     2026-12-04), the line shows the earliest expiring countdown in yellow (`warn`, never red on a group)
-    with the model picker's small yellow pie (`QuotaLeftPie`, `expiringLeft` from `@cindy/maker-shared/mixed-balance`)
-    beside it showing how much of the expiring quota is still unused. The same pie replaces the headline's warning dot
-    whenever the second headline line is about expiring quotas, deduplicating accounts reached through multiple branches.
+    with the model picker's small yellow pie (`QuotaLeftPie`, `summarizePoolExpiring` from `@cindy/maker-shared/quota-pool-math`,
+    expressed as a percentage of the pool's total capacity with an 8% minimum visible wedge on small pies; individual account
+    leaves retain their own percentage) beside it showing how much of the pool is about to expire unused. The same pie replaces
+    the headline's warning dot whenever the second headline line is about expiring quotas, deduplicating accounts reached through
+    multiple branches.
   - Otherwise, the line shows the earliest upcoming reset/replenish countdown across the node's descendants in neutral ink
     (falling back to the count only when no descendant reports a reset time). Model-narrowed rows read both percentage and
     countdown from the window(s) governing those models.

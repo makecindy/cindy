@@ -102,8 +102,9 @@ export interface MenubarSourceCell {
   /** Colored and still counted on: read from a reachable computer, not kept working by credits or a balance. */
   low?: boolean;
   /**
-   * Average remaining percent (0–100) of expiring-unused quota(s) inside this node (`expiringLeft`),
-   * drawn as the small yellow pie beside the yellow countdown time (matching the model picker).
+   * Pool-total expiring-unused percent (0–100, `summarizePoolExpiring`) for merged/route nodes,
+   * or the account's own expiring remaining percent on individual leaf tubes; drawn as the small
+   * yellow pie beside the yellow countdown time (matching the model picker).
    */
   expiringPercent?: number;
   /**
