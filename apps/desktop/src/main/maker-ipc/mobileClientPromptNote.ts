@@ -145,29 +145,32 @@ export function shouldPrependMobileClientPromptNote(
   if (text === null) return true;
   // Learn's exact-path pin is expanded at the provider boundary, where the
   // command must still lead the input. Keep its aliases free of wire notes.
-  if (/^\/compact(?:\s|$)/.test(text) || /^\/(?:(?:skill|cindy):)?learn(?:\s|$)/i.test(text.trimStart())) {
+  if (isBuiltinHeadCommand(text)) {
     return false;
   }
   return !startsWithSessionCommand(text, sessionCommandNames);
 }
 
-/**
- * 行首斜杠输入才需要对照会话命令清单；普通消息不必为读清单等一次 SDK 应答。
- */
-export function hasLeadingSlashText(message: unknown): boolean {
-  const text = singleTextContent(message);
-  return text !== null && /^\s*\//.test(text);
+/** 内置命令：无论会话命令清单说什么都不加说明（`/compact` 与 Learn 别名）。 */
+function isBuiltinHeadCommand(text: string): boolean {
+  return /^\/compact(?:\s|$)/.test(text)
+    || /^\/(?:(?:skill|cindy):)?learn(?:\s|$)/i.test(text.trimStart());
 }
 
 /**
  * 当前会话能派发的命令名；只对 Claude 且行首是斜杠时去问会话，其余一律 undefined。
  * 读失败/超时同样是 undefined —— 调用方按「不知道」保持加说明的旧行为。
+ *
+ * 内置命令（`/compact`、Learn 别名）先在这里挡掉：判定不看清单，读了也白等一次
+ * SDK 应答（上限 5s），而这段时间发生在进 send/steer 之前，用户会看到发送卡住。
  */
 export async function readSessionCommandNamesForInput(
   session: { agentKind: string; readSessionCommandNames?(): Promise<readonly string[] | undefined> | undefined },
   message: unknown,
 ): Promise<readonly string[] | undefined> {
-  if (session.agentKind !== 'claude-code' || !hasLeadingSlashText(message)) return undefined;
+  if (session.agentKind !== 'claude-code') return undefined;
+  const text = singleTextContent(message);
+  if (text === null || !/^\s*\//.test(text) || isBuiltinHeadCommand(text)) return undefined;
   try {
     return await session.readSessionCommandNames?.();
   } catch {
