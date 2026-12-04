@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { Copy, Mail, X } from 'lucide-react';
 import { Trans, useTranslation } from 'react-i18next';
@@ -146,6 +146,14 @@ function TaxInvoiceRequestForm({
   const titleInputRef = useRef<HTMLInputElement>(null);
   const emailInputRef = useRef<HTMLInputElement>(null);
   const sendLockRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const [titleType, setTitleType] = useState<BillingTaxInvoiceTitleType>('personal');
   const [title, setTitle] = useState('');
@@ -156,6 +164,8 @@ function TaxInvoiceRequestForm({
   const [emailError, setEmailError] = useState<string | undefined>();
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [sendingMail, setSendingMail] = useState(false);
+  const busy = submitting || sendingMail;
 
   const amount = order.amount == null
     ? t('billing.orders.history.unknownAmount')
@@ -166,7 +176,7 @@ function TaxInvoiceRequestForm({
   const providerTransactionId = order.providerTransactionId ?? t('billing.orders.invoice.notAvailable');
 
   const submitPersonal = async () => {
-    if (submitting) return;
+    if (busy) return;
     const trimmedTitle = title.trim();
     const trimmedEmail = deliveryEmail.trim();
     let hasError = false;
@@ -201,11 +211,11 @@ function TaxInvoiceRequestForm({
       if (result.ok) {
         onInvoiceChange(order.recordId, result.invoice);
         toast.success(t('billing.orders.invoice.selfService.toasts.submitted'));
-        onClose();
+        if (mountedRef.current) onClose();
         return;
       }
       if (result.reason === 'UNSUPPORTED') {
-        onFallbackToMail(order);
+        if (mountedRef.current) onFallbackToMail(order);
         return;
       }
       if (result.reason === 'INVALID_PARAMS') {
@@ -217,7 +227,7 @@ function TaxInvoiceRequestForm({
     } catch {
       setSubmitError(t('billing.orders.invoice.selfService.errors.submitFailed'));
     } finally {
-      setSubmitting(false);
+      if (mountedRef.current) setSubmitting(false);
     }
   };
 
@@ -231,8 +241,9 @@ function TaxInvoiceRequestForm({
   };
 
   const sendCompanyEmail = () => {
-    if (sendLockRef.current) return;
+    if (sendLockRef.current || submitting) return;
     sendLockRef.current = true;
+    setSendingMail(true);
     const subject = t('billing.orders.invoice.emailSubject', { orderId: order.sourceId });
     const body = t('billing.orders.invoice.emailBody', {
       orderId: order.sourceId,
@@ -270,43 +281,45 @@ function TaxInvoiceRequestForm({
       .openExternal(mailto)
       .then(async (result) => {
         if (result.success) {
-          onClose();
+          if (mountedRef.current) onClose();
           return;
         }
         if (await openGmailFallback()) {
-          onClose();
+          if (mountedRef.current) onClose();
           return;
         }
         toast.error(t('billing.orders.invoice.sendFailed', { email: BILLING_SUPPORT_EMAIL }));
       })
       .catch(async () => {
         if (await openGmailFallback()) {
-          onClose();
+          if (mountedRef.current) onClose();
           return;
         }
         toast.error(t('billing.orders.invoice.sendFailed', { email: BILLING_SUPPORT_EMAIL }));
       })
       .finally(() => {
         sendLockRef.current = false;
+        if (mountedRef.current) setSendingMail(false);
       });
   };
 
   const canSubmitPersonal =
-    title.trim().length > 0 && deliveryEmail.trim().length > 0 && !submitting;
+    title.trim().length > 0 && deliveryEmail.trim().length > 0 && !busy;
 
   return (
     <Dialog.Portal>
-      <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal-nested" />
+      <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
       <Dialog.Content
-        onPointerDownOutside={(event) => {
-          if (submitting) event.preventDefault();
+        onPointerDownOutside={(event) => event.preventDefault()}
+        onEscapeKeyDown={(event) => {
+          if (busy) event.preventDefault();
         }}
         onOpenAutoFocus={(event) => {
           event.preventDefault();
           titleInputRef.current?.focus();
         }}
         className={cn(
-          'modal-panel fixed left-1/2 top-1/2 z-modal-nested flex max-h-[calc(100dvh-40px)] w-[calc(100vw-40px)] max-w-[460px] flex-col',
+          'modal-panel fixed left-1/2 top-1/2 z-modal flex max-h-[calc(100dvh-40px)] w-[calc(100vw-40px)] max-w-[460px] flex-col',
           '-translate-x-1/2 -translate-y-1/2 overflow-hidden',
           'text-[var(--text-primary)] focus:outline-none',
         )}
@@ -336,7 +349,7 @@ function TaxInvoiceRequestForm({
               <Button
                 variant="secondary"
                 size="md"
-                disabled={submitting}
+                disabled={busy}
                 className="w-8 shrink-0 border-transparent bg-transparent px-0 text-[var(--text-tertiary)]"
                 aria-label={t('billing.actions.close')}
               >
@@ -376,7 +389,7 @@ function TaxInvoiceRequestForm({
               aria-label={t('billing.orders.invoice.selfService.titleTypeLabel')}
               density="md"
               fullWidth
-              disabled={submitting}
+              disabled={busy}
               options={[
                 { value: 'personal', label: t('billing.orders.invoice.selfService.personalTab') },
                 { value: 'company', label: t('billing.orders.invoice.selfService.companyTab') },
@@ -510,7 +523,7 @@ function TaxInvoiceRequestForm({
             <Button
               type="button"
               variant="secondary"
-              disabled={submitting}
+              disabled={busy}
               onClick={onClose}
             >
               {t('billing.actions.close')}
@@ -529,6 +542,7 @@ function TaxInvoiceRequestForm({
               <Button
                 type="submit"
                 variant="primary"
+                disabled={busy}
               >
                 <Mail className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden />
                 {t('billing.orders.invoice.sendAction')}
@@ -556,8 +570,16 @@ function TaxInvoiceDetailView({
 }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage ?? i18n.language;
+  const mountedRef = useRef(true);
   const [canceling, setCanceling] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const amount = formatMoney(invoice.amount, invoice.currency, locale);
   const titleLabel = invoice.titleType === 'company'
@@ -583,7 +605,7 @@ function TaxInvoiceDetailView({
       if (result.ok) {
         onInvoiceChange(order.recordId, result.invoice);
         toast.success(t('billing.orders.invoice.selfService.toasts.canceled'));
-        onClose();
+        if (mountedRef.current) onClose();
         return;
       }
       if (result.reason === 'NOT_ALLOWED') {
@@ -596,19 +618,20 @@ function TaxInvoiceDetailView({
     } catch {
       setError(t('billing.orders.invoice.selfService.errors.cancelFailed'));
     } finally {
-      setCanceling(false);
+      if (mountedRef.current) setCanceling(false);
     }
   };
 
   return (
     <Dialog.Portal>
-      <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal-nested" />
+      <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
       <Dialog.Content
-        onPointerDownOutside={(event) => {
+        onPointerDownOutside={(event) => event.preventDefault()}
+        onEscapeKeyDown={(event) => {
           if (canceling) event.preventDefault();
         }}
         className={cn(
-          'modal-panel fixed left-1/2 top-1/2 z-modal-nested flex max-h-[calc(100dvh-40px)] w-[calc(100vw-40px)] max-w-[460px] flex-col',
+          'modal-panel fixed left-1/2 top-1/2 z-modal-raised flex max-h-[calc(100dvh-40px)] w-[calc(100vw-40px)] max-w-[460px] flex-col',
           '-translate-x-1/2 -translate-y-1/2 overflow-hidden',
           'text-[var(--text-primary)] focus:outline-none',
         )}

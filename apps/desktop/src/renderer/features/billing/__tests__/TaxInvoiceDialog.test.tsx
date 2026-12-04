@@ -244,4 +244,122 @@ describe('TaxInvoiceDialog', () => {
     expect(screen.getByText('26120400000000000001')).toBeTruthy();
     expect(screen.queryByRole('button', { name: '撤回申请' })).toBeNull();
   });
+
+  it('keeps the request dialog on z-modal for Gmail fallback confirm and blocks Escape while pending', async () => {
+    let resolveConfirm: ((value: boolean) => void) | undefined;
+    mocks.confirm.mockImplementation(
+      () => new Promise<boolean>((resolve) => { resolveConfirm = resolve; }),
+    );
+    const openExternal = vi
+      .fn()
+      .mockResolvedValueOnce({ success: false })
+      .mockResolvedValueOnce({ success: true });
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: { openExternal },
+    });
+    const onClose = vi.fn();
+
+    render(
+      <TaxInvoiceDialog
+        order={sampleOrder()}
+        defaultEmail="user@example.com"
+        onClose={onClose}
+        onInvoiceChange={vi.fn()}
+        onRefresh={vi.fn()}
+        onFallbackToMail={vi.fn()}
+      />,
+    );
+
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.classList.contains('z-modal')).toBe(true);
+    expect(dialog.classList.contains('z-modal-nested')).toBe(false);
+
+    fireEvent.click(screen.getByRole('radio', { name: '企业抬头' }));
+    fireEvent.click(screen.getByRole('button', { name: '发送开票申请' }));
+
+    await waitFor(() => expect(mocks.confirm).toHaveBeenCalledTimes(1));
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+    expect(onClose).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveConfirm?.(true);
+    });
+    await waitFor(() => expect(openExternal).toHaveBeenCalledTimes(2));
+    expect(openExternal.mock.calls[1]?.[0]).toContain('https://mail.google.com/mail/?view=cm&fs=1');
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('blocks Escape dismissal while submitting or canceling and prevents stale close across orders', async () => {
+    let resolveSubmit: ((value: { ok: true; invoice: BillingTaxInvoice }) => void) | undefined;
+    mocks.createTaxInvoice.mockImplementation(
+      () => new Promise((resolve) => { resolveSubmit = resolve; }),
+    );
+    const onClose = vi.fn();
+    const onInvoiceChange = vi.fn();
+    const orderA = sampleOrder({ recordId: 'CREDIT_TOPUP:ord_a', sourceId: 'ord_a' });
+    const orderB = sampleOrder({ recordId: 'CREDIT_TOPUP:ord_b', sourceId: 'ord_b' });
+
+    const { rerender } = render(
+      <TaxInvoiceDialog
+        order={orderA}
+        defaultEmail="user@example.com"
+        onClose={onClose}
+        onInvoiceChange={onInvoiceChange}
+        onRefresh={vi.fn()}
+        onFallbackToMail={vi.fn()}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText('发票抬头'), { target: { value: '张三' } });
+    fireEvent.click(screen.getByRole('button', { name: '提交开票申请' }));
+
+    await waitFor(() => expect(mocks.createTaxInvoice).toHaveBeenCalledTimes(1));
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+    expect(onClose).not.toHaveBeenCalled();
+
+    rerender(
+      <TaxInvoiceDialog
+        order={orderB}
+        defaultEmail="user@example.com"
+        onClose={onClose}
+        onInvoiceChange={onInvoiceChange}
+        onRefresh={vi.fn()}
+        onFallbackToMail={vi.fn()}
+      />,
+    );
+
+    const createdA = sampleInvoice({ sourceId: 'ord_a' });
+    await act(async () => {
+      resolveSubmit?.({ ok: true, invoice: createdA });
+    });
+    expect(onInvoiceChange).toHaveBeenCalledWith('CREDIT_TOPUP:ord_a', createdA);
+    expect(onClose).not.toHaveBeenCalled();
+
+    let resolveCancel: ((value: { ok: true; invoice: BillingTaxInvoice }) => void) | undefined;
+    mocks.cancelTaxInvoice.mockImplementation(
+      () => new Promise((resolve) => { resolveCancel = resolve; }),
+    );
+
+    rerender(
+      <TaxInvoiceDialog
+        order={sampleOrder({ taxInvoice: sampleInvoice({ status: 'REQUESTED' }) })}
+        defaultEmail="user@example.com"
+        onClose={onClose}
+        onInvoiceChange={onInvoiceChange}
+        onRefresh={vi.fn()}
+        onFallbackToMail={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '撤回申请' }));
+    await waitFor(() => expect(mocks.cancelTaxInvoice).toHaveBeenCalledTimes(1));
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+    expect(onClose).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveCancel?.({ ok: true, invoice: sampleInvoice({ status: 'CANCELED' }) });
+    });
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+  });
 });
