@@ -4,28 +4,38 @@
  *   Device Link relay 时的握手上线、link-open 鉴权（放行 / toggle-off / revoked）、
  *   REMOTE_INVOKE_ALLOWLIST 校验（白名单路由到 Cindy 上游、非白名单报 CHANNEL_NOT_ALLOWED、
  *   禁用/撤销报 REMOTE_DISABLED/ACCESS_REVOKED）、远程桌面通道本地执行（即使上游 Cindy 升级断连），
- *   以及 transport-timeout / relay 短暂断连不踢掉活跃远程桌面会话（signalingContinuity）。
+ *   以及 transport-timeout / relay 短暂断连不踢掉活跃远程桌面会话（signalingContinuity），
+ *   并行 Agent-Net + 旧版 relay 兼容双通道与加密隔离，动态上游能力协商与断连复核，
+ *   以及经守护进程桥接的出站链路/RPC/推送与 presence 转发。
  * - Bug／规则依据：docs/remote-daemon-architecture.md & packages/device-link/src/allowlist.ts。
- * - 现有覆盖缺口：DeviceLinkEdge 的真实 relay 协议帧路由与断连保留策略此前缺少独立单测。
- * - 最小失败输入：relay 下发非白名单 channel 或 revoked 控制端发 invoke 若未拦截即越权。
+ * - 现有覆盖缺口：DeviceLinkEdge 的真实 relay 协议帧路由、双通道兼容、上游能力协商、
+ *   以及出站双向转发此前缺少独立单测。
+ * - 最小失败输入：relay 下发非白名单 channel 或 revoked 控制端发 invoke 若未拦截即越权；
+ *   Agent-Net 模式下旧版对端或出站控制若被截断/错路由、或能力在无升级断桥后未重置即破坏接管契约。
  *   大于旧版传输单帧预算的业务结果必须返回小型错误，不能让控制端等到超时。
  * - tier：unit（本地 loopback 0 端口 WS relay + 内存假适配器，无 sleep，运行 < 1s）。
  */
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WebSocketServer, type WebSocket as WsSocket } from 'ws';
+import type { AgentNetAppSocket } from '@cindy/agent-net';
 import {
+  DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
+  DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
   MACHINE_STATUS_CHANNEL,
   MAX_FRAME_BYTES,
   DeviceLinkError,
   PROTOCOL_VERSION,
   REMOTE_DESKTOP_CHANNEL,
   type Envelope,
+  type PresenceSnapshot,
 } from '@cindy/device-link';
 import { RemoteDaemonServer } from '../edge/daemonServer.js';
 import { DeviceLinkEdge } from '../edge/deviceLinkEdge.js';
+import { RemoteDaemonEdgeManager } from '../edge/edgeManager.js';
 import { RemoteDaemonBridgeClient } from '../bridgeClient.js';
 import type { PlatformDesktopAdapter } from '../remoteDesktopService.js';
 
@@ -390,5 +400,457 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     // Allow event loop microtask turn to process frame.
     await new Promise((r) => setImmediate(r));
     expect(daemon.remoteDesktop.hasActiveSession()).toBe(false);
+  });
+
+  it('serves Agent-Net and legacy relay peers concurrently when legacy compatibility is enabled and blocks legacy WS in encrypted-only mode', async () => {
+    relay = await createLoopbackRelay();
+    const daemonRoot = path.join(tmpRoot, 'dual-transport');
+    daemon = new RemoteDaemonServer({
+      rootDir: daemonRoot,
+      version: '0.1.0',
+      initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
+      adapter: { platform: 'darwin', listDisplays: async () => [], canControl: async () => true },
+    });
+    await daemon.start();
+
+    desktop = new RemoteDaemonBridgeClient({
+      rootDir: daemonRoot,
+      kind: 'desktop',
+      appVersion: '2.0.0',
+      capabilities: [DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1],
+      onInvoke: async (src, channel) => ({ servedFor: src, channel }),
+    });
+    await desktop.connect();
+
+    class DualFakeAgentNetSocket extends EventEmitter {
+      readyState = 0;
+      bufferedAmount = 0;
+      deviceId = 'daemon-dev-1';
+      readonly sent: Envelope[] = [];
+      private readonly waiters: Array<{ pred: (e: Envelope) => boolean; resolve: (e: Envelope) => void }> = [];
+
+      send(raw: string): void {
+        const env = JSON.parse(raw) as Envelope;
+        if (env.kind === 'hello') {
+          queueMicrotask(() => {
+            this.emit(
+              'message',
+              JSON.stringify({
+                v: PROTOCOL_VERSION,
+                kind: 'hello-ack',
+                payload: {
+                  serverProtocolVersion: PROTOCOL_VERSION,
+                  deviceId: 'daemon-dev-1',
+                  userId: 'user-1',
+                  serverTime: Date.now(),
+                },
+              }),
+            );
+          });
+        }
+        const idx = this.waiters.findIndex((w) => w.pred(env));
+        if (idx >= 0) {
+          const [waiter] = this.waiters.splice(idx, 1);
+          waiter.resolve(env);
+        } else {
+          this.sent.push(env);
+        }
+      }
+      nextSent(pred: (e: Envelope) => boolean): Promise<Envelope> {
+        const idx = this.sent.findIndex(pred);
+        if (idx >= 0) {
+          const [found] = this.sent.splice(idx, 1);
+          return Promise.resolve(found);
+        }
+        return new Promise<Envelope>((resolve) => this.waiters.push({ pred, resolve }));
+      }
+      deliver(env: Envelope): void {
+        this.emit('message', JSON.stringify(env));
+      }
+      knowsPeer(peer: string): boolean {
+        return peer === 'agentnet-peer';
+      }
+      supports(peer: string): boolean {
+        return peer === 'agentnet-peer';
+      }
+      pathTo(): string {
+        return 'direct';
+      }
+      close(): void {
+        this.emit('close', 1000, Buffer.from(''));
+      }
+      terminate(): void {
+        this.emit('close', 1006, Buffer.from(''));
+      }
+    }
+
+    const agentNetSock = new DualFakeAgentNetSocket();
+    edge = new DeviceLinkEdge({
+      daemon,
+      getWsUrl: () => relay!.url,
+      getToken: async () => 'agent-net-local-node',
+      getLegacyToken: async () => 'legacy-short-jwt',
+      agentNet: {
+        fallbackToRelayWs: true,
+        openSocket: async () => {
+          setImmediate(() => {
+            agentNetSock.readyState = 1;
+            agentNetSock.emit('open');
+          });
+          return agentNetSock as unknown as AgentNetAppSocket;
+        },
+      },
+    });
+    const legacyHello = relay.nextFrame((e) => e.kind === 'hello');
+    const primaryHello = agentNetSock.nextSent((e) => e.kind === 'hello');
+    edge.start();
+    await Promise.all([legacyHello, primaryHello]);
+    await vi.waitFor(() => {
+      expect(daemon!.getStatus().deviceLinkConnected).toBe(true);
+      expect(edge!.getLegacyConnection()?.getStatus()).toBe('online');
+    });
+
+    // 1. Agent-Net peer opens and invokes on primary transport.
+    const anAccept = agentNetSock.nextSent((e) => e.kind === 'link-accept' && e.dst === 'agentnet-peer');
+    agentNetSock.deliver({
+      v: PROTOCOL_VERSION,
+      kind: 'link-open',
+      id: 'open-an',
+      src: 'agentnet-peer',
+      dst: 'daemon-dev-1',
+      payload: { controllerName: 'AN Laptop', protocolVersion: PROTOCOL_VERSION, appVersion: '2.0.0' },
+    });
+    expect(((await anAccept).payload as { capabilities?: string[] }).capabilities).toContain(
+      DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
+    );
+
+    const anReply = agentNetSock.nextSent((e) => e.kind === 'invoke-result' && e.id === 'inv-an');
+    agentNetSock.deliver({
+      v: PROTOCOL_VERSION,
+      kind: 'invoke',
+      id: 'inv-an',
+      src: 'agentnet-peer',
+      dst: 'daemon-dev-1',
+      payload: { channel: MACHINE_STATUS_CHANNEL, args: [] },
+    });
+    expect((await anReply).payload).toEqual({
+      ok: true,
+      result: { servedFor: 'agentnet-peer', channel: MACHINE_STATUS_CHANNEL },
+    });
+
+    // 2. Simultaneously, non-Agent-Net legacy phone opens, invokes, and receives push over legacy WS relay!
+    const legAccept = relay.nextFrame((e) => e.kind === 'link-accept' && e.dst === 'legacy-phone');
+    relay.sendToDaemon({
+      v: PROTOCOL_VERSION,
+      kind: 'link-open',
+      id: 'open-leg',
+      src: 'legacy-phone',
+      dst: 'daemon-dev-1',
+      payload: { controllerName: 'Legacy Phone', protocolVersion: PROTOCOL_VERSION, appVersion: '1.0.0' },
+    });
+    expect((await legAccept).dst).toBe('legacy-phone');
+
+    const legReply = relay.nextFrame((e) => e.kind === 'invoke-result' && e.id === 'inv-leg');
+    relay.sendToDaemon({
+      v: PROTOCOL_VERSION,
+      kind: 'invoke',
+      id: 'inv-leg',
+      src: 'legacy-phone',
+      dst: 'daemon-dev-1',
+      payload: { channel: MACHINE_STATUS_CHANNEL, args: [] },
+    });
+    expect((await legReply).payload).toEqual({
+      ok: true,
+      result: { servedFor: 'legacy-phone', channel: MACHINE_STATUS_CHANNEL },
+    });
+
+    const legPush = relay.nextFrame((e) => e.kind === 'push' && e.dst === 'legacy-phone');
+    edge.sendPush('legacy-phone', 'sessions:changed', { count: 1 });
+    expect((await legPush).payload).toEqual({ channel: 'sessions:changed', payload: { count: 1 } });
+
+    // 3. Agent-Net-capable peer attempting business invoke on legacy WS is rejected (Encrypted transport required).
+    const probeAccept = relay.nextFrame((e) => e.kind === 'link-accept' && e.dst === 'an-over-legacy');
+    relay.sendToDaemon({
+      v: PROTOCOL_VERSION,
+      kind: 'link-open',
+      id: 'open-probe',
+      src: 'an-over-legacy',
+      dst: 'daemon-dev-1',
+      payload: {
+        controllerName: 'AN Probe',
+        protocolVersion: PROTOCOL_VERSION,
+        appVersion: '2.0.0',
+        capabilities: ['agent-net-node-v2'],
+      },
+    });
+    await probeAccept;
+
+    const blockedLegacy = relay.nextFrame((e) => e.kind === 'invoke-result' && e.id === 'inv-an-legacy');
+    relay.sendToDaemon({
+      v: PROTOCOL_VERSION,
+      kind: 'invoke',
+      id: 'inv-an-legacy',
+      src: 'an-over-legacy',
+      dst: 'daemon-dev-1',
+      payload: { channel: MACHINE_STATUS_CHANNEL, args: [] },
+    });
+    expect((await blockedLegacy).payload).toEqual({
+      ok: false,
+      error: { code: 'CHANNEL_NOT_ALLOWED', message: 'Encrypted transport required' },
+    });
+
+    edge.stop();
+
+    // 4. Encrypted-only mode (`fallbackToRelayWs: false`) must never open a legacy WS socket.
+    const legacyWsSpy = vi.fn();
+    const encSock = new DualFakeAgentNetSocket();
+    edge = new DeviceLinkEdge({
+      daemon,
+      getWsUrl: () => relay!.url,
+      getToken: async () => 'agent-net-local-node',
+      createWebSocket: () => {
+        legacyWsSpy();
+        throw new Error('must not open legacy ws in encrypted-only mode');
+      },
+      agentNet: {
+        fallbackToRelayWs: false,
+        openSocket: async () => {
+          setImmediate(() => {
+            encSock.readyState = 1;
+            encSock.emit('open');
+          });
+          return encSock as unknown as AgentNetAppSocket;
+        },
+      },
+    });
+    edge.start();
+    await vi.waitFor(() => expect(daemon!.getStatus().deviceLinkConnected).toBe(true));
+    expect(edge.getLegacyConnection()).toBeNull();
+    expect(legacyWsSpy).not.toHaveBeenCalled();
+  });
+
+  it('negotiates dynamic upstream capabilities in link-accept and resets non-desktop peers when capabilities shrink outside upgrade', async () => {
+    relay = await createLoopbackRelay();
+    const daemonRoot = path.join(tmpRoot, 'cap-negotiation');
+    daemon = new RemoteDaemonServer({
+      rootDir: daemonRoot,
+      version: '0.1.0',
+      initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
+      adapter: {
+        platform: 'darwin',
+        listDisplays: async () => [{ id: 'd1', name: 'Main', width: 1280, height: 720 }],
+        canControl: async () => true,
+      },
+    });
+    const edgeManager = new RemoteDaemonEdgeManager({ daemon });
+    daemon.attachEdgeManager(edgeManager);
+    await daemon.start();
+
+    desktop = new RemoteDaemonBridgeClient({
+      rootDir: daemonRoot,
+      kind: 'desktop',
+      appVersion: '2.0.0',
+      capabilities: [DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
+      onInvoke: async () => ({ ok: true }),
+    });
+    await desktop.connect();
+
+    await edgeManager.applyConfig({
+      mode: 'delegated-relay',
+      deviceName: 'Cap-Mac',
+      wsUrl: relay.url,
+      accessToken: 'cap-token',
+    });
+    await vi.waitFor(() => expect(daemon!.getStatus().deviceLinkConnected).toBe(true));
+
+    try {
+      const openPeer = async (peer: string, id: string) => {
+        const acceptPromise = relay!.nextFrame((e) => e.kind === 'link-accept' && e.dst === peer);
+        relay!.sendToDaemon({
+          v: PROTOCOL_VERSION,
+          kind: 'link-open',
+          id,
+          src: peer,
+          dst: 'daemon-dev-1',
+          payload: { controllerName: peer, protocolVersion: PROTOCOL_VERSION, appVersion: '2.0.0', capabilities: [] },
+        });
+        return (await acceptPromise).payload as { capabilities?: string[] };
+      };
+
+      const bizAccept = await openPeer('biz-peer', 'open-biz');
+      expect(bizAccept.capabilities).toEqual([
+        DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
+        DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
+      ]);
+
+      await openPeer('rd-peer', 'open-rd');
+      const rdStart = relay.nextFrame((e) => e.kind === 'invoke-result' && e.id === 'rd-start');
+      relay.sendToDaemon({
+        v: PROTOCOL_VERSION,
+        kind: 'invoke',
+        id: 'rd-start',
+        src: 'rd-peer',
+        dst: 'daemon-dev-1',
+        payload: { channel: REMOTE_DESKTOP_CHANNEL, args: [{ op: 'start', displayId: 'd1', control: true }] },
+      });
+      expect(((await rdStart).payload as { ok: boolean }).ok).toBe(true);
+
+      // During an app upgrade, existing links stay open while a new link-open advertises [].
+      desktop.prepareForAppUpgrade('2.1.0');
+      await new Promise((r) => setImmediate(r));
+      desktop.disconnect();
+      await vi.waitFor(() => expect(daemon!.getStatus().upstream.attached).toBe(false));
+
+      const upgradeAccept = await openPeer('during-upgrade-peer', 'open-during-upgrade');
+      expect(upgradeAccept.capabilities).toEqual([]);
+
+      // Reattach with reduced capabilities (without history-view-v1): biz-peer is reset with transport-timeout,
+      // while rd-peer (holding an active remote desktop session) is preserved!
+      const bizReset = relay.nextFrame(
+        (e) => e.kind === 'link-close' && e.dst === 'biz-peer',
+      );
+      desktop = new RemoteDaemonBridgeClient({
+        rootDir: daemonRoot,
+        kind: 'host',
+        appVersion: '2.1.0',
+        capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
+        onInvoke: async () => ({ ok: true }),
+      });
+      await desktop.connect();
+
+      const resetFrame = await bizReset;
+      expect((resetFrame.payload as { reason?: string }).reason).toBe('transport-timeout');
+      expect(daemon.remoteDesktop.hasActiveSession()).toBe(true);
+      expect(desktop.currentInboundLinks.some((l) => l.srcDeviceId === 'rd-peer')).toBe(true);
+      expect(desktop.currentInboundLinks.some((l) => l.srcDeviceId === 'biz-peer')).toBe(false);
+    } finally {
+      edgeManager.dispose();
+    }
+  });
+
+  it('forwards outbound link/invoke/close and inbound presence/push/link-close across the daemon bridge and fails closed on disallowed channels or disconnect', async () => {
+    relay = await createLoopbackRelay();
+    const daemonRoot = path.join(tmpRoot, 'outbound-bridge');
+    daemon = new RemoteDaemonServer({
+      rootDir: daemonRoot,
+      version: '0.1.0',
+      initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
+      adapter: { platform: 'darwin', listDisplays: async () => [], canControl: async () => true },
+    });
+    const edgeManager = new RemoteDaemonEdgeManager({ daemon });
+    daemon.attachEdgeManager(edgeManager);
+    await daemon.start();
+
+    const presences: PresenceSnapshot[] = [];
+    const pushes: Array<{ srcDeviceId: string; channel: string; payload: unknown }> = [];
+    const closes: Array<{ srcDeviceId: string; reason?: string }> = [];
+
+    desktop = new RemoteDaemonBridgeClient({
+      rootDir: daemonRoot,
+      kind: 'desktop',
+      appVersion: '2.0.0',
+      onInvoke: async () => ({ ok: true }),
+      onPeerPresence: (snap) => presences.push(snap),
+      onRemotePush: (ev) => pushes.push(ev),
+      onRemoteLinkClose: (ev) => closes.push(ev),
+    });
+    await desktop.connect();
+
+    await edgeManager.applyConfig({
+      mode: 'delegated-relay',
+      deviceName: 'Controller-Mac',
+      wsUrl: relay.url,
+      accessToken: 'ctrl-token',
+    });
+    await vi.waitFor(() => expect(daemon!.getStatus().deviceLinkConnected).toBe(true));
+
+    try {
+      // 1. Outbound openLink -> relay receives link-open, responds link-accept.
+      const outOpenFrame = relay.nextFrame((e) => e.kind === 'link-open' && e.dst === 'remote-mac');
+      const openPromise = desktop.openOutboundLink('remote-mac', {
+        controllerName: 'Controller-Mac',
+        protocolVersion: PROTOCOL_VERSION,
+        appVersion: '2.0.0',
+        capabilities: [],
+      });
+      const sentOpen = await outOpenFrame;
+      relay.sendToDaemon({
+        v: PROTOCOL_VERSION,
+        kind: 'link-accept',
+        id: sentOpen.id,
+        src: 'remote-mac',
+        dst: 'daemon-dev-1',
+        payload: { appVersion: '2.0.0', allowlistHash: 'h', capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1] },
+      });
+      const accepted = await openPromise;
+      expect(accepted.capabilities).toEqual([DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1]);
+
+      // 2. Outbound allowlisted invoke -> relay receives invoke, responds invoke-result.
+      const outInvFrame = relay.nextFrame((e) => e.kind === 'invoke' && e.dst === 'remote-mac');
+      const invPromise = desktop.invokeOutbound('remote-mac', { channel: MACHINE_STATUS_CHANNEL, args: [] });
+      const sentInv = await outInvFrame;
+      relay.sendToDaemon({
+        v: PROTOCOL_VERSION,
+        kind: 'invoke-result',
+        id: sentInv.id,
+        src: 'remote-mac',
+        dst: 'daemon-dev-1',
+        payload: { ok: true, result: { cpu: 12 } },
+      });
+      expect(await invPromise).toEqual({ ok: true, result: { cpu: 12 } });
+
+      // 3. Outbound disallowed channel -> rejected locally with CHANNEL_NOT_ALLOWED.
+      await expect(
+        desktop.invokeOutbound('remote-mac', { channel: 'shell:open-path', args: ['/etc/passwd'] }),
+      ).rejects.toMatchObject({ code: 'CHANNEL_NOT_ALLOWED' });
+
+      // 4. Incoming presence, push, and link-close frames propagate to Desktop callbacks.
+      relay.sendToDaemon({
+        v: PROTOCOL_VERSION,
+        kind: 'presence-changed',
+        payload: {
+          deviceId: 'remote-mac',
+          online: true,
+          remoteControlEnabled: true,
+          busy: false,
+        },
+      });
+      relay.sendToDaemon({
+        v: PROTOCOL_VERSION,
+        kind: 'push',
+        src: 'remote-mac',
+        dst: 'daemon-dev-1',
+        payload: { channel: 'sessions:changed', payload: { added: 's1' } },
+      });
+      relay.sendToDaemon({
+        v: PROTOCOL_VERSION,
+        kind: 'link-close',
+        src: 'remote-mac',
+        dst: 'daemon-dev-1',
+        payload: { reason: 'user' },
+      });
+      await vi.waitFor(() => {
+        expect(presences).toContainEqual(expect.objectContaining({ deviceId: 'remote-mac', online: true }));
+        expect(pushes).toEqual([{ srcDeviceId: 'remote-mac', channel: 'sessions:changed', payload: { added: 's1' } }]);
+        expect(closes).toEqual([{ srcDeviceId: 'remote-mac', reason: 'user' }]);
+      });
+
+      // 5. Outbound closeLink -> relay receives link-close.
+      const outCloseFrame = relay.nextFrame((e) => e.kind === 'link-close' && e.dst === 'remote-mac');
+      desktop.closeOutboundLink('remote-mac', 'user');
+      expect((await outCloseFrame).payload).toEqual({ reason: 'user' });
+
+      // 6. Bridge disconnect rejects in-flight outbound requests immediately with NOT_CONNECTED.
+      const pending = desktop.openOutboundLink('slow-peer', {
+        controllerName: 'Controller-Mac',
+        protocolVersion: PROTOCOL_VERSION,
+        appVersion: '2.0.0',
+        capabilities: [],
+      });
+      desktop.disconnect();
+      await expect(pending).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+    } finally {
+      edgeManager.dispose();
+    }
   });
 });

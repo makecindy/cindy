@@ -1,12 +1,24 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import WebSocket from 'ws';
-import type { DesktopVideoIceConfig } from '@cindy/device-link';
+import {
+  DeviceLinkError,
+  type DesktopVideoIceConfig,
+  type DeviceLinkErrorCode,
+  type InvokePayload,
+  type InvokeResultPayload,
+  type LinkAcceptPayload,
+  type LinkClosePayload,
+  type LinkOpenPayload,
+  type PresenceSnapshot,
+} from '@cindy/device-link';
 import { buildRemoteDaemonPaths } from './paths.js';
 import {
   REMOTE_DAEMON_BRIDGE_PROTOCOL_VERSION,
   REMOTE_DAEMON_LOAD_VIDEO_ICE,
   type ActiveRemoteDesktopSummary,
   type DaemonEndpointRecord,
+  type DaemonInboundLinkSnapshot,
   type DaemonStatusSnapshot,
   type DaemonToUpstreamMessage,
   type RemoteDaemonEdgeConfig,
@@ -22,9 +34,21 @@ export interface RemoteDaemonBridgeClientOptions {
   rootDir: string;
   kind: 'desktop' | 'host';
   appVersion: string;
+  /** Same-account business capabilities supported by this attached upstream. */
+  capabilities?: string[];
   /** Dispatches non-remote-desktop remote RPCs forwarded by the Remote Daemon. */
   onInvoke: (srcDeviceId: string, channel: string, args: unknown[]) => Promise<unknown>;
   loadDesktopVideoIce?: (peerDeviceId: string) => Promise<DesktopVideoIceConfig>;
+  onInboundLinkAccepted?: (link: DaemonInboundLinkSnapshot) => void;
+  onInboundLinkClosed?: (event: {
+    srcDeviceId: string;
+    connectionEpoch: number;
+    linkGeneration: number;
+    reason: string;
+  }) => void;
+  onPeerPresence?: (snapshot: PresenceSnapshot) => void;
+  onRemotePush?: (event: { srcDeviceId: string; channel: string; payload: unknown }) => void;
+  onRemoteLinkClose?: (event: { srcDeviceId: string; reason?: LinkClosePayload['reason'] }) => void;
   onRemoteDesktopChanged?: (active: ActiveRemoteDesktopSummary | null) => void;
   onUpgradeStateChanged?: (upgrade: UpgradeStateSnapshot) => void;
   onEdgeStateChanged?: (edge: RemoteDaemonEdgeState) => void;
@@ -94,6 +118,17 @@ export class RemoteDaemonBridgeClient {
   private activeRemoteDesktop: ActiveRemoteDesktopSummary | null = null;
   private upgradeSnapshot: UpgradeStateSnapshot | null = null;
   private edgeState: RemoteDaemonEdgeState | null = null;
+  private connectionEpoch = 0;
+  private readonly inboundLinks = new Map<string, DaemonInboundLinkSnapshot>();
+  private readonly presenceSnapshots = new Map<string, PresenceSnapshot>();
+  private readonly pendingOutbound = new Map<
+    string,
+    {
+      resolve: (value: unknown) => void;
+      reject: (err: Error) => void;
+      timer: ReturnType<typeof setTimeout>;
+    }
+  >();
   private intentionalDisconnect = false;
 
   constructor(options: RemoteDaemonBridgeClientOptions) {
@@ -120,11 +155,30 @@ export class RemoteDaemonBridgeClient {
     return this.edgeState;
   }
 
+  get currentConnectionEpoch(): number {
+    return this.connectionEpoch;
+  }
+
+  get currentInboundLinks(): DaemonInboundLinkSnapshot[] {
+    return [...this.inboundLinks.values()];
+  }
+
+  get currentPresenceSnapshots(): PresenceSnapshot[] {
+    return [...this.presenceSnapshots.values()];
+  }
+
+  getInboundLinkGeneration(peerDeviceId: string): number {
+    return this.inboundLinks.get(peerDeviceId)?.linkGeneration ?? 0;
+  }
+
   async connect(previousInstanceId?: string): Promise<{
     daemonVersion: string;
     instanceId: string;
     activeRemoteDesktop: ActiveRemoteDesktopSummary | null;
     upgrade: UpgradeStateSnapshot;
+    connectionEpoch: number;
+    inboundLinks: DaemonInboundLinkSnapshot[];
+    presenceSnapshots: PresenceSnapshot[];
   }> {
     const discovered = await discoverRemoteDaemon(this.options.rootDir);
     if (!discovered) {
@@ -164,6 +218,7 @@ export class RemoteDaemonBridgeClient {
           appVersion: this.options.appVersion,
           pid: process.pid,
           ...(this.options.loadDesktopVideoIce ? { desktopVideoIce: true } : {}),
+          ...(this.options.capabilities?.length ? { capabilities: [...this.options.capabilities] } : {}),
         });
       });
 
@@ -182,6 +237,15 @@ export class RemoteDaemonBridgeClient {
           this.daemonVersion = msg.daemonVersion;
           this.activeRemoteDesktop = msg.activeRemoteDesktop;
           this.upgradeSnapshot = msg.upgrade;
+          this.connectionEpoch = typeof msg.connectionEpoch === 'number' ? msg.connectionEpoch : 0;
+          this.inboundLinks.clear();
+          for (const link of msg.inboundLinks ?? []) {
+            this.inboundLinks.set(link.srcDeviceId, link);
+          }
+          this.presenceSnapshots.clear();
+          for (const snap of msg.presenceSnapshots ?? []) {
+            this.presenceSnapshots.set(snap.deviceId, snap);
+          }
           if (!settled) {
             settled = true;
             resolve({
@@ -189,7 +253,67 @@ export class RemoteDaemonBridgeClient {
               instanceId: msg.instanceId,
               activeRemoteDesktop: msg.activeRemoteDesktop,
               upgrade: msg.upgrade,
+              connectionEpoch: this.connectionEpoch,
+              inboundLinks: this.currentInboundLinks,
+              presenceSnapshots: this.currentPresenceSnapshots,
             });
+          }
+          return;
+        }
+        if (msg.type === 'inbound-link-accepted') {
+          this.connectionEpoch = Math.max(this.connectionEpoch, msg.link.connectionEpoch);
+          this.inboundLinks.set(msg.link.srcDeviceId, msg.link);
+          this.options.onInboundLinkAccepted?.(msg.link);
+          return;
+        }
+        if (msg.type === 'inbound-link-closed') {
+          const existing = this.inboundLinks.get(msg.srcDeviceId);
+          if (
+            existing &&
+            existing.connectionEpoch === msg.connectionEpoch &&
+            existing.linkGeneration === msg.linkGeneration
+          ) {
+            this.inboundLinks.delete(msg.srcDeviceId);
+          }
+          this.options.onInboundLinkClosed?.(msg);
+          return;
+        }
+        if (msg.type === 'peer-presence') {
+          this.presenceSnapshots.set(msg.snapshot.deviceId, msg.snapshot);
+          this.options.onPeerPresence?.(msg.snapshot);
+          return;
+        }
+        if (msg.type === 'remote-push') {
+          this.options.onRemotePush?.({
+            srcDeviceId: msg.srcDeviceId,
+            channel: msg.channel,
+            payload: msg.payload,
+          });
+          return;
+        }
+        if (msg.type === 'remote-link-close') {
+          this.options.onRemoteLinkClose?.({
+            srcDeviceId: msg.srcDeviceId,
+            reason: msg.reason,
+          });
+          return;
+        }
+        if (msg.type === 'outbound-open-link-result' || msg.type === 'outbound-invoke-result') {
+          const waiter = this.pendingOutbound.get(msg.id);
+          if (!waiter) return;
+          this.pendingOutbound.delete(msg.id);
+          clearTimeout(waiter.timer);
+          if (msg.ok) {
+            waiter.resolve(msg.result);
+          } else if (typeof msg.errorCode === 'string' && msg.errorCode) {
+            waiter.reject(
+              new DeviceLinkError(
+                msg.errorCode as DeviceLinkErrorCode,
+                msg.error || 'REMOTE_DAEMON_OUTBOUND_FAILED',
+              ),
+            );
+          } else {
+            waiter.reject(new Error(msg.error || 'REMOTE_DAEMON_OUTBOUND_FAILED'));
           }
           return;
         }
@@ -205,6 +329,10 @@ export class RemoteDaemonBridgeClient {
         }
         if (msg.type === 'edge-state-changed') {
           this.edgeState = msg.edge;
+          if (!msg.edge.connected) {
+            this.inboundLinks.clear();
+            this.presenceSnapshots.clear();
+          }
           this.options.onEdgeStateChanged?.(msg.edge);
           return;
         }
@@ -224,6 +352,9 @@ export class RemoteDaemonBridgeClient {
       ws.once('close', (code, reasonBuf) => {
         clearTimeout(timer);
         this.connected = false;
+        this.inboundLinks.clear();
+        this.presenceSnapshots.clear();
+        this.rejectPendingOutbound('Remote daemon bridge closed');
         if (this.ws === ws) this.ws = null;
         const reason = reasonBuf.toString('utf8') || `code-${code}`;
         if (!settled) {
@@ -252,9 +383,97 @@ export class RemoteDaemonBridgeClient {
         type: 'invoke-result',
         id,
         ok: false,
+        ...(err instanceof DeviceLinkError ? { errorCode: err.code } : {}),
         error: err instanceof Error ? err.message : String(err),
       });
     }
+  }
+
+  private rejectPendingOutbound(message: string): void {
+    for (const [id, waiter] of this.pendingOutbound) {
+      this.pendingOutbound.delete(id);
+      clearTimeout(waiter.timer);
+      waiter.reject(new DeviceLinkError('NOT_CONNECTED', message));
+    }
+  }
+
+  private sendOutboundRequest<T>(
+    message: Extract<UpstreamToDaemonMessage, { type: 'outbound-open-link' | 'outbound-invoke' }>,
+    timeoutMs: number,
+  ): Promise<T> {
+    if (!this.isConnected || !this.ws) {
+      return Promise.reject(new DeviceLinkError('NOT_CONNECTED', 'Remote daemon bridge is not connected'));
+    }
+    return new Promise<T>((resolve, reject) => {
+      const waitMs = Math.max(timeoutMs + 2_000, 10_000);
+      const timer = setTimeout(() => {
+        if (!this.pendingOutbound.delete(message.id)) return;
+        reject(new DeviceLinkError('INVOKE_TIMEOUT', 'Remote daemon outbound request timed out'));
+      }, waitMs);
+      timer.unref?.();
+      this.pendingOutbound.set(message.id, {
+        resolve: resolve as (value: unknown) => void,
+        reject,
+        timer,
+      });
+      try {
+        this.ws!.send(JSON.stringify(message), (err) => {
+          if (!err) return;
+          const waiter = this.pendingOutbound.get(message.id);
+          if (!waiter) return;
+          this.pendingOutbound.delete(message.id);
+          clearTimeout(waiter.timer);
+          waiter.reject(new DeviceLinkError('NOT_CONNECTED', err.message));
+        });
+      } catch (err) {
+        const waiter = this.pendingOutbound.get(message.id);
+        if (waiter) {
+          this.pendingOutbound.delete(message.id);
+          clearTimeout(waiter.timer);
+          waiter.reject(
+            new DeviceLinkError('NOT_CONNECTED', err instanceof Error ? err.message : String(err)),
+          );
+        }
+      }
+    });
+  }
+
+  openOutboundLink(
+    targetDeviceId: string,
+    payload: LinkOpenPayload,
+    timeoutMs = 30_000,
+  ): Promise<LinkAcceptPayload> {
+    return this.sendOutboundRequest<LinkAcceptPayload>(
+      {
+        type: 'outbound-open-link',
+        id: crypto.randomUUID(),
+        targetDeviceId,
+        payload,
+        timeoutMs,
+      },
+      timeoutMs,
+    );
+  }
+
+  invokeOutbound(
+    targetDeviceId: string,
+    payload: InvokePayload,
+    timeoutMs = 30_000,
+  ): Promise<InvokeResultPayload> {
+    return this.sendOutboundRequest<InvokeResultPayload>(
+      {
+        type: 'outbound-invoke',
+        id: crypto.randomUUID(),
+        targetDeviceId,
+        payload,
+        timeoutMs,
+      },
+      timeoutMs,
+    );
+  }
+
+  closeOutboundLink(targetDeviceId: string, reason: LinkClosePayload['reason']): void {
+    this.send({ type: 'outbound-close-link', targetDeviceId, reason });
   }
 
   private send(msg: UpstreamToDaemonMessage): void {
@@ -318,8 +537,21 @@ export class RemoteDaemonBridgeClient {
     if (payload.edge) this.edgeState = payload.edge;
   }
 
-  sendPush(targetDeviceId: string, channel: string, payload: unknown): void {
-    this.send({ type: 'push', targetDeviceId, channel, payload });
+  sendPush(
+    targetDeviceId: string,
+    channel: string,
+    payload: unknown,
+    guard?: { connectionEpoch: number; linkGeneration: number },
+  ): void {
+    this.send({
+      type: 'push',
+      targetDeviceId,
+      channel,
+      payload,
+      ...(guard
+        ? { connectionEpoch: guard.connectionEpoch, linkGeneration: guard.linkGeneration }
+        : {}),
+    });
   }
 
   notifyNetworkChanged(): void {
@@ -386,6 +618,9 @@ export class RemoteDaemonBridgeClient {
   disconnect(): void {
     this.intentionalDisconnect = true;
     this.connected = false;
+    this.inboundLinks.clear();
+    this.presenceSnapshots.clear();
+    this.rejectPendingOutbound('Remote daemon bridge disconnected');
     if (this.ws) {
       this.ws.close(1000, 'client-disconnect');
       this.ws = null;

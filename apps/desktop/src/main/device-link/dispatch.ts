@@ -512,6 +512,26 @@ interface TruncationState {
 
 type SharedProviderView = { agents: string[]; models: Record<string, string[]>; fastAllowed: boolean };
 
+export interface DaemonInboundLink {
+  srcDeviceId: string;
+  connectionEpoch: number;
+  linkGeneration: number;
+  controllerName?: string;
+  capabilities: string[];
+}
+
+export interface DaemonInboundBridge {
+  isOnline(): boolean;
+  getConnectionEpoch(): number;
+  getPeerLinkGeneration(peer: string): number;
+  sendPush(
+    dst: string,
+    channel: string,
+    payload: unknown,
+    guard?: { connectionEpoch: number; linkGeneration: number },
+  ): void;
+}
+
 /** Platform-owned IO; the transport, authorization and replay rules below are shared. */
 export interface InboundDispatchPorts {
   /** A platform only advertises services actually assembled by its launcher. */
@@ -1468,8 +1488,10 @@ function projectInvokeResultForTunnel(
   };
 }
 
-/** 持有 client 的引用(转发 push 用);wireInboundDispatch 接入时设置。 */
+/** 持有 client 的引用(转发 push 用);wireInboundDispatch 或独立守护进程桥接入时设置。 */
 let activeClient: PeerLinks | null = null;
+let embeddedClient: PeerLinks | null = null;
+let daemonBridgeClient: PeerLinks | null = null;
 
 /**
  * presence「显式离线」判据(index.ts 接线,那里持有权威 presence 视图):返回 true
@@ -3770,7 +3792,8 @@ function purgeRevokedController(deviceId: string, preservePendingOpen = false): 
  * 返回 unsubscribe(测试/重置用)。
  */
 function wireInboundDispatch(client: PeerLinks): () => void {
-  activeClient = client;
+  embeddedClient = client;
+  if (!daemonBridgeClient) activeClient = client;
   // 历史页增量的被控端基页与列表增量基准同时释放：控制端被主动关掉时，普通断线保留。
   const offReleased = client.onInboundPeerReleased((peer) => clearHistoryViewDeltas(peer));
   const offProgress = client.onPeerSendProgress?.((peer) => wakePeerPushStages(peer));
@@ -5646,6 +5669,110 @@ function setRemoteDesktopDelegatedCheck(check: (() => boolean) | null): void {
   remoteDesktopDelegatedCheck = check;
 }
 
+/**
+ * Bind/unbind the independent Remote Daemon as the active inbound link & push
+ * transport while the daemon owns this machine's Device Link edge exclusively.
+ */
+function attachDaemonInboundBridge(bridge: DaemonInboundBridge | null): void {
+  if (!bridge) {
+    if (daemonBridgeClient) {
+      if (activeClient === daemonBridgeClient) {
+        deactivateAllControllers('daemon-detached', 'all');
+        clearAcceptedControllerLinks();
+        activeClient = embeddedClient;
+      }
+      daemonBridgeClient = null;
+    }
+    return;
+  }
+  if (!embeddedClient && activeClient && activeClient !== daemonBridgeClient) {
+    embeddedClient = activeClient;
+  }
+  if (daemonBridgeClient) {
+    deactivateAllControllers('daemon-reattached', 'all');
+    clearAcceptedControllerLinks();
+  }
+  const daemonClient = {
+    getStatus: () => (bridge.isOnline() ? 'online' : 'connecting'),
+    getConnectionEpoch: () => bridge.getConnectionEpoch(),
+    getPeerLinkGeneration: (peer: string) => bridge.getPeerLinkGeneration(peer),
+    connectionFor: () => daemonClient,
+    crossAccountConnection: () => daemonClient,
+    hasOfflineDirectPath: () => false,
+    canSendPush: (dst: string) => bridge.isOnline() && bridge.getPeerLinkGeneration(dst) > 0,
+    getReliableSendQueueDepth: () => 0,
+    hasReliableSendProgress: () => true,
+    sendPush: (dst: string, channel: string, payload: unknown) => {
+      const link = acceptedLinkControllers.get(dst);
+      bridge.sendPush(
+        dst,
+        channel,
+        payload,
+        link ? { connectionEpoch: link.epoch, linkGeneration: link.generation } : undefined,
+      );
+    },
+    closeLink: () => {},
+  } as unknown as PeerLinks;
+  daemonBridgeClient = daemonClient;
+  activeClient = daemonClient;
+}
+
+function noteDaemonInboundLinkAccepted(link: DaemonInboundLink): void {
+  if (!daemonBridgeClient || activeClient !== daemonBridgeClient) return;
+  const src = link.srcDeviceId;
+  if (!src || isProviderSharePeer(src) || isSharedTaskPeer(src)) return;
+  if (!readDeviceLinkSettings().remoteControlEnabled || isControllerRevoked(src)) return;
+  if (daemonBridgeClient.getPeerLinkGeneration(src) !== link.linkGeneration) return;
+  const capabilities = sanitizeControllerCapabilities(link.capabilities);
+  const name = resolveControllerName(src, link.controllerName) ?? src.slice(0, 8);
+  const rememberedModernTopics = subscriptions.hasRememberedModernTopics(src);
+  const knownModernController =
+    topicSubscriptionControllers.has(src)
+    || rememberedModernTopics
+    || capabilities.some((capability) => MODERN_TOPIC_CONTROLLER_CAPABILITIES.has(capability));
+  markControllerLinkActive(daemonBridgeClient, src, capabilities);
+  noteControllerAccessAllowed(src);
+  subscriptions.clearHistoryViews(src);
+  if (knownModernController) {
+    subscriptions.updateControllerMetadata(src, name, capabilities);
+  } else {
+    subscriptions.subscribe(src, [LEGACY_TOPIC], name, capabilities);
+  }
+  syncForwarding();
+  if (!knownModernController) {
+    flushMakerEventBatchesFor(src);
+    drainOfflinePushQueueTo(src, [LEGACY_TOPIC]);
+  }
+  onOrdinaryPeerLinkAccepted?.(src);
+}
+
+function noteDaemonInboundLinkClosed(
+  src: string,
+  connectionEpoch: number,
+  linkGeneration: number,
+): void {
+  if (!daemonBridgeClient || activeClient !== daemonBridgeClient) return;
+  const deactivated = deactivateControllerState(src, connectionEpoch, linkGeneration);
+  if (!deactivated) return;
+  clearRemoteInvokeStateFor(src);
+  offlinePushQueue.clear(src);
+  subscriptions.forgetKnownController(src);
+  syncForwarding();
+}
+
+function noteDaemonEdgeOffline(): void {
+  if (!daemonBridgeClient || activeClient !== daemonBridgeClient) return;
+  deactivateAllControllers('relay-disconnected', 'all');
+}
+
+function sameAccountCapabilities(): string[] {
+  return ports.sameAccountCapabilities?.() ?? [
+    DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
+    DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
+    DEVICE_LINK_CAPABILITY_GITHUB_READ_V1,
+  ];
+}
+
 async function dispatchDaemonBusinessInvoke(src: string, channel: string, args: unknown[]): Promise<unknown> {
   if (channel === REMOTE_DESKTOP_CHANNEL || !REMOTE_INVOKE_ALLOWLIST.has(channel)) {
     throw new Error(`REMOTE_INVOKE_CHANNEL_FORBIDDEN: ${channel}`);
@@ -7038,6 +7165,8 @@ const __testing = {
     onOrdinaryPeerLinkAccepted = null;
     readSessionTextSnapshot = null;
     activeClient = null;
+    embeddedClient = null;
+    daemonBridgeClient = null;
     offlinePushQueue.clear();
     clearAllSessionActivityStages();
     for (const dst of sessionSyncStages.keys()) clearSessionSyncStage(dst);
@@ -7132,6 +7261,11 @@ configureStandbyGuestCleanup?.((controller, reapproved) => {
 });
 return {
   dispatchDaemonBusinessInvoke,
+  attachDaemonInboundBridge,
+  noteDaemonInboundLinkAccepted,
+  noteDaemonInboundLinkClosed,
+  noteDaemonEdgeOffline,
+  sameAccountCapabilities,
   setRemoteDesktopDelegatedCheck,
   drainInboundExecutions,
   setHistoryToolNameReader,

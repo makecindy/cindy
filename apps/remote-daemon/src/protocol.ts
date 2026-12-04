@@ -1,4 +1,12 @@
 import type { DeviceCertificate } from '@cindy/agent-net-protocol';
+import type {
+  InvokePayload,
+  InvokeResultPayload,
+  LinkAcceptPayload,
+  LinkClosePayload,
+  LinkOpenPayload,
+  PresenceSnapshot,
+} from '@cindy/device-link';
 
 /**
  * Local bridge protocol between the independent Cindy Remote Daemon
@@ -157,6 +165,14 @@ export interface RemoteDaemonSettings {
   revokedControllers: string[];
 }
 
+export interface DaemonInboundLinkSnapshot {
+  srcDeviceId: string;
+  connectionEpoch: number;
+  linkGeneration: number;
+  controllerName?: string;
+  capabilities: string[];
+}
+
 export interface StageUpgradeRequest {
   version: string;
   sourceDir: string;
@@ -174,12 +190,15 @@ export type UpstreamToDaemonMessage =
       appVersion: string;
       pid: number;
       desktopVideoIce?: true;
+      /** Same-account business capabilities supported by this attached upstream. */
+      capabilities?: string[];
     }
   | {
       type: 'invoke-result';
       id: string;
       ok: boolean;
       result?: unknown;
+      errorCode?: string;
       error?: string;
     }
   | {
@@ -187,6 +206,27 @@ export type UpstreamToDaemonMessage =
       targetDeviceId: string;
       channel: string;
       payload: unknown;
+      connectionEpoch?: number;
+      linkGeneration?: number;
+    }
+  | {
+      type: 'outbound-open-link';
+      id: string;
+      targetDeviceId: string;
+      payload: LinkOpenPayload;
+      timeoutMs?: number;
+    }
+  | {
+      type: 'outbound-invoke';
+      id: string;
+      targetDeviceId: string;
+      payload: InvokePayload;
+      timeoutMs?: number;
+    }
+  | {
+      type: 'outbound-close-link';
+      targetDeviceId: string;
+      reason: LinkClosePayload['reason'];
     }
   | {
       type: 'settings-sync';
@@ -221,6 +261,9 @@ export type DaemonToUpstreamMessage =
       instanceId: string;
       activeRemoteDesktop: ActiveRemoteDesktopSummary | null;
       upgrade: UpgradeStateSnapshot;
+      connectionEpoch?: number;
+      inboundLinks?: DaemonInboundLinkSnapshot[];
+      presenceSnapshots?: PresenceSnapshot[];
     }
   | {
       type: 'invoke';
@@ -228,6 +271,48 @@ export type DaemonToUpstreamMessage =
       srcDeviceId: string;
       channel: string;
       args: unknown[];
+    }
+  | {
+      type: 'inbound-link-accepted';
+      link: DaemonInboundLinkSnapshot;
+    }
+  | {
+      type: 'inbound-link-closed';
+      srcDeviceId: string;
+      connectionEpoch: number;
+      linkGeneration: number;
+      reason: string;
+    }
+  | {
+      type: 'outbound-open-link-result';
+      id: string;
+      ok: boolean;
+      result?: LinkAcceptPayload;
+      errorCode?: string;
+      error?: string;
+    }
+  | {
+      type: 'outbound-invoke-result';
+      id: string;
+      ok: boolean;
+      result?: InvokeResultPayload;
+      errorCode?: string;
+      error?: string;
+    }
+  | {
+      type: 'peer-presence';
+      snapshot: PresenceSnapshot;
+    }
+  | {
+      type: 'remote-push';
+      srcDeviceId: string;
+      channel: string;
+      payload: unknown;
+    }
+  | {
+      type: 'remote-link-close';
+      srcDeviceId: string;
+      reason?: LinkClosePayload['reason'];
     }
   | {
       type: 'remote-desktop-changed';

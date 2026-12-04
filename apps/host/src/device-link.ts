@@ -1967,6 +1967,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     access.noteControllerAccessDenied(deviceId); dispatch.purgeRevokedController(deviceId);
   }
   let delegatedToDaemon = false;
+  let daemonInboundBridgeAttached = false;
   let daemonEdgeStatus: { connected: boolean; issue: string | null } | null = null;
   const decodeJwtExpMs = (token: string): number | undefined => {
     const parts = token.split('.');
@@ -1998,7 +1999,11 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     if (delegatedToDaemon) {
       // Single-owner invariant: while the independent Remote Daemon owns this
       // device's external Device Link connection, keep Host's embedded client stopped.
-      dispatch.dropAllControllers(client, 'shutdown');
+      if (!daemonInboundBridgeAttached) {
+        dispatch.dropAllControllers(client, 'shutdown');
+      } else if (!value.remoteControlEnabled || !deps.canRegister()) {
+        dispatch.noteDaemonEdgeOffline();
+      }
       client.stop();
       return;
     }
@@ -2107,18 +2112,44 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         ...(agentNet.active() && compatibilityIssue ? { compatibilityIssue } : {}) } } : {}) }),
     dispatchDaemonBusinessInvoke: (src: string, channel: string, args: unknown[]) =>
       dispatch.dispatchDaemonBusinessInvoke(src, channel, args),
+    sameAccountCapabilities: () => dispatch.sameAccountCapabilities(),
+    handleDaemonInboundLinkAccepted: (link: Parameters<typeof dispatch.noteDaemonInboundLinkAccepted>[0]) => {
+      if (delegatedToDaemon && daemonInboundBridgeAttached) dispatch.noteDaemonInboundLinkAccepted(link);
+    },
+    handleDaemonInboundLinkClosed: (event: {
+      srcDeviceId: string;
+      connectionEpoch: number;
+      linkGeneration: number;
+    }) => {
+      if (delegatedToDaemon && daemonInboundBridgeAttached) {
+        dispatch.noteDaemonInboundLinkClosed(event.srcDeviceId, event.connectionEpoch, event.linkGeneration);
+      }
+    },
     setDelegatedToDaemon(
       delegated: boolean,
       settingsSync?: ((patch: { remoteControlEnabled: boolean; remoteDesktopEnabled: boolean; revokedControllers: string[] }) => void) | null,
+      inboundBridge?: Parameters<typeof dispatch.attachDaemonInboundBridge>[0],
     ) {
       delegatedToDaemon = delegated;
       onDaemonSettingsSync = delegated ? (settingsSync ?? null) : null;
       dispatch.setRemoteDesktopDelegatedCheck(delegated ? () => true : null);
+      if (!delegated || !inboundBridge) {
+        daemonInboundBridgeAttached = false;
+        dispatch.attachDaemonInboundBridge(null);
+      }
       if (!delegated) daemonEdgeStatus = null;
       sync();
+      if (delegated && inboundBridge) {
+        dispatch.attachDaemonInboundBridge(inboundBridge);
+        daemonInboundBridgeAttached = true;
+      }
     },
     setDaemonEdgeStatus(edge: { connected: boolean; issue: string | null }) {
+      const wasConnected = daemonEdgeStatus?.connected === true;
       daemonEdgeStatus = edge;
+      if (delegatedToDaemon && daemonInboundBridgeAttached && wasConnected && !edge.connected) {
+        dispatch.noteDaemonEdgeOffline();
+      }
     },
     async buildRemoteDaemonEdgeConfig() {
       const renew = daemonEdgeStatus?.issue !== 'device-removed';

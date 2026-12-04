@@ -789,6 +789,11 @@ import {
   getDeviceLinkConnectionIssue,
   setDeviceLinkDelegatedToDaemon,
   updateRemoteDaemonEdgeState,
+  handleDaemonInboundLinkAccepted,
+  handleDaemonInboundLinkClosed,
+  handleDaemonPeerPresence,
+  handleDaemonRemotePush,
+  handleDaemonRemoteLinkClose,
   rejoinThisDevice,
   restartDeviceLinkForRelayChange,
   isSharedTaskAvailable,
@@ -829,6 +834,7 @@ import { registerProviderGroupRemoteHandler } from './provider-group/remoteRegis
 import { providerGroupReshare, registerProviderGroupReshare } from './provider-group/reshareRuntime.js';
 import {
   dispatchDaemonBusinessInvoke,
+  sameAccountCapabilities,
   getUpdateRelaunchControllers,
   hasInFlightRemoteInvokes,
   setHistoryToolNameReader,
@@ -11871,12 +11877,18 @@ app.on('ready', async () => {
   if (isIndependentRemoteDaemonOptIn()) {
     setRemoteDesktopDelegatedCheck(isRemoteDesktopDelegatedToDaemon);
     void ensureAndAttachIndependentRemoteDaemon({
+      capabilities: sameAccountCapabilities(),
       onInvoke: dispatchDaemonBusinessInvoke,
       loadDesktopVideoIce: (peer) => loadDesktopVideoIceConfig(peer.startsWith('web:') ? undefined : peer),
       getSettings: () => {
         const { remoteControlEnabled, remoteDesktopEnabled, revokedControllers } = readDeviceLinkSettings();
         return { remoteControlEnabled, remoteDesktopEnabled, revokedControllers };
       },
+      onInboundLinkAccepted: handleDaemonInboundLinkAccepted,
+      onInboundLinkClosed: handleDaemonInboundLinkClosed,
+      onPeerPresence: handleDaemonPeerPresence,
+      onRemotePush: handleDaemonRemotePush,
+      onRemoteLinkClose: handleDaemonRemoteLinkClose,
       onRemoteDesktopChanged: syncControlledOverlay,
       onEdgeStateChanged: updateRemoteDaemonEdgeState,
       onDelegationChanged: setDeviceLinkDelegatedToDaemon,

@@ -15,8 +15,9 @@
 
 - **生产网络边缘（方案 B-精简）**：CLI `start` 已挂载 `RemoteDaemonEdgeManager`，不接收账号 `refreshToken`。Agent-Net V2 与自建中转使用可撤销设备凭据；旧官方 V1 只用内存里的短效访问令牌。Desktop 与 `cindy-host` 已接入独占移交，测试覆盖主程序断开时守护进程继续响应远桌心跳。
 - **加密策略随接管保留**：Desktop 的官方和自建中转使用同一个「仅使用加密连接」判定。要求加密时，有效 Agent-Net 身份只下发加密配置；缺失或过期时撤销已有守护进程连接，不退到旧版中转。配置下发前重验账号与中转选择；不改变中转协议。Host 的现有官方中转策略不变。
+- **双通道兼容（Agent-Net + 旧版中转）**：允许旧版兼容（`fallbackToRelayWs !== false`）时，`DeviceLinkEdge` 复用 `@cindy/device-link` 的 `RoutedDeviceLinkClient`，并行维护 Agent-Net 主连接与旧版 WebSocket 兼容连接：未接入 Agent-Net 的对端经兼容通道正常建链、调用与收推，已声明 `agent-net-node-v2` 的对端在旧版通道上被拒绝执行业务调用（`Encrypted transport required`）。仅加密策略下不打开旧版 WebSocket 连接。
 - **自建中转回退认证**：允许旧版回退时，只有具备设备签名身份的自建 WebSocket 回退才会启动，并沿用设备证书验签。Agent-Net 连线不使用这套帧签名；回退签名身份与凭据不随 Agent-Net 配置落盘。
-- **接管待验收**：同一设备只能有一个连接所有者；该所有者须同时支持主动控制和被控业务订阅。守护进程对接纳的链路负责，应用只在当前链路代次上处理业务和发送推送；取消、断链、撤销或所有者移交后，旧请求与推送不得越过边界。目前 Desktop 出站仍依赖被停掉的内嵌客户端，被控订阅也未接通守护进程的链路上下文；相应的业务能力仍须在路由验收后按实际可用性协商。
+- **接管双向路由与能力协商**：同一设备只能有一个连接所有者；守护进程接管边缘连接后，Desktop 的出站控制（`openRemoteLink` / `remoteInvoke` / `remoteSubscribe` / `remoteUnsubscribe` / `closeRemoteLink`）与对端 `presence` / `push` / `link-close` 经本地认证桥双向透传；Desktop 与 `cindy-host` 的被控订阅通过共享 `dispatch` 的守护进程入站桥绑定 `(connectionEpoch, linkGeneration)` 代次并带守卫发送推送，过期、断链、撤销或所有者移交后旧请求与旧推送均被拦截。守护进程 `link-accept` 的 `capabilities` 按当前已附着上游在 `hello` 中声明的实际能力动态协商；上游非升级断连或切换为能力更窄的上游时，守护进程以 `transport-timeout` 重置受影响的非远桌入站链路以重新协商，同时不打断活跃远程桌面租约。
 - **上游替换不交还连接**：守护进程替换 Desktop／Host 本地桥时保留自己的网络连接；被替换的应用清掉旧桥和连接状态，内嵌连接继续停止，不主动抢回桥。正常关闭仍走原有退出或重连路径。
 - **Host 重附**：守护进程正常关闭时，Host 与 Desktop 共用有限的本机桥连接等待。Host 等待新实例期间不恢复内嵌连接；重附后发送当时的完整授权和新生成的边缘配置。等待用尽才回到原有内嵌模式。被替换、退出或账号边界变更不继承这次重附。
 - **共享 Desktop 授权**：当前桥接实例复用现有 5 秒设置检查，读取同一用户目录内的远控开关、远桌开关和撤销名单；设置变化才经现有桥同步，关闭或撤销由守护进程执行。当前实例本地修改后也走同一入口；重新附着时重新同步完整授权。待命实例不发桥消息，不新增网络端点或轮询定时器。
@@ -30,12 +31,12 @@
 - **本机知情与断开**：Desktop 连上桥时从欢迎消息读取当前会话，后续以守护进程推送为准；会话结束或桥断开时不再展示该会话提示。独立模式复用既有浮层显示观看／控制，但只作提示：独立输入助手不经过 Desktop 原有的浮层输入隔离，不能借这层开放断开确认或设备撤销。在本机设置页复用既有状态读取显示会话和断开按钮，不新增轮询。停止 IPC 只向认证回环桥提交观察到的租约，守护进程只停止仍匹配的会话，并阻止其自动恢复；不会停止已替换的会话或撤销设备。旧守护进程不认识该端点时，不回退到无条件停止。
 - **冷启动授权**：环境变量或凭据存储只提供连接身份，不能授予远程权限。守护进程冷启动默认拒绝，须先从已认证的本地桥收到两个开关和撤销列表的完整快照，再接纳边缘配置；单独同步某个开关不能开放连接。同一守护进程在 Desktop／Host 升级断桥时保留已接纳的授权，既有会话继续受原租约和撤销限制。
 - **官方 Agent-Net 证书续期**：已登录并附着的 Desktop／Host 在现有账号刷新时为原设备身份续证，经已认证的本机桥发送新证书；不把刷新令牌交给守护进程。守护进程只在身份、中转和回退方式不变时原位换签，后续重拨使用新证书；已建立的直连无需重建。没有已认证上游时，守护进程不能自行续证。
-- **重启待验收**：常规桥接下发的 Agent-Net／自建中转凭据还未接入生产 CLI 的受保护存储；主程序不在时，守护进程重启或自升级不会自动上线。恢复须同时具备有效、未撤销的设备凭据和最新授权；V1 令牌永不落盘。
+- **重启待验收（本 PR 明确边界）**：常规桥接下发的 Agent-Net／自建中转凭据尚未接入生产 CLI 的受保护存储；主程序不在时，守护进程独立重启或自升级不会冷启动自动上线（Cindy Desktop／Host 自身升级期间守护进程保持常驻，不中断远桌）。跨平台无弹窗系统钥匙串与冷启动授权持久化留待封闭签名运行时阶段实施；`RevocableEdgeCredentialStore` 抽象与测试已就绪，V1 令牌永不落盘。
 - **三端真实桌面采集与输入**：
   - **macOS**：`cindy-macos-h264-capture`（ScreenCaptureKit + VideoToolbox 硬件 H.264、静止帧跳编、独立光标缓存、解锁延迟）+ `cindy-macos-desktop-input`（逻辑屏幕点坐标）。
   - **Windows**：`cindy-remote-media.exe` 内置 PerMonitorV2 `EnumDisplayMonitors` 物理显示器边界探测（支持负原点多屏）、GDI 实时抓帧 + 静止帧哈希跳过 + 光标合成 PNG 缓存 + OpenH264 WebRTC 推流与 `--snapshot` 快照，配合 `cindy-windows-desktop-input.exe`（物理虚拟屏坐标）。
   - **Linux**：支持 X11（`xrandr` 多屏/无头 Xvfb 回退 + `cindy-linux-desktop-capture`）、GNOME Wayland（`cindy-linux-gnome-capture` PipeWire）与 Hyprland（`hyprctl` 旋转/缩放逻辑坐标 + `cindy-linux-desktop-capture`），通过外部帧泵送接入 `cindy-remote-media`（静止帧去重、独立光标更新、`viewerHidden` 暂停/恢复关键帧），配合 `cindy-linux-desktop-input` 归一化 `[0, 1]` 坐标。
-- **剩余正式发行边界**：macOS 内测包包含输入助手，但其调用者校验不信任当前守护进程（外部 Node）。独立键鼠控制和自动解锁都要等封闭签名运行时与公证后再随正式发版启用，不提前放宽受信任调用方或持久化长期账号凭据。
+- **剩余正式发行边界（本 PR 明确边界）**：macOS 内测包包含输入助手，但其 `DesktopNativeCaller.swift` 调用者校验不信任当前守护进程（外部 Node），因此生产 CLI `start` 在本默认关闭的 opt-in PR 中刻意不注入 `NativeRemoteCredentialProvider`。独立键鼠控制与跨平台自动解锁均待封闭签名运行时（SEA／签名内嵌运行时）与公证后随正式发版启用，不提前放宽受信任调用方或持久化长期账号凭据。
 
 ## 目标架构拓扑
 

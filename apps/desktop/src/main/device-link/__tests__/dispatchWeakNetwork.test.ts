@@ -85,7 +85,12 @@ vi.mock('../sharedTaskDispatch.js', async (original) => ({
 
 import {
   __testing,
+  attachDaemonInboundBridge,
   dispatchDaemonBusinessInvoke,
+  noteDaemonEdgeOffline,
+  noteDaemonInboundLinkAccepted,
+  noteDaemonInboundLinkClosed,
+  pushToTopicSubscribers,
   setRemoteDesktopDelegatedCheck,
   clearControllerDisplayNames,
   getControllerDisplayName,
@@ -2334,5 +2339,89 @@ describe('[7] 账号级状态快照不占满卡住对端的可靠窗口', () => 
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('routes inbound subscriptions and guarded pushes through the attached daemon bridge without an embedded client (#15119)', async () => {
+    const sendPush = vi.fn();
+    let online = true;
+    let epoch = 3;
+    const generations = new Map<string, number>();
+
+    attachDaemonInboundBridge({
+      isOnline: () => online,
+      getConnectionEpoch: () => epoch,
+      getPeerLinkGeneration: (peer) => generations.get(peer) ?? 0,
+      sendPush,
+    });
+
+    // Without an accepted daemon inbound link, subscribe fails closed with NOT_CONNECTED.
+    await expect(
+      dispatchDaemonBusinessInvoke('iphone-daemon', DL_SUBSCRIBE_CHANNEL, [
+        { topics: ['sessions'], controllerName: 'Dash iPhone' },
+      ]),
+    ).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+
+    // Accept inbound link on daemon edge (epoch=3, generation=7) and subscribe.
+    generations.set('iphone-daemon', 7);
+    noteDaemonInboundLinkAccepted({
+      srcDeviceId: 'iphone-daemon',
+      connectionEpoch: 3,
+      linkGeneration: 7,
+      controllerName: 'Dash iPhone',
+      capabilities: [CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1],
+    });
+
+    await expect(
+      dispatchDaemonBusinessInvoke('iphone-daemon', DL_SUBSCRIBE_CHANNEL, [
+        { topics: ['sessions', 'session:sess-42'], controllerName: 'Dash iPhone' },
+      ]),
+    ).resolves.toEqual({ ok: true });
+
+    // Topic push routes through daemon bridge with the exact (epoch, generation) guard!
+    pushToTopicSubscribers('maker:schedule:event', { type: 'changed', scheduleId: 'sched-42' });
+    expect(sendPush).toHaveBeenCalledWith(
+      'iphone-daemon',
+      'maker:schedule:event',
+      { type: 'changed', scheduleId: 'sched-42' },
+      { connectionEpoch: 3, linkGeneration: 7 },
+    );
+
+    // Stale generation close must NOT drop the live generation-7 subscription.
+    sendPush.mockClear();
+    noteDaemonInboundLinkClosed('iphone-daemon', 3, 6);
+    pushToTopicSubscribers('maker:schedule:event', { type: 'changed', scheduleId: 'sched-43' });
+    expect(sendPush).toHaveBeenCalledTimes(1);
+
+    // Matching close tears down controller state and blocks subsequent subscribes/pushes.
+    sendPush.mockClear();
+    generations.delete('iphone-daemon');
+    noteDaemonInboundLinkClosed('iphone-daemon', 3, 7);
+    pushToTopicSubscribers('maker:schedule:event', { type: 'changed', scheduleId: 'sched-44' });
+    expect(sendPush).not.toHaveBeenCalled();
+    await expect(
+      dispatchDaemonBusinessInvoke('iphone-daemon', DL_SUBSCRIBE_CHANNEL, [
+        { topics: ['sessions'], controllerName: 'Dash iPhone' },
+      ]),
+    ).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+
+    // Re-accept generation 8, then daemon edge offline + bridge detach clean up completely.
+    generations.set('iphone-daemon', 8);
+    noteDaemonInboundLinkAccepted({
+      srcDeviceId: 'iphone-daemon',
+      connectionEpoch: 3,
+      linkGeneration: 8,
+      controllerName: 'Dash iPhone',
+      capabilities: [CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1],
+    });
+    await dispatchDaemonBusinessInvoke('iphone-daemon', DL_SUBSCRIBE_CHANNEL, [
+      { topics: ['sessions'], controllerName: 'Dash iPhone' },
+    ]);
+    online = false;
+    noteDaemonEdgeOffline();
+    pushToTopicSubscribers('maker:schedule:event', { type: 'changed', scheduleId: 'sched-45' });
+    expect(sendPush).not.toHaveBeenCalled();
+
+    epoch = 4;
+    attachDaemonInboundBridge(null);
   });
 });

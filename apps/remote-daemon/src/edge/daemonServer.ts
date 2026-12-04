@@ -5,8 +5,9 @@ import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
 import {
-  REMOTE_DESKTOP_CHANNEL, REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS, REMOTE_INVOKE_ALLOWLIST,
-  resolveRemoteInvokeTimeoutMs, type DesktopVideoIceConfig,
+  DeviceLinkError, REMOTE_DESKTOP_CHANNEL, REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS, REMOTE_INVOKE_ALLOWLIST,
+  resolveRemoteInvokeTimeoutMs, type DesktopVideoIceConfig, type DeviceLinkErrorCode, type LinkClosePayload,
+  type PresenceSnapshot,
 } from '@cindy/device-link';
 import {
   isSupportedBridgeProtocol,
@@ -16,6 +17,7 @@ import {
   REMOTE_DAEMON_UPSTREAM_SUPERSEDED,
   REMOTE_DAEMON_VERSION,
   type DaemonEndpointRecord,
+  type DaemonInboundLinkSnapshot,
   type DaemonStatusSnapshot,
   type DaemonToUpstreamMessage,
   type DeviceLinkTransportMode,
@@ -67,6 +69,20 @@ interface AttachedUpstream {
   pid: number;
   protocolVersion: number;
   desktopVideoIce: boolean;
+  capabilities: string[];
+}
+
+function sanitizeUpstreamCapabilities(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (!trimmed || trimmed.length > 128 || out.includes(trimmed)) continue;
+    out.push(trimmed);
+    if (out.length >= 32) break;
+  }
+  return out;
 }
 
 interface PendingUpstreamInvoke {
@@ -261,6 +277,48 @@ export class RemoteDaemonServer {
 
   private emitEdgeState(): void {
     this.sendToUpstream({ type: 'edge-state-changed', edge: this.getEdgeState() });
+  }
+
+  getUpstreamCapabilities(): string[] {
+    if (!this.upstream || this.upstreamUpgrading || this.upstream.ws.readyState !== this.upstream.ws.OPEN) {
+      return [];
+    }
+    return [...this.upstream.capabilities];
+  }
+
+  emitInboundLinkAccepted(link: DaemonInboundLinkSnapshot): void {
+    this.sendToUpstream({ type: 'inbound-link-accepted', link });
+  }
+
+  emitInboundLinkClosed(
+    srcDeviceId: string,
+    connectionEpoch: number,
+    linkGeneration: number,
+    reason: string,
+  ): void {
+    this.sendToUpstream({
+      type: 'inbound-link-closed',
+      srcDeviceId,
+      connectionEpoch,
+      linkGeneration,
+      reason,
+    });
+  }
+
+  emitPeerPresence(snapshot: PresenceSnapshot): void {
+    this.sendToUpstream({ type: 'peer-presence', snapshot });
+  }
+
+  emitRemotePush(srcDeviceId: string, channel: string, payload: unknown): void {
+    this.sendToUpstream({ type: 'remote-push', srcDeviceId, channel, payload });
+  }
+
+  emitRemoteLinkClose(srcDeviceId: string, reason?: LinkClosePayload['reason']): void {
+    this.sendToUpstream({
+      type: 'remote-link-close',
+      srcDeviceId,
+      ...(reason ? { reason } : {}),
+    });
   }
 
   setDeviceLinkState(
@@ -736,6 +794,7 @@ export class RemoteDaemonServer {
           this.rejectPendingUpstreamInvokes('CINDY_UPSTREAM_SUPERSEDED');
           this.upstream.ws.close(4001, REMOTE_DAEMON_UPSTREAM_SUPERSEDED);
         }
+        const capabilities = sanitizeUpstreamCapabilities(msg.capabilities);
         this.upstream = {
           ws,
           kind: msg.kind,
@@ -743,10 +802,13 @@ export class RemoteDaemonServer {
           pid: msg.pid,
           protocolVersion: msg.protocolVersion,
           desktopVideoIce: msg.desktopVideoIce === true,
+          capabilities,
         };
         this.upstreamUpgrading = false;
         this.upstreamDetachedAt = null;
         attached = true;
+        this.edgeManager?.reconcileUpstreamCapabilities(capabilities);
+        const edge = this.edgeManager?.edge;
         this.sendToUpstream({
           type: 'welcome',
           protocolVersion: REMOTE_DAEMON_BRIDGE_PROTOCOL_VERSION,
@@ -754,6 +816,13 @@ export class RemoteDaemonServer {
           instanceId: this.instanceId,
           activeRemoteDesktop: this.remoteDesktop.getActiveSummary(),
           upgrade: this.upgradeController.getSnapshot(),
+          ...(edge
+            ? {
+                connectionEpoch: edge.getConnectionEpoch(),
+                inboundLinks: edge.getInboundLinks(),
+                presenceSnapshots: edge.getPresenceSnapshots(),
+              }
+            : {}),
         });
         this.emitEdgeState();
         return;
@@ -805,11 +874,93 @@ export class RemoteDaemonServer {
       }
 
       if (msg.type === 'push') {
+        const guard =
+          typeof msg.connectionEpoch === 'number' &&
+          Number.isInteger(msg.connectionEpoch) &&
+          typeof msg.linkGeneration === 'number' &&
+          Number.isInteger(msg.linkGeneration)
+            ? { connectionEpoch: msg.connectionEpoch, linkGeneration: msg.linkGeneration }
+            : undefined;
         if (this.onPushToRemote) {
           this.onPushToRemote(msg.targetDeviceId, msg.channel, msg.payload);
         } else {
-          this.edgeManager?.sendPush(msg.targetDeviceId, msg.channel, msg.payload);
+          this.edgeManager?.sendPush(msg.targetDeviceId, msg.channel, msg.payload, guard);
         }
+        return;
+      }
+
+      if (msg.type === 'outbound-open-link') {
+        const callerWs = ws;
+        const edge = this.edgeManager?.edge;
+        const sendReply = (reply: Extract<DaemonToUpstreamMessage, { type: 'outbound-open-link-result' }>) => {
+          if (this.upstream?.ws === callerWs && callerWs.readyState === callerWs.OPEN) {
+            callerWs.send(JSON.stringify(reply));
+          }
+        };
+        if (!edge) {
+          sendReply({
+            type: 'outbound-open-link-result',
+            id: msg.id,
+            ok: false,
+            errorCode: 'NOT_CONNECTED',
+            error: 'Remote daemon edge is not connected',
+          });
+          return;
+        }
+        void edge
+          .openOutboundLink(msg.targetDeviceId, msg.payload, msg.timeoutMs)
+          .then((result) => {
+            sendReply({ type: 'outbound-open-link-result', id: msg.id, ok: true, result });
+          })
+          .catch((err) => {
+            sendReply({
+              type: 'outbound-open-link-result',
+              id: msg.id,
+              ok: false,
+              ...(err instanceof DeviceLinkError ? { errorCode: err.code } : {}),
+              error: err instanceof Error ? err.message : String(err),
+            });
+          });
+        return;
+      }
+
+      if (msg.type === 'outbound-invoke') {
+        const callerWs = ws;
+        const edge = this.edgeManager?.edge;
+        const sendReply = (reply: Extract<DaemonToUpstreamMessage, { type: 'outbound-invoke-result' }>) => {
+          if (this.upstream?.ws === callerWs && callerWs.readyState === callerWs.OPEN) {
+            callerWs.send(JSON.stringify(reply));
+          }
+        };
+        if (!edge) {
+          sendReply({
+            type: 'outbound-invoke-result',
+            id: msg.id,
+            ok: false,
+            errorCode: 'NOT_CONNECTED',
+            error: 'Remote daemon edge is not connected',
+          });
+          return;
+        }
+        void edge
+          .invokeOutbound(msg.targetDeviceId, msg.payload, msg.timeoutMs)
+          .then((result) => {
+            sendReply({ type: 'outbound-invoke-result', id: msg.id, ok: true, result });
+          })
+          .catch((err) => {
+            sendReply({
+              type: 'outbound-invoke-result',
+              id: msg.id,
+              ok: false,
+              ...(err instanceof DeviceLinkError ? { errorCode: err.code } : {}),
+              error: err instanceof Error ? err.message : String(err),
+            });
+          });
+        return;
+      }
+
+      if (msg.type === 'outbound-close-link') {
+        this.edgeManager?.edge?.closeOutboundLink(msg.targetDeviceId, msg.reason);
         return;
       }
 
@@ -817,7 +968,16 @@ export class RemoteDaemonServer {
         const waiter = this.finishUpstreamInvoke(msg.id);
         if (!waiter) return;
         if (msg.ok) waiter.resolve(msg.result);
-        else waiter.reject(new Error(msg.error || 'UPSTREAM_INVOKE_FAILED'));
+        else if (typeof msg.errorCode === 'string' && msg.errorCode) {
+          waiter.reject(
+            new DeviceLinkError(
+              msg.errorCode as DeviceLinkErrorCode,
+              msg.error || 'UPSTREAM_INVOKE_FAILED',
+            ),
+          );
+        } else {
+          waiter.reject(new Error(msg.error || 'UPSTREAM_INVOKE_FAILED'));
+        }
       }
     });
 
@@ -829,6 +989,9 @@ export class RemoteDaemonServer {
           ? 'CINDY_APP_UPGRADING'
           : 'CINDY_UPSTREAM_DISCONNECTED';
         this.rejectPendingUpstreamInvokes(reason);
+        if (!this.upstreamUpgrading) {
+          this.edgeManager?.reconcileUpstreamCapabilities([]);
+        }
         // CRITICAL INVARIANT: Do NOT stop active remote desktop sessions when
         // Cindy Desktop / cindy-host disconnects or upgrades!
       }

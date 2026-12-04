@@ -11,6 +11,14 @@ import {
   isSafeVersionString,
   resolveRemoteDaemonRoot,
 } from '../../../../remote-daemon/src/paths.js';
+import {
+  DeviceLinkError,
+  type InvokePayload,
+  type InvokeResultPayload,
+  type LinkAcceptPayload,
+  type LinkClosePayload,
+  type LinkOpenPayload,
+} from '@cindy/device-link';
 import type {
   ActiveRemoteDesktopSummary,
   RemoteDaemonEdgeConfig,
@@ -218,8 +226,14 @@ export async function resolveBundledRemoteDaemonRelease(options: {
 
 interface DesktopBridgeOptions {
   rootDir?: string;
+  capabilities?: string[];
   onInvoke: (srcDeviceId: string, channel: string, args: unknown[]) => Promise<unknown>;
   loadDesktopVideoIce?: RemoteDaemonBridgeClientOptions['loadDesktopVideoIce'];
+  onInboundLinkAccepted?: RemoteDaemonBridgeClientOptions['onInboundLinkAccepted'];
+  onInboundLinkClosed?: RemoteDaemonBridgeClientOptions['onInboundLinkClosed'];
+  onPeerPresence?: RemoteDaemonBridgeClientOptions['onPeerPresence'];
+  onRemotePush?: RemoteDaemonBridgeClientOptions['onRemotePush'];
+  onRemoteLinkClose?: RemoteDaemonBridgeClientOptions['onRemoteLinkClose'];
   onRemoteDesktopChanged?: (active: ActiveRemoteDesktopSummary | null) => void;
   onUpgradeStateChanged?: (upgrade: UpgradeStateSnapshot) => void;
   onEdgeStateChanged?: (edge: RemoteDaemonEdgeState | null) => void;
@@ -265,6 +279,7 @@ async function connectDesktopBridge(
     rootDir,
     kind: 'desktop',
     appVersion: app.getVersion(),
+    capabilities: options.capabilities,
     onInvoke: options.onInvoke,
     loadDesktopVideoIce: loadIce && (async (peerDeviceId) => {
       const owner = activeOwnerScopeKey();
@@ -273,6 +288,21 @@ async function connectDesktopBridge(
       return activeClient === client && owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending()
         ? ice : { kind: 'stun' };
     }),
+    onInboundLinkAccepted: (link) => {
+      if (activeClient === client) options.onInboundLinkAccepted?.(link);
+    },
+    onInboundLinkClosed: (event) => {
+      if (activeClient === client) options.onInboundLinkClosed?.(event);
+    },
+    onPeerPresence: (snapshot) => {
+      if (activeClient === client) options.onPeerPresence?.(snapshot);
+    },
+    onRemotePush: (event) => {
+      if (activeClient === client) options.onRemotePush?.(event);
+    },
+    onRemoteLinkClose: (event) => {
+      if (activeClient === client) options.onRemoteLinkClose?.(event);
+    },
     onRemoteDesktopChanged: (active) => {
       if (activeClient === client) options.onRemoteDesktopChanged?.(active);
     },
@@ -504,9 +534,41 @@ export function sendPushViaRemoteDaemon(
   targetDeviceId: string,
   channel: string,
   payload: unknown,
+  guard?: { connectionEpoch: number; linkGeneration: number },
 ): boolean {
   if (!activeClient || !activeClient.isConnected) return false;
-  activeClient.sendPush(targetDeviceId, channel, payload);
+  activeClient.sendPush(targetDeviceId, channel, payload, guard);
+  return true;
+}
+
+export function openOutboundLinkViaRemoteDaemon(
+  targetDeviceId: string,
+  payload: LinkOpenPayload,
+  timeoutMs?: number,
+): Promise<LinkAcceptPayload> {
+  if (!activeClient || !activeClient.isConnected) {
+    return Promise.reject(new DeviceLinkError('NOT_CONNECTED', 'Remote daemon bridge is not connected'));
+  }
+  return activeClient.openOutboundLink(targetDeviceId, payload, timeoutMs);
+}
+
+export function invokeOutboundViaRemoteDaemon(
+  targetDeviceId: string,
+  payload: InvokePayload,
+  timeoutMs?: number,
+): Promise<InvokeResultPayload> {
+  if (!activeClient || !activeClient.isConnected) {
+    return Promise.reject(new DeviceLinkError('NOT_CONNECTED', 'Remote daemon bridge is not connected'));
+  }
+  return activeClient.invokeOutbound(targetDeviceId, payload, timeoutMs);
+}
+
+export function closeOutboundLinkViaRemoteDaemon(
+  targetDeviceId: string,
+  reason: LinkClosePayload['reason'],
+): boolean {
+  if (!activeClient || !activeClient.isConnected) return false;
+  activeClient.closeOutboundLink(targetDeviceId, reason);
   return true;
 }
 

@@ -19,8 +19,11 @@ export function isHostRemoteDaemonOptIn(): boolean {
 export interface HostRemoteDaemonBridgeOptions {
   rootDir?: string;
   hostVersion: string;
+  capabilities?: string[];
   onInvoke: (srcDeviceId: string, channel: string, args: unknown[]) => Promise<unknown>;
   loadDesktopVideoIce?: ConstructorParameters<typeof RemoteDaemonBridgeClient>[0]['loadDesktopVideoIce'];
+  onInboundLinkAccepted?: ConstructorParameters<typeof RemoteDaemonBridgeClient>[0]['onInboundLinkAccepted'];
+  onInboundLinkClosed?: ConstructorParameters<typeof RemoteDaemonBridgeClient>[0]['onInboundLinkClosed'];
   onRemoteDesktopChanged?: (active: ActiveRemoteDesktopSummary | null) => void;
   onUpgradeStateChanged?: (upgrade: UpgradeStateSnapshot) => void;
   onEdgeStateChanged?: (edge: RemoteDaemonEdgeState) => void;
@@ -37,7 +40,12 @@ export interface AttachedHostRemoteDaemonBridge {
   configureEdge(config: RemoteDaemonEdgeConfig): Promise<RemoteDaemonEdgeState>;
   revokeEdge(reason: RemoteDaemonEdgeRevokeReason): void;
   revokeEdgeAndWait(reason: RemoteDaemonEdgeRevokeReason): Promise<void>;
-  sendPush(targetDeviceId: string, channel: string, payload: unknown): void;
+  sendPush(
+    targetDeviceId: string,
+    channel: string,
+    payload: unknown,
+    guard?: { connectionEpoch: number; linkGeneration: number },
+  ): void;
   notifyNetworkChanged(): void;
   prepareForHostUpgrade(targetVersion: string): void;
   dispose(): void;
@@ -67,8 +75,11 @@ async function connectHostBridge(options: HostRemoteDaemonBridgeOptions): Promis
     rootDir,
     kind: 'host',
     appVersion: options.hostVersion,
+    capabilities: options.capabilities,
     onInvoke: options.onInvoke,
     loadDesktopVideoIce: options.loadDesktopVideoIce,
+    onInboundLinkAccepted: options.onInboundLinkAccepted,
+    onInboundLinkClosed: options.onInboundLinkClosed,
     onRemoteDesktopChanged: options.onRemoteDesktopChanged,
     onUpgradeStateChanged: options.onUpgradeStateChanged,
     onEdgeStateChanged: options.onEdgeStateChanged,
@@ -88,8 +99,8 @@ async function connectHostBridge(options: HostRemoteDaemonBridgeOptions): Promis
     configureEdge: (config) => client.configureEdge(config),
     revokeEdge: (reason) => client.revokeEdge(reason),
     revokeEdgeAndWait: (reason) => client.revokeEdgeAndWait(reason),
-    sendPush: (targetDeviceId, channel, payload) =>
-      client.sendPush(targetDeviceId, channel, payload),
+    sendPush: (targetDeviceId, channel, payload, guard) =>
+      client.sendPush(targetDeviceId, channel, payload, guard),
     notifyNetworkChanged: () => client.notifyNetworkChanged(),
     prepareForHostUpgrade: (targetVersion) => client.prepareForAppUpgrade(targetVersion),
     dispose: () => client.disconnect(),

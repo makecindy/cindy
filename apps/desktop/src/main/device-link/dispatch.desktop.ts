@@ -55,6 +55,11 @@ export function setUsageWidgetSnapshotReader(reader: typeof readUsageWidgetSnaps
 
 export const {
   dispatchDaemonBusinessInvoke,
+  attachDaemonInboundBridge,
+  noteDaemonInboundLinkAccepted,
+  noteDaemonInboundLinkClosed,
+  noteDaemonEdgeOffline,
+  sameAccountCapabilities,
   setRemoteDesktopDelegatedCheck,
   setHistoryToolNameReader,
   setRemoteWorkingDirGuard,

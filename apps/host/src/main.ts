@@ -723,8 +723,19 @@ async function maybeAttachHostRemoteDaemon(restartingBridge: AttachedHostRemoteD
   let attached: AttachedHostRemoteDaemonBridge | null = null;
   attached = await attachHostToRemoteDaemon({
     hostVersion: layout.version,
+    capabilities: activeDeviceLink.sameAccountCapabilities(),
     ...(restartingBridge ? { restart: { previousInstanceId: restartingBridge.instanceId, isCurrent } } : {}),
     onInvoke: (src, channel, args) => activeDeviceLink.dispatchDaemonBusinessInvoke(src, channel, args),
+    onInboundLinkAccepted: (link) => {
+      if (attached && remoteDaemonBridge === attached && deviceLink === activeDeviceLink) {
+        activeDeviceLink.handleDaemonInboundLinkAccepted(link);
+      }
+    },
+    onInboundLinkClosed: (event) => {
+      if (attached && remoteDaemonBridge === attached && deviceLink === activeDeviceLink) {
+        activeDeviceLink.handleDaemonInboundLinkClosed(event);
+      }
+    },
     loadDesktopVideoIce: async (peerDeviceId) => {
       const owner = activeOwner;
       const realm = (account.realm ?? resolveHostRegion()) as 'cn' | 'global';
@@ -751,7 +762,7 @@ async function maybeAttachHostRemoteDaemon(restartingBridge: AttachedHostRemoteD
         void maybeAttachHostRemoteDaemon(attached);
       } else {
         remoteDaemonBridge = null;
-        activeDeviceLink.setDelegatedToDaemon(reason === REMOTE_DAEMON_UPSTREAM_SUPERSEDED, null);
+        activeDeviceLink.setDelegatedToDaemon(reason === REMOTE_DAEMON_UPSTREAM_SUPERSEDED, null, null);
       }
     },
   });
@@ -762,7 +773,7 @@ async function maybeAttachHostRemoteDaemon(restartingBridge: AttachedHostRemoteD
   if (!attached) {
     if (restartingBridge) {
       remoteDaemonBridge = null;
-      activeDeviceLink.setDelegatedToDaemon(false, null);
+      activeDeviceLink.setDelegatedToDaemon(false, null, null);
     }
     return;
   }
@@ -770,7 +781,22 @@ async function maybeAttachHostRemoteDaemon(restartingBridge: AttachedHostRemoteD
   const currentBridge = attached;
   const edge = attached.client.currentEdgeState;
   if (edge) activeDeviceLink.setDaemonEdgeStatus({ connected: edge.connected, issue: edge.issue });
-  activeDeviceLink.setDelegatedToDaemon(true, (patch) => currentBridge.syncSettings(patch));
+  activeDeviceLink.setDelegatedToDaemon(
+    true,
+    (patch) => currentBridge.syncSettings(patch),
+    {
+      isOnline: () =>
+        remoteDaemonBridge === currentBridge &&
+        currentBridge.client.isConnected &&
+        currentBridge.client.currentEdgeState?.connected === true,
+      getConnectionEpoch: () => currentBridge.client.currentConnectionEpoch,
+      getPeerLinkGeneration: (peer) => currentBridge.client.getInboundLinkGeneration(peer),
+      sendPush: (dst, channel, payload, guard) => currentBridge.sendPush(dst, channel, payload, guard),
+    },
+  );
+  for (const link of currentBridge.client.currentInboundLinks) {
+    activeDeviceLink.handleDaemonInboundLinkAccepted(link);
+  }
   await syncHostRemoteDaemonEdgeConfig();
 }
 let telegram: Awaited<ReturnType<typeof createHostTelegramRuntime>> | null = null;

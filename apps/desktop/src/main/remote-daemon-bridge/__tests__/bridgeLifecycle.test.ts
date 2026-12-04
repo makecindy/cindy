@@ -500,4 +500,241 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
       await new Promise<void>((resolve) => wss.close(() => resolve()));
     }
   });
+
+  it('forwards outbound control, inbound link snapshots, and guarded pushes via the active Desktop bridge and fails closed when superseded (#15119)', async () => {
+    const mod = await import('../index.desktop.js');
+    const { RemoteDaemonEdgeManager } = await import(
+      '../../../../../remote-daemon/src/edge/edgeManager.js'
+    );
+    const { WebSocketServer } = await import('ws');
+    const {
+      DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
+      DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
+      MACHINE_STATUS_CHANNEL,
+      PROTOCOL_VERSION,
+    } = await import('@cindy/device-link');
+
+    const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    await new Promise<void>((resolve) => wss.once('listening', () => resolve()));
+    const addr = wss.address();
+    if (!addr || typeof addr === 'string') throw new Error('relay bind failed');
+
+    let relaySock: import('ws').WebSocket | null = null;
+    const relayedFrames: Array<Record<string, unknown>> = [];
+    wss.on('connection', (sock) => {
+      relaySock = sock;
+      sock.on('message', (raw) => {
+        const env = JSON.parse(raw.toString('utf8')) as Record<string, unknown>;
+        relayedFrames.push(env);
+        if (env.kind === 'hello') {
+          sock.send(
+            JSON.stringify({
+              v: PROTOCOL_VERSION,
+              kind: 'hello-ack',
+              payload: {
+                serverProtocolVersion: PROTOCOL_VERSION,
+                deviceId: 'desktop-delegated-2',
+                userId: 'user-dash',
+                serverTime: Date.now(),
+              },
+            }),
+          );
+          return;
+        }
+        if (env.kind === 'link-open' && env.dst === 'remote-peer' && env.id) {
+          sock.send(
+            JSON.stringify({
+              v: PROTOCOL_VERSION,
+              kind: 'link-accept',
+              id: env.id,
+              src: 'remote-peer',
+              dst: 'desktop-delegated-2',
+              payload: {
+                appVersion: '2.1.0',
+                allowlistHash: 'hash-1',
+                capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
+              },
+            }),
+          );
+          return;
+        }
+        if (env.kind === 'invoke' && env.dst === 'remote-peer' && env.id) {
+          sock.send(
+            JSON.stringify({
+              v: PROTOCOL_VERSION,
+              kind: 'invoke-result',
+              id: env.id,
+              src: 'remote-peer',
+              dst: 'desktop-delegated-2',
+              payload: { ok: true, result: { host: 'remote-peer' } },
+            }),
+          );
+        }
+      });
+    });
+
+    const rootDir = path.join(tmpRoot, 'daemon-bidirectional');
+    daemon = new RemoteDaemonServer({
+      rootDir,
+      version: '0.1.0',
+      adapter: { platform: process.platform, listDisplays: async () => [], canControl: async () => true },
+    });
+    const edgeManager = new RemoteDaemonEdgeManager({ daemon });
+    daemon.attachEdgeManager(edgeManager);
+    await daemon.start();
+
+    const acceptedLinks: Array<{ srcDeviceId: string; connectionEpoch: number; linkGeneration: number }> = [];
+    const closedLinks: Array<{ srcDeviceId: string; reason: string }> = [];
+    const presences: Array<{ deviceId: string; online: boolean }> = [];
+    const remotePushes: Array<{ srcDeviceId: string; channel: string; payload: unknown }> = [];
+    const remoteCloses: Array<{ srcDeviceId: string; reason?: string }> = [];
+    let replacement: RemoteDaemonBridgeClient | null = null;
+
+    try {
+      const attached = await mod.attachToIndependentRemoteDaemon({
+        rootDir,
+        capabilities: [DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
+        onInvoke: async () => ({ ok: true }),
+        getSettings: () => ({ remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] }),
+        getEdgeConfig: async () => ({
+          mode: 'delegated-relay',
+          deviceName: 'Dash-Mac',
+          wsUrl: `ws://127.0.0.1:${addr.port}`,
+          accessToken: 'short-jwt-bidir',
+          expiresAt: Date.now() + 60_000,
+        }),
+        onInboundLinkAccepted: (link) => acceptedLinks.push(link),
+        onInboundLinkClosed: (ev) => closedLinks.push(ev),
+        onPeerPresence: (snap) => presences.push({ deviceId: snap.deviceId, online: snap.online }),
+        onRemotePush: (ev) => remotePushes.push(ev),
+        onRemoteLinkClose: (ev) => remoteCloses.push(ev),
+      });
+      expect(attached).toBe(true);
+      await vi.waitFor(() => expect(mod.getRemoteDaemonEdgeState()?.connected).toBe(true));
+
+      // Outbound open -> invoke -> close via Desktop bridge helpers.
+      const openRes = await mod.openOutboundLinkViaRemoteDaemon('remote-peer', {
+        controllerName: 'Dash-Mac',
+        protocolVersion: PROTOCOL_VERSION,
+        appVersion: '2.1.0',
+        capabilities: [],
+      });
+      expect(openRes.capabilities).toEqual([DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1]);
+
+      const invRes = await mod.invokeOutboundViaRemoteDaemon('remote-peer', {
+        channel: MACHINE_STATUS_CHANNEL,
+        args: [],
+      });
+      expect(invRes).toEqual({ ok: true, result: { host: 'remote-peer' } });
+
+      mod.closeOutboundLinkViaRemoteDaemon('remote-peer', 'user');
+      await vi.waitFor(() => {
+        expect(relayedFrames).toContainEqual(
+          expect.objectContaining({ kind: 'link-close', dst: 'remote-peer', payload: { reason: 'user' } }),
+        );
+      });
+
+      // Inbound controller link-open advertises Desktop's capabilities and delivers guarded push!
+      relaySock!.send(
+        JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'link-open',
+          id: 'open-in-1',
+          src: 'mobile-viewer',
+          dst: 'desktop-delegated-2',
+          payload: { controllerName: 'iPhone', protocolVersion: PROTOCOL_VERSION, appVersion: '2.0.0', capabilities: [] },
+        }),
+      );
+      await vi.waitFor(() => expect(acceptedLinks).toHaveLength(1));
+      const link = acceptedLinks[0];
+      expect(relayedFrames).toContainEqual(
+        expect.objectContaining({
+          kind: 'link-accept',
+          dst: 'mobile-viewer',
+          payload: expect.objectContaining({
+            capabilities: [DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
+          }),
+        }),
+      );
+
+      // Mismatched guard push is dropped; matching guard push is sent to relay.
+      mod.sendPushViaRemoteDaemon('mobile-viewer', 'sessions:changed', { drop: true }, {
+        connectionEpoch: link.connectionEpoch,
+        linkGeneration: link.linkGeneration + 99,
+      });
+      mod.sendPushViaRemoteDaemon('mobile-viewer', 'sessions:changed', { keep: true }, {
+        connectionEpoch: link.connectionEpoch,
+        linkGeneration: link.linkGeneration,
+      });
+      await vi.waitFor(() => {
+        expect(relayedFrames).toContainEqual(
+          expect.objectContaining({
+            kind: 'push',
+            dst: 'mobile-viewer',
+            payload: { channel: 'sessions:changed', payload: { keep: true } },
+          }),
+        );
+      });
+      expect(
+        relayedFrames.some(
+          (f) => f.kind === 'push' && (f.payload as { payload?: { drop?: boolean } })?.payload?.drop === true,
+        ),
+      ).toBe(false);
+
+      // Incoming presence, push, and link-close events arrive on Desktop bridge callbacks.
+      relaySock!.send(
+        JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'presence-changed',
+          payload: { deviceId: 'remote-peer', online: true, remoteControlEnabled: true, busy: false },
+        }),
+      );
+      relaySock!.send(
+        JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'push',
+          src: 'remote-peer',
+          dst: 'desktop-delegated-2',
+          payload: { channel: 'sessions:changed', payload: { ok: 1 } },
+        }),
+      );
+      relaySock!.send(
+        JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'link-close',
+          src: 'mobile-viewer',
+          dst: 'desktop-delegated-2',
+          payload: { reason: 'user' },
+        }),
+      );
+      await vi.waitFor(() => {
+        expect(presences).toContainEqual({ deviceId: 'remote-peer', online: true });
+        expect(remotePushes).toContainEqual({
+          srcDeviceId: 'remote-peer',
+          channel: 'sessions:changed',
+          payload: { ok: 1 },
+        });
+        expect(remoteCloses).toContainEqual({ srcDeviceId: 'mobile-viewer', reason: 'user' });
+        expect(closedLinks).toContainEqual(expect.objectContaining({ srcDeviceId: 'mobile-viewer', reason: 'user' }));
+      });
+
+      // When superseded by a replacement Host bridge, outbound calls fail closed with NOT_CONNECTED.
+      replacement = new RemoteDaemonBridgeClient({
+        rootDir,
+        kind: 'host',
+        appVersion: '2.1.0',
+        onInvoke: async () => null,
+      });
+      await replacement.connect();
+      await vi.waitFor(() => expect(mod.getActiveRemoteDaemonBridge()).toBeNull());
+      await expect(
+        mod.invokeOutboundViaRemoteDaemon('remote-peer', { channel: MACHINE_STATUS_CHANNEL, args: [] }),
+      ).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+    } finally {
+      replacement?.disconnect();
+      edgeManager.dispose();
+      for (const sock of wss.clients) sock.terminate();
+      await new Promise<void>((resolve) => wss.close(() => resolve()));
+    }
+  });
 });

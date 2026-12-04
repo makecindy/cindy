@@ -172,6 +172,7 @@ export class RemoteDaemonEdgeManager {
   private activeEdge: DeviceLinkEdge | null = null;
   private activeConfig: RemoteDaemonEdgeConfig | null = null;
   private activeIssue: string | null = null;
+  private legacyIssue: string | null = null;
   private relayFrameAuthTimer: ReturnType<typeof setInterval> | null = null;
   private revokedControllersSnapshot: string[];
   private remoteControlEnabledSnapshot: boolean;
@@ -396,6 +397,9 @@ export class RemoteDaemonEdgeManager {
     ) {
       const renewed = previous.certificate.signature !== next.certificate.signature;
       if (renewed && next.certificate.issuedAt <= previous.certificate.issuedAt) return;
+      const legacyTokenUpdated =
+        next.fallbackAccessToken !== previous.fallbackAccessToken ||
+        next.fallbackExpiresAt !== previous.fallbackExpiresAt;
       this.activeConfig = next;
       if (renewed) {
         const liveSocket = activeEdge.getActiveAgentNetSocket();
@@ -404,6 +408,12 @@ export class RemoteDaemonEdgeManager {
           await this.credentialStore.write(sanitizeAgentNetForPersistence(next)).catch(() => {});
         }
         await replacement;
+      }
+      if (legacyTokenUpdated && next.fallbackAccessToken && this.legacyIssue === 'auth-failed') {
+        this.legacyIssue = null;
+        activeEdge.connectLegacyNow('delegated-token-refreshed');
+      } else if (legacyTokenUpdated && next.fallbackAccessToken && !previous.fallbackAccessToken) {
+        activeEdge.connectLegacyNow('delegated-token-available');
       }
       return;
     }
@@ -427,6 +437,7 @@ export class RemoteDaemonEdgeManager {
     this.stopCurrentEdge();
     this.activeConfig = next;
     this.activeIssue = null;
+    this.legacyIssue = null;
     this.daemon.setEdgeAuthMode(next.mode);
     this.daemon.setEdgeIssue(null);
 
@@ -498,6 +509,13 @@ export class RemoteDaemonEdgeManager {
       : null;
     let frameAuth: DeviceLinkFrameAuth | null = null;
 
+    const onLegacyConnectionIssue = (issue: { kind: string; detail?: string } | null) => {
+      this.legacyIssue = issue?.kind ?? null;
+      if (issue?.kind === 'device-removed') {
+        void this.revoke('device-removed');
+      }
+    };
+
     const edge: DeviceLinkEdge = new DeviceLinkEdge({
       daemon: this.daemon,
       deviceName: config.deviceName,
@@ -508,13 +526,17 @@ export class RemoteDaemonEdgeManager {
         const cur = this.activeConfig;
         if (!cur || cur.mode !== 'agent-net') return null;
         if (cur.certificate.expiresAt <= this.now()) return null;
-        if (cur.fallbackAccessToken) {
-          if (cur.fallbackExpiresAt !== undefined && this.now() >= cur.fallbackExpiresAt) {
-            return 'agent-net-local-node';
-          }
-          return cur.fallbackAccessToken;
-        }
         return 'agent-net-local-node';
+      },
+      getLegacyToken: async () => {
+        const cur = this.activeConfig;
+        if (!cur || cur.mode !== 'agent-net') return null;
+        if (cur.certificate.expiresAt <= this.now()) return null;
+        if (!cur.fallbackAccessToken) return null;
+        if (cur.fallbackExpiresAt !== undefined && this.now() >= cur.fallbackExpiresAt) {
+          return null;
+        }
+        return cur.fallbackAccessToken;
       },
       agentNet: {
         fallbackToRelayWs: Boolean(config.fallbackWsUrl) && (!signedFallback || Boolean(fallbackIdentity)),
@@ -553,6 +575,7 @@ export class RemoteDaemonEdgeManager {
       },
       createWebSocket: this.createWebSocket,
       onConnectionIssue,
+      onLegacyConnectionIssue,
     });
     return edge;
   }
@@ -653,8 +676,17 @@ export class RemoteDaemonEdgeManager {
     this.activeEdge?.sendPresence();
   }
 
-  sendPush(targetDeviceId: string, channel: string, payload: unknown): void {
-    this.activeEdge?.sendPush(targetDeviceId, channel, payload);
+  sendPush(
+    targetDeviceId: string,
+    channel: string,
+    payload: unknown,
+    guard?: { connectionEpoch: number; linkGeneration: number },
+  ): void {
+    this.activeEdge?.sendPush(targetDeviceId, channel, payload, guard);
+  }
+
+  reconcileUpstreamCapabilities(nextCapabilities: readonly string[]): void {
+    this.activeEdge?.reconcileUpstreamCapabilities(nextCapabilities);
   }
 
   notifyNetworkChanged(): void {

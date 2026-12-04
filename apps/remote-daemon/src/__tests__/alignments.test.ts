@@ -377,14 +377,8 @@ describe('Remote Daemon alignments with #15013 / #15021 / #15027 / #15049 / #150
       },
     });
     edge.start();
-    await new Promise<void>((resolve) => {
-      if (daemon!.getStatus().deviceLinkConnected) return resolve();
-      const off = edge!.client.onStatusChange((s) => {
-        if (s === 'online') {
-          off();
-          resolve();
-        }
-      });
+    await vi.waitFor(() => {
+      expect(daemon!.getStatus().deviceLinkConnected).toBe(true);
     });
     expect(edge.getTransportMode()).toBe('relay-ws');
     expect(daemon.getStatus().deviceLinkTransport).toBe('relay-ws');

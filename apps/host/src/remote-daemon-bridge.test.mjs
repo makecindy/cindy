@@ -15,10 +15,150 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { WebSocketServer } from 'ws';
-import { PROTOCOL_VERSION, REMOTE_DESKTOP_CHANNEL } from '@cindy/device-link';
+import {
+  DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
+  DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
+  PROTOCOL_VERSION,
+  REMOTE_DESKTOP_CHANNEL,
+} from '@cindy/device-link';
 import { RemoteDaemonServer } from '../../remote-daemon/src/edge/daemonServer.ts';
 import { RemoteDaemonEdgeManager } from '../../remote-daemon/src/edge/edgeManager.ts';
 import { attachHostToRemoteDaemon } from './remote-daemon-bridge.ts';
+
+test('attachHostToRemoteDaemon advertises capabilities, tracks inbound links, and delivers guarded pushes', async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-rd-caps-'));
+  const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await new Promise((resolve) => wss.once('listening', () => resolve()));
+  const addr = wss.address();
+  assert.ok(addr && typeof addr !== 'string');
+  const relayEvents = new EventEmitter();
+  let relaySock = null;
+  wss.on('connection', (sock) => {
+    relaySock = sock;
+    sock.on('message', (raw) => {
+      const env = JSON.parse(raw.toString('utf8'));
+      relayEvents.emit('frame', env);
+      if (env.kind === 'hello') {
+        sock.send(
+          JSON.stringify({
+            v: PROTOCOL_VERSION,
+            kind: 'hello-ack',
+            payload: {
+              serverProtocolVersion: PROTOCOL_VERSION,
+              deviceId: 'host-daemon-caps-1',
+              userId: 'user-dash',
+              serverTime: Date.now(),
+            },
+          }),
+        );
+      }
+    });
+  });
+
+  const daemon = new RemoteDaemonServer({
+    rootDir: tmpRoot,
+    version: '0.1.0',
+    adapter: { platform: 'linux', listDisplays: async () => [], canControl: async () => false },
+  });
+  const edgeManager = new RemoteDaemonEdgeManager({ daemon });
+  daemon.attachEdgeManager(edgeManager);
+  let host = null;
+  try {
+    await daemon.start();
+    const events = new EventEmitter();
+    host = await attachHostToRemoteDaemon({
+      rootDir: tmpRoot,
+      hostVersion: '2.1.0',
+      capabilities: [DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
+      onInvoke: async () => ({ ok: true }),
+      onEdgeStateChanged: (state) => {
+        if (state.connected) events.emit('edge-online', state);
+      },
+      onInboundLinkAccepted: (link) => events.emit('inbound-accepted', link),
+      onInboundLinkClosed: (ev) => events.emit('inbound-closed', ev),
+    });
+    assert.ok(host);
+
+    const online = once(events, 'edge-online', { signal: AbortSignal.timeout(4_000) });
+    host.syncSettings({ remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] });
+    host.syncEdgeConfig({
+      mode: 'delegated-relay',
+      deviceName: 'Cloud-Host',
+      wsUrl: `ws://127.0.0.1:${addr.port}`,
+      accessToken: 'host-caps-jwt',
+    });
+    await online;
+
+    const acceptFramePromise = new Promise((resolve) => {
+      const onFrame = (env) => {
+        if (env.kind === 'link-accept' && env.dst === 'mobile-1') {
+          relayEvents.off('frame', onFrame);
+          resolve(env);
+        }
+      };
+      relayEvents.on('frame', onFrame);
+    });
+    const acceptedEventPromise = once(events, 'inbound-accepted', { signal: AbortSignal.timeout(4_000) });
+    relaySock.send(
+      JSON.stringify({
+        v: PROTOCOL_VERSION,
+        kind: 'link-open',
+        id: 'open-host-1',
+        src: 'mobile-1',
+        dst: 'host-daemon-caps-1',
+        payload: { controllerName: 'iPhone', protocolVersion: PROTOCOL_VERSION, appVersion: '2.0.0', capabilities: [] },
+      }),
+    );
+    const [acceptFrame, [acceptedLink]] = await Promise.all([acceptFramePromise, acceptedEventPromise]);
+    assert.deepEqual(acceptFrame.payload.capabilities, [
+      DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
+      DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
+    ]);
+    assert.equal(acceptedLink.srcDeviceId, 'mobile-1');
+
+    // Stale generation guard must be dropped; matching guard must be delivered.
+    const pushFramePromise = new Promise((resolve) => {
+      const onFrame = (env) => {
+        if (env.kind === 'push' && env.dst === 'mobile-1') {
+          relayEvents.off('frame', onFrame);
+          resolve(env);
+        }
+      };
+      relayEvents.on('frame', onFrame);
+    });
+    host.sendPush('mobile-1', 'sessions:changed', { stale: true }, {
+      connectionEpoch: acceptedLink.connectionEpoch,
+      linkGeneration: acceptedLink.linkGeneration + 5,
+    });
+    host.sendPush('mobile-1', 'sessions:changed', { fresh: true }, {
+      connectionEpoch: acceptedLink.connectionEpoch,
+      linkGeneration: acceptedLink.linkGeneration,
+    });
+    const pushFrame = await pushFramePromise;
+    assert.deepEqual(pushFrame.payload, { channel: 'sessions:changed', payload: { fresh: true } });
+
+    const closedEventPromise = once(events, 'inbound-closed', { signal: AbortSignal.timeout(4_000) });
+    relaySock.send(
+      JSON.stringify({
+        v: PROTOCOL_VERSION,
+        kind: 'link-close',
+        src: 'mobile-1',
+        dst: 'host-daemon-caps-1',
+        payload: { reason: 'user' },
+      }),
+    );
+    const [closedEvent] = await closedEventPromise;
+    assert.equal(closedEvent.srcDeviceId, 'mobile-1');
+    assert.equal(closedEvent.linkGeneration, acceptedLink.linkGeneration);
+  } finally {
+    host?.dispose();
+    edgeManager.dispose();
+    await daemon.close();
+    for (const sock of wss.clients) sock.terminate();
+    await new Promise((resolve) => wss.close(resolve));
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});
 
 test('attachHostToRemoteDaemon returns null cleanly when no remote daemon is running', async () => {
   const emptyRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-rd-empty-'));
