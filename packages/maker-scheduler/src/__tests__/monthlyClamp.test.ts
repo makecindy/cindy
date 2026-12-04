@@ -1,3 +1,4 @@
+import fc from 'fast-check';
 import { describe, it, expect } from 'vitest';
 import {
   tryParseMonthlyPreset,
@@ -143,5 +144,123 @@ describe('nextCronOrMonthlyFire (dispatch)', () => {
     const from = Date.UTC(2026, 10, 1, 6, 31, 0);
     const result = nextCronOrMonthlyFire('45 1 1 * *', from, 'America/New_York');
     expect(result).toBe(Date.UTC(2026, 10, 1, 6, 45, 0));
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Properties from fix history
+//
+// 测试价值
+// - 生产入口与可观察结果：nextMonthlyFire（经 nextCronOrMonthlyFire 被 scheduler 写成 nextFireAt）。
+//   返回过去时刻 = 已跑完的月度任务每个 tick 重跑；跳到下个月 = 用户这个月漏跑。
+// - Bug／规则依据：25a437cc041（#4972：DST 回拨重复段里重排时 fromWallClock 取了较早一次，
+//   月度 preset 因此「跳过整个月」）；monthlyClamp 的 clamp 语义（31 号在小月落到月末）。
+// - 现有覆盖缺口：上面的样例集中在 Asia/Shanghai（无 DST）与单个 NY 时刻；这里对任意配置日 ×
+//   DST 时区 × 转换点附近起点断言「严格未来、落在 clamp 后的那一天、不跳过本月仍在未来的槽位」。
+// - 最小失败输入：revert 25a437cc041 后 fast-check 收缩到 NY 回拨日重复的 01:xx 小时内起点。
+// - tier：unit；纯 Intl 计算，固定 seed。
+// - 实测耗时：整文件定向运行 < 1.5s。
+// ---------------------------------------------------------------------------
+
+const MC_TZS = ['America/New_York', 'Europe/London', 'Australia/Sydney', 'Australia/Lord_Howe', 'America/St_Johns', 'Asia/Shanghai'] as const;
+
+const mcFormatters = new Map<string, Intl.DateTimeFormat>();
+function mcWall(epochMs: number, tz: string): [number, number, number, number, number] {
+  let f = mcFormatters.get(tz);
+  if (!f) {
+    f = new Intl.DateTimeFormat('en-US', {
+      timeZone: tz,
+      hourCycle: 'h23',
+      year: 'numeric',
+      month: 'numeric',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: 'numeric',
+    });
+    mcFormatters.set(tz, f);
+  }
+  const o: Record<string, string> = {};
+  for (const p of f.formatToParts(epochMs)) o[p.type] = p.value;
+  return [Number(o.year), Number(o.month), Number(o.day), Number(o.hour) % 24, Number(o.minute)];
+}
+const dim = (y: number, mo: number) => new Date(Date.UTC(y, mo, 0)).getUTCDate();
+const lexLE = (a: number[], b: number[]) => {
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] < b[i];
+  return true;
+};
+
+/** 2026 DST transition instants (found by bisection on the zone's UTC offset). */
+function mcTransitions(tz: string): number[] {
+  const off = (t: number) => {
+    const [y, mo, d, h, mi] = mcWall(t, tz);
+    return Date.UTC(y, mo - 1, d, h, mi) - Math.floor(t / 60_000) * 60_000;
+  };
+  const out: number[] = [];
+  for (let t = Date.UTC(2026, 0, 1); t < Date.UTC(2027, 0, 1); t += 86_400_000) {
+    if (off(t) === off(t + 86_400_000)) continue;
+    let [lo, hi] = [t, t + 86_400_000];
+    while (hi - lo > 60_000) {
+      const mid = Math.floor((lo + hi) / 2 / 60_000) * 60_000;
+      if (off(mid) === off(lo)) lo = mid;
+      else hi = mid;
+    }
+    out.push(hi);
+  }
+  return out;
+}
+const MC_TRANSITIONS = MC_TZS.flatMap((tz) => mcTransitions(tz).map((at) => ({ tz, at })));
+
+describe('properties from fix history (monthly clamp)', () => {
+  it('fires strictly in the future, on the clamped day, without skipping a still-future slot this month', () => {
+    const fromArb = fc.oneof(
+      {
+        weight: 3,
+        arbitrary: fc
+          .tuple(fc.constantFrom(...MC_TRANSITIONS), fc.integer({ min: -3 * 3_600_000, max: 3 * 3_600_000 }))
+          .map(([tr, delta]) => ({ tz: tr.tz as string, from: tr.at + delta })),
+      },
+      {
+        weight: 1,
+        arbitrary: fc
+          .tuple(fc.constantFrom(...MC_TZS), fc.integer({ min: Date.UTC(2024, 0, 1), max: Date.UTC(2027, 11, 1) }))
+          .map(([tz, from]) => ({ tz: tz as string, from })),
+      },
+    );
+    const presetArb = fc.record({
+      minute: fc.integer({ min: 0, max: 59 }),
+      hour: fc.integer({ min: 0, max: 23 }),
+      day: fc.integer({ min: 1, max: 31 }),
+    });
+    fc.assert(
+      fc.property(
+        presetArb,
+        fromArb,
+        // On transition days, aim the preset at the transition's own day and hour half the time.
+        fc.boolean(),
+        (preset, { tz, from }, aim) => {
+          const p = { ...preset };
+          if (aim) {
+            const [, , d, h] = mcWall(from, tz);
+            p.day = d;
+            p.hour = h;
+          }
+          const next = nextMonthlyFire(p, from, tz);
+          expect(next).toBeGreaterThan(from);
+          // Same answer through the scheduler's unified entry.
+          expect(nextCronOrMonthlyFire(`${p.minute} ${p.hour} ${p.day} * *`, from, tz)).toBe(next);
+          const [y, mo, d] = mcWall(next, tz);
+          expect(d).toBe(Math.min(p.day, dim(y, mo)));
+          // No skipped month: if the fire is not in the starting wall month, this month's slot
+          // must not have been after the starting wall minute.
+          const start = mcWall(Math.floor(from / 60_000) * 60_000, tz);
+          if (y * 12 + mo !== start[0] * 12 + start[1]) {
+            expect(y * 12 + mo).toBe(start[0] * 12 + start[1] + 1);
+            const slotThisMonth = [start[0], start[1], Math.min(p.day, dim(start[0], start[1])), p.hour, p.minute];
+            expect(lexLE(slotThisMonth, start)).toBe(true);
+          }
+        },
+      ),
+      { seed: 0x4972, numRuns: 400 },
+    );
   });
 });

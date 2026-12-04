@@ -1,5 +1,6 @@
 import { isBailianPersonalUsageRoute } from '../../shared/bailianPersonalUsage.js';
 import { isAntigravityEngine } from '@cindy/maker-shared/branding';
+import { currentStepFunPlanBuckets, isStepFunPlanProvider } from '../../shared/stepFunPlanUsage.js';
 import { isZhipuCodingPlanRoute, type ProviderAccountUsageResult } from '../../shared/providerAccountUsage.js';
 import { formatClaudeSubscriptionPlanLabel, formatCodexPlanLabel } from '@cindy/maker-shared/subscription-usage';
 import { codexAccountDisplayKey } from '../maker-host/codex-auth-identity.js';
@@ -96,6 +97,7 @@ export interface MenubarCollectDeps {
   readSubscriptionPool?(providerId: string): Promise<SubscriptionPoolView | null>;
   readBailianPersonal?(providerId: string): Promise<ProviderAccountUsageResult>;
   readKimi?(providerId: string): Promise<ProviderAccountUsageResult>;
+  readStepFunPlan?(providerId: string): Promise<ProviderAccountUsageResult>;
   readOpenCodeGo?(providerId: string): Promise<ProviderAccountUsageResult>;
   readZhipu?(providerId: string): Promise<ProviderAccountUsageResult>;
   readCodex(providerId: string): Promise<CodexAccountUsagePayload | RateLimitSnapshot | null>;
@@ -182,6 +184,10 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
         }
         return accounts;
       }
+    }
+    if (isStepFunPlanProvider(provider)) {
+      const result = await safe(`stepfun-plan:${provider.id}`, async () => await deps.readStepFunPlan?.(provider.id) ?? null, null);
+      return stepFunPlanSource(provider, result, deps.nowMs);
     }
     if (deps.readBailianPersonal && provider.source === 'user' && provider.auth.method === 'apiKey'
       && Object.values(provider.routing).some(isBailianPersonalUsageRoute)) {
@@ -1053,10 +1059,20 @@ async function collectTasks(
   }
   const meta = new Map((usage?.tasks ?? []).filter((task) => task.deviceId === 'local').map((task) => [task.sessionId, task]));
   const rates = new Map<string, { money: number; tokens: number; harness: MenubarHarness }>();
+  const acpRates = new Map<string, { money: number; tokens: number; harness: MenubarHarness }>();
   for (const row of usage?.modelDaily ?? []) {
-    if (row.agentKind === 'auxiliary' || row.agentKind === 'acp') continue;
+    if (row.agentKind === 'auxiliary') continue;
     if (row.day !== today) continue;
     const model = usageModelIdentity(row.model);
+    if (row.agentKind === 'acp') {
+      if (!row.acpHasEstimate || row.acpMissingPrice) continue;
+      const acpKey = JSON.stringify([usageEngineKey('acp', row.providerId), model]);
+      const acpRate = acpRates.get(acpKey) ?? { money: 0, tokens: 0, harness: 'acp' };
+      acpRate.money += finite(row.money?.amount);
+      acpRate.tokens += finite(row.tokens);
+      acpRates.set(acpKey, acpRate);
+      continue;
+    }
     const rate = rates.get(model) ?? { money: 0, tokens: 0, harness: harnessOf(row.agentKind) };
     rate.money += finite(row.money?.amount);
     rate.tokens += finite(row.tokens);
@@ -1089,9 +1105,13 @@ async function collectTasks(
         const title = row?.title?.trim() || info?.title?.trim() || '';
         if (!title && !model) return null;
         const tokens = tokensBySession.get(sessionId) ?? 0;
+        const providerId = row?.providerId ?? info?.providerId ?? null;
         const identity = resolveModel(model);
-        const rate = rates.get(identity.model);
-        const harness = harnessOf(row?.agentKind ?? rate?.harness);
+        const nonAcpRate = rates.get(identity.model);
+        const acpRate = acpRates.get(JSON.stringify([usageEngineKey('acp', providerId ?? undefined), identity.model]));
+        const inferredAgent = row?.agentKind ?? (providerId?.startsWith('acp-plugin:') ? 'acp' : undefined);
+        const harness = harnessOf(inferredAgent ?? nonAcpRate?.harness ?? acpRate?.harness);
+        const rate = harness === 'acp' ? acpRate : nonAcpRate;
         const running = activity ? isSessionActivityRunning(activity) : false;
         return {
           sessionId,
@@ -1099,7 +1119,7 @@ async function collectTasks(
           harness,
           model: info?.modelLabel ?? identity.modelLabel ?? (model ? formatModelShort(model) : ''),
           tokensToday: tokens,
-          valueToday: harness !== 'acp' && rate && rate.tokens > 0 ? ((conversationTokensBySession.get(sessionId) ?? 0) * rate.money) / rate.tokens : 0,
+          valueToday: rate && rate.tokens > 0 ? ((conversationTokensBySession.get(sessionId) ?? 0) * rate.money) / rate.tokens : 0,
           contextPercent: info && info.contextWindow > 0 ? clampPercent((info.contextTokens / info.contextWindow) * 100) : null,
           running,
           startedAtMs: running ? (activity?.startedAtMs ?? null) : null,
@@ -1295,5 +1315,18 @@ export function bailianPersonalSource(provider: ProviderView, result: ProviderAc
     logoSvg: familyLogo('bailian-personal'), brand: 'Bailian Token Plan', account: null, plan: null,
     windows: [{ kind: 'period', label: 'monthly', usedPercent: quota.usedPercent, resetsAtMs: quota.resetsAt, windowMinutes: 0 }],
     credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: quota.fetchedAt,
+  };
+}
+
+export function stepFunPlanSource(provider: ProviderView, result: ProviderAccountUsageResult | null, nowMs: number): MenubarSubscriptionInput {
+  const snapshot = result?.status === 'ready' && !result.stale && result.snapshot.kind === 'stepfun-plan-quota' ? result.snapshot : null;
+  return {
+    kind: 'subscription', id: provider.id, providerId: provider.id, family: 'stepfun-plan',
+    logoSvg: familyLogo('stepfun-plan'), brand: provider.name || 'Step Plan', account: null, plan: null,
+    windows: currentStepFunPlanBuckets(snapshot, nowMs).map(bucket => ({
+      kind: 'custom', label: 'Step Plan', usedPercent: bucket.usedPercent,
+      resetsAtMs: bucket.resetsAt, windowMinutes: 0,
+    })),
+    credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: snapshot?.fetchedAt ?? null,
   };
 }

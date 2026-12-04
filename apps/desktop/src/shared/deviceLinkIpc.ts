@@ -81,6 +81,12 @@ export const DEVICE_LINK_INVOKE = {
   OFFLINE_INBOX_INTENTS_UPSERT: 'device-link:offline-inbox-intents:upsert',
   OFFLINE_INBOX_INTENTS_REMOVE: 'device-link:offline-inbox-intents:remove',
   OFFLINE_INBOX_INTENTS_CLEAR_DEVICE: 'device-link:offline-inbox-intents:clear-device',
+  // —— 同局域网 Cindy 代理 WOL 远程唤醒与可选电源闭环（本地 Renderer IPC，不进隧道 allowlist） ——
+  WOL_GET_STATUS: 'device-link:wol:get-status',
+  WOL_WAKE_DEVICE: 'device-link:wol:wake-device',
+  WOL_SET_REMOTE_POWER_ENABLED: 'device-link:wol:set-remote-power-enabled',
+  WOL_REMOTE_POWER_DEVICE: 'device-link:wol:remote-power-device',
+  WOL_SET_TRUSTED_PROXY: 'device-link:wol:set-trusted-proxy',
 } as const;
 
 /** main → renderer push */
@@ -144,6 +150,8 @@ export const DEVICE_LINK_PUSH = {
   RESPONSIVENESS_CHANGED: 'device-link:responsiveness-changed',
   /** 本机多窗口同步:当前账号的离线收件箱意图队列发生变化。payload: { intents }。Not a wire push. */
   OFFLINE_INBOX_INTENTS_CHANGED: 'device-link:offline-inbox-intents:changed',
+  /** 本机多窗口同步:「允许远程休眠/重启本机」开关变化。payload: { remotePowerControlEnabled: boolean }。Not a wire push. */
+  REMOTE_POWER_CONTROL_CHANGED: 'device-link:remote-power-control-changed',
 } as const;
 
 /** 控制本机的活动强度：viewing = 仅查看；executing = 已发出命令且本机正在执行或操控桌面。 */
@@ -214,6 +222,10 @@ export interface DeviceLinkState {
    * (prevent-app-suspension):系统不休眠、后台 agent 持续运行,但允许显示器熄屏 / 锁屏。
    */
   keepAwake: boolean;
+  /**
+   * 「允许同账号设备远程休眠/重启本机」开关(本机本地偏好，默认 false)。
+   */
+  remotePowerControlEnabled?: boolean;
   linkStatus: DeviceLinkStatus;
   /** Optional local projection; never a device authorization or a wire capability. */
   directDataDeviceIds?: string[];
@@ -346,4 +358,38 @@ export interface DeviceLinkPeerLinksSnapshot {
   relayTransport?: 'udp' | 'websocket';
   /** 本机到主 relay 的往返，取数据实际走的那条路:UDP 是登记到确认，WebSocket 是心跳;离线 / 未测得为 null */
   relayRttMs: number | null;
+}
+
+/** Renderer-safe WOL availability view for an offline computer (never contains raw MACs). */
+export interface DeviceLinkWolOfflineTargetView {
+  deviceId: string;
+  canWake: boolean;
+  proxyDeviceIds: string[];
+  proxyUpdateRequired: boolean;
+}
+
+export interface DeviceLinkWolStatusSnapshot {
+  offlineTargets: Record<string, DeviceLinkWolOfflineTargetView>;
+  remotePowerEnabledDeviceIds: string[];
+  outdatedProxyDeviceIds: string[];
+  /** Device IDs explicitly authorized on THIS computer to pull its raw WOL NIC profile. */
+  trustedProxyDeviceIds?: string[];
+}
+
+export interface DeviceLinkWolWakeResult {
+  ok: boolean;
+  alreadyOnline?: boolean;
+  proxyDeviceId?: string;
+  packetsSent?: number;
+  errorCode?: string;
+  message?: string;
+}
+
+export type DeviceLinkWolPowerAction = 'sleep' | 'restart';
+
+export interface DeviceLinkWolPowerResult {
+  ok: boolean;
+  action?: DeviceLinkWolPowerAction;
+  errorCode?: string;
+  message?: string;
 }
