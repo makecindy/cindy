@@ -37,6 +37,7 @@ import { DatabaseSizeWarningBanner } from './DatabaseSizeWarningBanner';
 import { NativeBuildBanner } from './NativeBuildBanner';
 import { LocalNetworkBanner } from './LocalNetworkBanner';
 import { UserInfoSection } from './UserInfoSection';
+import { THEME_DECOR_PANE_PROPS } from '@/themes/decorationHooks';
 
 /** 折叠态 rail 宽度（px）——78px 与 ContentHeader 的红绿灯让位(pl-[78px])对齐:
  *  macOS 三个窗口控制点(traffic lights)整簇约 70px,rail 必须 ≥ 它才能完整容纳,
@@ -166,6 +167,7 @@ export function Sidebar({
   return (
     <aside
       ref={sidebarRef}
+      {...THEME_DECOR_PANE_PROPS}
       {...(isPeek ? peekDrawerProps : undefined)}
       aria-label={t('sidebar.ariaLabel')}
       aria-hidden={isCollapsed && !isPeek}

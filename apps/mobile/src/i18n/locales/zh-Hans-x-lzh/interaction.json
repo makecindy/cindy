@@ -181,6 +181,7 @@
     "readError": "回退之先览无从读取，请再同步后重试。",
     "noFilesNote": "此讯之后未察案中卷有改；续则除其后之言谈录。",
     "conversationOnlyNote": "今无可用之 Git 保存点，案中卷不可复原；续则除此讯之后之言谈录，卷不复旧态。",
+    "queuedBatchMessages": "同轮以下诸讯将一并撤回：",
     "gitSafetyDisabledNote": "Git 安全保存点未启，故今案中卷不可复原。请于机上规制中启之；续则除此讯之后之言谈录。",
     "moreFiles": "另有 {{count}} 卷",
     "stats": "{{count}} 卷 · +{{insertions}} / -{{deletions}} 行",
@@ -213,6 +214,17 @@
     "fromWorkerNamed": "Worker「{{role}}」之讯",
     "fromWorker": "Worker 之讯",
     "fromWorkerBatch": "系统所报 Worker 结果凡 {{count}}",
+    "sender": {
+      "lead": "Lead",
+      "worker": "Worker",
+      "workers": "Worker 所报凡 {{count}}",
+      "task": "他差事",
+      "autoDone": "Worker 事毕，自动回报",
+      "autoFailed": "Worker 中辍 · 自动回报",
+      "openTask": "启此差事",
+      "expand": "展全文",
+      "collapse": "收之"
+    },
     "emptyMessageBody": "（空讯）"
   },
   "contextSheet": {
@@ -224,7 +236,8 @@
       "complete": "已毕",
       "budgetLimited": "已至上限",
       "usageLimited": "耗用受限",
-      "capacityLimited": "模型繁忙"
+      "capacityLimited": "模型繁忙",
+      "networkWaiting": "候网络复通"
     },
     "goalLabel": "鹄",
     "goalObjectiveAccessibility": "鹄之所在",
@@ -249,7 +262,8 @@
     "enablePhotoPermission": "启照片权柄",
     "enable": "往启",
     "icloudTimeout": "图犹自 iCloud 取下，候之逾时。请察网络，稍后再试。",
-    "photoNotReadable": "此图暂不可读（或未自 iCloud 取下完毕），请稍后再试。"
+    "photoNotReadable": "此图暂不可读（或未自 iCloud 取下完毕），请稍后再试。",
+    "goalNetworkHint": "络道暂阻，待其复通自续其志"
   },
   "pluginSetup": {
     "remoteDesktop": "启桌面",

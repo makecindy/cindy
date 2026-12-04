@@ -1,4 +1,6 @@
 import { createId } from '@paralleldrive/cuid2';
+import { createHostFeishuCompanionRoutes, type FeishuCompanionPorts } from './feishu-companion-routes.js';
+import { bindFeishuCardInput } from '../../desktop/src/main/im/feishu/taskCards.js';
 import path from 'node:path';
 import fs from 'node:fs';
 import { and, eq, isNull } from 'drizzle-orm';
@@ -79,6 +81,7 @@ interface HostTelegramRuntimePorts extends Pick<HostTelegramPorts,
   publish(event: Record<string, unknown>): void;
   official?: OfficialTelegramPorts;
   /** Replace FeishuIM in production-entry loopback tests. */
+  feishuCompanions?: FeishuCompanionPorts;
   createFeishuIm?: HostFeishuPorts['createIm'];
   discordMakeRequest?: HostDiscordPorts['makeRequest'];
 }
@@ -167,7 +170,20 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
   });
   await bindingStore.preload();
   assertCurrent();
+  const feishuRoutes = ports.feishuCompanions && createHostFeishuCompanionRoutes({
+    ...ports.feishuCompanions, owner, root: ports.ownerRoot, maker, check: assertCurrent, created: ports.sessionCreated,
+    patch: (id, fields) => ports.publish({ type: 'session_changed', sessionId: id, patch: fields }),
+  });
+  const unbindCardInput = bindFeishuCardInput(async (id, clientId, text, check, botId, guestScope, reply) => {
+    const home = botId ? await ports.feishuCompanions?.cardHome(botId) : null;
+    if (home === 'elsewhere') throw new Error('CARD_HOME_MOVED');
+    if (botId && !home) throw new Error('COMPANION_UNAVAILABLE');
+    const validate = () => { assertCurrent(); check(); home?.assertCurrent(); };
+    validate();
+    return input.enqueueFeishuCard(id, { clientId, text }, validate, guestScope, reply);
+  });
   const unbind = bindImRuntimePorts({
+    companionRoutes: feishuRoutes?.personal,
     maker: () => maker,
     async createSession(options) {
       assertCurrent();
@@ -242,6 +258,7 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
       official = createHostOfficialTelegramRuntime({
         ...ports,
         ...ports.official,
+        resolveCompanionTarget: feishuRoutes?.official,
         accountFingerprint: dataOwnerStorageKey(ports.ownerId),
         agents: maker.listAvailableAgents(),
         emitSessionCreated: ports.sessionCreated,
@@ -297,7 +314,7 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
             if (closingGeneration !== null) await waitForImAccountGenerationIdle(closingGeneration);
             await orchestrator.disposeAllSessions();
           },
-          unregister() { orchestrator.unregister(); bindingStore.resetRuntime(); unbind(); },
+          unregister() { orchestrator.unregister(); bindingStore.resetRuntime(); unbind(); unbindCardInput(); },
         };
       },
     });
@@ -372,6 +389,7 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
     }
     return {
       ...telegram,
+      hasFeishuConnection: () => ports.isCurrent() && (feishu?.isConnected() === true || official?.hasFeishuConnection() === true),
       feishuControl(input: Record<string, unknown>) {
         if (typeof input.action === 'string' && input.action.startsWith('official-')) {
           if (!official) throwIpcError('PRECONDITION_FAILED', 'Official Feishu is unavailable');
@@ -429,7 +447,7 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
     };
   } catch (error) {
     try { official?.close(); } catch { log.warn('Official Telegram could not close'); }
-    unbind();
+    unbind(); unbindCardInput();
     bindingStore.resetRuntime();
     throw error;
   }

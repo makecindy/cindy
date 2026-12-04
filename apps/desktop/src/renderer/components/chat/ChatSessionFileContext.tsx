@@ -44,6 +44,7 @@ export interface ChatSessionFileContextValue {
    * 只有 useChatSessionFileValue 在归属确认后给 true;缺省、聊天流外与归属未解析都按未确认处理。
    */
   localConfirmed?: boolean;
+  disableFileSidebar?: boolean;
 }
 
 const DEFAULT_VALUE: ChatSessionFileContextValue = Object.freeze({

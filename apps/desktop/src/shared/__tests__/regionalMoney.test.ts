@@ -4,11 +4,13 @@ import {
   addCompatibleRegionalMoney,
   addRegionalMoney,
   asValueEstimateMoney,
+  convertMoneyForDisplay,
   DEFAULT_USAGE_CURRENCY,
   gatewayCurrency,
   gatewayMoney,
   legacyUsdMoney,
   regionalizeUsd,
+  USD_TO_CNY_FIXED_RATE,
   usdMoney,
   type RegionalMoney,
 } from '../regionalMoney.js';
@@ -133,5 +135,33 @@ describe('regional money', () => {
       kind: 'value-estimate',
       estimateReasons: ['subscription-value'],
     });
+  });
+
+  // 单测：展示侧跨币种双向换算覆盖 USD↔CNY、同币种透传与零金额不误标 fixed-fx。
+  // 既有测试只测单向 regionalizeUsd，未覆盖反向 CNY→USD 与零金额。
+  it('converts display money bidirectionally without tainting same-currency or zero amounts', () => {
+    expect(convertMoneyForDisplay(usdMoney(10), 'USD')).toEqual(usdMoney(10));
+    expect(convertMoneyForDisplay(cnyActual(0), 'USD')).toEqual({
+      amount: 0,
+      currency: 'USD',
+      approximate: false,
+      kind: 'actual-cost',
+    });
+    const toCny = convertMoneyForDisplay(usdMoney(10), 'CNY');
+    expect(toCny).toMatchObject({
+      currency: 'CNY',
+      approximate: true,
+      kind: 'actual-cost',
+      estimateReasons: ['fixed-fx'],
+    });
+    expect(toCny.amount).toBeCloseTo(10 * USD_TO_CNY_FIXED_RATE);
+    const toUsd = convertMoneyForDisplay(cnyActual(67), 'USD');
+    expect(toUsd).toMatchObject({
+      currency: 'USD',
+      approximate: true,
+      kind: 'actual-cost',
+      estimateReasons: ['fixed-fx'],
+    });
+    expect(toUsd.amount).toBeCloseTo(67 / USD_TO_CNY_FIXED_RATE);
   });
 });

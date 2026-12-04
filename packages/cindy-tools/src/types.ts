@@ -158,6 +158,7 @@ export type CindyGhostCallErrorCode =
   | 'SETUP_CANCELLED' // 用户取消插件配置；原调用未派发，不要自动重试
   | 'ATTACHMENT_INVALID' // attachments 里的媒体地址无法过户(格式/找不到/超数)
   | 'DIR_INVALID' // dir 目录无法过户(不存在/不在会话 workdir 内/超限额)
+  | 'PLUGIN_TOOL_ERROR' // 插件已执行并交卷失败，但没给可用错误码；message 仅供核对，可能已生效的操作先查状态
   | 'INTERNAL'; // 其它 host 侧错误
 
 export type CindyGhostInfoErrorCode = Extract<
