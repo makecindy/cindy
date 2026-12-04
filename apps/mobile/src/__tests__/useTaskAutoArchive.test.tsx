@@ -60,6 +60,7 @@ afterEach(() => {
   h.failStatusReadAfter = 0;
   h.preflightFailure = null;
   h.hostSessionStatus = 'active';
+  taskAutoArchive.setArmed('s', 'card', true);
   taskAutoArchive.setArmed('s', 'card', false);
   Object.assign(h, { focused: true, pathname: '/sessions/s', gate: null, running: false, hostAuto: true, bound: [], draft: null, preview: { hasWorktree: true, dirty: false } });
   vi.clearAllMocks();
@@ -132,6 +133,40 @@ describe('auto-archive when leaving the phone task page', () => {
       h.hostAuto = true;
       await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000); });
       expect(patches.map(({ patch }) => patch)).toEqual(initial === 'waiting' ? [{ status: 'archived' }] : []);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // #14888, unit: a reply cancels the current merged cycle even without a card.
+  // Only an authoritative unmerged result turns a later departure into a new cycle.
+  it('preserves cancellation across card-free visits until the host confirms a new PR cycle', async () => {
+    vi.useFakeTimers();
+    try {
+      patches.length = 0;
+      h.sessions = [session];
+      const visit = async (reply = false) => {
+        const root = createRoot(document.createElement('div'));
+        const render = (clientId: string) => act(async () => root.render(createElement(Page, {
+          id: 's', messages: [{ role: 'user', clientId }],
+        })));
+        await render(reply ? 'history' : 'reply');
+        if (reply) await render('reply');
+        await act(async () => root.unmount());
+      };
+      await visit(true);
+      await visit();
+      expect(patches).toEqual([]);
+      h.hostAuto = 'unconfirmed';
+      await visit();
+      h.hostAuto = true;
+      await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000); });
+      expect(patches).toEqual([]);
+      h.hostAuto = 'waiting';
+      await visit();
+      h.hostAuto = true;
+      await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000); });
+      expect(patches.map(({ patch }) => patch.status)).toEqual(['archived']);
     } finally {
       vi.useRealTimers();
     }

@@ -23,27 +23,13 @@ export interface TaskArchiveSnapshot {
   humanRevision?: string;
 }
 
-/** Scope the authoritative comparison to one departure, across polls and the last write check. */
-export function taskArchiveStatusForVisit(
-  read: () => Promise<TaskArchiveSnapshot>,
-  continuedWithoutCard: boolean,
-): () => Promise<TaskPrArchiveStatus> {
-  let baseline: string | undefined;
-  return async () => {
-    const { status, humanRevision, hasUnmergedPr } = await read();
-    if (status === 'disabled') return status;
-    // Without a card, departure is the first time we know the PR state. Keep a continued
-    // task if it is already merged, but allow a later merge when it is still open.
-    if (continuedWithoutCard) {
-      if (status === 'ready') return 'disabled';
-      if (hasUnmergedPr) continuedWithoutCard = false;
-    }
-    baseline ??= humanRevision;
-    return baseline === humanRevision ? status : 'disabled';
-  };
+export type ReadTaskArchiveStatus = () => Promise<TaskPrArchiveStatus>;
+type LeaveCheck = (isCurrent: () => boolean, readStatus: ReadTaskArchiveStatus) => Promise<'waiting' | void>;
+interface Departure {
+  continuedWithoutCard: boolean;
+  read: () => Promise<TaskArchiveSnapshot>;
+  isOwnerCurrent: () => boolean;
 }
-
-type LeaveCheck = (isCurrent: () => boolean) => Promise<'waiting' | void>;
 
 type Listener = (sessionId: string) => void;
 
@@ -75,7 +61,7 @@ export interface GhostCardTaskAutoArchive {
    */
   noteUserMessage(sessionId: string, clientId: string | null): void;
   /** Last view left. Only an explicitly enabled, unmerged PR warrants a later check. */
-  checkAfterLeave(sessionId: string, check: LeaveCheck): void;
+  checkAfterLeave(sessionId: string, departure: Departure, check: LeaveCheck): void;
 }
 
 export function createGhostCardTaskAutoArchive(): GhostCardTaskAutoArchive {
@@ -185,22 +171,43 @@ export function createGhostCardTaskAutoArchive(): GhostCardTaskAutoArchive {
       if (entry.baseline === undefined) entry.baseline = clientId;
       else if (entry.baseline !== clientId) cancel(sessionId);
     },
-    checkAfterLeave(sessionId, check) {
-      if (enabledViews.has(sessionId) || cancelled.has(sessionId)) return;
+    checkAfterLeave(sessionId, { continuedWithoutCard, read, isOwnerCurrent }, check) {
+      if (enabledViews.has(sessionId) || !isOwnerCurrent()) return;
       stopChecking(sessionId);
       const visit: { timer?: ReturnType<typeof setTimeout> } = {};
       left.set(sessionId, visit);
-      const current = () => left.get(sessionId) === visit;
+      const ownsVisit = () => left.get(sessionId) === visit;
+      const current = () => ownsVisit() && isOwnerCurrent();
+      let baseline: string | undefined;
+      const readStatus: ReadTaskArchiveStatus = async () => {
+        if (!current()) return 'disabled';
+        const { status, hasUnmergedPr, humanRevision } = await read();
+        if (!current() || status === 'disabled') return 'disabled';
+        if (status === 'waiting' && hasUnmergedPr) {
+          continuedWithoutCard = false;
+          if (cancelled.delete(sessionId)) {
+            armed.delete(sessionId);
+            changed(sessionId);
+          }
+        }
+        if (cancelled.has(sessionId)) return 'disabled';
+        if (continuedWithoutCard && status === 'ready') {
+          cancel(sessionId);
+          return 'disabled';
+        }
+        baseline ??= humanRevision;
+        return baseline === humanRevision ? status : 'disabled';
+      };
       const run = async () => {
         try {
-          if (await check(current) === 'waiting' && current()) {
+          if (current() && await check(current, readStatus) === 'waiting' && current()) {
             visit.timer = setTimeout(() => void run(), 5 * 60_000);
             return;
           }
         } catch {
           // Unknown eligibility or a departed owner never authorizes an archive.
         }
-        if (current()) stopChecking(sessionId);
+        if (ownsVisit()) stopChecking(sessionId);
       };
       void run();
     },

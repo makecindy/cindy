@@ -1,5 +1,5 @@
 import { formatRemoteError, isTransientRemoteError } from '@cindy/maker-shared/device-link-contract';
-import { taskArchiveStatusForVisit, type TaskArchiveSnapshot, type TaskPrArchiveStatus } from '@cindy/maker-shared/ghost-card-task-archive';
+import type { ReadTaskArchiveStatus, TaskArchiveSnapshot, TaskPrArchiveStatus } from '@cindy/maker-shared/ghost-card-task-archive';
 import { useEffect, useRef } from 'react';
 import { useIsFocused, usePathname } from 'expo-router';
 import { useTranslation } from 'react-i18next';
@@ -93,14 +93,18 @@ export function useTaskAutoArchive({
       const snapshot = latest.current.get(sessionId);
       if (!snapshot) return;
       let hostTracksChanges = false;
-      const readStatus = taskArchiveStatusForVisit(async () => {
-        const facts = await hostArchiveStatus(snapshot.invoke, snapshot.deviceId, sessionId, hostTracksChanges ? [] : cards);
-        hostTracksChanges ||= facts.humanRevision !== undefined;
-        return facts;
-      }, continuedWithoutCard);
       taskAutoArchive.checkAfterLeave(
         sessionId,
-        async (current) => {
+        {
+          continuedWithoutCard,
+          isOwnerCurrent: () => isMobileAuthOwnerCurrent(owner),
+          read: async () => {
+            const facts = await hostArchiveStatus(snapshot.invoke, snapshot.deviceId, sessionId, hostTracksChanges ? [] : cards);
+            hostTracksChanges ||= facts.humanRevision !== undefined;
+            return facts;
+          },
+        },
+        async (current, readStatus) => {
           try {
             const next = await autoArchiveLeftTask({ ...snapshot, readStatus, owner, current });
             return hostTracksChanges ? next : undefined;
@@ -190,7 +194,7 @@ async function hasComposerDraft(sessionId: string): Promise<boolean> {
 
 async function autoArchiveLeftTask({ session, deviceId, invoke, patchSession, t, readStatus, owner, current: visitCurrent }: LeaveSnapshot & {
   current: () => boolean;
-  readStatus: ReturnType<typeof taskArchiveStatusForVisit>;
+  readStatus: ReadTaskArchiveStatus;
   owner: ReturnType<typeof getMobileAuthOwner>;
 }): Promise<'waiting' | void> {
   const sessionId = session.id;

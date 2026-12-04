@@ -1,4 +1,4 @@
-import { taskArchiveStatusForVisit } from '@cindy/maker-shared/ghost-card-task-archive';
+import type { ReadTaskArchiveStatus } from '@cindy/maker-shared/ghost-card-task-archive';
 import { useEffect, useRef } from 'react';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { useTranslation } from 'react-i18next';
@@ -93,13 +93,14 @@ export function useGhostCardTaskArchive({
     return () => {
       const continuedWithoutCard = disable();
       const snapshot = latest.current.get(sessionId);
-      const readStatus = taskArchiveStatusForVisit(
-        () => window.electronAPI.ghosts.taskArchiveStatus(sessionId),
-        continuedWithoutCard,
-      );
       if (snapshot) checkGhostTaskAfterLeave(
         sessionId,
-        (current) => autoArchiveLeftTask(snapshot, readStatus, () => current() && isDataOwnerGenerationCurrent(owner)),
+        {
+          read: () => window.electronAPI.ghosts.taskArchiveStatus(sessionId),
+          continuedWithoutCard,
+          isOwnerCurrent: () => isDataOwnerGenerationCurrent(owner),
+        },
+        (current, readStatus) => autoArchiveLeftTask(snapshot, readStatus, current),
       );
     };
   }, [sessionId, canAutoArchive]);
@@ -140,7 +141,7 @@ const LEAVE_SNAPSHOTS_KEPT = 4;
 
 async function autoArchiveLeftTask(
   { session, remoteWritesBlocked, runSessionAction, unarchiveSession, t }: LeaveSnapshot,
-  readStatus: ReturnType<typeof taskArchiveStatusForVisit>,
+  readStatus: ReadTaskArchiveStatus,
   visitCurrent: () => boolean,
 ): Promise<'waiting' | void> {
   const sessionId = session.id;
