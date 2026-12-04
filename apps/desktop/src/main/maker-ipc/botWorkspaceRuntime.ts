@@ -60,6 +60,19 @@ async function isExistingDirectory(dir: string): Promise<boolean> {
 }
 
 /**
+ * Same probe for the group lanes: there an unreadable directory still means the work
+ * directory is unusable, but the caller has to see it as `BOT_GROUP_WORKDIR_UNAVAILABLE`
+ * to show the workdir notice rather than a generic member failure.
+ */
+async function groupWorkspaceUsable(isDirectory: (dir: string) => Promise<boolean>, dir: string): Promise<boolean> {
+  try {
+    return await isDirectory(dir);
+  } catch {
+    throw new BotPlanWorkDirUnavailableError();
+  }
+}
+
+/**
  * Restore the recorded execution directory on start and resume. Private conversations use
  * the buddy's workspace, group tasks use their own selected workspace, and chat-only
  * grants always use an isolated directory. A missing plan workspace stops that step.
@@ -109,7 +122,7 @@ export async function prepareBotWorkspaceRuntime(
       workDir = lane?.workingDir;
     }
     const isDirectory = deps.isDirectory ?? isExistingDirectory;
-    if (!workDir || !(await isDirectory(workDir))) throw new BotPlanWorkDirUnavailableError();
+    if (!workDir || !(await groupWorkspaceUsable(isDirectory, workDir))) throw new BotPlanWorkDirUnavailableError();
     opts.workingDir = workDir;
     opts.workspaceKind = lane?.workspaceKind === 'dialogue' ? 'dialogue' : 'project';
     opts.projectDir = lane?.projectDir ?? undefined;
@@ -119,7 +132,7 @@ export async function prepareBotWorkspaceRuntime(
 
   if (groupRouteKey && lane?.workingDir) {
     const isDirectory = deps.isDirectory ?? isExistingDirectory;
-    if (!(await isDirectory(lane.workingDir))) throw new BotPlanWorkDirUnavailableError();
+    if (!(await groupWorkspaceUsable(isDirectory, lane.workingDir))) throw new BotPlanWorkDirUnavailableError();
     opts.workingDir = lane.workingDir;
     opts.workspaceKind = lane.workspaceKind === 'dialogue' ? 'dialogue' : 'project';
     opts.projectDir = lane.projectDir ?? undefined;

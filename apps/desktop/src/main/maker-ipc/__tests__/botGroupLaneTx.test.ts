@@ -226,6 +226,24 @@ describe('Bot group lane transactions', () => {
     expect(ensureWorkspaceDir).not.toHaveBeenCalled();
   });
 
+  // bot-group-chat.md §7.0 / botGroupChatService: 组工作目录不可用时调用方靠
+  // `BOT_GROUP_WORKDIR_UNAVAILABLE` 给用户「工作目录不可用」的提示。权限、忙挂载、I/O
+  // 失败都属于「不可用」，不能变成裸 errno 被当成通用的 member-failed。
+  it.each(['owner', 'tools'] as const)('reports an unreadable %s group workspace as a workdir failure', async mode => {
+    const routeKey = chatGroupLaneRouteKey('g1', { mode, revision: 1, ...(mode === 'tools' ? { maskOwnerId: 'authorized' } : {}) });
+    tx(db, { name: 'bots.createGroupLane', args: { botId: 'mimi', groupId: 'g1', routeKey, session: laneSession('lane-1') } });
+    const projectDir = path.join(ownerRoot, 'cindy');
+    await mkdir(projectDir);
+    tx(db, { name: 'bots.createGroupLane', args: { botId: 'mimi', groupId: 'g1', routeKey, session: { ...laneSession('lane-2'), workingDir: projectDir, projectDir, workspaceKind: 'project' }, replaceSessionId: 'lane-1' } });
+    const unreadable = async () => {
+      throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+    };
+    const opts: MakerSessionCreateOpts = { id: 'lane-2', agentKind: 'claude-code', model: 'model-a', workingDir: '/stale', workspaceKind: 'dialogue' };
+
+    await expect(prepareBotWorkspaceRuntime(opts, { ownerUserDataPath: () => ownerRoot, isDirectory: unreadable }))
+      .rejects.toBeInstanceOf(BotPlanWorkDirUnavailableError);
+  });
+
   it.each(['owner', 'tools'] as const)('fails closed when a %s server plan has no usable recorded workspace', async mode => {
     const routeKey = `${chatGroupLaneRouteKey('g1', { mode, revision: 1, ...(mode === 'tools' ? { maskOwnerId: 'authorized' } : {}) })}:plan:server-plan`;
     const session = { ...laneSession('server-step'), workingDir: path.join(ownerRoot, 'missing'), workspaceKind: 'project' };
