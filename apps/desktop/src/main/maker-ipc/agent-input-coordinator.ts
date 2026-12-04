@@ -4224,6 +4224,14 @@ export class AgentInputCoordinator {
 
   /** 用户点「重试 / 继续任务」。行为见 performRetryLastError。 */
   async retryLastError(
+    ...args: Parameters<AgentInputCoordinator['retryLastErrorWithOutcome']>
+  ): Promise<AgentInputProjection> {
+    const { projection } = await this.retryLastErrorWithOutcome(...args);
+    return projection;
+  }
+
+  /** Control receipts need the transaction outcome, not just the resulting queue snapshot. */
+  async retryLastErrorWithOutcome(
     sessionId: string,
     expectedQueueHeadClientId?: string,
     expectedSwitchRevision?: number,
@@ -4239,7 +4247,7 @@ export class AgentInputCoordinator {
       ownerConfirmed?: boolean;
       confirmedRecoveryClientId?: string;
     },
-  ): Promise<AgentInputProjection> {
+  ): Promise<{ projection: AgentInputProjection; outcome: AutoRetryOutcome }> {
     const confirmedRecoveryClientId = typeof guards?.confirmedRecoveryClientId === 'string'
       && guards.confirmedRecoveryClientId.trim().length > 0
       ? guards.confirmedRecoveryClientId.trim()
@@ -4252,10 +4260,9 @@ export class AgentInputCoordinator {
       ? recovery : undefined;
     if (claim) this.manualRetryClaims.set(claim, (this.manualRetryClaims.get(claim) ?? 0) + 1);
     try {
-      const { projection } = await this.performRetryLastError(sessionId, {
+      return await this.performRetryLastError(sessionId, {
         expectedQueueHeadClientId, expectedSwitchRevision, ...guards, ownerConfirmed, confirmedRecoveryClientId,
       });
-      return projection;
     } finally {
       if (claim) {
         const remaining = (this.manualRetryClaims.get(claim) ?? 1) - 1;

@@ -25,6 +25,7 @@ const state = vi.hoisted(() => ({ key: 'owner-a', selfDeviceId: 'self-device', f
   onAsyncRename: null as null | (() => Promise<void>), writeFail: false, warn: vi.fn(), http: vi.fn(), card: vi.fn(),
   api: null as any, active: true, agentNetEnabled: true, linkedSupported: true, onlyEncrypted: false, relayConnected: true,
   sessionRoute: null as null | ((peer: string) => unknown), openSocket: vi.fn(), scopedTarget: vi.fn(), executorCert: vi.fn(),
+  readSettings: vi.fn((_forceRead?: boolean, _maxAgeMs?: number) => ({ agentNetEnabled: true })),
   delegationListeners: new Set<() => void>(), refreshDirectory: vi.fn() }));
 vi.mock('node:fs', () => ({ default: {
   existsSync: (file: string) => state.files.has(file), statSync: (file: string) => ({ size: state.files.get(file)?.length ?? 0 }),
@@ -59,7 +60,12 @@ vi.mock('../../localDb/sharedTasks.js', () => ({ createSharedTaskJournal: () => 
 vi.mock('../selfHostedRelayConfig.js', () => ({ secureStorageAvailable: () => true, readRelayConfig: () => null,
   relayDataPath: (_area: string, file: string) => '/unit-only-vault/' + state.key + '/' + file }));
 vi.mock('../selfHostedRelayRouting.js', () => ({ activeSelfHostedRelay: () => null }));
-vi.mock('../settings-store.desktop.js', () => ({ readDeviceLinkSettings: () => ({ agentNetEnabled: state.agentNetEnabled }) }));
+vi.mock('../settings-store.desktop.js', () => ({
+  readDeviceLinkSettings: (forceRead?: boolean, maxAgeMs?: number) => {
+    state.readSettings(forceRead, maxAgeMs);
+    return { agentNetEnabled: state.agentNetEnabled };
+  },
+}));
 vi.mock('../linkWebSocket.desktop.js', () => ({ openLinkWebSocket: () => { throw new Error('NO_REAL_SOCKETS'); } }));
 vi.mock('../agentNetOfficial.js', () => ({ officialAgentNetBase: () => OFFICIAL, currentOfficialAgentNetClient: () => state.api,
   outgoingOfficialAgentNetClient: () => state.api }));
@@ -107,7 +113,7 @@ beforeEach(() => {
   state.key = 'owner-a'; state.selfDeviceId = 'self-device'; state.files.clear(); state.writes = 0; state.asyncWrites = 0; state.onAsyncRename = null; state.active = true;
   state.agentNetEnabled = true; state.linkedSupported = true; state.onlyEncrypted = false; state.relayConnected = true;
   state.http.mockReset(); state.card.mockReset(); state.openSocket.mockReset(); state.scopedTarget.mockReset(); state.executorCert.mockReset();
-  state.warn.mockReset(); state.delegationListeners.clear(); state.refreshDirectory.mockReset();
+  state.readSettings.mockReset(); state.warn.mockReset(); state.delegationListeners.clear(); state.refreshDirectory.mockReset();
   state.card.mockImplementation(async () => unitIdentityCard());
   const own = accountNetwork('self-device', 'account-owner-a');
   state.api = new AgentNetClient(OFFICIAL, own.identity, own.certificate, own.rootPublicKey, undefined, { fetch: state.http });
@@ -1260,4 +1266,61 @@ it('wakes waitLinkedProviderShareExecutorProof immediately on delegation events 
   for (const listener of [...state.delegationListeners]) listener();
   await expect(delayedWait).resolves.toMatchObject({ active: true, generation: granted!.generation, proofId: signed.id });
   void withExec;
+});
+
+/**
+ * 测试价值
+ * - 生产入口与可观察结果：`linkReceivedProviderShares` 安装分享连接后，传给 `openScopedAgentNetAppSocket` 的 `guard`
+ *   热路径回调必须以有界 `maxAgeMs > 0` 调用 `readDeviceLinkSettings`（避免每次 `scopedPeerTarget` 触发同步 `fs.statSync`），
+ *   同时当 `agentNetEnabled` 关闭时仍立即抛出 `AGENT_NET_OWNER_CHANGED`。
+ * - Bug／规则依据：线上 `CN-PWJZ-9JN8` / `CN-7DQH-VAEY` 性能报告中 `scopedPeerTarget -> guard -> readDeviceLinkSettings()`
+ *   无缓存频繁同步 `statSync`。
+ * - 现有覆盖缺口：原用例仅 mock 了无参 `readDeviceLinkSettings`，未约束热路径传入有界 `maxAgeMs` 与开关关闭即拒行为。
+ * - 最小失败输入：安装已换线分享连接并调用捕获到的 `guard()`，检查 `readDeviceLinkSettings(false, maxAgeMs)` 参数及关闭开关后立即抛错。
+ * - tier：unit（内存文件系统与桩连接）。
+ */
+it('uses bounded readDeviceLinkSettings maxAgeMs in scoped socket hot guard while still rejecting immediately when Agent-Net is disabled', async () => {
+  const ownerNet = accountNetwork('host-stat', 'owner-stat');
+  const route = { server: OFFICIAL, networkId: 'account:owner-stat', rootPublicKey: ownerNet.rootPublicKey, hostDeviceId: 'host-stat', region: 'global' as const };
+  let capturedGuard: (() => void) | undefined;
+  state.openSocket.mockImplementationOnce(async (_api: unknown, guard: () => void) => {
+    capturedGuard = guard;
+    return new FakeSocket();
+  });
+  state.http.mockImplementation(async (url: string, init?: RequestInit) => {
+    if (!String(url).endsWith('/api/agent-net/sharing/transport')) return Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 });
+    const body = JSON.parse(String(init?.body));
+    const guestGrant = createDelegation(ownerNet.identity, ownerNet.certificate, {
+      kind: 'provider-share', resourceId: body.resourceId,
+      scope: { memberId: body.memberId, guestSubject: 'account-owner-a', memberVersion: 1 },
+      guest: { deviceId: state.selfDeviceId, signingKey: body.signingKey, transportKey: body.transportKey },
+    });
+    return Response.json({ id: guestGrant.id, status: 'ready', networkId: route.networkId, rootPublicKey: ownerNet.rootPublicKey,
+      certificate: ownerNet.certificate, delegation: guestGrant });
+  });
+
+  const stop = bindGuest();
+  try {
+    linkReceivedProviderShares({
+      received: [share({ shareId: 'share-stat', memberId: 'member-stat', hostDeviceId: 'host-stat' })],
+      confirmedShareIds: new Set(['share-stat']),
+      isAgentNetShare: () => false,
+      invoke: async () => ({ ok: true as const, result: { route } }),
+    });
+    await vi.waitFor(() => expect(capturedGuard).toBeTypeOf('function'));
+    state.readSettings.mockClear();
+
+    capturedGuard!();
+    expect(state.readSettings).toHaveBeenCalledTimes(1);
+    const [forceRead, maxAgeMs] = state.readSettings.mock.calls[0];
+    expect(forceRead).toBe(false);
+    expect(Number.isFinite(maxAgeMs)).toBe(true);
+    expect(maxAgeMs!).toBeGreaterThan(0);
+    expect(maxAgeMs!).toBeLessThanOrEqual(60_000);
+
+    state.agentNetEnabled = false;
+    expect(() => capturedGuard!()).toThrow('AGENT_NET_OWNER_CHANGED');
+  } finally {
+    stop();
+  }
 });
