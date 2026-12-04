@@ -1018,6 +1018,7 @@ interface CCAgentSdkSessionIdPayload {
  * 不直接 re-export SDK 类型——避免在 renderer 端拉 main-only 包的 d.ts 编译开销。
  */
 interface RewindFilesResultPayload {
+  queuedBatchMessages?: { clientId: string; content: string }[];
   canRewind: boolean;
   conversationOnly?: boolean;
   gitSafetyDisabled?: boolean;
@@ -1582,6 +1583,7 @@ interface ElectronAPI {
     getControlPoints: (id: string) => Promise<import('../shared/ghost').GhostControlPointInfo[]>;
     listControlPointCandidates: (point: import('../shared/ghost').GhostControlPointId) => Promise<import('../shared/ghost').GhostControlPointCandidate[]>;
     listEventSources: () => Promise<import('../shared/ghost').GhostEventSourceCandidate[]>;
+    companionPayloadPlugins: (botId: string, pluginId?: string, enabled?: boolean) => Promise<string[]>;
     runtimePlugins: (sessionId: string, settings?: import('../shared/pluginRuntime').RuntimePluginSettings) => Promise<import('../shared/pluginRuntime').RuntimePluginSettings>;
     listPickerModels: () => Promise<import('../shared/ghost').GhostPickerModel[]>;
     routeNewTask: (pluginId: string, data: import('../shared/ghost').GhostStartTaskPointData) => Promise<import('../shared/ghost').GhostStartTaskRouteResult>;
@@ -1755,6 +1757,7 @@ interface ElectronAPI {
       callback: (payload: { sessionId: string; clientId: string; pending: boolean }) => void,
     ) => () => void;
     /** 会话批量取卡(历史回放):一次查出本会话全部卡片(含 turn 级自绘卡)。 */
+    taskArchiveStatus: (id: string) => Promise<import('@cindy/maker-shared/ghost-card-task-archive').TaskArchiveSnapshot>;
     listCardsBySession: (sessionId: string) => Promise<{
       cards: Array<{ callId: string; ghostId: string; html: string; height: number; v: number }>;
     }>;
@@ -1913,6 +1916,11 @@ interface ElectronAPI {
 
   /** Plugin Protocol v2 市场；网络、下载与安装全部在 main 进程完成。 */
   pluginMarket: {
+    reviewTarget: (request: import('../shared/pluginMarket').PluginReviewTargetRequest) => Promise<import('../shared/pluginMarket').PluginReviewTarget>;
+    reviews: (target: import('../shared/pluginMarket').PluginReviewTarget, cursor?: string | null) => Promise<import('@cindy/plugin-protocol').PluginReviewsPage>;
+    myReview: (target: import('../shared/pluginMarket').PluginReviewTarget) => Promise<import('@cindy/plugin-protocol').MyPluginReviewResponse>;
+    putMyReview: (target: import('../shared/pluginMarket').PluginReviewTarget, input: Pick<import('@cindy/plugin-protocol').PutMyPluginReview, 'anonymous' | 'stars' | 'text'>) => Promise<import('@cindy/plugin-protocol').PutMyPluginReviewResponse>;
+    deleteMyReview: (target: import('../shared/pluginMarket').PluginReviewTarget) => Promise<void>;
     cancelOfficialModelPlugins: () => Promise<void>;
     officialModelPlugins: (cursor: string | null) => Promise<import('../shared/pluginMarket').OfficialModelPluginPage>;
     query: (input: import('../shared/pluginMarket').PluginMarketQuery) => Promise<import('../shared/pluginMarket').PluginMarketPage>;
@@ -2555,6 +2563,7 @@ interface ElectronAPI {
   getCrashDiagnosis: () => Promise<import('../shared/crashDiagnosis').CrashDiagnosisSummary | null>;
   prepareCrashDiagnosis: () => Promise<import('../shared/crashDiagnosis').CrashDiagnosisEvidence | null>;
   dismissCrashDiagnosis: () => Promise<void>;
+  consumeStartupResumeInterruptedTasks: () => Promise<boolean>;
   getLogUploadSettings: () => Promise<LogUploadSettingsPayload>;
   setLogUploadCrashAuto: (enabled: boolean) => Promise<LogUploadSettingsPayload>;
   /** 恢复默认:删掉 override,重新跟随当前版本默认的“已有 Git 项目”模式。 */
@@ -4554,6 +4563,11 @@ interface ElectronAPI {
    *  backgroundThrottling 关闭时 document.visibilityState 会一直停在 visible。 */
   onWindowHiddenChange: (callback: (hidden: boolean) => void) => () => void;
 
+  /** 系统级前进/后退导航事件（macOS swipe、Win/Linux app-command 侧键与触摸滚动边界）。 */
+  onWindowNavigationGesture?: (
+    callback: (event: import('../shared/navigationGestures').WindowNavigationGestureEvent) => void,
+  ) => () => void;
+
   // ── Release notes (per-version, fetched from CDN by main) ──
   /**
    * Fetch the release notes JSON for a given version. Platform is resolved
@@ -4573,6 +4587,10 @@ interface ElectronAPI {
   // ── Device Link (设备互联/跨设备远程控制) ─────────────────────────────
   openRemoteDesktop: (target: { deviceId: string; name: string; handoff?: string }) => Promise<void>;
   remoteDesktopViewer: import('../shared/remoteDesktopViewer').RemoteDesktopViewerApi;
+  /** 主窗口：为某台设备打开 SSH 终端窗口。 */
+  openDeviceTerminal: (target: { deviceId: string; name: string }) => Promise<void>;
+  /** 只在设备终端窗口的 preload 里存在。 */
+  deviceTerminal: import('../shared/deviceTerminal').DeviceTerminalApi;
   remoteDesktop: import('../shared/remoteDesktop').RemoteDesktopApi;
   localNetwork: import('../shared/localNetwork').LocalNetworkApi;
   selfHostedRelay: import('../shared/selfHostedRelay').SelfHostedRelayApi;
@@ -4581,6 +4599,9 @@ interface ElectronAPI {
     account(command: import('@cindy/device-link').SharedTaskAccountCommand): Promise<unknown>;
   };
   providerShare: {
+    readReceivedNotes(owner: import('../shared/dataOwnerPush').DataOwnerPushStamp): Promise<Record<string, string>>;
+    setReceivedNote(owner: import('../shared/dataOwnerPush').DataOwnerPushStamp, shareId: string, note: string): Promise<void>;
+    onReceivedNotesChanged(cb: (owner: import('../shared/dataOwnerPush').DataOwnerPushStamp) => void): () => void;
     exportRoster(providerId: string, owner: import('../shared/dataOwnerPush').DataOwnerPushStamp): Promise<void>;
     command<C extends import('../shared/providerShare').ProviderShareCommand>(
       command: C,
@@ -4621,7 +4642,9 @@ interface ElectronAPI {
     taskMigration: (deviceId: string | null, request: import('@cindy/device-link').TaskMigrationRequest) => Promise<import('@cindy/device-link').TaskMigrationView>;
     getState: () => Promise<{
       remoteControlEnabled: boolean;
+      remoteTerminalEnabled?: boolean;
       keepAwake: boolean;
+      remotePowerControlEnabled?: boolean;
       linkStatus: 'stopped' | 'connecting' | 'online';
       directDataDeviceIds?: string[];
       connectionIssue: DeviceLinkConnectionIssuePayload | null;
@@ -4633,7 +4656,24 @@ interface ElectronAPI {
       unresponsiveDeviceIds: string[];
     }>;
     setEnabled: (enabled: boolean) => Promise<{ remoteControlEnabled: boolean }>;
+    setRemoteTerminalEnabled?: (enabled: boolean) => Promise<{ remoteTerminalEnabled: boolean }>;
     setKeepAwake: (enabled: boolean) => Promise<{ keepAwake: boolean }>;
+    setRemotePowerControlEnabled?: (
+      enabled: boolean,
+    ) => Promise<{ remotePowerControlEnabled: boolean }>;
+    getWolStatus?: () => Promise<import('../shared/deviceLinkIpc').DeviceLinkWolStatusSnapshot>;
+    wakeDevice?: (
+      targetDeviceId: string,
+      preferredProxyDeviceId?: string,
+    ) => Promise<import('../shared/deviceLinkIpc').DeviceLinkWolWakeResult>;
+    remotePowerDevice?: (
+      targetDeviceId: string,
+      action: import('../shared/deviceLinkIpc').DeviceLinkWolPowerAction,
+    ) => Promise<import('../shared/deviceLinkIpc').DeviceLinkWolPowerResult>;
+    setWolTrustedProxy?: (
+      deviceId: string,
+      trusted: boolean,
+    ) => Promise<{ deviceId: string; trusted: boolean; trustedProxyDeviceIds: string[] }>;
     setDeviceControlEnabled: (
       deviceId: string,
       enabled: boolean,
@@ -4724,8 +4764,11 @@ interface ElectronAPI {
     ) => () => void;
     /** 本机远程控制开关经设置页或授权弹窗变更后推送 */
     onControlEnabledChanged?: (cb: (payload: { remoteControlEnabled: boolean }) => void) => () => void;
+    /** 本机远程终端显式开关变更后推送 */
+    onRemoteTerminalEnabledChanged?: (cb: (payload: { remoteTerminalEnabled: boolean }) => void) => () => void;
     /** 「保持电脑唤醒」在其它共享 userData 实例被翻转后推送 */
     onKeepAwakeChanged: (cb: (payload: { keepAwake: boolean }) => void) => () => void;
+    onRemotePowerControlChanged?: (cb: (payload: { remotePowerControlEnabled: boolean }) => void) => () => void;
     /** Main 本地投影:单个 peer 的恢复作废旧内容就绪证据，不代表 relay 离线。 */
     onPeerLinkReopened?: (cb: (payload: { deviceId: string }) => void) => () => void;
     onPeerLinkReset?: (cb: (payload: { deviceId: string; offline?: boolean }) => void) => () => void;
@@ -5579,6 +5622,11 @@ interface ElectronAPI {
       interruptedResumeCandidates: () => Promise<
         { sessionId: string; interruptedAt: number; activity: string | null }[]
       >;
+      /** 启动期无人值守中断任务自动恢复摘要，供轻量提示消费。 */
+      startupAutoResumeSummary?: () => Promise<{
+        mode: 'resumed' | 'waiting-network' | 'disabled' | 'none';
+        count: number;
+      }>;
       /** 红点派生的周期性重算源:尾部停在未 dismissed 错误行的 active 会话 id。 */
       errorTailPending: () => Promise<string[]>;
       /** 批量处置未处理告警(「全部标为已读」)。failed = 未处置成功的会话 id。 */
@@ -6420,6 +6468,9 @@ interface ElectronAPI {
       input: import('../shared/providerConnectionTest').ProviderConnectionTestRequest,
     ) => Promise<import('../shared/providerConnectionTest').ProviderConnectionTestResult>;
     /** 供应商账户余额查询（API Key 计费连接的余额卡，查询型结构化结果，快照不含密钥材料）。 */
+    onBailianQuotaChanged?: (callback: () => void) => () => void;
+    setBailianQuotaConnection: (input: { providerId: string; action: 'connect' | 'disconnect' }) =>
+      Promise<import('../shared/providerAccountUsage').ProviderAccountUsageResult>;
     fetchProviderAccountUsage: (input: {
       providerId: string;
       forceRefresh?: boolean;
@@ -7768,7 +7819,7 @@ interface ElectronAPI {
     rewindCommit: (
       sessionId: string,
       clientId: string,
-      opts?: { requireLatestUser?: boolean; stopIfRunning?: boolean; allowFileRestore?: boolean },
+      opts?: { requireLatestUser?: boolean; stopIfRunning?: boolean; allowFileRestore?: boolean; confirmedBatchClientIds?: readonly string[] },
     ) => Promise<import('@/lib/ccAgent.types').Session>;
     forkStripEncrypted: (sourceSessionId: string) => Promise<import('@/lib/ccAgent.types').Session>;
     /**
@@ -7901,6 +7952,11 @@ interface ElectronAPI {
         includeTasks?: boolean;
         forceRefresh?: boolean;
       }) => Promise<import('../main/usage/usageHistory').UsageHistoryPayload>;
+      /** 本机订阅套餐容量估算（只读、非敏感）。 */
+      getSubscriptionCapacity?: (query: {
+        providerId?: string | null;
+        sessionId?: string | null;
+      }) => Promise<import('@cindy/maker-shared/subscription-capacity').SubscriptionCapacityEstimate[]>;
       onTodaySpendChanged: (
         cb: (p: {
           day: string;

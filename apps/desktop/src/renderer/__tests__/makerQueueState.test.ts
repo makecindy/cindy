@@ -80,6 +80,7 @@ const state = (overrides: Partial<SessionChatState> = {}): SessionChatState => (
   disposedErrorPersistId: null,
   credentialSwitchWait: null,
   usageLimitWait: null,
+  networkRecoveryWait: null,
   continuationInFlightClientId: null,
   continuationTurnClientId: null,
   continuationInFlightProjectionCapability: 'unknown',

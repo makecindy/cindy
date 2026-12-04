@@ -493,9 +493,11 @@ export function WallpaperPickerCard({
             </div>
             <p id={visibilityHintId} className={SETTINGS_HINT}>
               {t(
-                wallpaperId === 'none'
-                  ? 'settings.appearance.wallpaper.desktopVisibilityHint'
-                  : 'settings.appearance.wallpaper.visibilityHint',
+                desktopBlurSwitch
+                  ? 'settings.appearance.wallpaper.desktopVisibilityHintWindows'
+                  : wallpaperId === 'none'
+                    ? 'settings.appearance.wallpaper.desktopVisibilityHint'
+                    : 'settings.appearance.wallpaper.visibilityHint',
               )}
             </p>
             {!desktopBlurSwitch && (

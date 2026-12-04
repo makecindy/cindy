@@ -209,6 +209,15 @@ describe('shared dropdown menu glide highlight', () => {
     const name = String(rowIndex('Name'));
     const finder = String(rowIndex('Show in Finder'));
     expect(seen).toEqual([name, name, name, name, finder, finder]);
+    // #15543: two actions can share a vertical span in the project filter.
+    vi.spyOn(screen.getByRole('menuitem', { name: 'Name' }), 'getBoundingClientRect')
+      .mockReturnValue(DOMRect.fromRect({ x: 0, y: 36, width: 160, height: 32 }));
+    vi.spyOn(screen.getByRole('menuitem', { name: 'Show in Finder' }), 'getBoundingClientRect')
+      .mockReturnValue(DOMRect.fromRect({ x: 160, y: 36, width: 40, height: 32 }));
+    fireEvent.pointerMove(panel, { clientX: 180, clientY: 50 });
+    expect(layer.dataset.row).toBe(finder);
+    fireEvent.pointerMove(panel, { clientX: 80, clientY: 50 });
+    expect(layer.dataset.row).toBe(name);
     expect(layers()).toEqual([layer]);
   });
 

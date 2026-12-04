@@ -6,13 +6,18 @@
  * match the built-in providers. What the plugin knows (sign-in, identity, plan, usage, models)
  * comes from its worker; Cindy never reads the agent's credentials.
  */
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 
 import { claudeModelFamily } from '@cindy/maker-shared/subscription-usage';
 import type { GhostHarnessAccountStatus, GhostHarnessUsage } from '@cindy/plugin-protocol';
 
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
+import {
+  clearPluginEngineAccountCapacity,
+  observePluginEngineCapacityQuota,
+  readPluginEngineCapacityEstimates,
+} from '../usage/subscriptionCapacityQuota.js';
 import {
   cancelPluginHarnessAccountLogin,
   getPluginHarnessRegistry,
@@ -64,6 +69,7 @@ import {
   type SubscriptionPoolView,
 } from '../../shared/subscriptionAccounts.js';
 import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../shared/pluginEngines.js';
+import { isOrganizationPluginNamespace, parsePluginStoragePart } from '../../shared/pluginIdentity.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import {
   newPluginEngineProviderSuffix,
@@ -756,6 +762,7 @@ async function readUsage(
     const readAt = Date.now();
     const previousUsage = state.usage.get(key)?.usage ?? null;
     state.usage.set(key, { usage, at: readAt });
+    if (usage) observePluginEngineCapacityQuota(ref.engineKey, accountId, usage, readAt);
     if (JSON.stringify(previousUsage) !== JSON.stringify(usage)) changed(ref.engineKey, 'usage');
     if (usage && probeResult) reconcileCoolingWithUsage(state, ref.engineKey, accountId, probeResult, readAt);
     return usage;
@@ -1706,6 +1713,17 @@ function accountStatus(
   return cooling || pluginUsageState(state.usage.get(key)?.usage, undefined, Date.now()).limited ? 'limited' : 'ready';
 }
 
+function pluginAccountKey(ref: PluginEngineProviderRef, fingerprint: string): string {
+  const parsed = parsePluginStoragePart(ref.ghostId);
+  const scope = parsed
+    ? (isOrganizationPluginNamespace(parsed.namespace)
+      ? `${ref.ghostId}:${ref.harnessId}`
+      : `${parsed.ghostId}:${ref.harnessId}`)
+    : ref.engineKey;
+  const digest = createHash('sha256').update(JSON.stringify(['plugin-account', scope, fingerprint])).digest('hex');
+  return `plugin:${digest}`;
+}
+
 function accountView(state: RuntimeState, ref: PluginEngineProviderRef, account: PluginEngineAccountConfig): SubscriptionAccountView {
   const key = accountKey(ref.engineKey, account.id);
   const snapshot = state.status.get(key);
@@ -1713,6 +1731,9 @@ function accountView(state: RuntimeState, ref: PluginEngineProviderRef, account:
   // Signed in as someone else: the row keeps naming the account it stands for, beside the current one.
   const mismatch = !!account.reloginIdentity && snapshot?.status?.state === 'signed-in' && !signedInFor(snapshot, account);
   const identity = mismatch ? account.reloginIdentity : live ?? account.lastConfirmedIdentity;
+  const viewAccountKey = !mismatch && signedInFor(snapshot, account) && snapshot?.status?.fingerprint
+    ? pluginAccountKey(ref, snapshot.status.fingerprint)
+    : undefined;
   const usage = state.usage.get(key)?.usage;
   const activeCooling = currentCooling(state.cooling.get(key), Date.now());
   const coolingScopes = Object.keys(activeCooling).length > 0 ? activeCooling : undefined;
@@ -1724,6 +1745,7 @@ function accountView(state: RuntimeState, ref: PluginEngineProviderRef, account:
     limit: account.limit,
     ...(account.limitSet ? { limitSet: true as const } : {}),
     weight: account.weight,
+    ...(viewAccountKey ? { accountKey: viewAccountKey } : {}),
     ...(account.label ? { label: account.label } : {}),
     ...(identity ? { identity } : {}),
     ...(snapshot?.status?.plan ? { plan: snapshot.status.plan } : {}),
@@ -1734,6 +1756,12 @@ function accountView(state: RuntimeState, ref: PluginEngineProviderRef, account:
         ? { authIssue: 'verification-required' as const, verificationUrl: snapshot.status.verification.url } : {}),
     running: state.running.get(key)?.size ?? 0,
     ...(usage ? { usage: { plugin: usage } } : {}),
+    ...(usage
+      ? (() => {
+          const capacity = readPluginEngineCapacityEstimates(ref.engineKey, account.id, usage);
+          return capacity.length > 0 ? { capacity } : {};
+        })()
+      : {}),
     ...(coolingScopes ? { coolingScopes } : {}),
   };
 }
@@ -2023,6 +2051,7 @@ export async function runPluginEngineAccountCommand(
         delete placement[command.accountId];
         return { ...current, accounts: current.accounts.filter(entry => entry.id !== command.accountId), placement };
       });
+      clearPluginEngineAccountCapacity(ref.engineKey, command.accountId);
       const key = accountKey(ref.engineKey, command.accountId);
       const login = state.status.get(key)?.quotaLogin;
       if (login) login.recent = undefined;

@@ -11,7 +11,7 @@ import {
 } from '../appSessionState.js';
 import { createLogger } from '../logger.js';
 import { hasExclusiveSharedLegacyUserDataAccess } from '../ownerNamespaceMigration.js';
-import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
+import { guardTrustedAppRendererIpcOnEvent } from '../security/trustedAppRenderer.js';
 import { readBoundedFileNoFollowSync } from '../utils/readBoundedFile.js';
 import { MAKER_INVOKE } from '../maker-ipc/channels.js';
 import { ownerDatabasePath, readModelDefaultsProfileOrigin } from '../localDb/modelDefaultsProfile.js';
@@ -124,7 +124,16 @@ export function claimLegacyModelVisibilityOwner(): ModelVisibilityLegacyOwnerCla
 /** Register before the first BrowserWindow: preload uses a synchronous claim read during auth boot. */
 export function registerModelVisibilityOwnerClaimIpc(): void {
   ipcMain.on(MAKER_INVOKE.MODEL_VISIBILITY_LEGACY_OWNER_CLAIM_SYNC, (event) => {
-    assertTrustedAppRendererEvent(event);
+    if (
+      !guardTrustedAppRendererIpcOnEvent(
+        event,
+        MAKER_INVOKE.MODEL_VISIBILITY_LEGACY_OWNER_CLAIM_SYNC,
+      )
+    ) {
+      // sendSync 必须回值，否则渲染进程永久阻塞；preload 对 null 回落为未认领安全默认值。
+      event.returnValue = null;
+      return;
+    }
     event.returnValue = claimLegacyModelVisibilityOwner();
   });
 }

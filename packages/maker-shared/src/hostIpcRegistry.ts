@@ -21,20 +21,37 @@
  *   Hosts keeps calling the old name until they are gone;
  * - a change of meaning without a shape change bumps `contractVersion`.
  *
- * Handlers receive the checked positional arguments only. Before a write
- * channel or a long-running read is registered, the handler signature must
- * gain a context (caller audience, ingress owner stamp, AbortSignal): today a
- * proxy timeout or abort does not cancel the Host-side handler.
+ * Handlers receive `(args, ctx)` where `ctx` carries the verified caller
+ * audience, the ingress owner stamp, and an `AbortSignal` that aborts when the
+ * local HTTP client disconnects or cancels the request. Write channels also
+ * pass the Host's profile-writability guard before running and are never
+ * automatically replayed by the desktop proxy after a lost connection.
  */
 
 import { MAKER_SESSION_BACKGROUND_TASKS_IPC } from './hostIpcEntries/makerSessionBackgroundTasks.js';
 import { MAKER_SIDE_CHAT_IPC } from './hostIpcEntries/makerSideChat.js';
 
-/** Who may call an entry. Only the profile bearer (`local-api:*`) exists in batch 1a. */
+/** Who may call an entry. Only the profile bearer (`local-api:*`) is admitted on the generic route. */
 export type HostIpcAudience = 'local';
 
-/** Reads only in batch 1a; writes need ordering and no-replay rules first. */
-export type HostIpcAccess = 'read';
+/**
+ * Side-effect class of a registered entry:
+ * - `read`: idempotent read; the proxy may retry once after a lost connection if
+ *   the same account and contract are confirmed.
+ * - `write`: state-mutating operation; checked against profile writability on
+ *   the Host and never automatically replayed by the proxy.
+ */
+export type HostIpcAccess = 'read' | 'write';
+
+/**
+ * Execution context passed to every Host IPC handler as its second argument.
+ * Derived from authenticated server state, never from the request body.
+ */
+export interface HostIpcHandlerContext {
+  readonly caller: HostIpcAudience;
+  readonly owner: HostIpcOwnerStamp;
+  readonly signal: AbortSignal;
+}
 
 /**
  * Sender admission the desktop proxy applies before forwarding. It names the
@@ -51,11 +68,14 @@ export type HostIpcSchema = (
   }
   | { readonly type: 'number'; readonly integer?: boolean }
   | { readonly type: 'boolean' }
+  | { readonly type: 'void' }
   | { readonly type: 'array'; readonly items: HostIpcSchema; readonly maxItems?: number }
   | { readonly type: 'object'; readonly properties: Readonly<Record<string, HostIpcSchema>> }
 ) & {
   /** Object property only: may be absent (JSON drops `undefined`). */
   readonly optional?: boolean;
+  /** When true, `null` is accepted in addition to the declared type. */
+  readonly nullable?: boolean;
 };
 
 export interface HostIpcEntry {
@@ -103,7 +123,7 @@ export interface HostIpcRequestBody {
 }
 
 export type HostIpcResponseBody =
-  | { readonly ok: true; readonly result: unknown }
+  | { readonly ok: true; readonly result?: unknown }
   | { readonly ok: false; readonly error: { readonly code: string; readonly message: string } };
 
 export interface HostIpcManifest {
@@ -172,7 +192,10 @@ export function hostIpcFingerprint(entry: HostIpcEntry): string {
  * schema with user data as object keys needs a keyless position first.
  */
 export function checkHostIpcValue(schema: HostIpcSchema, value: unknown, at = 'value'): string | null {
+  if (schema.nullable && value === null) return null;
   switch (schema.type) {
+    case 'void':
+      return value === undefined ? null : `${at} must be undefined`;
     case 'string':
       if (typeof value !== 'string') return `${at} must be a string`;
       if (schema.enum && !schema.enum.includes(value)) return `${at} is not an allowed value`;

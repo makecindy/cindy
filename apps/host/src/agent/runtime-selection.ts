@@ -131,9 +131,14 @@ import { getSessionEffort, getSessionFastMode, setSessionEffort as restoreEffort
 import { readRuntimePluginSettings } from '../../../desktop/src/main/maker-host/runtime-plugin-settings.js';
 import { RuntimePluginControlError } from '../../../desktop/src/main/cindy-brain/runtimeControl.js';
 import { closeRejectedRuntimeAndRestoreControlStores } from '../../../desktop/src/main/maker-ipc/runtimeSetModel.js';
+import { modelGroupCandidateKey } from '../../../desktop/src/shared/modelGroups.js';
+import { workerModelGroupRouteAxes } from '../../../desktop/src/main/maker-ipc/sessionRuntimeHarnessSelection.js';
+import { bindModelGroupSession } from '../../../desktop/src/main/model-groups/sessionBindings.js';
+import { getModelGroupStartBridge } from '../../../desktop/src/main/model-groups/startBridge.js';
 import { createKeepSessionTaskChoice, createSessionControlRuntimeWriter } from '../../../desktop/src/main/maker-ipc/sessionControlRuntimeWriter.js';
 import { shouldApplyExclusiveProviderRerouteLive } from '../../../desktop/src/main/maker-host/model-route-guard-catalog.js';
 import { admitPluginEngineSwitchTarget } from '../../../desktop/src/main/maker-ipc/pluginEngineSessionAdmission.js';
+import { readModelDisableOverrides } from '../../../desktop/src/main/maker-host/model-disable-store.js';
 import { listPluginEngineViews } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { getPluginEngineHandoffWindow } from '../../../desktop/src/main/maker-host/pluginEngineModelCache.js';
 import { pluginEngineKeyFromProviderId } from '../../../desktop/src/shared/pluginEngines.js';
@@ -456,7 +461,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     // live admission and engine display name as Desktop (register.ts).
     canSwitchCompletedAutomationSession: undefined,
     resolveBuiltinPermissionMode: undefined,
-    admitPluginEngineTarget: (target) => admitPluginEngineSwitchTarget(target, listPluginEngineViews()),
+    admitPluginEngineTarget: (target) => admitPluginEngineSwitchTarget(target, listPluginEngineViews(), readModelDisableOverrides()),
     admitRemotePluginEngineTarget: undefined,
     describePluginEngine,
     resolveHandoffWindow: async ({ sessionId, agent, model, providerId, agentDeviceId }) => {
@@ -1098,6 +1103,81 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
           isSelfDeviceId: () => false,
           // Accepted controls land through the Host's own turn settlement (createHostTurnSettlement).
           settlePendingRuntimeControlIfIdle: undefined,
+          applyModelGroup: async ({ targetSessionId, modelGroup, expectedGeneration, beforeMutation, effort: requestedEffort, fastMode: requestedFastMode, writeConcrete }) => {
+            const bridge = getModelGroupStartBridge();
+            if (!bridge) {
+              return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Model groups are unavailable on this Host.' };
+            }
+            await bridge.refresh?.();
+            await beforeMutation?.();
+            const resolved = await bridge.resolve({
+              selection: { type: 'route', id: modelGroup },
+              location: { agentDeviceId: null },
+              context: {
+                ...(typeof requestedEffort === 'string' && requestedEffort
+                  ? { effort: requestedEffort, taskEffort: true as const }
+                  : {}),
+                ...(requestedFastMode ? { fastMode: requestedFastMode } : {}),
+              },
+            });
+            await beforeMutation?.();
+            if (resolved.outcome !== 'routed') {
+              return {
+                ok: false,
+                errorCode: 'ROUTE_UNAVAILABLE',
+                message: `Model group "${modelGroup}" has no available route right now.`,
+              };
+            }
+            if (resolved.route.agentKind === 'acp') {
+              return {
+                ok: false,
+                errorCode: 'UNSUPPORTED_CAPABILITY',
+                message: 'Plugin engine candidates in a model group cannot be applied via set_session_runtime.',
+              };
+            }
+            const resolvedHarness: AgentKind = resolved.route.agentKind === 'cc' ? 'claude-code' : resolved.route.agentKind;
+            const currentProfiles = await readSessionRuntimeProfiles(targetSessionId);
+            await beforeMutation?.();
+            const result = await writeConcrete({
+              targetSessionId,
+              expectedGeneration,
+              beforeMutation,
+              preserveModelGroupBinding: true,
+              patch: {
+                ...workerModelGroupRouteAxes(
+                  { agentKind: resolvedHarness, agentDeviceId: null },
+                  currentProfiles?.effective,
+                  Boolean(pendingSwitches.get(targetSessionId)),
+                ),
+                model: resolved.route.model,
+                providerId: resolved.route.providerId,
+                ...(requestedEffort === null
+                  ? { effort: null }
+                  : resolved.route.effort
+                    ? { effort: resolved.route.effort as Effort }
+                    : {}),
+                ...(requestedFastMode !== undefined
+                  ? { fastMode: requestedFastMode }
+                  : resolved.route.fastMode !== undefined
+                    ? { fastMode: resolved.route.fastMode }
+                    : {}),
+              },
+            });
+            if (!result.ok) return result;
+            try {
+              if (resolved.decisionId) bridge.commit?.(resolved.decisionId);
+            } catch {}
+            bindModelGroupSession(
+              targetSessionId,
+              { type: 'route', id: modelGroup },
+              modelGroupCandidateKey(resolved.route),
+              Date.now(),
+              requestedEffort !== undefined
+                ? { taskEffort: true, ...(typeof requestedEffort === 'string' ? { taskEffortLevel: requestedEffort } : {}) }
+                : {},
+            );
+            return { ...result, modelGroup };
+          },
         }));
       return write(input);
     });

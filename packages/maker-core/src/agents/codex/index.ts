@@ -5964,6 +5964,7 @@ assertRouteCurrent();
     }
 
     let initResp: Awaited<ReturnType<AppServerHost['ensureStarted']>>;
+    let refreshedSkills: Awaited<ReturnType<CodexAgent['listSkillsForHost']>> | undefined;
     try {
       assertCurrentHost('initialize');
       await host.selectModelProvider?.(threadModelProvider);
@@ -5980,6 +5981,7 @@ assertRouteCurrent();
         // app-server outlives threads; refreshing files alone leaves its cached
         // catalog available to the next thread after a plugin is disabled.
         const refreshed = await this.listSkillsForHost(host, opts.workingDir, true, CRITICAL_THREAD_RPC_TIMEOUT_MS);
+        refreshedSkills = refreshed;
         if (botSkillGrants !== undefined) {
           const unscopedError = refreshed.errors.find(error => !error.path);
           if (unscopedError) throw new Error(unscopedError.message);
@@ -6108,12 +6110,18 @@ assertRouteCurrent();
           );
         };
         assertCurrentSkillDiscoveryHost();
-        const { skills, errors } = await this.listSkillsForHost(
-          skillDiscoveryHost,
-          opts.workingDir,
-          false,
-          CRITICAL_THREAD_RPC_TIMEOUT_MS,
-        );
+        // Reuse the force-reloaded catalog just fetched on this same host and
+        // cwd right after prepareCodexSkills, avoiding a duplicate skills/list RPC.
+        // provider-oauth uses an isolated control-plane host (#3467) and always queries it.
+        const { skills, errors } =
+          !useLocalSkillDiscoveryHost && refreshedSkills
+            ? refreshedSkills
+            : await this.listSkillsForHost(
+                skillDiscoveryHost,
+                opts.workingDir,
+                false,
+                CRITICAL_THREAD_RPC_TIMEOUT_MS,
+              );
         assertCurrentSkillDiscoveryHost();
         capabilityRoutingConfig = {
           ...capabilityRoutingConfig,
@@ -7358,13 +7366,14 @@ assertRouteCurrent();
     };
     let threadReleaseProof: Promise<void> | undefined;
     startup.whenThreadReleased = () => threadReleaseProof ??= host.whenThreadOwnerReleased(threadOwner);
-    function criticalThreadRpcOptions(): { timeoutMs: number; extendWhileProgress?: RequestProgressDeadline } {
+    function criticalThreadRpcOptions(method?: typeof Method.TurnStart): { timeoutMs: number; extendWhileProgress?: RequestProgressDeadline } {
       const linkActivity = hosted?.linkActivity;
       if (!linkActivity) return { timeoutMs: CRITICAL_THREAD_RPC_TIMEOUT_MS };
       return {
         timeoutMs: CRITICAL_THREAD_RPC_TIMEOUT_MS,
         extendWhileProgress: {
           lastProgressAt: () => linkActivity().lastActivityAt,
+          ...(method === Method.TurnStart ? { lastApprovalAt: () => linkActivity().lastWalkApprovalAt } : {}),
           idleMs: HOSTED_THREAD_RPC_IDLE_MS,
           maxMs: HOSTED_THREAD_RPC_MAX_MS,
           describe: () => describeDeviceHostedLinkActivity(linkActivity()),
@@ -15601,7 +15610,7 @@ assertRouteCurrent();
               // 且无人可解（review #844 codex P1）。与正常 turn/start 同款边界。
               const resp = await host.request<TurnStartResponse>(Method.TurnStart,
                 { ...turnParams, threadId, ...(continueNativeHistory ? { input: [] } : {}) }, {
-                ...criticalThreadRpcOptions(),
+                ...criticalThreadRpcOptions(Method.TurnStart),
               });
               // **发出后再复检**：RPC 在途期间 Stop / close / 撤单都拦不住它——
               // 计时器早已清空，cancelOverloadRetry 无从取消；abort() 又因为
@@ -15702,7 +15711,7 @@ assertRouteCurrent();
         let initialStartSettledByCancel = false;
         try {
           const resp = await host.request<TurnStartResponse>(Method.TurnStart, turnParams, {
-            ...criticalThreadRpcOptions(),
+            ...criticalThreadRpcOptions(Method.TurnStart),
           });
           markTurnConfigAccepted();
           adoptUnidentifiedDeadTurn(resp, initialStartSeq);
@@ -15807,7 +15816,7 @@ assertRouteCurrent();
               }
               log.info('thread/resume after stale daemon ok, retrying turn/start', { threadId });
               const resp = await host.request<TurnStartResponse>(Method.TurnStart, turnParams, {
-                ...criticalThreadRpcOptions(),
+                ...criticalThreadRpcOptions(Method.TurnStart),
               });
               markTurnConfigAccepted();
               adoptUnidentifiedDeadTurn(resp, initialStartSeq);

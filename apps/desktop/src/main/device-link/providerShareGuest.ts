@@ -842,6 +842,20 @@ function localRegionBudget(rt: Runtime, unavailable: ReadonlySet<string>): Parti
   return {};
 }
 
+/**
+ * The directory confirmation bucket that owns `share`: shares polled by the
+ * local received-list runtime (including peer-region Agent-Net shares) belong
+ * to the active realm's bucket, while legacy cross-region shares belong to
+ * their owner region.
+ */
+export function providerShareDirectoryRegion(share: ProviderShareReceived): Region {
+  const rt = runtime;
+  if (rt && current(rt) && rt.received.some(item => item.shareId === share.shareId)) {
+    return getActiveAuthRealm();
+  }
+  return share.owner.region;
+}
+
 export function getReceivedSharesSnapshot(recovery?: ProviderShareFavoriteRecovery): ProviderShareReceivedSnapshot {
   const rt = runtime;
   const valid = !!rt && current(rt);
@@ -860,6 +874,13 @@ export function getReceivedSharesSnapshot(recovery?: ProviderShareFavoriteRecove
   const unavailableSet = valid ? unavailableShareIds(rt) : new Set<string>();
   const localBudget = valid ? localRegionBudget(rt, unavailableSet) : {};
   const regionBudget = valid ? { ...localBudget, ...getConfirmedCrossRegionRegionBudgets() } : {};
+  const shareBudgetRegions: Record<string, Region> = {};
+  if (valid) {
+    const activeRegion = getActiveAuthRealm();
+    for (const share of rt.received) {
+      if (share.owner.region !== activeRegion) shareBudgetRegions[share.shareId] = activeRegion;
+    }
+  }
   const received = valid ? allReceived(rt) : [];
   const unavailable = [...unavailableSet];
   return {
@@ -871,6 +892,7 @@ export function getReceivedSharesSnapshot(recovery?: ProviderShareFavoriteRecove
     ...(unavailable.length ? { unavailableShareIds: unavailable } : {}),
     active: valid,
     ...(Object.keys(regionBudget).length > 0 ? { regionBudget } : {}),
+    ...(Object.keys(shareBudgetRegions).length > 0 ? { shareBudgetRegions } : {}),
   };
 }
 
