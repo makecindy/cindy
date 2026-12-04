@@ -6,7 +6,7 @@
  * match the built-in providers. What the plugin knows (sign-in, identity, plan, usage, models)
  * comes from its worker; Cindy never reads the agent's credentials.
  */
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 
 import { claudeModelFamily } from '@cindy/maker-shared/subscription-usage';
@@ -1711,7 +1711,8 @@ function pluginAccountKey(ref: PluginEngineProviderRef, fingerprint: string): st
       ? `${ref.ghostId}:${ref.harnessId}`
       : `${parsed.ghostId}:${ref.harnessId}`)
     : ref.engineKey;
-  return `plugin:${scope}:${fingerprint}`;
+  const digest = createHash('sha256').update(JSON.stringify(['plugin-account', scope, fingerprint])).digest('hex');
+  return `plugin:${digest}`;
 }
 
 function accountView(state: RuntimeState, ref: PluginEngineProviderRef, account: PluginEngineAccountConfig): SubscriptionAccountView {
