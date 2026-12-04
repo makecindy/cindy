@@ -84,6 +84,11 @@ export interface DeviceLinkEdgeOptions {
    * first auto-unlock.
    */
   agentNet?: AgentNetEdgeConfig;
+  /**
+   * Continue the daemon-lifetime connection epoch when a rebuilt edge replaces the
+   * previous one, so guards captured from the old upstream bridge never outlive it.
+   */
+  initialConnectionEpoch?: number;
   /** Optional connection issue listener (e.g. `device-removed`, `auth-failed`). */
   onConnectionIssue?: (issue: { kind: string; detail?: string } | null) => void;
   /** Optional connection issue listener for the parallel legacy compatibility connection. */
@@ -129,6 +134,9 @@ export class DeviceLinkEdge {
   constructor(options: DeviceLinkEdgeOptions) {
     this.daemon = options.daemon;
     this.usesAgentNet = Boolean(options.agentNet);
+    if (Number.isInteger(options.initialConnectionEpoch) && options.initialConnectionEpoch! > 0) {
+      this.connectionEpoch = options.initialConnectionEpoch!;
+    }
     const deviceName = options.deviceName ?? os.hostname();
     const parallelLegacy = Boolean(options.agentNet && options.agentNet.fallbackToRelayWs !== false);
     const relaySockets = new WeakSet<WsLike>();

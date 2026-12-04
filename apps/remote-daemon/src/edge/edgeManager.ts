@@ -171,6 +171,8 @@ export class RemoteDaemonEdgeManager {
   private readonly now: () => number;
 
   private activeEdge: DeviceLinkEdge | null = null;
+  /** Connection epoch carried across edge rebuilds so guards from an old edge never match. */
+  private connectionEpochFloor = 0;
   private activeConfig: RemoteDaemonEdgeConfig | null = null;
   private activeIssue: string | null = null;
   private legacyIssue: string | null = null;
@@ -465,6 +467,7 @@ export class RemoteDaemonEdgeManager {
     if (config.mode === 'delegated-relay') {
       return new DeviceLinkEdge({
         daemon: this.daemon,
+        initialConnectionEpoch: this.connectionEpochFloor,
         deviceName: config.deviceName,
         authorizationScheme: 'Bearer',
         getWsUrl: () =>
@@ -484,6 +487,7 @@ export class RemoteDaemonEdgeManager {
       const frameAuth = this.createSelfHostedFrameAuth(config);
       return new DeviceLinkEdge({
         daemon: this.daemon,
+        initialConnectionEpoch: this.connectionEpochFloor,
         deviceName: config.deviceName,
         authorizationScheme: 'CindyRelay',
         ...(frameAuth ? { frameAuth: () => frameAuth } : {}),
@@ -519,6 +523,7 @@ export class RemoteDaemonEdgeManager {
 
     const edge: DeviceLinkEdge = new DeviceLinkEdge({
       daemon: this.daemon,
+      initialConnectionEpoch: this.connectionEpochFloor,
       deviceName: config.deviceName,
       authorizationScheme: config.fallbackAuthorizationScheme ?? 'Bearer',
       ...(fallbackIdentity ? { frameAuth: () => frameAuth ??= this.createSelfHostedFrameAuth(fallbackIdentity) } : {}),
@@ -704,6 +709,7 @@ export class RemoteDaemonEdgeManager {
       this.relayFrameAuthTimer = null;
     }
     if (this.activeEdge) {
+      this.connectionEpochFloor = Math.max(this.connectionEpochFloor, this.activeEdge.getConnectionEpoch());
       this.activeEdge.closeInboundLinks('shutdown');
       this.activeEdge.stop();
       this.activeEdge = null;

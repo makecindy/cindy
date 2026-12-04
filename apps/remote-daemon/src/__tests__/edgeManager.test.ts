@@ -238,6 +238,45 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
     await fs.rm(tmpRoot, { recursive: true, force: true });
   });
 
+  it('keeps the connection epoch increasing across edge rebuilds so attached push guards stay valid (#15119)', async () => {
+    relay = await createTestRelay();
+    const daemonRoot = path.join(tmpRoot, 'daemon-epoch');
+    daemon = new RemoteDaemonServer({ rootDir: daemonRoot, version: '0.1.0', adapter: {
+      platform: 'darwin',
+      listDisplays: async () => [{ id: '1', name: 'Main', width: 1280, height: 720 }],
+      canControl: async () => true,
+    }, initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] } });
+    edgeManager = new RemoteDaemonEdgeManager({ daemon });
+    daemon.attachEdgeManager(edgeManager);
+    await daemon.start();
+    bridge = new RemoteDaemonBridgeClient({
+      rootDir: daemonRoot, kind: 'desktop', appVersion: '1.0.0', onInvoke: async () => null,
+    });
+
+    const config = (deviceName: string): RemoteDaemonEdgeConfig => ({
+      mode: 'delegated-relay', deviceName, wsUrl: relay!.url,
+      accessToken: 'short-jwt', expiresAt: Date.now() + 60_000,
+    });
+
+    const helloFirst = relay.nextFrame((e) => e.kind === 'hello');
+    await edgeManager.applyConfig(config('Daemon-Mac-1'));
+    await helloFirst;
+    await vi.waitFor(() => expect(daemon!.getStatus().deviceLinkConnected).toBe(true));
+    const first = await bridge.connect();
+    expect(first.connectionEpoch).toBe(1);
+
+    // A different device name replaces the whole edge; its epoch must continue
+    // instead of restarting at 1, otherwise the still-attached bridge keeps the
+    // larger old epoch and daemon push guards never match the new links.
+    const helloSecond = relay.nextFrame((e) => e.kind === 'hello');
+    await edgeManager.applyConfig(config('Daemon-Mac-2'));
+    await helloSecond;
+    await vi.waitFor(() => expect(daemon!.getStatus().deviceLinkConnected).toBe(true));
+    bridge.disconnect();
+    const second = await bridge.connect();
+    expect(second.connectionEpoch).toBeGreaterThan(first.connectionEpoch);
+  });
+
   it('rejects refreshToken, keeps delegated-relay memory-only with zero-drop token refresh, and revokes on logout or 4410', async () => {
     relay = await createTestRelay();
     const credStore = createMemoryCredentialStore();
