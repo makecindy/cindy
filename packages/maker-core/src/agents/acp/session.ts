@@ -25,6 +25,7 @@ import {
   ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE,
   ACP_ACCOUNT_VERIFICATION_REQUIRED_MESSAGE,
   ACP_SIGN_IN_REQUIRED_MESSAGE,
+  redactSensitiveText,
 } from '@cindy/maker-shared/error-redaction';
 import { NotSupportedError, type Capabilities, type ManualCompactResult } from '../../types/capabilities.js';
 import type { Effort, PermissionMode, UserContentBlock, UserMessage } from '../../types/common.js';
@@ -386,10 +387,8 @@ export function filterMcpServers(
 }
 
 export class AcpSessionSetupError extends Error {
-  constructor(readonly code: number, readonly servers: readonly string[], readonly failedServer?: string, readonly cause?: unknown) {
-    super(failedServer
-      ? `MCP server "${failedServer}" could not connect or sync its tools, so the plugin engine did not start this task. Check that connection in Settings → Tools → External tools, then retry, or run this task with another engine.`
-      : `The plugin engine did not start this task (ACP session/new failed: ${code}). It was asked to connect these MCP servers: ${servers.slice(0, 8).join(', ')}. If one of them is unreachable or needs sign-in, check it in Settings → Tools → External tools and retry, or run this task with another engine.`);
+  constructor(readonly code: number, readonly failedServer: string, readonly cause?: unknown) {
+    super(`MCP server "${failedServer}" could not connect or sync its tools, so the plugin engine did not start this task. Check that connection in Settings → Tools → External tools, then retry, or run this task with another engine.`);
     this.name = 'AcpSessionSetupError';
   }
 }
@@ -605,15 +604,16 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
         const mapped = authAware(error, init);
         if (mapped !== error) throw mapped;
         if (!(error instanceof AcpRpcError) || error.code !== JSONRPC_INTERNAL_ERROR || accepted.length === 0) throw error;
-        const servers = accepted.map((server) => server.name);
-        const failedServer = readFailedMcpServer(error.data, servers);
-        opts.logger?.warn('acp: agent refused session/new with MCP servers attached', {
-          code: error.code,
-          servers,
-          failedServer,
-          detail: error.peerMessage,
-        });
-        throw new AcpSessionSetupError(error.code, servers, failedServer, error);
+        const failedServer = readFailedMcpServer(error.data, accepted.map((server) => server.name));
+        if (failedServer) {
+          opts.logger?.warn('acp: agent refused session/new naming an MCP server Cindy sent', {
+            code: error.code,
+            failedServer,
+            detail: redactSensitiveText(error.peerMessage ?? ''),
+          });
+        }
+        if (!failedServer || isNetworkishErrorMessage(error.peerMessage ?? '')) throw error;
+        throw new AcpSessionSetupError(error.code, failedServer, error);
       }
       const created = asNonEmptyString(result.sessionId);
       if (!created) throw new Error('ACP session/new returned no sessionId');
