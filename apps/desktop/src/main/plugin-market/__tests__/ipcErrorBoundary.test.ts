@@ -39,13 +39,22 @@ describe('Plugin Market IPC error boundary', () => {
     expect(body).toContain('isPluginMarketPassthroughErrorCode(error.code)');
     expect(body).toContain("throwIpcError(error.code, 'Plugin market operation failed');");
     expect(body).toContain("throwIpcError('INTERNAL', 'Plugin market operation failed');");
-    expect(registerSource.match(/return invokePluginMarket\(/g)?.length).toBe(20);
+    expect(registerSource.match(/return invokePluginMarket\(/g)?.length).toBe(21);
     for (const action of ['task-recommendations', 'mute-task-recommendation']) {
       const start = registerSource.indexOf(`ipcMain.handle('plugin-market:${action}'`);
       const handler = registerSource.slice(start, registerSource.indexOf('\n  });', start));
       expect(handler).toContain('assertTrustedAppRendererEvent(event);');
       expect(handler).toContain('return invokePluginMarket(');
     }
+
+    // Author statistics must pass the trusted-window check before the read.
+    const authorStart = registerSource.indexOf("ipcMain.handle('plugin-market:author-usage'");
+    const authorEnd = registerSource.indexOf('\n  });', authorStart);
+    const authorBody = registerSource.slice(authorStart, authorEnd);
+    const trustedCheck = authorBody.indexOf('assertTrustedAppRendererEvent(event);');
+    const read = authorBody.indexOf("return invokePluginMarket(() => service().authorUsage(requireString(pluginId, 'pluginId')));");
+    expect(trustedCheck).toBeGreaterThanOrEqual(0);
+    expect(read).toBeGreaterThan(trustedCheck);
   });
 
   it('validates local icon keys with the same reserved-prefix contract as the service', () => {

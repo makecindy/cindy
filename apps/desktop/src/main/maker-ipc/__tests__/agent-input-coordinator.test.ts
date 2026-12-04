@@ -63,7 +63,7 @@ import { createAutomaticContinueEligibility } from '../automaticContinueEligibil
 import { createBotModelSelectionCoordinator } from '../botModelSelectionCoordinator.js';
 import { acquireSendToSessionLock, withSendToSessionLock } from '../sendToSessionLock.js';
 import * as dbCurrent from '../../localDb/client/current.js';
-import { prepareBotPermissionDispatch, retryBotWelcomePermissionDispatch, withBotPermissionChangeForBot } from '../botPermissionDispatch.js';
+import { awaitBotPermissionDispatch, prepareBotPermissionDispatch, retryBotWelcomePermissionDispatch, withBotPermissionChangeForBot } from '../botPermissionDispatch.js';
 import { GitSnapshotCoordinator, type GitSnapshotCoordinatorDeps } from '../../git-snapshot/gitSnapshotCoordinator.js';
 import { UsageLimitAutoResume, USAGE_LIMIT_MAX_CONSECUTIVE_RESUMES } from '../usageLimitAutoResume.js';
 import { MCP_APP_MESSAGE_CLIENT_PREFIX, MCP_APP_MESSAGE_GUARD } from '../../mcp-apps/message.js';
@@ -132,6 +132,67 @@ const mocks = vi.hoisted(() => {
     touchUserSendInDb: vi.fn(async () => {}),
     logger,
   };
+});
+
+// #15217, unit tier. A deadline can pass while the receiver is paused or running.
+// Older tests only settle explicit withdrawals and do not exercise dispatch at equality.
+describe('session delivery deadline', () => {
+  // #15217 review: both recovery paths copy the accepted input back to the queue.
+  it.each([false, true])('recovers an accepted turn after its deadline (progress=%s)', async progress => {
+    let now = 999;
+    const h = createHarness({ now: () => now });
+    h.setHasAssistantProgressAfter(async () => progress);
+    const sid = 'deadline-recovery';
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, makeItem('accepted', 'original', { expiresAtMs: 1000,
+      origin: { kind: 'session', senderSessionId: 'sender', displayText: 'original' } }));
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    now = 1000;
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', 'turn failed');
+    await flush();
+    await h.coordinator.retryLastError(sid);
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(h.onDiscardedQueuedMessage).not.toHaveBeenCalled();
+  });
+
+  it('skips an already expired delivery admitted to an idle queue', async () => {
+    const h = createHarness({ now: () => 1000 });
+    const sid = 'idle-deadline-target';
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, makeItem('expired', 'stale', { expiresAtMs: 999,
+      origin: { kind: 'session', senderSessionId: 'sender', displayText: 'stale' } }));
+    await vi.waitFor(() => expect(h.onDiscardedQueuedMessage).toHaveBeenCalledOnce());
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+  });
+
+  it.each(['drain', 'steer'] as const)('skips expired input on %s and sends the next item once', async path => {
+    let now = 999;
+    const h = createHarness({ now: () => now });
+    const sid = 'deadline-target';
+    await h.coordinator.ensureQueueRestored(sid);
+    h.setRunning(true);
+    const first = makeItem('A', 'stale', { expiresAtMs: 1000,
+      origin: { kind: 'session', senderSessionId: 'sender', displayText: 'stale' } });
+    h.coordinator.enqueue(sid, first);
+    h.coordinator.enqueue(sid, makeItem('B', 'still valid'));
+    await flush();
+    if (path === 'drain') h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
+    now = 1000;
+    if (path === 'steer') {
+      expect(await h.coordinator.steer(sid, first, { removeFromQueue: true })).toBe(false);
+      expect(h.steerToAgent).not.toHaveBeenCalled();
+    }
+    h.setRunning(false);
+    if (path === 'drain') h.coordinator.resume(sid);
+    else h.coordinator.wakeSession(sid, 'idle');
+    await vi.waitFor(() => expect(h.sendToAgent).toHaveBeenCalledOnce());
+    expect(h.sendToAgent.mock.calls[0]![3].persistUserMessage?.clientId).toBe('B');
+    expect(h.onDiscardedQueuedMessage).toHaveBeenCalledWith(sid, expect.objectContaining({ clientId: 'A' }), { expired: true });
+  });
 });
 
 describe('task action dispatch authorization', () => {
@@ -2360,7 +2421,49 @@ function unsupportedChatBridgeImageError(feature = "input content part 'input_im
   );
 }
 
+// #14901, unit: the real coordinator keeps A/B in order while the production
+// admission gate waits. The Session/final-guard edge is exercised separately in
+// sessionPermissionPersistence; no provider, native IM or user DB is touched.
+it.each(['success', 'stop', 'clear'] as const)('ordinary permission admission preserves queued inputs after %s', async boundary => {
+  vi.useFakeTimers();
+  const h = createHarness();
+  const sid = 'permission-queue';
+  const owner = { client: { query: async (sql: string) => sql.includes('AS botId') ? [{ botId: 'permission-bot' }] : [{}] } };
+  const snapshot = vi.spyOn(dbCurrent, 'getCurrentDbClientSnapshot').mockReturnValue(owner as never);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const writer = withBotPermissionChangeForBot('permission-bot', () => gate);
+  const original = h.sendToAgent.getMockImplementation()!;
+  const admitted: string[] = [];
+  h.sendToAgent.mockImplementation(async (...args) => {
+    await awaitBotPermissionDispatch(args[0], args[3].signal);
+    admitted.push(args[3].persistUserMessage!.clientId);
+    return original(...args);
+  });
+  try {
+    h.setRunning(true);
+    h.coordinator.enqueue(sid, makeItem('A', 'first'));
+    h.coordinator.enqueue(sid, makeItem('B', 'second'));
+    h.setRunning(false);
+    h.coordinator.wakeSession(sid, 'idle');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(admitted).toEqual([]);
+    if (boundary === 'stop') await h.coordinator.stop(sid);
+    if (boundary === 'clear') h.coordinator.clearSession(sid);
+    release(); await writer;
+    await vi.advanceTimersByTimeAsync(0);
+    if (boundary === 'success') {
+      expect(admitted).toEqual(['A']);
+      h.setRunning(false); h.coordinator.onTurnEvent(sid, 'done');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(admitted).toEqual(['A', 'B']);
+      expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+    } else expect(admitted).toEqual([]);
+  } finally { release(); await writer; h.coordinator.clearSession(sid); snapshot.mockRestore(); vi.useRealTimers(); }
+});
+
 function createHarness(opts?: {
+  now?: () => number;
   workerInputs?: WeakSet<object>;
   onFreshManualInputDispatched?: AgentInputCoordinatorDeps['onFreshManualInputDispatched'];
   isScheduledQuotaInput?: (item: AgentInputQueuedMessage) => boolean;
@@ -2521,6 +2624,7 @@ function createHarness(opts?: {
   >(async () => []);
   const rewindPersistedUserMessageAfterClear = vi.fn(async (_sessionId: string, _clientId: string) => {});
   const coordinator = new AgentInputCoordinator({
+    now: opts?.now,
     workerInputs: opts?.workerInputs,
     sendToSessionHint: opts?.sendToSessionHint,
     rewindPersistedUserMessageAfterClear,
@@ -10516,7 +10620,7 @@ describe('AgentInputCoordinator steer transaction', () => {
     };
     h.setTurnSessionIdentity(live);
     const service = createSessionControlService({
-      sessionExists: async () => true, getLiveSession: () => live,
+      sessionExists: async () => true, isPluginEngineTask: async () => false, getLiveSession: () => live,
       getSessionActivitySnapshot: vi.fn(), getSessionRuntimeDetails: vi.fn(), setSessionRuntime: vi.fn(),
       assertExternalInputAllowed: async () => undefined,
       createQueuedMessage: async ({ queuedMessageId, message, callerSessionId }) => makeItem(queuedMessageId, message, {
@@ -10591,7 +10695,7 @@ describe('AgentInputCoordinator steer transaction', () => {
     };
     h.setTurnSessionIdentity(live);
     const service = createSessionControlService({
-      sessionExists: async () => true, getLiveSession: () => live,
+      sessionExists: async () => true, isPluginEngineTask: async () => false, getLiveSession: () => live,
       getSessionActivitySnapshot: vi.fn(), getSessionRuntimeDetails: vi.fn(), setSessionRuntime: vi.fn(),
       assertExternalInputAllowed: async () => undefined,
       createQueuedMessage: async ({ queuedMessageId, message, callerSessionId }) => makeItem(queuedMessageId, message, {

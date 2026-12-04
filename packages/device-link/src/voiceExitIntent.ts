@@ -1,10 +1,3 @@
-/**
- * Local explicit exit / farewell detection matching Desktop's `voiceExitIntent.ts`:
- * - `command`: unambiguous explicit hang-up ("结束语音", "退出语音", "挂断电话", "stop voice call", etc.)
- * - `farewell`: short standalone farewell ("拜拜", "再见", "晚安", "bye", etc.) → 5s cancellable countdown
- */
-export type MobileVoiceExitIntent = 'command' | 'farewell' | null;
-
 const PUNCTUATION = /[\s,.!?;:'"`~()[\]{}<>《》「」『』【】、。，！？；：—…·\-_/]+/g;
 
 const COMMAND_PHRASES = new Set([
@@ -55,7 +48,8 @@ const FAREWELL_PHRASES = new Set([
   'thatsall',
 ]);
 
-export function mobileVoiceExitIntent(raw: string): MobileVoiceExitIntent {
+/** Match the entire recognized utterance against the mobile call controls. */
+export function remoteVoiceExitIntent(raw: string): 'command' | 'farewell' | null {
   const normalized = raw.trim().toLowerCase().replace(PUNCTUATION, '');
   if (!normalized || normalized.length > 24) return null;
   if (COMMAND_PHRASES.has(normalized)) return 'command';

@@ -600,6 +600,17 @@ function isGrokOAuthLoginInProgress(): boolean {
   return _currentAbort !== null;
 }
 
+/**
+ * 凭证被统一失效出口(见 invalidateCredential)清空后的 UI 收尾,由装配方注入。
+ *
+ * 用 setter 而不是 import 广播:xaiAuthInvalidationCore 依赖本服务,反向 import 会成环;
+ * 桌面经 xai-auth-invalidation-host、Host 经 codex-runtime 的 setXaiAuthInvalidatedHandler 转交到这里。
+ */
+let onCredentialInvalidated: (providerId: string) => void = () => {};
+function setGrokAuthInvalidatedHandler(cb: (providerId: string) => void): void {
+  onCredentialInvalidated = cb;
+}
+
 let credentialSequence = 0;
 /** Refresh mutex, token cache and invalidation generation belong to one owner/account. */
 function createGrokAccount(providerId: string) {
@@ -840,6 +851,8 @@ function createGrokAccount(providerId: string) {
   /** 被上游拒绝后强制刷新的冷却窗口(见 recoverGrokAuthAfterRejection 的说明)。 */
   const FORCED_REFRESH_COOLDOWN_MS = 60_000;
   let _lastForcedRefreshAt = 0;
+  /** 本进程内被服务端以 invalid_grant 家族作废过的 refresh_token;只做等值比较,不落盘、不入日志。 */
+  let _rejectedRefreshToken: string | null = null;
 
   function isExpired(b: GrokTokenBlob): boolean {
     // 无 expiry 信息 → 不主动刷;真失效时由上游 401/403 经 recoverGrokAuthAfterRejection 收口。
@@ -850,14 +863,15 @@ function createGrokAccount(providerId: string) {
   /**
    * 一次刷新尝试的结局。
    *
-   * - `rejected` **专指**服务端以 OAuth `invalid_grant` 家族明确作废了 refresh_token;
-   * - `unrecoverable` 是本地根本没有 refresh_token(请求都没发出去)—— 与 `rejected` 后果
-   *   相同(只能重新登录),但成因完全不同,不能混成一个值,否则调用方会把「本地缺凭证」
-   *   读成「服务端作废凭证」;
-   * - 网络抖动、5xx、超时一律 `failed`,保留凭证。
+   * - `logged_out` **专指**服务端以 OAuth `invalid_grant` 家族明确作废了 refresh_token,且已在
+   *   刷新锁内经 invalidateCredential 清空本机凭证;复核发现凭证已被换过时是 `superseded`;
+   * - `unrecoverable` 是本地根本没有 refresh_token(请求都没发出去)—— 与作废后果相同(只能
+   *   重新登录),但成因完全不同,不能混成一个值,否则调用方会把「本地缺凭证」读成「服务端
+   *   作废凭证」;
+   * - 网络抖动、429、5xx、超时一律 `failed`,保留凭证。
    */
   type GrokRefreshOutcome =
-    'refreshed' | 'skipped' | 'superseded' | 'rejected' | 'unrecoverable' | 'failed';
+    'refreshed' | 'skipped' | 'superseded' | 'logged_out' | 'unrecoverable' | 'failed';
 
   interface GrokRefreshResult {
     blob: GrokTokenBlob;
@@ -882,9 +896,11 @@ function createGrokAccount(providerId: string) {
    *
    * 只认 invalid_grant 家族。刻意不认 invalid_client / unauthorized_client —— 那是 client
    * 注册侧的问题,把它当作废会在 xAI 调整 client 配置时把所有人一起登出,而重新登录同样失败。
+   *
+   * 429 是限流,不是 RFC 6749 §5.2 的 token endpoint 错误响应;网关回显的 error 码不能据此删凭证。
    */
   function isRefreshRejection(status: number, body: string): boolean {
-    if (status < 400 || status >= 500) return false;
+    if (status < 400 || status >= 500 || status === 429) return false;
     let code: unknown;
     try {
       code = (JSON.parse(body) as { error?: unknown }).error;
@@ -892,6 +908,38 @@ function createGrokAccount(providerId: string) {
       return false;
     }
     return code === 'invalid_grant' || code === 'invalid_token';
+  }
+
+  /**
+   * 凭证已无从自愈时的唯一失效出口,常规到期刷新与上游拒绝后的强制刷新共用。
+   *
+   * 删凭证不可逆:先复核仍是当前数据归属下的同一份凭证(access + refresh 都没被换过),复核与
+   * logoutGrok 之间没有 await,期间写入的新登录不会被误删。清空后保留「需要重新连接」的展示,
+   * 再复核登录代次 —— 展示落盘期间若已重新登录或切换数据归属,这个结论已经过期,按 superseded
+   * 返回且不通知 UI。自动登出必须和手动登出一样即时反映到 UI,否则用户停在「显示已连接」的假状态。
+   */
+  async function invalidateCredential(
+    attempted: GrokTokenBlob,
+    cause: 'rejected' | 'unrecoverable',
+  ): Promise<'logged_out' | 'superseded'> {
+    if (!isSameCredential(readBlob(), attempted)) return 'superseded';
+    log.warn(
+      cause === 'rejected'
+        ? 'xai refresh_token 已被服务端作废,清空本机凭证并回落未登录'
+        : 'xai 凭证缺少 refresh_token,无从自愈,清空本机凭证并回落未登录',
+      { extraAccount: providerId !== 'xai' },
+    );
+    logoutGrok();
+    const loggedOutGeneration = getGrokOAuthCredentialGeneration();
+    if (providerId === 'xai') await retainInvalidatedProviderPresentation(providerId);
+    if (!currentScope() || loggedOutGeneration !== getGrokOAuthCredentialGeneration()) return 'superseded';
+    try {
+      onCredentialInvalidated(providerId);
+    } catch (err) {
+      // 凭证已清空,结论不变;UI 最迟在下次 listProviders 现读时纠正。
+      log.warn('xai 凭证失效通知失败', { error: err instanceof Error ? err.message : String(err) });
+    }
+    return 'logged_out';
   }
 
   /**
@@ -909,6 +957,17 @@ function createGrokAccount(providerId: string) {
     }
     // 下面的 catch 吞掉异常(超时 / 网络)时保留这个初值:强制路径当临时失败,不误杀凭证。
     let result: GrokRefreshResult = { blob: current, outcome: force ? 'failed' : 'skipped' };
+    // 作废已成定论、但清凭证失败(额外账号删除失败、secret store 删除抛错)时的异常。它与网络类刷新失败性质
+    // 不同:回落旧 token 等于把已作废的凭证继续当可用,所以单独接住,锁释放后原样抛给调用方。
+    let invalidationFailure = null as { error: unknown } | null;
+    const settleRejected = async (rejected: GrokTokenBlob): Promise<void> => {
+      try {
+        const outcome = await invalidateCredential(rejected, 'rejected');
+        result = { blob: outcome === 'logged_out' ? rejected : (readBlob() ?? rejected), outcome };
+      } catch (error) {
+        invalidationFailure = { error };
+      }
+    };
     const run = _refreshChain.then(async () => {
       const fresh = readBlob();
       if (fresh === null) {
@@ -930,6 +989,11 @@ function createGrokAccount(providerId: string) {
         result = { blob: fresh, outcome: force ? 'unrecoverable' : 'skipped' };
         return;
       }
+      if (refreshToken === _rejectedRefreshToken) {
+        // 服务端已作废过这一枚,只是上次没能清掉本机凭证:不再重放(RFC 9700 §4.14),直接重试收口。
+        await settleRejected(fresh);
+        return;
+      }
       // 刷新路径只需 token endpoint，直接用常量，避免 OIDC discovery fetch 挂起整条 _refreshChain。
       // 必须带超时:本 fetch 在 _refreshChain mutex 内,undici 默认 headersTimeout 5 分钟,
       // auth.x.ai 挂起会让所有排队的 xai/ 请求一起卡住;超时走 catch → 本次用旧 token。
@@ -948,17 +1012,16 @@ function createGrokAccount(providerId: string) {
         const body = await res.text().catch(() => '');
         const rejected = isRefreshRejection(res.status, body);
         log.warn('xai token 刷新失败', { status: res.status, rejected });
-        if (rejected) {
-          // 与成功路径同一道复核(见下方 beforeWrite):作废结论只对**发起本次刷新的那枚**
-          // refresh_token 成立。fetch 期间用户可能已登出或重新登录 —— 此时凭证库里是另一枚
-          // 全新的 refresh_token,拿旧的 invalid_grant 去 logoutGrok 会当场删掉刚建立的登录态。
-          const currentBlob = readBlob();
-          if (currentBlob === null || currentBlob.refresh_token !== refreshToken) {
-            result = { blob: currentBlob ?? fresh, outcome: 'superseded' };
-            return;
-          }
+        if (!rejected) {
+          result = { blob: fresh, outcome: 'failed' };
+          return;
         }
-        result = { blob: fresh, outcome: rejected ? 'rejected' : 'failed' };
+        // 作废结论只对**发起本次刷新的那份**凭证成立:invalidateCredential 先复核,fetch 期间
+        // 用户已登出或重新登录时按 superseded 放过,绝不删掉刚建立的登录态。
+        // 必须留在刷新锁内收口:排队的并发调用随后读到的是已清空的凭证,而不是再拿同一枚
+        // 作废的 refresh_token 发一次请求(轮换型服务端可能把它当作重放,RFC 9700 §4.14)。
+        _rejectedRefreshToken = refreshToken;
+        await settleRejected(fresh);
         return;
       }
       const tok = (await res.json()) as TokenResponse;
@@ -986,12 +1049,8 @@ function createGrokAccount(providerId: string) {
     await run.catch((err) =>
       log.warn('xai token 刷新异常', { err: err instanceof Error ? err.message : String(err) }),
     );
+    if (invalidationFailure) throw invalidationFailure.error;
     return result;
-  }
-
-  /** 到期才刷的常规路径(getGrokAccessToken 用);强制刷新走 refreshBlob(blob, true)。 */
-  async function refreshIfNeeded(current: GrokTokenBlob): Promise<GrokTokenBlob> {
-    return (await refreshBlob(current, false)).blob;
   }
 
   function throwIfOwnerBoundDispatchUnsafe(scopeAtStart: string): void {
@@ -1003,6 +1062,9 @@ function createGrokAccount(providerId: string) {
   /**
    * 取当前可用的 xAI access_token(过期则先刷新)。bridge 的 buildHeaders 调用。
    * 未登录 / 刷新后仍无 token → 抛错(bridge 据此回 502 authentication_error)。
+   * 到期刷新被服务端作废时经 invalidateCredential 清凭证并通知 UI,本次按未登录失败,
+   * 之后的调用直接在未登录处失败,不再拿作废的 refresh_token 重刷;清凭证本身失败时把该异常
+   * 抛给调用方,绝不回落已作废的旧 token。
    * owner-boundary pending 或 await 期间 owner generation 变了时抛 OwnerBoundaryPendingError:
    * 订阅桥 catch 必须收成 503,不得写成 authentication_error。
    * peekGrokAccessToken 只读、不抛,失效等值用。
@@ -1013,10 +1075,19 @@ function createGrokAccount(providerId: string) {
     if (!(currentScope() && (providerId !== 'xai' || isNativeProviderAuthBound('xai')))) {
       throw new Error('xAI OAuth is not bound to the active data owner');
     }
+    const notLoggedIn = 'xAI 未登录:请先在「设置 → 模型供应商」登录 xAI(SuperGrok)';
     const blob = readBlob();
-    if (!blob) throw new Error('xAI 未登录:请先在「设置 → 模型供应商」登录 xAI(SuperGrok)');
-    const fresh = await refreshIfNeeded(blob);
+    if (!blob) throw new Error(notLoggedIn);
+    const { blob: fresh, outcome } = await refreshBlob(blob, false).catch((err: unknown) => {
+      // 清凭证失败与 owner 切换叠加时以 owner 边界为准:订阅桥据此回 503,而不是 authentication_error。
+      throwIfOwnerBoundDispatchUnsafe(scopeAtStart);
+      throw err;
+    });
     throwIfOwnerBoundDispatchUnsafe(scopeAtStart);
+    // 凭证在本次等待期间被清空(本次或排队在前的调用经统一出口作废,或用户登出):
+    // 旧 token 发出去只会再失败一次,直接按未登录返回。
+    if (outcome === 'logged_out' || (outcome === 'superseded' && readBlob() === null))
+      throw new Error(notLoggedIn);
     if (!fresh.access_token) throw new Error('xAI access_token 不可用,请重新登录');
     return fresh.access_token;
   }
@@ -1069,35 +1140,21 @@ function createGrokAccount(providerId: string) {
         log.info('xai access_token 被上游拒绝,已强制刷新恢复');
         return 'refreshed';
       case 'superseded':
-        // superseded = 排队期间凭证已被换掉或清空,这次**根本没发起刷新**,占位要还回去:
+        // superseded = 凭证已被换掉或清空(多数是排队期间,这次**根本没发起刷新**;也可能是
+        // 作废复核时发现已重新登录),这次结论与当前登录态无关,占位要还回去:
         // 不还的话,紧接着被拒的那枚新 token 会被冷却挡住,最多 60s 无法自愈。
         // 仅在占位仍是自己写的时候回滚,避免覆盖期间另一次真实刷新的时间戳。
         if (_lastForcedRefreshAt === now) _lastForcedRefreshAt = previousForcedRefreshAt;
         return 'superseded';
-      case 'rejected':
-      case 'unrecoverable': {
-        // 两者后果相同(只能重新登录),成因不同:rejected = 服务端作废 refresh_token;
-        // unrecoverable = 本地压根没有 refresh_token,连请求都没发。
-        //
-        // refreshBlob 内部那道复核到这里还隔着两次 await 恢复(锁链 await + 本函数 await),
-        // 足够让一次进行中的 OAuth 登录把新凭证写进来。删凭证是不可逆动作,登出前再复核一次:
-        // 凭证已被换过就说明这个结论已经过期,按 superseded 放过。
-        const currentBlob = readBlob();
-        if (!isSameCredential(currentBlob, attempted)) return 'superseded';
-        if (outcome === 'unrecoverable') {
-          // 没发出请求,冷却还回去 —— 否则用户重登前的每次失败都白等一个窗口。
-          if (_lastForcedRefreshAt === now) _lastForcedRefreshAt = previousForcedRefreshAt;
-          log.warn('xai 凭证缺少 refresh_token,无从自愈,清空本机凭证并回落未登录');
-        } else {
-          // 冷却不回滚 —— 这一路确实发出了刷新请求,轮换已经消耗掉了。
-          log.warn('xai refresh_token 已被服务端作废,清空本机凭证并回落未登录');
-        }
-        logoutGrok();
-        const loggedOutGeneration = getGrokOAuthCredentialGeneration();
-        if (providerId === 'xai') await retainInvalidatedProviderPresentation(providerId);
-        if (!currentScope() || loggedOutGeneration !== getGrokOAuthCredentialGeneration()) return 'superseded';
+      case 'logged_out':
+        // 服务端作废了 refresh_token,refreshBlob 已在刷新锁内经 invalidateCredential 收口
+        // (logoutGrok 同时清零了冷却)。
         return 'logged_out';
-      }
+      case 'unrecoverable':
+        // 本地压根没有 refresh_token,连请求都没发:冷却还回去 —— 否则用户重登前的每次失败
+        // 都白等一个窗口。之后走与作废相同的出口(内含同一份凭证的复核)。
+        if (_lastForcedRefreshAt === now) _lastForcedRefreshAt = previousForcedRefreshAt;
+        return await invalidateCredential(attempted, 'unrecoverable');
       default:
         // failed / skipped:刷新没成功但也没有作废证据,保留凭证等下次。
         return 'unchanged';
@@ -1155,5 +1212,5 @@ const peekGrokAccessToken = (providerId = 'xai') =>
 const recoverGrokAuthAfterRejection = (token: string, providerId = 'xai') =>
   account(providerId).recoverGrokAuthAfterRejection(token);
 const grokAccountIdentity = (providerId: string) => account(providerId).readBlob()?.identity;
-return { xaiCallbackCorsHeaders, XAI_CALLBACK_PORT_OCCUPIED_MESSAGE, CallbackListener, cancelGrokOAuthLogin, isGrokOAuthLoginInProgress, getGrokOAuthCredentialGeneration, resetGrokOAuthMemoryCache, hasGrokOAuthLogin, hasGrokOAuthLoginUnbound, logoutGrok, runGrokOAuthLogin, getGrokAccessToken, peekGrokAccessToken, recoverGrokAuthAfterRejection, grokAccountIdentity };
+return { xaiCallbackCorsHeaders, XAI_CALLBACK_PORT_OCCUPIED_MESSAGE, CallbackListener, cancelGrokOAuthLogin, isGrokOAuthLoginInProgress, getGrokOAuthCredentialGeneration, resetGrokOAuthMemoryCache, hasGrokOAuthLogin, hasGrokOAuthLoginUnbound, logoutGrok, runGrokOAuthLogin, getGrokAccessToken, peekGrokAccessToken, recoverGrokAuthAfterRejection, setGrokAuthInvalidatedHandler, grokAccountIdentity };
 }

@@ -691,7 +691,7 @@ export function useSessionListActions(options?: {
 
   const archiveSession = useCallback((session: RemoteSession) => {
     const { action } = statusToggleAction(session.status);
-    runSwipeAction(session, action, { hapticOnSuccess: 'archive' });
+    runSwipeAction(session, action, { hapticOnSuccess: 'commit' });
   }, [runSwipeAction]);
 
   const showSessionOptions = useCallback((session: RemoteSession, context?: SessionOptionsContext) => {
@@ -820,7 +820,7 @@ export function useSessionListActions(options?: {
   // Done settles this round without archiving a pinned task or recycling an automation's worktree.
   const completeSession = useCallback((session: RemoteSession) => {
     const advance = prepareSessionRemovalAdvanceRef.current?.(session, { preferInboxPending: true }) ?? null;
-    const haptic = createSwipeHapticReceipt('success');
+    const haptic = createSwipeHapticReceipt('commit');
     const finishComplete = (succeeded: boolean) => {
       if (succeeded) haptic.fireOnce();
       if (succeeded) advance?.commit();
@@ -860,7 +860,7 @@ export function useSessionListActions(options?: {
               skipScheduleConfirm: true,
               inboxComplete: true,
               advance,
-              hapticOnSuccess: 'success',
+              hapticOnSuccess: 'commit',
             });
           })
           .catch(() => {
@@ -868,7 +868,7 @@ export function useSessionListActions(options?: {
               skipScheduleConfirm: true,
               inboxComplete: true,
               advance,
-              hapticOnSuccess: 'success',
+              hapticOnSuccess: 'commit',
             });
           });
         return;
@@ -878,7 +878,7 @@ export function useSessionListActions(options?: {
       skipScheduleConfirm: true,
       inboxComplete: true,
       advance,
-      hapticOnSuccess: 'success',
+      hapticOnSuccess: 'commit',
     });
   }, [applyOfflineInboxAction, createSwipeHapticReceipt, executeMarkSessionRead, isSessionHostOffline, invoke, preferredRpcDeviceId, runSwipeAction, swipeRegistry]);
 

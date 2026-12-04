@@ -2347,9 +2347,11 @@ function validateGhostManifestInput(value: unknown, preserveHistoricalParameterS
       }
     }
     if (Object.keys(subscribe).length === 0) {
-      return { ok: false, reason: 'subscribe 订阅详单不能是空对象' };
+      if (subRaw.defaultOn === undefined) return { ok: false, reason: 'subscribe 订阅详单不能是空对象' };
+      // The only field was a discarded historical defaultOn: no subscription remains.
+      subscribe = undefined;
     }
-    if (subscribe.hooks?.some((hook) => (GHOST_SUBSCRIBE_HOOKS as readonly string[]).includes(hook)) && raw.launch !== 'resident') {
+    if (subscribe?.hooks?.some((hook) => (GHOST_SUBSCRIBE_HOOKS as readonly string[]).includes(hook)) && raw.launch !== 'resident') {
       return {
         ok: false,
         reason:

@@ -224,3 +224,78 @@ it('preserves Retry-After deadlines on AgentNetClientError for JSON and plain-te
     vi.useRealTimers();
   }
 });
+
+// Unit: bounded content-addressed verification caches in verifyCertificate/verifyDelegation must still
+// reject expired, pre-issued (clock-rollback), wrong-root, or tampered copies immediately after a warm hit.
+// Entry: verifyCertificate / verifyDelegation; minimal failing input: warm-cached delegation with mutated field or expired `now`; tier: unit.
+it('immediately rejects expired, clock-rolled-back, wrong-root, or tampered delegations even after warm verification cache hits', async () => {
+  const { delegationPayload } = await import('@cindy/agent-net-protocol');
+  const { randomBytes } = await import('node:crypto');
+  const { signature, verifySignature } = await import('../identity.js');
+  const now = 1_770_000_000_000;
+  const root = generateIdentity('root-cache');
+  const otherRoot = generateIdentity('root-other');
+  const host = generateIdentity('host-cache');
+  const exec = generateIdentity('exec-cache');
+  const guest = generateIdentity('guest-cache');
+  // issuerCertificate expires BEFORE delegation.expiresAt so we verify issuer expiry is enforced independently.
+  const hostCert = issueCertificate(root.signingPrivateKey, {
+    networkId: 'account:u1', subject: 'u1', identity: host, role: 'owner', now: now + 5_000, lifetimeMs: 200_000,
+  });
+  const execCert = issueCertificate(root.signingPrivateKey, {
+    networkId: 'account:u1', subject: 'u1', identity: exec, role: 'member', now, lifetimeMs: 600_000,
+  });
+  const base = createDelegation(host, hostCert, {
+    kind: 'provider-share', resourceId: 'share-1', guest,
+    scope: { memberId: 'member-1', guestSubject: 'guest-sub', memberVersion: 1 }, now, lifetimeMs: 300_000,
+  });
+  const unsignedWithExec = { ...base, executors: [{ generation: 'gen-1', certificate: execCert, expiresAt: now + 180_000 }] };
+  const delegation = { ...unsignedWithExec, signature: signature(host.signingPrivateKey, delegationPayload(unsignedWithExec)) };
+
+  // Warm the caches.
+  expect(verifyCertificate(root.signingKey, hostCert, now + 5_000)).toBe(true);
+  expect(verifyCertificate(root.signingKey, hostCert, now + 6_000)).toBe(true);
+  expect(verifyDelegation(root.signingKey, delegation, now + 5_000)).toBe(true);
+  expect(verifyDelegation(root.signingKey, delegation, now + 6_000)).toBe(true);
+
+  // Expiry & clock-rollback must fail immediately despite warm cache (including issuerCertificate expiring earlier).
+  expect(verifyCertificate(root.signingKey, hostCert, hostCert.expiresAt)).toBe(false);
+  expect(verifyCertificate(root.signingKey, hostCert, hostCert.issuedAt - 30_001)).toBe(false);
+  expect(verifyDelegation(root.signingKey, delegation, hostCert.expiresAt)).toBe(false);
+  expect(verifyDelegation(root.signingKey, delegation, hostCert.issuedAt - 30_001)).toBe(false);
+  expect(verifyDelegation(root.signingKey, delegation, delegation.expiresAt)).toBe(false);
+  expect(verifyDelegation(root.signingKey, delegation, delegation.issuedAt - 30_001)).toBe(false);
+
+  // Wrong root or any tampered field (including nested executor/issuer cert & executor expiresAt) must fail immediately.
+  expect(verifyDelegation(otherRoot.signingKey, delegation, now + 5_000)).toBe(false);
+  expect(verifyDelegation(root.signingKey, { ...delegation, resourceId: 'share-2' }, now + 5_000)).toBe(false);
+  expect(verifyDelegation(root.signingKey, {
+    ...delegation,
+    scope: { ...delegation.scope!, memberId: 'member-evil' },
+  }, now + 5_000)).toBe(false);
+  expect(verifyDelegation(root.signingKey, {
+    ...delegation,
+    executors: [{ ...delegation.executors[0], generation: 'gen-2' }],
+  }, now + 5_000)).toBe(false);
+  expect(verifyDelegation(root.signingKey, {
+    ...delegation,
+    executors: [{ ...delegation.executors[0], expiresAt: now + 180_001 }],
+  }, now + 5_000)).toBe(false);
+  expect(verifyDelegation(root.signingKey, {
+    ...delegation,
+    executors: [{ ...delegation.executors[0], certificate: { ...execCert, signingKey: otherRoot.signingKey } }],
+  }, now + 5_000)).toBe(false);
+  expect(verifyDelegation(root.signingKey, {
+    ...delegation,
+    issuerCertificate: { ...hostCert, deviceId: 'host-other' },
+  }, now + 5_000)).toBe(false);
+
+  // Forged signatures with random valid-format public keys must never succeed or poison valid verification.
+  const bogusSig = randomBytes(64).toString('base64url');
+  for (let i = 0; i < 300; i++) {
+    expect(verifySignature(randomBytes(32).toString('base64url'), 'forged-payload', bogusSig)).toBe(false);
+  }
+
+  // Original valid delegation remains valid (negative probes did not poison cache).
+  expect(verifyDelegation(root.signingKey, delegation, now + 7_000)).toBe(true);
+});

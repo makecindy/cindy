@@ -999,6 +999,7 @@
     "hint": "Cliquez pour sélectionner une fenêtre ou un élément, ou faites glisser pour sélectionner une zone · Faites défiler pour changer la portée · Espace : sélectionner toute la fenêtre · C : copier la couleur · Échap : quitter",
     "hintWithLast": "Cliquez pour sélectionner une fenêtre ou un élément, ou faites glisser pour sélectionner une zone · Faites défiler pour changer la portée · Espace : sélectionner toute la fenêtre · R : dernière zone · C : copier la couleur · Échap : quitter",
     "copy": "Copier",
+    "composerEntry": "Faire une capture d'écran…",
     "cancel": "Quitter la capture d'écran",
     "captureFailed": "Impossible de capturer l'écran",
     "permission": {
@@ -1037,6 +1038,7 @@
     },
     "ai": {
       "ask": "Demander à {{appName}}",
+      "attach": "Ajouter à la saisie",
       "translate": "Traduire",
       "explain": "Expliquer",
       "extract": "Extraire le texte"
@@ -1627,6 +1629,25 @@
       "sentence": "{{text}}.",
       "joiner": ", "
     },
+    "verdict": {
+      "none": "Tout est épuisé",
+      "unread": "Quota pas encore lu",
+      "empty": "Aucune source avec quota pour l'instant",
+      "low": "{{n}} comptes sont presque épuisés",
+      "usedOne": "{{name}} est épuisé",
+      "usedMany": "{{n}} comptes sont épuisés",
+      "fineOne": "{{name}} a de la marge",
+      "fineBoth": "Les deux comptes ont de la marge",
+      "fineAll": "Les {{n}} comptes ont de la marge",
+      "count": "{{n}} comptes"
+    },
+    "pool": {
+      "lowAll": "Tous presque épuisés",
+      "low": "{{n}} presque épuisés",
+      "usedAll": "Tous épuisés",
+      "used": "{{n}} épuisés",
+      "nextReset": "première réinitialisation"
+    },
     "cell": {
       "payg": "API",
       "plan": "Forfait",
@@ -1786,7 +1807,8 @@
       "deviceSynced": "{{name}} (synchronisé le {{date}})",
       "deviceNotSynced": "{{name}} (pas encore synchronisé)",
       "deviceJoiner": " + ",
-      "allDevices": "Tous les appareils = {{list}}."
+      "allDevices": "Tous les appareils = {{list}}.",
+      "spendLine": "{{spent}} dépensés · valeur de l'abonnement {{value}}"
     },
     "manage": {
       "balance": "Solde · ne se recharge pas tout seul",
@@ -1890,7 +1912,17 @@
       "updatedDays_many": "Mis à jour il y a {{n}} jours",
       "moreTasks_many": "{{n}} autres tâches",
       "wideCaptionMoney_many": "{{n}} derniers jours · Valeur de l'abonnement",
-      "listModels_many": "Modèles · {{n}} jours"
+      "listModels_many": "Modèles · {{n}} jours",
+      "needsInput_one": "{{n}} tâche attend votre réponse",
+      "needsInput_other": "{{n}} tâches attendent votre réponse",
+      "needsInput_many": "{{n}} tâches attendent votre réponse",
+      "unreadCount_one": "{{n}} non lue",
+      "unreadCount_other": "{{n}} non lues",
+      "unreadCount_many": "{{n}} non lues",
+      "moreRunning": "+{{n}} en cours",
+      "runningCount_one": "{{n}} en cours",
+      "runningCount_other": "{{n}} en cours",
+      "runningCount_many": "{{n}} en cours"
     }
   },
   "settings": {
@@ -1925,7 +1957,7 @@
       "usage": "Consommation",
       "personalization": "Personnalisation",
       "apiKeys": "Clés des outils",
-      "voiceInput": "Saisie vocale",
+      "voiceInput": "Voix",
       "shortcuts": "Raccourcis clavier",
       "agentIsland": "Dynamic Island",
       "import": "Import de sessions",
@@ -1968,7 +2000,7 @@
       "linkOpen": "Ouverture des liens",
       "streamFade": "Animation des réponses",
       "compatMode": "Astuces",
-      "voiceInput": "Saisie vocale",
+      "voiceInput": "Voix",
       "import": "Import de sessions",
       "providers": "Fournisseurs",
       "remote": "Machines distantes",
@@ -3206,8 +3238,8 @@
       "hideKey": "Masquer la clé"
     },
     "voiceInput": {
-      "title": "Saisie vocale",
-      "description": "Réglez la langue, le microphone, le raccourci, l'affinage et la coupure du son pendant la saisie vocale.",
+      "title": "Voix",
+      "description": "Configure la conversation vocale globale, la reconnaissance partagée (micro, langue, empreinte vocale, dictionnaire) et la dictée.",
       "saveFailed": "Impossible d'enregistrer les paramètres de saisie vocale : {{message}}",
       "sections": {
         "serviceSource": "Source du service",
@@ -3216,7 +3248,11 @@
         "preferences": "Préférences",
         "usageData": "Consommation",
         "speakerFilter": "Filtre par empreinte vocale",
-        "offlineAsr": "Reconnaissance hors ligne"
+        "offlineAsr": "Reconnaissance hors ligne",
+        "conversation": "Conversation vocale",
+        "shared": "Reconnaissance et audio partagés",
+        "dictionary": "Dictionnaire vocal personnel",
+        "dictation": "Dictée vocale"
       },
       "serviceSource": {
         "label": "Service vocal",
@@ -3371,7 +3407,7 @@
       },
       "interactionSound": {
         "label": "Signaux sonores",
-        "hint": "Émet de brefs signaux au début et à la fin de la saisie vocale.",
+        "hint": "Émet de brefs signaux au début et à la fin de la saisie vocale ainsi qu’au démarrage, à la coupure et à la reconnexion d’un appel vocal.",
         "ariaLabel": "Activer ou désactiver les signaux sonores"
       },
       "fastActivation": {
@@ -3400,7 +3436,7 @@
         },
         "dictionary": {
           "label": "Dictionnaire personnalisé",
-          "hint": "Ajoutez des noms, termes produit, jargon ou erreurs de reconnaissance fréquentes que l'affinage doit privilégier.",
+          "hint": "Ajoutez noms, termes ou erreurs fréquentes pour guider la conversation vocale et la dictée.",
           "ariaLabel": "Dictionnaire personnalisé",
           "autoLearning": {
             "label": "Apprentissage automatique",
@@ -3633,6 +3669,41 @@
             "unavailable": "Le modèle de reconnaissance n’est pas disponible pour le moment. Réessayez plus tard."
           }
         }
+      },
+      "conversation": {
+        "caption": "S’applique au mode vocal et à la lecture des messages pour toutes les tâches. Les amis héritent de ces réglages et peuvent remplacer le mode ou la voix.",
+        "mode": {
+          "label": "Mode de conversation par défaut",
+          "hint": "La voix temps réel offre un audio bidirectionnel à faible latence ; la synthèse vocale associe le modèle de chat et TTS.",
+          "realtime": "Voix temps réel",
+          "speech": "Synthèse vocale"
+        },
+        "realtimeModel": {
+          "label": "Modèle vocal temps réel",
+          "hint": "Utilisé pour les appels vocaux bidirectionnels."
+        },
+        "speechModel": {
+          "label": "Modèle de synthèse vocale",
+          "hint": "Utilisé pour la synthèse vocale et la lecture des messages."
+        },
+        "voice": {
+          "label": "Voix par défaut",
+          "hint": "Écoutez un aperçu directement dans le menu."
+        },
+        "sentencePlayback": {
+          "label": "Lecture phrase par phrase"
+        },
+        "openingGreeting": {
+          "label": "Salutation d’ouverture",
+          "hint": "Après le signal d’entrée, diffuse une brève salutation vocale pour indiquer que l’enregistrement est prêt."
+        },
+        "byok": {
+          "label": "Gérer les fournisseurs de modèles (BYOK)"
+        },
+        "secondarySpeechTitle": "Secours : Synthèse vocale et lecture",
+        "secondarySpeechHint": "Utilisé pour la lecture et les amis réglés en synthèse vocale.",
+        "secondaryRealtimeTitle": "Secours : Modèle et voix temps réel",
+        "secondaryRealtimeHint": "Utilisé pour les amis réglés en voix temps réel."
       }
     },
     "sessionImport": {
@@ -4763,7 +4834,22 @@
         },
         "retryPlugin": "Réessayer",
         "officialModelPlugins": "Plugins de modèles officiels",
-        "moreLocal": "Autres serveurs locaux"
+        "moreLocal": "Autres serveurs locaux",
+        "googleGeminiSubscription": {
+          "subtitle": "Connectez votre abonnement Google Gemini via le plugin officiel Antigravity, sans API key.",
+          "preparing": "Préparation du plugin Antigravity…",
+          "enabling": "Activation du plugin Antigravity…",
+          "installing": "Installation du plugin Antigravity…",
+          "awaitingConsent": "Confirmez l’installation du plugin Antigravity dans la fenêtre d’autorisation.",
+          "cancelledNote": "Installez le plugin Antigravity pour connecter votre abonnement Google Gemini.",
+          "installAction": "Installer le plugin Antigravity",
+          "detecting": "Vérification de l’environnement Google Gemini…",
+          "connectedHeading": "Comptes Google connectés",
+          "signInWithGoogle": "Se connecter avec Google",
+          "addAnotherAccount": "Connecter un autre compte Google",
+          "signingInHint": "Terminez la connexion Google dans la fenêtre du navigateur.",
+          "cliSetupHint": "Installez la CLI locale Antigravity ci-dessous pour passer automatiquement à la connexion Google."
+        }
       },
       "local": {
         "title": "Ollama",
@@ -10144,6 +10230,7 @@
         "deleteDone": "Données de travail déplacées vers la corbeille",
         "deleteFailed": "Échec de la suppression",
         "pickFailed": "L'emplacement sélectionné n'est pas utilisable",
+        "noFileIdentity": "Ce disque ne fournit pas d'identifiants de fichier : la bibliothèque ne peut pas y être lue ou écrite de façon fiable. Choisissez un emplacement sur un disque local (NTFS / APFS).",
         "installLocationLabel": "Emplacement de stockage de la bibliothèque",
         "installLocationDefault": "Par défaut (emplacement géré par Cindy)",
         "installLocationPickedPrefix": "Sélectionné :",
@@ -10339,7 +10426,27 @@
         "downloadExplanation": "Nombre cumulé de demandes d'URL de téléchargement. Chaque URL de paquet émise avec succès compte une fois, y compris pour les mises à jour, réinstallations et nouvelles tentatives qui demandent une nouvelle URL. Il ne s'agit pas du nombre d'installations réussies.",
         "downloadsValue": "{{value}} téléchargements",
         "usesValue": "{{value}} utilisations",
-        "usesExplanation": "Nombre cumulé d'appels d'outils partagés, toutes versions confondues, au sein de l'audience autorisée."
+        "usesExplanation": "Nombre cumulé d'appels d'outils partagés, toutes versions confondues, au sein de l'audience autorisée.",
+        "author": {
+          "title": "Appareils actifs",
+          "average": "Moyenne quotidienne sur 7 jours",
+          "caption": "Les dates sont en UTC. Un appareil peut figurer dans plusieurs catégories. Le total compte chaque appareil une seule fois par jour.",
+          "kind": "Catégorie",
+          "below_minimum": "Moins de 5",
+          "suppressed": "Masqué",
+          "unavailable": "Aucune donnée",
+          "kinds": {
+            "total": "Total",
+            "tool": "Appels d’outils",
+            "execution": "Exécutions",
+            "main-view": "Pages du plug-in",
+            "panel": "Panneaux latéraux",
+            "task-view": "Pages de tâche",
+            "card-action": "Actions sur les cartes",
+            "control-point": "Points de contrôle",
+            "engine-turn": "Tours du moteur"
+          }
+        }
       },
       "contribution": {
         "unreadReview": "Nouveau résultat du plugin",
@@ -11749,7 +11856,6 @@
     "historyForwardUnavailable": "Aucune tâche suivante",
     "minimize": "Réduire",
     "maximize": "Agrandir",
-
     "restore": "Restaurer",
     "close": "Fermer",
     "menuItems": {
@@ -14492,11 +14598,15 @@
         "add": "Ajouter des modèles audio en temps réel",
         "off": "Utiliser la synthèse vocale",
         "proTitle": "Voix en temps réel Pro",
-        "proCostHint": "Le niveau Pro offre une meilleure compréhension vocale et un suivi plus précis à un tarif plus élevé facturé selon votre consommation.",
+        "standardCostHint": "Le niveau standard offre une réponse rapide à moindre coût, généralement autour de {{price}}/min (facturé selon la consommation réelle de tokens ; varie selon la densité et la durée de l’échange).",
+        "proCostHint": "Le niveau Pro offre une meilleure compréhension vocale et un suivi plus précis, généralement autour de {{price}}/min (facturé selon la consommation réelle de tokens à un tarif plus élevé que le standard ; varie selon la densité et la durée de l’échange).",
+        "standardOptionHint": "Env. {{price}}/min · Niveau standard, réponse rapide, facturé à l’usage",
+        "proOptionHint": "Env. {{price}}/min · Niveau Pro, meilleure compréhension, facturé à l’usage",
         "byokHint": "Vous pouvez aussi utiliser votre propre clé API (OpenAI, Alibaba Cloud Model Studio, Zhipu GLM ou proxys compatibles).",
         "manageByok": "Clé API personnelle"
       },
       "openConversation": "Ouvrir la conversation",
+      "dragFloatingBar": "Glisser pour déplacer, double-cliquer pour réinitialiser",
       "inCallWith": "En appel avec {{name}}",
       "showDetails": "Afficher la transcription de l'appel",
       "hideDetails": "Masquer la transcription de l'appel",
@@ -14516,6 +14626,9 @@
       },
       "settingsTitle": "Voix",
       "openSettings": "Paramètres vocaux",
+      "expand": "Déplier",
+      "collapse": "Replier",
+      "tapForMoreHint": "Cliquer pour la transcription et les réglages",
       "startConversation": "Démarrer une conversation vocale",
       "settingsHint": "Quand les appels utilisent la synthèse vocale, le modèle et la voix ci-dessous servent aussi à la lecture des messages.",
       "previewNeedsChat": "Démarrez une conversation avec cet ami pour écouter un aperçu de voix.",
@@ -14612,6 +14725,20 @@
       "callHistoryTitle": "Appel vocal",
       "you": "Vous",
       "companion": "Ami",
+      "companionOverride": {
+        "globalSummaryTitle": "Réglages vocaux globaux actuels",
+        "globalUnconfigured": "Aucun modèle vocal configuré",
+        "openGlobalSettings": "Modifier les réglages globaux",
+        "modeLabel": "Mode de conversation",
+        "modeHint": "Suit les réglages globaux par défaut ; remplacez ici pour cet ami.",
+        "followGlobalMode": "Suivre le global ({{mode}})",
+        "voiceLabel": "Voix de l’ami",
+        "followGlobalVoice": "Suivre le global ({{voice}})",
+        "voiceFallbackNotice": "La voix personnalisée enregistrée est incompatible avec le modèle global actuel et a basculé sur la voix globale.",
+        "modeModelUnavailable": "Aucun modèle n’est configuré pour ce mode. Configurez-le dans Réglages → Voix.",
+        "resetToGlobal": "Revenir aux réglages globaux",
+        "footerHint": "Seuls le mode et la voix sont enregistrés ici. Modèles, vitesse et lecture phrase par phrase se règlent dans Réglages → Voix."
+      },
       "callInProgress": "En appel",
       "callSendFailed": "Envoi impossible. Vos paroles ont été conservées.",
       "handoff": {
@@ -14624,7 +14751,15 @@
       "taskFromCall": "Travail issu de cet appel",
       "viewTaskProgress": "Voir la progression",
       "liveDraft": "Transcription",
-      "questionDraft": "En attente de confirmation"
+      "questionDraft": "En attente de confirmation",
+      "refreshModels": "Actualiser les modèles vocaux",
+      "protocols": {
+        "openai": "OpenAI TTS",
+        "elevenlabs": "ElevenLabs",
+        "minimax": "MiniMax",
+        "qwen-tts": "Qwen3-TTS",
+        "dashscope-tts": "DashScope TTS"
+      }
     },
     "dmThread": {
       "newReply": "Nouvelle réponse",
@@ -17158,6 +17293,7 @@
     "prevMessageJump": "Aller au prompt précédent : {{preview}}",
     "sessionLoading": "Chargement de la tâche",
     "askUserQuestion": {
+      "recommended": "Recommandé",
       "unanswered": "Sans réponse",
       "withdrawn": "Réponse désormais inutile",
       "withdrawnDraft": "Cette question ne nécessite plus de réponse.\n{{reason}}\nVotre brouillon est conservé et peut être envoyé en complément.",
@@ -17957,7 +18093,7 @@
         }
       },
       "compact": {
-        "savedTokens": "{{tokens}} jetons économisés",
+        "tokensBeforeAfter": "{{before}} → {{after}} jetons",
         "manual": "Compaction manuelle",
         "auto": "Compaction automatique",
         "aria": "Conversation compactée"
@@ -18139,6 +18275,7 @@
       "botSentNamed": "Envoyé par l’ami « {{name}} »",
       "groupThreadSent": "Envoyé par « {{name}} » dans un fil de « {{group}} »",
       "groupRequestSent": "Du groupe « {{group}} » · {{name}}",
+      "groupViewChat": "Voir la conversation de groupe",
       "orcaFromLead": "Message du Lead",
       "orcaFromWorker": "Message du Worker",
       "orcaFromWorkerBatch": "Rapport système : {{count}} résultats de Worker",
@@ -24373,6 +24510,12 @@
     "presetReference": "Référence"
   },
   "pluginDeviceAuthorization": {
+    "slackTitle": "Autoriser l’envoi de fichiers sur Slack",
+    "slackAccess": "Autoriser l’envoi de fichiers dans {{team}}.",
+    "slackDm": "la conversation privée sélectionnée",
+    "slackChannel": "le canal sélectionné",
+    "slackSendThread": "Après autorisation dans {{team}}, {{file}} sera envoyé en réponse dans le fil de discussion. Destination : {{target}}.",
+    "slackSend": "Après autorisation, {{file}} sera envoyé à {{target}} dans {{team}}.",
     "title": "Autoriser la connexion du plugin",
     "description": "Ouvrez {{host}} sur cet appareil pour autoriser le plugin qui exécute cette tâche. Ses identifiants restent sur l'appareil d'origine."
   },
@@ -25480,8 +25623,11 @@
       "detached": "Détaché du routage intelligent. Le modèle actuel est conservé.",
       "autoTab": "Auto",
       "routeDefault": "Défaut de route",
-      "taskEffortHint": "S’applique uniquement à cette tâche ; la route « {{name}} » reste inchangée",
-      "draftEffortHint": "S’applique uniquement à cette nouvelle tâche ; la route « {{name}} » reste inchangée"
+      "taskEffortHint": "Cette tâche uniquement",
+      "draftEffortHint": "Cette tâche uniquement",
+      "routeSettings": "Paramètres de routage",
+      "customEffort": "Personnalisé",
+      "restoreCustomEffort": "Revenir au personnalisé"
     },
     "why": {
       "expiringQuota": "Il lui reste {{left}} % de quota, réinitialisé le {{reset}} : elle passe en premier",
@@ -25546,10 +25692,13 @@
       "moreStrategies": "Autres options",
       "retiredStrategies": "N’est plus proposé",
       "effort": "Effort de raisonnement",
-      "effortUnset": "Non défini",
-      "effortHint": "Si le modèle choisi ne prend pas en charge ce niveau, il s'exécute avec sa valeur par défaut.",
+      "effortHint": "Valeur par défaut pour les sources suivant la route ; si un modèle ne prend pas en charge un niveau, il utilise le plus proche compatible.",
       "weight": "Poids",
       "weightAria": "Poids de « {{name}} »",
+      "invalidKey": "Clé API invalide",
+      "temporarilyUnavailable": "Temporairement indisponible",
+      "billingRecovery": "Solde insuffisant. Un test de connexion réussi rétablit la répartition.",
+      "quotaResetTime": "Quota épuisé, réinitialisation à {{time}}",
       "weightHint": "Avec « Répartir par ratio », une valeur plus élevée reçoit plus de nouvelles tâches. 1–1000.",
       "sources": "Sources utilisables",
       "sourcesEmpty": "Des modèles différents peuvent cohabiter · La tâche indique lequel a été utilisé · Ajoutez ci-dessous un modèle connecté",
@@ -25808,7 +25957,12 @@
     "sourceShort_blank": "Nouveau",
     "sourceShort_existing": "Dossier",
     "sourceShort_repository": "Dépôt",
-    "automaticMain": "Principal · Automatique",
+    "folderExists": "Ce dossier existe déjà",
+    "pathOccupied": "Nom déjà utilisé",
+    "useExistingFolder": "Utiliser le dossier existant",
+    "createNamedFolder": "Créer {{name}}",
+    "checkLocationFailed": "Impossible de vérifier cet emplacement. Réessayez.",
+    "automaticMain": "Emplacement prévu. Si le dossier existe déjà, Cindy ajoute -2, -3, etc. à son nom.",
     "source_local": "Dossier local",
     "sourceShort_local": "Dossier local",
     "sourceHint_local": "Saisissez un nom pour créer un dossier ou choisissez un dossier existant.",

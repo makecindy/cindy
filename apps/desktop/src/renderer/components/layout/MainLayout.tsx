@@ -1099,8 +1099,11 @@ export function MainLayout() {
     void pullChatInvitations();
   }, [handleDeepLinkPayload, pullChatInvitations]);
 
-  // 全局截图「问 Cindy / 翻译 / 解释 / 提取文字」: 挂载时与每次唤醒时各取一次,
+  // 全局截图「问 Cindy / 添加到输入框 / 翻译 / 解释 / 提取文字」: 挂载时与每次唤醒时各取一次,
   // main 侧 take 是原子的(且只认主窗 sender), 副窗无需额外发 IPC。
+  // 「添加到输入框」按取到时的路由决定目标任务, 路由用 ref 读, 换页不重复取。
+  const composePathnameRef = useRef(location.pathname);
+  composePathnameRef.current = location.pathname;
   useEffect(() => {
     if (isSecondaryWindow()) return;
     const compose = window.electronAPI.regionScreenshotCompose;
@@ -1109,7 +1112,7 @@ export function MainLayout() {
       void compose
         .take()
         .then((request) => {
-          if (request) applyScreenshotComposeRequest(request, navigate);
+          if (request) applyScreenshotComposeRequest(request, navigate, composePathnameRef.current);
         })
         .catch(() => undefined);
     };
@@ -2449,7 +2452,6 @@ export function MainLayout() {
                       )}
                     </div>
                   )}
-                  <VoiceCallFloatingSlot />
                   <FadeSwitcher key={contentFeatureKey}>
                     <Outlet context={outletContext} />
                   </FadeSwitcher>
@@ -2573,6 +2575,8 @@ export function MainLayout() {
         ownsPrerequisiteDialogs={isSettingsRoute}
         onOpenVersionNotice={openVersionNotice}
       />
+      {/* 语音悬浮条挂在窗口级浮层，不参与 <main> 文档流，进入设置或切路由不引起布局下移。 */}
+      <VoiceCallFloatingSlot />
       {/* Update notice dialog -- mounted inside FeatureSidebarSlotProvider (ThemeProvider scope) */}
       {releaseNotes && (
         <UpdateNoticeDialog
