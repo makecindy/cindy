@@ -144,6 +144,7 @@ export type RemoteVoiceCallBridgeDeps = {
   waitForCatalogReady?(): Promise<void>;
   realtimeModels(): RealtimeVoiceModel[];
   prepareRealtimeModels?(): Promise<RealtimeVoiceModel[]>;
+  prepareRealtimeGuide?(modelId: string): Promise<void>;
   speechModels?(): VoiceConversationModel[];
   idleTimeoutMs?: number;
   log?: Pick<Logger, 'debug' | 'info' | 'warn'>;
@@ -980,9 +981,10 @@ export class RemoteVoiceCallBridge {
           await this.endActive(this.active);
         }
         if (this.deps.service.isBusy()) throw new Error('busy');
-        const resolved = this.resolveCallConfig(req.botId);
-        if (!resolved.selection) throw new Error('model_unavailable');
-        const mode: VoiceCallMode = resolved.selection.mode === 'realtime' ? 'realtime' : 'speech';
+        let resolved = this.resolveCallConfig(req.botId);
+        const target = resolved.selection;
+        if (!target) throw new Error('model_unavailable');
+        const mode: VoiceCallMode = target.mode === 'realtime' ? 'realtime' : 'speech';
         const call: ActiveRemoteCall = {
           controllerDeviceId,
           sender,
@@ -1015,10 +1017,24 @@ export class RemoteVoiceCallBridge {
         this.active = call;
         this.armWatchdog(call);
         try {
+          if (target.mode === 'realtime' && target.providerId === 'xd' && this.deps.prepareRealtimeGuide) {
+            // The first pass identifies the authorized route only. Recover the
+            // saved voice and speed after the guide is available.
+            await this.deps.prepareRealtimeGuide(target.modelId);
+            if (this.deps.isChangingAccount()) throw new Error('changing_account');
+            if (this.active !== call) throw new Error('call_ended');
+            if (this.deps.service.isBusy()) throw new Error('busy');
+            resolved = this.resolveCallConfig(req.botId);
+            if (resolved.selection?.mode !== 'realtime' ||
+              voiceModelKey(resolved.selection) !== voiceModelKey(target)) throw new Error('model_unavailable');
+            call.sentencePlayback = resolved.sentencePlayback;
+          }
+          const selection = resolved.selection;
+          if (!selection) throw new Error('model_unavailable');
           await this.deps.service.start(
             sender,
             {
-              ...resolved.selection,
+              ...selection,
               callId: req.callId,
               ...(req.botId ? { botId: req.botId } : {}),
               sessionId: req.sessionId,
@@ -1028,9 +1044,9 @@ export class RemoteVoiceCallBridge {
           if (this.active !== call) throw new Error('call_ended');
           this.armWatchdog(call);
           const protocol =
-            resolved.selection.mode === 'realtime'
-              ? resolved.selection.protocol
-              : (resolved.selection.protocol ?? 'openai');
+            selection.mode === 'realtime'
+              ? selection.protocol
+              : (selection.protocol ?? 'openai');
           this.deps.log?.info('remote voice call started', {
             callId: req.callId,
             mode,
@@ -1044,8 +1060,8 @@ export class RemoteVoiceCallBridge {
             inputGeneration: 0,
             mode,
             protocol,
-            modelName: resolved.modelName ?? resolved.selection.modelId,
-            voice: resolved.selection.voice,
+            modelName: resolved.modelName ?? selection.modelId,
+            voice: selection.voice,
             playInteractionSound,
             openingGreeting: resolved.openingGreeting,
           } satisfies RemoteVoiceCallStartResult;

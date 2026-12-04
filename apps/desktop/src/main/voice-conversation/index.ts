@@ -315,6 +315,11 @@ export function registerVoiceConversationIpc(deps: {
     waitForCatalogReady: () => waitForModelVisibilityMirror(),
     realtimeModels: () => realtimeModels(catalogDeps()),
     prepareRealtimeModels,
+    prepareRealtimeGuide: async modelId => {
+      const owner = activeOwnerScopeKey();
+      await loadGatewayRealtimeGuide(modelId);
+      if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner) throw new Error('changing_account');
+    },
     speechModels: () => speechModels(catalogDeps()),
     log,
   });

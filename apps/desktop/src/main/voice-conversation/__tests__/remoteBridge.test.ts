@@ -13,6 +13,7 @@ import {
 import { normalizeVoiceInputSettings } from '../../../shared/voiceInputData.js';
 import type { VoiceConversationEvent, VoiceConversationModel } from '../../../shared/voiceConversation.js';
 import type { CompanionCallDialogue } from '../dialogue.js';
+import { companionVoicePreference } from '../preferences.js';
 import { RemoteVoiceCallBridge, resolveRemoteRealtimeSelection } from '../remoteBridge.js';
 import { VoiceConversationService } from '../service.js';
 
@@ -435,6 +436,50 @@ describe('RemoteVoiceCallBridge', () => {
     ) as { selection: RealtimeVoiceSelection | null; previousSelection: RealtimeVoiceSelection | null };
     expect(afterReset.selection).toBeNull();
     expect(afterReset.previousSelection).toEqual(byokChoice);
+  });
+
+  // Unit: a mobile start with no settings read first must keep the chosen
+  // voice/speed, including a companion override, when its target guide is cold.
+  it.each([undefined, 'bot-1'])('loads only the target guide before starting a cold remote call (%s)', async botId => {
+    const model = gatewayModel();
+    model.realtimeVoice = {
+      voices: [{ id: 'marin', name: 'Marin' }, { id: 'cedar', name: 'Cedar' }, { id: 'coral', name: 'Coral' }],
+      defaultVoiceId: 'marin',
+      speed: { min: 0.25, max: 1.5, default: 1 },
+      tools: { supported: true }, inputTranscription: { supported: false },
+    };
+    const selection = {
+      mode: 'realtime', providerId: 'xd', modelId: model.id, protocol: 'openai-realtime', voice: 'cedar', speed: 1.5,
+    } as const;
+    const settings = normalizeVoiceInputSettings({
+      defaultRealtimeSelection: selection,
+      ...(botId ? { companionVoiceOverrides: { [botId]: { realtimeVoice: 'coral' } } } : {}),
+    });
+    const gate = Promise.withResolvers<void>();
+    let loaded = false;
+    const prepareRealtimeGuide = vi.fn(async () => { await gate.promise; loaded = true; });
+    const start = vi.fn<VoiceConversationService['start']>().mockResolvedValue({ callId: 'cold-call' });
+    const bridge = new RemoteVoiceCallBridge({
+      service: { isBusy: () => false, start, end: vi.fn(async () => undefined) } as unknown as VoiceConversationService,
+      assertCompanion: async () => undefined,
+      assertSession: async () => undefined,
+      isChangingAccount: () => false,
+      readSettings: () => settings,
+      readPreference: id => companionVoicePreference(settings, id),
+      realtimeModels: () => [loaded ? model : { ...model, realtimeVoice: undefined }],
+      prepareRealtimeGuide,
+    });
+    bridges.push(bridge);
+    const dialing = bridge.handleInvoke('mobile-1', {
+      op: 'start', callId: 'cold-call', sessionId: 'session-1', ...(botId ? { botId } : {}),
+    }, () => undefined);
+    expect(prepareRealtimeGuide).toHaveBeenCalledExactlyOnceWith(model.id);
+    expect(start).not.toHaveBeenCalled();
+    gate.resolve();
+    const chosenVoice = botId ? 'coral' : 'cedar';
+    await expect(dialing).resolves.toMatchObject({ callId: 'cold-call', voice: chosenVoice });
+    expect(start).toHaveBeenCalledWith(expect.any(String),
+      expect.objectContaining({ ...selection, voice: chosenVoice }), expect.any(Object));
   });
 
   it('supports ordinary local sessions, remote speech/TTS streaming with barge-in, get-voices, and v2 global/companion settings', async () => {
