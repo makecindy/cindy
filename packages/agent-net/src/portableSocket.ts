@@ -1235,23 +1235,45 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       }
       if (this.peers.get(deviceId) === peer) {
         this.peers.delete(deviceId);
+        this.presence(deviceId, false);
         this.options.onPathChanged?.(deviceId, null);
+        // A connection that lasted starts the backoff over; one that keeps dropping right away does not.
+        if (performance.now() - peer.since >= REDIAL_MAX_MS) this.redialSteps.delete(deviceId);
         this.pendingRedialAttempts.delete(deviceId);
-        this.pendingRecoveryPeers.add(deviceId);
         if (recovered.length > 0) {
-          const existing = this.pending.get(deviceId) ?? [];
-          let added = 0;
-          for (const entry of recovered) added += entry.bytes;
-          this.pending.set(deviceId, [...recovered, ...existing]);
-          this.pendingBytes += added;
-        }
-        if (this.dialing.has(deviceId)) return;
-        void this.dial(deviceId).catch(() => {
-          if (!this.pending.has(deviceId)) {
-            this.pendingRecoveryPeers.delete(deviceId);
-            if (!this.redials.has(deviceId)) this.scheduleRedial(deviceId);
+          if (this.authorized(deviceId)) {
+            const existing = this.pending.get(deviceId) ?? [];
+            let added = 0;
+            for (const entry of recovered) added += entry.bytes;
+            this.pending.set(deviceId, [...recovered, ...existing]);
+            this.pendingBytes += added;
+            this.pendingRecoveryPeers.add(deviceId);
+          } else {
+            for (const entry of recovered) {
+              if (!entry.resend) this.reject(entry.frame, 'DEVICE_OFFLINE');
+            }
           }
-        });
+        }
+        if (this.pending.has(deviceId)) {
+          if (this.dialing.has(deviceId)) {
+            void this.dialing.get(deviceId)!.catch(() => {
+              if (!this.closed && !this.peers.has(deviceId) && !this.pending.has(deviceId) && !this.redials.has(deviceId)) {
+                this.pendingRecoveryPeers.delete(deviceId);
+                this.scheduleRedial(deviceId);
+              }
+            });
+            return;
+          }
+          void this.dial(deviceId).catch(() => {
+            if (!this.closed && !this.peers.has(deviceId) && !this.pending.has(deviceId)) {
+              this.pendingRecoveryPeers.delete(deviceId);
+              if (!this.redials.has(deviceId)) this.scheduleRedial(deviceId);
+            }
+          });
+        } else {
+          this.pendingRecoveryPeers.delete(deviceId);
+          this.scheduleRedial(deviceId);
+        }
       } else {
         const live = this.peers.get(deviceId);
         if (live) {

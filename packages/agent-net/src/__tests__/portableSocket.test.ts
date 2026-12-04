@@ -2053,3 +2053,205 @@ it.each(['connect-rejects', 'closed-before-admission'] as const)(
     socket.close();
   }
 });
+
+/** 测试价值
+ * - 生产入口与可观察结果：经真实 `DeviceLinkClient` -> `AgentNetSocket` 核验活动通道底层断连触发 `onStreamReset` 移交时的在线态与退避收敛：
+ *   1) 未被替换的活动通道断连（先 `onStreamReset` 后 `onClose`）且恢复重拨失败时，向 `DeviceLinkClient` 严格发一次 `presence-changed { online: false }`，
+ *      不会让上层长期停留在在线态，并在退避耗尽后对非重发请求回报 `DEVICE_OFFLINE`；
+ *   2) 已有新替换通道在线时，旧排空通道触发 `onStreamReset` + `onClose` 仅把幸存帧写入新通道，绝不向 `DeviceLinkClient` 误发 `presence-changed { online: false }`。
+ * - Bug 依据：PR #15381 第 18 轮评审（#6187510861 第 2 项），此前 `onStreamReset` 删除当前 `peer` 时漏发 `presence(deviceId, false)`，
+ *   导致随后的 `onClose` 提前返回，重拨失败后 `DeviceLinkClient` 永远收不到离线事件。
+ * - 现有覆盖缺口：既有 `onStreamReset` 单测仅检查 `relay-error` 与帧交付，未接入 `DeviceLinkClient` 验证 `presence-changed` 次数与替换通道隔离。
+ * - 最小失败输入：1 个已上线对端，分别测试「活动通道断连+重拨全败」与「替换通道已接管后旧通道断连」两条分支。
+ * - tier：unit，真实 `DeviceLinkClient` + 真实 `AgentNetSocket` + 假计时器。
+ */
+it.each(['active-drop-redial-fails', 'replaced-draining-drop'] as const)(
+  'emits presence offline exactly once on active channel handoff disconnect and never when replaced (%s)',
+  async (mode) => {
+    vi.useFakeTimers();
+    const local = generateIdentity(`a-host-pres-${mode}`);
+    const remote = generateIdentity(`z-phone-pres-${mode}`);
+    const { root, bootstrap } = createPrivateNetwork(`Presence handoff ${mode}`, local);
+    const remoteView: DeviceView = {
+      certificate: issueCertificate(root, {
+        networkId: bootstrap.networkId,
+        subject: bootstrap.ownerCertificate.subject,
+        identity: remote,
+        role: 'member',
+      }),
+      name: 'Phone',
+      online: true,
+      remoteControlEnabled: true,
+      capabilities: [],
+    };
+    const uplink = Object.assign(new EventEmitter(), {
+      kind: 'agent-net' as const,
+      devices: [remoteView],
+      delegations: [],
+      send() {},
+      presence() {},
+      onDatagram() {},
+      close() {},
+    });
+
+    const frameBytes = (env: object) => {
+      const body = Buffer.from(JSON.stringify(env), 'utf8');
+      const len = Buffer.alloc(4);
+      len.writeUInt32BE(body.length, 0);
+      return Buffer.concat([len, body]);
+    };
+
+    const makeChannel = () => {
+      const events = new ChannelEvents();
+      const sent: Array<{ kind: string; id?: string; payload?: unknown }> = [];
+      let resetHandler: ((surviving: import('../types.js').PeerChannelResetItem[]) => void) | null = null;
+      const channel: PeerChannel = {
+        remoteId: Buffer.from(remote.transportKey, 'base64url').toString('hex'),
+        send(bytes) {
+          sent.push(JSON.parse(Buffer.from(bytes).subarray(4).toString('utf8')));
+        },
+        onData(handler) { events.onData(handler); },
+        onClose(handler) { events.onClose(handler); },
+        onStreamReset(handler) { resetHandler = handler; },
+        close() { /* draining until underlying close */ },
+        path: () => 'relay',
+      };
+      return {
+        channel,
+        sent,
+        deliver(env: object) { events.data(frameBytes(env)); },
+        triggerUnderlyingDisconnectWithHandoff(surviving: import('../types.js').PeerChannelResetItem[]) {
+          resetHandler?.(surviving);
+          events.close();
+        },
+      };
+    };
+
+    const first = makeChannel();
+    const replacement = makeChannel();
+    let incomingHandler: ((ch: PeerChannel) => void) | null = null;
+    let connectAttempt = 0;
+    let socket!: AgentNetSocket;
+
+    const client = new DeviceLinkClient({
+      getWsUrl: () => 'wss://agent-net.local',
+      getToken: async () => 'local-token',
+      getHello: () => ({
+        deviceId: local.deviceId,
+        deviceName: 'Host',
+        platform: 'test',
+        appVersion: '1.0.0',
+        remoteControlEnabled: true,
+        busy: false,
+        capabilities: [],
+      }),
+      createWebSocket: async () => {
+        socket = await AgentNetSocket.openWithBindings({
+          client: {
+            base: 'https://relay.example.test',
+            rootPublicKey: bootstrap.rootPublicKey,
+            certificate: bootstrap.ownerCertificate,
+            identity: local,
+            connect: async () => uplink,
+          },
+          userId: bootstrap.ownerCertificate.subject,
+          bindings: {
+            verifyCertificate,
+            createTransport: async (opts) => {
+              incomingHandler = opts.onIncoming;
+              return {
+                id: 'local',
+                dial: {},
+                connect: async () => {
+                  connectAttempt += 1;
+                  if (connectAttempt === 1) return first.channel;
+                  throw new Error('REDIAL_UNREACHABLE');
+                },
+                close: async () => undefined,
+              };
+            },
+          },
+        });
+        return socket;
+      },
+    });
+
+    const presenceEvents: Array<{ deviceId: string; online: boolean }> = [];
+    client.onPresenceChanged((snap) => {
+      if (snap.deviceId === remote.deviceId) {
+        presenceEvents.push({ deviceId: snap.deviceId, online: snap.online });
+      }
+    });
+
+    const rawDelivered: Array<{ kind: string; id?: string; payload?: unknown }> = [];
+    try {
+      client.start();
+      await vi.advanceTimersByTimeAsync(20);
+      expect(connectAttempt).toBe(1);
+      socket.on('message', (raw) => {
+        rawDelivered.push(JSON.parse(raw.toString()));
+      });
+
+      // Peer announces online on first channel -> DeviceLinkClient marks peer online.
+      first.deliver({
+        v: PROTOCOL_VERSION,
+        kind: 'presence-changed',
+        payload: {
+          deviceId: remote.deviceId,
+          deviceName: 'Phone',
+          platform: 'ios',
+          appVersion: '1.0.0',
+          online: true,
+          remoteControlEnabled: true,
+          busy: false,
+        },
+      });
+      await vi.advanceTimersByTimeAsync(5);
+      expect(presenceEvents.at(-1)).toEqual({ deviceId: remote.deviceId, online: true });
+
+      const handedOffFrame = {
+        v: PROTOCOL_VERSION,
+        kind: 'invoke',
+        id: 'req-handoff-pres',
+        dst: remote.deviceId,
+        payload: { channel: 'device-link:ping', args: [] },
+      };
+
+      if (mode === 'active-drop-redial-fails') {
+        // Long-lived connection (>= 30s) drops with pending handoff frame and all redials fail.
+        await vi.advanceTimersByTimeAsync(31_000);
+        first.triggerUnderlyingDisconnectWithHandoff([{ bytes: frameBytes(handedOffFrame) }]);
+        await vi.advanceTimersByTimeAsync(15_000);
+
+        const offlineEvents = presenceEvents.filter((e) => !e.online);
+        expect(offlineEvents).toHaveLength(1);
+        expect(presenceEvents.at(-1)).toEqual({ deviceId: remote.deviceId, online: false });
+        expect(connectAttempt).toBeGreaterThanOrEqual(4);
+        expect(rawDelivered).toContainEqual(
+          expect.objectContaining({
+            kind: 'relay-error',
+            id: 'req-handoff-pres',
+            payload: expect.objectContaining({ code: 'DEVICE_OFFLINE' }),
+          }),
+        );
+      } else {
+        // Replacement channel takes over first (past REDIAL_TAKEOVER_MS = 10_000ms), then old channel drops with handoff.
+        await vi.advanceTimersByTimeAsync(11_000);
+        incomingHandler!(replacement.channel);
+        await vi.advanceTimersByTimeAsync(10);
+
+        first.triggerUnderlyingDisconnectWithHandoff([{ bytes: frameBytes(handedOffFrame) }]);
+        await vi.advanceTimersByTimeAsync(50);
+
+        // Must route handed-off frame directly to replacement channel and NEVER emit offline presence!
+        expect(presenceEvents.filter((e) => !e.online)).toHaveLength(0);
+        expect(replacement.sent).toContainEqual(
+          expect.objectContaining({ kind: 'invoke', id: 'req-handoff-pres' }),
+        );
+      }
+    } finally {
+      client.stop();
+      vi.useRealTimers();
+    }
+  },
+);

@@ -4607,3 +4607,325 @@ it('hands off both authorized pendingGuarded and revoked replacements once on ea
     }
   }
 });
+
+/** 测试价值
+ * - 生产入口与可观察结果：在启用 `binary-io` 的 `NativeTransport` + `AgentNetSocket` 路径上：
+ *   1) 已准入通道（正处于优雅排空且仍有主 `DATA` 待写与 `pendingGuarded`）在 `io()` 同回合返回 `written: [-1]` 且同回合 `poll` 报连接消失时，
+ *      仍授权的 `pendingGuarded` 帧经新通道严格移交一次、已撤权帧的 `REMOTE_TERMINAL_DISABLED` 替换帧实际送达且旧敏感内容绝不发出；
+ *   2) 未准入对端（`admit=false`）返回 `written: [-1]` 或非法写回执（`written: [-2]`）仍直接 `dispose(false)` 丢弃、绝不触发移交。
+ * - Bug 依据：PR #15381 第 18 轮评审（#6187510861 第 1 项），此前 `NativeChannel.consume()` 对所有 `written < 0`（含 Rust 明确表示连接已消失的 `-1`）
+ *   一律调 `close({ drain: false })`，在同回合 `poll` 前就销毁并丢弃了 `pendingGuarded`。
+ * - 现有覆盖缺口：此前早期断连与排空超时单测走标量 `op: 'poll'`/`op: 'write'`，未覆盖 `binary-io` 下 `written: [-1]` 抢先于 `poll` 触发的场景。
+ * - 最小失败输入：启用 `binary-io`，让排水中通道在 `io()` 中带主 `DATA` 写入同时挂着 2 条 `pendingGuarded`（1 授权 + 1 已撤权），
+ *   返回 `written: [-1]` 并附带同回合 `poll`，对照 `written: [-2]` 与未准入 `-1` 两条拒绝分支。
+ * - tier：unit，真实 `AgentNetSocket` + `NativeTransport`（`binary-io`）+ 可控原生引擎替身。
+ */
+it('hands off pendingGuarded once on binary-io written=-1 for admitted peer and drops on invalid or unauthorized write', async () => {
+  vi.useFakeTimers();
+  try {
+    // 1) Admitted draining channel: written=[-1] + same-turn poll hands off once onto replacement channel.
+    const host = generateIdentity('a-host-bio-neg1');
+    const phone = generateIdentity('z-phone-bio-neg1');
+    const { root, bootstrap } = createPrivateNetwork('Binary-io neg1 handoff', host);
+    const phoneKeyHex = Buffer.from(phone.transportKey, 'base64url').toString('hex');
+    const phoneView = {
+      certificate: issueCertificate(root, {
+        networkId: bootstrap.networkId,
+        subject: bootstrap.ownerCertificate.subject,
+        identity: phone,
+        role: 'member',
+      }),
+      name: 'Phone',
+      online: true,
+      remoteControlEnabled: true,
+      capabilities: [],
+    };
+    const uplink = Object.assign(new EventEmitter(), {
+      kind: 'agent-net' as const,
+      devices: [phoneView],
+      delegations: [],
+      send() {},
+      presence() {},
+      onDatagram() {},
+      close() {},
+    });
+
+    let nextStream = 0;
+    const streamToConn = new Map<number, number>();
+    const writesByConn = new Map<number, Buffer[]>();
+    let conn1Gone = false;
+    let conn2Open = false;
+    let holdConn1Write = false;
+    let conn1BlockedOnce = false;
+    let conn1ControlSent = false;
+    let conn2ControlSent = false;
+
+    const buildControlData = (connId: number) => {
+      // Only send reverse CONTROL on conn 2 (so conn 1 keeps pendingGuarded unnegotiated, while conn 2 flushes handed-off frames!)
+      if (connId === 2 && !conn2ControlSent) {
+        conn2ControlSent = true;
+        const payload = Buffer.concat([Buffer.of(0x43), Buffer.from('{"dataReset":true}\n', 'utf8')]);
+        return {
+          events: [{ kind: 'open' as const, stream: 200 }],
+          data: [{ stream: 200, len: payload.length }],
+          chunks: [payload],
+        };
+      }
+      if (connId === 1 && !conn1ControlSent) {
+        conn1ControlSent = true;
+        return { events: [], data: [], chunks: [] };
+      }
+      return { events: [], data: [], chunks: [] };
+    };
+
+    const engine: NativeEnginePort = {
+      async command<T>(command: Record<string, unknown>) {
+        if (command.op === 'identity') {
+          return {
+            deviceId: host.deviceId,
+            transportKey: host.transportKey,
+            udpPort: null,
+            features: ['binary-io'],
+          } as T;
+        }
+        if (command.op === 'openStream') {
+          const id = ++nextStream;
+          streamToConn.set(id, command.id as number);
+          return id as T;
+        }
+        if (command.op === 'dial') return 1 as T;
+        return undefined as T;
+      },
+      async io(input: Uint8Array) {
+        const headerLen = new DataView(input.buffer, input.byteOffset, input.byteLength).getUint32(0, true);
+        const decoded = JSON.parse(Buffer.from(input.subarray(4, 4 + headerLen)).toString('utf8')) as {
+          writes?: Array<[number, number, number]>;
+          poll?: boolean;
+        };
+        const inputPayload = input.subarray(4 + headerLen);
+        const writes = decoded.writes ?? [];
+        let offset = 0;
+        const written: number[] = [];
+        for (const [connId, , len] of writes) {
+          const slice = inputPayload.subarray(offset, offset + len);
+          offset += len;
+          if (connId === 1 && conn1Gone) {
+            written.push(-1);
+            continue;
+          }
+          if (connId === 1 && holdConn1Write) {
+            conn1BlockedOnce = true;
+            written.push(0);
+            continue;
+          }
+          const list = writesByConn.get(connId) ?? [];
+          list.push(Buffer.from(slice));
+          writesByConn.set(connId, list);
+          written.push(len);
+        }
+        const pollChunks: Uint8Array[] = [];
+        const connections: Array<Record<string, unknown>> = [];
+        if (decoded.poll) {
+          if (!conn1Gone) {
+            connections.push({
+              id: 1, established: true, dead: false, closedByPeer: false, unacked: false,
+              remoteKey: phone.transportKey, path: { link: 0 }, events: [], data: [],
+              rttUs: 0, sent: 0, received: 0, rotations: 0,
+            });
+          }
+          if (conn2Open) {
+            const ctrl = buildControlData(2);
+            pollChunks.push(...ctrl.chunks);
+            connections.push({
+              id: 2, established: true, dead: false, closedByPeer: false, unacked: false,
+              remoteKey: phone.transportKey, path: { link: 0 }, events: ctrl.events, data: ctrl.data,
+              rttUs: 0, sent: 0, received: 0, rotations: 0,
+            });
+          }
+        }
+        return encodeNativeIo(
+          { ok: true, value: { written, poll: decoded.poll ? { packets: [], connections } : null } },
+          pollChunks,
+        );
+      },
+      kick() {},
+      async destroy() {},
+    };
+
+    let transport!: NativeTransport;
+    const socket = await AgentNetSocket.openWithBindings({
+      userId: bootstrap.ownerCertificate.subject,
+      client: {
+        base: 'https://relay.example.test',
+        rootPublicKey: bootstrap.rootPublicKey,
+        certificate: bootstrap.ownerCertificate,
+        identity: host,
+        connect: async () => uplink,
+      },
+      bindings: {
+        verifyCertificate,
+        createTransport: async (opts) => {
+          transport = await NativeTransport.create(engine, opts, [], true);
+          return transport;
+        },
+      },
+    });
+    try {
+      socket.send(JSON.stringify({
+        v: PROTOCOL_VERSION,
+        kind: 'hello',
+        payload: { deviceName: 'Host', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false },
+      }));
+      await vi.advanceTimersByTimeAsync(50);
+
+      // Pause conn 1 writes so a primary DATA frame stays queued when conn 1 drains and dies.
+      holdConn1Write = true;
+      let revokedAllowed = true;
+      const keepReply = JSON.stringify({
+        v: PROTOCOL_VERSION,
+        kind: 'invoke-result',
+        id: 'req-bio-keep',
+        dst: phone.deviceId,
+        payload: { ok: true, result: { marker: 'BIO_KEEP_ONCE' } },
+      });
+      const revokedSecret = JSON.stringify({
+        v: PROTOCOL_VERSION,
+        kind: 'invoke-result',
+        id: 'req-bio-revoked',
+        dst: phone.deviceId,
+        payload: { ok: true, result: { output: 'BIO_SECRET_MUST_NOT_LEAK' } },
+      });
+      const disabledReplacement = JSON.stringify({
+        v: PROTOCOL_VERSION,
+        kind: 'invoke-result',
+        id: 'req-bio-revoked',
+        dst: phone.deviceId,
+        payload: { ok: false, error: { code: 'IPC_ERROR', message: '[REMOTE_TERMINAL_DISABLED] disabled' } },
+      });
+      const primaryNormal = JSON.stringify({
+        v: PROTOCOL_VERSION,
+        kind: 'invoke-result',
+        id: 'req-bio-normal',
+        dst: phone.deviceId,
+        payload: { ok: true, result: { marker: 'PRIMARY_DATA_PENDING' } },
+      });
+
+      socket.send(primaryNormal);
+      socket.sendGuarded(revokedSecret, {
+        isAuthorized: () => revokedAllowed,
+        replacement: disabledReplacement,
+      });
+      socket.sendGuarded(keepReply, {
+        isAuthorized: () => true,
+        replacement: disabledReplacement,
+      });
+      await vi.advanceTimersByTimeAsync(30);
+      expect(conn1BlockedOnce).toBe(true);
+
+      // Bring up replacement connection 2 past REDIAL_TAKEOVER_MS -> AgentNetSocket adopts conn 2 and calls conn 1 close({ drain: true }).
+      await vi.advanceTimersByTimeAsync(11_000);
+      conn2Open = true;
+      transport.wake();
+      await vi.advanceTimersByTimeAsync(50);
+
+      // Revoke the first guarded item and make conn 1 vanish right as its planned primary DATA write runs in io()!
+      // io() will return written=[-1] for conn 1 alongside the same turn's poll (conn 1 gone, conn 2 alive).
+      revokedAllowed = false;
+      conn1Gone = true;
+      transport.wake();
+      await vi.advanceTimersByTimeAsync(60);
+
+      const conn1Wire = Buffer.concat(writesByConn.get(1) ?? []).toString('utf8');
+      const conn2Wire = Buffer.concat(writesByConn.get(2) ?? []).toString('utf8');
+      expect(conn1Wire).not.toContain('BIO_SECRET_MUST_NOT_LEAK');
+      expect(conn2Wire).not.toContain('BIO_SECRET_MUST_NOT_LEAK');
+      expect(conn2Wire.split('BIO_KEEP_ONCE').length - 1).toBe(1);
+      expect(conn2Wire.split('REMOTE_TERMINAL_DISABLED').length - 1).toBe(1);
+    } finally {
+      socket.close();
+      await transport.close();
+    }
+
+    // 2) Invalid write result (written=[-2]) AND unadmitted peer (admit=false with written=[-1]) must drop without handoff.
+    for (const rejectMode of ['invalid-written-neg2', 'unadmitted-neg1'] as const) {
+      let streamSeq = 0;
+      let admitted = true;
+      let failWrite = false;
+      let ch: PeerChannel | null = null;
+      const handedOff: unknown[] = [];
+
+      const rejectEngine: NativeEnginePort = {
+        async command<T>(command: Record<string, unknown>) {
+          if (command.op === 'identity') {
+            return {
+              deviceId: host.deviceId,
+              transportKey: host.transportKey,
+              udpPort: null,
+              features: ['binary-io'],
+            } as T;
+          }
+          if (command.op === 'openStream') return ++streamSeq as T;
+          return undefined as T;
+        },
+        async io(input: Uint8Array) {
+          const headerLen = new DataView(input.buffer, input.byteOffset, input.byteLength).getUint32(0, true);
+          const decoded = JSON.parse(Buffer.from(input.subarray(4, 4 + headerLen)).toString('utf8')) as {
+            writes?: Array<[number, number, number]>;
+            poll?: boolean;
+          };
+          const writes = decoded.writes ?? [];
+          const written = writes.map(([, , len]) => {
+            if (!failWrite) return 0;
+            return rejectMode === 'invalid-written-neg2' ? -2 : -1;
+          });
+          const connections = failWrite ? [] : [{
+            id: 1, established: true, dead: false, closedByPeer: false, unacked: false,
+            remoteKey: phone.transportKey, path: { link: 0 }, events: [], data: [],
+            rttUs: 0, sent: 0, received: 0, rotations: 0,
+          }];
+          return encodeNativeIo(
+            { ok: true, value: { written, poll: decoded.poll ? { packets: [], connections } : null } },
+            [],
+          );
+        },
+        kick() {},
+        async destroy() {},
+      };
+
+      const rejectTransport = await NativeTransport.create(rejectEngine, {
+        admit: (k) => admitted && k === phoneKeyHex,
+        onIncoming: (incoming) => { ch = incoming; },
+        admittedPeers: () => (admitted ? [{ id: phoneKeyHex, relayId: phone.deviceId }] : []),
+        relayIdOf: (k) => (k === phoneKeyHex ? phone.deviceId : undefined),
+      }, [], true);
+      try {
+        await vi.advanceTimersByTimeAsync(30);
+        expect(ch).not.toBeNull();
+        ch!.onStreamReset?.((items) => { handedOff.push(...items); });
+        ch!.send(Buffer.from('NORMAL_TRIGGER', 'utf8'));
+        ch!.send(Buffer.from('GUARDED_NO_HANDOFF', 'utf8'), {
+          isAuthorized: () => true,
+          replacement: Buffer.from('NO_REPLACEMENT', 'utf8'),
+        });
+        await vi.advanceTimersByTimeAsync(20);
+        failWrite = true;
+        if (rejectMode === 'unadmitted-neg1') {
+          // Flip admit() to false right after exchange() planned the write (simulate revocation between plan and consume).
+          let checks = 0;
+          const origAdmits = rejectTransport.admits.bind(rejectTransport);
+          vi.spyOn(rejectTransport, 'admits').mockImplementation((id) => {
+            checks += 1;
+            return checks === 0 ? origAdmits(id) : false;
+          });
+        }
+        rejectTransport.wake();
+        await vi.advanceTimersByTimeAsync(40);
+        expect(handedOff).toHaveLength(0);
+      } finally {
+        await rejectTransport.close();
+      }
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+});

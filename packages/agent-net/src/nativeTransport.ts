@@ -786,13 +786,13 @@ export class NativeTransport implements Transport {
       if (!channel.moving || !this.options.admit(channel.remoteId)) continue;
       planned.push(channel);
       try { await channel.prepareStreams(); }
-      catch { channel.close({ drain: false }); this.engine.assertCurrent?.(); }
+      catch (error) { this.closeChannelOnError(channel, error); this.engine.assertCurrent?.(); }
     }
     if (this.closed) return;
     for (const channel of planned) {
       if (!channel.moving || !this.options.admit(channel.remoteId)) continue;
       try { writes.push(...channel.plan(budget)); }
-      catch { channel.close({ drain: false }); this.engine.assertCurrent?.(); }
+      catch (error) { this.closeChannelOnError(channel, error); this.engine.assertCurrent?.(); }
     }
     for (const write of writes) parts.push(write.bytes);
     const read = !this.resting && (!this.waits || this.mustRead || parts.length > 0 || this.waiting.size > 0);
@@ -862,7 +862,7 @@ export class NativeTransport implements Transport {
     for (const channel of [...this.channels.values()]) {
       if (!channel.moving || !this.options.admit(channel.remoteId)) continue;
       try { await channel.flush(); }
-      catch { channel.close({ drain: false }); this.engine.assertCurrent?.(); }
+      catch (error) { this.closeChannelOnError(channel, error); this.engine.assertCurrent?.(); }
     }
   }
   /**
@@ -1033,13 +1033,18 @@ export class NativeTransport implements Transport {
         // dozen promise turns, for every connection on every poll.
         if (channel) { channel.receive(state); if (flush && channel.moving) await channel.flush(); }
       } catch (error) {
-        channel?.close({ drain: false });
+        if (channel) this.closeChannelOnError(channel, error);
         this.waiting.get(state.id)?.reject(error instanceof Error ? error : new Error('NATIVE_CONNECTION_CLOSED'));
         this.waiting.delete(state.id);
         this.engine.assertCurrent?.();
       }
     }
-    for (const [id, channel] of this.channels) if (!alive.has(id)) channel.closeFromUnderlying();
+    for (const [id, channel] of this.channels) {
+      if (!alive.has(id)) {
+        if (this.options.admit(channel.remoteId)) channel.closeFromUnderlying();
+        else channel.close({ drain: false });
+      }
+    }
     for (const [id, waiting] of this.waiting) if (now() >= waiting.deadline || (waitingAtPoll.get(id) === waiting && !alive.has(id))) {
       this.waiting.delete(id); waiting.reject(new Error('NATIVE_CONNECT_TIMEOUT'));
       void this.call({ op: 'close', id }).catch(() => undefined);
@@ -1048,6 +1053,17 @@ export class NativeTransport implements Transport {
     if (this.waiting.size > 0 || [...this.channels.values()].some(channel => channel.moving)
       || result.connections.some(state => !state.established || state.unacked || state.data.length > 0 || state.events.length > 0
         || state.buffered?.some(([, bytes]) => bytes > 0))) this.activeUntil = now() + ACTIVE_WINDOW_MS;
+  }
+  admits(remoteId: string): boolean {
+    return this.options.admit(remoteId);
+  }
+  private closeChannelOnError(channel: NativeChannel, error: unknown): void {
+    const message = error instanceof Error ? error.message : String(error ?? '');
+    if (message === 'CONNECTION_CLOSED' && this.options.admit(channel.remoteId)) {
+      channel.closeFromUnderlying();
+      return;
+    }
+    channel.close({ drain: false });
   }
   detach(id: number): void {
     this.channels.delete(id);
@@ -1087,7 +1103,7 @@ export class NativeTransport implements Transport {
 /** One outgoing stream: bytes queued in JS until the engine takes them, and what the engine still holds of it. */
 class Outgoing {
   stream: number | null = null;
-  items: { bytes: Uint8Array; offset: number; guard?: PeerChannelSendGuard; resend?: boolean }[] = [];
+  items: { bytes: Uint8Array; offset: number; guard?: PeerChannelSendGuard; resend?: boolean; handoffOnDispose?: boolean }[] = [];
   queued = 0;
   /** Bytes in the core's send buffer for this stream at the last poll (0 on builds without `stream-buffered`). */
   core = 0;
@@ -1097,8 +1113,14 @@ class Outgoing {
    */
   short = false;
   constructor(readonly priority: 'interactive' | 'normal' | 'background', readonly reserved: boolean) {}
-  push(bytes: Uint8Array, guard?: PeerChannelSendGuard, resend?: boolean): void {
-    this.items.push({ bytes, offset: 0, ...(guard ? { guard } : {}), ...(resend ? { resend: true } : {}) });
+  push(bytes: Uint8Array, guard?: PeerChannelSendGuard, resend?: boolean, handoffOnDispose?: boolean): void {
+    this.items.push({
+      bytes,
+      offset: 0,
+      ...(guard ? { guard } : {}),
+      ...(resend ? { resend: true } : {}),
+      ...(handoffOnDispose ? { handoffOnDispose: true } : {}),
+    });
     this.queued += bytes.length;
   }
 }
@@ -1265,7 +1287,7 @@ class NativeChannel implements PeerChannel {
         const replacement = entry.guard.replacement;
         if (replacement && replacement.length > 0) {
           this.owner.reserveUnchecked(replacement.length);
-          this.enqueueData(replacement, undefined, entry.resend);
+          this.enqueueData(replacement, undefined, entry.resend, true);
         }
         moved = true;
         continue;
@@ -1274,11 +1296,10 @@ class NativeChannel implements PeerChannel {
     }
     if (moved) this.owner.wake();
   }
-  private handoffUnstartedPendingGuarded(handoffReplacements = false): void {
-    if (this.pendingGuarded.length === 0) return;
+  private handoffUnstartedPendingGuarded(handoffReplacements = false, extraHandoff: PeerChannelResetItem[] = []): void {
+    const handoff: PeerChannelResetItem[] = [...extraHandoff];
     const queued = this.pendingGuarded.splice(0);
     this.pendingGuardedBytes = 0;
-    const handoff: PeerChannelResetItem[] = [];
     for (const entry of queued) {
       this.owner.release(entry.bytes.length);
       if (!entry.guard.isAuthorized()) {
@@ -1286,7 +1307,7 @@ class NativeChannel implements PeerChannel {
         if (replacement && replacement.length > 0) {
           if (!handoffReplacements && !this.disposed) {
             this.owner.reserveUnchecked(replacement.length);
-            this.enqueueData(replacement, undefined, entry.resend);
+            this.enqueueData(replacement, undefined, entry.resend, true);
           } else {
             // Old native channel is disposing and can no longer write: hand off the sanitized
             // unguarded replacement to the live/recovery route instead of skipping it.
@@ -1331,13 +1352,13 @@ class NativeChannel implements PeerChannel {
     }
     this.owner.wake();
   }
-  private enqueueData(bytes: Uint8Array, guard?: PeerChannelSendGuard, resend?: boolean): void {
+  private enqueueData(bytes: Uint8Array, guard?: PeerChannelSendGuard, resend?: boolean, handoffOnDispose?: boolean): void {
     if (this.dataNeedsPrefix) {
       this.dataNeedsPrefix = false;
       this.owner.reserveUnchecked(1);
       this.data.push(Uint8Array.of(DATA));
     }
-    this.data.push(bytes, guard, resend);
+    this.data.push(bytes, guard, resend, handoffOnDispose);
   }
   private enqueueGuardedData(bytes: Uint8Array, guard?: PeerChannelSendGuard, resend?: boolean): void {
     if (this.guardedDataNeedsPrefix) {
@@ -1656,6 +1677,7 @@ class NativeChannel implements PeerChannel {
   /** `binary-io`: the engine took `written` of a planned write of `planned` bytes (-1: the connection is gone). */
   consume(outgoing: Outgoing, written: number, planned: number): void {
     if (this.disposed) return;
+    if (written === -1 && this.owner.admits(this.remoteId)) { this.closeFromUnderlying(); return; }
     if (!Number.isInteger(written) || written < 0 || written > planned) { this.close({ drain: false }); return; }
     outgoing.short = written < planned;
     for (let left = written; outgoing.items.length;) {
@@ -1960,7 +1982,15 @@ class NativeChannel implements PeerChannel {
   }
   private dispose(handoff = true): void {
     if (this.disposed) return;
-    const shouldHandoff = handoff && this.pendingGuarded.length > 0;
+    const unstartedReplacements: PeerChannelResetItem[] = [];
+    if (handoff) {
+      for (const item of this.data.items) {
+        if (item.offset === 0 && item.handoffOnDispose) {
+          unstartedReplacements.push({ bytes: item.bytes, ...(item.resend ? { resend: true } : {}) });
+        }
+      }
+    }
+    const shouldHandoff = handoff && (this.pendingGuarded.length > 0 || unstartedReplacements.length > 0);
     this.disposed = true;
     this.router?.stop();
     if (this.webrtcDeviceId && this.webrtcPort) {
@@ -1970,7 +2000,7 @@ class NativeChannel implements PeerChannel {
     for (const item of this.data.items) this.owner.release(item.bytes.length - item.offset);
     for (const item of this.guardedData.items) this.owner.release(item.bytes.length - item.offset);
     if (shouldHandoff) {
-      this.handoffUnstartedPendingGuarded(true);
+      this.handoffUnstartedPendingGuarded(true, unstartedReplacements);
     } else {
       if (this.pendingGuardedBytes > 0) { this.owner.release(this.pendingGuardedBytes); this.pendingGuardedBytes = 0; }
       this.pendingGuarded.length = 0;
