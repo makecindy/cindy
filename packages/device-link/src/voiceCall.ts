@@ -225,6 +225,8 @@ export type RemoteVoiceCallRequest =
       openingGreeting?: boolean | null;
       playInteractionSound?: boolean;
     }
+  | { op: 'open-reply'; callId: string; sessionId: string; botId?: string; messageId: string }
+  | { op: 'read-segment'; callId: string; index: number }
   | {
       op: 'start';
       callId: string;
@@ -279,6 +281,7 @@ export type RemoteVoiceCallUnavailableReason =
   | 'changing_account';
 
 export type RemoteVoiceCallProbeResult = {
+  readAloud?: boolean;
   available: boolean;
   reason?: RemoteVoiceCallUnavailableReason;
   mode?: RemoteVoiceCallMode;
@@ -655,6 +658,13 @@ export function parseRemoteVoiceCallRequest(raw: unknown): RemoteVoiceCallReques
       if (!selection) return null;
       return { op: 'set-settings', botId, selection };
     }
+    case 'read-segment': {
+      const callId = boundedNonEmptyString(raw.callId, 64);
+      const index = raw.index;
+      if (!callId || typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0) return null;
+      return { op: 'read-segment', callId, index };
+    }
+    case 'open-reply':
     case 'start': {
       const callId = boundedNonEmptyString(raw.callId, 64);
       const sessionId = boundedNonEmptyString(raw.sessionId, 256);
@@ -664,6 +674,10 @@ export function parseRemoteVoiceCallRequest(raw: unknown): RemoteVoiceCallReques
         const parsed = boundedNonEmptyString(raw.botId, 256);
         if (!parsed) return null;
         botId = parsed;
+      }
+      if (raw.op === 'open-reply') {
+        const messageId = boundedNonEmptyString(raw.messageId, 256);
+        return messageId ? { op: 'open-reply', callId, sessionId, botId, messageId } : null;
       }
       const locale =
         raw.locale === undefined ? undefined : boundedNonEmptyString(raw.locale, 32) ?? undefined;

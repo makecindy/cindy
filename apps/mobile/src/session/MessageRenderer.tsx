@@ -181,6 +181,7 @@ import { ModelMismatchNotice } from '@/session/ModelMismatchNotice';
 import { NoticeExplainButton } from '@/session/NoticeExplainSheet';
 import { resolveMobileErrorExplain } from '@/session/chatErrorExplain';
 import { messageCostParts } from '@cindy/maker-shared/usage-cost-details';
+import { ReplyReadAloudContext } from '@/voice-call/ReplyReadAloudContext';
 import { buildMobileMessageMenu, type MobileMessageMenuActionId } from '@/session/messageActionMenu';
 import { isShareableMessage } from '@/session/shareSelectionStore';
 import {
@@ -4255,14 +4256,18 @@ function MessageBubble({
   const longMessageCollapsed = shouldCollapseLongMessage && !longMessageExpanded;
   // label 走 i18n.t,所以语言必须进依赖:否则用户在任务页挂载期间切语言,菜单会一直
   // 停在切换前的语言,直到 capability 变化或组件重挂。
+  const readAloud = useContext(ReplyReadAloudContext);
+  const readAction = readAloud && clientId && item.message.kind === 'assistant' && item.message.turnCompleted && !isStreamingAssistant
+    && !item.message.systemCardType && !actions.intermediateProcess && copyText.trim()
+    ? (readAloud.messageId === clientId ? 'stopReadAloud' : 'readAloud') : undefined;
   const messageMenu = useMemo(() => buildMobileMessageMenu({
-    canSideChat,
+    readAction, canSideChat,
     canAddToChat,
     canCopyLink,
     canDelete,
     canEditInMenu: editInMenu && !editing,
     canRewind,
-  }), [canSideChat, canAddToChat, canCopyLink, canDelete, editInMenu, editing, canRewind, i18nInstance.language]);
+  }), [readAction, canSideChat, canAddToChat, canCopyLink, canDelete, editInMenu, editing, canRewind, i18nInstance.language]);
   const actionBar = useMemo(() => buildMessageActionBarPresentation({
     align: isUser ? 'user' : 'agent',
     canCopy,
@@ -4370,13 +4375,14 @@ function MessageBubble({
   ]);
   const selectMenuAction = useCallback((id: MobileMessageMenuActionId) => {
     if (!clientId) return;
+    if (id === 'read-aloud') return readAloud?.toggle(clientId);
     if (id === 'rewind') return selectControlAction('rewind');
     if (id === 'edit') return selectControlAction('edit');
     if (id === 'delete') return selectControlAction('delete');
     if (id === 'add-to-chat') return actions.onAddMessageToComposer?.(clientId);
     if (id === 'side-chat') return actions.onSideChatMessage?.(copyText);
     actions.onCopyMessageLink?.(clientId);
-  }, [actions, clientId, copyText, selectControlAction]);
+  }, [actions, clientId, copyText, readAloud, selectControlAction]);
   const openMessageActionMenu = useCallback(() => {
     playHaptic('selection');
     if (usesSystemActionMenu()) {

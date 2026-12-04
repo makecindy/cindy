@@ -1,3 +1,5 @@
+import { getDbClient } from '../localDb/client/current.js';
+import { visibleMessageText } from '../localDb/conversationSearch.pure.js';
 import { createHash } from 'node:crypto';
 import { CompanionCallDialogue } from './dialogue.js';
 import { normalizeRealtimeVoiceSelection } from '../../shared/realtimeVoice.js';
@@ -236,6 +238,19 @@ export function registerVoiceConversationIpc(deps: {
     service,
     assertCompanion,
     assertSession,
+    owner: activeOwnerScopeKey,
+    readCompletedReply: async (sessionId, messageId) => {
+      const row = await getDbClient().queryOne<{ content: string; agentMeta: string | null }>(
+        `SELECT content, agent_meta AS agentMeta FROM messages
+         WHERE session_id = ? AND client_id = ? AND role = 'assistant' AND rewind_at IS NULL LIMIT 1`,
+        [sessionId, messageId],
+      );
+      if (!row?.agentMeta) return '';
+      const meta = JSON.parse(row.agentMeta);
+      if (meta?.turnCompleted !== true || meta.parentUuid || meta.ghostReplyPending ||
+          meta.assistantPhase === 'commentary' || meta.voiceCall || meta.systemCardType) return '';
+      return visibleMessageText('assistant', row.content, { preserveWhitespace: true });
+    },
     assertCompanionBot: async (botId) => {
       const bot = await getBotRemoteResourceSource(botId);
       if (bot.hiddenAt !== null) throw new Error('invalid_companion');

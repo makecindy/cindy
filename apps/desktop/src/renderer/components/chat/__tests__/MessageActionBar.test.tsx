@@ -159,7 +159,7 @@ describe('plugin entries in the message More menu', () => {
   });
 });
 
-describe('companion message read-aloud', () => {
+describe('message read-aloud', () => {
   const identity = { sessionId: 'companion-task', messageId: 'reply' };
   const capability = (patch: Partial<MessageReadAloud> = {}): MessageReadAloud => ({
     sessionId: identity.sessionId, available: true, disabled: false,
@@ -174,7 +174,7 @@ describe('companion message read-aloud', () => {
     </MessageReadAloudContext.Provider>
   );
 
-  it.each([false, true])('shows an accessible action only for eligible configured companion replies (compact=%s)', (compact) => {
+  it.each([false, true])('shows an accessible action only for eligible configured replies (compact=%s)', (compact) => {
     const value = capability();
     const { rerender } = render(bar(value, true, true, compact));
     fireEvent.click(screen.getByRole('button', { name: 'Read aloud' }));
@@ -184,7 +184,8 @@ describe('companion message read-aloud', () => {
       expect(screen.queryByRole('button', { name: 'Read aloud' })).toBeNull();
     }
     rerender(bar(value, false, true, compact));
-    expect(screen.queryByRole('button', { name: 'Read aloud' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Read aloud' }));
+    expect(value.toggle).toHaveBeenCalledTimes(2);
     rerender(bar(value, true, false, compact));
     expect(screen.queryByRole('button', { name: 'Read aloud' })).toBeNull();
   });

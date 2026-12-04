@@ -105,6 +105,7 @@ type ActiveRemoteCall = {
   sendPush: RemoteVoiceCallPushSender;
   watchdog: ReturnType<typeof setTimeout>;
   pumps: Set<ActivePump>;
+  reply?: { segments: string[]; next: number; busy: boolean };
   speech?: ActiveSpeechState;
 };
 
@@ -119,6 +120,8 @@ export type RemoteVoiceCallGlobalSettingsPatch = {
 
 export type RemoteVoiceCallBridgeDeps = {
   service: VoiceConversationService;
+  owner?(): string;
+  readCompletedReply?(sessionId: string, messageId: string): Promise<string>;
   assertCompanion(botId: string, sessionId: string): Promise<void>;
   /** Validates an active local ordinary task session when `botId` is omitted. */
   assertSession?(sessionId: string): Promise<void>;
@@ -798,7 +801,8 @@ export class RemoteVoiceCallBridge {
           flush(false);
         }
       }
-    } catch {
+    } catch (error) {
+      if (call.reply) throw error;
       if (!pump.cancelled && this.active === call) {
         flush(true);
       }
@@ -835,6 +839,59 @@ export class RemoteVoiceCallBridge {
     const sender = this.remoteSender(controllerDeviceId);
 
     switch (req.op) {
+      case 'open-reply': {
+        const reader = this.deps.readCompletedReply;
+        const owner = this.deps.owner?.();
+        if (!reader || !owner || this.deps.isChangingAccount()) throw new Error('invalid_session');
+        if (this.active || this.deps.service.isBusy()) throw new Error('busy');
+        const call: ActiveRemoteCall = {
+          sender, controllerDeviceId, callId: req.callId, mode: 'speech', sentencePlayback: false,
+          sendPush, pumps: new Set(), watchdog: setTimeout(() => undefined, this.idleTimeoutMs),
+          reply: { segments: [], next: 0, busy: false },
+        };
+        this.active = call;
+        this.armWatchdog(call);
+        const verify = () => {
+          if (this.active !== call || this.deps.owner?.() !== owner || this.deps.isChangingAccount()) {
+            throw new Error('call_ended');
+          }
+        };
+        try {
+          const invalid = await this.assertTarget(req.botId, req.sessionId);
+          if (invalid) throw new Error(invalid);
+          verify();
+          const text = await reader(req.sessionId, req.messageId);
+          verify();
+          const segments = speechChunks(streamingSpeechText(text, true), 160);
+          const selection = this.resolveCallConfig(req.botId).speechSelection;
+          if (!segments.length || !selection) throw new Error('model_unavailable');
+          await this.deps.service.startPlayback(sender, { ...selection, callId: req.callId, sessionId: req.sessionId, botId: req.botId });
+          verify();
+          call.reply!.segments = segments;
+          return { count: segments.length };
+        } catch (error) {
+          this.clearActive(call);
+          await this.deps.service.end(sender, req.callId);
+          throw error;
+        }
+      }
+      case 'read-segment': {
+        const call = this.requireActive(controllerDeviceId, req.callId);
+        const reply = call.reply;
+        if (!reply || reply.busy || reply.next !== req.index || !reply.segments[req.index]) throw new Error('invalid_request');
+        reply.next++;
+        reply.busy = true;
+        this.armWatchdog(call);
+        try {
+          const itemId = String(req.index);
+          const started = await this.deps.service.speak(sender, req.callId, itemId, reply.segments[req.index]);
+          if (this.active !== call || !('sampleRate' in started)) throw new Error('call_ended');
+          await this.pumpAudioStream(call, req.callId, itemId, started.sampleRate);
+          return { ok: true };
+        } finally {
+          reply.busy = false;
+        }
+      }
       case 'get-settings': {
         if (this.deps.isChangingAccount()) throw new Error('changing_account');
         if (req.botId && this.deps.assertCompanionBot) {
@@ -955,6 +1012,7 @@ export class RemoteVoiceCallBridge {
             : (resolved.selection.protocol ?? 'openai');
         return {
           available: true,
+          readAloud: Boolean(this.deps.readCompletedReply && resolved.speechSelection),
           mode: resolved.mode,
           modelName: resolved.modelName ?? resolved.selection.modelId,
           voice: resolved.selection.voice,

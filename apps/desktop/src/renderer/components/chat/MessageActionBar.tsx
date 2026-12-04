@@ -878,7 +878,7 @@ export function MessageActionBar({
     </DropdownMenu>
   );
 
-  const canReadAloud = simplifiedBotConversation && readAloudMessage && readAloud?.available
+  const canReadAloud = readAloudMessage && readAloud?.available
     && readAloud.sessionId === readAloudMessage.sessionId && readAloud.canRead(copyText);
   const reading = canReadAloud && readAloud.messageId === readAloudMessage.messageId;
   const readAloudLabel = t(reading ? 'bots.voiceMode.stopReadAloud' : 'bots.voiceMode.readAloud');
