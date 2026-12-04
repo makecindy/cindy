@@ -168,11 +168,9 @@ it('宿主中断遗言：flushTerminationReports 投「宿主中断」报告，�
   expect(capture).toHaveBeenCalledTimes(1);
 });
 
-it('启动对账：心跳过期的孤儿 meta 补投「宿主中断」报告并删除；新鲜心跳跳过活写者', async () => {
+it('启动对账：心跳过期的孤儿 meta 补投「宿主中断」报告并删除', async () => {
   const staleLog = path.join(logDir, 'bg-crashtest.log');
   const staleMeta = `${staleLog}.meta.json`;
-  const freshLog = path.join(logDir, 'bg-crashlive.log');
-  const freshMeta = `${freshLog}.meta.json`;
   await writeFile(staleLog, 'stale-partial-out\n', 'utf8');
   await writeFile(
     staleMeta,
@@ -187,20 +185,6 @@ it('启动对账：心跳过期的孤儿 meta 补投「宿主中断」报告并�
   );
   const stale = new Date(Date.now() - 60_000);
   await utimes(staleMeta, stale, stale);
-  await writeFile(freshLog, 'live-out\n', 'utf8');
-  await writeFile(
-    freshMeta,
-    JSON.stringify({
-      sessionId: 'sess-live',
-      command: 'sleep 30',
-      runId: 'bg-crashlive',
-      logPath: freshLog,
-      startedAt: Date.now() - 60_000,
-    }),
-    'utf8',
-  );
-  const now = new Date();
-  await utimes(freshMeta, now, now); // 活写者的新鲜心跳
   const capture = vi.fn();
   buildService(capture); // 创建即对账
   await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1), { timeout: 5_000 });
@@ -208,10 +192,51 @@ it('启动对账：心跳过期的孤儿 meta 补投「宿主中断」报告并�
   expect(report.sessionId).toBe('sess-crash');
   expect(report.text).toContain('观察中断');
   expect(report.text).toContain('ab-old3.sh');
-  // 投后删 meta：一次性。
-  await expect(access(staleMeta)).rejects.toThrow();
-  // 新鲜心跳 = 另一实例的活写者：不投、meta 保留。
-  await expect(access(freshMeta)).resolves.toBeUndefined();
+  // 受理后删 meta：一次性(deliverReport 在受理分支里删,等它落地)。
+  await vi.waitFor(() => expect(access(staleMeta)).rejects.toThrow(), { timeout: 5_000 });
+});
+
+it('对账的新鲜记录延后复查：活写者 mtime 前进=跳过，死残留=接管补投', async () => {
+  // 两个心跳「看似新鲜」的 meta：A 有活写者每 100ms touch（模拟并存实例），
+  // B 的写者已死（快速重开场景）。复查时 A 的 mtime 前进过=真活写者跳过；
+  // B 没动=死残留，接管补投（回归 Greptile P1：新鲜记录不再被永久跳过）。
+  const liveLog = path.join(logDir, 'bg-freshlive.log');
+  const liveMeta = `${liveLog}.meta.json`;
+  const deadLog = path.join(logDir, 'bg-freshdead.log');
+  const deadMeta = `${deadLog}.meta.json`;
+  for (const [log, meta, runId, sessionId] of [
+    [liveLog, liveMeta, 'bg-freshlive', 'sess-fresh-live'],
+    [deadLog, deadMeta, 'bg-freshdead', 'sess-fresh-dead'],
+  ] as const) {
+    await writeFile(log, 'out\n', 'utf8');
+    await writeFile(
+      meta,
+      JSON.stringify({
+        sessionId,
+        command: `cmd-${runId}`,
+        runId,
+        logPath: log,
+        startedAt: Date.now() - 60_000,
+      }),
+      'utf8',
+    );
+  }
+  const toucher = setInterval(() => {
+    void utimes(liveMeta, new Date(), new Date()).catch(() => {});
+  }, 100);
+  toucher.unref?.();
+  try {
+    const capture = vi.fn();
+    buildService(capture, undefined, { reconcileRecheckDelayMs: 200 });
+    // 复查时点(200ms)后：死残留被接管补投；活写者仍被跳过。
+    await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1), { timeout: 5_000 });
+    const report = capture.mock.calls[0]?.[0] as { sessionId?: string };
+    expect(report.sessionId).toBe('sess-fresh-dead');
+    await vi.waitFor(() => expect(access(deadMeta)).rejects.toThrow(), { timeout: 5_000 });
+    await expect(access(liveMeta)).resolves.toBeUndefined();
+  } finally {
+    clearInterval(toucher);
+  }
 });
 
 it('暂停队列时退出：遗言没进队列就不删 meta，留给下次启动对账（报告不随进程死亡丢失）', async () => {
@@ -243,9 +268,14 @@ it('暂停队列时退出：遗言没进队列就不删 meta，留给下次启�
   const longAgo = new Date(Date.now() - 60_000);
   await utimes(metaPath, longAgo, longAgo); // 心跳随旧实例死亡已过期
   await vi.waitFor(() => expect(capture2).toHaveBeenCalledTimes(1), { timeout: 5_000 });
-  const report = capture2.mock.calls[0]?.[0] as { sessionId?: string; text?: string };
+  const report = capture2.mock.calls[0]?.[0] as { sessionId?: string; text?: string; persistedContent?: string };
   expect(report.sessionId).toBe('sess-pause');
-  expect(report.text).toContain('观察中断');
+  // dispose 杀树的 exit 被 settle 观察到,定格的是确定结果:「被宿主终止」——
+  // 命令是宿主亲手杀的,不是「结果未知」,也不能定格成命令自身失败。
+  expect(report.persistedContent).toContain('后台命令完成');
+  expect(report.text).toContain('被宿主终止');
+  expect(report.text).not.toContain('观察中断');
+  await vi.waitFor(() => expect(access(metaPath)).rejects.toThrow(), { timeout: 5_000 });
   revived.dispose();
 });
 
@@ -325,8 +355,8 @@ it('投递责任凭证：settle 定格报告进 meta，队列受理后才删；�
   expect(report.text).toContain('crash-tail-line');
   expect(report.text).not.toContain('观察中断');
   expect(report.persistedContent).toContain('崩溃窗口定格');
-  // 一次性认领：meta 已删，重启不再补投第二份。
-  await expect(access(crashMeta)).rejects.toThrow();
+  // 一次性认领：meta 已删(受理分支删除,等它落地),重启不再补投第二份。
+  await vi.waitFor(() => expect(access(crashMeta)).rejects.toThrow(), { timeout: 5_000 });
   revived.dispose();
 }, 20_000);
 

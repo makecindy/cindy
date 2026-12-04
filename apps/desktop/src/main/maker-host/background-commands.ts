@@ -37,7 +37,7 @@ import {
   utimesSync,
   writeFileSync,
 } from 'node:fs';
-import { access, readFile, readdir, stat, truncate, unlink, utimes } from 'node:fs/promises';
+import { access, readFile, readdir, stat, truncate, unlink, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { killProcessTree } from '../scheduler-host/proc-util.js';
@@ -54,6 +54,9 @@ export const BACKGROUND_COMMAND_MAX_MS = 24 * 60 * 60 * 1000;
 export const BACKGROUND_COMMAND_MAX_CONCURRENT = 8;
 /** meta 心跳过期线：超过即认定写它的宿主实例已不在（崩溃/被杀），启动对账才补投。 */
 export const BACKGROUND_COMMAND_META_STALE_MS = 5_000;
+/** 对账时心跳「看似新鲜」的记录延后复查的等待：等一个 capPoll 周期（500ms touch）
+ * 的整数倍，mtime 前进过即真活写者，没动即崩溃残留，接管补投。 */
+export const BACKGROUND_COMMAND_RECONCILE_RECHECK_MS = 6_000;
 
 /** 退出遗言的就地等待预算：退出流程 async 阶段有限，耗尽后交给启动对账。 */
 const BACKGROUND_COMMAND_FLUSH_BUDGET_MS = 1_500;
@@ -226,6 +229,8 @@ export interface BackgroundCommandServiceDeps {
   reportRetryDelayMs?: number;
   /** 报告 retry 间隔封顶;仅测试注入,与首间隔配套用。 */
   reportRetryMaxDelayMs?: number;
+  /** 对账「新鲜记录」的延后复查等待;仅测试注入,生产默认 6s。 */
+  reconcileRecheckDelayMs?: number;
   /** 受理宽限窗时长;仅测试注入,生产默认 3s。 */
   startGraceMs?: number;
   logger: {
@@ -328,6 +333,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
       timedOut: boolean;
       spawnError?: string;
       hostTerminated?: boolean;
+      hostKilled?: boolean;
     };
     tail: string;
   }): { text: string; persistedContent: string } {
@@ -338,7 +344,15 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
     // 非 0 也可能是预期结果):如实报码,不替读的人下「成功/失败」结论。
     const status = input.exit.hostTerminated
       ? '宿主失去观察（应用退出/重启/崩溃），结果未知——命令可能仍在运行、已完成或已终止'
-      : input.exit.spawnError
+      : input.exit.hostKilled
+        ? `被宿主终止（${
+            input.exit.signal
+              ? `信号 ${input.exit.signal}`
+              : input.exit.code !== null
+                ? `exit ${input.exit.code}`
+                : '结果确定'
+          }）——切账号/作废时宿主主动结束，非命令自身失败`
+        : input.exit.spawnError
         ? `启动失败（${input.exit.spawnError}）`
         : input.exit.timedOut
           ? '超过时限被强制终止（结果未知；若命令有副作用请先核实）'
@@ -405,6 +419,22 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
     metaPath?: string;
   }): Promise<void> {
     let attempts = 0;
+    // 投递在途期间维持 meta 心跳(每 2s touch):对账的新鲜判定靠 mtime,滞留重试的
+    // 报告若心跳停滞,会被其他实例当孤儿接走造成双投;活着的心跳 = 有人正在负责
+    // 投递。受理/失败/作废任一收尾都停表。
+    let metaTouch: NodeJS.Timeout | undefined;
+    if (params.metaPath) {
+      const touch = () => {
+        void utimes(params.metaPath!, new Date(), new Date()).catch(() => {});
+      };
+      touch();
+      metaTouch = setInterval(touch, 2_000);
+      metaTouch.unref?.();
+    }
+    const stopMetaTouch = () => {
+      if (metaTouch) clearInterval(metaTouch);
+      metaTouch = undefined;
+    };
     const textPreview = params.command.length > 120 ? `${params.command.slice(0, 120)}…` : params.command;
     const setPending = (state: BackgroundCommandPendingReport['state']) => {
       pendingReports.set(params.runId, {
@@ -424,6 +454,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
       const { text, persistedContent } = params.preset ?? buildReport({ ...params, tail: params.tail ?? '' });
       if (disposed) {
         // 服务已被账号边界作废:报告丢弃,也不再排下一次 retry。
+        stopMetaTouch();
         setPending('discarded');
         deps.logger.warn?.('[background-command] report dropped: service disposed (account boundary)', {
           runId: params.runId,
@@ -445,7 +476,9 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
           onAccepted: () => {},
         });
       } catch (error) {
-        // 会话被删/归档时这里会抛;报告无处投递,记日志后放弃。
+        // 会话被删/归档时这里会抛;报告无处投递,记日志后放弃。meta 留盘(停表后
+        // 心跳冻结),下个实例对账接管。
+        stopMetaTouch();
         setPending('failed');
         deps.logger.warn?.('[background-command] report delivery failed', {
           runId: params.runId,
@@ -477,6 +510,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
         // meta 投递责任凭证完成使命,队列受理即删。retry/失败/作废路径不删,
         // 重启对账还靠它兜底。
         pendingReports.delete(params.runId);
+        stopMetaTouch();
         if (params.metaPath) void unlink(params.metaPath).catch(() => {});
       }
     };
@@ -504,72 +538,130 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
     }
   }
 
-  // 启动对账(崩溃/被杀兜底):上一个实例没来得及投的「宿主中断」报告在这里补投。
-  // meta 心跳过期(>BACKGROUND_COMMAND_META_STALE_MS) = 写它的实例已不在;多实例
-  // 并存时活写者靠新鲜心跳跳过。先删 meta 再投:一次性,投递失败(会话已删)
-  // deliverReport 内部记日志放弃,不空转。
+  // 启动对账(崩溃/被杀兜底):上一个实例没来得及投的报告在这里补投。
+  // meta 心跳过期(>BACKGROUND_COMMAND_META_STALE_MS) = 写它的实例已不在;
+  // 多实例并存时活写者靠新鲜心跳跳过。
   function reconcileInterruptedRuns(): void {
     const logDir = deps.resolveLogDir();
     void readdir(logDir)
-      .then((entries) => {
+      .then(async (entries) => {
         const now = Date.now();
+        const candidates: string[] = [];
         for (const entry of entries) {
-          if (!entry.startsWith('bg-') || !entry.endsWith('.meta.json')) continue;
-          const full = path.join(logDir, entry);
-          void (async () => {
-            const info = await stat(full);
-            if (now - info.mtimeMs < BACKGROUND_COMMAND_META_STALE_MS) return;
-            let meta: {
-              sessionId?: string;
-              command?: string;
-              runId?: string;
-              logPath?: string;
-              startedAt?: number;
-              state?: string;
-              report?: { text?: string; persistedContent?: string };
-            };
-            try {
-              meta = JSON.parse(await readFile(full, 'utf8'));
-            } catch {
-              meta = {};
-            }
-            if (!meta.sessionId || !meta.command || !meta.runId || !meta.logPath) {
-              return void unlink(full).catch(() => {});
-            }
-            await unlink(full).catch(() => {}); // 先认领:多实例并发对账只投一份。
-            if (meta.state === 'settled' && meta.report?.text && meta.report?.persistedContent) {
-              // settle 后、队列受理前的窗口内宿主死亡:补投 settle 时定格的真实
-              // 结果,不再按「结果未知」降级(2026-12-04 事故正是这个窗口)。
-              deliverReport({
-                sessionId: meta.sessionId,
-                runId: meta.runId,
-                command: meta.command,
-                logPath: meta.logPath,
-                logTruncated: false,
-                durationMs: Math.max(0, now - (meta.startedAt ?? now)),
-                exit: { code: null, signal: null, timedOut: false },
-                tail: '',
-                preset: {
-                  text: meta.report.text,
-                  persistedContent: meta.report.persistedContent,
-                },
-              });
-              return;
-            }
-            deliverReport({
-              sessionId: meta.sessionId,
-              runId: meta.runId,
-              command: meta.command,
-              logPath: meta.logPath,
-              logTruncated: false,
-              durationMs: Math.max(0, now - (meta.startedAt ?? now)),
-              exit: { code: null, signal: null, timedOut: false, hostTerminated: true },
-              tail: readTailFromFile(meta.logPath),
-            });
-          })().catch(() => {});
+          if (entry.startsWith('bg-') && entry.endsWith('.meta.json')) {
+            candidates.push(path.join(logDir, entry));
+          }
         }
+        if (candidates.length === 0) return;
+        // 心跳新鲜的记录延后复查：可能是并存实例的活写者，也可能只是崩溃/快速
+        // 重开后的残留（修复 Greptile P1：此前新鲜记录被永久跳过——实例只扫
+        // 一次，崩溃后几秒内重开就永远漏投）。复查时 mtime 前进过 = 真活写者
+        // （capPoll/投递心跳每 500ms-2s touch）；没动 = 死残留，接管补投。
+        const deferred: { full: string; seenMtimeMs: number }[] = [];
+        await Promise.all(
+          candidates.map(async (full) => {
+            try {
+              const info = await stat(full);
+              if (now - info.mtimeMs < BACKGROUND_COMMAND_META_STALE_MS) {
+                deferred.push({ full, seenMtimeMs: info.mtimeMs });
+                return;
+              }
+              await reconcileOne(full, now);
+            } catch {
+              // 已被其他实例认领(受理后删除)或读取失败：跳过。
+            }
+          }),
+        );
+        if (deferred.length === 0) return;
+        const recheck = setTimeout(() => {
+          for (const item of deferred) {
+            void (async () => {
+              let info: Awaited<ReturnType<typeof stat>>;
+              try {
+                info = await stat(item.full);
+              } catch {
+                return; // 已被其他实例认领(受理后删除)
+              }
+              if (info.mtimeMs > item.seenMtimeMs) return; // 活写者仍在管
+              await reconcileOne(item.full, Date.now());
+            })().catch(() => {});
+          }
+        }, deps.reconcileRecheckDelayMs ?? BACKGROUND_COMMAND_RECONCILE_RECHECK_MS);
+        recheck.unref?.();
       })
       .catch(() => {});
+  }
+
+  // 接管单条 meta:把要补投的报告定格写回 meta(投递责任凭证),再带着 metaPath
+  // 交付——队列受理时由 deliverReport 删除,滞留重试期间心跳由它维持;实例在此
+  // 期间死亡,下个实例照常对账接管(修复 Greptile P1:此前先删 meta 再投,队列
+  // 暂停 + 退出 = 报告永久丢失)。多实例同瞬双读的窗口可能双投一次,宁可双投
+  // 不丢投;此后心跳让后来者让位。
+  async function reconcileOne(full: string, now: number): Promise<void> {
+    let meta: {
+      sessionId?: string;
+      command?: string;
+      runId?: string;
+      logPath?: string;
+      startedAt?: number;
+      state?: string;
+      report?: { text?: string; persistedContent?: string };
+    };
+    try {
+      meta = JSON.parse(await readFile(full, 'utf8'));
+    } catch {
+      meta = {};
+    }
+    if (!meta.sessionId || !meta.command || !meta.runId || !meta.logPath) {
+      return void unlink(full).catch(() => {});
+    }
+    const durationMs = Math.max(0, now - (meta.startedAt ?? now));
+    const preset:
+      | { text: string; persistedContent: string }
+      | undefined =
+      meta.state === 'settled' && meta.report?.text && meta.report?.persistedContent
+        ? { text: meta.report.text, persistedContent: meta.report.persistedContent }
+        : undefined;
+    const observationReport =
+      preset ??
+      buildReport({
+        command: meta.command,
+        logPath: meta.logPath,
+        logTruncated: false,
+        durationMs,
+        exit: { code: null, signal: null, timedOut: false, hostTerminated: true },
+        tail: readTailFromFile(meta.logPath),
+      });
+    try {
+      await writeFile(
+        full,
+        JSON.stringify({
+          sessionId: meta.sessionId,
+          command: meta.command,
+          runId: meta.runId,
+          logPath: meta.logPath,
+          startedAt: meta.startedAt ?? now,
+          state: 'settled',
+          report: observationReport,
+        }),
+        'utf8',
+      );
+    } catch {
+      // 写不回就删:没有凭证的补投退化回旧行为(投丢就算了),绝不留孤儿。
+      return void unlink(full).catch(() => {});
+    }
+    deliverReport({
+      sessionId: meta.sessionId,
+      runId: meta.runId,
+      command: meta.command,
+      logPath: meta.logPath,
+      logTruncated: false,
+      durationMs,
+      exit: { code: null, signal: null, timedOut: false },
+      tail: '',
+      preset: observationReport,
+      metaPath: full,
+    });
   }
   reconcileInterruptedRuns();
 
@@ -852,14 +944,15 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
         // 2026-12-04 事故的丢失窗口正是「settle 即删 meta,reportOnce 还在内存重试」:
         // 宿主一死,报告无凭证无持久化,永久丢失。写入失败只少这层兑底(退化为
         // running meta,对账按「观察中断」补投),不阻断回注。
-        // 宿主主动终止(dispose/杀树)触发的 exit 带 hostTerminated:报告用「宿主失去
-        // 观察」口径,不能把被杀命令定格成普通完成——命令是宿主杀的,不是自己败的。
+        // 宿主主动终止(dispose/杀树)触发的 exit 带 hostKilled:报告用「被宿主终止」
+        // 口径——命令是宿主杀的,结果是确定的,不能说「结果未知」,也不能把宿主的
+        // 处置定格成命令自身失败。
         const preset = buildReport({
           command,
           logPath,
           logTruncated: exit.outputCapped,
           durationMs: Date.now() - startedAt,
-          exit: { ...exit, hostTerminated: hostKilled },
+          exit: { ...exit, hostKilled },
           tail: readLogTail(),
         });
         try {
