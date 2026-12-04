@@ -154,6 +154,7 @@ import {
 } from './PluginManagementLayout';
 import { usePluginListScrollRestoration } from './lib/usePluginListScrollRestoration';
 import { GhostPagePanelHost } from './GhostPagePanelHost';
+import { capturePluginViewIntent, takePluginViewNavigation } from '@/cindy-brain/pluginViewUsage';
 import { GhostPluginActions } from './GhostPluginActions';
 import { formatPluginMarketMetric, PluginSharedUsage } from './PluginSharedUsage';
 import { PluginPublisherBadge } from './PluginPublisherBadge';
@@ -609,6 +610,7 @@ function LocalPluginCatalogSource({
   }, [catalogMemory]);
   const [marketSnapshot, setMarketSnapshot] = usePluginCatalogState(catalogMemory, 'snapshot');
   const [openPanelId, setOpenPanelId] = useState<string | null>(null);
+  const [panelActivation, setPanelActivation] = useState<ReturnType<typeof capturePluginViewIntent>>();
   // 数据归属键:面板宿主按它失效(定义要早于消费点)。
   const panelOwnerKey = ghostWebviewOwnerKey(mode, dataOwnerId);
   const relatedCache = relatedPluginCatalogCache(JSON.stringify([panelOwnerKey, dataOwnerGeneration]));
@@ -873,11 +875,12 @@ function LocalPluginCatalogSource({
   useEffect(() => {
     const target = searchParams.get('panel');
     if (!target) return;
+    setPanelActivation(takePluginViewNavigation(location.state, target, 'panel'));
     setOpenPanelId(target);
     const next = new URLSearchParams(searchParams);
     next.delete('panel');
     setSearchParams(next, { replace: true });
-  }, [searchParams, setSearchParams]);
+  }, [location.state, searchParams, setSearchParams]);
   // 引用稳定:批次对账 effect 以它为依赖,裸 `?? []` 每次渲染都是新数组会空转。
   const marketItems = useMemo(() => marketSnapshot?.items ?? [], [marketSnapshot]);
   const publicPublishersByPluginId = useMemo(() => {
@@ -1411,6 +1414,7 @@ function LocalPluginCatalogSource({
       // 已在插件页:tab 型插件安装后原地打开面板。
       openPluginPanel: (instanceId) => {
         setSelectedId(null);
+        setPanelActivation(capturePluginViewIntent(instanceId, 'panel', 'automatic'));
         setOpenPanelId(instanceId);
       },
     });
@@ -1527,6 +1531,7 @@ function LocalPluginCatalogSource({
     (item: Pick<GhostPluginListItem, 'id' | 'name' | 'tabPanel' | 'canUse'>) => {
       const action = ghostPrimaryAction(item);
       if (action === 'panel') {
+        if (openPanelId !== item.id) setPanelActivation(capturePluginViewIntent(item.id, 'panel'));
         setOpenPanelId(item.id);
         return;
       }
@@ -1536,7 +1541,7 @@ function LocalPluginCatalogSource({
       }
       setSelectedId(item.id);
     },
-    [handleUseGhost],
+    [handleUseGhost, openPanelId],
   );
 
   const handleMainViewSidebarVisibleChange = useCallback(
@@ -2127,7 +2132,8 @@ function LocalPluginCatalogSource({
     <GhostPagePanelHost
       key={`${panelOwnerKey}:${installedGhostStoragePart(openPanelGhost)}`}
       ghost={openPanelGhost}
-      onClose={() => setOpenPanelId(null)}
+      activation={panelActivation?.instanceId === openPanelId ? panelActivation : undefined}
+      onClose={() => { setOpenPanelId(null); setPanelActivation(undefined); }}
     />
   ) : null;
 
@@ -2183,6 +2189,7 @@ function LocalPluginCatalogSource({
       onRetry: () => void handleSelectMarket(marketDetail, false, 'detail'),
       busy: marketBusyId === marketDetail.pluginId,
       showInstallProgress: true,
+      showAuthorUsage: true,
       onBack: handleMarketBack,
       backLabel: relatedMarketTrail.current.items.length ? t('settings.back') : undefined,
       relatedCatalog,

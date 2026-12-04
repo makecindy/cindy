@@ -188,8 +188,9 @@
       "detached": "已解除智能路由托管，保留当前模型",
       "autoTab": "自动",
       "routeDefault": "路由默认",
-      "taskEffortHint": "只对当前任务生效，路由「{{name}}」默认不变",
-      "draftEffortHint": "只对这个新任务生效，路由「{{name}}」默认不变"
+      "taskEffortHint": "仅当前任务",
+      "draftEffortHint": "仅本次任务",
+      "customEffort": "自定义"
     },
     "anotherDevice": "另一台电脑",
     "sourceRouteTitle_one": "{{name}} · 智能路由（{{count}} 个来源）",

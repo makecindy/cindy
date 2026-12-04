@@ -2677,7 +2677,7 @@ function SuggestionRow({
 /** 这次打开模型供应商页指名要看什么的地址参数：带着其中任何一个，就不先落在智能路由。 */
 const PROVIDER_PAGE_TARGET_PARAMS = [
   'connect', 'wizard', 'import', 'model', 'agent', 'section',
-  PROVIDER_SHARE_MANAGE_PARAM, PROVIDER_SHARE_RECEIVED_PARAM, PLUGIN_ENGINE_SETTINGS_PARAM,
+  PROVIDER_SHARE_MANAGE_PARAM, PROVIDER_SHARE_RECEIVED_PARAM, PLUGIN_ENGINE_SETTINGS_PARAM, 'route',
 ] as const;
 
 export function ProvidersSection({ routing = false, onRoutingChange }: {
@@ -2686,8 +2686,11 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   onRoutingChange?: (routing: boolean) => void;
 } = {}) {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   // 从供应商页的「在智能路由里查看」过来：带着是哪个供应商，智能路由页落到它那一行。
   const [routingFocus, setRoutingFocus] = useState<{ providerId: string; at: number } | null>(null);
+  // 从推理强度浮层等处直达某条具体路由详情（?tab=model-groups&route=<id>）。
+  const [routingRouteFocus, setRoutingRouteFocus] = useState<{ routeId: string; at: number } | null>(null);
   const openSmartRouting = useCallback((providerId?: string) => {
     if (providerId) setRoutingFocus({ providerId, at: Date.now() });
     onRoutingChange?.(true);
@@ -3143,6 +3146,19 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     next.delete(PROVIDER_SHARE_MANAGE_PARAM);
     setSearchParams(next, { replace: true });
   }, [searchParams, setSearchParams]);
+  // 智能路由详情深链(?tab=model-groups&route=<id>)：原子切到智能路由页并一次性摘除 route 参数（避免与 tab 切换竞态或残留空值）。
+  useEffect(() => {
+    if (!searchParams.has('route')) return;
+    const routeId = searchParams.get('route')?.trim() ?? '';
+    if (routeId) setRoutingRouteFocus({ routeId, at: Date.now() });
+    const next = new URLSearchParams(searchParams);
+    next.delete('route');
+    if (routeId && !routing) {
+      next.delete('section');
+      next.set('tab', 'model-groups');
+    }
+    setSearchParams(next, { replace: true });
+  }, [searchParams, setSearchParams, routing]);
   // 分享来的供应商深链(?receivedShare=<shareId>，来自模型选择器底部「配置模型」)：等分享列表到了再消费
   // 并从 URL 摘除；这条分享已不在列表里(刚被撤销或退出)时只停在供应商页。设备互联断开或换账号时 main
   // 会先推一份空列表表示「暂时读不到」(providerShareStore 同一口径)，这时保留参数，等列表回来再选中；
@@ -4145,13 +4161,15 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
               <Button data-setting-id={providersSettings.addProvider.id}
                 variant="secondary"
                 size="lg"
+                compact
                 ref={addProviderButtonRef}
                 type="button"
                 onClick={() => setWizard({})}
-                className="w-full"
+                title={t(providersSettings.addProvider.titleKey)}
+                className="w-full min-w-0"
               >
                 <Plus size={15} />
-                {t(providersSettings.addProvider.titleKey)}
+                <span className="min-w-0 truncate">{t(providersSettings.addProvider.titleKey)}</span>
               </Button>
               <ProviderImportFileButton
                 key={`${dataOwnerId}:${ownerGeneration}`}
@@ -4170,7 +4188,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
               <div ref={routingPaneRef} id="settings-panel-model-groups" data-testid="provider-routing-pane" className="min-h-0 min-w-0 flex-1 overflow-y-auto px-5 py-5">
                 <Suspense fallback={<div role="status" className="py-1 text-13 leading-[1.5] text-[var(--text-secondary)]">{t('ccAgent.common.loading')}</div>}>
                   {/* 滚动的是这一格：进出某条路由的详情时，回到列表要落在原来的位置。 */}
-                  <ModelGroupsSection scrollRef={routingPaneRef} focusProvider={routingFocus} providerOpener={providerOpener} />
+                  <ModelGroupsSection scrollRef={routingPaneRef} focusProvider={routingFocus} focusRoute={routingRouteFocus} providerOpener={providerOpener} />
                 </Suspense>
               </div>
             </Activity>
@@ -4626,6 +4644,14 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
             if (reason !== 'connection-failed') toast.error(t('settings.providers.custom.nameSearchUnavailable'));
           } : undefined}
           showOfficialModelPlugins
+          onOpenPluginPage={(ghostInstanceId) => {
+            setWizard(null);
+            navigate(
+              ghostInstanceId
+                ? `/settings?tab=ghosts&ghost=${encodeURIComponent(ghostInstanceId)}`
+                : '/settings?tab=ghosts',
+            );
+          }}
           onOpenCustomForm={() => {
             setWizard(null);
             setDialog({ mode: 'create' });
@@ -4636,7 +4662,11 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
             setWizard(current => current === wizard ? null : current);
             // 只清理本次搜索挂起的草稿；刷新期间用户可以打开另一个编辑框。
             setDialog(current => current?.mode === 'create' && current === dialog ? null : current);
-            if (providerId) selectProvider(providerId);
+            if (providerId) {
+              const engineKey = pluginEngineKeyFromProviderId(providerId);
+              if (engineKey) selectEngine(engineKey);
+              else selectProvider(providerId);
+            }
             await refetch();
           }}
         />

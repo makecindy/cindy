@@ -188,8 +188,9 @@
       "detached": "Vom smarten Routing gelöst. Das aktuelle Modell bleibt aktiv.",
       "autoTab": "Auto",
       "routeDefault": "Routenstandard",
-      "taskEffortHint": "Gilt nur für diese Aufgabe; Standard der Route „{{name}}“ bleibt unverändert",
-      "draftEffortHint": "Gilt nur für diese neue Aufgabe; Standard der Route „{{name}}“ bleibt unverändert"
+      "taskEffortHint": "Nur diese Aufgabe",
+      "draftEffortHint": "Nur diese Aufgabe",
+      "customEffort": "Benutzerdefiniert"
     },
     "anotherDevice": "Anderer Computer",
     "sourceRouteTitle_one": "{{name}} · Smarte Route ({{count}} Quelle)",

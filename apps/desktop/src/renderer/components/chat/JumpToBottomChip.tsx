@@ -50,7 +50,7 @@ export function JumpToBottomChip({
       aria-atomic="true"
       style={{ bottom: bottomOffset }}
       className={cn(
-        'absolute left-1/2 z-page-top -translate-x-1/2',
+        'absolute left-1/2 z-page-top w-max max-w-[calc(100%-1rem)] -translate-x-1/2',
         'transition-all duration-150 ease-out',
         visible
           ? 'pointer-events-auto translate-y-0 opacity-100'
@@ -60,10 +60,11 @@ export function JumpToBottomChip({
       <button
         type="button"
         aria-label={t('chat.jumpToBottom')}
+        title={t('chat.jumpToBottom')}
         onClick={onClick}
         className={cn(
           // 与 NewMessageIndicator 同款 pill 外形 (h-8 / px-3 py-1.5)
-          'flex h-8 items-center gap-1.5 rounded-full px-3 py-1.5',
+          'flex h-8 max-w-full items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5',
           'border border-[var(--msg-tool-card-border)]',
           'bg-[hsl(var(--content-area))] shadow-[shadow:var(--shadow-menu)]',
           'text-12 font-medium leading-none text-[var(--msg-tool-text)]',
@@ -78,7 +79,7 @@ export function JumpToBottomChip({
         <ArrowDown size={14} className="shrink-0" />
         {/* translate-y-[0.5px]:leading-none + 中文字符相对 icon 视觉中心偏上,
             微调 0.5px 下移让"跳到底部"和向下箭头的视觉中线对齐。 */}
-        <span className="translate-y-[0.5px]">{t('chat.jumpToBottom')}</span>
+        <span className="min-w-0 translate-y-[0.5px] truncate">{t('chat.jumpToBottom')}</span>
       </button>
     </div>
   );

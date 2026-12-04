@@ -333,13 +333,32 @@ describe('shared provider discovery', () => {
         cost: { input: 1, output: 3, cacheRead: 0 } });
     }
   });
-  it('keeps Google embedding models out of chat discovery', () => {
+  it('keeps Google embedding models out of chat discovery while discovering conversational Gemini Live models as realtime', () => {
     const models = parseModelsListResponse({ models: [
       { name: 'models/gemini-3.5-flash', displayName: 'Gemini', supportedGenerationMethods: ['generateContent', 'countTokens'] },
+      { name: 'models/gemini-4-live', displayName: 'Gemini 4 Live', supportedGenerationMethods: ['bidiGenerateContent'], inputTokenLimit: 131072, outputTokenLimit: 65536 },
+      { name: 'models/gemini-3.8-live', displayName: 'Gemini 3.8 Live', supportedGenerationMethods: ['bidiGenerateContent'], inputTokenLimit: 131072, outputTokenLimit: 65536 },
+      { name: 'models/gemini-4-live-translate', displayName: 'Gemini 4 Live Translate', supportedGenerationMethods: ['bidiGenerateContent'] },
+      { name: 'models/gemini-3.5-transcribe-live', displayName: 'Gemini 3.5 Transcribe Live', supportedGenerationMethods: ['bidiGenerateContent'] },
       { name: 'models/text-embedding-004', displayName: 'Embedding', supportedGenerationMethods: ['embedContent', 'batchEmbedContents'] },
       { name: 'models/aqa', displayName: 'AQA', supportedGenerationMethods: ['generateAnswer'] },
     ] });
-    expect(models?.map(model => model.id)).toEqual(['gemini-3.5-flash']);
+    expect(models?.map(model => model.id)).toEqual([
+      'gemini-3.5-flash',
+      'gemini-4-live',
+      'gemini-3.8-live',
+    ]);
+    expect(models?.[1]).toMatchObject({
+      id: 'gemini-4-live',
+      name: 'Gemini 4 Live',
+      contextWindow: 131072,
+      discoveredMetadata: {
+        mode: 'realtime',
+        modalities: { input: ['audio', 'text'], output: ['audio', 'text'] },
+        supportsToolCalls: true,
+        maxOutputTokens: 65536,
+      },
+    });
   });
   it('keeps non-language Vercel models out of chat and does not treat per-image prices as tokens', () => {
     expect(parseModelsListResponse({ data: [{ id: 'vendor/image', type: 'image',

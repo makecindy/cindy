@@ -45,6 +45,8 @@
     "exit": "退出计划模式"
   },
   "panel": {
+    "recommended": "推荐",
+    "recommendedOption": "{{label}}（推荐）",
     "questionUnanswered": "未回答",
     "questionWithdrawn": "无需再回答",
     "withdrawnDraft": "这个问题已不再需要回答。\n{{reason}}\n草稿已保留，你仍可作为补充发送。",
