@@ -250,7 +250,7 @@ function PrStripCard({
 }
 
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
-  strip: { flexGrow: 0, marginBottom: spacing.xs },
+  strip: { flexGrow: 0, marginBottom: spacing.sm },
   content: { gap: spacing.sm },
   card: {
     alignItems: 'center',

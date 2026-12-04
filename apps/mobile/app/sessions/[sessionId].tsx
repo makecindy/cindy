@@ -13086,20 +13086,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             selectComposerPlugin={selectComposerPlugin}
             selectAtResource={selectAtResource}
           />
-          {/* 本任务关联的 PR:单行横向卡片条,没有 PR 时不占高度。与菜单里的 PR 入口同一可见范围;
-              键盘弹起、待处理请求占用输入区或分享选择时只收起界面,不打断数据。 */}
-          {deviceId && !isSharedTaskPeer(deviceId) && !sessionManagedByHost && currentSession?.orcaRole !== 'worker' ? (
-            <SessionPrStrip
-              deviceId={deviceId}
-              enabled={creationScreenFocused && currentSession?.id === sessionId}
-              hidden={shareSelectionActive
-                || keyboardState.visible
-                || (sessionOperationLayout.composerSlot !== 'editable' && sessionOperationLayout.composerSlot !== 'read-only')}
-              horizontalInset={composerTouchLayout.composerPaddingHorizontal}
-              refreshKey={currentSession?.updatedAt}
-              sessionId={sessionId}
-            />
-          ) : null}
           {!shareSelectionActive && !isSharedTaskPeer(deviceId) && !sessionManagedByHost && goalStatus ? (
             <Pressable
               accessibilityLabel={`${t('session.common.goalMode')} · ${goalStatusLabel(goalStatus.status, goalStatus.lastReason)}`}
@@ -13398,6 +13384,20 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   </Text>
                   <ChevronRight color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
                 </Pressable>
+              ) : null}
+              {/* 本任务关联的 PR:单行横向卡片条,与协同条同一停靠层,紧贴输入框上方;运行状态行在它上方,
+                  出现与消失都不推动卡片条。没有 PR 时不占高度;与菜单里的 PR 入口同一可见范围。
+                  键盘弹起或输入区不可用时只收起界面,不打断数据;待处理请求占用输入区或分享选择时整段停靠层不渲染。 */}
+              {deviceId && !isSharedTaskPeer(deviceId) && !sessionManagedByHost && currentSession?.orcaRole !== 'worker' ? (
+                <SessionPrStrip
+                  deviceId={deviceId}
+                  enabled={creationScreenFocused && currentSession?.id === sessionId}
+                  hidden={keyboardState.visible
+                    || (sessionOperationLayout.composerSlot !== 'editable' && sessionOperationLayout.composerSlot !== 'read-only')}
+                  horizontalInset={composerTouchLayout.composerPaddingHorizontal}
+                  refreshKey={currentSession?.updatedAt}
+                  sessionId={sessionId}
+                />
               ) : null}
               {messageEditing && !queueEditing ? (
                 <View
