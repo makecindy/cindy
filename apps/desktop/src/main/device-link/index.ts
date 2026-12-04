@@ -108,6 +108,7 @@ import type {
   RemoteDaemonEdgeState,
 } from '../../../../remote-daemon/src/protocol.js';
 import { readRelaySecrets } from './selfHostedRelayConfig.js';
+import { createProcessPushSender } from './processPush.js';
 import { ensureOfficialAgentNetClient, officialAgentNetBase, officialAgentNetSlot, OFFICIAL_AGENT_NET_RENEWAL_MARGIN_MS } from './agentNetOfficial.js';
 import { sanitizeSourceName, type MessageSourceHostDevice } from '@cindy/maker-shared/message-source';
 import * as authManager from '../authManager';
@@ -1027,8 +1028,8 @@ const pluginSyncAccess = new PluginSyncAccess({
   revokedByRemote: deviceId => revokedByRemote.has(deviceId),
   invalidate: deviceId => pluginDeviceSync.invalidatePeer(deviceId),
   send: (deviceId, frame) => {
-    if (!client) throw new Error('device link unavailable');
-    client.sendPush(deviceId, PLUGIN_SYNC_CHANNEL, frame);
+    if (!client && !isDelegatedToLiveDaemon()) throw new Error('device link unavailable');
+    sendProcessPush(deviceId, PLUGIN_SYNC_CHANNEL, frame);
   },
 });
 
@@ -1143,6 +1144,21 @@ let onIncomingFrame: ((env: Envelope) => void) | null = null;
 function isDelegatedToLiveDaemon(): boolean {
   return delegatedToDaemon && isRemoteDesktopDelegatedToDaemon();
 }
+
+/**
+ * Process-level pushes (dictionary, plugin sync, SSH announce) are produced
+ * outside dispatch, so they cannot rely on its active-client routing. While
+ * the daemon owns the edge, send them over the daemon bridge instead of the
+ * stopped embedded client.
+ */
+const sendProcessPush = createProcessPushSender({
+  isDelegatedToLiveDaemon,
+  sendViaRemoteDaemon: (targetDeviceId, channel, payload) =>
+    sendPushViaRemoteDaemon(targetDeviceId, channel, payload),
+  sendEmbedded: (targetDeviceId, channel, payload) => {
+    client?.sendPush(targetDeviceId, channel, payload);
+  },
+});
 
 function isOutboundLinkTornDown(): boolean {
   return !isDelegatedToLiveDaemon() && linkTornDown;
@@ -2371,7 +2387,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
   // 词典对等同步:传输能力注入驱动,驱动只管什么时候发、发给谁。
   initVoiceDictionarySync({
     sendState: (deviceId, payload) => {
-      client?.sendPush(deviceId, DL_VOICE_DICTIONARY_SYNC_CHANNEL, payload);
+      sendProcessPush(deviceId, DL_VOICE_DICTIONARY_SYNC_CHANNEL, payload);
     },
     listOnlineDesktopDevices: () =>
       [...presenceOnlineByDevice.entries()]
@@ -2385,7 +2401,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
         )
         .map(([deviceId]) => deviceId),
     sendMobileSnapshot: (deviceId, payload) => {
-      client?.sendPush(deviceId, DEVICE_LINK_VOICE_DICTIONARY_SNAPSHOT_CHANNEL, payload);
+      sendProcessPush(deviceId, DEVICE_LINK_VOICE_DICTIONARY_SNAPSHOT_CHANNEL, payload);
     },
     listOnlineMobileDevices: () =>
       [...presenceOnlineByDevice.entries()]
@@ -2407,7 +2423,10 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       })
       .map(deviceId => ({ deviceId, deviceName: presenceNameByDevice.get(deviceId) ?? deviceId.slice(0, 8) })),
     allowed: deviceId => pluginSyncAccess.allowed(deviceId),
-    send: (deviceId, frame) => { if (!client) throw new Error('device link unavailable'); client.sendPush(deviceId, PLUGIN_SYNC_CHANNEL, frame); },
+    send: (deviceId, frame) => {
+      if (!client && !isDelegatedToLiveDaemon()) throw new Error('device link unavailable');
+      sendProcessPush(deviceId, PLUGIN_SYNC_CHANNEL, frame);
+    },
   });
   if (unsubscribeDictionaryChanged) unsubscribeDictionaryChanged();
   unsubscribeDictionaryChanged = onVoiceInputDictionaryChanged((options) => {
@@ -2421,7 +2440,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       .filter(([deviceId, online]) => online && !isScopedPeer(deviceId) && deviceId !== client?.getSelfDeviceId()
         && isDesktopPlatform(getControllerPlatform(deviceId)))
       .map(([deviceId]) => deviceId),
-    sendAnnounce: (deviceId, payload) => client?.sendPush(deviceId, SSH_ACCESS_ANNOUNCE_CHANNEL, payload),
+    sendAnnounce: (deviceId, payload) => sendProcessPush(deviceId, SSH_ACCESS_ANNOUNCE_CHANNEL, payload),
     revokeDevice: (deviceId) => revokeController(deviceId),
     deviceName: (deviceId) => getControllerName(deviceId),
     readDeviceDirectory: () => readSshAccessDeviceDirectory(),

@@ -13,7 +13,14 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { desktopStunServers, REMOTE_DESKTOP_CHANNEL, type DesktopInput, type DesktopVideoIceConfig } from '@cindy/device-link';
+import {
+  DeviceLinkError,
+  MAX_FRAME_BYTES,
+  desktopStunServers,
+  REMOTE_DESKTOP_CHANNEL,
+  type DesktopInput,
+  type DesktopVideoIceConfig,
+} from '@cindy/device-link';
 import { RemoteDaemonServer } from '../edge/daemonServer.js';
 import { RemoteDaemonBridgeClient } from '../bridgeClient.js';
 import { computeDirectorySha256 } from '../upgrade/versionedStore.js';
@@ -555,5 +562,67 @@ describe('RemoteDaemonServer + RemoteDaemonBridgeClient upgrade continuity', () 
     const afterGrace = await daemon.upgradeController.tryApplyIfIdle();
     expect(afterGrace.applied).toBe(true);
     expect(daemonRestarts).toEqual(['0.2.0']);
+  });
+  it('rejects an oversized push at the bridge and keeps delivering later pushes (#15119)', async () => {
+    // Codex review c6973ad: forwarding an oversized push used to cross the bridge
+    // and throw inside the daemon's synchronous listener. Verify the producer's
+    // synchronous rejection runs first and the bridge still carries ordinary frames.
+    const rootDir = path.join(tmpRoot, 'oversized-push');
+    const delivered: Array<{ target: string; channel: string; payload: unknown }> = [];
+    const server = new RemoteDaemonServer({ rootDir, adapter: {
+      platform: process.platform,
+      listDisplays: async () => [],
+      canControl: async () => false,
+    }, onPushToRemote: (target, channel, payload) => delivered.push({ target, channel, payload }) });
+    daemon = server;
+    await server.start();
+    desktopV1 = new RemoteDaemonBridgeClient({
+      rootDir, kind: 'desktop', appVersion: '1.0.0', onInvoke: async () => null,
+    });
+    await desktopV1.connect();
+
+    let rejected: unknown;
+    try {
+      desktopV1.sendPush('viewer', 'maker:event', { blob: 'x'.repeat(MAX_FRAME_BYTES) });
+    } catch (error) {
+      rejected = error;
+    }
+    expect(rejected).toBeInstanceOf(DeviceLinkError);
+    expect((rejected as DeviceLinkError).code).toBe('PAYLOAD_TOO_LARGE');
+    expect(delivered).toEqual([]);
+
+    desktopV1.sendPush('viewer', 'maker:event', { ok: true });
+    await vi.waitFor(() => expect(delivered).toHaveLength(1));
+    expect(delivered).toEqual([{ target: 'viewer', channel: 'maker:event', payload: { ok: true } }]);
+  });
+
+  it('contains an edge push failure instead of killing the daemon (#15119)', async () => {
+    // A daemon-side PAYLOAD_TOO_LARGE used to escape the socket listener as an
+    // uncaught exception, terminating unrelated remote-desktop sessions. The next
+    // frame on the same upstream must still be handled.
+    const rootDir = path.join(tmpRoot, 'push-failure');
+    const received: string[] = [];
+    let resolveSecond!: () => void;
+    const deliveredTwice = new Promise<void>((resolve) => { resolveSecond = resolve; });
+    const server = new RemoteDaemonServer({ rootDir, adapter: {
+      platform: process.platform,
+      listDisplays: async () => [],
+      canControl: async () => false,
+    }, onPushToRemote: (_target, channel) => {
+      received.push(channel);
+      if (received.length === 1) throw new DeviceLinkError('PAYLOAD_TOO_LARGE', 'too large');
+      if (received.length === 2) resolveSecond();
+    } });
+    daemon = server;
+    await server.start();
+    desktopV1 = new RemoteDaemonBridgeClient({
+      rootDir, kind: 'desktop', appVersion: '1.0.0', onInvoke: async () => null,
+    });
+    await desktopV1.connect();
+
+    desktopV1.sendPush('viewer', 'first:channel', { ok: true });
+    desktopV1.sendPush('viewer', 'second:channel', { ok: true });
+    await deliveredTwice;
+    expect(received).toEqual(['first:channel', 'second:channel']);
   });
 });

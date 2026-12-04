@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import WebSocket from 'ws';
 import {
   DeviceLinkError,
+  MAX_FRAME_BYTES,
   type DesktopVideoIceConfig,
   type DeviceLinkErrorCode,
   type InvokePayload,
@@ -543,7 +544,11 @@ export class RemoteDaemonBridgeClient {
     payload: unknown,
     guard?: { connectionEpoch: number; linkGeneration: number },
   ): void {
-    this.send({
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    // Reject frames the daemon's Device Link edge would refuse before they cross
+    // the bridge: the producer's existing compaction/recovery path runs on this
+    // synchronous throw, and a best-effort push can never crash the daemon.
+    const message: UpstreamToDaemonMessage = {
       type: 'push',
       targetDeviceId,
       channel,
@@ -551,7 +556,15 @@ export class RemoteDaemonBridgeClient {
       ...(guard
         ? { connectionEpoch: guard.connectionEpoch, linkGeneration: guard.linkGeneration }
         : {}),
-    });
+    };
+    const text = JSON.stringify(message);
+    if (Buffer.byteLength(text, 'utf8') > MAX_FRAME_BYTES) {
+      throw new DeviceLinkError(
+        'PAYLOAD_TOO_LARGE',
+        'push frame exceeds ' + MAX_FRAME_BYTES + ' bytes',
+      );
+    }
+    this.ws.send(text);
   }
 
   notifyNetworkChanged(): void {

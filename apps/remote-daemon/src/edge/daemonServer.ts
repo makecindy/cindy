@@ -881,10 +881,18 @@ export class RemoteDaemonServer {
           Number.isInteger(msg.linkGeneration)
             ? { connectionEpoch: msg.connectionEpoch, linkGeneration: msg.linkGeneration }
             : undefined;
-        if (this.onPushToRemote) {
-          this.onPushToRemote(msg.targetDeviceId, msg.channel, msg.payload);
-        } else {
-          this.edgeManager?.sendPush(msg.targetDeviceId, msg.channel, msg.payload, guard);
+        // Best-effort delivery: an oversized frame rethrows PAYLOAD_TOO_LARGE
+        // from the edge, and letting it escape this synchronous socket listener
+        // would terminate the whole daemon (live remote-desktop sessions
+        // included). Drop just this frame.
+        try {
+          if (this.onPushToRemote) {
+            this.onPushToRemote(msg.targetDeviceId, msg.channel, msg.payload);
+          } else {
+            this.edgeManager?.sendPush(msg.targetDeviceId, msg.channel, msg.payload, guard);
+          }
+        } catch (error) {
+          console.warn('[cindy-remote-daemon] push delivery failed', error instanceof Error ? error.message : error);
         }
         return;
       }
