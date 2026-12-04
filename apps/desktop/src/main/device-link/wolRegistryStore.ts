@@ -11,7 +11,7 @@
  *   `parseWolInterfaceTarget`.
  * - Never logs raw MAC addresses or IP addresses.
  */
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -35,6 +35,13 @@ export interface WolStoredDeviceRecord {
    * while explicit revocations (`removeDevice` / `clearAccount`) always delete regardless of scope.
    */
   directoryScopes?: string[];
+  /**
+   * Stable per-registration identifier generated on record creation and preserved across in-place
+   * profile refreshes (NIC or `updatedAt` updates). Changes only when a device is deleted and
+   * later re-registered so pending scoped operations survive normal refreshes while never applying
+   * to a brand-new re-registered record.
+   */
+  registrationId?: string;
 }
 
 interface WolRegistryFileData {
@@ -171,11 +178,16 @@ function normalizeRegistryData(raw: unknown): WolRegistryFileData {
           ? rec.updatedAt
           : 0;
       const directoryScopes = normalizeDirectoryScopes(rec.directoryScopes);
+      const registrationId =
+        typeof rec.registrationId === 'string' && rec.registrationId.trim().length > 0 && rec.registrationId.trim().length <= 128
+          ? rec.registrationId.trim()
+          : undefined;
       devices[normalizedId] = {
         deviceId: normalizedId,
         interfaces,
         updatedAt,
         ...(directoryScopes ? { directoryScopes } : {}),
+        ...(registrationId ? { registrationId } : {}),
       };
       count += 1;
       if (count >= MAX_DEVICES_PER_ACCOUNT) break;
@@ -272,7 +284,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
   let lastPersistErrorCode: string | null = null;
 
   function recordVersionFingerprint(rec: WolStoredDeviceRecord): string {
-    return `${rec.updatedAt}|${rec.interfaces.map((i) => `${i.mac}/${i.subnetCidr}/${i.broadcastAddress}`).join(',')}`;
+    return rec.registrationId ?? '';
   }
 
   type DiskLoadResult =
@@ -519,6 +531,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
             deviceId: entry.record.deviceId,
             interfaces: entry.record.interfaces,
             updatedAt: entry.record.updatedAt,
+            ...(entry.record.registrationId ? { registrationId: entry.record.registrationId } : {}),
           };
       }
       accounts[scopeKey] = materialized;
@@ -710,6 +723,9 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
       return { outcome: 'unchanged', persisted: true, interfacesPersisted: true };
     }
 
+    // Preserve `existing.registrationId` across in-place profile refreshes (NIC or `updatedAt`
+    // updates) while minting a fresh registrationId only when creating a brand-new registration.
+    const nextRegistrationId = existing ? existing.registrationId : randomUUID();
     const nextBucket: Record<string, WolStoredDeviceRecord> = {
       ...bucket,
       [id]: {
@@ -717,6 +733,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
         interfaces,
         updatedAt,
         ...(nextDirectoryScopes ? { directoryScopes: nextDirectoryScopes } : {}),
+        ...(nextRegistrationId ? { registrationId: nextRegistrationId } : {}),
       },
     };
     const res = writeData({

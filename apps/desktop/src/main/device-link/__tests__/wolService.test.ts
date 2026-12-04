@@ -3901,4 +3901,125 @@ describe('WolService & WolRegistryStore', () => {
     expect(readerAfterFlush.getDevice('global:user-1', 'peer-orig-untagged-reborn')?.directoryScopes).toBeUndefined();
     expect(readerAfterFlush.getDevice('global:user-1', 'peer-orig-untagged-pruned')).toBeNull();
   });
+
+  // Regression (PR #15380): normal in-place profile refreshes (another relay updating NIC/subnet or
+  // a >5-minute `updatedAt` refresh with identical NIC) MUST preserve `registrationId` so pending
+  // authoritative directory prunes still take effect on recovery (deleting single-scope records and
+  // stripping `'official'` while keeping `'relay:other'` on multi-scope records), whereas deleting
+  // and re-registering the same device ID mints a fresh `registrationId` and survives recovery.
+  // Tier: unit.
+  it('keeps pending official prune effective across in-place NIC and timestamp refreshes via stable registrationId while protecting delete-and-reregister', () => {
+    let failRenameOnA = false;
+    let clock = 1_700_000_000_000;
+    const handleA = createWolRegistryStore({
+      getUserDataDir: () => tempDir,
+      now: () => clock,
+      fsOps: {
+        renameSync: (oldPath, newPath) => {
+          if (failRenameOnA) {
+            throw Object.assign(new Error('injected handle A renameSync EIO'), { code: 'EIO' });
+          }
+          fs.renameSync(oldPath, newPath);
+        },
+      },
+    });
+    const handleB = createWolRegistryStore({
+      getUserDataDir: () => tempDir,
+      now: () => clock,
+    });
+
+    // Seed three `'official'`-only records:
+    // 1. `peer-refresh-multi`: handle B will refresh NIC under `'relay:other'` (in-place upsert)
+    // 2. `peer-refresh-ts`: handle B will refresh same NIC >5 min later (updates `updatedAt` in-place)
+    // 3. `peer-reregistered`: handle B will delete and re-register same device ID (new `registrationId`)
+    expect(
+      handleB.upsertDevice(
+        'global:user-1',
+        'peer-refresh-multi',
+        [{ mac: 'A4:83:E7:FF:00:01', broadcastAddress: '10.0.16.255', subnetCidr: '10.0.16.0/24' }],
+        clock,
+        { directoryScope: 'official' },
+      ),
+    ).toBe(true);
+    expect(
+      handleB.upsertDevice(
+        'global:user-1',
+        'peer-refresh-ts',
+        [{ mac: 'A4:83:E7:FF:00:02', broadcastAddress: '10.0.16.255', subnetCidr: '10.0.16.0/24' }],
+        clock,
+        { directoryScope: 'official' },
+      ),
+    ).toBe(true);
+    expect(
+      handleB.upsertDevice(
+        'global:user-1',
+        'peer-reregistered',
+        [{ mac: 'A4:83:E7:FF:00:03', broadcastAddress: '10.0.16.255', subnetCidr: '10.0.16.0/24' }],
+        clock,
+        { directoryScope: 'official' },
+      ),
+    ).toBe(true);
+
+    // Handle A receives complete `'official'` omitting all three, but `renameSync` fails with EIO.
+    failRenameOnA = true;
+    const pruneRes = handleA.pruneUnregisteredDevices('global:user-1', new Set(['proxy-mac']), 'official', {
+      tagRegisteredMembers: true,
+    });
+    expect(pruneRes.persisted).toBe(false);
+    expect(pruneRes.removedIds.sort()).toEqual([
+      'peer-refresh-multi',
+      'peer-refresh-ts',
+      'peer-reregistered',
+    ]);
+
+    // Handle B performs:
+    // 1. In-place NIC update via `'relay:other'` on `peer-refresh-multi` (inherits `'official'`, keeps registrationId)
+    // 2. In-place >5-minute `updatedAt` refresh with identical NIC on `peer-refresh-ts` (keeps registrationId)
+    // 3. Delete + re-register on `peer-reregistered` (mints a brand-new registrationId)
+    clock += 360_000;
+    expect(
+      handleB.upsertDevice(
+        'global:user-1',
+        'peer-refresh-multi',
+        [{ mac: 'A4:83:E7:FF:00:11', broadcastAddress: '10.0.17.255', subnetCidr: '10.0.17.0/24' }],
+        clock,
+        { directoryScope: 'relay:other' },
+      ),
+    ).toBe(true);
+    expect(
+      handleB.upsertDevice(
+        'global:user-1',
+        'peer-refresh-ts',
+        [{ mac: 'A4:83:E7:FF:00:02', broadcastAddress: '10.0.16.255', subnetCidr: '10.0.16.0/24' }],
+        clock,
+      ),
+    ).toBe(true);
+    expect(handleB.removeDevice('global:user-1', 'peer-reregistered')).toEqual({ removed: true, persisted: true });
+    expect(
+      handleB.upsertDevice(
+        'global:user-1',
+        'peer-reregistered',
+        [{ mac: 'A4:83:E7:FF:00:03', broadcastAddress: '10.0.16.255', subnetCidr: '10.0.16.0/24' }],
+        clock,
+      ),
+    ).toBe(true);
+
+    // Handle A recovers & flushes -> independent reader MUST see:
+    // - `peer-refresh-multi`: ONLY `['relay:other']` with handle B's updated NIC (`'official'` stripped)
+    // - `peer-refresh-ts`: `null` (single-scope `'official'` pruned despite >5 min `updatedAt` refresh)
+    // - `peer-reregistered`: preserved intact (fresh registrationId from delete + re-register)
+    failRenameOnA = false;
+    expect(handleA.flushPendingChanges()).toEqual({ persisted: true });
+
+    const freshReader = createWolRegistryStore({ getUserDataDir: () => tempDir });
+    expect(freshReader.getDevice('global:user-1', 'peer-refresh-multi')).toMatchObject({
+      directoryScopes: ['relay:other'],
+      interfaces: [{ mac: 'A4:83:E7:FF:00:11', broadcastAddress: '10.0.17.255', subnetCidr: '10.0.17.0/24' }],
+    });
+    expect(freshReader.getDevice('global:user-1', 'peer-refresh-ts')).toBeNull();
+    expect(freshReader.getDevice('global:user-1', 'peer-reregistered')).toMatchObject({
+      interfaces: [{ mac: 'A4:83:E7:FF:00:03', broadcastAddress: '10.0.16.255', subnetCidr: '10.0.16.0/24' }],
+    });
+    expect(freshReader.getDevice('global:user-1', 'peer-reregistered')?.directoryScopes).toBeUndefined();
+  });
 });
