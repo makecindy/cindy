@@ -27,8 +27,49 @@ import {
   CINDY_BRIDGE_EXTENSION_SOURCE,
   CINDY_PI_BASH_DEFAULT_TIMEOUT_SECONDS,
   CINDY_PI_BASH_MAX_TIMEOUT_SECONDS,
+  piRequestOutputCeiling,
+  projectPiImagePayload,
+  projectPiRequestDiagnostics,
 } from '../cindy-bridge-source.js';
 import { formatPermissionDenial } from '../../shared/auto-review-decision.js';
+
+// A gateway may bill an image block as pixel tokens or flatten its base64 into text
+// (~1.4 base64 chars per token); #14042 needed both facts to tell the two apart after
+// the fact. These assert the bounded, content-free summary the request log now carries.
+describe('pi request diagnostics', () => {
+  it('summarizes image blocks in every wire shape without keeping payload bytes', () => {
+    const anthropic = [{ role: 'user', content: [
+      { type: 'text', text: 'look' },
+      { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'a'.repeat(1200) } },
+      { type: 'tool_result', content: [
+        { type: 'text', text: 'Read image file [image/png]' },
+        { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'b'.repeat(800) } },
+      ] },
+    ] }];
+    expect(projectPiImagePayload(anthropic)).toEqual({ imageCount: 2, imageBase64Chars: 2000 });
+    const chat = [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,' + 'c'.repeat(500) } }] }];
+    expect(projectPiImagePayload(chat)).toEqual({ imageCount: 1, imageBase64Chars: 500 });
+    const responses = [{ role: 'user', content: [{ type: 'input_image', image_url: 'data:image/jpeg;base64,' + 'd'.repeat(60) }] }];
+    expect(projectPiImagePayload(responses)).toEqual({ imageCount: 1, imageBase64Chars: 60 });
+    expect(projectPiImagePayload([{ role: 'user', content: 'plain text' }])).toEqual({ imageCount: 0, imageBase64Chars: 0 });
+  });
+
+  it('reports the output ceiling the request actually carries', () => {
+    expect(piRequestOutputCeiling({ max_tokens: 1 })).toBe(1);
+    expect(piRequestOutputCeiling({ max_completion_tokens: 65_536 })).toBe(65_536);
+    expect(piRequestOutputCeiling({ max_output_tokens: 8_192 })).toBe(8_192);
+    expect(piRequestOutputCeiling({ generation_config: { max_output_tokens: 4_096 } })).toBe(4_096);
+    expect(piRequestOutputCeiling({ messages: [] })).toBeNull();
+    expect(piRequestOutputCeiling({ max_tokens: 0 })).toBeNull();
+  });
+
+  it('whitelists the new counters and drops anything else', () => {
+    expect(projectPiRequestDiagnostics({
+      imageCount: 2, imageBase64Chars: 1_462_344, outputCeiling: 1, messageCount: 12, raw: 'discard',
+    })).toEqual({ imageCount: 2, imageBase64Chars: 1_462_344, outputCeiling: 1, messageCount: 12, wireEffort: null });
+    expect(projectPiRequestDiagnostics({ imageCount: -1, imageBase64Chars: 1.5 })).toEqual({ wireEffort: null });
+  });
+});
 
 it('strips Fast control paths from shell environments without mutating the runner environment', () => {
   const source = CINDY_BRIDGE_EXTENSION_SOURCE;
