@@ -28,6 +28,8 @@ import { canonicalSkillPath, snapshotDisabledSkillLaunch, currentDisabledSkillLa
  * 写「尚未支持」。跨设备控制仍走 device-link, 在目标设备本地启动 Pi。
  */
 
+import { detectSupportedImageMime } from '../shared/image-compressor.js';
+import { getDefaultImageResizer } from '../shared/image-resizer.js';
 import { LIBRARY_READ_ROOT, libraryNativeReadContext } from '../shared/library-native-read.js';
 import { completedPiResponsesMessage, type PiResponsesCompletion } from './responses-completion.js';
 import { piCacheRouteKey, type PiCacheCompatibility } from './cache-compatibility.js';
@@ -1711,7 +1713,7 @@ async function buildPiPrompt(message: UserMessage, opts?: { remote?: boolean }):
         // 未 accepted / 事务回滚, 用户看到可恢复错误。
         let data: Buffer;
         try {
-          data = await fs.readFile(block.path);
+          data = await fs.readFile(await getDefaultImageResizer().process(block.path));
         } catch (err) {
           throw new Error(
             `pi: failed to read image attachment ${block.path}: ${err instanceof Error ? err.message : String(err)}`);
@@ -1719,7 +1721,7 @@ async function buildPiPrompt(message: UserMessage, opts?: { remote?: boolean }):
         images.push({
           type: 'image',
           data: data.toString('base64'),
-          mimeType: guessImageMime(block.path, block.mimeType),
+          mimeType: detectSupportedImageMime(data) ?? guessImageMime(block.path, block.mimeType),
         });
         break;
       }
@@ -2386,27 +2388,25 @@ export class PiAgent extends BaseAgent {
     // 远端:baseUrl 用 host 注入的 upstream endpoint(remoteEndpoint,gateway key 同源),
     // 不用本地 loopback compat proxy(远端够不到)。订阅 OAuth 的 loopback 分流远端不可达,
     // 远端恒走 gateway-key(见 docs/research/pi-ssh-remote-feasibility.md §2)。
-    const endpoint = opts.remote ? this.deps.runtimeConfig.remoteEndpoint : this.deps.runtimeConfig.endpoint;
-    if (!endpoint) {
-      // 远端缺 remoteEndpoint(host 未装配/网关凭据未就绪):
-      // - 有 BYOM native provider → 不 throw(BYOM 用自己的 baseUrl + env key 可跑);
-      //   cindy gateway 块写 127.0.0.1:0(无调用方选它, 纯摆设, 与本地缺 endpoint 同款)。
-      // - 纯 gateway(无 BYOM)→ fail-fast,不静默写 127.0.0.1:0 让会话「看似启动、
-      //   首回合网络错误」(对齐 CC 的 [REMOTE_GATEWAY_ENDPOINT_UNAVAILABLE] guard)。
-      // 轮 42 P1(codex-connector):BYOM-only 用户不该被 XD gateway 凭据挡住。
-      if (opts.remote && nativeProviders.length === 0) {
-        throw new Error(
-          '[REMOTE_GATEWAY_ENDPOINT_UNAVAILABLE] Remote Pi sessions need the XD gateway endpoint issued after sign-in (runtimeConfig.remoteEndpoint is empty)',
-        );
-      }
-      this.deps.logger.warn('pi: runtimeConfig.endpoint missing — models.json will have no usable provider');
+    const endpoint = opts.remote
+      ? this.deps.runtimeConfig.remoteEndpoint?.trim()
+      : this.deps.runtimeConfig.endpoint;
+    const remoteGatewayUnavailable = opts.remote && !endpoint;
+    if (remoteGatewayUnavailable && nativeProviders.length === 0) {
+      throw new Error(
+        '[REMOTE_GATEWAY_ENDPOINT_UNAVAILABLE] Remote Pi sessions need the XD gateway endpoint issued after sign-in (runtimeConfig.remoteEndpoint is empty)',
+      );
     }
-    const gatewayModels = opts.omitGatewayModels
+    if (!opts.remote && !endpoint) {
+      this.deps.logger.warn('pi: runtimeConfig.endpoint missing');
+    }
+    const omitGatewayModels = opts.omitGatewayModels || remoteGatewayUnavailable;
+    const gatewayModels = omitGatewayModels
       ? []
       : this.deps.resolvePiRuntimeModels?.() ?? this.capabilities.availableModels;
     const publicModels = opts.allowedModelIds ? gatewayModels.filter(model => opts.allowedModelIds!.includes(model.id)) : gatewayModels;
     const runtimeModels =
-      !opts.omitGatewayModels && retainedRuntimeModel && (!opts.allowedModelIds || opts.allowedModelIds.includes(retainedRuntimeModel.id)) && !publicModels.some((m) => m.id === retainedRuntimeModel.id)
+      !omitGatewayModels && retainedRuntimeModel && (!opts.allowedModelIds || opts.allowedModelIds.includes(retainedRuntimeModel.id)) && !publicModels.some((m) => m.id === retainedRuntimeModel.id)
         ? [...publicModels, retainedRuntimeModel]
         : publicModels;
     const gatewayImageInputByModel = new Map<string, boolean>();
@@ -2479,6 +2479,7 @@ export class PiAgent extends BaseAgent {
       const supportsImageInput = m.supportsImageInput !== false;
       gatewayImageInputByModel.set(m.id, supportsImageInput);
       const thinkingLevelMap = gatewayThinkingLevelMap(m.efforts, resolvedSpec?.thinkingLevelMap);
+      const maxTokens = m.maxOutputTokens && m.maxOutputTokens > 0 ? m.maxOutputTokens : piMaxTokensFallback(m.contextWindow);
       return [{
         id: m.id,
         name: m.displayName,
@@ -2504,7 +2505,9 @@ export class PiAgent extends BaseAgent {
         // Keep request capacity at least as large as the catalog default. A
         // smaller working budget is expressed by native compaction settings.
         contextWindow: Math.max(m.contextWindow, this.deps.resolveModelContextLimit?.(gatewayProviderId ?? 'xd', m.id) ?? 0),
-        maxTokens: m.maxOutputTokens && m.maxOutputTokens > 0 ? m.maxOutputTokens : piMaxTokensFallback(m.contextWindow),
+        // The XD MiniMax M4 Messages route rejects larger requests even when discovery advertises more.
+        maxTokens: m.id === 'minimax/minimax-m4' && api === 'anthropic-messages'
+          ? Math.min(maxTokens, 262_144) : maxTokens,
         // 计费单位与目录一致($/1M tokens);pi 按此自行计价,usage 事件的 cost 才有真值。
         cost: {
           input: m.cost?.input ?? 0,
@@ -2514,8 +2517,9 @@ export class PiAgent extends BaseAgent {
         },
       }];
     });
-    const providers: Record<string, unknown> = {
-      [PI_PROVIDER_ID]: {
+    const providers: Record<string, unknown> = {};
+    if (!remoteGatewayUnavailable) {
+      providers[PI_PROVIDER_ID] = {
         name: 'Cindy AI',
         baseUrl: endpoint ?? 'http://127.0.0.1:0',
         // Structural provider default for Pi's models.json schema only. Every selectable Cindy
@@ -2533,8 +2537,8 @@ export class PiAgent extends BaseAgent {
               },
             }),
         models,
-      },
-    };
+      };
+    }
     for (const np of nativeProviders) {
       if (np.id === PI_PROVIDER_ID) {
         this.deps.logger.warn('pi: native provider id collides with gateway provider "cindy" — skipped', { id: np.id });

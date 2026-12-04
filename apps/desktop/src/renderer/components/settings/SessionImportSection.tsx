@@ -656,8 +656,9 @@ function HiddenMenu({
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <button
+          data-settings-search-action="Open the hidden task counts and filters for this session import scan"
           type="button"
-          className="inline-flex h-7 items-center gap-1.5 rounded-full px-2 text-12 text-[var(--text-tertiary)] select-none hover:bg-[var(--settings-menu-bg-hover)] hover:text-[var(--text-secondary)]"
+          className="inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-full px-2 text-12 text-[var(--text-tertiary)] select-none hover:bg-[var(--settings-menu-bg-hover)] hover:text-[var(--text-secondary)] [&_svg]:shrink-0"
         >
           <EyeOff size={14} aria-hidden />
           <span className="tabular-nums">{t('settings.sessionImport.hiddenCount', { count: total })}</span>

@@ -392,7 +392,8 @@ export interface ProviderHandlerDeps {
   /** 测试连接（生产 = testProviderConnection；单测注入 stub 不联网）。 */
   testConnection(input: ProviderTestInput, signal?: AbortSignal): Promise<ProviderTestResult>;
   /** 账户余额查询（生产 = readProviderAccountUsage；单测注入 stub 不联网）。 */
-  accountUsage(input: ProviderAccountUsageRequest): Promise<ProviderAccountUsageResult>;
+  bailianQuotaConnection?(providerId: string, action: 'connect' | 'disconnect'): Promise<ProviderAccountUsageResult>;
+  accountUsage(input: ProviderAccountUsageRequest, allowLocalBailian?: boolean): Promise<ProviderAccountUsageResult>;
   /** 获取模型列表（生产 = fetchProviderModels；单测注入 stub 不联网）。 */
   fetchModels(spec: ProviderModelsFetchSpec): Promise<ProviderModelsFetchResult>;
   /** Main's native file picker; no renderer-supplied paths or file contents. */
@@ -550,6 +551,7 @@ export interface ProviderHandlerDeps {
    * 可选 —— 未注入(单测最小桩)时对应 handler 报 INTERNAL 而不是静默成功。
    */
   readCodexContextWindowInfo?(target: ModelPriceOverrideTarget, sessionId?: string): Promise<CodexContextWindowInfo | null>;
+  readModelContextLimits?(): Record<string, number>;
   readModelContextLimit?(target: ModelPriceOverrideTarget): ModelContextLimitView;
   readModelImageInputOverride?(target: ModelPriceOverrideTarget): boolean | null;
   writeModelImageInputOverride?(targets: readonly ModelPriceOverrideTarget[], value: boolean | null): Promise<void>;
@@ -3144,12 +3146,22 @@ export function registerProviderHandlers(
     async () => ({ presets: deps.listPresets(), modelRegistry: deps.getModelCatalog().modelRegistry }),
   );
 
+  if (deps.bailianQuotaConnection) registry.handle(MAKER_INVOKE.PROVIDER_BAILIAN_QUOTA_CONNECTION, async (event, input: unknown) => {
+    if (deps.isTrustedSender?.(event) !== true) throwIpcError('PERMISSION_DENIED', 'local renderer required');
+    assertTrustedProviderMutationSender(event);
+    const data = input as { providerId?: unknown; action?: unknown } | null;
+    if (typeof data?.providerId !== 'string' || !data.providerId || data.providerId.length > 256 || (data.action !== 'connect' && data.action !== 'disconnect')) {
+      throwIpcError('INVALID_PARAMS', 'invalid Bailian quota connection input');
+    }
+    return deps.bailianQuotaConnection!(data.providerId, data.action);
+  });
+
   // 账户余额查询：查询型结构化返回（同 test-connection 例外条款）；仅网络/上游失败在结果 error 里，不抛。
   registry.handle(MAKER_INVOKE.PROVIDER_ACCOUNT_USAGE, async (event, input: unknown) => {
     assertTrustedProviderMutationSender(event);
     const parsed = parseAccountUsageInput(input);
     if (!parsed) throwIpcError('INVALID_PARAMS', 'invalid account-usage input');
-    return deps.accountUsage(parsed);
+    return deps.accountUsage(parsed, deps.isTrustedSender?.(event) === true);
   });
 
   // 测试连接：查询型结构化返回（规则 13 例外条款——renderer 需要 code 渲染分类文案）。
@@ -3633,7 +3645,8 @@ export function registerProviderHandlers(
       }
     },
   );
-  return { list: modelSettingsList, presentation: modelSettingsPresentation, order: modelSettingsOrder, visibility: modelSettingsVisibility, getPrice: modelSettingsGetPrice, setPrice: modelSettingsSetPrice, resetPrice: modelSettingsResetPrice, getImageInput: modelSettingsGetImageInput, setImageInput: modelSettingsSetImageInput, getContext: modelSettingsGetContext, setCompaction: modelSettingsSetCompaction, setContext: modelSettingsSetContext, resetContext: modelSettingsResetContext, rediscover: modelSettingsRediscover,
+  return { readContextLimits: deps.readModelContextLimits ?? (() => ({})), list: modelSettingsList, presentation: modelSettingsPresentation, order: modelSettingsOrder, visibility: modelSettingsVisibility, getPrice: modelSettingsGetPrice, setPrice: modelSettingsSetPrice, resetPrice: modelSettingsResetPrice, getImageInput: modelSettingsGetImageInput, setImageInput: modelSettingsSetImageInput, getContext: modelSettingsGetContext, setCompaction: modelSettingsSetCompaction, setContext: modelSettingsSetContext, resetContext: modelSettingsResetContext, rediscover: modelSettingsRediscover,
+    broadcastChanged: () => deps.broadcastChanged(),
     owner: () => { const owner = captureProviderOwnerSession(); return { dataOwnerId: owner?.dataOwnerId ?? null, ownerGeneration: owner?.generation ?? 0 }; },
     connections: {
       presets: () => deps.listPresets(),

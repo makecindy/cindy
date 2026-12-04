@@ -436,8 +436,33 @@ describe('plugin harness registry', () => {
     ]);
     expect(registry.list()).toEqual([{
       key: 'dsh-plugin:dsh', ghostId: 'dsh-plugin', harnessId: 'dsh', name: 'DeepSeek Harness',
+      publicUsageSource: 'plugin:other',
       description: 'Local agent', protocol: 'acp', availability: { state: 'unknown' },
     }]);
+  });
+
+  it('uses a confirmed root public marketplace identity for usage and folds other installs', () => {
+    const { registry } = setup([
+      ghost({
+        namespace: null, namespaceState: 'confirmed', instanceKey: '_root__cindy-antigravity-acp',
+        publishingSource: { kind: 'public-market', pluginId: 'cindy-antigravity-acp' },
+      }, [harness], 'cindy-antigravity-acp'),
+      ghost({
+        namespace: 'local', namespaceState: 'confirmed', instanceKey: 'local__dev-plugin',
+        installationSource: { kind: 'local' },
+      }, [harness], 'dev-plugin'),
+      ghost({
+        namespace: 'private-org', namespaceState: 'confirmed', instanceKey: 'private-org__internal-plugin',
+        installationSource: { kind: 'organization', namespace: 'private-org' },
+      }, [harness], 'internal-plugin'),
+      ghost({
+        namespace: null, namespaceState: 'unconfirmed',
+        publishingSource: { kind: 'public-market', pluginId: 'unverified' },
+      }, [harness], 'unverified'),
+    ]);
+    expect(registry.list().map(engine => engine.publicUsageSource)).toEqual([
+      'plugin:cindy-antigravity-acp', 'plugin:other', 'plugin:other', 'plugin:other',
+    ]);
   });
 
   it('localizes names and reports published availability', () => {
@@ -577,5 +602,32 @@ describe('plugin harness registry', () => {
     expect(r.registry.list()).toMatchObject([{ key: 'dsh-plugin:dsh' }]);
     expect(listener).toHaveBeenCalledTimes(1);
     expect(scan).toHaveBeenCalledTimes(2);
+  });
+
+  // 宿主模型路由（protocol-compatibility/plugin-harnesses.md）：仅在插件显式声明对应协议时才允许注入
+  // hostModelProxy，且不可用引擎不保留 hostModelRouting。
+  it('projects hostModelRouting and refuses hostModelProxy when protocol is unsupported', async () => {
+    const proxy = {
+      url: 'http://127.0.0.1:41234',
+      token: 'tok-123',
+      protocol: 'openai-responses' as const,
+      modelId: 'grok-4.6',
+    };
+    const r = setup([ghost()], { harnesses: [{ id: 'dsh', available: true }] });
+    expect(r.registry.list()[0]).not.toHaveProperty('hostModelRouting');
+    await expect(r.registry.spawn('dsh-plugin:dsh', { hostModelProxy: proxy }))
+      .rejects.toThrow('host model routing for protocol');
+
+    r.publish({ harnesses: [{ id: 'dsh', available: true, hostModelRouting: { protocols: ['openai-responses'] } }] });
+    r.registry.reconcile();
+    expect(r.registry.list()[0]).toMatchObject({ hostModelRouting: { protocols: ['openai-responses'] } });
+    await expect(r.registry.spawn('dsh-plugin:dsh', { hostModelProxy: { ...proxy, protocol: 'anthropic-messages' } }))
+      .rejects.toThrow('host model routing for protocol');
+    await expect(r.registry.spawn('dsh-plugin:dsh', { hostModelProxy: proxy })).resolves.toBe(r.process);
+    expect(r.deps.spawn).toHaveBeenLastCalledWith('dsh-plugin', 'dsh', { hostModelProxy: proxy });
+
+    r.publish({ harnesses: [{ id: 'dsh', available: false, hostModelRouting: { protocols: ['openai-responses'] } }] });
+    r.registry.reconcile();
+    expect(r.registry.list()[0]).not.toHaveProperty('hostModelRouting');
   });
 });

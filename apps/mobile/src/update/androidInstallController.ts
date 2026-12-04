@@ -1,5 +1,10 @@
 /** One installer shared by startup, Settings and the forced-update gate. No React/native imports. */
-export interface AndroidInstallTarget { installUrl: string; version: string; releaseNotes?: string }
+export interface AndroidInstallTarget {
+  installUrl: string;
+  version: string;
+  releaseNotes?: string;
+  noticeVersion?: string;
+}
 /** offer: an update was discovered and waits for the user's go-ahead (permission already granted). */
 export type AndroidInstallPhase = 'idle' | 'offer' | 'permission-required' | 'permission' | 'permission-denied' | 'downloading' | 'installing' | 'ready' | 'error';
 export interface AndroidInstallStartOptions {

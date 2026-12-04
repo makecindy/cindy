@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, symlinkSync, rmSync, realpathSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, symlinkSync, rmSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
@@ -884,7 +884,8 @@ describe('remote SSH mutation runtime semantics', () => {
  * the HostKeyAlias, the block written with strict checking, a deleted host reported missing instead of re-added, an
  * alias that is someone else's left alone, connection fields of a device host refused in Settings, the
  * 「来自我的设备」 label on LIST, 「主机指纹已核对」 (hostKeyPinned) only for a key that really is pinned, and the removal
- * reaching the controller. Unit tier.
+ * reaching the controller. Also: the same device's host another Cindy profile on this computer keeps is not taken over
+ * on a first write, decided on the file as read at write time (device-link-ssh-access.md, 2026-12-04). Unit tier.
  */
 describe('hosts for the person\'s own devices', () => {
   const spec = (overrides: Partial<PinnedDeviceHostSpec> = {}): PinnedDeviceHostSpec => ({
@@ -942,6 +943,40 @@ describe('hosts for the person\'s own devices', () => {
     expect(mocks.addManagedHostWithInclude).not.toHaveBeenCalled();
     expect(mocks.updateManagedHostFields).not.toHaveBeenCalled();
     expect(await getRemoteSshHostKeyStore().get('cindy-device-abc123')).toBe('SHA256:pinned-second');
+  });
+
+  // The official app and a development build share ~/.ssh/cindy.conf. A first write over the same device's host whose
+  // key is another profile's pointed that profile's alias at this profile's key, broken once this profile was removed.
+  it('on a first write, leaves the same device\'s host another profile keeps with its key still here, and takes one whose key is gone', async () => {
+    const otherProfile = mkdtempSync(join(tmpdir(), 'cindy-other-profile-'));
+    try {
+      const otherKey = join(otherProfile, 'id_ed25519');
+      writeFileSync(otherKey, 'another profile\'s key');
+      const theirs = spec({ identityFile: otherKey });
+      mocks.readSshConfigDetailed.mockResolvedValueOnce(successfulRead([onDisk(theirs)]));
+      await expect(upsertPinnedDeviceHost(spec(), { expectPresent: false })).resolves.toBe('alias-taken');
+      expect(mocks.updateManagedHostFields).not.toHaveBeenCalled();
+
+      // This profile's own recorded host is still brought up to date.
+      mocks.readSshConfigDetailed
+        .mockResolvedValueOnce(successfulRead([onDisk(theirs)]))
+        .mockResolvedValueOnce(successfulRead([onDisk(spec())]));
+      await expect(upsertPinnedDeviceHost(spec(), { expectPresent: true })).resolves.toBe('updated');
+      mocks.updateManagedHostFields.mockClear();
+
+      // That profile was removed: its host is taken over with this profile's key.
+      rmSync(otherKey);
+      mocks.readSshConfigDetailed
+        .mockResolvedValueOnce(successfulRead([onDisk(theirs)]))
+        .mockResolvedValueOnce(successfulRead([onDisk(spec())]));
+      await expect(upsertPinnedDeviceHost(spec(), { expectPresent: false })).resolves.toBe('updated');
+      expect(mocks.updateManagedHostFields).toHaveBeenCalledWith(
+        expect.objectContaining({ identityFile: spec().identityFile, hostKeyAlias: 'cindy-device-abc123' }),
+        expect.any(String), 'a'.repeat(64),
+      );
+    } finally {
+      rmSync(otherProfile, { recursive: true, force: true });
+    }
   });
 
   // 「主机指纹已核对」 follows the pin itself, not the device-host flag: a device host whose key is missing from the store,

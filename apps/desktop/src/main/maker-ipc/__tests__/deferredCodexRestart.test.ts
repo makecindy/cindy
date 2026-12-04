@@ -379,11 +379,11 @@ describe('DeferredCodexRestartService', () => {
   it('flushBeforeLocalCodexSessionStart: 空闲时先兑现再返回, 无 pending 时是 no-op', async () => {
     const restart = vi.fn(async () => {});
     const { service } = createService({ restart });
-    await service.flushBeforeLocalCodexSessionStart();
+    expect(await service.flushBeforeLocalCodexSessionStart()).toBe(false);
     expect(restart).not.toHaveBeenCalled();
 
     service.schedule('memory-change');
-    await service.flushBeforeLocalCodexSessionStart();
+    expect(await service.flushBeforeLocalCodexSessionStart()).toBe(true);
     expect(restart).toHaveBeenCalledTimes(1);
     expect(service.isPending()).toBe(false);
   });

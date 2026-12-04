@@ -12,6 +12,7 @@ vi.mock('../gitExec', () => ({
 }));
 
 import {
+  buildMultiboxGitEnv,
   invalidateMultiboxProbeCache,
   parseMultiboxAddResult,
   parseMultiboxConfig,
@@ -206,5 +207,29 @@ describe('multibox config parsing & zero-regression routing', () => {
       warnings: ['cache stale'],
     });
     expect(parseMultiboxAddResult('not json')).toBeNull();
+  });
+
+  it('builds GIT_CONFIG env that disables core.fsmonitor without clobbering existing entries', () => {
+    expect(buildMultiboxGitEnv({})).toEqual({
+      GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_KEY_0: 'core.fsmonitor',
+      GIT_CONFIG_VALUE_0: 'false',
+    });
+    expect(
+      buildMultiboxGitEnv({
+        GIT_CONFIG_COUNT: '2',
+        GIT_CONFIG_KEY_0: 'http.sslVerify',
+        GIT_CONFIG_VALUE_0: 'true',
+      }),
+    ).toEqual({
+      GIT_CONFIG_COUNT: '3',
+      GIT_CONFIG_KEY_2: 'core.fsmonitor',
+      GIT_CONFIG_VALUE_2: 'false',
+    });
+    expect(buildMultiboxGitEnv({ GIT_CONFIG_COUNT: 'invalid' })).toEqual({
+      GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_KEY_0: 'core.fsmonitor',
+      GIT_CONFIG_VALUE_0: 'false',
+    });
   });
 });

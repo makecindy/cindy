@@ -1,3 +1,4 @@
+import fc from 'fast-check';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createAsyncQueue } from '../shared/async-queue.js';
@@ -2639,3 +2640,127 @@ describe('claude proxied response usage segments', () => {
     });
   });
 });
+
+/**
+ * 测试价值(properties from fix history)
+ * - 生产入口与可观察结果:translateSdkMessage 处理任意交错的主线程 / 子代理请求流后,done 事件里的
+ *   usageSegments——它决定每次请求的计费与用量记录,重复计入或漏记都会直接错账。
+ * - Bug 依据:e627ad3d99a(代理网关把一次响应拆成多个 message_start/message_delta 循环时重复记账)、
+ *   0e04903796a(某个子流的 tool_result 清掉了另一条并发流的拆段记录,把它的响应再拆开)、
+ *   6e64d756c1e(API 重试复用占位 message.id 时失败尝试被并进重试的那一段)。
+ * - 现有覆盖缺口:上方 describe 各自只回放一条固定事件序列;这里随机生成请求数、拆段数、占位 id 复用、
+ *   请求边界(tool_result / api_retry)与多条流的交错顺序,对照「每次请求恰好一段、用量逐项相等」的参考模型。
+ * - 最小失败输入:见性质注释(在修复前版本上实测得到的收缩反例)。
+ * - tier:unit(纯内存翻译,无真实时钟依赖)。实测耗时:本性质 200 次约 0.1s,整个文件单独运行约 2s。
+ */
+describe('claude usage segments properties from fix history', () => {
+  const PARENTS = ['__main__', 'agent-a', 'agent-b'] as const;
+  type Parent = typeof PARENTS[number];
+  interface RequestSpec {
+    input: number;
+    cacheRead: number;
+    output: number;
+    cycles: number;
+    boundary: 'tool_result' | 'api_retry' | 'none';
+  }
+
+  const requestArb = fc.record({
+    input: fc.integer({ min: 1, max: 5_000 }),
+    cacheRead: fc.integer({ min: 0, max: 60_000 }),
+    output: fc.integer({ min: 1, max: 500 }),
+    cycles: fc.integer({ min: 1, max: 3 }),
+    boundary: fc.constantFrom<'tool_result' | 'api_retry' | 'none'>('tool_result', 'api_retry', 'none'),
+  });
+
+  function parentFields(parent: Parent) {
+    return parent === '__main__' ? {} : { parent_tool_use_id: parent };
+  }
+
+  /**
+   * One parent's event list: every request split into `cycles` provider cycles sharing one message id.
+   * A placeholder gateway reuses one id for every request of the stream; otherwise ids are distinct.
+   */
+  function streamFor(parent: Parent, requests: readonly RequestSpec[], placeholderGateway: boolean): Array<Record<string, unknown>> {
+    const events: Array<Record<string, unknown>> = [];
+    requests.forEach((request, index) => {
+      const id = placeholderGateway ? 'placeholder-id' : `msg-${parent}-${index}`;
+      if (index > 0) {
+        const sameId = placeholderGateway;
+        // A reused id needs a real request boundary; retries are only reported for the main thread.
+        const boundary = request.boundary === 'api_retry' && parent !== '__main__' ? 'tool_result'
+          : request.boundary === 'none' && sameId ? 'tool_result' : request.boundary;
+        if (boundary === 'tool_result') {
+          events.push({
+            type: 'user', ...parentFields(parent),
+            message: { content: [{ type: 'tool_result', tool_use_id: `tool-${parent}-${index}`, content: 'ok' }] },
+          });
+        } else if (boundary === 'api_retry') {
+          events.push({ type: 'system', subtype: 'api_retry', attempt: 1, max_retries: 3, retry_delay_ms: 1000, error_status: 529, error: 'overloaded_error' });
+        }
+      }
+      for (let cycle = 0; cycle < request.cycles; cycle++) {
+        const last = cycle === request.cycles - 1;
+        const usage = {
+          input_tokens: request.input,
+          cache_read_input_tokens: request.cacheRead,
+          ...(last ? { output_tokens: request.output } : {}),
+        };
+        events.push({ type: 'stream_event', ...parentFields(parent), event: { type: 'message_start', message: { id, model: 'deepseek-flash-latest', usage } } });
+        events.push({ type: 'stream_event', ...parentFields(parent), event: { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage } });
+        events.push({ type: 'stream_event', ...parentFields(parent), event: { type: 'message_stop' } });
+      }
+    });
+    return events;
+  }
+
+  async function segmentsOf(events: Array<Record<string, unknown>>) {
+    const ctx = createTranslatorCtx();
+    const queue = createAsyncQueue<AgentEvent>();
+    for (const event of events) translateSdkMessage(event as never, queue, ctx);
+    queue.end();
+    const out: AgentEvent[] = [];
+    for await (const event of queue) out.push(event);
+    const done = out.find((event) => event.type === 'done')?.data as { usageSegments?: Array<Record<string, unknown>> } | undefined;
+    return done?.usageSegments ?? [];
+  }
+
+  // 每次请求恰好一个 usage 段,输入 / 输出 / 缓存读与该请求逐项相等——无论拆成几个循环、是否复用占位 id、
+  // 以哪种边界分隔、各条流怎样交错。修复前收缩反例(整包快照回放):e627ad3d99a^ 上 agent-a 一个请求拆成
+  // 2 个循环即记成 [1,0,0]、[1,1,0] 两段;0e04903796a^ 上并发流的 tool_result 清掉了别的流的拆段记录,同样拆成
+  // 两段;6e64d756c1e^ 上主线程 api_retry 前后两次复用占位 id 的请求被并成一段。
+  it('every request is exactly one usage segment, whatever the split, ids, boundaries and interleaving', async () => {
+    await fc.assert(fc.asyncProperty(
+      fc.record({
+        __main__: fc.array(requestArb, { minLength: 0, maxLength: 4 }),
+        'agent-a': fc.array(requestArb, { minLength: 0, maxLength: 3 }),
+        'agent-b': fc.array(requestArb, { minLength: 0, maxLength: 3 }),
+      }),
+      fc.array(fc.constantFrom<Parent>(...PARENTS), { minLength: 120, maxLength: 120 }),
+      fc.record({ __main__: fc.boolean(), 'agent-a': fc.boolean(), 'agent-b': fc.boolean() }),
+      async (plan, schedule, placeholder) => {
+        const streams = new Map(PARENTS.map((parent) => [parent, streamFor(parent, plan[parent], placeholder[parent])]));
+        const merged: Array<Record<string, unknown>> = [];
+        let step = 0;
+        while ([...streams.values()].some((events) => events.length > 0)) {
+          let parent = schedule[step++ % schedule.length]!;
+          if (streams.get(parent)!.length === 0) parent = PARENTS.find((candidate) => streams.get(candidate)!.length > 0)!;
+          merged.push(streams.get(parent)!.shift()!);
+        }
+        const all = PARENTS.flatMap((parent) => plan[parent]);
+        const total = (key: 'input' | 'cacheRead' | 'output') => all.reduce((sum, request) => sum + request[key], 0);
+        merged.push({
+          type: 'result', stop_reason: 'end_turn', total_cost_usd: 0, result: 'ok',
+          usage: { input_tokens: total('input'), cache_read_input_tokens: total('cacheRead'), cache_creation_input_tokens: 0, output_tokens: total('output') },
+          modelUsage: { 'deepseek-flash-latest': { inputTokens: total('input'), outputTokens: total('output'), cacheReadInputTokens: total('cacheRead'), cacheCreationInputTokens: 0, costUSD: 0 } },
+        });
+        const segments = await segmentsOf(merged);
+        for (const parent of PARENTS) {
+          const mine = segments.filter((segment) => String(segment.id).endsWith(`:${parent}`));
+          expect(mine.map((segment) => [segment.inputTokens, segment.outputTokens ?? 0, segment.cacheReadTokens ?? 0]))
+            .toEqual(plan[parent].map((request) => [request.input, request.output, request.cacheRead]));
+        }
+      },
+    ), { seed: 0x30c01, numRuns: 200 });
+  });
+});
+
