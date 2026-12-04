@@ -554,6 +554,28 @@ describe("rich plugin card hints", () => {
     expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ actionId: 'prset:rename' }));
   });
 
+  // #14888, unit: the first merged projection alone must not erase a reply
+  // that arrived before the card loaded. An observed open-to-merged change can.
+  it.each([false, true])('shows the right archive hint after a reply (saw open PR=%s)', async (sawOpen) => {
+    const { taskAutoArchive } = await import('../plugins/taskAutoArchive');
+    const sessionId = `archive-merge-evidence-${sawOpen}`;
+    const disable = taskAutoArchive.enable(sessionId);
+    const container = document.createElement('div'), root = createRoot(container);
+    unmount = () => { act(() => root.unmount()); taskAutoArchive.setArmed(sessionId, 'c', false); disable(); };
+    const render = (status: 'open' | 'merged') => act(async () => root.render(createElement(PluginCardActions, {
+      deviceId: 'device', sessionId, callId: 'c', data: {
+        pluginId: 'cindy-github', revision: status, items: [],
+        prStatus: [{ key: 'o/r#9', fallback: [], status: { ok: true, status } }],
+        ...(status === 'merged' ? { taskArchive: { auto: true } } : {}),
+      },
+    })));
+    if (sawOpen) await render('open');
+    taskAutoArchive.noteUserMessage(sessionId, null);
+    taskAutoArchive.noteUserMessage(sessionId, 'reply');
+    await render('merged');
+    expect(container.textContent).toContain(sawOpen ? 'plugins.taskArchive.pending' : 'plugins.taskArchive.cancelled');
+  });
+
   it('draws a PR link with its own status, never another PR\'s', async () => {
     h.invoke.mockImplementation(async () => ({ result: { confirms: [] } }));
     const container = document.createElement('div'), root = createRoot(container);

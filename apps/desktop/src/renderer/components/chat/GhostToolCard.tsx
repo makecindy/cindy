@@ -466,11 +466,23 @@ function GhostCardCanvas({
   // 同一任务里可能有好几张卡:只在这张卡变成(或不再是)可自动归档时改登记,卸载不撤销
   // (离开任务会卸载卡片,那正是要归档的时候)。
   const taskAutoArchiveRef = useRef(false);
+  const unmergedArchivePr = useRef<string | null>(null);
   useEffect(() => {
     const was = taskAutoArchiveRef.current;
     taskAutoArchiveRef.current = taskAutoArchive;
-    if (sessionId && taskAutoArchive !== was) setGhostCardTaskAutoArchiveArmed(sessionId, callId, taskAutoArchive);
-  }, [sessionId, callId, taskAutoArchive]);
+    if (!sessionId || !prSlotKey) {
+      unmergedArchivePr.current = null;
+      if (sessionId && was) setGhostCardTaskAutoArchiveArmed(sessionId, callId, false);
+      return;
+    }
+    const key = JSON.stringify([sessionId, callId, prSlotKey]);
+    const pr = prStatuses.get(qualifiedCardPrKey(prSlotKey)!) ?? prStatuses.get(prSlotKey);
+    if (pr?.ok && (pr.status === 'open' || pr.status === 'draft')) unmergedArchivePr.current = key;
+    if (taskAutoArchive === was) return;
+    const observedMerge = taskAutoArchive && pr?.ok && pr.status === 'merged' && unmergedArchivePr.current === key;
+    if (taskAutoArchive) unmergedArchivePr.current = null;
+    setGhostCardTaskAutoArchiveArmed(sessionId, callId, taskAutoArchive, observedMerge === true);
+  }, [sessionId, callId, taskAutoArchive, prSlotKey, prStatuses]);
   useEffect(() => {
     if (!sessionId) return;
     const sync = (id: string) => {

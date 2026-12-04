@@ -205,7 +205,7 @@ describe('auto-archive when leaving the phone task page', () => {
   });
 
   // #14888, unit: a card that becomes pending after a pre-merge reply starts a new baseline.
-  it('archives when a card becomes pending after a human reply', async () => {
+  it.each([true, false])('only releases a pre-card reply when the card observed a merge (%s)', async (observedMerge) => {
     h.sessions = [session];
     patches.length = 0;
     h.hostAuto = 'waiting';
@@ -217,10 +217,10 @@ describe('auto-archive when leaving the phone task page', () => {
     await render('history');
     await render('pre-merge-reply');
     h.hostAuto = true;
-    taskAutoArchive.setArmed('s', 'card', true);
+    taskAutoArchive.setArmed('s', 'card', true, observedMerge);
     await act(async () => root.unmount());
     await settle();
-    expect(patches.map(({ patch }) => patch.status)).toEqual(['archived']);
+    expect(patches.map(({ patch }) => patch.status)).toEqual(observedMerge ? ['archived'] : []);
   });
 
   // #14888, unit: an already waiting visit survives a lost read but never forgets the

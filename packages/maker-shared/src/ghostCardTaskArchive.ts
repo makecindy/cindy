@@ -58,7 +58,7 @@ export interface GhostCardTaskAutoArchive {
   /** 登记任务视图。注销最后一个视图时，返回本次是否在没有卡片判据时继续发过消息。 */
   enable(sessionId: string): () => boolean;
   /** 一张卡片是否(不再)符合自动归档:宿主查到已合并、插件标了 -auto。 */
-  setArmed(sessionId: string, cardId: string, on: boolean): void;
+  setArmed(sessionId: string, cardId: string, on: boolean, observedMerge?: boolean): void;
   /** 当前符合条件的卡片(手机离开时据此重新核对宿主的最新判断)。 */
   armedCards(sessionId: string): string[];
   /** 展示沿用现有取消记录；不新增持久状态，也不改变离开任务时的归档判据。 */
@@ -102,7 +102,7 @@ export function createGhostCardTaskAutoArchive(): GhostCardTaskAutoArchive {
   };
   const getState = (sessionId: string): GhostCardTaskAutoArchiveState => {
     if (!enabledViews.has(sessionId) || !armed.has(sessionId)) return 'inactive';
-    return cancelled.has(sessionId) ? 'cancelled' : 'pending';
+    return cancelled.has(sessionId) || enabledViews.get(sessionId)?.continuedWithoutCard ? 'cancelled' : 'pending';
   };
   const isPending = (sessionId: string) => getState(sessionId) === 'pending';
   const cancel = (sessionId: string): void => {
@@ -138,12 +138,12 @@ export function createGhostCardTaskAutoArchive(): GhostCardTaskAutoArchive {
         return view.continuedWithoutCard;
       };
     },
-    setArmed(sessionId, cardId, on) {
+    setArmed(sessionId, cardId, on, observedMerge) {
       const entry = armed.get(sessionId);
       if (on) {
         if (!entry) {
           const view = enabledViews.get(sessionId);
-          if (view) view.continuedWithoutCard = false;
+          if (view && observedMerge) view.continuedWithoutCard = false;
           armed.set(sessionId, { cards: new Set([cardId]), baseline: lastUserMessage.get(sessionId) });
           changed(sessionId);
         } else entry.cards.add(cardId);

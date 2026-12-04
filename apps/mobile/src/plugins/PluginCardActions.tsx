@@ -383,11 +383,21 @@ function CardControls({
   // undefined: nothing reported yet. Every mount reports once, even `false`, so a cancellation kept from an earlier visit
   // is forgotten when the host no longer allows auto-archive.
   const armedRef = useRef<boolean | undefined>(undefined);
+  const unmergedArchivePr = useRef<{ card: string; keys: Set<string> } | null>(null);
   useEffect(() => {
+    const card = JSON.stringify([sessionId, callId]);
+    if (unmergedArchivePr.current?.card !== card) unmergedArchivePr.current = { card, keys: new Set() };
+    const { keys } = unmergedArchivePr.current;
+    for (const { key, status } of prStatus) {
+      if (status?.status === "open" || status?.status === "draft") keys.add(key);
+      else if (status?.status === "closed") keys.delete(key);
+    }
     if (armedRef.current === autoArchive) return;
     armedRef.current = autoArchive;
-    taskAutoArchive.setArmed(sessionId, callId, autoArchive);
-  }, [sessionId, callId, autoArchive]);
+    const observedMerge = autoArchive && prStatus.some(({ key, status }) => status?.status === "merged" && keys.has(key));
+    if (autoArchive) keys.clear();
+    taskAutoArchive.setArmed(sessionId, callId, autoArchive, observedMerge);
+  }, [sessionId, callId, autoArchive, prStatus]);
   const autoArchiveState = useSyncExternalStore(
     taskAutoArchive.onChange,
     () => taskAutoArchive.getState(sessionId),
