@@ -57,7 +57,7 @@ import {
   useCloudComputerEntry,
 } from '@/features/device-link/cloudComputerEntry';
 import { DeviceIdentityConflictRow, useDeviceIdentityConflict } from '@/features/device-link/DeviceIdentityConflict';
-import { PlatformGlyph } from '@/features/remote-connection-v2/PlatformGlyph';
+import { DeviceIcon } from './DeviceIcon';
 import { NetworkProtocolCard } from '@/features/remote-connection-v2/NetworkProtocolCard';
 import { RemoteConnectionV2Section } from '@/features/remote-connection-v2/RemoteConnectionV2Section';
 import { usePeerLinks } from '@/features/remote-connection-v2/usePeerLinks';
@@ -97,6 +97,10 @@ export function DeviceStatusModal() {
   const accountKey = mode === 'cloud' && dataOwnerId ? dataOwnerId : null;
 
   const s = useDeviceLinkSettings(active);
+  const deviceCardsSettings = useMemo(
+    () => (mode === 'cloud' ? s : { ...s, devices: [] }),
+    [mode, s],
+  );
   const peerLinks = usePeerLinks(active);
   const relay = useSelfHostedRelayState(active);
   const recent = useRecentPresence(active);
@@ -360,7 +364,16 @@ export function DeviceStatusModal() {
                       : 'border-[var(--border-default)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]',
                   )}
                 >
-                  <PlatformGlyph platform={self?.platform ?? 'darwin'} isMobile={false} size={12} />
+                  <DeviceIcon
+                    deviceId={self?.deviceId}
+                    platform={self?.platform ?? 'darwin'}
+                    isMobile={false}
+                    modelLabel={self?.deviceInfo?.modelLabel}
+                    osVersion={self?.deviceInfo?.osVersion}
+                    name={selfName}
+                    app={self?.app}
+                    size={12}
+                  />
                   <span className="truncate">
                     {t('remoteDevice.statusModal.selfBadge', { name: selfName })}
                   </span>
@@ -461,7 +474,16 @@ export function DeviceStatusModal() {
                         )}
                       >
                         <span className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--surface-chip)] text-[var(--text-primary)]">
-                          <PlatformGlyph platform={self?.platform ?? 'darwin'} isMobile={false} size={16} />
+                          <DeviceIcon
+                            deviceId={self?.deviceId}
+                            platform={self?.platform ?? 'darwin'}
+                            isMobile={false}
+                            modelLabel={self?.deviceInfo?.modelLabel}
+                            osVersion={self?.deviceInfo?.osVersion}
+                            name={selfName}
+                            app={self?.app}
+                            size={16}
+                          />
                           <span
                             className="absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full ring-2 ring-[var(--surface-elevated)]"
                             style={{ backgroundColor: selfStatusColor }}
@@ -558,7 +580,7 @@ export function DeviceStatusModal() {
                           const cloud = mergeCloudSlots(cloudComputerSlot, cisCloud);
                           return (
                             <DeviceManagementCards
-                              s={s}
+                              s={deviceCardsSettings}
                               peerLinks={peerLinks}
                               relayName={relayName}
                               presentation="modal"

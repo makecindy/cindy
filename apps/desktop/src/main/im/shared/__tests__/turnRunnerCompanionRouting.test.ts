@@ -24,10 +24,12 @@ import * as ownerStorage from '../../ownerScopedStorage';
 import { isIMessageSteeringEnabled } from '../../imessage/steering';
 import { findImQuestionReply } from '../questionPresentation';
 import { getActiveInteractionRoute } from '../../../maker-ipc/interactionRouter';
+import { awaitBotPermissionDispatch, withBotPermissionChangeForBot } from '../../../maker-ipc/botPermissionDispatch';
 import { readChannelToolScope, type IMessageToolScope } from '../channelToolScope';
 import type { ChannelIM } from '@cindy/im';
 
 const mocks = vi.hoisted(() => ({
+  permissionOwner: null as { client: { query(sql: string, params: unknown[]): Promise<object[]> } } | null,
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
   im: {
     reactToMessage: vi.fn(),
@@ -73,6 +75,7 @@ vi.mock('../../../maker-host/createDesktopProviderService', () => ({
   getDesktopProviderService: () => ({ listProviders: mocks.listProviders }),
 }));
 vi.mock('../../../localDb/client/current', () => ({
+  getCurrentDbClientSnapshot: () => mocks.permissionOwner,
   getDbClient: vi.fn(() => ({ drizzle: { select: mocks.dbSelect, update: vi.fn() } })),
 }));
 vi.mock('../../../localDb/schema', () => ({ sessions: {} }));
@@ -259,6 +262,7 @@ function streamingHandleStub() {
 }
 
 beforeEach(() => {
+  mocks.permissionOwner = null;
   vi.clearAllMocks();
   harnesses.clear();
   legacyRows.clear();
@@ -370,6 +374,54 @@ describe('turnRunner: plugin engine permission modes', () => {
 });
 
 describe('turnRunner: connection handed to a companion bot', () => {
+  // #14901, unit: real IM runner admission through the companion prepareSend
+  // port; previous routing tests never held a Bot permission writer pending.
+  // The local adapter is synthetic: no native IM transport is claimed.
+  it.each(['success', 'stop', 'dispose', 'failed-write'] as const)(
+    'settles an IM input waiting for permission admission after %s', async boundary => {
+      vi.useFakeTimers();
+      const runtime = makeSessionHarness('mimi-main');
+      harnesses.set('mimi-main', runtime);
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      let queried!: () => void;
+      const entered = new Promise<void>(resolve => { queried = resolve; });
+      mocks.permissionOwner = { client: { query: async sql => {
+        queried();
+        return sql.includes('AS botId') ? [{ botId: 'bot-mimi' }] : [{}];
+      } } };
+      companion.prepareSend.mockImplementation(async (id: string, signal?: AbortSignal) => {
+        if (signal) await awaitBotPermissionDispatch(id, signal);
+        return null;
+      });
+      const writer = withBotPermissionChangeForBot('bot-mimi', async () => {
+        await gate;
+        if (boundary === 'failed-write') throw new Error('permission save failed');
+      }).catch(() => undefined);
+      const turn = runTurn(OWNER, 'original input');
+      try {
+        await entered;
+        await vi.advanceTimersByTimeAsync(0);
+        expect(runtime.send).not.toHaveBeenCalled();
+        if (boundary === 'stop') {
+          await runner.stopActiveTurn({ botContextId: BOT_CONTEXT, userId: OWNER });
+          await turn;
+          expect(runtime.send).not.toHaveBeenCalled();
+        }
+        if (boundary === 'dispose') await runner.disposeOneSession('mimi-main');
+        release(); await writer; await turn;
+        if (boundary === 'success') {
+          expect(runtime.send).toHaveBeenCalledOnce();
+          expect(runtime.send.mock.calls[0]?.[0]).toMatchObject({ content: expect.stringContaining('original input') });
+          runtime.emit({ type: 'done', data: {} });
+          await vi.advanceTimersByTimeAsync(0);
+        } else expect(runtime.send).not.toHaveBeenCalled();
+      } finally {
+        release(); await writer; await turn; await runner.disposeAllSessions();
+        mocks.permissionOwner = null; vi.useRealTimers();
+      }
+    },
+  );
   // Tier 1: one busy owner DM shares a task with Desktop; a fifth chat must still defer.
   // Existing route tests only send idle messages and never exercise same-turn admission.
   it('steers exactly the configured iMessage chats into their own live inbound turns', async () => {
@@ -646,7 +698,7 @@ describe('turnRunner: connection handed to a companion bot', () => {
 
     await runTurn(userId);
 
-    expect(companion.prepareSend).toHaveBeenCalledWith(id);
+    expect(companion.prepareSend).toHaveBeenCalledWith(id, expect.any(AbortSignal));
     expect(harnesses.get(id)!.send).toHaveBeenCalledTimes(1);
     expect(mocks.persistUserMessage).toHaveBeenCalledTimes(1);
     expect(mocks.im.sendText).not.toHaveBeenCalledWith(
@@ -706,7 +758,7 @@ describe('turnRunner: connection handed to a companion bot', () => {
     h.emit({ type: 'done', data: {} } as AgentEvent);
 
     await vi.waitFor(() => expect(h.send).toHaveBeenCalledTimes(1));
-    expect(companion.prepareSend).toHaveBeenCalledWith(id);
+    expect(companion.prepareSend).toHaveBeenCalledWith(id, expect.any(AbortSignal));
     expect(mocks.persistUserMessage).toHaveBeenCalledTimes(1);
   });
 
@@ -745,7 +797,7 @@ describe('turnRunner: connection handed to a companion bot', () => {
       expect.objectContaining({ content: expect.stringContaining('<cindy_delivery_context>') }),
       expect.anything(),
     );
-    expect(companion.prepareSend).toHaveBeenCalledWith('mimi-main');
+    expect(companion.prepareSend).toHaveBeenCalledWith('mimi-main', expect.any(AbortSignal));
   });
 
   it('routes a group and a topic into their own channel lanes with channel tools mounted', async () => {

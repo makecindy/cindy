@@ -361,7 +361,7 @@ export interface SchedulerQueueDeps {
     }) => void | Promise<void>;
     onAcceptedRollback?: (reason?: 'cancelled-before-dispatch') => void | Promise<void>;
     onDiscarded?: () => void;
-  }): Promise<{ clientId: string } | { duplicate: true } | { retry: true }>;
+  }): Promise<{ clientId: string; queuedBehindBusy?: boolean } | { duplicate: true } | { retry: true }>;
   removeQueuedPrompt(sessionId: string, clientId: string): void;
   releasePrompt?(sessionId: string, clientId: string): void;
   /**
@@ -420,6 +420,7 @@ export interface MakerScheduleRunnerDeps {
     signal?: AbortSignal,
     selection?: ScheduledModelSelection,
     scheduledModelOverride?: boolean,
+    assertModelCurrent?: () => void,
   ) => Promise<(() => void) | ScheduledModelSelectionLease>;
   prepareModelPreferences?: (sessionId: string, override: boolean) => Promise<void>;
   onModelDispatched?: (sessionId: string, clientId: string) => void;
@@ -571,7 +572,7 @@ function isModelSwitchRebuildRequiredError(error: unknown): boolean {
     typeof error === 'object' &&
     error !== null &&
     'code' in error &&
-    error.code === 'CODEX_MODEL_SWITCH_REQUIRES_REBUILD'
+    (error.code === 'CODEX_MODEL_SWITCH_REQUIRES_REBUILD' || error.code === 'CLAUDE_MODEL_SWITCH_REQUIRES_REBUILD' || error.code === 'REMOTE_MODEL_SWITCH_ROUTE_CHANGE')
   );
 }
 
@@ -724,6 +725,16 @@ export class MakerScheduleRunner implements ScheduleRunner {
       : this.deps.maker.createSession(options);
   }
 
+  private setScheduledModel(live: NonNullable<ReturnType<Maker['getSession']>>, model: string, ctx: FireContext) {
+    if (!live.agentDeviceId) return live.setModel(model);
+    return live.setModel(model, { assertScheduledModelCurrent: () => {
+      assertModelFireCurrent(ctx);
+      if (this.deps.maker.getSession(live.id) !== live) {
+        throw new Error('Scheduled model selection is no longer current');
+      }
+    } });
+  }
+
   /** Keep the normal completion/cancellation path while enqueueing the user's
    * already prepared Continue input (same clientId and device provenance). */
   async fireManualContinuation(
@@ -760,11 +771,19 @@ export class MakerScheduleRunner implements ScheduleRunner {
         ? schedule.agentKind : undefined);
     if (schedule.executionMode === 'script' || !agentKind || !schedule.model?.trim()) return;
     const routeKeys = ['executionMode', 'targetSessionId', 'agentKind', 'agentDeviceId', 'modelAgentDeviceId',
-      'modelAgentKind', 'model', 'providerId'] as const;
+      'modelAgentKind', 'model', 'providerId', 'modelGroup'] as const;
     const explicitLocation = schedule.modelAgentDeviceId ?? schedule.agentDeviceId;
     const axesChanged = this.deps.validateRemoteScheduleAxes && explicitLocation && previous &&
       (schedule.effort !== previous.effort || schedule.fastMode !== previous.fastMode);
     if (previous && routeKeys.every(key => schedule[key] === previous[key]) && !axesChanged) return;
+    // 选着模式时新建任务由模式选来源，存下的具体模型只是兜底：模式此刻能选出可用来源就放行(只看不提交)，
+    // 选不出来才要求兜底模型可用（含兜底恰好是插件引擎 ACP 的情况）。
+    const groupId = schedule.modelGroup?.trim();
+    if (groupId && this.deps.modelGroupStart) {
+      const usable = await this.deps.modelGroupStart.canRoute(groupId, { localOnly: !!schedule.primaryHostKey?.trim() })
+        .catch(() => false);
+      if (usable) return;
+    }
     if (agentKind === 'acp') {
       // 插件引擎在保存时就确认本机或目标电脑此刻提供它(停用 / 卸载 / 不可用 / 离线都明确拒绝)。
       const target = schedule.targetSessionId
@@ -778,14 +797,6 @@ export class MakerScheduleRunner implements ScheduleRunner {
         : schedule.modelAgentDeviceId || null;
       await this.admitScheduledPluginEngine(schedule, agentDeviceId);
       return;
-    }
-    // 选着模式时新建任务由模式选来源，存下的具体模型只是兜底：模式此刻能选出可用来源就放行(只看不提交)，
-    // 选不出来才要求兜底模型可用。
-    const groupId = schedule.modelGroup?.trim();
-    if (groupId && this.deps.modelGroupStart) {
-      const usable = await this.deps.modelGroupStart.canRoute(groupId, { localOnly: !!schedule.primaryHostKey?.trim() })
-        .catch(() => false);
-      if (usable) return;
     }
     const target = schedule.targetSessionId
       ? await this.runtime.getSessionRowSnapshot(schedule.targetSessionId) : null;
@@ -1279,10 +1290,17 @@ export class MakerScheduleRunner implements ScheduleRunner {
         fastMode: undefined, modelAgentKind: undefined, modelAgentDeviceId: undefined };
     }
     if (groupApplies && startsNewTask) {
+      const routeContext = schedule.effort || schedule.fastMode
+        ? {
+            ...(schedule.effort ? { effort: schedule.effort } : {}),
+            ...(schedule.fastMode ? { fastMode: schedule.fastMode } : {}),
+          }
+        : undefined;
       const prepared = await this.deps.modelGroupStart!.prepare(groupId!, {
         scheduled: true,
         keptModelName: schedule.model?.trim() || schedule.modelAgentKind || schedule.agentKind,
         localOnly: !!schedule.primaryHostKey?.trim(),
+        ...(routeContext ? { context: routeContext } : {}),
       }).catch((error: unknown) => {
         this.deps.logger.warn?.('[runner] model group pick failed; using the saved model', {
           scheduleId: schedule.id,
@@ -1296,7 +1314,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         const routedAgentKind: EngineKind = route.agentKind === 'cc' ? 'claude-code' : route.agentKind;
         schedule = {
           ...schedule,
-          fastMode: false,
+          fastMode: routedAgentKind === 'acp' ? false : (route.fastMode ?? false),
           ...(routedAgentKind === 'acp' ? { agentKind: 'acp' } : {}),
           modelAgentKind: routedAgentKind,
           model: route.model, providerId: route.providerId, effort: route.effort,
@@ -1403,16 +1421,42 @@ export class MakerScheduleRunner implements ScheduleRunner {
       }
     }
 
-    // Short-circuit before running preRunHook when a previous passed fire for this exact
-    // schedule is already waiting in the bound session's queue: running the hook again can only
-    // end in deferFire('already-queued') and wastes external API calls (e.g. PR gate polls).
-    if (
-      schedule.source !== 'bot' &&
-      schedule.targetSessionId &&
-      this.canDefer(schedule, ctx) &&
-      this.deps.schedulerQueue?.hasQueuedPrompt(schedule.targetSessionId, schedule.id)
-    ) {
-      return this.deferFire(schedule, schedule.targetSessionId, 'already-queued');
+    // Short-circuit before running preRunHook when the bound session cannot accept this fire
+    // right now: running the hook (e.g. PR gate GraphQL snapshots) only to immediately defer on
+    // already-queued / user-active / session-running wastes external API quota on every retry.
+    if (schedule.source !== 'bot' && schedule.targetSessionId && this.canDefer(schedule, ctx)) {
+      if (this.deps.schedulerQueue?.hasQueuedPrompt(schedule.targetSessionId, schedule.id)) {
+        return this.deferFire(schedule, schedule.targetSessionId, 'already-queued');
+      }
+      if (confirmedBoundSessionId && schedule.preRunHook?.command?.trim()) {
+        const lastUserActionAt = Math.max(
+          boundTarget?.userSendAt ?? 0,
+          this.deps.schedulerQueue?.getLastUserActionAt?.(confirmedBoundSessionId) ?? 0,
+        );
+        const recentlyUserDriven =
+          lastUserActionAt > 0 && Date.now() - lastUserActionAt < ACTIVE_YIELD_WINDOW_MS;
+        if (recentlyUserDriven && this.runtime.isSessionInTurn(confirmedBoundSessionId)) {
+          return this.deferFire(schedule, confirmedBoundSessionId, 'user-active');
+        }
+        const targetInTurn =
+          this.runtime.isSessionInTurn(confirmedBoundSessionId) ||
+          this.deps.maker.getSession(confirmedBoundSessionId)?.isTurnRunning?.() === true;
+        if (targetInTurn) {
+          return this.deferFire(schedule, confirmedBoundSessionId, 'session-running');
+        }
+        const hasExplicitSelection = Boolean(schedule.modelAgentKind && schedule.model?.trim());
+        const isPrStatusWatch = ctx.trigger?.source === 'pr-status';
+        if ((hasExplicitSelection || isPrStatusWatch) && this.deps.schedulerQueue) {
+          const restorePending = await this.restoreBoundQueue(schedule, ctx, confirmedBoundSessionId);
+          if (restorePending) return restorePending;
+          if (this.deps.schedulerQueue.hasQueuedPrompt(confirmedBoundSessionId, schedule.id)) {
+            return this.deferFire(schedule, confirmedBoundSessionId, 'already-queued');
+          }
+          if (this.deps.schedulerQueue.isSessionBusy(confirmedBoundSessionId)) {
+            return this.deferFire(schedule, confirmedBoundSessionId, 'session-running');
+          }
+        }
+      }
     }
 
     // 1.5 前置检查脚本(Pre-run Hook):放在 worktree 创建 / session 创建
@@ -1631,7 +1675,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       }
       try {
         const lease = await (selection
-          ? this.deps.acquirePendingAgentSwitch?.(sessionId, ctx.signal, selection)
+          ? this.deps.acquirePendingAgentSwitch?.(sessionId, ctx.signal, selection, undefined, () => assertModelFireCurrent(ctx))
           : schedule.model?.trim()
           ? this.deps.acquirePendingAgentSwitch?.(sessionId, ctx.signal, undefined, true)
           : this.deps.acquirePendingAgentSwitch?.(sessionId, ctx.signal));
@@ -1881,7 +1925,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         if (selection && !resolvedSelection) {
           let reacquired: ScheduledModelSelection | undefined;
           try {
-            const lease = await this.deps.acquirePendingAgentSwitch?.(sessionId, ctx.signal, selection);
+            const lease = await this.deps.acquirePendingAgentSwitch?.(sessionId, ctx.signal, selection, undefined, () => assertModelFireCurrent(ctx));
             holder.releaseAgentSwitchLock = typeof lease === 'function' ? lease : lease?.release;
             if (!lease || typeof lease === 'function') {
               throw new Error('Scheduled model selection was not resolved');
@@ -2270,6 +2314,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
             currentModel: liveSession.model,
             nextModel: model,
             currentCodexProxyActive: liveSession.codexProxyActive,
+            appliedClaudeToolSearch: liveSession.appliedClaudeToolSearch,
             currentCodexThreadModelProviderId: liveSession.codexThreadModelProviderId,
             currentCodexCindyRemoteCompactionCompatible:
               liveSession.codexCindyRemoteCompactionCompatible,
@@ -2345,12 +2390,20 @@ export class MakerScheduleRunner implements ScheduleRunner {
         // 空闲直发可以安全关掉旧 handle，再让下面的 createSession 用新目录 cold resume；
         // 不能继续走 setModel 的 non-fatal fallback，否则本轮会静默沿用旧模型/窗口。
         try {
-          await prepareLocalSessionCredentialModeSwitch({
-            maker: this.deps.maker,
-            sessionId,
-            isSessionInTurn: this.runtime.isSessionInTurn,
-            signal: ctx.signal,
-          });
+          if (liveSession.remoteHostId && liveSession.agentKind === 'claude-code') {
+            throwIfFireAborted(ctx.signal, 'session creation');
+            if (this.runtime.isSessionInTurn?.(sessionId)) throw new CredentialModeSwitchBusyError([sessionId]);
+            const closed = await withRehydrateCloseSuppressed(sessionId, () =>
+              this.deps.maker.closeSessionIfCurrent(liveSession, 'runtime-refresh', { onlyIfIdle: true }));
+            if (closed !== 'closed') throw new CredentialModeSwitchBusyError([sessionId]);
+          } else {
+            await prepareLocalSessionCredentialModeSwitch({
+              maker: this.deps.maker,
+              sessionId,
+              isSessionInTurn: this.runtime.isSessionInTurn,
+              signal: ctx.signal,
+            });
+          }
         } catch (err) {
           if (err instanceof CredentialModeSwitchBusyError) {
             return this.failOrDeferSessionRunning(schedule, ctx, sessionId, isHeartbeat);
@@ -2549,7 +2602,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
             }, ctx.signal, holder.assertOwner);
           }
         } else {
-          await session.setModel(model);
+          await this.setScheduledModel(session, model, ctx);
         }
       } catch (err) {
         if (err instanceof ScheduledFireDeferredError) throw err;
@@ -2828,6 +2881,9 @@ export class MakerScheduleRunner implements ScheduleRunner {
         {
           sessionAlreadyBound: true,
           enqueuePrompt,
+          // A freshly created session owns a live process and can never be behind a prior turn.
+          // Bound targets rely on `enqueueResult.queuedBehindBusy` (captured after queue restore).
+          holdSlotUntilDispatch: !isHeartbeat,
           onAccepted: !isHeartbeat
             ? () => {
                 try {
@@ -3025,7 +3081,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           // 形态的改道热换即可生效(PR #744 review 第二十七轮)。
           if (
             effectiveAgentKind !== 'pi' &&
-            shouldCloseSessionForCredentialSwitch({
+            (shouldCloseSessionForCredentialSwitch({
               sessionId: session.id,
               agentKind: scheduledBuiltinAgentKind(session.agentKind),
               remoteHostId: session.remoteHostId,
@@ -3034,10 +3090,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
               currentModel: runtimeModel,
               nextModel: runtimeModel,
               currentCodexProxyActive: session.codexProxyActive,
+              appliedClaudeToolSearch: session.appliedClaudeToolSearch,
               currentCodexThreadModelProviderId: session.codexThreadModelProviderId,
               currentCodexCindyRemoteCompactionCompatible:
                 session.codexCindyRemoteCompactionCompatible,
-            })
+            }) || (effectiveAgentKind === 'claude-code' && await session.requiresModelSwitchRebuild?.(runtimeModel, { providerId: verdict.providerId })))
           ) {
             throw new Error(
               `schedule route rerouted across credential modes after session creation; failing this run so the next fire rebuilds the session (model "${runtimeModel}" → provider "${verdict.providerId}")`,
@@ -3494,7 +3551,13 @@ export class MakerScheduleRunner implements ScheduleRunner {
       resolvedSelection?: ScheduledModelSelection;
       providerId: string | null;
     },
-    options?: { sessionAlreadyBound?: boolean; onAccepted?: () => void; enqueuePrompt?: SchedulerQueueDeps['enqueuePrompt'] },
+    options?: {
+      sessionAlreadyBound?: boolean;
+      onAccepted?: () => void;
+      enqueuePrompt?: SchedulerQueueDeps['enqueuePrompt'];
+      /** Keep the execution slot until dispatch (freshly created sessions are never behind a prior turn). */
+      holdSlotUntilDispatch?: boolean;
+    },
   ): Promise<FireResult> {
     const headlessTurn = {
       closed: false,
@@ -3547,7 +3610,13 @@ export class MakerScheduleRunner implements ScheduleRunner {
       providerId: string | null;
     },
     markHeadlessTurnDispatched: () => void,
-    options?: { sessionAlreadyBound?: boolean; onAccepted?: () => void; enqueuePrompt?: SchedulerQueueDeps['enqueuePrompt'] },
+    options?: {
+      sessionAlreadyBound?: boolean;
+      onAccepted?: () => void;
+      enqueuePrompt?: SchedulerQueueDeps['enqueuePrompt'];
+      /** Keep the execution slot until dispatch (freshly created sessions are never behind a prior turn). */
+      holdSlotUntilDispatch?: boolean;
+    },
   ): Promise<FireResult> {
     const sq = this.deps.schedulerQueue;
     if (!sq) throw new Error('fireHeartbeatViaQueue requires schedulerQueue dep');
@@ -3814,7 +3883,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           }
           assertQueuedRoute(live, routingBaseline,
             routingBaseline.resolvedSelection ? getSessionProvider(sessionId) : null, preparingLocalCodexRebuild, !preparingLocalCodexRebuild);
-          await this.applyQueuedHeartbeatRouting(schedule, live, routingBaseline, preparedPiRoute);
+          await this.applyQueuedHeartbeatRouting(schedule, live, routingBaseline, ctx, preparedPiRoute);
           assertScheduledBillingAvailable(live, this.runtime.billingWaitMessage);
         } catch (err) {
           const routeDeferred = err instanceof ScheduledFireDeferredError || err instanceof RoutineDispatchDeferredError;
@@ -3979,25 +4048,33 @@ export class MakerScheduleRunner implements ScheduleRunner {
     const stopWaitingForRecovery = sq.onAutoResumeFailed?.(sessionId, ctx.runId, (error) => {
       if (!dispatched) failDispatch(new Error(formatAutoResumeFailure(error || pendingRecoveryFailure)));
     });
-    this.deps.logger.info?.('[runner] heartbeat prompt queued behind busy session', {
-      scheduleId: schedule.id,
-      runId: ctx.runId,
-      sessionId,
-      clientId,
-    });
+    const releaseSlotWhileQueued = options?.holdSlotUntilDispatch
+      ? false
+      : (enqueueResult.queuedBehindBusy ?? sq.isSessionBusy(sessionId));
+    this.deps.logger.info?.(
+      releaseSlotWhileQueued
+        ? '[runner] heartbeat prompt queued behind busy session'
+        : '[runner] scheduled prompt queued for immediate dispatch',
+      {
+        scheduleId: schedule.id,
+        runId: ctx.runId,
+        sessionId,
+        clientId,
+      },
+    );
 
     // 从这里到 dispatchGate 结束是**纯等待**:没有 agent 子进程、没有 MCP 注册、
     // 不烧 token。告知引擎把本 run 从并发闸门里摘出去,否则一个长时间忙碌(或卡住)
     // 的会话会通过它的排队者占满全局槽位,拖死所有其它任务(2026-07-29 实事故)。
     //
-    // **只在还没被派发时进入纯等待**(review #944 第四轮):目标会话若在上面那些
-    // metadata / 崩溃恢复 await 期间恰好空闲下来,coordinator 可以在 enqueuePrompt
-    // resolve **之前**就 drain 掉该项并调用 onAccepted(既有注释明确允许这个顺序)。
-    // 那时 onAccepted 里的 endQueueWait(true) 因 inQueueWait 还是 false 而 no-op,
-    // 若这里再无条件切进 'queued',这条**已经在执行**的 run 就永久停在 queued ——
-    // 不再计入 maxConcurrentRuns(后续 tick 会超发,正是本 PR 要防的)、也被排除在
-    // 卡死守卫之外。
-    if (!dispatched) startQueueWait();
+    // **只在还没被派发且确实排队在忙碌会话之后时进入纯等待**:
+    // - 目标会话若在上面那些 await 期间恰好空闲,coordinator 可以在 enqueuePrompt
+    //   resolve **之前**就 drain 掉该项并调用 onAccepted(review #944 第四轮);
+    // - 刚创建好的独立新会话或空闲会话(releaseSlotWhileQueued=false)已经拉起进程并
+    //   进入立即派发,只是 coordinator 异步 drain 尚未回调 onAccepted:此时绝不能
+    //   让出执行槽,否则并发打满时几十毫秒内就会被别的等待任务抢走槽位,导致本轮
+    //   发前取消顺延并留下 0 消息空会话。
+    if (!dispatched && releaseSlotWhileQueued) startQueueWait();
     let queuedAt = Date.now();
 
     // pause/delete abort:等待期撤掉队列项并**直接**解锁派发等待 —— 不依赖
@@ -4361,6 +4438,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       resolvedSelection?: ScheduledModelSelection;
       providerId: string | null;
     },
+    ctx: FireContext,
     preparedPiRoute: { model: string; providerId: string | null } | null = null,
   ): Promise<void> {
     if (schedule.targetSessionId && (baseline.agentKind === 'acp' || live.agentKind === 'acp')) {
@@ -4410,9 +4488,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
       }
       if (baseline.agentKind !== 'acp' || live.agentKind !== 'acp' || live.remoteHostId
         || (live.agentDeviceId ?? null) !== expectedAgentDeviceId
-        || getSessionProvider(live.id) !== schedule.providerId?.trim()
-        || (targetModel !== 'default' && targetModel !== live.model)) {
+        || getSessionProvider(live.id) !== schedule.providerId?.trim()) {
         throw new QueuedRouteDisabledError('schedule route unavailable: the plugin engine route changed before dispatch');
+      }
+      if (targetModel !== 'default' && targetModel !== live.model) {
+        throw new QueuedRouteDisabledError('schedule route unavailable: the plugin engine did not apply the scheduled model');
       }
       return;
     }
@@ -4470,6 +4550,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       currentModel: live.model,
       nextModel: targetModel,
       currentCodexProxyActive: live.codexProxyActive,
+      appliedClaudeToolSearch: live.appliedClaudeToolSearch,
       currentCodexThreadModelProviderId: live.codexThreadModelProviderId,
       currentCodexCindyRemoteCompactionCompatible: live.codexCindyRemoteCompactionCompatible,
     };
@@ -4561,7 +4642,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         if (mustSyncPiNativeRoute) {
           await live.setModel(targetModel, { providerId: nextProviderId });
         } else {
-          await live.setModel(targetModel);
+          await this.setScheduledModel(live, targetModel, ctx);
         }
       } catch (err) {
         modelApplied = false;
@@ -4761,6 +4842,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
       firedAt: ctx.firedAt,
       finishedAt: Date.now(),
       status: runError ? 'failed' : 'success',
+      ...(this.scheduler?.isRunCompletionNotificationRequested?.(ctx.runId)
+        ? { completionNotificationRequested: true } : {}),
       errorMsg: runError,
       // 仅 success 时落库 — 失败 run 的部分输出意义不大,errorMsg 已经覆盖原因
       resultText,
@@ -5455,6 +5538,12 @@ type FireAbortStage =
 
 function isAbortError(error: unknown): boolean {
   return typeof error === 'object' && error !== null && (error as { name?: unknown }).name === 'AbortError';
+}
+
+function assertModelFireCurrent(ctx: FireContext): void {
+  ctx.signal.throwIfAborted();
+  ctx.assertFireContext?.();
+  if (ctx.canDispatch?.() === false) throw new Error('Scheduled model selection is no longer current');
 }
 
 function throwIfFireAborted(signal: AbortSignal, stage: FireAbortStage): void {

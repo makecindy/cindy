@@ -16,7 +16,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 
 import {
   classifyShareManagementError,
@@ -88,7 +88,7 @@ export function useProviderShareDetail(input: {
   providerId: string;
 }): ProviderShareDetail {
   const { deviceId, providerId } = input;
-  const { invoke } = useDeviceLink();
+  const { invoke } = useDeviceLinkActions();
   const [share, setShare] = useState<ShareManagementShare | null>(null);
   const [sharesLoaded, setSharesLoaded] = useState(false);
   const [sharesError, setSharesError] = useState<ShareManagementErrorCode | null>(null);

@@ -41,8 +41,6 @@ import {
   ghostTaskEventApproved,
   type GhostActivityEventName,
   type GhostControlPointData,
-  type GhostControlPointFailureAction,
-  type GhostOptimizingFailureAction,
   type GhostControlPointId,
   type GhostRuntimeControlPointResult,
   type GhostModelRoute,
@@ -62,7 +60,7 @@ import { isGhostOwnerScopeUsable, type GhostOwnerScope } from './ghostOwnerScope
 import { getDbClient } from '../localDb/client/current.js';
 import * as localDbSchema from '../localDb/schema.js';
 import { findInstalledGhostByInstanceId, installedGhostStoragePart } from '../../shared/pluginIdentity.js';
-import { RUNTIME_PLUGIN_RESULT_CURRENT, type RuntimePluginControlResult } from './runtimeControl.js';
+import { RUNTIME_PLUGIN_RESULT_CURRENT, type RuntimePluginControlResult, type RuntimePluginDispatchTarget, type PayloadPluginScope } from './runtimeControl.js';
 
 /** block 理由展示上限(超长截断,防意识用理由塞小作文)。 */
 const BLOCK_REASON_MAX_CHARS = 200;
@@ -166,6 +164,8 @@ export interface GhostSubscriptionGatewayDeps {
   ownerScope?: GhostOwnerScope;
   /** hookId 生成(测试注入固定序列;缺省 randomUUID)。 */
   newHookId?(): string;
+  /** Optional observation for an isolated Forge replay. No reply data is exposed. */
+  onControlPointFailure?(kind: 'timeout' | 'rejected'): void;
   resolveMessageHookContext?(sessionId: string): MessageHookContext | Promise<MessageHookContext>;
   log?: {
     info(msg: string, meta?: Record<string, unknown>): void;
@@ -633,7 +633,7 @@ export class GhostSubscriptionGateway {
   async screenControlPoint(
     point: GhostControlPointId,
     data: GhostControlPointData,
-    target: { pluginId: string; onFailure: GhostControlPointFailureAction | GhostOptimizingFailureAction },
+    target: RuntimePluginDispatchTarget,
     timeoutMs?: number,
   ): Promise<RuntimePluginControlResult> {
     const ownerScope = this.captureOwnerScope();
@@ -648,6 +648,7 @@ export class GhostSubscriptionGateway {
       : findInstalledGhostByInstanceId(this.deps.listGhosts(), target.pluginId);
     const ghost = findTarget();
     const failed = (ghostId: string, ghostName: string, why: string): GhostRuntimeControlPointResult => {
+      this.deps.onControlPointFailure?.('rejected');
       this.deps.log?.warn('control point unanswered', { ghostId, point, onFailure: target.onFailure, why });
       if (target.onFailure === 'allow') return { action: 'allow' };
       return { action: target.onFailure, ghostId, ghostName, reason: '', failure: true };
@@ -673,8 +674,13 @@ export class GhostSubscriptionGateway {
       if (runtimePoint) Object.defineProperty(result, RUNTIME_PLUGIN_RESULT_CURRENT, { value: currentTarget });
       return result;
     };
+    const payloadScope = target.payloadScope;
+    if (payloadScope && (point !== 'will-model-request' || !('phase' in data)
+      || data.phase !== 'payload' || data.route.agentDeviceId
+      || !(['pi', 'cc', 'codex'] as readonly string[]).includes(data.route.agentKind))) return { action: 'allow' };
     const verdict = e.pointFused ? null : await this.askControlPoint(ghost, e, point, data,
-      Math.min(spec.timeoutMs, timeoutMs ?? spec.timeoutMs), ownerScope, pause);
+      Math.min(spec.timeoutMs, timeoutMs ?? spec.timeoutMs), ownerScope, pause,
+      payloadScope && { ...payloadScope, installationCurrent: currentTarget });
     if (!this.ownerScopeUsable(ownerScope)) return { action: 'allow' };
     if (toolPoint && !currentTarget()) return { action: 'allow' };
     if (verdict === null) {
@@ -723,6 +729,7 @@ export class GhostSubscriptionGateway {
     }
     if (runtimePoint && verdict.action !== 'allow') return failed(ghostId, ghost.manifest.name, 'invalid-verdict');
     // Legacy points retain their fail-open handling of unsupported answers.
+    if (verdict.action !== 'allow') this.deps.onControlPointFailure?.('rejected');
     return checked({ action: 'allow' });
   }
 
@@ -747,6 +754,7 @@ export class GhostSubscriptionGateway {
     timeoutMs: number,
     ownerScope: unknown,
     pause?: AbortSignal,
+    payloadScope?: PayloadPluginScope & { installationCurrent: () => boolean },
   ): Promise<HookVerdict | null> {
     if (pause?.aborted) return null;
     const ghostId = installedGhostStoragePart(ghost);
@@ -756,10 +764,32 @@ export class GhostSubscriptionGateway {
     const verdictPromise = new Promise<HookVerdict | null>((resolve) => {
       resolveVerdict = resolve;
     });
-    this.pendingHooks.set(hookId, { ghostId, resolve: resolveVerdict });
+    let delivery: ReturnType<NonNullable<PayloadPluginScope['prepareDelivery']>>;
+    this.pendingHooks.set(hookId, {
+      ghostId,
+      resolve: verdict => {
+        if (!payloadScope || verdict?.action !== 'transform') {
+          resolveVerdict(verdict);
+          return;
+        }
+        void payloadScope.isConversationCurrent().then(current => {
+          if (!current || !payloadScope.isGrantCurrent() || pause?.aborted) {
+            resolveVerdict({ action: 'allow' });
+            return;
+          }
+          resolveVerdict({
+            ...verdict,
+            request: verdict.request && delivery ? delivery.restoreRequest(verdict.request) : verdict.request,
+          });
+        }).catch(() => resolveVerdict({ action: 'allow' }));
+      },
+    });
     const stopWatchingPause = pause && this.watchHookDeliveryPause(pause, hookId, resolveVerdict);
     const timer = setTimeout(() => {
-      if (this.pendingHooks.delete(hookId)) resolveVerdict(null);
+      const awaitingVerdict = this.pendingHooks.delete(hookId);
+      if (awaitingVerdict) this.deps.onControlPointFailure?.('timeout');
+      // A scoped verdict may have arrived while its authorization check is still pending.
+      if (awaitingVerdict || payloadScope) resolveVerdict(null);
     }, timeoutMs);
     timer.unref?.();
     let deliverFailure: string | null = null;
@@ -777,8 +807,17 @@ export class GhostSubscriptionGateway {
         this.invalidateOwner(ghostId, e);
         return;
       }
+      if (payloadScope) {
+        if (!await payloadScope.isConversationCurrent() || !payloadScope.isGrantCurrent()
+          || !payloadScope.installationCurrent()) {
+          if (this.pendingHooks.delete(hookId)) resolveVerdict({ action: 'allow' });
+          return;
+        }
+        if (!this.pendingHooks.has(hookId)) return;
+        delivery = payloadScope.prepareDelivery?.(data, payloadScope.installationCurrent);
+      }
       if (!this.pendingHooks.has(hookId)) return;
-      this.deps.sendToGhost(ghostId, { type: 'event', name: point, hookId, ts: this.deps.now(), deadline, data });
+      this.deps.sendToGhost(ghostId, { type: 'event', name: point, hookId, ts: this.deps.now(), deadline, data: delivery?.data ?? data });
     })().catch((err) => {
       if (this.pendingHooks.delete(hookId)) {
         deliverFailure = `deliver: ${err instanceof Error ? err.message : String(err)}`;

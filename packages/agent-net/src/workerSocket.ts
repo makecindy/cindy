@@ -6,7 +6,8 @@ import { delegationVisibleTo, type DeviceCertificate, type DeviceView, type Dele
 import { DatagramSendQueue, verifyDelegation } from '@cindy/agent-net-relay';
 import { delegatedPeerTarget, type ScopedPeerTarget } from './scopedRoutes.js';
 import { MAX_CONTROL_BYTES } from '@cindy/agent-net-protocol';
-import { shortDeviceRef } from '@cindy/device-link';
+import { shortDeviceRef, type WsWireGuard } from '@cindy/device-link';
+import { isWsWireGuardAuthorized } from './portableSocket.js';
 import type { AgentNetSocketOptions } from './socket.js';
 import type { PeerRule } from './socketPorts.js';
 import { DRAIN_LOW_WATER_BYTES, type PathPreference, type RelayRoute, type UdpRebindReason } from './types.js';
@@ -15,7 +16,7 @@ import { WorkerSessions } from './session/workerSessions.js';
 import { createAgentNetRtcHost } from './webrtcBridge.js';
 
 export type AgentNetAppSocket = Pick<import('./socket.js').AgentNetSocket,
-  'send' | 'close' | 'terminate' | 'bufferedAmount' | 'onDrain' | 'deviceId' |
+  'send' | 'sendGuarded' | 'scrubUnauthorizedPending' | 'close' | 'terminate' | 'bufferedAmount' | 'onDrain' | 'deviceId' |
   'replaceClient' | 'supports' | 'knowsPeer' | 'certificateFor' | 'scopedPeerTarget' | 'pathTo' | 'peerSnapshot'> & {
     /** Session requests to a relayed peer timed out (AgentNetWorkerSocket.relayStalled). */
     relayStalled?(deviceId?: string): void;
@@ -94,6 +95,22 @@ export const PATH_MOVE_LOG_INTERVAL_MS = 30_000;
  * never reconnected, devices reached only through the relay stayed offline until the app was restarted at 08:53.
  */
 export const AGENT_NET_RELAY_STUCK_MS = 90_000;
+/** Matches `delegationPolicyValid` / `certificatePolicyValid` clock-skew allowance on `issuedAt`. */
+const DELEGATION_CLOCK_SKEW_MS = 30_000;
+
+function freezeDelegationSnapshot(delegation: Delegation): Delegation {
+  Object.freeze(delegation.issuerCertificate);
+  if (delegation.scope) Object.freeze(delegation.scope);
+  if (delegation.executors) {
+    for (const executor of delegation.executors) {
+      Object.freeze(executor.certificate);
+      Object.freeze(executor);
+    }
+    Object.freeze(delegation.executors);
+  }
+  return Object.freeze(delegation);
+}
+
 /** Bytes Main lets wait in one relay WebSocket; on top of it the queue-delay limit in DatagramSendQueue applies. */
 const RELAY_SEND_BUFFER_CAP_BYTES = 1024 * 1024;
 export type AgentNetWorkerSocketOptions = AgentNetSocketOptions & {
@@ -202,6 +219,9 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
   private readonly loggedPaths = new Map<string, 'direct' | 'relay' | null>();
   /** When each peer's last move between routes was logged (see `logPath`). */
   private readonly pathMovedAt = new Map<string, number>();
+  /** Route each peer was last seen on, and moves seen since its last line: the throttled line says how many it stands for. */
+  private readonly seenPaths = new Map<string, 'direct' | 'relay' | null>();
+  private readonly unloggedMoves = new Map<string, number>();
   private readonly relayQueues = new WeakMap<WebSocket, DatagramSendQueue>();
   /** Sessions run in the worker beside the core; this side gets decoded messages (session/workerSessions.ts). */
   private readonly sessions = new WorkerSessions((message) => { if (!this.closed) this.worker.postMessage(message); },
@@ -434,17 +454,44 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
   supports(id: string) { return !this.closed && this.status.get(id)?.available === true; }
   certificateFor(id: string) { return this.directory.get(id); }
   lastKnownCertificateFor(id: string) { return this.directory.get(id) ?? this.lastCertificates.get(id); }
+  /**
+   * WeakMap tied to the frozen delegation snapshots currently held in `this.delegations`.
+   * Replaced wholesale on `delegations` updates, `replaceClient`, and `dispose`, so large shares
+   * (>256 guests) never thrash and evicted snapshots are garbage-collected automatically.
+   */
+  private verifiedDelegations = new WeakMap<Delegation, { rootPublicKey: string; notBefore: number; expiresAt: number }>();
+  private rememberVerifiedDelegation(delegation: Delegation): void {
+    const notBefore = Math.max(delegation.issuedAt, delegation.issuerCertificate.issuedAt) - DELEGATION_CLOCK_SKEW_MS;
+    const expiresAt = Math.min(delegation.expiresAt, delegation.issuerCertificate.expiresAt);
+    this.verifiedDelegations.set(delegation, { rootPublicKey: this.client.rootPublicKey, notBefore, expiresAt });
+  }
+  private delegationValid(delegation: Delegation, now = Date.now()): boolean {
+    const cached = this.verifiedDelegations.get(delegation);
+    if (cached && cached.rootPublicKey === this.client.rootPublicKey
+      && now >= cached.notBefore && now < cached.expiresAt) {
+      return true;
+    }
+    if (!verifyDelegation(this.client.rootPublicKey, delegation, now)) {
+      this.verifiedDelegations.delete(delegation);
+      return false;
+    }
+    this.rememberVerifiedDelegation(delegation);
+    return true;
+  }
   scopedPeerTarget(peer: string): ScopedPeerTarget | null {
     this.options.assertCurrent?.();
     if (this.closed || this.closeTimer) return null;
-    const own = this.client.delegation && this.delegations.find(d => delegationVisibleTo(d, this.client.identity, this.client.delegation));
-    if (this.client.delegation) return own && verifyDelegation(this.client.rootPublicKey, own) ? delegatedPeerTarget(own, peer, 'guest') : null;
+    if (this.client.delegation) {
+      const own = this.delegations.find(d => delegationVisibleTo(d, this.client.identity, this.client.delegation));
+      const target = own ? delegatedPeerTarget(own, peer, 'guest') : null;
+      return target && this.delegationValid(own!) ? target : null;
+    }
     for (const delegation of this.delegations) {
       // Each task sweep looks up one guest. Check the peer before revalidating
       // certificate lifetimes and signatures in the authenticated snapshot.
       const target = delegatedPeerTarget(delegation, peer, 'host');
       if (target && delegationVisibleTo(delegation, this.client.identity)
-        && verifyDelegation(this.client.rootPublicKey, delegation)) return target;
+        && this.delegationValid(delegation)) return target;
     }
     return null;
   }
@@ -493,11 +540,39 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
     return routes;
   }
   send(frame: string): void {
+    this.postFrame(frame);
+  }
+  sendGuarded(frame: string, wireGuard: WsWireGuard): void {
+    this.postFrame(frame, wireGuard);
+  }
+  scrubUnauthorizedPending(): void {
+    if (this.closed) return;
     this.options.assertCurrent?.();
+    this.worker.postMessage({ type: 'scrub-pending' });
+  }
+  private postFrame(frame: string, wireGuard?: WsWireGuard): void {
+    this.options.assertCurrent?.();
+    let handoffOnClose = false;
+    if (wireGuard && !isWsWireGuardAuthorized(wireGuard)) {
+      if (wireGuard.replacement === null) return;
+      frame = wireGuard.replacement;
+      wireGuard = undefined;
+      handoffOnClose = true;
+    }
     const bytes = Buffer.byteLength(frame);
     if (this.closed) throw new Error('AGENT_NET_SOCKET_CLOSED');
     if (bytes > 2 * 1024 * 1024 || this.queued + bytes > 8 * 1024 * 1024) throw new Error('BACKPRESSURE');
-    this.queued += bytes; this.worker.postMessage({ type: 'frame', frame, bytes });
+    this.queued += bytes;
+    const transferGuard = wireGuard?.epochs?.length
+      ? { epochs: wireGuard.epochs, replacement: wireGuard.replacement }
+      : undefined;
+    this.worker.postMessage({
+      type: 'frame',
+      frame,
+      bytes,
+      ...(transferGuard ? { wireGuard: transferGuard } : {}),
+      ...(handoffOnClose ? { handoffOnClose: true } : {}),
+    });
     if (this.bufferedAmount > DRAIN_LOW_WATER_BYTES) this.drainArmed = true;
   }
   replaceClient(next: AgentNetClient): Promise<void> {
@@ -506,7 +581,7 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
     const id = ++this.request;
     return new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => { this.renewals.delete(id); reject(new Error('AGENT_NET_RENEW_TIMEOUT')); }, 15_000); timer.unref();
-      this.renewals.set(id, { resolve: () => { this.client = next; resolve(); }, reject, timer });
+      this.renewals.set(id, { resolve: () => { this.client = next; this.verifiedDelegations = new WeakMap(); resolve(); }, reject, timer });
       this.worker.postMessage({ type: 'renew', id, client: workerClient(next) });
     });
   }
@@ -551,9 +626,20 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
     }
     if (message.type === 'delegation-requests') { this.options.onDelegationRequests?.(message.requests); return; }
     if (message.type === 'delegations') {
-      this.delegations = Array.isArray(message.delegations) ? message.delegations.filter((d: unknown): d is Delegation =>
-        verifyDelegation(this.client.rootPublicKey, d) && d.networkId === this.client.certificate.networkId
-        && delegationVisibleTo(d, this.client.identity, this.client.delegation)) : [];
+      this.verifiedDelegations = new WeakMap();
+      const verified: Delegation[] = [];
+      if (Array.isArray(message.delegations)) {
+        for (const d of message.delegations as unknown[]) {
+          if (verifyDelegation(this.client.rootPublicKey, d)
+            && d.networkId === this.client.certificate.networkId
+            && delegationVisibleTo(d, this.client.identity, this.client.delegation)) {
+            const frozen = freezeDelegationSnapshot(d);
+            this.rememberVerifiedDelegation(frozen);
+            verified.push(frozen);
+          }
+        }
+      }
+      this.delegations = verified;
       this.options.onDelegations?.(this.delegations);
       this.emit('delegations', this.delegations);
       return;
@@ -714,25 +800,38 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
    * without the snapshots the log read "connected via relay" for peers that had long since moved to a direct path
    * (2026-11-21: a comparison report concluded from it that no two computers were connected directly; six of eight were).
    * A route that keeps flipping is written at most once per {@link PATH_MOVE_LOG_INTERVAL_MS} per peer; the snapshot after
-   * that writes where it ended up.
+   * that writes where it ended up, with how many moves the snapshots saw since the previous line when there were more than
+   * one. 2026-12-03: a LAN peer read as "on the relay for exactly 30 s" every time (519 times in a day); the 30 s was this
+   * interval, not how long it stayed on the relay.
    */
   private logPath(id: unknown, path: unknown, moved = false): void {
     if (typeof id !== 'string' || !this.options.log) return;
     const next = path === 'direct' || path === 'relay' ? path : null;
+    const seen = this.seenPaths.get(id) ?? null;
+    this.seenPaths.set(id, next);
+    if (seen && next && seen !== next) this.unloggedMoves.set(id, (this.unloggedMoves.get(id) ?? 0) + 1);
     const previous = this.loggedPaths.get(id) ?? null;
-    if (this.loggedPaths.has(id) && previous === next) return;
-    // A peer that was never connected has nothing to report when it is not connected.
-    if (!this.loggedPaths.has(id) && next === null) return;
+    const moves = this.unloggedMoves.get(id) ?? 0;
+    let message: string;
     if (moved) {
       // Opening and closing are the worker's `path` messages; a snapshot only adds the move between two routes.
-      if (!previous || !next) return;
+      if (!previous || !next || (previous === next && moves === 0)) return;
       const now = performance.now(), last = this.pathMovedAt.get(id);
       if (last !== undefined && now - last < (this.options.pathMoveLogIntervalMs ?? PATH_MOVE_LOG_INTERVAL_MS)) return;
       this.pathMovedAt.set(id, now);
+      message = previous === next ? `back on ${next}` : `moved from ${previous} to ${next}`;
+      if (moves > 1 && last !== undefined) message += ` (${moves} moves seen in the last ${Math.round((now - last) / 1000)}s)`;
+    } else {
+      if (previous === next) return;
+      message = next ? `connected via ${next}` : 'disconnected';
+      if (!next) {
+        this.pathMovedAt.delete(id);
+        if (moves > 0) message += ` (${moves} ${moves === 1 ? 'move' : 'moves'} seen since the last path log)`;
+      }
     }
-    if (!next) this.pathMovedAt.delete(id);
+    this.unloggedMoves.delete(id);
     this.loggedPaths.set(id, next);
-    this.options.log.info(`agent-net peer ${shortDeviceRef(id)} ${!next ? 'disconnected' : moved ? `moved from ${previous} to ${next}` : `connected via ${next}`}`);
+    this.options.log.info(`agent-net peer ${shortDeviceRef(id)} ${message}`);
   }
   private async controlRequest(message: any): Promise<void> {
     const controller = new AbortController();
@@ -770,13 +869,13 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
   private dispose(code: number, drainWorker = false) {
     if (this.closed) return; this.closed = true;
     this.options.log?.info(`agent-net socket closed code=${code}`);
-    this.loggedPaths.clear(); this.pathMovedAt.clear();
+    this.loggedPaths.clear(); this.pathMovedAt.clear(); this.seenPaths.clear(); this.unloggedMoves.clear();
     if (this.closeTimer) clearTimeout(this.closeTimer);
     this.stopRelayWatch();
     for (const request of this.http.values()) request.abort(); this.http.clear();
     for (const ws of this.network.values()) closeWebSocketGracefully(ws); this.network.clear();
     for (const request of this.renewals.values()) { clearTimeout(request.timer); request.reject(new Error('AGENT_NET_SOCKET_CLOSED')); }
-    this.renewals.clear(); this.status.clear(); this.delegations = []; this.queued = 0; this.remoteQueued = 0;
+    this.renewals.clear(); this.status.clear(); this.delegations = []; this.verifiedDelegations = new WeakMap(); this.queued = 0; this.remoteQueued = 0;
     this.sessions.closeAll('DEVICE_OFFLINE');
     if (drainWorker) {
       setTimeout(() => {

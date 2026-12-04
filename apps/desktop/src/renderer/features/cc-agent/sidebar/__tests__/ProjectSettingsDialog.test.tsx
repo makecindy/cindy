@@ -63,7 +63,7 @@ function makeSnapshot(
   };
 }
 
-describe('ProjectSettingsDialog rename save payload', () => {
+describe('ProjectSettingsDialog', () => {
   const invoke = vi.fn();
   const deleteLocalAlias = vi.fn();
   const updateLocalInfo = vi.fn();
@@ -119,6 +119,51 @@ describe('ProjectSettingsDialog rename save payload', () => {
     });
     return view;
   }
+
+  // #15174, unit: a Windows host may allocate a numbered folder after the preview renders.
+  it('previews the target location and opens the actual directory from the remote creation receipt', async () => {
+    const snap = { ...makeSnapshot(), platform: 'win32', settingsVersion: 8, creationRoot: 'D:\\Projects\\' };
+    const candidate = 'D:\\Projects\\Demo-3';
+    const actual = 'D:\\Projects\\Demo-4';
+    invoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) =>
+      channel === PROJECT_ALIASES_GET_CHANNEL
+        ? args?.length ? { ...snap, folderAvailability: { requestedPath: 'D:\\Projects\\Demo', existingKind: 'directory', availablePath: candidate } } : snap
+        : { createdProjectKey: `local:${actual}` },
+    );
+    await remoteProjectAliases.refresh(DEVICE_ID, () => true, true);
+    const onCreated = vi.fn();
+    const view = render(
+      <ProjectSettingsDialog
+        project={makeProject({ workingDir: '', displayName: '' })}
+        create
+        onClose={vi.fn()}
+        onCreated={onCreated}
+      />,
+    );
+    const input = view.getByLabelText('projectSettings.name') as HTMLInputElement;
+    await waitFor(() => expect(input.disabled).toBe(false));
+    fireEvent.change(input, { target: { value: 'Demo' } });
+    expect(view.getByText('D:\\Projects\\Demo')).toBeTruthy();
+    expect(view.getByText('projectSettings.automaticMain')).toBeTruthy();
+    expect(view.getByRole('button', { name: 'projectSettings.chooseExistingFolder' })).toBeTruthy();
+    fireEvent.click(view.getByRole('button', { name: 'projectSettings.createAction' }));
+    expect(await view.findByText(candidate)).toBeTruthy();
+    expect(onCreated).not.toHaveBeenCalled();
+    expect(view.getByRole('button', { name: 'projectSettings.useExistingFolder' })).toBeTruthy();
+    fireEvent.click(view.getByRole('button', { name: 'projectSettings.changeIcon' }));
+    fireEvent.click(view.getByRole('button', { name: 'Folder' }));
+    const applyIcon = view.getByRole('button', { name: 'projectSettings.applyIcon' }) as HTMLButtonElement;
+    expect(applyIcon.disabled).toBe(false);
+    fireEvent.click(applyIcon);
+    expect((view.getByRole('button', { name: 'projectSettings.createAction' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(view.getByText(candidate)).toBeTruthy();
+    expect(onCreated).not.toHaveBeenCalled();
+    fireEvent.click(view.getByRole('button', { name: 'projectSettings.createNamedFolder' }));
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith(actual));
+    expect(invoke).toHaveBeenCalledWith(DEVICE_ID, PROJECT_SETTINGS_SET_CHANNEL, [
+      expect.objectContaining({ projectKey: 'local:', create: true }),
+    ]);
+  });
 
   it('saves explicit basename alias when renaming a disambiguated project back to its folder name', async () => {
     await seedRemoteSnapshot([]);
@@ -203,6 +248,52 @@ describe('ProjectSettingsDialog rename save payload', () => {
       [
         expect.objectContaining({
           value: { name: '' },
+        }),
+      ],
+    );
+  });
+
+  it('shows and saves project notification mute toggle only when host supports settingsVersion >= 9', async () => {
+    // Old host (settingsVersion: 7): toggle hidden.
+    await seedRemoteSnapshot([]);
+    const oldView = await renderDialog(makeProject(), vi.fn());
+    expect(oldView.queryByRole('switch', { name: 'projectSettings.muteNotifications' })).toBeNull();
+    oldView.unmount();
+
+    // New host (settingsVersion: 9): toggle shown and saved inside profile payload.
+    const snapV9: HostProjectAliasesSnapshot = {
+      ...makeSnapshot([]),
+      settingsVersion: 9,
+      mutedProjects: [],
+    };
+    invoke.mockImplementation(async (_deviceId: string, channel: string) => {
+      if (channel === PROJECT_ALIASES_GET_CHANNEL) return snapV9;
+      if (channel === PROJECT_SETTINGS_SET_CHANNEL) return { ...snapV9, mutedProjects: ['local:/home/ubuntu/source/smg'] };
+      return null;
+    });
+    await remoteProjectAliases.refresh(DEVICE_ID, () => true, true);
+
+    const onClose = vi.fn();
+    const view = await renderDialog(makeProject(), onClose);
+    const muteSwitch = await view.findByRole('switch', { name: 'projectSettings.muteNotifications' });
+    expect(muteSwitch.getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(muteSwitch);
+    expect(muteSwitch.getAttribute('aria-checked')).toBe('true');
+
+    const saveButton = view.getByRole('button', { name: 'projectSettings.save' });
+    await act(async () => {
+      fireEvent.click(saveButton);
+    });
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(invoke).toHaveBeenCalledWith(
+      DEVICE_ID,
+      PROJECT_SETTINGS_SET_CHANNEL,
+      [
+        expect.objectContaining({
+          create: false,
+          projectKey: 'local:/home/ubuntu/source/smg',
+          field: 'profile',
+          value: { notificationsMuted: true },
         }),
       ],
     );

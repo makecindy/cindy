@@ -9,6 +9,7 @@ import { Platform } from 'react-native';
 import { ComposerRichInput, type ComposerRichInputHandle, type ComposerRichInputProps } from '@/session/ComposerRichInput';
 import { composerDocumentProjectedText, composerDocumentQuotes, composerDocumentsEqual, composerDocumentHasContent, normalizeComposerDocument, textComposerDocument, type ComposerDocument } from '@/session/composerDocument';
 import { createComposerDraftSource } from '@/session/composerDraftSource';
+import { createGhostCardTaskAutoArchive } from '@cindy/maker-shared/ghost-card-task-archive';
 
 // Execute the page's real cancellation/persistence callbacks with the mounted
 // editor below, without importing the unrelated native/network page UI.
@@ -269,7 +270,6 @@ it.each([false, true])('restores queue-edit draft without losing later typing or
     composerDocumentRef, draftRef: { current: '' }, pendingSkillSelectionRef: { current: null },
     composerDocumentProjectedText, composerDraftSource: source, sessionId: 'task',
     voiceDictionaryLearningTrackerRef: { current: null }, saveComposerDocumentDraft, saveComposerDraft,
-    inspectVoiceRefinementUndoDraft: vi.fn(),
   });
   onChangeDocument.mockImplementation(pageCallback('applyRichComposerChange', { applyComposerDocument, queueEditingRef, messageEditingRef: { current: null } }));
   const exitQueueEdit = pageCallback('exitQueueEdit', {
@@ -667,7 +667,6 @@ it.each(['empty', 'follow-up', 'not-cleared', 'cancelled'] as const)('preserves 
     composerDocumentRef, draftRef: { current: '' }, pendingSkillSelectionRef: { current: null },
     composerDocumentProjectedText, composerDraftSource: source, sessionId: 'task',
     voiceDictionaryLearningTrackerRef: { current: null }, saveComposerDocumentDraft, saveComposerDraft: vi.fn(),
-    inspectVoiceRefinementUndoDraft: vi.fn(),
   });
   const editing = { clientId: 'queue-1' };
   const restore = pageCallback('restoreDraftAfterFailure', {
@@ -714,6 +713,7 @@ it('dismisses the new-task keyboard on Send before async preparation finishes', 
   const createMessageSession = pageCallback('createMessageSession', {
     leaveForeignOutboxRecovery: () => false,
     creatingRef: { current: false },
+    mainCheckoutBusyRef: { current: false },
     voicePermissionRequestInFlightRef: { current: false },
     voiceStartupInFlightRef: { current: false },
     voiceStopInFlightRef: { current: false },
@@ -790,9 +790,12 @@ it.each(['ios-native', 'android-webview', 'message-edit-resend'] as const)('only
     finishHandoff = () => reject(new Error('abort-after-check'));
   });
   const currentSession = { id: 's1', workingDir: '/repo', permissionMode: 'ask', planModeEnabled: false };
+  // #14888: execute the actual send before history or outbox handoff and
+  // observe the state that controls the task's pending archive hint.
+  const taskAutoArchive = createGhostCardTaskAutoArchive();
+  taskAutoArchive.enable(currentSession.id);
+  taskAutoArchive.setArmed(currentSession.id, 'card', true);
   const sendFn = pageCallback('send', {
-    readSendButtonOrigin: () => null,
-    sendButtonRef: { current: null },
     messageEditSubmittingRef: { current: editorKind === 'message-edit-resend' },
     composerDraftHydrated: true,
     voiceState: 'idle',
@@ -802,6 +805,7 @@ it.each(['ios-native', 'android-webview', 'message-edit-resend'] as const)('only
     setSending: vi.fn(),
     remoteSessionStore: { acquireSessionMessageWork: () => ({ release: () => {} }) },
     sessionId: 's1',
+    taskAutoArchive,
     deviceId: 'd1',
     deviceIdRef: { current: 'd1' },
     outboxSessionAliveRef: { current: 's1' },
@@ -879,6 +883,7 @@ it.each(['ios-native', 'android-webview', 'message-edit-resend'] as const)('only
     else expect(nativeBlur).toHaveBeenCalledOnce();
     expect(dismiss).toHaveBeenCalledOnce();
   }
+  expect(taskAutoArchive.getState(currentSession.id)).toBe('cancelled');
   finishHandoff();
   await running;
 });

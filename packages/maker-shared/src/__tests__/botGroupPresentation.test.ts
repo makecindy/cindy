@@ -43,7 +43,10 @@ import {
 } from '../botGroupPresentation.js';
 import { buildBotGroupQuoteCard } from '../botGroupQuote.js';
 import { buildBotGroupLiveTaskCard } from '../botGroupTask.js';
-import { ambiguousBotGroupMentionLabels, resolveBotGroupMentions, splitBotGroupRelaySteps } from '../botGroupMentions.js';
+import {
+  ambiguousBotGroupMentionLabels, BOT_GROUP_BROADCAST_MENTION_LABELS, resolveBotGroupMentions,
+  splitBotGroupRelaySteps, stripLeadingBotGroupMentions,
+} from '../botGroupMentions.js';
 import { chatGroupTalkRouteKey, groupLaneOfRouteKey, isChatOnlyGroupLane, BOT_GROUP_RUNTIME_FAILURE_CODES, readBotGroupExecutionFailure, type BotGroupErrorCode, type BotGroupExecutionFailureView, type BotGroupMemberView, type BotGroupMessageView, type BotGroupNoticeCode, type BotGroupOpenPlanSummary, type BotGroupPlanStepStatus, type BotGroupPlanView, type BotGroupSummary, type BotGroupThreadSummary } from '../botGroupChat.js';
 
 // Unit: the settings selector used to display ID-only legacy rows verbatim. Resolve only
@@ -51,9 +54,60 @@ import { chatGroupTalkRouteKey, groupLaneOfRouteKey, isChatOnlyGroupLane, BOT_GR
 it('labels eligible group computers from the directory without changing their routing IDs', () => {
   const computers = ['c', 'a', 'b'].map(id => ({ id, name: id }));
   const directory = [{ deviceId: 'b', name: 'Studio' }, { deviceId: 'other', name: 'Laptop' }];
-  const expected = [{ id: 'c', name: 'Computer (2)' }, { id: 'a', name: 'Computer (1)' }, { id: 'b', name: 'Studio' }];
+  const expected = [
+    { id: 'c', name: 'Computer (2)', isSelf: false, online: null },
+    { id: 'a', name: 'Computer (1)', isSelf: false, online: null },
+    { id: 'b', name: 'Studio', isSelf: false, online: null },
+  ];
   expect(groupAssistantComputerOptions(computers, directory, 'Computer')).toEqual(expected);
   expect(groupAssistantComputerOptions(computers.reverse(), directory, 'Computer')).toEqual(expected.reverse());
+});
+
+// Unit: filter retired devices only once an authoritative directory is loaded, disambiguate names
+// after filtering, retain the bound selection, never empty a non-empty list, and order self/online first.
+it('filters retired computers, keeps selected/self fallback, disambiguates remaining names, and sorts self and online first', () => {
+  const computers = [
+    { id: 'old-studio', name: 'DashdeMac-Studio.local' },
+    { id: 'offline-mbp', name: 'Dashs-MacBook-Pro.local' },
+    { id: 'online-mbp', name: 'Dashs-MacBook-Pro.local' },
+    { id: 'self-studio', name: 'DashdeMac-Studio.local' },
+    { id: 'retired-selected', name: 'Old VM' },
+  ];
+  const directory = [
+    { deviceId: 'offline-mbp', name: 'Work MBP', online: false, isSelf: false },
+    { deviceId: 'online-mbp', name: 'Work MBP', online: true, isSelf: false },
+    { deviceId: 'self-studio', name: 'Dash Studio', online: true, isSelf: true },
+  ];
+  const registeredIds = new Set(directory.map(device => device.deviceId));
+
+  // Authoritative directory drops retired devices (keeping selectedId) before numbering duplicates.
+  expect(groupAssistantComputerOptions(computers, directory, 'Computer', {
+    registeredIds,
+    selectedId: 'retired-selected',
+  })).toEqual([
+    { id: 'self-studio', name: 'Dash Studio', isSelf: true, online: true },
+    { id: 'online-mbp', name: 'Work MBP (2)', isSelf: false, online: true },
+    { id: 'retired-selected', name: 'Old VM', isSelf: false, online: null },
+    { id: 'offline-mbp', name: 'Work MBP (1)', isSelf: false, online: false },
+  ]);
+
+  // Partial/unloaded directory (registeredIds: null) keeps all rows while still honoring selfDeviceId.
+  const whileLoading = groupAssistantComputerOptions(computers, null, 'Computer', {
+    registeredIds: null,
+    selfDeviceId: 'self-studio',
+  });
+  expect(whileLoading?.map(item => [item.id, item.isSelf])).toEqual([
+    ['self-studio', true],
+    ['old-studio', false],
+    ['offline-mbp', false],
+    ['online-mbp', false],
+    ['retired-selected', false],
+  ]);
+
+  // Never empty a non-empty server list into a dead end when no ID matches registeredIds.
+  expect(groupAssistantComputerOptions([{ id: 'legacy', name: 'Legacy' }], [], 'Computer', {
+    registeredIds: new Set(['unrelated']),
+  })).toEqual([{ id: 'legacy', name: 'Legacy', isSelf: false, online: null }]);
 });
 
 // Unit: a public export shares a person's group name, not directory or ownership metadata.
@@ -809,6 +863,33 @@ describe('companion labels as the signed-in account reads them', () => {
     expect(target('@青禾 (Chris) 看一下')).toEqual(['my-namesake']);
     expect(target('@Cindy 看一下')).toEqual(['cindy']);
     expect(target('@Cindy (Chris) 看一下')).toEqual(['cindy-namesake']);
+  });
+
+  // Basis: task-and-conversation-naming.md「新建任务的自动标题」— strip leading @mentions
+  // from group task title seeds without touching mid-sentence mentions or @scope/pkg tokens.
+  it.each([
+    ['@小助理🐈‍⬛ 排查 429 报错', '排查 429 报错'],
+    ['@小助理🐈‍⬛排查 429 报错', '排查 429 报错'],
+    ['@Cindy @小助理🐈‍⬛，一起看下', '一起看下'],
+    ['@所有人：今天发版检查', '今天发版检查'],
+    ['@Everyone please check', 'please check'],
+    ['@All buddies', ''],
+    ['@Alle Freunde bitte prüfen', 'bitte prüfen'],
+    ['@すべての仲間 確認', '確認'],
+    ['@모든 동반자 확인', '확인'],
+    ['＠Cindy: review PR', 'review PR'],
+    ['@小助理🐈‍⬛', ''],
+    ['帮我查下 @小助理🐈‍⬛ 的配置', '帮我查下 @小助理🐈‍⬛ 的配置'],
+    ['@Anna check login', '@Anna check login'],
+    ['@cindy/maker-shared 构建失败', '@cindy/maker-shared 构建失败'],
+  ])('strips only leading group mentions for title seed: %s -> %s', (input, expected) => {
+    const members = [
+      { botId: 'cat', name: '小助理🐈‍⬛', displayName: '小助理🐈‍⬛' },
+      { botId: 'cindy', name: 'Cindy', displayName: 'Cindy' },
+      { botId: 'cindy-lower', name: 'cindy', displayName: 'cindy' },
+      { botId: 'ann', name: 'Ann', displayName: 'Ann' },
+    ];
+    expect(stripLeadingBotGroupMentions(input, { members, allLabels: BOT_GROUP_BROADCAST_MENTION_LABELS })).toBe(expected);
   });
 });
 

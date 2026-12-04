@@ -192,9 +192,24 @@ function useAnswerWidth(): [number | undefined, (element: HTMLDivElement | null)
     const measure = () => setWidth(element.clientWidth || undefined);
     measure();
     if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(measure);
+    let rafId: number | null = null;
+    const scheduleMeasure = () => {
+      if (typeof requestAnimationFrame === 'undefined') {
+        measure();
+        return;
+      }
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        measure();
+      });
+    };
+    const observer = new ResizeObserver(scheduleMeasure);
     observer.observe(element);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      if (rafId !== null) cancelAnimationFrame(rafId);
+    };
   }, [element]);
   return [width, setElement];
 }
@@ -251,9 +266,24 @@ function RichSendPreview({ text }: { text: string }) {
     const measure = () => setFoldable(element.scrollHeight > element.clientHeight + 1);
     measure();
     if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(measure);
+    let rafId: number | null = null;
+    const scheduleMeasure = () => {
+      if (typeof requestAnimationFrame === 'undefined') {
+        measure();
+        return;
+      }
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        measure();
+      });
+    };
+    const observer = new ResizeObserver(scheduleMeasure);
     observer.observe(element);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      if (rafId !== null) cancelAnimationFrame(rafId);
+    };
   }, [text, open]);
   return <div className="rich-answer-send-preview">
     <p ref={ref} className="rich-answer-caption" data-folded={open ? undefined : ''}>{text}</p>
@@ -882,10 +912,27 @@ function AnswerLineChart({
   const ref = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(480);
   useEffect(() => {
-    if (!ref.current) return;
-    const observer = new ResizeObserver((entries) => setWidth(entries[0].contentRect.width));
-    observer.observe(ref.current);
-    return () => observer.disconnect();
+    const el = ref.current;
+    if (!el) return;
+    let rafId: number | null = null;
+    let nextWidth = el.clientWidth;
+    const observer = new ResizeObserver((entries) => {
+      nextWidth = entries[0]?.contentRect.width ?? el.clientWidth;
+      if (typeof requestAnimationFrame === 'undefined') {
+        setWidth(nextWidth);
+        return;
+      }
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        setWidth(nextWidth);
+      });
+    });
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+      if (rafId !== null) cancelAnimationFrame(rafId);
+    };
   }, []);
   const plot = richLinePlot(data, width, node.props);
   return (

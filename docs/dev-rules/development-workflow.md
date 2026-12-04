@@ -173,11 +173,15 @@ worktree 建成空目录或自动切到项目根继续修改代码。
     重型 workspace 在本次 runner 内独占；这些边界不限制其它 session。
     可用 `--workspace-concurrency=1` 调低同一次运行的 workspace 并发；需要不同 worker
     配额时，可直接调用目标包 Vitest 的 `--maxWorkers` 参数。
-  - **跨 worktree 排队默认关闭**：只有主动传 `--lock` 的本地重型测试命令才参与同仓共享
-    loopback TCP 锁。`--no-lock` 保留兼容，不能与 `--lock` 同时使用。直接运行 Desktop
-    Vitest 也不再隐式加第二层锁。选择排队后，等待超过 15 分钟以退出码 `75` 结束，表示
-    测试尚未执行；`guard` 和 CI 不参与。锁只协调同样选择 `--lock` 的进程，不能管理
-    未选择排队的任务；有意统一预算时由使用者或宿主协调各入口。
+  - **跨 worktree 排队默认关闭**：只有主动传 `--lock` 或在本机显式设置环境变量
+    `CINDY_TEST_GATE_LOCK=1`（非空且非 `0`/`false`，大小写不敏感；见
+    `scripts/test-gate-lock.mjs`）的本地重型测试命令才参与同仓共享 loopback TCP 锁。
+    优先级为：CI（`CI` / `GITHUB_ACTIONS`）始终禁用 > CLI `--no-lock` 显式关闭 >
+    CLI `--lock` / `CINDY_TEST_GATE_LOCK` 启用；`--lock` 与 `--no-lock` 不能同时使用。
+    `test-workspaces.mjs` 启动子进程时会剥离 `CINDY_TEST_GATE_LOCK`，避免嵌套 runner
+    自锁或污染测试。直接运行 Desktop Vitest 也不再隐式加第二层锁。选择排队后，等待超过
+    15 分钟以退出码 `75` 结束，表示测试尚未执行；`guard` 和 CI 不参与。锁只协调同样选择
+    排队的进程，不能管理未选择排队的任务；有意统一预算时由使用者或宿主协调各入口。
   - **Agent 环境变量**：workspace runner 启动测试前清掉 Agent 终端可能带着、会改变测试结果
     但不属于被测代码的变量（`NODE_ENV`、`NODE_DEBUG`、`CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL`、
     `CINDY_INPUT_HANDOFF_ROUTE`），并在输出里列出清掉了哪些。新发现同类变量时加进
@@ -216,6 +220,17 @@ squash 后分支里的提交不会出现在 `main` 的历史中，对日常开�
   的改动，还可能与 `main` 冲突。
 - 以另一个 PR 分支为 base 的叠放 PR：下层合入后，上层先 rebase 到最新 `main`
   （`git rebase --onto origin/main <下层分支合入前的 head>`）再继续，否则会带着下层的旧提交。
+
+### 下游／个人 Fork 与公开修复边界
+
+- **上游审批门禁仅约束 `makecindy/cindy`**：本仓规则里的合并审批与治理门禁（插件基座白名单
+  放行门、自动更新器维护者确认、PR-first 与直推额外门禁等）只约束向官方仓 `makecindy/cindy`
+  的合入。目标仓库是个人或下游 fork 时（无论维护自有分支还是原样同步上游已合并提交），是否需要
+  审批、由谁合并均以该 fork 自身的分支保护设置与维护者指令为准；Agent 不得以继承自上游的审批
+  规则阻拦 fork 合并，也不得要求 fork 维护者另找上游放行人重复审批。
+- **不把常规修复卡进私密安全通道**：向 `makecindy/cindy` 提 PR 修复普通缺陷、本机单人竞态、
+  常规安全加固或已在公开渠道讨论的问题时，直接按公开流程推送 fork 并提交 PR；不得机械套用
+  [`SECURITY.md`](../../SECURITY.md) 拒绝推送或强制改走私密安全报告（详见 `SECURITY.md`）。
 
 ## 3. Review 严重度口径
 

@@ -341,6 +341,49 @@ describe('apiFetchRaw', () => {
         retryAt: Date.parse('2026-11-26T04:00:12.000Z'),
       });
   });
+
+  // Foreground send diagnostics (unit): 429/408/5xx HTTP errors previously threw ApiError
+  // silently with zero debug logs. Gap: prior tests verified ApiError fields, not redacted logging.
+  it('logs redacted http error diagnostics for 429 and 503 without leaking ids, queries, or response bodies', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-26T04:00:00Z'));
+    const logs: string[] = [];
+    setMobileDebugSink((level, scope, args) => { logs.push(serializeMobileDebugRecord(level, scope, args)); });
+    const roomId = '11111111-2222-4333-8444-555555555555';
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: { code: 'RATE_LIMITED', message: 'secret-body-429' } }), {
+        status: 429,
+        headers: { 'Retry-After': '4' },
+      }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: { code: 'UPSTREAM_BUSY', message: 'secret-body-503' } }), {
+        status: 503,
+      })));
+
+    await expect(apiFetchRaw(`/v1/conversations/${roomId}/messages?after=99&token=secret-query`, {
+      baseUrl: 'https://chat.example.invalid',
+      method: 'POST',
+    })).rejects.toMatchObject({ status: 429, code: 'RATE_LIMITED' });
+
+    await expect(apiFetchRaw('/v1/items/987654321/send?foo=bar', {
+      baseUrl: 'https://chat.example.invalid',
+      method: 'GET',
+    })).rejects.toMatchObject({ status: 503, code: 'UPSTREAM_BUSY' });
+
+    const joined = logs.join('\n');
+    expect(logs).toHaveLength(2);
+    expect(logs[0]).toContain('"level":"warn"');
+    expect(logs[0]).toContain('"scope":"network"');
+    expect(logs[0]).toContain('/v1/conversations/:id/messages');
+    expect(logs[0]).toContain('"status":429');
+    expect(logs[0]).toContain('"retryAfterMs":4000');
+    expect(logs[1]).toContain('/v1/items/:id/send');
+    expect(logs[1]).toContain('"status":503');
+    expect(joined).not.toContain(roomId);
+    expect(joined).not.toContain('987654321');
+    expect(joined).not.toContain('secret-query');
+    expect(joined).not.toContain('secret-body-429');
+    expect(joined).not.toContain('secret-body-503');
+  });
 });
 
 // Self-hosted relay (docs/self-hosted-relay-plan.md §5.3, §8): every device-link REST consumer goes

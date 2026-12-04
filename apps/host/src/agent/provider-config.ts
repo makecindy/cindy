@@ -24,7 +24,9 @@ import { createClaudeNativeCli } from '../../../desktop/src/main/maker-host/clau
 import { readClaudeCliLoginStatusBySpawn } from '@cindy/maker-core/claude-cli-login-status';
 import { setActiveCatalog, setCustomProviders, setCustomProviderConfigs, setSubscriptionPoolProviders, setLocalCatalogOverrides, getActiveCatalog } from '../../../desktop/src/main/maker-host/active-catalog.js';
 import { publishSubscriptionPoolProviders } from '../../../desktop/src/main/maker-host/subscriptionPoolCatalog.js';
-import { readCreatedSubscriptionProvidersIfReadable } from '../../../desktop/src/main/subscription-accounts/placement.js';
+import { apiKeyPoolMembers } from '../../../desktop/src/main/subscription-accounts/apiKeyMembers.js';
+import { providerAccounts, readCreatedSubscriptionProvidersIfReadable } from '../../../desktop/src/main/subscription-accounts/placement.js';
+import { readPool } from '../../../desktop/src/main/subscription-accounts/store.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
 import { createCatalogCache } from '../../../desktop/src/main/maker-host/catalogCache.js';
 import { readModelCatalogOverrides } from '../../../desktop/src/main/maker-host/model-catalog-override-store.js';
@@ -142,7 +144,20 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
       const configs = await headers.listCustomProvidersWithSecureHeaders(); check();
       if (generation !== listGeneration) return configs;
       setCustomProviderConfigs(configs);
-      publishSubscriptionPoolProviders({ readCreatedSubscriptionProvidersIfReadable, setSubscriptionPoolProviders, log });
+      publishSubscriptionPoolProviders({
+        readCreatedSubscriptionProvidersIfReadable,
+        setSubscriptionPoolProviders,
+        poolMembership: (kind, providerId) => {
+          const pool = readPool(kind);
+          const native = pool ? providerAccounts(kind, pool.accounts, providerId) : [];
+          const api = kind === 'openai' ? apiKeyPoolMembers(providerId).length : 0;
+          return {
+            count: native.length + api,
+            identities: native.map((account) => account.lastConfirmedIdentity),
+          };
+        },
+        log,
+      });
       setLocalCatalogOverrides(readModelCatalogOverrides());
       return configs;
     } catch (err) {
@@ -162,8 +177,12 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     grok.resetGrokOAuthMemoryCache();
     await codexAccounts.close();
   };
+  const readHeaders = (id: string, agent: string) => {
+    const value = readStrict(customProviderHeaderStorageKey(storedCustomProviderId(id), agent));
+    return value === null ? null : parseCustomProviderHeaders(value);
+  };
   const api = {
-    list, readKey, oauth, grok, builtinStore,
+    list, readKey, readHeaders, oauth, grok, builtinStore,
     // Browser recipes whose renewal rotates the refresh token are not read while held (held-credentials.ts).
     recipeSecretIo: holdRecipeSecrets(oauthStorage, () => options.isProfileHeld?.() === true), codexAccounts, claudeNative, cancelLogins,
     async close() {
@@ -221,10 +240,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     },
   };
   setCustomProviderKeyReader(readKey);
-  setCustomProviderHeaderReader((id, agent) => {
-    const value = readStrict(customProviderHeaderStorageKey(storedCustomProviderId(id), agent));
-    return value === null ? null : parseCustomProviderHeaders(value);
-  });
+  setCustomProviderHeaderReader(readHeaders);
   setOAuthTokenReader(id => {
     check();
     const provider = getActiveCatalog().providers.find(p => p.id === id);

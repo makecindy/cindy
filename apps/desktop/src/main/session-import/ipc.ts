@@ -15,14 +15,14 @@ import {
 } from './executor.js';
 import { registerSessionImportRemoteResource } from './remoteResource.js';
 import { invalidateImportScan, scanImportSources } from './scan.js';
-import type { ImportJobView, ImportScanResult } from './types.js';
+import { SESSION_IMPORT_KEY_RE, type ImportJobView, type ImportScanResult } from './types.js';
 
 const MAX_KEYS = 5000;
 
 function keysOf(request: unknown): string[] {
   const raw = (request as { keys?: unknown } | null)?.keys;
   if (!Array.isArray(raw)) throwIpcError('INVALID_PARAMS', 'keys must be an array');
-  const keys = raw.filter((k): k is string => typeof k === 'string' && /^[a-z]+:[^\s]{1,512}$/.test(k));
+  const keys = raw.filter((k): k is string => typeof k === 'string' && SESSION_IMPORT_KEY_RE.test(k));
   if (keys.length === 0) throwIpcError('INVALID_PARAMS', 'no valid keys');
   if (keys.length > MAX_KEYS) throwIpcError('INVALID_PARAMS', 'too many keys');
   return keys;

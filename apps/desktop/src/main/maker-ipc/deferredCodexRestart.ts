@@ -141,9 +141,10 @@ export class DeferredCodexRestartService {
    * (残余窗口:该新会话在旧 native 状态的 host 上运行,直至兑现后被关闭重建,
    * 见模块注释)。串行化冲突(别的边界正在兑现)同样放行,不让会话创建卡等。
    */
-  async flushBeforeLocalCodexSessionStart(): Promise<void> {
-    if (!this.pending) return;
+  async flushBeforeLocalCodexSessionStart(): Promise<boolean> {
+    if (!this.pending) return false;
     await this.tryApply();
+    return true;
   }
 
   /**
