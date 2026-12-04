@@ -515,7 +515,6 @@ async function inspectCleanupCandidates(
   const deduped: Array<{ physical: string; key: string; branch?: string; locked: boolean }> = [];
   const seenKeys = new Set<string>([repoRootKey]);
   for (const item of parsed) {
-    if (targetKey !== undefined && normalizePathKey(item.path) !== targetKey) continue;
     const physical = await safeRealpath(item.path, realpathFn);
     const key = normalizePathKey(physical);
     if (targetKey !== undefined && key !== targetKey) continue;

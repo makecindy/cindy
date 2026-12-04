@@ -44,7 +44,7 @@ function makeMemoryPolicyStore() {
 }
 
 beforeAll(() => {
-  root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-idle-cleanup-unit-')));
+  root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-idle-cleanup-unit-')));
 });
 
 afterAll(() => {
@@ -81,6 +81,53 @@ function porcelainEntry(wtPath: string, branch?: string, head = 'deadbeef'): str
 }
 
 describe('listWorktreeCleanupCandidates & cleanupIdleWorktrees', () => {
+  // #15530: scan returns physical paths while Git may retain a repository alias.
+  // Existing tests use identical registered/requested paths; exercise public cleanup
+  // with differing paths, including a target that becomes dirty after scanning (unit tier).
+  it.each([false, true])('rechecks physical targets registered through an alias (dirty after scan: %s)', async (dirtyAfterScan) => {
+    const { repo, managedRoot } = makeFixtureRepo();
+    const target = path.join(managedRoot, 'target');
+    const unrelated = path.join(managedRoot, 'unrelated');
+    fs.mkdirSync(target);
+    fs.mkdirSync(unrelated);
+    const alias = path.join(root, `alias-${++seq}`, '.cindy-worktrees', 'target');
+    const porcelain = [porcelainEntry(repo, 'main'), porcelainEntry(alias, 'cindy/target'), porcelainEntry(unrelated, 'cindy/unrelated')].join('');
+    let underLock = false;
+    const removed: string[] = [];
+    const exec = vi.fn<NonNullable<IdleCleanupDeps['gitExec']>>(async (args, cwd) => {
+      if (args[0] === 'worktree' && args[1] === 'list') return { stdout: porcelain, stderr: '' };
+      if (args[0] === 'status' && cwd === target && underLock && dirtyAfterScan) {
+        return { stdout: '?? local-notes.txt\0', stderr: '' };
+      }
+      if (args[0] === 'worktree' && args[1] === 'remove') removed.push(args[2]);
+      return { stdout: '', stderr: '' };
+    });
+    const deps: IdleCleanupDeps = {
+      gitExec: exec,
+      realpath: async (p) => p === alias ? target : p,
+      readActiveSessionPaths: async () => [],
+      listFailedRecyclePaths: async () => [],
+      listKeptRecyclePaths: async () => [],
+      readDefaultRef: async () => 'refs/heads/main',
+      estimateDiskBytes: async () => ({ bytes: 10, approximate: false }),
+      withLock: async (p, fn) => {
+        expect(p).toBe(target);
+        underLock = true;
+        return fn();
+      },
+    };
+    const scan = await listWorktreeCleanupCandidates(repo, deps);
+    expect(scan.items.find((item) => item.path === target)?.category).toBe('safe');
+    exec.mockClear();
+    const result = await cleanupIdleWorktrees({ baseRepo: repo, paths: [target] }, deps);
+    expect(result.removedCount).toBe(dirtyAfterScan ? 0 : 1);
+    expect(result.results[0]).toMatchObject(dirtyAfterScan
+      ? { path: target, ok: false, skippedReason: 'dirty' }
+      : { path: target, ok: true });
+    expect(removed).toEqual(dirtyAfterScan ? [] : [target]);
+    expect(exec.mock.calls.some(([, cwd]) => cwd === unrelated)).toBe(false);
+  });
+
   it('classifies managed and external worktrees accurately into safe, caution, and protected tiers', async () => {
     const { repo, managedRoot } = makeFixtureRepo();
     const safeWt = path.join(managedRoot, 'safe-merged');
@@ -347,9 +394,11 @@ describe('auto-cleanup policy & background sweep', () => {
       fs.utimesSync(dir, tenDaysAgo, tenDaysAgo);
     }
 
+    // Automatic cleanup must also re-find the physical path returned by its scan (#15530).
+    const oldSafeAlias = path.join(root, `auto-alias-${++seq}`, '.cindy-worktrees', 'old-safe');
     const porcelain = [
       porcelainEntry(repo, 'main'),
-      porcelainEntry(oldSafe, 'cindy/old-safe'),
+      porcelainEntry(oldSafeAlias, 'cindy/old-safe'),
       porcelainEntry(recentSafe, 'cindy/recent-safe'),
       porcelainEntry(oldMasked, 'cindy/old-masked'),
       porcelainEntry(recentlyReset, 'cindy/recently-reset'),
@@ -389,6 +438,7 @@ describe('auto-cleanup policy & background sweep', () => {
 
     const sweep = await runIdleWorktreeAutoCleanupIfEnabled({
       gitExec: gitExecMock as unknown as IdleCleanupDeps['gitExec'],
+      realpath: async (p) => p === oldSafeAlias ? oldSafe : p,
       listKnownBaseRepos: async () => [repo],
       readActiveSessionPaths: async () => [],
       listFailedRecyclePaths: async () => [],
