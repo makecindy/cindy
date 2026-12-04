@@ -116,6 +116,9 @@ describe('invalidateLocalUserPromptRuntimes', () => {
     const result = await invalidateLocalUserPromptRuntimes(maker);
     expect(result.requestedSessionIds).toEqual(['ok']);
     expect(maker.closeCalls.map((call) => call.id)).toEqual(['ok']);
+    // 元数据读取失败不得静默略过：无法安全跨界就不退役，但必须随结果上报
+    // （评审 PRRT_kwDOTgdRUs6_3Eyb），否则栅栏盲区里的会话一直用旧提示词。
+    expect(result.failedSessionIds).toEqual(['meta-throw']);
   });
 
   it('registers retirement intent for background-busy sessions and lets the Session gate decide', async () => {

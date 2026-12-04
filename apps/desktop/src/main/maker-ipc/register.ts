@@ -11158,6 +11158,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     // 完成后、建会话前还有终读+代数同边界捕获（见下方 admit 前），终读覆盖
     // 预检横跨保存的窗口；终读失败时保留早读代数，发布点栅栏仍会命中。
     if (!getInstanceConfig() && !o.remoteHostId && !o.agentDeviceId && o.userPrompt !== undefined) {
+      // 预检前同边界捕获启动代数：预检与终读两次读取都失败时仍保留该代数
+      // （与请求快照正文绑定）——横跨预检的保存会推进代数，发布点栅栏命中；
+      // 缺捕获时 Maker 会默认成保存后当代数，陈旧正文被放行（评审
+      // PRRT_kwDOTgdRUs6_3Eyd）。终读成功则以新代数覆盖。
+      (o as { startupUserPromptGeneration?: number }).startupUserPromptGeneration =
+        maker.readLocalStartupUserPromptGeneration();
       try {
         const fresh = await maker.readLatestStartupUserPrompt(readWindowUserPrompt);
         // CreateOpts 与 HostStartupPreferences 的 userPrompt 都是 readonly；

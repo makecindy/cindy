@@ -11,6 +11,7 @@ const log = desktopMakerLogger.child('user-prompt-runtime-invalidation');
 export interface UserPromptRuntimeInvalidationResult {
   requestedSessionIds: string[];
   deferredSessionIds: string[];
+  /** 退役失败（含清除标记失败与元数据读取失败）：随结果上报，调用方如实警告。 */
   failedSessionIds: string[];
   /** 冷 Codex 会话清掉的 product-prompt 标记数（无活运行时、下次原生 resume 恢复投递）。 */
   coldMarkersCleared: number;
@@ -136,13 +137,23 @@ export async function invalidateLocalUserPromptRuntimes(
   })();
   // 在任何元数据等待之前发布本轮清扫 promise。
   lastColdMarkerSweep = markerSweep;
+  // 活会话元数据读取失败的 id（评审 PRRT_kwDOTgdRUs6_3Eyb）：无法安全跨
+  // 远程/Review 边界就不退役，但必须随结果上报而非静默跳过。
+  const metadataFailures = new Set<string>();
   const eligibleFlags = await Promise.all(
     candidates.map(async (session: Session) => {
       try {
         const meta = await maker.getSessionMeta(session.id);
         return Boolean(meta && !meta.remoteHostId && !meta.agentDeviceId && !meta.reviewMode);
-      } catch {
-        // Unknown metadata cannot safely cross the remote / Review boundary.
+      } catch (error) {
+        // 元数据读取失败不能静默当远程会话跳过：运行时已发布，代数栅栏
+        // 不再覆盖它，直接略过会让后续发送一直用旧启动提示词且无痕迹
+        // （评审 PRRT_kwDOTgdRUs6_3Eyb）。计入 failedSessionIds 随结果上报。
+        metadataFailures.add(session.id);
+        log.warn(
+          `failed to read session metadata during retirement for ${session.id}`,
+          error instanceof Error ? { error: error.message } : { error: String(error) },
+        );
         return false;
       }
     }),
@@ -174,7 +185,7 @@ export async function invalidateLocalUserPromptRuntimes(
   // 失败集合必须在清扫落定后再快照：冷清扫未结束就复制 markerFailures，
   // 晚到失败的冷会话不会进 failedSessionIds，退役会被误放行。
   await markerSweep;
-  const failures = new Set(markerFailures);
+  const failures = new Set([...markerFailures, ...metadataFailures]);
   outcomes.forEach((outcome, index) => {
     if (outcome.status === 'rejected') failures.add(requestedSessionIds[index]!);
   });

@@ -7,6 +7,7 @@ import type { MakerSessionCreateOpts } from '../maker-ipc/sessionRequest.js';
 import { wireSessionToIpc } from '../maker-ipc/register.js';
 import { isPluginEngineTask } from '../maker-host/engineKind.js';
 import { hydrateSessionProvider } from '../maker-host/session-provider-store.js';
+import { whenColdCodexMarkerSweepSettled } from '../maker-host/user-prompt-runtime-invalidation.js';
 import { readWindowUserPrompt } from '../maker-host/userPromptWindowRead.js';
 import type { SessionLike } from './types.js';
 
@@ -113,7 +114,14 @@ export async function restoreSessionForGoal(
       mutable.startupUserPromptGeneration = fresh.generation;
     };
     const localTask = !pluginEngine && !opts.remoteHostId && !opts.agentDeviceId;
-    if (localTask) await applyFreshStartupPrompt();
+    if (localTask) {
+      // 冷 Codex 恢复竞态窗：保存刚推进代数而本轮标记清扫仍在写入时，直接
+      // 建会话会读到残留 true 并跳过新 developerInstructions（评审
+      // PRRT_kwDOTgdRUs6_3ZyE）。等本轮清扫落定再读值/建会话（无清扫在途
+      // 时立即返回，与 register admit 同口径）。
+      await whenColdCodexMarkerSweepSettled();
+      await applyFreshStartupPrompt();
+    }
 
     // 终读与建会话之间落进的保存会让发布点栅栏软关新实例，而目标模式直发
     // 不重建（评审 PRRT_kwDOTgdRUs6_1EYL）。返回前确认实例仍可发：已被关停
