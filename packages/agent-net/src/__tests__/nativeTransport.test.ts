@@ -5216,9 +5216,15 @@ it.each(['zero-bytes', 'prefix-short-write'] as const)(
             const writes = decoded.writes ?? [];
             let offset = 0;
             const written: number[] = [];
+            const shortStreams = new Set<string>();
             for (const [connId, streamId, len] of writes) {
               const slice = inputPayload.subarray(offset, offset + len);
               offset += len;
+              const streamKey = `${connId}:${streamId}`;
+              if (shortStreams.has(streamKey)) {
+                written.push(0);
+                continue;
+              }
               if (connId === 1 && conn1Gone) {
                 written.push(-1);
                 continue;
@@ -5231,6 +5237,7 @@ it.each(['zero-bytes', 'prefix-short-write'] as const)(
                   list.push(Buffer.from(slice.subarray(0, take)));
                   conn1Streams.set(streamId, list);
                 }
+                if (take < len) shortStreams.add(streamKey);
                 written.push(take);
                 continue;
               }
@@ -5801,9 +5808,15 @@ it.each(['zero-bytes', 'prefix-short-write'] as const)(
             const writes = decoded.writes ?? [];
             let offset = 0;
             const written: number[] = [];
+            const shortStreams = new Set<string>();
             for (const [connId, streamId, len] of writes) {
               const slice = inputPayload.subarray(offset, offset + len);
               offset += len;
+              const streamKey = `${connId}:${streamId}`;
+              if (shortStreams.has(streamKey)) {
+                written.push(0);
+                continue;
+              }
               if (connId === 1 && conn1Gone) {
                 written.push(-1);
                 continue;
@@ -5825,6 +5838,7 @@ it.each(['zero-bytes', 'prefix-short-write'] as const)(
                   list.push(Buffer.from(slice.subarray(0, take)));
                   conn1Streams.set(streamId, list);
                 }
+                if (take < len) shortStreams.add(streamKey);
                 written.push(take);
                 continue;
               }
@@ -5933,6 +5947,185 @@ it.each(['zero-bytes', 'prefix-short-write'] as const)(
         } finally {
           socket.close();
           await transport.close();
+        }
+      }
+
+      // --- Part C: DeviceLinkClient (!peer.reliable) pre-sanitized sendInvokeResult(..., { isAuthorized: () => true, handoffOnClose: true }) over WASM CoreChannel/SendStream ---
+      {
+        const host = generateIdentity(`a-host-nonrel-wasm-${mode}`);
+        const phone = generateIdentity(`z-phone-nonrel-wasm-${mode}`);
+        const { root, bootstrap } = createPrivateNetwork(`Non-reliable presanitized WASM ${mode}`, host);
+        const phoneView = {
+          certificate: issueCertificate(root, {
+            networkId: bootstrap.networkId,
+            subject: bootstrap.ownerCertificate.subject,
+            identity: phone,
+            role: 'member',
+          }),
+          name: 'LegacyPhone',
+          online: true,
+          remoteControlEnabled: true,
+          capabilities: [],
+        };
+        const uplink = Object.assign(new EventEmitter(), {
+          kind: 'agent-net' as const,
+          devices: [phoneView],
+          delegations: [],
+          send() {},
+          presence() {},
+          onDatagram() {},
+          close() {},
+        });
+
+        const makeWasmConn = (connId: number, limitReplacementTo: number | null) => {
+          let nextStreamId = 1;
+          const ioBuf = new Uint8Array(65_536);
+          const coreWritesByStream = new Map<number, Buffer[]>();
+          const sendStreams = new Map<number, SendStream>();
+          let remainingBudget = limitReplacementTo ?? 0;
+          let acceptedOnReplacement = 0;
+          let attemptedReplacement = false;
+          const conn = Object.assign(new EventEmitter(), {
+            id: connId,
+            closed: false,
+            remotePublicKey: Buffer.from(phone.transportKey, 'base64url'),
+            sendStreams,
+            endpoint: {
+              schedule() {},
+              call<T>(fn: (core: unknown, io: () => Uint8Array) => T): T {
+                return fn({}, () => ioBuf);
+              },
+              now: () => Date.now() * 1000,
+            },
+            openStream() {
+              const stream = new SendStream(conn as never, nextStreamId++);
+              sendStreams.set(stream.id, stream);
+              return stream;
+            },
+            peerAddress: () => ({ link: 1 }),
+            stats: () => null,
+            probe() {},
+            measure() {},
+            setPreferRelay() {},
+            close() {
+              if (conn.closed) return;
+              conn.closed = true;
+              conn.emit('close', 'dead');
+            },
+          });
+          const drainCore = () => {
+            const fakeCore = {
+              conn_send(_cid: number, _now: number, streamId: number, len: number) {
+                const data = ioBuf.subarray(0, len);
+                if (streamId === 1 && limitReplacementTo !== null) {
+                  const text = Buffer.from(data).toString('utf8');
+                  if (text.includes('REMOTE_TERMINAL_DISABLED') || attemptedReplacement) {
+                    attemptedReplacement = true;
+                    const take = Math.min(len, remainingBudget);
+                    remainingBudget -= take;
+                    acceptedOnReplacement += take;
+                    if (take > 0) {
+                      const list = coreWritesByStream.get(streamId) ?? [];
+                      list.push(Buffer.from(data.subarray(0, take)));
+                      coreWritesByStream.set(streamId, list);
+                    }
+                    return take;
+                  }
+                }
+                const list = coreWritesByStream.get(streamId) ?? [];
+                list.push(Buffer.from(data));
+                coreWritesByStream.set(streamId, list);
+                return len;
+              },
+              conn_finish: () => 1,
+              conn_abandon: () => 0,
+            };
+            for (const stream of [...sendStreams.values()]) {
+              stream.drain(fakeCore as never, () => ioBuf, Date.now() * 1000);
+            }
+          };
+          return {
+            conn,
+            drainCore,
+            coreWritesByStream,
+            stats: () => ({ attemptedReplacement, acceptedOnReplacement }),
+          };
+        };
+
+        const conn1 = makeWasmConn(1, mode === 'zero-bytes' ? 0 : 48);
+        const conn2 = makeWasmConn(2, null);
+        const ch1 = new CoreChannel(conn1.conn as never, [], 60_000, () => false);
+        const ch2 = new CoreChannel(conn2.conn as never, [], 60_000, () => false);
+        let dialCount = 0;
+
+        const client = new DeviceLinkClient({
+          getWsUrl: () => 'wss://agent-net.local',
+          getToken: async () => 'tok',
+          getHello: () => ({
+            deviceId: host.deviceId,
+            deviceName: 'Host',
+            platform: 'darwin',
+            appVersion: '1.0.0',
+            remoteControlEnabled: true,
+            busy: false,
+            capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+          }),
+          createWebSocket: async () => AgentNetSocket.openWithBindings({
+            userId: bootstrap.ownerCertificate.subject,
+            client: {
+              base: 'https://relay.example.test',
+              rootPublicKey: bootstrap.rootPublicKey,
+              certificate: bootstrap.ownerCertificate,
+              identity: host,
+              connect: async () => uplink,
+            },
+            bindings: {
+              verifyCertificate,
+              createTransport: async () => ({
+                id: 'local',
+                dial: {},
+                connect: async () => {
+                  dialCount += 1;
+                  return dialCount === 1 ? ch1 : ch2;
+                },
+                close: async () => undefined,
+              }),
+            },
+          }),
+        });
+        try {
+          client.start();
+          await vi.advanceTimersByTimeAsync(20);
+          expect(dialCount).toBe(1);
+          conn1.drainCore();
+
+          // Peer has NOT negotiated reliable transport (peer.reliable === false); Desktop already pre-sanitized
+          // the in-flight read reply to REMOTE_TERMINAL_DISABLED and passes { isAuthorized: () => true, handoffOnClose: true }.
+          const reqId = `req-nonrel-wasm-${mode}`;
+          client.sendInvokeResult(
+            phone.deviceId,
+            reqId,
+            { ok: false, error: { code: 'IPC_ERROR', message: '[REMOTE_TERMINAL_DISABLED] disabled' } },
+            { isAuthorized: () => true, handoffOnClose: true },
+          );
+          conn1.drainCore();
+          expect(conn1.stats().attemptedReplacement).toBe(true);
+          expect(conn1.stats().acceptedOnReplacement).toBe(mode === 'zero-bytes' ? 0 : 48);
+
+          // Conn1 drops -> hands off complete replacement -> auto-redials conn2 -> delivered once!
+          conn1.conn.close();
+          await vi.advanceTimersByTimeAsync(20);
+          expect(dialCount).toBe(2);
+          conn2.drainCore();
+
+          const conn2Frames = parseDataFrames(conn2.coreWritesByStream);
+          const disabledReplies = conn2Frames.filter(
+            (f) => f.kind === 'invoke-result' && f.id === reqId
+              && JSON.stringify(f.payload).includes('REMOTE_TERMINAL_DISABLED'),
+          );
+          expect(disabledReplies).toHaveLength(1);
+        } finally {
+          client.stop();
         }
       }
     } finally {

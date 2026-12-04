@@ -400,6 +400,12 @@ export interface OutboundSendGuard {
    * passed to `ws.send()` are revoked before native/WASM engine submission.
    */
   wireEpochs?: readonly WsWireEpochCheck[];
+  /**
+   * Marks an already-sanitized revoked replacement frame (e.g. `REMOTE_TERMINAL_DISABLED`)
+   * so async encrypted sockets preserve `handoffOnClose` across non-reliable sends, pending
+   * queues, and channel resets/redials until the complete frame is handed to the core.
+   */
+  handoffOnClose?: boolean;
 }
 
 interface WireFrameSendGuard extends OutboundSendGuard {
@@ -2602,7 +2608,7 @@ export class DeviceLinkClient {
         return;
       }
       payload = sendGuard.revokedPayload;
-      sendGuard = undefined;
+      sendGuard = { isAuthorized: () => true, handoffOnClose: true };
     }
     const encodeStarted = this.monotonicNow();
     const transfer = this.opts.transferCodec ? this.inboundInvokeTransfer.get(dst, requestId) : undefined;
@@ -3239,6 +3245,7 @@ export class DeviceLinkClient {
             env: nextEnv,
             bytes: nextBytes,
             pending: entry.pending,
+            sendGuard: { isAuthorized: () => true, handoffOnClose: true },
           });
         } else {
           queue.frames.delete(key);
@@ -5223,7 +5230,7 @@ export class DeviceLinkClient {
     if (sendGuard && !sendGuard.isAuthorized()) {
       if (!sendGuard.revokedPayload) return false;
       env = { ...env, payload: sendGuard.revokedPayload };
-      sendGuard = undefined;
+      sendGuard = { isAuthorized: () => true, handoffOnClose: true };
     }
 
     const dst = env.dst!;
@@ -6032,11 +6039,13 @@ export class DeviceLinkClient {
       }
       return null;
     };
+    let handoffOnClose = sendGuard?.handoffOnClose === true;
     if (sendGuard && !sendGuard.isAuthorized()) {
       const replacementEnv = resolveReplacementEnvelope(sendGuard);
       if (replacementEnv) {
         env = replacementEnv;
         sendGuard = undefined;
+        handoffOnClose = true;
       } else {
         return false;
       }
@@ -6065,7 +6074,11 @@ export class DeviceLinkClient {
             env,
             bytes,
             pending: env.id ? this.pending.get(env.id) : undefined,
-            ...(sendGuard ? { sendGuard } : {}),
+            ...(sendGuard
+              ? { sendGuard }
+              : handoffOnClose
+                ? { sendGuard: { isAuthorized: () => true, handoffOnClose: true } }
+                : {}),
           });
           this.relayChallengeFrames++;
           this.relayChallengeBytes += bytes;
@@ -6100,7 +6113,7 @@ export class DeviceLinkClient {
       throw new DeviceLinkError('BACKPRESSURE', 'relay frame burst budget is full');
     }
     let wireGuard: WsWireGuard | undefined;
-    if (sendGuard) {
+    if (sendGuard && !sendGuard.handoffOnClose) {
       let replacementText: string | null = null;
       const replacementEnv = resolveReplacementEnvelope(sendGuard);
       if (replacementEnv) {
@@ -6122,6 +6135,7 @@ export class DeviceLinkClient {
     }
     try {
       if (wireGuard && ws.sendGuarded) ws.sendGuarded(text, wireGuard);
+      else if (handoffOnClose && ws.sendGuarded) ws.sendGuarded(text, { isAuthorized: () => false, replacement: text });
       else ws.send(text);
     }
     catch (error) {

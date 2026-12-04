@@ -5161,6 +5161,10 @@ function trySendInvokeResult(
   ) {
     if (!isRemoteTerminalAuthCurrent(src, remoteTerminalAuthAtCapture)) {
       result = REMOTE_TERMINAL_DISABLED_RESULT;
+      terminalSendGuard = {
+        isAuthorized: () => true,
+        handoffOnClose: true,
+      };
     } else {
       terminalSendGuard = {
         isAuthorized: () => isRemoteTerminalAuthCurrent(src, remoteTerminalAuthAtCapture),
@@ -5170,6 +5174,11 @@ function trySendInvokeResult(
           : {}),
       };
     }
+  } else if (channel === DL_REMOTE_TERMINAL_CHANNEL && result === REMOTE_TERMINAL_DISABLED_RESULT) {
+    terminalSendGuard = {
+      isAuthorized: () => true,
+      handoffOnClose: true,
+    };
   }
   let candidate = result;
   try {
