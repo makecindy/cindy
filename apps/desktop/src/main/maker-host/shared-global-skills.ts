@@ -1372,50 +1372,103 @@ export interface ProjectSkillLinksPrepHandoffToken {
   readonly key: string;
 }
 
+interface DirCodexReloadState {
+  /** Incremented each time `prepareSharedProjectSkillLinks` reports `changed: true`. */
+  dirtyVersion: number;
+  /** Highest `dirtyVersion` that has completed `forceReload: true`. */
+  reloadedVersion: number;
+  /** Shared in-flight `forceReload: true` so concurrent startups wait instead of racing. */
+  inFlight: { targetVersion: number; promise: Promise<void> } | null;
+}
+
 /**
- * Hands off a just-completed `prepareSharedProjectSkillLinks` result from
- * `prepareStartOptions` to the immediately following `onBeforeStart` hook for
- * the same `(agentKind, workingDir)`.
+ * Coordinates `prepareSharedProjectSkillLinks` between `prepareStartOptions`
+ * and `onBeforeStart`:
  *
- * Avoids back-to-back duplicate directory stat/scan work during a single
- * session start and preserves `changed: true` for Codex's `skills/list` cache
- * invalidation (a second immediate scan would otherwise observe `changed: false`).
+ * 1. Hands off a short-lived skip-scan token per `(agentKind, workingDir)` so
+ *    `onBeforeStart` avoids repeating the directory stat/scan that
+ *    `prepareStartOptions` just completed.
+ * 2. Tracks per-`workingDir` Codex `skills/list` reload state with a versioned
+ *    shared barrier (`markCodexReloadNeeded` / `ensureCodexSkillsReloaded`), so
+ *    concurrent startups on the same `workingDir` cannot steal each other's
+ *    `changed: true` flag or enter `startSession` before an in-flight
+ *    `forceReload: true` finishes.
  */
 export function createProjectSkillLinksPrepHandoff() {
-  const queues = new Map<
-    string,
-    Array<{ token: ProjectSkillLinksPrepHandoffToken; result: SharedProjectSkillLinksResult }>
-  >();
-  const keyOf = (agentKind: string, workingDir: string): string =>
+  const pendingScans = new Map<string, ProjectSkillLinksPrepHandoffToken[]>();
+  const codexReloads = new Map<string, DirCodexReloadState>();
+  const scanKeyOf = (agentKind: string, workingDir: string): string =>
     `${agentKind}\0${normalizeForCompare(workingDir)}`;
 
   return {
-    offer(
-      agentKind: string,
-      workingDir: string,
-      result: SharedProjectSkillLinksResult,
-    ): ProjectSkillLinksPrepHandoffToken {
-      const key = keyOf(agentKind, workingDir);
+    offerPreparedScan(agentKind: string, workingDir: string): ProjectSkillLinksPrepHandoffToken {
+      const key = scanKeyOf(agentKind, workingDir);
       const token: ProjectSkillLinksPrepHandoffToken = { key };
-      const queue = queues.get(key) ?? [];
-      queue.push({ token, result });
-      queues.set(key, queue);
+      const queue = pendingScans.get(key) ?? [];
+      queue.push(token);
+      pendingScans.set(key, queue);
       return token;
     },
-    consume(agentKind: string, workingDir: string): SharedProjectSkillLinksResult | null {
-      const key = keyOf(agentKind, workingDir);
-      const queue = queues.get(key);
-      if (!queue || queue.length === 0) return null;
-      const next = queue.shift()!;
-      if (queue.length === 0) queues.delete(key);
-      return next.result;
+    consumePreparedScan(agentKind: string, workingDir: string): boolean {
+      const key = scanKeyOf(agentKind, workingDir);
+      const queue = pendingScans.get(key);
+      if (!queue || queue.length === 0) return false;
+      queue.shift();
+      if (queue.length === 0) pendingScans.delete(key);
+      return true;
     },
-    cancel(token: ProjectSkillLinksPrepHandoffToken): void {
-      const queue = queues.get(token.key);
+    cancelPreparedScan(token: ProjectSkillLinksPrepHandoffToken): void {
+      const queue = pendingScans.get(token.key);
       if (!queue) return;
-      const index = queue.findIndex((entry) => entry.token === token);
+      const index = queue.indexOf(token);
       if (index >= 0) queue.splice(index, 1);
-      if (queue.length === 0) queues.delete(token.key);
+      if (queue.length === 0) pendingScans.delete(token.key);
+    },
+    markCodexReloadNeeded(workingDir: string): void {
+      const dirKey = normalizeForCompare(workingDir);
+      const state = codexReloads.get(dirKey);
+      if (state) {
+        state.dirtyVersion += 1;
+      } else {
+        codexReloads.set(dirKey, { dirtyVersion: 1, reloadedVersion: 0, inFlight: null });
+      }
+    },
+    async ensureCodexSkillsReloaded(
+      workingDir: string,
+      reload: () => Promise<void>,
+    ): Promise<void> {
+      const dirKey = normalizeForCompare(workingDir);
+      while (true) {
+        const state = codexReloads.get(dirKey);
+        if (!state || state.reloadedVersion >= state.dirtyVersion) {
+          if (state && !state.inFlight) codexReloads.delete(dirKey);
+          return;
+        }
+        if (state.inFlight) {
+          await state.inFlight.promise;
+          continue;
+        }
+        const targetVersion = state.dirtyVersion;
+        const promise = (async () => {
+          await reload();
+          if (state.reloadedVersion < targetVersion) {
+            state.reloadedVersion = targetVersion;
+          }
+        })().finally(() => {
+          if (state.inFlight?.promise === promise) {
+            state.inFlight = null;
+          }
+          if (
+            !state.inFlight
+            && state.reloadedVersion >= state.dirtyVersion
+            && codexReloads.get(dirKey) === state
+          ) {
+            codexReloads.delete(dirKey);
+          }
+        });
+        state.inFlight = { targetVersion, promise };
+        await promise;
+      }
     },
   };
 }

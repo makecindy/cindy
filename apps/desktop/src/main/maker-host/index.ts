@@ -2826,16 +2826,20 @@ export function getMaker(): Maker {
             // arrived during preparation or through another local instance.
             assertPrecreatedSessionNotCancelled(sessionId);
           }
+          let preparedSkillLinksDir: string | null = null;
           let skillLinksChanged = false;
           if (!createOpts.remoteHostId && createOpts.workingDir) {
             const result = await prepareSharedProjectSkillLinks({
               workingDir: createOpts.workingDir,
             });
+            preparedSkillLinksDir = createOpts.workingDir;
             skillLinksChanged = result.changed;
-            pendingProjectSkillLinksTokens.set(
-              opts,
-              projectSkillLinksPrepHandoff.offer(createOpts.agentKind, createOpts.workingDir, result),
-            );
+            if (result.changed) {
+              // Links are already on disk: mark this workingDir dirty immediately so
+              // any concurrent or subsequent Codex startup reloads skills/list even if
+              // this startup is later cancelled during bot profile hydration.
+              projectSkillLinksPrepHandoff.markCodexReloadNeeded(createOpts.workingDir);
+            }
             for (const warning of result.warningsToReport) {
               desktopMakerLogger.warn('shared project skill link warning', {
                 workingDir: createOpts.workingDir,
@@ -2873,13 +2877,21 @@ export function getMaker(): Maker {
           applyBotRuntimeToolPolicy(createOpts, botRuntimeSnapshot,
             getPluginRegistry().getDisabledRuntimePluginIds(opts.workingDir),
             _mcpProviders[companionToolAgentKind(createOpts.agentKind)] ?? []);
+          if (preparedSkillLinksDir) {
+            // Offer the skip-scan token right before returning to onBeforeStart (after
+            // all awaits in prepareStartOptions) so concurrent startups do not reorder it.
+            pendingProjectSkillLinksTokens.set(
+              opts,
+              projectSkillLinksPrepHandoff.offerPreparedScan(createOpts.agentKind, preparedSkillLinksDir),
+            );
+          }
         },
         onBeforeStart: async ({ agentKind, workingDir, remoteHostId }) => {
           // Consume immediately before any await so an aborted/throwing pre-start
-          // hook cannot leave this session's handoff entry behind for a sibling start.
-          const handedOff = !remoteHostId && workingDir
-            ? projectSkillLinksPrepHandoff.consume(agentKind, workingDir)
-            : null;
+          // hook cannot leave this session's skip-scan token behind.
+          const scanAlreadyPrepared = !remoteHostId && workingDir
+            ? projectSkillLinksPrepHandoff.consumePreparedScan(agentKind, workingDir)
+            : false;
           // 延迟记忆重启 pending 时,本地 Codex 新会话加入 shared host 前先尝试
           // 兑现(其它会话全空闲才会真的重启;仍 busy 则放行,残余窗口见
           // deferredCodexRestart.ts 模块注释)。
@@ -2888,12 +2900,11 @@ export function getMaker(): Maker {
           }
           // SSH remote 的 workingDir 属于远端文件系统，本机不能为它创建兼容链接。
           if (remoteHostId || !workingDir) return;
-          let skillLinksChanged: boolean;
-          if (handedOff) {
-            skillLinksChanged = handedOff.changed;
-          } else {
+          if (!scanAlreadyPrepared) {
             const result = await prepareSharedProjectSkillLinks({ workingDir });
-            skillLinksChanged = result.changed;
+            if (result.changed) {
+              projectSkillLinksPrepHandoff.markCodexReloadNeeded(workingDir);
+            }
             for (const warning of result.warningsToReport) {
               desktopMakerLogger.warn('shared project skill link warning', {
                 workingDir,
@@ -2901,16 +2912,18 @@ export function getMaker(): Maker {
               });
             }
           }
-          // Codex app-server 会按 cwd 缓存 skills/list；本轮新建链接后必须在
-          // startSession 前失效缓存，确保首个 session 就能使用刚共享的 Skill。
-          if (agentKind === 'codex' && skillLinksChanged) {
-            await codexAgent.listAgentSkills({ workingDir, forceReload: true });
+          // Codex app-server 会按 cwd 缓存 skills/list；新建链接后必须在
+          // startSession 前完成 forceReload，且同目录并发启动共享同一轮 reload 等待。
+          if (agentKind === 'codex') {
+            await projectSkillLinksPrepHandoff.ensureCodexSkillsReloaded(workingDir, async () => {
+              await codexAgent.listAgentSkills({ workingDir, forceReload: true });
+            });
           }
         },
         onStartSucceeded: async (sessionId, opts) => {
           const pendingToken = pendingProjectSkillLinksTokens.get(opts);
           if (pendingToken) {
-            projectSkillLinksPrepHandoff.cancel(pendingToken);
+            projectSkillLinksPrepHandoff.cancelPreparedScan(pendingToken);
             pendingProjectSkillLinksTokens.delete(opts);
           }
           const createOpts = opts as MakerSessionCreateOpts;
@@ -2936,7 +2949,7 @@ export function getMaker(): Maker {
         onStartFailed: async ({ sessionId, options, stage, error, runtimeMayBeAlive }) => {
           const pendingToken = pendingProjectSkillLinksTokens.get(options);
           if (pendingToken) {
-            projectSkillLinksPrepHandoff.cancel(pendingToken);
+            projectSkillLinksPrepHandoff.cancelPreparedScan(pendingToken);
             pendingProjectSkillLinksTokens.delete(options);
           }
           const lease = worktreeRuntimeLeases.get(options);

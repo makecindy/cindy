@@ -28,7 +28,6 @@ import {
   sharedGlobalSkillLinksFingerprint,
   sharedGlobalSkillsPaths,
   sharedProjectSkillsPaths,
-  type SharedProjectSkillLinksResult,
 } from '../maker-host/shared-global-skills';
 
 let tmpDirs: string[] = [];
@@ -1235,52 +1234,84 @@ describe('projectWorkingDirFromSkillPath', () => {
 });
 
 describe('createProjectSkillLinksPrepHandoff', () => {
-  const makeResult = (workingDir: string, changed: boolean): SharedProjectSkillLinksResult => ({
-    ...sharedProjectSkillsPaths(workingDir),
-    changed,
-    actions: [],
-    warnings: [],
-    warningsToReport: [],
-    persistentWarnings: [],
-  });
-
-  // Startup perf regression: hands off prepareStartOptions' project skill link result
-  // once to onBeforeStart (preserving changed=true for Codex skills/list invalidation)
-  // while isolating distinct (agentKind, workingDir) pairs. Unit tier.
-  it('hands off one prepared result per (agentKind, workingDir) and preserves changed=true once', () => {
+  // Startup perf regression: hands off a prepared-scan skip token once per (agentKind, workingDir)
+  // while isolating distinct agents/directories and removing only a cancelled token. Unit tier.
+  it('hands off and cancels prepared-scan tokens per (agentKind, workingDir)', () => {
     const handoff = createProjectSkillLinksPrepHandoff();
     const projectDir = path.resolve(path.sep, 'projects', 'demo');
-    const changedResult = makeResult(projectDir, true);
 
-    handoff.offer('codex', projectDir, changedResult);
+    const abortedToken = handoff.offerPreparedScan('codex', projectDir);
+    const liveToken = handoff.offerPreparedScan('codex', projectDir);
 
-    // Different agent or different directory must not consume Codex's entry.
-    expect(handoff.consume('claude-code', projectDir)).toBeNull();
-    expect(handoff.consume('codex', path.resolve(path.sep, 'projects', 'other'))).toBeNull();
+    // Different agent or different directory must not consume Codex's token.
+    expect(handoff.consumePreparedScan('claude-code', projectDir)).toBe(false);
+    expect(handoff.consumePreparedScan('codex', path.resolve(path.sep, 'projects', 'other'))).toBe(false);
 
-    // Matching (agentKind, workingDir) receives changed=true once, then empties.
-    expect(handoff.consume('codex', path.join(projectDir, '.'))).toBe(changedResult);
-    expect(handoff.consume('codex', projectDir)).toBeNull();
-  });
-
-  // Startup perf regression: cancelling an aborted prepareStartOptions token must remove
-  // only that token and keep concurrent FIFO handoffs intact. Unit tier.
-  it('cancels only the aborted startup token without dropping sibling FIFO handoffs', () => {
-    const handoff = createProjectSkillLinksPrepHandoff();
-    const projectDir = path.resolve(path.sep, 'projects', 'demo');
-    const abortedResult = makeResult(projectDir, true);
-    const liveResult = makeResult(projectDir, false);
-
-    const abortedToken = handoff.offer('codex', projectDir, abortedResult);
-    const liveToken = handoff.offer('codex', projectDir, liveResult);
-
-    handoff.cancel(abortedToken);
+    handoff.cancelPreparedScan(abortedToken);
     // Repeated cancel is a no-op.
-    handoff.cancel(abortedToken);
+    handoff.cancelPreparedScan(abortedToken);
 
-    expect(handoff.consume('codex', projectDir)).toBe(liveResult);
-    // Cancelling an already consumed token is a no-op.
-    handoff.cancel(liveToken);
-    expect(handoff.consume('codex', projectDir)).toBeNull();
+    expect(handoff.consumePreparedScan('codex', path.join(projectDir, '.'))).toBe(true);
+    // Cancelling an already consumed token is a no-op and queue is now empty.
+    handoff.cancelPreparedScan(liveToken);
+    expect(handoff.consumePreparedScan('codex', projectDir)).toBe(false);
+  });
+
+  // PR #15457 Greptile P1: when startup A creates project skill links (changed=true) and
+  // concurrent startup B on the same workingDir enters onBeforeStart first (changed=false),
+  // both startups must share and await the in-flight Codex forceReload before proceeding,
+  // and neither may skip ahead while reload is pending or after another link change arrives.
+  // Unit tier (in-memory Promise gates, no I/O or timers).
+  it('shares an in-flight Codex reload across concurrent same-workingDir startups and retries after failure or re-dirty', async () => {
+    const handoff = createProjectSkillLinksPrepHandoff();
+    const projectDir = path.resolve(path.sep, 'projects', 'demo');
+
+    // Startup A observes changed=true; startup B observes changed=false and enters onBeforeStart first.
+    handoff.markCodexReloadNeeded(projectDir);
+    let releaseReload1!: () => void;
+    const reload1Gate = new Promise<void>((resolve) => { releaseReload1 = resolve; });
+    const reload = vi.fn(async () => { await reload1Gate; });
+
+    let bFinished = false;
+    const bReload = handoff.ensureCodexSkillsReloaded(projectDir, reload).then(() => { bFinished = true; });
+    let aFinished = false;
+    const aReload = handoff.ensureCodexSkillsReloaded(path.join(projectDir, '.'), reload).then(() => { aFinished = true; });
+
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(bFinished).toBe(false);
+    expect(aFinished).toBe(false);
+
+    // Another link mutation arrives while reload #1 is in flight -> triggers a second reload before returning.
+    let releaseReload2!: () => void;
+    const reload2Gate = new Promise<void>((resolve) => { releaseReload2 = resolve; });
+    reload.mockImplementationOnce(async () => { await reload2Gate; });
+    handoff.markCodexReloadNeeded(projectDir);
+
+    releaseReload1();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(reload).toHaveBeenCalledTimes(2);
+    expect(bFinished).toBe(false);
+    expect(aFinished).toBe(false);
+
+    releaseReload2();
+    await Promise.all([bReload, aReload]);
+    expect(bFinished).toBe(true);
+    expect(aFinished).toBe(true);
+
+    // Clean state: subsequent call is a no-op.
+    await handoff.ensureCodexSkillsReloaded(projectDir, reload);
+    expect(reload).toHaveBeenCalledTimes(2);
+
+    // Failed reload keeps the workingDir dirty so the next startup retries.
+    handoff.markCodexReloadNeeded(projectDir);
+    const flakyReload = vi.fn()
+      .mockRejectedValueOnce(new Error('transient skills/list failure'))
+      .mockResolvedValueOnce(undefined);
+    await expect(handoff.ensureCodexSkillsReloaded(projectDir, flakyReload)).rejects.toThrow(
+      'transient skills/list failure',
+    );
+    await handoff.ensureCodexSkillsReloaded(projectDir, flakyReload);
+    expect(flakyReload).toHaveBeenCalledTimes(2);
   });
 });
