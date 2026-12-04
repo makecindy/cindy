@@ -1,6 +1,6 @@
 import { buildUserMessageAttachmentPayload } from '@/lib/messageAttachmentPayload';
 import { isComposerAttachmentDrag } from '@/lib/composerDrop';
-import { applyAlternateDraftModel, useAlternateDraftModel } from './alternateDraftModel';
+import { applyAlternateDraftModel, setAlternateDraftModel, useAlternateDraftModel } from './alternateDraftModel';
 import { useProjectInfo } from './hooks/useProjectInfo';
 import { ProjectSettingsDialog } from './sidebar/ProjectSettingsDialog';
 import { ResolvedProjectIcon } from './sidebar/ResolvedProjectIcon';
@@ -7515,6 +7515,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   vendor: targetDraft.vendor,
                   collab: targetDraft.collab,
                 });
+                if (localAlternate) setAlternateDraftModel(recoveredKey, localAlternate, true);
                 sessionsStore.clearCreationPreview(sessionId);
                 navigate('/cc-agent/new', {
                   replace: true,
@@ -7923,6 +7924,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       activePluginEngine,
       dlPluginEngine,
       localModelIssueText,
+      localAlternate,
       rememberedPluginEngineDeviceId,
       sendWithPluginEngine,
       sourceRoutesImplicit,

@@ -51,7 +51,7 @@ import {
   type PluginEngineSelection,
 } from '@/lib/pluginEngineSelection';
 import { checkDraftBranchBeforeStart } from '../newMakerDraftBranchCheck';
-import { applyAlternateDraftModel } from '../alternateDraftModel';
+import { alternateDraftModelFor, applyAlternateDraftModel, setAlternateDraftModel, type AlternateDraftModel } from '../alternateDraftModel';
 import { isExcludedDraftFallback, modelGroupOwnerDevice } from '../../model-groups/draftModelGroupRouting';
 import { implicitSourceRouteSelection, resolveDraftPluginSourceRoute } from '../../model-groups/sourceRouteProviders';
 
@@ -295,6 +295,15 @@ async function submit(options: {
   const agentKind = options.agentKind ?? 'pi';
   const selectedProviderId = options.providerId ?? providerId;
   const selectedModel = options.model ?? modelId;
+  const localAlternate: AlternateDraftModel | null = options.localAlternate ? {
+    ownerGeneration: 1,
+    pageKey: 'draft',
+    vendor: agentKind === 'claude-code' ? 'cc' : agentKind,
+    prefs: { model: selectedModel, providerId: selectedProviderId, effort: options.effort ?? 'medium' },
+    fast: false,
+    favoriteUid: null,
+    agentDevice: options.agentDeviceId ? { deviceId: options.agentDeviceId, name: options.agentDeviceId } : null,
+  } : null;
   const chatPrefs = Object.freeze({ effort: options.effort ?? 'medium' });
   const errors: unknown[] = [];
   let currentOwner = true;
@@ -453,6 +462,8 @@ async function submit(options: {
     NO_PROVIDERS: [],
     ensureActiveRemoteSessionSubscription: async () => true,
     setAlternateModel: vi.fn(),
+    setAlternateDraftModel,
+    localAlternate,
     localModelIssueText: options.localModelIssueText ?? null,
     rememberedPluginEngineDeviceId: runInNewContext(pluginEngineSelectionCode, {
       applyAlternateDraftModel,
@@ -465,17 +476,7 @@ async function submit(options: {
           ? { deviceId: options.rememberedPluginEngineDeviceId }
           : null,
       },
-      localAlternate: options.localAlternate
-        ? {
-            ownerGeneration: 1,
-            pageKey: 'draft',
-            vendor: agentKind,
-            prefs: { model: selectedModel, providerId: selectedProviderId, effort: options.effort ?? 'medium' },
-            fast: false,
-            favoriteUid: null,
-            agentDevice: options.agentDeviceId ? { deviceId: options.agentDeviceId, name: options.agentDeviceId } : null,
-          }
-        : null,
+      localAlternate,
     }),
     ...draftEffort, getModel, reconcileInvocationEffort, recallAgentDeviceSelection, window, setTimeout, clearTimeout,
     localProviders: providers, draftLocalProviders: providers, localProvidersLoading: false, providers,
@@ -2328,6 +2329,25 @@ describe('local ordinary task optimistic navigation and recovery', () => {
       replace: true,
       state: { remoteCreationRecoveryId: 'draft-id' },
     });
+  });
+
+  it('restores a one-task alternate model only to the recovered draft after creation fails', async () => {
+    const recoveryKey = 'remote-create-draft-draft-id';
+    try {
+      const result = await submit({ localAlternate: true, effort: 'medium',
+        providers: [provider(providerId, ['medium'])], createFailure: true });
+      expect(alternateDraftModelFor(recoveryKey, 1, true)).toBeNull();
+      const [failure] = result.environment.sessionsStore.setCreationPreview.mock.calls.at(-1)!;
+      await failure.editAfterFailure();
+      expect(alternateDraftModelFor(recoveryKey, 1, true)).toMatchObject({
+        vendor: 'pi', prefs: { model: modelId, providerId, effort: 'medium' },
+      });
+      expect(alternateDraftModelFor(recoveryKey, 2, true)).toBeNull();
+      expect(alternateDraftModelFor('unrelated-draft', 1, true)).toBeNull();
+      expect(result.environment.patchDraft).not.toHaveBeenCalledWith(expect.objectContaining({ lastByVendor: expect.anything() }));
+    } finally {
+      setAlternateDraftModel(recoveryKey, null, true);
+    }
   });
 
   it('restores a rejected first send directly onto the created local task and clears preview', async () => {
