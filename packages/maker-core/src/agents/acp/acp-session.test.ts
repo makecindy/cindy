@@ -277,6 +277,23 @@ describe('ACP line decoder (host stdout chunks)', () => {
     const decoder = new AcpLineDecoder(() => {}, 8);
     expect(() => decoder.push('0123456789')).toThrow(AcpLineTooLongError);
   });
+
+  // The decoder defers joining newline-free chunks (a multi-MB line used to be
+  // rescanned once per pipe chunk). The limit must still apply to the line's
+  // accumulated length, and deferred parts must join in order once it ends.
+  it('applies the limit to a line split over chunks and joins deferred chunks in order', () => {
+    const lines: string[] = [];
+    const decoder = new AcpLineDecoder((line) => lines.push(line), 8);
+    decoder.push('{"a"');
+    decoder.push(':1}');
+    decoder.push('\n{"b"');
+    decoder.push(':2}');
+    decoder.flush();
+    expect(lines).toEqual(['{"a":1}', '{"b":2}']);
+    decoder.push('0123');
+    decoder.push('4567');
+    expect(() => decoder.push('89')).toThrow(AcpLineTooLongError);
+  });
 });
 
 describe('openAcpSession handshake', () => {

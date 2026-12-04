@@ -11598,6 +11598,7 @@
     "modelWeeklyLabel": "{{model}} 周限",
     "usedPercent": "已用 {{percent}}%",
     "remainingPercent": "剩余 {{percent}}%",
+    "exhausted": "已用完",
     "resetIn": "{{duration}}后重置",
     "resetPending": "等待重置数据更新",
     "resetAt": "{{at}} 重置",
@@ -19050,12 +19051,14 @@
         "flat": "平铺",
         "device": "设备",
         "dialogue": "对话",
-        "automation": "自动化"
+        "automation": "自动化",
+        "im": "IM"
       },
       "filterGroupByHint": {
         "device": "最外层",
         "dialogue": "没有项目的任务",
-        "automation": "自动化运行的任务"
+        "automation": "自动化运行的任务",
+        "im": "来自 IM 渠道的任务"
       },
       "filterGroupByDeviceManualTip": "手动排序时按设备分组暂不可用",
       "deviceGroup": {
@@ -19115,7 +19118,8 @@
       "hideOptions": {
         "automations": "自动化任务",
         "taskCreated": "由其他任务创建的任务",
-        "teammates": "伙伴的任务"
+        "teammates": "伙伴的任务",
+        "im": "IM 任务"
       },
       "filterCreatorsNone": "都不显示",
       "filterSelectedCreators": "已选 {{count}} 位",
@@ -19475,7 +19479,8 @@
         "project": "项目",
         "dialogue": "对话",
         "automation": "自动化",
-        "device": "设备"
+        "device": "设备",
+        "im": "IM"
       },
       "taskStatusHeading": "任务状态",
       "taskStatus": {
@@ -23009,6 +23014,64 @@
           "contact": "联系人",
           "phone": "联系电话",
           "email": "邮箱"
+        },
+        "selfService": {
+          "subtitle": "填写开票信息，提交后自动进入开票流程。",
+          "orderSummaryLabel": "开票订单信息",
+          "titleTypeLabel": "发票抬头类型",
+          "personalTab": "个人抬头",
+          "companyTab": "企业抬头",
+          "titlePlaceholder": "填写姓名或“个人”",
+          "deliveryEmail": "接收邮箱",
+          "emailPlaceholder": "name@example.com",
+          "contactOptional": "联系人（选填）",
+          "contactPlaceholder": "联系人姓名",
+          "phoneOptional": "联系电话（选填）",
+          "phonePlaceholder": "手机号或座机",
+          "holdHint": "付款满 7 天后将自动提交财务开票，开出后发送至上述邮箱。",
+          "companyMailHint": "请将盖章报销说明和订单信息发送至",
+          "submitAction": "提交开票申请",
+          "submitting": "正在提交…",
+          "detailTitle": "开票进度",
+          "statusLabel": "开票状态",
+          "invoiceNumber": "发票号码",
+          "copyNumber": "复制发票号码",
+          "issuedAt": "开票日期",
+          "cancelAction": "撤回申请",
+          "canceling": "正在撤回…",
+          "statuses": {
+            "REQUESTED": "待开票",
+            "SENT": "开票中",
+            "ISSUED": "已开票",
+            "VOID_REQUESTED": "红冲中",
+            "VOIDED": "已作废",
+            "REJECTED": "已驳回",
+            "CANCELED": "已撤回"
+          },
+          "statusHints": {
+            "REQUESTED": "付款满 7 天后将自动提交财务开票，在此之前可撤回修改。",
+            "SENT": "已提交财务开具，开出后将自动发送至接收邮箱。",
+            "ISSUED": "发票已开具并发送至接收邮箱。",
+            "VOID_REQUESTED": "正在等待财务红冲作废。",
+            "VOIDED": "该发票已作废。",
+            "REJECTED": "该开票申请未通过，可重新提交。",
+            "CANCELED": "该开票申请已撤回，可重新提交。"
+          },
+          "toasts": {
+            "submitted": "开票申请已提交",
+            "canceled": "开票申请已撤回",
+            "numberCopied": "发票号码已复制",
+            "numberCopyFailed": "复制发票号码失败，请重试"
+          },
+          "errors": {
+            "titleRequired": "请填写发票抬头",
+            "emailInvalid": "请填写有效的接收邮箱",
+            "invalidParams": "请检查发票抬头和接收邮箱后重试",
+            "notAvailable": "该订单当前无法申请开票，请刷新订单状态后重试",
+            "submitFailed": "提交开票申请失败，请稍后重试",
+            "cancelNotAllowed": "开票申请已进入财务处理阶段，暂时无法撤回",
+            "cancelFailed": "撤回开票申请失败，请刷新后重试"
+          }
         }
       },
       "states": {
