@@ -194,7 +194,8 @@ export function createRemoteSessionHandoff(deps: {
       if (!support.ok) return capabilityProbeFailure(support.error.code, support.error.message);
       const capability = support.result as {
         taskActionVersion?: unknown; plainRequestBody?: unknown; ordinaryCreateVersion?: unknown;
-        ordinaryCreatePluginEngine?: unknown; ordinaryCreateAutoTitle?: unknown; pluginCaller?: unknown;
+        ordinaryCreatePluginEngine?: unknown; ordinaryCreateModelGroup?: unknown;
+        ordinaryCreateAutoTitle?: unknown; pluginCaller?: unknown;
         ordinaryCreateBaseRef?: unknown;
       } | null;
       if (capability?.taskActionVersion !== 1)
@@ -203,6 +204,8 @@ export function createRemoteSessionHandoff(deps: {
         return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'Update the destination computer to support ordinary task creation. No task was created.' };
       if (creation && (creation.agentKind === 'acp' || creation.providerId !== undefined) && capability.ordinaryCreatePluginEngine !== 1)
         return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'Update the destination computer to support plugin-engine task creation. No task was created.' };
+      if (creation?.modelGroup !== undefined && capability.ordinaryCreateModelGroup !== 1)
+        return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'Update the destination computer to support custom routes / model_group for new tasks. No task was created.' };
       // An older destination would reject the unknown key or, worse, cut the worktree from its
       // default branch. Refuse before anything is created.
       if (creation?.baseRef !== undefined && capability.ordinaryCreateBaseRef !== 1)
@@ -304,6 +307,7 @@ export function createRemoteSessionHandoff(deps: {
           ? { agentDeviceId: typeof result.agentDeviceId === 'string' ? result.agentDeviceId.slice(0, 128) : null } : {}),
         ...(result.worktreeStatus === 'provisioning' ? { worktreeStatus: 'provisioning' as const } : {}),
         model: typeof result.model === 'string' ? result.model : undefined,
+        ...(typeof result.modelGroup === 'string' && result.modelGroup ? { modelGroup: result.modelGroup.slice(0, 64) } : {}),
         providerId: typeof result.providerId === 'string' ? result.providerId : null,
         effort: remoteSessionCreationSchema.shape.effort.safeParse(result.effort).data ?? null,
         fastMode: remoteSessionCreationSchema.shape.fast.safeParse(result.fastMode).data ?? false,

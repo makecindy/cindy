@@ -110,7 +110,7 @@ export function assertPluginTaskResult(result: { ok: boolean; errorCode?: string
 }
 /** A live task cannot exercise more authority than the plugin's current setting. */
 export function isPluginTaskPermissionAllowed(taskMode: unknown, configuredMode: unknown, planModeEnabled = false): boolean {
-  const rank = (mode: unknown) => mode === 'plan' ? 0 : mode === 'ask' ? 1 : mode === 'acceptEdits' ? 2 : mode === 'auto' ? 3 : mode === 'bypassPermissions' ? 4 : -1;
+  const rank = (mode: unknown) => mode === 'plan' ? 0 : (mode === 'ask' || mode === 'default') ? 1 : mode === 'acceptEdits' ? 2 : mode === 'auto' ? 3 : mode === 'bypassPermissions' ? 4 : -1;
   const task = rank(taskMode);
   return !planModeEnabled && task >= 0 && task <= Math.max(0, rank(configuredMode));
 }
@@ -338,8 +338,9 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
   };
   const isTaskPermissionAllowed = (pluginId: string, view: PluginTaskView) => {
     const configuredMode = deps.readPermissionMode(pluginId);
+    const normalizedMode = view.permissionMode === 'default' ? 'ask' : view.permissionMode;
     return configuredMode === undefined
-      ? !view.planModeEnabled && (GHOST_ERRAND_PERMISSION_MODES as readonly unknown[]).includes(view.permissionMode)
+      ? !view.planModeEnabled && (GHOST_ERRAND_PERMISSION_MODES as readonly unknown[]).includes(normalizedMode)
       : isPluginTaskPermissionAllowed(view.permissionMode, configuredMode, view.planModeEnabled);
   };
   const updatingImProjects = new Set<string>();

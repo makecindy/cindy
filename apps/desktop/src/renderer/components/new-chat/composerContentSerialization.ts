@@ -233,6 +233,10 @@ function serializeComposerDocument(
       if (child.type.name === 'mentionChip') {
         const attrs = child.attrs as MentionChipAttrs;
         addMention(attrs);
+        const next = paragraph.childAfter(childOffset + child.nodeSize).node;
+        const punctuationFollows = !!next?.isText && /^\p{P}/u.test(next.text ?? '');
+        const formatInlineMentionRef = (path: string) =>
+          `@${formatMentionRef(path, { forceQuote: punctuationFollows })}`;
         if (attrs.kind === 'slash') {
           buffer += `/${attrs.path} `;
           return;
@@ -391,17 +395,17 @@ function serializeComposerDocument(
           return;
         }
         if (attrs.kind === 'dir') {
-          buffer += `@${formatMentionRef(`${attrs.path}/`)}`;
+          buffer += formatInlineMentionRef(`${attrs.path}/`);
           return;
         }
         if (attrs.kind === 'agent') {
           const path = attrs.path;
           buffer += path.includes('/')
-            ? `@${formatMentionRef(path)}`
-            : `@${formatMentionRef(path.replace(/\.md$/, ''))}`;
+            ? formatInlineMentionRef(path)
+            : formatInlineMentionRef(path.replace(/\.md$/, ''));
           return;
         }
-        buffer += `@${formatMentionRef(attrs.path)}`;
+        buffer += formatInlineMentionRef(attrs.path);
         return;
       }
 

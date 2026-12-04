@@ -289,9 +289,12 @@ export async function releaseWorktree(sessionId: string): Promise<'pooled' | 'pr
     return 'preserved';
   }
 
-  // 池中已有同 repo 条目（理论上不会发生，防御性处理）
-  const existing = pool.get(key);
-  if (existing) {
+  // 池中已有同 repo 条目：可能正是本条（close 会因 /clear、重连、CLI 崩溃重复触发，
+  // 重启后 recoverPool 也会先把它放回池里），此时释放是幂等的无操作——绝不能把自己
+  // 当成别人的条目回收掉，再把已删除的路径放回池里。别的条目则回收；回收要 await，
+  // 期间并发 release 可能又放进一条，所以循环到池里没有别人为止，不覆盖未回收的条目。
+  for (let existing = pool.get(key); existing; existing = pool.get(key)) {
+    if (existing.meta.sessionId === meta.sessionId) return 'pooled';
     pool.delete(key);
     if (hasLiveSessionReference(existing.meta, liveSessionPathKeys)) {
       logPreservedLiveSessionWorktree(existing.meta);
@@ -308,6 +311,8 @@ export async function releaseWorktree(sessionId: string): Promise<'pooled' | 'pr
   // 保留 store 条目（不调 store.del）——app 崩溃后重启时 store 中仍可追踪这条 worktree，
   // removeWorktreeForSession 可正常清理。acquire 时会用新 sessionId 覆盖 store.set。
 
+  // 上面的 await 期间可能有 acquire 开始：与入口处同一条守卫，不入池。
+  if (inflight.has(key)) return 'preserved';
   pool.set(key, { meta });
   log.info(`[WorktreePool] pooled worktree at ${meta.path}`);
 

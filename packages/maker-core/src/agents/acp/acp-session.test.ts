@@ -59,6 +59,7 @@ import {
   createMcpToolResultBucket,
   parseAcpMcpToolName,
   preservesHostPresentationTokens,
+  shouldAttachHostMcpProcessMedia,
   shouldUseHostMcpReceipt,
 } from './mcp-tool-result.js';
 import { AcpUpdateTranslator } from './translator.js';
@@ -188,9 +189,9 @@ function createFakeAgent(options: FakeAgentOptions = {}) {
         toClient({ jsonrpc: '2.0', id, method: 'elicitation/create', params: { sessionId: 'sess-1', ...params } });
       });
     },
-    exit() {
+    exit(info: AcpTransportClosed = { reason: 'peer-exited', detail: 'exit code 1' }) {
       closed = true;
-      for (const listener of [...closeListeners]) listener({ reason: 'peer-exited', detail: 'exit code 1' });
+      for (const listener of [...closeListeners]) listener(info);
     },
   };
 }
@@ -217,14 +218,17 @@ const NOTES = resolve('attachments', 'notes.md');
 // the endpoint's whole-line budget. Use a small injected budget and the normal send path.
 it('refuses oversized image prompts before writing and accepts a smaller retry', async () => {
   const agent = createFakeAgent({ agentCapabilities: { promptCapabilities: { image: true } } });
-  const { session } = await open(agent, { imagePromptByteLimit: 1024, readFile: async () => Buffer.alloc(400) });
+  const onPromptSent = vi.fn();
+  const { session } = await open(agent, { onPromptSent, imagePromptByteLimit: 1024, readFile: async () => Buffer.alloc(400) });
   const image = { type: 'image' as const, path: SHOT };
   try {
     await expect(session.send({ type: 'user', content: [image, image] }))
       .rejects.toMatchObject({ diagnostic: 'acp-image-prompt-too-large' });
     expect(agent.prompts).toHaveLength(0);
-    await session.send({ type: 'user', content: [image] });
+    expect(onPromptSent).not.toHaveBeenCalled();
+    await session.send({ type: 'user', content: [image] }, { origin: { kind: 'user' } });
     expect(agent.prompts).toHaveLength(1);
+    expect(onPromptSent).toHaveBeenCalledExactlyOnceWith('user', undefined, undefined);
     const wire = agent.sent.find(request => request.method === 'session/prompt')!;
     const bytes = Buffer.byteLength(JSON.stringify(wire));
     for (const imagePromptByteLimit of [bytes, bytes - 1]) {
@@ -272,6 +276,23 @@ describe('ACP line decoder (host stdout chunks)', () => {
   it('rejects a runaway line instead of buffering without bound', () => {
     const decoder = new AcpLineDecoder(() => {}, 8);
     expect(() => decoder.push('0123456789')).toThrow(AcpLineTooLongError);
+  });
+
+  // The decoder defers joining newline-free chunks (a multi-MB line used to be
+  // rescanned once per pipe chunk). The limit must still apply to the line's
+  // accumulated length, and deferred parts must join in order once it ends.
+  it('applies the limit to a line split over chunks and joins deferred chunks in order', () => {
+    const lines: string[] = [];
+    const decoder = new AcpLineDecoder((line) => lines.push(line), 8);
+    decoder.push('{"a"');
+    decoder.push(':1}');
+    decoder.push('\n{"b"');
+    decoder.push(':2}');
+    decoder.flush();
+    expect(lines).toEqual(['{"a":1}', '{"b":2}']);
+    decoder.push('0123');
+    decoder.push('4567');
+    expect(() => decoder.push('89')).toThrow(AcpLineTooLongError);
   });
 });
 
@@ -385,6 +406,42 @@ describe('openAcpSession handshake', () => {
     );
     expect(session.id).toBe('sess-1');
     expect(session.resumeOutcome).toBe('new');
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：openAcpSession 写进 session/new、session/load、session/resume 的 cwd；
+  //   引擎把 cwd 当字符串比较，所以新建任务与冷恢复必须拿到同一个写法，否则恢复被拒。
+  // - Bug／规则依据：#15262（插件引擎冷恢复报 PLUGIN_ENGINE_RESUME_UNAVAILABLE）；
+  //   规则见 docs/dev-rules/acp-plugin-harness.md §4「进程、传输与 MCP 工具桥不变量」。
+  // - 现有覆盖缺口：既有握手用例只断言 POSIX 路径原样透传，没有覆盖 Windows 反斜杠、
+  //   长路径前缀、尾部斜杠、盘符根目录与 POSIX 目录名里的空白。
+  // - 最小失败输入：新建时 cwd `D:\Cindy\task\`，恢复时 cwd `D:/Cindy/task`——同一目录，引擎判为不同。
+  // - tier：unit（进程内假对端，纯字符串，无平台依赖）。
+  it.each([
+    { name: 'a Windows path with a trailing separator', cwd: 'D:\\Cindy\\task\\', method: 'session/new', expected: 'D:/Cindy/task' },
+    { name: 'the same task spelled with forward slashes', cwd: 'D:/Cindy/task', method: 'session/new', expected: 'D:/Cindy/task' },
+    { name: 'a Windows path on session/load', cwd: 'D:\\Cindy\\task', method: 'session/load', expected: 'D:/Cindy/task' },
+    { name: 'a Windows path on session/resume', cwd: 'D:\\Cindy\\task', method: 'session/resume', expected: 'D:/Cindy/task' },
+    { name: 'a Windows long-path prefix', cwd: '\\\\?\\D:\\Cindy\\task', method: 'session/new', expected: 'D:/Cindy/task' },
+    { name: 'a drive root keeps its slash', cwd: 'C:\\', method: 'session/new', expected: 'C:/' },
+    { name: 'a POSIX path drops only the trailing slash', cwd: '/work/project/', method: 'session/new', expected: '/work/project' },
+    { name: 'a POSIX directory whose name ends with a space', cwd: '/repo ', method: 'session/new', expected: '/repo ' },
+  ])('sends one canonical cwd to the engine for $name', async ({ cwd, method, expected }) => {
+    const isNew = method === 'session/new';
+    const agent = createFakeAgent({
+      agentCapabilities: {
+        loadSession: method === 'session/load',
+        sessionCapabilities: method === 'session/resume' ? { resume: {} } : {},
+      },
+      handlers: isNew ? {} : { [method]: () => ({}) },
+    });
+    const { session } = await open(agent, { cwd, ...(!isNew ? { resumeSessionId: 'old-1' } : {}) });
+    try {
+      expect(agent.methods()).toEqual(['initialize', method]);
+      expect((agent.sent[1]!.params as AcpRecord).cwd).toBe(expected);
+    } finally {
+      await session.close();
+    }
   });
 
   // Unit: ACP v1 Session Setup requires capability gating. Exercise the real handshake
@@ -604,6 +661,39 @@ describe('openAcpSession handshake', () => {
     expect(isNetworkishErrorMessage(message)).toBe(expectNetworkish);
     expect(agent.closedByClient).toBe(true);
   });
+
+  // #14989, unit: startup has no published session to map its close event. Interrupt the
+  // actual adapter during each pending startup RPC; ordinary exit 0 must remain generic.
+  it.each(['initialize', 'session/new', 'session/set_config_option', 'session/load', 'effort'])(
+    'preserves confirmed update attribution during startup %s', async stage => {
+      const method = stage === 'effort' ? 'session/set_config_option' : stage;
+      for (const update of [false, true]) {
+        const entered = deferred<void>();
+        const agent = createFakeAgent({
+          agentCapabilities: { loadSession: true },
+          configOptions: [
+            { id: 'model', name: 'Model', category: 'model', type: 'select',
+              currentValue: 'old', options: [{ value: 'old', name: 'Old' }, { value: 'next', name: 'Next' }] },
+            { id: 'thinking', name: 'Thinking', category: 'thought_level', type: 'select',
+              currentValue: 'low', options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }] },
+          ],
+          handlers: { [method]: () => { entered.resolve(); return new Promise(() => {}); } },
+        });
+        const pending = createAcpAgent(() => agent.transport).startSession({
+          workingDir: '/w', model: stage === 'effort' ? 'old' : 'next', providerId: 'acp-plugin:fixture:engine',
+          ...(stage === 'effort' ? { effort: 'high' as const } : {}),
+          ...(method === 'session/load' ? { resumeSessionId: 'existing' } : {}),
+        }).catch((error: unknown) => error);
+        await entered.promise;
+        agent.exit({ reason: 'peer-exited', detail: 'exit 0', ...(update ? { hostStopReason: 'plugin-update' as const } : {}) });
+        const failure = await pending;
+        expect(failure).toBeInstanceOf(AgentStartupStoppedError);
+        expect((failure as Error).message).toBe(update
+          ? 'The engine plugin was stopped for an update. Continue in this task after the plugin restarts.'
+          : 'ACP agent ended (peer-exited: exit 0)');
+      }
+    },
+  );
 
   it('closes transport eagerly and wraps AcpNetworkError in AgentStartupStoppedError on AcpAgent.startSession', async () => {
     const agent = createFakeAgent({
@@ -1458,6 +1548,293 @@ describe('AcpSession native compaction (the agent\'s own /compact)', () => {
   });
 });
 
+// 测试价值
+// - 生产入口与可观察结果：openAcpSession / AcpSession 在对端自己压缩上下文后产出的 AgentEvent：一条与内置
+//   引擎自动压缩同形的 `compact_boundary`（`trigger: 'auto'`，带可信的压缩前后 token）。回合中途压缩时留在
+//   当前回合、插在当时的位置（不出 done、回合继续）；回合之间为后台事件。
+// - Bug／规则依据：2026-12-04 维护者要求插件引擎自动压缩在任务里出分隔线。agy 不发显式信号，本机长会话的
+//   上下文涨到约 40–50 万 token 后自动降到 3–5 万（窗口 1,048,576）；此前 markCompacted 只在后台刷新
+//   briefing，界面上没有任何痕迹。见 docs/dev-rules/acp-plugin-harness.md §5「插件引擎自动压缩分隔线」。
+// - 现有覆盖缺口：「durable briefing recovery」只断言压缩后的补注，「native compaction」只覆盖手动 /compact，
+//   都不断言自动压缩的事件；也没有用例防止恢复、回放、切模型时把骤降当成压缩显示出来。
+// - 最小失败输入：一轮里 usage_update 486,723 → 45,177（改前没有 compact_boundary）；同样的骤降出现在
+//   加载回放、恢复后首个读数、切模型或思考档位后、review 模式、关闭中或手动 /compact 之后，不得出分隔线。
+// - tier：unit（进程内假 ACP 对端，无真实等待）。
+describe('AcpSession automatic compaction divider (the agent compacts on its own)', () => {
+  const AGY_WINDOW = 1_048_576;
+  const reading = (used: number, extra: AcpRecord = {}): AcpRecord => ({ sessionUpdate: 'usage_update', used, size: AGY_WINDOW, ...extra });
+  const boundaries = (events: AgentEvent[]) => events
+    .filter((event) => event.type === 'compact_boundary')
+    .map(({ turnScope, data }) => ({ turnScope, data }));
+  const SELECTION = [
+    {
+      id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'gemini-3-pro',
+      options: [{ value: 'gemini-3-pro', name: 'Gemini 3 Pro' }, { value: 'gemini-3-flash', name: 'Gemini 3 Flash' }],
+    },
+    {
+      id: 'thinking', name: 'Thinking', category: 'thought_level', type: 'select', currentValue: 'high',
+      options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }],
+    },
+  ];
+
+  /** An agent that applies selection changes, as agy does. */
+  function selectingAgent(): FakeAgent {
+    let current: AcpRecord[] = SELECTION;
+    return createFakeAgent({
+      configOptions: SELECTION,
+      handlers: {
+        'session/set_config_option': (params) => {
+          current = current.map((option) => option.id === params.configId ? { ...option, currentValue: params.value } : option);
+          return { configOptions: current };
+        },
+      },
+    });
+  }
+
+  it('shows each compaction mid-turn where it happened, with the context before and after, and keeps the turn going', async () => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent);
+    await session.send({ type: 'user', content: 'refactor the parser' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.update(reading(452_310));
+    agent.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Reading the remaining files.' } });
+    agent.update(reading(486_723));
+    agent.update(reading(45_177));
+    await vi.waitFor(() => expect(events.findIndex((event) => event.type === 'compact_boundary')).toBeGreaterThan(0));
+    const at = events.findIndex((event) => event.type === 'compact_boundary');
+    expect(events[at]).toEqual({ type: 'compact_boundary', data: { trigger: 'auto', preTokens: 486_723, postTokens: 45_177 } });
+    // The reply so far closes above the divider; the context ring follows the smaller context.
+    expect(events[at - 1]).toMatchObject({ type: 'text', data: { text: 'Reading the remaining files.', isFinal: true } });
+    await vi.waitFor(() => expect(events[at + 1]).toMatchObject({ type: 'status', data: { isRunning: true, contextTokens: 45_177 } }));
+    expect(session.isTurnRunning()).toBe(true);
+    expect(events.some((event) => event.type === 'done')).toBe(false);
+
+    agent.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Continuing from the summary.' } });
+    agent.update(reading(47_902));
+    agent.update(reading(499_066));
+    agent.update(reading(33_244));
+    // The same reading again is not another compaction.
+    agent.update(reading(33_244));
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
+    await session.close();
+    await ended;
+    expect(boundaries(events)).toEqual([
+      { turnScope: undefined, data: { trigger: 'auto', preTokens: 486_723, postTokens: 45_177 } },
+      { turnScope: undefined, data: { trigger: 'auto', preTokens: 499_066, postTokens: 33_244 } },
+    ]);
+    expect(events.filter((event) => event.type === 'done')).toHaveLength(1);
+  });
+
+  it('shows a compaction reported between turns as background, with no turn or work around it', async () => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent);
+    await session.send({ type: 'user', content: 'summarize the logs' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.update(reading(486_723));
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
+    const mark = events.length;
+    agent.update(reading(45_177));
+    await vi.waitFor(() => expect(events.length).toBeGreaterThan(mark));
+    expect(session.isTurnRunning()).toBe(false);
+    expect(session.hasActiveBackgroundWork()).toBe(false);
+    await session.close();
+    await ended;
+    expect(events.slice(mark)).toEqual([
+      { type: 'compact_boundary', turnScope: 'background', data: { trigger: 'auto', preTokens: 486_723, postTokens: 45_177 } },
+    ]);
+  });
+
+  it('shows an explicit compaction signal once, with only the numbers it can trust', async () => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent);
+    await session.send({ type: 'user', content: 'one' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.update(reading(486_723));
+    // No reading with it: the size after is unknown.
+    agent.update({ sessionUpdate: 'context_compacted' });
+    // The same compaction flagged again on its reading: not a second divider.
+    agent.update(reading(45_177, { _meta: { cindy: { compacted: true } } }));
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await session.send({ type: 'user', content: 'two' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+    agent.update(reading(120_000));
+    agent.update(reading(18_000, { _meta: { cindy: { compacted: true } } }));
+    agent.update(reading(30_000));
+    // A flagged reading that did not go down may be the summarizing request: no numbers.
+    agent.update(reading(31_000, { _meta: { cindy: { compacted: true } } }));
+    agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(session.isTurnRunning()).toBe(false));
+    await session.close();
+    await ended;
+    expect(boundaries(events).map(({ data }) => data)).toEqual([
+      { trigger: 'auto', preTokens: 486_723 },
+      { trigger: 'auto', preTokens: 120_000, postTokens: 18_000 },
+      { trigger: 'auto' },
+    ]);
+  });
+
+  // PR #15424 review (Greptile): a drop followed by `context_compacted`, or the flagged reading sent
+  // twice, showed two dividers for one compaction. Only a context that grew again can be compacted again.
+  const FLAGGED = { _meta: { cindy: { compacted: true } } };
+  it.each([
+    { name: 'a drop, then context_compacted', updates: [reading(45_177), { sessionUpdate: 'context_compacted' }], first: { postTokens: 45_177 } },
+    { name: 'the flagged reading sent twice', updates: [reading(45_177, FLAGGED), reading(45_177, FLAGGED)], first: { postTokens: 45_177 } },
+    { name: 'a flagged reading, then context_compacted', updates: [reading(45_177, FLAGGED), { sessionUpdate: 'context_compacted' }], first: { postTokens: 45_177 } },
+    { name: 'context_compacted, then the drop', updates: [{ sessionUpdate: 'context_compacted' }, reading(45_177), reading(45_177, FLAGGED)], first: {} },
+  ])('shows one divider when the same compaction is reported as $name', async ({ updates, first }) => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent);
+    await session.send({ type: 'user', content: 'one' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.update(reading(486_723));
+    for (const update of updates) agent.update(update);
+    // The context grows again, and the next compaction still shows.
+    agent.update(reading(47_902));
+    agent.update(reading(499_066));
+    agent.update(reading(33_244));
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(session.isTurnRunning()).toBe(false));
+    await session.close();
+    await ended;
+    expect(boundaries(events).map(({ data }) => data)).toEqual([
+      { trigger: 'auto', preTokens: 486_723, ...first },
+      { trigger: 'auto', preTokens: 499_066, postTokens: 33_244 },
+    ]);
+  });
+
+  it.each([
+    { name: 'the smaller context', during: 45_177 },
+    { name: 'only the summarizing request', during: 490_112 },
+  ])('shows only the manual divider for the agent\'s own /compact when it reports $name', async ({ during }) => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent);
+    agent.update({ sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'compact', description: 'Compact' }] });
+    await session.send({ type: 'user', content: 'one' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.update(reading(486_723));
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
+    const compact = session.compactSession();
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+    agent.update(reading(during));
+    agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+    await compact;
+    // The next turn reports that compaction again (its size, a late signal, a flagged reading): already shown.
+    await session.send({ type: 'user', content: 'two' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(3));
+    agent.update(reading(45_177));
+    agent.update({ sessionUpdate: 'context_compacted' });
+    agent.update(reading(45_177, FLAGGED));
+    agent.update(reading(47_000));
+    agent.prompts[2]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(session.isTurnRunning()).toBe(false));
+    await session.close();
+    await ended;
+    expect(boundaries(events).map(({ data }) => (data as AcpRecord).trigger)).toEqual(['manual']);
+  });
+
+  it.each([
+    { name: 'a model switch', change: (session: AcpSession) => session.setModel('gemini-3-flash') },
+    { name: 'a thinking level switch', change: (session: AcpSession) => session.setEffort('low') },
+  ])('does not take the first drop after $name for a compaction', async ({ change }) => {
+    const agent = selectingAgent();
+    const { session, events, ended } = await open(agent);
+    await session.send({ type: 'user', content: 'one' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.update(reading(486_723));
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(session.isTurnRunning()).toBe(false));
+    await change(session);
+    await session.send({ type: 'user', content: 'two' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+    agent.update(reading(45_177));
+    // Later compactions under the new selection still show.
+    agent.update(reading(499_066));
+    agent.update(reading(33_244));
+    agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(session.isTurnRunning()).toBe(false));
+    await session.close();
+    await ended;
+    expect(boundaries(events).map(({ data }) => data)).toEqual([{ trigger: 'auto', preTokens: 499_066, postTokens: 33_244 }]);
+  });
+
+  it('does not show a drop seen only on resuming, yet still restores the briefing', async () => {
+    const agent = createFakeAgent({ agentCapabilities: { sessionCapabilities: { resume: {} } }, handlers: { 'session/resume': () => ({}) } });
+    const refresh = vi.fn(async () => ({ text: 'RESTORED_MEMORY' }));
+    const { session, events, ended } = await open(agent, {
+      resumeSessionId: 'old-1',
+      refreshDurableBriefing: refresh,
+      initialContextWatermark: { peakContextTokens: 499_066, contextWindow: AGY_WINDOW, briefingRefreshPending: false },
+    });
+    agent.update(reading(33_244), 'old-1');
+    await session.send({ type: 'user', content: 'continue' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    expect((agent.prompts[0]!.params.prompt as Array<{ text: string }>)[0]!.text).toContain('RESTORED_MEMORY');
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(session.isTurnRunning()).toBe(false));
+    await session.close();
+    await ended;
+    expect(boundaries(events)).toEqual([]);
+  });
+
+  it('does not show compactions replayed while loading a session', async () => {
+    const agent: FakeAgent = createFakeAgent({
+      agentCapabilities: { loadSession: true },
+      handlers: {
+        'session/load': () => {
+          agent.update(reading(486_723), 'old-1');
+          agent.update(reading(45_177), 'old-1');
+          agent.update({ sessionUpdate: 'context_compacted' }, 'old-1');
+          return {};
+        },
+      },
+    });
+    const { session, events, ended } = await open(agent, { resumeSessionId: 'old-1' });
+    expect(session.resumeOutcome).toBe('loaded');
+    await session.send({ type: 'user', content: 'continue' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.update(reading(46_000), 'old-1');
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(session.isTurnRunning()).toBe(false));
+    await session.close();
+    await ended;
+    expect(boundaries(events)).toEqual([]);
+  });
+
+  it('shows nothing in a read-only review or while the session closes', async () => {
+    const review = createFakeAgent({ handlers: { initialize: () => ({
+      protocolVersion: 1, agentCapabilities: {}, authMethods: [], _meta: { permissionGate: { supported: true } },
+    }) } });
+    const reviewing = await open(review, { reviewMode: true });
+    await reviewing.session.send({ type: 'user', content: 'review the diff' });
+    await vi.waitFor(() => expect(review.prompts).toHaveLength(1));
+    review.update(reading(486_723));
+    review.update(reading(45_177));
+    review.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(reviewing.session.isTurnRunning()).toBe(false));
+    await reviewing.session.close();
+    await reviewing.ended;
+    expect(boundaries(reviewing.events)).toEqual([]);
+
+    const agent: FakeAgent = createFakeAgent({
+      agentCapabilities: { sessionCapabilities: { close: {} } },
+      handlers: { 'session/close': () => { agent.update(reading(45_177)); return {}; } },
+    });
+    const { session, events, ended } = await open(agent);
+    await session.send({ type: 'user', content: 'one' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.update(reading(486_723));
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(session.isTurnRunning()).toBe(false));
+    await session.close();
+    await ended;
+    expect(agent.methods()).toContain('session/close');
+    expect(boundaries(events)).toEqual([]);
+  });
+});
+
 describe('AcpSession permissions', () => {
   it.each([
     { name: 'allow once', mode: 'ask' as const, decision: { kind: 'permission', behavior: 'allow' }, optionId: 'yes', asked: true },
@@ -1751,6 +2128,23 @@ describe('AcpSession stop and failure', () => {
     await ended;
     expect(events.at(-1)).toMatchObject({ type: 'error', data: { isTerminal: true, reason: 'acp-agent-exited' } });
     await expect(session.send({ type: 'user', content: 'again' })).rejects.toThrow('closed');
+  });
+
+  // #14989 · unit: exit codes do not identify an update. Exercise the public session with a
+  // pending prompt: only explicit Host context may change the explanation; keep continuation reason.
+  it.each([false, true])('explains an update interruption only with Host stop context (%s)', async (update) => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent);
+    await session.send({ type: 'user', content: 'go' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.exit({ reason: 'peer-exited', detail: 'exit 0', ...(update ? { hostStopReason: 'plugin-update' as const } : {}) });
+    await ended;
+    expect(events.at(-1)).toMatchObject({ type: 'error', data: {
+      isTerminal: true, reason: 'acp-agent-exited',
+      message: update
+        ? 'The engine plugin was stopped for an update. Continue in this task after the plugin restarts.'
+        : 'The agent process ended unexpectedly.',
+    } });
   });
 
   // 测试价值：AcpAgent.startSession 发出的 session/new 是否带 ACP `systemPrompt`。依据 #13515：远程供应商与
@@ -2125,6 +2519,97 @@ describe('AcpSession agent modes', () => {
     // Full access is Cindy's own answer to permission requests; the agent keeps its mode.
     await session.setPermissionMode('bypassPermissions');
     expect(modeChanges(agent)).toEqual(['accept-edits', 'plan', 'default']);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：openAcpSession + Session.setPermissionMode('auto' / 'ask') 面对未宣告自有 `auto` 模式的外部 ACP 引擎（含仅报 default/accept-edits/plan 或完全不报 mode 选项）时，仍在 capabilities.permissionModes 提供 `auto`，切到 `auto` 时将对端从 plan/accept-edits 切回 default 以交由 Cindy Auto-Review 裁决，且 `Session` 接受 `ask` ↔ `default` 等价切换而不抛 NotSupportedError。
+  // - 规则依据：2026-12-04 真实故障复盘（外部 IM 群切到远程 ACP 引擎后触发 `followImProject(permissionMode='auto')` 被 Session.assertPermissionModeSupported 拦死并误报模型不可用）。
+  // - 现有覆盖缺口：此前用例只覆盖了引擎自身宣告 `auto` 且直接调 AcpSession handle 的场景，未覆盖未宣告 `auto` 与经由 Session 外层校验的路径。
+  // - 最小失败输入与 tier：unit，ACP 仅上报 `[default, accept-edits, plan]` 或不报 mode 选项，经 Session 调用 `setPermissionMode('auto')` 与 `setPermissionMode('ask')`。
+  it('offers Cindy auto mode when an ACP agent omits auto, switches agent back to default, and accepts ask via Session', async () => {
+    const noAutoOptions = [
+      {
+        id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'accept-edits',
+        options: [
+          { value: 'default', name: 'Default' },
+          { value: 'accept-edits', name: 'Accept edits' },
+          { value: 'plan', name: 'Plan' },
+        ],
+      },
+    ];
+    let currentMode = 'accept-edits';
+    const agent = createFakeAgent({
+      configOptions: noAutoOptions,
+      handlers: {
+        'session/set_config_option': ({ configId, value }) => {
+          if (configId === 'mode' && typeof value === 'string') currentMode = value;
+          return {
+            configOptions: noAutoOptions.map((opt) => (opt.id === 'mode' ? { ...opt, currentValue: currentMode } : opt)),
+          };
+        },
+      },
+    });
+    const review = vi.fn<AutoReviewDelegate>(async () => ({ verdict: 'allow', reason: 'safe command' }));
+    const { session: handle } = await open(agent, { reviewAutoPermissionAction: review });
+    expect(handle.capabilities.permissionModes.map((mode) => mode.id)).toEqual([
+      'default', 'acceptEdits', 'auto', 'plan', 'bypassPermissions',
+    ]);
+
+    const wrapped = new Session({
+      id: 'acp-no-auto-wrapped',
+      workDir: '/w',
+      agentKind: 'acp',
+      handle,
+      logger: silentLogger,
+      capabilities: handle.capabilities,
+      turnStallMs: 0,
+    });
+    await wrapped.setPermissionMode('auto');
+    expect(modeChanges(agent)).toEqual(['default']);
+    await wrapped.send({ type: 'user', content: 'run dry-run deploy check' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    const answer = await agent.requestPermission({
+      toolCall: { toolCallId: 't-auto', title: 'Run deploy dry-run', kind: 'execute', rawInput: { command: 'npm run deploy -- --dry-run' } },
+      options: PERMISSION_OPTIONS,
+    });
+    expect(review).toHaveBeenCalledTimes(1);
+    expect(answer).toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(wrapped.isTurnRunning()).toBe(false));
+
+    // Canonical 'ask' maps to the agent's 'default' mode through Session without throwing NotSupportedError.
+    await wrapped.setPermissionMode('plan');
+    await wrapped.setPermissionMode('ask');
+    expect(modeChanges(agent)).toEqual(['default', 'plan', 'default']);
+    expect(wrapped.stablePermissionModeState?.mode).toBe('ask');
+    await wrapped.close();
+
+    // An ACP agent with no mode config option at all still offers ask / auto / bypassPermissions.
+    const plainAgent = createFakeAgent({ configOptions: [] });
+    const { session: plain } = await open(plainAgent);
+    expect(plain.capabilities.permissionModes.map((mode) => mode.id)).toEqual(['ask', 'auto', 'bypassPermissions']);
+    await plain.close();
+  });
+
+  // PR #15535, unit: startup and live permission changes must reject Auto-review when the
+  // ACP agent reports plan but no safe target mode. The previous test covers the safe fallback.
+  it('rejects auto-review when the agent cannot leave plan in a compatible mode', async () => {
+    const planOnlyFallback = [{
+      id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'plan',
+      options: [{ value: 'build', name: 'Build' }, { value: 'plan', name: 'Plan' }],
+    }];
+    const agent = createFakeAgent({ configOptions: planOnlyFallback });
+    const { session: handle } = await open(agent);
+    try {
+      expect(handle.capabilities.permissionModes.map((mode) => mode.id)).toEqual(['plan', 'bypassPermissions']);
+      await expect(handle.setPermissionMode('auto')).rejects.toThrow("permissionMode='auto'");
+      expect(handle.getPlanMode()).toBe(true);
+      expect(modeChanges(agent)).toEqual([]);
+    } finally {
+      await handle.close();
+    }
+    await expect(open(createFakeAgent({ configOptions: planOnlyFallback }), { permissionMode: 'auto' }))
+      .rejects.toThrow("permissionMode='auto'");
   });
 
   it('applies the stored mode when the task starts and still asks you about permission requests', async () => {
@@ -2547,6 +3032,16 @@ describe('AcpAgent (the acp engine)', () => {
     });
     expect(connected).toEqual([{ remoteWorkspace: true }, { remoteWorkspace: true, guestWorkspace: true }]);
     expect(prepared).not.toHaveBeenCalled();
+
+    // Local sessions pass sessionId to endpoints.connect so the host process monitor can label the ACP tree.
+    await engine.startSession({
+      workingDir: '/local/p', model: '', providerId: 'acp-plugin:dsh-acp:dsh', sessionId: 'local-sess-42',
+    });
+    expect(connected).toEqual([
+      { remoteWorkspace: true },
+      { remoteWorkspace: true, guestWorkspace: true },
+      { sessionId: 'local-sess-42' },
+    ]);
   });
 
   // Review (#12294, P1)：托管任务与内置引擎一致，附任务所在电脑带来的花名册快照（隧道提供 cindy 时），不读本机花名册，
@@ -3507,6 +4002,306 @@ describe('AcpAgent (the acp engine)', () => {
       xdt_media_produced: ['cindy-media://blobs/' + 'b'.repeat(64) + '.png'],
       _xdt_actions: actions,
     });
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：AcpUpdateTranslator / createAcpMcpResultBackfiller / createMcpToolResultBucket；
+  //   验证 ACP 工具结果中原生 image/video 块（content 包装块与 rawOutput.content）以及 Host MCP 桥录制的
+  //   processMedia 在本地与远程托管 ACP 下都能附带到 tool_result_full.data.processMedia；同时保证
+  //   text+image 混合块不污染 JSON 正文，失败/中断调用不误挂成功回执图片，且回执桶按媒体总字节上限有界淘汰。
+  // - Bug／规则依据：Antigravity CLI（agy acp）将 cindy-simulator 等 MCP 工具返回的 image 块 offload 为
+  //   纯文本 `[Resource offloaded to file:///...]`，且 ACP translator / MCP 回执链此前未传递 processMedia，
+  //   导致步骤图在桌面端与手机端完全不显示。
+  // - 现有覆盖缺口：此前仅测试文本与 xdt_* 呈现令牌回填，未覆盖原生 ACP 媒体块与 Host MCP processMedia 恢复。
+  // - 最小失败输入与 tier：unit；带 image 块的 ACP tool_call_update、agy offload 纯文本 + Host processMedia 回执、
+  //   纯图 MCP 响应与超预算桶淘汰。
+  it('propagates native ACP tool media and recovers Host MCP processMedia for local and remote ACP sessions', () => {
+    const shotImage = { kind: 'image' as const, data: 'aW1hZ2UtYnl0ZXM=', mimeType: 'image/jpeg' };
+    const nativeImage = { kind: 'image' as const, data: 'bmF0aXZlLWltZw==', mimeType: 'image/png' };
+    const shotJson = JSON.stringify({
+      ok: true,
+      result: { ok: true, screenshotAttached: true, note: 'The screenshot is attached to this result.' },
+    });
+    const agyOffloadedText = `${shotJson}\n[Resource offloaded to file:///tmp/steps/115/media_0.jpg]`;
+
+    expect(shouldAttachHostMcpProcessMedia(0, { fullText: shotJson, isError: false, processMedia: [shotImage] }, 'done')).toBe(true);
+    expect(shouldAttachHostMcpProcessMedia(1, { fullText: shotJson, isError: false, processMedia: [shotImage] }, 'done')).toBe(false);
+    expect(shouldAttachHostMcpProcessMedia(0, { fullText: shotJson, isError: false, processMedia: [shotImage] }, 'failed')).toBe(false);
+    expect(shouldAttachHostMcpProcessMedia(0, { fullText: shotJson, isError: true, processMedia: [shotImage] }, 'failed')).toBe(true);
+    expect(shouldAttachHostMcpProcessMedia(0, { fullText: shotJson, isError: false, processMedia: [shotImage] }, 'interrupted')).toBe(false);
+
+    // 1. Native ACP tool_call_update carrying text + image preserves valid JSON text and attaches processMedia.
+    const nativeTranslator = new AcpUpdateTranslator({ blockIdPrefix: 'acp-native-media' });
+    nativeTranslator.handleUpdate({ sessionUpdate: 'tool_call', toolCallId: 'native-1', name: 'screenshot' });
+    const nativeMixed = nativeTranslator.handleUpdate({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'native-1',
+      status: 'completed',
+      content: [
+        { type: 'content', content: { type: 'text', text: shotJson } },
+        { type: 'content', content: { type: 'image', data: nativeImage.data, mimeType: nativeImage.mimeType } },
+      ],
+    });
+    expect(nativeMixed.find((e) => e.type === 'tool_result_full')?.data).toEqual({
+      toolUseId: 'native-1',
+      fullText: shotJson,
+      isError: false,
+      processMedia: [nativeImage],
+    });
+
+    // Image-only native ACP content still renders '[image]' text and attaches processMedia.
+    nativeTranslator.handleUpdate({ sessionUpdate: 'tool_call', toolCallId: 'native-2', name: 'screenshot' });
+    const nativeImageOnly = nativeTranslator.handleUpdate({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'native-2',
+      status: 'completed',
+      content: [{ type: 'content', content: { type: 'image', data: nativeImage.data, mimeType: nativeImage.mimeType } }],
+    });
+    expect(nativeImageOnly.find((e) => e.type === 'tool_result_full')?.data).toEqual({
+      toolUseId: 'native-2',
+      fullText: '[image]',
+      isError: false,
+      processMedia: [nativeImage],
+    });
+
+    // rawOutput carrying MCP-shaped content blocks also yields processMedia.
+    nativeTranslator.handleUpdate({ sessionUpdate: 'tool_call', toolCallId: 'native-3', name: 'screenshot' });
+    const nativeRaw = nativeTranslator.handleUpdate({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'native-3',
+      status: 'completed',
+      rawOutput: { content: [{ type: 'image', data: nativeImage.data, mimeType: nativeImage.mimeType }] },
+    });
+    expect(nativeRaw.find((e) => e.type === 'tool_result_full')?.data).toMatchObject({
+      toolUseId: 'native-3',
+      isError: false,
+      processMedia: [nativeImage],
+    });
+
+    // 2. Local ACP: agy offloads MCP image into text notice without xdt_* tokens; Host receipt still attaches processMedia.
+    const shotInput = { ghost_id: 'cindy-simulator', tool: 'screenshot', args: { udid: 'sim-1' } };
+    const localBucket = createMcpToolResultBucket();
+    localBucket.record({
+      serverName: 'cindy',
+      toolName: 'ghost_call',
+      input: { ...shotInput, toolSummary: 'Take simulator screenshot' },
+      fullText: shotJson,
+      isError: false,
+      processMedia: [shotImage],
+    });
+    const localTranslator = new AcpUpdateTranslator({
+      blockIdPrefix: 'acp-offload',
+      mcpServerNames: ['cindy'],
+      takeMcpToolResult: (q) => localBucket.take(q),
+    });
+    localTranslator.handleUpdate({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'shot-local-1',
+      name: 'mcp__cindy__ghost_call',
+      rawInput: shotInput,
+    });
+    const localRecovered = localTranslator.handleUpdate({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'shot-local-1',
+      status: 'completed',
+      content: [{ type: 'content', content: { type: 'text', text: agyOffloadedText } }],
+    });
+    expect(localRecovered.find((e) => e.type === 'tool_result_full')?.data).toEqual({
+      toolUseId: 'shot-local-1',
+      fullText: agyOffloadedText,
+      isError: false,
+      processMedia: [shotImage],
+    });
+    expect(localBucket.size()).toBe(0);
+
+    // Image-only Host MCP receipt (empty text) is retained by bucket and attached to empty ACP update.
+    localBucket.record({
+      serverName: 'cindy',
+      toolName: 'ghost_call',
+      input: { ghost_id: 'cindy-simulator', tool: 'screenshot', args: { udid: 'sim-2' } },
+      fullText: '',
+      isError: false,
+      processMedia: [shotImage],
+    });
+    localTranslator.handleUpdate({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'shot-local-empty',
+      name: 'mcp__cindy__ghost_call',
+      rawInput: { ghost_id: 'cindy-simulator', tool: 'screenshot', args: { udid: 'sim-2' } },
+    });
+    const localEmptyRecovered = localTranslator.handleUpdate({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'shot-local-empty',
+      status: 'completed',
+      content: [],
+    });
+    expect(localEmptyRecovered.find((e) => e.type === 'tool_result_full')?.data).toEqual({
+      toolUseId: 'shot-local-empty',
+      fullText: '',
+      isError: false,
+      processMedia: [shotImage],
+    });
+
+    // Engine-failed call never attaches a succeeded Host receipt's processMedia and still retires it.
+    localBucket.record({
+      serverName: 'cindy',
+      toolName: 'ghost_call',
+      input: shotInput,
+      fullText: shotJson,
+      isError: false,
+      processMedia: [shotImage],
+    });
+    localTranslator.handleUpdate({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'shot-local-fail',
+      name: 'mcp__cindy__ghost_call',
+      rawInput: shotInput,
+    });
+    const localFailed = localTranslator.handleUpdate({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'shot-local-fail',
+      status: 'failed',
+      content: [{ type: 'content', content: { type: 'text', text: 'Transport dropped.' } }],
+    });
+    expect(localFailed.find((e) => e.type === 'tool_result_full')?.data).toEqual({
+      toolUseId: 'shot-local-fail',
+      fullText: 'Transport dropped.',
+      isError: true,
+    });
+    expect(localBucket.size()).toBe(0);
+
+    // 3. Remote device-hosted ACP backfiller attaches Host processMedia when engine offloaded image into text.
+    const remoteBucket = createMcpToolResultBucket();
+    const mapEvent = createAcpMcpResultBackfiller({
+      takeMcpToolResult: (q) => remoteBucket.take(q),
+      serverNames: ['cindy'],
+    });
+    remoteBucket.record({
+      serverName: 'cindy',
+      toolName: 'ghost_call',
+      input: { ...shotInput, toolSummary: 'Remote screenshot' },
+      fullText: shotJson,
+      isError: false,
+      processMedia: [shotImage],
+    });
+    mapEvent({
+      type: 'tool_use',
+      data: { toolUseId: 'shot-remote-1', toolName: 'mcp__cindy__ghost_call', input: shotInput },
+    });
+    const remoteRecovered = mapEvent({
+      type: 'tool_result_full',
+      data: { toolUseId: 'shot-remote-1', fullText: agyOffloadedText, isError: false },
+    });
+    expect(remoteRecovered.data).toEqual({
+      toolUseId: 'shot-remote-1',
+      fullText: agyOffloadedText,
+      isError: false,
+      processMedia: [shotImage],
+    });
+    expect(remoteBucket.size()).toBe(0);
+
+    // Native processMedia already present on remote event is not overwritten by Host receipt.
+    remoteBucket.record({
+      serverName: 'cindy',
+      toolName: 'ghost_call',
+      input: shotInput,
+      fullText: shotJson,
+      isError: false,
+      processMedia: [shotImage],
+    });
+    mapEvent({
+      type: 'tool_use',
+      data: { toolUseId: 'shot-remote-native', toolName: 'mcp__cindy__ghost_call', input: shotInput },
+    });
+    const remoteKeptNative = mapEvent({
+      type: 'tool_result_full',
+      data: { toolUseId: 'shot-remote-native', fullText: shotJson, isError: false, processMedia: [nativeImage] },
+    });
+    expect(remoteKeptNative.data).toEqual({
+      toolUseId: 'shot-remote-native',
+      fullText: shotJson,
+      isError: false,
+      processMedia: [nativeImage],
+    });
+
+    // 4. Bucket media byte budget drops oldest buffered media while keeping text receipts intact,
+    // and drops image-only entries once their media is evicted.
+    const tightBucket = createMcpToolResultBucket({ maxTotalMediaBytes: 24 });
+    tightBucket.record({
+      serverName: 'cindy',
+      toolName: 'ghost_call',
+      input: { id: 0 },
+      fullText: '',
+      isError: false,
+      processMedia: [{ kind: 'image', data: 'z'.repeat(16), mimeType: 'image/png' }],
+    });
+    tightBucket.record({
+      serverName: 'cindy',
+      toolName: 'ghost_call',
+      input: { id: 1 },
+      fullText: '{"first":true}',
+      isError: false,
+      processMedia: [{ kind: 'image', data: 'a'.repeat(16), mimeType: 'image/png' }],
+    });
+    expect(tightBucket.size()).toBe(1);
+    expect(tightBucket.take({ serverName: 'cindy', toolName: 'ghost_call', input: { id: 0 }, requireExactInput: true })).toBeNull();
+    tightBucket.record({
+      serverName: 'cindy',
+      toolName: 'ghost_call',
+      input: { id: 2 },
+      fullText: '{"second":true}',
+      isError: false,
+      processMedia: [{ kind: 'image', data: 'b'.repeat(16), mimeType: 'image/png' }],
+    });
+    expect(tightBucket.take({ serverName: 'cindy', toolName: 'ghost_call', input: { id: 1 } })).toEqual({
+      fullText: '{"first":true}',
+      isError: false,
+    });
+    expect(tightBucket.take({ serverName: 'cindy', toolName: 'ghost_call', input: { id: 2 } })).toEqual({
+      fullText: '{"second":true}',
+      isError: false,
+      processMedia: [{ kind: 'image', data: 'b'.repeat(16), mimeType: 'image/png' }],
+    });
+  });
+
+  it('does not forward filesystem references as ACP step attachments or let them mask inline media', () => {
+    const fileUrl = 'file:///test-fixtures/remote-screenshot.png';
+    const inlineBlock = { type: 'image', data: 'aW1hZ2U=', mimeType: 'image/png' };
+    const inlineMedia = { kind: 'image' as const, data: inlineBlock.data, mimeType: inlineBlock.mimeType };
+    const translator = new AcpUpdateTranslator({ blockIdPrefix: 'acp-portable-media' });
+    const nativeEvents = translator.handleUpdate({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'native-file-reference',
+      name: 'screenshot',
+      status: 'completed',
+      content: [{ type: 'content', content: { type: 'resource_link', uri: fileUrl, mimeType: 'image/png' } }],
+      rawOutput: { content: [inlineBlock] },
+    });
+    expect(nativeEvents.find((event) => event.type === 'tool_result_full')?.data).toEqual({
+      toolUseId: 'native-file-reference', fullText: fileUrl, isError: false, processMedia: [inlineMedia],
+    });
+
+    const input = { ghost_id: 'cindy-simulator', tool: 'screenshot' };
+    const bucket = createMcpToolResultBucket();
+    const mapEvent = createAcpMcpResultBackfiller({ takeMcpToolResult: bucket.take, serverNames: ['cindy'] });
+    const fileMedia = { kind: 'image' as const, url: fileUrl };
+    const pathMedia = { kind: 'image' as const, path: '/test-fixtures/remote-screenshot.png' };
+    bucket.record({
+      serverName: 'cindy', toolName: 'ghost_call', input, fullText: '', isError: false,
+      processMedia: [fileMedia, inlineMedia],
+    });
+    mapEvent({ type: 'tool_use', data: { toolUseId: 'remote-file-reference', toolName: 'mcp__cindy__ghost_call', input } });
+    expect(mapEvent({
+      type: 'tool_result_full',
+      data: { toolUseId: 'remote-file-reference', fullText: fileUrl, isError: false, processMedia: [fileMedia, pathMedia] },
+    }).data).toEqual({
+      toolUseId: 'remote-file-reference', fullText: fileUrl, isError: false, processMedia: [inlineMedia],
+    });
+
+    expect(mapEvent({
+      type: 'tool_result_full',
+      data: { toolUseId: 'remote-no-receipt', fullText: fileUrl, isError: false, processMedia: [fileMedia, pathMedia] },
+    }).data).toEqual({ toolUseId: 'remote-no-receipt', fullText: fileUrl, isError: false });
   });
 });
 
@@ -5220,6 +6015,7 @@ describe('AcpSession form elicitation, plans, additionalDirectories, planMode an
       const agent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: state !== 'HTTP unsupported' } } });
       const connect = vi.fn(async () => agent.transport);
       const dispose = vi.fn();
+      const closeInstance = vi.fn();
       const engine = new AcpAgent({
         auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
         runtimeConfig: {}, logger: silentLogger, binaryPath: '', clientInfo: { name: 'cindy', version: 'test' },
@@ -5227,7 +6023,11 @@ describe('AcpSession form elicitation, plans, additionalDirectories, planMode an
         preparePiExtraSpawnConfig: async () => {
           if (state === 'bridge throws') throw new Error('bridge down');
           const names = state === 'missing descriptor' ? ['cindy_orca'] : ['cindy_orca', 'orca_worker_bridge'];
-          return { disposeSessionCtx: dispose, mcpBridge: { token: 'fixture', servers: names.map(name => ({ name, url: 'http://127.0.0.1:1/mcp/' + name })) } };
+          return {
+            disposeSessionCtx: dispose,
+            closeSessionInstance: closeInstance,
+            mcpBridge: { token: 'fixture', servers: names.map(name => ({ name, url: 'http://127.0.0.1:1/mcp/' + name })) },
+          };
         },
       });
       const opts = { workingDir: '/repo', model: '', providerId: 'acp-plugin:example:example' };
@@ -5244,6 +6044,7 @@ describe('AcpSession form elicitation, plans, additionalDirectories, planMode an
         const err = await engine.startSession({ ...opts, vendorOptions: { orcaRole: 'worker' } }).catch(error => error);
         expect(err.cause.message).toContain('orca_worker_bridge');
         expect(agent.closedByClient).toBe(true);
+        expect(closeInstance).toHaveBeenCalledOnce();
         expect(dispose).toHaveBeenCalledOnce();
         expect(agent.methods()).not.toContain('session/new');
       }
