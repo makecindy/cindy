@@ -5999,14 +5999,62 @@ export function ModelSelector({
   const splitEffortTrigger = effortShortcut !== null;
   const splitPillChromeActive = morphEnabled && splitEffortTrigger;
   const seenChangeCueRef = useRef(changeCue);
+  const [prefersReducedMotion, setPrefersReducedMotion] = useState<boolean>(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      : false,
+  );
   const [playingCue, setPlayingCue] = useState<number | null>(null);
+  const changeCueOverlayRef = useRef<HTMLSpanElement | null>(null);
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mql = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const sync = (matches: boolean) => {
+      setPrefersReducedMotion(matches);
+      if (matches) setPlayingCue(null);
+    };
+    sync(mql.matches);
+    const onChange = (event: MediaQueryListEvent) => sync(event.matches);
+    if (typeof mql.addEventListener === 'function') {
+      mql.addEventListener('change', onChange);
+      return () => mql.removeEventListener('change', onChange);
+    }
+    if (typeof mql.addListener === 'function') {
+      mql.addListener(onChange);
+      return () => mql.removeListener(onChange);
+    }
+  }, []);
   useEffect(() => {
     if (changeCue === seenChangeCueRef.current) return;
     seenChangeCueRef.current = changeCue;
-    if (changeCue > 0) setPlayingCue(changeCue);
-  }, [changeCue]);
-  const changeCueOverlay = playingCue !== null ? (
+    const reducedNow =
+      prefersReducedMotion ||
+      (typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+        : false);
+    if (changeCue > 0 && !reducedNow) {
+      setPlayingCue(changeCue);
+    } else {
+      setPlayingCue(null);
+    }
+  }, [changeCue, prefersReducedMotion]);
+  useEffect(() => {
+    const el = changeCueOverlayRef.current;
+    if (!el || playingCue === null) return;
+    const onAnimationCancel = (event: Event) => {
+      if (event.target !== event.currentTarget) return;
+      const animationName = (event as AnimationEvent).animationName;
+      if (animationName && animationName !== 'model-selector-change-cue') return;
+      setPlayingCue((current) => (current === playingCue ? null : current));
+    };
+    el.addEventListener('animationcancel', onAnimationCancel);
+    return () => {
+      el.removeEventListener('animationcancel', onAnimationCancel);
+    };
+  }, [playingCue]);
+  const changeCueOverlay = playingCue !== null && !prefersReducedMotion ? (
     <span
+      ref={changeCueOverlayRef}
       key={playingCue}
       className="model-selector-change-cue"
       data-testid="model-selector-change-cue"

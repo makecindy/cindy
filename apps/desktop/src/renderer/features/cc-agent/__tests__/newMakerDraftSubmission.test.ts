@@ -9,6 +9,9 @@ import { isDeviceModelVisible } from '@/lib/providerModels';
 import { createWorkerLabel } from '../workerLabel';
 import * as draftStore from '@/state/newMakerDraft';
 import type { CollabDraft } from '@/state/newMakerDraft';
+import * as workdirModelMemory from '@/state/workdirModelMemory';
+import { attachedSourceRouteForPluginEngine } from '../../model-groups/sourceRouteProviders';
+import { isPluginEnginePermissionModeId } from '../../../../shared/pluginEngines';
 import { resolveSessionExecutionSelection } from '../../../../main/maker-ipc/sessionExecutionSelection';
 import * as draftEffort from '../newMakerDraftModelPrefs';
 import { resolveDeviceLinkSubmission } from '../deviceLinkCreateArgs';
@@ -47,6 +50,7 @@ import { buildTaskCreationPreview, createRemoteSessionForPreview, previewRemoteC
 import {
   pluginEnginePermissionMode,
   pluginEngineSessionCreateFields,
+  resolveActivePluginEngine,
   type ActivePluginEngine,
   type PluginEngineSelection,
 } from '@/lib/pluginEngineSelection';
@@ -94,13 +98,17 @@ function visit(node: ts.Node) {
   }
   if (ts.isVariableDeclaration(node) && node.initializer && ts.isCallExpression(node.initializer)) {
     const name = ts.isIdentifier(node.name) ? node.name.text : '';
-    if (['handleUnifiedDraftSelect', 'createSession', 'openProvisionalDraftTask', 'sendWithPluginEngine', 'handleSend', 'handleCreateGoal', 'handleWtReturnToMain', 'localDraftEffort', 'draftSeedSelection', 'draftInitialEffort', 'targetSelectableProviders', 'pluginEnginesProps', 'modelGroupsProps'].includes(name)) {
+    if (['handleUnifiedDraftSelect', 'createSession', 'openProvisionalDraftTask', 'sendWithPluginEngine', 'handleSend', 'handleCreateGoal', 'handleWtReturnToMain', 'localDraftEffort', 'draftSeedSelection', 'draftInitialEffort', 'targetSelectableProviders', 'pluginEnginesProps', 'modelGroupsProps', 'rememberCreatedWorkspace', 'latestLocalWorkdirChoice', 'buildRestoredWorkdirChoicePlan', 'prepareLocalWorkdirModelRestore'].includes(name)) {
       callbacks[name] = node.initializer.arguments[0];
     }
   }
   if (ts.isCallExpression(node) && node.expression.getText(source) === 'useEffect'
     && node.arguments[0]?.getText(source).includes('fallbackUnavailableVendor(')) {
     callbacks.catalogRefresh = node.arguments[0];
+  }
+  if (ts.isCallExpression(node) && node.expression.getText(source) === 'useEffect'
+    && node.arguments[0]?.getText(source).includes('pendingWorkdirRestoreRef.current')) {
+    callbacks.deferredWorkdirRestore = node.arguments[0];
   }
   if (ts.isJsxSelfClosingElement(node) && node.tagName.getText(source) === 'CreateWorkerPopover') {
     for (const prop of node.attributes.properties) {
@@ -520,6 +528,7 @@ async function submit(options: {
     optimisticFirstMessageTitle: () => options.titlePreview ?? null, autoTitleLabels: {},
     remoteProjectsStore,
     createSession, rememberCreatedWorkspace: vi.fn(), toastCreateSessionFailed: noop, carryDraftFavoriteAnchorToSession: noop,
+    latestLocalWorkdirChoice: null, clearPendingLocalWorkdirModelRestore: vi.fn(),
     makerChatStore: { setSessionRuntime: noop, sendMessage, autoNameSession: noop },
     buildTaskCreationPreview, buildUserMessageAttachmentPayload, createSessionRow: createSession,
     sessionsStore: { patchLocal: noop, setCreationPreview: vi.fn(), getCreationPreview: () => ({}), clearCreationPreview: vi.fn() },
@@ -1599,6 +1608,8 @@ describe('homepage submission to Main admission and first-message handoff', () =
           effectiveRemoteHostId: 'fixture-host', catalogDeviceId: undefined, localAlternate: null,
           localModelIssue: null, setAlternateModel: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
           setRemoteDraftPluginEngine: vi.fn(), setDraftFavoriteAnchor: vi.fn(),
+          clearPendingLocalWorkdirModelRestore: vi.fn(), rememberLocalWorkdirModelChoice: vi.fn(),
+          buildBuiltinWorkdirModelChoice: workdirModelMemory.buildBuiltinWorkdirModelChoice,
         })({ vendor: 'pi', modelId, providerId, effort: 'medium', fast: false, favoriteUid: null });
       } else {
         draftStore.applySuggestedDefaultTuple({ vendor: 'pi', model: modelId, providerId });
@@ -2072,6 +2083,10 @@ describe('controlled-computer plugin engine submission', () => {
       setRemoteDraftPluginEngine: vi.fn(),
       remoteDraftPermissionForDevice: null,
       remoteDraftPermissionRef: { current: null },
+      localModelGroupsRef: { current: { allowed: false, config: { routes: [], sourceRoutes: [] } } },
+      resolveDraftPluginSourceRoute,
+      rememberLocalWorkdirModelChoice: vi.fn(),
+      clearPendingLocalWorkdirModelRestore: vi.fn(),
     });
     const localProps = buildLocalProps();
     localProps.onSelectEffort({
@@ -2141,6 +2156,10 @@ describe('controlled-computer plugin engine submission', () => {
       setRemoteDraftPluginEngine,
       remoteDraftPermissionForDevice: null,
       remoteDraftPermissionRef: { current: null },
+      localModelGroupsRef: { current: { allowed: false, config: { routes: [], sourceRoutes: [] } } },
+      resolveDraftPluginSourceRoute,
+      rememberLocalWorkdirModelChoice: vi.fn(),
+      clearPendingLocalWorkdirModelRestore: vi.fn(),
     });
     const controlledProps = buildControlledProps();
     controlledProps.onSelectEffort({
@@ -2194,6 +2213,8 @@ describe('controlled-computer plugin engine submission', () => {
           dlPluginEngine,
         }),
         unresolvedDraftPluginEngine: false,
+        rememberLocalWorkdirModelChoice: vi.fn(),
+        clearPendingLocalWorkdirModelRestore: vi.fn(),
       })();
     expect(buildModelGroupsProps(remoteSel?.selection ?? null)?.memberPinned).toBe(true);
     expect(buildModelGroupsProps(null)?.memberPinned).toBe(false);
@@ -2287,5 +2308,484 @@ describe('local plugin engine merged source route submission', () => {
       expect.anything(),
     );
     expect(mergedResult.environment.resolveDraftModelGroup).not.toHaveBeenCalledWith(poisoned, expect.anything());
+  });
+});
+
+// 测试价值
+// - 生产入口与可观察结果：真实联动 NewMakerDraftRoute 的 pluginEnginesProps、modelGroupsProps、
+//   latestLocalWorkdirChoice、rememberCreatedWorkspace、handleSend、prepareLocalWorkdirModelRestore、
+//   buildRestoredWorkdirChoicePlan 及异步目录补恢复 effect 与真实 newMakerDraft / workdirModelMemory 存储。
+// - 规则/Bug 依据：PR #15395 review #1/#2/#3 —— 1) 合并插件引擎路由调档与建任务不得被记成单成员锁死；
+//   2) 创建请求在途时另一窗口改写草稿或切账号不得把新模型/旧账号模型写进旧目录；3) 异步加载慢时切目录不得丢弃
+//   合法插件记忆，加载就绪后需补做恢复并在用户手动改选/切目录/切账号后取消。
+// - 现有覆盖缺口：此前单测分别测了存储与组件，未覆盖目录切换 → 选择/调档 → 创建任务 → 切回目录的全链路联动。
+// - 最小失败输入：1) 选合并插件引擎路由并调档 high → 建任务 → 切去 repo-b 再切回 repo-a；2) 窗口 A 发送等待期间
+//   窗口 B 切模型或切账号；3) pluginModelsLoaded=false 时切目录再异步就绪。
+// - tier：unit（真实回调 + 真实 store + 内存 localStorage）。
+describe('per-workdir model memory end-to-end linkage', () => {
+  function makeStorage() {
+    const map = new Map<string, string>();
+    return {
+      get length() { return map.size; },
+      key: (index: number) => Array.from(map.keys())[index] ?? null,
+      getItem: (key: string) => map.get(key) ?? null,
+      setItem: (key: string, value: string) => { map.set(key, value); },
+      removeItem: (key: string) => { map.delete(key); },
+      clear: () => { map.clear(); },
+    };
+  }
+
+  it('preserves merged local plugin-engine route across select, effort tune, task creation, and switching back', async () => {
+    const storage = makeStorage();
+    vi.stubGlobal('window', { localStorage: storage });
+    vi.stubGlobal('localStorage', storage);
+    draftStore.__resetForTest();
+    workdirModelMemory.__resetForTest();
+    workdirModelMemory.setWorkdirModelMemoryOwner('owner-1');
+    try {
+      const mergedRoute = { type: 'route' as const, id: 'src:antigravity|gemini-3-pro' };
+      const engine = {
+        key: 'agy-plugin:agy',
+        ghostId: 'agy-plugin',
+        harnessId: 'agy',
+        providerId: 'acp-plugin:agy-plugin:agy',
+        name: 'Antigravity',
+        availability: { state: 'available' as const },
+        models: [{ id: 'gemini-3-pro', displayName: 'Gemini 3 Pro', efforts: ['low', 'medium', 'high'] as Array<'low' | 'medium' | 'high'> }],
+        defaultPermissionMode: 'default' as const,
+        permissionModes: [{ id: 'default' as const, displayName: 'Default' }],
+      };
+      const mergedConfig: ModelGroupsConfig = {
+        sourceRoutes: [{
+          id: 'auto:antigravity',
+          name: 'Antigravity',
+          strategy: 'order',
+          sources: [{ providerId: engine.providerId }],
+        }],
+        routes: [{
+          id: mergedRoute.id,
+          name: 'Gemini 3 Pro',
+          strategy: 'order',
+          parent: { id: 'auto:antigravity', name: 'Antigravity' },
+          candidates: [{ agentKind: 'acp', providerId: engine.providerId, model: 'gemini-3-pro' }],
+        }],
+      };
+
+      const repoA = '/work/repo-merged-a';
+      const repoB = '/work/repo-merged-b';
+      draftStore.patchDraft({ workingDir: repoA });
+
+      const dirPickBeforeSignatureRef = { current: null as string | null };
+      const pendingWorkdirRestoreRef = { current: null as { workdirKey: string; ownerGeneration: { dataOwnerId: string | null; generation: number }; choice: workdirModelMemory.WorkdirModelChoice } | null };
+      const clearPendingLocalWorkdirModelRestore = () => {
+        dirPickBeforeSignatureRef.current = null;
+        pendingWorkdirRestoreRef.current = null;
+      };
+      const rememberLocalWorkdirModelChoice = (choice: workdirModelMemory.WorkdirModelChoice | null) => {
+        clearPendingLocalWorkdirModelRestore();
+        const dir = draftStore.getDraft().workingDir;
+        if (dir) workdirModelMemory.setWorkdirModelChoice(dir, choice, { ownerId: 'owner-1' });
+      };
+
+      const buildPluginProps = () =>
+        runInNewContext(executable('pluginEnginesProps'), {
+          pluginEnginesAllowed: true,
+          controlledPluginEnginesAllowed: false,
+          effectiveDeviceLinkDeviceId: null,
+          pluginEngineList: [engine],
+          pluginEngineDevices: [],
+          pluginEngineChoices: [engine],
+          activePluginEngine: resolveActivePluginEngine([engine], draftStore.getDraft().pluginEngine, 'default'),
+          dlPluginEngine: null,
+          readPluginEngineCatalogues: vi.fn(),
+          setAlternateModel: vi.fn(),
+          forgetRemoteAlternateDraftModel: vi.fn(),
+          rebaseDraftFromStorage: draftStore.rebaseDraftFromStorage,
+          patchDraft: draftStore.patchDraft,
+          getDraftPermissionPreference: draftStore.getDraftPermissionPreference,
+          isPluginEnginePermissionModeId,
+          setDlSel: vi.fn(),
+          dlSeedKeyRef: { current: null },
+          dlSeedCapabilitiesRef: { current: null },
+          dlRuntimeTouchedRef: { current: false },
+          dlExplicitChoiceRef: { current: false },
+          setRemoteDraftPluginEngine: vi.fn(),
+          remoteDraftPermissionForDevice: null,
+          remoteDraftPermissionRef: { current: null },
+          localModelGroupsRef: { current: { allowed: true, config: mergedConfig } },
+          resolveDraftPluginSourceRoute,
+          rememberLocalWorkdirModelChoice,
+          clearPendingLocalWorkdirModelRestore,
+        })();
+
+      const buildGroupProps = () =>
+        runInNewContext(executable('modelGroupsProps'), {
+          modelGroupsAllowed: true,
+          modelGroupsConfig: mergedConfig,
+          effectiveDisplayModelGroup: draftStore.getDraft().modelGroup,
+          navigate: vi.fn(),
+          isDeviceLinkDraft: false,
+          effectiveRemoteHostId: null,
+          pluginEngineChoices: [engine],
+          modelGroupDevices: [],
+          setAlternateModel: vi.fn(),
+          forgetRemoteAlternateDraftModel: vi.fn(),
+          setRemoteDraftPluginEngine: vi.fn(),
+          attachAlternateModelGroup: vi.fn(() => false),
+          routeTaskEffortKey: null,
+          routeTaskEffortValue: null,
+          setRouteTaskEffort: vi.fn(),
+          rebaseDraftFromStorage: draftStore.rebaseDraftFromStorage,
+          patchDraft: draftStore.patchDraft,
+          resolveActivePluginEngine,
+          attachedSourceRouteForPluginEngine,
+          buildBuiltinWorkdirModelChoice: workdirModelMemory.buildBuiltinWorkdirModelChoice,
+          sourcePinnedForRouting: draftStore.getDraft().sourcePinned,
+          unresolvedDraftPluginEngine: false,
+          rememberLocalWorkdirModelChoice,
+          clearPendingLocalWorkdirModelRestore,
+        })();
+
+      // 1. 选择合并插件引擎路由（onSelect + onAttach）
+      buildPluginProps().onSelect({ providerId: engine.providerId, modelId: 'gemini-3-pro', effort: 'medium' });
+      buildGroupProps().onAttach(mergedRoute);
+      expect(workdirModelMemory.getWorkdirModelChoice(repoA)).toEqual({
+        kind: 'model-group',
+        modelGroup: mergedRoute,
+        pluginEngine: { providerId: engine.providerId, modelId: 'gemini-3-pro', effort: 'medium' },
+      });
+
+      // 2. 在胶囊右侧快捷调档为 high：必须保留合并路由与新档位，不得退化成单成员 plugin-engine
+      buildPluginProps().onSelectEffort({ providerId: engine.providerId, modelId: 'gemini-3-pro', effort: 'high' });
+      expect(workdirModelMemory.getWorkdirModelChoice(repoA)).toEqual({
+        kind: 'model-group',
+        modelGroup: mergedRoute,
+        pluginEngine: { providerId: engine.providerId, modelId: 'gemini-3-pro', effort: 'high' },
+      });
+
+      // 3. 计算提交时的 latestLocalWorkdirChoice 并经 rememberCreatedWorkspace 写回：保持完整合并路由
+      const activeEngine = resolveActivePluginEngine([engine], draftStore.getDraft().pluginEngine, 'default');
+      const choiceAtSend = runInNewContext(executable('latestLocalWorkdirChoice'), {
+        localProjectWorkingDir: repoA,
+        effectiveAgentDeviceId: undefined,
+        localAlternate: null,
+        activePluginModel: null,
+        activePluginEngine: activeEngine,
+        modelGroupsConfig: mergedConfig,
+        activeModelGroup: mergedRoute,
+        sourceRoutesImplicit: true,
+        resolveDraftPluginSourceRoute,
+        effectiveDisplayModelGroup: mergedRoute,
+        activeSourceRouteName: 'Antigravity',
+        draft: draftStore.getDraft(),
+        draftInitialModel: 'claude-sonnet-4-6',
+        chatInitialProviderId: 'anthropic',
+        draftInitialEffort: 'high',
+        effectiveFastMode: false,
+        selectedFavoriteUid: null,
+        buildBuiltinWorkdirModelChoice: workdirModelMemory.buildBuiltinWorkdirModelChoice,
+      })();
+      expect(choiceAtSend).toEqual({
+        kind: 'model-group',
+        modelGroup: mergedRoute,
+        pluginEngine: { providerId: engine.providerId, modelId: 'gemini-3-pro', effort: 'high' },
+      });
+
+      const ownerGen = { dataOwnerId: 'owner-1', generation: 1 };
+      const rememberCreated = runInNewContext(executable('rememberCreatedWorkspace'), {
+        dataOwnerId: 'owner-1',
+        effectiveDeviceLinkDeviceId: undefined,
+        effectiveDeviceLinkDeviceName: null,
+        effectiveRemoteHostId: null,
+        effectiveWorkingDir: repoA,
+        recordRecentDeviceUsage: vi.fn(),
+        rememberCreatedTaskWorkspace: vi.fn(),
+        isDataOwnerGenerationCurrent: () => true,
+        setWorkdirModelChoice: workdirModelMemory.setWorkdirModelChoice,
+      });
+      rememberCreated({ ownerGeneration: ownerGen, ownerId: 'owner-1', workingDir: repoA, workdirChoice: choiceAtSend });
+      expect(workdirModelMemory.getWorkdirModelChoice(repoA)).toEqual(choiceAtSend);
+
+      // 4. 切换到 repo-b 并选单成员，再切回 repo-a：完整恢复合并路由（sourcePinned=false）及 high 档位
+      draftStore.patchDraft({ workingDir: repoB, modelGroup: null, pluginEngine: null, sourcePinned: true });
+      const selectabilityCtx: workdirModelMemory.WorkdirModelSelectabilityContext = {
+        providers: [],
+        providersLoaded: true,
+        availableVendors: new Set(['cc', 'pi']),
+        availableAgentsLoaded: true,
+        modelGroupsAllowed: true,
+        modelGroupsLoaded: true,
+        modelGroupsConfig: mergedConfig,
+        pluginModelsAllowed: true,
+        pluginModelsLoaded: true,
+        pluginModels: [],
+        pluginEnginesAllowed: true,
+        pluginEnginesLoaded: true,
+        pluginEngines: [engine],
+      };
+      const buildPlan = runInNewContext(executable('buildRestoredWorkdirChoicePlan'), {
+        workdirModelSelectabilityContext: selectabilityCtx,
+        isWorkdirPluginEngineChoiceSelectable: workdirModelMemory.isWorkdirPluginEngineChoiceSelectable,
+        attachedSourceRouteForPluginEngine,
+        isWorkdirBuiltinChoiceSelectable: workdirModelMemory.isWorkdirBuiltinChoiceSelectable,
+        getDraftPermissionPreference: draftStore.getDraftPermissionPreference,
+        rebaseDraftFromStorage: draftStore.rebaseDraftFromStorage,
+        isPluginEnginePermissionModeId,
+        dbToMakerAgentKind,
+        normalizeDbAgentKind,
+        setDraftFavoriteAnchor: vi.fn(),
+        switchVendor: draftStore.switchVendor,
+        patchVendorPrefs: draftStore.patchVendorPrefs,
+        setProviderModelEffort: vi.fn(),
+        setEffortForModel: vi.fn(),
+        setProviderModelFast: vi.fn(),
+        setFastModeForModel: vi.fn(),
+      });
+      const prepareRestore = runInNewContext(executable('prepareLocalWorkdirModelRestore'), {
+        clearPendingLocalWorkdirModelRestore,
+        effectiveAgentDeviceId: undefined,
+        getWorkdirModelChoice: workdirModelMemory.getWorkdirModelChoice,
+        evaluateWorkdirModelChoiceSelectability: workdirModelMemory.evaluateWorkdirModelChoiceSelectability,
+        workdirModelSelectabilityContext: selectabilityCtx,
+        normalizeWorkdirMemoryKey: workdirModelMemory.normalizeWorkdirMemoryKey,
+        pendingWorkdirRestoreRef,
+        getDataOwnerGeneration: () => ownerGen,
+        dirPickBeforeSignatureRef,
+        shownModelSignature: 'builtin:cc:anthropic:claude-sonnet-4-6:high:false',
+        setAlternateModel: vi.fn(),
+        buildRestoredWorkdirChoicePlan: buildPlan,
+      });
+
+      const restored = prepareRestore(
+        { deviceId: null, remoteHostId: null, workingDir: repoA },
+        { deviceChanged: false, workingDirChanged: true },
+      );
+      draftStore.patchDraft({ workingDir: repoA, ...restored.draftFields });
+      restored.afterPatch?.();
+
+      expect(draftStore.getDraft().modelGroup).toEqual(mergedRoute);
+      expect(draftStore.getDraft().sourcePinned).toBe(false);
+      expect(draftStore.getDraft().pluginEngine).toEqual(expect.objectContaining({
+        providerId: engine.providerId,
+        modelId: 'gemini-3-pro',
+        effort: 'high',
+      }));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('writes the submit-time snapshot rather than another window’s later model and guards account switches', async () => {
+    const storage = makeStorage();
+    vi.stubGlobal('window', { localStorage: storage });
+    vi.stubGlobal('localStorage', storage);
+    workdirModelMemory.__resetForTest();
+    workdirModelMemory.setWorkdirModelMemoryOwner('owner-a');
+    try {
+      const repoA = '/work/window-a-repo';
+      const choiceWindowA: workdirModelMemory.WorkdirModelChoice = {
+        kind: 'builtin',
+        vendor: 'cc',
+        model: 'claude-sonnet-4-6',
+        providerId: 'anthropic',
+        effort: 'high',
+      };
+      const choiceWindowB: workdirModelMemory.WorkdirModelChoice = {
+        kind: 'builtin',
+        vendor: 'codex',
+        model: 'gpt-5.4',
+        providerId: 'openai',
+        effort: 'low',
+      };
+
+      let currentGen = { dataOwnerId: 'owner-a' as string | null, generation: 1 };
+      const rememberCreated = runInNewContext(executable('rememberCreatedWorkspace'), {
+        dataOwnerId: 'owner-a',
+        effectiveDeviceLinkDeviceId: undefined,
+        effectiveDeviceLinkDeviceName: null,
+        effectiveRemoteHostId: null,
+        effectiveWorkingDir: repoA,
+        recordRecentDeviceUsage: vi.fn(),
+        rememberCreatedTaskWorkspace: vi.fn(),
+        isDataOwnerGenerationCurrent: (gen: { dataOwnerId: string | null; generation: number }) =>
+          gen.dataOwnerId === currentGen.dataOwnerId && gen.generation === currentGen.generation,
+        setWorkdirModelChoice: workdirModelMemory.setWorkdirModelChoice,
+      });
+
+      // 窗口 A 提交时捕获快照；创建等待期间窗口 B 写入另一目录 / 改写最新渲染选择，窗口 A 成功后仍按快照写回。
+      let renderedLatestChoice: workdirModelMemory.WorkdirModelChoice = choiceWindowA;
+      let releaseCreate!: () => void;
+      const createWait = new Promise<void>((resolve) => { releaseCreate = resolve; });
+      const snapshotAtSubmit = {
+        ownerGeneration: { ...currentGen },
+        ownerId: 'owner-a',
+        workingDir: repoA,
+        workdirChoice: renderedLatestChoice,
+      };
+      const submitTask = (async () => {
+        await createWait;
+        rememberCreated(snapshotAtSubmit);
+      })();
+
+      // 模拟窗口 B 在创建在途期间把渲染态切成了 model B，同时给 repo-b 写了记忆
+      renderedLatestChoice = choiceWindowB;
+      workdirModelMemory.setWorkdirModelChoice('/work/window-b-repo', choiceWindowB, { ownerId: 'owner-a' });
+      releaseCreate();
+      await submitTask;
+
+      expect(workdirModelMemory.getWorkdirModelChoice(repoA)).toEqual(choiceWindowA);
+      expect(workdirModelMemory.getWorkdirModelChoice('/work/window-b-repo')).toEqual(choiceWindowB);
+
+      // 若在途期间切换账号代次，旧账号快照不得污染新账号分区
+      currentGen = { dataOwnerId: 'owner-b', generation: 2 };
+      workdirModelMemory.setWorkdirModelMemoryOwner('owner-b');
+      rememberCreated(snapshotAtSubmit);
+      expect(workdirModelMemory.getWorkdirModelChoice(repoA)).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('defers plugin memory restore while catalog is loading, restores once settled, and cancels on manual change', () => {
+    const storage = makeStorage();
+    vi.stubGlobal('window', { localStorage: storage });
+    vi.stubGlobal('localStorage', storage);
+    draftStore.__resetForTest();
+    workdirModelMemory.__resetForTest();
+    workdirModelMemory.setWorkdirModelMemoryOwner('owner-1');
+    try {
+      const repoPlugin = '/work/repo-plugin-slow';
+      const pluginChoice: workdirModelMemory.WorkdirModelChoice = {
+        kind: 'plugin-model',
+        pluginModel: { pluginId: 'acme.router', modelId: 'auto-smart' },
+      };
+      workdirModelMemory.setWorkdirModelChoice(repoPlugin, pluginChoice, { ownerId: 'owner-1' });
+
+      const ownerGen = { dataOwnerId: 'owner-1', generation: 5 };
+      const dirPickBeforeSignatureRef = { current: null as string | null };
+      const pendingWorkdirRestoreRef = {
+        current: null as {
+          workdirKey: string;
+          ownerGeneration: { dataOwnerId: string | null; generation: number };
+          choice: workdirModelMemory.WorkdirModelChoice;
+        } | null,
+      };
+      const clearPendingLocalWorkdirModelRestore = () => {
+        dirPickBeforeSignatureRef.current = null;
+        pendingWorkdirRestoreRef.current = null;
+      };
+      const makeCtx = (loaded: boolean): workdirModelMemory.WorkdirModelSelectabilityContext => ({
+        providers: [],
+        providersLoaded: true,
+        availableVendors: new Set(['cc']),
+        availableAgentsLoaded: true,
+        modelGroupsAllowed: true,
+        modelGroupsLoaded: true,
+        modelGroupsConfig: { routes: [], sourceRoutes: [] },
+        pluginModelsAllowed: true,
+        pluginModelsLoaded: loaded,
+        pluginModels: loaded ? [{ pluginId: 'acme.router', id: 'auto-smart' }] : [],
+        pluginEnginesAllowed: true,
+        pluginEnginesLoaded: true,
+        pluginEngines: [],
+      });
+
+      const makePlan = (ctx: workdirModelMemory.WorkdirModelSelectabilityContext) =>
+        runInNewContext(executable('buildRestoredWorkdirChoicePlan'), {
+          workdirModelSelectabilityContext: ctx,
+          isWorkdirPluginEngineChoiceSelectable: workdirModelMemory.isWorkdirPluginEngineChoiceSelectable,
+          attachedSourceRouteForPluginEngine,
+          isWorkdirBuiltinChoiceSelectable: workdirModelMemory.isWorkdirBuiltinChoiceSelectable,
+          getDraftPermissionPreference: draftStore.getDraftPermissionPreference,
+          rebaseDraftFromStorage: draftStore.rebaseDraftFromStorage,
+          isPluginEnginePermissionModeId,
+          dbToMakerAgentKind,
+          normalizeDbAgentKind,
+          setDraftFavoriteAnchor: vi.fn(),
+          switchVendor: draftStore.switchVendor,
+          patchVendorPrefs: draftStore.patchVendorPrefs,
+          setProviderModelEffort: vi.fn(),
+          setEffortForModel: vi.fn(),
+          setProviderModelFast: vi.fn(),
+          setFastModeForModel: vi.fn(),
+        });
+
+      // 1. 切目录时插件模型列表仍在加载：记为 pending，而不是当作不可用丢弃
+      const loadingCtx = makeCtx(false);
+      const prepareRestore = runInNewContext(executable('prepareLocalWorkdirModelRestore'), {
+        clearPendingLocalWorkdirModelRestore,
+        effectiveAgentDeviceId: undefined,
+        getWorkdirModelChoice: workdirModelMemory.getWorkdirModelChoice,
+        evaluateWorkdirModelChoiceSelectability: workdirModelMemory.evaluateWorkdirModelChoiceSelectability,
+        workdirModelSelectabilityContext: loadingCtx,
+        normalizeWorkdirMemoryKey: workdirModelMemory.normalizeWorkdirMemoryKey,
+        pendingWorkdirRestoreRef,
+        getDataOwnerGeneration: () => ownerGen,
+        dirPickBeforeSignatureRef,
+        shownModelSignature: 'builtin:cc:anthropic:claude-sonnet-4-6:high:false',
+        setAlternateModel: vi.fn(),
+        buildRestoredWorkdirChoicePlan: makePlan(loadingCtx),
+      });
+      const immediate = prepareRestore(
+        { deviceId: null, remoteHostId: null, workingDir: repoPlugin },
+        { deviceChanged: false, workingDirChanged: true },
+      );
+      draftStore.patchDraft({ workingDir: repoPlugin, ...immediate.draftFields });
+      expect(draftStore.getDraft().pluginModel).toBeNull();
+      expect(pendingWorkdirRestoreRef.current).toMatchObject({
+        workdirKey: repoPlugin,
+        choice: pluginChoice,
+      });
+
+      // 2. 目录与账号一致且用户未手动改选，列表加载完成后补做恢复并记录提示前签名
+      const readyCtx = makeCtx(true);
+      runInNewContext(executable('deferredWorkdirRestore'), {
+        pendingWorkdirRestoreRef,
+        isDeviceLinkDraft: false,
+        effectiveRemoteHostId: null,
+        effectiveAgentDeviceId: undefined,
+        effectiveWorkingDir: repoPlugin,
+        normalizeWorkdirMemoryKey: workdirModelMemory.normalizeWorkdirMemoryKey,
+        isDataOwnerGenerationCurrent: () => true,
+        evaluateWorkdirModelChoiceSelectability: workdirModelMemory.evaluateWorkdirModelChoiceSelectability,
+        workdirModelSelectabilityContext: readyCtx,
+        dirPickBeforeSignatureRef,
+        shownModelSignature: 'builtin:cc:anthropic:claude-sonnet-4-6:high:false',
+        setAlternateModel: vi.fn(),
+        buildRestoredWorkdirChoicePlan: makePlan(readyCtx),
+        patchDraft: draftStore.patchDraft,
+      })();
+      expect(draftStore.getDraft().pluginModel).toEqual({ pluginId: 'acme.router', modelId: 'auto-smart' });
+      expect(dirPickBeforeSignatureRef.current).toBe('builtin:cc:anthropic:claude-sonnet-4-6:high:false');
+      expect(pendingWorkdirRestoreRef.current).toBeNull();
+
+      // 3. 若在加载期间用户已手动改选，则取消补恢复，绝不回滚用户选择
+      draftStore.patchDraft({ pluginModel: null });
+      prepareRestore(
+        { deviceId: null, remoteHostId: null, workingDir: repoPlugin },
+        { deviceChanged: false, workingDirChanged: true },
+      );
+      expect(pendingWorkdirRestoreRef.current).not.toBeNull();
+      clearPendingLocalWorkdirModelRestore();
+      runInNewContext(executable('deferredWorkdirRestore'), {
+        pendingWorkdirRestoreRef,
+        isDeviceLinkDraft: false,
+        effectiveRemoteHostId: null,
+        effectiveAgentDeviceId: undefined,
+        effectiveWorkingDir: repoPlugin,
+        normalizeWorkdirMemoryKey: workdirModelMemory.normalizeWorkdirMemoryKey,
+        isDataOwnerGenerationCurrent: () => true,
+        evaluateWorkdirModelChoiceSelectability: workdirModelMemory.evaluateWorkdirModelChoiceSelectability,
+        workdirModelSelectabilityContext: readyCtx,
+        dirPickBeforeSignatureRef,
+        shownModelSignature: 'builtin:cc:anthropic:claude-sonnet-4-6:high:false',
+        setAlternateModel: vi.fn(),
+        buildRestoredWorkdirChoicePlan: makePlan(readyCtx),
+        patchDraft: draftStore.patchDraft,
+      })();
+      expect(draftStore.getDraft().pluginModel).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

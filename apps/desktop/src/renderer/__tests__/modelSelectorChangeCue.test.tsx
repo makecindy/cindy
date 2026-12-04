@@ -11,7 +11,7 @@
  * Tier: component (jsdom)
  */
 
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -176,5 +176,67 @@ describe('ModelSelector · changeCue 一次性描边轻提示', () => {
     const cues = screen.getAllByTestId('model-selector-change-cue');
     expect(cues).toHaveLength(1);
     expect(cues[0]?.parentElement?.tagName).toBe('SPAN');
+  });
+
+  it('减弱动效下跳过提示层，切回普通动效不补播旧提示；动画取消或中途开启减弱动效时立即清理', () => {
+    let reduced = true;
+    const listeners = new Set<(event: MediaQueryListEvent) => void>();
+    const matchMediaStub = vi.fn((query: string) => ({
+      matches: query === '(prefers-reduced-motion: reduce)' ? reduced : false,
+      media: query,
+      onchange: null,
+      addEventListener: (_type: string, cb: (event: MediaQueryListEvent) => void) => {
+        if (query === '(prefers-reduced-motion: reduce)') listeners.add(cb);
+      },
+      removeEventListener: (_type: string, cb: (event: MediaQueryListEvent) => void) => {
+        listeners.delete(cb);
+      },
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+    const originalMatchMedia = window.matchMedia;
+    vi.stubGlobal('matchMedia', matchMediaStub);
+    const setReducedMotion = (next: boolean) => {
+      reduced = next;
+      act(() => {
+        for (const listener of listeners) {
+          listener({ matches: next, media: '(prefers-reduced-motion: reduce)' } as MediaQueryListEvent);
+        }
+      });
+    };
+
+    try {
+      const { rerender } = render(<ModelSelector {...createProps({ changeCue: 0 })} />);
+
+      // 减弱动效期间切目录触发 changeCue=1：不渲染提示层
+      rerender(<ModelSelector {...createProps({ changeCue: 1 })} />);
+      expect(screen.queryByTestId('model-selector-change-cue')).toBeNull();
+
+      // 切回普通动效：旧提示（changeCue=1）绝不补播
+      setReducedMotion(false);
+      expect(screen.queryByTestId('model-selector-change-cue')).toBeNull();
+
+      // 下一次目录切换（changeCue=2）：只为本次切换播放新提示
+      rerender(<ModelSelector {...createProps({ changeCue: 2 })} />);
+      const cue2 = screen.getByTestId('model-selector-change-cue');
+      expect(cue2).toBeTruthy();
+
+      // 动画中途开启减弱动效：立即卸载提示层；再次切回普通动效也不重播 changeCue=2
+      setReducedMotion(true);
+      expect(screen.queryByTestId('model-selector-change-cue')).toBeNull();
+      setReducedMotion(false);
+      expect(screen.queryByTestId('model-selector-change-cue')).toBeNull();
+
+      // 再次切目录（changeCue=3），通过 animationcancel 取消动画时也立即卸载
+      rerender(<ModelSelector {...createProps({ changeCue: 3 })} />);
+      const cue3 = screen.getByTestId('model-selector-change-cue');
+      const cancelEvent = new Event('animationcancel', { bubbles: true });
+      Object.defineProperty(cancelEvent, 'animationName', { value: 'model-selector-change-cue' });
+      fireEvent(cue3, cancelEvent);
+      expect(screen.queryByTestId('model-selector-change-cue')).toBeNull();
+    } finally {
+      vi.stubGlobal('matchMedia', originalMatchMedia);
+    }
   });
 });

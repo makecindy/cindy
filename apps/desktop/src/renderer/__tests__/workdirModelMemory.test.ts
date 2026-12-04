@@ -2,10 +2,10 @@
  * workdirModelMemory.test.ts
  * ---------------------------------------------------------------------------
  * 依据：新建任务页按本机工作目录记忆模型选择（model-selector-unified.md §0.1：绝不恢复已断开/停用/退役配置）。
- * 覆盖缺口：新增 `state/workdirModelMemory.ts` 负责目录归一化、LRU 持久化、账号分区隔离、
- * 跨窗口同步及实时目录准入校验，现有 `newMakerDraft.test.ts` / `favoriteAnchorMemory.test.ts` 未覆盖。
- * 最小失败输入：1) 托管 worktree 路径与主仓库路径未归一化到同一槽位；2) 供应商断连或模型退役后仍返回可恢复；
- * 3) 切换 dataOwnerId 串号或 101 个目录写入未按 LRU 淘汰。
+ * 覆盖缺口：新增 `state/workdirModelMemory.ts` 负责目录归一化（含托管 worktree 折叠与 Windows 大小写比较键）、
+ * 独立目录记录持久化（防双窗口交错覆写）、LRU 淘汰、账号分区隔离、合并路由记忆及三态实时目录准入校验。
+ * 最小失败输入：1) Windows 路径 `C:/Work/Repo` 与 `c:/work/repo` 落入不同槽位；2) 双窗口无 storage 事件交错写入
+ * 不同目录时发生整表覆写丢记录；3) 异步目录加载中误判为不可用；4) 供应商断连或模型退役后仍返回可恢复。
  * Tier: unit (node)
  */
 
@@ -15,6 +15,13 @@ import type { ModelGroupsConfig } from '../../shared/modelGroups';
 
 class MemLocalStorage {
   private store = new Map<string, string>();
+  get length(): number {
+    return this.store.size;
+  }
+  key(index: number): string | null {
+    const keys = Array.from(this.store.keys());
+    return index >= 0 && index < keys.length ? keys[index] : null;
+  }
   getItem(k: string): string | null {
     return this.store.has(k) ? (this.store.get(k) as string) : null;
   }
@@ -26,6 +33,9 @@ class MemLocalStorage {
   }
   clear(): void {
     this.store.clear();
+  }
+  keys(): string[] {
+    return Array.from(this.store.keys());
   }
 }
 
@@ -97,7 +107,7 @@ const EMPTY_MODEL_GROUPS: ModelGroupsConfig = {
   sourceRoutes: [],
 };
 
-describe('workdirModelMemory · 存储与归一化', () => {
+describe('workdirModelMemory · 存储、路径归一化与跨窗口安全', () => {
   it('空目录（对话）不落盘；本机项目路径去尾斜杠并将托管 worktree 归并到主仓库槽位', () => {
     m.setWorkdirModelChoice(null, {
       kind: 'builtin',
@@ -107,7 +117,7 @@ describe('workdirModelMemory · 存储与归一化', () => {
       effort: 'high',
     });
     expect(m.getWorkdirModelChoice(null)).toBeNull();
-    expect(memStorage.getItem(m.__STORAGE_KEY)).toBeNull();
+    expect(memStorage.length).toBe(0);
 
     m.setWorkdirModelChoice('/Users/dev/repo-a/', {
       kind: 'builtin',
@@ -128,12 +138,74 @@ describe('workdirModelMemory · 存储与归一化', () => {
     expect(m.getWorkdirModelChoice('/Users/dev/repo-a')).toEqual(expectedChoice);
     expect(m.getWorkdirModelChoice('/Users/dev/repo-a/.cindy-worktrees/feat-x')).toEqual(expectedChoice);
 
-    // 清空内存缓存，模拟冷启动从 localStorage 恢复。
+    // 模拟冷启动直接从 localStorage 恢复。
     m.__resetForTest();
     expect(m.getWorkdirModelChoice('/Users/dev/repo-a')).toEqual(expectedChoice);
   });
 
-  it('LRU 上限 100 条：第 101 条淘汰最久未写入目录，重写入将目录提回队首，传 null 清除并清理空槽', () => {
+  it('Windows 路径在折叠托管 worktree 后复用大小写不敏感比较键，POSIX 路径保留大小写敏感', () => {
+    expect(m.normalizeWorkdirMemoryKey('C:\\Work\\Repo\\')).toBe('c:/work/repo');
+    expect(m.normalizeWorkdirMemoryKey('c:/work/repo')).toBe('c:/work/repo');
+    expect(m.normalizeWorkdirMemoryKey('\\\\?\\C:\\Work\\Repo\\.cindy-worktrees\\feat-a')).toBe('c:/work/repo');
+    expect(m.normalizeWorkdirMemoryKey('\\\\Server\\Share\\Repo\\')).toBe('//server/share/repo');
+    expect(m.normalizeWorkdirMemoryKey('//server/share/repo')).toBe('//server/share/repo');
+    expect(m.normalizeWorkdirMemoryKey('/Users/Dev/Repo')).toBe('/Users/Dev/Repo');
+    expect(m.normalizeWorkdirMemoryKey('/Users/dev/repo')).toBe('/Users/dev/repo');
+
+    const winChoice = {
+      kind: 'builtin' as const,
+      vendor: 'codex' as const,
+      model: 'gpt-5.4',
+      providerId: 'openai',
+    };
+    m.setWorkdirModelChoice('C:/Work/Repo', winChoice);
+    expect(m.getWorkdirModelChoice('c:\\work\\repo\\')).toEqual(winChoice);
+    expect(m.getWorkdirModelChoice('C:\\Work\\Repo\\.cindy-worktrees\\task-1')).toEqual(winChoice);
+
+    // POSIX 大小写不同视为不同目录
+    m.setWorkdirModelChoice('/Users/Dev/Repo', winChoice);
+    expect(m.getWorkdirModelChoice('/Users/dev/repo')).toBeNull();
+  });
+
+  it('双窗口交错写入不同目录时互不覆盖（独立目录记录，即使未派发 storage 事件也不丢更新）', () => {
+    // 模拟窗口 A 预热了 /work/base
+    m.setWorkdirModelChoice('/work/base', {
+      kind: 'builtin',
+      vendor: 'cc',
+      model: 'claude-sonnet-4-6',
+      providerId: 'anthropic',
+    });
+
+    // 模拟窗口 B 直接向共享 localStorage 写入 /work/repo-b（且尚未向窗口 A 派发 storage 事件）
+    const repoBKey = m.workdirModelSlotStorageKey('/work/repo-b')!;
+    memStorage.setItem(
+      repoBKey,
+      JSON.stringify({
+        choice: {
+          kind: 'builtin',
+          vendor: 'codex',
+          model: 'gpt-5.4',
+          providerId: 'openai',
+        },
+        updatedAt: Date.now() + 100,
+      }),
+    );
+
+    // 窗口 A 接着写入 /work/repo-a，绝不能抹掉窗口 B 刚写入的 /work/repo-b
+    m.setWorkdirModelChoice('/work/repo-a', {
+      kind: 'plugin-model',
+      pluginModel: { pluginId: 'acme.router', modelId: 'auto' },
+    });
+
+    expect(m.getWorkdirModelChoice('/work/base')).toMatchObject({ model: 'claude-sonnet-4-6' });
+    expect(m.getWorkdirModelChoice('/work/repo-b')).toMatchObject({ vendor: 'codex', model: 'gpt-5.4' });
+    expect(m.getWorkdirModelChoice('/work/repo-a')).toEqual({
+      kind: 'plugin-model',
+      pluginModel: { pluginId: 'acme.router', modelId: 'auto' },
+    });
+  });
+
+  it('LRU 上限 100 条：第 101 条淘汰最久未写入目录，重写入刷新时间保留，传 null 清除对应目录键', () => {
     for (let i = 0; i < 100; i += 1) {
       m.setWorkdirModelChoice(`/work/project-${i}`, {
         kind: 'builtin',
@@ -142,7 +214,7 @@ describe('workdirModelMemory · 存储与归一化', () => {
         providerId: 'anthropic',
       });
     }
-    // 重新写入 project-0，将其提到队首；再写入 project-100 时应淘汰 project-1 而保留 project-0。
+    // 重新写入 project-0，将其更新时间刷新至最新；再写入 project-100 时应淘汰 project-1 而保留 project-0。
     m.setWorkdirModelChoice('/work/project-0', {
       kind: 'builtin',
       vendor: 'cc',
@@ -162,21 +234,23 @@ describe('workdirModelMemory · 存储与归一化', () => {
     });
     expect(m.getWorkdirModelChoice('/work/project-1')).toBeNull();
     expect(m.getWorkdirModelChoice('/work/project-100')).not.toBeNull();
+    expect(memStorage.length).toBe(100);
 
-    // 清空并验证删除最后一条时移除 storage key
+    // 删除单条记录时移除其存储键
     memStorage.clear();
     m.__resetForTest();
     m.setWorkdirModelChoice('/work/solo', {
       kind: 'plugin-model',
       pluginModel: { pluginId: 'acme.router', modelId: 'auto' },
     });
-    expect(memStorage.getItem(m.__STORAGE_KEY)).not.toBeNull();
+    const soloKey = m.workdirModelSlotStorageKey('/work/solo')!;
+    expect(memStorage.getItem(soloKey)).not.toBeNull();
     m.setWorkdirModelChoice('/work/solo', null);
     expect(m.getWorkdirModelChoice('/work/solo')).toBeNull();
-    expect(memStorage.getItem(m.__STORAGE_KEY)).toBeNull();
+    expect(memStorage.getItem(soloKey)).toBeNull();
   });
 
-  it('按 dataOwnerId 分区隔离，且跨窗口 storage 事件重读 localStorage', () => {
+  it('按 dataOwnerId 分区隔离、拒绝过时 ownerId 回写，且跨窗口 storage 事件通知订阅方', () => {
     m.setWorkdirModelMemoryOwner('user-a');
     m.setWorkdirModelChoice('/work/shared-repo', {
       kind: 'builtin',
@@ -187,28 +261,31 @@ describe('workdirModelMemory · 存储与归一化', () => {
 
     m.setWorkdirModelMemoryOwner('user-b');
     expect(m.getWorkdirModelChoice('/work/shared-repo')).toBeNull();
-    m.setWorkdirModelChoice('/work/shared-repo', {
-      kind: 'builtin',
-      vendor: 'codex',
-      model: 'gpt-5.4',
-      providerId: 'openai',
-    });
+    // 过时的 user-a 异步回写不得写入 user-b 分区
+    m.setWorkdirModelChoice(
+      '/work/shared-repo',
+      { kind: 'builtin', vendor: 'cc', model: 'stale-model', providerId: 'anthropic' },
+      { ownerId: 'user-a' },
+    );
+    expect(m.getWorkdirModelChoice('/work/shared-repo')).toBeNull();
+
+    m.setWorkdirModelChoice(
+      '/work/shared-repo',
+      { kind: 'builtin', vendor: 'codex', model: 'gpt-5.4', providerId: 'openai' },
+      { ownerId: 'user-b' },
+    );
 
     const onUpdate = vi.fn();
     const unsub = m.subscribeWorkdirModelMemory(onUpdate);
-    const userBKey = `${m.__STORAGE_KEY}:${encodeURIComponent('user-b')}`;
+    const userBSlotKey = m.workdirModelSlotStorageKey('/work/shared-repo', 'user-b')!;
     memStorage.setItem(
-      userBKey,
+      userBSlotKey,
       JSON.stringify({
-        slots: [
-          {
-            workdir: '/work/shared-repo',
-            choice: { kind: 'builtin', vendor: 'pi', model: 'pi-fast', providerId: 'openrouter' },
-          },
-        ],
+        choice: { kind: 'builtin', vendor: 'pi', model: 'pi-fast', providerId: 'openrouter' },
+        updatedAt: Date.now() + 200,
       }),
     );
-    emitCrossWindowStorageEvent(userBKey);
+    emitCrossWindowStorageEvent(userBSlotKey);
     unsub();
 
     expect(onUpdate).toHaveBeenCalledTimes(1);
@@ -226,67 +303,144 @@ describe('workdirModelMemory · 存储与归一化', () => {
     });
   });
 
-  it('损坏 JSON、非法字段与远程 modelGroup 都会被清洗丢弃', () => {
-    memStorage.setItem(m.__STORAGE_KEY, '{not-json');
+  it('损坏 JSON、非法字段与远程 modelGroup 都会被清洗丢弃，同时完整保留合并路由的本地插件引擎与档位', () => {
+    const corruptKey = m.workdirModelSlotStorageKey('/work/a')!;
+    memStorage.setItem(corruptKey, '{not-json');
     expect(m.getWorkdirModelChoice('/work/a')).toBeNull();
 
-    m.__resetForTest();
+    const remoteGroupKey = m.workdirModelSlotStorageKey('/work/remote-group')!;
     memStorage.setItem(
-      m.__STORAGE_KEY,
+      remoteGroupKey,
       JSON.stringify({
-        slots: [
-          { workdir: '/work/remote-group', choice: { kind: 'model-group', modelGroup: { type: 'route', id: 'g1', deviceId: 'dev-2' } } },
-          { workdir: '/work/bad-vendor', choice: { kind: 'builtin', vendor: 'unknown', model: 'x', providerId: null } },
-          { workdir: '/work/valid', choice: { kind: 'model-group', modelGroup: { type: 'route', id: 'g-local' } } },
-        ],
+        choice: { kind: 'model-group', modelGroup: { type: 'route', id: 'g1', deviceId: 'dev-2' } },
+        updatedAt: 1,
+      }),
+    );
+    const badVendorKey = m.workdirModelSlotStorageKey('/work/bad-vendor')!;
+    memStorage.setItem(
+      badVendorKey,
+      JSON.stringify({
+        choice: { kind: 'builtin', vendor: 'unknown', model: 'x', providerId: null },
+        updatedAt: 2,
       }),
     );
     expect(m.getWorkdirModelChoice('/work/remote-group')).toBeNull();
     expect(m.getWorkdirModelChoice('/work/bad-vendor')).toBeNull();
-    expect(m.getWorkdirModelChoice('/work/valid')).toEqual({
-      kind: 'model-group',
-      modelGroup: { type: 'route', id: 'g-local' },
-    });
+
+    const mergedRouteChoice = {
+      kind: 'model-group' as const,
+      modelGroup: { type: 'route' as const, id: 'src:antigravity|gemini-3-pro' },
+      pluginEngine: {
+        providerId: 'acp-plugin:agy-plugin:agy',
+        modelId: 'gemini-3-pro',
+        effort: 'high' as const,
+      },
+    };
+    m.setWorkdirModelChoice('/work/merged-route', mergedRouteChoice);
+    expect(m.getWorkdirModelChoice('/work/merged-route')).toEqual(mergedRouteChoice);
   });
 });
 
-describe('workdirModelMemory · 实时目录可用性校验与提示签名', () => {
-  it('绝不恢复已断开、已停用、发现失败或模型退役的历史记忆（model-selector-unified §0.1）', () => {
+describe('workdirModelMemory · 三态目录可用性校验与提示签名', () => {
+  const mergedRouteConfig: ModelGroupsConfig = {
+    sourceRoutes: [
+      { id: 'src-agy', name: 'Antigravity', strategy: 'order', sources: [{ providerId: 'acp-plugin:agy-plugin:agy' }] },
+    ],
+    routes: [
+      {
+        id: 'route-1',
+        name: 'Fast Route',
+        strategy: 'order',
+        candidates: [],
+      },
+      {
+        id: 'src:antigravity|gemini-3-pro',
+        name: 'Gemini 3 Pro',
+        strategy: 'order',
+        parent: { id: 'src-agy', name: 'Antigravity' },
+        candidates: [
+          {
+            agentKind: 'acp',
+            providerId: 'acp-plugin:agy-plugin:agy',
+            model: 'gemini-3-pro',
+          },
+        ],
+      },
+    ],
+  };
+
+  it('区分 loading 与 unavailable，且绝不恢复已断开、已停用、发现失败或模型退役的历史记忆（model-selector-unified §0.1）', () => {
     const baseContext = {
       providers: [makeProvider()],
+      providersLoaded: true,
       availableVendors: new Set(['cc', 'codex'] as const),
       availableAgentsLoaded: true,
       modelGroupsAllowed: true,
-      modelGroupsConfig: {
-        ...EMPTY_MODEL_GROUPS,
-        routes: [{ id: 'route-1', name: 'Fast Route', strategy: 'order' as const, candidates: [] }],
-      },
+      modelGroupsLoaded: true,
+      modelGroupsConfig: mergedRouteConfig,
       pluginModelsAllowed: true,
+      pluginModelsLoaded: true,
       pluginModels: [{ pluginId: 'p1', id: 'pm1' }],
       pluginEnginesAllowed: true,
+      pluginEnginesLoaded: true,
       pluginEngines: [
         {
-          providerId: 'plugin-engine:p-eng:main',
+          providerId: 'acp-plugin:agy-plugin:agy',
           availability: { state: 'available' },
-          models: [{ id: 'eng-model-1' }],
+          models: [{ id: 'gemini-3-pro' }],
         },
       ],
     };
 
+    // 异步加载中返回 loading，而非 unavailable
+    expect(
+      m.evaluateWorkdirModelChoiceSelectability(
+        { kind: 'plugin-model', pluginModel: { pluginId: 'p1', modelId: 'pm1' } },
+        { ...baseContext, pluginModels: [], pluginModelsLoaded: false },
+      ),
+    ).toBe('loading');
+    expect(
+      m.evaluateWorkdirModelChoiceSelectability(
+        { kind: 'plugin-engine', pluginEngine: { providerId: 'acp-plugin:agy-plugin:agy', modelId: 'gemini-3-pro' } },
+        { ...baseContext, pluginEngines: [], pluginEnginesLoaded: false },
+      ),
+    ).toBe('loading');
+    expect(
+      m.evaluateWorkdirModelChoiceSelectability(
+        {
+          kind: 'model-group',
+          modelGroup: { type: 'route', id: 'src:antigravity|gemini-3-pro' },
+          pluginEngine: { providerId: 'acp-plugin:agy-plugin:agy', modelId: 'gemini-3-pro', effort: 'high' },
+        },
+        { ...baseContext, pluginEngines: [], pluginEnginesLoaded: false },
+      ),
+    ).toBe('loading');
+    expect(
+      m.evaluateWorkdirModelChoiceSelectability(
+        { kind: 'model-group', modelGroup: { type: 'route', id: 'route-1' } },
+        { ...baseContext, modelGroupsConfig: EMPTY_MODEL_GROUPS, modelGroupsLoaded: false },
+      ),
+    ).toBe('loading');
+
+    // 已就绪但不可用返回 unavailable
+    expect(
+      m.evaluateWorkdirModelChoiceSelectability(
+        { kind: 'plugin-model', pluginModel: { pluginId: 'p1', modelId: 'pm1' } },
+        { ...baseContext, pluginModels: [], pluginModelsLoaded: true },
+      ),
+    ).toBe('unavailable');
     expect(
       m.isWorkdirModelChoiceSelectable(
         { kind: 'builtin', vendor: 'cc', model: 'claude-sonnet-4-6', providerId: 'anthropic' },
         baseContext,
       ),
     ).toBe(true);
-
     expect(
       m.isWorkdirModelChoiceSelectable(
         { kind: 'builtin', vendor: 'cc', model: 'claude-old-retired', providerId: 'anthropic' },
         baseContext,
       ),
     ).toBe(false);
-
     expect(
       m.isWorkdirModelChoiceSelectable(
         { kind: 'builtin', vendor: 'cc', model: 'claude-sonnet-4-6', providerId: 'anthropic' },
@@ -299,14 +453,12 @@ describe('workdirModelMemory · 实时目录可用性校验与提示签名', () 
         { ...baseContext, providers: [makeProvider({ suspended: true })] },
       ),
     ).toBe(false);
-
     expect(
       m.isWorkdirModelChoiceSelectable(
         { kind: 'builtin', vendor: 'cc', model: 'claude-sonnet-4-6', providerId: 'anthropic' },
         { ...baseContext, availableVendors: new Set(['codex'] as const) },
       ),
     ).toBe(false);
-
     expect(
       m.isWorkdirModelChoiceSelectable({ kind: 'model-group', modelGroup: { type: 'route', id: 'route-1' } }, baseContext),
     ).toBe(true);
@@ -315,34 +467,22 @@ describe('workdirModelMemory · 实时目录可用性校验与提示签名', () 
     ).toBe(false);
     expect(
       m.isWorkdirModelChoiceSelectable(
-        { kind: 'plugin-model', pluginModel: { pluginId: 'p1', modelId: 'pm1' } },
-        baseContext,
-      ),
-    ).toBe(true);
-    expect(
-      m.isWorkdirModelChoiceSelectable(
-        { kind: 'plugin-engine', pluginEngine: { providerId: 'plugin-engine:p-eng:main', modelId: 'eng-model-1' } },
-        baseContext,
-      ),
-    ).toBe(true);
-    expect(
-      m.isWorkdirModelChoiceSelectable(
-        { kind: 'plugin-engine', pluginEngine: { providerId: 'plugin-engine:p-eng:main', modelId: 'removed-model' } },
+        { kind: 'plugin-engine', pluginEngine: { providerId: 'acp-plugin:agy-plugin:agy', modelId: 'removed-model' } },
         baseContext,
       ),
     ).toBe(false);
     expect(
       m.isWorkdirModelChoiceSelectable(
-        { kind: 'plugin-engine', pluginEngine: { providerId: 'plugin-engine:p-eng:main', modelId: 'eng-model-1' } },
+        { kind: 'plugin-engine', pluginEngine: { providerId: 'acp-plugin:agy-plugin:agy', modelId: 'gemini-3-pro' } },
         {
           ...baseContext,
-          pluginEngines: [{ providerId: 'plugin-engine:p-eng:main', availability: { state: 'unavailable' } }],
+          pluginEngines: [{ providerId: 'acp-plugin:agy-plugin:agy', availability: { state: 'unavailable' } }],
         },
       ),
     ).toBe(false);
   });
 
-  it('formatWorkdirModelCueSignature 相同配置签名一致，任一可见维度变化则签名改变', () => {
+  it('formatWorkdirModelCueSignature 相同配置签名一致，合并路由与单一插件引擎区分开', () => {
     const base = {
       vendor: 'cc' as const,
       providerId: 'anthropic',
@@ -360,5 +500,15 @@ describe('workdirModelMemory · 实时目录可用性校验与提示签名', () 
     expect(m.formatWorkdirModelCueSignature({ ...base, modelGroup: { id: 'r1' } })).not.toBe(
       m.formatWorkdirModelCueSignature(base),
     );
+    const pinnedEngineSig = m.formatWorkdirModelCueSignature({
+      ...base,
+      pluginEngine: { providerId: 'acp-plugin:agy-plugin:agy', modelId: 'gemini-3-pro', effort: 'high' },
+    });
+    const mergedEngineSig = m.formatWorkdirModelCueSignature({
+      ...base,
+      modelGroup: { id: 'src:antigravity|gemini-3-pro' },
+      pluginEngine: { providerId: 'acp-plugin:agy-plugin:agy', modelId: 'gemini-3-pro', effort: 'high' },
+    });
+    expect(mergedEngineSig).not.toBe(pinnedEngineSig);
   });
 });
