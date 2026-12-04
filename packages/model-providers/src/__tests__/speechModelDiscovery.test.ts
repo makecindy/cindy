@@ -21,14 +21,14 @@ describe('BYOK speech discovery and projection', () => {
   // Exercise fresh discovery and the same provider reopened with pre-fix ID-only records.
   it('keeps official transcription and realtime endpoints out of both agent selectors', () => {
     const ids = ['gpt-transcribe', 'gpt-live-transcribe', 'gpt-realtime-translate', 'gpt-5-search-api', 'gpt-6.2-sol'];
-    const baseUrl = 'https://api.openai.com/v1';
-    const discovered = parseModelsListResponse({ data: ids.map(id => ({ id })) }, baseUrl + '/models')!;
-    expect(discovered[0].discoveredMetadata?.mode).toBe('audio_transcription');
+    const baseUrl = 'https://API.OpenAI.com:443/v1/';
+    const discovered = parseModelsListResponse({ data: ids.map(id => ({ id })) }, baseUrl + 'models')!;
+    expect(discovered[0].discoveredMetadata?.mode).toBeUndefined();
     const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'openai-api')!;
     for (const models of [mergeDiscoveredRuntimeModels([], discovered), ids.map(id => ({ id, name: id }))]) {
       const p = buildUserProvider({ id: 'official-account', name: 'OpenAI', runtimes: {
-        codex: { ...preset.runtimes.codex!, catalogPresetId: preset.id, models },
-        pi: { ...preset.runtimes.pi!, catalogPresetId: preset.id, models },
+        codex: { ...preset.runtimes.codex!, baseUrl, catalogPresetId: preset.id, models },
+        pi: { ...preset.runtimes.pi!, baseUrl, catalogPresetId: preset.id, models },
       } }, { modelRegistry: registry, presets: BUNDLED_CATALOG.presets });
       expect(p.audioModels?.map(m => [m.id, m.mode])).toEqual([
         ['gpt-transcribe', 'audio_transcription'], ['gpt-live-transcribe', 'realtime'],

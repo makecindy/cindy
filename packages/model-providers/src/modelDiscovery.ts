@@ -8,7 +8,14 @@ import {
 
 /** Public OpenAI's ID-only catalog omits the endpoint required by these models. */
 export function openAiSpecializedModelDefaults(id: string, baseUrl: string | undefined): ModelMetadata | undefined {
-  if (baseUrl?.replace(/\/+$/, '') !== 'https://api.openai.com/v1') return undefined;
+  if (!baseUrl || !id.startsWith('gpt-')) return undefined;
+  try {
+    const url = new URL(baseUrl);
+    if (url.origin !== 'https://api.openai.com' || url.pathname.replace(/\/+$/, '') !== '/v1'
+        || url.username || url.password || url.search || url.hash) return undefined;
+  } catch {
+    return undefined;
+  }
   switch (id) {
     case 'gpt-5-search-api':
       return { mode: 'web_search', nativeApi: 'openai-completions' };
@@ -155,7 +162,6 @@ export function parseModelsListResponse(
     return null;
   })();
   if (!list) return null;
-  const openAiModels = /^https:\/\/api\.openai\.com\/v1\/models\/?(?:\?[^#]*)?$/.test(sourceUrl ?? '');
   const glmModels = /^https:\/\/open\.bigmodel\.cn\/api\/paas\/v4\/models\/?(?:\?[^#]*)?$/.test(sourceUrl ?? '');
   const copilot = sourceUrl && copilotModelsUrl(sourceUrl);
   const magpieCatalog = list.some(item => !!item && typeof item === "object" && !!discoveredMagpieSource(item as Record<string, unknown>));
@@ -293,7 +299,7 @@ export function parseModelsListResponse(
       && architecture.output_modalities.includes('speech');
     const copilotApi = copilot ? copilotEndpointApi(record.supported_endpoints) : undefined;
     const glmRealtime = glmModels && id === 'glm-realtime-flash';
-    const discoveredMetadata = { ...(openAiModels ? openAiSpecializedModelDefaults(id, 'https://api.openai.com/v1') : undefined), ...nestedLimits, ...pickModelMetadata(record), ...pickModelMetadata({
+    const discoveredMetadata = { ...nestedLimits, ...pickModelMetadata(record), ...pickModelMetadata({
       nativeApi: record.nativeApi !== undefined ? record.nativeApi
         : record.native_api !== undefined ? record.native_api : copilotApi,
       ...([rec?.display_name, rec?.name, google?.displayName].some(

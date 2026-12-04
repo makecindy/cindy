@@ -1614,6 +1614,11 @@ export function AddProviderWizard({
       isRealtimeModel({ id, discoveredMetadata: value.discoveredMetadata?.[agent] }, modelRegistry)));
   const realtimeIds = new Set(realtimePicks.map(([id]) => id));
   const generalPicks = [...picks.entries()].filter(([id]) => !speechIds.has(id) && !realtimeIds.has(id));
+  // Derived from the execution endpoint. Never write this fallback to discoveredMetadata.
+  const specializedDefaults = (id: string, agent: AgentKind) => sel?.kind === 'preset'
+    ? openAiSpecializedModelDefaults(id, detected?.config.runtimes[agent]?.models.find(m => m.id === id)?.route?.baseUrl
+      ?? picks.get(id)?.routes?.[agent]?.baseUrl ?? presetRuntimeBaseUrl(sel.preset, agent, presetBaseUrls))
+    : undefined;
   const pickSections = [
     { mode: 'audio_transcription', heading: 'newChat.modelSelector.category.stt', rows: [] as typeof generalPicks },
     { mode: 'realtime', heading: 'newChat.modelSelector.category.realtime', rows: [] as typeof generalPicks },
@@ -1622,7 +1627,7 @@ export function AddProviderWizard({
   for (const pick of generalPicks) {
     const value = pick[1];
     const section = pickSections.find(({ mode }) => mode && value.agents.some(agent =>
-      value.discoveredMetadata?.[agent]?.mode === mode));
+      (value.discoveredMetadata?.[agent]?.mode ?? specializedDefaults(pick[0], agent)?.mode) === mode));
     (section ?? pickSections[2]!).rows.push(pick);
   }
   const visibleSections = pickSections.filter(section => section.rows.length > 0);
@@ -2322,10 +2327,7 @@ export function AddProviderWizard({
                             style={{ color: 'var(--settings-section-title)' }}
                           >
                             {v.name}
-                            {sel?.kind === 'preset' && v.agents.every(agent => openAiSpecializedModelDefaults(id,
-                              detected?.config.runtimes[agent]?.models.find(m => m.id === id)?.route?.baseUrl ??
-                              v.routes?.[agent]?.baseUrl ?? presetRuntimeBaseUrl(sel.preset, agent, presetBaseUrls),
-                            )?.mode === 'web_search') && (
+                            {v.agents.every(agent => specializedDefaults(id, agent)?.mode === 'web_search') && (
                               <span className="block whitespace-normal text-12 text-[var(--text-secondary)]">
                                 {t('settings.providers.models.advanced.searchModelUnavailable')}
                               </span>
