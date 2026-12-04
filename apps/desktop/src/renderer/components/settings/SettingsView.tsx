@@ -393,6 +393,7 @@ function SettingsViewContent() {
     membershipKind: user?.membershipKind ?? null,
     platform: window.electronAPI?.platform ?? '',
     linuxX11: getAppShortcutLinuxX11(),
+    osRelease: window.electronAPI?.osRelease,
     supportsBetaUpdateChannel: window.electronAPI?.supportsBetaUpdateChannel,
     linuxTrayCardAvailable: linuxTrayCard.available,
     voiceRefinementEnabled,

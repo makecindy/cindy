@@ -295,16 +295,16 @@ export function KeyboardShortcutsSection({
   const platformDefs = useMemo(
     () =>
       APP_SHORTCUT_DEFINITIONS.filter((def) =>
-        isAppShortcutAvailableOnPlatform(def.id, platform, linuxX11),
+        isAppShortcutAvailableOnPlatform(def.id, platform, linuxX11, window.electronAPI?.osRelease),
       ),
     [linuxX11, platform],
   );
 
-  const hasAnyOverride = Object.keys(overrides).length > 0;
   const customizedCount = useMemo(
     () => platformDefs.filter((def) => def.id in overrides).length,
     [overrides, platformDefs],
   );
+  const hasAnyOverride = customizedCount > 0;
 
   const itemLabel = useCallback(
     (def: AppShortcutDefinition) => t(def.labelKey, { defaultValue: def.id }),
@@ -361,10 +361,11 @@ export function KeyboardShortcutsSection({
         platform,
         [],
         linuxX11,
+        window.electronAPI?.osRelease,
       );
       if (conflictId) {
         const conflictDef = getAppShortcutDefinition(conflictId);
-        if (conflictDef.rebindable && isAppShortcutAvailableOnPlatform(conflictId, platform, linuxX11)) {
+        if (conflictDef.rebindable && isAppShortcutAvailableOnPlatform(conflictId, platform, linuxX11, window.electronAPI?.osRelease)) {
           return { kind: 'conflict', conflictId };
         }
         return {
@@ -528,7 +529,7 @@ export function KeyboardShortcutsSection({
   const quickSwitchDefs = useMemo(
     () =>
       SWITCH_SESSION_SHORTCUT_IDS.map((id) => getAppShortcutDefinition(id)).filter((def) =>
-        isAppShortcutAvailableOnPlatform(def.id, platform, linuxX11),
+        isAppShortcutAvailableOnPlatform(def.id, platform, linuxX11, window.electronAPI?.osRelease),
       ),
     [linuxX11, platform],
   );
@@ -649,7 +650,7 @@ export function KeyboardShortcutsSection({
           : null;
     const yieldedReason =
       !customized && combos.length === 0
-        ? findYieldedAppShortcutReason(def.id, overrides, platform, voiceCombosForYield, linuxX11)
+        ? findYieldedAppShortcutReason(def.id, overrides, platform, voiceCombosForYield, linuxX11, window.electronAPI?.osRelease)
         : null;
     const yieldedMessage = yieldedReason
       ? yieldedReason.kind === 'voice'

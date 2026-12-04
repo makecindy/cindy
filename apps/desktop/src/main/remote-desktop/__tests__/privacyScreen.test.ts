@@ -2,7 +2,6 @@ import { EventEmitter } from 'node:events';
 import { release } from 'node:os';
 import { beforeEach, expect, it, vi } from 'vitest';
 
-vi.mock('node:os', { spy: true });
 const state = vi.hoisted(() => ({ windows: [] as any[], displays: [] as any[], confirm: vi.fn() }));
 const excludeMask = vi.hoisted(() => vi.fn((_handle: Buffer) => true));
 const configureMacMask = vi.hoisted(() => vi.fn((_win: unknown, _lowered: boolean) => true));
@@ -19,6 +18,10 @@ const away = vi.hoisted(() => ({
   lock: vi.fn<() => Promise<void>>(),
   helperLock: vi.fn<() => Promise<boolean>>(),
 }));
+// 此窗口 fixture 验证锁屏失败恢复；全局按键与用户设置由 awayGuardShortcut.test.ts 独立验证。
+vi.mock('../awayGuardShortcut', () => ({ installAwayGuardShortcut: () => () => {} }));
+// 默认模拟 macOS 15；保留可改写的 mock，让 Windows 用例提供对应的内核版本。
+vi.mock('node:os', async (original) => ({ ...await original<typeof import('node:os')>(), release: vi.fn(() => '24.0.0') }));
 vi.mock('../../i18n.desktop', () => ({ t: (key: string) => key }));
 vi.mock('../../logger', () => ({
   createLogger: () => ({ debug: vi.fn(), warn: vi.fn(), info: vi.fn(), error: vi.fn() }),

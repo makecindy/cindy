@@ -50,6 +50,7 @@ export interface AppShortcutStoreOptions {
   /** process.platform 注入, 便于单测按平台断言。 */
   platform: string;
   linuxX11?: boolean;
+  osRelease?: string;
   /** overrides 变化时通知 (广播到 renderer + main 内部菜单重建)。 */
   onChanged?: (overrides: AppShortcutOverrides) => void;
 }
@@ -126,14 +127,14 @@ export class AppShortcutStore {
 
   /** main 消费端 (菜单 accelerator / before-input-event) 实时取某 id 的生效组合。 */
   getEffectiveCombos(id: AppShortcutId): AppShortcutCombo[] {
-    if (!isAppShortcutAvailableOnPlatform(id, this.options.platform, this.options.linuxX11)) return [];
+    if (!isAppShortcutAvailableOnPlatform(id, this.options.platform, this.options.linuxX11, this.options.osRelease)) return [];
     // Same result as the settings page: deleted bindings, overrides, and keys
     // that yield to other bindings (e.g. the Linux X11 region screenshot key).
     return this.getEffectiveMap().get(id) ?? [];
   }
 
   getEffectiveMap(yieldToCombos?: readonly AppShortcutCombo[]): Map<AppShortcutId, AppShortcutCombo[]> {
-    return getEffectiveAppShortcuts(this.load(), this.options.platform, yieldToCombos, this.options.linuxX11);
+    return getEffectiveAppShortcuts(this.load(), this.options.platform, yieldToCombos, this.options.linuxX11, this.options.osRelease);
   }
 
   /**
@@ -151,7 +152,7 @@ export class AppShortcutStore {
     if (!isAppShortcutId(id)) return 'unknown-id';
     const def = getAppShortcutDefinition(id);
     if (!def.rebindable) return 'not-rebindable';
-    if (!isAppShortcutAvailableOnPlatform(id, this.options.platform, this.options.linuxX11)) return 'platform-unavailable';
+    if (!isAppShortcutAvailableOnPlatform(id, this.options.platform, this.options.linuxX11, this.options.osRelease)) return 'platform-unavailable';
     if (combo === null) {
       return null;
     }
@@ -175,7 +176,7 @@ export class AppShortcutStore {
     }
     // 跨 id 冲突兜底 (renderer 已前置校验, 这里防多窗口并发 / 直调 IPC):
     // 与重叠 scope 域内其它 id 的生效组合撞键则拒绝。
-    if (findAppShortcutConflict(id, normalized, current, this.options.platform, this.options.linuxX11)) {
+    if (findAppShortcutConflict(id, normalized, current, this.options.platform, this.options.linuxX11, this.options.osRelease)) {
       return 'conflict';
     }
     return null;
@@ -191,11 +192,17 @@ export class AppShortcutStore {
     this.replaceOverrides(next);
   }
 
-  /** 恢复全部默认 = 清空 overrides。 */
+  /** 恢复当前可用键的默认；暂不可用的覆盖保留，升级后继续生效。 */
   resetAll(): void {
     const current = this.load();
-    if (Object.keys(current).length === 0) return;
-    this.replaceOverrides({});
+    const next = { ...current };
+    let changed = false;
+    for (const id of Object.keys(current)) {
+      if (!isAppShortcutId(id) || !isAppShortcutAvailableOnPlatform(id, this.options.platform, this.options.linuxX11, this.options.osRelease)) continue;
+      delete next[id];
+      changed = true;
+    }
+    if (changed) this.replaceOverrides(next);
   }
 
   /**
