@@ -233,3 +233,33 @@ describe('Goal dormant session restore', () => {
     expect(deps.warn).not.toHaveBeenCalled();
   });
 });
+
+describe('Goal restore fresh startup prompt', () => {
+  it('passes the freshly saved prompt to the rebuilt session', async () => {
+    const createSession = vi.fn().mockResolvedValue(fakeSession());
+    const maker = {
+      getSession: vi.fn(),
+      getSessionMeta: vi.fn().mockResolvedValue(META),
+      createSession,
+      readLatestStartupUserPrompt: vi.fn().mockResolvedValue({ userPrompt: '新提示词', generation: 7 }),
+    };
+    await restoreSessionForGoal('session-1', baseDeps({ maker }));
+    expect(createSession).toHaveBeenCalledWith(
+      expect.objectContaining({ userPrompt: '新提示词', startupUserPromptGeneration: 7 }),
+    );
+  });
+
+  it('keeps the archived snapshot and skips generation install when the window read fails', async () => {
+    const createSession = vi.fn().mockResolvedValue(fakeSession());
+    const maker = {
+      getSession: vi.fn(),
+      getSessionMeta: vi.fn().mockResolvedValue(META),
+      createSession,
+      readLatestStartupUserPrompt: vi.fn().mockResolvedValue({ userPrompt: undefined, generation: 7 }),
+    };
+    await restoreSessionForGoal('session-1', baseDeps({ maker }));
+    const call = createSession.mock.calls[0]?.[0];
+    expect(call?.userPrompt).toBeUndefined();
+    expect(call?.startupUserPromptGeneration).toBeUndefined();
+  });
+});

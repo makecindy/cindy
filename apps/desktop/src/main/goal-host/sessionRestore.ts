@@ -7,6 +7,7 @@ import type { MakerSessionCreateOpts } from '../maker-ipc/sessionRequest.js';
 import { wireSessionToIpc } from '../maker-ipc/register.js';
 import { isPluginEngineTask } from '../maker-host/engineKind.js';
 import { hydrateSessionProvider } from '../maker-host/session-provider-store.js';
+import { readWindowUserPrompt } from '../maker-host/userPromptWindowRead.js';
 import type { SessionLike } from './types.js';
 
 /** A live Maker session of any engine (plugin engines included, 2026-11-25). */
@@ -16,6 +17,10 @@ interface GoalSessionRestoreMaker {
   getSession(sessionId: string): GoalRestoreLiveSession | undefined;
   getSessionMeta(sessionId: string): Promise<SessionMeta | null>;
   createSession(opts: MakerSessionCreateOpts): Promise<Session>;
+  /** 「读取 userPrompt」与「捕获启动代数」的同边界读取（maker-core）。 */
+  readLatestStartupUserPrompt?(
+    read: () => string | undefined | Promise<string | undefined>,
+  ): Promise<{ userPrompt: string | undefined; generation: number }>;
 }
 
 interface GoalSessionRow {
@@ -31,6 +36,8 @@ export interface RestoreGoalSessionDeps {
   prepareOrcaStart?: (sessionId: string, opts: MakerSessionCreateOpts) => Promise<boolean>;
   markOrcaHydrated?: (sessionId: string, opts: MakerSessionCreateOpts) => void;
   wireSession?: (session: Session) => void;
+  /** 覆盖启动提示词终读的 seam（测试注入固定读值）；缺省走 maker 同边界读取。 */
+  readLatestStartupPrompt?: () => Promise<{ userPrompt: string | undefined; generation: number }>;
 }
 
 /**
@@ -78,6 +85,33 @@ export async function restoreSessionForGoal(
 
     await (deps.prepareOrcaStart ?? preparePersistedOrcaSessionStart)(sessionId, opts);
     (deps.hydrateProvider ?? hydrateSessionProvider)(sessionId, row?.providerId ?? null);
+
+    // 自定义提示词「保存即退役」：Goal 恢复绕过 register.ts 的 admit 终读，
+    // 这里补同边界的最新读取与代数配对安装；缺读会用存档旧指令恢复（评审
+    // PRRT_kwDOTgdRUs6_0rSZ）。仅本机任务；读取失败/不可用时保留存档快照且
+    // 不安装代数（R4791929146 口径），后续保存仍会栅栏命中。
+    const readLatestStartupPrompt = deps.readLatestStartupPrompt
+      ?? (deps.maker.readLatestStartupUserPrompt
+        ? () => deps.maker.readLatestStartupUserPrompt!(readWindowUserPrompt)
+        : undefined);
+    if (!pluginEngine && !opts.remoteHostId && !opts.agentDeviceId && readLatestStartupPrompt) {
+      const fresh = await readLatestStartupPrompt();
+      if (typeof fresh.userPrompt === 'string') {
+        // CreateOpts 的三处 userPrompt 通道均 readonly；仓库惯例用局部投影
+        // 解除（register.ts admit 的 mutableCast 先例）。
+        const mutable = opts as {
+          userPrompt?: string;
+          hostStartupPreferences?: { userPrompt?: string };
+          startupUserPromptGeneration?: number;
+        };
+        mutable.userPrompt = fresh.userPrompt;
+        mutable.hostStartupPreferences = {
+          ...mutable.hostStartupPreferences,
+          userPrompt: fresh.userPrompt,
+        };
+        mutable.startupUserPromptGeneration = fresh.generation;
+      }
+    }
 
     const session = await deps.maker.createSession(opts);
     (deps.markOrcaHydrated ?? markOrcaMcpHydratedIfNeeded)(session.id, opts);
