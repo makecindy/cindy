@@ -472,10 +472,13 @@ export function useModelGroupCandidateNames(
       const shareId = providerShareIdOfAgentDeviceId(candidate.agentDeviceId);
       const sharedLabel = shareId ? receivedShares.find((share) => share.shareId === shareId)?.providerLabel : undefined;
       const modelEntry = (exactEngine ?? anyEngine)?.models.find((item) => item.id === candidate.model);
-      const sourceName = exactEngine?.name
-        ?? (fallback?.sourceName && fallback.sourceName !== candidate.providerId
-          ? fallback.sourceName
-          : anyEngine?.name ?? sharedLabel ?? fallback?.sourceName ?? t('newChat.pluginEngines.genericName'));
+      const hasAccountSourceName = !!candidate.accountId && !!fallback?.sourceName && fallback.sourceName !== candidate.providerId;
+      const sourceName = hasAccountSourceName
+        ? fallback!.sourceName!
+        : exactEngine?.name
+          ?? (fallback?.sourceName && fallback.sourceName !== candidate.providerId
+            ? fallback.sourceName
+            : anyEngine?.name ?? sharedLabel ?? fallback?.sourceName ?? t('newChat.pluginEngines.genericName'));
       const modelName = candidate.model === PLUGIN_ENGINE_DEFAULT_MODEL
         ? t('newChat.pluginEngines.defaultModel')
         : modelEntry?.displayName ?? (fallback?.modelName && fallback.modelName !== candidate.model ? fallback.modelName : candidate.model);

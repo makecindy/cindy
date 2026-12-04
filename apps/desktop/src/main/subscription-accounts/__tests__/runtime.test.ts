@@ -142,8 +142,14 @@ vi.mock('../placement.js', () => {
         }
       }
     },
-    renameCreatedSubscriptionProvider: async (providerId: string, name: string) => {
-      if (h.created[providerId]) h.created[providerId] = { ...h.created[providerId], name };
+    renameCreatedSubscriptionProvider: async (providerId: string, name: string, options?: { onlyIfGenerated?: boolean; identities?: readonly (string | undefined)[] }) => {
+      const current = h.created[providerId];
+      if (!current) return;
+      if (options?.onlyIfGenerated) {
+        const { isGeneratedSubscriptionProviderName } = await import('../../../shared/subscriptionProviderName.js');
+        if (!isGeneratedSubscriptionProviderName(current.name, options.identities)) return;
+      }
+      h.created[providerId] = { ...current, name };
     },
     readSubscriptionAccountName: (kind: string, accountId: string) => h.accountNames[`${kind}:${accountId}`],
     writeSubscriptionAccountName: async (kind: string, accountIds: readonly string[], label: string | null) => {
@@ -11167,4 +11173,39 @@ describe('Claude Extra Usage pre-dispatch guard and hosted pause/remove switchin
       }
     },
   );
+
+  // 测试价值
+  // - 生产入口与可观察结果：executeSubscriptionAccountCommand（merge / remove）同步更新独立订阅供应商默认名，
+  //   合并到 ≥2 账号退回干净品牌名 "OpenAI"，删剩 1 账号跟回剩余账号邮箱；listSubscriptionPoolSources 优先输出账号备注名。
+  // - Bug／规则依据：docs/product-rules/subscription-account-pools.md（2026-12-05 命名规则）。
+  // - 现有覆盖缺口：此前 merge/remove 只测归属变动，未覆盖默认名随账号数收敛与 account.label 投影。
+  // - 最小失败输入：独立供应商 name="OpenAI · sub1@huang.co" 并入 dashhuang@gmail.com 后再移除 sub1@huang.co。
+  // - tier：unit（内存 runtime 桩，无真实 CLI 与磁盘）。
+  it('syncs created provider default names across merge/remove and exposes custom account labels in listSubscriptionPoolSources', async () => {
+    const targetId = 'openai-sub-11111111';
+    const donorId = 'openai-sub-22222222';
+    h.pools.openai = {
+      strategy: 'expiring',
+      accounts: [
+        { ...account('a1'), lastConfirmedIdentity: 'sub1@huang.co' },
+        { ...account('a2'), lastConfirmedIdentity: 'dashhuang@gmail.com' },
+      ],
+    };
+    h.created[targetId] = { kind: 'openai', name: 'OpenAI · sub1@huang.co', account: 'a1' };
+    h.created[donorId] = { kind: 'openai', name: 'OpenAI · dashhuang@gmail.com', account: 'a2' };
+    h.placement['openai:a1'] = targetId;
+    h.placement['openai:a2'] = donorId;
+    h.accountNames['openai:a2'] = '主号';
+    h.read.mockImplementation(async (_provider: string, dir: string) => ({
+      authenticated: true,
+      identity: dir.includes('a2') ? 'dashhuang@gmail.com' : 'sub1@huang.co',
+    }));
+
+    await runSubscriptionAccountCommand({ action: 'merge', providerId: donorId, target: targetId });
+    expect(h.created[targetId]?.name).toBe('OpenAI');
+    expect(listSubscriptionPoolSources(targetId)?.map((item) => item.label)).toEqual(['sub1@huang.co', '主号']);
+
+    await runSubscriptionAccountCommand({ action: 'remove', providerId: targetId, accountId: 'a1' });
+    expect(h.created[targetId]?.name).toBe('OpenAI · dashhuang@gmail.com');
+  });
 });
