@@ -1181,7 +1181,8 @@ const trailingReadTimers = new Map<string, ReturnType<typeof setTimeout>>();
  */
 const STALE_READ_RETRY_DELAYS_MS = [1_500, 4_000, 8_000] as const;
 const staleReadRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
-const staleReadRetryAttempts = new Map<string, number>();
+/** Bounded stale-read budget per device, tagged with the invalidation generation it spends. */
+const staleReadRetryAttempts = new Map<string, { generation: number; attempt: number }>();
 const deviceNotifyVersion = new Map<string, number>();
 const controlledNotifyVersion = new Map<string, number>();
 const activeDeviceReaders = new Map<string, number>();
@@ -1342,9 +1343,14 @@ function scheduleStaleReadRetry(
   options?: { isActive?: () => boolean },
 ): void {
   if (staleReadRetryTimers.has(deviceId)) return;
-  const attempt = staleReadRetryAttempts.get(deviceId) ?? 0;
+  // A new invalidation is a new recovery round (a push, or the reconnect-triggered read after
+  // returning to the foreground): re-arm the budget instead of staying capped for the rest of
+  // the session, which would leave the catalogue 「读取中」 after a late reconnect.
+  const generation = deviceInvalidationGen.get(deviceId) ?? 0;
+  const recorded = staleReadRetryAttempts.get(deviceId);
+  const attempt = recorded?.generation === generation ? recorded.attempt : 0;
   if (attempt >= STALE_READ_RETRY_DELAYS_MS.length) return;
-  staleReadRetryAttempts.set(deviceId, attempt + 1);
+  staleReadRetryAttempts.set(deviceId, { generation, attempt: attempt + 1 });
   const timer = setTimeout(() => {
     if (staleReadRetryTimers.get(deviceId) === timer) staleReadRetryTimers.delete(deviceId);
     const checkActive = options?.isActive ?? (() => hasActiveDeviceReader(deviceId));

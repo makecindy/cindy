@@ -9,6 +9,7 @@ import type { Envelope, InvokePayload, InvokeResultPayload, LinkAcceptPayload } 
 import { PROJECT_ALIASES_GET_CHANNEL, PROJECT_ALIASES_CHANGED_CHANNEL } from '@cindy/maker-shared/project-alias-sync';
 import { DeviceLinkProvider, useDeviceLink, type DeviceLinkContextValue } from '@/device-link/DeviceLinkContext';
 import { remoteProjectAliasesSnapshot, useRemoteProjectAliases } from '@/session/remoteProjectAliases';
+import { hasSettledPluginEngineCatalogue, setCachedPluginEngines } from '@/session/pluginEngines';
 import { buildMobileHomePresentation } from '@/session/mobileHome';
 
 const auth = vi.hoisted(() => ({
@@ -190,6 +191,21 @@ describe('project aliases follow the Provider sessions subscription lifetime', (
     expect(currentAlias()).toBe('回到前台后的项目名');
     expect(transport.clients[0].stop).not.toHaveBeenCalled();
   });
+});
+
+// Unit: the Provider's AppState listener is what tells the plugin-engine catalogue that the app
+// really left. iOS resumes report `background → inactive → active`; comparing only the previous
+// event dropped the departure at `inactive`, so the catalogue kept trusting its pre-gap list
+// and a recovered engine still read as unavailable.
+it('asks the plugin-engine catalogue for a re-read after an iOS background → inactive → active resume', async () => {
+  act(() => { setCachedPluginEngines('resume-device', [], true); });
+  expect(hasSettledPluginEngineCatalogue('resume-device')).toBe(true);
+  await act(async () => {
+    appState.state = 'background'; appState.change('background');
+    appState.state = 'inactive'; appState.change('inactive');
+    appState.state = 'active'; appState.change('active');
+  });
+  expect(hasSettledPluginEngineCatalogue('resume-device')).toBe(false);
 });
 
 // Settled reads matter: the existing in-flight test hides redundant requests behind coalescing.
