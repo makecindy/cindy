@@ -54,7 +54,16 @@ import * as botBoundary from '../../desktop/src/main/device-link/remoteBotSessio
 import * as sharedTasks from '../../desktop/src/main/device-link/sharedTaskDispatch.js';
 import { admitSharedTaskFsWatchTopics } from '../../desktop/src/main/device-link/sharedTaskFileAccess.js';
 import * as broadcastTap from '../../desktop/src/main/device-link/broadcast-tap.js';
-import { withoutPhaseOneUsagePushes } from './agent/usage-push-channels.js';
+import { isExecutionDeviceCandidate } from '../../desktop/src/main/maker-ipc/orcaRemoteWorkers.js';
+import {
+  registerHostUsageAndPluginChannels,
+  type HostComposerPluginsPorts,
+  type HostModelCatalogPorts,
+  type HostModelFavoritesPorts,
+  type HostPluginListPorts,
+  type HostSubscriptionAccountsPorts,
+  type HostUsagePorts,
+} from './device-link-usage-plugins.js';
 import { PROJECT_ARCHIVE_CHANNEL } from '../../desktop/src/shared/projectArchive.js';
 import { runProjectArchive } from '../../desktop/src/main/localDb/projectArchive.js';
 import { getDbClient } from '../../desktop/src/main/localDb/client/current.js';
@@ -292,8 +301,15 @@ export interface HostDeviceLinkPorts {
     { readModels: NonNullable<OrcaRemoteWorkerHostDeps['readModels']> };
   mcpApps?: {
     invoke(caller: string, sessionId: string, input: unknown): Promise<unknown>;
+    answerPluginCall?(caller: string, sessionId: string, raw: unknown): Promise<unknown>;
     releaseCaller(caller: string): Promise<void>;
   };
+  usage?: HostUsagePorts;
+  subscriptionAccounts?: HostSubscriptionAccountsPorts;
+  modelCatalog?: HostModelCatalogPorts;
+  modelFavorites?: HostModelFavoritesPorts;
+  composerPlugins?: HostComposerPluginsPorts;
+  pluginList?: HostPluginListPorts;
   /**
    * Agent-Net (docs/agent-net-session-plan.md 阶段 5): this Host's identity and node on the account's official network.
    * Its 「Agent-Net (Beta)」 setting lives in the same settings file as the Desktop's and is off by default; while it is off
@@ -1404,9 +1420,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     refreshSharedTaskPeer: sharedTasks.refreshSharedTaskPeer,
     releaseSharedTaskWatchesOnWorkdirChange: sharedTasks.releaseSharedTaskWatchesOnWorkdirChange,
     admitSharedTaskFsWatchTopics,
-    // Phase 1: the usage pushes are not forwarded to remote devices (agent/usage-push-channels.ts).
-    setBroadcastTapListener: (listener: Parameters<typeof broadcastTap.setBroadcastTapListener>[0]) =>
-      broadcastTap.setBroadcastTapListener(withoutPhaseOneUsagePushes(listener)),
+    setBroadcastTapListener: broadcastTap.setBroadcastTapListener,
     broadcastTap,
     // A remote plugin authorization writes the plugin's sign-in on this computer: refused while a
     // desktop uses this profile, as the service refuses other writes (the dispatcher handles this
@@ -1567,6 +1581,62 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       broadcastTap.tapWindowBroadcast(channel, payload, scope.ownerStamp);
     }
   };
+  const usageAndPlugins = registerHostUsageAndPluginChannels({
+    registry,
+    current,
+    assertCurrent,
+    refuseWhileHeld,
+    isProfileHeld: () => Boolean(deps.profileHold?.()),
+    isControllerAuthorized: controllerAllowed,
+    emitScoped,
+    defaultCatalogLocations: async () => {
+      if (!deps.canRegister() || !deps.listAccountDeviceViews) return { status: 'complete', locations: [] };
+      try {
+        const result = await deps.listAccountDeviceViews();
+        if (!result || !Array.isArray(result.devices)) return { status: 'degraded', locations: [] };
+        const disabled = new Set(settings.readDeviceLinkSettings().disabledControlDeviceIds);
+        const devices: DeviceLinkDeviceView[] = result.devices.map(device => ({
+          ...device,
+          name: device.name?.trim() || device.selfName?.trim() || device.deviceId.slice(0, 8),
+          controlEnabled: !disabled.has(device.deviceId),
+          isSelf: device.deviceId === client.getSelfDeviceId(),
+        }));
+        const locations = devices
+          .filter(isExecutionDeviceCandidate)
+          .map(device => ({ agentDeviceId: device.deviceId, name: device.name || device.deviceId }));
+        return result.partial === true ? { status: 'degraded', locations } : { status: 'complete', locations };
+      } catch {
+        return { status: 'degraded', locations: [] };
+      }
+    },
+    defaultCatalogInvoke: async (peer, channel, invokeArgs, assertOwner) => {
+      assertOwner();
+      if (!deps.canRegister() || isScopedPeer(peer) || peer === client.getSelfDeviceId()
+        || settings.readDeviceLinkSettings().disabledControlDeviceIds.includes(peer)) {
+        throwIpcError('PERMISSION_DENIED', 'Model source device is unavailable');
+      }
+      await openReceiptLink(peer);
+      assertOwner();
+      return client.invoke(peer, { channel, args: invokeArgs }, resolveRemoteInvokeTimeoutMs(channel, invokeArgs, 'desktop'), {
+        preSend: assertOwner,
+        background: true,
+      });
+    },
+    usage: deps.usage,
+    subscriptionAccounts: deps.subscriptionAccounts,
+    modelCatalog: deps.modelCatalog,
+    modelFavorites: deps.modelFavorites,
+    composerPlugins: deps.composerPlugins,
+    pluginList: deps.pluginList,
+    answerPluginCall: deps.mcpApps?.answerPluginCall,
+    setRemoteSubscriptionUsageReaders: ({ claude, xai }) => {
+      dispatch.setRemoteClaudeSubscriptionUsageReader(claude);
+      dispatch.setRemoteXaiSubscriptionUsageReader(xai);
+    },
+    setRemoteSubscriptionPoolQuotaReader: reader => {
+      dispatch.setRemoteSubscriptionPoolQuotaReader(reader);
+    },
+  });
   const readSessionMetaForActivity = async (sessionId: string) => {
     if (!current()) return null;
     try {
@@ -2007,6 +2077,22 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     await settings.updateDeviceLinkSetting('revokedControllers', ids => [...new Set([...ids, deviceId])]);
     access.noteControllerAccessDenied(deviceId); dispatch.purgeRevokedController(deviceId);
   }
+  let delegatedToDaemon = false;
+  let daemonInboundBridgeAttached = false;
+  let daemonEdgeStatus: { connected: boolean; issue: string | null } | null = null;
+  const decodeJwtExpMs = (token: string): number | undefined => {
+    const parts = token.split('.');
+    if (parts.length < 2) return undefined;
+    try {
+      const claims = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as { exp?: unknown };
+      return typeof claims.exp === 'number' && Number.isFinite(claims.exp) && claims.exp > 0
+        ? claims.exp * 1000
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  let onDaemonSettingsSync: ((patch: { remoteControlEnabled: boolean; remoteDesktopEnabled: boolean; revokedControllers: string[] }) => void) | null = null;
   const sync = () => {
     if (!current()) return;
     sshAccess?.settingsChanged();
@@ -2015,6 +2101,22 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     for (const id of value.revokedControllers) {
       dispatch.purgeRevokedController(id);
       if (appCallers.has(id)) releaseAppsInBackground([id]);
+    }
+    onDaemonSettingsSync?.({
+      remoteControlEnabled: value.remoteControlEnabled && deps.canRegister(),
+      remoteDesktopEnabled: value.remoteControlEnabled && value.remoteDesktopEnabled && deps.canRegister(),
+      revokedControllers: [...value.revokedControllers],
+    });
+    if (delegatedToDaemon) {
+      // Single-owner invariant: while the independent Remote Daemon owns this
+      // device's external Device Link connection, keep Host's embedded client stopped.
+      if (!daemonInboundBridgeAttached) {
+        dispatch.dropAllControllers(client, 'shutdown');
+      } else if (!value.remoteControlEnabled || !deps.canRegister()) {
+        dispatch.noteDaemonEdgeOffline();
+      }
+      client.stop();
+      return;
     }
     if (!value.remoteControlEnabled || !deps.canRegister()) {
       dispatch.dropAllControllers(client, 'toggle-off'); client.stop();
@@ -2108,12 +2210,95 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     canAuthorize: (peer: string) => current() && client.getStatus() === 'online' && deps.canRegister()
       && settings.readDeviceLinkSettings().remoteControlEnabled && !settings.readDeviceLinkSettings().revokedControllers.includes(peer),
     state: () => ({ enabled: settings.readDeviceLinkSettings().remoteControlEnabled,
-      status: client.getStatus(), issue: deps.canRegister() ? issue : 'host-login-required',
-      ...(deps.canRegister() && issue === 'device-removed' && deps.officialDeviceLinkFetch
+      status: delegatedToDaemon
+        ? (daemonEdgeStatus?.connected ? 'online' : 'connecting')
+        : client.getStatus(),
+      issue: delegatedToDaemon
+        ? (deps.canRegister() ? (daemonEdgeStatus?.issue ?? null) : 'host-login-required')
+        : (deps.canRegister() ? issue : 'host-login-required'),
+      ...(deps.canRegister() && (delegatedToDaemon ? daemonEdgeStatus?.issue : issue) === 'device-removed' && deps.officialDeviceLinkFetch
         ? { hint: 'This Host was removed from the account. Run cindy-host remote rejoin to bring it back.' } : {}),
       controllers: dispatch.getActiveControllers(),
       ...(agentNet ? { agentNet: { enabled: settings.readDeviceLinkSettings().agentNetEnabled === true, active: agentNet.active(),
         ...(agentNet.active() && compatibilityIssue ? { compatibilityIssue } : {}) } } : {}) }),
+    dispatchDaemonBusinessInvoke: (src: string, channel: string, args: unknown[]) =>
+      dispatch.dispatchDaemonBusinessInvoke(src, channel, args),
+    sameAccountCapabilities: () => dispatch.sameAccountCapabilities(),
+    handleDaemonInboundLinkAccepted: (link: Parameters<typeof dispatch.noteDaemonInboundLinkAccepted>[0]) => {
+      if (delegatedToDaemon && daemonInboundBridgeAttached) dispatch.noteDaemonInboundLinkAccepted(link);
+    },
+    handleDaemonInboundLinkClosed: (event: {
+      srcDeviceId: string;
+      connectionEpoch: number;
+      linkGeneration: number;
+    }) => {
+      if (delegatedToDaemon && daemonInboundBridgeAttached) {
+        dispatch.noteDaemonInboundLinkClosed(event.srcDeviceId, event.connectionEpoch, event.linkGeneration);
+      }
+    },
+    setDelegatedToDaemon(
+      delegated: boolean,
+      settingsSync?: ((patch: { remoteControlEnabled: boolean; remoteDesktopEnabled: boolean; revokedControllers: string[] }) => void) | null,
+      inboundBridge?: Parameters<typeof dispatch.attachDaemonInboundBridge>[0],
+    ) {
+      delegatedToDaemon = delegated;
+      onDaemonSettingsSync = delegated ? (settingsSync ?? null) : null;
+      dispatch.setRemoteDesktopDelegatedCheck(delegated ? () => true : null);
+      if (!delegated || !inboundBridge) {
+        daemonInboundBridgeAttached = false;
+        dispatch.attachDaemonInboundBridge(null);
+      }
+      if (!delegated) daemonEdgeStatus = null;
+      sync();
+      if (delegated && inboundBridge) {
+        dispatch.attachDaemonInboundBridge(inboundBridge);
+        daemonInboundBridgeAttached = true;
+      }
+    },
+    setDaemonEdgeStatus(edge: { connected: boolean; issue: string | null }) {
+      const wasConnected = daemonEdgeStatus?.connected === true;
+      daemonEdgeStatus = edge;
+      if (delegatedToDaemon && daemonInboundBridgeAttached && wasConnected && !edge.connected) {
+        dispatch.noteDaemonEdgeOffline();
+      }
+    },
+    async buildRemoteDaemonEdgeConfig() {
+      const renew = daemonEdgeStatus?.issue !== 'device-removed';
+      const canSync = () => current() && deps.canRegister() && (!renew || daemonEdgeStatus?.issue !== 'device-removed');
+      if (!canSync()) return null;
+      const reportedName = normalizeAgentNetReportedName(deviceName());
+      const enrolled = await agentNet?.exportEnrolledIdentity(renew).catch(() => null);
+      if (enrolled && canSync()) {
+        const fallbackToken = await deps.getToken().catch(() => null);
+        if (!canSync()) return null;
+        return {
+          mode: 'agent-net' as const,
+          deviceName: reportedName,
+          relayUrl: enrolled.relayUrl,
+          certificate: enrolled.certificate,
+          rootPublicKey: enrolled.rootPublicKey,
+          signingPrivateKey: enrolled.signingPrivateKey,
+          transportPrivateKey: enrolled.transportPrivateKey,
+          ...(fallbackToken
+            ? {
+                fallbackWsUrl: deps.getWsUrl(),
+                fallbackAuthorizationScheme: 'Bearer' as const,
+                fallbackAccessToken: fallbackToken,
+                fallbackExpiresAt: decodeJwtExpMs(fallbackToken),
+              }
+            : {}),
+        };
+      }
+      const accessToken = await deps.getToken();
+      if (!accessToken || !canSync()) return null;
+      return {
+        mode: 'delegated-relay' as const,
+        deviceName: reportedName,
+        wsUrl: deps.getWsUrl(),
+        accessToken,
+        expiresAt: decodeJwtExpMs(accessToken),
+      };
+    },
     async setEnabled(enabled: boolean) {
       assertCurrent();
       // Turning remote control on writes the profile's device-link settings outside the service gate, so it
@@ -2209,6 +2394,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     async stop() {
       if (closed) return;
       closed = true; cancelPluginOauth(); sshAccess?.deactivate();
+      usageAndPlugins.dispose();
       deps.companionEntry?.dispose();
       groupEntry?.dispose?.();
       offPluginAccess();
