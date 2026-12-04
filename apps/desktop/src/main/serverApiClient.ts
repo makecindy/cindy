@@ -258,7 +258,7 @@ async function rawFetch<T>(apiPath: string, opts: ApiFetchOptions): Promise<RawR
     }
     let data: T | null = null;
     try {
-      data = (await raceWithAbort(response.json(), controller?.signal, () => {
+      data = response.status === 204 ? undefined as T : (await raceWithAbort(response.json(), controller?.signal, () => {
         void response.body?.cancel().catch(() => undefined);
       })) as T;
     } catch (error) {

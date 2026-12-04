@@ -32,6 +32,11 @@ import {
   type PluginSceneIndexEntry,
   parsePluginResolveRequest,
   parsePluginResolveResponse,
+  parseMyPluginReview,
+  parsePluginReviewsPage,
+  parsePutMyPluginReviewResponse,
+  parsePutMyPluginReview,
+  type PutMyPluginReview,
   type PluginCatalogPage,
   type PluginRecommendationPublishers,
   type PluginResolveResponse,
@@ -54,6 +59,8 @@ import {
   getActivePluginMarketRateLimitHooks,
   type PluginMarketRateLimitHooks,
 } from './rateLimit.js';
+
+export interface PluginReviewRequestContext { token: string | null; assertCurrent(): void }
 
 const log = createLogger('plugin-market-api');
 const PLUGIN_MARKET_API_TIMEOUT_MS = 15_000;
@@ -317,6 +324,31 @@ export class PluginMarketApi {
       cursor = page.nextCursor;
     }
     return [];
+  }
+
+  private async reviewRequest(pluginId: string, suffix: string, method: string, context: PluginReviewRequestContext, body?: PutMyPluginReview): Promise<unknown> {
+    context.assertCurrent();
+    const response = await this.fetcher<unknown>(`/api/plugins/${encodeURIComponent(pluginId)}/reviews${suffix}`, {
+      ...this.requestOptions(), method, token: context.token, skipAutoRefresh: true, skipSessionInvalidation: true,
+      bodyFactory: () => { context.assertCurrent(); return body; },
+    });
+    context.assertCurrent();
+    return response;
+  }
+
+  async reviews(pluginId: string, cursor: string | null, context: PluginReviewRequestContext) {
+    const query = new URLSearchParams({ limit: '20' });
+    if (cursor) query.set('cursor', cursor);
+    return parsePluginReviewsPage(await this.reviewRequest(pluginId, `?${query}`, 'GET', context));
+  }
+  async myReview(pluginId: string, context: PluginReviewRequestContext) {
+    return parseMyPluginReview(await this.reviewRequest(pluginId, '/mine', 'GET', context));
+  }
+  async putMyReview(pluginId: string, input: PutMyPluginReview, context: PluginReviewRequestContext) {
+    return parsePutMyPluginReviewResponse(await this.reviewRequest(pluginId, '/mine', 'PUT', context, parsePutMyPluginReview(input)));
+  }
+  async deleteMyReview(pluginId: string, context: PluginReviewRequestContext): Promise<void> {
+    await this.reviewRequest(pluginId, '/mine', 'DELETE', context);
   }
 
   async catalog(options: { scope?: PluginScope | 'all'; query?: string; limit?: number;

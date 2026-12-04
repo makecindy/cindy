@@ -21,12 +21,14 @@ vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useOptionalConfirmDialog: () => ({ confirm: mocks.confirm }),
 }));
 
-vi.mock('react-i18next', async () => {
+vi.mock('react-i18next', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('react-i18next')>();
   const { createInstance } = await import('i18next');
   const { default: common } = await import('../../i18n/locales/en/common.json');
   const localized = createInstance();
   await localized.init({ lng: 'en', interpolation: { escapeValue: false }, resources: { en: { translation: common } } });
   return ({
+  ...actual,
   useTranslation: () => ({
     i18n: localized,
     t: (key: string, args?: Record<string, unknown>) =>
