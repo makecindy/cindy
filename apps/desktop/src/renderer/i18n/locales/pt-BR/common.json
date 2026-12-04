@@ -46,6 +46,9 @@
     }
   },
   "providerAccountUsage": {
+    "stepFunPlan": {
+      "allowance": "Cota do plano"
+    },
     "bailian": {
       "dashboard": "Abrir o painel de uso do Bailian",
       "title": "Cota da conta do Bailian",

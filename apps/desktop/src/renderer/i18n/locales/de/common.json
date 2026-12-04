@@ -46,6 +46,9 @@
     }
   },
   "providerAccountUsage": {
+    "stepFunPlan": {
+      "allowance": "Tarifkontingent"
+    },
     "bailian": {
       "dashboard": "Bailian-Kontingent öffnen",
       "title": "Bailian-Kontingent",

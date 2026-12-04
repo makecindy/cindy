@@ -46,6 +46,9 @@
     }
   },
   "providerAccountUsage": {
+    "stepFunPlan": {
+      "allowance": "Kuota paket"
+    },
     "bailian": {
       "dashboard": "Buka dasbor kuota Bailian",
       "title": "Kuota akun Bailian",

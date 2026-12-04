@@ -46,6 +46,9 @@
     }
   },
   "providerAccountUsage": {
+    "stepFunPlan": {
+      "allowance": "套额"
+    },
     "bailian": {
       "dashboard": "启百炼用量页",
       "title": "百炼账户余量",
