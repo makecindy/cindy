@@ -619,11 +619,12 @@ it('opens a Worker on tap and keeps the long-press action menu within three butt
       getTeamByWorkerSession: vi.fn(async () => null),
     },
   } as unknown as MobileMakerTransport;
+  const setSheetView = vi.fn();
   function Host() {
     collab = useSessionOrcaCollab({
       maker, deviceId: 'dev-1', sessionId: 'lead-1', prefsScope: 'user-1', enabled: true,
       session: { id: 'lead-1', orcaRole: 'lead', workspaceKind: 'project', workingDir: '/repo', agentKind: 'codex' } as never,
-      sheetView: null, sheetOpen: false, setSheetView: () => undefined, setSheetOpen: () => undefined, openSession,
+      sheetView: null, sheetOpen: false, setSheetView, setSheetOpen: () => undefined, openSession,
     });
     return null;
   }
@@ -636,11 +637,12 @@ it('opens a Worker on tap and keeps the long-press action menu within three butt
   act(() => collab!.openWorker(worker));
   expect(openSession).toHaveBeenCalledWith('s-1');
   expect(alert.mock.calls.length).toBe(alertsBefore);
-  // 长按才弹管理操作:手机上只有归档(焦点是电脑端协同面板的展示,不在手机上切换)。
+  // 长按或点管理按钮切入面板二级管理视图(避开 Android Alert 三按钮上限)，不弹窗；归档才弹二次确认。
   act(() => collab!.showWorkerActions(worker));
-  expect(alert.mock.calls.at(-1)![2]!.map((button) => button.style)).toEqual(['destructive', 'cancel']);
-  act(() => collab!.showWorkerActions({ ...worker, focused: true }));
-  expect(alert.mock.calls.at(-1)![2]!.map((button) => button.style)).toEqual(['destructive', 'cancel']);
+  expect(setSheetView).toHaveBeenLastCalledWith('collab-worker');
+  expect(alert.mock.calls.length).toBe(alertsBefore);
+  act(() => collab!.confirmArchive(worker));
+  expect(alert.mock.calls.at(-1)![2]!.map((button) => button.style)).toEqual(['cancel', 'destructive']);
 });
 
 it('moves an untouched form off an Agent the computer does not have', async () => {
@@ -1040,8 +1042,7 @@ it('treats a timed-out Worker archive as unconfirmed when the recheck still list
     await act(async () => { root.render(<Host />); await flush(); });
     const loads = listWorkers.mock.calls.length;
     const worker = collab!.team.workers[0]!;
-    act(() => collab!.showWorkerActions(worker));
-    act(() => vi.mocked(Alert.alert).mock.calls.at(-1)![2]!.find((button) => button.style === 'destructive')!.onPress?.());
+    act(() => collab!.confirmArchive(worker));
     const confirm = vi.mocked(Alert.alert).mock.calls.at(-1)![2]!.find((button) => button.style === 'destructive')!;
     await act(async () => { confirm.onPress?.(); await flush(); await flush(); });
     expect(collab!.error).toMatch(/timed out|超时|confirm/i);
@@ -1249,8 +1250,7 @@ describe('optimistic Worker archive', () => {
     const reseeds = vi.fn();
     const unregister = remoteSessionStore.registerReseedHandler('dev-old', reseeds);
     try {
-      act(() => collab.current!.showWorkerActions(collab.current!.team.workers[0]!));
-      act(() => vi.mocked(Alert.alert).mock.calls.at(-1)![2]!.find((button) => button.style === 'destructive')!.onPress?.());
+      act(() => collab.current!.confirmArchive(collab.current!.team.workers[0]!));
       await confirmLatestAlert();
       expect(archiveWorker).toHaveBeenCalledWith('lead-1', 'w-1');
       expect(collab.current!.busy).toBe(false);
@@ -1289,8 +1289,7 @@ describe('optimistic Worker archive', () => {
     const archiveWorker = vi.fn(async () => { hostArchived = true; throw new Error('[INVOKE_TIMEOUT] timed out'); });
     const collab = await mountCollab({ sessionId: 'lead-1', role: 'lead', listWorkers, archiveWorker });
     try {
-      act(() => collab.current!.showWorkerActions(collab.current!.team.workers[0]!));
-      act(() => vi.mocked(Alert.alert).mock.calls.at(-1)![2]!.find((button) => button.style === 'destructive')!.onPress?.());
+      act(() => collab.current!.confirmArchive(collab.current!.team.workers[0]!));
       await confirmLatestAlert();
       await act(async () => { await flush(); });
       expect(collab.current!.error).toBeNull();

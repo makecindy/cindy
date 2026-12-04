@@ -7,6 +7,7 @@ import { pluginDeviceSync } from '../cindy-brain/index.js';
 import { PLUGIN_SYNC_CHANNEL } from '../cindy-brain/deviceSyncSlot.js';
 import { PluginSyncAccess } from './pluginSyncAccess.js';
 import { GITHUB_PLUGIN_ORIGIN_CAPABILITY } from '../../shared/githubReadInvoke.js';
+import { getDesktopRemoteTerminalService } from '../terminal/remoteTerminalService.desktop.js';
 /**
  * device-link host —— 跨设备远程控制的 main 进程接线层。
  *
@@ -45,6 +46,7 @@ import {
   DeviceLinkClient,
   RoutedDeviceLinkClient,
   type DeviceLinkClientOptions,
+  DL_REMOTE_TERMINAL_CHANNEL,
   FILE_PEER_CHANNEL,
   isProviderSharePeer,
   isScopedPeer,
@@ -182,6 +184,7 @@ import {
   getControllerDisplayName,
   setRemoteDesktopSessionActivity,
   setDispatchPresenceOfflineCheck,
+  invalidateRemoteTerminalAuthorization,
   setWolRemoteHandler,
 } from './dispatch.desktop';
 import {
@@ -870,6 +873,13 @@ const externalSettingsPoller = createExternalSettingsPoller({
   reconcileConsentAuth: () => remoteControlConsent.reconcileAuth(),
   invalidatePluginSync: (deviceId) => pluginSyncAccess.invalidate(deviceId),
   cancelPendingPowerActions: (filter) => desktopWolService.cancelPendingPowerActions(filter),
+  onRemoteTerminalEnabledChanged: (remoteTerminalEnabled) => {
+    broadcast(DEVICE_LINK_PUSH.REMOTE_TERMINAL_ENABLED_CHANGED, { remoteTerminalEnabled });
+    if (!remoteTerminalEnabled) {
+      invalidateRemoteTerminalAuthorization();
+      getDesktopRemoteTerminalService(false)?.closeAll('disabled');
+    }
+  },
   broadcastControlEnabledChanged: (remoteControlEnabled) =>
     broadcast(DEVICE_LINK_PUSH.CONTROL_ENABLED_CHANGED, { remoteControlEnabled }),
   onTaskActivityShareChanged: () => taskActivityShareChanged?.(),
@@ -3285,6 +3295,20 @@ export function notifyRemoteDesktopEnabledChanged(enabled: boolean): void {
 }
 
 /**
+ * 切换「允许远程终端」显式开关:落盘 + 本地广播；关闭时立即终止全部活跃远程终端会话。
+ */
+export async function setRemoteTerminalEnabled(enabled: boolean): Promise<void> {
+  await writeDeviceLinkSetting('remoteTerminalEnabled', enabled);
+  externalSettingsPoller.setRemoteTerminalEnabledBaseline(enabled);
+  broadcast(DEVICE_LINK_PUSH.REMOTE_TERMINAL_ENABLED_CHANGED, { remoteTerminalEnabled: enabled });
+  if (!enabled) {
+    invalidateRemoteTerminalAuthorization();
+    getDesktopRemoteTerminalService(false)?.closeAll('disabled');
+  }
+  log.info(`remote terminal ${enabled ? 'enabled' : 'disabled'}`);
+}
+
+/**
  * 切换「保持电脑唤醒」:落盘 + 立即 start/stop 本机 powerSaveBlocker。
  * 与被控授权 / relay 连接无关,是纯本机本地偏好。
  */
@@ -3838,9 +3862,12 @@ async function remoteInvokeLive(
     assertLinkNotClosedSinceStart();
     options?.preSend?.();
   };
-  // Cleanup is best effort over the existing link. A late file answer must never
+  // Cleanup is best effort over the existing link. A late file/terminal close must never
   // reopen the remote session just to dispose its now-unwanted allocation.
-  if (channel === FILE_PEER_CHANNEL && (args[0] as { action?: unknown } | null)?.action === 'close') {
+  if (
+    (channel === FILE_PEER_CHANNEL && (args[0] as { action?: unknown } | null)?.action === 'close')
+    || (channel === DL_REMOTE_TERMINAL_CHANNEL && (args[0] as { op?: unknown } | null)?.op === 'close')
+  ) {
     preSend();
     if (isDelegatedToLiveDaemon()) {
       if (!daemonOutboundLinks.has(deviceId)) {
@@ -3853,7 +3880,7 @@ async function remoteInvokeLive(
       );
     }
     if (!client?.isLinkReady(deviceId))
-      throw new DeviceLinkError('LINK_NOT_OPEN', 'file cleanup requires an existing link');
+      throw new DeviceLinkError('LINK_NOT_OPEN', 'cleanup requires an existing link');
     return client.invoke(deviceId, { channel, args }, resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'), { ...options, diagnosticSource: options?.diagnosticSource ?? 'main', preSend });
   }
   const invoke = async (): Promise<InvokeResultPayload> => {

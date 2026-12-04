@@ -18,6 +18,7 @@ import {
   type DeviceLinkReplacedEvent,
   type DeviceLinkStatus,
   type InboundFrameHandler,
+  type OutboundSendGuard,
 } from './client.js';
 import type { DeviceLinkPeerLinkSnapshot } from './directPath.js';
 import {
@@ -139,6 +140,17 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
       entry.live = false;
       this.releaseScopedConnection(connection);
     };
+  }
+
+  /** Removes a mistaken non-host executor pin so a legacy V1 share can route over
+   * the compatibility connection again without restarting or retiring the resource. */
+  releaseScopedConnectionPin(scope: ScopedConnectionScope): void {
+    if (!['shared-task', 'provider-share'].includes(scope.kind) || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(scope.resourceId)) return;
+    const key = scope.kind + ':' + scope.resourceId;
+    const previous = this.scopedConnections.get(key);
+    if (!previous) return;
+    this.scopedConnections.delete(key);
+    this.releaseScopedConnection(previous.connection);
   }
 
   private extraScopedConnections(): DeviceLinkClient[] {
@@ -566,10 +578,16 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     return this.routed(dst)?.invoke(dst, payload, timeoutMs, options) ?? super.invoke(dst, payload, timeoutMs, options);
   }
 
-  override sendInvokeResult(dst: string, requestId: string, payload: InvokeResultPayload): void {
+  override sendInvokeResult(
+    dst: string,
+    requestId: string,
+    payload: InvokeResultPayload,
+    sendGuard?: OutboundSendGuard,
+    allowClosedLegacyResponse?: boolean,
+  ): void {
     const connection = this.legacyReplies.delete(dst + '\0' + requestId) ? this.legacy : this.routed(dst);
-    if (connection) connection.sendInvokeResult(dst, requestId, payload);
-    else super.sendInvokeResult(dst, requestId, payload);
+    if (connection) connection.sendInvokeResult(dst, requestId, payload, sendGuard, allowClosedLegacyResponse);
+    else super.sendInvokeResult(dst, requestId, payload, sendGuard, allowClosedLegacyResponse);
   }
 
   override retireInboundPendingFrames(dst: string): number {
@@ -585,9 +603,22 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     return connection ? connection.sendLinkAccept(dst, requestId, payload) : super.sendLinkAccept(dst, requestId, payload);
   }
 
-  override sendPush(dst: string, channel: string, payload: unknown, ownerStamp?: PushOwnerStamp): void {
+  override sendPush(
+    dst: string,
+    channel: string,
+    payload: unknown,
+    ownerStamp?: PushOwnerStamp,
+    sendGuard?: OutboundSendGuard,
+    allowClosedLegacyResponse?: boolean,
+  ): void {
     const connection = this.routed(dst);
-    if (connection) connection.sendPush(dst, channel, payload, ownerStamp);
-    else super.sendPush(dst, channel, payload, ownerStamp);
+    if (connection) connection.sendPush(dst, channel, payload, ownerStamp, sendGuard, allowClosedLegacyResponse);
+    else super.sendPush(dst, channel, payload, ownerStamp, sendGuard, allowClosedLegacyResponse);
+  }
+
+  override scrubUnauthorizedPending(): void {
+    super.scrubUnauthorizedPending();
+    this.crossAccount?.scrubUnauthorizedPending();
+    this.legacy?.scrubUnauthorizedPending();
   }
 }

@@ -30,6 +30,7 @@ import {
 } from '../base-agent.js';
 import {
   ACP_ACCOUNT_LICENSE_REQUIRED_MESSAGE,
+  ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE,
   ACP_ACCOUNT_VERIFICATION_REQUIRED_MESSAGE,
   ACP_SIGN_IN_REQUIRED_MESSAGE,
 } from '@cindy/maker-shared/error-redaction';
@@ -696,6 +697,9 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
       opts.reviewMode ? 'ask' : opts.permissionMode,
       opts.reviewMode ? false : opts.planMode,
     );
+    // Optional selections may tolerate an unsupported option, but never publish a
+    // session whose endpoint exited during startup (including an attributed update).
+    if (connection.closed) throw new AcpConnectionClosedError(connection.closed);
     return session;
   } catch (error) {
     await connection.close().catch(() => {});
@@ -2409,7 +2413,7 @@ export class AcpSession {
 
   private errorOutcome(error: unknown): AcpTurnOutcome {
     if (error instanceof AcpConnectionClosedError) {
-      return { error: 'The agent process ended unexpectedly.', reason: 'acp-agent-exited' };
+      return this.connectionClosedOutcome(error.info);
     }
     const classified = error instanceof AcpRpcError ? readAcpCindyError(error.data) : null;
     if (error instanceof AcpRpcError && (error.code === ACP_ERROR_AUTH_REQUIRED || classified?.kind === 'auth-required')) {
@@ -3521,6 +3525,16 @@ export class AcpSession {
     }
   }
 
+  private connectionClosedOutcome(info: AcpTransportClosed): AcpTurnOutcome {
+    return {
+      error: info.hostStopReason === 'plugin-update'
+        ? ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE
+        : 'The agent process ended unexpectedly.',
+      // Preserve accepted-turn continuation and source recovery classification.
+      reason: 'acp-agent-exited',
+    };
+  }
+
   private handleConnectionClosed(info: AcpTransportClosed): void {
     if (info.reason !== 'closed-by-client') {
       this.logger?.warn('acp: agent connection ended', { reason: info.reason, ...(info.detail ? { detail: info.detail } : {}) });
@@ -3530,7 +3544,7 @@ export class AcpSession {
     if (turn) {
       this.finishTurn(turn.token, info.reason === 'closed-by-client'
         ? { stopReason: 'cancelled' }
-        : { error: 'The agent process ended unexpectedly.', reason: 'acp-agent-exited' });
+        : this.connectionClosedOutcome(info));
     } else {
       // Work between turns ends with the connection: keep what the agent already wrote,
       // and mark calls it left running as interrupted.

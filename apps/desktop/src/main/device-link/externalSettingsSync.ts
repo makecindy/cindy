@@ -7,6 +7,7 @@ import {
 export interface AppliedExternalSettingsSnapshot {
   remoteControlEnabled: boolean;
   remoteDesktopEnabled: boolean;
+  remoteTerminalEnabled: boolean;
   revokedControllers: string[];
   remoteControlRevocationVersion: number;
   controllerRevocationFloor: number;
@@ -32,6 +33,7 @@ export interface ExternalSettingsPollerDeps<TClient extends ExternalSettingsPoll
     DeviceLinkSettings,
     | 'remoteControlEnabled'
     | 'remoteDesktopEnabled'
+    | 'remoteTerminalEnabled'
     | 'revokedControllers'
     | 'remoteControlRevocationVersion'
     | 'controllerRevocationFloor'
@@ -62,6 +64,7 @@ export interface ExternalSettingsPollerDeps<TClient extends ExternalSettingsPoll
   reconcileConsentAuth?: () => void;
   invalidatePluginSync?: (deviceId: string) => void;
   cancelPendingPowerActions?: (filter?: { controllerDeviceId?: string }) => void;
+  onRemoteTerminalEnabledChanged?: (remoteTerminalEnabled: boolean) => void;
   broadcastControlEnabledChanged?: (remoteControlEnabled: boolean) => void;
   onTaskActivityShareChanged?: () => void;
   formatDeviceRef?: (deviceId: string) => string;
@@ -74,6 +77,7 @@ function captureSnapshot(
   return {
     remoteControlEnabled: settings.remoteControlEnabled,
     remoteDesktopEnabled: settings.remoteDesktopEnabled,
+    remoteTerminalEnabled: settings.remoteTerminalEnabled === true,
     revokedControllers: [...settings.revokedControllers],
     remoteControlRevocationVersion: settings.remoteControlRevocationVersion ?? 0,
     controllerRevocationFloor: settings.controllerRevocationFloor ?? 0,
@@ -113,6 +117,12 @@ export function createExternalSettingsPoller<TClient extends ExternalSettingsPol
     }
   }
 
+  function setRemoteTerminalEnabledBaseline(enabled: boolean): void {
+    if (appliedSnapshot) {
+      appliedSnapshot = { ...appliedSnapshot, remoteTerminalEnabled: enabled };
+    }
+  }
+
   function poll(
     prefetchedSettings?: ReturnType<ExternalSettingsPollerDeps<never>['readDeviceLinkSettings']>,
   ): void {
@@ -127,6 +137,13 @@ export function createExternalSettingsPoller<TClient extends ExternalSettingsPol
     // running inside a previous permission generation.
     deps.syncRemoteControlAccessGeneration();
     if (!prev) return;
+
+    if (prev.remoteTerminalEnabled !== current.remoteTerminalEnabled) {
+      deps.onRemoteTerminalEnabledChanged?.(current.remoteTerminalEnabled);
+      deps.log?.info(
+        `remote terminal ${current.remoteTerminalEnabled ? 'enabled' : 'disabled'} (external settings change)`,
+      );
+    }
 
     if (prev.remoteControlEnabled !== current.remoteControlEnabled) {
       deps.broadcastControlEnabledChanged?.(current.remoteControlEnabled);
@@ -279,6 +296,7 @@ export function createExternalSettingsPoller<TClient extends ExternalSettingsPol
     reset,
     refreshBaseline,
     setRemoteDesktopEnabledBaseline,
+    setRemoteTerminalEnabledBaseline,
     poll,
   };
 }
