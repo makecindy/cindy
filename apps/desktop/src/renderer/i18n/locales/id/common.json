@@ -1775,14 +1775,11 @@
     },
     "usage": {
       "recordedSpend": "Pengeluaran tercatat {{amount}}",
-      "subscriptionEstimate": "Perkiraan langganan {{amount}}",
-      "estimateNote": "Nilai langganan = biaya pemakaian di langganan bila dihitung dengan harga referensi API, bukan tagihan.",
       "deviceSelf": "{{name}} ini (langsung)",
       "deviceSynced": "{{name}} (disinkronkan {{date}})",
       "deviceNotSynced": "{{name}} (belum disinkronkan)",
       "deviceJoiner": " + ",
-      "allDevices": "Semua perangkat = {{list}}.",
-      "spendLine": "Pengeluaran {{spent}} · nilai langganan {{value}}"
+      "allDevices": "Semua perangkat = {{list}}."
     },
     "manage": {
       "balance": "Saldo · tidak terisi penuh otomatis",

@@ -1751,14 +1751,11 @@
     },
     "usage": {
       "recordedSpend": "記録済みの支出 {{amount}}",
-      "subscriptionEstimate": "サブスクリプション推定額 {{amount}}",
-      "estimateNote": "サブスク換算 = サブスクで使った分を API の参考価格で換算した額で、請求額ではありません。",
       "deviceSelf": "この {{name}}（リアルタイム）",
       "deviceSynced": "{{name}}（{{date}} まで同期）",
       "deviceNotSynced": "{{name}}（未同期）",
       "deviceJoiner": " + ",
-      "allDevices": "すべてのデバイス = {{list}}。",
-      "spendLine": "支出 {{spent}} · サブスク換算 {{value}}"
+      "allDevices": "すべてのデバイス = {{list}}。"
     },
     "manage": {
       "balance": "残高 · 自動では回復しない",

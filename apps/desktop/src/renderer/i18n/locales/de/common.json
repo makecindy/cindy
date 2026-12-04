@@ -1775,14 +1775,11 @@
     },
     "usage": {
       "recordedSpend": "Erfasste Ausgaben {{amount}}",
-      "subscriptionEstimate": "Geschätzter Abo-Wert {{amount}}",
-      "estimateNote": "Abonnementwert = was die Nutzung zu API-Referenzpreisen kosten würde. Das ist keine Rechnung.",
       "deviceSelf": "dieses Gerät ({{name}}, live)",
       "deviceSynced": "{{name}} (synchronisiert {{date}})",
       "deviceNotSynced": "{{name}} (noch nicht synchronisiert)",
       "deviceJoiner": " + ",
-      "allDevices": "Alle Geräte = {{list}}.",
-      "spendLine": "{{spent}} ausgegeben · {{value}} Abo-Wert"
+      "allDevices": "Alle Geräte = {{list}}."
     },
     "manage": {
       "balance": "Guthaben · füllt sich nicht von selbst auf",

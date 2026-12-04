@@ -1807,14 +1807,11 @@
     },
     "usage": {
       "recordedSpend": "Dépenses enregistrées {{amount}}",
-      "subscriptionEstimate": "Valeur estimée de l’abonnement {{amount}}",
-      "estimateNote": "Valeur de l'abonnement = ce que coûterait la consommation aux tarifs API de référence. Ce n'est pas une facture.",
       "deviceSelf": "ce {{name}} (en direct)",
       "deviceSynced": "{{name}} (synchronisé le {{date}})",
       "deviceNotSynced": "{{name}} (pas encore synchronisé)",
       "deviceJoiner": " + ",
-      "allDevices": "Tous les appareils = {{list}}.",
-      "spendLine": "{{spent}} dépensés · valeur de l'abonnement {{value}}"
+      "allDevices": "Tous les appareils = {{list}}."
     },
     "manage": {
       "balance": "Solde · ne se recharge pas tout seul",
