@@ -1644,6 +1644,103 @@ describe('resumableFileTransferCore + dispatch security boundaries', () => {
         );
         expect(leftoverMetaTmp).toEqual([]);
       }
+
+      // 6. Ordinary upload chunk revoked right after temp meta write, before final fs.rename:
+      //    `.meta.json` stays untouched, `.part` is truncated back to pre-chunk length (0),
+      //    and restoring auth + `resume` returns offset 0 (not the rejected 19 bytes).
+      //    Then a legitimately committed chunk with a dropped ACK still replays idempotently.
+      {
+        authorized = true;
+        const chunkBytes = Buffer.from('19-byte-chunk-data!', 'utf8');
+        expect(chunkBytes.length).toBe(19);
+        const chunkSha = sha256(chunkBytes);
+        const init = (await host.handle(
+          'peer-1',
+          {
+            action: 'init',
+            direction: 'upload',
+            fileName: 'chunk-rollback.txt',
+            size: chunkBytes.length,
+            sha256: chunkSha,
+            target: { kind: 'workdir', workdir },
+            conflictPolicy: 'rename',
+          },
+          assertAuthorized,
+        )) as { transferId: string };
+        const txId = init.transferId;
+        const metaPath = path.join(stagingRoot, `${txId}.meta.json`);
+        const partPath = path.join(stagingRoot, `${txId}.part`);
+        const metaBefore = await fs.readFile(metaPath, 'utf8');
+        expect((await fs.stat(partPath)).size).toBe(0);
+
+        let chunkMetaTmpHits = 0;
+        const realWriteFile = fs.writeFile.bind(fs);
+        const writeFileSpy = vi.spyOn(fs, 'writeFile').mockImplementation(async (...args) => {
+          const res = await realWriteFile(...args);
+          const target = String(args[0]);
+          if (target.startsWith(`${metaPath}.`) && target.endsWith('.tmp')) {
+            chunkMetaTmpHits += 1;
+            authorized = false;
+          }
+          return res;
+        });
+        try {
+          await expect(
+            host.handle(
+              'peer-1',
+              {
+                action: 'chunk',
+                transferId: txId,
+                offset: 0,
+                data: chunkBytes.toString('base64'),
+                chunkSha256: chunkSha,
+              },
+              assertAuthorized,
+            ),
+          ).rejects.toThrow(/FILE_TRANSFER_DENIED/);
+        } finally {
+          writeFileSpy.mockRestore();
+        }
+        expect(chunkMetaTmpHits).toBe(1);
+        expect(await fs.readFile(metaPath, 'utf8')).toBe(metaBefore);
+        expect((await fs.stat(partPath)).size).toBe(0);
+        expect((await fs.readdir(stagingRoot)).filter((n) => n.endsWith('.tmp'))).toEqual([]);
+
+        // Restore authorization: resume must report offset 0 (rejected bytes were rolled back).
+        authorized = true;
+        const resumed = (await host.handle(
+          'peer-1',
+          { action: 'resume', transferId: txId },
+          assertAuthorized,
+        )) as { receivedBytes: number };
+        expect(resumed.receivedBytes).toBe(0);
+
+        // Legitimate commit succeeds, and replaying the same chunk (dropped ACK) remains idempotent.
+        const committed = (await host.handle(
+          'peer-1',
+          {
+            action: 'chunk',
+            transferId: txId,
+            offset: 0,
+            data: chunkBytes.toString('base64'),
+            chunkSha256: chunkSha,
+          },
+          assertAuthorized,
+        )) as { receivedBytes: number };
+        expect(committed.receivedBytes).toBe(19);
+        const replayed = (await host.handle(
+          'peer-1',
+          {
+            action: 'chunk',
+            transferId: txId,
+            offset: 0,
+            data: chunkBytes.toString('base64'),
+            chunkSha256: chunkSha,
+          },
+          assertAuthorized,
+        )) as { receivedBytes: number };
+        expect(replayed.receivedBytes).toBe(19);
+      }
     } finally {
       await host.dispose();
       await fs.rm(root, { recursive: true, force: true });
@@ -1809,6 +1906,104 @@ describe('resumableFileTransferCore + dispatch security boundaries', () => {
         } finally {
           linkSpy.mockRestore();
           openSpy.mockRestore();
+        }
+      }
+
+      // 3. Hung remote `finalize` AFTER local overwrite publish has already replaced the target file:
+      //    cancel() must return false, state must never jump to `cancelled`, and the saved file stays intact.
+      {
+        const existingTarget = path.join(localReceive, 'report.bin');
+        await fs.writeFile(existingTarget, 'OLD-BEFORE-OVERWRITE', 'utf8');
+
+        let enteredFinalize!: () => void;
+        const finalizeReached = new Promise<void>((r) => {
+          enteredFinalize = r;
+        });
+        let releaseFinalize!: () => void;
+        const finalizeGate = new Promise<void>((r) => {
+          releaseFinalize = r;
+        });
+        let finalizeHits = 0;
+
+        const gatedManager = createResumableFileTransferManager({
+          captureOwner: () => ({
+            ownerKey: 'owner-verify-cancel',
+            stagingRoot: localStaging,
+            receiveRoot: localReceive,
+            current: () => true,
+          }),
+          invokePeer: async (_peer, req) => {
+            if (req.action === 'finalize') {
+              finalizeHits += 1;
+              enteredFinalize();
+              await finalizeGate;
+            }
+            return remoteHost.handle('desktop-peer', req);
+          },
+        });
+        const observedStates: string[] = [];
+        const unsubscribe = gatedManager.subscribe((records) => {
+          if (records[0]) observedStates.push(records[0].state);
+        });
+        try {
+          const dlPromise = gatedManager.receiveFile({
+            peerDeviceId: 'peer-1',
+            source: { kind: 'workdir', workdir: remoteWorkdir, relPath: 'report.bin' },
+            localDestDir: localReceive,
+            conflictPolicy: 'overwrite',
+          });
+          await finalizeReached;
+          expect(finalizeHits).toBe(1);
+          // Local file has already been atomically overwritten on disk.
+          expect(await fs.readFile(existingTarget)).toEqual(fileBytes);
+          const active = gatedManager.list()[0];
+          expect(active).toBeTruthy();
+          expect(gatedManager.cancel(active!.id)).toBe(false);
+          expect(observedStates).not.toContain('cancelled');
+
+          releaseFinalize();
+          const done = await dlPromise;
+          expect(done.state).toBe('completed');
+          expect(observedStates).not.toContain('cancelled');
+          expect(await fs.readFile(existingTarget)).toEqual(fileBytes);
+        } finally {
+          unsubscribe();
+        }
+      }
+
+      // 4. Publish failure rolls back commitLocked so the failed transfer can still be cancelled/cleared
+      //    and the original target remains untouched.
+      {
+        const existingTarget = path.join(localReceive, 'report.bin');
+        await fs.writeFile(existingTarget, 'ORIGINAL-ON-RENAME-FAIL', 'utf8');
+
+        let renameFailHits = 0;
+        const realRename = fs.rename.bind(fs);
+        const renameSpy = vi.spyOn(fs, 'rename').mockImplementation(async (src, dst) => {
+          if (String(dst) === existingTarget) {
+            renameFailHits += 1;
+            const err = new Error('EACCES') as NodeJS.ErrnoException;
+            err.code = 'EACCES';
+            throw err;
+          }
+          return realRename(src, dst);
+        });
+        try {
+          const dlPromise = manager.receiveFile({
+            peerDeviceId: 'peer-1',
+            source: { kind: 'workdir', workdir: remoteWorkdir, relPath: 'report.bin' },
+            localDestDir: localReceive,
+            conflictPolicy: 'overwrite',
+          });
+          await expect(dlPromise).rejects.toThrow(/EACCES/);
+          expect(renameFailHits).toBe(1);
+          const failed = manager.list().find((r) => r.state === 'failed');
+          expect(failed).toBeTruthy();
+          expect(manager.cancel(failed!.id)).toBe(true);
+          expect(manager.list().find((r) => r.id === failed!.id)?.state).toBe('cancelled');
+          expect(await fs.readFile(existingTarget, 'utf8')).toBe('ORIGINAL-ON-RENAME-FAIL');
+        } finally {
+          renameSpy.mockRestore();
         }
       }
     } finally {

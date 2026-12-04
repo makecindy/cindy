@@ -347,6 +347,13 @@ export interface AtomicCommitFsOverrides {
  * `expectedSize` and `expectedSha256`, and only then published atomically without ever
  * exposing a truncated final file or leaving stale destination files on failure.
  */
+export interface AtomicCommitPublishGate {
+  /** Called synchronously immediately before an irreversible `link`/`rename` publish. */
+  enterPublish(): void;
+  /** Called synchronously if that publish attempt fails so cancellation reopens for fallback/failure. */
+  rollbackPublish(): void;
+}
+
 export async function atomicCommitStagedFile(
   partPath: string,
   destDir: string,
@@ -356,6 +363,7 @@ export async function atomicCommitStagedFile(
   expectedSize: number,
   fsOverrides?: AtomicCommitFsOverrides,
   assertAuthorized?: () => void,
+  publishGate?: AtomicCommitPublishGate,
 ): Promise<{ savedPath: string; finalName: string }> {
   const safeName = sanitizeTransferFileName(fileName);
   if (!safeName) throw new Error('FILE_TRANSFER_PATH_ESCAPE');
@@ -433,10 +441,12 @@ export async function atomicCommitStagedFile(
     // Fast path: atomic hardlink on same filesystem (fails with EEXIST if racing).
     if (!stagedDestTempPath) {
       assertAuthorized?.();
+      publishGate?.enterPublish();
       try {
         await linkFile(partPath, candidatePath);
         return 'placed';
       } catch (error) {
+        publishGate?.rollbackPublish();
         const code = (error as NodeJS.ErrnoException)?.code;
         if (code === 'EEXIST') return 'exists';
         if (code !== 'EXDEV' && code !== 'EPERM' && code !== 'ENOTSUP' && code !== 'ENOSYS') {
@@ -450,10 +460,12 @@ export async function atomicCommitStagedFile(
     // Never fall back to overwriting `rename` under `'rename'` or `'reject'` policies.
     const verifiedTemp = await ensureStagedDestTemp();
     assertAuthorized?.();
+    publishGate?.enterPublish();
     try {
       await linkFile(verifiedTemp, candidatePath);
       return 'placed';
     } catch (error) {
+      publishGate?.rollbackPublish();
       const code = (error as NodeJS.ErrnoException)?.code;
       if (code === 'EEXIST') return 'exists';
       if (code === 'EPERM' || code === 'ENOTSUP' || code === 'ENOSYS') {
@@ -489,7 +501,13 @@ export async function atomicCommitStagedFile(
         const beforeRename = await fs.lstat(candidatePath).catch(() => null);
         if (beforeRename?.isSymbolicLink()) throw new Error('FILE_TRANSFER_SYMLINK_REJECTED');
         assertAuthorized?.();
-        await fs.rename(publishSource, candidatePath);
+        publishGate?.enterPublish();
+        try {
+          await fs.rename(publishSource, candidatePath);
+        } catch (error) {
+          publishGate?.rollbackPublish();
+          throw error;
+        }
         if (publishSource === stagedDestTempPath) stagedDestTempPath = null;
         return { savedPath: candidatePath, finalName: safeName };
       } catch (error) {
@@ -1129,6 +1147,7 @@ export function createResumableFileTransferHost(deps: ResumableFileTransferHostD
         }
 
         const handle = await fs.open(partPath, constants.O_RDWR | O_NOFOLLOW);
+        let rollbackSize: number | null = null;
         try {
           const stat = await handle.stat({ bigint: true });
           const currentSize = Number(stat.size);
@@ -1166,8 +1185,10 @@ export function createResumableFileTransferHost(deps: ResumableFileTransferHostD
             throw new Error('FILE_TRANSFER_OFFSET_MISMATCH');
           }
           check();
+          rollbackSize = currentSize;
           let written = 0;
           while (written < bytes.length) {
+            check();
             const res = await handle.write(
               bytes,
               written,
@@ -1180,16 +1201,22 @@ export function createResumableFileTransferHost(deps: ResumableFileTransferHostD
           meta.state = 'active';
           meta.updatedAt = now();
           meta.expiresAt = now() + ttlMs;
+          check();
+          await writeMetaAtomic(root, meta, check);
+          rollbackSize = null;
+          return {
+            transferId,
+            receivedBytes: meta.receivedBytes,
+            state: 'active',
+          } satisfies ResumableChunkWriteResult;
+        } catch (error) {
+          if (rollbackSize !== null) {
+            await handle.truncate(rollbackSize).catch(() => {});
+          }
+          throw error;
         } finally {
           await handle.close().catch(() => {});
         }
-        check();
-        await writeMetaAtomic(root, meta, check);
-        return {
-          transferId,
-          receivedBytes: meta.receivedBytes,
-          state: 'active',
-        } satisfies ResumableChunkWriteResult;
       }
 
       if (request.action === 'finalize') {
@@ -1382,6 +1409,7 @@ interface InternalManagedTransfer {
   control: ReturnType<typeof createResumableTransferControl>;
   promise: Promise<ManagedTransferRecord>;
   localPartPath?: string;
+  commitLocked?: boolean;
   resumeFn?: () => Promise<ManagedTransferRecord>;
   cleanupFn?: () => Promise<void>;
 }
@@ -1807,9 +1835,18 @@ export function createResumableFileTransferManager(deps: ResumableFileTransferMa
               meta.size,
               undefined,
               assertDownloadCommitAllowed,
+              {
+                enterPublish: () => {
+                  item.commitLocked = true;
+                },
+                rollbackPublish: () => {
+                  item.commitLocked = false;
+                },
+              },
             );
             await fs.rm(localPartPath, { force: true }).catch(() => {});
             item.record.fileName = finalName;
+            item.record.savedPath = savedPath;
             return { savedPath };
           },
           discardLocalPartial: async () => {
@@ -1902,6 +1939,7 @@ export function createResumableFileTransferManager(deps: ResumableFileTransferMa
     const item = transfers.get(id);
     if (!item) return false;
     if (
+      item.commitLocked ||
       item.record.state === 'completed' ||
       item.record.state === 'cancelled'
     ) {
