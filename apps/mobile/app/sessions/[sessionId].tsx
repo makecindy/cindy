@@ -367,6 +367,7 @@ import { getModel, type ProviderView } from '@cindy/model-providers/registry';
 import { shouldBlockLegacyRemoteModelWindowSwitch } from '@cindy/maker-shared/agent-capabilities';
 import { clearSessionMirror, makeSessionMirrorAccessors } from '@/session/sessionModelMirror';
 import { composerModelLabel, effortLabelFromRuntime, rowFastEditable } from '@/session/modelPickerRows';
+import { isModelCatalogPending, useModelDisplayName } from '@/session/modelDisplayNameCache';
 import {
   buildMobileModelSections,
   isSelectedSourceDisconnected,
@@ -3280,7 +3281,20 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const composerCatalogModel = composerDisplaySession && composerPillSourceProvider
     ? getModel(composerPillSourceProvider, composerDisplaySession.model, composerDisplayAgentKind)
     : undefined;
-  const catalogModelName = composerCatalogModel?.name;
+  // 目录还没返回时借用上次查到的可读名(按账号 + 执行电脑 + 来源隔离),不露模型 ID 尾段。
+  const catalogModelName = useModelDisplayName(
+    composerDisplaySession?.model && (!pluginEngineTask || !!agentSwitchIntent)
+      ? {
+          deviceId: nextAgentDeviceId ?? deviceId ?? null,
+          providerId: composerDisplaySession.providerId ?? null,
+          agentKind: composerDisplayAgentKind,
+          modelId: composerDisplaySession.model,
+        }
+      : null,
+    composerCatalogModel?.name,
+    isModelCatalogPending(composerAgentCatalog),
+    composerPillSourceProvider?.id,
+  );
   const composerRuntimeSummary = useMemo(
     () => composerDisplaySession && composerDisplayRuntimeOptions
       ? buildComposerRuntimeSummary(composerDisplaySession, composerDisplayRuntimeOptions, catalogModelName)
