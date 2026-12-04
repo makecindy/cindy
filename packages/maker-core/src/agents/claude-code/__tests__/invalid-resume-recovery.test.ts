@@ -880,6 +880,39 @@ describe('Claude invalid-resume recovery', () => {
     await h.collected;
   });
 
+  it('keeps a same-UUID retry running after a replayed input is interrupted', async () => {
+    const harness = await startHarness({
+      resumeSessionId: 'sdk-old', transcriptExists: true, onInvalidResumeSession: async () => true,
+    });
+    const send = (messageUuid: string) => harness.handle.send({ type: 'user', content: 'hello' }, { messageUuid });
+    try {
+      await send('shared');
+      harness.streams[0].fail(new Error('No conversation found with session ID: sdk-old'));
+      await vi.waitFor(() => expect(harness.consumedInputs[1]).toEqual([expect.objectContaining({ uuid: 'shared' })]));
+      await harness.handle.abort();
+      await send('shared');
+
+      const stream = harness.streams[1];
+      const result = { type: 'result', user_message_uuid: 'shared', usage: { input_tokens: 1, output_tokens: 1 }, total_cost_usd: 0 };
+      stream.emit({ ...result, subtype: 'error_during_execution', is_error: true, stop_reason: null });
+      stream.emit({ type: 'system', subtype: 'task_progress', task_id: 'progress', task_type: 'local_bash', description: 'running' });
+      await vi.waitFor(() => expect(harness.events.some(event => event.type === 'agent_task_update')).toBe(true));
+      expect(harness.handle.isTurnRunning?.()).toBe(true);
+      expect(harness.events.filter(event => event.type === 'error' || event.type === 'done')).toHaveLength(0);
+
+      stream.emit({ ...result, subtype: 'success', is_error: false, result: 'retried' });
+      await waitForDone(harness.events);
+      expect(harness.events.filter(event => event.type === 'error' || event.type === 'done').map(event => event.type)).toEqual(['done']);
+      expect(harness.handle.isTurnRunning?.()).toBe(false);
+      await send('next');
+      expect(harness.queryOptions).toHaveLength(2);
+    } finally {
+      await harness.handle.close();
+      for (const stream of harness.streams) stream.end();
+      await harness.collected;
+    }
+  });
+
   it('recovers a fresh session whose own assigned id the CLI reports as not found', async () => {
     // 把 Codex 会话切成全新 Claude 会话(无 resume):SDK 回填 sdk_session_id 并落库后,
     // 首个 turn 在转录落盘前就崩,CLI 把这个刚落库的 fresh id 报成 "No conversation found"。

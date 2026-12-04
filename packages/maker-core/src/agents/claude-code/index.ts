@@ -6926,6 +6926,8 @@ export class ClaudeCodeAgent extends BaseAgent {
         await replayRuntimeDrift(runtimeSnapshot, 'invalid resume rebuild');
         releaseGate();
         if (replayInput) {
+          rawInputMessageUuid = replayInput.uuid;
+          turnState.inputMessageUuid = replayInput.uuid;
           if (!inputQueue.push(replayInput)) throw new Error('fresh retry input queue rejected replay');
           armUpstreamResponseIdle();
         }
