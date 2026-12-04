@@ -1469,7 +1469,7 @@ function scanMarkdownBlocks(text: string, definitions?: MarkdownBlocks["opaque"]
   const prefixes: MarkdownBlocks["prefixes"] = new Map();
   const code: MarkdownBlocks["code"] = [];
   const opaque: MarkdownBlocks["opaque"] = definitions?.slice() ?? [];
-  const referenceLines: Array<{ start: number; end: number; content: string; eligible: boolean; breakBefore: boolean }> = [];
+  const referenceLines: Array<{ start: number; end: number; content: string; bodyOffset: number; eligible: boolean; breakBefore: boolean }> = [];
   let definitionIndex = 0;
   const emptyItems: MarkdownBlocks["emptyItems"] = [];
   let fence: { start: number; marker: string; length: number; quoteDepth: number; listDepth: number } | undefined;
@@ -1532,7 +1532,7 @@ function scanMarkdownBlocks(text: string, definitions?: MarkdownBlocks["opaque"]
   for (const line of text.matchAll(/[^\n]*(?:\n|$)/g)) {
     if (!line[0]) continue;
     const referenceLine = { start: line.index, end: line.index + line[0].length,
-      content: line[0].replace(/\r\n?$/, "\n"), eligible: false, breakBefore: false };
+      content: line[0].replace(/\r\n?$/, "\n"), bodyOffset: 0, eligible: false, breakBefore: false };
     if (!definitions) referenceLines.push(referenceLine);
     while (definitions?.[definitionIndex] && definitions[definitionIndex].end <= line.index) definitionIndex += 1;
     const definition = definitions?.[definitionIndex];
@@ -1695,7 +1695,11 @@ function scanMarkdownBlocks(text: string, definitions?: MarkdownBlocks["opaque"]
         while (column < containerIndent && offset < line[0].length) {
           column += line[0][offset++] === "\t" ? 4 - column % 4 : 1;
         }
-        referenceLine.content = line[0].slice(offset).replace(/\r\n?$/, "\n");
+        // Retain newly entered container markers in the enclosing view: a
+        // nested quote/list cannot supply the parent's optional title. Its
+        // own definition may still start at the actual content offset.
+        referenceLine.bodyOffset = startsList || physical.depth > (previous?.quoteDepth ?? 0) ? offset : 0;
+        referenceLine.content = line[0].slice(offset - referenceLine.bodyOffset).replace(/\r\n?$/, "\n");
         referenceLine.eligible = !lazyQuote && (line.index === 0 || boundaries.has(line.index - 1));
       }
     }
@@ -1768,7 +1772,7 @@ function scanMarkdownBlocks(text: string, definitions?: MarkdownBlocks["opaque"]
     let matchedEnd = 0;
     for (const line of view) {
       if (line.start < matchedEnd || (!line.eligible && line.sourceStart !== previousDefinitionEnd)) continue;
-      definition.lastIndex = line.start;
+      definition.lastIndex = line.start + line.bodyOffset;
       if (!definition.exec(source)) continue;
       matchedEnd = definition.lastIndex;
       const final = view[markdownSpanIndex(view, matchedEnd) - 1];
