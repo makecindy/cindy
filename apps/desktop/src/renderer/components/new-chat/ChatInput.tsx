@@ -83,6 +83,11 @@ import {
   SlashCommandDecoration,
 } from './SlashCommandDecoration';
 import { detectTrigger, type TriggerState } from './composerTrigger';
+import {
+  getDirectoryDrilldownReplacement,
+  mentionNeedsTrailingSeparator,
+  resolveAtResourceCompletionRange,
+} from './composerAtCompletionRange';
 
 import { cn } from '@/lib/utils';
 import { markComposerTypingActivity } from '@/lib/composerTypingActivity';
@@ -5570,43 +5575,13 @@ export function ChatInput({
       return to !== null && to >= from ? { from, to } : null;
     }
 
-    const { query } = effectiveAt;
-    const { empty, $from: cursor } = editor.state.selection;
-    const to = from + 1 + query.length;
-    if (!empty || cursor.pos !== to) return null;
-    if (!query) return { from, to };
-
-    // Use the same exact-suffix and inline-boundary rule as slash selection;
-    // fuzzy results do not own any draft text. Resource names may also end
-    // before punctuation, which must remain outside the replacement range.
-    const sortedNames = [...names].sort((a, b) => b.length - a.length);
-    let runEnd = resolveSlashCommandRunEnd(editor.state.doc, from, query, sortedNames);
-    if (runEnd === to) {
-      const $cursor = editor.state.doc.resolve(to);
-      const parent = $cursor.parent;
-      for (const rawName of sortedNames) {
-        const name = rawName.trim();
-        if (!name.toLowerCase().startsWith(query.toLowerCase())) continue;
-        const suffix = name.slice(query.length);
-        if (!suffix) continue;
-        const suffixEnd = $cursor.parentOffset + suffix.length;
-        if (suffixEnd > parent.content.size) continue;
-        const actualSuffix = parent.textBetween($cursor.parentOffset, suffixEnd, '\n', '\0');
-        if (actualSuffix.toLowerCase() !== suffix.toLowerCase()) continue;
-        const next = parent.childAfter(suffixEnd);
-        const nextCharacter = next.node?.isText && next.offset !== undefined
-          ? (next.node.text ?? '')[suffixEnd - next.offset]
-          : undefined;
-        if (nextCharacter && /\p{P}/u.test(nextCharacter)) {
-          runEnd = to + suffix.length;
-          break;
-        }
-      }
-    }
-    return {
+    return resolveAtResourceCompletionRange(
+      editor.state.doc,
+      editor.state.selection,
       from,
-      to: runEnd,
-    };
+      effectiveAt.query,
+      names,
+    );
   }, [editor, effectiveAt]);
 
   const insertAtResource = useCallback(
@@ -5662,14 +5637,11 @@ export function ChatInput({
           .chain()
           .focus()
           .command(({ tr }) => {
-            const next = tr.doc.resolve(to).nodeAfter;
-            const nextText = next?.isText ? next.text ?? '' : '';
-            const hasTypedPathSeparator = /^[\\/]/.test(nextText);
-            const replaceTo = hasTypedPathSeparator ? to + 1 : to;
-            const separate = !hasTypedPathSeparator && next?.isText && !/^[\s\p{P}]/u.test(nextText);
-            const prefix = `@${directoryQuery}`;
-            tr.replaceWith(from, replaceTo, editor.schema.text(separate ? prefix + ' ' : prefix));
-            if (separate) tr.setSelection(TextSelection.create(tr.doc, from + prefix.length));
+            const replacement = getDirectoryDrilldownReplacement(tr.doc, to, directoryQuery);
+            tr.replaceWith(from, replacement.to, editor.schema.text(replacement.text));
+            if (replacement.selectionOffset !== null) {
+              tr.setSelection(TextSelection.create(tr.doc, from + replacement.selectionOffset));
+            }
             return true;
           })
           .run();
@@ -5708,13 +5680,11 @@ export function ChatInput({
           // separator so the next typed word does not join the resource. A
           // directory drill-down may already have left that separator in the
           // preserved draft immediately after the caret.
-          const next = tr.doc.resolve(to).nodeAfter;
-          const punctuationFollows = next?.isText && /^\p{P}/u.test(next.text ?? '');
-          const separatorFollows = next?.isText && /^\s/u.test(next.text ?? '');
+          const appendSeparator = mentionNeedsTrailingSeparator(tr.doc, to);
           tr.replaceWith(
             from,
             to,
-            punctuationFollows || separatorFollows ? [node] : [node, editor.schema.text(' ')],
+            appendSeparator ? [node, editor.schema.text(' ')] : [node],
           );
           return true;
         })

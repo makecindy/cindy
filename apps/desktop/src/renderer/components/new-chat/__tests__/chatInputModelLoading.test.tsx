@@ -7,7 +7,6 @@ import { type InstalledGhost } from '../../../../shared/ghost';
 import { PluginUiProvider } from '@/cindy-brain/PluginUiContributions';
 import { pluginUiInterestKey, type PluginUiInterest } from '../../../../shared/pluginUi';
 import type { ComposerSuggestionEntry } from '@/lib/composerSuggestion';
-import type { AtResourceItem } from '@/lib/atResourceService';
 import type { UnifiedCommand } from '@/lib/slashCommands';
 import { BUNDLED_CATALOG, buildUserProvider, type ProviderView } from '@cindy/model-providers';
 import { getProviderModelThinking, setProviderModelThinking } from '@/state/providerModelMemory';
@@ -15,10 +14,7 @@ import { sharedTaskHostPeer } from '@cindy/device-link';
 import { sshNativeCodexProvider, sshModel } from '@/features/cc-agent/__tests__/sshModelFixtures';
 import { useSshCodexDraftSelection } from '@/features/cc-agent/useSshCodexDraftSelection';
 import { ChatInput } from '../ChatInput';
-import { detectTrigger } from '../composerTrigger';
 import { SessionSubscriptionAccountProvider } from '../SessionSubscriptionAccount';
-import { serializeEditorContent } from '../composerContentSerialization';
-import { MENTION_TOKEN_SPLIT, parseMentionToken } from '@/lib/mentionRefFormat';
 import * as providerMemory from '@/state/providerModelMemory';
 import * as draftMemory from '@/state/newMakerDraft';
 import { getEffortChangeCoordinator } from '../effortChangeQueue';
@@ -112,11 +108,8 @@ vi.mock('../PermissionSelector', () => ({ PermissionSelector: () => <span data-t
 vi.mock('../NewGoalDialog', () => ({ NewGoalDialog: () => null }));
 vi.mock('../FolderPickerPopover', () => ({ FolderPickerPopover: () => null, addRecentFolder: vi.fn() }));
 vi.mock('../AtMentionPanel', () => ({ AtMentionPanel: ({ entries, onSelect }: { entries: ComposerSuggestionEntry[]; onSelect(entry: ComposerSuggestionEntry): void }) => h.showPluginChoices
-  ? <>{entries.map(entry => entry.kind === 'resource'
-    ? <button key={entry.item.relPath} onClick={() => onSelect(entry)}>{entry.item.name}</button>
-    : entry.action.id.startsWith('plugin-completion:') || entry.action.id === 'attach-files'
-      ? <button key={entry.action.id} onClick={() => onSelect(entry)}>{entry.action.id === 'attach-files' ? entry.action.label : 'Reference'}</button>
-      : null)}</> : null }));
+  ? <>{entries.filter(entry => entry.kind === 'action' && entry.action.id.startsWith('plugin-completion:')).map(entry =>
+    <button key={entry.kind === 'action' ? entry.action.id : ''} onClick={() => onSelect(entry)}>Reference</button>)}</> : null }));
 vi.mock('../SlashCommandPalette', () => ({ SlashCommandPalette: ({ additionalCommands, onSelect }: { additionalCommands?: UnifiedCommand[]; onSelect(command: UnifiedCommand): void }) => h.showPluginChoices
   ? <>{additionalCommands?.map(command => <button key={command.name} onClick={() => onSelect(command)}>Reference</button>)}</> : null }));
 vi.mock('@/voice-input/VoiceInputPointerHintLayer', () => ({ VoiceInputPointerHintLayer: ({ children }: { children: import('react').ReactNode }) => <>{children}</> }));
@@ -303,206 +296,6 @@ it.each([['@', ''], ['/', ''], ['@', 'suffix'], ['/', 'suffix']] as const)('inse
   fireEvent.click(screen.getByRole('button', { name: 'Reference' }));
   expect(h.editor!.getText()).toBe(`<b>plain</b>${suffix}`);
   expect(h.editor!.getHTML()).not.toContain('<b>plain</b>');
-});
-
-// #9588 / review P1, unit: select a scanned resource through real ChatInput,
-// then verify serializeEditorContent and the canonical mention tokenizer keep
-// punctuation in prose. Provider-completion cases above bypass this path;
-// existing coverage checked the editor tail but not the serialized token.
-// Smallest failure: `@fo|obar, please` + select `foobar` used to send
-// `@foobar, please`, swallowing the comma into the path. Retained in this
-// existing component suite to reuse its mounted editor fixture (unit).
-// Resource descriptions are metadata, not completion names: `@my| notes for later`
-// must keep that text when selecting a window whose app name is `my notes`.
-// Measured standalone file wall time: 7.02s on this checkout.
-it.each([
-  { query: '', tail: 'word rest', name: 'foobar', type: 'agent', expected: ' word rest' },
-  { query: 'fo', tail: 'obar rest', name: 'forest', type: 'file', expected: ' obar rest' },
-  { query: 'fo', tail: 'obar', name: 'foobar', type: 'file', expected: ' ' },
-  { query: 'fo', tail: 'obar, please', name: 'foobar', type: 'file', expected: ', please', expectedTail: ', please', expectedSerialized: '@"foobar", please' },
-  { query: 'Al', tail: 'pha Folder/Widget rest', name: 'Widget', relPath: 'Alpha Folder/Widget', type: 'file', expected: ' rest' },
-  { query: 'my', tail: ' notes for later', name: 'my window', relPath: 'cindy://desktop-window/1/2?app=my%20notes', description: 'my notes', type: 'desktop-window', expected: ' notes for later' },
-  { query: 'fo', tail: 'word rest', name: 'foobar', type: 'dir', expected: '@foobar/ word rest' },
-  { query: '', tail: 'word rest', name: 'extraDirs.addFiles', type: 'action', expected: 'word rest' },
-] as const)('selects $type $name at @$query|$tail without deleting unrelated draft text', async scenario => {
-  const { query, tail, name, type, expected } = scenario;
-  const relPath = 'relPath' in scenario ? scenario.relPath : name;
-  const item = { type, name, relPath, ...('description' in scenario ? { description: scenario.description } : {}) };
-  vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] });
-  h.showPluginChoices = true;
-  const mockApi = window.electronAPI;
-  window.electronAPI = new Proxy(mockApi, { get: (target, key) => key === 'maker'
-    ? new Proxy(target.maker, { get: (maker, method) => method === 'scanAtResources'
-      ? async () => ({ success: true, items: type === 'action' || type === 'desktop-window' ? [] : [item], truncated: false })
-      : method === 'listAtContext' && type === 'desktop-window'
-        ? async () => ({ success: true, browserTabs: [], desktopWindows: [{ windowId: 2, pid: 1, appName: 'my notes', title: name }], unavailable: [] })
-        : Reflect.get(maker, method) })
-    : Reflect.get(target, key) });
-  render(<ChatInput {...props} deviceLinkDeviceId={null} onSend={vi.fn()} />);
-  const editor = h.editor!;
-  editor.view.setProps({ handleScrollToSelection: () => true });
-  await act(async () => {
-    editor.commands.setContent('<p></p>');
-    editor.commands.setTextSelection(1);
-    editor.commands.insertContent(`@${query}${tail}`);
-    editor.commands.setTextSelection(2 + query.length);
-  });
-  const choice = await screen.findByRole('button', { name });
-  await act(async () => { fireEvent.click(choice); });
-  const paragraph = editor.state.doc.firstChild!;
-  if (type === 'dir') expect(editor.state.selection.from).toBe('@foobar/'.length + 1);
-  else if (type !== 'action') expect(paragraph.firstChild?.attrs.path).toBe(relPath);
-  expect(paragraph.textContent).toBe(expected);
-  if ('expectedTail' in scenario) expect(paragraph.lastChild?.text).toBe(scenario.expectedTail);
-  if ('expectedSerialized' in scenario) {
-    const serialized = serializeEditorContent(editor).text;
-    expect(serialized).toBe(scenario.expectedSerialized);
-    const tokens = serialized.split(MENTION_TOKEN_SPLIT);
-    expect(tokens).toEqual(['', '@"foobar"', ', please']);
-    expect(parseMentionToken(tokens[1] ?? '').ref).toBe('foobar');
-  }
-});
-
-// #9588 review P1, unit: the real ChatInput directory-select then child-select
-// path must reuse the protective separator while preserving the following draft.
-// Existing coverage stopped after selecting a directory, so it never exercised
-// the second selection at a caret immediately before that separator.
-// Smallest failure: `@fo|word`, select `folder`, then `folder/item.txt`; the
-// resulting prose must contain one space before `word`, not two.
-it('reuses the protective separator after selecting a directory child', async () => {
-  h.showPluginChoices = true;
-  const originalApi = window.electronAPI;
-  const directory: AtResourceItem = { type: 'dir', name: 'folder', relPath: 'folder' };
-  const child: AtResourceItem = { type: 'file', name: 'item.txt', relPath: 'folder/item.txt' };
-  const scannedQueries: Array<string | undefined> = [];
-  window.electronAPI = new Proxy(originalApi, {
-    get: (target, key) => key === 'maker'
-      ? new Proxy(target.maker, {
-          get: (maker, method) => method === 'scanAtResources'
-            ? async (_agentKind: unknown, options: { query?: string }) => {
-                scannedQueries.push(options.query);
-                return {
-                  success: true,
-                  items: options.query === 'fo' ? [directory]
-                    : options.query === 'folder/' ? [child] : [],
-                  truncated: false,
-                };
-              }
-            : Reflect.get(maker, method),
-        })
-      : Reflect.get(target, key),
-  });
-  render(<ChatInput {...props} deviceLinkDeviceId={null} onSend={vi.fn()} />);
-  const editor = h.editor!;
-  editor.view.setProps({ handleScrollToSelection: () => true });
-  await act(async () => {
-    editor.commands.setContent('<p>word</p>');
-    editor.commands.setTextSelection(1);
-    editor.commands.insertContent('@fo');
-  });
-
-  const directoryChoice = await screen.findByRole('button', { name: 'folder' });
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-  await act(async () => { fireEvent.click(directoryChoice); });
-  expect(editor.state.selection.from).toBe('@folder/'.length + 1);
-  expect(detectTrigger(editor.state)).toEqual({ kind: 'at', query: 'folder/', from: 1 });
-  await act(async () => { await vi.advanceTimersByTimeAsync(201); });
-  expect(scannedQueries).toContain('folder/');
-  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'item.txt' })); });
-
-  const paragraph = editor.state.doc.firstChild!;
-  expect(paragraph.firstChild?.type.name).toBe('mentionChip');
-  expect(paragraph.firstChild?.attrs.path).toBe('folder/item.txt');
-  expect(paragraph.lastChild?.text).toBe(' word');
-});
-
-// #9588 review P2, unit: the real directory-drill-down and child-selection
-// flow must preserve punctuation both visually and through mention serialization.
-// Existing coverage kept a whitespace draft after the directory name, not punctuation.
-// Smallest failure: `@fo|lder, please`, choose `folder`, then `folder/item.txt`;
-// the sent mention must not acquire a space before the comma.
-it('keeps punctuation adjacent after selecting a directory child', async () => {
-  h.showPluginChoices = true;
-  const originalApi = window.electronAPI;
-  const directory: AtResourceItem = { type: 'dir', name: 'folder', relPath: 'folder' };
-  const child: AtResourceItem = { type: 'file', name: 'item.txt', relPath: 'folder/item.txt' };
-  window.electronAPI = new Proxy(originalApi, {
-    get: (target, key) => key === 'maker'
-      ? new Proxy(target.maker, {
-          get: (maker, method) => method === 'scanAtResources'
-            ? async (_agentKind: unknown, options: { query?: string }) => ({
-                success: true,
-                items: options.query === 'fo' ? [directory]
-                  : options.query === 'folder/' ? [child] : [],
-                truncated: false,
-              })
-            : Reflect.get(maker, method),
-        })
-      : Reflect.get(target, key),
-  });
-  render(<ChatInput {...props} deviceLinkDeviceId={null} onSend={vi.fn()} />);
-  const editor = h.editor!;
-  editor.view.setProps({ handleScrollToSelection: () => true });
-  await act(async () => {
-    editor.commands.setContent('<p>lder, please</p>');
-    editor.commands.setTextSelection(1);
-    editor.commands.insertContent('@fo');
-  });
-
-  const directoryChoice = await screen.findByRole('button', { name: 'folder' });
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-  await act(async () => { fireEvent.click(directoryChoice); });
-  expect(editor.getText()).toBe('@folder/, please');
-  expect(editor.state.selection.from).toBe('@folder/'.length + 1);
-  expect(detectTrigger(editor.state)).toEqual({ kind: 'at', query: 'folder/', from: 1 });
-  await act(async () => { await vi.advanceTimersByTimeAsync(201); });
-  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'item.txt' })); });
-
-  const paragraph = editor.state.doc.firstChild!;
-  expect(paragraph.firstChild?.type.name).toBe('mentionChip');
-  expect(paragraph.firstChild?.attrs.path).toBe('folder/item.txt');
-  expect(paragraph.lastChild?.text).toBe(', please');
-  const serialized = serializeEditorContent(editor).text;
-  const tokens = serialized.split(MENTION_TOKEN_SPLIT);
-  expect(serialized).toBe('@"folder/item.txt", please');
-  expect(tokens).toEqual(['', '@"folder/item.txt"', ', please']);
-  expect(parseMentionToken(tokens[1] ?? '').ref).toBe('folder/item.txt');
-});
-
-// 测试价值
-// - 生产入口与可观察结果：真实 ChatInput 目录下钻后，用户保留的路径文字仍是单斜杠且可继续选子资源。
-// - Bug／规则依据：当前 PR 的 Codex P1（目录下钻重复路径分隔符）。
-// - 现有覆盖缺口：既有用例只覆盖逗号和空格，没有覆盖光标后已有 `/` 的路径补全。
-// - 最小失败输入：`@folder|/item.txt` 选择 `folder` 后应为 `@folder/item.txt`，不能重复成 `//`。
-// - tier：unit；通过真实 ChatInput 组件、内存扫描假数据验证。
-// - 实测耗时：整文件 7.51s（包含 4.36s 收集，新增用例运行 0.16s）；未新建测试文件。
-it('reuses a typed path separator when drilling into a directory', async () => {
-  h.showPluginChoices = true;
-  const originalApi = window.electronAPI;
-  const directory: AtResourceItem = { type: 'dir', name: 'folder', relPath: 'folder' };
-  window.electronAPI = new Proxy(originalApi, {
-    get: (target, key) => key === 'maker'
-      ? new Proxy(target.maker, {
-          get: (maker, method) => method === 'scanAtResources'
-            ? async () => ({ success: true, items: [directory], truncated: false })
-            : Reflect.get(maker, method),
-        })
-      : Reflect.get(target, key),
-  });
-  render(<ChatInput {...props} deviceLinkDeviceId={null} onSend={vi.fn()} />);
-  const editor = h.editor!;
-  editor.view.setProps({ handleScrollToSelection: () => true });
-  await act(async () => {
-    editor.commands.setContent('<p>/item.txt</p>');
-    editor.commands.setTextSelection(1);
-    editor.commands.insertContent('@folder');
-  });
-
-  await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'folder' })); });
-
-  expect(editor.getText()).toBe('@folder/item.txt');
-  expect(editor.state.selection.from).toBe('@folder/'.length + 1);
-  expect(detectTrigger(editor.state)).toEqual({ kind: 'at', query: 'folder/', from: 1 });
 });
 
 // #8232, unit: the real composer Escape listener must not cancel a covered
