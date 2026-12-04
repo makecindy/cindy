@@ -9,6 +9,7 @@
  * agent (DSH, Gemini, ...) or about plugins.
  */
 
+import { isIP } from 'node:net';
 import type { GenerationTrace } from '@cindy/maker-shared/usage-format';
 
 export const ACP_PROTOCOL_VERSION = 1;
@@ -60,35 +61,84 @@ export const ACP_PERMISSION_GATE_SCOPE = 'all-tool-calls';
 /**
  * Cindy extension (docs/dev-rules/protocol-compatibility/plugin-harnesses.md 引擎账号): an entry may
  * classify a JSON-RPC error of `session/new|load|resume|prompt` as
- * `error.data._meta.cindy = { kind, resetsAt?, model? }` so Cindy can cool the account and move the
- * task to another one. Unknown kinds are ordinary errors.
+ * `error.data._meta.cindy = { kind, resetsAt?, model?, proxy? }` so Cindy can distinguish account
+ * limits, sign-in failures, service overload and upstream/proxy connectivity failures. Unknown kinds
+ * are ordinary errors.
  */
-export type AcpCindyErrorKind = 'usage-limit' | 'auth-required' | 'overloaded';
+export type AcpCindyErrorKind = 'usage-limit' | 'auth-required' | 'overloaded' | 'network-error';
 export interface AcpCindyError {
   kind: AcpCindyErrorKind;
   /** Unix epoch milliseconds at which the usage limit resets. */
   resetsAt?: number;
   model?: string;
+  /** Sanitized outbound proxy endpoint (`host:port` or `scheme://host:port`, never userinfo). */
+  proxy?: string;
+}
+
+const ACP_PROXY_HOSTNAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i;
+const ACP_PROXY_PORT_RE = /^[1-9]\d{0,4}$/;
+const ACP_PROXY_PROTOCOLS = new Set(['http:', 'https:', 'socks5:', 'socks5h:', 'socks:']);
+
+function isValidAcpProxyHost(host: string): boolean {
+  if (!host || host.length > 255) return false;
+  if (host.startsWith('[') && host.endsWith(']')) {
+    return isIP(host.slice(1, -1)) === 6;
+  }
+  return isIP(host) === 4 || ACP_PROXY_HOSTNAME_RE.test(host);
+}
+
+function isValidAcpProxyPort(rawPort: string): boolean {
+  if (!ACP_PROXY_PORT_RE.test(rawPort)) return false;
+  const port = Number(rawPort);
+  return port >= 1 && port <= 65535;
+}
+
+function sanitizeAcpProxy(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  // eslint-disable-next-line no-control-regex
+  if (!trimmed || trimmed.length > 256 || /[\u0000-\u001f\u007f\s]/.test(trimmed)) return undefined;
+  const colonIdx = trimmed.lastIndexOf(':');
+  if (colonIdx > 0 && !trimmed.includes('://')) {
+    const host = trimmed.slice(0, colonIdx);
+    const port = trimmed.slice(colonIdx + 1);
+    if (isValidAcpProxyHost(host) && isValidAcpProxyPort(port)) return `${host}:${port}`;
+    return undefined;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (!ACP_PROXY_PROTOCOLS.has(parsed.protocol)) return undefined;
+    if (!isValidAcpProxyHost(parsed.hostname)) return undefined;
+    if (parsed.port !== '' && !isValidAcpProxyPort(parsed.port)) return undefined;
+    // Reject explicit port 0 (WHATWG URL clears default ports but keeps ":0" as port "0").
+    const hostAuthority = parsed.port ? `${parsed.hostname}:${parsed.port}` : parsed.hostname;
+    return `${parsed.protocol}//${hostAuthority}`;
+  } catch {
+    return undefined;
+  }
 }
 
 export function readAcpCindyError(data: unknown): AcpCindyError | null {
   const meta = asRecord(asRecord(asRecord(data)._meta).cindy);
   const kind = meta.kind;
-  if (kind !== 'usage-limit' && kind !== 'auth-required' && kind !== 'overloaded') return null;
+  if (kind !== 'usage-limit' && kind !== 'auth-required' && kind !== 'overloaded' && kind !== 'network-error') return null;
   const resetsAt = meta.resetsAt;
   const model = meta.model;
+  const proxy = kind === 'network-error' ? sanitizeAcpProxy(meta.proxy) : undefined;
   return {
     kind,
     ...(kind === 'usage-limit' && typeof resetsAt === 'number' && Number.isSafeInteger(resetsAt) && resetsAt > 0
       ? { resetsAt } : {}),
     ...(typeof model === 'string' && model.length > 0 && model.length <= 256 ? { model } : {}),
+    ...(proxy ? { proxy } : {}),
   };
 }
 
 /**
  * Turn-error fields Cindy's failure policy already understands (usage limit with its reset time,
  * overloaded service) for a classified agent error. A failed sign-in is carried by the turn's
- * `acp-auth-required` reason instead, so it never enters the built-in engines' login retries.
+ * `acp-auth-required` reason instead, so it never enters the built-in engines' login retries;
+ * connectivity failures stay out of account quota/overload cooling.
  */
 export function acpCindyErrorSignals(error: AcpCindyError): Record<string, unknown> {
   switch (error.kind) {
@@ -97,6 +147,7 @@ export function acpCindyErrorSignals(error: AcpCindyError): Record<string, unkno
     case 'overloaded':
       return { errorStatus: 529 };
     case 'auth-required':
+    case 'network-error':
       return {};
   }
 }
@@ -470,7 +521,7 @@ export function normalizeTurnUsage(raw: unknown): AcpTurnUsage | undefined {
  */
 export function normalizeTurnThoughtTokens(raw: unknown): number | undefined {
   const usage = asRecord(asRecord(raw).usage);
-  const thought = tokenCount(usage.thoughtTokens);
+  const thought = tokenCount(usage.thoughtTokens) ?? tokenCount(usage.reasoningTokens);
   if (thought === null) return undefined;
   const output = tokenCount(usage.outputTokens);
   return output !== null ? Math.min(output, thought) : thought;
@@ -483,7 +534,7 @@ export function readAcpCindyRequestUsage(update: unknown): AcpCindyRequestUsage 
   if (output === null || output <= 0) return null;
   const outputTokens = Math.floor(output);
   if (outputTokens <= 0) return null;
-  const thought = tokenCount(raw.thoughtTokens);
+  const thought = tokenCount(raw.thoughtTokens) ?? tokenCount(raw.reasoningTokens);
   const duration = typeof raw.durationMs === 'number' && Number.isFinite(raw.durationMs) && raw.durationMs > 0
     ? raw.durationMs
     : undefined;

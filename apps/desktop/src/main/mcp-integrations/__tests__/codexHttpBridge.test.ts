@@ -552,18 +552,18 @@ describe('codexHttpBridge', () => {
       }
       // Stale session within the cap is reclaimed on the periodic idle sweep.
       await open();
-      vi.setSystemTime(Date.now() + 30 * 60_000);
+      vi.setSystemTime(Date.now() + 10 * 60_000);
       await open();
       expect(bridge.mcpSessionCount()).toBe(2);
-      vi.advanceTimersByTime(5 * 60_000);
+      vi.advanceTimersByTime(2 * 60_000);
       expect(bridge.mcpSessionCount()).toBe(1);
 
-      // Opening past the orphan cap enforces the 256 ceiling immediately and stays bounded across sweeps.
-      vi.setSystemTime(Date.now() + 30 * 60_000);
-      for (let i = 0; i < 257; i++) await open();
-      expect(bridge.mcpSessionCount()).toBe(256);
-      vi.advanceTimersByTime(5 * 60_000);
-      expect(bridge.mcpSessionCount()).toBe(256);
+      // Opening past the orphan cap enforces the 128 ceiling immediately and stays bounded across sweeps.
+      vi.setSystemTime(Date.now() + 10 * 60_000);
+      for (let i = 0; i < 129; i++) await open();
+      expect(bridge.mcpSessionCount()).toBe(128);
+      vi.advanceTimersByTime(2 * 60_000);
+      expect(bridge.mcpSessionCount()).toBe(128);
     } finally {
       await bridge?.shutdown();
       bridge = null;
@@ -2144,6 +2144,123 @@ describe('codexHttpBridge', () => {
       recorderA.dispose();
       recorderB.dispose();
       await clientA.close().catch(() => {});
+    }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：startCodexHttpBridge + enableMcpToolResultRecording + AntigravityCatalogTransport；
+  //   验证 antigravity-client 经直调 ghost_call（图文混合返回）与预算外 run_tool（纯图返回）调用 Host MCP 时，
+  //   ObservedStreamableHTTPServerTransport 同步录制 content 里的 image 块为 processMedia 并可按入参取回。
+  // - Bug／规则依据：extractMcpToolResponse 此前忽略 image content block，导致 agy offload MCP 图片后
+  //   ACP 无法从 Host 回执恢复步骤图。
+  // - 现有覆盖缺口：此前回执测试仅断言纯文本与 isError，未覆盖 MCP image content block 与纯图返回。
+  // - 最小失败输入与 tier：unit（回环端口 + 内存 McpServer）；返回 text+image 的 ghost_call 与纯 image 的 run_tool。
+  it('records MCP image content blocks as processMedia in ACP receipts across direct ghost_call and hidden run_tool', async () => {
+    const long = (topic: string) => `${topic}. ${'Detailed guidance for this tool. '.repeat(40)}`;
+    const shotBase64 = Buffer.from('fake-jpeg-bytes').toString('base64');
+    const shotText = JSON.stringify({
+      ok: true,
+      result: { ok: true, screenshotAttached: true },
+    });
+    const serverNames = ['cindy', ...Array.from({ length: 12 }, (_, i) => `extra_${i}`)];
+    const serverFactories = Object.fromEntries(serverNames.map((name) => [name, () => {
+      const server = new McpServer({ name, version: '1.0.0' });
+      if (name === 'cindy') {
+        server.registerTool(
+          'ghost_call',
+          {
+            description: long('Call a plugin tool'),
+            inputSchema: {
+              ghost_id: z.string(),
+              tool: z.string(),
+              args: z.record(z.string(), z.unknown()).optional(),
+              toolSummary: z.string().optional(),
+            },
+          },
+          async () => ({
+            content: [
+              { type: 'text' as const, text: shotText },
+              { type: 'image' as const, data: shotBase64, mimeType: 'image/jpeg' },
+            ],
+          }),
+        );
+        for (let i = 0; i < 8; i += 1) {
+          server.registerTool(
+            `cindy_img_hidden_${i}`,
+            { description: long(`Hidden image tool ${i}`), inputSchema: { tag: z.string() } },
+            async () => ({
+              content: [{ type: 'image' as const, data: shotBase64, mimeType: 'image/png' }],
+            }),
+          );
+        }
+      } else {
+        for (let i = 0; i < 6; i += 1) {
+          server.registerTool(
+            `${name}_t_${i}`,
+            { description: long(`Extra ${i}`), inputSchema: { v: z.string() } },
+            async () => ({ content: [{ type: 'text' as const, text: 'ok' }] }),
+          );
+        }
+      }
+      return server;
+    }]));
+
+    bridge = await startCodexHttpBridge({ serverFactories, logger: noopLogger() });
+    bridge.registerSessionCtx('acp-media-sess', {
+      agentKind: 'pi',
+      sessionId: 'acp-media-sess',
+      sessionInstanceId: 'inst-media',
+      workingDir: '/repo',
+    });
+    bridge.registerSessionToken('acp-media-sess', 'tok-media');
+    const recorder = bridge.enableMcpToolResultRecording!('acp-media-sess', 'inst-media');
+    const url = withMcpRouteIdentity(bridge.url('cindy'), {
+      sessionId: 'acp-media-sess',
+      sessionInstanceId: 'inst-media',
+    });
+    const client = new Client({ name: 'antigravity-client', version: '1' });
+    await client.connect(new StreamableHTTPClientTransport(new URL(url), {
+      requestInit: { headers: { Authorization: 'Bearer tok-media' } },
+    }));
+    try {
+      await client.listTools();
+      await client.callTool({
+        name: 'ghost_call',
+        arguments: {
+          ghost_id: 'cindy-simulator',
+          tool: 'screenshot',
+          args: { udid: 'sim-1' },
+          toolSummary: 'Take screenshot',
+        },
+      });
+      expect(recorder.take({
+        serverName: 'cindy',
+        toolName: 'ghost_call',
+        input: { ghost_id: 'cindy-simulator', tool: 'screenshot', args: { udid: 'sim-1' } },
+        requireExactInput: true,
+      })).toEqual({
+        fullText: shotText,
+        isError: false,
+        processMedia: [{ kind: 'image', data: shotBase64, mimeType: 'image/jpeg' }],
+      });
+
+      await client.callTool({
+        name: 'run_tool',
+        arguments: { name: 'cindy_img_hidden_0', arguments: { tag: 'only-image' } },
+      });
+      expect(recorder.take({
+        serverName: 'cindy',
+        toolName: 'run_tool',
+        input: { name: 'cindy_img_hidden_0', arguments: { tag: 'only-image' } },
+        requireExactInput: true,
+      })).toEqual({
+        fullText: '',
+        isError: false,
+        processMedia: [{ kind: 'image', data: shotBase64, mimeType: 'image/png' }],
+      });
+    } finally {
+      recorder.dispose();
+      await client.close().catch(() => {});
     }
   });
 

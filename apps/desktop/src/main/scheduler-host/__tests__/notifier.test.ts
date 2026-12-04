@@ -22,6 +22,17 @@ vi.mock('../../localDb/sessionFlagRegistry', () => ({
   isSessionNotificationsMutedSync: (sessionId: string) => isSessionNotificationsMutedSync(sessionId),
 }));
 
+const isSessionProjectMutedSync = vi.fn((_input: { workingDir?: string | null }): boolean => false);
+vi.mock('../../projectNotificationMuteStore', () => ({
+  isSessionProjectMutedSync: (input: { workingDir?: string | null }) => isSessionProjectMutedSync(input),
+}));
+
+const boundProject = { workingDir: '/worktree', projectDir: '/repo/bound' };
+const getSessionRowSnapshot = vi.fn(async (_sessionId: string) => boundProject);
+vi.mock('../../localDb/sessionDispatchSnapshot', () => ({
+  getSessionRowSnapshot: (sessionId: string) => getSessionRowSnapshot(sessionId),
+}));
+
 const schedule = {
   id: 'schedule-1',
   name: '每日检查',
@@ -75,6 +86,63 @@ describe('DesktopNotifier desktop status mapping', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     isSessionNotificationsMutedSync.mockReset().mockReturnValue(false);
+    isSessionProjectMutedSync.mockReset().mockReturnValue(false);
+  });
+
+  it.each([undefined, '/repo/old'])('绑定任务以当前项目判断免打扰，而非调度目录 %s', async (workingDir) => {
+    isSessionProjectMutedSync.mockImplementation(input => input === boundProject);
+    const { notifier, sendMarkdownText, publishMarkdown } = createNotifier();
+    const projectSchedule = {
+      ...schedule,
+      targetSessionId: 'session-1',
+      workingDir,
+      notify: { desktop: true, feishu: true, wecomGroup: true },
+    };
+
+    await notifier.notify(projectSchedule, run('success'));
+    expect(showDesktopSessionEvent).not.toHaveBeenCalled();
+    expect(sendMarkdownText).not.toHaveBeenCalled();
+    expect(sendMobileSessionNotify).not.toHaveBeenCalled();
+    expect(getSessionRowSnapshot).toHaveBeenCalledWith('session-1');
+    expect(publishMarkdown).toHaveBeenCalledOnce();
+
+    vi.clearAllMocks();
+    await notifier.notify(projectSchedule, { ...run('success'), completionNotificationRequested: true });
+    expect(getSessionRowSnapshot).not.toHaveBeenCalled();
+    expect(showDesktopSessionEvent).toHaveBeenCalledOnce();
+    expect(sendMarkdownText).toHaveBeenCalledOnce();
+    expect(sendMobileSessionNotify).toHaveBeenCalledWith(expect.objectContaining({ kind: 'done' }));
+
+    vi.clearAllMocks();
+    await notifier.notify(projectSchedule, { ...run('failed'), errorMsg: '任务失败' });
+    expect(getSessionRowSnapshot).not.toHaveBeenCalled();
+    expect(showDesktopSessionEvent).toHaveBeenCalledWith(expect.any(Function), {
+      sessionId: 'session-1',
+      title: '每日检查',
+      kind: 'error',
+    });
+    expect(sendMarkdownText).toHaveBeenCalledOnce();
+    expect(sendMobileSessionNotify).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'error', detail: '任务失败' }),
+    );
+  });
+
+  it('无关联任务的运行按调度目录判断项目免打扰', async () => {
+    isSessionProjectMutedSync.mockReturnValue(true);
+    const { notifier, sendMarkdownText, publishMarkdown } = createNotifier();
+    const projectSchedule = {
+      ...schedule,
+      workingDir: '/repo/muted',
+      notify: { desktop: true, feishu: true, wecomGroup: true },
+    } as Schedule;
+
+    await notifier.notify(projectSchedule, { ...run('success'), sessionId: undefined });
+    expect(getSessionRowSnapshot).not.toHaveBeenCalled();
+    expect(isSessionProjectMutedSync).toHaveBeenCalledWith({ workingDir: '/repo/muted' });
+    expect(showDesktopSessionEvent).not.toHaveBeenCalled();
+    expect(sendMarkdownText).not.toHaveBeenCalled();
+    expect(sendMobileSessionNotify).not.toHaveBeenCalled();
+    expect(publishMarkdown).toHaveBeenCalledTimes(1);
   });
 
   it('「消息免打扰」任务只断个人提醒，共享群通知照旧', async () => {
@@ -326,11 +394,11 @@ it('still reports a failure if its dedup history cannot be read', async () => {
 });
 
 
-it('does not notify a replacement account after the failure history read crosses logout', async () => {
+it.each(['failed', 'success'] as const)('does not notify a replacement account after a %s run lookup crosses logout', async status => {
   vi.clearAllMocks();
   vi.mocked(getMobileNotifyGeneration).mockReturnValueOnce(7).mockReturnValueOnce(8);
   const { notifier, sendMarkdownText } = createNotifier({ hasUnrecoveredMatchingFailure: async () => false });
-  await notifier.notify({ ...schedule, silentWhenIdle: true, notify: { desktop: true, feishu: true } }, run('failed'));
+  await notifier.notify({ ...schedule, silentWhenIdle: true, notify: { desktop: true, feishu: true } }, run(status));
   expect(showDesktopSessionEvent).not.toHaveBeenCalled();
   expect(sendMarkdownText).not.toHaveBeenCalled();
   expect(sendMobileSessionNotify).not.toHaveBeenCalled();

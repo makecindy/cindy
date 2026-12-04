@@ -10,7 +10,9 @@ import {
   type FailedScheduleRunSnapshot,
 } from '@cindy/maker-shared/schedule-model';
 import { showDesktopSessionEvent } from '../notificationService';
+import { getSessionRowSnapshot } from '../localDb/sessionDispatchSnapshot';
 import { isSessionNotificationsMutedSync } from '../localDb/sessionFlagRegistry';
+import { isSessionProjectMutedSync } from '../projectNotificationMuteStore';
 import { getMobileNotifyGeneration, sendMobileSessionNotify } from '../device-link';
 import { getResolvedMainLocale, t } from '../i18n.desktop.js';
 import { ScheduleNotifier, type ScheduleNotifierDeps } from './notifier';
@@ -81,6 +83,9 @@ export class DesktopNotifier extends ScheduleNotifier {
     super(deps, {
       getMobileNotifyGeneration: () => getMobileNotifyGeneration(),
       isSessionNotificationsMutedSync: id => isSessionNotificationsMutedSync(id),
+      isRunProjectMuted: async ({ sessionId, workingDir }) => isSessionProjectMutedSync(
+        sessionId ? await getSessionRowSnapshot(sessionId) : { workingDir },
+      ),
       showSessionNotification: payload => showDesktopSessionEvent(deps.getMainWindow, payload),
       formatFailureNotificationBody: run => formatDesktopScheduleFailureBody(run),
       sendMobileSessionNotify: payload => sendMobileSessionNotify(payload),

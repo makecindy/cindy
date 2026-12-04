@@ -138,6 +138,39 @@ afterEach(() => {
 });
 
 describe('model source second line', () => {
+  it('renders Step Plan remaining quota when the local account snapshot arrives', async () => {
+    const stepPlan: ProviderView = {
+      ...provider('stepfun-plan'), auth: { method: 'apiKey' }, agents: ['pi'],
+      routing: { pi: { upstream: 'https://api.stepfun.com/step_plan', authStrategy: 'api-key-header' } },
+      access: { kind: 'api' },
+    };
+    const fetchProviderAccountUsage = vi.fn(async () => ({
+      status: 'ready', stale: false, snapshot: {
+        kind: 'stepfun-plan-quota', fetchedAt: now,
+        buckets: [{ total: '100', remaining: '61', usedPercent: 39, resetsAt: null, expiresAt: now + 2000 }],
+      },
+    }));
+    vi.stubGlobal('electronAPI', {
+      maker: { fetchProviderAccountUsage, onProvidersChanged: () => () => {} },
+    });
+    try {
+      const view = render(
+        <ModelSourceUsageProvider providers={[stepPlan]} scope={local}>
+          {details(stepPlan.id, 'step-5')}
+        </ModelSourceUsageProvider>,
+      );
+      expect(view.container.textContent).not.toContain('61%');
+      await act(async () => {});
+      expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(1);
+      expect(view.container.textContent).toContain('61%');
+      await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+      expect(view.container.textContent).not.toContain('61%');
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
   // #9711 (unit): the production menu reader used the paused native Pro account
   // even when the only assignable pool account was Max. Existing tests only
   // exercised the default-account usage API, not a configured pool or its changes.
@@ -383,19 +416,26 @@ describe('model source second line', () => {
       expect(line.querySelector('span')?.className).toContain('truncate');
     }
   });
-  it.each([70, 71, 89, 90, 98])('warns only on the percentage at %s percent used', (used) => {
+  it.each([70, 71, 89, 90, 98, 99.6, 100])('warns only on the percentage at %s percent used and keeps exhausted 0% neutral gray', (used) => {
     reads.accounts['account-a'] = snapshot(used);
     render(
       <ModelSourceUsageProvider providers={[provider('account-a')]} scope={local}>
         {details()}
       </ModelSourceUsageProvider>,
     );
-    const percentage = screen.getByText(`${100 - used}%`);
+    const remaining = Math.round(100 - used);
+    const percentage = screen.getByText(`${remaining}%`);
     expect(percentage.className).toBe(
-      used >= 90 ? 'text-[var(--quota-bar-crit)]' : used >= 70 ? 'text-[var(--quota-bar-warn)]' : '',
+      remaining <= 0
+        ? 'text-[var(--text-tertiary)]'
+        : used >= 90
+          ? 'text-[var(--quota-bar-crit)]'
+          : used >= 70
+            ? 'text-[var(--quota-bar-warn)]'
+            : '',
     );
     expect(percentage.parentElement?.className).toBe('');
-    expect(percentage.parentElement?.textContent).toBe(`2小时 ${100 - used}%`);
+    expect(percentage.parentElement?.textContent).toBe(`2小时 ${remaining}%`);
   });
   it('shows only the source when the directory may not show account usage', () => {
     render(

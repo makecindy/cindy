@@ -32,6 +32,7 @@ import { classifyError, type ClassifyInput } from './errorClassifier';
 import {
   gitExec,
   GitExecError,
+  type GitExecOpts,
   globalSafeDirectoryLockPath,
   safeDirectorySpellings,
 } from './gitExec';
@@ -39,6 +40,7 @@ import { gitPathOutput } from './gitPathOutput';
 import { ensureManagedWorktreeExcluded } from './managedWorktreeExclude';
 import {
   buildMultiboxAddArgs,
+  buildMultiboxGitEnv,
   buildMultiboxRemoveArgs,
   logMultiboxAddResult,
   parseMultiboxAddResult,
@@ -76,7 +78,7 @@ import {
   recordBackgroundCheckoutFailure,
 } from './backgroundCheckoutFailure';
 import { withWorktreeResourceLock } from './resourceLock';
-import { withMultiboxHeavyOpQueue, withRepoWorktreeQueue } from './worktreeConcurrency';
+import { withCheckoutQueue, withMultiboxHeavyOpQueue, withRepoWorktreeQueue } from './worktreeConcurrency';
 import {
   acquireWorktreeRuntimeLease,
   recordWorktreeRuntimeLeaseChild,
@@ -671,19 +673,43 @@ const STAGE_CHECKOUT_PATHS = [
   '.mcp.json',
 ] as const;
 
+/** Verify sparse inheritance before any command can populate the new worktree. */
+async function hasInheritedSparseCheckout(
+  baseRepo: string,
+  worktreePath: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const config = ['config', '--get', '--bool', '--default', 'false', 'core.sparseCheckout'];
+  const opts = signal ? { signal } : undefined;
+  const base = await gitExec(config, baseRepo, opts);
+  const enabled = base.stdout.trim();
+  if (enabled === 'false') return false;
+  if (enabled !== 'true') throw new Error('Could not determine sparse checkout configuration');
+
+  const target = await gitExec(config, worktreePath, opts);
+  if (target.stdout.trim() !== 'true') throw new Error('Git did not inherit the sparse checkout configuration');
+  const patterns = await Promise.all([baseRepo, worktreePath].map(async (cwd) => {
+    const { stdout } = await gitExec(['rev-parse', '--git-path', 'info/sparse-checkout'], cwd, opts);
+    return fs.readFile(path.resolve(cwd, stdout.trimEnd()));
+  }));
+  if (!patterns[0].equals(patterns[1])) throw new Error('Git did not inherit the sparse checkout patterns');
+  return true;
+}
+
 /**
  * stageCheckout: 仅 checkout 白名单中的关键文件, 后台并行跑全 checkout。
  *
  * 返回:
  *   - 调用方 await 这个函数, 拿到 fullCheckoutPromise(后台全 checkout 的句柄)
- *   - fullCheckoutPromise 不要在 createWorktree 内 await, 让 IPC 立刻返回
+ *   - 检出曾排队时，调用方在交出可写目录前等待 fullCheckoutPromise
  *   - 调用方应 .catch(()=>{}) 防止 unhandled rejection
  */
 async function stageCheckout(
   worktreePath: string,
-  onCheckoutChildSpawn?: (pid: number) => void,
-  signal?: AbortSignal,
-  strictSelectiveCheckout = false,
+  onCheckoutChildSpawn: (pid: number) => void,
+  signal: AbortSignal,
+  requireSelectiveCheckout: () => boolean,
+  onQueueWaitStart: () => void,
 ): Promise<{ fullCheckoutPromise: Promise<void> }> {
   const t0 = Date.now();
   throwIfCreateAborted(signal);
@@ -706,7 +732,7 @@ async function stageCheckout(
       .filter(Boolean);
   } catch (err) {
     throwIfCreateAborted(signal);
-    if (strictSelectiveCheckout) throw err;
+    if (requireSelectiveCheckout()) throw err;
     // ls-tree 失败极罕见(空仓库才会), 直接跳过 stageCheckout
     log.warn(
       `[stageCheckout] ls-tree failed for ${worktreePath}, skipping selective checkout:`,
@@ -720,17 +746,18 @@ async function stageCheckout(
   // 2. 选择性 checkout 白名单文件(同步, 用户可见)
   if (existingPaths.length > 0) {
     try {
-      await gitExec(
+      await withCheckoutQueue(() => gitExec(
         ['checkout', '--no-recurse-submodules', 'HEAD', '--', ...existingPaths],
         worktreePath,
-        { extraEnv: { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' }, onSpawn: onCheckoutChildSpawn, ...(signal ? { signal } : {}) },
-      );
+        { disableAutoMaintenance: true, extraEnv: { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' }, onSpawn: onCheckoutChildSpawn, ...(signal ? { signal } : {}) },
+      ), signal, onQueueWaitStart);
       log.info(
         `[stageCheckout] selective checkout done in ${Date.now() - t0}ms (${existingPaths.length} paths)`,
       );
     } catch (err) {
+      if (err instanceof GitExecError && err.cleanupUnconfirmed) throw err;
       throwIfCreateAborted(signal);
-      if (strictSelectiveCheckout) throw err;
+      if (requireSelectiveCheckout()) throw err;
       log.warn(
         `[stageCheckout] selective checkout failed for ${worktreePath}:`,
         err instanceof Error ? err.message : String(err),
@@ -743,18 +770,19 @@ async function stageCheckout(
   //    (单文件如 CLAUDE.md 即使重复 checkout 也无害, 不需要 exclude)
   //    LC_ALL=C 让 git 报错文案一致, 便于解析; GIT_TERMINAL_PROMPT=0 避免主进程无 TTY 时挂死。
   const bgT0 = Date.now();
-  const fullCheckoutPromise = gitExec(
+  const fullCheckoutPromise = withCheckoutQueue(() => gitExec(
     [
       'checkout', '--no-recurse-submodules', 'HEAD', '--', '.',
       ':(exclude).claude', ':(exclude).sivi',
     ],
     worktreePath,
     {
+      disableAutoMaintenance: true,
       extraEnv: { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' },
       onSpawn: onCheckoutChildSpawn,
       ...(signal ? { signal } : {}),
     },
-  )
+  ), signal, onQueueWaitStart)
     .then(() => {
       log.info(
         `[stageCheckout] background full checkout done for ${worktreePath} in ${Date.now() - bgT0}ms`,
@@ -783,8 +811,10 @@ interface CreatedSnapshot {
   backgroundCheckout?: Promise<void>;
   /** Abort an in-flight staged checkout during failed-create rollback so it does not stall cleanup. */
   backgroundCheckoutAbort?: AbortController;
-  /** True once the staged full checkout completed cleanly. */
-  backgroundCheckoutCompleted?: boolean;
+  /** Native worktree add creates an empty index before any checkout can acquire a slot. */
+  checkoutIncomplete?: boolean;
+  /** Keep the lease and the worktree until an unconfirmed Git writer has exited. */
+  checkoutCleanupUnconfirmed?: boolean;
 }
 
 async function rollbackPartialCreate(snap: CreatedSnapshot): Promise<void> {
@@ -793,7 +823,7 @@ async function rollbackPartialCreate(snap: CreatedSnapshot): Promise<void> {
   snap.backgroundCheckoutAbort?.abort();
   await snap.backgroundCheckout?.catch(() => undefined);
   // A failed create may already have launched checkout or acquired a task reference.
-  if (snap.worktreeAdded) {
+  if (snap.worktreeAdded && !snap.checkoutCleanupUnconfirmed) {
     const { path: wp, baseRepo, multibox } = snap.worktreeAdded;
     try {
       await withWorktreeResourceLock(wp, async () => {
@@ -802,8 +832,7 @@ async function rollbackPartialCreate(snap: CreatedSnapshot): Promise<void> {
         // this same, never-published create (engine caches: often 100k+ files, tens of GB), so
         // the byte-by-byte comparison would only hold this repository's create queue for hours.
         if (!multibox && (await listNonReproducibleIgnoredFiles(baseRepo, wp)).length > 0) return;
-        const incompleteCheckout = Boolean(snap.backgroundCheckout && !snap.backgroundCheckoutCompleted);
-        if (!multibox && incompleteCheckout) {
+        if (!multibox && snap.checkoutIncomplete) {
           if (await isIncompleteCheckoutWorktreeDirty(wp)) return;
           // Quarantine the worktree before `--force` removal so concurrent writes to
           // the original path cannot race the final dirty check.
@@ -841,7 +870,11 @@ async function rollbackPartialCreate(snap: CreatedSnapshot): Promise<void> {
           return;
         }
         // Both forms refuse dirty worktrees without force.
-        await gitExec(multibox ? buildMultiboxRemoveArgs(wp) : ['worktree', 'remove', wp], baseRepo);
+        if (multibox) {
+          await gitExec(buildMultiboxRemoveArgs(wp), baseRepo, { extraEnv: buildMultiboxGitEnv() });
+        } else {
+          await gitExec(['worktree', 'remove', wp], baseRepo);
+        }
       });
     } catch (err) {
       log.warn(
@@ -1396,17 +1429,20 @@ async function createWorktreeInner(
       let multiboxEnv: Record<string, string> | undefined;
       if (useMultibox) {
         try {
-          const multiboxGitOpts = options?.onProgress
-            ? {
-                ...(createGitOpts ?? {}),
-                onStderrLine: (line: string) => {
-                  const update = parseMultiboxProgressLine(line);
-                  if (update) {
-                    options.onProgress?.(update);
-                  }
-                },
-              }
-            : createGitOpts;
+          const multiboxGitOpts = {
+            ...(createGitOpts ?? {}),
+            extraEnv: buildMultiboxGitEnv(),
+            ...(options?.onProgress
+              ? {
+                  onStderrLine: (line: string) => {
+                    const update = parseMultiboxProgressLine(line);
+                    if (update) {
+                      options.onProgress?.(update);
+                    }
+                  },
+                }
+              : {}),
+          };
           const added = await timed('git multibox add', () =>
             withMultiboxHeavyOpQueue(
               () => gitExec(buildMultiboxAddArgs(branch, worktreePath, sourceBranch), baseRepo, multiboxGitOpts),
@@ -1446,6 +1482,7 @@ async function createWorktreeInner(
         }
       }
       snap.worktreeAdded = { path: worktreePath, baseRepo, multibox: useMultibox };
+      snap.checkoutIncomplete = !useMultibox;
       throwIfCreateAborted(signal);
 
       // Built-in task startup still gets the staged fast path. Callers that need
@@ -1468,17 +1505,33 @@ async function createWorktreeInner(
         const checkoutLease = await acquireWorktreeRuntimeLease(`checkout:${req.sessionId}`, worktreePath);
         if (!checkoutLease) throw new Error('managed checkout runtime lease is missing');
         releaseRepoQueue();
+        let requireCompleteCheckout = true;
         try {
-          if (options?.awaitFullCheckout) {
-            await timed('full checkout', () => gitExec(
-              ['checkout', '--no-recurse-submodules', 'HEAD', '--', '.'],
-              worktreePath,
-              {
-                extraEnv: { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' },
-                ...(signal ? { signal } : {}),
-                onSpawn: (pid) => recordWorktreeRuntimeLeaseChild(checkoutLease, pid),
-              },
-            ));
+          // Git copies the sparse rules during worktree add, but --no-checkout leaves
+          // the index empty. A pathspec checkout cannot honor missing skip-worktree bits.
+          const sparse = await hasInheritedSparseCheckout(baseRepo, worktreePath, signal);
+          requireCompleteCheckout = sparse || Boolean(options?.awaitFullCheckout);
+          if (requireCompleteCheckout) {
+            const gitOptions: GitExecOpts = {
+              disableAutoMaintenance: true,
+              extraEnv: { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' },
+              signal,
+              onSpawn: (pid) => recordWorktreeRuntimeLeaseChild(checkoutLease, pid),
+            };
+            await timed('full checkout', () => withCheckoutQueue(async () => {
+              if (sparse) {
+                const { stdout } = await gitExec(['rev-parse', '--verify', 'HEAD'], worktreePath, gitOptions);
+                const head = stdout.trim();
+                await gitExec(['read-tree', '-m', '-u', '--no-recurse-submodules', head], worktreePath, gitOptions);
+                snap.checkoutIncomplete = false;
+                // Path checkout invokes post-checkout with unchanged HEAD and flag 0.
+                // read-tree does not. Let Git resolve configured hooks and propagate failures.
+                await gitExec(['hook', 'run', '--ignore-missing', 'post-checkout', '--', head, head, '0'], worktreePath, gitOptions);
+              } else {
+                await gitExec(['checkout', '--no-recurse-submodules', 'HEAD', '--', '.'], worktreePath, gitOptions);
+                snap.checkoutIncomplete = false;
+              }
+            }, signal));
           } else {
             bgAbortController = new AbortController();
             onCreateAbort = () => bgAbortController?.abort();
@@ -1491,26 +1544,26 @@ async function createWorktreeInner(
               worktreePath,
               (pid) => recordWorktreeRuntimeLeaseChild(checkoutLease, pid),
               bgAbortController!.signal,
-              Boolean(options?.strictSelectiveCheckout),
+              () => requireCompleteCheckout || Boolean(options?.strictSelectiveCheckout),
+              () => { requireCompleteCheckout = true; },
             ));
-            let bgCleanupUnconfirmed = false;
             bgPromise = stageRes.fullCheckoutPromise
               .then(async () => {
                 bgFinished = true;
-                snap.backgroundCheckoutCompleted = true;
+                snap.checkoutIncomplete = false;
                 if (publishedGeneration) {
                   await clearBackgroundCheckoutPending(publishedGeneration);
                 }
               })
               .catch((err: unknown) => {
                 if (err instanceof GitExecError && err.cleanupUnconfirmed) {
-                  bgCleanupUnconfirmed = true;
+                  snap.checkoutCleanupUnconfirmed = true;
                 }
                 throw err;
               })
               .finally(async () => {
                 if (onCreateAbort) signal?.removeEventListener('abort', onCreateAbort);
-                if (!bgCleanupUnconfirmed) {
+                if (!snap.checkoutCleanupUnconfirmed) {
                   await releaseWorktreeRuntimeLease(checkoutLease);
                 }
               });
@@ -1537,9 +1590,16 @@ async function createWorktreeInner(
                 activeBackgroundCheckouts.delete(req.sessionId);
               }
             });
+            // A queued writer can run long after publication and overwrite an agent's edit.
+            // Keep the abort handle registered while waiting for all tracked paths to land.
+            if (requireCompleteCheckout) await bgPromise;
           }
         } catch (err) {
-          if (options?.awaitFullCheckout || options?.strictSelectiveCheckout || signal?.aborted) throw err;
+          if (err instanceof GitExecError && err.cleanupUnconfirmed) {
+            snap.checkoutCleanupUnconfirmed = true;
+            throw err;
+          }
+          if (requireCompleteCheckout || options?.strictSelectiveCheckout || signal?.aborted) throw err;
           // Preserve the staged path's existing fail-soft behavior.
           log.warn(
             `[worktree] stageCheckout failed for ${worktreePath}:`,
@@ -1548,7 +1608,7 @@ async function createWorktreeInner(
         } finally {
           if (!bgPromise) {
             if (onCreateAbort) signal?.removeEventListener('abort', onCreateAbort);
-            await releaseWorktreeRuntimeLease(checkoutLease);
+            if (!snap.checkoutCleanupUnconfirmed) await releaseWorktreeRuntimeLease(checkoutLease);
           }
         }
       }
@@ -2182,7 +2242,11 @@ async function removeWorktreeForSessionInner(
         : useIncompleteCheckoutForce
           ? ['worktree', 'remove', '--force', removalPath]
           : ['worktree', 'remove', removalPath];
-      await gitExec(removeArgs, meta.baseRepo);
+      if (useMultibox) {
+        await gitExec(removeArgs, meta.baseRepo, { extraEnv: buildMultiboxGitEnv() });
+      } else {
+        await gitExec(removeArgs, meta.baseRepo);
+      }
     } catch (error) {
       // A precreated compensation may never bypass Git's final dirty check.
       log.warn('[worktree] pre-created removal failed; preserving', error instanceof Error ? error.message : String(error));

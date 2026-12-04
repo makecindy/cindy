@@ -210,10 +210,18 @@ export function hostModelGroupHint(
   t: TFunction,
   options?: { omitEffort?: boolean },
 ): string {
+  const effortLabel = options?.omitEffort
+    ? ''
+    : group.effort
+      ? t(`models.options.effortLevels.${group.effort}`, { defaultValue: group.effort })
+      : group.mixedEffort
+        ? t('models.modelGroups.picker.customEffort')
+        : '';
   return [
     t('models.modelGroups.sourceCount', { count: group.sources }),
     group.strategy ? t(`models.modelGroups.strategy.${group.strategy}`) : '',
-    !options?.omitEffort && group.effort ? t(`models.options.effortLevels.${group.effort}`, { defaultValue: group.effort }) : '',
+    effortLabel,
+    group.note ? group.note.replace(/\s+/g, ' ').trim() : '',
   ].filter(Boolean).join(' · ');
 }
 

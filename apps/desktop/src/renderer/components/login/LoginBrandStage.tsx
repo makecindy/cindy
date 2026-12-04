@@ -1,8 +1,13 @@
-import { useCallback, useRef, type CSSProperties } from 'react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 
 import { LOGIN_HANDOFF_TIMINGS, useLoginHandoff } from '@/contexts/LoginHandoffContext';
 import { useIsDarkMode } from '@/components/markdown/useIsDarkMode';
+import {
+  claimStartupSignatureWrite,
+  ThemeSignature,
+  useActiveThemeSignature,
+} from '@/components/branding/ThemeSignature';
 
 import heroPng from '@/assets/login/hero.png';
 import heroPng2x from '@/assets/login/hero@2x.png';
@@ -66,6 +71,9 @@ export function LoginBrandStage() {
   const sloganSrcSet = isDark
     ? `${sloganDarkPng} 1x, ${sloganDarkPng2x} 2x`
     : `${sloganPng} 1x, ${sloganPng2x} 2x`;
+  // 主题包签名替换字标位:启动画布上写一次,之后(含登录页)静态显示。
+  const signature = useActiveThemeSignature();
+  const [writeSignature] = useState(() => handoff.brandLayout === 'splash' && claimStartupSignatureWrite());
 
   // 品牌资产推进锚:立绘/字标/Slogan 三图全部 settle(load 或 error 均计,防死锁)。
   const settledRef = useRef<Set<string>>(new Set());
@@ -88,6 +96,10 @@ export function LoginBrandStage() {
     },
     [handleAssetSettled],
   );
+  // 矢量签名随首帧就绪,不等网络/解码。
+  useEffect(() => {
+    if (signature) handleAssetSettled('wordmark');
+  }, [signature, handleAssetSettled]);
 
   if (!handoff.brandStageMounted) return null;
 
@@ -182,23 +194,38 @@ export function LoginBrandStage() {
               WebkitMaskPosition: 'center',
             }}
           />
-          <img
-            alt={BRAND_NAME}
-            draggable={false}
-            data-testid="login-brand-wordmark"
-            ref={assetRef('wordmark')}
-            onLoad={() => handleAssetSettled('wordmark')}
-            onError={() => handleAssetSettled('wordmark')}
-            className="pointer-events-none absolute select-none object-contain"
-            src={wordmarkSrc}
-            srcSet={wordmarkSrcSet}
-            style={{
-              left: WORDMARK.inner.x,
-              top: WORDMARK.inner.y,
-              width: WORDMARK.inner.width,
-              height: WORDMARK.inner.height,
-            }}
-          />
+          {signature ? (
+            <ThemeSignature
+              signature={signature}
+              write={writeSignature && handoff.phase !== 'done' && handoff.brandLayout === 'splash'}
+              label={BRAND_NAME}
+              className="pointer-events-none absolute select-none"
+              style={{
+                left: WORDMARK.inner.x,
+                top: WORDMARK.inner.y,
+                width: WORDMARK.inner.width,
+                height: WORDMARK.inner.height,
+              }}
+            />
+          ) : (
+            <img
+              alt={BRAND_NAME}
+              draggable={false}
+              data-testid="login-brand-wordmark"
+              ref={assetRef('wordmark')}
+              onLoad={() => handleAssetSettled('wordmark')}
+              onError={() => handleAssetSettled('wordmark')}
+              className="pointer-events-none absolute select-none object-contain"
+              src={wordmarkSrc}
+              srcSet={wordmarkSrcSet}
+              style={{
+                left: WORDMARK.inner.x,
+                top: WORDMARK.inner.y,
+                width: WORDMARK.inner.width,
+                height: WORDMARK.inner.height,
+              }}
+            />
+          )}
           <img
             alt=""
             aria-hidden

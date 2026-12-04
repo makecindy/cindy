@@ -12,22 +12,27 @@ import { deviceDisplayName } from '@/lib/deviceName';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import * as Dialog from '@radix-ui/react-dialog';
-import { AlertCircle, Check, Laptop, Minus, Monitor, X } from 'lucide-react';
+import { AlertCircle, Check, ChevronDown, ChevronRight, Laptop, Minus, Monitor, X } from 'lucide-react';
 
 import { WINDOW_DRAG_STYLE, WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Collapse } from '@/components/ui/collapse';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { Spinner } from '@/components/ui/spinner';
 import { GhostInstallConsentContent } from '@/cindy-brain/GhostInstallConsentHost';
 import { useDialogExit } from '@/hooks/useDialogExit';
-import { getDataOwnerGeneration, isDataOwnerIdCurrent } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerIdCurrent } from '@/contexts/dataOwnerGeneration';
+import { closeFirstRunGuide, getFirstRunGuideState } from '@/features/first-run-guide/firstRunGuideStore';
 import { createCustomProvider } from '@/lib/customProviders';
 import { cn } from '@/lib/utils';
 import { extractIpcError } from '@/utils/ipcError';
 import {
+  SETUP_MIGRATION_SECRETS_KEY,
   type SetupMigrationChecklistItem,
   type SetupMigrationItemState,
   type SetupMigrationPlan,
+  type SetupMigrationReloadResume,
   type SetupMigrationResult,
   type SetupMigrationSecretRef,
   type SetupMigrationSource,
@@ -45,7 +50,6 @@ import {
   notifySetupMigrationStateChanged,
   useSetupMigrationDialog,
 } from './setupMigrationStore';
-import { Checkbox } from '@/components/ui/checkbox';
 
 type Phase = 'source' | 'reading' | 'review' | 'permissions' | 'running' | 'done';
 type ItemPhase = 'pending' | 'running' | SetupMigrationResult['outcome'];
@@ -103,13 +107,54 @@ function PhaseIcon({ phase }: { phase: ItemPhase }) {
   return <span className="inline-block size-3.5 shrink-0" aria-hidden="true" />;
 }
 
-export function SetupMigrationDialog() {
-  const { open, session } = useSetupMigrationDialog();
-  if (!open) return null;
-  return <SetupMigrationDialogBody key={session} />;
+function formatCountdown(remainingSeconds: number): string {
+  const safe = Math.max(0, Math.floor(remainingSeconds));
+  const minutes = Math.floor(safe / 60);
+  const seconds = safe % 60;
+  return `${minutes}:${String(seconds).padStart(2, '0')}`;
 }
 
-function SetupMigrationDialogBody() {
+function filterEffectiveSecrets(
+  plan: SetupMigrationPlan,
+  selected?: ReadonlySet<string>,
+): SetupMigrationSecretRef[] {
+  const items = plan.secrets?.items ?? [];
+  if (!selected) return items;
+  return items.filter((item) => {
+    if (item.kind === 'provider') return selected.has(`provider:${item.ref}`);
+    if (item.kind === 'mcp') return selected.has(`mcp:${item.ref}`);
+    if (item.kind === 'plugin') {
+      return (
+        selected.has(item.ref) ||
+        plan.plugins.some((plugin) => plugin.key === item.ref && plugin.state === 'present')
+      );
+    }
+    return true;
+  });
+}
+
+export function SetupMigrationDialog() {
+  const { open, session, initialDeviceId, initialSourceName, autoPreview } = useSetupMigrationDialog();
+  if (!open) return null;
+  return (
+    <SetupMigrationDialogBody
+      key={session}
+      initialDeviceId={initialDeviceId}
+      initialSourceName={initialSourceName}
+      autoPreview={Boolean(autoPreview)}
+    />
+  );
+}
+
+function SetupMigrationDialogBody({
+  initialDeviceId,
+  initialSourceName,
+  autoPreview,
+}: {
+  initialDeviceId?: string;
+  initialSourceName?: string;
+  autoPreview: boolean;
+}) {
   const { t } = useTranslation();
   const dialog = useDialogExit();
   // One bridge object for this dialog's lifetime; effects must not re-run when the
@@ -119,24 +164,32 @@ function SetupMigrationDialogBody() {
   const [sources, setSources] = useState<SetupMigrationSource[] | null>(null);
   const [sourcesFailed, setSourcesFailed] = useState(false);
   const [directory, setDirectory] = useState<DeviceLinkDeviceView[]>([]);
-  const [deviceId, setDeviceId] = useState<string | null>(null);
+  const [deviceId, setDeviceId] = useState<string | null>(() => initialDeviceId ?? null);
   const [plan, setPlan] = useState<SetupMigrationPlan | null>(null);
   const [readError, setReadError] = useState<{ code: string; sourceName: string } | null>(null);
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
+  const [settingsExpanded, setSettingsExpanded] = useState(false);
+  const [approvedConsentKeys, setApprovedConsentKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [toolNames, setToolNames] = useState<ReadonlyMap<string, string>>(() => new Map());
   const [itemPhases, setItemPhases] = useState<ReadonlyMap<string, ItemPhase>>(() => new Map());
   const [results, setResults] = useState<SetupMigrationResult[]>([]);
   const [applyError, setApplyError] = useState<string | null>(null);
   const [checklist, setChecklist] = useState<SetupMigrationChecklistItem[]>([]);
   const [prefsChanged, setPrefsChanged] = useState(false);
+  const [retryingFailed, setRetryingFailed] = useState(false);
+  const [retryError, setRetryError] = useState<string | null>(null);
   /** Code the other computer shows while it is asked to allow keys / SSH. */
-  const [confirm, setConfirm] = useState<{ key: string; code: string } | null>(null);
-  const busy = phase === 'reading' || phase === 'running';
+  const [confirm, setConfirm] = useState<{ key: string; code: string; deadlineAt?: number } | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const busy = phase === 'reading' || phase === 'running' || retryingFailed;
   const busyRef = useRef(false);
   busyRef.current = busy;
   const mountedRef = useRef(true);
   const loadSeqRef = useRef(0);
   const readSeqRef = useRef(0);
+  const autoPreviewStartedRef = useRef(false);
+  const bodyScrollRef = useRef<HTMLDivElement | null>(null);
+  const runningRowRef = useRef<HTMLLIElement | null>(null);
 
   const close = useCallback(() => {
     if (busyRef.current) return;
@@ -146,8 +199,13 @@ function SetupMigrationDialogBody() {
   const displayDevices = useMemo(() => [...new Map([...directory, ...(sources ?? [])].map((device) => [device.deviceId, device])).values()], [directory, sources]);
   const sourceName = useMemo(() => {
     const source = plan?.source ?? sources?.find((candidate) => candidate.deviceId === deviceId);
-    return source ? deviceDisplayName(source.deviceId, source.name, displayDevices) : '';
-  }, [deviceId, plan, sources, displayDevices]);
+    if (source) return deviceDisplayName(source.deviceId, source.name, displayDevices);
+    return deviceId && deviceId === initialDeviceId ? (initialSourceName ?? '') : '';
+  }, [deviceId, initialDeviceId, initialSourceName, plan, sources, displayDevices]);
+  const sourcesRef = useRef<SetupMigrationSource[] | null>(sources);
+  sourcesRef.current = sources;
+  const sourceNameRef = useRef(sourceName);
+  sourceNameRef.current = sourceName;
   const selectedSource = sources?.find((source) => source.deviceId === deviceId);
   const canRead = Boolean(selectedSource && !selectedSource.unavailable);
   const receiver = directory.find((device) => device.isSelf);
@@ -155,7 +213,7 @@ function SetupMigrationDialogBody() {
     ? deviceDisplayName(receiver.deviceId, receiver.name, displayDevices)
     : t('setupMigration.source.thisComputer');
 
-  const loadSources = useCallback(() => {
+  const loadSources = useCallback((allowAutoSelect = false) => {
     const seq = ++loadSeqRef.current;
     setSources(null);
     setSourcesFailed(false);
@@ -164,7 +222,16 @@ function SetupMigrationDialogBody() {
       .then((list) => {
         if (!mountedRef.current || loadSeqRef.current !== seq) return;
         setSources(list);
-        setDeviceId((current) => list.some((source) => source.deviceId === current && !source.unavailable) ? current : null);
+        setDeviceId((current) => {
+          if (current) {
+            return list.some((source) => source.deviceId === current && !source.unavailable) ? current : null;
+          }
+          if (allowAutoSelect) {
+            const available = list.filter((source) => !source.unavailable);
+            if (available.length === 1) return available[0].deviceId;
+          }
+          return null;
+        });
       })
       .catch(() => {
         if (!mountedRef.current || loadSeqRef.current !== seq) return;
@@ -179,9 +246,57 @@ function SetupMigrationDialogBody() {
       .catch(() => {});
   }, [api]);
 
+  const read = useCallback(
+    (target: string, options?: { skipSourceCheck?: boolean; forceRefresh?: boolean }) => {
+      if (busyRef.current) return;
+      if (!options?.skipSourceCheck && !sources?.some((source) => source.deviceId === target && !source.unavailable)) {
+        return;
+      }
+      // Lock immediately: a second activation can arrive before React disables Next.
+      busyRef.current = true;
+      const seq = ++readSeqRef.current;
+      setPhase('reading');
+      setReadError(null);
+      (options?.forceRefresh ? api.preview(target, { forceRefresh: true }) : api.preview(target))
+        .then((next) => {
+          if (!mountedRef.current || readSeqRef.current !== seq) return;
+          const nextPlan: SetupMigrationPlan = next.rendererPrefs
+            ? { ...next, rendererPrefs: resolveRendererPrefsItem(next.rendererPrefs) }
+            : next;
+          busyRef.current = false;
+          setPlan(nextPlan);
+          setSelected(new Set(defaultSelection(nextPlan)));
+          setSettingsExpanded(false);
+          setPhase('review');
+        })
+        .catch((error: unknown) => {
+          if (!mountedRef.current || readSeqRef.current !== seq) return;
+          busyRef.current = false;
+          const code = extractIpcError(error)?.code;
+          const sourceUnavailable = code === 'NOT_FOUND' || code === 'SETUP_SOURCE_UNAVAILABLE';
+          const fallbackName =
+            sourceNameRef.current ||
+            sourcesRef.current?.find((candidate) => candidate.deviceId === target)?.name ||
+            (target === initialDeviceId ? (initialSourceName ?? '') : '');
+          setReadError({
+            code: sourceUnavailable ? 'SETUP_SOURCE_UNAVAILABLE' : code && READ_ERROR_CODES.has(code) ? code : 'GENERIC',
+            sourceName: fallbackName,
+          });
+          if (sourceUnavailable) {
+            // Main already checked the current directory. Only refresh on failure;
+            // require another explicit choice and never substitute another device.
+            setDeviceId(null);
+            loadSources();
+          }
+          setPhase('source');
+        });
+    },
+    [api, initialDeviceId, initialSourceName, sources, loadSources],
+  );
+
   useEffect(() => {
     mountedRef.current = true;
-    loadSources();
+    loadSources(true);
     let cancelled = false;
     window.electronAPI.maker.plugins
       .list(undefined, true)
@@ -195,49 +310,55 @@ function SetupMigrationDialogBody() {
     };
   }, [loadSources]);
 
-  const read = useCallback(
-    (target: string) => {
-      if (busyRef.current || !sources?.some((source) => source.deviceId === target && !source.unavailable)) return;
-      // Lock immediately: a second activation can arrive before React disables Next.
-      busyRef.current = true;
-      const seq = ++readSeqRef.current;
-      setPhase('reading');
-      setReadError(null);
-      api
-        .preview(target)
-        .then((next) => {
-          if (!mountedRef.current || readSeqRef.current !== seq) return;
-          const nextPlan: SetupMigrationPlan = next.rendererPrefs
-            ? { ...next, rendererPrefs: resolveRendererPrefsItem(next.rendererPrefs) }
-            : next;
-          busyRef.current = false;
-          setPlan(nextPlan);
-          setSelected(new Set(defaultSelection(nextPlan)));
-          setPhase('review');
-        })
-        .catch((error: unknown) => {
-          if (!mountedRef.current || readSeqRef.current !== seq) return;
-          busyRef.current = false;
-          const code = extractIpcError(error)?.code;
-          const sourceUnavailable = code === 'NOT_FOUND' || code === 'SETUP_SOURCE_UNAVAILABLE';
-          setReadError({
-            code: sourceUnavailable ? 'SETUP_SOURCE_UNAVAILABLE' : code && READ_ERROR_CODES.has(code) ? code : 'GENERIC',
-            sourceName,
-          });
-          if (sourceUnavailable) {
-            // Main already checked the current directory. Only refresh on failure;
-            // require another explicit choice and never substitute another device.
-            setDeviceId(null);
-            loadSources();
-          }
-          setPhase('source');
-        });
-    },
-    [api, sources, sourceName, loadSources],
+  useEffect(() => {
+    if (!autoPreview || !initialDeviceId || autoPreviewStartedRef.current) return;
+    autoPreviewStartedRef.current = true;
+    read(initialDeviceId, { skipSourceCheck: true });
+  }, [autoPreview, initialDeviceId, read]);
+
+  useEffect(() => {
+    if (!confirm?.deadlineAt) return;
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [confirm?.deadlineAt]);
+
+  const activeRunningKey = useMemo(() => {
+    for (const [key, value] of itemPhases.entries()) {
+      if (value === 'running') return key;
+    }
+    return null;
+  }, [itemPhases]);
+
+  useEffect(() => {
+    if (bodyScrollRef.current) bodyScrollRef.current.scrollTop = 0;
+  }, [phase]);
+
+  useEffect(() => {
+    if (phase === 'running' && confirm && bodyScrollRef.current) {
+      bodyScrollRef.current.scrollTop = 0;
+    }
+  }, [phase, confirm]);
+
+  useEffect(() => {
+    if (phase !== 'running' || !activeRunningKey || confirm) return;
+    runningRowRef.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [phase, activeRunningKey, confirm]);
+
+  const effectiveSecretItems = useMemo(
+    () => (plan ? filterEffectiveSecrets(plan, selected) : []),
+    [plan, selected],
   );
-
-
-  const groups = useMemo(() => (plan ? buildReviewGroups(plan, t, toolNames, sourceName) : []), [plan, t, toolNames, sourceName]);
+  const secretsActive = Boolean(
+    plan?.secrets &&
+      plan.secrets.state === 'ready' &&
+      selected.has(plan.secrets.key) &&
+      effectiveSecretItems.length > 0,
+  );
+  const groups = useMemo(
+    () => (plan ? buildReviewGroups(plan, t, toolNames, sourceName, { selected }) : []),
+    [plan, t, toolNames, sourceName, selected],
+  );
   const presentCount = useMemo(
     () => groups.reduce((sum, group) => sum + group.rows.filter((row) => row.state === 'present').length, 0),
     [groups],
@@ -252,6 +373,38 @@ function SetupMigrationDialogBody() {
       plan?.plugins.filter((item) => item.state === 'ready' && item.consent && selected.has(item.key)) ?? [],
     [plan, selected],
   );
+  const reviewChecklist = useMemo(() => {
+    if (!plan) return [];
+    const planProviderIds = new Set(plan.providers.map((item) => item.provider.id));
+    const planMcpById = new Map(plan.mcpServers.map((item) => [item.server.id, item.server]));
+    const copiedRefs = secretsActive
+      ? new Set(effectiveSecretItems.map((item) => `${item.kind}:${item.ref}`))
+      : new Set<string>();
+    return plan.checklist.filter((item) => {
+      if (item.kind === 'provider-key' || item.kind === 'provider-connection' || item.kind === 'provider-sign-in') {
+        if (item.ref && planProviderIds.has(item.ref) && !selected.has(`provider:${item.ref}`)) return false;
+        if (
+          secretsActive &&
+          item.ref &&
+          (item.kind === 'provider-key' || item.kind === 'provider-connection') &&
+          copiedRefs.has(`provider:${item.ref}`)
+        ) {
+          return false;
+        }
+      }
+      if (item.kind === 'mcp-token') {
+        if (item.ref && planMcpById.has(item.ref) && !selected.has(`mcp:${item.ref}`)) return false;
+        if (secretsActive && item.ref && copiedRefs.has(`mcp:${item.ref}`)) {
+          const kinds = planMcpById.get(item.ref)?.credentialKinds;
+          if (kinds && !kinds.url && (kinds.bearer || kinds.headers)) return false;
+        }
+      }
+      if (item.kind === 'builtin-key') {
+        if (secretsActive && item.ref && copiedRefs.has(`builtin:${item.ref}`)) return false;
+      }
+      return true;
+    });
+  }, [effectiveSecretItems, plan, secretsActive, selected]);
 
   const toggle = (keys: string[], checked: boolean) => {
     setSelected((previous) => {
@@ -264,23 +417,42 @@ function SetupMigrationDialogBody() {
     });
   };
 
-  const runApply = async (approvedPluginKeys: string[]) => {
-    if (!plan || busyRef.current) return;
+  const runApply = async (
+    approvedPluginKeys: string[],
+    options?: { planOverride?: SetupMigrationPlan; keysOverride?: string[] },
+  ) => {
+    const activePlan = options?.planOverride ?? plan;
+    if (!activePlan || busyRef.current) return;
     busyRef.current = true;
     setPhase('running');
-    const keys = selectableKeys.filter((key) => selected.has(key));
+    setApplyError(null);
+    setRetryError(null);
+    const keys = options?.keysOverride ?? selectableKeys.filter((key) => selected.has(key));
     const keySet = new Set(keys);
     setItemPhases(new Map(keys.map((key) => [key, 'pending' as ItemPhase])));
     const mark = (key: string, next: ItemPhase) =>
       setItemPhases((previous) => new Map(previous).set(key, next));
+    let activeConfirmKey: string | null = null;
     const stop = api.onProgress((progress) => {
-      if (progress.planId !== plan.planId) return;
-      mark(progress.key, progress.phase);
-      if (progress.confirmCode) setConfirm({ key: progress.key, code: progress.confirmCode });
-      else if (progress.phase !== 'running') setConfirm((current) => (current?.key === progress.key ? null : current));
+      if (progress.planId !== activePlan.planId) return;
+      if (progress.confirmCode) {
+        activeConfirmKey = progress.key;
+        mark(progress.key, progress.phase);
+        setConfirm({ key: progress.key, code: progress.confirmCode, deadlineAt: progress.confirmDeadlineAt });
+      } else if (progress.phase === 'running' && activeConfirmKey === progress.key) {
+        // Pre-authorized transfer confirmation finished; reset deferred transfer key to pending
+        // until Phase 2 (after plugin installs) actually writes its secrets / checks SSH.
+        activeConfirmKey = null;
+        mark(progress.key, 'pending');
+        setConfirm((current) => (current?.key === progress.key ? null : current));
+      } else {
+        mark(progress.key, progress.phase);
+        if (activeConfirmKey === progress.key) activeConfirmKey = null;
+        setConfirm((current) => (current?.key === progress.key ? null : current));
+      }
     });
     const collected: SetupMigrationResult[] = [];
-    let nextChecklist = plan.checklist;
+    let nextChecklist = activePlan.checklist;
     let handledKeys: ReadonlySet<string> = new Set();
     // The dialog lives outside the owner-scoped routes, so the account it previewed for is
     // pinned here; Main re-checks the same plan (account, window, expiry, single use).
@@ -289,7 +461,7 @@ function SetupMigrationDialogBody() {
     try {
       // Always through Main, even for renderer-only items: it is the one check that this
       // plan is still valid for this account and window.
-      const response = await api.apply({ planId: plan.planId, keys, approvedPluginKeys });
+      const response = await api.apply({ planId: activePlan.planId, keys, approvedPluginKeys });
       collected.push(...response.results);
       nextChecklist = response.checklist;
       // Connections Main already created with their copied keys.
@@ -302,10 +474,9 @@ function SetupMigrationDialogBody() {
       setConfirm(null);
     }
     if (planRejected) {
-      // Nothing else is written from a plan Main refused.
+      // Nothing else is written from a plan Main refused; preserve any prefsChanged from an earlier run.
       for (const key of keys) collected.push({ key, outcome: 'failed', code: planRejected });
       setResults(collected);
-      setPrefsChanged(false);
       setChecklist(nextChecklist);
       busyRef.current = false;
       setPhase('done');
@@ -313,7 +484,7 @@ function SetupMigrationDialogBody() {
       return;
     }
     const renderer = await applyRendererItems(
-      plan,
+      activePlan,
       new Set([...keySet].filter((key) => !handledKeys.has(key))),
       {
         isCurrent: () => isDataOwnerIdCurrent(owner),
@@ -329,7 +500,7 @@ function SetupMigrationDialogBody() {
     );
     collected.push(...renderer.results);
     setResults(collected);
-    setPrefsChanged(renderer.prefsChanged);
+    setPrefsChanged((prev) => prev || renderer.prefsChanged);
     setChecklist(nextChecklist);
     busyRef.current = false;
     setPhase('done');
@@ -337,31 +508,147 @@ function SetupMigrationDialogBody() {
   };
 
   const startApply = () => {
-    if (consentPlugins.length > 0) setPhase('permissions');
-    else void runApply([]);
+    if (consentPlugins.length > 0) {
+      setApprovedConsentKeys(new Set(consentPlugins.map((item) => item.key)));
+      setPhase('permissions');
+    } else {
+      void runApply([]);
+    }
+  };
+
+  const confirmPermissionsAndApply = () => {
+    if (!plan) return;
+    const approvedList = consentPlugins
+      .filter((item) => approvedConsentKeys.has(item.key))
+      .map((item) => item.key);
+    const skippedKeys = new Set(
+      consentPlugins.filter((item) => !approvedConsentKeys.has(item.key)).map((item) => item.key),
+    );
+    const nextSelected = new Set([...selected].filter((key) => !skippedKeys.has(key)));
+    const nextSecrets = filterEffectiveSecrets(plan, nextSelected);
+    if (nextSecrets.length === 0) nextSelected.delete(SETUP_MIGRATION_SECRETS_KEY);
+    if (skippedKeys.size > 0) setSelected(nextSelected);
+    const keysOverride = selectableKeys.filter((key) => nextSelected.has(key));
+    void runApply(approvedList, { keysOverride });
+  };
+
+  const reloadWithResume = (resume?: SetupMigrationReloadResume) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    const owner = getDataOwnerGeneration();
+    const reload = () => {
+      if (isDataOwnerGenerationCurrent(owner)) window.location.reload();
+      else busyRef.current = false;
+    };
+    if (resume && owner.dataOwnerId && api.reloadResume) {
+      void api.reloadResume(owner.generation, resume).then(reload, reload);
+    } else {
+      reload();
+    }
   };
 
   const finish = () => {
     if (prefsChanged) {
-      // Interface preferences are read when the window starts.
-      window.location.reload();
+      const guide = getFirstRunGuideState();
+      if (guide.open) {
+        reloadWithResume({
+          action: 'guide',
+          manual: guide.manual,
+          migration: guide.migration,
+          legacyMigrated: guide.legacyMigrated,
+          hasOtherDesktops: guide.hasOtherDesktops === true,
+        });
+      } else {
+        reloadWithResume(checklist.some((item) => !item.done) ? { action: 'checklist-banner' } : undefined);
+      }
       return;
     }
     close();
   };
 
   const openChecklistItem = (item: SetupMigrationChecklistItem) => {
+    closeFirstRunGuide();
+    if (prefsChanged) {
+      reloadWithResume({ action: 'open-item', itemId: item.id });
+      return;
+    }
     dialog.close(() => {
       closeSetupMigration();
-      openChecklistRoute(item);
+      void openChecklistRoute(item);
     });
   };
 
   const walkChecklist = () => {
+    closeFirstRunGuide();
+    const pending = checklist.filter((item) => !item.done);
+    if (prefsChanged) {
+      reloadWithResume({ action: 'walkthrough', itemIds: pending.map((item) => item.id) });
+      return;
+    }
     dialog.close(() => {
       closeSetupMigration();
       startChecklistWalkthrough(checklist, openChecklistRoute);
     });
+  };
+
+  const markChecklistItemDone = (item: SetupMigrationChecklistItem) => {
+    setChecklist((prev) => prev.map((entry) => (entry.id === item.id ? { ...entry, done: true } : entry)));
+    void api
+      .dismiss({ kind: 'checklist-item', id: item.id })
+      .then(() => notifySetupMigrationStateChanged())
+      .catch(() => {});
+  };
+
+  const retryFailed = async () => {
+    if (!plan || busyRef.current || retryingFailed) return;
+    const failedKeys = new Set(results.filter((result) => result.outcome === 'failed').map((result) => result.key));
+    if (failedKeys.size === 0) return;
+    busyRef.current = true;
+    setRetryingFailed(true);
+    setRetryError(null);
+    try {
+      const next = await api.preview(plan.source.deviceId, { forceRefresh: true });
+      if (!mountedRef.current) return;
+      const nextPlan: SetupMigrationPlan = next.rendererPrefs
+        ? { ...next, rendererPrefs: resolveRendererPrefsItem(next.rendererPrefs) }
+        : next;
+      const readyKeys = new Set(defaultSelection(nextPlan));
+      const retryKeys = new Set([...failedKeys].filter((key) => readyKeys.has(key)));
+      const retryingSecrets = retryKeys.has(SETUP_MIGRATION_SECRETS_KEY);
+      if (retryingSecrets && filterEffectiveSecrets(nextPlan, retryKeys).length === 0) {
+        retryKeys.delete(SETUP_MIGRATION_SECRETS_KEY);
+      }
+      if (retryingSecrets || retryKeys.size === 0) {
+        busyRef.current = false;
+        setRetryingFailed(false);
+        setPlan(nextPlan);
+        setSelected(retryKeys);
+        setSettingsExpanded(false);
+        setPhase('review');
+        return;
+      }
+      const retryConsentPlugins = nextPlan.plugins.filter(
+        (item) => item.state === 'ready' && item.consent && retryKeys.has(item.key),
+      );
+      busyRef.current = false;
+      setRetryingFailed(false);
+      setPlan(nextPlan);
+      setSelected(retryKeys);
+      setResults([]);
+      setApplyError(null);
+      if (retryConsentPlugins.length > 0) {
+        setApprovedConsentKeys(new Set(retryConsentPlugins.map((item) => item.key)));
+        setPhase('permissions');
+      } else {
+        void runApply([], { planOverride: nextPlan, keysOverride: [...retryKeys] });
+      }
+    } catch (error: unknown) {
+      if (!mountedRef.current) return;
+      busyRef.current = false;
+      setRetryingFailed(false);
+      const code = extractIpcError(error)?.code;
+      setRetryError(code && READ_ERROR_CODES.has(code) ? code : 'GENERIC');
+    }
   };
 
   const steps = [
@@ -383,7 +670,7 @@ function SetupMigrationDialogBody() {
         <div className="flex items-start justify-between gap-3">
           <p className="min-w-0 flex-1 text-13 leading-[1.5] text-[var(--confirm-desc)]">{t('setupMigration.source.description')}</p>
           {sources !== null && !sourcesFailed ? (
-            <Button variant="secondary" size="sm" compact type="button" onClick={loadSources} className="shrink-0">
+            <Button variant="secondary" size="sm" compact type="button" onClick={() => loadSources()} className="shrink-0">
               {t('setupMigration.source.refresh')}
             </Button>
           ) : null}
@@ -393,7 +680,7 @@ function SetupMigrationDialogBody() {
             message={t(`setupMigration.errors.${readError.code}`, { name: readError.sourceName })}
             actions={
               deviceId && canRead ? (
-                <Button variant="secondary" size="sm" compact onClick={() => read(deviceId)}>
+                <Button variant="secondary" size="sm" compact onClick={() => read(deviceId, { forceRefresh: true })}>
                   {t('setupMigration.source.readAgain')}
                 </Button>
               ) : undefined
@@ -404,7 +691,7 @@ function SetupMigrationDialogBody() {
           <ErrorNotice
             message={t('setupMigration.source.loadFailed')}
             actions={
-              <Button variant="secondary" size="sm" compact onClick={loadSources}>
+              <Button variant="secondary" size="sm" compact onClick={() => loadSources()}>
                 {t('setupMigration.source.reload')}
               </Button>
             }
@@ -481,9 +768,40 @@ function SetupMigrationDialogBody() {
           if (visible.length === 0) return null;
           const ready = visible.filter((row) => row.state === 'ready').map((row) => row.key);
           const checkedCount = ready.filter((key) => selected.has(key)).length;
+          const collapsible = group.id === 'settings' && visible.length > 3;
+          const listContent = (
+            <ul className="border-y border-[var(--border-default)] py-1">
+              {visible.map((row) => {
+                const selectable = row.state === 'ready';
+                return (
+                  <li key={row.key}>
+                    <label
+                      className={cn(
+                        'flex items-center gap-2.5 rounded-lg p-2',
+                        selectable ? 'cursor-pointer hover:bg-[var(--surface-hover)]' : 'cursor-default',
+                      )}
+                    >
+                      <SelectionCheckbox
+                        checked={selectable && selected.has(row.key)}
+                        disabled={!selectable}
+                        ariaLabel={row.title}
+                        onChange={(checked) => toggle([row.key], checked)}
+                      />
+                      <span className={cn('min-w-0 flex-1', !selectable && 'opacity-60')}>
+                        <span className="block break-words text-13 text-[var(--confirm-title)]">{row.title}</span>
+                        {row.meta ? (
+                          <span className="mt-0.5 block break-words text-12 text-[var(--confirm-desc)]">{row.meta}</span>
+                        ) : null}
+                      </span>
+                    </label>
+                  </li>
+                );
+              })}
+            </ul>
+          );
           return (
             <section key={group.id} aria-label={group.title}>
-              <div className="flex items-center justify-between px-2 pb-1">
+              <div className="flex items-center justify-between gap-2 px-2 pb-1">
                 <label className="flex cursor-pointer items-center gap-2.5 text-13 font-medium text-[var(--confirm-title)]">
                   {ready.length > 0 ? (
                     <SelectionCheckbox
@@ -494,41 +812,37 @@ function SetupMigrationDialogBody() {
                   ) : null}
                   {group.title}
                 </label>
-                <span className="text-12 text-[var(--confirm-desc)]">
-                  {t('setupMigration.review.groupCount', { count: checkedCount, selected: checkedCount, total: ready.length })}
+                <span className="flex items-center gap-3 text-12 text-[var(--confirm-desc)]">
+                  <span>
+                    {t('setupMigration.review.groupCount', { count: checkedCount, selected: checkedCount, total: ready.length })}
+                  </span>
+                  {collapsible ? (
+                    <button
+                      type="button"
+                      onClick={() => setSettingsExpanded((prev) => !prev)}
+                      aria-expanded={settingsExpanded}
+                      className="flex items-center gap-1 text-12 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    >
+                      {settingsExpanded ? (
+                        <ChevronDown size={13} aria-hidden="true" />
+                      ) : (
+                        <ChevronRight size={13} aria-hidden="true" />
+                      )}
+                      <span>
+                        {t(
+                          settingsExpanded
+                            ? 'setupMigration.review.collapseDetails'
+                            : 'setupMigration.review.expandDetails',
+                        )}
+                      </span>
+                    </button>
+                  ) : null}
                 </span>
               </div>
               {group.description ? (
                 <p className="px-2 pb-1.5 text-12 leading-[1.5] text-[var(--confirm-desc)]">{group.description}</p>
               ) : null}
-              <ul className="border-y border-[var(--border-default)] py-1">
-                {visible.map((row) => {
-                  const selectable = row.state === 'ready';
-                  return (
-                    <li key={row.key}>
-                      <label
-                        className={cn(
-                          'flex items-center gap-2.5 rounded-lg p-2',
-                          selectable ? 'cursor-pointer hover:bg-[var(--surface-hover)]' : 'cursor-default',
-                        )}
-                      >
-                        <SelectionCheckbox
-                          checked={selectable && selected.has(row.key)}
-                          disabled={!selectable}
-                          ariaLabel={row.title}
-                          onChange={(checked) => toggle([row.key], checked)}
-                        />
-                        <span className={cn('min-w-0 flex-1', !selectable && 'opacity-60')}>
-                          <span className="block break-words text-13 text-[var(--confirm-title)]">{row.title}</span>
-                          {row.meta ? (
-                            <span className="mt-0.5 block break-words text-12 text-[var(--confirm-desc)]">{row.meta}</span>
-                          ) : null}
-                        </span>
-                      </label>
-                    </li>
-                  );
-                })}
-              </ul>
+              {collapsible ? <Collapse open={settingsExpanded}>{listContent}</Collapse> : listContent}
             </section>
           );
         })}
@@ -537,18 +851,18 @@ function SetupMigrationDialogBody() {
             {t('setupMigration.review.present', { count: presentCount })}
           </p>
         ) : null}
-        {plan.checklist.length > 0 ? (
+        {reviewChecklist.length > 0 ? (
           <section aria-label={t('setupMigration.review.checklistTitle')}>
             <h3 className="px-2 pb-1 text-13 font-medium text-[var(--confirm-title)]">
               {t('setupMigration.review.checklistTitle')}
             </h3>
             <p className="px-2 pb-1 text-12 leading-[1.5] text-[var(--confirm-desc)]">
-              {plan.secrets
+              {secretsActive
                 ? t('setupMigration.review.checklistDescriptionWithKeys', { name: sourceName })
                 : t('setupMigration.review.checklistDescription')}
             </p>
             <ul className="border-y border-[var(--border-default)] px-2 py-1">
-              {plan.checklist.map((item) => (
+              {reviewChecklist.map((item) => (
                 <li key={item.id} className="py-1.5 text-13 text-[var(--confirm-title)]">
                   {checklistItemTitle(t, item)}
                 </li>
@@ -564,40 +878,88 @@ function SetupMigrationDialogBody() {
         <p className="text-13 leading-[1.5] text-[var(--confirm-desc)]">
           {t('setupMigration.permissions.description', { count: consentPlugins.length })}
         </p>
-        {consentPlugins.map((item) => (
-          <section key={item.key} className="rounded-xl border border-[var(--border-default)] p-3">
-            <h3 className="pb-2 text-13 font-medium text-[var(--confirm-title)]">
-              {t('setupMigration.permissions.pluginTitle', { name: item.name, version: item.version })}
-            </h3>
-            {item.consent ? <GhostInstallConsentContent facts={item.consent} /> : null}
-          </section>
-        ))}
+        {consentPlugins.map((item) => {
+          const approved = approvedConsentKeys.has(item.key);
+          return (
+            <section key={item.key} className="rounded-xl border border-[var(--border-default)] p-3">
+              <label className="flex cursor-pointer items-center gap-2.5 pb-2 text-13 font-medium text-[var(--confirm-title)]">
+                <SelectionCheckbox
+                  checked={approved}
+                  ariaLabel={item.name}
+                  onChange={(checked) => {
+                    setApprovedConsentKeys((prev) => {
+                      const next = new Set(prev);
+                      if (checked) next.add(item.key);
+                      else next.delete(item.key);
+                      return next;
+                    });
+                  }}
+                />
+                <span>{t('setupMigration.permissions.pluginTitle', { name: item.name, version: item.version })}</span>
+              </label>
+              {item.consent ? (
+                <div className={cn(!approved && 'opacity-50')}>
+                  <GhostInstallConsentContent facts={item.consent} />
+                </div>
+              ) : null}
+            </section>
+          );
+        })}
       </div>
     );
   } else if (phase === 'running') {
     const total = itemPhases.size;
     const completed = [...itemPhases.values()].filter((value) => value !== 'pending' && value !== 'running').length;
+    const ratio = total > 0 ? Math.min(1, completed / total) : 0;
+    const confirmRemainingSec = confirm?.deadlineAt
+      ? Math.max(0, Math.ceil((confirm.deadlineAt - nowMs) / 1000))
+      : null;
     body = (
       <div className="flex flex-col gap-3">
-        <p className="text-13 text-[var(--confirm-desc)]" aria-live="polite">
-          {t('setupMigration.running.progress', { completed, total })}
-        </p>
+        <div className="flex flex-col gap-1.5">
+          <p className="text-13 text-[var(--confirm-desc)]" aria-live="polite">
+            {t('setupMigration.running.progress', { completed, total })}
+          </p>
+          <div
+            role="progressbar"
+            aria-valuenow={completed}
+            aria-valuemin={0}
+            aria-valuemax={total}
+            className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-chip)]"
+          >
+            <div
+              className="h-full w-full origin-left rounded-full bg-[var(--accent-cta-bg)] transition-transform duration-[var(--motion-base,200ms)] ease-[var(--motion-ease-move,cubic-bezier(0.4,0,0.2,1))] motion-reduce:duration-0"
+              style={{ transform: `scaleX(${ratio})` }}
+            />
+          </div>
+        </div>
         {confirm ? (
           <div role="status" className="rounded-xl border border-[var(--border-default)] p-3">
             <p className="text-13 leading-[1.5] text-[var(--confirm-title)]">
               {t('setupMigration.running.confirm', { name: sourceName })}
             </p>
-            <p className="pt-1 text-12 text-[var(--confirm-desc)]">
-              {t('setupMigration.running.confirmCode')}{' '}
-              <span className="select-text font-mono text-16 font-medium tracking-[0.2em] text-[var(--confirm-title)]">
-                {confirm.code}
-              </span>
-            </p>
+            <div className="flex flex-wrap items-baseline justify-between gap-2 pt-1">
+              <p className="text-12 text-[var(--confirm-desc)]">
+                {t('setupMigration.running.confirmCode')}{' '}
+                <span className="select-text font-mono text-16 font-medium tracking-[0.2em] text-[var(--confirm-title)]">
+                  {confirm.code}
+                </span>
+              </p>
+              {confirmRemainingSec !== null ? (
+                <span className="tabular-nums text-12 text-[var(--confirm-desc)]">
+                  {t('setupMigration.running.confirmRemaining', { time: formatCountdown(confirmRemainingSec) })}
+                </span>
+              ) : null}
+            </div>
           </div>
         ) : null}
         <ul className="flex flex-col">
           {[...itemPhases.entries()].map(([key, value]) => (
-            <li key={key} className="flex items-center gap-2.5 py-1.5 text-13 text-[var(--confirm-title)]">
+            <li
+              key={key}
+              ref={key === activeRunningKey ? runningRowRef : undefined}
+              className="flex items-center gap-2.5 py-1.5 text-13 text-[var(--confirm-title)]"
+            >
               <PhaseIcon phase={value} />
               <span className="min-w-0 flex-1 truncate">{labelOf(key)}</span>
             </li>
@@ -616,9 +978,27 @@ function SetupMigrationDialogBody() {
         ) : null}
         {failed.length > 0 ? (
           <section aria-label={t('setupMigration.done.failedTitle', { count: failed.length })}>
-            <h3 className="pb-1 text-13 font-medium text-[var(--confirm-title)]">
-              {t('setupMigration.done.failedTitle', { count: failed.length })}
-            </h3>
+            <div className="flex items-center justify-between gap-2 pb-1">
+              <h3 className="text-13 font-medium text-[var(--confirm-title)]">
+                {t('setupMigration.done.failedTitle', { count: failed.length })}
+              </h3>
+              <Button
+                variant="secondary"
+                size="sm"
+                compact
+                type="button"
+                loading={retryingFailed}
+                disabled={retryingFailed}
+                onClick={() => void retryFailed()}
+              >
+                {t('setupMigration.done.retryFailed', { count: failed.length })}
+              </Button>
+            </div>
+            {retryError ? (
+              <div className="pb-2">
+                <ErrorNotice message={t(`setupMigration.errors.${retryError}`, { name: sourceName })} />
+              </div>
+            ) : null}
             <ul className="flex flex-col">
               {failed.map((result) => (
                 <li key={result.key} className="flex items-start gap-2.5 py-1.5">
@@ -651,6 +1031,7 @@ function SetupMigrationDialogBody() {
                 items={checklist}
                 variant="dialog"
                 onOpen={openChecklistItem}
+                onMarkDone={markChecklistItemDone}
                 onStartAll={walkChecklist}
               />
             </>
@@ -727,7 +1108,7 @@ function SetupMigrationDialogBody() {
             </ol>
           </div>
 
-          <div className="min-h-[240px] flex-1 overflow-y-auto border-y border-[var(--border-default)] px-4 py-4">
+          <div ref={bodyScrollRef} className="min-h-[240px] flex-1 overflow-y-auto border-y border-[var(--border-default)] px-4 py-4">
             <p className="mb-3 text-12 leading-[1.5] text-[var(--confirm-desc)]">{t('setupMigration.source.receivingOn', { name: receiverName })}</p>
             {body}
           </div>
@@ -767,7 +1148,7 @@ function SetupMigrationDialogBody() {
                   size="lg"
                   type="button"
                   // A checklist alone still continues, so it reaches the done page and Settings.
-                  disabled={selectedCount === 0 && plan?.checklist.length === 0}
+                  disabled={selectedCount === 0 && reviewChecklist.length === 0}
                   onClick={startApply}
                 >
                   {selectedCount === 0
@@ -775,16 +1156,30 @@ function SetupMigrationDialogBody() {
                     : t('setupMigration.review.start', { count: selectedCount })}
                 </Button>
               ) : null}
-              {phase === 'permissions' ? (
-                <Button
-                  variant="cta"
-                  size="lg"
-                  type="button"
-                  onClick={() => void runApply(consentPlugins.map((item) => item.key))}
-                >
-                  {t('setupMigration.permissions.confirm', { count: consentPlugins.length })}
-                </Button>
-              ) : null}
+              {phase === 'permissions' ? (() => {
+                const approvedCount = consentPlugins.filter((item) => approvedConsentKeys.has(item.key)).length;
+                const skippedKeys = new Set(
+                  consentPlugins.filter((item) => !approvedConsentKeys.has(item.key)).map((item) => item.key),
+                );
+                const nextSelected = new Set([...selected].filter((key) => !skippedKeys.has(key)));
+                if (plan && filterEffectiveSecrets(plan, nextSelected).length === 0) {
+                  nextSelected.delete(SETUP_MIGRATION_SECRETS_KEY);
+                }
+                const remainingCount = selectableKeys.filter((key) => nextSelected.has(key)).length;
+                return (
+                  <Button
+                    variant="cta"
+                    size="lg"
+                    type="button"
+                    disabled={remainingCount === 0 && reviewChecklist.length === 0}
+                    onClick={confirmPermissionsAndApply}
+                  >
+                    {approvedCount > 0
+                      ? t('setupMigration.permissions.confirm', { count: approvedCount })
+                      : t('setupMigration.permissions.skipAll')}
+                  </Button>
+                );
+              })() : null}
               {phase === 'running' ? (
                 <Button variant="cta" size="lg" type="button" loading disabled>
                   {t('setupMigration.running.label')}
@@ -829,6 +1224,7 @@ export function buildReviewGroups(
   t: ReturnType<typeof useTranslation>['t'],
   toolNames: ReadonlyMap<string, string>,
   sourceDisplayName: string = plan.source.name,
+  options?: { selected?: ReadonlySet<string> },
 ): ReviewGroup[] {
   const reasonMeta = (reason?: string) =>
     reason ? t(`setupMigration.review.reason.${reason}`) : t('setupMigration.review.kept');
@@ -894,10 +1290,16 @@ export function buildReviewGroups(
       meta: item.state === 'kept' ? t('setupMigration.review.kept') : undefined,
     })),
   ];
+  const effectiveSecrets = filterEffectiveSecrets(plan, options?.selected);
+  const secretsChecked = Boolean(
+    plan.secrets && (options?.selected ? options.selected.has(plan.secrets.key) : true),
+  );
   const copyable = new Set(
-    (plan.secrets?.items ?? [])
-      .filter((item) => item.kind === 'provider' || item.kind === 'mcp')
-      .map((item) => `${item.kind}:${item.ref}`),
+    secretsChecked
+      ? (plan.secrets?.items ?? [])
+          .filter((item) => item.kind === 'provider' || item.kind === 'mcp')
+          .map((item) => `${item.kind}:${item.ref}`)
+      : [],
   );
   const connections: ReviewRow[] = [
     ...plan.providers.map((item) => ({
@@ -925,16 +1327,17 @@ export function buildReviewGroups(
               : t('setupMigration.review.mcp', { url: safeHost(item.server.url) }),
     })),
   ];
-  const secrets: ReviewRow[] = plan.secrets
-    ? [
-        {
-          key: plan.secrets.key,
-          title: t('setupMigration.review.secrets.title', { count: plan.secrets.items.length }),
-          state: plan.secrets.state,
-          meta: plan.secrets.items.map(secretName).join(t('setupMigration.listSeparator')),
-        },
-      ]
-    : [];
+  const secrets: ReviewRow[] =
+    plan.secrets && effectiveSecrets.length > 0
+      ? [
+          {
+            key: plan.secrets.key,
+            title: t('setupMigration.review.secrets.title', { count: effectiveSecrets.length }),
+            state: plan.secrets.state,
+            meta: effectiveSecrets.map(secretName).join(t('setupMigration.listSeparator')),
+          },
+        ]
+      : [];
   const ssh: ReviewRow[] = (plan.sshHosts ?? []).map((item) => ({
     key: item.key,
     title: item.displayName,

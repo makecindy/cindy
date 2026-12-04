@@ -73,3 +73,38 @@ ID 去重，兼容旧桌面的精确读回包和读取超时。其余可能已�
 新控制端连接旧被控端时沿用原有回执流程，因此已部署的自建中转可继续使用现有帧格式、能力协商和内核。
 本次验证通过共享客户端测试（1,382 项）、自建中转测试（62 项）及真实进程回环互通测试（2 项）。
 回环场景覆盖客户端加入、签名通信和自动重连；撤回气泡本身由桌面队列回归用例验证。
+
+## 手机普通对话先建记录、首条输入再启动 Agent
+
+Mobile 在普通、本机执行、非协同的 dialogue 创建请求中增量携带
+`deferRuntimeStart: true`（覆盖新建管线与持久发件箱断链代建路径）。Desktop 在既有创建锁、
+创建取消和账号边界内，复用 `createUserSession` 的模型准入与持久化，只保存新任务，
+不等待原生 Agent 启动。首次入队仍由既有持久输入协调器接收，随后发送事务按数据库配置懒启动
+Agent；凭证、工作区、权限及运行期路由校验继续由该事务执行，启动失败沿用发送错误与恢复路径。
+任务记录创建成功不代表消息已发送，手机仍须等入队回执。
+
+手机收到持久接收回执后，保留已交接的 `host-owned` 投递事实，消息气泡不再显示发送圈。
+若消息尚未回流、也未收到真实执行信号（`maker:status`、活跃快照的 `isTurnRunning: true` 或流式回复），活动行显示「准备中」；
+活动推送的 `phase: running` 包含入队预览和冷启动，不能单独作为结束准备的依据。手机在本地运行状态中
+单独记录执行证据，重连沿用现有活跃快照恢复；晚于新运行事件到达的旧快照不得覆盖新的开始或结束。
+正式历史替换待发气泡也会结束此提示，因此不要求旧电脑新增一种启动事件。
+排队、插话在途、失败、待核对、断线、重连、自愈和等待用户处理保留各自状态，不由准备提示覆盖；
+上一轮残留的未读终态活动不会阻挡新一轮已接收消息显示「准备中」。
+此显示改动仅消费现有 `inputDeliveryVersion: 1` 回执、队列/历史及运行事件，
+不新增 wire 字段、请求或轮询。缺少持久接收能力的旧电脑继续走 `confirming` 与历史确认，
+手机不会凭创建成功或超时推断「已接收」；旧手机连接新电脑继续使用原显示。
+
+成功结果附带可选 `session`（与 `local-db:sessions:get` 相同的任务投影），手机核对
+`id` 与非空 `workingDir === workDir` 后直接采用，省掉创建后的 `local-db:sessions:get`
+往返，并在连接代次未变化时直接交进既有新建交接缓存（`seedOutboxSessionHandoff` /
+`takeOutboxSessionHandoff` / `peekOutboxSessionClearBoundary`）供发件箱首条投递复用。
+旧电脑及 Node Host 忽略新提示、照常启动 Agent；结果没有 `session` 或字段不匹配时手机保留
+`local-db:sessions:get` 查询；旧手机不发提示，Desktop 保持原创建语义。已有同 `id` 的任务、
+项目、协同、SSH、另一电脑执行、插件引擎和原生恢复继续走原创建路径。不更改
+`local-db:sessions:create` 的本机准入边界。
+
+沿用既有 `maker:create-session` invoke、结果与 relay 帧，不新增 channel、权限、重试、
+缓存或中转字段；官方与自建中转只透明转发业务载荷，已部署自建中转无需修改或升级；
+新旧客户端可任意顺序更新。无数据库 migration、system prompt 或 Mobile 原生指纹变化。
+回归入口：`sessionCreateHandler.test.ts`、`sessionsUpdate.test.ts`、`newSession.test.ts`、
+`newSessionCreation.test.ts`、`pendingSendItems.test.ts`、`PendingSendBubble.touch.test.tsx`。

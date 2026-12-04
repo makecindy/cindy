@@ -5,7 +5,7 @@
 import type { ProviderLocalLoadDeps } from '../provider-group/localLoad.js';
 import { isMobilePlatform } from '@cindy/maker-shared/device-list';
 import { MACHINE_STATUS_CHANNEL, parseMachineStatus, type MachineStatus } from '@cindy/device-link';
-import type { DeviceLinkDeviceView } from '../../shared/deviceLinkIpc.js';
+import type { DeviceLinkDeviceView, DeviceLinkWolStatusSnapshot } from '../../shared/deviceLinkIpc.js';
 import { parseSshStatus } from './sshStatus.js';
 
 export type MachineAvailability =
@@ -34,6 +34,12 @@ export interface ComputerMachine {
   osVersion: string | null;
   availability: MachineAvailability;
   status: MachineStatus | null;
+  /** Present on offline computers when WOL proxy discovery ran. */
+  wol?: {
+    canWake: boolean;
+    proxyDeviceIds: string[];
+    proxyUpdateRequired?: boolean;
+  };
 }
 
 export interface SshMachine {
@@ -82,6 +88,11 @@ export interface MachineDirectoryDeps {
   isSshKeyKnown(hostname: string, port: number): Promise<boolean>;
   /** 传输层等多久算这次没问到：一台卡住不能拖住其他机器。 */
   probeTimeoutMs?: number;
+  /** Optional WOL proxy status probe for offline same-account computers. */
+  getWolStatus?(
+    devices: readonly DeviceLinkDeviceView[],
+    probeTimeoutMs?: number,
+  ): Promise<DeviceLinkWolStatusSnapshot | null>;
 }
 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -147,7 +158,8 @@ export async function listMachines(deps: MachineDirectoryDeps): Promise<MachineD
     deviceId: 'local', name: deps.selfName(), platform: process.platform, appVersion: null, lastSeenAt: null,
     online: true, busy: false, remoteControlEnabled: false, controlEnabled: false, isSelf: true,
   } satisfies DeviceLinkDeviceView];
-  const [computers, ssh] = await Promise.all([
+  const hasOfflineComputers = devices.some(device => !device.isSelf && !device.online);
+  const [computers, ssh, wolSnapshot] = await Promise.all([
     Promise.all(devices.map(async (device): Promise<ComputerMachine> => ({
       kind: 'computer',
       deviceId: device.deviceId,
@@ -165,11 +177,33 @@ export async function listMachines(deps: MachineDirectoryDeps): Promise<MachineD
       const others = hosts.filter(other => other.id !== host.id && other.hostname === host.hostname).map(other => other.id);
       return others.length ? { ...host, sameAddressAs: others } : host;
     }) }), (error: unknown) => ({ error: message(error) })),
+    hasOfflineComputers && deps.getWolStatus
+      ? (() => {
+          const outerTimeoutMs = deps.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
+          const totalWolBudgetMs = Math.max(500, outerTimeoutMs - 400);
+          return withTimeout(deps.getWolStatus(devices, totalWolBudgetMs), outerTimeoutMs).catch(() => null);
+        })()
+      : Promise.resolve(null),
   ]);
+  const enrichedComputers = wolSnapshot
+    ? computers.map((computer) => {
+        if (computer.availability !== 'offline') return computer;
+        const wolEntry = wolSnapshot.offlineTargets[computer.deviceId];
+        if (!wolEntry) return computer;
+        return {
+          ...computer,
+          wol: {
+            canWake: wolEntry.canWake,
+            proxyDeviceIds: wolEntry.proxyDeviceIds,
+            ...(wolEntry.proxyUpdateRequired ? { proxyUpdateRequired: true } : {}),
+          },
+        };
+      })
+    : computers;
   // Read after listSsh, which loads the config: an empty list must not read as "no SSH hosts".
   const sshProblem = deps.sshConfigProblem?.() ?? null;
   return {
-    computers,
+    computers: enrichedComputers,
     ssh: 'hosts' in ssh ? ssh.hosts : [],
     ...('error' in ssh ? { sshError: ssh.error } : sshProblem ? { sshError: sshProblem } : {}),
     ...('error' in listed ? { computersError: listed.error } : {}),

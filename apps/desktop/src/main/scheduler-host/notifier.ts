@@ -25,6 +25,7 @@ export interface ScheduleNotifierDeps {
 export interface ScheduleNotifierRuntime {
   getMobileNotifyGeneration(): number;
   isSessionNotificationsMutedSync(sessionId: string): boolean;
+  isRunProjectMuted?(target: { sessionId?: string; workingDir?: string }): Promise<boolean>;
   showSessionNotification(payload: { sessionId: string; title: string; kind: 'done' | 'error'; body?: string }): void;
   /** Optional localized short failure reason for desktop OS notifications. */
   formatFailureNotificationBody?: (run: ScheduleRun) => string | undefined;
@@ -49,10 +50,15 @@ export class ScheduleNotifier implements Notifier {
         this.deps.logger.warn?.('scheduler failure dedup lookup failed', error);
       }
     }
+    const mutedByProject =
+      run.status === 'success' &&
+      run.completionNotificationRequested !== true &&
+      (await this.runtime.isRunProjectMuted?.({ sessionId: run.sessionId, workingDir: schedule.workingDir })) === true;
     if (this.runtime.getMobileNotifyGeneration() !== generation) return;
     // 「消息免打扰」任务不再发个人提醒。wecomGroup 是共享群通知,不跟个人静音走;
     // 手机通道在 sendMobileSessionNotify 内另有同一道门,覆盖不走这里的调用方。
-    const muted = run.sessionId ? this.runtime.isSessionNotificationsMutedSync(run.sessionId) : false;
+    const mutedBySession = run.sessionId ? this.runtime.isSessionNotificationsMutedSync(run.sessionId) : false;
+    const muted = mutedBySession || mutedByProject;
     if (
       schedule.notify.desktop &&
       !muted &&
@@ -81,7 +87,7 @@ export class ScheduleNotifier implements Notifier {
     }
     // 手机推送只跟随个人通知通道:desktop / feishu 全关表示用户不想被这个调度
     // 单独打扰。wecomGroup 是共享群通知,不能隐式开启个人移动推送。
-    if (run.sessionId && (schedule.notify.desktop || schedule.notify.feishu)) {
+    if (run.sessionId && !mutedByProject && (schedule.notify.desktop || schedule.notify.feishu)) {
       try {
         // 正文带运行结果摘要(与飞书卡片同源素材):成功给 resultText,失败给
         // errorMsg;缺省回退终态短文案。截断由 mobileNotify 按协议上限统一处理。
