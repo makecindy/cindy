@@ -229,6 +229,40 @@ describe('createHorizontalSwipeGesture', () => {
     gesture.dispose();
   });
 
+  it.each([false, true])('does not reinterpret a scroller fling at the edge as navigation (exact=%s)', (exact) => {
+    let canScrollInsideTarget = true;
+    const onProgress = vi.fn();
+    const onTrigger = vi.fn();
+    const gesture = createHorizontalSwipeGesture({
+      canNavigate: () => true,
+      isBlockedTarget: () => canScrollInsideTarget,
+      onProgress,
+      onEnd: vi.fn(),
+      onTrigger,
+    });
+
+    gesture.onScrollBegin(exact);
+    gesture.onWheel(wheel(-20));
+    gesture.onScrollEnd('fling', exact);
+    gesture.onScrollEnd('end', exact);
+    canScrollInsideTarget = false;
+    gesture.onWheel(wheel(-50));
+    vi.advanceTimersByTime(250);
+    gesture.onWheel(wheel(-50));
+    gesture.onWheel(wheel(-50));
+    vi.advanceTimersByTime(100);
+    expect(onProgress).not.toHaveBeenCalled();
+    expect(onTrigger).not.toHaveBeenCalled();
+
+    if (exact) gesture.onMomentumEnd();
+    else gesture.onScrollEnd('cancel');
+    gesture.onWheel(wheel(-50));
+    gesture.onWheel(wheel(-50));
+    gesture.onScrollEnd('end', exact);
+    expect(onTrigger).toHaveBeenCalledExactlyOnceWith('back');
+    gesture.dispose();
+  });
+
   it('filters out discrete mouse tilt-wheels, modified wheels, and unavailable boundaries', () => {
     const onProgress = vi.fn();
     const onTrigger = vi.fn();

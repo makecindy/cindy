@@ -325,8 +325,8 @@ type GesturePhase = 'idle' | 'evaluating' | 'tracking' | 'locked-scroll' | 'cool
  *   tracking（ready=true）结算时机（满足任一即切换，不等漫长惯性尾滑）：
  *     1) 收到原生 `scroll-end`（end / fling）；
  *     2) 仅在未收到 scroll-begin 时，检测惯性衰减或静默 90ms。
- *   触发后立即进入 cooldown 吞掉剩余惯性尾滑；冷却期结束后若检测到新一轮明显加速（新落指快滑）
- *   立即解锁，保证连续多次后退/前进同样顺畅。
+ *   收到 fling 后，不论是否触发导航，惯性帧都不能开启新手势；新一轮 scroll-begin、
+ *   取消或 momentum-end 会解除屏蔽。未收到 fling 时，用 cooldown 过滤导航后的尾滑。
  */
 export function createHorizontalSwipeGesture(
   options: HorizontalSwipeGestureOptions,
@@ -484,7 +484,7 @@ export function createHorizontalSwipeGesture(
 
   return {
     onScrollBegin(exact = false) {
-      if (!exact && phase === 'cooldown' && now() < cooldownUntil) return;
+      if (!exact && !momentumActive && phase === 'cooldown' && now() < cooldownUntil) return;
       resetToIdle();
       scrollInProgress = true;
       momentumActive = false;
@@ -492,51 +492,21 @@ export function createHorizontalSwipeGesture(
 
     onScrollEnd(reason, exact = false) {
       scrollInProgress = false;
-      if (exact) {
-        if (reason === 'cancel') {
-          momentumActive = false;
-          resetToIdle();
-          return;
-        }
-        if (reason === 'fling') {
-          momentumActive = true;
-          if (phase === 'tracking') {
-            settleGesture(true);
-          } else if (phase === 'evaluating' || phase === 'locked-scroll') {
-            resetToIdle();
-          }
-          return;
-        }
-        // reason === 'end'：AppKit NSEventPhaseEnded，手指真正离开触控板的精确时刻。
-        if (phase === 'tracking') {
-          settleGesture(true);
-        } else if (phase === 'evaluating' || phase === 'locked-scroll') {
-          resetToIdle();
-        }
-        return;
-      }
-
       if (reason === 'cancel') {
-        if (phase === 'cooldown') {
-          if (now() >= cooldownUntil) {
-            clearTimer();
-            phase = 'idle';
-          }
-          return;
-        }
+        if (!exact && !momentumActive && phase === 'cooldown' && now() < cooldownUntil) return;
+        momentumActive = false;
         resetToIdle();
         return;
       }
-      if (phase === 'cooldown') {
-        scheduleTimer(momentumSilenceMs, () => {
-          if (phase === 'cooldown') phase = 'idle';
-        });
-        return;
-      }
+      if (reason === 'fling') momentumActive = true;
       if (phase === 'tracking') {
         settleGesture(true);
       } else if (phase === 'evaluating' || phase === 'locked-scroll') {
         resetToIdle();
+      } else if (!exact && !momentumActive && phase === 'cooldown') {
+        scheduleTimer(momentumSilenceMs, () => {
+          if (phase === 'cooldown') phase = 'idle';
+        });
       }
     },
 
@@ -554,8 +524,7 @@ export function createHorizontalSwipeGesture(
         return;
       }
 
-      // 原生 AppKit 明确处于抬手惯性阶段：完全忽略，绝不误开新一轮手势。
-      if (momentumActive && !scrollInProgress) {
+      if (momentumActive) {
         return;
       }
 
