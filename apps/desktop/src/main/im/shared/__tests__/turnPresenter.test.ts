@@ -671,3 +671,65 @@ describe('createProgressEmitter — async emit 失败/重试状态机(P2: reject
     }
   });
 });
+
+/*
+ * 测试价值（createTurnPresenter — 渲染能力边界与 cindy-ui 进度快照降级）
+ * - 生产入口与可观察结果：createTurnPresenter(onProgress) 为官方 hook 推送流式快照。
+ * - 依据：外部 IM（不支持 cindy-ui）在流式阶段收到未闭合/已提交 cindy-ui JSON 时不得透传原始协议，
+ *   同时保留 wholeText()/finalText() 原文供落库与上游收口判定；支持 cindy-ui 的 Cindy 原生端保留原文。
+ * - 覆盖缺口：既有用例仅测纯文本进度，未覆盖 cindy-ui 流式围栏、whole/latest 截断按降级长度计算及能力边界。
+ * - 最小失败输入：分块注入 ```cindy → ```cindy-ui\n{"version":1 → 完整 op；tier：unit。
+ */
+describe('createTurnPresenter — cindy-ui rendering capability boundary', () => {
+  const richBlock = '```cindy-ui\n'
+    + JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'h', kind: 'heading', props: { text: '实时摘要' } }) + '\n'
+    + JSON.stringify({ seq: 2, op: 'create', id: 's', kind: 'steps', props: { items: [{ label: '拉取数据', status: 'done' }] } }) + '\n'
+    + '```';
+
+  it.each(['latest', 'whole'] as const)('projects cindy-ui in progress frames for external IM (%s) while keeping raw wholeText', (progressBodyMode) => {
+    vi.useFakeTimers();
+    try {
+      const frames: string[] = [];
+      const p = createTurnPresenter({
+        mode: 'finalized-segments',
+        progressBodyMode,
+        onProgress: (frame) => void frames.push(frame),
+      });
+      p.applyText(text('```cindy', false));
+      p.flushProgress();
+      p.applyText(text('-ui\n{"version":1,"seq":1', false));
+      p.flushProgress();
+      expect(frames).toEqual([]);
+
+      p.applyText(text(richBlock, true, { source: 'codex' }));
+      p.flushProgress();
+      expect(frames.at(-1)).toContain('### 实时摘要');
+      expect(frames.at(-1)).toContain('✓ 拉取数据');
+      expect(frames.join('\n')).not.toContain('cindy-ui');
+      expect(frames.join('\n')).not.toContain('"op"');
+      // 原始文本保持完整，供会话落库及收口链路独立处理。
+      expect(p.wholeText()).toContain('```cindy-ui');
+      p.stopProgress();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('preserves raw cindy-ui when target client supports cindy-ui natively', () => {
+    vi.useFakeTimers();
+    try {
+      const frames: string[] = [];
+      const p = createTurnPresenter({
+        mode: 'finalized-segments',
+        renderCapabilities: { supportsCindyUi: true },
+        onProgress: (frame) => void frames.push(frame),
+      });
+      p.applyText(text(richBlock, true, { source: 'codex' }));
+      p.flushProgress();
+      expect(frames.at(-1)).toBe(richBlock);
+      p.stopProgress();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

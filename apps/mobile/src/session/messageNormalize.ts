@@ -12,6 +12,7 @@ import { forwardedRequestDisplayText } from '@cindy/maker-shared/message-source'
 import { formatDuration } from '@cindy/maker-shared/message-render';
 import { parseMcpAppHistory } from '@cindy/maker-shared/mcp-apps';
 import { collectPluginInvocations, type PluginInvocation } from './pluginInvocations';
+import type { MobileBotStartedTask } from './companionStartedTasks';
 import { extractPayloadToolResultFiles, extractPayloadToolCardIds, extractPayloadTurnEndCardIds, type PayloadToolFile } from '@cindy/maker-shared/payload-summary';
 import { placeBotTaskCardsAfterIntroduction, readBotCollaborationMeta, type BotCollaborationMeta } from '@cindy/maker-shared/botCollaboration';
 import { readBotDirectMessageMeta, type BotDirectMessageMeta } from '@cindy/maker-shared/botDirectMessage';
@@ -35,7 +36,11 @@ import {
 } from '@cindy/maker-shared/agent-task';
 import { isSyntheticTriggerText, parseInputHandoffEndRecord } from '@cindy/maker-shared/synthetic-trigger';
 import {
-  asyncQuestionReplyDisplayText, isAnsweredAsyncQuestionClientId, isAsyncQuestionReplyClientId,
+  answeredAsyncQuestionRequestId,
+  asyncQuestionReplyDisplayText,
+  isAnsweredAsyncQuestionClientId,
+  isAsyncQuestionReplyClientId,
+  placeAnsweredAsyncQuestionsAtReplies,
 } from '@cindy/maker-shared/interaction';
 import {
   isHookSchedulerOrigin,
@@ -65,6 +70,7 @@ import {
   type OrcaCollabCard,
 } from '@/session/orcaCollab';
 import { isMobileImPlatform, orcaAutoBridgeBatchCount, type MobileImPlatform } from '@/session/messageSourceLabels';
+import { isOrcaMessageSender, readMessageSender, type MessageSender } from '@cindy/maker-shared/message-sender';
 import {
   parseMobilePersistedSessionReferenceMetadata,
   type MobilePersistedSessionReferenceMetadata,
@@ -159,12 +165,19 @@ export interface NormalizedRemoteMessage {
   modelMismatch?: { selected: string; actual: string; providerName?: string };
   /** Orca 协同卡片(Lead 派活 / Lead↔worker 互发消息);存在时由 MessageRenderer 渲染成专属卡片而非普通气泡。 */
   orcaCard?: OrcaCollabCard;
+  /**
+   * 宿主盖章(agentMeta.origin.kind='orca')的 Orca 互发消息的发送方:与 orcaCard 同时存在,渲染层优先按它画成
+   * 回复侧「发送方一行 + 正文预览」;只有信封、没有宿主来源的旧行没有它,保持原协同卡片。
+   */
+  agentSender?: MessageSender;
   /** Structured settled ask_user classification for rich history card & safe expired follow-up. */
   askUserCard?: {
     requestId?: string;
     classification: AskUserCardClassification;
   };
   companion?: { kind: 'task'; meta: BotCollaborationMeta } | { kind: 'direct'; meta: BotDirectMessageMeta };
+  /** assistant 专用:本轮伙伴回复开启或交出的任务列表(由 companionProcessItems 挂载)。 */
+  botStartedTasks?: readonly MobileBotStartedTask[];
   /** tool 消息专用:tool_result 是否已到达(含被隐藏的 orca 空结果),驱动工具行 running/done 状态。 */
   toolSettled?: boolean;
   /** Large settled tool input is fetched only when the user asks to view it. */
@@ -317,12 +330,49 @@ export function normalizeRemoteMessages(
       return typeof message.content === 'string' && message.content.trim() ? 'prose' : 'other';
     },
   );
-  const toolResultPairing = buildMessageToolResultPairing(sorted, {
+  const relocatedAskCreatedAt = new WeakMap<RemoteMessage, string>();
+  const ordered = placeAnsweredAsyncQuestionsAtReplies(
+    sorted,
+    (message) => {
+      if (message.role === 'ask_user') {
+        const content = readRecord(message.content);
+        const requestId = readString(content?.requestId);
+        if (content?.status === 'answered' && requestId) {
+          return {
+            kind: 'answered-ask',
+            requestId,
+            optimisticTail: message.agentMeta?.optimisticAsyncAnswer === true,
+          };
+        }
+        return null;
+      }
+      if (message.role === 'user') {
+        const requestId = answeredAsyncQuestionRequestId(message.clientId);
+        return requestId ? { kind: 'answer-reply', requestId } : null;
+      }
+      return null;
+    },
+    (askRow, replyRow) => {
+      if (replyRow?.createdAt) {
+        relocatedAskCreatedAt.set(askRow, replyRow.createdAt);
+      } else {
+        const autoReview = readRecord(askRow.agentMeta?.autoReviewUserText);
+        const acceptedAt = typeof autoReview?.acceptedAt === 'number' && Number.isFinite(autoReview.acceptedAt)
+          ? autoReview.acceptedAt
+          : null;
+        if (acceptedAt !== null) {
+          relocatedAskCreatedAt.set(askRow, new Date(acceptedAt).toISOString());
+        }
+      }
+      return askRow;
+    },
+  );
+  const toolResultPairing = buildMessageToolResultPairing(ordered, {
     contentToPreview: toolResultContentToPreview,
   });
 
   const result: NormalizedRemoteMessage[] = [];
-  for (const message of sorted) {
+  for (const message of ordered) {
     if (message.role === 'tool_result') continue;
     if (message.role === 'assistant') {
       const call = readVoiceCallRecord(message.agentMeta?.voiceCall);
@@ -420,7 +470,7 @@ export function normalizeRemoteMessages(
     }
 
     if (message.role === 'ask_user') {
-      const ask = normalizeAskUser(message, options.pendingQuestionIds);
+      const ask = normalizeAskUser(message, options.pendingQuestionIds, relocatedAskCreatedAt.get(message));
       if (ask) result.push(ask);
       continue;
     }
@@ -583,6 +633,7 @@ export function normalizeRemoteMessages(
         orcaAutoBridgeBatchCount(orcaOrigin),
       );
       if (reportCard) {
+        const agentSender = readMessageSender(message.content, message.agentMeta);
         result.push({
           key: messageNormalizeKey(message),
           source: message,
@@ -593,6 +644,7 @@ export function normalizeRemoteMessages(
           label: reportCard.variant === 'report' ? 'orca:report' : 'user',
           body: reportCard.body,
           orcaCard: reportCard,
+          ...(isOrcaMessageSender(agentSender) ? { agentSender } : {}),
           align: 'agent',
           createdAt: message.createdAt,
           ...(orcaAutoBridgeBatchCount(orcaOrigin) ? {} : readSessionOrigin(message)),
@@ -972,7 +1024,11 @@ function normalizeGoalCard(message: RemoteMessage): NormalizedRemoteMessage | nu
   };
 }
 
-function normalizeAskUser(message: RemoteMessage, pendingQuestionIds?: ReadonlySet<string>): NormalizedRemoteMessage | null {
+function normalizeAskUser(
+  message: RemoteMessage,
+  pendingQuestionIds?: ReadonlySet<string>,
+  createdAtOverride?: string,
+): NormalizedRemoteMessage | null {
   const content = readRecord(message.content);
   if (!content) return null;
   const withdrawalReason = content.status === 'cancelled' ? readString(content.withdrawalReason) : undefined;
@@ -1028,7 +1084,7 @@ function normalizeAskUser(message: RemoteMessage, pendingQuestionIds?: ReadonlyS
       classification,
     },
     align: 'agent',
-    createdAt: message.createdAt,
+    createdAt: createdAtOverride ?? message.createdAt,
   };
 }
 

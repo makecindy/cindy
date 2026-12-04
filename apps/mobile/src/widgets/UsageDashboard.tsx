@@ -53,7 +53,7 @@ function compact(value: number, locale: string) {
 
 // Match the widget: accept model buckets only when the complete period has the
 // expected layout. Earlier desktops expose three harness buckets instead.
-function chartBuckets(usage: Snapshot['usage'], colors: ThemeColors, other: string) {
+function chartBuckets(usage: Snapshot['usage'], colors: ThemeColors, other: string, pluginEngine: string) {
   const models = usage.models;
   if (models?.length && usage.daily.every(day =>
     day.models?.length === models.length + 1 && day.modelTokens?.length === models.length + 1)) {
@@ -64,8 +64,10 @@ function chartBuckets(usage: Snapshot['usage'], colors: ThemeColors, other: stri
   }
   return [{ label: 'Codex', color: colors.taskTagBlue, index: 1 },
     { label: 'Claude Code', color: colors.taskTagCoral, index: 0 },
-    { label: 'Pi', color: colors.taskTagTeal, index: 2 }].map(bucket => ({
-    ...bucket, rest: false, value: (day: Snapshot['usage']['daily'][number]) => day.tokens[bucket.index]!,
+    { label: 'Pi', color: colors.taskTagTeal, index: 2 },
+    { label: pluginEngine, color: colors.taskTagPurple, index: 4 },
+    { label: other, color: colors.taskTagGray, index: 3 }].map(bucket => ({
+    ...bucket, rest: false, value: (day: Snapshot['usage']['daily'][number]) => (day.tokens[bucket.index] ?? 0),
   }));
 }
 
@@ -73,8 +75,8 @@ function chartBuckets(usage: Snapshot['usage'], colors: ThemeColors, other: stri
  * The one grouping behind both the bars and the share list, in stacking order. With more
  * than four non-empty buckets, the three largest models stay and everything else is "Other".
  */
-function usageSeries(usage: Snapshot['usage'], colors: ThemeColors, other: string) {
-  const buckets = chartBuckets(usage, colors, other).map(bucket => ({ ...bucket,
+function usageSeries(usage: Snapshot['usage'], colors: ThemeColors, other: string, pluginEngine: string) {
+  const buckets = chartBuckets(usage, colors, other, pluginEngine).map(bucket => ({ ...bucket,
     tokens: usage.daily.reduce((total, day) => total + bucket.value(day), 0) })).filter(bucket => bucket.tokens > 0);
   if (buckets.length <= 4) return buckets;
   const kept = new Set(buckets.filter(bucket => !bucket.rest).sort((a, b) => b.tokens - a.tokens).slice(0, 3));
@@ -89,7 +91,7 @@ function HistoryBars({ snapshot, small = false }: { snapshot: Snapshot; small?: 
   const days = snapshot.usage.daily.slice(-30);
   const max = Math.max(1, ...days.map(day => sum(day.tokens)));
   const { t } = useTranslation();
-  const series = usageSeries(snapshot.usage, colors, t('devices.usageOther'));
+  const series = usageSeries(snapshot.usage, colors, t('devices.usageOther'), t('models.pluginEngines.genericName'));
   const height = small ? 28 : 108;
   const average = days.length ? days.reduce((total, day) => total + sum(day.tokens), 0) / days.length : 0;
   return <View style={{ flexDirection: 'row', gap: small ? 2 : 3, height, alignItems: 'flex-end' }}>
@@ -160,7 +162,7 @@ export function UsageDashboard({ snapshot, name }: { snapshot: Snapshot; name?: 
   const { sources, usage, strings } = snapshot;
   const day = usage.daily.at(-1);
   const money = (amount: number) => snapshot.moneySymbol + amount.toLocaleString(i18n.language, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  const grouped = usageSeries(usage, colors, t('devices.usageOther'));
+  const grouped = usageSeries(usage, colors, t('devices.usageOther'), t('models.pluginEngines.genericName'));
   // Largest first; a merged "Other" always closes the list.
   const series = [...grouped].sort((a, b) => (a.index < 0 ? 1 : b.index < 0 ? -1 : b.tokens - a.tokens));
   const staleNotice = useStaleNotice(snapshot);
@@ -178,7 +180,7 @@ export function UsageDashboard({ snapshot, name }: { snapshot: Snapshot; name?: 
         <TokenScope scope={usage.scope} name={name} /></View>
       {day ? <>
         <View><Text style={s.hero}>{compact(sum(day.tokens), i18n.language)} <Text style={s.meta}>{t('session.menu.usage.tokenUnit')}</Text></Text>
-          <Text style={s.meta}>{t('session.menu.usage.estimatedValue')} {money(sum(day.money))} · {t('session.menu.usage.actualCost')} {money(day.paid)}</Text></View>
+          <Text style={s.meta}>{t('session.menu.usage.estimatedValue')} {money(sum(day.money) + (day.acpEstimate ?? 0))} · {t('session.menu.usage.actualCost')} {money(day.paid)}</Text></View>
         <View>{strings.dailyAverage && <Text style={[s.meta, { textAlign: 'right', marginBottom: spacing.sm }]}>
           {strings.dailyAverage} {compact(periodTotal / usage.daily.length, i18n.language)} {t('session.menu.usage.tokenUnit')}</Text>}
           <HistoryBars snapshot={snapshot} />
@@ -205,7 +207,7 @@ export function UsageDashboard({ snapshot, name }: { snapshot: Snapshot; name?: 
 }
 
 const styles = (c: ThemeColors) => StyleSheet.create({
-  card: { backgroundColor: c.surfaceElevated, borderWidth: StyleSheet.hairlineWidth, borderColor: c.borderTranslucent, borderRadius: radius.container, padding: spacing.xl, gap: spacing.lg },
+  card: { backgroundColor: c.surfaceElevated, borderWidth: StyleSheet.hairlineWidth, borderColor: c.borderTranslucent, borderRadius: radius.container, paddingHorizontal: spacing.lg, paddingVertical: spacing.xl, gap: spacing.lg },
   drawer: { backgroundColor: c.surface, borderWidth: StyleSheet.hairlineWidth, borderColor: c.borderTranslucent, borderRadius: radius.container, padding: spacing.lg, gap: spacing.md },
   between: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm },
   scope: { flexShrink: 1, textAlign: 'right' },

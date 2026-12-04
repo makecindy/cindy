@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({ cloudRefresh: vi.fn(async () => {}), cloudError: null as string | null, push: vi.fn(),
   openTeammate: vi.fn(async (_row: unknown) => {}),
+  setTeammatesCollapsed: vi.fn(async (_collapsed: boolean) => {}),
   startBot: vi.fn(), startGroup: vi.fn(),
   cloudActor: null as null | { id: string }, createOptions: null as any, collapsed: false, showAvatars: true, unread: false,
   cacheRevision: 0, cacheListeners: new Set<() => void>(), unreadIds: new Set<string>(),
@@ -33,6 +34,7 @@ vi.mock('expo-router', () => ({ useFocusEffect: () => {} }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }));
 vi.mock('lucide-react-native', () => ({
   Check: () => null, ChevronDown: () => null, ChevronRight: () => null, ChevronUp: () => null,
+  CircleUserRound: () => null, LayoutList: () => null,
   Link2: () => null, Plus: () => null, RefreshCw: () => null, UserPlus: () => null, UsersRound: () => null,
 }));
 vi.mock('@/chat/chatInviteIntent', () => ({ openManualChatInvite: vi.fn() }));
@@ -115,7 +117,7 @@ vi.mock('@/session/TeammateList', () => ({
 }));
 vi.mock('@/session/useTeammateNavigation', () => ({ useTeammateNavigation: () => ({
   owner: 'owner', teammatesCollapsed: h.collapsed, showCollapsedTeammateAvatars: h.showAvatars, lastTeammate: null,
-  setTeammatesCollapsed: async () => {}, openTeammate: h.openTeammate, openCreatedTeammate: async () => {} }) }));
+  setTeammatesCollapsed: h.setTeammatesCollapsed, openTeammate: h.openTeammate, openCreatedTeammate: async () => {} }) }));
 import { HomeTeammatesSection } from '../session/HomeTeammatesSection';
 import { getHomeViewSession } from '../session/homeViewSession';
 import { CONNECTION_NOTICE_DELAY_MS } from '../components/connectionNoticeDelay';
@@ -391,13 +393,14 @@ it('carries unread and pending attention on the hidden header without opening it
   expect(byId('home.teammatesStrip')).toBeNull();
 });
 
-// PR #13613, unit: the real home section must surface a pending decision outside the
-// three-row preview or the visible part of the avatar strip. The header-only test
-// cannot catch this because its summary was already enabled before the fix.
+// Unit: the list preview summarizes overflow on Show all. A horizontal strip uses
+// the header and includes every avatar because scrolling can move any of them offscreen.
 it.each([
-  { collapsed: false, disclosure: 'home.teammatesShowAll', dot: 'home.teammatesMoreAttention' },
-  { collapsed: true, disclosure: 'home.teammatesHeader', dot: 'home.teammatesAttention' },
-])('surfaces the fourth teammate’s pending decision on $disclosure', async ({ collapsed, disclosure, dot }) => {
+  { collapsed: false, viewMode: 'list', pending: 'four', disclosure: 'home.teammatesShowAll', dot: 'home.teammatesMoreAttention' },
+  { collapsed: true, viewMode: 'list', pending: 'four', disclosure: 'home.teammatesHeader', dot: 'home.teammatesAttention' },
+  { collapsed: false, viewMode: 'icons', pending: 'four', disclosure: 'home.teammatesHeader', dot: 'home.teammatesAttention' },
+  { collapsed: false, viewMode: 'icons', pending: 'one', disclosure: 'home.teammatesHeader', dot: 'home.teammatesAttention' },
+] as const)('surfaces $pending’s pending decision in $viewMode mode (collapsed=$collapsed)', async ({ collapsed, viewMode, pending, disclosure, dot }) => {
   h.collapsed = collapsed;
   const items = ['one', 'two', 'three', 'four'].map((id) => ({
     ...item,
@@ -405,18 +408,73 @@ it.each([
     item: {
       ...item.item,
       ref: { ...item.item.ref, id },
-      display: { title: id, ...(id === 'four' ? { teammateActivity: { phase: 'needs-interaction' } } : {}) },
+      display: { title: id, ...(id === pending ? { teammateActivity: { phase: 'needs-interaction' } } : {}) },
     },
   }));
-  await render(0, { context: { navigation: null, route: null, shared: {
+  await render(0, { viewMode, context: { navigation: null, route: null, shared: {
     roster: { ...roster, items }, groups,
   } } } as any);
   expect(byId(dot)).not.toBeNull();
   expect(byId(disclosure)?.getAttribute('aria-label')).toContain('devices.companions.awaiting');
-  if (collapsed) return;
+  if (collapsed || viewMode === 'icons') {
+    expect(byId('home.teammatesStrip')).not.toBeNull();
+    expect(byId('home.teammatesShowAll')).toBeNull();
+    return;
+  }
   expect(node.textContent).not.toContain('four');
   await act(async () => byId(disclosure)!.click());
   expect(node.textContent).toContain('four');
   expect(byId(dot)).toBeNull();
   expect(byId(disclosure)?.getAttribute('aria-label')).not.toContain('devices.companions.awaiting');
+});
+
+// Unit: teammates display mode (list vs avatars) belongs inside the section's own options sheet,
+// and “Show avatars when collapsed” is shown and applied only while in list mode.
+it('switches between list and avatar modes inside header options and gates collapsed avatars to list mode', async () => {
+  const onChangeViewMode = vi.fn();
+  const onChangeShowCollapsedAvatars = vi.fn();
+  const openSheet = () => act(async () => {
+    byId('home.teammatesHeader')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+  });
+
+  // Expanded list mode shows List/Avatars plus Show avatars when collapsed.
+  await render(0, { viewMode: 'list', onChangeViewMode, onChangeShowCollapsedAvatars });
+  expect(byId('row.bot')).not.toBeNull();
+  expect(byId('home.teammatesStrip')).toBeNull();
+  await openSheet();
+  expect(byId('home.teammatesOptions.view.list')).not.toBeNull();
+  expect(byId('home.teammatesOptions.view.icons')).not.toBeNull();
+  expect(byId('home.teammatesOptions.showCollapsedAvatars')).not.toBeNull();
+  await act(async () => byId('home.teammatesOptions.view.icons')!.click());
+  expect(onChangeViewMode).toHaveBeenCalledWith('icons');
+  expect(h.setTeammatesCollapsed).not.toHaveBeenCalled();
+
+  // Expanded avatar mode renders the horizontal strip and hides Show avatars when collapsed.
+  await render(0, { viewMode: 'icons', onChangeViewMode, onChangeShowCollapsedAvatars });
+  expect(byId('home.teammatesStrip')).not.toBeNull();
+  expect(byId('row.bot')).toBeNull();
+  await openSheet();
+  expect(byId('home.teammatesOptions.view.icons')).not.toBeNull();
+  expect(byId('home.teammatesOptions.showCollapsedAvatars')).toBeNull();
+
+  // Collapsing in avatar mode collapses to header-only even when showCollapsedAvatars is stored true.
+  await act(async () => byId('home.teammatesHeader')!.click());
+  expect(byId('home.teammatesStrip')).toBeNull();
+  expect(byId('row.bot')).toBeNull();
+  // Search still shows matching rows while in avatar mode, then returns cleanly.
+  await render(0, { viewMode: 'icons', query: 'Mimi', onChangeViewMode, onChangeShowCollapsedAvatars });
+  expect(byId('row.bot')).not.toBeNull();
+  await render(0, { viewMode: 'icons', onChangeViewMode, onChangeShowCollapsedAvatars });
+  expect(byId('home.teammatesStrip')).toBeNull();
+
+  // Switching from collapsed list-with-avatars to Avatars expands so the strip does not vanish.
+  h.collapsed = true;
+  h.showAvatars = true;
+  onChangeViewMode.mockClear();
+  h.setTeammatesCollapsed.mockClear();
+  await render(0, { viewMode: 'list', showCollapsedAvatars: true, onChangeViewMode, onChangeShowCollapsedAvatars });
+  await openSheet();
+  await act(async () => byId('home.teammatesOptions.view.icons')!.click());
+  expect(onChangeViewMode).toHaveBeenCalledWith('icons');
+  expect(h.setTeammatesCollapsed).toHaveBeenCalledWith(false);
 });

@@ -43,6 +43,7 @@ function setup(opts?: { sessionId?: string | undefined; result?: SendResult }) {
       workingDir: '/tmp/wd',
     }),
     sendToSession,
+    supportsExpiry: true,
   });
   return { registry, sendToSession };
 }
@@ -56,6 +57,16 @@ function parse(result: XdtHelperToolResult) {
 }
 
 describe('send_to_session tool', () => {
+  // #15217, unit: a sender deadline must reach the local host and never silently
+  // disappear on a route which cannot honor it. One local ID and one remote ID suffice.
+  it('passes an absolute deadline to a local receiver and rejects unsupported routes', async () => {
+    const { registry, sendToSession } = setup();
+    const args = { message: 'fresh', expires_at: '2026-12-01T10:00:00+08:00' };
+    await registry.call('send_to_session', { ...args, target_session_id: UUID });
+    expect(sendToSession).toHaveBeenCalledWith(expect.objectContaining({ expiresAtMs: Date.parse(args.expires_at) }));
+    expect(parse(await registry.call('send_to_session', { ...args, target_session_id: 'remote::' + UUID })).ok).toBe(false);
+    expect(sendToSession).toHaveBeenCalledOnce();
+  });
   // Unit, shared-task-mode.md: shared links previously fell through to local
   // lookup; neither remote-ID nor create tests covered the guest route.
   // Minimal failure: one copied shared link. Standalone: 1.7s on Windows.
@@ -1080,5 +1091,50 @@ describe('send_to_session · sessionUrl receipt', () => {
     const description = registry.get('send_to_session')!.description;
     expect(description).toContain('[任务标题](sessionUrl)');
     expect(description).toContain('[任务标题](task_link)');
+  });
+
+  // 2026-12-01 回归：send_to_session 新建任务须支持 model_group 透传与互斥校验，并在回执中回显 model_group。
+  // 生产入口：registerSendToSessionTool；最小输入：带 model_group 新建 + 与 model/agent_kind 混传冲突；tier: unit。
+  it('forwards model_group on create, returns it in receipt, and rejects conflicting route overrides', async () => {
+    const sendToSession = vi.fn().mockResolvedValue({
+      ok: true as const,
+      targetSessionId: 'child-mg-1',
+      agentKind: 'codex' as const,
+      wakeKind: 'created' as const,
+      targetTitle: 'MG Task',
+      targetLastUserSendAt: null,
+      model: 'gpt-6',
+      providerId: 'openai',
+      modelGroup: 'frontline',
+    });
+    const registry = new XdtHelperToolRegistry();
+    registerSendToSessionTool(registry, {
+      getSessionContext: () => ({ agentKind: 'codex', workingDir: '/repo', sessionId: 'parent-1' }),
+      sendToSession,
+    });
+
+    const created = parse(await registry.call('send_to_session', {
+      message: 'Run analysis',
+      model_group: 'frontline',
+      effort: 'high',
+    }));
+    expect(sendToSession).toHaveBeenCalledWith(expect.objectContaining({
+      dispatcherSessionId: 'parent-1',
+      message: 'Run analysis',
+      modelGroup: 'frontline',
+      effort: 'high',
+    }));
+    expect(created).toMatchObject({ ok: true, target_session_id: 'child-mg-1', model_group: 'frontline' });
+
+    for (const conflict of [
+      { message: 'Run', model_group: 'frontline', model: 'gpt-6' },
+      { message: 'Run', model_group: 'frontline', agent_kind: 'codex' },
+      { message: 'Run', model_group: 'frontline', provider_id: 'openai' },
+      { message: 'Run', model_group: 'frontline', provider_device_id: 'mac-2' },
+    ]) {
+      const rejected = parse(await registry.call('send_to_session', conflict));
+      expect(rejected).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+    }
+    expect(sendToSession).toHaveBeenCalledTimes(1);
   });
 });

@@ -22,7 +22,10 @@
 **受邀者 → 分享者电脑（Device Link 分享连接上的调用）**：通道 `provider-share:agent-net-link:v1`
 （`apps/desktop/src/shared/providerShareAgentNetLink.ts`），参数 `[{ version: 1, signingKey, transportKey }]`
 （32 字节 base64url 公钥，受邀者为每个分享单独生成）。返回 `{ route: { server, networkId, rootPublicKey, hostDeviceId, region } }`
-或 `{ unavailable: 'agent-net-off' | 'relay-unsupported' | 'link-failed' }`；未知原因按 `link-failed` 处理。
+或 `{ unavailable: 'agent-net-off' | 'relay-unsupported' | 'link-failed' | 'rate-limited' | 'limit-reached', retryAfterMs? }`。
+`rate-limited` 透传登记接口的 429；可选 `retryAfterMs` 为正数毫秒、上限 30 分钟，缺失时按 60 秒冷却，
+网络恢复或宿主上线不提前清除此冷却；`limit-reached` 表示登记上限或明确拒绝，按不支持冷却处理。
+旧端忽略可选字段，未知原因仍按 `link-failed` 处理，继续使用 Device Link，不改变原成员资格。
 只有分享主人自己的受邀者能调用（`catalogGuestAccess`），委托执行电脑的短期授权进不来；登记中途失败一律回 `unavailable`，
 不返回受邀者会当成「分享被撤」的错误码。通道列入 `PROVIDER_SHARE_CHANNELS` 与后台调用名单（`invokePolicy.ts`）。
 
@@ -62,24 +65,30 @@ Device Link，分享者不再签新的放行证，旧的 30 分钟内失效。
 
 ## 什么时候换、什么时候退回
 
-- 受邀者每次拉到收到的分享列表（约每分钟）时只做本机判断；对同区域、分享者在线、仍是 V1、两边条件满足的分享，
-  一次只问一个分享者。不发起的情况：本机 Agent-Net 关着、走自建中转、开了「仅使用 Agent-Net」（V1 分享本来就不可用）、
-  分享是 V2、跨区域。冷却：统一 30 分钟；当监测到分享者离线后重新上线（如重启完成版本升级，两次探测至少间隔 1 分钟）时，
-  立即清除该分享的内存冷却并重新发起登记。
+- 受邀者每次拉到收到的分享列表（约每分钟）或在 Agent-Net 主连接就绪（`ensureLinkedProviderShares` / `wakeLinkedProviderShares`）时做本机判断；对同区域、分享者在线、仍是 V1、两边条件满足的分享，
+  串行逐条向分享者登记（一条完成后短间隔继续下一条，不等下一轮 60 秒轮询）。不发起的情况：本机 Agent-Net 关着、走自建中转、开了「仅使用 Agent-Net」（V1 分享本来就不可用）、
+  分享是 V2、跨区域。不支持/策略拒绝冷却（旧版 `CHANNEL_NOT_ALLOWED`、对方关 Agent-Net、`relay-unsupported`、线路不接受）：30 分钟；当监测到分享者离线后重新上线（如重启完成版本升级，两次探测至少间隔 1 分钟）时，
+  立即清除该分享的内存冷却并重新发起登记。登记期的瞬态失败（超时、`link-failed`、繁忙）采用带抖动的短指数退避（5s → 10s → 30s → 60s → 2m → 5m），并在网络恢复或主机重连上线后立即唤醒重试。
 - 受邀者只接受与自己同一个官方 Agent-Net 服务、同一区域、`account:` 网络、就是这个分享那台电脑的线路。第一版不支持
   自建中转与私有网络，那些分享照旧走 Device Link。
 - 换线路后，这个分享的会话（建链、调用、推送）经 `agentNetSharing.ts` 的会话选路使用它自己的 Agent-Net 连接，附件经
   `agentNetMedia.ts` 走 Agent-Net 加密附件。附件跟着控制链路实际走的那条路（受邀者看 `outboundOnSession`，分享者与执行机看
   `ownsInbound`，`index.ts` 装上）：会话层规定链路中途不换路，正在使用、仍有在途请求或待发队列的旧 Device Link 链路不打断；
-  一旦旧链路空闲（无在途请求、无待发队列、无出站订阅），下一次 `openLink` 或后台请求自动拨通并切到 Agent-Net 会话。
-  连接没起来或断开时两者一起回 Device Link，不会出现一半走一边。分享被暂停、退出、成员变化时丢掉记录；服务端拒绝（400/403/404）
-  立即退回并冷却 30 分钟，连续 3 次拿不到放行证退回并冷却 30 分钟。
+  待 Agent-Net 连接连续稳定超过迟滞窗口（默认 5 秒，若升级后 30 秒内快断则防抖动阶梯加宽至 15s/30s/60s，稳定满 60 秒复位）且旧链路排空（无在途请求、无待发队列）后，
+  无论是否存在出站订阅，均可由迟滞升级控制器（`linkedShareUpgrade.ts`）或下一次 `openLink` 预建 Agent-Net 会话并原子切到会话，随后以 `transport-timeout` 优雅关闭旧 Device Link 传输（新旧宿主均保留控制态与订阅）并在需要时重放活跃订阅；
+  旧链路处于恢复期或回程超时阻塞且 Agent-Net 会话已就绪时，幂等只读请求可直接绕过旧链路走会话。
+  连接没起来或断开时两者一起回 Device Link，不会出现一半走一边。区分终态与瞬态：分享被暂停、退出、成员变化、服务端明确拒绝（400/403）或连续两次确认 404（排除滚动发版/单次状态过期）时丢掉本地记录并按协议退回；
+  瞬态故障（网络断、超时、5xx、429、主机短暂离线/重启、单次 404）**绝不删除本地 `JoinedLink`、不轮换 `seed` 密钥、不罚站 30 分钟**，改为带抖动指数退避（遵守服务端 429 `Retry-After`）原地续租自愈，并在网络恢复、系统唤醒或主机重连上线时立即唤醒；收到 4410 后停止盲目重试，待下一次列表快照确认分享仍活跃时原地用原 `seed` 重建。
 - **供应商组内同账号执行机（2026-11-27）**：`maker:remote-agent:v1` 的 `caps`、`allocate`、`standby-prepare` 增量带可选
-  `linkedShareExecutor?: true`，`delegate`（`grant`）增量带可选 `linkedShareAgentNet?: true`。当受邀端已建好该分享的 Agent-Net
-  连接、组主机持有该受邀端的有效 Agent-Net 放行证、且目标执行机声明 `linkedShareExecutor: true` 并此刻在本账号 Agent-Net 上在线时，
-  组主机直接通过既有 `GET/POST /api/agent-net/grants` 把执行机设备证书签入 `Delegation.executors`（无需服务端额外发版）；
-  执行机按主人签名的 `Delegation.executors` 核验准入与双向加密附件，**不把旧 V1 分享钉入原生 V2 路由表**，使同一分享中未升级或
-  关闭 Agent-Net 的其他成员仍可经 Device Link 连到同一台执行机。任一端为旧版或执行机未开 Agent-Net 时，单次分配自动照旧走 V1 委托。
+  `linkedShareExecutor?: true`，`delegate`（`grant`）增量带可选 `linkedShareAgentNet?: true`。当受邀端已将该分享加入 Agent-Net
+  路线且满足 Agent-Net 条件（不要求 `allocate` 当毫秒 `live.socket` 恰好在线，重连窗口内由会话选路事件驱动等待专用连接就绪）、
+  组主机持有该受邀端的有效 Agent-Net 放行证、且目标执行机声明 `linkedShareExecutor: true` 并此刻在本账号 Agent-Net 上在线时，
+  组主机基于本机已确认放行证缓存或实时目录放行证直接 `POST /api/agent-net/grants` 把执行机设备证书签入 `Delegation.executors`
+  （CAS 冲突时优先定向 `GET /api/agent-net/grants/<id>`，冷启动或 404/代次切换时回退全量 `GET /api/agent-net/grants`，无需服务端额外发版）；
+  任何降级回 V1 委托的路径均输出脱敏分类告警，不再静默吞错。执行机与受邀端均以目录/委托更新事件即时唤醒验签与建链（400ms 未到触发一次
+  受冷却保护的单飞 `GET /directory`），按主人签名的 `Delegation.executors` 核验准入与双向加密附件，**不把旧 V1 分享钉入原生 V2 路由表**，
+  使同一分享中未升级或关闭 Agent-Net 的其他成员仍可经 Device Link 连到同一台执行机。任一端为旧版或执行机未开 Agent-Net 时，单次分配自动照旧走 V1 委托；
+  后续续租或新分配在条件满足时可升级回 Agent-Net 执行机。
 - 与「已知对端支持 Agent-Net 就不明文降级」的关系：这里退回的是这个分享原本就合法的 V1 线路（与跨账号会话层
   「对方是旧版或连不上时照旧走 Device Link」的先例一致），不是把 V2 资源降到兼容线路。
 

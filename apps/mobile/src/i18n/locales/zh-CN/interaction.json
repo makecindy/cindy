@@ -1,6 +1,7 @@
 {
   "permission": {
     "install": "安装",
+    "installSourceUnverified": "这台电脑没有提供这个自定义市场的仓库信息，不能从手机安装。可以先在那台电脑上更新 Cindy 并刷新这个市场，再让 Agent 重试；这里只能拒绝，要安装请在电脑上确认。",
     "mcpComplete": "完成",
     "mcpCancel": "取消",
     "mode": {
@@ -44,6 +45,8 @@
     "exit": "退出计划模式"
   },
   "panel": {
+    "recommended": "推荐",
+    "recommendedOption": "{{label}}（推荐）",
     "questionUnanswered": "未回答",
     "questionWithdrawn": "无需再回答",
     "withdrawnDraft": "这个问题已不再需要回答。\n{{reason}}\n草稿已保留，你仍可作为补充发送。",
@@ -210,6 +213,17 @@
     "fromWorkerNamed": "来自 Worker「{{role}}」的消息",
     "fromWorker": "来自 Worker 的消息",
     "fromWorkerBatch": "系统回传的 {{count}} 条 Worker 结果",
+    "sender": {
+      "lead": "Lead",
+      "worker": "Worker",
+      "workers": "{{count}} 条 Worker 回报",
+      "task": "其他任务",
+      "autoDone": "Worker 完成后自动回传",
+      "autoFailed": "Worker 异常终止 · 自动回传",
+      "openTask": "打开任务",
+      "expand": "展开全文",
+      "collapse": "收起"
+    },
     "emptyMessageBody": "（空消息）"
   },
   "contextSheet": {
@@ -221,7 +235,8 @@
       "complete": "已完成",
       "budgetLimited": "已达上限",
       "usageLimited": "用量受限",
-      "capacityLimited": "模型服务繁忙"
+      "capacityLimited": "模型服务繁忙",
+      "networkWaiting": "等待网络恢复"
     },
     "goalLabel": "目标",
     "goalObjectiveAccessibility": "目标内容",
@@ -246,7 +261,8 @@
     "enablePhotoPermission": "开启照片权限",
     "enable": "去开启",
     "icloudTimeout": "照片还在从 iCloud 下载，等待超时了。请检查网络，稍后重试。",
-    "photoNotReadable": "这张照片暂时无法读取（可能还没从 iCloud 下载完成），请稍后重试。"
+    "photoNotReadable": "这张照片暂时无法读取（可能还没从 iCloud 下载完成），请稍后重试。",
+    "goalNetworkHint": "网络或 Proxy 暂时不可用，恢复后会自动继续目标"
   },
   "pluginSetup": {
     "remoteDesktop": "打开远程桌面",

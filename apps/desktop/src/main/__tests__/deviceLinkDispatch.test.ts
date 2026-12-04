@@ -6,6 +6,7 @@ vi.mock('../device-link/providerShareAvailability.js', () => ({ prepareShareAvai
  * 与 invoke-registry 的 dispatchLocalInvoke。
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { clearControllerPlatforms, setControllerPlatform } from '../device-link/controllerPlatform.js';
 
 // This dispatch suite runs without an Electron profile. The dedicated GLM
 // dispatch tests supply the per-provider permission and exercise both verdicts.
@@ -31,7 +32,10 @@ vi.mock('../device-link/providerShareDelegatedAccess.js', () => ({
 }));
 // This suite exercises dispatch authorization, not authenticated ICE HTTP setup.
 vi.mock('../task-migration/service', () => ({ requestTaskMigration: vi.fn() }));
-vi.mock('../remote-desktop/iceConfig', () => ({ loadDesktopIceServers: vi.fn(async () => []) }));
+vi.mock('../remote-desktop/iceConfig', () => ({
+  loadDesktopIceServers: vi.fn(async () => []),
+  loadDesktopVideoIceConfig: vi.fn(async () => ({ kind: 'stun' })),
+}));
 // media:fetch 拦截走 mediaFetch.fetchLocalMediaToOss;mock 掉避免拉起 OSS/cache-store 真实依赖。
 const fetchLocalMediaToOssMock = vi.hoisted(() => vi.fn());
 vi.mock('../device-link/mediaFetch', () => ({ fetchLocalMediaToOss: fetchLocalMediaToOssMock }));
@@ -3282,6 +3286,60 @@ describe('被控端订阅 registry + topic 转发', () => {
     expect(JSON.stringify(calls.push[0].payload)).not.toContain(`${kind}-1`);
   });
 
+  // Basis: Same-account controllers must share one ghost-grant-* ID across request and dismissal; desktop/web receive bounded inline previews while mobile and unclassified controllers omit previewDataUrl thumbnails.
+  // Coverage gap: deviceLinkDispatch tests did not assert preview omission across desktop, web, mobile, and unclassified controllers alongside uniform dismissal IDs.
+  // Minimal failing input: tapWindowBroadcast(INTERACTION_REQUEST, { sessionId: 's1', request: { kind: 'ghost_grant_confirm', remoteConfirmSupported: true, requestId: 'ghost-grant-1', items: [{ previewDataUrl: 'data:image/png;base64,...' }] } }) with desktop, web, mobile, and unknown controllers subscribed.
+  // Tier: unit
+  it('device-link keeps uniform ghost_grant_confirm IDs and omits inline previews for mobile and unknown controllers', () => {
+    remoteControlEnabled = true;
+    clearControllerPlatforms();
+    setControllerPlatform('ctrl-desktop', 'darwin');
+    setControllerPlatform('ctrl-web', 'web');
+    setControllerPlatform('ctrl-mobile', 'ios');
+    const { client, calls, feed } = makeFakeClient();
+    wireInboundDispatch(client);
+    feed(subFrame('ctrl-desktop', SUB, ['session:s1']));
+    feed(subFrame('ctrl-web', SUB, ['session:s1']));
+    feed(subFrame('ctrl-mobile', SUB, ['session:s1']));
+    feed(subFrame('ctrl-unknown', SUB, ['session:s1']));
+
+    const previewDataUrl = 'data:image/png;base64,AAAA';
+    const request = {
+      kind: 'ghost_grant_confirm',
+      remoteConfirmSupported: true,
+      requestId: 'ghost-grant-1',
+      ghostId: 'cindy-github',
+      ghostName: 'GitHub',
+      lane: 'attachments',
+      items: [{ name: 'a.png', absPath: '/Users/me/a.png', size: 2048, mimeType: 'image/png', previewDataUrl }],
+    };
+    const withoutPreviews = {
+      ...request,
+      items: [{ name: 'a.png', absPath: '/Users/me/a.png', size: 2048, mimeType: 'image/png' }],
+    };
+    tapWindowBroadcast(MAKER_PUSH.INTERACTION_REQUEST, { sessionId: 's1', request });
+
+    const byDst = new Map(calls.push.map((entry) => [entry.dst, entry.payload]));
+    expect(byDst.get('ctrl-desktop')).toEqual({ sessionId: 's1', request });
+    expect(byDst.get('ctrl-web')).toEqual({ sessionId: 's1', request });
+    expect(byDst.get('ctrl-mobile')).toEqual({ sessionId: 's1', request: withoutPreviews });
+    expect(byDst.get('ctrl-unknown')).toEqual({ sessionId: 's1', request: withoutPreviews });
+
+    // Every same-account controller receives the same live dismissal ID regardless of platform.
+    calls.push.length = 0;
+    tapWindowBroadcast(MAKER_PUSH.INTERACTION_DISMISSED, {
+      sessionId: 's1',
+      requestId: 'ghost-grant-1',
+      reason: 'resolved',
+      resolvedAs: 'allow',
+    });
+    const dismissedByDst = new Map(calls.push.map((entry) => [entry.dst, entry.payload]));
+    for (const peer of ['ctrl-desktop', 'ctrl-web', 'ctrl-mobile', 'ctrl-unknown']) {
+      expect(dismissedByDst.get(peer)).toMatchObject({ requestId: 'ghost-grant-1' });
+    }
+    clearControllerPlatforms();
+  });
+
   it('device-link dismisses a Desktop-only status with its opaque request id', () => {
     remoteControlEnabled = true;
     const { client, calls, feed } = makeFakeClient();
@@ -3611,6 +3669,95 @@ describe('远程 set-* 持久化回流', () => {
       expect(persistSessionFields).not.toHaveBeenCalled();
       expect(writeBack).not.toHaveBeenCalled();
       expect(getSessionProvider(id)).toBe(row.providerId);
+    } finally {
+      clearSessionProvider(id);
+      clearCurrentDbClient();
+    }
+  });
+
+  // 2026-12-03 regression: staging a same-engine local pick while an un-restored
+  // scheduledModelBaseline projects a remote agentDeviceId must emit targetAgentDeviceId=null
+  // so the renderer switches its effective catalog/device back to the task computer.
+  // Production entry: createSelectSameAgentModel. Tier: unit.
+  it('marks same-engine local intent with explicit targetAgentDeviceId=null under a remote scheduled baseline', async () => {
+    const { createHandleSetModel } = await import('../maker-ipc/sessionRuntimeSelectionApply.js');
+    const { createSelectSameAgentModel } = await import('../maker-ipc/sessionRuntimeSelectionLanding.js');
+    const { createSharedTaskSettingGuard } = await import('../maker-ipc/sharedTaskSetting.js');
+    const { setCurrentDbClient, clearCurrentDbClient } = await import('../localDb/client/current.js');
+    const { setSessionProvider, clearSessionProvider } = await import('../maker-host/session-provider-store.js');
+    type SelectionPorts = import('../maker-ipc/sessionRuntimeSelectionApply.js').SessionRuntimeSelectionPorts;
+    const id = 'codex-under-remote-sched';
+    const remoteBaseline = JSON.stringify({
+      scopeId: 'sched-same',
+      agentKind: 'claude-code',
+      agentDeviceId: 'remote-mac',
+      model: 'claude-opus-5-5',
+      providerId: 'anthropic',
+      effort: 'high',
+      fastMode: false,
+    });
+    const row = {
+      status: 'active',
+      agentKind: 'codex',
+      agentDeviceId: null,
+      model: 'auto',
+      providerId: 'openai',
+      effort: 'medium',
+      fastMode: false,
+      sdkSessionId: 'codex-1',
+      contextTokens: null,
+      scheduledModelBaseline: remoteBaseline,
+    };
+    const db = { drizzle: { select: () => ({ from: () => ({ where: () => ({ limit: async () => [row] }) }) }) } };
+    const maker = { getSession: () => null, closeSession: vi.fn(), getSessionMeta: async () => row };
+    const pending = new Map<string, Record<string, unknown>>();
+    const onPendingSwitchChanged = vi.fn();
+    const selector = createHandleSetModel(() => ({
+      maker,
+      agentSwitchPending: pending,
+      agentSwitchDeps: { onPendingSwitchChanged },
+      assertReviewSettingsUnlocked: async () => {},
+      assertModelRouteUsable: async () => undefined,
+      captureSharedTaskSettingGuard: () => createSharedTaskSettingGuard(undefined, id, { admitted: false }),
+      getSessionDbAgentKind: () => 'codex',
+      isSessionInTurn: () => false,
+      readStoredSessionContextWindowBudget: async () => null,
+      resolveConfiguredContextWindow: () => null,
+      getDesktopProviderService: () => ({
+        listProviders: async () => [
+          { id: 'openai', connected: true, models: { codex: [{ id: 'gpt-5.4', efforts: ['medium', 'high'] }] } },
+        ],
+      }),
+      clearPendingCredentialSwitchForSession: vi.fn(),
+      wakeSessionInputAfterCredentialSwitch: vi.fn(),
+      markRemoteSettingPersistedInsideHandler,
+      persistSessionFields: vi.fn(),
+      log: diagnosticLog,
+    } as unknown as SelectionPorts));
+    const selectSameAgentModel = createSelectSameAgentModel({
+      applySessionRuntimeSelection: (sessionId, model, providerId, selection, options) =>
+        selector(sessionId, model, providerId, undefined, selection, options),
+    });
+    setCurrentDbClient(db as never, 'fixture-owner');
+    setSessionProvider(id, row.providerId);
+    try {
+      const result = await selectSameAgentModel(id, {
+        targetAgentKind: 'codex', model: 'gpt-5.4', providerId: 'openai', effort: 'high', fastMode: false,
+      }, false);
+      expect(result).toMatchObject({ deferred: true, pendingUntilSend: true });
+      expect(pending.get(id)).toMatchObject({
+        sameAgentSelection: true,
+        targetAgentKind: 'codex',
+        model: 'gpt-5.4',
+        providerId: 'openai',
+        targetAgentDeviceId: null,
+      });
+      expect(onPendingSwitchChanged).toHaveBeenCalledWith(id, expect.objectContaining({
+        targetAgentKind: 'codex',
+        model: 'gpt-5.4',
+        providerId: 'openai',
+        agentDeviceId: null,
+      }));
     } finally {
       clearSessionProvider(id);
       clearCurrentDbClient();

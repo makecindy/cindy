@@ -85,6 +85,7 @@ export function classifyCodexResetAutoUseError(error: unknown): CodexResetAutoUs
       if (msg.includes('timeout') || msg.includes('timed out')) return 'timeout';
       if (
         msg.includes('unreachable')
+        || msg.includes('connection closed')
         || msg.includes('fetch failed')
         || msg.includes('econnrefused')
         || msg.includes('enotfound')

@@ -119,7 +119,8 @@ const getCurrentDbClientSnapshot = vi.fn(() => ({
   userId: 'local-v1',
   clientEpoch: 1,
 }));
-vi.mock('../../localDb/client/current.js', () => ({ getCurrentDbClientSnapshot }));
+const getDbClient = vi.fn();
+vi.mock('../../localDb/client/current.js', () => ({ getCurrentDbClientSnapshot, getDbClient }));
 
 const readSkillRawFile = vi.fn();
 const readSkillContent = vi.fn();
@@ -1307,6 +1308,30 @@ describe('registerSkillhubIpc usage handlers', () => {
     });
   });
 
+  it.runIf(process.platform === 'win32')('scans a registered junction through its active cwd and rejects an unrelated directory', async () => {
+    const root = fs.mkdtempSync(path.join(fixtureRoot, 'registered-'));
+    const cwd = path.join(root, 'active');
+    const registered = path.join(root, 'junction');
+    const other = path.join(root, 'other');
+    fs.mkdirSync(cwd);
+    fs.mkdirSync(other);
+    fs.symlinkSync(cwd, registered, 'junction');
+    const rows = [{ projectDir: registered, workingDir: cwd }, { projectDir: other, workingDir: cwd }];
+    getDbClient.mockReturnValue({ drizzle: { select: () => ({ from: () => ({ where: async () => rows }) }) } });
+    const { listAllowedSkillhubProjectRoots } = await import('../allowedProjectRoots');
+    getAllowedProjectRoots.mockImplementation(listAllowedSkillhubProjectRoots);
+    scanAllSkills.mockResolvedValue({ skills: [], sources: [] });
+    const event = { sender: { id: 71, on: vi.fn(), once: vi.fn() } };
+    const scan = (roots: string[]) => handlers.get('skillhub:scan')!(event, {
+      projects: roots.map((projectRoot) => ({ projectRoot, hash: 'project' })),
+    });
+    await expect(scan([registered, cwd])).resolves.toMatchObject({ success: true });
+    expect(scanAllSkills.mock.calls.at(-1)?.[0]).toEqual({ projects: [{ projectRoot: cwd, hash: 'project' }] });
+    await expect(scan([registered])).resolves.toMatchObject({ success: true });
+    expect(scanAllSkills.mock.calls.at(-1)?.[0]).toEqual({ projects: [{ projectRoot: cwd, hash: 'project' }] });
+    await expect(scan([other])).resolves.toMatchObject({ success: false });
+  });
+
   async function scanLocalFixture() {
     const project = fs.mkdtempSync(path.join(fixtureRoot, 'project-'));
     const source = path.join(project, '.agents', 'skills', 'local');
@@ -1410,6 +1435,38 @@ describe('registerSkillhubIpc usage handlers', () => {
     approve({ response: 0 });
     await rejected;
     expect(installServiceMocks.uninstall).not.toHaveBeenCalled();
+  });
+
+  // Unit regression: the real Windows dialog test can miss Number collisions.
+  // Keep that filesystem test; inject two distinct IDs that round to one Number
+  // through the production scan-to-IPC grant and native approval boundary.
+  it.each(['uninstall', 'set-enabled'] as const)('rejects colliding file IDs at the %s mutation boundary', async (operation) => {
+    const original = fs.statSync;
+    let inode = 9007199259163327n;
+    const replacementInode = 9007199259163328n;
+    expect(Number(inode)).toBe(Number(replacementInode));
+    const stat = vi.spyOn(fs, 'statSync').mockImplementation(((...args: Parameters<typeof original>) => {
+      const result = Reflect.apply(original, fs, args) as fs.Stats | fs.BigIntStats | undefined;
+      if (!result || typeof args[0] !== 'string' || !args[0].endsWith(path.join('.agents', 'skills', 'local'))) return result;
+      return Object.assign(result, { ino: typeof result.ino === 'bigint' ? inode : Number(inode) });
+    }) as typeof original);
+    try {
+      const { event, absolutePath } = await scanLocalFixture();
+      if (operation === 'uninstall') {
+        showMessageBox.mockImplementationOnce(async () => {
+          inode = replacementInode;
+          return { response: 0 };
+        });
+      } else {
+        inode = replacementInode;
+      }
+      await expect(handlers.get(`skillhub:${operation}`)!(event, { absolutePath, enabled: false }))
+        .rejects.toThrow('PRECONDITION_FAILED');
+      expect(installServiceMocks.uninstall).not.toHaveBeenCalled();
+      expect(setCindySkillEnabled).not.toHaveBeenCalled();
+    } finally {
+      stat.mockRestore();
+    }
   });
 
   it('does not queue repeated native uninstall dialogs from one renderer', async () => {

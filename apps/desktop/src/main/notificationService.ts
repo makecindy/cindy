@@ -40,6 +40,8 @@ import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent } from
 import { drainPersistQueue } from './messagePersistBroadcaster.desktop';
 import { getInputHandoffNoticeOwnership } from './im/shared/inputHandoffChannelNotice';
 import { createLogger } from './logger';
+import { isLocalPrivacyScreenActive } from './remote-desktop/privacyScreenPresence';
+import { dismissLocalDesktopNotification, showLocalDesktopNotification } from './localDesktopNotification';
 import {
   getNotificationImageLabel,
   getSessionExternalNotificationText,
@@ -62,21 +64,12 @@ export function getDesktopNotificationsEnabled(): boolean {
 
 /** A local protection failure can happen while the owner is away. */
 export function showPrivacyScreenNotification(title: string, body: string, openSettings: () => void): void {
-  if (!desktopNotificationsEnabled || !Notification.isSupported()) return;
-  let notification: Notification | undefined;
-  const release = () => { if (notification) liveNotifications.delete(notification); };
+  if (!desktopNotificationsEnabled || isLocalPrivacyScreenActive() || !Notification.isSupported()) return;
   try {
-    notification = new Notification({ title, body });
-    liveNotifications.add(notification);
-    notification.on('click', () => {
-      release();
-      openSettings();
-    });
-    notification.on('close', release);
-    notification.on('failed', release);
-    notification.show();
+    const notification = new Notification({ title, body });
+    notification.on('click', () => openSettings());
+    showLocalDesktopNotification(notification);
   } catch (error) {
-    release();
     log.warn('Could not show privacy screen notification', error);
   }
 }
@@ -92,30 +85,25 @@ export async function showDesktopChatMessage(payload: ChatMessageNotification, c
     try { return new URL(window.webContents.getURL()).hash.split('?')[0] === `#/bots/groups/${payload.groupId}`; }
     catch { return false; }
   };
-  if (!current() || !desktopNotificationsEnabled || visible() || !Notification.isSupported()) return;
+  if (!current() || !desktopNotificationsEnabled || isLocalPrivacyScreenActive() || visible() || !Notification.isSupported()) return;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const thumbnail = await Promise.race([
     companionAvatarThumbnail(payload.avatar).catch(() => undefined),
     new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), 600); }),
   ]).finally(() => clearTimeout(timer));
-  if (!current() || !desktopNotificationsEnabled || visible()) return;
+  if (!current() || !desktopNotificationsEnabled || isLocalPrivacyScreenActive() || visible()) return;
   const icon = thumbnail ? nativeImage.createFromBuffer(Buffer.from(thumbnail, 'base64')) : undefined;
   const notification = new Notification({ title: payload.conversationKind === 'direct' ? payload.senderName : [payload.groupName,payload.threadName].filter(Boolean).join(' · '),
     body: payload.conversationKind === 'direct' ? payload.preview : [payload.senderName,payload.preview].filter(Boolean).join(': '),
     ...(icon && !icon.isEmpty() ? { icon } : devNotificationIcon ? { icon: devNotificationIcon } : {}),
   });
-  liveNotifications.add(notification);
-  const release = () => { liveNotifications.delete(notification); };
   notification.on('click', () => {
-    release();
     if (current()) {
       if (payload.conversationKind === 'direct') openMainWindowChatMessage(payload.groupId, payload.messageId, payload.threadRootId, 'direct');
       else openMainWindowChatMessage(payload.groupId, payload.messageId, payload.threadRootId);
     }
   });
-  notification.on('close', release);
-  notification.on('failed', release);
-  notification.show();
+  showLocalDesktopNotification(notification);
 }
 
 // dev 下 electron.exe / Electron.app 自带的是默认图标，notification toast 没有
@@ -170,10 +158,56 @@ interface ShowSessionEventPayload {
  * 不能只依赖 Windows AUMID / macOS bundle 元数据标识来源：不同系统和通知中心
  * 展示的 app 元数据并不一致，只显示任务名时容易被误认成同名插件主动发出的通知。
  */
-// 防 GC：Electron Notification 实例如果不持引用，JS 引擎可能在 toast 还在显示
-// 时就回收掉，导致 click handler 丢失甚至触发异常事件。用 Set 持引用，等
-// close/click 后再 release。
-const liveNotifications = new Set<Notification>();
+// Completed replies replace one another. Action requests are tracked separately
+// until handled; errors retain their independent lifecycle.
+interface ReplyNotificationScope {
+  latest?: { notification: Notification; dismiss: () => void };
+  active: Set<Notification>;
+  nextOrder: number;
+  shownOrder: number;
+}
+const replyNotificationScopes = new Map<string, ReplyNotificationScope>();
+
+interface InteractionNotification {
+  active: boolean;
+  dismiss?: () => void;
+  release: () => void;
+}
+// Include deliveries still reading their preview, so answering before show()
+// cannot leave a stale request in Notification Center. Empty scopes are removed.
+const interactionNotifications = new Map<string, Set<InteractionNotification>>();
+
+function sessionDesktopNotificationKey(sessionId: string, deviceId?: string): string {
+  const owner = captureDataOwnerBroadcastScope();
+  return JSON.stringify([owner.ownerScopeKey ?? owner.ownerStamp ?? null, deviceId ?? null, sessionId]);
+}
+
+function trackInteractionNotification(sessionId: string, deviceId?: string): InteractionNotification | undefined {
+  if (process.platform !== 'darwin' || !sessionId) return undefined;
+  const key = sessionDesktopNotificationKey(sessionId, deviceId);
+  const entries = interactionNotifications.get(key) ?? new Set<InteractionNotification>();
+  const entry: InteractionNotification = {
+    active: true,
+    release: () => {
+      entry.active = false;
+      entries.delete(entry);
+      if (entries.size === 0 && interactionNotifications.get(key) === entries) interactionNotifications.delete(key);
+    },
+  };
+  entries.add(entry);
+  interactionNotifications.set(key, entries);
+  return entry;
+}
+
+/** Retire this task's macOS action notices after its last interaction closes. */
+export function dismissSessionInteractionNotifications(sessionId: string, deviceId?: string): void {
+  const entries = interactionNotifications.get(sessionDesktopNotificationKey(sessionId, deviceId));
+  if (!entries) return;
+  for (const entry of [...entries]) {
+    entry.release();
+    entry.dismiss?.();
+  }
+}
 type NotifiedReply = { eventId: string } | { fallbackSentAt: number };
 const notifiedReplies = new Map<string, NotifiedReply>();
 /**
@@ -532,13 +566,22 @@ export function showDesktopSessionEvent(
   if (isLocalSession && isSessionNotificationsMutedSync(sessionId)) return false;
   const safeTitle = title?.trim() || sessionId.slice(0, 8) || getSessionNotificationUntitled();
   const owner = captureDataOwnerBroadcastScope();
-  return showDesktopToast(safeTitle, kind, () => {
-    if (!isDataOwnerBroadcastScopeCurrent(owner)) return;
-    if (sessionId) openMainWindowSession(sessionId, {
-      ...(payload.deviceId ? { deviceId: payload.deviceId } : {}),
-      ...(payload.messageClientId ? { messageClientId: payload.messageClientId } : {}),
-    });
-  }, payload.body, payload.teammate, payload.avatarJpeg, !sessionId);
+  const replyKey = process.platform === 'darwin' && kind === 'done' && sessionId
+    ? sessionDesktopNotificationKey(sessionId, payload.deviceId)
+    : undefined;
+  const interaction = kind === 'needs-reply' ? trackInteractionNotification(sessionId, payload.deviceId) : undefined;
+  try {
+    return showDesktopToast(safeTitle, kind, () => {
+      if (!isDataOwnerBroadcastScopeCurrent(owner)) return;
+      if (sessionId) openMainWindowSession(sessionId, {
+        ...(payload.deviceId ? { deviceId: payload.deviceId } : {}),
+        ...(payload.messageClientId ? { messageClientId: payload.messageClientId } : {}),
+      });
+    }, payload.body, payload.teammate, payload.avatarJpeg, !sessionId, replyKey, interaction);
+  } catch (error) {
+    interaction?.release();
+    throw error;
+  }
 }
 
 /**
@@ -635,6 +678,9 @@ export function initNotificationService(deps: NotificationServiceDeps): void {
       // 来源边界靠上面那道 assertTrustedAppRendererEvent。
       if (markAttention && isSessionNotificationsMutedSync(sessionId)) return;
 
+      const interactionDelivery = kind === 'needs-reply' && wantDesktop
+        ? trackInteractionNotification(sessionId, payload.remoteDeviceId) : undefined;
+
       // 到达即参与：在进入异步 preview 之前把这一份绑到它自己的内容尾上。
       // 完成顺序不再决定谁是锚点。不同轮次时钟各占一桶，交错读完也不会互相当别名。
       const pendingAlert = kind !== 'done' && wantDesktop && alertEventId !== undefined && alertArrivedAt !== undefined && alertDeliveryOrder !== undefined
@@ -657,6 +703,7 @@ export function initNotificationService(deps: NotificationServiceDeps): void {
         let preview: SessionNotificationPreview | undefined;
         const releasePending = () => {
           if (pendingAlert && pendingAlertKey) releasePendingAlertDelivery(pendingAlertKey, pendingAlert);
+          interactionDelivery?.release();
         };
         // Only routes the phone to the teammate chat; titles and fallbacks stay per kind.
         let teammateBotId: string | undefined;
@@ -714,7 +761,7 @@ export function initNotificationService(deps: NotificationServiceDeps): void {
             clearTimeout(timer);
           }
         }
-        if (!isDataOwnerBroadcastScopeCurrent(ownerScope)) {
+        if (!isDataOwnerBroadcastScopeCurrent(ownerScope) || interactionDelivery?.active === false) {
           releasePending();
           return;
         }
@@ -780,6 +827,7 @@ export function initNotificationService(deps: NotificationServiceDeps): void {
           try {
             const accepted = showDesktopSessionEvent(getWindow, {
               sessionId, title: notificationTitle, kind, teammate, markAttention, avatarJpeg,
+              deviceId: payload.remoteDeviceId,
               messageClientId: preview?.reply?.clientId,
               body: teammate ? notificationPreview(detail ?? '', 240, getNotificationImageLabel()) || fallbackBody : undefined,
             });
@@ -867,7 +915,8 @@ export function initNotificationService(deps: NotificationServiceDeps): void {
             }
           }
         }
-      })().catch((err) => log.warn('[notification] reply notification failed (non-fatal)', err));
+      })().catch((err) => log.warn('[notification] reply notification failed (non-fatal)', err))
+        .finally(() => interactionDelivery?.release());
 
       if (wantFeishu && kind !== 'done') {
         if (payload.inputHandoffRequestId) {
@@ -937,12 +986,23 @@ function assertValidSessionEventPayload(
   }
 }
 
-/** 桌面 toast 分支 — 原实现保持不变,只是拆出来便于 channels 选择性执行。 */
-function showDesktopToast(safeTitle: string, kind: SessionEventKind, onClick: () => void, previewBody?: string, teammate = false, avatarJpeg?: string, keepSystemSound = false): boolean {
+/** Desktop delivery, including replacement and handled-interaction cleanup on macOS. */
+function showDesktopToast(
+  safeTitle: string, kind: SessionEventKind, onClick: () => void, previewBody?: string,
+  teammate = false, avatarJpeg?: string, keepSystemSound = false, replyKey?: string,
+  interaction?: InteractionNotification,
+): boolean {
   const body = previewBody ?? getSessionNotificationBody(kind);
+
+  // Never pop a local OS notification banner above an active privacy screen.
+  if (isLocalPrivacyScreenActive()) {
+    interaction?.release();
+    return false;
+  }
 
   // Electron Notification 在某些 Linux 桌面环境下可能不可用——静默兜底。
   if (!Notification.isSupported()) {
+    interaction?.release();
     log.warn('[notification] Notification.isSupported() === false, skip');
     return false;
   }
@@ -956,21 +1016,59 @@ function showDesktopToast(safeTitle: string, kind: SessionEventKind, onClick: ()
     silent: !keepSystemSound && shouldSilenceTaskNotification(kind),
     ...(avatar && !avatar.isEmpty() ? { icon: avatar } : devNotificationIcon ? { icon: devNotificationIcon } : {}),
   });
-  liveNotifications.add(notif);
+  const replyScope = replyKey ? replyNotificationScopes.get(replyKey) ?? {
+    active: new Set<Notification>(), nextOrder: 0, shownOrder: 0,
+  } as ReplyNotificationScope : undefined;
+  const replyOrder = replyScope ? ++replyScope.nextOrder : 0;
+  if (replyScope && replyKey) {
+    replyScope.active.add(notif);
+    replyNotificationScopes.set(replyKey, replyScope);
+  }
 
   const release = () => {
-    liveNotifications.delete(notif);
+    interaction?.release();
+    // A dismissed predecessor can emit close/failed after its successor is shown.
+    if (replyScope && replyKey) {
+      replyScope.active.delete(notif);
+      if (replyScope.latest?.notification === notif) delete replyScope.latest;
+      if (replyScope.active.size === 0 && replyNotificationScopes.get(replyKey) === replyScope) {
+        replyNotificationScopes.delete(replyKey);
+      }
+    }
+  };
+  const dismiss = () => {
+    try { dismissLocalDesktopNotification(notif); }
+    catch (error) { log.warn('[notification] failed to dismiss notification:', error); }
   };
 
-  notif.on('click', onClick);
-  notif.on('close', release);
+  notif.on('click', () => {
+    onClick();
+  });
   notif.on('failed', (_e, error) => {
     // 通知发不出去时主动留痕，方便定位 AUMID / 系统通知开关 / Focus Assist 类问题。
     log.warn('[notification] failed to show:', error);
-    release();
   });
-  notif.show();
-  return true;
+  if (interaction) {
+    interaction.dismiss = dismiss;
+    notif.on('show', () => { if (!interaction.active) dismiss(); });
+  }
+  if (replyScope) {
+    // Admission can still fail natively. Replace only after show confirms
+    // delivery, preserving the last visible reply when a newer attempt fails.
+    notif.on('show', () => {
+      if (!replyScope.active.has(notif) || replyOrder < replyScope.shownOrder) {
+        dismiss();
+        return;
+      }
+      const previous = replyScope.latest;
+      replyScope.latest = { notification: notif, dismiss };
+      // Keep this order until all pending deliveries release, even if the
+      // displayed reply closes first, so older native shows cannot resurrect.
+      replyScope.shownOrder = replyOrder;
+      if (previous?.notification !== notif) previous?.dismiss();
+    });
+  }
+  return showLocalDesktopNotification(notif, release);
 }
 
 /**

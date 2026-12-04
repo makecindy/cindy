@@ -53,7 +53,105 @@
       "memory": "Arbeitsspeicher",
       "lastSeen": "Zuletzt online",
       "deviceId": "Geräte-ID"
-    }
+    },
+    "platform": {
+      "macos": "macOS",
+      "linux": "Linux",
+      "windows": "Windows",
+      "cloud": "Cloud-Computer",
+      "unknown": "Computer"
+    },
+    "connection": {
+      "direct": "E2EE direkt",
+      "relay": "E2EE Relay",
+      "deviceLink": "Device Link",
+      "offline": "Offline",
+      "pending": "Pfad unbekannt"
+    },
+    "signal": {
+      "excellent": "Ausgezeichnet",
+      "good": "Gut",
+      "fair": "Mittel",
+      "slow": "Langsam",
+      "unavailable": "Latenz unbekannt",
+      "rttUnavailable": "—",
+      "rtt": "{{value}} ms"
+    },
+    "transport": {
+      "udp": "UDP",
+      "webrtc": "WebRTC",
+      "websocket": "WebSocket",
+      "peerRelay": "Gegenstelle · {{transport}}",
+      "turn": "WebRTC (TURN)"
+    },
+    "quickActionsSection": "Schnellaktionen",
+    "infoSection": "Geräteinfo",
+    "manageSection": "Verwalten",
+    "liveStatus": {
+      "sectionTitle": "Live-Status",
+      "refreshA11y": "Live-Status aktualisieren",
+      "loading": "Live-Status wird geladen…",
+      "updateRequired": "Aktualisiere Cindy auf diesem Computer, um den Live-Status anzuzeigen.",
+      "unavailable": "Live-Status kann derzeit nicht abgerufen werden.",
+      "cpuLabel": "CPU",
+      "memoryLabel": "Arbeitsspeicher",
+      "diskLabel": "Speicher",
+      "cpuValue": "{{percent}} % · {{cores}} Kerne",
+      "cpuCoresOnly": "{{cores}} Kerne",
+      "memoryValue": "{{available}} frei / {{total}}",
+      "diskValue": "{{free}} frei / {{total}}",
+      "activeNow": "Aktiv",
+      "idleMinutes": "{{count}} Min. inaktiv",
+      "idleHours": "{{count}} Std. inaktiv",
+      "onBattery": "Akkubetrieb",
+      "onBatteryShort": "Akku",
+      "pluggedIn": "Netzbetrieb",
+      "noRunningTasks": "Bereit",
+      "runningTasksCount": "{{count}} aktiv",
+      "compactCpu": "CPU {{percent}} %",
+      "compactMemoryFree": "RAM {{size}} frei",
+      "compactDiskFree": "Disk {{size}} frei",
+      "availableShort": "frei",
+      "freeShort": "frei",
+      "totalAndUsed": "{{total}} gesamt · {{percent}} % belegt",
+      "totalOnly": "{{total}} gesamt",
+      "coresMeta": "{{cores}} Kerne",
+      "loadMeta": "Last {{load}}",
+      "refreshShort": "Aktualisieren"
+    },
+    "peerUpdate": {
+      "sectionTitle": "Cindy-Update",
+      "checking": "Suche nach Updates…",
+      "availableTitle": "Version {{version}} verfügbar",
+      "currentVersion": "Aktuelle Version {{version}}",
+      "action": "Aktualisieren",
+      "actionA11y": "Cindy auf {{version}} aktualisieren",
+      "downloading": "{{version}} wird geladen…",
+      "relaunching": "Neustart für {{version}}…",
+      "updatingShort": "Wird aktualisiert",
+      "updatingFooter": "Cindy verbindet sich nach dem Neustart automatisch wieder. Du kannst diese Ansicht verlassen.",
+      "upToDate": "Aktuell",
+      "recheckA11y": "Erneut nach Updates suchen",
+      "checkFailed": "Update-Prüfung fehlgeschlagen.",
+      "listBadgeA11y": "Cindy auf {{name}} auf {{version}} aktualisieren",
+      "confirm": {
+        "title": "Cindy auf „{{name}}“ aktualisieren?",
+        "description": "Cindy wird von {{from}} auf {{to}} aktualisiert und auf diesem Gerät neu gestartet. Die Fernverbindung wird kurz unterbrochen.",
+        "busyWarning": "Laufende Aufgaben oder Hintergrundprozesse auf diesem Gerät werden durch den Neustart unterbrochen.",
+        "linuxPermissionHint": "Bei verwalteten Linux-Installationen ist auf dem Zielcomputer ggf. ein Systempasswort erforderlich.",
+        "windowsPermissionHint": "Bei Installationen in einem geschützten Ordner ist auf dem Zielcomputer ggf. eine Systemberechtigung erforderlich.",
+        "action": "Jetzt aktualisieren"
+      },
+      "feedback": {
+        "started": "„{{name}}“ wird auf {{version}} aktualisiert",
+        "relaunching": "„{{name}}“ startet für {{version}} neu",
+        "versionChanged": "Die verfügbare Version auf „{{name}}“ hat sich geändert. Bitte erneut prüfen.",
+        "noUpdate": "Auf „{{name}}“ ist kein installierbares Update verfügbar.",
+        "busy": "Auf „{{name}}“ läuft bereits ein Update. Versuche es gleich erneut.",
+        "failed": "Cindy auf „{{name}}“ konnte nicht aktualisiert werden."
+      }
+    },
+    "systemSection": "System & Version"
   },
   "common": {
     "cancel": "Abbrechen",
@@ -269,7 +367,9 @@
     "projectActions": {
       "newTask": "Neue Aufgabe",
       "allTasks": "Alle Aufgaben",
-      "search": "Suchen"
+      "search": "Suchen",
+      "archiveAll": "Alle Aufgaben archivieren",
+      "unarchiveAll": "Alle archivierten Aufgaben wiederherstellen"
     },
     "taskSuggestions": {
       "connected": "Computer verbunden",
@@ -370,7 +470,8 @@
       "orcaRemoteLead": "Zusammenarbeit von {{device}}",
       "createdByTask": "Von einer anderen Aufgabe geöffnet",
       "createdByTaskNamed": "Von Aufgabe „{{title}}“ geöffnet",
-      "unknownDevice": "einem anderen Computer"
+      "unknownDevice": "einem anderen Computer",
+      "im": "IM-Gruppe"
     },
     "accounts": {
       "title": "Konto wechseln",
@@ -443,7 +544,8 @@
       "view": {
         "card": "Karten",
         "text": "Text",
-        "list": "Liste"
+        "list": "Liste",
+        "avatars": "Avatare"
       },
       "taskInfoHeading": "Aufgabeninfo",
       "taskInfo": {
@@ -484,7 +586,7 @@
             "body": "Alles, was dich brauchte, ist erledigt. Geh raus und tank etwas Sonne."
           },
           "moon": {
-            "title": "Zeit zum Durchatmen",
+            "title": "Genieß einen ruhigen Moment",
             "body": "Nichts wartet auf dich. Neue Ergebnisse erscheinen hier."
           },
           "sprout": {
@@ -521,7 +623,37 @@
       "taskListMode": {
         "enterInbox": "Zum Posteingang",
         "leaveInbox": "Zur Aufgabenliste"
-      }
+      },
+      "sortByHeading": "Sortieren nach",
+      "groupHint": {
+        "device": "Äußerste Ebene",
+        "dialogue": "Sitzungen ohne Projekt",
+        "automation": "Automatisierungsläufe",
+        "im": "Aufgaben aus IM-Kanälen"
+      },
+      "sortByHint": {
+        "priority": "Wartet auf dich zuerst",
+        "recency": "Zuletzt aktiv zuerst",
+        "created": "Neueste zuerst"
+      },
+      "projectOrderHint": {
+        "custom": "Projektzeilen gedrückt halten & ziehen"
+      },
+      "filterSelectedHarnesses": "{{count}} ausgewählt",
+      "filterVendorPluginHeading": "Aus Plugins",
+      "hideHeading": "Ausblenden",
+      "hideOptions": {
+        "automations": "Automatisierte Aufgaben",
+        "taskCreated": "Von anderen Aufgaben erstellte Aufgaben",
+        "teammates": "Aufgaben von Freunden",
+        "im": "IM-Aufgaben"
+      },
+      "taskInfoSection": {
+        "identity": "Sitzungskennzeichen",
+        "meta": "Details rechts · in Auswahlreihenfolge"
+      },
+      "groupIm": "IM",
+      "imFolder": "IM"
     },
     "search": {
       "placeholder": "Titel oder Inhalte durchsuchen…",
@@ -571,6 +703,8 @@
       "saveA11y": "Gerätenamen speichern"
     },
     "renameSession": {
+      "aiAction": "Mit KI umbenennen",
+      "aiGenerate": "Mit KI erstellen",
       "title": "Sitzung umbenennen",
       "placeholder": "Sitzungstitel",
       "savingA11y": "Sitzungstitel wird gespeichert",
@@ -594,6 +728,32 @@
       "nextRunDays": "Startet in {{count}} Tagen",
       "imminent": "Startet bald",
       "stopped": "Angehalten"
+    },
+    "projectArchive": {
+      "manageSection": "Projektverwaltung",
+      "projectTitle": "Alle Aufgaben in „{{name}}“ archivieren?",
+      "archiveTitle": "Alle Aufgaben archivieren?",
+      "unarchiveTitle": "Alle archivierten Sitzungen wiederherstellen",
+      "archiveConfirm": "Alle archivieren",
+      "unarchiveConfirm": "Alle wiederherstellen",
+      "archiveDescription": "{{count}} Aufgaben in „{{name}}“ archivieren.",
+      "archiveDescriptionWithSkip": "{{count}} Aufgaben in „{{name}}“ archivieren ({{skip}} bleiben erhalten).",
+      "unarchiveDescription": "{{count}} archivierte Sitzungen in diesem Projekt wiederherstellen? Sie werden von „Archiviert“ nach „Aktiv“ verschoben.",
+      "skipRunning": "{{count}} laufende",
+      "skipPinned": "{{count}} angeheftete",
+      "skipAttached": "{{count}} mit IM verknüpft",
+      "skipSeparator": ", ",
+      "dirtyWorktreeWarning": "{{count}} worktree(s) enthalten nicht committete Änderungen, die beim Archivieren als Schnappschuss gesichert werden.",
+      "allPinnedOrRunning": "Alle Sitzungen in diesem Projekt sind angeheftet oder laufen. Nichts zu archivieren.",
+      "allPinned": "Alle Sitzungen in diesem Projekt sind angeheftet. Keine wird archiviert.",
+      "allRunning": "Alle Sitzungen in diesem Projekt laufen. Beende sie vor dem Archivieren.",
+      "archiveEmpty": "Keine Sitzungen zum Archivieren in diesem Projekt",
+      "unarchiveEmpty": "Keine archivierten Sitzungen zum Wiederherstellen in diesem Projekt",
+      "archivePartialFailure": "{{ok}} archiviert, {{fail}} fehlgeschlagen. Bitte erneut versuchen.",
+      "unarchivePartialFailure": "{{ok}} wiederhergestellt, {{fail}} fehlgeschlagen. Bitte erneut versuchen.",
+      "previewFailed": "Projektaufgaben konnten nicht geladen werden. Bitte erneut versuchen.",
+      "unsupported": "Auf diesem Computer ist eine neuere Cindy-Version für die Projektarchivierung erforderlich.",
+      "skippedNotice": "{{skip}} Sitzungen übersprungen"
     }
   },
   "detail": {
@@ -900,7 +1060,7 @@
   "companionImport": {
     "title": "Freund importieren",
     "entry": "Agent importieren",
-    "description": "Wähle aus, was du aus Hermes oder OpenClaw übernehmen möchtest.",
+    "description": "Wähle aus, was du von Hermes, OpenClaw oder Grok Bot mitbringen möchtest.",
     "empty": "Auf diesem Computer wurde kein installierter Agent gefunden.",
     "personality": "Persönlichkeit und Gewohnheiten",
     "memory": "Erinnerungen",
@@ -964,7 +1124,12 @@
     "bots": "Messaging-Bots",
     "botsNote": "Nach dem Import werden diese Bots in {{source}} gestoppt und vom Freund übernommen.",
     "sourceDisabled": "Bereits ausgeschaltet",
-    "botOwner": "Eigentümer-ID {{id}}"
+    "botOwner": "Eigentümer-ID {{id}}",
+    "grokBotExportInvalid": "Es wurde kein gültiger Grok-Bot-Export erkannt. Kopiere die vollständige JSON-Antwort des Bots oder wähle eine Exportdatei (.json / .zip).",
+    "grokBotExportSecrets": "Dieser Export enthält anscheinend Schlüssel oder Tokens und wurde blockiert. Entferne sensible Daten und exportiere erneut.",
+    "grokBotReviewNote": "Nicht ausgewählte Erinnerungen und Automationen werden nicht blind übernommen – dein neuer Freund hilft dir im Chat beim Prüfen und Anpassen.",
+    "grokBotPausedNote": "Direkt importierte Automationen starten pausiert. Schalte die Originale in Grok Bot aus, bevor du sie hier aktivierst.",
+    "loading": "Installierte Agents werden gesucht…"
   },
   "glance": {
     "open": "{{name}} auf einen Blick",

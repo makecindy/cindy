@@ -75,6 +75,18 @@ describe('extractRenderedMarkdownImageTargets', () => {
     expect(extractRenderedMarkdownImageTargets(`*note* then ![pic](${local}) &lt;done&gt;`)).toEqual([local]);
   });
 
+  // PR #15508 (unit): expanding a pasted Mobile indent must not move the
+  // gallery's original source offsets, on either the expanded or a later line.
+  it('keeps original gallery positions after parsing pasted list indentation', () => {
+    const child = '![Child](</tmp/child shot.png>)';
+    const later = '![Later](</tmp/later shot.png>)';
+    const markdown = `• Parent\r\n\r\n\u2003◦ ${child}\r\n\r\n${later}`;
+    expect(extractMarkdownGalleryImages(markdown)).toEqual([
+      { target: '/tmp/child shot.png', offset: markdown.indexOf(child) },
+      { target: '/tmp/later shot.png', offset: markdown.indexOf(later) },
+    ]);
+  });
+
   it('reuses completed-message results and invalidates them when content changes', () => {
     const cache: MarkdownImageTargetCache = new Map();
     const first = extractCachedRenderedMarkdownImageTargets(

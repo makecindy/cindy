@@ -400,7 +400,8 @@ describe('合并供应商路由的当前成员在其他电脑上时，实时档�
       render(React.createElement(Harness));
       await act(async () => {});
 
-      const opusRow = row('Opus');
+      const selectedOpus = () => within(list()).getByRole('option', { name: /Opus/, selected: true });
+      const opusRow = selectedOpus();
       expect(opusRow.getAttribute('aria-selected')).toBe('true');
       expect(within(opusRow).getByText('高')).toBeTruthy();
 
@@ -416,7 +417,7 @@ describe('合并供应商路由的当前成员在其他电脑上时，实时档�
 
       expect(onEffortChange).toHaveBeenCalledWith('max');
       expect(screen.getByRole('slider').getAttribute('aria-valuetext')).toBe('最高');
-      expect(within(row('Opus')).getByText('最高')).toBeTruthy();
+      expect(within(selectedOpus()).getByText('最高')).toBeTruthy();
 
       // 速度档 = 拉杆下面的分段单选:标准 / 快速,固定这个顺序。
       const speed = () => [...document.querySelectorAll('[data-effort-quick-menu] [role="radiogroup"] [role="radio"]')] as HTMLButtonElement[];

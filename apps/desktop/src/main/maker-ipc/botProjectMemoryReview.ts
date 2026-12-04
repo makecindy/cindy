@@ -15,6 +15,7 @@ const HISTORICAL_BUNDLED_CHECK_SHA256 = new Set([
   '8e97ec8f8733954427efb43d81b9cd58d5940baa2d4f238737727a3903e6dd65',
   'dff1c6e5c4b697265735fb990b878cf6ef97b6810e9e4612ccf35a7da579f9d3',
   'ed9421bcbc8a12756db140f78f6aa0e15f4eb7941b4d35fbe9e7e6eb6ffa4ece',
+  'e076fcd88488a2c325a4c373285e6b9091c63ec0585116a4443de0b87d217de1',
 ]);
 
 /** The bundled check lives beside the workspace, not in its Git history: its database path is
@@ -109,9 +110,10 @@ try {
     if (Number.isFinite(schedule?.created_at) && schedule.created_at < event.firedAt) messagesSince = schedule.created_at;
   }
   // Stop once the bundled minimum is met; synthetic messages never contribute.
+  // Unary + excludes the low-selectivity rewind index without changing null filtering.
   const rows = db.prepare(
     "SELECT m.content, m.agent_meta FROM bot_session_links l JOIN messages m ON m.session_id = l.session_id " +
-    "WHERE l.bot_id = ? AND m.role = 'user' AND m.rewind_at IS NULL " +
+    "WHERE l.bot_id = ? AND m.role = 'user' AND +m.rewind_at IS NULL " +
     "AND m.created_at > ? AND m.created_at <= ?"
   ).iterate(source.botId, messagesSince, event.firedAt);
   for (const row of rows) {

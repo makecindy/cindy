@@ -1,4 +1,11 @@
 {
+  "avatarConnection": {
+    "label": "电脑连接状态",
+    "connecting": "正在连接",
+    "waiting": "等待可用的电脑",
+    "connected": "已连接到电脑",
+    "offline": "连接已断开"
+  },
   "cachedHistory": {
     "title": "电脑未连接",
     "hint": "可查看已缓存内容，更多内容需电脑在线后加载。"

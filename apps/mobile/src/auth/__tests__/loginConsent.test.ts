@@ -5,9 +5,9 @@ import * as React from "react";
 import ts from "typescript";
 
 import { parseLegalSegments } from "@/auth/legalText";
-import { LOGIN_CONSENT_ROW } from "@/auth/loginSkinLayout";
+import { LOGIN_CONSENT_ROW, LOGIN_SOCIAL } from "@/auth/loginSkinLayout";
 import { LEGAL_LINKS } from "@/config/legalLinks";
-import { loginPalettes } from "@/theme/tokens";
+import { fontWeight, loginPalettes } from "@/theme/tokens";
 import { loginMessages } from "@/auth/loginMessages";
 
 it('evaluates the production regional legal links for the Global build', () => {
@@ -18,29 +18,82 @@ it('evaluates the production regional legal links for the Global build', () => {
   expect(exports.LEGAL_LINKS).toEqual({ termsOfService: 'https://cindy.app/terms', privacyPolicy: 'https://cindy.app/privacy' });
 });
 
-// The P1 was clipped Android hit bounds and an unlabeled checkbox. Run the
-// production component, checking actual hit geometry and accessible properties.
-it.each(['light', 'dark'] as const)('keeps consent reachable, labeled and interactive in %s mode', (mode) => {
+// Regression for mobile consent checkbox uncheckable / tiny misaligned target:
+// - Old bottom-right anchored radio left only 2 design-px (~1pt) right and 10 design-px (~5pt)
+//   below the 20px circle while invading LoginSocialRow above (y=534..560), and tapping the
+//   non-link statement text or row area did nothing (docs/design-rules/login-flow.md 2026-07-29).
+// Run the production LoginConsentRow + LegalStatementText components to verify centered hit
+// bounds, zero social-row overlap, whole-row & non-link text toggle, and isolated link clicks.
+it.each(['light', 'dark'] as const)('keeps consent reachable, whole-row interactive, centered and clear of social row in %s mode', (mode) => {
   const source = ts.createSourceFile('controls.tsx', readFileSync(resolve(process.cwd(), 'src/components/LoginSkinControls.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const legal = source.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === 'LegalStatementText');
   const row = source.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === 'LoginConsentRow');
-  if (!row) throw new Error('Missing production consent row');
-  const code = ts.transpileModule(row.getText(source).replace(/^export\s+/, ''), { compilerOptions: { jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2022 } }).outputText;
-  const bindings = { React, View: 'View', Pressable: 'Pressable', ConsentCheckGlyph: 'Check', LegalStatementText: 'LegalText',
-    useTheme: () => ({ colors: { login: loginPalettes[mode] } }), LOGIN_CONSENT_ROW, parseLegalSegments };
-  const render = new Function(...Object.keys(bindings), code + '\nreturn LoginConsentRow;')(...Object.values(bindings));
+  if (!legal || !row) throw new Error('Missing production consent components');
+  const code = ts.transpileModule(
+    legal.getText(source) + '\n' + row.getText(source).replace(/^export\s+/, ''),
+    { compilerOptions: { jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2022 } },
+  ).outputText;
+  const bindings = { React, View: 'View', Pressable: 'Pressable', Text: 'Text', ConsentCheckGlyph: 'Check',
+    useTheme: () => ({ colors: { login: loginPalettes[mode] } }), LOGIN_CONSENT_ROW, parseLegalSegments, fontWeight };
+  const { LoginConsentRow, LegalStatementText } = new Function(...Object.keys(bindings), code + '\nreturn { LoginConsentRow, LegalStatementText };')(...Object.values(bindings));
   const toggle = vi.fn();
-  const tree = render({ checked: true, onToggle: toggle, statement: loginMessages.en.consentStatement, onOpenTerms: vi.fn(), onOpenPrivacy: vi.fn() });
+  const openTerms = vi.fn();
+  const openPrivacy = vi.fn();
+  const tree = LoginConsentRow({ checked: true, onToggle: toggle, statement: loginMessages['zh-CN'].consentStatement, onOpenTerms: openTerms, onOpenPrivacy: openPrivacy });
   const radio = tree.props.children[0];
+  const statementEl = tree.props.children[1];
+
+  // Whole row is pressable without stealing screen-reader checkbox role.
+  expect(tree.type).toBe('Pressable');
+  expect(tree.props.accessible).toBe(false);
+  expect(tree.props.style.top).toBeGreaterThanOrEqual(LOGIN_SOCIAL.y + LOGIN_SOCIAL.size);
+  expect(tree.props.style.top + tree.props.style.height).toBe(560 + LOGIN_CONSENT_ROW.hitBottomOverflow);
+
+  // Radio stays the single accessible checkbox with balanced vertical padding around the 20px circle.
   expect(radio.props.accessibilityRole).toBe('checkbox');
   expect(radio.props.accessibilityState).toEqual({ checked: true });
   expect(radio.props.accessibilityLabel).not.toMatch(/[<>]/);
   expect(radio.props.style.height).toBeGreaterThanOrEqual(88);
   expect(radio.props.style.width).toBeGreaterThanOrEqual(88);
   expect(radio.props.hitSlop).toBeUndefined();
-  expect(tree.props.style.top + tree.props.style.height).toBe(LOGIN_CONSENT_ROW.y + LOGIN_CONSENT_ROW.height);
-  radio.props.onPress();
-  expect(toggle).toHaveBeenCalledOnce();
+  const circleTopInHit = radio.props.style.paddingTop;
+  const circleBottomInHit = radio.props.style.height - circleTopInHit - LOGIN_CONSENT_ROW.radio.ringSize;
+  expect(circleTopInHit).toBeGreaterThanOrEqual(24);
+  expect(circleBottomInHit).toBeGreaterThanOrEqual(24);
   expect(radio.props.children.props.style.backgroundColor).toBe(loginPalettes[mode].consentRadioCheckedBg);
+
+  // Tapping the row or radio toggles cleanly; radio stops propagation to avoid double toggle.
+  tree.props.onPress();
+  expect(toggle).toHaveBeenCalledTimes(1);
+  const radioStop = vi.fn();
+  radio.props.onPress({ stopPropagation: radioStop });
+  expect(radioStop).toHaveBeenCalledOnce();
+  expect(toggle).toHaveBeenCalledTimes(2);
+
+  // Plain statement text keeps no per-segment onPress (so iOS VoiceOver preserves
+  // independent link elements and taps fall through to the outer Pressable row);
+  // inline terms/privacy links stop propagation and open without toggling.
+  const renderedStatement = LegalStatementText(statementEl.props);
+  const segments = renderedStatement.props.children as Array<any>;
+  const plainSeg = segments.find((el) => !el.props.accessibilityRole);
+  const termsSeg = segments.find((el) => el.props.testID === 'login.consent.termsLink');
+  const privacySeg = segments.find((el) => el.props.testID === 'login.consent.privacyLink');
+  expect(plainSeg).toBeDefined();
+  expect(plainSeg.props.onPress).toBeUndefined();
+  expect(termsSeg).toBeDefined();
+  expect(privacySeg).toBeDefined();
+
+  const termsStop = vi.fn();
+  termsSeg.props.onPress({ stopPropagation: termsStop });
+  expect(termsStop).toHaveBeenCalledOnce();
+  expect(openTerms).toHaveBeenCalledOnce();
+  expect(toggle).toHaveBeenCalledTimes(2);
+
+  const privacyStop = vi.fn();
+  privacySeg.props.onPress({ stopPropagation: privacyStop });
+  expect(privacyStop).toHaveBeenCalledOnce();
+  expect(openPrivacy).toHaveBeenCalledOnce();
+  expect(toggle).toHaveBeenCalledTimes(2);
 });
 
 /**

@@ -27,6 +27,9 @@ import {
 import type { AgentEvent, Session } from '@cindy/maker-core';
 import { acquireSendToSessionLock } from '../../maker-ipc/sendToSessionLock.js';
 import { getSessionProvider } from '../../maker-host/session-provider-store.js';
+import { buildUserProvider } from '@cindy/model-providers';
+import { setCustomProviders } from '../../maker-host/active-catalog.js';
+import { getSessionRoutingDescriptor } from '../../maker-host/provider-route.js';
 
 const cleanups: Array<() => Promise<unknown>> = [];
 afterEach(async () => {
@@ -68,7 +71,7 @@ function handle(id: string) {
     }),
   };
 }
-async function fixture(options: { visible?: boolean; engine?: 'claude-code' | 'pi'; route?: { deviceId: string; providerId: string }; resolveRoute?: LocalAgentRouteResolver; resume?: string; trackLoad?: Parameters<typeof openLocalAgentRuntime>[6] } = {}) {
+async function fixture(options: { visible?: boolean; engine?: 'claude-code' | 'pi' | 'codex'; route?: { deviceId: string; providerId: string }; resolveRoute?: LocalAgentRouteResolver; resume?: string; trackLoad?: Parameters<typeof openLocalAgentRuntime>[6] } = {}) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-local-runtime-'));
   cleanups.push(() => fs.rm(directory, { recursive: true, force: true }));
   const first = handle('first');
@@ -125,6 +128,32 @@ async function inputFiles(directory: string) {
 const message = { parts: [{ type: 'text', text: 'hello' }], effort: 'high' };
 
 describe('local client runtime lifecycle', () => {
+  // #14746: a hidden Codex turn must find the selected model on its custom
+  // provider through the same session routing lookup as the Responses proxy.
+  it('routes the first hidden Codex turn through its selected provider until close', async () => {
+    const upstream = 'https://local-agent.example.invalid/v1';
+    setCustomProviders([buildUserProvider({
+      id: 'provider', name: 'Fixture provider',
+      runtimes: { codex: { baseUrl: upstream, wireProtocol: 'openai-responses', models: [{ id: 'model', name: 'Model' }] } },
+    })]);
+    try {
+      const f = await fixture({ engine: 'codex' });
+      const { sessionId, model } = f.maker.startLocalAgentSession.mock.calls[0][1];
+      let routedUpstream: string | undefined;
+      f.first.send.mockImplementationOnce(async () => {
+        routedUpstream = getSessionRoutingDescriptor(sessionId, 'codex', model)?.upstream;
+        return { accepted: true };
+      });
+      await f.runtime.call('send', message);
+      expect(f.first.send).toHaveBeenCalledTimes(1);
+      expect(routedUpstream).toBe(upstream);
+      expect(resolveLocalAgentClaudeSessionId('first')).toBeNull();
+      await f.runtime.close();
+      expect(getSessionProvider(sessionId)).toBeNull();
+    } finally {
+      setCustomProviders([]);
+    }
+  });
   // #12325: the local API skips task creation; Claude's gateway still needs
   // the selected provider for each request when two sources offer the same model.
   it('keeps concurrent local Claude provider selections until their own handles close', async () => {
@@ -147,8 +176,8 @@ describe('local client runtime lifecycle', () => {
     expect(resolveLocalAgentClaudeSessionId('native-b')).toBe(bId);
   });
 
-  it('clears the old request identity and provider when a Claude instructions rebuild fails', async () => {
-    const f = await fixture({ engine: 'claude-code' });
+  it.each(['claude-code', 'codex'] as const)('clears the old request identity and provider when a %s instructions rebuild fails', async (engine) => {
+    const f = await fixture({ engine });
     const sessionId = f.maker.startLocalAgentSession.mock.calls[0][1].sessionId;
     f.maker.startLocalAgentSession.mockImplementationOnce(async () => {
       expect(resolveLocalAgentClaudeSessionId('first')).toBeNull();

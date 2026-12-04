@@ -1,9 +1,11 @@
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { describe, expect, it, vi } from 'vitest';
+import { Client } from 'ssh2';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RemoteHost } from '../RemoteHost.js';
 import { OpenSshMaster } from '../OpenSshMaster.js';
 import type { HostConfig } from '../types.js';
+import * as credentials from '../credentials.js';
 
 vi.mock('../OpenSshMaster.js', () => ({
   OpenSshMaster: {
@@ -59,6 +61,8 @@ function createMaster() {
 }
 
 describe('RemoteHost with system OpenSSH', () => {
+  afterEach(() => vi.restoreAllMocks());
+
   it('connects a GSSAPI alias and exposes the remote command result and auth label', async () => {
     const master = createMaster();
     const host = createHost();
@@ -92,5 +96,36 @@ describe('RemoteHost with system OpenSSH', () => {
     await expect(connection).rejects.toThrow('cancelled');
     expect(master.close).toHaveBeenCalledOnce();
     expect(host.getStatus()).toBe('disconnected');
+  });
+
+  // Merge regression: main adds localized authFailure snapshots, while this PR
+  // adds a connection path that bypasses ssh2. Existing tests never transition
+  // from a failed ssh2 attempt to OpenSSH. Keep these unit inputs at the public
+  // connect/snapshot boundary with only the transport and credentials faked.
+  it.each(['ready', 'failed'])('clears a previous auth explanation when OpenSSH becomes %s', async outcome => {
+    createMaster();
+    const host = createHost();
+    vi.mocked(OpenSshMaster.configSupportsGssapi).mockResolvedValueOnce(false);
+    vi.spyOn(credentials, 'resolveAuth').mockResolvedValue({ label: 'fixture agent', pinnedIdentityFiles: [] });
+    vi.spyOn(Client.prototype, 'connect').mockImplementation(function (this: Client) {
+      queueMicrotask(() => this.emit('error', new Error('All configured authentication methods failed')));
+      return this;
+    });
+    try {
+      await expect(host.connect()).rejects.toThrow();
+      expect(host.snapshot().authFailure?.kind).toBe('agent-unpinned');
+      if (outcome === 'failed') {
+        vi.mocked(OpenSshMaster.connect).mockRejectedValueOnce(new Error('OpenSSH unavailable'));
+        await expect(host.connect()).rejects.toThrow('OpenSSH unavailable');
+        expect(host.snapshot().lastError).toBe('OpenSSH unavailable');
+      } else {
+        await host.connect();
+        expect(host.snapshot().status).toBe('ready');
+        expect(host.snapshot().lastError).toBeUndefined();
+      }
+      expect(host.snapshot().authFailure).toBeUndefined();
+    } finally {
+      await host.disconnect();
+    }
   });
 });

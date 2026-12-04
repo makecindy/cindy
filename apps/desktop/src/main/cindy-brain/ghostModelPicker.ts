@@ -99,6 +99,8 @@ export interface PluginModelPickerTarget {
   id: string | number;
   /** Captured from this controller's page-open declaration; absent means a legacy picker. */
   supportsRemoteRoutes?: boolean;
+  /** Local page picker requested an explicit clear/reset option (never enabled on remote targets). */
+  allowClear?: boolean;
   isCurrent?(): boolean;
   send(request: PluginModelPickerRequest, cancel: () => void): boolean;
   dismiss(requestId: string): void;
@@ -300,6 +302,7 @@ export class GhostModelPicker {
     senderId: string | number,
     requestId: string,
     route: unknown,
+    options?: { cleared?: boolean },
   ): Promise<{ handled: boolean; accepted: boolean }> {
     const pending = this.pending;
     if (!pending || pending.request.requestId !== requestId || pending.target.id !== senderId)
@@ -311,6 +314,13 @@ export class GhostModelPicker {
         message: 'Plugin or account changed',
       });
       return { handled: true, accepted: false };
+    }
+    if (options?.cleared === true) {
+      if (route !== null || pending.target.allowClear !== true) {
+        return { handled: true, accepted: false };
+      }
+      pending.finish({ ok: true, route: null, cleared: true });
+      return { handled: true, accepted: true };
     }
     if (route === null) {
       pending.finish({

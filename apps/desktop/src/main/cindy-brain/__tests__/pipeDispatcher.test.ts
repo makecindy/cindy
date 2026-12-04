@@ -1081,4 +1081,48 @@ describe('asynchronous sandbox delivery', () => {
     expect(settled).toHaveBeenCalledExactlyOnceWith('succeeded');
     expect(h.dispatcher.pendingCount()).toBe(0);
   });
+
+  // 回归:pendingCallSessionIdsFor 只返回同插件、未中止且 owner 仍有效的在途调用 sessionId
+  it('lists only active non-aborted pending call sessionIds under the current owner scope', async () => {
+    let ownerCurrent = true;
+    const h = makeHarness({
+      ownerScope: { capture: () => 'owner-1', isCurrent: () => ownerCurrent, isStable: () => ownerCurrent },
+    });
+    const sent: string[] = [];
+    h.deps.sendToGhost.mockImplementation((_id, payload) => {
+      sent.push(payload.callId);
+      return true;
+    });
+    const activeAbort = new AbortController();
+    const cancelledAbort = new AbortController();
+
+    const p1 = h.dispatcher.callGhostTool({ ...CALL, sessionId: 'sess-1', signal: activeAbort.signal });
+    const p2 = h.dispatcher.callGhostTool({ ...CALL, sessionId: 'sess-2', signal: cancelledAbort.signal });
+    const p3 = h.dispatcher.callGhostTool({ ...CALL, sessionId: 'sess-1' });
+    await Promise.resolve();
+
+    expect(h.dispatcher.pendingCallSessionIdsFor('art')).toEqual(['sess-1', 'sess-2']);
+    expect(h.dispatcher.pendingCallSessionIdsFor('other')).toEqual([]);
+    expect(h.dispatcher.pendingCallSessionIdFor('art', sent[0]!)).toBe('sess-1');
+    expect(h.dispatcher.pendingCallSessionIdFor('art', sent[1]!)).toBe('sess-2');
+    expect(h.dispatcher.pendingCallSessionIdFor('other', sent[0]!)).toBeNull();
+
+    // 已 abort 的调用不得再出现在豁免列表或单条查询里
+    cancelledAbort.abort();
+    expect(h.dispatcher.pendingCallSessionIdsFor('art')).toEqual(['sess-1']);
+    expect(h.dispatcher.pendingCallSessionIdFor('art', sent[1]!)).toBeNull();
+
+    // owner 切换后立即失效
+    ownerCurrent = false;
+    expect(h.dispatcher.pendingCallSessionIdsFor('art')).toEqual([]);
+    expect(h.dispatcher.pendingCallSessionIdFor('art', sent[0]!)).toBeNull();
+
+    ownerCurrent = true;
+    for (const callId of sent) {
+      h.dispatcher.handleToolResult('art', { callId, ok: true, result: 'ok' });
+    }
+    await Promise.all([p1, p2, p3]);
+    expect(h.dispatcher.pendingCallSessionIdsFor('art')).toEqual([]);
+    expect(h.dispatcher.pendingCallSessionIdFor('art', sent[0]!)).toBeNull();
+  });
 });

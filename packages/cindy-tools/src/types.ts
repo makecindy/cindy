@@ -14,6 +14,7 @@
  */
 
 import type { z } from 'zod';
+import type { ForgeSimulationScenario } from './ghost/forgeSimulationSchema.js';
 
 /** 意识注册的单个工具(来自 ghost.json 的 tools 声明,host 透传)。 */
 export interface CindyGhostToolInfo {
@@ -427,6 +428,21 @@ export interface CindyGhostsMcpDeps {
   /** Cindy Core 原生媒体调用器；能力本身不依赖任何插件。 */
   callMedia?(request: CindyMediaToolRequest): Promise<Record<string, unknown>>;
   /**
+   * Optional Host observer invoked synchronously when `ghost_call` produces a
+   * response carrying Host presentation tokens (`xdt_card_id`, `xdt_media_produced`,
+   * etc.), allowing in-process engines (such as Claude Code) to recover card/media
+   * tokens if the engine later truncates or spills the tool output to disk.
+   */
+  onGhostToolResult?(receipt: {
+    ghostId: string;
+    namespace?: string | null;
+    tool: string;
+    toolUseId?: string;
+    input: Record<string, unknown>;
+    fullText: string;
+    isError: boolean;
+  }): void;
+  /**
    * 现查"已装且唤醒"的意识清单(总机不缓存——装/卸/唤醒/沉睡即时反映,
    * 这正是网关模式让老会话立即生效的机制)。
    */
@@ -568,6 +584,7 @@ export interface CindyGhostsMcpDeps {
    * 只有显式调用本工具才安装；forgePack 本身始终保持纯打包。
    */
   forgeInstall(request: { dir: string; iconSource?: string; targetInstanceId?: string; installCopy?: boolean; namespace?: string | null }): Promise<CindyForgeInstallResult>;
+  forgeSimulate?(request: { instanceId: string; scenario: ForgeSimulationScenario }, signal: AbortSignal): Promise<Record<string, unknown>>;
   /**
    * 消费 forgePack(intent=publish) 签发的一次性票据，把该次打包的确切字节
    * 提交到当前组织发布。立即返回 transferId / uploadId,传输在后台跑。
