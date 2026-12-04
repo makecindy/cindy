@@ -48,7 +48,7 @@ function localImagePathForReply(url: string, workingDir: string | null): string 
   try {
     decoded = decodeURIComponent(url);
   } catch {
-    return null;
+    // A literal percent in a valid file name is not a URI escape.
   }
   if (!decoded || decoded.includes('\0') || /^[\\/]{2}|^[\\/]\?\?[\\/]/.test(decoded)) return null;
   const resolved = path.resolve(workingDir, decoded);

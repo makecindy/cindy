@@ -75,6 +75,17 @@ describe('generated reply image attachments', () => {
     expect(result.text).toBe('a b');
     expect(result.attachments).toHaveLength(1);
   });
+  it('keeps a literal percent in a relative image filename', async () => {
+    const workingDir = path.resolve('fixture', 'workdir');
+    mockGroupSession(workingDir);
+    const sourcePath = path.join(workingDir, '100%done.png');
+    const importImage = vi.fn().mockResolvedValue(url);
+    f.materialize.mockImplementation(async (_session, text) => materializeTaskImageMarkdown(text, { importImage }));
+    const result = await prepareChatReplyImages('![图](100%done.png)', 'lane', vi.fn());
+    expect(importImage).toHaveBeenCalledExactlyOnceWith(sourcePath);
+    expect(result.text).toBe('图');
+    expect(result.attachments).toHaveLength(1);
+  });
   it('leaves relative images unchanged outside group replies', async () => {
     f.db.select = vi.fn(() => ({
       from: () => ({ where: () => ({ limit: async () => [{ role: 'personal', routeKey: 'personal' }] }) }),
