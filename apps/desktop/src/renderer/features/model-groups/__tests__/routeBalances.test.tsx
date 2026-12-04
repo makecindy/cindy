@@ -742,3 +742,141 @@ it('scopes merged model reference edges, source counts, and hover highlights str
   expect(ownerRel.nodes.has(fableRef.id)).toBe(true);
   expect(ownerRel.nodes.has(opusRef.id)).toBe(true);
 });
+
+// 2026-12-04 规则依据(model-groups.md §3.5)：自己另一台电脑上的插件引擎(如 Antigravity · Cindy's Mac mini)
+// 在关系图里把读得到的账号画在最右侧、按 accountKey 与本机同登录去重、带上远端插件图标，
+// 并在「只用同名模型」成员格与自定义路由单模型来源格上按对应模型组算 scopedLeft。
+it('draws remote own-computer plugin engine accounts, deduplicates matching logins, preserves remote icons, and computes per-model scopedLeft', () => {
+  const agyProviderId = 'acp-plugin:antigravity:agy';
+  const resetMs = Date.now() + 3 * HOUR * 1000;
+  const agyAcc = (id: string, identity: string, accountKey: string, geminiLeft: number, claudeLeft: number): SubscriptionAccountView => ({
+    id,
+    identity,
+    accountKey,
+    paused: false,
+    limit: 4,
+    weight: 1,
+    directory: id,
+    status: 'ready',
+    running: 0,
+    usage: {
+      plugin: {
+        windows: [
+          { label: 'Gemini', remainingPercent: geminiLeft, resetsAt: resetMs, models: ['gemini-4-neon'] },
+          { label: 'Claude', remainingPercent: claudeLeft, resetsAt: resetMs, models: ['claude-opus-5-5'] },
+        ],
+      },
+    },
+  } as unknown as SubscriptionAccountView);
+
+  const localShared = agyAcc('local-1', 'sub1@huang.co', 'plugin:antigravity:agy:fp-sub1', 23, 87);
+  const localOther = agyAcc('local-2', 'dash@gmail.com', 'plugin:antigravity:agy:fp-dash', 58, 91);
+  const remoteShared = agyAcc('mini-1', 'sub1@huang.co', 'plugin:antigravity:agy:fp-sub1', 23, 87);
+  const remoteOnly = agyAcc('mini-2', 'cindy@huang.co', 'plugin:antigravity:agy:fp-cindy', 40, 100);
+
+  const anthropicRoute: ModelGroupSourceRoute = {
+    id: 'auto:anthropic',
+    name: 'Anthropic',
+    strategy: 'expiring',
+    auto: true,
+    sources: [
+      { providerId: agyProviderId, sameModelsOnly: true },
+      { providerId: agyProviderId, agentDeviceId: 'cindy-mini', sameModelsOnly: true },
+    ],
+  };
+  const opusChild: ModelGroupRoute = {
+    id: 'auto:anthropic:opus',
+    name: 'Opus 5.5',
+    strategy: 'expiring',
+    parent: { id: 'auto:anthropic', name: 'Anthropic', model: 'claude-opus-5-5' },
+    candidates: [
+      { agentKind: 'acp', providerId: agyProviderId, model: 'claude-opus-5-5' },
+      { agentKind: 'acp', providerId: agyProviderId, agentDeviceId: 'cindy-mini', model: 'claude-opus-5-5' },
+    ],
+  };
+  const agyRoute: ModelGroupSourceRoute = {
+    id: 'auto:antigravity',
+    name: 'Antigravity',
+    strategy: 'expiring',
+    auto: true,
+    sources: [
+      { providerId: agyProviderId },
+      { providerId: agyProviderId, agentDeviceId: 'cindy-mini' },
+    ],
+  };
+  const geminiChild: ModelGroupRoute = {
+    id: 'auto:antigravity:gemini',
+    name: 'Gemini 4 Neon',
+    strategy: 'expiring',
+    parent: { id: 'auto:antigravity', name: 'Antigravity', model: 'gemini-4-neon' },
+    candidates: [
+      { agentKind: 'acp', providerId: agyProviderId, model: 'gemini-4-neon' },
+      { agentKind: 'acp', providerId: agyProviderId, agentDeviceId: 'cindy-mini', model: 'gemini-4-neon' },
+    ],
+  };
+
+  const iconsSeen: Array<[string, string | undefined]> = [];
+  const namesOf = ((candidate: { model: string; providerId: string; agentDeviceId?: string }) => ({
+    provider: undefined,
+    pluginEngine: {
+      providerId: candidate.providerId,
+      name: 'Antigravity',
+      iconDataUrl: candidate.agentDeviceId ? 'data:image/png;base64,REMOTE' : 'data:image/png;base64,LOCAL',
+      accounts: { methods: [{ id: 'oauth', label: 'Sign in' }] },
+    },
+    modelName: candidate.model === 'claude-opus-5-5' ? 'Opus 5.5' : 'Gemini 4 Neon',
+    sourceName: 'Antigravity',
+    sourceLabel: candidate.agentDeviceId ? "Antigravity · Cindy's Mac mini" : 'Antigravity',
+    ...(candidate.agentDeviceId ? { location: "Cindy's Mac mini" } : {}),
+    known: true,
+    connected: true,
+  })) as unknown as CandidateNames;
+
+  const graph = buildRelationGraph({
+    userRoutes: [],
+    providerRoutes: [
+      { route: anthropicRoute, children: [opusChild] },
+      { route: agyRoute, children: [geminiChild] },
+    ],
+    standalone: [],
+    pools: new Map<string, SubscriptionPoolView>([
+      [agyProviderId, { providerId: agyProviderId, configured: true, strategy: 'expiring', accounts: [localShared, localOther] } as unknown as SubscriptionPoolView],
+    ]),
+    remotePools: new Map<string, SubscriptionPoolView>([
+      [`cindy-mini\u0000${agyProviderId}`, { providerId: agyProviderId, configured: true, strategy: 'expiring', accounts: [remoteShared, remoteOnly] } as unknown as SubscriptionPoolView],
+    ]),
+    shareQuota: new Map(),
+    providerGroups: {},
+    providerName: () => 'Antigravity',
+    providerIcon: (id, iconDataUrl) => { iconsSeen.push([id, iconDataUrl]); return null; },
+    payAsYouGo: () => false,
+    decisions: [],
+    liveQuota: new Map(),
+    liveNames: new Map(),
+    onOpenRoute: () => {},
+    providerOpener: null,
+    namesOf,
+    t,
+    locale: 'en',
+  });
+
+  // 三个独立账号：本机两个(其中 sub1 与远端共享同一格) + 远端独有一个(cindy@huang.co)。
+  expect(graph.accounts.map((acc) => acc.name)).toEqual(['sub1@huang.co', 'dash@gmail.com', 'cindy@huang.co']);
+  const cindyAccount = graph.accounts.find((acc) => acc.name === 'cindy@huang.co')!;
+  expect(cindyAccount.detail).toBe("Cindy's Mac mini");
+  expect(cindyAccount.left).toBe(40);
+  expect(iconsSeen).toContainEqual([agyProviderId, 'data:image/png;base64,REMOTE']);
+
+  const providerSources = graph.groups.find((group) => group.key === 'provider')!.sources;
+  const remoteWhole = providerSources.find((node) => node.detail === "Cindy's Mac mini")!;
+  const remoteSameOnly = providerSources.find((node) => node.detail?.startsWith("Cindy's Mac mini · "))!;
+
+  // 整引擎格按各账号最紧窗口(23% 与 40%)平均 = 32%。
+  expect(remoteWhole.left).toBe(32);
+  // 「只用同名模型」格按 Claude 组(87% 与 100%)平均 = 94%，且 scopedLeft 指向去重后的本机账号格与远端独有账号格。
+  expect(remoteSameOnly.left).toBe(94);
+  expect(remoteSameOnly.scopedLeft).toEqual({
+    [`account:${agyProviderId}\u0000local-1`]: 87,
+    [`account:cindy-mini\u0000${agyProviderId}\u0000mini-2`]: 100,
+  });
+});

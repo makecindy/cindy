@@ -599,7 +599,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
      */
     const sameLogin = new Map<string, { key: string; make: () => Omit<MapNode, 'id' | 'kind'> }>();
     const accountCell = (providerId: string, providerLabel: string, account: SubscriptionAccountView, index: number,
-      where?: { agentDeviceId: string; location?: string }) => () => {
+      where?: { agentDeviceId: string; location?: string; iconDataUrl?: string }) => () => {
       const label = account.identity || t('providerGroup.member.accountFallback', { index: index + 1 });
       const left = accountLeftPercent(account, t, now, scopedModel);
       const key = verifiedQuotaMember(account, scopedModel?.id, now);
@@ -611,7 +611,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         ...(key && left != null ? { quotaParts: new Map([[key, left]]) } : {}),
         usageCard: accountUsageCard(account, { providerName: providerLabel, label, t, nowMs: now, locale }),
         ...resetSoonOf(account, label),
-        icon: providerIcon(providerId),
+        icon: providerIcon(providerId, where?.iconDataUrl),
         ...(where ? openProvider({ providerId, agentDeviceId: where.agentDeviceId }, providerLabel) : openAccounts(providerId, providerLabel)),
       };
     };
@@ -626,14 +626,21 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
      * 自己的另一台电脑上这个供应商的账号接在 from 后面(2026-11-30 用户要求：共享的电脑下也要看得到对应的账号)。那台电脑上
      * 只有一个账号也画——用户要看的就是它登的是哪个账号。读不到(离线、旧版本、别人分享来的)就不画，仍只到那台电脑。
      */
-    const addRemoteAccounts = (from: string, agentDeviceId: string, providerId: string, providerLabel: string, location?: string, allOff = false): Landing => {
+    const addRemoteAccounts = (from: string, agentDeviceId: string, providerId: string, providerLabel: string, location?: string, allOff = false, iconDataUrl?: string): Landing => {
       const listed = (remotePools.get(remoteAccountPoolKey({ deviceId: agentDeviceId, providerId }))?.accounts ?? [])
         .map((account, index) => ({ account, index }))
         .filter(({ account }) => !isUnusedDefaultAccount(account));
       if (listed.length === 0) return { drawn: false, read: false };
       let read = false;
       for (const { account, index } of listed) {
-        const own = { key: `${agentDeviceId}\u0000${providerId}\u0000${account.id}`, make: accountCell(providerId, providerLabel, account, index, { agentDeviceId, location }) };
+        const own = {
+          key: `${agentDeviceId}\u0000${providerId}\u0000${account.id}`,
+          make: accountCell(providerId, providerLabel, account, index, {
+            agentDeviceId,
+            location,
+            ...(iconDataUrl ? { iconDataUrl } : {}),
+          }),
+        };
         const cell = (account.accountKey ? sameLogin.get(account.accountKey) : undefined) ?? own;
         if (account.accountKey && cell === own) sameLogin.set(account.accountKey, own);
         const node = leaf(from, cell.key, cell.make, allOff || !!account.paused);
@@ -663,14 +670,21 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       });
       return { drawn: true, read };
     };
-    /** 一个不在本机的来源后面的账号：自己的另一台电脑上的读得到是谁；别人分享来的(含共享插件引擎)只有不记名的额度；自己另一台电脑上的插件引擎暂不画。 */
+    /** 一个不在本机的来源后面的账号：自己的另一台电脑上的(含插件引擎)读得到是谁；别人分享来的(含共享插件引擎)只有不记名的额度。 */
     const addRemoteLanding = (from: string, candidate: CandidateRef): Landing => {
       if (!candidate.agentDeviceId) return { drawn: false, read: false };
       const names = namesOf(candidate);
       const shareId = providerShareIdOfAgentDeviceId(candidate.agentDeviceId);
       if (shareId) return addShareAccounts(from, candidate, shareId, names.sourceName, names.location);
-      if (candidate.agentKind === 'acp') return { drawn: false, read: false };
-      return addRemoteAccounts(from, candidate.agentDeviceId, candidate.providerId, names.sourceName, names.location);
+      return addRemoteAccounts(
+        from,
+        candidate.agentDeviceId,
+        candidate.providerId,
+        names.sourceName,
+        names.location,
+        false,
+        names.pluginEngine?.iconDataUrl,
+      );
     };
     /** 组里同一台电脑上的几个连接(本机混在一个组里的几个账号连接，或同一个人从同一台电脑分享的几个)：各画一格。 */
     const addConnections = (from: string, groupId: string, groupName: string, items: readonly ProviderGroupMember[]): Landing => {
@@ -1097,7 +1111,6 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
           };
           continue;
         }
-        if (candidate.agentKind === 'acp') continue;
         const remote = (remotePools.get(remoteAccountPoolKey({ deviceId: candidate.agentDeviceId, providerId: candidate.providerId }))?.accounts ?? [])
           .filter((account) => !isUnusedDefaultAccount(account) && (!candidate.accountId || candidate.accountId === account.id))
           .map((account, index) => {
@@ -1368,7 +1381,12 @@ export function useRelationGraphData(
     && !provider.subscriptionPoolAlias), [providers]);
   const localPooled = useMemo(() => localUsable.filter((provider) => !!provider.subscriptionAccountPool
     || (provider.subscriptionAccountKeys?.length ?? 0) >= 2), [localUsable]);
-  const providerName = useCallback((id: string) => providers.find((provider) => provider.id === id)?.name ?? null, [providers]);
+  const providerName = useCallback(
+    (id: string) => providers.find((provider) => provider.id === id)?.name
+      ?? engines.find((engine) => engine.providerId === id)?.name
+      ?? null,
+    [providers, engines],
+  );
   const payAsYouGo = useCallback((id: string) => isPayAsYouGoProvider(providers.find((provider) => provider.id === id)), [providers]);
   const pooledEngines = useMemo(() => engines.filter((engine) => engine.accounts && !engine.suspended), [engines]);
   const onlyKey = onlyProviders ? onlyProviders.join('\n') : null;
@@ -1397,14 +1415,21 @@ export function useRelationGraphData(
     return ids.filter((id) => wanted.has(id));
   }, [enabled, localPooled, pooledEngines, standalonePickedAccounts, passiveQuota, localUsable, onlyKey, config, providerGroups]);
   const pools = useProviderAccountPools(poolIds, passiveQuota ? refreshKey : null);
-  // 自己的另外几台电脑上的账号(2026-11-30 用户要求)：路由里用到的、那台电脑上有账号池的供应商，以及本机电脑组里的别的电脑。
-  // 别人分享来的不读(账号管理通道不对分享开放)；插件引擎在别的电脑上的账号暂不读。
+  // 自己的另外几台电脑上的账号(2026-11-30 用户要求；2026-12-04 补齐插件引擎)：路由里用到的、那台电脑上有账号池的供应商(含声明了账号的插件引擎)，以及本机电脑组里的别的电脑。
+  // 别人分享来的不读(账号管理通道不对分享开放)。
   const remoteTargets = useMemo((): RemoteAccountPoolTarget[] => {
     const out: RemoteAccountPoolTarget[] = [];
     if (!enabled) return out;
     const only = onlyKey === null ? null : new Set(onlyKey.split('\n'));
     for (const candidate of [...userRoutes, ...providerRoutes.flatMap((item) => item.children)].flatMap((route) => route.candidates)) {
-      if (!candidate.agentDeviceId || candidate.agentKind === 'acp' || isProviderShareAgentDeviceId(candidate.agentDeviceId)) continue;
+      if (!candidate.agentDeviceId || isProviderShareAgentDeviceId(candidate.agentDeviceId)) continue;
+      if (candidate.agentKind === 'acp') {
+        const names = namesOf(candidate);
+        if (names.known && names.pluginEngine?.accounts) {
+          out.push({ deviceId: candidate.agentDeviceId, providerId: candidate.providerId });
+        }
+        continue;
+      }
       // 那台电脑上有账号池的供应商才读：内置的订阅供应商按 id 认，另建的看那里的目录(与额度总览、菜单栏同一个判断)；xAI 无账号池不发池读取。
       const view = namesOf(candidate).provider;
       const isXai = candidate.providerId === 'xai' || view?.auth?.native === 'xai';
