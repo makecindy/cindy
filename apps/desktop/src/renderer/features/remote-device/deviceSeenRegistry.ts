@@ -14,6 +14,7 @@
  */
 
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
+import { isScopedPeer } from '@cindy/device-link';
 
 import { useAuth } from '@/contexts/AuthContext';
 import {
@@ -94,7 +95,9 @@ export function reconcileSeenDevices(
   current: SeenDeviceAccountState,
   input: DeviceSeenInput,
 ): ReconcileSeenResult {
-  const { devices, authoritative, controlledBy } = input;
+  const { devices, authoritative } = input;
+  // 跨账号共享任务访客（shared-task:...）不是本账号设备，不能算进本账号「发现新设备」提醒。
+  const controlledBy = input.controlledBy.filter((c) => !isScopedPeer(c.deviceId));
   const controllingIds = new Set(controlledBy.map((c) => c.deviceId));
 
   // 尚未初始化基线：必须等第一份完整权威目录到达后静默建基线，避免把历史设备误报为新设备。

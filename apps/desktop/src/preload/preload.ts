@@ -8,7 +8,10 @@ import { createAccessibilitySupportBridge } from './accessibilitySupport';
 import { createLiveScreenEmbedBridge, createLiveScreenRelayBridge } from './liveScreenEmbed';
 import { createMicrophonePermissionSnapshot } from './microphonePermissionSnapshot';
 import { createVoiceInputDataSnapshot } from './voiceInputDataSnapshot';
-import type { VoiceInputDataSnapshot } from '../shared/voiceInputData';
+import {
+  readVoiceGlobalShortcutSupportedFromArgv,
+  type VoiceInputDataSnapshot,
+} from '../shared/voiceInputData';
 import { createWallpaperAssetsBridge } from './wallpaperAssets';
 import { createPluginFontReader } from './appearanceSnapshot';
 import type { CompanionImportApi, CompanionImportSelection } from '@cindy/maker-shared/companion-import';
@@ -1105,6 +1108,7 @@ interface BrowserAvailability {
   detected: boolean;
   browserKind: string | null;
   executablePath: string | null;
+  snapPackaged?: boolean;
 }
 
 type AndroidMcpErrorCode =
@@ -1328,11 +1332,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // 新电脑设置：只暴露固定的几次调用；计划、安装与写入都由 Main 复核。
   setupMigration: {
     sources: () => ipcRenderer.invoke(SETUP_MIGRATION_IPC.SOURCES),
-    preview: (deviceId) => ipcRenderer.invoke(SETUP_MIGRATION_IPC.PREVIEW, deviceId),
+    preview: (deviceId, options) => ipcRenderer.invoke(SETUP_MIGRATION_IPC.PREVIEW, deviceId, options),
     apply: (request) => ipcRenderer.invoke(SETUP_MIGRATION_IPC.APPLY, request),
     state: () => ipcRenderer.invoke(SETUP_MIGRATION_IPC.STATE),
     dismiss: (request) => ipcRenderer.invoke(SETUP_MIGRATION_IPC.DISMISS, request),
-    firstRunGuide: () => ipcRenderer.invoke(SETUP_MIGRATION_IPC.FIRST_RUN_GUIDE),
+    firstRunGuide: (options) => ipcRenderer.invoke(SETUP_MIGRATION_IPC.FIRST_RUN_GUIDE, options),
+    reloadResume: (generation, resume) => ipcRenderer.invoke(SETUP_MIGRATION_IPC.RELOAD_RESUME, generation, resume),
     onProgress: (listener) => {
       const receive = (_event: Electron.IpcRendererEvent, progress: SetupMigrationProgress) =>
         listener(progress);
@@ -1364,6 +1369,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     preview: (sourceId: string) => ipcRenderer.invoke('companion-import', 'preview', sourceId),
     start: (selection: CompanionImportSelection) => ipcRenderer.invoke('companion-import', 'start', selection),
     status: (requestId: string) => ipcRenderer.invoke('companion-import', 'status', requestId),
+    grokBotGuide: () => ipcRenderer.invoke('companion-import', 'grok-bot-guide'),
+    openGrokBotApp: () => ipcRenderer.invoke('companion-import', 'open-grok-bot'),
+    pickGrokBotExportFile: () => ipcRenderer.invoke('companion-import', 'pick-grok-bot-file'),
+    importGrokBotExportText: (text: string) => ipcRenderer.invoke('companion-import', 'import-grok-bot-text', text),
   } satisfies CompanionImportApi,
   platform: process.platform,
   accessibilitySupport: createAccessibilitySupportBridge(),
@@ -1555,12 +1564,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
 
   // 应用级快捷键 (shared/appShortcuts registry 的用户 override 通道)。
-  // renderer 只拿 overrides + platform, 生效值合并在 renderer 侧用同一份
+  // renderer 拿 overrides 与平台能力, 生效值合并在 renderer 侧用同一份
   // shared 代码完成 —— 与 main 消费端判定不漂移。
   appShortcuts: {
     getState: (): {
       overrides: Record<string, unknown>;
       platform: string;
+      linuxX11?: boolean;
       globalFailures?: unknown;
     } => ipcRenderer.sendSync('app-shortcuts:get'),
     setOverride: (id: string, combo: unknown): Promise<{ overrides: Record<string, unknown> }> =>
@@ -1929,6 +1939,24 @@ contextBridge.exposeInMainWorld('electronAPI', {
       : instanceId === undefined
       ? ipcRenderer.invoke('ghosts:resolve-panel-media', uri, purpose)
       : ipcRenderer.invoke('ghosts:resolve-panel-media', uri, purpose, instanceId),
+    acquirePanelSlot: (
+      instanceKey: string,
+      requestId?: string,
+      scope?: string,
+    ): Promise<{ acquired: boolean; token: string | null }> =>
+      scope !== undefined
+        ? ipcRenderer.invoke('ghosts:acquire-panel-slot', instanceKey, requestId, scope)
+        : requestId === undefined
+          ? ipcRenderer.invoke('ghosts:acquire-panel-slot', instanceKey)
+          : ipcRenderer.invoke('ghosts:acquire-panel-slot', instanceKey, requestId),
+    releasePanelSlot: (
+      instanceKey: string,
+      token: string,
+      scope?: string,
+    ): Promise<{ released: boolean }> =>
+      scope === undefined
+        ? ipcRenderer.invoke('ghosts:release-panel-slot', instanceKey, token)
+        : ipcRenderer.invoke('ghosts:release-panel-slot', instanceKey, token, scope),
     runtimeStates: (): Promise<{ states: Record<string, string> }> =>
       ipcRenderer.invoke('ghosts:runtime-states'),
     reload: (id: string): Promise<{ state: string }> => ipcRenderer.invoke('ghosts:reload', id),
@@ -2124,6 +2152,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
     realtimeCustomVoices: (route, id) => ipcRenderer.invoke('voice-conversation:realtime-custom-voices', route, id),
     cancelRealtimeCustomVoices: (id) => ipcRenderer.invoke('voice-conversation:cancel-realtime-custom-voices', id),
     realtimeModels: () => ipcRenderer.invoke('voice-conversation:realtime-models'),
+    globalPreference: () => ipcRenderer.invoke('voice-conversation:global-preference'),
+    setGlobalMode: (mode) => ipcRenderer.invoke('voice-conversation:set-global-mode', mode),
+    setGlobalRealtimePreference: (selection) => ipcRenderer.invoke('voice-conversation:set-global-realtime', selection),
+    setGlobalSpeechPreference: (selection, sentencePlayback) =>
+      ipcRenderer.invoke('voice-conversation:set-global-speech', selection, sentencePlayback),
+    setGlobalOpeningGreeting: (enabled) =>
+      ipcRenderer.invoke('voice-conversation:set-global-opening-greeting', enabled),
+    playOpeningGreeting: (callId) =>
+      ipcRenderer.invoke('voice-conversation:play-opening-greeting', callId),
+    setCompanionOverride: (botId, override) =>
+      ipcRenderer.invoke('voice-conversation:set-companion-override', botId, override),
+    effectiveConfig: (botId) => ipcRenderer.invoke('voice-conversation:effective-config', botId),
     setRealtimePreference: (botId, selection) => ipcRenderer.invoke('voice-conversation:set-realtime-preference', botId, selection),
     setRealtimeQuestion: (callId, pending) => ipcRenderer.invoke('voice-conversation:realtime-question', callId, pending),
     promoteTurn: (callId, inputId) => ipcRenderer.invoke("voice-conversation:promote-turn", callId, inputId),
@@ -2163,8 +2203,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.on('voice-conversation:event', listener);
       return () => ipcRenderer.removeListener('voice-conversation:event', listener);
     },
+    runVoiceConductorBenchmark: (input) => ipcRenderer.invoke('voice-conversation:benchmark-run', input),
   } satisfies VoiceConversationApi,
   voiceInput: {
+    supportsGlobalShortcut: readVoiceGlobalShortcutSupportedFromArgv(
+      process.argv,
+      process.platform,
+    ),
     prewarm: (payload?: {
       sourceLanguage?: string;
       refinementEnabled?: boolean;
@@ -4719,6 +4764,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         | { type: 'chat-invite-malformed' }
         | { type: 'public-group'; address: string }
         | { type: 'settings-navigation'; target: SettingsNavigationTarget }
+        | { type: 'plugin-engine-settings'; engineKey: string }
         | { type: 'settings'; tab: 'voice-input' | 'providers' | 'remote-control' | 'builtin-tools' | 'im-bot'; connect?: string; imGroup?: 'cindy' | 'personal' },
     ) => void,
   ): (() => void) =>
@@ -4727,6 +4773,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       const p = payload as {
         type?: unknown;
         target?: unknown;
+        engineKey?: unknown;
         id?: unknown;
         workingDir?: unknown;
         filePath?: unknown;
@@ -4783,6 +4830,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
       } else if (p.type === 'settings-navigation') {
         const target = parseSettingsNavigationTarget(p.target);
         if (target) callback({ type: 'settings-navigation', target });
+      } else if (
+        p.type === 'plugin-engine-settings' &&
+        typeof p.engineKey === 'string' &&
+        /^(?:(?:_root__|_ns__[a-z0-9](?:[a-z0-9-]{0,126}[a-z0-9])?__)?[a-z0-9][a-z0-9-]{0,31}):[a-z][a-z0-9-]{0,31}$/.test(p.engineKey)
+      ) {
+        // Main resolves engineKey from the plugin harness registry (`${installedGhostStoragePart}:${harnessId}`);
+        // reject malformed keys and strip any extra fields at the context-bridge boundary.
+        callback({ type: 'plugin-engine-settings', engineKey: p.engineKey });
       } else if (p.type === 'settings' && (p.tab === 'voice-input' || p.tab === 'providers' || p.tab === 'remote-control' || p.tab === 'builtin-tools' || p.tab === 'im-bot')) {
         // connect 只对 providers 页有意义;主进程已做 id 白名单,这里按纵深防御
         // 原样复用同一规则。字段存在但不合法时丢弃整个 payload,不降级成半执行。
@@ -4861,6 +4916,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     | { type: 'chat-invite-malformed' }
     | { type: 'public-group'; address: string }
     | { type: 'settings-navigation'; target: SettingsNavigationTarget }
+    | { type: 'plugin-engine-settings'; engineKey: string }
     | { type: 'settings'; tab: 'voice-input' | 'providers' | 'remote-control' | 'builtin-tools' | 'im-bot'; connect?: string; imGroup?: 'cindy' | 'personal' }
     | null
   > => ipcRenderer.invoke('deep-link:take-pending'),
@@ -5657,7 +5713,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         at: number;
       } | null;
       standby: boolean;
-      controlledBy: Array<{ deviceId: string; name: string }>;
+      controlledBy: Array<{ deviceId: string; name: string; activity?: 'viewing' | 'executing' }>;
       revokedControllers: string[];
       disabledControlDeviceIds: string[];
       unresponsiveDeviceIds: string[];
@@ -6671,11 +6727,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // ── 首登轻量数据迁移(mToc):老 userData → Cindy 的一次性复制迁移 ──
   // main 在 ensureReady 前推送弹窗阶段;renderer 全局弹窗组件消费。
   legacyMigration: {
-    /** 订阅迁移弹窗阶段推送。payload: { phase: 'confirm'|'running'|'done'|'failed' } */
+    /** 订阅迁移弹窗阶段推送。payload: { phase, stage? } */
     onState: fanOutLegacyMigrationState,
     /** 组件挂载时补拉当前阶段(避免 main 先推送、renderer 后订阅丢事件)。 */
-    getState: (): Promise<{ phase: 'confirm' | 'running' | 'done' | 'failed' | null }> =>
-      ipcRenderer.invoke('legacy-migration:get-state'),
+    getState: (): Promise<{
+      phase: 'confirm' | 'running' | 'done' | 'failed' | null;
+      stage?: 'db' | 'media' | 'dialogues' | 'browser' | null;
+    }> => ipcRenderer.invoke('legacy-migration:get-state'),
     /** 用户点「确定」(confirm 态放行迁移)或「继续」(failed 态清态关窗)。 */
     confirm: (): Promise<void> => ipcRenderer.invoke('legacy-migration:confirm'),
   },
@@ -7026,7 +7084,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('local-db:task-tags:execute', request),
     },
     projectAliases: {
-      snapshot: () => ipcRenderer.invoke('sidebar-settings:get-project-aliases'),
+      snapshot: (input?: { previewName: string }) => ipcRenderer.invoke('sidebar-settings:get-project-aliases', ...(input ? [input] : [])),
       autoIcon: (input: unknown) => ipcRenderer.invoke('sidebar-settings:get-project-auto-icon', input),
       iconImage: (input: unknown) => ipcRenderer.invoke('sidebar-settings:get-project-icon-image', input),
       updateInfo: (input: unknown) => ipcRenderer.invoke('sidebar-settings:set-project-info', input),
@@ -9320,8 +9378,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
     // ── Agent 联合状态 (取代老 electronAPI.codex.binary.getStatus) ──────────
     agent: {
-      getStatus: (agentKind: 'claude-code' | 'codex' | 'pi'): Promise<unknown> =>
-        ipcRenderer.invoke('maker:agent:status', agentKind),
+      getStatus: (
+        agentKind: 'claude-code' | 'codex' | 'pi',
+        options?: { binaryOnly?: boolean },
+      ): Promise<unknown> =>
+        options
+          ? ipcRenderer.invoke('maker:agent:status', agentKind, options)
+          : ipcRenderer.invoke('maker:agent:status', agentKind),
       /** spawn 当前应用使用的 binary `--version`, 进程内缓存。About 面板用。 */
       getBinaryVersion: (
         agentKind: 'claude-code' | 'codex' | 'pi',

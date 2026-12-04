@@ -25,6 +25,7 @@ import { useTranslation } from 'react-i18next';
 import { useSyncExternalStore } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { getAppShortcutLinuxX11 } from '@/lib/appShortcutStore';
 import { TAB_IDS, isSettingsTab } from '@/lib/tabLabels';
 import type { SettingsTab } from '@/lib/tabLabels';
 import { SettingsSidebar } from './SettingsSidebar';
@@ -72,6 +73,7 @@ import { useVoiceSpeakerFilterStatus } from '@/hooks/useVoiceSpeakerFilterStatus
 import { getVoiceInputSettings } from '@/hooks/useVoiceInputSettings';
 import { getAgentIslandEnabled, getAgentIslandLiveActivity, getAgentIslandSoundSettings, isAgentIslandSupported, loadAgentIslandLiveActivitySupport, subscribeAgentIslandSettings } from '@/hooks/useAgentIslandSettings';
 import { useCloudInstanceAccess } from '@/features/cloud-settings/CloudInstanceAccess';
+import { useMenubarSetting } from '@/hooks/useMenubarSetting';
 import { hasCachedSmartRoutes } from '@/features/model-groups/modelGroupsClient';
 
 // Keep General available with the route; load other sections only when opened.
@@ -160,6 +162,7 @@ function SettingsViewContent() {
   const managedCloudInstance = window.electronAPI?.hostSettings?.hostOwned === true;
   const menuWidth = outletContext?.sidebarWidth ?? DEFAULT_SETTINGS_MENU_WIDTH;
   const isMac = window.electronAPI?.platform === 'darwin';
+  const linuxTrayCard = useMenubarSetting(window.electronAPI?.platform === 'linux');
   const [helpAssistantOpen, setHelpAssistantOpen] = useState(false);
   const workingDir = useSyncExternalStore(
     subscribeToLastWorkingDir,
@@ -276,6 +279,7 @@ function SettingsViewContent() {
       next.delete('connect');
       next.delete('wizard');
       next.delete('intent');
+      next.delete('route');
       if (targetTab === 'general') {
         next.delete('tab');
       } else {
@@ -284,6 +288,11 @@ function SettingsViewContent() {
       startTransition(() => setSearchParams(next, { replace: true }));
     },
     [activeTab, isTabPending, piExtensionsPanelOpen, searchParams, setSearchParams],
+  );
+
+  const handleProviderRoutingChange = useCallback(
+    (next: boolean) => handleSelectTab(next ? 'model-groups' : 'providers'),
+    [handleSelectTab],
   );
 
   const selectPluginPage = useCallback((page: PluginSettingsPage, sectionId?: string) => {
@@ -300,7 +309,7 @@ function SettingsViewContent() {
       const pluginResult = pluginSearchDocuments.find(document => document.entry.id === sectionId);
       if (tab === 'ghosts' && pluginResult) { selectPluginPage(pluginResult.page, sectionId); return; }
       const next = new URLSearchParams(searchParams);
-      for (const key of ['openPanel', 'ghost', 'panel', 'imGroup', 'connect', 'wizard', 'intent', 'plugin', 'pluginView']) {
+      for (const key of ['openPanel', 'ghost', 'panel', 'imGroup', 'connect', 'wizard', 'intent', 'route', 'plugin', 'pluginView']) {
         next.delete(key);
       }
       if (tab === 'general') next.delete('tab');
@@ -363,8 +372,11 @@ function SettingsViewContent() {
     mode,
     membershipKind: user?.membershipKind ?? null,
     platform: window.electronAPI?.platform ?? '',
+    linuxX11: getAppShortcutLinuxX11(),
     supportsBetaUpdateChannel: window.electronAPI?.supportsBetaUpdateChannel,
+    linuxTrayCardAvailable: linuxTrayCard.available,
     voiceRefinementEnabled,
+    voiceGlobalShortcutSupported: window.electronAPI?.voiceInput?.supportsGlobalShortcut,
     speakerFilter: speakerFilterStatus ? {
       supported: speakerFilterStatus.supported, enrolled: speakerFilterStatus.enrolled,
     } : undefined,
@@ -381,7 +393,7 @@ function SettingsViewContent() {
     } : undefined,
     canAccessCloudInstances,
     managedCloudInstance,
-  }), [locale, wallpaperMotionAvailable, mode, user?.membershipKind, voiceModelSelection.ready, voiceModelSelection.selection, voiceRefinementEnabled, speakerFilterStatus?.supported, speakerFilterStatus?.enrolled, agentIslandEnabled, agentIslandSupported, agentIslandSoundEnabled, agentIslandLiveActivitySupported, agentIslandLiveActivity, canAccessCloudInstances]);
+  }), [locale, wallpaperMotionAvailable, mode, user?.membershipKind, linuxTrayCard.available, voiceModelSelection.ready, voiceModelSelection.selection, voiceRefinementEnabled, speakerFilterStatus?.supported, speakerFilterStatus?.enrolled, agentIslandEnabled, agentIslandSupported, agentIslandSoundEnabled, agentIslandLiveActivitySupported, agentIslandLiveActivity, canAccessCloudInstances]);
   const requestedEntry = selectedPluginPage
     ? pluginSearchDocuments.find(document => document.page.id === selectedPluginPage.id && document.entry.id === rawSection)?.entry ?? null
     : resolveSettingsSearchEntry(activeTab, searchParams.get('section'));
@@ -717,7 +729,7 @@ function SettingsViewContent() {
                 >
                   <ProvidersSection
                     routing={activeTab === 'model-groups'}
-                    onRoutingChange={(next) => handleSelectTab(next ? 'model-groups' : 'providers')}
+                    onRoutingChange={handleProviderRoutingChange}
                   />
                 </section>
               </div>
