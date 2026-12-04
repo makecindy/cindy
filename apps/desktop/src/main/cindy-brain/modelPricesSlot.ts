@@ -26,6 +26,13 @@ export type PluginModelPricesSnapshot = GhostModelPricesSnapshot;
 const ENGINE_AGENTS = ['claude-code', 'codex'] as const;
 type EngineAgent = (typeof ENGINE_AGENTS)[number];
 const PI_AGENT = 'pi';
+/**
+ * Historical Claude sessions can report a bare family alias. The registry
+ * preserves server-curated route order, so the first matching
+ * `claude-<family>-` route is the current family — same rule as
+ * `getModelPriceQuote` in `shared/modelPriceQuote.ts`.
+ */
+const FAMILY_ALIASES = new Set(['opus', 'sonnet', 'haiku']);
 
 /**
  * 投影层：把公开 registry 参考价层 (`getActiveCatalog().modelRegistry`) 展开成
@@ -197,7 +204,13 @@ export function resolvePluginModelPrices(
     // （`a/b/c` → `b/c`），避免把多层模型名削成尾段后串号。
     const providerHint = separator > 0 ? name.slice(0, separator) : '';
     const bare = separator > 0 ? name.slice(separator + 1) : '';
+    const base = bare || name;
     const candidates = bare ? [name, bare] : [name];
+    // Claude Code can report a dated wire id although the registry route uses
+    // the stable id (`-YYYYMMDD` suffix); normalize like the host's Anthropic
+    // pricing rule instead of silently reporting an existing model as unknown.
+    const undated = /-\d{8}$/.test(base) ? base.slice(0, -9) : '';
+    if (undated && !candidates.includes(undated)) candidates.push(undated);
     let hits: PluginModelPriceQuote[] = [];
     for (const candidate of candidates) {
       const found = index.get(candidate) ?? [];
@@ -207,6 +220,16 @@ export function resolvePluginModelPrices(
         : [];
       hits = sameProvider.length > 0 ? sameProvider : found;
       break;
+    }
+    if (hits.length === 0 && FAMILY_ALIASES.has(base)) {
+      for (const route of index.keys()) {
+        if (!route.startsWith(`claude-${base}-`)) continue;
+        const found = index.get(route) ?? [];
+        if (found.length > 0) {
+          hits = found;
+          break;
+        }
+      }
     }
     return { model: name, quotes: sortQuotes(hits) };
   });

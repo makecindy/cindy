@@ -117,6 +117,11 @@ const page = await cindy.host.call('model-prices', 'quote', {
 （`quotes[].providerId` 区分），按 providerId 选择需要的条目；目录未收录时该条目的 `quotes`
 为空数组，不会伪装成零价。
 
+名称匹配自带归一化：Claude Code 的日期型 wire id（`claude-sonnet-4-6-20260701`，含或不含
+`anthropic/` 前缀）会归一到稳定路由 id；裸家族别名（`opus` / `sonnet` / `haiku`）按目录
+声明序取第一条 `claude-<family>-` 路由（服务端策展的当前家族）。传原始上报名即可，不需要
+插件侧预处理；但同一个名字在目录真不存在时返回空数组，不要把空数组当异常重试。
+
 同一 `providerId + modelId` 在不同引擎下可能有不同价目，因此每条报价带 `agents`：只列这份价目
 在其下已确认的引擎（`claude-code` / `codex`，来自目录的 route 维度），`pi` 表示引擎无关解析
 （按 provider/模型路由，不限引擎档）。各引擎价目一致时合并为一条并列出全部引擎；价目不同则分别

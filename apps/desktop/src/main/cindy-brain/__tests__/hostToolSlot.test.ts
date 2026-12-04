@@ -1141,6 +1141,7 @@ describe('plugin model price quotes', () => {
         { providerId: 'z-ai', modelId: 'glm-5.3-flash', agents: ['pi'], referencePrices: [price(0.15)] },
         { providerId: 'z-ai', modelId: 'glm-5.3-flash', agents: ['pi'], referencePrices: [price(0.15)] },
         { providerId: 'deepseek', modelId: 'deepseek-v4.1-flash', agents: ['pi'], referencePrices: [price(0.3)] },
+        { providerId: 'anthropic', modelId: 'claude-sonnet-4-6', agents: ['claude-code', 'codex'], referencePrices: [price(3)] },
       ],
     }],
   });
@@ -1175,6 +1176,27 @@ describe('plugin model price quotes', () => {
     expect(entries['step-5'].quotes).toEqual([]);
     // Not-priced fields are projected as explicit nulls, never fabricated zeros.
     expect(entries['glm-5.3-flash'].quotes[0].cacheReadPerMtok).toBeNull();
+  });
+
+  it('normalizes dated anthropic wire ids and bare family aliases', async () => {
+    const f = fixture();
+    const answer = body(await pricesCall(
+      f,
+      ['anthropic/claude-sonnet-4-6-20260701', 'claude-sonnet-4-6-20260701', 'sonnet'],
+      'quote',
+      registry(),
+    ));
+    const entries = Object.fromEntries(
+      (answer.quotes as Array<{ model: string; quotes: Array<{ inputPerMtok: number }> }>).map(
+        (entry) => [entry.model, entry.quotes],
+      ),
+    );
+    // Claude Code 实际上报的带日期 wire id（含/不含 provider 前缀）都归一到稳定路由 id，
+    // 不把已有价目静默当成未收录（与宿主 getModelPriceQuote 的 Anthropic 规则同源）。
+    expect(entries['anthropic/claude-sonnet-4-6-20260701'].map((q) => q.inputPerMtok)).toEqual([3]);
+    expect(entries['claude-sonnet-4-6-20260701'].map((q) => q.inputPerMtok)).toEqual([3]);
+    // 裸家族别名按 registry 声明序取第一条 `claude-<family>-` 路由（服务端策展的当前家族）。
+    expect(entries['sonnet'].map((q) => q.inputPerMtok)).toEqual([3]);
   });
 
   it('keeps the engine dimension when engines carry different tariffs', async () => {
