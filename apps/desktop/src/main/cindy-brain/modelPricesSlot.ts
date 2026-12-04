@@ -242,14 +242,21 @@ export function resolvePluginModelPrices(
         seen.add(signature);
         return true;
       });
+    // 完整 key 已命中的 provider 不再尝试剥离 key：斜杠可能本身就是 modelId 的一
+    // 部分（`Pro/Qwen/Qwen2.5-7B-Instruct`），完整名与剥后名在目录里是两条不同价目
+    // 的 route，双双命中会让同一 provider 返回两条报价，provider-only 取价出现歧义。
+    // 剥离 key 只为「完整名查无此模型」的 provider 服务（`x/vendor/glm-5.3-flash`）。
+    const exactMatched = new Set<string>();
     for (const key of keys) {
       for (const providerId of providers) {
+        if (key !== keys[0] && exactMatched.has(providerId)) continue;
         const candidates = modelPriceQuoteCandidates(providerId, key, index.routeModelIds.get(providerId));
         for (const candidate of candidates) {
           const found = (index.byModel.get(candidate.toLowerCase()) ?? [])
             .filter((quote) => quote.providerId === providerId);
           const fresh = dedupe(found);
           if (fresh.length === 0) continue;
+          if (key === keys[0]) exactMatched.add(providerId);
           hits = restrict ? fresh : [...hits, ...fresh];
           break;
         }

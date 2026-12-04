@@ -1341,6 +1341,35 @@ describe('plugin model price quotes', () => {
     expect(nested.quotes[0].quotes[0]).toMatchObject({ providerId: 'vendor', modelId: 'vendor/glm-5.3-flash' });
   });
 
+  it('does not stack stripped-key quotes on top of an exact match for the same provider', async () => {
+    const f = fixture();
+    // 斜杠是 modelId 本身的一部分：完整名与剥后名都是目录里真实 route，价目不同。
+    const slashIds = {
+      schemaVersion: 5,
+      models: [{
+        routes: [
+          { providerId: 'siliconflow-cn', modelId: 'Pro/Qwen/Qwen2.5-7B-Instruct', agents: ['claude-code', 'codex'], referencePrices: [price(0.35)] },
+          { providerId: 'siliconflow-cn', modelId: 'Qwen/Qwen2.5-7B-Instruct', agents: ['claude-code', 'codex'], referencePrices: [price(0)] },
+        ],
+      }],
+    };
+    const answer = body(await pricesCall(f, ['Pro/Qwen/Qwen2.5-7B-Instruct'], 'quote', slashIds));
+    // 完整 key 已精确命中 → 同 provider 不再叠加剥离 key 的另一条价目；
+    // provider-only 取价不再出现二义。
+    expect(answer.quotes[0].quotes).toHaveLength(1);
+    expect(answer.quotes[0].quotes[0]).toMatchObject({
+      providerId: 'siliconflow-cn',
+      modelId: 'Pro/Qwen/Qwen2.5-7B-Instruct',
+    });
+    // 完整名查无此模型时，剥离 key 回退照常工作（另一 provider 的剥离命中不受影响）。
+    const miss = body(await pricesCall(f, ['x/Qwen/Qwen2.5-7B-Instruct'], 'quote', slashIds));
+    expect(miss.quotes[0].quotes).toHaveLength(1);
+    expect(miss.quotes[0].quotes[0]).toMatchObject({
+      providerId: 'siliconflow-cn',
+      modelId: 'Qwen/Qwen2.5-7B-Instruct',
+    });
+  });
+
   it('answers unknown tools, truncates oversized batches, and skips non-string names', async () => {
     const f = fixture();
     expect(code(await pricesCall(f, ['x'], 'list', registry()))).toBe('UNKNOWN_TOOL');
