@@ -1613,6 +1613,7 @@ export function createInputQueue(deps) {
         const errors = settled.filter(result => result.status === 'rejected').map(result => result.reason);
         if (errors.length) throw new AggregateError(errors, 'Failed to drain task persistence');
       },
+      flushQueueSnapshots: id => flushed(id).catch(() => undefined),
     };
     api.sendAppMessage = createAppMessageSender({
       queueOnly: true, owner: deps.getOwner,

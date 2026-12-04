@@ -37,7 +37,7 @@ import {
 import { throwIpcError } from '../utils/ipcValidate';
 import { desktopTransferCodec } from './transferCodec';
 import { desktopInvokeTransferMetrics } from './invokeTransferMetrics';
-import { watchNetworkChanges } from './networkChanges';
+import { nudgeNetworkWatch, watchNetworkChanges } from './networkChanges';
 import path from 'node:path';
 import { app, session } from 'electron';
 import type WebSocket from 'ws';
@@ -2530,6 +2530,7 @@ export function handleDeviceLinkSystemResume(): void {
   if (arbiter && !arbiter.isOwner()) return;
   if (!authManager.getAuthState().isAuthenticated) return;
   log.info('system resume: rebuilding device-link connection immediately');
+  nudgeNetworkWatch();
   client.restartConnections('system-resume');
   wakeAgentNetSharing();
   wakeLinkedProviderShares('system-resume');
