@@ -94,7 +94,7 @@ Cindy 面向大众用户，让人以简单高效的方式用 AI 完成工作。�
 - **存量插件兼容**：修改插件（`.cindy`）运行时、沙箱、权限、能力 slot、批准状态、manifest、
   安装布局、包格式或插件市场前，必须先读 `docs/dev-rules/plugin-security-and-authoring.md`。
   用户升级后什么都不做，已装、已批准、已启用的插件必须照旧可用，不得要求重新安装、重新确认
-  权限或重新配置；漏迁移 = P0。改到插件基座的 PR 需放行人明确 Approve 才能合并。
+  权限或重新配置；漏迁移 = P0。合入 `makecindy/cindy` 的插件基座 PR 需放行人明确 Approve。
 - **Pi 原生能力非退化**：修改 PI harness 集成、PI 会话权限／配置／system prompt／桥接或上线
   判断前，必须先读 `docs/dev-rules/pi-harness.md`。Pi 原生允许的安装、更新、扩展加载与 Agent
   自助修复，Cindy 不得拒绝、停用或变成不可逆流程，不能让 Cindy Pi 比同版本原生 Pi 更难用。
@@ -109,7 +109,9 @@ Cindy 面向大众用户，让人以简单高效的方式用 AI 完成工作。�
 尊重用户与宿主提供的工作流，已有任务分支或 worktree 直接复用，不嵌套创建，
 不擅自搬动或混用工作区。新工作以最新的 `main` 为起点；有意基于旧提交或其他分支时，
 在汇报或 PR 中说明。本仓默认 PR-first；只有仓库维护者明确选择例外时才允许
-直推主干。仓库规则本身不额外授权 commit、push、发布或合并。
+直推主干。仓库规则本身不额外授权 commit、push、发布或合并。上游审批门禁（放行人 Approve、
+维护者确认）仅约束 `makecindy/cindy`，fork 合并与同步上游按其分支保护与维护者指令执行。
+普通缺陷、本机竞态、常规加固或已公开问题直接走公开 PR，不因 `SECURITY.md` 拒推或强制转私密报告。
 
 每个 commit 必须带与 author 或 committer 一致的 DCO `Signed-off-by`（`git commit -s`）。
 DCO 是否通过以 PR 上的 DCO App check 和真实提交范围（`origin/main..PR head`）为准；
