@@ -644,6 +644,43 @@ runtime 已在线的 session 之后才成为 Lead（例如从协同面板开启�
    权限、额度、容量、版本不支持和未知原因保留报告并沿用分类错误提示；`unknown` 不等于离线。
    恢复不重启 App、不拆共享 relay、不影响其他任务，不新增服务端接口或迁移。
 
+4b. **回合外定稿的回答沿现有通道补发（状态：不变量，2026-12-02）**<br>
+   插件引擎（ACP）Worker 派了子代理时，回合结束那一刻回报给 Lead 的只是中途消息；子代理返回后
+   写出的最终回答是回合外消息，落库后仍要补发给 Lead，否则 Lead 只拿得到「正在等待子代理」这条
+   中途回报（#12206）。判定沿用 #11776 的落库口径：插件引擎 + `turnScope='background'` + 定稿片段
+   （`isFinal` 且 `isFullText`）。补发走与轮末回报同一条通道（`sendAutoBridgeToLead`），带
+   `[Auto-bridged: worker 补充结果]` 标记；不重新置 pending、不触发一次回合结束、不重开 Lead 的
+   等待状态。每个定稿片段各补发一段（工具调用会把一段回答拆成多个定稿片段，只发第一段会丢内容）。
+   资格按 worker session 记、并绑在产生它的那次派单身份上：回合终止被观察到时登记，新一轮派单清掉
+   （派单失败回滚则原样恢复），上一轮的旧结果不会算到新派单上；用户直发新回合开始也清掉（用户直发
+   的轮次本来没有向 Lead 回报的义务；回合外片段不走这条路，同一段回答的多片段补发不受影响）；
+   Worker 已主动回报、或用户已手动停止的派单不再补发。补报被拒收要留痕但不废掉资格，送达后结清
+   同一派单欠的账，Lead 不再被压住。补发前要等 Worker 在途的主动回报落地：它被接受就不再补发
+   （Lead 只收一份），被拒收才继续补。结清只结账、不删派单身份——terminal 处理器靠这个身份收口，
+   身份被删会让这次终态被当成过期，Worker 卡在 running；派单收口也不清资格，回合外窗口还开着。
+   被抑制的终态（auto-resume 仍拥有这次失败）不是产品终态，刚登记的资格要撤销：这一轮还没结束，
+   它之后的文字不能算这次派活的结果；被压住的终态最终放弃、真正 surface 成产品终态时，用同一份
+   capture 把资格放回来（还是原来那次派单），前提不成立（派单已变、已主动回报、已停止）就不恢复。
+   **桌面与 Host 的终态语义不同，撤销/恢复按各自的语义来，别强行统一**：Host 在上下文恢复扣住
+   终态期间派单还开着（Lead 还没收到任何回报），所以撤销是对的；恢复失败、错误行成为产品终态时，
+   用同一份 capture 放回来（放回动作必须在那次报告关掉派单之前做完，否则资格要不回来）。桌面那边
+   被 claim 的终态在同一次投递里就报给 Lead、派单当场关闭，那份资格已经不可能再结清这次派单的账
+   （`ownsReportState` 此时为 false），反过来它是恢复重建后那个回答唯一能回传到 Lead 的通道
+   （重建回合自己的终态不再登记资格），所以桌面这一处不撤销。
+   派单回滚不恢复 Worker 已主动回报过的派单（结果已经在 Lead 手里）。不变量：资格存在 ⇔ 这次派单
+   还可能写出要回传的回合外回答；资格只认它绑定的那份派单状态，不以 `autoBridge` 当前条目为准——
+   派单收口后条目会移除、窗口仍开着，所以「还欠不欠账 / 有没有在途回报」都按派单身份判断。
+   以后再出现资格与派单脱节，先查**哪条路径绕过了 `ownsReportState` 或没走 `trackInFlightReport`**
+   （自己判 `autoBridge.get()`、自己往 `reportsInFlight` 里塞、或在收口/抑制/回滚里另起一套），
+   而不是再补一个点。实现指针：`orcaTeamService.ts` 的
+   `captureWorkerTerminalTurn` / `reportOutOfTurnWorkerText` / `revokeOutOfTurnWorkerTarget` /
+   `restoreOutOfTurnWorkerTarget`、判定收口的 `ownsReportState`、报在途的 `trackInFlightReport`，
+   还有 `sessionEventStreamCore.ts` 的 text 分支、
+   `sessionEventTerminal.ts` 的终态抑制分支、`register.ts` 与 Host `auto-resume.ts` 的
+   surface 路径、Host `turn-executor.mjs` 的 `notifyProductTurn`（恢复失败时放回资格）；
+   回归见 `orcaTeamService.test.ts` 的 out-of-turn 用例与
+   `apps/host/src/agent/product-turn.test.mjs`。
+
 5. **手动中断不 auto-bridge（状态：不变量）**<br>
    用户手动 stop / abort worker 后，terminal turn 不应把最后消息 auto-bridge 给 Lead。实现指针：`register.ts` 的 stop / abort IPC handlers，以及 `orcaTeamService.ts` 的 `handleWorkerTerminalTurn`。
 

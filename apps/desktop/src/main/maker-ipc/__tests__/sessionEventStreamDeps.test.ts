@@ -106,4 +106,39 @@ describe('session event persistence dependencies', () => {
 
     expect(captureWorkerText).toHaveBeenCalledWith('session-1', 'worker report', { isFinal: true });
   });
+
+  // #12206: a plugin engine's reply between turns is the assignment's final answer. Only a
+  // finalized background segment counts; deltas, turn-scoped text and other engines do not.
+  it('reports a finalized plugin-engine background segment as the out-of-turn result', () => {
+    const reportOutOfTurnWorkerText = vi.fn();
+    const acpSession = { id: 'session-1', remoteHostId: null, agentKind: 'acp' } as unknown as Session;
+    const deps = {
+      log: { warn: vi.fn() },
+      orcaTeamServiceForEvents: { captureWorkerText: vi.fn(), reportOutOfTurnWorkerText },
+    } as unknown as PersistSessionStreamEventDeps;
+    const background = {
+      type: 'text', source: 'acp', turnScope: 'background',
+      data: { text: '子代理的最终回答', isFinal: true, isFullText: true },
+    };
+
+    persistSessionStreamEvent(deps, acpSession, {
+      event: background,
+      eventAgentMeta: null,
+    } as unknown as PreparedSessionEvent);
+    persistSessionStreamEvent(deps, acpSession, {
+      event: { ...background, data: { ...background.data, isFinal: false } },
+      eventAgentMeta: null,
+    } as unknown as PreparedSessionEvent);
+    persistSessionStreamEvent(deps, acpSession, {
+      event: { ...background, turnScope: 'turn' },
+      eventAgentMeta: null,
+    } as unknown as PreparedSessionEvent);
+    persistSessionStreamEvent(deps, session, {
+      event: { ...background, source: 'codex' },
+      eventAgentMeta: null,
+    } as unknown as PreparedSessionEvent);
+
+    expect(reportOutOfTurnWorkerText).toHaveBeenCalledTimes(1);
+    expect(reportOutOfTurnWorkerText).toHaveBeenCalledWith('session-1', '子代理的最终回答');
+  });
 });
