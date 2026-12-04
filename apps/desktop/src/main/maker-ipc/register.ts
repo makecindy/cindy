@@ -1489,6 +1489,7 @@ import {
   NetworkRecoveryAutoResume,
   classifyNetworkRecoveryReason,
   isHardOfflineFailure,
+  resolveQuitSnapshotBudget,
   type NetworkRecoveryErrorSignals,
 } from './networkRecoveryAutoResume.js';
 import { createNetworkRecoveryStore, type SavedNetworkRecoveryWait } from './networkRecoveryStore.js';
@@ -2635,6 +2636,14 @@ export function snapshotPendingAutoResumesForQuit(): void {
       isOffline: true,
     });
     if (!reason) continue;
+    // A restored wait keeps its outage budget only in memory because resuming consumed the
+    // durable record. Reuse it so quitting during the following backoff cannot refresh the
+    // 24h window / online attempts; a spent budget stays stopped instead of being revived.
+    const budget = resolveQuitSnapshotBudget(
+      networkRecoveryAutoResume.getRecoveryBudget(entry.sessionId),
+      now,
+    );
+    if (!budget) continue;
     const snapshotWrite = getSessionRowSnapshot(entry.sessionId)
       .then((row) => {
         if (!row || row.status !== 'active' || scope !== activeOwnerScopeKey()) return;
@@ -2644,9 +2653,9 @@ export function snapshotPendingAutoResumesForQuit(): void {
           sessionId: entry.sessionId,
           reason,
           agentDeviceId: row.agentDeviceId ?? null,
-          firstFailedAt: now,
-          expiresAt: now + NETWORK_RECOVERY_MAX_WAIT_MS,
-          onlineAttempts: 0,
+          firstFailedAt: budget.firstFailedAt,
+          expiresAt: budget.expiresAt,
+          onlineAttempts: budget.onlineAttempts,
           savedAt: now,
           route: usageLimitSavedRoute(row),
         };

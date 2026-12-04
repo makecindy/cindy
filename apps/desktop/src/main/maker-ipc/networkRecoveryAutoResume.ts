@@ -47,6 +47,35 @@ export const NETWORK_RECOVERY_STAGGER_MAX_MS = 30_000;
 /** 最近一次外部连通成功信号的免探针复用窗口。 */
 const RECENT_CONNECTIVITY_GRACE_MS = 5_000;
 
+/** 一个断网周期内累计的恢复预算（首次失败时刻 / 24h 截止 / 已用在线尝试）。 */
+export interface NetworkRecoveryBudget {
+  firstFailedAt: number;
+  expiresAt: number;
+  onlineAttempts: number;
+}
+
+/**
+ * 退出时快照短退避任务要落盘的预算。
+ * 已恢复过一次等待的任务在内存里保留原预算（持久化记录已被消费），复用它能防止
+ * 反复重启刷新 24h 窗口与在线尝试上限；预算已过期或已用尽时返回 null，表示该
+ * 中断轮次不应再被自动拉起。
+ */
+export function resolveQuitSnapshotBudget(
+  existing: NetworkRecoveryBudget | null,
+  now: number,
+): NetworkRecoveryBudget | null {
+  if (!existing) {
+    return { firstFailedAt: now, expiresAt: now + NETWORK_RECOVERY_MAX_WAIT_MS, onlineAttempts: 0 };
+  }
+  if (now >= existing.expiresAt) return null;
+  if (existing.onlineAttempts >= NETWORK_RECOVERY_MAX_ONLINE_ATTEMPTS) return null;
+  return {
+    firstFailedAt: existing.firstFailedAt,
+    expiresAt: existing.expiresAt,
+    onlineAttempts: existing.onlineAttempts,
+  };
+}
+
 export type NetworkRecoveryContinueOutcome = 'resumed' | 'superseded' | 'no-progress' | 'capacity-wait';
 
 export interface NetworkRecoveryErrorSignals extends InterruptedTurnErrorSignals {
@@ -204,11 +233,7 @@ interface PendingNetworkWait {
   firing: boolean;
 }
 
-interface SessionAttemptTrack {
-  firstFailedAt: number;
-  expiresAt: number;
-  onlineAttempts: number;
-}
+type SessionAttemptTrack = NetworkRecoveryBudget;
 
 export interface NetworkRecoveryAutoResumeDeps {
   now(): number;
@@ -278,6 +303,12 @@ export class NetworkRecoveryAutoResume {
 
   hasWaitingSession(sessionId: string): boolean {
     return this.waits.has(sessionId);
+  }
+
+  /** 当前内存中的断网恢复预算；退出快照复用它，避免重启刷新窗口与次数。 */
+  getRecoveryBudget(sessionId: string): NetworkRecoveryBudget | null {
+    const track = this.tracks.get(sessionId);
+    return track ? { ...track } : null;
   }
 
   async onRecoverableError(

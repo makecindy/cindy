@@ -14,6 +14,7 @@ import {
   NetworkRecoveryAutoResume,
   classifyNetworkRecoveryReason,
   isHardOfflineFailure,
+  resolveQuitSnapshotBudget,
   type NetworkRecoveryAutoResumeDeps,
 } from '../networkRecoveryAutoResume.js';
 import {
@@ -354,6 +355,29 @@ describe('NetworkRecoveryAutoResume', () => {
     h.service.notifyConnectivityConfirmed();
     await h.advanceBy(201);
     expect(h.deps.continueSession).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the outage budget of a resumed wait for the quit snapshot', async () => {
+    const h = createHarness({ probeConnectivity: vi.fn(async () => true) });
+    const armedAt = h.getNow();
+    const token = h.nextToken();
+    expect(
+      await h.service.onRecoverableError('session-1', { message: 'connect ECONNREFUSED' }, token),
+    ).toBe(true);
+
+    h.service.notifyConnectivityConfirmed();
+    await h.advanceBy(500);
+    expect(h.deps.continueSession).toHaveBeenCalledOnce();
+
+    // Resuming consumed the durable record; the surviving budget lives in memory. Quitting
+    // during the follow-up backoff must carry it instead of restarting a fresh 24h window.
+    const budget = h.service.getRecoveryBudget('session-1');
+    expect(budget).toEqual({
+      firstFailedAt: armedAt,
+      expiresAt: armedAt + NETWORK_RECOVERY_MAX_WAIT_MS,
+      onlineAttempts: 1,
+    });
+    expect(resolveQuitSnapshotBudget(budget, h.getNow())).toEqual(budget);
   });
 
   it.each(['live', 'restored'])('wakes a %s shared-provider wait only for its current authorized peer', async (mode) => {
@@ -1092,5 +1116,34 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     expect(mgr.hasWaitingSession('s-race')).toBe(true);
 
     mgr.dispose();
+  });
+});
+
+describe('resolveQuitSnapshotBudget', () => {
+  it('starts a fresh 24h budget when no outage budget survived', () => {
+    const now = 1_000;
+    expect(resolveQuitSnapshotBudget(null, now)).toEqual({
+      firstFailedAt: now,
+      expiresAt: now + NETWORK_RECOVERY_MAX_WAIT_MS,
+      onlineAttempts: 0,
+    });
+  });
+
+  it('keeps the original first failure time and attempt count', () => {
+    const existing = { firstFailedAt: 1_000, expiresAt: 9_000, onlineAttempts: 2 };
+    expect(resolveQuitSnapshotBudget(existing, 5_000)).toEqual(existing);
+  });
+
+  it('refuses to revive an expired or exhausted budget', () => {
+    const now = 10_000;
+    expect(
+      resolveQuitSnapshotBudget({ firstFailedAt: 1_000, expiresAt: now, onlineAttempts: 1 }, now),
+    ).toBeNull();
+    expect(
+      resolveQuitSnapshotBudget(
+        { firstFailedAt: 1_000, expiresAt: 20_000, onlineAttempts: NETWORK_RECOVERY_MAX_ONLINE_ATTEMPTS },
+        now,
+      ),
+    ).toBeNull();
   });
 });
