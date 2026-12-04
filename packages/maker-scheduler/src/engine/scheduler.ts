@@ -834,6 +834,15 @@ export class Scheduler extends EventEmitter {
    * 一个自动化可同时有多个在飞拉起（如创建的后台拉起与首次投递的拉起重叠），
    * 全部各自登记：新拉起不得覆盖旧拉起的中止入口（review r3 P1-A）。 */
   private readonly residentEnsureControllers = new Map<string, Set<AbortController>>();
+  /**
+   * 持续运行拆除栅栏：pause / delete / update(受影响) 放掉执行体期间，行在库里
+   * 还是 active —— 30s reload 与 fireOne 尾部回填会把它放回调度表，下个 tick
+   * 就重新认领一个正在拆除的任务，旧执行体刚放掉又拉起新的（review r3 Codex P2）。
+   * 执行点只设两处（tick 派发选环 + reload 回表），fireOne 尾部回填不派发、
+   * 无需各自设防。栅栏清除点是每个出口：泄漏 = fail-closed 永不派发，新增
+   * await 路径必须同步补出口。进程级清零在 stop()（与 activeSchedules 同点）。
+   */
+  private readonly residentTeardownFences = new Set<string>();
   // 瞬时前置检查故障（限流／超时／DNS）在 24 小时静默期内的 runId：落库生而已读、
   // 不外发通知、不顶任务、归档目标放回已归档；超过 1 天未恢复后不再加入此集合。
   private readonly quietFailedRuns = new Set<string>();
@@ -1365,7 +1374,14 @@ export class Scheduler extends EventEmitter {
     // 应用关闭：spec「停用与删除时放掉执行体」原文「先中止并等待其结束，再放
     // 掉」（review P1-5）。在飞等待预算由 abortInflightAndWait 自带上限，退出
     // 不被拖死。被动实例没有装载任务。
-    const residentStopTargets = [...this.activeSchedules.values()].filter((s) => s.lifecycle === 'resident');
+    // 派发中的任务已被 tick 从 activeSchedules 摘走，只留在 automaticDispatchSchedules
+    // （runId 键，见 tick 认领注释）。stop 必须合并两处再按 id 去重，否则在飞事件的
+    // 执行体既不被 abort ensure 也不被放掉，成为孤儿（review r3 Codex P1）。
+    const residentById = new Map<string, Schedule>();
+    for (const s of [...this.activeSchedules.values(), ...this.automaticDispatchSchedules.values()]) {
+      if (s.lifecycle === 'resident') residentById.set(s.id, s);
+    }
+    const residentStopTargets = [...residentById.values()];
     for (const schedule of residentStopTargets) this.abortResidentEnsure(schedule.id);
     await Promise.all(residentStopTargets.map((schedule) => this.abortInflightAndWait(schedule.id, new Set())));
     // spec「停用与删除时放掉执行体」原文「之后才落库或返回」：放掉也等——上限
@@ -1416,6 +1432,8 @@ export class Scheduler extends EventEmitter {
     this.silencedRuns.clear();
     this.quietFailedRuns.clear();
     this.activeSchedules.clear();
+    // 拆除栅栏随生命周期一起清零（段内泄漏的 fail-closed 条目不能带进新周期）。
+    this.residentTeardownFences.clear();
     // 生命周期换代:stop 之前发起、之后才回来的回调(迟到过期写入收口)不得再改
     // 本地状态或广播事件(Codex P1 on #11577)。
     this.lifecycleGeneration += 1;
@@ -1564,6 +1582,9 @@ export class Scheduler extends EventEmitter {
               previous.timezone !== sch.timezone ||
               previous.intervalMs !== sch.intervalMs ||
               previous.manual !== sch.manual;
+            // 拆除栅栏内的任务不回表：此刻行在库里还是 active，回表会让
+            // 列表快照与派发守卫重新看到它（review r3 Codex P2）。
+            if (this.residentTeardownFences.has(sch.id)) continue;
             const current = this.keepInvalidScheduleQuarantined(sch, now, cadenceChanged);
             this.activeSchedules.set(current.id, current);
           }
@@ -1657,6 +1678,9 @@ export class Scheduler extends EventEmitter {
     const due: Schedule[] = [];
     for (const sch of this.activeSchedules.values()) {
       if (this.canManageAutomaticSchedule?.(sch) === false) continue;
+      // 拆除栅栏 choke：一切回表路径（reload / fireOne 尾部 / 过期兜底）最终都
+      // 要经这里才能被派发，栅栏期间一律不认领（review r3 Codex P2）。
+      if (this.residentTeardownFences.has(sch.id)) continue;
       if (await this.expireSchedule(sch, this.clock.now(), preGateDeadline)) continue;
       if (this.tickHandle !== tickHandle) return;
       if (sch.nextFireAt !== undefined && sch.nextFireAt <= now && !this.inflightByschedule.has(sch.id)) {
@@ -3567,6 +3591,10 @@ export class Scheduler extends EventEmitter {
       // 摘出调度表必须最先做：abortInflightAndWait 最长等 5s，摘出晚了 tick 的
       // claimDueFire 仍能用旧快照认领并放行（review r2 P2-2）。
       this.activeSchedules.delete(id);
+      // 拆除栅栏：放掉等待与落库期间行在库里还是 active，reload 回表会让下个
+      // tick 重新认领旧版（review r3 Codex P2）。出口清除点：catch 回滚、落库
+      // 成功后各一处；`!updated` 重试轮沿用同一栅栏（递归入口幂等重加）。
+      this.residentTeardownFences.add(id);
       // 先中止在飞 ensure 再放掉：迟到的拉起不得复活旧执行体（review P2-1）。
       this.abortResidentEnsure(id);
       await this.abortInflightAndWait(id, new Set());
@@ -3578,6 +3606,8 @@ export class Scheduler extends EventEmitter {
     } catch (err) {
       // 摘出后写库失败：把旧行放回调度表，否则该任务最长 30s 无执行体也无调度
       // （review r2 P2-2）。
+      // 编辑失败回滚：栅栏先清、旧行回表（该版本仍是活的，恢复派发）。
+      this.residentTeardownFences.delete(id);
       this.activeSchedules.set(id, existing);
       throw err;
     }
@@ -3597,6 +3627,8 @@ export class Scheduler extends EventEmitter {
       // 编辑把截止时间改进过去 → 直接 expired：同样按过期出口收口（review r2 P2-3）。
       this.retireResident(updated);
     }
+    // 落库已定、缓存已对齐：解除拆除栅栏（成功出口）。
+    this.residentTeardownFences.delete(id);
     if (existing.lifecycle === 'resident' && updated.lifecycle !== 'resident') {
       // 退出持续运行：清租约历史（一次性不留租约，spec「执行体租约」；review
       // P2-6）。失败只记日志，不阻断编辑。
@@ -3692,12 +3724,29 @@ export class Scheduler extends EventEmitter {
     // 先中止在飞的拉起（含 create/编辑刚发出的静默 ensure）：迟到的拉起不得
     // 在暂停后启动执行体——暂停后的任务不在 activeSchedules，stop() 扫不到，
     // 孤儿执行体只能靠心跳超时兑底（review r2 P1-1）。
-    if (schedule.lifecycle === 'resident') this.abortResidentEnsure(id);
+    if (schedule.lifecycle === 'resident') {
+      // 拆除栅栏 + 先摘调度表：放掉等待与落库期间行在库里还是 active，reload
+      // 回表会让下个 tick 重新认领一个即将暂停的任务（review r3 Codex P2）。
+      // 栅栏出口清除见下方三处；泄漏 = fail-closed 永不派发，新增 await 必须
+      // 同步补出口。
+      this.residentTeardownFences.add(id);
+      this.activeSchedules.delete(id);
+      this.abortResidentEnsure(id);
+    }
     await this.abortInflightAndWait(id, collectExemptRunIds(opts));
     // 停用放掉执行体（spec「停用与恢复」）；放不掉的由监督器兑底。
     if (schedule.lifecycle === 'resident') await this.releaseResidentExecutorQuiet(schedule);
-    const updated = await this.storage.update(id, { status: 'paused', updatedAt: this.clock.now() });
-    if (!updated) throw new Error(`Schedule not found: ${id}`);
+    let updated: Schedule | null;
+    try {
+      updated = await this.storage.update(id, { status: 'paused', updatedAt: this.clock.now() });
+    } catch (err) {
+      this.residentTeardownFences.delete(id);
+      throw err;
+    }
+    if (!updated) {
+      this.residentTeardownFences.delete(id);
+      throw new Error(`Schedule not found: ${id}`);
+    }
     // pause 是**排期语义**的改动(用户改主意了,这条任务不再按原排期跑),这一版不再是
     // 任何一次补排写下的排期 —— 作废该任务名下的补排收据。
     //
@@ -3711,6 +3760,7 @@ export class Scheduler extends EventEmitter {
     this.invalidScheduleIds.delete(id);
     const deferralCleared = this.consecutiveDeferrals.delete(id);
     this.activeSchedules.delete(id);
+    this.residentTeardownFences.delete(id);
     if (deferralCleared) this.emitRuntimeState();
     this.emitScheduleChanged(id, updated);
     return updated;
@@ -3837,16 +3887,27 @@ export class Scheduler extends EventEmitter {
     // 删除顺序 = 中止 → 放掉 → 才落库（spec「生命周期」明文，review P1-2）；
     // 行级联删除后租约随行消失，无需单独清理。
     if (schedule.lifecycle === 'resident') {
+      // 拆除栅栏 + 先摘调度表：放掉等待期间行还在库里，reload 回表会让下个
+      // tick 重新认领一个即将删除的任务（review r3 Codex P2）。出口清除同
+      // pause（下方 storage.delete catch 与函数尾），泄漏 = fail-closed。
+      this.residentTeardownFences.add(id);
+      this.activeSchedules.delete(id);
       this.abortResidentEnsure(id);
       await this.releaseResidentExecutorQuiet(schedule);
     }
-    await this.storage.delete(id);
+    try {
+      await this.storage.delete(id);
+    } catch (err) {
+      this.residentTeardownFences.delete(id);
+      throw err;
+    }
     this.invalidScheduleIds.delete(id);
     const deferralCleared = this.consecutiveDeferrals.delete(id);
     this.pendingReplans.delete(id);
     this.replanLatestIssue.delete(id);
     this.replanWriteReceipts.delete(id);
     this.activeSchedules.delete(id);
+    this.residentTeardownFences.delete(id);
     if (deferralCleared) this.emitRuntimeState();
     this.emitScheduleChanged(id, schedule);
     return previousFailure;

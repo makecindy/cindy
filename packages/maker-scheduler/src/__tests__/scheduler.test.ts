@@ -10974,6 +10974,150 @@ describe('resident lifecycle (持续运行)', () => {
     }
   });
 
+  it('持续运行 review r3 Codex P1：stop 合并派发中的任务，在飞事件执行体也被放掉', async () => {
+    vi.useFakeTimers();
+    const clock = new FakeClock();
+    const order: string[] = [];
+    let fireStarted: (() => void) | undefined;
+    const fireStartedPromise = new Promise<void>((resolve) => {
+      fireStarted = resolve;
+    });
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => {},
+      releaseResidentExecutor: async () => {
+        order.push('release');
+      },
+      runnerImpl: (_schedule, ctx) => {
+        order.push('fire-start');
+        fireStarted?.();
+        return new Promise<FireResult>((resolve) => {
+          ctx.signal.addEventListener(
+            'abort',
+            () => {
+              order.push('run-aborted');
+              resolve({ sessionId: 'sess-r' });
+            },
+            { once: true },
+          );
+        });
+      },
+    });
+    try {
+      await h.scheduler.start();
+      const s = await h.scheduler.create(residentInput);
+      // tick 派发把任务从 activeSchedules 摘走，此刻它只留在 automaticDispatchSchedules
+      // （runId 键）——旧实现只扫前者，stop 会漏掉这条在飞事件。
+      clock.advance(60_000);
+      const ticking = h.scheduler.tick();
+      await fireStartedPromise;
+      // abortInflightAndWait 的等待轮询走 setTimeout：假时钟下要先推 vi 时钟再等 stop。
+      const stopping = h.scheduler.stop();
+      await vi.advanceTimersByTimeAsync(200);
+      await Promise.all([ticking, stopping]);
+      expect(order).toContain('run-aborted');
+      expect(order.indexOf('release')).toBeGreaterThan(order.indexOf('run-aborted'));
+      expect(order.filter((x) => x === 'release').length).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('持续运行 review r3 Codex P2：暂停放掉期间 reload 回表不复活派发（拆除栅栏）', async () => {
+    vi.useFakeTimers();
+    const clock = new FakeClock();
+    let fires = 0;
+    let releaseEntered: (() => void) | undefined;
+    const releaseEnteredPromise = new Promise<void>((resolve) => {
+      releaseEntered = resolve;
+    });
+    let releaseGate: (() => void) | undefined;
+    const releaseGatePromise = new Promise<void>((resolve) => {
+      releaseGate = resolve;
+    });
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => {},
+      releaseResidentExecutor: async () => {
+        releaseEntered?.();
+        await releaseGatePromise;
+      },
+      runnerImpl: async () => {
+        fires += 1;
+        return { sessionId: 'sess-r' };
+      },
+    });
+    try {
+      await h.scheduler.start();
+      const s = await h.scheduler.create(residentInput);
+      await tickOnce(h, clock, 60_000);
+      await vi.advanceTimersByTimeAsync(50);
+      expect(fires).toBe(1);
+      const pausing = h.scheduler.pause(s.id);
+      await releaseEnteredPromise;
+      // 放掉等待期间行在库里还是 active：tick 内的周期 reload 会把它放回调度表，
+      // 下一个认领环若无栅栏 choke 就会重新投递一个正在拆除的任务。
+      await tickOnce(h, clock, 60_000);
+      expect(fires).toBe(1);
+      releaseGate?.();
+      await pausing;
+      expect((await h.scheduler.get(s.id))?.status).toBe('paused');
+      // 暂停完成后也不再投递
+      await tickOnce(h, clock, 60_000);
+      expect(fires).toBe(1);
+    } finally {
+      releaseGate?.();
+      await h.scheduler.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it('持续运行 review r3 Codex P2 同类：删除放掉期间 reload 回表不复活派发', async () => {
+    vi.useFakeTimers();
+    const clock = new FakeClock();
+    let fires = 0;
+    let releaseEntered: (() => void) | undefined;
+    const releaseEnteredPromise = new Promise<void>((resolve) => {
+      releaseEntered = resolve;
+    });
+    let releaseGate: (() => void) | undefined;
+    const releaseGatePromise = new Promise<void>((resolve) => {
+      releaseGate = resolve;
+    });
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => {},
+      releaseResidentExecutor: async () => {
+        releaseEntered?.();
+        await releaseGatePromise;
+      },
+      runnerImpl: async () => {
+        fires += 1;
+        return { sessionId: 'sess-r' };
+      },
+    });
+    try {
+      await h.scheduler.start();
+      const s = await h.scheduler.create(residentInput);
+      await tickOnce(h, clock, 60_000);
+      await vi.advanceTimersByTimeAsync(50);
+      expect(fires).toBe(1);
+      const deleting = h.scheduler.delete(s.id);
+      await releaseEnteredPromise;
+      await tickOnce(h, clock, 60_000);
+      expect(fires).toBe(1);
+      releaseGate?.();
+      await deleting;
+      expect(await h.scheduler.get(s.id)).toBeNull();
+      await tickOnce(h, clock, 60_000);
+      expect(fires).toBe(1);
+    } finally {
+      releaseGate?.();
+      await h.scheduler.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it('持续运行 4.2 在飞时改命令：中止→放掉→落库→拉起', async () => {
     const clock = new FakeClock();
     const order: string[] = [];
