@@ -56,7 +56,7 @@ export function createInlineImagePreprocessor(
     const bytes = input.bytes;
     // Returning null preserves the original bytes, including EXIF orientation.
     // Do this before cache lookup or encoder scheduling; tighten is unaffected.
-    const needsPreview = maxBytes === undefined && bytes.length > MODEL_IMAGE_PREVIEW_BUDGET.maxBytes;
+    const needsPreview = maxBytes === undefined && !input.preserveDimensions && bytes.length > MODEL_IMAGE_PREVIEW_BUDGET.maxBytes;
     if (!needsPreview && maxBytes === undefined && detectSupportedImageMime(bytes) === 'image/jpeg') return { result: null, cacheable: true };
     const { denied, rejectsWebp, acceptsWebp, deniedKey } = routeSignature(input.mimeType, input.route);
     const budget = maxBytes !== undefined ? { maxBytes } : needsPreview ? MODEL_IMAGE_PREVIEW_BUDGET : undefined;
@@ -145,7 +145,7 @@ export function createInlineImagePreprocessor(
     const hint = readInlineImageBase64Hint(input);
     if (hint) {
       const { acceptsWebp, rejectsWebp, deniedKey, mimeLower } = routeSignature(input.mimeType, input.route);
-      const rawKey = `${hash('blake2b512', hint.base64, 'hex')}:${mimeLower}:${acceptsWebp ? 1 : 0}:${rejectsWebp ? 1 : 0}:${deniedKey}`;
+      const rawKey = `${hash('blake2b512', hint.base64, 'hex')}:${mimeLower}:${acceptsWebp ? 1 : 0}:${rejectsWebp ? 1 : 0}:${deniedKey}:${input.preserveDimensions ? 1 : 0}`;
       const existing = base64Cache.get(rawKey);
       if (existing) {
         if (existing.kind === 'passthrough') {

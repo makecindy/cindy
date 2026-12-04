@@ -30,7 +30,7 @@ function seededPixels(width: number, height: number): Buffer {
 type Body = { model: string; input: Array<{ role: string; content: Array<{ type: string; image_url?: string; text?: string }> }> };
 const bodyFor = (images: string[]): Body => ({ model: 'gpt-6-astra', input: [{ role: 'user', content: [{ type: 'input_text', text: 'keep this text' }, ...images.map(image_url => ({ type: 'input_image', image_url }))] }] });
 
-async function throughProxy(route: ImageRouteInfo, run: (send: (body: Body) => Promise<Body>, encode: ReturnType<typeof vi.fn<typeof compressImageBuffer>>, prepareCalls: () => number, allowRemovals: Array<boolean | undefined>) => Promise<void>, singleImageMaxBytes?: number, oversizedRequestRecovery?: OversizedRequestRecovery, maxRequestBodyBytes?: number, rejectFirstImageLimit?: number) {
+async function throughProxy(route: ImageRouteInfo, run: (send: (body: object) => Promise<Body>, encode: ReturnType<typeof vi.fn<typeof compressImageBuffer>>, prepareCalls: () => number, allowRemovals: Array<boolean | undefined>) => Promise<void>, singleImageMaxBytes?: number, oversizedRequestRecovery?: OversizedRequestRecovery, maxRequestBodyBytes?: number, rejectFirstImageLimit?: number) {
   const received: Body[] = [];
   const allowRemovals: Array<boolean | undefined> = [];
   const upstream = createServer(async (req, res) => {
@@ -120,6 +120,11 @@ it('forwards the same bounded, oriented JPEG preview on history replay', async (
     expect(meta.height).toBeLessThanOrEqual(1568);
     expect(meta.height!).toBeGreaterThan(meta.width!);
     expect((await send(body)).input).toEqual(first.input);
+    // The same bytes in a tool result retain their coordinate space even
+    // when the attachment version already has a cached preview.
+    const toolOutput = { type: 'function_call_output', call_id: 'screenshot', output: body.input[0].content.slice(1) };
+    const toolRequest = { ...body, input: [toolOutput] };
+    expect(await send(toolRequest)).toEqual(toolRequest);
     expect(encode).toHaveBeenCalledOnce();
   });
 });
