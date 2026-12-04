@@ -447,6 +447,32 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
     expect(fromMcp).toHaveLength(1);
     expect(fromMcp[0]).toEqual(createdData);
 
+    // schedule_list(compact: true, targetSessionId) omits bulky prompt while preserving key fields.
+    const compactRes = await h.client.callTool({
+      name: 'call_tool',
+      arguments: {
+        name: 'schedule_list',
+        args: { compact: true, targetSessionId: `dev-1::${createdData.targetSessionId ?? 'missing'}` },
+      },
+    });
+    const compactEnv = parseToolResult(compactRes as { content: unknown[]; isError?: boolean }).envelope;
+    expect(compactEnv.ok).toBe(true);
+    if (compactEnv.ok) {
+      const compactAll = await h.client.callTool({
+        name: 'call_tool',
+        arguments: { name: 'schedule_list', args: { compact: true } },
+      });
+      const compactAllEnv = parseToolResult(compactAll as { content: unknown[]; isError?: boolean }).envelope;
+      expect(compactAllEnv.ok).toBe(true);
+      if (compactAllEnv.ok) {
+        const rows = compactAllEnv.data as Array<Record<string, unknown>>;
+        expect(rows).toHaveLength(1);
+        expect(rows[0].id).toBe(createdData.id);
+        expect(rows[0].prompt).toBeUndefined();
+        expect(rows[0].promptChars).toBe(createdData.prompt.length);
+      }
+    }
+
     await h.cleanup();
   });
 
@@ -1167,6 +1193,7 @@ describe('schedule_notify_current_run — runId resolution branches', () => {
     resolveInflightRunForSession: (sessionId: string) => string | undefined;
     notifyRun: (runId: string) => boolean;
     notifiedArg?: string;
+    notifiedArgs: string[];
   }
 
   function setup(opts: {
@@ -1176,9 +1203,11 @@ describe('schedule_notify_current_run — runId resolution branches', () => {
     vendorRunId?: string;
   }) {
     const fake: FakeScheduler = {
+      notifiedArgs: [],
       resolveInflightRunForSession: () => opts.inflightRunForSession,
       notifyRun: (runId: string) => {
         fake.notifiedArg = runId;
+        fake.notifiedArgs.push(runId);
         return typeof opts.notifyReturns === 'function'
           ? opts.notifyReturns(runId)
           : (opts.notifyReturns ?? true);
@@ -1263,6 +1292,155 @@ describe('schedule_notify_current_run — runId resolution branches', () => {
     expect(env.ok).toBe(true);
     expect(env.data).toMatchObject({ notified: true, runId: 'run-fallback' });
     expect(fake.notifiedArg).toBe('run-fallback');
+  });
+
+  it('expectedRunId 严格模式: A 已过期 + B 活跃 → 只尝试 A，返回 NOT_FOUND 且绝不通知 B', async () => {
+    const { fake, registry } = setup({
+      sessionId: 'sess-1',
+      vendorRunId: 'run-A',
+      inflightRunForSession: 'run-B',
+      notifyReturns: (runId) => runId === 'run-B',
+    });
+    const env = await callNotify(registry, { expectedRunId: 'run-A' });
+    expect(env.ok).toBe(false);
+    expect(env.code).toBe('NOT_FOUND');
+    expect(fake.notifiedArgs).toEqual(['run-A']);
+  });
+
+  it('expectedRunId 严格模式: A 仍活跃且 B 已映射 → expected B 零调用拒绝，expected A 精确成功', async () => {
+    const { fake, registry } = setup({
+      sessionId: 'sess-1',
+      vendorRunId: 'run-A',
+      inflightRunForSession: 'run-B',
+      notifyReturns: true,
+    });
+    const wrong = await callNotify(registry, { expectedRunId: 'run-B' });
+    expect(wrong.ok).toBe(false);
+    expect(wrong.code).toBe('NOT_FOUND');
+    expect(fake.notifiedArgs).toEqual([]);
+
+    const ok = await callNotify(registry, { expectedRunId: 'run-A' });
+    expect(ok.ok).toBe(true);
+    expect(ok.data).toMatchObject({ notified: true, runId: 'run-A' });
+    expect(fake.notifiedArgs).toEqual(['run-A']);
+  });
+
+  it('expectedRunId 严格模式: 缺 sessionId 或缺 hostOwnedRunId(含跨会话) → 零调用返回 NOT_FOUND', async () => {
+    for (const cfg of [
+      { sessionId: undefined, vendorRunId: 'run-A', inflightRunForSession: 'run-A' },
+      { sessionId: 'sess-1', vendorRunId: undefined, inflightRunForSession: 'run-A' },
+      { sessionId: 'sess-2', vendorRunId: 'run-other', inflightRunForSession: 'run-other' },
+    ]) {
+      const { fake, registry } = setup({ ...cfg, notifyReturns: true });
+      const env = await callNotify(registry, { expectedRunId: 'run-A' });
+      expect(env.ok).toBe(false);
+      expect(env.code).toBe('NOT_FOUND');
+      expect(fake.notifiedArgs).toEqual([]);
+    }
+  });
+
+  it('expectedRunId 与 runId 同时传入且不一致(含易误分类字符串) → 零调用返回 INVALID_PARAMS', async () => {
+    const { fake, registry } = setup({
+      sessionId: 'sess-1',
+      vendorRunId: 'run-A',
+      notifyReturns: true,
+    });
+    for (const [r, e] of [
+      ['run-B', 'run-A'],
+      ['not found', 'run-A'],
+      ['run-A', 'not found'],
+    ]) {
+      const env = await callNotify(registry, { runId: r, expectedRunId: e });
+      expect(env.ok).toBe(false);
+      expect(env.code).toBe('INVALID_PARAMS');
+    }
+    expect(fake.notifiedArgs).toEqual([]);
+  });
+
+  it('真实 Scheduler 对照: A 已结束、B 静默运行中 → expectedRunId: A 报错且 B 仍静默无事件；不传参数回退 B；同轮重复调用不重发事件', async () => {
+    const events: Array<{ type: string; runId?: string }> = [];
+    let releaseB: (() => void) | undefined;
+    let runBId = '';
+    const storage = new InMemoryStorage();
+    const scheduler = new Scheduler({
+      storage,
+      clock: new FakeClock(),
+      tickIntervalMs: 60_000_000,
+      runner: {
+        fire: async (_schedule, ctx) => {
+          ctx.onTurnActive?.('sess-real');
+          runBId = ctx.runId;
+          await new Promise<void>((resolve) => { releaseB = resolve; });
+          return { status: 'success', sessionId: 'sess-real' };
+        },
+      },
+    });
+    scheduler.on('notified', (ev) => {
+      events.push({ type: ev.type, runId: ev.runId });
+    });
+    try {
+      const sched = await scheduler.create({
+        name: 'silent-real-test',
+        prompt: 'check',
+        cronExpr: '*/5 * * * *',
+        timezone: 'Asia/Shanghai',
+        recurring: true,
+        agentKind: 'claude-code',
+        targetSessionId: 'sess-real',
+        silentWhenIdle: true,
+        notify: { desktop: true, feishu: false },
+      });
+      const firePromise = scheduler.runNow(sched.id);
+      await vi.waitFor(() => { expect(runBId).toBeTruthy(); });
+      expect(scheduler.isRunSilenced(runBId)).toBe(true);
+
+      const registry = new SchedulerToolRegistry();
+      let vendorRunId = 'run-A-expired';
+      registerScheduleNotifyCurrentRunTool(
+        registry,
+        { getScheduler: () => scheduler },
+        () => ({
+          agentKind: 'claude-code',
+          workingDir: '/x',
+          sessionId: 'sess-real',
+          vendorOptions: { [SCHEDULER_RUN_ID_VENDOR_OPTION]: vendorRunId },
+        }),
+      );
+
+      // 1. 传 expectedRunId: A(已过期) → NOT_FOUND，B 保持静默，无 notified 事件
+      const strictExpired = await callNotify(registry, { expectedRunId: 'run-A-expired' });
+      expect(strictExpired.ok).toBe(false);
+      expect(strictExpired.code).toBe('NOT_FOUND');
+      expect(scheduler.isRunSilenced(runBId)).toBe(true);
+      expect(events).toEqual([]);
+
+      // 2. 严格模式匹配活跃轮次 B → 首次解除 B 静默并发出 1 次 notified 事件
+      vendorRunId = runBId;
+      const strictOk = await callNotify(registry, { expectedRunId: runBId });
+      expect(strictOk.ok).toBe(true);
+      expect(strictOk.data).toMatchObject({ notified: true, runId: runBId });
+      expect(scheduler.isRunSilenced(runBId)).toBe(false);
+      expect(events).toEqual([{ type: 'notified', runId: runBId }]);
+
+      // 3. 同一活跃轮次 B 重复调用 expectedRunId: B → 返回同一成功回执，不重复发 notified 事件
+      const repeat = await callNotify(registry, { expectedRunId: runBId });
+      expect(repeat.ok).toBe(true);
+      expect(repeat.data).toMatchObject({ notified: true, runId: runBId });
+      expect(events).toEqual([{ type: 'notified', runId: runBId }]);
+
+      // 4. 不传 expectedRunId 时，即使宿主仍指向过期 A 也能保持原有回退到 B
+      vendorRunId = 'run-A-expired';
+      const fallback = await callNotify(registry, {});
+      expect(fallback.ok).toBe(true);
+      expect(fallback.data).toMatchObject({ notified: true, runId: runBId });
+      expect(events).toEqual([{ type: 'notified', runId: runBId }]);
+
+      releaseB?.();
+      await firePromise;
+    } finally {
+      releaseB?.();
+      scheduler.stop();
+    }
   });
 });
 

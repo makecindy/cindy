@@ -3,10 +3,10 @@ import { Pressable, ScrollView, StyleSheet, Switch, View } from 'react-native';
 import { randomUUID } from 'expo-crypto';
 import { useTranslation } from 'react-i18next';
 import { parseRemoteActionInvokeRequest, REMOTE_RESOURCE_GET_CHANNEL, REMOTE_RESOURCE_PROTOCOL_VERSION, type RemoteResourceRef } from '@cindy/device-link';
-import { COMPANION_IMPORT_BOTS_PRIMITIVE, COMPANION_IMPORT_CHUNK_PRIMITIVE, companionImportSubmissions, companionImportReasonKey, companionImportErrorCode, compactCompanionImportSelection, areCompanionImportEntriesSelected, toggleCompanionImportEntries, companionImportCategories, remoteCompanionImportApi, type CompanionImportEntry, type CompanionImportPreview, type CompanionImportResult, type CompanionImportSelection, type CompanionImportSource } from '@cindy/maker-shared/companion-import';
+import { COMPANION_IMPORT_BOTS_PRIMITIVE, COMPANION_IMPORT_CHUNK_PRIMITIVE, COMPANION_IMPORT_GROK_BOT_PRIMITIVE, companionImportSubmissions, companionImportReasonKey, companionImportErrorCode, companionImportSourceLabel, compactCompanionImportSelection, areCompanionImportEntriesSelected, toggleCompanionImportEntries, companionImportCategories, remoteCompanionImportApi, type CompanionImportEntry, type CompanionImportPreview, type CompanionImportResult, type CompanionImportSelection, type CompanionImportSource } from '@cindy/maker-shared/companion-import';
 import { Text, TextInput } from '@/components/AppText';
 import { MainWindowActionButton } from '@/components/MobilePrimitives';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { invokeRemoteResourceAction } from '@/device-link/remoteResources';
 import { fontWeight, lineHeight, radius, spacing, typeScale, useThemedStyles, type ThemeColors } from '@/theme';
 import { CompanionSheet } from './CompanionSheet';
@@ -20,9 +20,9 @@ export function CompanionImportSheet({ visible, onClose, onClosed, deviceId, dev
   // Bots read as "platform · name"; their owner alternatives differ only by owner ID.
   const entryLabel = (entry: CompanionImportEntry) => entry.platform ? `${t(`message.renderer.imPlatform.${entry.platform}`)} · ${entry.name}` : entry.name;
   const styles = useThemedStyles(makeStyles);
-  const { invoke, openLink } = useDeviceLink();
+  const { invoke, openLink } = useDeviceLinkActions();
   const api = useMemo(() => remoteCompanionImportApi(
-    async id => { await openLink(deviceId); return invoke(deviceId, REMOTE_RESOURCE_GET_CHANNEL, [{ ref: { collectionId: 'companion-import', kind: 'import', id }, client: { protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION, primitives: ['companion-import', COMPANION_IMPORT_CHUNK_PRIMITIVE, COMPANION_IMPORT_BOTS_PRIMITIVE], locale: i18n.language } }]); },
+    async id => { await openLink(deviceId); return invoke(deviceId, REMOTE_RESOURCE_GET_CHANNEL, [{ ref: { collectionId: 'companion-import', kind: 'import', id }, client: { protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION, primitives: ['companion-import', COMPANION_IMPORT_CHUNK_PRIMITIVE, COMPANION_IMPORT_BOTS_PRIMITIVE, COMPANION_IMPORT_GROK_BOT_PRIMITIVE], locale: i18n.language } }]); },
     (sourceId, selection) => invokeRemoteResourceAction(invoke, { deviceId, deviceName }, { collectionId: 'companion-import', resourceRef: { collectionId: 'companion-import', kind: 'import', id: `preview:${sourceId}` }, actionId: 'import', input: { ...selection } }, i18n.language),
   ), [deviceId, deviceName, invoke, openLink, i18n.language]);
   const [sources, setSources] = useState<CompanionImportSource[]>();
@@ -35,6 +35,7 @@ export function CompanionImportSheet({ visible, onClose, onClosed, deviceId, dev
   const [avatar, setAvatar] = useState('');
   const [takeover, setTakeover] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [loadingSourceId, setLoadingSourceId] = useState<string>();
   const [error, setError] = useState<string>();
   const [details, setDetails] = useState(false);
   const [detailPage, setDetailPage] = useState(0);
@@ -64,15 +65,20 @@ export function CompanionImportSheet({ visible, onClose, onClosed, deviceId, dev
     finally { lock.current = false; if (alive.current) setBusy(false); }
   };
   const choose = (sourceId: string) => act(async () => {
-    const value = await api.preview(sourceId);
-    const portrait = value.avatarImageBase64 || await randomCompanionPortrait();
-    if (!alive.current) return;
-    setPreview(value); setName(value.name); setAvatar(portrait); setSelected(value.entries.filter(entry => entry.selected).map(entry => entry.id));
+    setLoadingSourceId(sourceId);
+    try {
+      const value = await api.preview(sourceId);
+      const portrait = value.avatarImageBase64 || await randomCompanionPortrait();
+      if (!alive.current) return;
+      setPreview(value); setName(value.name); setAvatar(portrait); setSelected(value.entries.filter(entry => entry.selected).map(entry => entry.id)); setTakeover(value.source.kind !== 'grok-bot');
+    } finally {
+      if (alive.current) setLoadingSourceId(undefined);
+    }
   });
   const submit = () => act(async () => {
     if (!preview || !name.trim() || !avatar) return;
     if (!intent.current) {
-      const selection = { requestId: randomUUID(), previewId: preview.id, name: name.trim(), avatarImageBase64: avatar, ...compactCompanionImportSelection(preview, selected), takeover, deferSetup: true };
+      const selection = { requestId: randomUUID(), previewId: preview.id, name: name.trim(), avatarImageBase64: avatar, ...compactCompanionImportSelection(preview, selected), takeover: preview.source.kind === 'grok-bot' ? false : takeover, deferSetup: true };
       // Validate the complete action with the host's wire parser before freezing
       // this request. Oversized inputs must remain editable, never retry forever.
       for (const part of companionImportSubmissions(selection, preview.selectionChunks)) if (!parseRemoteActionInvokeRequest({
@@ -132,7 +138,8 @@ export function CompanionImportSheet({ visible, onClose, onClosed, deviceId, dev
           </> : null}
         </> : null}
       </> : result?.status === 'running' ? <><Text style={styles.label}>{tr('running')}</Text><Text style={styles.count}>{result.checks.length} / {selected.length}</Text></> : !preview ? <>
-        {sources?.map(source => <MainWindowActionButton key={source.id} action={{ label: `${source.name} · ${source.kind === 'hermes' ? 'Hermes' : 'OpenClaw'}`, disabled: busy || !online, onPress: () => void choose(source.id) }} />)}
+        {sources === undefined && !error ? <Text style={styles.note}>{tr('loading')}</Text> : null}
+        {sources?.map(source => <MainWindowActionButton key={source.id} action={{ label: `${source.name} · ${companionImportSourceLabel(source.kind)}`, busy: loadingSourceId === source.id, disabled: busy || !online, onPress: () => void choose(source.id) }} />)}
         {error && !sources ? <MainWindowActionButton action={{ label: tr('retry'), disabled: busy || !online, onPress: () => void act(async () => { const value = await api.sources(); if (alive.current) setSources(value); }) }} /> : null}
         {sources?.length === 0 ? <Text style={styles.note}>{tr('empty')}</Text> : null}
       </> : expanded ? <>
@@ -145,6 +152,7 @@ export function CompanionImportSheet({ visible, onClose, onClosed, deviceId, dev
           <Switch accessibilityLabel={entryLabel(entry)} value={selectedSet.has(entry.id)} disabled={locked} onValueChange={value => toggle([entry.id], value)} /></View>)}
         {filtered.length > 20 ? <View style={styles.row}><MainWindowActionButton action={{ label: tr('previous'), disabled: page === 0, onPress: () => setPage(page - 1) }} /><Text style={styles.count}>{page + 1} / {Math.ceil(filtered.length / 20)}</Text><MainWindowActionButton action={{ label: tr('next'), disabled: (page + 1) * 20 >= filtered.length, onPress: () => setPage(page + 1) }} /></View> : null}
       </> : <>
+        {!intent.current && (sources?.length ?? 0) > 1 ? <MainWindowActionButton action={{ label: tr('back'), disabled: busy, onPress: () => { setPreview(undefined); setSelected([]); setError(undefined); } }} /> : null}
         <Text style={styles.label}>{t('devices.companionProfile.name')}</Text>
         <TextInput accessibilityLabel={t('devices.companionProfile.name')} maxLength={200} value={name} onChangeText={setName} editable={!locked} style={styles.input} />
         <CompanionPortraitPicker value={avatar} onChange={setAvatar} disabled={locked} />
@@ -152,9 +160,12 @@ export function CompanionImportSheet({ visible, onClose, onClosed, deviceId, dev
           const group = preview.entries.filter(entry => entry.category === category);
           if (!group.length) return null;
           const count = group.filter(entry => selectedSet.has(entry.id)).length;
-          return <View key={category} style={styles.row}><Pressable accessibilityRole="button" style={styles.expand} disabled={locked} onPress={() => { setExpanded(category); setQuery(''); setPage(0); }}><Text style={styles.label}>{tr(category)}</Text>{category === 'bots' ? <Text style={styles.note}>{t('devices.companionImport.botsNote', { source: preview.source.kind === 'hermes' ? 'Hermes' : 'OpenClaw' })}</Text> : null}<Text style={styles.count}>{count} / {group.length}</Text></Pressable><Switch accessibilityLabel={tr(category)} value={areCompanionImportEntriesSelected(group, selected)} disabled={locked} onValueChange={value => toggle(group.map(entry => entry.id), value)} /></View>;
+          return <View key={category} style={styles.row}><Pressable accessibilityRole="button" style={styles.expand} disabled={locked} onPress={() => { setExpanded(category); setQuery(''); setPage(0); }}><Text style={styles.label}>{tr(category)}</Text>{category === 'bots' ? <Text style={styles.note}>{t('devices.companionImport.botsNote', { source: companionImportSourceLabel(preview.source.kind) })}</Text> : null}<Text style={styles.count}>{count} / {group.length}</Text></Pressable><Switch accessibilityLabel={tr(category)} value={areCompanionImportEntriesSelected(group, selected)} disabled={locked} onValueChange={value => toggle(group.map(entry => entry.id), value)} /></View>;
         })}
-        {preview.entries.some(entry => entry.category === 'automations' && selectedSet.has(entry.id)) ? <View style={styles.row}><Text style={[styles.note, styles.expand]}>{tr('takeover')}</Text><Switch accessibilityLabel={tr('takeover')} value={takeover} disabled={locked} onValueChange={setTakeover} /></View> : null}
+        {preview.source.kind === 'grok-bot' ? <>
+          {preview.entries.some(entry => (entry.category === 'memory' || entry.category === 'automations') && !selectedSet.has(entry.id)) ? <Text style={styles.note}>{tr('grokBotReviewNote')}</Text> : null}
+          {preview.entries.some(entry => entry.category === 'automations' && selectedSet.has(entry.id)) ? <Text style={styles.note}>{tr('grokBotPausedNote')}</Text> : null}
+        </> : preview.entries.some(entry => entry.category === 'automations' && selectedSet.has(entry.id)) ? <View style={styles.row}><Text style={[styles.note, styles.expand]}>{tr('takeover')}</Text><Switch accessibilityLabel={tr('takeover')} value={takeover} disabled={locked} onValueChange={setTakeover} /></View> : null}
       </>}
       {finished && (!saved || incomplete) ? <MainWindowActionButton action={{ label: tr('retry'), busy, disabled: busy || !online, onPress: () => void submit() }} /> : null}
       {finished ? <MainWindowActionButton action={{ label: tr('open'), disabled: !result.canonicalSessionId, onPress: () => { onCreated({ collectionId: 'teammates', kind: 'bot', id: result.botId }); onClose(); } }} /> : preview && !expanded ? <MainWindowActionButton action={{ label: tr('submit'), busy, disabled: busy || !online || !name.trim() || !avatar, onPress: () => void submit() }} /> : null}

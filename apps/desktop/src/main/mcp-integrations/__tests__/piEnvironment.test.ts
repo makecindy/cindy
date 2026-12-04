@@ -28,6 +28,9 @@ import { createOrcaWorkerBridgeMcpProvider } from '@cindy/orca-workflow';
 vi.mock('electron', () => ({
   app: { getPath: vi.fn(() => '/tmp/cindy-pi-environment-test') },
 }));
+// This suite supplies its providers directly; registry ownership/readiness is
+// exercised through the real registry in custom-mcp-registry.test.ts.
+vi.mock('../custom-mcp-registry.desktop.js', () => ({ ensureCustomMcpProvidersReady: async () => {} }));
 
 import type { Logger, McpProvider } from '@cindy/maker-core';
 import { createPluginRegistry } from '../../maker-host/plugins/index.js';
@@ -881,9 +884,22 @@ describe('piEnvironment per-session identity', () => {
     });
     const oldServer = oldConfig!.mcpBridge!.servers[0]!;
     const oldToken = oldConfig!.mcpBridge!.token;
+    const oldHeaders = {
+      authorization: `Bearer ${oldToken}`,
+      accept: 'application/json, text/event-stream',
+      'content-type': 'application/json',
+    };
+    const activeInit = await fetch(oldServer.url, {
+      method: 'POST',
+      headers: oldHeaders,
+      body: INIT_BODY(40),
+    });
+    expect(activeInit.status).toBe(200);
+    const activeSessionId = activeInit.headers.get('mcp-session-id');
+    expect(activeSessionId).toBeTruthy();
+    await activeInit.text();
 
-    // 模拟 MCP / contacts / memory 配置保存：新会话必须换桥，但旧 Pi 子进程保存的
-    // URL/token 仍可继续初始化和调用，直到它自己 close 归还 lease。
+    // #14584：启动就绪时，旧租约上已初始化或仍在握手的 MCP 客户端都必须继续使用原桥。
     invalidatePiEnvironment();
     const newConfig = await getPiExtraSpawnConfig([makeProvider('new_probe')], noopLogger(), {
       sessionId: 'pi-new-generation',
@@ -894,11 +910,21 @@ describe('piEnvironment per-session identity', () => {
     expect(newServer.url).not.toBe(oldServer.url);
     expect(newConfig!.mcpBridge!.token).not.toBe(oldToken);
 
-    const oldHeaders = {
-      authorization: `Bearer ${oldToken}`,
-      accept: 'application/json, text/event-stream',
-      'content-type': 'application/json',
-    };
+    const activeCall = await fetch(oldServer.url, {
+      method: 'POST',
+      headers: { ...oldHeaders, 'mcp-session-id': activeSessionId! },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 43,
+        method: 'tools/call',
+        params: { name: 'current_session', arguments: {} },
+      }),
+    });
+    expect(activeCall.status).toBe(200);
+    expect(await readRpcText(activeCall)).toMatchObject({
+      result: { content: [{ type: 'text', text: 'pi-old-generation' }] },
+    });
+
     const oldInit = await fetch(oldServer.url, {
       method: 'POST',
       headers: oldHeaders,
@@ -1288,6 +1314,69 @@ describe('piEnvironment per-session identity', () => {
         .toBe(false);
     } finally {
       config?.disposeSessionCtx?.();
+    }
+  });
+
+  // #14886, unit: the registry replaces providers in the SAME array. Existing
+  // explicit-invalidation tests missed a cached builtin-only bridge. These tests
+  // use production bridge assembly and assert the next session's server list.
+  it('rotates a cached bridge after in-place registration without breaking an existing lease', async () => {
+    const providers: McpProvider[] = [makeProvider('builtin')];
+    const first = await getPiExtraSpawnConfig(providers, noopLogger(), {
+      sessionId: 'before-refresh', workingDir: '/fixture', vendorOptions: {},
+    });
+    providers.push(makeProvider('custom_saved'));
+    const next = await getPiExtraSpawnConfig(providers, noopLogger(), {
+      sessionId: 'after-refresh', workingDir: '/fixture', vendorOptions: {},
+    });
+    try {
+      expect(next!.mcpBridge!.servers.map(s => s.name)).toEqual(['builtin', 'custom_saved']);
+      expect(first!.mcpBridge!.servers.map(s => s.name)).toEqual(['builtin']);
+      const client = new Client({ name: 'leased-session', version: '1' });
+      try {
+        await client.connect(new StreamableHTTPClientTransport(new URL(first!.mcpBridge!.servers[0]!.url), {
+          requestInit: { headers: { Authorization: `Bearer ${first!.mcpBridge!.token}` } },
+        }));
+        expect((await client.callTool({ name: 'current_session', arguments: {} })).content)
+          .toEqual([{ type: 'text', text: 'before-refresh' }]);
+      } finally {
+        await client.close();
+      }
+    } finally {
+      first?.disposeSessionCtx?.();
+      next?.disposeSessionCtx?.();
+    }
+  });
+
+  it('does not revive a startup waiting for MCP readiness after the environment shuts down', async () => {
+    let release!: () => void;
+    const ready = new Promise<void>(resolve => { release = resolve; });
+    const start = vi.fn();
+    const env = createPiEnvironment({ startCodexHttpBridge: start, withMcpRouteIdentity,
+      ensureMcpProvidersReady: () => ready });
+    const pending = env.getPiExtraSpawnConfig([makeProvider()], noopLogger());
+    await env.shutdownPiEnvironment();
+    release();
+    await expect(pending).resolves.toBeNull();
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it('replaces a custom MCP with the same name for new sessions and removes it after deletion', async () => {
+    const makeCustom = (url: string) => new CustomMcpProvider({
+      id: 'custom_saved', name: 'Saved', transport: 'http', url, headers: {},
+    }, () => null);
+    const providers: McpProvider[] = [makeCustom('https://old.example.test/mcp')];
+    const old = await getPiExtraSpawnConfig(providers, noopLogger());
+    providers[0] = makeCustom('https://new.example.test/mcp');
+    const next = await getPiExtraSpawnConfig(providers, noopLogger());
+    try {
+      expect(next?.mcpBridge?.servers[0]?.url).toBe('https://new.example.test/mcp');
+      expect(old?.mcpBridge?.servers[0]?.url).toBe('https://old.example.test/mcp');
+      providers.length = 0;
+      expect(await getPiExtraSpawnConfig(providers, noopLogger())).toBeNull();
+    } finally {
+      old?.disposeSessionCtx?.();
+      next?.disposeSessionCtx?.();
     }
   });
 

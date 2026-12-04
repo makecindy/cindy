@@ -5,7 +5,7 @@
  * "Opens network connections itself": a value import of node:http, https, net, tls, http2 or dgram, of undici or
  * ws (or a require / dynamic import of them), references to global fetch, direct calls to a local fetch
  * parameter, or WebSocket construction. Counts cover fetch uses, WebSocket constructions and calls through
- * statically imported network APIs so adding a call in an already classified module also needs review.
+ * statically imported network APIs and static eval Worker source so adding a call in an already classified module also needs review.
  *
  * Guard: hostDesktopSourceContracts.guard.test.ts ("network modules the Host loads") collects them over the Host's
  * import graph (the entries of scripts/build.mjs and the acceptance scripts) and fails on a module missing here, an
@@ -35,7 +35,7 @@ export const HOST_NETWORK_MODULES: Readonly<Record<string, { uses: readonly stri
   'apps/desktop/src/main/host-settings/managementAuthorization.ts': { uses: ['imports http', 'network API calls ×1'], route: 'loopback', reason: 'Delivers a forwarded sign-in callback to the local redirect listener on loopback; runs only on a managed cloud instance' },
   'apps/desktop/src/main/im/discord/gatewaySocket.ts': { uses: ['imports http', 'imports https', 'imports ws', 'network API calls ×3', 'new WebSocket ×1'], route: 'injected', reason: 'Each Discord Gateway socket resolves its route before dialing. Host supplies createHostWebSocketAgent.' },
   'apps/desktop/src/main/input-handoff/askpass/host.ts': { uses: ['imports http', 'network API calls ×1'], route: 'loopback', reason: 'The askpass server on loopback' },
-  'apps/desktop/src/main/maker-host/cli-proxy-bridge.ts': { uses: ['imports http', 'imports net', 'network API calls ×3'], route: 'resolver', reason: 'The Claude and Pi CLI CONNECT bridge resolves each target through resolveHostOutboundProxy, injected by provider-config.ts and agent/runtime.ts' },
+  'apps/desktop/src/main/maker-host/cli-proxy-bridge.ts': { uses: ['imports http', 'imports net', 'network API calls ×7'], route: 'resolver', reason: 'The CLI CONNECT Worker uses resolveHostOutboundProxy, injected by provider-config.ts and agent/runtime.ts; without a route on cold lookup timeout it rejects the tunnel rather than dialing direct.' },
   'apps/desktop/src/main/maker-host/generic-oauth.ts': { uses: ['imports http', 'network API calls ×1'], route: 'loopback', reason: 'The OAuth redirect listener on loopback; token requests use the injected fetch (provider-config.ts passes hostOutbound)' },
   'apps/desktop/src/main/maker-host/grok-oauth-login.ts': { uses: ['imports http', 'network API calls ×1'], route: 'loopback', reason: 'The Grok sign-in redirect listener on loopback; token requests use the injected outboundFetch (provider-config.ts passes hostOutbound)' },
   'apps/desktop/src/main/maker-host/outbound-fetch.ts': { uses: ['fetch ×2', 'imports undici', 'network API calls ×8'], route: 'resolver', reason: 'The outbound transport itself: it goes direct only where the resolver says direct' },
@@ -46,6 +46,7 @@ export const HOST_NETWORK_MODULES: Readonly<Record<string, { uses: readonly stri
   'apps/desktop/src/main/mcp-integrations/browser-real-profile/launch.ts': { uses: ['imports net', 'network API calls ×1'], route: 'loopback', reason: 'Takes a free local port' },
   'apps/desktop/src/main/mcp-integrations/codexHttpBridge.ts': { uses: ['imports http', 'network API calls ×1'], route: 'loopback', reason: 'The Codex task action bridge server on loopback' },
   'apps/desktop/src/main/projectIconDiscovery.ts': { uses: ['fetch ×5'], route: 'injected', reason: 'The Host project icon runtime passes hostOutbound.outboundFetch for icon discovery' },
+  'apps/desktop/src/main/remote-agent/controller/router.ts': { uses: ['fetch ×1'], route: 'injected', reason: 'The scheduled remote Agent routes per-session MCP requests through hostOutbound, which sends loopback bridge calls direct and resolves the proxy for external MCP servers' },
   'apps/desktop/src/main/remote-agent/host/tunnel.ts': { uses: ['imports http', 'imports ws', 'network API calls ×2'], route: 'loopback', reason: 'The remote-agent local tunnel server listens on 127.0.0.1 only for hosted plugin-engine runs' },
   'apps/desktop/src/main/reviewer/reviewOwnerLiveness.ts': { uses: ['imports net', 'network API calls ×2'], route: 'loopback', reason: 'The reviewer owner liveness socket on loopback' },
   'apps/desktop/src/main/ssh-access/cloudComputer.ts': { uses: ['fetch ×1'], route: 'same-as-desktop', reason: 'SSH access reads the public IPv4 of a Cindy cloud guest from the Tencent instance metadata service, which only answers inside the instance; it is fetched directly with a 2 s timeout, never through a proxy, as on the desktop' },
@@ -59,6 +60,7 @@ export const HOST_NETWORK_MODULES: Readonly<Record<string, { uses: readonly stri
   'apps/host/src/platform/client-bridge.ts': { uses: ['imports ws'], route: 'loopback', reason: 'Accepts the platform client\'s socket on the Host\'s loopback server' },
   'apps/host/src/plugins/node-worker.ts': { uses: ['imports net', 'network API calls ×1'], route: 'no-connection', reason: 'Wraps the inherited control pipe (fd 3)' },
   'apps/host/src/server.mjs': { uses: ['imports http', 'imports ws', 'network API calls ×2'], route: 'loopback', reason: 'The Host\'s own loopback server' },
+  'apps/host/src/test-support/classic-device-link-relay.mjs': { uses: ['imports ws', 'network API calls ×1'], route: 'loopback', reason: 'The scheduler acceptance fixture starts a synthetic Device Link relay on 127.0.0.1.' },
   'packages/agent-net-core/wasm/node.mts': { uses: ['imports dgram', 'imports net', 'network API calls ×2'], route: 'same-as-desktop', reason: 'The Agent-Net worker uses direct UDP for session paths, STUN and UDP relay, as on the desktop.' },
   'packages/agent-net-relay/src/client.ts': { uses: ['fetch ×9', 'imports ws', 'network API calls ×1', 'new WebSocket ×1'], route: 'injected', reason: 'The live Agent-Net client takes fetch and createWebSocket from hostAgentNetPorts through createAgentNetNode.' },
   'packages/agent-net-relay/src/clientAddress.ts': { uses: ['imports net', 'network API calls ×4'], route: 'no-connection', reason: 'Parses and matches addresses (isIP, BlockList) to attribute relay rate limits to a client; opens nothing.' },
@@ -93,6 +95,8 @@ export const HOST_NETWORK_MODULES: Readonly<Record<string, { uses: readonly stri
   'packages/lizi-im/src/discord/index.ts': { uses: ['fetch ×1'], route: 'injected', reason: 'discord.ts supplies hostOutbound to download attachments. The global fetch is the default for desktop and unconfigured callers.' },
   'packages/lizi-im/src/localWebhook.ts': { uses: ['imports http', 'imports net', 'network API calls ×5'], route: 'no-connection', reason: 'Loaded by the IM package barrel. The Host does not instantiate the IM LocalWebhookReceiver.' },
   'packages/lizi-im/src/telegram/api.ts': { uses: ['fetch ×2'], route: 'injected', reason: 'telegram.ts supplies hostOutbound for Bot API calls and downloads with redirects refused; only desktop and legacy fixture clients take the global fetch defaults.' },
+  'packages/maker-core/src/agents/acp/protocol.ts': { uses: ['imports net', 'network API calls ×2'], route: 'no-connection', reason: 'Uses isIP to validate proxy address literals in ACP error metadata.' },
+  'packages/remote-file-service/src/slackUpload.ts': { uses: ['fetch ×1'], route: 'no-connection', reason: 'Loaded through @cindy/mcps. The Host passes no slackHook, so cindy_send_file never uploads there; uploads run on the desktop or inside the SSH remote file service.' },
   'packages/responses-anthropic-bridge/src/handler.ts': { uses: ['fetch ×1'], route: 'injected', reason: 'Global fetch only as the default of fetchImpl; the Host\'s bridges pass outboundFetch' },
   'packages/responses-chat-bridge/src/handler.ts': { uses: ['fetch ×1'], route: 'injected', reason: 'Global fetch only as the default of fetchImpl; anthropicCompatProxyHostCore.ts passes outboundFetch (hostOutbound on the Host)' },
 };

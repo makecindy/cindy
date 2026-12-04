@@ -44,7 +44,7 @@
     }
   },
   "upload": {
-    "shareReceiveFailed": "未能收毕所分享之卷。请察存储空间，然后重开此页再试。",
+    "shareReceiveFailed": "未能收毕所分享之物，请重开此页再试。",
     "emptyFile": "此卷为空，不可作附件遣之。",
     "fileTooLarge": "卷逾 {{limit}}，唯与电脑直连时可遣，今未能直连。请确认电脑端 Cindy 已更至最新版本，并令 App 留于前景后再试。",
     "cancelled": "附件上传已罢。",
@@ -103,7 +103,6 @@
     "missingRefinerTargetProvider": "声之润色暂不可用，请重新登门 {{appName}} 后再试。",
     "emptyTranscript": "语音辨识未返文字，请重新录音。",
     "speakerFiltered": "他人之声已略",
-    "undoRefinement": "复原初文",
     "connectionInterrupted": "声之连接已断，请察网络后再试。",
     "recognitionStalled": "语音识别未续返结果，请再试。",
     "transcriptKept": "{{message}}（所识之文字已存，可径修之）",
