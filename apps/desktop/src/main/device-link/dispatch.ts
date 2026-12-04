@@ -4914,7 +4914,11 @@ function trySendInvokeResult(
       }
     : undefined;
   try {
-    client.sendInvokeResult(src, requestId, candidate, sendOptions);
+    if (sendOptions) {
+      client.sendInvokeResult(src, requestId, candidate, sendOptions);
+    } else {
+      client.sendInvokeResult(src, requestId, candidate);
+    }
     return { sent: true, result: candidate };
   } catch (err) {
     const code = err instanceof DeviceLinkError ? err.code : 'INTERNAL';

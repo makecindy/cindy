@@ -18,7 +18,8 @@
  * 连接本身的（在线状态、通知、代次、起停）和只有 Device Link 传输层才有的（自建中转的直连路径等）交给 Device Link。
  */
 import {
-  DeviceLinkError, DeviceLinkUnsentInvokeError, REMOTE_AGENT_CHANNEL, REMOTE_DESKTOP_CHANNEL, REMOTE_RESOURCE_GET_CHANNEL,
+  DeviceLinkError, DeviceLinkUnsentInvokeError, REMOTE_AGENT_CHANNEL, REMOTE_DESKTOP_CHANNEL,
+  REMOTE_DESKTOP_THUMBNAIL_CHANNEL, REMOTE_RESOURCE_GET_CHANNEL,
   REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_MANIFEST_CHANNEL, isCompletedInvokeRetryableReadChannel, isScopedPeer,
   type DeviceLinkClient, type DeviceLinkPeerRouteStateChanged, type Envelope, type LinkClosePayload,
 } from '@cindy/device-link';
@@ -110,7 +111,14 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
     target.closeLink?.(dst, 'transport-timeout');
   };
   target.onPeerSendProgress?.((peer) => tryRetireSupersededTarget(peer));
-  const invoke: Routed['invoke'] = (dst, payload, timeoutMs, options) => routed(dst, async (useSession) => {
+  const invoke: Routed['invoke'] = (dst, payload, timeoutMs, options) => {
+    // Live display thumbnails require synchronous transport-layer send authorization
+    // right before wire write (no async worker/native send queue or retransmission).
+    // Always route them via Device Link (`target`), even when Agent-Net owns the control link.
+    if (payload.channel === REMOTE_DESKTOP_THUMBNAIL_CHANNEL) {
+      return target.invoke(dst, payload, timeoutMs, options);
+    }
+    return routed(dst, async (useSession) => {
     const desktop = !isScopedPeer(dst) && payload.channel === REMOTE_DESKTOP_CHANNEL
       ? payload.args?.[0] as { op?: string; lease?: string; action?: string; kind?: string } | undefined : undefined;
     const lease = desktop?.lease;
@@ -200,6 +208,7 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
       throw error;
     }
   });
+  };
   const perPeer: Routed = {
     openLink: async (dst, payload, timeoutMs) => {
       if (!links.ownsOutbound(dst) && !links.available(dst) && (deviceLinkIdle(target, dst) || canHandoffOpenLink(dst))) {

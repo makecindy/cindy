@@ -1069,26 +1069,10 @@ export class NativeTransport implements Transport {
   }
 }
 
-function isNativeSendAuthorized(authorizeSend?: () => boolean): boolean {
-  if (!authorizeSend) return true;
-  try {
-    return authorizeSend() === true;
-  } catch {
-    return false;
-  }
-}
-
-interface OutgoingItem {
-  bytes: Uint8Array;
-  offset: number;
-  authorizeSend?: () => boolean;
-  fallbackBytes?: Uint8Array;
-}
-
 /** One outgoing stream: bytes queued in JS until the engine takes them, and what the engine still holds of it. */
 class Outgoing {
   stream: number | null = null;
-  items: OutgoingItem[] = [];
+  items: { bytes: Uint8Array; offset: number }[] = [];
   queued = 0;
   /** Bytes in the core's send buffer for this stream at the last poll (0 on builds without `stream-buffered`). */
   core = 0;
@@ -1098,15 +1082,7 @@ class Outgoing {
    */
   short = false;
   constructor(readonly priority: 'interactive' | 'normal' | 'background', readonly reserved: boolean) {}
-  push(bytes: Uint8Array, options?: { authorizeSend?: () => boolean; fallbackBytes?: Uint8Array }): void {
-    this.items.push({
-      bytes,
-      offset: 0,
-      ...(options?.authorizeSend ? { authorizeSend: options.authorizeSend } : {}),
-      ...(options?.fallbackBytes ? { fallbackBytes: options.fallbackBytes } : {}),
-    });
-    this.queued += bytes.length;
-  }
+  push(bytes: Uint8Array): void { this.items.push({ bytes, offset: 0 }); this.queued += bytes.length; }
 }
 
 /**
@@ -1117,8 +1093,6 @@ class Body extends Outgoing {
   closing = false;
   ended = false;
   abandoned = false;
-  authorizeSend?: () => boolean;
-  onAbandoned?: () => void;
 }
 
 class NativeChannel implements PeerChannel {
@@ -1286,20 +1260,19 @@ class NativeChannel implements PeerChannel {
     }
     const lanes = this.lanes, channel = this;
     return {
-      write: (lane, bytes, options) => { if (!this.events.closed) { lanes[lane].push(bytes, options); this.owner.wake(); } },
+      write: (lane, bytes) => { if (!this.events.closed) { lanes[lane].push(bytes); this.owner.wake(); } },
       // As the Desktop (transport.ts): control and normal lanes count what the core still buffers, so a slow line pushes
       // back before a megabyte of pushes queues ahead of interactive replies; the background lane (file blocks) counts
       // only what waits here, so a download does not hold back task text.
       get bufferedAmount() {
         return lanes.control.queued + lanes.control.core + lanes.normal.queued + lanes.normal.core + lanes.background.queued + channel.bodiesBuffered();
       },
-      supportsAuthorizedSend: true,
       onData: (handler) => {
         this.sessionHandler = handler;
         for (const [lane, bytes] of this.earlySession.splice(0)) handler(lane, bytes);
         this.earlySessionBytes = 0;
       },
-      openBody: (lane, key, options) => this.openBody(lane, key, options),
+      openBody: (lane, key) => this.openBody(lane, key),
       onBody: (handler) => {
         this.bodyHandler = handler;
         for (const [key, bytes] of this.earlyBodies.splice(0)) handler(key, bytes);
@@ -1314,15 +1287,9 @@ class NativeChannel implements PeerChannel {
     return total;
   }
   /** Session v2: a stream of its own for one message body, at its lane's priority; opened in the engine with its first write. */
-  private openBody(
-    lane: SessionLaneName,
-    key: number,
-    options?: { authorizeSend?: () => boolean; onAbandoned?: () => void },
-  ): SessionBodyWriter | null {
+  private openBody(lane: SessionLaneName, key: number): SessionBodyWriter | null {
     if (!this.owner.bodies || this.events.closed || this.bodies.length >= MAX_NATIVE_BODIES) return null;
     const body = new Body(SESSION_LANE_PRIORITY[lane], false);
-    if (options?.authorizeSend) body.authorizeSend = options.authorizeSend;
-    if (options?.onAbandoned) body.onAbandoned = options.onAbandoned;
     const head = new Uint8Array(SESSION_BODY_HEADER_BYTES);
     head[0] = SESSION_BODY_KIND;
     new DataView(head.buffer).setUint32(1, key, false);
@@ -1336,16 +1303,12 @@ class NativeChannel implements PeerChannel {
     };
   }
   /** What waits here is dropped, and what the engine's core has not sent (`abandon`): the peer sees the body end short. */
-  private abandonBody(body: Body, notifyAbandon = false): void {
+  private abandonBody(body: Body): void {
     if (body.abandoned || this.disposed) return;
     body.abandoned = true;
     body.closing = true;
     body.items = [];
     body.queued = 0;
-    body.authorizeSend = undefined;
-    const onAbandoned = body.onAbandoned;
-    body.onAbandoned = undefined;
-    if (notifyAbandon) onAbandoned?.();
     if (!body.ended) { this.owner.wake(); return; }
     if (body.stream !== null) {
       void this.owner.call({ op: 'abandon', id: this.id, stream: body.stream }).catch(() => undefined);
@@ -1407,49 +1370,21 @@ class NativeChannel implements PeerChannel {
    * `binary-io`: this turn's writes, in `order` and as `flushStream` would make them, at most `budget.bytes` and `budget.writes` in
    * all. Nothing is taken from the queues here: `consume` takes what the engine answers it took, and the rest goes next turn.
    */
-  private sanitizeOutgoingHead(outgoing: Outgoing, index: number): boolean {
-    if (outgoing instanceof Body && outgoing.authorizeSend && !isNativeSendAuthorized(outgoing.authorizeSend)) {
-      this.abandonBody(outgoing, true);
-      return false;
-    }
-    const item = outgoing.items[index];
-    if (item && item.offset === 0 && item.authorizeSend && !isNativeSendAuthorized(item.authorizeSend)) {
-      const replacement = item.fallbackBytes ?? new Uint8Array(0);
-      outgoing.queued += replacement.length - item.bytes.length;
-      item.bytes = replacement;
-      item.authorizeSend = undefined;
-      item.fallbackBytes = undefined;
-    }
-    return true;
-  }
-
   async plan(budget: { bytes: number; writes: number }): Promise<PlannedWrite[]> {
     if (this.disposed) return [];
     if (this.closeDeadline && now() >= this.closeDeadline) { this.dispose(); return []; }
     this.plannedFrom = this.bufferedAmount;
     const writes: PlannedWrite[] = [];
     for (const outgoing of this.order()) {
-      if (outgoing instanceof Body && outgoing.authorizeSend && !isNativeSendAuthorized(outgoing.authorizeSend)) {
-        this.abandonBody(outgoing, true);
-        continue;
-      }
       while (outgoing.items.length && outgoing.items[0].offset >= outgoing.items[0].bytes.length) outgoing.items.shift();
       if (!outgoing.items.length || budget.bytes <= 0 || budget.writes <= 0) continue;
       if (outgoing.stream === null && !await this.open(outgoing)) continue;
       if (this.disposed) return [];
-      // Re-check authorization after awaiting stream open.
-      if (outgoing instanceof Body && outgoing.authorizeSend && !isNativeSendAuthorized(outgoing.authorizeSend)) {
-        this.abandonBody(outgoing, true);
-        continue;
-      }
       // Given up while its stream opened.
       if (!outgoing.items.length) continue;
       let index = 0, offset = outgoing.items[0].offset;
       for (let turn = 0; turn < (outgoing.short ? 1 : WRITES_PER_STREAM) && index < outgoing.items.length && budget.bytes > 0 && budget.writes > 0; turn++) {
-        if (!this.sanitizeOutgoingHead(outgoing, index)) break;
         const item = outgoing.items[index];
-        if (!item) break;
-        if (offset >= item.bytes.length) { index++; offset = outgoing.items[index]?.offset ?? 0; continue; }
         const bytes = item.bytes.subarray(offset, offset + Math.min(WRITE_CHUNK, budget.bytes));
         if (bytes.length) { writes.push({ channel: this, outgoing, bytes }); budget.bytes -= bytes.length; budget.writes -= 1; }
         offset += bytes.length;
@@ -1491,17 +1426,9 @@ class NativeChannel implements PeerChannel {
   }
   private async flushStream(outgoing: Outgoing): Promise<void> {
     if (!outgoing.items.length) return;
-    if (outgoing instanceof Body && outgoing.authorizeSend && !isNativeSendAuthorized(outgoing.authorizeSend)) {
-      this.abandonBody(outgoing, true);
-      return;
-    }
     if (outgoing.stream === null && !await this.open(outgoing)) return;
     for (let turn = 0; turn < WRITES_PER_STREAM && outgoing.items.length && !this.disposed; turn++) {
-      if (!this.sanitizeOutgoingHead(outgoing, 0)) return;
-      const item = outgoing.items[0];
-      if (!item) return;
-      if (item.offset >= item.bytes.length) { outgoing.items.shift(); continue; }
-      const part = item.bytes.subarray(item.offset, item.offset + WRITE_CHUNK);
+      const item = outgoing.items[0], part = item.bytes.subarray(item.offset, item.offset + WRITE_CHUNK);
       const written = await this.owner.call<number>({ op: 'write', id: this.id, stream: outgoing.stream, data: toBase64Url(part) });
       if (!Number.isInteger(written) || written < 0 || written > part.length) throw new Error('INVALID_NATIVE_WRITE');
       if (!written) break;

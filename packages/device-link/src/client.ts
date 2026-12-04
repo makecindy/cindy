@@ -38,6 +38,7 @@ import {
   encodeModelSpeedPayload,
 } from './sessionListTransport.js';
 import { CongestionSendBudget } from './congestionSendBudget.js';
+import { REMOTE_DESKTOP_THUMBNAIL_CHANNEL } from './remoteDesktopThumbnail.js';
 import { PUSH_FORWARD_ALLOWLIST, REMOTE_INVOKE_ALLOWLIST } from './allowlist.js';
 import {
   BACKLOG_WARN_BYTES,
@@ -8084,6 +8085,10 @@ const UNLINKED_LEGACY_INVOKE_CHANNELS = new Set([
   'local-db:recent-workdirs:list',
   'local-db:sessions:interrupted-pending',
   'maker:git-safety:get',
+  // Monitor-wall / viewer single-frame thumbnail reads always travel on Device Link
+  // (even when Agent-Net owns the control link) so host pixel replies use synchronous
+  // transport-layer send authorization with zero async queueing or replay.
+  REMOTE_DESKTOP_THUMBNAIL_CHANNEL,
 ]);
 const UNLINKED_LEGACY_PUSH_CHANNELS = new Set([
   // Same-account request only; the receiver grants exclusively through its local dialog.
