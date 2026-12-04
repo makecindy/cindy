@@ -39,6 +39,11 @@ import { createOrcaMcpServer, type OrcaMcpDeps } from '../../../../../../package
 import { applyLeadVendorOptions, createAcpLeadBriefingHandoff, prepareAcpRoleBriefingForStart, renderOrcaRoleInstructions } from '../orcaSessionStartOptions.js';
 import { CODEX_RESUME_NOT_READY_WIRE_MESSAGE, projectPersistedAgentFacingUserText } from '@cindy/maker-shared/agent-input-projection';
 import { formatQuotesForSend, stripChatQuoteMarkerLines } from '@cindy/maker-shared/chat-quotes';
+import {
+  ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX,
+  formatAsyncQuestionReplyDisplay,
+  formatAsyncQuestionSupplement,
+} from '@cindy/maker-shared/interaction';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue';
 import { parseOrcaRemoteLead } from '../../../shared/orcaRemoteWorker';
 import { captureMessageDispatchRoute, messageDispatchRouteMismatch, readMessageDispatchRoute } from '@cindy/maker-shared/message-source';
@@ -4907,17 +4912,19 @@ describe('session-agent-switch handoff injection', () => {
 
   // #13900 / unit: a recovered direct turn must not acquire broader native permissions
   // during an asynchronous send. Existing cancellation coverage only fences scheduled turns.
-  it('fences a direct quota recovery if permission changes immediately before dispatch', async () => {
+  it.each(['session', 'script'] as const)('fences a direct %s recovery if permission changes before dispatch', async (source) => {
     const { deps, session } = createDeps();
     const vendor = vi.fn();
     vi.mocked(session.send).mockImplementation(async (_message, opts) => {
       await opts?.onAccepted?.();
+      expect(opts?.resolveAutoReviewUserIntent).toBeUndefined();
       Object.assign(session, { stablePermissionModeState: { mode: 'bypassPermissions', generation: 1 } });
       opts?.onDispatching?.();
       vendor();
       return { accepted: true };
     });
     await expect(createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'Inspect', undefined, {
+      ...(source === 'script' ? { origin: { kind: 'scheduler', scheduleId: 'script', scheduleName: 'PR review' } } : {}),
       directSessionRecovery: { permissionMode: 'ask', planMode: false },
     })).rejects.toThrow('Task permissions changed');
     expect(vendor).not.toHaveBeenCalled();
@@ -5030,6 +5037,53 @@ describe('session-agent-switch handoff injection', () => {
     expect(opts[AUTO_REVIEW_USER_INTENT]).toBeUndefined();
     expect(opts[AUTO_REVIEW_SOURCE_CONTENT]).toBe('只读，不要写入。');
     expect(deps.readAutoReviewHistory).not.toHaveBeenCalled();
+  });
+
+  // End-to-end regression: answering a clarifying async question (wrapped model text vs plain
+  // display Q&A) must inherit prior task authorization, append the answer, and keep revocations.
+  it.each([false, true])('inherits prior read-only authorization across wrapped async question continuation (deviceLink=%s)', async (deviceLink) => {
+    const question = { id: '["request_user_input_async","call_1",0]', question: '要查哪个库？' };
+    const answers = { [question.id]: 'prod_readonly，不要写入' };
+    const modelText = formatAsyncQuestionSupplement([question], answers, { late: true });
+    const displayText = formatAsyncQuestionReplyDisplay([question], answers);
+    const queued = stampTrustedDesktopQueuedOrigin({
+      clientId: `${ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX}req-1:digest`,
+      text: modelText,
+      persistedContent: displayText,
+      files: [],
+    } as unknown as AgentInputQueuedMessage, deviceLink);
+    expect(queued.autoReviewUserText).toBe(displayText);
+
+    const { deps, session } = createDeps({
+      readAutoReviewHistory: vi.fn(async () => [
+        {
+          clientId: 'u1',
+          role: 'user',
+          createdAt: 1000,
+          content: { text: '帮我查一下表结构，只读授权。' },
+          agentMeta: { delivery: 'turn', autoReviewUserText: '帮我查一下表结构，只读授权。' },
+        },
+        {
+          clientId: 'ask-1',
+          role: 'ask_user',
+          createdAt: 2000,
+          content: { requestId: 'req-1', questions: [question], status: 'pending', answers: null },
+          agentMeta: { autoReviewUserText: { kind: 'pending' } },
+        },
+      ]),
+    });
+
+    await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', modelText, undefined, {
+      [AUTO_REVIEW_SOURCE_CONTENT]: queued.autoReviewUserText as string,
+      persistUserMessage: { clientId: queued.clientId, content: displayText, delivery: 'turn' },
+    });
+
+    const opts = vi.mocked(session.send).mock.lastCall?.[1];
+    expect(opts?.[AUTO_REVIEW_USER_INTENT]).toEqual({
+      earlierUserMessages: ['帮我查一下表结构，只读授权。'],
+      currentUserMessage: displayText,
+    });
+    expect(vi.mocked(deps.createDbMessage).mock.lastCall?.[1].agentMeta?.autoReviewUserText).toBe(displayText);
   });
 
   it.each([

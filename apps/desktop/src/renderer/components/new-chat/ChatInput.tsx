@@ -292,6 +292,7 @@ import { getModelById, getModelsForVendor } from '@/lib/modelDefinitions';
 import {
   addPluginSkillSetupCommands,
   beginSlashCommandRosterLoad,
+  buddySkillLabel,
   EMPTY_SLASH_COMMANDS,
   failSlashCommandRosterLoad,
   filterSlashCommands,
@@ -308,6 +309,7 @@ import {
   leadingSlashInvocation,
   rebaseInlineRangesAfterSlashCommandRewrite,
   type PluginSkillSetupPaletteEntry,
+  type SlashCommandBuddy,
   type SlashCommandRosterState,
   type UnifiedCommand,
 } from '@/lib/slashCommands';
@@ -340,6 +342,7 @@ import { AddDirectoryPanel } from './AddDirectoryPanel';
 import { applyListBackspace } from '@/lib/composerListContinuation';
 import type { Effort, PermissionMode } from '@/lib/userPreferences.types';
 import { getAppShortcutCombos } from '@/lib/appShortcutStore';
+import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
 import { getNextPermissionMode } from '@/lib/permissionModeCycle';
 import { matchesKeyboardEvent } from '../../../shared/appShortcuts';
 import {
@@ -463,7 +466,6 @@ import type { VoiceInputState } from '@cindy/voice-input-core';
 import {
   playVoiceInputEndCue,
   playVoiceInputStartCue,
-  prepareVoiceInputCues,
 } from '@/voice-input/startCue';
 import {
   formatVoiceInputShortcut,
@@ -564,6 +566,7 @@ interface ChatInputProps {
       builtInSkillIntent?: BuiltInSkillDraftIntent;
       providerId?: string | null;
       baselineRecovery?: boolean;
+      managedSourceRecovery?: boolean;
       /** chat-text-quote:message 开头的 blockquote 为引用功能拼接产出。 */
       quotesEncoded?: boolean;
       /** Ordered semantic projection metadata for session/project/message chips. */
@@ -605,10 +608,12 @@ interface ChatInputProps {
    * 不能用 vendorKey 的 Claude Code 默认回退冒充真实身份。
    */
   runtimeAgentKind?: AgentKind | null;
-  runtimeEffective?: SessionRuntimeProfileProjection;
+  runtimeEffective?: SessionRuntimeProfileProjection | null;
   runtimePending?: SessionRuntimePendingProjection | null;
   /** Host offers a baseline restoration attempt for this companion, not a connected source. */
   allowBaselineRecovery?: boolean;
+  /** The bound model group can replace its disconnected source before dispatch. */
+  allowManagedSourceSwitch?: boolean;
   /** Agent offered by the Cindy AI catalog for the next send of the saved task selection. */
   silentSwitchTarget?: AgentKind;
   /**
@@ -709,6 +714,7 @@ interface ChatInputProps {
   preserveDraftModel?: boolean;
   /** Freeze model/provider/effort/permission controls for audit-only tasks. */
   settingsLocked?: boolean;
+  manualCompacting?: boolean;
   /** When true, shows Stop button instead of Send button. */
   isStreaming?: boolean;
   /**
@@ -929,6 +935,7 @@ interface ChatInputProps {
    */
   hideRuntimeControls?: boolean;
   showBuddyNewHint?: boolean;
+  buddy?: SlashCommandBuddy;
   /**
    * 工具行采用更紧凑的视觉密度 (字号 -1px)。
    * 用于 doc rail 这种宽度受限的容器,与 compactToolbar (wrap 兜底) 正交:
@@ -965,7 +972,7 @@ interface ChatInputProps {
   pluginModels?: PluginModelsPickerProps;
   /** 新任务的模型组(只有新任务草稿传)。 */
   modelGroups?: ModelGroupsPickerProps;
-  readModelGroupDevices?(): void;
+  readModelGroupDevices?(): void | (() => void);
   /**
    * 插件提供的执行引擎(docs/plans/acp-plugin-bridge.md)。只有本机新任务草稿在至少有一个引擎时传。
    * 选中引擎时：模型 pill 显示引擎与模型，权限只给引擎的两档，计划模式等内置引擎专属入口不出现，
@@ -1240,6 +1247,7 @@ export function ChatInput({
   runtimeEffective,
   runtimePending,
   allowBaselineRecovery = false,
+  allowManagedSourceSwitch = false,
   silentSwitchTarget,
   sessionOrcaRole,
   sessionOrcaRemoteWorker,
@@ -1271,6 +1279,7 @@ export function ChatInput({
   draftModelUnavailable,
   preserveDraftModel = false,
   settingsLocked: settingsLockedProp = false,
+  manualCompacting = false,
   isStreaming = false,
   isAgentBusy,
   onStop,
@@ -1321,6 +1330,7 @@ export function ChatInput({
   narrowToolbar = false,
   hideRuntimeControls = false,
   showBuddyNewHint = false,
+  buddy,
   denseToolbar = false,
   visualVariant = 'default',
   middleToolbarSlot,
@@ -1348,9 +1358,10 @@ export function ChatInput({
     return pluginEngines?.engines.find((engine) => isSamePluginEngineChoice(engine, active))?.permissionModes
       ?? PLUGIN_ENGINE_FALLBACK_PERMISSION_MODES;
   }, [pluginEngineSession, pluginEngines, sessionId]);
-  // Keep the existing draft/editor mounted during a companion call, but reuse
-  // every disabled guard (typing, drop, button and hotkey sends) until it ends.
-  const disabled = disabledProp || voiceConversationActive;
+  // Keep the composer fully editable during a voice call so the user can type,
+  // attach files, and send/queue/steer messages normally alongside voice.
+  const disabled = Boolean(disabledProp);
+  const runtimeControlsDisabled = disabled;
   // device-link 远程会话:null = 已确认本地会话,undefined = 所有权尚未解析,string = 远程会话。
   // 预测守卫用原始值区分 null vs undefined,下游通路继续用 ?? undefined 归一化。
   const deviceLinkDeviceId = _deviceLinkDeviceId;
@@ -1759,8 +1770,10 @@ export function ChatInput({
   // 参与 diff,保证「+」打开后继续打字仍能触发 React 刷新(否则 gate 会把
   // trigger:none 的普通输入吞掉,面板不过滤)。锚点失效时返回哨兵 query,
   // 放行一次刷新让清锚点 effect 跑掉。
+  const slashBuddyNameRef = useRef(buddy?.name);
+  slashBuddyNameRef.current = buddy?.name;
   const composerTriggerSnapshotOf = (ed: Editor): TriggerState => {
-    const typed = detectTrigger(ed.state);
+    const typed = detectTrigger(ed.state, slashBuddyNameRef.current);
     if (typed.kind !== 'none') return typed;
     const anchor = syntheticAtAnchorRef.current;
     if (anchor != null) {
@@ -1828,6 +1841,7 @@ export function ChatInput({
     effort: Effort;
     providerId: string | null;
     fastMode: boolean | 'ultrafast';
+    directModelPick?: true;
   } | null>(null);
   // device-link 远程切换的「禁用」只绑定隧道 await 进行中(被控端 ack 即解除),**不**等完整 mirror 回流。
   // 原因:providerId 等字段在控制端 mirror 上回流不可靠(远程会话 serverSession 恒空、mirrorSessionFields
@@ -2321,12 +2335,22 @@ export function ChatInput({
       providersLoading,
     });
 
-  // Only the unchanged host-projected selection may enter recovery. A new user
+  // Only the unchanged session selection may delegate source readiness to the host. A new user
   // selection must pass the normal source checks, including optimistic switches.
-  const canAttemptBaselineRecovery = !!sessionId && allowBaselineRecovery &&
-    !!runtimeEffective && !composerSelection.pending && !agentSwitchIntent && !pendingRemoteSwitch &&
-    activeModel === runtimeEffective.model && currentModelAgentKind === runtimeEffective.agentKind &&
-    (activeProviderId ?? null) === (runtimeEffective.providerId ?? null);
+  const unchangedHostSelection = !!sessionId &&
+    !composerSelection.pending && !agentSwitchIntent && !pendingRemoteSwitch &&
+    activeModel === composerSelection.current.model && currentModelAgentKind === composerSelection.current.agentKind &&
+    (activeProviderId ?? null) === (composerSelection.current.providerId ?? null);
+
+  const pendingManagedRouteSwitch = !!sessionId &&
+    modelGroups?.managedMeta?.pendingSwitch === true &&
+    !agentSwitchIntent && !pendingRemoteSwitch &&
+    activeModel === composerSelection.display.model && currentModelAgentKind === composerSelection.display.agentKind &&
+    (activeProviderId ?? null) === (composerSelection.display.providerId ?? null);
+
+  const canAttemptBaselineRecovery = unchangedHostSelection && !!runtimeEffective && allowBaselineRecovery;
+  const canRecoverManagedSource = ((unchangedHostSelection && allowManagedSourceSwitch) || pendingManagedRouteSwitch) &&
+    !sshCodexSourceUnsupported && (selectedSourceDisconnected || noConnectedSource);
 
   // 当前**生效来源 id**(= ModelSelector 高亮的 activeSourceId 同口径):显式选中且仍可连、
   // 且提供当前模型 → 用它;否则只在“提供当前模型”的来源里取原生默认。providerModelMemory
@@ -3201,7 +3225,7 @@ export function ChatInput({
           // active, the suppressed-at check keeps it closed.
           const ed = editorRef.current;
           if (!ed) return;
-          const t = detectTrigger(ed.state);
+          const t = detectTrigger(ed.state, slashBuddyNameRef.current);
           if (t.kind === 'slash') setSuppressedSlashAt(t.from);
           else if (t.kind === 'at') setSuppressedAtAt(t.from);
           // 合成打开的统一面板同样随失焦关闭(「+」按钮本身 mousedown
@@ -3385,7 +3409,7 @@ export function ChatInput({
   const installedGhosts = useInstalledGhosts(deviceLinkDeviceId === null);
   const installedGhostsRef = useRef(installedGhosts);
   installedGhostsRef.current = installedGhosts;
-  const trigger: TriggerState = editor ? detectTrigger(editor.state) : { kind: 'none' };
+  const trigger: TriggerState = editor ? detectTrigger(editor.state, buddy?.name) : { kind: 'none' };
   const pluginCompletionKey = pluginUiCandidates.completion.length && trigger.kind !== 'none' &&
     (trigger.kind === 'at' || trigger.sigil === '/') && !remoteHostId && !deviceLinkDeviceId
     ? JSON.stringify([storageKey, pluginCompletionAuthority, trigger.kind, trigger.from, trigger.query]) : '';
@@ -3604,18 +3628,18 @@ export function ChatInput({
     () => formatVoiceInputShortcut(voiceInputSettings.shortcut),
     [voiceInputSettings.shortcut],
   );
-  useEffect(() => {
-    if (voiceInputSettings.playInteractionSound) {
-      prepareVoiceInputCues();
-    }
-  }, [voiceInputSettings.playInteractionSound]);
   const voiceConversationButtonRef = useRef<HTMLButtonElement>(null);
   const wasVoiceConversationActive = useRef(voiceConversationActive);
   useEffect(() => {
-    if (wasVoiceConversationActive.current && !voiceConversationActive && onStartVoiceConversation)
+    if (
+      wasVoiceConversationActive.current &&
+      !voiceConversationActive &&
+      onStartVoiceConversation &&
+      !editor?.isFocused
+    )
       voiceConversationButtonRef.current?.focus();
     wasVoiceConversationActive.current = voiceConversationActive;
-  }, [voiceConversationActive, onStartVoiceConversation]);
+  }, [voiceConversationActive, onStartVoiceConversation, editor]);
   const handleVoiceInputStart = useCallback((): boolean => {
     // 同步 claim 录音后立刻返回是否占用；授权确认（beforeStart）与启动提示音
     // 由 useVoiceInput 的后台启动流程继续处理。
@@ -4947,14 +4971,18 @@ export function ChatInput({
   );
   // 面板显示与键盘导航共用同一份命令源:$ 只列意识,/ 只列技能/命令。
   const paletteCommands = isGhostSigil ? ghostCommandItems : slashPaletteCommands;
+  const slashPaletteBuddy = isGhostSigil ? undefined : buddy;
   const pluginSlashChoices = useMemo(() => trigger.kind === 'slash' && trigger.sigil === '/' && pluginCompletionItems
     ? pluginCompletionItems.map(item => ({ item, command: { kind: 'desktop' as const,
       name: `plugin-completion:${item.instanceId}:${item.providerId}:${item.id}`, label: item.label,
       description: item.description ?? '', meta: item.source } })) : [], [pluginCompletionItems, trigger.kind, isGhostSigil]);
   const pluginSlashCommands = useMemo(() => pluginSlashChoices.map(choice => choice.command), [pluginSlashChoices]);
   const filteredCommands = useMemo(
-    () => (trigger.kind === 'slash' ? [...filterSlashCommands(paletteCommands, trigger.query), ...pluginSlashCommands] : []),
-    [paletteCommands, trigger, pluginSlashCommands],
+    () => (trigger.kind === 'slash' ? [
+      ...filterSlashCommands(paletteCommands, trigger.query, undefined, slashPaletteBuddy),
+      ...pluginSlashCommands,
+    ] : []),
+    [paletteCommands, trigger, pluginSlashCommands, slashPaletteBuddy],
   );
 
   // At-panel scan state
@@ -5479,11 +5507,14 @@ export function ChatInput({
       }
       // Preserve any draft after the caret. Only consume a suffix when it
       // completes this exact command (e.g. `/compa|ct`) at a real boundary.
+      const replacementNames = commandPaletteReplacementNames(cmd);
+      const buddyLabel = buddySkillLabel(cmd, slashPaletteBuddy);
+      if (buddyLabel) replacementNames.push(buddyLabel);
       const runEnd = resolveSlashCommandRunEnd(
         editor.state.doc,
         from,
         trigger.query,
-        commandPaletteReplacementNames(cmd),
+        replacementNames,
       );
       const setupSkillName = pluginSkillSetupName(cmd);
       if (setupSkillName) {
@@ -5526,7 +5557,7 @@ export function ChatInput({
         planModeEntry?.onToggle(!planModeEntry.enabled);
       }
     },
-    [editor, planModeCommandAvailable, planModeEntry, pluginSkillSetup, trigger, pluginSlashChoices, pluginCompletionKey],
+    [editor, planModeCommandAvailable, planModeEntry, pluginSkillSetup, trigger, pluginSlashChoices, pluginCompletionKey, slashPaletteBuddy],
   );
 
   const resolveEffectiveAtRange = useCallback((): { from: number; to: number } | null => {
@@ -5739,7 +5770,7 @@ export function ChatInput({
     [closeComposerSuggestionPanel, composerMutationLocked, editor, trigger],
   );
   const composerSuggestionFocusTarget = useCallback(() => {
-    if (!editor || editor.isDestroyed) return null;
+    if (!editor || editor.isDestroyed || composerMutationLockedRef.current) return null;
     return editor.view.dom;
   }, [editor]);
 
@@ -6085,6 +6116,7 @@ export function ChatInput({
           }
           if (sourceStorageKey) {
             if (
+              existingDraft?.permissionModeOverride !== undefined ||
               shouldPreservePlanModeComposerDraft(attachmentsForSend.length, commentsForSend.length)
             ) {
               saveComposerDraft(
@@ -6125,7 +6157,8 @@ export function ChatInput({
         // 直接 LAZY_CREATE_FAILED(renderer 的 sendProviderId=null 救不了已建会话),所以这里
         // 弹窗给出明确原因 + 去设置入口,而不是让请求出去撞一个原始错误码。
         // Send 按钮已被 selectedSourceDisconnected 禁用,此 guard 兜底覆盖间接派发路径。
-        if (selectedSourceDisconnected && !canAttemptBaselineRecovery) {
+        const managedSourceRecovery = canRecoverManagedSource && deliveryMode !== 'steer';
+        if (selectedSourceDisconnected && !canAttemptBaselineRecovery && !managedSourceRecovery) {
           const goConnect = await confirmDialog({
             title: t('newChat.sourceDisconnected.title'),
             description: t('newChat.sourceDisconnected.description'),
@@ -6153,7 +6186,7 @@ export function ChatInput({
         // 非聊天来源不该被当成"可以发"放行(issue #882 第 3 点,2026-07 review)。
         if (
           enforceConnectedSourceGate && !canAttemptBaselineRecovery &&
-          currentModelAgentKind && !sendRoutesOwnModel &&
+          currentModelAgentKind && !sendRoutesOwnModel && !managedSourceRecovery &&
           // 旧被控端明确不支持 provider:list 时，控制端没有可检查的来源镜像；
           // 与模型列表一致交给 capabilities + 被控端发送链路做兼容回退。
           !(deviceLinkDeviceId && remoteProviders.unsupported)
@@ -6631,6 +6664,7 @@ export function ChatInput({
             {
               deliveryMode,
               providerId: sendProviderId,
+              ...(managedSourceRecovery ? { managedSourceRecovery: true } : {}),
               ...(canAttemptBaselineRecovery ? { baselineRecovery: true } : {}),
               ...(builtInSkillIntent
                 ? {
@@ -6688,6 +6722,7 @@ export function ChatInput({
       sendProviderId,
       selectedSourceDisconnected,
       canAttemptBaselineRecovery,
+      canRecoverManagedSource,
       fastMode,
       hasAttachments,
       attachments,
@@ -8047,7 +8082,11 @@ export function ChatInput({
         const latest = makerChatStore.getSnapshot(sessionId).inputRecovery;
         if (selected && retryClientId !== undefined && expectedSwitchRevision !== undefined && currentSessionIdRef.current === sessionId
           && latest?.kind === 'queue-head' && latest.clientId === retryClientId) {
-          await makerChatStore.retryLastError(sessionId, { expectedQueueHeadClientId: retryClientId, expectedSwitchRevision });
+          await makerChatStore.retryLastError(
+            sessionId,
+            { expectedQueueHeadClientId: retryClientId, expectedSwitchRevision },
+            { ownerConfirmed: true, confirmedRecoveryClientId: retryClientId },
+          );
         }
         return selected;
       },
@@ -8327,6 +8366,7 @@ export function ChatInput({
               effort: remoteSwitchEffort,
               providerId: selectedProviderId,
               fastMode: atomicFast,
+              directModelPick: true,
             });
             setRemoteSwitchInFlight(true);
             // 被控端可能返回 { deferred }(会话在跑,凭证切换登记为 pending、turn 结束生效);
@@ -8579,8 +8619,12 @@ export function ChatInput({
           })) !== false
         );
       }
+      // 自定义智能路由持续托管中，或任意待用智能路由切换尚未落地（pendingSwitch）时调思考强度：
+      // 只更新当前任务/待用路由，绝不覆盖旧运行模型的全局草稿默认记忆与当前会话 effort（2026-12-02 用户裁决）。
+      const isPendingManagedRoute = modelGroups?.managedMeta?.pendingSwitch === true;
+      const persistGlobalModelEffort = !(modelGroups?.managedMeta && (!modelGroups.managedMeta.isSourceRoute || isPendingManagedRoute));
       // 用户在当前模型上显式选了 effort → 记下来, 切走再切回来时能恢复
-      if (activeModel) {
+      if (activeModel && persistGlobalModelEffort) {
         setRememberedEffort(activeModel, newEffort);
       }
       try {
@@ -8594,20 +8638,24 @@ export function ChatInput({
             // 面板同一时刻只提交一笔,调档期间的后续点击由面板排队。平铺选择器 / 快捷键等其它
             // 入口没有这层串行,仍在隧道 await 期间置灰,防止多笔远程写入交错。
             const lockSelector = options?.serializedByPanel !== true;
-            const optimisticSwitch = {
-              model: activeModel,
-              effort: newEffort,
-              providerId: selectedProviderId,
-              fastMode: fastMode ?? false,
-            };
-            setPendingRemoteSwitch(optimisticSwitch);
+            const optimisticSwitch = isPendingManagedRoute
+              ? null
+              : {
+                  model: activeModel,
+                  effort: newEffort,
+                  providerId: selectedProviderId,
+                  fastMode: fastMode ?? false,
+                };
+            if (optimisticSwitch) setPendingRemoteSwitch(optimisticSwitch);
             if (lockSelector) setRemoteSwitchInFlight(true);
             try {
               await makerApiForDevice(remoteDeviceId).setEffort(sessionId, newEffort, { taskChoice: true });
             } catch (err) {
               if (isSessionScopeCurrent(sessionId, currentSessionIdRef.current)) {
                 // 之后又调过档时,乐观显示已是那一笔的目标,不能被这笔的失败撤掉。
-                setPendingRemoteSwitch((current) => (current === optimisticSwitch ? null : current));
+                if (optimisticSwitch) {
+                  setPendingRemoteSwitch((current) => (current === optimisticSwitch ? null : current));
+                }
                 toast.error(
                   t(
                     mapIpcErrorToI18nKey(err, { fallback: 'newChat.chatInput.remoteSwitchFailed' }),
@@ -8619,7 +8667,7 @@ export function ChatInput({
               if (lockSelector && isSessionScopeCurrent(sessionId, currentSessionIdRef.current))
                 setRemoteSwitchInFlight(false);
             }
-            if (activeModel) {
+            if (activeModel && persistGlobalModelEffort) {
               syncSessionDraftModelPrefs(
                 activeModel,
                 { effort: newEffort, fast: fastMode },
@@ -8633,20 +8681,21 @@ export function ChatInput({
               persist: (targetSessionId, effort) =>
                 window.electronAPI.maker.setEffort(targetSessionId, effort, { taskChoice: true }),
               onCommitted: (targetSessionId, effort) => {
-                if (activeModel)
+                if (activeModel && persistGlobalModelEffort)
                   syncSessionDraftModelPrefs(activeModel, { effort, fast: fastMode });
-                // SSoT:持久化成功后直接把确切值交给父级，不再依赖一次竞态 GET。
-                onEffortDidChange?.(effort, targetSessionId);
+                // 待用路由调档时 Main 只更新 deferredRoute 并广播投影，不改旧运行会话的 effort，
+                // 不可调用 onEffortDidChange 把新档位写到旧运行模型上。
+                if (!isPendingManagedRoute) onEffortDidChange?.(effort, targetSessionId);
                 // 记进当前来源的槽:effort 与 model 同维度记忆。
-                if (activeModel) rememberProviderChoice(activeModel, effort);
+                if (activeModel && persistGlobalModelEffort) rememberProviderChoice(activeModel, effort);
               },
             });
             return true;
           }
           // 远程会话由被控端 patch 回流；把稳定 device scope 一并传给父级，避免 relay
           // origin 短暂缺失时被误当成本地 session patch。
-          onEffortDidChange?.(newEffort, sessionId, remoteDeviceId);
-          if (activeModel) rememberProviderChoice(activeModel, newEffort);
+          if (!isPendingManagedRoute) onEffortDidChange?.(newEffort, sessionId, remoteDeviceId);
+          if (activeModel && persistGlobalModelEffort) rememberProviderChoice(activeModel, newEffort);
           return true;
         }
 
@@ -8654,7 +8703,7 @@ export function ChatInput({
         // patchVendorPrefs 落 lastByVendor;全局模型预设走 rememberProviderChoice。
         // 不再写服务端默认偏好——此前 await 服务端成功才刷 UI,token 失效时表现为"档位点不动"。
         onEffortDidChange?.(newEffort);
-        if (activeModel) rememberProviderChoice(activeModel, newEffort);
+        if (activeModel && persistGlobalModelEffort) rememberProviderChoice(activeModel, newEffort);
         return true;
       } catch (err) {
         log.warn('effort change failed:', err);
@@ -8674,6 +8723,7 @@ export function ChatInput({
       fastMode,
       performAgentSwitch,
       settingsLocked,
+      modelGroups?.managedMeta,
     ],
   );
 
@@ -8695,6 +8745,8 @@ export function ChatInput({
     };
   }, []);
 
+  const cyclePermissionShortcut = useAppShortcutDisplay('cycle-permission-mode');
+  const openModelPickerShortcut = useAppShortcutDisplay('open-model-picker');
   const [shortcutModelPickerToggleRequest, setShortcutModelPickerToggleRequest] = useState(0);
   useEffect(() => {
     if (!ownsHardwareComposerActions) return;
@@ -8945,6 +8997,7 @@ export function ChatInput({
           effort: targetEffort,
           providerId: newProviderId,
           fastMode: restoredFast,
+          directModelPick: true,
         });
         setRemoteSwitchInFlight(true);
         // deferred 语义同 handleModelChange 远程分支(被控端会话在跑 → pending、turn 结束生效)。
@@ -9515,7 +9568,8 @@ export function ChatInput({
       serializeEditorContent(editor).text, slashCommandsReady ? mergedCommands : null,
     ).kind === 'start';
   const [voiceReleaseToSendActive, setVoiceReleaseToSendActive] = useState(false);
-  const sendButtonDisabled = queueEditActive
+  const sourceGateApplies = !makeNeedsNoModel && !canAttemptBaselineRecovery && (noConnectedSource || selectedSourceDisconnected);
+  const commonSendDisabled = queueEditActive
     ? Boolean(
         disabled || sendBlocked || waitingForFolders ||
           sendDispatchInFlight ||
@@ -9524,10 +9578,6 @@ export function ChatInput({
       )
     : Boolean(
     disabled || sendBlocked || sessionModelLoading || waitingForFolders ||
-    // 空態:当前 agent 无已连接来源 → Send 禁用(设计 Q7NYAD「send 置灰」),引导用户先去连接来源。
-    (!makeNeedsNoModel && !canAttemptBaselineRecovery && noConnectedSource) ||
-    // 会话显式选中的来源已断开 → Send 禁用(trigger 同步显示「已断开」错误态说明原因)。
-    (!makeNeedsNoModel && !canAttemptBaselineRecovery && selectedSourceDisconnected) ||
     // device-link 模型目录仍在读取或真实失败 → 禁止旧快照继续发送；旧端明确
     // unsupported 已由 remoteModelListStatus 归并为 ready，不会误伤兼容回退。
     remoteModelListBlocked ||
@@ -9538,6 +9588,9 @@ export function ChatInput({
     (voiceBusyOnCurrentComposer &&
       (voiceInput.state === 'submitting' || voiceInput.state === 'refining')),
   );
+  const modeBlocked = (mode: MessageDeliveryMode) => !queueEditActive && sourceGateApplies &&
+    !(canRecoverManagedSource && mode === 'queue');
+  const sendButtonDisabled = commonSendDisabled || modeBlocked(defaultDeliveryMode);
   // Send / Stop 双槽语义 (voice busy = voiceInput.isBusy = listening|submitting|refining,
   // 判定为何用 isBusy 而不是 isListening 见下方第三段):
   // - 主槽 (最右, 永远占位, sendButtonRef 钉在这里):
@@ -9564,16 +9617,21 @@ export function ChatInput({
   // 禁用态 Send (见 sendButtonDisabled), 停止任务的能力由次槽 Stop 承担.
   const mainSlotIsStop =
     !queueEditActive &&
-    showStopButton && (sendDispatchInFlight || (!canSend && !voiceBusyOnCurrentComposer));
+    showStopButton &&
+    (sendDispatchInFlight || (!canSend && !voiceBusyOnCurrentComposer));
   const showSecondaryStop =
     !queueEditActive &&
-    showStopButton && (canSend || voiceBusyOnCurrentComposer) && !sendDispatchInFlight;
+    showStopButton &&
+    (canSend || voiceBusyOnCurrentComposer) &&
+    !sendDispatchInFlight;
   // Companion-only idle action: keep the existing send/stop slots and voice-release
-  // target. Recording/refinement and queue editing must never become "start call".
+  // target. Recording/refinement, active call on this session, and queue editing
+  // must never become "start call".
   // A recommendation is still a suggestion: keep the call available until the
   // user accepts it into the draft. Its Tab/click acceptance and Enter send remain available.
   const mainSlotIsVoice = Boolean(
     onStartVoiceConversation &&
+      !voiceConversationActive &&
       !queueEditActive &&
       !mainSlotIsStop &&
       !hasComposerPayload &&
@@ -9590,7 +9648,7 @@ export function ChatInput({
     !mainSlotIsVoice &&
     !voiceBusyOnCurrentComposer &&
     !voiceReleaseToSendActive &&
-    !sendButtonDisabled;
+    !commonSendDisabled && (!modeBlocked(runningDeliveryMode) || !modeBlocked(alternateDeliveryMode));
   // Enter 是发送键时,修饰键+Enter 与修饰键+点击按另一种方式发这一条。
   const modifierSendsAlternate = composerSendShortcutPreference === 'enter';
   // Automatic actions must observe the same gates as the current Send button
@@ -9624,6 +9682,11 @@ export function ChatInput({
   const pluginHeader = pluginUiCandidates.header && !remoteHostId && !deviceLinkDeviceId
     ? <PluginUiSlot position="composer.header" sessionId={sessionId} /> : null;
 
+  const permissionControlsDisabled =
+    runtimeControlsDisabled || sendDispatchInFlight || waitingForFolders || settingsLocked || sharedGuest;
+  const planModeIndicatorDisabled =
+    runtimeControlsDisabled || sendDispatchInFlight || waitingForFolders || voiceBusyOnCurrentComposer;
+
   return <PluginUiComposerActionScope sessionId={composerActionSessionId} editor={editor} disabled={composerMutationLocked}>
     <div className="relative flex w-full flex-col items-center gap-4 [&>[data-plugin-composer-header]]:-mb-2" data-chat-input-root>
       {pluginUiCandidates.completion.length > 0 && <PluginUiCompletionBridge
@@ -9643,7 +9706,7 @@ export function ChatInput({
         <div className="-mb-2 w-full">
           <PlanModeIndicator
             onExit={() => void onPlanModeChange?.(false)}
-            disabled={composerMutationLocked}
+            disabled={planModeIndicatorDisabled}
           />
         </div>
       )}
@@ -9905,8 +9968,9 @@ export function ChatInput({
                   <button
                     type="button"
                     aria-label={t('chat.browserComment.clear')}
+                    disabled={composerMutationLocked}
                     onClick={clearBrowserComments}
-                    className="absolute right-1 top-1/2 hidden h-5 w-5 -translate-y-1/2 items-center justify-center rounded-full group-hover/bcomment:inline-flex"
+                    className="absolute right-1 top-1/2 hidden h-5 w-5 -translate-y-1/2 items-center justify-center rounded-full disabled:cursor-not-allowed disabled:opacity-40 group-hover/bcomment:inline-flex"
                     style={{
                       backgroundColor: 'var(--surface-chip)',
                       color: 'var(--text-secondary)',
@@ -9965,8 +10029,9 @@ export function ChatInput({
                         <button
                           type="button"
                           aria-label={t('chat.browserComment.removeOne')}
+                          disabled={composerMutationLocked}
                           onClick={() => removeBrowserComment(item.id)}
-                          className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full"
+                          className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full disabled:cursor-not-allowed disabled:opacity-40"
                           style={{
                             backgroundColor: 'var(--surface-chip)',
                             color: 'var(--text-secondary)',
@@ -10225,7 +10290,12 @@ export function ChatInput({
                     vendorKey={vendorKey}
                     {...(pluginEnginePermissionModes ? { pluginEngineModes: pluginEnginePermissionModes } : {})}
                     deviceId={deviceLinkDeviceId ?? undefined}
-                    disabled={composerEditorLocked || settingsLocked || sharedGuest}
+                    disabled={permissionControlsDisabled}
+                    shortcut={
+                      !isCreateAgentVariant && !permissionControlsDisabled
+                        ? cyclePermissionShortcut || undefined
+                        : undefined
+                    }
                     dense={effectiveDenseToolbar}
                     iconOnly={Boolean(sessionId) || useUltraCompactToolbar}
                     visualVariant={isCreateAgentVariant ? 'create-agent' : 'default'}
@@ -10294,6 +10364,11 @@ export function ChatInput({
                     draftModelPending={draftModelPending}
                     openRequest={modelPickerRequest}
                     toggleRequest={shortcutModelPickerToggleRequest}
+                    shortcut={
+                      ownsHardwareComposerActions && !isCreateAgentVariant
+                        ? openModelPickerShortcut || undefined
+                        : undefined
+                    }
                     onOpenRequestConsumed={onModelPickerRequestConsumed}
                     sshCodex={sshCodexCatalog}
                     // 选中态一律是会话 / 草稿持有的 **wire model id**(sessions.model 或
@@ -10389,6 +10464,7 @@ export function ChatInput({
                         : undefined
                     }
                     selectionPreparation={storedAgentSwitchIntent ? storedAgentSwitchIntent.preparation ?? 'pending' : undefined}
+                    optimisticModelSelection={remoteSwitchInFlight && pendingRemoteSwitch?.directModelPick === true}
                     // 统一模型选择器(M5 新会话 / M6 会话内)。composer 是它的两个真实入口;
                     // 其余 7 个消费者(scheduler / IM / Hook / Subagent / Worker /
                     // GhostErrand / 设置)本版一律不开。
@@ -10516,8 +10592,9 @@ export function ChatInput({
                     onNavigateToProviders={handleNavigateToProviders}
                     onReconnectSource={handleReconnectSource}
                     switching={remoteSwitchInFlight}
+                    switchWaitingForCompaction={manualCompacting && agentSwitchInFlight}
                     disabled={
-                      disabled || settingsLocked || agentSendDispatchInFlight || agentSwitchInFlight
+                      runtimeControlsDisabled || settingsLocked || agentSendDispatchInFlight || agentSwitchInFlight
                     }
                     visualVariant={isCreateAgentVariant ? 'create-agent' : 'default'}
                     compactToolbar={useNarrowToolbar}
@@ -10616,6 +10693,7 @@ export function ChatInput({
                         settle motion (DESIGN.md §14.4「Desktop composer send / stop」). */}
                     <SendDeliveryTip
                       enabled={deliveryChoiceAvailable}
+                      disabledMode={modeBlocked('steer') ? 'steer' : undefined}
                       defaultMode={runningDeliveryMode}
                       modifierSendsAlternate={modifierSendsAlternate}
                       platform={window.electronAPI?.platform}
@@ -10643,7 +10721,7 @@ export function ChatInput({
                                         shortcut: composerSendShortcutLabel,
                                       })
                                     : t('settings.composer.sendShortcut.hint')
-                                  : selectedSourceDisconnected
+                                  : selectedSourceDisconnected && modeBlocked(defaultDeliveryMode)
                                     ? t('newChat.sourceDisconnected.sendBlocked')
                                     // Keep Tip mounted while the action is disabled: removing it
                                     // remounts the button, losing focus and motion.
@@ -10667,7 +10745,7 @@ export function ChatInput({
                                 ? false
                                 : mainSlotIsVoice
                                 ? voiceConversationDisabled || composerEditorLocked || !editor || voiceInput.isBusy
-                                : sendButtonDisabled
+                                : sendButtonDisabled && !deliveryChoiceAvailable
                             }
                             highlighted={!mainSlotIsStop && voiceReleaseToSendActive}
                             action={queueEditActive ? 'save' : mainSlotIsVoice ? 'voice' : 'send'}
@@ -10694,8 +10772,8 @@ export function ChatInput({
                                 modifierSendsAlternate &&
                                 hasComposerModifier(event, window.electronAPI?.platform)
                               ) {
-                                void handleClickSend(alternateDeliveryMode);
-                              } else void handleDefaultSend();
+                                if (!modeBlocked(alternateDeliveryMode)) void handleClickSend(alternateDeliveryMode);
+                              } else if (!sendButtonDisabled) void handleDefaultSend();
                             }}
                           />
                         </span>
@@ -10725,6 +10803,7 @@ export function ChatInput({
               commands={paletteCommands}
               additionalCommands={pluginSlashCommands}
               showBuddyNewHint={showBuddyNewHint && trigger.sigil === '/' && trigger.query === 'new'}
+              buddy={slashPaletteBuddy}
               focusedIndex={slashFocus}
               onFocusedIndexChange={setSlashFocus}
               onSelect={(cmd) => insertSlashCommand(cmd)}

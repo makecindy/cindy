@@ -15,7 +15,13 @@ import { useTranslation } from 'react-i18next';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { retainReportingPluginEngines } from './pluginEngineUsage';
 
-import { ANTIGRAVITY_MARK_DATA_URL, isAntigravityEngine } from '@cindy/maker-shared/branding';
+import {
+  GOOGLE_GEMINI_MARK_DATA_URL,
+  isAntigravityEngine,
+  normalizeAntigravityProviderName,
+  pluginEngineHarnessIconDataUrl,
+  pluginEngineHarnessName,
+} from '@cindy/maker-shared/branding';
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
@@ -91,7 +97,12 @@ function sanitize(raw: unknown): readonly PluginEngineView[] {
     && typeof (engine as PluginEngineView).name === 'string'
     && Array.isArray((engine as PluginEngineView).models))
     .map((engine) => isAntigravityEngine(engine)
-      ? { ...engine, iconDataUrl: ANTIGRAVITY_MARK_DATA_URL }
+      ? {
+          ...engine,
+          name: normalizeAntigravityProviderName(engine.name),
+          harnessBrand: 'antigravity' as const,
+          iconDataUrl: GOOGLE_GEMINI_MARK_DATA_URL,
+        }
       : engine);
 }
 
@@ -852,8 +863,19 @@ export function usePluginEngineIdentity(
   options?: {
     /** False while the remote computer is known to be disconnected/connecting: keep cached icon, skip new read. */
     readRemote?: boolean;
+    /** Omit the generic label on surfaces where the engine name is optional. */
+    fallbackName?: boolean;
   },
-): { name: string; iconDataUrl?: string } {
+): {
+  /** Execution-harness display name (e.g. "Antigravity" for Antigravity). */
+  name: string;
+  /** Execution-harness icon data URL (e.g. Antigravity silhouette for Antigravity). */
+  iconDataUrl?: string;
+  /** Model-provider display name (e.g. "Google Gemini" or user-renamed provider name). */
+  providerName: string;
+  /** Model-provider icon data URL (e.g. Google Gemini star for Antigravity). */
+  providerIconDataUrl?: string;
+} {
   const { t } = useTranslation();
   const remoteDeviceId = deviceId && !isSharedTaskPeer(deviceId) ? deviceId : undefined;
   const localEngines = usePluginEngines(!!providerId && !deviceId);
@@ -877,8 +899,17 @@ export function usePluginEngineIdentity(
     catalogue.ensureLoaded();
   }, [catalogue, readRemote]);
   const engine = findPluginEngine(deviceId ? remoteEngines ?? NO_ENGINES : localEngines, providerId);
-  if (!engine) return { name: t('newChat.pluginEngines.genericName') };
-  return { name: engine.name, ...(engine.iconDataUrl ? { iconDataUrl: engine.iconDataUrl } : {}) };
+  if (!engine) {
+    const fallback = options?.fallbackName === false ? '' : t('newChat.pluginEngines.genericName');
+    return { name: fallback, providerName: fallback };
+  }
+  const harnessIconDataUrl = pluginEngineHarnessIconDataUrl(engine);
+  return {
+    name: pluginEngineHarnessName(engine),
+    ...(harnessIconDataUrl ? { iconDataUrl: harnessIconDataUrl } : {}),
+    providerName: engine.name,
+    ...(engine.iconDataUrl ? { providerIconDataUrl: engine.iconDataUrl } : {}),
+  };
 }
 
 /** Test seam: forget the shared list and listener between cases. */

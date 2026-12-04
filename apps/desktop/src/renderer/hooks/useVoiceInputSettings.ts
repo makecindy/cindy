@@ -84,7 +84,13 @@ export function getVoiceInputSettings(): VoiceInputSettings {
     return window.electronAPI.voiceInput.getDataSnapshot().settings;
   } catch {
     try {
-      return getDefaultVoiceInputSettings(window.electronAPI?.platform);
+      return getDefaultVoiceInputSettings(
+        window.electronAPI?.platform,
+        undefined,
+        window.electronAPI?.platform === 'linux'
+          ? { linuxX11Supported: window.electronAPI?.voiceInput?.supportsGlobalShortcut === true }
+          : undefined,
+      );
     } catch {
       return getDefaultVoiceInputSettings();
     }

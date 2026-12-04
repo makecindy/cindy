@@ -332,6 +332,7 @@ function harness(remoteHandle?: AgentSessionHandle, agentKind: Session['agentKin
       noteTurnStarted: vi.fn(),
       noteAttemptSettled: vi.fn(),
       noteProgress: vi.fn(() => true),
+      hasObservedProgress: vi.fn(() => false),
     },
     handleAgentIslandInteractionDismissed: vi.fn(),
     clearPendingInteraction: vi.fn(() => null),
@@ -833,6 +834,55 @@ describe('production Session event pipeline', () => {
         ['task', 'error', 'Second failure', {}],
       ]);
     } finally { await h.dispose(); }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：handleSessionEvent -> prepareSessionEvent -> readTerminalTurnErrorSignals；
+  //   在 ACP 终态错误到达时，向 coordinator 透传 session 的 providerId 及 hasRecoverableSessionContext
+  //   （仅在已观察到实质进展或 resumedFromNativeSession 时为 true，全新未进展会话不置位）。
+  // - Bug／规则依据：Antigravity ACP 瞬态 404 自动续跑必须区分已进展/已恢复会话与全新首拍 404。
+  // - 现有覆盖缺口：已有 terminal error 信号测试未验证 providerId 与 hasRecoverableSessionContext 透传。
+  // - 最小失败输入：Antigravity ACP session 收到 reason='acp-request-failed' 终态 error。
+  // - tier：unit。
+  it('forwards session providerId and recoverable context only for progressed or resumed sessions', async () => {
+    const AGY_PROVIDER = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const h = harness();
+    h.deps.redactEventForRenderer.mockImplementation(value => value);
+    effects.fn('getSessionProvider').mockReturnValue(AGY_PROVIDER);
+    try {
+      // 1) Brand-new session with zero progress: providerId present, hasRecoverableSessionContext=false.
+      h.deps.interruptedTurnAutoResumeGuard.hasObservedProgress = vi.fn(() => false);
+      h.emit(event('error', {
+        message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.',
+        reason: 'acp-request-failed',
+      }));
+
+      // 2) Progressed session (mid-turn / follow-up): hasRecoverableSessionContext=true.
+      h.deps.interruptedTurnAutoResumeGuard.hasObservedProgress = vi.fn(() => true);
+      h.emit(event('error', {
+        message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.',
+        reason: 'acp-request-failed',
+      }));
+
+      // 3) Reopened / resumed native session before any progress in this process: hasRecoverableSessionContext=true.
+      h.deps.interruptedTurnAutoResumeGuard.hasObservedProgress = vi.fn(() => false);
+      Object.defineProperty(h.session, 'resumedFromNativeSession', { value: true, configurable: true });
+      h.emit(event('error', {
+        message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.',
+        reason: 'acp-request-failed',
+      }));
+
+      const signalsList = h.deps.agentInputCoordinatorHolder.onTurnEvent.mock.calls
+        .filter(call => call[1] === 'error')
+        .map(call => call[3]);
+      expect(signalsList).toEqual([
+        { reason: 'acp-request-failed', providerId: AGY_PROVIDER, hasRecoverableSessionContext: false },
+        { reason: 'acp-request-failed', providerId: AGY_PROVIDER, hasRecoverableSessionContext: true },
+        { reason: 'acp-request-failed', providerId: AGY_PROVIDER, hasRecoverableSessionContext: true },
+      ]);
+    } finally {
+      await h.dispose();
+    }
   });
 
   it('suppresses scheduled content before persistence and delivery while preserving unrelated replies', async () => {
@@ -4632,5 +4682,69 @@ describe('claude turn model mismatch detection', () => {
         ...(expectedProviderName ? { providerName: expectedProviderName } : {}),
       },
     });
+  });
+
+  // 2026-12-02 回归(ACP acpInputPatch:true 走 persistedOnly 早退导致常驻服务补参无法撤回 engineOpenTools):
+  // - 生产入口与可观察结果: handleSessionEvent 接到 ACP tool_use(acpInputPatch:true) 时仍不广播重复
+  //   tool_use(维持旧控制端兼容),但必须交给 observePluginEngineEvent 以撤回已登记的常驻服务调用。
+  // - 现有覆盖缺口: claudeSessionBackgroundActivity.test.ts 直接调 observePluginEngineEvent,未经过
+  //   handleSessionEvent 的 persistedOnly 短路分支。
+  // - 最小失败输入: session.agentKind='acp' + tool_use({ toolUseId:'dev', acpInputPatch:true, input:{ IsDaemon:true } })。
+  // - tier: unit。
+  it('forwards ACP persistedOnly input patches to observePluginEngineEvent without re-broadcasting tool_use', () => {
+    const h = harness(undefined, 'acp');
+    effects.fn('getSessionDbAgentKind').mockReturnValue('acp');
+    const patch = event('tool_use', {
+      toolUseId: 'dev',
+      toolName: 'run_command',
+      acpInputPatch: true,
+      input: { CommandLine: 'pnpm dev', IsDaemon: true },
+    }, { source: undefined });
+
+    h.emit(patch);
+
+    expect(effects.fn('observePluginEngineEvent')).toHaveBeenCalledExactlyOnceWith(
+      'task',
+      expect.objectContaining({ type: 'tool_use', data: expect.objectContaining({ toolUseId: 'dev', acpInputPatch: true }) }),
+    );
+    expect(h.deps.broadcastToAllWindows).not.toHaveBeenCalled();
+  });
+});
+
+describe('fallback turn-start git snapshots', () => {
+  it('does not start a fallback snapshot when the turn already has one pending', async () => {
+    const h = harness();
+    try {
+      h.deps.gitSnapshotCoordinator.hasPendingTurnStart.mockReturnValueOnce(true);
+
+      h.emit(event('status', { isRunning: true }, { source: 'claude-code' }));
+      await microtasks();
+
+      expect(h.deps.gitSnapshotCoordinator.hasPendingTurnStart).toHaveBeenCalledWith('task');
+      expect(effects.fn('git-start')).not.toHaveBeenCalled();
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it('catches rejection from fallback onTurnStart without unhandledRejection', async () => {
+    const h = harness();
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      effects.fn('git-start').mockRejectedValueOnce(new Error('Snapshot cancelled'));
+      h.emit(event('status', { isRunning: true }, { source: 'claude-code' }));
+      await microtasks();
+      expect(effects.fn('git-start')).toHaveBeenCalledWith('task');
+      expect(h.deps.log.debug).toHaveBeenCalledWith(
+        'fallback git snapshot turn-start failed or cancelled',
+        expect.objectContaining({ sessionId: 'task', error: 'Snapshot cancelled' }),
+      );
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+      await h.dispose();
+    }
   });
 });

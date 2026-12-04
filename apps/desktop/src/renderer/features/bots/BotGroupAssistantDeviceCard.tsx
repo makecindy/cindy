@@ -13,14 +13,16 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts
 import type { BotGroupSummary, ChatGroupAction } from '../../../shared/botGroupChat';
 import { chatErrorKey } from './chatError';
 import { refreshBotGroups } from './botGroupStore';
+import { useAssistantComputerOptions } from './useAssistantComputerOptions';
 
 const key = (name: string) => `bots.groupChat.assistantDevice.${name}`;
 
-type Group = Pick<BotGroupSummary, 'id' | 'assistantComputers' | 'assistantDeviceWaits'>;
+type Group = Pick<BotGroupSummary, 'id' | 'assistantComputers' | 'assistantDeviceId' | 'assistantSelfDeviceId' | 'assistantDeviceWaits'>;
 
 export function BotGroupAssistantDeviceCard({ group }: { group: Group }) {
   const { t } = useTranslation();
-  const computers = group.assistantComputers ?? [];
+  const { computers: resolvedComputers, selectOptions, triggerAdornmentFor } = useAssistantComputerOptions(group);
+  const computers = resolvedComputers ?? [];
   const waits = group.assistantDeviceWaits ?? [];
   const [deviceId, setDeviceId] = useState('');
   const [pending, setPending] = useState<'continue' | 'cancel' | null>(null);
@@ -70,7 +72,8 @@ export function BotGroupAssistantDeviceCard({ group }: { group: Group }) {
       <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
         {chosen ? <Select size="compact" label={t('bots.groupChat.server.settings.assistantComputer')} value={chosen}
           className="mr-auto w-[220px] max-w-full" truncateOptions disabled={!!pending}
-          options={computers.map(computer => ({ value: computer.id, label: computer.name }))} onValueChange={setDeviceId} /> : null}
+          triggerAdornment={triggerAdornmentFor(chosen)}
+          options={selectOptions} onValueChange={setDeviceId} /> : null}
         {/* The two answers wrap together, never one per line. */}
         <div className="ml-auto flex shrink-0 items-center gap-2">
           <Button type="button" variant="secondary" size="sm" disabled={!!pending} loading={pending === 'cancel'}

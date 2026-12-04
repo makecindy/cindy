@@ -27,6 +27,7 @@ import { createPiWebSocketRequestPreparer, resolvePiWebSocketUpstream, piWebSock
 import { isClaudeSubscriptionProviderId, isXaiSubscriptionProviderId } from './subscription-account-auth.js';
 import { getPiNativeSubscriptionHandler, getResponsesBridgeHandler } from './anthropic-responses-bridge-host.js';
 import { subscriptionRequestAllowsFast, withSubscriptionFastRequestPolicy } from './subscription-fast-request-policy.js';
+import { withRuntimeModelRequestPolicy } from './runtime-model-request-policy.js';
 import { resolveDesktopOutboundProxy } from './outbound-proxy-resolver.js';
 import { claudeUpstreamEndpoint } from './runtime-configs.js';
 import { readSilentEncryptedRetrySettings } from './silent-encrypted-retry-store.js';
@@ -46,6 +47,7 @@ const desktopProxy = createAnthropicCompatProxyHost({
   getResponsesBridgeHandler: (...args) => getResponsesBridgeHandler(...args),
   subscriptionRequestAllowsFast: (...args) => subscriptionRequestAllowsFast(...args),
   withSubscriptionFastRequestPolicy: (...args) => withSubscriptionFastRequestPolicy(...args),
+  withRuntimeModelRequestPolicy: (...args) => withRuntimeModelRequestPolicy(...args),
   resolveDesktopOutboundProxy: (...args) => resolveDesktopOutboundProxy(...args),
   claudeUpstreamEndpoint: (...args) => claudeUpstreamEndpoint(...args),
   readSilentEncryptedRetrySettings: (...args) => readSilentEncryptedRetrySettings(...args),

@@ -5,8 +5,12 @@ import { beforeEach, expect, it, vi } from 'vitest';
 vi.mock('node:os', { spy: true });
 const state = vi.hoisted(() => ({ windows: [] as any[], displays: [] as any[], confirm: vi.fn() }));
 const excludeMask = vi.hoisted(() => vi.fn((_handle: Buffer) => true));
+const configureMacMask = vi.hoisted(() => vi.fn((_win: unknown, _lowered: boolean) => true));
 vi.mock('../../windowsTaskbarNative', () => ({
   loadWindowsTaskbarNative: async () => ({ excludePrivacyMaskFromCapture: excludeMask }),
+}));
+vi.mock('../../macosDesktopBlur', () => ({
+  configureMacPrivacyMask: configureMacMask,
 }));
 const away = vi.hoisted(() => ({
   permission: vi.fn<() => Promise<'missing' | 'unknown' | 'granted'>>(),
@@ -117,10 +121,16 @@ vi.mock('electron', () => ({
 }));
 
 import { PrivacyScreen } from '../privacyScreen';
+import {
+  isLocalPrivacyScreenActive,
+  onLocalPrivacyScreenChange,
+  resetLocalPrivacyScreenPresenceForTests,
+} from '../privacyScreenPresence';
 import { AWAY_GUARD_GET_STATE_CHANNEL, AWAY_GUARD_PREVIEW_CHANNEL, AWAY_GUARD_PREVIEW_DELAY_MS } from '../../../shared/awayGuard';
 import { registerAwayGuardIpc, startAwayGuard } from '../awayGuardService';
 import { ipcMain, powerMonitor, screen } from 'electron';
 beforeEach(() => {
+  resetLocalPrivacyScreenPresenceForTests();
   screen.removeAllListeners();
   state.displays = [{ id: 1, bounds: { x: 0, y: 0, width: 1440, height: 900 } }];
   state.windows.length = 0;
@@ -148,6 +158,25 @@ it('relayouts the non-captured display and releases its listeners on stop', asyn
   expect(second.getBounds()).toEqual(lockingBounds);
   h.masks.stop();
   expect(screen.listenerCount('display-metrics-changed')).toBe(0);
+});
+
+// Production entry: PrivacyScreen.set -> watchInput callback (4th arg maskWindowIds).
+// Basis: Linux X11 privacy helper needs the native XIDs of all mask windows so it
+// can re-raise them above newly mapped override-redirect popups via SubstructureNotify.
+// Gap: PrivacyScreen.watch previously forwarded only (localInput, failed, pointer).
+// Minimal failing input: two displays -> watchInput called with [1, 2] as 4th argument.
+// Tier: unit.
+it('passes native mask window IDs to the privacy input watcher for X11 z-order enforcement', async () => {
+  state.displays.push({ id: 2, bounds: { x: 1440, y: 0, width: 900, height: 1200 } });
+  const h = fixture();
+  await h.masks.set(true, () => true);
+  expect(h.watch).toHaveBeenCalledWith(
+    expect.any(Function),
+    expect.any(Function),
+    expect.any(Function),
+    [1, 2],
+  );
+  h.masks.stop();
 });
 
 // Unit: a second monitor rejecting capture exclusion must not acknowledge an
@@ -622,5 +651,38 @@ it('recovers away-guard failure masks after OS unlock, including late lock failu
     powerMonitor.removeAllListeners();
     vi.useRealTimers();
     vi.unstubAllGlobals();
+  }
+});
+
+it('configures macOS stationary shielding behavior and publishes local privacy presence across overlapping covers', async () => {
+  configureMacMask.mockClear();
+  const changes: boolean[] = [];
+  const unsub = onLocalPrivacyScreenChange((active) => changes.push(active));
+  const first = fixture();
+  const second = fixture();
+  try {
+    expect(isLocalPrivacyScreenActive()).toBe(false);
+    await first.masks.set(true, () => true);
+    expect(isLocalPrivacyScreenActive()).toBe(true);
+    expect(changes).toEqual([true]);
+    expect(configureMacMask).toHaveBeenCalledWith(state.windows[0], false);
+
+    first.masks.lowerForSystemPrompt(true);
+    expect(configureMacMask).toHaveBeenLastCalledWith(state.windows[0], true);
+    first.masks.lowerForSystemPrompt(false);
+    expect(configureMacMask).toHaveBeenLastCalledWith(state.windows[0], false);
+
+    await second.masks.set(true, () => true);
+    expect(changes).toEqual([true]);
+    first.masks.stop();
+    expect(isLocalPrivacyScreenActive()).toBe(true);
+    expect(changes).toEqual([true]);
+    second.masks.stop();
+    expect(isLocalPrivacyScreenActive()).toBe(false);
+    expect(changes).toEqual([true, false]);
+  } finally {
+    first.masks.stop();
+    second.masks.stop();
+    unsub();
   }
 });

@@ -7,20 +7,36 @@ export const IMPORT_SOURCE_IDS = [
   'claude',
   'codex',
   'pi',
+  'antigravity',
   'opencode',
   'gemini',
   'cursor',
+  'copilot',
+  'cline',
+  'roocode',
+  'kilocode',
+  'goose',
+  'amp',
   'qwen',
   'kimi',
   'factory',
   'workbuddy',
   'deepseek',
+  't3',
+  'orca',
+  'paseo',
 ] as const;
 
 export type ImportSourceId = (typeof IMPORT_SOURCE_IDS)[number];
 
+/** 候选键校验：允许带数字或连字符的来源标识（如 t3:<id>）。 */
+export const SESSION_IMPORT_KEY_RE = /^[a-z0-9-]+:[^\s]{1,512}$/;
+
 /** Cindy 自带、能原样续做的引擎（sessions.agent_kind 值域）。 */
 export type NativeHarness = 'cc' | 'codex' | 'pi';
+
+/** 导入后实际接手的执行引擎（原生内置引擎或 ACP 插件引擎）。 */
+export type ImportTargetHarness = NativeHarness | 'acp';
 
 export const SESSION_IMPORT_PROGRESS_CHANNEL = 'session-import:progress';
 
@@ -84,7 +100,9 @@ export interface ImportItemView {
   messagesWritten: number;
   /** ready 时：native = 原样续做；handoff = 由 harness 接着做。 */
   mode: 'native' | 'handoff' | null;
-  harness: NativeHarness | null;
+  harness: ImportTargetHarness | null;
+  /** 接手引擎的展示名（ACP 插件引擎时由宿主提供，如 Antigravity / DeepSeek Harness）。 */
+  harnessLabel?: string | null;
   issue: ImportItemIssue | null;
   /** 导入后 Cindy 任务 id（ready / action 时可打开）。 */
   sessionId: string | null;

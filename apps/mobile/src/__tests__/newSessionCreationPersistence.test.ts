@@ -1,5 +1,5 @@
 import type { Dispatch, SetStateAction } from 'react';
-import { prepareNewSessionCreation, newSessionCreationPreparationServices } from '@/session/prepareNewSessionCreation';
+import { reserveNewSessionCreation, prepareNewSessionCreation, newSessionCreationPreparationServices } from '@/session/prepareNewSessionCreation';
 import type { NewSessionDraft } from '@/session/newSession';
 import type { WorktreeCreateRequest } from '@/session/newSessionWorktree';
 import { newSessionAttachment, newSessionDraft } from './fixtures/newSession';
@@ -14,6 +14,7 @@ import { buildOutboxItem } from '../session/sessionOutbox';
 import { persistNewSessionCreationDraft, persistNewSessionDraftEdit } from '../session/persistNewSessionCreationDraft';
 import { returnNewSessionToEdit } from '../session/returnNewSessionToEdit';
 import { mergeNewSessionEditFollowUps } from '../session/mergeNewSessionEditFollowUps';
+import { MOBILE_MAX_ATTACHMENTS } from '../session/attachments';
 import { discardMobileUploadedAttachment } from '../session/mobileAttachmentUpload';
 import { createDurableOutboxDelivery } from '../session/durableOutboxDelivery';
 import type { InputProjection, QueuedRemoteMessage } from '../session/types';
@@ -22,6 +23,10 @@ const disk = vi.hoisted(() => ({ data: new Map<string, string>(), fail: false, f
 vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
   getAllKeys: async () => [...disk.data.keys()],
   getItem: async (key: string) => disk.data.get(key) ?? null,
+  multiGet: async (keys: string[]) => keys.map(key => [key, disk.data.get(key) ?? null]),
+  multiSet: async (entries: [string, string][]) => {
+    for (const [key, value] of entries) disk.data.set(key, value);
+  },
   setItem: async (key: string, value: string) => {
     if (disk.fail) throw new Error('disk unavailable');
     disk.data.set(key, value);
@@ -62,7 +67,8 @@ import { completeNewSessionDurableEdit, getNewSessionCreationTask, hasLiveNewSes
 import { remoteSessionStore } from '../session/remoteSessionStore';
 import { listPendingPrecreatedWorktrees, recoverPendingPrecreatedWorktrees, registerPendingPrecreatedWorktree } from '../session/precreatedWorktreeRecovery';
 import { completePrecreatedWorktreeRecovery } from '../session/completePrecreatedWorktreeRecovery';
-import { appendNewSessionEditComposer, findNewSessionEditDraft, withNewSessionCreationRemoval } from '../session/newSessionCreation';
+import { __testing as composerKeys } from '../session/composerDraftStore';
+import { appendNewSessionEditComposer, findNewSessionEditDraft, recoverSavedCreationComposer, withNewSessionCreationRemoval } from '../session/newSessionCreation';
 
 // Unit: call the production submission boundary with real durable storage and file retention.
 // Creation-recovery rules require bytes to survive reservation failures, lost replies,
@@ -702,6 +708,65 @@ async function saveDraftFixture() {
   }))!;
 }
 
+// Unit regression: a pre-upgrade unsent failure had no editor entry without opening its synthetic task.
+it('reopens an unconfirmed creation from the blank editor with its original message and attachment', async () => {
+  const saved = await saveDraftFixture();
+  await mobileDurableOutbox.update(saved, { state: 'failed', creation: { ...saved.creation!, originalWorkingDir: undefined } });
+  await mobileDurableOutbox.activate('');
+  await mobileDurableOutbox.activate(getMobileAuthOwner().accountKey);
+  const selected = findNewSessionEditDraft('pc', '/repo')!;
+  const draft = await mergeNewSessionEditFollowUps(selected.item.sessionId, 'pc');
+  expect(draft).toMatchObject({ suspended: true, creation: { editReady: true }, item: saved.item, uploads: saved.uploads });
+});
+
+// Unit: a lost create reply may still name an archived task. Resubmitting
+// its editor copy must leave the original durable input suspended.
+it.each(['active', 'archived'] as const)('resumes the restored draft only when the original host task is active: %s', async status => {
+  const first = await saveDraftFixture();
+  const saved = await mobileDurableOutbox.update(first, { state: 'failed', suspended: true,
+    creation: { ...first.creation!, editReady: true } });
+  const { bindings } = harness(saved);
+  vi.mocked(bindings.maker.getSession).mockResolvedValueOnce({ id: saved.item.sessionId, status } as never);
+  await expect(reserveNewSessionCreation({ ...bindings, onHoldDurableCreation: vi.fn(),
+    onHoldPrecreatedRegistration: vi.fn() })).rejects.toThrow(status === 'archived'
+    ? 'session.screen.firstMessageNotSent' : 'session.outbox.taskAlreadyCreated');
+  const [stored] = getCurrentMobileOutboxRecords();
+  if (status === 'archived') expect(stored).toEqual(saved);
+  else expect(stored).toMatchObject({ state: 'queued', suspended: false,
+    creation: { editReady: undefined }, item: saved.item });
+});
+
+// Unit: archiving before the runner starts must retire automatic delivery,
+// while keeping the input attached to the real task for manual recovery.
+it('stops a queued first message after archive without discarding it', async () => {
+  const saved = await saveDraftFixture();
+  await mobileDurableOutbox.update(saved, { creation: { ...saved.creation!, hostCreated: true } });
+  const followUp = await saveFollowUpFixture(saved);
+  const archive = vi.fn(async () => ({ id: saved.item.sessionId, status: 'archived' }));
+  await withNewSessionCreationRemoval(saved.item.sessionId, 'pc', 'archived', archive);
+  expect(archive).toHaveBeenCalledOnce();
+  expect(getCurrentMobileOutboxRecords()[0]).toMatchObject({
+    state: 'failed', item: saved.item, uploads: saved.uploads, creation: { hostCreated: true },
+  });
+  expect(getCurrentMobileOutboxRecords()[0].cleanupOutcome).toBeUndefined();
+  expect(getCurrentMobileOutboxRecords()[1]).toMatchObject({ item: followUp.item, state: 'queued' });
+});
+
+// Unit: the hidden preview can have text that was never added to the outbox.
+// Use the real persisted draft and receipt and reopen twice.
+it('moves saved composer text into the recovered draft once before its old task is retired', async () => {
+  const first = await saveDraftFixture();
+  await mobileDurableOutbox.update(first, cancelledCreationDraft(first));
+  const key = composerKeys.storageKeyForSession(first.item.sessionId);
+  disk.data.set(key, 'text typed after submitting');
+  await recoverSavedCreationComposer(first.item.sessionId, 'pc');
+  await recoverSavedCreationComposer(first.item.sessionId, 'pc');
+  const recovered = findNewSessionEditDraft('pc');
+  expect(recovered?.creation?.draft.firstMessage).toBe('keep my input\n\ntext typed after submitting');
+  expect(recovered?.item.text).toBe(recovered?.creation?.draft.firstMessage);
+  expect(disk.data.get(key)).toBe('');
+});
+
 // Unit regression for manual edits after recovery (2026-10-17): the old form
 // changed only React state, so reopening restored deleted text and attachments.
 // Real store + production edit entry cover persistence and ordered writes here;
@@ -820,6 +885,19 @@ it.each(['deleted', 'archived'])('retires saved recovery on %s, including editor
   expect(remoteSessionStore.getSessions()).toEqual([]);
 });
 
+// Unit regression: a restart before the create reply leaves a queued first
+// input. The failed-state cases below missed its resurrection after archive.
+it('retires a cold queued creation after its host confirms archive', async () => {
+  const original = await saveDraftFixture();
+  await mobileDurableOutbox.update(original, { creation: { ...original.creation!, originalWorkingDir: undefined } });
+  const remote = vi.fn(async () => ({ id: original.item.sessionId, status: 'archived' }));
+  await withNewSessionCreationRemoval(original.item.sessionId, original.deviceId, 'archived', remote);
+  await mobileDurableOutbox.activate('');
+  await mobileDurableOutbox.activate(getMobileAuthOwner().accountKey);
+  expect(remote).toHaveBeenCalledOnce();
+  expect(getCurrentMobileOutboxRecords()).toEqual([]);
+});
+
 it('keeps a saved draft if durable deletion fails', async () => {
   const original = await saveDraftFixture();
   const saved = await mobileDurableOutbox.update(original, cancelledCreationDraft(original));
@@ -909,7 +987,7 @@ it.each(['copy-fails', 'missing-source', 'deleted', 'account-change'] as const)(
     }
   });
 
-it.each(['success', 'not-found', 'network-error', 'superseded', 'account-change'] as const)(
+it.each(['success', 'not-found', 'hidden', 'network-error', 'superseded', 'account-change'] as const)(
   'retires outbox recovery only after authoritative removal: %s', async outcome => {
     await saveDraftFixture();
     const saved = await mobileDurableOutbox.update(getCurrentMobileOutboxRecords()[0], { state: 'failed' });
@@ -917,12 +995,13 @@ it.each(['success', 'not-found', 'network-error', 'superseded', 'account-change'
     const remove = vi.fn(async () => {
       if (outcome === 'superseded') current = false;
       if (outcome === 'account-change') setMobileAuthOwner('bob', 'global');
-      if (outcome === 'not-found') throw new Error('[NOT_FOUND] missing');
+      if (outcome === 'not-found') throw new Error('[NOT_FOUND] Session 不存在');
+      if (outcome === 'hidden') throw new Error('[NOT_FOUND] hidden');
       if (outcome === 'network-error') throw new Error('offline');
       return { id: saved.item.sessionId };
     });
     const result = withNewSessionCreationRemoval(saved.item.sessionId, 'pc', 'deleted', remove, () => current);
-    if (outcome === 'not-found') await expect(result).rejects.toThrow('NOT_FOUND');
+    if (outcome === 'hidden' || outcome === 'not-found') await expect(result).rejects.toThrow('NOT_FOUND');
     else if (outcome === 'network-error') await expect(result).rejects.toThrow('offline');
     else if (outcome === 'account-change') await expect(result).rejects.toThrow('STALE_AUTH_OWNER');
     else await result;
@@ -1143,3 +1222,415 @@ it.each(['copy-fails', 'save-fails', 'source-edited', 'deleted', 'account-change
     }
   },
 );
+
+// P1-3 (unit). Two local images, interrupted second PUT. Exercise the real draft
+// reservation, slot replacement and editor writes before any host worktree exists.
+it('restores both images for editing and retries only the missing slot', async () => {
+  const { completeCreationAttachments, creationEditorAttachments } = await import('../session/newSessionAttachmentUploads');
+  const { bindings } = harness();
+  const input = {
+    ...bindings, sendAttachments: [], attachmentEntry: { sessionId: 'local-task', clientId: 'first', startedAt: 100 },
+    pendingSources: ['one', 'two'].map(name => ({ localId: name, source: {
+      kind: 'image' as const, uri: `file:///${name}.png`, name: `${name}.png`, size: 3,
+    } })),
+    onHoldDurableCreation: (release: () => void) => { releases.push(release); },
+    onHoldPrecreatedRegistration: vi.fn(),
+  };
+  const releases: Array<() => void> = [];
+  try {
+    const reserved = await reserveNewSessionCreation(input, { ...newSessionCreationPreparationServices, ...bindings });
+    expect(reserved).toMatchObject({ sessionId: 'local-task', firstMessageClientId: 'first' });
+    const first = () => getCurrentMobileOutboxRecords()[0]!;
+    const uploaded: string[] = [];
+    let fail = true;
+    const deps = {
+      current: (r: DurableOutboxRecord) => first() === r,
+      discard: vi.fn(),
+      update: mobileDurableOutbox.update,
+      upload: async (_r: DurableOutboxRecord, source: DurableOutboxRecord['uploads'][number]) => {
+        uploaded.push(source.name);
+        if (source.slot === 1 && fail) throw new Error('connection lost');
+        return newSessionAttachment({ id: source.name, name: source.name, path: `oss://${source.name}` });
+      },
+    };
+    expect(first().item.attachmentSlots).toEqual([null, null]);
+    await expect(completeCreationAttachments(first(), deps)).rejects.toThrow();
+    expect(first().failedUploadSlot).toBe(1);
+    expect(creationEditorAttachments(first()).map(a => a.name)).toEqual(['one.png', 'two.png']);
+    await persistNewSessionDraftEdit(first(), { firstMessage: 'edited' });
+    expect(creationEditorAttachments(first())[1]!.path).toContain('file:///outbox/');
+    fail = false;
+    expect((await completeCreationAttachments(first(), deps)).map(a => a.name)).toEqual(['one.png', 'two.png']);
+    expect(uploaded).toEqual(['one.png', 'two.png', 'two.png']);
+    expect(bindings.maker.worktree.create).not.toHaveBeenCalled();
+  } finally {
+    for (const release of releases) release();
+  }
+});
+
+// P1-3 / unit. A completed PUT can still lose its slot write. Reclaim both the superseded
+// reference and the uncommitted result, leaving the retained bytes available to retry.
+it('discards remote images whose replacement slot cannot be saved', async () => {
+  const { completeCreationAttachments } = await import('../session/newSessionAttachmentUploads');
+  const saved = await saveDraftFixture();
+  const original = saved.item.attachmentSlots[0]!;
+  const first = await mobileDurableOutbox.update(saved, { refreshUploads: true });
+  const replacement = newSessionAttachment({ id: 'replacement', path: 'cindy-oss-attach://replacement' });
+  const discard = vi.fn();
+  const deps = { current: (r: DurableOutboxRecord) => getCurrentMobileOutboxRecords().includes(r),
+    update: mobileDurableOutbox.update, discard, upload: async () => {
+      disk.fail = true;
+      return replacement;
+    } };
+  await expect(completeCreationAttachments(first, deps)).rejects.toThrow('disk unavailable');
+  expect(discard.mock.calls.map(([, attachments]) => attachments)).toEqual([[original], [replacement]]);
+  const retained = getCurrentMobileOutboxRecords()[0]!;
+  expect(retained.item.attachmentSlots).toEqual([null]);
+  expect(files.retained.has(durableOutboxUploadUri(retained, retained.uploads[0]!))).toBe(true);
+});
+
+// 测试价值
+// - 生产入口与可观察结果：经 reserveNewSessionCreation + completeCreationAttachments 验证多附件
+//   建会话上传受限于最大 3 并发、并发落盘推进 record 引用后同批其它 slot 的 isCurrent 仍为 true、
+//   并发部分失败时不抹掉 failedUploadSlot 且重试仅补传未落盘 slot、取消/切主时丢弃迟到上传产物。
+// - Bug／规则依据：原实现串行上传在多图发新任务时倍增等待；并发化若直接复用旧 record 引用做
+//   isCurrent 或不串行写盘会误中断同批上传或丢槽位。
+// - 现有覆盖缺口：原有单测仅测 2 附件串行失败，未验证并发上限、record 推进期间 isCurrent 与部分失败保留。
+// - 最小失败输入：5 附件同时进入 completeCreationAttachments；3 附件里 slot 1 先于 slot 0 失败；2 附件上传途中被删。
+// - tier：unit（确定性门控 Promise，毫秒级）。
+it('uploads creation attachments with bounded concurrency of 3 while keeping sibling isCurrent valid', async () => {
+  const { completeCreationAttachments } = await import('../session/newSessionAttachmentUploads');
+  const { bindings } = harness();
+  const releases: Array<() => void> = [];
+  try {
+    await reserveNewSessionCreation({
+      ...bindings,
+      sendAttachments: [],
+      attachmentEntry: { sessionId: 'parallel-five', clientId: 'first', startedAt: 100 },
+      pendingSources: ['a', 'b', 'c', 'd', 'e'].map(name => ({
+        localId: name,
+        source: { kind: 'image' as const, uri: `file:///${name}.png`, name: `${name}.png`, size: 3 },
+      })),
+      onHoldDurableCreation: (release) => { releases.push(release); },
+      onHoldPrecreatedRegistration: vi.fn(),
+    }, { ...newSessionCreationPreparationServices, ...bindings });
+    const first = () => getCurrentMobileOutboxRecords()[0]!;
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const gates = new Map<number, () => void>();
+    const siblingCurrentChecks: boolean[] = [];
+    const startedSlots: number[] = [];
+    const deps = {
+      current: (r: DurableOutboxRecord) => first() === r,
+      discard: vi.fn(),
+      update: mobileDurableOutbox.update,
+      upload: async (_r: DurableOutboxRecord, source: DurableOutboxRecord['uploads'][number], isCurrent: () => boolean) => {
+        startedSlots.push(source.slot);
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise<void>((resolve) => { gates.set(source.slot, resolve); });
+        siblingCurrentChecks.push(isCurrent());
+        inFlight -= 1;
+        return newSessionAttachment({ id: source.name, name: source.name, path: `oss://${source.name}` });
+      },
+    };
+    const pending = completeCreationAttachments(first(), deps);
+    await Promise.resolve();
+    expect(startedSlots).toEqual([0, 1, 2]);
+    expect(maxInFlight).toBe(3);
+
+    // Finish slot 1 first (out of order) so outbox record advances while slots 0 and 2 are still in flight.
+    gates.get(1)!();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(startedSlots).toEqual([0, 1, 2, 3]);
+    expect(maxInFlight).toBe(3);
+
+    gates.get(0)!();
+    gates.get(2)!();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(startedSlots).toEqual([0, 1, 2, 3, 4]);
+    expect(maxInFlight).toBe(3);
+
+    gates.get(3)!();
+    gates.get(4)!();
+    const result = await pending;
+    expect(result.map((a) => a.name)).toEqual(['a.png', 'b.png', 'c.png', 'd.png', 'e.png']);
+    expect(siblingCurrentChecks).toEqual([true, true, true, true, true]);
+    expect(deps.discard).not.toHaveBeenCalled();
+  } finally {
+    for (const release of releases) release();
+  }
+});
+
+it('preserves failedUploadSlot when a concurrent sibling commits and retries only missing slots', async () => {
+  const { completeCreationAttachments } = await import('../session/newSessionAttachmentUploads');
+  const { bindings } = harness();
+  const releases: Array<() => void> = [];
+  try {
+    await reserveNewSessionCreation({
+      ...bindings,
+      sendAttachments: [],
+      attachmentEntry: { sessionId: 'parallel-partial', clientId: 'first', startedAt: 100 },
+      pendingSources: ['one', 'two', 'three'].map(name => ({
+        localId: name,
+        source: { kind: 'image' as const, uri: `file:///${name}.png`, name: `${name}.png`, size: 3 },
+      })),
+      onHoldDurableCreation: (release) => { releases.push(release); },
+      onHoldPrecreatedRegistration: vi.fn(),
+    }, { ...newSessionCreationPreparationServices, ...bindings });
+    const first = () => getCurrentMobileOutboxRecords()[0]!;
+    let releaseSlot0!: () => void;
+    let releaseSlot2!: () => void;
+    let failSlot1 = true;
+    const uploaded: string[] = [];
+    const deps = {
+      current: (r: DurableOutboxRecord) => first() === r,
+      discard: vi.fn(),
+      update: mobileDurableOutbox.update,
+      upload: async (_r: DurableOutboxRecord, source: DurableOutboxRecord['uploads'][number]) => {
+        uploaded.push(source.name);
+        if (source.slot === 0) {
+          await new Promise<void>((resolve) => { releaseSlot0 = resolve; });
+        } else if (source.slot === 1 && failSlot1) {
+          throw new Error('slot 1 dropped');
+        } else if (source.slot === 2) {
+          await new Promise<void>((resolve) => { releaseSlot2 = resolve; });
+        }
+        return newSessionAttachment({ id: source.name, name: source.name, path: `oss://${source.name}` });
+      },
+    };
+    const firstAttempt = completeCreationAttachments(first(), deps);
+    // Let slot 1 fail and persist failedUploadSlot = 1 before slots 0 and 2 finish.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(first().failedUploadSlot).toBe(1);
+    releaseSlot0();
+    releaseSlot2();
+    await expect(firstAttempt).rejects.toThrow();
+    expect(first().failedUploadSlot).toBe(1);
+    expect(first().item.attachmentSlots.map((slot) => slot?.name ?? null)).toEqual(['one.png', null, 'three.png']);
+
+    failSlot1 = false;
+    const recovered = await completeCreationAttachments(first(), deps);
+    expect(recovered.map((a) => a.name)).toEqual(['one.png', 'two.png', 'three.png']);
+    expect(first().failedUploadSlot).toBeUndefined();
+    expect(uploaded).toEqual(['one.png', 'two.png', 'three.png', 'two.png']);
+  } finally {
+    for (const release of releases) release();
+  }
+});
+
+it('discards late parallel uploads when the record becomes stale mid-flight', async () => {
+  const { completeCreationAttachments } = await import('../session/newSessionAttachmentUploads');
+  const { bindings } = harness();
+  const releases: Array<() => void> = [];
+  try {
+    await reserveNewSessionCreation({
+      ...bindings,
+      sendAttachments: [],
+      attachmentEntry: { sessionId: 'parallel-stale', clientId: 'first', startedAt: 100 },
+      pendingSources: ['alpha', 'beta'].map(name => ({
+        localId: name,
+        source: { kind: 'image' as const, uri: `file:///${name}.png`, name: `${name}.png`, size: 3 },
+      })),
+      onHoldDurableCreation: (release) => { releases.push(release); },
+      onHoldPrecreatedRegistration: vi.fn(),
+    }, { ...newSessionCreationPreparationServices, ...bindings });
+    const first = () => getCurrentMobileOutboxRecords()[0]!;
+    let currentAllowed = true;
+    const resolvers: Array<() => void> = [];
+    const discard = vi.fn();
+    const lateAttachments = ['alpha.png', 'beta.png'].map((name) =>
+      newSessionAttachment({ id: name, name, path: `oss://${name}` }));
+    const deps = {
+      current: (r: DurableOutboxRecord) => currentAllowed && first() === r,
+      discard,
+      update: mobileDurableOutbox.update,
+      upload: async (_r: DurableOutboxRecord, source: DurableOutboxRecord['uploads'][number]) => {
+        await new Promise<void>((resolve) => { resolvers.push(resolve); });
+        return lateAttachments[source.slot]!;
+      },
+    };
+    const pending = completeCreationAttachments(first(), deps);
+    await Promise.resolve();
+    currentAllowed = false;
+    for (const resolve of resolvers) resolve();
+    await expect(pending).rejects.toThrow('OUTBOX_OWNER_CHANGED');
+    expect(discard.mock.calls.flatMap(([, items]) => items.map((a: { name: string }) => a.name)).sort())
+      .toEqual(['alpha.png', 'beta.png']);
+  } finally {
+    for (const release of releases) release();
+  }
+});
+
+it('keeps sibling isCurrent true across the durableOutbox record-swap microtask window and preserves OUTBOX_OWNER_CHANGED', async () => {
+  const { completeCreationAttachments } = await import('../session/newSessionAttachmentUploads');
+  const { bindings } = harness();
+  const releases: Array<() => void> = [];
+  try {
+    await reserveNewSessionCreation({
+      ...bindings,
+      sendAttachments: [],
+      attachmentEntry: { sessionId: 'parallel-microtask', clientId: 'first', startedAt: 100 },
+      pendingSources: ['first', 'second'].map(name => ({
+        localId: name,
+        source: { kind: 'image' as const, uri: `file:///${name}.png`, name: `${name}.png`, size: 3 },
+      })),
+      onHoldDurableCreation: (release) => { releases.push(release); },
+      onHoldPrecreatedRegistration: vi.fn(),
+    }, { ...newSessionCreationPreparationServices, ...bindings });
+    const first = () => getCurrentMobileOutboxRecords()[0]!;
+    let releaseSlot0!: () => void;
+    let releaseSlot1!: () => void;
+    let checkSlot1Current!: () => boolean;
+    const midSwapChecks: boolean[] = [];
+    // Observe the exact moment durableOutbox replaces R0 -> R1 and emits, before
+    // the outer async update wrapper resolves back into completeCreationAttachments.
+    const unsub = mobileDurableOutbox.subscribe(() => {
+      if (checkSlot1Current) midSwapChecks.push(checkSlot1Current());
+    });
+    try {
+      const deps = {
+        current: (r: DurableOutboxRecord) => getCurrentMobileOutboxRecords().includes(r),
+        isUploadCurrent: () => Boolean(
+          getCurrentMobileOutboxRecords().find(
+            (r) => r.item.sessionId === 'parallel-microtask' && r.item.clientId === 'first' && r.creation && !r.cancelRequested && !r.creation.cancelled,
+          ),
+        ),
+        discard: vi.fn(),
+        update: async (r: DurableOutboxRecord, patch: Partial<DurableOutboxRecord>) => {
+          const updated = await mobileDurableOutbox.update(r, patch);
+          return updated;
+        },
+        upload: async (_r: DurableOutboxRecord, source: DurableOutboxRecord['uploads'][number], isCurrent: () => boolean) => {
+          if (source.slot === 0) {
+            await new Promise<void>((resolve) => { releaseSlot0 = resolve; });
+          } else {
+            checkSlot1Current = isCurrent;
+            await new Promise<void>((resolve) => { releaseSlot1 = resolve; });
+          }
+          expect(isCurrent()).toBe(true);
+          return newSessionAttachment({ id: source.name, name: source.name, path: `oss://${source.name}` });
+        },
+      };
+      const pending = completeCreationAttachments(first(), deps);
+      await Promise.resolve();
+      releaseSlot0();
+      await vi.waitFor(() => expect(midSwapChecks.length).toBeGreaterThan(0));
+      expect(midSwapChecks).toEqual([true]);
+      releaseSlot1();
+      const result = await pending;
+      expect(result.map((a) => a.name)).toEqual(['first.png', 'second.png']);
+      expect(deps.discard).not.toHaveBeenCalled();
+    } finally {
+      unsub();
+    }
+  } finally {
+    for (const release of releases) release();
+  }
+});
+
+it('propagates upload owner-change errors as OUTBOX_OWNER_CHANGED without persisting failedUploadSlot', async () => {
+  const { completeCreationAttachments } = await import('../session/newSessionAttachmentUploads');
+  const { bindings } = harness();
+  const releases: Array<() => void> = [];
+  try {
+    await reserveNewSessionCreation({
+      ...bindings,
+      sendAttachments: [],
+      attachmentEntry: { sessionId: 'parallel-owner-error', clientId: 'second', startedAt: 200 },
+      pendingSources: [{
+        localId: 'only',
+        source: { kind: 'image' as const, uri: 'file:///only.png', name: 'only.png', size: 3 },
+      }],
+      onHoldDurableCreation: (release) => { releases.push(release); },
+      onHoldPrecreatedRegistration: vi.fn(),
+    }, { ...newSessionCreationPreparationServices, ...bindings });
+    const record = () => getCurrentMobileOutboxRecords()[0]!;
+    await expect(completeCreationAttachments(record(), {
+      current: (r) => getCurrentMobileOutboxRecords().includes(r),
+      discard: vi.fn(),
+      update: mobileDurableOutbox.update,
+      upload: async () => { throw new Error('AGENT_NET_OWNER_CHANGED'); },
+    })).rejects.toThrow('OUTBOX_OWNER_CHANGED');
+    expect(record().failedUploadSlot).toBeUndefined();
+  } finally {
+    for (const release of releases) release();
+  }
+});
+
+// P1-3 / unit. Every first-message upload occupies a slot before there is a remote reference.
+// Returning from chat with one extra image must keep the original selection within the editor limit.
+it('counts pending first-message images when carrying a follow-up back to the editor', async () => {
+  const { bindings } = harness();
+  const releases: Array<() => void> = [];
+  try {
+    await reserveNewSessionCreation({ ...bindings, sendAttachments: [],
+      attachmentEntry: { sessionId: 'full-draft', clientId: 'first', startedAt: 100 },
+      pendingSources: Array.from({ length: MOBILE_MAX_ATTACHMENTS }, (_, i) => ({ localId: String(i),
+        source: { kind: 'image', uri: `file:///${i}.png`, name: `${i}.png`, size: 3 } })),
+      onHoldDurableCreation: release => releases.push(release), onHoldPrecreatedRegistration: vi.fn(),
+    }, { ...newSessionCreationPreparationServices, ...bindings });
+    const first = getCurrentMobileOutboxRecords()[0]!;
+    await saveFollowUpFixture(first, true);
+    const merged = await mergeNewSessionEditFollowUps(first.item.sessionId, 'pc');
+    expect(merged?.uploads).toEqual(first.uploads);
+    expect(merged?.item.attachmentSlots).toHaveLength(MOBILE_MAX_ATTACHMENTS);
+    expect(merged?.creation?.draft.firstMessage).toContain('second message');
+    expect(merged?.creation?.notice).toBeTruthy();
+  } finally { for (const release of releases) release(); }
+});
+
+// P1-3 / unit. The creation pipeline's account/route guards alone cannot prove that a picker
+// source blocked in native preparation is released, or that a late URI is reclaimed.
+it.each(['account', 'leave'] as const)('releases a retained picker source on %s before the native reply', async outcome => {
+  const { handoffNewSessionAttachments } = await import('../session/newSessionAttachmentUploads');
+  const { createMobileLocalAttachmentUploadController } = await import('../session/mobileLocalAttachmentUpload');
+  const { cancelPendingAttachmentCreation } = await import('../session/newSessionCreation');
+  let finish!: (result: { uri: string }) => void;
+  let acquired!: () => void;
+  const fenced = new Promise<void>(resolve => { acquired = resolve; });
+  const cleanup = vi.fn(async (_uris: readonly string[]) => {});
+  const upload = vi.fn();
+  const picker = createMobileLocalAttachmentUploadController({
+    upload, discard: vi.fn(), onUploaded: vi.fn(), onFailed: vi.fn(), onPendingChange: vi.fn(),
+    preprocess: vi.fn(), statSize: vi.fn(), assertSize: vi.fn(),
+  });
+  const path = 'file:///picker/photo.png';
+  picker.enqueue([{ name: 'photo.png', kind: 'image', uri: path, size: 12, skipPreprocess: true,
+    cleanupLocalUris: cleanup, resolve: () => new Promise(resolve => { finish = resolve; }) }], { token: 'token' });
+  const { bindings } = harness();
+  const sessionId = 'handoff-cancel-' + outcome;
+  const preview = buildOutboxItem({ sessionId, clientId: 'first', text: 'picture', permissionModeAtSend: 'ask',
+    readyAttachments: [], claimedUploads: picker.claimableTasks() });
+  const create = vi.fn();
+  const save = vi.fn();
+  startNewSessionCreation({
+    sessionId, firstMessageClientId: 'first', deviceId: 'pc', deviceName: 'PC', draft: bindings.effectiveDraft,
+    attachments: [], planModeArm: false, legacyPlanRestore: null, authGateHint: '', onUnauthenticated: vi.fn(),
+    confirmUnauthenticated: async () => ({ unauthenticated: false, fresh: null }),
+    transport: { maker: { createSession: create } as unknown as MobileMakerTransport, openLink: vi.fn(), subscribe: async () => {} },
+    attachmentEntry: { preview, createRequest: { written: false, cancelled: false }, releaseEditor: () => picker.dispose(),
+      prepare: async (_active, signal) => handoffNewSessionAttachments(async () => {
+        const lease = picker.beginHandoff();
+        acquired();
+        return lease;
+      }, signal, save) },
+  });
+  try {
+    await fenced;
+    await Promise.resolve();
+    expect(picker.isRetainingUri(path)).toBe(true);
+    expect(getNewSessionCreationTask(sessionId)?.attachmentPreview?.slotMeta[0]?.previewUri).toBe(path);
+    if (outcome === 'account') setMobileAuthOwner('bob', 'global');
+    else cancelPendingAttachmentCreation(sessionId, 'pc');
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(picker.isRetainingUri(path)).toBe(false);
+    expect(cleanup).toHaveBeenCalledWith([path]);
+    finish({ uri: 'file:///picker/late.png' });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(cleanup).toHaveBeenCalledWith(['file:///picker/late.png']);
+    expect(save).not.toHaveBeenCalled();
+    expect(upload).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+  } finally { picker.dispose(); }
+});

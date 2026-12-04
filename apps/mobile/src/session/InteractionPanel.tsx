@@ -4,6 +4,8 @@ import { clearIssueConfirmDraft } from './interactionDraftStore';
 import {
   askAnswerError,
   askQuestionOptions,
+  matchSpokenAskOptionIndices,
+  parseRecommendedOptionLabel,
   type AskQuestionContextTarget,
 } from '@cindy/maker-shared/interaction';
 import { deviceDisplayName } from '@/device-link/deviceName';
@@ -13,6 +15,8 @@ import { bytesToHex } from '@noble/hashes/utils';
 import { InputHandoffCard } from '@/inputHandoff/InputHandoffCard';
 import { parseInputHandoffSnapshotLike } from '@/inputHandoff/inputHandoffNative';
 import { mobilePluginSetupActions } from '@/plugins/pluginSetupActions';
+import { isPluginMarketSourceIdentity } from '@/plugins/pluginManagementTypes';
+import { declaredTaskCardConsent, pluginConsentAllowance } from '@/plugins/pluginConsentAllowance';
 import { usePaneViewport } from '@/platform/AdaptiveWindowContext';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -35,6 +39,7 @@ import {
 } from 'lucide-react-native';
 import {
   ActivityIndicator,
+  Keyboard,
   Linking,
   Image,
   Pressable,
@@ -55,6 +60,7 @@ import { formatRemoteError } from '@/device-link/remoteStatus';
 import { useMobileMakerTransport } from '@/device-link/useMobileMakerTransport';
 import { asyncQuestionNeedsSupplement, formatAsyncQuestionReplyDisplay, formatAsyncQuestionSupplement, withdrawnQuestionDraftText } from '@cindy/maker-shared/interaction';
 import { useAskCardVoice } from '@/session/useAskCardVoice';
+import { AskOptionTitle } from './AskOptionRecommendation';
 import { mobileVoiceCallStore, useMobileVoiceCallState } from '@/voice-call/mobileVoiceCallStore';
 import { PendingAnswerTrailingInsetContext } from '@/session/usePendingQuestionScroll';
 import { buildQueuedTextMessage } from '@/session/inputProjection';
@@ -889,7 +895,7 @@ function InteractionItem({
     return (
       <UnsupportedCard
         message={t('interaction.panel.desktopConfirmUnsupported')}
-        request={item.request}
+        request={kind === 'ghost_grant_confirm' ? { kind, requestId } : item.request}
         touchLayout={touchLayout}
       />
     );
@@ -979,10 +985,12 @@ function PermissionCard({
   const isMcpUrl = item.request.toolName === 'mcp_url';
   const url = (item.request.input as { url?: string })?.url;
   const { t, i18n: i18nInstance } = useTranslation();
-  const presentation = useMemo(
-    () => buildPermissionReviewPresentation(item.request, mobilePresentationLocalizer),
-    [i18nInstance.language, item.request],
-  );
+  // Host-owned plugin install card: never hand the raw input to the generic previews (they serialize it whole). The
+  // source is shown only as the checked repository line below; its sourceId or a malformed value never appears.
+  const { displayRequest, presentation } = useMemo(() => {
+    const displayRequest = safePluginInstallRequest(item.request);
+    return { displayRequest, presentation: buildPermissionReviewPresentation(displayRequest, mobilePresentationLocalizer) };
+  }, [i18nInstance.language, item.request]);
   const companion = useContext(CompanionInteractionContext);
   const companionIdentity = useContext(CompanionIdentityContext);
   const hung = useContext(CompanionHungContext);
@@ -990,7 +998,25 @@ function PermissionCard({
   const requestId = readRequestId(item);
   const [armedDecision, setArmedDecision] = useState<'allow-once' | 'always-allow' | null>(null);
   const isPluginInstall = item.request.toolName === 'cindy.plugin.install';
-  const isFirstInstall = isPluginInstall && (item.request.input as { operation?: unknown } | null)?.operation === 'install';
+  const installInput = isPluginInstall
+    ? item.request.input as { operation?: unknown; origin?: unknown; source?: unknown; originSourceChanged?: unknown } | null : null;
+  const isFirstInstall = installInput?.operation === 'install';
+  // Host-owned plugin install card (Agent-initiated). Newer Hosts name the origin and, for custom markets, the
+  // source they pack from; a malformed source counts as missing.
+  const installSource = isPluginInstall && installInput?.origin === 'custom-market' && isPluginMarketSourceIdentity(installInput.source)
+    ? installInput.source : undefined;
+  // The same decision as the plugins page's confirmation (pluginConsentAllowance, dispatcher O-4); nothing was chosen
+  // on the phone, so only the declaration rules apply: a custom-market card without a valid source is never allowed
+  // here, install or update (maintainer review 05:55, contract #12731); nor an older Host's first-install card without
+  // an origin (it may come from a custom market). Install on the computer instead.
+  const installSourceUnverified = isPluginInstall
+    && !pluginConsentAllowance(null, declaredTaskCardConsent(item.request.input, '')).allow;
+  const installRepository = installSource
+    ? installSource.kind === 'local' ? t('plugins.notice.consentSource.localFolder')
+      : installSource.ref
+        ? t('plugins.notice.consentSource.repositoryRef', { repository: installSource.repository, ref: installSource.ref })
+        : t('plugins.notice.consentSource.repository', { repository: installSource.repository })
+    : undefined;
   const [showInstallDetails, setShowInstallDetails] = useState(false);
   const installSummary = isPluginInstall && !showInstallDetails;
   const permissionState = buildMobilePermissionCardState({ armedDecision, presentation });
@@ -1039,6 +1065,8 @@ function PermissionCard({
   const allowButton = (
     <ResolveButton
       key="allow"
+      // An update's first press only opens its details; the decision itself stays unavailable.
+      disabled={installSourceUnverified && (isFirstInstall || !installSummary)}
       accessibilityLabel={t(isFirstInstall ? 'interaction.permission.install' : installSummary ? 'interaction.companion.details' : isMcpUrl ? 'interaction.permission.mcpComplete' : 'interaction.permission.allowOnceAccessibility')}
       armed={armedDecision === 'allow-once'}
       busy={busy}
@@ -1073,16 +1101,34 @@ function PermissionCard({
         {url}
       </Text> : null}
       {installSummary ? <Text style={styles.body}>{presentation.description?.split('\n', 1)[0]}</Text> : isMcpUrl ? (!companion && presentation.description ? <Text style={styles.body}>{presentation.description}</Text> : null) : <PermissionEvidence
-        input={item.request.input}
+        input={displayRequest.input}
         armed={!!armedDecision}
         presentation={presentation}
         riskWarningText={permissionState.riskWarningText}
         touchLayout={touchLayout}
       />}
+      {installRepository ? <Text style={styles.body} testID="interaction.permission.installRepository">{installRepository}</Text> : null}
+      {/* A source switch is confirmed like a first install (contract V2.4b): the card says 'install' and carries the flag.
+          Same sentences as the computer: a custom market (with a valid source) or a replacement with the market's version. */}
+      {isPluginInstall && installInput?.originSourceChanged === true
+        && (installInput.origin === 'market' || installInput.origin === 'custom-market') ? (
+        <Text style={styles.body} testID="interaction.permission.installOriginSourceChanged">
+          {t(installInput.origin === 'market' ? 'plugins.notice.consentSource.marketSourceChanged'
+            : installSource?.kind === 'git' ? 'plugins.notice.consentSource.originSourceChanged'
+              : 'plugins.notice.consentSource.sourceChangedIsolated')}
+        </Text>
+      ) : null}
+      {installSourceUnverified ? (
+        <Text style={styles.body} testID="interaction.permission.installSourceUnverified">
+          {t('interaction.permission.installSourceUnverified')}
+        </Text>
+      ) : null}
+      {/* Says what tapping does: show the details, or fold them again. */}
       {isFirstInstall && <InteractionTouchButton
-        accessibilityLabel={t('interaction.companion.details')} expanded={showInstallDetails}
-        disabled={busy} onPress={() => setShowInstallDetails(open => !open)} style={styles.companionDetailsButton}>
-        <Text style={styles.companionDetailsText}>{t('interaction.companion.details')}</Text>
+        accessibilityLabel={t(showInstallDetails ? 'interaction.panel.collapse' : 'interaction.companion.details')} expanded={showInstallDetails}
+        disabled={busy} onPress={() => setShowInstallDetails(open => !open)} style={styles.companionDetailsButton}
+        testID="interaction.permission.installDetailsButton">
+        <Text style={styles.companionDetailsText}>{t(showInstallDetails ? 'interaction.panel.collapse' : 'interaction.companion.details')}</Text>
       </InteractionTouchButton>}
     </>
   );
@@ -1629,14 +1675,16 @@ function AskUserQuestionForm({
       advance(spoken);
       return;
     }
-    const normalized = spoken.normalize('NFKC').toLocaleLowerCase().replace(/\s+/gu, '');
-    const choice = choices.find((option) => option.label.normalize('NFKC').toLocaleLowerCase().replace(/\s+/gu, '') === normalized);
+    const normalize = (label: string) => label.normalize('NFKC').toLocaleLowerCase().replace(/\s+/gu, '');
+    const normalized = normalize(spoken);
+    const matches = matchSpokenAskOptionIndices(normalized, choices.map((option) => option.label), normalize);
+    if (matches.length > 1) return;
     const ordinal = /^(?:选|選|选择|選擇)?(?:第)?([一二三四五六七八九十]|\d+)(?:个|個|项|項)?$/u.exec(normalized);
     const ordinalIndex = ordinal ? ({ 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 } as Record<string, number>)[ordinal[1]] ?? Number(ordinal[1]) : null;
-    const answer = choice?.label ?? (ordinalIndex !== null ? choices[ordinalIndex - 1]?.label : undefined);
+    const answer = choices[matches[0]]?.label ?? (ordinalIndex !== null ? choices[ordinalIndex - 1]?.label : undefined);
     if (answer) {
       onStartAnswer();
-      advance(answer);
+      advance(isMulti ? encodeMultiSelectAnswer(choices, new Set([...selectedLabels, answer]), customInput) : answer);
     }
   };
   useEffect(() => {
@@ -1677,10 +1725,14 @@ function AskUserQuestionForm({
       const text = answerTextRef.current;
       if (isMulti) {
         if (selectedLabels.size === 0 && !text.trim()) return;
+        Keyboard.dismiss();
         advance(encodeMultiSelectAnswer(options, selectedLabels, text));
       } else {
         const answer = customModeActive ? text.trim() : existingAnswer;
-        if (answer?.trim()) advance(answer);
+        if (answer?.trim()) {
+          Keyboard.dismiss();
+          advance(answer);
+        }
       }
     } finally {
       voiceSubmitRef.current = false;
@@ -1823,6 +1875,8 @@ function AskUserQuestionForm({
       {options.length > 0 ? (
         <View style={styles.optionList}>
           {options.map((option, index) => {
+            const { displayLabel, recommended } = parseRecommendedOptionLabel(option.label, option.recommended);
+            const spokenLabel = recommended ? t('interaction.panel.recommendedOption', { label: displayLabel }) : displayLabel;
             const selected = isMulti
               ? selectedLabels.has(option.label)
               : existingAnswer === option.label;
@@ -1830,7 +1884,7 @@ function AskUserQuestionForm({
             return (
               <View key={option.label}>
                 <InteractionTouchButton
-                  accessibilityLabel={t('interaction.panel.selectAnswer', { label: option.label })}
+                  accessibilityLabel={t('interaction.panel.selectAnswer', { label: spokenLabel })}
                   accessibilityHint={busy ? t('interaction.panel.submittingHint') : undefined}
                   disabled={busy || voiceLocked}
                   onPress={() => toggleLabel(option.label)}
@@ -1867,7 +1921,7 @@ function AskUserQuestionForm({
                     ) : null}
                   </View>
                   <View style={styles.optionCopy}>
-                    <Text style={styles.optionTitle}>{option.label}</Text>
+                    <AskOptionTitle displayLabel={displayLabel} recommended={recommended} style={styles.optionTitle} />
                     {option.description ? <Text style={styles.optionDescription}>{option.description}</Text> : null}
                   </View>
                 </InteractionTouchButton>
@@ -2117,6 +2171,7 @@ function PlanReviewCard({
   const denyWithFeedback = () => {
     const trimmed = feedback.trim();
     if (!trimmed || resolveBusy) return;
+    Keyboard.dismiss();
     onDecision(buildPlanReviewDecision(false, planText, trimmed));
   };
 
@@ -2575,6 +2630,15 @@ function UnsupportedCard({
       {summaryText ? <Text style={styles.body} numberOfLines={6}>{summaryText}</Text> : null}
     </View>
   );
+}
+
+/** Host-owned plugin install card: only the safe display fields reach the generic previews (never the raw source). */
+function safePluginInstallRequest<T extends Record<string, unknown>>(request: T): T {
+  if (request.toolName !== 'cindy.plugin.install') return request;
+  const raw = request.input && typeof request.input === 'object' ? request.input as Record<string, unknown> : {};
+  const safe: Record<string, string> = {};
+  for (const key of ['ghost_id', 'version', 'operation', 'origin'] as const) if (typeof raw[key] === 'string') safe[key] = raw[key] as string;
+  return { ...request, input: safe };
 }
 
 function ResolveButton({

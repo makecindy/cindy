@@ -17,6 +17,8 @@
       旧控制端／旧手机忽略未知字段，沿用原有模型显示与来源处理；不带 `includeSourceRoutes: true` 的旧请求仍不收到这些字段。
       `modelShown`（本机设置的显示开关）与 `stoppedModels`（本机展示的停用模型名单）只供本机使用，`modelGroupsConfigForRemote` 从 `sourceRoutes` 显式剥离它们；
       显示结果已体现在展开路由的 `hidden` / `shown` 上。
+    - 2026-12-03 增补可选优先级档位字段 `tier?: 'primary' | 'secondary' | 'fallback'`（`ModelGroupSource` 与 `ModelGroupCandidate`），及 `ModelGroupTraceWhy` 新增 `secondaryFallback` / `secondaryReserve` / `tierFallback` / `tierReserve`：
+      选路始终在宿主端执行，旧控制端／旧手机忽略未知 `tier` 字段；发往远端的 `resolve` 结果经 `LEGACY_WHY` 把新增原因映射为旧端认识的 `order` / `standby`，真实原因放在 `pickWhy`，新版 Desktop / Mobile 读 `pickWhy` 展示精准文案。
   - `model-groups:resolve`：请那台按自己的模式选。选择只带 `{ type: 'route', id }`(控制端去掉位置字段，被控端也会去掉)；
     `context` 支持 `hasImages`、`effort`、`fastMode`；`location.agentDeviceId`(进行中的任务在指定位置内选，省略时支持跨位置重选) 与可选 `sshHostId`(仅限目标 SSH 主机可运行的来源) 沿用本机接口语义。
     可选 `remoteInvocableOnly: true`：Agent 将在这台为另一台电脑运行，只用这台开了「允许被远程调用」的连接。
@@ -24,6 +26,7 @@
   - `model-groups:commit`、`model-groups:bind-session`：与本机接口相同。会话 id 是那台电脑上的任务 id。
     手机与 Desktop 的已有任务选择器在 resolve 传 `existingSession: true`。宿主返回 `supportsDeferredSessionSelection: true`
     时，控制端用 `bind-session` 发送会话 ID、路由与 `deferSelection`（可选的思考档、Fast 和位置过滤），不传预览来源。
+    当前任务与预览来源是同一个 ACP 插件引擎、同一个位置时例外：仍按即时换模型再绑定的原流程，不登记待生效选择。
     `{ deferred: true }` 表示宿主已保存选择，实际来源由发送时的路由、账号开关和准入决定。旧宿主与 Node Host 沿用原
     preview→换具体模型→绑定流程。遥控宿主本机任务走本机选路，只有跨电脑借用时才显式请求 `remoteInvocableOnly`；
     真实执行电脑继续检查当前授权。通道、转发格式和准入身份沿用原约定。
