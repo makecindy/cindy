@@ -53,6 +53,7 @@ export interface ExternalSettingsPollerDeps<TClient extends ExternalSettingsPoll
     reason: 'toggle-off' | 'revoked',
     minControlRevocationVersion: number,
     minDeviceRevocationVersionFor?: (deviceId: string) => number,
+    onlyDeviceIds?: ReadonlySet<string>,
   ) => string[];
   forgetControllerInvokeState: (deviceId: string) => void;
   handleControllerOffline: (deviceId: string) => void;
@@ -193,7 +194,7 @@ export function createExternalSettingsPoller<TClient extends ExternalSettingsPol
       ...Object.keys(current.controllerRevocationVersions),
       ...deps.getTrackedControllerIds(),
     ]);
-    let droppedStaleRestoredCount = 0;
+    const bumpedDeviceIds = new Set<string>();
     for (const deviceId of candidateDeviceIds) {
       if (current.revokedControllers.includes(deviceId)) continue;
       const currentVersion = effectiveControllerRevocationVersion(current, deviceId);
@@ -202,32 +203,29 @@ export function createExternalSettingsPoller<TClient extends ExternalSettingsPol
 
       // Sync the observed revocation version without double-bumping a fresh post-restore grant.
       deps.syncDeviceAccessGeneration(deviceId);
-      if (
-        !deps.isControllerLinkBeforeRevocation(
-          deviceId,
-          current.remoteControlRevocationVersion,
-          currentVersion,
-        )
-      ) {
-        // A fresh link was already admitted at or above this revocation version; keep it intact.
-        continue;
-      }
+      bumpedDeviceIds.add(deviceId);
+    }
 
-      droppedStaleRestoredCount += 1;
-      deps.invalidatePluginSync?.(deviceId);
-      try {
-        client.closeLink(deviceId, 'revoked', 'inbound');
-      } catch (err) {
-        deps.log?.warn(
-          `closeLink failed while applying external revoke/restore for ${ref(deviceId)}: ${String(err)}`,
-        );
+    let droppedStaleRestoredCount = 0;
+    if (bumpedDeviceIds.size > 0) {
+      // Reuse the exact same dropControllersBeforeRevocation cleanup policy as global polling:
+      // peers holding only fresh post-restore versioned invoke state + evicted version-map
+      // unversioned topics have only their unversioned state conservatively purged without
+      // tearing down valid in-flight/cached calls or bumping remoteInvokeLinkEpoch.
+      const droppedPerDevice = deps.dropControllersBeforeRevocation(
+        client,
+        'revoked',
+        current.remoteControlRevocationVersion,
+        (deviceId) => effectiveControllerRevocationVersion(current, deviceId),
+        bumpedDeviceIds,
+      );
+      for (const deviceId of droppedPerDevice) {
+        droppedStaleRestoredCount += 1;
+        deps.invalidatePluginSync?.(deviceId);
+        deps.onControllerGone?.(deviceId);
+        deps.noteControllerAccessAllowed(deviceId);
+        deps.log?.info(`access revoked and restored externally for controller ${ref(deviceId)}`);
       }
-      deps.forgetControllerInvokeState(deviceId);
-      deps.handleControllerOffline(deviceId);
-      deps.onControllerGone?.(deviceId);
-      deps.purgeRevokedController(deviceId);
-      deps.noteControllerAccessAllowed(deviceId);
-      deps.log?.info(`access revoked and restored externally for controller ${ref(deviceId)}`);
     }
 
     const restored = prev.revokedControllers.filter(

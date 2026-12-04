@@ -3887,14 +3887,35 @@ function retireStaleControllerAuthorization(
   }
 }
 
+/**
+ * Conservative cleanup when `controllerRetainedStateVersion` was evicted at a non-zero
+ * revocation version while NO active link and NO self-versioned invoke entry is stale:
+ * clears ONLY unversioned retained subscription/push/history-delta state while preserving
+ * valid self-versioned invoke entries, `remoteInvokeLinkEpoch`, and running command
+ * attribution in `remoteExecutionTracker`.
+ */
 function purgeUnversionedRetainedState(
   src: string,
-  options: { client?: PeerLinks | null; preservePendingOpen?: boolean } = {},
+  options: { client?: PeerLinks | null } = {},
 ): void {
   if (!hasAnyVersionedInvokeState(src)) {
     retireClientInboundPendingFrames(options.client ?? activeClient, src);
   }
-  purgeRevokedController(src, options.preservePendingOpen ?? false);
+  controllerRetainedStateVersion.delete(src);
+  topicSubscriptionControllers.delete(src);
+  offlinePushQueue.clear(src);
+  clearHistoryViewDeltas(src);
+  clearSessionActivityStage(src);
+  clearSessionPatchStage(src);
+  clearLatestStatePushStage(src);
+  clearScheduleEventPushStage(src);
+  clearSessionSyncStage(src);
+  clearMakerEventBatchStage(src);
+  const wasKnown = subscriptions.getKnownControllerIds().includes(src);
+  subscriptions.forgetKnownController(src);
+  if (wasKnown) {
+    syncForwarding();
+  }
 }
 
 /**
@@ -3906,9 +3927,11 @@ function dropControllersBeforeRevocation(
   reason: 'toggle-off' | 'revoked',
   minControlRevocationVersion: number,
   minDeviceRevocationVersionFor?: (deviceId: string) => number,
+  onlyDeviceIds?: ReadonlySet<string>,
 ): string[] {
   const dropped: string[] = [];
   for (const dst of getTrackedControllerIds()) {
+    if (onlyDeviceIds && !onlyDeviceIds.has(dst)) continue;
     const minDeviceVersion = minDeviceRevocationVersionFor?.(dst) ?? 0;
     if (!isControllerLinkBeforeRevocation(dst, minControlRevocationVersion, minDeviceVersion)) {
       continue;
@@ -4339,7 +4362,7 @@ function handleLinkOpen(
     // Only unversioned retained state (remembered subscriptions / offline pushes) lost its
     // version-map entry while self-versioned invoke state remains fresh: purge unversioned
     // state conservatively without dropping valid in-flight/cached invokes or bumping epoch.
-    purgeUnversionedRetainedState(src, { client, preservePendingOpen: true });
+    purgeUnversionedRetainedState(src, { client });
   }
   const name = resolveControllerName(src, payload?.controllerName) ?? src.slice(0, 8);
   // 老控制端无 subscribe 能力:link-open 视作订阅 legacy '*'(全量转发 + 横幅),向后兼容。

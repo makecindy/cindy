@@ -5191,6 +5191,303 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
       await fs.rm(sharedDir, { recursive: true, force: true });
     }
   });
+
+  /**
+   * Delayed per-device revocation poll + active command execution attribution regression (tier: unit).
+   * - 生产入口与可观察结果：经真实 createExternalSettingsPoller + wireInboundDispatch，
+   *   1) 本机先在 deviceVer = 0 建基线，外部实例对 'peer-poll-exec' 执行撤权→恢复（deviceVer 0 -> 1）
+   *      且本机尚未 poll；该控制端以新授权建链订阅后普通断线留下 remembered topics 与离线推送，再发起
+   *      慢速执行类命令（maker:send），随后 4096 次 link-open 淘汰 controllerRetainedStateVersion，
+   *      最后才运行迟到的首次 poller.poll()：
+   *      - 仅清理无版本 remembered topics 与离线推送队列，不 closeLink、不推进 epoch；
+   *      - remoteExecutionTracker 中正在执行的命令归属（getActiveControllers / getUpdateRelaunchControllers
+   *        均保持 activity: 'executing'）不被 purgeUnversionedRetainedState 误清；
+   *      - 慢执行完成后正常回包，再次触发 handleLinkOpen 的 purgeUnversionedRetainedState 仍保留归属并命中去重缓存；
+   *   2) 对照：实际发生下一轮跨实例撤权→恢复（deviceVer 1 -> 2）后，poller.poll() 正常 closeLink、清空
+   *      remoteExecutionTracker 归属并丢弃旧执行回包。
+   * - Bug／规则依据：PR #15378 review 6189667978 #1 & #2。
+   * - 现有覆盖缺口：此前 per-device 外部轮询内联做整套 teardown 未复用 dropControllersBeforeRevocation，
+   *   且 purgeUnversionedRetainedState 误调 purgeRevokedController 清除了 remoteExecutionTracker。
+   * - 最小失败输入：deviceVer=0 建基线 -> 外部撤权恢复(deviceVer=1) -> remembered topics + 慢 maker:send
+   *   -> 4096 次 link-open 淘汰版本表 -> 迟到 poller.poll() 验证不误杀且执行归属仍在；再测真实撤权恢复(1->2)。
+   */
+  it('preserves valid post-restore execution invoke and attribution across delayed per-device poll and unversioned purge, while tearing down real revocations', async () => {
+    const sharedDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-vd-delayed-poll-exec-'));
+    try {
+      const storeHolder = createDeviceLinkSettingsStore({
+        getUserDataDir: () => sharedDir,
+        withAvailabilityPolicyMutation: (_providerId, work) => work(),
+      });
+      const storeExternal = createDeviceLinkSettingsStore({
+        getUserDataDir: () => sharedDir,
+        withAvailabilityPolicyMutation: (_providerId, work) => work(),
+      });
+      await storeHolder.writeDeviceLinkSetting('remoteControlEnabled', true);
+
+      const accessHolder = createRemoteControlAccess({
+        readDeviceLinkSettings: storeHolder.readDeviceLinkSettings,
+      });
+      const h = createHarness();
+      const handleRemoteHolder = createAiVirtualDisplayRemoteHandler({
+        service: h.service,
+        readDeviceLinkSettings: storeHolder.readDeviceLinkSettings,
+        remoteControlAccessGeneration: accessHolder.remoteControlAccessGeneration,
+        deviceAccessGeneration: accessHolder.deviceAccessGeneration,
+        isControllerAccessAllowed: accessHolder.isControllerAccessAllowed,
+        noteControllerAccessDenied: accessHolder.noteControllerAccessDenied,
+      });
+
+      let executions = 0;
+      let slowGate: Promise<void> | null = null;
+      let slowEntered: (() => void) | null = null;
+      const { client, dispatch, poller, unwire } = createHolderDispatchAndPoller(
+        storeHolder,
+        accessHolder,
+        handleRemoteHolder,
+        {
+          dispatchLocalInvoke: async (channel, args) => {
+            if (channel === 'maker:send') {
+              executions += 1;
+              const run = executions;
+              slowEntered?.();
+              if (slowGate) await slowGate;
+              return { ok: true, sessionId: args[0], run };
+            }
+            return handleRemoteHolder(channel, args);
+          },
+        },
+      );
+
+      const seedRememberedTopicsAndOfflinePush = (tag: string) => {
+        client.emitFrame({
+          v: 1,
+          kind: 'link-open',
+          src: 'peer-poll-exec',
+          id: `open-seed-${tag}`,
+          payload: { controllerName: 'ExecPeer', capabilities: ['background-link-v1'] },
+        });
+        client.emitFrame({
+          v: 1,
+          kind: 'invoke',
+          src: 'peer-poll-exec',
+          id: `sub-seed-${tag}`,
+          payload: {
+            channel: DL_SUBSCRIBE_CHANNEL,
+            args: [{ topics: ['sessions', 'session:exec-1'] }],
+          },
+        });
+        dispatch.handleControllerOffline('peer-poll-exec');
+        dispatch.pushToTopicSubscribers('maker:event', {
+          sessionId: 'exec-1',
+          event: { type: 'text', text: `offline-${tag}` },
+        });
+        expect(dispatch.__testing.queuedPushesFor('peer-poll-exec').length).toBeGreaterThan(0);
+      };
+
+      const evictRetainedVersionMap = (prefix: string) => {
+        for (let i = 0; i < 4096; i++) {
+          client.emitFrame({
+            v: 1,
+            kind: 'link-open',
+            src: `${prefix}-${i}`,
+            id: `open-${prefix}-${i}`,
+            payload: { capabilities: ['background-link-v1'] },
+          });
+        }
+      };
+
+      try {
+        // Baseline local poller at deviceVer = 0 BEFORE the external revoke -> restore occurs.
+        poller.refreshBaseline();
+
+        // External instance revokes and restores 'peer-poll-exec' (deviceVer 0 -> 1) before local poll runs.
+        await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) => [
+          ...ids,
+          'peer-poll-exec',
+        ]);
+        await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) =>
+          ids.filter((id) => id !== 'peer-poll-exec'),
+        );
+
+        // Post-restore peer opens link, subscribes, disconnects normally (remembered topics + offline push),
+        // then sends a slow execution command (`maker:send`) admitted under deviceVer = 1.
+        seedRememberedTopicsAndOfflinePush('first');
+        const epochBeforePoll = dispatch.remoteInvokeEpoch('peer-poll-exec');
+
+        let releaseValid!: () => void;
+        slowGate = new Promise<void>((resolve) => {
+          releaseValid = resolve;
+        });
+        const validEnteredPromise = new Promise<void>((resolve) => {
+          slowEntered = resolve;
+        });
+        client.emitFrame({
+          v: 1,
+          kind: 'invoke',
+          src: 'peer-poll-exec',
+          id: 'req-exec-delayed-poll',
+          payload: { channel: 'maker:send', args: ['exec-1', { text: 'run task' }] },
+        });
+        await validEnteredPromise;
+
+        // Verify execution attribution is live in BOTH active banner & update-relaunch blockers.
+        expect(dispatch.getActiveControllers()).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              deviceId: 'peer-poll-exec',
+              activity: 'executing',
+            }),
+          ]),
+        );
+        expect(dispatch.getUpdateRelaunchControllers()).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              deviceId: 'peer-poll-exec',
+              activity: 'executing',
+            }),
+          ]),
+        );
+
+        // Evict 'peer-poll-exec' from controllerRetainedStateVersion, THEN run the delayed first local poll
+        // that sees per-device revocation version bump 0 -> 1.
+        evictRetainedVersionMap('evict-poll-a');
+        client.closeLink.mockClear();
+        client.sendInvokeResult.mockClear();
+        poller.poll();
+
+        // Delayed per-device poll must conservatively purge ONLY unversioned retained state:
+        // - no closeLink, no epoch bump, unversioned offline push cleared;
+        // - active command execution attribution in remoteExecutionTracker preserved!
+        expect(
+          client.closeLink.mock.calls.filter(([dst]) => dst === 'peer-poll-exec'),
+        ).toEqual([]);
+        expect(dispatch.__testing.queuedPushesFor('peer-poll-exec')).toEqual([]);
+        expect(dispatch.remoteInvokeEpoch('peer-poll-exec')).toBe(epochBeforePoll);
+        expect(dispatch.getActiveControllers()).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              deviceId: 'peer-poll-exec',
+              activity: 'executing',
+            }),
+          ]),
+        );
+        expect(dispatch.getUpdateRelaunchControllers()).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              deviceId: 'peer-poll-exec',
+              activity: 'executing',
+            }),
+          ]),
+        );
+
+        // Finish the valid execution command -> reply delivered once & attribution stays active in grace window.
+        releaseValid();
+        await vi.waitFor(() => {
+          const replies = client.sendInvokeResult.mock.calls.filter(
+            ([dst]) => dst === 'peer-poll-exec',
+          );
+          expect(replies.length).toBe(1);
+        });
+        expect(
+          client.sendInvokeResult.mock.calls.find(([dst]) => dst === 'peer-poll-exec')?.[2],
+        ).toMatchObject({ ok: true, result: { ok: true, sessionId: 'exec-1', run: 1 } });
+        expect(executions).toBe(1);
+        expect(dispatch.getActiveControllers()).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ deviceId: 'peer-poll-exec', activity: 'executing' }),
+          ]),
+        );
+
+        // Re-seed remembered topics + evict version map AGAIN, then trigger handleLinkOpen's
+        // purgeUnversionedRetainedState path + retry the same request ID:
+        // attribution must survive handleLinkOpen purge and retry must reuse the dedup cache.
+        seedRememberedTopicsAndOfflinePush('second');
+        evictRetainedVersionMap('evict-poll-b');
+        client.sendInvokeResult.mockClear();
+        slowGate = null;
+        slowEntered = null;
+        client.emitFrame({
+          v: 1,
+          kind: 'link-open',
+          src: 'peer-poll-exec',
+          id: 'open-after-evict',
+          payload: { controllerName: 'ExecPeer', capabilities: ['background-link-v1'] },
+        });
+        expect(dispatch.__testing.queuedPushesFor('peer-poll-exec')).toEqual([]);
+        expect(dispatch.getActiveControllers()).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ deviceId: 'peer-poll-exec', activity: 'executing' }),
+          ]),
+        );
+        client.emitFrame({
+          v: 1,
+          kind: 'invoke',
+          src: 'peer-poll-exec',
+          id: 'req-exec-delayed-poll',
+          payload: { channel: 'maker:send', args: ['exec-1', { text: 'run task' }] },
+        });
+        await vi.waitFor(() => {
+          const replies = client.sendInvokeResult.mock.calls.filter(
+            ([dst]) => dst === 'peer-poll-exec',
+          );
+          expect(replies.length).toBe(1);
+        });
+        expect(
+          client.sendInvokeResult.mock.calls.find(([dst]) => dst === 'peer-poll-exec')?.[2],
+        ).toMatchObject({ ok: true, result: { ok: true, sessionId: 'exec-1', run: 1 } });
+        expect(executions).toBe(1);
+
+        // 2) Contrast: an ACTUAL subsequent cross-instance revoke->restore (deviceVer 1 -> 2)
+        //    MUST closeLink, clear remoteExecutionTracker attribution, and drop the stale reply.
+        let releaseRevoked!: () => void;
+        slowGate = new Promise<void>((resolve) => {
+          releaseRevoked = resolve;
+        });
+        const revokedEnteredPromise = new Promise<void>((resolve) => {
+          slowEntered = resolve;
+        });
+        client.emitFrame({
+          v: 1,
+          kind: 'invoke',
+          src: 'peer-poll-exec',
+          id: 'req-exec-real-revoke',
+          payload: { channel: 'maker:send', args: ['exec-1', { text: 'stale task' }] },
+        });
+        await revokedEnteredPromise;
+
+        await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) => [
+          ...ids,
+          'peer-poll-exec',
+        ]);
+        await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) =>
+          ids.filter((id) => id !== 'peer-poll-exec'),
+        );
+        client.closeLink.mockClear();
+        client.sendInvokeResult.mockClear();
+        poller.poll();
+
+        expect(client.closeLink).toHaveBeenCalledWith('peer-poll-exec', 'revoked', 'inbound');
+        expect(
+          dispatch.getActiveControllers().some((c) => c.deviceId === 'peer-poll-exec'),
+        ).toBe(false);
+        expect(
+          dispatch.getUpdateRelaunchControllers().some((c) => c.deviceId === 'peer-poll-exec'),
+        ).toBe(false);
+
+        releaseRevoked();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(
+          client.sendInvokeResult.mock.calls.filter(([dst]) => dst === 'peer-poll-exec'),
+        ).toEqual([]);
+        expect(executions).toBe(2);
+      } finally {
+        unwire();
+      }
+    } finally {
+      await fs.rm(sharedDir, { recursive: true, force: true });
+    }
+  });
 });
 
 // Keep AiVirtualDisplayError referenced for type/export verification.
