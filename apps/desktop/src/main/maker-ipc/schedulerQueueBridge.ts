@@ -58,6 +58,11 @@ export interface SchedulerQueuedPromptRequest {
   onAcceptedRollback?: () => void | Promise<void>;
   /** 排队项未派发即被丢弃(用户删除队列行 / stop 清队列 / 会话清理)时回调。 */
   onDiscarded?: () => void;
+  /**
+   * 含本条排队项的队列快照成功写盘后触发一次(内存受理 ≠ 落盘)。排队方据此决定
+   * 何时可以删掉自己手里的投递责任凭证;写失败不触发,由协调器有界重试补上。
+   */
+  onSnapshotPersisted?: () => void | Promise<void>;
 }
 
 /**
@@ -100,6 +105,7 @@ interface SchedulerQueueBridgeDeps<Meta> {
     inheritTargetPlanMode?: boolean; meta: NonNullable<Meta>; dbRow: SessionRowSnapshot;
     onAccepted: SchedulerQueuedPromptRequest['onAccepted'];
     onAcceptedRollback?: SchedulerQueuedPromptRequest['onAcceptedRollback'];
+    onSnapshotPersisted?: SchedulerQueuedPromptRequest['onSnapshotPersisted'];
     origin: SchedulerQueuedPromptRequest['origin'];
     manualUiSend?: boolean;
   }): Promise<void>;
@@ -240,6 +246,7 @@ export function createSchedulerQueueBridge<Meta>(deps: SchedulerQueueBridgeDeps<
           dbRow,
           onAccepted,
           onAcceptedRollback: req.onAcceptedRollback,
+          onSnapshotPersisted: req.onSnapshotPersisted,
           origin: req.origin,
           manualUiSend: true,
         });

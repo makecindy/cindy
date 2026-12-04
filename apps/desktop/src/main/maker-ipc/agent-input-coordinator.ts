@@ -1510,6 +1510,9 @@ function sendFailureMessage(result: AgentInputSendFailure): string {
 }
 
 const REMOTE_COMPAT_QUEUE_REFUSAL = 'REMOTE_COMPAT_MODE_UNSUPPORTED';
+/** 队列快照写失败的有界重试预算(次)与单次退避上限(ms)。 */
+const QUEUE_SNAPSHOT_PERSIST_RETRY_BUDGET = 6;
+const QUEUE_SNAPSHOT_PERSIST_RETRY_MAX_DELAY_MS = 5_000;
 const MAX_UNSENT_INPUTS = 4;
 type SnapshotQueueItem = AgentInputQueueSnapshotItem & { dispatchRefusal?: unknown };
 
@@ -1663,6 +1666,19 @@ export class AgentInputCoordinator {
   /** Presentation only, owned by the exact pending input, never by its successor. */
   private readonly queuedRemoteCompatRefusals = new WeakSet<AgentInputQueuedMessage>();
   private readonly manualUiInputs = new WeakSet<AgentInputQueuedMessage>();
+  /**
+   * 排队方的落盘确认登记(Main-only,以队列项对象为键):回调在「含本项的队列快照
+   * 成功写盘」后触发一次,派发/移除时作废。恢复出的副本是新对象,天然不继承——
+   * 快照里的项已经落盘,不需要再确认。登记方据此决定何时可以删掉自己手里的
+   * 投递责任凭证(如后台命令完成报告的 meta):内存受理不等于落盘。
+   */
+  private readonly snapshotPersistedHooks = new WeakMap<
+    AgentInputQueuedMessage,
+    () => void | Promise<void>
+  >();
+  /** 快照写失败的有界重试记账(按会话)与在途定时器;写成功即清零。 */
+  private readonly snapshotRetryAttempts = new Map<string, number>();
+  private readonly snapshotRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /**
    * Host-confirmed owner manual retries (and their provider-group continuations)
    * may trigger companion provider-group failover without rewriting origin or
@@ -2231,6 +2247,7 @@ export class AgentInputCoordinator {
     if (state.queuedRoute) {
       for (const item of restoredQueue) {
         this.queuedRemoteCompatRefusals.delete(item);
+        this.snapshotPersistedHooks.delete(item);
         rebaseQueuedItemRoute(item, state.queuedRoute);
       }
     }
@@ -2548,6 +2565,8 @@ export class AgentInputCoordinator {
       resumeRestorePausedQueue?: boolean;
       manualUiSend?: boolean;
       onDuplicate?: () => void;
+      /** 含本项的队列快照成功写盘后触发一次;写失败不触发,由后续重试补上。 */
+      onSnapshotPersisted?: () => void | Promise<void>;
     },
     sharedReconnectTarget?: Session,
   ): AgentInputProjection {
@@ -2569,6 +2588,8 @@ export class AgentInputCoordinator {
       return this.getProjection(sessionId);
     }
     item = stampHostAcceptedAt(item, state.clearBoundaryMs);
+    // 登记在所有「生成新对象」的变换之后:以最终入队的那个对象为键。
+    if (opts?.onSnapshotPersisted) this.snapshotPersistedHooks.set(item, opts.onSnapshotPersisted);
     if (opts?.manualUiSend && isManualUiOrigin(item.origin) && !item.autoResume && !item.originalSyntheticTrigger) {
       this.manualUiInputs.add(item);
     }
@@ -4748,6 +4769,7 @@ export class AgentInputCoordinator {
     const head = state.pendingQueue[0];
     if (head) {
       this.queuedRemoteCompatRefusals.delete(head);
+      this.snapshotPersistedHooks.delete(head);
     }
     this.revokeOwnerManualCompanionFailover(state);
     if (state.autoResumePending) this.deps.onUserEnqueue?.(sessionId);
@@ -4847,6 +4869,7 @@ export class AgentInputCoordinator {
     }
     if (state.queuedRoute) rebaseQueuedItemRoute(item, state.queuedRoute);
     this.queuedRemoteCompatRefusals.delete(item);
+    this.snapshotPersistedHooks.delete(item);
     state.pendingQueue.push(item);
     this.rememberEnqueuedClientId(state, item.clientId);
     if (state.queuePausedByRestore) {
@@ -6189,7 +6212,15 @@ export class AgentInputCoordinator {
    * (persisted=true)的 active item 不再进快照:它已落 messages 表,重启后属于
    * interrupted-turn 提示的辖区,重复恢复会造成二次发送。
    */
-  private computeQueueSnapshotItems(sessionId: string, state: SessionInputState): AgentInputQueueSnapshotItem[] {
+  /**
+   * 崩溃快照内容,连同「进快照的原队列项对象」一起返回:落盘确认(onSnapshotPersisted)
+   * 按对象身份查回调,快照里的脱敏副本查不到。只含已通过快照过滤的项——被排除的项
+   * 本来就不在盘上,不能发确认。
+   */
+  private computeQueueSnapshotItems(sessionId: string, state: SessionInputState): {
+    items: AgentInputQueueSnapshotItem[];
+    sourceItems: AgentInputQueuedMessage[];
+  } {
     const active = state.activeTurn;
     const activeItem =
       active?.item &&
@@ -6215,11 +6246,13 @@ export class AgentInputCoordinator {
         : undefined;
       return receipts?.length ? { ...sanitized, ownedAttachmentReceipts: receipts } : sanitized;
     };
-    return [...queued, ...steeringReports]
+    const sourceItems: AgentInputQueuedMessage[] = [];
+    const result = [...queued, ...steeringReports]
       .filter((item) => !isSchedulerManagedInput(item) && !isRemoteExecBackgroundWakeupClientId(item.clientId))
       .map((item) => {
         // Enqueue IPC can retain unknown properties. Only Main's settlement
         // evidence may write a refusal into the snapshot.
+        sourceItems.push(item);
         const sanitized = snapshotItem(item);
         return this.queuedRemoteCompatRefusals.has(item)
           ? { ...sanitized, dispatchRefusal: REMOTE_COMPAT_QUEUE_REFUSAL }
@@ -6228,6 +6261,7 @@ export class AgentInputCoordinator {
         ...snapshotItem(item),
         unsentGeneration: generation,
       })));
+    return { items: result, sourceItems };
   }
 
   private maybePersistQueueSnapshot(sessionId: string): void {
@@ -6236,7 +6270,7 @@ export class AgentInputCoordinator {
     if (!this.restoredQueueSessions.has(sessionId)) return;
     const state = this.states.get(sessionId);
     if (!state) return;
-    const items = this.computeQueueSnapshotItems(sessionId, state);
+    const { items, sourceItems } = this.computeQueueSnapshotItems(sessionId, state);
     const orcaReportsStopped = state.orcaReportsStopped === true;
     const json = JSON.stringify([items, orcaReportsStopped]);
     if (this.lastQueueSnapshotJson.get(sessionId) === json) return;
@@ -6244,12 +6278,63 @@ export class AgentInputCoordinator {
     const result = orcaReportsStopped
       ? this.deps.persistQueueSnapshot(sessionId, items, true)
       : this.deps.persistQueueSnapshot(sessionId, items);
-    if (result && typeof (result as Promise<void>).catch === 'function') {
-      (result as Promise<void>).catch(() => {
+    if (!result || typeof (result as Promise<void>).then !== 'function') {
+      // 实现方不返回 promise:无从得知成败,按「已尽力」通知一次——登记方自己
+      // 那层(如启动对账)仍是兜底,不会因此丢报告。
+      this.notifySnapshotPersisted(sourceItems);
+      return;
+    }
+    (result as Promise<void>).then(
+      () => {
+        this.snapshotRetryAttempts.delete(sessionId);
+        const inFlight = this.snapshotRetryTimers.get(sessionId);
+        if (inFlight) clearTimeout(inFlight);
+        this.snapshotRetryTimers.delete(sessionId);
+        this.notifySnapshotPersisted(sourceItems);
+      },
+      () => {
         if (this.lastQueueSnapshotJson.get(sessionId) === json) {
           this.lastQueueSnapshotJson.delete(sessionId);
         }
-      });
+        // 写失败主动重试:否则队列不再变化时旧快照永驻、登记方等的确认永不到来。
+        // 有界退避;超过预算交还登记方自己的兜底(后台命令的启动对账)。
+        const attempts = (this.snapshotRetryAttempts.get(sessionId) ?? 0) + 1;
+        this.snapshotRetryAttempts.set(sessionId, attempts);
+        if (attempts > QUEUE_SNAPSHOT_PERSIST_RETRY_BUDGET) return;
+        const timer = setTimeout(() => {
+          this.snapshotRetryTimers.delete(sessionId);
+          this.maybePersistQueueSnapshot(sessionId);
+        }, Math.min(250 * 2 ** (attempts - 1), QUEUE_SNAPSHOT_PERSIST_RETRY_MAX_DELAY_MS));
+        timer.unref?.();
+        const previous = this.snapshotRetryTimers.get(sessionId);
+        if (previous) clearTimeout(previous);
+        this.snapshotRetryTimers.set(sessionId, timer);
+      },
+    );
+  }
+
+  /** 含这些项的快照已成功写盘:逐项触发一次落盘确认。回调异常不外溢(只记日志)。 */
+  private notifySnapshotPersisted(items: readonly AgentInputQueueSnapshotItem[]): void {
+    for (const item of items) {
+      const hook = this.snapshotPersistedHooks.get(item as AgentInputQueuedMessage);
+      if (!hook) continue;
+      this.snapshotPersistedHooks.delete(item as AgentInputQueuedMessage);
+      try {
+        const outcome = hook();
+        if (outcome && typeof (outcome as Promise<void>).catch === 'function') {
+          (outcome as Promise<void>).catch((error: unknown) => {
+            log.warn('[agent-input] onSnapshotPersisted hook failed', {
+              clientId: item.clientId,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          });
+        }
+      } catch (error) {
+        log.warn('[agent-input] onSnapshotPersisted hook failed', {
+          clientId: item.clientId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
     }
   }
 
@@ -6924,6 +7009,7 @@ export class AgentInputCoordinator {
     const refreshVersion = state.botCapabilityRefreshVersion;
     const head = this.coalesceAutoBridgeHead(sessionId, state, drainHead);
     this.queuedRemoteCompatRefusals.delete(head);
+    this.snapshotPersistedHooks.delete(head);
     state.staleLiveIdleSinceMs = null;
     state.pendingQueue = state.pendingQueue.slice(1);
     this.removePendingCompactWaitClientId(state, head.clientId);
@@ -7878,6 +7964,7 @@ export class AgentInputCoordinator {
     state.queuedRoute = { ...route };
     for (const item of state.pendingQueue) {
       this.queuedRemoteCompatRefusals.delete(item);
+      this.snapshotPersistedHooks.delete(item);
       rebaseQueuedItemRoute(item, route);
     }
     // A head may already have left pendingQueue while pre-dispatch checks run.

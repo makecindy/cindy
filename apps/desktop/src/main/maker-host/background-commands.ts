@@ -474,6 +474,20 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
             scheduleName: '后台命令',
           },
           onAccepted: () => {},
+          onDiscarded: () => {
+            // 用户删了队列行 / stop 清了队列:这份报告被主人明确拒收,停表、
+            // 删凭证、清状态——不再重试,也不留给对账复活(那会违背主人意愿)。
+            pendingReports.delete(params.runId);
+            stopMetaTouch();
+            if (params.metaPath) void unlink(params.metaPath).catch(() => undefined);
+          },
+          // 内存受理 ≠ 落盘:队列快照写盘成功才删 meta。写失败不触发(协调器有界
+          // 重试),meta 留盘交给下次启动对账兜底。
+          onSnapshotPersisted: () => {
+            pendingReports.delete(params.runId);
+            stopMetaTouch();
+            if (params.metaPath) void unlink(params.metaPath).catch(() => undefined);
+          },
         });
       } catch (error) {
         // 会话被删/归档时这里会抛;报告无处投递,记日志后放弃。meta 留盘(停表后
@@ -506,12 +520,9 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
         const timer = setTimeout(() => void attempt(), delay);
         timer.unref?.();
       } else {
-        // clientId(已受理)或 duplicate(幂等去重)都算投递收尾:状态表清除;
-        // meta 投递责任凭证完成使命,队列受理即删。retry/失败/作废路径不删,
-        // 重启对账还靠它兜底。
-        pendingReports.delete(params.runId);
-        stopMetaTouch();
-        if (params.metaPath) void unlink(params.metaPath).catch(() => {});
+        // clientId(已受理)或 duplicate(幂等去重)只说明进了内存队列(或早已
+        // 投过)。凭证与状态表交给 onSnapshotPersisted(落盘确认)收尾;retry/失败/
+        // 作废路径都不删,重启对账还靠 meta 兜底。
       }
     };
     // 返回 attempt:遗言/对账路径要 await 首次投递(退出窗口内必须落队);
@@ -1143,8 +1154,19 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
           // 预算（退出流程 async 阶段有限）耗尽仍未进队列 → meta 已保留，
           // 下次启动对账按「结果未知」接管。
           const deadline = Date.now() + BACKGROUND_COMMAND_FLUSH_BUDGET_MS;
+          // 退出窗口内的两段收尾:先进队列,再等同一条的落盘确认(内存受理 ≠ 落盘:
+          // 受理后立刻删 meta,快照写盘前宿主死掉 = 永久丢)。预算内等不到确认就留
+          // meta,下次启动对账按 settled 补投;快照里那份被 duplicate 去重,宁双不丢。
+          let persisted: (() => void) | undefined;
+          let persistedFlag = false;
+          const persistedPromise = new Promise<void>((resolve) => {
+            persisted = () => {
+              persistedFlag = true;
+              resolve();
+            };
+          });
           let accepted = false;
-          while (Date.now() < deadline) {
+          while (Date.now() < deadline && !accepted) {
             let result: Awaited<ReturnType<typeof deps.enqueueReport>>;
             try {
               result = await deps.enqueueReport({
@@ -1158,6 +1180,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
                   scheduleName: '后台命令',
                 },
                 onAccepted: () => {},
+                onSnapshotPersisted: persisted,
               });
             } catch {
               // 会话已删/归档：重试无意义，与 deliverReport 同口径放弃。
@@ -1173,8 +1196,19 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
               timer.unref?.();
             });
           }
-          // 进了队列：meta 使命完成；没进：meta 保留（心跳已停，下次启动对账接管）。
-          if (accepted && entry.metaPath) void unlink(entry.metaPath).catch(() => {});
+          // 受理后在剩余预算内等落盘确认:等到才删 meta;没等到(预算尽/没受理)meta 保留
+          // (心跳已停,下次启动对账接管)。
+          if (accepted) {
+            await Promise.race([
+              persistedPromise,
+              new Promise((resolve) => {
+                const timer = setTimeout(resolve, Math.max(0, deadline - Date.now()));
+                timer.unref?.();
+              }),
+            ]);
+            // 落盘确认到了:meta 使命完成。没到:meta 保留给下次启动对账。
+            if (persistedFlag && entry.metaPath) void unlink(entry.metaPath).catch(() => undefined);
+          }
         }),
       );
     },

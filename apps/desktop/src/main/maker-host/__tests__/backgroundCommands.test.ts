@@ -77,7 +77,13 @@ function buildService(
 ) {
   // 用例自带实现时不覆盖(如 retry 序列);裸 vi.fn() 才兑默认成功实现。
   if (capture.getMockImplementation() === undefined) {
-    capture.mockImplementation(async () => ({ clientId: 'c1' }));
+    // 默认桥 mock 模仿真实桥的两段确认:内存受理(返 clientId)后,队列快照写盘
+    // 成功才触发 onSnapshotPersisted。真实协调器里这两步之间可能隔一次磁盘 IO,
+    // 用例可注入不触发落盘确认的桥验证「受理不删凭证」。
+    capture.mockImplementation(async (request: { onSnapshotPersisted?: () => void }) => {
+      queueMicrotask(() => request.onSnapshotPersisted?.());
+      return { clientId: 'c1' };
+    });
   }
   // 服务实例终身绑定创建时的目录:生产里一个实例就是一个账号的目录,孤儿巡检
   // 不能随模块级可变变量漂移到别的目录(否则会截掉在其它用例中在册的日志)。
@@ -283,9 +289,12 @@ it('投递责任凭证：settle 定格报告进 meta，队列受理后才删；�
   // 前半段：报告滞留（队列恒拒）时 meta 带真实结果存活——宿主此刻崩溃也不丢。
   const capture = vi.fn();
   let calls = 0;
-  capture.mockImplementation(async () => {
+  capture.mockImplementation(async (request: { onSnapshotPersisted?: () => void }) => {
     calls += 1;
-    return calls <= 1 ? ({ retry: true } as const) : { clientId: 'c1' };
+    // 受理那一笔像真实桥一样确认落盘;retry 那笔不确认。
+    if (calls <= 1) return { retry: true } as const;
+    queueMicrotask(() => request.onSnapshotPersisted?.());
+    return { clientId: 'c1' };
   });
   const service = buildService(capture, undefined, {
     // 真实退避 60s 起步，用例注入短退避验证「retry→受理→删 meta」完整生命周期；
@@ -359,6 +368,55 @@ it('投递责任凭证：settle 定格报告进 meta，队列受理后才删；�
   await vi.waitFor(() => expect(access(crashMeta)).rejects.toThrow(), { timeout: 5_000 });
   revived.dispose();
 }, 20_000);
+
+it('投递责任凭证：内存受理不删 meta，落盘确认才删；用户删队列行则作废（不留给对账复活）', async () => {
+  // 桥受理但不确认落盘(模拟队列快照写失败 / 协调器重试中):凭证必须仍在盘上。
+  const capture = vi.fn();
+  let lastRequest: { onSnapshotPersisted?: () => void; onDiscarded?: () => void } | undefined;
+  capture.mockImplementation(async (request: typeof lastRequest) => {
+    lastRequest = request;
+    return { clientId: 'c-persist' };
+  });
+  const service = buildService(capture);
+  const started = await service.start({
+    sessionId: 'sess-persist',
+    command: `${JSON.stringify(process.execPath)} -e "console.log('persist-tail'); process.exit(0)"`,
+    cwd: logDir,
+  });
+  if (!started.ok) throw new Error('start should succeed');
+  const metaPath = `${started.logPath}.meta.json`;
+  await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+  // 已受理、未落盘:meta 仍在(含定格报告),崩溃对账还能接管。
+  await vi.waitFor(async () => {
+    const raw = await readFile(metaPath, 'utf8');
+    expect(raw).toContain('"settled"');
+  }, { timeout: 10_000 });
+  expect(lastRequest?.onSnapshotPersisted).toBeTypeOf('function');
+  // 落盘确认到达 → 投递责任解除,凭证删除。
+  lastRequest?.onSnapshotPersisted?.();
+  await vi.waitFor(() => expect(access(metaPath)).rejects.toThrow(), { timeout: 5_000 });
+  service.dispose();
+
+  // 后半段:主人明确拒收(删队列行 / stop 清队列)→ 停表、删凭证,不留给对账复活。
+  const capture2 = vi.fn();
+  let rejected: { onDiscarded?: () => void } | undefined;
+  capture2.mockImplementation(async (request: typeof rejected) => {
+    rejected = request;
+    return { clientId: 'c-discard' };
+  });
+  const service2 = buildService(capture2);
+  const second = await service2.start({
+    sessionId: 'sess-discard',
+    command: `${JSON.stringify(process.execPath)} -e "process.exit(0)"`,
+    cwd: logDir,
+  });
+  if (!second.ok) throw new Error('start should succeed');
+  const metaPath2 = `${second.logPath}.meta.json`;
+  await vi.waitFor(() => expect(capture2).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+  rejected?.onDiscarded?.();
+  await vi.waitFor(() => expect(access(metaPath2)).rejects.toThrow(), { timeout: 5_000 });
+  service2.dispose();
+});
 
 it('受理宽限窗：窗口内退出的命令结果同步返回，不再回注（秒败不占轮次）', async () => {
   const capture = vi.fn();
@@ -506,9 +564,12 @@ it('投递诊断：运行中条目可见，dispose 丢弃的回注进入诊断�
 it('投递诊断：回注 retry 对快照可见，受理后收尾；首次 retry 留痕', async () => {
   const warn = vi.fn();
   let calls = 0;
-  const capture = vi.fn(async () => {
+  const capture = vi.fn(async (request: { onSnapshotPersisted?: () => void }) => {
     calls += 1;
-    return calls <= 2 ? ({ retry: true } as const) : { clientId: 'c1' };
+    // 受理那一笔像真实桥一样确认落盘(受理 → 落盘 → 收尾)。
+    if (calls <= 2) return { retry: true } as const;
+    queueMicrotask(() => request.onSnapshotPersisted?.());
+    return { clientId: 'c1' };
   });
   const service = buildService(capture, undefined, {
     logger: { info: () => {}, warn },
