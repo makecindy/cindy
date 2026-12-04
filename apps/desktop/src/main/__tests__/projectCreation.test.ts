@@ -2,9 +2,10 @@
 // Existing registration tests require an existing folder and cannot cover allocation.
 // Minimum failures: two creates with the same name; rejected clone; owner switch.
 // Exercises prepareNewProject on isolated temporary folders with injected Git.
-import fs, { realpath, mkdtemp, mkdir, readdir, readFile, writeFile, rm } from 'node:fs/promises';
+import fs, { realpath, mkdtemp, mkdir, readdir, readFile, writeFile, rename, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { GitRunError } from '../git-review/gitRunner';
 import { inspectProjectFolder, prepareNewProject } from '../projectCreation';
@@ -13,6 +14,10 @@ import {
   parseProjectRepository,
   projectCreationFolderName,
 } from '@cindy/maker-shared/project-alias-sync';
+vi.mock('node:timers/promises', async (importOriginal) => ({
+  ...await importOriginal<typeof import('node:timers/promises')>(),
+  setTimeout: vi.fn(async () => undefined),
+}));
 vi.mock('../dialogue-workspace-settings.js', () => ({ dialogueWorkspaceRoots: () => [] }));
 let root: string;
 beforeEach(async () => {
@@ -150,6 +155,8 @@ it.each([false, true])('preserves the clone timeout when the cleanup lock persis
   });
   const busy = Object.assign(new Error('sharing violation'), { code: 'EBUSY' });
   const remove = vi.spyOn(fs, 'rm');
+  const retryDelay = vi.mocked(delay);
+  retryDelay.mockClear();
   if (persistentLock) remove.mockRejectedValue(busy);
   else remove.mockRejectedValueOnce(busy);
   try {
@@ -159,6 +166,34 @@ it.each([false, true])('preserves the clone timeout when the cleanup lock persis
       message: '[PRECONDITION_FAILED] Git reported no clone progress for 5 minutes. The clone timed out.',
     });
     expect(await readdir(root)).toEqual(persistentLock ? ['stalled'] : []);
+    expect(retryDelay.mock.calls.map(([ms]) => ms)).toEqual(persistentLock ? [100, 200, 400] : [100]);
+  } finally {
+    remove.mockRestore();
+  }
+});
+// #15627 (unit): while the retry is waiting, a directory can be replaced.
+// A failed removal followed by a rename and mkdir must leave the new files intact.
+it('leaves a replacement directory intact after a clone cleanup retry', async () => {
+  const stalled = path.join(root, 'stalled');
+  const d = deps();
+  d.git.mockRejectedValueOnce(new GitRunError({
+    args: [], timeoutMs: 300_000, cloneStalled: true, exitCode: null, stdout: '', stderr: '',
+  }));
+  const remove = vi.spyOn(fs, 'rm').mockRejectedValueOnce(
+    Object.assign(new Error('sharing violation'), { code: 'EBUSY' }),
+  );
+  vi.mocked(delay).mockImplementationOnce(async () => {
+    await rename(stalled, path.join(root, 'original'));
+    await mkdir(stalled);
+    await writeFile(path.join(stalled, 'keep'), 'replacement');
+  });
+  try {
+    await expect(
+      prepareNewProject({ name: 'stalled', repositoryUrl: 'https://gitlab.com/g/repo' }, () => {}, d),
+    ).rejects.toMatchObject({
+      message: '[PRECONDITION_FAILED] Git reported no clone progress for 5 minutes. The clone timed out.',
+    });
+    expect(await readFile(path.join(stalled, 'keep'), 'utf8')).toBe('replacement');
   } finally {
     remove.mockRestore();
   }
