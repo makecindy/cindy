@@ -328,7 +328,8 @@
     "sourceGroupId": "ID gruppo: {{id}}",
     "selectText": "Seleziona testo",
     "you": "Tu",
-    "recentActivity": "Attività recente"
+    "recentActivity": "Attività recente",
+    "editQueuedBatchFollower": "Questo messaggio è stato inviato nello stesso turno dei messaggi precedenti. Riavvolgi quel turno prima di inviare di nuovo."
   },
   "actions": {
     "attachmentsPrefix": "Allegati: {{names}}",
@@ -421,7 +422,9 @@
     "waitingForNetwork": "Invio quando torni online",
     "queued": "In coda",
     "retryImage": "Carica di nuovo questa immagine",
-    "waitingMessage": "In attesa di invio: {{text}}"
+    "waitingMessage": "In attesa di invio: {{text}}",
+    "networkRecoveryAutoContinue": "Prosegue automaticamente quando torna la connessione",
+    "networkRecoveryRemoteDeviceAutoContinue": "Prosegue automaticamente quando il dispositivo si riconnette"
   },
   "systemCard": {
     "pluginModelRoute": {
@@ -440,10 +443,10 @@
       "handoffTitleEnglishSource": "Passaggio di consegne — riepilogo del contesto inviato alla fase successiva di questa conversazione (non fa parte della trascrizione della chat; è mostrato solo qui)"
     },
     "compact": {
-      "savedTokens": "risparmiati {{tokens}} token",
       "manual": "Compattazione manuale",
       "auto": "Compattazione automatica",
-      "aria": "Chat compattata"
+      "aria": "Chat compattata",
+      "tokensBeforeAfter": "{{before}} → {{after}} token"
     },
     "goalComplete": "Obiettivo raggiunto · {{turns}} turni · durata {{duration}}",
     "goalResumed": "Quota di utilizzo ripristinata, proseguimento dell'obiettivo",
@@ -475,7 +478,8 @@
         "named": "Riconnesso a {{computer}}; ripresa su quel computer",
         "unnamed": "Riconnesso al computer originale; ripresa su quel computer"
       },
-      "groupSwitch": "Ripreso automaticamente su un altro computer"
+      "groupSwitch": "Ripreso automaticamente su un altro computer",
+      "networkRecovered": "Connessione ripristinata — ripresa automatica"
     },
     "modelLabel": "Modello",
     "sessionLabel": "Sessione",
@@ -490,7 +494,8 @@
     "learnFailed": "Impossibile avviare l'apprendimento della skill",
     "learnBusyBody": "Un'attività di apprendimento è già in corso. Riprova quando sarà terminata.",
     "learnFailedBody": "Impossibile avviare: {{detail}}",
-    "unknownError": "Errore sconosciuto"
+    "unknownError": "Errore sconosciuto",
+    "goalNetworkResumed": "Connessione ripristinata — ripresa dell'obiettivo"
   },
   "queuePresentation": {
     "panel": {

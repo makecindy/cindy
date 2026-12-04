@@ -36,5 +36,20 @@
     "cancel": "Annulla aggiornamento",
     "browser": "Scarica dal browser",
     "browserFailed": "Impossibile aprire il link per il download. Riprova più tardi."
+  },
+  "testFlightAvailableBody": "È disponibile una nuova build di TestFlight ({{version}}). Apri TestFlight per aggiornare.",
+  "openTestFlight": "Apri TestFlight",
+  "openAppStore": "Apri App Store",
+  "notice": {
+    "updatedTitle": "Aggiornato alla nuova versione",
+    "changelogTitle": "Note di rilascio",
+    "gotIt": "Ho capito",
+    "expand": "Espandi",
+    "collapse": "Comprimi",
+    "loading": "Caricamento delle note di rilascio…",
+    "empty": "Non ci sono ancora note di rilascio",
+    "loadFailedTitle": "Impossibile caricare le note di rilascio",
+    "loadFailedBody": "Controlla la connessione e riprova.",
+    "retry": "Riprova"
   }
 }

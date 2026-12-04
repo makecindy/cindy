@@ -151,6 +151,19 @@
       "websocket": "WebSocket",
       "peerRelay": "Peer {{transport}}",
       "turn": "WebRTC (TURN)"
+    },
+    "wol": {
+      "wakeButton": "Riattiva",
+      "wakeA11y": "Riattiva {{name}} tramite LAN",
+      "wakingShort": "Riattivazione…",
+      "waitingShort": "In attesa…",
+      "feedback": {
+        "alreadyOnline": "“{{name}}” è già online.",
+        "proxyUpdateRequired": "Aggiorna Cindy su un computer online nella stessa LAN per abilitare Wake-on-LAN.",
+        "rateLimited": "Troppe richieste di riattivazione. Attendi un momento e riprova.",
+        "noLanProxy": "Al momento nessun computer online con Cindy nella stessa LAN può riattivare questo dispositivo.",
+        "failed": "Impossibile riattivare “{{name}}”."
+      }
     }
   },
   "common": {
@@ -370,7 +383,9 @@
     "projectActions": {
       "newTask": "Nuova sessione",
       "allTasks": "Tutte le sessioni",
-      "search": "Cerca"
+      "search": "Cerca",
+      "archiveAll": "Archivia tutte le attività",
+      "unarchiveAll": "Ripristina tutte le attività archiviate"
     },
     "taskSuggestions": {
       "connected": "Computer connesso",
@@ -471,7 +486,8 @@
       "orcaRemoteLead": "Collaborazione da {{device}}",
       "createdByTask": "Aperto da un’altra attività",
       "createdByTaskNamed": "Aperto dall’attività “{{title}}”",
-      "unknownDevice": "un altro computer"
+      "unknownDevice": "un altro computer",
+      "im": "Gruppo IM"
     },
     "accounts": {
       "title": "Cambia account",
@@ -629,7 +645,8 @@
       "groupHint": {
         "device": "Più esterno",
         "dialogue": "Sessioni senza un progetto",
-        "automation": "Esecuzioni dell'automazione"
+        "automation": "Esecuzioni dell'automazione",
+        "im": "Attività dai canali IM"
       },
       "sortByHint": {
         "priority": "Prima quelle in attesa di te",
@@ -645,12 +662,15 @@
       "hideOptions": {
         "automations": "Attività di automazione",
         "taskCreated": "Attività da altre attività",
-        "teammates": "Attività dell’amico"
+        "teammates": "Attività dell’amico",
+        "im": "Attività IM"
       },
       "taskInfoSection": {
         "identity": "Marcatori della sessione",
         "meta": "Dettagli a destra · mostrati nell’ordine di selezione"
-      }
+      },
+      "groupIm": "IM",
+      "imFolder": "IM"
     },
     "search": {
       "placeholder": "Cerca titoli o contenuti…",
@@ -725,6 +745,32 @@
       "nextRunDays": "Esecuzione tra {{count}}g",
       "imminent": "In esecuzione a breve",
       "stopped": "Interrotto"
+    },
+    "projectArchive": {
+      "manageSection": "Gestione dei progetti",
+      "projectTitle": "Archiviare tutte le attività in “{{name}}”?",
+      "archiveTitle": "Archiviare tutte le attività?",
+      "unarchiveTitle": "Ripristina tutte le sessioni archiviate",
+      "archiveConfirm": "Archivia tutto",
+      "unarchiveConfirm": "Ripristina tutto",
+      "archiveDescription": "Archivia {{count}} attività in “{{name}}”. Verranno rimosse dall’elenco.",
+      "archiveDescriptionWithSkip": "Archivia {{count}} attività in “{{name}}” ({{skip}} resteranno).",
+      "unarchiveDescription": "Ripristinare {{count}} sessioni archiviate in questo progetto? Verranno rimosse dall’elenco delle sessioni archiviate e torneranno tra quelle attive.",
+      "skipRunning": "{{count}} in esecuzione",
+      "skipPinned": "{{count}} fissate",
+      "skipAttached": "{{count}} collegate a IM",
+      "skipSeparator": ", ",
+      "dirtyWorktreeWarning": "{{count}} worktree hanno modifiche senza commit che verranno salvate come istantanee al momento dell’archiviazione.",
+      "allPinnedOrRunning": "Tutte le sessioni in questo progetto sono fissate o in esecuzione, non c’è nulla da archiviare",
+      "allPinned": "Tutte le sessioni in questo progetto sono fissate, nessuna verrà archiviata",
+      "allRunning": "Tutte le sessioni in questo progetto sono in esecuzione. Interrompile prima di archiviarle.",
+      "archiveEmpty": "Nessuna sessione da archiviare in questo progetto",
+      "unarchiveEmpty": "Nessuna sessione archiviata da ripristinare in questo progetto",
+      "archivePartialFailure": "Archiviate {{ok}}, {{fail}} non riuscite. Riprova.",
+      "unarchivePartialFailure": "Ripristinate {{ok}}, {{fail}} non riuscite. Riprova.",
+      "previewFailed": "Impossibile verificare le attività del progetto. Riprova.",
+      "unsupported": "Questo computer richiede una versione più recente di Cindy per archiviare interi progetti.",
+      "skippedNotice": "Saltate {{skip}} sessioni"
     }
   },
   "detail": {

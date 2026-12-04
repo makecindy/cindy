@@ -197,7 +197,8 @@
     "detailDefault": "Questa operazione ripristina i file qui sotto ed elimina la parte della chat successiva a questo messaggio.",
     "detailEmpty": "Non sono state rilevate modifiche ai file del progetto dopo questo messaggio.",
     "detailConversationOnly": "I file del progetto non torneranno allo stato precedente.",
-    "detailError": "Il tuo computer ha rifiutato questo ripristino."
+    "detailError": "Il tuo computer ha rifiutato questo ripristino.",
+    "queuedBatchMessages": "Messaggi di questo turno che verranno ritirati insieme:"
   },
   "collab": {
     "dispatchSummaryItem": "{{label}}: {{task}}",
@@ -213,7 +214,18 @@
     "fromWorkerNamed": "Messaggio dal Worker “{{role}}”",
     "fromWorker": "Messaggio dal Worker",
     "fromWorkerBatch": "Rapporto di sistema: {{count}} risultati dei Worker",
-    "emptyMessageBody": "(Messaggio vuoto)"
+    "emptyMessageBody": "(Messaggio vuoto)",
+    "sender": {
+      "lead": "Responsabile",
+      "worker": "Worker",
+      "workers": "{{count}} resoconti dei Worker",
+      "task": "Un'altra attività",
+      "autoDone": "Inviato automaticamente al termine del lavoro del Worker",
+      "autoFailed": "Worker interrotto a causa di un errore · inviato automaticamente",
+      "openTask": "Apri attività",
+      "expand": "Mostra messaggio completo",
+      "collapse": "Comprimi"
+    }
   },
   "contextSheet": {
     "backAccessibility": "Torna al pannello del contesto",
@@ -224,7 +236,8 @@
       "complete": "Completata",
       "budgetLimited": "Limite raggiunto",
       "usageLimited": "Utilizzo limitato",
-      "capacityLimited": "Servizio del modello occupato"
+      "capacityLimited": "Servizio del modello occupato",
+      "networkWaiting": "In attesa della rete"
     },
     "goalLabel": "Obiettivo",
     "goalObjectiveAccessibility": "Contenuto dell'obiettivo",
@@ -249,7 +262,8 @@
     "enablePhotoPermission": "Attiva l'accesso alle foto",
     "enable": "Attiva",
     "icloudTimeout": "La foto è ancora in fase di download da iCloud e il tempo è scaduto. Controlla la connessione di rete e riprova.",
-    "photoNotReadable": "Al momento non è possibile leggere questa foto (il download da iCloud potrebbe non essere ancora terminato). Riprova più tardi."
+    "photoNotReadable": "Al momento non è possibile leggere questa foto (il download da iCloud potrebbe non essere ancora terminato). Riprova più tardi.",
+    "goalNetworkHint": "La rete o il Proxy è temporaneamente non disponibile — l'obiettivo riprenderà automaticamente una volta ristabilita la connessione"
   },
   "pluginSetup": {
     "remoteDesktop": "Apri l'app desktop",

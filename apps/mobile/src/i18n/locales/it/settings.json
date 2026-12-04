@@ -205,7 +205,10 @@
     "checkFailedDetail": "Verifica degli aggiornamenti non riuscita: {{detail}}",
     "checkFailed": "Verifica degli aggiornamenti non riuscita. Riprova più tardi.",
     "currentLabel": "Versione attuale",
-    "pairedDesktopLabel": "Versione desktop abbinata"
+    "pairedDesktopLabel": "Versione desktop abbinata",
+    "tryBetaHint": "Vuoi provare le versioni di anteprima? Visita il nostro sito web ›",
+    "tryBetaHintAccessibility": "Apri la pagina di download di Cindy nel browser per le versioni di anteprima",
+    "releaseNotesAction": "Note di rilascio"
   },
   "betaChannel": {
     "title": "Canale beta",
