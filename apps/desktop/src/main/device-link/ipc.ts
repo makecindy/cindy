@@ -82,6 +82,8 @@ import {
 import {
   configureDesktopWolTransport,
   desktopWolService,
+  getDesktopWolAccountScope,
+  readTrustedWolProxyIdsForAccount,
   WOL_WAKE_CHANNEL,
 } from './wolService.desktop';
 import type { AgentNetRejoinOutcome } from './deviceRejoin.js';
@@ -483,7 +485,10 @@ export async function handleSetRemotePowerControlEnabled(
 
 export async function handleGetWolStatus(): Promise<DeviceLinkWolStatusSnapshot> {
   const snapshot = await desktopWolService.getControllerStatusSnapshot();
-  const trustedProxyDeviceIds = readDeviceLinkSettings().wolTrustedProxyDeviceIds ?? [];
+  const trustedProxyDeviceIds = readTrustedWolProxyIdsForAccount(
+    readDeviceLinkSettings().wolTrustedProxyDeviceIdsByAccount,
+    getDesktopWolAccountScope(),
+  );
   return {
     ...snapshot,
     trustedProxyDeviceIds,

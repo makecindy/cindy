@@ -9,7 +9,13 @@ import { WOL_WAKE_CHANNEL, type WolRequest } from '@cindy/device-link';
 import * as authManager from '../authManager.js';
 import { isControllerAccessAllowed } from './remoteControlAccess.js';
 import { readDeviceLinkSettings } from './settings-store.desktop.js';
-import { createWolService, type WolAccountDevice } from './wolServiceCore.js';
+import {
+  createWolService,
+  isWolProfileProxyAuthorizedForAccount,
+  readTrustedWolProxyIdsForAccount,
+  updateTrustedWolProxyMapForAccount,
+  type WolAccountDevice,
+} from './wolServiceCore.js';
 
 export type * from './wolServiceCore.js';
 
@@ -25,14 +31,16 @@ export function configureDesktopWolTransport(ports: DesktopWolTransportPorts): v
   transportPorts = ports;
 }
 
+export function getDesktopWolAccountScope(): string | null {
+  const userId = authManager.getCurrentUserId()?.trim();
+  if (!userId) return null;
+  const realm = authManager.getActiveAuthRealm();
+  return `${realm}:${userId}`;
+}
+
 export const desktopWolService = createWolService({
   getUserDataDir: () => app.getPath('userData'),
-  getAccountScope: () => {
-    const userId = authManager.getCurrentUserId()?.trim();
-    if (!userId) return null;
-    const realm = authManager.getActiveAuthRealm();
-    return `${realm}:${userId}`;
-  },
+  getAccountScope: getDesktopWolAccountScope,
   getSelfDeviceId: () => transportPorts?.getSelfDeviceId() ?? authManager.getDeviceId() ?? null,
   listAccountDevices: async () => {
     if (!transportPorts) return [];
@@ -43,11 +51,13 @@ export const desktopWolService = createWolService({
     readDeviceLinkSettings().remoteControlEnabled && isControllerAccessAllowed(controllerDeviceId),
   isProfileProxyAuthorized: (controllerDeviceId) => {
     const settings = readDeviceLinkSettings();
-    return (
-      settings.remoteControlEnabled
-      && isControllerAccessAllowed(controllerDeviceId)
-      && (settings.wolTrustedProxyDeviceIds?.includes(controllerDeviceId) === true)
-    );
+    return isWolProfileProxyAuthorizedForAccount({
+      remoteControlEnabled: settings.remoteControlEnabled,
+      isControllerAllowed: isControllerAccessAllowed(controllerDeviceId),
+      trustedByAccount: settings.wolTrustedProxyDeviceIdsByAccount,
+      accountScope: getDesktopWolAccountScope(),
+      controllerDeviceId,
+    });
   },
   invokePeerWol: async (deviceId, request) => {
     if (!transportPorts) {
@@ -57,4 +67,8 @@ export const desktopWolService = createWolService({
   },
 });
 
-export { WOL_WAKE_CHANNEL };
+export {
+  WOL_WAKE_CHANNEL,
+  readTrustedWolProxyIdsForAccount,
+  updateTrustedWolProxyMapForAccount,
+};

@@ -34,6 +34,7 @@ import { AgentNetWorkerSocket } from '@cindy/agent-net';
 import { createSchedulerMcpServer } from '@cindy/mcps';
 import { createPrivateNetwork, generateIdentity, issueCertificate } from '@cindy/agent-net-relay';
 import { readDeviceLinkInvokeSourceDevice, readDeviceLinkModelSelectionOrigin } from '../../desktop/src/main/device-link/invoke-context.ts';
+import { updateTrustedWolProxyMapForAccount } from '../../desktop/src/main/device-link/wolServiceCore.ts';
 import { setSharedTaskDispatchHost } from '../../desktop/src/main/device-link/sharedTaskDispatch.ts';
 import { getOfficialAgentNetPeerBase, parseAgentNetUdpPort } from '../../desktop/src/main/device-link/agentNetStunDiscovery.ts';
 import { createHostDeviceLink, HOST_DISPATCH_PORTS_WHILE_HELD } from './device-link.ts';
@@ -4349,4 +4350,109 @@ test('Host syncs online peer WOL profile on connect and persists it to profileDi
   assert.ok(saved.includes('peer-pc'), 'expected peer-pc to be persisted in Host WOL registry');
   assert.ok(saved.includes('A4:83:E7:12:34:56'), 'expected peer-pc MAC profile to be persisted');
   await host.stop();
+});
+
+// Regression (PR #15380): Node Host must scope wolTrustedProxyDeviceIdsByAccount per ownerId
+// so switching accounts on the same machine denies previously trusted proxy deviceIds by default.
+// Tier: unit with loopback WebSocket relay in-process.
+test('Host scopes trusted WOL proxy grants by ownerId so switching accounts denies same proxy deviceId', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-wol-account-scope-'));
+  configureAppDataDir(profile);
+  const trustedByAccount = updateTrustedWolProxyMapForAccount(undefined, 'wol-owner-a', 'proxy-pc', true);
+  fs.writeFileSync(
+    path.join(profile, 'device-link-settings.json'),
+    JSON.stringify({ remoteControlEnabled: true, wolTrustedProxyDeviceIdsByAccount: trustedByAccount }, null, 2),
+  );
+
+  const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  let host;
+  let hostSocket = null;
+  const invokeResults = new Map();
+  t.after(async () => {
+    await host?.stop().catch(() => {});
+    wss.close();
+    fs.rmSync(profile, { recursive: true, force: true });
+  });
+  wss.on('connection', (socket, req) => {
+    const id = req.headers.authorization?.replace('Bearer synthetic-', '');
+    hostSocket = socket;
+    socket.on('message', raw => {
+      const frame = JSON.parse(raw.toString());
+      if (frame.kind === 'hello') {
+        socket.send(JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'hello-ack',
+          payload: {
+            serverProtocolVersion: PROTOCOL_VERSION,
+            deviceId: id,
+            userId: 'synthetic-same-user',
+            capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
+          },
+        }));
+      } else if (frame.kind === 'ping') {
+        socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'pong' }));
+      } else if (frame.kind === 'invoke-result' && frame.id) {
+        invokeResults.set(frame.id, frame.payload);
+      }
+    });
+  });
+  await once(wss, 'listening');
+  const url = `ws://127.0.0.1:${wss.address().port}`;
+
+  const invokeProfileFromProxy = async (ownerId, reqId) => {
+    configureHostOwner({ userDataDir: profile, ownerId });
+    hostSocket = null;
+    host = createHostDeviceLink({
+      profileDir: profile,
+      worktree: createHostWorktreeLifecycle(profile),
+      version: 'test',
+      sessionInTurn: () => false,
+      getWsUrl: () => url,
+      getToken: async () => 'synthetic-host',
+      canRegister: () => true,
+      listAccountDeviceViews: async () => ({
+        devices: [
+          { deviceId: 'host', name: 'Host', platform: 'linux', online: true, remoteControlEnabled: true },
+          { deviceId: 'proxy-pc', name: 'Proxy PC', platform: 'darwin', online: true, remoteControlEnabled: true },
+        ],
+      }),
+      invoke: async () => ({ status: 404, body: {} }),
+      subscribe: () => () => {},
+      createRuntimeSession: async () => { throw new Error('unused'); },
+      closeRuntimeSession: async () => {},
+    });
+    await host.setEnabled(true);
+    await waitFor(() => host.state().status === 'online' && hostSocket !== null);
+    hostSocket.send(JSON.stringify({
+      v: PROTOCOL_VERSION,
+      kind: 'link-open',
+      id: `open-${reqId}`,
+      src: 'proxy-pc',
+      dst: 'host',
+      payload: { protocolVersion: PROTOCOL_VERSION, appVersion: 'test', platform: 'darwin' },
+    }));
+    hostSocket.send(JSON.stringify({
+      v: PROTOCOL_VERSION,
+      kind: 'invoke',
+      id: reqId,
+      src: 'proxy-pc',
+      dst: 'host',
+      payload: { channel: WOL_WAKE_CHANNEL, args: [{ op: 'profile' }] },
+    }));
+    await waitFor(() => invokeResults.has(reqId));
+    const payload = invokeResults.get(reqId);
+    await host.stop();
+    host = undefined;
+    return payload;
+  };
+
+  // Owner A explicitly trusted proxy-pc -> op: 'profile' succeeds.
+  const ownerAResult = await invokeProfileFromProxy('wol-owner-a', 'req-owner-a');
+  assert.equal(ownerAResult.ok, true, `expected Owner A profile request to succeed, got: ${JSON.stringify(ownerAResult)}`);
+  assert.equal(ownerAResult.result?.version, 1);
+
+  // Switching to Owner B with the exact same settings file -> proxy-pc must be denied by default.
+  const ownerBResult = await invokeProfileFromProxy('wol-owner-b', 'req-owner-b');
+  assert.equal(ownerBResult.ok, false, 'expected Owner B to deny proxy-pc by default');
+  assert.match(String(ownerBResult.error?.message ?? ownerBResult.error?.code ?? ''), /WOL_PROFILE_FORBIDDEN/);
 });

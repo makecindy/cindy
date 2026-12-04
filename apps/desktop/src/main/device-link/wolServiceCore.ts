@@ -37,7 +37,11 @@ import {
 } from '@cindy/device-link';
 import { isMobilePlatform } from '@cindy/maker-shared/device-list';
 import { createLogger } from '../logger.js';
-import { createWolRegistryStore, type WolRegistryStore } from './wolRegistryStore.js';
+import {
+  createWolRegistryStore,
+  hashWolAccountScope,
+  type WolRegistryStore,
+} from './wolRegistryStore.js';
 
 const log = createLogger('device-link:wol');
 
@@ -94,13 +98,18 @@ export interface WolServicePorts {
   isControllerAuthorized?: (controllerDeviceId: string) => boolean;
   /**
    * Independent proxy authorization bound to the authenticated controller device identity
-   * (e.g. local `wolTrustedProxyDeviceIds` grant). Required before returning raw NIC/MAC profiles
+   * (e.g. account-scoped `wolTrustedProxyDeviceIdsByAccount` grant). Required before returning raw NIC/MAC profiles
    * (`op: 'profile'`); defaults to fail-closed (`false`) so self-reported `platform` alone never grants access.
    */
   isProfileProxyAuthorized?: (controllerDeviceId: string) => boolean;
   invokePeerWol: (deviceId: string, request: WolRequest) => Promise<unknown>;
   readNetworkInterfaces?: () => Readonly<Record<string, readonly NetworkInterfaceEntryLike[] | undefined>>;
-  sendUdpPacket?: (packet: Uint8Array, broadcastAddress: string, port: WolPort) => Promise<void>;
+  sendUdpPacket?: (
+    packet: Uint8Array,
+    broadcastAddress: string,
+    port: WolPort,
+    beforeSend?: () => void,
+  ) => Promise<void>;
   executePowerAction?: (action: WolPowerAction) => Promise<void>;
   /** Schedules a delayed power action and optionally returns a cancellation handle. */
   schedulePowerAction?: (fn: () => void, delayMs: number) => (() => void) | void;
@@ -117,13 +126,122 @@ function shortRef(id: string): string {
   return id.length > 8 ? id.slice(0, 8) : id;
 }
 
+export interface WolUdpSocketLike {
+  once(event: 'error', listener: (err: Error) => void): unknown;
+  bind(port: number, callback: () => void): unknown;
+  setBroadcast(flag: boolean): unknown;
+  send(
+    msg: Buffer,
+    offset: number,
+    length: number,
+    port: number,
+    address: string,
+    callback: (err: Error | null) => void,
+  ): unknown;
+  close(): unknown;
+}
+
+export function readTrustedWolProxyIdsForAccount(
+  trustedByAccount: Readonly<Record<string, readonly string[]>> | undefined,
+  accountScope: string | null | undefined,
+): string[] {
+  const scope = accountScope?.trim();
+  if (!scope || !trustedByAccount) return [];
+  const key = hashWolAccountScope(scope);
+  const list = trustedByAccount[key];
+  return Array.isArray(list) ? [...list] : [];
+}
+
+export function isWolProfileProxyAuthorizedForAccount(params: {
+  remoteControlEnabled: boolean;
+  isControllerAllowed: boolean;
+  trustedByAccount: Readonly<Record<string, readonly string[]>> | undefined;
+  accountScope: string | null | undefined;
+  controllerDeviceId: string;
+}): boolean {
+  if (!params.remoteControlEnabled || !params.isControllerAllowed) return false;
+  const controllerId = params.controllerDeviceId.trim();
+  if (!controllerId) return false;
+  const trusted = readTrustedWolProxyIdsForAccount(params.trustedByAccount, params.accountScope);
+  return trusted.includes(controllerId);
+}
+
+export function updateTrustedWolProxyMapForAccount(
+  currentMap: Readonly<Record<string, readonly string[]>> | undefined,
+  accountScope: string | null | undefined,
+  deviceId: string,
+  trusted: boolean,
+): Record<string, string[]> | undefined {
+  const scope = accountScope?.trim();
+  const normalizedDeviceId = deviceId.trim();
+  if (!scope || !normalizedDeviceId) {
+    if (!currentMap) return undefined;
+    const copy: Record<string, string[]> = {};
+    for (const [k, v] of Object.entries(currentMap)) {
+      if (v.length > 0) copy[k] = [...v];
+    }
+    return Object.keys(copy).length > 0 ? copy : undefined;
+  }
+  const key = hashWolAccountScope(scope);
+  const nextMap: Record<string, string[]> = {};
+  if (currentMap) {
+    for (const [k, v] of Object.entries(currentMap)) {
+      if (v.length > 0) nextMap[k] = [...v];
+    }
+  }
+  const existing = nextMap[key] ?? [];
+  const updated = trusted
+    ? (existing.includes(normalizedDeviceId) ? existing : [...existing, normalizedDeviceId])
+    : existing.filter((id) => id !== normalizedDeviceId);
+  if (updated.length > 0) {
+    nextMap[key] = updated;
+  } else {
+    delete nextMap[key];
+  }
+  return Object.keys(nextMap).length > 0 ? nextMap : undefined;
+}
+
+function isExplicitWolProfileRevocationError(error: unknown): boolean {
+  const extracted = extractWolErrorCode(error);
+  if (extracted === 'WOL_PROFILE_FORBIDDEN' || extracted === 'WOL_ACCESS_REVOKED') {
+    return true;
+  }
+  const obj = error && typeof error === 'object' ? (error as { code?: unknown; message?: unknown }) : null;
+  const rawCode = typeof obj?.code === 'string' ? obj.code : '';
+  if (rawCode === 'ACCESS_REVOKED' || rawCode === 'REMOTE_DISABLED') {
+    return true;
+  }
+  const message =
+    error instanceof Error
+      ? error.message
+      : typeof obj?.message === 'string'
+        ? obj.message
+        : String(error ?? '');
+  return /\b(?:WOL_PROFILE_FORBIDDEN|WOL_ACCESS_REVOKED|ACCESS_REVOKED|REMOTE_DISABLED)\b/.test(message);
+}
+
+function isWakeAbortError(error: unknown): boolean {
+  const obj = error && typeof error === 'object' ? (error as { code?: unknown }) : null;
+  const rawCode = typeof obj?.code === 'string' ? obj.code : '';
+  if (rawCode === 'ACCESS_REVOKED' || rawCode === 'REMOTE_DISABLED') {
+    return true;
+  }
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return (
+    /\[WOL_ACCESS_REVOKED\]/.test(message)
+    || /\[WOL_UNAVAILABLE\]\s+(?:Wake-on-LAN service has stopped|Account context changed)/.test(message)
+  );
+}
+
 export function sendWolMagicPacketUdp(
   packet: Uint8Array,
   broadcastAddress: string,
   port: WolPort = WOL_DEFAULT_PORT,
+  beforeSend?: () => void,
+  createSocket: () => WolUdpSocketLike = () => dgram.createSocket('udp4'),
 ): Promise<void> {
   return new Promise<void>((resolve, reject) => {
-    const socket = dgram.createSocket('udp4');
+    const socket = createSocket();
     let settled = false;
     const finish = (err?: Error) => {
       if (settled) return;
@@ -139,6 +257,9 @@ export function sendWolMagicPacketUdp(
     socket.once('error', (err) => finish(err));
     socket.bind(0, () => {
       try {
+        // Final authorization, account-generation, and Host lifecycle re-check immediately
+        // before committing the packet to the bound UDP socket.
+        beforeSend?.();
         socket.setBroadcast(true);
         const buf = Buffer.from(packet.buffer, packet.byteOffset, packet.byteLength);
         socket.send(buf, 0, buf.length, port, broadcastAddress, (err) => {
@@ -420,13 +541,25 @@ export function createWolService(ports: WolServicePorts) {
     for (const iface of matched) {
       assertWakeStillValid();
       const packet = buildWolMagicPacket(iface.mac);
+      let abortedByGuard = false;
+      const beforeSend = () => {
+        try {
+          assertWakeStillValid();
+        } catch (err) {
+          abortedByGuard = true;
+          throw err;
+        }
+      };
       try {
-        await sendUdpPacket(packet, iface.broadcastAddress, port);
+        await sendUdpPacket(packet, iface.broadcastAddress, port, beforeSend);
         packetsSent += 1;
         if (!sentCidrs.includes(iface.subnetCidr)) {
           sentCidrs.push(iface.subnetCidr);
         }
-      } catch {
+      } catch (error) {
+        if (abortedByGuard || isWakeAbortError(error)) {
+          throw error;
+        }
         // Continue trying remaining matched interfaces if multiple NICs share the LAN.
       }
     }
@@ -678,8 +811,20 @@ export function createWolService(ports: WolServicePorts) {
           if (parsed && parsed.interfaces.length > 0) {
             registry.upsertDevice(accountScope, peer.deviceId, parsed.interfaces, now());
           }
-        } catch {
-          // Older peers or transiently unreachable peers are skipped without failing sync.
+        } catch (error) {
+          // Explicit revocation / refusal from the target (e.g. "代发唤醒" revoked, controller
+          // revoked, or remote control disabled) MUST purge cached disk/memory profiles and bump
+          // device generation so stale in-flight syncs cannot write back. Transient offline /
+          // timeout / network failures keep the cached profile so normal offline WOL still works.
+          if (
+            isExplicitWolProfileRevocationError(error)
+            && !disposed
+            && observeAccountScope() === accountScope
+            && accountGeneration === capturedAccountGen
+          ) {
+            registry.removeDevice(accountScope, peer.deviceId);
+            deviceGeneration.set(peer.deviceId, getDeviceGeneration(peer.deviceId) + 1);
+          }
         }
       });
     })();

@@ -48,7 +48,10 @@ import { createInvokeRegistry } from '../../desktop/src/main/device-link/invokeR
 import { RemoteResourceRegistry, RemoteResourceRegistryError, type RemoteResourceProvider } from '../../desktop/src/main/device-link/remoteResourceRegistry.js';
 import { toLegacyUsdModelPricing } from '../../desktop/src/main/maker-ipc/usageHandlers.js';
 import { createDeviceLinkSettingsStore } from '../../desktop/src/main/device-link/settings-store.js';
-import { createWolService } from '../../desktop/src/main/device-link/wolServiceCore.js';
+import {
+  createWolService,
+  isWolProfileProxyAuthorizedForAccount,
+} from '../../desktop/src/main/device-link/wolServiceCore.js';
 import { createRemoteControlAccess } from '../../desktop/src/main/device-link/remoteControlAccessCore.js';
 import { createOrcaCatalogAuthority } from '../../desktop/src/main/device-link/orcaCatalogAuthority.js';
 import { createAvailabilityPolicy } from '../../desktop/src/main/device-link/providerShareAvailabilityPolicyCore.js';
@@ -1493,11 +1496,13 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     isProfileProxyAuthorized: (controllerDeviceId) => {
       if (closed || !current()) return false;
       const currentSettings = settings.readDeviceLinkSettings();
-      return (
-        currentSettings.remoteControlEnabled
-        && access.isControllerAccessAllowed(controllerDeviceId)
-        && (currentSettings.wolTrustedProxyDeviceIds?.includes(controllerDeviceId) === true)
-      );
+      return isWolProfileProxyAuthorizedForAccount({
+        remoteControlEnabled: currentSettings.remoteControlEnabled,
+        isControllerAllowed: access.isControllerAccessAllowed(controllerDeviceId),
+        trustedByAccount: currentSettings.wolTrustedProxyDeviceIdsByAccount,
+        accountScope: currentHostOwnerStamp()?.dataOwnerId ?? null,
+        controllerDeviceId,
+      });
     },
     invokePeerWol: async (peer, request) => {
       const res = await invokeSameAccountDevice(peer, WOL_WAKE_CHANNEL, [request], true, undefined, true);

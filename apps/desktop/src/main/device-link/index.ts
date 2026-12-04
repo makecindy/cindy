@@ -152,7 +152,12 @@ import {
   setDispatchPresenceOfflineCheck,
   setWolRemoteHandler,
 } from './dispatch.desktop';
-import { desktopWolService } from './wolService.desktop';
+import {
+  desktopWolService,
+  getDesktopWolAccountScope,
+  readTrustedWolProxyIdsForAccount,
+  updateTrustedWolProxyMapForAccount,
+} from './wolService.desktop';
 import { createDesktopSshAccessTarget } from '../ssh-access/sshAccessTarget.desktop.js';
 import { createDesktopSshAccessController } from '../ssh-access/sshAccessController.desktop.js';
 import { broadcastSshAccessChanged, broadcastSshDeviceHostsChanged } from '../ssh-access/ipc.desktop.js';
@@ -2700,20 +2705,20 @@ export async function setRemotePowerControlEnabled(enabled: boolean): Promise<vo
 }
 
 /**
- * 显式授权/撤销某台已认证同账号设备作为本机的局域网 WOL 档案代理（绑定到 deviceId）。
- * 仅获此授权的设备才能通过 `op: 'profile'` 读取本机原始网卡资料；未授权设备仅可读取脱敏 `probe` 摘要。
+ * 显式授权/撤销某台已认证同账号设备作为本机的局域网 WOL 档案代理（绑定到当前账号桶与 deviceId）。
+ * 仅获此授权的设备才能通过 `op: 'profile'` 读取本机原始网卡资料；切换账号后自动隔离且默认拒绝。
  */
 export async function setWolTrustedProxyDevice(deviceId: string, trusted: boolean): Promise<string[]> {
+  const accountScope = getDesktopWolAccountScope();
+  if (!accountScope) return [];
   const normalized = deviceId.trim();
-  if (!normalized) return readDeviceLinkSettings().wolTrustedProxyDeviceIds ?? [];
-  const next = await updateDeviceLinkSetting('wolTrustedProxyDeviceIds', (latest) => {
-    const current = Array.isArray(latest) ? latest : [];
-    const updated = trusted
-      ? (current.includes(normalized) ? current : [...current, normalized])
-      : current.filter((id) => id !== normalized);
-    return updated.length > 0 ? updated : undefined;
-  });
-  return next ?? [];
+  if (!normalized) {
+    return readTrustedWolProxyIdsForAccount(readDeviceLinkSettings().wolTrustedProxyDeviceIdsByAccount, accountScope);
+  }
+  const next = await updateDeviceLinkSetting('wolTrustedProxyDeviceIdsByAccount', (latest) =>
+    updateTrustedWolProxyMapForAccount(latest, accountScope, normalized, trusted),
+  );
+  return readTrustedWolProxyIdsForAccount(next, accountScope);
 }
 
 /** 被控端:控制端展示名(链路/presence 优先,其次本机缓存);都没有时返回 undefined。 */

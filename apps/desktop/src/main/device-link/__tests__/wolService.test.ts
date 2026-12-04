@@ -24,7 +24,15 @@ import {
   type WolRequest,
 } from '@cindy/device-link';
 import { createWolRegistryStore } from '../wolRegistryStore.js';
-import { createWolService, type WolAccountDevice } from '../wolServiceCore.js';
+import {
+  createWolService,
+  isWolProfileProxyAuthorizedForAccount,
+  readTrustedWolProxyIdsForAccount,
+  sendWolMagicPacketUdp,
+  updateTrustedWolProxyMapForAccount,
+  type WolAccountDevice,
+  type WolUdpSocketLike,
+} from '../wolServiceCore.js';
 import { createInboundDispatch } from '../dispatch.js';
 import { clearControllerPlatforms, setControllerPlatform } from '../controllerPlatform.js';
 
@@ -50,7 +58,12 @@ describe('WolService & WolRegistryStore', () => {
     isControllerAuthorized?: (controllerDeviceId: string) => boolean;
     isProfileProxyAuthorized?: (controllerDeviceId: string) => boolean;
     invokePeerWol?: (deviceId: string, request: WolRequest) => Promise<unknown>;
-    sendUdpPacket?: (packet: Uint8Array, broadcastAddress: string, port: WolPort) => Promise<void>;
+    sendUdpPacket?: (
+      packet: Uint8Array,
+      broadcastAddress: string,
+      port: WolPort,
+      beforeSend?: () => void,
+    ) => Promise<void>;
     schedulePowerAction?: (fn: () => void, delayMs: number) => (() => void) | void;
     probeTimeoutMs?: number;
     snapshotTotalTimeoutMs?: number;
@@ -788,5 +801,243 @@ describe('WolService & WolRegistryStore', () => {
       proxyUpdateRequired: false,
     });
     expect(snapshot.remotePowerEnabledDeviceIds).toEqual(['fast-1']);
+  });
+
+  it('purges cached & persisted profile when target revokes proxy authorization, blocks stale in-flight sync, and retains cache on transient offline errors', async () => {
+    let mode: 'allow' | 'offline' | 'timeout' | 'revoked' | 'slow-allow' = 'allow';
+    let releaseSlowProfile!: (value: unknown) => void;
+
+    const h = makeHarness({
+      devices: [
+        { deviceId: 'proxy-mac', online: true, platform: 'darwin', remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+        { deviceId: 'target-pc', online: true, platform: 'win32', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+      ],
+      invokePeerWol: async (_deviceId, req) => {
+        if (req.op !== 'profile') throw new Error('unexpected op');
+        if (mode === 'allow') {
+          return {
+            version: 1,
+            interfaces: [{ mac: 'A4:83:E7:12:34:56', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+            remotePowerEnabled: false,
+          };
+        }
+        if (mode === 'slow-allow') {
+          return new Promise((resolve) => {
+            releaseSlowProfile = resolve;
+          });
+        }
+        if (mode === 'offline') {
+          throw Object.assign(new Error('Device offline'), { code: 'DEVICE_OFFLINE' });
+        }
+        if (mode === 'timeout') {
+          throw Object.assign(new Error('Invoke timed out'), { code: 'INVOKE_TIMEOUT' });
+        }
+        throw new Error('[WOL_PROFILE_FORBIDDEN] Peer is not authorized as a LAN wake proxy for this computer');
+      },
+    });
+
+    // 1) Initial authorized sync populates memory + disk registry.
+    await h.service.syncOnlinePeers();
+    const freshReader = createWolRegistryStore({ getUserDataDir: () => tempDir });
+    expect(freshReader.getDevice('global:user-1', 'target-pc')?.interfaces[0]?.mac).toBe('A4:83:E7:12:34:56');
+
+    // 2) Transient offline / timeout errors MUST keep cached profile so offline WOL still works.
+    h.advanceClock(65_000);
+    mode = 'offline';
+    await h.service.syncOnlinePeers();
+    expect(freshReader.getDevice('global:user-1', 'target-pc')).not.toBeNull();
+
+    h.advanceClock(65_000);
+    mode = 'timeout';
+    await h.service.syncOnlinePeers();
+    expect(freshReader.getDevice('global:user-1', 'target-pc')).not.toBeNull();
+
+    h.setDevices([
+      { deviceId: 'proxy-mac', online: true, platform: 'darwin', remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+      { deviceId: 'target-pc', online: false, platform: 'win32', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+    ]);
+    const probeWhileOffline = await h.service.handleRemoteRequest({ op: 'probe' }, 'phone-1');
+    expect('wakeableTargets' in probeWhileOffline && probeWhileOffline.wakeableTargets.map((t) => t.deviceId)).toEqual(['target-pc']);
+    const wakeOffline = await h.service.handleRemoteRequest({ op: 'wake', targetDeviceId: 'target-pc' }, 'phone-1');
+    expect('packetsSent' in wakeOffline && wakeOffline.packetsSent).toBe(1);
+    expect(h.sentPackets).toHaveLength(1);
+
+    // 3) Target comes back online, starts a slow profile sync, then revokes "代发唤醒"
+    //    before the slow reply arrives. A forced revocation sync must purge disk & memory
+    //    and prevent the stale slow reply from writing back.
+    h.advanceClock(65_000);
+    h.setDevices([
+      { deviceId: 'proxy-mac', online: true, platform: 'darwin', remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+      { deviceId: 'target-pc', online: true, platform: 'win32', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+    ]);
+    mode = 'slow-allow';
+    const staleSync = h.service.syncOnlinePeers();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    mode = 'revoked';
+    await h.service.syncOnlinePeers(undefined, { force: true });
+
+    // Stale pre-revocation profile reply resolves after revocation; must NOT resurrect cache.
+    releaseSlowProfile({
+      version: 1,
+      interfaces: [{ mac: 'A4:83:E7:12:34:56', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+      remotePowerEnabled: false,
+    });
+    await staleSync;
+
+    expect(freshReader.getDevice('global:user-1', 'target-pc')).toBeNull();
+    h.setDevices([
+      { deviceId: 'proxy-mac', online: true, platform: 'darwin', remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+      { deviceId: 'target-pc', online: false, platform: 'win32', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+    ]);
+    const probeAfterRevoke = await h.service.handleRemoteRequest({ op: 'probe' }, 'phone-1');
+    expect('wakeableTargets' in probeAfterRevoke && probeAfterRevoke.wakeableTargets).toEqual([]);
+    await expect(
+      h.service.handleRemoteRequest({ op: 'wake', targetDeviceId: 'target-pc' }, 'phone-1'),
+    ).rejects.toThrow(/\[WOL_TARGET_UNKNOWN\]/);
+    // Still only the single pre-revocation packet; zero packets sent after revocation.
+    expect(h.sentPackets).toHaveLength(1);
+  });
+
+  it('aborts inside sendWolMagicPacketUdp after socket.bind before socket.send when authorization is revoked or service is disposed', async () => {
+    const createDeferredSocket = () => {
+      let bindCb: (() => void) | null = null;
+      let sendCalls = 0;
+      let closeCalls = 0;
+      const socket: WolUdpSocketLike = {
+        once: () => socket,
+        bind: (_port, cb) => {
+          bindCb = cb;
+          return socket;
+        },
+        setBroadcast: () => socket,
+        send: (_msg, _offset, _length, _port, _addr, cb) => {
+          sendCalls += 1;
+          cb(null);
+          return socket;
+        },
+        close: () => {
+          closeCalls += 1;
+          return socket;
+        },
+      };
+      return {
+        socket,
+        triggerBind: () => bindCb?.(),
+        getSendCalls: () => sendCalls,
+        getCloseCalls: () => closeCalls,
+      };
+    };
+
+    // Case A: controller revoked while UDP socket.bind is pending (even with 2 matched NICs).
+    let authorized = true;
+    const socketsA: Array<ReturnType<typeof createDeferredSocket>> = [];
+    const hRevoke = makeHarness({
+      localNetworks: {
+        en0: [{ address: '192.168.1.10', netmask: '255.255.255.0', family: 'IPv4', mac: 'dc:a6:32:10:20:30', internal: false }],
+        en1: [{ address: '10.0.0.10', netmask: '255.255.255.0', family: 'IPv4', mac: 'dc:a6:32:10:20:31', internal: false }],
+      },
+      isControllerAuthorized: () => authorized,
+      sendUdpPacket: (packet, broadcastAddress, port, beforeSend) => {
+        const fake = createDeferredSocket();
+        socketsA.push(fake);
+        return sendWolMagicPacketUdp(packet, broadcastAddress, port, beforeSend, () => fake.socket);
+      },
+    });
+    hRevoke.registryStore.upsertDevice('global:user-1', 'target-pc', [
+      { mac: 'A4:83:E7:12:34:56', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+      { mac: 'A4:83:E7:12:34:57', broadcastAddress: '10.0.0.255', subnetCidr: '10.0.0.0/24' },
+    ]);
+    const wakeRevoke = hRevoke.service.handleRemoteRequest({ op: 'wake', targetDeviceId: 'target-pc' }, 'ctrl-1');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(socketsA).toHaveLength(1);
+    authorized = false;
+    socketsA[0]!.triggerBind();
+    await expect(wakeRevoke).rejects.toThrow(/\[WOL_ACCESS_REVOKED\]/);
+    expect(socketsA).toHaveLength(1);
+    expect(socketsA[0]!.getSendCalls()).toBe(0);
+    expect(socketsA[0]!.getCloseCalls()).toBe(1);
+
+    // Case B: service disposed while UDP socket.bind is pending -> 0 sends, socket closed.
+    const socketsB: Array<ReturnType<typeof createDeferredSocket>> = [];
+    const hDispose = makeHarness({
+      sendUdpPacket: (packet, broadcastAddress, port, beforeSend) => {
+        const fake = createDeferredSocket();
+        socketsB.push(fake);
+        return sendWolMagicPacketUdp(packet, broadcastAddress, port, beforeSend, () => fake.socket);
+      },
+    });
+    hDispose.registryStore.upsertDevice('global:user-1', 'target-pc', [
+      { mac: 'A4:83:E7:12:34:56', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+    ]);
+    const wakeDispose = hDispose.service.handleRemoteRequest({ op: 'wake', targetDeviceId: 'target-pc' }, 'ctrl-1');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(socketsB).toHaveLength(1);
+    hDispose.service.dispose();
+    socketsB[0]!.triggerBind();
+    await expect(wakeDispose).rejects.toThrow(/\[WOL_UNAVAILABLE\]/);
+    expect(socketsB[0]!.getSendCalls()).toBe(0);
+    expect(socketsB[0]!.getCloseCalls()).toBe(1);
+  });
+
+  it('isolates trusted WOL proxy grants per account scope so switching accounts defaults to denied for the same deviceId', async () => {
+    let trustedByAccount: Record<string, string[]> | undefined;
+    trustedByAccount = updateTrustedWolProxyMapForAccount(trustedByAccount, 'global:user-1', 'proxy-pc', true);
+
+    expect(readTrustedWolProxyIdsForAccount(trustedByAccount, 'global:user-1')).toEqual(['proxy-pc']);
+    expect(readTrustedWolProxyIdsForAccount(trustedByAccount, 'global:user-2')).toEqual([]);
+    expect(readTrustedWolProxyIdsForAccount(trustedByAccount, null)).toEqual([]);
+
+    let activeAccount: string | null = 'global:user-1';
+    const h = makeHarness({
+      accountScope: 'global:user-1',
+      devices: [
+        { deviceId: 'proxy-mac', online: true, platform: 'darwin', remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+        { deviceId: 'proxy-pc', online: true, platform: 'darwin', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+      ],
+      isProfileProxyAuthorized: (controllerDeviceId) =>
+        isWolProfileProxyAuthorizedForAccount({
+          remoteControlEnabled: true,
+          isControllerAllowed: true,
+          trustedByAccount,
+          accountScope: activeAccount,
+          controllerDeviceId,
+        }),
+    });
+
+    // Authorized under global:user-1
+    const replyUser1 = await h.service.handleRemoteRequest(
+      { op: 'profile' },
+      'proxy-pc',
+      { controllerPlatform: 'darwin', isMobileController: false },
+    );
+    expect('interfaces' in replyUser1 && replyUser1.interfaces).toHaveLength(1);
+
+    // Switch to global:user-2 on the same computer: the exact same proxy-pc must be denied by default
+    activeAccount = 'global:user-2';
+    h.setAccountScope('global:user-2');
+    await expect(
+      h.service.handleRemoteRequest(
+        { op: 'profile' },
+        'proxy-pc',
+        { controllerPlatform: 'darwin', isMobileController: false },
+      ),
+    ).rejects.toThrow(/\[WOL_PROFILE_FORBIDDEN\]/);
+
+    // Revoking under global:user-1 clears only global:user-1 without leaving stale entries
+    trustedByAccount = updateTrustedWolProxyMapForAccount(trustedByAccount, 'global:user-1', 'proxy-pc', false);
+    expect(trustedByAccount).toBeUndefined();
+    activeAccount = 'global:user-1';
+    h.setAccountScope('global:user-1');
+    await expect(
+      h.service.handleRemoteRequest(
+        { op: 'profile' },
+        'proxy-pc',
+        { controllerPlatform: 'darwin', isMobileController: false },
+      ),
+    ).rejects.toThrow(/\[WOL_PROFILE_FORBIDDEN\]/);
   });
 });
