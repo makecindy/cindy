@@ -45,7 +45,6 @@ import {
   leaveIncomingShareChooser,
   removeIncomingSharePayload,
   selectIncomingShareDestination,
-  useIncomingShareBatch,
   useIncomingShareBatchById,
   useUnassignedIncomingShareBatches,
 } from '@/session/incomingShare';
@@ -153,7 +152,6 @@ function IncomingShareGroupTile({
 
 /** A destination chooser, not a second sending pipeline. Nothing is sent by selecting a row. */
 export default function IncomingShareScreen() {
-  const batch = useIncomingShareBatch();
   const unassignedBatches = useUnassignedIncomingShareBatches();
   const [selectedBatchId, setSelectedBatchId] = useState<string | null>(null);
   const [handoffBatchId, setHandoffBatchId] = useState<string | null>(null);
@@ -162,7 +160,7 @@ export default function IncomingShareScreen() {
   const selectedBatch = selectedBatchId
     ? unassignedBatches.find((item) => item.id === selectedBatchId) ?? null
     : null;
-  const activeBatch = pinnedBatch ?? selectedBatch ?? unassignedBatches[0] ?? batch;
+  const activeBatch = pinnedBatch ?? selectedBatch ?? unassignedBatches[0];
   const hasActiveBatch = !!activeBatch;
   const activeQueueIndex = activeBatch
     ? Math.max(0, unassignedBatches.findIndex((item) => item.id === activeBatch.id))
@@ -352,9 +350,10 @@ export default function IncomingShareScreen() {
     }
   }, [focused]);
 
+  const isChooserClosing = () => handoffBatchIdRef.current !== null || cancelReleasedRef.current;
+
   const choose = (destination: string, action: () => void, newSessionDevice?: NewSessionDeviceOption) => {
-    // A queued second press must not replace the destination during transition.
-    if (!activeBatch || !navigation.isFocused() || handoffBatchIdRef.current === activeBatch.id) return;
+    if (!activeBatch || !navigation.isFocused() || isChooserClosing()) return;
     handoffBatchIdRef.current = activeBatch.id;
     setHandoffBatchId(activeBatch.id);
     if (selectIncomingShareDestination(activeBatch.id, destination, newSessionDevice)) action();
@@ -371,7 +370,7 @@ export default function IncomingShareScreen() {
     // The batch deliberately survives handoff or a failed native cancellation.
     setLeaving(true);
     leaveIncomingShareChooser(
-      cancelReleasedRef.current || handoffBatchIdRef.current ? null : (activeBatch?.id ?? null),
+      isChooserClosing() ? null : (activeBatch?.id ?? null),
       repeat,
     );
   });
@@ -379,6 +378,7 @@ export default function IncomingShareScreen() {
   const back = () => goBackGuarded(router);
 
   const cancel = () => {
+    if (isChooserClosing()) return;
     if (!activeBatch) { back(); return; }
     const hasAnotherQueued = unassignedBatches.length > 1;
     try {
@@ -399,7 +399,7 @@ export default function IncomingShareScreen() {
   };
 
   const removeItem = (payloadIndex: number) => {
-    if (!activeBatch) return;
+    if (!activeBatch || isChooserClosing()) return;
     const isLastPayload = activeBatch.payloads.length <= 1;
     const hasAnotherQueued = unassignedBatches.length > 1;
     try {

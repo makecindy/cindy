@@ -112,7 +112,8 @@ it('receives a native text-only share as text instead of a fictitious file', () 
 });
 
 it('cancels an unclaimed share so sharing the same text again can open a fresh chooser', () => {
-  const ack = share();
+  const ack = vi.fn();
+  stageIncomingShareBatch([link, file], ack);
   expect(discardIncomingShareBatch(incomingShareBatchId([link, file]))).toBe(true);
   act(() => root.render(<Composer />));
   expect(ack).toHaveBeenCalledOnce(); expect(appendText).not.toHaveBeenCalled();

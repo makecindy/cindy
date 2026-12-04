@@ -223,7 +223,7 @@ describe('incoming Share Extension payloads', () => {
     const reading = receiveIncomingShare({ ...native,
       getSharedPayloadsAsync: () => new Promise<typeof raw>(resolve => { release = resolve; }),
     });
-    expect(selectIncomingShareDestination(firstId, 'task-a')).toBe(true);
+    if (action === 'consume') expect(selectIncomingShareDestination(firstId, 'task-a')).toBe(true);
     expect(action === 'consume' ? consumeIncomingShareBatch(firstId) : discardIncomingShareBatch(firstId)).toBe(true);
     const next = stageIncomingShareBatch([payload({ value: 'next share' })], vi.fn())!;
     release(raw); await reading;
@@ -531,6 +531,10 @@ it('uses native tombstone discard when cancelling a received share, while normal
 
   id = 'consume-me';
   receiveIncomingShare(native);
+  expect(selectIncomingShareDestination('consume-me', 'new')).toBe(true);
+  expect(selectIncomingShareDestination('consume-me', 'other')).toBe(false);
+  expect(discardIncomingShareBatch('consume-me')).toBe(false);
+  expect(discardSharedPayloads).toHaveBeenCalledTimes(1);
   expect(consumeIncomingShareBatch('consume-me')).toBe(true);
   expect(clearSharedPayloads).toHaveBeenCalledExactlyOnceWith(raw);
   expect(discardSharedPayloads).toHaveBeenCalledTimes(1);

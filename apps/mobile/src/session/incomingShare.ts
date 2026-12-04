@@ -263,7 +263,7 @@ export function selectIncomingShareDestination(id: string, destination: string, 
   const index = pendingBatches.findIndex((batch) => batch.id === id);
   if (index < 0) return false;
   const batch = pendingBatches[index]!;
-  if (!isMobileAuthOwnerCurrent(batch.owner)) return false;
+  if (batch.destination || !isMobileAuthOwnerCurrent(batch.owner)) return false;
   pendingBatches[index] = { ...batch, destination, newSessionDevice };
   refreshCurrentBatch();
   emit();
@@ -338,7 +338,7 @@ export function consumeIncomingShareBatch(id: string): boolean {
 /** Cancelling the chooser discards only this share via native tombstone, never the source app's files. */
 export function discardIncomingShareBatch(id: string): boolean {
   const batch = pendingBatches.find((item) => item.id === id);
-  if (!batch || !finishIncomingShareBatch(id, 'discard')) return false;
+  if (!batch || batch.destination || !finishIncomingShareBatch(id, 'discard')) return false;
   void deleteIncomingSharedFiles(batch.payloads.filter(isFilePayload).map(payload => payload.contentUri ?? payload.value)).catch(() => undefined);
   return true;
 }

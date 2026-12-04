@@ -428,6 +428,26 @@ it('explicitly cancels via header action and surfaces an inline retry message wh
   await act(() => { expect(consumeIncomingShareBatch('share-1')).toBe(false); });
 });
 
+it('ignores late Cancel taps during handoff without discarding the handed-off or next queued share', async () => {
+  const acknowledge = vi.fn();
+  const discard = vi.fn();
+  stageIncomingShareBatch([{ value: 'https://example.invalid/handoff', shareType: 'url' } as any], acknowledge, 'handoff', discard);
+  mock.readDevices.mockResolvedValue({ devices: [desktop('first')] });
+  await act(async () => root.render(el(IncomingShareScreen)));
+
+  const cancelButton = container.querySelector<HTMLButtonElement>('[data-testid="incomingShare.cancel"]')!;
+  mock.dismissTo.mockImplementation(() => cancelButton.click());
+  await act(() => container.querySelector<HTMLButtonElement>('[data-testid="incomingShare.newTask"]')!.click());
+  await act(() => cancelButton.click());
+  expect(discard).not.toHaveBeenCalled();
+  expect(acknowledge).not.toHaveBeenCalled();
+  await act(() => { expect(consumeIncomingShareBatch('handoff')).toBe(true); });
+
+  await act(() => cancelButton.click());
+  expect(mock.acknowledge).not.toHaveBeenCalled();
+  expect(mock.back).not.toHaveBeenCalled();
+});
+
 it('advances to the next queued share instead of stranding it when cancelling one of multiple queued shares', async () => {
   const secondAck = vi.fn();
   stageIncomingShareBatch([{ value: 'https://example.invalid/second', shareType: 'url' } as any], secondAck, 'share-2');
