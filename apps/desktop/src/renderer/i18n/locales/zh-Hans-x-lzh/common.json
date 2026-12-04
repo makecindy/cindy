@@ -961,6 +961,11 @@
       "deleted": "已删 {{provider}} 之机组"
     }
   },
+  "schedulerNodeMissing": {
+    "generate": "请装 Node.js，将其执行档所在目录加入启动 Cindy 所用之 PATH，再启 Cindy，重制执行前检查。",
+    "title": "下列自动化须用 Node.js",
+    "repair": "Cindy 于 PATH 中未寻得 node。若未安装，先装 Node.js。于终端机执行 node -p process.execPath 以取绝对路径。逐项编辑，仅以引号括此路径替换 xdt-node，余参数照旧。测试执行前检查后储存。"
+  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "适宽",
