@@ -376,6 +376,9 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
     onUsageLimitedTurnError: undefined,
     onNetworkRecoverableError: undefined,
     isScheduledQuotaInput: undefined,
+    // Queue-head scheduler recovery claims only exist alongside those waits, so the Host has
+    // no pending run to register here yet; bound with the same release-table batch.
+    onSchedulerQueueHeadRetryClaim: undefined,
     onUserAction: undefined,
     // Provider-group tasks are refused at Host admission.
     providerGroupSwitchCandidate: undefined,
