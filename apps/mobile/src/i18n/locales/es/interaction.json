@@ -213,6 +213,17 @@
     "fromWorkerNamed": "Mensaje de Worker “{{role}}”",
     "fromWorker": "Mensaje de Worker",
     "fromWorkerBatch": "Informe del sistema: {{count}} resultados de Worker",
+    "sender": {
+      "lead": "Lead",
+      "worker": "Worker",
+      "workers": "{{count}} informes de Worker",
+      "task": "Otra tarea",
+      "autoDone": "Devuelto automáticamente al terminar el Worker",
+      "autoFailed": "El Worker se detuvo con un error · devuelto automáticamente",
+      "openTask": "Abrir tarea",
+      "expand": "Ver el mensaje completo",
+      "collapse": "Contraer"
+    },
     "emptyMessageBody": "(Mensaje vacío)"
   },
   "contextSheet": {

@@ -34,6 +34,7 @@ export interface TestFlightReleaseRecord {
   tfVersion: string;
   buildNumber: string;
   formalVersion?: string;
+  noticeVersion?: string;
   testflightUrl: string;
   releaseNotes?: string;
   releaseNotesByLocale?: Record<string, string>;
@@ -43,6 +44,7 @@ export interface TestFlightUpdateTarget {
   tfVersion: string;
   buildNumber: string;
   formalVersion?: string;
+  noticeVersion?: string;
   testflightUrl: string;
   releaseNotes?: string;
 }
@@ -106,6 +108,9 @@ export function parseTestFlightRelease(raw: unknown): TestFlightReleaseRecord | 
   };
   if (typeof v.formalVersion === 'string' && v.formalVersion.trim()) {
     record.formalVersion = v.formalVersion.trim();
+  }
+  if (typeof v.noticeVersion === 'string' && SEMVER_PATTERN.test(v.noticeVersion.trim())) {
+    record.noticeVersion = v.noticeVersion.trim();
   }
   if (typeof v.releaseNotes === 'string' && v.releaseNotes.trim()) {
     record.releaseNotes = v.releaseNotes.trim();
@@ -235,6 +240,7 @@ export function evaluateTestFlightUpdate({
       tfVersion: record.tfVersion,
       buildNumber: record.buildNumber,
       ...(record.formalVersion ? { formalVersion: record.formalVersion } : {}),
+      ...(record.noticeVersion ? { noticeVersion: record.noticeVersion } : {}),
       testflightUrl: record.testflightUrl,
       ...(releaseNotes ? { releaseNotes } : {}),
     },
