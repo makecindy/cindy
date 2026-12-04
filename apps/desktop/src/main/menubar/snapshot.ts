@@ -34,6 +34,8 @@ import {
   type SubscriptionCapacityEstimate,
 } from '@cindy/maker-shared/subscription-capacity';
 import {
+  formatUsageAmount,
+  sumUsageAmount,
   type MenubarColor,
   type MenubarDetail,
   type MenubarDetailAction,
@@ -247,7 +249,6 @@ export interface MenubarUsageDeviceInput {
 }
 
 export interface MenubarUsageScopeInput {
-  monthAmounts?: { recorded: number; estimated: number };
   currency?: 'USD' | 'CNY';
   daily: MenubarUsageScopeData['daily'];
   models: MenubarUsageScopeData['models'];
@@ -1914,16 +1915,19 @@ class Builder {
     const scopes = {} as Record<MenubarUsageScope, MenubarUsageScopeData>;
     for (const scope of ['local', 'all'] as const) {
       const data = this.input.usage.scopes[scope];
-      const amount = (value: number | undefined) => value === undefined ? '—'
-        : this.exactMoney(value, data.currency ?? (this.input.moneySymbol === '¥' ? 'CNY' : 'USD'));
+      const month = data.daily.slice(-30);
+      const symbol = data.currency ? (data.currency === 'CNY' ? '¥' : '$') : this.input.moneySymbol;
+      const spent = formatUsageAmount(sumUsageAmount(month, 'recordedSpend'), symbol);
+      const value = formatUsageAmount(sumUsageAmount(month, 'subscriptionEstimate'), symbol);
       scopes[scope] = {
+        currency: data.currency,
         daily: data.daily, models: data.models, note: this.usageNote(scope, data.devices),
         monthSummary: [
-          this.t('usage.recordedSpend', { amount: amount(data.monthAmounts?.recorded) }),
-          this.t('usage.subscriptionEstimate', { amount: amount(data.monthAmounts?.estimated) }),
+          this.t('usage.recordedSpend', { amount: spent }),
+          this.t('usage.subscriptionEstimate', { amount: value }),
         ],
         monthLine: this.t('usage.spendLine', {
-          spent: amount(data.monthAmounts?.recorded), value: amount(data.monthAmounts?.estimated),
+          spent, value,
         }),
       };
     }
@@ -2021,7 +2025,11 @@ class Builder {
       locale: this.input.locale,
       moneySymbol: this.input.moneySymbol,
       taskMoneySymbol: this.taskMoneySymbol(),
-      strings: this.input.uiStrings,
+      strings: {
+        ...this.input.uiStrings,
+        recordedSpend: this.t('usage.recordedSpend', { amount: '{{amount}}' }),
+        subscriptionEstimateLabel: this.t('usage.subscriptionEstimate', { amount: '' }).trim(),
+      },
       statusTextByMode: this.input.gate ? { icon: null, lowest: null, today: null, task: null } : this.statusTexts(),
       updatedAtMs: this.input.updatedAtMs,
       headlinePrimary: headline.primary,

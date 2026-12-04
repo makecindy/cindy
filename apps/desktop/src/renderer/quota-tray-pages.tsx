@@ -1,6 +1,6 @@
 import { useRef, useState, type KeyboardEvent } from 'react';
 import { ArrowDown, ArrowUp, ArrowUpRight, Info } from 'lucide-react';
-import type { MenubarView, MenubarUsageScopeData } from '../shared/menubarQuota';
+import { sumUsageAmount, type MenubarView, type MenubarUsageScopeData } from '../shared/menubarQuota';
 import { CINDY_MARK_PATH, CINDY_MARK_TRANSFORM } from '@cindy/model-providers/branding';
 
 export function text(view: MenubarView, key: string, values: Record<string, string | number> = {}): string {
@@ -187,20 +187,29 @@ export function Usage({ view, onOpenDetail }: { view: MenubarView; onOpenDetail?
   const daily = scope.daily.slice(-range);
   const dates = view.usage.days.slice(-range);
   const shown = selected === null ? daily : daily.slice(selected, selected + 1);
-  const total = shown.reduce((sum, day) => sum + day.money.reduce((a, b) => a + b, 0), 0);
+  const symbol = scope.currency ? (scope.currency === 'CNY' ? '¥' : '$') : view.moneySymbol;
+  const total = sumUsageAmount(shown, 'subscriptionEstimate');
+  const formatAmount = (value: number | undefined) => value === undefined ? '—' : money(view, value, symbol);
+  const amount = formatAmount(total);
+  const harnessAmounts = (['claude-code', 'codex', 'pi'] as const).map((harness, index) => ({
+    harness, value: shown.reduce((sum, day) => sum + day.money[index], 0),
+  }));
+  const harnessTotal = harnessAmounts.reduce((sum, row) => sum + row.value, 0);
+  const recorded = formatAmount(sumUsageAmount(shown, 'recordedSpend'));
   return <div className="usage-page">
     <nav className="range">{([7, 30, 90] as const).map(n => <button key={n} aria-pressed={range === n}
       onClick={() => { setRange(n); setSelected(null); }}>{view.strings['range' + n]}</button>)}</nav>
-    <b className="usage-total metric">{money(view, total)}</b>
-    <p className="secondary">{selected === null ? text(view, 'wideCaptionMoney', { n: range }) : dates[selected]}</p>
-    <small>{view.strings[view.settings.scope === 'all' ? 'scopeAll' : 'scopeLocal']} · {view.strings.dailyAverage} {money(view, total / Math.max(1, shown.length))}</small>
-    <p className="secondary"><small>{view.strings.paid} {money(view, shown.reduce((sum, day) => sum + day.paid, 0))} · {
+    <b className="usage-total metric">{amount}</b>
+    <p className="secondary">{selected === null ? text(view, 'wideCaptionMoney', { n: range }) : [dates[selected], view.strings.subscriptionEstimateLabel].join(' · ')}</p>
+    <small>{view.strings[view.settings.scope === 'all' ? 'scopeAll' : 'scopeLocal']} · {view.strings.dailyAverage} {formatAmount(total === undefined ? undefined : total / shown.length)}</small>
+    <p className="secondary"><small>{text(view, 'recordedSpend', { amount: recorded })} · {
       new Intl.NumberFormat(view.locale, { notation: 'compact' }).format(shown.reduce((sum, day) => sum + day.tokens.reduce((a, b) => a + b, 0), 0))
     } {view.strings.tokenUnit}</small></p>
+    <h2 className="section-caption"><small>{text(view, 'harnessAmountTotal', { amount: formatAmount(harnessTotal) })}</small></h2>
     <Chart daily={daily} onSelect={setSelected}/>
     <div className="section-caption"><small>{dates[0]}</small><small>{view.strings.today}</small></div>
-    <div className="tile">{(['claude-code', 'codex', 'pi'] as const).map((harness, index) => <div className="setting" key={harness}>
-      <span>{view.strings['harness.' + harness]}</span><b>{money(view, shown.reduce((a, day) => a + day.money[index], 0))}</b>
+    <div className="tile">{harnessAmounts.map(({ harness, value }) => <div className="setting" key={harness}>
+      <span>{view.strings['harness.' + harness]}</span><b>{money(view, value, symbol)}</b>
     </div>)}</div>
     <nav className="tabs">
       <button aria-pressed={effectiveList === 'models'} onClick={() => setList('models')}>{text(view, 'listModels', { n: range })}</button>

@@ -25,6 +25,11 @@ export default {
       throw new Error('Default overview needs scrolling');
     }
     if (!await page.locator('.open-app svg').isVisible()) throw new Error('Missing footer brand mark');
+    const cny = value => new Intl.NumberFormat(ui.locale, { style: 'currency', currency: 'CNY' }).format(value);
+    const recorded = await ui.t('menubar.usage.recordedSpend', { amount: '¥2.00' });
+    const estimated = await ui.t('menubar.usage.subscriptionEstimate', { amount: '¥1.00' });
+    const month = await page.locator('.usage.tile').innerText();
+    if (!month.includes(recorded) || !month.includes(estimated)) throw new Error('Monthly amounts: ' + month);
     await ui.capture('overview');
     await page.locator('.more').click();
     if (await page.locator('.task-row').count() !== 8) throw new Error('All tasks did not expand');
@@ -51,7 +56,21 @@ export default {
     await page.getByRole('button', { name: await ui.t('menubar.ui.back'), exact: true }).click();
     await page.getByTitle(await ui.t('menubar.ui.expandUsage'), { exact: true }).click();
     await page.getByRole('button', { name: await ui.t('menubar.ui.range7'), exact: true }).click();
+    if (await page.locator('.usage-total').innerText() !== cny(1) ||
+        !(await page.locator('.usage-page').innerText()).includes(await ui.t('menubar.usage.recordedSpend', { amount: cny(2) }))) {
+      throw new Error('Expanded usage must show the subscription estimate and recorded spend separately');
+    }
+    const byHarness = await ui.t('menubar.ui.harnessAmountTotal', { amount: cny(3) });
+    const chartHeading = page.getByRole('heading', { name: byHarness, exact: true });
+    if (!await chartHeading.isVisible()) throw new Error('Missing chart and engine total: ' + byHarness);
+    const harnessAmounts = await page.locator('.usage-page .tile .setting b').allTextContents();
+    if (harnessAmounts.join(',') !== [2, 1, 0].map(cny).join(',')) throw new Error('Unexpected engine breakdown: ' + harnessAmounts);
     await ui.capture('usage');
+    await page.locator('.usage-page .chart').hover({ position: { x: 1, y: 10 } });
+    if (await page.locator('.usage-total').innerText() !== '—' ||
+        !(await page.locator('.usage-page').innerText()).includes(await ui.t('menubar.usage.recordedSpend', { amount: cny(0) }))) {
+      throw new Error('Day without priced subscription should separate missing estimate from zero spend');
+    }
     await page.getByRole('button', { name: await ui.t('menubar.ui.listTasks'), exact: true }).click();
     await page.locator('.usage-page .task-row').click();
     if (await page.locator('html').getAttribute('data-opened-session') !== 'usage-task') {
@@ -139,15 +158,15 @@ async function checkUsageMoney(page, ui) {
   await page.getByRole('button', { name: await ui.t('menubar.ui.range7'), exact: true }).click();
   const usage = page.locator('.usage-page');
   const total = usage.locator('.usage-total');
-  if (await total.innerText() !== amount(26221.17)) throw new Error('Range total lost currency precision: ' + await total.innerText());
+  if (await total.innerText() !== amount(16220.17)) throw new Error('Range total lost currency precision: ' + await total.innerText());
   for (const value of [9999.99, 10000, 6221.18, 100.01]) await usage.getByText(amount(value), { exact: true }).waitFor();
-  await usage.locator('small').filter({ hasText: amount(26221.17 / 7) }).first().waitFor();
+  await usage.locator('small').filter({ hasText: amount(16220.17 / 7) }).first().waitFor();
   await usage.locator('small').filter({ hasText: amount(10001) }).first().waitFor();
   await ui.capture('usage-range');
   const chart = await usage.locator('.chart').boundingBox();
   await page.mouse.move(chart.x + chart.width - 1, chart.y + chart.height / 2);
-  await usage.locator('small').filter({ hasText: amount(26221.17) }).first().waitFor();
-  if (await total.innerText() !== amount(26221.17)) throw new Error('Selected day lost currency precision');
+  await usage.locator('small').filter({ hasText: amount(16220.17) }).first().waitFor();
+  if (await total.innerText() !== amount(16220.17)) throw new Error('Selected day lost currency precision');
   await ui.capture('usage-day');
   await page.getByRole('button', { name: await ui.t('menubar.ui.listTasks'), exact: true }).click();
   await usage.getByText(amount(26221.17, 'USD'), { exact: true }).waitFor();

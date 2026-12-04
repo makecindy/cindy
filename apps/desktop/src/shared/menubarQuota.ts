@@ -233,9 +233,13 @@ export interface MenubarUsageScopeData {
   /** The two month amounts on one line, for the macOS panel's spend row. */
   monthLine?: string;
   monthSummary?: string[];
+  currency?: 'USD' | 'CNY';
   /** One entry per day, oldest first, aligned with `MenubarUsage.days`. */
   daily: {
-    /** Subscription-equivalent value by harness: claude-code, codex, pi. */
+    /** Recorded daily spend and subscription-only reference value in the scope currency. */
+    recordedSpend?: number;
+    subscriptionEstimate?: number;
+    /** Model value (API and subscription) by harness: claude-code, codex, pi. */
     money: [number, number, number];
     acpEstimate?: number;
     acpMissingPrice?: boolean;
@@ -247,6 +251,21 @@ export interface MenubarUsageScopeData {
   models: { '7': MenubarModelUsage[]; '30': MenubarModelUsage[]; '90': MenubarModelUsage[] };
   /** Footnote describing which devices the scope covers. */
   note: string;
+}
+
+export function sumUsageAmount(days: MenubarUsageScopeData['daily'], field: 'recordedSpend' | 'subscriptionEstimate') {
+  let total: number | undefined;
+  for (const day of days) {
+    const amount = day[field];
+    if (amount !== undefined) total = (total ?? 0) + amount;
+  }
+  return total;
+}
+
+export function formatUsageAmount(amount: number | undefined, symbol: string): string {
+  return amount === undefined ? '—' : symbol + amount.toLocaleString('en-US', {
+    minimumFractionDigits: 2, maximumFractionDigits: 2,
+  });
 }
 
 export interface MenubarPlanCapacity {

@@ -1895,6 +1895,7 @@
         "pi": "Pi",
         "acp": "Mesin plugin"
       },
+      "harnessAmountTotal": "Per mesin · Biaya API + perkiraan nilai langganan = {{amount}}",
       "dailyAverage": "Rata-rata harian",
       "paid": "Dibayar",
       "range7": "7 hari",

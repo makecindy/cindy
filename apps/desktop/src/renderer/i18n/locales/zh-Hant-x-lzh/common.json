@@ -1866,6 +1866,7 @@
         "pi": "Pi",
         "acp": "法器引擎"
       },
+      "harnessAmountTotal": "各引擎 · API 金額 + 訂閱估值 = {{amount}}",
       "dailyAverage": "日均",
       "paid": "實付",
       "range7": "7 日",

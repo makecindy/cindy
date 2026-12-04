@@ -117,7 +117,13 @@ export function buildUsageWidgetSnapshot(
       daily: count > 0 && data ? data.daily.slice(-count).map((day, i) => {
         const models = seriesDaily?.[i];
         const modelTokens = seriesTokens?.[i];
-        return { ...day, ...(models && modelTokens ? { models, modelTokens } : {}) };
+        const { money, paid, tokens, acpEstimate, acpMissingPrice } = day;
+        return {
+          money, paid, tokens,
+          ...(acpEstimate !== undefined ? { acpEstimate } : {}),
+          ...(acpMissingPrice !== undefined ? { acpMissingPrice } : {}),
+          ...(models && modelTokens ? { models, modelTokens } : {}),
+        };
       }) : [],
       ...(seriesDaily ? { models: series!.models } : {}),
     },

@@ -1927,6 +1927,7 @@
         "pi": "Pi",
         "acp": "Mecanismo de plugin"
       },
+      "harnessAmountTotal": "Por mecanismo · Custo da API + valor estimado da assinatura = {{amount}}",
       "dailyAverage": "Média diária",
       "paid": "Pago",
       "range7": "7 dias",

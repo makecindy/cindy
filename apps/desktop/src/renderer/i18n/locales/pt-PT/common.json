@@ -1927,6 +1927,7 @@
         "pi": "Pi",
         "acp": "Motor de plugin"
       },
+      "harnessAmountTotal": "Por motor · Custo da API + valor estimado da subscrição = {{amount}}",
       "dailyAverage": "Média diária",
       "paid": "Pago",
       "range7": "7 dias",
