@@ -212,9 +212,13 @@ describe('shared Host service adapters', () => {
     ]) {
       const server = createXdtHelperMcpServer(deps, ctx);
       const hostTools = createXdtHelperHostTools(deps, ctx);
+      const expectedDefaultModelCategory = ctx.remoteHostId ? 'bots' : 'settings';
       try {
         expect(hostTools.list?.()).toEqual(server.hostTools.list?.());
-        expect(hostTools.describe('remote_control_request')).toEqual(server.hostTools.describe('remote_control_request'));
+        expect(hostTools.describe('request_remote_control')).toEqual({ name: 'request_remote_control', category: 'cindy' });
+        expect(server.hostTools.describe('request_remote_control')).toEqual({ name: 'request_remote_control', category: 'cindy' });
+        expect(hostTools.describe('get_app_default_model')).toEqual({ name: 'get_app_default_model', category: expectedDefaultModelCategory });
+        expect(server.hostTools.describe('get_app_default_model')).toEqual({ name: 'get_app_default_model', category: expectedDefaultModelCategory });
       } finally {
         await hostTools.close();
         await server.close();
