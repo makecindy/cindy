@@ -107,6 +107,7 @@ import { getSessionRowSnapshot } from '../../desktop/src/main/localDb/sessionDis
 import { parseOrcaRemoteLead } from '../../desktop/src/shared/orcaRemoteWorker.js';
 import { StartupQueuedInputResumeRunner } from '../../desktop/src/main/maker-ipc/startupQueuedInputResume.js';
 import { createUsageLimitRecoveryStore, USAGE_LIMIT_WAITS_FILENAME } from '../../desktop/src/main/maker-ipc/usageLimitRecoveryStore.js';
+import { createNetworkRecoveryStore, NETWORK_RECOVERY_WAITS_FILENAME } from '../../desktop/src/main/maker-ipc/networkRecoveryStore.js';
 import { markSessionTurnStartedDurable, markSessionTurnEnded, drainSessionActiveTurnWrites, ackSessionTurnEndedDurable,
   hasAssistantProgressAfterMessage, getRecoveryContextSnapshot, setOnSessionTurnEndedPersisted,
 } from '../../desktop/src/main/localDb/sessionActiveTurn.ts';
@@ -246,6 +247,7 @@ import { configureBotCanonicalReplacementCoordinator } from '../../desktop/src/m
 import { configureBotModelSelectionCoordinator, createBotModelSelectionCoordinator } from '../../desktop/src/main/maker-ipc/botModelSelectionCoordinator.js';
 import { acquireSendToSessionLock, withSendToSessionLock } from '../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { createHostWorktreeLifecycle, type HostWorktreeLifecycle } from './agent/worktree-lifecycle.ts';
+import { setSessionActivityProvisioningLookup } from '../../desktop/src/main/maker-ipc/sessionActivityProjection.js';
 import { createHandoffProvisioningService, type HandoffProvisioningService } from '../../desktop/src/main/worktree/handoffProvisioning.js';
 import { shouldUseMultibox } from '../../desktop/src/main/worktree/multibox.js';
 import { startMultiboxAutoUpdate, stopMultiboxAutoUpdate } from '../../desktop/src/main/worktree/multiboxAutoUpdate.js';
@@ -1602,6 +1604,11 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         scopeKey: activeOwnerScopeKey,
         log: hostLog,
       });
+      const networkRecoveryStore = createNetworkRecoveryStore({
+        filePath: () => ownerScopedUserDataPath(NETWORK_RECOVERY_WAITS_FILENAME),
+        scopeKey: activeOwnerScopeKey,
+        log: hostLog,
+      });
       const runner = new StartupQueuedInputResumeRunner({
         isCurrent,
         listCandidateSessionIds: listResumableQueuedSessionIds,
@@ -1617,7 +1624,8 @@ async function ensureRuntime(ownerId: string): Promise<void> {
           }
           if (row.orcaRole === 'worker' || !!parseOrcaRemoteLead(row.orcaRemoteLead)) return false;
           return !(await hasPendingStartupQueueError(sessionId)) && isCurrent()
-            && !usageLimitRecoveryStore.blocksStartupQueueResume(sessionId);
+            && !usageLimitRecoveryStore.blocksStartupQueueResume(sessionId)
+            && !networkRecoveryStore.blocksStartupQueueResume(sessionId);
         },
         resumeSessionQueue: (sessionId) => inputQueue.resumeRestoredQueueForStartup(sessionId),
         setTimer: (fn, delayMs) => {
@@ -3288,6 +3296,7 @@ function startDeviceLink(): void {
         });
       },
     });
+    setSessionActivityProvisioningLookup(hostWorktreeProvisioning.getSnapshot);
     void hostWorktreeProvisioning.reconcileForCurrentOwner().catch(error =>
       hostLog.warn('worktree provisioning reconcile failed', { error }));
   }
@@ -3595,8 +3604,12 @@ function startDeviceLink(): void {
     readSessionActivityMeta: readHostSessionActivityMeta,
     getHistoryToolName: (id, toolUseId) => inputQueue.getHistoryToolName(id, toolUseId),
     isBusyForProjectArchive: isHostTaskBusyForArchive,
-    sessionInTurn: id => agentGraph?.maker.getSession(id)?.isTurnRunning() === true
-      || inputQueue.isTurnRunning(id) || inputQueue.isTurnRecovering(id),
+    sessionInTurn: (id, options) => inputQueue.isTurnRecovering(id) || (
+      !(options?.excludeSettling && inputQueue.isTurnSettling(id))
+      && (inputQueue.isTurnRunning(id) || agentGraph?.maker.getSession(id)?.isTurnRunning() === true)
+    ),
+    hasPendingInteraction: id => interactionBroker.hasPending(id) || fileConfirmation.pendingSnapshots(id).length > 0
+      || (plugins?.authorization.bridge.pendingSnapshots(id).length ?? 0) > 0,
     closeRuntimeSession: (id, rawOpts) => {
       const owner = activeOwnerScopeKey();
       const onlyIfIdle = typeof rawOpts === 'object' && rawOpts !== null

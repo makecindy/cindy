@@ -1,5 +1,5 @@
 import { pluginSourceTooltip } from '@cindy/maker-shared/mcp-apps';
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, lazy, Suspense, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, lazy, Suspense, type ReactNode } from 'react';
 import type { Editor } from '@tiptap/core';
 import { useTranslation } from 'react-i18next';
 import { isHostUiPosition, isInlineComposerAction, isDynamicComposerContribution, type GhostHostUiContribution, type GhostHostUiPosition } from '@cindy/plugin-protocol';
@@ -8,6 +8,8 @@ import { installedGhostStoragePart } from '../../shared/pluginIdentity';
 import { useInstalledGhosts, readInstalledGhostsSnapshot } from './useInstalledGhosts';
 import { usePluginUiControl, usePluginUiControlStates } from './pluginUiControls';
 import { PLUGIN_UI_INTEREST_LIMIT, type PluginUiControlItem, type PluginUiControlState } from '../../shared/pluginUi';
+import { getDataOwnerGeneration, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { sidebarOwnerStorageKey } from '@/lib/sidebarOwnerStorage';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { Tip } from '@/components/ui/tooltip';
 import { Button } from '@/components/ui/button';
@@ -736,13 +738,29 @@ function ObservedPluginUiSlotControls({ entries, sessionId = null, clientId, app
 }
 
 export function PluginUiSidebarSections({ entries, sessionId }: { entries: readonly PluginUiEntry[]; sessionId: string | null }) {
+  const { dataOwnerId } = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
+  if (!dataOwnerId) return null;
   return <div className="max-h-[45%] shrink-0 overflow-y-auto px-3 pb-2">
-    {entries.map(entry => <PluginUiSidebarSection key={`${entry.instanceId}:${entry.contribution.id}`} entry={entry} sessionId={sessionId} />)}
+    {entries.map(entry => {
+      const storageKey = sidebarOwnerStorageKey(`sidebar.pluginSection.v2:${entry.instanceId}:${entry.contribution.id}`, dataOwnerId);
+      return <PluginUiSidebarSection key={storageKey} storageKey={storageKey} entry={entry} sessionId={sessionId} />;
+    })}
   </div>;
 }
-function PluginUiSidebarSection({ entry, sessionId }: { entry: PluginUiEntry; sessionId: string | null }) {
+function PluginUiSidebarSection({ entry, sessionId, storageKey }: { entry: PluginUiEntry; sessionId: string | null; storageKey: string }) {
   const { t } = useTranslation();
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(() => {
+    try { return localStorage.getItem(storageKey) === 'true'; }
+    catch { return false; }
+  });
+  function toggleExpanded() {
+    const next = !expanded;
+    setExpanded(next);
+    try {
+      if (next) localStorage.setItem(storageKey, 'true');
+      else localStorage.removeItem(storageKey);
+    } catch { /* Keep the section interactive when storage is unavailable. */ }
+  }
   const [visible, setVisible] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -758,7 +776,7 @@ function PluginUiSidebarSection({ entry, sessionId }: { entry: PluginUiEntry; se
   return <div ref={root} className="min-w-0">
     {/* Ordinary action hover frame: DESIGN §5 Step 2 pill; the chevron is an intrinsic icon. */}
     <button type="button" aria-expanded={expanded} disabled={!available || state?.disabled}
-      onClick={() => setExpanded(value => !value)} title={pluginSourceTooltip(entry.ghost.manifest.name, entry.ghost.installationSource, t)}
+      onClick={toggleExpanded} title={pluginSourceTooltip(entry.ghost.manifest.name, entry.ghost.installationSource, t)}
       className="flex min-h-8 w-full min-w-0 items-center gap-2 rounded-full px-2 text-left text-12 text-[var(--text-secondary)] hover:bg-sidebar-item-hover disabled:opacity-40">
       {expanded ? <ChevronDown size={13} className="shrink-0" /> : <ChevronRight size={13} className="shrink-0" />}
       <span className="truncate">{title}</span>
