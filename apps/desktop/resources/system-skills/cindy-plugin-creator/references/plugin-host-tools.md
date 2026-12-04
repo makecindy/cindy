@@ -137,6 +137,21 @@ const page = await cindy.host.call('model-prices', 'quote', {
 执行环境没有接上公开目录时（例如尚未接线的承载进程），调用返回 `INVALID_PARAMS`，
 `message` 为 `pricing_directory_unavailable`，而不是“全部未收录”的空成功。
 
+调用前先看能力位，避免在旧宿主上盲目试错：
+
+```js
+const caps = await cindy.host.capabilities();
+const canQuotePrices = caps?.ok && caps.features['models.publicPrices'] === true;
+```
+
+- `models.publicPrices` 与 `model-prices` 通道由同一个目录接线状态决定：位为 true 时调用可用，
+  位为 false 或宿主尚未接上目录时调用得到 `pricing_directory_unavailable`。
+- 远程与多机场景以**执行任务的宿主**为准：插件逻辑页跑在哪台电脑，`capabilities()` 反映的就是
+  那台电脑宿主的能力；手机或另一台电脑上的界面只是展示层，不代表逻辑页所在宿主支持该位。
+- 旧宿主不认识 `models.publicPrices` 时该键缺失（undefined），按不支持处理：保留插件内置的
+  价格快照兑底，并在展示层注明快照来源与日期；不要把 `unknown_model_prices_tool` 或
+  `pricing_directory_unavailable` 当致命错误，也不要重试。
+
 ## 项目、任务和应用默认模型
 
 - 已声明 `control` 的插件用 `list_projects`、`create_project`、`get_project_info`、`get_project_icon`、`update_project_info` 管理当前账号项目。需要时用 `device` 选择同账号已授权电脑，能力以目标宿主的版本为准。`rename_project` 和 `remove_project` 管理本机项目，使用 `list_projects` 返回的 `working_dir`。移除只改变项目的可见性。

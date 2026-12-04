@@ -806,6 +806,7 @@ import { readModelDisableOverrides } from '../maker-host/model-disable-store.js'
 import { isCatalogMediaModelVisible } from './mediaDisplayVisibility.js';
 import { readProviderOrder } from '../maker-host/provider-order-store.js';
 import { getGhostGithubReleaseRepository } from '@cindy/plugin-protocol';
+import { GHOST_FEATURE_MODELS_PUBLIC_PRICES } from '@cindy/plugin-protocol';
 import { GITHUB_PLUGIN_RELEASE_PROGRESS_CHANNEL, type GithubPluginReleaseInstallResult } from '../../shared/githubPluginRelease.js';
 import { checkGithubPluginRelease, downloadGithubPluginRelease, findGithubPluginInstall, installCheckedGithubPluginRelease, parseGithubPluginReleaseSource } from './githubPluginRelease.js';
 import { compareAppUpdateVersions } from '../updateVersionPolicy.js';
@@ -11025,6 +11026,9 @@ export function registerGhostIpc(): void {
             'scheduler.modelGroup': true,
             'scheduler.prTrigger': true,
             'models.remoteRoutes': true,
+            // Same source the `model-prices` dispatch reads (`getActiveCatalog().modelRegistry`),
+            // so the capability bit never claims support the call would deny.
+            [GHOST_FEATURE_MODELS_PUBLIC_PRICES]: Boolean(getActiveCatalog().modelRegistry),
             'tasks.hiddenTasks': true,
             'tasks.pluginDefaultModel': true,
             'card.liveSlots': true,

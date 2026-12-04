@@ -255,6 +255,9 @@ export function createHostToolService(options: Options) {
     /** Project catalog entries for Tier 0 `cindy.host.capabilities()` with this runtime's plugin-server gating. */
     catalogServicesForCapabilities: () => services.projectForCapabilities(supportsPluginServer),
     hasScheduler: Boolean(options.scheduler),
+    // Same liveness source as the model-prices dispatch below, so
+    // cindy.host.capabilities() 'models.publicPrices' matches actual calls.
+    hasModelRegistry: () => (getActiveCatalog().modelRegistry ?? null) !== null,
     /**
      * Whether a task's history reads may cover every task: the cindy_helper history decision
      * (historyToolCallbacks.ts resolveSessionScope, through the same authorizer), which the desktop's
