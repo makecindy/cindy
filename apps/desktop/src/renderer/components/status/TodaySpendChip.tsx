@@ -1246,17 +1246,23 @@ export function TodaySpendChip({
     usesCodexQuotaForm && !isAnyRemoteSession && !readsTaskAccountUsage && hasPerProviderUsageReader;
   // 会话金额只由已发生的 turn 决定，不由当前选中的 provider/模型决定。实际费用从
   // session ledger 读取，订阅价值从消息明细重建，再统一汇总成“本对话”投影。
-  const sessionUsage = useSessionUsageMoney(sessionId, sessionInitialMoney, sessionInitialCostUsd, sessionInitialUsdApproximate);
+  const sessionUsage = useSessionUsageMoney(
+    quotaOnly ? undefined : sessionId,
+    quotaOnly ? null : sessionInitialMoney,
+    quotaOnly ? null : sessionInitialCostUsd,
+    quotaOnly ? false : sessionInitialUsdApproximate,
+  );
   const sessionTokens = useSessionTokens(
-    vendorKey === 'pi' ||
-      isCodexApi ||
-      isCodexSubscription ||
-      isSubscriptionBridge ||
-      isDeviceLinkRemote ||
-      Boolean(deviceLinkDeviceId)
+    !quotaOnly &&
+      (vendorKey === 'pi' ||
+        isCodexApi ||
+        isCodexSubscription ||
+        isSubscriptionBridge ||
+        isDeviceLinkRemote ||
+        Boolean(deviceLinkDeviceId))
       ? sessionId
       : undefined,
-    sessionInitialTokens,
+    quotaOnly ? null : sessionInitialTokens,
   );
   // 按会话形态选配额槽: chatgpt/ bridge 消耗 WHAM(openai-web)报告的配额,
   // Codex CLI 会话消耗 app-server 报告的配额 —— 不跨槽回退, 绝不显示不是这个
@@ -1371,7 +1377,7 @@ export function TodaySpendChip({
     : isDeviceLinkRemote
       ? remoteClaudeSubscriptionUsage
       : localClaudeSubscriptionUsage;
-  const latestTurnUsage = useLatestTurnUsageSummary(sessionId);
+  const latestTurnUsage = useLatestTurnUsageSummary(quotaOnly ? undefined : sessionId);
   const quotaCardTurnUsage = quotaOnly ? null : toQuotaHoverCardTurnUsage(latestTurnUsage, t);
   const [quotaPopoverOpen, setQuotaPopoverOpen] = React.useState(false);
   const refreshRemoteCodex = React.useCallback(() => {
@@ -1380,7 +1386,7 @@ export function TodaySpendChip({
   React.useEffect(() => {
     if (quotaPopoverOpen) refreshRemoteCodex();
   }, [quotaPopoverOpen, refreshRemoteCodex]);
-  const usageDetails = useUsageCostDetails(sessionId, quotaPopoverOpen);
+  const usageDetails = useUsageCostDetails(sessionId, !quotaOnly && quotaPopoverOpen);
   const costDetails = usageDetails?.rows;
   const resolvedCurrentProviderId =
     providerId ??
@@ -2526,7 +2532,7 @@ export function TodaySpendChip({
             pool={singleAccountPool}
             routingInfo={routingInfo}
             switchNotice={switchNotice}
-            consumptionSummary={consumptionSummary}
+            consumptionSummary={quotaOnly ? null : consumptionSummary}
             account={codexQuotaReadFailed || remoteCodexRefresh.failed ? {
               ...account,
               refreshFailure: liveRemoteCodex
@@ -2550,7 +2556,7 @@ export function TodaySpendChip({
               </Button>
             ) : null}
           >
-            {sessionId ? (
+            {!quotaOnly && sessionId ? (
               consumptionSummary ? (
                 <CollapsibleUsageCostDetails rows={costDetails} />
               ) : (

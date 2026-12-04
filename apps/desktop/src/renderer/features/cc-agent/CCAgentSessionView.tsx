@@ -7521,11 +7521,11 @@ function CCAgentSessionContent({
           modelName={pluginEngineModelName(usageEngine, pluginEngineSwitchIntent?.model ?? session?.model ?? '') ?? null}
           running={agentStatus.isRunning} hosted={borrowedPluginEngine} sessionId={pluginUsageSessionId ?? undefined}
           hostedForDeviceId={hostedForDeviceId}
-          taskSessionId={sessionId}
-          sessionInitialMoney={session?.totalMoney ?? null}
-          sessionInitialCostUsd={session?.totalCostUsd ?? null}
-          sessionInitialUsdApproximate={session?.totalCostUsdIsApproximate}
-          sessionInitialTokens={session?.totalTokenUsage ?? null}
+          taskSessionId={botChatIdentity ? undefined : sessionId}
+          sessionInitialMoney={botChatIdentity ? null : (session?.totalMoney ?? null)}
+          sessionInitialCostUsd={botChatIdentity ? null : (session?.totalCostUsd ?? null)}
+          sessionInitialUsdApproximate={botChatIdentity ? false : session?.totalCostUsdIsApproximate}
+          sessionInitialTokens={botChatIdentity ? null : (session?.totalTokenUsage ?? null)}
           routingContext={sessionQuotaRoutingContext}
           mixedBalance={mixedBalance} />
       )}

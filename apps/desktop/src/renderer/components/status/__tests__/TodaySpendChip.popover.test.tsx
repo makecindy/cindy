@@ -2045,7 +2045,15 @@ describe('TodaySpendChip mixed balance', () => {
 // 覆盖缺口：此前 TodaySpendChip 总是在已有 sessionInitialCostUsd 时追加 sessionSegment，且无额度时渲染美元符号/花费。
 // 最小失败输入：传入 sessionInitialCostUsd={1.25} + quotaOnly，检查订阅/混合余额/纯消费三种形态。Tier: unit。
 describe('TodaySpendChip quotaOnly (companion footer)', () => {
-  it('suppresses session dollar spend next to subscription quota and inside popover when session has prior usage', () => {
+  it('suppresses session dollar spend and cost-breakdown read inside popover when quotaOnly is set', () => {
+    const estimatedSessionValue = vi.fn(() => Promise.resolve({ ok: true, data: { entries: [], costBreakdown: [] } }));
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: {
+        ...window.electronAPI,
+        localDb: { messages: { estimatedSessionValue } },
+      },
+    });
     mocks.claudeSnapshot = { source: 'oauth-endpoint', fiveHour: { utilization: 12 }, sevenDay: { utilization: 25 } };
     render(
       <TodaySpendChip
@@ -2064,6 +2072,23 @@ describe('TodaySpendChip quotaOnly (companion footer)', () => {
 
     const { card } = openCardFromHover();
     expect(card.textContent).not.toContain('$1.25');
+    expect(card.querySelector('[data-testid="usage-cost-details"]')).toBeNull();
+    expect(estimatedSessionValue).not.toHaveBeenCalled();
+
+    // Control: without quotaOnly on the same session, opening the popover reads and renders cost details.
+    cleanup();
+    render(
+      <TodaySpendChip
+        vendorKey="cc"
+        providerId="anthropic"
+        modelId="claude-opus-5[1m]"
+        sessionId="companion-session-1"
+        sessionInitialCostUsd={1.25}
+      />,
+    );
+    const { card: normalCard } = openCardFromHover();
+    expect(normalCard.querySelector('[data-testid="usage-cost-details"]')).not.toBeNull();
+    expect(estimatedSessionValue).toHaveBeenCalledWith('companion-session-1', { includeBreakdown: true });
   });
 
   it('suppresses session dollar spend when mixed balance is shown in quotaOnly mode', () => {
