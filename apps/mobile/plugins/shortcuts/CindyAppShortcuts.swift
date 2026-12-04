@@ -1,5 +1,5 @@
 import AppIntents
-import CindyShortcuts
+internal import CindyShortcuts
 import Foundation
 
 /// Registers Cindy's ready-to-use App Shortcuts with Siri, Spotlight, Shortcuts gallery, and

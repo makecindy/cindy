@@ -319,6 +319,7 @@ function createDb(filename = ':memory:'): void {
       id TEXT PRIMARY KEY NOT NULL,
       title TEXT NOT NULL DEFAULT 'New Maker',
       title_source TEXT,
+      im_channel TEXT,
       working_dir TEXT,
       project_dir TEXT,
       workspace_kind TEXT NOT NULL DEFAULT 'project',
@@ -2932,9 +2933,10 @@ describe('Bot canonical Session lifecycle', () => {
     await expect(ensureBotChannelLaneSession({ botId: 'bot-1', routeKey, title: 'ignored' }))
       .resolves.toEqual({ ok: true, sessionId: first.sessionId, created: false });
     // The owner archived the lane from the task list: the next message resumes it, not a second lane.
-    // Restoring re-reads the task row with its tags, as in the production schema.
+    // Restoring re-reads the task row with its tags and IM origin, as in the production schema.
     h.sqlite!.exec(`CREATE TABLE IF NOT EXISTS task_tags(id TEXT PRIMARY KEY,name TEXT,color TEXT,favorite_order INTEGER,sort_order INTEGER,revision INTEGER,name_customized INTEGER NOT NULL DEFAULT 0);
-      CREATE TABLE IF NOT EXISTS session_task_tags(session_id TEXT,tag_id TEXT);`);
+      CREATE TABLE IF NOT EXISTS session_task_tags(session_id TEXT,tag_id TEXT);
+      CREATE TABLE IF NOT EXISTS plugin_task_requests(id TEXT PRIMARY KEY, plugin_id TEXT, operation TEXT, payload TEXT);`);
     h.sqlite!.prepare("UPDATE sessions SET status = 'archived' WHERE id = ?").run(first.sessionId);
     await expect(ensureBotChannelLaneSession({ botId: 'bot-1', routeKey, title: 'ignored' }))
       .resolves.toEqual({ ok: true, sessionId: first.sessionId, created: false });
