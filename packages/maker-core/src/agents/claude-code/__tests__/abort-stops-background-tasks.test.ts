@@ -2176,6 +2176,26 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
     }
   });
 
+  it('settles a graceful stop of a same-UUID retry and accepts another send', async () => {
+    const { handle, stream, events } = await startSessionWithStream();
+    const send = (messageUuid: string) => handle.send({ type: 'user', content: 'request' }, { messageUuid });
+    try {
+      await send('shared');
+      await handle.abort();
+      await send('shared');
+      await handle.requestGracefulStop!();
+      stream.emit({ ...interruptedTurnResult(), user_message_uuid: 'shared' });
+      stream.emit(taskProgress('after-stop', 'local_bash'));
+      await waitFor(() => taskEvents(events).length === 1, 'graceful stop result drained');
+      expect(events.filter(isProductTerminal).map(event => event.type)).toEqual(['done']);
+      expect(handle.isTurnRunning?.()).toBe(false);
+      await send('next');
+    } finally {
+      stream.end();
+      await handle.close();
+    }
+  });
+
   it('settles a successful same-UUID retry once and accepts the next send', async () => {
     const { handle, stream, events, fakeQueries } = await startSessionWithStream();
     try {

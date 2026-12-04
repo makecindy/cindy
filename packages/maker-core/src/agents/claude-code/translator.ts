@@ -122,6 +122,7 @@ export interface TurnState {
    */
   interruptRequested: boolean;
   inputMessageUuid?: string;
+  interruptedInputs?: Map<string, 'unique' | 'shared'>;
   /**
    * send 代际计数(index.ts 的 beginNewTurn 自增)。interrupt 置位时把当时代际
    * 快照进 interruptGeneration —— handleResult 收到被打断的 is_error result 时,
@@ -2363,10 +2364,39 @@ function handleStreamEvent(
 
 // ── result 子分支(turn end) ─────────────────────────────────────────────────
 
+export function advanceTurnGeneration(turn: TurnState, inputMessageUuid?: string): void {
+  if (turn.interruptRequested && turn.interruptGeneration === turn.generation && turn.inputMessageUuid) {
+    const interrupted = turn.interruptedInputs ??= new Map();
+    if (!interrupted.has(turn.inputMessageUuid)) interrupted.set(turn.inputMessageUuid, 'unique');
+  }
+  if (inputMessageUuid && turn.interruptedInputs?.has(inputMessageUuid)) {
+    turn.interruptedInputs.set(inputMessageUuid, 'shared');
+  }
+  turn.inputMessageUuid = inputMessageUuid;
+  turn.generation += 1;
+}
+
+interface InputReceipt {
+  user_message_uuid?: unknown;
+  user_message_uuids?: unknown;
+}
+
+function classifyResultReceipt(turn: TurnState, msg: InputReceipt): 'current' | 'old' | 'shared' | 'unknown' {
+  const receipts = new Set(Array.isArray(msg.user_message_uuids) ? msg.user_message_uuids : []);
+  receipts.add(msg.user_message_uuid);
+  if (turn.inputMessageUuid && receipts.has(turn.inputMessageUuid)) {
+    return turn.interruptedInputs?.has(turn.inputMessageUuid) ? 'shared' : 'current';
+  }
+  const interrupted = turn.interruptedInputs;
+  if (!interrupted?.size) return 'unknown';
+  const old = [...receipts].filter(uuid => interrupted.has(uuid));
+  if (old.length === 0) return 'unknown';
+  if (old.length === 1 && interrupted.get(old[0]) === 'unique') interrupted.delete(old[0]);
+  return 'old';
+}
+
 function handleResult(
-  msg: {
-    user_message_uuid?: unknown;
-    user_message_uuids?: unknown;
+  msg: InputReceipt & {
     stop_reason?: string;
     is_error?: boolean;
     duration_ms?: number;
@@ -2391,23 +2421,17 @@ function handleResult(
   // main 当作当前 turn 边界提前终结新 turn(见 TurnState.generation)。标记随
   // 消费清除;被打断 turn 的 usage 尾巴随之丢失(可接受: 打断路径自身已推过
   // 带 reason 的 terminal error, 记账以新 turn 为准)。
-  if (
-    ctx.turn.interruptRequested &&
-    ctx.turn.generation !== ctx.turn.interruptGeneration
-  ) {
-    const inputUuid = ctx.turn.inputMessageUuid;
-    const belongsToCurrentInput = inputUuid && (msg.user_message_uuid === inputUuid ||
-      (Array.isArray(msg.user_message_uuids) && msg.user_message_uuids.includes(inputUuid)));
-    if (belongsToCurrentInput) {
-      ctx.turn.interruptRequested = false;
-    } else if (msg.is_error) {
-      ctx.turn.interruptRequested = false;
-      ctx.log.debug('dropping stale interrupted result (superseded by a newer send)', {
-        generation: ctx.turn.generation,
-        interruptGeneration: ctx.turn.interruptGeneration,
-      });
-      return;
-    }
+  const receipt = classifyResultReceipt(ctx.turn, msg);
+  const stoppingCurrent = ctx.turn.interruptRequested && ctx.turn.generation === ctx.turn.interruptGeneration;
+  const superseded = ctx.turn.interruptRequested && !stoppingCurrent;
+  if (receipt === 'old') {
+    if (superseded && !ctx.turn.interruptedInputs?.size) ctx.turn.interruptRequested = false;
+    return;
+  }
+  if (receipt === 'shared' && msg.is_error && !stoppingCurrent) return;
+  if (superseded && (receipt === 'current' || msg.is_error)) {
+    ctx.turn.interruptRequested = false;
+    if (receipt === 'unknown') return;
   }
   const finalText = (typeof msg.result === 'string' && msg.result.length > 0)
     ? msg.result
