@@ -91,17 +91,22 @@ export class PluginInvocations {
       return entry;
     }
     const now = this.now();
-    // Prune expired entries and stale entries for the current plugin in pure memory.
-    // Other plugins' entries are always rechecked against live scope in current();
-    // only when at capacity do we sweep other plugins (deduplicated per pluginId).
+    // Entries are inserted with constant LIFETIME_MS, so oldest entries sit at the
+    // Map head in monotonic-clock order. Pop expired head entries in amortized O(1)
+    // instead of scanning all live entries on every begin(); any stale entry looked
+    // up later is still rejected by current(). Only when at capacity do we sweep the
+    // full map (expired + stale scopes, deduplicated per pluginId).
     for (const [key, entry] of this.entries) {
-      if (entry.expiresAt <= now || (entry.pluginId === pluginId && entry.scope !== scope)) {
-        this.entries.delete(key);
-      }
+      if (entry.expiresAt > now) break;
+      this.entries.delete(key);
     }
     if (this.entries.size >= MAX_ENTRIES) {
       const scopes = new Map<string, string | null>([[pluginId, scope]]);
       for (const [key, entry] of this.entries) {
+        if (entry.expiresAt <= now) {
+          this.entries.delete(key);
+          continue;
+        }
         let currentScope: string | null;
         if (scopes.has(entry.pluginId)) {
           currentScope = scopes.get(entry.pluginId) ?? null;

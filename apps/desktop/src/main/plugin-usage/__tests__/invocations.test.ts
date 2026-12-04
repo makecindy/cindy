@@ -242,13 +242,14 @@ describe('Host-owned plugin invocations', () => {
     expect(scopeCalls).toBe(0);
   });
 
-  it('evicts stale entries of other plugins deduplicated per pluginId before throwing INVOCATION_LIMIT', () => {
+  it('pops expired head entries in O(1) and sweeps stale entries deduplicated per pluginId only at capacity', () => {
     const pluginScopes = new Map<string, string | null>([
       ['plugin-a', 's-a:1'],
       ['plugin-b', 's-b:1'],
       ['plugin-c', 's-c:1'],
     ]);
     let scopeCalls = 0;
+    let clock = 100;
     let seq = 0;
     const invocations = new PluginInvocations({
       scope: pluginId => {
@@ -256,18 +257,32 @@ describe('Host-owned plugin invocations', () => {
         return pluginScopes.get(pluginId) ?? null;
       },
       observe: () => ({ isCurrent: () => true, accepted: () => {}, settled: () => {} }),
-      now: () => 100,
+      now: () => clock,
       id: () => `cap-${++seq}`,
     });
-    // Fill to MAX_ENTRIES (4096) across plugin-b and plugin-c.
-    for (let i = 0; i < 4096; i += 1) {
+    // Head-pop expiry: oldest expired entries are removed while stopping at the first live entry.
+    const oldHead = invocations.begin('plugin-a', 'tool');
+    invocations.accept(oldHead);
+    clock += 300_000;
+    const newer = invocations.begin('plugin-a', 'tool');
+    invocations.accept(newer);
+    clock += 300_001; // oldHead expired (600_001ms old), newer still live (300_001ms old).
+    invocations.begin('plugin-a', 'tool');
+    expect(() => invocations.begin('plugin-a', 'execution', { parentId: oldHead.id })).toThrow('INVALID_INVOCATION');
+    expect(invocations.begin('plugin-a', 'execution', { parentId: newer.id }).id).toBe(newer.id);
+
+    // Fill to MAX_ENTRIES (4096) across plugin-a, plugin-b and plugin-c.
+    for (let i = 0; i < 4094; i += 1) {
       invocations.begin(i % 2 === 0 ? 'plugin-b' : 'plugin-c', 'tool');
     }
-    // Invalidate plugin-b: next begin('plugin-a') hits capacity and sweeps other plugins once per pluginId.
+    // Change plugin-a scope and invalidate plugin-b: next begin('plugin-a') hits capacity
+    // and sweeps both stale plugin-a entries (reusing resolved scope) and plugin-b once per pluginId.
+    pluginScopes.set('plugin-a', 's-a:2');
     pluginScopes.set('plugin-b', null);
     scopeCalls = 0;
     expect(() => invocations.begin('plugin-a', 'tool')).not.toThrow();
     // 1 for plugin-a itself + 1 for plugin-b + 1 for plugin-c = 3 (not 4097).
     expect(scopeCalls).toBe(3);
+    expect(() => invocations.begin('plugin-a', 'execution', { parentId: newer.id })).toThrow('INVALID_INVOCATION');
   });
 });
