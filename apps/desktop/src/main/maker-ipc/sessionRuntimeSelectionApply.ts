@@ -544,6 +544,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           && (providerId == null || providerId === runtimeStatus.providerId);
         if (internalOptions.source === 'user' && internalOptions.configStaged !== true) {
           await updateScheduledPreference(sessionId, null);
+          await reconcileBotModelRoute.acceptTaskChoice(sessionId);
           if (sameAcpModelOnly) {
             if (effort) markModelGroupSessionTaskEffort(sessionId, effort);
           } else if (!internalOptions.preserveModelGroupBinding) {
