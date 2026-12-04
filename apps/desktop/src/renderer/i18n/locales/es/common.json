@@ -44,6 +44,25 @@
     }
   },
   "providerAccountUsage": {
+    "bailian": {
+      "dashboard": "Abrir el panel de uso de Bailian",
+      "title": "Cuota de la cuenta de Bailian",
+      "connect": "Conectar Bailian",
+      "disconnect": "Desconectar Bailian",
+      "cliMissing": "Instala la CLI oficial de Bailian (bl) para conectarte.",
+      "note": "Muestra la cuota de la cuenta de Bailian con sesión iniciada. No se comprueba la correspondencia con la clave del modelo. La autorización solo se aplica a esta sesión.",
+      "error": {
+        "no-credentials": "Conecta una cuenta de Bailian para ver su cuota.",
+        "auth": "Bailian no pudo autorizar la sesión de la CLI oficial. Vuelve a conectar la cuenta.",
+        "rate-limited": "Bailian está limitando las consultas de cuota. Inténtalo más tarde.",
+        "network": "Cindy no pudo acceder al servicio de cuota de Bailian. Comprueba la conexión de red.",
+        "server": "Bailian no puede devolver la cuota ahora. Inténtalo más tarde.",
+        "invalid-response": "La CLI de Bailian devolvió datos de cuota que Cindy no pudo leer.",
+        "throttled": "La cuota se actualizó hace poco. Inténtalo más tarde.",
+        "unknown": "Cindy no pudo cargar la cuota de la cuenta de Bailian. Inténtalo de nuevo.",
+        "updating": "La conexión con Bailian ha cambiado. Actualiza para cargar la cuota."
+      }
+    },
     "kimi": {
       "refresh": "Actualizar cuota",
       "usage": "Ver el uso de Kimi Code",
@@ -1165,6 +1184,19 @@
   },
   "appBadge": {
     "attentionCount": "Tareas que requieren atención: {{count}}"
+  },
+  "deviceTerminal": {
+    "title": "Terminal",
+    "openFailed": "No se pudo abrir el terminal",
+    "ended": "Conexión SSH cerrada",
+    "disconnected": "Desconectado (código de salida {{code}})",
+    "reconnect": "Volver a conectar",
+    "retry": "Reintentar",
+    "errors": {
+      "SSH_NOT_READY": "El SSH de este dispositivo aún no está listo",
+      "SSH_NOT_FOUND": "No se encontró el comando ssh en este equipo",
+      "SPAWN_FAILED": "No se pudo iniciar el terminal"
+    }
   },
   "remoteDesktop": {
     "windowsTitle": "Control de pantalla de bloqueo",
@@ -10447,6 +10479,43 @@
         "projectLoading": "Leyendo la configuración de los proyectos…",
         "projectReadFailed": "No se pudo leer la configuración de los proyectos. Vuelve a intentarlo."
       },
+      "reviews": {
+        "tab": "Reseñas",
+        "edit": "Editar reseña",
+        "noText": "Aún no hay reseñas escritas",
+        "moderationPending": "En revisión · Solo tú puedes verla",
+        "moderationRejected": "No aprobada · Solo tú puedes verla",
+        "noPublicReviews": "Aún no hay reseñas públicas",
+        "title": "Valoraciones y reseñas",
+        "view": "Ver reseñas",
+        "mine": "Mi reseña",
+        "all": "Todas las reseñas",
+        "reviewPlugin": "Valorar {{name}}",
+        "rating": "Valoración",
+        "stars_one": "{{count}} estrella",
+        "stars_other": "{{count}} estrellas",
+        "stars_many": "{{count}} estrellas",
+        "textOptional": "Texto de la reseña (opcional)",
+        "submit": "Enviar reseña",
+        "update": "Actualizar reseña",
+        "cancel": "Cancelar",
+        "action": "Valorar",
+        "distribution": "Distribución de valoraciones",
+        "open": "Valorar complemento",
+        "collapse": "Cerrar reseña",
+        "choosePlugin": "Elegir un complemento",
+        "loading": "Cargando reseña…",
+        "loadFailed": "No se pudo cargar o guardar la reseña.",
+        "notInstalled": "Instala este complemento para valorarlo.",
+        "more": "Cargar más",
+        "count": "Valoraciones: {{count}}",
+        "score": "{{value}} · Valoraciones: {{count}}",
+        "anonymousToggle": "Anónimo",
+        "anonymousAuthor": "Usuario anónimo",
+        "noReviews": "Aún no hay reseñas",
+        "publicName": "Se publicará como {{name}}",
+        "signIn": "Inicia sesión para valorar este complemento."
+      },
       "usage": {
         "downloadExplanation": "Solicitudes acumuladas de URL de descarga. Cada URL de paquete emitida correctamente se cuenta una vez, incluidas las actualizaciones, reinstalaciones y reintentos que solicitan una URL nueva. No es un recuento de instalaciones completadas.",
         "downloadsValue": "{{value}} descargas",
@@ -19692,7 +19761,7 @@
             "body": "Todo lo que te necesitaba está resuelto. Sal a tomar un poco de sol."
           },
           "moon": {
-            "title": "Hora de descansar",
+            "title": "Disfruta un momento de calma",
             "body": "Nada te está esperando. Los nuevos resultados aparecerán aquí."
           },
           "sprout": {

@@ -44,6 +44,25 @@
     }
   },
   "providerAccountUsage": {
+    "bailian": {
+      "dashboard": "Open Bailian quota dashboard",
+      "title": "Bailian account quota",
+      "connect": "Connect Bailian",
+      "disconnect": "Disconnect Bailian",
+      "cliMissing": "Install the official Bailian CLI (bl) to connect.",
+      "note": "Shows the signed-in Bailian account's quota, not a verified model-key match. Authorization is for this app session.",
+      "error": {
+        "no-credentials": "Connect a Bailian account to see its quota.",
+        "auth": "Bailian could not authorize the official CLI session. Connect again.",
+        "rate-limited": "Bailian is limiting quota requests. Try again later.",
+        "network": "Cindy could not reach the Bailian quota service. Check your network.",
+        "server": "Bailian cannot return quota right now. Try again later.",
+        "invalid-response": "The Bailian CLI returned quota data Cindy could not read.",
+        "throttled": "The quota was refreshed recently. Try again later.",
+        "unknown": "Cindy could not load the Bailian account quota. Try again.",
+        "updating": "The Bailian connection changed. Refresh to load the quota."
+      }
+    },
     "kimi": {
       "refresh": "Refresh quota",
       "usage": "View Kimi Code usage",
@@ -1148,6 +1167,19 @@
   },
   "appBadge": {
     "attentionCount": "Tasks needing attention: {{count}}"
+  },
+  "deviceTerminal": {
+    "title": "Terminal",
+    "openFailed": "Couldn't open the terminal",
+    "ended": "SSH connection closed",
+    "disconnected": "Disconnected (exit code {{code}})",
+    "reconnect": "Reconnect",
+    "retry": "Try again",
+    "errors": {
+      "SSH_NOT_READY": "SSH for this device isn't ready yet",
+      "SSH_NOT_FOUND": "No ssh command found on this computer",
+      "SPAWN_FAILED": "The terminal couldn't start"
+    }
   },
   "remoteDesktop": {
     "windowsTitle": "Lock screen control",
@@ -10358,6 +10390,42 @@
         "projectLoading": "Reading project settings…",
         "projectReadFailed": "Could not read project settings. Try again."
       },
+      "reviews": {
+        "tab": "Reviews",
+        "edit": "Edit review",
+        "noText": "No written reviews yet",
+        "moderationPending": "Under review · Only you can see this",
+        "moderationRejected": "Not approved · Only you can see this",
+        "noPublicReviews": "No public reviews yet",
+        "title": "Ratings and reviews",
+        "view": "View reviews",
+        "mine": "My review",
+        "all": "All reviews",
+        "reviewPlugin": "Review {{name}}",
+        "rating": "Rating",
+        "stars_one": "{{count}} star",
+        "stars_other": "{{count}} stars",
+        "textOptional": "Review text (optional)",
+        "submit": "Submit review",
+        "update": "Update review",
+        "cancel": "Cancel",
+        "action": "Review",
+        "distribution": "Rating distribution",
+        "open": "Review plugin",
+        "collapse": "Hide review",
+        "choosePlugin": "Choose a plugin",
+        "loading": "Loading review…",
+        "loadFailed": "Could not load or save the review.",
+        "notInstalled": "Install this plugin to review it.",
+        "more": "Load more",
+        "count": "Ratings: {{count}}",
+        "score": "{{value}} · Ratings: {{count}}",
+        "anonymousToggle": "Anonymous",
+        "anonymousAuthor": "Anonymous user",
+        "noReviews": "No reviews yet",
+        "publicName": "Will be public as {{name}}",
+        "signIn": "Sign in to review this plugin."
+      },
       "usage": {
         "downloadExplanation": "Cumulative download URL requests. Each package URL that is issued counts once, including updates, reinstalls and retries that request a new URL. This is not a count of completed installations.",
         "downloadsValue": "{{value}} downloads",
@@ -19492,7 +19560,7 @@
             "body": "Everything that needed you is handled. Step outside and catch some sun."
           },
           "moon": {
-            "title": "Time to rest easy",
+            "title": "Enjoy a quiet moment",
             "body": "Nothing is waiting on you. New results will show up here."
           },
           "sprout": {

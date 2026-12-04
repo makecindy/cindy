@@ -44,6 +44,25 @@
     }
   },
   "providerAccountUsage": {
+    "bailian": {
+      "dashboard": "Buka dasbor kuota Bailian",
+      "title": "Kuota akun Bailian",
+      "connect": "Hubungkan Bailian",
+      "disconnect": "Putuskan Bailian",
+      "cliMissing": "Instal CLI Bailian resmi (bl) untuk menghubungkan akun.",
+      "note": "Menampilkan kuota akun Bailian yang masuk. Kecocokan dengan kunci model tidak diperiksa. Otorisasi hanya berlaku untuk sesi aplikasi ini.",
+      "error": {
+        "no-credentials": "Hubungkan akun Bailian untuk melihat kuotanya.",
+        "auth": "Bailian tidak dapat mengotorisasi sesi CLI resmi. Hubungkan kembali akun.",
+        "rate-limited": "Bailian membatasi permintaan kuota. Coba lagi nanti.",
+        "network": "Cindy tidak dapat menjangkau layanan kuota Bailian. Periksa jaringan Anda.",
+        "server": "Bailian belum dapat memberikan kuota. Coba lagi nanti.",
+        "invalid-response": "CLI Bailian mengembalikan data kuota yang tidak dapat dibaca Cindy.",
+        "throttled": "Kuota baru saja diperbarui. Coba lagi nanti.",
+        "unknown": "Cindy tidak dapat memuat kuota akun Bailian. Coba lagi.",
+        "updating": "Koneksi Bailian berubah. Segarkan untuk memuat kuota."
+      }
+    },
     "kimi": {
       "refresh": "Segarkan kuota",
       "usage": "Lihat penggunaan Kimi Code",
@@ -1148,6 +1167,19 @@
   },
   "appBadge": {
     "attentionCount": "Tugas yang perlu ditangani: {{count}}"
+  },
+  "deviceTerminal": {
+    "title": "Terminal",
+    "openFailed": "Tidak dapat membuka terminal",
+    "ended": "Koneksi SSH ditutup",
+    "disconnected": "Terputus (kode keluar {{code}})",
+    "reconnect": "Sambungkan ulang",
+    "retry": "Coba lagi",
+    "errors": {
+      "SSH_NOT_READY": "SSH untuk perangkat ini belum siap",
+      "SSH_NOT_FOUND": "Perintah ssh tidak ditemukan di komputer ini",
+      "SPAWN_FAILED": "Terminal tidak dapat dimulai"
+    }
   },
   "remoteDesktop": {
     "windowsTitle": "Kontrol layar kunci",
@@ -10355,6 +10387,41 @@
         "projectLoading": "Membaca pengaturan proyek…",
         "projectReadFailed": "Gagal membaca pengaturan proyek. Coba lagi."
       },
+      "reviews": {
+        "tab": "Ulasan",
+        "edit": "Edit ulasan",
+        "noText": "Belum ada ulasan tertulis",
+        "moderationPending": "Sedang ditinjau · Hanya Anda yang dapat melihatnya",
+        "moderationRejected": "Tidak disetujui · Hanya Anda yang dapat melihatnya",
+        "noPublicReviews": "Belum ada ulasan publik",
+        "title": "Penilaian dan ulasan",
+        "view": "Lihat ulasan",
+        "mine": "Ulasan saya",
+        "all": "Semua ulasan",
+        "reviewPlugin": "Ulas {{name}}",
+        "rating": "Penilaian",
+        "stars_other": "{{count}} bintang",
+        "textOptional": "Teks ulasan (opsional)",
+        "submit": "Kirim ulasan",
+        "update": "Perbarui ulasan",
+        "cancel": "Batal",
+        "action": "Beri ulasan",
+        "distribution": "Distribusi penilaian",
+        "open": "Ulas Plugin",
+        "collapse": "Sembunyikan ulasan",
+        "choosePlugin": "Pilih Plugin",
+        "loading": "Memuat ulasan…",
+        "loadFailed": "Ulasan gagal dimuat atau disimpan.",
+        "notInstalled": "Pasang Plugin ini untuk memberi ulasan.",
+        "more": "Muat lebih banyak",
+        "count": "Penilaian: {{count}}",
+        "score": "{{value}} · Penilaian: {{count}}",
+        "anonymousToggle": "Anonim",
+        "anonymousAuthor": "Pengguna anonim",
+        "noReviews": "Belum ada ulasan",
+        "publicName": "Akan ditampilkan secara publik atas nama {{name}}",
+        "signIn": "Masuk untuk mengulas Plugin ini."
+      },
       "usage": {
         "downloadExplanation": "Jumlah permintaan URL unduhan kumulatif: dihitung sekali setiap URL paket berhasil diterbitkan, termasuk pembaruan, pemasangan ulang, dan percobaan ulang yang meminta URL baru. Ini bukan jumlah pemasangan yang berhasil.",
         "downloadsValue": "{{value}} unduhan",
@@ -19489,7 +19556,7 @@
             "body": "Semua yang membutuhkanmu sudah ditangani. Keluar sebentar dan berjemur."
           },
           "moon": {
-            "title": "Waktunya beristirahat",
+            "title": "Nikmati sejenak ketenangan",
             "body": "Tidak ada yang menunggumu. Hasil baru akan muncul di sini."
           },
           "sprout": {

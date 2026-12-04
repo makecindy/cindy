@@ -113,7 +113,8 @@ only keeps which scope and layer the user is looking at.
   - **{n} running low** / **{n} used up** (`{n} 个快见底` / `{n} 个已用完`; yellow, red when any of them is red): the tooltip
     names them, emptiest first, and when an empty one resets.
   Low means colored by the shared quota rule, read from a computer that can be reached, and not kept working by credits or the
-  account's own balance; an unreachable computer's last reading says nothing about now and is left out. The pill is a status,
+  account's own balance; an unreachable computer's last reading says nothing about now and is left out, and so is a
+  display-only account Cindy never runs on (Bailian Token Plan's personal console quota, #14976), whose tube still shows its color. The pill is a status,
   not a button — the tubes right below carry the colors: a 22pt capsule tinted with its level like the expiring pill, a 6pt
   dot and 11pt semibold text, the full sentence in the tooltip and read by VoiceOver. When the pills do not fit beside the tabs
   they move under them together, and stack if even that line is too narrow. While the expiring layer is open its breadcrumb
