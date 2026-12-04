@@ -118,6 +118,8 @@ import {
   recoverPendingPrecreatedWorktrees,
 } from '@/session/precreatedWorktreeRecovery';
 import '@/session/mobileColdStartLifecycle';
+// 尽早按账号读回模型展示名,输入框首帧即可显示可读名。
+import '@/session/modelDisplayNameCache';
 import { finishColdStartNavigation } from '@/session/mobileSessionResume';
 import { IncomingShareBridge } from '@/session/IncomingShareBridge';
 import { usePendingSharedTaskInvitationIntent } from '@/device-link/sharedTaskInvitationIntent';

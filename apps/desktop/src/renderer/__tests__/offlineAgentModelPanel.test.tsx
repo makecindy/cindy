@@ -96,6 +96,11 @@ import { evictDeviceProviders } from '@/hooks/useDeviceProviders';
 import { refreshRemoteCatalogSnapshot } from '@/lib/remoteCatalogSnapshot';
 import { makerApiForDevice } from '@/lib/makerTransport';
 import { MODEL_FAVORITES_GET } from '@cindy/device-link';
+import {
+  MODEL_DISPLAY_NAME_STORAGE_PREFIX,
+  flushModelDisplayNameCache,
+  setModelDisplayNameCacheOwner,
+} from '@/state/modelDisplayNameCache';
 
 const remoteError = () => new Error('[DEVICE_LINK_TIMEOUT] remote device did not respond');
 const capabilities = (modelId: string, modelName: string) => ({
@@ -194,6 +199,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  setModelDisplayNameCacheOwner(null);
+  window.localStorage.clear();
   remoteProjectsStore.removeDevice('cloud-device');
   for (const deviceId of ['cloud-device', 'task-device']) {
     evictDeviceCapabilities(deviceId);
@@ -405,5 +412,110 @@ describe('Agent 所在电脑离线时的真实模型面板(协同任务与普通
     });
     expect(within(screen.getByRole('listbox')).queryByText('Cloud model v2')).toBeNull();
     reopened.unmount();
+  });
+
+  /**
+   * 测试价值
+   * - 生产入口与可观察结果：真实 ModelSelector + useDeviceProviders + useAgentCapabilities + modelDisplayNameCache；
+   *   远程目录还没返回的首帧 trigger 直接显示上次目录查到的可读名，不闪「正在读取」或原始模型 ID；
+   *   目录读取失败时仍显示失败态（不被缓存名掩盖），显式换来源、换账号都不借用旧名字。
+   * - Bug／规则依据：对标 xdanger/cindy#141 首帧露 slug；ModelSelector 失败态不可被名称回退掩盖（Codex review #9369）。
+   * - 现有覆盖缺口：既有用例只覆盖进程内快照（retainDisplaySnapshot），没有跨重启（快照已清空）的首帧展示名。
+   * - 最小失败输入：在线读到 Cloud model 后清空进程内目录，再在目录挂起 / 失败 / 换供应商 / 换账号时重新挂载。
+   * - tier：unit（jsdom，真实组件与缓存链路，仅 deviceLink IPC 受控）。
+   */
+  it('冷启动时远程目录未返回先显示缓存的可读名；读取失败、换来源、换账号不借用', async () => {
+    setModelDisplayNameCacheOwner('owner-1');
+    fixtures.cloudOnline = true;
+    const online = renderRemoteDevicePicker();
+    await waitFor(() => expect(screen.getByRole('button').textContent).toContain('Cloud model'));
+    online.unmount();
+    await flushModelDisplayNameCache();
+    expect(window.localStorage.getItem(MODEL_DISPLAY_NAME_STORAGE_PREFIX + 'owner-1')).toContain('Cloud model');
+
+    // 模拟重启：进程内目录快照全部清空，远程目录迟迟不返回。
+    evictDeviceCapabilities('cloud-device');
+    evictDeviceProviders('cloud-device');
+    const prevImpl = fixtures.invoke.getMockImplementation()!;
+    fixtures.invoke.mockImplementation(async (deviceId: string, channel: string) => {
+      if (deviceId === 'cloud-device' && (channel === 'maker:provider:list' || channel === 'maker:get-capabilities')) {
+        return new Promise(() => {});
+      }
+      return prevImpl(deviceId, channel);
+    });
+    const pending = renderRemoteDevicePicker();
+    expect(screen.getByRole('button').textContent).toContain('Cloud model');
+    expect(screen.queryByText('正在读取远程设备上的模型…')).toBeNull();
+    pending.unmount();
+
+    // 显式换了来源 / 换了电脑：同一模型 ID 不借别的供应商或别的电脑的名字。
+    const otherSource = render(
+      <ModelSelector purpose="chat" remoteAgent={undefined}
+        modelId="cloud-model"
+        effort="medium"
+        vendorKey="cc"
+        deviceId="cloud-device"
+        currentProviderId="another-provider"
+        onModelChange={vi.fn()}
+        onEffortChange={vi.fn()}
+        onProviderChange={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole('button').textContent).toContain('正在读取远程设备上的模型…');
+    otherSource.unmount();
+    const otherDevice = renderRemoteDevicePicker('other-device');
+    expect(screen.getByRole('button').textContent).not.toContain('Cloud model');
+    otherDevice.unmount();
+
+    // 读取失败：显示失败态与重试，而不是缓存名。
+    evictDeviceCapabilities('cloud-device');
+    evictDeviceProviders('cloud-device');
+    fixtures.cloudOnline = false;
+    fixtures.invoke.mockImplementation(prevImpl);
+    const failed = renderRemoteDevicePicker();
+    await waitFor(() =>
+      expect(screen.getByRole('button').textContent).toContain('newChat.modelSelector.remoteLoadFailedShort'));
+    expect(screen.getByRole('button').textContent).not.toContain('Cloud model');
+    failed.unmount();
+
+    // 换账号：上一账号的名字清掉，新账号首帧不借用。
+    evictDeviceCapabilities('cloud-device');
+    evictDeviceProviders('cloud-device');
+    fixtures.invoke.mockImplementation(async (deviceId: string, channel: string) => {
+      if (deviceId === 'cloud-device' && (channel === 'maker:provider:list' || channel === 'maker:get-capabilities')) {
+        return new Promise(() => {});
+      }
+      return prevImpl(deviceId, channel);
+    });
+    setModelDisplayNameCacheOwner('owner-2');
+    await flushModelDisplayNameCache();
+    expect(window.localStorage.getItem(MODEL_DISPLAY_NAME_STORAGE_PREFIX + 'owner-1')).toBeNull();
+    const switched = renderRemoteDevicePicker();
+    expect(screen.getByRole('button').textContent).toContain('正在读取远程设备上的模型…');
+    switched.unmount();
+
+    // 仍挂着的选择器在换账号后重渲染:旧账号目录读到的名字不能写进新账号。
+    evictDeviceCapabilities('cloud-device');
+    evictDeviceProviders('cloud-device');
+    fixtures.cloudOnline = true;
+    fixtures.invoke.mockImplementation(prevImpl);
+    const element = () => (
+      <ModelSelector purpose="chat" remoteAgent={undefined}
+        modelId="cloud-model"
+        effort="medium"
+        vendorKey="cc"
+        deviceId="cloud-device"
+        currentProviderId="cloud-provider"
+        onModelChange={vi.fn()}
+        onEffortChange={vi.fn()}
+        onProviderChange={vi.fn()}
+      />
+    );
+    const mounted = render(element());
+    await waitFor(() => expect(screen.getByRole('button').textContent).toContain('Cloud model'));
+    setModelDisplayNameCacheOwner('owner-3');
+    mounted.rerender(element());
+    await flushModelDisplayNameCache();
+    expect(window.localStorage.getItem(MODEL_DISPLAY_NAME_STORAGE_PREFIX + 'owner-3')).toBeNull();
   });
 });

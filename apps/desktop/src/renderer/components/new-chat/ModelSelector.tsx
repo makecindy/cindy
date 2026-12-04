@@ -14,6 +14,11 @@ import { Spinner } from '@/components/ui/spinner';
 import { localizedModelDescription } from '@/lib/modelDescriptions';
 import { localizedModelName, matchesModelName } from '@/lib/modelDisplayNames';
 import {
+  getModelDisplayNameCacheGeneration,
+  readCachedModelDisplayName,
+  recordModelDisplayName,
+} from '@/state/modelDisplayNameCache';
+import {
   useCallback,
   useState,
   useMemo,
@@ -5163,6 +5168,21 @@ export function ModelSelector({
     ?? currentModel?.displayName;
   const labelKey = JSON.stringify([deviceId ?? null, currentProviderId ?? null, agentKind, modelId]);
   const lastModelName = useRef<{ key: string; name: string | undefined } | null>(null);
+  // 跨重启的展示名缓存:外部注入目录与 SSH 混合目录归属不明,不读不写。
+  const nameCacheKey = useMemo(
+    () => (agentKind && modelId && !providersOverride && !sshCodexCurrent
+      ? { deviceId: deviceId ?? null, providerId: currentProviderId ?? null, agentKind, modelId }
+      : null),
+    [agentKind, modelId, providersOverride, sshCodexCurrent, deviceId, currentProviderId],
+  );
+  const nameCacheGeneration = getModelDisplayNameCacheGeneration();
+  // 只在目录**还没返回**时借用缓存(冷启动 / 刚建的远端任务 / 订阅列表未确认)。
+  // 读取失败不借用:失败态与重试入口必须露出来(Codex review #9369);目录已就绪却
+  // 没有这个模型时也不借用,避免显示一个「看着正常但其实不对」的名字。
+  const catalogPending = remoteModelLoading || localModelLoading || unconfirmedList;
+  const cachedModelName = nameCacheKey && catalogPending && !remoteModelLoadFailed && catalogName === undefined
+    ? readCachedModelDisplayName(nameCacheKey)
+    : undefined;
   // The target entry owns the preview name. The current engine's flattened model list can
   // contain the same ID from a different source.
   const silentSwitchModel = silentSwitchTarget && routeProvider && silentSwitchTarget !== agentKind
@@ -5171,19 +5191,24 @@ export function ModelSelector({
   const modelName = (silentSwitchModel?.silentSwitch === true ? silentSwitchModel.name : undefined)
     ?? catalogName
     ?? localFallbackName
-    ?? (lastModelName.current?.key === labelKey ? lastModelName.current.name : undefined);
+    ?? (lastModelName.current?.key === labelKey ? lastModelName.current.name : undefined)
+    ?? cachedModelName;
   useEffect(() => {
     // Retain only this selection's label through catalog refresh/failure. Never
     // borrow the previous model, source, engine or device's name for a new choice.
     // 只有**目录里查到的**名字进缓存:本机目录回退出来的名字不能进 —— 目录后来读失败时
     // 它会消失,而缓存里那份还在,trigger 就继续显示一个「看着可用」的本机型号,失败状态
     // (重试入口)被藏起来(Codex review #9369)。
+    // 跨重启缓存同理:只写目录查到的名字,缓存读出来的名字不回写。
     if (catalogName !== undefined) {
       lastModelName.current = { key: labelKey, name: catalogName };
+      // 代次只取目录名/目标变化那次渲染的值:换账号后的重渲染带着新代次,目录名却仍是
+      // 旧账号读到的,不能因代次变化重新写入。
+      if (nameCacheKey) recordModelDisplayName(nameCacheKey, catalogName, nameCacheGeneration);
     } else if (lastModelName.current?.key !== labelKey) {
       lastModelName.current = { key: labelKey, name: undefined };
     }
-  }, [labelKey, catalogName]);
+  }, [labelKey, catalogName, nameCacheKey]);
   const triggerModelName = resolvedTriggerSource?.modelName ?? modelName;
   const localizedName = triggerModelName ? localizedModelName(triggerModelName, t) : undefined;
   // Explicit diagnostic fields can supply unknownModelLabel; ordinary triggers
