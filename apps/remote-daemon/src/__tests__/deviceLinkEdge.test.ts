@@ -1154,4 +1154,171 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
       edgeManager.dispose();
     }
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：真实 RemoteDaemonServer + RemoteDaemonBridgeClient + DeviceLinkEdge（带签名中继 peerChallenge）+ loopback relay，
+  //   直调生产 openOutboundLink，验证签名认证延迟发送（flushRelayChallenge）与 LINK_OPEN_LOST 补发前均重新向桌面核对插件授权。
+  // - 规则/Bug 依据：Review #14634 (6193563105) P2：此前 openLink 首次异步校验后只存同步 WS 连接检查，延迟发送或补发建链帧时
+  //   桌面仍在线但插件已撤权会被漏放行。
+  // - 现有覆盖缺口：此前守护进程集成测试仅覆盖普通中继冷建链与调度队列，未覆盖签名中继延迟发送与 LINK_OPEN_LOST 补发边界。
+  // - 最小失败输入：1) peerChallenge='needed' 期间撤权再完成挑战；2) 首次 link-open 发出后撤权再触发 LINK_OPEN_LOST；
+  //   旧代码会在两处继续向 relay 发出 link-open。
+  // - tier：integration（真实 loopback WS 桥接 + 真实 DeviceLinkClient 签名认证队列与重发状态机）。
+  it('re-verifies desktop preSend before signed-relay deferred link-open flush and LINK_OPEN_LOST resend', async () => {
+    relay = await createLoopbackRelay();
+    const daemonRoot = path.join(tmpRoot, 'outbound-presend-deferred');
+    daemon = new RemoteDaemonServer({
+      rootDir: daemonRoot,
+      version: '0.1.0',
+      initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
+      adapter: { platform: 'darwin', listDisplays: async () => [], canControl: async () => true },
+    });
+
+    const peerStates = new Map<string, 'needed' | 'ready'>();
+    const signingSession = {};
+    edge = new DeviceLinkEdge({
+      daemon,
+      getWsUrl: () => relay!.url,
+      getToken: async () => 'signed-token',
+      deviceName: 'Controller-Mac',
+      frameAuth: () => ({
+        sign: () => ({ signature: 'unit' }),
+        verify: () => true,
+        peerChallenge: {
+          session: signingSession,
+          state: (peer: string) => peerStates.get(peer) ?? 'ready',
+        },
+      }),
+    });
+    daemon.attachEdgeManager({
+      edge,
+      reconcileUpstreamCapabilities: () => {},
+      dispose: () => edge?.stop(),
+    } as unknown as RemoteDaemonEdgeManager);
+    await daemon.start();
+    edge.start();
+    await vi.waitFor(() => expect(daemon!.getStatus().deviceLinkConnected).toBe(true));
+
+    desktop = new RemoteDaemonBridgeClient({
+      rootDir: daemonRoot,
+      kind: 'desktop',
+      appVersion: '2.0.0',
+      onInvoke: async () => ({ ok: true, result: {} }),
+    });
+    await desktop.connect();
+
+    // 1. Signed-relay challenge defers link-open; plugin is revoked while Desktop WS stays online before challenge completes.
+    peerStates.set('signed-peer', 'needed');
+    const signedOpenFrames: Envelope[] = [];
+    void relay.nextFrame((e) => e.kind === 'link-open' && e.dst === 'signed-peer')
+      .then((frame) => signedOpenFrames.push(frame))
+      .catch(() => {});
+    const challengeProbe = relay.nextFrame(
+      (e) => e.kind === 'push' && e.dst === 'signed-peer'
+        && (e.payload as { channel?: string } | undefined)?.channel === 'device-link:relay-auth',
+    );
+
+    let signedAuthorized = true;
+    let signedChecks = 0;
+    const signedPending = desktop.openOutboundLink(
+      'signed-peer',
+      { controllerName: 'Controller-Mac', protocolVersion: PROTOCOL_VERSION, appVersion: '2.0.0', capabilities: [] },
+      5_000,
+      {
+        preSend: () => {
+          signedChecks += 1;
+          if (!signedAuthorized) throw new Error('PLUGIN_REVOKED');
+        },
+      },
+    );
+    // Wait until link-open passed initial desktop + daemon checks and parked in relayChallenges (probe emitted).
+    await challengeProbe;
+    expect(signedChecks).toBe(2);
+    expect(signedOpenFrames).toHaveLength(0);
+
+    // Revoke plugin while Desktop stays connected, then complete peer challenge to trigger flushRelayChallenge.
+    signedAuthorized = false;
+    peerStates.set('signed-peer', 'ready');
+    relay.sendToDaemon({
+      v: PROTOCOL_VERSION,
+      kind: 'push',
+      id: 'relay-auth-resp-1',
+      src: 'signed-peer',
+      dst: 'daemon-dev-1',
+      payload: { channel: 'device-link:relay-auth', payload: { type: 'response' } },
+    });
+
+    await expect(signedPending).rejects.toThrow('PLUGIN_REVOKED');
+    expect(signedChecks).toBe(3);
+    expect(signedOpenFrames).toHaveLength(0);
+
+    // 2. LINK_OPEN_LOST resend: initial link-open sent, plugin revoked before resend -> cancelled with zero resent frames.
+    peerStates.set('lost-peer', 'ready');
+    const firstLostOpen = relay.nextFrame((e) => e.kind === 'link-open' && e.dst === 'lost-peer');
+    let lostAuthorized = true;
+    let lostChecks = 0;
+    const lostPending = desktop.openOutboundLink(
+      'lost-peer',
+      { controllerName: 'Controller-Mac', protocolVersion: PROTOCOL_VERSION, appVersion: '2.0.0', capabilities: [] },
+      5_000,
+      {
+        preSend: () => {
+          lostChecks += 1;
+          if (!lostAuthorized) throw new Error('PLUGIN_REVOKED');
+        },
+      },
+    );
+    const sentFirst = await firstLostOpen;
+    expect(lostChecks).toBe(2);
+
+    const resentFrames: Envelope[] = [];
+    void relay.nextFrame((e) => e.kind === 'link-open' && e.dst === 'lost-peer')
+      .then((frame) => resentFrames.push(frame))
+      .catch(() => {});
+
+    lostAuthorized = false;
+    relay.sendToDaemon({
+      v: PROTOCOL_VERSION,
+      kind: 'relay-error',
+      id: sentFirst.id,
+      payload: { code: 'LINK_OPEN_LOST', message: 'lost', dst: 'lost-peer' },
+    });
+
+    await expect(lostPending).rejects.toThrow('PLUGIN_REVOKED');
+    expect(lostChecks).toBe(3);
+    expect(resentFrames).toHaveLength(0);
+
+    // 3. Control: when authorization stays valid on LINK_OPEN_LOST, resend re-checks and succeeds on link-accept.
+    peerStates.set('ok-resend-peer', 'ready');
+    const firstOkOpen = relay.nextFrame((e) => e.kind === 'link-open' && e.dst === 'ok-resend-peer');
+    let okChecks = 0;
+    const okPending = desktop.openOutboundLink(
+      'ok-resend-peer',
+      { controllerName: 'Controller-Mac', protocolVersion: PROTOCOL_VERSION, appVersion: '2.0.0', capabilities: [] },
+      5_000,
+      { preSend: () => { okChecks += 1; } },
+    );
+    const sentOkFirst = await firstOkOpen;
+    expect(okChecks).toBe(2);
+
+    const secondOkOpen = relay.nextFrame((e) => e.kind === 'link-open' && e.dst === 'ok-resend-peer');
+    relay.sendToDaemon({
+      v: PROTOCOL_VERSION,
+      kind: 'relay-error',
+      id: sentOkFirst.id,
+      payload: { code: 'LINK_OPEN_LOST', message: 'lost', dst: 'ok-resend-peer' },
+    });
+    const sentOkSecond = await secondOkOpen;
+    expect(sentOkSecond.id).toBe(sentOkFirst.id);
+    expect(okChecks).toBe(3);
+    relay.sendToDaemon({
+      v: PROTOCOL_VERSION,
+      kind: 'link-accept',
+      id: sentOkSecond.id,
+      src: 'ok-resend-peer',
+      dst: 'daemon-dev-1',
+      payload: { appVersion: '2.0.0', allowlistHash: 'h', capabilities: [] },
+    });
+    await expect(okPending).resolves.toMatchObject({ appVersion: '2.0.0' });
+  });
 });

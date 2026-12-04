@@ -766,6 +766,10 @@ interface PendingRequest {
   reject(err: DeviceLinkError): void;
   /** Caller guard rechecked before queued relay-auth writes and signature recovery resends. */
   preSend?: () => void;
+  /** Async caller guard (e.g. daemon → desktop bridge) rechecked before deferred writes and resends. */
+  preSendAsync?: () => Promise<void>;
+  /** Guards against overlapping async preSend checks on relay link-open recovery. */
+  relayLinkRetryVerifying?: boolean;
   failWith?: (err: unknown) => void;
   timer: ReturnType<typeof setTimeout>;
   /** 期望的响应 kind —— 配对时除 id 外还要 kind 一致,挡 id 撞但 kind 不符的帧。 */
@@ -2278,7 +2282,12 @@ export class DeviceLinkClient {
       undefined,
       undefined,
       undefined,
-      options?.preSend ? { preSend: options.preSend } : undefined,
+      options?.preSend || options?.preSendAsync
+        ? {
+            ...(options.preSend ? { preSend: options.preSend } : {}),
+            ...(options.preSendAsync ? { preSendAsync: options.preSendAsync } : {}),
+          }
+        : undefined,
     );
     // link-accept 在 dispatchEnvelope 中已经原子提交收发方向并只重放一次；
     // 这里不要重复 replay，否则每次重开都会立刻把全部 pending 再发第二遍并消耗重试预算。
@@ -2460,6 +2469,8 @@ export class DeviceLinkClient {
               noteRequestWritten();
             } : undefined,
             onCreatedControls: hooks.setUnderlyingControls,
+            ...(options?.preSend ? { preSend: hooks.checkBeforeSend } : {}),
+            ...(hooks.checkBeforeSendAsync ? { preSendAsync: hooks.checkBeforeSendAsync } : {}),
           },
         );
         this.reportInvokeMetric(wirePayload, env.payload as InvokeResultPayload);
@@ -2818,7 +2829,12 @@ export class DeviceLinkClient {
     diagnostic?: { id: string; admissionMs: number; source: string; operation: string },
     canRerouteBeforeWrite?: () => boolean,
     /** `onFirstWrite` runs once with the first socket write of this request (see `invoke` `onRequestWritten`). */
-    lifecycle?: { onFirstWrite?: () => void; onCreatedControls?: (controls: ListingUnderlyingControls) => void; preSend?: () => void },
+    lifecycle?: {
+      onFirstWrite?: () => void;
+      onCreatedControls?: (controls: ListingUnderlyingControls) => void;
+      preSend?: () => void;
+      preSendAsync?: () => Promise<void>;
+    },
   ): Promise<Envelope> {
     if (env.dst && this.remoteControlDisabled.has(env.dst)) {
       return Promise.reject(new DeviceLinkError('REMOTE_DISABLED', 'remote control is disabled by the target'));
@@ -2944,6 +2960,7 @@ export class DeviceLinkClient {
           reject(failure);
         },
         preSend: lifecycle?.preSend,
+        preSendAsync: lifecycle?.preSendAsync,
         failWith: (err) => {
           clearTimeout(timer);
           if (err instanceof DeviceLinkError) {
@@ -5723,10 +5740,29 @@ export class DeviceLinkClient {
       }
     }
     lost.resent = true;
-    this.log.info(`device-link re-sending link-open lost with a replaced connection dst=${shortDeviceRef(dst)} request=${id.slice(0, 8)}`);
-    try {
-      this.sendRoutedEnvelope(lost.envelope, pending.linkGeneration);
-    } catch { /* 保留原请求期限，照常等应答或超时。 */ }
+    const dispatchResend = () => {
+      if (this.pending.get(id) !== pending || pending.expireIfOverdue()) return;
+      if (pending.preSend) {
+        try {
+          pending.preSend();
+        } catch (error) {
+          this.rejectPendingPreSend(dst, id, pending, error);
+          return;
+        }
+      }
+      this.log.info(`device-link re-sending link-open lost with a replaced connection dst=${shortDeviceRef(dst)} request=${id.slice(0, 8)}`);
+      try {
+        this.sendRoutedEnvelope(lost.envelope, pending.linkGeneration);
+      } catch { /* 保留原请求期限，照常等应答或超时。 */ }
+    };
+    if (pending.preSendAsync) {
+      void pending.preSendAsync().then(
+        () => dispatchResend(),
+        (error) => this.rejectPendingPreSend(dst, id, pending, error),
+      );
+      return;
+    }
+    dispatchResend();
   }
 
   private recoverRelayLinkOpen(dst: string, auth: DeviceLinkFrameAuth): void {
@@ -5749,10 +5785,44 @@ export class DeviceLinkClient {
           continue;
         }
       }
-      try {
-        // 先进入原有认证队列，双方挑战确认后再重签发送；首次写入时间不变，不延长预算。
-        this.sendRoutedEnvelope(retry.envelope, pending.linkGeneration);
-      } catch { /* 保留原请求期限；不扩大到共享 socket 或业务写请求的重试。 */ }
+      const dispatchRecovery = () => {
+        if (this.pending.get(id) !== pending || pending.expireIfOverdue()) return;
+        const liveChallenge = this.opts.frameAuth?.(this.ws)?.peerChallenge;
+        if (!liveChallenge || retry.session !== liveChallenge.session) {
+          this.pending.delete(id);
+          this.settleOutboundRouteAttemptsForId(dst, id);
+          pending.reject(new DeviceLinkError('NOT_CONNECTED', 'relay signing identity changed'));
+          return;
+        }
+        if (pending.preSend) {
+          try {
+            pending.preSend();
+          } catch (error) {
+            this.rejectPendingPreSend(dst, id, pending, error);
+            return;
+          }
+        }
+        try {
+          // 先进入原有认证队列，双方挑战确认后再重签发送；首次写入时间不变，不延长预算。
+          this.sendRoutedEnvelope(retry.envelope, pending.linkGeneration);
+        } catch { /* 保留原请求期限；不扩大到共享 socket 或业务写请求的重试。 */ }
+      };
+      if (pending.preSendAsync) {
+        if (pending.relayLinkRetryVerifying) continue;
+        pending.relayLinkRetryVerifying = true;
+        void pending.preSendAsync().then(
+          () => {
+            pending.relayLinkRetryVerifying = false;
+            dispatchRecovery();
+          },
+          (error) => {
+            pending.relayLinkRetryVerifying = false;
+            this.rejectPendingPreSend(dst, id, pending, error);
+          },
+        );
+        continue;
+      }
+      dispatchRecovery();
     }
   }
 
@@ -5875,6 +5945,49 @@ export class DeviceLinkClient {
           if (env.id) this.rejectPendingPreSend(dst, env.id, pending, error);
           continue;
         }
+      }
+      if (pending?.preSendAsync) {
+        remove(key, bytes);
+        const queuedSession = queue.session;
+        void (async () => {
+          try {
+            await pending.preSendAsync!();
+            if (this.pending.get(env.id!) !== pending || pending.expireIfOverdue?.()) return;
+            if (this.opts.frameAuth?.(this.ws)?.peerChallenge?.session !== queuedSession) {
+              if (env.id) {
+                this.rejectPendingPreSend(
+                  dst,
+                  env.id,
+                  pending,
+                  new DeviceLinkError('NOT_CONNECTED', 'relay signing identity changed'),
+                );
+              }
+              return;
+            }
+            pending.preSend?.();
+          } catch (error) {
+            if (env.id) this.rejectPendingPreSend(dst, env.id, pending, error);
+            return;
+          }
+          if (this.pending.get(env.id!) !== pending || pending.expireIfOverdue?.()) return;
+          try {
+            if (this.sendEnvelope(env)) {
+              pending.noteFirstWrite?.();
+            }
+          } catch (error) {
+            if (this.pending.get(env.id!) === pending) {
+              this.pending.delete(env.id!);
+              this.settleOutboundRouteAttemptsForId(dst, env.id!);
+              this.dropReliablePendingForRequest(dst, env.id!);
+              pending.reject(
+                error instanceof DeviceLinkError
+                  ? error
+                  : new DeviceLinkError('NOT_CONNECTED', 'socket write failed'),
+              );
+            }
+          }
+        })();
+        continue;
       }
       try {
         if (this.sendEnvelope(env)) {

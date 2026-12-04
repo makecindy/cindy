@@ -21,7 +21,7 @@ import {
   pluginEngineHostRoutedProviderId,
   pluginEngineKeyFromProviderId,
   resolveHostRoutedPluginHarnessEfforts,
-  resolveHostRoutedPluginHarnessModelId,
+  resolveHostRoutedPluginHarnessModelIds,
   type PluginEngineEffort,
 } from '../../shared/pluginEngines.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
@@ -323,38 +323,33 @@ export function pluginEngineModelChoices(
     const matchedEngines = matchingHostRoutedPluginHarnesses(hostRoutedEngines, entry, null, provider);
     for (const engine of matchedEngines) {
       const routedProviderId = pluginEngineHostRoutedProviderId(engine.key, entry.providerId);
-      const preferredAgent = entry.recommended;
-      const routedModelId = resolveHostRoutedPluginHarnessModelId(
-        engine,
-        entry,
-        preferredAgent,
-        entry.capabilities[preferredAgent]?.wireModelId ?? entry.modelId,
-      );
-      const id = JSON.stringify(['acp', routedProviderId, routedModelId]);
-      if (seenIds.has(id)) continue;
-      seenIds.add(id);
-      const { efforts, defaultEffort } = resolveHostRoutedPluginHarnessEfforts(engine, entry, preferredAgent);
-      let effort: string = defaultEffort;
-      if (current && current.providerId === routedProviderId && current.model === routedModelId) {
-        if (current.effort && efforts.includes(current.effort as PluginEngineEffort)) effort = current.effort;
-        else if (current.effort === '') effort = '';
+      for (const { agent: candidateAgent, modelId: routedModelId } of resolveHostRoutedPluginHarnessModelIds(engine, entry)) {
+        const id = JSON.stringify(['acp', routedProviderId, routedModelId]);
+        if (seenIds.has(id)) continue;
+        seenIds.add(id);
+        const { efforts, defaultEffort } = resolveHostRoutedPluginHarnessEfforts(engine, entry, candidateAgent ?? entry.recommended);
+        let effort: string = defaultEffort;
+        if (current && current.providerId === routedProviderId && current.model === routedModelId) {
+          if (current.effort && efforts.includes(current.effort as PluginEngineEffort)) effort = current.effort;
+          else if (current.effort === '') effort = '';
+        }
+        const route: BotModelRoute = {
+          harness: 'acp',
+          providerId: routedProviderId,
+          model: routedModelId,
+          effort,
+          fastMode: false,
+        };
+        hostRoutedChoices.push({
+          id,
+          route,
+          efforts,
+          supportsFastMode: false,
+          supportsUltrafastMode: false,
+          engine: engine.name,
+          ...(entry.displayName && entry.displayName !== routedModelId ? { displayName: entry.displayName } : {}),
+        });
       }
-      const route: BotModelRoute = {
-        harness: 'acp',
-        providerId: routedProviderId,
-        model: routedModelId,
-        effort,
-        fastMode: false,
-      };
-      hostRoutedChoices.push({
-        id,
-        route,
-        efforts,
-        supportsFastMode: false,
-        supportsUltrafastMode: false,
-        engine: engine.name,
-        ...(entry.displayName && entry.displayName !== routedModelId ? { displayName: entry.displayName } : {}),
-      });
     }
   }
   return [...standaloneChoices, ...hostRoutedChoices];

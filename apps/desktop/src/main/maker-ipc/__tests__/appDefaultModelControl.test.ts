@@ -1056,4 +1056,131 @@ describe('remote providers and ACP plugin engines for app default model', () => 
     expect(await validateTaskModel(uiRoutedRoute)).toBe(true);
     expect(await validateTaskModel({ harness: 'acp', providerId: pureHostEngine.providerId, model: 'default', effort: '', fastMode: false })).toBe(false);
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：直调生产 inspectAppDefaultModel / changeAppDefaultModel / validateTaskModel，
+  //   验证同一宿主模型行下多个可见、协议兼容引擎具有不同 wire ID（如 Codex `xai/grok-4.7` 与 Pi `grok-4.7`）时，
+  //   界面选择非推荐引擎保存的宿主路由 ID 同样被工具目录列出并可原样回写与校验通过。
+  // - 规则/Bug 依据：Review #14634 (6193563105) P2：此前 pluginEngineModelChoices 仅按 entry.recommended 生成单一 ID，
+  //   界面切换引擎分组或命中引擎偏好时保存的非推荐兼容 wire ID 会缺席工具目录并被 setter / validateTaskModel 拒绝。
+  // - 现有覆盖缺口：此前单测两个引擎使用相同的 `grok-4` 且仅按推荐引擎构造 UI 选择，未覆盖同行双 wire ID 与非推荐选择。
+  // - 最小失败输入：xai 同行模型 `grok-4.7` 在 codex 与 pi 分别使用 `xai/grok-4.7` 和 `grok-4.7`，界面选非推荐引擎后回查并设置。
+  // - tier：unit（真实 appDefaultModelControl + 共享 unifiedModelEntries / resolveHostRoutedPluginHarnessModelIds）。
+  it('supports non-recommended compatible wire model IDs saved by the UI on the same host model row', async () => {
+    const {
+      pluginEngineHostRoutedProviderId,
+      resolveHostRoutedPluginHarnessModelId,
+    } = await import('../../../shared/pluginEngines');
+    const { unifiedModelEntries } = await import('@cindy/model-providers');
+
+    const grokHarness = {
+      key: 'demo:grok',
+      providerId: 'acp-plugin:demo:grok',
+      ghostId: 'demo',
+      harnessId: 'grok',
+      name: 'Grok Harness',
+      availability: { state: 'available' as const },
+      models: [],
+      permissionModes: [{ id: 'ask' as const, displayName: 'Ask' }],
+      defaultPermissionMode: 'ask' as const,
+      hostModelRouting: {
+        protocols: ['openai-responses' as const],
+        providers: ['xai'],
+      },
+    };
+    const xaiProvider = {
+      id: 'xai',
+      source: 'builtin',
+      connected: true,
+      auth: { native: 'xai' },
+      agents: ['codex', 'pi'],
+      routing: {
+        codex: { upstream: 'https://api.x.ai/v1', wireProtocol: 'openai-responses', authStrategy: 'oauth-passthrough' },
+        pi: { upstream: 'https://api.x.ai/v1', wireProtocol: 'openai-responses', authStrategy: 'oauth-passthrough' },
+      },
+      models: {
+        codex: [
+          {
+            id: 'xai/grok-4.7',
+            displayName: 'Grok 4.7',
+            status: 'active',
+            mode: 'chat',
+            defaultEnabled: true,
+            efforts: ['low', 'medium', 'high'],
+            defaultEffort: 'medium',
+            supportsFastMode: false,
+          },
+        ],
+        pi: [
+          {
+            id: 'grok-4.7',
+            displayName: 'Grok 4.7',
+            piApi: 'openai-responses',
+            status: 'active',
+            mode: 'chat',
+            defaultEnabled: true,
+            efforts: ['low', 'medium', 'high'],
+            defaultEffort: 'medium',
+            supportsFastMode: false,
+          },
+        ],
+      },
+    } as unknown as ProviderView;
+
+    host.agents = ['codex', 'pi'];
+    host.visibilityOverride = () => undefined;
+    host.providers.mockImplementation(async () => [xaiProvider]);
+    host.pluginEngines.mockReturnValue([grokHarness]);
+
+    const entries = unifiedModelEntries({
+      providers: [xaiProvider],
+      includeHiddenProviders: true,
+      scope: 'draft',
+    });
+    const uiEntry = entries.find((item) => item.providerId === 'xai' && item.candidates.length === 2);
+    expect(uiEntry).toBeDefined();
+    const nonRecommendedAgent = uiEntry!.candidates.find((agent) => agent !== uiEntry!.recommended);
+    expect(nonRecommendedAgent).toBeDefined();
+
+    const routedProviderId = pluginEngineHostRoutedProviderId(grokHarness.key, uiEntry!.providerId);
+    const recommendedModelId = resolveHostRoutedPluginHarnessModelId(
+      grokHarness,
+      uiEntry!,
+      uiEntry!.recommended,
+      uiEntry!.capabilities[uiEntry!.recommended]?.wireModelId ?? uiEntry!.modelId,
+    );
+    const nonRecommendedModelId = resolveHostRoutedPluginHarnessModelId(
+      grokHarness,
+      uiEntry!,
+      nonRecommendedAgent!,
+      uiEntry!.capabilities[nonRecommendedAgent!]?.wireModelId ?? uiEntry!.modelId,
+    );
+    expect(nonRecommendedModelId).not.toBe(recommendedModelId);
+
+    const recommendedId = JSON.stringify(['acp', routedProviderId, recommendedModelId]);
+    const nonRecommendedId = JSON.stringify(['acp', routedProviderId, nonRecommendedModelId]);
+    const nonRecommendedRoute: CompanionModelRoute = {
+      harness: 'acp',
+      providerId: routedProviderId,
+      model: nonRecommendedModelId,
+      effort: 'high',
+      fastMode: false,
+    };
+
+    // UI saved the non-recommended compatible wire ID -> getter exposes current and lists both wire IDs.
+    mirror(nonRecommendedRoute);
+    const inspection = await inspectAppDefaultModel();
+    expect(inspection.current).toEqual(nonRecommendedRoute);
+    expect(inspection.available.map((item) => item.id)).toContain(recommendedId);
+    expect(inspection.available.map((item) => item.id)).toContain(nonRecommendedId);
+
+    // Switch away to built-in, then round-trip set back to the non-recommended wire ID + validateTaskModel.
+    mirror({ harness: 'codex', providerId: 'xai', model: 'xai/grok-4.7', effort: 'medium', fastMode: false });
+    configureAppDefaultModelSelection((selection) => {
+      mirror(selection.route, selection.requestId);
+    });
+    const setResult = await changeAppDefaultModel(nonRecommendedId, 'high');
+    expect(setResult.current).toEqual(nonRecommendedRoute);
+    expect(await validateTaskModel(nonRecommendedRoute)).toBe(true);
+  });
 });

@@ -470,6 +470,51 @@ export function resolveHostRoutedPluginHarnessModelId(
 }
 
 /**
+ * Enumerates every wire model id that the unified model panel can save for a matched host-routed
+ * plugin harness row (recommended capability first, followed by any other visible, protocol-compatible
+ * capability on the same row that resolves to a distinct wire model id, e.g. `xai/grok-4.7` vs `grok-4.7`).
+ */
+export function resolveHostRoutedPluginHarnessModelIds(
+  engine: Pick<PluginEngineView, 'hostModelRouting'>,
+  entry: {
+    modelId: string;
+    recommended?: string | null;
+    candidates?: readonly string[];
+    capabilities: Partial<Record<string, { outboundApi?: string | null; wireModelId?: string | null }>>;
+  },
+): Array<{ agent: string | null; modelId: string }> {
+  const orderedAgents: string[] = [];
+  const pushAgent = (agent: string | null | undefined) => {
+    if (agent && entry.capabilities[agent] && !orderedAgents.includes(agent)) {
+      orderedAgents.push(agent);
+    }
+  };
+  pushAgent(entry.recommended);
+  for (const agent of entry.candidates ?? []) pushAgent(agent);
+  for (const agent of Object.keys(entry.capabilities)) pushAgent(agent);
+
+  const seen = new Set<string>();
+  const resolved: Array<{ agent: string | null; modelId: string }> = [];
+  for (const agent of orderedAgents) {
+    const cap = entry.capabilities[agent];
+    const modelId = resolveHostRoutedPluginHarnessModelId(
+      engine,
+      entry,
+      agent,
+      cap?.wireModelId ?? entry.modelId,
+    );
+    if (!modelId || seen.has(modelId)) continue;
+    seen.add(modelId);
+    resolved.push({ agent, modelId });
+  }
+  if (resolved.length === 0) {
+    const fallback = resolveHostRoutedPluginHarnessModelId(engine, entry, entry.recommended, entry.modelId);
+    if (fallback) resolved.push({ agent: entry.recommended ?? null, modelId: fallback });
+  }
+  return resolved;
+}
+
+/**
  * Resolves the selectable plugin-engine efforts and default effort for a matched host-routed
  * plugin harness row, matching the same protocol-compatible capability order as model resolution.
  */
