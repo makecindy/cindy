@@ -1458,12 +1458,12 @@ describe('WolService & WolRegistryStore', () => {
     expect(
       seeder.upsertDevice('global:user-1', 'target-pc', [
         { mac: 'A4:83:E7:12:34:56', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
-      ]),
+      ], undefined, { directoryScope: 'official' }),
     ).toBe(true);
     expect(
       seeder.upsertDevice('global:user-1', 'target-keep', [
         { mac: 'A4:83:E7:12:34:57', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
-      ]),
+      ], undefined, { directoryScope: 'official' }),
     ).toBe(true);
 
     let readError: NodeJS.ErrnoException | null = Object.assign(new Error('io error'), { code: 'EIO' });
@@ -1639,7 +1639,7 @@ describe('WolService & WolRegistryStore', () => {
     });
     h.registryStore.upsertDevice('global:user-1', 'peer-existing', [
       { mac: 'A4:83:E7:12:34:56', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
-    ]);
+    ], undefined, { directoryScope: 'official' });
 
     // 1) First argument-free sync reads directory (#1) and hangs waiting for peer-hung-first's first profile.
     const hungSync = h.service.syncOnlinePeers();
@@ -1682,7 +1682,7 @@ describe('WolService & WolRegistryStore', () => {
     });
     h.registryStore.upsertDevice('global:user-1', 'peer-removed', [
       { mac: 'A4:83:E7:12:34:00', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
-    ]);
+    ], undefined, { directoryScope: 'official' });
 
     const makePeer = (id: string): WolAccountDevice => ({
       deviceId: id,
@@ -1819,5 +1819,116 @@ describe('WolService & WolRegistryStore', () => {
     } finally {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
+  });
+
+  // Regression (PR #15380): directory-absence pruning and in-flight sync invalidation MUST stay
+  // scoped to the member directory's coverage (`directoryScope`), preserving records from other
+  // relays and legacy unknown-source records (`directoryScopes === undefined`), while explicit
+  // removals (`forgetDevice` / online-disabled / `WOL_PROFILE_FORBIDDEN`) still revoke immediately.
+  // Minimal failing input: legacy unknown-source record + in-flight relay-A sync + official prune.
+  // Tier: unit.
+  it('scopes directory pruning and in-flight sync invalidation to directoryScope while preserving legacy unknown-source records until explicit revocation', async () => {
+    let releaseRelayFirstSync!: (val: unknown) => void;
+    let releaseRelayRemovedSync!: (val: unknown) => void;
+    const h = makeHarness({
+      invokePeerWol: (deviceId) => {
+        if (deviceId === 'relay-a-inflight') {
+          return new Promise((resolve) => { releaseRelayFirstSync = resolve; });
+        }
+        if (deviceId === 'relay-a-removed-inflight') {
+          return new Promise((resolve) => { releaseRelayRemovedSync = resolve; });
+        }
+        return Promise.resolve({
+          version: 1,
+          interfaces: [{ mac: 'A4:83:E7:22:33:44', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+          remotePowerEnabled: false,
+        });
+      },
+    });
+
+    // Seed: legacy unknown-source record (no directoryScope) + dual-scope record (official + relay:A).
+    h.registryStore.upsertDevice('global:user-1', 'legacy-unknown-pc', [
+      { mac: 'A4:83:E7:10:20:30', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+    ]);
+    h.registryStore.upsertDevice('global:user-1', 'dual-scope-pc', [
+      { mac: 'A4:83:E7:30:40:50', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+    ], undefined, { directoryScope: 'official' });
+    h.registryStore.upsertDevice('global:user-1', 'dual-scope-pc', [
+      { mac: 'A4:83:E7:30:40:50', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+    ], undefined, { directoryScope: 'relay:aaa' });
+
+    const selfRow: WolAccountDevice = {
+      deviceId: 'proxy-mac',
+      online: true,
+      platform: 'darwin',
+      remoteControlEnabled: true,
+      controlEnabled: true,
+      isSelf: true,
+    };
+    const makeOnlinePeer = (deviceId: string): WolAccountDevice => ({
+      deviceId,
+      online: true,
+      platform: 'win32',
+      remoteControlEnabled: true,
+      controlEnabled: true,
+      isSelf: false,
+    });
+
+    // Start two first-time syncs under relay:aaa (dual-scope-pc is offline on relay:aaa).
+    const relaySync = h.service.syncOnlinePeers({
+      authoritative: false,
+      directoryScope: 'relay:aaa',
+      devices: [
+        selfRow,
+        makeOnlinePeer('relay-a-inflight'),
+        makeOnlinePeer('relay-a-removed-inflight'),
+        { ...makeOnlinePeer('dual-scope-pc'), online: false },
+      ],
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Official directory refresh omitting ALL relay:aaa peers & legacy-unknown-pc:
+    // - MUST NOT prune legacy-unknown-pc
+    // - MUST NOT delete dual-scope-pc (still covered by relay:aaa)
+    // - MUST NOT invalidate relay-a-inflight (owned by relay:aaa)
+    await h.service.syncOnlinePeers({
+      authoritative: true,
+      directoryScope: 'official',
+      devices: [selfRow],
+    });
+    expect(h.registryStore.getDevice('global:user-1', 'legacy-unknown-pc')).not.toBeNull();
+    expect(h.registryStore.getDevice('global:user-1', 'dual-scope-pc')?.directoryScopes).toEqual(['relay:aaa']);
+
+    // Newer relay:aaa directory keeps relay-a-inflight but omits relay-a-removed-inflight and dual-scope-pc:
+    // - MUST invalidate relay-a-removed-inflight's in-flight sync
+    // - MUST delete dual-scope-pc (last covering scope removed)
+    // - MUST STILL preserve legacy-unknown-pc
+    await h.service.syncOnlinePeers({
+      authoritative: false,
+      directoryScope: 'relay:aaa',
+      devices: [selfRow, makeOnlinePeer('relay-a-inflight')],
+    });
+    expect(h.registryStore.getDevice('global:user-1', 'dual-scope-pc')).toBeNull();
+    expect(h.registryStore.getDevice('global:user-1', 'legacy-unknown-pc')).not.toBeNull();
+
+    releaseRelayFirstSync({
+      version: 1,
+      interfaces: [{ mac: 'A4:83:E7:55:66:77', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+      remotePowerEnabled: false,
+    });
+    releaseRelayRemovedSync({
+      version: 1,
+      interfaces: [{ mac: 'A4:83:E7:88:99:AA', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+      remotePowerEnabled: false,
+    });
+    await relaySync;
+
+    expect(h.registryStore.getDevice('global:user-1', 'relay-a-inflight')?.directoryScopes).toEqual(['relay:aaa']);
+    expect(h.registryStore.getDevice('global:user-1', 'relay-a-removed-inflight')).toBeNull();
+
+    // Explicit revocation (`forgetDevice`) DOES immediately delete legacy unknown-source records.
+    h.service.forgetDevice('legacy-unknown-pc');
+    expect(h.registryStore.getDevice('global:user-1', 'legacy-unknown-pc')).toBeNull();
   });
 });

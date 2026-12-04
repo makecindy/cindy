@@ -51,6 +51,7 @@ import { createDeviceLinkSettingsStore } from '../../desktop/src/main/device-lin
 import {
   createWolService,
   isWolProfileProxyAuthorizedForAccount,
+  WOL_OFFICIAL_DIRECTORY_SCOPE,
 } from '../../desktop/src/main/device-link/wolServiceCore.js';
 import { createRemoteControlAccess } from '../../desktop/src/main/device-link/remoteControlAccessCore.js';
 import { createOrcaCatalogAuthority } from '../../desktop/src/main/device-link/orcaCatalogAuthority.js';
@@ -1488,8 +1489,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         rowAuthoritative
         && result.encryptedOnly !== true
         && result.accountDirectory !== false;
+      const directoryScope = accountAuthoritative ? WOL_OFFICIAL_DIRECTORY_SCOPE : undefined;
       return {
         authoritative: accountAuthoritative,
+        ...(directoryScope ? { directoryScope } : {}),
         devices: result.devices.map((device) => ({
           deviceId: device.deviceId,
           online: device.online === true,

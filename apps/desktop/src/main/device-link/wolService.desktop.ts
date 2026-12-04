@@ -10,10 +10,12 @@ import * as authManager from '../authManager.js';
 import { isControllerAccessAllowed } from './remoteControlAccess.js';
 import { readDeviceLinkSettings } from './settings-store.desktop.js';
 import {
+  buildWolRelayDirectoryScope,
   createWolService,
   isWolProfileProxyAuthorizedForAccount,
   readTrustedWolProxyIdsForAccount,
   updateTrustedWolProxyMapForAccount,
+  WOL_OFFICIAL_DIRECTORY_SCOPE,
   type WolAccountDevicesResult,
 } from './wolServiceCore.js';
 
@@ -68,6 +70,8 @@ export const desktopWolService = createWolService({
 });
 
 export {
+  buildWolRelayDirectoryScope,
+  WOL_OFFICIAL_DIRECTORY_SCOPE,
   WOL_WAKE_CHANNEL,
   readTrustedWolProxyIdsForAccount,
   updateTrustedWolProxyMapForAccount,

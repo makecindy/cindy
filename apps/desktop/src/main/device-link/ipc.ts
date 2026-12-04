@@ -80,10 +80,12 @@ import {
   type DeviceLinkWolWakeResult,
 } from '../../shared/deviceLinkIpc';
 import {
+  buildWolRelayDirectoryScope,
   configureDesktopWolTransport,
   desktopWolService,
   getDesktopWolAccountScope,
   readTrustedWolProxyIdsForAccount,
+  WOL_OFFICIAL_DIRECTORY_SCOPE,
   WOL_WAKE_CHANNEL,
   type WolAccountDevice,
   type WolAccountDirectorySnapshot,
@@ -236,7 +238,10 @@ export interface DeviceLinkIpcDeps {
   setEnabled(enabled: boolean): Promise<void>;
   setKeepAwake(enabled: boolean): Promise<void>;
   setRemotePowerControlEnabled?(enabled: boolean): Promise<void>;
-  onDevicesListed?(devices: readonly WolAccountDevice[], meta?: { accountAuthoritative: boolean }): void;
+  onDevicesListed?(
+    devices: readonly WolAccountDevice[],
+    meta?: { accountAuthoritative: boolean; directoryScope?: string },
+  ): void;
   onDeviceDeleted?(deviceId: string): void;
   /** 本机被移除后「重新加入」(deviceRejoin.ts)。 */
   rejoin?(): Promise<{ agentNet: AgentNetRejoinOutcome }>;
@@ -325,6 +330,7 @@ export function defaultDeps(): DeviceLinkIpcDeps {
       void desktopWolService.syncOnlinePeers({
         devices,
         authoritative: meta?.accountAuthoritative === true,
+        ...(meta?.directoryScope ? { directoryScope: meta.directoryScope } : {}),
       }).catch(() => undefined);
     },
     onDeviceDeleted: (deviceId) => {
@@ -696,8 +702,12 @@ const wolDevicesByListResult = new WeakMap<object, WolAccountDirectorySnapshot>(
 export function readWolDirectorySnapshotForListResult(
   listed: DeviceListResult,
 ): WolAccountDirectorySnapshot {
-  return wolDevicesByListResult.get(listed) ?? {
-    authoritative: listed.stale !== true && listed.partial !== true && listed.accountDirectory === true,
+  const cached = wolDevicesByListResult.get(listed);
+  if (cached) return cached;
+  const authoritative = listed.stale !== true && listed.partial !== true && listed.accountDirectory === true;
+  return {
+    authoritative,
+    ...(authoritative ? { directoryScope: WOL_OFFICIAL_DIRECTORY_SCOPE } : {}),
     devices: listed.devices.map((device) => mapDeviceViewToWolAccountDevice(device, false)),
   };
 }
@@ -753,11 +763,19 @@ export function handleListDevices(
         controller.abort(Object.assign(new Error('设备目录读取超时'), { name: 'TimeoutError' }));
       }, DIRECTORY_READ_TIMEOUT_MS);
       issuedSeq = currentDirectoryRetrySequence();
-      const officialRelay = activeSelfHostedRelay() === null;
+      const activeRelay = activeSelfHostedRelay();
+      const officialRelay = activeRelay === null;
+      const relayDirectoryScope = activeRelay
+        ? buildWolRelayDirectoryScope(activeRelay.relayId || activeRelay.baseUrl)
+        : WOL_OFFICIAL_DIRECTORY_SCOPE;
       return deps.apiFetch<{ devices: DeviceLinkServerDeviceView[]; partial?: boolean; encryptedOnly?: true }>(
         '/api/device-link/devices',
         { timeoutMs: DIRECTORY_READ_TIMEOUT_MS, signal: controller.signal },
-      ).then(result => ({ ...result, accountDirectory: officialRelay && result.encryptedOnly !== true }))
+      ).then(result => ({
+        ...result,
+        accountDirectory: officialRelay && result.encryptedOnly !== true,
+        wolDirectoryScope: result.encryptedOnly === true ? undefined : relayDirectoryScope,
+      }))
         .catch((error: unknown) => {
         // 429 的 Retry-After:服务端明确说了多久之后再问。把期限带给调用方(渲染进程的目录
         // 退避要让过它),否则限流窗口里每个挂载的窗口都会继续追问,延长限流并放大共享
@@ -863,8 +881,11 @@ export function handleListDevices(
       );
       const wolRowAuthoritative = authoritative && isLatestDirectorySnapshot && Array.isArray(result.devices);
       // Only a complete, fresh, latest official account directory (not self-hosted relay or
-      // encrypted-only transport subset) proves account-wide absence for WOL pruning / membership checks.
+      // encrypted-only transport subset) proves account-wide absence for WOL wake/profile checks.
       const wolAccountAuthoritative = wolRowAuthoritative && result.accountDirectory === true;
+      // Complete, fresh, latest member directory scope (official or a specific self-hosted relay;
+      // undefined for encryptedOnly / partial / stale / superseded) governs scoped profile pruning.
+      const wolDirectoryScope = wolRowAuthoritative ? result.wolDirectoryScope : undefined;
       const wolDevices: WolAccountDevice[] = [];
       const projected = {
         devices: reconciled.devices.map(device => {
@@ -966,9 +987,16 @@ export function handleListDevices(
         // 服务端限流给出的重试期限:调用方的退避要让过它(见 handleListDevices)。
         ...(retryDeadlineMs > 0 ? { retryAtMs: retryDeadlineMs } : {}),
       };
-      wolDevicesByListResult.set(projected, { devices: wolDevices, authoritative: wolAccountAuthoritative });
+      wolDevicesByListResult.set(projected, {
+        devices: wolDevices,
+        authoritative: wolAccountAuthoritative,
+        ...(wolDirectoryScope ? { directoryScope: wolDirectoryScope } : {}),
+      });
       if (wolRowAuthoritative) {
-        deps.onDevicesListed?.(wolDevices, { accountAuthoritative: wolAccountAuthoritative });
+        deps.onDevicesListed?.(wolDevices, {
+          accountAuthoritative: wolAccountAuthoritative,
+          ...(wolDirectoryScope ? { directoryScope: wolDirectoryScope } : {}),
+        });
       }
       return projected;
     },

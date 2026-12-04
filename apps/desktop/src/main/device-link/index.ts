@@ -153,10 +153,12 @@ import {
   setWolRemoteHandler,
 } from './dispatch.desktop';
 import {
+  buildWolRelayDirectoryScope,
   desktopWolService,
   getDesktopWolAccountScope,
   readTrustedWolProxyIdsForAccount,
   updateTrustedWolProxyMapForAccount,
+  WOL_OFFICIAL_DIRECTORY_SCOPE,
   type WolAccountDevice,
 } from './wolService.desktop';
 import { createDesktopSshAccessTarget } from '../ssh-access/sshAccessTarget.desktop.js';
@@ -479,7 +481,9 @@ async function runControllerDisplayNamesFromDirectory(
   presenceRequestEpoch: number,
 ): Promise<void> {
   try {
-    const officialRelay = activeSelfHostedRelay() === null;
+    const relayAtRequest = activeSelfHostedRelay();
+    const officialRelay = relayAtRequest === null;
+    const relayKey = relayAtRequest ? (relayAtRequest.relayId || relayAtRequest.baseUrl) : null;
     await runAuthoritativeBackgroundDirectoryRefresh({
       fetchDirectory: () => deviceLinkApiFetch<DeviceDirectoryResponse>('/api/device-link/devices', {
         timeoutMs: 10_000,
@@ -512,7 +516,16 @@ async function runControllerDisplayNamesFromDirectory(
         });
         const appliedEvidence = applyControllerPresenceListSnapshot(result.devices ?? [], presenceRequestEpoch);
         if (!hasDeviceList || !Array.isArray(result.devices)) return;
-        const accountDirectory = officialRelay && activeSelfHostedRelay() === null && result.encryptedOnly !== true;
+        const currentRelay = activeSelfHostedRelay();
+        const currentRelayKey = currentRelay ? (currentRelay.relayId || currentRelay.baseUrl) : null;
+        const relayUnchanged = relayKey === currentRelayKey;
+        const accountDirectory = officialRelay && relayUnchanged && result.encryptedOnly !== true;
+        const directoryScope =
+          !relayUnchanged || result.encryptedOnly === true
+            ? undefined
+            : officialRelay
+              ? WOL_OFFICIAL_DIRECTORY_SCOPE
+              : buildWolRelayDirectoryScope(relayKey!);
         const disabledControlIds = new Set(readDeviceLinkSettings().disabledControlDeviceIds);
         const selfId = client?.getSelfDeviceId() ?? authManager.getDeviceId();
         const wolDevices: WolAccountDevice[] = result.devices.map((device) => {
@@ -550,6 +563,7 @@ async function runControllerDisplayNamesFromDirectory(
         void desktopWolService.syncOnlinePeers({
           devices: wolDevices,
           authoritative: accountDirectory,
+          ...(directoryScope ? { directoryScope } : {}),
         }).catch(() => undefined);
       },
     });
