@@ -95,6 +95,7 @@ export {
   hasHostPresentationTokens,
   parseAcpMcpToolName,
   preservesHostPresentationTokens,
+  shouldAttachHostMcpProcessMedia,
   shouldUseHostMcpReceipt,
   type CreateMcpToolResultBucketOptions,
   type McpToolResultBucket,

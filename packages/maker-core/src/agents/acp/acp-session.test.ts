@@ -56,6 +56,7 @@ import {
   createMcpToolResultBucket,
   parseAcpMcpToolName,
   preservesHostPresentationTokens,
+  shouldAttachHostMcpProcessMedia,
   shouldUseHostMcpReceipt,
 } from './mcp-tool-result.js';
 import { AcpUpdateTranslator } from './translator.js';
@@ -3261,6 +3262,266 @@ describe('AcpAgent (the acp engine)', () => {
       xdt_card_turn_end: true,
       xdt_media_produced: ['cindy-media://blobs/' + 'b'.repeat(64) + '.png'],
       _xdt_actions: actions,
+    });
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：AcpUpdateTranslator / createAcpMcpResultBackfiller / createMcpToolResultBucket；
+  //   验证 ACP 工具结果中原生 image/video 块（content 包装块与 rawOutput.content）以及 Host MCP 桥录制的
+  //   processMedia 在本地与远程托管 ACP 下都能附带到 tool_result_full.data.processMedia；同时保证
+  //   text+image 混合块不污染 JSON 正文，失败/中断调用不误挂成功回执图片，且回执桶按媒体总字节上限有界淘汰。
+  // - Bug／规则依据：Antigravity CLI（agy acp）将 cindy-simulator 等 MCP 工具返回的 image 块 offload 为
+  //   纯文本 `[Resource offloaded to file:///...]`，且 ACP translator / MCP 回执链此前未传递 processMedia，
+  //   导致步骤图在桌面端与手机端完全不显示。
+  // - 现有覆盖缺口：此前仅测试文本与 xdt_* 呈现令牌回填，未覆盖原生 ACP 媒体块与 Host MCP processMedia 恢复。
+  // - 最小失败输入与 tier：unit；带 image 块的 ACP tool_call_update、agy offload 纯文本 + Host processMedia 回执、
+  //   纯图 MCP 响应与超预算桶淘汰。
+  it('propagates native ACP tool media and recovers Host MCP processMedia for local and remote ACP sessions', () => {
+    const shotImage = { kind: 'image' as const, data: 'aW1hZ2UtYnl0ZXM=', mimeType: 'image/jpeg' };
+    const nativeImage = { kind: 'image' as const, data: 'bmF0aXZlLWltZw==', mimeType: 'image/png' };
+    const shotJson = JSON.stringify({
+      ok: true,
+      result: { ok: true, screenshotAttached: true, note: 'The screenshot is attached to this result.' },
+    });
+    const agyOffloadedText = `${shotJson}\n[Resource offloaded to file:///tmp/steps/115/media_0.jpg]`;
+
+    expect(shouldAttachHostMcpProcessMedia(0, { fullText: shotJson, isError: false, processMedia: [shotImage] }, 'done')).toBe(true);
+    expect(shouldAttachHostMcpProcessMedia(1, { fullText: shotJson, isError: false, processMedia: [shotImage] }, 'done')).toBe(false);
+    expect(shouldAttachHostMcpProcessMedia(0, { fullText: shotJson, isError: false, processMedia: [shotImage] }, 'failed')).toBe(false);
+    expect(shouldAttachHostMcpProcessMedia(0, { fullText: shotJson, isError: true, processMedia: [shotImage] }, 'failed')).toBe(true);
+    expect(shouldAttachHostMcpProcessMedia(0, { fullText: shotJson, isError: false, processMedia: [shotImage] }, 'interrupted')).toBe(false);
+
+    // 1. Native ACP tool_call_update carrying text + image preserves valid JSON text and attaches processMedia.
+    const nativeTranslator = new AcpUpdateTranslator({ blockIdPrefix: 'acp-native-media' });
+    nativeTranslator.handleUpdate({ sessionUpdate: 'tool_call', toolCallId: 'native-1', name: 'screenshot' });
+    const nativeMixed = nativeTranslator.handleUpdate({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'native-1',
+      status: 'completed',
+      content: [
+        { type: 'content', content: { type: 'text', text: shotJson } },
+        { type: 'content', content: { type: 'image', data: nativeImage.data, mimeType: nativeImage.mimeType } },
+      ],
+    });
+    expect(nativeMixed.find((e) => e.type === 'tool_result_full')?.data).toEqual({
+      toolUseId: 'native-1',
+      fullText: shotJson,
+      isError: false,
+      processMedia: [nativeImage],
+    });
+
+    // Image-only native ACP content still renders '[image]' text and attaches processMedia.
+    nativeTranslator.handleUpdate({ sessionUpdate: 'tool_call', toolCallId: 'native-2', name: 'screenshot' });
+    const nativeImageOnly = nativeTranslator.handleUpdate({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'native-2',
+      status: 'completed',
+      content: [{ type: 'content', content: { type: 'image', data: nativeImage.data, mimeType: nativeImage.mimeType } }],
+    });
+    expect(nativeImageOnly.find((e) => e.type === 'tool_result_full')?.data).toEqual({
+      toolUseId: 'native-2',
+      fullText: '[image]',
+      isError: false,
+      processMedia: [nativeImage],
+    });
+
+    // rawOutput carrying MCP-shaped content blocks also yields processMedia.
+    nativeTranslator.handleUpdate({ sessionUpdate: 'tool_call', toolCallId: 'native-3', name: 'screenshot' });
+    const nativeRaw = nativeTranslator.handleUpdate({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'native-3',
+      status: 'completed',
+      rawOutput: { content: [{ type: 'image', data: nativeImage.data, mimeType: nativeImage.mimeType }] },
+    });
+    expect(nativeRaw.find((e) => e.type === 'tool_result_full')?.data).toMatchObject({
+      toolUseId: 'native-3',
+      isError: false,
+      processMedia: [nativeImage],
+    });
+
+    // 2. Local ACP: agy offloads MCP image into text notice without xdt_* tokens; Host receipt still attaches processMedia.
+    const shotInput = { ghost_id: 'cindy-simulator', tool: 'screenshot', args: { udid: 'sim-1' } };
+    const localBucket = createMcpToolResultBucket();
+    localBucket.record({
+      serverName: 'cindy',
+      toolName: 'ghost_call',
+      input: { ...shotInput, toolSummary: 'Take simulator screenshot' },
+      fullText: shotJson,
+      isError: false,
+      processMedia: [shotImage],
+    });
+    const localTranslator = new AcpUpdateTranslator({
+      blockIdPrefix: 'acp-offload',
+      mcpServerNames: ['cindy'],
+      takeMcpToolResult: (q) => localBucket.take(q),
+    });
+    localTranslator.handleUpdate({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'shot-local-1',
+      name: 'mcp__cindy__ghost_call',
+      rawInput: shotInput,
+    });
+    const localRecovered = localTranslator.handleUpdate({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'shot-local-1',
+      status: 'completed',
+      content: [{ type: 'content', content: { type: 'text', text: agyOffloadedText } }],
+    });
+    expect(localRecovered.find((e) => e.type === 'tool_result_full')?.data).toEqual({
+      toolUseId: 'shot-local-1',
+      fullText: agyOffloadedText,
+      isError: false,
+      processMedia: [shotImage],
+    });
+    expect(localBucket.size()).toBe(0);
+
+    // Image-only Host MCP receipt (empty text) is retained by bucket and attached to empty ACP update.
+    localBucket.record({
+      serverName: 'cindy',
+      toolName: 'ghost_call',
+      input: { ghost_id: 'cindy-simulator', tool: 'screenshot', args: { udid: 'sim-2' } },
+      fullText: '',
+      isError: false,
+      processMedia: [shotImage],
+    });
+    localTranslator.handleUpdate({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'shot-local-empty',
+      name: 'mcp__cindy__ghost_call',
+      rawInput: { ghost_id: 'cindy-simulator', tool: 'screenshot', args: { udid: 'sim-2' } },
+    });
+    const localEmptyRecovered = localTranslator.handleUpdate({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'shot-local-empty',
+      status: 'completed',
+      content: [],
+    });
+    expect(localEmptyRecovered.find((e) => e.type === 'tool_result_full')?.data).toEqual({
+      toolUseId: 'shot-local-empty',
+      fullText: '',
+      isError: false,
+      processMedia: [shotImage],
+    });
+
+    // Engine-failed call never attaches a succeeded Host receipt's processMedia and still retires it.
+    localBucket.record({
+      serverName: 'cindy',
+      toolName: 'ghost_call',
+      input: shotInput,
+      fullText: shotJson,
+      isError: false,
+      processMedia: [shotImage],
+    });
+    localTranslator.handleUpdate({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'shot-local-fail',
+      name: 'mcp__cindy__ghost_call',
+      rawInput: shotInput,
+    });
+    const localFailed = localTranslator.handleUpdate({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'shot-local-fail',
+      status: 'failed',
+      content: [{ type: 'content', content: { type: 'text', text: 'Transport dropped.' } }],
+    });
+    expect(localFailed.find((e) => e.type === 'tool_result_full')?.data).toEqual({
+      toolUseId: 'shot-local-fail',
+      fullText: 'Transport dropped.',
+      isError: true,
+    });
+    expect(localBucket.size()).toBe(0);
+
+    // 3. Remote device-hosted ACP backfiller attaches Host processMedia when engine offloaded image into text.
+    const remoteBucket = createMcpToolResultBucket();
+    const mapEvent = createAcpMcpResultBackfiller({
+      takeMcpToolResult: (q) => remoteBucket.take(q),
+      serverNames: ['cindy'],
+    });
+    remoteBucket.record({
+      serverName: 'cindy',
+      toolName: 'ghost_call',
+      input: { ...shotInput, toolSummary: 'Remote screenshot' },
+      fullText: shotJson,
+      isError: false,
+      processMedia: [shotImage],
+    });
+    mapEvent({
+      type: 'tool_use',
+      data: { toolUseId: 'shot-remote-1', toolName: 'mcp__cindy__ghost_call', input: shotInput },
+    });
+    const remoteRecovered = mapEvent({
+      type: 'tool_result_full',
+      data: { toolUseId: 'shot-remote-1', fullText: agyOffloadedText, isError: false },
+    });
+    expect(remoteRecovered.data).toEqual({
+      toolUseId: 'shot-remote-1',
+      fullText: agyOffloadedText,
+      isError: false,
+      processMedia: [shotImage],
+    });
+    expect(remoteBucket.size()).toBe(0);
+
+    // Native processMedia already present on remote event is not overwritten by Host receipt.
+    remoteBucket.record({
+      serverName: 'cindy',
+      toolName: 'ghost_call',
+      input: shotInput,
+      fullText: shotJson,
+      isError: false,
+      processMedia: [shotImage],
+    });
+    mapEvent({
+      type: 'tool_use',
+      data: { toolUseId: 'shot-remote-native', toolName: 'mcp__cindy__ghost_call', input: shotInput },
+    });
+    const remoteKeptNative = mapEvent({
+      type: 'tool_result_full',
+      data: { toolUseId: 'shot-remote-native', fullText: shotJson, isError: false, processMedia: [nativeImage] },
+    });
+    expect(remoteKeptNative.data).toEqual({
+      toolUseId: 'shot-remote-native',
+      fullText: shotJson,
+      isError: false,
+      processMedia: [nativeImage],
+    });
+
+    // 4. Bucket media byte budget drops oldest buffered media while keeping text receipts intact,
+    // and drops image-only entries once their media is evicted.
+    const tightBucket = createMcpToolResultBucket({ maxTotalMediaBytes: 24 });
+    tightBucket.record({
+      serverName: 'cindy',
+      toolName: 'ghost_call',
+      input: { id: 0 },
+      fullText: '',
+      isError: false,
+      processMedia: [{ kind: 'image', data: 'z'.repeat(16), mimeType: 'image/png' }],
+    });
+    tightBucket.record({
+      serverName: 'cindy',
+      toolName: 'ghost_call',
+      input: { id: 1 },
+      fullText: '{"first":true}',
+      isError: false,
+      processMedia: [{ kind: 'image', data: 'a'.repeat(16), mimeType: 'image/png' }],
+    });
+    expect(tightBucket.size()).toBe(1);
+    expect(tightBucket.take({ serverName: 'cindy', toolName: 'ghost_call', input: { id: 0 }, requireExactInput: true })).toBeNull();
+    tightBucket.record({
+      serverName: 'cindy',
+      toolName: 'ghost_call',
+      input: { id: 2 },
+      fullText: '{"second":true}',
+      isError: false,
+      processMedia: [{ kind: 'image', data: 'b'.repeat(16), mimeType: 'image/png' }],
+    });
+    expect(tightBucket.take({ serverName: 'cindy', toolName: 'ghost_call', input: { id: 1 } })).toEqual({
+      fullText: '{"first":true}',
+      isError: false,
+    });
+    expect(tightBucket.take({ serverName: 'cindy', toolName: 'ghost_call', input: { id: 2 } })).toEqual({
+      fullText: '{"second":true}',
+      isError: false,
+      processMedia: [{ kind: 'image', data: 'b'.repeat(16), mimeType: 'image/png' }],
     });
   });
 });
