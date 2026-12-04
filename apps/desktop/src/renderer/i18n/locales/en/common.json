@@ -1821,14 +1821,11 @@
     },
     "usage": {
       "recordedSpend": "Recorded spend {{amount}}",
-      "subscriptionEstimate": "Subscription estimate {{amount}}",
-      "estimateNote": "Subscription value = what the usage would cost at API reference prices. It is not a bill.",
       "deviceSelf": "this {{name}} (live)",
       "deviceSynced": "{{name}} (synced {{date}})",
       "deviceNotSynced": "{{name}} (not synced yet)",
       "deviceJoiner": " + ",
-      "allDevices": "All devices = {{list}}.",
-      "spendLine": "{{spent}} spent · {{value}} subscription value"
+      "allDevices": "All devices = {{list}}."
     },
     "manage": {
       "balance": "Balance · doesn't refill on its own",
@@ -1888,6 +1885,8 @@
       "usageTitle": "Usage",
       "wideCaptionMoney_one": "Last {{n}} day · Subscription value",
       "wideCaptionMoney_other": "Last {{n}} days · Subscription value",
+      "wideCaptionTokens_one": "Last {{n}} day · Token usage",
+      "wideCaptionTokens_other": "Last {{n}} days · Token usage",
       "scopeLocal": "This computer",
       "scopeAll": "All devices",
       "noUsage": "No usage",

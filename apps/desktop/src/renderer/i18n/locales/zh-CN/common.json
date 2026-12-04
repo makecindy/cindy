@@ -1797,14 +1797,11 @@
     },
     "usage": {
       "recordedSpend": "已记录支出 {{amount}}",
-      "subscriptionEstimate": "订阅估值 {{amount}}",
-      "estimateNote": "订阅等值 = 按 API 参考价折算订阅里用掉的量，不是账单。",
       "deviceSelf": "这台 {{name}}（实时）",
       "deviceSynced": "{{name}}（同步到 {{date}}）",
       "deviceNotSynced": "{{name}}（还没同步）",
       "deviceJoiner": " + ",
-      "allDevices": "全部设备 = {{list}}。",
-      "spendLine": "已记录支出 {{spent}} · 订阅估值 {{value}}"
+      "allDevices": "全部设备 = {{list}}。"
     },
     "manage": {
       "balance": "余额 · 不会自动回满",
@@ -1859,6 +1856,7 @@
       "back": "返回",
       "usageTitle": "用量",
       "wideCaptionMoney_other": "近 {{n}} 天 · 订阅等值估算",
+      "wideCaptionTokens_other": "近 {{n}} 天 · Token 用量",
       "scopeLocal": "这台电脑",
       "scopeAll": "全部设备",
       "noUsage": "没有用量",
