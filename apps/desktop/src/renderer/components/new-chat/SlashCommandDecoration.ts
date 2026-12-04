@@ -51,12 +51,13 @@ function nextInlineEndsSlashRun(parent: PMNode, childIndex: number): boolean {
   return /^\s/.test(next.text ?? '');
 }
 
-/** 找出所有边界合法且完整命中 roster 的 `/command` 纯文本区间。 */
-export function findSlashCommandMatches(
-  doc: PMNode,
-  commands: SlashCommandRoster,
-): SlashCommandMatch[] {
-  if (commands.length === 0) return [];
+const rosterLookupCache = new WeakMap<SlashCommandRoster, Map<string, SlashCommandRosterItem>>();
+const docMatchesCache = new WeakMap<PMNode, WeakMap<SlashCommandRoster, SlashCommandMatch[]>>();
+const checkedLegacyDocs = new WeakSet<PMNode>();
+
+function getRosterLookup(commands: SlashCommandRoster): Map<string, SlashCommandRosterItem> {
+  const cached = rosterLookupCache.get(commands);
+  if (cached) return cached;
   const byName = new Map<string, SlashCommandRosterItem>();
   for (const command of commands) {
     const name = command.name.trim();
@@ -65,7 +66,30 @@ export function findSlashCommandMatches(
     // Palette shows `git`; Pi wire form is `skill:git`. Both must light the pill.
     if (runtime) byName.set(runtime.toLowerCase(), command);
   }
-  if (byName.size === 0) return [];
+  rosterLookupCache.set(commands, byName);
+  return byName;
+}
+
+/** 找出所有边界合法且完整命中 roster 的 `/command` 纯文本区间。 */
+export function findSlashCommandMatches(
+  doc: PMNode,
+  commands: SlashCommandRoster,
+): SlashCommandMatch[] {
+  if (commands.length === 0) return [];
+  let byRoster = docMatchesCache.get(doc);
+  const cached = byRoster?.get(commands);
+  if (cached) return cached;
+
+  const byName = getRosterLookup(commands);
+  if (byName.size === 0) {
+    if (!byRoster) {
+      byRoster = new WeakMap();
+      docMatchesCache.set(doc, byRoster);
+    }
+    const empty: SlashCommandMatch[] = [];
+    byRoster.set(commands, empty);
+    return empty;
+  }
 
   const matches: SlashCommandMatch[] = [];
   doc.descendants((node, pos, parent, index) => {
@@ -88,6 +112,11 @@ export function findSlashCommandMatches(
     }
     return true;
   });
+  if (!byRoster) {
+    byRoster = new WeakMap();
+    docMatchesCache.set(doc, byRoster);
+  }
+  byRoster.set(commands, matches);
   return matches;
 }
 
@@ -190,6 +219,7 @@ export function resolveSlashCommandRunEnd(
 }
 
 function migrateLegacySlashChips(state: EditorState): Transaction | null {
+  if (checkedLegacyDocs.has(state.doc)) return null;
   const legacy: Array<{ from: number; to: number; command: string }> = [];
   state.doc.descendants((node, pos) => {
     if (node.type.name !== 'mentionChip' || node.attrs.kind !== 'slash') return true;
@@ -197,7 +227,10 @@ function migrateLegacySlashChips(state: EditorState): Transaction | null {
     legacy.push({ from: pos, to: pos + node.nodeSize, command });
     return false;
   });
-  if (legacy.length === 0) return null;
+  if (legacy.length === 0) {
+    checkedLegacyDocs.add(state.doc);
+    return null;
+  }
 
   const tr = state.tr;
   for (let i = legacy.length - 1; i >= 0; i -= 1) {

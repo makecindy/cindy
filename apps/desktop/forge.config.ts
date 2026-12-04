@@ -2580,6 +2580,12 @@ const config: ForgeConfig = {
           target: 'preload',
         },
         {
+          // 设备终端窗口：只有窗口外观与本窗口 SSH 会话的读写。
+          entry: 'src/preload/deviceTerminalPreload.ts',
+          config: 'vite.preload.config.ts',
+          target: 'preload',
+        },
+        {
           // 右侧栏独立子窗口专用 preload:最小权限 bridge,不加载主 preload 完整桥。
           entry: 'src/preload/sidebarWindowPreload.ts',
           config: 'vite.preload.config.ts',
@@ -2591,6 +2597,11 @@ const config: ForgeConfig = {
           // `path.join(__dirname, 'browserCommentPreload.js')` 强制注入,
           // renderer 端 `<webview preload>` 写什么都不认。
           entry: 'src/preload/browserCommentPreload.ts',
+          config: 'vite.preload.config.ts',
+          target: 'preload',
+        },
+        {
+          entry: 'src/preload/browserPopupSwipePreload.ts',
           config: 'vite.preload.config.ts',
           target: 'preload',
         },

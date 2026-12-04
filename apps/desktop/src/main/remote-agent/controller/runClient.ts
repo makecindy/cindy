@@ -24,6 +24,7 @@ import {
   parseRemoteAgentCaps,
   parseRemoteAgentStreamItem,
   shortDeviceRef,
+  type RemoteAgentWalkApproval,
   type RemoteAgentCaps,
   type RemoteAgentErrorInfo,
   type RemoteAgentEngineKind,
@@ -118,6 +119,7 @@ export interface RemoteAgentRunHandlers {
   onClosed(reason: string, error?: RemoteAgentErrorInfo, idleReclaimed?: boolean): void;
   /** 本机还有这个任务的工作在进行、对方看不到(拉取时报 hold，对方不按闲置收回)。 */
   holdsRemote?(): boolean;
+  walkApproval?(): RemoteAgentWalkApproval | undefined;
   onSend?(): void;
   recoverAuthorization?(options?: { force?: boolean }): Promise<void>;
   canRecoverAuthorization?(): boolean;
@@ -468,6 +470,10 @@ export class RemoteAgentRunClient implements PolledRun {
 
   get isClosed(): boolean {
     return this.closed;
+  }
+
+  walkApproval(): RemoteAgentWalkApproval | undefined {
+    return this.closed ? undefined : this.handlers.walkApproval?.();
   }
 
   holdsRemote(): boolean {

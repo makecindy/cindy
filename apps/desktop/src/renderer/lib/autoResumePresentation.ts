@@ -1,4 +1,5 @@
 import {
+  NETWORK_RECOVERY_AUTO_RESUME_REASON,
   USAGE_LIMIT_RESET_AUTO_RESUME_REASON,
   type AutoResumeAgentReconnect,
   type AutoResumeAgentSwitch,
@@ -10,6 +11,8 @@ import type { ChatMessage, ContinuationInFlightProjectionCapability } from './ma
 export interface AutoResumeCardInfo {
   /** 账号用量上限重置后自动继续（不是重连：不展示重试次数）。 */
   usageLimitReset?: boolean;
+  /** 断网/远端设备恢复后自动继续。 */
+  networkRecovery?: boolean;
   reconnectStalled?: boolean;
   geminiInputRetry?: true;
   /** 供应商组自动换电脑后继续(与 usageLimitReset 同时出现)。 */
@@ -33,6 +36,7 @@ export interface AutoResumeCardInfo {
 export function hasInterruptionContext(info: AutoResumeCardInfo): boolean {
   return (
     info.usageLimitReset === true ||
+    info.networkRecovery === true ||
     info.error !== undefined ||
     info.attempt !== undefined ||
     info.maxAttempts !== undefined ||
@@ -48,6 +52,7 @@ export function readAutoResumeInfo(data?: Record<string, unknown>): AutoResumeCa
     ...(data?.reason === 'codex_reconnect_stalled' ? { reconnectStalled: true } : {}),
     ...(data?.geminiInputRetry === true ? { geminiInputRetry: true as const } : {}),
     ...(data?.reason === USAGE_LIMIT_RESET_AUTO_RESUME_REASON ? { usageLimitReset: true } : {}),
+    ...(data?.reason === NETWORK_RECOVERY_AUTO_RESUME_REASON ? { networkRecovery: true } : {}),
     ...(readAgentSwitch(data?.agentSwitch) ? { agentSwitch: readAgentSwitch(data?.agentSwitch)! } : {}),
     ...(readAgentReconnect(data?.agentReconnect)
       ? { agentReconnect: readAgentReconnect(data?.agentReconnect)! }
@@ -135,8 +140,9 @@ export function findActiveReconnect(args: {
     if (message.role !== 'user' || message.systemCardType !== 'auto-resume') continue;
     const info = readAutoResumeInfo(message.systemCardData);
     if (
-      // 用量上限重置后的自动继续不是重连：输入框不显示「重新连接中」。
+      // 用量上限重置或断网恢复后的自动继续不是重连：输入框不显示「重新连接中」。
       !info.usageLimitReset &&
+      !info.networkRecovery &&
       hasInterruptionContext(info) &&
       info.outcome === undefined &&
       isAutoResumeRowInFlight({

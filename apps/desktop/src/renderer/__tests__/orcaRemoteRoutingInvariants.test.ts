@@ -184,7 +184,7 @@ describe('orca 远程路由接线不变式', () => {
     const inlineCodeEnd = markdown.indexOf('\nexport const MarkdownRenderer', inlineCodeStart);
     const inlineCode = markdown.slice(inlineCodeStart, inlineCodeEnd);
     expect(inlineCode).toContain(
-      'const sidebarTargetSessionId = useSidebarTargetSessionId(sessionId ?? fileCtx.sessionId);',
+      'const sidebarTargetSessionId = useSidebarTargetSessionId(fileCtx.disableFileSidebar ? undefined : sessionId ?? fileCtx.sessionId);',
     );
     expect(inlineCode).toContain('{ ...fileCtx, sidebarTargetSessionId }');
   });

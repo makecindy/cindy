@@ -102,7 +102,12 @@ import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/c
 import { OwnerSessionStorage } from '../../desktop/src/main/localDb/sessionStorageAdapter.js';
 import { getDbClient, setCurrentDbClient, clearCurrentDbClient, getCurrentDbClientSnapshot } from '../../desktop/src/main/localDb/client/current.ts';
 import { waitForRetainedDbClient } from '../../desktop/src/main/localDb/client/pendingOperations.ts';
-import { loadAgentInputQueueSnapshotState, saveAgentInputQueueSnapshot, getPersistedInputClientIds } from '../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
+import { loadAgentInputQueueSnapshotState, saveAgentInputQueueSnapshot, getPersistedInputClientIds, listResumableQueuedSessionIds, hasPendingStartupQueueError } from '../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
+import { getSessionRowSnapshot } from '../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
+import { parseOrcaRemoteLead } from '../../desktop/src/shared/orcaRemoteWorker.js';
+import { StartupQueuedInputResumeRunner } from '../../desktop/src/main/maker-ipc/startupQueuedInputResume.js';
+import { createUsageLimitRecoveryStore, USAGE_LIMIT_WAITS_FILENAME } from '../../desktop/src/main/maker-ipc/usageLimitRecoveryStore.js';
+import { createNetworkRecoveryStore, NETWORK_RECOVERY_WAITS_FILENAME } from '../../desktop/src/main/maker-ipc/networkRecoveryStore.js';
 import { markSessionTurnStartedDurable, markSessionTurnEnded, drainSessionActiveTurnWrites, ackSessionTurnEndedDurable,
   hasAssistantProgressAfterMessage, getRecoveryContextSnapshot, setOnSessionTurnEndedPersisted,
 } from '../../desktop/src/main/localDb/sessionActiveTurn.ts';
@@ -242,6 +247,7 @@ import { configureBotCanonicalReplacementCoordinator } from '../../desktop/src/m
 import { configureBotModelSelectionCoordinator, createBotModelSelectionCoordinator } from '../../desktop/src/main/maker-ipc/botModelSelectionCoordinator.js';
 import { acquireSendToSessionLock, withSendToSessionLock } from '../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { createHostWorktreeLifecycle, type HostWorktreeLifecycle } from './agent/worktree-lifecycle.ts';
+import { setSessionActivityProvisioningLookup } from '../../desktop/src/main/maker-ipc/sessionActivityProjection.js';
 import { createHandoffProvisioningService, type HandoffProvisioningService } from '../../desktop/src/main/worktree/handoffProvisioning.js';
 import { shouldUseMultibox } from '../../desktop/src/main/worktree/multibox.js';
 import { startMultiboxAutoUpdate, stopMultiboxAutoUpdate } from '../../desktop/src/main/worktree/multiboxAutoUpdate.js';
@@ -1583,6 +1589,60 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       }
     };
     await startScheduler();
+    if (getCurrentDbClientSnapshot()?.client === schedulerOwner && agentGraph) {
+      startupQueuedResumeRunner?.cancel();
+      const resumeScope = activeOwnerScopeKey();
+      const isCurrent = () =>
+        getCurrentDbClientSnapshot()?.client === schedulerOwner &&
+        agentGraph !== null &&
+        activeOwnerScopeKey() === resumeScope &&
+        !isAppSessionBoundaryPending() &&
+        !authClosed &&
+        !inputQueue.isHeldForDesktop();
+      const usageLimitRecoveryStore = createUsageLimitRecoveryStore({
+        filePath: () => ownerScopedUserDataPath(USAGE_LIMIT_WAITS_FILENAME),
+        scopeKey: activeOwnerScopeKey,
+        log: hostLog,
+      });
+      const networkRecoveryStore = createNetworkRecoveryStore({
+        filePath: () => ownerScopedUserDataPath(NETWORK_RECOVERY_WAITS_FILENAME),
+        scopeKey: activeOwnerScopeKey,
+        log: hostLog,
+      });
+      const runner = new StartupQueuedInputResumeRunner({
+        isCurrent,
+        listCandidateSessionIds: listResumableQueuedSessionIds,
+        ensureQueueRestored: async (sessionId) => {
+          await inputQueue.ensureQueueRestored(sessionId);
+        },
+        isEligible: async (sessionId) => {
+          if (!isCurrent() || inputQueue.isTurnRunning(sessionId)) return false;
+          const row = await getSessionRowSnapshot(sessionId);
+          if (!row || row.status !== 'active' || !row.workingDir) return false;
+          if (typeof row.activeTurnStartedAt === 'number' && row.activeTurnStartedAt > (row.lastTurnEndedAt ?? 0)) {
+            return false;
+          }
+          if (row.orcaRole === 'worker' || !!parseOrcaRemoteLead(row.orcaRemoteLead)) return false;
+          return !(await hasPendingStartupQueueError(sessionId)) && isCurrent()
+            && !usageLimitRecoveryStore.blocksStartupQueueResume(sessionId)
+            && !networkRecoveryStore.blocksStartupQueueResume(sessionId);
+        },
+        resumeSessionQueue: (sessionId) => inputQueue.resumeRestoredQueueForStartup(sessionId),
+        setTimer: (fn, delayMs) => {
+          const timer = setTimeout(fn, delayMs);
+          timer.unref?.();
+          return timer;
+        },
+        clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+        log: (message, fields) => hostLog.info(message, fields),
+      });
+      startupQueuedResumeRunner = runner;
+      void runner.run().catch((error: unknown) => {
+        hostLog.warn('startup queued input auto-resume failed', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+    }
   }
   void hostModelGroups.refresh();
   const telegramOwner = getCurrentDbClientSnapshot();
@@ -2010,11 +2070,21 @@ const hostScheduler = createHostScheduler({
     lastUserActionAt: id => inputQueue.schedulerQueue().getLastUserActionAt(id),
     isBusy: id => inputQueue.schedulerQueue().isSessionBusy(id),
     hasPendingInput: id => inputQueue.schedulerQueue().hasPendingInput(id),
+    flushQueueSnapshots: id => inputQueue.flushQueueSnapshots(id),
     publish: (id, archivedAt) => eventHub.publish({
       type: 'session_changed', action: 'update', sessionId: id, status: 'archived',
       patch: { status: 'archived', archivedAt: archivedAt === null ? null : new Date(archivedAt).toISOString(),
         snoozedAt: null, snoozedUntil: null },
     }),
+    publishDeleted: id => eventHub.publish({
+      type: 'session_changed', action: 'update', sessionId: id, status: 'deleted',
+      patch: { status: 'deleted', archivedAt: null, snoozedAt: null, snoozedUntil: null },
+    }),
+    afterDeleteUnused: async id => {
+      await inputQueue.disposeSession(id, { deleted: true }).catch(() => undefined);
+      runtimeSelection.clearIntent(id);
+      forgetProvisionalSession(id);
+    },
   },
   schedulerQueue: inputQueue.schedulerQueue,
   agents: () => agentGraph?.agents ?? [],
@@ -2071,8 +2141,12 @@ configureBotModelSelectionCoordinator(createBotModelSelectionCoordinator({
   invalidate: () => {}, // A hand-over rebuilds the canonical runtime before admitting work.
 }));
 
+let startupQueuedResumeRunner: StartupQueuedInputResumeRunner | null = null;
+
 // The first step of every owner boundary: logout, session invalidation, shutdown (agent/owner-boundary.ts).
 const ownerBoundary = createOwnerBoundaryStop({ beginStop: () => {
+  startupQueuedResumeRunner?.cancel();
+  startupQueuedResumeRunner = null;
   stopCompanionRuntime();
   hostScheduler.beginStop();
   telegram?.stopIngress();
@@ -2896,6 +2970,8 @@ async function disposeOwnerRuntime(): Promise<void> {
     try { await operation(); } catch (error) { errors.push(error); }
   };
   try {
+    startupQueuedResumeRunner?.cancel();
+    startupQueuedResumeRunner = null;
     // Keep storage alive until all execution and memory writers have settled,
     // but still release every resource when any individual teardown fails.
     await attempt(() => hostScheduler.stop());
@@ -3220,6 +3296,7 @@ function startDeviceLink(): void {
         });
       },
     });
+    setSessionActivityProvisioningLookup(hostWorktreeProvisioning.getSnapshot);
     void hostWorktreeProvisioning.reconcileForCurrentOwner().catch(error =>
       hostLog.warn('worktree provisioning reconcile failed', { error }));
   }
@@ -3527,8 +3604,12 @@ function startDeviceLink(): void {
     readSessionActivityMeta: readHostSessionActivityMeta,
     getHistoryToolName: (id, toolUseId) => inputQueue.getHistoryToolName(id, toolUseId),
     isBusyForProjectArchive: isHostTaskBusyForArchive,
-    sessionInTurn: id => agentGraph?.maker.getSession(id)?.isTurnRunning() === true
-      || inputQueue.isTurnRunning(id) || inputQueue.isTurnRecovering(id),
+    sessionInTurn: (id, options) => inputQueue.isTurnRecovering(id) || (
+      !(options?.excludeSettling && inputQueue.isTurnSettling(id))
+      && (inputQueue.isTurnRunning(id) || agentGraph?.maker.getSession(id)?.isTurnRunning() === true)
+    ),
+    hasPendingInteraction: id => interactionBroker.hasPending(id) || fileConfirmation.pendingSnapshots(id).length > 0
+      || (plugins?.authorization.bridge.pendingSnapshots(id).length ?? 0) > 0,
     closeRuntimeSession: (id, rawOpts) => {
       const owner = activeOwnerScopeKey();
       const onlyIfIdle = typeof rawOpts === 'object' && rawOpts !== null

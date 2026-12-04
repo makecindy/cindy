@@ -45,6 +45,8 @@
     "exit": "플랜 모드 종료"
   },
   "panel": {
+    "recommended": "추천",
+    "recommendedOption": "{{label}} (추천)",
     "questionUnanswered": "답변 없음",
     "questionWithdrawn": "더 이상 답변이 필요하지 않습니다",
     "withdrawnDraft": "이 질문에 더 이상 답변할 필요가 없습니다.\n{{reason}}\n초안은 보관되며 추가 정보로 보낼 수 있습니다.",
@@ -211,6 +213,17 @@
     "fromWorkerNamed": "Worker 「{{role}}」에서 온 메시지",
     "fromWorker": "Worker에서 온 메시지",
     "fromWorkerBatch": "시스템이 반환한 Worker 결과 {{count}}개",
+    "sender": {
+      "lead": "Lead",
+      "worker": "Worker",
+      "workers": "Worker 보고 {{count}}개",
+      "task": "다른 작업",
+      "autoDone": "Worker 완료 후 자동으로 반환됨",
+      "autoFailed": "Worker 비정상 종료 · 자동으로 반환됨",
+      "openTask": "작업 열기",
+      "expand": "전체 보기",
+      "collapse": "접기"
+    },
     "emptyMessageBody": "(빈 메시지)"
   },
   "contextSheet": {
@@ -222,7 +235,8 @@
       "complete": "완료됨",
       "budgetLimited": "한도 도달",
       "usageLimited": "사용량 제한됨",
-      "capacityLimited": "모델 서비스 혼잡"
+      "capacityLimited": "모델 서비스 혼잡",
+      "networkWaiting": "네트워크 복구 대기 중"
     },
     "goalLabel": "목표",
     "goalObjectiveAccessibility": "목표 내용",
@@ -247,7 +261,8 @@
     "enablePhotoPermission": "사진 접근 켜기",
     "enable": "켜기",
     "icloudTimeout": "사진이 아직 iCloud에서 다운로드 중이며 시간이 초과되었습니다. 네트워크를 확인하고 다시 시도하세요.",
-    "photoNotReadable": "이 사진은 지금 읽을 수 없습니다(iCloud에서 다운로드가 완료되지 않았을 수 있습니다). 나중에 다시 시도하세요."
+    "photoNotReadable": "이 사진은 지금 읽을 수 없습니다(iCloud에서 다운로드가 완료되지 않았을 수 있습니다). 나중에 다시 시도하세요.",
+    "goalNetworkHint": "네트워크 또는 프록시를 일시적으로 사용할 수 없습니다. 복구되면 목표가 자동으로 재개됩니다"
   },
   "pluginSetup": {
     "remoteDesktop": "데스크톱 열기",

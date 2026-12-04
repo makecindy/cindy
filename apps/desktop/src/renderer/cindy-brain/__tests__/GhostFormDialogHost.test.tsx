@@ -5,11 +5,12 @@
  * 测试价值
  * - 生产入口与可观察结果:挂载 GhostFormDialogHost,经 electronAPI.ghosts.onFormRequest 推入表单;
  *   用户看到的报错、点保存/取消/额外操作后回给 main 的答复(resolveForm 的参数)。
- * - Bug／规则依据:新增 form 槽(2026-11-23);DESIGN.md §4 Inputs & Forms(必填项就地报错、聚焦第一个错项)
+ * - Bug／规则依据:新增 form 槽(2026-11-23);列表新增 collapsed(2026-12-04,飞书 Pro 只有一件事时也要先看到列表,
+ *   原来一条就直接展开);DESIGN.md §4 Inputs & Forms(必填项就地报错、聚焦第一个错项)
  *   与 §4 Dialog & Modal(取消 / 额外操作 / 主操作的顺序与语义,不点遮罩关闭)。
  * - 现有覆盖缺口:新组件;main 侧单测只覆盖收口与往返,不覆盖用户在表单里增删条目、必填拦截和
  *   额外操作的二次确认。
- * - 最小失败输入:必填项为空时点保存;二次确认开着时表单被撤销、随后新表单弹出、旧确认被点了确认;新增一条(上一条收起成摘要)后不填就保存,应展开它并提示;
+ * - 最小失败输入:列表设了 collapsed 且只有一条时仍直接展开;列表加满(没有「添加」按钮)且条目都收起时打开后焦点落空;必填项为空时点保存;二次确认开着时表单被撤销、随后新表单弹出、旧确认被点了确认;新增一条(上一条收起成摘要)后不填就保存,应展开它并提示;
  *   保存后条目 id 不该凭空出现,已有条目 id 要带回;model 字段选模/调强度/清回跟随默认/选智能路由失败提示/必填拦下/收起摘要展示与不暴露 acp-plugin: 内部标识;
  *   二次确认点了取消;main 发来 dismissed;多行字段内容变多后高度不跟着长、超过上限仍在长、还没布局(宽 0)时被量成 0、
  *   弹窗变窄后高度不变、用户拖大后一输入又被压回上限、表单关掉后还在监听尺寸。
@@ -159,7 +160,7 @@ const SPEC: GhostFormSpec = {
   description: '消息先对上是哪件事再交出去。',
   fields: [
     {
-      type: 'list', key: 'topics', label: '要处理的事', hint: null, itemLabel: '事情', addText: '再加一件事', maxItems: 3,
+      type: 'list', key: 'topics', label: '要处理的事', hint: null, itemLabel: '事情', addText: '再加一件事', maxItems: 3, collapsed: false,
       fields: [{ type: 'text', key: 'what', label: '什么样的消息', hint: null, placeholder: null, required: true, maxLength: 60 }],
     },
   ],
@@ -225,6 +226,22 @@ describe('GhostFormDialogHost', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
+  it('列表要求先收起(collapsed)时,只有一条也先显示摘要行,点开才编辑;已加满没有「添加」时焦点落在摘要行;保存照常带回条目 id', () => {
+    const list = SPEC.fields[0] as Extract<GhostFormSpec['fields'][number], { type: 'list' }>;
+    open('r1', { ...SPEC, fields: [{ ...list, collapsed: true, maxItems: 1 }], values: { topics: [{ id: 't1', what: '推进 Cindy 的 PR' }] } });
+    const row = screen.getByRole('button', { name: /推进 Cindy 的 PR/ });
+    expect(row.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByLabelText('什么样的消息')).toBeNull();
+    expect(screen.queryByRole('button', { name: '再加一件事' })).toBeNull();
+    expect(document.activeElement).toBe(row);
+
+    fireEvent.click(row);
+    expect(row.getAttribute('aria-expanded')).toBe('true');
+    expect((screen.getByLabelText('什么样的消息') as HTMLInputElement).value).toBe('推进 Cindy 的 PR');
+    fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.form.save' }));
+    expect(resolveForm).toHaveBeenCalledWith('r1', { outcome: 'submit', values: { topics: [{ id: 't1', what: '推进 Cindy 的 PR' }] } });
+  });
+
   it('额外操作(图标按钮,读屏名字是文案)先过主机二次确认:点了取消不回包,确认后回 action;取消按钮回 cancel', async () => {
     open();
     mocks.confirm.mockResolvedValueOnce(false);
@@ -282,6 +299,7 @@ describe('GhostFormDialogHost', () => {
           itemLabel: '事情',
           addText: '再加一件事',
           maxItems: 3,
+          collapsed: false,
           fields: [
             { type: 'text', key: 'what', label: '什么样的消息', hint: null, placeholder: null, required: true, maxLength: 60 },
             { type: 'model', key: 'route', label: '覆盖模型', hint: null, placeholder: null, clearLabel: '跟随项目设置', allowRemote: true, required: false },
@@ -471,6 +489,7 @@ describe('GhostFormDialogHost', () => {
           itemLabel: '事情',
           addText: '再加一件事',
           maxItems: 3,
+          collapsed: false,
           fields: [
             { type: 'text', key: 'what', label: '什么样的消息', hint: null, placeholder: null, required: true, maxLength: 60 },
             { type: 'model', key: 'route', label: '覆盖模型', hint: null, placeholder: null, clearLabel: '跟随项目设置', allowRemote: false, required: false },

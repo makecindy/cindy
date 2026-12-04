@@ -11,15 +11,18 @@
  * tasks never reach this function.
  */
 import { isSharedTaskPeer, parseProviderSharePeer } from '@cindy/device-link';
+import { pluginEngineHarnessName } from '@cindy/maker-shared/branding';
 import { resolvePermissionModeForOptions } from '@cindy/maker-shared/permission-mode';
 import type { PluginHarness } from '../cindy-brain/pluginHarnesses.js';
 import type { SessionOpenBody } from '../localDb/sessionOpening.js';
 import { SessionModelUnavailableError } from './sessionExecutionSelection.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
+import { throwIpcError } from '../utils/ipcValidate.js';
 import {
   PLUGIN_ENGINE_DEFAULT_MODEL,
   isPluginEngineModelDisabled,
   isPluginEngineEffort,
+  parseOfferedPluginEngines,
   pluginEngineKeyFromProviderId,
   type PluginEngineEffort,
   type PluginEngineModel,
@@ -151,6 +154,39 @@ export function admitDispatchedPluginEngineTarget(
  * that engine starts in. Full access is offered by every engine, so it is kept only when the task
  * already had it.
  */
+/**
+ * Admit a plugin-engine target on another computer of the account. Not reaching that computer
+ * (Device Link circuit open, offline, timeout) is a network failure, never an unavailable model:
+ * callers keep the saved choice instead of treating it as gone (#15218).
+ */
+export async function admitRemotePluginEngineSwitchTarget(
+  deps: {
+    /** Reads the plugin engines the other computer offers. */
+    listEngines(deviceId: string): Promise<{ ok: boolean; result?: unknown }>;
+    /** Device Link controllers keep the older wire code. */
+    unreachableCode: 'PRECONDITION_FAILED' | 'REMOTE_AGENT_DEVICE_UNREACHABLE';
+    /**
+     * Reads which remote engines the user turned off here. Called after the other computer
+     * answers, so a setting saved while waiting still applies.
+     */
+    readSuspended?(): (engine: PluginEngineView) => boolean;
+  },
+  deviceId: string,
+  target: Parameters<typeof admitPluginEngineSwitchTarget>[0],
+): Promise<PluginEngineSwitchTarget> {
+  let reply: { ok: boolean; result?: unknown };
+  try {
+    reply = await deps.listEngines(deviceId);
+  } catch {
+    reply = { ok: false };
+  }
+  if (!reply.ok) throwIpcError(deps.unreachableCode, 'could not check the plugin engines on the selected computer');
+  const suspended = deps.readSuspended?.();
+  const engines = parseOfferedPluginEngines(reply.result)
+    .map((engine) => suspended?.(engine) ? { ...engine, suspended: true as const } : engine);
+  return admitPluginEngineSwitchTarget(target, engines);
+}
+
 export function admitPluginEngineSwitchTarget(
   target: { providerId: string | null | undefined; model: string; effort?: unknown; permissionMode?: string | null },
   engines: readonly PluginEngineView[],
@@ -179,5 +215,5 @@ export function admitPluginEngineSwitchTarget(
     engine.permissionModes.map((mode) => mode.id),
     engine.defaultPermissionMode,
   ) as PluginEnginePermissionModeId;
-  return { model, effort, permissionMode, engineName: engine.name };
+  return { model, effort, permissionMode, engineName: pluginEngineHarnessName(engine) };
 }
