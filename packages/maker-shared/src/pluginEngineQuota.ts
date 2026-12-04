@@ -7,7 +7,7 @@
  *
  * Zero React/Electron/Expo runtime dependencies.
  */
-import { buildPluginEngineUsagePresentation, matchPluginEngineQuotaGroup } from './pluginEngineUsage';
+import { buildPluginEngineUsagePresentation, matchPluginEngineQuotaGroup, type PluginEngineQuotaGroup } from './pluginEngineUsage';
 import { quotaLevelFromRemaining, strongerQuotaLevel, type QuotaLevel } from './quotaLevel';
 
 export interface PluginQuotaWindow {
@@ -625,6 +625,23 @@ export interface PluginEngineQuotaPool {
   level: QuotaLevel;
 }
 
+function summarizePluginEngineQuotaPool(group: PluginEngineQuotaGroup, nowMs: number): PluginEngineQuotaPool | null {
+  const overview = pickPluginEngineWeeklyQuota({ updatedAt: nowMs, windows: group.windows }, nowMs);
+  if (!overview.primary) return null;
+  const remaining = Math.round(clampPluginQuotaPercent(overview.primary.remainingPercent));
+  const level: QuotaLevel = overview.limited || remaining <= 0
+    ? 'normal'
+    : strongerQuotaLevel(quotaLevelFromRemaining(remaining), overview.shortLow ? 'warn' : 'normal');
+  return {
+    id: group.id,
+    label: group.shortLabel || group.rawName || overview.primary.label,
+    rawName: group.rawName,
+    overview,
+    remaining,
+    level,
+  };
+}
+
 /**
  * Per-pool header readouts for engines that meter independent model pools in one snapshot
  * (Antigravity: "Gemini Models" vs "Claude and GPT models"). Each pool follows the same
@@ -641,27 +658,16 @@ export function pickPluginEngineQuotaPools(
   if (!presentation.isMultiGroup || presentation.groups.length === 0) return null;
   const pools: PluginEngineQuotaPool[] = [];
   for (const group of presentation.groups) {
-    const overview = pickPluginEngineWeeklyQuota({ ...usage, windows: group.windows }, nowMs);
-    if (!overview.primary) continue;
-    const remaining = Math.round(clampPluginQuotaPercent(overview.primary.remainingPercent));
-    const level: QuotaLevel = overview.limited || remaining <= 0
-      ? 'normal'
-      : strongerQuotaLevel(quotaLevelFromRemaining(remaining), overview.shortLow ? 'warn' : 'normal');
-    pools.push({
-      id: group.id,
-      label: group.shortLabel || group.rawName || overview.primary.label,
-      rawName: group.rawName,
-      overview,
-      remaining,
-      level,
-    });
+    const pool = summarizePluginEngineQuotaPool(group, nowMs);
+    if (pool) pools.push(pool);
   }
   return pools.length > 0 ? pools : null;
 }
 
 /**
  * Maps a single model row to its governing `PluginEngineQuotaPool`, using the same strict
- * model-scope and family-token rules as `matchPluginEngineQuotaGroup`.
+ * model-scope and family-token rules as `matchPluginEngineQuotaGroup`. Only windows that apply
+ * to this model and belong to the matched pool contribute to its summary.
  */
 export function matchPluginEngineQuotaPool(
   usage: PluginQuotaSnapshot | null | undefined,
@@ -676,15 +682,20 @@ export function matchPluginEngineQuotaPool(
     name: model.displayName ?? null,
   });
   if (!group) return null;
-  return pools.find((pool) => pool.id === group.id) ?? null;
+  const pool = pools.find((candidate) => candidate.id === group.id);
+  if (!pool) return null;
+  const windows = pool.overview.liveWindows.filter((window) => group.windows.includes(window));
+  return windows.length === pool.overview.liveWindows.length
+    ? pool
+    : summarizePluginEngineQuotaPool({ ...group, windows }, nowMs);
 }
 
 /**
  * Picks the single focused pool for a multi-pool engine header so viewing Gemini models never
  * surfaces unrelated Claude & GPT balances or exhaustion. Prefers the active model's pool,
- * then the first visible model row that maps to a pool. Returns null when visible non-default
- * models (or the active visible model) map to no live pool (e.g. its pool just expired), so an
- * unrelated pool is never borrowed; falls back to `pools[0]` only when no concrete models exist.
+ * then the first visible concrete model. If that model has no live pool (e.g. its pool just
+ * expired), return null rather than borrowing another model's pool. Falls back to `pools[0]`
+ * only when no concrete models exist.
  */
 export function pickActivePluginEngineQuotaPool(
   usage: PluginQuotaSnapshot | null | undefined,
@@ -694,33 +705,13 @@ export function pickActivePluginEngineQuotaPool(
   nowMs: number,
 ): PluginEngineQuotaPool | null {
   if (!pools?.length) return null;
-  if (!usage) return pools[0] ?? null;
-  const presentation = buildPluginEngineUsagePresentation(usage, nowMs);
-  const resolvePool = (model: PluginQuotaModelRef | null | undefined): PluginEngineQuotaPool | null => {
-    if (!model?.id) return null;
-    const group = matchPluginEngineQuotaGroup(presentation, {
-      id: model.id,
-      name: model.displayName ?? null,
-    });
-    return group ? pools.find((pool) => pool.id === group.id) ?? null : null;
-  };
-  const isConcreteModel = (model: PluginQuotaModelRef | null | undefined): boolean =>
-    Boolean(model?.id && model.id.trim() && model.id.trim() !== 'default');
   if (activeModelId && activeModelId.trim() !== 'default') {
-    if (models?.length) {
-      const activeRow = models.find((candidate) => candidate.id === activeModelId);
-      if (activeRow) return resolvePool(activeRow);
-    } else {
-      return resolvePool({ id: activeModelId });
-    }
+    const activeRow = models?.length ? models.find((candidate) => candidate.id === activeModelId) : { id: activeModelId };
+    if (activeRow) return matchPluginEngineQuotaPool(usage, pools, activeRow, nowMs);
   }
-  const concreteModels = (models ?? []).filter(isConcreteModel);
-  if (concreteModels.length > 0) {
-    for (const row of concreteModels) {
-      const matched = resolvePool(row);
-      if (matched) return matched;
-    }
-    return null;
-  }
-  return pools[0] ?? null;
+  const firstConcrete = models?.find((model) => {
+    const id = model.id?.trim();
+    return id && id !== 'default';
+  });
+  return firstConcrete ? matchPluginEngineQuotaPool(usage, pools, firstConcrete, nowMs) : pools[0] ?? null;
 }

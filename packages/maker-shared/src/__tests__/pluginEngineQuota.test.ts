@@ -340,6 +340,7 @@ describe('pluginEngineQuota', () => {
     expect(claudeOnlyPools?.map((pool) => pool.label)).toEqual(['Claude & GPT']);
     expect(pickActivePluginEngineQuotaPool(geminiExpiredUsage, claudeOnlyPools, models, 'gemini-4-neon', NOW)).toBeNull();
     expect(pickActivePluginEngineQuotaPool(geminiExpiredUsage, claudeOnlyPools, [models[0]!], null, NOW)).toBeNull();
+    expect(pickActivePluginEngineQuotaPool(geminiExpiredUsage, claudeOnlyPools, models, null, NOW)).toBeNull();
     expect(pickActivePluginEngineQuotaPool(geminiExpiredUsage, claudeOnlyPools, models, 'claude-opus-4-6', NOW)?.label).toBe('Claude & GPT');
 
     // NaN / non-positive resetsAt on an exhausted window never produces a bogus recovery time,
@@ -361,5 +362,25 @@ describe('pluginEngineQuota', () => {
     expect(pickPluginEngineQuotaPools({ updatedAt: NOW, windows: [
       { label: 'Weekly', windowMinutes: 10080, remainingPercent: 70, resetsAt: NOW + 86_400_000 },
     ] }, NOW)).toBeNull();
+  });
+
+  it('uses only the focused model’s applicable windows in its matched pool', () => {
+    const weekly = { label: 'Gemini Models · weekly', remainingPercent: 75 };
+    const proOnly = { label: 'Gemini Models · 5h', remainingPercent: 0, models: ['gemini-pro'] };
+    const otherPool = { label: 'Claude and GPT models · weekly', remainingPercent: 19, models: ['gemini-pro', 'claude-opus'] };
+    const usage = { updatedAt: NOW, windows: [weekly, proOnly, otherPool] };
+    const pools = pickPluginEngineQuotaPools(usage, NOW);
+    const flash = { id: 'gemini-flash' };
+    const pro = { id: 'gemini-pro' };
+
+    expect(matchPluginEngineQuotaPool(usage, pools, flash, NOW)).toMatchObject({
+      label: 'Gemini', remaining: 75, level: 'normal', overview: { limited: false, liveWindows: [weekly] },
+    });
+    expect(pickActivePluginEngineQuotaPool(usage, pools, [pro, flash], flash.id, NOW)).toMatchObject({
+      label: 'Gemini', remaining: 75, overview: { limited: false, liveWindows: [weekly] },
+    });
+    expect(pickActivePluginEngineQuotaPool(usage, pools, [pro, flash], null, NOW)).toMatchObject({
+      label: 'Gemini', remaining: 75, overview: { limited: true, liveWindows: [proOnly, weekly] },
+    });
   });
 });
