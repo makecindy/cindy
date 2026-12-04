@@ -203,6 +203,50 @@ describe('ProviderShareReceivedDetail', () => {
     }
   });
 
+  it.each(['success', 'failure'] as const)('opens a fresh draft after a saved note is invalidated: %s', async outcome => {
+    type Stamp = import('../../../../shared/dataOwnerPush').DataOwnerPushStamp;
+    setDataOwnerGeneration('invitee-A');
+    let notify!: (owner: Stamp) => void;
+    let resolve!: (notes: Record<string, string>) => void;
+    let reject!: (reason: Error) => void;
+    const read = vi.fn().mockResolvedValueOnce({ [share.shareId]: 'Old' })
+      .mockImplementationOnce(() => new Promise((ok, fail) => { resolve = ok; reject = fail; }))
+      .mockRejectedValue(new Error('Still unavailable'));
+    const save = vi.fn(async (owner: Stamp) => notify(owner));
+    Object.assign(window.electronAPI.providerShare, {
+      readReceivedNotes: read,
+      setReceivedNote: save,
+      onReceivedNotesChanged: (listener: typeof notify) => { notify = listener; return () => {}; },
+    });
+    try {
+      render(<ProviderShareReceivedDetail share={share} />);
+      const edit = await screen.findByRole('button', { name: 'providerShare.manage.memberNote.edit' });
+      fireEvent.click(edit);
+      fireEvent.change(await screen.findByRole('textbox'), { target: { value: 'New' } });
+      fireEvent.click(screen.getByRole('button', { name: 'providerShare.manage.memberNote.save' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+      await act(async () => { fireEvent.click(edit); });
+      expect(screen.queryByRole('textbox')).toBeNull();
+      expect(read).toHaveBeenCalledTimes(2);
+      if (outcome === 'success') {
+        await act(async () => resolve({ [share.shareId]: 'New' }));
+        expect((await screen.findByRole('textbox') as HTMLInputElement).value).toBe('New');
+      } else {
+        await act(async () => reject(new Error('Unreadable')));
+        expect(screen.queryByRole('dialog')).toBeNull();
+        await act(async () => { fireEvent.click(edit); });
+        expect(read).toHaveBeenCalledTimes(3);
+        expect(screen.queryByRole('dialog')).toBeNull();
+        expect(toast.error).toHaveBeenCalled();
+      }
+      expect(save).toHaveBeenCalledTimes(1);
+    } finally {
+      cleanup();
+      setDataOwnerGeneration(null);
+    }
+  });
+
   it('refreshes an active share whose catalog is empty without an error', async () => {
     await act(async () => { render(<ProviderShareReceivedDetail share={{ ...share, status: 'active' }} />); });
     expect(screen.getByText('providerShare.received.modelsEmpty')).toBeTruthy();

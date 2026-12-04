@@ -11,7 +11,7 @@ import {
 type Notes = ReadonlyMap<string, string>;
 const empty: Notes = new Map();
 const listeners = new Set<() => void>();
-let snapshot: { owner: DataOwnerGeneration; notes: Notes } | undefined;
+let snapshot: { owner: DataOwnerGeneration; notes: Notes; stale: boolean } | undefined;
 let pending: { owner: DataOwnerGeneration; dirty: boolean; done: Promise<void> } | undefined;
 let disconnect: (() => void) | undefined;
 
@@ -27,6 +27,7 @@ function refresh(invalidated = false): Promise<void> {
   const owner = getDataOwnerGeneration();
   const api = window.electronAPI?.providerShare;
   if (!owner.dataOwnerId || !api?.readReceivedNotes) return Promise.resolve();
+  if (invalidated && snapshot) snapshot.stale = true;
   if (pending && isDataOwnerGenerationCurrent(pending.owner)) {
     if (invalidated) pending.dirty = true;
     return pending.done;
@@ -44,7 +45,7 @@ function refresh(invalidated = false): Promise<void> {
           const result = await api.readReceivedNotes(stamp(owner));
           if (pending !== read || !isDataOwnerGenerationCurrent(owner)) return;
           if (!read.dirty) {
-            snapshot = { owner, notes: new Map(Object.entries(result)) };
+            snapshot = { owner, notes: new Map(Object.entries(result)), stale: false };
             publish();
           }
         } catch (error) {
@@ -96,8 +97,9 @@ export function useReceivedShareNoteOwner() {
 }
 
 export async function loadReceivedShareNote(owner: DataOwnerGeneration, shareId: string) {
-  if (!snapshot || !isDataOwnerGenerationCurrent(snapshot.owner)) await refresh();
-  if (!snapshot || !isDataOwnerGenerationCurrent(owner) || !isDataOwnerGenerationCurrent(snapshot.owner))
+  if (!isDataOwnerGenerationCurrent(owner)) throw new Error('Account changed');
+  if (!snapshot || snapshot.stale || !isDataOwnerGenerationCurrent(snapshot.owner)) await refresh();
+  if (!snapshot || snapshot.stale || !isDataOwnerGenerationCurrent(owner) || !isDataOwnerGenerationCurrent(snapshot.owner))
     throw new Error('Share notes unavailable');
   return snapshot.notes.get(shareId) ?? '';
 }
