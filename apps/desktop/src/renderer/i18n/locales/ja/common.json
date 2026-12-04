@@ -4484,6 +4484,7 @@
           "engines": "エンジン対応",
           "enginesHint": "互換モードでは Cindy がローカルでリクエストを変換します。初期状態ではオフですが、必要に応じて有効にできます。",
           "engineUnsupported": "非対応",
+          "searchModelUnavailable": "このモデルには Chat Completions の web_search_options が必要です。Cindy のチャットエンジンはこのパラメーターを送信できません。",
           "engineNotConfigured": "未設定",
           "engineNoFast": "Fast なし",
           "vision": {

@@ -4484,6 +4484,7 @@
           "engines": "引擎支持",
           "enginesHint": "兼容模式由 Cindy 在本地转换请求，默认关闭，可按需开启。",
           "engineUnsupported": "不支持",
+          "searchModelUnavailable": "此模型需要在 Chat Completions 请求中使用 web_search_options。Cindy 的对话引擎目前无法发送该参数。",
           "engineNotConfigured": "尚未配置",
           "engineNoFast": "无 Fast",
           "vision": {
