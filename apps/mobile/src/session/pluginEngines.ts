@@ -1952,7 +1952,11 @@ export function clearPluginEngineCache(): void {
   deviceInvalidationGen.clear();
   deviceLoadedGen.clear();
   rereadAfterInFlight.clear();
-  for (const deviceId of [...staleReadRetryTimers.keys()]) clearStaleReadRetry(deviceId);
+  // An exhausted budget has no timer left but keeps its counter; the reset below zeroes the
+  // generation it was tagged with, so a stale entry would be trusted again after sign-in.
+  for (const deviceId of new Set([...staleReadRetryTimers.keys(), ...staleReadRetryAttempts.keys()])) {
+    clearStaleReadRetry(deviceId);
+  }
   controlledInFlight.clear();
   controlledLastReadAt.clear();
   controlledSourceInvalidationGen.clear();
