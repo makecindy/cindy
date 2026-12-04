@@ -2908,6 +2908,12 @@ export function getMaker(): Maker {
             && await _beforeLocalCodexSessionStartHook?.();
           // SSH remote 的 workingDir 属于远端文件系统，本机不能为它创建兼容链接。
           if (remoteHostId || !workingDir) return;
+          // Rescan when no skip-scan token was handed off (e.g. after Bot hydration,
+          // group Skill mount, or a pending Codex restart). Classic isolated Bot
+          // skillPolicy snapshots stay intentionally frozen at hydrateBotProfileRuntime
+          // (with their persisted botRuntimeSnapshots fingerprints); this rescan
+          // updates links/catalog for project-mode Bots, ordinary/group tasks, and
+          // subsequent starts.
           if (!scanAlreadyPrepared || restartMayHaveInvalidatedScan) {
             const result = await prepareSharedProjectSkillLinks({ workingDir });
             if (result.changed) {
