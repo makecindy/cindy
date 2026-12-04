@@ -84,6 +84,7 @@ import { PROJECT_ALIASES_GET_CHANNEL, PROJECT_ALIASES_CHANGED_CHANNEL } from '@c
 import {
   acceptRemoteProjectAliasesChanged,
   refreshRemoteProjectAliases,
+  REMOTE_PROJECT_ALIASES_PASSIVE_FRESH_MS,
   removeRemoteProjectAliases,
   setRemoteProjectAliasesAccount,
   suspendRemoteProjectAliases,
@@ -1014,6 +1015,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     deviceId: string,
     invalidated = false,
     ownerStamp?: unknown,
+    freshWindowMs?: number,
   ): void => {
     const epoch = connectionEpochFor(deviceId);
     const isCurrent = () => clientRef.current === client
@@ -1032,7 +1034,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
           if (!isCurrent()) throw new DeviceLinkError('NOT_CONNECTED', 'project alias read superseded');
         },
       },
-    ), isCurrent, invalidated);
+    ), isCurrent, invalidated, freshWindowMs ? { freshWindowMs } : undefined);
   }, [connectionEpochFor]);
 
   const sendTrackedSubscribe = useCallback(async (
@@ -1076,7 +1078,9 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         noteSessionLiveStreamsAcked(held);
         if (held.length > 0) record?.('subscription', 'applied', held.length);
         mobileDebugLog('debug', 'recovery', 'subscription acknowledged', { topicCount: held.length });
-        if (held.includes('sessions')) refreshProjectAliasesForClient(client, deviceId);
+        if (held.includes('sessions')) {
+          refreshProjectAliasesForClient(client, deviceId, false, undefined, REMOTE_PROJECT_ALIASES_PASSIVE_FRESH_MS);
+        }
       },
     });
   }, [connectionEpochFor, refreshProjectAliasesForClient, recoverLinkBeforeSend]);
@@ -2653,9 +2657,12 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
           opts?.preSend || opts?.onRequestWritten || opts?.onNotSent ? null : JSON.stringify([deviceId, channel, args, opts?.background ?? null]), send,
         )
         : await send();
-      // Existing list refreshes also reconcile optional project display names. This read
-      // is single-flight and never changes task-list success or connection recovery.
-      if (channel === 'local-db:sessions:list') refreshProjectAliasesForClient(client, deviceId);
+      // Existing list refreshes also reconcile optional project display names. Reuse an
+      // accepted snapshot within the passive freshness window so Inbox active+archived
+      // pairs and consecutive list pulls do not re-fetch unchanged project aliases.
+      if (channel === 'local-db:sessions:list') {
+        refreshProjectAliasesForClient(client, deviceId, false, undefined, REMOTE_PROJECT_ALIASES_PASSIVE_FRESH_MS);
+      }
       return result;
     } catch (error) {
       evidence.failed();

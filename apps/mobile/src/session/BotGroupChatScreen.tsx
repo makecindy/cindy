@@ -1102,7 +1102,7 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
 
   const showOffline = useDelayedConnectionNotice(!!group && !chat.online);
   const offlineNote = showOffline
-    ? <Text accessibilityRole="alert" style={styles.offline} testID="botGroup.offlineNote">{t(chat.canQueue ? 'message.queue.waitingForNetwork' : offlineKey)}</Text> : null;
+    ? <Text accessibilityRole="alert" style={styles.offline} testID="botGroup.offlineNote">{t(offlineKey)}</Text> : null;
   const waitingForEntryPosition = mainGroupTimeline && !messageId && !visit.entrySettled && (restoringLocalRead
     || (serverGroup && chat.online && waitingForRead && cachedReadSequence === undefined));
   const isReading = start !== null;

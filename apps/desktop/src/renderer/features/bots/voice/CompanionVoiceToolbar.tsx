@@ -1,8 +1,11 @@
 import { useEffect, useId, useRef, useState, type RefObject } from 'react';
 import {
   ArrowUpRight,
+  AudioLines,
+  ChevronDown,
+  ChevronUp,
   CircleAlert,
-  MessageSquareText,
+  GripVertical,
   Mic,
   MicOff,
   PhoneOff,
@@ -20,6 +23,7 @@ import type { VoiceCallBot } from '@/../shared/voiceConversation';
 import type { VoiceSnapshot } from './VoiceConversationController';
 import './voiceConversation.css';
 import { VoiceCallDuration, VoiceCallTranscript } from './VoiceCallTranscript';
+import { useFloatingVoiceSurfaceState } from './voiceCallStore';
 
 type Props = {
   callOpen?: boolean;
@@ -42,6 +46,53 @@ type Props = {
   onOpenConversation?(): void;
 };
 
+type LiveSpeechPreview = {
+  role: 'user' | 'assistant';
+  speaker: string;
+  text: string;
+  live: boolean;
+};
+
+function collapseSingleLine(raw: string | undefined): string {
+  return (raw ?? '').replace(/\s+/g, ' ').trim();
+}
+
+function resolveLiveSpeechPreview(
+  state: VoiceSnapshot,
+  youLabel: string,
+  assistantLabel: string,
+): LiveSpeechPreview | null {
+  const liveDraft = collapseSingleLine(state.transcript);
+  if (liveDraft) {
+    return { role: 'user', speaker: youLabel, text: liveDraft, live: true };
+  }
+  const questionDraft = collapseSingleLine(state.questionDraft);
+  if (questionDraft) {
+    return { role: 'user', speaker: youLabel, text: questionDraft, live: true };
+  }
+  const unsent = collapseSingleLine(state.unsent);
+  if (unsent) {
+    return { role: 'user', speaker: youLabel, text: unsent, live: false };
+  }
+  const turns = state.callRecord?.turns;
+  if (turns && turns.length > 0) {
+    for (let i = turns.length - 1; i >= 0; i -= 1) {
+      const turn = turns[i];
+      const text = collapseSingleLine(turn?.text);
+      if (turn && text) {
+        const isAssistant = turn.role === 'assistant';
+        return {
+          role: turn.role,
+          speaker: isAssistant ? assistantLabel : youLabel,
+          text,
+          live: !turn.complete || (isAssistant && state.phase === 'speaking'),
+        };
+      }
+    }
+  }
+  return null;
+}
+
 /** Presentation only: expanding details must never recreate capture, playback or exit timers. */
 export function CompanionVoiceToolbar(props: Props) {
   const { t } = useTranslation();
@@ -59,6 +110,10 @@ export function CompanionVoiceToolbar(props: Props) {
   useEffect(() => {
     if (!callOpen) setExpanded(false);
   }, [callOpen]);
+  const isOrdinarySession = props.bot.kind === 'session' || !props.bot.id;
+  const assistantLabel = isOrdinarySession
+    ? 'Cindy'
+    : props.bot.name || t('bots.voiceMode.companion');
   const reconnecting = !props.blocked && Boolean(state.reconnecting);
   const disconnected =
     !props.blocked &&
@@ -95,6 +150,7 @@ export function CompanionVoiceToolbar(props: Props) {
     status === 'speaking' ||
     status === 'question' ||
     status === 'questionElsewhere';
+  const canInterrupt = state.phase === 'speaking' || state.phase === 'preparing';
   // A late send failure can coexist with new input. Keep both visible; the
   // controller still owns their ordering and the existing retry/send action.
   const text = [state.unsent, state.questionDraft, state.transcript].filter(Boolean).join('\n');
@@ -110,6 +166,9 @@ export function CompanionVoiceToolbar(props: Props) {
         : 'bots.voiceMode.hint',
   );
   const detailsHint = state.exitCountdown || state.muted ? hint : null;
+  const livePreview = !expanded
+    ? resolveLiveSpeechPreview(state, t('bots.voiceMode.you'), assistantLabel)
+    : null;
   const send = (iconOnly = false) =>
     text && active ? (
       <Button
@@ -126,8 +185,34 @@ export function CompanionVoiceToolbar(props: Props) {
         {!iconOnly && t('bots.voiceMode.send')}
       </Button>
     ) : null;
-  const compactSend = !expanded ? send(true) : null;
+  const compactSend = !expanded && !canInterrupt ? send(true) : null;
   const detailsSend = expanded ? send() : null;
+  const isFloating = Boolean(props.onOpenConversation);
+  const floatingSurface = useFloatingVoiceSurfaceState();
+  const lastDragSeq = useRef(floatingSurface.dragStartSeq);
+  useEffect(() => {
+    if (!isFloating) {
+      lastDragSeq.current = floatingSurface.dragStartSeq;
+      return;
+    }
+    if (floatingSurface.dragStartSeq !== lastDragSeq.current) {
+      lastDragSeq.current = floatingSurface.dragStartSeq;
+      setExpanded(false);
+    }
+  }, [isFloating, floatingSurface.dragStartSeq]);
+  const popoverSide = isFloating ? floatingSurface.popoverSide : 'top';
+  const ExpandChevron = popoverSide === 'bottom' ? ChevronDown : ChevronUp;
+
+  const meterBars = (compact: boolean) => (
+    <div className={compact ? 'companion-voice-meter companion-voice-meter-mini' : 'companion-voice-meter'}>
+      {[0.45, 0.85, 1, 0.65].map((weight, index) => (
+        <span
+          key={index}
+          style={{ transform: `scaleY(${0.16 + state.level * weight * 0.84})` }}
+        />
+      ))}
+    </div>
+  );
 
   return (
     <Popover open={expanded && callOpen} onOpenChange={setExpanded}>
@@ -153,7 +238,7 @@ export function CompanionVoiceToolbar(props: Props) {
         <PopoverContent
           id={detailsId}
           inert={!expanded || !callOpen}
-          side="top"
+          side={popoverSide}
           sideOffset={8}
           collisionPadding={12}
           className="companion-voice-details"
@@ -176,20 +261,42 @@ export function CompanionVoiceToolbar(props: Props) {
           }}
         >
           <div className="companion-voice-details-heading flex items-center gap-2 text-12 text-[var(--text-secondary)]">
-            <span>{t('bots.voiceMode.callRecord')}</span>
+            <span className="font-medium text-[var(--text-primary)]">
+              {t('bots.voiceMode.callRecord')}
+            </span>
             {state.callRecord && <VoiceCallDuration record={state.callRecord} live />}
-            <Tip text={t('bots.voiceMode.openSettings')}>
+            <div className="ml-auto flex items-center gap-1">
+              {props.onOpenConversation ? (
+                <Button
+                  variant="secondary"
+                  tone="quiet"
+                  size="sm"
+                  compact
+                  aria-label={t('bots.voiceMode.openConversation')}
+                  onClick={() => {
+                    setExpanded(false);
+                    props.onOpenConversation?.();
+                  }}
+                >
+                  <ArrowUpRight size={14} aria-hidden="true" />
+                  {t('bots.voiceMode.openConversation')}
+                </Button>
+              ) : null}
               <Button
                 variant="secondary"
                 tone="quiet"
-                size="md"
-                className="ml-auto w-8 px-0"
+                size="sm"
+                compact
                 aria-label={t('bots.voiceMode.openSettings')}
-                onClick={props.onConfigure}
+                onClick={() => {
+                  setExpanded(false);
+                  props.onConfigure();
+                }}
               >
-                <Settings2 size={16} aria-hidden="true" />
+                <Settings2 size={14} aria-hidden="true" />
+                {t('bots.voiceMode.openSettings')}
               </Button>
-            </Tip>
+            </div>
           </div>
           <VoiceCallTranscript
             record={state.callRecord}
@@ -197,6 +304,7 @@ export function CompanionVoiceToolbar(props: Props) {
             unsent={state.unsent}
             questionDraft={state.questionDraft}
             transcript={state.transcript}
+            assistantLabel={isOrdinarySession ? 'Cindy' : props.bot.name || undefined}
             onOpenTask={
               props.onOpenTask
                 ? (clientId) => {
@@ -223,54 +331,136 @@ export function CompanionVoiceToolbar(props: Props) {
               controlPointerDown.current = event.nativeEvent;
             }}
           >
-            <div className="companion-voice-identity">
-              <BotAvatar bot={props.bot} size="sm" className="h-8 w-8" />
-              <div className="min-w-0 flex-1">
-                <div className="flex min-w-0 items-center gap-2">
-                  <span className="truncate text-13 font-medium">{props.bot.name}</span>
-                </div>
-                <p
-                  className={
-                    disconnected
-                      ? 'text-11 leading-[1.455] font-medium text-[var(--error-fg)]'
-                      : reconnecting
-                        ? 'text-11 leading-[1.455] font-medium text-[var(--warning-fg)]'
-                        : 'text-11 leading-[1.455] text-[var(--text-secondary)]'
-                  }
-                  role="status"
-                  aria-live="polite"
+            {isFloating ? (
+              <Tip text={t('bots.voiceMode.dragFloatingBar')}>
+                <button
+                  type="button"
+                  data-voice-drag-handle
+                  aria-label={t('bots.voiceMode.dragFloatingBar')}
+                  className="companion-voice-drag-handle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
                 >
-                  {state.exitCountdown
-                    ? t(
-                        state.exitCountdown.waitingForSend
-                          ? 'bots.voiceMode.exit.sending'
-                          : `bots.voiceMode.exit.${state.exitCountdown.reason}`,
-                      )
-                    : reconnecting && state.reconnecting
-                      ? t('bots.voiceMode.status.reconnecting', state.reconnecting)
-                      : t(`bots.voiceMode.status.${status}`)}
-                </p>
-                {state.exitCountdown && !state.exitCountdown.waitingForSend ? (
-                  <p
-                    role="timer"
-                    aria-live="off"
-                    className="mt-0.5 text-12 tabular-nums text-[var(--text-secondary)]"
+                  <GripVertical size={14} aria-hidden="true" />
+                </button>
+              </Tip>
+            ) : null}
+            <PopoverTrigger asChild>
+              <button
+                ref={detailsButton}
+                type="button"
+                className="companion-voice-identity companion-voice-details-trigger focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                aria-label={detailsLabel}
+                aria-expanded={expanded}
+                aria-controls={expanded ? detailsId : undefined}
+              >
+                {isOrdinarySession ? (
+                  <div
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--surface-hover)] text-[var(--text-primary)]"
+                    aria-hidden="true"
+                    data-activity={active ? status : undefined}
                   >
-                    {t('bots.voiceMode.exit.countdown', {
-                      seconds: state.exitCountdown.secondsRemaining,
-                    })}
-                  </p>
-                ) : state.muted && status !== 'muted' ? (
-                  <p className="mt-0.5 text-11 text-[var(--text-tertiary)]">
-                    {t('bots.voiceMode.microphoneMuted')}
-                  </p>
-                ) : state.speakerFiltered ? (
-                  <p className="mt-0.5 text-11 text-[var(--text-tertiary)]">
-                    {t('voiceInputOverlay.speakerFiltered')}
-                  </p>
-                ) : null}
-              </div>
-            </div>
+                    {active && waiting ? (
+                      <Spinner size={15} />
+                    ) : active && wave ? (
+                      meterBars(false)
+                    ) : active && state.muted ? (
+                      <MicOff size={15} />
+                    ) : (
+                      <AudioLines size={15} />
+                    )}
+                  </div>
+                ) : (
+                  <BotAvatar bot={props.bot} size="sm" className="h-8 w-8" />
+                )}
+                <div className="min-w-0 flex-1">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <span className="truncate text-12 font-medium text-[var(--text-secondary)]">
+                      {props.bot.name}
+                    </span>
+                    {props.bot.projectName ? (
+                      <span className="hidden shrink-0 truncate text-11 text-[var(--text-tertiary)] sm:inline">
+                        {props.bot.projectName}
+                      </span>
+                    ) : null}
+                    <span className="shrink-0 text-11 text-[var(--text-tertiary)]" aria-hidden="true">
+                      ·
+                    </span>
+                    {!isOrdinarySession && active && (waiting || wave) ? (
+                      <span
+                        className="companion-voice-activity shrink-0"
+                        aria-hidden="true"
+                        data-activity={status}
+                      >
+                        {waiting ? <Spinner size={12} /> : meterBars(true)}
+                      </span>
+                    ) : null}
+                    <span
+                      className={
+                        disconnected
+                          ? 'truncate text-11 font-medium text-[var(--error-fg)]'
+                          : reconnecting
+                            ? 'truncate text-11 font-medium text-[var(--warning-fg)]'
+                            : 'truncate text-11 text-[var(--text-secondary)]'
+                      }
+                      role="status"
+                      aria-live="polite"
+                    >
+                      {state.exitCountdown
+                        ? t(
+                            state.exitCountdown.waitingForSend
+                              ? 'bots.voiceMode.exit.sending'
+                              : `bots.voiceMode.exit.${state.exitCountdown.reason}`,
+                          )
+                        : reconnecting && state.reconnecting
+                          ? t('bots.voiceMode.status.reconnecting', state.reconnecting)
+                          : t(`bots.voiceMode.status.${status}`)}
+                    </span>
+                    <span className="companion-voice-expand-cue" aria-hidden="true">
+                      <span>{t(expanded ? 'bots.voiceMode.collapse' : 'bots.voiceMode.expand')}</span>
+                      <ExpandChevron
+                        size={12}
+                        className={expanded ? 'rotate-180' : undefined}
+                      />
+                    </span>
+                  </div>
+                  {state.exitCountdown && !state.exitCountdown.waitingForSend ? (
+                    <p
+                      role="timer"
+                      aria-live="off"
+                      className="mt-0.5 truncate text-12 tabular-nums text-[var(--text-secondary)]"
+                    >
+                      {t('bots.voiceMode.exit.countdown', {
+                        seconds: state.exitCountdown.secondsRemaining,
+                      })}
+                    </p>
+                  ) : !expanded && livePreview ? (
+                    <p
+                      className="companion-voice-live-line mt-0.5"
+                      data-voice-call-live-preview={livePreview.role}
+                    >
+                      <span
+                        className="companion-voice-speaker-tag"
+                        data-live={livePreview.live ? 'true' : undefined}
+                      >
+                        {livePreview.speaker}
+                      </span>
+                      <span className="min-w-0 truncate">{livePreview.text}</span>
+                    </p>
+                  ) : !expanded && state.muted && status !== 'muted' ? (
+                    <p className="mt-0.5 truncate text-12 text-[var(--text-tertiary)]">
+                      {t('bots.voiceMode.microphoneMuted')}
+                    </p>
+                  ) : !expanded && state.speakerFiltered ? (
+                    <p className="mt-0.5 truncate text-12 text-[var(--text-tertiary)]">
+                      {t('voiceInputOverlay.speakerFiltered')}
+                    </p>
+                  ) : !expanded && active ? (
+                    <p className="mt-0.5 truncate text-12 text-[var(--text-tertiary)]">
+                      {t('bots.voiceMode.tapForMoreHint')}
+                    </p>
+                  ) : null}
+                </div>
+              </button>
+            </PopoverTrigger>
             <div className="companion-voice-actions">
               {state.exitCountdown ? (
                 <Button variant="secondary" size="md" compact onClick={props.onCancelExit}>
@@ -292,60 +482,27 @@ export function CompanionVoiceToolbar(props: Props) {
                         : 'bots.voiceMode.resume',
                   )}
                 </Button>
-              ) : (
-                <div className="companion-voice-activity" aria-hidden="true" data-activity={status}>
-                  {waiting ? (
-                    <Spinner size={18} />
-                  ) : wave ? (
-                    <div className="companion-voice-meter">
-                      {[0.4, 0.7, 1, 0.65, 0.9, 0.5, 0.75].map((weight, index) => (
-                        <span
-                          key={index}
-                          style={{ transform: `scaleY(${0.12 + state.level * weight * 0.88})` }}
-                        />
-                      ))}
-                    </div>
-                  ) : (
-                    <MicOff size={18} />
-                  )}
-                </div>
-              )}
-              {props.onOpenConversation ? (
-                <Tip text={t('bots.voiceMode.openConversation')}>
+              ) : canInterrupt ? (
+                <Tip text={t('bots.voiceMode.interrupt')}>
                   <Button
                     variant="secondary"
                     tone="quiet"
                     size="md"
                     className="w-8 px-0"
-                    aria-label={t('bots.voiceMode.openConversation')}
-                    onClick={props.onOpenConversation}
+                    aria-label={t('bots.voiceMode.interrupt')}
+                    onClick={props.onInterrupt}
                   >
-                    <ArrowUpRight size={16} aria-hidden="true" />
+                    <VolumeX size={16} aria-hidden="true" />
                   </Button>
                 </Tip>
+              ) : compactSend ? (
+                <Tip text={t('bots.voiceMode.send')}>{compactSend}</Tip>
               ) : null}
-              <Tip text={detailsLabel}>
-                <PopoverTrigger asChild>
-                  <Button
-                    ref={detailsButton}
-                    variant="secondary"
-                    tone="quiet"
-                    size="md"
-                    className="companion-voice-details-trigger w-8 px-0"
-                    aria-label={detailsLabel}
-                    aria-expanded={expanded}
-                    aria-controls={expanded ? detailsId : undefined}
-                  >
-                    <MessageSquareText size={16} aria-hidden="true" />
-                  </Button>
-                </PopoverTrigger>
-              </Tip>
-              {compactSend ? <Tip text={t('bots.voiceMode.send')}>{compactSend}</Tip> : null}
               {active ? (
                 <Tip text={muteLabel}>
                   <Button
                     variant="secondary"
-                    tone="quiet"
+                    tone={state.muted ? 'danger-surface' : 'quiet'}
                     size="md"
                     className="w-8 px-0"
                     aria-label={muteLabel}
@@ -364,28 +521,18 @@ export function CompanionVoiceToolbar(props: Props) {
                   </Button>
                 </Tip>
               ) : null}
-              {state.phase === 'speaking' || state.phase === 'preparing' ? (
-                <Tip text={t('bots.voiceMode.interrupt')}>
-                  <Button
-                    variant="secondary"
-                    tone="quiet"
-                    size="md"
-                    className="w-8 px-0"
-                    aria-label={t('bots.voiceMode.interrupt')}
-                    onClick={props.onInterrupt}
-                  >
-                    <VolumeX size={16} aria-hidden="true" />
-                  </Button>
-                </Tip>
-              ) : null}
-              <span
-                className="mx-1 h-5 w-px shrink-0 bg-[var(--border-default)]"
-                aria-hidden="true"
-              />
-              <Button variant="secondary" size="md" compact onClick={props.onClose}>
-                <PhoneOff size={16} aria-hidden="true" />
-                {t('bots.voiceMode.end')}
-              </Button>
+              <Tip text={t('bots.voiceMode.end')}>
+                <Button
+                  variant="secondary"
+                  tone="danger-surface"
+                  size="md"
+                  className="w-8 px-0"
+                  aria-label={t('bots.voiceMode.end')}
+                  onClick={props.onClose}
+                >
+                  <PhoneOff size={16} aria-hidden="true" />
+                </Button>
+              </Tip>
             </div>
           </div>
         </PopoverAnchor>
