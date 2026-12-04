@@ -18012,6 +18012,7 @@
       "botSentNamed": "同伴「{{name}}」所遣",
       "groupThreadSent": "「{{name}}」於群聊「{{group}}」之話題所遣",
       "groupRequestSent": "自群「{{group}}」· {{name}}",
+      "groupViewChat": "觀群議",
       "orcaFromLead": "Lead 之訊",
       "orcaFromWorker": "Worker 之訊",
       "orcaFromWorkerBatch": "系統所報 Worker 結果凡 {{count}}",

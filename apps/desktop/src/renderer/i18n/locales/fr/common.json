@@ -18230,6 +18230,7 @@
       "botSentNamed": "Envoyé par l’ami « {{name}} »",
       "groupThreadSent": "Envoyé par « {{name}} » dans un fil de « {{group}} »",
       "groupRequestSent": "Du groupe « {{group}} » · {{name}}",
+      "groupViewChat": "Voir la conversation de groupe",
       "orcaFromLead": "Message du Lead",
       "orcaFromWorker": "Message du Worker",
       "orcaFromWorkerBatch": "Rapport système : {{count}} résultats de Worker",

@@ -18020,6 +18020,7 @@
       "botSentNamed": "由夥伴「{{name}}」傳送",
       "groupThreadSent": "由「{{name}}」在群聊「{{group}}」的話題裡傳送",
       "groupRequestSent": "來自群「{{group}}」· {{name}}",
+      "groupViewChat": "檢視群聊",
       "orcaFromLead": "來自 Lead 的訊息",
       "orcaFromWorker": "來自 Worker 的訊息",
       "orcaFromWorkerBatch": "系統回傳的 {{count}} 條 Worker 結果",
