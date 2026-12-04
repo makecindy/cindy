@@ -63,6 +63,7 @@ vi.mock('../transport.js', async (importOriginal) => {
         let eofOnAbort = false;
         let retryEndOnAbort = false;
         let loseNextPrompt = false;
+        let rejectNextPrompt = false;
         const finish = (omit) => {
           if (omit !== 'tool_execution_end') output({ type: 'tool_execution_end', toolCallId: 'build-1', toolName: 'bash', result });
           if (omit !== 'message_end') output({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'Build finished.' }],
@@ -104,6 +105,7 @@ vi.mock('../transport.js', async (importOriginal) => {
             loseNextPrompt = true;
             return;
           }
+          if (cmd.type === 'fixture_reject_next_prompt') { rejectNextPrompt = true; return; }
           if (cmd.type === 'fixture_lose_rpc') {
             rpcLost = true;
             output({ type: 'fixture_rpc_losing' });
@@ -133,11 +135,15 @@ vi.mock('../transport.js', async (importOriginal) => {
           if (cmd.type === 'switch_session' && process.env.FIXTURE_HISTORY) {
             restored = fs.readFileSync(cmd.sessionPath, 'utf8').trim();
           }
-          output({ type: 'response', id: cmd.id, command: cmd.type, success: true,
+          const rejectedPrompt = cmd.type === 'prompt' && rejectNextPrompt;
+          if (rejectedPrompt) rejectNextPrompt = false;
+          output({ type: 'response', id: cmd.id, command: cmd.type, success: !rejectedPrompt,
+            ...(rejectedPrompt ? { error: 'fixture rejected prompt' } : {}),
             data: cmd.type === 'get_state'
               ? { sessionFile: process.env.FIXTURE_HISTORY ? history : '/fixture/session.jsonl', model: { id: 'm', provider: 'cindy', contextWindow: 200000 } }
               : { commands: [], entries: [] } });
           if (cmd.type === 'prompt') {
+            if (rejectedPrompt) return;
             if (loseNextPrompt) return endOutput();
             output({ type: 'agent_start' });
             if (restored && cmd.message === 'Continue') {
@@ -178,7 +184,7 @@ vi.mock('../transport.js', async (importOriginal) => {
 });
 
 import { PiAgent } from '../index.js';
-import { Session } from '../../../session.js';
+import { Session, type SessionSendOptions } from '../../../session.js';
 
 const logger: Logger = {
   trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child: () => logger,
@@ -226,11 +232,10 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
     });
   }
 
-  async function start(
+  async function prepare(
     fakeClock = false,
     overrides: Partial<AgentDeps> = {},
     sessionOpts: Partial<Parameters<PiAgent['startSession']>[0]> = {},
-    readyEvent: AgentEvent['type'] = 'tool_use',
   ) {
     root = mkdtempSync(path.join(tmpdir(), 'pi-long-tool-'));
     const deps: AgentDeps = {
@@ -262,11 +267,49 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
       capabilities: agent.capabilities, logger,
     });
     session.onEvent(event => events.push(event));
-    const ready = nextSessionEvent(session, readyEvent);
-    await session.send('Build the fixture');
-    await ready;
     return { agent, events, transport, handle, nativeFrames };
   }
+
+  async function start(
+    fakeClock = false,
+    overrides: Partial<AgentDeps> = {},
+    sessionOpts: Partial<Parameters<PiAgent['startSession']>[0]> = {},
+    readyEvent: AgentEvent['type'] = 'tool_use',
+    sendOpts: SessionSendOptions = {},
+  ) {
+    const prepared = await prepare(fakeClock, overrides, sessionOpts);
+    const ready = nextSessionEvent(session!, readyEvent);
+    await session!.send('Build the fixture', sendOpts);
+    await ready;
+    return prepared;
+  }
+
+  // 三个 harness 的 send 入口共用同一份短语池: 从 send 到 pi 第一个事件之间状态条
+  // 必须已经有带昵称的文案, pi 自己的事件一到就把它覆盖掉。
+  it('pushes the personalized turn-start status before pi emits any event', async () => {
+    const { events } = await start(false, {}, {}, 'tool_use', { userName: '我是来买贵司股票的' });
+    const statuses = events.filter(event => event.type === 'status');
+    // 第一条状态文案就是昵称短语, 且早于 pi 自己的第一个回合事件。
+    expect(statuses[0]).toMatchObject({
+      source: 'pi',
+      data: { isRunning: true, status: expect.stringContaining('我是来买贵司股票的') },
+    });
+    expect(events.indexOf(statuses[0])).toBeLessThan(events.findIndex(event => event.type === 'tool_use'));
+    // pi 的事件随后接管状态条: 同一轮不会停在 turn-start 文案上。
+    expect(statuses.length).toBeGreaterThan(1);
+    expect((statuses.at(-1)!.data as { status: string }).status).not.toContain('我是来买贵司股票的');
+  });
+
+  // 派发阶段被明确拒收(pi 回了 success:false): 状态条要收回, 不能停在昵称短语上。
+  it('retracts the turn-start status when pi rejects the prompt before acceptance', async () => {
+    const { events, transport } = await prepare();
+    await transport.writeLine(JSON.stringify({ type: 'fixture_reject_next_prompt' }));
+    const result = await session!.send('Build the fixture', { userName: '我是来买贵司股票的' });
+    expect(result).toMatchObject({ accepted: false, reason: 'provider-rejected-before-dispatch' });
+    const statuses = events.filter(event => event.type === 'status');
+    expect(statuses[0]).toMatchObject({ data: { isRunning: true, status: expect.stringContaining('我是来买贵司股票的') } });
+    expect(statuses.at(-1)).toMatchObject({ data: { status: 'Done', isRunning: false } });
+  });
 
   // #15066, stdio integration: earlier exit cases lack a completed side effect
   // and a new process that reads its receipt through the native resume key.
