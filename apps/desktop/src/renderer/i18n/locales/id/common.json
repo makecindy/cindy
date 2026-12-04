@@ -1645,24 +1645,30 @@
       "sentence": "{{text}}.",
       "joiner": ", "
     },
-    "verdict": {
-      "none": "Semuanya sudah habis",
-      "unread": "Sisa belum terbaca",
-      "empty": "Belum ada akun dengan sisa kuota",
-      "low": "{{n}} akun hampir habis",
-      "usedOne": "{{name}} sudah habis",
-      "usedMany": "{{n}} akun sudah habis",
-      "fineOne": "{{name}} masih banyak tersisa",
-      "fineBoth": "Kedua akun masih banyak tersisa",
-      "fineAll": "Semua {{n}} akun masih banyak tersisa",
-      "count": "{{n}} akun"
+    "routing": {
+      "scopeMerged": "Penyedia",
+      "scopeRoutes": "Perutean pintar",
+      "left": "{{name}} tersisa {{n}}%.",
+      "unread": "Sisa {{name}} belum terbaca.",
+      "expiring_one": "{{count}} kuota akan kedaluwarsa tanpa digunakan",
+      "expiring_other": "{{count}} kuota akan kedaluwarsa tanpa digunakan",
+      "expiringShort": "Segera kedaluwarsa",
+      "expiringBadge_one": "{{count}} segera habis",
+      "expiringBadge_other": "{{count}} segera habis",
+      "accounts_one": "{{count}} akun",
+      "accounts_other": "{{count}} akun",
+      "sources_one": "{{count}} sumber",
+      "sources_other": "{{count}} sumber",
+      "models_one": "{{count}} model",
+      "models_other": "{{count}} model",
+      "modelSource": "{{model}} · {{name}}",
+      "unreadable": "Belum terbaca",
+      "a11y": "{{name}}, sisa {{n}}%, {{detail}}"
     },
-    "pool": {
-      "lowAll": "Semua hampir habis",
-      "low": "{{n}} hampir habis",
-      "usedAll": "Semua sudah habis",
+    "alert": {
+      "none": "Semuanya sudah habis",
       "used": "{{n}} sudah habis",
-      "nextReset": "reset paling awal"
+      "usedOne": "{{name}} sudah habis"
     },
     "cell": {
       "payg": "Per pemakaian",
@@ -1931,6 +1937,9 @@
       "reorderHint": "Seret, atau pakai menu tindakan untuk mengubah urutan",
       "moveUp": "Naikkan",
       "moveDown": "Turunkan",
+      "routingScope": "Tampilan kuota",
+      "routingManage": "Kelola grup model",
+      "routingOpenLayer": "Lihat isi {{name}}",
       "needsInput_other": "{{n}} tugas menunggu konfirmasimu",
       "unreadCount_other": "{{n}} belum dibaca",
       "moreRunning": "+{{n}} berjalan",

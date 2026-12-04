@@ -1672,24 +1672,35 @@
       "sentence": "{{text}}.",
       "joiner": ", "
     },
-    "verdict": {
-      "none": "Tudo esgotado",
-      "unread": "Quota ainda não consultada",
-      "empty": "Ainda não há fontes com quota",
-      "low": "{{n}} contas estão a esgotar-se",
-      "usedOne": "{{name}} esgotou-se",
-      "usedMany": "{{n}} contas esgotaram-se",
-      "fineOne": "{{name}} tem margem",
-      "fineBoth": "As duas contas têm margem",
-      "fineAll": "As {{n}} contas têm margem",
-      "count": "{{n}} contas"
+    "routing": {
+      "scopeMerged": "Fornecedores",
+      "scopeRoutes": "Roteamento inteligente",
+      "left": "{{name}} ainda tem {{n}}%.",
+      "unread": "{{name}} ainda sem dados.",
+      "expiring_one": "{{count}} quota prestes a reiniciar sem ser utilizada",
+      "expiring_many": "{{count}} quotas prestes a reiniciar sem serem utilizadas",
+      "expiring_other": "{{count}} quotas prestes a reiniciar sem serem utilizadas",
+      "expiringShort": "A expirar",
+      "expiringBadge_one": "{{count}} a expirar",
+      "expiringBadge_many": "{{count}} a expirar",
+      "expiringBadge_other": "{{count}} a expirar",
+      "accounts_one": "{{count}} conta",
+      "accounts_many": "{{count}} contas",
+      "accounts_other": "{{count}} contas",
+      "sources_one": "{{count}} fonte",
+      "sources_many": "{{count}} fontes",
+      "sources_other": "{{count}} fontes",
+      "models_one": "{{count}} modelo",
+      "models_many": "{{count}} modelos",
+      "models_other": "{{count}} modelos",
+      "modelSource": "{{model}} · {{name}}",
+      "unreadable": "Sem dados",
+      "a11y": "{{name}}, {{n}}% restante, {{detail}}"
     },
-    "pool": {
-      "lowAll": "Todas a esgotar-se",
-      "low": "{{n}} a esgotar-se",
-      "usedAll": "Todas esgotadas",
+    "alert": {
+      "none": "Tudo esgotado",
       "used": "{{n}} esgotadas",
-      "nextReset": "primeira reposição"
+      "usedOne": "{{name}} esgotou-se"
     },
     "cell": {
       "payg": "API",
@@ -1970,6 +1981,9 @@
       "wideCaptionTokens_other": "Últimos {{n}} dias · Utilização de tokens",
       "wideCaptionTokens_many": "Últimos {{n}} dias · Utilização de tokens",
       "listModels_many": "Modelos · {{n}} dias",
+      "routingScope": "Vista de quota",
+      "routingManage": "Gerir roteamento inteligente",
+      "routingOpenLayer": "Ver a composição de {{name}}",
       "needsInput_one": "{{n}} tarefa precisa da sua intervenção",
       "needsInput_other": "{{n}} tarefas precisam da sua intervenção",
       "needsInput_many": "{{n}} tarefas precisam da sua intervenção",

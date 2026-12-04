@@ -1626,24 +1626,25 @@
       "sentence": "{{text}}。",
       "joiner": "、"
     },
-    "verdict": {
-      "none": "すべて使い切りました",
-      "unread": "残りをまだ取得できていません",
-      "empty": "残りを表示できるアカウントがまだありません",
-      "low": "{{n}} 件のアカウントがまもなく上限",
-      "usedOne": "{{name}} は使い切りました",
-      "usedMany": "{{n}} 件のアカウントを使い切りました",
-      "fineOne": "{{name}} は余裕があります",
-      "fineBoth": "どちらのアカウントも余裕があります",
-      "fineAll": "{{n}} 件すべてのアカウントに余裕があります",
-      "count": "{{n}} アカウント"
+    "routing": {
+      "scopeMerged": "プロバイダー",
+      "scopeRoutes": "スマートルーティング",
+      "left": "{{name}} は残り {{n}}% です。",
+      "unread": "{{name}} はまだ取得できていません。",
+      "expiring_other": "{{count}} 件の枠が使い切れないまま、まもなくリセットされます",
+      "expiringShort": "まもなく失効",
+      "expiringBadge_other": "{{count}} 件まもなく失効",
+      "accounts_other": "アカウント {{count}} 件",
+      "sources_other": "ソース {{count}} 件",
+      "models_other": "モデル {{count}} 件",
+      "modelSource": "{{model}} · {{name}}",
+      "unreadable": "未取得",
+      "a11y": "{{name}}、残り {{n}}%、{{detail}}"
     },
-    "pool": {
-      "lowAll": "すべてまもなく上限",
-      "low": "{{n}} 件がまもなく上限",
-      "usedAll": "すべて使い切り",
+    "alert": {
+      "none": "すべて使い切りました",
       "used": "{{n}} 件使い切り",
-      "nextReset": "最初のリセット"
+      "usedOne": "{{name}} は使い切りました"
     },
     "cell": {
       "payg": "従量",
@@ -1900,6 +1901,9 @@
       "reorderHint": "ドラッグするか、アクションメニューで並べ替えます",
       "moveUp": "上へ移動",
       "moveDown": "下へ移動",
+      "routingScope": "表示範囲",
+      "routingManage": "スマートルーティングを管理",
+      "routingOpenLayer": "{{name}} の内訳を表示",
       "needsInput_other": "{{n}} 件のタスクが確認待ち",
       "unreadCount_other": "未読 {{n}} 件",
       "moreRunning": "ほか {{n}} 件実行中",
