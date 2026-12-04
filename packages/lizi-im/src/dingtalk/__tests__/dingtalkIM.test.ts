@@ -1316,6 +1316,7 @@ describe("DingTalkIM", () => {
     ["meta tag interrupts paragraph", 'paragraph\n<meta>\n![alt](https://example.com/image.png)', false],
     ["search tag interrupts paragraph", 'paragraph\n<search>\n![alt](https://example.com/image.png)', false],
     ["tag with trailing NBSP stays inline", '<custom>\u00a0\n![alt](https://example.com/image.png)', true],
+    ["closing tag with internal NBSP stays complete", '</custom\u00a0>\n![alt](https://example.com/image.png)', false],
     ["colon closing tag stays inline", '</custom:tag>\n![alt](https://example.com/image.png)', true],
     ["tag with NBSP separator stays inline", '<custom\u00a0attr>\n![alt](https://example.com/image.png)', true],
     ["quoted NBSP keeps complete tag", '<custom attr="a\u00a0b">\n![alt](https://example.com/image.png)', false],

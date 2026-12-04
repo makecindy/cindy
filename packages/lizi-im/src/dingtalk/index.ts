@@ -1663,13 +1663,13 @@ function scanMarkdownBlocks(text: string, definitions?: MarkdownBlocks["opaque"]
     const blockTag = /^ {0,3}<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|meta|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?= |\/?>|$)/i.test(htmlContent);
     const tagContent = htmlContent.replace(/^ {0,3}/, "");
     MARKDOWN_HTML_TOKEN.lastIndex = 0;
-    const tag = /^ {0,3}<\/?[a-z][\w-]*(?=[ \t/>])/i.test(htmlContent) ? MARKDOWN_HTML_TOKEN.exec(tagContent) : null;
+    const tag = /^ {0,3}<\/?[a-z][\w-]*(?=[\s/>])/i.test(htmlContent) ? MARKDOWN_HTML_TOKEN.exec(tagContent) : null;
     // Complete non-block tags start HTML blocks only outside a paragraph.
     // Their block grammar has stricter whitespace/name limits than inline HTML;
     // whitespace inside quoted attribute values remains literal content.
     const tagLayout = tag?.[0].replace(/"[^"]*"|'[^']*'/g, "") ?? "";
     const completeTag = tag && /^[ \t]*$/.test(tagContent.slice(tag[0].length)) &&
-      !(tag[0].startsWith("</") ? /[^\S \t]/ : /[^\S ]/).test(tagLayout) && (!previous?.content.trim() ||
+      (tag[0].startsWith("</") || !/[^\S ]/.test(tagLayout)) && (!previous?.content.trim() ||
       previous.block || previous.indentedCode || startsList || quoteDepth > previous.quoteDepth);
     const htmlCloser = html ? new RegExp(`</${html[1]}>`, "i")
       : /^ {0,3}<!--/.test(content) ? /-->/
