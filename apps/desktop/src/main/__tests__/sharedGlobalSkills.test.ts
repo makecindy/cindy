@@ -1388,7 +1388,7 @@ describe('createProjectSkillLinksPrepHandoff', () => {
     handoff.markCodexReloadNeeded(dirA);
     handoff.markCodexReloadNeeded(dirC);
 
-    expect(handoff.needsCodexReload(dirB)).toBe(false);
+    expect(handoff.needsCodexReload(dirB)).toBe(true);
     expect(handoff.needsCodexReload(dirA)).toBe(true);
     expect(handoff.needsCodexReload(dirC)).toBe(true);
 
@@ -1399,11 +1399,15 @@ describe('createProjectSkillLinksPrepHandoff', () => {
     handoff.markCodexReloadNeeded(dirD);
 
     expect(handoff.needsCodexReload(dirA)).toBe(true);
-    expect(handoff.needsCodexReload(dirC)).toBe(false);
+    expect(handoff.needsCodexReload(dirC)).toBe(true);
     expect(handoff.needsCodexReload(dirD)).toBe(true);
 
     releaseReload();
     await inFlight;
     expect(handoff.needsCodexReload(dirA)).toBe(false);
+    const reload = vi.fn(async () => {});
+    await handoff.ensureCodexSkillsReloaded(dirB, reload);
+    await handoff.ensureCodexSkillsReloaded(dirB, reload);
+    expect(reload).toHaveBeenCalledTimes(1);
   });
 });

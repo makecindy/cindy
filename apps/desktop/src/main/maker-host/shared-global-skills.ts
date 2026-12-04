@@ -1407,6 +1407,12 @@ export function createProjectSkillLinksPrepHandoff(options?: {
   );
   const pendingScans = new Map<string, ProjectSkillLinksPrepHandoffToken[]>();
   const codexReloads = new Map<string, DirCodexReloadState>();
+  // After eviction an unknown directory may still need a refresh. Keep a bounded
+  // set of successful refreshes so frequently used directories stay on the fast path.
+  let hasEvictedDirtyDirectory = false;
+  const knownFresh = new Set<string>();
+  const mayHaveEvictedReload = (key: string) => hasEvictedDirtyDirectory && !knownFresh.has(key);
+
   const scanKeyOf = (agentKind: string, workingDir: string): string =>
     `${agentKind}\0${normalizeForCompare(workingDir)}`;
 
@@ -1417,6 +1423,13 @@ export function createProjectSkillLinksPrepHandoff(options?: {
       && codexReloads.get(dirKey) === state
     ) {
       codexReloads.delete(dirKey);
+      if (hasEvictedDirtyDirectory) {
+        knownFresh.add(dirKey);
+        if (knownFresh.size > maxTrackedReloadDirs) {
+          const oldest = knownFresh.values().next();
+          if (!oldest.done) knownFresh.delete(oldest.value);
+        }
+      }
     }
   };
 
@@ -1425,6 +1438,7 @@ export function createProjectSkillLinksPrepHandoff(options?: {
     for (const [key, state] of codexReloads) {
       if (codexReloads.size <= maxTrackedReloadDirs) break;
       if (state.inFlight) continue;
+      hasEvictedDirtyDirectory = true;
       codexReloads.delete(key);
     }
   };
@@ -1434,7 +1448,11 @@ export function createProjectSkillLinksPrepHandoff(options?: {
     reload: () => Promise<T>,
   ): Promise<T> => {
     const dirKey = normalizeForCompare(workingDir);
-    const state = codexReloads.get(dirKey);
+    let state = codexReloads.get(dirKey);
+    if (!state && mayHaveEvictedReload(dirKey)) {
+      state = { dirtyVersion: 1, reloadedVersion: 0, inFlight: null };
+      codexReloads.set(dirKey, state);
+    }
     if (!state) return reload();
     const targetVersion = state.dirtyVersion;
     let finished = false;
@@ -1452,6 +1470,7 @@ export function createProjectSkillLinksPrepHandoff(options?: {
           state.inFlight = null;
         }
         pruneIdleReloadState(dirKey, state);
+        evictOverflowReloadStates();
       }
     })();
     if (!finished && !state.inFlight) {
@@ -1490,6 +1509,7 @@ export function createProjectSkillLinksPrepHandoff(options?: {
     },
     markCodexReloadNeeded(workingDir: string): void {
       const dirKey = normalizeForCompare(workingDir);
+      knownFresh.delete(dirKey);
       const existing = codexReloads.get(dirKey);
       if (existing) {
         existing.dirtyVersion += 1;
@@ -1502,8 +1522,9 @@ export function createProjectSkillLinksPrepHandoff(options?: {
       }
     },
     needsCodexReload(workingDir: string): boolean {
-      const state = codexReloads.get(normalizeForCompare(workingDir));
-      return !!state && state.reloadedVersion < state.dirtyVersion;
+      const key = normalizeForCompare(workingDir);
+      const state = codexReloads.get(key);
+      return state ? state.reloadedVersion < state.dirtyVersion : mayHaveEvictedReload(key);
     },
     trackCodexSkillsReload,
     async ensureCodexSkillsReloaded(
@@ -1513,11 +1534,11 @@ export function createProjectSkillLinksPrepHandoff(options?: {
       const dirKey = normalizeForCompare(workingDir);
       while (true) {
         const state = codexReloads.get(dirKey);
-        if (!state || state.reloadedVersion >= state.dirtyVersion) {
+        if ((!state && !mayHaveEvictedReload(dirKey)) || (state && state.reloadedVersion >= state.dirtyVersion)) {
           if (state) pruneIdleReloadState(dirKey, state);
           return;
         }
-        if (state.inFlight) {
+        if (state?.inFlight) {
           await state.inFlight.promise;
           continue;
         }
