@@ -20,10 +20,10 @@ import {
   Pencil,
   ChevronDown,
   ImagePlus,
-  Monitor,
   RotateCcw,
   X,
 } from 'lucide-react';
+import { LinkedDeviceIcon } from '@/features/remote-device/LinkedDeviceIcon';
 import { useTranslation } from 'react-i18next';
 import {
   isProjectImage,
@@ -572,7 +572,7 @@ export function ProjectSettingsDialog({
                   )}
                   <div className="flex flex-col gap-3 border-t border-[var(--border-default)] pt-5">
                     <div className="flex items-center gap-2 text-13 text-[var(--text-secondary)]">
-                      <Monitor size={15} />
+                      <LinkedDeviceIcon deviceId={project.deviceLinkDeviceId ?? 'self'} size={15} />
                       <span>{project.deviceLinkDeviceName || label('thisComputer')}</span>
                     </div>
                     <ProjectDirectoriesEditor
