@@ -6038,10 +6038,16 @@
     "composer": {
       "title": "Saisie des messages",
       "sendShortcut": {
-        "label": "Utiliser {{shortcut}} pour envoyer",
+        "label": "Raccourci d'envoi",
         "hint": "Enter envoie le message. Shift+Enter insère un saut de ligne.",
-        "ariaLabel": "Utiliser {{shortcut}} pour envoyer les messages",
-        "hintModifierEnter": "{{shortcut}} envoie le message. Enter insère un saut de ligne."
+        "hintSmart": "Enter envoie les messages d'une ligne. {{shortcut}} envoie les messages multilignes ; Enter insère un saut de ligne.",
+        "ariaLabel": "Raccourci pour envoyer les messages",
+        "hintModifierEnter": "{{shortcut}} envoie le message. Enter insère un saut de ligne.",
+        "options": {
+          "enter": "Enter",
+          "smart": "Intelligent",
+          "modifierEnter": "{{shortcut}}"
+        }
       },
       "followUp": {
         "label": "Envoi pendant l'exécution",
@@ -17618,6 +17624,9 @@
       "usageLimitAutoContinueTitle": "Si vous n'avez rien fait au moment de la réinitialisation de la limite d'utilisation, cette tâche reprendra automatiquement",
       "usageLimitAutoContinueCancel": "Annuler",
       "usageLimitAutoContinueCancelTitle": "Annuler la reprise automatique. L'erreur et Réessayer restent disponibles.",
+      "networkRecoveryAutoContinue": "Reprise automatique au retour du réseau",
+      "networkRecoveryRemoteDeviceAutoContinue": "Reprise automatique à la reconnexion de l’appareil",
+      "networkRecoveryAutoContinueTitle": "Cette tâche reprendra automatiquement dès le retour de la connexion, sauf action de votre part",
       "usageLimitReached": "Le compte du modèle a atteint sa limite d'utilisation",
       "usageLimitReachedWithReset": "Le compte du modèle a atteint sa limite d'utilisation. La réinitialisation est prévue à {{resetAt}}.",
       "usageLimitReachedNoReset": "Le compte du modèle a atteint sa limite d'utilisation. Attendez la réinitialisation de la limite ou passez à un autre modèle avant de réessayer.",
@@ -17746,6 +17755,10 @@
       "description_many": "{{appName}} s'est fermée de façon inattendue et {{count}} sessions n'ont pas abouti. Les sessions sélectionnées vérifieront la conversation et reprendront là où elles s'étaient arrêtées.",
       "continueSelected_many": "Reprendre {{count}} sessions",
       "continueFailed_many": "{{count}} sessions n'ont pas pu reprendre. Ouvrez-les pour réessayer."
+    },
+    "interruptedAutoResume": {
+      "resumedToast": "{{count}} tâche(s) interrompue(s) reprise(s) automatiquement",
+      "waitingNetworkToast": "{{count}} tâche(s) interrompue(s) détectée(s) ; reprise automatique au retour du réseau"
     },
     "unreadFailedScheduleBanner": {
       "modelCatalogUnconfirmed": "Impossible de confirmer la liste des modèles. Votre modèle sélectionné a été conservé. Actualisez la liste des modèles et réessayez.",
@@ -18187,6 +18200,7 @@
         "labelFailed": "Échec de la reconnexion",
         "labelNeutral": "Reconnexion",
         "labelUsageReset": "Limite d'utilisation réinitialisée, reprise automatique",
+        "labelNetworkRecovered": "Réseau rétabli — repris automatiquement",
         "detail": {
           "reason": "Motif de l'interruption",
           "attempt": "Tentative {{attempt}}/{{total}}",
@@ -22864,7 +22878,8 @@
       "complete": "Terminé",
       "budgetLimited": "Limite atteinte",
       "usageLimited": "Consommation limitée",
-      "capacityLimited": "Service du modèle saturé"
+      "capacityLimited": "Service du modèle saturé",
+      "networkWaiting": "En attente du réseau"
     },
     "turns": "{{used}} tours",
     "turnsWithMax": "{{used}} / {{max}} tours",
@@ -22891,6 +22906,7 @@
     "capacityRetryAt": "Nouvel essai à {{time}}",
     "usageResumeNotice": "Limite de consommation réinitialisée : reprise de l'objectif",
     "capacityRetryNotice": "Le service du modèle était saturé : nouvel essai de l'objectif",
+    "networkResumeNotice": "Réseau rétabli — reprise de l’objectif",
     "complete": {
       "record": "Objectif atteint · {{turns}} tours · {{duration}}"
     },

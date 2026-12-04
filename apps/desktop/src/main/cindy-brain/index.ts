@@ -512,6 +512,7 @@ import {
 } from './ghostAvailability.js';
 import {
   assertTrustedAppRendererEvent,
+  guardTrustedAppRendererIpcOnEvent,
   isTrustedAppRendererEvent,
   isTrustedAppRendererWindow,
 } from '../security/trustedAppRenderer.js';
@@ -11184,7 +11185,7 @@ export function registerGhostIpc(): void {
       }
       const revision = pluginObserveAuthorizationRevision(id);
       return handlePluginObserveRequest(pluginObserveAdapter, payload, () => {
-        if (!isCurrent() || !revision || pluginObserveAuthorizationRevision(id) !== revision)
+        if (isAppSessionBoundaryPending() || !isCurrent() || !revision || pluginObserveAuthorizationRevision(id) !== revision)
           throw Object.assign(new Error('PERMISSION_DENIED'), { code: 'PERMISSION_DENIED' });
       }, () => hasPluginHostToolGroupApproval(findGhostForInstanceId(id), 'history'));
     }
@@ -11577,7 +11578,7 @@ export function registerGhostIpc(): void {
   // 会话切换上报(订阅槽①;renderer MainLayout 路由 effect 单向 send,无返回):
   // 非法载荷按 null(切去非会话页)处理,去重与资格门都在 noteGhostSessionFocused 之后。
   ipcMain.on('ghosts:session-focused', (event, sessionId: unknown) => {
-    assertTrustedAppRendererEvent(event);
+    if (!guardTrustedAppRendererIpcOnEvent(event, 'ghosts:session-focused')) return;
     const normalizedSessionId =
       typeof sessionId === 'string' && sessionId.trim().length > 0 && sessionId.trim().length <= 128
         ? sessionId.trim()
