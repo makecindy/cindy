@@ -121,6 +121,11 @@ class Frames {
 
 /** Existing DeviceLinkClient business protocol over authenticated, encrypted Rust streams. */
 export class AgentNetSocket extends SocketEvents implements WsLike {
+  /**
+   * `send()` writes into peer channels backed by async native/WASM transport queues and
+   * cannot re-check Main-thread send authorization at an undeferrable commit boundary.
+   */
+  readonly asyncQueuedSend = true;
   private transport!: Transport;
   private uplink: SocketUplink | null = null;
   private receiveDatagram: ((id: string, data: Uint8Array) => void) | null = null;

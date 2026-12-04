@@ -319,6 +319,12 @@ export interface WsLike {
   terminate?(): void;
   /** browser / ws 都提供的发送缓冲字节数；缺省表示 host 无法观测。 */
   readonly bufferedAmount?: number;
+  /**
+   * 为 true 表示 `send()` 会把整帧投递到跨线程 Worker 或异步发送队列后再写出，
+   * 无法在不可延迟的提交边界复核 `SendInvokeResultOptions.authorizeSend`。
+   * 瞬态像素回复（`ephemeral: true`）在入队前必须 fail-closed，改回无像素 `fallbackPayload`。
+   */
+  readonly asyncQueuedSend?: boolean;
   on(event: 'open', cb: () => void): void;
   on(event: 'message', cb: (data: { toString(): string }) => void): void;
   on(event: 'close', cb: (code: number, reason?: unknown) => void): void;
@@ -2558,6 +2564,10 @@ export class DeviceLinkClient {
     )).catch(logAdmissionError);
   }
 
+  private supportsSynchronousEphemeralSend(): boolean {
+    return this.ws !== null && this.ws.asyncQueuedSend !== true;
+  }
+
   /** 被控端:回 invoke-result(对应入站 invoke 的 id) */
   sendInvokeResult(
     dst: string,
@@ -2572,8 +2582,22 @@ export class DeviceLinkClient {
       this.peerTransport.get(dst)?.unlinkedLegacyResponseIds.delete(requestId);
       return;
     }
-    if (!isInvokeResultSendAuthorized(options?.authorizeSend)) {
+    const sendFallbackOrDrop = (): void => {
+      if (options?.fallbackPayload) {
+        this.sendInvokeResult(dst, requestId, options.fallbackPayload);
+        return;
+      }
       this.peerTransport.get(dst)?.unlinkedLegacyResponseIds.delete(requestId);
+    };
+    if (!isInvokeResultSendAuthorized(options?.authorizeSend)) {
+      sendFallbackOrDrop();
+      return;
+    }
+    // 异步排队型底层连接（如 AgentNetWorkerSocket / AgentNetSocket）只将整帧投递到
+    // Worker 或异步发送队列，无法在不可延迟的提交边界复核发送授权。瞬态像素回复在
+    // 入队前直接 fail-closed，改回无像素 fallbackPayload。
+    if (options?.ephemeral && !this.supportsSynchronousEphemeralSend()) {
+      sendFallbackOrDrop();
       return;
     }
     const encodeStarted = this.monotonicNow();
@@ -2594,7 +2618,7 @@ export class DeviceLinkClient {
       if (options?.ephemeral) {
         // 像素帧等瞬态结果在可靠链路未就绪时既不保留未发出的可靠副本，也不绕行
         // 裸帧发出；控制端重试须重新向宿主发起抓帧并走实时门禁。
-        peer.unlinkedLegacyResponseIds.delete(requestId);
+        sendFallbackOrDrop();
         return;
       }
       try {
@@ -4972,7 +4996,16 @@ export class DeviceLinkClient {
         try {
           this.sendRoutedEnvelope(routedEnv, undefined, true);
         } catch (err) {
-          if (err instanceof DeviceLinkError && err.code === 'BACKPRESSURE') return false;
+          if (err instanceof DeviceLinkError && err.code === 'BACKPRESSURE') {
+            if (resultOptions.fallbackPayload && env.dst && env.id) {
+              try {
+                this.sendInvokeResult(env.dst, env.id, resultOptions.fallbackPayload);
+              } catch {
+                // Keep backpressure silent when the fallback frame also cannot write right now.
+              }
+            }
+            return false;
+          }
           throw err;
         }
       } else {
@@ -5032,6 +5065,9 @@ export class DeviceLinkClient {
       ));
     // Ephemeral pixel replies must never be retained in peer.pending for delayed initial send.
     if (resultOptions?.ephemeral && !willSendNow) {
+      if (resultOptions.fallbackPayload && env.dst && env.id) {
+        this.sendInvokeResult(env.dst, env.id, resultOptions.fallbackPayload);
+      }
       return false;
     }
     // Yield before allocating a sequence whenever the known backlog would hold this request.
@@ -5117,6 +5153,9 @@ export class DeviceLinkClient {
           peer.pending.delete(seq);
           peer.pendingBytes -= pending.bytes;
           if (peer.nextSeq === seq + 1) peer.nextSeq = seq;
+          if (resultOptions?.fallbackPayload && env.dst && env.id) {
+            this.sendInvokeResult(env.dst, env.id, resultOptions.fallbackPayload);
+          }
           return false;
         }
         this.noteRecoveryFrames(peer, sentFrames);
@@ -5323,6 +5362,14 @@ export class DeviceLinkClient {
     try {
       this.assertWebSocketCapacity(wireBytes);
       for (const frame of frames) {
+        if (
+          pending.envelope.kind === 'invoke-result'
+          && !isTransportSkipPayload(pending.envelope.payload)
+          && !isInvokeResultSendAuthorized(pending.authorizeSend)
+        ) {
+          if (sent === 0) this.dropReliablePendingForRequest(pending.envelope.dst!, pending.envelope.id!);
+          break;
+        }
         // pending 可在 link down 时入队，并在后续 link generation 才首次上网；
         // 路由错误必须归属每次真实物理发送，而不是逻辑消息的入队代次。
         this.sendRoutedEnvelope(frame, peer.linkGeneration, true);
@@ -5420,6 +5467,17 @@ export class DeviceLinkClient {
     peer.directBufferWait = undefined;
     let sent = 0;
     for (const frame of frames) {
+      if (
+        pending.envelope.kind === 'invoke-result'
+        && !isTransportSkipPayload(pending.envelope.payload)
+        && !isInvokeResultSendAuthorized(pending.authorizeSend)
+      ) {
+        if (sent === 0) {
+          this.dropReliablePendingForRequest(dst, pending.envelope.id!);
+          return 0;
+        }
+        break;
+      }
       try {
         this.assertTransportAllowed();
         channel.send(JSON.stringify(frame));
