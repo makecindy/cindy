@@ -438,13 +438,19 @@ export function createWolService(ports: WolServicePorts) {
     ports.registryStore ?? createWolRegistryStore({ getUserDataDir: ports.getUserDataDir, now });
   const rateLimiter = ports.rateLimiter ?? new WolRateLimiter({ now });
 
+  interface ActiveSyncEntry {
+    invalidationScope: string;
+    bucketKey: string;
+  }
+
   const peerSyncedAtByScope = new Map<string, number>();
   const deviceGeneration = new Map<string, number>();
   const deviceScopeGeneration = new Map<string, number>();
   const anyScopePruneGeneration = new Map<string, number>();
-  // Per-request unique token sets prevent an exiting pre-switch request from clearing a new
-  // account's registration for the same deviceId.
-  const activeSyncTokensByPeerAndScope = new Map<string, Map<string, Set<symbol>>>();
+  // Per-request unique entry objects / tokens prevent an exiting pre-switch request from clearing
+  // a new account's registration for the same deviceId, while separating invalidation scope from
+  // partial vs complete dedup/cooldown buckets.
+  const activeSyncEntriesByPeer = new Map<string, Set<ActiveSyncEntry>>();
   const activeWakeTokensByTarget = new Map<string, Set<symbol>>();
   let activeProfileRpcCount = 0;
   const profileSlotWaiters: Array<() => void> = [];
@@ -463,8 +469,13 @@ export function createWolService(ports: WolServicePorts) {
     }
   }
 
-  function hasActiveSyncForPeerInScope(peerId: string, scopeKey: string): boolean {
-    return (activeSyncTokensByPeerAndScope.get(peerId)?.get(scopeKey)?.size ?? 0) > 0;
+  function hasActiveSyncInBucket(peerId: string, bucketKey: string): boolean {
+    const entries = activeSyncEntriesByPeer.get(peerId);
+    if (!entries) return false;
+    for (const entry of entries) {
+      if (entry.bucketKey === bucketKey) return true;
+    }
+    return false;
   }
 
   function getDeviceScopeGeneration(scopeKey: string, deviceId: string): number {
@@ -532,7 +543,7 @@ export function createWolService(ports: WolServicePorts) {
       deviceGeneration.clear();
       deviceScopeGeneration.clear();
       anyScopePruneGeneration.clear();
-      activeSyncTokensByPeerAndScope.clear();
+      activeSyncEntriesByPeer.clear();
       activeWakeTokensByTarget.clear();
       rateLimiter.reset();
       cancelPendingPowerActions();
@@ -597,11 +608,13 @@ export function createWolService(ports: WolServicePorts) {
     // online-disabled, `WOL_PROFILE_FORBIDDEN`) so removing a device from directory A never drops
     // an in-flight profile sync or active wake belonging to directory B.
     const invalidatedInScope = new Set<string>(pruned.prunedScopeIds ?? pruned.removedIds);
-    for (const [activePeerId, byScope] of activeSyncTokensByPeerAndScope.entries()) {
-      const hasKnownScopeSync = (byScope.get(directoryScope)?.size ?? 0) > 0;
-      const hasUnknownScopeSync = (byScope.get('')?.size ?? 0) > 0;
-      if ((hasKnownScopeSync || hasUnknownScopeSync) && !registeredIds.has(activePeerId)) {
-        invalidatedInScope.add(activePeerId);
+    for (const [activePeerId, entries] of activeSyncEntriesByPeer.entries()) {
+      if (registeredIds.has(activePeerId)) continue;
+      for (const entry of entries) {
+        if (entry.invalidationScope === directoryScope || entry.invalidationScope === '') {
+          invalidatedInScope.add(activePeerId);
+          break;
+        }
       }
     }
     for (const [activeWakePeerId, tokens] of activeWakeTokensByTarget.entries()) {
@@ -609,16 +622,22 @@ export function createWolService(ports: WolServicePorts) {
         invalidatedInScope.add(activeWakePeerId);
       }
     }
-    const prefix = `${directoryScope}\0`;
+    const completePrefix = `${directoryScope}\0`;
+    const partialPrefix = `partial:${directoryScope}\0`;
     for (const key of peerSyncedAtByScope.keys()) {
-      if (!key.startsWith(prefix)) continue;
-      const peerId = key.slice(prefix.length);
-      if (!registeredIds.has(peerId)) {
+      let peerId: string | null = null;
+      if (key.startsWith(completePrefix)) {
+        peerId = key.slice(completePrefix.length);
+      } else if (key.startsWith(partialPrefix)) {
+        peerId = key.slice(partialPrefix.length);
+      }
+      if (peerId !== null && !registeredIds.has(peerId)) {
         invalidatedInScope.add(peerId);
       }
     }
     for (const peerId of invalidatedInScope) {
       peerSyncedAtByScope.delete(scopedPeerKey(directoryScope, peerId));
+      peerSyncedAtByScope.delete(scopedPeerKey(`partial:${directoryScope}`, peerId));
       bumpDeviceScopeGeneration(directoryScope, peerId);
     }
     if (!pruned.persisted) {
@@ -1077,60 +1096,54 @@ export function createWolService(ports: WolServicePorts) {
     }
     if (devices.length === 0) return;
 
-    // Bind in-flight sync registration, cooldown, and generation validation to the device rows'
-    // known originating directory (`effectiveScope`) even when this snapshot is partial/non-pruning,
-    // while independently gating disk `directoryScopes` tagging on `canPruneScope`.
-    const syncScopeKey = effectiveScope ?? '';
+    // Bind in-flight invalidation to the device rows' known originating directory (`effectiveScope`)
+    // even when this snapshot is partial/non-pruning, while keeping dedup & cooldown buckets
+    // (`syncBucket`) separate between partial and complete directories so a partial sync never
+    // blocks a subsequent complete directory from stamping `directoryScopes` on confirmed members.
+    const syncInvalidationScope = effectiveScope ?? '';
     const persistScope = canPruneScope ? effectiveScope : undefined;
+    const syncBucket = persistScope ?? `partial:${syncInvalidationScope}`;
     const currentTs = now();
     const onlinePeers = devices.filter((d) => {
       if (d.isSelf || d.deviceId === selfDeviceId) return false;
       if (!d.online || !d.remoteControlEnabled || !d.controlEnabled) return false;
       if (isMobilePlatform(d.platform)) return false;
-      if (!options.force && hasActiveSyncForPeerInScope(d.deviceId, syncScopeKey)) return false;
-      const last = peerSyncedAtByScope.get(scopedPeerKey(syncScopeKey, d.deviceId)) ?? 0;
+      if (!options.force && hasActiveSyncInBucket(d.deviceId, syncBucket)) return false;
+      const last = peerSyncedAtByScope.get(scopedPeerKey(syncBucket, d.deviceId)) ?? 0;
       return options.force === true || currentTs - last >= PEER_PROFILE_SYNC_COOLDOWN_MS;
     });
     if (onlinePeers.length === 0) return;
 
     // Capture each queued peer's global AND scope-specific generations at batch-selection time and
-    // register a unique per-request token under `(peerId, syncScopeKey)` so a peer removed from
-    // this directory scope while waiting for a slot OR awaiting its first profile reply is skipped
-    // and never written back, while an exiting pre-account-switch sync can never clear a new
-    // account's registration.
+    // register a unique per-request entry so a peer removed from `syncInvalidationScope` while
+    // waiting for a slot OR awaiting its first profile reply is skipped and never written back,
+    // while an exiting pre-account-switch sync can never clear a new account's registration.
     const batch = onlinePeers.map((peer) => {
-      const syncToken = Symbol('wol-sync');
-      let byScope = activeSyncTokensByPeerAndScope.get(peer.deviceId);
-      if (!byScope) {
-        byScope = new Map<string, Set<symbol>>();
-        activeSyncTokensByPeerAndScope.set(peer.deviceId, byScope);
+      const syncEntry: ActiveSyncEntry = {
+        invalidationScope: syncInvalidationScope,
+        bucketKey: syncBucket,
+      };
+      let entries = activeSyncEntriesByPeer.get(peer.deviceId);
+      if (!entries) {
+        entries = new Set<ActiveSyncEntry>();
+        activeSyncEntriesByPeer.set(peer.deviceId, entries);
       }
-      let tokens = byScope.get(syncScopeKey);
-      if (!tokens) {
-        tokens = new Set<symbol>();
-        byScope.set(syncScopeKey, tokens);
-      }
-      tokens.add(syncToken);
+      entries.add(syncEntry);
       return {
         peer,
-        syncToken,
+        syncEntry,
         capturedPeerGen: getDeviceGeneration(peer.deviceId),
-        capturedScopeGen: getDeviceScopeGeneration(syncScopeKey, peer.deviceId),
+        capturedScopeGen: getDeviceScopeGeneration(syncInvalidationScope, peer.deviceId),
         capturedAnyScopePruneGen: getAnyScopePruneGeneration(peer.deviceId),
       };
     });
 
-    const releasePeerSync = (peerId: string, syncToken: symbol) => {
-      const byScope = activeSyncTokensByPeerAndScope.get(peerId);
-      if (!byScope) return;
-      const tokens = byScope.get(syncScopeKey);
-      if (!tokens) return;
-      tokens.delete(syncToken);
-      if (tokens.size === 0) {
-        byScope.delete(syncScopeKey);
-        if (byScope.size === 0) {
-          activeSyncTokensByPeerAndScope.delete(peerId);
-        }
+    const releasePeerSync = (peerId: string, syncEntry: ActiveSyncEntry) => {
+      const entries = activeSyncEntriesByPeer.get(peerId);
+      if (!entries) return;
+      entries.delete(syncEntry);
+      if (entries.size === 0) {
+        activeSyncEntriesByPeer.delete(peerId);
       }
     };
 
@@ -1145,8 +1158,8 @@ export function createWolService(ports: WolServicePorts) {
       && accountGeneration === capturedAccountGen
       && getDeviceGeneration(peerId) === capturedPeerGen
       && (
-        syncScopeKey !== ''
-          ? getDeviceScopeGeneration(syncScopeKey, peerId) === capturedScopeGen
+        syncInvalidationScope !== ''
+          ? getDeviceScopeGeneration(syncInvalidationScope, peerId) === capturedScopeGen
           : getAnyScopePruneGeneration(peerId) === capturedAnyScopePruneGen
       )
     );
@@ -1154,7 +1167,7 @@ export function createWolService(ports: WolServicePorts) {
     // Share a single service-wide MAX_CONCURRENT_PEER_OPS limit across overlapping sync batches
     // so concurrent directory refreshes never exceed MAX_CONCURRENT_PEER_OPS in-flight profile RPCs.
     await Promise.all(
-      batch.map(async ({ peer, syncToken, capturedPeerGen, capturedScopeGen, capturedAnyScopePruneGen }) => {
+      batch.map(async ({ peer, syncEntry, capturedPeerGen, capturedScopeGen, capturedAnyScopePruneGen }) => {
         try {
           while (activeProfileRpcCount >= MAX_CONCURRENT_PEER_OPS) {
             if (!isPeerSyncStillValid(peer.deviceId, capturedPeerGen, capturedScopeGen, capturedAnyScopePruneGen)) {
@@ -1170,7 +1183,7 @@ export function createWolService(ports: WolServicePorts) {
           }
           activeProfileRpcCount += 1;
           try {
-            peerSyncedAtByScope.set(scopedPeerKey(syncScopeKey, peer.deviceId), now());
+            peerSyncedAtByScope.set(scopedPeerKey(syncBucket, peer.deviceId), now());
             try {
               const raw = await ports.invokePeerWol(peer.deviceId, { op: 'profile' });
               if (!isPeerSyncStillValid(peer.deviceId, capturedPeerGen, capturedScopeGen, capturedAnyScopePruneGen)) {
@@ -1205,7 +1218,7 @@ export function createWolService(ports: WolServicePorts) {
             wakeProfileSlotWaiters();
           }
         } finally {
-          releasePeerSync(peer.deviceId, syncToken);
+          releasePeerSync(peer.deviceId, syncEntry);
         }
       }),
     );
@@ -1529,7 +1542,7 @@ export function createWolService(ports: WolServicePorts) {
     deviceGeneration.clear();
     deviceScopeGeneration.clear();
     anyScopePruneGeneration.clear();
-    activeSyncTokensByPeerAndScope.clear();
+    activeSyncEntriesByPeer.clear();
     activeWakeTokensByTarget.clear();
     rateLimiter.reset();
     cancelPendingPowerActions();
