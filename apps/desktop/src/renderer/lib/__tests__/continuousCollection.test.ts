@@ -6,7 +6,7 @@ import { createMarkdownCollectionProbe } from '../markdownCollection';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { noteReplyStreamDeltaIngress, noteReplyStreamBatchApplied, reportReplyRowsCommittedInViewport, replyStreamOperation, noteReplyStreamStage } from '../replyReceiptProbe';
 import { afterEach, expect, it, vi } from 'vitest';
-import { installContinuousCollection, noteDatabaseRendered, bindDatabaseResultRows, inheritDatabaseResultIdentity, noteDatabaseResultAccepted, recordContinuousCollection, continuousCollectionEnabled } from '../continuousCollection';
+import { installContinuousCollection, noteDatabaseRendered, databaseRenderedRowRef, bindDatabaseResultRows, inheritDatabaseResultIdentity, noteDatabaseResultAccepted, recordContinuousCollection, continuousCollectionEnabled } from '../continuousCollection';
 import type { RendererCollectionEvent } from '../../../shared/performanceTrace';
 import { resolveCollectionPolicy } from '@cindy/maker-shared/performance-sdk';
 
@@ -151,16 +151,98 @@ it('never revives parse ownership after owner or recording change, expiry, or co
 it('never attributes a discarded older same-session result to the accepted row version', () => {
   vi.useFakeTimers(); const events:RendererCollectionEvent[]=[];
   const stop=installContinuousCollection(batch=>events.push(...batch));
-  vi.stubGlobal('CSS',{escape:(s:string)=>s});
   const oldRow={clientId:'same-message'},newRow={clientId:'same-message'};
-  const root=document.createElement('div'),element=document.createElement('div');element.dataset.messageClientId='same-message';root.append(element);
+  const root=document.createElement('div'),element=document.createElement('div');element.dataset.messageClientId='same-message';root.dataset.scrollContainer='';root.append(element);
   const rect=()=>({top:0,bottom:100,width:100,height:100} as DOMRect);root.getBoundingClientRect=rect;element.getBoundingClientRect=rect;
   try {
     bindDatabaseResultRows([newRow],'db:1000000000000:2'); // newer request returns and is accepted first
     bindDatabaseResultRows([oldRow],'db:1000000000000:1'); // late stale result is discarded by caller
-    noteDatabaseRendered([newRow],root);stop();
+    databaseRenderedRowRef(newRow)!(element);
+    noteDatabaseRendered(root);stop();
     expect(events.filter(e=>e.name==='db.render-proxy').map(e=>e.operationId)).toEqual(['db:1000000000000:2']);
-  } finally {stop();vi.unstubAllGlobals();}
+  } finally {stop();}
+});
+
+// PR #15474 P2: the mounted tail row needs a display receipt beyond a long
+// loaded prefix. The previous exact-identity unit only mounted one source row.
+it('records a visible database row after 512 earlier loaded rows', async () => {
+  vi.useFakeTimers();
+  const events: RendererCollectionEvent[] = [];
+  const stop = installContinuousCollection(batch => events.push(...batch));
+  try {
+    const rows = Array.from({ length: 513 }, (_, index) => ({ clientId: `history-${index}` }));
+    const tail = rows[512]!;
+    const root = document.createElement('div');
+    const element = document.createElement('div');
+    element.dataset.messageClientId = tail.clientId;
+    root.dataset.scrollContainer = '';
+    root.append(element);
+    const rect = () => ({ top: 0, bottom: 100, width: 100, height: 100 } as DOMRect);
+    root.getBoundingClientRect = rect;
+    element.getBoundingClientRect = rect;
+    bindDatabaseResultRows(rows, 'db:1000000000000:513');
+    databaseRenderedRowRef(tail)!(element);
+    // The child viewport may commit without a new parent layout effect.
+    await Promise.resolve();
+    noteDatabaseRendered(root);
+    stop();
+    expect(events.filter(event => event.name === 'db.render-proxy')).toEqual([
+      expect.objectContaining({ operationId: 'db:1000000000000:513', count: 1 }),
+    ]);
+  } finally {
+    stop();
+  }
+});
+
+// A stopped D05 collector must not replay rows whose callback was committed or
+// created in its prior capture. Real refs for two rows from one query share a
+// callback, so unmounting one must keep the other's display evidence. DOM unit.
+it('ignores stale render receipts after collection restarts and cleans up each row independently', async () => {
+  vi.useFakeTimers();
+  const events: RendererCollectionEvent[] = [];
+  const send = (batch: RendererCollectionEvent[]) => events.push(...batch);
+  const stopOld = installContinuousCollection(send);
+  const oldRow = { clientId: 'old-row' };
+  const root = document.createElement('div');
+  root.dataset.scrollContainer = '';
+  const rect = () => ({ top: 0, bottom: 100, width: 100, height: 100 } as DOMRect);
+  root.getBoundingClientRect = rect;
+  const mount = () => {
+    const element = document.createElement('div');
+    element.getBoundingClientRect = rect;
+    root.append(element);
+    return element;
+  };
+  bindDatabaseResultRows([oldRow], 'db:1000000000000:21');
+  const oldRef = databaseRenderedRowRef(oldRow)!;
+  const removeOld = oldRef(mount());
+  stopOld();
+  expect(databaseRenderedRowRef(oldRow)).toBeUndefined();
+  const stopCurrent = installContinuousCollection(send);
+  try {
+    const [first, second] = [{ clientId: 'new-row-a' }, { clientId: 'new-row-b' }];
+    bindDatabaseResultRows([first, second], 'db:1000000000000:22');
+    const firstRef = databaseRenderedRowRef(first)!;
+    const secondRef = databaseRenderedRowRef(second)!;
+    const firstElement = mount();
+    const firstMeasure = vi.spyOn(firstElement, 'getBoundingClientRect');
+    const removeFirst = firstRef(firstElement);
+    const secondElement = mount();
+    const secondMeasure = vi.spyOn(secondElement, 'getBoundingClientRect');
+    const removeSecond = secondRef(secondElement);
+    if (typeof removeFirst === 'function') removeFirst();
+    await Promise.resolve();
+    stopCurrent();
+    if (typeof removeSecond === 'function') removeSecond();
+    expect(firstMeasure).not.toHaveBeenCalled();
+    expect(secondMeasure).toHaveBeenCalledTimes(1);
+    expect(events.filter(event => event.name === 'db.render-proxy')).toEqual([
+      expect.objectContaining({ operationId: 'db:1000000000000:22', count: 1 }),
+    ]);
+  } finally {
+    if (typeof removeOld === 'function') removeOld();
+    stopCurrent();
+  }
 });
 
 it('preserves exact provenance through accepted copied rows and distinguishes an empty result from DOM display', () => {
@@ -168,12 +250,12 @@ it('preserves exact provenance through accepted copied rows and distinguishes an
   const source={clientId:'row'},old={clientId:'row'},empty:object[]=[];
   bindDatabaseResultRows([source],'db:1000000000000:51');bindDatabaseResultRows([old],'db:1000000000000:50');bindDatabaseResultRows(empty,'db:1000000000000:52');
   const copy=inheritDatabaseResultIdentity(source,{...source});
-  vi.stubGlobal('CSS',{escape:(s:string)=>s});const root=document.createElement('div'),element=document.createElement('div');element.dataset.messageClientId='row';root.append(element);
+  const root=document.createElement('div'),element=document.createElement('div');element.dataset.messageClientId='row';root.dataset.scrollContainer='';root.append(element);
   const rect=()=>({top:0,bottom:50,width:100,height:50} as DOMRect);root.getBoundingClientRect=rect;element.getBoundingClientRect=rect;
-  try{noteDatabaseRendered([copy],root);noteDatabaseResultAccepted(empty);stop();
+  try{databaseRenderedRowRef(copy)!(element);noteDatabaseRendered(root);noteDatabaseResultAccepted(empty);stop();
     expect(events.filter(e=>e.name==='db.render-proxy').map(e=>e.operationId)).toEqual(['db:1000000000000:51']);
     expect(events.find(e=>e.name==='db.result-accepted')).toMatchObject({operationId:'db:1000000000000:52',count:0});
-  }finally{stop();vi.unstubAllGlobals();}
+  }finally{stop();}
 });
 
 it('production preload flush barrier keeps the actual observer alive across the scene gap', () => {

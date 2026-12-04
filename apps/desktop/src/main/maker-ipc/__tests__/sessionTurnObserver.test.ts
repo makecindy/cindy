@@ -136,6 +136,34 @@ describe('installSessionTurnObserver provider precheck', () => {
   });
 
   afterEach(() => { currentLocalTrace()?.finish(); });
+  // PR #15474 P1, unit: both Main lifecycle exits can release a generation before dispatch.
+  // The existing task-chain replay case covers already completed (non-reusable) generations.
+  it.each(['preflight-failure', 'undispatched'] as const)(
+    'exports separate failed and successful attempts at the same generation (%s)', async exit => {
+      h.verdict.mockResolvedValue({ kind: 'pass' });
+      const recording = beginLocalTrace('task-chain');
+      const fixture = setup({ agentKind: 'codex' });
+      const observer = fixture.observer();
+      if (exit === 'preflight-failure') {
+        fixture.deps.beforeLocalProviderStart.mockRejectedValueOnce(new Error('test preflight rejection'));
+        await expect(fixture.start()).rejects.toThrow('test preflight rejection');
+      } else {
+        await fixture.start();
+        await observer.onUndispatched(1);
+      }
+
+      await fixture.start();
+      fixture.dispatch();
+      await observer.onTerminal({ turnGeneration: 1, event: { type: 'done', data: {} }, isCurrentGeneration: true });
+
+      const spans = recording.finish().resourceSpans[0].scopeSpans[0].spans;
+      const turns = spans.filter(span => span.name === 'task.turn');
+      expect(turns.map(turn => turn.status.code)).toEqual([2, 1]);
+      expect(new Set(turns.map(turn => turn.spanId)).size).toBe(2);
+      expect(spans.find(span => span.name === 'agent.sdk_turn.codex')?.parentSpanId).toBe(turns[1].spanId);
+    },
+  );
+
   // T06 unit: exercise the common production lifecycle, not synthetic span calls.
   // Previously preparation had only a total; a rejected preflight lost its phase.
   it.each([false, true])('records exact preparation phases and preserves rejection=%s', async (fails) => {

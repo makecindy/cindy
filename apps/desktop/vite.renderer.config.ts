@@ -335,6 +335,7 @@ function omitDockPreviewAssetsPlugin(): Plugin {
 export default defineConfig(({ command }) => {
   if (command === 'serve') invalidateStalePrebundleCache();
   if (command !== 'build') return rendererConfig;
+  const observationPlugin = configuredViteObservationPlugin('renderer');
   // 仅 fixtures 生产排除条件(implementation-plan v6.17 允许范围):renderer 现状
   // 不 import 登录 scenario fixtures,此 alias 为防御性兜底——未来任何 renderer
   // 代码引用 '@cindy/auth-client/fixtures',生产构建也只会拿到空 stub
@@ -343,7 +344,7 @@ export default defineConfig(({ command }) => {
     ...rendererConfig,
     plugins: [
       ...rendererConfig.plugins,
-      configuredViteObservationPlugin('renderer'),
+      ...(observationPlugin ? [observationPlugin] : []),
       ...(['darwin', 'mas'].includes(requestedTargetPlatform())
         ? []
         : [omitDockPreviewAssetsPlugin()]),

@@ -751,6 +751,22 @@ export function finishTaskTrace(session: SessionIdentity, generation: number, ev
       'task.remote': session.remoteHostId || session.agentDeviceId ? 1 : 0 });
   });
 }
+/** Session can reserve the same generation again after an undispatched attempt. */
+export function abandonTaskTraceAttempt(session: SessionIdentity, generation: number): void {
+  observe(() => {
+    const s = state();
+    const id = key(session, generation);
+    const turn = s?.value.turns.get(id);
+    if (!s || !turn) return;
+
+    finishTaskTrace(session, generation);
+    if (!turn.closed) return;
+    // The ended span remains in the recording. Release only its live lookup.
+    s.value.turns.delete(id);
+    if (s.value.current.get(session.id) === turn) s.value.current.delete(session.id);
+  });
+}
+
 export function disposeTaskTrace(session: SessionIdentity): void {
   observe(() => {
     const s = state(); if (!s) return;

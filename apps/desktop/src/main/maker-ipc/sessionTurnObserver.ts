@@ -1,5 +1,5 @@
 import { currentLocalTrace } from '../performance-trace/otel.js';
-import { captureTaskRequestPreparationObserver, captureTaskInputAcceptanceObserver, observeTaskPreparationStage, traceTaskPreparation, captureTaskToolResultObserver, dispatchTaskTrace, disposeTaskTrace, finishTaskTrace,
+import { captureTaskRequestPreparationObserver, captureTaskInputAcceptanceObserver, observeTaskPreparationStage, traceTaskPreparation, captureTaskToolResultObserver, dispatchTaskTrace, disposeTaskTrace, finishTaskTrace, abandonTaskTraceAttempt,
   observeTaskTraceEvent, prepareTaskTrace, providerInitiatedTaskTrace } from '../performance-trace/task-chain.js';
 import type { AgentEvent, Session } from '@cindy/maker-core';
 import { createChannelTurnObserver } from './channelTurnSignal';
@@ -182,12 +182,12 @@ export function installSessionTurnObserver(deps: InstallSessionTurnObserverDeps,
         ));
         await traceTaskPreparation(session, turnGeneration, 'channel', () => channelTurn.beforeProviderStart());
       } catch (error) {
-        finishTaskTrace(session, turnGeneration);
+        abandonTaskTraceAttempt(session, turnGeneration);
         throw error;
       }
     },
     onUndispatched: async (turnGeneration) => {
-      finishTaskTrace(session, turnGeneration);
+      abandonTaskTraceAttempt(session, turnGeneration);
       await channelTurn.onUndispatched();
       if (session.remoteHostId) return;
       await deps.sessionTurnLeaseTracker.markTurnEnded(

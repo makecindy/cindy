@@ -15,6 +15,8 @@ import path from 'node:path';
 import { registerSendToSessionTool, XdtHelperToolRegistry, type SendToSessionCallback } from '@cindy/mcps';
 import { canRecoverDirectSessionOrigin } from '../../maker-ipc/queuedInputOrigin.js';
 import { sessionQueueOriginForDispatcher } from '../../maker-ipc/sessionControlService';
+import { TaskActionAuthorizationError } from '../../maker-ipc/taskActionAuthorization.js';
+import { queueTaskTraceInput, traceSessionDelegation } from '../../performance-trace/task-chain.js';
 import { buildSessionCreatedBy, serializeSessionCreatedBy } from '../../../shared/sessionOrigin';
 import type { RemoteAgentKind } from '@cindy/device-link';
 import { ScriptTarget, transpileModule } from 'typescript';
@@ -119,6 +121,7 @@ export function sharedAccountSessionTool(dispatcherSessionId: string, ports: Rec
     botSessionLinks: {}, eq: noop, isShadowedCompanionSession: () => false, isCompanionShadowed: noop,
     assertTaskActionCurrent: none, hasTaskActionAuthorization: () => false,
     captureDataOwnerBroadcastScope: noop, isDataOwnerBroadcastScopeCurrent: () => true,
+    queueTaskTraceInput, traceSessionDelegation,
     captureSessionAgentRequest: async (_id: string, message: string) => ({ message }),
     AUTO_REVIEW_DELEGATED_CONTINUATION: Symbol(), verifiedOwnerRequestText: noop,
     isDeviceLinkInvoke: () => false,
@@ -145,7 +148,9 @@ export function sharedAccountSessionTool(dispatcherSessionId: string, ports: Rec
   const collab = new Function(...Object.keys(bindings), `${compiledSendToSessionInternal}
     ${compiledEnqueueSessionMessage}
     ${compiledCollabSendToSession}`)(...Object.values(bindings));
-  const sendToSession: SendToSessionCallback = new Function('tryGetOrcaCollabService', compiledToolAdapter)(() => collab);
+  const sendToSession: SendToSessionCallback = new Function(
+    'tryGetOrcaCollabService', 'TaskActionAuthorizationError', compiledToolAdapter,
+  )(() => collab, TaskActionAuthorizationError);
   const registry = new XdtHelperToolRegistry();
   registerSendToSessionTool(registry, {
     sendToSession,

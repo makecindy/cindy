@@ -1,6 +1,7 @@
 import { collectionEnabled as policyEnabled, pointNames, resolveCollectionPolicy, type EffectiveCollectionPolicy } from '@cindy/maker-shared/performance-sdk';
 import { performanceCatalog } from '@cindy/maker-shared/performance-catalog';
 import type { PerformanceCapabilityId } from '@cindy/maker-shared/performance-observation';
+import type { RefCallback } from 'react';
 import type { RendererCollectionEvent } from '../../shared/performanceTrace';
 
 let activeRecord: ((name: RendererCollectionEvent['name'], values?: Partial<RendererCollectionEvent>) => void) | undefined;
@@ -13,35 +14,73 @@ export function recordContinuousCollection(name: RendererCollectionEvent['name']
 let producerSequence = 0;
 const operationWindows=new Map<string,string>();
 let inputSequence=0;
-const databaseRows = new WeakMap<object, {operationId:string;at:number}>();
+type DatabaseReceipt = { operationId: string; at: number; generation: number; renderRef?: RefCallback<HTMLElement> };
+let databaseGeneration = 0;
+const databaseRows = new WeakMap<object, DatabaseReceipt>();
+const mountedDatabaseRows = new WeakMap<HTMLElement, Map<HTMLElement, DatabaseReceipt>>();
+const pendingDatabaseRenderRoots = new WeakSet<HTMLElement>();
 const renderedQueries = new Set<string>();
 /** Attach only to exact returned row objects; rejected/stale pages cannot get a receipt. */
 export function bindDatabaseResultRows(rows: readonly object[], operationId: string | undefined): void {
   if (!operationId || !continuousCollectionEnabled('D05','desktop.database')) return;
-  const receipt = {operationId,at:performance.now()};
+  const receipt = { operationId, at: performance.now(), generation: databaseGeneration };
   databaseRows.set(rows,receipt);
   for (const row of rows) databaseRows.set(row,receipt);
 }
 export function inheritDatabaseResultIdentity<T extends object>(source: object, target: T): T {
-  const receipt=databaseRows.get(source);if(receipt)databaseRows.set(target,receipt);return target;
+  const receipt = databaseRows.get(source);
+  if (receipt?.generation === databaseGeneration) databaseRows.set(target, receipt);
+  return target;
 }
 /** Exact accepted result version; zero rows means accepted empty query result, not a DOM claim. */
 export function noteDatabaseResultAccepted(rows: readonly object[]): void {
-  const receipt=databaseRows.get(rows);if(!receipt)return;
+  const receipt = databaseRows.get(rows);
+  if (receipt?.generation !== databaseGeneration) return;
   recordContinuousCollection('db.result-accepted',{operationId:receipt.operationId,count:rows.length,durationMs:performance.now()-receipt.at});
 }
-export function noteDatabaseRendered(rows: readonly {clientId?:string}[], root: HTMLElement | null): void {
-  if (!root || !continuousCollectionEnabled('D05','desktop.database')) return;
-  for (const row of rows.slice(0,512)) {
-    const receipt=databaseRows.get(row);
-    if (!receipt || renderedQueries.has(receipt.operationId) || performance.now()-receipt.at>120_000 || !row.clientId) continue;
-    const element=root.querySelector(`[data-message-client-id="${CSS.escape(row.clientId)}"]`);
-    if (!element || element.closest('[data-message-placeholder],[aria-hidden="true"]')) continue;
-    const rect=element.getBoundingClientRect(), viewport=root.getBoundingClientRect();
-    if (rect.width<=0 || rect.height<=0 || rect.bottom<=viewport.top || rect.top>=viewport.bottom) continue;
-    recordContinuousCollection('db.render-proxy',{operationId:receipt.operationId,durationMs:performance.now()-receipt.at,count:1});
+/** Bind the exact accepted row to its committed DOM element, including nested work rows. */
+export function databaseRenderedRowRef(row: object): RefCallback<HTMLElement> | undefined {
+  const receipt = databaseRows.get(row);
+  if (receipt?.generation !== databaseGeneration || !continuousCollectionEnabled('D05', 'desktop.database')) return;
+  return receipt.renderRef ??= element => {
+    if (!element || receipt.generation !== databaseGeneration || renderedQueries.has(receipt.operationId)) return;
+    const root = element.closest<HTMLElement>('[data-scroll-container]');
+    if (!root) return;
+    let rows = mountedDatabaseRows.get(root);
+    if (!rows) mountedDatabaseRows.set(root, rows = new Map());
+    rows.set(element, receipt);
+    // Virtualized rows can mount in a child-only commit, without the owner layout effect.
+    if (!pendingDatabaseRenderRoots.has(root)) {
+      pendingDatabaseRenderRoots.add(root);
+      queueMicrotask(() => {
+        if (pendingDatabaseRenderRoots.has(root)) noteDatabaseRendered(root);
+      });
+    }
+    return () => { rows.delete(element); };
+  };
+}
+
+export function noteDatabaseRendered(root: HTMLElement | null): void {
+  if (!root) return;
+  pendingDatabaseRenderRoots.delete(root);
+  if (!continuousCollectionEnabled('D05', 'desktop.database')) return;
+  const rows = mountedDatabaseRows.get(root);
+  if (!rows?.size) return;
+  const now = performance.now();
+  let viewport: DOMRect | undefined;
+  for (const [element, receipt] of rows) {
+    if (receipt.generation !== databaseGeneration || now - receipt.at > 120_000 || renderedQueries.has(receipt.operationId)) {
+      rows.delete(element);
+      continue;
+    }
+    if (element.closest('[data-message-placeholder],[aria-hidden="true"]')) continue;
+    viewport ??= root.getBoundingClientRect();
+    const rect = element.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0 || rect.bottom <= viewport.top || rect.top >= viewport.bottom) continue;
+    recordContinuousCollection('db.render-proxy', { operationId: receipt.operationId, durationMs: now - receipt.at, count: 1 });
+    rows.delete(element);
     renderedQueries.add(receipt.operationId);
-    if(renderedQueries.size>128)renderedQueries.delete(renderedQueries.values().next().value!);
+    if (renderedQueries.size > 128) renderedQueries.delete(renderedQueries.values().next().value!);
   }
 }
 /** Independent of explicit CPU recording; observes empty-composer input without reading it. */
@@ -99,7 +138,20 @@ export function installContinuousCollection(send: (events: RendererCollectionEve
     record('renderer.resource', { size: memory?.usedJSHeapSize, limit: memory?.jsHeapSizeLimit });}
     flush();
   }, 1000);
-  return () => { activeRecord = undefined; activePolicy=undefined; stopFlush?.(); stopDb?.(); renderedQueries.clear(); stopped = true; clearInterval(timer); for (const frame of frames) cancelAnimationFrame(frame);
-    document.removeEventListener('beforeinput', input, true); document.removeEventListener('compositionstart', compositionStart, true);
-    document.removeEventListener('compositionend', compositionEnd, true); flush(); };
+  return () => {
+    if (stopped) return;
+    stopped = true;
+    activeRecord = undefined;
+    activePolicy = undefined;
+    stopFlush?.();
+    stopDb?.();
+    databaseGeneration++;
+    renderedQueries.clear();
+    clearInterval(timer);
+    for (const frame of frames) cancelAnimationFrame(frame);
+    document.removeEventListener('beforeinput', input, true);
+    document.removeEventListener('compositionstart', compositionStart, true);
+    document.removeEventListener('compositionend', compositionEnd, true);
+    flush();
+  };
 }

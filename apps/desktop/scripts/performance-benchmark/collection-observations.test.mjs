@@ -368,7 +368,9 @@ test('metric policy v2 preserves ten old definitions and requires exact directio
  try{
   const read=await run([heap(),db('request')]);
   assert.equal(read.metricPolicy.version,'metric-policy-v2-20261201');
-  assert.equal(read.metricPolicy.definitionCounts.declared,72);assert.equal(read.metricPolicy.definitionCounts.required,62);
+  // The 20 added memory observations are reported without expanding the 62 required fields.
+  assert.equal(read.metricPolicy.definitionCounts.declared,92);
+  assert.equal(read.metricPolicy.definitionCounts.required,62);
   assert.equal(field(read,'oilpan').required,false);assert.equal(field(read,'oilpan').policyStatus,'deprecated-replaced');assert.equal(field(read,'oilpan').collected,false);
   assert.equal(field(read,'targetIsolateCppHeapBytes').requiredSatisfied,true);
   const mixed=structuredClone(read);mixed.manifests[0].file='scope\\window\\collector-manifest.json';applyMetricPolicy(mixed,performanceCatalog);assert.equal(field(mixed,'targetIsolateCppHeapBytes').requiredSatisfied,true);

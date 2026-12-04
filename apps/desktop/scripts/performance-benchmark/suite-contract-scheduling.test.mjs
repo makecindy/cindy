@@ -12,6 +12,8 @@ import {execute, main} from './suite.mjs';
 for(const workers of ['1','2'])test('exclusive measurement and two functional contracts with workers='+workers,async(t)=>{
   const ids=['tool-identity-contracts','upstream-byte-boundaries'];
   const selection=await main(['list','--physical-scenes',ids.join(',')]);
+  // The injected dispatcher never runs the Windows-only tools. Test the scheduler after preflight.
+  selection.scenes=selection.scenes.map(scene=>({...scene,dependencies:scene.dependencies.filter(id=>id!=='win32')}));
   const temp=await mkdtemp(path.join(tmpdir(),'cindy-contracts-'));
   t.after(()=>rm(temp,{recursive:true,force:true}));
   const out=path.join(temp,'run');

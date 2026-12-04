@@ -3,12 +3,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { watch } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 const root=path.resolve(fileURLToPath(new URL("../../../..",import.meta.url)));
-const raw=path.resolve(root,"../../outputs/cindy-performance-benchmark");
+const raw=tmpdir();
 for(const fixtureName of ["cde-cancel-stdio.mjs","cde-ownership-stdio.mjs"])
 test("held MCP fixture separates real same-ID cancellation from diagnostic release: "+fixtureName,async t=>{
   const dir=await mkdtemp(path.join(raw,".cde-cancel-test-")),evidence=path.join(dir,"stdio.jsonl"),release=path.join(dir,"release.json");

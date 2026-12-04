@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp,writeFile,mkdir,rm,readFile} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import {pathToFileURL} from 'node:url';
 import {createHash} from 'node:crypto';
 import {createDesktopFinalizer,recordDesktopAction,runDesktopFinalStep,withOwnedDesktopReopen,stopOwnedDesktopChild} from './desktop-workload-lifetime.mjs';
 import {verifyClear,verifyLifecycle,ownedProcessIdentity,verifyProcessTransition,clearOwnedSession,waitForPageReceipt,recordProcessReopenEvidence} from './lifecycle-workload.mjs';
@@ -25,7 +26,8 @@ test('shared runtime exit confirmation stays independent of failed product clear
 });
 
 test('candidate main page excludes auxiliary and foreign entry points',()=>{
- const root='C:/owned/Cindy',url='file:///C:/owned/Cindy/resources/app.asar/.vite/renderer/main_window/index.html';
+ const root=path.resolve('owned','Cindy');
+ const url=pathToFileURL(path.join(root,'resources','app.asar','.vite','renderer','main_window','index.html')).href;
  assert(isCandidateMainPage(url+'#/bots/owned',root));
  for(const suffix of ['?sidebarWindow=1#/sidebar-window','#/sidebar-window','#/resource-usage-window','?popup=1'])assert(!isCandidateMainPage(url+suffix,root));
  assert(!isCandidateMainPage(url.replace('/owned/','/other/'),root));assert(!isCandidateMainPage('about:blank',root));

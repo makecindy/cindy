@@ -1,4 +1,4 @@
-import { noteDatabaseRendered } from '@/lib/continuousCollection';
+import { databaseRenderedRowRef, noteDatabaseRendered } from '@/lib/continuousCollection';
 import { appendPendingQueueItems } from './pendingQueueItems';
 import { AttachmentCollectionContext, type AttachmentCollectionItem } from './AttachmentCollection';
 import { isSharedTaskPeer } from '@cindy/device-link';
@@ -3234,7 +3234,7 @@ function renderWorkGroupChild(
   // 工作组里的中间过程文字不挂 assistantAvatar:折叠块里逐条画脸只会变噪音,
   // 过程区外层与最终回复各显示一次头像，展开明细不重复。
   return (
-    <div data-message-client-id={item.message.clientId}>
+    <div ref={databaseRenderedRowRef(item.message)} data-message-client-id={item.message.clientId}>
       <MessageItem
         pluginUi={props.pluginUi}
         message={item.message}
@@ -7086,7 +7086,7 @@ export function MessageStream({
     latestInlinePlanKey && visibleRenderItems.some((item) => item.key === latestInlinePlanKey),
   );
   useLayoutEffect(() => {
-    if (sessionId) { noteDatabaseRendered(messages, scrollRef.current); reportReplyRowsCommittedInViewport(sessionId, scrollRef.current); }
+    if (sessionId) { noteDatabaseRendered(scrollRef.current); reportReplyRowsCommittedInViewport(sessionId, scrollRef.current); }
   });
   useLayoutEffect(() => {
     if (!onInlinePlanVisibilityChange) return;
@@ -7561,6 +7561,7 @@ export function MessageStream({
                         <div
                           key={item.key}
                           data-render-item-key={item.key}
+                          ref={databaseRenderedRowRef(msg)}
                           data-message-client-id={msg.clientId}
                           className={cn('scroll-mt-20 rounded-xl', CHAT_MESSAGE_LOCATE_TRANSITION_CLASS, highlightClass)}
                         >
@@ -7584,6 +7585,7 @@ export function MessageStream({
                       <div
                         key={item.key}
                         data-render-item-key={item.key}
+                        ref={databaseRenderedRowRef(msg)}
                         data-message-client-id={msg.clientId}
                         {...shareAttributes}
                         className={cn(

@@ -10,6 +10,8 @@ const repo=path.resolve(fileURLToPath(new URL("../../../..",import.meta.url)));
 const evidence=path.resolve(repo,"../../outputs/cindy-performance-benchmark");
 const hash=value=>createHash("sha256").update(value).digest("hex");
 async function fixture(t){
+  // The real batch validates evidence paths against this root. A clean checkout has no prior runs.
+  await mkdir(evidence,{recursive:true});
   const dir=await mkdtemp(path.join(evidence,".cde-batch-test-"));
   t.after(async()=>{assert(path.dirname(dir)===evidence && path.basename(dir).startsWith(".cde-batch-test-"));await rm(dir,{recursive:true,force:true});});
   const sdk=path.join(dir,"sdk");await mkdir(sdk);

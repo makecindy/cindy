@@ -16,6 +16,16 @@ const account=['--account-profile','fresh'];
 const selected=(...ids)=>main(['list',...account,'--physical-scenes',ids.join(',')]);
 const a='terminal-codex-cancel',b='codex-native-stdio',c='tool-result-restore';
 
+function useFreshProfileRoot(t, root) {
+  // The injected dispatcher exercises ownership and cleanup without launching SSO.
+  const previous=process.env.LOCALAPPDATA;
+  process.env.LOCALAPPDATA=root;
+  t.after(()=>{
+    if(previous===undefined)delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA=previous;
+  });
+}
+
 test('physical selection projects the same frozen owners, fields, aliases and specialists in canonical order',async()=>{
   const full=await main(['list',...account]);
   assert.equal(full.scenes.length,53);
@@ -40,6 +50,7 @@ test('physical selection projects the same frozen owners, fields, aliases and sp
 
 test('a failing account operation releases its generation and the next scene receives only its own setup',async t=>{
   const temp=await mkdtemp(path.join(tmpdir(),'cindy-scene-selection-'));t.after(()=>rm(temp,{recursive:true,force:true}));
+  useFreshProfileRoot(t, temp);
   const plan=await selected(c,b,a);
   plan.scenes=plan.scenes.map(scene=>({...scene,dependencies:[],optionalDependencies:[]}));
   const lifecycle=[],homes=[];
@@ -57,6 +68,7 @@ test('a failing account operation releases its generation and the next scene rec
   });
   assert.deepEqual(lifecycle,plan.scenes.flatMap(s=>['open:'+s.id,'close:'+s.id,'release:'+s.id]));
   assert.equal(new Set(homes).size,1);
+  assert.equal(path.dirname(homes[0]),path.join(temp,'CindyPerformance','account-profiles'));
   const journal=JSON.parse(await readFile(path.join(out,'run.json')));
   assert.equal(journal.scenarios.find(s=>s.id===c).reason,'controlled first scene failure');
   assert.equal(journal.scenarios.find(s=>s.id===b).status,'blocked');
@@ -125,7 +137,8 @@ test('physical owners reject suite-wide and runtime drift through real child and
   const capture=(sceneId,owner=sceneId)=>withDelivery({root:out,runId,sceneId:owner},()=>prepareCollectionWindow({launchFile,sceneId,runId,buildId}));
   const window=await capture(b);
   assert.deepEqual(window.effectiveConfig,config);
-  const sdkCheck=`import path from 'node:path';import {startupCollectionRetention,authorizeCollectionWindow} from ${JSON.stringify(new URL('../../src/main/performance-trace/collection-windows.ts',import.meta.url).href)};
+  const sdkCheck=`import path from 'node:path';import * as collectionWindows from ${JSON.stringify(new URL('../../src/main/performance-trace/collection-windows.ts',import.meta.url).href)};
+    const {startupCollectionRetention,authorizeCollectionWindow}=collectionWindows.default??collectionWindows;
     const [scene,windowId]=process.argv.slice(1),exp=process.env.CINDY_PERFORMANCE_DELIVERY_DIR;
     const scope={scenarioId:scene,buildId:process.env.CINDY_PERFORMANCE_BUILD_ID,runId:process.env.CINDY_PERFORMANCE_RUN_ID,windowId:'startup'};
     const capture=await authorizeCollectionWindow(path.dirname(exp),windowId,scope);
@@ -177,6 +190,7 @@ test('owned lookup configuration is removed per scene; stale/foreign files survi
 });
 test('an unreleased account generation blocks reuse of that profile while independent scene records are preserved',async t=>{
   const temp=await mkdtemp(path.join(tmpdir(),'cindy-unreleased-account-'));t.after(()=>rm(temp,{recursive:true,force:true}));
+  useFreshProfileRoot(t, temp);
   const plan=await selected(a,b);
   plan.scenes=plan.scenes.map(s=>({...s,dependencies:[],optionalDependencies:[]}));
   const out=path.join(temp,'run');let opens=0,releases=0,removed=false;

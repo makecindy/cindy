@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { measureStartupPhase } from '../../startupTimeline.js';
 import ts from 'typescript';
 import { assertGhostEngineInterruptionConsent, verifyGhostPackageApproval } from '../ghostInstallConsent.js';
 import { setPluginEnabled } from '../pluginEnableService.js';
@@ -32,6 +33,7 @@ import {
 import { createTrustedBundledIdMatcher } from '../builtinGhostProvisioner.js';
 
 const productionIdentityDeps = {
+  measureStartupPhase,
   ghostInstallApprovalToken,
   isReusableSavedSecret,
   withPluginSchedulerApproval,
