@@ -564,8 +564,8 @@ function RailButtonView({
       : `${t('quotaCard.weeklyLabel')} · ${t('quotaCard.remainingPercent', { percent: remaining })}`;
   const reset = formatQuotaResetCountdown(quota?.resetsAt, Date.now(), t);
   // 供应商组：组名不带某一台的账号，账号跟在「当前在 {电脑} 上运行」后面。
-  const displayLabel = groupNote ? label : providerAccountLabel(label, accountIdentity);
-  const note = groupNote ? providerAccountLabel(groupNote, accountIdentity) : null;
+  const displayLabel = groupNote ? label : providerAccountLabel(label, accountIdentity, t);
+  const note = groupNote ? providerAccountLabel(groupNote, accountIdentity, t) : null;
   const accountLines = pool?.hasAccountDetails ? pool.members.map((member) =>
     [
       member.identity,

@@ -16,6 +16,8 @@ export const PROVIDER_TITLE_KEY: Record<string, string> = {
 
 type TFunc = (key: string) => string;
 
+const poolAliasSuffix = (t: TFunc) => ` · ${t('newChat.modelSelector.accountPoolAlias')}`;
+
 export function providerDisplayName(provider: Pick<ProviderView, 'id' | 'name' | 'subscriptionPoolAlias'>, t: TFunc): string {
   const key = PROVIDER_TITLE_KEY[provider.id];
   // The host supplies its account's name, including for another computer or a share.
@@ -23,7 +25,7 @@ export function providerDisplayName(provider: Pick<ProviderView, 'id' | 'name' |
   const name = provider.id === 'xd' && !provider.name?.startsWith('Cindy AI · ') && key
     ? t(key)
     : provider.name || (key ? t(key) : provider.id);
-  return provider.subscriptionPoolAlias ? `${name} · ${t('newChat.modelSelector.accountPoolAlias')}` : name;
+  return provider.subscriptionPoolAlias ? `${name}${poolAliasSuffix(t)}` : name;
 }
 
 /**
@@ -42,11 +44,14 @@ export function providerDisplayNameById(
 }
 
 /** Append recognized account identity without repeating generated connection names. */
-export function providerAccountLabel(label: string, identity?: string): string {
+export function providerAccountLabel(label: string, identity: string | undefined, t: TFunc): string {
   if (!identity || label === identity) return label;
   // Independent logins already name the connection "Provider · identity".
   // OpenAI also truncates that generated name to 50 characters and may add (2).
-  const baseLabel = label.replace(/ \(\d+\)$/, '');
+  const suffix = poolAliasSuffix(t);
+  const connectionName = label.endsWith(suffix) ? label.slice(0, -suffix.length) : label;
+  if (connectionName === identity) return label;
+  const baseLabel = connectionName.replace(/ \(\d+\)$/, '');
   if (baseLabel.endsWith(` · ${identity}`)) return label;
   const separator = baseLabel.indexOf(' · ');
   if (

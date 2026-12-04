@@ -420,6 +420,7 @@ export function BotModelChainEditor({
                     providerDisplayName(provider, t),
                     provider.openAiAccount?.identity?.trim() ||
                       provider.subscriptionAccount?.identity?.trim(),
+                    t,
                   )}
                 </p>
               ) : null;
