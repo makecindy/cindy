@@ -46,23 +46,41 @@ export function useSessionSnooze(session: Session) {
     setSaving(true);
     try {
       const remoteDeviceId = session.deviceLinkDeviceId;
+      const readRemoteSession = (deviceId: string) =>
+        remoteProjectsStore.getDeviceSessions(deviceId).find((row) => row.id === session.id);
       if (
         remoteDeviceId &&
         !isSharedTaskPeer(remoteDeviceId) &&
         isRemoteSessionWriteBlocked(session)
       ) {
-        const rawHostSession =
-          remoteProjectsStore
-            .getDeviceSessions(remoteDeviceId)
-            .find((row) => row.id === session.id) ?? session;
+        const rawHostSession = readRemoteSession(remoteDeviceId) ?? session;
         await queueOfflineInboxSnooze(remoteDeviceId, session.id, rawHostSession, until);
         return;
       }
       const target: sessionService.SessionStatusWriteTarget = remoteDeviceId
         ? { kind: 'device-link', deviceId: remoteDeviceId }
         : { kind: 'local' };
+      const remoteEpoch = remoteDeviceId
+        ? remoteProjectsStore.getDeviceLifecycleEpoch(remoteDeviceId)
+        : undefined;
+      const before = remoteDeviceId ? readRemoteSession(remoteDeviceId) ?? session : session;
       const updated = await sessionService.patchMeta(session.id, { snoozedUntil: until }, target);
       if (updated.snoozedUntil !== until) throw new Error('UNSUPPORTED_CAPABILITY');
+      // Reflect the host acknowledgement without waiting for a push or overwriting a newer state.
+      if (remoteDeviceId && remoteProjectsStore.getDeviceLifecycleEpoch(remoteDeviceId) === remoteEpoch) {
+        const current = readRemoteSession(remoteDeviceId);
+        if (
+          current &&
+          current.status === before.status &&
+          (current.snoozedUntil ?? null) === (before.snoozedUntil ?? null) &&
+          (current.snoozedAt ?? null) === (before.snoozedAt ?? null)
+        ) {
+          remoteProjectsStore.applyPatch(remoteDeviceId, session.id, {
+            snoozedUntil: updated.snoozedUntil,
+            snoozedAt: updated.snoozedAt ?? null,
+          });
+        }
+      }
     } catch {
       toast.error(t('ccAgent.sidebar.inbox.snoozeFailed'));
     } finally {
