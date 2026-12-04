@@ -6,6 +6,7 @@
  * tier: unit
  */
 import { describe, expect, it } from 'vitest';
+import { sharedTaskGuestPeer } from '@cindy/device-link';
 
 import {
   markDevicesSeen,
@@ -105,5 +106,29 @@ describe('deviceSeenRegistry (once-per-new-device ledger)', () => {
       controlledBy: [],
     });
     expect(rejoined.newArrivals.map((d) => d.deviceId)).toEqual(['mba-new']);
+  });
+
+  it('ignores scoped cross-account shared-task peers in controlledBy so guests never trigger new-device notices', () => {
+    const baseline: SeenDeviceAccountState = {
+      initialized: true,
+      seenIds: ['mac-1'],
+    };
+    const scopedGuest = sharedTaskGuestPeer('task-1', 'member-1', 'device-1');
+    const result = reconcileSeenDevices(baseline, {
+      devices: [makeDevice('mac-1', 'MacBook 16')],
+      authoritative: true,
+      controlledBy: [{ deviceId: scopedGuest, name: 'Colleague Mac' }],
+    });
+    expect(result.newArrivals).toEqual([]);
+
+    const seeded = reconcileSeenDevices(
+      { initialized: false, seenIds: [] },
+      {
+        devices: [makeDevice('mac-1', 'MacBook 16')],
+        authoritative: true,
+        controlledBy: [{ deviceId: scopedGuest, name: 'Colleague Mac' }],
+      },
+    );
+    expect(seeded.nextState.seenIds).toEqual(['mac-1']);
   });
 });

@@ -51,6 +51,11 @@ import { invokeGhostMobileRelay, fetchGhostMobilePage, fetchGhostSettings } from
 import { remoteResourceRegistry } from '../device-link/remoteResourceRegistry.js';
 import { REMOTE_RESOURCE_CHANGED_CHANNEL, PLUGIN_COLLECTION, type PluginPagePoll } from '@cindy/device-link';
 import { tapWindowBroadcast, getSafeDataOwnerPushStamp, captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent } from '../device-link/broadcast-tap.js';
+import {
+  GhostPanelGuestRegistry,
+  registerGhostPanelGuestRegistryIpc,
+  type GhostPanelGuestWebContentsLike,
+} from './ghostPanelGuestRegistry.js';
 
 let mobilePluginPages: MobilePluginPages | null = null;
 let remotePluginManagement: RemotePluginManagement | null = null;
@@ -387,6 +392,7 @@ import {
 } from './pluginNamespaceMigrationHost.js';
 import {
   clearBuiltinTombstone,
+  createTrustedBundledIdMatcher,
   listEligibleBuiltinCommands,
   listBuiltinSeedIds,
   listEnterpriseSeedIds,
@@ -1631,6 +1637,7 @@ export async function interruptGhostCallsForAccountBoundary(): Promise<void> {
   pluginDeviceSync.reset();
   pluginLiveScreenViews.endAll();
   await getGhostLibrarySlot().disposeAll();
+  panelGuestRegistrySingleton?.dispose();
   if (libraryExtraDirSync) {
     await libraryExtraDirSync(null).catch((error) => {
       log.warn('library extraDirs owner-boundary sync failed', {
@@ -1678,6 +1685,23 @@ export async function suspendAllGhosts(): Promise<void> {
   }
 }
 let ipcRegistered = false;
+let panelGuestRegistrySingleton: GhostPanelGuestRegistry | null = null;
+function getGhostPanelGuestRegistry(): GhostPanelGuestRegistry {
+  if (!panelGuestRegistrySingleton) {
+    panelGuestRegistrySingleton = new GhostPanelGuestRegistry({ log });
+  }
+  return panelGuestRegistrySingleton;
+}
+
+/** did-attach-webview 将实际附加的 guest WebContents 绑定到对应签发 token 的单活许可。 */
+export function attachGhostPanelGuestWebContents(
+  instanceKey: string,
+  ownerId: number,
+  guest: GhostPanelGuestWebContentsLike,
+  options: { token?: string; scope?: string },
+): void {
+  panelGuestRegistrySingleton?.attachGuest(instanceKey, ownerId, guest, options);
+}
 
 /** 意识仓库根(userData/cindy-brain;旧 brain 目录首次解析时原地迁移)。 */
 let brainRootCache: GhostRepoRootCacheEntry | null = null;
@@ -2294,6 +2318,11 @@ function getNamespaceMigrationHost(): NamespaceMigrationHost {
 
 export function getGhostManager(): GhostManager {
   if (!managerSingleton) {
+    const trustedBundledIds = createTrustedBundledIdMatcher({
+      getSeedRootDirs: () => builtinSeedRootDirs(),
+      isPackaged: () => typeof app !== 'undefined' && app.isPackaged === true,
+      getListIds: () => listBuiltinSeedIds,
+    });
     managerSingleton = new GhostManager({
       getRootDir: brainRootDir,
       getStateDir: () => ownerScopedUserDataPath('ghost-install-state'),
@@ -2303,7 +2332,8 @@ export function getGhostManager(): GhostManager {
       trustRegistry: loadGhostTrustRegistry(),
       // 随包批准入口的 builtin-only 边界:id 必须对应一颗随包种子。该入口不经用户
       // 确认就铸出批准,不能只靠"唯一调用者是随包对账"这条纪律。
-      isTrustedBundledId: (id) => listBuiltinSeedIds(builtinSeedRootDirs()).includes(id),
+      isTrustedBundledId: trustedBundledIds.isTrusted,
+      prepareTrustedBundledIds: trustedBundledIds.createScanMatcher,
       wasBuiltinSeeded: (id) => readBuiltinSeededIds(brainRootDir()).includes(id),
       isTokenBrokerAuthorized: (manifest) =>
         isGhostTokenBrokerAuthorized(manifest.id, 'install'),
@@ -7208,7 +7238,14 @@ function getGhostOauthAccountManager(): GhostOauthAccountManager {
       },
       captureConnectTarget: ghostInstallMutationTargetFor,
       isConnectTargetCurrent: (ghostId, secretKey, decl, expectedConnectTarget) => {
-        const ghost = findGhostForInstanceId(ghostId);
+        if (isAppSessionBoundaryPending()) return false;
+        const manager = getGhostManager();
+        const fastTarget = typeof manager.readInstalledInstanceTarget === 'function'
+          ? manager.readInstalledInstanceTarget(ghostId)
+          : undefined;
+        const ghost = fastTarget
+          ? (isGhostAvailableForActiveSession(installedGhostStoragePart(fastTarget)) ? fastTarget : null)
+          : findGhostForInstanceId(ghostId);
         if (expectedConnectTarget !== undefined &&
             (!ghost || installedGhostMutationTargetToken(ghost, activeOwnerScopeKey()) !== expectedConnectTarget)) return false;
         const currentDecl = ghost
@@ -7228,6 +7265,15 @@ function getGhostOauthAccountManager(): GhostOauthAccountManager {
 
 export function ghostInstallMutationTargetFor(ghostId: string): string | null {
   if (isAppSessionBoundaryPending()) return null;
+  const manager = getGhostManager();
+  const target = typeof manager.readInstalledInstanceTarget === 'function'
+    ? manager.readInstalledInstanceTarget(ghostId)
+    : undefined;
+  if (target) {
+    return isGhostAvailableForActiveSession(installedGhostStoragePart(target))
+      ? installedGhostMutationTargetToken(target, activeOwnerScopeKey())
+      : null;
+  }
   const ghost = findGhostForInstanceId(ghostId);
   return ghost ? installedGhostMutationTargetToken(ghost, activeOwnerScopeKey()) : null;
 }
@@ -10033,6 +10079,11 @@ export function registerGhostIpc(): void {
   });
   if (ipcRegistered) return;
   ipcRegistered = true;
+  registerGhostPanelGuestRegistryIpc({
+    ipcMain,
+    assertTrustedSender: assertTrustedAppRendererEvent,
+    registry: getGhostPanelGuestRegistry(),
+  });
   // 插件工具审批按真实已装实例与 receipt 判定，调用参数里的名字只用来定位。
   setGhostToolApprovalResolver(runtimePluginHost.resolveToolApproval, runtimePluginHost.resolveStartupToolApproval);
   const readMail = createMailReader({
@@ -10381,7 +10432,15 @@ export function registerGhostIpc(): void {
       getGhostSetupChangeBus().emit(instance, { source: 'kv' });
     },
   });
-  const ghostInstalled = (ghostId: string): boolean => findGhostForInstanceId(ghostId) !== null;
+  const ghostInstalled = (ghostId: string): boolean => {
+    if (isAppSessionBoundaryPending()) return false;
+    const manager = getGhostManager();
+    const target = typeof manager.readInstalledInstanceTarget === 'function'
+      ? manager.readInstalledInstanceTarget(ghostId)
+      : undefined;
+    if (target) return isGhostAvailableForActiveSession(installedGhostStoragePart(target));
+    return findGhostForInstanceId(ghostId) !== null;
+  };
   setGhostKvStore({
     captureTarget: ghostInstallMutationTargetFor,
     isTargetCurrent: (ghostId, expectedTarget) => expectedTarget != null &&
