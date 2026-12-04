@@ -1765,4 +1765,59 @@ describe('WolService & WolRegistryStore', () => {
     }
     expect(freshReader.getDevice('global:user-1', 'peer-removed')).toBeNull();
   });
+
+  // Regression (PR #15380): on filesystems with coarse mtime granularity (e.g. Windows NTFS ~15.6ms
+  // ticks), rapid atomic renameSync replacements can share identical stat.mtimeMs. Caching purely by
+  // mtimeMs caused freshReader to return stale profiles/deletions on Windows CI.
+  // Minimal failing input: frozen stat.mtimeMs across writer.removeDevice + writer.upsertDevice.
+  // Tier: unit.
+  it('invalidates wolRegistryStore cache on atomic rewrite even when stat.mtimeMs is unchanged (Windows NTFS coarse mtime)', () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-wol-ntfs-mtime-'));
+    try {
+      const writer = createWolRegistryStore({ getUserDataDir: () => tempDir });
+      expect(
+        writer.upsertDevice('global:user-1', 'target-existing', [
+          { mac: 'A4:83:E7:12:34:56', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+        ]),
+      ).toBe(true);
+      expect(
+        writer.upsertDevice('global:user-1', 'target-updated', [
+          { mac: 'A4:83:E7:11:11:11', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+        ]),
+      ).toBe(true);
+
+      // Freeze mtimeMs & ctimeMs on the reader's statSync to simulate a same-tick Windows NTFS rewrite.
+      const frozenMs = 1_760_000_000_000;
+      const reader = createWolRegistryStore({
+        getUserDataDir: () => tempDir,
+        fsOps: {
+          statSync: ((targetPath: fs.PathLike) => {
+            const real = fs.statSync(targetPath);
+            return Object.assign(Object.create(Object.getPrototypeOf(real)), real, {
+              mtimeMs: frozenMs,
+              ctimeMs: frozenMs,
+            });
+          }) as typeof fs.statSync,
+        },
+      });
+
+      // Warm reader cache.
+      expect(reader.getDevice('global:user-1', 'target-existing')?.interfaces[0]?.mac).toBe('A4:83:E7:12:34:56');
+      expect(reader.getDevice('global:user-1', 'target-updated')?.interfaces[0]?.mac).toBe('A4:83:E7:11:11:11');
+
+      // Writer atomically deletes target-existing and updates target-updated within the same frozen tick.
+      expect(writer.removeDevice('global:user-1', 'target-existing')).toMatchObject({ removed: true, persisted: true });
+      expect(
+        writer.upsertDevice('global:user-1', 'target-updated', [
+          { mac: 'A4:83:E7:99:88:77', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+        ]),
+      ).toBe(true);
+
+      // Reader must observe both the deletion and the updated MAC immediately despite identical mtimeMs.
+      expect(reader.getDevice('global:user-1', 'target-existing')).toBeNull();
+      expect(reader.getDevice('global:user-1', 'target-updated')?.interfaces[0]?.mac).toBe('A4:83:E7:99:88:77');
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
 });

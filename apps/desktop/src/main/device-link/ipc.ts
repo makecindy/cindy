@@ -236,7 +236,7 @@ export interface DeviceLinkIpcDeps {
   setEnabled(enabled: boolean): Promise<void>;
   setKeepAwake(enabled: boolean): Promise<void>;
   setRemotePowerControlEnabled?(enabled: boolean): Promise<void>;
-  onDevicesListed?(devices: readonly WolAccountDevice[]): void;
+  onDevicesListed?(devices: readonly WolAccountDevice[], meta?: { accountAuthoritative: boolean }): void;
   onDeviceDeleted?(deviceId: string): void;
   /** 本机被移除后「重新加入」(deviceRejoin.ts)。 */
   rejoin?(): Promise<{ agentNet: AgentNetRejoinOutcome }>;
@@ -321,8 +321,11 @@ export function defaultDeps(): DeviceLinkIpcDeps {
     setEnabled: setRemoteControlEnabled,
     setKeepAwake: setKeepAwakeEnabled,
     setRemotePowerControlEnabled: (enabled: boolean) => setRemotePowerControlEnabled(enabled),
-    onDevicesListed: (devices) => {
-      void desktopWolService.syncOnlinePeers(devices).catch(() => undefined);
+    onDevicesListed: (devices, meta) => {
+      void desktopWolService.syncOnlinePeers({
+        devices,
+        authoritative: meta?.accountAuthoritative === true,
+      }).catch(() => undefined);
     },
     onDeviceDeleted: (deviceId) => {
       desktopWolService.forgetDevice(deviceId);
@@ -694,7 +697,7 @@ export function readWolDirectorySnapshotForListResult(
   listed: DeviceListResult,
 ): WolAccountDirectorySnapshot {
   return wolDevicesByListResult.get(listed) ?? {
-    authoritative: listed.stale !== true && listed.partial !== true,
+    authoritative: listed.stale !== true && listed.partial !== true && listed.accountDirectory === true,
     devices: listed.devices.map((device) => mapDeviceViewToWolAccountDevice(device, false)),
   };
 }
@@ -858,7 +861,10 @@ export function handleListDevices(
         authoritative && isLatestDirectorySnapshot,
         !isLatestDirectorySnapshot,
       );
-      const wolAuthoritative = authoritative && isLatestDirectorySnapshot && Array.isArray(result.devices);
+      const wolRowAuthoritative = authoritative && isLatestDirectorySnapshot && Array.isArray(result.devices);
+      // Only a complete, fresh, latest official account directory (not self-hosted relay or
+      // encrypted-only transport subset) proves account-wide absence for WOL pruning / membership checks.
+      const wolAccountAuthoritative = wolRowAuthoritative && result.accountDirectory === true;
       const wolDevices: WolAccountDevice[] = [];
       const projected = {
         devices: reconciled.devices.map(device => {
@@ -873,7 +879,7 @@ export function handleListDevices(
           // so transient transport/control-path unavailability or superseded snapshots never purge
           // cached WOL profiles.
           const explicitlyDisabledOnline = resolveWolExplicitlyDisabledOnline({
-            authoritative: wolAuthoritative,
+            authoritative: wolRowAuthoritative,
             presenceFresh,
             current,
             evidence,
@@ -960,9 +966,9 @@ export function handleListDevices(
         // 服务端限流给出的重试期限:调用方的退避要让过它(见 handleListDevices)。
         ...(retryDeadlineMs > 0 ? { retryAtMs: retryDeadlineMs } : {}),
       };
-      wolDevicesByListResult.set(projected, { devices: wolDevices, authoritative: wolAuthoritative });
-      if (wolAuthoritative) {
-        deps.onDevicesListed?.(wolDevices);
+      wolDevicesByListResult.set(projected, { devices: wolDevices, authoritative: wolAccountAuthoritative });
+      if (wolRowAuthoritative) {
+        deps.onDevicesListed?.(wolDevices, { accountAuthoritative: wolAccountAuthoritative });
       }
       return projected;
     },

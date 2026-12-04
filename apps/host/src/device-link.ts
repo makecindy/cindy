@@ -313,7 +313,7 @@ export interface HostDeviceLinkPorts {
    */
   deviceDirectory?(): Promise<readonly string[] | null>;
   /** Fresh same-account directory, used to choose an execution computer. */
-  listAccountDeviceViews?(): Promise<{ devices?: DeviceView[]; partial?: boolean } | null>;
+  listAccountDeviceViews?(): Promise<{ devices?: DeviceView[]; partial?: boolean; encryptedOnly?: boolean; accountDirectory?: boolean } | null>;
   /**
    * The machine SSH access manages (ssh-access.ts `nodeSshAccessMachine`). Absent: this Host does not offer SSH access
    * (requests answer [SSH_ACCESS_UNAVAILABLE]) and never touches ~/.ssh.
@@ -1483,15 +1483,19 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       }
       const disabled = new Set(settings.readDeviceLinkSettings().disabledControlDeviceIds);
       const selfId = client.getSelfDeviceId();
-      const authoritative = result.partial !== true;
+      const rowAuthoritative = result.partial !== true;
+      const accountAuthoritative =
+        rowAuthoritative
+        && result.encryptedOnly !== true
+        && result.accountDirectory !== false;
       return {
-        authoritative,
+        authoritative: accountAuthoritative,
         devices: result.devices.map((device) => ({
           deviceId: device.deviceId,
           online: device.online === true,
           platform: device.platform ?? null,
           remoteControlEnabled: device.remoteControlEnabled === true,
-          remoteControlExplicitlyDisabled: authoritative && device.online === true && device.remoteControlEnabled === false,
+          remoteControlExplicitlyDisabled: rowAuthoritative && device.online === true && device.remoteControlEnabled === false,
           controlEnabled: !disabled.has(device.deviceId),
           isSelf: device.deviceId === selfId,
         })),

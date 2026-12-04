@@ -478,11 +478,28 @@ export function createWolService(ports: WolServicePorts) {
     }
   }
 
-  function isExplicitlyDisabledOnline(device: WolAccountDevice): boolean {
+  function isExplicitlyDisabledOnline(device: WolAccountDevice, allowFallback = true): boolean {
     if (device.remoteControlExplicitlyDisabled !== undefined) {
       return device.remoteControlExplicitlyDisabled === true;
     }
-    return device.online === true && device.remoteControlEnabled === false;
+    return allowFallback && device.online === true && device.remoteControlEnabled === false;
+  }
+
+  function applyPerDeviceDisabledState(
+    accountScope: string,
+    selfDeviceId: string,
+    devices: readonly WolAccountDevice[],
+    allowFallback: boolean,
+  ): void {
+    for (const d of devices) {
+      if (d.isSelf || d.deviceId === selfDeviceId || isMobilePlatform(d.platform)) continue;
+      // Only an authoritative, explicit online-disabled signal invalidates the cached profile
+      // and in-flight syncs/wakes. Offline peers and peers with transiently unreachable control
+      // paths retain their cached profile so normal Wake-on-LAN continues to work.
+      if (isExplicitlyDisabledOnline(d, allowFallback)) {
+        invalidateTargetProfile(accountScope, d.deviceId);
+      }
+    }
   }
 
   function applyAuthoritativeDirectoryState(
@@ -516,15 +533,7 @@ export function createWolService(ports: WolServicePorts) {
       });
     }
 
-    for (const d of devices) {
-      if (d.isSelf || d.deviceId === selfDeviceId || isMobilePlatform(d.platform)) continue;
-      // Only an authoritative, explicit online-disabled signal invalidates the cached profile
-      // and in-flight syncs/wakes. Offline peers and peers with transiently unreachable control
-      // paths retain their cached profile so normal Wake-on-LAN continues to work.
-      if (isExplicitlyDisabledOnline(d)) {
-        invalidateTargetProfile(accountScope, d.deviceId);
-      }
-    }
+    applyPerDeviceDisabledState(accountScope, selfDeviceId, devices, true);
   }
 
   async function readDirectorySnapshot(): Promise<WolAccountDirectorySnapshot> {
@@ -626,7 +635,7 @@ export function createWolService(ports: WolServicePorts) {
       throw new Error('[WOL_INVALID_TARGET] Target device is not eligible for Wake-on-LAN');
     }
     if (targetDevice.online) {
-      if (isExplicitlyDisabledOnline(targetDevice)) {
+      if (isExplicitlyDisabledOnline(targetDevice, authoritative)) {
         invalidateTargetProfile(accountScope, normalizedTarget);
       }
       return {
@@ -919,6 +928,12 @@ export function createWolService(ports: WolServicePorts) {
     const { devices, authoritative } = snapshot;
     if (authoritative) {
       applyAuthoritativeDirectoryState(accountScope, selfDeviceId, devices);
+    } else {
+      // Relay-scoped / encrypted-only / partial snapshots cannot prove account-wide absence,
+      // so never prune sleeping devices missing from this view. Still apply explicit per-device
+      // online-disable signals (strictly marked `remoteControlExplicitlyDisabled: true`) on
+      // returned rows.
+      applyPerDeviceDisabledState(accountScope, selfDeviceId, devices, false);
     }
     if (devices.length === 0) return;
 

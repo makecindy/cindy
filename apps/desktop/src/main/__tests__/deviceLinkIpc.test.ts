@@ -2645,4 +2645,129 @@ describe('device-link settings normalize', () => {
       fsMod.rmSync(wolTempDir, { recursive: true, force: true });
     }
   });
+
+  // Regression (PR #15380): switching to a self-hosted relay or receiving an `encryptedOnly`
+  // transport-subset directory (`accountDirectory !== true`) must NOT prune cached WOL profiles
+  // for sleeping devices on another relay/transport, while still invalidating returned rows that
+  // are explicitly online+disabled and returning retryable `[WOL_UNAVAILABLE]` for absent proxies.
+  // Minimal failing input: self-hosted relay & encryptedOnly directory omitting sleeping-official-pc.
+  // Tier: unit.
+  it('preserves sleeping WOL profiles across self-hosted relay and encryptedOnly subsets while applying explicit per-device disables', async () => {
+    const fsMod = await import('node:fs');
+    const osMod = await import('node:os');
+    const pathMod = await import('node:path');
+    const { createWolRegistryStore } = await import('../device-link/wolRegistryStore.js');
+    const { createWolService } = await import('../device-link/wolServiceCore.js');
+    const wolTempDir = fsMod.mkdtempSync(pathMod.join(osMod.tmpdir(), 'cindy-ipc-wol-relay-scope-'));
+    try {
+      const seedStore = createWolRegistryStore({ getUserDataDir: () => wolTempDir });
+      seedStore.upsertDevice('global:user-1', 'sleeping-official-pc', [
+        { mac: 'A4:83:E7:44:55:66', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+      ]);
+      seedStore.upsertDevice('global:user-1', 'relay-peer-disabled', [
+        { mac: 'A4:83:E7:77:88:99', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+      ]);
+
+      let latestListResult: Awaited<ReturnType<typeof handleListDevices>> | null = null;
+      const wolService = createWolService({
+        getUserDataDir: () => wolTempDir,
+        getAccountScope: () => 'global:user-1',
+        getSelfDeviceId: () => 'self-mac',
+        listAccountDevices: async () => (
+          latestListResult
+            ? readWolDirectorySnapshotForListResult(latestListResult)
+            : { devices: [], authoritative: false }
+        ),
+        isRemotePowerControlEnabled: () => false,
+        isControllerAuthorized: () => true,
+        isProfileProxyAuthorized: (id) => id === 'sleeping-official-pc',
+        invokePeerWol: async () => ({
+          version: 1,
+          interfaces: [],
+          remotePowerEnabled: false,
+        }),
+        readNetworkInterfaces: () => ({
+          en0: [{ address: '192.168.1.10', netmask: '255.255.255.0', family: 'IPv4', mac: '00:11:22:33:44:55', internal: false, cidr: '192.168.1.10/24' }],
+        }),
+      });
+      const freshReader = createWolRegistryStore({ getUserDataDir: () => wolTempDir });
+
+      // 1) Self-hosted relay returns only devices on that private relay (omits sleeping-official-pc,
+      //    includes relay-peer-disabled which is online with remoteControlEnabled=false).
+      __resetDeviceListCoalescingForTests();
+      setSelfHostedRelaySource(() => ({
+        relayId: 'private-lan', name: 'Private LAN', baseUrl: 'https://private-relay.example.invalid', role: 'member',
+        credential: 'test', deviceId: 'self-mac', signingSeed: 'test', ownerPublicKey: 'test',
+      }));
+      try {
+        const listedCalls: Array<{ accountAuthoritative?: boolean }> = [];
+        latestListResult = await handleListDevices(makeDeps({
+          apiFetch: vi.fn().mockResolvedValue({
+            devices: [
+              { deviceId: 'self-mac', name: 'Self', platform: 'darwin', appVersion: '1.0.0', lastSeenAt: '2026-04-17T00:00:00Z', online: true, busy: false, remoteControlEnabled: true, isSelf: true },
+              { deviceId: 'relay-peer-disabled', name: 'Relay Peer', platform: 'win32', appVersion: '1.0.0', lastSeenAt: '2026-04-17T00:00:00Z', online: true, busy: false, remoteControlEnabled: false, isSelf: false },
+            ],
+          }),
+          onDevicesListed: (devices, meta) => {
+            listedCalls.push({ accountAuthoritative: meta?.accountAuthoritative });
+            void wolService.syncOnlinePeers({ devices, authoritative: meta?.accountAuthoritative === true });
+          },
+        }));
+        expect(listedCalls).toEqual([{ accountAuthoritative: false }]);
+        expect(readWolDirectorySnapshotForListResult(latestListResult).authoritative).toBe(false);
+        await Promise.resolve();
+        await Promise.resolve();
+        // Absent sleeping device on official relay MUST be preserved; online-disabled peer on this relay IS invalidated.
+        expect(freshReader.getDevice('global:user-1', 'sleeping-official-pc')).not.toBeNull();
+        expect(freshReader.getDevice('global:user-1', 'relay-peer-disabled')).toBeNull();
+        // Absent authorized proxy calling op:profile during relay-scoped view gets retryable WOL_UNAVAILABLE.
+        await expect(
+          wolService.handleRemoteRequest({ version: 1, op: 'profile' }, 'sleeping-official-pc'),
+        ).rejects.toThrow('[WOL_UNAVAILABLE]');
+      } finally {
+        setSelfHostedRelaySource(null);
+      }
+
+      // 2) Official relay returning an `encryptedOnly` transport subset also must NOT prune sleeping-official-pc.
+      __resetDeviceListCoalescingForTests();
+      let encryptedMeta: { accountAuthoritative: boolean } | undefined;
+      latestListResult = await handleListDevices(makeDeps({
+        apiFetch: vi.fn().mockResolvedValue({
+          encryptedOnly: true,
+          devices: [
+            { deviceId: 'self-mac', name: 'Self', platform: 'darwin', appVersion: '1.0.0', lastSeenAt: '2026-04-17T00:00:00Z', online: true, busy: false, remoteControlEnabled: true, isSelf: true },
+          ],
+        }),
+        onDevicesListed: (devices, meta) => {
+          encryptedMeta = meta;
+          void wolService.syncOnlinePeers({ devices, authoritative: meta?.accountAuthoritative === true });
+        },
+      }));
+      expect(encryptedMeta).toEqual({ accountAuthoritative: false });
+      expect(readWolDirectorySnapshotForListResult(latestListResult).authoritative).toBe(false);
+      await Promise.resolve();
+      expect(freshReader.getDevice('global:user-1', 'sleeping-official-pc')).not.toBeNull();
+
+      // 3) Full official account directory omitting sleeping-official-pc DOES prune it.
+      __resetDeviceListCoalescingForTests();
+      let officialMeta: { accountAuthoritative: boolean } | undefined;
+      latestListResult = await handleListDevices(makeDeps({
+        apiFetch: vi.fn().mockResolvedValue({
+          devices: [
+            { deviceId: 'self-mac', name: 'Self', platform: 'darwin', appVersion: '1.0.0', lastSeenAt: '2026-04-17T00:00:00Z', online: true, busy: false, remoteControlEnabled: true, isSelf: true },
+          ],
+        }),
+        onDevicesListed: (devices, meta) => {
+          officialMeta = meta;
+          void wolService.syncOnlinePeers({ devices, authoritative: meta?.accountAuthoritative === true });
+        },
+      }));
+      expect(officialMeta).toEqual({ accountAuthoritative: true });
+      expect(readWolDirectorySnapshotForListResult(latestListResult).authoritative).toBe(true);
+      await Promise.resolve();
+      expect(freshReader.getDevice('global:user-1', 'sleeping-official-pc')).toBeNull();
+    } finally {
+      fsMod.rmSync(wolTempDir, { recursive: true, force: true });
+    }
+  });
 });

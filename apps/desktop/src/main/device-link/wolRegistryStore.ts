@@ -153,7 +153,9 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     unlinkSync: ports.fsOps?.unlinkSync ?? fs.unlinkSync,
   };
   let cachedPath: string | null = null;
-  let cachedMtimeMs = -1;
+  // Composite file signature prevents stale reads on filesystems with coarse mtime resolution
+  // (e.g. Windows NTFS ~15.6ms ticks) when another handle atomically replaces the registry file.
+  let cachedFileSignature: string | null = null;
   let cachedData: WolRegistryFileData | null = null;
   // In-process revocation tombstones guarantee a removed/revoked device, pruned unregistered
   // device, or cleared account is immediately blocked for this process even if disk read or
@@ -173,10 +175,14 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     return path.join(ports.getUserDataDir(), REGISTRY_FILE_NAME);
   }
 
+  function statSignature(stat: fs.Stats): string {
+    return `${stat.mtimeMs}:${stat.size}:${stat.ctimeMs}:${stat.ino}`;
+  }
+
   function syncPathCache(targetPath: string): void {
     if (cachedPath !== targetPath) {
       cachedPath = targetPath;
-      cachedMtimeMs = -1;
+      cachedFileSignature = null;
       cachedData = null;
       tombstonedByScope.clear();
       pendingPruneAllowlistByScope.clear();
@@ -233,7 +239,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     } catch (error) {
       const code = (error as NodeJS.ErrnoException | null)?.code;
       if (code === 'ENOENT') {
-        cachedMtimeMs = -1;
+        cachedFileSignature = null;
         cachedData = null;
         return { status: 'missing', data: { version: 1, accounts: {} } };
       }
@@ -241,19 +247,20 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
       log.warn('failed to stat wol registry', { code: errorCode });
       return { status: 'read_failed', errorCode };
     }
-    if (cachedData && stat.mtimeMs === cachedMtimeMs) {
+    const signature = statSignature(stat);
+    if (cachedData && signature === cachedFileSignature) {
       return { status: 'loaded', data: cachedData };
     }
     try {
       const raw = fsOps.readFileSync(targetPath, 'utf8');
       const parsed = normalizeRegistryData(JSON.parse(raw));
-      cachedMtimeMs = stat.mtimeMs;
+      cachedFileSignature = signature;
       cachedData = parsed;
       return { status: 'loaded', data: parsed };
     } catch (error) {
       const code = (error as NodeJS.ErrnoException | null)?.code;
       if (code === 'ENOENT') {
-        cachedMtimeMs = -1;
+        cachedFileSignature = null;
         cachedData = null;
         return { status: 'missing', data: { version: 1, accounts: {} } };
       }
@@ -281,9 +288,9 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
       try {
         const stat = fsOps.statSync(targetPath);
         cachedPath = targetPath;
-        cachedMtimeMs = stat.mtimeMs;
+        cachedFileSignature = statSignature(stat);
       } catch {
-        cachedMtimeMs = -1;
+        cachedFileSignature = null;
       }
       cachedData = data;
       clearPendingMutations();

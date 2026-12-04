@@ -326,6 +326,10 @@ type DeviceDirectoryResponse = {
    * proves nothing (a device that lives only on the other leg would look gone).
    */
   partial?: boolean;
+  /**
+   * Complete encrypted-only directory covers only a transport subset, not the full account.
+   */
+  encryptedOnly?: true;
 };
 let controllerDisplayNameRefreshGeneration = 0;
 const controllerDisplayNameFreshness = createControllerDisplayNameFreshnessTracker();
@@ -475,6 +479,7 @@ async function runControllerDisplayNamesFromDirectory(
   presenceRequestEpoch: number,
 ): Promise<void> {
   try {
+    const officialRelay = activeSelfHostedRelay() === null;
     await runAuthoritativeBackgroundDirectoryRefresh({
       fetchDirectory: () => deviceLinkApiFetch<DeviceDirectoryResponse>('/api/device-link/devices', {
         timeoutMs: 10_000,
@@ -507,6 +512,7 @@ async function runControllerDisplayNamesFromDirectory(
         });
         const appliedEvidence = applyControllerPresenceListSnapshot(result.devices ?? [], presenceRequestEpoch);
         if (!hasDeviceList || !Array.isArray(result.devices)) return;
+        const accountDirectory = officialRelay && activeSelfHostedRelay() === null && result.encryptedOnly !== true;
         const disabledControlIds = new Set(readDeviceLinkSettings().disabledControlDeviceIds);
         const selfId = client?.getSelfDeviceId() ?? authManager.getDeviceId();
         const wolDevices: WolAccountDevice[] = result.devices.map((device) => {
@@ -541,7 +547,10 @@ async function runControllerDisplayNamesFromDirectory(
             isSelf: deviceId === selfId,
           };
         });
-        void desktopWolService.syncOnlinePeers({ devices: wolDevices, authoritative: true }).catch(() => undefined);
+        void desktopWolService.syncOnlinePeers({
+          devices: wolDevices,
+          authoritative: accountDirectory,
+        }).catch(() => undefined);
       },
     });
   } catch (err) {
