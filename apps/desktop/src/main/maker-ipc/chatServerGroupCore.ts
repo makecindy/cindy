@@ -10,6 +10,9 @@ import {
   type GroupRepository,
 } from '@cindy/maker-shared/botGroupChat';
 import {
+  BOT_GROUP_BROADCAST_MENTION_LABELS, stripLeadingBotGroupMentions, type BotGroupMentionMember,
+} from '@cindy/maker-shared/botGroupMentions';
+import {
   chatGroupInvitationActor, chatGroupManagementActor, chatGroupMemberName, chatGroupOwnerName,
   chatGroupOwnCompanionRemoval, botGroupListMessage, botGroupListTaskTitle,
 } from '@cindy/maker-shared/botGroupPresentation';
@@ -109,6 +112,50 @@ const contentText = (m: Message, forModel: boolean) => m.deleted ? '（消息已
 export const bodyText = (m: Message) => readBotGroupThreadShareCard(m) ? '' : contentText(m, true);
 export const titleWords = (m?: Message) => m && !m.deleted && m.origin !== 'system'
   ? m.content.filter(block => block.type === 'text').map(block => block.text).join(' ').trim() : '';
+
+function titleMentionMembers(members: readonly Member[], labelOf: (member: Member, all: readonly Member[]) => string): BotGroupMentionMember[] {
+  const list: BotGroupMentionMember[] = members.map(member => ({
+    botId: member.id,
+    name: labelOf(member, members),
+    displayName: member.displayName || member.name,
+    nickname: member.nickname,
+  }));
+  list.push({ botId: 'cindy-assistant', name: BOT_GROUP_ASSISTANT_NAME });
+  return list;
+}
+
+/** Strip leading `@member` / broadcast mentions from group task title text. */
+export function stripGroupTitleMentions(
+  text: string,
+  members: readonly Member[],
+  labelOf: (member: Member, all: readonly Member[]) => string,
+): string {
+  return stripLeadingBotGroupMentions(text, {
+    members: titleMentionMembers(members, labelOf),
+    allLabels: BOT_GROUP_BROADCAST_MENTION_LABELS,
+  });
+}
+
+/**
+ * Derive a readable topic seed for a group task from a triggering or root message:
+ * strip leading `@mentions`, and when bare `@bot` replies with a quote, fall back to the quote excerpt.
+ */
+export function groupTitleSubject(
+  message: Message | undefined,
+  members: readonly Member[],
+  labelOf: (member: Member, all: readonly Member[]) => string,
+): string {
+  if (!message || message.deleted || message.origin === 'system') return '';
+  const mentionMembers = titleMentionMembers(members, labelOf);
+  const strip = (text: string) => stripLeadingBotGroupMentions(text, {
+    members: mentionMembers,
+    allLabels: BOT_GROUP_BROADCAST_MENTION_LABELS,
+  });
+  const own = strip(titleWords(message));
+  if (own) return own;
+  const quoted = readBotGroupQuote(message.content)?.excerpt?.trim();
+  return quoted ? strip(quoted) : '';
+}
 /** What people read: attachments render from the media blocks (`messageViews`), not as text. */
 export const displayText = (m: Message) => contentText(m, false);
 // The server makes a caption optional; an unnamed attachment still needs a visible name.

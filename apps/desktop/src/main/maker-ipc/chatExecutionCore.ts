@@ -26,7 +26,7 @@ import {
   ChatResponseError, chatErrorDiagnostic, recoverableAuth, retryableResponse,
 } from './chatServerErrors.js';
 import {
-  bodyBlocks, bodyText, chatId as id, isGroupRoom, taskCardOf, titleWords,
+  bodyBlocks, bodyText, chatId as id, groupTitleSubject, isGroupRoom, stripGroupTitleMentions, taskCardOf,
   type Actor, type ChatRequest, type Member, type Message, type Room, type Snapshot, type createChatGroupProjection,
 } from './chatServerGroupCore.js';
 import type { ChatUploadAttachment, createChatMediaCore } from './chatServerMediaCore.js';
@@ -670,7 +670,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     const omitted = replies.omitted ? [t('bots.groupChat.assistant.earlierOmitted')] : [];
     return {
       // Keep the root, then the newest visible messages, when the shared attachment budget fills up.
-      rootTitleText: titleWords(root),
+      rootTitleText: groupTitleSubject(root, s.members, memberName),
       attachmentSources: [...rootContext.included, ...replies.included.reverse()].filter(m => m.id !== quote?.messageId),
       visibleBackground: [...omitted, ...recentLines.filter((_, i) => recentMessages[i].id !== quote?.messageId)],
       heading: t(`bots.groupChat.assistant.${threadRootId ? first ? 'threadRecent' : 'threadNew' : first ? 'groupRecent' : 'groupNew'}`),
@@ -755,7 +755,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       // Words in the Thread of a task card it posted go into that task.
       if (source.threadRootId && await runInCardTask(run, s, Promise.resolve(source))) return;
       const task = await assistantTasks.forRequest(s.room, () => running.get(execution.id) === run && !run.settlement, source.threadRootId ?? undefined,
-        source.authorId === ports.selfId && !source.maskAttribution ? requestRepository(bodyText(source)) : null, titleWords(source));
+        source.authorId === ports.selfId && !source.maskAttribution ? requestRepository(bodyText(source)) : null, groupTitleSubject(source, s.members, memberName));
       if (!live()) throw new Error('STALE_EXECUTOR');
       const sessionId = task.sessionId;
       const threadRootId = source.threadRootId ?? undefined;
@@ -955,11 +955,14 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         }
         const threadRootId = run.plan || digest ? undefined : source?.threadRootId ?? undefined;
         const participant = s.members.find(member => member.id === execution.bot_id)?.name || bot.displayName;
-        const subject = run.plan
-          ? run.plan.steps.find(step => step.position === execution.plan_step && step.botId === execution.bot_id)?.task || run.plan.request_text
-          : threadRootId ? titleWords(source) : undefined;
         const purpose = digest ? t('bots.groupChat.mask.digestLabel')
           : execution.mask_kind === 'reply' ? t('bots.groupChat.mask.title') : undefined;
+        const planSubject = run.plan
+          ? run.plan.steps.find(step => step.position === execution.plan_step && step.botId === execution.bot_id)?.task || run.plan.request_text
+          : undefined;
+        const subject = planSubject !== undefined
+          ? (stripGroupTitleMentions(planSubject, s.members, memberName) || groupTitleSubject(source, s.members, memberName))
+          : (threadRootId || !purpose) ? groupTitleSubject(source, s.members, memberName) : undefined;
         const roomTitle = purpose ? `${purpose} · ${s.room.name}` : s.room.name;
         const name = formatGroupTaskName(roomTitle, participant, t('bots.groupChat.mask.catchup.main'), subject);
         const lane = await deps.ensureLane({ botId: bot.id, groupId: s.room.id, ...name,
@@ -1362,7 +1365,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
             throw new Error('STALE_EXECUTOR');
           }
           if (!run.accepted && lane.name.topic) deps.refineTopicTitle?.(lane.sessionId, lane.created ? lane.name.title : undefined, {
-            ...lane.name.topic, text: (!run.plan && titleWords(thread?.root)) || lane.name.topic.text,
+            ...lane.name.topic, text: (!run.plan && groupTitleSubject(thread?.root, s.members, memberName)) || lane.name.topic.text,
           });
           run.accepted = true;
           run.lifecycle.markDispatched();

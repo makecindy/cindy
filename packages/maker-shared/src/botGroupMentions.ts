@@ -377,6 +377,43 @@ export function botGroupMentionRanges(text: string, rawLabel: string): { start: 
   return ranges;
 }
 
+/** Localized broadcast mention labels the composer can insert, plus common typed forms. */
+export const BOT_GROUP_BROADCAST_MENTION_LABELS = [
+  '所有人', '所有伙伴', '所有夥伴', '全員', '모두', 'everyone', 'all', 'all bots', 'bots',
+] as const;
+
+const LEADING_MENTION_SEPARATORS = /^[\s,，:：、]+/;
+
+/**
+ * Strip leading `@member` / broadcast mentions from a group message before using it as a
+ * task title seed (e.g. `@小助理 排查 429` -> `排查 429`), while leaving mid-sentence
+ * mentions and arbitrary `@scope/pkg` or `@decorator` tokens untouched.
+ */
+export function stripLeadingBotGroupMentions(
+  text: string,
+  input: {
+    members: readonly BotGroupMentionMember[];
+    allLabels?: readonly string[];
+    allBotLabels?: readonly string[];
+  },
+): string {
+  const entries = buildLabelEntries(input.members, input.allLabels ?? [], input.allBotLabels);
+  let rest = text.trim();
+  while (rest.startsWith('@') || rest.startsWith('＠')) {
+    const entry = entries.find((candidate) => {
+      const len = candidate.label.length;
+      const next = rest[1 + len];
+      if (next === '/' || !endsAtBoundary(candidate.label, next)) return false;
+      return candidate.all || candidate.allBots
+        ? rest.slice(1, 1 + len).toLocaleLowerCase() === candidate.label.toLocaleLowerCase()
+        : rest.startsWith(candidate.label, 1);
+    });
+    if (!entry) break;
+    rest = rest.slice(1 + entry.label.length).replace(LEADING_MENTION_SEPARATORS, '');
+  }
+  return rest;
+}
+
 /** Split message text so `@name` tokens can be shown as mention chips. */
 export function splitBotGroupMentionSegments(
   text: string,
