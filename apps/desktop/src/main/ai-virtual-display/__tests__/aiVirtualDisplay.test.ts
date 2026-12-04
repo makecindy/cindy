@@ -873,17 +873,24 @@ describe('LinuxAiVirtualDisplayBackend', () => {
       expect(receivedBytes).toBe(0);
 
       // Positive control: when connected peer matches expectedServerPid, setup packet IS sent.
-      const matched = await hasViewableX11WindowForPid({
-        display: ':99',
-        xauthority: authFile,
-        pid: 8002,
-        expectedServerPid: process.pid,
-        socketPath,
-        verifySocketOwner: async () => true,
-        ...(process.platform !== 'linux' ? { verifyConnectedPeer: async () => true } : {}),
-      });
-      expect(matched).toBe(false);
-      expect(receivedBytes).toBeGreaterThan(0);
+      // Also verify SO_PEERCRED resolves python3 from standard system directories even under an empty PATH.
+      const originalPath = process.env.PATH;
+      process.env.PATH = '';
+      try {
+        const matched = await hasViewableX11WindowForPid({
+          display: ':99',
+          xauthority: authFile,
+          pid: 8002,
+          expectedServerPid: process.pid,
+          socketPath,
+          verifySocketOwner: async () => true,
+          ...(process.platform !== 'linux' ? { verifyConnectedPeer: async () => true } : {}),
+        });
+        expect(matched).toBe(false);
+        expect(receivedBytes).toBeGreaterThan(0);
+      } finally {
+        process.env.PATH = originalPath;
+      }
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       await fs.rm(tmpDir, { recursive: true, force: true });

@@ -220,6 +220,7 @@ export async function routeManagedBrowserToVirtualDisplay(
       xauthority: launchEnv.XAUTHORITY,
       pid,
       ...(launchEnv.serverPid !== undefined ? { expectedServerPid: launchEnv.serverPid } : {}),
+      ...(launchEnv.peerCredPythonPath ? { pythonPath: launchEnv.peerCredPythonPath } : {}),
     });
     assertAuthorized?.();
 

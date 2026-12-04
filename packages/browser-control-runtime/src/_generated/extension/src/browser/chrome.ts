@@ -1169,7 +1169,7 @@ export async function launchOpenClawChrome(
     return { displayEnv, env, launchOptions: effectiveOptions };
   };
   let activeLaunchDisplay = resolveCurrentLaunchDisplay();
-  const initialLaunchDisplayEnv = activeLaunchDisplay.displayEnv;
+  let requiredVirtualDisplay = Boolean(activeLaunchDisplay.displayEnv);
   let headlessMode = resolveManagedBrowserHeadlessMode(
     resolved,
     profile,
@@ -1281,10 +1281,15 @@ export async function launchOpenClawChrome(
     // Re-read and verify the live virtual display endpoint immediately before
     // EVERY spawn attempt (including executable rediscovery retries) so a display
     // exit or replacement never spawns against stale DISPLAY/XAUTHORITY or reports
-    // a mismatched headlessMode.
+    // a mismatched headlessMode. Once any attempt in this launch selects a virtual
+    // display, requiredVirtualDisplay latches true so subsequent retries never spill
+    // onto the host physical desktop.
     const prepareSpawnAttempt = async () => {
       activeLaunchDisplay = resolveCurrentLaunchDisplay();
-      if (initialLaunchDisplayEnv && !activeLaunchDisplay.displayEnv) {
+      if (activeLaunchDisplay.displayEnv) {
+        requiredVirtualDisplay = true;
+      }
+      if (requiredVirtualDisplay && !activeLaunchDisplay.displayEnv) {
         throw new BrowserProfileUnavailableError(
           `Browser profile "${profile.name}" cannot launch: AI virtual display exited before Chrome started.`,
         );
@@ -1333,15 +1338,46 @@ export async function launchOpenClawChrome(
         userDataDir,
         ...activeLaunchDisplay.launchOptions,
       });
-      return { args, env: activeLaunchDisplay.env };
+      return {
+        args,
+        env: activeLaunchDisplay.env,
+        displayEnv: activeLaunchDisplay.displayEnv,
+      };
     };
     // stdio tuple: discard stdout to prevent buffer saturation in constrained
     // environments (e.g. Docker), while keeping stderr piped for diagnostics.
     // Cast to ChildProcessWithoutNullStreams so callers can use .stderr safely;
     // the tuple overload resolution varies across @types/node versions.
     while (true) {
-      const { args, env } = await prepareSpawnAttempt();
-      const preparedSpawn = prepareOomScoreAdjustedSpawn(exe.path, args, { env });
+      const prepared = await prepareSpawnAttempt();
+      // Final synchronous endpoint re-read in the exact same turn as spawn() so no
+      // microtask gap between async preparation and spawn() can launch against a
+      // stale, replaced, or exited virtual display.
+      const finalDisplay = resolveCurrentLaunchDisplay();
+      if (requiredVirtualDisplay && !finalDisplay.displayEnv) {
+        throw new BrowserProfileUnavailableError(
+          `Browser profile "${profile.name}" cannot launch: AI virtual display exited before Chrome started.`,
+        );
+      }
+      if (
+        prepared.displayEnv &&
+        (!finalDisplay.displayEnv ||
+          finalDisplay.displayEnv.DISPLAY !== prepared.displayEnv.DISPLAY ||
+          finalDisplay.displayEnv.XAUTHORITY !== prepared.displayEnv.XAUTHORITY)
+      ) {
+        throw new BrowserProfileUnavailableError(
+          `Browser profile "${profile.name}" cannot launch: AI virtual display changed before Chrome started.`,
+        );
+      }
+      if (!prepared.displayEnv && finalDisplay.displayEnv) {
+        // A virtual display came online during the microtask turn; re-run preparation
+        // to verify and bind to it rather than launching onto the physical display.
+        requiredVirtualDisplay = true;
+        continue;
+      }
+      const preparedSpawn = prepareOomScoreAdjustedSpawn(exe.path, prepared.args, {
+        env: prepared.env,
+      });
       let proc: ChildProcess | undefined;
       let stderrOutput = "";
       try {

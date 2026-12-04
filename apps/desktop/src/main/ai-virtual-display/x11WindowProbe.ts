@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { constants as fsConstants } from 'node:fs';
 import fs from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
@@ -23,6 +24,26 @@ const PYTHON_SO_PEERCRED_SCRIPT = [
   '    s.close()',
 ].join('\n');
 
+async function resolvePython3Executable(env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
+  const standardDirs = [
+    path.posix.join('/', 'usr', 'bin'),
+    path.posix.join('/', 'usr', 'local', 'bin'),
+    path.posix.join('/', 'bin'),
+  ];
+  const pathDirs = (env.PATH ?? '').split(path.delimiter).filter(Boolean);
+  const dirs = [...new Set([...standardDirs, ...pathDirs])];
+  for (const dir of dirs) {
+    const candidate = path.join(dir, 'python3');
+    try {
+      await fs.access(candidate, fsConstants.X_OK);
+      return candidate;
+    } catch {
+      // Keep scanning.
+    }
+  }
+  return null;
+}
+
 /**
  * Verifies the live connected AF_UNIX peer credentials (`SO_PEERCRED`) on an
  * already-established `net.Socket` FD before any Xauthority bytes are written.
@@ -34,6 +55,7 @@ export async function isConnectedUnixSocketPeerOwnedByPid(params: {
   socket: net.Socket;
   expectedServerPid: number;
   socketPath?: string;
+  pythonPath?: string;
 }): Promise<boolean> {
   if (
     process.platform !== 'linux' ||
@@ -44,6 +66,10 @@ export async function isConnectedUnixSocketPeerOwnedByPid(params: {
   }
   const fd = (params.socket as unknown as { _handle?: { fd?: number } })._handle?.fd;
   if (typeof fd !== 'number' || !Number.isSafeInteger(fd) || fd < 0) {
+    return false;
+  }
+  const pythonExec = params.pythonPath ?? (await resolvePython3Executable());
+  if (!pythonExec) {
     return false;
   }
 
@@ -59,7 +85,7 @@ export async function isConnectedUnixSocketPeerOwnedByPid(params: {
 
     let child;
     try {
-      child = spawn('python3', ['-c', PYTHON_SO_PEERCRED_SCRIPT], {
+      child = spawn(pythonExec, ['-c', PYTHON_SO_PEERCRED_SCRIPT], {
         stdio: ['ignore', 'pipe', 'ignore', fd],
       });
     } catch {
@@ -430,7 +456,10 @@ export interface X11WindowProbeParams {
     socket: net.Socket;
     expectedServerPid: number;
     socketPath: string;
+    pythonPath?: string;
   }) => Promise<boolean> | boolean;
+  /** Optional resolved python3 executable path for SO_PEERCRED verification. */
+  pythonPath?: string;
   timeoutMs?: number;
 }
 
@@ -493,6 +522,7 @@ export async function hasViewableX11WindowForPid(params: X11WindowProbeParams): 
               socket,
               expectedServerPid: params.expectedServerPid,
               socketPath,
+              ...(params.pythonPath ? { pythonPath: params.pythonPath } : {}),
             }),
           );
         } catch {

@@ -614,6 +614,42 @@ describe('managed Chrome startup failures', () => {
     }
   });
 
+  it('latches virtual display requirement when Xvfb appears after preflight and refuses to fall back to physical DISPLAY on ENOENT retry', async () => {
+    useLinux();
+    vi.stubEnv('OPENCLAW_CHILD_OOM_SCORE_ADJ', '0');
+    vi.stubEnv('DISPLAY', ':0');
+    vi.stubEnv('XAUTHORITY', path.join(os.tmpdir(), 'main-session-xauth'));
+    const xvfbAuth = path.join(os.tmpdir(), 'cindy-xvfb-99', 'Xauthority');
+    let providerCalls = 0;
+    setBrowserLaunchDisplayEnvProvider(() => {
+      providerCalls += 1;
+      // Call 1 (preflight): Xvfb not active yet -> returns null.
+      if (providerCalls === 1) return null;
+      // Attempt 1 (before first spawn): Xvfb is now active -> returns :99.
+      if (vi.mocked(spawn).mock.calls.length === 0) {
+        return {
+          DISPLAY: ':99',
+          XAUTHORITY: xvfbAuth,
+          verify: async () => vi.mocked(spawn).mock.calls.length === 0,
+        };
+      }
+      // After attempt 1 ENOENT: Xvfb has exited -> returns null; retry must NOT fall back to :0.
+      return null;
+    });
+    try {
+      plans = ['ENOENT', 'ready'];
+      await expect(launch(undefined, undefined, false)).rejects.toThrow(
+        /AI virtual display exited before Chrome started/i,
+      );
+      expect(spawn).toHaveBeenCalledTimes(1);
+      const firstSpawnEnv = (vi.mocked(spawn).mock.calls[0]?.[2] as { env?: NodeJS.ProcessEnv })?.env;
+      expect(firstSpawnEnv?.DISPLAY).toBe(':99');
+      expect(firstSpawnEnv?.XAUTHORITY).toBe(xvfbAuth);
+    } finally {
+      setBrowserLaunchDisplayEnvProvider(null);
+    }
+  });
+
   it('uses explicit launchOptions.env consistently for headless calculation, args, and spawn without leaking virtual display env', async () => {
     useLinux();
     vi.stubEnv('DISPLAY', ':0');

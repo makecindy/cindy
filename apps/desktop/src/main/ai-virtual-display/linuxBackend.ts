@@ -95,6 +95,7 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
   private activeDisplay: AiVirtualDisplayInfo | null = null;
   private authDir: string | null = null;
   private authFile: string | null = null;
+  private peerCredPythonPath: string | null = null;
   private closing = false;
 
   constructor(deps: LinuxAiVirtualDisplayDeps = {}) {
@@ -181,6 +182,7 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
       DISPLAY: display,
       XAUTHORITY: xauthority,
       serverPid,
+      ...(this.peerCredPythonPath ? { peerCredPythonPath: this.peerCredPythonPath } : {}),
       verify: async () => {
         if (
           this.closing ||
@@ -212,7 +214,7 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
 
   private async detectBackend(): Promise<
     | { kind: 'hyprland'; python: string; script: string }
-    | { kind: 'xvfb'; xvfb: string; hasPeerCredVerifier: boolean }
+    | { kind: 'xvfb'; xvfb: string; python: string | null; hasPeerCredVerifier: boolean }
     | null
   > {
     if (this.deps.platform !== 'linux') return null;
@@ -233,7 +235,7 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
       this.deps.findExecutable('python3'),
     ]);
     if (xvfb) {
-      return { kind: 'xvfb', xvfb, hasPeerCredVerifier: Boolean(python) };
+      return { kind: 'xvfb', xvfb, python, hasPeerCredVerifier: Boolean(python) };
     }
 
     return null;
@@ -336,7 +338,13 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
         assertAuthorized,
       );
     }
-    return this.createXvfb(detected.xvfb, options, onUnexpectedExit, assertAuthorized);
+    return this.createXvfb(
+      detected.xvfb,
+      detected.python,
+      options,
+      onUnexpectedExit,
+      assertAuthorized,
+    );
   }
 
   private async createHyprland(
@@ -442,6 +450,7 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
 
   private async createXvfb(
     xvfbBin: string,
+    peerCredPythonPath: string | null,
     options: AiVirtualDisplayCreateOptions,
     onUnexpectedExit: () => void,
     assertAuthorized?: () => void,
@@ -503,6 +512,7 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
     this.activeMode = 'xvfb';
     this.authDir = authDir;
     this.authFile = authFile;
+    this.peerCredPythonPath = peerCredPythonPath;
     child.stderr?.resume();
 
     let exitedEarly = false;
@@ -516,6 +526,7 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
         this.activeMode = null;
         this.authDir = null;
         this.authFile = null;
+        this.peerCredPythonPath = null;
       }
       if (dirToClean) void this.deps.rm(dirToClean).catch(() => undefined);
       if (!this.closing && wasActive) onUnexpectedExit();
@@ -666,6 +677,7 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
     this.activeMode = null;
     this.authDir = null;
     this.authFile = null;
+    this.peerCredPythonPath = null;
     rpc?.dispose();
 
     if (child) {

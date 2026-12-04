@@ -52,6 +52,8 @@ export interface AiVirtualDisplayLaunchEnv {
   XAUTHORITY: string;
   /** Host-local owning Xvfb PID used to verify socket ownership before probing with Xauthority. */
   serverPid?: number;
+  /** Resolved python3 executable path used for SO_PEERCRED socket peer verification (aligned with probe()). */
+  peerCredPythonPath?: string;
   /** Host-bound live validator invoked immediately before spawning Chrome onto this endpoint. */
   verify?: () => boolean | Promise<boolean>;
 }
