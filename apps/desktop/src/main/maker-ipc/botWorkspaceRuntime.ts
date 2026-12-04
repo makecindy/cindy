@@ -44,11 +44,18 @@ export class BotPlanWorkDirUnavailableError extends Error {
   }
 }
 
+/**
+ * 伙伴工作区「不在」和「读不出来」是两回事。目录不在（伙伴还没有工作区）才退到对话目录；
+ * 目录在却读不出来（权限、掉线的移动盘、繁忙的挂载点）必须让调用方看见这个失败 ——
+ * 否则伙伴在没人察觉的情况下被挪进对话会话，规则与产出都落到项目外面。
+ */
 async function isExistingDirectory(dir: string): Promise<boolean> {
   try {
     return (await stat(dir)).isDirectory();
-  } catch {
-    return false;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return false;
+    throw error;
   }
 }
 
