@@ -336,6 +336,12 @@ export function ModelAdvancedDrawer({
   const imageInputOverride = useModelImageInputOverride(open ? contextTarget : null);
   const canEditProtocol = provider.source === 'user' && !provider.auth?.native && !isManagedSidecarProviderId(provider.id);
   /**
+   * `reasoning-efforts` and the batch channel shipped together. A remote instance that
+   * advertises batch edits therefore accepts the declaration; one that does not still
+   * advertises `model-edit` but would reject this variant, so hide the control instead.
+   */
+  const canDeclareReasoningEfforts = !source || Boolean(source.editModels);
+  /**
    * 自定义模型原先没有声明推理能力的入口：没有目录/实报档位时，默认推理强度和选择器
    * 胶囊一起消失，用户只能接受供应商默认。这里让用户自己勾选模型实际支持的档位，
    * 写回 provider runtime 配置；全部不勾选 = 不向该模型发送推理强度。
@@ -396,7 +402,8 @@ export function ModelAdvancedDrawer({
     // declaration ("do not send an effort") dirty enough to save.
     (reasoningTouched && !explicitReasoning && declaredReasoningEfforts.length === 0 && reasoningDraft.length === 0);
   const saveReasoningEfforts = async () => {
-    if (!row || !canEditProtocol || reasoningSaving || configSaveInFlightRef.current) return;
+    if (!row || !canEditProtocol || !canDeclareReasoningEfforts || reasoningSaving
+      || configSaveInFlightRef.current) return;
     const efforts = [...reasoningDraft];
     const defaultEffort =
       reasoningDefault && efforts.includes(reasoningDefault) ? reasoningDefault : efforts[0] ?? null;
@@ -410,15 +417,9 @@ export function ModelAdvancedDrawer({
     setReasoningSaving(true);
     try {
       if (source) {
-        // One remote config write for every engine when the instance supports it; the
-        // per-edit fallback keeps older instances working (each edit re-reads the config).
-        if (source.editModels) {
-          if (!await source.editModels(provider, edits)) throw new Error('save failed');
-        } else {
-          for (const item of edits) {
-            if (!await source.editModel(provider, item.agent, item.modelId, item.edit)) throw new Error('save failed');
-          }
-        }
+        // One remote config write for every engine; a batch-capable instance is new
+        // enough to validate the reasoning declaration.
+        if (!await source.editModels!(provider, edits)) throw new Error('save failed');
       } else {
         // One config snapshot for every engine: saving them one by one would let the
         // later whole-runtime write undo the earlier one.
@@ -428,6 +429,9 @@ export function ModelAdvancedDrawer({
         }
         if (!(await updateCustomProvider(config, {}, { source: 'manual-settings' })).ok) throw new Error('save failed');
       }
+      // The declaration is now stored (including an explicit empty one), so the empty
+      // draft no longer represents an unsaved change.
+      setReasoningTouched(false);
     } catch {
       toast.error(t('settings.providers.custom.toast.saveFailed'));
     } finally {
@@ -1398,7 +1402,7 @@ export function ModelAdvancedDrawer({
                     </Row>
                   </Section>
 
-                  {canEditProtocol && conversational && (
+                  {canEditProtocol && conversational && canDeclareReasoningEfforts && (
                     <Section
                       title={t('settings.providers.custom.fields.modelReasoningEfforts')}
                     >

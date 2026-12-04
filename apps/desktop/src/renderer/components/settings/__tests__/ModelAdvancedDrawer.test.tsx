@@ -5,6 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BUNDLED_CATALOG, buildUserProvider, resolveModelMetadata } from '@cindy/model-providers';
 import type { CatalogModel, ProviderView } from '@cindy/model-providers';
 
+import { ModelSettingsSourceContext } from '../modelSettingsSource';
+import type { ModelSettingsSource } from '../modelSettingsSource';
+
 const mocks = vi.hoisted(() => ({
   priceProps: vi.fn(),
   realPricing: false,
@@ -527,9 +530,38 @@ describe('model advanced editor', () => {
       const config = update.mock.calls[0]![0] as Parameters<typeof buildUserProvider>[0];
       expect(config.runtimes.pi!.models[0]).toMatchObject({ reasoning: false });
       expect(config.runtimes.pi!.models[0]).not.toHaveProperty('reasoningEfforts');
+      // 写成功后不再算作未保存改动，避免重复写同一份声明。
+      await waitFor(() => expect(save.hasAttribute('disabled')).toBe(true));
     } finally {
       Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous });
     }
+  });
+
+  it('hides the reasoning declaration on a remote instance that predates the edit', () => {
+    const source = { ...buildUserProvider({ id: 'relay', name: 'Relay', auth: { method: 'apiKey' }, runtimes: {
+      pi: { baseUrl: 'https://chat.example.invalid/v1', models: [{ id: 'private-chat', name: 'Private' }] },
+    } }), connected: true } as ProviderView;
+    const primary = source.models.pi![0]!;
+    // 旧版远端只广告 model-edit，schema 不认识 reasoning-efforts，也没有批量通道。
+    const remote = {
+      visibilityVersion: 0,
+      isModelEnabled: () => true,
+      isModelVisibilityCustomized: () => false,
+      setModelVisibilities: vi.fn(),
+      resetModelVisibilities: vi.fn(),
+      setModelDisable: vi.fn(async () => ({ ok: true })),
+      getEffort: () => undefined,
+      setEffort: vi.fn(),
+      editModel: vi.fn(async () => true),
+      maker: {},
+    } as unknown as ModelSettingsSource;
+    render(
+      <ModelSettingsSourceContext.Provider value={remote}>
+        <ModelAdvancedDrawer provider={source} row={{ id: primary.id, name: primary.name, avail: ['pi'], byAgent: { pi: primary } }} open
+          onOpenChange={vi.fn()} pricePresentationOf={() => null} onDisable={vi.fn()} disabled={false} paymentRequired={false} />
+      </ModelSettingsSourceContext.Provider>,
+    );
+    expect(screen.queryByRole('checkbox', { name: 'effortLevels.high' })).toBeNull();
   });
 
   it('keeps the effective model default when no explicit default is stored', () => {
