@@ -2514,6 +2514,7 @@ describe('AcpSession agent modes', () => {
     await wrapped.setPermissionMode('plan');
     await wrapped.setPermissionMode('ask');
     expect(modeChanges(agent)).toEqual(['default', 'plan', 'default']);
+    expect(wrapped.stablePermissionModeState?.mode).toBe('ask');
     await wrapped.close();
 
     // An ACP agent with no mode config option at all still offers ask / auto / bypassPermissions.

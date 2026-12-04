@@ -264,10 +264,12 @@ describe('Maker: agent on another computer', () => {
   });
 
   // 测试价值
-  // - 生产入口与可观察结果：控制端通过 Maker.createSession 连接运行旧版本 Cindy 的远端 ACP 执行端（negotiatedCapabilities 未包含 auto 且使用 default）时，Session.capabilities 与 onCapabilitiesChange 仍暴露 auto，且 setPermissionMode('auto') / setPermissionMode('ask') 均能正常透传到远端 handle。
-  // - 规则依据：跨端兼容要求升级控制端后即刻修复远程 ACP 的群成员自动审批，无需强依赖远端同步升级。
-  // - 最小失败输入与 tier：unit，远端 ACP handle 的 negotiatedCapabilities.permissionModes 仅有 [default, plan, bypassPermissions]。
-  it('exposes Cindy auto mode and ask<->default equivalence for remote ACP sessions from older peers', async () => {
+  // - 生产入口与可观察结果：Maker 远端 ACP 会话的权限列表与更新事件以执行端上报为准，拒绝未上报的 auto；
+  //   ask 仍可调用执行端的 default，控制端的权限快照保留调用方提交的档位。
+  // - 规则依据：PR #15535 审查发现旧端可能留在 plan，以及伙伴/自动化要求快照和落盘值一致。
+  // - 现有覆盖缺口：其它远端能力用例未验证档位列表、别名调用或运行态快照。
+  // - 最小失败输入与 tier：unit，远端 ACP 只上报 [default, plan, bypassPermissions]，调用 auto / ask。
+  it('uses the remote ACP permission modes while preserving the requested mode in snapshots', async () => {
     const setPermissionMode = vi.fn(async () => {});
     const capListeners = new Set<(caps: Capabilities) => void>();
     const legacyPeerCaps = {
@@ -291,6 +293,7 @@ describe('Maker: agent on another computer', () => {
     const maker = new Maker({ agents: {}, storage: storage(), logger, startDeviceAgentSession: async () => remoteAcp });
     const session = await maker.createSession({
       id: 'task-remote-acp-auto',
+      permissionMode: 'plan',
       agentKind: 'acp',
       workingDir: '/repo',
       model: 'gemini-4-neon',
@@ -298,15 +301,22 @@ describe('Maker: agent on another computer', () => {
       agentDeviceId: 'dev-b',
     });
 
-    expect(session.capabilities.permissionModes.map((m) => m.id)).toEqual(['default', 'auto', 'plan', 'bypassPermissions']);
+    expect(session.capabilities.permissionModes.map((m) => m.id)).toEqual(['default', 'plan', 'bypassPermissions']);
     const pushed: string[][] = [];
     session.onCapabilitiesChange((caps) => pushed.push(caps.permissionModes.map((m) => m.id)));
     for (const listener of capListeners) listener(legacyPeerCaps);
-    expect(pushed).toEqual([['default', 'auto', 'plan', 'bypassPermissions']]);
+    expect(pushed).toEqual([['default', 'plan', 'bypassPermissions']]);
 
-    await session.setPermissionMode('auto');
+    await expect(session.setPermissionMode('auto')).rejects.toThrow(NotSupportedError);
+    expect(setPermissionMode).not.toHaveBeenCalled();
+    expect(session.stablePermissionModeState?.mode).toBe('plan');
+
     await session.setPermissionMode('ask');
-    expect(setPermissionMode.mock.calls).toEqual([['auto'], ['default']]);
+    expect(session.stablePermissionModeState?.mode).toBe('ask');
+    const temporary = await session.setPermissionModeTracked('plan');
+    await expect(session.setPermissionModeIfUnchanged(temporary, 'ask')).resolves.toBe(true);
+    expect(session.stablePermissionModeState?.mode).toBe('ask');
+    expect(setPermissionMode.mock.calls).toEqual([['default'], ['plan'], ['default']]);
     await maker.shutdown();
   });
 

@@ -3,7 +3,6 @@ import {
   parseOutputLimitDetails,
   type OutputLimitDetails,
 } from '@cindy/maker-shared';
-import { ensureAcpAutoPermissionMode } from './agents/acp/capabilities.js';
 /**
  * Session — 单次 agent 会话的上层包装。
  *
@@ -525,11 +524,7 @@ function createSendReservation(generation: number): SendReservation {
  * (including after a reconnect), so never advertise a capability whose backing
  * handle method is absent on this computer.
  */
-function capabilitiesForRemoteHandle(
-  base: Capabilities,
-  handle: AgentSessionHandle,
-  agentKind?: EngineKind,
-): Capabilities {
+function capabilitiesForRemoteHandle(base: Capabilities, handle: AgentSessionHandle): Capabilities {
   const overrides: Partial<Capabilities> = {};
   let changed = false;
   if (base?.rewind?.supported && typeof handle.commitRewindFiles !== 'function') {
@@ -564,20 +559,6 @@ function capabilitiesForRemoteHandle(
     };
     changed = true;
   }
-  // Older remote hosts may omit Cindy's `auto` mode from ACP negotiatedCapabilities when the
-  // external agent did not declare its own `auto` mode; AcpSession handles `auto` via Cindy
-  // Auto-Review (and older builds fail closed to `ask`), so advertise it on the controller too.
-  if (
-    agentKind === 'acp'
-    && Array.isArray(base?.permissionModes)
-    && base.permissionModes.length > 0
-    && base.setPermissionModeMidSession?.supported
-    && typeof handle.setPermissionMode === 'function'
-    && !base.permissionModes.some((mode) => mode.id === 'auto')
-  ) {
-    overrides.permissionModes = ensureAcpAutoPermissionMode(base.permissionModes);
-    changed = true;
-  }
   return changed ? { ...base, ...overrides } : base;
 }
 
@@ -598,7 +579,7 @@ export class Session {
     const base = this.agentKind === 'acp'
       ? this.handle.negotiatedCapabilities ?? this.initialCapabilities
       : this.initialCapabilities;
-    return this.agentDeviceId ? capabilitiesForRemoteHandle(base, this.handle, this.agentKind) : base;
+    return this.agentDeviceId ? capabilitiesForRemoteHandle(base, this.handle) : base;
   }
 
   /** ACP-only command names used when sanitizing host-added wire notes. */
@@ -2146,7 +2127,7 @@ export class Session {
   /** Subscribe to per-session negotiated capability changes (plugin ACP engines). */
   onCapabilitiesChange(listener: (capabilities: Capabilities) => void): () => void {
     return this.handle.onCapabilitiesChange?.((next) => {
-      listener(this.agentDeviceId ? capabilitiesForRemoteHandle(next, this.handle, this.agentKind) : next);
+      listener(this.agentDeviceId ? capabilitiesForRemoteHandle(next, this.handle) : next);
     }) ?? (() => undefined);
   }
 
@@ -2366,12 +2347,12 @@ export class Session {
   }
 
   async setPermissionMode(mode: PermissionMode): Promise<void> {
-    const resolvedMode = this.resolveSupportedPermissionMode(mode);
+    this.resolveSupportedPermissionMode(mode);
     this.externalPermissionModeChangesInFlight += 1;
     const operation = this.externalPermissionModeChangeChain.catch(() => undefined).then(async () => {
       // The owner's live permission choice applies equally to IM and Desktop
       // turns. Host leases fence new sends/retirement, not permission changes.
-      await this.setPermissionModeTracked(resolvedMode);
+      await this.setPermissionModeTracked(mode);
     });
     const tracked = operation.finally(() => {
       this.externalPermissionModeChangesInFlight -= 1;
@@ -2392,8 +2373,10 @@ export class Session {
       this.ensureActive();
       const fromMode = this.permissionModeStateValue.mode;
       await this.handle.setPermissionMode!(resolvedMode);
+      // Host consumers compare this snapshot with the persisted, requested mode.
+      // Only the engine call needs its advertised alias.
       this.permissionModeStateValue = {
-        mode: resolvedMode,
+        mode,
         generation: this.permissionModeStateValue.generation + 1,
       };
       // 轮 40-w4-t8 HIGH:权限档切换(尤其放宽到 Full access)是安全边界变更,
@@ -2403,9 +2386,9 @@ export class Session {
         sessionId: this.id,
         agentKind: this.agentKind,
         fromMode,
-        toMode: resolvedMode,
+        toMode: mode,
         generation: this.permissionModeStateValue.generation,
-        widenedToBypass: resolvedMode === 'bypassPermissions' && fromMode !== 'bypassPermissions',
+        widenedToBypass: mode === 'bypassPermissions' && fromMode !== 'bypassPermissions',
       });
       return this.permissionModeState;
     });
@@ -2437,7 +2420,7 @@ export class Session {
         return false;
       }
       await this.handle.setPermissionMode!(resolvedMode);
-      this.permissionModeStateValue = { mode: resolvedMode, generation: current.generation + 1 };
+      this.permissionModeStateValue = { mode, generation: current.generation + 1 };
       return true;
     });
     const tracked = operation.finally(() => {

@@ -43,7 +43,7 @@ export const ACP_SUPPORTED_PERMISSION_MODES: ReadonlySet<PermissionMode> = new S
 
 /**
  * Ensures Cindy's Auto-Review mode (`auto`) is offered for an ACP permission list even when the
- * external agent does not declare its own `auto` mode (or an older remote host omitted it).
+ * external agent does not declare its own `auto` mode.
  * Preserves the agent's own `auto` entry and ordering when already present.
  */
 export function ensureAcpAutoPermissionMode(modes: readonly PermissionModeDescriptor[]): PermissionModeDescriptor[] {

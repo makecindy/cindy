@@ -29,6 +29,7 @@ ACP `thought_level` 取值映射的集合相同）：非数组、非字符串或
 ACP `mode` 配置项取值忽略大小写与 `-` / `_` 后与之相同才算，与 maker-core `mapModeValues` 同一规则）：校验方式同 `efforts`，保持 Agent 的顺序。
 Host 把它们列进权限菜单，未含 `auto` 时补入 Cindy 的 `auto`（位于 `plan` 之前，否则位于末尾 `bypassPermissions` 之前），末尾固定加 Cindy 的 `bypassPermissions`；切换时引擎层用 `session/set_config_option` 切 Agent 的模式（Agent 未声明自有 `auto` 时切回其 `default`/`ask` 模式，由 Cindy 接管自动审批）。
 在 `auto` 档（非计划模式）下，`session/request_permission` 与宿主侧权限复核（`reviewHostPermissionAction`）均接入 Cindy 统一自动审批，必要时再由用户确认。其余非 `bypassPermissions` 档位的普通权限请求仍逐个由用户确认；普通会话中已挂载的第一方 MCP 工具在各非 `bypassPermissions` 档位遵循审批策略（`getMcpToolApprovalPolicy` / `getMcpToolApprovalEvidence`），其中 `auto-approve` 可直接放行。旧 Host 丢弃这两个字段；不发的插件提供与内置引擎统一的「默认权限 / 自动审批 / 完全访问」，`ask` 与 `default` 跨引擎等价识别（包括 `Session.setPermissionMode` 与插件任务权限校验）。任务行的 `permission_mode` 仍只存 Cindy 已有的取值。
+远程 ACP 会话的权限列表以执行端协商结果为准；旧执行端未上报 `auto` 时，控制端不补报该档位。会话快照和持久化保留调用方请求的权限 ID，仅调用引擎时解析 `ask` 与 `default` 别名。
 
 刷新（Host → 插件逻辑页，经既有 `ghost-pipe:message` / `cindy.onHostMessage`）：打开模型选择器时 Host 发
 `{ type: 'harnesses-refresh-requested' }`，同一插件 10 分钟内最多一次，逻辑页不在线不发；插件不回复，重新 `PUT /harnesses`。
