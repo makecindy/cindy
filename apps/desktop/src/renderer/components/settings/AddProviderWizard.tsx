@@ -129,7 +129,7 @@ interface AddProviderWizardProps {
 
 type Selection =
   | { kind: 'oauth'; provider: ProviderView }
-  | { kind: 'preset'; preset: ProviderPreset }
+  | { kind: 'preset'; preset: ProviderPreset; recommendationPreset?: ProviderPreset }
   /** 内置 API-key 供应商(如 Gemini 图像来源,2026-07):保存 key 即连接,无自定义供应商落库。 */
   | { kind: 'builtinApiKey'; provider: ProviderView }
   | { kind: 'ollama-onboarding' }
@@ -988,7 +988,8 @@ export function AddProviderWizard({
                 [agent]: model.userModelConfig?.discoveredCost ?? model.discoveredCost },
             });
           }
-          setSel({ kind: 'preset', preset: { ...preset, runtimes: config.runtimes } });
+          // Discovery supplies the available routes, not their recommendation defaults.
+          setSel({ kind: 'preset', preset: { ...preset, runtimes: config.runtimes }, recommendationPreset: preset });
           setName(config.name);
           setPresetBaseUrls(Object.fromEntries(Object.entries(config.runtimes).map(([a, rt]) => [a, rt!.baseUrl])));
           setPicks(choices);
@@ -1485,8 +1486,9 @@ export function AddProviderWizard({
   const handleFinish = useCallback(async () => {
     if (savingRef.current || !sel || sel.kind !== 'preset') return;
     const preset = sel.preset;
-    const recommendedModelIds = new Set(configuredPresetAgents(preset).flatMap(agent =>
-      preset.runtimes[agent]!.models.filter(model => model.defaultEnabled !== false).map(model => model.id),
+    const recommendationPreset = sel.recommendationPreset ?? preset;
+    const recommendedModelIds = new Set(configuredPresetAgents(recommendationPreset).flatMap(agent =>
+      recommendationPreset.runtimes[agent]!.models.filter(model => model.defaultEnabled !== false).map(model => model.id),
     ));
     const selected = [...picks.entries()]
       .filter(([, value]) => (!value.speechReference && !value.realtimeReference) || value.checked)
@@ -1543,7 +1545,9 @@ export function AddProviderWizard({
             // Discovery can add this model to other engines, but only the
             // preset's recommended engines start enabled without a user pick.
             const enabled = m.checked && (!m.useRecommendation || (
-              presetModel !== undefined && presetModel.defaultEnabled !== false
+              recommendationPreset.runtimes[agent]?.models.some(
+                (candidate) => candidate.id === m.id && candidate.defaultEnabled !== false,
+              ) === true
             ));
             // Only interface facts belong to discovery. Preset defaults follow a live reference.
             const discoveredMetadata = m.discoveredMetadata?.[agent] ?? {};

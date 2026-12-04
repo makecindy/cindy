@@ -2028,6 +2028,53 @@ it.each(['finish', 'back', 'close'] as const)('logs in without a key and handles
   expect(vi.mocked(deleteCustomProvider).mock.calls.length).toBe(deletedBefore);
 });
 
+// Unit regression: login discovery reports the same model to all three engines,
+// but the saved defaults should only enable Pi unless the user reselects it.
+it.each([false, true])('keeps OpenRouter OAuth engine defaults distinct from discovery (reselected: %s)', async reselected => {
+  const id = 'z-ai/glm-5.4';
+  const agents = ['claude-code', 'codex', 'pi'] as const;
+  const preset = structuredClone(BUNDLED_CATALOG.presets!.find(p => p.id === 'openrouter')!);
+  for (const agent of agents) {
+    preset.runtimes[agent]!.models = preset.runtimes[agent]!.models.filter(model => model.id === id);
+  }
+  const maker = window.electronAPI.maker;
+  vi.mocked(maker.listProviderPresets).mockResolvedValue({ presets: [preset] });
+  let created!: Parameters<typeof createCustomProvider>[0];
+  vi.mocked(createCustomProvider).mockImplementation(async config => { created = config; return { ok: true }; });
+  Object.assign(maker, {
+    providerOAuthLogin: vi.fn(async () => ({ ok: true })),
+    listProviders: vi.fn(async () => {
+      for (const agent of agents) {
+        if (agent !== 'pi') created.runtimes[agent]!.models = [{ id, name: 'GLM-5.4' }];
+      }
+      const provider = buildUserProvider(created, { presets: [preset], modelRegistry: BUNDLED_CATALOG.modelRegistry });
+      return { providers: [{ ...provider, connected: true }] };
+    }),
+  });
+
+  renderWizard('openrouter');
+  const authorize = await screen.findByRole('button', { name: 'settings.providers.button.authorize' });
+  await act(async () => { fireEvent.click(authorize); });
+  const row = await screen.findByText('GLM-5.4');
+  if (reselected) {
+    fireEvent.click(row);
+    fireEvent.click(row);
+  }
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.wizard.finish' }));
+  });
+
+  expect(updateCustomProvider).toHaveBeenCalledOnce();
+  const saved = vi.mocked(updateCustomProvider).mock.calls[0][0];
+  const provider = buildUserProvider(saved, { presets: [preset], modelRegistry: BUNDLED_CATALOG.modelRegistry });
+  expect(provider.models.pi?.find(model => model.id === id)).toMatchObject({
+    defaultEnabled: true, maxOutput: 131_072,
+  });
+  for (const agent of ['claude-code', 'codex'] as const) {
+    expect(provider.models[agent]?.find(model => model.id === id)?.defaultEnabled).toBe(reselected);
+  }
+});
+
 it('does not discard the OAuth connection if the wizard closes while finish is saving', async () => {
   const preset = { id: 'openrouter', name: 'OpenRouter', runtimes: {
     pi: { baseUrl: 'https://openrouter.ai/api/v1', wireProtocol: 'openai-chat' as const,
