@@ -20,6 +20,8 @@ import { useTranslation } from 'react-i18next';
 export function useIncomingShareComposer(options: {
   destination: string | readonly string[];
   ready: boolean;
+  /** The stable resource destination being handed over to a replacement task. */
+  canonicalRedirect?: Readonly<{ current: string | null }>;
   deviceSelection?: { selectedId: string; select(option: NewSessionDeviceOption): void };
   attachmentsSupported?: boolean;
   appendText(text: string): void;
@@ -55,7 +57,9 @@ export function useIncomingShareComposer(options: {
   useEffect(() => () => {
     const abandoned = pendingBatch.current;
     pendingBatch.current = null;
-    if (abandoned) abandonIncomingShareBatch(abandoned.id, abandoned.payloads);
+    if (abandoned && abandoned.destination !== latest.current.canonicalRedirect?.current) {
+      abandonIncomingShareBatch(abandoned.id, abandoned.payloads);
+    }
   }, []);
 
   useEffect(() => {

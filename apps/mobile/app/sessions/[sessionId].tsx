@@ -2514,6 +2514,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     || connectionEpochRecoverySyncPending
     || presenceRecoverySyncPending;
   const hasRenderedMessages = historyView.snapshot.ready ? historyView.snapshot.items.length > 0 : messages.length > 0;
+  const canonicalShareRedirect = useRef<string | null>(null);
+  const preserveShareForCanonicalRedirect = useCallback((resource: NonNullable<Parameters<typeof incomingShareDestination>[2]>) => {
+    canonicalShareRedirect.current = incomingShareDestination(deviceId, sessionId, resource);
+  }, [deviceId, sessionId]);
   const companionEntry = useRemoteResourceSession(deviceId, deviceName, sessionId,
     currentSession?.id === sessionId && hasRenderedMessages
       && readAckSyncedKey === `${sessionId}:${connectionEpoch}` &&
@@ -2521,7 +2525,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       contentRecoveryKey !== null && contentSyncedKey === contentRecoveryKey
       && !outboxRecoverySyncHeld && !loading,
     sessionMetadataSyncedKey === `${sessionId}:${connectionEpoch}`
-      && (readRouteParam(params.resourceKind) !== 'bot' || currentSession?.source === 'bot'));
+      && (readRouteParam(params.resourceKind) !== 'bot' || currentSession?.source === 'bot'),
+    preserveShareForCanonicalRedirect);
   const companionResource = companionEntry.resource;
 
   // 对齐 Desktop：输入与发送仍可排队，但模型、权限、Plan、停止等需要即时访问
@@ -3631,6 +3636,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
 
   useIncomingShareComposer({
     destination: incomingShareDestinations,
+    canonicalRedirect: canonicalShareRedirect,
     ready: composerDraftHydrated && canUseComposer && companionEntry.ready
       && !queueEditing && !messageEditing && !queueEditingRef.current && !messageEditingRef.current,
     appendText: (text) =>

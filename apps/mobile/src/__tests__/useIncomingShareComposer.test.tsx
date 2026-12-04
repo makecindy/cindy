@@ -19,11 +19,12 @@ let root: Root;
 const appendText = vi.fn(), enqueueUploads = vi.fn(), onError = vi.fn();
 const link: ResolvedSharePayload = { value: 'https://example.com', shareType: 'url', contentUri: 'https://example.com', contentType: 'website', contentMimeType: 'text/uri-list', originalName: 'example.com', contentSize: null };
 const file: ResolvedSharePayload = { value: 'file:///share/report.pdf', shareType: 'file', contentUri: 'file:///share/report.pdf', contentType: 'file', contentMimeType: 'application/pdf', originalName: 'report.pdf', contentSize: 20 };
-function Composer({ destination = 'chosen', ready = true, count = 0, attachmentsSupported, deviceSelection }: {
+function Composer({ destination = 'chosen', ready = true, count = 0, attachmentsSupported, deviceSelection, canonicalRedirect }: {
   destination?: string | readonly string[]; ready?: boolean; count?: number; attachmentsSupported?: boolean;
   deviceSelection?: Parameters<typeof useIncomingShareComposer>[0]['deviceSelection'];
+  canonicalRedirect?: { current: string | null };
 }) {
-  useIncomingShareComposer({ destination, ready, attachmentsSupported, deviceSelection, attachmentCount: count, appendText, enqueueUploads, onError, getPendingUploadCount: () => 0 });
+  useIncomingShareComposer({ destination, ready, attachmentsSupported, deviceSelection, canonicalRedirect, attachmentCount: count, appendText, enqueueUploads, onError, getPendingUploadCount: () => 0 });
   return null;
 }
 beforeEach(() => {
@@ -123,18 +124,37 @@ it('cancels an unclaimed share so sharing the same text again can open a fresh c
   expect(nextAck).toHaveBeenCalledOnce(); expect(appendText).toHaveBeenCalledOnce();
 });
 
-it('retains a companion share until the live canonical task is ready', () => {
+// 入口/结果：真实 composer + mailbox 在任务 key 换代时保留文字、文件直到新编辑器可用。
+// #15369：原用例仅 rerender 同一组件。最小反例为旧任务未就绪，路由确认同一伙伴换代后重挂。tier: unit。
+it('retains a companion share across a keyed remount until the replacement task is ready', () => {
   const resource = { collectionId: 'companions', kind: 'bot', id: 'alice' };
+  const oldResourceDestination = incomingShareDestination('host', 'old-task', resource);
+  const newResourceDestination = incomingShareDestination('host', 'new-task', resource);
+  const previousRedirect = { current: null as string | null };
   const batch = stageIncomingShareBatch([link, file], vi.fn())!;
-  selectIncomingShareDestination(batch.id, incomingShareDestination('host', 'old-task', resource));
-  act(() => root.render(<Composer destination={incomingShareDestination('host', 'old-task', resource)} ready={false} />));
+  selectIncomingShareDestination(batch.id, oldResourceDestination);
+  act(() => root.render(<Composer key="old-task" destination={oldResourceDestination} ready={false} canonicalRedirect={previousRedirect} />));
+  previousRedirect.current = newResourceDestination;
+  act(() => root.render(<Composer key="new-task" destination={newResourceDestination} ready={false} />));
   expect(batch.acknowledge).not.toHaveBeenCalled();
-  act(() => root.render(<Composer destination={incomingShareDestination('host', 'new-task', resource)} ready={false} />));
   expect(appendText).not.toHaveBeenCalled();
-  act(() => root.render(<Composer destination={incomingShareDestination('host', 'new-task', resource)} />));
+  act(() => root.render(<Composer key="new-task" destination={newResourceDestination} />));
   expect(batch.acknowledge).toHaveBeenCalledOnce();
   expect(appendText).toHaveBeenCalledExactlyOnceWith(link.value);
   expect(enqueueUploads).toHaveBeenCalledOnce();
+});
+
+// 入口/结果：真实 composer 卸载后 mailbox 按目标作废。#15369 负例：未确认换代或目标不同，
+// 不能误保留旧任务。已有离开测试不含已收到另一目标换代信号的情况。tier: unit。
+it.each([null, 'different-resource'])('still abandons an unclaimed share when the redirect is %s', (redirect) => {
+  const destination = incomingShareDestination('host', 'old-task', { collectionId: 'teammates', kind: 'bot', id: 'alice' });
+  const batch = stageIncomingShareBatch([link, file], vi.fn())!;
+  selectIncomingShareDestination(batch.id, destination);
+  act(() => root.render(<Composer destination={destination} ready={false} canonicalRedirect={{ current: redirect }} />));
+  act(() => root.render(null));
+  expect(currentIncomingShareBatch()).toBeNull();
+  expect(batch.acknowledge).toHaveBeenCalledOnce();
+  expect(enqueueUploads).not.toHaveBeenCalled();
 });
 
 it('also accepts a task-row selection when the mounted route retains companion identity', () => {
