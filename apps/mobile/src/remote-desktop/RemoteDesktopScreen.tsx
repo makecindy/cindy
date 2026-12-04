@@ -311,9 +311,12 @@ export function RemoteDesktopSession({
   const fileTransferLinkRef = useRef(link);
   fileTransferLinkRef.current = link;
   const authUserId = auth.user?.id ?? "";
+  const authUserIdRef = useRef(authUserId);
+  authUserIdRef.current = authUserId;
   const fileTransferScopeKey = `${authUserId}:${deviceId}`;
   const fileTransferScopeKeyRef = useRef(fileTransferScopeKey);
   fileTransferScopeKeyRef.current = fileTransferScopeKey;
+  const viewerLifecycleRef = useRef({ active: true, epoch: 1 });
   const [fileTransferOpen, setFileTransferOpen] = useState(false);
   const [fileTransfers, setFileTransfers] = useState<MobileFileTransferRecord[]>([]);
   const fileTransferManagerRef = useRef<ReturnType<
@@ -323,17 +326,34 @@ export function RemoteDesktopSession({
     fileTransferManagerRef.current = createMobileResumableFileTransferManager({
       invokePeer: (peer, channel, args, opts) =>
         fileTransferLinkRef.current.invoke(peer, channel, args, opts),
-      getScopeKey: () => fileTransferScopeKeyRef.current,
+      getScopeKey: () =>
+        viewerLifecycleRef.current.active
+          ? `${fileTransferScopeKeyRef.current}:${viewerLifecycleRef.current.epoch}`
+          : `unmounted:${viewerLifecycleRef.current.epoch}`,
+      getCleanupAuthKey: () =>
+        fileTransferLinkRef.current.status === "online" && authUserIdRef.current
+          ? authUserIdRef.current
+          : null,
     });
   }
-  const prevFileTransferScopeRef = useRef(fileTransferScopeKey);
+  const prevFileTransferScopeRef = useRef({
+    scopeKey: fileTransferScopeKey,
+    authUserId,
+  });
   useEffect(() => {
-    if (prevFileTransferScopeRef.current !== fileTransferScopeKey) {
-      prevFileTransferScopeRef.current = fileTransferScopeKey;
-      fileTransferManagerRef.current?.reset();
+    if (prevFileTransferScopeRef.current.scopeKey !== fileTransferScopeKey) {
+      const sameAccount =
+        prevFileTransferScopeRef.current.authUserId === authUserId &&
+        Boolean(authUserId);
+      prevFileTransferScopeRef.current = {
+        scopeKey: fileTransferScopeKey,
+        authUserId,
+      };
+      viewerLifecycleRef.current.epoch += 1;
+      fileTransferManagerRef.current?.reset({ allowRemoteCancel: sameAccount });
       setFileTransfers([]);
     }
-  }, [fileTransferScopeKey]);
+  }, [authUserId, fileTransferScopeKey]);
   useEffect(() => {
     const manager = fileTransferManagerRef.current;
     if (!manager) return;
@@ -342,19 +362,29 @@ export function RemoteDesktopSession({
     });
   }, [deviceId]);
   useEffect(() => {
+    viewerLifecycleRef.current.active = true;
     return () => {
-      fileTransferManagerRef.current?.reset();
+      viewerLifecycleRef.current.active = false;
+      viewerLifecycleRef.current.epoch += 1;
+      fileTransferManagerRef.current?.reset({ allowRemoteCancel: true });
     };
   }, []);
   const pickAndSendFile = useCallback(async () => {
     const manager = fileTransferManagerRef.current;
+    if (!manager || !deviceId || !viewerLifecycleRef.current.active) return;
     const startScopeKey = fileTransferScopeKeyRef.current;
-    if (!manager || !deviceId) return;
+    const startViewerEpoch = viewerLifecycleRef.current.epoch;
     try {
       const picker = await import("expo-document-picker");
       const picked = await picker.getDocumentAsync({ copyToCacheDirectory: true, multiple: true });
       if (picked.canceled || !picked.assets?.length) return;
-      if (fileTransferScopeKeyRef.current !== startScopeKey) return;
+      if (
+        !viewerLifecycleRef.current.active ||
+        viewerLifecycleRef.current.epoch !== startViewerEpoch ||
+        fileTransferScopeKeyRef.current !== startScopeKey
+      ) {
+        return;
+      }
       for (const asset of picked.assets) {
         if (!asset.uri || !asset.name) continue;
         void manager
@@ -1121,13 +1151,20 @@ export function RemoteDesktopSession({
     ) {
       const manager = fileTransferManagerRef.current;
       const startScopeKey = fileTransferScopeKeyRef.current;
+      const startViewerEpoch = viewerLifecycleRef.current.epoch;
       const supportsClipboardFiles = Boolean(caps?.clipboardFiles && manager && deviceId);
       await transferClipboardContent(action, current!.lease, request, check, {
         ...(supportsClipboardFiles
           ? {
               acceptFiles: true,
               onFiles: async (files) => {
-                if (fileTransferScopeKeyRef.current !== startScopeKey) return;
+                if (
+                  !viewerLifecycleRef.current.active ||
+                  viewerLifecycleRef.current.epoch !== startViewerEpoch ||
+                  fileTransferScopeKeyRef.current !== startScopeKey
+                ) {
+                  return;
+                }
                 setFileTransferOpen(true);
                 for (const file of files) {
                   void manager!

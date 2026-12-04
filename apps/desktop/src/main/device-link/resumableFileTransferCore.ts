@@ -328,10 +328,24 @@ function numberedFileName(fileName: string, attempt: number): string {
   return `${stem} (${attempt})${ext}`;
 }
 
+export interface AtomicCommitFsOverrides {
+  /** Test seam to simulate cross-volume `EXDEV` or hardlink unavailability. */
+  linkFile?: (existingPath: string, newPath: string) => Promise<void>;
+  /** Test seam to simulate source-open failures. */
+  openRead?: (filePath: string, flags: number) => Promise<FileHandle>;
+  /** Test seam invoked on each chunk written during cross-volume staging (can throw to simulate mid-copy interruption). */
+  onCrossVolumeWriteChunk?: (writtenSoFar: number, chunk: Buffer) => Promise<void> | void;
+}
+
 /**
  * Atomically commits `partPath` into `destDir` under `fileName` honoring `conflictPolicy`.
  * Never follows a symlink at the destination path and never silently overwrites when
  * `conflictPolicy` is `'rename'` or `'reject'`.
+ *
+ * Cross-volume safety: when `fs.link(partPath, ...)` returns `EXDEV` (or unsupported),
+ * bytes are first copied into a hidden temporary file inside `destDir`, verified against
+ * `expectedSize` and `expectedSha256`, and only then published atomically without ever
+ * exposing a truncated final file or leaving stale destination files on failure.
  */
 export async function atomicCommitStagedFile(
   partPath: string,
@@ -340,45 +354,32 @@ export async function atomicCommitStagedFile(
   conflictPolicy: FileConflictPolicy,
   expectedSha256: string,
   expectedSize: number,
+  fsOverrides?: AtomicCommitFsOverrides,
 ): Promise<{ savedPath: string; finalName: string }> {
   const safeName = sanitizeTransferFileName(fileName);
   if (!safeName) throw new Error('FILE_TRANSFER_PATH_ESCAPE');
 
-  const tryExclusivePlace = async (candidatePath: string): Promise<'placed' | 'exists'> => {
-    const existing = await fs.lstat(candidatePath).catch(() => null);
-    if (existing) {
-      if (existing.isSymbolicLink()) {
-        if (conflictPolicy === 'overwrite') throw new Error('FILE_TRANSFER_SYMLINK_REJECTED');
-        return 'exists';
-      }
-      return 'exists';
-    }
-    // Fast path: atomic hardlink on same filesystem (fails with EEXIST if racing).
-    try {
-      await fs.link(partPath, candidatePath);
-      return 'placed';
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException)?.code;
-      if (code === 'EEXIST') return 'exists';
-      if (code !== 'EXDEV' && code !== 'EPERM' && code !== 'ENOTSUP' && code !== 'ENOSYS') {
-        throw error;
-      }
-    }
-    // Cross-volume fallback: create exclusively (O_EXCL | O_NOFOLLOW), stream-copy, verify.
+  const linkFile = fsOverrides?.linkFile ?? ((src: string, dst: string) => fs.link(src, dst));
+  const openRead = fsOverrides?.openRead ?? ((p: string, flags: number) => fs.open(p, flags));
+
+  let stagedDestTempPath: string | null = null;
+
+  const ensureStagedDestTemp = async (): Promise<string> => {
+    if (stagedDestTempPath) return stagedDestTempPath;
+
+    // Open and verify the source file BEFORE creating any temp file in `destDir`.
+    const srcHandle = await openRead(partPath, constants.O_RDONLY | O_NOFOLLOW);
     let dstHandle: FileHandle | null = null;
+    const tempPath = path.join(destDir, `.cindy-commit-${randomUUID()}.tmp`);
     try {
+      const srcStat = await srcHandle.stat({ bigint: true });
+      if (!srcStat.isFile()) throw new Error('FILE_TRANSFER_SYMLINK_REJECTED');
+
       dstHandle = await fs.open(
-        candidatePath,
+        tempPath,
         constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | O_NOFOLLOW,
         0o644,
       );
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException)?.code;
-      if (code === 'EEXIST') return 'exists';
-      throw error;
-    }
-    const srcHandle = await fs.open(partPath, constants.O_RDONLY | O_NOFOLLOW);
-    try {
       const hash = createHash('sha256');
       let written = 0;
       const buf = Buffer.allocUnsafe(256 * 1024);
@@ -393,18 +394,20 @@ export async function atomicCommitStagedFile(
           pos += res.bytesWritten;
         }
         written += bytesRead;
+        await fsOverrides?.onCrossVolumeWriteChunk?.(written, slice);
       }
       if (written !== expectedSize || hash.digest('hex') !== expectedSha256) {
-        await dstHandle.close().catch(() => {});
-        dstHandle = null;
-        await fs.rm(candidatePath, { force: true }).catch(() => {});
         throw new Error('FILE_TRANSFER_INTEGRITY');
       }
-      return 'placed';
+      await dstHandle.sync().catch(() => {});
+      await dstHandle.close();
+      dstHandle = null;
+      stagedDestTempPath = tempPath;
+      return tempPath;
     } catch (error) {
       await dstHandle?.close().catch(() => {});
       dstHandle = null;
-      await fs.rm(candidatePath, { force: true }).catch(() => {});
+      await fs.rm(tempPath, { force: true }).catch(() => {});
       throw error;
     } finally {
       await srcHandle.close().catch(() => {});
@@ -412,44 +415,114 @@ export async function atomicCommitStagedFile(
     }
   };
 
-  if (conflictPolicy === 'overwrite') {
-    const candidatePath = path.join(destDir, safeName);
+  const tryExclusivePlace = async (candidatePath: string): Promise<'placed' | 'exists'> => {
     const existing = await fs.lstat(candidatePath).catch(() => null);
-    if (existing?.isSymbolicLink()) throw new Error('FILE_TRANSFER_SYMLINK_REJECTED');
-    if (existing?.isDirectory()) throw new Error('FILE_TRANSFER_EXISTS');
-    const tempName = `.cindy-commit-${randomUUID()}.tmp`;
-    const tempPath = path.join(destDir, tempName);
+    if (existing) {
+      if (existing.isSymbolicLink()) {
+        if (conflictPolicy === 'overwrite') throw new Error('FILE_TRANSFER_SYMLINK_REJECTED');
+        return 'exists';
+      }
+      return 'exists';
+    }
+    // Fast path: atomic hardlink on same filesystem (fails with EEXIST if racing).
+    if (!stagedDestTempPath) {
+      try {
+        await linkFile(partPath, candidatePath);
+        return 'placed';
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException)?.code;
+        if (code === 'EEXIST') return 'exists';
+        if (code !== 'EXDEV' && code !== 'EPERM' && code !== 'ENOTSUP' && code !== 'ENOSYS') {
+          throw error;
+        }
+      }
+    }
+
+    // Cross-volume fallback: stage and verify into a hidden temp file on destDir's volume first,
+    // then publish atomically without overwriting any existing destination file.
+    const verifiedTemp = await ensureStagedDestTemp();
     try {
-      const placed = await tryExclusivePlace(tempPath);
-      if (placed !== 'placed') throw new Error('FILE_TRANSFER_UNAVAILABLE');
-      // Re-check destination is still not a symlink before atomic rename.
-      const beforeRename = await fs.lstat(candidatePath).catch(() => null);
-      if (beforeRename?.isSymbolicLink()) throw new Error('FILE_TRANSFER_SYMLINK_REJECTED');
-      await fs.rename(tempPath, candidatePath);
-      return { savedPath: candidatePath, finalName: safeName };
+      await linkFile(verifiedTemp, candidatePath);
+      return 'placed';
     } catch (error) {
-      await fs.rm(tempPath, { force: true }).catch(() => {});
-      throw error;
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code === 'EEXIST') return 'exists';
+      if (code !== 'EPERM' && code !== 'ENOTSUP' && code !== 'ENOSYS') {
+        throw error;
+      }
+    }
+
+    // Destination filesystem does not support hardlinks (e.g. FAT32/exFAT):
+    // re-check candidate absence and atomically rename the verified temp file into place.
+    const recheck = await fs.lstat(candidatePath).catch(() => null);
+    if (recheck) {
+      if (recheck.isSymbolicLink() && conflictPolicy === 'overwrite') {
+        throw new Error('FILE_TRANSFER_SYMLINK_REJECTED');
+      }
+      return 'exists';
+    }
+    await fs.rename(verifiedTemp, candidatePath);
+    stagedDestTempPath = null;
+    return 'placed';
+  };
+
+  try {
+    if (conflictPolicy === 'overwrite') {
+      const candidatePath = path.join(destDir, safeName);
+      const existing = await fs.lstat(candidatePath).catch(() => null);
+      if (existing?.isSymbolicLink()) throw new Error('FILE_TRANSFER_SYMLINK_REJECTED');
+      if (existing?.isDirectory()) throw new Error('FILE_TRANSFER_EXISTS');
+      const tempPath = path.join(destDir, `.cindy-commit-${randomUUID()}.tmp`);
+      let publishSource: string | null = null;
+      try {
+        try {
+          await linkFile(partPath, tempPath);
+          publishSource = tempPath;
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException)?.code;
+          if (code !== 'EXDEV' && code !== 'EPERM' && code !== 'ENOTSUP' && code !== 'ENOSYS') {
+            throw error;
+          }
+          publishSource = await ensureStagedDestTemp();
+        }
+        // Re-check destination is still not a symlink before atomic rename.
+        const beforeRename = await fs.lstat(candidatePath).catch(() => null);
+        if (beforeRename?.isSymbolicLink()) throw new Error('FILE_TRANSFER_SYMLINK_REJECTED');
+        await fs.rename(publishSource, candidatePath);
+        if (publishSource === stagedDestTempPath) stagedDestTempPath = null;
+        return { savedPath: candidatePath, finalName: safeName };
+      } catch (error) {
+        if (publishSource && publishSource !== stagedDestTempPath) {
+          await fs.rm(publishSource, { force: true }).catch(() => {});
+        }
+        throw error;
+      }
+    }
+
+    if (conflictPolicy === 'reject') {
+      const candidatePath = path.join(destDir, safeName);
+      const placed = await tryExclusivePlace(candidatePath);
+      if (placed === 'exists') throw new Error('FILE_TRANSFER_EXISTS');
+      return { savedPath: candidatePath, finalName: safeName };
+    }
+
+    // Default policy: `'rename'` — never silently overwrite existing files.
+    for (let attempt = 0; attempt <= MAX_RENAME_ATTEMPTS; attempt++) {
+      const candidateName = numberedFileName(safeName, attempt);
+      const candidatePath = path.join(destDir, candidateName);
+      const placed = await tryExclusivePlace(candidatePath);
+      if (placed === 'placed') {
+        return { savedPath: candidatePath, finalName: candidateName };
+      }
+    }
+    throw new Error('FILE_TRANSFER_EXISTS');
+  } finally {
+    if (stagedDestTempPath) {
+      const leftover = stagedDestTempPath;
+      stagedDestTempPath = null;
+      await fs.rm(leftover, { force: true }).catch(() => {});
     }
   }
-
-  if (conflictPolicy === 'reject') {
-    const candidatePath = path.join(destDir, safeName);
-    const placed = await tryExclusivePlace(candidatePath);
-    if (placed === 'exists') throw new Error('FILE_TRANSFER_EXISTS');
-    return { savedPath: candidatePath, finalName: safeName };
-  }
-
-  // Default policy: `'rename'` — never silently overwrite existing files.
-  for (let attempt = 0; attempt <= MAX_RENAME_ATTEMPTS; attempt++) {
-    const candidateName = numberedFileName(safeName, attempt);
-    const candidatePath = path.join(destDir, candidateName);
-    const placed = await tryExclusivePlace(candidatePath);
-    if (placed === 'placed') {
-      return { savedPath: candidatePath, finalName: candidateName };
-    }
-  }
-  throw new Error('FILE_TRANSFER_EXISTS');
 }
 
 async function defaultCheckFreeSpace(dir: string, requiredBytes: number): Promise<boolean> {

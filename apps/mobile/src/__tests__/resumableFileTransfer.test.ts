@@ -505,4 +505,261 @@ describe('Mobile resumableFileTransfer adapter', () => {
     expect(mgr3.list()).toEqual([]);
     expect(invokePeer).not.toHaveBeenCalled();
   });
+
+  it('sends remote cancel for active upload/download on normal viewer exit, but sends zero invokes after account switch', async () => {
+    const UPLOAD_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const DOWNLOAD_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const sourceBytes = new Uint8Array(32 * 1024);
+    for (let i = 0; i < sourceBytes.length; i++) sourceBytes[i] = (i * 11 + 3) & 0xff;
+    const expectedHash = bytesToHex(sha256(sourceBytes));
+
+    // --- Part A: Normal viewer exit (same account still online) ---
+    let viewerScope = 'acct-a:desktop-mac-1:1';
+    let accountKey: string | null = 'acct-a';
+    const cancelledIds: string[] = [];
+    const postResetRequests: Array<{ action: string; transferId?: string }> = [];
+    let isAfterExit = false;
+
+    let releaseUploadChunk!: () => void;
+    let uploadInitSeen!: () => void;
+    const uploadInitDone = new Promise<void>((r) => {
+      uploadInitSeen = r;
+    });
+    const uploadChunkBlocked = new Promise<void>((r) => {
+      releaseUploadChunk = r;
+    });
+
+    let releaseDownloadChunk!: () => void;
+    let downloadInitSeen!: () => void;
+    const downloadInitDone = new Promise<void>((r) => {
+      downloadInitSeen = r;
+    });
+    const downloadChunkBlocked = new Promise<void>((r) => {
+      releaseDownloadChunk = r;
+    });
+
+    const memExit = createMemoryStorage({ 'file:///mobile/exit-up.bin': sourceBytes });
+    let nextSeq = 0;
+    const mgrExit = createMobileResumableFileTransferManager({
+      storage: memExit.storage,
+      nextId: () => `exit-tx-${++nextSeq}`,
+      getScopeKey: () => viewerScope,
+      getCleanupAuthKey: () => accountKey,
+      invokePeer: async (_peer, _channel, args) => {
+        const req = args[0] as ResumableFileTransferRequest;
+        if (isAfterExit) {
+          postResetRequests.push({
+            action: req.action,
+            transferId: 'transferId' in req ? req.transferId : undefined,
+          });
+        }
+        if (req.action === 'cancel' && req.transferId) {
+          cancelledIds.push(req.transferId);
+          return { transferId: req.transferId, state: 'cancelled' };
+        }
+        if (req.action === 'init' && req.direction === 'upload') {
+          uploadInitSeen();
+          return {
+            transferId: UPLOAD_ID,
+            direction: 'upload',
+            fileName: req.fileName,
+            size: req.size,
+            sha256: req.sha256,
+            chunkSize: 16 * 1024,
+            receivedBytes: 0,
+            state: 'active',
+            createdAt: 1,
+            updatedAt: 1,
+            expiresAt: 100_000,
+          } satisfies ResumableTransferSnapshot;
+        }
+        if (req.action === 'init' && req.direction === 'download') {
+          downloadInitSeen();
+          return {
+            transferId: DOWNLOAD_ID,
+            direction: 'download',
+            fileName: 'remote.bin',
+            size: sourceBytes.length,
+            sha256: expectedHash,
+            chunkSize: 16 * 1024,
+            receivedBytes: 0,
+            state: 'active',
+            createdAt: 1,
+            updatedAt: 1,
+            expiresAt: 100_000,
+          } satisfies ResumableTransferSnapshot;
+        }
+        if (req.action === 'chunk' && req.transferId === UPLOAD_ID) {
+          await uploadChunkBlocked;
+          return { transferId: UPLOAD_ID, receivedBytes: 16 * 1024, state: 'active' };
+        }
+        if (req.action === 'chunk' && req.transferId === DOWNLOAD_ID) {
+          await downloadChunkBlocked;
+          const slice = sourceBytes.subarray(0, 16 * 1024);
+          return {
+            transferId: DOWNLOAD_ID,
+            offset: 0,
+            data: uint8ArrayToBase64(slice),
+            chunkSha256: bytesToHex(sha256(slice)),
+            eof: false,
+            totalSize: sourceBytes.length,
+          };
+        }
+        return {};
+      },
+    });
+
+    const upPromise = mgrExit.sendFile({
+      peerDeviceId: 'desktop-mac-1',
+      uri: 'file:///mobile/exit-up.bin',
+      fileName: 'exit-up.bin',
+      chunkSize: 16 * 1024,
+    });
+    const dlPromise = mgrExit.receiveFile({
+      peerDeviceId: 'desktop-mac-1',
+      source: { kind: 'clipboard', token: VALID_UUID },
+      chunkSize: 16 * 1024,
+    });
+
+    await Promise.all([uploadInitDone, downloadInitDone]);
+    // receiveFile allocates its staging id synchronously while sendFile hashes first.
+    const exitStagingKey = [...memExit.files.keys()].find((k) => k.startsWith('mem://staging/'));
+    expect(exitStagingKey).toBeDefined();
+
+    // Normal viewer unmount: scope becomes unmounted while account remains 'acct-a'.
+    viewerScope = 'unmounted:2';
+    isAfterExit = true;
+    mgrExit.reset({ allowRemoteCancel: true });
+    releaseUploadChunk();
+    releaseDownloadChunk();
+
+    await expect(upPromise).rejects.toThrow();
+    await expect(dlPromise).rejects.toThrow();
+
+    await vi.waitFor(() => {
+      expect(cancelledIds).toContain(UPLOAD_ID);
+      expect(cancelledIds).toContain(DOWNLOAD_ID);
+      expect(memExit.files.has(exitStagingKey!)).toBe(false);
+    });
+    // Only remote cancel calls are allowed after exit; zero chunk/finalize business invokes.
+    expect(postResetRequests.every((r) => r.action === 'cancel')).toBe(true);
+
+    // --- Part B: Account switch (acct-a -> acct-b) must send ZERO invokes on the new connection ---
+    let acctScope = 'acct-a:desktop-mac-1:1';
+    let currentAcct: string | null = 'acct-a';
+    const postSwitchCalls: ResumableFileTransferRequest[] = [];
+    let afterSwitch = false;
+    let acctUpInitSeen!: () => void;
+    let acctDlInitSeen!: () => void;
+    const acctUpInitDone = new Promise<void>((r) => {
+      acctUpInitSeen = r;
+    });
+    const acctDlInitDone = new Promise<void>((r) => {
+      acctDlInitSeen = r;
+    });
+    let releaseAcctUp!: () => void;
+    let releaseAcctDl!: () => void;
+    const acctUpBlocked = new Promise<void>((r) => {
+      releaseAcctUp = r;
+    });
+    const acctDlBlocked = new Promise<void>((r) => {
+      releaseAcctDl = r;
+    });
+
+    const memSwitch = createMemoryStorage({ 'file:///mobile/switch-up.bin': sourceBytes });
+    let switchSeq = 0;
+    const mgrSwitch = createMobileResumableFileTransferManager({
+      storage: memSwitch.storage,
+      nextId: () => `switch-tx-${++switchSeq}`,
+      getScopeKey: () => acctScope,
+      getCleanupAuthKey: () => currentAcct,
+      invokePeer: async (_peer, _channel, args) => {
+        const req = args[0] as ResumableFileTransferRequest;
+        if (afterSwitch) {
+          postSwitchCalls.push(req);
+        }
+        if (req.action === 'init' && req.direction === 'upload') {
+          acctUpInitSeen();
+          return {
+            transferId: UPLOAD_ID,
+            direction: 'upload',
+            fileName: req.fileName,
+            size: req.size,
+            sha256: req.sha256,
+            chunkSize: 16 * 1024,
+            receivedBytes: 0,
+            state: 'active',
+            createdAt: 1,
+            updatedAt: 1,
+            expiresAt: 100_000,
+          } satisfies ResumableTransferSnapshot;
+        }
+        if (req.action === 'init' && req.direction === 'download') {
+          acctDlInitSeen();
+          return {
+            transferId: DOWNLOAD_ID,
+            direction: 'download',
+            fileName: 'remote.bin',
+            size: sourceBytes.length,
+            sha256: expectedHash,
+            chunkSize: 16 * 1024,
+            receivedBytes: 0,
+            state: 'active',
+            createdAt: 1,
+            updatedAt: 1,
+            expiresAt: 100_000,
+          } satisfies ResumableTransferSnapshot;
+        }
+        if (req.action === 'chunk' && req.transferId === UPLOAD_ID) {
+          await acctUpBlocked;
+          return { transferId: UPLOAD_ID, receivedBytes: 16 * 1024, state: 'active' };
+        }
+        if (req.action === 'chunk' && req.transferId === DOWNLOAD_ID) {
+          await acctDlBlocked;
+          const slice = sourceBytes.subarray(0, 16 * 1024);
+          return {
+            transferId: DOWNLOAD_ID,
+            offset: 0,
+            data: uint8ArrayToBase64(slice),
+            chunkSha256: bytesToHex(sha256(slice)),
+            eof: false,
+            totalSize: sourceBytes.length,
+          };
+        }
+        return {};
+      },
+    });
+
+    const swUp = mgrSwitch.sendFile({
+      peerDeviceId: 'desktop-mac-1',
+      uri: 'file:///mobile/switch-up.bin',
+      fileName: 'switch-up.bin',
+      chunkSize: 16 * 1024,
+    });
+    const swDl = mgrSwitch.receiveFile({
+      peerDeviceId: 'desktop-mac-1',
+      source: { kind: 'clipboard', token: VALID_UUID },
+      chunkSize: 16 * 1024,
+    });
+    await Promise.all([acctUpInitDone, acctDlInitDone]);
+    const switchStagingKey = [...memSwitch.files.keys()].find((k) =>
+      k.startsWith('mem://staging/'),
+    );
+    expect(switchStagingKey).toBeDefined();
+
+    // Account switches to acct-b: even with default reset(), cleanup auth fails so ZERO invokes ride acct-b's connection.
+    currentAcct = 'acct-b';
+    acctScope = 'acct-b:desktop-mac-1:2';
+    afterSwitch = true;
+    mgrSwitch.reset();
+    releaseAcctUp();
+    releaseAcctDl();
+
+    await expect(swUp).rejects.toThrow();
+    await expect(swDl).rejects.toThrow();
+    await vi.waitFor(() => {
+      expect(memSwitch.files.has(switchStagingKey!)).toBe(false);
+    });
+    expect(postSwitchCalls).toEqual([]);
+  });
 });

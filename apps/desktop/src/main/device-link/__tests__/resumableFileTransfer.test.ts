@@ -25,7 +25,9 @@ import {
   type ResumableTransferSnapshot,
 } from '@cindy/device-link';
 import { createInboundDispatch } from '../dispatch.js';
+import { createMcpFileTransferExecutor } from '../mcpFileTransferExecutor.js';
 import {
+  atomicCommitStagedFile,
   createResumableFileTransferHost,
   createResumableFileTransferManager,
   validateAuthorizedTransferWorkdir,
@@ -886,5 +888,234 @@ describe('resumableFileTransferCore + dispatch security boundaries', () => {
     }
 
     await host.dispose();
+  });
+
+  it('rejects SSH task initiator send and receive against Desktop same-named local directories', async () => {
+    const sharedPath = path.join(tmpRoot, 'same-named-project');
+    await fs.mkdir(sharedPath, { recursive: true });
+    await fs.writeFile(path.join(sharedPath, 'local-secret.txt'), 'desktop-only-secret');
+
+    const sendFile = vi.fn(async () => ({
+      id: 'tx-send',
+      peerDeviceId: 'peer-2',
+      direction: 'upload' as const,
+      fileName: 'local-secret.txt',
+      size: 19,
+      sha256: sha256(Buffer.from('desktop-only-secret')),
+      transferredBytes: 19,
+      speedBps: 0,
+      etaSeconds: 0,
+      state: 'completed' as const,
+      createdAt: 1,
+      updatedAt: 1,
+    }));
+    const receiveFile = vi.fn(async () => ({
+      id: 'tx-recv',
+      peerDeviceId: 'peer-2',
+      direction: 'download' as const,
+      fileName: 'remote.txt',
+      size: 6,
+      sha256: sha256(Buffer.from('remote')),
+      transferredBytes: 6,
+      speedBps: 0,
+      etaSeconds: 0,
+      state: 'completed' as const,
+      savedPath: path.join(sharedPath, 'remote.txt'),
+      createdAt: 1,
+      updatedAt: 1,
+    }));
+    const fakeManager = {
+      list: () => [],
+      get: () => null,
+      resume: () => false,
+      cancel: () => false,
+      sendFile,
+      receiveFile,
+    };
+
+    const sessionsById: Record<
+      string,
+      { status: string; workingDir: string | null; remoteHostId: string | null }
+    > = {
+      'sess-ssh-ctx': { status: 'active', workingDir: sharedPath, remoteHostId: 'ssh-prod' },
+      'sess-ssh-db-only': { status: 'active', workingDir: sharedPath, remoteHostId: 'ssh-prod' },
+      'sess-deleted': { status: 'deleted', workingDir: sharedPath, remoteHostId: null },
+      'sess-local': { status: 'active', workingDir: sharedPath, remoteHostId: null },
+    };
+
+    const execute = createMcpFileTransferExecutor({
+      isSessionSharedTaskActive: () => false,
+      isAppSessionBoundaryPending: () => false,
+      getSessionSnapshot: async (id) => sessionsById[id] ?? null,
+      getTransferManager: async () => fakeManager,
+    });
+
+    // 1) SSH session (marked on context OR only in trusted DB) MUST be rejected for send & receive to workdir.
+    for (const ctx of [
+      { sessionId: 'sess-ssh-ctx', workingDir: sharedPath, remoteHostId: 'ssh-prod' },
+      // Even if caller context omits remoteHostId, trusted DB snapshot identifies the SSH execution host.
+      { sessionId: 'sess-ssh-db-only', workingDir: sharedPath },
+    ]) {
+      const sendRes = await execute(ctx, {
+        action: 'send',
+        deviceId: 'peer-2',
+        localPath: 'local-secret.txt',
+      });
+      expect(sendRes.ok).toBe(false);
+      if (!sendRes.ok) expect(sendRes.errorCode).toBe('UNSUPPORTED_CAPABILITY');
+
+      const recvDefaultRes = await execute(ctx, {
+        action: 'receive',
+        deviceId: 'peer-2',
+        remoteWorkdir: '/remote/work',
+        remoteRelPath: 'remote.txt',
+      });
+      expect(recvDefaultRes.ok).toBe(false);
+      if (!recvDefaultRes.ok) expect(recvDefaultRes.errorCode).toBe('UNSUPPORTED_CAPABILITY');
+
+      const recvWorkdirRes = await execute(ctx, {
+        action: 'receive',
+        deviceId: 'peer-2',
+        remoteWorkdir: '/remote/work',
+        remoteRelPath: 'remote.txt',
+        targetKind: 'workdir',
+      });
+      expect(recvWorkdirRes.ok).toBe(false);
+      if (!recvWorkdirRes.ok) expect(recvWorkdirRes.errorCode).toBe('UNSUPPORTED_CAPABILITY');
+    }
+
+    // 2) Unknown or deleted sessions fail closed without trusting context.workingDir.
+    for (const badId of ['sess-missing', 'sess-deleted']) {
+      const sendRes = await execute(
+        { sessionId: badId, workingDir: sharedPath },
+        { action: 'send', deviceId: 'peer-2', localPath: 'local-secret.txt' },
+      );
+      expect(sendRes.ok).toBe(false);
+      if (!sendRes.ok) expect(sendRes.errorCode).toBe('PERMISSION_DENIED');
+
+      const recvRes = await execute(
+        { sessionId: badId, workingDir: sharedPath },
+        {
+          action: 'receive',
+          deviceId: 'peer-2',
+          remoteWorkdir: '/remote/work',
+          remoteRelPath: 'remote.txt',
+        },
+      );
+      expect(recvRes.ok).toBe(false);
+      if (!recvRes.ok) expect(recvRes.errorCode).toBe('PERMISSION_DENIED');
+    }
+
+    expect(sendFile).not.toHaveBeenCalled();
+    expect(receiveFile).not.toHaveBeenCalled();
+
+    // 3) Verified local session succeeds for both send and receive using authoritative workingDir.
+    const okSend = await execute(
+      { sessionId: 'sess-local', workingDir: '/untrusted/spoofed/path' },
+      { action: 'send', deviceId: 'peer-2', localPath: 'local-secret.txt' },
+    );
+    expect(okSend.ok).toBe(true);
+    expect(sendFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        localFilePath: await fs.realpath(path.join(sharedPath, 'local-secret.txt')),
+      }),
+    );
+
+    const okRecv = await execute(
+      { sessionId: 'sess-local', workingDir: '/untrusted/spoofed/path' },
+      {
+        action: 'receive',
+        deviceId: 'peer-2',
+        remoteWorkdir: '/remote/work',
+        remoteRelPath: 'remote.txt',
+      },
+    );
+    expect(okRecv.ok).toBe(true);
+    expect(receiveFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        localDestDir: await fs.realpath(sharedPath),
+      }),
+    );
+  });
+
+  it('stages cross-volume commits to a hidden temp file, cleans up on open/copy failure, and publishes atomically without overwrite', async () => {
+    const destDir = path.join(tmpRoot, 'cross-vol-dest');
+    await fs.mkdir(destDir, { recursive: true });
+    const payload = Buffer.alloc(300 * 1024, 0x5a);
+    const payloadHash = sha256(payload);
+    const partPath = path.join(stagingRoot, 'cross-vol.part');
+    await fs.mkdir(stagingRoot, { recursive: true });
+    await fs.writeFile(partPath, payload);
+
+    const simulateExdevFromStaging = async (src: string, dst: string) => {
+      if (src === partPath) {
+        const err = new Error('EXDEV: cross-device link not permitted') as NodeJS.ErrnoException;
+        err.code = 'EXDEV';
+        throw err;
+      }
+      await fs.link(src, dst);
+    };
+
+    // 1) Source open failure after EXDEV leaves ZERO destination file and ZERO temp files.
+    await expect(
+      atomicCommitStagedFile(partPath, destDir, 'report.bin', 'rename', payloadHash, payload.length, {
+        linkFile: simulateExdevFromStaging,
+        openRead: async () => {
+          const err = new Error('EACCES: permission denied') as NodeJS.ErrnoException;
+          err.code = 'EACCES';
+          throw err;
+        },
+      }),
+    ).rejects.toThrow('EACCES');
+    expect(await fs.readdir(destDir)).toEqual([]);
+
+    // 2) Mid-copy interruption after EXDEV never exposes the final filename and cleans up temp file.
+    await expect(
+      atomicCommitStagedFile(partPath, destDir, 'report.bin', 'reject', payloadHash, payload.length, {
+        linkFile: simulateExdevFromStaging,
+        onCrossVolumeWriteChunk: async () => {
+          // Final destination filename MUST NOT exist while copying into hidden temp file.
+          await expect(fs.lstat(path.join(destDir, 'report.bin'))).rejects.toThrow();
+          throw new Error('EIO: simulated copy interruption');
+        },
+      }),
+    ).rejects.toThrow('EIO: simulated copy interruption');
+    expect(await fs.readdir(destDir)).toEqual([]);
+
+    // 3) Successful cross-volume publish writes verified bytes atomically and honors reject / rename policies.
+    const first = await atomicCommitStagedFile(
+      partPath,
+      destDir,
+      'report.bin',
+      'reject',
+      payloadHash,
+      payload.length,
+      { linkFile: simulateExdevFromStaging },
+    );
+    expect(first.finalName).toBe('report.bin');
+    expect((await fs.readFile(first.savedPath)).equals(payload)).toBe(true);
+    expect(await fs.readdir(destDir)).toEqual(['report.bin']);
+
+    // Existing file is never overwritten under 'reject'.
+    await expect(
+      atomicCommitStagedFile(partPath, destDir, 'report.bin', 'reject', payloadHash, payload.length, {
+        linkFile: simulateExdevFromStaging,
+      }),
+    ).rejects.toThrow('FILE_TRANSFER_EXISTS');
+    expect(await fs.readdir(destDir)).toEqual(['report.bin']);
+
+    // Under 'rename', atomically publishes numbered sibling and cleans up hidden temp file.
+    const second = await atomicCommitStagedFile(
+      partPath,
+      destDir,
+      'report.bin',
+      'rename',
+      payloadHash,
+      payload.length,
+      { linkFile: simulateExdevFromStaging },
+    );
+    expect(second.finalName).toBe('report (1).bin');
+    expect((await fs.readFile(second.savedPath)).equals(payload)).toBe(true);
+    expect((await fs.readdir(destDir)).sort()).toEqual(['report (1).bin', 'report.bin']);
   });
 });

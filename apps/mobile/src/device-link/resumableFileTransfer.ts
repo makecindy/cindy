@@ -226,12 +226,20 @@ export interface MobileResumableFileTransferDeps {
     opts?: { background?: boolean; noResultCache?: boolean },
   ): Promise<unknown>;
   /**
-   * Optional viewer/account scope key (for example `${userId}:${deviceId}`).
+   * Optional viewer/device/account scope key (for example `${userId}:${deviceId}:${viewerEpoch}`).
    * Captured synchronously when `sendFile`/`receiveFile` begins; if it changes or `reset()`
-   * runs during preparation or execution, the transfer aborts with `FILE_TRANSFER_CANCELLED`
-   * without registering or issuing remote calls and cleans up any created staging file.
+   * runs during preparation or execution, further business requests abort with
+   * `FILE_TRANSFER_CANCELLED` and any created staging file is cleaned up.
    */
   getScopeKey?: () => string;
+  /**
+   * Optional cleanup-authorization key identifying the current account & active connection
+   * (for example `${userId}` while online, or `null` when signed out / offline).
+   * Separated from `generation` / `getScopeKey` so a normal viewer exit (`reset()`) can still
+   * cancel already-registered remote `transferId`s on the original account's connection while
+   * an account switch or logout sends zero remote invokes on the new connection.
+   */
+  getCleanupAuthKey?: () => string | null;
   storage?: MobileFileStoragePort;
   now?: () => number;
   nextId?: () => string;
@@ -240,6 +248,7 @@ export interface MobileResumableFileTransferDeps {
 interface TransferEpoch {
   generation: number;
   scopeKey: string | undefined;
+  cleanupAuthKey: string | null | undefined;
 }
 
 interface InternalMobileTransfer {
@@ -247,7 +256,7 @@ interface InternalMobileTransfer {
   record: MobileFileTransferRecord;
   control: ReturnType<typeof createResumableTransferControl>;
   resumeFn?: () => Promise<MobileFileTransferRecord>;
-  cleanupFn?: () => Promise<void>;
+  cleanupFn?: (allowRemoteCancel?: boolean) => Promise<void>;
 }
 
 let fallbackSeq = 0;
@@ -262,10 +271,12 @@ export function createMobileResumableFileTransferManager(
   const transfers = new Map<string, InternalMobileTransfer>();
   const listeners = new Set<(records: MobileFileTransferRecord[]) => void>();
   let generation = 0;
+  let lastResetAllowsRemoteCancel = true;
 
   const captureEpoch = (): TransferEpoch => ({
     generation,
     scopeKey: deps.getScopeKey?.(),
+    cleanupAuthKey: deps.getCleanupAuthKey?.(),
   });
 
   const isEpochCurrent = (epoch: TransferEpoch): boolean => {
@@ -280,6 +291,42 @@ export function createMobileResumableFileTransferManager(
     }
   };
 
+  const canSendRemoteCancel = (
+    epoch: TransferEpoch,
+    allowRemoteCancel: boolean,
+  ): boolean => {
+    if (!allowRemoteCancel) return false;
+    if (deps.getCleanupAuthKey) {
+      const currentAuth = deps.getCleanupAuthKey();
+      return (
+        typeof currentAuth === 'string' &&
+        currentAuth.length > 0 &&
+        currentAuth === epoch.cleanupAuthKey
+      );
+    }
+    if (deps.getScopeKey) {
+      return deps.getScopeKey() === epoch.scopeKey;
+    }
+    return true;
+  };
+
+  const sendRemoteCancel = async (
+    peerDeviceId: string,
+    transferId: string,
+    epoch: TransferEpoch,
+    allowRemoteCancel: boolean,
+  ): Promise<void> => {
+    if (!transferId || !canSendRemoteCancel(epoch, allowRemoteCancel)) return;
+    if (!peerDeviceId || isSharedTaskPeer(peerDeviceId) || isProviderSharePeer(peerDeviceId)) {
+      return;
+    }
+    await deps
+      .invokePeer(peerDeviceId, RESUMABLE_FILE_TRANSFER_CHANNEL, [
+        { action: 'cancel', transferId } satisfies ResumableFileTransferRequest,
+      ])
+      .catch(() => {});
+  };
+
   const pruneStaleTransfers = (): boolean => {
     let pruned = false;
     for (const [id, item] of [...transfers]) {
@@ -288,7 +335,7 @@ export function createMobileResumableFileTransferManager(
         item.resumeFn = undefined;
         item.control.cancel();
         if (item.record.state !== 'completed') {
-          void item.cleanupFn?.().catch(() => {});
+          void item.cleanupFn?.(canSendRemoteCancel(item.epoch, true)).catch(() => {});
         }
         pruned = true;
       }
@@ -320,17 +367,34 @@ export function createMobileResumableFileTransferManager(
     }
   };
 
-  const makeInvoke = (peerDeviceId: string, epoch: TransferEpoch): ResumableInvoke => {
+  const makeInvoke = (
+    peerDeviceId: string,
+    epoch: TransferEpoch,
+    item?: InternalMobileTransfer,
+  ): ResumableInvoke => {
     return async <T = unknown>(req: ResumableFileTransferRequest): Promise<T> => {
       assertEpochCurrent(epoch);
       assertSameAccountPeer(peerDeviceId);
       const isChunk = req.action === 'chunk';
-      return (await deps.invokePeer(
+      const result = (await deps.invokePeer(
         peerDeviceId,
         RESUMABLE_FILE_TRANSFER_CHANNEL,
         [req],
         isChunk ? { background: true, noResultCache: true } : undefined,
       )) as T;
+      if (req.action === 'init') {
+        const returnedId = (result as { transferId?: unknown } | null)?.transferId;
+        if (typeof returnedId === 'string' && returnedId) {
+          if (item && !item.record.remoteTransferId) {
+            item.record.remoteTransferId = returnedId;
+          }
+          if (!isEpochCurrent(epoch)) {
+            void sendRemoteCancel(peerDeviceId, returnedId, epoch, lastResetAllowsRemoteCancel);
+            throw new Error('FILE_TRANSFER_CANCELLED');
+          }
+        }
+      }
+      return result;
     };
   };
 
@@ -403,15 +467,12 @@ export function createMobileResumableFileTransferManager(
 
     const item: InternalMobileTransfer = { epoch, record, control };
     let uploadCleaned = false;
-    item.cleanupFn = async () => {
+    item.cleanupFn = async (allowRemoteCancel = true) => {
       if (uploadCleaned) return;
       uploadCleaned = true;
       const remoteTransferId = item.record.remoteTransferId;
-      if (remoteTransferId && isEpochCurrent(epoch)) {
-        await makeInvoke(params.peerDeviceId, epoch)({
-          action: 'cancel',
-          transferId: remoteTransferId,
-        }).catch(() => {});
+      if (remoteTransferId) {
+        await sendRemoteCancel(params.peerDeviceId, remoteTransferId, epoch, allowRemoteCancel);
       }
     };
     transfers.set(id, item);
@@ -436,7 +497,7 @@ export function createMobileResumableFileTransferManager(
           chunkSize: params.chunkSize,
           now,
           control: activeControl,
-          invoke: makeInvoke(params.peerDeviceId, epoch),
+          invoke: makeInvoke(params.peerDeviceId, epoch, item),
           readChunk: async (offset, length) => {
             assertEpochCurrent(epoch);
             handle.offset = offset;
@@ -531,16 +592,13 @@ export function createMobileResumableFileTransferManager(
 
     const item: InternalMobileTransfer = { epoch, record, control };
     let downloadCleaned = false;
-    item.cleanupFn = async () => {
+    item.cleanupFn = async (allowRemoteCancel = true) => {
       if (downloadCleaned) return;
       downloadCleaned = true;
       try {
         const remoteTransferId = item.record.remoteTransferId;
-        if (remoteTransferId && isEpochCurrent(epoch)) {
-          await makeInvoke(params.peerDeviceId, epoch)({
-            action: 'cancel',
-            transferId: remoteTransferId,
-          }).catch(() => {});
+        if (remoteTransferId) {
+          await sendRemoteCancel(params.peerDeviceId, remoteTransferId, epoch, allowRemoteCancel);
         }
       } finally {
         try {
@@ -567,7 +625,7 @@ export function createMobileResumableFileTransferManager(
           chunkSize: params.chunkSize,
           now,
           control: activeControl,
-          invoke: makeInvoke(params.peerDeviceId, epoch),
+          invoke: makeInvoke(params.peerDeviceId, epoch, item),
           writeChunk: async (offset, dataBase64, chunkSha256, meta) => {
             assertEpochCurrent(epoch);
             if (!item.record.fileName) {
@@ -733,7 +791,9 @@ export function createMobileResumableFileTransferManager(
     emit();
   }
 
-  function reset(): void {
+  function reset(options?: { allowRemoteCancel?: boolean }): void {
+    const allowRemoteCancel = options?.allowRemoteCancel ?? true;
+    lastResetAllowsRemoteCancel = allowRemoteCancel;
     generation += 1;
     const stale = [...transfers.values()];
     transfers.clear();
@@ -741,7 +801,7 @@ export function createMobileResumableFileTransferManager(
       item.resumeFn = undefined;
       item.control.cancel();
       if (item.record.state !== 'completed') {
-        void item.cleanupFn?.().catch(() => {});
+        void item.cleanupFn?.(allowRemoteCancel).catch(() => {});
       }
     }
     emit();
