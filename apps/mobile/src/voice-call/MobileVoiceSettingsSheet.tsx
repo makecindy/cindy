@@ -442,6 +442,8 @@ function MobileVoiceSettingsSheetContent({
   const v2HasAnyOverride = Boolean(
     companionOverride?.mode || companionOverride?.realtimeVoice || companionOverride?.speechVoice,
   );
+  const guideManaged = effectiveV2Mode === 'realtime' && globalRealtimeModel?.realtimeVoice !== undefined;
+  const hideV2Voice = effectiveV2Mode === 'realtime' && globalRealtimeModel?.realtimeVoice === null;
   const v2HasEffectiveModel =
     effectiveV2Mode === 'speech'
       ? Boolean(activeSpeechModel && activeSpeechProtocol)
@@ -771,6 +773,7 @@ function MobileVoiceSettingsSheetContent({
               </View>
 
               <View style={styles.section} testID="voiceSettings.override.voiceSection">
+                {!hideV2Voice ? <>
                 <View style={styles.sectionHeaderRow}>
                   <Text accessibilityRole="header" style={styles.sectionLabel}>
                     {t('message.voiceCall.settings.companionVoiceSection')}
@@ -856,7 +859,7 @@ function MobileVoiceSettingsSheetContent({
                         </View>
                       ) : null}
 
-                      <Pressable
+                      {!guideManaged ? <Pressable
                         accessibilityRole="button"
                         disabled={controlsDisabled}
                         onPress={() => {
@@ -875,10 +878,10 @@ function MobileVoiceSettingsSheetContent({
                         <Text style={styles.rowSecondaryAction}>
                           {t('message.voiceCall.settings.manualVoice')}
                         </Text>
-                      </Pressable>
+                      </Pressable> : null}
                     </View>
 
-                    {manualOpen ? (
+                    {!guideManaged && manualOpen ? (
                       <View style={styles.manualRow}>
                         <TextInput
                           accessibilityLabel={t('message.voiceCall.settings.manualVoicePlaceholder')}
@@ -918,6 +921,7 @@ function MobileVoiceSettingsSheetContent({
                   </View>
                 )}
 
+                </> : null}
                 {v2HasAnyOverride ? (
                   <Pressable
                     accessibilityRole="button"
@@ -1085,7 +1089,7 @@ function MobileVoiceSettingsSheetContent({
                 </View>
               ) : null}
 
-              {activeSelection ? (
+              {activeSelection && activeModel?.realtimeVoice !== null ? (
                 <View style={styles.section}>
                   <Text accessibilityRole="header" style={styles.sectionLabel}>
                     {t('message.voiceCall.settings.voiceSection')}

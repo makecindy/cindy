@@ -14583,6 +14583,7 @@
         "microphone": "Mikrofon berhenti. Periksa izin dan koneksi perangkat, lalu lanjutkan.",
         "send": "Pesan ini tidak diterima. Teksnya tetap disimpan.",
         "speech": "Gagal membacakan balasan. Balasan teks tetap ada di obrolan.",
+        "guideOutdated": "Setelan suara model telah berubah. Buka setelan suara dan coba lagi.",
         "speechTimeout": "Respons suara kehabisan waktu"
       },
       "voiceIdHint": "Isi Voice ID yang tersedia untuk akun penyedia ini.",

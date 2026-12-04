@@ -14429,6 +14429,7 @@
         "add": "添加实时语音模型",
         "off": "使用语音合成",
         "proTitle": "实时语音 Pro",
+        "estimatedPerMinute": "约 {{price}} / 分钟，按实际用量计费",
         "standardCostHint": "标准档响应快、费用更低，通常约 {{price}} / 分钟（按实际 token 用量计费，随对话密度和时长浮动）。",
         "proCostHint": "进阶档（Pro）口语理解和指令遵循更强，通常约 {{price}} / 分钟（按实际 token 用量计费，单价高于标准档，随对话密度和时长浮动）。",
         "standardOptionHint": "通常约 {{price}} / 分钟 · 标准档，响应快、按实际用量计费",
@@ -14533,6 +14534,7 @@
         "microphone": "麦克风已停止，请检查权限和设备连接后继续。",
         "send": "这条消息未被接收，文字已保留。",
         "speech": "回复朗读失败，文字回复仍保留在对话中。",
+        "guideOutdated": "模型的语音设置已变化，请打开语音设置后重试。",
         "speechTimeout": "语音响应超时"
       },
       "voiceIdHint": "填写该供应商账号可用的音色 ID。",

@@ -26,6 +26,27 @@ export function realtimeSpeedRange(
   return protocol === 'openai-realtime' ? OPENAI_REALTIME_SPEED_RANGE : null;
 }
 
+export type RealtimeVoiceGuide = {
+  voices: Array<SpeechVoice & { language?: string; gender?: string }>;
+  defaultVoiceId: string;
+  speed?: { min: number; max: number; default: number };
+  tools: { supported: boolean };
+  inputTranscription: { supported: boolean };
+};
+
+export function guidedRealtimeOutput(
+  guide: RealtimeVoiceGuide | undefined,
+  voice: string,
+  speed?: number,
+): { voice?: string; speed?: number } {
+  if (!guide) return {};
+  const range = guide.speed;
+  return {
+    voice: guide.voices.some(option => option.id === voice) ? voice : guide.defaultVoiceId,
+    ...(range ? { speed: Math.max(range.min, Math.min(range.max, speed ?? range.default)) } : {}),
+  };
+}
+
 export type RealtimeVoiceSelection = {
   mode: 'realtime';
   providerId: string;
@@ -46,6 +67,7 @@ export type RealtimeVoiceModel = {
   protocolLocked: boolean;
   pickerVisible?: boolean;
   systemVoices?: SpeechVoice[];
+  realtimeVoice?: RealtimeVoiceGuide;
   hasCustomVoiceCatalog?: boolean;
   /** Live per-minute cost estimate derived from Gateway pricing when available. */
   estimatedPerMinute?: CindyRealtimePerMinuteEstimate;
@@ -67,8 +89,8 @@ export function normalizeRealtimeVoiceSelection(
   const v = value as Partial<RealtimeVoiceSelection>;
   const bounded = (s: unknown): s is string =>
     typeof s === 'string' && !!s.trim() && s.length <= 256;
-  const voice = normalizeSpeechVoiceId(v.voice);
   const gateway = v.providerId === 'xd';
+  const voice = gateway && v.voice === '' ? '' : normalizeSpeechVoiceId(v.voice);
   const speed = v.speed;
   const speedRange = REALTIME_PROTOCOLS.includes(v.protocol!)
     ? realtimeSpeedRange(v.protocol!)
@@ -78,15 +100,15 @@ export function normalizeRealtimeVoiceSelection(
     (!speedRange ||
       typeof speed !== 'number' ||
       !Number.isFinite(speed) ||
-      speed < speedRange.min ||
-      speed > speedRange.max)
+      speed < (gateway ? 0.01 : speedRange.min) ||
+      speed > (gateway ? 10 : speedRange.max))
   )
     return;
   if (
     v.mode !== 'realtime' ||
     !bounded(v.providerId) ||
     !bounded(v.modelId) ||
-    !voice ||
+    voice === undefined ||
     !REALTIME_PROTOCOLS.includes(v.protocol!) ||
     (gateway
       ? v.agent !== undefined || v.protocol !== 'openai-realtime'
@@ -100,7 +122,7 @@ export function normalizeRealtimeVoiceSelection(
     modelId: v.modelId.trim(),
     voice,
     protocol: v.protocol!,
-    ...(speed !== undefined ? { speed: Math.round(speed * 100) / 100 } : {}),
+    ...(speed !== undefined ? { speed: gateway ? speed : Math.round(speed * 100) / 100 } : {}),
   };
 }
 

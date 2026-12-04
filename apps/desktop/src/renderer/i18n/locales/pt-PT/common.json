@@ -14703,6 +14703,7 @@
         "microphone": "O microfone parou. Verifique a permissão e a ligação e, em seguida, retome.",
         "send": "Esta mensagem não foi aceite. O seu texto foi mantido abaixo.",
         "speech": "Não foi possível ler a resposta em voz alta. A resposta em texto mantém-se na conversa.",
+        "guideOutdated": "As definições de voz do modelo mudaram. Abra as definições de voz e tente novamente.",
         "speechTimeout": "O tempo limite da resposta de voz foi excedido"
       },
       "voiceIdHint": "Introduza um ID de voz disponível para esta conta do fornecedor.",

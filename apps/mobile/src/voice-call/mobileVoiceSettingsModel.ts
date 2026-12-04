@@ -88,6 +88,7 @@ export function resolveRemoteVoiceOptions(
   model: RemoteVoiceCallModelOption | undefined,
   protocol: RemoteVoiceCallProtocol,
 ): RemoteVoiceCallVoiceOption[] {
+  if (model?.realtimeVoice !== undefined) return model.systemVoices;
   if (model && model.systemVoices.length > 0 && (!model.protocol || model.protocol === protocol)) {
     return model.systemVoices;
   }
@@ -152,7 +153,7 @@ export function buildSelectionForModel(
     ...(model.agent ? { agent: model.agent } : {}),
     modelId: model.id,
     protocol,
-    voice: voices[0]?.id ?? 'marin',
+    voice: model.realtimeVoice !== undefined ? model.realtimeVoice?.defaultVoiceId ?? '' : voices[0]?.id ?? 'marin',
   };
 }
 

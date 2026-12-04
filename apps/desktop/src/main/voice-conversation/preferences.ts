@@ -24,6 +24,7 @@ import {
   normalizeRealtimeVoicePreferences,
   normalizeRealtimeVoiceSelection,
   realtimeSystemVoices,
+  guidedRealtimeOutput,
   type RealtimeVoiceModel,
   type RealtimeVoiceSelection,
 } from '../../shared/realtimeVoice.js';
@@ -286,6 +287,8 @@ function isRealtimeVoiceOverrideCompatible(
   resolved: { selection: RealtimeVoiceSelection; model: RealtimeVoiceModel },
 ): boolean {
   const voice = normalizeSpeechVoiceId(override.realtimeVoice);
+  if (resolved.model.providerId === 'xd' &&
+    !resolved.model.realtimeVoice?.voices.some(option => option.id === voice)) return false;
   if (!voice) return false;
   if (override.realtimeProtocol && override.realtimeProtocol !== resolved.selection.protocol) {
     return false;
@@ -335,13 +338,14 @@ function resolveCatalogRealtime(
     const matched = models.find((m) => voiceModelKey(m) === voiceModelKey(saved));
     if (!matched) return null;
     const protocol = matched.protocolLocked && matched.protocol ? matched.protocol : saved.protocol;
-    return {
-      selection: {
-        ...saved,
-        protocol,
-      },
-      model: matched,
-    };
+    if (matched.providerId === 'xd') {
+      const { voice, speed } = guidedRealtimeOutput(matched.realtimeVoice, saved.voice, saved.speed);
+      const selection = { ...saved, protocol, voice: voice ?? '' };
+      if (speed === undefined) delete selection.speed;
+      else selection.speed = speed;
+      return { selection, model: matched };
+    }
+    return { selection: { ...saved, protocol }, model: matched };
   }
   const gatewayDefault = models.find(
     (m) => m.providerId === 'xd' && m.pickerVisible !== false && m.protocol !== undefined,
@@ -351,9 +355,8 @@ function resolveCatalogRealtime(
   if (!candidate) return null;
   const protocol = candidate.protocol ?? 'openai-realtime';
   const voice =
-    candidate.systemVoices?.[0]?.id ??
-    realtimeSystemVoices(protocol, candidate.id)[0]?.id ??
-    'alloy';
+    candidate.providerId === 'xd' ? candidate.realtimeVoice?.defaultVoiceId ?? ''
+      : candidate.systemVoices?.[0]?.id ?? realtimeSystemVoices(protocol, candidate.id)[0]?.id ?? 'alloy';
   return {
     selection: {
       mode: 'realtime',

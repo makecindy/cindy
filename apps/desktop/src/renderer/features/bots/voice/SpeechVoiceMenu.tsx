@@ -231,6 +231,7 @@ export function SpeechVoiceMenu(props: Props) {
           {t(
             props.previewPhase === 'timeout'
               ? 'bots.voiceMode.errors.speechTimeout'
+              : props.previewPhase === 'guideOutdated' ? 'bots.voiceMode.errors.guideOutdated'
               : `bots.voiceMode.previewStatus.${props.previewPhase}`,
           )}
         </p>

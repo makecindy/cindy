@@ -340,6 +340,13 @@ export default function VoiceSettingsScreen() {
     () => findRemoteVoiceModel(realtimeModels, activeRealtimeSelection),
     [activeRealtimeSelection, realtimeModels],
   );
+  const realtimeGuideManaged = activeRealtimeModel?.realtimeVoice !== undefined;
+  const realtimeGuideSpeed = activeRealtimeModel?.realtimeVoice?.speed;
+  const realtimeSpeedPresets = realtimeGuideSpeed
+    ? [...new Set([realtimeGuideSpeed.min, realtimeGuideSpeed.default, realtimeGuideSpeed.max,
+        ...VOICE_SPEED_PRESETS.filter(value => value >= realtimeGuideSpeed.min && value <= realtimeGuideSpeed.max)])]
+      .sort((a, b) => a - b)
+    : VOICE_SPEED_PRESETS;
   const realtimeVoiceOptions = useMemo(
     () =>
       activeRealtimeSelection
@@ -632,7 +639,7 @@ export default function VoiceSettingsScreen() {
           </SettingsGroup>
         ) : null}
 
-        {activeRealtimeSelection ? (
+        {activeRealtimeSelection && activeRealtimeModel?.realtimeVoice !== null ? (
           <SettingsGroup title={t('message.voiceCall.settings.voiceSection')}>
             {realtimeVoiceOptions.map((option) => {
               const selected = currentVoice === option.id;
@@ -657,7 +664,7 @@ export default function VoiceSettingsScreen() {
                 </Pressable>
               );
             })}
-            {hasCustomVoice ? (
+            {!realtimeGuideManaged && hasCustomVoice ? (
               <View key="rt-voice-custom" style={styles.radioRow}>
                 <View style={styles.rowTextGroup}>
                   <Text style={styles.rowTitle}>{currentVoice}</Text>
@@ -668,7 +675,7 @@ export default function VoiceSettingsScreen() {
                 <Check size={iconSize.md} strokeWidth={iconStroke.medium} color={colors.textPrimary} />
               </View>
             ) : null}
-            <Pressable
+            {!realtimeGuideManaged ? <Pressable
               key="rt-voice-manual"
               accessibilityRole="button"
               disabled={controlsDisabled}
@@ -681,11 +688,11 @@ export default function VoiceSettingsScreen() {
               <Text style={styles.secondaryAction}>
                 {t('message.voiceCall.settings.manualVoice')}
               </Text>
-            </Pressable>
+            </Pressable> : null}
           </SettingsGroup>
         ) : null}
 
-        {realtimeManualOpen && activeRealtimeSelection ? (
+        {!realtimeGuideManaged && realtimeManualOpen && activeRealtimeSelection ? (
           <View style={styles.manualRow}>
             <TextInput
               accessibilityLabel={t('message.voiceCall.settings.manualVoicePlaceholder')}
@@ -717,11 +724,11 @@ export default function VoiceSettingsScreen() {
           </View>
         ) : null}
 
-        {supportsRealtimeSpeed(activeRealtimeSelection) ? (
+        {(realtimeGuideManaged ? realtimeGuideSpeed : supportsRealtimeSpeed(activeRealtimeSelection)) ? (
           <SettingsGroup title={t('settings.voice.speedTitle')}>
             <View key="rt-speed" style={styles.chipRow}>
-              {VOICE_SPEED_PRESETS.map((speed) => {
-                const active = (activeRealtimeSelection?.speed ?? 1) === speed;
+              {realtimeSpeedPresets.map((speed) => {
+                const active = (activeRealtimeSelection?.speed ?? realtimeGuideSpeed?.default ?? 1) === speed;
                 return (
                   <Pressable
                     key={`rt-speed-${speed}`}

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket, { WebSocketServer } from 'ws';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { VoiceCallContext } from '@cindy/maker-core';
 import {
   RealtimeVoiceSession,
@@ -1037,6 +1037,58 @@ it('defers taskResult injection until user speech and its reply finish so the re
   expect(f.session.takePendingResults()).toEqual([
     { taskId: 'task-queued-for-reconnect', text: 'Queued while busy' },
   ]);
+});
+
+// Unit: drive the production WS listener without timing or network. This covers
+// the special error ahead of generic invalid_request handling, on the same socket.
+it.each(['missing', 'refresh', 'reject again'] as const)('uses the gateway guide or server defaults: %s', async scenario => {
+  const guide = (voice: string, max: number) => ({
+    voices: [{ id: voice, name: voice }], defaultVoiceId: voice,
+    speed: { min: 0.5, max, default: 1 }, tools: { supported: false },
+    inputTranscription: { supported: false },
+  });
+  const socket = Object.assign(new EventEmitter(), {
+    readyState: WebSocket.OPEN, bufferedAmount: 0, terminate: vi.fn(),
+    send: vi.fn((data: string) => {
+      const event = JSON.parse(data);
+      if (event.type !== 'session.update') return;
+      const count = updates.push(event);
+      if (scenario !== 'missing' && (count === 1 || scenario === 'reject again')) {
+        queueMicrotask(() => socket.emit('message', Buffer.from(JSON.stringify({
+          type: 'error', error: { type: 'invalid_request_error', code: 'realtime_guide_outdated',
+            event_id: event.event_id, param: 'session.audio.output.speed' },
+        }))));
+      } else {
+        queueMicrotask(() => socket.emit('message', Buffer.from(JSON.stringify({ type: 'session.updated' }))));
+      }
+    }),
+  });
+  const updates: Array<{ event_id?: string; session: { audio: { output: object }; tools?: unknown[] } }> = [];
+  const loadGuide = vi.fn(async (force: boolean) =>
+    scenario === 'missing' ? undefined : force ? guide('new', 1.25) : guide('old', 2));
+  const session = new RealtimeVoiceSession({
+    selection: { mode: 'realtime', providerId: 'xd', modelId: 'cindy/example-voice', voice: 'different', speed: 2, protocol: 'openai-realtime' },
+    connection: () => ({ protocol: 'openai-realtime', url: 'ws://127.0.0.1/v1/realtime', headers: {} }),
+    connect: async () => socket as unknown as WebSocket,
+    assertCurrent: () => {}, reference: 'Buddy', loadGuide,
+    emit: vi.fn(), beginTurn: vi.fn(), turn: vi.fn(), handoff: vi.fn(), interrupted: vi.fn(),
+  });
+  cleanups.push(async () => session.stop());
+  if (scenario === 'reject again') await expect(session.start()).rejects.toThrow('realtime_guide_outdated');
+  else await session.start();
+  if (scenario === 'missing') {
+    expect(updates[0]?.session.audio.output).not.toHaveProperty('voice');
+    expect(updates[0]?.session.audio.output).not.toHaveProperty('speed');
+    expect(loadGuide.mock.calls).toEqual([[false]]);
+  } else {
+    expect(updates.map(event => event.session.audio.output)).toEqual([
+      expect.objectContaining({ voice: 'old', speed: 2 }),
+      expect.objectContaining({ voice: 'new', speed: 1.25 }),
+    ]);
+    expect(updates[1]?.event_id).not.toBe(updates[0]?.event_id);
+    expect(updates[0]?.session.tools).toEqual([]);
+    expect(loadGuide.mock.calls).toEqual([[false], [true]]);
+  }
 });
 
 // Regression (P1-6 + P2-7): OpenAI Realtime sends native audio.output.speed

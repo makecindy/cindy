@@ -1,3 +1,4 @@
+import type { RealtimeVoiceGuide } from '../../shared/realtimeVoice.js';
 import { buildVoiceOpeningGreeting } from '@cindy/maker-core';
 import type { CompanionCallDialogue, VoiceChatSyncUpdate } from './dialogue.js';
 import { RealtimeVoicePreview } from './realtimePreview.js';
@@ -65,6 +66,7 @@ type Call = {
   speechMuted?: boolean;
   realtime?: RealtimeVoiceSession;
   pendingRealtime?: RealtimeVoiceSession;
+  guideRefreshUsed?: boolean;
   realtimeProtocol?: RealtimeProtocol;
   realtimeMuted?: boolean;
   realtimeQuestion?: boolean;
@@ -124,6 +126,7 @@ export class VoiceConversationService {
         nativeChatSync?: (update: VoiceChatSyncUpdate) => void,
       ): CompanionCallDialogue;
       realtimeConnection?(selection: RealtimeVoiceSelection): RealtimeConnection;
+      realtimeGuide?(modelId: string, force: boolean): Promise<RealtimeVoiceGuide | undefined>;
       realtimeReconnectDelaysMs?: readonly number[];
       subtitleReconnectDelaysMs?: readonly number[];
       createProvider(): Promise<AsrProvider>;
@@ -176,7 +179,9 @@ export class VoiceConversationService {
       return new RealtimeVoicePreview(binding, selection.modelId, () => {
         assertCurrent();
         if (JSON.stringify(resolve(selection)) !== identity) throw new Error('connection_changed');
-      });
+      }, selection.providerId === 'xd' && this.deps.realtimeGuide
+        ? force => this.deps.realtimeGuide!(selection.modelId, force)
+        : undefined);
     }
     if (!this.models().some((model) => voiceModelKey(model) === voiceModelKey(selection)))
       throw new Error('model_unavailable');
@@ -370,13 +375,21 @@ export class VoiceConversationService {
       const dialogueStartMs = Date.now() - dialogueStartedAt;
       assertCurrent();
       const realtimeStartedAt = Date.now();
-      call.realtime = this.createRealtimeSession(
+      const createSession = () => this.createRealtimeSession(
         call,
         selection,
-        call.dialogue.nativeContext(),
+        call.dialogue!.nativeContext(),
         assertCurrent,
       );
-      await call.realtime.start();
+      call.realtime = createSession();
+      try {
+        await call.realtime.start();
+      } catch (error) {
+        if (!(error instanceof Error) || error.message !== 'realtime_guide_reconnect') throw error;
+        assertCurrent();
+        call.realtime = createSession();
+        await call.realtime.start();
+      }
       const realtimeStartMs = Date.now() - realtimeStartedAt;
       assertCurrent();
       this.deps.log?.info('realtime call ready', {
@@ -411,6 +424,13 @@ export class VoiceConversationService {
       callId: call.id,
       selection,
       connection: () => this.deps.realtimeConnection!(selection),
+      ...(selection.providerId === 'xd' && this.deps.realtimeGuide ? {
+        loadGuide: (force: boolean) => {
+          if (force && call.guideRefreshUsed) return Promise.reject(new Error('realtime_guide_outdated'));
+          if (force) call.guideRefreshUsed = true;
+          return this.deps.realtimeGuide!(selection.modelId, force);
+        },
+      } : {}),
       assertCurrent,
       reference,
       transcriptionPrompt: call.dialogue!.nativeTranscriptionPrompt?.() || undefined,

@@ -105,6 +105,8 @@ export type RemoteVoiceCallModelOption = {
   protocolLocked: boolean;
   pickerVisible?: boolean;
   systemVoices: RemoteVoiceCallVoiceOption[];
+  /** On guide-aware hosts, null means the model uses the server's default settings. */
+  realtimeVoice?: { defaultVoiceId: string; speed?: { min: number; max: number; default: number } } | null;
   /** Append-only optional live per-minute estimate computed by the Desktop host. */
   estimatedPerMinute?: RemoteVoiceCallPerMinuteEstimate;
 };
@@ -480,11 +482,11 @@ function parseRemoteVoiceCallSelection(raw: unknown): RemoteVoiceCallSelection |
   if (raw.mode !== 'realtime') return null;
   const providerId = boundedNonEmptyString(raw.providerId, 256);
   const modelId = boundedNonEmptyString(raw.modelId, 256);
-  const voice = boundedNonEmptyString(raw.voice, 256);
+  const voice = providerId === 'xd' && raw.voice === '' ? '' : boundedNonEmptyString(raw.voice, 256);
   const protocol = typeof raw.protocol === 'string' && VALID_VOICE_PROTOCOLS.has(raw.protocol)
     ? (raw.protocol as RemoteVoiceCallProtocol)
     : null;
-  if (!providerId || !modelId || !voice || !protocol) return null;
+  if (!providerId || !modelId || voice === null || !protocol) return null;
   if (/[\r\n\0]/.test(voice)) return null;
   const rawSpeed = raw.speed;
   let speed: number | undefined;
@@ -493,12 +495,12 @@ function parseRemoteVoiceCallSelection(raw: unknown): RemoteVoiceCallSelection |
       protocol !== 'openai-realtime' ||
       typeof rawSpeed !== 'number' ||
       !Number.isFinite(rawSpeed) ||
-      rawSpeed < 0.25 ||
-      rawSpeed > 1.5
+      rawSpeed < (providerId === 'xd' ? 0.01 : 0.25) ||
+      rawSpeed > (providerId === 'xd' ? 10 : 1.5)
     ) {
       return null;
     }
-    speed = Math.round(rawSpeed * 100) / 100;
+    speed = providerId === 'xd' ? rawSpeed : Math.round(rawSpeed * 100) / 100;
   }
   if (providerId === 'xd') {
     if (raw.agent !== undefined || protocol !== 'openai-realtime') return null;

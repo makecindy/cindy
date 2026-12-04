@@ -230,6 +230,10 @@ it('defaults global mode to realtime, falls back to speech without realtime rout
     protocol: 'openai-realtime',
     protocolLocked: true,
     pickerVisible: true,
+    realtimeVoice: {
+      voices: [{ id: 'marin', name: 'Marin' }, { id: 'coral', name: 'Coral' }],
+      defaultVoiceId: 'marin', tools: { supported: true }, inputTranscription: { supported: false },
+    },
   };
   const rtGlm: RealtimeVoiceModel = {
     id: 'glm-realtime-flash',

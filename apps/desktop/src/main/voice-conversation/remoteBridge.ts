@@ -143,6 +143,7 @@ export type RemoteVoiceCallBridgeDeps = {
   ): Promise<VoiceConversationPreference>;
   waitForCatalogReady?(): Promise<void>;
   realtimeModels(): RealtimeVoiceModel[];
+  prepareRealtimeModels?(): Promise<RealtimeVoiceModel[]>;
   speechModels?(): VoiceConversationModel[];
   idleTimeoutMs?: number;
   log?: Pick<Logger, 'debug' | 'info' | 'warn'>;
@@ -150,8 +151,9 @@ export type RemoteVoiceCallBridgeDeps = {
 
 function toRemoteModelOption(model: RealtimeVoiceModel): RemoteVoiceCallModelOption {
   const protocol = model.protocol ?? 'openai-realtime';
-  const systemVoices =
-    model.systemVoices && model.systemVoices.length > 0
+  const systemVoices = model.providerId === 'xd'
+    ? (model.realtimeVoice?.voices ?? []).map(v => ({ id: v.id, name: v.name }))
+    : model.systemVoices && model.systemVoices.length > 0
       ? model.systemVoices.map((v) => ({ id: v.id, name: v.name }))
       : realtimeSystemVoices(protocol, model.id).map((v) => ({ id: v.id, name: v.name }));
   return {
@@ -164,6 +166,12 @@ function toRemoteModelOption(model: RealtimeVoiceModel): RemoteVoiceCallModelOpt
     protocolLocked: model.protocolLocked,
     ...(model.pickerVisible !== undefined ? { pickerVisible: model.pickerVisible } : {}),
     systemVoices,
+    ...(model.providerId === 'xd' ? {
+      realtimeVoice: model.realtimeVoice ? {
+        defaultVoiceId: model.realtimeVoice.defaultVoiceId,
+        ...(model.realtimeVoice.speed ? { speed: model.realtimeVoice.speed } : {}),
+      } : null,
+    } : {}),
     ...(model.estimatedPerMinute
       ? {
           estimatedPerMinute: {
@@ -275,9 +283,8 @@ export function resolveRemoteRealtimeSelection(
   if (!candidate) return null;
   const protocol = candidate.protocol ?? 'openai-realtime';
   const voice =
-    candidate.systemVoices?.[0]?.id ??
-    realtimeSystemVoices(protocol, candidate.id)[0]?.id ??
-    'alloy';
+    candidate.providerId === 'xd' ? candidate.realtimeVoice?.defaultVoiceId ?? ''
+      : candidate.systemVoices?.[0]?.id ?? realtimeSystemVoices(protocol, candidate.id)[0]?.id ?? 'alloy';
   return {
     selection: {
       mode: 'realtime',
@@ -845,6 +852,7 @@ export class RemoteVoiceCallBridge {
           await this.deps.assertCompanionBot(req.botId);
         }
         await this.deps.waitForCatalogReady?.();
+        await this.deps.prepareRealtimeModels?.();
         if (this.deps.isChangingAccount()) throw new Error('changing_account');
         return this.buildSettingsResult(req.botId);
       }

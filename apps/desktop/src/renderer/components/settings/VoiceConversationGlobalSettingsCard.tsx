@@ -21,19 +21,12 @@ import { providerDisplayName } from '@/lib/providerDisplayName';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import {
-  getCindyRealtimeTier,
-  resolveCindyRealtimePerMinuteRange,
-  type CindyRealtimeCurrency,
-} from '@cindy/maker-shared';
-import { BILLING_CURRENCY } from '../../../shared/billingCurrency';
-import {
-  CINDY_REALTIME_MODEL_ID,
-  CINDY_REALTIME_PRO_MODEL_ID,
   COMPATIBLE_REALTIME_PROTOCOLS,
   DEFAULT_OPENAI_REALTIME_SPEED,
   normalizeRealtimeVoiceSelection,
   realtimeSpeedRange,
   realtimeSystemVoices,
+  guidedRealtimeOutput,
   type RealtimeVoiceModel,
   type RealtimeVoiceSelection,
 } from '../../../shared/realtimeVoice';
@@ -218,15 +211,17 @@ export function VoiceConversationGlobalSettingsCard() {
   const activeRealtimeSelection = useMemo<RealtimeVoiceSelection | null>(() => {
     const saved = rtDraft ?? pref.realtimeSelection;
     if (saved) {
-      return saved.providerId !== 'xd' || realtimeModels.some(model => voiceModelKey(model) === voiceModelKey(saved))
-        ? saved : null;
+      if (saved.providerId !== 'xd') return saved;
+      const model = realtimeModels.find(item => voiceModelKey(item) === voiceModelKey(saved));
+      if (!model) return null;
+      const { voice, speed } = guidedRealtimeOutput(model.realtimeVoice, saved.voice, saved.speed);
+      return { ...saved, voice: voice ?? '', speed };
     }
     if (!defaultRealtimeModel) return null;
     const protocol = defaultRealtimeModel.protocol ?? 'openai-realtime';
     const voice =
-      defaultRealtimeModel.systemVoices?.[0]?.id ??
-      realtimeSystemVoices(protocol, defaultRealtimeModel.id)[0]?.id ??
-      'marin';
+      defaultRealtimeModel.providerId === 'xd' ? defaultRealtimeModel.realtimeVoice?.defaultVoiceId ?? ''
+        : defaultRealtimeModel.systemVoices?.[0]?.id ?? realtimeSystemVoices(protocol, defaultRealtimeModel.id)[0]?.id ?? '';
     return {
       mode: 'realtime',
       providerId: defaultRealtimeModel.providerId,
@@ -267,61 +262,22 @@ export function VoiceConversationGlobalSettingsCard() {
   }, [realtimeModels, selectedRealtimeModel, activeRealtimeSelection, pref.previousRealtimeSelection]);
 
   const gatewayRealtimeLabel = useCallback(
-    (modelId: string, fallbackName: string, providerName: string) => {
-      const modelLabel =
-        modelId === CINDY_REALTIME_MODEL_ID
-          ? t('bots.voiceMode.realtime.title')
-          : modelId === CINDY_REALTIME_PRO_MODEL_ID
-            ? t('bots.voiceMode.realtime.proTitle')
-            : fallbackName;
-      return [modelLabel, providerDisplayName({ id: 'xd', name: providerName }, t)]
-        .filter(Boolean)
-        .join(' · ');
-    },
+    (name: string, providerName: string) =>
+      [name, providerDisplayName({ id: 'xd', name: providerName }, t)].filter(Boolean).join(' · '),
     [t],
   );
 
-  const realtimeSpeedRangeValue = activeRealtimeSelection
-    ? realtimeSpeedRange(activeRealtimeSelection.protocol)
-    : null;
+  const realtimeSpeedRangeValue = activeRealtimeSelection?.providerId === 'xd'
+    ? selectedRealtimeModel?.realtimeVoice?.speed
+    : activeRealtimeSelection ? realtimeSpeedRange(activeRealtimeSelection.protocol) : null;
   const effectiveRealtimeSpeed =
-    rtSpeedDraft ?? activeRealtimeSelection?.speed ?? DEFAULT_OPENAI_REALTIME_SPEED;
-  const billingCurrency: CindyRealtimeCurrency = BILLING_CURRENCY === 'cny' ? 'CNY' : 'USD';
-  const activeRealtimeTier = getCindyRealtimeTier(
-    activeRealtimeSelection?.providerId,
-    activeRealtimeSelection?.modelId,
-  );
-  const realtimeOptionDescription = useCallback(
-    (model: RealtimeVoiceModel): string | undefined => {
-      const tier = getCindyRealtimeTier(model.providerId, model.id);
-      if (tier === 'standard') {
-        return t('bots.voiceMode.realtime.standardOptionHint', {
-          price: resolveCindyRealtimePerMinuteRange(model, 'standard', billingCurrency),
-        });
-      }
-      if (tier === 'pro') {
-        return t('bots.voiceMode.realtime.proOptionHint', {
-          price: resolveCindyRealtimePerMinuteRange(model, 'pro', billingCurrency),
-        });
-      }
-      return undefined;
-    },
-    [billingCurrency, t],
-  );
-  const realtimeModelHint =
-    activeRealtimeTier === 'pro'
-      ? t('bots.voiceMode.realtime.proCostHint', {
-          price: resolveCindyRealtimePerMinuteRange(selectedRealtimeModel, 'pro', billingCurrency),
-        })
-      : activeRealtimeTier === 'standard'
-        ? t('bots.voiceMode.realtime.standardCostHint', {
-            price: resolveCindyRealtimePerMinuteRange(
-              selectedRealtimeModel,
-              'standard',
-              billingCurrency,
-            ),
-          })
-        : t(voiceInputSettings.conversationRealtimeModel.descriptionKey);
+    rtSpeedDraft ?? activeRealtimeSelection?.speed ?? selectedRealtimeModel?.realtimeVoice?.speed?.default ?? DEFAULT_OPENAI_REALTIME_SPEED;
+  const realtimeOptionDescription = (model?: RealtimeVoiceModel) => {
+    const price = model?.estimatedPerMinute?.rangeLabel;
+    return price ? t('bots.voiceMode.realtime.estimatedPerMinute', { price, defaultValue: 'About {{price}} / min' }) : undefined;
+  };
+  const realtimeModelHint = realtimeOptionDescription(selectedRealtimeModel) ??
+    t(voiceInputSettings.conversationRealtimeModel.descriptionKey);
 
   // ── Effective Speech (TTS) state ──────────────────────────────────────
   const speechPreference = speechModelDraft ?? pref.speechSelection;
@@ -469,7 +425,7 @@ export function VoiceConversationGlobalSettingsCard() {
                   value: voiceModelKey(m),
                   label:
                     m.providerId === 'xd'
-                      ? gatewayRealtimeLabel(m.id, m.name, m.providerName)
+                      ? gatewayRealtimeLabel(m.name, m.providerName)
                       : [m.name, providerDisplayName({ id: m.providerId, name: m.providerName }, t)]
                           .filter(Boolean)
                           .join(' · '),
@@ -482,7 +438,6 @@ export function VoiceConversationGlobalSettingsCard() {
                         label:
                           activeRealtimeSelection.providerId === 'xd'
                             ? gatewayRealtimeLabel(
-                                activeRealtimeSelection.modelId,
                                 activeRealtimeSelection.modelId,
                                 '',
                               )
@@ -506,7 +461,8 @@ export function VoiceConversationGlobalSettingsCard() {
                   ...(model.agent ? { agent: model.agent } : {}),
                   modelId: model.id,
                   protocol,
-                  voice: (model.systemVoices ?? realtimeSystemVoices(protocol, model.id))[0]?.id ?? '',
+                  voice: model.providerId === 'xd' ? model.realtimeVoice?.defaultVoiceId ?? ''
+                    : (model.systemVoices ?? realtimeSystemVoices(protocol, model.id))[0]?.id ?? '',
                 };
                 if (model.protocol && next.voice) handleRealtimeSave(next);
                 else setRtDraft(next);

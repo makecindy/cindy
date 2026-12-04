@@ -1,3 +1,4 @@
+import { loadGatewayRealtimeGuide, peekGatewayRealtimeGuide } from '../model-access/index.js';
 import { createHash } from 'node:crypto';
 import { CompanionCallDialogue } from './dialogue.js';
 import { normalizeRealtimeVoiceSelection } from '../../shared/realtimeVoice.js';
@@ -165,6 +166,7 @@ export function registerVoiceConversationIpc(deps: {
     return {
       catalog: getActiveCatalog(),
       gatewayModels: getXdGatewayModels(),
+      realtimeGuide: peekGatewayRealtimeGuide,
       gatewayAllowed: getAppCapabilities().canUseCindyGateway,
       disabled: isProviderModelRouteDisabled,
       visibilityOverride: getModelVisibilityOverride,
@@ -176,6 +178,13 @@ export function registerVoiceConversationIpc(deps: {
         apiKey: getProviderSecretStore().get('xd') ?? '',
       }),
     };
+  };
+  const prepareRealtimeModels = async () => {
+    const owner = activeOwnerScopeKey();
+    await Promise.all(realtimeModels(catalogDeps()).filter(model => model.providerId === 'xd')
+      .map(model => loadGatewayRealtimeGuide(model.id)));
+    if (activeOwnerScopeKey() !== owner) throw new Error('changing_account');
+    return realtimeModels(catalogDeps());
   };
   const assertCompanion = async (botId: string, sessionId: string) => {
     const bot = await getBotRemoteResourceSource(botId);
@@ -212,6 +221,7 @@ export function registerVoiceConversationIpc(deps: {
         getVoiceInputSettings: () => deps.getSettings(),
       }),
     realtimeConnection: selection => resolveRealtimeConnection(catalogDeps(), selection),
+    realtimeGuide: loadGatewayRealtimeGuide,
     ...deps,
     log,
     owner: () => (isAppSessionBoundaryPending() ? 'changing-account' : activeOwnerScopeKey()),
@@ -304,6 +314,7 @@ export function registerVoiceConversationIpc(deps: {
       ),
     waitForCatalogReady: () => waitForModelVisibilityMirror(),
     realtimeModels: () => realtimeModels(catalogDeps()),
+    prepareRealtimeModels,
     speechModels: () => speechModels(catalogDeps()),
     log,
   });
@@ -341,6 +352,8 @@ export function registerVoiceConversationIpc(deps: {
         log.warn('IPC operation failed', { operation: name });
         if (error instanceof SpeechError && error.code === 'timeout')
           throwIpcError('VOICE_SPEECH_TIMEOUT', 'Speech response timed out.');
+        if (error instanceof Error && error.message === 'realtime_guide_outdated')
+          throwIpcError('VOICE_REALTIME_GUIDE_OUTDATED', 'Realtime voice settings changed. Open Voice settings and try again.');
         if (error instanceof Error && error.message === 'busy')
           throwIpcError('VOICE_CONVERSATION_BUSY', 'Another voice session is using the microphone.');
         throwIpcError('PRECONDITION_FAILED', 'Voice conversation is unavailable.');
@@ -353,7 +366,7 @@ export function registerVoiceConversationIpc(deps: {
   });
   handle('realtime-models', async () => {
     await waitForModelVisibilityMirror();
-    return realtimeModels(catalogDeps());
+    return prepareRealtimeModels();
   });
   handle('realtime-custom-voices', async (event, raw, requestId) => {
     const id = boundedString(requestId, 'requestId', 64);
@@ -526,7 +539,7 @@ export function registerVoiceConversationIpc(deps: {
     return resolveEffectiveVoiceCallConfig({
       settings: deps.getSettings(),
       botId,
-      realtimeModels: realtimeModels(catalogDeps()),
+      realtimeModels: await prepareRealtimeModels(),
       speechModels: service.models(),
     });
   });

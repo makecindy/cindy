@@ -28,6 +28,10 @@ vi.mock('../../security/trustedAppRenderer.js', () => ({
   assertTrustedAppRendererEvent: h.trusted,
 }));
 vi.mock('../../cindy-brain/index.js', () => ({ hasEnabledGhostAssistantHook: () => false }));
+vi.mock('../../model-access/index.js', () => ({
+  loadGatewayRealtimeGuide: async () => undefined,
+  peekGatewayRealtimeGuide: () => undefined,
+}));
 vi.mock('../../maker-host/active-catalog.js', () => ({
   getXdGatewayModels: () => h.gatewayModels,
   getActiveCatalog: () => h.catalog ?? ({

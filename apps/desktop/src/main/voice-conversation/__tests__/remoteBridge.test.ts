@@ -25,6 +25,10 @@ function gatewayModel(): RealtimeVoiceModel {
     protocol: 'openai-realtime',
     protocolLocked: true,
     pickerVisible: true,
+    realtimeVoice: {
+      voices: [{ id: 'marin', name: 'Marin' }], defaultVoiceId: 'marin',
+      tools: { supported: true }, inputTranscription: { supported: false },
+    },
   };
 }
 

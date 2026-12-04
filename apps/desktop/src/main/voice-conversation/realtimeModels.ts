@@ -99,6 +99,7 @@ function bindings(deps: SpeechCatalogDeps, selection?: RealtimeRoute) {
         const estimatedPerMinute = estimateRealtimePerMinuteFromModelPricing(
           entry,
         ) ?? undefined;
+        const realtimeVoice = deps.realtimeGuide?.(id);
         result.push({
           model: {
             id,
@@ -107,6 +108,7 @@ function bindings(deps: SpeechCatalogDeps, selection?: RealtimeRoute) {
             providerName: provider.name,
             protocol: 'openai-realtime',
             protocolLocked: true,
+            ...(realtimeVoice ? { realtimeVoice, systemVoices: realtimeVoice.voices } : {}),
             pickerVisible: isModelVisible(undefined, entry.defaultEnabled),
             ...(estimatedPerMinute ? { estimatedPerMinute } : {}),
           },

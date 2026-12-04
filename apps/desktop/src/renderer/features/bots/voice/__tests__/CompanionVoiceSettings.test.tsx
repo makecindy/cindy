@@ -194,6 +194,15 @@ it('displays, saves and previews Cindy AI Gateway realtime models without an age
     providerName: 'XD',
     protocol: 'openai-realtime' as const,
     protocolLocked: true,
+    realtimeVoice: {
+      voices: [{ id: 'marin', name: 'marin' }, { id: 'cedar', name: 'cedar' }],
+      defaultVoiceId: 'marin',
+      tools: { supported: true }, inputTranscription: { supported: false },
+    },
+    estimatedPerMinute: {
+      currency: 'USD' as const, min: 0.02, max: 0.05,
+      rangeLabel: '$0.02–$0.05', source: 'live' as const,
+    },
   };
   const proAlias = {
     id: 'cindy/realtime-pro',
@@ -202,6 +211,15 @@ it('displays, saves and previews Cindy AI Gateway realtime models without an age
     providerName: 'XD',
     protocol: 'openai-realtime' as const,
     protocolLocked: true,
+    realtimeVoice: {
+      voices: [{ id: 'marin', name: 'marin' }, { id: 'cedar', name: 'cedar' }],
+      defaultVoiceId: 'marin',
+      tools: { supported: true }, inputTranscription: { supported: false },
+    },
+    estimatedPerMinute: {
+      currency: 'USD' as const, min: 0.06, max: 0.15,
+      rangeLabel: '$0.06–$0.15', source: 'live' as const,
+    },
   };
   const gatewayModel = {
     id: 'gpt-realtime-mini',
@@ -220,11 +238,11 @@ it('displays, saves and previews Cindy AI Gateway realtime models without an age
   renderSettings();
   const select = await screen.findByRole('combobox', { name: 'bots.voiceMode.realtime.callMode' });
   await waitFor(() => expect((select as HTMLSelectElement).disabled).toBe(false));
-  const standardOption = screen.getByRole('option', { name: 'bots.voiceMode.realtime.title · Cindy AI' });
-  const proOption = screen.getByRole('option', { name: 'bots.voiceMode.realtime.proTitle · Cindy AI' });
+  const standardOption = screen.getByRole('option', { name: 'Cindy Realtime · Cindy AI' });
+  const proOption = screen.getByRole('option', { name: 'Cindy Realtime Pro · Cindy AI' });
   const gatewayOption = screen.getByRole('option', { name: 'GPT Realtime Mini · Cindy AI' });
-  expect(standardOption.getAttribute('data-description')).toBe('bots.voiceMode.realtime.standardOptionHint: $0.02–$0.05');
-  expect(proOption.getAttribute('data-description')).toBe('bots.voiceMode.realtime.proOptionHint: $0.06–$0.15');
+  expect(standardOption.getAttribute('data-description')).toBe('bots.voiceMode.realtime.estimatedPerMinute: $0.02–$0.05');
+  expect(proOption.getAttribute('data-description')).toBe('bots.voiceMode.realtime.estimatedPerMinute: $0.06–$0.15');
   expect(gatewayOption.getAttribute('data-description')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.realtime.manageByok' }));
   expect(openProviders).toHaveBeenCalledOnce();
@@ -237,7 +255,7 @@ it('displays, saves and previews Cindy AI Gateway realtime models without an age
     protocol: 'openai-realtime',
     voice: 'marin',
   });
-  expect(screen.getByText('bots.voiceMode.realtime.proCostHint: $0.06–$0.15')).toBeTruthy();
+  expect(screen.getByText('bots.voiceMode.realtime.estimatedPerMinute: $0.06–$0.15')).toBeTruthy();
   fireEvent.change(select, { target: { value: voiceModelKey(dedicatedAlias) } });
   await waitFor(() => expect(api.setRealtimePreference).toHaveBeenCalledTimes(2));
   expect(api.setRealtimePreference).toHaveBeenLastCalledWith('bot', {
@@ -247,8 +265,8 @@ it('displays, saves and previews Cindy AI Gateway realtime models without an age
     protocol: 'openai-realtime',
     voice: 'marin',
   });
-  expect(screen.queryByText('bots.voiceMode.realtime.proCostHint: $0.06–$0.15')).toBeNull();
-  expect(screen.getByText('bots.voiceMode.realtime.standardCostHint: $0.02–$0.05')).toBeTruthy();
+  expect(screen.queryByText('bots.voiceMode.realtime.estimatedPerMinute: $0.06–$0.15')).toBeNull();
+  expect(screen.getByText('bots.voiceMode.realtime.estimatedPerMinute: $0.02–$0.05')).toBeTruthy();
   expect(screen.queryByRole('combobox', { name: 'bots.voiceMode.protocol' })).toBeNull();
   const menu = await openVoices(callVoiceLabel);
   fireEvent.click(menu.getByRole('button', { name: 'bots.voiceMode.previewVoice: cedar' }));
@@ -2044,6 +2062,15 @@ it('shows per-minute cost hints for Cindy Realtime and Realtime Pro in global vo
     providerName: 'XD',
     protocol: 'openai-realtime' as const,
     protocolLocked: true,
+    realtimeVoice: {
+      voices: [{ id: 'marin', name: 'marin' }, { id: 'cedar', name: 'cedar' }],
+      defaultVoiceId: 'marin',
+      tools: { supported: true }, inputTranscription: { supported: false },
+    },
+    estimatedPerMinute: {
+      currency: 'USD' as const, min: 0.02, max: 0.05,
+      rangeLabel: '$0.02–$0.05', source: 'live' as const,
+    },
   };
   const proAlias = {
     id: 'cindy/realtime-pro',
@@ -2052,6 +2079,15 @@ it('shows per-minute cost hints for Cindy Realtime and Realtime Pro in global vo
     providerName: 'XD',
     protocol: 'openai-realtime' as const,
     protocolLocked: true,
+    realtimeVoice: {
+      voices: [{ id: 'marin', name: 'marin' }, { id: 'cedar', name: 'cedar' }],
+      defaultVoiceId: 'marin',
+      tools: { supported: true }, inputTranscription: { supported: false },
+    },
+    estimatedPerMinute: {
+      currency: 'USD' as const, min: 0.06, max: 0.15,
+      rangeLabel: '$0.06–$0.15', source: 'live' as const,
+    },
   };
   const byokModel = {
     id: 'gpt-realtime-2',
@@ -2096,26 +2132,26 @@ it('shows per-minute cost hints for Cindy Realtime and Realtime Pro in global vo
   await waitFor(() => expect((picker as HTMLSelectElement).disabled).toBe(false));
 
   expect(
-    screen.getByRole('option', { name: 'bots.voiceMode.realtime.title · Cindy AI' }).getAttribute('data-description'),
-  ).toBe('bots.voiceMode.realtime.standardOptionHint: $0.02–$0.05');
+    screen.getByRole('option', { name: 'Cindy Realtime · Cindy AI' }).getAttribute('data-description'),
+  ).toBe('bots.voiceMode.realtime.estimatedPerMinute: $0.02–$0.05');
   expect(
-    screen.getByRole('option', { name: 'bots.voiceMode.realtime.proTitle · Cindy AI' }).getAttribute('data-description'),
-  ).toBe('bots.voiceMode.realtime.proOptionHint: $0.06–$0.15');
+    screen.getByRole('option', { name: 'Cindy Realtime Pro · Cindy AI' }).getAttribute('data-description'),
+  ).toBe('bots.voiceMode.realtime.estimatedPerMinute: $0.06–$0.15');
   expect(
     screen.getByRole('option', { name: 'gpt-realtime-2 · OpenAI' }).getAttribute('data-description'),
   ).toBeNull();
-  expect(screen.getByText('bots.voiceMode.realtime.standardCostHint: $0.02–$0.05')).toBeTruthy();
+  expect(screen.getByText('bots.voiceMode.realtime.estimatedPerMinute: $0.02–$0.05')).toBeTruthy();
 
   fireEvent.change(picker, { target: { value: voiceModelKey(proAlias) } });
   await waitFor(() =>
-    expect(screen.getByText('bots.voiceMode.realtime.proCostHint: $0.06–$0.15')).toBeTruthy(),
+    expect(screen.getByText('bots.voiceMode.realtime.estimatedPerMinute: $0.06–$0.15')).toBeTruthy(),
   );
 
   fireEvent.change(picker, { target: { value: voiceModelKey(byokModel) } });
   await waitFor(() =>
     expect(screen.getByText('settings.voiceInput.conversation.realtimeModel.hint')).toBeTruthy(),
   );
-  expect(screen.queryByText('bots.voiceMode.realtime.proCostHint: $0.06–$0.15')).toBeNull();
+  expect(screen.queryByText('bots.voiceMode.realtime.estimatedPerMinute: $0.06–$0.15')).toBeNull();
 });
 
 it('edits a manual realtime voice directly from the inherited companion choice', async () => {
@@ -2156,7 +2192,7 @@ it('edits a manual realtime voice directly from the inherited companion choice',
   }));
 });
 
-it('prefers live server-computed per-minute estimates over static fallback in global voice settings', async () => {
+it('shows server-computed per-minute estimates in global voice settings', async () => {
   const standardLive = {
     id: 'cindy/realtime',
     name: 'Cindy Realtime',
@@ -2215,12 +2251,12 @@ it('prefers live server-computed per-minute estimates over static fallback in gl
   await waitFor(() => expect((picker as HTMLSelectElement).disabled).toBe(false));
 
   expect(
-    screen.getByRole('option', { name: 'bots.voiceMode.realtime.title · Cindy AI' }).getAttribute('data-description'),
-  ).toBe('bots.voiceMode.realtime.standardOptionHint: ¥0.13–¥0.31');
+    screen.getByRole('option', { name: 'Cindy Realtime · Cindy AI' }).getAttribute('data-description'),
+  ).toBe('bots.voiceMode.realtime.estimatedPerMinute: ¥0.13–¥0.31');
   expect(
-    screen.getByRole('option', { name: 'bots.voiceMode.realtime.proTitle · Cindy AI' }).getAttribute('data-description'),
-  ).toBe('bots.voiceMode.realtime.proOptionHint: ¥0.45–¥1.1');
-  expect(screen.getByText('bots.voiceMode.realtime.standardCostHint: ¥0.13–¥0.31')).toBeTruthy();
+    screen.getByRole('option', { name: 'Cindy Realtime Pro · Cindy AI' }).getAttribute('data-description'),
+  ).toBe('bots.voiceMode.realtime.estimatedPerMinute: ¥0.45–¥1.1');
+  expect(screen.getByText('bots.voiceMode.realtime.estimatedPerMinute: ¥0.13–¥0.31')).toBeTruthy();
 });
 
 it('toggles and resets global openingGreeting override in VoiceConversationGlobalSettingsCard', async () => {

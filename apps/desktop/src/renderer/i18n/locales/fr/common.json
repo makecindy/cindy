@@ -14703,6 +14703,7 @@
         "microphone": "Le micro s'est arrêté. Vérifiez son autorisation et sa connexion, puis reprenez.",
         "send": "Ce message n'a pas été accepté. Votre texte est conservé ci-dessous.",
         "speech": "Impossible de lire la réponse à voix haute. La réponse écrite reste dans la conversation.",
+        "guideOutdated": "Les paramètres vocaux du modèle ont changé. Ouvrez les paramètres vocaux et réessayez.",
         "speechTimeout": "Délai de réponse vocale dépassé"
       },
       "voiceIdHint": "Saisissez un ID de voix disponible pour ce compte fournisseur.",

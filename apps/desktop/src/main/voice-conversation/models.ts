@@ -30,6 +30,7 @@ import type { XdGatewayModelInfo } from '../maker-host/active-catalog.js';
 
 export type SpeechCatalogDeps = {
   catalog: Catalog;
+  realtimeGuide?(modelId: string): import('../../shared/realtimeVoice.js').RealtimeVoiceGuide | undefined;
   /** The current account’s V5 catalog is the source of Cindy AI voice routes. */
   gatewayModels?: readonly XdGatewayModelInfo[];
   gatewayAllowed: boolean;

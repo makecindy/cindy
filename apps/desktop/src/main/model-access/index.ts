@@ -1,3 +1,4 @@
+import { createRealtimeVoiceGuides } from './realtimeVoiceGuides.js';
 import { cloudQuotaOwnerKey, noteQuotaCredentialStatus, setQuotaCredentialStatusReader } from './quotaCredentialState.js';
 import { createByokCache } from './byokCache.js';
 import { byokSnapshotSecretIo } from '../secrets/providerSecretStore.js';
@@ -187,6 +188,26 @@ let onXdCindyAutoModelsChanged: (() => void) | null = null;
  */
 let authGeneration = 0;
 let lastAuthUserId: string | null = null;
+const realtimeVoiceGuides = createRealtimeVoiceGuides(
+  () => lastAuthUserId && !isAppSessionBoundaryPending()
+    ? { owner: activeOwnerScopeKey(), catalog: getXdGatewayModels() }
+    : undefined,
+  (path, signal) => serverApiFetch(path, {
+    baseUrl: () => getClientEndpoint('modelAccessApiBaseUrl'),
+    cache: 'no-store', signal, timeoutMs: 5_000,
+  }),
+);
+export function loadGatewayRealtimeGuide(modelId: string, force = false) {
+  if (!getXdGatewayModels().some(model =>
+    model.id === modelId && model.mode === 'realtime' && model.availability === 'available')) {
+    return Promise.resolve(undefined);
+  }
+  return realtimeVoiceGuides.load(modelId, force);
+}
+export function peekGatewayRealtimeGuide(modelId: string) {
+  return realtimeVoiceGuides.peek(modelId);
+}
+
 let lastAuthRealm: ReturnType<typeof authManager.getActiveAuthRealm> | null = null;
 
 function applyGatewayModels(
