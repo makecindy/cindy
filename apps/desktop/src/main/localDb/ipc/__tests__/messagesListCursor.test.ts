@@ -1,6 +1,7 @@
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { BrowserWindow } from 'electron';
 
 import { messages, sessions } from '../../schema';
 import * as taskImages from '../../../cindy-media/taskImageDelivery';
@@ -11,6 +12,7 @@ import { historyViewLeaves, type HistoryViewPage, type HistoryDetailPage, type H
 import type { DbClient } from '../../client/DbClient';
 import { captureMediaUserTurn, refreshMediaUserTurnCost } from '../../../usage/mediaTurnCost';
 import { readSessionCostDetails } from '../../../usage/sessionCostDetails';
+import { markAppContentWindow } from '../../../windowFocusClassifier';
 
 const h = vi.hoisted(() => ({
   db: null as ReturnType<typeof drizzle> | null,
@@ -1316,7 +1318,12 @@ describe('markLatestAgentHandoffConsumed boundary broadcast', () => {
       .run(role, JSON.stringify(content));
     const sends: Array<{ args: unknown[]; storedAtSend: unknown }> = [];
     const stored = () => JSON.parse((sqlite.prepare('SELECT content FROM messages WHERE id = ?').get('sw') as { content: string }).content);
-    h.windows = [{ isDestroyed: () => false, webContents: { send: (...args) => sends.push({ args, storedAtSend: stored() }) } }];
+    const window: (typeof h.windows)[number] = {
+      isDestroyed: () => false,
+      webContents: { send: (...args) => sends.push({ args, storedAtSend: stored() }) },
+    };
+    markAppContentWindow(window as unknown as BrowserWindow);
+    h.windows = [window];
     h.ownerGeneration = 1;
     // The database worker's content update (client/tx), on this file's in-memory database.
     h.tx.mockImplementation(async (name: string, input: Record<string, unknown>) => {

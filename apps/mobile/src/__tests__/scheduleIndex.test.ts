@@ -889,3 +889,33 @@ it('requests summaryOnly schedule payloads when building the sidebar schedule in
   await loadDeviceSessionScheduleIndex('dev-summary', invoke as unknown as RemoteInvoke);
   expect(invoke).toHaveBeenCalledWith('dev-summary', 'maker:schedule:list', [null, { summaryOnly: true }]);
 });
+
+it('coalesces rapid event-invalidated schedule index refreshes per device', async () => {
+  vi.useFakeTimers();
+  try {
+    resetScheduleIndexThrottleForTesting();
+    const { noteScheduleEventInIndexCache, SCHEDULE_INDEX_EVENT_COALESCE_MS } = await import('@/session/scheduleIndex');
+    const invoke = vi.fn(async (_device: string, channel: string) => {
+      if (channel === 'maker:schedule:list') return [{ id: 's1', name: 'Heartbeat', status: 'active', targetSessionId: 'task-1' }];
+      if (channel === 'maker:schedule:list-sidebar-index-runs') return { runs: [] };
+      throw new Error(channel);
+    });
+    // First refresh fires immediately.
+    await loadDeviceSessionScheduleIndex('dev-burst', invoke as unknown as RemoteInvoke);
+    expect(invoke).toHaveBeenCalledTimes(2);
+    // Rapid burst of 3 schedule events within the coalesce window merges into one trailing refresh.
+    noteScheduleEventInIndexCache('dev-burst', { invalidate: true, sessionId: 'task-1', scheduleListChanged: false });
+    const p1 = loadDeviceSessionScheduleIndex('dev-burst', invoke as unknown as RemoteInvoke);
+    noteScheduleEventInIndexCache('dev-burst', { invalidate: true, sessionId: 'task-1', scheduleListChanged: false });
+    const p2 = loadDeviceSessionScheduleIndex('dev-burst', invoke as unknown as RemoteInvoke);
+    noteScheduleEventInIndexCache('dev-burst', { invalidate: true, sessionId: 'task-1', scheduleListChanged: false });
+    const p3 = loadDeviceSessionScheduleIndex('dev-burst', invoke as unknown as RemoteInvoke);
+    expect(invoke).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(SCHEDULE_INDEX_EVENT_COALESCE_MS);
+    await Promise.all([p1, p2, p3]);
+    expect(invoke).toHaveBeenCalledTimes(4);
+  } finally {
+    resetScheduleIndexThrottleForTesting();
+    vi.useRealTimers();
+  }
+});

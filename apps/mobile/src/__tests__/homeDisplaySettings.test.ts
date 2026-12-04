@@ -496,6 +496,35 @@ describe('task info and retained Home behavior', () => {
     cleanup(); expect(clearInterval).toHaveBeenCalledWith(1);
     expect(remove).toHaveBeenCalledOnce(); expect(stopResume).toHaveBeenCalledOnce();
   });
+
+  it('preserves eventful=false on delayed refreshKey retries so 60s PR status cache is not bypassed', () => {
+    const file = ts.createSourceFile('meta.tsx', readFileSync(resolve(process.cwd(), 'src/session/HomeSessionInfoMeta.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    const hook = file.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === 'useHomeSessionPr');
+    let callback: ts.Expression | undefined;
+    function visit(node: ts.Node) {
+      if (ts.isCallExpression(node) && node.expression.getText(file) === 'useEffect') callback = node.arguments[0];
+      ts.forEachChild(node, visit);
+    }
+    if (!hook) throw new Error('Missing PR hook');
+    visit(hook);
+    if (!callback) throw new Error('Missing PR lifecycle effect');
+    let scheduledRetry: (() => void) | undefined;
+    const refreshHomeSessionPr = vi.fn((_key: string, _load: () => unknown, _options: unknown) => 5_000);
+    const AppState = { currentState: 'active', addEventListener: () => ({ remove: vi.fn() }) };
+    const effect = evaluate(callback, file, { key: 'cache', deviceId: 'd', sessionId: 's', online: true, foreground: false, includeRelated: false,
+      isActive: () => true, AppState, refreshHomeSessionPr, loadHomeSessionPr: vi.fn(), link: {}, refreshKey: 'updated', scope: '0', userId: 'u1',
+      PR_STATUS_REFRESH_INTERVAL_MS: 90_000, Date, clearInterval: vi.fn(), clearTimeout: vi.fn(),
+      setInterval: () => 1, setTimeout: (fn: () => void) => { scheduledRetry = fn; return 2; },
+      onResume: () => vi.fn() });
+    const cleanup = effect();
+    expect(refreshHomeSessionPr).toHaveBeenCalledTimes(1);
+    expect(refreshHomeSessionPr.mock.calls[0]?.[2]).toMatchObject({ eventful: false });
+    refreshHomeSessionPr.mockReturnValueOnce(0);
+    scheduledRetry?.();
+    expect(refreshHomeSessionPr).toHaveBeenCalledTimes(2);
+    expect(refreshHomeSessionPr.mock.calls[1]?.[2]).toMatchObject({ eventful: false });
+    cleanup();
+  });
 });
 
 describe('creation-time task sort', () => {

@@ -41,7 +41,7 @@ export {
   type NormalizeAcpToolCallContext,
   type ResolvedAcpMcpApprovalTarget,
 } from './auto-review.js';
-export { ACP_PERMISSION_MODES, buildAcpCapabilities, describeAcpModels } from './capabilities.js';
+export { ACP_PERMISSION_MODES, buildAcpCapabilities, describeAcpModels, supportsAcpAutoReview } from './capabilities.js';
 export {
   AcpAccountError,
   AcpAuthRequiredError,
@@ -64,8 +64,10 @@ export {
   ACP_PLUGIN_PROVIDER_PREFIX,
   AcpAgent,
   acpHarnessKeyFromProviderId,
+  acpHostProviderIdFromProviderId,
   acpMcpServersFromBridge,
   acpProviderIdForHarness,
+  acpProviderIdForHostRoutedHarness,
   type AcpAgentDeps,
   type AcpEndpointConnectOptions,
   type AcpEndpointLauncher,

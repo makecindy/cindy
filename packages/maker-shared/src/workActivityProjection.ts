@@ -72,7 +72,7 @@ export interface WorkTimelineNode {
   last: boolean;
 }
 
-type WorkStep = ProjectedWorkActivity | HistoryWorkLine;
+export type WorkStep = ProjectedWorkActivity | HistoryWorkLine;
 
 export function resolveWorkStepState(step: WorkStep, descriptor?: ToolUseDescriptor): WorkStepState {
   if (step.kind === 'thinking') return 'completed';
@@ -92,12 +92,17 @@ export function resolveWorkStepState(step: WorkStep, descriptor?: ToolUseDescrip
  * A fast result stays live until the next step arrives, unless another visible call is in flight. */
 export function projectWorkTimeline(steps: readonly WorkStep[], running: boolean): Map<string, WorkTimelineNode> {
   const lastId = steps.at(-1)?.key;
-  const liveTailId = running && !steps.some(step => step.kind === 'tool' && step.status === 'running')
-    ? lastId
-    : undefined;
+  let currentId = lastId;
+  for (let index = steps.length - 1; running && index >= 0; index -= 1) {
+    const step = steps[index];
+    if (step.kind === 'tool' && step.status === 'running') {
+      currentId = step.key;
+      break;
+    }
+  }
   return new Map(steps.map(step => {
     const state = resolveWorkStepState(step);
-    const live = running && (state === 'running' || step.key === liveTailId);
+    const live = running && step.key === currentId;
     return [step.key, { state, live, last: step.key === lastId }];
   }));
 }
@@ -373,6 +378,70 @@ export function projectRecentWorkActivities<TMessage extends WorkActivityMessage
   return reversed.reverse();
 }
 
+/** Rows a running work group shows while folded, on Desktop, Mobile and in Host-projected lines. */
+export const MAX_LIVE_WORK_ACTIVITIES = 3;
+
+type LivePreviewStep = { kind: string; key: string; status?: 'running' | 'done' };
+
+function isRunningStep(step: LivePreviewStep): boolean {
+  return step.kind === 'tool' && step.status === 'running';
+}
+
+/**
+ * The latest `limit` steps. When none of them is executing but an older one still is (a slow
+ * call among parallel ones), the most recent such step takes the oldest row, so the preview
+ * never shows only finished work while something runs. Also applied by controllers to the
+ * lines an older Host sends, which can hold more rows than this preview shows.
+ */
+export function pickLiveWorkPreview<T extends LivePreviewStep>(
+  steps: readonly T[],
+  limit = MAX_LIVE_WORK_ACTIVITIES,
+): T[] {
+  const tail = limit > 0 ? steps.slice(-limit) : [];
+  if (steps.length <= limit || limit < 2 || tail.some(isRunningStep)) return tail;
+  for (let index = steps.length - limit - 1; index >= 0; index -= 1) {
+    if (isRunningStep(steps[index])) return [steps[index], ...tail.slice(1)];
+  }
+  return tail;
+}
+
+export interface LiveWorkPreview<TMessage extends WorkActivityMessageLike = WorkActivityMessageLike> {
+  activities: ProjectedWorkActivity<TMessage>[];
+  /** More activities exist than the preview shows, so expanding reveals something. */
+  hasHidden: boolean;
+}
+
+/**
+ * Folded running preview: the latest `limit` activities plus the slow-call rule of
+ * `pickLiveWorkPreview`. The older running call is found by a status-only reverse scan,
+ * so the hot path still projects just the rows on screen.
+ */
+export function projectLiveWorkPreview<TMessage extends WorkActivityMessageLike>(
+  childItems: readonly ProjectableWorkChild<TMessage>[],
+  isStreaming: boolean,
+  limit = MAX_LIVE_WORK_ACTIVITIES,
+): LiveWorkPreview<TMessage> {
+  if (limit <= 0) return { activities: [], hasHidden: projectRecentWorkActivities(childItems, isStreaming, 1).length > 0 };
+  const recent = projectRecentWorkActivities(childItems, isStreaming, limit + 1);
+  const hasHidden = recent.length > limit;
+  const tail = recent.slice(-limit);
+  if (!hasHidden || !isStreaming || limit < 2 || tail.some(isRunningStep)) return { activities: tail, hasHidden };
+  const shown = new Set(tail.map((activity) => activity.kind === 'tool' ? activity.message.clientId : activity.key));
+  for (let childIndex = childItems.length - 1; childIndex >= 0; childIndex -= 1) {
+    const child = childItems[childIndex];
+    if (child.kind !== 'tools' || !Array.isArray(child.toolCalls)) continue;
+    for (let toolIndex = child.toolCalls.length - 1; toolIndex >= 0; toolIndex -= 1) {
+      const message = child.toolCalls[toolIndex];
+      if (child.resultMap?.has(message.clientId) || child.settledIds?.has(message.clientId)) continue;
+      if (shown.has(message.clientId)) continue;
+      // Split Codex actions share their command's status; the newest one stands for the call.
+      const pinned = projectToolMessage(child, message, isStreaming).at(-1);
+      return { activities: pinned ? [pinned, ...tail.slice(1)] : tail, hasHidden };
+    }
+  }
+  return { activities: tail, hasHidden };
+}
+
 /** Build the shared presentation model used by expanded work-group views. */
 export function projectWorkActivities<TMessage extends WorkActivityMessageLike>(
   childItems: readonly ProjectableWorkChild<TMessage>[],
@@ -549,6 +618,105 @@ export function segmentTeammateWork<T extends { key: string }>(
   }
   flush();
   return result;
+}
+
+/**
+ * Rhythm bar of a work fold: one tick per step, its height saying how much the step changes —
+ * thinking (1), looking (2: read, search, list, fetch), acting (3: commands and other tools) or
+ * editing files (4). Failed steps are marked so the bar can draw them in the error color.
+ */
+export type WorkBeatLevel = 1 | 2 | 3 | 4;
+
+export interface WorkBeat {
+  level: WorkBeatLevel;
+  error: boolean;
+}
+
+/** The strip never draws more ticks than this; longer runs share ticks between neighbours. */
+export const WORK_RHYTHM_MAX_BEATS = 40;
+
+const LOOKING_COMMAND_ACTIONS: ReadonlySet<string> = new Set([
+  'read', 'list', 'search', 'inspect', 'inspectRepository', 'inspectEnvironment', 'fetch',
+]);
+
+function beatLevelForDescriptor(descriptor: ToolUseDescriptor, intentOverride?: CommandIntent): WorkBeatLevel {
+  switch (descriptor.kind) {
+    case 'file':
+      return descriptor.action === 'read' ? 2 : 4;
+    case 'fileChange':
+      return 4;
+    case 'search':
+    case 'web':
+      return 2;
+    case 'command': {
+      const action = (intentOverride ?? descriptor.intent)?.action;
+      return action && LOOKING_COMMAND_ACTIONS.has(action) ? 2 : 3;
+    }
+    default:
+      return 3;
+  }
+}
+
+/** Classifies one projected step (or a Host-projected running line) for the rhythm bar. */
+export function workBeatForStep(step: WorkStep): WorkBeat {
+  if (step.kind === 'thinking') return { level: 1, error: false };
+  if ('message' in step) {
+    const descriptor = describeToolUse(step.message.toolName ?? '', step.message.toolInput);
+    return {
+      level: step.exploration ? 2 : beatLevelForDescriptor(descriptor, step.intentOverride),
+      error: resolveWorkStepState(step, descriptor) === 'error',
+    };
+  }
+  return { level: beatLevelForDescriptor(step.descriptor), error: resolveWorkStepState(step) === 'error' };
+}
+
+/** Merges neighbouring steps into `count` ticks: the strongest step sets the height, any failure marks it. */
+function sampleBeats(beats: readonly WorkBeat[], count: number): WorkBeat[] {
+  const sampled: WorkBeat[] = [];
+  for (let index = 0; index < count; index += 1) {
+    const from = Math.floor((index * beats.length) / count);
+    const to = Math.max(from + 1, Math.floor(((index + 1) * beats.length) / count));
+    let level: WorkBeatLevel = 1;
+    let error = false;
+    for (let at = from; at < to; at += 1) {
+      level = Math.max(level, beats[at].level) as WorkBeatLevel;
+      error ||= beats[at].error;
+    }
+    sampled.push({ level, error });
+  }
+  return sampled;
+}
+
+/**
+ * Lays out a fold's rhythm: one cluster per group of steps, one tick per step. Past `maxBeats`
+ * steps every group keeps at least one tick and the remaining budget goes by size (largest
+ * remainder first), so the strip never exceeds `maxBeats` ticks; with more groups than ticks
+ * all steps share one cluster.
+ */
+export function buildWorkRhythm(
+  groups: readonly (readonly WorkBeat[])[],
+  maxBeats: number = WORK_RHYTHM_MAX_BEATS,
+): WorkBeat[][] {
+  const clusters = groups.filter((beats) => beats.length > 0);
+  const total = clusters.reduce((sum, beats) => sum + beats.length, 0);
+  if (total === 0) return [];
+  const cap = Math.max(1, Math.floor(maxBeats));
+  if (total <= cap) return clusters.map((beats) => [...beats]);
+  if (clusters.length > cap) return [sampleBeats(clusters.flat(), cap)];
+  const spare = cap - clusters.length;
+  const shares = clusters.map((beats) => ((beats.length - 1) * spare) / (total - clusters.length));
+  const counts = shares.map((share) => 1 + Math.floor(share));
+  let left = cap - counts.reduce((sum, count) => sum + count, 0);
+  const byRemainder = shares
+    .map((share, index) => ({ index, remainder: share - Math.floor(share) }))
+    .sort((a, b) => b.remainder - a.remainder);
+  for (const { index } of byRemainder) {
+    if (left <= 0) break;
+    if (counts[index] >= clusters[index].length) continue;
+    counts[index] += 1;
+    left -= 1;
+  }
+  return clusters.map((beats, index) => sampleBeats(beats, Math.min(beats.length, counts[index])));
 }
 
 export function teammateWorkSummaryText(
