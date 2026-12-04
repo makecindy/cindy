@@ -7373,6 +7373,10 @@ export function handleStreamEvent(
         agentStatus: {
           ...state.agentStatus,
           isRunning: false,
+          // 终态就是工作真的结束了：压缩态在这里一并落地，不再只等随后的
+          // status(false)。宿主 abort 时 main 只推 done(cancelled) 然后关流，
+          // 没有后续 status；漏掉这里圆环会一直停在「正在压缩」。
+          compacting: false,
           startedAt: null,
           ...stoppedTurnClock(state.agentStatus),
         },
@@ -7562,9 +7566,13 @@ export function handleStreamEvent(
         lastAgentMeta: null,
         // 出错也是 turn 终结：清掉 isRunning，否则 RunningStatusBar 会一直停在
         // 初始 "Let's go" 文案上 shimmer 闪个不停（done 路径有同样的复位）。
+        // 同理清掉 compacting：Pi 进程提前退出时 onExit 只推这条终态 error 再关流
+        // (packages/maker-core/src/agents/pi/index.ts onExit)，不会补 status(false)，
+        // 否则圆环停在「正在压缩」且压缩入口一直不可用。
         agentStatus: {
           ...state.agentStatus,
           isRunning: false,
+          compacting: false,
           startedAt: null,
           ...stoppedTurnClock(state.agentStatus),
         },

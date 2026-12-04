@@ -89,4 +89,52 @@ describe('context compaction busy flag', () => {
 
     expect(makerChatStore.getSnapshot(SESSION_ID).agentStatus.compacting).toBe(false);
   });
+
+  it('clears the flag when the Pi process exits during an idle compaction', () => {
+    startIdleCompaction();
+    expect(makerChatStore.getSnapshot(SESSION_ID).agentStatus.compacting).toBe(true);
+
+    // `onExit` in packages/maker-core/src/agents/pi/index.ts pushes this
+    // terminal error and then ends the event stream — no trailing status(false).
+    makerChatStore.__applyStreamEventForTest(SESSION_ID, {
+      sessionId: SESSION_ID,
+      type: 'error',
+      source: 'pi',
+      data: {
+        message: 'pi process exited unexpectedly (code=1, signal=null)',
+        isTerminal: true,
+      },
+    });
+
+    const { agentStatus } = makerChatStore.getSnapshot(SESSION_ID);
+    expect(agentStatus.compacting).toBe(false);
+    expect(agentStatus.isRunning).toBe(false);
+  });
+
+  it('clears the flag when the host aborts the process mid-compaction', () => {
+    makerChatStore.__applyStatusUpdateForTest(SESSION_ID, {
+      sessionId: SESSION_ID,
+      status: 'Compacting context…',
+      isRunning: true,
+      compacting: true,
+      tokenUsage: 0,
+      costUsd: 0,
+      contextTokens: 180_000,
+      contextWindow: 200_000,
+    });
+    expect(makerChatStore.getSnapshot(SESSION_ID).agentStatus.compacting).toBe(true);
+
+    // Host-requested abort: `onExit` emits done(cancelled) instead of the error,
+    // and closes the stream right after it.
+    makerChatStore.__applyStreamEventForTest(SESSION_ID, {
+      sessionId: SESSION_ID,
+      type: 'done',
+      source: 'pi',
+      data: { status: 'cancelled' },
+    });
+
+    const { agentStatus } = makerChatStore.getSnapshot(SESSION_ID);
+    expect(agentStatus.compacting).toBe(false);
+    expect(agentStatus.isRunning).toBe(false);
+  });
 });
