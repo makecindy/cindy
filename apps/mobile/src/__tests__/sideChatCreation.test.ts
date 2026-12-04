@@ -3,7 +3,14 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { flushComposerDraftWrites, readComposerDraftSync, saveComposerDraft } from '@/session/composerDraftStore';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
-import { readPendingSideChats, runSideChatCreation, startSideChatCreation } from '@/session/sideChatCreation';
+import {
+  consumePendingSideChatMenuAction,
+  readPendingSideChatIds,
+  readPendingSideChats,
+  resolveSideChatMenuAction,
+  runSideChatCreation,
+  startSideChatCreation,
+} from '@/session/sideChatCreation';
 import type { RemoteSession } from '@/session/types';
 
 const storage = vi.hoisted(() => new Map<string, string>());
@@ -78,4 +85,54 @@ it('ignores an old account’s late reply and keeps its unfinished IDs private',
   maker.acknowledge(preview.id);
   expect(await readPendingSideChats(parent, device.deviceId, noHostChildren)).toEqual([]);
   expect(remoteSessionStore.getSessions()).toEqual([]);
+});
+
+// Unit: active main-task menu entry skips the picker and jumps straight into a new
+// side chat, while side-chat/non-active contexts retain the picker and duplicate
+// native dismissal callbacks never create two follow-ups.
+it.each([
+  [{ source: undefined, status: 'active' as const }, 'create'],
+  [{ source: 'desktop', status: 'active' as const }, 'create'],
+  [{ source: 'side-chat', status: 'active' as const }, 'picker'],
+  [{ source: 'side-chat', status: 'archived' as const }, 'picker'],
+  [{ source: 'desktop', status: 'archived' as const }, 'picker'],
+  [{ source: 'desktop', status: 'deleted' as const }, 'picker'],
+  [null, 'picker'],
+])('resolves side-chat menu action for %j to %s', (session, expected) => {
+  expect(resolveSideChatMenuAction(session)).toBe(expected);
+});
+
+it('consumes a pending menu tap once and re-evaluates live task state at dismissal', () => {
+  const pending = { pending: true };
+  const input = { canUseSideChats: true, usePickerFallback: false, session: parent };
+  expect(consumePendingSideChatMenuAction(pending, input)).toBe('create');
+  expect(pending.pending).toBe(false);
+  expect(consumePendingSideChatMenuAction(pending, input)).toBeNull();
+
+  pending.pending = true;
+  expect(consumePendingSideChatMenuAction(pending, { ...input, usePickerFallback: true })).toBe('picker');
+
+  // Task archived while the menu sheet is dismissing falls back to the picker.
+  pending.pending = true;
+  expect(consumePendingSideChatMenuAction(pending, {
+    ...input,
+    session: { ...parent, status: 'archived' },
+  })).toBe('picker');
+
+  // Task becoming ineligible before dismissal cancels the pending action.
+  pending.pending = true;
+  expect(consumePendingSideChatMenuAction(pending, { ...input, canUseSideChats: false })).toBeNull();
+  expect(pending.pending).toBe(false);
+});
+
+it('exposes persisted draft IDs for summary counts across restart and reconciles confirmed IDs', async () => {
+  const failed = { createSideChat: vi.fn().mockRejectedValue(new Error('OFFLINE')) };
+  const preview = startSideChatCreation(parent, device, failed);
+  await vi.waitFor(() => expect(remoteSessionStore.getSessions()[0].sideChatCreationError).toBe('session.sideChat.createFailed'));
+  remoteSessionStore.clear();
+
+  expect(await readPendingSideChatIds(device.deviceId, parent.id, noHostChildren)).toEqual([preview.id]);
+  // Reconciles once the host confirms that child so a later deletion leaves no ghost draft.
+  expect(await readPendingSideChatIds(device.deviceId, parent.id, new Set([preview.id]))).toEqual([]);
+  expect(await readPendingSideChatIds(device.deviceId, parent.id, noHostChildren)).toEqual([]);
 });

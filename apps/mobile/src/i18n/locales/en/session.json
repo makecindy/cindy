@@ -404,6 +404,7 @@
     "forkConfirmDescription": "A separate session will be created using the context at this point. The original session stays unchanged, and future messages in either session won't affect the other.",
     "forkConfirm": "Start new session",
     "forkCancel": "Cancel",
+    "preparing": "Preparing…",
     "modelSwitchPreparation": {
       "preparing": "Preparing…",
       "failed": "Switch failed",

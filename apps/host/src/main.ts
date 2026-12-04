@@ -43,6 +43,10 @@ import {
   type AttachedHostRemoteDaemonBridge,
 } from './remote-daemon-bridge.js';
 import { createHostCompanionEntry } from './agent/companion-entry.js';
+import { createHostRelaunchActivity } from './relaunch-activity.js';
+import { describeRelaunchTurns } from '../../desktop/src/main/relaunchTurnFacts.js';
+import { listActiveClaudeBackgroundActivitySessions } from '../../desktop/src/main/maker-host/claude-session-background-activity.js';
+import { hasActivePiSubagentRuns, hasActivePiSubagentRunsSync } from '@cindy/maker-core/pi-subagent-runs';
 import { createHostGroupEntry } from './agent/group-entry.js';
 import { bindHostGroupExecutionRuntime } from './agent/group-execution-runtime.js';
 import { createHostGroupToolAuthority } from './agent/group-execution-local.js';
@@ -2474,8 +2478,49 @@ const isHostTaskBusyForArchive = (id: string) =>
   || (agentGraph.maker.getSession(id)?.listBackgroundTasks().length ?? 0) > 0
   || isProvisionalSession(id);
 
+const listHostInTurnSessionIds = (): string[] => {
+  const ids = new Set<string>(inputQueue.listRunningTurnSessionIds());
+  if (agentGraph) {
+    for (const session of agentGraph.maker.listActiveSessions()) {
+      if (session.isTurnRunning()) ids.add(session.id);
+    }
+  }
+  return [...ids];
+};
+
+const hostRelaunchActivity = createHostRelaunchActivity({
+  resolveSources: () => ({
+    anySessionInTurn: () => {
+      if (!agentGraph) return true;
+      return inputQueue.hasRunningTurns()
+        || agentGraph.maker.listActiveSessions().some(session => session.isTurnRunning());
+    },
+    listClaudeBackgroundSessions: () => listActiveClaudeBackgroundActivitySessions(),
+    // Host does not execute renderer-side Ghost card actions or GhostCindySlot yet.
+    anyGhostSessionBusy: () => false,
+    anyBackgroundBashRunning: () => {
+      if (!agentGraph) return true;
+      return agentGraph.maker.listActiveSessions().some(session => session.listBackgroundTasks().length > 0);
+    },
+    anyCindySlotJobRunning: () => false,
+    anyPiSubagentRunning: () => hasActivePiSubagentRunsSync(
+      path.join(resolveHostDataDir(), 'pi-agent-home'),
+      { hostPid: process.pid },
+    ),
+    anySchedulerRunRunning: () => hostScheduler.hasRunningRuns(),
+  }),
+  listInTurnSessionIds: listHostInTurnSessionIds,
+  describeTurns: () => describeRelaunchTurns(listHostInTurnSessionIds),
+  readPiActivityForBanner: () => hasActivePiSubagentRuns(
+    path.join(resolveHostDataDir(), 'pi-agent-home'),
+    { hostPid: process.pid },
+  ),
+  logInfo: (message, fields) => hostLog.info(message, fields),
+});
+
 const serverDeps = {
   runtimePluginSettings,
+  relaunchActivity: hostRelaunchActivity,
   pluginChromium: () => chromiumReadiness,
   legacyPluginApprovals: () => plugins?.legacyPluginApprovals() ?? null,
   ipcRoute,
@@ -2496,6 +2541,15 @@ const serverDeps = {
   }),
   instanceId,
   isOwnerReady: () => runtime.state === 'ready' && account.authenticated && !isAppSessionBoundaryPending(),
+  isCleanlySignedOutIdle: () =>
+    startupSettled
+    && !shuttingDown
+    && !account.authenticated
+    && !agentGraph
+    && runtime.state !== 'ready'
+    && !runtime.unavailable
+    && !isAppSessionBoundaryPending()
+    && !invalidation,
   // Why the start failed or was refused (start-failure.ts), the same code as the auth state's
   // `hostUnavailable`. A start refused by a desktop on this profile (coexistence plan A) also says what to do.
   ownerUnavailableReason: () => (!runtime.unavailable ? null
@@ -3226,6 +3280,7 @@ async function disposeOwnerRuntime(): Promise<void> {
   if (errors.length) throw new AggregateError(errors, 'Owner runtime cleanup failed');
 }
 let startup: Promise<void> = Promise.resolve();
+let startupSettled = false;
 
 const service = createHostService(serverDeps);
 const server = createHostServer({ ...serverDeps, service, platformClient: () => platformClient,
@@ -3617,6 +3672,7 @@ function startDeviceLink(): void {
   });
   const sessionHandoff = (isSelfDeviceId: (id: string) => boolean) => createHostSessionHandoff({
     input: inputQueue, worktree, provisioning: hostWorktreeProvisioning ?? undefined, isSelfDeviceId, assertProviderExecutionSupported,
+    modelGroupStart: hostModelGroups.sessionStart,
     captureCompanionDelivery: async botId => (await companionAssembly?.runtime()?.captureHome(botId))?.assertCurrent ?? null,
     sessionControl: hostSessionControl,
     hostDiagnostics: {
@@ -4266,6 +4322,8 @@ server.listen(PORT, '127.0.0.1', () => {
     runtime.detail = error instanceof Error ? error.message : String(error);
     runtime.unavailable = classifyHostStartFailure(error);
     console.error('cindy-host initialization failed:', runtime.detail);
+  }).finally(() => {
+    startupSettled = true;
   });
 });
 

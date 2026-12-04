@@ -46,6 +46,9 @@
     }
   },
   "providerAccountUsage": {
+    "stepFunPlan": {
+      "allowance": "套額"
+    },
     "bailian": {
       "dashboard": "啟百煉用量頁",
       "title": "百煉帳戶餘量",
@@ -1797,14 +1800,11 @@
     },
     "usage": {
       "recordedSpend": "所記支出 {{amount}}",
-      "subscriptionEstimate": "訂閱估值 {{amount}}",
-      "estimateNote": "訂閱等值＝依 API 參考價折算訂閱所耗之量，非帳單也。",
       "deviceSelf": "此 {{name}}（即時）",
       "deviceSynced": "{{name}}（同步至 {{date}}）",
       "deviceNotSynced": "{{name}}（尚未同步）",
       "deviceJoiner": " + ",
-      "allDevices": "諸機＝{{list}}。",
-      "spendLine": "所記支出 {{spent}} · 訂閱估值 {{value}}"
+      "allDevices": "諸機＝{{list}}。"
     },
     "manage": {
       "balance": "餘資 · 不自回滿",
@@ -1859,6 +1859,7 @@
       "back": "歸",
       "usageTitle": "耗用",
       "wideCaptionMoney_other": "近 {{n}} 日 · 訂閱等值估算",
+      "wideCaptionTokens_other": "近 {{n}} 日 · Token 之耗",
       "scopeLocal": "此機",
       "scopeAll": "諸機",
       "noUsage": "無耗用",
@@ -2462,6 +2463,7 @@
         "visibilityHint": "0% 隱桌布，100% 盡顯桌布。",
         "desktopVisibilityLabel": "桌面透明度",
         "desktopVisibilityHint": "透見 Cindy 後之桌面與視窗，文字控件仍清晰。",
+        "desktopVisibilityHintWindows": "透見 Cindy 後之桌面與視窗，文字控件仍清晰。啟之而桌面未現，須重啟應用方生效。",
         "desktopBlurLabel": "桌面模糊",
         "desktopBlurHint": "模糊窗後桌面；0 則關閉，值愈大則愈朦朧。系統若不可調，仍用預設之效。",
         "desktopBlurSwitchHint": "以 Windows 系統之效模糊窗後桌面；須 Windows 11 22H2 或更新之版。關之，須重啟應用方生效。",
@@ -7862,7 +7864,8 @@
         "deleteFailed": "刪除未成",
         "disconnected": "諸遠端連線已斷",
         "disconnectFailed": "斷開遠端連線未成",
-        "remoteSessionEnded": "遠端裝置已結此遠端差事"
+        "remoteSessionEnded": "遠端裝置已結此遠端差事",
+        "remotePowerControlToggleFailed": "更易遙眠重啟之設未成"
       },
       "control": "控",
       "standbyHint": "此機另一 Cindy 例項方用遠端連線。闔之後，此例項將自行接管。",
@@ -7941,6 +7944,31 @@
         "activityTasksAndBackground_one": "此機方有 {{count}} 項事務在行，兼有幕後指令、生成或定時之務。對話事務可於更新後復續，幕後指令與在途生成則徑止。",
         "activityTasksAndBackground_other": "此機方有 {{count}} 項事務在行，兼有幕後指令、生成或定時之務。對話事務可於更新後復續，幕後指令與在途生成則徑止。",
         "activityBackgroundOnly": "此機無在行對話事務，然有幕後指令、生成或定時之務方行，重啟將徑止之。"
+      },
+      "remotePowerControl": "允許遠端休眠與重新啟動",
+      "remotePowerControlHint": "預設關閉，以防意外斷電或中斷執行中的任務。開啟後，同帳號下的其他裝置經二次確認可請求本機休眠或重新啟動；遠端喚醒（WOL）無需開啟此開關。",
+      "wol": {
+        "wakeButton": "遠端喚醒",
+        "wakeAria": "透過區域網路遠端喚醒 {{name}}",
+        "waking": "喚醒中…",
+        "waitingOnline": "候其上線…",
+        "sent": "已向「{{name}}」發喚醒封包，候其上線…",
+        "alreadyOnline": "「{{name}}」已上線。",
+        "proxyUpdateRequired": "請先升級同一區域網路內上線電腦的 Cindy，再使用區域網路遠端喚醒。",
+        "rateLimited": "操作過於頻繁，請稍後再試。",
+        "noLanProxy": "目前同一區域網路內沒有可用的上線 Cindy 電腦可喚醒此裝置。",
+        "failed": "未能喚醒「{{name}}」。",
+        "sleepButton": "遠端休眠",
+        "sleepAria": "讓 {{name}} 進入休眠",
+        "sleepConfirmTitle": "讓「{{name}}」進入休眠？",
+        "sleepConfirmDescription": "「{{name}}」將立即進入休眠並暫停遠端連線，執行中的任務可能會被中斷。",
+        "sleepConfirmAction": "確認休眠",
+        "sleepSent": "已向「{{name}}」傳送休眠指令。",
+        "sleepDisabled": "「{{name}}」未開啟允許遠端休眠與重新啟動。",
+        "sleepFailed": "未能讓「{{name}}」進入休眠。",
+        "trustedProxy": "代喚之機",
+        "trustedProxyAria": "許 {{name}} 存本機網口之籍以代發喚醒",
+        "trustedProxyFailed": "更易代喚授權未成。"
       }
     },
     "imBot": {
@@ -16051,6 +16079,7 @@
       "addRemoteProject": "增遠端之案"
     },
     "modelSelector": {
+      "accountPoolAlias": "帳號池別名",
       "displayPricing": {
         "components": {
           "text": "文",
@@ -18215,6 +18244,7 @@
       "editStopTimeout": "候差事停止逾時，請稍後再試",
       "editQueueNotEmpty": "差事有排隊之訊，請先遣出或移除，再修",
       "editNotLast": "差事中已有更新之訊，此條非末條，不能修而重遣",
+      "editQueuedBatchFollower": "此訊與前諸訊同輪發出，請退此輪而重發。",
       "editPendingPersist": "此訊尚未遣出，暫不能修而重遣",
       "editFailed": "修而重遣未成，請再試",
       "editCancel": "罷",
@@ -18270,9 +18300,11 @@
         "summaryEmpty": "此訊以後未察案卷改動，續之則除後續言談錄。",
         "summaryEmptyWithNote": "後續之訊將棄。",
         "runningNotice": "差事猶方行。確認後先止差事，再依最新之狀回退。",
+        "batchRunningNotice": "差事方行，請先止之，再回退此組消息。",
         "runningQueueNotice": "排隊之訊留而暫停，不自遣。",
         "summaryPrefix": "凡 {{count}} 卷，",
         "linesSuffix": "行",
+        "queuedBatchMessages": "同輪以下諸訊將一併撤回：",
         "errorHint": "提示：可 fork 一新差事續修。",
         "cancel": "罷",
         "confirm": "確認回退",
@@ -25510,6 +25542,9 @@
       "back": "歸智慧路由",
       "name": "名",
       "nameHint": "擇模型時顯此名。",
+      "note": "用途之註",
+      "noteHint": "明記此路所宜，智械擇模型時以為憑。",
+      "notePlaceholder": "如：繁難構架、疑難排障，或日常輕務",
       "routeType": "路徑之類",
       "routeTypeModel": "自定之路",
       "routeTypeProvider": "合併之供應商",

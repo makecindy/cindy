@@ -111,13 +111,27 @@ export function updateChannelRequestHeaders(channel: UpdateChannel): Record<stri
   return channel === 'release' ? {} : { [CANARY_UPDATE_HEADER]: channel };
 }
 
+export interface DeviceUpdateChannelOptions {
+  /**
+   * 仅由专用 0.999.0 iOS TestFlight 外测包传入 true：
+   * 运行时默认叠加 beta 通道（不写入 AsyncStorage 持久化，覆盖装回正式包后无残留），
+   * 同时严格保持 canary > beta > release 优先级（灰度账号仍优先走 canary）。
+   */
+  defaultToBeta?: boolean;
+}
+
 /**
- * 设备级发布通道收敛:账号 canary 快照 + 设备 beta 开关。
+ * 设备级发布通道收敛:账号 canary 快照 + 设备 beta 开关 (+ 可选的专用 TF 默认 beta)。
  * 优先级 canary > beta > release(canary 命中时忽略 beta)。
- * 未 hydrate 时两个 store 都返回 stable,结果即 release(与启动 gate 一致)。
+ * 未 hydrate 时两个 store 都返回 stable;普通正式包不传 defaultToBeta,结果即 release。
  */
-export function resolveUpdateChannelForDevice(): UpdateChannel {
-  return resolveUpdateChannel(isCanaryChannel(), isBetaChannel());
+export function resolveUpdateChannelForDevice(
+  options?: DeviceUpdateChannelOptions,
+): UpdateChannel {
+  return resolveUpdateChannel(
+    isCanaryChannel(),
+    isBetaChannel() || options?.defaultToBeta === true,
+  );
 }
 
 export const __testing = {
