@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import fc from 'fast-check';
 
 import {
   coerceLayout,
@@ -699,5 +700,100 @@ describe('paneEdgeRelativeToChat', () => {
     });
     expect(paneEdgeRelativeToChat(column, 'ghost:top')).toBe('top');
     expect(paneEdgeRelativeToChat(column, 'ghost:bottom')).toBe('bottom');
+  });
+});
+
+/*
+ * 测试价值(模型化性质测试)
+ * - 生产入口与可观察结果:layoutTree 的全部写操作(加装/卸载/换位/页签组/设份额/两方与接力
+ *   转移/折叠)按任意序列连续作用在真实树上。
+ * - 规则依据:architecture-invariants.md §3「布局树变换始终保持合法」、本文件头的「任何操作都不
+ *   原地修改输入」「非法操作返回原引用」,以及 MIN_SPLIT_CHILD_FRACTION 的「只拒绝收窄」。
+ * - 现有覆盖缺口:上面的用例各测一个操作;没有覆盖操作组合后的树(例如页签组插入后再拖缝)。
+ * - 最小失败输入:修复前缩减出「右栏拖到下限 → 加装左组 → 拖宽右栏 0.005 被拒」(见上方回归用例)。
+ * - tier:unit,纯函数;默认 300 个序列约 0.3 秒。
+ */
+describe('布局树操作的模型化性质', () => {
+  type Op =
+    | { kind: 'insert'; panelKind: number; index: number; fraction: number }
+    | { kind: 'remove'; panelKind: number }
+    | { kind: 'swap'; a: number; b: number }
+    | { kind: 'ensure'; group: number }
+    | { kind: 'set'; split: number; child: number; fraction: number }
+    | { kind: 'transfer'; split: number; from: number; to: number; amount: number }
+    | { kind: 'relay'; split: number; sources: number[]; to: number; amount: number }
+    | { kind: 'collapse'; pane: number; collapsed: boolean };
+  const KINDS = ['ghost:a', 'ghost:b', 'right-tabs', 'chat-main', 'tab-group:left', 'tab-group:top'];
+  const fraction = fc.double({ min: 0, max: 1, noNaN: true });
+  const opArb: fc.Arbitrary<Op> = fc.oneof(
+    fc.record({ kind: fc.constant('insert' as const), panelKind: fc.nat(KINDS.length - 1), index: fc.nat(6), fraction }),
+    fc.record({ kind: fc.constant('remove' as const), panelKind: fc.nat(KINDS.length - 1) }),
+    fc.record({ kind: fc.constant('swap' as const), a: fc.nat(KINDS.length - 1), b: fc.nat(KINDS.length - 1) }),
+    fc.record({ kind: fc.constant('ensure' as const), group: fc.nat(TAB_GROUP_IDS.length - 1) }),
+    fc.record({ kind: fc.constant('set' as const), split: fc.nat(3), child: fc.nat(5), fraction }),
+    fc.record({ kind: fc.constant('transfer' as const), split: fc.nat(3), from: fc.nat(5), to: fc.nat(5), amount: fc.double({ min: -0.6, max: 0.6, noNaN: true }) }),
+    fc.record({ kind: fc.constant('relay' as const), split: fc.nat(3), sources: fc.uniqueArray(fc.nat(5), { maxLength: 3 }), to: fc.nat(5), amount: fc.double({ min: 0, max: 0.6, noNaN: true }) }),
+    fc.record({ kind: fc.constant('collapse' as const), pane: fc.nat(9), collapsed: fc.boolean() }),
+  );
+  const splitsOf = (node: LayoutNode, out: SplitNode[] = []): SplitNode[] => {
+    if (node.type === 'split') {
+      out.push(node);
+      for (const child of node.children) splitsOf(child.node, out);
+    }
+    return out;
+  };
+  let nextId = 0;
+  const apply = (layout: Layout, op: Op) => {
+    const splits = splitsOf(layout.content);
+    const splitId = (index: number) => splits[index % splits.length]?.id ?? 'root';
+    switch (op.kind) {
+      case 'insert':
+        return insertRootSplitPane(layout, { id: `p${nextId++}`, panelKind: KINDS[op.panelKind]! }, { index: op.index, fraction: op.fraction });
+      case 'remove':
+        return removeRootSplitPaneByKind(layout, KINDS[op.panelKind]!);
+      case 'swap':
+        return swapRootSplitChildrenByKind(layout, KINDS[op.a]!, KINDS[op.b]!);
+      case 'ensure':
+        return ensureTabGroupPane(layout, TAB_GROUP_IDS[op.group]!);
+      case 'set':
+        return setSplitChildFraction(layout, splitId(op.split), op.child, op.fraction);
+      case 'transfer':
+        return transferSplitFraction(layout, splitId(op.split), op.from, op.to, op.amount);
+      case 'relay':
+        return transferSplitFractionRelay(layout, splitId(op.split), op.sources, op.to, op.amount);
+      case 'collapse': {
+        const panes = walkPanes(layout);
+        return setPaneCollapsed(layout, panes[op.pane % panes.length]!.id, op.collapsed);
+      }
+    }
+  };
+
+  it('任意操作序列:树始终合法、不改输入、拒绝即原引用、份额精确归一、低于下限的一侧总能被拖宽', () => {
+    fc.assert(
+      fc.property(fc.array(opArb, { maxLength: 25, size: 'max' }), (ops) => {
+        let layout = createDefaultLayout();
+        for (const op of ops) {
+          const before = JSON.stringify(layout);
+          const result = apply(layout, op);
+          expect(JSON.stringify(layout), 'input mutated').toBe(before);
+          if (!result.applied) expect(result.layout).toBe(layout);
+          expect(validateLayout(result.layout)).toEqual({ ok: true });
+          expect(coerceLayout(JSON.parse(JSON.stringify(result.layout))).fallback).toBe(false);
+          for (const split of splitsOf(result.layout.content)) {
+            const sum = split.children.reduce((acc, child) => acc + child.fraction, 0);
+            expect(Math.abs(sum - 1)).toBeLessThan(1e-9);
+            // 拖宽一个低于下限的 child:从有余量的邻居转一点过来必须放行。
+            split.children.forEach((child, index) => {
+              if (child.fraction >= MIN_SPLIT_CHILD_FRACTION) return;
+              const donor = split.children.findIndex((other, j) => j !== index && other.fraction - 0.001 >= MIN_SPLIT_CHILD_FRACTION);
+              if (donor < 0) return;
+              expect(transferSplitFraction(result.layout, split.id, donor, index, 0.001).applied, 'below-floor child cannot grow').toBe(true);
+            });
+          }
+          layout = result.layout;
+        }
+      }),
+      { numRuns: Number(process.env.INVARIANT_RUNS ?? 300) },
+    );
   });
 });
