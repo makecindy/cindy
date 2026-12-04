@@ -629,6 +629,15 @@ describe('runtime harness selection', () => {
     expect(pending.get('writer-s1')).toMatchObject({ fastMode: true });
     expect(pending.get('writer-s1')?.preserveModelGroupBinding).toBeUndefined();
 
+    // The compatibility bindSession route marks its candidate on the existing intent.
+    pending.markModelGroupPick('writer-s1', 'picked-candidate');
+    expect(await writerForPreserve({
+      targetSessionId: 'writer-s1', expectedGeneration: 0, patch: { effort: 'high' },
+    })).toMatchObject({ ok: true, status: 'deferred' });
+    expect(pending.get('writer-s1')).toMatchObject({
+      preserveModelGroupBinding: true, modelGroupPickedKey: 'picked-candidate',
+    });
+
     // Without a staged selection, effort-only or preserveModelGroupBinding=true passes preserveModelGroupBinding: true.
     await pending.clear('writer-s1');
     expect(await writerForPreserve({
