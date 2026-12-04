@@ -763,9 +763,10 @@ describe('hook task model selection on next send', () => {
   // a paused profile must never reach the provider (unit, production runner).
   it('preserves X companion model options and blocks unavailable companions', async () => {
     const runner = createMakerHookSessionRunner({ log });
-    const req = baseReq({ isNew: false, companionBotId: 'bot-one', source: { im: 'x' } });
+    const req = baseReq({ isNew: false, companionBotId: 'bot-one', source: { im: 'x' }, cancelSignal: new AbortController().signal });
     expect((await runner.run(req)).status).toBe('ok');
-    expect(h.prepareBot).toHaveBeenCalledWith(req.sessionId);
+    expect(req.cancelSignal).toBeInstanceOf(AbortSignal);
+    expect(h.prepareBot).toHaveBeenCalledWith(req.sessionId, req.cancelSignal);
     expect(fakeMaker.createSession).toHaveBeenCalledWith(expect.objectContaining({
       model: 'meta-model', effort: 'high', fastMode: true,
       vendorOptions: expect.objectContaining({ source: 'x' }),

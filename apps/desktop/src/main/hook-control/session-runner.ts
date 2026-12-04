@@ -162,7 +162,7 @@ import { modernLocaleOf, type SupportedLocale } from '../../shared/locale.js';
 
 export interface HookSessionRunnerPorts {
   attachmentRoot(): string;
-  prepareBotSessionForImSend?(sessionId: string): Promise<string | null>;
+  prepareBotSessionForImSend?(sessionId: string, signal?: AbortSignal): Promise<string | null>;
   prepareNewSession?(options: Parameters<ImRuntimePorts['createSession']>[0]): Promise<void>;
   createDraft: typeof import('../maker-host/session-storage.js').desktopSessionStorage.create;
   createMessage: typeof import('../localDb/ipc/messages.js').createMessage;
@@ -2711,7 +2711,7 @@ export function createMakerHookSessionRunner(
     async run(req) {
       if (req.isNew) return runner.run(req);
       if (req.companionBotId) {
-        const blocked = await ports.prepareBotSessionForImSend?.(req.sessionId);
+        const blocked = await ports.prepareBotSessionForImSend?.(req.sessionId, req.cancelSignal);
         if (blocked) return { status: 'error' as const, finalText: '', errorMessage: blocked, durationMs: 0 };
       }
       // 切换可能重建引擎，必须先应用选择，再读 meta、建会话和挂观察器。
