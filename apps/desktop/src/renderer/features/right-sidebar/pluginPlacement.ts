@@ -45,7 +45,18 @@ import { requestRightSidebarVisibility } from './lib/sidebarCommands';
 import { getTabGroup } from './tabGroups';
 
 const log = createLogger('rightSidebar.pluginPlacement');
-const poppingOutInstanceIds = new Set<string>();
+const placementIntentSeq = new Map<string, number>();
+const inFlightPopoutSeq = new Map<string, number>();
+
+function bumpPlacementIntent(instanceId: string): number {
+  const next = (placementIntentSeq.get(instanceId) ?? 0) + 1;
+  placementIntentSeq.set(instanceId, next);
+  return next;
+}
+
+function isPlacementIntentCurrent(instanceId: string, seq: number): boolean {
+  return placementIntentSeq.get(instanceId) === seq;
+}
 
 export type PluginOpenTarget = 'page' | 'sidebar' | 'window';
 
@@ -88,6 +99,10 @@ export async function openPluginInSidebar(
   view: PluginViewKind = 'main',
 ): Promise<void> {
   const instanceId = installedGhostStoragePart(ghost);
+  const ownerGen = getDataOwnerGeneration();
+  const intentSeq = bumpPlacementIntent(instanceId);
+  // 立即作废任何在途的独立窗口打开意图，避免共享同一次握手时旧弹窗回调抢先弹出。
+  rememberPluginWindowPlacement(instanceId, false);
   // 仅当整页视图(/apps/<id>)会被 useSingleInstanceViewGuard 卸载时才提前发 will-detach:
   // 声明了 mainView.multiple: true 的插件允许整页与侧栏并存,整页不会卸载;
   // panel 与 mainView 指向不同 HTML 时也可并存,同样不会卸载整页。
@@ -99,16 +114,26 @@ export async function openPluginInSidebar(
     mainViewInstanceIds &&
     hasGhostPanelsForDetach([], { reason: 'move', mainViewInstanceIds })
   ) {
-    const ownerGen = getDataOwnerGeneration();
     await prepareGhostPanelsForDetach([], {
       reason: 'move',
       mainViewInstanceIds,
     }).catch(() => undefined);
-    if (!isDataOwnerGenerationCurrent(ownerGen)) return;
+    if (
+      !isDataOwnerGenerationCurrent(ownerGen) ||
+      !isPlacementIntentCurrent(instanceId, intentSeq)
+    ) {
+      return;
+    }
   }
   const tab = addGlobalPluginTab(instanceId, { ghost, view });
   if (!tab) return;
   await returnPluginTabFromWindow(tab.id);
+  if (
+    !isDataOwnerGenerationCurrent(ownerGen) ||
+    !isPlacementIntentCurrent(instanceId, intentSeq)
+  ) {
+    return;
+  }
   rememberPluginWindowPlacement(instanceId, false);
   setActiveGlobalTabId(tab.id);
   if (getTabGroup(tab.id) === 'right') requestRightSidebarVisibility('open');
@@ -119,6 +144,7 @@ export function openPluginInWindow(ghost: InstalledGhost): void {
   const instanceId = installedGhostStoragePart(ghost);
   const api = window.electronAPI?.sidebarTabWindow;
   if (!api) {
+    bumpPlacementIntent(instanceId);
     addGlobalPluginTab(instanceId, { ghost, view: 'main' });
     return;
   }
@@ -126,20 +152,26 @@ export function openPluginInWindow(ghost: InstalledGhost): void {
   // 且不记「窗口放置」(记了用户看不到窗口,后续点击还会按这份记忆继续尝试开窗)。
   const openApi = api.open;
   if (isSidebarTabWindow() || !openApi) {
+    bumpPlacementIntent(instanceId);
     const tab = addGlobalPluginTab(instanceId, { ghost, view: 'main' });
     if (tab) setActiveGlobalTabId(tab.id);
     return;
   }
   const existing = findGlobalTabByInstance(instanceId);
   if (existing && isTabPoppedOut(existing.id)) {
+    bumpPlacementIntent(instanceId);
     const tab = addGlobalPluginTab(instanceId, { ghost, view: 'main' });
     if (!tab) return;
     rememberPluginWindowPlacement(instanceId, true);
     void api.focus(tab.id).catch((err) => log.warn('focus plugin window failed', { err }));
     return;
   }
-  if (poppingOutInstanceIds.has(instanceId)) return;
+  const activePopoutSeq = inFlightPopoutSeq.get(instanceId);
+  if (activePopoutSeq !== undefined && isPlacementIntentCurrent(instanceId, activePopoutSeq)) {
+    return;
+  }
 
+  const intentSeq = bumpPlacementIntent(instanceId);
   const openWindow = (tabId: string) => {
     void openApi({
       tabId,
@@ -149,8 +181,10 @@ export function openPluginInWindow(ghost: InstalledGhost): void {
     }).catch((err) => {
       // 没开成:撤销窗口放置记忆,页签回到侧边栏,避免留下错误记忆。
       log.warn('pop out plugin view failed', { instanceId, err });
-      rememberPluginWindowPlacement(instanceId, false);
-      setActiveGlobalTabId(tabId);
+      if (isPlacementIntentCurrent(instanceId, intentSeq)) {
+        rememberPluginWindowPlacement(instanceId, false);
+        setActiveGlobalTabId(tabId);
+      }
     });
   };
 
@@ -173,7 +207,7 @@ export function openPluginInWindow(ghost: InstalledGhost): void {
 
   const ownerGen = getDataOwnerGeneration();
   const hadExistingTabId = existing?.id ?? null;
-  poppingOutInstanceIds.add(instanceId);
+  inFlightPopoutSeq.set(instanceId, intentSeq);
   rememberPluginWindowPlacement(instanceId, true);
   void (async () => {
     try {
@@ -182,13 +216,16 @@ export function openPluginInWindow(ghost: InstalledGhost): void {
         mainViewInstanceIds,
       }).catch(() => undefined);
       if (!isDataOwnerGenerationCurrent(ownerGen)) return;
+      if (!isPlacementIntentCurrent(instanceId, intentSeq)) return;
       if (!isPluginWindowPlacement(instanceId)) return;
       if (hadExistingTabId && !findGlobalTab(hadExistingTabId)) return;
       const tab = addGlobalPluginTab(instanceId, { ghost, view: 'main' });
       if (!tab || isTabPoppedOut(tab.id)) return;
       openWindow(tab.id);
     } finally {
-      poppingOutInstanceIds.delete(instanceId);
+      if (inFlightPopoutSeq.get(instanceId) === intentSeq) {
+        inFlightPopoutSeq.delete(instanceId);
+      }
     }
   })();
 }
@@ -199,8 +236,16 @@ export function openPluginInWindow(ghost: InstalledGhost): void {
  */
 export async function resetPluginPlacementAndReturn(ghost: InstalledGhost): Promise<void> {
   const instanceId = installedGhostStoragePart(ghost);
+  const ownerGen = getDataOwnerGeneration();
+  const intentSeq = bumpPlacementIntent(instanceId);
   const existing = findGlobalTabByInstance(instanceId);
   if (existing) await returnPluginTabFromWindow(existing.id);
+  if (
+    !isDataOwnerGenerationCurrent(ownerGen) ||
+    !isPlacementIntentCurrent(instanceId, intentSeq)
+  ) {
+    return;
+  }
   resetPluginPlacement(instanceId, ghost);
 }
 

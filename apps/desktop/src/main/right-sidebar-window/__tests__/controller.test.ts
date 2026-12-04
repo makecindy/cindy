@@ -11,7 +11,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserWindow, WebContents } from 'electron';
 
 import { broadcastRsbWindowState, RsbWindowController, type RsbWindowControllerDeps } from '../controller.js';
-import { RSB_WINDOW_STATE_CHANGED_CHANNEL } from '../../../shared/rightSidebarWindow.js';
+import {
+  RSB_WINDOW_PREPARE_MERGE_BACK_CHANNEL,
+  RSB_WINDOW_STATE_CHANGED_CHANNEL,
+} from '../../../shared/rightSidebarWindow.js';
 import type { RsbWindowSettings } from '../settings-store.js';
 
 interface FakeWindow {
@@ -2127,6 +2130,74 @@ describe('sender guard', () => {
 
     // 已关闭后再次调用返回 false
     expect(h.controller.closeIfOpenForSession('s1')).toBe(false);
+  });
+
+  // 测试价值:
+  // - 生产入口与可观察结果: RsbWindowController.prepareMergeBack / markMergeBackReady；验证主窗合并
+  //   整栏前将握手转发到分离侧栏子窗口、忽略非本窗或错 requestId 的回执、合并并发请求、隐藏态临时解除
+  //   后台节流并在完成后恢复、2000ms 超时兜底放行，以及子窗口重载/关闭立即结束等待。
+  // - Bug／规则依据: PR #15325 review (#4793121216) 与 makecindy/cindy#14945（SC2 整栏合并握手转发）。
+  // - 现有覆盖缺口: 此前 controller.setDetached(false) 直接销毁缓存窗口，无跨窗准备握手测试。
+  // - 最小失败输入: detached=true 且分离窗已 rendererReady 时调 prepareMergeBack，分别测试正常回执、超时、
+  //   隐藏态节流恢复与重载释放。
+  // - tier: unit（纯 DI + vi.useFakeTimers，零真实等待）。
+  it('prepareMergeBack forwards handshake to detached sidebar window, deduplicates concurrent calls, handles timeout and reload', async () => {
+    const h = makeHarness({ detached: true });
+    // 未创建或未 detached 时直接放行、不发送推送。
+    await expect(h.controller.prepareMergeBack()).resolves.toBeUndefined();
+    expect(h.sends.filter((s) => s.channel === RSB_WINDOW_PREPARE_MERGE_BACK_CHANNEL)).toHaveLength(0);
+
+    h.controller.open();
+    const win = h.windows[0];
+    markReady(h.controller, win);
+
+    let settled = false;
+    const firstRaw = h.controller.prepareMergeBack();
+    // 并发调用复用同一在途握手，不重复发推送。
+    const duplicate = h.controller.prepareMergeBack();
+    expect(duplicate).toBe(firstRaw);
+    const first = firstRaw.then(() => {
+      settled = true;
+    });
+    const prepareSends = h.sends.filter((s) => s.channel === RSB_WINDOW_PREPARE_MERGE_BACK_CHANNEL);
+    expect(prepareSends).toHaveLength(1);
+    const requestId = (prepareSends[0].payload as { requestId: string }).requestId;
+    expect(requestId).toBeTruthy();
+
+    // 错 sender 或错 requestId 均忽略。
+    expect(h.controller.markMergeBackReady(h.mainWin.webContents as unknown as WebContents, requestId)).toBe(false);
+    expect(h.controller.markMergeBackReady(win.webContents as unknown as WebContents, 'wrong-id')).toBe(false);
+    await Promise.resolve();
+    expect(settled).toBe(false);
+
+    // 正确回执立即放行。
+    expect(h.controller.markMergeBackReady(win.webContents as unknown as WebContents, requestId)).toBe(true);
+    await Promise.all([first, duplicate]);
+    expect(settled).toBe(true);
+
+    // 隐藏态缓存窗口：临时解除后台节流，2000ms 超时兜底放行并恢复节流。
+    h.controller.close();
+    win.webContents.setBackgroundThrottling.mockClear();
+    let timedOut = false;
+    const timeoutWait = h.controller.prepareMergeBack().then(() => {
+      timedOut = true;
+    });
+    expect(win.webContents.setBackgroundThrottling).toHaveBeenCalledWith(false);
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(timedOut).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await timeoutWait;
+    expect(timedOut).toBe(true);
+    expect(win.webContents.setBackgroundThrottling).toHaveBeenLastCalledWith(true);
+
+    // 等待期间子窗口重载：立即放行不挂死。
+    let releasedOnReload = false;
+    const reloadWait = h.controller.prepareMergeBack().then(() => {
+      releasedOnReload = true;
+    });
+    win.emitWebContentsEvent('did-start-navigation', {}, 'http://localhost', false, true);
+    await reloadWait;
+    expect(releasedOnReload).toBe(true);
   });
 
 });

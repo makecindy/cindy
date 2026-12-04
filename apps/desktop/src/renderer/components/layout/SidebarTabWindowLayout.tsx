@@ -108,6 +108,8 @@ export function SidebarTabWindowLayout() {
   // 单调不可逆:窗口进入拆卸后永不恢复活跃,避免 React 18 混合优先级 lane 渲染把 ref 覆写回 false。
   const tearingDownRef = useRef(false);
   const mergingTabIdsRef = useRef(new Set<string>());
+  const closingTabIdsRef = useRef(new Set<string>());
+  const closingAllRef = useRef(false);
   const deferredRemovalIdsRef = useRef(new Set<string>());
   const unmountedRef = useRef(false);
 
@@ -332,33 +334,83 @@ export function SidebarTabWindowLayout() {
   );
 
   // 关页签走与侧边栏同一条流程(插件 onBeforeClose / 确认拦截);页签真的消失后,
-  // 上面的 effect 再请 main 摘掉。
+  // 上面的 effect 再请 main 摘掉。先在删除页签触发 webview 卸载前完成声明型插件的
+  // will-detach 握手,否则等 main 事后发 TEARDOWN 时 webview 已从注册表注销。
   const closeHostedTab = useCallback(
-    async (tabId: string) => {
-      if (tearingDownRef.current) return;
-      const ref = refFor(tabId);
-      if (!ref) return;
-      if (ref.sessionId === null || isGlobalTabId(tabId)) {
-        if (findGlobalTab(tabId)) removeGlobalTab(tabId);
+    async (tabId: string, opts: { skipDetachHandshake?: boolean } = {}) => {
+      if (
+        tearingDownRef.current ||
+        mergingTabIdsRef.current.has(tabId) ||
+        closingTabIdsRef.current.has(tabId)
+      ) {
         return;
       }
-      await closeTab(ref.sessionId, tabId);
-      // closeTab 成功收尾后立刻重判:此时页签已真正关完,可以放心请 main 摘掉。
-      setRecheck((n) => n + 1);
+      const ref = refFor(tabId);
+      if (!ref) return;
+      closingTabIdsRef.current.add(tabId);
+      try {
+        if (
+          !opts.skipDetachHandshake &&
+          hasGhostPanelsForDetach([tabId], { reason: 'teardown' })
+        ) {
+          await prepareGhostPanelsForDetach([tabId], { reason: 'teardown' }).catch(
+            () => undefined,
+          );
+          if (
+            tearingDownRef.current ||
+            unmountedRef.current ||
+            mergingTabIdsRef.current.has(tabId) ||
+            !hostedTabIdsRef.current.has(tabId)
+          ) {
+            return;
+          }
+        }
+        if (ref.sessionId === null || isGlobalTabId(tabId)) {
+          if (findGlobalTab(tabId)) removeGlobalTab(tabId);
+          return;
+        }
+        await closeTab(ref.sessionId, tabId);
+        // closeTab 成功收尾后立刻重判:此时页签已真正关完,可以放心请 main 摘掉。
+        setRecheck((n) => n + 1);
+      } finally {
+        closingTabIdsRef.current.delete(tabId);
+      }
     },
     [refFor],
   );
 
   /** 原生关窗(红绿灯 / Windows X):关闭窗口里的全部页签;有被否决的就留着。 */
   const closeAllHostedTabs = useCallback(() => {
-    if (!assignment || tearingDownRef.current) return;
+    if (!assignment || tearingDownRef.current || closingAllRef.current) return;
+    const tabsToClose = assignment.tabs.filter(
+      (ref) => !mergingTabIdsRef.current.has(ref.tabId) && !closingTabIdsRef.current.has(ref.tabId),
+    );
+    if (tabsToClose.length === 0) return;
+    closingAllRef.current = true;
     void (async () => {
-      for (const ref of assignment.tabs) {
-        try {
-          await closeHostedTab(ref.tabId);
-        } catch (err) {
-          log.warn('close popped-out tab failed', { tabId: ref.tabId, err });
+      try {
+        const tabIds = tabsToClose.map((ref) => ref.tabId);
+        let preparedAll = false;
+        if (hasGhostPanelsForDetach(tabIds, { reason: 'teardown' })) {
+          preparedAll = true;
+          await prepareGhostPanelsForDetach(tabIds, { reason: 'teardown' }).catch(
+            () => undefined,
+          );
+          if (tearingDownRef.current || unmountedRef.current) return;
         }
+        for (const ref of tabsToClose) {
+          if (tearingDownRef.current || unmountedRef.current) return;
+          if (!hostedTabIdsRef.current.has(ref.tabId) || mergingTabIdsRef.current.has(ref.tabId)) {
+            continue;
+          }
+          try {
+            await closeHostedTab(ref.tabId, { skipDetachHandshake: preparedAll });
+          } catch (err) {
+            log.warn('close popped-out tab failed', { tabId: ref.tabId, err });
+          }
+        }
+      } finally {
+        closingAllRef.current = false;
       }
     })();
   }, [assignment, closeHostedTab]);
@@ -410,7 +462,7 @@ export function SidebarTabWindowLayout() {
   // ⌘W / Ctrl+W:关闭当前页签(与侧边栏里 ⌘W 关当前页签同义)。
   useCloseShortcutShellOwner();
   useAppShortcut('close-tab-or-window', () => {
-    if (tearingDownRef.current) return true;
+    if (tearingDownRef.current || closingAllRef.current) return true;
     if (activeTabId) {
       void closeHostedTab(activeTabId).catch((err) => {
         log.warn('close active popped-out tab failed', { tabId: activeTabId, err });

@@ -17,6 +17,10 @@ vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendere
 import { ipcMain, type BrowserWindow } from 'electron';
 
 import { MAKER_INVOKE, MAKER_SEND } from '../../maker-ipc/channels.js';
+import {
+  RSB_WINDOW_MERGE_BACK_READY_CHANNEL,
+  RSB_WINDOW_PREPARE_MERGE_BACK_CHANNEL,
+} from '../../../shared/rightSidebarWindow.js';
 import { registerRsbWindowIpc } from '../ipc.js';
 import type { RsbWindowController } from '../controller.js';
 
@@ -26,6 +30,8 @@ type RsbWindowControllerMock = RsbWindowController & {
   getSidebarWebContents: ReturnType<typeof vi.fn>;
   getVisibleSidebarWebContents: ReturnType<typeof vi.fn>;
   routeCommand: ReturnType<typeof vi.fn>;
+  prepareMergeBack: ReturnType<typeof vi.fn>;
+  markMergeBackReady: ReturnType<typeof vi.fn>;
 };
 
 function makeController() {
@@ -34,6 +40,8 @@ function makeController() {
     open: vi.fn(),
     close: vi.fn(),
     setDetached: vi.fn(),
+    prepareMergeBack: vi.fn(async () => undefined),
+    markMergeBackReady: vi.fn(() => true),
     getContext: vi.fn(),
     getSidebarWebContents: vi.fn(),
     getVisibleSidebarWebContents: vi.fn(),
@@ -648,5 +656,41 @@ describe('right-sidebar-window IPC', () => {
         { command: { type: 'open-terminal', sessionId: 's1' } },
       ),
     ).rejects.toThrow(/request.allowOpen/);
+  });
+
+  // 测试价值:
+  // - 生产入口与可观察结果: RSB_WINDOW_PREPARE_MERGE_BACK_CHANNEL / RSB_WINDOW_MERGE_BACK_READY_CHANNEL IPC
+  //   授权边界；验证仅主窗可发起 prepareMergeBack、仅分离侧栏窗可回执 mergeBackReady，且非法 requestId 抛 INVALID_PARAMS。
+  // - Bug／规则依据: electron-security-and-process-boundaries.md §5 与 PR #15325 (#4793121216)。
+  // - 现有覆盖缺口: 新增整栏合并握手通道，需锁定 sender 归属与参数校验。
+  // - 最小失败输入: 非主窗调用 prepareMergeBack、非子窗或空字符串调用 mergeBackReady。
+  // - tier: unit。
+  it('enforces main-window and detached-sidebar sender boundaries on merge-back handshake IPC', async () => {
+    const controller = makeController();
+    const sidebarWebContents = { id: 3 };
+    controller.getSidebarWebContents.mockReturnValue(sidebarWebContents);
+    const { mainWebContents } = registerController(controller);
+    const handlers = (
+      ipcMain as unknown as {
+        __handlers: Map<string, (e: unknown, payload?: unknown) => unknown>;
+      }
+    ).__handlers;
+    const prepare = handlers.get(RSB_WINDOW_PREPARE_MERGE_BACK_CHANNEL);
+    const ready = handlers.get(RSB_WINDOW_MERGE_BACK_READY_CHANNEL);
+    if (!prepare || !ready) throw new Error('merge-back handshake IPC handlers not registered');
+
+    await prepare({ sender: sidebarWebContents });
+    expect(controller.prepareMergeBack).not.toHaveBeenCalled();
+
+    await prepare({ sender: mainWebContents });
+    expect(controller.prepareMergeBack).toHaveBeenCalledTimes(1);
+
+    expect(() => ready({ sender: sidebarWebContents }, '')).toThrow(/requestId/);
+    expect(() => ready({ sender: sidebarWebContents }, 123)).toThrow(/requestId/);
+    ready({ sender: mainWebContents }, 'rsb-merge-back-1');
+    expect(controller.markMergeBackReady).not.toHaveBeenCalled();
+
+    ready({ sender: sidebarWebContents }, 'rsb-merge-back-1');
+    expect(controller.markMergeBackReady).toHaveBeenCalledWith(sidebarWebContents, 'rsb-merge-back-1');
   });
 });

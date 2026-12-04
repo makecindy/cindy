@@ -335,6 +335,8 @@ describe('rightSidebarWindow 鍛藉悕绌洪棿', () => {
     expect(rswKeys).toEqual(expect.arrayContaining(['onStateChanged']));
     expect(rswKeys).toEqual(expect.arrayContaining(['onContextChanged']));
     expect(rswKeys).toEqual(expect.arrayContaining(['onTabHandoff']));
+    expect(rswKeys).toEqual(expect.arrayContaining(['onPrepareMergeBack']));
+    expect(rswKeys).toEqual(expect.arrayContaining(['mergeBackReady']));
     expect(rswKeys).toEqual(expect.arrayContaining(['onCommand']));
     expect(rswKeys).toEqual(expect.arrayContaining(['sendCommand']));
     expect(rswKeys).toEqual(expect.arrayContaining(['onVisibilityChanged']));
@@ -389,6 +391,7 @@ describe('RSB 子窗口通道名与 main 推送一致', () => {
     expect(rightSidebarWindowBody).toContain('onPayload(RSB_WINDOW_STATE_CHANGED_CHANNEL, cb)');
     expect(rightSidebarWindowBody).toContain('onPayload(RSB_WINDOW_CONTEXT_CHANGED_CHANNEL, cb)');
     expect(rightSidebarWindowBody).toContain('onPayload(RSB_WINDOW_COMMAND_CHANNEL, cb)');
+    expect(rightSidebarWindowBody).toContain('onPayload(RSB_WINDOW_PREPARE_MERGE_BACK_CHANNEL, cb)');
     expect(rightSidebarWindowBody).not.toMatch(/onPayload\(\s*['"`]/);
     expect(MAKER_PUSH.RSB_WINDOW_STATE_CHANGED).toBe(RSB_WINDOW_STATE_CHANGED_CHANNEL);
     expect(MAKER_PUSH.RSB_WINDOW_CONTEXT_CHANGED).toBe(RSB_WINDOW_CONTEXT_CHANGED_CHANNEL);

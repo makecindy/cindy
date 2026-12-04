@@ -158,6 +158,11 @@ export interface RsbWindowTabHandoff {
   snapshots: RsbWindowTabSnapshot[];
 }
 
+/** main → 分离侧栏子窗口：主窗发起整栏合并前请求子窗口完成插件 will-detach 握手。 */
+export interface RsbWindowPrepareMergeBackPayload {
+  requestId: string;
+}
+
 // ── 预热/就绪/隐藏复用 IPC channel 常量 ──────────────────────────────
 // renderer → main(invoke)：轻量窗口根组件已经挂载(Renderer shell 可展示)。
 export const RSB_WINDOW_RENDERER_READY_CHANNEL = 'rsb-window:renderer-ready';
@@ -168,6 +173,10 @@ export const RSB_WINDOW_VISIBILITY_CHANGED_CHANNEL = 'rsb-window:visibility-chan
 // renderer → main(invoke)：子窗口请求刷新 context(从 main 缓存拉最新值)。
 export const RSB_WINDOW_REFRESH_CONTEXT_CHANNEL = 'rsb-window:refresh-context';
 export const RSB_WINDOW_LOCALE_CHANGED_CHANNEL = 'rsb-window:locale-changed';
+/** 主窗 → main(invoke) / main → 子窗口(send)：整栏合并前转发插件 will-detach 握手。 */
+export const RSB_WINDOW_PREPARE_MERGE_BACK_CHANNEL = 'rsb-window:prepare-merge-back';
+/** 子窗口 → main(invoke)：分离侧栏已完成本轮 will-detach 握手（含超时放行）。 */
+export const RSB_WINDOW_MERGE_BACK_READY_CHANNEL = 'rsb-window:merge-back-ready';
 /** main → 主 renderer：合并前交接不可持久化 session 的 tab 快照。 */
 export const RSB_WINDOW_TAB_HANDOFF_CHANNEL = 'maker:rsb-window:tab-handoff';
 // 以下三条是 main → renderer(send) 的主动推送。channel 名必须与 main 端

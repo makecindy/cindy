@@ -36,6 +36,8 @@ import { DEVICE_LINK_INVOKE, DEVICE_LINK_PUSH } from '../shared/deviceLinkIpc';
 import type { LocalThemesResult } from '../shared/local-themes';
 import { DEFAULT_LOCALE, SUPPORTED_LOCALES, type SupportedLocale } from '../shared/locale';
 import {
+  RSB_WINDOW_MERGE_BACK_READY_CHANNEL,
+  RSB_WINDOW_PREPARE_MERGE_BACK_CHANNEL,
   RSB_WINDOW_PRESENTATION_READY_CHANNEL,
   RSB_WINDOW_REFRESH_CONTEXT_CHANNEL,
   RSB_WINDOW_RENDERER_READY_CHANNEL,
@@ -46,7 +48,11 @@ import {
   RSB_WINDOW_TAB_HANDOFF_CHANNEL,
   RSB_WINDOW_VISIBILITY_CHANGED_CHANNEL,
 } from '../shared/rightSidebarWindow';
-import type { RsbWindowContext, RsbWindowTabHandoff } from '../shared/rightSidebarWindow';
+import type {
+  RsbWindowContext,
+  RsbWindowPrepareMergeBackPayload,
+  RsbWindowTabHandoff,
+} from '../shared/rightSidebarWindow';
 import {
   SIDEBAR_TAB_WINDOW_ADOPT_TAB_CHANNEL,
   SIDEBAR_TAB_WINDOW_ASSIGNED_CHANNEL,
@@ -466,6 +472,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ): (() => void) => onPayload(RSB_WINDOW_COMMAND_CHANNEL, cb),
     onTabHandoff: (cb: (handoff: RsbWindowTabHandoff) => void): (() => void) =>
       onPayload(RSB_WINDOW_TAB_HANDOFF_CHANNEL, cb),
+    onPrepareMergeBack: (
+      cb: (payload: RsbWindowPrepareMergeBackPayload) => void,
+    ): (() => void) => onPayload(RSB_WINDOW_PREPARE_MERGE_BACK_CHANNEL, cb),
+    mergeBackReady: (requestId: string): Promise<void> =>
+      ipcRenderer.invoke(RSB_WINDOW_MERGE_BACK_READY_CHANNEL, requestId),
     onYieldToSecondaryWindow: (cb: (payload: SecondaryWindowYieldRightSidebarPayload) => void) =>
       onPayload(SECONDARY_WINDOW_YIELD_RIGHT_SIDEBAR_CHANNEL, cb),
     handoffToSecondaryWindow: (payload: SecondaryWindowRightSidebarHandoffPayload): Promise<boolean> =>

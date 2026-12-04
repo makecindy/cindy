@@ -19,6 +19,7 @@
  */
 
 import type { BrowserWindow, WebContents } from 'electron';
+import { GHOST_PANEL_DETACH_DEADLINE_MS } from '@cindy/plugin-protocol';
 
 import type {
   RsbWindowCommand,
@@ -29,6 +30,7 @@ import type {
   RsbWindowTabHandoff,
 } from '../../shared/rightSidebarWindow.js';
 import {
+  RSB_WINDOW_PREPARE_MERGE_BACK_CHANNEL,
   RSB_WINDOW_STATE_CHANGED_CHANNEL,
   RSB_WINDOW_LOCALE_CHANGED_CHANNEL,
   RSB_WINDOW_PRESENTATION_READY_CHANNEL,
@@ -105,6 +107,8 @@ const READY_TIMEOUT_MS = 8000;
 const DEFAULT_OPEN_TIMEOUT_MS = 5000;
 const DEFAULT_PREWARM_TIMEOUT_MS = 10_000;
 const DEFAULT_RECOVERY_STABILITY_MS = 30_000;
+// 1500ms 插件 will-detach 握手上限 + 500ms 跨窗 IPC 往返余量，防止挂死阻塞主窗合并。
+const MERGE_BACK_PREPARE_TIMEOUT_MS = GHOST_PANEL_DETACH_DEADLINE_MS + 500;
 const MAX_AUTOMATIC_RECOVERY_ATTEMPTS = 1;
 const MAX_DEFERRED_SESSIONS = 8;
 const MAX_KNOWN_CONTEXTS = 32;
@@ -196,6 +200,15 @@ export class RsbWindowController {
    */
   private deferredCommands = new Map<string, RsbWindowCommand[]>();
   private locale: SupportedLocale | null = null;
+  private mergeBackPrepareSeq = 0;
+  private pendingMergeBackPrepare: {
+    requestId: string;
+    win: BrowserWindow;
+    temporarilyUnthrottled: boolean;
+    promise: Promise<void>;
+    resolve: () => void;
+    timeout: NodeJS.Timeout;
+  } | null = null;
 
   constructor(private readonly deps: RsbWindowControllerDeps) {}
 
@@ -335,6 +348,77 @@ export class RsbWindowController {
       this.disposeCachedWindow();
     }
     return this.getState();
+  }
+
+  /**
+   * 主窗发起整栏合并前，把插件 will-detach 握手转发给实际承载面板的分离侧栏子窗口。
+   * 仅在 detached=true 且子窗口 renderer 已挂载时等待；2s 兜底（1.5s 插件上限 + 0.5s 跨窗余量）
+   * 或子窗口关闭/重载时自动放行，不阻塞后续 setDetached(false)。
+   */
+  prepareMergeBack(): Promise<void> {
+    if (this.disposed || this.destroyingWindow || !this.deps.settings.read().detached) {
+      return Promise.resolve();
+    }
+    const win = this.winRef;
+    if (!win || win.isDestroyed() || !this.rendererReady) {
+      return Promise.resolve();
+    }
+    if (this.pendingMergeBackPrepare && this.pendingMergeBackPrepare.win === win) {
+      return this.pendingMergeBackPrepare.promise;
+    }
+    this.settlePendingMergeBackPrepare();
+    const requestId = `rsb-merge-back-${++this.mergeBackPrepareSeq}`;
+    const temporarilyUnthrottled = !this.visible;
+    if (temporarilyUnthrottled) {
+      try {
+        win.webContents.setBackgroundThrottling(false);
+      } catch {
+        // Window may be tearing down.
+      }
+    }
+    let resolvePromise!: () => void;
+    const promise = new Promise<void>((resolve) => {
+      resolvePromise = resolve;
+    });
+    const timeout = setTimeout(() => {
+      if (this.pendingMergeBackPrepare?.requestId !== requestId) return;
+      this.deps.log.warn('right-sidebar merge-back handshake timed out', {
+        requestId,
+        timeoutMs: MERGE_BACK_PREPARE_TIMEOUT_MS,
+      });
+      this.settlePendingMergeBackPrepare();
+    }, MERGE_BACK_PREPARE_TIMEOUT_MS);
+    timeout.unref?.();
+    this.pendingMergeBackPrepare = {
+      requestId,
+      win,
+      temporarilyUnthrottled,
+      promise,
+      resolve: resolvePromise,
+      timeout,
+    };
+    try {
+      this.deps.sendToWindow(win, RSB_WINDOW_PREPARE_MERGE_BACK_CHANNEL, { requestId });
+    } catch (error) {
+      this.deps.log.warn('right-sidebar merge-back handshake dispatch failed', {
+        requestId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      this.settlePendingMergeBackPrepare();
+    }
+    return promise;
+  }
+
+  /** 分离侧栏子窗口完成本轮 will-detach 握手（含超时放行）后回执，放行主窗合并。 */
+  markMergeBackReady(sender: WebContents, requestId: string): boolean {
+    const pending = this.pendingMergeBackPrepare;
+    if (!pending || pending.requestId !== requestId) return false;
+    const win = this.winRef;
+    if (!win || win.isDestroyed() || sender !== win.webContents || pending.win !== win) {
+      return false;
+    }
+    this.settlePendingMergeBackPrepare();
+    return true;
   }
 
   // ── 双阶段就绪握手 ─────────────────────────────────────────────────
@@ -764,6 +848,7 @@ export class RsbWindowController {
   private resetWindowState(): void {
     this.clearOpenTimeout();
     this.clearPrewarmTimeout();
+    this.settlePendingMergeBackPrepare();
     // 注意:不清理 recoveryStabilityTimeout — 它跟踪的是 controller 级别的
     // 自动恢复额度,不跟随单个窗口实例的销毁而去。
     this.winRef = null;
@@ -863,10 +948,32 @@ export class RsbWindowController {
     this.recoveryStabilityTimeout = null;
   }
 
+  private settlePendingMergeBackPrepare(): void {
+    const pending = this.pendingMergeBackPrepare;
+    if (!pending) return;
+    this.pendingMergeBackPrepare = null;
+    clearTimeout(pending.timeout);
+    if (
+      pending.temporarilyUnthrottled &&
+      pending.win === this.winRef &&
+      !this.visible &&
+      this.presentationReady &&
+      !pending.win.isDestroyed()
+    ) {
+      try {
+        pending.win.webContents.setBackgroundThrottling(true);
+      } catch {
+        // Window may be tearing down.
+      }
+    }
+    pending.resolve();
+  }
+
   // ── 崩溃恢复 ─────────────────────────────────────────────────────
 
   private onRendererReloadStarted(win: BrowserWindow): void {
     if (win !== this.winRef || win.isDestroyed()) return;
+    this.settlePendingMergeBackPrepare();
     const shouldRestore = this.visible || this.pendingOpen;
     if (shouldRestore) {
       this.pendingOpen = true;

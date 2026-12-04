@@ -13,6 +13,7 @@ import type { SubagentProvider } from '@cindy/maker-shared/subagent-workspace';
 import { MAKER_INVOKE, MAKER_SEND } from '../maker-ipc/channels.js';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { createLogger } from '../logger.js';
+import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { requireEnum, requireObject, throwIpcError } from '../utils/ipcValidate.js';
 import type {
   RsbWindowCommand,
@@ -23,6 +24,8 @@ import {
   MAX_STATE_JSON_BYTES,
 } from '../../shared/rightSidebarTabState.js';
 import {
+  RSB_WINDOW_MERGE_BACK_READY_CHANNEL,
+  RSB_WINDOW_PREPARE_MERGE_BACK_CHANNEL,
   RSB_WINDOW_PRESENTATION_READY_CHANNEL,
   RSB_WINDOW_REFRESH_CONTEXT_CHANNEL,
   RSB_WINDOW_RENDERER_READY_CHANNEL,
@@ -504,6 +507,30 @@ export function registerRsbWindowIpc(opts: {
       return;
     }
     controller.refreshContext(event.sender);
+  });
+
+  ipcMain.handle(RSB_WINDOW_PREPARE_MERGE_BACK_CHANNEL, (event) => {
+    assertTrustedAppRendererEvent(event);
+    const main = getMainWindow();
+    if (!main || main.isDestroyed() || event.sender !== main.webContents) {
+      log.warn('RSB_WINDOW_PREPARE_MERGE_BACK from non-main-window sender, dropped');
+      return;
+    }
+    if (hasActiveRsbNativePopupSurfaces()) return;
+    return controller.prepareMergeBack();
+  });
+
+  ipcMain.handle(RSB_WINDOW_MERGE_BACK_READY_CHANNEL, (event, rawRequestId: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    if (typeof rawRequestId !== 'string' || !rawRequestId || rawRequestId.length > 64) {
+      throwIpcError('INVALID_PARAMS', 'requestId must be a non-empty string');
+    }
+    const sidebarWc = controller.getSidebarWebContents();
+    if (!sidebarWc || event.sender !== sidebarWc) {
+      log.warn('RSB_WINDOW_MERGE_BACK_READY from non-sidebar sender, ignored');
+      return;
+    }
+    controller.markMergeBackReady(event.sender, rawRequestId);
   });
 
   // ── 命令路由 ─────────────────────────────────────────────────────

@@ -321,6 +321,7 @@ import type {
 import {
   RSB_WINDOW_COMMAND_CHANNEL,
   RSB_WINDOW_CONTEXT_CHANGED_CHANNEL,
+  RSB_WINDOW_PREPARE_MERGE_BACK_CHANNEL,
   RSB_WINDOW_STATE_CHANGED_CHANNEL,
   RSB_WINDOW_TAB_HANDOFF_CHANNEL,
 } from '../shared/rightSidebarWindow';
@@ -2590,6 +2591,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
       handoff?: RsbWindowTabHandoff,
     ): Promise<{ detached: boolean; lastOpen: boolean; open: boolean }> =>
       ipcRenderer.invoke('maker:rsb-window:set-detached', detached, handoff),
+    /** 主窗发起整栏合并前，通知分离侧栏子窗口完成插件 will-detach 存盘握手。 */
+    prepareMergeBack: (): Promise<void> =>
+      ipcRenderer.invoke(RSB_WINDOW_PREPARE_MERGE_BACK_CHANNEL),
     /** 子窗口 mount 时拉主窗上报的渲染上下文(main 缓存的最后一份)。 */
     getContext: (): Promise<RsbWindowContext | null> =>
       ipcRenderer.invoke('maker:rsb-window:get-context'),

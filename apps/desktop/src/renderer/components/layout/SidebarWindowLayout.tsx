@@ -34,7 +34,10 @@ import { ToastContainer } from '@/components/ui/toast';
 import { useDeviceLinkRemoteProjects } from '@/features/device-link/useDeviceLinkRemoteProjects';
 import { onRequestRightSidebarVisibility } from '@/features/right-sidebar/lib/sidebarCommands';
 import { executeSidebarCommand } from '@/features/right-sidebar/lib/executeSidebarCommand';
-import { mergeSidebarWindowBack } from '@/features/right-sidebar/lib/mergeSidebarWindowBack';
+import {
+  mergeSidebarWindowBack,
+  prepareMountedGhostPanelsForMergeBack,
+} from '@/features/right-sidebar/lib/mergeSidebarWindowBack';
 import { closeTab, getBucket, getTabSnapshot, importTabSnapshot } from '@/features/right-sidebar/store';
 import { browserWebviewPool } from '@/features/right-sidebar/lib/browserWebviewPool';
 import { markPtyDetached } from '@/features/right-sidebar/plugins/terminal/lib/xtermEntries';
@@ -125,6 +128,25 @@ export function SidebarWindowLayout() {
         log.warn('handoff to secondary window failed', err);
       });
     });
+    // 主窗触发整栏合并（如旁聊创建）时，面板活在本子窗口里：先在本窗完成声明型插件的
+    // will-detach 握手，再回执 main 放行主窗的 setDetached(false)。
+    const offPrepareMergeBack = sidebar.onPrepareMergeBack?.((payload) => {
+      const requestId = payload?.requestId;
+      if (typeof requestId !== 'string' || !requestId) return;
+      void (async () => {
+        try {
+          await prepareMountedGhostPanelsForMergeBack();
+        } catch {
+          // 握手异常不阻塞主窗合并回侧边栏。
+        } finally {
+          if (!cancelled) {
+            void sidebar.mergeBackReady?.(requestId).catch((err) => {
+              log.warn('merge-back-ready handshake failed', err);
+            });
+          }
+        }
+      })();
+    });
     // renderer-ready:Shell 已挂载,controller 可知 React 组件树就绪。
     void window.electronAPI.rightSidebarWindow.rendererReady().catch((err) => {
       log.warn('renderer-ready handshake failed', err);
@@ -134,6 +156,7 @@ export function SidebarWindowLayout() {
       offCtx();
       offTabHandoff();
       offYield?.();
+      offPrepareMergeBack?.();
     };
   }, []);
 
