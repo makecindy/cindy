@@ -47,6 +47,7 @@ vi.mock("react-native", () => {
       children,
       onPress,
       disabled,
+      style,
       accessibilityLabel,
       accessibilityRole,
       accessibilityState,
@@ -54,11 +55,21 @@ vi.mock("react-native", () => {
       children?: ReactNode;
       onPress(): void;
       disabled: boolean;
+      style?: unknown;
       accessibilityLabel?: string;
       accessibilityRole?: string;
-      accessibilityState?: { checked?: boolean; expanded?: boolean; busy?: boolean };
-    }) => createElement("button", { onClick: onPress, disabled, 'aria-label': accessibilityLabel,
-      role: accessibilityRole, 'aria-busy': accessibilityState?.busy, 'aria-checked': accessibilityState?.checked, 'aria-expanded': accessibilityState?.expanded }, children),
+      accessibilityState?: { checked?: boolean; expanded?: boolean; busy?: boolean; disabled?: boolean };
+    }) => {
+      const resolved = typeof style === 'function' ? style({ pressed: false }) : style;
+      const flattened = (Array.isArray(resolved) ? resolved.flat(Infinity) : [resolved]).reduce<Record<string, unknown>>(
+        (acc, item) => (item && typeof item === 'object' ? { ...acc, ...(item as Record<string, unknown>) } : acc),
+        {},
+      );
+      const inlineStyle = typeof flattened.opacity === 'number' ? { opacity: String(flattened.opacity) } : undefined;
+      return createElement("button", { onClick: onPress, disabled, style: inlineStyle, 'aria-label': accessibilityLabel,
+        role: accessibilityRole, 'aria-busy': accessibilityState?.busy, 'aria-checked': accessibilityState?.checked,
+        'aria-expanded': accessibilityState?.expanded, 'aria-disabled': accessibilityState?.disabled }, children);
+    },
     Modal: ({
       children,
       visible,
@@ -68,7 +79,7 @@ vi.mock("react-native", () => {
     }) => (visible ? createElement("div", {}, children) : null),
     Platform: { OS: "ios" },
     useWindowDimensions: () => ({ width: 400, height: 800 }),
-    StyleSheet: { create: (value: unknown) => value },
+    StyleSheet: { create: (value: unknown) => value, hairlineWidth: 1, absoluteFill: {} },
     AppState: {
       currentState: "active",
       addEventListener: (_event: string, listener: (state: string) => void) => {
@@ -115,7 +126,10 @@ vi.mock("@/components/AppText", () => ({
 }));
 vi.mock("@/theme", async () => ({
   ...(await import("../theme/tokens")),
-  useThemedStyles: () => ({}),
+  useThemedStyles: (make: (colors: Record<string, string>) => Record<string, unknown>) =>
+    make(new Proxy({ surface: '#181818', textPrimary: '#eeeeee' }, {
+      get: (target, prop) => (typeof prop === 'string' && prop in target ? target[prop as keyof typeof target] : '#000000'),
+    })),
   useTheme: () => ({ mode: h.mode, colors: { surface: '#181818', textPrimary: '#eeeeee' } }),
 }));
 vi.mock("react-i18next", () => ({
@@ -606,11 +620,33 @@ describe("rich plugin card hints", () => {
     expect(text.split('#9 Fix login')).toHaveLength(2);
     expect(text).toContain('o/r · 草稿');
     expect(text).not.toContain('plugins.openLinkHost');
-    // GitHub pages open directly (owner's choice); other addresses still ask first.
+    // Card http/https links open directly without a confirmation dialog.
     const { Alert, Linking } = await import('react-native');
     const title = [...container.querySelectorAll('button')].find((button) => button.textContent === '#9 Fix login')!;
     await act(async () => { title.click(); });
     expect(Linking.openURL).toHaveBeenCalledWith('https://github.com/o/r/pull/9');
+    expect(Alert.alert).not.toHaveBeenCalled();
+  });
+
+  // Regression: arbitrary external web links on plugin cards open directly without Alert.alert.
+  // Gap: the title-link test above only exercised github.com, which was previously allowlisted.
+  // Minimal failing input: clicking a non-GitHub https card link triggered Alert.alert instead of Linking.openURL. Tier: unit.
+  it('opens non-GitHub external card links directly without confirmation alert', async () => {
+    const container = document.createElement('div'), root = createRoot(container);
+    unmount = () => act(() => root.unmount());
+    await act(async () => root.render(createElement(PluginCardActions, { deviceId: 'device', sessionId: 's', callId: 'c',
+      text: '站点已发布', data: {
+        pluginId: 'xd-sites', revision: '1', form: null,
+        items: [
+          { id: 'link:0', label: '打开', url: 'https://powder-holiday.workers.xd-sites.com', disabled: false },
+        ],
+      } })));
+    const { Alert, Linking } = await import('react-native');
+    vi.mocked(Linking.openURL).mockClear();
+    vi.mocked(Alert.alert).mockClear();
+    const button = container.querySelector('button')!;
+    await act(async () => { button.click(); });
+    expect(Linking.openURL).toHaveBeenCalledExactlyOnceWith('https://powder-holiday.workers.xd-sites.com/');
     expect(Alert.alert).not.toHaveBeenCalled();
   });
 });
@@ -1095,10 +1131,77 @@ describe("native plugin card deliberate actions", () => {
       await act(async () => button.click());
       expect(dispatch).toHaveBeenCalledTimes(1);
       expect(button.disabled).toBe(unknown);
+      expect(button.style.opacity).toBe(unknown ? '0.45' : '');
       await act(async () => button.click());
       expect(dispatch).toHaveBeenCalledTimes(unknown ? 1 : 2);
     },
   );
+
+  // Bug (2026-12-01): failing `open-interaction` before any write is sent used to set `unknown`,
+  // displaying "sent actions will not be replayed" and permanently locking every card button with
+  // no disabled styling. Existing failure tests only rejected `plugin-results` after opening.
+  // Minimal input: mail draft card whose `open-interaction` fails first, then succeeds. Tier: unit.
+  it('keeps actions retryable with actionFailed when open-interaction fails before dispatch', async () => {
+    let allowOpen = false;
+    const dispatch = vi.fn(async (_input: unknown) => ({ effects: [] }));
+    h.invoke.mockImplementation(async (_device: string, _channel: string, args: any[]) => {
+      if (args[0].collectionId === 'plugin-results') return dispatch(args[0]);
+      if (args[0].actionId === 'open-interaction') {
+        if (!allowOpen) throw new Error('[NOT_FOUND] Plugin page is no longer available');
+        return { result: { pageId: 'mail-page' } };
+      }
+      return { result: { confirms: [] } };
+    });
+    const container = document.createElement('div'), root = createRoot(container);
+    unmount = () => act(() => root.unmount());
+    const key = '12345678-1234-1234-1234-123456789abc';
+    const fields = ['to', 'cc', 'bcc', 'subject', 'body'].map(name => ({ name, label: name, value: name, multiline: name === 'body' }));
+    const sendId = `mail:send:${key}`;
+    await act(async () => root.render(createElement(PluginCardActions, {
+      deviceId: 'device', sessionId: 'mail-retry', callId: 'draft-1',
+      data: {
+        pluginId: 'google-gmail', revision: '1', form: fields, changeAction: `mail:change:${key}`,
+        items: [{ id: sendId, label: 'Send', disabled: false, submit: true }],
+        mail: { accountId: 'a', draftId: 'd', key, from: 'a@example.test', fields, state: 'draft', status: 'Synced', sendLabel: 'Send', fromLabel: 'From', attachments: [] },
+      },
+    })));
+    const sendButton = () => [...container.querySelectorAll('button')].find(b => b.textContent === 'Send')!;
+    // First click fails during open-interaction: no write was sent, so do not claim pageUnconfirmed or lock the card.
+    await act(async () => sendButton().click());
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('plugins.actionFailed');
+    expect(container.textContent).not.toContain('plugins.pageUnconfirmed');
+    expect(sendButton().disabled).toBe(false);
+    expect(sendButton().style.opacity).toBe('');
+    // An edit while open-interaction fails still marks the chat delivery barrier unsynced, without locking Send.
+    const body = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="body"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(body, 'Updated body');
+      body.dispatchEvent(new Event('input', { bubbles: true }));
+      expect(await pendingGhostCardFormDelivery(JSON.stringify(['device', 'mail-retry']))).toBe(false);
+    });
+    expect(container.textContent).not.toContain('plugins.pageUnconfirmed');
+    expect(sendButton().disabled).toBe(false);
+    // Once open-interaction succeeds, a deliberate retry sends the latest edited values and clears the error.
+    allowOpen = true;
+    await act(async () => sendButton().click());
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({
+      actionId: sendId,
+      input: expect.objectContaining({
+        pageId: 'mail-page',
+        formValues: expect.objectContaining({ body: 'Updated body' }),
+      }),
+    }));
+    expect(container.textContent).not.toContain('plugins.actionFailed');
+    expect(container.textContent).not.toContain('plugins.pageUnconfirmed');
+    await act(async () => {
+      expect(await pendingGhostCardFormDelivery(JSON.stringify(['device', 'mail-retry']))).toBeUndefined();
+    });
+    // Submit buttons stay disabled with disabled visual cue while awaiting host revision.
+    expect(sendButton().disabled).toBe(true);
+    expect(sendButton().style.opacity).toBe('0.45');
+  });
 });
 
 it('hides empty recipient add controls in sent mail but keeps existing addresses readable', async () => {

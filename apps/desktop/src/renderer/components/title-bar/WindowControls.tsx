@@ -43,6 +43,31 @@ const DEFAULT_ICON_CLASS = 'text-titlebar-icon';
 const WINDOWS_CLOSE_HOVER_CLASS = 'hover:bg-[#E81123] hover:text-white';
 
 /**
+ * Windows 窗口「还原」图标（最大化状态下的切换按钮）：两个等大重叠的圆角方框，
+ * 前框在左下、后框从右上探出，与同组 lucide `Minus` / `Square` / `X` 保持一致的
+ * 24×24 视口、3..21 视觉外框、2px 线宽与 2px 圆角。
+ */
+function WindowRestoreIcon({ size = 14 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      data-icon="window-restore"
+    >
+      <rect width="13" height="13" x="3" y="8" rx="2" />
+      <path d="M8 8V5a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-3" />
+    </svg>
+  );
+}
+
+/**
  * True when this renderer is served by `cindy-host` into a browser tab.
  *
  * A tab already has the browser's own chrome, so drawing minimize/maximize/close
@@ -71,9 +96,38 @@ export function WindowControls({
   // closingRef 与 setClosing 同步设置,用来让 onOpenChange 在 Radix Action
   // 同步触发的 onOpenChange(false) 里也能立刻拦住 (state 还没 flush 到 props)。
   const [closing, setClosing] = useState(false);
+  const [isMaximized, setIsMaximized] = useState(false);
   const closingRef = useRef(false);
   const closeOnceRef = useRef<DesktopCloseBehavior | undefined>(undefined);
   const { t } = useTranslation();
+
+  useEffect(() => {
+    if (isHostServedWebClient()) return;
+    let cancelled = false;
+    let receivedChange = false;
+    const api = window.electronAPI;
+    const unsub =
+      typeof api?.onWindowMaximizedChange === 'function'
+        ? api.onWindowMaximizedChange((maximized: boolean) => {
+            receivedChange = true;
+            setIsMaximized(maximized);
+          })
+        : undefined;
+    if (typeof api?.getWindowMaximizedState === 'function') {
+      void api
+        .getWindowMaximizedState()
+        .then((maximized) => {
+          if (!cancelled && !receivedChange) setIsMaximized(Boolean(maximized));
+        })
+        .catch(() => {
+          // Older preload or tearing-down window; keep the default unmaximized icon.
+        });
+    }
+    return () => {
+      cancelled = true;
+      if (typeof unsub === 'function') unsub();
+    };
+  }, []);
 
   useEffect(() => {
     if (
@@ -266,10 +320,10 @@ export function WindowControls({
         <button
           className={cn(controlBase, 'hover:bg-titlebar-control-hover')}
           onClick={() => window.electronAPI.windowMaximize()}
-          aria-label={t('titleBar.maximizeOrRestore')}
+          aria-label={t(isMaximized ? 'titleBar.restore' : 'titleBar.maximize')}
           data-tooltip-exempt="windows-system-control"
         >
-          <Square size={14} />
+          {isMaximized ? <WindowRestoreIcon size={14} /> : <Square size={14} />}
         </button>
         {closing ? (
           <span

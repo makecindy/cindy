@@ -7,6 +7,7 @@ const h = vi.hoisted(() => ({
   remove: vi.fn(),
   keep: vi.fn(),
   db: {},
+  scopedDb: vi.fn(),
   scope: {},
 }));
 vi.mock('../cindy-media/blobStore.js', () => ({
@@ -28,7 +29,9 @@ vi.mock('../appSessionState.js', () => ({
   getActiveAppSession: vi.fn(),
   isAppSessionBoundaryPending: vi.fn(),
 }));
-vi.mock('../localDb/client/current.js', () => ({ getDbClient: () => ({ drizzle: h.db }) }));
+vi.mock('../localDb/client/current.js', () => ({
+  getDbClient: () => ({ drizzle: h.db, drizzleWithPreSend: h.scopedDb }),
+}));
 import {
   importProjectIcon,
   releasePreviousProjectImages,
@@ -96,6 +99,42 @@ it('removes only superseded references and bounds the image read response', asyn
   );
   h.read.mockResolvedValue({ buffer: Buffer.alloc(300001) });
   await expect(readProjectIconBytes(uri)).rejects.toThrow('INVALID_PARAMS');
+});
+
+// #14452 P1, unit: import and pruning reach distinct ledger writes. Existing
+// decoder/owner tests stop before enqueue. One queued write must preserve
+// the current image reference and publish no replacement after revocation.
+it.each(['import', 'prune'] as const)('keeps image references after a queued plugin %s is revoked', async (action) => {
+  const project = 'local:/repo';
+  const icon = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+  const replacement = `cindy-media://blobs/${'b'.repeat(64)}.png`;
+  const queued = Promise.withResolvers<void>();
+  const dispatch = Promise.withResolvers<void>();
+  const publish = vi.fn();
+  let refs = [icon];
+  let enabled = true;
+  const assertCurrent = () => { if (!enabled) throw new Error('Plugin disabled'); };
+  h.scopedDb.mockImplementation((preSend: () => void) => ({ preSend }));
+  const write = async (_input: unknown, db: { preSend?: () => void }) => {
+    queued.resolve();
+    await dispatch.promise;
+    db.preSend?.();
+    refs = action === 'import' ? [icon, replacement] : [];
+    return { url: replacement };
+  };
+  h.ingest.mockImplementationOnce(write);
+  h.keep.mockImplementationOnce(write);
+  const png = await sharp({ create: { width: 1, height: 1, channels: 3, background: '#369' } }).png().toBuffer();
+  const pending = action === 'import'
+    ? importProjectIcon(`data:image/png;base64,${png.toString('base64')}`, project, assertCurrent, assertCurrent)
+    : releasePreviousProjectImages(project, replacement, assertCurrent, assertCurrent);
+  const result = pending.then(publish, (error: Error) => error);
+  await Promise.race([queued.promise, result]);
+  enabled = false;
+  dispatch.resolve();
+  expect(await result).toMatchObject({ message: 'Plugin disabled' });
+  expect(refs).toEqual([icon]);
+  expect(publish).not.toHaveBeenCalled();
 });
 
 // Review #10636: Windows case aliases must own the same media reference on import and reset.

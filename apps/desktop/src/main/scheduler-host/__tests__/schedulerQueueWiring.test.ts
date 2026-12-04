@@ -179,6 +179,46 @@ describe('scheduler queue wiring', () => {
     expect(mocks.storageUpdate).not.toHaveBeenCalled();
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：startScheduler 装配的 runner.fire 在收到 pr-status watch 触发且缓存确认 PR 已合并并已处理时，
+  //   零网络调用直接结案（expireAt 落库、返回 skipped、不调用 promptRunner/preRunHook）。
+  // - Bug／规则依据：已合并 PR 此前只在 timed 触发走 endMergedPrFollow，pr-status watch 重试期间仍反复触发 gate。
+  // - 现有覆盖缺口：既有 endMergedPrFollow 用例仅传 timed:true，未覆盖 pr-status 路径。
+  // - 最小失败输入与 tier：unit，trigger.source='pr-status' + readCachedPrMergedAt 返回已合并时间戳 + hasSuccessfulRunSince=true。
+  it('ends an already-merged PR follow-up on pr-status watch using cache-only merge lookup without network calls', async () => {
+    const url = 'https://github.com/owner/repo/pull/550';
+    const readPrMergedAt = vi.fn(async () => Date.now() - 10 * 60_000);
+    const readCachedPrMergedAt = vi.fn(async () => Date.now() - 10 * 60_000);
+    await startScheduler({
+      maker: {} as StartSchedulerDeps['maker'], getDb: vi.fn(), getMainWindow: () => null,
+      feishuIm: {} as StartSchedulerDeps['feishuIm'], logger: {}, readPrMergedAt, readCachedPrMergedAt,
+    });
+    const schedule = { id: 'follow-550', status: 'active', recurring: true, createdAt: 0,
+      prTrigger: { url, change: 'any' }, preRunHook: { command: 'gate' } };
+    mocks.hasSuccessfulRunSince.mockResolvedValue(true);
+    mocks.storageGet.mockResolvedValue(schedule);
+    mocks.storageUpdate.mockImplementation(async (_id, patch) => ({ ...schedule, ...patch }));
+    mocks.runnerFire.mockResolvedValue({ sessionId: 'task' });
+
+    const result = await mocks.schedulerOptions!.runner.fire(schedule as never, {
+      runId: 'watch-1',
+      firedAt: 0,
+      signal: new AbortController().signal,
+      trigger: { kind: 'watch', source: 'pr-status', detail: url },
+    });
+
+    expect(readCachedPrMergedAt).toHaveBeenCalledExactlyOnceWith(url);
+    expect(readPrMergedAt).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ skipped: true, resultText: expect.stringContaining(url) });
+    expect(mocks.storageUpdate).toHaveBeenCalledExactlyOnceWith(
+      'follow-550',
+      { expireAt: expect.any(Number) },
+      schedule,
+      'pr-follow-expiry',
+    );
+    expect(mocks.runnerFire).not.toHaveBeenCalled();
+  });
+
   it('checks the primary account before any pre-run plugin or model on a follower', async () => {
     const screenControlPoint = vi.fn();
     mocks.accountRun.mockResolvedValue({ granted: false });

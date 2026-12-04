@@ -62,6 +62,7 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts
 import { MENU_ITEM_CLASS } from '@/features/cc-agent/sidebar/menuStyles';
 import type { UseAttachmentsReturn } from '@/hooks/useAttachments';
 import { resolveComposerEnterIntent, useComposerSendShortcutPreference } from '@/hooks/useComposerSendShortcutPreference';
+import { isMultilineComposerText } from '@/components/new-chat/composerDocState';
 import {
   areAttachedFileSnapshotsEqual,
   captureDraftDiscardToken,
@@ -122,6 +123,7 @@ import { useBotGroupVoiceInput } from './useBotGroupVoiceInput';
 import { FieldVoiceInputNotice } from '@/voice-input/FieldVoiceInputNotice';
 import { VoiceInputButton } from '@/voice-input/VoiceInputButton';
 import { isVoiceInputShortcutMatch } from '@/voice-input/shortcut';
+import { hasOpenLightboxLayer } from '@/lib/lightboxLayer';
 import { getVoiceInputSettings } from '@/hooks/useVoiceInputSettings';
 import { botGroupInputElement, type BotGroupInitialPaste, type BotGroupTextInput } from './botGroupTextInput';
 import { isLongPasteText } from '@/components/new-chat/longPasteText';
@@ -195,6 +197,7 @@ export function BotGroupComposer({
   ref,
   groupId,
   mode = 'group',
+  assistantEnabled,
   conversationKind,
   draftKey,
   members,
@@ -221,6 +224,7 @@ export function BotGroupComposer({
 }: {
   ref?: Ref<BotGroupComposerHandle>;
   groupId: string;
+  assistantEnabled?: boolean;
   conversationKind?: 'direct';
   /** `thread`: a 话题's reply box (attachments, without 分工 or quotes). */
   mode?: 'group' | 'thread';
@@ -327,6 +331,7 @@ export function BotGroupComposer({
       setText(value);
     },
     members,
+    assistantEnabled,
     conversationKind,
     textareaRef,
     allLabels: thread ? threadAllLabels : undefined,
@@ -741,6 +746,7 @@ export function BotGroupComposer({
     }
     if (voice.isBusy) {
       if (event.key === 'Escape') {
+        if (hasOpenLightboxLayer()) return;
         event.preventDefault();
         event.stopPropagation();
         void voice.cancel();
@@ -757,10 +763,17 @@ export function BotGroupComposer({
       onQuoteChange(null);
       return;
     }
+    const isMultiline =
+      event.key === 'Enter' &&
+      sendShortcutPreference === 'smart' &&
+      (textareaRef.current?.isMultiline
+        ? textareaRef.current.isMultiline()
+        : isMultilineComposerText(voice.displayText));
     const enterIntent = resolveComposerEnterIntent(event.nativeEvent, sendShortcutPreference, {
       // Group delivery already owns interruption; it has no separate queue/steer shortcut.
       turnRunning: false,
       platform: window.electronAPI?.platform,
+      multiline: isMultiline,
     });
     if (enterIntent === 'ignore') {
       event.preventDefault();

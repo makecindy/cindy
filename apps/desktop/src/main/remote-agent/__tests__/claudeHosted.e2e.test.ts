@@ -828,7 +828,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
     const createUserMessage = createUserMessageDurableWrite({
       autoResumeBookkeeping: { registerPendingOutcome() {}, releasePendingOutcome() {} },
       silentStopAutoResumeGuard: { noteUserSend() {} },
-      interruptedTurnAutoResumeGuard: { noteUserSend() {} },
+      interruptedTurnAutoResumeGuard: { noteUserSend() {}, noteAutomaticTurn() {} },
       usageLimitAutoResume: { noteUserAction() {} },
       startFallbackTurn: vi.fn(),
       getProviderGroupService: () => service,

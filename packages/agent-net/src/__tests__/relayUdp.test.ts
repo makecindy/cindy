@@ -28,6 +28,7 @@ import { UDP_RELAY_PROBE_BYTES, encodeUdpDown, encodeUdpProbeAck, encodeUdpRegis
 import { UDP_RELAY_DOWN, UDP_RELAY_REGISTER_ACK, udpRelayPeerHash } from '@cindy/agent-net-relay/client';
 import { RELAY_UDP_DATA_COOLDOWNS_MS, RELAY_UDP_PROBE_COOLDOWNS_MS, RelaySendCounters, RelayUdpPath, type RelayUdpOptions } from '../relayUdp.js';
 import { StunClient, isFakeIp, parseDohIpv4, resolveUdpHost } from '../stun.js';
+import { PathRouter, type DirectAddress, type PathRoutePort } from '../pathRouter.js';
 import { AUTO_SWITCH_COOLDOWN_MS, decideAutoPreferRelay } from '../transport.js';
 
 const paths: RelayUdpPath[] = [];
@@ -645,4 +646,442 @@ it('does not suspend legacy relay UDP when one peer stalls while another relayed
     dying.sent += 2; dying.retransmitted += 2;
   }
   expect(path.suspension).toEqual({ reason: 'unacked-sends', cooldownMs: RELAY_UDP_DATA_COOLDOWNS_MS[0] });
+});
+
+/** 测试价值
+ * - 生产入口与可观察结果：`RelayUdpPath` 在 probe 冷却到期时，即便定时器轻微抖动使距上次登记确认略超 `KEEPALIVE_MS`（16s < 40s `ACK_FRESH_MS`），
+ *   仍应立即发出全尺寸 hop-1 probe 升回中转 UDP，而不是错过窗口白等下一轮保活。
+ * - Bug／规则依据：供应商组 9 机实测退化到 WS 中转后恢复缓慢（G5）；`relayUdp.ts` 原条件 `now - ackedAt < KEEPALIVE_MS` 与 15s 冷却同频。
+ * - 现有覆盖缺口：已有 probe 冷却测试在每次 `step` 时同步应答登记包，未覆盖冷却到期时 `now - ackedAt` 落在 `(15s, 40s)` 抖动区间。
+ * - 最小失败输入：probe 失败进入 15s 冷却后，最后一次登记确认距冷却到期已过 16s，此时开启 probe 应答并推进 1s。
+ * - tier：unit（假时钟）。
+ */
+it('launches post-cooldown full-size hop-1 probe even when timer jitter puts ack age past KEEPALIVE_MS', async () => {
+  fakeTimers();
+  const cred: UdpRelayCredentials = { session: new Uint8Array(8).fill(21), key: new Uint8Array(32).fill(22), probe: true };
+  let answerProbes = false;
+  let answerRegisters = true;
+  const { path, sent } = open(cred);
+  let cursor = 0;
+  const pump = () => {
+    const batch = sent.slice(cursor);
+    cursor = sent.length;
+    for (const frame of batch) {
+      const reg = verifyUdpRegister(frame, cred.key);
+      if (reg) {
+        if (answerRegisters) {
+          const proven = !!reg.cookie && Buffer.from(reg.cookie).equals(COOKIE);
+          path.intercept(encodeUdpRegisterAck(cred, reg.counter, proven, COOKIE));
+        }
+        continue;
+      }
+      const probe = verifyUdpProbe(frame, cred.key);
+      if (probe && answerProbes) {
+        expect(probe.size).toBe(UDP_RELAY_PROBE_BYTES);
+        path.intercept(encodeUdpProbeAck(cred, probe.counter, probe.size));
+      }
+    }
+  };
+  const step = (ms: number) => { vi.advanceTimersByTime(ms); pump(); };
+
+  await vi.waitFor(() => expect(sent.length).toBeGreaterThanOrEqual(1));
+  pump(); pump();
+  // Initial probe fails -> enters 15s cooldown while registration was acked at t=0.
+  step(3_000);
+  expect(path.suspension).toEqual({ reason: 'probe-failed', cooldownMs: RELAY_UDP_PROBE_COOLDOWNS_MS[0] });
+
+  // Simulate timer jitter / delayed keepalive ack so ack age reaches ~18s (past 15s KEEPALIVE_MS, within 40s ACK_FRESH_MS)
+  // right when the 15s probe cooldown expires, while hop-1 probes now succeed.
+  answerRegisters = false;
+  answerProbes = true;
+  step(RELAY_UDP_PROBE_COOLDOWNS_MS[0] + 1_000);
+  expect(path.suspension).toBeNull();
+  expect(path.send('member', new Uint8Array(100))).toBe(true);
+});
+
+/** 测试价值
+ * - 生产入口与可观察结果：`PathRouter` 在持续走中转时按有界退避 + ±15% 抖动调度直连重探（1x → 2x → 4x → 6x），
+ *   回到直连、候选变化或本地换网时立即重置退避；当任一端中转从 `udp` 退化到 `websocket` 时，立即清除过期自动选路冷却并触发一次节流无感直连探测/测速。
+ * - Bug／规则依据：供应商组 9 机实测退化到 WS 中转后长期停在 WS 且固定间隔重探引发抖动（G5）。
+ * - 现有覆盖缺口：已有测试未直接覆盖 `PathRouter` 的重探退避序列及 `udp → websocket` 降级时的无感恢复探测。
+ * - 最小失败输入：1) 持续走中转触发 4 轮重探断言间隔单调退避并触顶 6x，切回直连后再回中转断言重置到 1x；
+ *   2) `announceRelayVia` 从 `udp` 切到 `websocket` 触发单次直连探测且 10s 内二次降级被节流。
+ * - tier：unit（假时钟 + 内存 `PathRoutePort`）。
+ */
+it('backs off relay reprobe with bounded jitter and triggers throttled direct recovery when relay degrades from udp to websocket', () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] });
+  let currentPath: 'direct' | 'relay' = 'relay';
+  let localVia: 'udp' | 'websocket' = 'udp';
+  const probes: Array<DirectAddress | string> = [];
+  const measures: Array<DirectAddress | string> = [];
+  const port: PathRoutePort<string> = {
+    closed: () => false,
+    path: () => currentPath,
+    directAddress: () => (currentPath === 'direct' ? { address: '198.51.100.1', port: 41000 } : null),
+    activeRttMs: () => (currentPath === 'relay' ? 80 : 12),
+    relayAddress: () => 'relay-link',
+    probe: (addr) => { probes.push(addr); },
+    measure: (addr) => { measures.push(addr); },
+    setPreferRelay: () => undefined,
+    writeControl: () => undefined,
+    localRelayVia: () => localVia,
+  };
+
+  // Inject deterministic random()=0.5 (1.0x jitter) so exact backoff multiples 1x -> 2x -> 4x -> 6x are asserted.
+  // In auto mode on relay, `probeCandidates()` uses non-disruptive `measure()` first so slow direct never flaps.
+  const router = new PathRouter(port, 10_000, () => performance.now(), () => 0.5);
+  router.start();
+  // Ticks before any candidates arrive must not burn backoff steps.
+  vi.advanceTimersByTime(30_000);
+  expect(measures).toHaveLength(0);
+  router.setCandidates([{ address: '198.51.100.1', port: 41000 }]);
+  expect(measures).toHaveLength(1);
+
+  // Round 1: 10s (1x)
+  vi.advanceTimersByTime(9_999);
+  expect(measures).toHaveLength(1);
+  vi.advanceTimersByTime(1);
+  expect(measures).toHaveLength(2);
+
+  // Round 2: 20s (2x)
+  vi.advanceTimersByTime(19_999);
+  expect(measures).toHaveLength(2);
+  vi.advanceTimersByTime(1);
+  expect(measures).toHaveLength(3);
+
+  // Round 3: 40s (4x)
+  vi.advanceTimersByTime(39_999);
+  expect(measures).toHaveLength(3);
+  vi.advanceTimersByTime(1);
+  expect(measures).toHaveLength(4);
+
+  // Round 4: 60s (6x cap)
+  vi.advanceTimersByTime(59_999);
+  expect(measures).toHaveLength(4);
+  vi.advanceTimersByTime(1);
+  expect(measures).toHaveLength(5);
+
+  // Returning to direct resets backoff on the next tick; falling back to relay starts again at 1x (10s).
+  currentPath = 'direct';
+  vi.advanceTimersByTime(60_000); // observes 'direct', resets reprobeStep to 0 and schedules next tick at 10s
+  const afterDirect = measures.length;
+  currentPath = 'relay';
+  vi.advanceTimersByTime(10_000);
+  expect(measures).toHaveLength(afterDirect + 1);
+
+  // Relay degrades udp -> websocket: immediately triggers one throttled non-disruptive direct measure and resets backoff.
+  router.announceRelayVia(); // already 'udp' from timer ticks
+  const beforeDegrade = measures.length;
+  localVia = 'websocket';
+  router.announceRelayVia();
+  expect(measures).toHaveLength(beforeDegrade + 1);
+
+  // Second degradation within 10s throttle window does not burst duplicate probes.
+  localVia = 'udp';
+  router.announceRelayVia();
+  localVia = 'websocket';
+  router.announceRelayVia();
+  expect(measures).toHaveLength(beforeDegrade + 1);
+
+  // When a scheduled reprobe tick itself observes udp -> websocket with >4 candidates,
+  // it must emit at most ONE batch (4 measures), never two overlapping batches (8) that evict each other.
+  localVia = 'udp';
+  router.announceRelayVia();
+  router.setCandidates([
+    { address: '198.51.100.1', port: 41001 },
+    { address: '198.51.100.2', port: 41002 },
+    { address: '198.51.100.3', port: 41003 },
+    { address: '198.51.100.4', port: 41004 },
+    { address: '198.51.100.5', port: 41005 },
+    { address: '198.51.100.6', port: 41006 },
+  ]);
+  const beforeTickDegrade = measures.length;
+  localVia = 'websocket';
+  vi.advanceTimersByTime(10_000);
+  expect(measures).toHaveLength(beforeTickDegrade + 4);
+
+  router.stop();
+  expect(probes).toEqual([]);
+});
+
+/** 测试价值
+ * - 生产入口与可观察结果：`PathRouter.observePath`（原生传输看到数据路径变了时调，WASM 传输经每秒读状态的 `pathMetrics`）。
+ *   核心自己从直连退到中转（不是选路要中转）后约 1 秒就再验一轮刚在用的直连，验通就换回；同一段直连里接连再退时等待翻倍
+ *   （1 → 2 → 4 秒，最多到常规重探间隔），直连稳定满 60 秒后从头算；选路要中转（含对端要中转）时不回探；直连真断了只多一轮验证、不换路径。
+ * - Bug／规则依据：2026-12-03 局域网现场，旧端（v0.1.150）退到中转约 200ms 即回。空闲对端可能已跟到中转，要等常规重探才再验直连。
+ *   日志里「整整 30 秒」是路径日志的限频间隔。见 docs/dev-rules/remote-and-mobile-adaptation.md「核心退到中转后快速回探直连」。
+ * - 现有覆盖缺口：上一条只测常规重探的退避和中转降级，退回中转后的回探时机没有用例。
+ * - 最小失败输入：自动模式走着局域网直连，核心退到中转并报一次路径变化；修复前 1 秒内没有任何测速，要等 10 秒的常规重探。
+ *   PR #15013 审查：五个候选，快速回探在常规计时器前 100ms 发出，旧调度立即再发一批测速，抢占核心的四个验证位置。
+ * - tier：unit（假时钟 + 内存 `PathRoutePort`）。
+ */
+it('re-validates the direct path about a second after the core falls back to the relay, backing off when it keeps falling back', () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] });
+  const lan = { address: '192.0.2.10', port: 41000 };
+  let currentPath: 'direct' | 'relay' = 'direct';
+  const probes: Array<DirectAddress | string> = [];
+  const measures: Array<DirectAddress | string> = [];
+  const port: PathRoutePort<string> = {
+    closed: () => false,
+    path: () => currentPath,
+    directAddress: () => (currentPath === 'direct' ? lan : null),
+    activeRttMs: () => (currentPath === 'relay' ? 360 : 5),
+    relayAddress: () => 'relay-link',
+    probe: (addr) => { probes.push(addr); },
+    measure: (addr) => { measures.push(addr); },
+    setPreferRelay: () => undefined,
+    writeControl: () => undefined,
+  };
+  const router = new PathRouter(port, 10_000, () => performance.now(), () => 0.5);
+  router.start();
+  router.setCandidates([7, 8, 9, 10].map((host) => ({ address: `203.0.113.${host}`, port: 41000 })).concat(lan));
+  router.observePath();
+  router.pathMetrics();
+  vi.advanceTimersByTime(8_900);
+  router.onProbeRtt('relay-link', true, 360_000);
+  measures.length = 0; probes.length = 0;
+
+  /** The core falls back to the relay; the transport reports it. Returns when the first direct measurement went out after it. */
+  const fallBack = () => {
+    currentPath = 'relay';
+    expect(router.observePath()).toBe(true);
+    const before = measures.length;
+    for (let elapsed = 1; elapsed <= 10_000; elapsed++) {
+      vi.advanceTimersByTime(1);
+      if (measures.length > before) return { elapsed, targets: measures.slice(before) };
+    }
+    return { elapsed: Infinity, targets: [] };
+  };
+  const backToDirect = () => { currentPath = 'direct'; expect(router.observePath()).toBe(true); };
+
+  // About a second after the fall back, the direct address in use is measured first; a direct round trip close to the
+  // relay's moves data back (probe), as on a regular reprobe round.
+  const first = fallBack();
+  expect(first.elapsed).toBe(1_000);
+  expect(first.targets).toHaveLength(4);
+  expect(first.targets[0]).toEqual(lan);
+  const sent = measures.length;
+  vi.advanceTimersByTime(100);
+  expect(measures).toHaveLength(sent);
+  router.onProbeRtt(lan, false, 5_000);
+  expect(probes).toEqual([lan]);
+  backToDirect();
+
+  // Falling back again within the same stretch of direct: 2 s, then 4 s.
+  vi.advanceTimersByTime(3_000);
+  expect(fallBack().elapsed).toBe(2_000);
+  backToDirect();
+  vi.advanceTimersByTime(3_000);
+  expect(fallBack().elapsed).toBe(4_000);
+  backToDirect();
+
+  // Direct held for a minute: the next fall back is reprobed after a second again.
+  vi.advanceTimersByTime(60_000);
+  router.pathMetrics();
+  expect(fallBack().elapsed).toBe(1_000);
+
+  // Direct really gone: the measurements go unanswered, nothing moves, and no further quick rounds are sent.
+  const unanswered = measures.length; probes.length = 0;
+  vi.advanceTimersByTime(2_500);
+  expect(probes).toEqual([]);
+  expect(measures).toHaveLength(unanswered);
+  backToDirect();
+
+  // The router itself wants the relay (here the peer asked for it): no quick direct reprobe (the regular standby
+  // measurement every 30 s still runs, the next one at 90 s).
+  router.onPeerPreference({ autoRelay: true });
+  currentPath = 'relay';
+  router.observePath();
+  const preferred = measures.length;
+  vi.advanceTimersByTime(1_400);
+  expect(measures).toHaveLength(preferred);
+  expect(probes).toEqual(['relay-link']);
+  router.stop();
+});
+
+/** 测试价值
+ * - 生产入口与可观察结果：`PathRouter` 自动选路判断走中转、核心却把数据退回了直连时，等 30 秒重新验证中转（`probe(relay)`，
+ *   核心验证通过就换回）；本机或对端到中转的走法刚在 UDP / WebSocket 间变过时，先等它稳定 30 秒；回去后不到 2 分钟又掉，
+ *   下一次依次等 60、120、300、600 秒；在中转上撑过 2 分钟，等待从 30 秒重新算。
+ * - Bug 依据：2026-12-03 Lizi 真机日志，对 Magi's Mac Mini 直连 298ms、中转 92ms；10:53 中转短暂不通，核心退回直连，
+ *   自动选路的判断没变，就再没回中转，在慢 3 倍的直连上停了近两个小时。
+ * - 现有覆盖缺口：上面的用例只覆盖走中转时重探直连的退避，没有「要走中转却在直连上」的回切，也没有回切的防抖。
+ * - 最小失败输入：判断已是中转、核心退回直连后时钟前进 2 分钟；修复前不会再出现 `probe(relay)`。
+ * - tier：unit（假时钟 + 内存 `PathRoutePort`）。
+ */
+it('returns to the preferred relay after the core fell back to direct, waiting longer only when returns keep failing and once the relay leg is steady', () => {
+  fakeTimers();
+  const t0 = performance.now();
+  const sec = () => Math.round((performance.now() - t0) / 1000);
+  const until = (seconds: number) => vi.advanceTimersByTime(t0 + seconds * 1000 - performance.now());
+  let currentPath: 'direct' | 'relay' = 'direct';
+  let localVia: 'udp' | 'websocket' = 'udp';
+  const relayProbes: number[] = [];
+  const port: PathRoutePort<string> = {
+    closed: () => false,
+    path: () => currentPath,
+    directAddress: () => (currentPath === 'direct' ? { address: '198.51.100.1', port: 41000 } : null),
+    activeRttMs: () => (currentPath === 'relay' ? 92 : 298),
+    relayAddress: () => 'relay-link',
+    probe: (address) => { if (address === 'relay-link') relayProbes.push(sec()); },
+    measure: () => undefined,
+    setPreferRelay: () => undefined,
+    writeControl: () => undefined,
+    localRelayVia: () => localVia,
+  };
+  const router = new PathRouter(port, 10_000, () => performance.now(), () => 0.5);
+  router.start();
+  router.setCandidates([{ address: '198.51.100.1', port: 41000 }]);
+  // The first relay measurement decides at once (206 ms faster) and moves the data there.
+  router.onProbeRtt('relay-link', true, 92_000);
+  expect(relayProbes).toEqual([0]);
+  currentPath = 'relay';
+
+  // The relay stops answering for a moment and the core falls back to direct; the decision is still relay.
+  until(15);
+  currentPath = 'direct';
+  // The relay leg flips to the WebSocket and back meanwhile (seen at 50 s and 60 s): the return waits until it has been
+  // steady for 30 s, at 90 s instead of 50 s.
+  until(45);
+  localVia = 'websocket';
+  until(55);
+  localVia = 'udp';
+  until(89);
+  expect(relayProbes).toEqual([0]);
+  until(90);
+  expect(relayProbes).toEqual([0, 90]);
+
+  // That return did not take: the next one waits 60 s.
+  until(149);
+  expect(relayProbes).toEqual([0, 90]);
+  until(150);
+  expect(relayProbes).toEqual([0, 90, 150]);
+
+  // It took, but the relay dropped again 10 s later: 120 s.
+  until(155);
+  currentPath = 'relay';
+  until(165);
+  currentPath = 'direct';
+  until(289);
+  expect(relayProbes).toEqual([0, 90, 150]);
+  until(290);
+  expect(relayProbes).toEqual([0, 90, 150, 290]);
+
+  // This one held for more than two minutes, so the next hiccup is waited out for 30 s again.
+  until(295);
+  currentPath = 'relay';
+  until(425);
+  currentPath = 'direct';
+  until(459);
+  expect(relayProbes).toEqual([0, 90, 150, 290]);
+  until(460);
+  expect(relayProbes).toEqual([0, 90, 150, 290, 460]);
+  router.stop();
+});
+
+/** 测试价值
+ * - 生产入口与可观察结果：`PathRouter` 自动选路两条线路都按最近空闲时的最好往返比：在用线路短暂变慢不换线（界面和业务帧
+ *   每半秒读一次路径指标时也一样）；连接收发很忙（含排队）时不按往返换线，空闲时已在等确认的换线遇到繁忙也作废；
+ *   空闲时线路真的变慢，隔一次确认后才换（`setPreferRelay(false)` 的时刻）。
+ * - Bug 依据：2026-12-03 Lizi 真机日志，同一对端 10:08:48 → 10:09:18 → 10:09:48 每 30 秒来回切一次，
+ *   中转在用时量到 711ms，空测只有 85～148ms；原来拿在用线路带流量的一次读数和备用线路的空测直接比。
+ *   PR #15252 审阅补充：每半秒读一次指标时样本一直被覆盖、留不下最近 30 秒；等确认期间开始传大文件仍会用旧空闲读数换线。
+ * - 现有覆盖缺口：`decideAutoPreferRelay` 的表驱动用例只测阈值本身，不覆盖喂给它的往返从哪来、什么时候换线。
+ * - 最小失败输入：中转 90ms、直连 298ms，每半秒读一次指标，中转连续 12 秒读到 700ms；修复前第 140 秒切到直连。
+ * - tier：unit（假时钟 + 内存 `PathRoutePort`，收发字节由测试推进）。
+ */
+it('compares both paths by idle round trips: ignores a short spike under frequent reads, holds the route while busy, and switches after a confirmed idle slowdown', () => {
+  fakeTimers();
+  const t0 = performance.now();
+  const sec = () => Math.round((performance.now() - t0) / 1000);
+  const direct = { address: '198.51.100.1', port: 41000 };
+  let relayRtt = 90;
+  let bytesPerSecond = 1_000;
+  let wire = 0;
+  const preferRelay: Array<[number, boolean]> = [];
+  const port: PathRoutePort<string> = {
+    closed: () => false,
+    path: () => 'relay',
+    directAddress: () => null,
+    activeRttMs: () => relayRtt,
+    relayAddress: () => 'relay-link',
+    probe: () => undefined,
+    measure: () => undefined,
+    setPreferRelay: (prefer) => { preferRelay.push([sec(), prefer]); },
+    writeControl: () => undefined,
+    localRelayVia: () => 'udp',
+    wireBytes: () => wire,
+  };
+  const router = new PathRouter(port, 10_000, () => performance.now(), () => 0.5);
+  router.start();
+  router.setCandidates([direct]);
+  router.onProbeRtt(direct, false, 298_000);
+  expect(preferRelay).toEqual([[0, true]]);
+
+  for (let half = 1; half <= 1_460; half++) {
+    const s = half / 2;
+    if (s === 130) relayRtt = 700; // the relay is slow for 12 s
+    if (s === 142) relayRtt = 90;
+    if (s === 195) bytesPerSecond = 1_000_000; // a large transfer: the data path queues
+    if (s === 200) relayRtt = 400;
+    if (s === 500) { bytesPerSecond = 1_000; relayRtt = 90; }
+    if (s === 600) relayRtt = 400; // idle, and the relay really got slower than direct + 15 ms
+    if (s === 632) bytesPerSecond = 1_000_000; // a transfer starts while that switch waits to be confirmed
+    if (s === 700) bytesPerSecond = 1_000;
+    wire += bytesPerSecond / 2;
+    vi.advanceTimersByTime(500);
+    router.pathMetrics(); // what each business frame and the details view read
+    if (s % 30 === 0) router.onProbeRtt(direct, false, 298_000); // standby measurements of direct
+    if (s === 700) expect(preferRelay).toEqual([[0, true]]);
+  }
+  // 630 s: the last idle 90 ms reading has left the 30 s window and the switch waits; at 640 s the transfer makes it lapse.
+  // Idle again from 705 s: wanted at 710 s, confirmed at 720 s.
+  expect(preferRelay).toEqual([[0, true], [720, false]]);
+  router.stop();
+});
+
+/** 测试价值
+ * - 生产入口与可观察结果：`PathRouter` 比较直连往返时只算换线真正会去的那个直连地址的读数：先测到的快地址后来不通了、
+ *   换成慢地址后，不再拿快地址的旧读数去比，不探测慢地址，确认后留在中转（`probe` 与 `setPreferRelay` 的调用）。
+ * - Bug 依据：PR #15252 审阅：直连样本只存往返不存地址，最近 60 秒里快地址 A 的 10ms 会让路由去探测并切到 300ms 的地址 B。
+ * - 现有覆盖缺口：上面的用例只有一个直连地址。
+ * - 最小失败输入：中转 90ms，地址 A 测得 10ms，15 秒后只有地址 B 回应、测得 300ms；修复前第 15 秒探测 B。
+ * - tier：unit（假时钟 + 内存 `PathRoutePort`）。
+ */
+it('compares direct round trips only on the direct address a switch would use', () => {
+  fakeTimers();
+  const t0 = performance.now();
+  const sec = () => Math.round((performance.now() - t0) / 1000);
+  const fast = { address: '192.0.2.10', port: 41000 };
+  const slow = { address: '198.51.100.1', port: 41000 };
+  const directProbes: Array<[number, string]> = [];
+  const preferRelay: Array<[number, boolean]> = [];
+  const port: PathRoutePort<string> = {
+    closed: () => false,
+    path: () => 'relay',
+    directAddress: () => null,
+    activeRttMs: () => 90,
+    relayAddress: () => 'relay-link',
+    probe: (address) => { if (typeof address !== 'string') directProbes.push([sec(), address.address]); },
+    measure: () => undefined,
+    setPreferRelay: (prefer) => { preferRelay.push([sec(), prefer]); },
+    writeControl: () => undefined,
+    localRelayVia: () => 'udp',
+  };
+  const router = new PathRouter(port, 10_000, () => performance.now(), () => 0.5);
+  router.start();
+  router.setCandidates([fast, slow]);
+  router.onProbeRtt('relay-link', true, 90_000);
+  router.onProbeRtt(fast, false, 10_000);
+  // Direct on A is far faster: the router asks the core to validate A, which never answers again.
+  expect(directProbes).toEqual([[0, '192.0.2.10']]);
+
+  // Only B answers from now on, at 300 ms: relay is the faster path. The switch waits for the next re-check (backed off to
+  // 20 s after the round at 10 s) to confirm it.
+  vi.advanceTimersByTime(15_000);
+  router.onProbeRtt(slow, false, 300_000);
+  vi.advanceTimersByTime(15_000);
+  expect(directProbes).toEqual([[0, '192.0.2.10']]);
+  expect(preferRelay).toEqual([[30, true]]);
+  router.stop();
 });

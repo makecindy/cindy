@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { projectHistoryView } from '../historyViewProjection.js';
+import { hasVisibleHistoryResult, projectHistoryView } from '../historyViewProjection.js';
 import { CONTINUE_AFTER_ERROR_PROMPT } from '../syntheticTrigger.js';
 import { historyViewLeaves, historyWorkSummaries, isHistoryViewUnavailable, readHistoryWorkDetails, type HistoryMessageSource } from '../historyView.js';
 
@@ -9,6 +9,30 @@ function row(id: number, role: string, content: unknown): HistoryMessageSource {
 }
 
 describe('history reading projection', () => {
+  // Cold history kept work counts but no plugin targets. Exercise the real lazy
+  // projection, not a copied DTO: two completed calls, one root and one org;
+  // child-agent calls remain excluded. Existing artifact tests do not cover it.
+  it('retains minimal completed plugin calls on leaf summaries without tool bodies', () => {
+    const call = (id: number, namespace: string | null): HistoryMessageSource => row(id, 'tool_use', {
+      toolName: 'mcp:cindy:ghost_call', toolUseId: `call-${id}`,
+      input: { ghost_id: 'helper', namespace, tool: 'ping', args: { private: 'do not send' } },
+    });
+    const rows = [row(0, 'user', 'Work'), row(1, 'thinking', 'plan'), call(2, null),
+      { ...row(3, 'tool_result', ''), toolUseId: 'call-2' }, row(4, 'assistant', 'Still working'),
+      { ...call(5, 'acme'), agentMeta: { replyToClientId: 'c0' } },
+      { ...row(6, 'tool_result', ''), toolUseId: 'call-5' },
+      { ...call(7, null), agentMeta: { parentUuid: 'child-agent' } },
+      { ...row(8, 'assistant', 'Done'), agentMeta: { turnCompleted: true } }];
+    const projected = projectHistoryView(rows, false, true);
+    const calls = historyWorkSummaries(projected).flatMap(summary => summary.pluginCalls ?? []);
+    expect(calls).toEqual([
+      { clientId: 'c2', toolName: 'mcp:cindy:ghost_call', toolUseId: 'call-2', ghostId: 'helper', namespace: null, settled: true },
+      { clientId: 'c5', replyToClientId: 'c0', toolName: 'mcp:cindy:ghost_call', toolUseId: 'call-5', ghostId: 'helper', namespace: 'acme', settled: true },
+    ]);
+    const outer = projected.find(item => item.type === 'work' && item.children);
+    expect(outer?.type === 'work' && 'pluginCalls' in outer.summary).toBe(false);
+    expect(JSON.stringify(calls)).not.toContain('do not send');
+  });
   it.each(['pending', 'card', 'media', 'app'] as const)('keeps a plugin %s available outside deferred work', (kind) => {
     const call = row(1, 'tool_use', { toolName: 'mcp__cindy__ghost_call', toolUseId: 'plugin', input: {} });
     if (kind === 'app') call.agentMeta = { mcpApp: true };
@@ -231,6 +255,32 @@ describe('history reading projection', () => {
     expect(historyViewLeaves(projected).flatMap((item) => item.type === 'messages' ? item.messages.map((message) => message.id) : []))
       .toEqual(['0', '1', '3', '4']);
   });
+
+  // Value: fast-path prechecks in hasVisibleHistoryResult and per-row revision hashing in
+  // projectHistoryView must preserve every visible payload kind (including JSON unicode/slash
+  // escapes and send_to_session receipts) while keeping work revisions sensitive to row edits/order.
+  // Gap: exercises unicode-escaped card keys, escaped xdt-file slashes, ordinary JSON folding, and
+  // order-sensitive group revisions after projection optimizations.
+  // Minimal input: escaped JSON tool results + reordered/edited tool rows; tier: unit.
+  it('preserves escaped visible results and content/order-sensitive work revisions', () => {
+    expect(hasVisibleHistoryResult('{"\\u0078dt_card_id":"card-1"}')).toBe(true);
+    expect(hasVisibleHistoryResult('{"url":"xdt-file:\\/\\/\\/work\\/out.pdf"}')).toBe(true);
+    expect(hasVisibleHistoryResult(JSON.stringify({ ok: true, target_session_id: 's1', wake_kind: 'created' }))).toBe(true);
+    expect(hasVisibleHistoryResult(JSON.stringify({ ok: true, rows: [1, 2, 3] }))).toBe(false);
+    expect(hasVisibleHistoryResult('')).toBe(false);
+
+    const a = row(1, 'tool_use', { toolName: 'Bash', toolUseId: 't1', input: { command: 'echo 1' } });
+    const b = row(2, 'tool_use', { toolName: 'Bash', toolUseId: 't2', input: { command: 'echo 2' } });
+    const base = historyWorkSummaries(projectHistoryView([row(0, 'user', 'go'), a, b], false, true))[0]!.revision;
+    const edited = historyWorkSummaries(projectHistoryView([
+      row(0, 'user', 'go'),
+      a,
+      { ...b, content: { toolName: 'Bash', toolUseId: 't2', input: { command: 'echo 3' } } },
+    ], false, true))[0]!.revision;
+    const reordered = historyWorkSummaries(projectHistoryView([row(0, 'user', 'go'), b, a], false, true))[0]!.revision;
+    expect(edited).not.toBe(base);
+    expect(reordered).not.toBe(base);
+  });
 });
 
 describe('automatic process detail reading', () => {
@@ -268,6 +318,7 @@ describe('automatic process detail reading', () => {
 
 import { HistoryViewController, type HistoryViewSnapshot } from '../historyViewController.js';
 import { renderHistoryView } from '../historyViewRender.js';
+import { resolveHistoryReadingTail } from '../historyReadingTail.js';
 
 it('does not bind subagent detail fetching to a desktop summary-only enclosing group', async () => {
   const source = [row(0, 'user', 'Question'), row(1, 'tool_use', { toolName: 'Agent', toolUseId: 'toolu_a', input: {} }),
@@ -981,9 +1032,12 @@ describe('shared history view lifecycle', () => {
     // Local cards may be older than remote history; timestamps cannot locate them.
     const help = { ...row(1, 'assistant', 'help'), localCard: true };
     const cost = { ...row(2, 'assistant', 'cost'), localCard: true };
+    const isEphemeral = (message: Message) => message.localCard === true;
+    const tail = vi.fn<(message: Message) => void>();
     const render = (liveMessages: Message[]) => renderHistoryView<Message, unknown>({
       view, snapshot: view.getSnapshot(), liveMessages, streaming: false,
-      isLocalMessage: (message) => message.localCard === true,
+      isLocalMessage: isEphemeral, onOrderedOverlayTail: tail,
+      isLocalUser: message => message.content === 'local follow-up',
       build: (rows) => [...rows], structure: ungroupedStructure,
     });
     expect(render([source[0], help, cost, source[1], row(20, 'assistant', 'stale history')]))
@@ -993,6 +1047,18 @@ describe('shared history view lifecycle', () => {
     expect(render([source[0], { ...help, content: 'stale local copy' }, cost, source[2]]))
       .toEqual([source[0], help, cost, source[2]]);
     expect(render(source)).toEqual(source);
+    expect(tail).not.toHaveBeenCalled();
+
+    // A local user before a known row cannot replace it. The same user after
+    // the last known row counts even when an ephemeral card follows it.
+    const pending = row(12, 'user', 'local follow-up');
+    expect(render([source[0], pending, source[2], cost]).at(-1)).toBe(cost);
+    expect(tail).not.toHaveBeenCalled();
+    const raw = [source[0], cost, pending, help];
+    expect(render([source[2], pending, cost]).at(-1)).toBe(cost);
+    expect(tail).toHaveBeenCalledExactlyOnceWith(pending);
+    expect(resolveHistoryReadingTail(undefined, raw, undefined, isEphemeral))
+      .toMatchObject({ clientId: pending.clientId, precedingClientId: source[0].clientId });
     view.setActive(false);
   });
 

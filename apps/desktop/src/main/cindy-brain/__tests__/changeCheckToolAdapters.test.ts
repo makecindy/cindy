@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import { legacyChangeCheckSource, probeExistingGoogleTools } from '../changeCheckToolAdapters';
+import {
+  legacyChangeCheckSource,
+  legacyGmailTool,
+  probeExistingGoogleTools,
+} from '../changeCheckToolAdapters';
 import type { InstalledGhost } from '../../../shared/ghost';
 
 // Unit: existing plugins have no change-check declaration. Exercise their exact
@@ -19,8 +23,8 @@ const accounts = ok({
 });
 
 describe('existing Google plugin read adapters', () => {
-  it('recognizes only approved root installations with both existing tools', () => {
-    const ghost = {
+  it('recognizes only approved root installations with both existing or REST Gmail tools', () => {
+    const legacyGhost = {
       enabled: true,
       namespace: null,
       approval: { state: 'approved' },
@@ -29,13 +33,63 @@ describe('existing Google plugin read adapters', () => {
         tools: [{ name: 'gmail_accounts' }, { name: 'gmail_run' }],
       },
     } as InstalledGhost;
-    expect(legacyChangeCheckSource(ghost)).toBe('mail');
-    expect(legacyChangeCheckSource({ ...ghost, namespace: 'other' })).toBeNull();
-    expect(legacyChangeCheckSource({ ...ghost, enabled: false })).toBeNull();
+    const restGhost = {
+      ...legacyGhost,
+      manifest: {
+        id: 'google-gmail',
+        tools: [{ name: 'gmail_accounts' }, { name: 'gmail' }],
+      },
+    } as InstalledGhost;
+    expect(legacyChangeCheckSource(legacyGhost)).toBe('mail');
+    expect(legacyGmailTool(legacyGhost)).toBe('gmail_run');
+    expect(legacyChangeCheckSource(restGhost)).toBe('mail');
+    expect(legacyGmailTool(restGhost)).toBe('gmail');
+    expect(legacyChangeCheckSource({ ...restGhost, namespace: 'other' })).toBeNull();
+    expect(legacyChangeCheckSource({ ...restGhost, enabled: false })).toBeNull();
     expect(
-      legacyChangeCheckSource({ ...ghost, manifest: { ...ghost.manifest, tools: [] } }),
+      legacyChangeCheckSource({ ...restGhost, manifest: { ...restGhost.manifest, tools: [] } }),
     ).toBeNull();
   });
+
+  it.each(['empty', 'changed', 'next-page', 'denied', 'truncated', 'bad-shape', 'account-added'] as const)(
+    'checks each mailbox via declarative REST gmail tool without bodies: %s',
+    async (mode) => {
+      let accountReads = 0;
+      const read = vi.fn(async (tool: string, args: Record<string, unknown>) => {
+        if (tool === 'gmail_accounts')
+          return mode === 'account-added' && ++accountReads > 1
+            ? ok({ accounts: [{ id: 'new', status: 'connected' }] })
+            : accounts;
+        expect(tool).toBe('gmail');
+        expect(args).toMatchObject({
+          action: 'search',
+          query: `after:${Date.parse(window.from) / 1000 - 1} before:${Date.parse(window.to) / 1000}`,
+          max_results: 1,
+          session_context: {
+            session_id: null,
+            workdir: null,
+            workdir_is_local: false,
+            workdir_is_read_only: true,
+          },
+        });
+        expect(args).not.toHaveProperty('include_body');
+        if (args.account === 'b' && mode === 'denied') return { ok: false };
+        if (mode === 'bad-shape') return ok({ messages: [] });
+        return ok({
+          messages: args.account === 'b' && mode === 'changed' ? [{ id: 'new' }] : [],
+          next_page_token: args.account === 'b' && mode === 'next-page' ? 'tok' : '',
+          ...(mode === 'truncated' ? { truncated: true } : {}),
+        });
+      });
+      expect(await probeExistingGoogleTools('mail', window, read, 'gmail')).toBe(
+        mode === 'empty'
+          ? 'unchanged'
+          : mode === 'changed' || mode === 'next-page'
+            ? 'changed'
+            : 'unknown',
+      );
+    },
+  );
 
   it.each(['empty', 'changed', 'denied', 'truncated', 'account-added'] as const)(
     'checks each mailbox without bodies: %s',

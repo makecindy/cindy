@@ -8,6 +8,7 @@ import { isGitlabMrTriggerUrl } from '@cindy/maker-scheduler/pr-trigger';
 import type { Maker } from '@cindy/maker-core';
 import type { GhostControlPointResult, GhostScheduleRunPointData } from '../../shared/ghost.js';
 import type { DiagnosePreRunHookFailure } from './pre-run-hook-diagnosis';
+import type { PluginSkillProjectionRemapTarget } from './hookCommandCore';
 import { schedules, sessions } from '../localDb/schema.js';
 import { isReviewSessionSource } from '../../shared/sessionSource.js';
 import { dbToMakerEngineKind, isPluginEngineKind } from '../../shared/agentKindConversion.js';
@@ -30,6 +31,8 @@ export interface SchedulerHostStartDeps {
   refreshSchedulePr?(url: string, schedule?: Schedule): Promise<number | null>;
   /** Merge time of a followed PR/MR from the shared status cache; null while open or unknown. */
   readPrMergedAt?(url: string): Promise<number | null>;
+  /** Zero-network cache-only merge time check used to retire already-merged PR watch wakeups. */
+  readCachedPrMergedAt?(url: string): Promise<number | null>;
   maker: Maker;
   getDb: () => SchedulerDrizzleDb;
   logger: Logger;
@@ -41,10 +44,13 @@ export interface SchedulerHostStartDeps {
     data: GhostScheduleRunPointData,
     target: PreRunPluginConfig,
   ) => Promise<GhostControlPointResult>;
+  onPluginControlApplied?: Parameters<typeof screenScheduleRun>[4];
   /** 保存插件前置检查时把插件解析为实例 id;插件不可选时抛错。 */
   resolvePreRunPlugin?: (pluginId: string) => string;
   /** 检查脚本失败时识别「所属插件未安装或未启用」，让失败提示能指向安装。 */
   diagnosePreRunHookFailure?: DiagnosePreRunHookFailure;
+  /** 当前 owner 的插件技能投影目标（目录 + 已确认实例注册表查找）；用于按同 owner 与已确认逻辑身份重映射跨实例缺失的插件技能 hook 路径。 */
+  resolvePluginSkillProjection?: () => PluginSkillProjectionRemapTarget | undefined;
 }
 
 export interface SchedulerHostRuntime<Deps extends SchedulerHostStartDeps> {
@@ -65,6 +71,7 @@ export interface SchedulerHostRuntime<Deps extends SchedulerHostStartDeps> {
   canTick?: () => boolean;
   assertScheduleAvailable?: (schedule: Schedule) => void;
   validateScheduleModel?: (schedule: Schedule) => Promise<void>;
+  beforeAutomaticTimers?: (active: Iterable<Schedule>, deps: Deps) => Promise<void>;
   canManageAutomaticSchedule?: (schedule: Schedule) => boolean;
   projectAutomations?: boolean | 'explicit';
   /** Existing teammate projects sync directly; deleted ones cannot be recreated by late writes. */
@@ -145,11 +152,19 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
             refreshedMergedAt = await deps.refreshSchedulePr(trigger.url, schedule);
           }
           const readPrMergedAt = deps.readPrMergedAt;
-          if (ctx.timed && (reconciliation || readPrMergedAt)) {
+          const isPrStatusWatch = ctx.trigger?.source === 'pr-status';
+          const readMergedForEnd =
+            ctx.timed && (reconciliation || readPrMergedAt)
+              ? (url: string) =>
+                  reconciliation && url === trigger?.url
+                    ? Promise.resolve(refreshedMergedAt)
+                    : (readPrMergedAt?.(url).catch(() => null) ?? Promise.resolve(null))
+              : isPrStatusWatch && deps.readCachedPrMergedAt
+                ? (url: string) => deps.readCachedPrMergedAt!(url).catch(() => null)
+                : null;
+          if (readMergedForEnd) {
             const ended = await endMergedPrFollow(schedule, {
-              readPrMergedAt: (url) => reconciliation && url === trigger.url
-                ? Promise.resolve(refreshedMergedAt)
-                : readPrMergedAt?.(url).catch(() => null) ?? Promise.resolve(null),
+              readPrMergedAt: readMergedForEnd,
               hasSuccessfulRunSince: (id, since) => storage.hasSuccessfulRunSince(id, since),
               get: (id) => storage.get(id),
               expire: (id, expireAt, expected) => {
@@ -167,7 +182,8 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
           if (reconciliation) return { sessionId: '', skipped: true };
           // 所有定时任务(Agent / 脚本)的唯一入口：插件前置检查放在检查脚本、建任务之前。
           const stopped = deps.screenControlPoint
-            ? await screenScheduleRun(deps.screenControlPoint, schedule, ctx, (errorMsg) => notifyPluginStop(schedule, ctx, errorMsg))
+            ? await screenScheduleRun(deps.screenControlPoint, schedule, ctx,
+              (errorMsg) => notifyPluginStop(schedule, ctx, errorMsg), deps.onPluginControlApplied)
             : null;
           ctx.assertFireContext?.();
           if (stopped) return stopped;
@@ -196,6 +212,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
       captureFireContext: runtime.captureFireContext,
       canTick: runtime.canTick,
       assertScheduleAvailable: runtime.assertScheduleAvailable,
+      beforeAutomaticTimers: runtime.beforeAutomaticTimers && (active => runtime.beforeAutomaticTimers!(active, deps)),
       canManageAutomaticSchedule: runtime.canManageAutomaticSchedule,
       logger: deps.logger,
       passive,

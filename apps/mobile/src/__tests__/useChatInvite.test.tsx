@@ -115,9 +115,14 @@ it('opens an existing membership without acceptance and bounds a hung request', 
   await act(async () => vi.advanceTimersByTimeAsync(15_001)); expect(model.error).toBe('network');
   expect(h.preview.mock.calls.at(-1)?.[1].aborted).toBe(true);
 });
-it.each([['INVITATION_UNAVAILABLE', 'invalid'], ['FORBIDDEN', 'forbidden'], ['AUTH_REQUIRED', 'auth']])('shows the %s refusal without accepting', async (code, expected) => {
+it.each([['INVITATION_UNAVAILABLE', 'invalid'], ['ADDRESS_NOT_FOUND', 'invalid'], ['FORBIDDEN', 'forbidden'], ['AUTH_REQUIRED', 'auth']])('shows the %s refusal without accepting', async (code, expected) => {
   h.preview.mockRejectedValueOnce(Object.assign(new Error('redacted'), { code })); await render();
   expect(model.error).toBe(expected); expect(model.preview).toBeUndefined(); expect(h.accept).not.toHaveBeenCalled();
+});
+// A public address disabled after preview is a definite server refusal, not an unconfirmed join to retry.
+it('ends a join refused by ADDRESS_UNAVAILABLE as invalid instead of uncertain', async () => {
+  await render(); h.accept.mockRejectedValueOnce(Object.assign(new Error('redacted'), { code: 'ADDRESS_UNAVAILABLE' }));
+  await act(async () => model.accept()); expect(model.error).toBe('invalid'); expect(model.preview).toBeUndefined();
 });
 it('does not use a late acceptance receipt after account replacement', async () => {
   await render(); const old = deferred<{ groupId: string }>(); h.accept.mockReturnValue(old.promise);

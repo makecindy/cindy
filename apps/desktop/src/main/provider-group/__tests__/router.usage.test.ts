@@ -512,7 +512,8 @@ describe('provider-group quota routing', () => {
     h.advance(2_000_000);
     expect(await h.pick()).toMatchObject({ kind: 'member', member: { key: 'local' } });
     h.readUsage.mockRejectedValue(new Error('unreachable'));
-    expect(await h.pick()).toMatchObject({ kind: 'member', member: { key: 'local' } });
+    // 上一次已选 local，读取配额失败时两组员均按未知用量平局，轮转到 remote 且正常完成分配。
+    expect(await h.pick()).toMatchObject({ kind: 'member', member: { key: remote } });
   });
 });
 
@@ -571,7 +572,7 @@ describe('received share computers in a provider group', () => {
     expect(h.readShareQuota).toHaveBeenCalled();
   });
 
-  it('ranks a share computer by the quota its sharer opened, without exhausting it or exposing it', async () => {
+  it('ranks a share computer by the quota its sharer opened, blocks exhausted Claude shares, and never exposes quota', async () => {
     const h = shareHarness('expiring');
     // 快重置还剩一半：比组里的电脑都急，先分给它。
     h.setShare(insights(50, NOW + HOUR));
@@ -579,10 +580,10 @@ describe('received share computers in a provider group', () => {
     // 刚重置、几乎用完：明显不急，回到组里读得到额度的电脑。
     h.setShare(insights(5, NOW + WEEK - HOUR));
     expect(await h.pick()).not.toMatchObject({ member: { key: h.shared } });
-    // 周额度显示用完也不据此判冷却(只代表分享者的一个账号)；额度不随组状态外传，也不作为任务进行中换号的目标。
+    // 2026-12-04: Claude 分享周额度归零按耗尽排除(防 Extra Usage 静默烧 credits)；额度仍不随组状态外传，也不作为任务进行中换号的目标。
     h.setShare(insights(0, NOW + 2 * HOUR));
     const shareRow = (await h.router.view('anthropic', OPUS)).members.find((member) => member.key === h.shared);
-    expect(shareRow).toMatchObject({ state: 'available' });
+    expect(shareRow).toMatchObject({ state: 'cooling' });
     expect(shareRow).not.toHaveProperty('quota');
     h.setShare(insights(50, NOW + HOUR));
     const resolved = (await h.pick() as { resolved: Parameters<typeof h.router.rebalanceCandidates>[1] }).resolved;

@@ -82,6 +82,10 @@ vi.mock('react-native-reanimated', async () => {
     runOnUI: (fn: (...args: never[]) => void) => fn,
     cancelAnimation: () => {},
     // 退场完成回调由测试手动投递,用来模拟退出动画结束。
+    withSpring: (value: number, _config?: unknown, done?: (finished: boolean) => void) => {
+      if (done) h.timing.push(done);
+      return value;
+    },
     withTiming: (value: number, _config?: unknown, done?: (finished: boolean) => void) => {
       if (done) h.timing.push(done);
       return value;
@@ -104,7 +108,7 @@ vi.mock('react-native-safe-area-context', () => ({
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 
 vi.mock('lucide-react-native', () => ({
-  LogOut: () => null, Monitor: () => null, Search: () => null, Settings: () => null, UsersRound: () => null,
+  LogOut: () => null, Monitor: () => null, Search: () => null, Settings: () => null, Timer: () => null, UsersRound: () => null,
 }));
 
 vi.mock('@/components/AppText', async () => ({ Text: (await import('react-native')).View }));

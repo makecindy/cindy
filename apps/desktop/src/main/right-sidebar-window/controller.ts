@@ -298,15 +298,28 @@ export class RsbWindowController {
   }
 
   /** 普通关窗只隐藏(保留 renderer + context，供下次瞬时恢复)。 */
-  close(): void {
+  close(opts: { userClose?: boolean } = {}): void {
     if (this.winRef && !this.winRef.isDestroyed()) {
-      this.hideWindow(this.winRef);
+      this.hideWindow(this.winRef, opts);
     } else {
       this.deps.settings.writePatch({ lastOpen: false });
       this.pendingOpen = false;
       this.pendingOpenShouldFocus = true;
-      this.broadcast();
+      this.broadcast(opts);
     }
+  }
+
+  /** The ready detached renderer owns the tab snapshot for its current task. */
+  getHandoffWindowForSession(sessionId: string): BrowserWindow | null {
+    if (this.disposed || !this.rendererReady || !(this.isOpen() || this.pendingOpen)) return null;
+    const activeSessionId = this.lastContext?.available ? this.lastContext.sessionId : null;
+    return activeSessionId === sessionId ? this.winRef : null;
+  }
+
+  closeIfOpenForSession(sessionId: string): boolean {
+    if (!this.getHandoffWindowForSession(sessionId)) return false;
+    this.close({ userClose: false });
+    return true;
   }
 
   /** 写偏好;true 附带开窗,false 附带真正销毁窗口 + 恢复主窗内嵌侧栏。 */
@@ -700,7 +713,7 @@ export class RsbWindowController {
     this.broadcast();
   }
 
-  private hideWindow(win: BrowserWindow): void {
+  private hideWindow(win: BrowserWindow, opts: { userClose?: boolean } = {}): void {
     this.clearOpenTimeout();
     this.clearPrewarmTimeout();
     this.pendingOpen = false;
@@ -715,7 +728,7 @@ export class RsbWindowController {
     }
     this.deps.settings.writePatch({ lastOpen: false });
     this.clearPinnedSession();
-    this.broadcast();
+    this.broadcast(opts);
     this.deps.log.info('right-sidebar window hidden');
   }
 

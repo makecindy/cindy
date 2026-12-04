@@ -1,5 +1,10 @@
 /** nodeRuntimeBroker.test — 随包 Node / MCP stdio 中继的纯进程假体单测。 */
 
+import { session, utilityProcess } from 'electron';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { closeCliProxyBridge } from '../../maker-host/cli-proxy-bridge.js';
+import { resetOutboundProxyResolverStateForTest } from '../../maker-host/outbound-proxy-resolver.js';
 import { EventEmitter } from 'node:events';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,13 +13,14 @@ import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AgentStartupCleanupPendingError, AgentStartupStoppedError, createConsoleLogger } from '@cindy/maker-core';
 
-import { adaptPluginNodeProcess, pluginNodeEnvironment } from '../nodeRuntimeProcessAdapter';
+import { adaptPluginNodeProcess, mergeMissingEnv, pluginNodeEnvironment } from '../nodeRuntimeProcessAdapter';
 import type { InstalledGhost } from '../../../shared/ghost';
 import { withGhostResolvedLocale } from '../../../shared/ghost';
 import { handlePluginHostToolRequest, type PluginHostToolPorts } from '../hostToolSlot.js';
 import { authorizePluginHostToolCall } from '../../mcp-integrations/hostToolCaller.js';
 import { bindTaskActionInput } from '../../maker-ipc/taskActionAuthorization.js';
 import { createAcpProcessTransport } from '../../maker-host/acp-transport.js';
+import { computeToolchainThreadCapEnv } from '../../maker-host/toolchain-thread-cap.js';
 import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../../maker-ipc/agent-input-coordinator.js';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import {
@@ -439,6 +445,21 @@ describe('nodeRuntimeBroker · Electron utilityProcess 适配', () => {
     expect(pluginNodeEnvironment('demo', inherited, false)).toEqual(filtered);
     expect(pluginNodeEnvironment('demo', inherited, true)).toEqual({ ...inherited, CINDY_GHOST_ID: 'demo' });
     expect(inherited.CINDY_GHOST_ID).toBe('parent');
+  });
+
+  // Regression (#15390): Desktop snapshots process.env into a plain object before calling this
+  // helper, so Windows' original `Path` spelling must still satisfy the canonical `PATH` entry.
+  // POSIX keeps exact matching: a stray `Path` is not `PATH`.
+  it('keeps Windows environment entries whose inherited key casing differs', () => {
+    const inherited = { Path: 'C:\\Windows\\System32;C:\\Windows', SystemRoot: 'C:\\Windows',
+      Windir: 'C:\\Windows', userprofile: 'C:\\Users\\probe' };
+    expect(pluginNodeEnvironment('demo', inherited, false, 'win32')).toEqual({
+      PATH: inherited.Path, SystemRoot: inherited.SystemRoot, WINDIR: inherited.Windir,
+      USERPROFILE: inherited.userprofile, CINDY_GHOST_ID: 'demo' });
+    // POSIX keeps exact matching: `Path`/`Windir`/`userprofile` must not satisfy the
+    // uppercase entries, and only the exact `SystemRoot` spelling survives.
+    expect(pluginNodeEnvironment('demo', inherited, false, 'linux')).toEqual({
+      SystemRoot: inherited.SystemRoot, CINDY_GHOST_ID: 'demo' });
   });
 
   it.each([{ childArgs: undefined }, { childArgs: ['probe-child'] }])('passes the complete environment to the utility process: %j', ({ childArgs }) => {
@@ -3608,6 +3629,192 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
     return { broker, spawned, warn };
   }
 
+  async function verifySystemRoutes(proxyUrl: string): Promise<void> {
+    const upstream = http.createServer();
+    const direct = http.createServer();
+    const directConnection = vi.fn();
+    direct.on('connection', socket => {
+      directConnection();
+      socket.on('error', () => socket.destroy());
+    });
+    const targets: string[] = [];
+    upstream.on('connect', (req, socket) => {
+      targets.push(req.url!);
+      socket.end('HTTP/1.1 200 OK\r\n\r\n');
+    });
+    const connect = (authority: string) => new Promise<number | undefined>((resolve, reject) => {
+      const req = http.request(proxyUrl, { method: 'CONNECT', path: authority });
+      req.once('connect', (response, socket) => {
+        socket.destroy();
+        resolve(response.statusCode);
+      }).once('error', reject).end();
+    });
+    const saved = Object.getOwnPropertyDescriptor(session.defaultSession, 'resolveProxy');
+    try {
+      for (const server of [upstream, direct]) {
+        await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+      }
+      const upstreamPort = (upstream.address() as AddressInfo).port;
+      const directPort = (direct.address() as AddressInfo).port;
+      const resolveProxy = vi.fn(async (url: string) =>
+        url === 'https://acp-fixture.invalid/' ? `PROXY 127.0.0.1:${upstreamPort}` : 'DIRECT');
+      Object.defineProperty(session.defaultSession, 'resolveProxy', { configurable: true, value: resolveProxy });
+      expect(await connect(`127.0.0.1:${directPort}`)).toBe(200);
+      expect(await connect('acp-fixture.invalid:443')).toBe(200);
+      expect(directConnection).toHaveBeenCalledTimes(1);
+      expect(targets).toEqual(['acp-fixture.invalid:443']);
+      expect(resolveProxy.mock.calls.flat()).toEqual([`https://127.0.0.1:${directPort}/`, 'https://acp-fixture.invalid/']);
+    } finally {
+      if (saved) Object.defineProperty(session.defaultSession, 'resolveProxy', saved);
+      else Reflect.deleteProperty(session.defaultSession, 'resolveProxy');
+      resetOutboundProxyResolverStateForTest();
+      await closeCliProxyBridge();
+      for (const server of [upstream, direct]) {
+        server.closeAllConnections();
+        await new Promise<void>(resolve => server.close(() => resolve()));
+      }
+    }
+  }
+
+  // #14456 · unit: spawnHarness through the desktop fork. Bridge-only tests cannot
+  // catch a missing HTTPS_PROXY in the actual engine environment after a GUI launch.
+  it.each(['system', 'stale-bridge', 'explicit', 'remote'] as const)('selects the ACP child HTTPS proxy for %s', async mode => {
+    const original = process.env;
+    process.env = { ...original };
+    for (const key of ['HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'all_proxy', 'HTTP_PROXY', 'http_proxy', 'NO_PROXY', 'CINDY_CLI_PROXY_BRIDGE_URL']) {
+      delete process.env[key];
+    }
+    process.env.no_proxy = 'intranet.test';
+    if (mode === 'explicit') process.env.https_proxy = 'http://explicit.test:8080';
+    if (mode === 'stale-bridge') {
+      process.env.HTTPS_PROXY = 'http://127.0.0.1:54620';
+      process.env.https_proxy = 'http://127.0.0.1:54620';
+      process.env.CINDY_CLI_PROXY_BRIDGE_URL = 'http://127.0.0.1:54620';
+    }
+    const child = new FakeUtilityProcess();
+    child.pid = undefined;
+    const fork = vi.spyOn(utilityProcess, 'fork').mockImplementation(() => {
+      queueMicrotask(() => child.emit('message', { type: 'ready' }));
+      return child as never;
+    });
+    const ghost = harnessGhost();
+    const broker = new GhostNodeRuntimeBroker({ getGhost: () => ghost });
+    try {
+      await broker.spawnHarness('node-ghost', 'dsh', { remoteWorkspace: mode === 'remote' });
+      const env = fork.mock.calls[0][2]!.env as NodeJS.ProcessEnv;
+      if (mode === 'system' || mode === 'stale-bridge') {
+        expect(env.HTTPS_PROXY).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+        expect(env.https_proxy).toBe(env.HTTPS_PROXY);
+        expect(env.CINDY_CLI_PROXY_BRIDGE_URL).toBe(env.HTTPS_PROXY);
+        if (mode === 'stale-bridge') expect(env.HTTPS_PROXY).not.toBe('http://127.0.0.1:54620');
+        await verifySystemRoutes(env.HTTPS_PROXY!);
+        expect(env.NO_PROXY?.split(',')).toEqual(expect.arrayContaining(['intranet.test', '127.0.0.1', '::1']));
+      } else {
+        expect(env.https_proxy).toBe(mode === 'explicit' ? 'http://explicit.test:8080' : undefined);
+        expect(env.HTTPS_PROXY).toBeUndefined();
+        expect(env.CINDY_CLI_PROXY_BRIDGE_URL).toBeUndefined();
+      }
+      expect(env.HTTP_PROXY ?? env.http_proxy).toBeUndefined();
+    } finally {
+      child.emit('exit', 0);
+      broker.destroyAll();
+      fork.mockRestore();
+      process.env = original;
+      await closeCliProxyBridge();
+    }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：GhostNodeRuntimeBroker.spawnHarness 与 listHarnessProcessPids 在本机
+  //   ACP 会话合并工具链限核 env(不覆盖用户已有变量,含 Windows 大小写不敏感键)、远端/访客会话跳过注入,
+  //   并准确暴露活体 harness PID 供 agent-process-priority 使用(退出即移除,绝不含共享 worker PID)。
+  // - Bug／规则依据：agent 资源占用治理第二/三层(toolchain-thread-cap.ts + agent-process-priority.ts)
+  //   补齐 ACP 插件引擎;跨平台 env 规则见 engineering-conventions.md §4。
+  // - 现有覆盖缺口：#14456 用例仅测代理 env,未覆盖限核 env 合并/远端隔离及 listHarnessProcessPids。
+  // - 最小失败输入：宿主有 CARGO_BUILD_JOBS、插件不继承环境时，本机 spawnHarness 仍应收到限核值；远端/访客不注入。
+  // - tier：unit(mock utilityProcess.fork,无真实子进程)。
+  it.each([['local', true], ['local', false], ['remote', true], ['guest', true]] as const)(
+    'applies the harness cap for %s workspace (inheritEnv=%s) and tracks live harness PIDs',
+    async (mode, inheritEnv) => {
+      const original = process.env;
+      process.env = { ...original, CARGO_BUILD_JOBS: '12' };
+      delete process.env.VITEST_MAX_FORKS;
+      delete process.env.MAKEFLAGS;
+      const child = new FakeUtilityProcess();
+      child.pid = 7766;
+      const fork = vi.spyOn(utilityProcess, 'fork').mockImplementation(() => {
+        queueMicrotask(() => child.emit('message', { type: 'ready' }));
+        return child as never;
+      });
+      const resolveLocalHarnessExtraEnv = vi.fn((baseEnv: NodeJS.ProcessEnv = process.env) =>
+        computeToolchainThreadCapEnv({ capToolchainThreads: true, processPriority: 'low' }, baseEnv, 8));
+      const ghost = harnessGhost((g) => {
+        g.manifest.node!.inheritEnv = inheritEnv;
+      });
+      const broker = new GhostNodeRuntimeBroker({
+        getGhost: () => ghost,
+        prepareLocalHarnessProxy: () => undefined,
+        resolveLocalHarnessExtraEnv,
+      });
+      try {
+        await broker.spawnHarness(
+          'node-ghost',
+          'dsh',
+          mode === 'remote'
+            ? { remoteWorkspace: true }
+            : mode === 'guest'
+              ? { remoteWorkspace: true, guestWorkspace: true }
+              : undefined,
+        );
+        const env = fork.mock.calls[0][2]!.env as NodeJS.ProcessEnv;
+        expect(broker.listHarnessProcessPids()).toEqual([7766]);
+        if (mode === 'local') {
+          expect(resolveLocalHarnessExtraEnv).toHaveBeenCalledTimes(1);
+          expect(env.VITEST_MAX_FORKS).toBe('4');
+          expect(env.MAKEFLAGS).toBe(process.platform === 'win32' ? undefined : '-j4');
+          expect(env.CARGO_BUILD_JOBS).toBe(inheritEnv ? '12' : '4');
+          // Windows 环境变量大小写不敏感:已存在小写键时不重复注入大写键
+          expect(
+            mergeMissingEnv(
+              { vitest_max_forks: '9' },
+              { VITEST_MAX_FORKS: '4', CARGO_BUILD_JOBS: '4' },
+              'win32',
+            ),
+          ).toEqual({ vitest_max_forks: '9', CARGO_BUILD_JOBS: '4' });
+        } else {
+          expect(resolveLocalHarnessExtraEnv).not.toHaveBeenCalled();
+          expect(env.VITEST_MAX_FORKS).toBeUndefined();
+          expect(env.MAKEFLAGS).toBeUndefined();
+          expect(env.CARGO_BUILD_JOBS).toBe('12');
+        }
+        child.emit('exit', 0);
+        expect(broker.listHarnessProcessPids()).toEqual([]);
+      } finally {
+        broker.destroyAll();
+        fork.mockRestore();
+        process.env = original;
+      }
+    },
+  );
+
+  // The async listener startup introduces a new pre-fork approval window.
+  it('rechecks ACP approval after preparing the local bridge and before fork', async () => {
+    const ghost = harnessGhost();
+    const spawnChildProcess = vi.fn();
+    const broker = new GhostNodeRuntimeBroker({
+      getGhost: () => ghost,
+      spawnChildProcess,
+      prepareLocalHarnessProxy: async () => {
+        ghost.enabled = false;
+        return 'http://127.0.0.1:8080';
+      },
+    });
+    try {
+      await expect(broker.spawnHarness('node-ghost', 'dsh')).rejects.toBeInstanceOf(AgentStartupStoppedError);
+      expect(spawnChildProcess).not.toHaveBeenCalled();
+    } finally { broker.destroyAll(); }
+  });
+
   // Unit: broker-only logging checks missed ACP's independent exit diagnostic.
   // A split synthetic secret followed by exit must stay opaque in both Host logs;
   // default diagnostics and ACP business output retain their existing behavior.
@@ -3853,9 +4060,64 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
       broker.whenProcessesExited('node-ghost', immediate);
       expect(immediate).toHaveBeenCalledTimes(1);
       await expect(broker.spawnHarness('node-ghost', 'dsh')).resolves.toBeDefined();
+
+      // Enriched error & diagnostics snapshot expose ghostId/harness and harnessSpawnBlocked accurately.
+      const snapRunning = broker.getDiagnosticsSnapshot();
+      expect(snapRunning.destroyed).toBe(false);
+      expect(snapRunning.byGhost['node-ghost']).toMatchObject({
+        harnessProcessCount: 1,
+        harnessSpawnBlocked: false,
+      });
+      broker.stop('node-ghost');
+      expect(broker.getDiagnosticsSnapshot().byGhost['node-ghost']).toMatchObject({
+        harnessSpawnBlocked: true,
+        stopped: true,
+      });
+      await expect(broker.spawnHarness('node-ghost', 'dsh', { remoteWorkspace: true })).rejects.toThrow(
+        /The plugin is stopping or updating; try again after it is enabled.*ghostId=node-ghost.*harness=dsh.*remoteWorkspace=true/,
+      );
     } finally {
       broker.destroyAll();
       vi.useRealTimers();
+    }
+  });
+
+  it('reports startingWorkerEntries cleanly and handles Object.prototype plugin IDs like constructor', async () => {
+    const base = fakeGhost();
+    const ghost: InstalledGhost = {
+      ...base,
+      manifest: { ...base.manifest, id: 'constructor' },
+      dir: '/fake/constructor',
+    };
+    const child = new FakeNodeProcess(undefined, false);
+    const spawnProcess = vi.fn(() => child as unknown as NodeWorkerProcess);
+    const broker = new GhostNodeRuntimeBroker({
+      getGhost: (id) => (id === 'constructor' ? ghost : null),
+      spawnProcess,
+    });
+    try {
+      const pending = broker.handleRequest('constructor', rpcRequest('ping'));
+      await vi.waitFor(() => expect(spawnProcess).toHaveBeenCalledTimes(1));
+
+      const startingSnap = broker.getDiagnosticsSnapshot();
+      expect(startingSnap.byGhost['constructor']).toMatchObject({
+        workerEntries: ['node/worker.cjs'],
+        startingWorkerEntries: ['node/worker.cjs'],
+      });
+
+      child.emit('spawn');
+      await vi.waitFor(() => expect(child.received).toHaveLength(1));
+
+      const runningSnap = broker.getDiagnosticsSnapshot();
+      expect(runningSnap.byGhost['constructor']).toMatchObject({
+        workerEntries: ['node/worker.cjs'],
+        startingWorkerEntries: [],
+      });
+
+      child.send({ jsonrpc: '2.0', id: child.received[0].id, result: { pong: true } });
+      await expect(pending).resolves.toMatchObject({ ok: true, result: { pong: true } });
+    } finally {
+      broker.destroyAll();
     }
   });
 });

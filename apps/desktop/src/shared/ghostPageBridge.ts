@@ -1,5 +1,5 @@
 import type { PluginModelPickerOptions, PluginModelPickerResult } from './pluginModelPicker';
-import type { GhostPipeSessionStateRequest, GhostPipeSessionStateResult } from './ghost';
+import type { GhostHostCapabilitiesResult, GhostPipeSessionStateRequest, GhostPipeSessionStateResult } from './ghost';
 import { PLUGIN_UI_STATE_BATCH_LIMIT, type PluginUiControlState, type PluginUiInterest, type PluginUiTarget } from './pluginUi';
 type HostMessageListener = (payload: unknown) => void;
 /** Transport only. The execution-side dispatcher checks every request. */
@@ -88,8 +88,13 @@ export function createGhostPageBridge(ports: { ping: () => Promise<{ ok: true; i
   },
   send: (payload: unknown): Promise<unknown> => ports.send(payload),
   host: {
-    call: (server: string, tool: string, args: Record<string, unknown> = {}): Promise<unknown> =>
-      ports.send({ type: 'host-tool-request', server, tool, args }),
+    capabilities: (): Promise<GhostHostCapabilitiesResult> =>
+      ports.send({ type: 'host-request', kind: 'capabilities' }),
+    call: (server: string, tool: string, args: Record<string, unknown> = {}, options?: { callId?: string }): Promise<unknown> =>
+      ports.send({
+        type: 'host-tool-request', server, tool, args,
+        ...(typeof options?.callId === 'string' && options.callId.length > 0 ? { callId: options.callId } : {}),
+      }),
   },
   recommendations: (items: unknown[]): Promise<unknown> =>
     ports.send({ type: 'recommendations-update', items }),
@@ -120,7 +125,7 @@ export function createGhostPageBridge(ports: { ping: () => Promise<{ ok: true; i
       throw Object.assign(new Error(result?.error?.message ?? 'Target request failed'), { code: result?.error?.code ?? 'HOST_NOT_READY' });
     },
   ])),
-  observe: Object.fromEntries([['projectTasks', 'project-tasks'], ['openTask', 'open-task'], ['openSession', 'open-session']].map(([name, kind]) => [name,
+  observe: Object.fromEntries([['projectTasks', 'project-tasks'], ['openTask', 'open-task'], ['openSession', 'open-session'], ['sessionStatus', 'session-status']].map(([name, kind]) => [name,
     async (req: Record<string, unknown> = {}): Promise<unknown> => {
       const result = await ports.send({ ...req, type: 'observe-request', kind });
       if (result?.ok === true) return result.data;

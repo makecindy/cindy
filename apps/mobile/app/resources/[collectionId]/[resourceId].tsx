@@ -25,6 +25,7 @@ import { fontWeight, useTheme, useThemedStyles, type ThemeColors } from '@/theme
 import { iconSize, lineHeight, spacing, typeScale } from '@/theme/tokens';
 import { goBackGuarded } from '@/utils/backGuard';
 import { CompanionProfileSheet } from '@/session/CompanionProfileSheet';
+import { PiKernelResourceScreen } from '@/device-link/pi-kernel-resource-screen';
 
 function firstParam(value: string | string[] | undefined): string {
   return Array.isArray(value) ? value[0] ?? '' : value ?? '';
@@ -32,7 +33,9 @@ function firstParam(value: string | string[] | undefined): string {
 
 export default function RemoteResourceResolverScreen() {
   const params = useLocalSearchParams<{ collectionId?: string | string[] }>();
-  if (!isMobileRemoteCollectionSupported(firstParam(params.collectionId))) return <Redirect href="/devices" />;
+  const collectionId = firstParam(params.collectionId);
+  if (!isMobileRemoteCollectionSupported(collectionId)) return <Redirect href="/devices" />;
+  if (collectionId === 'pi-kernel') return <PiKernelResourceScreen />;
   return <RemoteResourceResolverScreenContent />;
 }
 

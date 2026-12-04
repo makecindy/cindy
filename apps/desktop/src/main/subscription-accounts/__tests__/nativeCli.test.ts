@@ -445,4 +445,90 @@ describe('official Codex profiles', () => {
     expect(h.spawn.mock.calls.map((c) => c[1])).toEqual([['app-server'], ['login']]);
     expect(children.every((c) => c.kill.mock.calls.length === 1)).toBe(true);
   });
+
+  // Production 2026-12-01 (`profiling`/`cooker02`), unit: short-lived Codex `app-server`
+  // intermittently exits before replying to `account/rateLimits/read`. Previous tests
+  // only covered JSON-RPC error/timeout, not unexpected child `close` recovery and
+  // mutating-RPC non-retry boundaries.
+  it('retries a read-only quota RPC once on unexpected app-server close and succeeds on attempt 2', async () => {
+    vi.useFakeTimers();
+    const baseSpawn = h.spawn.getMockImplementation()!;
+    let spawns = 0;
+    h.spawn.mockImplementation((binary: string, args: string[], options: unknown) => {
+      const child = baseSpawn(binary, args, options);
+      if (++spawns === 1) {
+        child.stdin.write.mockImplementationOnce(() => {
+          queueMicrotask(() => child.emit('close', 1, null));
+        });
+      }
+      return child;
+    });
+    const pending = codexAccountRpc('/fixture/second', 'account/rateLimits/read', {});
+    await vi.advanceTimersByTimeAsync(150);
+    await expect(pending).resolves.toMatchObject({
+      account: { email: '/fixture/second@example.test' },
+    });
+    expect(h.spawn).toHaveBeenCalledTimes(2);
+    expect(children.every((c) => c.kill.mock.calls.length === 1)).toBe(true);
+  });
+
+  it('aborts read-only retry without spawning a second process if credential proof flips during backoff', async () => {
+    vi.useFakeTimers();
+    const baseSpawn = h.spawn.getMockImplementation()!;
+    let allowed = true;
+    h.spawn.mockImplementationOnce((binary: string, args: string[], options: unknown) => {
+      const child = baseSpawn(binary, args, options);
+      child.stdin.write.mockImplementationOnce(() => {
+        queueMicrotask(() => child.emit('close', 1, null));
+      });
+      return child;
+    });
+    const pending = expect(
+      codexAccountRpc('/fixture/second', 'account/rateLimits/read', {}, () => allowed),
+    ).rejects.toThrow('Codex account changed before dispatch');
+    await Promise.resolve();
+    allowed = false;
+    await vi.advanceTimersByTimeAsync(150);
+    await pending;
+    expect(h.spawn).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects with connection closed after both read-only attempts close unexpectedly', async () => {
+    vi.useFakeTimers();
+    const baseSpawn = h.spawn.getMockImplementation()!;
+    h.spawn.mockImplementation((binary: string, args: string[], options: unknown) => {
+      const child = baseSpawn(binary, args, options);
+      child.stdin.write.mockImplementationOnce(() => {
+        queueMicrotask(() => child.emit('close', 1, null));
+      });
+      return child;
+    });
+    const pending = expect(
+      codexAccountRpc('/fixture/second', 'account/rateLimits/read', {}),
+    ).rejects.toThrow('Codex account connection closed');
+    await vi.advanceTimersByTimeAsync(150);
+    await pending;
+    expect(h.spawn).toHaveBeenCalledTimes(2);
+    expect(children.every((c) => c.kill.mock.calls.length === 1)).toBe(true);
+  });
+
+  it.each([
+    ['account/rateLimitResetCredit/consume', { idempotencyKey: 'key' }],
+    ['account/read', { refreshToken: true }],
+  ])('never retries mutating RPC %s on unexpected app-server close', async (method, params) => {
+    vi.useFakeTimers();
+    const baseSpawn = h.spawn.getMockImplementation()!;
+    h.spawn.mockImplementationOnce((binary: string, args: string[], options: unknown) => {
+      const child = baseSpawn(binary, args, options);
+      child.stdin.write.mockImplementationOnce(() => {
+        queueMicrotask(() => child.emit('close', 1, null));
+      });
+      return child;
+    });
+    const pending = expect(codexAccountRpc('/fixture/second', method, params))
+      .rejects.toThrow('Codex account connection closed');
+    await vi.advanceTimersByTimeAsync(500);
+    await pending;
+    expect(h.spawn).toHaveBeenCalledTimes(1);
+  });
 });

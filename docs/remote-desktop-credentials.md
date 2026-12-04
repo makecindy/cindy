@@ -8,14 +8,16 @@ Mobile places **Security** at the bottom of the remote desktop control panel,
 after display settings. Automatic unlock defaults off. Face ID only protects a
 saved password; turning automatic unlock off deletes the local saved password.
 
-Automatic unlock supports iOS controlling macOS or supported Linux lock screens
-(see the Linux integration and acceptance limits below), and macOS Desktop controlling
-macOS. Android and Windows viewers hide the unsupported
-automatic-unlock and biometric settings; its independent lock-on-exit setting
-remains available when the host advertises support. This does not add a new server,
-identity registry, database migration, or server deployment requirement. The existing
-relay still authenticates the account and carries messages. Native iOS/macOS
-credential code performs no identity-directory HTTP requests or polling.
+Automatic unlock supports iOS and Android controlling macOS or supported Linux lock
+screens (see the Linux integration and acceptance limits below), and macOS Desktop
+controlling macOS. Android needs an app build whose native module reports
+`localUnlockIdentity` (see [Android: local descriptors](#android-local-descriptors));
+older Android builds and Windows viewers hide the unsupported automatic-unlock and
+biometric settings, while the independent lock-on-exit setting remains available when
+the host advertises support. This does not add a new server, identity registry,
+database migration, or server deployment requirement. The existing relay still
+authenticates the account and carries messages. Native iOS/macOS/Android credential
+code performs no identity-directory HTTP requests or polling.
 
 ## Automatic first setup and trust
 
@@ -106,12 +108,30 @@ signing or add a user setting. Keep the same certificate across local rebuilds.
 The helper is signed with a stable identifier and verified before entering the
 build cache; cached executables are verified before use.
 
+On supported Macs, the stable Personal runtime builds the credential helper and
+its SwiftPM resource bundle when preparing the signed app. Its receipt selects
+the bundled helper, whose certificate and identifier are checked before launch.
+Source checkouts and older Personal runtimes use a source-hashed signed binary
+cache and share SwiftPM build products under a per-profile build lock.
+
 An identity created by an older ad-hoc helper may require one macOS Keychain
 approval after switching to the signed build. Preserve that key and all saved pins;
-do not reset the Keychain or broaden its ACL. Setup/signing calls have a bounded
-50-second allowance within the existing remote desktop transport budget, and
-background status polling pauses during those calls. Ordinary remote desktop
-connections do not depend on this helper or on that authorization.
+do not reset the Keychain or broaden its ACL. The 50-second setup RPC allowance
+starts after local helper startup. The host polls native status while an
+authenticated peer is active and stops after the last one closes or expires.
+Background polls pause during interactive setup. Incoming exchanges still
+validate native session expiry and the console account.
+
+The desktop viewer reads local settings when host capabilities arrive. A failed
+unlock leaves the last confirmed settings visible. Windows can reuse one idle
+helper, and concurrent operations use separate native sessions. Closing a window
+during authentication revokes its operation.
+
+Current iOS native builds advertise local descriptor support. Earlier native
+builds still receive the access token during configuration. A new protected
+operation can wait briefly for a system authentication sheet to yield focus.
+Entering the background cancels credential use. Opening the Face ID sheet
+keeps the current viewer and security settings on screen.
 
 ## Setup diagnostics
 
@@ -314,6 +334,44 @@ the settings panel and asynchronous feedback, not to different keyboard layouts.
 Light/Dark use the same geometry and semantic colors. Automated layout-contract
 checks do not replace physical-device visual acceptance.
 
+## Android: local descriptors
+
+Android uses the same trust model and wire protocol as iOS; hosts need no change.
+`configure` creates (or reuses) the installation's non-exportable Android Keystore
+P-256 key and returns a public `LocalCredentialIdentity` descriptor, byte-identical to
+Swift's encoding. The host descriptor from the authenticated connection must name the
+expected device, account and region; setup pins its exact key, and later connections
+fail closed on a changed key. The removed identity-directory client (enrolment,
+lookups and a 10-second re-verification poll against an undeployed service) is not
+replaced by any network call. The controller transaction is the pure
+`ControllerCredentialSession.kt`, mirroring the Swift class; JSON strings use the
+Swift/Python escaping, so identifiers containing `/` or U+2028 hash to the same session.
+
+Secrets are AES-GCM encrypted under a per-binding Keystore key, with the full binding
+as AAD, in `noBackupFilesDir`; non-secret settings (pin, binding, biometric preference)
+sit beside them. Every key requires user authentication, so removing or resetting the
+screen lock invalidates it irreversibly, like an iOS `WhenPasscodeSetThisDeviceOnly`
+item; setting a new lock does not bring the old secret back. Without biometric
+verification a screen unlock in the last 10 minutes authorizes the key with no prompt;
+once that window expires the system asks once for the PIN, pattern, password or strong
+biometric (before Android 11, any biometric the support library offers; a biometric
+that does not authorize the key fails closed). Biometric verification
+uses a strong-biometric-only key invalidated by new enrollment (no device-credential
+fallback), so the successful prompt decrypts the actual secret. Changing the option
+re-encrypts under a new protection version before replacing settings; turning automatic
+unlock off deletes only the secret. Backgrounding (`OnActivityEntersBackground`) closes
+the session and cancels any prompt or password dialog. The module exports the same
+method names, argument order and results as iOS, so the shared hook needs no Android
+branch; installs without `localUnlockIdentity` keep the setting hidden.
+
+Validation: `./gradlew :cindy-remote-credentials:testDebugUnitTest writeInteropClasspath`
+in a prebuilt Android project, then run `swift test --filter AndroidInteropTests` in
+`packages/remote-credentials-native` with `CINDY_CREDENTIAL_JVM_CLASSPATH` (the written
+classpath) and `CINDY_CREDENTIAL_JAVA`. The interop test drives the Android controller
+through rejected and accepted passwords and a desktop request against the real Swift
+`HostCredentialSession`. Keystore, BiometricPrompt and a physical unlock still require
+on-device acceptance.
+
 ## Linux: existing system interfaces only
 
 The Linux adapter reuses the v1 signed/encrypted credential messages and the iOS
@@ -387,6 +445,6 @@ The existing native password/biometric labels still say “Mac”. This change k
 those bundled resources unchanged to avoid requiring a new mobile installation
 solely for wording. Linux credential support does not depend on that label.
 Correcting it to “computer” requires a separately approved native mobile release:
-the resource is included in both iOS and Android runtime fingerprints, even though
-Android automatic unlock remains hidden. Do not describe unpublished mobile code
-as delivered to the phone.
+the resource is included in both iOS and Android runtime fingerprints. Android
+automatic unlock likewise arrives only with a new Android installation. Do not
+describe unpublished mobile code as delivered to the phone.

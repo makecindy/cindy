@@ -53,7 +53,105 @@
       "memory": "記憶體",
       "lastSeen": "最近上線",
       "deviceId": "裝置 ID"
-    }
+    },
+    "platform": {
+      "macos": "macOS",
+      "linux": "Linux",
+      "windows": "Windows",
+      "cloud": "雲端主機",
+      "unknown": "電腦"
+    },
+    "connection": {
+      "direct": "E2EE 直連",
+      "relay": "E2EE 中繼",
+      "deviceLink": "Device Link",
+      "offline": "離線",
+      "pending": "路徑待確認"
+    },
+    "signal": {
+      "excellent": "極佳",
+      "good": "良好",
+      "fair": "一般",
+      "slow": "較慢",
+      "unavailable": "尚無延遲資料",
+      "rttUnavailable": "—",
+      "rtt": "{{value}} ms"
+    },
+    "transport": {
+      "udp": "UDP",
+      "webrtc": "WebRTC",
+      "websocket": "WebSocket",
+      "peerRelay": "對端 {{transport}}",
+      "turn": "WebRTC (TURN)"
+    },
+    "quickActionsSection": "快捷操作",
+    "infoSection": "裝置資訊",
+    "manageSection": "管理",
+    "liveStatus": {
+      "sectionTitle": "即時狀態",
+      "refreshA11y": "重新整理即時狀態",
+      "loading": "正在讀取即時狀態…",
+      "updateRequired": "更新這台電腦上的 Cindy 後即可檢視即時狀態。",
+      "unavailable": "暫時無法讀取即時狀態。",
+      "cpuLabel": "CPU",
+      "memoryLabel": "記憶體",
+      "diskLabel": "磁碟",
+      "cpuValue": "{{percent}}% · {{cores}} 核心",
+      "cpuCoresOnly": "{{cores}} 核心",
+      "memoryValue": "可用 {{available}} / {{total}}",
+      "diskValue": "剩餘 {{free}} / {{total}}",
+      "activeNow": "使用中",
+      "idleMinutes": "閒置 {{count}} 分鐘",
+      "idleHours": "閒置 {{count}} 小時",
+      "onBattery": "電池供電",
+      "onBatteryShort": "電池",
+      "pluggedIn": "已接電源",
+      "noRunningTasks": "閒置就緒",
+      "runningTasksCount": "{{count}} 個任務執行中",
+      "compactCpu": "CPU {{percent}}%",
+      "compactMemoryFree": "可用記憶體 {{size}}",
+      "compactDiskFree": "磁碟餘 {{size}}",
+      "availableShort": "可用",
+      "freeShort": "剩餘",
+      "totalAndUsed": "共 {{total}} · 已用 {{percent}}%",
+      "totalOnly": "共 {{total}}",
+      "coresMeta": "{{cores}} 核心",
+      "loadMeta": "負載 {{load}}",
+      "refreshShort": "重新整理"
+    },
+    "peerUpdate": {
+      "sectionTitle": "應用程式更新",
+      "checking": "正在檢查更新…",
+      "availableTitle": "有新版本 {{version}}",
+      "currentVersion": "目前版本 {{version}}",
+      "action": "更新",
+      "actionA11y": "將 Cindy 更新至 {{version}}",
+      "downloading": "正在下載 {{version}}…",
+      "relaunching": "正在重啟更新到 {{version}}…",
+      "updatingShort": "更新中",
+      "updatingFooter": "更新完成後該電腦會自動重新連線，可離開此頁面。",
+      "upToDate": "已是最新版本",
+      "recheckA11y": "重新檢查 Cindy 更新",
+      "checkFailed": "暫時無法檢查更新。",
+      "listBadgeA11y": "更新「{{name}}」上的 Cindy 到 {{version}}",
+      "confirm": {
+        "title": "更新「{{name}}」上的 Cindy？",
+        "description": "將把 Cindy 從 {{from}} 更新到 {{to}}。更新完成後該裝置會重啟 Cindy，遠端連線會短暫中斷。",
+        "busyWarning": "該裝置目前有執行中的任務或背景工作，重啟會將其中斷。",
+        "linuxPermissionHint": "Linux 受管安裝可能需要在目標裝置上輸入系統密碼。",
+        "windowsPermissionHint": "若安裝在受保護目錄，可能需要在目標裝置上確認系統權限。",
+        "action": "立即更新"
+      },
+      "feedback": {
+        "started": "已開始將「{{name}}」更新到 {{version}}",
+        "relaunching": "「{{name}}」正在重啟更新到 {{version}}",
+        "versionChanged": "「{{name}}」的新版本已變更，請重新確認。",
+        "noUpdate": "「{{name}}」目前沒有可安裝的新版本。",
+        "busy": "「{{name}}」正在執行另一次更新，請稍後再試。",
+        "failed": "未能更新「{{name}}」上的 Cindy。"
+      }
+    },
+    "systemSection": "系統與版本"
   },
   "common": {
     "cancel": "取消",
@@ -269,7 +367,9 @@
     "projectActions": {
       "newTask": "新增任務",
       "allTasks": "全部任務",
-      "search": "搜尋"
+      "search": "搜尋",
+      "archiveAll": "封存全部任務",
+      "unarchiveAll": "還原全部已封存任務"
     },
     "taskSuggestions": {
       "connected": "電腦已連線",
@@ -443,7 +543,8 @@
       "view": {
         "card": "卡片",
         "text": "文字",
-        "list": "列表"
+        "list": "列表",
+        "avatars": "頭像"
       },
       "taskInfoHeading": "任務資訊",
       "taskInfo": {
@@ -474,6 +575,32 @@
         "restore": "恢復任務",
         "process": "標記已處理（封存）",
         "empty": "收件匣已清空",
+        "cleared": {
+          "coffee": {
+            "title": "全部搞定啦",
+            "body": "待處理都清空了，泡杯咖啡，歇一會兒吧。"
+          },
+          "sun": {
+            "title": "今天辛苦了",
+            "body": "需要你動手的事都處理完了，起來走走，曬曬太陽。"
+          },
+          "moon": {
+            "title": "享受片刻寧靜",
+            "body": "暫時沒有等你處理的任務，有新進展會再出現在這裡。"
+          },
+          "sprout": {
+            "title": "清清爽爽",
+            "body": "深呼吸，伸個懶腰，給自己留一點空白。"
+          },
+          "armchair": {
+            "title": "收件匣空啦",
+            "body": "找個舒服的姿勢放鬆一下，這是你應得的。"
+          },
+          "music": {
+            "title": "獎勵自己一首歌",
+            "body": "手邊的事都告一段落了，戴上耳機享受一會兒。"
+          }
+        },
         "snoozeFailed": "無法儲存稍後處理時間，請檢查連線並確認任務所在電腦已更新。",
         "hours": "{{count}} 小時後",
         "hours_one": "{{count}} 小時後",
@@ -495,6 +622,32 @@
       "taskListMode": {
         "enterInbox": "切換到收件匣",
         "leaveInbox": "切換到任務列表"
+      },
+      "sortByHeading": "排序",
+      "groupHint": {
+        "device": "最外層",
+        "dialogue": "沒有專案的任務",
+        "automation": "自動化執行的任務"
+      },
+      "sortByHint": {
+        "priority": "等你處理的在前",
+        "recency": "剛動過的在前",
+        "created": "新建的在前"
+      },
+      "projectOrderHint": {
+        "custom": "長按並拖曳專案列"
+      },
+      "filterSelectedHarnesses": "已選 {{count}} 個",
+      "filterVendorPluginHeading": "來自插件",
+      "hideHeading": "隱藏",
+      "hideOptions": {
+        "automations": "自動化任務",
+        "taskCreated": "由其他任務建立的任務",
+        "teammates": "夥伴的任務"
+      },
+      "taskInfoSection": {
+        "identity": "任務標識",
+        "meta": "右側資訊 · 按勾選順序顯示"
       }
     },
     "search": {
@@ -545,6 +698,8 @@
       "saveA11y": "儲存裝置名"
     },
     "renameSession": {
+      "aiAction": "AI 重新命名",
+      "aiGenerate": "AI 產生",
       "title": "重新命名任務",
       "placeholder": "任務標題",
       "savingA11y": "正在儲存任務標題",
@@ -568,6 +723,32 @@
       "nextRunDays": "{{count}} 天後執行",
       "imminent": "即將執行",
       "stopped": "已停止"
+    },
+    "projectArchive": {
+      "manageSection": "專案管理",
+      "projectTitle": "封存「{{name}}」下的所有任務？",
+      "archiveTitle": "封存全部任務？",
+      "unarchiveTitle": "取消歸檔全部任務",
+      "archiveConfirm": "歸檔全部",
+      "unarchiveConfirm": "全部取消歸檔",
+      "archiveDescription": "將封存「{{name}}」下 {{count}} 個任務，封存後將從列表移除。",
+      "archiveDescriptionWithSkip": "將封存「{{name}}」下 {{count}} 個任務，{{skip}}會保留。",
+      "unarchiveDescription": "將恢復該專案下 {{count}} 個已歸檔任務。恢復後將從「已歸檔」列表移除，並回到「活躍」列表。",
+      "skipRunning": "{{count}} 個執行中",
+      "skipPinned": "{{count}} 個已置頂",
+      "skipAttached": "{{count}} 個已綁定 IM",
+      "skipSeparator": "、",
+      "dirtyWorktreeWarning": "其中 {{count}} 個 worktree 有未提交改動，封存時會先保存更改快照再回收目錄。",
+      "allPinnedOrRunning": "該專案下任務全部已置頂或在執行中，無可歸檔項",
+      "allPinned": "該專案下任務全部已置頂，不會歸檔",
+      "allRunning": "該專案下所有任務都在執行中，請先停止後再歸檔",
+      "archiveEmpty": "該專案下沒有可歸檔的任務",
+      "unarchiveEmpty": "該專案下沒有可取消歸檔的任務",
+      "archivePartialFailure": "已歸檔 {{ok}} 個，{{fail}} 個失敗，請重試",
+      "unarchivePartialFailure": "已恢復 {{ok}} 個，{{fail}} 個失敗，請重試",
+      "previewFailed": "讀取專案任務失敗，請稍後重試。",
+      "unsupported": "這台電腦上的 Cindy 版本暫不支援整專案封存，請先更新電腦端。",
+      "skippedNotice": "已略過{{skip}}的任務"
     }
   },
   "detail": {
@@ -868,12 +1049,13 @@
       "dingtalk": "釘釘",
       "discord": "Discord"
     },
-    "voice": "語音通話"
+    "voice": "語音通話",
+    "wallpaper": "桌布"
   },
   "companionImport": {
     "title": "匯入夥伴",
     "entry": "從其他 Agent 匯入",
-    "description": "選擇要從 Hermes 或 OpenClaw 帶來的內容。",
+    "description": "選擇要從 Hermes、OpenClaw 或 Grok Bot 帶來的內容。",
     "empty": "這台電腦上沒有找到已安裝的 Agent。",
     "personality": "性格與做事習慣",
     "memory": "關於你的記憶",
@@ -937,7 +1119,12 @@
     "bots": "訊息機器人",
     "botsNote": "匯入後，{{source}} 裡的這些機器人會停用，由夥伴接管。",
     "sourceDisabled": "原本已停用",
-    "botOwner": "主人 ID {{id}}"
+    "botOwner": "主人 ID {{id}}",
+    "grokBotExportInvalid": "未能識別有效的 Grok Bot 匯出內容。請複製 Bot 的完整 JSON 回覆，或選擇匯出檔案（.json / .zip）。",
+    "grokBotExportSecrets": "匯出內容包含金鑰或權杖欄位，已拒絕讀取。請移除敏感資訊後重新匯出。",
+    "grokBotReviewNote": "未勾選的記憶與自動化不會直接寫入，建立後將交由這位夥伴陪你核對上下文再整理落地。",
+    "grokBotPausedNote": "直接匯入的自動化預設暫停，請先在 Grok Bot 中關閉原任務後再啟用。",
+    "loading": "正在尋找已安裝的 Agent…"
   },
   "glance": {
     "open": "{{name}}的近況",

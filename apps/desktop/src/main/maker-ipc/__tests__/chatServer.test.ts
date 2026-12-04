@@ -1,5 +1,6 @@
 import * as groupChatContract from '@cindy/maker-shared/botGroupChat';
 import { createGroupAssistantTasks } from '../groupAssistantTask.js';
+import { createChatExecutionCore, type ChatExecutionCorePorts } from '../chatExecutionCore.js';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
@@ -135,6 +136,30 @@ describe('splitChatMessageText', () => {
     const loneSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
     expect(pieces.some(piece => loneSurrogate.test(piece))).toBe(false);
     expect(pieces.join('')).toBe(`${'a'.repeat(7999)}😀${'b'.repeat(10)}`);
+  });
+});
+
+// #14349 / unit: the shared execution reader is the last boundary before both HTTP
+// request ports. Existing source/quote tests only supplied valid rooms. A malformed
+// room with a valid message must reject locally, including work-queue reads.
+describe('execution message room boundary', () => {
+  const roomId = '10000000-0000-4000-8000-000000000001';
+  const messageId = '50000000-0000-4000-8000-000000000001';
+  it.each([false, true])('validates the room before requesting a message (work=%s)', async work => {
+    const message = { id: messageId, content: [] };
+    const request = vi.fn(async () => message);
+    const workRequest = vi.fn(async () => message);
+    const core = createChatExecutionCore({ request, workRequest, runtime: {}, projection: {} } as unknown as ChatExecutionCorePorts);
+    try {
+      for (const invalid of [undefined, null, '', 'undefined', 'not-a-room-id', `${roomId}/messages`]) {
+        await expect(core.readMessage(invalid as string, messageId, work)).rejects.toMatchObject({ name: 'ZodError' });
+      }
+      expect(request).not.toHaveBeenCalled();
+      expect(workRequest).not.toHaveBeenCalled();
+      await expect(core.readMessage(roomId, messageId, work)).resolves.toBe(message);
+      expect(work ? workRequest : request).toHaveBeenCalledExactlyOnceWith(`/conversations/${roomId}/messages/${messageId}`);
+      expect(work ? request : workRequest).not.toHaveBeenCalled();
+    } finally { core.dispose(); }
   });
 });
 
@@ -1414,7 +1439,7 @@ describe('Chat Server result delivery and refresh', () => {
     const fields = vi.mocked(deps.log.warn).mock.calls.find(([name]) => name === 'Chat request failed')![1] as Record<string, unknown>;
     expect(fields).toMatchObject({ route: '/conversations/:id/messages', status: 400, code: 'INVALID_INPUT' });
     // Code locations of this build only: a base file name and line, no directory.
-    expect(fields.caller).toMatch(/^[\w$<>]*@chatServer\.ts:\d+( < [\w$<>]*@[\w.$-]+:\d+)?$/);
+    expect(fields.caller).toMatch(/^[\w$<>]*@chatGroupSend\.ts:\d+( < [\w$<>]*@[\w.$-]+:\d+)?$/);
     expect(JSON.stringify(fields)).not.toContain(roomId);
   });
 
@@ -1699,6 +1724,113 @@ describe('Chat Server result delivery and refresh', () => {
     await vi.advanceTimersByTimeAsync(2000);
     expect(deps.dispatch).toHaveBeenCalledOnce();
   }
+
+  // greptile #13827：说明原先只加在 buildMemberTurnPrompt 上，正式群聊走的是这里的
+  // buildPrompt，伙伴根本收不到「怎么往群里发文件」。这条从生产入口断言，防止再写错位置。
+  it('tells a member how to send a file to the group (production prompt)', async () => {
+    fixture.handle.mockImplementation(route => {
+      if (route === '/executions/claim') {
+        const next = claimed ? null : { ...execution, access_mode: 'owner' };
+        claimed = true;
+        return { body: { execution: next } };
+      }
+      return response(route);
+    });
+    await start();
+    const prompt = vi.mocked(deps.dispatch).mock.calls[0][0].message;
+    expect(prompt).toContain('link it in your reply as Markdown with a path inside your working directory');
+    expect(prompt).toContain('A path outside your working directory is not uploaded');
+  });
+  it('records the execution trace through the production Chat Server entry', async () => {
+    const trace: string[] = [];
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/executions/claim') trace.push('claim');
+      if (method === 'POST' && body?.action) trace.push(String(body.action));
+      return response(route);
+    });
+    deps.dispatch = vi.fn(async input => {
+      trace.push('dispatch');
+      await input.onAccepted?.();
+      trace.push('receipt');
+      return { ok: true as const, targetSessionId: input.targetSessionId, wakeKind: 'queued' };
+    });
+    await start();
+    await service.settleLaneTurn({ ...terminal, activeInputClientId: vi.mocked(deps.dispatch).mock.calls[0]![0].clientId });
+    expect(trace).toEqual(['claim', 'heartbeat', 'dispatch', 'receipt', 'complete']);
+  });
+
+  // PR #14263 / bot-group-chat.md §4.4, unit: the production stop and terminal
+  // entries must retain their wire actions and lane aborts across extraction.
+  // Existing lost-receipt and stale-epoch tests do not hold reply preparation,
+  // the post-completion plan read, or a cancellation receipt while another stop arrives.
+  it.each(['preparing reply', 'reply already posted', 'cancel receipt pending'] as const)('preserves Desktop stop behavior with %s', async phase => {
+    const hold = Promise.withResolvers<void>();
+    const planId = '70000000-0000-4000-8000-000000000001';
+    const plan = { id: planId, kind: 'talk', revision: 1, source_message_id: execution.source_message_id,
+      request_text: 'Discuss', organizer_id: botId, creator_id: selfId, status: 'running', current_step: 0,
+      steps: [{ position: 0, botId, botName: 'Bot', task: 'Discuss', status: 'running' }] };
+    const source = { id: execution.source_message_id, seq: '1', authorId: selfId, author: { kind: 'human', name: 'Me' },
+      origin: 'user', deleted: false, threadRootId: null, content: [{ type: 'text', text: 'Discuss' }] };
+    const leased = phase === 'reply already posted' ? { ...execution, plan_id: planId, plan_step: 0 } : execution;
+    const trace: string[] = [];
+    let posted = false;
+    if (phase === 'preparing reply') {
+      replyFiles.prepare.mockImplementation(async text => {
+        trace.push('prepare');
+        await hold.promise;
+        return { text, attachments: [] };
+      });
+    }
+    deps.abortLane = vi.fn(async () => { trace.push('abort'); });
+    deps.onStepSettled = vi.fn();
+    fixture.handle.mockImplementation(async (route, _method, body) => {
+      if (route === '/executions/claim') {
+        const next = claimed ? null : leased;
+        claimed = true;
+        return { body: { execution: next } };
+      }
+      if (route.endsWith('/executions')) return { body: [leased] };
+      if (route.includes('/messages?')) return { body: [source] };
+      if (route.endsWith(`/messages/${source.id}`)) return { body: source };
+      // The round's execution list can be older than the already-published reply.
+      if (route.endsWith(`/plans?ids=${planId}`)) {
+        if (posted) { trace.push('read step'); await hold.promise; }
+        return { body: [plan] };
+      }
+      if (body?.action === 'complete') { trace.push('complete'); posted = true; }
+      if (body?.action === 'stop') trace.push('stop');
+      if (body?.action === 'cancel') {
+        trace.push('cancel');
+        if (phase === 'cancel receipt pending') await hold.promise;
+      }
+      if (body?.action === 'fail') trace.push('fail');
+      return response(route);
+    });
+    await start();
+    const finishing = phase === 'cancel receipt pending' ? undefined : service.settleLaneTurn(terminal);
+    const beforeStop = phase === 'preparing reply' ? ['prepare']
+      : phase === 'reply already posted' ? ['complete', 'read step'] : [];
+    await vi.advanceTimersByTimeAsync(0);
+    expect(trace).toEqual(beforeStop);
+    const stop = service.stopRound(roomId);
+    await vi.advanceTimersByTimeAsync(0);
+    const stopping = [...beforeStop, 'stop', 'abort'];
+    expect(trace).toEqual(phase === 'cancel receipt pending' ? [...stopping, 'cancel'] : stopping);
+    const repeated = phase === 'cancel receipt pending' ? service.stopRound(roomId) : undefined;
+    await vi.advanceTimersByTimeAsync(0);
+    hold.resolve();
+    expect(await stop).toEqual({ ok: true });
+    if (repeated) expect(await repeated).toEqual({ ok: true });
+    if (finishing) expect(await finishing).toBe(true);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(trace).toEqual(repeated ? [...stopping, 'cancel', 'stop'] : [...stopping, 'cancel']);
+    expect(deps.abortLane).toHaveBeenCalledExactlyOnceWith('lane');
+    expect(deps.dispatch).toHaveBeenCalledOnce();
+    expect(fixture.handle.mock.calls.find(([, , body]) => body?.action === 'cancel')?.[2]).toMatchObject({
+      epoch: execution.epoch, operationId: `chat:${execution.id}:${execution.epoch}:cancel`,
+    });
+  });
+
   // bot-group-chat.md §7.5: with no folder chosen here, a reply to the owner works in the one
   // registered project whose origin is the group's repository. Another member's reply never does,
   // even with `tools` access: the folder's work runs with the owner's logins.
@@ -2237,9 +2369,18 @@ describe('Chat Server result delivery and refresh', () => {
     expect(prompt.includes('An @name in your final reply wakes that teammate')).toBe(supported);
     const data = [...prompt.matchAll(/<untrusted-data>\n(.*?)\n<\/untrusted-data>/g)].map(match => JSON.parse(match[1])).find(block => block.participants);
     expect(data.participants.columns).toEqual(['name', 'kind', 'owner', 'description', 'you']);
-    expect(data.participants.rows).toContainEqual(['Bot (Owner)', 'bot', 'Owner', 'Writes the code', true]);
-    expect(data.participants.rows).toContainEqual(['Luna (Owner)', 'bot', 'Owner']);
+    // Own companions read without the owner suffix unless another member shares the name:
+    // the group's Cindy, or Alice's Luna in that case.
+    const namesake = requesterName === 'Luna';
+    expect(data.participants.rows).toContainEqual(['Bot', 'bot', 'Owner', 'Writes the code', true]);
+    expect(data.participants.rows).toContainEqual([namesake ? 'Luna (Owner)' : 'Luna', 'bot', 'Owner']);
+    expect(data.participants.rows).toContainEqual(['Cindy (Owner)', 'bot', 'Owner']);
+    if (namesake) expect(data.participants.rows).toContainEqual(['Luna (Alice)', 'bot', 'Alice']);
     expect(data.currentRequest.replyToMention).toBe(supported ? `@${requesterName} (Owner)` : undefined);
+    // Nobody else is in this group, so the owner's own screen shows every companion plainly.
+    const shown = await service.getGroup(roomId);
+    if (!shown.ok) throw new Error(shown.errorCode);
+    expect(shown.group.members.filter(m => m.isOwned && m.actorKind === 'bot').map(m => m.name)).toEqual(['Bot', 'Luna', 'Cindy']);
     await service.settleLaneTurn({ ...terminal, resultText: `${data.currentRequest.replyToMention ?? ''} review done. @Bot is done. @Cindy, anything to add?` });
     if (supported) expect(deliveries()[0][2].mentions).toEqual([requesterId, groupCindy]);
     else expect(deliveries()[0][2]).not.toHaveProperty('mentions');
@@ -2857,8 +2998,8 @@ describe('Chat Server result delivery and refresh', () => {
       expect(input!.message).toContain('Answer whoever asked.');
       const context = [...input!.message.matchAll(/<untrusted-data>\n(.*?)\n<\/untrusted-data>/g)]
         .map(match => JSON.parse(match[1])).find(block => block.teammates);
-      expect(context.teammates).toContainEqual({ name: 'Luna (Chris)' });
-      expect(context.replyToMention).toBe(sender === 'teammate' ? '@Luna (Chris)' : undefined);
+      expect(context.teammates).toContainEqual({ name: 'Luna' });
+      expect(context.replyToMention).toBe(sender === 'teammate' ? '@Luna' : undefined);
       const reply = { ...terminal, sessionId: input!.targetSessionId, resultText: sender === 'user' ? '@Luna please draft the offer' : `${context.replyToMention} review done` };
       expect(await service.settleLaneTurn({ ...reply, activeInputClientId: null })).toBe(false);
       expect(await service.settleLaneTurn({ ...reply, activeInputClientId: input!.clientId })).toBe(true);
@@ -3004,7 +3145,7 @@ describe('Chat Server result delivery and refresh', () => {
       const removed = new Set<string>();
       const store = { read: () => structuredClone(assistantStore.value) as Record<string, import('../chatServerWorkspaces.js').ChatAssistantSessionRecord>,
         save: (value: Record<string, import('../chatServerWorkspaces.js').ChatAssistantSessionRecord>) => { assistantStore.value = structuredClone(value); } };
-      const tasks = createGroupAssistantTasks({ current: () => true, store: () => store,
+      const tasks = createGroupAssistantTasks({ current: () => true, store: () => store, groupChannel: () => t('bots.groupChat.mask.catchup.main'),
         folders: { registered: async () => true, forWork: async () => ({ dir, auto: false, continueConversation: false }) },
         ensureSession: async ({ sessionId }) => ({ ok: true, sessionId: sessionId && !removed.has(sessionId) ? sessionId : `task-${++count}` }) });
       const group = { id: roomId, name: 'Room', project: null };
@@ -3408,6 +3549,7 @@ describe('Chat Server result delivery and refresh', () => {
       // No binding and no reason means the requester's own computer wait, not a room-wide outage.
       expect(result.group.messages.map(m => m.id)).toEqual([source.id]);
       expect(result.group.assistantComputers).toEqual([{ id: 'studio-device', name: expect.any(String) }]);
+      expect(result.group.assistantSelfDeviceId).toBe('studio-device');
       expect(result.group.assistantDeviceWaits).toEqual([{ executionId: request(70).id, sourceMessageId: source.id, requestText: expect.any(String) }]);
       // The topic path hides the same notice instead of reporting an outage there.
       const thread = await service.chatServer!.thread({ groupId: roomId, rootId: source.id });
@@ -3415,6 +3557,33 @@ describe('Chat Server result delivery and refresh', () => {
       expect(thread.replies).toEqual([]);
       expect(await service.chatServer!.manage({ groupId: roomId, action: { type: 'assistantDevice', deviceId: 'studio-device' } })).toMatchObject({ ok: true });
       expect(fixture.handle.mock.calls.some(([route, method]) => route === `/conversations/${roomId}/assistant-device` && method === 'POST')).toBe(true);
+    });
+
+    // Unit: Chat Server availability probes and self fallback must report Cindy's display name
+    // (from deps.deviceName) instead of raw OS hostname() when available, without extra requests.
+    it.each([false, true])('reports the configured name and only reads it when the group needs a fallback (named=%s)', async named => {
+      const readDeviceName = vi.fn(() => 'Dash Studio');
+      deps.deviceName = readDeviceName;
+      const previous = fixture.handle.getMockImplementation()!;
+      fixture.handle.mockImplementation((route, method, body) => {
+        if (route === '/me') return { body: { actor: { id: selfId }, deviceId: 'studio-device',
+          capabilities: { groupAssistant: 1, groupAssistantDevice: 1, workAvailabilityVersion: 1 }, groupAssistantActorId: cindyId } };
+        if (route.endsWith('/snapshot')) return { body: { room: room(roomId), members, messages: [], cursor: '1',
+          ...(named ? { assistantComputers: [{ id: 'studio-device', name: 'Server Studio' }] } : {}) } };
+        if (route === `/conversations/${roomId}/messages?limit=100`) return { body: [] };
+        if (route === `/conversations/${roomId}/executions`) return { body: [] };
+        if (route === '/executions/availability') return { body: { items: body.botIds.map((id: string) => ({ botId: id, pending: false, enabled: true })) } };
+        return previous(route, method, body);
+      });
+      const result = await service.getGroup(roomId);
+      if (!result.ok) throw new Error(result.errorCode);
+      expect(result.group.assistantComputers).toEqual([{ id: 'studio-device', name: named ? 'Server Studio' : 'Dash Studio' }]);
+      expect(result.group.assistantSelfDeviceId).toBe('studio-device');
+      expect(readDeviceName).toHaveBeenCalledTimes(named ? 0 : 1);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(fixture.handle).toHaveBeenCalledWith('/executions/availability', 'POST', expect.objectContaining({
+        deviceName: 'Dash Studio',
+      }));
     });
 
     // MagicLizi P1 (2026-11-29): the fallback that keeps this account's own no-reason notice visible
@@ -3797,7 +3966,7 @@ describe('Chat Server result delivery and refresh', () => {
     await service.settleLaneTurn({ ...terminal, resultText: '![image](cindy-media://image) [Report](./report.pdf)' });
     expect(deliveries()).toHaveLength(0);
     await vi.advanceTimersByTimeAsync(16000);
-    expect(fixture.upload).toHaveBeenLastCalledWith(roomId, expect.any(String), [...images, pdf], expect.any(String), expect.any(Function));
+    expect(fixture.upload).toHaveBeenLastCalledWith(roomId, expect.any(String), [...images, pdf], expect.any(String), expect.any(Function), expect.any(Function));
     expect(deliveries()).toHaveLength(1);
     expect(deliveries()[0][2].content).toEqual([{ type: 'text', text: 'Delivered' }, ...blocks, processRecord]);
     expect(replyFiles.prepare).toHaveBeenCalledOnce(); expect(replyImages).toHaveBeenCalledOnce();
@@ -3835,7 +4004,11 @@ describe('Chat Server result delivery and refresh', () => {
     await realReplyFs.writeFile(report, '%PDF-1.4 report');
     const open = vi.spyOn((await import('node:fs/promises')).default, 'open');
     try {
-      const text = 'Finished the work. See [handoff](../handoff.md).' + (mode === 'mixed' ? ' [Report](./report.pdf)' : '');
+      if (mode === 'mixed') {
+        await realReplyFs.mkdir(path.join(work, 'folder'));
+        await realReplyFs.writeFile(path.join(work, 'empty.md'), '');
+      }
+      const text = 'Finished the work. See [handoff](../handoff.md).' + (mode === 'plain' ? ' [missing](./missing.txt)' : '') + (mode === 'mixed' ? ' [Report](./report.pdf) [folder](./folder) [empty](./empty.md) [gone](./gone.md)' : '');
       if (mode === 'persisted') vi.mocked((await import('../botGroupChatService.js')).readPersistedReplyText).mockResolvedValueOnce(text);
       replyScope.snapshot = { client: { drizzle: { select: (fields: object) => ({ from: () => ({ where: () => ({ limit: async () => {
         if (mode === 'owner-changed') replyScope.snapshot = null;
@@ -3867,8 +4040,14 @@ describe('Chat Server result delivery and refresh', () => {
         expect((await files[0].readBytes!()).toString()).toBe('%PDF-1.4 report');
         return [{ type: 'media', mediaId: 'report', caption: 'report.pdf' }];
       });
+      const beforeSettlement = fixture.handle.mock.calls.length;
       await service.settleLaneTurn({ ...terminal, resultText: mode === 'persisted' ? '' : text,
         ...(mode === 'persisted' ? { resultMessageClientId: 'persisted-reply' } : {}) });
+      if (mode === 'plain') {
+        const calls = fixture.handle.mock.calls.slice(beforeSettlement);
+        expect(calls.filter(([route]) => route.endsWith('/members'))).toHaveLength(1);
+        expect(calls.filter(([, , body]) => body?.action === 'heartbeat')).toHaveLength(1);
+      }
       if (mode === 'revoked' || mode === 'owner-changed' || mode === 'expired') {
         expect(deliveries()).toHaveLength(0);
         expect(open).not.toHaveBeenCalled();
@@ -3879,6 +4058,7 @@ describe('Chat Server result delivery and refresh', () => {
       expect(deliveries()[0][2].content[0].text).toContain(t('bots.groupChat.assistant.filesOutsideWorkingDir'));
       expect(deliveries()[0][2].content[0].text).not.toContain('../handoff.md');
       if (mode === 'mixed') {
+        expect(deliveries()[0][2].content[0].text).toContain(t('bots.groupChat.assistant.filesUnavailable'));
         expect(deliveries()[0][2].content).toContainEqual({ type: 'media', mediaId: 'report', caption: 'report.pdf' });
         expect(open).toHaveBeenCalledOnce();
         expect(open.mock.calls[0][0]).toBe(await realReplyFs.realpath(report));
@@ -4603,6 +4783,22 @@ describe('Chat Server result delivery and refresh', () => {
     expect(fixture.handle.mock.calls.some(([route]) => route.endsWith('/continue'))).toBe(false);
   });
 
+  // #14349 / unit: a synthetic malformed claim reaches the real lane/source callers.
+  // Prior tests exercised HTTP refusals only, not an invalid conversation field.
+  it.each(['undefined', 'not-a-room-id'])('does not request a source from a malformed claimed room: %s', async invalidRoom => {
+    fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', status: 'active' }];
+    fixture.handle.mockImplementation(route => {
+      const result = response(route);
+      if (route === '/executions/claim' && 'execution' in result.body && result.body.execution) {
+        return { body: { execution: { ...execution, conversation_id: invalidRoom } } };
+      }
+      return result;
+    });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(fixture.handle.mock.calls.some(([route]) => /\/messages\/[^/?]+$/.test(route))).toBe(false);
+    expect(deps.dispatch).not.toHaveBeenCalled();
+  });
+
   it('does not run a system source returned without the typed event context', async () => {
     fixture.handle.mockImplementation(route => route.includes('/messages?') ? { body: [joinedSource()] } : response(route));
     fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', status: 'active' }];
@@ -4732,7 +4928,7 @@ describe('Chat Server result delivery and refresh', () => {
       if (kind === 'talk') {
         expect(replyImages).toHaveBeenCalledOnce();
         expect(deliveries()[0][2].content).toEqual([{ type: 'text', text: 'image' }, imageBlock, processRecord]);
-        expect(fixture.upload).toHaveBeenCalledWith(roomId, expect.any(String), [replyImage], botId, expect.any(Function));
+        expect(fixture.upload).toHaveBeenCalledWith(roomId, expect.any(String), [replyImage], botId, expect.any(Function), expect.any(Function));
       } else expect(replyImages).not.toHaveBeenCalled();
       expect(deliveries()[0][2]).not.toHaveProperty('continueDiscussion');
     });
@@ -4823,11 +5019,13 @@ describe('Chat Server result delivery and refresh', () => {
         expect(await service.stopRound(roomId)).toMatchObject({ ok: false, errorCode: 'NOTHING_TO_STOP' });
       });
 
-      it('starts the card a request writes out, without the organizer', async () => {
+      // Own companions are written as plain names now; the earlier 「伙伴名 (主人)」 spelling, still in
+      // teammates' history and old drafts, keeps splitting into the same clean steps.
+      // #6907: that full label uses the human's group name Peer, not account name Owner.
+      it.each(['登录页：@Bot 出方案，然后 @Nova 按方案实现', '登录页：@Bot (Peer) 出方案，然后 @Nova (Peer) 按方案实现'])('starts the card a request writes out, without the organizer: %s', async text => {
         divisionServer();
         deps.decidePlan = vi.fn() as typeof deps.decidePlan;
-        // #6907: full labels use the human's group name Peer, not account name Owner.
-        await send('登录页：@Bot (Peer) 出方案，然后 @Nova (Peer) 按方案实现');
+        await send(text);
         expect(posts().find(([route]) => route === `/conversations/${roomId}/messages`)![2]).toMatchObject({ deferExecution: true });
         expect(posts().find(([route]) => route === `/conversations/${roomId}/plans`)![2]).toMatchObject({ sourceMessageId: sourceId,
           steps: [{ botId, task: '出方案' }, { botId: otherBot, task: '按方案实现' }] });
@@ -5939,6 +6137,365 @@ describe('Chat Server result delivery and refresh', () => {
     expect(await service.listGroups()).toMatchObject({ ok: true });
     expect(listReads()).toBe(2);
     expect(attempts).toBe(2);
+  });
+
+  // Regression: dissolved/archived rooms must stay searchable from GET /conversations metadata
+  // without issuing per-room /snapshot, /executions, /plans or WS subscribe traffic; opening
+  // one on demand (or its thread) must hydrate members without subscribing, and failing active
+  // rooms must still return retryAt instead of masking the error behind inactive rows.
+  it('skips per-room summary reads and WS subscriptions for dissolved and archived rooms', async () => {
+    const activeId = roomId;
+    const dissolvedId = '10000000-0000-4000-8000-0000000000d1';
+    const archivedId = '10000000-0000-4000-8000-0000000000a1';
+    const threadRootId = '10000000-0000-4000-8000-0000000000f1';
+    let throttleActive = false;
+    fixture.handle.mockImplementation(route => {
+      if (route.startsWith('/conversations?')) {
+        return {
+          body: [
+            room(activeId),
+            { ...room(dissolvedId), name: 'Dissolved QA', archived: true, dissolved_at: '2026-12-01T10:00:00Z' },
+            { ...room(archivedId), name: 'Archived QA', archived: true },
+          ],
+        };
+      }
+      if (throttleActive && route === `/conversations/${activeId}/snapshot`) {
+        return { status: 429, headers: { 'retry-after': '45' }, body: { error: { code: 'RATE_LIMITED' } } };
+      }
+      if (route === `/conversations/${dissolvedId}/snapshot`) {
+        return {
+          body: {
+            room: { ...room(dissolvedId), name: 'Dissolved QA', archived: true, dissolved_at: '2026-12-01T10:00:00Z' },
+            members: [{ id: selfId, kind: 'human', name: 'Me', state: 'joined', role: 'owner' }],
+            messages: [],
+            cursor: '5',
+          },
+        };
+      }
+      if (route === `/conversations/${dissolvedId}/members`) {
+        return { body: [{ id: selfId, kind: 'human', name: 'Me', state: 'joined', role: 'owner' }] };
+      }
+      if (route === `/conversations/${dissolvedId}/messages/${threadRootId}`) {
+        return {
+          body: {
+            id: threadRootId, seq: '1', conversationId: dissolvedId, authorId: selfId,
+            author: { id: selfId, kind: 'human', name: 'Me' }, origin: 'user',
+            content: [{ type: 'text', text: 'Historical topic' }], threadRootId: null,
+            createdAt: '2026-12-01T09:00:00Z',
+          },
+        };
+      }
+      if (route.startsWith(`/conversations/${dissolvedId}/messages?`)) {
+        return { body: [] };
+      }
+      return response(route);
+    });
+    const listed = await service.listGroups();
+    expect(listed.ok).toBe(true);
+    if (listed.ok) {
+      expect(listed.groups.map(g => ({ id: g.id, archived: g.archived, dissolvedAt: g.dissolvedAt }))).toEqual([
+        { id: activeId, archived: false, dissolvedAt: null },
+        { id: dissolvedId, archived: true, dissolvedAt: '2026-12-01T10:00:00Z' },
+        { id: archivedId, archived: true, dissolvedAt: null },
+      ]);
+    }
+    const inactiveCalls = fixture.handle.mock.calls.filter(([route]) => route.includes(dissolvedId) || route.includes(archivedId));
+    expect(inactiveCalls).toEqual([]);
+
+    // Opening a dissolved room on demand reads its snapshot/messages without /executions or empty /plans.
+    const opened = await service.getGroup(dissolvedId);
+    expect(opened).toMatchObject({ ok: true, group: { id: dissolvedId, archived: true, dissolvedAt: '2026-12-01T10:00:00Z' } });
+    expect(fixture.handle.mock.calls.some(([route]) => route.includes(`${dissolvedId}/executions`))).toBe(false);
+    expect(fixture.handle.mock.calls.some(([route]) => route.includes(`${dissolvedId}/plans`))).toBe(false);
+
+    // Subsequent listGroups reuses the in-memory summary (preserving members for settings drawer) with zero extra HTTP.
+    const dissolvedCallsAfterOpen = fixture.handle.mock.calls.filter(([route]) => route.includes(dissolvedId)).length;
+    const relisted = await service.listGroups();
+    expect(relisted.ok).toBe(true);
+    if (relisted.ok) {
+      const dissolvedSummary = relisted.groups.find(g => g.id === dissolvedId);
+      expect(dissolvedSummary?.members).toEqual([expect.objectContaining({ actorId: selfId, role: 'owner' })]);
+    }
+    expect(fixture.handle.mock.calls.filter(([route]) => route.includes(dissolvedId)).length).toBe(dissolvedCallsAfterOpen);
+
+    // Opening a thread inside a dissolved room must not subscribe it on WS or fetch /executions.
+    const thread = await service.chatServer!.thread!({ groupId: dissolvedId, rootId: threadRootId });
+    expect(thread).toMatchObject({ ok: true });
+    expect(fixture.handle.mock.calls.some(([route]) => route.includes(`${dissolvedId}/executions`))).toBe(false);
+
+    // WS reconnect must subscribe only the active room, never the dissolved/archived rooms.
+    await vi.advanceTimersByTimeAsync(2000);
+    const socket = fixture.sockets[0]!;
+    Object.defineProperty(socket, 'readyState', { value: 1 });
+    const sendMock = vi.mocked(socket.send);
+    sendMock.mockClear();
+    socket.emit('message', JSON.stringify({ type: 'ready' }));
+    await vi.advanceTimersByTimeAsync(0);
+    const subscribedScopes = sendMock.mock.calls
+      .map(([raw]) => JSON.parse(String(raw)) as { type?: string; scope?: string })
+      .filter(frame => frame.type === 'subscribe')
+      .map(frame => frame.scope);
+    expect(subscribedScopes).toContain(`conversation:${activeId}`);
+    expect(subscribedScopes).not.toContain(`conversation:${dissolvedId}`);
+    expect(subscribedScopes).not.toContain(`conversation:${archivedId}`);
+
+    // If all active rooms fail with 429, listGroups fails with retryAt instead of returning only inactive rows.
+    throttleActive = true;
+    const failed = await service.listGroups();
+    expect(failed).toMatchObject({ ok: false, retryAt: expect.any(Number) });
+  });
+
+  // Regression: dissolving a followed room sends an immediate WS unsubscribe and skips reconnect subscribe,
+  // and a 429 on mentions/read pauses background refreshes and logs a readable route template.
+  it('stops following a room after dissolve and backs off background listGroups after mentions/read 429', async () => {
+    deps.log = { warn: vi.fn() };
+    fixture.handle.mockImplementation((route, method) => {
+      if (route === '/me') return { body: { actor: { id: selfId }, capabilities: { groupLifecycleVersion: 1, personalMask: 1 } } };
+      if (route === `/conversations/${roomId}/snapshot`) {
+        return { body: { ...response(route).body, members: [{ id: selfId, ownerActorId: selfId, kind: 'human', name: 'Me', state: 'joined', role: 'owner' }] } };
+      }
+      if (route === `/conversations/${roomId}/dissolve` && method === 'POST') {
+        return { body: { revision: 2, dissolvedAt: '2026-12-03T06:00:00Z', dissolvedBy: selfId } };
+      }
+      if (route === `/conversations/${roomId}/mentions/read` && method === 'POST') {
+        return { status: 429, headers: { 'retry-after': '45' }, body: { error: { code: 'RATE_LIMITED' } } };
+      }
+      if (route.startsWith('/conversations?')) return { body: [] };
+      return response(route);
+    });
+    expect((await service.getGroup(roomId)).ok).toBe(true);
+    await vi.advanceTimersByTimeAsync(2000);
+    const socket = fixture.sockets[0]!;
+    Object.defineProperty(socket, 'readyState', { value: 1 });
+    socket.emit('message', JSON.stringify({ type: 'ready' }));
+    await vi.advanceTimersByTimeAsync(0);
+    const sendMock = vi.mocked(socket.send);
+    sendMock.mockClear();
+
+    expect(await service.chatServer!.manage({ groupId: roomId, action: { type: 'dissolve', expectedRevision: 1 } })).toMatchObject({ ok: true });
+    const immediateFrames = sendMock.mock.calls.map(([raw]) => JSON.parse(String(raw)) as { type?: string; scope?: string });
+    expect(immediateFrames).toContainEqual({ type: 'unsubscribe', scope: `conversation:${roomId}` });
+    sendMock.mockClear();
+    socket.emit('message', JSON.stringify({ type: 'ready' }));
+    await vi.advanceTimersByTimeAsync(0);
+    const scopesAfterDissolve = sendMock.mock.calls
+      .map(([raw]) => JSON.parse(String(raw)) as { type?: string; scope?: string })
+      .filter(frame => frame.type === 'subscribe')
+      .map(frame => frame.scope);
+    expect(scopesAfterDissolve).not.toContain(`conversation:${roomId}`);
+
+    const mentionRes = await service.chatServer!.mentions!({ groupId: roomId, readIds: [execution.source_message_id], operationId: 'op-429-read' });
+    expect(mentionRes).toMatchObject({ ok: false });
+    expect(deps.log.warn).toHaveBeenCalledWith('Chat request failed', expect.objectContaining({
+      route: '/conversations/:id/mentions/read',
+      method: 'POST',
+      status: 429,
+      code: 'RATE_LIMITED',
+    }));
+    const listBefore = fixture.handle.mock.calls.filter(([route]) => route.startsWith('/conversations?')).length;
+    const deferred = await service.listGroups();
+    expect(deferred).toMatchObject({ ok: false, retryAt: expect.any(Number) });
+    expect(fixture.handle.mock.calls.filter(([route]) => route.startsWith('/conversations?')).length).toBe(listBefore);
+  });
+
+  // Regression: WS RESET_REQUIRED for a room archived offline must unsubscribe instead of re-subscribing,
+  // while a batch containing archived:true followed by archived:false keeps the room subscribed.
+  it('unsubscribes inactive rooms on WS RESET_REQUIRED and honors final archived state in a changes batch', async () => {
+    let archivedOffline = false;
+    fixture.handle.mockImplementation(route => {
+      if (route === `/conversations/${roomId}/snapshot`) {
+        return { body: { ...response(route).body, room: { ...room(roomId), archived: archivedOffline } } };
+      }
+      return response(route);
+    });
+    expect((await service.getGroup(roomId)).ok).toBe(true);
+    await vi.advanceTimersByTimeAsync(2000);
+    const socket = fixture.sockets[0]!;
+    Object.defineProperty(socket, 'readyState', { value: 1 });
+    socket.emit('message', JSON.stringify({ type: 'ready' }));
+    await vi.advanceTimersByTimeAsync(0);
+    const sendMock = vi.mocked(socket.send);
+    sendMock.mockClear();
+
+    // Archive followed by unarchive in the same batch must keep the subscription active.
+    socket.emit('message', JSON.stringify({
+      type: 'changes',
+      scope: `conversation:${roomId}`,
+      cursor: '12',
+      changes: [
+        { type: 'conversation.updated', entityId: roomId, data: { archived: true } },
+        { type: 'conversation.updated', entityId: roomId, data: { archived: false } },
+      ],
+    }));
+    await vi.advanceTimersByTimeAsync(0);
+    const batchFrames = sendMock.mock.calls.map(([raw]) => JSON.parse(String(raw)) as { type?: string; scope?: string });
+    expect(batchFrames.some(f => f.type === 'unsubscribe' && f.scope === `conversation:${roomId}`)).toBe(false);
+
+    // RESET_REQUIRED reading an archived snapshot must unsubscribe and never re-subscribe.
+    archivedOffline = true;
+    sendMock.mockClear();
+    socket.emit('message', JSON.stringify({
+      type: 'scope_error',
+      scope: `conversation:${roomId}`,
+      error: { code: 'RESET_REQUIRED' },
+    }));
+    await vi.advanceTimersByTimeAsync(0);
+    const resetFrames = sendMock.mock.calls.map(([raw]) => JSON.parse(String(raw)) as { type?: string; scope?: string });
+    expect(resetFrames).toContainEqual({ type: 'unsubscribe', scope: `conversation:${roomId}` });
+    expect(resetFrames.some(f => f.type === 'subscribe' && f.scope === `conversation:${roomId}`)).toBe(false);
+  });
+
+  // Regression (Greptile P2): WS ready syncReadyList() and coalesced changed() callbacks must share
+  // the concurrency=2 attention limiter and never fan out unbounded /snapshot reads on reconnect.
+  it('bounds reconnect group-attention snapshot reads across syncReadyList and changed callbacks', async () => {
+    const ids = [
+      '10000000-0000-4000-8000-000000000101',
+      '10000000-0000-4000-8000-000000000102',
+      '10000000-0000-4000-8000-000000000103',
+      '10000000-0000-4000-8000-000000000104',
+    ];
+    deps.onChatGroupAttention = vi.fn();
+    let gateSnapshots = false;
+    let activeSnapshots = 0;
+    let peakSnapshots = 0;
+    const resolvers: Array<() => void> = [];
+    fixture.handle.mockImplementation(route => {
+      if (route.startsWith('/conversations?')) return { body: ids.map(id => room(id)) };
+      const match = route.match(/^\/conversations\/([^/]+)\/snapshot$/);
+      if (match && ids.includes(match[1]!)) {
+        const snap = {
+          room: room(match[1]!),
+          members: [{ id: selfId, kind: 'human', name: 'Me', state: 'joined', role: 'owner' }],
+          messages: [],
+          cursor: '1',
+        };
+        if (!gateSnapshots) return { body: snap };
+        activeSnapshots += 1;
+        peakSnapshots = Math.max(peakSnapshots, activeSnapshots);
+        return new Promise(resolve => {
+          resolvers.push(() => {
+            activeSnapshots -= 1;
+            resolve({ body: snap });
+          });
+        });
+      }
+      return response(route);
+    });
+    expect((await service.listGroups()).ok).toBe(true);
+    await vi.advanceTimersByTimeAsync(2000);
+    const socket = fixture.sockets[0]!;
+    Object.defineProperty(socket, 'readyState', { value: 1 });
+
+    gateSnapshots = true;
+    socket.emit('message', JSON.stringify({ type: 'ready' }));
+    await vi.advanceTimersByTimeAsync(200); // past CHANGE_COALESCE_MS so changed() timers fire too
+    expect(peakSnapshots).toBe(2);
+    expect(resolvers).toHaveLength(2);
+
+    while (resolvers.length > 0) {
+      resolvers.shift()!();
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(peakSnapshots).toBe(2);
+  });
+
+  // Regression (Codex P2): when an active room previously recorded a metadata retryAt on /executions
+  // and later becomes archived/dissolved, skipping /executions must clear the stale retryAt so the
+  // detail view does not spin on an expired metadataRetryAt deadline.
+  it('clears stale metadataRetryAt when an active room becomes archived before retry completes', async () => {
+    let archived = false;
+    let throttleExecutions = true;
+    fixture.handle.mockImplementation(route => {
+      if (route === `/conversations/${roomId}/snapshot`) {
+        return { body: { ...response(route).body, room: { ...room(roomId), archived } } };
+      }
+      if (route === `/conversations/${roomId}/executions` && throttleExecutions) {
+        return { status: 429, headers: { 'retry-after': '15' }, body: { error: { code: 'RATE_LIMITED' } } };
+      }
+      return response(route);
+    });
+    const first = await service.getGroup(roomId);
+    expect(first.ok).toBe(true);
+    if (first.ok) expect(first.group.metadataRetryAt).toBeGreaterThan(Date.now());
+
+    archived = true;
+    throttleExecutions = false;
+    await vi.advanceTimersByTimeAsync(20_000);
+    const second = await service.getGroup(roomId);
+    expect(second.ok).toBe(true);
+    if (second.ok) {
+      expect(second.group.archived).toBe(true);
+      expect(second.group.metadataRetryAt).toBeUndefined();
+    }
+  });
+
+  // Regression (Codex P2): hiding a group with an unfinished locally-started auto-continue plan
+  // must keep its WS room subscription alive until the plan settles, then unsubscribe.
+  it('keeps WS subscription for a hidden room with an unfinished local auto-continue plan until it settles', async () => {
+    const planId = '80000000-0000-4000-8000-0000000000aa';
+    workspaceSettings.set(roomId, { projectDir: null, plans: {}, autoContinue: true, startedHere: [planId] });
+    let planStatus: 'running' | 'waiting' | 'done' = 'running';
+    let step0Status: 'running' | 'done' = 'running';
+    const currentPlan = () => ({
+      id: planId, revision: 3, kind: 'work',
+      source_message_id: execution.source_message_id, request_text: 'ship it', organizer_id: botId, creator_id: selfId,
+      status: planStatus, current_step: 0, created_at: '2026-10-03T00:00:00Z', updated_at: '2026-10-03T00:00:00Z',
+      steps: [
+        { position: 0, botId, botName: 'Bot', task: 'step 1', status: step0Status },
+        { position: 1, botId, botName: 'Bot', task: 'step 2', status: planStatus === 'done' ? 'done' : 'pending' },
+      ],
+    });
+    fixture.handle.mockImplementation((route, method) => {
+      if (route === '/me') return { body: { actor: { id: selfId }, capabilities: { conversationListStateVersion: 1, groupSingleSpeaker: 1 } } };
+      if (route.startsWith('/conversation-list-state?')) return { body: [] };
+      if (route === `/conversations/${roomId}/list-state` && method === 'POST') {
+        return { body: { conversationId: roomId, hidden: true, revision: 1 } };
+      }
+      if (route === `/conversations/${roomId}/plans/${planId}` && method === 'POST') return { body: {} };
+      if (route.startsWith(`/conversations/${roomId}/plans`)) return { body: [currentPlan()] };
+      return response(route);
+    });
+    expect((await service.getGroup(roomId)).ok).toBe(true);
+    await vi.advanceTimersByTimeAsync(2000);
+    const socket = fixture.sockets[0]!;
+    Object.defineProperty(socket, 'readyState', { value: 1 });
+    socket.emit('message', JSON.stringify({ type: 'ready' }));
+    await vi.advanceTimersByTimeAsync(0);
+    const sendMock = vi.mocked(socket.send);
+    sendMock.mockClear();
+
+    // Hide the room while the locally-started plan is still running on another executor.
+    expect(await service.chatServer!.manage!({ groupId: roomId, action: { type: 'hide' } })).toMatchObject({ ok: true });
+    await vi.advanceTimersByTimeAsync(0);
+    const framesOnHide = sendMock.mock.calls.map(([raw]) => JSON.parse(String(raw)) as { type?: string; scope?: string });
+    expect(framesOnHide.some(f => f.type === 'unsubscribe' && f.scope === `conversation:${roomId}`)).toBe(false);
+
+    // Remote step finishes -> hidden room still receives changes and advances the plan.
+    planStatus = 'waiting';
+    step0Status = 'done';
+    socket.emit('message', JSON.stringify({
+      type: 'changes',
+      scope: `conversation:${roomId}`,
+      cursor: '15',
+      changes: [{ type: 'execution.updated', entityId: execution.id }],
+    }));
+    await vi.advanceTimersByTimeAsync(0);
+    const continueCalls = fixture.handle.mock.calls.filter(([route, method, body]) =>
+      route === `/conversations/${roomId}/plans/${planId}` && method === 'POST' && (body as { action?: string })?.action === 'continue');
+    expect(continueCalls).toHaveLength(1);
+
+    // Once the plan reaches a terminal state, the hidden room is unsubscribed.
+    planStatus = 'done';
+    sendMock.mockClear();
+    socket.emit('message', JSON.stringify({
+      type: 'changes',
+      scope: `conversation:${roomId}`,
+      cursor: '16',
+      changes: [{ type: 'execution.updated', entityId: execution.id }],
+    }));
+    await vi.advanceTimersByTimeAsync(0);
+    const framesAfterDone = sendMock.mock.calls.map(([raw]) => JSON.parse(String(raw)) as { type?: string; scope?: string });
+    expect(framesAfterDone).toContainEqual({ type: 'unsubscribe', scope: `conversation:${roomId}` });
   });
 
   it('reads subsequent group pages even when the first page contains only invitations', async () => {
@@ -7104,7 +7661,7 @@ describe('Chat Server result delivery and refresh', () => {
       if (!result.ok) throw new Error('Expected group');
       const preview = result.group.messages.find(message => message.id === rootId)!.threadPreview!;
       expect(preview.replies.map(reply => reply.id)).toEqual([rows[1]!.id, rows[0]!.id]);
-      expect(preview.responders?.map(author => author.authorName)).toEqual(['Me', 'Alice', 'Bot (Me)']);
+      expect(preview.responders?.map(author => author.authorName)).toEqual(['Me', 'Alice', 'Bot']);
     });
 
     it('previews the newest replies and resolves each share from the server copy, not the card', async () => {
@@ -7112,11 +7669,11 @@ describe('Chat Server result delivery and refresh', () => {
       if (!result.ok) throw new Error('Expected group');
       const byId = new Map(result.group.messages.map(m => [m.id, m]));
       expect(byId.get(rootId)!.threadPreview!.replies.map(r => [r.id, r.authorName, r.text, r.attachments])).toEqual([
-        [botReply, 'Bot (Me)', '@Alice 去爬山', [{ name: 'map.png', category: 'image' }]],
+        [botReply, 'Bot', '@Alice 去爬山', [{ name: 'map.png', category: 'image' }]],
         [aliceReply, 'Alice', `text of ${aliceReply}`, []],
       ]);
       const [mine, alices, forged, deleted] = shares.map(share => byId.get(share.id)!.threadShare!);
-      expect(mine).toMatchObject({ status: 'available', messageId: botReply, threadRootId: rootId, authorName: 'Bot (Me)', authorBotId: 'local-bot',
+      expect(mine).toMatchObject({ status: 'available', messageId: botReply, threadRootId: rootId, authorName: 'Bot', authorBotId: 'local-bot',
         authorKind: 'bot', sharedByAuthor: false, content: '@Alice 去爬山', edited: false });
       expect(alices).toMatchObject({ status: 'available', authorName: 'Alice', sharedByAuthor: true, edited: true });
       // A card that names the wrong thread or a deleted reply shows no borrowed words.
@@ -7137,6 +7694,7 @@ describe('Chat Server result delivery and refresh', () => {
       const posts = fixture.handle.mock.calls.filter(([route, method]) => route === `/conversations/${roomId}/messages` && method === 'POST');
       expect(posts).toHaveLength(2);
       expect(posts[0][2]).toEqual(posts[1][2]);
+      // Everyone reads the posted card, so it names the companion's owner although this account shows plain 「Bot」.
       expect(posts[0][2]).toEqual({
         operationId: `thread-share:${botReply}`, mentions: [selfId],
         content: [{ type: 'card', namespace: 'cindy.thread-share', schemaRevision: 1, fallback: '↪ Bot (Me): @Alice 去爬山', data: { messageId: botReply, threadRootId: rootId } }],

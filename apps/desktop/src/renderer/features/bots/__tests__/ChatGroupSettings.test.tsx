@@ -5,9 +5,22 @@ import { MemoryRouter, RouterProvider, createMemoryRouter, useLocation } from 'r
 import { transferableAbortController } from 'node:util';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ChatGroupSettings } from '../ChatGroupSettings';
+import { BotGroupAssistantDeviceCard } from '../BotGroupAssistantDeviceCard';
+import { readPinnedBotGroups, writePinnedBotGroups } from '../teammatesSectionPrefs';
 import { BotSettingsDrawer } from '../BotSettingsDrawer';
 import type { BotGroupMutationResult, BotGroupSummary } from '../../../../shared/botGroupChat';
-const mocks = vi.hoisted(() => ({ manage: vi.fn(), updateBotGroup: vi.fn(async (): Promise<BotGroupMutationResult> => ({ ok: true })), ownedBots: vi.fn(), refresh: vi.fn(), confirm: vi.fn(), toastSuccess: vi.fn(), toastError: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  manage: vi.fn(),
+  updateBotGroup: vi.fn(async (): Promise<BotGroupMutationResult> => ({ ok: true })),
+  ownedBots: vi.fn(),
+  refresh: vi.fn(),
+  confirm: vi.fn(),
+  toastSuccess: vi.fn(),
+  toastError: vi.fn(),
+  deviceList: null as Array<{ deviceId: string; name: string; online?: boolean; isSelf?: boolean }> | null,
+  registeredDeviceIds: null as ReadonlySet<string> | null,
+  directoryAuthoritative: false,
+}));
 const profiles = vi.hoisted(() => ({
   list: [{ id: 'bot', name: 'Partner', status: 'active', sessions: [] as Array<{ id: string }>, capabilities: {}, skills: [] as string[] }],
 }));
@@ -19,7 +32,10 @@ vi.mock('../botPronounContext', () => ({
   BotPronounProvider: ({ children }: { children: ReactNode }) => children,
 }));
 vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => [] }));
-vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({ useDeviceLinkDeviceList: () => null }));
+vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
+  useDeviceLinkDeviceList: () => mocks.deviceList,
+  useAccountRegisteredDeviceIds: () => mocks.directoryAuthoritative ? mocks.registeredDeviceIds : null,
+}));
 vi.mock('../RemoteBotSettings', () => ({ RemoteBotSettings: () => null }));
 vi.mock('../companionCloudStore', () => ({ useCompanionCloud: () => ({ demotedBotIds: [] as string[] }) }));
 vi.mock('../BotsHomeView', () => ({
@@ -36,7 +52,7 @@ vi.mock('@/components/settings/ProfileEditDialog', () => ({ ProfileEditDialog: (
 vi.mock('../botStore', () => ({ useBotProfiles: () => profiles.list }));
 vi.mock('../BotAvatar', () => ({ BotAvatar: () => null }));
 vi.mock('../botGroupStore', () => ({ refreshBotGroups: mocks.refresh }));
-vi.mock('@/contexts/dataOwnerGeneration', () => ({ getDataOwnerGeneration: () => 1, isDataOwnerGenerationCurrent: () => true }));
+vi.mock('@/contexts/dataOwnerGeneration', () => ({ getDataOwnerGeneration: () => ({ dataOwnerId: 'owner', generation: 1 }), isDataOwnerGenerationCurrent: () => true }));
 const key = (name: string) => `bots.groupChat.server.settings.${name}`;
 const LEAVE = 'bots.groupChat.lifecycle.leave';
 /** A settings row's accessible name is its title followed by its one-line hint. */
@@ -168,6 +184,31 @@ it('appends original-name pinyin matches after existing matches and restores the
   expect(visibleNames()).toEqual(names);
 });
 
+// Unit: Members tab must follow the fixed hierarchy (owner -> admin -> group Cindy -> own buddies ->
+// other AI/buddies -> human members) instead of arbitrary server order, and restore it after search.
+it('orders group members by role and AI identity in the Members tab and keeps that order on search clear', () => {
+  const data = group();
+  data.members = [
+    { actorId: 'h1', botId: 'h1', actorKind: 'human', name: 'Timon', role: 'member', avatar: '', avatarColor: '', status: 'active' },
+    { actorId: 'other-bot', botId: 'other-bot', actorKind: 'bot', name: 'ss5 (whoissp)', isOwned: false, role: 'member', avatar: '', avatarColor: '', status: 'active' },
+    { actorId: 'admin', botId: 'admin', actorKind: 'human', name: 'Bryan', role: 'admin', isSelf: true, avatar: '', avatarColor: '', status: 'active' },
+    { actorId: 'my-bot', botId: 'my-bot', actorKind: 'bot', name: '小满', isOwned: true, role: 'member', avatar: '', avatarColor: '', status: 'active' },
+    { actorId: 'cindy', botId: 'cindy', actorKind: 'bot', assistant: true, name: 'Cindy', isOwned: false, role: 'member', avatar: '', avatarColor: '', status: 'active' },
+    { actorId: 'owner', botId: 'owner', actorKind: 'human', name: 'Chris', role: 'owner', avatar: '', avatarColor: '', status: 'active' },
+    { actorId: 'h2', botId: 'h2', actorKind: 'human', name: 'BigOrange', role: 'member', avatar: '', avatarColor: '', status: 'active' },
+  ];
+  const expected = ['Chris', 'Bryan', 'Cindy', '小满', 'ss5 (whoissp)', 'Timon', 'BigOrange'];
+  renderAt(data);
+  fireEvent.click(screen.getByRole('tab', { name: /bots\.groupChat\.settings\.members/ }));
+  const rows = within(screen.getByTestId('chat-group-members'));
+  const visibleNames = () => rows.getAllByText(text => expected.includes(text)).map(node => node.textContent);
+  expect(visibleNames()).toEqual(expected);
+  fireEvent.change(field('searchMembers'), { target: { value: 'c' } });
+  expect(visibleNames()).toEqual(['Chris', 'Cindy']);
+  fireEvent.change(field('searchMembers'), { target: { value: '' } });
+  expect(visibleNames()).toEqual(expected);
+});
+
 // Unit: the real management page must expose the permission only to managers;
 // invitation-menu tests previously covered read-only canInvite, not changing it.
 it.each(['owner', 'admin'] as const)('lets a %s change member invitations without changing other group rules', async role => {
@@ -264,6 +305,80 @@ it('lets an ordinary member move their group Cindy to a named computer', async (
   expect(picker().textContent).toContain('Windows');
 });
 
+// Component: both the composer waiting card and group settings share directory name resolution,
+// stale device filtering, online/self sorting, and the self badge ("本机").
+it('resolves directory names, filters retired devices, orders self/online first, and badges this computer in card and settings', async () => {
+  mocks.deviceList = [
+    { deviceId: 'offline-win', name: 'Office PC', online: false, isSelf: false },
+    { deviceId: 'online-mbp', name: 'Travel Mac', online: true, isSelf: false },
+    { deviceId: 'self-mac', name: 'Dash Studio', online: true, isSelf: true },
+  ];
+  mocks.registeredDeviceIds = new Set(['offline-win', 'online-mbp', 'self-mac']);
+  mocks.directoryAuthoritative = true;
+  const waitingGroup: BotGroupSummary = {
+    ...group(),
+    assistantDeviceId: null,
+    assistantSelfDeviceId: 'self-mac',
+    assistantComputers: [
+      { id: 'old-vm', name: 'VM-0-26-ubuntu' },
+      { id: 'offline-win', name: 'WIN-RAW.local' },
+      { id: 'online-mbp', name: 'Dashs-MacBook-Pro.local' },
+      { id: 'self-mac', name: 'DashdeMac-Studio.local' },
+    ],
+    assistantDeviceWaits: [{ executionId: 'e1', sourceMessageId: 'm1', requestText: 'Weekly report' }],
+  };
+  try {
+    const cardView = render(<BotGroupAssistantDeviceCard group={waitingGroup} />);
+    const cardPicker = within(cardView.container).getByRole('combobox', { name: key('assistantComputer') });
+    // Defaults to this computer (sorted first) with the self badge.
+    expect(cardPicker.textContent).toContain('Dash Studio');
+    expect(cardPicker.textContent).toContain(key('thisComputer'));
+    fireEvent.click(cardPicker);
+    const cardOptions = screen.getAllByRole('option').map(el => el.textContent ?? '');
+    expect(cardOptions).toEqual([
+      `Dash Studio${key('thisComputer')}`,
+      'Travel Mac',
+      'Office PC',
+    ]);
+    cardView.unmount();
+
+    render(<MemoryRouter><ChatGroupSettings group={{ ...waitingGroup, assistantDeviceId: 'self-mac' }} /></MemoryRouter>);
+    const settingsPicker = screen.getByRole('combobox', { name: key('assistantComputer') });
+    expect(settingsPicker.textContent).toContain('Dash Studio');
+    expect(settingsPicker.textContent).toContain(key('thisComputer'));
+    fireEvent.click(settingsPicker);
+    const settingsOptions = screen.getAllByRole('option').map(el => el.textContent ?? '');
+    expect(settingsOptions).toEqual([
+      `Dash Studio${key('thisComputer')}`,
+      'Travel Mac',
+      'Office PC',
+    ]);
+  } finally {
+    mocks.deviceList = null;
+    mocks.registeredDeviceIds = null;
+    mocks.directoryAuthoritative = false;
+  }
+});
+
+// PR #15182: a partial refresh can omit a newly available computer even after a full load.
+it('keeps a newly available computer selectable when the current directory is partial', () => {
+  mocks.deviceList = [{ deviceId: 'self', name: 'Studio', isSelf: true }];
+  mocks.registeredDeviceIds = new Set(['self']);
+  try {
+    render(<BotGroupAssistantDeviceCard group={{
+      ...group(),
+      assistantDeviceId: null,
+      assistantComputers: [{ id: 'self', name: 'Studio' }, { id: 'new', name: 'New Mac' }],
+      assistantDeviceWaits: [{ executionId: 'e1', sourceMessageId: 'm1', requestText: 'Weekly report' }],
+    }} />);
+    fireEvent.click(screen.getByRole('combobox', { name: key('assistantComputer') }));
+    expect(screen.getByRole('option', { name: 'New Mac' })).toBeTruthy();
+  } finally {
+    mocks.deviceList = null;
+    mocks.registeredDeviceIds = null;
+  }
+});
+
 it('lets an ordinary member choose notifications and follows the confirmed cross-device value', async () => {
   const initial = { ...group(), supportsNotificationSettings: true, notificationMode: 'all' as const };
   const { rerender } = render(<MemoryRouter><ChatGroupSettings group={initial} /></MemoryRouter>);
@@ -341,10 +456,11 @@ function renderGroupEntry(groupValue: BotGroupSummary, page: string) {
   ], { initialEntries: [`/bots/groups/room?groupSettings=1&groupSettingsPage=${encodeURIComponent(page)}`] })} />);
 }
 
-it('guides a sole owner to archive instead of offering an impossible leave', async () => {
+it('guides a sole owner to archive and removes that group from the pinned list', async () => {
+  expect(writePinnedBotGroups('owner', { room: 10, other: 20 })).toBe(true);
   const alone = group();
   alone.members = [{ ...alone.members[0]!, role: 'owner' }];
-  renderAt(alone);
+  const view = renderAt(alone);
   expect(queryRow(LEAVE)).toBeNull();
   expect(screen.queryByText(key('leaveBlocked'))).toBeNull();
   expect(screen.getByText(key('soleOwnerHint'))).toBeTruthy();
@@ -357,6 +473,14 @@ it('guides a sole owner to archive instead of offering an impossible leave', asy
     description: key('archiveHint'), confirmText: key('archive'),
   }));
   expect(mocks.refresh).toHaveBeenCalledOnce();
+  expect(readPinnedBotGroups('owner')).toEqual({ other: 20 });
+
+  view.unmount();
+  renderAt({ ...alone, archived: true }, 'manage');
+  fireEvent.click(row(key('unarchive')));
+  await waitFor(() => expect(mocks.refresh).toHaveBeenCalledTimes(2));
+  expect(readPinnedBotGroups('owner')).toEqual({ other: 20 });
+  writePinnedBotGroups('owner', {});
 });
 
 it('keeps a sole archived owner in the group and offers restoring its history', async () => {

@@ -83,6 +83,7 @@ import {
 import { tryGetDbClient } from './localDb/client/current';
 import {
   app,
+  BaseWindow,
   BrowserWindow,
   clipboard,
   dialog,
@@ -131,6 +132,10 @@ import {
   createWindowBackdropMaterialArgument,
   WINDOW_BACKDROP_MATERIAL_CHANGED_CHANNEL,
 } from '../shared/windowBackdrop.js';
+import {
+  createVoiceGlobalShortcutSupportedArgument,
+  supportsGlobalVoiceShortcut,
+} from '../shared/voiceInputData.js';
 import { isHardwareAccelerationDisabled } from './gpuRenderingPolicy.js';
 import { isAllowedBillingMailtoRequest } from '../shared/billing.js';
 import { parseDesktopQrHandoffId } from '../shared/authIpc';
@@ -242,6 +247,7 @@ app.commandLine.appendSwitch('enable-features', 'SharedArrayBuffer');
 async function shutdownMaker(): Promise<{ piSessionFailures: number }> {
   await disposeLocalAgentHost();
   stopWorktreeRecycleMaintenance();
+  stopMultiboxAutoUpdate();
   // Do not terminate Main while one workspace patch command is settling.
   await waitForTurnChangeSetActions();
   // 退出前先把 onClose 重副作用(worktree stash/删除、临时附件清理)一刀切抑制掉:
@@ -394,7 +400,10 @@ import {
 import { disposeAndroidAdb } from './mcp-integrations/android.js';
 import { shutdownCodexEnvironment } from './mcp-integrations/codexEnvironment.desktop.js';
 import { countLiveBridgeMcpSessions } from './mcp-integrations/codexHttpBridge.desktop.js';
-import { shutdownPiEnvironment } from './mcp-integrations/piEnvironment.desktop.js';
+import {
+  invalidatePiEnvironment,
+  shutdownPiEnvironment,
+} from './mcp-integrations/piEnvironment.desktop.js';
 import { fetchRemoteMediaImageBytes, openRemoteMediaForSave } from './device-link/remoteMediaProtocol';
 import { saveMediaStream } from './mediaSaveStream';
 import * as imageCacheStore from './imageCacheStore.desktop';
@@ -525,7 +534,7 @@ import { createIpcChannelUsage, registeredIpcChannels, tapIpcChannelUsage } from
 import { hasRecentWorkdir, listRecentWorkdirs } from './localDb/ipc/recentWorkdirs';
 import { getActiveCatalog } from './maker-host/active-catalog';
 import { resolveSessionContextWindow } from '../shared/sessionContextWindow';
-import { resumeDeletedPiSubagentCleanup, setWorktreePathInDb } from './localDb/ipc/sessions';
+import { resumeDeletedPiSubagentCleanup, setStartupAutoResumeSummaryReader, setWorktreePathInDb } from './localDb/ipc/sessions';
 import {
   didMigrateLegacyDataForUser,
   registerLegacyMigrationIpc,
@@ -674,6 +683,7 @@ import { disposeWindowsProcessScanWorkers } from './process-monitor/windowsProce
 import {
   initAppBadgeService,
   clearAllSessionAttention,
+  clearLinuxAttentionFlash,
   refreshWindowsAppBadge,
 } from './appBadgeService';
 import { initNotificationService, showDeviceSessionDesktopEvent, showPrivacyScreenNotification } from './notificationService';
@@ -709,7 +719,11 @@ import { readFileBytesForPreview } from './fileReadBytes.js';
 import { copyPngToClipboard } from './pngClipboard.js';
 import { COPY_PNG_TO_CLIPBOARD_CHANNEL } from '../shared/pngClipboard.js';
 import { copyTextToClipboard } from './textClipboard.js';
-import { copyFileToClipboardWindows, copyFileToClipboardMacOS } from './fileClipboard.js';
+import {
+  copyFileToClipboardLinux,
+  copyFileToClipboardMacOS,
+  copyFileToClipboardWindows,
+} from './fileClipboard.js';
 import { COPY_TEXT_TO_CLIPBOARD_CHANNEL } from '../shared/textClipboard.js';
 import {
   readLinuxClipboardSnapshot,
@@ -723,7 +737,7 @@ import { instanceAuthReady, instanceLoginRequired, instanceLoginRecovered } from
 import { startAuthRecoveryControl } from './instance-runtime/auth-recovery.js';
 import { instanceLoginRecoveryHandlers } from './instance-runtime/login-recovery.js';
 import { startInstanceStatus } from './instance-runtime/status.js';
-import { registerCloudProviderSettings } from './instance-runtime/providerSettingsRegistration.js';
+import { registerCloudProviderSettings, registerRemoteDeviceSettings } from './instance-runtime/providerSettingsRegistration.js';
 import { publishedPluginOauthIdentity } from './plugin-oauth/runtime.js';
 import { startCloudSettingsSnapshotPublisher } from './host-settings/snapshotRuntime.js';
 import { startCloudSettingsWebTransport } from './host-settings/webRuntime.js';
@@ -755,7 +769,9 @@ import { initPerformanceTraceService } from './performance-trace';
 import { createOpenLogsMenuItem, openLogsDirectory } from './logSupport';
 import { sidebarWindowExpansion } from './sidebarWindowExpansion';
 import { registerSidebarWindowExpansionIpc } from './sidebarWindowExpansionIpc';
+import { registerWindowMaximizedStateIpc } from './windowMaximizedStateIpc';
 import { WindowManualDragController } from './windowManualDrag';
+import { registerWindowManualDragIpc } from './windowManualDragIpc';
 import { loadPackagedWindowsShellNative, loadWindowsTaskbarNative } from './windowsTaskbarNative';
 import { createWindowsDeepLinkHandoff, deepLinkRequestData } from './windowsDeepLinkHandoff';
 import { setWindowsWindowDarkMode } from './windowsWindowDarkMode';
@@ -778,9 +794,11 @@ import {
   waitForSharedTaskRelay,
   releaseDeviceLinkOwnershipBeforeLogout,
   handleDeviceLinkSystemResume,
+  onDeviceLinkConnectivitySignal,
   handleDeviceLinkSystemSuspend,
   getControllerName,
   notifyRemoteDesktopEnabledChanged,
+  notifyRemoteDesktopSessionChanged,
   remoteBackgroundInvoke,
   revokeController,
 } from './device-link';
@@ -827,16 +845,25 @@ import { registerRemoteResourcesIpc } from './device-link/remoteResourcesIpc';
 // worktree-parallel-sessions: IPC 注册 + close-session 内的 fire-and-forget 删除钩子
 import {
   registerWorktreeIpc,
+  runIdleWorktreeAutoCleanupIfEnabled,
   configureWorktreeStoreDbSync,
   WorktreeManager,
   WorktreePool,
   reconcilePendingSafeDirectoryCleanups,
+  startMultiboxAutoUpdate,
+  stopMultiboxAutoUpdate,
   worktreeStore,
 } from './worktree';
 // shadow savepoint 链的启动期对账(孤儿 refs/cindy/savepoints/* 清理)
 import { reconcileSavepointRefsForDeletedSessions } from './git-snapshot/savepointCleanup';
 // session-git-pr-context: 会话分支感知 + PR 关联状态 IPC
-import { registerGitContextIpc, disposeGitContext, refreshSchedulePr, readPrMergedAt } from './git-context';
+import {
+  disposeGitContext,
+  readCachedPrMergedAt,
+  readPrMergedAt,
+  refreshSchedulePr,
+  registerGitContextIpc,
+} from './git-context';
 import { registerGitReviewDeviceOp, registerGitReviewIpc } from './git-review';
 import { registerProjectOrderIpc } from './projectOrderStore';
 import { registerSidebarSettingsIpc, loadSidebarSettingsSnapshot, setLocalMainViewHidden } from './sidebarSettingsStore';
@@ -958,6 +985,7 @@ import { resolveRsbHostContextFromSession } from './right-sidebar-window/resolve
 import { createRightSidebarWindow } from './right-sidebar-window/window.js';
 import { registerRsbWindowIpc } from './right-sidebar-window/ipc.js';
 import { RemoteDesktopViewerWindows } from './remote-desktop-viewer/windows.js';
+import { DeviceTerminalWindows } from './device-terminal-window/windows.js';
 import { ResourceUsageWindowController } from './resource-usage-window/controller.js';
 import { createResourceUsageWindow } from './resource-usage-window/window.js';
 import { registerResourceUsageWindowIpc } from './resource-usage-window/ipc.js';
@@ -981,7 +1009,18 @@ import {
   suspendUsageLimitWaits,
   flushUsageLimitWaits,
   reconcileScheduledUsageLimitWaits,
+  restoreNetworkRecoveryWaits,
+  suspendNetworkRecoveryWaits,
+  flushNetworkRecoveryWaits,
+  reconcileScheduledNetworkRecoveryWaits,
+  snapshotPendingAutoResumesForQuit,
+  notifyNetworkRecoveryConnectivityChange,
+  notifyNetworkRecoveryRemoteDeviceOnline,
+  runStartupInterruptedAutoResumeForActiveOwner,
+  cancelStartupInterruptedAutoResume,
+  getStartupInterruptedAutoResumeSummary,
   clearWorkingDirectoryRecoveryForOwnerBoundary,
+  disposeRemoteStartupRecoveriesForOwnerBoundary,
   collectAgentInputQueueScanTexts,
   flushPluginTaskLifecycle,
   createAutomationUserTurnGitBaselineHooks,
@@ -1188,9 +1227,13 @@ import { initRegionScreenshot, setRegionScreenshotLocale, stopRegionScreenshot }
 import { installWindowHiddenBroadcast } from './windowHiddenBroadcast.js';
 import { getRenderWatchdogContext } from './renderWatchdogContext.js';
 import {
+  destroySecondaryWindowSpare,
+  disposeSecondaryWindowSpare,
   isSecondaryAppWindow,
   openSessionInNewWindow,
   openSessionInNewWindowIfDroppedOutside,
+  prewarmSecondaryWindow,
+  registerSecondaryWindowIpc,
 } from './secondary-windows.js';
 import {
   beginSessionDragPreview,
@@ -1219,13 +1262,12 @@ import {
   handleIncomingShareFile,
   findDeepLinkInArgv,
   redactConsumedDeepLinkInArgv,
-  findOpenFolderInArgv,
-  findOpenShareFileInArgv,
   setDeepLinkMainWindow,
   openMainWindowSettingsNavigation,
   focusMainWindow as activateMainWindow,
   takePendingDeepLinkFromRenderer,
 } from './deepLink.js';
+import { resolveDesktopLaunchAction } from './desktopLaunchArgv.js';
 import { createMakeTestWindowBehavior } from './cindy-make/testWindowBehavior.js';
 import { registerFolderContextMenu } from './folderContextMenu.js';
 import { healWindowsShortcuts } from './windowsShortcutSelfHeal.js';
@@ -1242,8 +1284,20 @@ import {
   hideWindowToWindowsTray,
   popUpWindowsTrayMenu,
   requestWindowsTrayQuit,
+  type WindowsTrayMenuAnchor,
 } from './windowsTrayLifecycle.js';
-import { createLinuxTrayController } from './linuxTrayLifecycle.js';
+import {
+  createLinuxQuotaPanelLifecycle,
+  createLinuxTrayHostRecovery,
+  createLinuxTrayController,
+} from './linuxTrayLifecycle.js';
+import {
+  isLinuxStatusNotifierAvailable,
+  isLinuxStatusNotifierTrayAllowed,
+  linuxSessionHasXEmbedTrayFallback,
+  probeLinuxStatusNotifierState,
+  probeLinuxStatusNotifierWatcher,
+} from './linuxStatusNotifier.js';
 import {
   applyCloseOnce,
   applyLinuxMainWindowCloseBehavior,
@@ -1358,12 +1412,15 @@ import {
   waitForGhostMutations,
   getGhostBrowserExtensionSlot,
   screenGhostControlPoint,
+  recordAcceptedPluginUsage,
   resolveGhostControlPointPlugin,
   diagnoseScheduleHookPluginForActiveOwner,
+  getActiveOwnerPluginSkillProjection,
   getLiveScreenHost,
   getGhostLastActivityAt,
   pluginLiveScreenViews,
   openFileWithPluginFileOpener,
+  peekLivePluginHarnessPids,
 } from './cindy-brain/index.js';
 import { createCodexImageAuthAcquirer, setCodexImageAuthBinding } from './cindy-brain/codexImageAuthBinding.js';
 import { configureMailAttachmentHost } from './cindy-brain/mailAttachmentUpload.js';
@@ -1383,12 +1440,18 @@ import {
   syncDefaultMarketPlugins,
   refreshForegroundMarketPlugins,
 } from './plugin-market/registerIpc.js';
+import {
+  PluginMarketBackgroundSyncScheduler,
+  PLUGIN_MARKET_PERIODIC_SYNC_MS,
+  PLUGIN_MARKET_PERIODIC_SYNC_JITTER_MS,
+} from './plugin-market/backgroundSyncScheduler.js';
+import type { PluginMarketRateLimitEvent } from './plugin-market/rateLimit.js';
 import { getPluginMarketService } from './plugin-market/service.js';
 import { installLocalPluginShare } from './plugin-market/localSharing.js';
 import { StableOwnerPostCommitStep } from './stableOwnerPostCommit.js';
 import { registerPluginContributionsIpc } from './plugin-contributions/registerIpc.js';
 import { registerPluginPublisherIpc } from './plugin-publisher/registerIpc.js';
-import { findCindyFileInArgv } from './cindy-brain/argv.js';
+import { registerPluginAuthorIpc } from './plugin-author/registerIpc.js';
 import { handleIncomingCindyFile } from './cindy-brain/openFileInstall.js';
 import { registerCindyFileAssociation } from './cindy-brain/fileAssociation.js';
 import { runPluginStorageSmoke } from './smoke/pluginStorageSmoke.js';
@@ -1427,6 +1490,7 @@ import { attachProjectAutomationEventListeners, registerProjectAutomationIpc } f
 import {
   startGoalController,
   getGoalController,
+  notifyGoalConnectivityRecovered,
   resetGoalController,
   getGoalTeardownGeneration,
 } from './goal-host/index.js';
@@ -1669,7 +1733,11 @@ function installHostClientMode(): boolean {
     },
     onSessionChanged: (event: any) => {
       if (event?.action === 'create') {
-        sendToAllWindows('local-db:sessions:created', { sessionId: event.sessionId, session: event.session });
+        sendToAllWindows('local-db:sessions:created', {
+          sessionId: event.sessionId,
+          session: event.session,
+          ...(event.includeArchived ? { includeArchived: true } : {}),
+        });
       } else if (event?.action === 'update' || event?.patch) {
         sendToAllWindows('local-db:sessions:patched', { sessionId: event.sessionId, patch: event.patch });
       } else if (event?.action === 'delete' || event?.action === 'discard_provisional') {
@@ -1721,6 +1789,13 @@ let startPendingAccountProviderReadiness: { ownerId: string; start: () => void }
 
 function markMakerProviderRefreshConfigured(): void {
   makerProviderRefreshConfigured = true;
+  if (!getMakerIfReady() && !isAppSessionBoundaryPending() && getActiveAppSession().dataOwnerId !== null) {
+    try {
+      getMakerCore();
+    } catch {
+      ownerBackgroundLog.warn('Host tool registration after Maker IPC configuration failed');
+    }
+  }
   const startPending = startPendingAccountProviderReadiness;
   startPendingAccountProviderReadiness = null;
   if (!startPending) return;
@@ -1831,10 +1906,12 @@ async function attemptStartSchedulerOnce(): Promise<void> {
   const automationGitBaselineHooks = createAutomationUserTurnGitBaselineHooks();
   try {
     await restoreUsageLimitWaits();
+    await restoreNetworkRecoveryWaits();
     if (getGoalTeardownGeneration() !== goalGenBefore) return;
     const scheduler = await startScheduler({
       refreshSchedulePr,
       readPrMergedAt,
+      readCachedPrMergedAt,
       maker,
       getDb: () => getDbClient().drizzle,
       getMainWindow: () => mainWindowRef,
@@ -1842,10 +1919,12 @@ async function attemptStartSchedulerOnce(): Promise<void> {
       logger: createSchedulerLogger('scheduler-host'),
       ...automationGitBaselineHooks,
       screenControlPoint: screenGhostControlPoint,
+      onPluginControlApplied: (pluginId, source) => recordAcceptedPluginUsage(pluginId, 'control-point', source),
       resolvePreRunPlugin: (pluginId) => resolveGhostControlPointPlugin('will-schedule-run', pluginId),
       diagnosePreRunHookFailure: (command) =>
         diagnoseScheduleHookPluginForActiveOwner(command, async (pluginId) =>
           (await getPluginMarketService().detail(pluginId, { usage: 'none' })).name || undefined),
+      resolvePluginSkillProjection: getActiveOwnerPluginSkillProjection,
     });
     // startScheduler fences resets while its async startup is in flight. Keep
     // the boundary check immediately before listener publication as a second
@@ -1867,6 +1946,8 @@ async function attemptStartSchedulerOnce(): Promise<void> {
       scheduler.on('changed', event => {
         void reconcileScheduledUsageLimitWaits(event.scheduleId).catch(error =>
           console.warn('[usage-limit] schedule reconciliation failed', error));
+        void reconcileScheduledNetworkRecoveryWaits(event.scheduleId).catch(error =>
+          console.warn('[network-recovery] schedule reconciliation failed', error));
       });
       attachSchedulerEventListeners(scheduler, getScheduleStorage());
       attachProjectAutomationEventListeners(getProjectAutomationLoader());
@@ -1934,6 +2015,12 @@ async function attemptStartSchedulerOnce(): Promise<void> {
   } catch (err) {
     console.error('[bootstrap-electron] startLearnHost failed (non-fatal):', err);
   }
+  if (getGoalTeardownGeneration() !== goalGenBefore) return;
+  // Unattended restart recovery: auto-continue tasks interrupted by app exit/crash
+  // (staggered when online, or parked in durable network-recovery waits when offline).
+  void runStartupInterruptedAutoResumeForActiveOwner().catch((err) => {
+    console.warn('[bootstrap-electron] startup interrupted auto-resume failed (non-fatal):', err);
+  });
 }
 
 const _scheduleIpcRegistered = new WeakSet<object>();
@@ -2412,6 +2499,7 @@ function clearAccountBoundaryAbortMark(): void {
 
 async function teardownAuthAccountBoundary(reason: string): Promise<void> {
   remoteDesktopViewerWindows.reset();
+  deviceTerminalWindows.reset();
   cloudLoginWindowLifecycle.reset();
   const blockingFailures: unknown[] = [];
   // Goal timers can dispatch through the outgoing Maker while launch-fence
@@ -2591,8 +2679,11 @@ async function teardownAuthAccountBoundary(reason: string): Promise<void> {
     // 路径同构,这里关掉 teardown 路径的对偶窗口)。
     // 不 reject _pending — 让在途请求继续等下次 setSchedulerReady,30s 超时兜底。
     suspendUsageLimitWaits();
+    cancelStartupInterruptedAutoResume();
+    suspendNetworkRecoveryWaits();
     resetSchedulerReady();
     await flushUsageLimitWaits();
+    await flushNetworkRecoveryWaits();
     agentIslandService = getAgentIslandService();
     agentIslandService?.resetRuntimeState();
     // ② 再停旧 scheduler。scheduler 持有旧 user 的 storage drizzle 引用,必须在
@@ -2649,6 +2740,7 @@ async function teardownAuthAccountBoundary(reason: string): Promise<void> {
     // 撞上它,先清再关)。
     clearDeferredCodexRestartForOwnerBoundary();
     clearWorkingDirectoryRecoveryForOwnerBoundary();
+    disposeRemoteStartupRecoveriesForOwnerBoundary();
     stopOrcaRemoteWorkersForOwnerBoundary();
     // interrupted-turn-resume:shutdown 批量 close 会话会触发 close teardown 的
     // markSessionTurnEnded,把"边界时还在飞的 turn"伪装成正常收尾 —— 被切换打断的
@@ -2787,6 +2879,15 @@ async function teardownAuthAccountBoundary(reason: string): Promise<void> {
         authBoundaryLog.error(`maker shutdown on ${reason} failed (non-fatal):`, err);
         resetMaker();
       }
+      // 退出/换账号是硬边界：旧账号所有 Maker 会话（含 Pi 与 ACP 插件引擎）已停、Maker 已重置，
+      // 在 DB dispose 与下一个账号提交之前强关全部旧代际 Pi/ACP HTTP MCP 桥，防止旧账号端口/
+      // 凭证残留；不能拖到新账号的 accountProviderReadinessBarrier 末尾再强关，否则会把冷启动
+      // 窗口内已提前运行的 ACP 会话桥从脚下拆掉。
+      try {
+        await shutdownPiEnvironment();
+      } catch (err) {
+        authBoundaryLog.error(`shutdownPiEnvironment on ${reason} failed (non-fatal):`, err);
+      }
       // device-link 单持有者仲裁:必须在 dispose DbClient **之前**释放持有权行
       // (dispose 同步 clearCurrentDbClient,之后 store 不可用,只能等 15s+ 心跳
       // 过期,同机幸存实例接管变慢)。内部带 1.5s 超时,不会卡住登出。
@@ -2880,7 +2981,7 @@ void reapHistoricalClaudeOrphans().catch((err: unknown) => {
 // 设置(processPriority)为 normal 且无欠恢复进程时,每 tick 零成本(不扫进程表);
 // interval 已 unref,进程退出不被它拖住。所有失败 best-effort,不影响启动。
 try {
-  startAgentProcessPriorityWatcher();
+  startAgentProcessPriorityWatcher({ listAcpHarnessPids: peekLivePluginHarnessPids });
 } catch (err) {
   createLogger('agent-process-priority').warn('watcher start threw', { error: String(err) });
 }
@@ -3068,6 +3169,16 @@ const remoteDesktopViewerWindows = new RemoteDesktopViewerWindows(
   (sender) => !!mainWindowRef && !mainWindowRef.isDestroyed() && mainWindowRef.webContents === sender,
 );
 remoteDesktopViewerWindows.register(pluginLiveScreenViews);
+// 设备「终端」：与远程桌面同一套开窗权限（主窗口或副窗），每台设备一扇 ssh 窗口。
+const deviceTerminalWindows = new DeviceTerminalWindows((sender) =>
+  isResourceUsageOpenSender({
+    sender,
+    mainWindow: mainWindowRef,
+    senderWindow: BrowserWindow.fromWebContents(sender),
+    isSecondaryAppWindow,
+  }),
+);
+deviceTerminalWindows.register();
 
 const rsbBrowserRegistry = getRsbBrowserBridge();
 registerRsbNativePopupSurfaceIpc(rsbBrowserRegistry);
@@ -3156,7 +3267,19 @@ registerAppShortcutIpc();
 registerAppearanceSettingsIpc();
 registerAccessibilitySupportIpc();
 registerLoginItemIpc();
-registerMenubarIpc(() => windowsQuotaPanel);
+registerMenubarIpc(async () => {
+  if (process.platform === 'linux') {
+    if (
+      !linuxQuotaPanelLifecycle.get() &&
+      !isQuitting &&
+      (await probeLinuxStatusNotifierWatcher())
+    ) {
+      if (linuxTray.ensure()) ensureLinuxQuotaPanel();
+    }
+    return linuxQuotaPanelLifecycle.get();
+  }
+  return windowsQuotaPanel;
+});
 registerAwayGuardIpc({
   read: () => {
     const settings = readWindowBehaviorSettings();
@@ -3213,9 +3336,12 @@ setRemotePluginManagementServices({
     query: input => getPluginMarketService().query(input),
     recommendations: publishers => getPluginMarketService().recommendations(undefined, publishers),
     detail: id => getPluginMarketService().detail(id),
-    install: async (id, options, prompt, assertCurrent, assertScope) => {
-      await getPluginMarketService().install(id, options, { consent: { prompt, initiator: 'user' }, assertCurrent, assertScope });
-    },
+    install: (id, options, prompt, assertCurrent, assertScope, remoteOperation) =>
+      getPluginMarketService().install(id, options, {
+        consent: { prompt, initiator: 'user' }, assertCurrent, assertScope,
+        ...(remoteOperation ? { remoteOperation } : {}),
+      }),
+    installedOperations: (items, controller, live) => getPluginMarketService().withInstalledOperationIds(items, controller, live),
   },
 });
 registerGhostIpc();
@@ -3249,7 +3375,28 @@ configurePluginIdleUpgradeGate({
   }),
 });
 registerPluginPublisherIpc();
+registerPluginAuthorIpc();
 registerPluginContributionsIpc();
+let secondaryWindowPrewarmTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearSecondaryWindowPrewarmTimer(): void {
+  if (!secondaryWindowPrewarmTimer) return;
+  clearTimeout(secondaryWindowPrewarmTimer);
+  secondaryWindowPrewarmTimer = null;
+}
+
+function scheduleSecondaryWindowPrewarm(delayMs: number): void {
+  clearSecondaryWindowPrewarmTimer();
+  if (isQuitting) return;
+  secondaryWindowPrewarmTimer = setTimeout(() => {
+    secondaryWindowPrewarmTimer = null;
+    if (isQuitting || !mainWindowRef || mainWindowRef.isDestroyed()) return;
+    if (getActiveAppSession().mode === 'signed-out') return;
+    prewarmSecondaryWindow();
+  }, delayMs);
+  secondaryWindowPrewarmTimer.unref?.();
+}
+
 setAppSessionCommitBoundaryHook(() => {
   notifyPluginIdleOwnerChanged();
   cancelLocalAgentConfirmations();
@@ -3257,10 +3404,18 @@ setAppSessionCommitBoundaryHook(() => {
   cancelClaudeCliLogin();
   clearAllSessionAttention();
   remoteDesktopViewerWindows.reset();
+  deviceTerminalWindows.reset();
   cloudLoginWindowLifecycle.reset();
   // 弹出的页签窗口带着旧 owner 的任务指派与 renderer 本地页签缓存:同步销毁,不让新 owner 看到旧内容。
   sidebarTabWindowsController.destroyAllWindows();
+  clearSecondaryWindowPrewarmTimer();
+  destroySecondaryWindowSpare();
   clearOwnerScopedSessionRuntimeSelection();
+  // Any Maker constructed during teardown's async tail or before cold-start
+  // login carries the outgoing/signed-out owner's Host-tool stamp. Discard it
+  // synchronously on owner change so post-commit startup builds a fresh Maker
+  // bound to the incoming owner. Same-owner generation bumps do not fire this hook.
+  if (getMakerIfReady()) resetMaker();
 });
 const ownerBackgroundLog = createLogger('owner-background');
 const builtinPostCommitStep = new StableOwnerPostCommitStep({
@@ -3312,15 +3467,35 @@ authManager.setStableOwnerPostCommitTask(async ({ reason, scopeKey, dataOwnerId 
   let needsRetry = builtinOutcome === 'failed';
   // Signed-out is a real stable scope for account-free bundled provisioning.
   // Market and OAuth are owner-private follow-ups and stay behind this gate.
+  pluginMarketSyncScheduler.onOwnerScopeChange(dataOwnerId ? scopeKey : null);
   if (dataOwnerId === null) return needsRetry ? 'failed' : 'completed';
   if (activeOwnerScopeKey() !== scopeKey || isAppSessionBoundaryPending()) return 'deferred';
   let deferred = false;
+  const marketRateLimit: { event: PluginMarketRateLimitEvent | null } = { event: null };
   const marketOutcome = await marketPostCommitStep.run(scopeKey, async () => {
     if (!isCurrent()) return 'deferred';
-    return syncDefaultMarketPlugins('owner-ready');
+    return syncDefaultMarketPlugins('owner-ready', {
+      onRateLimited: (info) => {
+        marketRateLimit.event = info;
+      },
+    });
   });
   if (!isCurrent()) return 'deferred';
-  if (marketOutcome === 'failed') needsRetry = true;
+  if (marketOutcome === 'completed') {
+    pluginMarketSyncScheduler.recordSyncCompleted(scopeKey);
+  } else if (marketOutcome === 'failed' && marketRateLimit.event) {
+    // 429 cooldown is owned by the bounded Retry-After + jitter scheduler rather than
+    // StableOwnerPostCommitCoordinator's unjittered 1s/5s/15s/60s retry loop.
+    pluginMarketSyncScheduler.scheduleRateLimitRetry(
+      scopeKey,
+      marketRateLimit.event.retryAt,
+      'owner-ready',
+      { suppressedByCooldown: marketRateLimit.event.suppressedByCooldown },
+    );
+  } else if (marketOutcome === 'failed') {
+    pluginMarketSyncScheduler.recordSyncNonRateLimitOutcome(scopeKey);
+    needsRetry = true;
+  }
   if (marketOutcome === 'deferred') deferred = true;
 
   const oauthOutcome = await oauthPostCommitStep.run(scopeKey, async () => {
@@ -3865,6 +4040,7 @@ ipcMain.handle('app-menu:set-locale', (_event, locale: unknown): { ok: true } =>
   refreshWindowsAppBadge();
   resourceUsageWindowController.setLocale(currentApplicationMenuLocale);
   remoteDesktopViewerWindows.setLocale(currentApplicationMenuLocale);
+  deviceTerminalWindows.setLocale(currentApplicationMenuLocale);
   cloudLoginWindowLifecycle.setLocale(currentApplicationMenuLocale);
   rsbWindowController.setLocale(currentApplicationMenuLocale);
   sidebarTabWindowsController.setLocale(currentApplicationMenuLocale);
@@ -4047,10 +4223,22 @@ const CLOSE_BEHAVIOR_PROMPT_FALLBACK_DELAY_MS = 2_000;
 const MAIN_WINDOW_REVEAL_FALLBACK_DELAY_MS = 5_000;
 
 function buildDesktopTrayMenu(): Menu {
+  const linuxPanel = linuxQuotaPanelLifecycle.get();
   return Menu.buildFromTemplate([
+    ...(process.platform === 'linux' && linuxPanel?.state.enabled
+      ? [
+          {
+            label: t('settings.windowBehavior.trayMenu.quota'),
+            click: () => linuxQuotaPanelLifecycle.get()?.toggle(),
+          },
+        ]
+      : []),
     {
       label: t('settings.windowBehavior.trayMenu.show'),
-      click: () => focusMainWindow(),
+      click: () => {
+        linuxQuotaPanelLifecycle.get()?.dismiss();
+        focusMainWindow();
+      },
     },
     createOpenLogsMenuItem(),
     { type: 'separator' },
@@ -4067,6 +4255,55 @@ function refreshDesktopTrayMenus(): void {
   linuxTray.refreshMenu();
 }
 
+/**
+ * 每次弹托盘菜单临时建一个 1×1 透明、无 renderer 的 BaseWindow 当菜单 owner,并让它
+ * 获得前台;菜单关闭后销毁。Windows 只在 owner 处于前台时才会在点击外部时关掉菜单,
+ * 而不传 owner 的 `Menu.popup()` 会挂到隐藏的主窗口上(#14445)。
+ *
+ * 这是平台约束下的一次性透明浮层,不走辅助窗口的预热/复用基线:它没有 webContents,
+ * 不承载内容,常驻反而会让隐藏窗口残留在窗口列表里。坐标只用于选对显示器,菜单位置
+ * 仍由 Electron 读取原生光标位置决定。
+ */
+function openWindowsTrayMenuAnchor(): WindowsTrayMenuAnchor<BaseWindow> {
+  const cursor = screen.getCursorScreenPoint();
+  const anchor = new BaseWindow({
+    x: cursor.x,
+    y: cursor.y,
+    width: 1,
+    height: 1,
+    show: false,
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    hasShadow: false,
+    thickFrame: false,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+  });
+  try {
+    anchor.setIgnoreMouseEvents(true);
+    // 托盘点击时 Shell 允许本进程抢前台;全屏应用在前台等场景会失败,菜单仍照常弹出。
+    anchor.show();
+    anchor.focus();
+  } catch (error) {
+    anchor.destroy();
+    throw error;
+  }
+  return {
+    window: anchor,
+    dispose: () => {
+      // 菜单关闭回调里 Electron 可能还在收尾这次菜单运行,下一轮事件循环再销毁 owner。
+      setImmediate(() => {
+        if (!anchor.isDestroyed()) anchor.destroy();
+      });
+    },
+  };
+}
+
 function openWindowsTrayMenu(): void {
   // 这条日志是长期诊断留的,不是临时排查: 上游那条弹不出的 bug 是静默失败(不抛错),
   // 所以日志里有没有这一行,是区分 "右键事件没到" 与 "事件到了但菜单没弹" 的唯一依据。
@@ -4075,7 +4312,7 @@ function openWindowsTrayMenu(): void {
   // debug 会被 shouldLog 过滤掉 —— 那样它恰好在唯一需要它的场景(用户手上的正式包)
   // 里不会出现。频率上也不担心刷屏: 只有用户真的右键托盘图标才会走到这里。
   windowsTrayLog.info('tray right-click received, opening tray menu');
-  popUpWindowsTrayMenu<Menu>({
+  popUpWindowsTrayMenu<Menu, BaseWindow>({
     tray: windowsTray,
     menu: windowsTrayMenu,
     buildMenu: buildDesktopTrayMenu,
@@ -4087,6 +4324,12 @@ function openWindowsTrayMenu(): void {
     },
     releaseActiveMenu: (menu) => {
       activeWindowsTrayMenus.delete(menu);
+    },
+    openAnchor: openWindowsTrayMenuAnchor,
+    onAnchorError: (error) => {
+      windowsTrayLog.warn('tray menu anchor unavailable; menu opens without outside-click dismissal', {
+        error: error instanceof Error ? error.message : String(error),
+      });
     },
     onUnavailable: (reason) => {
       windowsTrayLog.warn('tray menu requested without a live tray icon', { reason });
@@ -4103,7 +4346,7 @@ function quitFromDesktopTray(): void {
   requestWindowsTrayQuit({
     hasActiveTurn: () => {
       try {
-        return anySessionInTurn(getMakerCore());
+        return anySessionInTurn(getMakerIfReady());
       } catch {
         // A failed busy probe must not turn the tray into an unguarded exit path.
         return true;
@@ -4132,6 +4375,44 @@ function destroyWindowsTray(): void {
   windowsTrayMenu = null;
 }
 
+const linuxQuotaPanelLifecycle = createLinuxQuotaPanelLifecycle<WindowsQuotaPanel>({
+  isSupported: () => process.platform === 'linux',
+  isQuitting: () => isQuitting,
+  isTrayActive: () => linuxTray.isActive(),
+  // The quota card and its settings switch exist only with a confirmed StatusNotifierWatcher host.
+  hasStatusNotifierHost: () => isLinuxStatusNotifierAvailable(),
+  hasLiveMainWindow: () => Boolean(mainWindowRef && !mainWindowRef.isDestroyed()),
+  createPanel: () =>
+    new WindowsQuotaPanel(
+      () => mainWindowRef,
+      () => {
+        const win = mainWindowRef;
+        if (win && !win.isDestroyed())
+          dispatchApplicationMenuCommand(win, resolveNewMakerMenuCommand(false));
+      },
+      () => linuxTray.refreshMenu(),
+    ),
+  onPanelCreated: () => linuxTray.refreshMenu(),
+});
+
+function disposeLinuxQuotaPanel(): void {
+  linuxQuotaPanelLifecycle.dispose();
+}
+
+function ensureLinuxQuotaPanel(): void {
+  linuxQuotaPanelLifecycle.ensure();
+}
+
+const linuxTrayHostRecovery = createLinuxTrayHostRecovery({
+  isSupported: () => process.platform === 'linux',
+  isQuitting: () => isQuitting,
+  isTrayActive: () => linuxTray.isActive(),
+  hasQuotaPanel: () => Boolean(linuxQuotaPanelLifecycle.get()),
+  probe: () => probeLinuxStatusNotifierState(),
+  ensureTray: () => linuxTray.ensure(),
+  ensureQuotaPanel: () => ensureLinuxQuotaPanel(),
+});
+
 const linuxTrayLog = createLogger('linux-tray');
 const linuxTray = createLinuxTrayController<Menu>({
   createTray: () => {
@@ -4146,6 +4427,12 @@ const linuxTray = createLinuxTrayController<Menu>({
   buildMenu: buildDesktopTrayMenu,
   tooltip: BRAND_NAME,
   showWindow: () => focusMainWindow(),
+  hasTrayHost: () => linuxSessionHasXEmbedTrayFallback() || isLinuxStatusNotifierTrayAllowed(),
+  onClick: () => {
+    const linuxPanel = linuxQuotaPanelLifecycle.get();
+    if (linuxPanel?.state.enabled) linuxPanel.toggle();
+    else focusMainWindow();
+  },
   onError: (error) => {
     linuxTrayLog.error('Linux tray operation failed', {
       error: error instanceof Error ? error.message : String(error),
@@ -4254,7 +4541,17 @@ function minimizeWindow(window: BrowserWindow): void {
     platform: process.platform,
     env: process.env,
     isMainWindow: window === mainWindowRef,
-    ensureTray: () => linuxTray.ensure(),
+    ensureTray: () => {
+      const ready = linuxTray.ensure();
+      if (ready) ensureLinuxQuotaPanel();
+      else {
+        void probeLinuxStatusNotifierState({ forceRefresh: true }).then((state) => {
+          if (state === 'absent' || isQuitting) return;
+          if (linuxTray.ensure()) ensureLinuxQuotaPanel();
+        });
+      }
+      return ready;
+    },
     onTrayError: () => {
       dialog.showMessageBoxSync(window, {
         type: 'error',
@@ -4356,6 +4653,7 @@ app.on('before-quit', () => {
   windowsClosePromptFallback.dispose();
   linuxClosePromptFallback.dispose();
   destroyWindowsTray();
+  disposeLinuxQuotaPanel();
   linuxTray.dispose();
   disposeUpdatePresentationRecovery();
   authCredentialRecovery.dispose();
@@ -4414,7 +4712,10 @@ function scheduleAppFocusSync(): void {
 
 app.on('browser-window-focus', (_event, win) => {
   retryPiRuntimeAfterNetworkRecovery?.();
-  if (win === mainWindowRef) updatePresentationRecovery?.onWindowFocused();
+  if (win === mainWindowRef) {
+    updatePresentationRecovery?.onWindowFocused();
+    clearLinuxAttentionFlash();
+  }
   if (appFocusSyncTimer) {
     clearTimeout(appFocusSyncTimer);
     appFocusSyncTimer = null;
@@ -4653,35 +4954,23 @@ if (
     windowsHandoff?.start();
     app.once('will-quit', () => windowsHandoff?.close());
     finishCindyVersionStartup();
-    app.on('second-instance', (_event, argv, _workingDirectory, additionalData) => {
-      // Windows: 用户点 cindy://(或历史 xdt-maker://)链接 / 右键 "通过 Cindy 打开" 时,
-      // OS 会再起一个本 app 实例; 单例锁把它 redirect 成 second-instance 事件,
-      // URL 或 --open-folder 参数都在 argv 里。macOS 不走这个路径(走 open-url),
-      // Linux 由 .desktop 决定。
-      //
-      // 两类入口互斥 (else if):argv 在现实里只会有其一,但如果手工命令行同时
-      // 给了两种,优先 deep link URL (历史语义先行,xdt-maker:// 比 --open-folder
-      // 早一个版本上线),避免双 dispatch / 双 navigate 让 renderer 看到一闪而过
-      // 的中间态。
-      const url = findDeepLinkInArgv(argv);
-      if (url) {
+    app.on('second-instance', (_event, argv, workingDirectory, additionalData) => {
+      // Windows / Linux: 用户点 cindy://(或历史 xdt-maker://)链接、右键 "通过 Cindy 打开"
+      // 或双击已关联的 .cindy / .cshare 时,OS 会再起一个本 app 实例;单例锁把它
+      // redirect 成 second-instance 事件,URL、--open-folder 或文件路径都在 argv 里。
+      // macOS 不走这个路径(走 open-url / open-file)。
+      const launchAction = resolveDesktopLaunchAction(argv, workingDirectory);
+      if (launchAction?.type === 'deep-link') {
+        const url = launchAction.url;
         redactConsumedDeepLinkInArgv(argv, url);
         if (windowsHandoff) windowsHandoff.dispatch(url, additionalData, 'second-instance');
         else handleIncomingDeepLink(url, 'second-instance');
-      } else {
-        const openFolder = findOpenFolderInArgv(argv);
-        if (openFolder) {
-          handleIncomingOpenFolder(openFolder, 'second-instance');
-        } else {
-          // 双击已关联的 .cindy(Windows):装入 + 停靠。
-          const openShareFile = findOpenShareFileInArgv(argv);
-          if (openShareFile) {
-            handleIncomingShareFile(openShareFile, 'second-instance');
-          } else {
-            const cindyFile = findCindyFileInArgv(argv);
-            if (cindyFile) void handleIncomingCindyFile(cindyFile, 'second-instance');
-          }
-        }
+      } else if (launchAction?.type === 'open-folder') {
+        handleIncomingOpenFolder(launchAction.workingDir, 'second-instance');
+      } else if (launchAction?.type === 'share-file') {
+        handleIncomingShareFile(launchAction.filePath, 'second-instance');
+      } else if (launchAction?.type === 'cindy-file') {
+        void handleIncomingCindyFile(launchAction.filePath, 'second-instance');
       }
       // 端点清单阻断期间(startupWindowCreationAllowed=false)禁止建窗:
       // 否则 preload 的模块级 sendSync 找不到 handler 直接白屏,且窗口会带着
@@ -4711,25 +5000,17 @@ if (
 //
 // 同 second-instance:两类入口互斥, 优先 deep link URL。
 if (!singleInstanceRejected && process.platform !== 'darwin') {
-  const coldStartUrl = findDeepLinkInArgv(process.argv);
-  if (coldStartUrl) {
+  const coldStartAction = resolveDesktopLaunchAction(process.argv);
+  if (coldStartAction?.type === 'deep-link') {
+    const coldStartUrl = coldStartAction.url;
     redactConsumedDeepLinkInArgv(process.argv, coldStartUrl);
     handleIncomingDeepLink(coldStartUrl, 'cold-start-argv');
-  } else {
-    const coldStartOpenFolder = findOpenFolderInArgv(process.argv);
-    if (coldStartOpenFolder) {
-      handleIncomingOpenFolder(coldStartOpenFolder, 'cold-start-argv');
-    } else {
-      // 双击已关联的 .cindy 冷启动(Windows):装入发生在窗口创建前,首帧
-      // listSync 即含新意识,面板第一帧就位(规则 7)。
-      const coldStartShareFile = findOpenShareFileInArgv(process.argv);
-      if (coldStartShareFile) {
-        handleIncomingShareFile(coldStartShareFile, 'cold-start-argv');
-      } else {
-        const coldStartCindy = findCindyFileInArgv(process.argv);
-        if (coldStartCindy) void handleIncomingCindyFile(coldStartCindy, 'cold-start-argv');
-      }
-    }
+  } else if (coldStartAction?.type === 'open-folder') {
+    handleIncomingOpenFolder(coldStartAction.workingDir, 'cold-start-argv');
+  } else if (coldStartAction?.type === 'share-file') {
+    handleIncomingShareFile(coldStartAction.filePath, 'cold-start-argv');
+  } else if (coldStartAction?.type === 'cindy-file') {
+    void handleIncomingCindyFile(coldStartAction.filePath, 'cold-start-argv');
   }
 }
 
@@ -4896,6 +5177,9 @@ const createWindow = () => {
       preload: path.join(__dirname, 'preload.js'),
       additionalArguments: [
         createWindowBackdropMaterialArgument(winBackdropConfig.backgroundMaterial ?? 'none'),
+        createVoiceGlobalShortcutSupportedArgument(
+          supportsGlobalVoiceShortcut(process.platform, process.env),
+        ),
         ...(gpuFallback ? [createGpuFallbackArgument()] : []),
         ...cloudWindowArguments(),
       ],
@@ -4944,12 +5228,16 @@ const createWindow = () => {
       clearTimeout(resourceUsagePrewarmTimer);
       resourceUsagePrewarmTimer = null;
     }
+    clearSecondaryWindowPrewarmTimer();
     resourceUsageWindowController.destroyWindow();
     windowsQuotaPanel?.destroyWindow();
+    linuxQuotaPanelLifecycle.onMainWindowClosed();
     remoteDesktopViewerWindows.reset();
+    deviceTerminalWindows.reset();
     cloudLoginWindowLifecycle.destroy();
     rsbWindowController.destroyWindow();
     sidebarTabWindowsController.destroyAllWindows();
+    destroySecondaryWindowSpare();
     if (mainWindowRef === mainWindow) mainWindowRef = null;
     setDeepLinkMainWindow(null);
   });
@@ -5014,7 +5302,14 @@ const createWindow = () => {
   // Keep diagnostics reachable from the tray even before login or if the renderer fails.
   if (process.platform === 'win32') ensureWindowsTray();
   // Register before the first hide; activation and second-instance both reveal the main window.
-  if (process.platform === 'linux') linuxTray.ensure();
+  // X11 keeps the tray synchronously (Electron falls back to the XEmbed tray without a
+  // StatusNotifierWatcher); Wayland needs a watcher host, so it waits for the probe.
+  if (process.platform === 'linux') {
+    if (linuxSessionHasXEmbedTrayFallback()) linuxTray.ensure();
+    void linuxTrayHostRecovery.refresh();
+    // A tray host that starts after Cindy is picked up the next time the window is focused.
+    mainWindow.on('focus', () => void linuxTrayHostRecovery.refresh());
+  }
 
   installApplicationMenu(
     mainWindow,
@@ -5145,10 +5440,14 @@ const createWindow = () => {
       );
       resourceUsageWindowController.prewarm();
       windowsQuotaPanel?.prewarm();
+      linuxQuotaPanelLifecycle.markMainWindowPrewarmReady();
       remoteDesktopViewerWindows.setLocale(
         currentApplicationMenuLocale ?? getInitialApplicationLocale(),
       );
       remoteDesktopViewerWindows.prewarm();
+      // 只在有设备的 ssh 别名可用时才备一扇隐藏终端窗口。
+      deviceTerminalWindows.setLocale(currentApplicationMenuLocale ?? getInitialApplicationLocale());
+      void deviceTerminalWindows.syncSpare();
       cloudLoginWindowLifecycle.setLocale(currentApplicationMenuLocale ?? getPreferredApplicationLocale());
       // 侧栏「弹出」已改为按页签弹出(sidebar tab window):预热一扇未指派的隐藏
       // 窗口,弹出时直接指派 → 首份内容 → show。整栏子窗口(rsbWindowController)
@@ -5157,6 +5456,9 @@ const createWindow = () => {
       // 插件面板保持按需创建：分离状态不跨重启恢复，多实例也不在启动期全量预热。
     }, 1_500);
     resourceUsagePrewarmTimer.unref?.();
+    // 会话多开副窗(secondary-windows):错开轻辅助窗 2s 后在后台预热 1 扇隐藏待命窗,
+    // 点击「在新窗口打开」时跳过冷启动与 Auth/DB 门直接指派渲染。
+    scheduleSecondaryWindowPrewarm(3_500);
     // 日志上报的启动补传:采集 + 脱敏是同步的重活,必须让主窗口先出来(内部再延迟 15s,
     // 避开首帧的 IO 争用)。没有待补传标记时是零成本 no-op。
     scheduleStartupBackfill();
@@ -5335,8 +5637,16 @@ let lastPluginMarketSyncScope: string | null = null;
 let lastPluginMarketSyncAt = 0;
 let lastPluginMarketForegroundScope: string | null = null;
 let lastPluginMarketForegroundAt = 0;
-let pluginMarketPeriodicSyncTimer: ReturnType<typeof setInterval> | null = null;
-const PLUGIN_MARKET_PERIODIC_SYNC_MS = 30 * 60 * 1000;
+const pluginMarketSyncScheduler = new PluginMarketBackgroundSyncScheduler({
+  periodicBaseMs: PLUGIN_MARKET_PERIODIC_SYNC_MS,
+  periodicJitterMs: PLUGIN_MARKET_PERIODIC_SYNC_JITTER_MS,
+  isScopeCurrent: (scopeKey) =>
+    !isAppSessionBoundaryPending()
+    && Boolean(getActiveAppSession().dataOwnerId)
+    && activeOwnerScopeKey() === scopeKey,
+  onPeriodicSync: (minIntervalMs) => syncPluginMarketForActiveOwner(minIntervalMs, 'periodic'),
+  onRetrySync: (_scopeKey, trigger) => syncPluginMarketForActiveOwner(0, trigger),
+});
 
 let startupDatabaseSizeWarningStatus: DatabaseSizeWarningStatus = { databaseBytes: null };
 let startupDatabaseSizeWarningStatusChecked = false;
@@ -5387,10 +5697,14 @@ function checkDatabaseSizeWarningAtStartup(): void {
 }
 
 /** Run market discovery and automatic updates for the current stable owner. */
-function syncPluginMarketForActiveOwner(minIntervalMs = 0, trigger: 'foreground' | 'resume' | 'periodic' = 'periodic'): void {
+function syncPluginMarketForActiveOwner(
+  minIntervalMs = 0,
+  trigger: 'owner-ready' | 'foreground' | 'resume' | 'periodic' = 'periodic',
+): void {
   const session = getActiveAppSession();
   if (!session.dataOwnerId || isAppSessionBoundaryPending()) return;
   const scope = activeOwnerScopeKey();
+  pluginMarketSyncScheduler.onOwnerScopeChange(scope);
   if (trigger === 'foreground') {
     if (scope === lastPluginMarketForegroundScope && Date.now() - lastPluginMarketForegroundAt < minIntervalMs) return;
     void foregroundMarketPostCommitStep.run(scope, async () => {
@@ -5407,11 +5721,31 @@ function syncPluginMarketForActiveOwner(minIntervalMs = 0, trigger: 'foreground'
     return;
   }
   pluginMarketSyncInFlightScope = scope;
+  const rateLimit: { event: PluginMarketRateLimitEvent | null } = { event: null };
   void marketPostCommitStep.run(scope, async () => {
     if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== scope) return 'deferred';
     lastPluginMarketSyncScope = scope;
     lastPluginMarketSyncAt = Date.now();
-    return syncDefaultMarketPlugins(trigger);
+    const outcome = await syncDefaultMarketPlugins(trigger, {
+      onRateLimited: (info) => {
+        rateLimit.event = info;
+      },
+    });
+    if (!isAppSessionBoundaryPending() && activeOwnerScopeKey() === scope) {
+      if (outcome === 'completed') {
+        pluginMarketSyncScheduler.recordSyncCompleted(scope);
+      } else if (outcome === 'failed' && rateLimit.event) {
+        pluginMarketSyncScheduler.scheduleRateLimitRetry(
+          scope,
+          rateLimit.event.retryAt,
+          trigger,
+          { suppressedByCooldown: rateLimit.event.suppressedByCooldown },
+        );
+      } else {
+        pluginMarketSyncScheduler.recordSyncNonRateLimitOutcome(scope);
+      }
+    }
+    return outcome;
   }).finally(() => {
     if (pluginMarketSyncInFlightScope === scope) pluginMarketSyncInFlightScope = null;
   });
@@ -5608,7 +5942,7 @@ const registerIpcHandlers = () => {
   // macOS「离开时继续工作」(默认关):开着时本机不因空闲熄屏锁屏;主人离开后盖黑色遮罩,
   // 本机有人按键/点击即转系统真锁屏。共享 userData 的被动实例不接管本机屏幕。
   if (!authManager.isPassiveSharedUserDataInstance()) {
-    // 隐私屏只在需要时让屏幕常亮:有 Agent 任务在跑,或定时任务快要开始(见 privacy-screen.md)。
+    // 远程桌面连接无人操作时，若本机有 Agent 任务在跑或定时任务快要开始，保持连接不断开（见 privacy-screen.md）。
     const displayDemand = new DisplayDemand({
       runningTasks: () => getAgentIslandService()?.getLocalRunningTaskCount() ?? 0,
       nextScheduledRunAt: async () => {
@@ -5653,7 +5987,12 @@ const registerIpcHandlers = () => {
   initRegionScreenshot();
   onQuit('region-screenshot', stopRegionScreenshot);
 
-  // 「在新窗口打开」会话多开 —— 新建一个完整窗口定位到该 session, 初始 bounds 取主窗。
+  // 「在新窗口打开」会话多开 —— 新建(或复用预热 spare)一个完整窗口定位到该 session, 初始 bounds 取主窗 standalone 尺寸。
+  registerSecondaryWindowIpc({
+    getMainWindow: () => mainWindowRef,
+    getDetachedSidebarForSession: (sid) => rsbWindowController.getHandoffWindowForSession(sid),
+    closeDetachedSidebarForSession: (sid) => rsbWindowController.closeIfOpenForSession(sid),
+  });
   ipcMain.handle(
     MAKER_IPC_INVOKE.OPEN_SESSION_IN_NEW_WINDOW,
     (event, sessionId: unknown, deviceIdRaw: unknown, messageClientId: unknown) => {
@@ -6649,6 +6988,7 @@ const registerIpcHandlers = () => {
   // min/max 必须操作"点按钮的那个窗口"而非全局主窗。fallback 到 mainWindowRef 兜底
   // 极端情况(sender 已销毁等)。
   registerSidebarWindowExpansionIpc();
+  registerWindowMaximizedStateIpc();
   ipcMain.on('window-minimize', (event) => {
     const window = BrowserWindow.fromWebContents(event.sender) ?? mainWindowRef;
     if (window) minimizeWindow(window);
@@ -6678,7 +7018,7 @@ const registerIpcHandlers = () => {
     }
   });
   // 手动窗口拖拽:no-drag 元素(会话标题文字等,需要同时响应双击)按住移动
-  // 时由 renderer 发起,main 用光标位置驱动窗口跟随;pointerup 后 stop。
+  // 时由 renderer 发起,Windows 交给系统移动循环，其余路径跟随光标直到 stop。
   // 详见 windowManualDrag.ts 头注释。
   let nativeWindowDrag: Awaited<ReturnType<typeof loadWindowsTaskbarNative>> | null = null;
   if (process.platform === 'win32') {
@@ -6693,26 +7033,14 @@ const registerIpcHandlers = () => {
       const native = nativeWindowDrag;
       const handle = win.getNativeWindowHandle?.();
       if (!native || !handle) return null;
+      if (native.startWindowDrag(handle)) return 'system';
       const offset = native.windowDragOffset(handle);
       return () => native.moveWindowAtCursor(handle, offset.x, offset.y);
     } : undefined, (error: unknown) => {
       windowDragLog.warn('Windows native window drag initialization failed; using DIP bounds fallback', error);
     });
 
-  // start / stop 都严格绑定 sender 窗口,解析不到(窗口销毁中)直接忽略,
-  // 不 fallback 主窗:多窗口下副窗的延迟消息若落到主窗上,start 会让主窗
-  // 意外粘附光标并误停他窗的合法拖拽,stop 会误停主窗拖拽。已销毁窗口的
-  // 拖拽由 controller 的 isDestroyed 巡检自停,无需兜底。
-  ipcMain.on('window-drag-move-start', (event) => {
-    const win = BrowserWindow.fromWebContents(event.sender);
-    if (!win) return;
-    windowManualDrag.start(win);
-  });
-  ipcMain.on('window-drag-move-stop', (event) => {
-    const win = BrowserWindow.fromWebContents(event.sender);
-    if (!win) return;
-    windowManualDrag.stop(win);
-  });
+  registerWindowManualDragIpc(windowManualDrag);
   // 关闭语义按窗口区分:
   //  - 主窗(Windows): 走 win.close() 触发 close handler,由 handler 决定托盘隐藏或退出。
   //  - 主窗(或解析不到 sender 的兜底,Windows 之外): 自定义 X 语义是"退出 app",
@@ -7621,7 +7949,7 @@ const registerIpcHandlers = () => {
           readSynchronousBusy: () =>
             getUpdateRelaunchControllers().length > 0 ||
             hasInFlightRemoteInvokes() ||
-            anySessionInTurn(getMakerCore()),
+            anySessionInTurn(getMakerIfReady()),
           readScheduleBusy: () => readUpdateRelaunchScheduleBusy(getScheduleStorageIfInitialized()),
         });
       });
@@ -7668,12 +7996,19 @@ const registerIpcHandlers = () => {
         readPiActivityForBanner: () =>
           hasActivePiSubagentRuns(path.join(app.getPath('userData'), 'pi-agent-home'), { hostPid: process.pid }),
         describeTurns: () => describeRelaunchTurns(() => listInTurnSessionIds(getMakerIfReady())),
+        listInTurnSessionIds: () => listInTurnSessionIds(getMakerIfReady()),
       });
       // Client mode returned above and never reaches the runtime assembly.
-      // getMakerCore() 首次调用触发 Maker 构造，同时发起自定义 MCP 初始加载。
-      // await 确保第一个会话的 mcpProviders 数组已填入已保存的自定义 MCP（P2 冷启动竞态修复）。
-      getMakerCore();
-      await waitForInitialCustomMcpRefresh();
+      // Only warm up Maker here when a stable owner is already committed.
+      // If cold-start auth teardown/commit is still pending (or the app is signed
+      // out with dataOwnerId === null), constructing Maker here would stamp
+      // Host-tool providers with dataOwnerId=null and survive past commit,
+      // leaving plugin host.call stuck on HOST_NOT_READY. Post-commit startup
+      // (setStableOwnerPostCommitTask) constructs Maker once the owner settles.
+      if (!isAppSessionBoundaryPending() && getActiveAppSession().dataOwnerId !== null) {
+        getMakerCore();
+        await waitForInitialCustomMcpRefresh();
+      }
       // IPC handlers live for the whole process, while the concrete Maker is
       // replaced at every data-owner boundary. The facade resolves it lazily.
       const ipcMaker = createDynamicMaker(() => {
@@ -7824,6 +8159,16 @@ const registerIpcHandlers = () => {
     });
 
     startReadyWorktreeMaintenance();
+    startMultiboxAutoUpdate({
+      getStateDir: () => {
+        try {
+          return app.getPath('userData');
+        } catch {
+          return null;
+        }
+      },
+      isReady: () => !isQuitting,
+    });
     // 删除 worktree 时因拿不到全局 safe.directory 锁而落盘的残留路径, 启动期补清。
     void reconcilePendingSafeDirectoryCleanups().catch((err) => {
       console.error(
@@ -8364,6 +8709,11 @@ const registerIpcHandlers = () => {
   disposeProviderAccessAuthListener = authManager.onAuthStateChange(() => {
     refreshProviderAccessAfterAuthChange();
     rebindChatEmbeddingSettingsWatcher();
+    pluginMarketSyncScheduler.onOwnerScopeChange(
+      !isAppSessionBoundaryPending() && getActiveAppSession().dataOwnerId
+        ? activeOwnerScopeKey()
+        : null,
+    );
     // Chat embedding has an account-derived default in addition to provider availability.
     // Reconcile on every committed auth projection so same-owner membership changes cannot
     // leave the previous default running until an unrelated provider refresh occurs.
@@ -8373,11 +8723,7 @@ const registerIpcHandlers = () => {
   // 默认插件同步不能依赖用户先打开插件页。启动时本地 owner 已经稳定则立刻
   // 复用市场快照；云端登录/切号的通知可能早于 owner boundary 释放，因此
   // 延迟到当前调用栈结束后再按已提交的新 owner 补跑一次。
-  pluginMarketPeriodicSyncTimer ??= setInterval(
-    () => syncPluginMarketForActiveOwner(PLUGIN_MARKET_PERIODIC_SYNC_MS),
-    PLUGIN_MARKET_PERIODIC_SYNC_MS,
-  );
-  pluginMarketPeriodicSyncTimer.unref();
+  pluginMarketSyncScheduler.startPeriodic();
   // ── Dialog: 目录选择器（v0.6 新增，与旧 show-open-directory-dialog 并存） ──
   ipcMain.handle(
     'dialog:show-open-directory',
@@ -9595,9 +9941,8 @@ const registerIpcHandlers = () => {
         // to write the file-list format:
         //   - Windows  → PowerShell  Set-Clipboard -LiteralPath
         //   - macOS    → osascript    set the clipboard to (POSIX file ...)
-        //   - Linux    → image: fall back to nativeImage bitmap.
-        //                video: not supported (no portable file-list format
-        //                across DEs without xclip/wl-copy pre-installed).
+        //   - Linux    → image: nativeImage bitmap for broad chat/doc paste.
+        //                video/files: RFC 2483 text/uri-list via Electron clipboard.
         try {
           if (process.platform === 'win32') {
             await copyFileToClipboardWindows(absPath);
@@ -9610,7 +9955,7 @@ const registerIpcHandlers = () => {
             }
             clipboard.writeImage(image);
           } else {
-            return { success: false, error: '当前平台暂不支持复制视频文件' };
+            await copyFileToClipboardLinux(absPath);
           }
         } catch (err) {
           return {
@@ -10837,6 +11182,15 @@ app.on('ready', async () => {
   registerLegacyMigrationIpc();
   setToolProcessMediaRemoteReader(materializeSshRemoteMedia);
   setHistoryToolNameReader(getHistoryToolName);
+  setStartupAutoResumeSummaryReader(
+    // Host client mode has no startup auto-resume runner of its own; run() lives in the
+    // Desktop main process only, while the Host still exposes the manual interrupted-task
+    // candidates. Report 'disabled' so the renderer keeps that batch recovery dialog
+    // instead of silently dropping both automatic and manual recovery.
+    hostClientMode
+      ? async () => ({ mode: 'disabled', count: 0 })
+      : getStartupInterruptedAutoResumeSummary,
+  );
   registerLocalDbIpc({
     isSessionTurnPendingCompletion,
     readHistoryLiveMessages: getSessionThinkingSnapshots,
@@ -10852,6 +11206,7 @@ app.on('ready', async () => {
           trackBackgroundCheckout: true,
           strictSelectiveCheckout: true,
           refreshDefaultSource: true,
+          deferDbSync: true,
           assertCurrent,
         });
       },
@@ -11211,6 +11566,7 @@ app.on('ready', async () => {
                 getMakerCore();
                 await waitForInitialCustomMcpRefresh();
                 await refreshCustomMcpProviders();
+                if (handle.isLive()) invalidatePiEnvironment();
               } catch (err) {
                 accountSwitchLog.warn('refreshCustomMcpProviders on account switch failed', {
                   error: err instanceof Error ? err.message : String(err),
@@ -11253,15 +11609,11 @@ app.on('ready', async () => {
                 handle.markDiscoveryComplete();
               }
               if (!entryStillLive()) return;
-              // Pi bridge 与 Codex 同源（HTTP bridge + gateway key），账号切换后也必须
-              // 清掉旧账号环境，让下一次 Pi 会话按新账号凭证重建。
-              try {
-                await shutdownPiEnvironment();
-              } catch (err) {
-                accountSwitchLog.warn('shutdownPiEnvironment on account switch failed', {
-                  error: err instanceof Error ? err.message : String(err),
-                });
-              }
+              // Pi 与 ACP 插件引擎共用 HTTP MCP bridge；ACP 不等待账号模型发现，在
+              // discoverAccountProviderModels() 耗时期间可能已经启动并持有当前账号的活跃 lease。
+              // 这里只做 generation-lease 换代让后续新会话按最新环境重建，避免强拆活跃 ACP 桥
+              // （真正切号/退出的硬边界强关已在 teardownAuthAccountBoundary 与 onQuit 中执行）。
+              invalidatePiEnvironment();
             } catch (err) {
               // 与旧 LocalDbGate 屏障一致：provider readiness 是 best-effort；意外失败只记账，
               // 不把已经可读的本地 DB 误报成启动失败，也不让发送入口永久悬挂。
@@ -11363,7 +11715,7 @@ app.on('ready', async () => {
   registerGitReviewIpc({
     isSessionRunning: (sessionId) => {
       try {
-        return getMakerCore().getSession(sessionId)?.isTurnRunning() === true;
+        return getMakerIfReady()?.getSession(sessionId)?.isTurnRunning() === true;
       } catch {
         return false;
       }
@@ -11444,6 +11796,8 @@ app.on('ready', async () => {
     await waitForCurrentAccountProviderModelsReady();
     startHookControlAccount();
     startImConnection();
+    // 登录后或切号完成后若尚无待命副窗，延迟补预热 1 扇（已有存活 spare 时幂等 no-op）。
+    scheduleSecondaryWindowPrewarm(2_500);
     return { ok: true };
   });
   // 强制引用避免 tree-shaking 干掉 feishuIm（imHost 已通过 im 间接持有，但 main/im 也直接用它）
@@ -11584,6 +11938,9 @@ app.on('ready', async () => {
   const peerAppUpdateHandler = getDesktopPeerAppUpdateHandler();
   setLocalPeerAppUpdateHandler(peerAppUpdateHandler);
   setPeerAppUpdateRemoteHandler(peerAppUpdateHandler);
+  // 全设备通用的远程设置（模型/供应商、IM 机器人、个性化、存储、通用设置等），走同账号 Device Link。
+  const stopRemoteDeviceSettings = registerRemoteDeviceSettings();
+  app.once('will-quit', stopRemoteDeviceSettings);
   registerProviderGroupIpc({ reshare: providerGroupReshare });
   registerSubscriptionAccountsIpc();
   // 0.1.137–0.1.139 拆坏的内置订阅供应商自动并回(subscription-account-pools.md「升级拆坏的自动并回」)。
@@ -11599,6 +11956,7 @@ app.on('ready', async () => {
       name: getControllerName,
       revoke: revokeController,
       notifyRemoteDesktopEnabled: notifyRemoteDesktopEnabledChanged,
+      notifyRemoteDesktopSessionChanged,
     },
     getLiveScreenHost,
   );
@@ -11649,7 +12007,22 @@ app.on('ready', async () => {
     syncPluginMarketForActiveOwner(30_000, 'resume');
     // device-link:睡醒立即重连 relay,不干等退避计时器 + 心跳判死(最坏合计 ~75s)。
     handleDeviceLinkSystemResume();
+    notifyNetworkRecoveryConnectivityChange('system-resume');
+    notifyGoalConnectivityRecovered();
   });
+  const stopConnectivitySignals = onDeviceLinkConnectivitySignal((signal) => {
+    if (signal.kind === 'network-changed') {
+      notifyNetworkRecoveryConnectivityChange('network-change');
+      notifyGoalConnectivityRecovered();
+    } else if (signal.kind === 'relay-online') {
+      notifyNetworkRecoveryConnectivityChange('device-link-connected');
+      notifyGoalConnectivityRecovered();
+    } else if (signal.kind === 'peer-online') {
+      notifyNetworkRecoveryRemoteDeviceOnline(signal.deviceId);
+      notifyGoalConnectivityRecovered();
+    }
+  });
+  onQuit('network-recovery-connectivity-signals', stopConnectivitySignals, 'sync');
   powerMonitor.on('unlock-screen', handleProviderModelScreenUnlock);
   powerMonitor.on('lock-screen', authCredentialRecovery.onScreenLock);
   powerMonitor.on('unlock-screen', authCredentialRecovery.onScreenUnlock);
@@ -11718,8 +12091,7 @@ onQuit(
   'plugin-market-periodic-sync',
   () => {
     disposePluginIdleUpgradeGate();
-    if (pluginMarketPeriodicSyncTimer) clearInterval(pluginMarketPeriodicSyncTimer);
-    pluginMarketPeriodicSyncTimer = null;
+    pluginMarketSyncScheduler.dispose();
   },
   'sync',
 );
@@ -11728,6 +12100,10 @@ onQuit(
   'session-active-turn-freeze',
   () => {
     suspendUsageLimitWaits();
+    cancelStartupInterruptedAutoResume();
+    snapshotPendingAutoResumesForQuit();
+    suspendNetworkRecoveryWaits();
+    disposeRemoteStartupRecoveriesForOwnerBoundary();
     freezeSessionActiveTurnMarkers();
     // Fence scheduler completion before process reapers / Maker close emit
     // terminal events. Keep the write alive until the async quit phase drains.
@@ -11739,6 +12115,7 @@ onQuit(
   'sync',
 );
 onQuit('usage-limit-waits-flush', flushUsageLimitWaits, 'async');
+onQuit('network-recovery-waits-flush', flushNetworkRecoveryWaits, 'async');
 onQuit(
   'reap-claude-children',
   () => {
@@ -11765,6 +12142,10 @@ onQuit('windows-process-scan-workers', disposeWindowsProcessScanWorkers, 'sync')
 onQuit('resource-usage-window', () => resourceUsageWindowController.dispose(), 'sync');
 onQuit('rsb-window', () => rsbWindowController.dispose(), 'sync');
 onQuit('sidebar-tab-windows', () => sidebarTabWindowsController.dispose(), 'sync');
+onQuit('secondary-window-spare', () => {
+  clearSecondaryWindowPrewarmTimer();
+  disposeSecondaryWindowSpare();
+}, 'sync');
 onQuit('app-badge-clear', () => clearAllSessionAttention(), 'sync');
 onQuit('session-drag-preview', () => disposeSessionDragPreview(), 'sync');
 onQuit('input-devices', () => disposeInputDevices(), 'async');
@@ -12354,6 +12735,11 @@ function startReadyWorktreeMaintenance(): void {
       await reconcileSavepointRefsForDeletedSessions().catch((error) =>
         dbClientLog.warn('savepoint reconcile postponed', error),
       );
+      if (isReady() && tryGetDbClient() === db) {
+        await runIdleWorktreeAutoCleanupIfEnabled().catch((error) =>
+          dbClientLog.warn('idle worktree auto-cleanup postponed', error),
+        );
+      }
       if (tryGetDbClient() === db) lastWorktreeMaintenanceDb = db;
     },
     recycleCurrentSession: (sessionId, status) =>
@@ -12367,3 +12753,4 @@ function startReadyWorktreeMaintenance(): void {
 
 onQuit('cloud-login-window', () => cloudLoginWindowLifecycle.destroy(), 'sync');
 onQuit('remote-desktop-viewer', () => remoteDesktopViewerWindows.reset(), 'sync');
+onQuit('device-terminal', () => deviceTerminalWindows.reset(), 'sync');

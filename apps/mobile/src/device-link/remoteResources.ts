@@ -23,7 +23,7 @@ import {
   type RemoteActionDescriptor,
   type RemoteResourceBlock,
 } from '@cindy/device-link';
-import { BOT_GROUP_CHAT_PRIMITIVE, BOT_GROUP_READ_ONLY_PRIMITIVE, BOT_GROUP_REMOTE_COLLECTION_ID, type BotGroupMemberView } from '@cindy/maker-shared/botGroupChat';
+import { BOT_GROUP_CHAT_PRIMITIVE, BOT_GROUP_EXECUTION_PRIMITIVE, BOT_GROUP_READ_ONLY_PRIMITIVE, BOT_GROUP_REMOTE_COLLECTION_ID, type BotGroupMemberView } from '@cindy/maker-shared/botGroupChat';
 
 import { normalizeRemoteActions, normalizeRemoteBlocks } from './remoteResourceContent';
 import type { RemoteInvoke } from './mobileMakerTransport';
@@ -35,6 +35,9 @@ export const MOBILE_REMOTE_RESOURCE_PRIMITIVES = [
   'session-controls',
 ] as const;
 
+export const SESSION_IMPORT_REMOTE_COLLECTION = 'session-import';
+export const SESSION_IMPORT_REMOTE_PRIMITIVES = ['session-import', 'session-import-sources-v2'] as const;
+
 /**
  * Primitives whose whole block data is kept for a dedicated screen that asked for them
  * (`getRemoteResource(..., supportedPrimitives)`); ordinary resource views never get it.
@@ -44,6 +47,7 @@ const RICH_REMOTE_RESOURCE_PRIMITIVES: readonly string[] = [
   'form',
   BOT_GROUP_CHAT_PRIMITIVE,
   BOT_GROUP_READ_ONLY_PRIMITIVE,
+  BOT_GROUP_EXECUTION_PRIMITIVE,
   'plugin-capabilities',
   'plugin-card-actions',
   'plugin-card-forms',
@@ -104,10 +108,10 @@ export function remoteResourceDiscoveryKey(
   return JSON.stringify(devices.map((device) => [device.deviceId, device.name, device.canOpen, device.state === 'offline']));
 }
 
-function clientDescriptor(locale?: string, groupReadOnly = false): RemoteResourceClientDescriptor {
+function clientDescriptor(locale?: string, group = false): RemoteResourceClientDescriptor {
   return {
     protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION,
-    primitives: [...MOBILE_REMOTE_RESOURCE_PRIMITIVES, ...(groupReadOnly ? [BOT_GROUP_READ_ONLY_PRIMITIVE] : [])],
+    primitives: [...MOBILE_REMOTE_RESOURCE_PRIMITIVES, ...(group ? [BOT_GROUP_READ_ONLY_PRIMITIVE, BOT_GROUP_EXECUTION_PRIMITIVE] : [])],
     ...(locale ? { locale } : {}),
   };
 }
@@ -420,8 +424,11 @@ export async function invokeRemoteResourceAction(
 ): Promise<RemoteActionInvokeResponse> {
   assertMobileRemoteCollectionSupported(request.collectionId);
   if (request.resourceRef) assertMobileRemoteCollectionSupported(request.resourceRef.collectionId);
+  const client = clientDescriptor(locale, request.collectionId === BOT_GROUP_REMOTE_COLLECTION_ID);
   return invoke<RemoteActionInvokeResponse>(target.deviceId, REMOTE_RESOURCE_INVOKE_CHANNEL, [{
-    client: clientDescriptor(locale, request.collectionId === BOT_GROUP_REMOTE_COLLECTION_ID),
+    client: request.collectionId === SESSION_IMPORT_REMOTE_COLLECTION
+      ? { ...client, primitives: [...client.primitives, ...SESSION_IMPORT_REMOTE_PRIMITIVES] }
+      : client,
     ...request,
   }]);
 }
@@ -561,6 +568,7 @@ export async function listRemoteCollection(
   collectionId: string,
   locale?: string,
   query?: string,
+  cursor?: string,
 ): Promise<RemoteCollectionListResponse> {
   assertMobileRemoteCollectionSupported(collectionId);
   return invoke<RemoteCollectionListResponse>(target.deviceId, REMOTE_RESOURCE_LIST_CHANNEL, [{
@@ -568,6 +576,7 @@ export async function listRemoteCollection(
     collectionId,
     limit: 200,
     ...(query ? { query } : {}),
+    ...(cursor ? { cursor } : {}),
   }]);
 }
 

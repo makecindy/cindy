@@ -147,6 +147,9 @@ function createSessionHarness(): FakeSessionHarness {
     send,
     setModel,
     setEffort,
+    getStatus: () => 'active',
+    hasStartedClosing: () => false,
+    manageAsyncUserQuestions: () => ({ questions: [] }),
     onEvent(listener: (event: AgentEvent) => void) {
       listeners.push(listener);
       return () => {
@@ -1495,7 +1498,8 @@ describe('MakerScheduleRunner model selection', () => {
     });
     await fireToCompletion(harness, h, baseSchedule({ agentKind: 'pi', model: h.session.model }));
     expect(transaction).toHaveBeenCalledWith('scheduler-session', h.session.model, 'byom-b',
-      { model: h.session.model, providerId: null }, { refreshPiConfiguration: true, source: 'agent' });
+      { model: h.session.model, providerId: null },
+      { refreshPiConfiguration: true, source: 'agent', applyingUnattendedSelection: true });
     expect(transaction.mock.invocationCallOrder[0]).toBeLessThan(listener.mock.invocationCallOrder[0]);
     expect(transaction.mock.invocationCallOrder[0]).toBeLessThan(h.send.mock.invocationCallOrder[0]);
     expect(harness.closeSession).not.toHaveBeenCalledWith('scheduler-session', 'runtime-refresh');
@@ -2446,7 +2450,7 @@ describe('MakerScheduleRunner model selection', () => {
       }));
       expect(transaction).toHaveBeenCalledWith('scheduler-session', 'new-model', 'byom-b',
         { model: 'old-model', providerId: 'byom-a' },
-        { refreshPiConfiguration: true, source: 'agent' });
+        { refreshPiConfiguration: true, source: 'agent', applyingUnattendedSelection: true });
       expect(transaction.mock.invocationCallOrder[0]).toBeLessThan(
         harness.createSession.mock.invocationCallOrder[0]);
       expect(harness.createSession).toHaveBeenCalledWith(expect.objectContaining({
@@ -2648,6 +2652,36 @@ describe('MakerScheduleRunner model selection', () => {
       expect(h.setModel).toHaveBeenCalledWith('gpt-5.6-sol', { providerId: 'byom-a' });
       expect(h.setModel.mock.invocationCallOrder[0]).toBeLessThan(
         h.send.mock.invocationCallOrder[0],
+      );
+    });
+
+    it.each([
+      { override: { model: 'gpt-5.6-sol', providerId: 'byom-a' }, consented: true },
+      { override: { providerId: 'byom-a' }, consented: true },
+      { override: { effort: 'high' as const }, consented: false },
+      { override: {}, consented: false },
+    ])('passes saved-model consent to the Pi window transaction only for an explicit route: %j', async ({ override, consented }) => {
+      mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', providerId: 'byom-a' });
+      mocks.getSessionProvider.mockReturnValue('byom-a');
+      const h = createSessionHarness();
+      Object.assign(h.session, { agentKind: 'pi', model: 'gpt-5.6-sol' });
+      const applyPiModelSelectionUnderLock = vi.fn(async () => ({ status: 'applied' as const }));
+      const harness = createRunnerHarness(
+        h,
+        { model: 'gpt-5.6-sol', workDir: '/work', sdkSessionId: 'sdk-pi-1' },
+        { sessionAlive: true, applyPiModelSelectionUnderLock },
+      );
+
+      await fireToCompletion(harness, h, baseSchedule({
+        agentKind: 'pi',
+        ...override,
+        targetSessionId: 'scheduler-session',
+      }));
+
+      expect(applyPiModelSelectionUnderLock).toHaveBeenCalledWith(
+        'scheduler-session', 'gpt-5.6-sol', 'byom-a',
+        expect.anything(),
+        expect.objectContaining({ applyingUnattendedSelection: consented }),
       );
     });
 

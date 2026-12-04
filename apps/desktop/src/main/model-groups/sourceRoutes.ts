@@ -5,8 +5,10 @@
  * 「能不能为新任务选用」由调用方给，与解析路由时用的是同一个判断。
  */
 import { createHash } from 'node:crypto';
-import { isAntigravityEngine } from '@cindy/maker-shared/branding';
+import { scrubProviderShareLabel } from '@cindy/device-link';
+import { GOOGLE_GEMINI_PROVIDER_NAME, isAntigravityEngine } from '@cindy/maker-shared/branding';
 import {
+  effectiveSubscriptionAccountKeys,
   listedSourceFolds,
   recommendedAgentForModel,
   resolveWireModelId,
@@ -14,12 +16,13 @@ import {
   type AgentKind,
   type ProviderView,
 } from '@cindy/model-providers';
-import { resolveProviderLogoKind } from '@cindy/model-providers/branding';
+import { CONNECTION_BRANDS, CONNECTION_BRAND_OPTIONS, resolveProviderLogoKind } from '@cindy/model-providers/branding';
 import {
   MODEL_GROUP_AUTO_PREFIX,
   MODEL_GROUP_EXPANDED_LIMIT,
   MODEL_GROUP_EXPANDED_PREFIX,
   MODEL_GROUP_LIMITS,
+  modelGroupTierRank,
   type ModelGroupAgentKind,
   type ModelGroupCandidate,
   type ModelGroupRoute,
@@ -36,6 +39,7 @@ import {
   type PluginEngineView,
 } from '../../shared/pluginEngines.js';
 import { isOrganizationPluginNamespace, parsePluginStoragePart } from '../../shared/pluginIdentity.js';
+import { defaultModelGroupSourceTier } from '../../shared/providerQuotaSource.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 
 const GROUP_KIND: Partial<Record<AgentKind, ModelGroupAgentKind>> = { 'claude-code': 'cc', codex: 'codex', pi: 'pi' };
@@ -131,9 +135,39 @@ type FamilyMember = {
   sameModelsOnly?: true;
 };
 
+/**
+ * 本机插件引擎的未暂停账号池成员；没有账号池机制的引擎返回 null(保留整引擎行为)，
+ * 有账号池但当前全部暂停或已全部移出为独立连接时返回 []。
+ */
+function activeLocalPluginEngineAccounts(
+  catalog: Pick<SourceCatalog, 'localAccounts'>,
+  providerId: string,
+): readonly SourceCatalogAccount[] | null {
+  if (!catalog.localAccounts?.has(providerId)) return null;
+  const all = catalog.localAccounts.get(providerId) ?? [];
+  return all.filter((account) => account.paused !== true);
+}
+
+function localPluginEngineAccountsOfferModel(
+  accounts: readonly SourceCatalogAccount[] | null,
+  modelId: string,
+): boolean {
+  if (accounts === null) return true;
+  if (accounts.length === 0) return false;
+  if (modelId === PLUGIN_ENGINE_DEFAULT_MODEL) return true;
+  return accounts.some((account) => !account.supportedModelIds || account.supportedModelIds.has(modelId));
+}
+
 /** 一个插件执行引擎此刻可以选用的模型各自的身份(与供应商的模型按同一把尺对得上的那些；「默认模型」没有身份，不算)。 */
-function pluginEngineModelKeys(engine: PluginEngineView): Set<string> {
-  return new Set(engine.models.filter((model) => isPluginEngineModelSelectable(engine, model.id)).map((model) => pluginEngineSourceModelKey(model.id)));
+function pluginEngineModelKeys(
+  engine: PluginEngineView,
+  activeAccounts: readonly SourceCatalogAccount[] | null = null,
+): Set<string> {
+  return new Set(
+    engine.models
+      .filter((model) => isPluginEngineModelSelectable(engine, model.id) && localPluginEngineAccountsOfferModel(activeAccounts, model.id))
+      .map((model) => pluginEngineSourceModelKey(model.id)),
+  );
 }
 
 const memberSourceKey = (member: Pick<FamilyMember, 'id' | 'agentDeviceId' | 'accountId'>) =>
@@ -165,7 +199,7 @@ function accountKeysFor(
   account: SourceCatalogAccount | undefined,
 ): readonly string[] {
   if (accountId) return account?.accountKey ? [account.accountKey] : [];
-  return view?.subscriptionAccountKeys ?? [];
+  return view ? (effectiveSubscriptionAccountKeys(view) ?? []) : [];
 }
 
 interface RunnableProviderModel {
@@ -183,7 +217,7 @@ interface RunnableProviderModel {
 function runnableProviderModels(
   catalog: Pick<SourceCatalog, 'views' | 'agents' | 'available' | 'remote' | 'localAccounts'>,
   view: ProviderView,
-  source: Pick<ModelGroupSource, 'agentDeviceId' | 'accountId' | 'off' | 'weight'>,
+  source: Pick<ModelGroupSource, 'agentDeviceId' | 'accountId' | 'off' | 'weight' | 'tier'>,
   account?: SourceCatalogAccount,
 ): RunnableProviderModel[] {
   if (!usable(view)) return [];
@@ -207,7 +241,9 @@ function runnableProviderModels(
         agentKind, providerId: view.id, model: wire,
         ...(source.agentDeviceId ? { agentDeviceId: source.agentDeviceId } : {}),
         ...(source.accountId ? { accountId: source.accountId } : {}),
-        ...(source.off ? { off: true } : {}), ...(source.weight ? { weight: source.weight } : {}),
+        ...(source.off ? { off: true } : {}),
+        ...(source.weight ? { weight: source.weight } : {}),
+        ...(source.tier ? { tier: source.tier } : {}),
       };
       if (!catalog.available(candidate, views, agents)) continue;
       seen.add(key);
@@ -286,10 +322,48 @@ function withoutRepeatedAccounts(
   });
 }
 
+const COPY_SUFFIX = /\s\((?:[2-9]|[1-9]\d+)\)$/;
+const PLUGIN_ACCOUNT_SUFFIX = /~[a-z0-9]{8}$/;
+const FAMILY_FALLBACK_NAME = new Map<string, string>([
+  ...CONNECTION_BRAND_OPTIONS.map(({ value, label }): [string, string] => [CONNECTION_BRANDS[value], label]),
+  ['antigravity', GOOGLE_GEMINI_PROVIDER_NAME],
+]);
+
+/**
+ * 自动合成路由代表整个品牌/引擎家族，不应把首个成员的账号邮箱、登录名或副本序号带进路由名
+ * (例如「xAI · dashhuang@gmail.com」→「xAI」)。
+ */
+function autoSourceRouteName(family: string, own: readonly FamilyMember[]): string {
+  const lead = own.find((member) => !PLUGIN_ACCOUNT_SUFFIX.test(member.id)) ?? own[0];
+  const fallback = FAMILY_FALLBACK_NAME.get(family) ?? lead.name;
+  const raw = PLUGIN_ACCOUNT_SUFFIX.test(lead.id)
+    ? lead.name.replace(/\s*·[\s\S]*$/, '').trim() || lead.name
+    : lead.name;
+  const identities = [lead.view?.subscriptionAccount?.identity, lead.view?.openAiAccount?.identity];
+  const cleaned = scrubProviderShareLabel(raw, identities, fallback).replace(COPY_SUFFIX, '').trim();
+  return (cleaned || fallback).slice(0, MODEL_GROUP_LIMITS.name);
+}
+
+/**
+ * Anthropic 账号池目前不产出工作区级 `subscriptionAccountKeys`（见 subscription-account-pools.md）。
+ * 在自动路由合成时，只要本机或远端任一侧是缺少完整账号键的 Anthropic 订阅池，就不能让通用浏览折叠
+ * `listedSourceFolds` 退化为按供应商 ID（`"anthropic" === "anthropic"`）提前把远端成员剔除——
+ * 交由后续保守的 `withoutRepeatedAccounts` 在确实能证明完整账号覆盖时再收起。
+ */
+function isUnverifiedAnthropicPool(
+  view: ProviderView,
+  localAccounts?: ReadonlyMap<string, readonly SourceCatalogAccount[]>,
+): boolean {
+  if ((effectiveSubscriptionAccountKeys(view)?.length ?? 0) > 0) return false;
+  if (view.subscriptionAccountPool === 'anthropic' || view.subscriptionPool === 'anthropic') return true;
+  const isAnthropic = view.id === 'anthropic' || view.auth?.native === 'claude';
+  return isAnthropic && (localAccounts?.get(view.id)?.length ?? 0) >= 2;
+}
+
 /**
  * 同一家有两个以上能用的独立来源时自动合成一条：本机多账号池先拆平为各自独立的账号来源（不再两层自动），
  * 再与本机其他同品牌供应商、其他电脑上的、别人分享来的一并汇总。同一个登录在几处出现只算一个；
- * 名字用这一家里排在最前的那个的名字。
+ * 名字用这一家里排在最前的那个的品牌/基础名（去掉单账号详情与副本编号）。
  */
 export function buildAutoSourceRoutes(
   catalog: Pick<SourceCatalog, 'views' | 'agents' | 'available' | 'remote' | 'localAccounts' | 'pluginEngines' | 'remotePluginEngines'>,
@@ -301,7 +375,24 @@ export function buildAutoSourceRoutes(
   const others = [...(catalog.remote ?? [])].map(([deviceId, providers]) => ({ deviceId, providers: providers.filter(view => !view.subscriptionPoolAlias) }));
   // 去重只在自己的电脑之间做(同一个登录在两台电脑上算一个)。别人分享来的各是各的账号，即使供应商同名也都算成员，
   // 与选择器一致：分享不参与这条合并规则。
-  const folds = listedSourceFolds({ base: views, others: others.filter((other) => !isProviderShareAgentDeviceId(other.deviceId)) });
+  // 本机或远端任一侧为缺少完整账号键的 Anthropic 订阅池时，跳过 listedSourceFolds 的按供应商 ID 折叠，
+  // 交由下方保守的 withoutRepeatedAccounts 仅在可核实完整账号覆盖时收起(#15255)。
+  const unverifiedAnthropicLocalIds = new Set(
+    views.filter((view) => isUnverifiedAnthropicPool(view, catalog.localAccounts)).map((view) => view.id),
+  );
+  const folds = listedSourceFolds({
+    base: views,
+    baseExempt: (id) => unverifiedAnthropicLocalIds.has(id),
+    others: others
+      .filter((other) => !isProviderShareAgentDeviceId(other.deviceId))
+      .map((other) => ({
+        ...other,
+        providers: other.providers.filter((view) =>
+          !isUnverifiedAnthropicPool(view)
+          && !(unverifiedAnthropicLocalIds.has(view.id) && !(effectiveSubscriptionAccountKeys(view)?.length)),
+        ),
+      })),
+  });
   const families = new Map<string, FamilyMember[]>();
   const add = (view: ProviderView, agentDeviceId?: string) => {
     const family = usable(view) ? providerFamily(view) : null;
@@ -325,11 +416,28 @@ export function buildAutoSourceRoutes(
   // 能用的插件引擎连同它提供的模型：别家(Anthropic、OpenAI)的合并路由按同名模型把它算作一个来源。
   const engineOffers: { engine: PluginEngineView; agentDeviceId?: string; family: string | null; keys: ReadonlySet<string> }[] = [];
   const addPluginEngine = (engine: PluginEngineView, agentDeviceId?: string) => {
-    const ok = agentDeviceId ? usableRemotePluginEngine(engine) : usableLocalPluginEngine(engine);
-    const hasModels = engine.models.length > 0 || engine.defaultModelAllowed !== false;
+    const activeAccounts = !agentDeviceId ? activeLocalPluginEngineAccounts(catalog, engine.providerId) : null;
+    const poolHasActive = activeAccounts === null || activeAccounts.length > 0;
+    const ok = poolHasActive && (agentDeviceId ? usableRemotePluginEngine(engine) : usableLocalPluginEngine(engine));
+    const hasModels = engine.models.some((model) => isPluginEngineModelSelectable(engine, model.id) && localPluginEngineAccountsOfferModel(activeAccounts, model.id))
+      || (engine.models.length === 0 && engine.defaultModelAllowed !== false);
     const family = ok && hasModels ? pluginEngineFamily(engine) : null;
-    if (family) families.set(family, [...(families.get(family) ?? []), { id: engine.providerId, name: engine.name, ...(agentDeviceId ? { agentDeviceId } : {}) }]);
-    const keys = ok ? pluginEngineModelKeys(engine) : null;
+    if (family) {
+      // 本机多账号插件引擎(如 Antigravity)与 Anthropic/OpenAI 一样按账号拆平并自动合成合并路由(2026-12-02 用户裁决)。
+      const accounts = !agentDeviceId ? flattenableAccounts(catalog, engine.providerId) : null;
+      if (accounts) {
+        const expanded = accounts.map((account): FamilyMember => ({
+          id: engine.providerId,
+          name: engine.name,
+          accountId: account.id,
+          account,
+        }));
+        families.set(family, [...(families.get(family) ?? []), ...expanded]);
+      } else {
+        families.set(family, [...(families.get(family) ?? []), { id: engine.providerId, name: engine.name, ...(agentDeviceId ? { agentDeviceId } : {}) }]);
+      }
+    }
+    const keys = ok ? pluginEngineModelKeys(engine, activeAccounts) : null;
     if (keys && keys.size > 0) engineOffers.push({ engine, ...(agentDeviceId ? { agentDeviceId } : {}), family, keys });
   };
   /**
@@ -374,9 +482,12 @@ export function buildAutoSourceRoutes(
     // 升级兼容：旧版整供应商停用/排序记录自动继承给刚拆平的本机账号成员，直到用户单独调整。
     const saved = config.autoSources?.[id] ?? [];
     const rank = new Map(saved.map((source, index) => [modelGroupSourceKey(source), { index, source }]));
-    const savedFor = (source: Pick<ModelGroupSource, 'providerId' | 'agentDeviceId' | 'accountId'>) =>
-      rank.get(modelGroupSourceKey(source))
-      ?? (source.accountId ? rank.get(modelGroupSourceKey({ providerId: source.providerId })) : undefined);
+    const savedFor = (source: Pick<ModelGroupSource, 'providerId' | 'agentDeviceId' | 'accountId'>) => {
+      const exact = rank.get(modelGroupSourceKey(source));
+      if (exact) return { ...exact, exact: true as const };
+      const whole = source.accountId ? rank.get(modelGroupSourceKey({ providerId: source.providerId })) : undefined;
+      return whole ? { ...whole, exact: false as const } : undefined;
+    };
     const offKeys = new Set<string>();
     for (const member of found) {
       const source = {
@@ -386,26 +497,47 @@ export function buildAutoSourceRoutes(
       };
       if (savedFor(source)?.source.off) offKeys.add(memberSourceKey(member));
     }
-    const own = withoutRepeatedAccounts(found, catalog, offKeys);
+    // 本家自有成员默认按优先级档位稳定排好(主力订阅在前 → 企业 BYOK / 共享在备用 → 个人按量 API Key 在兜底)，
+    // 即使供应商列表里曾把 BYOK 拖到前面，自动合成路由默认仍优先订阅；用户调过 autoSources 的照用户存的来。
+    const own = withoutRepeatedAccounts(found, catalog, offKeys)
+      .map((member, index) => ({
+        member,
+        index,
+        rank: modelGroupTierRank(defaultModelGroupSourceTier({
+          providerId: member.id,
+          agentDeviceId: member.agentDeviceId,
+          provider: member.view,
+          accountPayAsYouGo: Boolean(member.account?.apiConnectionId),
+        })),
+      }))
+      .sort((a, b) => a.rank - b.rank || a.index - b.index)
+      .map(({ member }) => member);
     if (own.length === 0) continue;
     // 只并同名模型的来源排在这一家自己的成员后面(用户排过的按他排的)，同样算一个来源：自己一个连接 + 一个这样的来源也合成一条。
     const members = [...own, ...sameModelSources(family, own)];
     if (single ? members.length !== 1 : members.length < 2) continue;
-    const detected = members.map(({ id: providerId, agentDeviceId, accountId, sameModelsOnly }): ModelGroupSource => ({
-      providerId,
-      ...(agentDeviceId ? { agentDeviceId } : {}),
-      ...(accountId ? { accountId } : {}),
-      ...(sameModelsOnly ? { sameModelsOnly } : {}),
+    const detected = members.map(({ id: providerId, agentDeviceId, accountId, sameModelsOnly, account }) => ({
+      source: {
+        providerId,
+        ...(agentDeviceId ? { agentDeviceId } : {}),
+        ...(accountId ? { accountId } : {}),
+        ...(sameModelsOnly ? { sameModelsOnly } : {}),
+      } satisfies ModelGroupSource,
+      accountPayAsYouGo: Boolean(account?.apiConnectionId),
     }));
     const ordered = detected
-      .map((source, index) => ({ source, index, saved: savedFor(source) }))
+      .map(({ source, accountPayAsYouGo }, index) => ({ source, accountPayAsYouGo, index, saved: savedFor(source) }))
       .sort((a, b) => (a.saved ? a.saved.index : saved.length + a.index) - (b.saved ? b.saved.index : saved.length + b.index) || a.index - b.index)
-      .map(({ source, saved: kept }): ModelGroupSource => ({
-        ...source, ...(kept?.source.off ? { off: true } : {}), ...(kept?.source.weight ? { weight: kept.source.weight } : {}),
+      .map(({ source, accountPayAsYouGo, saved: kept }): ModelGroupSource => ({
+        ...source,
+        ...(kept?.source.off ? { off: true } : {}),
+        ...(kept?.source.weight ? { weight: kept.source.weight } : {}),
+        // 整供应商旧记录的 tier 只继承给订阅账号，不把订阅档位误继承给新并入账号池的按量 API Key。
+        ...(kept?.source.tier && (kept.exact || !accountPayAsYouGo) ? { tier: kept.source.tier } : {}),
       }));
     routes.push({
       id,
-      name: own[0].name.slice(0, MODEL_GROUP_LIMITS.name),
+      name: autoSourceRouteName(family, own),
       strategy: config.autoStrategy?.[id] ?? 'expiring',
       sources: ordered.slice(0, MODEL_GROUP_LIMITS.candidates),
       ...(switchOff.has(id) ? { autoSwitch: false as const } : {}),
@@ -458,7 +590,12 @@ function flattenManualSourceRoute(route: ModelGroupSourceRoute, catalog: SourceC
       if (accounts) {
         changed = true;
         for (const account of accounts) {
-          const item: ModelGroupSource = { ...source, accountId: account.id };
+          const { tier: wholeTier, ...sourceRest } = source;
+          const item: ModelGroupSource = {
+            ...sourceRest,
+            ...(wholeTier && !account.apiConnectionId ? { tier: wholeTier } : {}),
+            accountId: account.id,
+          };
           const key = modelGroupSourceKey(item);
           if (seen.has(key)) continue;
           seen.add(key);
@@ -512,22 +649,42 @@ export function expandSourceRouteDetail(route: ModelGroupSourceRoute, catalog: S
         const key = pluginEngineSourceModelKey(model.id);
         if (!stopped.has(key)) stopped.set(key, model.displayName || model.id);
       }
+      const hasLocalPool = !source.agentDeviceId && Boolean(catalog.localAccounts?.has(source.providerId));
+      const poolAccounts = hasLocalPool ? (catalog.localAccounts?.get(source.providerId) ?? []) : null;
+      const activePoolAccounts = !source.agentDeviceId ? activeLocalPluginEngineAccounts(catalog, source.providerId) : null;
+      if (!source.agentDeviceId && source.accountId && poolAccounts !== null) {
+        const named = poolAccounts.find((item) => item.id === source.accountId);
+        if (!named || named.paused === true) continue;
+      } else if (!source.agentDeviceId && !source.accountId && activePoolAccounts !== null && activePoolAccounts.length === 0) {
+        continue;
+      }
+      const account = !source.agentDeviceId && source.accountId
+        ? poolAccounts?.find((item) => item.id === source.accountId)
+        : undefined;
       const models = engine.models.length > 0
         ? engine.models
         : (engine.defaultModelAllowed !== false ? [{ id: PLUGIN_ENGINE_DEFAULT_MODEL, displayName: PLUGIN_ENGINE_DEFAULT_MODEL }] : []);
       const seen = new Set<string>();
       for (const model of models) {
         if (!isPluginEngineModelSelectable(engine, model.id)) continue;
+        if (source.accountId) {
+          if (account?.supportedModelIds && model.id !== PLUGIN_ENGINE_DEFAULT_MODEL && !account.supportedModelIds.has(model.id)) continue;
+        } else if (!localPluginEngineAccountsOfferModel(activePoolAccounts, model.id)) {
+          continue;
+        }
         const key = pluginEngineSourceModelKey(model.id);
         if (seen.has(key)) continue;
         const candidate: ModelGroupCandidate = {
           agentKind: 'acp', providerId: engine.providerId, model: model.id,
           ...(source.agentDeviceId ? { agentDeviceId: source.agentDeviceId } : {}),
-          ...(source.off ? { off: true } : {}), ...(source.weight ? { weight: source.weight } : {}),
+          ...(source.accountId ? { accountId: source.accountId } : {}),
+          ...(source.off ? { off: true } : {}),
+          ...(source.weight ? { weight: source.weight } : {}),
+          ...(source.tier ? { tier: source.tier } : {}),
         };
         if (catalog.pluginEngineAvailable && !catalog.pluginEngineAvailable(candidate, engine)) continue;
         seen.add(key);
-        push(key, model.displayName || model.id, { candidate, off: source.off }, whole);
+        push(key, model.displayName || model.id, { candidate, account, off: source.off }, whole);
       }
       continue;
     }

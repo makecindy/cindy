@@ -1,6 +1,7 @@
 {
   "permission": {
     "install": "安装",
+    "installSourceUnverified": "这台电脑没有提供这个自定义市场的仓库信息，不能从手机安装。可以先在那台电脑上更新 Cindy 并刷新这个市场，再让 Agent 重试；这里只能拒绝，要安装请在电脑上确认。",
     "mcpComplete": "完成",
     "mcpCancel": "取消",
     "mode": {
@@ -44,6 +45,8 @@
     "exit": "退出计划模式"
   },
   "panel": {
+    "recommended": "推荐",
+    "recommendedOption": "{{label}}（推荐）",
     "questionUnanswered": "未回答",
     "questionWithdrawn": "无需再回答",
     "withdrawnDraft": "这个问题已不再需要回答。\n{{reason}}\n草稿已保留，你仍可作为补充发送。",
@@ -119,7 +122,22 @@
       "tooShort": "请至少输入 {{count}} 个字符。",
       "tooLong": "请最多输入 {{count}} 个字符。"
     },
-    "askRestrictedMetaCaption": "{{options}} · {{mode}}"
+    "askRestrictedMetaCaption": "{{options}} · {{mode}}",
+    "questionSkipped": "已跳过",
+    "answeredByCollaborator": "由其他成员回答",
+    "answeredByCollaboratorNamed": "由 {{name}} 回答",
+    "partiallyAnswered": "部分已答（{{answered}}/{{total}}）",
+    "answerAsFollowUp": "补答",
+    "cancelFollowUp": "取消",
+    "sendFollowUp": "发送补答",
+    "followUpDisclaimer": "原问题已过期，提交后将附带原题作为新消息发送，由 Agent 核对是否仍适用。",
+    "answeredByOwner": "由房主回答",
+    "closeAllAsync": "全部关闭",
+    "jumpToSourceImages": "查看对应图片",
+    "jumpToSourceContext": "定位原位置",
+    "followedUpBelow": "已在下方补答",
+    "followUpSending": "补答发送中…",
+    "addFollowUp": "继续补充"
   },
   "kinds": {
     "permission": {
@@ -206,7 +224,8 @@
       "complete": "已完成",
       "budgetLimited": "已达上限",
       "usageLimited": "用量受限",
-      "capacityLimited": "模型服务繁忙"
+      "capacityLimited": "模型服务繁忙",
+      "networkWaiting": "等待网络恢复"
     },
     "goalLabel": "目标",
     "goalObjectiveAccessibility": "目标内容",
@@ -231,7 +250,8 @@
     "enablePhotoPermission": "开启照片权限",
     "enable": "去开启",
     "icloudTimeout": "照片还在从 iCloud 下载，等待超时了。请检查网络，稍后重试。",
-    "photoNotReadable": "这张照片暂时无法读取（可能还没从 iCloud 下载完成），请稍后重试。"
+    "photoNotReadable": "这张照片暂时无法读取（可能还没从 iCloud 下载完成），请稍后重试。",
+    "goalNetworkHint": "网络或 Proxy 暂时不可用，恢复后会自动继续目标"
   },
   "pluginSetup": {
     "remoteDesktop": "打开远程桌面",

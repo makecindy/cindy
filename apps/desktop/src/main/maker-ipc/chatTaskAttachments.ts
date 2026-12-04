@@ -25,3 +25,10 @@ export async function downloadTaskAttachments(contents: readonly ChatContentBloc
   const attachments = downloads.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
   return { attachments, downloadFailed: attachments.length < downloads.length, limitReached: downloads.length < mediaIds.length };
 }
+
+/** The values in order, or the first failure in input order (the former serial order). */
+export function settledValues<R>(results: Array<PromiseSettledResult<R>>): R[] {
+  const failed = results.find(result => result.status === 'rejected');
+  if (failed) throw (failed as PromiseRejectedResult).reason;
+  return results.map(result => (result as PromiseFulfilledResult<R>).value);
+}

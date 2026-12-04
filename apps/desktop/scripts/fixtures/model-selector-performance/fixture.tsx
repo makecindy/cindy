@@ -1,5 +1,7 @@
+import { useRef, useState } from 'react';
 import { mountPage, subscription } from '../../ui-page/harness';
 import { ModelSelector } from '../../../src/renderer/components/new-chat/ModelSelector';
+import { ToastContainer } from '../../../src/renderer/components/ui/toast/ToastContainer';
 import { addModelFavorite } from '../../../src/renderer/state/modelFavorites';
 import { agentDeviceFavoriteSource } from '@cindy/device-link';
 import type { ProviderView } from '@cindy/model-providers';
@@ -35,6 +37,51 @@ const studio = (long: boolean) => ({
     { id: 'review', name: 'Review', strategy: 'order' as const, candidates: [] },
   ] },
 });
+
+function CompactionSwitchFixture() {
+  const [modelId, setModelId] = useState('openai-model-0');
+  const [switching, setSwitching] = useState(false);
+  const finishCompaction = useRef<() => void>(undefined);
+  const switched = modelId !== 'openai-model-0';
+  const currentAgent = switched ? 'claude-code' : 'codex';
+
+  return (
+    <main className="flex h-screen items-end justify-end p-8">
+      <button type="button" data-ui-page-control onClick={() => finishCompaction.current?.()}>
+        Finish compaction
+      </button>
+      <div data-perf-trigger>
+        <ModelSelector
+          purpose="chat"
+          modelId={modelId}
+          currentProviderId={switched ? 'anthropic' : 'openai'}
+          vendorKey={switched ? 'cc' : 'codex'}
+          effort="medium"
+          onModelChange={() => {}}
+          onEffortChange={() => {}}
+          useMorphPopover
+          disabled={switching}
+          switchWaitingForCompaction={switching}
+          remoteAgent={undefined}
+          providersOverride={sources.get(20)!}
+          providersOverrideState={ready}
+          sessionEngineFilter={{
+            currentAgent,
+            onCrossEngineSelect: async (selection) => {
+              setSwitching(true);
+              await new Promise<void>((resolve) => { finishCompaction.current = resolve; });
+              setModelId(selection.modelId);
+              setSwitching(false);
+              return true;
+            },
+          }}
+        />
+      </div>
+      <ToastContainer />
+    </main>
+  );
+}
+
 void mountPage({
   host: ctx => {
     if (ctx.data.offlineFavorites) {
@@ -69,7 +116,7 @@ void mountPage({
         } }),
     };
   },
-  render: ctx => { const device = ctx.data.device === undefined ? null : studio(ctx.data.device === 'long'); return <main className="flex h-screen items-end justify-end p-8">
+  render: ctx => { if (ctx.data.compactionSwitch) return <CompactionSwitchFixture />; const device = ctx.data.device === undefined ? null : studio(ctx.data.device === 'long'); return <main className="flex h-screen items-end justify-end p-8">
     <div data-perf-trigger>
       <ModelSelector purpose="chat" modelId={ctx.data.offlineFavorites ? 'missing-model' : ctx.data.keyboard ? 'openai-model-78' : 'openai-model-0'} currentProviderId="openai"
         vendorKey={ctx.data.offlineFavorites ? 'codex' : undefined}
