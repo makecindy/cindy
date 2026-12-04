@@ -1401,12 +1401,27 @@ it('copies a standalone oversized pasted-text chip without lossy HTML', async ()
   const clipboardData = { clearData: vi.fn(), setData: vi.fn() };
   const copyEvent = new Event('copy', { bubbles: true, cancelable: true });
   Object.defineProperty(copyEvent, 'clipboardData', { value: clipboardData });
-  h.editor!.view.dom.dispatchEvent(copyEvent);
+  await act(async () => h.editor!.view.dom.dispatchEvent(copyEvent));
 
   expect(copyEvent.defaultPrevented).toBe(true);
   expect(clipboardData.clearData).toHaveBeenCalledWith('text/html');
   expect(clipboardData.setData).toHaveBeenCalledOnce();
   expect(clipboardData.setData).toHaveBeenCalledWith('text/plain', original);
+
+  const cutClipboardData = { clearData: vi.fn(), setData: vi.fn() };
+  const cutEvent = new Event('cut', { bubbles: true, cancelable: true });
+  Object.defineProperty(cutEvent, 'clipboardData', { value: cutClipboardData });
+  await act(async () => h.editor!.view.dom.dispatchEvent(cutEvent));
+
+  expect(cutEvent.defaultPrevented).toBe(true);
+  expect(cutClipboardData.clearData).toHaveBeenCalledWith('text/html');
+  expect(cutClipboardData.setData).toHaveBeenCalledOnce();
+  expect(cutClipboardData.setData).toHaveBeenCalledWith('text/plain', original);
+  let chipRemains = false;
+  h.editor!.state.doc.descendants((node) => {
+    if (node.type.name === 'pastedTextChip') chipRemains = true;
+  });
+  expect(chipRemains).toBe(false);
 });
 
 // 测试价值
@@ -1437,6 +1452,8 @@ it('preserves structured references when oversized Cindy text is pasted into an 
   const fileWire = '@/synthetic-workspace/target.ts';
   const messageWire = 'cindy://session/rosa-task?message=rosa-message';
   const secondMessageWire = 'cindy://session/rosa-task?message=rosa-message-2';
+  // The source list serializer prefixes this large chip with its list marker.
+  // A duplicate wire projection before the actual atom must not steal its offset.
   const referenceBody = `${fileWire} ${messageWire} ${'"'.repeat(2_500_000)}\r\n\0`;
   const agentText = '"'.repeat(12_000);
   const quoteText = 'q'.repeat(10_000);

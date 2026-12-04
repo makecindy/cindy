@@ -1893,6 +1893,32 @@ function parseOversizedStructuredClipboard(
   return new Slice(candidate.content, 1, 1);
 }
 
+function handleOversizedPastedTextChipClipboard(
+  view: EditorView,
+  event: ClipboardEvent,
+  deleteSelection: boolean,
+): boolean {
+  const { selection } = view.state;
+  if (!(selection instanceof NodeSelection)) return false;
+  const node = selection.node;
+  if (
+    node.type.name !== 'pastedTextChip' ||
+    (node.attrs as PastedTextChipAttrs).text.length <= LONG_PASTE_MAX_CHARS
+  ) {
+    return false;
+  }
+  const clipboard = event.clipboardData;
+  if (!clipboard) return false;
+
+  // Rich editors prefer HTML, where an oversized chip contains only a label.
+  // Replace that representation with the full text before any copy or cut.
+  event.preventDefault();
+  clipboard.clearData('text/html');
+  clipboard.setData('text/plain', (node.attrs as PastedTextChipAttrs).text);
+  if (deleteSelection) view.dispatch(view.state.tr.deleteSelection().scrollIntoView());
+  return true;
+}
+
 export function ChatInput({
   sessionModelPickRef,
   modelPickerRequest,
@@ -3245,27 +3271,8 @@ export function ChatInput({
         ),
       },
       handleDOMEvents: {
-        copy: (view, event) => {
-          const { selection } = view.state;
-          if (!(selection instanceof NodeSelection)) return false;
-          const node = selection.node;
-          if (
-            node.type.name !== 'pastedTextChip' ||
-            (node.attrs as PastedTextChipAttrs).text.length <= LONG_PASTE_MAX_CHARS
-          ) {
-            return false;
-          }
-          const clipboard = event.clipboardData;
-          if (!clipboard) return false;
-
-          // A standalone oversized chip must work in rich editors that prefer
-          // text/html. Sending the chip's compact HTML would paste only its
-          // label, so expose the full payload as plain text and omit HTML.
-          event.preventDefault();
-          clipboard.clearData('text/html');
-          clipboard.setData('text/plain', (node.attrs as PastedTextChipAttrs).text);
-          return true;
-        },
+        copy: (view, event) => handleOversizedPastedTextChipClipboard(view, event, false),
+        cut: (view, event) => handleOversizedPastedTextChipClipboard(view, event, true),
         paste: (view, event) => {
           const clipboard = event.clipboardData;
           if (!clipboard || view.composing || !view.editable) return false;
