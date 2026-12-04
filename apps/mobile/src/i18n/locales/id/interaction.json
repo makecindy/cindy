@@ -2,7 +2,7 @@
   "phoneDiagnostics": {
     "metaPrefix": "Dari “",
     "metaSuffix": "” · Disamarkan",
-    "recordingInfo": "Hanya log koneksi/audio tersamarkan, tanpa chat. Maks. {{mb}} MB, {{days}} hari.",
+    "recordingInfo": "Hanya log koneksi/audio, tanpa chat. Maks. {{mb}} MB, {{days}} hari.",
     "recordingStatus": "Mencatat · {{size}}",
     "reproduceHint": "Ulangi masalah, lalu kembali dan ketuk “Sudah diulangi, unggah”",
     "estimateSize": "Sekitar {{size}} KB",

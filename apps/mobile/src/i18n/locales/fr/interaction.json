@@ -2,7 +2,7 @@
   "phoneDiagnostics": {
     "metaPrefix": "De « ",
     "metaSuffix": " » · Expurgés",
-    "recordingInfo": "Données connexion/audio expurgées, sans chat. Max. {{mb}} Mo, {{days}} jours.",
+    "recordingInfo": "Données connexion/audio, sans chat. Max. {{mb}} Mo, {{days}} jours.",
     "recordingStatus": "Enregistrement · {{size}}",
     "reproduceHint": "Reproduisez le problème, puis revenez toucher « Reproduit, envoyer »",
     "estimateSize": "Env. {{size}} Ko",

@@ -2,7 +2,7 @@
   "phoneDiagnostics": {
     "metaPrefix": "“",
     "metaSuffix": "”에서 · 민감 정보 제거",
-    "recordingInfo": "연결·오디오 기기 등 민감 정보 제거 로그만 기록, 채팅 제외. 최대 {{mb}} MB, {{days}}일 보관.",
+    "recordingInfo": "연결·오디오 기기 등 로그만 기록, 채팅 제외. 최대 {{mb}} MB, {{days}}일 보관.",
     "recordingStatus": "기록 중 · {{size}}",
     "reproduceHint": "문제를 재현한 뒤 돌아와 “재현 완료, 업로드”를 누르세요",
     "estimateSize": "약 {{size}} KB",

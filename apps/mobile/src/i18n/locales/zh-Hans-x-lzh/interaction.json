@@ -2,7 +2,7 @@
   "phoneDiagnostics": {
     "metaPrefix": "自「",
     "metaSuffix": "」· 已脱敏",
-    "recordingInfo": "唯录连接、语音设备等运行信息，不记对话。已脱敏，至多 {{mb}} MB、留 {{days}} 日。",
+    "recordingInfo": "唯录连接、语音设备等运行信息，不记对话，至多 {{mb}} MB、留 {{days}} 日。",
     "recordingStatus": "方记录 · {{size}}",
     "reproduceHint": "复现其事，返此点「已复现，上传」",
     "estimateSize": "约 {{size}} KB",

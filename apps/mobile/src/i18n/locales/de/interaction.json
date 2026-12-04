@@ -2,7 +2,7 @@
   "phoneDiagnostics": {
     "metaPrefix": "Von „",
     "metaSuffix": "“ · Bereinigt",
-    "recordingInfo": "Nur bereinigte Verbindungs-/Audiodaten, kein Chat. Bis {{mb}} MB, {{days}} Tage.",
+    "recordingInfo": "Nur Verbindungs-/Audiodaten, kein Chat. Bis {{mb}} MB, {{days}} Tage.",
     "recordingStatus": "Aufzeichnung · {{size}}",
     "reproduceHint": "Problem reproduzieren, dann hier „Reproduziert, hochladen“ tippen",
     "estimateSize": "Ca. {{size}} KB",

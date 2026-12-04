@@ -2,7 +2,7 @@
   "phoneDiagnostics": {
     "metaPrefix": "「",
     "metaSuffix": "」から · 匿名化済み",
-    "recordingInfo": "接続・音声デバイス等の匿名化ログのみ、チャットは含みません。最大 {{mb}} MB、{{days}} 日間保持。",
+    "recordingInfo": "接続・音声デバイス等のログのみ、チャットは含みません。最大 {{mb}} MB、{{days}} 日間保持。",
     "recordingStatus": "記録中 · {{size}}",
     "reproduceHint": "問題を再現して戻り、「再現済み、アップロード」をタップ",
     "estimateSize": "約 {{size}} KB",

@@ -177,6 +177,23 @@ describe('phone diagnostic consent card', () => {
     expect(fixture.resolve).toHaveBeenCalledWith(requestId, { kind: 'phone_diagnostics', action: 'declined' });
     expect(fixture.dismiss).toHaveBeenCalledWith('task', requestId);
   });
+  // Unit: a lost decline receipt must keep the original consent action visible so
+  // the user can meaningfully retry without accidentally starting an upload.
+  it.each([false, true])('keeps the decline label after a network failure (recording=%s)', async enabled => {
+    fixture.enabled = enabled;
+    fixture.resolve.mockRejectedValueOnce(new Error('offline'));
+    await mount();
+    const label = enabled ? 'noUpload' : 'noThanks';
+    await click(label);
+    expect(button(label)).toBeDefined();
+    expect(button('retry')).toBeUndefined();
+    expect(container.textContent).toContain('interaction.phoneDiagnostics.failed');
+    expect(fixture.dismiss).not.toHaveBeenCalled();
+    await click(label);
+    expect(fixture.resolve).toHaveBeenCalledTimes(2);
+    expect(fixture.upload).not.toHaveBeenCalled();
+    expect(fixture.dismiss).toHaveBeenCalledWith('task', requestId);
+  });
   it('keeps the same upload in progress across a request update and sends one attachment message', async () => {
     fixture.enabled = true;
     let finishUpload!: (value: unknown) => void;

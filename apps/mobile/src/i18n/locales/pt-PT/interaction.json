@@ -2,7 +2,7 @@
   "phoneDiagnostics": {
     "metaPrefix": "De “",
     "metaSuffix": "” · Depurados",
-    "recordingInfo": "Só dados de ligação/áudio depurados, sem chats. Até {{mb}} MB, {{days}} dias.",
+    "recordingInfo": "Só dados de ligação/áudio, sem chats. Até {{mb}} MB, {{days}} dias.",
     "recordingStatus": "A registar · {{size}}",
     "reproduceHint": "Reproduza o problema e volte para tocar em “Reproduzido, enviar”",
     "estimateSize": "Cerca de {{size}} KB",

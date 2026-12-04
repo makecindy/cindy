@@ -252,7 +252,7 @@ export function PhoneDiagnosticCard({ deviceId, sessionId, item }: {
       {statusText ?? <Text numberOfLines={1} style={styles.size}>{size}</Text>}
     </View>}
     <View style={styles.actions}>
-      {(!sent || busy) && button(t(failedAction === 'declined' ? 'interaction.phoneDiagnostics.retry' : enabled ? 'interaction.phoneDiagnostics.noUpload' : 'interaction.phoneDiagnostics.noThanks'), 'declined')}
+      {(!sent || busy) && button(t(enabled ? 'interaction.phoneDiagnostics.noUpload' : 'interaction.phoneDiagnostics.noThanks'), 'declined')}
       {enabled && !sent && openedAt === undefined && estimateFailed
         ? <MainWindowActionButton density="compact" grow action={{
             label: t('interaction.phoneDiagnostics.retry'), tone: 'primary', disabled: busy,

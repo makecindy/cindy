@@ -2,7 +2,7 @@
   "phoneDiagnostics": {
     "metaPrefix": "來自「",
     "metaSuffix": "」· 已去識別化",
-    "recordingInfo": "開啟後只記錄連線、語音裝置等運作資訊，不含聊天。已去識別化，最多 {{mb}} MB、保留 {{days}} 天。",
+    "recordingInfo": "開啟後只記錄連線、語音裝置等運作資訊，不含聊天，最多 {{mb}} MB、保留 {{days}} 天。",
     "recordingStatus": "正在記錄 · {{size}}",
     "reproduceHint": "去重現問題，回來點「已重現，上傳」",
     "estimateSize": "約 {{size}} KB",
