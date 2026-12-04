@@ -561,13 +561,19 @@ export interface ContextOverflowRolloverDeps {
     sessionId: string,
     content: unknown,
     agentFacingWireContent?: unknown,
-    recovery?: { signal?: AbortSignal; continueFromHistory?: false } | {
+    recovery?: {
+      signal?: AbortSignal;
+      continueFromHistory?: false;
+      /** 旧会话已确认的命令清单：新运行时可能还没初始化完，读出来是「不知道」。 */
+      sessionCommandNames?: readonly string[];
+    } | {
       signal?: AbortSignal;
       continueFromHistory: true;
       piCacheCompatibility?: PiCacheCompatibility;
       sourceUserContent: unknown;
       sourceUserClientId: string;
       sourceCapabilitySelectionText: string;
+      sessionCommandNames?: readonly string[];
     },
   ): Promise<{ accepted: boolean }>;
   getRecoveryAbortSignal?(sessionId: string, skippedInput?: ClaimedOversizedInput): AbortSignal;
@@ -1025,7 +1031,8 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
           sourceUserContent: plan.sourceUserContent,
           sourceUserClientId: plan.sourceUserClientId,
           sourceCapabilitySelectionText: typeof sourceText === 'string' ? sourceText : extractPlainText(sourceText),
-        } : { signal },
+          sessionCommandNames,
+        } : { signal, sessionCommandNames },
       );
       signal?.throwIfAborted();
       if (!replay.accepted) {
