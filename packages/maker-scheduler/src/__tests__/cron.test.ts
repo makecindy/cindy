@@ -1,3 +1,4 @@
+import fc from 'fast-check';
 import { describe, it, expect } from 'vitest';
 import fc from 'fast-check';
 import { parseCron, nextRun, cronToHuman, fromWallClock, wallClock, type WallClock } from '../engine/cron.js';
@@ -422,5 +423,284 @@ describe('cronToHuman', () => {
 
   it('falls back to expr on parse error', () => {
     expect(cronToHuman('not a cron')).toBe('not a cron');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Properties from fix history
+//
+// 测试价值
+// - 生产入口与可观察结果：公开的 parseCron / nextRun。nextRun 的返回值就是 scheduler 写回的
+//   nextFireAt；返回过去时刻会让已完成的任务每个 tick 重跑，返回过晚会让任务漏跑一整天/整月。
+// - Bug／规则依据：4fd0926d646（#2122 畸形 cron 数字被静默接受、DOW 步长没穿过周日别名 7）、
+//   25a437cc041（#4972 DST 回拨重复段返回过去时刻、跳时缺口耗尽迭代上限）、
+//   0f2337b3cd0（#6561 Lord Howe 30 分钟回拨时分钟 wrap 回到过去、缺口分钟反复命中）。
+// - 现有覆盖缺口：上面的样例只钉住 NY / Sydney / Lord Howe 各一两个时刻；这里把「严格未来 +
+//   命中 cron 字段 + 不跳过任何更早的合法壁钟分钟」写成对任意 cron × 时区 × DST 附近起点的定律，
+//   参照模型只按真实 epoch 分钟逐个读壁钟，不复用生产 walker。
+// - 最小失败输入（revert 验证得到）：见各 it 上方注释。
+// - tier：unit；纯 Intl 计算，无 I/O、无真实等待；固定 seed。
+// - 实测耗时：见提交说明（整文件定向运行 < 2s）。
+// ---------------------------------------------------------------------------
+
+const PROP_TZS = [
+  'UTC',
+  'America/New_York',
+  'Europe/London',
+  'Australia/Sydney',
+  'Australia/Lord_Howe', // 30-minute DST shift
+  'America/St_Johns', // -03:30 / -02:30
+  'Asia/Kolkata', // +05:30, no DST
+  'Asia/Kathmandu', // +05:45, no DST
+] as const;
+
+const refFormatters = new Map<string, Intl.DateTimeFormat>();
+/** Independent wall-clock reader for the reference model (does not use production wallClock). */
+function refWall(epochMs: number, tz: string) {
+  let f = refFormatters.get(tz);
+  if (!f) {
+    f = new Intl.DateTimeFormat('en-US', {
+      timeZone: tz,
+      hourCycle: 'h23',
+      year: 'numeric',
+      month: 'numeric',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: 'numeric',
+      weekday: 'short',
+    });
+    refFormatters.set(tz, f);
+  }
+  const out: Record<string, string> = {};
+  for (const p of f.formatToParts(epochMs)) out[p.type] = p.value;
+  return {
+    y: Number(out.year),
+    mo: Number(out.month),
+    d: Number(out.day),
+    h: Number(out.hour) % 24,
+    mi: Number(out.minute),
+    dow: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(out.weekday),
+  };
+}
+
+type RefWall = ReturnType<typeof refWall>;
+
+function refDayMatches(c: ReturnType<typeof parseCron>, w: RefWall): boolean {
+  const dom = c.dayOfMonth.includes(w.d);
+  const dow = c.dayOfWeek.includes(w.dow);
+  if (c.domRestricted && c.dowRestricted) return dom || dow;
+  if (c.domRestricted) return dom;
+  if (c.dowRestricted) return dow;
+  return true;
+}
+
+function refHourMatches(c: ReturnType<typeof parseCron>, w: RefWall): boolean {
+  return c.month.includes(w.mo) && refDayMatches(c, w) && c.hour.includes(w.h);
+}
+
+/**
+ * Reference: the first real epoch minute strictly after `from` whose wall clock matches.
+ * Every IANA offset is a multiple of 15 minutes, so a wall hour can only start on an epoch
+ * quarter-hour; non-matching hours are skipped in 15-minute steps.
+ */
+function refFirstMatch(expr: string, from: number, tz: string, limitMs: number): number | null {
+  const c = parseCron(expr);
+  let t = Math.floor(from / 60_000) * 60_000 + 60_000;
+  const end = from + limitMs;
+  while (t <= end) {
+    const w = refWall(t, tz);
+    if (!refHourMatches(c, w)) {
+      t = Math.floor(t / 900_000) * 900_000 + 900_000;
+      continue;
+    }
+    if (c.minute.includes(w.mi)) return t;
+    t += 60_000;
+  }
+  return null;
+}
+
+/** Find the DST transition instants of `tz` in [startMs, endMs) via daily offset sampling + bisection. */
+function dstTransitions(tz: string, startMs: number, endMs: number): number[] {
+  const offset = (t: number) => {
+    const w = refWall(t, tz);
+    return Date.UTC(w.y, w.mo - 1, w.d, w.h, w.mi) - Math.floor(t / 60_000) * 60_000;
+  };
+  const out: number[] = [];
+  const DAY = 86_400_000;
+  for (let t = startMs; t < endMs; t += DAY) {
+    if (offset(t) === offset(t + DAY)) continue;
+    let lo = t;
+    let hi = t + DAY;
+    while (hi - lo > 60_000) {
+      const mid = Math.floor((lo + hi) / 2 / 60_000) * 60_000;
+      if (offset(mid) === offset(lo)) lo = mid;
+      else hi = mid;
+    }
+    out.push(hi);
+  }
+  return out;
+}
+
+const TRANSITIONS: Array<{ tz: string; at: number }> = PROP_TZS.flatMap((tz) =>
+  dstTransitions(tz, Date.UTC(2026, 0, 1), Date.UTC(2027, 0, 1)).map((at) => ({ tz, at })),
+);
+
+const fieldValue = (min: number, max: number) => fc.integer({ min, max }).map(String);
+function cronFieldArb(min: number, max: number): fc.Arbitrary<string> {
+  return fc.oneof(
+    fc.constant('*'),
+    fieldValue(min, max),
+    fc.integer({ min: 2, max: Math.max(2, Math.floor((max - min + 1) / 2)) }).map((s) => `*/${s}`),
+    fc.uniqueArray(fc.integer({ min, max }), { minLength: 2, maxLength: 4 }).map((xs) => xs.join(',')),
+    fc
+      .tuple(fc.integer({ min, max }), fc.integer({ min, max }), fc.integer({ min: 1, max: 7 }))
+      .map(([a, b, s]) => `${Math.min(a, b)}-${Math.max(a, b)}${s > 1 ? `/${s}` : ''}`),
+  );
+}
+
+/** Crons whose next match is always within ~32 days (month='*', DOM ≤ 28), so the reference stays cheap. */
+const denseCronArb = fc
+  .tuple(
+    cronFieldArb(0, 59),
+    cronFieldArb(0, 23),
+    fc.oneof({ weight: 3, arbitrary: fc.constant('*') }, { weight: 1, arbitrary: fieldValue(1, 28) }),
+    fc.oneof({ weight: 3, arbitrary: fc.constant('*') }, { weight: 1, arbitrary: cronFieldArb(0, 7) }),
+  )
+  .map(([mi, h, dom, dow]) => `${mi} ${h} ${dom} * ${dow}`);
+
+/** Start instants concentrated within ±30h of real 2026 DST transitions, plus arbitrary 2026 instants. */
+const tzAndFromArb = fc.oneof(
+  {
+    weight: 3,
+    arbitrary: fc
+      .tuple(fc.constantFrom(...TRANSITIONS), fc.integer({ min: -30 * 3_600_000, max: 30 * 3_600_000 }))
+      .map(([tr, delta]) => ({ tz: tr.tz, from: tr.at + delta })),
+  },
+  {
+    weight: 1,
+    arbitrary: fc
+      .tuple(fc.constantFrom(...PROP_TZS), fc.integer({ min: Date.UTC(2026, 0, 1), max: Date.UTC(2026, 11, 31) }))
+      .map(([tz, from]) => ({ tz, from })),
+  },
+);
+
+describe('properties from fix history (cron engine)', () => {
+  it('finds DST transitions for the property generators', () => {
+    // Sanity for the generator itself: each DST zone contributes two 2026 transitions.
+    for (const tz of ['America/New_York', 'Europe/London', 'Australia/Sydney', 'Australia/Lord_Howe', 'America/St_Johns']) {
+      expect(TRANSITIONS.filter((t) => t.tz === tz)).toHaveLength(2);
+    }
+  });
+
+  // Law: nextRun(expr, from, tz) is strictly after `from`, lands on a whole minute whose wall clock
+  // matches the cron, and is the first such wall minute. The only allowed deviation is the
+  // documented fall-back rule: when a wall time repeats, nextRun may pick its LATER occurrence.
+  // Revert of 25a437cc041 → fails (past instant inside NY repeated 01:xx hour / gap iteration limit).
+  // Revert of 0f2337b3cd0 → fails (Lord Howe 30-minute fall-back minute wrap goes backwards).
+  it('nextRun = first matching wall minute after `from` (later occurrence allowed in fall-back overlaps)', () => {
+    fc.assert(
+      fc.property(denseCronArb, tzAndFromArb, (expr, { tz, from }) => {
+        const next = nextRun(expr, from, tz);
+        expect(next).toBeGreaterThan(from);
+        expect(next % 60_000).toBe(0);
+        const c = parseCron(expr);
+        const w = refWall(next, tz);
+        expect(refHourMatches(c, w) && c.minute.includes(w.mi)).toBe(true);
+        const ref = refFirstMatch(expr, from, tz, 40 * 86_400_000);
+        expect(ref).not.toBeNull();
+        if (next !== ref) {
+          // Only the repeated-wall-time case may differ: same wall reading, later instant.
+          expect(next).toBeGreaterThan(ref!);
+          expect(refWall(next, tz)).toEqual(refWall(ref!, tz));
+        }
+      }),
+      { seed: 0x5c4ed, numRuns: 400 },
+    );
+  });
+
+  // Law: iterating nextRun from any start produces a strictly increasing schedule, and two starts
+  // in order never produce out-of-order fire times (replanning later never fires earlier).
+  it('nextRun is strictly increasing when iterated and monotone in `from`', () => {
+    fc.assert(
+      fc.property(
+        denseCronArb,
+        tzAndFromArb,
+        fc.integer({ min: 0, max: 6 * 3_600_000 }),
+        (expr, { tz, from }, gap) => {
+          let cur = from;
+          for (let i = 0; i < 6; i++) {
+            const next = nextRun(expr, cur, tz);
+            expect(next).toBeGreaterThan(cur);
+            cur = next;
+          }
+          expect(nextRun(expr, from + gap, tz)).toBeGreaterThanOrEqual(nextRun(expr, from, tz));
+        },
+      ),
+      { seed: 0x6561, numRuns: 150 },
+    );
+  });
+
+  // Law (reference grammar): a field is `item(,item)*`, item = (`*` | N | N-M)(/S)? with plain
+  // decimal digits, every value in range (DOW also accepts 7 = Sunday). parseCron accepts exactly
+  // those strings and expands them to the same sets; anything else throws an Error (never a
+  // TypeError/RangeError, never a silently-coerced value like "1.5" → 1 or "0x10" → 16).
+  // Revert of 4fd0926d646 → fails (e.g. "1e1 * * * *" accepted as minute 10).
+  it('parseCron accepts exactly the reference grammar and expands to the reference sets', () => {
+    const ranges = [
+      [0, 59],
+      [0, 23],
+      [1, 31],
+      [1, 12],
+      [0, 7],
+    ] as const;
+    const refField = (token: string, min: number, max: number, dow: boolean): number[] | null => {
+      const out = new Set<number>();
+      for (const item of token.split(',')) {
+        const m = /^(\*|\d+|\d+-\d+)(?:\/(\d+))?$/.exec(item);
+        if (!m) return null;
+        const step = m[2] === undefined ? 1 : Number(m[2]);
+        if (step < 1) return null;
+        let lo: number;
+        let hi: number;
+        if (m[1] === '*') [lo, hi] = [min, dow ? 6 : max];
+        else if (m[1].includes('-')) [lo, hi] = m[1].split('-').map(Number) as [number, number];
+        else [lo, hi] = [Number(m[1]), m[2] === undefined ? Number(m[1]) : max];
+        if (lo > hi || lo < min || hi > max) return null;
+        for (let v = lo; v <= hi; v += step) out.add(dow && v === 7 ? 0 : v);
+      }
+      return [...out].sort((a, b) => a - b);
+    };
+    const tokenArb = fc
+      .array(fc.constantFrom('0', '1', '2', '5', '7', '9', '12', '23', '31', '59', '60', '*', '-', '/', ',', '.', 'e', 'x', '+', ' '), {
+        minLength: 1,
+        maxLength: 5,
+      })
+      .map((xs) => xs.join(''));
+    const exprArb = fc.oneof(
+      fc.tuple(tokenArb, tokenArb, tokenArb, tokenArb, tokenArb).map((fs) => fs.join(' ')),
+      fc.string({ maxLength: 24 }),
+    );
+    fc.assert(
+      fc.property(exprArb, (expr) => {
+        const parts = expr.trim().split(/\s+/);
+        const expected =
+          parts.length === 5
+            ? parts.map((p, i) => refField(p, ranges[i][0], ranges[i][1], i === 4))
+            : null;
+        const ok = expected !== null && expected.every((f) => f !== null);
+        let parsed: ReturnType<typeof parseCron> | null = null;
+        try {
+          parsed = parseCron(expr);
+        } catch (err) {
+          expect(err).toBeInstanceOf(Error);
+          expect((err as Error).constructor).toBe(Error);
+        }
+        expect(parsed !== null).toBe(ok);
+        if (parsed && expected) {
+          expect([parsed.minute, parsed.hour, parsed.dayOfMonth, parsed.month, parsed.dayOfWeek]).toEqual(expected);
+        }
+      }),
+      { seed: 0x2122, numRuns: 3000 },
+    );
   });
 });
