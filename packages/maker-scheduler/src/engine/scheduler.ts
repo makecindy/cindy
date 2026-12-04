@@ -1144,11 +1144,20 @@ export class Scheduler extends EventEmitter {
     try {
       // 条目挂在钩子自身的 settle 上而非 race 上：race 超时后钩子还在跑，
       // 此时编辑/删除仍要能经 abortResidentEnsure 中止它（review r2 P1-2）。
-      hookPromise = ensure({
-        schedule,
-        config,
-        signal: controller.signal,
-      });
+      try {
+        hookPromise = ensure({
+          schedule,
+          config,
+          signal: controller.signal,
+        });
+      } catch (syncErr) {
+        // 钩子同步 throw（预检失败、未返回 promise）：不存在「迟到成功」，
+        // 当场收尾 controller 直接冒泡，不挂迟到来排水——静默 rejection 会
+        // 走迟来排水路径，对从未启动的执行体误调 release（review r9 Codex P2：
+        // 核心诉求是登记必须收尾）。
+        settle();
+        throw syncErr;
+      }
       void hookPromise.catch(() => {}).then(settle, settle);
       const ensured = await Promise.race([
         hookPromise,
@@ -1264,8 +1273,17 @@ export class Scheduler extends EventEmitter {
         resolve();
       }, capMs);
     });
+    let invoked: Promise<void>;
+    try {
+      invoked = Promise.resolve(release({ schedule, signal: controller.signal }));
+    } catch (syncErr) {
+      // 钩子同步 throw（review r9 Codex P2）：转 rejection 走同一条安静
+      // 失败路径。update/delete 在栅栏在持窗口里调用本函数，同步异常
+      // 向上冒泡会把栅栏卡到 stop()。
+      invoked = Promise.reject(syncErr);
+    }
     return Promise.race([
-      release({ schedule, signal: controller.signal }).catch((err) => {
+      invoked.catch((err) => {
         this.logger?.warn?.('scheduler: resident executor release failed', {
           scheduleId: schedule.id,
           error: err instanceof Error ? err.message : String(err),
@@ -2986,8 +3004,31 @@ export class Scheduler extends EventEmitter {
     // The original turn's restored mapping is not acceptance of this Continue.
     // One owner covers both engine setup and host/queue preparation failures.
     let continuationAccepted = false;
+    // 非活跃行手动结算放掉执行体（review r5 A3 / r9 Codex P2）：任务列表允许强投
+    // 暂停行；结算时行仍非在册且无自动派发在途 → 本次持有无归属，放掉（release
+    // 幂等且安静；expired 已由 retireResident 放过，二次放掉无害）。声明在 try 外
+    // 并显式传参：终局写失败的 catch 兜底也要调它，那时 runNowInner 块内的局部
+    // 变量均已出栈，只能经 settledSchedule/settledWasAborted 捕获。
+    const releaseUnownedPausedHolderFor = async (
+      schedule: Schedule,
+      wasAborted: boolean,
+    ): Promise<void> => {
+      if (
+        schedule.lifecycle === 'resident' &&
+        !wasAborted &&
+        !this.isScheduleDispatchableInMemory(schedule.id)
+      ) {
+        const current = await this.storage.get(schedule.id).catch(() => undefined);
+        if (current && current.status !== 'active') {
+          void this.releaseResidentExecutorQuiet(current);
+        }
+      }
+    };
+    let settledSchedule: Schedule | null = null;
+    let settledWasAborted = false;
     try {
     const schedule = await this.storage.get(id);
+    settledSchedule = schedule;
     if (!schedule || (schedule.source === 'bot' && !options?.internalRoutine))
       throw new Error(`Schedule not found: ${id}`);
     assertScheduleMutationGuard(options?.expectedSchedule, schedule);
@@ -3140,6 +3181,8 @@ export class Scheduler extends EventEmitter {
     let preRunCheckSucceeded = false;
     // unregisterInflight 会清掉 session 映射,终态 emit 必须用 finally 之前捕获的值。
     let knownSessionId: string | undefined;
+    // 非活跃行手动结算放掉执行体的助手 releaseUnownedPausedHolderFor 声明在
+    // try 外（continuationAccepted 前，r9 Codex P2）：catch 的终局写失败兜底也要调它。
     this.updateInflightAttempt(runId, 'running');
     try {
       assertAgentContext?.();
@@ -3208,6 +3251,7 @@ export class Scheduler extends EventEmitter {
     }
 
     const wasAborted = queueInterrupted || this.wasRunAborted(schedule, controller.signal, runError);
+    settledWasAborted = wasAborted;
     const stallAborted = this.wasStallAborted(runId);
 
     // 顺延(手动触发撞忙也礼让,与 cron 路径一致):撤销预插的 running run、不通知。
@@ -3360,22 +3404,20 @@ export class Scheduler extends EventEmitter {
       const updated = !wasAborted || stallAborted ? await finish() : undefined;
       this.emitScheduleChanged(schedule.id, updated?.status !== schedule.status ? updated : undefined);
     }
-    // 非活跃行手动结算放掉执行体（review r5 A3/Codex P1）：任务列表允许强投
-    // 暂停行；结算时行仍非在册且无自动派发在途 → 本次持有无归属，放掉
-    // （release 幂等且安静；expired 已由 retireResident 放过，二次放掉无害）。
-    // wasAborted 路径不动：暂停/删除/停机各自的放掉已覆盖。
-    if (
-      schedule.lifecycle === 'resident' &&
-      !wasAborted &&
-      !this.isScheduleDispatchableInMemory(schedule.id)
-    ) {
-      const current = await this.storage.get(schedule.id).catch(() => undefined);
-      if (current && current.status !== 'active') {
-        void this.releaseResidentExecutorQuiet(current);
-      }
-    }
+    // 非活跃行手动结算放掉执行体（助手声明在 try 外，见 continuationAccepted 前注释）。
+    await releaseUnownedPausedHolderFor(schedule, wasAborted);
     return { runId, ...(silenced ? { silenced: true } : {}) };
     } catch (error) {
+      // 终局写失败（updateRun/finishRunSchedule 拒绝）也必须放掉无归属持有
+      // （review r9 Codex P2）：否则强投暂停行时执行体留到 stop()。
+      // 放掉自身失败安静吞掉，不遮蔽原始错误。
+      if (settledSchedule) {
+        try {
+          await releaseUnownedPausedHolderFor(settledSchedule, settledWasAborted);
+        } catch {
+          // releaseQuiet 不 reject；防御性兜底。
+        }
+      }
       // Stop/forced settlement already owns an abandoned or removed attempt.
       // Accepted turns retain their success/failure even if finalization rejects.
       if (recovery && !continuationAccepted && this.inflightAttempts.has(runId) && !this.abandonedRuns.has(runId)) {

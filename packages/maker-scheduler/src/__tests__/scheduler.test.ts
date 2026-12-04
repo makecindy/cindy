@@ -12013,4 +12013,108 @@ describe('resident lifecycle (持续运行)', () => {
     expect(fences.size).toBe(0);
     await h.scheduler.stop();
   });
+
+  it('r9 守卫：ensure 钩子同步 throw 后登记收尾，迟到成功不再被残册放行判定挡住', async () => {
+    vi.useFakeTimers();
+    const clock = new FakeClock();
+    let ensureCalls = 0;
+    let releaseCalls = 0;
+    let resolveSecond!: () => void;
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: () => {
+        ensureCalls += 1;
+        if (ensureCalls === 1) throw new Error('ensure exploded synchronously');
+        return new Promise<void>((resolve) => { resolveSecond = resolve; });
+      },
+      releaseResidentExecutor: async () => { releaseCalls += 1; },
+      runnerImpl: async () => ({ sessionId: 'sess-r' }),
+    });
+    try {
+      await h.scheduler.start();
+      const s = await h.scheduler.create({ ...residentInput, residentConfig: { eventHardCapMs: 5_000, startTimeoutMs: 4_000 } });
+      // 首次（create 启动拉起）同步 throw：controller 必须当场收尾，不留残册。
+      const pending = h.scheduler.runNow(s.id);
+      await vi.advanceTimersByTimeAsync(5_000);
+      await pending; // ensure 失败按 run 落 failed 结算，不向调用方 reject
+      const failedRun = [...h.storage.runs.values()][0];
+      expect(failedRun?.status).toBe('failed');
+      // 钩子无视 abort 信号，超时后迟到成功：残册放行判定不得挡住放掉。
+      resolveSecond();
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(releaseCalls).toBe(1);
+    } finally {
+      await h.scheduler.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it('r9 守卫：release 钩子同步 throw 不卡栅栏，pause 照常收尾且后续可操作', async () => {
+    const clock = new FakeClock();
+    let releaseCalls = 0;
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => {},
+      releaseResidentExecutor: () => {
+        releaseCalls += 1;
+        throw new Error('release exploded synchronously');
+      },
+      runnerImpl: async () => ({ sessionId: 'sess-r' }),
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    await tickOnce(h, clock);
+    await h.scheduler.pause(s.id);
+    expect(releaseCalls).toBe(1);
+    const row = await h.storage.get(s.id);
+    expect(row?.status).toBe('paused');
+    await h.scheduler.resume(s.id);
+    const resumed = await h.storage.get(s.id);
+    expect(resumed?.status).toBe('active');
+    const fences = (h.scheduler as unknown as {
+      residentTeardownFences: Map<string, number>;
+    }).residentTeardownFences;
+    expect(fences.size).toBe(0);
+    await h.scheduler.stop();
+  });
+
+  it('r9 守卫：强投暂停行终局写失败，无归属持有仍被放掉', async () => {
+    const clock = new FakeClock();
+    let releaseCalls = 0;
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => {},
+      releaseResidentExecutor: async () => { releaseCalls += 1; },
+      runnerImpl: async () => ({ sessionId: 'sess-f' }),
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    await tickOnce(h, clock);
+    await h.scheduler.pause(s.id);
+    releaseCalls = 0; // pause 自身的释放已计入；此后只统计本轮强投的收口
+    // 打在 schedule 行的终局写（updateSchedulingSnapshot 的 lastFinishedAt 补丁）：
+    // 该写失败时 finishRunSchedule 的 retire 不会跑，catch 守卫是唯一放掉路径；
+    // 若改打 run 行 updateRun，retire 已先行放掉，测不到守卫。
+    const realUpdate = h.storage.update.bind(h.storage);
+    const updateSpy = vi.spyOn(h.storage, 'update').mockImplementation(async (id, patch) => {
+      if (patch && 'lastFinishedAt' in patch) throw new Error('db down');
+      return realUpdate(id, patch);
+    });
+    let g3Err: unknown;
+    try {
+      await h.scheduler.runNow(s.id);
+      console.log('G3:resolved');
+    } catch (e) {
+      g3Err = e;
+      console.log('G3:rejected', (e as Error)?.message);
+    }
+    void g3Err;
+    console.log('G3:releaseCalls', releaseCalls);
+    await yieldUntil(() => releaseCalls >= 1);
+    expect(releaseCalls).toBe(1);
+    expect(g3Err).toBeInstanceOf(Error);
+    updateSpy.mockRestore();
+    await h.scheduler.stop();
+  });
 });
