@@ -663,6 +663,7 @@
     "readableHistoryRecovery": "Continuar em uma nova sessão",
     "readableHistoryRecoveryDescription": "Mantenha seu histórico de conversa e a sessão original. Reenvie sua última mensagem na nova sessão.",
     "requestFormatError": "O aplicativo enviou uma solicitação inválida, por isso não foi possível concluir esta resposta.",
+    "acpPluginUpdateInterrupted": "O plugin do mecanismo foi interrompido para uma atualização, interrompendo esta resposta. Você pode continuar nesta tarefa após a reinicialização.",
     "replyFailed": "Não foi possível concluir a resposta",
     "usageLimitReached": "A conta do modelo atingiu o limite de uso",
     "showErrorDetails": "Detalhes do erro",

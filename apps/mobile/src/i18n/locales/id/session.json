@@ -662,6 +662,7 @@
     "readableHistoryRecovery": "Lanjutkan di sesi baru",
     "readableHistoryRecoveryDescription": "Riwayat obrolan dan sesi asli tetap disimpan. Kirim ulang pesan terakhirmu di sesi baru.",
     "requestFormatError": "Aplikasi mengirim format permintaan yang salah, sehingga balasan ini tidak bisa diselesaikan.",
+    "acpPluginUpdateInterrupted": "Plugin engine dihentikan untuk pembaruan sehingga balasan ini terputus. Anda dapat melanjutkan tugas ini setelah Plugin dimulai ulang.",
     "replyFailed": "Balasan belum selesai",
     "usageLimitReached": "Akun model ini sudah mencapai batas pemakaian",
     "showErrorDetails": "Detail error",

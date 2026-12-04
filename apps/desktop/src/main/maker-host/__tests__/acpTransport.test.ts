@@ -103,12 +103,14 @@ describe('createAcpProcessTransport', () => {
 
   it('close() ends stdin and resolves only after the endpoint exited', async () => {
     const fake = fakeProcess({ exitOnStdinEnd: true });
+    // #14989: an explicit client close keeps cancellation semantics, even during an update stop.
+    fake.proc.hostStopReason = 'plugin-update';
     const transport = createAcpProcessTransport(fake.proc, logger);
     const closed = new Promise((resolve) => transport.onClose(resolve));
     await transport.close();
     expect(fake.controls).toEqual([{ type: 'stdin-end' }]);
     expect(fake.kills).toEqual([]);
-    await expect(closed).resolves.toMatchObject({ reason: 'closed-by-client' });
+    await expect(closed).resolves.toEqual({ reason: 'closed-by-client', detail: 'exit 0' });
   });
 
   it('escalates to terminate and force-kill, and fails when no exit is ever confirmed', async () => {

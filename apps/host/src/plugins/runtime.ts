@@ -774,7 +774,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     installationChanges = next.catch(() => {});
     return next;
   }
-  async function stopInstallation(key: string) {
+  async function stopInstallation(key: string, reason?: 'plugin-update') {
     // Gate new execution before stopping existing processes and revoking pages.
     suspended.add(key);
     taskPlugins.dropGhost(key);
@@ -783,7 +783,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     browserExtensions.reconcile(effectiveGhosts);
     reconcilePluginHarnesses(effectiveGhosts);
     runtime.stop(key);
-    await node.stopAndWait(key);
+    await node.stopAndWait(key, reason);
     await library.disposeGhost(key);
     await sandbox.revokeStale();
   }
@@ -914,7 +914,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       let committed = false;
       let safeToResume = true;
       try {
-        await stopInstallation(id);
+        await stopInstallation(id, 'plugin-update');
         check();
         if (requireInstallation(id, token).dir !== previous.dir)
           throwIpcError('PRECONDITION_FAILED', 'Plugin installation changed');
