@@ -276,6 +276,41 @@ export function registerPluginMarketIpc(): void {
       }),
     );
   });
+  ipcMain.handle('plugin-market:review-target', (event, request: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const raw = requireObject(request);
+    const target = raw.instanceId !== undefined
+      ? { instanceId: requireString(raw.instanceId, 'instanceId') }
+      : { pluginId: requireString(raw.pluginId, 'pluginId') };
+    return invokePluginMarket(() => service().reviewTarget(target));
+  });
+  const reviewTarget = (value: unknown): import('../../shared/pluginMarket.js').PluginReviewTarget => {
+    const raw = requireObject(value);
+    return { pluginId: requireString(raw.pluginId, 'pluginId'), serverRoot: requireString(raw.serverRoot, 'serverRoot'),
+      ownerKey: requireString(raw.ownerKey, 'ownerKey'), installedVersion: null };
+  };
+  ipcMain.handle('plugin-market:reviews', (event, target: unknown, cursor: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    return invokePluginMarket(() => service().reviews(reviewTarget(target), cursor == null ? null : requireString(cursor, 'cursor')));
+  });
+  ipcMain.handle('plugin-market:my-review', (event, target: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    return invokePluginMarket(() => service().myReview(reviewTarget(target)));
+  });
+  ipcMain.handle('plugin-market:put-my-review', (event, target: unknown, input: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const raw = requireObject(input);
+    if (typeof raw.anonymous !== 'boolean' || !Number.isInteger(raw.stars) || (raw.stars as number) < 1 || (raw.stars as number) > 5 || typeof raw.text !== 'string' || raw.text.trim().length > 500) {
+      throwIpcError('INVALID_PARAMS', 'Invalid Plugin review');
+    }
+    return invokePluginMarket(() => service().putMyReview(reviewTarget(target), {
+      anonymous: raw.anonymous as boolean, stars: raw.stars as import('@cindy/plugin-protocol').PluginReviewStars, text: raw.text as string,
+    }));
+  });
+  ipcMain.handle('plugin-market:delete-my-review', (event, target: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    return invokePluginMarket(() => service().deleteMyReview(reviewTarget(target)));
+  });
   ipcMain.handle('plugin-market:author-usage', (event, pluginId: unknown) => {
     assertTrustedAppRendererEvent(event);
     return invokePluginMarket(() => service().authorUsage(requireString(pluginId, 'pluginId')));

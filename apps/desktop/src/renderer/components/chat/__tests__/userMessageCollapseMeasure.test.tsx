@@ -57,10 +57,21 @@ describe('useUserMessageAutoCollapse measurement reuse', () => {
     expect(heightReads).toBe(0);
     expect(collapsed(second.container)).toBe('true');
 
-    // The observer still re-measures after layout and corrects a width change.
+    // The observer still re-measures on the next animation frame (coalescing bursts
+    // to avoid ResizeObserver loop notifications) and corrects a width change.
+    const pendingRafs: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      pendingRafs.push(cb);
+      return pendingRafs.length;
+    });
+    vi.stubGlobal('cancelAnimationFrame', () => {});
     mirrorHeight = 20;
     act(() => {
-      for (const observer of observers) if (!observer.disconnected) observer.callback();
+      for (const observer of observers) if (!observer.disconnected) {
+        observer.callback();
+        observer.callback();
+      }
+      while (pendingRafs.length > 0) pendingRafs.shift()!(16);
     });
     expect(heightReads).toBe(1);
     expect(collapsed(second.container)).toBe('false');
