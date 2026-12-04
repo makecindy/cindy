@@ -636,6 +636,7 @@ import {
   loadAgentInputQueueSnapshotCounts,
   listQueuedOrcaReportSessionIds,
   listResumableQueuedSessionIds,
+  hasPendingStartupQueueError,
   saveAgentInputQueueSnapshot,
   saveCancelledInputDelivery,
   readInputDeliveryReceipts,
@@ -1485,7 +1486,7 @@ import {
 } from '../usage/accountUsageLimit.js';
 import { parseGeminiInputRateLimit } from '@cindy/maker-shared/error-redaction';
 import { UsageLimitAutoResume } from './usageLimitAutoResume.js';
-import { createUsageLimitRecoveryStore, type SavedUsageLimitWait } from './usageLimitRecoveryStore.js';
+import { createUsageLimitRecoveryStore, USAGE_LIMIT_WAITS_FILENAME, type SavedUsageLimitWait } from './usageLimitRecoveryStore.js';
 import { type MakerSessionCreateOpts, createSessionStderrOptions, isSessionRunningError } from './sessionRequest.js';
 import { createScheduledSessionBootstrap, type ScheduledSessionBootstrap } from './scheduledSessionBootstrap.js';
 import {
@@ -2095,7 +2096,7 @@ async function resolveSessionUsageResetAt(
 // 普通任务撞上账号限额:照常报错，保存等待并在额度重置后自动继续。
 // coordinator 是可变绑定,必须懒读。
 const usageLimitRecoveryStore = createUsageLimitRecoveryStore({
-  filePath: () => ownerScopedUserDataPath('usage-limit-waits.json'),
+  filePath: () => ownerScopedUserDataPath(USAGE_LIMIT_WAITS_FILENAME),
   scopeKey: activeOwnerScopeKey,
   log,
 });
@@ -2212,9 +2213,6 @@ async function isStartupQueuedSessionEligible(sessionId: string): Promise<boolea
   const coordinator = agentInputCoordinatorHolder;
   if (!coordinator || !tryGetDbClient()) return false;
   if (sessionTurnActivityTracker.isSessionInTurn(sessionId)) return false;
-  if (savedUsageLimitWaits.has(sessionId) || usageLimitRecoveryStore.readAll().some((w) => w.sessionId === sessionId)) {
-    return false;
-  }
   const row = await getSessionRowSnapshot(sessionId);
   if (!row || row.status !== 'active' || !row.workingDir) return false;
   // Never let queued follow-ups jump ahead of an unfinished interrupted turn.
@@ -2265,7 +2263,9 @@ export async function resumeStartupQueuedSessionsForCurrentOwner(): Promise<void
     ensureQueueRestored: async (sessionId) => {
       await agentInputCoordinatorHolder?.ensureQueueRestored(sessionId);
     },
-    isEligible: async (sessionId) => isCurrent() && isStartupQueuedSessionEligible(sessionId),
+    isEligible: async (sessionId) => isCurrent() && await isStartupQueuedSessionEligible(sessionId)
+      && !(await hasPendingStartupQueueError(sessionId)) && isCurrent()
+      && !savedUsageLimitWaits.has(sessionId) && !usageLimitRecoveryStore.blocksStartupQueueResume(sessionId),
     resumeSessionQueue: (sessionId) =>
       agentInputCoordinatorHolder?.resumeRestoredQueueForStartup(sessionId) ?? false,
     setTimer: (fn, delayMs) => {

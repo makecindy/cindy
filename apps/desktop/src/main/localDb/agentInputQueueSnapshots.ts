@@ -435,9 +435,34 @@ export async function listQueuedOrcaReportSessionIds(): Promise<string[]> {
   return rows.map(row => row.sessionId);
 }
 
+const pendingErrorTail = `EXISTS (
+  SELECT 1 FROM messages AS error
+  WHERE error.rowid = (
+    SELECT tail.rowid FROM messages AS tail
+    WHERE tail.session_id = session.id
+      AND tail.rewind_at IS NULL
+      AND tail.created_at > COALESCE(session.cleared_at, 0)
+    ORDER BY tail.created_at DESC, tail.rowid DESC
+    LIMIT 1
+  )
+    AND error.role = 'error'
+    AND CASE WHEN json_valid(error.content) THEN json_extract(error.content, '$.dismissed') IS NOT 1
+             ELSE 1 END
+)`;
+
+export async function hasPendingStartupQueueError(sessionId: string): Promise<boolean> {
+  const owner = queueOwner();
+  const rows = await owner.client.query<{ blocked: number }>(
+    `SELECT 1 AS blocked FROM sessions AS session WHERE session.id = ? AND ${pendingErrorTail}`,
+    [sessionId],
+  );
+  assertQueueOwner(owner);
+  return rows.length > 0;
+}
+
 /**
  * Startup discovery for active sessions whose pre-restart queued inputs were not explicitly
- * paused by the user and have no unfinished interrupted turn ahead of them.
+ * paused by the user and have no interrupted turn or unresolved visible error ahead of them.
  *
  * Sessions with an unfinished interrupted turn (`active_turn_started_at > last_turn_ended_at`)
  * are intentionally excluded here so queued follow-ups never jump ahead of that interrupted turn;
@@ -484,6 +509,7 @@ export async function listResumableQueuedSessionIds(): Promise<string[]> {
            )
          ELSE 0 END
        )
+       AND NOT ${pendingErrorTail}
      ORDER BY snapshot.updated_at DESC`,
     [],
   );

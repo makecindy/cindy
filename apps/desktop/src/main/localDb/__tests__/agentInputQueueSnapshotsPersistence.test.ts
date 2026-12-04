@@ -20,6 +20,7 @@ import {
   loadAgentInputQueueSnapshotState,
   listQueuedOrcaReportSessionIds,
   listResumableQueuedSessionIds,
+  hasPendingStartupQueueError,
   saveAgentInputQueueSnapshot,
   saveCancelledInputDelivery,
   hasInputDeliveryCancellation,
@@ -219,7 +220,7 @@ describe('agent input queue snapshot durability boundary', () => {
     const sqlite = new Database(':memory:');
     sqlite.exec(`
       CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
-      CREATE TABLE messages (session_id TEXT, client_id TEXT, role TEXT, rewind_at INTEGER, created_at INTEGER DEFAULT 1);
+      CREATE TABLE messages (session_id TEXT, client_id TEXT, role TEXT, content TEXT, rewind_at INTEGER, created_at INTEGER DEFAULT 1);
       CREATE TABLE sessions (
         id TEXT PRIMARY KEY,
         status TEXT NOT NULL DEFAULT 'active',
@@ -283,6 +284,34 @@ describe('agent input queue snapshot durability boundary', () => {
         orcaReportsStopped: false,
       });
       expect(await listResumableQueuedSessionIds()).toContain('user-paused');
+    } finally { sqlite.close(); }
+  });
+
+  it('keeps a finished but undismissed error ahead of startup queued input', async () => {
+    const sqlite = new Database(':memory:');
+    try {
+      sqlite.exec(
+        'CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT, updated_at INTEGER);' +
+        'CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, archived_at INTEGER, cleared_at INTEGER, active_turn_started_at INTEGER, last_turn_ended_at INTEGER);' +
+        'CREATE TABLE messages (session_id TEXT, role TEXT, content TEXT, created_at INTEGER, rewind_at INTEGER);' +
+        "INSERT INTO sessions VALUES ('task', 'active', NULL, 0, 100, 200);" +
+        "INSERT INTO messages VALUES ('task', 'error', 'legacy error', 200, NULL);",
+      );
+      sqlite.prepare('INSERT INTO agent_input_queue_snapshots VALUES (?, ?, 210)')
+        .run('task', JSON.stringify([queued('follow-up')]));
+      mocks.getDbClient.mockReturnValue({ query: async (text: string, args: unknown[]) => sqlite.prepare(text).all(...args) });
+      expect(await listResumableQueuedSessionIds()).toEqual([]);
+      sqlite.prepare('UPDATE messages SET content = ?').run(JSON.stringify({ dismissed: true }));
+      expect(await listResumableQueuedSessionIds()).toEqual(['task']);
+      sqlite.prepare('UPDATE messages SET content = ?').run('{}');
+      sqlite.exec("INSERT INTO messages VALUES ('task', 'assistant', '', 200, NULL)");
+      expect(await listResumableQueuedSessionIds()).toEqual(['task']);
+      sqlite.exec("UPDATE messages SET rewind_at = 220 WHERE role = 'assistant'");
+      expect(await hasPendingStartupQueueError('task')).toBe(true);
+      expect(await listResumableQueuedSessionIds()).toEqual([]);
+      sqlite.exec('UPDATE sessions SET cleared_at = 200');
+      expect(await hasPendingStartupQueueError('task')).toBe(false);
+      expect(await listResumableQueuedSessionIds()).toEqual(['task']);
     } finally { sqlite.close(); }
   });
 

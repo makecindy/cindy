@@ -102,10 +102,11 @@ import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/c
 import { OwnerSessionStorage } from '../../desktop/src/main/localDb/sessionStorageAdapter.js';
 import { getDbClient, setCurrentDbClient, clearCurrentDbClient, getCurrentDbClientSnapshot } from '../../desktop/src/main/localDb/client/current.ts';
 import { waitForRetainedDbClient } from '../../desktop/src/main/localDb/client/pendingOperations.ts';
-import { loadAgentInputQueueSnapshotState, saveAgentInputQueueSnapshot, getPersistedInputClientIds, listResumableQueuedSessionIds } from '../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
+import { loadAgentInputQueueSnapshotState, saveAgentInputQueueSnapshot, getPersistedInputClientIds, listResumableQueuedSessionIds, hasPendingStartupQueueError } from '../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
 import { getSessionRowSnapshot } from '../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
 import { parseOrcaRemoteLead } from '../../desktop/src/shared/orcaRemoteWorker.js';
 import { StartupQueuedInputResumeRunner } from '../../desktop/src/main/maker-ipc/startupQueuedInputResume.js';
+import { createUsageLimitRecoveryStore, USAGE_LIMIT_WAITS_FILENAME } from '../../desktop/src/main/maker-ipc/usageLimitRecoveryStore.js';
 import { markSessionTurnStartedDurable, markSessionTurnEnded, drainSessionActiveTurnWrites, ackSessionTurnEndedDurable,
   hasAssistantProgressAfterMessage, getRecoveryContextSnapshot, setOnSessionTurnEndedPersisted,
 } from '../../desktop/src/main/localDb/sessionActiveTurn.ts';
@@ -1596,6 +1597,11 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         !isAppSessionBoundaryPending() &&
         !authClosed &&
         !inputQueue.isHeldForDesktop();
+      const usageLimitRecoveryStore = createUsageLimitRecoveryStore({
+        filePath: () => ownerScopedUserDataPath(USAGE_LIMIT_WAITS_FILENAME),
+        scopeKey: activeOwnerScopeKey,
+        log: hostLog,
+      });
       const runner = new StartupQueuedInputResumeRunner({
         isCurrent,
         listCandidateSessionIds: listResumableQueuedSessionIds,
@@ -1610,7 +1616,8 @@ async function ensureRuntime(ownerId: string): Promise<void> {
             return false;
           }
           if (row.orcaRole === 'worker' || !!parseOrcaRemoteLead(row.orcaRemoteLead)) return false;
-          return true;
+          return !(await hasPendingStartupQueueError(sessionId)) && isCurrent()
+            && !usageLimitRecoveryStore.blocksStartupQueueResume(sessionId);
         },
         resumeSessionQueue: (sessionId) => inputQueue.resumeRestoredQueueForStartup(sessionId),
         setTimer: (fn, delayMs) => {
