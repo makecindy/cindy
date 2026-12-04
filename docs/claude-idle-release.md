@@ -25,9 +25,12 @@ and host operations such as manual compact, rewind and model changes.
 Release also requires the live native session
 identity to match its persisted resume identity. Missing runtime/task facts postpone
 release.
-Orca workers/active leads, bots, unfinished Goals, hidden tasks, non-Desktop
-sources, tasks executed on another computer and SSH runtimes retain their existing
-lifecycle. Mobile/device-link controllers of an
+Both Claude and Codex also admit archived tasks and plugin-owned tasks
+(`source = 'plugin'`, visible or hidden), matching Pi: their runtimes have no
+separate lifecycle owner and would otherwise accumulate until restart or OOM.
+Orca workers/active leads, bots, unfinished Goals, hidden Desktop tasks, other
+non-Desktop sources (such as scheduler), tasks executed on another computer and
+SSH runtimes retain their existing lifecycle. Mobile/device-link controllers of an
 eligible Desktop task share its normal resume path; no new wire API is introduced.
 
 Codex uses the same watcher, scope and gates with a fixed 30 minutes and no

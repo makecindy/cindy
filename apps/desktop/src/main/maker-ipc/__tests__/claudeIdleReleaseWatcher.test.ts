@@ -212,10 +212,14 @@ describe('ordinary Claude task eligibility in SQLite', () => {
     `);
     return db;
   }
-  it('releases a Claude runtime using the kind written by Desktop persistence', async () => {
+  it.each([
+    { label: 'ordinary Desktop task', setup: '' },
+    { label: 'visible plugin task', setup: "UPDATE sessions SET source = 'plugin'" },
+  ])('releases an idle Claude runtime for $label using Desktop persistence', async ({ setup }) => {
     const db = database();
     const f = fixture();
     try {
+      if (setup) db.exec(setup);
       const eligible = db.prepare(ORDINARY_CLAUDE_TASK_SQL);
       f.deps.isOrdinaryTask.mockImplementation(async (id, nativeId) => Boolean(eligible.get(id, nativeId)));
       await aged(f); await f.watcher.scanNow();
@@ -223,7 +227,6 @@ describe('ordinary Claude task eligibility in SQLite', () => {
     } finally { f.watcher.stop(); db.close(); }
   });
   it.each([
-    "UPDATE sessions SET status = 'archived'",
     "UPDATE sessions SET status = 'deleted'",
     "UPDATE sessions SET source = 'scheduler'",
     "UPDATE sessions SET agent_kind = 'codex'",
@@ -309,33 +312,46 @@ describe('ordinary Claude task eligibility in SQLite', () => {
   });
   it.each([
     "UPDATE sessions SET status = 'archived'",
+    "UPDATE sessions SET source = 'plugin'",
     "UPDATE sessions SET source = 'plugin', hidden_at = 1",
-  ])('admits the Codex host-owned lane after %s, still refused for Claude', (change) => {
-    const db = database();
-    try {
-      const eligible = db.prepare(ORDINARY_CODEX_TASK_SQL);
-      db.exec(`UPDATE sessions SET agent_kind = '${makerToDbEngineKind('codex')}'`);
-      expect(eligible.get('task', 'native-history')).toEqual({ id: 'task' });
-      db.exec(change);
-      expect(eligible.get('task', 'native-history')).toEqual({ id: 'task' });
-      expect(db.prepare(ORDINARY_CLAUDE_TASK_SQL).get('task', 'native-history')).toBeUndefined();
-    } finally { db.close(); }
+  ])('admits Claude and Codex host-owned lanes after %s, still refused for ACP', (change) => {
+    for (const { kind, sql } of [
+      { kind: 'claude-code' as const, sql: ORDINARY_CLAUDE_TASK_SQL },
+      { kind: 'codex' as const, sql: ORDINARY_CODEX_TASK_SQL },
+    ]) {
+      const db = database();
+      try {
+        const eligible = db.prepare(sql);
+        db.exec(`UPDATE sessions SET agent_kind = '${makerToDbEngineKind(kind)}'`);
+        expect(eligible.get('task', 'native-history')).toEqual({ id: 'task' });
+        db.exec(change);
+        expect(eligible.get('task', 'native-history')).toEqual({ id: 'task' });
+        db.exec(`UPDATE sessions SET agent_kind = '${makerToDbEngineKind('acp')}'`);
+        expect(db.prepare(ORDINARY_PLUGIN_ENGINE_TASK_SQL).get('task', 'native-history')).toBeUndefined();
+      } finally { db.close(); }
+    }
   });
   it.each([
     "UPDATE sessions SET status = 'deleted'",
     "UPDATE sessions SET status = 'archived'; INSERT INTO bot_session_links VALUES ('task')",
+    "UPDATE sessions SET source = 'plugin'; INSERT INTO bot_session_links VALUES ('task')",
     "UPDATE sessions SET source = 'plugin', hidden_at = 1; INSERT INTO orca_workers VALUES ('task')",
     "UPDATE sessions SET source = 'plugin', hidden_at = 1; INSERT INTO orca_teams VALUES ('task', 'active')",
     "UPDATE sessions SET source = 'plugin', hidden_at = 1; INSERT INTO session_goals VALUES ('task', 'active')",
     "UPDATE sessions SET source = 'plugin', hidden_at = 1; UPDATE sessions SET remote_host_id = 'ssh-host'",
     "UPDATE sessions SET source = 'plugin', hidden_at = 1; UPDATE sessions SET agent_device_id = 'another-computer'",
-  ])('keeps ownership exclusions on the Codex host-owned lanes: %s', (changes) => {
-    const db = database();
-    try {
-      db.exec(`UPDATE sessions SET agent_kind = '${makerToDbEngineKind('codex')}'`);
-      db.exec(changes);
-      expect(db.prepare(ORDINARY_CODEX_TASK_SQL).get('task', 'native-history')).toBeUndefined();
-    } finally { db.close(); }
+  ])('keeps ownership exclusions on Claude and Codex host-owned lanes: %s', (changes) => {
+    for (const { kind, sql } of [
+      { kind: 'claude-code' as const, sql: ORDINARY_CLAUDE_TASK_SQL },
+      { kind: 'codex' as const, sql: ORDINARY_CODEX_TASK_SQL },
+    ]) {
+      const db = database();
+      try {
+        db.exec(`UPDATE sessions SET agent_kind = '${makerToDbEngineKind(kind)}'`);
+        db.exec(changes);
+        expect(db.prepare(sql).get('task', 'native-history')).toBeUndefined();
+      } finally { db.close(); }
+    }
   });
   it('retains completed goals and other tasks while releasing only a resumable ordinary task', () => {
     const db = database();

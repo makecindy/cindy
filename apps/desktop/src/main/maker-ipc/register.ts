@@ -18484,8 +18484,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   });
   piIdleReleaseWatcher.start();
 
-  // Ordinary local Claude tasks retain their native resume identity and task
-  // resources. Specialized owners (bots, Orca, Goals, remote agents) stay out.
+  // Ordinary local Claude tasks plus Claude's host-owned lanes (plugin-owned
+  // tasks and archived tasks hold live CLI runtimes and in-process SDK MCP
+  // servers; see the scope's own comment). Native resume identity and task
+  // resources stay intact; specialized owners (bots, Orca, Goals, remote agents)
+  // stay out.
   claudeIdleReleaseWatcher?.stop();
   claudeIdleReleaseWatcher = createClaudeIdleReleaseWatcher({
     listSessions: () => maker.listActiveSessions(),

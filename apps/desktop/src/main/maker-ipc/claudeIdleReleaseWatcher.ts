@@ -52,11 +52,11 @@ export interface ClaudeIdleReleaseDeps {
 }
 
 /** Scope query runs through the DB worker; source and ownership are host facts.
- *  `hostOwnedLanes` additionally admits archived tasks and hidden plugin-owned tasks:
- *  their runtimes live in the host's shared runtime whether or not the sidebar lists
- *  them (the Pi watcher's scope already does the same for pi). Ownership exclusions
- *  below are unchanged — bots, Orca teams and workers, active Goals and remote or
- *  device-owned tasks keep their own lifecycle in every scope. */
+ *  `hostOwnedLanes` additionally admits archived tasks and plugin-owned tasks
+ *  (visible or hidden): their runtimes are owned by the host whether or not the
+ *  sidebar lists them (the Pi watcher's scope already does the same for pi).
+ *  Ownership exclusions below are unchanged — bots, Orca teams and workers, active
+ *  Goals and remote or device-owned tasks keep their own lifecycle in every scope. */
 const ordinaryTaskSql = (dbAgentKind: 'cc' | 'codex' | 'acp', hostOwnedLanes = false) => {
   const status = hostOwnedLanes ? "s.status IN ('active', 'archived')" : "s.status = 'active'";
   const source = hostOwnedLanes
@@ -72,7 +72,16 @@ AND NOT EXISTS (SELECT 1 FROM orca_workers w WHERE w.session_id = s.id)
 AND NOT EXISTS (SELECT 1 FROM orca_teams t WHERE t.lead_session_id = s.id AND t.status = 'active')
 AND NOT EXISTS (SELECT 1 FROM session_goals g WHERE g.session_id = s.id AND g.status != 'complete')`;
 };
-export const ORDINARY_CLAUDE_TASK_SQL = ordinaryTaskSql('cc');
+/**
+ * Claude scope admits its host-owned lanes (same as Codex and Pi): a plugin-owned
+ * Claude task holds a live CLI subprocess plus per-session in-process SDK MCP servers
+ * in the main process with no separate lifecycle owner, and an archived task keeps its
+ * runtime loaded with no visible owner — both would otherwise accumulate until OOM or
+ * restart. The next send (after unarchiving, or whenever the plugin speaks again)
+ * resumes the native session lazily. Bot lanes stay out: their lifecycle belongs to
+ * the bot runner.
+ */
+export const ORDINARY_CLAUDE_TASK_SQL = ordinaryTaskSql('cc', true);
 /**
  * Codex scope admits its host-owned lanes: a plugin-owned Codex task holds a thread in
  * the shared app-server with no process owner of its own, and an archived task keeps its
