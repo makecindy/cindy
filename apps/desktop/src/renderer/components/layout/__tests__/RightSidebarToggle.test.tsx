@@ -3,7 +3,11 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const state = vi.hoisted(() => ({ secondary: false, status: 'running', awaiting: false }));
+const state = vi.hoisted(() => ({
+  status: 'running',
+  localTaskKind: null as 'error' | 'awaiting' | null,
+  isLocal: true,
+}));
 const useWorkerProjectionMock = vi.fn((sessionId: string) => ({
   workers: sessionId === 'lead-1'
     ? [{ workerId: 'worker-1', sessionId: 'worker-session', focused: true, status: state.status }]
@@ -14,26 +18,28 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 
-vi.mock('@/lib/secondaryWindow', () => ({ isSecondaryWindow: () => state.secondary }));
 vi.mock('@/features/cc-agent/hooks/workerProjectionStore', () => ({
   useWorkerProjection: (sessionId: string) => useWorkerProjectionMock(sessionId),
 }));
 vi.mock('@/features/cc-agent/lib/orcaWorkerTaskAttention', () => ({
   useOrcaWorkerTaskAttentionKinds: () =>
-    state.awaiting ? new Map([['worker-session', 'awaiting']]) : new Map(),
-  isLocalOrcaWorkerTask: () => true,
-  localOrcaWorkerSessionIds: () => ['worker-session'],
+    state.localTaskKind ? new Map([['worker-session', state.localTaskKind]]) : new Map(),
+  isLocalOrcaWorkerTask: () => state.isLocal,
+  localOrcaWorkerSessionIds: () => (state.isLocal ? ['worker-session'] : []),
 }));
 
-import { clearWorkerAttention } from '@/features/cc-agent/lib/workerAttentionStore';
+import {
+  clearWorkerAttention,
+  markWorkerAttention,
+} from '@/features/cc-agent/lib/workerAttentionStore';
 import { RightSidebarToggle } from '../RightSidebarToggle';
 import { RightSidebarToggleWithOrcaAttention } from '../RightSidebarToggleWithOrcaAttention';
 
 describe('RightSidebarToggle', () => {
   beforeEach(() => {
-    state.secondary = false;
     state.status = 'running';
-    state.awaiting = false;
+    state.localTaskKind = null;
+    state.isLocal = true;
     useWorkerProjectionMock.mockClear();
     clearWorkerAttention('worker-1');
   });
@@ -101,7 +107,7 @@ describe('RightSidebarToggle', () => {
   });
 
   it('subscribes to Orca attention only when collapsed with a sessionId', () => {
-    state.awaiting = true;
+    state.localTaskKind = 'awaiting';
 
     const { container, rerender } = render(
       <RightSidebarToggleWithOrcaAttention
@@ -157,24 +163,35 @@ describe('RightSidebarToggle', () => {
     expect(document.activeElement).toBe(button);
   });
 
-  it('shows unread completion in a secondary window without a mounted task sidebar', () => {
-    state.secondary = true;
-    const onToggle = vi.fn();
-    const toggle = (collapsed: boolean) => (
-      <RightSidebarToggleWithOrcaAttention collapsed={collapsed} sessionId="lead-1" onToggle={onToggle} />
-    );
-    const { rerender } = render(toggle(true));
-    expect(screen.queryByRole('img', { name: 'orca.rolePill.unread' })).toBeNull();
-
+  it('omits green done badge on collapsed toggle while showing error for local and remote workers', () => {
     state.status = 'done';
-    rerender(toggle(true));
-    expect(screen.getByRole('img', { name: 'orca.rolePill.unread' })).toBeTruthy();
+    markWorkerAttention('worker-1');
 
-    rerender(toggle(false));
-    expect(screen.queryByRole('img', { name: 'orca.rolePill.unread' })).toBeNull();
+    const { container, rerender } = render(
+      <RightSidebarToggleWithOrcaAttention collapsed sessionId="lead-1" onToggle={vi.fn()} />,
+    );
+    expect(screen.queryByRole('img')).toBeNull();
 
-    state.status = 'idle';
-    rerender(toggle(true));
-    expect(screen.queryByRole('img', { name: 'orca.rolePill.unread' })).toBeNull();
+    state.localTaskKind = 'error';
+    rerender(
+      <RightSidebarToggleWithOrcaAttention collapsed sessionId="lead-1" onToggle={vi.fn()} />,
+    );
+    expect(screen.getByRole('img', { name: 'orca.rolePill.errorBadgeAria' })).toBeTruthy();
+    expect(container.querySelector('.bg-\\[var\\(--card-status-error\\)\\]')).toBeTruthy();
+
+    state.localTaskKind = null;
+    state.isLocal = false;
+    state.status = 'done';
+    rerender(
+      <RightSidebarToggleWithOrcaAttention collapsed sessionId="lead-1" onToggle={vi.fn()} />,
+    );
+    expect(screen.queryByRole('img')).toBeNull();
+
+    state.status = 'error';
+    rerender(
+      <RightSidebarToggleWithOrcaAttention collapsed sessionId="lead-1" onToggle={vi.fn()} />,
+    );
+    expect(screen.getByRole('img', { name: 'orca.rolePill.errorBadgeAria' })).toBeTruthy();
+    expect(container.querySelector('.bg-\\[var\\(--card-status-error\\)\\]')).toBeTruthy();
   });
 });

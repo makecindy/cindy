@@ -88,6 +88,7 @@ import { usePluginEngines } from '@/hooks/usePluginEngines';
 import { ExistingSubscriptionLogins } from './ExistingSubscriptionLogins';
 import { usePluginEngineSignIn } from './PluginEngineSignIn';
 import { SettingsTextInput } from './SettingsTextInput';
+import { SubscriptionCapacityStrip } from './SubscriptionCapacityStrip';
 
 function SubscriptionAccountNameInput({
   initialName,
@@ -700,9 +701,14 @@ export function SubscriptionAccountsSection({
                 const resetNode = !plugin && kind === 'openai' && connected && !account.apiKey ? (
                   <AccountResetCredits key={`${resetScope}:${account.identity ?? ''}`} scope={resetScope} />
                 ) : null;
+                const capacityNode =
+                  connected && !account.apiKey && account.capacity?.length ? (
+                    <SubscriptionCapacityStrip estimates={account.capacity} locale={locale} />
+                  ) : null;
                 const usageNode =
                   usage ? (
                     <QuotaHoverCard variant="embedded" hideIdentity account={usage}>
+                      {capacityNode}
                       {resetNode}
                     </QuotaHoverCard>
                   ) : resetNode;

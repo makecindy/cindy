@@ -16,6 +16,7 @@ import {
   MessageCircleQuestion,
   Minus,
   MoveUpRight,
+  Paperclip,
   Pencil,
   Pin,
   Redo2,
@@ -31,7 +32,7 @@ import { Button } from '@/components/ui/button';
 import { Tip } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 import '@/components/ui/button.css';
-import type { RegionScreenshotAiAction } from '../../../shared/regionScreenshot';
+import { REGION_SCREENSHOT_AI_ACTIONS, type RegionScreenshotAiAction } from '../../../shared/regionScreenshot';
 import { SCREENSHOT_TRANSLATION_LANGUAGES, resolveScreenshotTranslationLanguage, screenshotTranslationLanguageName, type ScreenshotTranslationPreference } from '../../../shared/screenshotTranslation';
 import type { RegionCaptureMode } from '../../../shared/regionCapture';
 import {
@@ -70,6 +71,7 @@ const TOOL_ICONS: Record<AnnotationTool, typeof Square> = {
 
 const AI_ICONS: Record<RegionScreenshotAiAction, typeof Square> = {
   ask: MessageCircleQuestion,
+  attach: Paperclip,
   translate: Languages,
   explain: Lightbulb,
   extract: ScanText,
@@ -285,7 +287,7 @@ export function ScreenshotAiMenu(props: ScreenshotAiMenuProps) {
           </button>)}
         </div>
         {languageSaveFailed && <p role="alert" className="px-2.5 py-1 text-12 text-[var(--error-fg)]">{t('regionScreenshot.translation.saveFailed')}</p>}
-      </> : (['ask', 'translate', 'explain', 'extract'] as const).map((action) => {
+      </> : REGION_SCREENSHOT_AI_ACTIONS.map((action) => {
         const Icon = AI_ICONS[action];
         const label = action === 'translate' ? t('regionScreenshot.translation.action', { language: screenshotTranslationLanguageName(targetLanguage, locale) }) : t('regionScreenshot.ai.' + action);
         return <div key={action} role="none" className="flex">

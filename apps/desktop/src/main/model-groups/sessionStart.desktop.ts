@@ -42,7 +42,7 @@ export const modelGroupSessionStart = createModelGroupSessionStart({
       log.warn('model group start commit failed', { error: String(error) });
     }
   },
-  bind: (sessionId, selection, pickedKey) => bindModelGroupSession(sessionId, selection, pickedKey),
+  bind: (sessionId, selection, pickedKey, options) => bindModelGroupSession(sessionId, selection, pickedKey, Date.now(), options),
   pinLocalSource: async (sessionId, { providerId, accountId }) => {
     if (accountId) {
       if (pluginEngineKeyFromProviderId(providerId)) {

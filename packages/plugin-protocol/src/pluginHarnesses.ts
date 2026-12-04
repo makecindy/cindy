@@ -169,6 +169,46 @@ export const GHOST_HARNESS_GUEST_WORKSPACE_ARG = '--cindy-guest-workspace';
  */
 export const GHOST_HARNESS_ACCOUNT_DIR_ARG = '--cindy-account-dir';
 
+/**
+ * Wire protocols a host-routed plugin harness can speak against Cindy's single-session loopback
+ * model proxy (hostModelRouting). Unknown future values are skipped on parse for forward compat.
+ */
+export const GHOST_HARNESS_MODEL_PROTOCOLS = [
+  'openai-responses',
+  'openai-chat',
+  'anthropic-messages',
+] as const;
+export type GhostHarnessModelProtocol = (typeof GHOST_HARNESS_MODEL_PROTOCOLS)[number];
+
+/**
+ * Host-authored environment variables injected into a plugin harness entry ONLY when the plugin
+ * published `hostModelRouting` and the task runs against a Cindy host model provider. The proxy
+ * URL is a loopback listener scoped to the single task and its selected model; the token is an
+ * ephemeral random secret revoked as soon as the task closes (real credentials never enter the child).
+ */
+export const GHOST_HARNESS_HOST_MODEL_PROXY_URL_ENV = 'CINDY_HOST_MODEL_PROXY_URL';
+export const GHOST_HARNESS_HOST_MODEL_PROXY_TOKEN_ENV = 'CINDY_HOST_MODEL_PROXY_TOKEN';
+export const GHOST_HARNESS_HOST_MODEL_PROTOCOL_ENV = 'CINDY_HOST_MODEL_PROTOCOL';
+export const GHOST_HARNESS_HOST_MODEL_ID_ENV = 'CINDY_HOST_MODEL_ID';
+
+const HOST_MODEL_PROTOCOLS_MAX = 8;
+const HOST_MODEL_PROVIDERS_MAX = 16;
+const HOST_MODEL_PROVIDER_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
+
+/**
+ * Declares that this plugin harness can run against Cindy's own model providers and account pools
+ * through a single-session loopback proxy instead of managing its own sign-in.
+ */
+export interface GhostHarnessHostModelRouting {
+  /** Wire protocols the harness accepts on CINDY_HOST_MODEL_PROXY_URL. */
+  protocols: GhostHarnessModelProtocol[];
+  /**
+   * Optional provider family allowlist (e.g. `['xai']`). Absent = any Cindy provider whose model
+   * speaks one of `protocols`.
+   */
+  providers?: string[];
+}
+
 /** How a plugin signs an engine account in: its own browser flow, or one secret typed into Cindy. */
 export const GHOST_HARNESS_ACCOUNT_METHOD_KINDS = ['browser', 'secret'] as const;
 export type GhostHarnessAccountMethodKind = (typeof GHOST_HARNESS_ACCOUNT_METHOD_KINDS)[number];
@@ -207,6 +247,12 @@ export interface GhostHarnessAvailability {
    * other Cindy accounts. Valid only together with `remoteWorkspace`.
    */
   guestWorkspace?: true;
+  /**
+   * The entry honours the host-injected single-session model proxy env vars
+   * (`CINDY_HOST_MODEL_PROXY_*`) so Cindy can pair this harness with its own model providers and
+   * account pools without the plugin managing sign-in.
+   */
+  hostModelRouting?: GhostHarnessHostModelRouting;
   id: string;
   available: boolean;
   /** Short machine-readable slug, e.g. `not-installed`. */
@@ -494,12 +540,15 @@ export function parseGhostHarnessAvailability(
     if (!modes.ok) return { ok: false, reason: `Harness ${id} ${modes.reason}` };
     const accounts = parseHarnessAccounts(item.accounts);
     if (!accounts.ok) return { ok: false, reason: `Harness ${id} ${accounts.reason}` };
+    const hostModelRouting = parseHarnessHostModelRouting(item.hostModelRouting);
+    if (!hostModelRouting.ok) return { ok: false, reason: `Harness ${id} ${hostModelRouting.reason}` };
     harnesses.push({
       id,
       ...(item.available && item.reportsUsage === true ? { reportsUsage: true } : {}),
       ...(item.available && accounts.accounts ? { accounts: accounts.accounts } : {}),
       ...(item.available && item.remoteWorkspace === true ? { remoteWorkspace: true } : {}),
       ...(item.available && item.remoteWorkspace === true && item.guestWorkspace === true ? { guestWorkspace: true } : {}),
+      ...(item.available && hostModelRouting.routing ? { hostModelRouting: hostModelRouting.routing } : {}),
       available: item.available as boolean,
       ...(item.reason !== undefined ? { reason: item.reason as string } : {}),
       ...(item.message !== undefined ? { message: item.message as string } : {}),
@@ -509,6 +558,38 @@ export function parseGhostHarnessAvailability(
     });
   }
   return { ok: true, harnesses };
+}
+
+function parseHarnessHostModelRouting(
+  raw: unknown,
+): { ok: true; routing?: GhostHarnessHostModelRouting } | { ok: false; reason: string } {
+  if (raw === undefined) return { ok: true };
+  if (!isRecord(raw) || !Array.isArray(raw.protocols) || raw.protocols.length === 0 || raw.protocols.length > HOST_MODEL_PROTOCOLS_MAX) {
+    return { ok: false, reason: `hostModelRouting.protocols must be a non-empty array of at most ${HOST_MODEL_PROTOCOLS_MAX} protocols` };
+  }
+  const protocols: GhostHarnessModelProtocol[] = [];
+  for (const entry of raw.protocols) {
+    if (typeof entry !== 'string' || entry.length === 0 || entry.length > 32) {
+      return { ok: false, reason: 'hostModelRouting.protocols entries must be protocol ids' };
+    }
+    const known = GHOST_HARNESS_MODEL_PROTOCOLS.find((protocol) => protocol === entry);
+    if (known && !protocols.includes(known)) protocols.push(known);
+  }
+  let providers: string[] | undefined;
+  if (raw.providers !== undefined) {
+    if (!Array.isArray(raw.providers) || raw.providers.length === 0 || raw.providers.length > HOST_MODEL_PROVIDERS_MAX) {
+      return { ok: false, reason: `hostModelRouting.providers must be a non-empty array of at most ${HOST_MODEL_PROVIDERS_MAX} provider slugs` };
+    }
+    providers = [];
+    for (const slug of raw.providers) {
+      if (typeof slug !== 'string' || !HOST_MODEL_PROVIDER_SLUG_RE.test(slug)) {
+        return { ok: false, reason: 'hostModelRouting.providers entries must be lowercase slugs' };
+      }
+      if (!providers.includes(slug)) providers.push(slug);
+    }
+  }
+  if (protocols.length === 0) return { ok: true };
+  return { ok: true, routing: { protocols, ...(providers ? { providers } : {}) } };
 }
 
 function plainText(value: unknown, max: number): value is string {

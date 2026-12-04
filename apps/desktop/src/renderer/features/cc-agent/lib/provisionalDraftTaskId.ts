@@ -18,8 +18,16 @@ export function getProvisionalDraftProjectTaskId(): string | null {
   return projectId;
 }
 
-export function setProvisionalDraftTaskId(id: string | null, keepProjectPlacement = false): void {
-  const nextProjectId = keepProjectPlacement ? projectId : id;
+export function setProvisionalDraftTaskId(
+  id: string | null,
+  keepProjectPlacement: boolean | string = false,
+): void {
+  const nextProjectId =
+    typeof keepProjectPlacement === 'string'
+      ? keepProjectPlacement
+      : keepProjectPlacement
+        ? projectId
+        : id;
   if (currentId === id && projectId === nextProjectId) return;
   currentId = id;
   projectId = nextProjectId;

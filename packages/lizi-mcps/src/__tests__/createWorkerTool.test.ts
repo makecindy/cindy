@@ -415,11 +415,40 @@ it('forwards model_group on create_worker, echoes resolved model_group, and reje
   for (const conflict of [
     { role: 'developer', label: 'bad_1', model_group: 'frontline', agent: 'codex' },
     { role: 'developer', label: 'bad_2', model_group: 'frontline', model: 'gpt-6' },
-    { role: 'developer', label: 'bad_3', model_group: 'frontline', execution_device_id: 'mac-2' },
+    { role: 'developer', label: 'bad_3', model_group: 'frontline', provider_id: 'openai' },
+    { role: 'developer', label: 'bad_4', model_group: 'frontline', agent_device_id: 'mac-2' },
   ]) {
     const res = await registry.call('create_worker', conflict);
     expect(res.isError).toBe(true);
     expect(parse(res)).toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
   }
   expect(createWorker).toHaveBeenCalledTimes(1);
+
+  // 2026-12-02：跨电脑 Worker 允许 execution_device_id + model_group（由执行电脑解析自身路由）。
+  createWorker.mockResolvedValueOnce({
+    ok: true,
+    workerId: 'worker-remote-mg',
+    workerSessionId: 'session-remote-mg',
+    executionDeviceId: 'mac-2',
+    resolved: {
+      agent: 'codex',
+      model: 'gpt-6',
+      providerId: 'openai',
+      modelGroup: 'worker-route',
+      agentDeviceId: null,
+      effort: 'medium',
+      fastMode: false,
+    },
+  });
+  const remoteRes = parse(await registry.call('create_worker', {
+    role: 'developer',
+    label: 'remote_mg',
+    execution_device_id: 'mac-2',
+    model_group: 'worker-route',
+  }));
+  expect(remoteRes).toMatchObject({ ok: true, model_group: 'worker-route', execution_device_id: 'mac-2' });
+  expect(createWorker).toHaveBeenLastCalledWith(expect.objectContaining({
+    executionDeviceId: 'mac-2',
+    modelGroup: 'worker-route',
+  }));
 });

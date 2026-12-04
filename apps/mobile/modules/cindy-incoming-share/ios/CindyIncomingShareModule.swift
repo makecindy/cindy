@@ -12,9 +12,9 @@ public final class CindyIncomingShareModule: Module {
   public func definition() -> ModuleDefinition {
     Name("CindyIncomingShare")
     let read = { (wait: Bool) throws -> String? in
-      try IncomingShareSlot.withDefaults(group: self.group, wait: wait) { defaults in
-        IncomingShareSlot.read(defaults.data(forKey: IncomingShareSlot.key)) {
-          try IncomingShareSlot.clear($0, from: defaults)
+      try IncomingShareSlot.withStorage(group: self.group, wait: wait) { storage in
+        try IncomingShareSlot.read(storage.snapshot()) {
+          try storage.clear($0)
         }.flatMap { String(data: $0, encoding: .utf8) }
       }
     }
@@ -24,8 +24,8 @@ public final class CindyIncomingShareModule: Module {
     AsyncFunction("readSnapshotAsync") { () throws -> String? in try read(true) }
       .runOnQueue(DispatchQueue(label: "cindy.incoming-share.read"))
     Function("clearSnapshot") { (expected: String) throws -> Bool in
-      try IncomingShareSlot.withDefaults(group: self.group, wait: false) { defaults in
-        try IncomingShareSlot.clear(Data(expected.utf8), from: defaults)
+      try IncomingShareSlot.withStorage(group: self.group, wait: false, retryTimeoutMs: 150) { storage in
+        try storage.clear(Data(expected.utf8))
       }
     }
     Function("rejectUnreadableSnapshot") { () throws -> Void in
@@ -35,8 +35,8 @@ public final class CindyIncomingShareModule: Module {
     Function("discardSnapshot") { (expected: String) throws -> Bool in
       let bytes = Data(expected.utf8)
       return try IncomingShareSlot.discard(bytes) { expected in
-        try IncomingShareSlot.withDefaults(group: self.group, wait: false) { defaults in
-          try IncomingShareSlot.clear(expected, from: defaults)
+        try IncomingShareSlot.withStorage(group: self.group, wait: false, retryTimeoutMs: 150) { storage in
+          try storage.clear(expected)
         }
       }
     }
