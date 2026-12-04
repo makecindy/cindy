@@ -2546,6 +2546,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     || connectionEpochRecoverySyncPending
     || presenceRecoverySyncPending;
   const hasRenderedMessages = historyView.snapshot.ready ? historyView.snapshot.items.length > 0 : messages.length > 0;
+  const canonicalShareRedirect = useRef<string | null>(null);
+  const preserveShareForCanonicalRedirect = useCallback((resource: NonNullable<Parameters<typeof incomingShareDestination>[2]>) => {
+    canonicalShareRedirect.current = incomingShareDestination(deviceId, sessionId, resource);
+  }, [deviceId, sessionId]);
   const companionEntry = useRemoteResourceSession(deviceId, deviceName, sessionId,
     currentSession?.id === sessionId && hasRenderedMessages
       && readAckSyncedKey === `${sessionId}:${connectionEpoch}` &&
@@ -2553,7 +2557,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       contentRecoveryKey !== null && contentSyncedKey === contentRecoveryKey
       && !outboxRecoverySyncHeld && !loading,
     sessionMetadataSyncedKey === `${sessionId}:${connectionEpoch}`
-      && (readRouteParam(params.resourceKind) !== 'bot' || currentSession?.source === 'bot'));
+      && (readRouteParam(params.resourceKind) !== 'bot' || currentSession?.source === 'bot'),
+    preserveShareForCanonicalRedirect);
   const companionResource = companionEntry.resource;
 
   // 对齐 Desktop：输入与发送仍可排队，但模型、权限、Plan、停止等需要即时访问
@@ -3643,18 +3648,25 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     applyComposerDraft(value, queueEditingRef.current || messageEditingRef.current ? { persist: false } : undefined);
   }, [applyComposerDraft]);
 
-  const incomingShareDestinations = useMemo(() => [
-    incomingShareDestination(deviceId, sessionId),
-    incomingShareDestination(deviceId, sessionId, {
+  const isCompanionSubpage = companionEntry.readOnly
+    || Boolean(companionEntry.threadRootSessionId || companionEntry.threadRootClientId);
+  const incomingShareDestinations = useMemo(() => {
+    const task = incomingShareDestination(deviceId, sessionId);
+    // A topic can receive a task-specific share, but not the companion's main-chat share.
+    if (isCompanionSubpage) return [task];
+    const resource = incomingShareDestination(deviceId, sessionId, {
       collectionId: readRouteParam(params.resourceCollectionId) ?? '',
       kind: readRouteParam(params.resourceKind) ?? '',
       id: readRouteParam(params.resourceId) ?? '',
-    }),
-  ], [deviceId, sessionId, params.resourceCollectionId, params.resourceKind, params.resourceId]);
+    });
+    return resource === task ? [task] : [task, resource];
+  }, [deviceId, sessionId, isCompanionSubpage, params.resourceCollectionId, params.resourceKind, params.resourceId]);
 
   useIncomingShareComposer({
     destination: incomingShareDestinations,
-    ready: composerDraftHydrated && canUseComposer && companionEntry.ready && !queueEditingRef.current && !messageEditingRef.current,
+    canonicalRedirect: canonicalShareRedirect,
+    ready: composerDraftHydrated && canUseComposer && companionEntry.ready
+      && !queueEditing && !messageEditing && !queueEditingRef.current && !messageEditingRef.current,
     appendText: (text) =>
       setComposerDraft((current) => [current, text].filter(Boolean).join('\n\n')),
     attachmentCount: attachments.length,
