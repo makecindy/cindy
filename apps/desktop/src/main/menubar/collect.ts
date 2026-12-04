@@ -1027,10 +1027,12 @@ async function collectTasks(
   // 插件引擎(ACP)的参考估值按模型单独记,不与内置引擎的同名模型混算(#14802)。
   // 账本的金额行按 (天,引擎,模型,币种) 汇总,同名连接各自的报价在账本层已经并成一行,
   // 菜单栏拿到的只有这一行,只能按模型折算。
-  // 键用规范化后的模型身份:账本行是 usageHistory 用同一个 resolver 折过的,会话元数据里
-  // 还是路由原始写法(供应商前缀、大小写),按原样查必然 miss。
+  // 键用 `usageModelResolver` 的身份:账本行就是它折出来的,连 catalog 兜底也在内
+  // (`gemini-4-neon-xhigh` → `gemini-4-neon`);只用 `usageModelIdentity` 会漏掉那类兜底,
+  // 会话元数据里的原始写法查不到账本那一行。
+  const resolveModel = usageModelResolver();
   const acpRates = new Map<string, { money: number; tokens: number }>();
-  const acpModelKey = (model: string) => `acp\u0000${usageModelIdentity(model)}`;
+  const acpModelKey = (raw: string) => `acp\u0000${resolveModel(raw).model}`;
   for (const row of usage?.modelDaily ?? []) {
     if (row.agentKind === 'auxiliary') continue;
     if (row.day !== today) continue;
@@ -1053,7 +1055,6 @@ async function collectTasks(
     rate.tokens += finite(row.tokens);
     rates.set(model, rate);
   }
-  const resolveModel = usageModelResolver();
 
   const activities = new Map(deps.activities().map((activity) => [activity.sessionId, activity]));
   const ids = new Set(tokensBySession.keys());
@@ -1083,7 +1084,7 @@ async function collectTasks(
         const identity = resolveModel(model);
         const rate = rates.get(identity.model);
         const harness = harnessOf(row?.agentKind ?? rate?.harness);
-        const valueRate = harness === 'acp' ? acpRates.get(acpModelKey(model)) : rate;
+        const valueRate = harness === 'acp' ? acpRates.get(acpModelKey(identity.model)) : rate;
         const running = activity ? isSessionActivityRunning(activity) : false;
         return {
           sessionId,

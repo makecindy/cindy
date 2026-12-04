@@ -446,6 +446,26 @@ describe('collectMenubarInputs', () => {
     expect(collected.tasks[0].valueToday).toBeCloseTo(0.2, 5);
   });
 
+  // #14802, unit: catalog 兜底也得算进身份。账本行已经是 `gemini-4-neon`
+  // （`usageModelResolver` 把 ACP 的 `-xhigh` 档位折回基础模型），只做非兜底别名规范化
+  // 查不到它 —— 这类插件引擎任务同样会显示 0。
+  it('prices a plugin engine task whose model needs the catalog fallback', async () => {
+    // 会话元数据是 ACP 的档位写法，账本那一行已经折成基础模型 `gemini-4-neon`。
+    const input = usage([{ ...task('acp-task'), model: 'gemini-4-neon-xhigh', providerId: 'acp-plugin:agy:agy' }]);
+    const base = input.modelDaily[0];
+    const estimate = { ...base.money, amount: 2, kind: 'value-estimate' } as const;
+    input.modelDaily = [{ ...base, agentKind: 'acp', model: 'gemini-4-neon', money: estimate,
+      apiMoney: { ...estimate, amount: 0 }, acpHasEstimate: true }];
+    const collected = await collectMenubarInputs(deps({
+      readUsage: async () => input,
+      sessionRow: async () => ({ title: 'ACP task', model: 'gemini-4-neon-xhigh', agentKind: 'acp' }),
+    }));
+    expect(collected.tasks[0].harness).toBe('acp');
+    // 任务行显示的是 catalog 的基础模型名 —— 只看非兜底规范化会显示成 `gemini-4-neon-xhigh`。
+    expect(collected.tasks[0].model).toBe('Gemini 4 Neon');
+    expect(collected.tasks[0].valueToday).toBeCloseTo(0.2, 5);
+  });
+
   it('keeps the other sources when one reader fails', async () => {
     const errors: string[] = [];
     const collected = await collectMenubarInputs(deps({ onError: (scope) => errors.push(scope) }));
