@@ -1,8 +1,8 @@
 import { EventEmitter } from 'node:events';
-import { screen } from 'electron';
+import { powerMonitor, screen } from 'electron';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { DesktopInputHost } from '../inputHost';
+import { DesktopInputHost, readDesktopLockState } from '../inputHost';
 import { x11InputGeometry, isX11Desktop } from '../linuxInput';
 import { HUMAN_INPUT_QUIET_MS, withAgentDesktopInput } from '../inputOwnership';
 import { openWindowsDesktopConnection } from '../windowsHost';
@@ -19,8 +19,15 @@ const flush = async () => {
 
 // The system cursor, which the local user can move between the viewer's batches.
 let cursor = { x: 0, y: 0 };
-vi.mock('electron', () => ({
-  app: {},
+const probe = vi.hoisted(() => vi.fn());
+vi.mock('node:child_process', async (original) => {
+  const child = await original<typeof import('node:child_process')>();
+  const { promisify } = await import('node:util');
+  return { ...child, execFile: Object.assign(vi.fn(), { [promisify.custom]: probe }) };
+});
+vi.mock('electron', async () => ({
+  app: { isPackaged: true },
+  powerMonitor: new (await import('node:events')).EventEmitter(),
   screen: {
     getAllDisplays: () => [
       { id: 1, scaleFactor: 1, bounds: { x: 0, y: 0, width: 100, height: 100 } },
@@ -29,6 +36,36 @@ vi.mock('electron', () => ({
     getCursorScreenPoint: () => cursor,
   },
 }));
+
+// Unit: repeated status requests used to launch one process each. A later OS
+// event must win over a pending helper reply, including after sleep or user switch.
+it('shares a macOS lock probe and invalidates reads across screen and power events', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('process', Object.create(process, {
+    platform: { value: 'darwin' }, resourcesPath: { value: '/test-resources' },
+  }));
+  let finish!: (value: { stdout: string }) => void;
+  probe.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+  try {
+    const first = readDesktopLockState(), second = readDesktopLockState();
+    await flush();
+    expect(probe).toHaveBeenCalledTimes(1);
+    powerMonitor.emit('lock-screen');
+    finish({ stdout: 'unlocked' });
+    await expect(Promise.all([first, second])).resolves.toEqual(['locked', 'locked']);
+    await expect(readDesktopLockState()).resolves.toBe('locked');
+    expect(probe).toHaveBeenCalledTimes(1);
+    powerMonitor.emit('resume');
+    probe.mockResolvedValueOnce({ stdout: 'unlocked' });
+    await expect(readDesktopLockState()).resolves.toBe('unlocked');
+    await vi.advanceTimersByTimeAsync(30_001);
+    probe.mockResolvedValueOnce({ stdout: 'unavailable' });
+    await expect(readDesktopLockState()).resolves.toBe('unavailable');
+    expect(probe).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 vi.mock('../windowsHost', () => ({
   openWindowsDesktopConnection: vi.fn(),
   readWindowsDesktopSupport: async () => 'ready',
@@ -843,5 +880,55 @@ it('drops queued X11 input if monitor geometry changes while an earlier batch is
     host.stop();
     c.exit();
     query.mockRestore();
+  }
+});
+
+// 依据：B9 混合 DPI 多屏 X11 输入不能再直接拒绝，必须从 RandR 取得真实物理像素坐标并在拓扑变化时丢弃在途批次。
+// 覆盖缺口：已有 X11 输入测试仅覆盖单屏与同缩放多屏。最小失败输入：1x 左屏 + 2x 右屏配合 RandR 输出。
+// tier: unit。
+it('starts an X11 input helper on mixed-DPI monitors using RandR physical pixels and drops queued input on layout change', async () => {
+  vi.useFakeTimers();
+  vi.stubEnv('DISPLAY', ':test');
+  vi.stubEnv('XDG_SESSION_TYPE', 'x11');
+  vi.stubEnv('WAYLAND_DISPLAY', '');
+  const { linuxX11Modes } = await import('../linuxX11Modes');
+  const readOutputs = vi.spyOn(linuxX11Modes, 'readOutputs').mockResolvedValue([
+    { name: 'HDMI-1', primary: false, normal: true, bounds: { x: 0, y: 0, width: 1920, height: 1080 } },
+    { name: 'DP-1', primary: true, normal: true, bounds: { x: 1920, y: 0, width: 3840, height: 2160 } },
+  ]);
+  const displays = [
+    { id: 1, scaleFactor: 1, bounds: { x: -1920, y: 0, width: 1920, height: 1080 } },
+    { id: 2, scaleFactor: 2, bounds: { x: 0, y: 0, width: 1920, height: 1080 } },
+  ];
+  const query = vi.spyOn(screen, 'getAllDisplays').mockReturnValue(displays as any);
+  const c = childProcess();
+  const failure = vi.fn();
+  const spawn = vi.fn(() => {
+    queueMicrotask(() => c.child.stdout.emit('data', Buffer.from('ready\n')));
+    return c.typed;
+  });
+  const host = new DesktopInputHost(failure, {
+    platform: 'linux',
+    resolveBinary: async () => '/test/input',
+    spawn,
+  });
+  try {
+    await host.start('2');
+    expect(spawn).toHaveBeenCalledWith('/test/input', ['--x11', '1920', '0', '3840', '2160']);
+    host.input([{ kind: 'move', x: 0.5, y: 0.5 }]);
+    await flush();
+    host.input([{ kind: 'button', button: 0, down: true, x: 0.5, y: 0.5 }]);
+    // Layout change on the other monitor can shift X11 root origins -> fail closed without re-running xrandr.
+    displays[0].bounds.width = 1280;
+    c.child.stdout.emit('data', Buffer.from('ok\n'));
+    await flush();
+    expect(c.child.stdin.write).toHaveBeenCalledTimes(1);
+    expect(failure).toHaveBeenCalledOnce();
+    expect(readOutputs).toHaveBeenCalledOnce();
+  } finally {
+    host.stop();
+    c.exit();
+    query.mockRestore();
+    readOutputs.mockRestore();
   }
 });

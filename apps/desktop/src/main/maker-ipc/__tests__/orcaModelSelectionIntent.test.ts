@@ -604,6 +604,28 @@ describe('complete selection commit boundaries', () => {
     expect(profile.model).toBe(route === 'ordinary' ? owner.model : automatic.model);
     expect(baseline === null).toBe(route === 'ordinary');
     expect(recoverRenamedSessionModelOnSend).toHaveBeenCalledTimes(route === 'ordinary' ? 1 : 0);
+
+    // P1-1 regression: retry paths that call prepareUnhealthySessionForSend(id, retryOption)
+    // themselves under the lock pass skipPrepareUnhealthySession so the adapter does not run
+    // an unparameterized recovery first.
+    if (route === 'ordinary') {
+      const prepareSpy = vi.fn(async () => false);
+      const skipAdapter = compile(directSendAdapter, {
+        takeOverLocalAgentVisibleSession, scheduledModelScope: { restore: vi.fn(async () => {}), begin: vi.fn() },
+        acquireSendToSessionLock, agentSwitchPending: new Map(),
+        isUserPendingAgentSwitchIntent, reconcileBotModelRoute: vi.fn(),
+        applyPendingAgentSwitchIfIdle: vi.fn(), agentSwitchDeps: {},
+        recoverRenamedSessionModelOnSend: vi.fn(),
+        applyScheduledProfile: vi.fn(), prepareUnhealthySessionForSend: prepareSpy,
+        replayPendingSessionContextWindowBudgetUnderLock: vi.fn(async () => {}),
+        runDesktopModelGroupBeforeSend: vi.fn(async () => {}),
+      });
+      const skipDirectSend = compile(directSendEntry, { pendingAgentSwitchApplyHolder: skipAdapter });
+      const skipLease = await skipDirectSend('retry-task', undefined, undefined, undefined, { skipPrepareUnhealthySession: true });
+      if (typeof skipLease === 'function') skipLease();
+      else skipLease.release();
+      expect(prepareSpy).not.toHaveBeenCalled();
+    }
   });
 
   // Unit: execute the production direct-send adapter with the real send lock.
@@ -852,6 +874,8 @@ describe('Orca model-only picker intent admission', () => {
         projectPendingAgentSwitchIntent: (intent: unknown) => intent,
         wakeSessionInputAfterCredentialSwitch: vi.fn(),
         isDeviceLinkInvoke: () => true, readDeviceLinkModelSelectionOrigin: () => undefined,
+        parseScheduledModelBaseline,
+        parsedScheduledBaseline: null,
         markRemoteSettingPersistedInsideHandler: vi.fn(), applyLive,
       };
       const compiled = ts.transpileModule(`return async () => { ${branch}; return applyLive(); };`,

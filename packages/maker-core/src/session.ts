@@ -230,6 +230,8 @@ export interface SessionOptions {
   logger: Logger;
   /** Runtime permission mode used to create/resume the underlying handle. */
   permissionMode?: PermissionMode;
+  /** True when this runtime opened by resuming/loading an existing native session ID. */
+  resumedFromNativeSession?: boolean;
   /**
    * 远端 SSH 主机的 alias (来自 `@cindy/maker-remote-ssh` ConnectionPool)。
    * 非空 → 这个 session 实际跑在远端机器上, workDir 是远端机器上的路径。
@@ -584,6 +586,8 @@ export class Session {
   readonly remoteHostId: string | null;
   /** 见 SessionOptions.agentDeviceId。 */
   readonly agentDeviceId: string | null;
+  /** 见 SessionOptions.resumedFromNativeSession。 */
+  readonly resumedFromNativeSession: boolean;
 
   private readonly handle: AgentSessionHandle;
   private readonly logger: Logger;
@@ -719,6 +723,8 @@ export class Session {
   private currentTurnAttemptToken: number | null = null;
   // ── turn 零事件看门狗（见 DEFAULT_TURN_STALL_MS）────────────────────────
   private readonly turnStallMs: number;
+  private readonly projectImportWaits = new Set<{ generation: number; deadline: number }>();
+  private armedTurnStallMs = 0;
   private turnStallTimer: ReturnType<typeof setTimeout> | null = null;
   private turnStallDiagnosticState = 'idle';
   private turnStallLastDiagnosticAt = 0;
@@ -770,6 +776,7 @@ export class Session {
     this.initialCapabilities = opts.capabilities;
     this.remoteHostId = opts.remoteHostId ?? null;
     this.agentDeviceId = opts.agentDeviceId ?? null;
+    this.resumedFromNativeSession = opts.resumedFromNativeSession === true;
     this.logger = opts.logger.child(`s:${this.id}`);
     this.permissionModeStateValue = {
       mode: opts.permissionMode ?? null,
@@ -787,24 +794,31 @@ export class Session {
       isLateAnswer: (generation) => generation !== this.turnGeneration || !this.handle.isTurnRunning?.()
         || !this.capabilities.sameTurnSteer.supported,
       resolve: (request) => this.interactionListener!(request),
-      deliver: async (text, signal, requestId, displayText, origin, attachments) => {
+      deliver: async (text, signal, requestId, displayText, origin, autoReviewText, attachments) => {
         if (this.asyncQuestionAnswerDispatcher) {
           return attachments?.length
             ? this.asyncQuestionAnswerDispatcher(text, signal, requestId, displayText, origin, attachments)
             : this.asyncQuestionAnswerDispatcher(text, signal, requestId, displayText, origin);
         }
-        const options = { signal, [ASYNC_QUESTION_ANSWER]: true as const };
-        const payload: UserMessage | string = attachments?.length
+        const imageBlocks = (attachments ?? []).map((img) => ({
+          type: 'image' as const,
+          path: img.url || img.path,
+          mimeType: img.mimeType,
+          ...(img.pathOrigin ? { pathOrigin: img.pathOrigin } : {}),
+        }));
+        const options = {
+          signal,
+          [ASYNC_QUESTION_ANSWER]: true as const,
+          [AUTO_REVIEW_SOURCE_CONTENT]: imageBlocks.length
+            ? [...(autoReviewText ? [{ type: 'text' as const, text: autoReviewText }] : []), ...imageBlocks]
+            : autoReviewText,
+        };
+        const payload: UserMessage | string = imageBlocks.length
           ? {
               type: 'user',
               content: [
                 ...(text ? [{ type: 'text' as const, text }] : []),
-                ...attachments.map((img) => ({
-                  type: 'image' as const,
-                  path: img.url || img.path,
-                  mimeType: img.mimeType,
-                  ...(img.pathOrigin ? { pathOrigin: img.pathOrigin } : {}),
-                })),
+                ...imageBlocks,
               ],
             }
           : text;
@@ -3659,6 +3673,18 @@ export class Session {
     });
   }
 
+  /** Called by the host only while an authorized create_project repository import is in flight. */
+  beginProjectImportWait(): () => void {
+    const wait = { generation: this.turnGeneration, deadline: Date.now() + 62 * 60_000 };
+    this.projectImportWaits.add(wait);
+    this.armTurnStallWatchdog();
+    return () => {
+      if (this.projectImportWaits.delete(wait) && wait.generation === this.turnGeneration) {
+        this.armTurnStallWatchdog();
+      }
+    };
+  }
+
   private clearTurnStallWatchdog(refresh = false): void {
     if (this.turnStallTimer) {
       clearTimeout(this.turnStallTimer);
@@ -3722,15 +3748,20 @@ export class Session {
       }
       return;
     }
-    this.turnStallRemainingMs = this.turnStallMs;
     const now = Date.now();
+    this.armedTurnStallMs = this.turnStallMs;
+    for (const wait of this.projectImportWaits) {
+      if (wait.generation !== this.turnGeneration || wait.deadline <= now) this.projectImportWaits.delete(wait);
+      else this.armedTurnStallMs = Math.max(this.armedTurnStallMs, wait.deadline - now);
+    }
+    this.turnStallRemainingMs = this.armedTurnStallMs;
     // Bound refresh diagnostics to once per minute, independent of token volume.
     if (this.turnStallDiagnosticState !== 'armed' || now - this.turnStallLastDiagnosticAt >= 60_000) {
       this.logger.info(this.turnStallDiagnosticState !== 'armed'
         ? 'turn stall watchdog armed' : 'turn stall watchdog refreshed', {
-        timeoutMs: this.turnStallMs,
+        timeoutMs: this.armedTurnStallMs,
         lastActivityAt: now,
-        deadlineWithoutSuspendAt: now + this.turnStallMs,
+        deadlineWithoutSuspendAt: now + this.armedTurnStallMs,
       });
       this.turnStallLastDiagnosticAt = now;
     }
@@ -3824,13 +3855,13 @@ export class Session {
         })
       : [];
     this.logger.warn('turn stall watchdog tripped — no product activity, interrupting turn', {
-      turnStallMs: this.turnStallMs,
+      turnStallMs: this.armedTurnStallMs,
       lastEventType: this.lastEventType,
       msSinceLastEvent,
       ...(activeToolCount > 0 ? { activeToolCount } : {}),
       ...(activeTools.length > 0 ? { activeTools } : {}),
     });
-    const minutes = Math.round(this.turnStallMs / 60_000);
+    const minutes = Math.round(this.armedTurnStallMs / 60_000);
     const activeToolDetail = activeTools.length > 0
       ? `: ${activeTools.join(', ')}${activeToolCount > activeTools.length ? `, +${activeToolCount - activeTools.length} more` : ''}`
       : '';
@@ -3850,7 +3881,7 @@ export class Session {
         reason: this.handle.isPreparingUserTurn?.()
           ? 'bridge_turn_no_event_timeout'
           : 'turn_no_event_timeout',
-        turnStallMs: this.turnStallMs,
+        turnStallMs: this.armedTurnStallMs,
         lastEventType: this.lastEventType,
         msSinceLastEvent,
         ...(activeToolCount > 0 ? { activeToolCount } : {}),

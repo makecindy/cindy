@@ -15,6 +15,21 @@ const CREDENTIAL_FIELD = /^(?:keys?|.*(?:api|private|signing|encryption|decrypti
 
 export function isImportedCredentialField(name: string): boolean { return CREDENTIAL_FIELD.test(name); }
 
+/** Known webhook endpoints carry authorization in their path, not just a query/header. */
+export function isWebhookCapabilityUrl(url: URL): boolean {
+  const host = url.hostname.toLowerCase().replace(/\.$/, '');
+  let route: string;
+  try { route = decodeURIComponent(url.pathname); } catch { route = url.pathname; }
+  if (host === 'hooks.slack.com' || host === 'hooks.slack-gov.com') return /^\/(?:services|triggers|workflows)\/[^/]/i.test(route);
+  if (['discord.com', 'discordapp.com', 'canary.discord.com', 'ptb.discord.com'].includes(host)) {
+    return /^\/api\/(?:v\d+\/)?webhooks\/[^/]+\/[^/]/i.test(route);
+  }
+  if (host === 'webhook.office.com' || host.endsWith('.webhook.office.com') || host === 'outlook.office.com') {
+    return /^\/webhook(?:b2)?\/[^/]/i.test(route);
+  }
+  return false;
+}
+
 function basicCredentialValues(encoded: string): string[] {
   // Buffer's decoder ignores invalid characters and padding. Accept only a
   // canonical standard-base64 payload (with or without its complete padding).

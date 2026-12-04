@@ -3,6 +3,7 @@ import { useMemo, useState } from 'react';
 import { Host } from '@expo/ui';
 import {
   Button,
+  Capsule,
   Circle,
   HStack,
   Image,
@@ -10,10 +11,10 @@ import {
   ProgressView,
   RNHostView,
   Section,
-  Spacer,
   SwipeActions,
   Text,
   VStack,
+  ZStack,
 } from '@expo/ui/swift-ui';
 import {
   accessibilityLabel,
@@ -29,86 +30,126 @@ import {
   labelStyle,
   lineLimit,
   listRowBackground,
+  listRowInsets,
   listStyle,
   monospacedDigit,
   padding,
+  offset,
   refreshable,
   scrollContentBackground,
   shapes,
   tint,
 } from '@expo/ui/swift-ui/modifiers';
 import { useTranslation } from 'react-i18next';
-import { Cloud, Laptop, Monitor, Server } from 'lucide-react-native';
 import {
   buildDeviceManagementSections,
   DEVICE_MANAGEMENT_OFFLINE_PREVIEW_COUNT,
-  deviceManagementDotToken,
-  deviceManagementStatusText,
   visibleOfflineDeviceRows,
 } from '@/session/deviceManagementSections';
 import { useTheme } from '@/theme';
-import { iconSize, iconStroke, spacing } from '@/theme/tokens';
+import { iconSize, radius, spacing } from '@/theme/tokens';
 import type { DeviceManagementListProps } from './DeviceManagementList.types';
-import {
-  formatDeviceListHighLoadAlert,
-  formatDeviceListLiveHeadline,
-  resolveLiveDeviceBusy,
-} from './machineStatusPresentation';
-import { canProbeMobilePeerUpdate } from './peerAppUpdateStore';
+import { deviceConnectionCardInfo, deviceConnectionGlyphColor, deviceSignalBarHeights } from './DeviceConnectionCard';
+import { DevicePlatformGlyph } from './DevicePlatformGlyph';
 
-function DeviceGlyph({
-  deviceId,
-  name,
-  platform,
-  modelLabel,
-  color,
-}: {
-  deviceId: string;
-  name: string;
-  platform?: string | null;
-  modelLabel?: string | null;
-  color: string;
+const routeSymbols = {
+  direct: 'arrow.up.right',
+  relay: 'point.3.connected.trianglepath.dotted',
+  deviceLink: 'link',
+  offline: 'bolt.slash',
+  pending: 'circle.dashed',
+} as const;
+
+function DeviceConnectionLabel({ info, batteryLabel }: {
+  info: ReturnType<typeof deviceConnectionCardInfo>;
+  batteryLabel: string;
 }) {
-  if (deviceId.startsWith('cloud-device-')) {
-    return <Cloud size={iconSize.md} strokeWidth={iconStroke.regular} color={color} />;
-  }
-  const p = platform?.toLowerCase() ?? '';
-  const hint = `${modelLabel ?? ''} ${name}`.toLowerCase();
-  if (p === 'linux') {
-    return <Server size={iconSize.md} strokeWidth={iconStroke.regular} color={color} />;
-  }
-  if (
-    p === 'darwin'
-    && (hint.includes('macbook') || hint.includes('air') || hint.includes('book'))
-    && !hint.includes('studio')
-    && !hint.includes('mini')
-    && !hint.includes('imac')
-  ) {
-    return <Laptop size={iconSize.md} strokeWidth={iconStroke.regular} color={color} />;
-  }
-  return <Monitor size={iconSize.md} strokeWidth={iconStroke.regular} color={color} />;
+  const { colors, colorBlindFriendly } = useTheme();
+  const glyphColor = deviceConnectionGlyphColor(info, colors, colorBlindFriendly);
+  const meterColor = info.bars >= 3 ? colors.statusReady : colors.warningFg;
+  const platformSymbol = info.platform === 'macos' ? 'apple.logo'
+    : info.platform === 'cloud' ? 'cloud'
+    : info.platform === 'unknown' ? 'desktopcomputer' : null;
+  const secondaryText = foregroundStyle(colors.textSecondary);
+
+  return (
+    <HStack spacing={spacing.md} modifiers={[
+      frame({ maxWidth: Infinity, minHeight: 44, alignment: 'leading' }),
+      padding({ horizontal: spacing.lg, vertical: spacing.md }),
+      contentShape(shapes.rectangle()),
+    ]}>
+      <ZStack alignment="bottomTrailing">
+        <ZStack modifiers={[
+          frame({ width: 36, height: 36 }),
+          background(colors.surfaceChip, shapes.roundedRectangle({ cornerRadius: radius.control })),
+        ]}>
+          {platformSymbol ? <Image systemName={platformSymbol} size={iconSize.xl} color={glyphColor} /> : (
+            // SF Symbols has no Linux or Windows logo. Keep their existing brand vectors in the native tile.
+            <RNHostView matchContents>
+              <DevicePlatformGlyph platform={info.platform} color={glyphColor} />
+            </RNHostView>
+          )}
+        </ZStack>
+        {info.online ? (
+          <Circle modifiers={[
+            foregroundStyle(colors[info.dotToken]), frame({ width: 6, height: 6 }), padding({ all: 2 }),
+            background(colors.surfaceElevated, shapes.circle()), offset({ x: 2, y: 2 }),
+          ]} />
+        ) : null}
+      </ZStack>
+      <VStack alignment="leading" spacing={spacing.xs} modifiers={[frame({ maxWidth: Infinity, alignment: 'leading' })]}>
+        <Text modifiers={[font({ textStyle: 'callout', weight: 'medium' }), foregroundStyle(colors.textPrimary), lineLimit(2)]}>
+          {info.name}
+        </Text>
+        <Text modifiers={[font({ textStyle: 'caption' }), secondaryText]}>{info.platformLabel} · {info.status}</Text>
+        {info.onBattery || info.alert ? (
+          <HStack spacing={spacing.sm}>
+            {info.onBattery ? (
+              <HStack spacing={spacing.xs}>
+                <Image systemName="battery.50percent" size={iconSize.xs} color={colors.textTertiary} />
+                <Text modifiers={[font({ textStyle: 'caption' }), secondaryText]}>{batteryLabel}</Text>
+              </HStack>
+            ) : null}
+            {info.alert ? (
+              <Text modifiers={[font({ textStyle: 'caption', weight: 'medium' }), foregroundStyle(colors.statusAccent)]}
+                testID={`deviceManagement.alert.${info.id}`}>
+                {info.alert}
+              </Text>
+            ) : null}
+          </HStack>
+        ) : null}
+        <HStack spacing={spacing.sm}>
+          <HStack spacing={spacing.xs} modifiers={[
+            padding({ horizontal: spacing.sm, vertical: 2 }), background(colors.surfaceChip, shapes.capsule()),
+          ]}>
+            <Image systemName={routeSymbols[info.path]} size={iconSize.xs}
+              color={info.path === 'direct' ? colors.statusReady : colors.textSecondary} />
+            <Text modifiers={[font({ textStyle: 'caption2', weight: 'medium' }), foregroundStyle(colors.textPrimary)]}>
+              {info.pathLabel}
+            </Text>
+          </HStack>
+          {info.transport ? <Text modifiers={[font({ textStyle: 'caption2' }), secondaryText]}>{info.transport}</Text> : null}
+        </HStack>
+      </VStack>
+      <VStack alignment="trailing" spacing={spacing.xs}>
+        <HStack alignment="bottom" spacing={2}>
+          {deviceSignalBarHeights.map((height, index) => (
+            <Capsule key={height} modifiers={[
+              foregroundStyle(index < info.bars ? meterColor : colors.border), frame({ width: 4, height }),
+            ]} />
+          ))}
+        </HStack>
+        <Text modifiers={[font({ textStyle: 'footnote', weight: 'medium' }), foregroundStyle(colors.textPrimary), monospacedDigit()]}>
+          {info.latency}
+        </Text>
+        {info.bars > 0 ? <Text modifiers={[font({ textStyle: 'caption2' }), secondaryText]}>{info.quality}</Text> : null}
+      </VStack>
+    </HStack>
+  );
 }
 
-/**
- * 设备管理列表(iOS):系统分组列表(insetGrouped),与设置页同样的分组卡片观感。
- * 在线 / 可控的设备在前,默认仅显示闲忙/任务状态与更新标记,高负载(CPU/内存 ≥ 85% 或磁盘 ≥ 90%)时
- * 浮出异常提示;离线设备单独成组,默认只露出最近在线的几台。
- * 右滑重命名、左滑删除;下拉刷新走系统 refreshable。
- * 行主体与「更新」胶囊是同一行里的两个独立原生 Button(都非默认样式),
- * 点胶囊只发起更新确认,不会同时打开详情。
- */
-export function DeviceManagementList({
-  rows,
-  busy,
-  onOpen,
-  onRename,
-  onDelete,
-  onRefresh,
-  liveStatuses,
-  peerUpdates,
-  onRequestPeerUpdate,
-  peerUpdateSubmittingDeviceId,
-}: DeviceManagementListProps) {
+export function DeviceManagementList(props: DeviceManagementListProps) {
+  const { rows, busy, onOpen, onRename, onDelete, onRefresh, onRequestPeerUpdate } = props;
   const { mode, colors } = useTheme();
   const { t } = useTranslation();
   const [offlineExpanded, setOfflineExpanded] = useState(false);
@@ -119,25 +160,13 @@ export function DeviceManagementList({
   const renderRow = (row: DeviceManagementListProps['rows'][number]) => {
     const { device } = row;
     const name = deviceDisplayName(device.deviceId, device.name, devices);
-    // 缓存只对当前在线且可控的行生效:离线、远控关闭或访问已撤销时保留原状态文案,也不给更新入口。
-    const liveEligible = device.online && row.canOpen;
-    const statusEntry = liveEligible ? liveStatuses?.get(device.deviceId) : undefined;
-    const liveStatus = statusEntry?.kind === 'ready' ? statusEntry.status : null;
-    const liveHeadline = liveStatus ? formatDeviceListLiveHeadline(liveStatus, t) : null;
-    const highLoadAlert = liveStatus ? formatDeviceListHighLoadAlert(liveStatus, t) : null;
-    const isLiveBusy = resolveLiveDeviceBusy(liveStatus, row.state === 'busy');
-    const dotColor = colors[deviceManagementDotToken(row, isLiveBusy)];
-    const statusLine = liveHeadline ?? deviceManagementStatusText(row);
-    const onBattery = liveStatus?.onBattery === true;
-    // 更新入口与探测用同一资格判断:远控关闭、开发版等不可更新的设备不显示缓存的版本胶囊。
-    const updateEntry = canProbeMobilePeerUpdate(device, row.canOpen) ? peerUpdates?.get(device.deviceId) : undefined;
-    const updating = updateEntry?.kind === 'updating' || peerUpdateSubmittingDeviceId === device.deviceId;
-
+    const info = deviceConnectionCardInfo(t, row, name, props);
+    const { updateTarget, updating } = info;
     const trailing = updating ? (
       <HStack
         spacing={spacing.xs}
         alignment="center"
-        modifiers={[fixedSize()]}
+        modifiers={[fixedSize(), frame({ minHeight: 44 })]}
         testID={`deviceManagement.updatingBadge.${device.deviceId}`}
       >
         <ProgressView modifiers={[controlSize('small')]} />
@@ -145,30 +174,17 @@ export function DeviceManagementList({
           {t('devices.management.peerUpdate.updatingShort')}
         </Text>
       </HStack>
-    ) : updateEntry?.kind === 'available' ? (
+    ) : updateTarget ? (
       // 可更新标记本身就是入口:外观是与 Android 同色的小胶囊,热区保持 44pt;点按直接弹出更新确认。
       // 不用系统 bordered 样式:它在列表行里会退化成只有图标,并把胶囊底色撑满整个热区。
       <Button
-        onPress={() => {
-          if (onRequestPeerUpdate) {
-            onRequestPeerUpdate({
-              deviceId: device.deviceId,
-              deviceName: name,
-              currentVersion: updateEntry.currentVersion,
-              targetVersion: updateEntry.targetVersion,
-              busy: updateEntry.busy || isLiveBusy,
-              platform: updateEntry.platform ?? device.platform ?? undefined,
-            });
-          } else {
-            onOpen(device);
-          }
-        }}
+        onPress={() => onRequestPeerUpdate ? onRequestPeerUpdate(updateTarget) : onOpen(device)}
         modifiers={[
           buttonStyle('plain'),
           disabled(busy),
           accessibilityLabel(t('devices.management.peerUpdate.listBadgeA11y', {
             name,
-            version: updateEntry.targetVersion,
+            version: updateTarget.targetVersion,
           })),
         ]}
         testID={`deviceManagement.updateBadge.${device.deviceId}`}
@@ -196,7 +212,7 @@ export function DeviceManagementList({
                 monospacedDigit(),
               ]}
             >
-              {updateEntry.targetVersion}
+              {updateTarget.targetVersion}
             </Text>
           </HStack>
         </HStack>
@@ -204,84 +220,22 @@ export function DeviceManagementList({
     ) : null;
 
     return (
-      <SwipeActions key={device.deviceId} modifiers={[listRowBackground(colors.surfaceElevated)]}>
-        <HStack spacing={spacing.md} alignment="center">
+      <SwipeActions key={device.deviceId} modifiers={[
+        listRowBackground(colors.surfaceElevated),
+        listRowInsets({ top: 0, leading: 0, bottom: 0, trailing: 0 }),
+      ]}>
+        <VStack alignment="trailing" spacing={0}>
           <Button
             onPress={() => onOpen(device)}
-            modifiers={[
-              buttonStyle('plain'),
-              accessibilityLabel([
-                t('devices.management.openDevice', { name }),
-                statusLine,
-                onBattery ? t('devices.management.liveStatus.onBattery') : undefined,
-                highLoadAlert || undefined,
-              ].filter(Boolean).join(', ')),
-            ]}
             testID={`deviceManagement.open.${device.deviceId}`}
+            modifiers={[
+              buttonStyle('plain'), accessibilityLabel(info.label),
+            ]}
           >
-            <HStack
-              spacing={spacing.md}
-              alignment="center"
-              modifiers={[
-                frame({ maxWidth: Infinity, minHeight: 44, alignment: 'leading' }),
-                contentShape(shapes.rectangle()),
-              ]}
-            >
-              <RNHostView matchContents>
-                <DeviceGlyph
-                  deviceId={device.deviceId}
-                  modelLabel={device.deviceInfo?.modelLabel}
-                  name={name}
-                  platform={device.platform}
-                  color={row.canOpen ? colors.textPrimary : colors.textSecondary}
-                />
-              </RNHostView>
-              <VStack alignment="leading" spacing={2}>
-                <Text
-                  modifiers={[
-                    font({ textStyle: 'body', weight: 'medium' }),
-                    foregroundStyle({ type: 'hierarchical', style: 'primary' }),
-                    lineLimit(1),
-                  ]}
-                >
-                  {name}
-                </Text>
-                <HStack spacing={spacing.xs} alignment="center">
-                  <Circle
-                    modifiers={[
-                      frame({ width: 6, height: 6 }),
-                      foregroundStyle(dotColor),
-                    ]}
-                  />
-                  <Text modifiers={[font({ textStyle: 'caption' }), secondaryText, lineLimit(1)]}>
-                    {statusLine}
-                  </Text>
-                  {onBattery ? (
-                    <Image
-                      systemName="battery.50percent"
-                      size={iconSize.xs}
-                      color={colors.textTertiary}
-                    />
-                  ) : null}
-                  {highLoadAlert ? (
-                    <Text
-                      modifiers={[
-                        font({ textStyle: 'caption', weight: 'medium' }),
-                        foregroundStyle(colors.statusAccent),
-                        lineLimit(1),
-                      ]}
-                      testID={`deviceManagement.alert.${device.deviceId}`}
-                    >
-                      {`· ${highLoadAlert}`}
-                    </Text>
-                  ) : null}
-                </HStack>
-              </VStack>
-              <Spacer />
-            </HStack>
+            <DeviceConnectionLabel info={info} batteryLabel={t('devices.management.liveStatus.onBatteryShort')} />
           </Button>
-          {trailing}
-        </HStack>
+          {trailing ? <HStack modifiers={[padding({ horizontal: spacing.lg })]}>{trailing}</HStack> : null}
+        </VStack>
         <SwipeActions.Actions edge="leading" allowsFullSwipe={false}>
           <Button
             label={t('devices.list.menu.renameDevice')}

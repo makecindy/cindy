@@ -2434,8 +2434,9 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     if (!requestId) return undefined;
     const meta: AgentMeta & { autoReviewUserText?: unknown } = {
       ...lastAgentMetaBySession.get(sessionId),
+      // Host-owned pending marker so restoration skips unanswered cards without losing earlier authorization.
+      autoReviewUserText: { kind: 'pending' },
     };
-    delete meta.autoReviewUserText;
 
     if (req.kind === 'ask_user_question') {
       const persistId = createId();
@@ -2500,6 +2501,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     kind: 'ask_user_question' | 'plan_review',
     request: { requestId?: unknown; questions?: unknown; plan?: unknown; planFilePath?: unknown },
     decision: Record<string, unknown>,
+    replyClientId?: string,
   ): void {
     if (!persistId) return;
     const requestId = typeof request.requestId === 'string' ? request.requestId : '';
@@ -2568,6 +2570,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
           {
             acceptedAt,
             text: cancelled || !lines.length ? '' : `Clarifications:\n${lines.join('\n')}`,
+            ...(!cancelled && replyClientId ? { replyClientId } : {}),
           },
         );
         if (updated) broadcastMessageRow(sessionId, updated, ownerScope);

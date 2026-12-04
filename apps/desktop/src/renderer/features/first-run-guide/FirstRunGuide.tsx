@@ -43,15 +43,20 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
+import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Spinner } from '@/components/ui/spinner';
 import { useAuth } from '@/contexts/AuthContext';
 import { billingApi } from '@/features/billing/api';
 import { BILLING_CURRENCY, formatBillingAmount } from '@/features/billing/money';
 import {
+  getSetupMigrationWalkthrough,
   openSetupMigration,
   subscribeSetupMigrationStateChanged,
   useSetupMigrationDialog,
+  type SetupMigrationOpenOptions,
 } from '@/features/setup-migration/setupMigrationStore';
+import { checklistRoute } from '@/features/setup-migration/checklistRoute';
+import { startChecklistWalkthrough } from '@/features/setup-migration/SetupMigrationChecklist';
 import { useProviderOnboarding, type ProviderOnboardingRow } from '@/hooks/useProviderOnboarding';
 import { useProviders } from '@/hooks/useProviders';
 import { useSignInToCindy } from '@/hooks/useSignInToCindy';
@@ -60,15 +65,22 @@ import { isSecondaryWindow } from '@/lib/secondaryWindow';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { cn } from '@/lib/utils';
 import { themeService } from '@/themes/theme-service';
+import { formatSidebarTime } from '@/features/cc-agent/lib/formatSidebarTime';
 import { localCliDisplayName } from '../../../shared/localCliDetect';
 import {
   IMPORT_CONFIRM_BYTES,
   IMPORT_CONFIRM_COUNT,
+  type ImportCandidate,
+  type ImportJobView,
   type ImportScanResult,
   type ImportSourceId,
 } from '../../../shared/sessionImport';
 import type { ModelAccessBalance } from '../../../shared/modelAccess';
-import type { SetupMigrationState } from '../../../shared/setupMigration';
+import type {
+  SetupMigrationPreviewSummary,
+  SetupMigrationSource,
+  SetupMigrationState,
+} from '../../../shared/setupMigration';
 import {
   closeFirstRunGuide,
   firstRunGuideSteps,
@@ -84,10 +96,15 @@ import {
 /** Named provider rows on the model step, so the two cards stay on one screen. */
 const MODEL_ROWS = 3;
 /** Local detection that has not answered by now is treated as "nothing found". */
-const DETECTION_TIMEOUT_MS = 4000;
+const DETECTION_TIMEOUT_MS = 10000;
+/** Show up to 50 recent active tasks in the scrollable picker inside the fixed guide modal. */
+const RECENT_TASKS_LIMIT = 50;
+/** Direct-open task shortcuts shown on the Finish step once imported tasks are ready. */
+const FINISH_READY_LIMIT = 3;
 const COMPANION_SOURCE_NAMES: Record<CompanionImportSource['kind'], string> = {
   openclaw: 'OpenClaw',
   hermes: 'Hermes',
+  'grok-bot': 'Grok Bot',
 };
 
 interface SourceTasks {
@@ -109,6 +126,18 @@ function tasksBySource(scan: ImportScanResult | null): SourceTasks[] {
   return [...groups.values()].sort((a, b) => b.keys.length - a.keys.length);
 }
 
+/** Most recently updated importable tasks across all detected tools (default unchecked). */
+function recentTasksOf(scan: ImportScanResult | null): ImportCandidate[] {
+  return (scan?.candidates ?? [])
+    .filter((candidate) => !candidate.hidden && !candidate.unsupportedVersion && !candidate.missingDir)
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .slice(0, RECENT_TASKS_LIMIT);
+}
+
+function isoOf(ms: number): string | undefined {
+  return ms > 0 ? new Date(ms).toISOString() : undefined;
+}
+
 function withTimeout<T>(work: Promise<T>, fallback: T): Promise<T> {
   return new Promise((resolve) => {
     const timer = window.setTimeout(() => resolve(fallback), DETECTION_TIMEOUT_MS);
@@ -121,10 +150,25 @@ function withTimeout<T>(work: Promise<T>, fallback: T): Promise<T> {
 export function FirstRunGuide() {
   const guide = useFirstRunGuide();
   if (!guide.open || isSecondaryWindow() || isSidebarWindow()) return null;
-  return <FirstRunGuideBody key={guide.session} context={guide} parked={guide.parked} />;
+  return (
+    <FirstRunGuideBody
+      key={guide.session}
+      context={guide}
+      parked={guide.parked}
+      importedCompanions={guide.importedCompanions}
+    />
+  );
 }
 
-function FirstRunGuideBody({ context, parked }: { context: FirstRunGuideContext; parked: boolean }) {
+function FirstRunGuideBody({
+  context,
+  parked,
+  importedCompanions,
+}: {
+  context: FirstRunGuideContext;
+  parked: boolean;
+  importedCompanions: readonly string[];
+}) {
   const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const location = useLocation();
@@ -143,19 +187,77 @@ function FirstRunGuideBody({ context, parked }: { context: FirstRunGuideContext;
   const [scan, setScan] = useState<ImportScanResult | null | undefined>(undefined);
   const [companions, setCompanions] = useState<CompanionImportSource[] | undefined>(undefined);
   const [migrationState, setMigrationState] = useState<SetupMigrationState | null>(null);
+  const [detectedSource, setDetectedSource] = useState<SetupMigrationPreviewSummary | null>(
+    () => context.recommendedSource ?? null,
+  );
+  const [otherDesktops, setOtherDesktops] = useState<SetupMigrationSource[]>(
+    () => context.otherDesktops ?? [],
+  );
+  const [rechecking, setRechecking] = useState(false);
   const [steps, setSteps] = useState<FirstRunGuideStepId[] | null>(null);
   const [index, setIndex] = useState(0);
-  const [checked, setChecked] = useState<ReadonlySet<ImportSourceId>>(() => new Set());
+  const [importTab, setImportTab] = useState<'recent' | 'source'>('recent');
+  /** Both recent-active and by-tool selections start unchecked by default. */
+  const [selectedRecentKeys, setSelectedRecentKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const [checkedSources, setCheckedSources] = useState<ReadonlySet<ImportSourceId>>(() => new Set());
   const [importState, setImportState] = useState<'idle' | 'starting' | 'started' | 'failed'>('idle');
+  const [activeJob, setActiveJob] = useState<ImportJobView | null>(null);
+  const openedAtRef = useRef(Date.now());
+  const startedJobIdRef = useRef<string | null>(null);
+  const wasParkedRef = useRef(parked);
   /** undefined = not read yet; null = this account has no readable balance (shown without it). */
   const [balance, setBalance] = useState<ModelAccessBalance | null | undefined>(undefined);
+  const parkedLocationRef = useRef<string | null>(null);
 
   const sourceTasks = useMemo(() => tasksBySource(scan ?? null), [scan]);
+  const recentTasks = useMemo(() => recentTasksOf(scan ?? null), [scan]);
+  const totalTaskCount = useMemo(
+    () => sourceTasks.reduce((total, group) => total + group.keys.length, 0),
+    [sourceTasks],
+  );
   const step = steps?.[index] ?? null;
   const stepRef = useRef(step);
   useEffect(() => {
     stepRef.current = step;
   }, [step]);
+
+  // Keep live progress synchronized for imports launched inside the guide or after returning from Settings.
+  useEffect(() => {
+    const off = window.electronAPI?.localDb?.sessionImport?.onProgress?.((view) => {
+      if (startedJobIdRef.current && view.requestId !== startedJobIdRef.current) return;
+      if (!startedJobIdRef.current && view.startedAt < openedAtRef.current) return;
+      startedJobIdRef.current = view.requestId;
+      setActiveJob(view);
+      setImportState('started');
+    });
+    return () => { off?.(); };
+  }, []);
+
+  // When resuming from Settings → Session Import, sync active job state and refresh available candidates.
+  useEffect(() => {
+    const resumed = wasParkedRef.current && !parked;
+    wasParkedRef.current = parked;
+    if (!resumed || stepRef.current !== 'import') return;
+    let cancelled = false;
+    const sessionImportApi = window.electronAPI?.localDb?.sessionImport;
+    void sessionImportApi?.status?.().then((view) => {
+      if (cancelled || !view) return;
+      if (startedJobIdRef.current === view.requestId || view.startedAt >= openedAtRef.current) {
+        startedJobIdRef.current = view.requestId;
+        setActiveJob(view);
+        setImportState('started');
+      }
+    }).catch(() => undefined);
+    void sessionImportApi?.scan?.({ force: true }).then((result) => {
+      if (cancelled || !result) return;
+      setScan(result);
+      const validKeys = new Set(recentTasksOf(result).map((item) => item.key));
+      setSelectedRecentKeys((current) => new Set([...current].filter((key) => validKeys.has(key))));
+      const validSources = new Set(tasksBySource(result).map((group) => group.source));
+      setCheckedSources((current) => new Set([...current].filter((source) => validSources.has(source))));
+    }).catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [parked]);
 
   // Read-only detection on this computer; each read is independent and may be absent.
   useEffect(() => {
@@ -183,11 +285,16 @@ function FirstRunGuideBody({ context, parked }: { context: FirstRunGuideContext;
   // Decide the steps once, when detection has answered; they do not shift under the person.
   useEffect(() => {
     if (steps || providersLoading || scan === undefined || companions === undefined) return;
-    setSteps(firstRunGuideSteps(context, {
+    const nextSteps = firstRunGuideSteps(context, {
       cloud: mode === 'cloud',
       hadModel: hasModel,
       hasLocalContent: tasksBySource(scan).length > 0 || companions.length > 0,
-    }));
+    });
+    setSteps(nextSteps);
+    if (context.initialStep) {
+      const targetIndex = nextSteps.indexOf(context.initialStep);
+      if (targetIndex >= 0) setIndex(targetIndex);
+    }
   }, [companions, context, hasModel, mode, providersLoading, scan, steps]);
 
   // A step action that leads to another page (connect a model, pick tasks, import a
@@ -207,9 +314,15 @@ function FirstRunGuideBody({ context, parked }: { context: FirstRunGuideContext;
     );
     if (step === 'migration' && !migrationDialogOpen) {
       refreshMigration();
-      resumeFirstRunGuide();
+      const currentLocation = `${location.pathname}${location.search}`;
+      const navigatedAway = parkedLocationRef.current !== null && currentLocation !== parkedLocationRef.current;
+      // Do not pop the guide back over Settings when the user just jumped into a checklist item
+      // or started the checklist walkthrough from Migration Assistant.
+      if (getSetupMigrationWalkthrough() === null && !navigatedAway) {
+        resumeFirstRunGuide();
+      }
     }
-  }, [providers, migrationDialogOpen, parked, refreshMigration, step]);
+  }, [providers, location.pathname, location.search, migrationDialogOpen, parked, refreshMigration, step]);
 
   const canOpenBilling = canAccessBillingSettings({ mode, membershipKind: user?.membershipKind ?? null });
   // The official service's balance, read once when the model step is first shown. Only personal
@@ -229,14 +342,42 @@ function FirstRunGuideBody({ context, parked }: { context: FirstRunGuideContext;
   const goNext = () => setIndex((current) => Math.min(current + 1, (steps?.length ?? 1) - 1));
   const goBack = () => setIndex((current) => Math.max(current - 1, 0));
 
-  const openMigration = () => {
+  const openMigration = (options?: SetupMigrationOpenOptions) => {
+    parkedLocationRef.current = `${location.pathname}${location.search}`;
     parkFirstRunGuide();
-    openSetupMigration();
+    openSetupMigration(options);
   };
 
-  const selectedTasks = sourceTasks.filter((group) => checked.has(group.source));
-  const selectedKeys = selectedTasks.flatMap((group) => group.keys);
-  const selectedBytes = selectedTasks.reduce((total, group) => total + group.bytes, 0);
+  const recheckSources = async () => {
+    if (rechecking) return;
+    setRechecking(true);
+    try {
+      const result = await window.electronAPI?.setupMigration?.firstRunGuide?.({ recheck: true });
+      if (result?.show) {
+        setDetectedSource(result.recommendedSource ?? null);
+        setOtherDesktops(result.otherDesktops ?? []);
+      }
+    } catch {
+      // Keep the current view when a transient re-probe fails.
+    } finally {
+      setRechecking(false);
+    }
+  };
+
+  const selectedRecentTasks = useMemo(
+    () => recentTasks.filter((candidate) => selectedRecentKeys.has(candidate.key)),
+    [recentTasks, selectedRecentKeys],
+  );
+  const selectedSourceGroups = useMemo(
+    () => sourceTasks.filter((group) => checkedSources.has(group.source)),
+    [sourceTasks, checkedSources],
+  );
+  const selectedKeys = importTab === 'recent'
+    ? selectedRecentTasks.map((candidate) => candidate.key)
+    : selectedSourceGroups.flatMap((group) => group.keys);
+  const selectedBytes = importTab === 'recent'
+    ? selectedRecentTasks.reduce((total, candidate) => total + candidate.sizeBytes, 0)
+    : selectedSourceGroups.reduce((total, group) => total + group.bytes, 0);
 
   const startImport = async () => {
     if (selectedKeys.length === 0 || importState === 'starting') return;
@@ -254,7 +395,11 @@ function FirstRunGuideBody({ context, parked }: { context: FirstRunGuideContext;
     }
     setImportState('starting');
     try {
-      await window.electronAPI.localDb.sessionImport.start(selectedKeys);
+      const view = await window.electronAPI.localDb.sessionImport.start(selectedKeys);
+      if (view?.requestId) {
+        startedJobIdRef.current = view.requestId;
+        setActiveJob(view);
+      }
       setImportState('started');
     } catch {
       setImportState('failed');
@@ -266,12 +411,33 @@ function FirstRunGuideBody({ context, parked }: { context: FirstRunGuideContext;
     navigate('/cc-agent/new');
   };
 
-  const returning = context.migration || context.legacyMigrated;
+  const openImportedSession = (sessionId: string) => {
+    closeFirstRunGuide();
+    navigate(`/cc-agent/${sessionId}`);
+  };
+
+  const returning = context.migration || context.legacyMigrated || Boolean(context.hasOtherDesktops);
   const title = t(returning ? 'firstRunGuide.title.returning' : 'firstRunGuide.title.new');
   const migrationDone = migrationState?.lastRun ?? null;
   const pendingChecklist = migrationDone?.checklist.filter((item) => !item.done).length ?? 0;
-  const nativeToolsFound = sourceTasks.some((group) => group.source === 'claude' || group.source === 'codex')
-    || (scan?.sources ?? []).some((source) => source.id === 'claude' || source.id === 'codex');
+  const nativeToolsFound = sourceTasks.some((group) => group.source === 'claude' || group.source === 'codex' || group.source === 'pi')
+    || (scan?.sources ?? []).some((source) => source.id === 'claude' || source.id === 'codex' || source.id === 'pi');
+  const readyImportedItems = useMemo(
+    () => (activeJob?.items ?? []).filter((item) => item.status === 'ready' && Boolean(item.sessionId)),
+    [activeJob],
+  );
+  const activeJobTotal = activeJob?.items.length ?? 0;
+  const activeJobDone = useMemo(
+    () => (activeJob?.items ?? []).filter((item) => item.status !== 'queued' && item.status !== 'running').length,
+    [activeJob],
+  );
+  const jobRunning = activeJob?.status === 'running';
+
+  const startPendingChecklist = () => {
+    if (!migrationDone) return;
+    closeFirstRunGuide();
+    startChecklistWalkthrough(migrationDone.checklist, (item) => navigate(checklistRoute(item)));
+  };
 
   if (parked) {
     // The Migration Assistant is a modal of its own; the bar would only sit behind it.
@@ -343,34 +509,140 @@ function FirstRunGuideBody({ context, parked }: { context: FirstRunGuideContext;
       <Centered>
         <StepHero icon={Archive} title={t('firstRunGuide.legacy.title')} body={t('firstRunGuide.legacy.body')} centered />
         <p className="max-w-[420px] text-center text-12 leading-relaxed text-[var(--confirm-desc)]">{t('firstRunGuide.legacy.note')}</p>
+        <Button
+          variant="secondary"
+          size="md"
+          type="button"
+          onClick={() => {
+            parkFirstRunGuide();
+            navigate('/settings?tab=providers');
+          }}
+        >
+          {t('firstRunGuide.legacy.openSettings')}
+        </Button>
       </Centered>
     );
   } else if (step === 'intro') {
     body = null;
   } else if (step === 'migration') {
     settled = migrationDone !== null;
+    const summaryChips = detectedSource
+      ? (
+          [
+            ['plugins', detectedSource.plugins],
+            ['skills', detectedSource.skills],
+            ['providers', detectedSource.providers],
+            ['mcpServers', detectedSource.mcpServers],
+            ['sshHosts', detectedSource.sshHosts],
+            ['settings', detectedSource.settings],
+          ] as const
+        )
+          .filter(([, count]) => count > 0)
+          .map(([kind, count]) => ({
+            kind,
+            label: t(`firstRunGuide.migration.summary.${kind}`, { count }),
+          }))
+      : [];
+    const hasUnavailableDesktops = !detectedSource && (Boolean(context.hasOtherDesktops) || otherDesktops.length > 0);
     body = (
       <Centered>
         <div className="flex items-center gap-4" aria-hidden="true">
-          <ComputerMark label={t('firstRunGuide.migration.from')} muted />
+          <ComputerMark
+            label={detectedSource?.name ?? t('firstRunGuide.migration.from')}
+            muted={!detectedSource}
+          />
           <ArrowRight size={18} strokeWidth={1.6} className="text-[var(--text-tertiary)]" />
           <ComputerMark label={t('firstRunGuide.migration.to')} />
         </div>
         <div className="flex max-w-[440px] flex-col items-center gap-1.5 text-center">
           <p className="text-20 font-medium leading-snug text-[var(--confirm-title)]">{t('firstRunGuide.migration.title')}</p>
           <p className="text-14 leading-relaxed text-[var(--confirm-desc)]">
-            {t(context.migration ? 'firstRunGuide.migration.body' : 'firstRunGuide.migration.manualBody')}
+            {detectedSource
+              ? t('firstRunGuide.migration.readyBody', { name: detectedSource.name })
+              : hasUnavailableDesktops
+                ? t('firstRunGuide.migration.unavailableBody')
+                : t(context.migration ? 'firstRunGuide.migration.body' : 'firstRunGuide.migration.manualBody')}
           </p>
         </div>
+        {!migrationDone && summaryChips.length > 0 ? (
+          <div className="flex max-w-[440px] flex-wrap justify-center gap-1.5">
+            {summaryChips.map((chip) => (
+              <Badge key={chip.kind} tone="outline">
+                {chip.label}
+              </Badge>
+            ))}
+          </div>
+        ) : null}
+        {!migrationDone && hasUnavailableDesktops && otherDesktops.length > 0 ? (
+          <ul className="flex w-full max-w-[440px] flex-col rounded-xl border border-[var(--border-default)] px-3.5 py-1 text-left">
+            {otherDesktops.slice(0, 3).map((desktop) => (
+              <li
+                key={desktop.deviceId}
+                className="flex flex-col gap-0.5 border-b border-[var(--border-default)] py-2 text-12 last:border-b-0"
+              >
+                <span className="truncate font-medium text-[var(--confirm-title)]">{desktop.name}</span>
+                <span className="leading-relaxed text-[var(--confirm-desc)]">
+                  {desktop.unavailable
+                    ? t(`setupMigration.source.unavailable.${desktop.unavailable}`)
+                    : t('setupMigration.source.ready')}
+                </span>
+              </li>
+            ))}
+          </ul>
+        ) : null}
         {migrationDone ? (
           <DoneLine>
             {t('firstRunGuide.migration.done', { name: migrationDone.sourceName })}
             {pendingChecklist > 0 ? ` · ${t('setupMigration.settings.pending', { count: pendingChecklist })}` : ''}
           </DoneLine>
         ) : null}
-        <Button variant={migrationDone ? 'secondary' : 'cta'} size="lg" type="button" onClick={openMigration}>
-          {t('setupMigration.settings.start')}
-        </Button>
+        <div className="flex flex-wrap items-center justify-center gap-2.5">
+          {migrationDone ? (
+            <>
+              {pendingChecklist > 0 ? (
+                <Button variant="cta" size="lg" type="button" onClick={startPendingChecklist}>
+                  {t('firstRunGuide.migration.finishChecklist', { count: pendingChecklist })}
+                </Button>
+              ) : null}
+              <Button variant="secondary" size="lg" type="button" onClick={() => openMigration()}>
+                {t('setupMigration.settings.start')}
+              </Button>
+            </>
+          ) : detectedSource ? (
+            <>
+              <Button
+                variant="cta"
+                size="lg"
+                type="button"
+                onClick={() => openMigration({
+                  initialDeviceId: detectedSource.deviceId,
+                  initialSourceName: detectedSource.name,
+                  autoPreview: true,
+                })}
+              >
+                {t('firstRunGuide.migration.startFrom', { name: detectedSource.name })}
+              </Button>
+              {otherDesktops.length > 1 ? (
+                <Button variant="secondary" size="lg" tone="quiet" type="button" onClick={() => openMigration()}>
+                  {t('firstRunGuide.migration.chooseOther')}
+                </Button>
+              ) : null}
+            </>
+          ) : hasUnavailableDesktops ? (
+            <>
+              <Button variant="cta" size="lg" type="button" loading={rechecking} onClick={() => void recheckSources()}>
+                {t('firstRunGuide.migration.recheck')}
+              </Button>
+              <Button variant="secondary" size="lg" type="button" onClick={() => openMigration()}>
+                {t('setupMigration.settings.start')}
+              </Button>
+            </>
+          ) : (
+            <Button variant="cta" size="lg" type="button" onClick={() => openMigration()}>
+              {t('setupMigration.settings.start')}
+            </Button>
+          )}
+        </div>
       </Centered>
     );
   } else if (step === 'models') {
@@ -468,8 +740,10 @@ function FirstRunGuideBody({ context, parked }: { context: FirstRunGuideContext;
       </Stagger>
     );
   } else if (step === 'import') {
-    const nothing = sourceTasks.length === 0 && (companions?.length ?? 0) === 0;
-    settled = nothing || importState === 'started';
+    const hasTaskImport = sourceTasks.length > 0 || importState === 'started';
+    const nothing = !hasTaskImport && (companions?.length ?? 0) === 0;
+    settled = nothing || importState === 'started' || importedCompanions.length > 0;
+    const controlsLocked = importState === 'starting' || importState === 'started';
     body = (
       <Stagger className="flex flex-col gap-3">
         <StepHero
@@ -477,9 +751,9 @@ function FirstRunGuideBody({ context, parked }: { context: FirstRunGuideContext;
           title={t('firstRunGuide.import.title')}
           body={t(nothing ? 'firstRunGuide.import.empty' : 'firstRunGuide.import.body')}
         />
-        {sourceTasks.length > 0 ? (
+        {hasTaskImport ? (
           <section className="rounded-xl border border-[var(--border-default)] px-4 py-3" aria-label={t('firstRunGuide.import.tasksHeading')}>
-            {/* Actions sit beside the heading so the list and the teammates card stay on one screen. */}
+            {/* Actions sit beside the heading so the scrollable task picker and the buddies card stay on one screen. */}
             <SectionHeading
               title={t('firstRunGuide.import.tasksHeading')}
               hint={t('firstRunGuide.import.tasksHint')}
@@ -503,38 +777,146 @@ function FirstRunGuideBody({ context, parked }: { context: FirstRunGuideContext;
                 </>
               )}
             />
-            <ul className="mt-2 flex flex-col">
-              {sourceTasks.map((group) => {
-                const id = `first-run-import-${group.source}`;
-                return (
-                  <li key={group.source} className="flex min-h-9 items-center gap-2.5 border-b border-[var(--border-default)] text-14 text-[var(--confirm-title)] last:border-b-0">
-                    <Checkbox
-                      id={id}
-                      checked={checked.has(group.source)}
-                      disabled={importState === 'starting' || importState === 'started'}
-                      onChange={(event) => {
-                        const next = event.target.checked;
-                        setChecked((current) => {
-                          const updated = new Set(current);
-                          if (next) updated.add(group.source);
-                          else updated.delete(group.source);
-                          return updated;
-                        });
-                      }}
-                    />
-                    <label htmlFor={id} className="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
-                      <ImportSourceMark source={group.source} size={16} className="shrink-0 text-[var(--text-secondary)]" />
-                      <span className="truncate">{IMPORT_SOURCE_NAMES[group.source]}</span>
-                    </label>
-                    <span className="shrink-0 tabular-nums text-12 text-[var(--confirm-desc)]">
-                      {group.keys.length} · {formatSize(group.bytes)}
-                    </span>
-                  </li>
-                );
-              })}
-            </ul>
+            {sourceTasks.length > 0 && <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+              <SegmentedControl
+                role="tablist"
+                aria-label={t('firstRunGuide.import.viewModeAria')}
+                density="sm"
+                disabled={controlsLocked}
+                value={importTab}
+                onValueChange={setImportTab}
+                options={[
+                  { value: 'recent', label: t('firstRunGuide.import.recentTab', { count: recentTasks.length }) },
+                  { value: 'source', label: t('firstRunGuide.import.byToolTab', { count: totalTaskCount }) },
+                ]}
+              />
+              {selectedKeys.length > 0 && !controlsLocked ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (importTab === 'recent') setSelectedRecentKeys(new Set());
+                    else setCheckedSources(new Set());
+                  }}
+                  className="text-12 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                >
+                  {t('firstRunGuide.import.clearSelection')}
+                </button>
+              ) : null}
+            </div>}
+
+            {sourceTasks.length === 0 ? null : importTab === 'recent' ? (
+              <ul className="mt-2 flex max-h-[228px] flex-col overflow-y-auto [scrollbar-gutter:stable]">
+                {recentTasks.map((candidate) => {
+                  const id = `first-run-recent-${candidate.key}`;
+                  const titleText = candidate.title || t('settings.sessionImport.untitled');
+                  const sourceName = IMPORT_SOURCE_NAMES[candidate.source] ?? candidate.source;
+                  const projectLabel = candidate.dialogue
+                    ? t('settings.sessionImport.dialogue')
+                    : candidate.groupName;
+                  const timeIso = isoOf(candidate.updatedAt);
+                  return (
+                    <li
+                      key={candidate.key}
+                      className="flex min-h-10 items-center gap-2.5 border-b border-[var(--border-default)] py-1.5 text-13 text-[var(--confirm-title)] last:border-b-0"
+                    >
+                      <Checkbox
+                        id={id}
+                        checked={selectedRecentKeys.has(candidate.key)}
+                        disabled={controlsLocked}
+                        onChange={(event) => {
+                          const next = event.target.checked;
+                          setSelectedRecentKeys((current) => {
+                            const updated = new Set(current);
+                            if (next) updated.add(candidate.key);
+                            else updated.delete(candidate.key);
+                            return updated;
+                          });
+                        }}
+                      />
+                      <label htmlFor={id} className="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
+                        <ImportSourceMark source={candidate.source} size={15} className="shrink-0 text-[var(--text-secondary)]" />
+                        <span className="flex min-w-0 flex-1 flex-col">
+                          <span className="truncate text-13 leading-snug text-[var(--confirm-title)]">{titleText}</span>
+                          <span className="truncate text-12 leading-snug text-[var(--confirm-desc)]">
+                            {projectLabel ? `${sourceName} · ${projectLabel}` : sourceName}
+                          </span>
+                        </span>
+                      </label>
+                      {timeIso ? (
+                        <time
+                          dateTime={timeIso}
+                          className="shrink-0 whitespace-nowrap tabular-nums text-12 text-[var(--confirm-desc)]"
+                        >
+                          {formatSidebarTime(timeIso, t)}
+                        </time>
+                      ) : null}
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : (
+              <ul className="mt-2 flex max-h-[228px] flex-col overflow-y-auto [scrollbar-gutter:stable]">
+                {sourceTasks.map((group) => {
+                  const id = `first-run-import-${group.source}`;
+                  return (
+                    <li key={group.source} className="flex min-h-9 items-center gap-2.5 border-b border-[var(--border-default)] text-14 text-[var(--confirm-title)] last:border-b-0">
+                      <Checkbox
+                        id={id}
+                        checked={checkedSources.has(group.source)}
+                        disabled={controlsLocked}
+                        onChange={(event) => {
+                          const next = event.target.checked;
+                          setCheckedSources((current) => {
+                            const updated = new Set(current);
+                            if (next) updated.add(group.source);
+                            else updated.delete(group.source);
+                            return updated;
+                          });
+                        }}
+                      />
+                      <label htmlFor={id} className="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
+                        <ImportSourceMark source={group.source} size={16} className="shrink-0 text-[var(--text-secondary)]" />
+                        <span className="truncate">{IMPORT_SOURCE_NAMES[group.source] ?? group.source}</span>
+                      </label>
+                      <span className="shrink-0 tabular-nums text-12 text-[var(--confirm-desc)]">
+                        {group.keys.length} · {formatSize(group.bytes)}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+
             {importState === 'started' ? (
-              <div className="mt-2"><DoneLine>{t('firstRunGuide.import.started')}</DoneLine></div>
+              <div className="mt-2.5 flex flex-col gap-1.5">
+                {jobRunning && activeJobTotal > 0 ? (
+                  <>
+                    <div className="flex items-center justify-between gap-2 text-12 text-[var(--confirm-desc)]">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Spinner size={12} />
+                        {t('firstRunGuide.import.runningProgress', { done: activeJobDone, total: activeJobTotal })}
+                      </span>
+                      <span className="tabular-nums">{activeJobDone} / {activeJobTotal}</span>
+                    </div>
+                    <div
+                      role="progressbar"
+                      aria-valuemin={0}
+                      aria-valuemax={activeJobTotal}
+                      aria-valuenow={activeJobDone}
+                      className="h-1 overflow-hidden rounded-full bg-[var(--surface-chip)]"
+                    >
+                      <i
+                        className="block h-full origin-left rounded-full bg-[var(--text-secondary)] transition-transform duration-[var(--motion-enter)]"
+                        style={{ transform: `scaleX(${activeJobTotal ? activeJobDone / activeJobTotal : 0})` }}
+                      />
+                    </div>
+                  </>
+                ) : !jobRunning && readyImportedItems.length > 0 ? (
+                  <DoneLine>{t('firstRunGuide.import.readySummary', { count: readyImportedItems.length })}</DoneLine>
+                ) : (
+                  <DoneLine>{t('firstRunGuide.import.started')}</DoneLine>
+                )}
+              </div>
             ) : null}
             {importState === 'failed' ? (
               <p role="alert" className="mt-2 text-12 text-[var(--text-danger)]">{t('firstRunGuide.import.startFailed')}</p>
@@ -547,19 +929,31 @@ function FirstRunGuideBody({ context, parked }: { context: FirstRunGuideContext;
               title={t('firstRunGuide.import.teammatesHeading')}
               hint={t('firstRunGuide.import.teammatesHint')}
               action={(
-                <Button variant="secondary" size="sm" type="button" onClick={() => navigate('/bots/roster')}>
+                <Button variant="secondary" size="sm" type="button" onClick={() => navigate('/bots/roster?import=1')}>
                   {t('firstRunGuide.import.importTeammate')}
                 </Button>
               )}
             />
             <ul className="mt-2 flex flex-col">
               {companions.map((source) => (
-                <li key={source.id} className="flex min-h-9 items-center gap-2.5 border-b border-[var(--border-default)] text-14 text-[var(--confirm-title)] last:border-b-0">
-                  <span className="min-w-0 flex-1 truncate">{source.name}</span>
-                  <span className="shrink-0 text-12 text-[var(--confirm-desc)]">{COMPANION_SOURCE_NAMES[source.kind]}</span>
+                <li key={source.id} className="border-b border-[var(--border-default)] last:border-b-0">
+                  <button
+                    type="button"
+                    onClick={() => navigate(`/bots/roster?import=1&source=${encodeURIComponent(source.id)}`)}
+                    className="group flex min-h-9 w-full items-center gap-2.5 rounded-lg px-1 text-left text-14 text-[var(--confirm-title)] transition-colors hover:bg-[var(--surface-hover)]"
+                  >
+                    <span className="min-w-0 flex-1 truncate">{source.name}</span>
+                    <span className="shrink-0 text-12 text-[var(--confirm-desc)]">{COMPANION_SOURCE_NAMES[source.kind]}</span>
+                    <ChevronRight size={14} aria-hidden="true" className="shrink-0 text-[var(--text-tertiary)] transition-transform group-hover:translate-x-0.5" />
+                  </button>
                 </li>
               ))}
             </ul>
+            {importedCompanions.length > 0 ? (
+              <div className="mt-2">
+                <DoneLine>{t('firstRunGuide.import.buddyImported', { count: importedCompanions.length })}</DoneLine>
+              </div>
+            ) : null}
           </section>
         ) : null}
       </Stagger>
@@ -581,9 +975,44 @@ function FirstRunGuideBody({ context, parked }: { context: FirstRunGuideContext;
           ) : (
             <li className="text-14 leading-relaxed text-[var(--confirm-desc)]">{t('firstRunGuide.finish.modelMissing')}</li>
           )}
-          {importState === 'started' ? <DoneLine as="li">{t('firstRunGuide.finish.importStarted')}</DoneLine> : null}
+          {readyImportedItems.length > 0 ? (
+            <DoneLine as="li">{t('firstRunGuide.finish.importReady', { count: readyImportedItems.length })}</DoneLine>
+          ) : jobRunning && activeJobTotal > 0 ? (
+            <DoneLine as="li">{t('firstRunGuide.finish.importRunning', { done: activeJobDone, total: activeJobTotal })}</DoneLine>
+          ) : importState === 'started' ? (
+            <DoneLine as="li">{t('firstRunGuide.finish.importStarted')}</DoneLine>
+          ) : null}
+          {importedCompanions.length > 0 ? (
+            <DoneLine as="li">{t('firstRunGuide.finish.buddyImported', { count: importedCompanions.length })}</DoneLine>
+          ) : null}
           {nativeToolsFound ? <DoneLine as="li">{t('firstRunGuide.finish.native')}</DoneLine> : null}
         </ul>
+        {migrationDone && pendingChecklist > 0 ? (
+          <Button variant="secondary" size="md" type="button" onClick={startPendingChecklist}>
+            {t('firstRunGuide.migration.finishChecklist', { count: pendingChecklist })}
+          </Button>
+        ) : null}
+        {readyImportedItems.length > 0 ? (
+          <div className="w-full max-w-[460px] overflow-hidden rounded-xl border border-[var(--border-default)]">
+            {readyImportedItems.slice(0, FINISH_READY_LIMIT).map((item) => (
+              <button
+                key={item.key}
+                type="button"
+                onClick={() => openImportedSession(item.sessionId!)}
+                className="group flex min-h-10 w-full items-center gap-2.5 border-b border-[var(--border-default)] px-3.5 py-2 text-left transition-colors last:border-b-0 hover:bg-[var(--surface-hover)]"
+              >
+                <ImportSourceMark source={item.source} size={15} className="shrink-0 text-[var(--text-secondary)]" />
+                <span className="min-w-0 flex-1 truncate text-13 text-[var(--confirm-title)]">
+                  {item.title || t('settings.sessionImport.untitled')}
+                </span>
+                <span className="inline-flex shrink-0 items-center gap-1 text-12 text-[var(--text-secondary)]">
+                  {t('settings.sessionImport.result.open')}
+                  <ArrowRight size={13} aria-hidden="true" className="transition-transform group-hover:translate-x-0.5" />
+                </span>
+              </button>
+            ))}
+          </div>
+        ) : null}
       </Centered>
     );
   }
@@ -692,7 +1121,23 @@ function FirstRunGuideBody({ context, parked }: { context: FirstRunGuideContext;
                   </button>
                 ) : <span />}
                 {last ? (
-                  <Button variant="cta" size="lg" type="button" onClick={finish}>{t('firstRunGuide.finish.start')}</Button>
+                  readyImportedItems.length > 0 ? (
+                    <div className="flex items-center gap-2">
+                      <Button variant="secondary" size="lg" type="button" onClick={finish}>
+                        {t('firstRunGuide.finish.newBlank')}
+                      </Button>
+                      <Button
+                        variant="cta"
+                        size="lg"
+                        type="button"
+                        onClick={() => openImportedSession(readyImportedItems[0]!.sessionId!)}
+                      >
+                        {t('firstRunGuide.finish.openImported')}
+                      </Button>
+                    </div>
+                  ) : (
+                    <Button variant="cta" size="lg" type="button" onClick={finish}>{t('firstRunGuide.finish.start')}</Button>
+                  )
                 ) : (
                   <Button variant={settled ? 'cta' : 'secondary'} size="lg" type="button" disabled={!steps} onClick={goNext}>
                     {t(settled ? 'firstRunGuide.next' : 'firstRunGuide.skip')}
@@ -844,7 +1289,7 @@ function StepHero({ icon, title, body, centered = false }: { icon: LucideIcon; t
 
 function ComputerMark({ label, muted = false }: { label: string; muted?: boolean }) {
   return (
-    <span className="flex w-[104px] flex-col items-center gap-2">
+    <span className="flex w-[124px] flex-col items-center gap-2">
       <span
         className={cn(
           'flex size-14 items-center justify-center rounded-xl border border-[var(--border-default)]',
@@ -853,7 +1298,7 @@ function ComputerMark({ label, muted = false }: { label: string; muted?: boolean
       >
         <Laptop size={24} strokeWidth={1.5} />
       </span>
-      <span className="text-12 text-[var(--confirm-desc)]">{label}</span>
+      <span className="max-w-full truncate text-center text-12 text-[var(--confirm-desc)]">{label}</span>
     </span>
   );
 }

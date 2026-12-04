@@ -8,10 +8,12 @@
  */
 
 import { Puzzle, X } from 'lucide-react';
+import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { GhostChipPanelBody, GhostPanelError } from '@/cindy-brain/ghostPanelBody';
 import { useGhostRuntimeState } from '@/cindy-brain/runtimeStates';
+import { acceptPluginViewIntent } from '@/cindy-brain/pluginViewUsage';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import type { InstalledGhost } from '../../../shared/ghost';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
@@ -25,14 +27,19 @@ import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 export function GhostPagePanelHost({
   ghost,
   onClose,
+  activation,
 }: {
   ghost: InstalledGhost;
   onClose: () => void;
+  activation?: Parameters<typeof acceptPluginViewIntent>[0];
 }) {
   const { t } = useTranslation();
   const { manifest } = ghost;
   const runtimeState = useGhostRuntimeState(installedGhostStoragePart(ghost));
   const broken = runtimeState === 'crashed' || runtimeState === 'fused';
+  useEffect(() => {
+    acceptPluginViewIntent(activation, broken ? null : ghost);
+  }, [activation, broken, ghost]);
   const width = Math.max(manifest.panel?.minWidth ?? 320, 320);
   return (
     <aside

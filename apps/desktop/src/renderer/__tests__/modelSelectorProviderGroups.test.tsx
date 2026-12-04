@@ -253,6 +253,14 @@ vi.mock('@/hooks/useDeviceProviders', () => ({
   }),
 }));
 
+const remoteCatalogs = vi.hoisted(() => new Map<string, { providers: unknown[]; loading: boolean; error: null }>());
+vi.mock('@/hooks/useDevicesProviders', () => ({
+  useDevicesProviders: (keys: readonly string[]) => new Map(keys.flatMap((key) => {
+    const catalog = remoteCatalogs.get(key);
+    return catalog ? [[key, catalog] as const] : [];
+  })),
+}));
+
 // selectVisibleModels 只喂 trigger 的 currentModel(分组列表另有来源),既有用例一律按
 // 空清单跑 —— trigger 显示占位符。pill 形态的用例需要一个**真实模型名 + 档位**才能验,
 // 故走 hoisted ref 逐用例开洞,默认值不动,既有用例行为逐字节不变。
@@ -285,6 +293,7 @@ import { ModelSelector, ModelSelectorContent } from '@/components/new-chat/Model
 const requestProviderModelsAutoRefresh = vi.fn(async () => ({ ok: true as const }));
 
 beforeEach(() => {
+  remoteCatalogs.clear();
   requestProviderModelsAutoRefresh.mockClear();
   floatingUiMocks.autoUpdate.mockClear();
   floatingUiMocks.flip.mockClear();
@@ -1521,6 +1530,314 @@ describe('saved user routes', () => {
     expect(effortOf()).not.toBe(routeLabel);
   });
 
+  // 2026-12-03 回归（model-groups.md §推理强度）：
+  // 1) 未显式存 effort 的自定义路由在收起态与弹层统一落具体默认档 medium，不显示泛化文案「推理强度」；
+  // 2) 草稿从任务覆盖档拖回路由默认档时回调 null 清除覆盖；
+  // 3) 托管已落地态若路由目标档位超出当前模型支持上限（如 xhigh 落到 [low, medium, high]），「路由默认」标在就近钳位档（high）上。
+  // 最小失败输入：route.effort 省略的自定义路由草稿 + effort:'xhigh' 落在仅支持 high 上限的 Opus 4.8；tier: unit（真 ModelSelector 渲染）。
+  it('shows concrete default medium for unset custom route drafts, clears task override on return to route default, and clamps routeDefault badge on settled models', async () => {
+    const onChange = vi.fn();
+    const onManage = vi.fn();
+    const unsetRouteConfig: ModelGroupsConfig = {
+      routes: [{ ...routeConfig.routes[0]!, effort: undefined }],
+    };
+    const draftView = renderSelector({
+      unifiedPanel: true,
+      quickConfig: {},
+      useMorphPopover: true,
+      showEffortShortcut: true,
+      modelGroups: {
+        config: unsetRouteConfig,
+        active: { type: 'route', id: 'dashen' },
+        onSelect: vi.fn(),
+        onManage,
+        taskEffort: { value: null, onChange },
+      },
+    });
+    const effortBtn = document.querySelector('[data-composer-effort-trigger]') as HTMLElement;
+    expect(effortBtn.textContent).toContain('medium');
+    expect(effortBtn.textContent).not.toContain('newChat.modelSelector.effortLabel');
+    await act(async () => fireEvent.click(effortBtn));
+    const slider = await waitFor(() => {
+      const found = document.querySelector('[data-effort-quick-menu] [role="slider"]');
+      expect(found).toBeTruthy();
+      return found as HTMLElement;
+    });
+    expect(document.querySelector('[data-effort-quick-menu]')?.textContent).toContain('modelGroups.picker.routeDefault');
+    await act(async () => fireEvent.keyDown(slider, { key: 'ArrowRight' }));
+    expect(onChange).toHaveBeenLastCalledWith('high');
+    // 拉杆底栏提供直达当前路由详情的设置入口，点击后回调 onManage(routeId) 并收起浮层。
+    const settingsLink = document.querySelector('[data-effort-quick-action]') as HTMLElement;
+    expect(settingsLink).toBeTruthy();
+    await act(async () => fireEvent.click(settingsLink));
+    expect(onManage).toHaveBeenCalledExactlyOnceWith('dashen');
+    expect(document.querySelector('[data-effort-quick-menu]')).toBeNull();
+    draftView.unmount();
+
+    // 从任务覆盖档 high 拖回路由默认档 medium 时，回调 null 清除本次任务覆盖。
+    onChange.mockClear();
+    const overrideView = renderSelector({
+      unifiedPanel: true,
+      quickConfig: {},
+      useMorphPopover: true,
+      showEffortShortcut: true,
+      modelGroups: {
+        config: unsetRouteConfig,
+        active: { type: 'route', id: 'dashen' },
+        onSelect: vi.fn(),
+        taskEffort: { value: 'high', onChange },
+      },
+    });
+    const overrideBtn = document.querySelector('[data-composer-effort-trigger]') as HTMLElement;
+    await act(async () => fireEvent.click(overrideBtn));
+    const overrideSlider = await waitFor(() => {
+      const found = document.querySelector('[data-effort-quick-menu] [role="slider"]');
+      expect(found).toBeTruthy();
+      return found as HTMLElement;
+    });
+    await act(async () => fireEvent.keyDown(overrideSlider, { key: 'ArrowLeft' }));
+    expect(onChange).toHaveBeenLastCalledWith(null);
+    overrideView.unmount();
+
+    // 已落地托管态：路由默认 xhigh 在仅支持 [low, medium, high] 的模型上钳位到 high 并标「路由默认」。
+    const xhighConfig: ModelGroupsConfig = {
+      routes: [{ ...routeConfig.routes[0]!, effort: 'xhigh' }],
+    };
+    const selection = { type: 'route' as const, id: 'dashen' };
+    renderSelector({
+      unifiedPanel: true,
+      quickConfig: {},
+      useMorphPopover: true,
+      showEffortShortcut: true,
+      effort: 'high',
+      onEffortChange: vi.fn(),
+      modelGroups: {
+        config: xhighConfig,
+        active: selection,
+        managedMeta: { selection, routeName: '大神', autoSwitch: true },
+        onSelect: vi.fn(),
+      },
+    });
+    const settledBtn = document.querySelector('[data-composer-effort-trigger]') as HTMLElement;
+    await act(async () => fireEvent.click(settledBtn));
+    await waitFor(() => {
+      const menu = document.querySelector('[data-effort-quick-menu]');
+      expect(menu?.textContent).toContain('最高');
+      expect(menu?.textContent).toContain('modelGroups.picker.routeDefault');
+    });
+  });
+
+  // 2026-12-04 回归：混合分来源推理强度的自定义路由在草稿中展示「自定义」，点击中档即可提交本次任务覆写，
+  // 覆写后可通过「恢复自定义」清除覆写；进行中已落地态匹配当前运行来源（含合并供应商展开行）的独立 effort 标「路由默认」。
+  it('shows custom effort state for mixed per-source routes, allows committing medium and resetting, and uses matched merged candidate effort on settled tasks', async () => {
+    const onChange = vi.fn();
+    const mixedConfig: ModelGroupsConfig = {
+      routes: [
+        {
+          id: 'expert',
+          name: '专家',
+          strategy: 'order',
+          effort: 'medium',
+          candidates: [
+            { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-4-8', effort: 'high' },
+            { agentKind: 'codex', providerId: 'openai', model: 'gpt-5', effort: 'low' },
+          ],
+        },
+      ],
+    };
+
+    const draftView = renderSelector({
+      unifiedPanel: true,
+      quickConfig: {},
+      useMorphPopover: true,
+      showEffortShortcut: true,
+      modelGroups: {
+        config: mixedConfig,
+        active: { type: 'route', id: 'expert' },
+        onSelect: vi.fn(),
+        taskEffort: { value: null, onChange },
+      },
+    });
+    const effortBtn = document.querySelector('[data-composer-effort-trigger]') as HTMLElement;
+    expect(effortBtn.textContent).toContain('modelGroups.picker.customEffort');
+    await act(async () => fireEvent.click(effortBtn));
+    const slider = await waitFor(() => {
+      const found = document.querySelector('[data-effort-quick-menu] [role="slider"]');
+      expect(found).toBeTruthy();
+      return found as HTMLElement;
+    });
+    expect(document.querySelector('[data-effort-quick-value="custom"]')?.textContent).toContain('modelGroups.picker.customEffort');
+    // 5 档中点为空心占位(index 2 = high)，按左键立即提交 medium，再按右键切到 high，不再被旧兜底值吞掉。
+    await act(async () => fireEvent.keyDown(slider, { key: 'ArrowLeft' }));
+    expect(onChange).toHaveBeenLastCalledWith('medium');
+    await act(async () => fireEvent.keyDown(slider, { key: 'ArrowRight' }));
+    expect(onChange).toHaveBeenLastCalledWith('high');
+    draftView.unmount();
+
+    onChange.mockClear();
+    const overriddenView = renderSelector({
+      unifiedPanel: true,
+      quickConfig: {},
+      useMorphPopover: true,
+      showEffortShortcut: true,
+      modelGroups: {
+        config: mixedConfig,
+        active: { type: 'route', id: 'expert' },
+        onSelect: vi.fn(),
+        taskEffort: { value: 'medium', onChange },
+      },
+    });
+    await act(async () => fireEvent.click(document.querySelector('[data-composer-effort-trigger]') as HTMLElement));
+    const resetBtn = await waitFor(() => {
+      const found = document.querySelector('[data-effort-quick-reset]');
+      expect(found).toBeTruthy();
+      return found as HTMLElement;
+    });
+    await act(async () => fireEvent.click(resetBtn));
+    expect(onChange).toHaveBeenLastCalledWith(null);
+    overriddenView.unmount();
+
+    // 进行中待切换混合自定义路由（pendingSwitch: true + deferredEffort: 'high'）：
+    // 打开推理强度浮层应提供「恢复自定义」按钮，点击后调用 onResetDeferredEffort 清除待切换强度。
+    const onResetDeferredEffort = vi.fn();
+    const pendingSelection = { type: 'route' as const, id: 'expert' };
+    const pendingMixedView = renderSelector({
+      unifiedPanel: true,
+      quickConfig: {},
+      useMorphPopover: true,
+      showEffortShortcut: true,
+      effort: 'low',
+      onEffortChange: vi.fn(),
+      modelGroups: {
+        config: mixedConfig,
+        active: pendingSelection,
+        managedMeta: {
+          selection: pendingSelection,
+          routeName: '专家',
+          autoSwitch: true,
+          pendingSwitch: true,
+          deferredEffort: 'high',
+        },
+        onSelect: vi.fn(),
+        onResetDeferredEffort,
+      },
+    });
+    await act(async () => fireEvent.click(document.querySelector('[data-composer-effort-trigger]') as HTMLElement));
+    const pendingResetBtn = await waitFor(() => {
+      const found = document.querySelector('[data-effort-quick-reset]');
+      expect(found).toBeTruthy();
+      return found as HTMLElement;
+    });
+    expect(pendingResetBtn.textContent).toContain('modelGroups.picker.restoreCustomEffort');
+    await act(async () => fireEvent.click(pendingResetBtn));
+    expect(onResetDeferredEffort).toHaveBeenCalledTimes(1);
+    pendingMixedView.unmount();
+
+    // 进行中待切换统一默认档路由（route.effort: 'high' + deferredEffort: 'medium'）：
+    // 拖回路由默认档 high 时调用 onResetDeferredEffort 清除任务覆写而非继续写入固定档位。
+    onResetDeferredEffort.mockClear();
+    const onUniformEffortChange = vi.fn();
+    const uniformPendingConfig: ModelGroupsConfig = {
+      routes: [
+        {
+          id: 'uniform-expert',
+          name: '统一专家',
+          strategy: 'order',
+          effort: 'high',
+          candidates: [
+            { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-4-8' },
+            { agentKind: 'codex', providerId: 'openai', model: 'gpt-5' },
+          ],
+        },
+      ],
+    };
+    const uniformSelection = { type: 'route' as const, id: 'uniform-expert' };
+    const pendingUniformView = renderSelector({
+      unifiedPanel: true,
+      quickConfig: {},
+      useMorphPopover: true,
+      showEffortShortcut: true,
+      effort: 'low',
+      onEffortChange: onUniformEffortChange,
+      modelGroups: {
+        config: uniformPendingConfig,
+        active: uniformSelection,
+        managedMeta: {
+          selection: uniformSelection,
+          routeName: '统一专家',
+          autoSwitch: true,
+          pendingSwitch: true,
+          deferredEffort: 'medium',
+        },
+        onSelect: vi.fn(),
+        onResetDeferredEffort,
+      },
+    });
+    await act(async () => fireEvent.click(document.querySelector('[data-composer-effort-trigger]') as HTMLElement));
+    const uniformSlider = await waitFor(() => {
+      const found = document.querySelector('[data-effort-quick-menu] [role="slider"]');
+      expect(found).toBeTruthy();
+      return found as HTMLElement;
+    });
+    await act(async () => fireEvent.keyDown(uniformSlider, { key: 'ArrowRight' }));
+    expect(onResetDeferredEffort).toHaveBeenCalledTimes(1);
+    expect(onUniformEffortChange).not.toHaveBeenCalled();
+    pendingUniformView.unmount();
+
+    // 已落地托管态：运行模型命中自定义路由中引用合并供应商且单独配置 effort:'high' 的行，
+    // 虽然路由默认是 low，拉杆仍将 high 标为「路由默认」。
+    const mergedSettledConfig: ModelGroupsConfig = {
+      sourceRoutes: [{ id: 'auto:anthropic', name: 'Anthropic', strategy: 'order', sources: [{ providerId: 'anthropic' }] }],
+      routes: [
+        {
+          id: 'expert-merged',
+          name: '专家',
+          strategy: 'order',
+          effort: 'low',
+          candidates: [
+            {
+              agentKind: 'cc',
+              providerId: 'other-anthropic',
+              model: 'claude-opus-4-8',
+              effort: 'high',
+              merged: { id: 'auto:anthropic', model: 'opus' },
+            },
+          ],
+        },
+        {
+          id: 'src:auto:anthropic|opus',
+          name: 'Opus 4.8',
+          strategy: 'order',
+          parent: { id: 'auto:anthropic', name: 'Anthropic', model: 'opus' },
+          candidates: [
+            { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-4-8' },
+          ],
+        },
+      ],
+    };
+    const selection = { type: 'route' as const, id: 'expert-merged' };
+    renderSelector({
+      unifiedPanel: true,
+      quickConfig: {},
+      useMorphPopover: true,
+      showEffortShortcut: true,
+      effort: 'high',
+      onEffortChange: vi.fn(),
+      modelGroups: {
+        config: mergedSettledConfig,
+        active: selection,
+        managedMeta: { selection, routeName: '专家', autoSwitch: true },
+        onSelect: vi.fn(),
+      },
+    });
+    await act(async () => fireEvent.click(document.querySelector('[data-composer-effort-trigger]') as HTMLElement));
+    await waitFor(() => {
+      const menu = document.querySelector('[data-effort-quick-menu]');
+      expect(menu?.textContent).toContain('最高');
+      expect(menu?.textContent).toContain('modelGroups.picker.routeDefault');
+    });
+  });
+
   // 2026-12-02 用户裁决：自定义智能路由托管态（含内置模型与插件引擎）收起态显示 `路由名 (极简模型短名)`，
   // 拆出仅含思考强度的快捷按钮，调整思考强度直接走会话/插件引擎回调且带作用域提示；展开后选中路由行尾同样带统一强度按钮。
   it('shows compact model name in parens and unified effort controls for settled custom managed routes (builtin and plugin engine)', async () => {
@@ -1613,6 +1930,377 @@ describe('saved user routes', () => {
     });
     await act(async () => fireEvent.keyDown(pluginSlider, { key: 'ArrowRight' }));
     expect(onPluginEffort).toHaveBeenCalledWith('high');
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：真实 ModelSelector 在待用跨引擎合并内置路由（pendingSwitch:true, isSourceRoute:true）下，
+  //   面板里对应路由行展示待用档位且调档直走 onEffortChange（不读旧模型档位）；草稿合并插件引擎路由从触发器右侧快捷调档
+  //   后仍保持路由附挂（onAttach）。
+  // - 规则/Bug 依据：2026-12-02 排查智能路由调思考强度失效时发现跨引擎待用源路由 liveAgentKind/selectedEffort 仍停在旧模型，
+  //   且草稿插件引擎快捷调档未重挂合并路由。
+  // - 现有覆盖缺口：此前 pendingSwitch 用例仅测收起态文案，未测展开态待用内置路由行调档及草稿插件引擎快捷调档。
+  // - 最小失败输入：Codex 任务待切到 Anthropic 合并路由（deferredEffort:'high'）；草稿合并插件引擎从触发器调档。
+  // - tier：unit（jsdom）。
+  it.each([false, true])('uses the pending route catalog (remote=%s) and preserves explicit draft plugin effort', async (remoteMember) => {
+    const codexProvider = {
+      id: 'openai',
+      name: 'OpenAI',
+      source: 'builtin',
+      agents: ['codex'],
+      auth: { method: 'api-key' },
+      connected: true,
+      routing: { codex: {} },
+      models: {
+        codex: [{ id: 'gpt-6', name: 'GPT-6', efforts: ['low', 'medium', 'high'], defaultEffort: 'high' }],
+      },
+    } as unknown as ProviderView;
+    const anthropicProvider = {
+      id: 'anthropic',
+      name: 'Anthropic',
+      source: 'builtin',
+      agents: ['claude-code'],
+      auth: { method: 'oauth' },
+      connected: true,
+      remoteInvocationEnabled: true,
+      routing: { 'claude-code': {} },
+      models: {
+        'claude-code': [{ id: 'claude-opus-5', name: 'Claude Opus 5', efforts: ['low', 'medium', 'high', 'max'], defaultEffort: 'medium' }],
+      },
+    } as unknown as ProviderView;
+    providersRef.providers = remoteMember ? [codexProvider] : [codexProvider, anthropicProvider];
+    const memberLocation = remoteMember ? { agentDeviceId: 'route-member-device' } : {};
+    if (remoteMember) remoteCatalogs.set('route-member-device', { providers: [anthropicProvider], loading: false, error: null });
+    const onEffortChange = vi.fn(async () => true);
+    const selection = { type: 'route' as const, id: 'src:anthropic-opus' };
+    const cfg = {
+      sourceRoutes: [{
+        id: 'auto:anthropic',
+        name: 'Anthropic',
+        strategy: 'expiring' as const,
+        auto: true as const,
+        sources: [{ providerId: 'anthropic', ...memberLocation }],
+      }],
+      routes: [{
+        id: selection.id,
+        name: 'Claude Opus 5',
+        strategy: 'expiring' as const,
+        parent: { id: 'auto:anthropic', name: 'Anthropic' },
+        candidates: [{ agentKind: 'cc' as const, providerId: 'anthropic', model: 'claude-opus-5', ...memberLocation }],
+      }],
+    };
+    const pendingView = renderSelector({
+      modelId: 'gpt-6',
+      currentProviderId: 'openai',
+      vendorKey: 'codex',
+      unifiedAgents: ['claude-code', 'codex'],
+      effort: 'low',
+      onEffortChange,
+      actualRoute: true,
+      unifiedPanel: true,
+      quickConfig: {},
+      useMorphPopover: true,
+      showEffortShortcut: true,
+      sessionEngineFilter: {
+        currentAgent: 'codex',
+        onCrossEngineSelect: vi.fn(),
+      },
+      modelGroups: {
+        config: cfg,
+        active: selection,
+        managedMeta: {
+          selection,
+          routeName: 'Anthropic',
+          parentId: 'auto:anthropic',
+          parentName: 'Anthropic',
+          isSourceRoute: true,
+          autoSwitch: true,
+          pendingSwitch: true,
+          ...(remoteMember ? {} : { deferredEffort: 'high' }),
+        },
+        onSelect: vi.fn(),
+        onPickMerged: vi.fn(),
+      },
+    });
+    const pendingTrigger = screen.getByRole('button', { name: /Claude Opus 5/ });
+    expect(pendingTrigger.querySelector('[data-route-source-mark]')).toBeTruthy();
+    if (remoteMember) {
+      const remoteEffortButton = document.querySelector<HTMLElement>('[data-composer-effort-trigger]');
+      expect(remoteEffortButton).toBeTruthy();
+      await act(async () => fireEvent.click(remoteEffortButton!));
+      const remoteSlider = await screen.findByRole('slider');
+      expect(remoteSlider.getAttribute('aria-valuenow')).toBe('1');
+      await act(async () => fireEvent.keyDown(remoteSlider, { key: 'ArrowRight' }));
+      expect(onEffortChange).toHaveBeenCalledWith('high');
+      return;
+    }
+    await act(async () => {
+      fireEvent.click(pendingTrigger);
+    });
+    const opusRow = await waitFor(() => {
+      const row = document.querySelector<HTMLElement>('[data-unified-anchor="model::sroute:auto:anthropic::claude-opus-5"]');
+      expect(row).toBeTruthy();
+      return row!;
+    });
+    expect(opusRow.getAttribute('aria-selected')).toBe('true');
+    expect(opusRow.querySelector('[data-route-source-mark]')).toBeTruthy();
+    expect(document.querySelector('[data-picker-sub-tab="sroute:auto:anthropic"] [data-route-source-mark]')).toBeTruthy();
+    // 行上显示待用路由的 high，而非旧 Codex 会话的 low；打开行尾快捷调档向右滑到 max 直走 onEffortChange。
+    const rowQuickBtn = opusRow.querySelector<HTMLElement>('[data-row-quick-config]');
+    expect(rowQuickBtn).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(rowQuickBtn!);
+    });
+    const rowSlider = await waitFor(() => {
+      const sliders = document.querySelectorAll<HTMLElement>('[data-effort-quick-menu] [role="slider"]');
+      const slider = sliders[sliders.length - 1];
+      expect(slider).toBeTruthy();
+      return slider!;
+    });
+    expect(rowSlider.getAttribute('aria-valuenow')).toBe('2');
+    await act(async () => {
+      fireEvent.keyDown(rowSlider, { key: 'ArrowRight' });
+    });
+    expect(onEffortChange).toHaveBeenCalledWith('max', expect.anything());
+    pendingView.unmount();
+
+    // 草稿合并插件引擎路由：从胶囊右侧快捷调档后仍通过 onAttach 保持路由附挂。
+    const agyEngine = {
+      key: 'agy:agy',
+      ghostId: 'agy',
+      harnessId: 'agy',
+      providerId: 'acp-plugin:agy:agy',
+      name: 'Antigravity',
+      availability: { state: 'available' as const },
+      models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['low' as const, 'medium' as const, 'high' as const], defaultEffort: 'medium' as const }],
+      permissionModes: [],
+      defaultPermissionMode: 'ask' as const,
+      defaultModelAllowed: false,
+    };
+    const onAttach = vi.fn();
+    const onPluginSelect = vi.fn();
+    const draftRouteSelection = { type: 'route' as const, id: 'src:agy-neon' };
+    renderSelector({
+      modelId: 'gpt-6',
+      currentProviderId: 'openai',
+      useMorphPopover: true,
+      showEffortShortcut: true,
+      onUnifiedSelect: vi.fn(),
+      pluginEngines: {
+        engines: [agyEngine],
+        active: { providerId: agyEngine.providerId, modelId: 'gemini-4-neon', effort: 'medium' },
+        onSelect: onPluginSelect,
+      },
+      modelGroups: {
+        config: {
+          sourceRoutes: [{
+            id: 'auto:antigravity',
+            name: 'Antigravity',
+            strategy: 'expiring',
+            auto: true,
+            sources: [{ providerId: agyEngine.providerId }],
+          }],
+          routes: [{
+            id: draftRouteSelection.id,
+            name: 'Gemini 4 Neon',
+            strategy: 'expiring',
+            parent: { id: 'auto:antigravity', name: 'Antigravity' },
+            candidates: [{ agentKind: 'acp', providerId: agyEngine.providerId, model: 'gemini-4-neon' }],
+          }],
+        },
+        active: draftRouteSelection,
+        onSelect: vi.fn(),
+        onAttach,
+      },
+    });
+    expect(document.querySelector('button[aria-haspopup="listbox"] [data-route-source-mark]')).toBeTruthy();
+    const effortBtn = document.querySelector<HTMLElement>('[data-composer-effort-trigger]');
+    expect(effortBtn).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(effortBtn!);
+    });
+    const triggerSlider = await waitFor(() => {
+      const slider = document.querySelector<HTMLElement>('[data-effort-quick-menu] [role="slider"]');
+      expect(slider).toBeTruthy();
+      return slider!;
+    });
+    await act(async () => {
+      fireEvent.keyDown(triggerSlider, { key: 'ArrowRight' });
+    });
+    expect(onPluginSelect).toHaveBeenCalledWith({
+      providerId: agyEngine.providerId,
+      modelId: 'gemini-4-neon',
+      effort: 'high',
+    });
+    expect(onAttach).toHaveBeenCalledWith(draftRouteSelection, 'high');
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：真实 ModelSelector 在草稿选中插件引擎、底层休眠内置模型有合并路由且收到残留/错配
+  //   modelGroups.active 时，触发器路由角标与胶囊右侧快捷调档只能附挂归属该插件引擎的合并路由，绝不附挂内置路由。
+  // - 规则/Bug 依据：2026-12-03 线上问题——底层 Anthropic Fable 5.2 的合并路由串入 Antigravity 草稿，
+  //   快捷调档把 Anthropic 路由写进草稿并导致发送跳去 Anthropic。
+  // - 现有覆盖缺口：此前草稿插件引擎快捷调档测试仅验证 active 已正确指向 src:agy-neon 的正向路径。
+  // - 最小失败输入：currentProviderId='anthropic' + modelId='claude-fable-5-2'，pluginEngines.active=Antigravity，
+  //   modelGroups.active 残留为 src:anthropic-fable（覆盖插件引擎有合并路由与无合并路由两种情况）。
+  // - tier：unit（jsdom）。
+  it('rejects a poisoned built-in merged route when adjusting draft plugin engine effort from the trigger shortcut', async () => {
+    const anthropicProvider = {
+      id: 'anthropic',
+      name: 'Anthropic',
+      source: 'builtin',
+      agents: ['claude-code'],
+      auth: { method: 'oauth' },
+      connected: true,
+      routing: { 'claude-code': {} },
+      models: {
+        'claude-code': [{ id: 'claude-fable-5-2', name: 'Claude Fable 5.2', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' }],
+      },
+    } as unknown as ProviderView;
+    providersRef.providers = [anthropicProvider];
+    const agyEngine = {
+      key: 'agy:agy',
+      ghostId: 'agy',
+      harnessId: 'agy',
+      providerId: 'acp-plugin:agy:agy',
+      name: 'Antigravity',
+      availability: { state: 'available' as const },
+      models: [
+        { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['low' as const, 'medium' as const, 'high' as const], defaultEffort: 'medium' as const },
+        { id: 'gemini-4-direct', displayName: 'Gemini 4 Direct', efforts: ['low' as const, 'medium' as const, 'high' as const], defaultEffort: 'medium' as const },
+      ],
+      permissionModes: [],
+      defaultPermissionMode: 'ask' as const,
+      defaultModelAllowed: false,
+    };
+    const poisonedAnthropic = { type: 'route' as const, id: 'src:anthropic-fable' };
+    const agyRoute = { type: 'route' as const, id: 'src:agy-neon' };
+    const cfg = {
+      sourceRoutes: [
+        {
+          id: 'auto:anthropic',
+          name: 'Anthropic',
+          strategy: 'expiring' as const,
+          auto: true as const,
+          sources: [{ providerId: 'anthropic' }],
+        },
+        {
+          id: 'auto:antigravity',
+          name: 'Antigravity',
+          strategy: 'expiring' as const,
+          auto: true as const,
+          sources: [{ providerId: agyEngine.providerId }],
+        },
+      ],
+      routes: [
+        {
+          id: poisonedAnthropic.id,
+          name: 'Claude Fable 5.2',
+          strategy: 'expiring' as const,
+          parent: { id: 'auto:anthropic', name: 'Anthropic' },
+          candidates: [{ agentKind: 'cc' as const, providerId: 'anthropic', model: 'claude-fable-5-2' }],
+        },
+        {
+          id: agyRoute.id,
+          name: 'Gemini 4 Neon',
+          strategy: 'expiring' as const,
+          parent: { id: 'auto:antigravity', name: 'Antigravity' },
+          candidates: [{ agentKind: 'acp' as const, providerId: agyEngine.providerId, model: 'gemini-4-neon' }],
+        },
+      ],
+    };
+
+    // 场景 1：Antigravity 该模型存在自身合并路由，即使 active 残留了 Anthropic 路由，快捷调档仍纠偏附挂 src:agy-neon。
+    const onAttachMerged = vi.fn();
+    const onSelectMerged = vi.fn();
+    const mergedView = renderSelector({
+      modelId: 'claude-fable-5-2',
+      currentProviderId: 'anthropic',
+      useMorphPopover: true,
+      showEffortShortcut: true,
+      onUnifiedSelect: vi.fn(),
+      pluginEngines: {
+        engines: [agyEngine],
+        active: { providerId: agyEngine.providerId, modelId: 'gemini-4-neon', effort: 'medium' },
+        onSelect: onSelectMerged,
+      },
+      modelGroups: {
+        config: cfg,
+        active: poisonedAnthropic,
+        onSelect: vi.fn(),
+        onAttach: onAttachMerged,
+      },
+    });
+    expect(document.querySelector('button[aria-haspopup="listbox"] [data-route-source-mark]')).toBeTruthy();
+    const mergedEffortBtn = document.querySelector<HTMLElement>('[data-composer-effort-trigger]');
+    expect(mergedEffortBtn).toBeTruthy();
+    await act(async () => fireEvent.click(mergedEffortBtn!));
+    const mergedSlider = await waitFor(() => {
+      const slider = document.querySelector<HTMLElement>('[data-effort-quick-menu] [role="slider"]');
+      expect(slider).toBeTruthy();
+      return slider!;
+    });
+    await act(async () => fireEvent.keyDown(mergedSlider, { key: 'ArrowRight' }));
+    expect(onSelectMerged).toHaveBeenCalledWith({
+      providerId: agyEngine.providerId,
+      modelId: 'gemini-4-neon',
+      effort: 'high',
+    });
+    expect(onAttachMerged).toHaveBeenCalledWith(agyRoute, 'high');
+    expect(onAttachMerged).not.toHaveBeenCalledWith(poisonedAnthropic, expect.anything());
+    mergedView.unmount();
+
+    // 场景 2：Antigravity 该模型没有合并路由，残留的 Anthropic 路由被彻底屏蔽：
+    // 不显示路由角标、快捷调档不触发 onAttach，且展开面板时不会把残留内置路由误判为 customRouteActive 清掉插件引擎高亮。
+    const onAttachDirect = vi.fn();
+    const onSelectDirect = vi.fn();
+    renderSelector({
+      modelId: 'claude-fable-5-2',
+      currentProviderId: 'anthropic',
+      unifiedPanel: true,
+      useMorphPopover: true,
+      showEffortShortcut: true,
+      onUnifiedSelect: vi.fn(),
+      pluginEngines: {
+        engines: [agyEngine],
+        active: { providerId: agyEngine.providerId, modelId: 'gemini-4-direct', effort: 'medium' },
+        onSelect: onSelectDirect,
+      },
+      modelGroups: {
+        config: cfg,
+        active: poisonedAnthropic,
+        onSelect: vi.fn(),
+        onAttach: onAttachDirect,
+      },
+    });
+    const directTrigger = document.querySelector<HTMLElement>('button[aria-haspopup="listbox"]');
+    expect(directTrigger).toBeTruthy();
+    expect(directTrigger!.querySelector('[data-route-source-mark]')).toBeNull();
+    // 先展开面板验证 ModelSelectorContentView + useModelSelectorSmartRouting：未合并的 Antigravity 模型行仍保持选中高亮，
+    // 不因残留内置路由被误判为 customRouteActive 而清空。
+    await act(async () => fireEvent.click(directTrigger!));
+    const directRow = await waitFor(() => {
+      const row = document.querySelector<HTMLElement>(`[data-plugin-engine-model="${agyEngine.providerId}#gemini-4-direct"]`);
+      expect(row).toBeTruthy();
+      return row!;
+    });
+    expect(directRow.getAttribute('aria-selected')).toBe('true');
+    await act(async () => fireEvent.click(directTrigger!));
+
+    const directEffortBtn = document.querySelector<HTMLElement>('[data-composer-effort-trigger]');
+    expect(directEffortBtn).toBeTruthy();
+    await act(async () => fireEvent.click(directEffortBtn!));
+    const directSlider = await waitFor(() => {
+      const slider = document.querySelector<HTMLElement>('[data-effort-quick-menu] [role="slider"]');
+      expect(slider).toBeTruthy();
+      return slider!;
+    });
+    await act(async () => fireEvent.keyDown(directSlider, { key: 'ArrowRight' }));
+    expect(onSelectDirect).toHaveBeenCalledWith({
+      providerId: agyEngine.providerId,
+      modelId: 'gemini-4-direct',
+      effort: 'high',
+    });
+    expect(onAttachDirect).not.toHaveBeenCalled();
   });
 
   // 规则依据：docs/product-rules/model-groups.md — 仅调插件模型强度时必须保留已选的合并路由，
@@ -1754,7 +2442,7 @@ describe('saved user routes', () => {
       modelId: 'gemini-4-neon',
       effort: 'high',
     });
-    expect(onAttach).toHaveBeenCalledWith({ type: 'route', id: 'src:antigravity|gemini-4-neon' });
+    expect(onAttach).toHaveBeenCalledWith({ type: 'route', id: 'src:antigravity|gemini-4-neon' }, 'high');
     expect(onSelect).not.toHaveBeenCalled();
 
     // 3. 在面板的具体成员源 tab 下调强度：显式拉出该成员单用，应走 onSelect 解绑合并路由而非 onSelectEffort。
