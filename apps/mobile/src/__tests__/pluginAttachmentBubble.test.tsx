@@ -328,6 +328,32 @@ describe('running work group expansion', () => {
     expect(loaded).not.toContain('message.workLine');
     expect(loaded).toContain('pnpm test');
   });
+
+  // P4-2, unit: production normalizer/model/renderer. Before, a running turn listed every
+  // finished group and its narration, and the current group drew a second Working header.
+  // Minimal failing input: finished group -> narration -> running group.
+  it('folds finished phases under one header with a rhythm bar and a headless current group', () => {
+    const messages = [msg('u', 'user', 'Fix the build'),
+      msg('c1', 'tool_use', { toolName: 'Bash', toolUseId: 'c1', input: { command: 'pnpm build' } }, { toolUseId: 'c1' }),
+      msg('r1', 'tool_result', 'Error: exit code 2', { toolUseId: 'c1' }),
+      msg('a1', 'assistant', 'The build fails; checking the config.'),
+      msg('c2', 'tool_use', { toolName: 'Bash', toolUseId: 'c2', input: { command: 'pnpm test' } }, { toolUseId: 'c2' })];
+    const items = buildMobileMessageRenderItems(messages, { isSessionStreaming: true });
+    expect(items.map((item) => item.type)).toEqual(['message', 'work_group']);
+    const toggles = (html: string) => html.split('data-testid="message.workGroupToggle"').length - 1;
+    const folded = renderClient(<MessageRenderer items={items} isSessionStreaming />);
+    expect(toggles(folded)).toBe(1);
+    expect(folded).toContain('message.workFoldTail');
+    expect(folded).toContain('message.workStep.running.live');
+    expect(folded.split('message.workRhythm.error').length - 1).toBe(1);
+    viewportHarness.expanded = true;
+    try {
+      // Opened: both inner groups keep their own headers inside the summary.
+      expect(toggles(renderClient(<MessageRenderer items={items} isSessionStreaming />))).toBe(3);
+    } finally {
+      viewportHarness.expanded = false;
+    }
+  });
 });
 
 function renderClient(element: ReturnType<typeof createElement>): string {

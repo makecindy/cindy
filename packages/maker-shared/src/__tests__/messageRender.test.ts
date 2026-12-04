@@ -737,7 +737,9 @@ describe('message render shared model', () => {
     expect(task.update?.usage?.totalTokens).toBe(500);
   });
 
-  it('keeps progress text visible between folded action segments, then nests those segments at completion', () => {
+  // P4-2: a running turn folds its finished phases as they finish instead of waiting for the
+  // answer. Before, every earlier group and its narration stayed flat until the turn ended.
+  it('folds finished phases while running, keeping the current narration and group open, then completes under the same key', () => {
     const messages = [
       message({ kind: 'user', source: source('user', 'start', 1), body: 'start', label: 'user' }),
       message({
@@ -769,17 +771,24 @@ describe('message render shared model', () => {
     ];
 
     const active = buildMessageRenderItems(messages, { isSessionStreaming: true });
-    expect(active.map((item) => item.type)).toEqual([
-      'message',
-      'work_group',
-      'message',
-      'work_group',
-      'message',
-      'work_group',
-    ]);
-    expect(expectType(active[1], 'work_group').isStreaming).toBe(false);
-    expect(expectType(active[3], 'work_group').isStreaming).toBe(false);
-    expect(expectType(active[5], 'work_group').isStreaming).toBe(true);
+    expect(active.map((item) => item.type)).toEqual(['message', 'work_group']);
+    const fold = expectType(active[1], 'work_group');
+    expect(fold).toMatchObject({ key: 'work-summary-thinking-1', isStreaming: true, openTail: 2, startedAtMs: Date.parse(at(1)) });
+    expect(fold.children.map((child) => child.type)).toEqual(['work_group', 'message', 'work_group', 'message', 'work_group']);
+    expect(fold.children.map((child) => child.type === 'work_group' && child.isStreaming)).toEqual([false, false, false, false, true]);
+
+    // A streaming reply after the last group is the answer candidate: every phase folds above it.
+    const answering = buildMessageRenderItems([
+      ...messages,
+      message({ kind: 'assistant', source: source('final', 'Done.', 9), body: 'Done.', label: 'assistant', isStreaming: true }),
+    ], { isSessionStreaming: true });
+    expect(answering.map((item) => item.type)).toEqual(['message', 'work_group', 'message']);
+    expect(expectType(answering[1], 'work_group')).toMatchObject({ key: fold.key, isStreaming: true, openTail: 0 });
+
+    // Stopped without an answer: the last narration and group stay out of the closed fold.
+    const stopped = buildMessageRenderItems(messages);
+    expect(stopped.map((item) => item.type)).toEqual(['message', 'work_group']);
+    expect(expectType(stopped[1], 'work_group')).toMatchObject({ key: fold.key, isStreaming: false, openTail: 2 });
 
     const completed = buildMessageRenderItems([
       ...messages,
@@ -787,7 +796,8 @@ describe('message render shared model', () => {
     ]);
     expect(completed.map((item) => item.type)).toEqual(['message', 'work_group', 'message']);
     const summary = expectType(completed[1], 'work_group');
-    expect(summary.key).toBe('work-summary-thinking-1');
+    expect(summary.key).toBe(fold.key);
+    expect(summary.openTail).toBeUndefined();
     expect(summary.children.map((child) => child.type)).toEqual([
       'work_group',
       'message',
@@ -796,6 +806,55 @@ describe('message render shared model', () => {
       'work_group',
     ]);
     expect(summary.children.filter((child) => child.type === 'work_group')).toHaveLength(3);
+  });
+
+  // P4-2 invariants: what never folds while a turn runs, and when no outer fold appears at all.
+  it.each([
+    {
+      name: 'a single phase keeps its own group',
+      rows: ['assistant:Looking.', 'tool:Bash'],
+      expected: ['message', 'message', 'work_group'],
+    },
+    {
+      name: 'delivery prose stays outside and splits the fold',
+      rows: ['tool:Read', `assistant:${'Report line. '.repeat(60)}`, 'tool:Grep', 'assistant:Next.', 'tool:Bash'],
+      expected: ['message', 'work_group', 'message', 'summary'],
+    },
+    {
+      name: 'a steer stays outside the fold',
+      rows: ['tool:Read', 'assistant:Found.', 'tool:Grep', 'steer:also check docs', 'assistant:Ok.', 'tool:Bash'],
+      expected: ['message', 'summary', 'message', 'message', 'work_group'],
+    },
+    {
+      name: 'tool media stays outside the fold',
+      rows: ['tool:Read', 'assistant:Found.', 'media:Draw', 'assistant:Now tests.', 'tool:Bash', 'assistant:Last.', 'tool:Grep'],
+      expected: ['message', 'summary', 'tool_media', 'summary'],
+    },
+  ])('$name', ({ rows, expected }) => {
+    const messages = [message({ kind: 'user', source: source('user', 'go', 1), body: 'go', label: 'user' })];
+    rows.forEach((row, index) => {
+      const [kind, text] = row.split(/:(.*)/s);
+      const id = `row-${index}`;
+      const seconds = index + 2;
+      if (kind === 'thinking') {
+        messages.push(message({ kind: 'thinking', source: source(id, { text }, seconds), body: text, label: 'thinking' }));
+      } else if (kind === 'assistant') {
+        messages.push(message({ kind: 'assistant', source: source(id, text, seconds), body: text, label: 'assistant' }));
+      } else if (kind === 'steer') {
+        messages.push(message({ kind: 'user', source: { ...source(id, text, seconds), role: 'user', delivery: 'steer' }, body: text, label: 'user' }));
+      } else {
+        messages.push(message({
+          kind: 'tool',
+          source: source(id, { toolName: text, input: {} }, seconds),
+          body: text,
+          label: text,
+          ...(kind === 'media' ? { media: [{ kind: 'image', url: `${id}.png` }] } : {}),
+        }));
+      }
+    });
+    const items = buildMessageRenderItems(messages, { isSessionStreaming: true });
+    expect(items.map((item) => item.type === 'work_group' && item.key.startsWith('work-summary-') ? 'summary' : item.type))
+      .toEqual(expected);
   });
 
   it('uses a compact system card as an idempotent activity boundary inside a running turn', () => {

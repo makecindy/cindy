@@ -3339,6 +3339,8 @@ export const WorkGroupRenderItemView = memo(function WorkGroupRenderItemView({
       compact={compact}
       deferred={item.deferred}
       fitHeader={Boolean(companionAvatar)}
+      summary={!item.teammateJournal && item.key.startsWith('work-summary-')}
+      openTail={item.openTail}
       journal={item.teammateJournal}
       journalTitle={item.isStreaming ? (elapsed) => (
               <TeammateProcessStatus sessionId={context.sessionId}>{elapsed}</TeammateProcessStatus>

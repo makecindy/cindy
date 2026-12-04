@@ -1417,6 +1417,43 @@ body.resizing-pane [data-ghost-webview] {
   .work-group-sheen, .work-step-dot::after { display: none; }
 }
 
+/* Rhythm bar after a work summary header (P4-2): one 2px tick per step, height by kind —
+   thinking, looking, acting, editing. Static: no loop and no entry motion. Failed steps use the
+   error token; while running, the newest tick takes the primary ink to mark where the run is. */
+.work-rhythm {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  height: 14px;
+  margin-left: 2px;
+  overflow: hidden;
+  color: var(--msg-tool-card-chevron);
+}
+.work-rhythm-cluster {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 2px;
+}
+.work-rhythm-beat {
+  display: block;
+  flex: 0 0 2px;
+  width: 2px;
+  height: 4px;
+  background: currentColor;
+}
+.work-rhythm-beat[data-level='2'] { height: 7px; }
+.work-rhythm-beat[data-level='3'] { height: 10px; }
+.work-rhythm-beat[data-level='4'] { height: 13px; }
+.work-rhythm-beat[data-live] { color: var(--text-primary); }
+.work-rhythm-beat[data-error] { color: var(--error-fg); }
+@media (forced-colors: active) {
+  .work-rhythm-beat { forced-color-adjust: none; background: CanvasText; }
+  .work-rhythm-beat[data-error] { background: Mark; }
+}
+
 /* 选了「光球」状态动画时的状态文字(DESIGN.md §2 Orb status palette / §14.4,2026-12-01):
    字本身是 65% 的主文字色(浅色在 #F2F2ED 上 4.6:1),一道 100% 主文字色的高光从左往右扫过
    (深色是白光、浅色是黑光;带色高光试过,负责人认为不好看)。

@@ -155,7 +155,7 @@ import {
 import { HighlightedCodeText } from './HighlightedCodeText';
 import { buildComposerTouchLayout } from '@/session/composerTouchLayout';
 import { useFoldableExpandedState } from '@/session/expandedBlockMemory';
-import { WorkTimelineHeading, WorkTimelineTrack, workStepLayout, workStepStatusKey } from './WorkTimeline';
+import { WorkRhythmBar, WorkTimelineHeading, WorkTimelineTrack, workStepLayout, workStepStatusKey } from './WorkTimeline';
 import { CompactActivityIndicator, ToolActivityRow, toolActivityStyles } from './ToolActivityRow';
 import {
   joinChatQuoteTextSegments,
@@ -421,6 +421,7 @@ import {
 import type { ContinuationInFlightProjectionCapability } from '@/session/types';
 import {
   mobileWorkActivityKey,
+  mobileWorkFoldRhythm,
   projectMobileWorkActivities,
   projectRecentMobileWorkActivities,
   type MobileProjectedToolActivity,
@@ -5666,9 +5667,15 @@ function TeammateProcessActivities({ id, items, actions, streaming, last }: {
 function WorkGroupCard({
   item,
   actions,
+  headless = false,
 }: {
   item: MobileWorkGroupItem;
   actions: MessageActions & { firstUserMessageClientId?: string };
+  /**
+   * Running group under a summary that already reads “Working <elapsed>”: only its live steps
+   * are drawn, without a second header.
+   */
+  headless?: boolean;
 }) {
   const { colors } = useTheme();
   const { t, i18n } = useTranslation();
@@ -5681,7 +5688,15 @@ function WorkGroupCard({
   const isStreaming = item.isStreaming === true;
   const companionWorkingLabel = useContext(CompanionChatContext).working;
   const [rememberedExpanded, toggleExpanded] = useFoldableExpandedState(item.key, false);
-  const expanded = item.deferred?.setVisible ? rememberedExpanded : (item.deferred?.expanded ?? rememberedExpanded);
+  const liveHeadless = headless && isStreaming;
+  const expanded = liveHeadless
+    ? false
+    : item.deferred?.setVisible ? rememberedExpanded : (item.deferred?.expanded ?? rememberedExpanded);
+  // Outer summary of a turn's process: rhythm bar in the header, and an unanswered turn keeps
+  // its current narration and group (`openTail`) below the closed header.
+  const summary = item.key.startsWith('work-summary-');
+  const rhythm = useMemo(() => (summary ? mobileWorkFoldRhythm(item.children) : ''), [summary, item.children]);
+  const tailCount = summary ? Math.max(0, Math.min(item.openTail ?? 0, item.children.length)) : 0;
   const lines = isStreaming ? item.deferred?.lines : undefined;
   const lineMode = lines !== undefined;
   const deferredRef = useRef(item.deferred);
@@ -5762,21 +5777,35 @@ function WorkGroupCard({
       })}
     </View>
   ) : null;
+  const pluginHeader = pluginWork && (
+    <PluginInvocationHeader plugins={pluginWork.plugins} running={pluginWork.running}
+      showCompletionBadge={false} deviceId={actions.remoteDeviceId} sessionId={pluginWork.sessionId} />
+  );
+  // The summary header above already says the turn is working and for how long.
+  if (liveHeadless) {
+    return lineRows || pluginHeader ? <>{pluginHeader}{lineRows}</> : null;
+  }
+  // The phase the turn is on (or stopped on) stays below the closed summary.
+  const tailRows = tailCount > 0 ? (
+    <View style={styles.stackSmall} testID="message.workFoldTail">
+      {item.children.slice(item.children.length - tailCount).map((child) => (child.type === 'work_group'
+        ? <WorkGroupCard key={child.key} item={child} actions={childActions} headless={isStreaming} />
+        : <RenderItemView key={child.key} item={child} actions={childActions} />))}
+    </View>
+  ) : null;
   return (
     <>
-      {pluginWork && (
-        <PluginInvocationHeader plugins={pluginWork.plugins} running={pluginWork.running}
-          showCompletionBadge={false} deviceId={actions.remoteDeviceId} sessionId={pluginWork.sessionId} />
-      )}
+      {pluginHeader}
       <FoldablePanel
         chevronPosition={header.chevronPosition}
         chevronSize={header.chevronSize}
         controlledExpanded={expanded}
-        collapsedBody={lineRows}
+        collapsedBody={tailRows ?? lineRows}
         onControlledToggle={onToggle}
         title={title}
         heading={<WorkTimelineHeading key={item.key} running={isStreaming} title={title}
           elapsed={isStreaming && startedAtIso ? <WorkGroupElapsed sinceIso={startedAtIso} /> : undefined} />}
+        afterChevron={rhythm ? <WorkRhythmBar rhythm={rhythm} running={isStreaming} /> : undefined}
         layout={layout}
         testID="message.workGroupToggle"
         variant={header.variant}
@@ -6087,6 +6116,7 @@ function FoldablePanel({
   leadingIcon,
   trailingMeta,
   heading,
+  afterChevron,
   onControlledToggle,
   chevronSize = 18,
   chevronPosition = 'leading',
@@ -6113,6 +6143,8 @@ function FoldablePanel({
   leadingIcon?: ReactNode;
   trailingMeta?: ReactNode;
   heading?: ReactNode;
+  /** Drawn after a trailing chevron, inside the header button (work summary rhythm bar). */
+  afterChevron?: ReactNode;
   onControlledToggle?: () => void;
   chevronSize?: number;
   chevronPosition?: 'leading' | 'trailing';
@@ -6176,6 +6208,7 @@ function FoldablePanel({
           {trailingMeta}
         </>)}
         {chevronPosition === 'trailing' ? chevron : null}
+        {afterChevron}
       </FoldableHeaderButton>
       {footer}
       {expanded ? (

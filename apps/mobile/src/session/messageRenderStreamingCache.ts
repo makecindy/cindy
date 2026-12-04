@@ -3,7 +3,7 @@ import {
   type AgentTaskUpdate,
 } from '@cindy/maker-shared/agent-task';
 import type { MessageRenderOptions } from '@cindy/maker-shared/message-render';
-import { isPlanUserBoundary } from '@cindy/maker-shared/message-render';
+import { isDeliveryProseText, isPlanUserBoundary } from '@cindy/maker-shared/message-render';
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import { extractPayloadToolResultMedia } from '@cindy/maker-shared/payload-summary';
 import {
@@ -158,7 +158,7 @@ export function buildMobileStreamingRenderWindow(
         : undefined,
     )
   ) {
-    return buildTruncatedActiveTurnWindow({
+    const truncated = buildTruncatedActiveTurnWindow({
       boundaryIndex: stableAssistantBoundary,
       cacheKey,
       messages,
@@ -170,6 +170,9 @@ export function buildMobileStreamingRenderWindow(
       sessionId,
       taskUpdates,
     });
+    // The boundary sits inside the turn's process fold: keep the turn whole behind a history
+    // prefix instead of rebuilding the entire window for every delta.
+    if (truncated.prefix !== null || activeTurnStart <= 0) return truncated;
   }
   if (activeTurnStart <= 0) {
     const items = buildMobileMessageRenderItems(messages, options, taskUpdates);
@@ -430,6 +433,11 @@ function buildTruncatedTurnPrefix(input: {
   const boundaryMessage = input.messages[boundaryIndex];
   const boundaryItemIndex = findTopLevelMessageItemIndex(input.items, boundaryMessage);
   if (boundaryItemIndex < 0) return null;
+  // A running turn folds its finished phases across ordinary narration as soon as later work
+  // exists, so only delivery prose (never folded) splits it, and only once work follows it:
+  // the rows before it can then no longer become the current phase, its open tail or the answer.
+  if (!isDeliveryProseText(contentToPreview(boundaryMessage.content))) return null;
+  if (!input.items.slice(boundaryItemIndex + 1).some((item) => item.type === 'work_group')) return null;
   const prefixMessages = input.messages.slice(0, boundaryIndex + 1);
   return {
     boundaryMessage,
