@@ -14,10 +14,14 @@ import {
   ELLIPSIS_LOCALES,
   HALFWIDTH_PUNCT_LOCALES,
   FULL_WIDTH_PUNCT,
+  auditEnglishCopy,
   findCaseMismatch,
+  findEnglishCopyIssues,
   findHalfWidthPunct,
   hasAsciiEllipsis,
+  makeEnglishCopyExemptChecker,
   makeExemptChecker,
+  textDigest,
   occursIn,
   stripNonProse,
   normalizeForPunctuation,
@@ -27,6 +31,7 @@ import {
   caseStandardFor,
   sourceMentions,
   makeSourceTermMatcher,
+  countStraightProseQuotes,
 } from '../shared/glossary-rules.mjs';
 import { validateAgainstSchema } from '../shared/json-schema-lite.mjs';
 import { normalizeDocEol, renderGlossaryDoc } from '../shared/glossary-doc.mjs';
@@ -183,6 +188,54 @@ test('标点规则的 locale 适用范围有数据依据', () => {
 test('hasAsciiEllipsis: 识别三点省略号', () => {
   assert.equal(hasAsciiEllipsis('加载中...'), true);
   assert.equal(hasAsciiEllipsis('加载中…'), false);
+});
+
+// DESIGN.md §11 B-14(2026-11-11):英文写法守卫只拦正文里的违规。插值名、URL 与带宾语
+// 的按钮若被误报,存量 baseline 之外的新文案就无从下手,门禁会被绕开。
+test('findEnglishCopyIssues: 命中正文违规,不误伤插值、近形词与带宾语的按钮', () => {
+  const rules = (text) => findEnglishCopyIssues(text).map((issue) => issue.rule);
+  assert.deepEqual(rules('Operation failed. Please try again later.'), ['en-please']);
+  assert.deepEqual(rules('Pushed successfully'), ['en-successfully']);
+  assert.deepEqual(rules('Installed "{{name}}"'), ['en-straight-quote']);
+  assert.deepEqual(rules('OK'), ['en-bare-action']);
+  assert.deepEqual(rules('{{please}} pleased https://x.test/?q="a" Installed “{{name}}”'), []);
+  assert.deepEqual(rules('Submit issue'), []);
+});
+
+// review(PR #10026):必须原样展示的 JSON 示例改了说明文字也不能变成「新增违规」,豁免只能
+// 按规则、按精确 key 生效,不能顺带放过同一 key 的其他规则或整段子树。
+test('makeEnglishCopyExemptChecker: 只豁免登记的规则与精确 key', () => {
+  const key = 'desktop:settings.ghosts.market.sources.guide.manifestBody';
+  const isExempt = makeEnglishCopyExemptChecker({ 'en-straight-quote': [key] });
+  assert.equal(isExempt('en-straight-quote', key), true);
+  assert.equal(isExempt('en-please', key), false);
+  assert.equal(isExempt('en-straight-quote', `${key}Extra`), false);
+  assert.throws(() => makeEnglishCopyExemptChecker({ 'en-straight-quote': ['desktop:settings.'] }), /精确 key/);
+  assert.throws(() => makeEnglishCopyExemptChecker({ 'en-straight-qoute': [key] }), /规则名未知/);
+});
+
+// review(PR #10026):手写 catalog 不走根门禁,既有问题单独冻结,新增与已修好未摘都要报出来。
+// 冻结指纹必须带命中次数与文案摘要:只按 key + rule 冻结时,给已冻结的
+// `mobile/loginMessages:invalidEmail` 再追加一句 Please,please×1 → ×2 也会被当存量放行。
+test('auditEnglishCopy: 冻结按次数与摘要,已冻结文案再加同类违规也报新增', () => {
+  const key = 'mobile/loginMessages:invalidEmail';
+  const frozen = 'Please enter a valid email address';
+  const known = [`${key}\ten-please\tplease×1\t${textDigest(frozen)}`];
+
+  assert.deepEqual(auditEnglishCopy([{ key, value: frozen }], { known }), { added: [], stale: [] });
+
+  const grown = auditEnglishCopy([{ key, value: `${frozen}. Please check your account.` }], { known });
+  assert.deepEqual(grown.added.map((line) => line.split(': ')[1].split('—')[0]), ['en-please(please×2)']);
+  assert.deepEqual(grown.stale, known);
+
+  const exempted = auditEnglishCopy(
+    [
+      { key: 'desktop:b', value: 'Use {"source": "local"}' },
+      { key: 'desktop:c', value: 'Pushed successfully' },
+    ],
+    { isExempt: makeEnglishCopyExemptChecker({ 'en-straight-quote': ['desktop:b'] }) },
+  );
+  assert.deepEqual(exempted.added.map((line) => line.split(': ')[0]), ['desktop:c']);
 });
 
 // ---------------------------------------------------------------------------
@@ -742,6 +795,15 @@ test('findHalfWidthPunct: 半角标点后有空格再接中文同样算违规', 
   assert.equal(findHalfWidthPunct('GPT-4, Claude 两者'), null);
 });
 
+test('glossary.json: englishCopyExempt 可加载且不滥用', () => {
+  const exempt = glossary.englishCopyExempt ?? {};
+  // 规则名或前缀写错时这里直接抛错,不让豁免静默失效
+  makeEnglishCopyExemptChecker(exempt);
+  const total = Object.values(exempt).reduce((sum, keys) => sum + keys.length, 0);
+  // 正当用途只有必须原样展示的格式字面量,数量失控说明在拿豁免绕规则
+  assert.ok(total <= 12, `英文写法豁免已达 ${total} 条,请复核是否在用豁免绕过规则`);
+});
+
 test('glossary.json: punctuationExempt 格式合法且不滥用', () => {
   const list = glossary.punctuationExempt ?? [];
   for (const entry of list) {
@@ -939,4 +1001,37 @@ test('GLOSSARY.md 不得把 --update-baseline 说成能登记新违规', () => {
   // 照着「再跑 --update-baseline 冻结存量」做只会失败
   assert.ok(!/改为\s*`?decided`?[^\n]*再跑\s*`?--update-baseline`?[^\n]*冻结存量/.test(doc), doc.slice(0, 200));
   assert.ok(doc.includes('只删不加'), '文档要说清 --update-baseline 的方向性');
+});
+
+// ---------------------------------------------------------------------------
+// countStraightProseQuotes:§11.2 非英语语种的正文引号
+// ---------------------------------------------------------------------------
+
+test('countStraightProseQuotes: 带连字符的协议名是代码字面量,不算违规', () => {
+  // 真实踩坑:es/formatEndpoint 列了四个协议名,机翻时曾被改成弯引号;
+  // 若按「小写单词才是代码」判,openai-chat 这类会误报,正常改文案就过不了门禁。
+  const es = 'protocol admite "openai-chat", "openai-responses" y "google-generative-ai".';
+  assert.equal(countStraightProseQuotes(es), 0);
+});
+
+test('countStraightProseQuotes: JSON 示例整条跳过(示例里的引号必须保持 ASCII)', () => {
+  // manifestBody 会把这段原样显示,还会被「复制指南」复制出去,示例必须可直接解析。
+  const es = 'también se admite el formato de objeto {"source": "local", "path": "…"}.';
+  assert.equal(countStraightProseQuotes(es), 0);
+});
+
+test('countStraightProseQuotes: 正文里的普通单词引用要计入(不能当代码)', () => {
+  // 真实踩坑:pt-BR 的「Adicionar condição "somente"」曾被判成代码字面量而漏检。
+  assert.equal(countStraightProseQuotes('Adicionar condição "somente"'), 1);
+  assert.equal(countStraightProseQuotes('Clicar em "Guardar" para continuar'), 1);
+});
+
+test('countStraightProseQuotes: camelCase 与 shell 示例仍不计', () => {
+  assert.equal(countStraightProseQuotes('Defina "apiKey" no campo'), 0);
+  assert.equal(countStraightProseQuotes('$ echo "hello"'), 0);
+});
+
+test('countStraightProseQuotes: 本语言引号本来就不计入', () => {
+  assert.equal(countStraightProseQuotes('Pulse “Guardar” para continuar'), 0);
+  assert.equal(countStraightProseQuotes('Appuyez sur « Enregistrer »'), 0);
 });

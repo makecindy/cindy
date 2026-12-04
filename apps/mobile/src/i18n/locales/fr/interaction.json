@@ -1,5 +1,7 @@
 {
   "permission": {
+    "install": "Installer",
+    "installSourceUnverified": "Cet ordinateur n’a pas indiqué le dépôt de ce marketplace personnalisé : l’installation depuis le téléphone n’est pas possible. Vous pouvez mettre Cindy à jour sur cet ordinateur, actualiser ce marketplace et demander à l’Agent de réessayer ; ici, vous ne pouvez que refuser. Pour installer, confirmez sur l’ordinateur.",
     "mcpComplete": "Terminé",
     "mcpCancel": "Annuler",
     "mode": {
@@ -20,7 +22,7 @@
     "alwaysAllowConfirm": "Confirmer l'autorisation pour cette session",
     "allowOnce": "Autoriser une fois",
     "allowOnceAccessibility": "Autoriser la demande d'autorisation une fois",
-    "allowOnceConfirm": "Confirmer l'autorisation",
+    "allowOnceConfirm": "Confirmer l'autorisation unique",
     "highRisk": "Risque élevé",
     "autoReviewUnavailable": "La revue automatique n'a pas pu aboutir. Confirmez si vous autorisez cette action.",
     "autoReviewReason": "La revue automatique nécessite votre décision : {{reason}}",
@@ -76,8 +78,8 @@
     "expandPendingCard": "Développer la demande en attente pour répondre : {{title}}",
     "collapsedHint": "Touchez pour répondre",
     "selectAnswer": "Sélectionner la réponse {{label}}",
-    "submittingHint": "Envoi de la décision à votre ordinateur. Ne renvoyez pas.",
-    "decisionNotAccepted": "Votre réponse n'a pas été acceptée. Veuillez réessayer.",
+    "submittingHint": "Envoi de la décision à votre ordinateur. Ne la renvoyez pas.",
+    "decisionNotAccepted": "Votre réponse n'a pas été acceptée. Réessayez.",
     "customAnswerInputAccessibility": "Saisir une réponse personnalisée",
     "customAnswerPlaceholder": "Saisir une autre réponse",
     "customAnswerButtonText": "Saisir une autre réponse…",
@@ -88,7 +90,7 @@
     "submitAnswerAccessibility": "Envoyer la réponse",
     "next": "Suivant",
     "answerRequired": "Sélectionnez ou saisissez une réponse pour continuer.",
-    "submit": "Envoyer",
+    "submit": "Envoyer la réponse",
     "sendAndContinue": "Envoyer et continuer",
     "closeAnswer": "Fermer",
     "planReviewTitle": "Revue du plan de Claude",
@@ -118,7 +120,22 @@
       "tooShort": "Saisissez au moins {{count}} caractères.",
       "tooLong": "Saisissez au maximum {{count}} caractères."
     },
-    "askRestrictedMetaCaption": "{{options}} · {{mode}}"
+    "askRestrictedMetaCaption": "{{options}} · {{mode}}",
+    "questionSkipped": "Ignorée",
+    "answeredByCollaborator": "Répondu par un autre membre",
+    "answeredByCollaboratorNamed": "Répondu par {{name}}",
+    "partiallyAnswered": "Partiellement répondu ({{answered}}/{{total}})",
+    "answerAsFollowUp": "Répondre plus tard",
+    "cancelFollowUp": "Annuler",
+    "sendFollowUp": "Envoyer la réponse",
+    "followUpDisclaimer": "Cette question a expiré. Votre réponse sera envoyée comme un nouveau message avec la question d’origine afin que l’Agent vérifie si elle s’applique encore.",
+    "answeredByOwner": "Répondu par le propriétaire",
+    "closeAllAsync": "Tout fermer",
+    "jumpToSourceImages": "Voir les images associées",
+    "jumpToSourceContext": "Aller à la question d'origine",
+    "followedUpBelow": "Complété plus bas",
+    "followUpSending": "Envoi du complément…",
+    "addFollowUp": "Compléter encore"
   },
   "kinds": {
     "permission": {
@@ -172,7 +189,7 @@
     "confirming": "Retour en arrière",
     "titleLoading": "Vérification de l'impact",
     "titleDefault": "Revenir à ce message ?",
-    "titleEmpty": "Revenir dans la conversation",
+    "titleEmpty": "Retour en arrière : conversation seule",
     "titleError": "Retour en arrière impossible",
     "detailLoading": "Lecture de l'aperçu du retour en arrière des fichiers depuis votre ordinateur.",
     "detailDefault": "Cette action restaure les fichiers ci-dessous et tronque la conversation après ce message.",
@@ -209,7 +226,7 @@
     },
     "goalLabel": "Objectif",
     "goalObjectiveAccessibility": "Contenu de l'objectif",
-    "goalPlaceholder": "Que voulez-vous accomplir ? L'Agent continue de travailler vers cet objectif jusqu'à ce qu'il soit atteint ou qu'une limite soit atteinte.",
+    "goalPlaceholder": "Que voulez-vous accomplir ? L'Agent poursuit cet objectif jusqu'à ce qu'il soit accompli ou qu'une limite soit atteinte.",
     "advancedSettings": "Paramètres avancés",
     "limitsHint": "Sans modification, les limites par défaut de l'ordinateur distant s'appliquent ; l'objectif s'arrête automatiquement dès qu'une limite est atteinte et peut être arrêté manuellement à tout moment ; « Illimité » signifie qu'aucune limite n'est définie.",
     "maxTurns": "Tours max.",
@@ -273,6 +290,7 @@
     "inlineFormActionGeneric": "Saisissez un paramètre sur votre ordinateur"
   },
   "inputHandoff": {
+    "refreshVerification": "Actualiser le code QR",
     "originWarning": {
       "insecure": "Cette page n'utilise pas de connexion sécurisée. Ce que vous saisissez pourrait être lu par d'autres.",
       "ip-address": "Cette page utilise une adresse IP au lieu d'un nom de domaine. Vérifiez qu'il s'agit bien du site attendu.",
@@ -282,7 +300,7 @@
       "embedded-frame": "Ces champs se trouvent dans un autre site intégré à la page. Vérifiez que la source est fiable."
     },
     "agentControlled": "C'est l'Agent qui a ouvert cet écran. Vérifiez qu'il s'agit bien de l'endroit où vous voulez vous connecter avant de le remplir.",
-    "agentPicture": "Ce code provient d'une capture d'écran prise par l'Agent, donc Cindy ne peut pas voir l'écran d'origine ni savoir quand vous avez terminé. Vérifiez qu'il mène au site auquel vous souhaitez vous connecter et choisissez Revenir à Agent après la numérisation.",
+    "agentPicture": "Ce code provient d'une capture d'écran prise par l'Agent, donc Cindy ne peut pas voir l'écran d'origine ni savoir quand vous avez terminé. Vérifiez qu'il mène au site auquel vous souhaitez vous connecter et choisissez Rendre la main à l'Agent après le scan.",
     "error": {
       "decision": "L'opération n'a pas abouti. Réessayez.",
       "stale": "L'écran a changé. Utilisez la version la plus récente.",
@@ -295,7 +313,7 @@
       "expired": "Transfert de saisie terminé après une attente trop longue."
     },
     "failure": {
-      "permission": "Cindy ne peut pas lire l'écran de cet ordinateur. Autorisez Cindy dans Accessibilité, dans les Réglages Système.",
+      "permission": "Cindy ne peut pas lire l’interface de ce Mac. Vérifiez l’autorisation de contrôle de la copie de Cindy en cours d’exécution. Sous macOS 27.3 ou ultérieur, l’autorisation de contrôle se trouve dans « System & App Protection Override ». Sur les versions antérieures, ouvrez Accessibilité. Si Cindy ne peut contrôler que certaines apps, ajoutez aussi celle-ci.",
       "target_gone": "La fenêtre cible a été fermée.",
       "unreadable": "Cet écran ne peut pas être lu. Vous pouvez terminer sur l'ordinateur hôte, puis rendre la main à l'Agent.",
       "action_failed": "Cette action n'a pas eu d'effet. Vérifiez l'écran et réessayez.",
@@ -315,7 +333,7 @@
     "action": {
       "stay": "Pas encore terminé",
       "done": "Rendre la main à l'Agent",
-      "cancel": "Annuler la délégation",
+      "cancel": "Annuler le transfert",
       "claim": "Gérer ici",
       "picture": "Afficher l'écran",
       "backToForm": "Retour au formulaire",
@@ -450,7 +468,7 @@
         "ask_user_question": "Les réponses sont enregistrées comme brouillon ; l'ordinateur continue après l'envoi.",
         "issue_confirm": "Confirmez le titre et le corps avant d'envoyer.",
         "plugin_setup": "La configuration doit être terminée sur l'ordinateur ; vous pouvez annuler cette demande ici.",
-        "fallback": "Le mobile traite les demandes distantes dans l'ordre d'envoi du bureau."
+        "fallback": "Le mobile traite les demandes distantes dans l'ordre d'envoi de l'ordinateur."
       }
     }
   },

@@ -1,24 +1,44 @@
-vi.mock('@/session/TaskDrawerPresentation', () => ({ useTaskDrawerPresentation: () => null, TaskDrawerPresentation: () => null }));
+vi.mock('@/platform/AdaptiveWindowContext', () => ({ useAdaptiveWindow: () => ({
+  regularWidth: true, regularHeight: true, barEdge: 'none', regions: [], reservedRegionsSupported: false,
+  insets: { top: 0, bottom: 0, left: 0, right: 0 }, ...native.window,
+}) }));
+vi.mock('expo-router', () => ({ useSegments: () => ['sessions', '[sessionId]'] }));
+vi.mock('@/hooks/useLoopingAnimation', () => ({ AnimationVisibilityProvider: ({ children }: { children: ReactNode }) => children }));
+vi.mock('@/session/remoteSessionStore', () => ({ RemoteSessionStoreSubscriptionGate: ({ children }: { children: ReactNode }) => children }));
+vi.mock('@/session/TaskDrawerPresentation', async () => {
+  const actual = await vi.importActual<typeof import('@/session/TaskDrawerPresentation')>('@/session/TaskDrawerPresentation');
+  return {
+    TaskDrawerPresentationProvider: actual.TaskDrawerPresentationProvider,
+    useTaskDrawerPresentation: () => (native.presentationEnabled ? actual.useTaskDrawerPresentation() : null),
+    TaskDrawerPresentation: (props: Parameters<typeof actual.TaskDrawerPresentation>[0]) =>
+      native.presentationEnabled ? actual.TaskDrawerPresentation(props) : null,
+  };
+});
 vi.mock('@/session/SharedTaskList', () => ({ useSharedTaskList: () => null, SharedTaskListContent: () => null }));
 vi.mock('@/session/SessionOptionsExpoSheet', () => ({ SessionOptionsPresenter: () => null }));
 vi.mock('@/session/RenameSessionModal', () => ({ RenameSessionModal: () => null }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ user: { id: 'test-owner' } }) }));
 // @vitest-environment jsdom
-import { act, useLayoutEffect, type ReactNode } from 'react';
+import { act, useEffect, useLayoutEffect, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { rubberBand, SessionListDrawer, useSessionListDrawerMotion, useSessionListDrawerOpenGesture } from '@/session/SessionListDrawer';
 import { SessionFloatingDrawer, SessionTaskDrawerProvider } from '@/session/SessionTaskDrawer';
 import { motionDuration } from '@/theme/tokens';
+import { setMobileDebugSink, type MobileDebugLevel, type MobileDebugScope } from '@/debug/mobileDebugLog';
 import type { MobileHomeProps } from '@/session/HomeSurface';
-const native = vi.hoisted(() => ({ home: null as MobileHomeProps | null, widths: [] as number[], mounts: 0, unmounts: 0, instances: 0, residentAvailable: true, sharedAvailable: true, handoffAvailable: false, dock: null as (() => void) | null, activeEffects: 0, reduceMotion: true,
+import type { useSessionPaneDivider } from '@/session/SessionPaneDivider';
+import { ResidentHomeList, ResidentHomeListProvider, useResidentHomeList } from '@/session/ResidentHomeList';
+import { TaskDrawerPresentationProvider } from '@/session/TaskDrawerPresentation';
+const native = vi.hoisted(() => ({ platform: 'ios', presentationEnabled: false, window: { width: 669, height: 951 }, home: null as MobileHomeProps | null, widths: [] as number[], mounts: 0, unmounts: 0, instances: 0, modalMounts: 0, modalUnmounts: 0, modalVisible: null as boolean | null, modalOnShow: null as (() => void) | null, modalOnDismiss: null as (() => void) | null, residentAvailable: true, sharedAvailable: true, handoffAvailable: false, dock: null as (() => void) | null, activeEffects: 0, reduceMotion: true,
   attachedGestures: new Set<unknown>(), routeFocused: true, routeListeners: {} as Record<string, Set<() => void>>,
-  timings: [] as { to: number; config: { duration: number }; done?: (finished: boolean) => void }[], values: [] as { value: any }[], divider: null as any, pans: {} as Record<string, Record<string, (event?: any) => void>>, gesture: {} as Record<string, (event?: any) => void>, cancel: vi.fn() }));
+  timings: [] as { to: number; config: { duration: number }; done?: (finished: boolean) => void }[], values: [] as { value: any }[], divider: null as any, pans: {} as Record<string, Record<string, (...args: any[]) => void>>, gesture: {} as Record<string, (event?: any) => void>, cancel: vi.fn() }));
 vi.mock('@/session/HomeSurface', async () => {
   const { useCallback, useContext, useEffect, useState, useSyncExternalStore } = await import('react');
   const { NavigationContext } = await import('expo-router/react-navigation');
   return { MobileHome: (props: MobileHomeProps) => {
     const navigation = useContext(NavigationContext);
+    const resident = useResidentHomeList(props.width !== undefined);
     const subscribe = useCallback((callback: () => void) => {
       const a = navigation?.addListener('focus', callback);
       const b = navigation?.addListener('blur', callback);
@@ -29,7 +49,9 @@ vi.mock('@/session/HomeSurface', async () => {
     useState(() => ++native.instances);
     native.home = props; native.widths.push(props.width!);
     useEffect(() => { native.mounts++; return () => { native.unmounts++; }; }, []);
-    return <input data-testid="home.retainedSearch" defaultValue="" />;
+    const list = <><input data-testid="home.retainedSearch" defaultValue="" />
+      <button onClick={() => props.onSelectSession?.({ session: { id: 's9' } } as Parameters<NonNullable<MobileHomeProps['onSelectSession']>>[0])}>Task nine</button></>;
+    return resident.enabled ? <ResidentHomeList focused={focused} top={0} left={0} right={0}>{list}</ResidentHomeList> : list;
   } };
 });
 vi.mock('expo-router/react-navigation', async () => {
@@ -38,9 +60,8 @@ vi.mock('expo-router/react-navigation', async () => {
     addListener: (event: string, listener: () => void) => {
       const set = native.routeListeners[event] ??= new Set();
       set.add(listener); return () => { set.delete(listener); };
-    } }) };
+    } }), NavigationRouteContext: createContext({ key: 'route-1', name: 'sessions/[sessionId]' }) };
 });
-vi.mock('@/session/ResidentHomeList', () => ({ LocalHomeList: ({ children }: { children: ReactNode }) => children }));
 vi.mock('@/session/RecentMessageHistories', () => ({ MessageHistoryOverlay: ({ children }: { children: ReactNode }) => children }));
 vi.mock('@/session/NativeResidentHistory', async () => {
   const { View } = await import('react-native');
@@ -49,13 +70,19 @@ vi.mock('@/session/NativeResidentHistory', async () => {
     get NativeTaskDrawerHost() { return native.sharedAvailable ? View : null; },
     get NativeHistorySlot() { return native.residentAvailable ? Slot : null; } };
 });
-vi.mock('@/session/SessionPaneDivider', () => ({ SessionPaneDivider: (props: any) => {
-  native.divider = props;
-  return <div data-testid="session.paneDivider" />;
-} }));
+vi.mock('@/session/SessionPaneDivider', async () => {
+  // Hoisted mock factories run before this test module's React imports initialize.
+  const { useRef } = await import('react');
+  return { PaneEdgeInsetProvider: ({ children }: { children: ReactNode }) => children, usePaneEdgeInset: () => 0,
+    useSessionPaneDivider: (props: Parameters<typeof useSessionPaneDivider>[0]) => {
+      const gesture = useRef({}).current;
+      native.divider = props;
+      return { gesture, edge: props.enabled ? <div data-testid="session.paneDivider" /> : null, rowInset: props.enabled ? 24 : 0 };
+    } };
+});
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock("react-native", async () => {
-  const { createElement } = await import("react");
+  const { createElement, useImperativeHandle, useRef } = await import("react");
   type Props = {
     children?: ReactNode;
     testID?: string;
@@ -65,6 +92,7 @@ vi.mock("react-native", async () => {
     accessibilityElementsHidden?: boolean;
     importantForAccessibility?: string;
     ref?: import("react").Ref<HTMLDivElement>;
+    onLayout?: () => void;
   };
   const View = ({
     children,
@@ -75,8 +103,15 @@ vi.mock("react-native", async () => {
     accessibilityElementsHidden,
     importantForAccessibility,
     ref,
-  }: Props) =>
-    createElement(
+    onLayout,
+  }: Props) => {
+    const element = useRef<HTMLDivElement>(null);
+    useImperativeHandle(ref, () => Object.assign(element.current!, {
+      measureInWindow: (callback: (x: number, y: number, width: number, height: number) => void) => callback(0, 0, 400, 800),
+    }), []);
+    // Native onLayout arrives after parent refs, not during child layout effects.
+    useEffect(() => { onLayout?.(); }, [onLayout]);
+    return createElement(
       "div",
       {
         "data-testid": testID,
@@ -85,14 +120,25 @@ vi.mock("react-native", async () => {
         "data-pointer-events": pointerEvents,
         "data-accessibility-hidden": accessibilityElementsHidden,
         "data-accessibility-importance": importantForAccessibility,
-        ref,
+        ref: element,
       },
       children,
     );
+  };
+  const Modal = ({ children, visible, onShow, onDismiss }: { children: ReactNode; visible: boolean; onShow?: () => void; onDismiss?: () => void }) => {
+    native.modalVisible = visible;
+    native.modalOnShow = onShow ?? null;
+    native.modalOnDismiss = onDismiss ?? null;
+    useEffect(() => {
+      native.modalMounts++;
+      return () => { native.modalUnmounts++; };
+    }, []);
+    return visible ? <div data-testid="native.modal">{children}</div> : null;
+  };
   return {
     View,
     Pressable: View,
-    Modal: ({ children, visible }: { children: ReactNode; visible: boolean }) => visible ? <div data-testid="native.modal">{children}</div> : null,
+    Modal,
     AccessibilityInfo: { setAccessibilityFocus: vi.fn() },
     AppState: {
       get currentState() { return 'active'; },
@@ -108,8 +154,8 @@ vi.mock("react-native", async () => {
       absoluteFill: {},
     },
     Platform: {
-      OS: "ios",
-      select: (values: Record<string, unknown>) => values.ios ?? values.default,
+      get OS() { return native.platform; },
+      select: (values: Record<string, unknown>) => values[native.platform] ?? values.default,
     },
   };
 });
@@ -123,6 +169,7 @@ vi.mock("react-native-reanimated", async () => {
       if (!native.values.includes(ref.current)) native.values.push(ref.current);
       return ref.current;
     },
+    useDerivedValue: (read: () => unknown) => ({ get value() { return read(); } }),
     useAnimatedStyle: () => ({}),
     useAnimatedReaction: () => undefined,
     Easing: { bezier: () => undefined },
@@ -145,13 +192,18 @@ vi.mock("@/platform/gestureHandler", async () => {
     }, [gesture]);
     return children;
   },
-  GestureHandlerRootView: ({ children }: { children: ReactNode }) => children,
+  GestureHandlerRootView: ({ children, style }: { children: ReactNode; style: unknown }) => {
+    const geometry = Object.assign({}, ...[style].flat());
+    return <div data-testid="drawer.window" style={{ width: geometry.width, height: geometry.height }}>{children}</div>;
+  },
   Gesture: {
     // panel: activeOffsetX(-16); dimmed area: activeOffsetX([-16, 16]); task pull-out: activeOffsetX(16).
     Pan: () => {
-      const handlers: Record<string, (event?: any) => void> = {};
+      const handlers: Record<string, any> = {};
       const chain = {
         enabled: () => chain,
+        hitSlop: (slop: unknown) => { handlers.hitSlop = slop; return chain; },
+        onTouchesDown: (callback: (...args: any[]) => void) => { handlers.touchesDown = callback; return chain; },
         activeOffsetX: (offset: number | number[]) => {
           const kind = Array.isArray(offset) ? 'scrim' : offset < 0 ? 'panel' : 'open';
           if (kind === 'panel') native.gesture = handlers; else native.pans[kind] = handlers;
@@ -195,7 +247,8 @@ describe('shared Home drawer host', () => {
     onSelectSession: vi.fn(), runNavigation: vi.fn((action: () => void) => action()), open: true, width: 320 };
   beforeEach(() => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-    native.home = null; native.widths = []; native.mounts = 0; native.unmounts = 0; native.instances = 0; native.residentAvailable = true; native.sharedAvailable = true; native.handoffAvailable = false; native.dock = null; native.activeEffects = 0;
+    native.platform = 'ios'; native.presentationEnabled = false; native.window = { width: 669, height: 951 };
+    native.home = null; native.widths = []; native.mounts = 0; native.unmounts = 0; native.instances = 0; native.modalMounts = 0; native.modalUnmounts = 0; native.modalVisible = null; native.modalOnShow = null; native.modalOnDismiss = null; native.residentAvailable = true; native.sharedAvailable = true; native.handoffAvailable = false; native.dock = null; native.activeEffects = 0;
     native.attachedGestures = new Set(); native.routeFocused = true; native.routeListeners = {};
     native.values = []; native.gesture = {}; native.divider = null; native.pans = {};
     native.reduceMotion = true; native.timings = [];
@@ -206,6 +259,64 @@ describe('shared Home drawer host', () => {
     container = document.createElement('div'); document.body.appendChild(container); root = createRoot(container);
   });
   afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.useRealTimers(); vi.unstubAllGlobals(); });
+  // #10989, unit: real drawer + resident ownership boundary (with and without
+  // TaskDrawerPresentationProvider). Previous tests replaced LocalHomeList with
+  // a passthrough and mocked presentation to null, missing inline iPad lists
+  // hoisted out of the panel to ResidentHomeListProvider. Minimum failure: wide
+  // iOS window (1194x834), persistent drawer, no retainedHeight.
+  it.each([
+    { platform: 'ios', retainedHeight: undefined, nativeHost: true, presentation: false, destination: 'panel' },
+    { platform: 'ios', retainedHeight: undefined, nativeHost: true, presentation: true, destination: 'panel' },
+    { platform: 'ios', retainedHeight: 800, nativeHost: false, presentation: false, destination: 'panel' },
+    { platform: 'ios', retainedHeight: 800, nativeHost: true, presentation: false, destination: 'retainedHost' },
+    { platform: 'android', retainedHeight: undefined, nativeHost: false, presentation: false, destination: 'root' },
+  ])('keeps selectable tasks and search in $destination on $platform (height=$retainedHeight, native=$nativeHost, presentation=$presentation)', async ({ platform, retainedHeight, nativeHost, presentation, destination }) => {
+    native.platform = platform; native.presentationEnabled = presentation; native.window = { width: 1194, height: 834 };
+    native.residentAvailable = nativeHost; native.sharedAvailable = nativeHost;
+    const render = (currentSessionId: string) => {
+      const drawer = <SessionListDrawer {...props} currentSessionId={currentSessionId} persistent width={400} retainedHeight={retainedHeight} />;
+      return root.render(<ResidentHomeListProvider>
+        {presentation ? <TaskDrawerPresentationProvider>{drawer}</TaskDrawerPresentationProvider> : drawer}
+      </ResidentHomeListProvider>);
+    };
+    await act(async () => render('s1'));
+    const panel = container.querySelector('[data-testid="sessionDrawer.panel"]')!;
+    const retained = container.querySelector('[data-testid="sessionDrawer.retainedHost"]');
+    const search = container.querySelector<HTMLInputElement>('[data-testid="home.retainedSearch"]')!;
+    expect(search).not.toBeNull();
+    expect(panel.contains(search)).toBe(destination === 'panel');
+    expect(retained?.contains(search) ?? false).toBe(destination === 'retainedHost');
+    search.value = 'kept filter';
+    await act(async () => (container.querySelector('button') as HTMLButtonElement).click());
+    expect(props.onSelectSession).toHaveBeenCalledWith({ session: { id: 's9' } });
+    await act(async () => render('s2'));
+    expect(container.querySelector('[data-testid="home.retainedSearch"]')).toBe(search);
+    expect(search.value).toBe('kept filter');
+  });
+  // Unit regression: the floating surface must cover the adaptive window on its
+  // first commit, including reopen after rotation; existing tests only checked
+  // that a Modal existed. Native frame timing remains a device-level check.
+  it('sizes the first floating frame from the live window, including reopen after rotation', async () => {
+    const render = (open: boolean) => root.render(<SessionListDrawer {...props} aboveSystemBar open={open} />);
+    await act(async () => render(true));
+    const window = () => container.querySelector<HTMLElement>('[data-testid="drawer.window"]')!;
+    expect([window().style.width, window().style.height]).toEqual(['669px', '951px']);
+    await act(async () => render(false));
+    native.window = { width: 951, height: 669 };
+    await act(async () => render(true));
+    expect([window().style.width, window().style.height]).toEqual(['951px', '669px']);
+  });
+  // Unit regression: publishing the same drawer controls must not rerender all
+  // Home rows. Existing lifetime tests caught remounts, not redundant renders.
+  it('does not rerender Home for unchanged drawer controls but applies changed width', async () => {
+    const render = (width = 320) => root.render(<SessionListDrawer {...props} width={width} />);
+    await act(async () => render());
+    const renders = native.widths.length;
+    await act(async () => render());
+    expect(native.widths).toHaveLength(renders);
+    await act(async () => render(400));
+    expect(native.home?.width).toBe(400);
+  });
   it('keeps the departing column mounted on blur and pauses its work', async () => {
     const render = (focused: boolean) => root.render(
       <SessionTaskDrawerProvider enabled focused={focused} windowHeight={900} topInset={0} floatingWidth={400}
@@ -255,26 +366,59 @@ describe('shared Home drawer host', () => {
     await act(async () => render(true));
     const search = container.querySelector<HTMLInputElement>('[data-testid="home.retainedSearch"]')!;
     search.value = 'kept filter';
-    expect(native.home?.onSelectSession).toBe(columnSelect);
+    const item = { session: { id: 's9' } } as Parameters<NonNullable<MobileHomeProps['onSelectSession']>>[0];
+    const selectedBy = (owner: typeof columnSelect) => {
+      columnSelect.mockClear(); floatingSelect.mockClear();
+      native.home!.onSelectSession!(item);
+      return owner.mock.calls.length === 1 && columnSelect.mock.calls.length + floatingSelect.mock.calls.length === 1;
+    };
+    expect(selectedBy(columnSelect)).toBe(true);
     await act(async () => render(false));
     expect(native.activeEffects).toBe(0);
     await act(async () => render(false, true));
-    expect(native.home?.onSelectSession).toBe(floatingSelect);
+    expect(selectedBy(floatingSelect)).toBe(true);
     // Rotation completes the old overlay handoff without hiding the list.
     props.onClosed.mockClear();
     await act(async () => render(true, false, true));
     expect(props.onClosed).toHaveBeenCalledTimes(1);
     expect(native.home?.newSessionInHeader).toBe(false);
     await act(async () => render(true));
-    expect(native.home?.onSelectSession).toBe(columnSelect);
+    expect(selectedBy(columnSelect)).toBe(true);
     await act(async () => render(false, true, true, 's2'));
     expect(native.home?.currentSessionId).toBe('s2');
-    expect(native.home?.onSelectSession).toBe(floatingSelect);
+    expect(selectedBy(floatingSelect)).toBe(true);
     expect(container.querySelector('[data-testid="home.retainedSearch"]')).toBe(search);
     expect(search.value).toBe('kept filter');
     expect(native.instances).toBe(1);
     expect(native.unmounts).toBe(0);
     expect(container.querySelectorAll('[data-testid="sessionDrawer.retainedHost"]')).toHaveLength(1);
+  });
+  it('renders the retained list for its own changes only, not for outer renders or replaced callbacks', async () => {
+    // Regression 2026-11-12 (pulling the floating list out felt slow on a wide portrait window): the task
+    // layout rebuilt the Home element on each of its renders and the route replaced its callbacks on
+    // opening, so the whole list rendered again before the panel could appear and on every layout render.
+    const owners = [{ select: vi.fn(), run: vi.fn() }, { select: vi.fn(), run: vi.fn() }];
+    const render = (open: boolean, owner = 0) => root.render(
+      <SessionTaskDrawerProvider enabled focused windowHeight={900} topInset={0} floatingWidth={400}
+        column={<SessionListDrawer {...props} persistent={false} open={false} width={0} />}>
+        <SessionFloatingDrawer {...props} aboveSystemBar width={400} retainedHeight={900} open={open} overlayMounted={open}
+          onSelectSession={owners[owner]!.select} runNavigation={owners[owner]!.run} />
+      </SessionTaskDrawerProvider>,
+    );
+    await act(async () => render(false));
+    await act(async () => { vi.runAllTimers(); });
+    const prepared = native.widths.length;
+    expect(prepared).toBeGreaterThan(0);
+    await act(async () => render(false));
+    expect(native.widths.length).toBe(prepared);
+    await act(async () => render(true, 1));
+    // The one render left is Home resuming its own work on becoming visible.
+    expect(native.widths.length).toBe(prepared + 1);
+    const item = { session: { id: 's9' } } as Parameters<NonNullable<MobileHomeProps['onSelectSession']>>[0], action = () => undefined;
+    native.home!.onSelectSession!(item); native.home!.runNavigation!(action);
+    expect(owners[1]!.select).toHaveBeenCalledWith(item); expect(owners[1]!.run).toHaveBeenCalledWith(action);
+    expect(owners[0]!.select).not.toHaveBeenCalled(); expect(owners[0]!.run).not.toHaveBeenCalled();
+    expect(native.instances).toBe(1);
   });
   it.each([true, false])('docks immediately with open=%s, without an exit animation or focus gap', async openAtRotation => {
     native.reduceMotion = false;
@@ -451,6 +595,25 @@ describe('shared Home drawer host', () => {
     expect(firstCommit).toEqual([true]);
     expect(native.mounts).toBe(1);
   });
+  // Unit, #11621: on platforms without interactive stack pop, a cancelled or
+  // short link-return swipe must leave both the task and the drawer in place.
+  it('pops a linked task only on a committed swipe without moving the drawer', async () => {
+    const onSwipeBack = vi.fn(), onOpen = vi.fn();
+    function Probe() {
+      useSessionListDrawerOpenGesture({ motion: useSessionListDrawerMotion(), enabled: true,
+        width: 320, onSwipeBack, onOpen, onCancel: vi.fn(), onSettle: vi.fn() });
+      return null;
+    }
+    await act(async () => root.render(<Probe />));
+    const swipe = native.pans.open!;
+    swipe.start?.({ translationX: 20 });
+    swipe.end!({ translationX: 30, velocityX: 0 }, true);
+    swipe.end!({ translationX: 220, velocityX: 0 }, false);
+    expect(onSwipeBack).not.toHaveBeenCalled();
+    swipe.end!({ translationX: 220, velocityX: 0 }, true);
+    expect(onSwipeBack).toHaveBeenCalledOnce();
+    expect(onOpen).not.toHaveBeenCalled();
+  });
   it.each(['running', 'finished'])('does not replay a fast pull when React opens after its native animation is %s', async (phase) => {
     native.reduceMotion = false;
     let motion: ReturnType<typeof useSessionListDrawerMotion>;
@@ -546,7 +709,8 @@ describe('shared Home drawer host', () => {
     }
   });
   // User request 2026-11-06: the floating drawer's edge drags the shared width like the
-  // side column, without showing a grip. The handle is a sibling of the panel, never the close gesture's child.
+  // side column, without showing a grip. User decision 2026-11-12: its drag band sits
+  // on the overlay above the panel and dimmed area, so taps near the edge reach them.
   it('resizes the floating drawer from its edge and drops the handle when docked or closing', async () => {
     native.reduceMotion = false;
     const onResize = vi.fn();
@@ -555,15 +719,33 @@ describe('shared Home drawer host', () => {
     const divider = container.querySelector('[data-testid="session.paneDivider"]');
     expect(divider).not.toBeNull();
     expect(container.querySelector('[data-testid="sessionDrawer.panel"]')?.contains(divider)).toBe(false);
-    expect(native.divider).toMatchObject({ width: 320, left: 320, bounds: resize.bounds, grip: false });
+    expect(native.divider).toMatchObject({ enabled: true, width: 320, left: 320, bounds: resize.bounds });
     native.divider.onResize(480);
     expect(onResize).toHaveBeenCalledWith(480);
-    expect(divider?.parentElement?.getAttribute('data-pointer-events')).toBe('box-none');
+    // A coarse move can satisfy every recognizer at once and the deeper one wins:
+    // the close and dimmed-area gestures leave the edge's 24pt band to resizing.
+    expect(native.gesture.hitSlop).toEqual({ right: -24 });
+    const [progress, dragX] = native.values;
+    // PR #10153 / discussion_r4548014936, unit: the old test only covered fully
+    // open geometry. A half-open rebound must move both resize and scrim gates
+    // without a React render; otherwise visible scrim drags fall into a dead zone.
+    progress!.value = 0.75;
+    dragX!.value = -20;
+    expect(native.divider.getLeft()).toBe(220);
+    const fail = vi.fn();
+    native.pans.scrim.touchesDown({ allTouches: [{ x: 230 }] }, { fail });
+    expect(fail).toHaveBeenCalledOnce();
+    fail.mockClear();
+    native.pans.scrim.touchesDown({ allTouches: [{ x: 250 }] }, { fail });
+    expect(fail).not.toHaveBeenCalled();
+    // At the original edge there is now scrim, so it must remain draggable.
+    native.pans.scrim.touchesDown({ allTouches: [{ x: 320 }] }, { fail });
+    expect(fail).not.toHaveBeenCalled();
     // Mid-exit the drawer is still mounted; its edge must not take a new drag.
     await act(async () => root.render(<SessionListDrawer {...props} resize={resize} open={false} />));
-    expect(container.querySelector('[data-testid="session.paneDivider"]')?.parentElement
-      ?.getAttribute('data-pointer-events')).toBe('none');
+    expect(native.divider.enabled).toBe(false);
     await act(async () => root.render(<SessionListDrawer {...props} resize={resize} persistent />));
+    expect(native.divider.enabled).toBe(false);
     expect(container.querySelector('[data-testid="session.paneDivider"]')).toBeNull();
   });
   // User request 2026-11-06 (revised): the edge only resizes, elastic past its bounds;
@@ -704,8 +886,10 @@ describe('shared Home drawer host', () => {
   });
   it('hosts the complete Home with container width, selection and the navigation coordinator', async () => {
     await act(async () => root.render(<SessionListDrawer {...props} persistent newSessionInSystemBar />));
-    expect(native.home).toMatchObject({ width: 320, currentSessionId: 's1', newSessionInSystemBar: true,
-      onSelectSession: props.onSelectSession, runNavigation: props.runNavigation });
+    expect(native.home).toMatchObject({ width: 320, currentSessionId: 's1', newSessionInSystemBar: true });
+    const item = { session: { id: 's9' } } as Parameters<NonNullable<MobileHomeProps['onSelectSession']>>[0], action = vi.fn();
+    native.home!.onSelectSession!(item); native.home!.runNavigation!(action);
+    expect(props.onSelectSession).toHaveBeenCalledWith(item); expect(props.runNavigation).toHaveBeenCalledWith(action);
     expect(container.querySelector('[data-testid="sessionDrawer.home"]')).toBeNull();
     expect(container.querySelector('[data-testid="sessionDrawer.scrim"]')).toBeNull();
   });
@@ -738,6 +922,55 @@ describe('shared Home drawer host', () => {
     expect(native.unmounts).toBe(1);
     expect(props.onClosed).toHaveBeenCalledTimes(1);
     expect(container.querySelector('[data-testid="sessionDrawer.overlay"]')).toBeNull();
+  });
+  // Unit regression (iOS Fabric Modal teardown): closing or docking a floating
+  // drawer previously unmounted <Modal visible> directly while visible=true,
+  // triggering Fabric's snapshot teardown without controlled onDismiss. Keep the
+  // <Modal> mounted after first open and dismiss via visible={false}.
+  it('keeps the floating Modal mounted and dismisses via visible=false across close and handoff', async () => {
+    native.handoffAvailable = true;
+    const logs: Array<{ level: MobileDebugLevel; scope: MobileDebugScope; args: unknown[] }> = [];
+    setMobileDebugSink((level, scope, args) => { logs.push({ level, scope, args }); });
+    const render = (open: boolean, persistent = false) => root.render(
+      <SessionListDrawer {...props} open={open} persistent={persistent} aboveSystemBar={!persistent} retainedHeight={900} />,
+    );
+    try {
+      await act(async () => render(false));
+      expect(native.modalMounts).toBe(0);
+
+      await act(async () => render(true));
+      expect(native.modalMounts).toBe(1);
+      expect(native.modalUnmounts).toBe(0);
+      expect(native.modalVisible).toBe(true);
+      await act(async () => native.modalOnShow?.());
+
+      // Closing transitions visible to false without unmounting the Modal host.
+      await act(async () => render(false));
+      expect(native.modalMounts).toBe(1);
+      expect(native.modalUnmounts).toBe(0);
+      expect(native.modalVisible).toBe(false);
+      expect(container.querySelector('[data-testid="native.modal"]')).toBeNull();
+      expect(props.onClosed).toHaveBeenCalledTimes(1);
+      await act(async () => native.modalOnDismiss?.());
+
+      // Rotation handoff keeps the same Modal alive and hides via visible=false after docking.
+      await act(async () => render(true, false));
+      expect(native.modalMounts).toBe(1);
+      expect(native.modalVisible).toBe(true);
+      await act(async () => render(true, true));
+      expect(native.modalVisible).toBe(true);
+      await act(async () => native.dock?.());
+      expect(native.modalMounts).toBe(1);
+      expect(native.modalUnmounts).toBe(0);
+      expect(native.modalVisible).toBe(false);
+
+      const modalEvents = logs
+        .filter(entry => entry.scope === 'lifecycle' && entry.args[0] === 'task drawer modal')
+        .map(entry => (entry.args[1] as { event?: string })?.event);
+      expect(modalEvents).toEqual(['present', 'show', 'hide', 'dismiss', 'present', 'hide']);
+    } finally {
+      setMobileDebugSink(undefined);
+    }
   });
 });
 
@@ -781,6 +1014,7 @@ describe('pulling the floating list out from the task', () => {
     pull.finalize!();
     expect(onCancel).toHaveBeenCalledTimes(2);
     expect(onSettle).toHaveBeenCalledTimes(4);
+    expect(onSettle.mock.calls).toEqual([[false], [true], [true], [false]]);
     await act(async () => probeRoot.unmount());
   });
 });

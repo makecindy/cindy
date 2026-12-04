@@ -1,11 +1,20 @@
 // @vitest-environment jsdom
+import { createElement } from 'react';
 const projectMove = vi.hoisted(() => ({ allowed: false, open: vi.fn(), parentClosed: vi.fn() }));
+// 小饼图(QuotaLeftPie)用到的 SVG 库拖着 react-native 的 Flow 语法，node 里读不了：换成普通元素。
+// 混合余额是菜单用量的辅助读取，不在这几条用例的范围里：读不到时菜单照旧按单个账号显示。
+vi.mock('@/session/useSessionMixedBalance', () => ({ useSessionMixedBalance: () => null }));
+vi.mock('react-native-svg', () => ({
+  default: ({ children, ...props }: any) => createElement('svg', props, children),
+  Circle: (props: any) => createElement('circle', props),
+}));
 vi.mock('@/session/SessionProjectMoveSheet', () => ({
   sessionAllowsProjectMove: () => projectMove.allowed,
   useSessionProjectMoveSheet: () => ({ ...projectMove, sheet: null }),
 }));
 vi.mock('@/session/TaskTags', () => ({ TaskTagsPanel: () => <div data-testid="session.testTags" /> }));
 vi.mock('@/session/SessionPrLinks', () => ({ SessionPrLinks: () => null }));
+vi.mock('@/session/SessionMenuPrLinks', () => ({ SessionMenuPrLinks: () => null }));
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
@@ -275,3 +284,6 @@ it('opens project moving from task details after the menu closes', async () => {
     await act(async () => root.unmount());
   }
 });
+
+// These menu tests exercise the entry only; the project form owns native media dependencies.
+vi.mock('../session/ProjectSettingsSheet', () => ({ ProjectSettingsSheet: () => null }));

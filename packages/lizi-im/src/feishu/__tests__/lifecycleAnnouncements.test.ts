@@ -112,6 +112,28 @@ afterEach(async () => {
 });
 
 describe('Feishu lifecycle announcements across shared-profile instances', () => {
+  /**
+   * Host profile holds must close ingress without an offline notice, while
+   * retaining credentials so the same instance can reconnect after release.
+   * Smallest input: one configured socket, a pause, then a reconnect.
+   * Tier: transport unit test with the production FeishuIM and an SDK fake.
+   */
+  it('pauses a configured connection without an offline notice and resumes it', async () => {
+    const host = makeHost('', true);
+    const im = await connect(host, { ipc: false, shouldAnnounceLifecycle: () => true });
+    const onMessage = vi.fn();
+    im.onMessage(onMessage);
+    await im.pause();
+    expect(sdk.sockets[0].close).toHaveBeenCalledOnce();
+    expect(im.getStatus().kind).toBe('idle');
+    expect(sentTexts()).toEqual([messages.lifecycle.online]);
+    await im.reconnect();
+    await receive(1, 'om_after_host_release');
+    expect(onMessage).toHaveBeenCalledWith(expect.objectContaining({ text: 'hihi' }));
+    expect(sentTexts()).not.toContain(messages.lifecycle.offlineNotice);
+    expect(host.secrets.write).not.toHaveBeenCalled();
+  });
+
   it.each(['', 'companion:'])('secondary exit keeps primary online without a false notice (prefix=%s)', async (secretKeyPrefix) => {
     const host = makeHost(secretKeyPrefix);
     const options = { secretKeyPrefix, ipc: false };

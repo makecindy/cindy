@@ -1,7 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
+import { classifyCodexError } from '../../../../../../packages/maker-core/src/agents/codex/translator.js';
 import * as openaiCompletions from '@earendil-works/pi-ai/api/openai-completions';
-import { PROVIDER_MODEL_CATALOG, BUNDLED_CATALOG, buildUserProvider, modelProtocolComparison, parseModelsListResponse, mergeDiscoveredRuntimeModels } from '@cindy/model-providers';
-import { probePiProvider, createPiProviderFetch, handlePiProviderRequest, hostCredentialEndpointAllowed, invocationModelRecord, nativeBridgeApiKey, NATIVE_ADAPTER_ERROR_BODY_LIMIT, NATIVE_BRIDGE_SESSION_HEADER, readBoundedResponseText } from '../pi-provider-transport.js';
+import { SseTranslator } from '@cindy/anthropic-responses-bridge';
+import { PROVIDER_MODEL_CATALOG, BUNDLED_CATALOG, buildUserProvider, modelProtocolComparison, parseModelsListResponse, mergeDiscoveredRuntimeModels, providerPresetModelRecord } from '@cindy/model-providers';
+import { probePiProvider, createPiProviderFetch, handlePiProviderRequest, hostCredentialEndpointAllowed, invocationModelRecord, nativeBridgeApiKey, NATIVE_ADAPTER_ERROR_BODY_LIMIT, NATIVE_BRIDGE_SESSION_HEADER, readBoundedResponseText, sanitizePiAssistantContent } from '../pi-provider-transport.js';
+import { buildRouteDecision } from '../provider-route.js';
+import { withCopilotForwardHeaders } from '../copilot-account-url.js';
 
 vi.mock('@earendil-works/pi-ai/api/openai-completions', async (importOriginal) => ({
   ...await importOriginal<typeof import('@earendil-works/pi-ai/api/openai-completions')>(),
@@ -13,6 +17,112 @@ const reply = [
 ].map(value => `data: ${JSON.stringify(value)}\n\n`).join('') + 'data: [DONE]\n\n';
 
 describe('Pi-owned transport for Cindy harnesses', () => {
+  it('drops empty thinking signatures while retaining substantive assistant output', () => {
+    expect(sanitizePiAssistantContent([
+      { type: 'thinking', thinking: 'stale', thinkingSignature: '' },
+      { type: 'text', text: 'keep this' },
+    ] as never)).toEqual([{ type: 'text', text: 'keep this' }]);
+  });
+
+  // #10269, unit: the ID-only model on a Messages connection must carry its
+  // Chat identity through the installed serializer, including a tool result.
+  // Descriptor-only tests cannot catch SDK compatibility/header regressions.
+  it.each(['claude-code', 'codex', 'pi'] as const)('round-trips Copilot Carbon text and tools for %s', async agent => {
+    const upstream = 'https://api.individual.githubcopilot.com';
+    const provider = buildUserProvider({ id: 'copilot-carbon', name: 'Copilot', runtimes: {
+      [agent]: { baseUrl: upstream, wireProtocol: 'anthropic-messages', catalogPresetId: 'github-copilot',
+        models: [{ id: 'gemini-4-carbon', name: 'Carbon' }] },
+    } }, { presets: BUNDLED_CATALOG.presets });
+    const model = provider.models[agent]![0];
+    const row = invocationModelRecord(model, upstream)!;
+    const frames = [
+      { choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0, id: 'carbon-call',
+        type: 'function', function: { name: 'lookup', arguments: '{"key":"fixture"}' } }] } }] },
+      { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] },
+    ].map(frame => `data: ${JSON.stringify(frame)}\n\n`).join('') + 'data: [DONE]\n\n';
+    const requests: Record<string, any>[] = [];
+    const send = createPiProviderFetch({ row, providerId: provider.id, apiKey: 'fixture-copilot-token',
+      fetchImpl: async (url, init) => {
+        expect(String(url)).toBe(`${upstream}/chat/completions`);
+        const headers = new Headers(init?.headers);
+        expect(headers.get('authorization')).toBe('Bearer fixture-copilot-token');
+        expect(headers.get('copilot-integration-id')).toBe('vscode-chat');
+        expect(headers.get('editor-version')).toBe(row.execution.pi.headers!['Editor-Version']);
+        expect(headers.get('editor-plugin-version')).toBe(row.execution.pi.headers!['Editor-Plugin-Version']);
+        const body = JSON.parse(String(init?.body));
+        requests.push(body);
+        expect(body).toMatchObject({ model: 'gemini-4-carbon', stream: true });
+        expect(body).not.toHaveProperty('store');
+        expect(body.reasoning_effort).toBe('high');
+        expect(body.messages.some((message: { role: string }) => message.role === 'developer')).toBe(false);
+        return new Response(requests.length === 1 ? frames : reply, { headers: { 'content-type': 'text/event-stream' } });
+      },
+    });
+    const input = [{ role: 'user', content: 'Look up fixture' }];
+    const options = { model: model.id, instructions: 'Use lookup', stream: true, store: true,
+      reasoning: { effort: 'high' }, tools: [{ type: 'function', name: 'lookup', strict: true,
+        parameters: { type: 'object', properties: { key: { type: 'string' } }, required: ['key'] } }] };
+    const first = await (await send('https://unused.invalid', { body: JSON.stringify({ ...options, input }) })).text();
+    const events = first.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
+    const call = events.find(event => event.type === 'response.completed')?.response.output
+      .find((item: { type: string }) => item.type === 'function_call');
+    expect(call).toMatchObject({ type: 'function_call', call_id: 'carbon-call', name: 'lookup', arguments: '{"key":"fixture"}' });
+    // Pi tools are non-strict; supportsStrictMode permits the SDK's explicit
+    // false rather than forcing strict validation on arbitrary agent tools.
+    expect(requests[0].tools[0].function.strict).toBe(false);
+    const second = await (await send('https://unused.invalid', { body: JSON.stringify({ ...options,
+      input: [...input, call, { type: 'function_call_output', call_id: call.call_id, output: 'fixture result' }],
+    }) })).text();
+    expect(requests).toHaveLength(2);
+    expect(requests[1].messages).toContainEqual(expect.objectContaining({ role: 'tool', tool_call_id: 'carbon-call', content: 'fixture result' }));
+    expect(second).toContain('response.completed');
+    expect(second).toContain('Hello');
+    expect(second).not.toContain('response.failed');
+  });
+
+  // Native bridge regression: create_worker is a prefix of create_workers, so
+  // ChatSseTranslator defers its item until finish(). A reasoning-history item
+  // must not reuse that reserved output_index or Anthropic loses the tool call.
+  // Unit: real native adapter -> Responses SSE -> Anthropic SSE, fake fetch only;
+  // previous tests checked response.completed without consuming the second bridge.
+  it.each([
+    [true, false], [true, true], [false, false],
+  ])('preserves deferred native tool calls (prefix=%s, text=%s)', async (prefix, text) => {
+    const name = 'mcp__cindy_orca__create_worker';
+    const row = PROVIDER_MODEL_CATALOG.providers['opencode-go'].find(model => model.id === 'deepseek-v4.1-flash')!;
+    const upstream = [
+      { choices: [{ index: 0, delta: { role: 'assistant', reasoning_content: 'Plan' } }] },
+      ...(text ? [{ choices: [{ index: 0, delta: { content: 'Starting.' } }] }] : []),
+      { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'fixture-call', type: 'function',
+        function: { name, arguments: '{"label":"fixture"}' } }] } }] },
+      { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 12, completion_tokens: 5 } },
+    ].map(value => `data: ${JSON.stringify(value)}\n\n`).join('') + 'data: [DONE]\n\n';
+    const send = createPiProviderFetch({ row, providerId: 'opencode-go', apiKey: 'fixture-key',
+      fetchImpl: async () => new Response(upstream, { headers: { 'content-type': 'text/event-stream' } }) });
+    const response = await send('https://unused.invalid', { body: JSON.stringify({ model: row.id, stream: true,
+      input: 'fixture', tools: [name, ...(prefix ? [`${name}s`] : [])].map(tool => ({ type: 'function', name: tool,
+        parameters: { type: 'object', properties: { label: { type: 'string' } } } })),
+    }) });
+    const events = (await response.text()).split('\n').filter(line => line.startsWith('data: '))
+      .map(line => JSON.parse(line.slice(6)));
+    const translator = new SseTranslator(row.id);
+    const anthropic = events.flatMap(event => translator.push(event));
+    anthropic.push(...translator.finish());
+    const calls = anthropic.filter(event => event.event === 'content_block_start'
+      && (event.data.content_block as { type?: string })?.type === 'tool_use');
+    expect(calls.map(event => event.data.content_block)).toEqual([
+      expect.objectContaining({ type: 'tool_use', name, id: 'fixture-call' }),
+    ]);
+    const argumentsJson = anthropic.filter(event => event.event === 'content_block_delta'
+      && event.data.index === calls[0].data.index)
+      .map(event => (event.data.delta as { partial_json?: string })?.partial_json ?? '').join('');
+    expect(JSON.parse(argumentsJson)).toEqual({ label: 'fixture' });
+    expect(anthropic.find(event => event.event === 'message_delta')?.data.delta)
+      .toMatchObject({ stop_reason: 'tool_use' });
+    const indices = events.filter(event => event.type === 'response.output_item.added').map(event => event.output_index);
+    expect(new Set(indices).size).toBe(indices.length);
+  });
+
   // #9630 review, unit: a retained preset ID must not reintroduce the same
   // Messages extension through Claude/Codex's native bridge descriptor.
   it('keeps message-scoped effort out of an edited Anthropic preset bridge', () => {
@@ -97,17 +207,31 @@ describe('Pi-owned transport for Cindy harnesses', () => {
   });
   // PR server#1096 P1: route-label checks missed the SDK appending /v1/messages
   // to a versioned base. Exercise the production default and official serializer.
-  it.each(['agnes', 'openhubs'].flatMap(id => (['claude-code', 'pi', 'codex'] as const).map(agent => [id, agent] as const)))
+  it.each(['agnes', 'openhubs', 'tokenrhythm', 'command-code'].flatMap(id => (['claude-code', 'pi', 'codex'] as const).map(agent => [id, agent] as const)))
   ('sends %s %s defaults to a single version prefix', async (id, agent) => {
     const preset = BUNDLED_CATALOG.presets!.find(p => p.id === id)!;
     const runtime = preset.runtimes[agent]!;
+    const roots: Record<string, string> = {
+      agnes: 'https://apihub.agnes-ai.com',
+      openhubs: 'https://openhubs.zhidemai.com',
+      tokenrhythm: 'https://tokenrhythm.studio',
+      'command-code': 'https://api.commandcode.ai/provider',
+    };
+    const root = roots[id];
     const provider = buildUserProvider({ id: 'agnes-request', name: 'Agnes', runtimes: {
-      [agent]: { ...runtime, catalogPresetId: id },
+      [agent]: { ...runtime, catalogPresetId: id, models: runtime.models.length ? runtime.models : [{ id: 'vendor/model-fixture', name: 'Simulated account model' }] },
     } }, { presets: BUNDLED_CATALOG.presets, modelRegistry: BUNDLED_CATALOG.modelRegistry });
     const model = provider.models[agent]![0];
-    const row = invocationModelRecord(model, model.route?.baseUrl ?? runtime.baseUrl)!;
+    const api = id === 'command-code'
+      ? { 'claude-code': 'anthropic-messages', codex: 'openai-responses', pi: 'openai-completions' } as const
+      : undefined;
+    const row = invocationModelRecord(model, model.route?.baseUrl ?? runtime.baseUrl, api?.[agent])!;
+    expect(row).toBeDefined();
     let destination = '';
-    const send = createPiProviderFetch({ row, providerId: provider.id, apiKey: 'fixture-key', fetchImpl: async (url) => {
+    const decision = buildRouteDecision(provider.routing[agent]!, null, agent, 'fixture-key')!;
+    const send = createPiProviderFetch({ row, providerId: provider.id, apiKey: 'fixture-key', headers: decision.headerOverride, fetchImpl: async (url, init) => {
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer fixture-key');
+      expect(JSON.parse(String(init?.body)).model).toBe(model.id);
       destination = String(url);
       const events = [
         { type: 'message_start', message: { id: 'msg-agnes', type: 'message', role: 'assistant', model: model.id, content: [], stop_reason: null, usage: { input_tokens: 1, output_tokens: 0 } } },
@@ -122,10 +246,10 @@ describe('Pi-owned transport for Cindy harnesses', () => {
     const result = await (await send('https://unused.invalid', { body: JSON.stringify({
       model: model.id, input: 'Hello', max_output_tokens: 1024, stream: true,
     }) })).text();
-    expect(destination.split('?')[0]).toBe(`https://${id === 'agnes' ? 'apihub.agnes-ai.com' : 'openhubs.zhidemai.com'}/v1/${agent === 'pi' ? 'chat/completions' : agent === 'codex' ? 'responses' : 'messages'}`);
+    expect(destination.split('?')[0]).toBe(`${root}/v1/${agent === 'pi' ? 'chat/completions' : agent === 'codex' ? 'responses' : 'messages'}`);
     expect(result).toContain('response.completed');
     expect(result).not.toContain('response.failed');
-    expect(runtime.modelsUrl).toBe(`https://${id === 'agnes' ? 'apihub.agnes-ai.com' : 'openhubs.zhidemai.com'}/v1/models`);
+    expect(runtime.modelsUrl).toBe(`${root}/v1/models`);
   });
 
   // Tier 2: exercise official serializers, not just selected API labels. Responses
@@ -298,6 +422,55 @@ describe('Pi-owned transport for Cindy harnesses', () => {
   });
 });
 
+it('routes native Gemini probes and harness turns through the selected outbound transport', async () => {
+  const { createServer, request } = await import('node:http');
+  const { once } = await import('node:events');
+  const { createOutboundTransport } = await import('../outbound-fetch.js');
+  const upstreamPaths: string[] = [];
+  const destinations: string[] = [];
+  const upstream = createServer((req, res) => {
+    upstreamPaths.push(req.url!);
+    req.resume();
+    res.writeHead(200, { 'content-type': 'text/event-stream', connection: 'close' });
+    res.end('data: {"candidates":[{"content":{"role":"model","parts":[{"text":"fixture reply"}]},"finishReason":"STOP"}]}\n\n');
+  });
+  upstream.listen(0, '127.0.0.1');
+  await once(upstream, 'listening');
+  const port = (upstream.address() as import('node:net').AddressInfo).port;
+  const proxy = createServer((req, res) => {
+    const target = new URL(req.url!);
+    destinations.push(target.host);
+    const forwarded = request({ hostname: '127.0.0.1', port, method: req.method,
+      path: target.pathname + target.search, headers: req.headers }, response => {
+      res.writeHead(response.statusCode!, response.headers);
+      response.pipe(res);
+    });
+    req.pipe(forwarded);
+  });
+  proxy.listen(0, '127.0.0.1');
+  await once(proxy, 'listening');
+  const proxyPort = (proxy.address() as import('node:net').AddressInfo).port;
+  const transport = createOutboundTransport(() => `http://127.0.0.1:${proxyPort}`, { warn: vi.fn(), debug: vi.fn() });
+  const row = PROVIDER_MODEL_CATALOG.providers.google.find(row => row.id.startsWith('gemini-3'))!;
+  const options = { row, upstream: 'http://gemini.invalid/v1beta', providerId: 'google', apiKey: 'fixture-key', fetchImpl: transport.outboundFetch };
+  try {
+    const probe = await probePiProvider(options, AbortSignal.timeout(3000));
+    const result = await createPiProviderFetch(options)('http://unused.invalid', {
+      body: JSON.stringify({ model: row.id, input: 'ping', stream: true }), signal: AbortSignal.timeout(3000),
+    });
+    const turn = await result.text();
+    expect({ probe: probe.content, turn, destinations, upstreamPaths }).toMatchObject({
+      probe: [{ type: 'text', text: 'fixture reply' }], turn: expect.stringContaining('fixture reply'),
+      destinations: ['gemini.invalid', 'gemini.invalid'],
+      upstreamPaths: Array(2).fill(`/v1beta/models/${row.id}:streamGenerateContent?alt=sse`),
+    });
+  } finally {
+    transport.resetOutboundFetchStateForTest();
+    proxy.close();
+    upstream.close();
+  }
+});
+
 it('keeps native Gemini tool signatures across two turns through Responses history', async () => {
   const { createServer } = await import('node:http');
   const { once } = await import('node:events');
@@ -320,7 +493,7 @@ it('keeps native Gemini tool signatures across two turns through Responses histo
     const row = { ...PROVIDER_MODEL_CATALOG.providers.google.find(row => row.id.startsWith('gemini-3'))!,
       upstream: `http://127.0.0.1:${address.port}/v1beta` };
     const send = createPiProviderFetch({ row, providerId: 'user-google-connection', apiKey: 'fixture-key',
-      fetchImpl: async () => { throw new Error('Google uses its native SDK transport'); } });
+      fetchImpl: globalThis.fetch });
     const firstInput = [{ role: 'user', content: [{ type: 'input_text', text: 'What is the weather?' }] }];
     const tools = [{ type: 'function', name: 'weather', parameters: { type: 'object', properties: { city: { type: 'string' } }, required: ['city'] } }];
     const first = await (await send('https://unused.invalid', { body: JSON.stringify({ model: row.id, input: firstInput, tools, stream: true }) })).text();
@@ -468,7 +641,7 @@ describe('imported Gemini native image capability', () => {
     });
     try {
       const send = createPiProviderFetch({ row, providerId: provider.id, apiKey: 'fixture-key',
-        fetchImpl: async () => { throw new Error('Google uses its native SDK transport'); } });
+        fetchImpl: globalThis.fetch });
       const response = await send('https://unused.invalid', { body: JSON.stringify({ model: id, input: [{ role: 'user', content: [
         { type: 'input_text', text: 'describe the image' },
         // Existing bridge fixture bytes; this checks serialization, not real recognition.
@@ -539,6 +712,57 @@ it.each(['individual', 'business', 'enterprise'])('sends Copilot Responses edito
   expect(captured).toBe(true);
 });
 
+// #11326, unit: the bundled-model tests cannot catch missing defaults for a newly
+// discovered Responses model. Observe the transparent route and the SDK's fetch input.
+it.each([
+  ['individual', '/chat/completions', true],
+  ['business', '/responses', true],
+  ['enterprise', '/v1/messages', true],
+  ['business', '/responses', false],
+  ['enterprise', '/v1/messages', false],
+  ['individual', '/chat/completions', false],
+] as const)('routes discovered Copilot %s %s (official destination=%s)', async (account, path, applies) => {
+  const discoveryBase = `https://api.${account}.githubcopilot.com`;
+  const upstream = applies ? discoveryBase : discoveryBase + '.example.org';
+  const id = 'future-unlisted-model';
+  const discovered = parseModelsListResponse(
+    { data: [{ id, supported_endpoints: [path] }] }, discoveryBase + '/models',
+  );
+  const models = mergeDiscoveredRuntimeModels([], discovered!);
+  const config = {
+    id: 'discovered-copilot',
+    name: 'Copilot',
+    runtimes: { pi: { baseUrl: discoveryBase, wireProtocol: 'openai-responses' as const, catalogPresetId: 'github-copilot', models } },
+  };
+  const provider = buildUserProvider(config, { presets: BUNDLED_CATALOG.presets, modelRegistry: BUNDLED_CATALOG.modelRegistry });
+  const defaults = providerPresetModelRecord('github-copilot', 'gpt-6.1-sol', 'openai-responses')!.execution.pi.headers!;
+  const route = { upstreamOverride: upstream, pathOverride: path };
+  const forward = withCopilotForwardHeaders(route, true, {
+    reqId: 1, method: 'POST', url: path, headers: { 'editor-version': 'custom-editor' },
+  });
+  expect(forward?.pathOverride).toBe(route.pathOverride);
+  const forwardHeaders = new Headers(forward?.headerOverride);
+  for (const [name, value] of Object.entries(defaults)) {
+    expect(forwardHeaders.get(name)).toBe(applies && name.toLowerCase() !== 'editor-version' ? value : null);
+  }
+
+  const row = invocationModelRecord(provider.models.pi![0], discoveryBase)!;
+  const outbound = vi.fn<typeof fetch>(async (_url, _init) =>
+    new Response('data: {"type":"response.completed","response":{"id":"fixture","status":"completed","output":[]}}\n\n',
+      { headers: { 'content-type': 'text/event-stream' } }));
+  const send = createPiProviderFetch({
+    row, providerId: config.id, upstream, copilotOAuth: true, apiKey: 'fixture-token',
+    headers: { 'editor-version': 'custom-editor' }, fetchImpl: outbound,
+  });
+  await (await send('https://unused.invalid', { body: JSON.stringify({ model: id, input: 'ping', max_output_tokens: 16 }) })).text();
+  const [url, init] = outbound.mock.calls[0];
+  expect(String(url)).toBe(upstream + path + (path === '/v1/messages' ? '?beta=true' : ''));
+  const requestHeaders = new Headers(init?.headers);
+  expect(requestHeaders.get('editor-version')).toBe('custom-editor');
+  expect(requestHeaders.get('editor-plugin-version')).toBe(applies ? defaults['Editor-Plugin-Version'] : null);
+  expect(requestHeaders.get('copilot-integration-id')).toBe(applies ? defaults['Copilot-Integration-Id'] : null);
+});
+
 it('reads only a prefix of native adapter error bodies', async () => {
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
@@ -577,6 +801,57 @@ describe('native provider failure diagnostics', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
+  // #8974, unit: real Pi SDK -> Responses SSE -> Codex classifier. Existing
+  // status-only tests cannot detect lost safe reasons; only exact structured
+  // context codes qualify, never arbitrary provider prose or a generic 400.
+  it.each([
+    { code: 'context_length_exceeded', type: 'invalid_request_error' },
+    { type: 'context_length_exceeded' },
+  ])('preserves explicit context rejection without forwarding private text: %j', async error => {
+    const fetchImpl = vi.fn(async () => {
+      const bytes = Buffer.from(JSON.stringify({ error: {
+        ...error, message: 'secret-fixture-key private prompt /Users/private/source.ts',
+      } }));
+      // Network chunks may split the enum; an empty chunk must not affect parsing.
+      const body = new ReadableStream<Uint8Array>({ start(controller) {
+        controller.enqueue(bytes.subarray(0, 25));
+        controller.enqueue(new Uint8Array());
+        controller.enqueue(bytes.subarray(25));
+        controller.close();
+      } });
+      return new Response(body, { status: 400, headers: { 'content-type': 'application/json' } });
+    });
+    const send = createPiProviderFetch({ row, providerId: 'together', apiKey: 'fixture-key', fetchImpl });
+    const text = await (await send('https://unused.invalid', request())).text();
+    const events = text.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
+    const failure = events.find(event => event.type === 'response.failed');
+    expect(failure).toBeTruthy();
+    expect(classifyCodexError({ message: failure.response.error.message }).reason).toBe('context-overflow');
+    expect(text).toContain('HTTP 400');
+    const claude = new SseTranslator(row.id);
+    const claudeEvents = events.flatMap(event => claude.push(event));
+    const claudeError = claudeEvents.find(event => event.event === 'error');
+    expect(claudeError?.data.error).toMatchObject({ message: expect.stringContaining('context_length_exceeded') });
+    expect(JSON.stringify(claudeEvents)).not.toMatch(/secret-fixture-key|private prompt|Users\/private/);
+    expect(text).not.toMatch(/secret-fixture-key|private prompt|Users\/private/);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    JSON.stringify({ error: { type: 'invalid_request_error', message: 'context_length_exceeded private prompt' } }),
+    JSON.stringify({ error: { code: 'secret-fixture-key', type: 'private_type', message: 'private prompt' } }),
+    JSON.stringify({ error: [{ code: 'context_length_exceeded' }] }),
+    '{"error":{"code":"context_length_exceeded"},"private":"' + 'x'.repeat(NATIVE_ADAPTER_ERROR_BODY_LIMIT) + '"}',
+    '{"error":{"code":"context_length_exceeded"}',
+  ])('keeps unproven or incomplete rejection reasons generic (%#)', async body => {
+    const fetchImpl = vi.fn(async () => new Response(body, { status: 400, headers: { 'content-type': 'application/json' } }));
+    const send = createPiProviderFetch({ row, providerId: 'together', apiKey: 'fixture-key', fetchImpl });
+    const text = await (await send('https://unused.invalid', request())).text();
+    expect(text).toContain('category=request_rejected');
+    expect(text).not.toMatch(/context_length_exceeded|secret-fixture-key|private_type|private prompt/);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps unknown transport failures unknown and allows a later request to succeed', async () => {
     const fetchImpl = vi.fn<typeof fetch>()
       .mockRejectedValueOnce(new Error('secret-fixture-key https://private.invalid/credential'))
@@ -604,16 +879,17 @@ describe('native provider failure diagnostics', () => {
     expect(text).not.toContain('invalid-json');
   });
 
-  it('does not reuse HTTP failure status from an earlier request', async () => {
+  it.each([401, 400])('does not reuse HTTP %s status or reason from an earlier request', async status => {
     const fetchImpl = vi.fn<typeof fetch>()
-      .mockResolvedValueOnce(new Response('{}', { status: 401 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: { code: 'context_length_exceeded' } }), { status }))
       .mockRejectedValueOnce(new Error('fixture transport failure'));
     const send = createPiProviderFetch({ row, providerId: 'together', apiKey: 'fixture-key', fetchImpl });
     const first = await (await send('https://unused.invalid', request())).text();
     const second = await (await send('https://unused.invalid', request())).text();
-    expect(first).toContain('HTTP 401');
+    expect(first).toContain(`HTTP ${status}`);
+    expect(first.includes('context_length_exceeded')).toBe(status === 400);
     expect(second).toContain('category=unknown');
-    expect(second).not.toContain('HTTP 401');
+    expect(second).not.toMatch(/HTTP 40[01]|context_length_exceeded/);
   });
 });
 

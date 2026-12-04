@@ -23,8 +23,17 @@
  */
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { EventEmitter } from 'node:events';
 import type { Session } from '@cindy/maker-core';
 import type { BrowserWindow } from 'electron';
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { getTableConfig } from 'drizzle-orm/sqlite-core';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { DbClient } from '../localDb/client/DbClient';
+import { botProfiles, botSessionLinks, messages, sessions } from '../localDb/schema';
 
 const chatWindow = vi.hoisted(() => ({ url: 'file:///app/index.html#/bots/groups/group-1' }));
 vi.mock('../deepLink', () => ({
@@ -42,30 +51,36 @@ const registeredHandlers = new Map<string, IpcHandler>();
 // Notification 构造调用计数(每条 toast 一次)。
 const notificationCtor = vi.fn();
 const notificationClicks: Array<() => void> = [];
+const notificationInstances: FakeNotification[] = [];
+let keepNotificationsOpen = false;
 // Notification.isSupported() — 默认 true; 单独用例需改成 false 时,setMock 之前覆盖。
 let notificationSupported = true;
 
 /**
  * Fake Notification 桩:
  *   - constructor 计数,验通道分发
- *   - on('close', cb) / on('click', cb) 缓存 cb,show() 时同步触发 close 让
- *     被测代码里的 `liveNotifications` Set 释放,避免后续如果加"同 module 多
- *     invoke"的用例时 Set 无限增长
+ *   - 默认在微任务里关闭；替换通知的回归用例可保留通知并手动投递生命周期事件。
+ *   - close() 撤掉系统记录，但不保证触发 close 事件，与 Electron 的契约一致。
  */
-class FakeNotification {
-  private closeCb?: () => void;
-  constructor(opts: unknown) {
-    notificationCtor(opts);
+class FakeNotification extends EventEmitter {
+  visible = false;
+  readonly close = vi.fn(() => { this.visible = false; });
+  constructor(readonly options: { body?: string }) {
+    super();
+    notificationInstances.push(this);
+    notificationCtor(options);
   }
-  on(evt: string, cb: (...args: unknown[]) => void): this {
-    if (evt === 'close') this.closeCb = cb;
+  override on(evt: string, cb: (...args: unknown[]) => void): this {
     if (evt === 'click') notificationClicks.push(cb);
-    return this;
+    return super.on(evt, cb);
   }
   show(): void {
-    // 真实场景里 close 是 OS toast 消失后异步触发的,这里同步 fire 一下就够,
-    // 单纯让 main 代码里 liveNotifications.delete(notif) 跑到。
-    queueMicrotask(() => this.closeCb?.());
+    this.visible = true;
+    this.emit('show');
+    if (!keepNotificationsOpen) queueMicrotask(() => {
+      this.visible = false;
+      this.emit('close');
+    });
   }
 }
 
@@ -150,10 +165,269 @@ vi.mock('../messagePersistBroadcaster.desktop', () => ({
 }));
 const drainSessionActiveTurnWrites = vi.fn((_sessionId: string): Promise<void> => Promise.resolve());
 const getSessionNotificationTurnSignal = vi.fn((_sessionId: string): { id: string; fallbackEventId: string; ended: boolean } | undefined => undefined);
+const getSilentContinuationTiming = vi.fn<typeof import('../localDb/sessionActiveTurn').getSilentContinuationTiming>();
+const startSilentMarker = vi.fn<typeof import('../localDb/sessionActiveTurn').markSessionSilentContinuationStarted>();
+const forgetSilentProjection = vi.fn<typeof import('../localDb/sessionActiveTurn').forgetSilentContinuationProjection>();
+const noteSilentSettlement = vi.fn<(sessionId: string, instanceId: string, generation: number) => void>();
 vi.mock('../localDb/sessionActiveTurn', () => ({
   drainSessionActiveTurnWrites: (sessionId: string) => drainSessionActiveTurnWrites(sessionId),
   getSessionNotificationTurnSignal: (sessionId: string) => getSessionNotificationTurnSignal(sessionId),
+  getSilentContinuationTiming: (...args: Parameters<typeof getSilentContinuationTiming>) => getSilentContinuationTiming(...args),
+  markSessionSilentContinuationStarted: (...args: Parameters<typeof startSilentMarker>) => startSilentMarker(...args),
+  forgetSilentContinuationProjection: (...args: Parameters<typeof forgetSilentProjection>) => forgetSilentProjection(...args),
+  noteSilentContinuationSettled: (...args: Parameters<typeof noteSilentSettlement>) => noteSilentSettlement(...args),
 }));
+
+// L341 / unit with real SQLite and the real notification handler. A recovery
+// start must keep the pre-continuation mobile ID and include the same reply.
+// In the marked case a real late idle must still be filtered by the new row.
+it.each(['parent', 'two continuations'] as const)('keeps the original mobile preview for %s', async (scenario) => {
+  const { initNotificationService } = await freshService();
+  const { clearCurrentDbClient, setCurrentDbClient } = await import('../localDb/client/current');
+  const marker = await vi.importActual<typeof import('../localDb/sessionActiveTurn')>('../localDb/sessionActiveTurn');
+  const preview = await vi.importActual<typeof import('../localDb/sessionNotificationPreview')>('../localDb/sessionNotificationPreview');
+  const sqlite = new Database(':memory:');
+  const db = drizzle(sqlite);
+  const client = { drizzle: db } as unknown as DbClient;
+  for (const table of [sessions, messages, botProfiles, botSessionLinks]) {
+    const { name, columns } = getTableConfig(table);
+    sqlite.exec(`CREATE TABLE "${name}" (${columns.map(column => `"${column.name}" ${column.getSQLType()}`).join(', ')})`);
+  }
+  const task = 'silent-notice';
+  const time = vi.spyOn(Date, 'now').mockReturnValue(1000);
+  const completion = { sessionId: task, title: 'Task', kind: 'done', channels: { desktop: true, mobile: true } };
+  const event = (generation: number) => ({ sessionInstanceId: 'silent-notice-runtime', sessionTurnGeneration: generation });
+  setCurrentDbClient(client, 'notification-fixture');
+  try {
+    initNotificationService(baseDeps(makeFeishuIm(null)));
+    getSessionNotificationTurnSignal.mockImplementation(marker.getSessionNotificationTurnSignal);
+    drainSessionActiveTurnWrites.mockImplementation(marker.drainSessionActiveTurnWrites);
+    if (marker.getSilentContinuationTiming) getSilentContinuationTiming.mockImplementation(marker.getSilentContinuationTiming);
+    readSessionNotificationPreview.mockImplementation(preview.readSessionNotificationPreview);
+
+    db.insert(sessions).values({ id: task, source: 'desktop', clearedAt: 1030, createdAt: 0, updatedAt: 0 }).run();
+    for (const [id, text, at] of [['cleared', 'Cleared text', 1020], ['visible', 'Original product reply', 1040]] as const) {
+      db.insert(messages).values({
+        id, clientId: id, sessionId: task, role: 'assistant', content: JSON.stringify(text), createdAt: at,
+        agentMeta: JSON.stringify({ turnCompleted: true, assistantPhase: 'final_answer' }),
+      }).run();
+    }
+    marker.markSessionTurnStarted(task);
+    await marker.drainSessionActiveTurnWrites(task);
+    time.mockReturnValue(1100);
+    marker.markSessionTurnEnded(task);
+    await marker.drainSessionActiveTurnWrites(task);
+    const originalSignal = marker.getSessionNotificationTurnSignal(task);
+    expect(originalSignal).toMatchObject({ ended: true, fallbackEventId: expect.stringContaining('turn:1000:1100:') });
+    const warn = vi.fn();
+    if (scenario === 'two continuations') {
+      time.mockReturnValue(1200);
+      await marker.markSessionSilentContinuationStarted(task, 'silent-notice-runtime', 2, () => client, () => true, warn);
+      time.mockReturnValue(1300);
+      marker.markSessionTurnEndedAfterBarrier(task, Promise.resolve(), event(2));
+      await marker.drainSessionActiveTurnWrites(task);
+      time.mockReturnValue(1400);
+      await marker.markSessionSilentContinuationStarted(task, 'silent-notice-runtime', 3, () => client, () => true, warn);
+      expect(warn).not.toHaveBeenCalled();
+      expect(db.select().from(sessions).get()).toMatchObject({ activeTurnStartedAt: 1400, lastTurnEndedAt: 1300 });
+      expect(await preview.readSessionNotificationPreview(task)).toMatchObject({
+        eventId: 'turn:1000:1100', reply: { clientId: 'visible' },
+      });
+      // A different durable start must use its own unfinished pair even while
+      // the old product signal is still in memory.
+      db.update(sessions).set({ activeTurnStartedAt: 1450 }).run();
+      expect(await preview.readSessionNotificationPreview(task)).toEqual({ suppress: true });
+      db.update(sessions).set({ activeTurnStartedAt: 1400 }).run();
+    }
+
+    time.mockReturnValue(1500);
+    const final = Promise.withResolvers<void>();
+    marker.markSessionTurnEndedAfterBarrier(task, final.promise, event(3));
+    // Production notification drains the existing history barrier before the marker.
+    drainPersistQueue.mockReturnValueOnce(final.promise);
+    await invokeHandler(completion, windowEvent(1));
+    expect(notificationCtor).not.toHaveBeenCalled();
+    final.resolve();
+    await flushAsync();
+    await invokeHandler(completion, windowEvent(2));
+    expect(marker.getSessionNotificationTurnSignal(task)).toEqual(originalSignal);
+    expect(notificationCtor).toHaveBeenCalledTimes(1);
+    expect(sendMobileSessionNotify).toHaveBeenCalledExactlyOnceWith({
+      sessionId: task, title: 'Task', kind: 'done', generation: 7,
+      detail: 'Original product reply', eventId: 'turn:1000:1100', reply: true,
+    });
+    expect(JSON.stringify(await preview.readSessionNotificationPreview(task))).toBe(JSON.stringify({
+      reply: { clientId: 'visible', text: 'Original product reply' }, eventId: 'turn:1000:1100',
+    }));
+    db.update(sessions).set({ clearedAt: 1050 }).run();
+    expect(await preview.readSessionNotificationPreview(task)).toHaveProperty('reply', undefined);
+
+    time.mockReturnValue(2000);
+    marker.markSessionTurnStarted(task);
+    await marker.drainSessionActiveTurnWrites(task);
+    expect(await preview.readSessionNotificationPreview(task)).toEqual({ suppress: true });
+    await invokeHandler(completion);
+    expect(sendMobileSessionNotify).toHaveBeenCalledTimes(1);
+  } finally {
+    getSilentContinuationTiming.mockReset();
+    time.mockRestore();
+    clearCurrentDbClient(client);
+    marker._resetSessionActiveTurnStateForTests();
+    sqlite.close();
+  }
+});
+
+// L341 D3 / unit. The handler's own settle branches used to discard the
+// original product timestamps. Run the same history, budget, and provider
+// outcomes through the Desktop handler and the shared handler without the
+// recovery port. Compare what actual notification IPC and the detail query
+// projection return, including the original reply and the /clear lower bound.
+it.each(['skip', 'budget', 'second send failure'] as const)('matches the parent terminal presentation after %s', async (scenario) => {
+  const { initNotificationService } = await freshService();
+  const { clearCurrentDbClient, setCurrentDbClient } = await import('../localDb/client/current');
+  const { commitVolatileAppSession, getActiveAppSession } = await import('../appSessionState');
+  const marker = await vi.importActual<typeof import('../localDb/sessionActiveTurn')>('../localDb/sessionActiveTurn');
+  const preview = await vi.importActual<typeof import('../localDb/sessionNotificationPreview')>('../localDb/sessionNotificationPreview');
+  const { projectSessionDetail } = await import('../localDb/sessionQueries');
+  const { handleDesktopSilentStopTurnEnd } = await import('../maker-ipc/silentStopTurnEnd.desktop');
+  const { handleSilentStopTurnEndWithPorts } = await import('../maker-ipc/silentStopTurnEnd');
+  const { SilentStopAutoResumeGuard } = await import('../maker-ipc/silentStopAutoResume');
+  const { SilentStopTurnLeaseGate } = await import('../maker-ipc/sessionTurnLease');
+  const { ProductTurnWallClockTracker } = await import('../maker-ipc/turnWallClock');
+  const sqlite = new Database(':memory:');
+  const db = drizzle(sqlite);
+  const client = { drizzle: db } as unknown as DbClient;
+  for (const table of [sessions, messages, botProfiles, botSessionLinks]) {
+    const { name, columns } = getTableConfig(table);
+    sqlite.exec(`CREATE TABLE "${name}" (${columns.map(column => `"${column.name}" ${column.getSQLType()}`).join(', ')})`);
+  }
+  const { configureUserDataDir } = await import('../userDataPath');
+  const userData = mkdtempSync(join(tmpdir(), 'cindy-l341-notification-'));
+  configureUserDataDir(userData);
+  const priorOwner = getActiveAppSession();
+  const owner = commitVolatileAppSession('cloud', 'settlement-fixture');
+  setCurrentDbClient(client, 'settlement-fixture');
+  const time = vi.spyOn(Date, 'now');
+  try {
+    initNotificationService(baseDeps(makeFeishuIm(null)));
+    drainSessionActiveTurnWrites.mockImplementation(marker.drainSessionActiveTurnWrites);
+    getSessionNotificationTurnSignal.mockImplementation(marker.getSessionNotificationTurnSignal);
+    readSessionNotificationPreview.mockImplementation(preview.readSessionNotificationPreview);
+    if (marker.getSilentContinuationTiming) getSilentContinuationTiming.mockImplementation(marker.getSilentContinuationTiming);
+    if (marker.markSessionSilentContinuationStarted) startSilentMarker.mockImplementation(marker.markSessionSilentContinuationStarted);
+    if (marker.forgetSilentContinuationProjection) forgetSilentProjection.mockImplementation(marker.forgetSilentContinuationProjection);
+    if (marker.noteSilentContinuationSettled) noteSilentSettlement.mockImplementation(marker.noteSilentContinuationSettled);
+
+    async function run(withRecovery: boolean) {
+      marker._resetSessionActiveTurnStateForTests();
+      const task = withRecovery ? 'desktop-settlement' : 'parent-settlement';
+      db.insert(sessions).values({ id: task, source: 'desktop', clearedAt: 900, createdAt: 1, updatedAt: 1 }).run();
+      db.insert(messages).values({
+        id: task, clientId: 'visible', sessionId: task, role: 'assistant', createdAt: 1050,
+        content: JSON.stringify('Product reply'), agentMeta: JSON.stringify({ turnCompleted: true, assistantPhase: 'final_answer' }),
+      }).run();
+      time.mockReturnValue(1000);
+      marker.markSessionTurnStarted(task);
+      await marker.drainSessionActiveTurnWrites(task);
+      const log = { debug: vi.fn(), info: vi.fn(), warn: vi.fn() };
+      const gate = new SilentStopTurnLeaseGate();
+      const guard = new SilentStopAutoResumeGuard({ isEnabled: () => true, log });
+      const clock = new ProductTurnWallClockTracker();
+      clock.start(task);
+      guard.noteUserSend(task);
+      let generation = 1;
+      let attempts = 0;
+      const instanceId = 'settlement-session';
+      const session = {
+        id: task, instanceId, getTurnGeneration: () => generation,
+        async sendHostTurnContinuation(_input: unknown, opts: Parameters<Session['sendHostTurnContinuation']>[1]) {
+          const prior = generation;
+          opts?.onTurnReserved?.(++generation);
+          await opts?.onAccepted?.();
+          opts?.onDispatching?.();
+          attempts++;
+          if (scenario === 'second send failure' && attempts === 2) {
+            generation = prior;
+            throw new Error('fixture: second provider send failed');
+          }
+          return { accepted: true };
+        },
+      } as unknown as Session;
+      const settle = vi.fn(async () => { clock.clear(task); });
+      const banner = vi.fn(async () => {});
+      const ports = {
+        silentStopTurnLeaseGate: gate,
+        agentInputCoordinatorHolder: null,
+        silentStopAutoResumeGuard: guard,
+        sessionListActivityTracker: { captureContinuation: () => () => {} },
+        productTurnWallClockTracker: clock, advanceRuntimeRecoveryNotice: () => {},
+        createDbMessage: async () => ({} as never),
+        settleSilentStopDone: settle, surfaceSilentStopExhaustedBanner: banner, log,
+      };
+      const decisions = scenario === 'budget' ? 3 : 2;
+      for (let index = 0; index < decisions; index++) {
+        const doneAt = 1100 + index * 6000;
+        time.mockReturnValue(doneAt);
+        marker.markSessionTurnEndedAfterBarrier(task, Promise.resolve(), { sessionInstanceId: instanceId, sessionTurnGeneration: generation });
+        await Promise.resolve();
+        await marker.drainSessionActiveTurnWrites(task);
+        const lease = `lease-${index}`;
+        expect(gate.schedule(task, session, lease)).toBe(true);
+        time.mockReturnValue(doneAt + 1500);
+        if (scenario === 'skip' && index === 1) guard.noteSessionReset(task);
+        if (withRecovery) {
+          await handleDesktopSilentStopTurnEnd(session, doneAt, lease, undefined, { ...ports, owner, getBoundSession: () => session });
+        } else {
+          await handleSilentStopTurnEndWithPorts(session, doneAt, lease, undefined, ports);
+        }
+        await marker.drainSessionActiveTurnWrites(task);
+        if (index + 1 < decisions) guard.noteTurnStarted(task);
+      }
+      expect(attempts).toBe(scenario === 'skip' ? 1 : 2);
+      expect(settle).toHaveBeenCalledOnce();
+      sendMobileSessionNotify.mockClear();
+      notificationCtor.mockClear();
+      const payload = { sessionId: task, title: 'Task', kind: 'done', channels: { desktop: true, mobile: true } };
+      await invokeHandler(payload, windowEvent(1));
+      await invokeHandler(payload, windowEvent(2));
+      const notice = await preview.readSessionNotificationPreview(task);
+      const row = db.select().from(sessions).all().find(entry => entry.id === task)!;
+      const timing = marker.getSilentContinuationTiming?.(task, row.activeTurnStartedAt, client);
+      const detail = projectSessionDetail({ ...row, messageCount: 1, latestMessageExtract: null, latestMessageRole: null },
+        undefined, timing?.startedAt ?? undefined, timing?.settledEndAt);
+      sqlite.prepare('UPDATE sessions SET cleared_at = 1060 WHERE id = ?').run(task);
+      const cleared = await preview.readSessionNotificationPreview(task);
+      const sends = sendMobileSessionNotify.mock.calls as unknown as Array<[{ sessionId: string; eventId: string; detail?: string }]>;
+      expect(sends).toHaveLength(1);
+      const [{ eventId, detail: reply }] = sends[0];
+      return {
+        eventId, reply, notice, cleared, signal: marker.getSessionNotificationTurnSignal(task),
+        elapsed: detail.turnElapsedMs, desktopCount: notificationCtor.mock.calls.length,
+        settlements: settle.mock.calls.length, failures: banner.mock.calls.length,
+      };
+    }
+
+    const parent = await run(false);
+    if (process.env.CINDY_L341_D3_REFERENCE_ONLY === '1') {
+      console.info('L341 D3 parent', scenario, JSON.stringify(parent));
+      return;
+    }
+    const desktop = await run(true);
+    if (process.env.CINDY_L341_D3_CAPTURE === '1') console.info('L341 D3 desktop', scenario, JSON.stringify(desktop));
+    expect(desktop).toEqual(parent);
+  } finally {
+    startSilentMarker.mockReset();
+    forgetSilentProjection.mockReset();
+    noteSilentSettlement.mockReset();
+    getSilentContinuationTiming.mockReset();
+    time.mockRestore();
+    clearCurrentDbClient(client);
+    marker._resetSessionActiveTurnStateForTests();
+    sqlite.close();
+    commitVolatileAppSession(priorOwner.mode, priorOwner.dataOwnerId);
+    rmSync(userData, { recursive: true, force: true });
+  }
+});
 
 interface FakeFeishuIM {
   getOwnerOpenId: ReturnType<typeof vi.fn>;
@@ -252,6 +526,54 @@ describe('notificationService — channels 分发', () => {
     silent = false;
     showDesktopSessionEvent(() => null, { sessionId: 'sound-task', title: 'Task', kind: 'done' });
     expect(notificationCtor).toHaveBeenLastCalledWith(expect.objectContaining({ silent: false }));
+  });
+
+  // #13214 / unit: main's isTaskAlertShownElsewhere must both suppress local OS toasts
+  // while Agent Notch / Live Activity owns the alert and restore OS fallback when ownership
+  // is released (for example after disconnecting a selected external display), without
+  // overriding an explicit desktop=false preference.
+  it('arbitrates desktop toast suppression and disconnected-display fallback via isTaskAlertShownElsewhere', async () => {
+    const { initNotificationService } = await freshService();
+    let ownedElsewhere = true;
+    initNotificationService({
+      ...baseDeps(makeFeishuIm(null)),
+      isTaskAlertShownElsewhere: () => ownedElsewhere,
+    });
+
+    await invokeHandler({
+      sessionId: 'owned-1', title: 'Task', kind: 'done',
+      channels: { desktop: true, feishu: false, mobile: false },
+    });
+    await invokeHandler({
+      sessionId: 'owned-2', title: 'Task', kind: 'needs-reply', alertEventId: 'turn:1:ask',
+      channels: { desktop: true, feishu: false, mobile: false },
+    });
+    await invokeHandler({
+      sessionId: 'owned-3', title: 'Task', kind: 'error', alertEventId: 'turn:1:error',
+      channels: { desktop: true, feishu: false, mobile: false },
+    });
+    expect(notificationCtor).not.toHaveBeenCalled();
+
+    ownedElsewhere = false;
+    await invokeHandler({
+      sessionId: 'fallback-1', title: 'Task', kind: 'done',
+      channels: { desktop: true, feishu: false, mobile: false },
+    });
+    await invokeHandler({
+      sessionId: 'fallback-2', title: 'Task', kind: 'needs-reply', alertEventId: 'turn:2:ask',
+      channels: { desktop: true, feishu: false, mobile: false },
+    });
+    await invokeHandler({
+      sessionId: 'fallback-3', title: 'Task', kind: 'error', alertEventId: 'turn:2:error',
+      channels: { desktop: true, feishu: false, mobile: false },
+    });
+    expect(notificationCtor).toHaveBeenCalledTimes(3);
+
+    await invokeHandler({
+      sessionId: 'pref-off', title: 'Task', kind: 'done',
+      channels: { desktop: false, feishu: false, mobile: false },
+    });
+    expect(notificationCtor).toHaveBeenCalledTimes(3);
   });
 
   // Regression: OS click must keep host + original task + reply anchor through reload,
@@ -488,12 +810,22 @@ describe('notificationService — channels 分发', () => {
   });
 
   it('同步并校验 renderer 持久化的桌面通知总开关', async () => {
-    const { getDesktopNotificationsEnabled, initNotificationService } = await freshService();
+    const { getDesktopNotificationsEnabled, initNotificationService, showPrivacyScreenNotification } = await freshService();
     initNotificationService(baseDeps(makeFeishuIm('ou_owner')));
     const handler = registeredHandlers.get('notification:set-desktop-enabled');
     expect(handler).toBeDefined();
 
+    // Background cover failures follow the same preference. Only a notification
+    // click opens the local privacy settings, never the automatic retry itself.
+    const openSettings = vi.fn();
+    showPrivacyScreenNotification('Privacy screen', 'Control permission required', openSettings);
+    expect(notificationCtor).toHaveBeenCalledExactlyOnceWith({ title: 'Privacy screen', body: 'Control permission required' });
+    expect(openSettings).not.toHaveBeenCalled();
+    notificationClicks[0]!();
+    expect(openSettings).toHaveBeenCalledOnce();
     await handler?.({}, false);
+    showPrivacyScreenNotification('Privacy screen', 'Cover failed', openSettings);
+    expect(notificationCtor).toHaveBeenCalledTimes(1);
     expect(getDesktopNotificationsEnabled()).toBe(false);
     expect(() => handler?.({}, 'false')).toThrow(
       'notification desktop enabled must be a boolean',
@@ -773,7 +1105,8 @@ describe('notificationService — channels 分发', () => {
     getSessionNotificationTurnSignal.mockReturnValue({
       id: 'signal:2', fallbackEventId: 'turn:300:400:signal-2', ended: true,
     });
-    await invokeHandler(payload); // turn B's own terminal
+    await invokeHandler(payload, windowEvent(1)); // turn B's own terminal
+    await invokeHandler(payload, windowEvent(2)); // duplicate from a second renderer, same product turn key
     expect(notificationCtor).toHaveBeenCalledTimes(1);
     expect(sendMobileSessionNotify).toHaveBeenCalledTimes(1);
     expect(feishuIm.sendMarkdownText).toHaveBeenCalledTimes(1);
@@ -905,6 +1238,8 @@ describe('notificationService — channels 分发', () => {
       generation: 7,
       detail: '修好了,共改了 3 个文件。',
       eventId: 'reply-id',
+      // 完成的任务可以在通知上直接回复(docs/product-rules/notification-actions.md)。
+      reply: true,
     });
 
     sendMobileSessionNotify.mockClear();
@@ -923,6 +1258,57 @@ describe('notificationService — channels 分发', () => {
       kind: 'error',
       generation: 7,
     });
+  });
+
+  // 通知按钮(docs/product-rules/notification-actions.md):等批准的通知只描述并绑定本机此刻仍在等的那一条请求。
+  // 镜像的远程任务在本机可能有同 id 的无关任务,绝不能把本机的请求挂到它的通知上——那会让手机批准另一条操作。
+  it('等批准或等回答:手机通知带本机那一条请求并按请求去重;远程镜像任务不带', async () => {
+    const { initNotificationService } = await freshService();
+    const permission = { requestId: 'req-1', body: 'Allow?\npnpm test' };
+    const question = { requestId: 'q-1', body: 'Which database?\n1. Postgres\n2. SQLite', options: ['Postgres', 'SQLite'] };
+    const pendingPermissionAlert = vi.fn((): { permission?: typeof permission; question?: typeof question } => ({ permission }));
+    initNotificationService({ ...baseDeps(makeFeishuIm('ou_owner')), pendingInteractionAlert: pendingPermissionAlert });
+    const event = { sessionId: 's1', title: 'Hello', kind: 'needs-reply', channels: { desktop: false, feishu: false, mobile: true } };
+
+    await invokeHandler(event);
+    await flushAsync();
+    expect(pendingPermissionAlert).toHaveBeenCalledWith('s1');
+    expect(sendMobileSessionNotify).toHaveBeenLastCalledWith(expect.objectContaining({
+      kind: 'needs-reply', permission, eventId: 'permission:req-1',
+    }));
+
+    // Execution and mirrored alerts must share the same identity, independently
+    // of action buttons. A request-specific fallback is only for legacy callers.
+    await invokeHandler({ ...event, alertEventId: 'turn:1:permission:req-1' });
+    await flushAsync();
+    expect(sendMobileSessionNotify).toHaveBeenLastCalledWith(expect.objectContaining({
+      permission, eventId: 'turn:1:permission:req-1',
+    }));
+    pendingPermissionAlert.mockClear();
+    await invokeHandler({ ...event, alertEventId: 'turn:1:permission:req-1', remoteDeviceId: 'other-mac', markAttention: false });
+    await flushAsync();
+    expect(pendingPermissionAlert).not.toHaveBeenCalled();
+    expect(sendMobileSessionNotify).toHaveBeenLastCalledWith(expect.objectContaining({ eventId: 'turn:1:permission:req-1' }));
+    expect(sendMobileSessionNotify).toHaveBeenLastCalledWith(expect.not.objectContaining({ permission: expect.anything() }));
+
+    // 等回答的是一道提问:同样绑定到那一条请求。
+    pendingPermissionAlert.mockReturnValueOnce({ question });
+    await invokeHandler({ ...event, alertEventId: 'turn:1:ask:q-1' });
+    await flushAsync();
+    expect(sendMobileSessionNotify).toHaveBeenLastCalledWith(expect.objectContaining({
+      kind: 'needs-reply', question, eventId: 'turn:1:ask:q-1',
+    }));
+    expect(sendMobileSessionNotify).toHaveBeenLastCalledWith(expect.not.objectContaining({ permission: expect.anything() }));
+
+    sendMobileSessionNotify.mockClear();
+    pendingPermissionAlert.mockClear();
+    await invokeHandler({ ...event, alertEventId: 'turn:1:ask:q-1', remoteDeviceId: 'other-mac', markAttention: false });
+    await flushAsync();
+    expect(pendingPermissionAlert).not.toHaveBeenCalled();
+    expect(sendMobileSessionNotify).toHaveBeenCalledTimes(1);
+    expect(sendMobileSessionNotify).toHaveBeenLastCalledWith(expect.objectContaining({ eventId: 'turn:1:ask:q-1' }));
+    expect(sendMobileSessionNotify).toHaveBeenLastCalledWith(expect.not.objectContaining({ permission: expect.anything() }));
+    expect(sendMobileSessionNotify).toHaveBeenLastCalledWith(expect.not.objectContaining({ question: expect.anything() }));
   });
 
   it('链路代次在 await 之前捕获:等待队列期间换号,透传的仍是发起时的代次', async () => {
@@ -1697,6 +2083,228 @@ describe('notificationService — channels 分发', () => {
   });
 });
 
+
+// #9944 / unit: exercise the public desktop delivery entry and IPC with notifications
+// still in Notification Center. The existing fake immediately closed every toast,
+// so two completed replies could never expose accumulation or late cleanup races.
+describe('macOS latest session reply notification', () => {
+  let service: typeof import('../notificationService');
+  const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  const bodies = () => notificationInstances.filter(n => n.visible).map(n => n.options.body);
+  const deliver = (body: string, extra: Partial<Parameters<typeof service.showDesktopSessionEvent>[1]> = {}) =>
+    service.showDesktopSessionEvent(() => null, {
+      sessionId: 'reply-session', title: 'Task', kind: 'done', body, ...extra,
+    });
+
+  beforeAll(async () => {
+    service = await import('../notificationService');
+  });
+
+  beforeEach(() => {
+    Object.defineProperty(process, 'platform', { ...platformDescriptor, value: 'darwin' });
+    keepNotificationsOpen = true;
+    notificationInstances.length = 0;
+    notificationSupported = true;
+    ownerScopeKey = 'reply-account:1';
+    ownerScopeCurrent = true;
+    isSessionNotificationsMutedSync.mockReturnValue(false);
+    getSessionNotificationTurnSignal.mockReturnValue(undefined);
+    readSessionNotificationPreview.mockReset().mockResolvedValue({});
+    service.initNotificationService(baseDeps(makeFeishuIm(null)));
+  });
+
+  afterEach(() => {
+    for (const notification of notificationInstances) notification.emit('close');
+    keepNotificationsOpen = false;
+    Object.defineProperty(process, 'platform', platformDescriptor);
+  });
+
+  it('replaces the previous reply and ignores its delayed close and failed events', () => {
+    deliver('First reply');
+    const first = notificationInstances.at(-1)!;
+    deliver('Second reply');
+    const second = notificationInstances.at(-1)!;
+    expect(bodies()).toEqual(['Second reply']);
+
+    first.emit('close');
+    first.emit('failed', {}, 'late failure');
+    first.show(); // A native delivery that finishes after replacement must dismiss itself.
+    expect(bodies()).toEqual(['Second reply']);
+    deliver('Third reply');
+    expect(second.close).toHaveBeenCalledOnce();
+    expect(bodies()).toEqual(['Third reply']);
+  });
+
+  it.each(['session', 'device', 'owner'] as const)('isolates replacement by %s', (scope) => {
+    deliver('Original reply');
+    if (scope === 'owner') ownerScopeKey = 'another-account:1';
+    const extra = scope === 'session' ? { sessionId: 'another-session' }
+      : scope === 'device' ? { deviceId: 'another-device', markAttention: false } : {};
+    deliver('Other reply', extra);
+    expect(bodies()).toEqual(['Original reply', 'Other reply']);
+
+    ownerScopeKey = 'reply-account:1';
+    deliver('Latest original reply');
+    expect(bodies()).toEqual(['Other reply', 'Latest original reply']);
+  });
+
+  it.each([
+    ['darwin', 'error', 'reply-session'],
+    ['darwin', 'needs-reply', 'reply-session'],
+    ['darwin', 'done', ''],
+    ['win32', 'done', 'reply-session'],
+    ['linux', 'done', 'reply-session'],
+  ] as const)('preserves existing behavior for %s / %s / session=%s', (platform, kind, sessionId) => {
+    Object.defineProperty(process, 'platform', { ...platformDescriptor, value: platform });
+    deliver('First notice', { kind, sessionId });
+    deliver('Second notice', { kind, sessionId });
+    expect(bodies()).toEqual(['First notice', 'Second notice']);
+  });
+
+  it('keeps the previous reply when the replacement is muted or unsupported', () => {
+    deliver('Previous reply');
+    isSessionNotificationsMutedSync.mockReturnValue(true);
+    expect(deliver('Muted reply')).toBe(false);
+    isSessionNotificationsMutedSync.mockReturnValue(false);
+    notificationSupported = false;
+    expect(deliver('Unsupported reply')).toBe(false);
+    expect(bodies()).toEqual(['Previous reply']);
+  });
+
+  // #9944 review / unit: native delivery can fail after admission. Keep the
+  // previously displayed reminder until its replacement actually emits show.
+  it.each(['throw', 'failed'] as const)('keeps the previous reply when replacement delivery reports %s', (failure) => {
+    deliver('Previous reply');
+    const previous = notificationInstances.at(-1)!;
+    const show = vi.spyOn(FakeNotification.prototype, 'show').mockImplementationOnce(function (this: FakeNotification) {
+      if (failure === 'throw') throw new Error('native delivery failed');
+      this.emit('failed', {}, 'native delivery failed');
+    });
+    try {
+      if (failure === 'throw') expect(() => deliver('Failed reply')).toThrow('native delivery failed');
+      else deliver('Failed reply');
+    } finally {
+      show.mockRestore();
+    }
+    expect(previous.close).not.toHaveBeenCalled();
+    expect(bodies()).toEqual(['Previous reply']);
+    deliver('Next successful reply');
+    expect(previous.close).toHaveBeenCalledOnce();
+    expect(bodies()).toEqual(['Next successful reply']);
+  });
+
+  it('waits for native show confirmation before replacing a visible reply', () => {
+    deliver('Previous reply');
+    const previous = notificationInstances.at(-1)!;
+    const show = vi.spyOn(FakeNotification.prototype, 'show').mockImplementationOnce(() => {});
+    deliver('Pending reply');
+    const pending = notificationInstances.at(-1)!;
+    show.mockRestore();
+    expect(previous.close).not.toHaveBeenCalled();
+    expect(bodies()).toEqual(['Previous reply']);
+    pending.show();
+    expect(previous.close).toHaveBeenCalledOnce();
+    expect(bodies()).toEqual(['Pending reply']);
+  });
+
+  it('does not resurrect an older pending reply after a newer shown reply closes', () => {
+    deliver('Original reply');
+    const show = vi.spyOn(FakeNotification.prototype, 'show').mockImplementation(() => {});
+    deliver('Older pending reply');
+    const older = notificationInstances.at(-1)!;
+    deliver('Newer pending reply');
+    const newer = notificationInstances.at(-1)!;
+    show.mockRestore();
+    newer.show();
+    expect(bodies()).toEqual(['Newer pending reply']);
+    newer.visible = false;
+    newer.emit('close');
+    older.show();
+    expect(bodies()).toEqual([]);
+    deliver('Latest reply');
+    older.emit('close');
+    expect(bodies()).toEqual(['Latest reply']);
+  });
+
+  // #9944 patch / unit: previously only native close/click could retire an
+  // actionable toast. A handled choice/input must also retire it, including a
+  // delivery still waiting for preview enrichment; ordinary replies stay visible.
+  it('dismisses only the current task interaction notices and permits the next request', () => {
+    deliver('Reply');
+    deliver('Error', { kind: 'error' });
+    deliver('Question', { kind: 'needs-reply' });
+    const question = notificationInstances.at(-1)!;
+    deliver('Permission', { kind: 'needs-reply' });
+    deliver('Other task', { kind: 'needs-reply', sessionId: 'other-task' });
+    deliver('Other device', { kind: 'needs-reply', deviceId: 'other-device', markAttention: false });
+    ownerScopeKey = 'other-owner:1';
+    deliver('Other owner', { kind: 'needs-reply' });
+    ownerScopeKey = 'reply-account:1';
+
+    service.dismissSessionInteractionNotifications('reply-session');
+    expect(bodies()).toEqual(['Reply', 'Error', 'Other task', 'Other device', 'Other owner']);
+    question.show(); // A late native show must not restore a handled request.
+    expect(question.visible).toBe(false);
+    service.dismissSessionInteractionNotifications('reply-session');
+    expect(notificationInstances[3]!.close).toHaveBeenCalledOnce();
+    deliver('Next question', { kind: 'needs-reply' });
+    expect(bodies()).toContain('Next question');
+  });
+
+  it('cancels an interaction notice handled while its preview is pending', async () => {
+    let finishPreview!: () => void;
+    readSessionNotificationPreview.mockImplementationOnce(() => new Promise(resolve => { finishPreview = () => resolve({}); }));
+    const payload = { sessionId: 'pending-question', title: 'Task', kind: 'needs-reply', channels: { desktop: true } };
+    await invokeHandler(payload);
+    service.dismissSessionInteractionNotifications('pending-question');
+    finishPreview();
+    await flushAsync();
+    expect(notificationInstances).toHaveLength(0);
+
+    await invokeHandler(payload);
+    expect(notificationInstances).toHaveLength(1);
+    expect(notificationInstances[0]!.visible).toBe(true);
+  });
+
+  it.each(['close', 'failed'])('does not close an interaction notification again after %s', (event) => {
+    deliver('Question', { kind: 'needs-reply' });
+    const question = notificationInstances.at(-1)!;
+    question.visible = false;
+    question.emit(event, {}, 'test failure');
+    service.dismissSessionInteractionNotifications('reply-session');
+    expect(question.close).not.toHaveBeenCalled();
+  });
+
+  it.each(['click', 'close', 'failed'])('releases a reply after %s without closing it again', (event) => {
+    deliver('Finished reply');
+    const previous = notificationInstances.at(-1)!;
+    previous.visible = false;
+    previous.emit(event, {}, 'test failure');
+    deliver('Next reply');
+    expect(previous.close).not.toHaveBeenCalled();
+    expect(bodies()).toEqual(['Next reply']);
+  });
+
+  it('routes the latest IPC reply to its source device and does not replace another device', async () => {
+    const { openMainWindowSession } = await import('../deepLink');
+    const channels = { desktop: true, feishu: false, mobile: false };
+    const payload = { sessionId: 'remote-reply', title: 'Remote task', kind: 'done', markAttention: false, channels };
+    readSessionNotificationPreview.mockResolvedValue({ eventId: 'reply-a1', reply: { clientId: 'message-a1', text: 'A1' } });
+    await invokeHandler({ ...payload, remoteDeviceId: 'device-a' });
+    readSessionNotificationPreview.mockResolvedValue({ eventId: 'reply-b1', reply: { clientId: 'message-b1', text: 'B1' } });
+    await invokeHandler({ ...payload, remoteDeviceId: 'device-b' });
+    expect(notificationInstances[0]!.close).not.toHaveBeenCalled();
+
+    readSessionNotificationPreview.mockResolvedValue({ eventId: 'reply-a2', reply: { clientId: 'message-a2', text: 'A2' } });
+    await invokeHandler({ ...payload, remoteDeviceId: 'device-a' });
+    expect(notificationInstances[0]!.close).toHaveBeenCalledOnce();
+    expect(notificationInstances[1]!.close).not.toHaveBeenCalled();
+    notificationInstances[2]!.emit('click');
+    expect(openMainWindowSession).toHaveBeenLastCalledWith('remote-reply', {
+      deviceId: 'device-a', messageClientId: 'message-a2',
+    });
+  });
+});
 
 describe('teammate reply previews', () => {
   it('drops a completion whose preview wait spans a later completed turn', async () => {

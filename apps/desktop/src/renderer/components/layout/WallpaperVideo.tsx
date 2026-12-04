@@ -72,7 +72,9 @@ function PlayingWallpaper({
   playing?: boolean;
   onReady?: () => void;
 }) {
+  const renderOnCanvas = window.electronAPI?.platform === 'darwin';
   const ref = useRef<HTMLVideoElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
   const layerRef = useRef<HTMLDivElement>(null);
   const onFailureRef = useRef(onFailure);
   onFailureRef.current = onFailure;
@@ -81,6 +83,7 @@ function PlayingWallpaper({
   const playingRef = useRef(playing);
   playingRef.current = playing;
   const syncPlaybackRef = useRef<() => void>(() => {});
+  const syncCanvasPumpRef = useRef<() => void>(() => {});
 
   useEffect(() => {
     if (active) return;
@@ -108,8 +111,91 @@ function PlayingWallpaper({
 
   useEffect(() => {
     syncPlaybackRef.current();
+    syncCanvasPumpRef.current();
     if (!playing && (ref.current?.readyState ?? 0) >= 2) setReady(true);
   }, [playing]);
+
+  useEffect(() => {
+    const video = ref.current;
+    const canvas = canvasRef.current;
+    if (!video || !canvas || failed) return;
+    const context = canvas.getContext('2d', { alpha: false, colorSpace: 'display-p3' });
+    if (!context) {
+      log.warn('Wallpaper canvas is unavailable');
+      setFailed(true);
+      onFailureRef.current?.();
+      return;
+    }
+
+    let frameRequest: number | undefined;
+    let lastPresentedFrames: number | undefined;
+    const isHidden = () =>
+      document.hidden || document.documentElement.hasAttribute(HIDDEN_ANIMATION_ATTR);
+    const shouldPump = () => playingRef.current && !isHidden();
+
+    const paintFrame = () => {
+      const { videoWidth, videoHeight } = video;
+      if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || !videoWidth || !videoHeight)
+        return;
+      if (canvas.width !== videoWidth) canvas.width = videoWidth;
+      if (canvas.height !== videoHeight) canvas.height = videoHeight;
+      context.drawImage(video, 0, 0);
+    };
+    const cancelPump = () => {
+      if (frameRequest !== undefined) {
+        video.cancelVideoFrameCallback(frameRequest);
+        frameRequest = undefined;
+      }
+    };
+    const onFrame: VideoFrameRequestCallback = (_now, metadata) => {
+      frameRequest = undefined;
+      if (!shouldPump()) return;
+      const presentedFrames = metadata?.presentedFrames;
+      if (typeof presentedFrames !== 'number' || presentedFrames !== lastPresentedFrames) {
+        lastPresentedFrames = presentedFrames;
+        paintFrame();
+      }
+      if (shouldPump()) {
+        frameRequest = video.requestVideoFrameCallback(onFrame);
+      }
+    };
+    const syncPump = () => {
+      if (shouldPump()) {
+        if (frameRequest === undefined) {
+          frameRequest = video.requestVideoFrameCallback(onFrame);
+        }
+      } else {
+        cancelPump();
+      }
+    };
+    syncCanvasPumpRef.current = syncPump;
+    // A custom video in static mode needs its first decoded frame even without playback.
+    const onLoadedData = () => {
+      lastPresentedFrames = undefined;
+      paintFrame();
+    };
+    const onPlaying = () => {
+      paintFrame();
+      syncPump();
+    };
+    const onPause = () => {
+      // Media pause events queue asynchronously; ignore a stale pause after a
+      // rapid resume already re-armed playback and the frame pump.
+      if (video.paused || !shouldPump()) cancelPump();
+    };
+    video.addEventListener('loadeddata', onLoadedData);
+    video.addEventListener('playing', onPlaying);
+    video.addEventListener('pause', onPause);
+    if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) paintFrame();
+    syncPump();
+    return () => {
+      syncCanvasPumpRef.current = () => {};
+      cancelPump();
+      video.removeEventListener('loadeddata', onLoadedData);
+      video.removeEventListener('playing', onPlaying);
+      video.removeEventListener('pause', onPause);
+    };
+  }, [failed]);
 
   useEffect(() => {
     const video = ref.current;
@@ -118,10 +204,15 @@ function PlayingWallpaper({
     video.src = src;
     let generation = 0;
     let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
+    let waitingTimer: ReturnType<typeof setTimeout> | undefined;
     let recoveryAttempts = 0;
     let interrupted = false;
     const hidden = () =>
       document.hidden || document.documentElement.hasAttribute(HIDDEN_ANIMATION_ATTR);
+    const cancelWaiting = () => {
+      clearTimeout(waitingTimer);
+      waitingTimer = undefined;
+    };
     const cancelRecovery = () => {
       clearTimeout(recoveryTimer);
       recoveryTimer = undefined;
@@ -153,11 +244,25 @@ function PlayingWallpaper({
       if (event.type === 'stalled' && video.readyState >= 2) return;
       if (!playingRef.current && video.readyState >= 2) return;
       interrupted = true;
-      setReady(false);
+      // Native loop seeks can wait for just one frame. Keep the last canvas and
+      // its composer CSS marker until waiting persists; repeated events must not
+      // extend the grace period. Discarded data still falls back immediately.
+      if (event.type === 'waiting' && playingRef.current && !hidden()) {
+        if (waitingTimer === undefined) {
+          waitingTimer = setTimeout(() => {
+            waitingTimer = undefined;
+            setReady(false);
+          }, 500);
+        }
+      } else {
+        cancelWaiting();
+        setReady(false);
+      }
       recover();
     };
     const onPlaying = () => {
       interrupted = false;
+      cancelWaiting();
       cancelRecovery();
     };
     const sync = () => {
@@ -168,7 +273,12 @@ function PlayingWallpaper({
         document.hidden ||
         document.documentElement.hasAttribute(HIDDEN_ANIMATION_ATTR)
       ) {
+        cancelWaiting();
         cancelRecovery();
+        // Static/reduced-motion custom video keeps its decoded frame. A prior
+        // playback wait no longer applies, including on later hide/show syncs.
+        if (!playingRef.current && video.readyState >= 2) interrupted = false;
+        if (interrupted) setReady(false);
         video.pause();
       } else {
         if (interrupted) recover();
@@ -180,6 +290,7 @@ function PlayingWallpaper({
           }
         });
       }
+      syncCanvasPumpRef.current();
     };
     syncPlaybackRef.current = sync;
     for (const event of ['waiting', 'emptied', 'stalled'])
@@ -194,6 +305,7 @@ function PlayingWallpaper({
     sync();
     return () => {
       generation++;
+      cancelWaiting();
       cancelRecovery();
       for (const event of ['waiting', 'emptied', 'stalled'])
         video.removeEventListener(event, onInterrupted);
@@ -219,8 +331,12 @@ function PlayingWallpaper({
           onExited?.();
       }}
     >
+      {/* A visible wallpaper video can keep the macOS display awake through Chromium.
+          Keep the decoder out of layout and present its frames on the wallpaper layer. */}
+      {renderOnCanvas && <canvas ref={canvasRef} />}
       <video
         ref={ref}
+        hidden={renderOnCanvas}
         src={src}
         muted
         loop

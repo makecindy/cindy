@@ -26,6 +26,7 @@ export interface MenubarSettings {
   lowAlert: boolean;
   privacy: boolean;
   scope: MenubarUsageScope;
+  currency?: 'USD' | 'CNY' | 'auto';
 }
 
 export const DEFAULT_MENUBAR_SETTINGS: MenubarSettings = {
@@ -37,6 +38,7 @@ export const DEFAULT_MENUBAR_SETTINGS: MenubarSettings = {
   lowAlert: true,
   privacy: false,
   scope: 'all',
+  currency: 'auto',
 };
 
 export type MenubarSettingsPatch = Partial<MenubarSettings>;
@@ -47,12 +49,15 @@ export type MenubarColor =
   | 'ink2'
   | 'ink3'
   | 'fill'
+  | 'fill2'
+  | 'fill3'
   | 'warn'
   | 'error'
   | 'claude'
   | 'claude2'
   | 'claude3'
   | 'codex'
+  | 'codex2'
   | 'pi';
 
 export type MenubarLevel = 'normal' | 'warn' | 'error';
@@ -87,6 +92,35 @@ export interface MenubarSourceCell {
   stale?: boolean;
   /** A long window will reset with quota unused at the current pace; `whenLevel` colors the time. */
   unusedAtReset?: boolean;
+  /** Counted by the quota verdict as running low; a pooled provider always lists it. */
+  low?: boolean;
+  /** `MenubarSourceGroup.id` when the macOS panel pools this account into its provider's row. */
+  groupId?: string;
+  accessibilityLabel: string;
+}
+
+/** The one line above the macOS panel's account rows: is anything wrong, before any numbers. */
+export interface MenubarQuotaVerdict {
+  text: string;
+  /** `normal` reads as a quiet all-clear; `warn` and `error` get the colored dot. */
+  level: MenubarLevel;
+  /** What still works or when quota is back, when subscriptions are used up. */
+  detail: string | null;
+  /** "11 accounts", beside a verdict that does not already say how many there are. */
+  count: string | null;
+}
+
+/** A provider whose accounts share one row in the macOS panel once the list gets long. */
+export interface MenubarSourceGroup {
+  id: string;
+  logoSvg: string;
+  /** Brand: Claude, Codex. */
+  name: string;
+  /** The members' average level, for the one bar that stands in for a bar each past ten accounts. */
+  fill: number;
+  level: MenubarLevel;
+  /** Replaces the list of low accounts when too many are low to list each. */
+  summary: { text: string; when: string; level: MenubarLevel } | null;
   accessibilityLabel: string;
 }
 
@@ -109,6 +143,25 @@ export type MenubarDetailAction =
   | { kind: 'open-app' }
   | { kind: 'none' };
 
+export interface MenubarDetailGroup {
+  id: string;
+  /** Short model-pool label shown on the segmented switcher (e.g. "Gemini", "Claude & GPT"). */
+  label: string;
+  /** Tightest remaining percentage shown beside the label (e.g. "92%"). */
+  value: string;
+  level: MenubarLevel;
+  rings: MenubarRing[];
+  bigValue: string;
+  bigUnit: string | null;
+  bigColor: MenubarColor | null;
+  bigCompact: boolean;
+  bigCaption: string;
+  legend: { label: string; color: MenubarColor }[];
+  sayPrimary: string;
+  saySecondary: string | null;
+  facts: MenubarFact[];
+}
+
 export interface MenubarDetail {
   id: string;
   logoSvg: string;
@@ -125,6 +178,12 @@ export interface MenubarDetail {
   sayPrimary: string;
   saySecondary: string | null;
   facts: MenubarFact[];
+  /** Present when windows split into 2+ model pools; top-level fields mirror the default group. */
+  groups?: MenubarDetailGroup[];
+  /** Group selected initially (the tightest pool). */
+  defaultGroupId?: string;
+  /** Compact device / freshness line placed below the cards on grouped details. */
+  footnote?: string;
   actionLabel: string;
   action: MenubarDetailAction;
 }
@@ -132,7 +191,7 @@ export interface MenubarDetail {
 export interface MenubarTask {
   sessionId: string;
   title: string;
-  harness: 'claude-code' | 'codex' | 'pi';
+  harness: 'claude-code' | 'codex' | 'pi' | 'acp';
   logoSvg: string;
   /** Estimated value today, in the ledger currency. */
   value: number;
@@ -148,7 +207,7 @@ export interface MenubarTask {
 
 export interface MenubarModelUsage {
   name: string;
-  harness: 'claude-code' | 'codex' | 'pi';
+  harness: MenubarTask['harness'];
   money: number;
   tokens: number;
 }
@@ -168,13 +227,18 @@ export interface MenubarActivity {
 }
 
 export interface MenubarUsageScopeData {
+  /** The two month amounts on one line, for the macOS panel's spend row. */
+  monthLine?: string;
+  monthSummary?: string[];
   /** One entry per day, oldest first, aligned with `MenubarUsage.days`. */
   daily: {
     /** Subscription-equivalent value by harness: claude-code, codex, pi. */
     money: [number, number, number];
+    acpEstimate?: number;
+    acpMissingPrice?: boolean;
     /** Actually paid (API) part of `money`, summed across harnesses. */
     paid: number;
-    tokens: [number, number, number];
+    tokens: [number, number, number, ...number[]];
   }[];
   /** Model totals for the last 7, 30 and 90 days. */
   models: { '7': MenubarModelUsage[]; '30': MenubarModelUsage[]; '90': MenubarModelUsage[] };
@@ -202,10 +266,13 @@ export interface MenubarStrings {
 }
 
 export interface MenubarView {
+  /** Optional for old helper fixtures; current presenters receive the shared design. */
+  presentation?: import('./quotaPanelDesign.js').QuotaPanelDesign;
   /** BCP 47 locale for dates and numbers. */
   locale: string;
-  /** Symbol of the usage ledger currency: "$" on Global, "¥" in mainland China. */
+  /** Symbol of the selected native usage currency. */
   moneySymbol: string;
+  taskMoneySymbol?: string;
   strings: MenubarStrings;
   /** Text after the menu bar icon for each mode; the active one is `settings.statusText`. */
   statusTextByMode: Record<MenubarStatusTextMode, string | null>;
@@ -222,6 +289,10 @@ export interface MenubarView {
   /** The second line is about sources running low or resetting, so it carries the warning mark. */
   headlineAlert: boolean;
   sources: MenubarSourceCell[];
+  /** macOS panel only; the Windows tray and the status item keep reading the headline. */
+  quotaVerdict?: MenubarQuotaVerdict;
+  /** Providers pooled into one row; a cell joins through `groupId`. */
+  sourceGroups?: MenubarSourceGroup[];
   details: Record<string, MenubarDetail>;
   taskSummary: string;
   tasks: MenubarTask[];

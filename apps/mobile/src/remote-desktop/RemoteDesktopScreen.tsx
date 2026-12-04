@@ -1,5 +1,10 @@
+import { RemoteKeyboardLayout, useRemoteKeyboardMotion } from "./RemoteKeyboardLayout";
 import { deviceDisplayName } from "@/device-link/deviceName";
-import { foldDesktopLayout, foldDesktopRegion } from "./foldDesktopLayout";
+import {
+  foldDesktopHardware,
+  foldDesktopLayout,
+  foldDesktopRegion,
+} from "./foldDesktopLayout";
 import { useAdaptiveWindow } from "@/platform/AdaptiveWindowContext";
 import { controlRegion } from "@/platform/windowGeometry";
 import { FoldDesktopKeyboard } from "./FoldDesktopKeyboard";
@@ -38,7 +43,6 @@ import {
   Dimensions,
   StatusBar,
   Keyboard,
-  KeyboardAvoidingView,
   type KeyboardEvent,
   Platform,
   Pressable,
@@ -98,16 +102,16 @@ import {
   type RemoteDesktopDisplayMode,
   isRemoteDesktopChannelRequest,
   parseRemoteDesktopChannelReply,
-  REMOTE_DESKTOP_CHANNEL_TIMEOUT_MS,
+  remoteDesktopChannelTimeoutMs,
 } from "@cindy/device-link";
 import { useDeviceLink } from "@/device-link/DeviceLinkContext";
 import { BACKGROUND_TRANSITION_TIMEOUT_MS } from "@/device-link/backgroundConnection";
 import { useAuth } from "@/auth/AuthContext";
 import { DEVICE_LINK_API_BASE_URL } from "@/config/env";
 import {
-  REMOTE_DESKTOP_ICE_CONFIG_PATH,
   REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS,
-  resolveDesktopIceServers,
+  remoteDesktopVideoIcePath,
+  resolveDesktopVideoIceConfig,
 } from "@cindy/device-link";
 import { Text } from "@/components/AppText";
 import { ErrorNotice } from "@/components/ErrorNotice";
@@ -117,6 +121,7 @@ import { goBackGuarded } from "@/utils/backGuard";
 import { mobileDebugEnabled, mobileDebugLog } from "@/debug/mobileDebugLog";
 import {
   RTC_DIAGNOSTIC_REVISION,
+  createRtcDiagnosticThrottle,
   rtcDiagnosticSummary,
 } from "./rtcDiagnostics";
 import {
@@ -156,6 +161,7 @@ import { navigationChrome } from "@/theme/tokens";
 import { RemoteDesktopBackButton } from "./RemoteDesktopBackButton";
 import { RemoteDesktopWindows } from "./RemoteDesktopWindows";
 import { RemoteDesktopNetworkStatus } from "./RemoteDesktopNetworkStatus";
+import { readVideoReceiveQuality } from "@cindy/maker-shared/remote-desktop-quality";
 import type { DesktopNetworkStats } from "./networkStats";
 import {
   findRememberedMode,
@@ -445,6 +451,7 @@ export function RemoteDesktopSession({
   const ready = useRef(false);
   const streaming = useRef(false);
   const mediaAttempt = useRef<string | null>(null);
+  const rtcDiagnosticThrottle = useRef(createRtcDiagnosticThrottle());
   const receiveWindow = useRef({
     since: Date.now(),
     bytes: 0,
@@ -524,8 +531,10 @@ export function RemoteDesktopSession({
     return () => clearTimeout(timer);
   }, [frameReady, showConnectionStatus, deviceId]);
   const connectionLabel = t(
-    showExitLockStatus
+    showExitLockStatus && caps?.exitProtection !== "privacy-screen"
       ? "remoteDesktop.lockingOnExit"
+      : showExitLockStatus
+        ? "remoteDesktop.protectingOnExit"
       : recovery.current.at || status === "reconnecting"
         ? screenPlugin
           ? "remoteDesktop.liveScreenReconnecting"
@@ -587,6 +596,9 @@ export function RemoteDesktopSession({
   const [keyboard, setKeyboard] = useState(false);
   const [fullKeys, setFullKeys] = useState(false);
   const [keyboardFocusRequest, setKeyboardFocusRequest] = useState(0);
+  const [fieldTap, setFieldTap] = useState<{ lease: string; sequence: number } | null>(null);
+  const fullKeysRef = useRef(fullKeys);
+  fullKeysRef.current = fullKeys;
   const [nativeKeyboard, setNativeKeyboard] = useState(false);
   const [nativeKeyboardHeight, setNativeKeyboardHeight] = useState(0);
   const [keyboardPanelHeight, setKeyboardPanelHeight] = useState(0);
@@ -657,17 +669,8 @@ export function RemoteDesktopSession({
   const viewerColors = retroDesktop ? darkColors : colors;
   // Artwork covers both physical halves, including the division and system
   // reservations. Only interactive content is constrained to the safe regions.
-  const foldSeam = tableRegion
-    ? (tableRegion.first.y + tableRegion.first.height + tableRegion.second.y) /
-      2
-    : 0;
-  const hardwareMedia = { x: 0, y: 0, width: geometry.width, height: foldSeam };
-  const hardwareControls = {
-    x: 0,
-    y: foldSeam,
-    width: geometry.width,
-    height: geometry.height - foldSeam,
-  };
+  const { media: hardwareMedia, controls: hardwareControls } =
+    foldDesktopHardware(geometry);
   const retroViewport =
     retroDesktop && foldLayout
       ? retroDesktopViewport(
@@ -698,7 +701,8 @@ export function RemoteDesktopSession({
       inputBusy.current = null;
     const owner = active.current;
     const attempt = command.attemptId ?? mediaAttempt.current;
-    webview.current?.postMessage(JSON.stringify(message));
+    if (!NativeRemoteDesktopView || command.type !== "iceConfig")
+      webview.current?.postMessage(JSON.stringify(message));
     if (
       NativeRemoteDesktopView &&
       nativeMediaCommands.has(String(command.type))
@@ -776,6 +780,16 @@ export function RemoteDesktopSession({
     >(),
   );
   const channelRequestId = useRef(0);
+  const canRetainMedia = useCallback(
+    () => Boolean(
+      active.current &&
+      streaming.current &&
+      capsRef.current?.deviceId === deviceId &&
+      capsRef.current.value.channelRequests === true &&
+      capsRef.current.value.signalingContinuity === true
+    ),
+    [deviceId],
+  );
   // Requests ride the media peer. Once it is gone their outcome is unknown, so
   // settle them now instead of waiting out the timeout or replaying on the relay.
   const abandonChannelRequests = useCallback(() => {
@@ -786,10 +800,12 @@ export function RemoteDesktopSession({
     (message: RemoteDesktopRequest & { lease: string }, preSend?: () => void) =>
       new Promise<ChannelOutcome>((resolve) => {
         preSend?.();
+        const owner = active.current;
+        const attempt = mediaAttempt.current;
         const id = `${Date.now().toString(36)}-${++channelRequestId.current}`;
         const timer = setTimeout(
           () => settle({ kind: "error", code: "INVOKE_TIMEOUT" }),
-          REMOTE_DESKTOP_CHANNEL_TIMEOUT_MS,
+          remoteDesktopChannelTimeoutMs(message),
         );
         const settle = (outcome: ChannelOutcome) => {
           if (channelRequests.current.get(id)?.settle !== settle) return;
@@ -799,6 +815,10 @@ export function RemoteDesktopSession({
         };
         channelRequests.current.set(id, { op: message.op, settle });
         const viaWebView = () => {
+          if (active.current !== owner || mediaAttempt.current !== attempt) {
+            settle({ kind: "error", code: "INVOKE_TIMEOUT" });
+            return;
+          }
           // The viewer answers with channelRequestState / channelReply.
           send({ type: "channelRequest", id, request: message });
         };
@@ -839,6 +859,7 @@ export function RemoteDesktopSession({
         !streaming.current ||
         hostCaps?.deviceId !== deviceId ||
         hostCaps.value.channelRequests !== true ||
+        (message.op === "heartbeat" && hostCaps.value.signalingContinuity !== true) ||
         !("lease" in message) ||
         message.lease !== lease.lease ||
         !isRemoteDesktopChannelRequest(message)
@@ -851,6 +872,32 @@ export function RemoteDesktopSession({
     },
     [deviceId, sendOverChannel],
   );
+  useEffect(() => {
+    if (!fieldTap) return;
+    const current = active.current;
+    if (!current || fieldTap.lease !== current.lease || !caps?.editableClick || !canInput ||
+        !focused || appState !== "active" || operations || keyboard || handoff || screenPlugin) {
+      setFieldTap(null);
+      return;
+    }
+    let valid = true;
+    // Let the click take focus and coalesce a double tap before consulting AX.
+    const timer = setTimeout(() => {
+      void request<{ editable: boolean }>({ op: "editableClick", ...fieldTap })
+        .then((result) => {
+          if (valid && result?.editable === true && active.current === current &&
+              current.controlling && !viewOnlyRef.current && focusedRef.current &&
+              AppState.currentState === "active") {
+            setFullKeys(false);
+            setKeyboard(true);
+          }
+        })
+        .catch(() => {}) // Optional hint. A failed read must never interrupt control.
+        .finally(() => { if (valid) setFieldTap(null); });
+    }, 90);
+    return () => { valid = false; clearTimeout(timer); };
+  }, [fieldTap, caps?.editableClick, canInput, focused, appState, operations, keyboard,
+      handoff, screenPlugin, request, lease?.lease]);
   const viewerSession = useMemo(
     () => ({ current: new RemoteDesktopViewerSession(request) }),
     [request],
@@ -875,10 +922,10 @@ export function RemoteDesktopSession({
   };
   const authRef = useRef(auth);
   authRef.current = auth;
-  const loadIceServers = (attemptId: string) =>
-    resolveDesktopIceServers(
+  const loadIceConfig = (attemptId: string) =>
+    resolveDesktopVideoIceConfig(
       () =>
-        authRef.current.apiFetch(REMOTE_DESKTOP_ICE_CONFIG_PATH, {
+        authRef.current.apiFetch(remoteDesktopVideoIcePath(deviceId), {
           baseUrl: DEVICE_LINK_API_BASE_URL,
           timeoutMs: REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS,
           cache: "no-store",
@@ -894,8 +941,16 @@ export function RemoteDesktopSession({
   // next media attempt does not wait for the server after it. One-shot.
   const icePrefetch = useRef<{
     at: number;
-    servers: ReturnType<typeof resolveDesktopIceServers>;
+    owner: string;
+    peer: string;
+    config: ReturnType<typeof resolveDesktopVideoIceConfig>;
   } | null>(null);
+  const prefetchIce = (lease: string, source: "connect" | "display") => {
+    const previous = icePrefetch.current;
+    if (previous?.owner === lease && previous.peer === deviceId && Date.now() - previous.at < 30_000)
+      return;
+    icePrefetch.current = { at: Date.now(), owner: lease, peer: deviceId, config: loadIceConfig(source) };
+  };
   const viewerMedia = useMemo(
     () =>
       new RemoteDesktopViewerMedia({
@@ -904,13 +959,14 @@ export function RemoteDesktopSession({
         loadIce: (attemptId) => {
           const prefetched = icePrefetch.current;
           icePrefetch.current = null;
-          return prefetched && Date.now() - prefetched.at < 30_000
-            ? prefetched.servers
-            : loadIceServers(attemptId);
+          return prefetched && prefetched.owner === active.current?.lease &&
+            prefetched.peer === deviceId && Date.now() - prefetched.at < 30_000
+            ? prefetched.config
+            : loadIceConfig(attemptId);
         },
         current: () => {
           const lease = active.current,
-            caps = capsRef.current?.value;
+            caps = capsRef.current?.deviceId === deviceId ? capsRef.current.value : null;
           return lease && caps
             ? {
                 lease,
@@ -927,6 +983,10 @@ export function RemoteDesktopSession({
             : null;
         },
         onAttempt: (attempt) => {
+          if (mediaAttempt.current !== attempt) {
+            abandonChannelRequests();
+            setNetwork((previous) => previous?.videoQuality ? { ...previous, videoQuality: null } : previous);
+          }
           mediaAttempt.current = attempt;
         },
         onOfferStart: (lease) =>
@@ -946,7 +1006,7 @@ export function RemoteDesktopSession({
           setSettingNotice(t("remoteDesktop.videoSettingsFailed"));
         },
       }),
-    [request, send, t],
+    [request, send, t, abandonChannelRequests, deviceId],
   );
   const safety = useRemoteDesktopSafety(
     deviceId,
@@ -1010,13 +1070,16 @@ export function RemoteDesktopSession({
     }
   };
   useEffect(() => {
+    let wasVisible = false;
     const updateFrame = (event: KeyboardEvent) => {
       const height = Math.max(
         0,
         Dimensions.get("window").height - event.endCoordinates.screenY,
       );
+      const visible = height > 0 || (Platform.OS === "android" && event.endCoordinates.height > 0);
+      if (visible) wasVisible = true;
       setNativeKeyboardHeight(height);
-      setNativeKeyboard(height > 0);
+      setNativeKeyboard(visible);
       // Android resizes the window for the keyboard, leaving only this field reliable.
       const measured = event.endCoordinates.height;
       if (measured > 0) {
@@ -1040,6 +1103,8 @@ export function RemoteDesktopSession({
     const hide = Keyboard.addListener("keyboardDidHide", () => {
       setNativeKeyboard(false);
       setNativeKeyboardHeight(0);
+      if (wasVisible && !fullKeysRef.current) setKeyboard(false);
+      wasVisible = false;
     });
     return () => {
       show.remove();
@@ -1307,14 +1372,13 @@ export function RemoteDesktopSession({
     if (
       connecting.current ||
       controlInFlight.current ||
+      (!canControl && controlRestoration.current !== null) ||
       settingInFlight.current ||
       pendingHostControl.current === false
     ) {
       foregroundRestorePending.current = true;
       return;
     }
-    pipPrepared.current = false;
-    foregroundRestorePending.current = false;
     send({
       type: "pipPolicy",
       enabled: pipEnabledRef.current && frameReady,
@@ -1323,14 +1387,30 @@ export function RemoteDesktopSession({
     if (!canControl) {
       // View-only hosts still need to leave background video/lease policy.
       // A new PiP entry must await this reply before authorizing background again.
+      // Until the host confirms, the existing heartbeat still owns recovery.
+      // Keep this lease's intent, but never clear a newer PiP transition's flags.
+      foregroundRestorePending.current = true;
+      const transition = presentationGeneration.current;
       const restoration = request({
         op: "presentation",
         lease: current.lease,
         enabled: false,
       })
-        .then(() => {})
+        .then(() => {
+          if (
+            active.current !== current ||
+            presentationGeneration.current !== transition
+          )
+            return;
+          pipPrepared.current = false;
+          foregroundRestorePending.current = false;
+        })
         .catch((cause) => {
-          if (active.current === current) fail(cause);
+          if (
+            active.current === current &&
+            controlFailureAction(cause) !== "ignore"
+          )
+            fail(cause);
         });
       controlRestoration.current = restoration;
       void restoration.finally(() => {
@@ -1339,6 +1419,8 @@ export function RemoteDesktopSession({
       });
       return;
     }
+    pipPrepared.current = false;
+    foregroundRestorePending.current = false;
     // Capable hosts retain foreground control; view only guards input locally.
     // A temporary release/refusal must not replace that intent. App/route/PiP
     // events restore immediately; heartbeats retry when a transition was busy
@@ -1441,10 +1523,7 @@ export function RemoteDesktopSession({
         recovery.current.displayId = display.id;
         mark("capture-started");
         // Overlaps control and the remembered display; video needs it next.
-        icePrefetch.current = {
-          at: Date.now(),
-          servers: loadIceServers("connect"),
-        };
+        prefetchIce(next.lease, "connect");
         active.current = next;
         recovery.current.returned = false;
         receiveWindow.current = {
@@ -1706,6 +1785,9 @@ export function RemoteDesktopSession({
     alive.current = true;
     const subscription = AppState.addEventListener("change", (state) => {
       setAppState(state);
+      send({ type: "statsVisibility", hidden: state !== "active" });
+      if (state !== "active")
+        setNetwork((previous) => previous?.videoQuality ? { ...previous, videoQuality: null } : previous);
       if (state === "active") presentationReturnedToActive.current = true;
       // iOS enters inactive during an interrupted Home gesture or a system
       // overlay. Release held input, but keep this viewer's lease and stream.
@@ -1714,6 +1796,7 @@ export function RemoteDesktopSession({
         if (
           pipEnabledRef.current &&
           NativeRemoteDesktopView &&
+          !securityRef.current.isAuthenticating() &&
           !presentation.current &&
           !settingInFlight.current
         )
@@ -1764,7 +1847,8 @@ export function RemoteDesktopSession({
         heartbeatBusy === current.lease ||
         (NativeRemoteDesktopView &&
           pipPrepared.current &&
-          linkRef.current.status !== "online") ||
+          linkRef.current.status !== "online" &&
+          !canRetainMedia()) ||
         (presentation.current && AppState.currentState !== "active")
       )
         return;
@@ -1868,6 +1952,16 @@ export function RemoteDesktopSession({
           }
         })
         .catch((cause) => {
+          // A relay screenshot may time out after video has already recovered.
+          // Its missing reply does not revoke that healthy media connection.
+          // Explicit host/permission errors still use the normal failure path.
+          if (
+            streaming.current &&
+            cause &&
+            typeof cause === "object" &&
+            cause.code === "INVOKE_TIMEOUT"
+          )
+            return;
           if (active.current === current) fail(cause);
         })
         .finally(() => {
@@ -1881,8 +1975,8 @@ export function RemoteDesktopSession({
         setNetwork((previous) =>
           previous &&
           now - previous.at > 5000 &&
-          (previous.bytesPerSecond !== null || previous.latencyMs !== null)
-            ? { ...previous, bytesPerSecond: null, latencyMs: null }
+          (previous.bytesPerSecond !== null || previous.latencyMs !== null || previous.videoQuality !== null)
+            ? { ...previous, bytesPerSecond: null, latencyMs: null, videoQuality: null }
             : previous,
         );
         return;
@@ -1892,6 +1986,7 @@ export function RemoteDesktopSession({
       if (elapsed <= 0 || meter.frameAt === 0) return;
       setNetwork({
         transport: "screenshots",
+        videoQuality: null,
         bytesPerSecond: (meter.bytes * 1000) / elapsed,
         latencyMs: now - meter.frameAt <= 5000 ? meter.frameMs : null,
         at: now,
@@ -1907,7 +2002,7 @@ export function RemoteDesktopSession({
       clearInterval(metrics);
       stop();
     };
-  }, [request, fail, send, stop, pause, releaseControl]);
+  }, [request, fail, send, stop, pause, releaseControl, canRetainMedia]);
   useEffect(() => {
     // Route blur means leaving this desktop (including a native back swipe).
     mobileDebugLog("info", "lifecycle", "remote desktop focus effect", {
@@ -2065,11 +2160,12 @@ export function RemoteDesktopSession({
   ]);
   useEffect(() => {
     if (link.status !== "online") {
-      // Only a prepared background presentation can survive host signaling loss.
-      // The host stops foreground leases, so discard ours before reconnecting.
+      // A compatible host retains independently live media with the same
+      // bounded lease. Keep renewing it over that channel while relay recovers.
       if (
         presentation.current ||
-        (NativeRemoteDesktopView && pipPrepared.current)
+        (NativeRemoteDesktopView && pipPrepared.current) ||
+        canRetainMedia()
       )
         return;
       pause();
@@ -2077,7 +2173,7 @@ export function RemoteDesktopSession({
     }
     if (!active.current) void connectRef.current();
     else restoreInlinePresentationRef.current();
-  }, [link.status, pause]);
+  }, [link.status, pause, canRetainMedia]);
 
   const onMessage = (
     event:
@@ -2123,7 +2219,7 @@ export function RemoteDesktopSession({
       return;
     switch (message.type) {
       case "rtcDiagnostic": {
-        const summary = rtcDiagnosticSummary(message);
+        const summary = rtcDiagnosticThrottle.current(rtcDiagnosticSummary(message));
         if (summary)
           mobileDebugLog(
             "info",
@@ -2217,8 +2313,10 @@ export function RemoteDesktopSession({
         }
         break;
       case "reconnecting":
-        if (message.attemptId === mediaAttempt.current)
+        if (viewerMedia.matches(message.attemptId)) {
+          setNetwork(null);
           setStatus("reconnecting");
+        }
         break;
       case "pipCapability":
         setCanPip(message.supported === true);
@@ -2427,11 +2525,7 @@ export function RemoteDesktopSession({
           timing.current?.("video-frame-ready");
         break;
       case "streaming":
-        if (
-          NativeRemoteDesktopView &&
-          message.attemptId !== mediaAttempt.current
-        )
-          return;
+        if (!viewerMedia.streaming(message.attemptId)) return;
         if (NativeRemoteDesktopView)
           webview.current?.postMessage(
             JSON.stringify({
@@ -2453,11 +2547,7 @@ export function RemoteDesktopSession({
         setFrameReady(true);
         break;
       case "fallback":
-        if (
-          NativeRemoteDesktopView &&
-          message.attemptId !== mediaAttempt.current
-        )
-          return;
+        if (!viewerMedia.fallback(message)) return;
         mobileDebugLog("warn", "lifecycle", "remote desktop media fallback", {
           pipActive: actualPresentation.current,
           appState: AppState.currentState,
@@ -2496,11 +2586,14 @@ export function RemoteDesktopSession({
         };
         setNetwork(null);
         setStatus("compatibility");
+        if (linkRef.current.status !== "online" && !presentation.current) pause();
         break;
       case "network": {
+        const transport = message.transport;
         if (
-          !streaming.current ||
-          !["video", "direct", "relay"].includes(String(message.transport))
+          !streaming.current || status === "reconnecting" || AppState.currentState !== "active" ||
+          (message.attemptId !== undefined && !viewerMedia.matches(message.attemptId)) ||
+          (transport !== "video" && transport !== "direct" && transport !== "relay")
         )
           return;
         const metric = (value: unknown) =>
@@ -2508,11 +2601,17 @@ export function RemoteDesktopSession({
             ? value
             : null;
         setNetwork({
-          transport: message.transport as DesktopNetworkStats["transport"],
+          transport,
+          videoQuality: readVideoReceiveQuality(message),
           bytesPerSecond: metric(message.bytesPerSecond),
           latencyMs: metric(message.latencyMs),
           at: Date.now(),
         });
+        break;
+      }
+      case "fieldTap": {
+        if (caps?.editableClick && canInput && !keyboard && Number.isSafeInteger(message.sequence))
+          setFieldTap({ lease: current.lease, sequence: message.sequence as number });
         break;
       }
       case "inputOverflow": {
@@ -2578,6 +2677,10 @@ export function RemoteDesktopSession({
             events,
           });
         })()
+          .then(() => {
+            if (ownsBatch() && message.fieldTap === true && caps?.editableClick && !keyboard)
+              setFieldTap({ lease: current.lease, sequence: message.sequence as number });
+          })
           .catch((cause) => {
             if (!ownsBatch()) return;
             resolveControlFailure(cause, true);
@@ -2705,6 +2808,7 @@ export function RemoteDesktopSession({
       setVideoSettings(latest);
       pendingVideoSettings.current = null;
       streaming.current = false;
+      setNetwork(null);
       abandonChannelRequests();
       setCanPip(false);
       send({ type: "videoSettings", audio: settings.audio });
@@ -2745,6 +2849,7 @@ export function RemoteDesktopSession({
       !caps?.backgroundViewing ||
       (NativeRemoteDesktopView ? !frameReady : !canPip) ||
       !remotePresentation ||
+      securityRef.current.isAuthenticating() ||
       (controlInFlight.current && !restoration) ||
       settingInFlight.current
     ) {
@@ -2768,8 +2873,15 @@ export function RemoteDesktopSession({
     settingInFlight.current = true;
     const startedAt = performance.now();
     const alreadyAuthorized = Boolean(
-      NativeRemoteDesktopView && pipPrepared.current && !restoration,
+      NativeRemoteDesktopView &&
+        pipPrepared.current &&
+        !restoration &&
+        !foregroundRestorePending.current,
     );
+    // The retained flag belongs to the PiP being restored. A new entry must
+    // obtain its own authorization after that request, within its own deadline.
+    if (restoration || foregroundRestorePending.current)
+      pipPrepared.current = false;
     const finishTransition = linkRef.current.beginBackgroundTransition?.();
     finishBackgroundTransition.current = finishTransition ?? null;
     presentationReturnedToActive.current = false;
@@ -3024,13 +3136,9 @@ export function RemoteDesktopSession({
     // response without `videoKept` falls back to rebuilding it.
     const keepVideo = caps?.liveDisplaySwitch === true;
     try {
-      if (!keepVideo) viewerMedia.reset();
+      if (!keepVideo) viewerMedia.retireAttempt();
       const requestGeneration = viewportGeneration.current;
-      if (!keepVideo)
-        icePrefetch.current = {
-          at: Date.now(),
-          servers: loadIceServers("display"),
-        };
+      if (!keepVideo) prefetchIce(current.lease, "display");
       const { videoKept, ...next } = await viewerSession.current.fitDisplay(
         size.width,
         size.height,
@@ -3094,9 +3202,10 @@ export function RemoteDesktopSession({
         height: next.display.height,
         restore: restore || Boolean(modeId),
       };
+      setNetwork(null);
       if (videoKept) send({ type: "displayGeometry", ...geometry });
       else {
-        if (keepVideo) viewerMedia.reset();
+        if (keepVideo) viewerMedia.retireAttempt();
         streaming.current = false;
         abandonChannelRequests();
         setCanPip(false);
@@ -3872,6 +3981,19 @@ export function RemoteDesktopSession({
     caps?.backgroundViewing &&
     (NativeRemoteDesktopView || canPip),
   );
+  const dismissKeyboard = useCallback(() => {
+    setKeyboard(false);
+    setAwaitingSystemKeyboard(false);
+    send({ type: "events", events: [{ kind: "release" }] });
+  }, [send]);
+  const keyboardMotion = useRemoteKeyboardMotion({
+    active: keyboard && fullKeys,
+    overlay: landscapeKeyboardOverlay || !!foldLayout,
+    height: keyboardPanelHeight,
+    dismiss: dismissKeyboard,
+    systemDock: !keyboard || panelKeys || foldLayout ? "none"
+      : landscapeKeyboardOverlay ? "overlay" : "spacer",
+  });
   const latency = network?.latencyMs;
   const deckClipboard = (
     <RemoteDesktopClipboardButton
@@ -3882,10 +4004,11 @@ export function RemoteDesktopSession({
     />
   );
   return (
-    <KeyboardAvoidingView
-      testID="remoteDesktop.layout"
-      enabled={!landscapeKeyboardOverlay && !foldLayout && !panelKeys}
-      behavior={Platform.OS === "ios" ? "padding" : undefined}
+    <RemoteKeyboardLayout
+      spacerStyle={keyboardMotion.spacerStyle}
+      phoneKeyboard={keyboard && nativeKeyboard && !panelKeys}
+      deckGesture={keyboardMotion.gesture}
+      onDismiss={dismissKeyboard}
       style={styles.root}
     >
       {Platform.OS === "android" && focused && <StatusBar hidden />}
@@ -4175,13 +4298,16 @@ export function RemoteDesktopSession({
             !screenPlugin &&
             !showConnectionStatus &&
             !operations &&
-            !landscape && (
+            (!landscape || !!network?.videoQuality) && (
               <RemoteDesktopNetworkStatus
                 foreground={viewerColors.textPrimary}
                 send={send}
-                stats={network}
+                stats={appState === "active" ? network : null}
                 video={status === "live"}
                 top={edgePadding.paddingTop + spacing.sm}
+                right={landscape ? spacing.sm + Math.max(insets.right,
+                  systemSideRail ? sideRailWidth : toolbarOnLeft ? 0 : toolbarSize.width,
+                ) : undefined}
               />
             )}
           {windowsOpen &&
@@ -4323,6 +4449,8 @@ export function RemoteDesktopSession({
                             idleTimeoutAvailable:
                               idleTimeoutLoaded && caps?.idleLock === true,
                             onIdleTimeout: updateIdleTimeout,
+                            hostIdle: caps?.hostIdle === true,
+                            exitProtection: caps?.exitProtection,
                           }
                     }
                     connected={Boolean(lease) && !connectionPending}
@@ -4598,16 +4726,17 @@ export function RemoteDesktopSession({
         </View>
       )}
       {keyboard && (
-        <View
+        <Animated.View
           testID="remoteDesktop.keyboardPanel"
           onLayout={({ nativeEvent: { layout } }) =>
             setKeyboardPanelHeight(layout.height)
           }
           style={[
             styles.keyboard,
+            keyboardMotion.panelStyle,
             landscapeKeyboardOverlay && [
               styles.keyboardOverlay,
-              { bottom: keyboardBottom },
+              { bottom: 0 },
             ],
             {
               paddingLeft: Math.max(spacing.xs, edgePadding.paddingLeft),
@@ -4678,11 +4807,7 @@ export function RemoteDesktopSession({
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={t("remoteDesktop.close")}
-                  onPress={() => {
-                    setKeyboard(false);
-                    setAwaitingSystemKeyboard(false);
-                    send({ type: "events", events: [{ kind: "release" }] });
-                  }}
+                  onPress={dismissKeyboard}
                   style={({ pressed }) => [
                     styles.keyboardBarButton,
                     pressed && mobileInteractionStyles.pressed,
@@ -4697,7 +4822,7 @@ export function RemoteDesktopSession({
               </View>
             </View>
           </View>
-        </View>
+        </Animated.View>
       )}
       {screenPlugin && (
         <LiveScreenControls
@@ -4774,7 +4899,7 @@ export function RemoteDesktopSession({
           }}
         />
       )}
-    </KeyboardAvoidingView>
+    </RemoteKeyboardLayout>
   );
 }
 

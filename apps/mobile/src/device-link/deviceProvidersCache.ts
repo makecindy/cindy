@@ -7,13 +7,17 @@
  * 语义对齐桌面 `useDeviceProviders`:按 deviceId 隔离 + inflight 去重 + 代际驱逐
  * (evict 时自增代际,作废在途 fetch 的回写,防设备切换 / 重连后串旧供应商)。
  */
-import type { ProviderView } from '@cindy/model-providers/registry';
+import { getColdStartValue, metadataDiskDeadline, putColdStartValue } from '../session/mobileColdStartCache';
+import { displayProviderPayload } from '../session/coldStartProjection';
+import { actualSourceIdForModel, nativeDefaultSourceId, type ProviderView } from '@cindy/model-providers/registry';
 import { isPreconditionFailedRemoteError } from '@cindy/maker-shared/device-link-contract';
-import { MetadataSnapshotExpiry, isProviderAccessDeniedError, type ProviderMetadataContinuity } from '@cindy/device-link';
+import { MetadataSnapshotExpiry, isProviderAccessDeniedError, type ProviderMetadataContinuity, type ProviderPickerModel } from '@cindy/device-link';
 
 /** PROVIDER_LIST 隧道回包:目录 + 被控端「模型显示/隐藏」override 快照(旧被控端无)。 */
 export interface DeviceProvidersPayload {
   providers: ProviderView[];
+  /** Same-account hosts omit these suspended sources until an existing task needs its model. */
+  deferredProviderIds?: string[];
   providerContinuity?: ProviderMetadataContinuity;
   /** Host-owned display order; absent on older hosts. */
   providerOrder?: string[];
@@ -23,6 +27,66 @@ export interface DeviceProvidersPayload {
 
 /** 被控端供应商目录的取数器(通常 = `() => transport.listProviders()`)。 */
 export type DeviceProvidersFetcher = () => Promise<DeviceProvidersPayload>;
+
+/** Only exact suspended rows and their visibility, scoped to the requesting task and base snapshot. */
+export interface RetainedProviderCatalog {
+  base: DeviceProvidersPayload;
+  key: string;
+  payload: DeviceProvidersPayload;
+}
+
+export function retainedProviderModelKey(route: ProviderPickerModel): string {
+  return JSON.stringify([route.agent, route.providerId, route.modelId]);
+}
+
+export function needsRetainedProviderModel(
+  base: DeviceProvidersPayload,
+  route: ProviderPickerModel,
+  projectProviders?: (providers: readonly ProviderView[]) => ProviderView[],
+): boolean {
+  const deferred = base.deferredProviderIds;
+  if (!route.modelId || !deferred?.length) return false;
+  if (route.providerId !== null) return deferred.includes(route.providerId);
+  const providers = projectProviders ? projectProviders(base.providers) : base.providers;
+  const source = actualSourceIdForModel(providers, null, route.modelId, route.agent);
+  if (!source) return true;
+  // Even if every deferred source offered this model, could any of them win the existing route?
+  // Without a complete host order, give the unknown sources the earliest possible fallback position.
+  const candidates = new Set([...deferred, source]);
+  const ordered = new Set(base.providerOrder?.filter(id => candidates.has(id)));
+  const ids = ordered.size === candidates.size ? [...ordered] : [...candidates];
+  return nativeDefaultSourceId(ids.map(id => ({ id })), route.agent) !== source;
+}
+
+/** Compose the running and pending rows for display without publishing either to the device cache. */
+export function taskProviderCatalog(
+  base: DeviceProvidersPayload,
+  ...catalogs: (RetainedProviderCatalog | undefined)[]
+): DeviceProvidersPayload {
+  const matches = catalogs.filter((catalog): catalog is RetainedProviderCatalog => catalog?.base === base);
+  if (!matches.length) return base;
+  const kept = new Map<string, ProviderView>();
+  const visibility = { ...base.modelVisibilityOverrides };
+  for (const { payload } of matches) {
+    Object.assign(visibility, payload.modelVisibilityOverrides);
+    for (const provider of payload.providers) {
+      const previous = kept.get(provider.id);
+      if (!previous) {
+        kept.set(provider.id, provider);
+        continue;
+      }
+      // Two selections can belong to the same source, including different models of the same agent.
+      const models = { ...previous.models };
+      for (const agent of Object.keys(provider.models) as (keyof ProviderView['models'])[]) {
+        const entries = models[agent] ?? [];
+        models[agent] = [...entries, ...(provider.models[agent] ?? []).filter(m => !entries.some(old => old.id === m.id))];
+      }
+      kept.set(provider.id, { ...previous, models });
+    }
+  }
+  return orderDeviceProviders({ ...base, providers: [...base.providers.filter(p => !kept.has(p.id)), ...kept.values()],
+    modelVisibilityOverrides: visibility });
+}
 
 /** Recognize both transport codes and the host's serialized IPC error prefix. */
 function providerErrorCode(error: unknown): string | undefined {
@@ -81,9 +145,25 @@ async function requestDeviceProviders(
   }
 }
 
+// Current-task lookups share only an in-flight read for the same immutable base snapshot
+// and route. They never replace the device-wide selectable directory.
+const retainedReads = new WeakMap<DeviceProvidersPayload, Map<string, Promise<DeviceProvidersPayload>>>();
+export function readRetainedProviderModel(base: DeviceProvidersPayload, key: string, fetcher: DeviceProvidersFetcher) {
+  const reads = retainedReads.get(base) ?? new Map<string, Promise<DeviceProvidersPayload>>();
+  const existing = reads.get(key);
+  if (existing) return existing;
+  retainedReads.set(base, reads);
+  const pending = fetcher().finally(() => reads.delete(key));
+  reads.set(key, pending);
+  return pending;
+}
+
 // 缓存按被控设备隔离;代际同桌面(evict 时自增,作废在途 fetch 的回写)。
 const cache = new Map<string, DeviceProvidersPayload>();
-const expiry = new MetadataSnapshotExpiry();
+// Bounded display-only snapshot retained across transient offline marks and
+// in-flight catalog refreshes so pickers keep cached models while re-syncing.
+const displayCache = new Map<string, DeviceProvidersPayload>();
+const expiry = new MetadataSnapshotExpiry({ boundUnstampedRetention: true });
 const inflight = new Map<string, Promise<DeviceProvidersPayload>>();
 const readGeneration = new WeakMap<Promise<DeviceProvidersPayload>, number>();
 const deviceGen = new Map<string, number>();
@@ -105,7 +185,12 @@ function notifyDeviceProvidersError(deviceId: string, error: unknown): void {
   // A downgraded host cannot serve any of the cached provider routes. Retire only
   // that device's snapshot; an empty success notification would incorrectly mark it ready.
   if (isDeviceProvidersUnsupportedError(error) || isProviderAccessDeniedError(error)
-    || isPreconditionFailedRemoteError(error)) { cache.delete(deviceId); expiry.forget(deviceId); }
+    || isPreconditionFailedRemoteError(error) || isDeviceProvidersVisibilityNotReadyError(error)) {
+    putColdStartValue('providers', deviceId, null);
+    cache.delete(deviceId);
+    displayCache.delete(deviceId);
+    if (!isDeviceProvidersVisibilityNotReadyError(error)) expiry.forget(deviceId);
+  }
   for (const listener of errorListeners.get(deviceId) ?? []) listener(error);
 }
 
@@ -128,6 +213,10 @@ function notifyDeviceProviders(deviceId: string, payload: DeviceProvidersPayload
   for (const listener of listeners.get(deviceId) ?? []) listener(payload);
 }
 
+export function hasDeviceProvidersConsumers(deviceId: string): boolean {
+  return listeners.has(deviceId);
+}
+
 /** 订阅某设备缓存的新快照；provider revision push 刷新后通知已挂载 hook。 */
 export function subscribeDeviceProviders(
   deviceId: string,
@@ -143,8 +232,17 @@ export function subscribeDeviceProviders(
 }
 
 /** 读缓存命中(同步),供 hook 初始化 state 用。 */
-export function getCachedDeviceProviders(deviceId: string): DeviceProvidersPayload | undefined {
-  return expiry.valid(deviceId) ? cache.get(deviceId) : undefined;
+export function getCachedDeviceProviders(
+  deviceId: string,
+  options?: { allowRetainedDisplay?: boolean },
+): DeviceProvidersPayload | undefined {
+  if (!expiry.valid(deviceId)) return undefined;
+  const live = cache.get(deviceId);
+  if (live || !options?.allowRetainedDisplay) return live;
+  const retained = displayCache.get(deviceId);
+  if (retained) return retained;
+  const saved = getColdStartValue('providers', deviceId);
+  return saved ? displayProviderPayload(saved) : undefined;
 }
 
 /**
@@ -175,6 +273,8 @@ export async function fetchDeviceProviders(
     .then((res) => {
       const payload: DeviceProvidersPayload = {
         providers: res?.providers ?? [],
+        ...(res?.deferredProviderIds ? { deferredProviderIds: res.deferredProviderIds } : {}),
+        ...(res?.providerOrder ? { providerOrder: res.providerOrder } : {}),
         ...(res?.providerContinuity !== undefined ? { providerContinuity: res.providerContinuity } : {}),
         ...(res?.modelVisibilityOverrides !== undefined
           ? { modelVisibilityOverrides: res.modelVisibilityOverrides }
@@ -183,9 +283,12 @@ export async function fetchDeviceProviders(
       if (isCurrent()) {
         if (!expiry.remember(deviceId, payload, requestedAt, () => expireDeviceProviders(deviceId))) {
           cache.delete(deviceId);
+          displayCache.delete(deviceId);
           throw new Error('[MODEL_VISIBILITY_NOT_READY] Provider directory snapshot expired');
         }
+        putColdStartValue('providers', deviceId, payload, metadataDiskDeadline(payload, requestedAt));
         cache.set(deviceId, payload);
+        displayCache.set(deviceId, payload);
         inflight.delete(deviceId);
         notifyDeviceProviders(deviceId, payload);
       }
@@ -222,10 +325,10 @@ function joinProviderRead(
 }
 
 /** Catalog push refresh owns the replacement read; mounted hooks only retire
- * readiness. Keep in-flight slots so a burst cannot start overlapping reads. */
+ * readiness while keeping the bounded display snapshot and host deadline. */
 export function invalidateDeviceProvidersForRefresh(deviceId: string): void {
+  expiry.retain(deviceId);
   cache.delete(deviceId);
-  expiry.forget(deviceId);
   deviceGen.set(deviceId, getDeviceProvidersGen(deviceId) + 1);
   notifyDeviceProvidersGen(deviceId, 'fresh-invalidate');
 }
@@ -279,6 +382,8 @@ export async function fetchDeviceProvidersFresh(
     .then((res) => {
       const payload: DeviceProvidersPayload = {
         providers: res?.providers ?? [],
+        ...(res?.deferredProviderIds ? { deferredProviderIds: res.deferredProviderIds } : {}),
+        ...(res?.providerOrder ? { providerOrder: res.providerOrder } : {}),
         ...(res?.providerContinuity !== undefined ? { providerContinuity: res.providerContinuity } : {}),
         ...(res?.modelVisibilityOverrides !== undefined
           ? { modelVisibilityOverrides: res.modelVisibilityOverrides }
@@ -287,9 +392,12 @@ export async function fetchDeviceProvidersFresh(
       if (isCurrent()) {
         if (!expiry.remember(deviceId, payload, requestedAt, () => expireDeviceProviders(deviceId))) {
           cache.delete(deviceId);
+          displayCache.delete(deviceId);
           throw new Error('[MODEL_VISIBILITY_NOT_READY] Provider directory snapshot expired');
         }
+        putColdStartValue('providers', deviceId, payload, metadataDiskDeadline(payload, requestedAt));
         cache.set(deviceId, payload);
+        displayCache.set(deviceId, payload);
         notifyDeviceProviders(deviceId, payload);
       }
       return payload;
@@ -306,9 +414,22 @@ export async function fetchDeviceProvidersFresh(
   return p;
 }
 
+/** Transient offline stale mark: retire fresh cache & in-flight reads while keeping
+ * the bounded display snapshot so cached models stay visible until reconnect re-syncs. */
+export function markDeviceProvidersStale(deviceId: string): void {
+  expiry.retain(deviceId);
+  cache.delete(deviceId);
+  inflight.delete(deviceId);
+  freshInflight.delete(deviceId);
+  deviceGen.set(deviceId, (deviceGen.get(deviceId) ?? 0) + 1);
+  notifyDeviceProvidersGen(deviceId, 'stale');
+}
+
 /** device-link:被控设备切换 / 下线时驱逐其供应商缓存(只清该设备 + 代际自增作废在途)。 */
 export function evictDeviceProviders(deviceId: string): void {
+  putColdStartValue('providers', deviceId, null);
   cache.delete(deviceId);
+  displayCache.delete(deviceId);
   expiry.forget(deviceId);
   inflight.delete(deviceId);
   freshInflight.delete(deviceId);
@@ -325,6 +446,7 @@ export function evictDeviceProviders(deviceId: string): void {
  */
 function expireDeviceProviders(deviceId: string): void {
   cache.delete(deviceId);
+  displayCache.delete(deviceId);
   expiry.forget(deviceId);
   inflight.delete(deviceId);
   freshInflight.delete(deviceId);
@@ -354,9 +476,10 @@ export function getDeviceProvidersGen(deviceId: string): number {
  * 代际失效原因(codex review P2):evict/clearAll 是**外部驱逐**——hook 应清空展示
  * 并主动重拉;fetchDeviceProvidersFresh 作废普通在途是**内部作废**——fresh 自身会
  * 写缓存并经 payload 订阅恢复,若 hook 再启动普通请求会与 fresh 竞争(普通请求
- * 捕获同一代际、较晚返回仍通过 isCurrent() 把 fresh 结果覆盖回旧目录)。
+ * 捕获同一代际、较晚返回仍通过 isCurrent() 把 fresh 结果覆盖回旧目录);
+ * stale 是**瞬时离线标旧**——保留有界展示快照与未就绪状态，不立即对离线设备发请求。
  */
-export type DeviceProvidersGenInvalidationReason = 'evict' | 'fresh-invalidate';
+export type DeviceProvidersGenInvalidationReason = 'evict' | 'fresh-invalidate' | 'stale';
 
 const genListeners = new Map<string, Set<(reason: DeviceProvidersGenInvalidationReason) => void>>();
 
@@ -395,6 +518,7 @@ export function clearAllDeviceProviders(): void {
   // 通过 isCurrent() 回写并广播,造成跨账号残留。
   const ids = new Set<string>([
     ...cache.keys(),
+    ...displayCache.keys(),
     ...inflight.keys(),
     ...freshInflight.keys(),
     ...deviceGen.keys(),
@@ -404,6 +528,7 @@ export function clearAllDeviceProviders(): void {
   // 重拉只会命中旧账号缓存或加入旧请求,随后 Map 被清掉,既没真正访问新账号,
   // 也没有 payload 通知恢复 hook,目录长期停在 ready=false。
   cache.clear();
+  displayCache.clear();
   expiry.clear();
   inflight.clear();
   freshInflight.clear();

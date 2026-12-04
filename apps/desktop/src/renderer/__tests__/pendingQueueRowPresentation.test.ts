@@ -1,16 +1,26 @@
 // @vitest-environment jsdom
+import { act, fireEvent, render } from '@testing-library/react';
+import { createElement, type PropsWithChildren } from 'react';
+import { MemoryRouter } from 'react-router-dom';
+import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
+import { PendingQueueBubble } from '@/components/chat/PendingQueueBubble';
+import { PendingQueuePanel } from '@/components/new-chat/PendingQueuePanel';
 import { appendPendingQueueItems } from '@/components/chat/pendingQueueItems';
-import { describe, expect, it } from 'vitest';
+import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
+import { Tooltip } from '@/components/ui/tooltip';
+import { describe, expect, it, vi } from 'vitest';
 import { i18n } from '@/i18n';
+import { stringifyUserContent } from '@/lib/imageRef';
+import { updateQueuedMessageText } from '../../shared/agentInputQueue';
 
 import {
   CONTINUE_AFTER_APP_EXIT_PROMPT,
   CONTINUE_AFTER_ERROR_PROMPT,
+  UI_ACTION_TRIGGER_PREFIX,
 } from '../../shared/interruptedTurn';
 import {
   getPendingQueueRowPresentation,
   resolvePendingQueueEditSubmission,
-  resolveSoleSteerableQueuedMessage,
 } from '@/components/new-chat/pendingQueueRowPresentation';
 import type { QueuedMessage } from '@/lib/makerChatStore';
 
@@ -44,8 +54,104 @@ function queuedMessage(patch: Partial<QueuedMessage> = {}): QueuedMessage {
   };
 }
 
+// Unit / #11043 QA: a composer item keeps a persistence envelope after editing.
+// Existing plugin fixtures use plain persisted text, so they bypass the faulty body path.
+describe('PendingQueueBubble after a plugin edit', () => {
+  it.each([
+    ['edited text', false],
+    ['{"text":"literal JSON"}', true],
+  ])('shows %s as the body and keeps the pending message identity', async (body, withAttachment) => {
+    const file = {
+      id: 'attachment-1',
+      name: 'notes.txt',
+      path: '/tmp/project/notes.txt',
+      ext: 'txt',
+      category: 'file' as const,
+      size: 12,
+      mimeType: 'text/plain',
+    };
+    const files = withAttachment ? [file] : [];
+    const draft = queuedMessage({
+      files,
+      persistedContent: stringifyUserContent('queued text', [], files, false, [], []),
+      chatMessage: { ...queuedMessage().chatMessage, files },
+    });
+    const edited = updateQueuedMessageText(draft, body);
+    const entry: QueuedMessage = {
+      ...draft,
+      text: edited.text,
+      persistedContent: edited.persistedContent,
+      chatMessage: edited.chatMessage,
+      sourcePlugin: { pluginId: 'editor-plugin', name: 'Queue Editor' },
+    };
+    const props = {
+      pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+      index: 0,
+      count: 1,
+      editingClientId: null,
+      steeringClientIds: [],
+      editLocks: [],
+      interactionLocks: [],
+      onEdit: () => {},
+      onSteer: async () => false,
+      onRemove: () => {},
+      onMove: () => {},
+    };
+    const rendered = render(createElement(PendingQueueBubble, {
+      ...props,
+      entry: { ...entry, sourcePlugin: undefined },
+    }), {
+      wrapper: ({ children }: PropsWithChildren) =>
+        createElement(MemoryRouter, null, createElement(ConfirmDialogProvider, { children })),
+    });
+    await act(async () => {});
+    expect(rendered.getByText(body, { exact: true })).toBeTruthy();
+    expect(rendered.queryByText('Queue Editor', { exact: true })).toBeNull();
+    const bubble = rendered.container.querySelector('[data-pending-queue-message="client-1"]');
+    expect(bubble).not.toBeNull();
+
+    await act(async () => {
+      rendered.rerender(createElement(PendingQueueBubble, { ...props, entry }));
+    });
+    expect(rendered.getByText(body, { exact: true })).toBeTruthy();
+    expect(rendered.getByText('Queue Editor', { exact: true })).toBeTruthy();
+    expect(rendered.container.querySelector('[data-pending-queue-message="client-1"]')).toBe(bubble);
+    if (withAttachment) expect(rendered.getByText(file.name, { exact: true })).toBeTruthy();
+  });
+});
+
+// 插件引擎不支持同轮插话时，任务视图不传 onSteer：排队消息的菜单不出现插话，其他操作照旧。
+// 缺口：此前插话项始终显示，点了之后变成报错。最小失败输入：不传 onSteer 的普通排队消息。
+describe('PendingQueueBubble steer action', () => {
+  it.each([true, false])('offers steer only when the task can take it (steerable=%s)', async (steerable) => {
+    const rendered = render(createElement(PendingQueueBubble, {
+      pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+      entry: queuedMessage(),
+      index: 0,
+      count: 1,
+      editingClientId: null,
+      steeringClientIds: [],
+      editLocks: [],
+      interactionLocks: [],
+      onEdit: () => {},
+      onRemove: () => {},
+      onMove: () => {},
+      ...(steerable ? { onSteer: async () => true } : {}),
+    }), {
+      wrapper: ({ children }: PropsWithChildren) =>
+        createElement(MemoryRouter, null, createElement(ConfirmDialogProvider, { children })),
+    });
+    await act(async () => {});
+    const trigger = rendered.getByRole('button', { name: i18n.t('newChat.pendingQueue.queued') });
+    await act(async () => { fireEvent.keyDown(trigger, { key: 'Enter' }); });
+
+    expect(rendered.getByRole('menuitem', { name: i18n.t('newChat.pendingQueue.editAction') })).toBeTruthy();
+    expect(Boolean(rendered.queryByRole('menuitem', { name: i18n.t('newChat.pendingQueue.steerAction') }))).toBe(steerable);
+  });
+});
+
 describe('getPendingQueueRowPresentation', () => {
-  it('marks messages sent by another session as read-only rows with the sender title', () => {
+  it('allows messages sent by another session to steer without editing their source', () => {
     const presentation = getPendingQueueRowPresentation(
       queuedMessage({
         text: 'follow-up',
@@ -67,7 +173,7 @@ describe('getPendingQueueRowPresentation', () => {
       senderLabel: 'Release checklist',
       displayText: 'follow-up',
       canEdit: false,
-      canSteer: false,
+      canSteer: true,
     });
     expect(
       getPendingQueueRowPresentation(
@@ -328,53 +434,10 @@ describe('getPendingQueueRowPresentation', () => {
   });
 });
 
-describe('resolveSoleSteerableQueuedMessage', () => {
-  const idle = { editingClientId: null, steeringClientIds: [] as string[] };
-
-  it('targets the only queued row so the composer shortcut can steer it', () => {
-    expect(resolveSoleSteerableQueuedMessage([queuedMessage()], idle)).toBe('client-1');
-  });
-
-  it('never targets a hidden answered question reply, but still targets a supplement', () => {
-    const answered = queuedMessage({ clientId: 'question-reply:answered:request-1:digest' });
-    expect(getPendingQueueRowPresentation(answered)).toMatchObject({ canEdit: false, canSteer: false });
-    expect(resolveSoleSteerableQueuedMessage([answered], idle)).toBeNull();
-    expect(
-      resolveSoleSteerableQueuedMessage([queuedMessage({ clientId: 'question-reply:request-2:digest' })], idle),
-    ).toBe('question-reply:request-2:digest');
-  });
-
-  it('declines when the target is ambiguous or the row cannot steer right now', () => {
-    expect(
-      resolveSoleSteerableQueuedMessage(
-        [queuedMessage(), queuedMessage({ clientId: 'client-2' })],
-        idle,
-      ),
-    ).toBeNull();
-    expect(
-      resolveSoleSteerableQueuedMessage([queuedMessage({ isPendingEnqueue: true })], idle),
-    ).toBeNull();
-    expect(
-      resolveSoleSteerableQueuedMessage(
-        [queuedMessage({ sourcePlugin: { pluginId: 'ghost-github' } })],
-        idle,
-      ),
-    ).toBeNull();
-    expect(
-      resolveSoleSteerableQueuedMessage([queuedMessage()], {
-        editingClientId: 'client-1',
-        steeringClientIds: [],
-      }),
-    ).toBeNull();
-    expect(
-      resolveSoleSteerableQueuedMessage([queuedMessage()], {
-        editingClientId: null,
-        steeringClientIds: ['client-1'],
-      }),
-    ).toBeNull();
-  });
+it('keeps answered question replies non-editable and non-steerable', () => {
+  const answered = queuedMessage({ clientId: 'question-reply:answered:request-1:digest' });
+  expect(getPendingQueueRowPresentation(answered)).toMatchObject({ canEdit: false, canSteer: false });
 });
-
 
 // Unit regression: pending task input must show the same paragraphs as delivered
 // history, while its send payload and an ordinary user's draft stay literal.
@@ -403,6 +466,25 @@ describe('pending queue timeline', () => {
     expect(appendPendingQueueItems([], [answer], [])).toEqual([]);
   });
 
+  // Unit: cindy_exec background-command exit wakeups enqueue under remote-exec-bg:
+  // while a turn is busy; hiding them prevents a confusing 「系统指令 · 排队中」 bubble.
+  it('omits remote-exec background wakeups while keeping visible messages and other triggers', () => {
+    const first = queuedMessage().chatMessage;
+    const bgWakeup = {
+      ...first,
+      clientId: 'remote-exec-bg:job-batch-1',
+      content: `${UI_ACTION_TRIGGER_PREFIX}Background command bg_1 completed (exit code 0).`,
+    };
+    const otherTrigger = {
+      ...first,
+      clientId: 'mivo-trigger-1',
+      content: `${UI_ACTION_TRIGGER_PREFIX} regenerate image`,
+    };
+    expect(appendPendingQueueItems([], [bgWakeup], [])).toEqual([]);
+    expect(appendPendingQueueItems([], [bgWakeup, first, otherTrigger], []).map(item => item.key))
+      .toEqual(['msg-client-1', 'msg-mivo-trigger-1']);
+  });
+
   it('keeps queue order and the delivered message key while dropping stale queue echoes', () => {
     const first = queuedMessage().chatMessage;
     const second = { ...first, clientId: 'second', content: 'second' };
@@ -412,5 +494,57 @@ describe('pending queue timeline', () => {
     const result = appendPendingQueueItems([delivered], [first, second], [first]);
     expect(result).toEqual([delivered, pending[1]]);
     expect(result[0]).toBe(delivered);
+  });
+});
+
+// Unit: PendingQueuePanel must hide remote-exec-bg wakeups, render nothing when
+// only hidden entries exist, and map keyboard reorder targets across hidden rows.
+describe('PendingQueuePanel hidden remote-exec wakeups', () => {
+  it('returns null when only remote-exec-bg entries are queued', () => {
+    const bg = queuedMessage({
+      clientId: 'remote-exec-bg:only-1',
+      text: `${UI_ACTION_TRIGGER_PREFIX}Background command bg_1 exited.`,
+    });
+    const { container } = render(
+      createElement(
+        Tooltip.Provider,
+        null,
+        createElement(PendingQueuePanel, {
+          queue: [bg],
+          expanded: false,
+          onToggle: () => {},
+          onRemove: () => {},
+        }),
+      ),
+    );
+    expect(container.firstChild).toBeNull();
+  });
+
+  it('filters hidden wakeups in collapsed mode and maps ArrowDown across hidden rows', () => {
+    const onReorder = vi.fn();
+    const bg = queuedMessage({
+      clientId: 'remote-exec-bg:mid-1',
+      text: `${UI_ACTION_TRIGGER_PREFIX}Background command bg_2 exited.`,
+    });
+    const rows = ['u1', 'u2', 'u3', 'u4', 'u5'].map((id) => queuedMessage({ clientId: id, text: `msg ${id}` }));
+    const { container } = render(
+      createElement(
+        Tooltip.Provider,
+        null,
+        createElement(PendingQueuePanel, {
+          queue: [rows[0], bg, rows[1], rows[2], rows[3], rows[4]],
+          expanded: false,
+          onToggle: () => {},
+          onRemove: () => {},
+          onReorder,
+        }),
+      ),
+    );
+    expect(container.textContent).not.toContain('系统指令');
+    expect(container.querySelectorAll('[role="listitem"]').length).toBe(3);
+    const firstHandle = container.querySelector('.pending-queue-drag-handle') as HTMLButtonElement;
+    fireEvent.keyDown(firstHandle, { key: 'ArrowDown' });
+    // Moving u1 (visible 0) down past u2 (visible 1) inserts before u3 (raw index 3 in [u1, bg, u2, u3, u4, u5]).
+    expect(onReorder).toHaveBeenCalledWith('u1', 3);
   });
 });

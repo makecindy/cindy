@@ -100,21 +100,9 @@ describe('Project 行内 + 也对标统一 New(delayed-create)', () => {
     expect(sidebarSource).toMatch(/navigate\(['`]\/cc-agent\/new['`],\s*\{\s*state:\s*makeNewMakerRouteState\('dialogue'\)\s*\}\)/);
   });
 
-  it('Projects 段头新建项目先选择目录，再预填 workingDir 进入 /cc-agent/new', () => {
-    expect(sidebarSource).toContain('const handleCreateProject = useCallback(async () =>');
-    expect(sidebarSource).toContain('window.electronAPI.showOpenDirectoryDialog()');
-    expect(sidebarSource).toContain('patchNewMakerDraft({ workingDir: result.path, remoteHostId: null })');
-    expect(sidebarSource).toContain('onCreateProject={handleCreateProject}');
-  });
+
 });
 
-describe('archive dirty-worktree warning', () => {
-  // Archive decision and ordering are exercised through the production callbacks
-  // in sharedTaskArchiveGuard.test.ts, rather than matching a removed dialog branch.
-
-  it('keeps the delete confirm dialog — deletion is irreversible', () => {
-    expect(sidebarSource).toMatch(
-      /if \(action === 'delete'\) \{[\s\S]*?resolveWorktreeRemovalPreflight\([\s\S]*?setConfirm\(\{ open: true, sessionId, action, dirtyWorktree \}\);/,
-    );
-  });
-});
+// Archive and delete confirmation flows (including worktree warning key mapping)
+// are exercised through the production handleActionClick callback in
+// src/renderer/features/cc-agent/__tests__/sharedTaskArchiveGuard.test.ts.

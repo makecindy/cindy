@@ -1,5 +1,5 @@
 /** @vitest-environment jsdom */
-import { act, useLayoutEffect, useRef } from 'react';
+import { act, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MessageViewport, type MessageViewportApi } from '../components/chat/MessageViewport';
@@ -14,6 +14,9 @@ let sequence: number;
 let viewportHeight: number;
 let headerHeight: number;
 let scrollWrites: number[];
+let viewportRenders: number;
+// jsdom does not clamp scrollTop like a browser; mocked scrollTop lives here.
+const tops = new WeakMap<HTMLElement, number>();
 let rowMeasurements: number;
 let parentRenders: number;
 let notifyResize: () => void;
@@ -24,8 +27,8 @@ let setFollowing: (value: boolean) => void;
 const entries = Array.from({ length: 80 }, (_, index) => ({ key: String(index), retain: index === 79 }));
 const rectangle = (top: number, height: number) => ({ top, bottom: top + height, height, width: 800,
   left: 0, right: 800, x: 0, y: top, toJSON() {} }) as DOMRect;
-function Fixture({ disabled = false, restore = false, restoreOffset, onProgrammaticScroll, fade = false }: {
-  disabled?: boolean; restore?: boolean; restoreOffset?: number; onProgrammaticScroll?: () => void; fade?: boolean;
+function Fixture({ disabled = false, restore = false, restoreOffset, onProgrammaticScroll, runProgrammaticScroll, fade = false }: {
+  disabled?: boolean; restore?: boolean; restoreOffset?: number; onProgrammaticScroll?: () => void; runProgrammaticScroll?: (write: () => void) => void; fade?: boolean;
 }) {
   parentRenders++;
   const fadeState = useRef(createWordFadeState());
@@ -39,10 +42,11 @@ function Fixture({ disabled = false, restore = false, restoreOffset, onProgramma
   }, [restoreOffset]);
   setFollowing = value => { followRef.current = value; };
   return <div ref={scrollRef} data-scroll="" onWheel={() => { followRef.current = false; }}>
-    <MessageViewport apiRef={apiRef} options={{ entries, scrollRef, itemsRef, followRef, disabled, onProgrammaticScroll,
+    <MessageViewport apiRef={apiRef} options={{ entries, scrollRef, itemsRef, followRef, disabled, onProgrammaticScroll, runProgrammaticScroll,
       initialAnchor: restore ? '40' : undefined,
       initialHeights: restore ? Object.fromEntries(entries.map(entry => [entry.key, 180])) : undefined,
     }}>{viewport => {
+      viewportRenders++;
       syncViewport = () => apiRef.current!.syncViewport();
       reconcileViewport = () => apiRef.current!.reconcileViewport();
       getViewportTopRow = () => apiRef.current!.getViewportTopRow();
@@ -69,7 +73,7 @@ const scroller = () => host.querySelector<HTMLElement>('[data-scroll]')!;
 const row = (key: number) => host.querySelector<HTMLElement>(`[data-render-item-key="${key}"]`)!;
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-  frames = new Map(); sequence = 0; viewportHeight = 600; headerHeight = 0; scrollWrites = []; rowMeasurements = 0; parentRenders = 0;
+  frames = new Map(); sequence = 0; viewportHeight = 600; headerHeight = 0; scrollWrites = []; rowMeasurements = 0; parentRenders = 0; viewportRenders = 0;
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { frames.set(++sequence, callback); return sequence; });
   vi.stubGlobal('cancelAnimationFrame', (id: number) => { frames.delete(id); });
   vi.stubGlobal('ResizeObserver', class {
@@ -93,8 +97,6 @@ beforeEach(() => {
     return Array.from(this.querySelectorAll<HTMLElement>('[data-render-item-key]'))
       .reduce((sum, row) => sum + (Number.parseFloat(row.style.height) || 180), headerHeight);
   });
-  // jsdom does not clamp scrollTop like a browser.
-  const tops = new WeakMap<HTMLElement, number>();
   vi.spyOn(HTMLElement.prototype, 'scrollTop', 'get').mockImplementation(function (this: HTMLElement) { return tops.get(this) || 0; });
   vi.spyOn(HTMLElement.prototype, 'scrollTop', 'set').mockImplementation(function (this: HTMLElement, value: number) {
     scrollWrites.push(value);
@@ -109,6 +111,29 @@ afterEach(async () => {
   host.remove(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals();
 });
 describe('message viewport content virtualization', () => {
+  // #12504: ordinary commits and clicks caused synchronous browser layout.
+  // Count the browser API calls at the real viewport boundary in jsdom.
+  it('reuses the mounted window on an unchanged commit without reading layout', async () => {
+    await act(async () => root.render(<Fixture restore />));
+    await flushFrames();
+    const height = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get');
+    height.mockClear();
+    await act(async () => root.render(<Fixture restore />));
+    expect(height).not.toHaveBeenCalled();
+    expect(row(40).querySelector('button')).not.toBeNull();
+  });
+
+  it('does not query native selection on an ordinary pointer or focus change', async () => {
+    vi.useFakeTimers();
+    await act(async () => root.render(<Fixture restore />));
+    const selection = vi.spyOn(document, 'getSelection');
+    await act(async () => {
+      row(40).dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      row(40).dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+      vi.runOnlyPendingTimers();
+    });
+    expect(selection).not.toHaveBeenCalled();
+  });
   // A thread root lives before items and can resize without any row mutation.
   // Keep scrollTop fixed to model reading after a header layout change.
   it.each([{ height: 0, anchor: 42 }, { height: 720, anchor: 38 }])(
@@ -260,6 +285,7 @@ describe('message viewport content virtualization', () => {
       // Before MutationObserver delivery: synchronous navigation must also see it.
       syncViewport();
     });
+    await flushFrames();
     expect(rowMeasurements).toBeGreaterThan(0);
     expect(row(39).querySelector('button')).not.toBeNull();
     expect(row(40).querySelector('button')).not.toBeNull();
@@ -270,6 +296,7 @@ describe('message viewport content virtualization', () => {
     await flushFrames();
     expect(row(48).querySelector('button')).toBeNull();
     await act(async () => { viewportHeight = 1600; syncViewport(); });
+    await flushFrames();
     expect(row(48).querySelector('button')).not.toBeNull();
   });
 
@@ -428,6 +455,46 @@ describe('message viewport content virtualization', () => {
     });
     expect(host.querySelectorAll('button').length).toBeLessThan(20);
   });
+  it('keeps just the selected rows available across scrolling without rereading on pointer or focus', async () => {
+    vi.useFakeTimers();
+    await act(async () => root.render(<Fixture restore />));
+    const outside = host.appendChild(document.createElement('button'));
+    const selection = document.getSelection()!;
+    await act(async () => {
+      const range = document.createRange();
+      range.setStart(row(40).querySelector('button')!.firstChild!, 0);
+      range.setEndAfter(row(42).querySelector('button')!);
+      selection.addRange(range);
+      vi.runOnlyPendingTimers();
+    });
+    expect(scroller().querySelectorAll('button').length).toBeLessThan(20);
+    await act(async () => {
+      scroller().scrollTop = 0;
+      scroller().dispatchEvent(new Event('scroll'));
+    });
+    await flushFrames();
+    expect(row(0).querySelector('button')).not.toBeNull();
+    expect(selection.toString()).toBe('Row 40Row 41Row 42');
+    const readSelection = vi.spyOn(document, 'getSelection');
+    await act(async () => {
+      outside.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      // jsdom collapses the selection when focus() is called, unlike a
+      // Chromium focus change that leaves the page selection intact.
+      outside.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+      vi.runOnlyPendingTimers();
+    });
+    // #12504: selection getters can synchronously flush Chromium layout.
+    expect(readSelection).not.toHaveBeenCalled();
+    expect(scroller().querySelectorAll('button').length).toBeLessThan(20);
+    await act(async () => {
+      selection.removeAllRanges();
+      document.dispatchEvent(new Event('selectionchange'));
+      vi.runOnlyPendingTimers();
+    });
+    await flushFrames();
+    expect(row(40).querySelector('button')).toBeNull();
+    expect(scroller().querySelectorAll('button').length).toBeLessThan(20);
+  });
   it('keeps page-text access active when a selection ends, then releases independently', async () => {
     await act(async () => root.render(<Fixture restore />));
     let release = () => {};
@@ -448,9 +515,9 @@ describe('message viewport content virtualization', () => {
   it('mounts rows reached by a large scroll and remembers heights when they leave', async () => {
     await act(async () => root.render(<Fixture />));
     await act(async () => { scroller().dispatchEvent(new WheelEvent('wheel', { bubbles: true })); scroller().scrollTop = 0; scroller().dispatchEvent(new Event('scroll')); });
-    // The destination must exist before another animation frame is allowed.
-    // Otherwise fast wheel/scrollbar input can paint a viewport of placeholders.
-    expect(row(0).querySelector('button')).not.toBeNull();
+    // The destination must be mounted by this frame's rAF callbacks, which run
+    // before this frame paints. Otherwise fast wheel/scrollbar input can paint
+    // a viewport of placeholders.
     await flushFrames();
     expect(row(0).querySelector('button')).not.toBeNull();
     expect(scroller().scrollTop).toBe(0);
@@ -466,14 +533,41 @@ describe('message viewport content virtualization', () => {
     expect(row(0).style.height).toBe('180px');
     expect(host.querySelectorAll('button').length).toBeLessThan(20);
   });
-  it('commits a programmatic jump before the browser has dispatched its scroll event', async () => {
+  it('commits a programmatic jump in the same frame before paint', async () => {
     await act(async () => root.render(<Fixture restore />));
     await act(async () => {
       scroller().scrollTop = 1800;
       syncViewport();
-      expect(row(10).querySelector('button')).not.toBeNull();
     });
+    // The window commits once, in the pending frame callback before paint;
+    // a scroll event arriving later describes an already mounted destination.
+    await flushFrames();
+    expect(row(10).querySelector('button')).not.toBeNull();
     expect(row(10).getBoundingClientRect().top).toBe(0);
+  });
+  it('coalesces a burst of scroll and resize signals into one window commit', async () => {
+    await act(async () => root.render(<Fixture restore />));
+    await flushFrames();
+    const rendersBefore = viewportRenders;
+    await act(async () => {
+      // Move between scroll events without a programmatic write (tops mocks
+      // the native position), the way several scroll events can arrive before
+      // one frame renders.
+      tops.set(scroller(), 3600);
+      scroller().dispatchEvent(new Event('scroll'));
+      tops.set(scroller(), 0);
+      scroller().dispatchEvent(new Event('scroll'));
+      tops.set(scroller(), 1800);
+      scroller().dispatchEvent(new Event('scroll'));
+      viewportHeight = 1600;
+      notifyResize();
+    });
+    await flushFrames();
+    // Scroll dispatches before this frame's rAF callbacks, so the burst must
+    // settle in a single window render before paint, not one forced commit per event.
+    expect(viewportRenders - rendersBefore).toBe(1);
+    expect(row(10).querySelector('button')).not.toBeNull();
+    expect(row(48).querySelector('button')).toBeNull();
   });
   it('mounts a direct animation-frame write at its microtask checkpoint without a scroll event', async () => {
     await act(async () => root.render(<Fixture restore />));
@@ -572,5 +666,100 @@ describe('message viewport content virtualization', () => {
     await act(async () => root.render(<Fixture />));
     await act(async () => scroller().dispatchEvent(new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true })));
     expect(host.querySelectorAll('button').length).toBe(80);
+  });
+
+  // Unit regression: content growing at the tail while following must keep
+  // pinning through runProgrammaticScroll and never invoke onProgrammaticScroll
+  // (which routes into MessageStream.handleScroll and would falsely unpin).
+  it('keeps pinning on tail growth without firing onProgrammaticScroll', async () => {
+    const observeScroll = vi.fn();
+    const guardedWrites: number[] = [];
+    const runProgrammaticScroll = vi.fn((write: () => void) => {
+      write();
+      guardedWrites.push(scroller().scrollTop);
+    });
+    await act(async () => root.render(
+      <Fixture onProgrammaticScroll={observeScroll} runProgrammaticScroll={runProgrammaticScroll} />,
+    ));
+    await flushFrames();
+    observeScroll.mockClear();
+    runProgrammaticScroll.mockClear();
+    guardedWrites.length = 0;
+
+    // Grow row 77 by 1400px (beyond viewport + overscan) before the owner's
+    // ResizeObserver pins, pushing row 78 out of overscan so reconcile commits
+    // a new mounted window while followRef is still true.
+    await act(async () => {
+      row(77).style.height = '1580px';
+      notifyResize();
+    });
+    await flushFrames();
+    await act(async () => { await new Promise<void>(resolve => queueMicrotask(resolve)); });
+
+    expect(scroller().scrollHeight - scroller().scrollTop - viewportHeight).toBe(0);
+    expect(runProgrammaticScroll).toHaveBeenCalled();
+    expect(observeScroll).not.toHaveBeenCalled();
+  });
+
+  // Unit regression: anchor-preservation scrollTop adjustments during non-follow
+  // remounts must run inside runProgrammaticScroll and skip onProgrammaticScroll.
+  it('guards internal anchor-preservation scrollTop writes from triggering owner scroll handling', async () => {
+    const observeScroll = vi.fn();
+    const runProgrammaticScroll = vi.fn((write: () => void) => write());
+    // Default mount (without initialHeights) leaves offscreen placeholders at
+    // 240px while mounted rows are 180px, so mounting rows above the anchor
+    // shrinks them and forces connectViewport's scrollTop += delta write.
+    await act(async () => root.render(
+      <Fixture onProgrammaticScroll={observeScroll} runProgrammaticScroll={runProgrammaticScroll} />,
+    ));
+    await flushFrames();
+    observeScroll.mockClear();
+    runProgrammaticScroll.mockClear();
+
+    await act(async () => {
+      scroller().dispatchEvent(new WheelEvent('wheel', { bubbles: true }));
+      tops.set(scroller(), 10 * 240);
+      scroller().dispatchEvent(new Event('scroll'));
+    });
+    await flushFrames();
+    await act(async () => { await new Promise<void>(resolve => queueMicrotask(resolve)); });
+
+    expect(row(10).querySelector('button')).not.toBeNull();
+    expect(runProgrammaticScroll).toHaveBeenCalled();
+    expect(observeScroll).not.toHaveBeenCalled();
+  });
+
+  // Regression (CN-FFWA-VSGT / GLOBAL-YA75-YENM / GLOBAL-JD9E-3YD5): repeated
+  // scrollTop writes in the same microtask must skip redundant scrollTop reads,
+  // and unchanged mounted windows must not invoke flushSync (which would
+  // synchronously flush unrelated batched state updates from onProgrammaticScroll).
+  it('skips redundant scrollTop reads on coalesced writes and avoids flushSync when mounted window is unchanged', async () => {
+    let bumpParent!: () => void;
+    let rendersDuringMicrotask = 0;
+    function BatchedOwner() {
+      const [tick, setTick] = useState(0);
+      bumpParent = () => setTick(value => value + 1);
+      return <div data-owner-tick={tick}><Fixture onProgrammaticScroll={() => bumpParent()} /></div>;
+    }
+    await act(async () => root.render(<BatchedOwner />));
+    await flushFrames();
+    const bottom = scroller().scrollTop;
+    const topGetter = vi.spyOn(HTMLElement.prototype, 'scrollTop', 'get');
+    topGetter.mockClear();
+
+    await act(async () => {
+      // Three programmatic writes in the same tick; land at bottom - 20 (inside
+      // overscan so needsReconcile runs, yet the mounted row set stays identical).
+      const rendersBefore = parentRenders;
+      scroller().scrollTop = bottom - 30;
+      scroller().scrollTop = bottom - 25;
+      scroller().scrollTop = bottom - 20;
+      await new Promise<void>(resolve => queueMicrotask(resolve));
+      // Before the act boundary flushes batched React updates, an unchanged
+      // reconcile must not have called flushSync and flushed BatchedOwner.
+      rendersDuringMicrotask = parentRenders - rendersBefore;
+    });
+    expect(topGetter.mock.calls.length).toBeLessThanOrEqual(4);
+    expect(rendersDuringMicrotask).toBe(0);
   });
 });

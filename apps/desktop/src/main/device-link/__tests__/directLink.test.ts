@@ -9,17 +9,19 @@ vi.mock('electron', () => ({ ipcMain: { handle: (name: string, fn: (...args: any
 vi.mock('../../logger', () => ({ createLogger: () => ({ warn() {} }) }));
 vi.mock('../../remote-desktop/captureWindow', () => ({ DesktopCaptureWindow: class {
   constructor(failed: () => void) { fake.failed = failed; }
-  contents = { isDestroyed: () => false, send: (_name: string, c: DirectRuntimeCommand) => {
+  contents = { isDestroyed: () => false, send: (name: string, c: DirectRuntimeCommand) => {
     fake.commands.push(c);
-    if (c.action === 'offer' || c.action === 'answer' || c.action === 'accept')
-      fake.handlers.get('direct-link:host:event')!({ trusted: true }, { type: 'reply', id: c.id, ok: true, value: 'fixture-sdp' });
+    if (c.action === 'offer' || c.action === 'answer' || c.action === 'accept') {
+      const eventChannel = name === 'agent-net-rtc:host:command' ? 'agent-net-rtc:host:event' : 'direct-link:host:event';
+      fake.handlers.get(eventChannel)!({ trusted: true }, { type: 'reply', id: c.id, ok: true, value: 'fixture-sdp' });
+    }
   } };
   async start() { fake.starts++; await fake.ready; }
   dispose() { fake.closes++; }
   registered(event: { trusted: boolean }) { this.assertSender(event); }
   assertSender(event: { trusted: boolean }) { if (!event.trusted) throw new Error('PERMISSION_DENIED'); }
 } }));
-import { desktopDirectRuntime } from '../directLink';
+import { desktopAgentNetRtcRuntime, desktopDirectRuntime } from '../directLink';
 
 // Native startup and sender/lifetime boundary cannot be exercised by the browser-only
 // transport tests. No real windows, sockets, credentials or module resets in unit tier.
@@ -82,12 +84,78 @@ it('uses the desktop budget and synchronously claims a released native slot', as
   } finally { cancel?.(); replacement?.close(); sessions.forEach(session => session.close()); }
 });
 
-it('releases active paths after a renderer crash and bounds automatic process restarts', async () => {
-  vi.useFakeTimers();
+// Regression: two transient renderer failures must not disable every peer's direct
+// path until the app restarts. The bridge tests do not cover this native startup
+// gate. Fake time covers cooldown, shared startup and healthy recovery in unit tier.
+it('bounds crash-loop restarts but lets authorized demand recover after a cooldown', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'performance'] });
   const observer = events(), session = desktopDirectRuntime.create('one', observer);
   await session.offer();
   fake.failed!(); expect(observer.closed).toHaveBeenCalledOnce();
   const second = desktopDirectRuntime.create('two', events()); await second.offer();
   fake.failed!();
+  const before = fake.starts;
+  const stale = desktopDirectRuntime.create('stale', events());
+  const cancelled = desktopDirectRuntime.create('cancelled', events());
+  cancelled.close();
+  desktopDirectRuntime.suspend?.();
   await expect(desktopDirectRuntime.create('three', events()).offer()).rejects.toThrow('UNAVAILABLE');
+  vi.setSystemTime(Date.now() - 60 * 60_000); // Clock correction cannot prolong an elapsed cooldown.
+  await vi.advanceTimersByTimeAsync(60_000);
+  await expect(stale.offer()).rejects.toThrow('CLOSED');
+  await expect(cancelled.offer()).rejects.toThrow('CLOSED');
+  expect(fake.starts).toBe(before); // Cooling down never launches a process by itself.
+  await Promise.all([
+    desktopDirectRuntime.create('recovered-a', events()).offer(),
+    desktopDirectRuntime.create('recovered-b', events()).offer(),
+  ]);
+  expect(fake.starts).toBe(before + 1);
+
+  // A third rapid crash extends the shared cooldown instead of starting a loop.
+  fake.failed!();
+  await vi.advanceTimersByTimeAsync(60_000);
+  await expect(desktopDirectRuntime.create('still-cooling', events()).offer()).rejects.toThrow('UNAVAILABLE');
+  expect(fake.starts).toBe(before + 1);
+  await vi.advanceTimersByTimeAsync(60_000);
+  await desktopDirectRuntime.create('stable', events()).offer();
+  expect(fake.starts).toBe(before + 2);
+
+  // Continued failures back off to a bounded five minutes, not permanent denial.
+  for (const cooldownMs of [240_000, 300_000, 300_000]) {
+    fake.failed!();
+    const attempts = fake.starts;
+    await vi.advanceTimersByTimeAsync(cooldownMs - 1);
+    await expect(desktopDirectRuntime.create('before-deadline', events()).offer()).rejects.toThrow('UNAVAILABLE');
+    expect(fake.starts).toBe(attempts);
+    await vi.advanceTimersByTimeAsync(1);
+    await desktopDirectRuntime.create(`after-${cooldownMs}`, events()).offer();
+    expect(fake.starts).toBe(attempts + 1);
+  }
+
+  // A healthy process clears old failures; a later isolated crash gets its retry.
+  const stableStarts = fake.starts;
+  await vi.advanceTimersByTimeAsync(60_000);
+  fake.failed!();
+  await desktopDirectRuntime.create('fresh-retry', events()).offer();
+  expect(fake.starts).toBe(stableStarts + 1);
+});
+
+it('routes Agent-Net WebRTC datagrams on the shared isolated capture process and rejects untrusted senders', async () => {
+  const open = vi.fn();
+  const datagram = vi.fn();
+  const closed = vi.fn();
+  const session = desktopAgentNetRtcRuntime.create('rtc-1', { open, datagram, closed });
+  const answer = await session.accept('v=0\r\n', [{ urls: ['stun:stun.cloudflare.com:3478'] }]);
+  expect(answer).toBe('fixture-sdp');
+
+  const receive = fake.handlers.get('agent-net-rtc:host:event')!;
+  expect(() => receive({ trusted: false }, { type: 'open', connection: 'rtc-1' })).toThrow('PERMISSION_DENIED');
+  expect(open).not.toHaveBeenCalled();
+
+  receive({ trusted: true }, { type: 'open', connection: 'rtc-1' });
+  expect(open).toHaveBeenCalledOnce();
+  receive({ trusted: true }, { type: 'datagram', connection: 'rtc-1', frame: Uint8Array.of(0, 7, 8) });
+  expect(datagram).toHaveBeenCalledExactlyOnceWith(Uint8Array.of(0, 7, 8));
+  expect(session.send(Uint8Array.of(0, 9, 10))).toBe(true);
+  expect(fake.commands.at(-1)).toMatchObject({ action: 'send', connection: 'rtc-1' });
 });

@@ -33,7 +33,7 @@ vi.mock('@/theme', async () => {
   const tokens = await import('@/theme/tokens');
   return { ...tokens, useTheme: () => ({ colors: tokens.lightColors }), useThemedStyles: (fn: any) => fn(tokens.lightColors) };
 });
-vi.mock('lucide-react-native', () => ({ ChevronLeft: () => null, Settings2: () => null }));
+vi.mock('lucide-react-native', () => ({ ChevronLeft: () => null, Settings2: () => null, LayoutGrid: () => null }));
 vi.mock('@/session/HomeHeaderGlassButton', () => ({ HomeHeaderGlassButton: ({ onPress, testID, children, disabled }: any) =>
   createElement('button', { onClick: onPress, disabled, 'data-testid': testID }, children) }));
 vi.mock('@/session/CompanionPresenceRing', () => ({ CompanionPresenceRing: ({ active }: any) => active ? createElement('i', { 'data-testid': 'ring' }) : null }));
@@ -72,6 +72,10 @@ it('hosts the companion identity and actions in the system bar while keeping the
   expect(host.querySelector('[data-testid="companion.header"]')).toBeNull();
   await act(async () => button('companion.identity').click());
   expect(h.glance.visible).toBe(true);
+  await act(async () => h.glance.onClose());
+  await act(async () => button('companion.glance.open').click());
+  expect(h.glance.visible).toBe(true);
+  expect(h.profile.visible).toBe(false);
   await act(async () => button('companion.settings').click());
   expect(h.profile.visible).toBe(true);
   await act(async () => button('companion.back').click());
@@ -85,6 +89,11 @@ it('goes back from the chat instead of opening a drawer, opens 近况 from the a
   expect(h.dismiss).toHaveBeenCalledOnce();
   expect(onBack).toHaveBeenCalledOnce();
   await act(async () => button('companion.identity').click());
+  expect(h.glance).toMatchObject({ visible: true, botId: 'bot', deviceId: 'pc', sessionId: 's1' });
+  expect(h.profile.visible).toBe(false);
+  await act(async () => h.glance.onClose());
+  // Same production sheet from the explicit entry; it must not open Settings.
+  await act(async () => button('companion.glance.open').click());
   expect(h.glance).toMatchObject({ visible: true, botId: 'bot', deviceId: 'pc', sessionId: 's1' });
   expect(h.profile.visible).toBe(false);
   await act(async () => h.glance.onClose());
@@ -151,13 +160,13 @@ const moduleConstant = (name: string) => source.statements.find(n => ts.isVariab
   && n.declarationList.declarations.some(d => d.name.getText(source) === name))!.getText(source);
 const compiled = ts.transpileModule(`${moduleConstant('COMPANION_NATIVE_HEADER_OPTIONS')}
 function PageHost({ bindings }) {
-  const { auth, deviceId, sessionId, companionResource, companionEntry, shareSelectionActive, setSearchOpen, goBackToHome, companionWorkingLabel } = bindings;
+  const { auth, deviceId, sessionId, companionResource, companionEntry, shareSelectionActive, setSearchOpen, deferredGoBackToHome, companionWorkingLabel } = bindings;
   const currentSession = null;
   const isSideChatSheet = false;
   const adaptiveWindow = { barEdge: bindings.barEdge ?? 'none' };
   const horizontalSystemHeader = bindings.nativeHeader ?? false;
   const companionSettingsRequest = bindings.companionSettingsRequest;
-  const deviceName = 'PC', remoteUnavailableReason = null, sessionListDrawerOverlayMounted = false, sessionListDrawerFloating = false;
+  const deviceName = 'PC', remoteUnavailableReason = null, sessionListDrawerOverlayMounted = false, stackGestureEnabled = true;
   ${statements.slice(stateStart, stateEnd).map(n => n.getText(source)).join('\n')}
   ${statements[declaration('companionHeaderShown')].getText(source)}
   ${relevantJsx(header)}
@@ -169,7 +178,7 @@ const PageHost = new Function('React', 'useState', 'useHostManagedSession', 'Com
 const pageBindings = () => ({ auth: h.auth, deviceId: 'pc', sessionId: 'session-a', shareSelectionActive: false, nativeHeader: false,
   companionEntry: { ready: true },
   companionResource: { ref: { kind: 'bot', collectionId: 'bots', id: 'bot-a' }, display: { title: 'Cindy' } } as RemoteResource | null,
-  setSearchOpen: vi.fn(), goBackToHome: vi.fn(), companionWorkingLabel: null as string | null });
+  setSearchOpen: vi.fn(), deferredGoBackToHome: vi.fn(), companionWorkingLabel: null as string | null });
 const showPage = (bindings: ReturnType<typeof pageBindings>) => act(async () => { root.render(<PageHost bindings={bindings} />); });
 
 it.each([false, true])('keeps profile controls stable across entry validation, with Back and working breath (native=%s)', async nativeHeader => {
@@ -192,7 +201,7 @@ it.each([false, true])('keeps profile controls stable across entry validation, w
   expect(button('companion.identity').disabled).toBe(false);
   expect(h.glance.onCheckTodos).toBeUndefined();
   await act(async () => button('companion.back').click());
-  expect(bindings.goBackToHome).toHaveBeenCalledOnce();
+  expect(bindings.deferredGoBackToHome).toHaveBeenCalledOnce();
   // Replace the ordinary task title once the companion resolves, in either header host.
   expect(h.screenOptions).toContainEqual(expect.objectContaining({ headerShown: nativeHeader, headerTitle: '' }));
   if (nativeHeader) expect(h.screenOptions.some(options => options.headerShown === false)).toBe(false);
@@ -219,13 +228,15 @@ it('opens learning links in the existing profile sheet on the requested page', a
   expect(h.profile).toMatchObject({ visible: true, initialPage: 'capabilities' });
 });
 
-it('opens 近况 from the identity and routes its tasks on this computer', async () => {
+it('routes glance tasks to their original task on the selected computer', async () => {
   const props = { resource, deviceId: 'pc', deviceName: 'PC', online: true, sessionId: 's1', onBack: vi.fn(), onSearch: vi.fn() };
   await act(async () => root.render(<CompanionHeader {...props} />));
   await act(async () => button('companion.identity').click());
   expect(h.glance).toMatchObject({ visible: true });
   await act(async () => h.glance.onOpenTask('child-1'));
-  expect(h.push).toHaveBeenCalledWith({ pathname: '/sessions/[sessionId]', params: { sessionId: 'child-1', deviceId: 'pc' } });
+  expect(h.push).toHaveBeenLastCalledWith({ pathname: '/sessions/[sessionId]', params: { sessionId: 'child-1', deviceId: 'pc' } });
+  await act(async () => h.glance.onOpenTask('child-remote', 'other-pc'));
+  expect(h.push).toHaveBeenLastCalledWith({ pathname: '/sessions/[sessionId]', params: { sessionId: 'child-remote', deviceId: 'other-pc' } });
 });
 
 

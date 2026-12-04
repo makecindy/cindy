@@ -1,3 +1,5 @@
+import { createViewStateStorage, reconcileDeletedTaskViewState } from '../../../mcp-apps/viewStateStore.js';
+import { viewStateSnapshot } from '../../../mcp-apps/viewState.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -14,6 +16,13 @@ import { createDbClient } from '../DbClient.js';
 import type { SkillUsageApplyMutationArgs } from '../tx/types.js';
 
 const INIT_SQL = `
+CREATE TABLE mcp_app_view_states (
+  message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+  session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  server_id TEXT NOT NULL, server_revision TEXT NOT NULL, plugin_instance TEXT,
+  state_json TEXT NOT NULL, byte_length INTEGER NOT NULL
+);
+
 CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE migration_history (
   seq INTEGER PRIMARY KEY,
@@ -67,6 +76,7 @@ CREATE TABLE project_aliases (
 CREATE TABLE sessions (
   id TEXT PRIMARY KEY,
   title TEXT NOT NULL DEFAULT 'New Maker',
+  title_source TEXT,
   working_dir TEXT,
   project_dir TEXT,
   model TEXT NOT NULL DEFAULT 'claude-sonnet-4-6',
@@ -79,6 +89,7 @@ CREATE TABLE sessions (
   sdk_session_id TEXT,
   total_token_usage INTEGER NOT NULL DEFAULT 0,
   total_cost_usd REAL NOT NULL DEFAULT 0,
+  total_cost_usd_is_approximate INTEGER DEFAULT 0,
   total_cost_amount REAL NOT NULL DEFAULT 0,
   total_cost_currency TEXT,
   total_cost_is_approximate INTEGER NOT NULL DEFAULT 0,
@@ -87,11 +98,13 @@ CREATE TABLE sessions (
   context_window_runtime INTEGER,
   fast_mode INTEGER NOT NULL DEFAULT 0,
   cleared_at INTEGER,
-  pinned_at INTEGER,
+  pinned_at INTEGER, snoozed_until INTEGER, snoozed_at INTEGER, archived_at INTEGER,
   user_send_at INTEGER,
   agent_kind TEXT NOT NULL DEFAULT 'cc',
   orca_role TEXT,
   source TEXT NOT NULL DEFAULT 'desktop',
+  side_chat_promoted INTEGER NOT NULL DEFAULT 0,
+  side_chat_close_pending INTEGER NOT NULL DEFAULT 0,
   extra_dirs TEXT NOT NULL DEFAULT '[]',
   writable_dirs TEXT NOT NULL DEFAULT '[]',
   im_bot_context_id TEXT,
@@ -196,6 +209,7 @@ CREATE TABLE subagent_runs (
   rewind_at INTEGER,
   deleted_at INTEGER
 );
+${fs.readFileSync(path.resolve('drizzle/0170_subagent_transcript_entries.sql'), 'utf8')}
 CREATE TABLE im_bindings (
   channel TEXT NOT NULL,
   bot_context_id TEXT NOT NULL,
@@ -274,9 +288,216 @@ describe('db worker tx handlers', () => {
       expect((await client.tx('authorization.readProjection', { sessionId: 'authority', leadId: 'authority' })).sessionIntent).toBe('');
     }, { useInlineWorker, authorityProjection: true });
   });
+  // DB tier: new private state contract requires durable commit, quota and card/owner isolation.
+  // Existing tx tests exercise messages but cannot detect state overwrites or cross-account restoration.
+  it.each([false, true])('persists view state across reopen and validates the card in each transaction (inline=%s)', async useInlineWorker => {
+    await withClient(async (client, reopen) => {
+      await seedSession(client, 'state-task');
+      const binding = { sessionId: 'state-task', clientId: 'card', serverId: 'fixture', serverRevision: 'revision',
+        resourceUri: 'ui://form', toolName: 'form', pluginInstance: null };
+      const content = JSON.stringify({ mcpApp: { version: 1, serverId: 'fixture', serverRevision: 'revision',
+        resourceUri: 'ui://form', tool: { name: 'form', inputSchema: { type: 'object' } }, arguments: {}, result: { content: [] } } });
+      await client.exec("INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at) VALUES ('state-message', 'card', 'state-task', 'assistant', ?, ?, 10)", [content, JSON.stringify({ mcpApp: true })]);
+      let current = true;
+      const store = createViewStateStorage(client, binding, () => { if (!current) throw Object.assign(new Error('MCP_APP_CARD_UNAVAILABLE'), { code: 'MCP_APP_CARD_UNAVAILABLE' }); });
+      expect(await store.read()).toBeNull();
+      expect(await client.query('SELECT * FROM mcp_app_view_states')).toEqual([]);
+      await store.save(viewStateSnapshot({ version: 1, draft: 'saved' }));
+      const reopened = await reopen();
+      const restored = createViewStateStorage(reopened, binding, () => {});
+      expect(await restored.read()).toEqual({ version: 1, draft: 'saved' });
+      // Late tool-result writes replace content, not state.
+      await reopened.exec('UPDATE messages SET content = ? WHERE id = ?', [content, 'state-message']);
+      expect(await restored.read()).toEqual({ version: 1, draft: 'saved' });
+      for (const statement of ["UPDATE messages SET rewind_at = 11", "UPDATE sessions SET cleared_at = 10", "UPDATE sessions SET status = 'archived'"]) {
+        await reopened.exec(statement);
+        await expect(restored.read()).rejects.toThrow('MCP_APP_CARD_UNAVAILABLE');
+        await expect(restored.save(viewStateSnapshot({ page: 2 }))).rejects.toThrow('MCP_APP_CARD_UNAVAILABLE');
+        await reopened.exec('UPDATE messages SET rewind_at = NULL');
+        await reopened.exec("UPDATE sessions SET cleared_at = NULL, status = 'active'");
+      }
+      expect(await restored.read()).toEqual({ version: 1, draft: 'saved' });
+      await expect(createViewStateStorage(reopened, { ...binding, serverRevision: 'other' }, () => {}).read()).rejects.toThrow('MCP_APP_CARD_UNAVAILABLE');
+      await restored.save(viewStateSnapshot(null));
+      expect(await restored.read()).toBeNull();
+      current = false;
+      await expect(store.read()).rejects.toThrow('MCP_APP_CARD_UNAVAILABLE');
+      await restored.save(viewStateSnapshot({ page: 1 }));
+      await reopened.exec("UPDATE sessions SET status = 'deleted'");
+      await reconcileDeletedTaskViewState(reopened, () => false);
+      expect((await reopened.query('SELECT * FROM mcp_app_view_states')).length).toBe(1);
+      await reconcileDeletedTaskViewState(reopened, () => true);
+      expect(await reopened.query('SELECT * FROM mcp_app_view_states')).toEqual([]);
+    }, { useInlineWorker });
+  });
+  // DB regression: overwrite import bypassed terminal-status cleanup. Exercise
+  // both worker entries; a failed graph or cleanup must roll back the old drafts.
+  it.each([false, true])('deletes replaced task state atomically during share import (inline=%s)', async useInlineWorker => {
+    await withClient(async client => {
+      await client.exec('ALTER TABLE sessions ADD COLUMN worktree_path TEXT');
+      await client.exec('ALTER TABLE sessions ADD COLUMN plan_mode_enabled INTEGER DEFAULT 0');
+      for (const id of ['replaced', 'untouched']) {
+        await seedSession(client, id);
+        await client.exec("INSERT INTO messages (id,client_id,session_id,role,content,created_at) VALUES (?,?,?,'assistant','{}',1)", [id, id, id]);
+        await client.exec("INSERT INTO mcp_app_view_states VALUES (?,?, 'fixture','revision',NULL,?,2)", [id, id, '{}']);
+      }
+      const session = { id: 'imported', title: 'Imported task', workspaceKind: 'project', model: 'fixture',
+        workingDir: null, worktreePath: null, providerId: null, sdkSessionId: null,
+        codexHistoryHasProductPrompt: null, clearedAt: null, userSendAt: null,
+        effort: 'high', permissionMode: 'ask', status: 'active', totalTokenUsage: 0, totalCostUsd: 0,
+        contextTokens: 0, contextWindow: 0, fastMode: false, planModeEnabled: false, agentKind: 'cc',
+        source: 'shared', extraDirs: '[]', createdAt: 10, updatedAt: 10 };
+      const args = { session, messages: [], replaceSessions: [{ id: 'replaced', status: 'active' as const }] };
+      await expect(client.tx('session.importShare', { ...args, session: { ...session, title: 42 } } as never)).rejects.toThrow();
+      expect(await client.query('SELECT session_id FROM mcp_app_view_states ORDER BY session_id'))
+        .toEqual([{ session_id: 'replaced' }, { session_id: 'untouched' }]);
+      await client.exec("CREATE TRIGGER fail_state_delete BEFORE DELETE ON mcp_app_view_states BEGIN SELECT RAISE(ABORT, 'state cleanup failed'); END");
+      await expect(client.tx('session.importShare', args)).rejects.toThrow('state cleanup failed');
+      expect(await client.query("SELECT id, status FROM sessions ORDER BY id"))
+        .toEqual([{ id: 'replaced', status: 'active' }, { id: 'untouched', status: 'active' }]);
+      await client.exec('DROP TRIGGER fail_state_delete');
+      await client.tx('session.importShare', args);
+      expect(await client.query("SELECT status FROM sessions WHERE id='replaced'")).toEqual([{ status: 'deleted' }]);
+      expect(await client.query('SELECT session_id FROM mcp_app_view_states')).toEqual([{ session_id: 'untouched' }]);
+    }, { useInlineWorker });
+  });
+  it.each([false, true])('enforces the task quota atomically and keeps hidden states charged (inline=%s)', async useInlineWorker => {
+    await withClient(async client => {
+      await seedSession(client, 'quota');
+      const binding = { sessionId: 'quota', clientId: 'card0', serverId: 'fixture', serverRevision: 'revision',
+        resourceUri: 'ui://form', toolName: 'form', pluginInstance: null };
+      const content = JSON.stringify({ mcpApp: { version: 1, serverId: 'fixture', serverRevision: 'revision', resourceUri: 'ui://form',
+        tool: { name: 'form', inputSchema: { type: 'object' } }, arguments: {} } });
+      const full = viewStateSnapshot({ draft: 'x'.repeat(65524) });
+      for (let i = 0; i < 17; i++) {
+        await client.exec("INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at) VALUES (?, ?, 'quota', 'assistant', ?, ?, 10)",
+          ['card' + i, 'card' + i, content, JSON.stringify({ mcpApp: true })]);
+        if (i < 16) await createViewStateStorage(client, { ...binding, clientId: 'card' + i }, () => {}).save(full);
+      }
+      const overflow = createViewStateStorage(client, { ...binding, clientId: 'card16' }, () => {});
+      await client.exec("UPDATE messages SET rewind_at = 11 WHERE id = 'card0'");
+      await expect(overflow.save(viewStateSnapshot({ page: 1 }))).rejects.toThrow('CINDY_VIEW_STATE_QUOTA_EXCEEDED');
+      expect((await client.query('SELECT message_id FROM mcp_app_view_states')).length).toBe(16);
+      await client.exec("UPDATE messages SET rewind_at = NULL WHERE id = 'card0'");
+      const first = createViewStateStorage(client, binding, () => {});
+      await client.exec("CREATE TRIGGER fail_state_write BEFORE UPDATE ON mcp_app_view_states BEGIN SELECT RAISE(ABORT, 'fixture write failed'); END");
+      await expect(first.save(viewStateSnapshot({ page: 2 }))).rejects.toThrow('CINDY_VIEW_STATE_STORAGE_UNAVAILABLE');
+      expect(await first.read()).toEqual(JSON.parse(full.json!));
+      await client.exec('DROP TRIGGER fail_state_write');
+      await first.save(viewStateSnapshot(null));
+      await overflow.save(viewStateSnapshot({ page: 1 }));
+      expect(await overflow.read()).toEqual({ page: 1 });
+      await client.exec("DELETE FROM messages WHERE id = 'card16'");
+      expect(await client.query("SELECT * FROM mcp_app_view_states WHERE message_id = 'card16'")).toEqual([]);
+    }, { useInlineWorker });
+  });
   beforeAll(async () => {
     workerBundleDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-db-tx-worker-'));
     workerScriptPath = await buildDbWorkerBundle(path.join(workerBundleDir, 'build'));
+  });
+
+  // Both desktop worker implementations must check the owning project and protections at commit.
+  it.each([false, true])('guards confirmed project archive and restore writes (inline=%s)', async useInlineWorker => {
+    await withClient(async client => {
+      await client.exec('ALTER TABLE sessions ADD COLUMN hidden_at INTEGER');
+      await seedSession(client, 'member', { status: 'active', workingDir: '/project', workspaceKind: 'project' });
+      const projectGuard = { workingDir: '/project', projectDir: null, workspaceKind: 'project', remoteHostId: null };
+      const archive = () => client.tx('sessions.setTerminalStatus', { sessionId: 'member', status: 'archived', projectGuard });
+      const restore = () => client.tx('sessions.setStatus', { sessionIds: ['member'], status: 'active', projectGuard });
+      await client.exec("INSERT INTO im_bindings(channel,bot_context_id,user_id,target_session_id,attached_at) VALUES ('im','bot','u','member',1)");
+      await expect(archive()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      await client.exec("DELETE FROM im_bindings WHERE target_session_id = 'member'");
+      await expect(archive()).resolves.toMatchObject({ status: 'archived' });
+      await client.exec("UPDATE sessions SET remote_host_id='other' WHERE id='member'");
+      await expect(restore()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      expect(await client.queryOne("SELECT status FROM sessions WHERE id='member'")).toEqual({ status: 'archived' });
+      await client.exec("UPDATE sessions SET remote_host_id=NULL WHERE id='member'");
+      await expect(restore()).resolves.toEqual([expect.objectContaining({ status: 'active' })]);
+    }, { useInlineWorker });
+  });
+
+  // #10310, DB tier: ordinary terminal writes do not guard against fresh activity
+  // or a concurrently enabled automation. Exercise both production transports.
+  // Inbox merge regression: archive must clear both snooze fields while maintenance
+  // preserves updated_at (#10953); prior fixtures had no snooze metadata.
+  it.each([false, true])('rechecks idle eligibility in the archive transaction (inline=%s)', async useInlineWorker => {
+    await withClient(async client => {
+      await client.exec('ALTER TABLE sessions ADD COLUMN last_activity_at INTEGER');
+      await client.exec('ALTER TABLE sessions ADD COLUMN hidden_at INTEGER');
+      await client.exec('ALTER TABLE sessions ADD COLUMN worktree_path TEXT');
+      await client.exec('ALTER TABLE sessions ADD COLUMN orca_remote_lead TEXT');
+      await client.exec('ALTER TABLE sessions ADD COLUMN created_by_session TEXT');
+      await client.exec('CREATE TABLE schedules (target_session_id TEXT, status TEXT)');
+      await client.exec('CREATE TABLE session_goals (session_id TEXT, status TEXT)');
+      await client.exec('CREATE TABLE agent_input_queue_snapshots (session_id TEXT, payload TEXT)');
+      await seedSession(client, 'idle', { status: 'active' });
+      await client.exec("UPDATE sessions SET updated_at = 123, snoozed_until = 1000, snoozed_at = 90 WHERE id = 'idle'");
+      await client.exec("UPDATE sessions SET last_activity_at = 100 WHERE id = 'idle'");
+      const archive = () => client.tx('sessions.setTerminalStatus', { sessionId: 'idle', status: 'archived', idleArchiveCutoff: 200 });
+      await client.exec("UPDATE sessions SET last_activity_at = 300 WHERE id = 'idle'");
+      await expect(archive()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      await client.exec("UPDATE sessions SET last_activity_at = 100 WHERE id = 'idle'");
+      await client.exec("INSERT INTO schedules VALUES ('idle', 'active')");
+      await expect(archive()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      await client.exec("UPDATE schedules SET status = 'paused'");
+      await client.exec("UPDATE sessions SET pinned_at = 50 WHERE id = 'idle'");
+      await expect(archive()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      expect(await client.queryOne("SELECT status FROM sessions WHERE id = 'idle'")).toEqual({ status: 'active' });
+      await client.exec("UPDATE sessions SET pinned_at = NULL WHERE id = 'idle'");
+      await expect(archive()).resolves.toMatchObject({ sessionId: 'idle', status: 'archived', archivedAt: null });
+      expect(await client.queryOne("SELECT updated_at AS updatedAt, archived_at AS archivedAt, snoozed_until AS snoozedUntil, snoozed_at AS snoozedAt FROM sessions WHERE id = 'idle'"))
+        .toEqual({ updatedAt: 123, archivedAt: null, snoozedUntil: null, snoozedAt: null });
+      // A manual archive continues to use the existing flow, without idle guards, and stamps archived_at.
+      await seedSession(client, 'manual', { status: 'active', pinnedAt: 50 });
+      await client.exec("UPDATE sessions SET updated_at = 123 WHERE id = 'manual'");
+      const manualResult = await client.tx('sessions.setTerminalStatus', { sessionId: 'manual', status: 'archived' });
+      expect(manualResult).toMatchObject({ sessionId: 'manual', status: 'archived' });
+      expect(manualResult.archivedAt).toBeGreaterThan(123);
+      expect(await client.queryOne<{ updatedAt: number; archivedAt: number | null }>("SELECT updated_at AS updatedAt, archived_at AS archivedAt FROM sessions WHERE id = 'manual'"))
+        .toEqual({ updatedAt: manualResult.archivedAt, archivedAt: manualResult.archivedAt });
+      // Re-archiving an already-archived task preserves its existing archived_at; restoring clears it.
+      const repeated = await client.tx('sessions.setTerminalStatus', { sessionId: 'manual', status: 'archived' });
+      expect(repeated.archivedAt).toBe(manualResult.archivedAt);
+      const restored = await client.tx('sessions.setStatus', { sessionIds: ['manual'], status: 'active' });
+      expect(restored[0]).toMatchObject({ sessionId: 'manual', status: 'active', archivedAt: null });
+      expect(await client.queryOne("SELECT archived_at AS archivedAt FROM sessions WHERE id = 'manual'"))
+        .toEqual({ archivedAt: null });
+      // Explicit archivedAt (quiet re-archive) writes the exact timestamp or null without overriding it.
+      const quietRestored = await client.tx('sessions.setTerminalStatus', { sessionId: 'manual', status: 'archived', archivedAt: 777 });
+      expect(quietRestored.archivedAt).toBe(777);
+      expect(await client.queryOne("SELECT archived_at AS archivedAt FROM sessions WHERE id = 'manual'"))
+        .toEqual({ archivedAt: 777 });
+      await client.tx('sessions.setStatus', { sessionIds: ['manual'], status: 'active' });
+      const quietNew = await client.tx('sessions.setTerminalStatus', { sessionId: 'manual', status: 'archived', archivedAt: null });
+      expect(quietNew.archivedAt).toBeNull();
+      expect(await client.queryOne("SELECT archived_at AS archivedAt FROM sessions WHERE id = 'manual'"))
+        .toEqual({ archivedAt: null });
+    }, { useInlineWorker });
+  });
+
+  // #11185: DB tier, both production transports. The old renderer snapshot missed
+  // activity arriving before deletion; this exercises the final transaction guard.
+  // Minimal input: an apparently empty task is pinned/sent/started before cleanup.
+  it.each([false, true])('preserves a late task used before cleanup commits (inline=%s)', async useInlineWorker => {
+    await withClient(async client => {
+      await seedSession(client, 'late');
+      const discard = () => client.tx('sessions.setTerminalStatus', {
+        sessionId: 'late', status: 'deleted', unusedOnly: true,
+      });
+      for (const field of ['pinned_at', 'user_send_at', 'active_turn_started_at']) {
+        await client.exec(`UPDATE sessions SET ${field} = 1 WHERE id = 'late'`);
+        await expect(discard()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+        expect(await client.queryOne("SELECT status FROM sessions WHERE id = 'late'"))
+          .toEqual({ status: 'active' });
+        await client.exec(`UPDATE sessions SET ${field} = NULL WHERE id = 'late'`);
+      }
+      await client.exec("INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES ('late-msg', 'late-msg', 'late', 'user', 'hello', 1)");
+      await expect(discard()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      expect(await client.queryOne("SELECT content FROM messages WHERE id = 'late-msg'"))
+        .toEqual({ content: 'hello' });
+      await client.exec("DELETE FROM messages WHERE id = 'late-msg'");
+      await expect(discard()).resolves.toMatchObject({ status: 'deleted' });
+    }, { useInlineWorker });
   });
 
   afterAll(() => {
@@ -924,6 +1145,66 @@ describe('db worker tx handlers', () => {
           sdk_session_id: 'sdk-after-rewind',
           codex_plan_json: null,
         });
+      }, { useInlineWorker });
+    },
+  );
+
+  // 测试价值：验证 rewind.commit 事务临界区内 requireLatestUser 守卫在 worker 与 inline 双实现上
+  // 都跳过隐藏续跑（[UI_ACTION_TRIGGER]、autoResume）与子代理内部 user 行，一并软删它们；
+  // 存在更新的真实可见 user 行时仍以 REWIND_TARGET_NOT_LATEST 拒绝且不改库；
+  // 此前 tx.ts 与 WorkerThreadTransport.ts 仅检查 role==='user'；生产入口 client.tx('rewind.commit')；
+  // 最小失败输入为目标 user 之后存在 [UI_ACTION_TRIGGER] 续跑行；tier: db。
+  it.each([false, true])(
+    'rewind.commit requireLatestUser skips hidden synthetic/autoResume/subagent user rows but blocks newer visible user rows (inline=%s)',
+    async (useInlineWorker) => {
+      await withClient(async (client) => {
+        await seedSession(client, 's-edit');
+        await client.exec(
+          `INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at) VALUES
+            ('m1', 'u1', 's-edit', 'user', 'first visible prompt', NULL, 100),
+            ('m2', 'e1', 's-edit', 'error', '{"message":"at capacity"}', NULL, 150),
+            ('m3', 'cont1', 's-edit', 'user', '{"text":"[UI_ACTION_TRIGGER] The previous turn errored."}', NULL, 200),
+            ('m4', 'auto1', 's-edit', 'user', '继续', '{"autoResume":true}', 250),
+            ('m5', 'sub1', 's-edit', 'user', 'subagent prompt', '{"parentUuid":"toolu_01ABCDEF"}', 260)`,
+        );
+
+        await expect(
+          client.tx('rewind.commit', {
+            sessionId: 's-edit',
+            targetCreatedAt: 100,
+            targetMessageId: 'm1',
+            targetClientId: 'u1',
+            requireLatestUser: true,
+            now: 999,
+          }),
+        ).resolves.toEqual(['auto1', 'cont1', 'e1', 'sub1', 'u1']);
+
+        // Now verify a newer real visible user row still blocks rewind atomically
+        await seedSession(client, 's-blocked');
+        await client.exec(
+          `INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at) VALUES
+            ('b1', 'u1', 's-blocked', 'user', 'first visible prompt', NULL, 100),
+            ('b2', 'cont1', 's-blocked', 'user', '[UI_ACTION_TRIGGER] Continue.', NULL, 150),
+            ('b3', 'u2', 's-blocked', 'user', 'second visible prompt', NULL, 200)`,
+        );
+        await expect(
+          client.tx('rewind.commit', {
+            sessionId: 's-blocked',
+            targetCreatedAt: 100,
+            targetMessageId: 'b1',
+            targetClientId: 'u1',
+            requireLatestUser: true,
+            now: 999,
+          }),
+        ).rejects.toThrow('REWIND_TARGET_NOT_LATEST');
+        const surviving = await client.query(
+          "SELECT id, rewind_at FROM messages WHERE session_id = 's-blocked' ORDER BY id",
+        );
+        expect(surviving).toEqual([
+          { id: 'b1', rewind_at: null },
+          { id: 'b2', rewind_at: null },
+          { id: 'b3', rewind_at: null },
+        ]);
       }, { useInlineWorker });
     },
   );
@@ -1631,18 +1912,30 @@ describe('db worker tx handlers', () => {
           await client.exec(
             'CREATE TABLE IF NOT EXISTS bot_session_links (id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, session_id TEXT NOT NULL, role TEXT NOT NULL, route_key TEXT, created_at INTEGER NOT NULL, archived_at INTEGER)',
           );
-          for (const [id, role] of [['routine-lane', 'routine'], ['channel-lane', 'channel'], ['bot-chat', 'canonical']] as const) {
+          for (const [id, role] of [['routine-lane', 'routine'], ['channel-lane', 'channel'], ['group-lane', 'group'], ['bot-chat', 'canonical']] as const) {
             await seedSession(client, id, { source: 'bot' });
             await client.exec(
               'INSERT INTO bot_session_links (id, bot_id, session_id, role, created_at) VALUES (?, ?, ?, ?, ?)',
               [`link-${id}`, 'bot-1', id, role, Date.now()],
             );
           }
-          await expect(client.tx('sessions.setStatus', { sessionIds: ['routine-lane', 'channel-lane'], status: 'archived' }))
+          await expect(client.tx('sessions.setStatus', { sessionIds: ['routine-lane', 'channel-lane', 'group-lane'], status: 'archived' }))
             .resolves.toEqual([
               expect.objectContaining({ sessionId: 'routine-lane', source: 'bot', status: 'archived' }),
               expect.objectContaining({ sessionId: 'channel-lane', source: 'bot', status: 'archived' }),
+              expect.objectContaining({ sessionId: 'group-lane', source: 'bot', status: 'archived' }),
             ]);
+          // A -> archive -> B -> restore A: only B remains eligible for group delivery.
+          await client.exec("UPDATE bot_session_links SET route_key='group:g' WHERE session_id='group-lane'");
+          await seedSession(client, 'group-successor', { source: 'bot' });
+          await client.exec("INSERT INTO bot_session_links (id,bot_id,session_id,role,route_key,created_at) VALUES ('successor','bot-1','group-successor','group','group:g',2)");
+          await client.tx('sessions.setStatus', { sessionIds: ['group-lane'], status: 'active' });
+          await expect(client.query("SELECT s.id FROM sessions s JOIN bot_session_links l ON l.session_id=s.id WHERE l.role='group' AND l.route_key='group:g' AND l.archived_at IS NULL AND s.status='active'"))
+            .resolves.toEqual([{ id: 'group-successor' }]);
+          await client.tx('sessions.setStatus', { sessionIds: ['group-lane'], status: 'archived' });
+          await client.tx('sessions.setTerminalStatus', { sessionId: 'group-successor', status: 'deleted' });
+          await client.exec("DELETE FROM bot_session_links WHERE session_id='group-successor'");
+          await client.exec("DELETE FROM sessions WHERE id='group-successor'");
           // 一条专线 + 一条私人主对话：整批回滚，专线也保持原状态。
           await client.exec("UPDATE sessions SET status = 'active' WHERE id IN ('routine-lane', 'channel-lane')");
           await expect(client.tx('sessions.setStatus', { sessionIds: ['routine-lane', 'bot-chat'], status: 'archived' }))
@@ -1650,8 +1943,18 @@ describe('db worker tx handlers', () => {
           await expect(client.query('SELECT id, status FROM sessions ORDER BY id')).resolves.toEqual([
             { id: 'bot-chat', status: 'active' },
             { id: 'channel-lane', status: 'active' },
+            { id: 'group-lane', status: 'archived' },
             { id: 'routine-lane', status: 'active' },
           ]);
+          // All group work, including private digests, uses ordinary lifecycle.
+          await client.tx('sessions.setStatus', { sessionIds: ['group-lane'], status: 'active' });
+          await client.tx('sessions.setTerminalStatus', { sessionId: 'group-lane', status: 'deleted' });
+          await expect(client.query("SELECT status FROM sessions WHERE id='group-lane'"))
+            .resolves.toEqual([{ status: 'deleted' }]);
+          await seedSession(client, 'digest', { source: 'bot' });
+          await client.exec("INSERT INTO bot_session_links (id, bot_id, session_id, role, route_key, created_at) VALUES ('digest', 'bot-1', 'digest', 'group', 'group:g:personal-digest', 1)");
+          await expect(client.tx('sessions.setTerminalStatus', { sessionId: 'digest', status: 'deleted' }))
+            .resolves.toBeDefined();
         },
         { useInlineWorker },
       );
@@ -1714,6 +2017,22 @@ describe('db worker tx handlers', () => {
     },
   );
 
+  // DB tier: deletion clears per-task display text, while archiving retains it.
+  // The View-state cleanup tests do not cover text on a page registration.
+  it.each([false, true])('clears plugin page display metadata only on task deletion (inline=%s)', async useInlineWorker => {
+    await withClient(async client => {
+      await seedSession(client, 'page', { source: 'plugin-page' });
+      await client.exec('CREATE TABLE plugin_task_requests (id TEXT PRIMARY KEY, operation TEXT, payload TEXT)');
+      const binding = { viewId: 'editor', sourceKey: 'local', name: 'Fixture' };
+      const presentation = { ...binding, phase: 'completed', hoverText: 'Private task text' };
+      await client.exec("INSERT INTO plugin_task_requests VALUES ('page', 'createPage', ?)", [JSON.stringify(presentation)]);
+      const read = async () => JSON.parse((await client.queryOne<{ payload: string }>("SELECT payload FROM plugin_task_requests WHERE id = 'page'"))!.payload);
+      await client.tx('sessions.setTerminalStatus', { sessionId: 'page', status: 'archived' });
+      expect(await read()).toEqual(presentation);
+      await client.tx('sessions.setTerminalStatus', { sessionId: 'page', status: 'deleted' });
+      expect(await read()).toEqual(binding);
+    }, { useInlineWorker });
+  });
   // DB tier, #6529: terminal-status writes must delete hidden children in the
   // same commit. Existing closure-fence coverage only seeded a single task.
   // A child UPDATE failure must preserve the parent and all child statuses.
@@ -1723,6 +2042,17 @@ describe('db worker tx handlers', () => {
       await seedSession(client, 'active-child', { source: 'side-chat', parentSessionId: 'parent' });
       await seedSession(client, 'archived-child', { source: 'side-chat', parentSessionId: 'parent', status: 'archived' });
       await seedSession(client, 'ordinary-fork', { parentSessionId: 'parent' });
+      // An older controller or a confirmation opened before promotion must not delete this task.
+      await seedSession(client, 'promoted', { source: 'side-chat', parentSessionId: 'parent' });
+      await client.exec("UPDATE sessions SET side_chat_promoted = 1 WHERE id = 'promoted'");
+      for (const deleteTarget of [undefined, 'side-chat'] as const) {
+        await expect(client.tx('sessions.setTerminalStatus', { sessionId: 'promoted', status: 'deleted', deleteTarget }))
+          .rejects.toThrow('now an independent task');
+      }
+      for (const session of ['parent', 'active-child', 'archived-child', 'ordinary-fork']) {
+        await client.exec("INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, 'assistant', '{}', 1)", [session, session, session]);
+        await client.exec("INSERT INTO mcp_app_view_states VALUES (?, ?, 'fixture', 'revision', NULL, '{}', 2)", [session, session]);
+      }
       await client.exec(`INSERT INTO shared_task_events (shared_task_id, session_id, revision, kind, terminal, recorded_at)
         VALUES ('parent-share', 'parent', 1, 'authority', 0, 1), ('child-share', 'active-child', 1, 'authority', 0, 1)`);
       await client.exec(`CREATE TRIGGER fail_child_delete BEFORE UPDATE OF status ON sessions
@@ -1732,21 +2062,124 @@ describe('db worker tx handlers', () => {
       await expect(client.query('SELECT id, status FROM sessions ORDER BY id')).resolves.toEqual([
         { id: 'active-child', status: 'active' }, { id: 'archived-child', status: 'archived' },
         { id: 'ordinary-fork', status: 'active' }, { id: 'parent', status: 'active' },
+        { id: 'promoted', status: 'active' },
       ]);
       await expect(client.query("SELECT session_id FROM shared_task_events WHERE kind = 'local-close'")).resolves.toEqual([]);
+      expect((await client.query('SELECT message_id FROM mcp_app_view_states')).length).toBe(4);
       await client.exec('DROP TRIGGER fail_child_delete');
+      await client.exec("CREATE TRIGGER fail_view_state_delete BEFORE DELETE ON mcp_app_view_states BEGIN SELECT RAISE(ABORT, 'state cleanup failed'); END");
+      await expect(client.tx('sessions.setTerminalStatus', { sessionId: 'parent', status: 'deleted' })).rejects.toThrow('state cleanup failed');
+      expect(await client.query("SELECT status FROM sessions WHERE id = 'parent'")).toEqual([{ status: 'active' }]);
+      expect((await client.query('SELECT message_id FROM mcp_app_view_states')).length).toBe(4);
+      await client.exec('DROP TRIGGER fail_view_state_delete');
       await client.tx('sessions.setTerminalStatus', { sessionId: 'parent', status: 'archived' });
       await expect(client.query('SELECT status FROM sessions WHERE id = ?', ['active-child'])).resolves.toEqual([{ status: 'active' }]);
+      expect((await client.query('SELECT message_id FROM mcp_app_view_states')).length).toBe(4);
       const result = await client.tx('sessions.setTerminalStatus', { sessionId: 'parent', status: 'deleted' });
+      expect(await client.query('SELECT message_id FROM mcp_app_view_states')).toEqual([{ message_id: 'ordinary-fork' }]);
       expect(result).toMatchObject({ deletedSideChats: expect.arrayContaining([
         expect.objectContaining({ sessionId: 'active-child' }), expect.objectContaining({ sessionId: 'archived-child' }),
       ]) });
       await expect(client.query('SELECT id, status FROM sessions ORDER BY id')).resolves.toEqual([
         { id: 'active-child', status: 'deleted' }, { id: 'archived-child', status: 'deleted' },
         { id: 'ordinary-fork', status: 'active' }, { id: 'parent', status: 'deleted' },
+        { id: 'promoted', status: 'active' },
       ]);
+      await expect(client.tx('sessions.setTerminalStatus', { sessionId: 'promoted', status: 'deleted', deleteTarget: 'task' }))
+        .resolves.toMatchObject({ sessionId: 'promoted', status: 'deleted' });
       await expect(client.query("SELECT session_id FROM shared_task_events WHERE kind = 'local-close' ORDER BY session_id"))
         .resolves.toEqual([{ session_id: 'active-child' }, { session_id: 'parent' }]);
+    }, { useInlineWorker });
+  });
+
+  // Integration: hold the display projection back and settle both write orders
+  // through the production DB worker, including its inline fallback.
+  it.each([false, true])('guards follow-up deletion against a Worker commit (inline=%s)', async useInlineWorker => {
+    await withClient(async client => {
+      await seedSession(client, 'parent');
+      for (const id of ['worker-wins', 'delete-wins']) {
+        await seedSession(client, id, { source: 'side-chat', parentSessionId: 'parent' });
+        await seedSession(client, id + '-worker');
+        await client.exec("INSERT INTO orca_teams (id, lead_session_id, status, created_at, updated_at) VALUES (?, ?, 'active', 1, 1)", [id, id]);
+      }
+      const createWorker = (id: string) => client.tx('orca.upsertWorker', {
+        id: id + '-worker', teamId: id, sessionId: id + '-worker', label: 'review', now: 2,
+      });
+      const closeSideChat = (sessionId: string) => client.tx('sessions.setTerminalStatus', {
+        sessionId, status: 'deleted', deleteTarget: 'side-chat',
+      });
+      await createWorker('worker-wins');
+      await expect(closeSideChat('worker-wins')).rejects.toThrow('collaboration is being linked');
+      await client.exec("UPDATE sessions SET side_chat_promoted = 1, orca_role = 'lead' WHERE id = 'worker-wins'");
+      await client.tx('sessions.setTerminalStatus', { sessionId: 'worker-wins', status: 'archived' });
+      await client.tx('sessions.setStatus', { sessionIds: ['worker-wins'], status: 'active' });
+      await client.tx('sessions.setTerminalStatus', { sessionId: 'worker-wins', status: 'archived' });
+      await client.tx('sessions.setTerminalStatus', {
+        sessionId: 'worker-wins', status: 'archived', sideChatCloseParentId: 'parent',
+      });
+      await expect(client.tx('sessions.setStatus', { sessionIds: ['worker-wins'], status: 'active' }))
+        .rejects.toThrow('Finish closing the follow-up');
+      await client.exec("UPDATE sessions SET orca_role = NULL WHERE id = 'worker-wins'");
+      await expect(client.tx('sessions.setStatus', { sessionIds: ['worker-wins'], status: 'active' }))
+        .rejects.toThrow('Finish closing the follow-up');
+      await client.exec("UPDATE sessions SET side_chat_close_pending = 0 WHERE id = 'worker-wins'");
+      await client.tx('sessions.setStatus', { sessionIds: ['worker-wins'], status: 'active' });
+      await client.exec("UPDATE sessions SET side_chat_promoted = 0 WHERE id = 'worker-wins'");
+      await closeSideChat('delete-wins');
+      await expect(createWorker('delete-wins')).rejects.toThrow('no longer active');
+      await client.tx('sessions.setTerminalStatus', { sessionId: 'parent', status: 'deleted' });
+      expect(await client.queryOne("SELECT status, side_chat_promoted FROM sessions WHERE id = 'worker-wins'"))
+        .toEqual({ status: 'active', side_chat_promoted: 0 });
+      expect(await client.query("SELECT session_id FROM orca_workers")).toEqual([{ session_id: 'worker-wins-worker' }]);
+    }, { useInlineWorker });
+  });
+
+  // DB: both production Worker-link transactions must keep a normally
+  // archived team's existing work going, while fencing an explicit close and
+  // the first member of an unfinished team whose Lead was archived first.
+  it.each([false, true])('admits Workers only to the established team of a normally archived follow-up (inline=%s)', async useInlineWorker => {
+    await withClient(async client => {
+      await seedSession(client, 'parent');
+      await seedSession(client, 'lead', { source: 'side-chat', parentSessionId: 'parent', orcaRole: 'lead' });
+      const startTeam = (teamId: string) => client.exec(
+        "INSERT INTO orca_teams (id, lead_session_id, status, created_at, updated_at) VALUES (?, 'lead', 'active', 1, 1)",
+        [teamId],
+      );
+      const archive = () => client.tx('sessions.setTerminalStatus', { sessionId: 'lead', status: 'archived' });
+      const addRemote = (id: string, teamId = 'original') => client.tx('orca.upsertWorker', {
+        id, teamId, sessionId: id, label: id, now: 2,
+        remoteExecution: {
+          deviceId: 'device', remoteSessionId: id,
+          proxySession: { title: 'Worker', model: 'model', agentKind: 'codex', effort: null, permissionMode: 'auto', fastMode: false },
+        },
+      });
+      await startTeam('original');
+      await addRemote('first');
+      await client.exec("UPDATE sessions SET side_chat_promoted = 1 WHERE id = 'lead'");
+      await archive();
+      await addRemote('added');
+
+      await client.tx('sessions.setTerminalStatus', {
+        sessionId: 'lead', status: 'archived', sideChatCloseParentId: 'parent',
+      });
+      await expect(addRemote('pending')).rejects.toThrow('no longer active');
+      await client.exec("UPDATE orca_teams SET status = 'completed' WHERE id = 'original'");
+      await client.exec("UPDATE sessions SET side_chat_close_pending = 0 WHERE id = 'lead'");
+      await client.tx('sessions.setStatus', { sessionIds: ['lead'], status: 'active' });
+      await startTeam('next');
+      await expect(addRemote('stale')).rejects.toThrow('no longer active');
+      await archive();
+      await expect(addRemote('first-in-next', 'next')).rejects.toThrow('no longer active');
+      await client.tx('sessions.setStatus', { sessionIds: ['lead'], status: 'active' });
+      await addRemote('current', 'next');
+      await client.tx('sessions.setTerminalStatus', { sessionId: 'lead', status: 'deleted', deleteTarget: 'task' });
+      await expect(addRemote('deleted', 'next')).rejects.toThrow('no longer active');
+      await expect(client.query('SELECT id, team_id FROM orca_workers ORDER BY id'))
+        .resolves.toEqual([
+          { id: 'added', team_id: 'original' }, { id: 'current', team_id: 'next' }, { id: 'first', team_id: 'original' },
+        ]);
+      await expect(client.query('SELECT id FROM sessions ORDER BY id'))
+        .resolves.toEqual([{ id: 'added' }, { id: 'current' }, { id: 'first' }, { id: 'lead' }, { id: 'parent' }]);
     }, { useInlineWorker });
   });
 
@@ -1986,10 +2419,10 @@ describe('db worker tx handlers', () => {
       await client.exec('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)', ['m1', 'c1', 'src', 'user', 'keep my history', 100]);
       const args = {
         sourceSessionId: 'src', targetCreatedAt: 200,
-        newSession: sessionRow('forked', { sdkSessionId: null, parentSessionId: 'src',
-          ...(sideChat ? { source: 'side-chat', createdAt: 50 } : {}) }),
+        newSession: sessionRow('forked', { sdkSessionId: null, parentSessionId: 'src', createdAt: 50,
+          ...(sideChat ? { source: 'side-chat' } : {}) }),
         uuidMap: [], newMessageIds: [{ id: 'copy1', clientId: 'copy-client1' }],
-        recoveryMarker: { id: 'm1', clientId: 'handoff', createdAt: 300,
+        recoveryMarker: { id: 'm1', clientId: 'handoff', createdAt: 50,
           sourceMessagesDigest: computeForkSourceMessagesDigest([{ client_id: 'c1', role: 'user', content: 'keep my history', tool_use_id: null, agent_meta: null, agent_kind: null, created_at: 100 }]),
           content: JSON.stringify({ reason: 'native-session-recovery', consumed: false, handoff: 'keep my history' }) },
       };
@@ -2000,18 +2433,51 @@ describe('db worker tx handlers', () => {
       await client.tx('fork.session', args);
       expect(await client.queryOne('SELECT sdk_session_id FROM sessions WHERE id = ?', ['forked'])).toEqual({ sdk_session_id: null });
       expect(await client.queryOne('SELECT role, created_at, rewind_at FROM messages WHERE id = ?', ['recovery']))
-        .toEqual({ role: 'context_rebuild', created_at: sideChat ? 50 : 300, rewind_at: sideChat ? 50 : 300 });
+        .toEqual({ role: 'context_rebuild', created_at: 50, rewind_at: 50 });
       expect(await client.queryOne('SELECT content, created_at FROM messages WHERE id = ?', ['copy1']))
-        .toEqual({ content: 'keep my history', created_at: sideChat ? 49 : 100 });
+        .toEqual({ content: 'keep my history', created_at: 49 });
       const card = await client.queryOne<{ agent_meta: string }>('SELECT agent_meta FROM messages WHERE id = ?', ['recovery:card']);
       expect(JSON.parse(card!.agent_meta)).toEqual({ contextRebuild: { reason: 'native-session-recovery', handoff: 'keep my history' } });
       expect(await client.queryOne('SELECT created_at FROM messages WHERE id = ?', ['recovery:card']))
-        .toEqual({ created_at: sideChat ? 50 : 300 });
-      expect(await client.queryOne('SELECT content FROM messages WHERE id = ?', ['m1'])).toEqual({ content: 'keep my history' });
+        .toEqual({ created_at: 50 });
+      expect(await client.queryOne('SELECT content, created_at FROM messages WHERE id = ?', ['m1']))
+        .toEqual({ content: 'keep my history', created_at: 100 });
+      // A host-time clear hides both the copied future row and its fresh
+      // recovery marker/card, without changing the parent's imported time.
+      await client.exec('UPDATE sessions SET cleared_at = ? WHERE id = ?', [50, 'forked']);
+      expect(await client.query('SELECT id FROM messages WHERE session_id = ? AND created_at > ?', ['forked', 50]))
+        .toEqual([]);
     }, { useInlineWorker });
   });
 
-  it.each([false, true])('recovery fork validates the full ordered prefix despite unchanged count (inline=%s)', async (useInlineWorker) => {
+  // Request-owned forks must reject a rewound anchor even when it sits outside
+  // the copied prefix. The old inline worker lacked the bundled worker's fence.
+  // DB tier: real named transaction through both production transports.
+  it.each([false, true])('fork rechecks its selected anchor atomically (inline=%s)', async useInlineWorker => {
+    await withClient(async client => {
+      await seedSession(client, 'src');
+      await client.exec('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?)',
+        ['prefix', 'prefix', 'src', 'assistant', 'keep', 100, 'anchor', 'anchor', 'src', 'user', 'draft', 200]);
+      const args = { sourceSessionId: 'src', sourceAnchorClientId: 'anchor', targetCreatedAt: 200,
+        newSession: sessionRow('forked', { parentSessionId: 'src', forkedAtMessageId: 'anchor' }),
+        uuidMap: [], newMessageIds: [{ id: 'copy', clientId: 'copy' }] };
+      for (const change of ["UPDATE messages SET rewind_at = 500 WHERE id = 'anchor'",
+        "UPDATE sessions SET status = 'deleted' WHERE id = 'src'",
+        "UPDATE sessions SET cleared_at = 150 WHERE id = 'src'"]) {
+        await client.exec(change);
+        await expect(client.tx('fork.session', args)).rejects.toThrow('Source fork point changed');
+        expect(await client.queryOne('SELECT id FROM sessions WHERE id = ?', ['forked'])).toBeUndefined();
+        expect(await client.query('SELECT id FROM messages WHERE session_id = ?', ['forked'])).toEqual([]);
+        await client.exec("UPDATE messages SET rewind_at = NULL WHERE id = 'anchor'");
+        await client.exec("UPDATE sessions SET status = 'active', cleared_at = NULL WHERE id = 'src'");
+      }
+      await expect(client.tx('fork.session', args)).resolves.toEqual({ messageCount: 1 });
+      expect(await client.query('SELECT content FROM messages WHERE session_id = ?', ['forked'])).toEqual([{ content: 'keep' }]);
+    }, { useInlineWorker });
+  });
+
+  // #11482: ordinary native forks need the same edit protection as recovery forks.
+  it.each([[false, false], [false, true], [true, false], [true, true]])('fork validates the full ordered prefix despite unchanged count (inline=%s, recovery=%s)', async (useInlineWorker, recovery) => {
     await withClient(async (client) => {
       await seedSession(client, 'src');
       const originalContent = 'prefix\n'.repeat(5_000);
@@ -2027,9 +2493,9 @@ describe('db worker tx handlers', () => {
         sourceSessionId: 'src', targetCreatedAt: 200,
         newSession: sessionRow('forked', { sdkSessionId: null, parentSessionId: 'src' }),
         uuidMap: [], newMessageIds: [{ id: 'copy1', clientId: 'copy-client1' }, { id: 'copy2', clientId: 'copy-client2' }],
-        recoveryMarker: { id: 'recovery', clientId: 'handoff', createdAt: 300,
+        ...(!recovery ? { sourceMessagesDigest: computeForkSourceMessagesDigest(originalRows) } : { recoveryMarker: { id: 'recovery', clientId: 'handoff', createdAt: 300,
           sourceMessagesDigest: computeForkSourceMessagesDigest(originalRows),
-          content: JSON.stringify({ reason: 'native-session-recovery', consumed: false, handoff: 'bounded handoff from original prefix' }) },
+          content: JSON.stringify({ reason: 'native-session-recovery', consumed: false, handoff: 'bounded handoff from original prefix' }) } }),
       };
       const edits: Array<[string, unknown[]]> = [
         ["UPDATE messages SET content = ? WHERE id = 'm1'", [originalContent + 'edited beyond the handoff limit']],
@@ -2384,6 +2850,34 @@ describe('db worker tx handlers', () => {
     }, { useInlineWorker });
   });
 
+  // #10187 / integration: stale resume rejection must not clear a newer runtime,
+  // overwrite preferences, or lose history if inserting the durable handoff fails.
+  it.each([false, true])('context.rebuild conditionally replaces only the rejected SDK id (inline=%s)', async useInlineWorker => {
+    await withClient(async client => {
+      await seedSession(client, 's1', { contextTokens: 42_000 });
+      await client.exec('UPDATE sessions SET sdk_session_id = ?, model = ?, provider_id = ?, effort = ?, fast_mode = ? WHERE id = ?',
+        ['rejected-native', 'current-model', 'current-provider', 'high', 1, 's1']);
+      const args = { sessionId: 's1', markerId: 'recovery', markerClientId: 'recovery',
+        markerContent: JSON.stringify({ reason: 'native-session-recovery', handoff: 'KEEP_HISTORY', consumed: false }),
+        markerCreatedAt: 1000, updatedAt: 1000, expectedSdkSessionId: 'rejected-native', expectedClearedAt: null };
+      for (const changed of [{ expectedSdkSessionId: 'stale-native' }, { expectedClearedAt: 123 }]) {
+        await expect(client.tx('context.rebuild', { ...args, ...changed })).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+        expect(await client.query('SELECT id FROM messages WHERE client_id = ?', ['recovery'])).toEqual([]);
+      }
+      await client.exec('UPDATE sessions SET status = ? WHERE id = ?', ['deleted', 's1']);
+      await expect(client.tx('context.rebuild', args)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      await client.exec('UPDATE sessions SET status = ? WHERE id = ?', ['active', 's1']);
+      await client.tx('context.rebuild', args);
+      expect(await client.queryOne('SELECT sdk_session_id, model, provider_id, effort, fast_mode, context_tokens FROM sessions WHERE id = ?', ['s1'])).toEqual({
+        sdk_session_id: null, model: 'current-model', provider_id: 'current-provider', effort: 'high', fast_mode: 1, context_tokens: 0,
+      });
+      expect(await client.queryOne('SELECT content FROM messages WHERE client_id = ?', ['recovery'])).toEqual({ content: args.markerContent });
+      await client.exec('UPDATE sessions SET sdk_session_id = ?, context_tokens = ? WHERE id = ?', ['rejected-native', 42_000, 's1']);
+      await expect(client.tx('context.rebuild', args)).rejects.toThrow();
+      expect(await client.queryOne('SELECT sdk_session_id, context_tokens FROM sessions WHERE id = ?', ['s1'])).toEqual({ sdk_session_id: 'rejected-native', context_tokens: 42_000 });
+    }, { useInlineWorker });
+  });
+
   it.each([false, true])('context.rebuild resets usage and appends markers (inline=%s)', async (useInlineWorker) => {
     await withClient(async (client) => {
       await seedSession(client, 's1', { contextTokens: 245_000, contextWindow: 500_000 });
@@ -2481,6 +2975,9 @@ describe('db worker tx handlers', () => {
           [id, id, 's1', role, JSON.stringify(id), createdAt],
         );
       }
+      for (const id of ['target', 'thinking', 'after']) {
+        await client.exec("INSERT INTO mcp_app_view_states VALUES (?, 's1', 'fixture', 'revision', NULL, '{}', 2)", [id]);
+      }
       const job = await client.exec(
         "INSERT INTO embedding_jobs (source, source_id, model_id, vec_table, scheduled_at) VALUES ('chat', ?, 'test', 'chat_vec', 0)",
         ['target'],
@@ -2561,6 +3058,10 @@ describe('db worker tx handlers', () => {
         ],
       );
 
+      // The run tombstone is retained. Verify the stored bodies on either side of the turn boundary.
+      await client.exec(`INSERT INTO subagent_transcript_entries (run_id, event_id, revision, entry)
+        SELECT id, 'entry', 1, 'private output' FROM subagent_runs`);
+
       await expect(
         client.tx('message.delete', {
           sessionId: 's1',
@@ -2586,6 +3087,8 @@ describe('db worker tx handlers', () => {
         ],
         subagentRunIds: ['linked', 'parentless-claude', 'parentless-codex', 'parentless-pi'],
       });
+      expect(await client.query('SELECT run_id FROM subagent_transcript_entries')).toEqual([{ run_id: 'next-claude' }]);
+      expect(await client.query('SELECT message_id FROM mcp_app_view_states')).toEqual([{ message_id: 'after' }]);
 
       await expect(
         client.query<{
@@ -3223,7 +3726,8 @@ describe('db worker tx handlers', () => {
       await client.exec("INSERT INTO orca_remote_opens VALUES ('remote', 'device', 1)");
       const args = { id: 'w', teamId: 't', sessionId: 'proxy', label: 'dev', role: 'developer',
         remoteExecution: { deviceId: 'device', remoteSessionId: 'remote',
-          proxySession: { title: 'Remote Worker', model: 'remote-model', agentKind: 'codex',
+          proxySession: { title: 'Remote Worker', model: 'remote-model', agentKind: 'acp',
+            providerId: 'acp-plugin:example:engine', agentDeviceId: 'models',
             effort: null, permissionMode: 'auto', fastMode: true } }, now: 2 };
       // Force a failure after the Worker and route writes. None of them may survive.
       await client.exec("CREATE TRIGGER fail_receipt BEFORE DELETE ON orca_remote_opens BEGIN SELECT RAISE(ABORT, 'receipt failure'); END");
@@ -3235,9 +3739,10 @@ describe('db worker tx handlers', () => {
       await client.tx('orca.upsertWorker', args);
       await expect(client.queryOne('SELECT execution_device_id, remote_session_id FROM orca_workers WHERE id = ?', ['w']))
         .resolves.toEqual({ execution_device_id: 'device', remote_session_id: 'remote' });
-      await expect(client.queryOne('SELECT title, working_dir, model, effort, permission_mode, fast_mode, status, agent_kind, orca_role FROM sessions WHERE id = ?', ['proxy']))
+      await expect(client.queryOne('SELECT title, working_dir, model, effort, permission_mode, fast_mode, status, agent_kind, orca_role, provider_id, agent_device_id FROM sessions WHERE id = ?', ['proxy']))
         .resolves.toEqual({ title: 'Remote Worker', working_dir: null, model: 'remote-model', effort: 'high',
-          permission_mode: 'auto', fast_mode: 1, status: 'active', agent_kind: 'codex', orca_role: 'worker' });
+          permission_mode: 'auto', fast_mode: 1, status: 'active', agent_kind: 'acp', orca_role: 'worker',
+          provider_id: 'acp-plugin:example:engine', agent_device_id: 'models' });
       await expect(client.query('SELECT * FROM orca_remote_opens')).resolves.toEqual([]);
     }, { useInlineWorker });
   });

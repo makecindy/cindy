@@ -1,11 +1,12 @@
+// @vitest-environment jsdom
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 import * as React from 'react';
 import ts from 'typescript';
-import { detectComposerTrigger } from '@/session/composerPalette';
-import { replaceComposerTextRange, slashCommandTextNode, textComposerDocument } from '@/session/composerDocument';
+import { composerSlashInvocationName, detectComposerTrigger } from '@/session/composerPalette';
+import { composerDocumentProjectedText, mentionComposerNode, replaceComposerTextRange, slashCommandTextNode, textComposerDocument } from '@/session/composerDocument';
 import { buildComposerRichInputHtml } from '@/session/composerRichInputHtml';
 import { parseComposerWebMessage } from '@/session/composerRichInputProtocol';
 
@@ -28,7 +29,7 @@ it.each([false, true])('atomically applies a selected slash command while queue 
   const bindings = { pendingSkillSelectionRef: { current: null }, sessionId: 's1', draftRef: { current: '/he' },
     composerDocumentRef: { current: textComposerDocument('/he') }, queueEditingRef: { current: editing }, messageEditingRef: { current: null },
     composerInputRef: { current: { applyDocumentAndSetSelectionToEnd: placeCaret, focus } },
-    applyComposerDocument: apply, detectComposerTrigger, replaceComposerTextRange, slashCommandTextNode };
+    applyComposerDocument: apply, composerSlashInvocationName, detectComposerTrigger, replaceComposerTextRange, slashCommandTextNode };
   pageCallback('selectSlashCommand', bindings)({ name: 'help', kind: 'agent-skill' });
   const document = apply.mock.calls[0][0];
   expect(document.nodes).toEqual([{ type: 'text', text: '/help', slashCommand: '/help' }, { type: 'text', text: ' ' }]);
@@ -36,6 +37,24 @@ it.each([false, true])('atomically applies a selected slash command while queue 
   expect(placeCaret).toHaveBeenCalledExactlyOnceWith(document);
   expect(focus).not.toHaveBeenCalled();
   expect(bindings.pendingSkillSelectionRef.current).toEqual({ name: 'help', sid: 's1' });
+});
+
+// Regression: type `/`, quote a message, type `com`, pick `compact`. The quote has no
+// projected text, so replacing the trigger token used to drop it with the token.
+it.each([
+  ['selectSlashCommand', '/', 'com', { name: 'compact', kind: 'agent-builtin' }, '/compact '],
+  ['selectAtResource', 'read @', 'ses', { type: 'file', name: 'sessions.ts', relPath: 'src/sessions.ts' }, 'read @src/sessions.ts '],
+])('%s keeps a quote that sits inside the trigger token', (handler, head, tail, item, expectedText) => {
+  const apply = vi.fn();
+  const quote = { type: 'quote' as const, quote: { text: 'quoted' } };
+  pageCallback(handler, { pendingSkillSelectionRef: { current: null }, sessionId: 's1', draftRef: { current: head + tail },
+    composerDocumentRef: { current: { version: 1, nodes: [{ type: 'text', text: head }, quote, { type: 'text', text: tail }] } },
+    queueEditingRef: { current: false }, messageEditingRef: { current: null },
+    composerInputRef: { current: { applyDocumentAndSetSelectionToEnd: vi.fn() } },
+    applyComposerDocument: apply, composerSlashInvocationName, detectComposerTrigger, replaceComposerTextRange, slashCommandTextNode, mentionComposerNode })(item);
+  const document = apply.mock.calls[0][0];
+  expect(composerDocumentProjectedText(document)).toBe(expectedText);
+  expect(document.nodes.at(-1)).toEqual(quote);
 });
 
 it.each([false, true])('routes touch and accessibility activation through the actual dictation overlay (native=%s)', (nativeComposerAvailable) => {
@@ -54,7 +73,7 @@ it.each([false, true])('routes touch and accessibility activation through the ac
 
 describe('mobile composer rich input HTML', () => {
 
-  const html = buildComposerRichInputHtml({
+  const config = {
     accessibilityLabel: '输入消息',
     document: { version: 1, nodes: [{ type: 'quote', quote: { text: '<quoted>' } }] },
     editable: true,
@@ -69,7 +88,8 @@ describe('mobile composer rich input HTML', () => {
       text: '#111',
       textSecondary: '#333',
     },
-  });
+  } satisfies Parameters<typeof buildComposerRichInputHtml>[0];
+  const html = buildComposerRichInputHtml(config);
 
   it('ships an offline contenteditable protocol with atom deletion and caret placement', () => {
     // The editor scrollport follows UI-driven WebView resizing without waiting
@@ -126,6 +146,104 @@ describe('mobile composer rich input HTML', () => {
     root.childNodes = [slash, text('尾')];
     expect(measure(slashTail, 0)).toEqual({ textLength: 2, atomCount: 0 });
     expect(measure(root, 1)).toEqual({ textLength: 4, atomCount: 0 });
+  });
+
+  // Test value (unit): execute the shipped HTML, not a copy of its selection code.
+  // Regression: duplicate input/selectionchange events repeat DOM scans and bridge traffic.
+  // The prefix-only test above does not cover the real input/selectionchange pair.
+  // Minimum input: a collapsed caret followed by two identical selection events.
+  it('scans a collapsed prefix once and deduplicates selection messages without losing edits or snapshots', () => {
+    const androidHtml = buildComposerRichInputHtml({ ...config, platform: 'android' });
+    const frame = document.createElement('iframe');
+    document.body.appendChild(frame);
+    const window = frame.contentWindow! as Window & typeof globalThis;
+    window.document.documentElement.innerHTML = androidHtml;
+    const messages: Array<Record<string, unknown>> = [];
+    Object.assign(window, {
+      ReactNativeWebView: { postMessage: (data: string) => messages.push(JSON.parse(data)) },
+    });
+    try {
+      runInNewContext(androidHtml.match(/<script>([\s\S]*?)<\/script>/i)![1], {
+        window, document: window.document, Node: window.Node,
+        ResizeObserver: class { observe() {} },
+      });
+      const composer = (window as unknown as { cindyComposer: {
+        applyDocument(value: unknown, focus: boolean, caret: unknown, id: number): void;
+        snapshot(id: number): void;
+      } }).cindyComposer;
+      const root = window.document.getElementById('editor')!;
+      const draft = { version: 1, nodes: [
+        { type: 'text', text: '前文' }, { type: 'quote', quote: { text: '引用' } },
+        { type: 'text', text: '尾文' },
+      ] };
+      composer.applyDocument(draft, false, null, 7);
+      const selection = window.getSelection()!;
+      const select = (start: Node, from: number, end = start, to = from) => {
+        const range = window.document.createRange();
+        range.setStart(start, from);
+        range.setEnd(end, to);
+        selection.removeAllRanges();
+        selection.addRange(range);
+        window.document.dispatchEvent(new window.Event('selectionchange'));
+      };
+      root.dispatchEvent(new window.Event('touchstart'));
+      const tail = root.lastChild!;
+      const prefixReads = vi.spyOn(root.firstChild!, 'nodeValue', 'get');
+      messages.length = 0;
+      select(tail, 1);
+      expect(messages).toEqual([{ type: 'selection', documentId: 7,
+        before: { textLength: 3, atomCount: 1 }, through: { textLength: 3, atomCount: 1 } }]);
+      // The same DOM prefix must not be traversed twice for a caret.
+      expect(prefixReads).toHaveBeenCalledTimes(1);
+      for (let event = 0; event < 100; event++) window.document.dispatchEvent(new window.Event('selectionchange'));
+      root.dispatchEvent(new window.Event('input'));
+      expect(messages).toHaveLength(1);
+
+      // A real range still reports both endpoints, including the quote boundary.
+      select(root, 1, tail, 2);
+      expect(messages.at(-1)).toEqual({ type: 'selection', documentId: 7,
+        before: { textLength: 2, atomCount: 0 }, through: { textLength: 4, atomCount: 1 } });
+      select(tail, 1);
+      messages.length = 0;
+      tail.nodeValue = '改文'; // Same offsets, new document: native resets its atom selection on change.
+      selection.collapse(tail, 1);
+      root.dispatchEvent(new window.Event('input'));
+      expect(messages.map(message => message.type)).toEqual(['change', 'selection']);
+      expect(messages[1]).toMatchObject({ before: { textLength: 3, atomCount: 1 } });
+      window.document.dispatchEvent(new window.Event('selectionchange'));
+      expect(messages).toHaveLength(2);
+
+      // A snapshot also resets native's selection even if its text is unchanged.
+      messages.length = 0;
+      composer.snapshot(42);
+      window.document.dispatchEvent(new window.Event('selectionchange'));
+      expect(messages.map(message => message.type)).toEqual(['snapshot', 'selection']);
+      expect(messages[0]).toMatchObject({ requestId: 42, documentId: 7,
+        document: { ...draft, nodes: [...draft.nodes.slice(0, 2), { type: 'text', text: '改文' }] } });
+
+      messages.length = 0;
+      Object.defineProperty(window.document, 'hidden', { configurable: true, value: true });
+      window.document.dispatchEvent(new window.Event('visibilitychange'));
+      window.document.dispatchEvent(new window.Event('selectionchange'));
+      expect(messages.map(message => message.type)).toEqual(['hidden-snapshot', 'selection']);
+
+      // A refocus must restore selection reporting even if the caret did not move.
+      root.dispatchEvent(new window.Event('focus'));
+      messages.length = 0;
+      window.document.dispatchEvent(new window.Event('selectionchange'));
+      expect(messages.map(message => message.type)).toEqual(['selection']);
+
+      // Replacing the document must not suppress an identical selection in a new scope.
+      composer.applyDocument(draft, false, null, 8);
+      root.dispatchEvent(new window.Event('touchstart'));
+      messages.length = 0;
+      select(root.lastChild!, 1);
+      expect(messages).toEqual([{ type: 'selection', documentId: 8,
+        before: { textLength: 3, atomCount: 1 }, through: { textLength: 3, atomCount: 1 } }]);
+    } finally {
+      window.close();
+      frame.remove();
+    }
   });
 
   it('initializes on the Android WebView 85 API baseline', () => {

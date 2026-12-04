@@ -22,6 +22,15 @@ import {
   restartContextFromArgv,
   SHARED_USERDATA_ARG,
 } from './desktop-dev-verdict.mjs';
+import {
+  HANDOFF_CLEANUP_ENV, commandHasHandoffArgs, handoffElectronArgs, handoffLaunchId, handoffRestartProfile,
+  handoffSourceBinary, isHandoffCheckout, readHandoffProcess, reserveHandoffCheckout, sameHandoffProcess,
+} from './shared/desktop-handoff-test.mjs';
+import {
+  posixUnsetInheritedCliProxyBridgeSnippet,
+  stripInheritedCliProxyBridgeEnv,
+  withoutInheritedCliProxyBridgeEnv,
+} from './shared/cli-proxy-bridge-env.mjs';
 import { PROCESS_TABLE_MAX_BYTES, collectDesktopWhoamiReport, identifyDesktopProcesses } from './desktop-whoami.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -605,8 +614,152 @@ async function waitForDesktopDevProcessesToExit(timeoutMs, filter = () => true) 
   return remaining;
 }
 
-function hasInteractiveTty() {
-  return Boolean(process.stdin.isTTY && process.stdout.isTTY);
+async function waitForHandoffProcessExit(timeout, isAlive) {
+  const deadline = Date.now() + timeout;
+  while (isAlive()) {
+    if (Date.now() >= deadline) return false;
+    await sleep(pollIntervalMs);
+  }
+  return true;
+}
+
+export async function stopHandoffDesktop(checkout, profile, launchId, cleanup, {
+  readProcess = readHandoffProcess,
+  scanProcesses = scanRestartProcessTable,
+  sendSignal = process.kill,
+  waitForExit = waitForHandoffProcessExit,
+} = {}) {
+  if (cleanup?.refused === true) {
+    throw new Error('Desktop handoff cleanup preserved the profile because the direct stop could not re-verify its process');
+  }
+  if (cleanup?.refused !== false || !Object.hasOwn(cleanup, 'identity')) {
+    throw new Error('Desktop handoff cleanup requires a process receipt or explicit pre-attach ownership check');
+  }
+  const binary = handoffSourceBinary(checkout);
+  const belongsToLaunch = ({ command }) => typeof command === 'string'
+    && command.startsWith(binary + ' ') && commandHasHandoffArgs(command, profile, launchId);
+  const candidates = () => scanProcesses().filter(belongsToLaunch);
+  let identity = cleanup.identity;
+  if (identity === null) {
+    // Startup can fail before CDP is ready. Pin one exact browser once, without
+    // adopting anything that appears later in the cleanup.
+    const matches = candidates();
+    if (matches.length > 1) throw new Error('Desktop handoff cleanup found multiple matching processes; all were preserved');
+    if (matches.length === 1) {
+      const [candidate] = matches;
+      identity = readProcess(candidate.pid);
+      if (identity && identity.command !== candidate.command) {
+        throw new Error('Desktop handoff process changed during startup cleanup; it was preserved');
+      }
+    }
+  }
+  if (identity) {
+    if (!Number.isSafeInteger(identity.pid) || identity.pid <= 0
+      || typeof identity.started !== 'string' || !belongsToLaunch(identity)) {
+      throw new Error('Desktop handoff cleanup receipt does not match the launch and profile');
+    }
+    const isOriginalAlive = () => {
+      const observed = readProcess(identity.pid);
+      if (observed && !sameHandoffProcess(identity, observed)) {
+        throw new Error('Desktop handoff process identity changed; the replacement and profile were preserved');
+      }
+      return observed !== null;
+    };
+    const signalOriginal = (signal) => {
+      if (!isOriginalAlive()) return false;
+      try {
+        sendSignal(identity.pid, signal);
+        return true;
+      } catch (error) {
+        if (error.code === 'ESRCH') return false;
+        throw error;
+      }
+    };
+    if (signalOriginal('SIGTERM') && !(await waitForExit(gracefulTimeoutMs, isOriginalAlive))
+      && signalOriginal('SIGKILL') && !(await waitForExit(forceTimeoutMs, isOriginalAlive))) {
+      throw new Error('Desktop handoff process did not exit; the profile was preserved');
+    }
+  }
+  if (candidates().length > 0) {
+    throw new Error('Desktop handoff cleanup found an unconfirmed process; it and the profile were preserved');
+  }
+  // A failed readiness verdict can exit the coordinator before its borrowed
+  // PTY runner or Forge exits. Scanning for Electron cannot prove they stopped.
+  if (cleanup.ready !== true) {
+    throw new Error('Desktop handoff could not confirm exit of the startup chain after failed readiness; the profile was preserved');
+  }
+}
+
+/**
+ * 标记当前 shell 属于 AI Agent 工具执行环境的环境变量。
+ * 部分 Agent（如 Antigravity `agy`、带 PTY 的 Codex / ACP 引擎）会给命令分配伪终端，
+ * 使 `stdin.isTTY && stdout.isTTY` 同时为 true；如果据此把开发版作为前台子进程挂在
+ * 当前命令下，`restart:desktop:remote` 在打印 `DESKTOP_DEV_VERDICT=ready` 后仍不会退出，
+ * 会卡住等待命令结束的 Agent 回合，并在关停任务时连带杀掉开发版窗口。
+ */
+const NON_INTERACTIVE_AGENT_ENV_KEYS = Object.freeze([
+  'ANTIGRAVITY_AGENT',
+  'CLAUDECODE',
+  'CODEX_CI',
+  'CODEX_THREAD_ID',
+  'CINDY_GHOST_ID',
+]);
+const NON_INTERACTIVE_AGENT_ENV_KEY_SET = new Set(NON_INTERACTIVE_AGENT_ENV_KEYS);
+
+function readEnvIgnoreCase(env, targetKey) {
+  if (!env || typeof env !== 'object') return undefined;
+  if (Object.prototype.hasOwnProperty.call(env, targetKey)) return env[targetKey];
+  const upper = targetKey.toUpperCase();
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase() === upper) return env[key];
+  }
+  return undefined;
+}
+
+function isTruthyEnvFlag(value) {
+  if (typeof value !== 'string') return false;
+  const normalized = value.trim().toLowerCase();
+  return normalized !== '' && normalized !== '0' && normalized !== 'false';
+}
+
+export function hasInteractiveTty({
+  stdinIsTTY = process.stdin.isTTY,
+  stdoutIsTTY = process.stdout.isTTY,
+  env = process.env,
+} = {}) {
+  if (!stdinIsTTY || !stdoutIsTTY) return false;
+  const term = readEnvIgnoreCase(env, 'TERM');
+  if (typeof term === 'string' && term.trim().toLowerCase() === 'dumb') {
+    return false;
+  }
+  if (NON_INTERACTIVE_AGENT_ENV_KEYS.some((key) => isTruthyEnvFlag(readEnvIgnoreCase(env, key)))) {
+    return false;
+  }
+  return true;
+}
+
+export function shouldLaunchInSystemTerminal({
+  reuseTerminal = false,
+  platform = process.platform,
+  stdinIsTTY = process.stdin.isTTY,
+  stdoutIsTTY = process.stdout.isTTY,
+  env = process.env,
+} = {}) {
+  return !reuseTerminal
+    && !hasInteractiveTty({ stdinIsTTY, stdoutIsTTY, env })
+    && (platform === 'win32' || platform === 'darwin');
+}
+
+/** 清理不该透传给独立系统终端与 Electron 开发进程的 Agent 环境标记及旧 cli-proxy-bridge 代理。 */
+export function stripNonInteractiveAgentEnv(env = process.env) {
+  const cleaned = {};
+  for (const [key, value] of Object.entries(withoutInheritedCliProxyBridgeEnv(env))) {
+    const upper = key.toUpperCase();
+    if (NON_INTERACTIVE_AGENT_ENV_KEY_SET.has(upper)) continue;
+    if (upper === 'TERM' && typeof value === 'string' && value.trim().toLowerCase() === 'dumb') continue;
+    cleaned[key] = value;
+  }
+  return cleaned;
 }
 
 // A supervised personal launch has a live input terminal, but redirects the
@@ -629,12 +782,14 @@ export function currentDarwinTerminal() {
 export function launchDarwinDevInCurrentTerminal(command, logPath, { cwd = rootDir, env = process.env } = {}) {
   const terminal = currentDarwinTerminal();
   fs.mkdirSync(path.dirname(logPath), { recursive: true });
+  // Clean up any legacy in-tree FIFO left by older builds so recursive tools never block on logs/.
+  fs.rmSync(`${logPath}.fifo`, { force: true });
   const output = fs.openSync(terminal, 'w');
   try {
     // Only this layer creates a PTY. Its output goes directly to the existing
     // terminal; the bounded file drain remains alive for the entire dev process.
     return spawn('/bin/zsh', ['-c', darwinTerminalLoggedCommand(command, logPath)], {
-      cwd, env, stdio: ['inherit', output, output],
+      cwd, env: withoutInheritedCliProxyBridgeEnv(env), stdio: ['inherit', output, output],
     });
   } finally { fs.closeSync(output); }
 }
@@ -685,19 +840,24 @@ export function desktopDevTerminalLogPath(root = rootDir) {
 // Agent 没有 TTY 时 dev 跑在新开的 Terminal 标签页里，进程退出后标签页随之关闭，
 // 失败原因就看不到了。script(1) 继续给子进程一个 pty（electron-forge 依赖 TTY），
 // 输出经命名管道只把前 maxBytes 写进日志、其余丢弃：dev 会把 trace 级日志镜像到
-// 终端，长期运行的实例不能让这份文件无限增长。每次启动覆盖，退出码与子进程一致。
+// 终端，长期运行的实例不能让这份文件无限增长。命名管道建在临时目录而不是仓库的
+// apps/desktop/logs/ 下，避免 dev 运行期间递归 grep/tar 等工具误打开活跃 FIFO 而
+// 永久阻塞（并抢走日志字节）。每次启动覆盖，退出码与子进程一致。
 // 返回一个 `{ ...; }` 命令组，可以整体接在 `cd … &&` 后面；envPrefix 只作用于 script。
 export function darwinTerminalLoggedCommand(
   command,
   logPath,
-  { envPrefix = '', maxBytes = DEV_TERMINAL_LOG_MAX_BYTES } = {},
+  { envPrefix = '', maxBytes = DEV_TERMINAL_LOG_MAX_BYTES, fifoDir = os.tmpdir() } = {},
 ) {
   const log = shellSingleQuote(logPath);
-  const fifo = shellSingleQuote(`${logPath}.fifo`);
+  const fifoTemplate = shellSingleQuote(path.join(fifoDir, 'cindy-dev-term.XXXXXX'));
   return [
-    `{ rm -f ${fifo}; mkfifo ${fifo} && { { head -c ${maxBytes} > ${log}; cat > /dev/null; } < ${fifo} & }; `,
-    `${envPrefix}/usr/bin/script -q -F ${fifo} ${command}; `,
-    `cindyDevExit=$?; rm -f ${fifo}; (exit $cindyDevExit); }`,
+    `{ cindyDevFifoDir=$(mktemp -d ${fifoTemplate}) && `,
+    `cindyDevFifo="$cindyDevFifoDir/dev-terminal.fifo" && `,
+    `mkfifo -m 0600 "$cindyDevFifo" && `,
+    `{ { head -c ${maxBytes} > ${log}; cat > /dev/null; } < "$cindyDevFifo" & } && `,
+    `${envPrefix}/usr/bin/script -q -F "$cindyDevFifo" ${command}; `,
+    `cindyDevExit=$?; [ -n "$cindyDevFifoDir" ] && rm -rf -- "$cindyDevFifoDir"; (exit $cindyDevExit); }`,
   ].join('');
 }
 
@@ -1078,12 +1238,12 @@ function devScriptForMode(mode) {
   return mode === 'local' ? 'dev:desktop' : 'dev:desktop:remote';
 }
 
-function packageManagerCommand(mode) {
+function packageManagerCommand(mode, startupArgs = []) {
   const runnerPath = path.join(rootDir, 'scripts', 'desktop-dev-runner.mjs');
   if (process.platform === 'win32') {
-    return `${cmdDoubleQuote(process.execPath)} ${cmdDoubleQuote(runnerPath)} ${mode}`;
+    return `${cmdDoubleQuote(process.execPath)} ${cmdDoubleQuote(runnerPath)} ${mode}${startupArgs.map((arg) => ` ${cmdDoubleQuote(arg)}`).join('')}`;
   }
-  return `${shellSingleQuote(process.execPath)} ${shellSingleQuote(runnerPath)} ${shellSingleQuote(mode)}`;
+  return `${shellSingleQuote(process.execPath)} ${shellSingleQuote(runnerPath)} ${shellSingleQuote(mode)}${startupArgs.map((arg) => ` ${shellSingleQuote(arg)}`).join('')}`;
 }
 
 function darwinEnvPrefix() {
@@ -1120,6 +1280,9 @@ function darwinEnvPrefix() {
  */
 function devEnvEntries(env) {
   return [
+    // Agent PTYs launch macOS dev in a fresh Terminal.app. Preserve explicit
+    // Node heap/debug options that the in-process runner previously inherited.
+    ['NODE_OPTIONS', env.NODE_OPTIONS],
     // --region 经 CINDY_AUTH_REGION 注入 dev-remote-env / Forge / Vite，同一个值
     // 同时决定区域身份与 --endpoints-cdn 的自举 CDN 基址。
     ['CINDY_AUTH_REGION', env.CINDY_AUTH_REGION],
@@ -1157,6 +1320,8 @@ function devEnvEntries(env) {
       'desktop-pointer',
       'folder-picker',
     ].includes(env.CINDY_CUA_SMOKE) ? env.CINDY_CUA_SMOKE : '0'],
+    // Opt-in isolated Voice Conductor benchmark IPC (never enabled outside explicit dev benchmark runs).
+    ['CINDY_VOICE_BENCHMARK_IPC', env.CINDY_VOICE_BENCHMARK_IPC === '1' ? '1' : undefined],
     // 一次性 Grok wire 归因探针(dev-only;正常环境不设置,不产生额外日志)。
     ['XDT_WIRE_DIAGNOSTICS', env.XDT_WIRE_DIAGNOSTICS],
     // 一次性 Grok strict tool spike(dev-only;必须与 wire probe 一起显式开启)。
@@ -1171,11 +1336,14 @@ function devEnvEntries(env) {
     ['XDT_DEVICE_LINK_LOCAL_URL', env.XDT_DEVICE_LINK_LOCAL_URL],
     ['XDT_DEVICE_LINK_CN_LOCAL_URL', env.XDT_DEVICE_LINK_CN_LOCAL_URL],
     ['XDT_DEVICE_LINK_GLOBAL_LOCAL_URL', env.XDT_DEVICE_LINK_GLOBAL_LOCAL_URL],
+    ['XDT_WEBHOOK_CN_LOCAL_URL', env.XDT_WEBHOOK_CN_LOCAL_URL],
+    ['XDT_WEBHOOK_GLOBAL_LOCAL_URL', env.XDT_WEBHOOK_GLOBAL_LOCAL_URL],
     // 模型目录闭环调试覆写。dev 默认仍不联网；只有显式给 URL 时，主进程才允许
     // 从该地址拉取 Catalog。PATH / DISABLE 同步透传，避免 runner 吞掉已有契约。
     ['XDT_MODELS_URL', env.XDT_MODELS_URL],
     ['XDT_MODELS_PATH', env.XDT_MODELS_PATH],
     ['XDT_DISABLE_MODELS_FETCH', env.XDT_DISABLE_MODELS_FETCH],
+    ['XDT_DISABLE_GLOBAL_SHORTCUTS', env.XDT_DISABLE_GLOBAL_SHORTCUTS],
     // 启动即自动打开 DevTools(main 的 ready-to-show 里消费;见 bootstrap-electron)。
     // 给"快捷键/菜单打不开 DevTools"的环境兜底,QA 控制台验证依赖它。
     ['OPEN_DEVTOOLS', env.OPEN_DEVTOOLS],
@@ -1184,8 +1352,14 @@ function devEnvEntries(env) {
     ['CINDY_PERSONAL_MONITOR_DIR', env.CINDY_PERSONAL_MONITOR_DIR],
     ['CINDY_PERSONAL_GENERATION', env.CINDY_PERSONAL_GENERATION],
     ['CINDY_PERSONAL_FIXED_APP', env.CINDY_PERSONAL_FIXED_APP],
+    ['CINDY_PERSONAL_ASSET_DIGEST', env.CINDY_PERSONAL_ASSET_DIGEST],
     // 插件存储启动边界的 dev 黑盒验收：仅显式临时结果路径时启用。
     ['XDT_PLUGIN_STORAGE_SMOKE_RESULT_FILE', env.XDT_PLUGIN_STORAGE_SMOKE_RESULT_FILE],
+    // IPC 通道调用计数报告（ipcChannelUsage.ts，仅源码运行）：Host 通道覆盖排行用。
+    ['CINDY_IPC_USAGE_FILE', env.CINDY_IPC_USAGE_FILE],
+    // 客户端模式目标（host-delegation.ts，只接受回环地址）：隔离沙箱里验收窗口连 Host。
+    // main() 已用 retainHostClientTargetForIsolated 把非隔离启动里的值删掉。
+    ['CINDY_HOST_API', env.CINDY_HOST_API],
   ];
 }
 
@@ -1197,8 +1371,16 @@ export function darwinStaleDevEnvUnset(env = process.env) {
   return keys.length > 0 ? `unset ${[...new Set(keys)].join(' ')}; ` : '';
 }
 
+/** macOS 常驻终端命令前缀:按来源标记清掉旧 Cindy 泄漏的临时 cli-proxy-bridge 代理，保留用户自配代理。 */
+export function darwinStaleCliProxyBridgeUnset() {
+  return posixUnsetInheritedCliProxyBridgeSnippet();
+}
+
 export function devEnvPrefix(env = process.env, platform = process.platform) {
-  const envEntries = devEnvEntries(env).filter(([, value]) => value);
+  // Windows Start-Process already inherits NODE_OPTIONS. Its cmd quoting below
+  // strips double quotes, so do not re-encode an inherited Node option there.
+  const envEntries = devEnvEntries(env)
+    .filter(([key, value]) => value && (platform !== 'win32' || key !== 'NODE_OPTIONS'));
 
   if (platform === 'win32') {
     return envEntries
@@ -1211,9 +1393,9 @@ export function devEnvPrefix(env = process.env, platform = process.platform) {
     .join(' ') + ' ';
 }
 
-function launchInSystemTerminal(mode) {
+function launchInSystemTerminal(mode, startupArgs) {
   if (process.platform === 'win32') {
-    const command = `cd /d ${cmdDoubleQuote(rootDir)} && ${devEnvPrefix()}${packageManagerCommand(mode)}`;
+    const command = `cd /d ${cmdDoubleQuote(rootDir)} && ${devEnvPrefix()}${packageManagerCommand(mode, startupArgs)}`;
     const script = [
       "Start-Process -FilePath 'cmd.exe'",
       `-ArgumentList @('/c', ${psSingleQuote(command)})`,
@@ -1222,6 +1404,7 @@ function launchInSystemTerminal(mode) {
     const result = run('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', script], {
       stdio: 'inherit',
       windowsHide: false,
+      env: stripNonInteractiveAgentEnv(process.env),
     });
     if (result.status !== 0) {
       throw new Error(`Failed to open cmd window (exit ${result.status ?? 1})`);
@@ -1235,7 +1418,7 @@ function launchInSystemTerminal(mode) {
     fs.mkdirSync(path.dirname(logPath), { recursive: true });
     fs.rmSync(logPath, { force: true });
     fs.rmSync(`${logPath}.fifo`, { force: true });
-    const command = `${darwinEnvPrefix()}${darwinStaleDevEnvUnset()}cd ${shellSingleQuote(rootDir)} && ${darwinTerminalLoggedCommand(packageManagerCommand(mode), logPath, { envPrefix: devEnvPrefix() })}; exitCode=$?; exit $exitCode`;
+    const command = `${darwinEnvPrefix()}${darwinStaleDevEnvUnset()}${darwinStaleCliProxyBridgeUnset()}cd ${shellSingleQuote(rootDir)} && ${darwinTerminalLoggedCommand(packageManagerCommand(mode, startupArgs), logPath, { envPrefix: devEnvPrefix() })}; exitCode=$?; exit $exitCode`;
     const { scriptPath, args } = prepareDarwinTerminalLaunch(command);
     // osascript 在 do script 之前失败（自动化权限被拒、脚本错误）时临时脚本不会被 source，
     // 首行自删不会发生；按失败退出尽力删除，避免留下含开发环境变量的文件。
@@ -1249,6 +1432,7 @@ function launchInSystemTerminal(mode) {
     const child = spawn('osascript', args, {
       detached: true,
       stdio: 'ignore',
+      env: stripNonInteractiveAgentEnv(process.env),
     });
     child.on('error', removeScript);
     child.on('exit', (code) => {
@@ -1269,21 +1453,21 @@ function launchInSystemTerminal(mode) {
   return null;
 }
 
-function startDesktopDev(mode, reuseTerminal = false) {
+function startDesktopDev(mode, reuseTerminal = false, startupArgs = [], handoffLogPath) {
   console.log(`==> Starting desktop ${mode} dev...`);
 
-  if (!reuseTerminal && !hasInteractiveTty() && (process.platform === 'win32' || process.platform === 'darwin')) {
-    return launchInSystemTerminal(mode) ?? null;
+  if (shouldLaunchInSystemTerminal({ reuseTerminal })) {
+    return launchInSystemTerminal(mode, startupArgs) ?? null;
   }
 
-  const logPath = reuseTerminal ? desktopDevTerminalLogPath() : null;
+  const logPath = reuseTerminal ? (handoffLogPath ?? desktopDevTerminalLogPath()) : null;
   const child = reuseTerminal
-    ? launchDarwinDevInCurrentTerminal(packageManagerCommand(mode), logPath)
-    : spawn(process.execPath, [path.join(rootDir, 'scripts', 'desktop-dev-runner.mjs'), mode], {
+    ? launchDarwinDevInCurrentTerminal(packageManagerCommand(mode, startupArgs), logPath)
+    : spawn(process.execPath, [path.join(rootDir, 'scripts', 'desktop-dev-runner.mjs'), mode, ...startupArgs], {
     cwd: rootDir,
     stdio: 'inherit',
     windowsHide: false,
-    env: process.env,
+    env: withoutInheritedCliProxyBridgeEnv(process.env),
   });
 
   child.on('exit', (code, signal) => {
@@ -1343,10 +1527,29 @@ function attachStartupFailure(error, status) {
   return error;
 }
 
-export async function waitForDesktopStartup(statusPath, timeoutMs = startupReadyTimeoutMs) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
+export function resolveDesktopLaunchPolicy(argv, {
+  env = process.env, platform = process.platform, stdoutIsTTY = process.stdout.isTTY,
+} = {}) {
+  const reuseRequested = argv.includes('--reuse-terminal');
+  const supervised = platform === 'darwin' && reuseRequested &&
+    Boolean(env.CINDY_PERSONAL_MONITOR_DIR && env.CINDY_PERSONAL_GENERATION);
+  // The unattended shared launcher can have a tty on stdin that is already at EOF.
+  // Give the long-lived Forge process its own Terminal instead of that descriptor.
+  const needsOwnTerminal = supervised && argv.includes('--shared') && env.CINDY_PERSONAL_FIXED_APP && !stdoutIsTTY;
+  return { reuseTerminal: reuseRequested && !needsOwnTerminal, coldBuildTimeoutMs: supervised ? 600_000 : null };
+}
+
+export async function waitForDesktopStartup(statusPath, timeoutMs = startupReadyTimeoutMs, {
+  coldBuildTimeoutMs = null, now = Date.now, wait = sleep,
+} = {}) {
+  let waitingForWindow = coldBuildTimeoutMs !== null;
+  let deadline = now() + (coldBuildTimeoutMs ?? timeoutMs);
+  while (now() < deadline) {
     const status = readDesktopStartupStatus(statusPath);
+    if (waitingForWindow && status?.state === 'window-ready') {
+      waitingForWindow = false;
+      deadline = now() + timeoutMs;
+    }
     if (status?.state === 'ready') {
       console.log(`==> Desktop dev is ready (window + auth/local database, pid ${status.pid ?? 'unknown'}).`);
       fs.rmSync(statusPath, { force: true });
@@ -1361,21 +1564,16 @@ export async function waitForDesktopStartup(statusPath, timeoutMs = startupReady
         status,
       );
     }
-    await sleep(pollIntervalMs);
+    await wait(pollIntervalMs);
   }
-  // Keep a tombstone so a late Electron startup signal cannot recreate a stale
-  // status file after this waiter has already reported timeout to its caller.
-  writeDesktopStartupStatus(statusPath, { state: 'abandoned', at: Date.now() });
-  throw attachStartupFailure(
-    new Error(
-      `Desktop dev did not finish window/auth/database startup within ${Math.round(timeoutMs / 1000)}s. Check the dev terminal and apps/desktop/logs/.`,
-    ),
-    {
-      state: 'failed',
-      code: 'STARTUP_TIMEOUT',
-      message: `Desktop dev did not finish window/auth/database startup within ${Math.round(timeoutMs / 1000)}s.`,
-    },
-  );
+  // A late Electron signal must not recreate the status file after a timeout.
+  writeDesktopStartupStatus(statusPath, { state: 'abandoned', at: now() });
+  const phase = waitingForWindow ? 'cold build and first window'
+    : coldBuildTimeoutMs !== null ? 'auth/database startup after window-ready' : 'window/auth/database startup';
+  const limit = waitingForWindow ? coldBuildTimeoutMs : timeoutMs;
+  const message = `Desktop dev did not finish ${phase} within ${Math.round(limit / 1000)}s.`;
+  throw attachStartupFailure(new Error(`${message} Check the dev terminal and apps/desktop/logs/.`),
+    { state: 'failed', code: 'STARTUP_TIMEOUT', message });
 }
 
 /**
@@ -1394,10 +1592,37 @@ export function clearInheritedIsolatedAuthAuthorization(env = process.env) {
   delete env.XDT_ISOLATED_AUTH_PROOF;
 }
 
+/**
+ * CINDY_HOST_API is the only switch that turns a desktop into a cindy-host
+ * client. Keep it only for an isolated sandbox started by this invocation, so a
+ * shared or production profile never starts in client mode because the caller's
+ * shell (for example a client-mode window's own child) carries the variable.
+ * Every launch path inherits process.env, so the value is removed there.
+ */
+export function retainHostClientTargetForIsolated(env, isolated) {
+  if (!env.CINDY_HOST_API) return 'absent';
+  if (isolated) return 'kept';
+  delete env.CINDY_HOST_API;
+  return 'dropped';
+}
+
 async function main() {
+  // 剥离从旧 Cindy Agent 子进程继承的临时代理桥，防止重启/拉起终端时污染新实例。
+  stripInheritedCliProxyBridgeEnv(process.env);
   // These capabilities are granted below only for this invocation's accepted --isolated-auth.
   clearInheritedIsolatedAuthAuthorization();
   let argv = normalizeDesktopRestartArgv(process.argv.slice(2), process.env);
+  const handoffProfile = handoffRestartProfile(argv);
+  const handoffId = handoffProfile ? handoffLaunchId(argv) : null;
+  const killOnly = argv.includes('--kill-only');
+  if (handoffProfile) {
+    reserveHandoffCheckout(rootDir, { cleanup: killOnly });
+    if (killOnly) {
+      const cleanup = JSON.parse(process.env[HANDOFF_CLEANUP_ENV] ?? 'null');
+      await stopHandoffDesktop(rootDir, handoffProfile, handoffId, cleanup);
+      return;
+    }
+  } else if (isHandoffCheckout(rootDir)) throw new Error('This checkout is reserved for the desktop handoff fixture');
   const sharedArgvConflict = desktopRestartArgvConflictMessage(argv, process.env);
   if (sharedArgvConflict) throw new Error(sharedArgvConflict);
   // --mock: dev main seeds the shared UI mock tasks into this isolated sandbox
@@ -1406,13 +1631,15 @@ async function main() {
   else delete process.env.XDT_UI_MOCK;
   const rawIsolatedArg = argv.find((arg) => arg === '--isolated' || arg.startsWith('--isolated='));
   const isolatedArg = resolveIsolatedArg(rawIsolatedArg, rootDir, foldCaseOption(rootDir));
+  if (retainHostClientTargetForIsolated(process.env, Boolean(isolatedArg)) === 'dropped') {
+    console.log('==> Ignoring CINDY_HOST_API: host client mode is only allowed with --isolated.');
+  }
   if (rawIsolatedArg && isolatedArg && isolatedArg !== rawIsolatedArg) {
     argv = argv.map((arg) => (arg === rawIsolatedArg ? isolatedArg : arg));
     console.log(`==> Isolated sandbox from worktree: ${parseIsolationName(isolatedArg)}`);
   }
-  const killOnly = argv.includes('--kill-only');
   const waitReady = argv.includes('--wait-ready');
-  const reuseTerminal = argv.includes('--reuse-terminal');
+  const { reuseTerminal, coldBuildTimeoutMs } = resolveDesktopLaunchPolicy(argv);
   // Fail before the stop stage if the requested terminal has disappeared.
   if (reuseTerminal) currentDarwinTerminal();
   const preserveRunning = argv.includes('--preserve-running');
@@ -1457,6 +1684,9 @@ async function main() {
   }
   if (replaceRunningRoot && !preserveRunning) {
     throw new Error('--replace-running-root requires --preserve-running');
+  }
+  if (replaceRunningRoot && isHandoffCheckout(replaceRunningRoot)) {
+    throw new Error('Cannot replace a dedicated desktop handoff checkout');
   }
   if (replaceRunningArg && !replaceRunningArg.slice('--replace-running-root='.length)) {
     throw new Error('--replace-running-root requires an absolute registered worktree path');
@@ -1576,10 +1806,19 @@ async function main() {
     isolatedAuthAuthorizedByRestart = true;
     console.log('==> Isolated auth: this sandbox will NOT share codex OAuth credentials with ~/.codex.');
   }
-  if (startupConfig) ensureDesktopEnv();
-
   const checkoutPaths = repositoryWorktreePaths();
   const belongsToThisCheckout = (proc) => commandBelongsToCheckout(proc.command, rootDir, checkoutPaths);
+  if (handoffProfile) {
+    // A cold-start runner can hold the checkout before Forge or Electron exists.
+    const runner = path.join(rootDir, 'scripts', 'desktop-dev-runner.mjs');
+    const occupied = scanRestartProcessTable().some(proc => proc.pid !== process.pid && (
+      (belongsToThisCheckout(proc) && isRepositoryDesktopDevProcess(proc, checkoutPaths))
+      || proc.command.includes(runner + ' ')
+      || proc.command.includes(shellSingleQuote(runner))
+    ));
+    if (occupied) throw new Error('Desktop handoff requires an idle dedicated checkout; existing processes were preserved');
+  }
+  if (startupConfig) ensureDesktopEnv();
   const devAncestor = findDevAncestor();
   if (shouldRefuseHostedRestart(devAncestor, {
     preserveRunning,
@@ -1629,6 +1868,9 @@ async function main() {
     isolatedName: process.env.XDT_ISOLATED_NAME,
     selectedRegion,
   });
+  if (handoffProfile && handoffProfile !== targetUserDataDir) {
+    throw new Error('The desktop handoff target does not match its temporary profile');
+  }
   if (
     hasIsolationIntent(argv, process.env)
     && isOfficialProductionUserDataDir(targetUserDataDir)
@@ -1681,7 +1923,7 @@ async function main() {
   }
 
   const allTargets = listDesktopDevProcesses();
-  if (argv.includes('--refuse-running')) assertNoRestartTargets(allTargets, rootDir, checkoutPaths);
+  if (handoffProfile || argv.includes('--refuse-running')) assertNoRestartTargets(allTargets, rootDir, checkoutPaths);
   // kill 作用域 = 当前 checkout。其他 worktree / 命名沙箱的实例一律保留。
   const ownScope = partitionDesktopDevProcesses(allTargets, rootDir, checkoutPaths);
   const targets = replaceRunningRoot
@@ -1761,8 +2003,7 @@ async function main() {
 
     // 等待/强杀同样限定在本 checkout —— 不带过滤器会把其他 checkout 仍在跑的
     // 实例当成"顽固进程"逐个 SIGKILL 掉。
-    const matchesOwnRoot = belongsToThisCheckout;
-    const remainingAfterTerm = await waitForDesktopDevProcessesToExit(gracefulTimeoutMs, matchesOwnRoot);
+    const remainingAfterTerm = await waitForDesktopDevProcessesToExit(gracefulTimeoutMs, belongsToThisCheckout);
     if (remainingAfterTerm.length > 0) {
       console.log(`==> Force stopping ${remainingAfterTerm.length} stubborn Cindy desktop dev process(es)...`);
       for (const target of remainingAfterTerm) {
@@ -1771,7 +2012,7 @@ async function main() {
       }
     }
 
-    const remainingAfterForce = await waitForDesktopDevProcessesToExit(forceTimeoutMs, matchesOwnRoot);
+    const remainingAfterForce = await waitForDesktopDevProcessesToExit(forceTimeoutMs, belongsToThisCheckout);
     if (remainingAfterForce.length > 0) {
       exitWithFailure(
         'STARTUP_FAILED',
@@ -1788,7 +2029,10 @@ async function main() {
 
   if (killOnly) return;
 
-  if (!preserveRunning) clearDesktopDevCaches(rootDir);
+  if (process.env.CINDY_PERSONAL_ASSET_DIGEST && process.env.CINDY_PERSONAL_MONITOR_DIR && process.env.CINDY_PERSONAL_GENERATION) {
+    const { verifyInterface } = await import('./personal-build/interface-assets.mjs');
+    verifyInterface(rootDir, process.env.CINDY_PERSONAL_ASSET_DIGEST);
+  } else if (!preserveRunning) clearDesktopDevCaches(rootDir);
 
   let startupStatusPath = null;
   if (waitReady) {
@@ -1802,7 +2046,14 @@ async function main() {
       isolationName: process.env.XDT_ISOLATED_NAME || '',
     });
   }
-  const terminalLogPath = startDesktopDev(mode, reuseTerminal);
+  // Re-pass the explicit file as CLI intent: the child wrapper must still ignore
+  // unrelated inherited XDT_ENDPOINT_MANIFEST_FILE values.
+  const startupArgs = argv.some((arg) => arg === '--endpoints-file' || arg.startsWith('--endpoints-file='))
+    ? [`--endpoints-file=${path.resolve(rootDir, startupConfig.endpointManifestFile)}`]
+    : [];
+  if (handoffProfile) startupArgs.push(...handoffElectronArgs(handoffProfile, handoffId));
+  const terminalLogPath = startDesktopDev(mode, reuseTerminal, startupArgs,
+    handoffProfile ? path.join(handoffProfile, 'dev-terminal-' + handoffId + '.log') : undefined);
   // 所有非 ready 的结论（启动失败、超时、ready 后进程退出导致的 WHOAMI_MISMATCH）
   // 都先打印终端日志末尾，并在 verdict 里带上 log=。
   const printFailedVerdict = (verdict) => {
@@ -1815,7 +2066,7 @@ async function main() {
   };
   if (startupStatusPath) {
     try {
-      await waitForDesktopStartup(startupStatusPath);
+      await waitForDesktopStartup(startupStatusPath, startupReadyTimeoutMs, { coldBuildTimeoutMs });
       const report = collectDesktopWhoamiReport({
         rootDir,
         userDataDir: process.env.XDT_USER_DATA_DIR,

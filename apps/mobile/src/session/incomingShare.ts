@@ -1,12 +1,12 @@
 /**
- * iOS Share Extension → 任务/伙伴的内容信箱。
+ * 系统分享（iOS Share Extension / Android 分享面板）→ 任务/伙伴的内容信箱。
  *
- * expo-sharing 把扩展收到的文件复制进 App Group，并在主 App 激活后提供本地
+ * 原生分享入口把收到的文件复制进应用私有的共享目录，并在主 App 激活后提供本地
  * payload。根导航把 payload 放进这个进程内信箱；用户选择的目标编辑器领取后复用现有
  * MobileLocalAttachmentUpload 管线。原生 payload 在领取成功前不清，避免登录/导航
  * 期间丢文件。
  */
-import { useSyncExternalStore } from 'react';
+import { useCallback, useMemo, useSyncExternalStore } from 'react';
 import type { ResolvedSharePayload, SharePayload } from 'expo-sharing';
 import {
   getMobileAuthOwner,
@@ -117,7 +117,7 @@ function updateIncomingShareOwner(
     const batch = pendingBatches[index]!;
     if (batch.owner !== owner) pendingBatches[index] = { ...batch, owner };
   }
-  currentBatch = pendingBatches[0] ?? null;
+  refreshCurrentBatch();
   emit();
 }
 
@@ -166,11 +166,23 @@ export function watchIncomingShareAccount(
   }, previous);
 }
 
+function refreshCurrentBatch(): void {
+  // Surface the newest unassigned batch so a stuck destination or failed
+  // cancellation on an older batch never deadlocks future shares.
+  for (let index = pendingBatches.length - 1; index >= 0; index -= 1) {
+    if (!pendingBatches[index]!.destination) {
+      currentBatch = pendingBatches[index]!;
+      return;
+    }
+  }
+  currentBatch = pendingBatches[0] ?? null;
+}
+
 function emit(): void {
   for (const listener of listeners) listener();
 }
 
-function getSnapshot(): IncomingShareBatch | null {
+export function currentIncomingShareBatch(): IncomingShareBatch | null {
   return currentBatch;
 }
 
@@ -180,7 +192,27 @@ function subscribe(listener: () => void): () => void {
 }
 
 export function useIncomingShareBatch(): IncomingShareBatch | null {
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  return useSyncExternalStore(subscribe, currentIncomingShareBatch, currentIncomingShareBatch);
+}
+
+export function useIncomingShareBatchById(id: string | null): IncomingShareBatch | null {
+  const getById = useCallback(
+    () => (id ? pendingBatches.find((batch) => batch.id === id) ?? null : null),
+    [id],
+  );
+  return useSyncExternalStore(subscribe, getById, getById);
+}
+
+export function useIncomingShareBatchForDestination(
+  destination: string | readonly string[],
+): IncomingShareBatch | null {
+  const key = JSON.stringify(typeof destination === 'string' ? [destination] : destination);
+  const targets = useMemo(() => JSON.parse(key) as string[], [key]);
+  const getForDestination = useCallback(
+    () => pendingBatches.find((batch) => !!batch.destination && targets.includes(batch.destination)) ?? null,
+    [targets],
+  );
+  return useSyncExternalStore(subscribe, getForDestination, getForDestination);
 }
 
 export function incomingShareBatchId(payloads: readonly ResolvedSharePayload[]): string {
@@ -207,16 +239,19 @@ export function stageIncomingShareBatch(
   unsubscribeOwner ??= observeIncomingShareOwner(updateIncomingShareOwner);
   const batch = { id, payloads: [...payloads], acknowledge, owner: getMobileAuthOwner() };
   pendingBatches.push(batch);
-  currentBatch = pendingBatches[0]!;
+  refreshCurrentBatch();
   emit();
   return batch;
 }
 
 /** Only the destination explicitly chosen by the user may claim this batch. */
 export function selectIncomingShareDestination(id: string, destination: string): boolean {
-  if (!currentBatch || currentBatch.id !== id || !isMobileAuthOwnerCurrent(currentBatch.owner)) return false;
-  currentBatch = { ...currentBatch, destination };
-  pendingBatches[0] = currentBatch;
+  const index = pendingBatches.findIndex((batch) => batch.id === id);
+  if (index < 0) return false;
+  const batch = pendingBatches[index]!;
+  if (!isMobileAuthOwnerCurrent(batch.owner)) return false;
+  pendingBatches[index] = { ...batch, destination };
+  refreshCurrentBatch();
   emit();
   return true;
 }
@@ -234,22 +269,25 @@ export function incomingShareDestination(deviceId: string, sessionId: string,
 }
 
 export function consumeIncomingShareBatch(id: string): boolean {
-  if (getMobileAuthOwner().switching || !currentBatch || currentBatch.id !== id
-    || !currentBatch.owner.accountKey || !isMobileAuthOwnerCurrent(currentBatch.owner)) return false;
-  const consumed = currentBatch;
+  if (getMobileAuthOwner().switching) return false;
+  const index = pendingBatches.findIndex((batch) => batch.id === id);
+  if (index < 0) return false;
+  const consumed = pendingBatches[index]!;
+  if (!consumed.owner.accountKey || !isMobileAuthOwnerCurrent(consumed.owner)) return false;
   // Do not expose a removable attachment until consumption is durable. On failure
   // keep the mailbox entry so focusing the screen again can retry the handoff.
   consumed.acknowledge();
   for (const completed of pendingNativeReads) completed.add(consumed.id);
-  pendingBatches.shift();
-  currentBatch = pendingBatches[0] ?? null;
+  const currentIndex = pendingBatches.indexOf(consumed);
+  if (currentIndex >= 0) pendingBatches.splice(currentIndex, 1);
+  refreshCurrentBatch();
   emit();
   return true;
 }
 
 /** Cancelling the chooser discards only this share, never the source app's files. */
 export function discardIncomingShareBatch(id: string): boolean {
-  const batch = currentBatch;
+  const batch = pendingBatches.find((item) => item.id === id);
   if (!batch || !consumeIncomingShareBatch(id)) return false;
   void deleteIncomingSharedFiles(batch.payloads.filter(isFilePayload).map(payload => payload.contentUri ?? payload.value)).catch(() => undefined);
   return true;

@@ -148,7 +148,7 @@ function removeGhostSecret(instanceKey: string, secretKey: string): void {
  * 按 `ghost_secret_<instanceKey>_` 前缀扫 io.list(),不依赖清单里的 secrets
  * 声明——旧版本声明过、新版本删掉的孤儿键也一并清。
  */
-function removeGhostSecrets(instanceKey: string): void {
+function removeGhostSecrets(instanceKey: string, options?: { requireRemoved: true }): void {
   const prefixes = [
     `${GHOST_SECRET_PREFIX}${instanceKey}_`,
     `${GHOST_SECRET_HINT_PREFIX}${instanceKey}_`,
@@ -156,14 +156,29 @@ function removeGhostSecrets(instanceKey: string): void {
   ];
   try {
     for (const key of io.list()) {
-      if (prefixes.some((prefix) => key.startsWith(prefix))) io.remove(key);
+      if (!prefixes.some((prefix) => key.startsWith(prefix))) continue;
+      const result = io.remove(key);
+      if (options?.requireRemoved && !result.success) throw new Error('Plugin credential removal failed');
     }
   } catch (err) {
+    if (options?.requireRemoved) throw err;
     log.warn(
       { ghostId: instanceKey, err: err instanceof Error ? err.message : String(err) },
       'remove ghost secrets failed',
     );
   }
+}
+
+/** Lifecycle-only name census. The platform IO already limits list() to the
+ * current owner. Never open/decrypt records merely to enumerate references. */
+function listGhostAccountReferenceKeys(instanceKeys: readonly string[]): Array<{ instanceKey: string; keys: string[] }> {
+  if (!instanceKeys.length) return [];
+  const keys = io.list().filter(key => key.startsWith(GHOST_SECRET_PREFIX) &&
+    (key.endsWith('-reused-credential') || key.endsWith('-accounts')));
+  return instanceKeys.map(instanceKey => {
+    const prefix = ghostSecretStorageKey(instanceKey, 'x').slice(0, -1);
+    return { instanceKey, keys: keys.filter(key => key.startsWith(prefix)).map(key => key.slice(prefix.length)) };
+  });
 }
 
 function ghostSecretRelocationPrefixes(fromGhostId: string, toGhostId: string): Array<[string, string]> {
@@ -248,5 +263,5 @@ function migrateGhostSecrets(
   return rollback;
 }
 
-  return { migrateInstalledGhostSecretAliases, readGhostSecret, readGhostSecretStrict, ghostSecretSaved, storeGhostSecret, readGhostSecretTailFromIo, readGhostSecretTail, removeGhostSecret, removeGhostSecrets, assertGhostSecretsCanRelocate, migrateGhostSecrets };
+  return { migrateInstalledGhostSecretAliases, readGhostSecret, readGhostSecretStrict, ghostSecretSaved, storeGhostSecret, readGhostSecretTailFromIo, readGhostSecretTail, removeGhostSecret, removeGhostSecrets, listGhostAccountReferenceKeys, assertGhostSecretsCanRelocate, migrateGhostSecrets };
 }

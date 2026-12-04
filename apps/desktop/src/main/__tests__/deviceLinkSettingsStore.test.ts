@@ -68,13 +68,12 @@ const h = vi.hoisted(() => {
 const SETTINGS_PATH = path.join('/tmp/userdata', 'device-link-settings.json');
 
 const DEFAULT_SETTINGS = {
-  agentNetEnabled: false,
+  agentNetEnabled: true,
   agentNetOnlyEncrypted: false,
   remoteDesktopEnabled: false,
   remoteControlEnabled: false,
   keepAwake: false,
   revokedControllers: [],
-  modelUseRevokedControllers: [],
   disabledControlDeviceIds: [],
   lastKnownDeviceNames: {},
 };
@@ -143,13 +142,12 @@ describe('readDeviceLinkSettings', () => {
     );
     const { readDeviceLinkSettings } = await load();
     expect(readDeviceLinkSettings()).toEqual({
-      agentNetEnabled: false,
+      agentNetEnabled: true,
       agentNetOnlyEncrypted: false,
       remoteControlEnabled: true,
       remoteDesktopEnabled: false,
       keepAwake: false,
       revokedControllers: ['dev-1', 'dev-2'],
-      modelUseRevokedControllers: [],
       disabledControlDeviceIds: [],
       lastKnownDeviceNames: {},
     });

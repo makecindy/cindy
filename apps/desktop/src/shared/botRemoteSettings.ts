@@ -13,6 +13,8 @@
  * Credentials, filesystem paths and runtime objects never appear in a result.
  */
 
+import type { OfficialTelegramStatus } from './hookControlIpc.js';
+
 /** Collection action id declared by hosts that implement this contract. */
 export const BOT_SETTINGS_ACTION_ID = 'management:settings';
 export const BOT_SETTINGS_PROTOCOL_VERSION = 1;
@@ -24,8 +26,12 @@ export const BOT_SETTINGS_OPS = [
   'profile.acceptModelSelection',
   'profile.chooseAvatar',
   'profile.retryInvitation',
+  'project.repository',
+  'project.retryRepository',
   'lifecycle.run',
   'models.default',
+  // 2026-11-26: the controller's model settings page sets this computer's default buddy model in place.
+  'models.setDefault',
   'memory.list',
   'memory.read',
   'memory.update',
@@ -64,6 +70,9 @@ export const BOT_SETTINGS_OPS = [
   'channels.im.resetLane',
   'channels.im.listAdoptable',
   'channels.im.adopt',
+  'channels.im.personalDiscord.status',
+  'channels.im.personalDiscord.listChannels',
+  'channels.im.personalDiscord.setChannelAccess',
   'channels.wechat.get',
   'channels.wechat.setCompanion',
   'channels.wechat.unbind',
@@ -77,6 +86,7 @@ export type BotSettingsOp = (typeof BOT_SETTINGS_OPS)[number];
 export const BOT_SETTINGS_HOST_OPS: readonly BotSettingsOp[] = [
   'caps',
   'models.default',
+  'models.setDefault',
   'autonomy.get',
   'autonomy.set',
   'autonomy.reset',
@@ -84,11 +94,15 @@ export const BOT_SETTINGS_HOST_OPS: readonly BotSettingsOp[] = [
   'voice.models',
   'voice.voices',
   'channels.im.listAdoptable',
+  'channels.im.personalDiscord.status',
+  'channels.im.personalDiscord.listChannels',
+  'channels.im.personalDiscord.setChannelAccess',
 ];
 
 export interface BotSettingsCaps {
   version: number;
   ops: BotSettingsOp[];
+  officialTelegram?: OfficialTelegramStatus & { managementLabel: string };
 }
 
 /**

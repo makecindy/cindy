@@ -1,8 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import path from 'node:path';
 
 import { app, BrowserWindow, ipcMain } from 'electron';
-import { and, eq, like, ne, or } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import type { Maker } from '@cindy/maker-core';
 
 import type {
@@ -12,15 +11,16 @@ import type {
 import { getDbClient } from '../localDb/client/current.js';
 import { deleteBotProfileAndDetachSessionsInDb } from '../localDb/ipc/sessions.js';
 import { removeRecentWorkdir } from '../localDb/ipc/recentWorkdirsCore.js';
+import { readBotDeletionSessions } from '../localDb/botDeletionSessions.js';
 import {
   botLifecycleEvents,
   botProfiles,
   botSessionLinks,
-  sessions,
 } from '../localDb/schema.js';
-import { teammateWorkspaceDir } from './botProjectMemory.js';
 import { removeBotProfileFolder } from './botProfileFolder.js';
 import { withBotProfileLocks } from './botProfileLock.js';
+import { broadcastCompanionWallpapers } from '../appearance-settings-ipc.js';
+import { deleteCompanionWallpaper } from '../custom-wallpaper.js';
 import { createLogger } from '../logger.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
@@ -325,23 +325,9 @@ export function createBotLifecycleService(deps: BotLifecycleServiceDeps) {
       preparationWarnings = prepared.warnings;
     }
 
-    const db = getDbClient().drizzle;
-    const links = await db
-      .select({ sessionId: botSessionLinks.sessionId })
-      .from(botSessionLinks)
-      .where(eq(botSessionLinks.botId, request.botId));
-    const sessionIds = [...new Set(links.map((row) => row.sessionId))];
-    // Its project goes with it (2026-11-10): automation runs and tasks the teammate opened in its own
-    // project follow the same keep-or-delete choice, and the project leaves the project list.
-    const projectDir = teammateWorkspaceDir(ownerRootAtEntry, request.botId);
-    const projectSessionIds = (await db
-      .select({ id: sessions.id, projectDir: sessions.projectDir, workingDir: sessions.workingDir })
-      .from(sessions)
-      .where(and(ne(sessions.status, 'deleted'),
-        or(eq(sessions.projectDir, projectDir), like(sessions.workingDir, `${projectDir}%`)))))
-      .filter((row) => !sessionIds.includes(row.id) && (row.projectDir === projectDir
-        || row.workingDir === projectDir || (row.workingDir ?? '').startsWith(`${projectDir}${path.sep}`)))
-      .map((row) => row.id);
+    const { sessionIds, projectSessionIds, projectDir } = await readBotDeletionSessions(
+      getDbClient().drizzle, ownerRootAtEntry, request.botId,
+    );
     const closed = await closeBotSessions(request.botId);
     const projectClosed = await Promise.allSettled(projectSessionIds.map((sessionId) => deps.maker.closeSession(sessionId)));
     closed.warnings.push(...projectClosed.flatMap((result, index) => result.status === 'rejected'
@@ -395,6 +381,13 @@ export function createBotLifecycleService(deps: BotLifecycleServiceDeps) {
       }
     } catch (cause) {
       log.warn('remove teammate project from project list failed', { botId: request.botId, error: String(cause) });
+    }
+
+    try {
+      const nextWallpapers = await deleteCompanionWallpaper(request.botId);
+      broadcastCompanionWallpapers(nextWallpapers);
+    } catch (cause) {
+      log.warn('remove companion wallpaper failed', { botId: request.botId, error: String(cause) });
     }
 
     const result = lifecycleResult(request.botId, 'delete', 'deleted', {

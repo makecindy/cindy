@@ -4,6 +4,15 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import {
+	RULE_INDEX_PATH,
+	globToRegExp,
+	loadRules,
+	parseRuleHeader,
+	renderIndex,
+	ruleProblems,
+	rulesForFiles,
+} from "../rule-index.mjs";
 
 const ROOT = path.resolve(fileURLToPath(new URL("../..", import.meta.url)));
 const CANONICAL_DOCS = [
@@ -196,7 +205,8 @@ test("protocol compatibility keeps rules on the front page and one record per fi
 	const frontPage = "docs/dev-rules/protocol-compatibility.md";
 	const recordsDir = "docs/dev-rules/protocol-compatibility";
 	const frontPageMaxBytes = 16 * 1024;
-	const frontPageBytes = Buffer.byteLength(readText(frontPage));
+	// Count content, not checkout line endings: a CRLF checkout on Windows must get the same budget.
+	const frontPageBytes = Buffer.byteLength(readText(frontPage).replace(/\r\n/g, "\n"));
 	assert.ok(
 		frontPageBytes <= frontPageMaxBytes,
 		`${frontPage} is the must-read rules page (${frontPageBytes} bytes > ${frontPageMaxBytes}). ` +
@@ -297,34 +307,7 @@ test("current locale-aware QA artifacts cover every supported locale", () => {
 		}
 	}
 
-	const newMakerDir = "docs/design-previews/newmaker-quickstart-cards";
-	const newMakerSpec = readJson(`${newMakerDir}/spec.json`);
-	const newMakerTruth = readJson(`${newMakerDir}/truth.json`);
-	assert.deepEqual(newMakerSpec.matrix.langs, supportedLocales, `${newMakerDir} matrix locale order drifted`);
-	assert.deepEqual(
-		newMakerTruth.supportedLocales.map(({ value }) => value),
-		supportedLocales,
-		`${newMakerDir} embedded locale order drifted`,
-	);
-	assert.deepEqual(
-		[...new Set(newMakerSpec.verify.cases.map(({ prefs }) => prefs.lang))].sort(),
-		expectedSet,
-		`${newMakerDir} representative cases must exercise every supported locale`,
-	);
-	assert.deepEqual(
-		Object.keys(newMakerTruth.section.titles).sort(),
-		expectedSet,
-		`${newMakerDir} section-title locale coverage drifted`,
-	);
-	for (const [index, card] of newMakerTruth.cards.entries()) {
-		assert.deepEqual(
-			Object.keys(card.labels).sort(),
-			expectedSet,
-			`${newMakerDir} card ${index} locale coverage drifted`,
-		);
-	}
-
-	for (const dir of ["docs/design-previews/login-deletion-bubble", newMakerDir]) {
+	for (const dir of ["docs/design-previews/login-deletion-bubble"]) {
 		const html = readText(`${dir}/index.html`);
 		const embedded = html.match(
 			/<script id="qa-truth" type="application\/json">([\s\S]*?)<\/script>/,
@@ -336,9 +319,9 @@ test("current locale-aware QA artifacts cover every supported locale", () => {
 
 test("runtime versions and the docs contract are code-owned", () => {
 	const rootPackage = readJson("package.json");
-	assert.equal(rootPackage.engines.node, ">=22.12");
-	assert.equal(rootPackage.engines.pnpm, ">=10.7 <11");
-	assert.match(rootPackage.packageManager, /^pnpm@10\./);
+	assert.equal(rootPackage.engines.node, ">=22.13");
+	assert.equal(rootPackage.engines.pnpm, ">=11.25 <12");
+	assert.match(rootPackage.packageManager, /^pnpm@11\./);
 	assert.match(rootPackage.scripts["test:runner"], /scripts\/__tests__\/dev-docs-contract\.test\.mjs/);
 });
 
@@ -358,22 +341,46 @@ function assertCompleteShardMatrix(job) {
 
 test("client CI keeps the complete sharded unit gate on Windows", () => {
 	const workflow = readText(".github/workflows/ci.yml");
+	const changes = workflowJob(workflow, "changes");
+	assert.ok(changes, "client CI must define the lightweight change classifier");
+	assert.match(changes, /^        run: node scripts\/ci-changes\.mjs$/m);
+	assert.doesNotMatch(changes, /fetch-depth:\s*0/);
+
 	const shards = workflowJob(workflow, "windows-unit-shards");
-	assert.ok(shards, "client CI must define Windows unit shards");
+	assert.ok(shards, "client CI must define Windows desktop unit shards");
+	assert.match(shards, /^    needs: changes$/m);
+	assert.match(shards, /^    if: needs\.changes\.outputs\.client == 'true'$/m);
 	assert.match(shards, /^    runs-on: windows-latest$/m);
 	assertCompleteShardMatrix(shards);
-	assert.match(shards, /^        run: pnpm run test:workspaces --tier unit$/m);
+	assert.match(shards, /^        run: pnpm run test:workspaces --tier unit --workspace desktop$/m);
 	assert.doesNotMatch(shards, /pnpm test:unit(?:\s|$)/);
 	assert.doesNotMatch(shards, /pnpm test:runner/);
+
+	const mobileUnit = workflowJob(workflow, "windows-mobile-unit");
+	assert.ok(mobileUnit, "client CI must define Windows mobile unit tests");
+	assert.match(mobileUnit, /^    needs: changes$/m);
+	assert.match(mobileUnit, /^    if: needs\.changes\.outputs\.client == 'true'$/m);
+	assert.match(mobileUnit, /^    runs-on: windows-latest$/m);
+	assertCompleteShardMatrix(mobileUnit);
+	assert.match(mobileUnit, /^        run: pnpm run test:workspaces --tier unit --workspace mobile$/m);
+
+	const packagesUnit = workflowJob(workflow, "windows-packages-unit");
+	assert.ok(packagesUnit, "client CI must define Windows package unit tests");
+	assert.match(packagesUnit, /^    needs: changes$/m);
+	assert.match(packagesUnit, /^    if: needs\.changes\.outputs\.client == 'true'$/m);
+	assert.match(packagesUnit, /^    runs-on: windows-latest$/m);
+	assert.match(packagesUnit, /^        run: pnpm run test:workspaces --tier unit --exclude-workspace desktop,mobile$/m);
 
 	// One-off Windows checks run once, in parallel, outside the shard critical path.
 	const runnerChecks = workflowJob(workflow, "windows-runner-checks");
 	assert.ok(runnerChecks, "client CI must run Windows runner self-tests once");
+	assert.match(runnerChecks, /^    needs: changes$/m);
+	assert.match(runnerChecks, /^    if: needs\.changes\.outputs\.client == 'true'$/m);
 	assert.match(runnerChecks, /^    runs-on: windows-latest$/m);
-	assert.doesNotMatch(runnerChecks, /^    needs:/m);
 	assert.doesNotMatch(runnerChecks, /^    strategy:/m);
 	assert.equal([...runnerChecks.matchAll(/^        run: pnpm test:runner$/gm)].length, 1);
 	assert.match(runnerChecks, /botCanonicalSession\.test\.ts/);
+	assert.match(runnerChecks, /^        run: pnpm --dir apps\/desktop exec vitest run src\/main\/maker-ipc\/__tests__\/botGroupWorkDir\.git-integration\.test\.ts --maxWorkers=1$/m);
 	// Database safety gate: Linux skips the bundled sqlite-vec replay. Keep the
 	// conditional real-upgrade job on a supported runner behind the required check.
 	assert.match(runnerChecks, /^          lfs: true$/m);
@@ -386,24 +393,25 @@ test("client CI keeps the complete sharded unit gate on Windows", () => {
 		assert.match(events, new RegExp(`^  ${event}:`, 'm'));
 	}
 	assert.doesNotMatch(events, /paths(?:-ignore)?:/);
+	assert.match(workflow, /^  cancel-in-progress: \$\{\{ github\.event_name != 'push' \}\}$/m);
 
 	const gate = workflowJob(workflow, "windows-unit");
 	assert.ok(gate, "client CI must preserve the stable Windows unit check");
 	assert.match(gate, /^    name: Windows unit tests$/m);
 	assert.match(gate, /^    if: \$\{\{ always\(\) \}\}$/m);
-	assert.match(gate, /^      - windows-unit-shards$/m);
-	assert.match(gate, /^      - windows-runner-checks$/m);
-	assert.match(gate, /^          WINDOWS_UNIT_SHARDS_RESULT: \$\{\{ needs\.windows-unit-shards\.result \}\}$/m);
-	assert.match(gate, /^          WINDOWS_RUNNER_CHECKS_RESULT: \$\{\{ needs\.windows-runner-checks\.result \}\}$/m);
-	assert.match(gate, /^          test "\$WINDOWS_UNIT_SHARDS_RESULT" = "success"$/m);
-	assert.match(gate, /^          test "\$WINDOWS_RUNNER_CHECKS_RESULT" = "success"$/m);
+	for (const dep of ["changes", "windows-unit-shards", "windows-mobile-unit", "windows-packages-unit", "windows-runner-checks"]) {
+		assert.match(gate, new RegExp(`^      - ${dep}$`, "m"));
+	}
+	assert.match(gate, /^          CHANGES_RESULT: \$\{\{ needs\.changes\.result \}\}$/m);
+	assert.match(gate, /^          test "\$CHANGES_RESULT" = "success"$/m);
+	assert.match(gate, /true:success\|false:skipped/);
 });
 
 test("client CI runs Linux checks and complete unit shards in parallel behind stable verify", () => {
 	const workflow = readText(".github/workflows/ci.yml");
 	const checks = workflowJob(workflow, "verify-checks");
 	assert.ok(checks, "client CI must define independent Linux verification checks");
-	assert.doesNotMatch(checks, /^    needs:/m);
+	assert.doesNotMatch(checks, /^    (?:needs|if):/m);
 	assert.match(checks, /^        run: pnpm test:runner$/m);
 	assert.match(
 		checks,
@@ -414,32 +422,186 @@ test("client CI runs Linux checks and complete unit shards in parallel behind st
 	assert.match(checks, /^      - name: Check unit test hygiene\r?\n        run: pnpm check:test-hygiene$/m);
 	assert.doesNotMatch(checks, /node scripts\/test-workspaces\.mjs --tier unit/);
 
+	// Typecheck runs in three parallel jobs (Desktop main, Desktop renderer, Mobile) behind verify.
+	const tcMain = workflowJob(workflow, "typecheck-desktop-main");
+	assert.ok(tcMain, "client CI must run Desktop main typecheck in parallel");
+	assert.match(tcMain, /^    needs: changes$/m);
+	assert.match(tcMain, /^    if: needs\.changes\.outputs\.client == 'true'$/m);
+	assert.match(tcMain, /node scripts\/check-typecheck-shards\.mjs/);
+	// Every desktop source file must stay in some shard (the guard), and every main-side
+	// shard must actually run; the heap ceiling lives only in typecheck-shard.mjs.
+	assert.match(tcMain, /^          node scripts\/typecheck-shard\.mjs tsconfig\.main\.json$/m);
+	assert.match(tcMain, /^          node scripts\/typecheck-shard\.mjs tsconfig\.main-tests\.json$/m);
+	assert.doesNotMatch(tcMain, /max-old-space-size/);
+
+	const tcRenderer = workflowJob(workflow, "typecheck-desktop-renderer");
+	assert.ok(tcRenderer, "client CI must run Desktop renderer typecheck in parallel");
+	assert.match(tcRenderer, /^    needs: changes$/m);
+	assert.match(tcRenderer, /^    if: needs\.changes\.outputs\.client == 'true'$/m);
+	assert.match(tcRenderer, /node scripts\/check-typecheck-shards\.mjs/);
+	assert.match(tcRenderer, /^          node scripts\/typecheck-shard\.mjs tsconfig\.renderer\.json$/m);
+	assert.doesNotMatch(tcRenderer, /max-old-space-size/);
+
+	const tcMobile = workflowJob(workflow, "typecheck-mobile");
+	assert.ok(tcMobile, "client CI must run Mobile typecheck in parallel");
+	assert.match(tcMobile, /^    needs: changes$/m);
+	assert.match(tcMobile, /^    if: needs\.changes\.outputs\.client == 'true'$/m);
+	assert.match(tcMobile, /^        run: pnpm mobile:typecheck$/m);
+
 	const shards = workflowJob(workflow, "linux-unit-shards");
-	assert.ok(shards, "client CI must define Linux unit shards");
+	assert.ok(shards, "client CI must define Linux desktop unit shards");
+	assert.match(shards, /^    needs: changes$/m);
+	assert.match(shards, /^    if: needs\.changes\.outputs\.client == 'true'$/m);
 	assert.match(shards, /^    runs-on: ubuntu-latest$/m);
-	assert.doesNotMatch(shards, /^    needs:/m);
 	assertCompleteShardMatrix(shards);
-	assert.match(shards, /^        run: pnpm run test:workspaces --tier unit$/m);
+	assert.match(shards, /^        run: pnpm run test:workspaces --tier unit --workspace desktop$/m);
 	assert.doesNotMatch(shards, /pnpm test:(?:unit|runner)/);
-	assert.equal([...shards.matchAll(/--tier integration --workspace @cindy\/maker-pi-manager/g)].length, 1);
-	assert.match(shards, /^      - name: Run Pi manager integration tests\r?\n        if: matrix\.shard == 1\r?\n        run: pnpm run test:workspaces --tier integration --workspace @cindy\/maker-pi-manager$/m);
+
+	const mobileUnit = workflowJob(workflow, "linux-mobile-unit");
+	assert.ok(mobileUnit, "client CI must define Linux mobile unit tests");
+	assert.match(mobileUnit, /^    needs: changes$/m);
+	assert.match(mobileUnit, /^    if: needs\.changes\.outputs\.client == 'true'$/m);
+	assert.match(mobileUnit, /^        run: pnpm run test:workspaces --tier unit --workspace mobile$/m);
+
+	const packagesUnit = workflowJob(workflow, "linux-packages-unit");
+	assert.ok(packagesUnit, "client CI must define Linux package unit tests");
+	assert.match(packagesUnit, /^    needs: changes$/m);
+	assert.match(packagesUnit, /^    if: needs\.changes\.outputs\.client == 'true'$/m);
+	assert.match(packagesUnit, /^        run: pnpm run test:workspaces --tier unit --exclude-workspace desktop,mobile$/m);
+	assert.equal([...packagesUnit.matchAll(/--tier integration --workspace @cindy\/maker-pi-manager/g)].length, 1);
 
 	const gate = workflowJob(workflow, "verify");
 	assert.ok(gate, "client CI must preserve the stable verify check");
 	assert.match(gate, /^    name: verify$/m);
 	assert.match(gate, /^    if: \$\{\{ always\(\) \}\}$/m);
-	assert.match(gate, /^      - verify-checks$/m);
-	assert.match(gate, /^      - linux-unit-shards$/m);
-	assert.match(gate, /^      - host-regressions$/m);
-	assert.match(gate, /^          VERIFY_CHECKS_RESULT: \$\{\{ needs\.verify-checks\.result \}\}$/m);
-	assert.match(gate, /^          LINUX_UNIT_SHARDS_RESULT: \$\{\{ needs\.linux-unit-shards\.result \}\}$/m);
-	assert.match(gate, /^          test "\$VERIFY_CHECKS_RESULT" = "success"$/m);
-	assert.match(gate, /^          test "\$LINUX_UNIT_SHARDS_RESULT" = "success"$/m);
-	assert.match(gate, /^          HOST_REGRESSIONS_RESULT: \$\{\{ needs\.host-regressions\.result \}\}$/m);
-	assert.match(gate, /^      - host-changes$/m);
-	assert.match(gate, /^          test "\$HOST_CHANGES_RESULT" = "success"$/m);
+	for (const dep of [
+		"changes",
+		"verify-checks",
+		"typecheck-desktop-main",
+		"typecheck-desktop-renderer",
+		"typecheck-mobile",
+		"linux-unit-shards",
+		"linux-mobile-unit",
+		"linux-packages-unit",
+		"host-regressions",
+	]) {
+		assert.match(gate, new RegExp(`^      - ${dep}$`, "m"));
+	}
+	assert.match(gate, /^          CHANGES_RESULT: \$\{\{ needs\.changes\.result \}\}$/m);
+	assert.match(gate, /^          test "\$CHANGES_RESULT" = "success"$/m);
 	assert.match(gate, /true:success\|false:skipped/);
 	const host = workflowJob(workflow, "host-regressions");
-	assert.match(host, /^    needs: host-changes$/m);
-	assert.match(host, /^    if: needs\.host-changes\.outputs\.required == 'true'$/m);
+	assert.match(host, /^    needs: changes$/m);
+	assert.match(host, /^    if: needs\.changes\.outputs\.host == 'true'$/m);
+	assert.match(host, /^      - name: Load Host acceptance scripts \(imports only\)\r?\n        if: matrix\.os == 'ubuntu-latest'/m);
+});
+
+// ── 规则索引（docs/dev-rules/development-workflow.md §4「规则文档声明何时要读」）──
+// 测试价值
+// - 生产入口与可观察结果：scripts/rule-index.mjs（pnpm rules:for / rules:changed 与生成的
+//   docs/dev-rules/rule-index.md）——改到某个文件时，能否查到管它的规则。
+// - Bug／规则依据：#10938 未经确认改了更新链路，更新器规则当时就在根 AGENTS.md 里；根文件
+//   涨到 24 KB、58 条，逼近 Codex 只读前 32 KiB 的上限。
+// - 现有覆盖缺口：此前只检查文档内链和命令是否存在，不检查规则能否按路径找到、根文件大小。
+// - 最小失败输入：某份规则声明的路径不再匹配任何文件；索引未重新生成；根 AGENTS.md 再加一条。
+// - tier：runner（跨文件文档契约，读真实仓库文件）。
+
+test("rule docs declare when to read them and the generated index is current", () => {
+	const rules = loadRules(ROOT);
+	const tracked = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], {
+		cwd: ROOT,
+		encoding: "utf8",
+		maxBuffer: 64 * 1024 * 1024,
+	})
+		.split("\0")
+		.filter((file) => file && fs.existsSync(path.join(ROOT, file)));
+	assert.deepEqual(ruleProblems(rules, tracked), []);
+	assert.equal(
+		readText(RULE_INDEX_PATH).replace(/\r\n/g, "\n"),
+		renderIndex(rules),
+		`${RULE_INDEX_PATH} is stale; run pnpm rules:index`,
+	);
+});
+
+test("changed paths resolve to the rules that govern them", () => {
+	const rules = loadRules(ROOT);
+	const filesFor = (...files) => rulesForFiles(rules, files).map((hit) => hit.rule.file);
+	// #10938: the update path must surface the owner-confirmation rule, not rely on memory.
+	const update = filesFor("apps/desktop/src/main/updateService.ts");
+	assert.ok(update.includes("docs/dev-rules/cindy-updater.md"), update.join(", "));
+	assert.ok(update.includes("docs/dev-rules/verified-downloads.md"), update.join(", "));
+	// Red lines stay reachable by path even after their root entries were shortened.
+	for (const [file, rule] of [
+		["apps/desktop/src/main/logger.ts", "docs/dev-rules/log-upload-and-redaction.md"],
+		["packages/maker-core/src/agents/pi/index.ts", "docs/dev-rules/pi-harness.md"],
+		["packages/maker-core/src/agents/acp/session.ts", "docs/dev-rules/acp-plugin-harness.md"],
+		["packages/maker-core/src/agents/acp/session.ts", "docs/dev-rules/maker-core-and-agent-behavior.md"],
+		["apps/desktop/src/main/cindy-brain/pluginHarnesses.ts", "docs/dev-rules/acp-plugin-harness.md"],
+		["apps/desktop/src/main/cindy-brain/pluginHarnesses.ts", "docs/dev-rules/plugin-security-and-authoring.md"],
+		["apps/desktop/src/main/plugin-engine-accounts/runtime.ts", "docs/dev-rules/acp-plugin-harness.md"],
+		["apps/desktop/src/renderer/components/new-chat/PluginEnginesSection.tsx", "docs/product-rules/plugin-engines-and-models.md"],
+		["apps/desktop/src/renderer/components/new-chat/PluginEnginesSection.tsx", "docs/product-rules/model-selector-unified.md"],
+		["apps/desktop/src/renderer/components/new-chat/PluginModelsSection.tsx", "docs/product-rules/plugin-engines-and-models.md"],
+		["apps/desktop/src/renderer/components/new-chat/PluginModelsSection.tsx", "docs/product-rules/model-selector-unified.md"],
+		["apps/mobile/src/session/pluginEngines.ts", "docs/product-rules/plugin-engines-and-models.md"],
+		["apps/mobile/src/session/pluginEngines.ts", "docs/product-rules/model-selector-unified.md"],
+		["apps/desktop/src/main/cindy-brain/index.ts", "docs/dev-rules/plugin-security-and-authoring.md"],
+	]) {
+		assert.ok(filesFor(file).includes(rule), `${file} should surface ${rule}`);
+	}
+	// Adding a root entry was how the download rule got into AGENTS.md: editing it must surface
+	// the workflow doc that says where rules belong.
+	assert.ok(filesFor("AGENTS.md").includes("docs/dev-rules/development-workflow.md"));
+	// A path nobody claims yields nothing; topic rules never match by path.
+	assert.deepEqual(filesFor("LICENSE"), []);
+	assert.ok(rules.some((rule) => rule.topic));
+});
+
+test("rule declarations use anchored, directory-aware path patterns", () => {
+	const matches = (glob, file) => globToRegExp(glob).test(file);
+	for (const [glob, file, expected] of [
+		["apps/x/**", "apps/x/a/b.ts", true],
+		["apps/x/**", "apps/xy/a.ts", false],
+		["apps/*/a.ts", "apps/x/y/a.ts", false],
+		["apps/**/a.ts", "apps/a.ts", true],
+		["packages/{one,two}/**", "packages/two/src/i.ts", true],
+		["packages/{one,two}/**", "packages/three/src/i.ts", false],
+		["a/b.ts", "a/b.tsx", false],
+		["a/b.ts", "x/a/b.ts", false],
+	]) {
+		assert.equal(matches(glob, file), expected, `${glob} vs ${file}`);
+	}
+	// A declaration is only read from the opening block quote, and may wrap across lines.
+	const header = parseRuleHeader(
+		"# T\n\n> **读取时机**：改 A\n> 或 B 之前\n> **适用路径**：`a/**`、\n> `b/c.ts`\n\n正文\n\n> **适用路径**：`no/**`\n",
+	);
+	assert.deepEqual(
+		{ when: header.when, globs: header.globs, topic: header.topic },
+		{ when: "改 A 或 B 之前", globs: ["a/**", "b/c.ts"], topic: false },
+	);
+	assert.equal(parseRuleHeader("# T\n\n> **读取时机**：x\n> **适用路径**：按主题\n").topic, true);
+	// Table cells escape backslashes before pipes, so a literal "\\|" in a doc cannot end a cell early.
+	const row = renderIndex([
+		{ file: "docs/dev-rules/x.md", title: "a\\b|c", when: "w", declared: true, topic: true, globs: [] },
+	])
+		.split("\n")
+		.find((line) => line.startsWith("| ["));
+	assert.equal(row, "| [a\\\\b\\|c](x.md) | w | 主题 |");
+});
+
+// 根 AGENTS.md 每个任务完整加载；上限只减不调高，超出时把内容移进专题（development-workflow §5）。
+const ROOT_AGENTS_MAX_BYTES = 10_500;
+const ROOT_AGENTS_MAX_ENTRIES = 25;
+test("root AGENTS.md stays within its size and entry budget", () => {
+	const agents = readText("AGENTS.md").replace(/\r\n/g, "\n");
+	const bytes = Buffer.byteLength(agents, "utf8");
+	const entries = agents.split(/\r?\n/).filter((line) => line.startsWith("- ")).length;
+	assert.ok(
+		bytes <= ROOT_AGENTS_MAX_BYTES,
+		`AGENTS.md is ${bytes} bytes (limit ${ROOT_AGENTS_MAX_BYTES}); move topic rules into their own doc header`,
+	);
+	assert.ok(
+		entries <= ROOT_AGENTS_MAX_ENTRIES,
+		`AGENTS.md has ${entries} entries (limit ${ROOT_AGENTS_MAX_ENTRIES}); declare 读取时机／适用路径 in the rule doc instead`,
+	);
 });

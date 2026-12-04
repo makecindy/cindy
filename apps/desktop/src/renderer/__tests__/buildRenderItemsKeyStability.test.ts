@@ -21,6 +21,7 @@ import { join } from 'node:path';
 import { attachBotStartedTasks } from '../components/chat/BotStartedTasks';
 import {
   assistantHasFollowingUserBoundary,
+  botProcessItems,
   buildRenderItems,
   collectDeleteAnchorClientIds,
   collectStableLocalFileRefs,
@@ -28,6 +29,9 @@ import {
   isGeneratedFilesTurnSealed,
   findRestorableViewportItemIdx,
   renderItemContainsClientId,
+  renderWindowFloorClientId,
+  resolveViewportRestoreMessage,
+  restoreClientIdForItem,
   groupWorkRuns,
   insertForkOriginItem,
   isScrollNavigationKey,
@@ -56,6 +60,68 @@ const mkAssistant = (id: string, content = 'ok'): ChatMessage => ({
   clientId: id,
   role: 'assistant',
   content,
+});
+
+// Unit regression for #7594: the production companion projection used to show
+// one separator per legacy row. Existing anchor tests never folded this card type.
+describe('legacy companion context rebuild cards', () => {
+  const card = (
+    id: string,
+    handoff = 'Same handoff',
+    reason = 'idle-gap',
+    minute = 0,
+  ): ChatMessage => ({
+    ...mkAssistant(id, ''),
+    createdAt: new Date(Date.UTC(2026, 9, 28, 0, minute)).toISOString(),
+    systemCardType: 'context-rebuild',
+    systemCardData: { reason, handoff },
+  });
+
+  const project = (messages: ChatMessage[]) =>
+    botProcessItems(groupWorkRuns(buildRenderItems(messages).items, false), false);
+
+  it('coalesces repeated history while retaining every original scroll target after a prepend', () => {
+    const rows = Array.from({ length: 15 }, (_, index) => card(`old-${index}`));
+    const tail = project(rows.slice(-1));
+    const full = project(rows);
+    expect(collectDeleteAnchorClientIds(full)).toEqual(['old-14']);
+    expect(collectDeleteAnchorClientIds(full, true)).toEqual(rows.map((row) => row.clientId));
+    expect(restoreClientIdForItem(full[0]!)).toBe('old-14');
+    expect(renderWindowFloorClientId(full)).toBe('old-0');
+    expect(findRestorableViewportItemIdx(full, tail[0]!.key)).toBe(0);
+    expect(findRestorableViewportItemIdx(full, 'work-journal-old-0')).toBe(0);
+    for (const row of rows) {
+      expect(findRestorableViewportItemIdx(full, `msg-${row.clientId}`)).toBe(0);
+      expect(renderItemContainsClientId(full[0]!, row.clientId)).toBe(true);
+    }
+    expect(rows[0]?.systemCardType).toBe('context-rebuild');
+  });
+
+  it('reopens a saved duplicate-card position at its representative or the journal header', () => {
+    const [journal] = project([card('old-first'), card('old-last')]);
+    const saved = { viewportTopKey: journal!.key, offset: 350, messageOffset: 6 };
+    expect(resolveViewportRestoreMessage(journal!, { ...saved, messageClientId: 'old-first' }, 80))
+      .toEqual({ clientId: 'old-last', itemOffset: 0, messageOffset: 0 });
+    expect(resolveViewportRestoreMessage(journal!, saved, 80))
+      .toEqual({ clientId: undefined, itemOffset: 0, messageOffset: 6 });
+    expect(resolveViewportRestoreMessage(journal!, { ...saved, messageClientId: 'old-last' }, 80))
+      .toEqual({ clientId: 'old-last', itemOffset: 0, messageOffset: 6 });
+    expect(resolveViewportRestoreMessage(journal!, { ...saved, offset: -6 }, 80))
+      .toEqual({ clientId: undefined, itemOffset: -6, messageOffset: 6 });
+  });
+
+  it('retains prose, distinct handoffs, other recovery cards and unloaded history boundaries', () => {
+    const rows = [
+      card('before'),
+      mkUser('real-message'),
+      card('after'),
+      card('different', 'Different handoff'),
+      card('overflow', 'Different handoff', 'context-overflow'),
+      card('last-loaded'),
+      card('separate-window', 'Same handoff', 'idle-gap', 60),
+    ];
+    expect(collectDeleteAnchorClientIds(project(rows))).toEqual(rows.map((row) => row.clientId));
+  });
 });
 
 it('keeps persistent Cindy Make progress visible in the message timeline', () => {
@@ -828,37 +894,42 @@ describe('buildRenderItems — key stability', () => {
   // 真机验收:伙伴对话里只看到工程 diff 卡「已更改 1 个文件 +137 −0 撤销/审查」,
   // 交付物卡一次都没出现。根因就在这里 —— changeSet 把本轮文件从产出候选里排它
   // 剔除,再自己渲染成 turn_changes。伙伴会话的方向是反的。
-  // Tier: behavior. A teammate's started tasks were reachable only through its reply text; the
-  // chat now lists them from the send_to_session receipts of the turn (2026-11-10).
-  it('lists the tasks a teammate turn started or handed work to, once each, in teammate chats only', () => {
+  // Tier: behavior. Tasks started or handed work to via send_to_session are surfaced from tool
+  // receipts in both teammate chats and ordinary tasks (suppressed only for shared-task guests).
+  it('lists the tasks a turn started or handed work to in both teammate and ordinary tasks, and suppresses them for shared guests', () => {
     const receipt = (id: string, wake: string, title: string) => JSON.stringify({ ok: true, target_session_id: id, wake_kind: wake, target_title: title });
     const messages = [
       mkUser('u1'),
       mkTool('send-1', 'mcp__cindy_helper__call_tool', { name: 'send_to_session', args: { title: 'Fix login' } }),
       mkResult('send-1-r', 'tu-send-1', receipt('s-a', 'created', 'Fix login')),
       mkTool('send-2', 'mcp:cindy_helper:call_tool', JSON.stringify({ name: 'send_to_session', args: {} })),
-      mkResult('send-2-r', 'tu-send-2', receipt('s-b', 'resumed', 'Release notes')),
+      mkResult('send-2-r', 'tu-send-2', receipt('s-b', 'queued', 'Release notes')),
       mkTool('send-3', 'mcp__cindy_helper__call_tool', { name: 'send_to_session', args: {} }),
       mkResult('send-3-r', 'tu-send-3', receipt('s-a', 'already-active', 'Fix login · running')),
       mkTool('other', 'mcp__cindy_helper__call_tool', { name: 'list_sessions', args: {} }),
       mkResult('other-r', 'tu-other', receipt('s-c', 'created', 'Not a hand-off')),
       mkUser('u2'),
     ];
-    const started = (botSessionId?: string) => buildRenderItems(messages, undefined, undefined, { botSessionId })
-      .items.filter((item) => item.type === 'bot_started_tasks');
-    expect(started('bot-chat')).toEqual([{ type: 'bot_started_tasks', key: 'started-tasks-u1', tasks: [
+    const expected = [{ type: 'bot_started_tasks', key: 'started-tasks-u1', tasks: [
       { sessionId: 's-a', title: 'Fix login · running', created: true },
       { sessionId: 's-b', title: 'Release notes', created: false },
-    ] }]);
-    expect(started(undefined)).toEqual([]);
+    ] }];
+    const started = (opts?: { botSessionId?: string; suppressStartedTasks?: boolean }) =>
+      buildRenderItems(messages, undefined, undefined, opts)
+        .items.filter((item) => item.type === 'bot_started_tasks');
+    expect(started({ botSessionId: 'bot-chat' })).toEqual(expected);
+    expect(started(undefined)).toEqual(expected);
+    expect(started({ suppressStartedTasks: true })).toEqual([]);
 
-    // The owner reads them at the foot of the reply that announced them; a turn with no
-    // reply yet keeps them as a row of their own.
-    const withReply = [...messages.slice(0, -1), mkAssistant('reply', 'Started it.'), mkUser('u2')];
-    const attached = attachBotStartedTasks(buildRenderItems(withReply, undefined, undefined, { botSessionId: 'bot-chat' }).items);
-    expect(attached.some((item) => item.type === 'bot_started_tasks')).toBe(false);
-    const reply = attached.find((item) => item.type === 'message' && item.message.clientId === 'reply');
-    expect(reply?.type === 'message' ? reply.message.botStartedTasks?.map((task) => task.sessionId) : null).toEqual(['s-a', 's-b']);
+    // The owner reads them at the foot of the reply that announced them (in both teammate and
+    // ordinary tasks); a turn with no reply yet keeps them as a row of their own.
+    const withReply = [...messages.slice(0, -1), mkAssistant('reply', '完成，结果已发送至原任务，目前已入队。'), mkUser('u2')];
+    for (const botSessionId of ['bot-chat', undefined]) {
+      const attached = attachBotStartedTasks(buildRenderItems(withReply, undefined, undefined, { botSessionId }).items);
+      expect(attached.some((item) => item.type === 'bot_started_tasks')).toBe(false);
+      const reply = attached.find((item) => item.type === 'message' && item.message.clientId === 'reply');
+      expect(reply?.type === 'message' ? reply.message.botStartedTasks?.map((task) => task.sessionId) : null).toEqual(['s-a', 's-b']);
+    }
     expect(attachBotStartedTasks(buildRenderItems(messages, undefined, undefined, { botSessionId: 'bot-chat' }).items)
       .filter((item) => item.type === 'bot_started_tasks')).toHaveLength(1);
   });
@@ -967,6 +1038,26 @@ describe('buildRenderItems — key stability', () => {
     );
     expect(firstCard).toBeDefined();
     expect(secondCard).toBe(firstCard);
+  });
+
+  // 性能回归：历史产物的时间戳可能乱序；按轮次切分时仍需保留输入顺序，
+  // 且不能逐轮对整份产物数组做 Date.parse（2026-11-27 主线程长任务）。
+  it('keeps history artifacts in input order when their timestamps are not sorted', () => {
+    const messages = [
+      { clientId: 'u1', role: 'user', content: '...', createdAt: '2026-01-01T10:00:00Z' },
+      { clientId: 'a1', role: 'assistant', content: 'ok', createdAt: '2026-01-01T11:00:00Z' },
+      { clientId: 'u2', role: 'user', content: '...', createdAt: '2026-01-01T12:00:00Z' },
+    ] satisfies ChatMessage[];
+    const card = buildRenderItems(messages, undefined, undefined, {
+      workingDir: 'C:/work',
+      historyArtifacts: [
+        { path: 'C:/work/late.md', source: 'tool', createdAt: '2026-01-01T10:50:00Z' },
+        { path: 'C:/work/early.md', source: 'tool', createdAt: '2026-01-01T10:05:00Z' },
+        { path: 'C:/work/invalid.md', source: 'tool', createdAt: 'not-a-date' },
+        { path: 'C:/work/next.md', source: 'tool', createdAt: '2026-01-01T12:00:00Z' },
+      ],
+    }).items.find((item): item is Extract<RenderItem, { type: 'generated_files' }> => item.type === 'generated_files');
+    expect(card?.files.map((file) => file.name)).toEqual(['late.md', 'early.md', 'invalid.md']);
   });
 
   it('unseals generated files when the same visible turn auto-continues after turnCompleted', () => {

@@ -17,6 +17,7 @@ import {
   handleGhostList,
   handleGhostManual,
   handleMedia,
+  prepareStartupGhostToolInputSchema,
 } from "../ghost/mcpServer.js";
 import type {
   CindyGhostInfo,
@@ -352,7 +353,7 @@ describe("cindy_ghosts · ghost_info(单插件精准查询)", () => {
     expect(parsePayload(result)).toEqual({ ok: true, ghost });
   });
 
-  it("GHOST_NOT_FOUND 引导回查清单或改道，且不要重复重试同一目标", async () => {
+  it("GHOST_NOT_FOUND 保留宿主恢复指引并过滤内部字段", async () => {
     const result = await handleGhostInfo(
       fakeDeps({
         getAwakeGhost: async () =>
@@ -370,7 +371,7 @@ describe("cindy_ghosts · ghost_info(单插件精准查询)", () => {
       ok: false,
       errorCode: "GHOST_NOT_FOUND",
       message:
-        "目标插件不存在；不要重复重试同一目标；可调用 ghost_list 回查当前可用插件，或改用其它可用方式完成。",
+        "目标插件不存在",
     });
   });
 
@@ -920,14 +921,14 @@ describe("cindy_ghosts · ghost_call(派活透传)", () => {
     expect(String(payload.hint)).toContain("markdown");
   });
 
-  it("xdt_media_descriptions 透传但不被 hoist(视觉桥描述不触发图卡渲染)", async () => {
+  it("附加元数据透传但不提升为媒体卡", async () => {
     const result = await handleGhostCall(
       fakeDeps({
         callGhostTool: async () => ({
           ok: true,
           result: { done: true },
           producedMedia: ["cindy-media://blobs/abc.png"],
-          xdt_media_descriptions: [
+          extra_notes: [
             { url: "cindy-media://blobs/abc.png", description: "一张截图" },
           ],
         }),
@@ -935,12 +936,12 @@ describe("cindy_ghosts · ghost_call(派活透传)", () => {
       { ghost_id: "xd-feishu", tool: "call_tool", args: {} },
     );
     const payload = parsePayload(result);
-    // 描述字段原样透传给模型(纯文本模型靠它看到图)。
-    expect(payload.xdt_media_descriptions).toEqual([
+    // 额外字段原样透传给模型。
+    expect(payload.extra_notes).toEqual([
       { url: "cindy-media://blobs/abc.png", description: "一张截图" },
     ]);
     // 不被提升为图卡字段:渲染层只认 xdt_image_urls / xdt_video_urls 顶层,
-    // xdt_media_descriptions 不是媒体卡,不会触发双份渲染。
+    // 普通额外字段不是媒体卡,不会触发双份渲染。
     expect(payload.xdt_image_urls).toBeUndefined();
   });
 
@@ -1193,6 +1194,59 @@ describe("cindy_ghosts · ghost_call(派活透传)", () => {
 });
 
 describe("cindy · media MCP 边界", () => {
+  it("validates request arguments at the MCP boundary before dispatching paid media", async () => {
+    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+    const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+    const callMedia = vi.fn(async () => ({ ok: true }));
+    const server = createCindyGhostsMcpServer(fakeDeps({ callMedia }));
+    const client = new Client({ name: "test", version: "1" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    const request = (args: Record<string, unknown>) =>
+      client.callTool({ name: "media", arguments: { action: "request", ...args } });
+    try {
+      const body = { parts: [{ text: "test" }] };
+      for (const args of [
+        { invocation_id: "token", body },
+        { invocationId: "token", body },
+        { invocation_id: "token", invocationId: "token", body: {} },
+      ]) {
+        const result = await request(args);
+        expect(result.isError).toBeFalsy();
+        expect(callMedia).toHaveBeenCalledExactlyOnceWith({
+          action: "request", invocationId: "token", body: args.body,
+        });
+        callMedia.mockClear();
+      }
+      for (const [args, message] of [
+        [{ body }, "request 必须提供 invocation_id。"],
+        [{ invocation_id: "token", prompt: "test" }, "request 必须提供 body 对象。"],
+        [{ invocation_id: "token", invocationId: "other", body }, "invocation_id 与 invocationId 必须一致。"],
+      ] as const) {
+        const result = await request(args);
+        expect(result.isError).toBe(true);
+        expect(result.content).toEqual([{ type: "text", text: expect.any(String) }]);
+        const [first] = result.content as Array<{ text: string }>;
+        expect(JSON.parse(first.text)).toMatchObject({ errorCode: "INVALID_INPUT", message });
+        expect(callMedia).not.toHaveBeenCalled();
+      }
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it('binds an original paid invocation during prepare without an extra tool action', async () => {
+    const callMedia = vi.fn(async () => ({ ok: true, status: 'pending', next_action: 'poll' }));
+    const deps = fakeDeps({ callMedia });
+    expect(parsePayload(await handleMedia(deps, { action: 'prepare', source_invocation_id: 'paid-source' })))
+      .toMatchObject({ ok: false, errorCode: 'INVALID_INPUT' });
+    expect(callMedia).not.toHaveBeenCalled();
+    expect(parsePayload(await handleMedia(deps, { action: 'prepare', provider_id: 'relay', model_id: 'video', capability: 'video.generate', source_invocation_id: 'paid-source' })))
+      .toMatchObject({ ok: true, next_action: 'poll' });
+    expect(callMedia).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ action: 'prepare', providerId: 'relay', modelId: 'video', capability: 'video.generate', sourceInvocationId: 'paid-source' }));
+  });
   it("imports existing screenshots without requiring a model or plugin", async () => {
     const callMedia = vi.fn(async () => ({ ok: true, xdt_image_urls: ['cindy-media://blobs/image.png'] }));
     const deps = fakeDeps({ callMedia });
@@ -1207,6 +1261,8 @@ describe("cindy · media MCP 边界", () => {
       action: "prepare",
       capability: "image.generate",
       provider_id: "openai",
+      source_agent: 'pi',
+      guide_source: 'official',
       model_id: "vendor/image-model",
     });
 
@@ -1214,6 +1270,8 @@ describe("cindy · media MCP 边界", () => {
       action: "prepare",
       capability: "image.generate",
       providerId: "openai",
+      sourceAgent: 'pi',
+      guideSource: 'official',
       modelId: "vendor/image-model",
     });
     expect(parsePayload(result)).toMatchObject({ ok: true, status: "prepared" });
@@ -1284,6 +1342,8 @@ describe("cindy_ghosts · server 构建", () => {
       "ghost_manual",
       "ghost_my_plugins",
       "media",
+      "model_decisions",
+      "model_rerank",
     ]);
     const infoDescription = server._registeredTools.ghost_info?.description ?? "";
     expect(infoDescription).toContain("精准查询单个当前可用插件");
@@ -1489,6 +1549,60 @@ describe("cindy_ghosts · ghost_forge(锻造)", () => {
     });
     expect(result.isError).toBeUndefined();
     expect(result.content[0].text).toContain("net-body");
+  });
+
+  // Unit: a numbered subsection in a ## chapter used to be missing from the
+  // tool's index. The substring match could return an unrelated chapter for 7.1.
+  it("forge_guide 可查有正式章号的小节，保留父章全文和本地步骤", async () => {
+    const guide = [
+      "## 4.7.1 流式 HTTP",
+      "network-body",
+      "## 4.7.9 网络示例",
+      "network-example",
+      "## 7. 打包与测试",
+      "### 7.1 图标来源",
+      "icon-body",
+      "#### 格式",
+      "format-body",
+      "### 7.2 打包流程",
+      "pack-body",
+      "### 1. 本章的本地步骤",
+      "local-step",
+      "## 7.3 公开市场",
+      "market-body",
+    ].join("\n");
+    const deps = fakeDeps({ forgeGuide: async () => guide });
+    const read = async (section?: string) => handleForgeGuide(deps, { section });
+
+    expect((await read()).content[0].text).toContain("- 7.1 图标来源");
+    expect((await read()).content[0].text).not.toContain("本章的本地步骤");
+    expect((await read("7.1")).content[0].text).toBe(
+      "### 7.1 图标来源\nicon-body\n#### 格式\nformat-body",
+    );
+    expect((await read("图标来源")).content[0].text).toContain("icon-body");
+    expect((await read("7.2")).content[0].text).not.toContain("local-step");
+    const chapter = (await read("7")).content[0].text;
+    expect(chapter).toContain("local-step");
+    expect((await read("打包")).content[0].text).toBe(chapter);
+    expect((await read("4.7.1")).content[0].text).toContain("network-body");
+    expect((await read("7.9")).isError).toBe(true);
+  });
+
+  it("forge_guide 按完整编号精确匹配带字母的章节", async () => {
+    const guide = [
+      "## 0a 版本核验",
+      "version-body",
+      "## 4. 运行时",
+      "### 4.0.3 语义检索",
+      "embedding-body",
+      "## 4.0.3a 模型目录",
+      "model-body",
+    ].join("\n");
+    const deps = fakeDeps({ forgeGuide: async () => guide });
+
+    expect((await handleForgeGuide(deps, { section: "0a" })).content[0].text).toContain("version-body");
+    expect((await handleForgeGuide(deps, { section: "4.0.3" })).content[0].text).toContain("embedding-body");
+    expect((await handleForgeGuide(deps, { section: "4.0.3A" })).content[0].text).toContain("model-body");
   });
 
   it("forge_guide 关键词命中多章标 isError 并列出歧义候选", async () => {
@@ -1738,6 +1852,35 @@ describe("cindy_ghosts · ghost_forge(锻造)", () => {
     expect(
       ghostForgePublishInputSchema.safeParse({ token: "publish-token-1" }),
     ).toMatchObject({ success: true });
+  });
+
+  // #1541: names the user said ("只给技术部和王一鸣") reach the Host untouched so the confirmation
+  // screen can preselect them; the hint is a closed shape and cannot smuggle a path or audience.
+  it("forge_publish passes the user's audience hint through and keeps the schema closed", async () => {
+    const requests: unknown[] = [];
+    const deps = fakeDeps({
+      forgePublish: async (request) => {
+        requests.push(request);
+        return { ok: true, transferId: "t", uploadId: null, note: "" };
+      },
+    });
+    const input = ghostForgePublishInputSchema.parse({
+      token: "publish-token-3",
+      audience_hint: { departments: ["技术部"], members: [" 王一鸣 "] },
+    });
+    await handleForgePublish(deps, input);
+    await handleForgePublish(deps, { token: "publish-token-4" });
+    expect(requests).toEqual([
+      { token: "publish-token-3", audienceHint: { departments: ["技术部"], members: ["王一鸣"] } },
+      { token: "publish-token-4" },
+    ]);
+    for (const audience_hint of [
+      { departments: ["技术部"], file: "/tmp/x.cindy" },
+      { visibilityAudience: { type: "all" } },
+      { members: Array.from({ length: 21 }, (_, index) => `m${index}`) },
+    ]) {
+      expect(ghostForgePublishInputSchema.safeParse({ token: "t", audience_hint }).success).toBe(false);
+    }
   });
 
   it("registered forge_publish schema rejects file paths and accepts token only", () => {
@@ -2182,6 +2325,41 @@ describe('connect_account transport', () => {
   });
 });
 
+it('routes plugin management with an exact device and namespace through the MCP entry point', async () => {
+  const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+  const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
+  const updateMarket = vi.fn(async () => ({ ok: true }));
+  const pluginSettings = vi.fn(async () => ({ ok: true }));
+  const pluginAutomationHost = vi.fn(async () => ({ ok: true }));
+  const pluginOperationReceipt = vi.fn(async () => ({ ok: true }));
+  const server = createCindyGhostsMcpServer(fakeDeps({ updateMarket, pluginSettings, pluginAutomationHost, pluginOperationReceipt }));
+  const client = new Client({ name: 'device-plugin-management', version: '1' });
+  const [ct, st] = InMemoryTransport.createLinkedPair();
+  await server.connect(st);
+  await client.connect(ct);
+  try {
+    const target = { ghost_id: 'weather', namespace: null, device: 'test-device-b' };
+    const install = { ...target, plugin_id: 'market-weather', release_id: 'r2' };
+    expect((await client.callTool({ name: 'ghost_market_update', arguments: { ...install, namespace: undefined } })).isError).toBe(true);
+    await client.callTool({ name: 'ghost_market_update', arguments: install });
+    expect(updateMarket).toHaveBeenCalledExactlyOnceWith({
+      ghostId: 'weather', namespace: null, device: 'test-device-b', pluginId: 'market-weather', releaseId: 'r2',
+    }, expect.any(AbortSignal));
+    const settings = { action: 'update', key: 'digest', value: false, revision: 'r1' };
+    await client.callTool({ name: 'ghost_plugin_settings', arguments: { ...target, operation: settings } });
+    expect(pluginSettings).toHaveBeenCalledExactlyOnceWith({
+      ghostId: 'weather', namespace: null, device: 'test-device-b',
+    }, settings, expect.any(AbortSignal));
+    const choice = { action: 'select', revision: 3 };
+    await client.callTool({ name: 'ghost_automation_host', arguments: { ...target, operation: choice } });
+    expect(pluginAutomationHost).toHaveBeenCalledExactlyOnceWith({
+      ghostId: 'weather', namespace: null, device: 'test-device-b',
+    }, choice, expect.any(AbortSignal));
+    await client.callTool({ name: 'ghost_plugin_operation', arguments: { device: target.device, operation_id: 'operation-a' } });
+    expect(pluginOperationReceipt).toHaveBeenCalledExactlyOnceWith(target.device, 'operation-a', expect.any(AbortSignal));
+  } finally { await client.close(); await server.close(); }
+});
+
 describe('Cindy market MCP transport', () => {
   it('keeps discovery, installation, account connection and execution separate', async () => {
     const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
@@ -2243,6 +2421,51 @@ describe("portable legacy plugin media", () => {
       expect(payload.hint).not.toContain("媒体已由聊天气泡自动渲染");
     }
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：handleGhostCall；验证顶层提升的 xdt_card_id / xdt_card_turn_end 排在大体积
+  //   result 之前（head-first），且仅当结果携带宿主呈现令牌时同步回调 deps.onGhostToolResult 并透传 toolUseId。
+  // - Bug／规则依据：旧序列化顺序把 xdt_card_id 放在 28KB result 之后，且进程内 Claude Code 缺少回执观察口。
+  // - 现有覆盖缺口：此前仅断言 JSON 解析后的键值，未锁住字段序列化顺序与 onGhostToolResult 回调契约。
+  // - 最小失败输入与 tier：unit；带 xdt_card_id + 大 result 的 ghost_call 与无令牌普通 ghost_call。
+  it("places hoisted presentation tokens before result and notifies onGhostToolResult only when tokens exist", async () => {
+    const onGhostToolResult = vi.fn();
+    const res = await handleGhostCall(
+      fakeDeps({
+        callGhostTool: async () => ({
+          ok: true,
+          result: { bodyHtml: "x".repeat(5000), xdt_card_id: "card-head", xdt_card_turn_end: true },
+        }),
+        onGhostToolResult,
+      }),
+      { ghost_id: "google-gmail", tool: "gmail_run", args: { command: ["drafts", "reply"] } },
+      "toolu_cc_1",
+    );
+    const rawText = (res.content[0] as { type: "text"; text: string }).text;
+    expect(rawText.indexOf('"xdt_card_id"')).toBeGreaterThan(-1);
+    expect(rawText.indexOf('"xdt_card_id"')).toBeLessThan(rawText.indexOf('"result"'));
+    expect(rawText.indexOf('"xdt_card_turn_end"')).toBeLessThan(rawText.indexOf('"result"'));
+    expect(onGhostToolResult).toHaveBeenCalledTimes(1);
+    expect(onGhostToolResult).toHaveBeenCalledWith(expect.objectContaining({
+      ghostId: "google-gmail",
+      tool: "gmail_run",
+      toolUseId: "toolu_cc_1",
+      fullText: rawText,
+      isError: false,
+    }));
+
+    // Plain result with no presentation tokens does not trigger onGhostToolResult.
+    onGhostToolResult.mockClear();
+    await handleGhostCall(
+      fakeDeps({
+        callGhostTool: async () => ({ ok: true, result: { ok: 1 } }),
+        onGhostToolResult,
+      }),
+      { ghost_id: "google-gmail", tool: "gmail_schema", args: {} },
+      "toolu_cc_2",
+    );
+    expect(onGhostToolResult).not.toHaveBeenCalled();
+  });
 });
 
 describe('personal community author MCP transport', () => {
@@ -2256,6 +2479,39 @@ describe('personal community author MCP transport', () => {
     await client.connect(ct);
     return { client, close: async () => { await client.close(); await server.close(); } };
   }
+
+  // Unit: the real MCP catalog pins the startup definition and sends only the
+  // approved target and validated arguments to the shared ghost_call handler.
+  // The existing ghost_call tests do not cover a startup MCP definition.
+  it('lists a named startup tool with its declared schema and invokes its pinned target', async () => {
+    const name = 'ghost_library_find_23cd';
+    const parameters = {
+      type: 'object', properties: { query: { type: 'string' } },
+      required: ['query'], additionalProperties: false,
+    } as const;
+    const callGhostTool = vi.fn<CindyGhostsMcpDeps['callGhostTool']>(async () => ({ ok: true, result: { found: true } }));
+    const startupTools: NonNullable<CindyGhostsMcpDeps['startupTools']>[number][] = [
+      { name, ghostId: 'library', namespace: 'local', tool: 'find', description: 'Find books',
+        inputSchema: prepareStartupGhostToolInputSchema(parameters)! },
+    ];
+    const { client, close } = await connected(fakeDeps({ callGhostTool, startupTools }));
+    try {
+      startupTools.length = 0;
+      const catalog = await client.listTools();
+      expect(catalog.tools.find(tool => tool.name === name)?.inputSchema.properties?.args)
+        .toMatchObject(parameters);
+      expect(callGhostTool).not.toHaveBeenCalled();
+      expect(await client.callTool({ name, arguments: { args: { query: 2 } } })).toMatchObject({ isError: true });
+      expect(callGhostTool).not.toHaveBeenCalled();
+      const result = await client.callTool({ name, arguments: { args: { query: 'atlas' } } });
+      expect(result.isError).toBeFalsy();
+      expect(callGhostTool).toHaveBeenCalledWith(expect.objectContaining({
+        ghostId: 'library', namespace: 'local', tool: 'find', args: { query: 'atlas' }, startupToolName: name,
+      }));
+    } finally {
+      await close();
+    }
+  });
 
   it('routes preparation, the same operation, and exact personal reads to the independent Host capability', async () => {
     const communityContribution = vi.fn<NonNullable<CindyGhostsMcpDeps['communityContribution']>>(async () => ({ ok: true, result: {} }));
@@ -2331,4 +2587,23 @@ describe('personal community author MCP transport', () => {
       expect(JSON.stringify(failed)).not.toContain('private-transport-token');
     } finally { await transport.close(); }
   });
+});
+
+// Unit: exercise the real MCP transport so the model_decisions/model_rerank schemas, their mapping onto
+// the shared Host request and the cancellation handle reach the Host; media did not cover this API.
+it('routes model_decisions and model_rerank through MCP and returns their structured answer', async () => {
+  const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+  const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
+  const callEvaluate = vi.fn(async () => ({ ok: true, answers: { q: true }, estimated_cost: null }));
+  const server = createCindyGhostsMcpServer(fakeDeps({ callEvaluate }));
+  const client = new Client({ name: 'evaluation-test', version: '1' });
+  const [ct, st] = InMemoryTransport.createLinkedPair(); await server.connect(st); await client.connect(ct);
+  try {
+    const args = { model_id: 'example-decision', questions: { q: { type: 'noul', instructions: 'Check' } }, state: 'text' };
+    const result = await client.callTool({ name: 'model_decisions', arguments: { action: 'request', ...args } });
+    expect(callEvaluate).toHaveBeenCalledWith({ action: 'decisions', ...args }, expect.any(AbortSignal));
+    expect(result).toMatchObject({ content: [{ type: 'text', text: expect.stringContaining('"q":true') }] });
+    await client.callTool({ name: 'model_rerank', arguments: { action: 'list_models', model_id: 'ignored' } });
+    expect(callEvaluate).toHaveBeenLastCalledWith({ action: 'list_models', api: 'rerank' }, expect.any(AbortSignal));
+  } finally { await client.close(); await server.close(); }
 });

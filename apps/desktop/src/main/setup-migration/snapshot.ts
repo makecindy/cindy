@@ -10,7 +10,7 @@ import {
   SETUP_SNAPSHOT_MAX_BYTES,
   SETUP_SNAPSHOT_LIMITS,
   SETUP_SNAPSHOT_VERSION,
-  SETUP_TRANSFER_VERSION,
+  SETUP_TRANSFER_SKILLS_VERSION,
   isPortableGitUrl,
   serializedSetupSnapshotBytes,
   type SetupSnapshot,
@@ -179,7 +179,7 @@ export async function collectSetupSnapshot(deps: SetupSnapshotSourceDeps): Promi
     access,
     hints,
     sshHosts: sshHosts.slice(0, SETUP_SNAPSHOT_LIMITS.sshHosts),
-    transfer: SETUP_TRANSFER_VERSION,
+    transfer: SETUP_TRANSFER_SKILLS_VERSION,
     unavailable: [],
   };
   return fitSetupSnapshotBudget(snapshot, unavailable);

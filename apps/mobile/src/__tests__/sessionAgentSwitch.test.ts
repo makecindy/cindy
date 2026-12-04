@@ -9,6 +9,7 @@ import {
   normalizeSessionAgentSwitchIntent,
   readAgentSwitchLocationTarget,
   resolveAgentLocationPick,
+  resolveComposerModelPillCopy,
   sessionAgentKind,
   sessionAgentRunsOnOtherComputer,
   supportsMobileSessionAgentSwitch,
@@ -23,6 +24,8 @@ describe('mobile session Agent switch contract', () => {
       providerId: null,
       effort: 'high',
       fastMode: true,
+      preparation: 'failed',
+      preparationError: 'target unavailable',
       resumeFallbackRecovery: { handoff: 'must stay on desktop main' },
     })).toEqual({
       targetAgentKind: 'codex',
@@ -30,6 +33,8 @@ describe('mobile session Agent switch contract', () => {
       providerId: null,
       effort: 'high',
       fastMode: true,
+      preparation: 'failed',
+      preparationError: 'target unavailable',
     });
     expect(normalizeSessionAgentSwitchIntent(null)).toBeNull();
     expect(normalizeSessionAgentSwitchIntent({ targetAgentKind: 'codex', model: '' })).toBeNull();
@@ -140,40 +145,20 @@ describe('remote Agent location (Agent runs on another computer)', () => {
     })).toBe('device-office-pc');
   });
 
-  it('switches directly inside the same computer', () => {
-    // 被控电脑上的任务选被控电脑的模型;另一台电脑上的任务选那台的模型。
-    expect(resolveAgentLocationPick({ session: localSession, intent: null, catalogDeviceId: null }))
-      .toEqual({ relocateTo: undefined, needsConfirm: false });
-    expect(resolveAgentLocationPick({
-      session: remoteSession, intent: null, catalogDeviceId: 'device-office-pc',
-    })).toEqual({ relocateTo: undefined, needsConfirm: false });
+  it.each([
+    { session: localSession, catalogDeviceId: null },
+    { session: remoteSession, catalogDeviceId: 'device-office-pc' },
+  ])('omits the position when selecting from the task’s current computer', (input) => {
+    expect(resolveAgentLocationPick({ ...input, movable: false })).toEqual({});
   });
 
-  it('asks before moving the Agent to another computer and carries the new location', () => {
-    expect(resolveAgentLocationPick({
-      session: localSession, intent: null, catalogDeviceId: 'device-studio-mac',
-    })).toEqual({ relocateTo: 'device-studio-mac', needsConfirm: true });
-    // 改回被控电脑同样是换电脑(null = 被控电脑)。
-    expect(resolveAgentLocationPick({ session: remoteSession, intent: null, catalogDeviceId: null }))
-      .toEqual({ relocateTo: null, needsConfirm: true });
-    expect(resolveAgentLocationPick({
-      session: remoteSession, intent: null, catalogDeviceId: 'device-studio-mac',
-    })).toEqual({ relocateTo: 'device-studio-mac', needsConfirm: true });
-  });
-
-  it('does not ask again within an already confirmed move, nor when undoing it', () => {
-    // 已确认换到工作室 Mac:在那台的目录里改选,继续带位置、不再问。
-    expect(resolveAgentLocationPick({
-      session: localSession, intent: intentTo('device-studio-mac'), catalogDeviceId: 'device-studio-mac',
-    })).toEqual({ relocateTo: 'device-studio-mac', needsConfirm: false });
-    // 选回任务当前所在电脑 = 撤销挂着的换位置:不带位置、不问。
-    expect(resolveAgentLocationPick({
-      session: localSession, intent: intentTo('device-studio-mac'), catalogDeviceId: null,
-    })).toEqual({ relocateTo: undefined, needsConfirm: false });
-    // 挂着换位置时又换到第三台电脑:要再问一次。
-    expect(resolveAgentLocationPick({
-      session: localSession, intent: intentTo('device-studio-mac'), catalogDeviceId: 'device-office-pc',
-    })).toEqual({ relocateTo: 'device-office-pc', needsConfirm: true });
+  it.each([
+    { session: localSession, catalogDeviceId: 'device-studio-mac' },
+    { session: remoteSession, catalogDeviceId: null },
+    { session: remoteSession, catalogDeviceId: 'device-studio-mac' },
+  ])('only emits a move when the task can change computers', (input) => {
+    expect(resolveAgentLocationPick({ ...input, movable: true })).toEqual({ agentDeviceId: input.catalogDeviceId });
+    expect(resolveAgentLocationPick({ ...input, movable: false })).toBeNull();
   });
 
   it('reads the boundary location only when the Agent changed computers', () => {
@@ -185,5 +170,137 @@ describe('remote Agent location (Agent runs on another computer)', () => {
       .toEqual({ kind: 'thisComputer' });
     expect(readAgentSwitchLocationTarget({ toAgentDeviceId: 'device-office-pc', toAgentDeviceName: ' ' }))
       .toEqual({ kind: 'otherComputer' });
+  });
+});
+
+// 依据：docs/product-rules/model-selector-unified.md §1.1（2026-11-30 裁决，PR #13993 桌面已落地）。
+// 覆盖缺口：移动端此前在待生效切换时给药丸加「下条消息」和引擎名前缀，且缺少药丸文案纯函数单测。
+// 最小失败输入 / tier：unit，传入无 preparation 的跨引擎或插件引擎待切换意图，断言药丸不含待生效或引擎名前缀、仅 preparing/failed 与默认模型保留对应前缀。
+describe('composer model pill copy (aligned with desktop §1.1)', () => {
+  const labels = {
+    preparation: (state: 'preparing' | 'failed') => (state === 'preparing' ? '准备中…' : '切换失败'),
+    nextAgentSwitch: (agent: string, model: string) => `下条切到 ${agent} · ${model}`,
+    nextModelSelection: (model: string) => `下条 · ${model}`,
+  };
+
+  it.each([
+    {
+      name: 'pending built-in cross-engine switch omits pending and engine prefixes on the pill',
+      input: {
+        builtinModelSummary: 'GPT-6 Astra · 高',
+        builtinSwitch: { targetAgentKind: 'codex' as const, switchesAgent: true },
+        nextAgentDeviceName: 'Mac Studio',
+      },
+      expected: {
+        label: 'GPT-6 Astra · 高',
+        accessibilityDetails: '下条切到 Codex · GPT-6 Astra · 高, Mac Studio',
+      },
+    },
+    {
+      name: 'pending built-in same-engine switch keeps next-message context only in accessibility',
+      input: {
+        builtinModelSummary: 'Opus 4.8 · 中',
+        builtinSwitch: { targetAgentKind: 'claude-code' as const, switchesAgent: false },
+      },
+      expected: {
+        label: 'Opus 4.8 · 中',
+        accessibilityDetails: '下条 · Opus 4.8 · 中',
+      },
+    },
+    {
+      name: 'pending plugin engine with concrete model omits both pending and engine/device prefixes',
+      input: {
+        pluginEngine: {
+          engineName: 'Antigravity',
+          sourceName: 'Antigravity · Mac Studio',
+          modelSummary: 'Gemini 4 Neon · 超高',
+          isDefaultModel: false,
+          pending: true,
+        },
+        builtinModelSummary: 'Opus 4.8',
+      },
+      expected: {
+        label: 'Gemini 4 Neon · 超高',
+        accessibilityDetails: '下条切到 Antigravity · Mac Studio · Gemini 4 Neon · 超高',
+      },
+    },
+    {
+      name: 'plugin engine with default model keeps engine name prefix in pending and steady states',
+      input: {
+        pluginEngine: {
+          engineName: 'Antigravity',
+          sourceName: 'Antigravity',
+          modelSummary: '默认模型',
+          isDefaultModel: true,
+          pending: true,
+        },
+        builtinModelSummary: 'Opus 4.8',
+      },
+      expected: {
+        label: 'Antigravity · 默认模型',
+        accessibilityDetails: '下条切到 Antigravity · 默认模型',
+      },
+    },
+    {
+      name: 'steady-state plugin engine with default model keeps engine name without next-switch wording',
+      input: {
+        pluginEngine: {
+          engineName: 'Antigravity',
+          sourceName: 'Antigravity',
+          modelSummary: '默认模型 · 高',
+          isDefaultModel: true,
+          pending: false,
+        },
+        builtinModelSummary: 'Opus 4.8',
+        nextAgentDeviceName: 'Mac Studio',
+      },
+      expected: {
+        label: 'Antigravity · 默认模型 · 高',
+        accessibilityDetails: 'Antigravity · 默认模型 · 高, Mac Studio',
+      },
+    },
+    {
+      name: 'preparing state still surfaces on both pill and accessibility',
+      input: {
+        preparation: 'preparing' as const,
+        pluginEngine: {
+          engineName: 'Antigravity',
+          sourceName: 'Antigravity',
+          modelSummary: 'Gemini 4 Neon',
+          isDefaultModel: false,
+          pending: true,
+        },
+        builtinModelSummary: 'Opus 4.8',
+      },
+      expected: {
+        label: '准备中… · Gemini 4 Neon',
+        accessibilityDetails: '准备中… · 下条切到 Antigravity · Gemini 4 Neon',
+      },
+    },
+    {
+      name: 'failed state still surfaces on both pill and accessibility',
+      input: {
+        preparation: 'failed' as const,
+        builtinModelSummary: 'GPT-6 Astra · 高',
+        builtinSwitch: { targetAgentKind: 'codex' as const, switchesAgent: true },
+      },
+      expected: {
+        label: '切换失败 · GPT-6 Astra · 高',
+        accessibilityDetails: '切换失败 · 下条切到 Codex · GPT-6 Astra · 高',
+      },
+    },
+    {
+      name: 'steady-state built-in task renders plain model summary',
+      input: {
+        builtinModelSummary: 'Opus 4.8 · 高',
+        builtinSwitch: null,
+      },
+      expected: {
+        label: 'Opus 4.8 · 高',
+        accessibilityDetails: 'Opus 4.8 · 高',
+      },
+    },
+  ])('$name', ({ input, expected }) => {
+    expect(resolveComposerModelPillCopy({ ...input, labels })).toEqual(expected);
   });
 });

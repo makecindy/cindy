@@ -1,12 +1,16 @@
+import { remoteInputRefusal } from '@cindy/device-link';
 import {
   formatRemoteError as formatRemoteErrorShared,
   isDeviceUnresponsiveRemoteError,
   isTransientRemoteError,
+  remoteCreateEngineFailureReason,
 } from '@cindy/maker-shared/device-link-contract';
 import type { DeviceLinkConnectionIssue, DeviceLinkConnectionIssueKind, DeviceLinkStatus } from '@cindy/device-link';
 import type { LocalNetworkStatus } from '@/device-link/localNetworkStatus';
 import { getActiveSelfHostedRelay } from '@/device-link/selfHostedRelayRouting';
 import { i18n } from '@/i18n';
+import { knownMobileDeviceName } from './deviceName';
+import { isExpoAndroidDnsFailure } from '@/api/expoAndroidDnsFailure';
 import { parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
 
 export {
@@ -14,7 +18,14 @@ export {
   isPreconditionFailedRemoteError,
 } from '@cindy/maker-shared/device-link-contract';
 
-const AGENT_NOT_AUTHENTICATED_RE = /^(?:\[[A-Z_]+\] )?(claude-code|codex|pi) not authenticated: ?(.*)$/;
+/**
+ * `<agent> not authenticated: <reason>`。
+ *
+ * 宿主 send failure 会在前面加一层自己的错误码(`LAZY_CREATE_FAILED: `),reason 本体不变
+ * —— 不放过这层前缀,已知原因就会被漏成未分类摘要(#10301 的 Windows 共享凭证连不上正是
+ * 走这条路到手机端的)。前缀只认「大写错误码 + 冒号 + 空格」这一种形态,不会吞掉正文。
+ */
+const AGENT_NOT_AUTHENTICATED_RE = /^(?:\[[A-Z_]+\] )?(?:[A-Z][A-Z0-9_]*: )?(claude-code|codex|pi) not authenticated: ?(.*)$/;
 
 const CONNECTION_ISSUE_COPY_KEYS: Record<
   DeviceLinkConnectionIssueKind,
@@ -97,18 +108,46 @@ export function relayStatusHint(status: DeviceLinkStatus, lastSyncedAt: number |
   return i18n.t(`deviceLink.relay.hint.${status}`);
 }
 
-export function describeAgentAuthError(error: string | null | undefined): string | null {
+/**
+ * 「共享凭证连不上」的 reason 字面量。
+ *
+ * 与 apps/desktop/src/shared/codexAuthReason.ts 是同一份约定:desktop 那份在 desktop
+ * app 里,手机端引不到,只能各写一份并互相标注。改动时两边一起改。
+ */
+const CODEX_SHARED_AUTH_LINK_UNAVAILABLE = 'codex_shared_auth_link_unavailable';
+
+/** 解析 `<agent> not authenticated: <reason>`;识别不出来返回 null。 */
+export function parseAgentAuthError(error: string | null | undefined): { agent: string; reason: string } | null {
   if (!error) return null;
   const matched = AGENT_NOT_AUTHENTICATED_RE.exec(error.trim());
   if (!matched) return null;
   const agent = matched[1] === 'claude-code' ? 'Claude' : matched[1] === 'pi' ? 'Pi' : 'Codex';
-  const reason = matched[2] || 'unknown';
+  return { agent, reason: (matched[2] || 'unknown').trim() };
+}
+
+/**
+ * 这条错误是不是「共享凭证连不上」。
+ *
+ * 与桌面端 `isCodexSharedAuthLinkUnavailableError` 同一个判定口径:reason 产生后要穿过
+ * `AgentNotAuthenticatedError` 与宿主 send failure 两层包装才到手机端,只能按模板识别。
+ */
+export function isCodexSharedAuthLinkUnavailableError(error: string | null | undefined): boolean {
+  return parseAgentAuthError(error)?.reason === CODEX_SHARED_AUTH_LINK_UNAVAILABLE;
+}
+
+export function describeAgentAuthError(error: string | null | undefined): string | null {
+  const parsed = parseAgentAuthError(error);
+  if (!parsed) return null;
+  const { agent, reason } = parsed;
   const reasonKey: Record<string, string> = {
     no_key: 'noKey',
     no_oauth: 'noOauth',
     no_credentials: 'noCredentials',
     no_encryption: 'noEncryption',
     proxy_not_ready: 'proxyNotReady',
+    // 与 apps/desktop/src/shared/codexAuthReason.ts 同一个字面量:电脑端 Codex 已登录,
+    // 但这台电脑上建不出指向那份凭证的链接,于是内部 codex-home 连不上它。
+    [CODEX_SHARED_AUTH_LINK_UNAVAILABLE]: 'sharedLinkUnavailable',
   };
   return i18n.t(`deviceLink.agentAuth.${reasonKey[reason] ?? 'default'}`, {
     agent,
@@ -132,16 +171,26 @@ function localizedRuntimeErrorCopy(error: unknown): string | null {
  * deviceLink.remoteError; anything else uses the localized unclassified
  * summary. Do not fall through to maker-shared Chinese strings.
  */
-export function humanizeRemoteError(error: unknown): string {
+export function humanizeRemoteError(error: unknown, deviceName?: string): string {
   if (isDeviceUnresponsiveRemoteError(error)) {
     return i18n.t('deviceLink.deviceUnresponsiveHint');
   }
   const recoveryCopy = localizedRuntimeErrorCopy(error);
   if (recoveryCopy) return recoveryCopy;
   const formatted = typeof error === 'string' ? error : formatRemoteErrorShared(error);
-  const localized = localizedStableRemoteError(formatted);
+  const localized = localizedStableRemoteError(formatted, deviceName);
   if (localized) return localized;
   return i18n.t('deviceLink.remoteError.unclassified');
+}
+
+/**
+ * Refusals emitted before input acceptance. Keep transport failures and
+ * post-handler authorization failures in receipt reconciliation.
+ */
+export function describeOutboxEnqueueRefusal(error: unknown): string | undefined {
+  const reason = remoteInputRefusal(formatRemoteErrorShared(error));
+  if (reason === 'other') return humanizeRemoteError(error);
+  return reason ? i18n.t(`session.outbox.${reason}`) : undefined;
 }
 
 /**
@@ -193,7 +242,9 @@ export function describeRemoteError(error: string | null): string | null {
   return i18n.t('deviceLink.remoteError.unclassified');
 }
 
-function localizedStableRemoteError(error: string): string | null {
+function localizedStableRemoteError(error: string, deviceName?: string): string | null {
+  const engineFailure = describeCreateEngineFailure(error, deviceName);
+  if (engineFailure) return engineFailure;
   const simpleMarkers: Array<[string, string]> = [
     ['MODEL_VISIBILITY_NOT_READY', 'transient'],
     ['REMOTE_DISABLED', 'remoteDisabled'],
@@ -214,12 +265,72 @@ function localizedStableRemoteError(error: string): string | null {
     if (error.includes('OFFER_EXPIRED')) return i18n.t('deviceLink.remoteError.offerExpired');
     return i18n.t('deviceLink.remoteError.preconditionFailed');
   }
-  if (isTransientRemoteError(error)) return i18n.t('deviceLink.remoteError.transient');
+  if (isExpoAndroidDnsFailure(error) || isTransientRemoteError(error)) {
+    return i18n.t('deviceLink.remoteError.transient');
+  }
   if (/(^|\[|\s)NOT_FOUND(\]|\s|:|$)/.test(error)) return i18n.t('deviceLink.remoteError.notFound');
   if (error.includes('BAD_REQUEST') || error.includes('INTERNAL')) {
     return i18n.t('deviceLink.remoteError.callFailed', { error });
   }
   return null;
+}
+
+function describeCreateEngineFailure(error: string, deviceName?: string): string | null {
+  switch (remoteCreateEngineFailureReason(error)) {
+    case 'binary_not_ready':
+      return deviceName ? i18n.t('deviceLink.agentAuth.engineMissingOnDevice', { deviceName })
+        : i18n.t('deviceLink.agentAuth.engineMissing');
+    case 'pi_selection_invalid':
+      return deviceName ? i18n.t('deviceLink.agentAuth.piSelectionInvalidOnDevice', { deviceName })
+        : i18n.t('deviceLink.agentAuth.piSelectionInvalid');
+    default:
+      return null;
+  }
+}
+
+type NewSessionCreationError = { creationError: string; deviceName?: string; recovered?: false };
+export type NewSessionError = string | NewSessionCreationError;
+
+export function newSessionErrorFromRoute(params: {
+  creationError?: string | string[];
+  deviceId?: string;
+  deviceName?: string;
+}): NewSessionCreationError | null {
+  const creationError = Array.isArray(params.creationError) ? params.creationError[0] : params.creationError;
+  return creationError ? {
+    creationError,
+    deviceName: knownMobileDeviceName(
+      String(params.deviceId ?? ''),
+      typeof params.deviceName === 'string' ? params.deviceName : undefined,
+    ),
+  } : null;
+}
+
+export function newSessionErrorFromOutbox(record: {
+  error?: string;
+  deviceId: string;
+  creation: { deviceName: string };
+}): NewSessionCreationError | null {
+  return record.error ? {
+    creationError: record.error,
+    deviceName: knownMobileDeviceName(record.deviceId, record.creation.deviceName),
+  } : null;
+}
+
+export function newSessionErrorFromSubmit(error: unknown, deviceId: string, deviceName: string): NewSessionCreationError {
+  return {
+    creationError: formatRemoteErrorShared(error),
+    deviceName: knownMobileDeviceName(deviceId, deviceName),
+    recovered: false,
+  };
+}
+
+/** Render both immediate and recovered task creation failures in the current language. */
+export function describeNewSessionError(error: NewSessionError): string {
+  const failure = typeof error === 'string' ? { creationError: error, recovered: false as const } : error;
+  const { creationError: raw, deviceName, recovered } = failure;
+  const message = describeAgentAuthError(raw) ?? describeCreateEngineFailure(raw, deviceName) ?? raw;
+  return recovered === false ? message : i18n.t('session.screen.createFailedNotice', { message });
 }
 
 /**

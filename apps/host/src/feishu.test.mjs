@@ -1,0 +1,171 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { Readable } from 'node:stream';
+import test from 'node:test';
+
+import { dataOwnerStorageKey } from '../../desktop/src/main/appSessionState.ts';
+import { initLogger } from '../../desktop/src/main/logger.ts';
+import { createCredentialStore } from './credentials/store.mjs';
+import { publishHostEndpoint } from './control.mjs';
+import { runFeishuCommand } from './feishu-cli.mjs';
+import { createHostFeishu } from './feishu.ts';
+import { createHostServer } from './server.mjs';
+
+async function listen(server) {
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return `http://127.0.0.1:${server.address().port}`;
+}
+
+// The real local CLI and Host HTTP admission write the Desktop-compatible
+// owner secret store. FeishuIM is replaced by a test double.
+test('Feishu CLI stores owner secrets, survives restart, and removes both brands without leaking a canary', async t => {
+  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-feishu-'));
+  const logDir = path.join(profile, 'logs');
+  initLogger({ logDir, level: 'debug', isPackaged: true, version: 'feishu-fixture' });
+  const ownerId = 'synthetic-feishu-owner';
+  const ownerRoot = path.join(profile, 'owners', dataOwnerStorageKey(ownerId));
+  const appSecret = 'synthetic-feishu-secret-canary-123456';
+  const key = Buffer.alloc(16, 41);
+  const credentials = await createCredentialStore({ userDataDir: profile, platform: 'linux', keyPromise: Promise.resolve(key) });
+  let runtime;
+  let connected = 0;
+  let paused = 0;
+  let unregistered = 0;
+  let failReconnect = false;
+  let current = true;
+  let writable = true;
+  const buildRuntime = () => createHostFeishu({
+    profileDir: profile, ownerRoot, ownerId, credentials,
+    isCurrent: () => current,
+    assertWritable() { if (!writable) throw new Error('synthetic hold'); },
+    media: {}, files: {},
+    attach: () => ({ async drain() {}, unregister() { unregistered++; } }),
+    createIm(host) {
+      let status = { kind: 'idle' };
+      const configured = () => Boolean(host.secrets.read('feishu_bot_app_id') && host.secrets.read('feishu_bot_app_secret'));
+      return {
+        async init() {
+          if (configured()) { connected++; status = { kind: 'connected' }; }
+        },
+        async reconnect() {
+          if (failReconnect) {
+            status = { kind: 'error', reason: `Rejected ${appSecret}` };
+            return { verdict: 'error' };
+          }
+          if (configured()) { connected++; status = { kind: 'connected' }; return { verdict: 'connected' }; }
+          status = { kind: 'idle' };
+          return { verdict: 'error' };
+        },
+        async saveCredentials({ appId, appSecret: secret, service, ownerOpenId }) {
+          host.createLogger('feishu-sdk').error(`Rejected secret: ${secret}`);
+          assert.equal(host.secrets.write('feishu_bot_app_id', appId), true);
+          assert.equal(host.secrets.write('feishu_bot_app_secret', secret), true);
+          assert.equal(host.secrets.write('feishu_bot_service', service), true);
+          if (ownerOpenId) assert.equal(host.secrets.write('feishu_bot_owner_open_id', ownerOpenId), true);
+          connected++;
+          status = { kind: 'connected' };
+          return { verdict: 'connected' };
+        },
+        async clearCredentials() {
+          for (const name of ['feishu_bot_app_id', 'feishu_bot_app_secret', 'feishu_bot_service', 'feishu_bot_owner_open_id']) host.secrets.remove(name);
+          status = { kind: 'idle' };
+        },
+        async pause() { paused++; status = { kind: 'idle' }; },
+        async dispose() {},
+        getStatus: () => status,
+        getBotAppId: () => host.secrets.read('feishu_bot_app_id'),
+        getOwnerOpenId: () => host.secrets.read('feishu_bot_owner_open_id'),
+      };
+    },
+  });
+  runtime = buildRuntime();
+  const server = createHostServer({
+    token: 'synthetic-local-bearer', instanceId: 'feishu-fixture',
+    isOwnerReady: () => true,
+    feishuControl: body => runtime.control(body),
+  });
+  const address = await listen(server);
+  await fs.writeFile(path.join(profile, 'host-api-token'), 'synthetic-local-bearer', { mode: 0o600 });
+  const removeEndpoint = publishHostEndpoint(profile, address, 'feishu-fixture');
+  t.after(async () => {
+    await runtime?.close();
+    removeEndpoint();
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    await fs.rm(profile, { recursive: true, force: true });
+  });
+  const cli = (args, secret = '') => runFeishuCommand(profile, args, Readable.from(secret ? [secret + '\n'] : []));
+  const noCanary = result => assert.equal(JSON.stringify(result).includes(appSecret), false);
+
+  runtime.start();
+  assert.deepEqual(await cli(['list']), { status: { kind: 'idle' }, appId: null, service: 'feishu', ownerConfigured: false });
+  await assert.rejects(() => runFeishuCommand(profile, ['connect', 'feishu', 'cli_0000000000000001'], { isTTY: true }), /hidden stdin/);
+  await assert.rejects(() => cli(['connect', 'feishu', 'cli_0000000000000001'], 'bad\u0000secret'), /Invalid Feishu app secret/);
+  const wrongInstance = await fetch(`${address}/control/feishu`, { method: 'POST', headers: {
+    authorization: 'Bearer synthetic-local-bearer', 'x-cindy-host-instance': 'wrong', 'content-type': 'application/json',
+  }, body: JSON.stringify({ action: 'list' }) });
+  assert.equal(wrongInstance.status, 409);
+  const browser = await fetch(`${address}/control/feishu`, { method: 'POST', headers: {
+    authorization: 'Bearer synthetic-local-bearer', 'x-cindy-host-instance': 'feishu-fixture',
+    origin: 'https://example.invalid', 'content-type': 'application/json',
+  }, body: JSON.stringify({ action: 'list' }) });
+  assert.equal(browser.status, 403);
+
+  const cnLinked = await cli(['connect', 'feishu', 'cli_0000000000000002'], appSecret);
+  assert.equal(cnLinked.appId, 'cli_0000000000000002');
+  assert.equal(cnLinked.service, 'feishu');
+  noCanary(cnLinked);
+  const linked = await cli(['connect', 'lark', 'cli_0000000000000001', '--owner-open-id', 'ou_test_owner'], appSecret);
+  assert.equal(linked.appId, 'cli_0000000000000001');
+  assert.equal(linked.service, 'lark');
+  assert.equal((await cli(['list'])).ownerConfigured, true);
+  noCanary(linked);
+  const secretFiles = await fs.readdir(path.join(profile, 'safe-storage'));
+  const secretFile = secretFiles.find(name => name.includes('feishu_bot_app_secret'));
+  assert.ok(secretFile);
+  assert.equal((await fs.readFile(path.join(profile, 'safe-storage', secretFile), 'utf8')).includes(appSecret), false);
+  assert.deepEqual(await runtime.listAdoptable(), { bots: [{ channel: 'feishu', identity: 'cli_0000000000000001', service: 'lark' }] });
+
+  await runtime.close();
+  runtime = buildRuntime();
+  runtime.start();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(connected, 3);
+  noCanary(await cli(['list']));
+  failReconnect = true;
+  const failed = await cli(['reconnect']);
+  assert.deepEqual(failed.status, { kind: 'error', code: 'FEISHU_CONNECTION_FAILED' });
+  noCanary(failed);
+  failReconnect = false;
+  writable = false;
+  assert.equal((await fetch(`${address}/control/feishu`, { method: 'POST', headers: {
+    authorization: 'Bearer synthetic-local-bearer', 'x-cindy-host-instance': 'feishu-fixture',
+    'content-type': 'application/json',
+  }, body: JSON.stringify({ action: 'list' }) })).status, 500);
+  writable = true;
+  assert.equal((await cli(['remove'])).appId, null);
+  await runtime.close();
+  runtime = buildRuntime();
+  runtime.start();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal((await cli(['list'])).appId, null);
+  assert.equal(connected, 3);
+  assert.ok(paused >= 2);
+  assert.ok(unregistered >= 2);
+  assert.equal(current, true);
+
+  await server.pauseOwnerRequests();
+  const held = await fetch(`${address}/control/feishu`, { method: 'POST', headers: {
+    authorization: 'Bearer synthetic-local-bearer', 'x-cindy-host-instance': 'feishu-fixture',
+    'content-type': 'application/json',
+  }, body: JSON.stringify({ action: 'list' }) });
+  assert.equal(held.status, 409);
+  noCanary(await held.json());
+
+  const logNames = (await fs.readdir(logDir)).filter(name => name.endsWith('.log'));
+  for (const name of logNames) assert.equal((await fs.readFile(path.join(logDir, name), 'utf8')).includes(appSecret), false);
+});

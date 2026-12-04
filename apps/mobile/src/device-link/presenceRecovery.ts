@@ -112,6 +112,11 @@ export interface PresenceWipeTimerDeps {
   /** Deferred consumers must claim immediately before wiping, keeping recovery protection alive. */
   deferWipe?(deviceId: string, claim: () => boolean): void;
   isConfirmationInFlight?(deviceId: string): boolean;
+  /**
+   * The device is offline only because this phone's connection to it dropped and is being redialed (agentNetPeerReconnect.ts).
+   * Unlike a confirmation in flight, this defers cleanup only within PRESENCE_WIPE_MAX_LIFETIME_MS of the first offline report.
+   */
+  isReconnectPending?(deviceId: string): boolean;
 }
 
 export const PRESENCE_WIPE_MAX_LIFETIME_MS = 30_000;
@@ -190,12 +195,14 @@ function schedulePresenceWipeAt(
   deps: PresenceWipeTimerDeps,
 ): void {
   const delayMs = Math.max(0, deadlineAt - deps.now());
+  const deferred = () => deps.isConfirmationInFlight?.(deviceId) === true
+    || (deps.now() < firstScheduledAt + PRESENCE_WIPE_MAX_LIFETIME_MS && deps.isReconnectPending?.(deviceId) === true);
   const entry: PresenceWipeTimerEntry = {
     deadlineAt,
     firstScheduledAt,
     timer: deps.setTimer(() => {
       if (timers.get(deviceId) !== entry) return;
-      if (deps.isConfirmationInFlight?.(deviceId)) {
+      if (deferred()) {
         schedulePresenceWipeAt(
           timers,
           availabilityByDevice,
@@ -208,7 +215,7 @@ function schedulePresenceWipeAt(
       }
       const claim = (): boolean => {
         if (timers.get(deviceId) !== entry) return false;
-        if (deps.isConfirmationInFlight?.(deviceId)) {
+        if (deferred()) {
           schedulePresenceWipeAt(
             timers, availabilityByDevice, deviceId, firstScheduledAt,
             deps.now() + PRESENCE_WIPE_CONFIRMATION_POLL_MS, deps,
@@ -344,4 +351,25 @@ export function updatePresenceAvailability(
     available,
     recovered: available && (wasAvailable === false || recoveredAcrossConnection),
   };
+}
+
+/**
+ * 在线 presence 没有连接代次；busy/名称变化既可能是普通更新，也可能是替换连接的 hello。
+ * 为避免快速换连后继续使用旧 worktree 分支，每条目标设备的在线 WS 快照都重探。
+ * 仍忽略其他设备的快照及初始 REST 名册确认。
+ */
+export function shouldAdvanceDeviceAvailabilityEpoch(input: {
+  previousAvailable: boolean | undefined;
+  nextAvailable: boolean;
+  recovered?: boolean;
+  source: 'ws' | 'roster' | 'synthetic';
+}): boolean {
+  if (input.recovered) return true;
+  if (input.previousAvailable !== input.nextAvailable) {
+    if (input.previousAvailable === undefined && input.nextAvailable && input.source === 'roster') {
+      return false;
+    }
+    return true;
+  }
+  return input.nextAvailable && input.source === 'ws';
 }

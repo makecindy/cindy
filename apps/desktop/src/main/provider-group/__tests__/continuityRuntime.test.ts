@@ -85,12 +85,13 @@ function setRemoteControl(enabled: boolean): void {
   syncRemoteControlAccessGeneration();
 }
 beforeEach(() => {
-  vi.clearAllMocks(); io.owner = 'account'; io.realm = 'realm'; io.epoch = 0; io.allowed = true; io.supported = true;
+  vi.clearAllMocks(); io.owner = 'account'; io.realm = 'realm'; io.epoch = 0; io.allowed = true;
+  io.supported = true;
   io.remoteControl = true; io.revokedControllers = []; io.prepares.length = 0; io.self = 'M';
   io.slowInspect = false; io.entered = undefined; io.inspectGate = Promise.resolve();
   io.inspectError = undefined;
   syncRemoteControlAccessGeneration();
-  io.group = normalizeProviderGroupConfig({ strategy: 'least', autoSwitch: true, allowFast: false,
+  io.group = normalizeProviderGroupConfig({ strategy: 'expiring', autoSwitch: true, allowFast: false,
     members: [{ kind: 'device', agentDeviceId: 'M', providerId: 'openai' }] }, 'openai');
   io.received.mockReturnValue({ revision: 7, allowFast: false });
 });

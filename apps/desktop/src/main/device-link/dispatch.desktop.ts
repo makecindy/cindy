@@ -2,11 +2,12 @@
 import type { readUsageWidgetSnapshot } from '../quota-overview/service.js';
 import { configureStandbyGuestCleanup } from './providerShareAvailabilityGuests.js';
 import { prepareShareAvailability } from './providerShareAvailability.js';
-import { readKimiCodingAccountUsage, readOpenCodeGoAccountUsage } from '../maker-host/provider-account-usage.js';
+import { isRemoteProviderInvocationAllowed } from '../maker-host/remote-provider-access-store.js';
+import { readKimiCodingAccountUsage, readOpenCodeGoAccountUsage, readZhipuCodingPlanAccountUsage } from '../maker-host/provider-account-usage.js';
 import { executeTaskTags, TASK_TAG_CHANNEL } from '../localDb/ipc/taskTags.js';
 import { requestFilePeer, stopFilePeers } from './filePeer';
 import { requestTaskMigration } from '../task-migration/service';
-import { delegatedProviderShareGuestAccess, delegatedProviderShareLeases, invalidateProviderShareDelegation } from './providerShareDelegatedAccess.js';
+import { delegatedProviderShareGuestAccess, delegatedProviderShareLeases, invalidateProviderShareDelegation, locallyProvenProviderShareDelegation } from './providerShareDelegatedAccess.js';
 import { app } from 'electron';
 import { remoteDesktop, requestRemoteDesktop } from '../remote-desktop';
 import { remoteCredentialHost } from '../remote-desktop/credentialHost';
@@ -25,7 +26,7 @@ import { admitSharedTaskFsWatchTopics } from './sharedTaskFileAccess.js';
 import { transcribeRemoteVoiceInput } from './voiceTranscribe';
 import { readTelegramRemoteStatus, setTelegramRemoteOnline } from './telegramRemoteControl';
 import { adviseAndRecordVoiceInputDictionaryLearning } from '../voice-input/index.js';
-import { buildMobileDictionarySnapshot } from '../voice-input/dictionarySyncDriver.js';
+import { buildMobileDictionarySnapshot, mutateMobileDictionary } from '../voice-input/dictionarySyncDriver.js';
 import {
   setBroadcastTapListener,
 } from './broadcast-tap';
@@ -40,6 +41,8 @@ import {
   remoteWorkingDirRejectionToIpcError,
   type RemoteWorkingDirGuard,
 } from './remote-workdir-guard';
+import { currentSshAccessTarget } from '../ssh-access/sshAccessTarget.desktop.js';
+import { getRemoteVoiceCallBridge } from '../voice-conversation/index.js';
 import { createInboundDispatch } from "./dispatch.js";
 export type * from "./dispatch.js";
 
@@ -56,11 +59,19 @@ export const {
   setRemoteReviewInputGuard,
   setProviderShareAccess,
   notifyProviderShareCatalogChanged,
+  invalidateSharedProviderCatalogCache,
   revalidateRemoteModelAccess,
   setRemoteAgentHandler,
   setProviderGroupRemoteHandler,
+  getProviderGroupRemoteHandler,
+  setCloudPrivateInvokeHandler,
+  getCloudPrivateInvokeHandler,
+  projectRoutingForDisplay,
   setSetupSnapshotRemoteHandler,
   setSetupTransferRemoteHandler,
+  setAgentNetSwitchRemoteHandler,
+  setPeerAppUpdateRemoteHandler,
+  setDeviceRemoteSettingsRemoteHandler,
   setRemoteTurnChangeAction,
   setRemoteSubscriptionPoolQuotaReader,
   setRemoteClaudeSubscriptionUsageReader,
@@ -78,8 +89,10 @@ export const {
   getControllerDisplayName,
   clearControllerDisplayNames,
   getActiveControllers,
+  setRemoteDesktopSessionActivity,
   getUpdateRelaunchControllers,
   hasInFlightRemoteInvokes,
+  publishHostTaskActivity,
   pushSessionActivityToController,
   pushToTopicSubscribers,
   dropAllControllers,
@@ -90,14 +103,13 @@ export const {
   purgeRevokedController,
   wireInboundDispatch,
   hasRemoteInvokeWorkForPeer,
+  remoteInvokeEpoch,
   flushRemoteInvokeResultOutboxOnReconnect,
   flushMakerEventBatchesOnReconnect,
   runInvoke,
   hasProviderShares,
   providerShareActiveControllers,
   revokeProviderShareControllers,
-  revokeControllerModelUse,
-  notifyControllerModelUseRestored,
   abortProviderShareReshareRuns,
   __testing,
   remoteAgentLimitUsage
@@ -108,6 +120,8 @@ export const {
   },
   configureStandbyGuestCleanup,
   prepareShareAvailability,
+  isRemoteProviderInvocationAllowed,
+  readZhipuCodingPlanAccountUsage,
   readKimiCodingAccountUsage,
   readOpenCodeGoAccountUsage,
   executeTaskTags: (...args) => executeTaskTags(...args),
@@ -116,6 +130,7 @@ export const {
   stopFilePeers: (...args) => stopFilePeers(...args),
   requestTaskMigration: (...args) => requestTaskMigration(...args),
   delegatedProviderShareGuestAccess,
+  locallyProvenProviderShareDelegation,
   delegatedProviderShareLeases,
   invalidateProviderShareDelegation,
   app,
@@ -153,14 +168,18 @@ export const {
   admitSharedTaskFsWatchTopics: (...args) => admitSharedTaskFsWatchTopics(...args),
   transcribeRemoteVoiceInput: (...args) => transcribeRemoteVoiceInput(...args),
   readTelegramRemoteStatus: (...args) => readTelegramRemoteStatus(...args),
-  setTelegramRemoteOnline: (...args) => setTelegramRemoteOnline(...args),
+  setTelegramRemoteOnline: request => setTelegramRemoteOnline(request),
   adviseAndRecordVoiceInputDictionaryLearning: (...args) => adviseAndRecordVoiceInputDictionaryLearning(...args),
   buildMobileDictionarySnapshot: (...args) => buildMobileDictionarySnapshot(...args),
+  mutateMobileDictionary: (...args) => mutateMobileDictionary(...args),
   setBroadcastTapListener: (...args) => setBroadcastTapListener(...args),
   broadcastTap,
   RECOVERY_CHECKPOINT_MARKER,
   sanitizeBotAuthorizationMetaForRemote: (...args) => sanitizeBotAuthorizationMetaForRemote(...args),
   projectInteractionDismissedForRemote: (...args) => projectInteractionDismissedForRemote(...args),
   projectInteractionRequestForRemote: (...args) => projectInteractionRequestForRemote(...args),
-  remoteWorkingDirRejectionToIpcError: (...args) => remoteWorkingDirRejectionToIpcError(...args)
+  remoteWorkingDirRejectionToIpcError: (...args) => remoteWorkingDirRejectionToIpcError(...args),
+  // Created by the device-link service once it starts; read per request.
+  sshAccessTarget: () => currentSshAccessTarget(),
+  remoteVoiceCall: () => getRemoteVoiceCallBridge(),
 });

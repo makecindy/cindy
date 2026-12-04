@@ -1,3 +1,4 @@
+import { createOrcaTeamEnd } from '../orcaTeamEnd.js';
 import { admitTaskAction, captureTaskActionGuard } from '../taskActionAuthorization.js';
 import { describe, expect, it, vi } from 'vitest';
 import {readFileSync} from 'node:fs';
@@ -41,12 +42,141 @@ function createWorker(overrides: Partial<OrcaWorkerRecordSnapshot> = {}): OrcaWo
 }
 
 describe('model Orca cleanup authority', () => {
+  // #11060 P2: unit, archiveWorker's normal close refusal without a native probe
+  // must preserve the caller's expired completion stamp, not report ordinary busy.
+  it('preserves archive authority errors after an idle close normally refuses', async () => {
+    let allowed = true;
+    const revoked = Object.assign(new Error('completion stamp expired'), { code: 'STALE_REVISION' });
+    const { service, deps, setWorker, getWorker } = createDeps({
+      getLiveSession: () => ({ isTurnRunning: () => false }),
+      closeWorkerSessionIfIdle: vi.fn(async () => { allowed = false; return false; }),
+    });
+    setWorker(createWorker({ status: 'done' }));
+    await expect(service.archiveWorker({ callerLeadSessionId: 'lead-1', workerId: 'worker-1', onlyIfIdle: true,
+      beforeArchive: async () => { if (!allowed) throw revoked; },
+    })).rejects.toBe(revoked);
+    expect(getWorker().status).toBe('done');
+    expect(deps.closeWorkerSession).not.toHaveBeenCalled();
+    expect(deps.archiveWorkerSession).not.toHaveBeenCalled();
+  });
+  // #11060: unit, real idleWorker -> terminal retry. Probe rejection coverage
+  // misses a normal false close and the asynchronous rollback/capture afterward.
+  // Revoking the original guard at any boundary must not install a fresh retry.
+  it.each(['close', 'rollback', 'capture'] as const)(
+    'does not renew a refused close after authority expires during %s', async (phase) => {
+      let allowed = true;
+      const revoked = Object.assign(new Error('authority expired'), { code: 'STALE_REVISION' });
+      const guard = async () => { if (!allowed) throw revoked; };
+      const captureDeliveryAuthority = vi.fn(async () => {
+        if (phase === 'capture') allowed = false;
+        return async () => {};
+      });
+      const close = vi.fn(async () => {
+        if (phase === 'close') allowed = false;
+        return false;
+      });
+      const { service, deps, setWorker, getWorker } = createDeps({
+        getLiveSession: () => null, closeWorkerSessionIfIdle: close, captureDeliveryAuthority,
+      });
+      const restore = deps.restoreWorkerDoneIfIdle;
+      deps.restoreWorkerDoneIfIdle = async (id) => {
+        const restored = await restore(id);
+        if (phase === 'rollback') allowed = false;
+        return restored;
+      };
+      setWorker(createWorker({ status: 'done' }));
+      await expect(service.idleWorker({ callerLeadSessionId: 'lead-1', workerId: 'worker-1', expectedStatus: 'done' },
+        { assertCurrent: guard })).rejects.toBe(revoked);
+      expect(getWorker().status).toBe('done');
+      expect(captureDeliveryAuthority).toHaveBeenCalledTimes(phase === 'capture' ? 1 : 0);
+      close.mockResolvedValue(true);
+      await service.handleWorkerTerminalTurn({ sessionId: 'worker-session-1', status: 'done', finalText: 'complete' });
+      expect(close).toHaveBeenCalledOnce();
+      expect(getWorker().status).toBe('done');
+    },
+  );
+  // Unit #11060 review: a guard rejected after the native probe must preserve
+  // its error and roll back done, without acquiring fresh deferred authority.
+  it.each([
+    { action: 'idle', probe: 'idle' }, { action: 'archive', probe: 'idle' },
+    { action: 'idle', probe: 'busy' }, { action: 'idle', probe: 'failed' },
+  ] as const)('propagates $action authority revocation during the $probe background probe', async ({ action, probe }) => {
+    let allowed = true;
+    const revoked = Object.assign(new Error('authority expired'), {
+      code: action === 'idle' ? 'PERMISSION_DENIED' : 'STALE_REVISION',
+    });
+    const guard = async () => { if (!allowed) throw revoked; };
+    const runtime = {
+      isTurnRunning: () => false, getTurnGeneration: () => 1,
+      hasLiveBackgroundWork: async () => {
+        allowed = false;
+        if (probe === 'failed') throw new Error('probe failed');
+        return probe === 'busy';
+      },
+    };
+    const captureDeliveryAuthority = vi.fn(async () => async () => {});
+    const { service, deps, setWorker, getWorker } = createDeps({
+      getLiveSession: () => runtime, captureDeliveryAuthority,
+    });
+    setWorker(createWorker({ status: 'done' }));
+    const result = action === 'idle'
+      ? service.idleWorker({ callerLeadSessionId: 'lead-1', workerId: 'worker-1', expectedStatus: 'done' }, { assertCurrent: guard })
+      : service.archiveWorker({ callerLeadSessionId: 'lead-1', workerId: 'worker-1', onlyIfIdle: true, beforeArchive: guard });
+    await expect(result).rejects.toBe(revoked);
+    expect(getWorker().status).toBe('done');
+    expect(captureDeliveryAuthority).not.toHaveBeenCalled();
+    await service.handleWorkerTerminalTurn({ sessionId: 'worker-session-1', status: 'done', finalText: 'complete' });
+    expect(deps.closeWorkerSessionIfIdle).not.toHaveBeenCalled();
+    expect(deps.archiveWorkerSession).not.toHaveBeenCalled();
+    expect(getWorker().status).toBe('done');
+  });
   const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
   const callbacks = source.slice(source.indexOf('    switchFocus: async ('), source.indexOf('    listAvailableModels: async ('));
-  const disable = source.slice(source.indexOf('  async function clearLeadOrcaRoleState('), source.indexOf('  ipcMain.handle(MAKER_INVOKE.SESSION_DISABLE_ORCA'));
+  const disable = source.slice(source.indexOf('  async function clearLeadOrcaRoleState('), source.indexOf('  setSideChatArchiveCleanup('));
   function compile(bindings: Record<string, unknown>, text = `return ({${callbacks}});`) {
-    return new Function(...Object.keys(bindings), ts.transpileModule(text, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText)(...Object.values(bindings));
+    return new Function('createOrcaTeamEnd', ...Object.keys(bindings), ts.transpileModule(text, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText)(createOrcaTeamEnd, ...Object.values(bindings));
   }
+
+  it('leaves the team retryable when strict close fails after draining a Worker delivery', async () => {
+    const events: string[] = [];
+    let releaseDelivery!: () => void;
+    const delivery = new Promise<void>(resolve => { releaseDelivery = resolve; });
+    const closeSession = vi.fn(async () => { events.push('close'); }).mockRejectedValueOnce(new Error('close failed'));
+    const archiveWorkersByTeam = vi.fn(async (_team, beforeWrite: () => Promise<void>) => {
+      await delivery;
+      events.push('worker locks held');
+      await beforeWrite();
+      events.push('workers archived');
+      return [];
+    });
+    const revokeLeadBriefing = vi.fn();
+    const run = compile({
+      acpLeadBriefings: { revoke: revokeLeadBriefing },
+      getActiveTeamByLead: async () => ({ id: 'team-1' }),
+      getSessionOrcaRole: async () => 'lead',
+      listWorkersByLead: async () => [createWorker()],
+      maker: { getSession: () => ({ isTurnRunning: () => false, setVendorOptions: vi.fn() }), closeSession },
+      orcaTeamService: { clearAutoBridgeState: vi.fn() },
+      orcaWorkerResumeScheduler: { cancel: vi.fn() },
+      cleanupPendingInteractionsForSession: vi.fn(), forgetKnownOrcaWorkerSession: vi.fn(),
+      captureSessionRecycleScope: vi.fn(), archiveWorkersByTeam,
+      reconcileInactiveTeamWorkersForLead: vi.fn(), recycleSessionWorktreeForStatusChange: vi.fn(),
+      markTeamEnded: async () => { events.push('team ended'); },
+      markWorkersStatusByTeam: vi.fn(), orcaRemoteWorkers: { releaseEnded: vi.fn() },
+      setSessionOrcaRole: vi.fn(), knownNonOrcaSessionIds: new Set(),
+      log: { warn: vi.fn(), info: vi.fn() },
+    }, `${disable}\nreturn disableOrcaInternal;`);
+    const first = run('lead-1', undefined, true);
+    await vi.waitFor(() => expect(archiveWorkersByTeam).toHaveBeenCalledTimes(1));
+    expect(closeSession).not.toHaveBeenCalled();
+    releaseDelivery();
+    await expect(first).rejects.toThrow('close failed');
+    expect(events).toEqual(['worker locks held']);
+    expect(revokeLeadBriefing).not.toHaveBeenCalled();
+    await expect(run('lead-1', undefined, true)).resolves.toEqual({ ok: true });
+    expect(events).toEqual(['worker locks held', 'worker locks held', 'close', 'team ended', 'workers archived']);
+    expect(revokeLeadBriefing).toHaveBeenCalledExactlyOnceWith('lead-1');
+  });
   it.each(['idleWorker', 'archiveWorker'].flatMap(action => ['revoked', 'close-error', 'healthy'].map(outcome => ({ action, outcome }))))(
     'preserves $action close semantics after abort: $outcome', async ({ action, outcome }) => {
       let allowed = true;
@@ -160,7 +290,8 @@ describe('model Orca cleanup authority', () => {
         listWorkersByLead: async () => { if (phase === 'lookup') allowed = false; return [createWorker()]; },
         maker: { getSession: () => ({ isTurnRunning: () => false, setVendorOptions: vi.fn() }), closeSession: close },
         orcaTeamService: { clearAutoBridgeState: vi.fn(() => { if (phase === 'before-close') allowed = false; }) },
-                setSessionOrcaRole: vi.fn(), knownNonOrcaSessionIds: new Set(),
+        setSessionOrcaRole: vi.fn(), knownNonOrcaSessionIds: new Set(),
+        acpLeadBriefings: { revoke: vi.fn() },
         reconcileInactiveTeamWorkersForLead: vi.fn(async () => { if (phase === 'before-close') allowed = false; return ['worker-session-1']; }),
         recycleSessionWorktreeForStatusChange: vi.fn(), captureSessionRecycleScope: vi.fn(),
         cleanupPendingInteractionsForSession: vi.fn(), forgetKnownOrcaWorkerSession: vi.fn(),
@@ -481,6 +612,7 @@ function createDeps(overrides: Partial<OrcaTeamServiceDeps> = {}) {
       queuePaused: false,
     })),
     getWorkerQueuePaused: vi.fn(() => false),
+    getWorkerQueueHeld: vi.fn(() => false),
     sendAutoBridgeToLead: vi.fn(async () => ({ accepted: true })),
     getSessionQueueSnapshot: vi.fn(async () => ({
       pendingQueue: [],
@@ -496,6 +628,8 @@ function createDeps(overrides: Partial<OrcaTeamServiceDeps> = {}) {
     mergeQueuedMessages: vi.fn(() => true),
     steerStoredQueuedMessage: vi.fn(async () => ({ kind: 'steered' as const })),
     moveQueuedMessage: vi.fn(() => 0),
+    holdQueuedMessage: vi.fn(),
+    releaseQueueHold: vi.fn(),
     log: {
       warn: vi.fn(),
       info: vi.fn(),
@@ -721,6 +855,30 @@ describe('OrcaTeamService', () => {
     );
     expect(vi.mocked(deps.resumeWorkerSession).mock.invocationCallOrder[0]).toBeLessThan(
       vi.mocked(deps.dispatchWorkerMessage).mock.invocationCallOrder[0]!,
+    );
+  });
+
+  // 2026-11-17: a Lead staged a new source for Workers stopped at their Claude subscription
+  // usage limit, then send_to_worker failed with SUBSCRIPTION_ACCOUNT_LIMITED: the dormant
+  // Worker was woken on its old route before delivery applied the staged choice. Delivery owns
+  // that start when a choice is staged. Tier: unit (injected deps, production send entry).
+  it('lets delivery start a dormant worker on its staged route instead of waking the old one', async () => {
+    const { deps, service, setWorker } = createDeps({
+      hasPendingAgentSwitch: vi.fn((sessionId: string) => sessionId === 'worker-session-1'),
+    });
+    setWorker(createWorker({ status: 'error' }));
+
+    await expect(
+      service.sendToWorker({
+        callerLeadSessionId: 'lead-1',
+        targetSessionId: 'worker-1',
+        message: '继续',
+      }),
+    ).resolves.toMatchObject({ ok: true });
+
+    expect(deps.resumeWorkerSession).not.toHaveBeenCalled();
+    expect(deps.dispatchWorkerMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ targetSessionId: 'worker-session-1', message: '继续' }),
     );
   });
 
@@ -978,6 +1136,7 @@ describe('OrcaTeamService', () => {
         throw new Error('stop rejected');
       }),
       getWorkerQueuePaused: vi.fn(() => true),
+      getWorkerQueueHeld: vi.fn(() => false),
     });
 
     await expect(
@@ -1236,6 +1395,28 @@ describe('OrcaTeamService', () => {
     expect(deps.dispatchWorkerMessage).not.toHaveBeenCalled();
     expect(deps.updateWorkerStatus).not.toHaveBeenCalled();
     expect(deps.broadcastOrcaWorkerChanged).not.toHaveBeenCalled();
+  });
+
+  // 2026-11-17: the Lead only saw AGENT_NOT_READY with the raw account code and could not
+  // tell that another route continues the same Worker. Unit: production send entry; the code
+  // stays AGENT_NOT_READY, the original message is kept after the explanation.
+  it('explains a subscription usage limit on sendToWorker and how to continue the same worker', async () => {
+    const original = '[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset\nresetAtMs=1794878999000';
+    const { service } = createDeps({
+      resumeWorkerSession: vi.fn(async () => { throw new Error(original); }),
+    });
+
+    const result = await service.sendToWorker({
+      callerLeadSessionId: 'lead-1',
+      targetSessionId: 'worker-session-1',
+      message: '继续',
+    });
+
+    expect(result).toMatchObject({ ok: false, errorCode: 'AGENT_NOT_READY' });
+    const message = result.ok ? '' : result.message;
+    expect(message).toContain(`until ${new Date(1794878999000).toISOString()}`);
+    expect(message).toContain('set_worker_runtime');
+    expect(message.endsWith(original)).toBe(true);
   });
 
   it.each([
@@ -1521,13 +1702,16 @@ describe('OrcaTeamService', () => {
     expect(h.getWorker().status).toBe('running');
   });
 
-  it('cancels a queued dispatch when delivery authority is revoked', async () => {
+  it('cancels an accepted queue item when its linked Lead is archived before the team ends', async () => {
     let delayed: (() => void | Promise<void>) | undefined;
-    let deliverable = true;
+    const row = { status: 'active', sideChatClosePending: false,
+      clearedAt: null, permissionMode: 'auto', planModeEnabled: false };
+    const baselines = captureOrcaDeliveryBaselines({ row, live: null });
     const h = createDeps({
       captureControlAuthority: async () => async () => {},
       captureDeliveryAuthority: async () => async () => {
-        if (!deliverable) throw new Error('Orca task is no longer deliverable');
+        if (evaluateOrcaDeliveryScope({ ...baselines, row, live: null }) !== 'ok')
+          throw new Error('Orca task is no longer deliverable');
       },
       dispatchWorkerMessage: vi.fn(async (params) => {
         delayed = () =>
@@ -1553,7 +1737,8 @@ describe('OrcaTeamService', () => {
       targetSessionId: 'worker-session-1',
       message: 'queued before the team ended',
     });
-    deliverable = false;
+    row.status = 'archived';
+    row.sideChatClosePending = true;
 
     await expect(delayed!()).rejects.toBeInstanceOf(AcceptedCallbackDispatchCancelled);
     expect(h.getWorker().status).toBe('idle');
@@ -2592,6 +2777,42 @@ describe('OrcaTeamService', () => {
     ]);
   });
 
+  // Regression: unexpected stream EOF closes the crashing runtime immediately before
+  // handleWorkerTerminalTurn finishes its async lookups; with no replacement runtime,
+  // the closed runtime still owns this terminal and must settle worker status to error.
+  it('settles worker status to error when the captured runtime closes without replacement', async () => {
+    const leadMessages: string[] = [];
+    let live: { isTurnRunning(): boolean; getTurnGeneration(): number } | null = {
+      isTurnRunning: () => true,
+      getTurnGeneration: () => 1,
+    };
+    const { getWorker, service } = createDeps({
+      getLiveSession: vi.fn(() => live),
+      sendAutoBridgeToLead: vi.fn(async (_leadSessionId, message) => {
+        leadMessages.push(message);
+        return { accepted: true };
+      }),
+    });
+    await service.sendToWorker({
+      callerLeadSessionId: 'lead-1',
+      targetSessionId: 'worker-session-1',
+      message: 'run task before stream eof',
+    });
+    const capture = service.captureWorkerTerminalTurn('worker-session-1');
+    // Simulate runtime closing immediately after emitting session_event_loop_crashed.
+    live = null;
+    await service.handleWorkerTerminalTurn({
+      sessionId: 'worker-session-1',
+      status: 'error',
+      finalText: '',
+      diagnostic: 'Session event loop stopped unexpectedly without a terminal event',
+      capture,
+    });
+    expect(getWorker().status).toBe('error');
+    expect(leadMessages).toHaveLength(1);
+    expect(leadMessages[0]).toContain('异常终止');
+  });
+
   it.each(['done', 'error'] as const)(
     'updates worker %s status, broadcasts, and auto-bridges pending output',
     async (status) => {
@@ -2631,7 +2852,7 @@ describe('OrcaTeamService', () => {
         expect(leadMessages[0]).toMatch(/^\[Auto-bridged: worker 异常终止\]\n\n完成了\n\n\(Host note: /);
         expect(leadMessages[0]).toContain('session_id: worker-session-1');
         expect(leadMessages[0]).toContain('send_to_worker');
-        expect(leadMessages[0]).toContain('set_session_runtime');
+        expect(leadMessages[0]).toContain('set_worker_runtime');
       }
     },
   );
@@ -2781,6 +3002,56 @@ describe('OrcaTeamService', () => {
       'broadcastOrcaWorkerChanged',
     ]);
   });
+
+  // #11042 (unit): done acknowledgement previously ignored native background
+  // work and lost the retry after closeIfIdle refused tracked work/continuations.
+  it.each(['native-work', 'probe-failed', 'close-refused'] as const)(
+    'defers done acknowledgement for %s until a later terminal', async (kind) => {
+      const runtime = {
+        isTurnRunning: () => false,
+        getTurnGeneration: () => 1,
+        hasLiveBackgroundWork: vi.fn(async () => false),
+      };
+      const { deps, service, setWorker, getWorker } = createDeps({ getLiveSession: () => runtime });
+      setWorker(createWorker({ status: 'done' }));
+      if (kind === 'native-work') runtime.hasLiveBackgroundWork.mockResolvedValueOnce(true);
+      if (kind === 'probe-failed') runtime.hasLiveBackgroundWork.mockRejectedValueOnce(new Error('unknown'));
+      if (kind === 'close-refused') vi.mocked(deps.closeWorkerSessionIfIdle).mockResolvedValueOnce(false);
+      await expect(service.idleWorker({ callerLeadSessionId: 'lead-1', workerId: 'worker-1', expectedStatus: 'done' }))
+        .resolves.toMatchObject({ ok: false, errorCode: 'WORKER_STATE_CHANGED' });
+      expect(getWorker()?.status).toBe('done');
+      expect(deps.closeWorkerSession).not.toHaveBeenCalled();
+      await service.handleWorkerTerminalTurn({ sessionId: 'worker-session-1', status: 'done', finalText: 'complete' });
+      expect(getWorker()?.status).toBe('idle');
+    },
+  );
+
+  it.each(['generation', 'runtime', 'queue'] as const)(
+    'does not close a worker changed during the native probe: %s', async (change) => {
+      let generation = 1;
+      let queued = false;
+      const runtime = {
+        isTurnRunning: () => false,
+        getTurnGeneration: () => generation,
+        hasLiveBackgroundWork: async () => {
+          if (change === 'generation') generation++;
+          if (change === 'runtime') current = { ...runtime };
+          if (change === 'queue') queued = true;
+          return false;
+        },
+      };
+      let current = runtime;
+      const { deps, service, setWorker, getWorker } = createDeps({
+        getLiveSession: () => current,
+        hasPendingWorkerInput: async () => queued,
+      });
+      setWorker(createWorker({ status: 'done' }));
+      await expect(service.idleWorker({ callerLeadSessionId: 'lead-1', workerId: 'worker-1', expectedStatus: 'done' }))
+        .resolves.toMatchObject({ ok: false });
+      expect(getWorker().status).toBe('done');
+      expect(deps.closeWorkerSessionIfIdle).not.toHaveBeenCalled();
+    },
+  );
 
   it('does not clear runtime or close a done worker when the conditional idle update loses a race', async () => {
     const { calls, deps, service, setWorker } = createDeps({
@@ -3136,7 +3407,7 @@ describe('OrcaTeamService', () => {
       message: 'worker worker-1 has an active turn',
     });
 
-    expect(deps.getLiveSession).toHaveBeenCalledTimes(1);
+    expect(deps.getLiveSession).toHaveBeenCalledWith('worker-session-1');
     expect(deps.closeWorkerSessionIfIdle).toHaveBeenCalledWith('worker-session-1');
     expect(deps.closeWorkerSession).not.toHaveBeenCalled();
     expect(deps.restoreWorkerDoneIfIdle).toHaveBeenCalledWith('worker-1');
@@ -3722,6 +3993,7 @@ describe('OrcaTeamService worker queued message control', () => {
         source: 'lead',
         content: '原始任务',
         consuming: false,
+        held: false,
       },
       {
         queuedMessageId: 'q-user',
@@ -3729,6 +4001,7 @@ describe('OrcaTeamService worker queued message control', () => {
         source: 'user',
         content: 'text-q-user',
         consuming: true,
+        held: false,
       },
       {
         queuedMessageId: 'q-sched',
@@ -3736,6 +4009,7 @@ describe('OrcaTeamService worker queued message control', () => {
         source: 'scheduler',
         content: 'text-q-sched',
         consuming: false,
+        held: false,
       },
     ]);
     expect(deps.getSessionQueueSnapshot).toHaveBeenCalledWith('worker-session-1');
@@ -3772,6 +4046,7 @@ describe('OrcaTeamService worker queued message control', () => {
             source: 'lead' as const,
             content: 'active dispatch',
             consuming: true,
+            held: false,
           },
           {
             queuedMessageId: 'pending',
@@ -3779,6 +4054,7 @@ describe('OrcaTeamService worker queued message control', () => {
             source: 'lead' as const,
             content: 'pending',
             consuming: false,
+            held: false,
           },
         ],
         isWorking: true,
@@ -4184,17 +4460,330 @@ it('release refuses an occupied send fence without waiting for it',async()=>{
 it('release closes under its own send fence and fails closed on close error',async()=>{
  const {deps,service,setWorker}=createDeps();setWorker(createWorker({status:'done'}));
  await service.archiveWorker({callerLeadSessionId:'lead-1',workerId:'worker-1',onlyIfIdle:true});
- expect(deps.closeWorkerSessionIfIdle).toHaveBeenCalledWith('worker-session-1',true);
+ expect(deps.closeWorkerSessionIfIdle).toHaveBeenCalledWith('worker-session-1',true,{ intent: 'explicit-release' });
  vi.mocked(deps.archiveWorkerSession).mockClear();vi.mocked(deps.closeWorkerSessionIfIdle).mockRejectedValue(new Error('close failed'));
  expect((await service.archiveWorker({callerLeadSessionId:'lead-1',workerId:'worker-1',onlyIfIdle:true})).ok).toBe(false);
  expect(deps.archiveWorkerSession).not.toHaveBeenCalled();
 });
 
+describe('Orca worker queue stop point', () => {
+  const leadOrigin = { kind: 'orca' as const, senderLabel: 'Lead', displayText: '原始任务' };
+
+  function queuedItem(clientId: string, origin?: AgentInputQueuedMessage['origin']) {
+    const text = `text-${clientId}`;
+    return {
+      clientId,
+      text,
+      persistedContent: text,
+      model: 'gpt-5.4',
+      effort: 'medium',
+      permissionMode: 'bypassPermissions',
+      workingDir: '/repo',
+      chatMessage: { clientId, role: 'user' as const, content: text, createdAt: '2026-07-21T00:00:00.000Z' },
+      createOpts: { agentKind: 'codex' as const, workingDir: '/repo', model: 'gpt-5.4' },
+      ...(origin ? { origin } : {}),
+    } satisfies AgentInputQueuedMessage;
+  }
+
+  function heldItem(clientId: string, origin?: AgentInputQueuedMessage['origin']) {
+    return { ...queuedItem(clientId, origin), held: true as const };
+  }
+
+  it('reports held rows and queue_held without changing the queue count', async () => {
+    const { service } = createDeps({
+      getSessionQueueSnapshot: vi.fn(async () => ({
+        pendingQueue: [heldItem('q-held', leadOrigin), queuedItem('q-after', leadOrigin)],
+        steeringClientIds: [],
+        consumingClientIds: [],
+        isWorking: false,
+        willQueue: true,
+        queuePaused: false,
+        queueHeld: true,
+      })),
+    });
+
+    const result = await service.listWorkerQueuedMessages({
+      callerLeadSessionId: 'lead-1',
+      workerRef: 'worker-1',
+    });
+
+    expect(result).toMatchObject({ ok: true, queueHeld: true });
+    if (!result.ok) throw new Error('unreachable');
+    expect(result.messages.map((entry) => [entry.queuedMessageId, entry.held])).toEqual([
+      ['q-held', true],
+      ['q-after', false],
+    ]);
+  });
+
+  it('refuses to steer or merge across the stop point', async () => {
+    const steerStoredQueuedMessage = vi.fn(async () => ({ kind: 'steered' as const }));
+    const mergeQueuedMessages = vi.fn(() => true);
+    const queue = [heldItem('q-held', leadOrigin), queuedItem('q-next', leadOrigin)];
+    const { service } = createDeps({
+      getSessionQueueSnapshot: vi.fn(async () => ({
+        pendingQueue: queue,
+        steeringClientIds: [],
+        consumingClientIds: [],
+        isWorking: false,
+        willQueue: true,
+        queuePaused: false,
+      })),
+      steerStoredQueuedMessage,
+      mergeQueuedMessages,
+      ensureWorkerQueueRestored: vi.fn(async () => true),
+    });
+
+    await expect(
+      service.steerWorkerQueuedMessage({
+        callerLeadSessionId: 'lead-1',
+        workerRef: 'worker-1',
+        queuedMessageId: 'q-held',
+      }),
+    ).resolves.toMatchObject({ ok: false, errorCode: 'MESSAGE_HELD' });
+    expect(steerStoredQueuedMessage).not.toHaveBeenCalled();
+
+    await expect(
+      service.mergeWorkerQueuedMessages({
+        callerLeadSessionId: 'lead-1',
+        workerRef: 'worker-1',
+        queuedMessageIds: ['q-held', 'q-next'],
+        message: '合并后',
+      }),
+    ).resolves.toMatchObject({ ok: false, errorCode: 'QUEUE_HAS_HELD' });
+    expect(mergeQueuedMessages).not.toHaveBeenCalled();
+  });
+
+  it('stops a merge that discovers the stop point inside the synchronous replacement', async () => {
+    // 权限复核前的快照里还没有停点;等复核回来时用户已经挂了停点。
+    // 合并必须在同一个无 await 临界区里按最新条目再判一次,否则会把停点删掉并当场发出。
+    let heldAtCheck = false;
+    const mergeQueuedMessages = vi.fn(
+      (_sessionId: string, _ids: string[], build: (targets: AgentInputQueuedMessage[]) => AgentInputQueuedMessage | null) =>
+        build([
+          queuedItem('q-a', leadOrigin),
+          { ...queuedItem('q-b', leadOrigin), held: true as const },
+        ]) !== null,
+    );
+    const { service } = createDeps({
+      getSessionQueueSnapshot: vi.fn(async () => ({
+        pendingQueue: [queuedItem('q-a', leadOrigin), queuedItem('q-b', leadOrigin)],
+        steeringClientIds: [],
+        consumingClientIds: [],
+        isWorking: false,
+        willQueue: true,
+        queuePaused: false,
+      })),
+      captureControlAuthority: async () => async () => {
+        heldAtCheck = true;
+      },
+      mergeQueuedMessages,
+    });
+
+    const result = await service.mergeWorkerQueuedMessages({
+      callerLeadSessionId: 'lead-1',
+      workerRef: 'worker-1',
+      queuedMessageIds: ['q-a', 'q-b'],
+      message: '合并后',
+    });
+
+    expect(heldAtCheck).toBe(true);
+    expect(mergeQueuedMessages).toHaveBeenCalledOnce();
+    expect(result.ok).toBe(false);
+  });
+
+  it('rejects moves across the stop point but keeps ordering on each side', async () => {
+    const moveQueuedMessage = vi.fn(() => 2);
+    const { service } = createDeps({
+      getSessionQueueSnapshot: vi.fn(async () => ({
+        pendingQueue: [
+          queuedItem('q-first', leadOrigin),
+          heldItem('q-held', leadOrigin),
+          queuedItem('q-after', leadOrigin),
+          queuedItem('q-last', leadOrigin),
+        ],
+        steeringClientIds: [],
+        consumingClientIds: [],
+        isWorking: false,
+        willQueue: true,
+        queuePaused: false,
+      })),
+      moveQueuedMessage,
+    });
+    const move = (queuedMessageId: string, position: number) =>
+      service.moveWorkerQueuedMessage({
+        callerLeadSessionId: 'lead-1',
+        workerRef: 'worker-1',
+        queuedMessageId,
+        position,
+      });
+
+    // position 是移动后的最终下标:[first, held, after, last] 里把 first 移到 1,
+    // 落点是 [held, first, after, last] —— first 跑到停点之后,拒绝。
+    await expect(move('q-first', 1)).resolves.toMatchObject({
+      ok: false,
+      errorCode: 'QUEUE_HELD_BOUNDARY',
+    });
+    // 从停点之后移到停点之前:同样跨侧。
+    await expect(move('q-after', 0)).resolves.toMatchObject({
+      ok: false,
+      errorCode: 'QUEUE_HELD_BOUNDARY',
+    });
+    expect(moveQueuedMessage).not.toHaveBeenCalled();
+
+    // 停点之后区间内的排序不受影响(在停点后的两条之间互换)。
+    await expect(move('q-last', 2)).resolves.toMatchObject({ ok: true });
+    // 停点条目自身可以移动。
+    await expect(move('q-held', 3)).resolves.toMatchObject({ ok: true, position: 2 });
+  });
+
+  it('keeps prefix ordering that does not cross the stop point', async () => {
+    const moveQueuedMessage = vi.fn(() => 0);
+    const { service } = createDeps({
+      getSessionQueueSnapshot: vi.fn(async () => ({
+        pendingQueue: [
+          queuedItem('q-first', leadOrigin),
+          queuedItem('q-second', leadOrigin),
+          heldItem('q-held', leadOrigin),
+        ],
+        steeringClientIds: [],
+        consumingClientIds: [],
+        isWorking: false,
+        willQueue: true,
+        queuePaused: false,
+      })),
+      moveQueuedMessage,
+    });
+
+    // [first, second, held] 里把 second 移到 0:仍在停点之前,不跨侧。
+    await expect(
+      service.moveWorkerQueuedMessage({
+        callerLeadSessionId: 'lead-1',
+        workerRef: 'worker-1',
+        queuedMessageId: 'q-second',
+        position: 0,
+      }),
+    ).resolves.toMatchObject({ ok: true });
+    expect(moveQueuedMessage).toHaveBeenCalledOnce();
+  });
+
+  it('rejects a move that would cross a stop point set during the authority check', async () => {
+    let settled = false;
+    const moveQueuedMessage = vi.fn(() => 0);
+    const { service } = createDeps({
+      // 复核前的快照还没有停点;复核返回时用户已经挂起了 q-second。
+      getSessionQueueSnapshot: vi.fn(async () => ({
+        pendingQueue: settled
+          ? [queuedItem('q-first', leadOrigin), heldItem('q-second', leadOrigin), queuedItem('q-third', leadOrigin)]
+          : [queuedItem('q-first', leadOrigin), queuedItem('q-second', leadOrigin), queuedItem('q-third', leadOrigin)],
+        steeringClientIds: [],
+        consumingClientIds: [],
+        isWorking: false,
+        willQueue: true,
+        queuePaused: false,
+      })),
+      captureControlAuthority: async () => async () => {
+        settled = true;
+      },
+      moveQueuedMessage,
+    });
+
+    await expect(
+      service.moveWorkerQueuedMessage({
+        callerLeadSessionId: 'lead-1',
+        workerRef: 'worker-1',
+        queuedMessageId: 'q-third',
+        position: 0,
+      }),
+    ).resolves.toMatchObject({ ok: false, errorCode: 'QUEUE_HELD_BOUNDARY' });
+    expect(moveQueuedMessage).not.toHaveBeenCalled();
+  });
+
+  it('marks a queued dispatch receipt when the target queue has a stop point', async () => {
+    const { deps, service } = createDeps({
+      getWorkerQueueHeld: vi.fn(() => true),
+    });
+    vi.mocked(deps.dispatchWorkerMessage).mockImplementationOnce(async (params) => ({
+      ok: true,
+      mode: 'queued',
+      clientId: 'q-receipt',
+      dispatchOutcome: {
+        kind: 'session-dispatch',
+        source: params.dispatchMeta.source,
+        dispatched: true,
+        wakeKind: 'queued',
+      },
+      targetTitle: 'Worker',
+      targetLastUserSendAt: null,
+    }));
+
+    const result = await service.sendToWorker({
+      callerLeadSessionId: 'lead-1',
+      targetSessionId: 'worker-session-1',
+      message: '任务',
+    });
+
+    expect(result).toMatchObject({ ok: true, wakeKind: 'queued', queueHeld: true });
+  });
+
+  it('lets the Lead set a stop point on its own dispatch and release its own queue', async () => {
+    let queue: AgentInputQueuedMessage[] = [queuedItem('q-mine', leadOrigin)];
+    const holdQueuedMessage = vi.fn(() => {
+      queue = [{ ...queue[0]!, held: true }];
+    });
+    const releaseQueueHold = vi.fn();
+    const { service } = createDeps({
+      getSessionQueueSnapshot: vi.fn(async () => ({
+        pendingQueue: queue,
+        steeringClientIds: [],
+        consumingClientIds: [],
+        isWorking: false,
+        willQueue: true,
+        queuePaused: false,
+        queueHeld: queue.some((entry) => entry.held === true),
+      })),
+      holdQueuedMessage,
+      releaseQueueHold,
+    });
+
+    await expect(
+      service.holdWorkerQueuedMessage({ callerLeadSessionId: 'lead-1', queuedMessageId: 'q-mine' }),
+    ).resolves.toEqual({ ok: true, workerId: null, queuedMessageId: 'q-mine' });
+    expect(holdQueuedMessage).toHaveBeenCalledWith('lead-1', 'q-mine', { assertAuthorized: undefined });
+
+    await expect(service.releaseOwnQueueHold({ callerLeadSessionId: 'lead-1' }))
+      .resolves.toEqual({ ok: true, released: true });
+    expect(releaseQueueHold).toHaveBeenCalledWith('lead-1', { assertAuthorized: undefined });
+  });
+
+  it('refuses a stop point on a worker row the Lead did not send', async () => {
+    const holdQueuedMessage = vi.fn();
+    const { service } = createDeps({
+      getSessionQueueSnapshot: vi.fn(async () => ({
+        pendingQueue: [queuedItem('q-user')],
+        steeringClientIds: [],
+        consumingClientIds: [],
+        isWorking: false,
+        willQueue: true,
+        queuePaused: false,
+        queueHeld: false,
+      })),
+      holdQueuedMessage,
+    });
+
+    await expect(
+      service.holdWorkerQueuedMessage({
+        callerLeadSessionId: 'lead-1',
+        workerRef: 'worker-1',
+        queuedMessageId: 'q-user',
+      }),
+    ).resolves.toMatchObject({ ok: false, errorCode: 'NOT_LEAD_MESSAGE' });
+    expect(holdQueuedMessage).not.toHaveBeenCalled();
+  });
+});
+
 describe('Orca delivery scope', () => {
   const permission = (mode: string, planEnabled = false) => ({ mode, planEnabled });
-  const row = (overrides: Partial<{
-    status: string; clearedAt: number | null; permissionMode: string; planModeEnabled: boolean;
-  }> = {}) => ({
+  const row = (overrides: Partial<NonNullable<Parameters<typeof evaluateOrcaDeliveryScope>[0]['row']>> = {}) => ({
     status: 'active',
     clearedAt: 100,
     permissionMode: 'bypassPermissions',
@@ -4262,6 +4851,11 @@ describe('Orca delivery scope', () => {
   it('keeps delivering for an archived task', () => {
     // Archived is reversible sidebar storage: it neither ends the team nor revokes the dispatch.
     expect(evaluate({ row: row({ status: 'archived' }) })).toBe('ok');
+  });
+
+  it('revokes queued delivery at the durable linked follow-up archive', () => {
+    expect(evaluate({ row: row({ status: 'archived', sideChatClosePending: false }) })).toBe('ok');
+    expect(evaluate({ row: row({ status: 'archived', sideChatClosePending: true }) })).toBe('task-gone');
   });
 
   it('rejects a task that was cleared, deleted or removed', () => {

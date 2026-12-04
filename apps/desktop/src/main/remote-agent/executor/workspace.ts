@@ -119,6 +119,8 @@ function stripAliasPrefix(input: string, from: string): string | null {
 }
 
 const WINDOWS_PATH = /^[A-Za-z]:|^[\\/]{2}/;
+/** 结构化路径在 POSIX 上仍未映射时，只有 drive 和反斜杠 UNC 才属于 Windows 主机路径。 */
+const UNMAPPED_WINDOWS_PATH = /^[A-Za-z]:|^\\\\/;
 
 /** 正文与脚本里的路径边界（含通配符/变量后缀）；若磁盘上存在同名延续，仍由 continuesName 保留字面目录名。 */
 const NAME_END = /[\s"'\x60<>()[\]{}|&;:,*?$%，。、；：！？（）【】《》「」『』“”‘’]/;
@@ -264,6 +266,15 @@ export function pathTextContext(key: string): PathTextContext {
   return isPathTextField(key) ? 'path' : 'text';
 }
 
+function isFollowedByColon(text: string, start: number): boolean {
+  for (let index = start; index < text.length; index += 1) {
+    const ch = text.charCodeAt(index);
+    if (ch === 0x3a) return true;
+    if (ch !== 0x20 && ch !== 0x09 && ch !== 0x0a && ch !== 0x0d) return false;
+  }
+  return false;
+}
+
 export function mapJsonPathText(
   text: string, project: (value: string, context: PathTextContext) => string, rootContext: PathTextContext = 'untyped',
   literals?: { record?(output: string, input: string): void; restore?(input: string, offset: number): string | undefined; replaced?(offset: number, input: string, output: string): void },
@@ -291,7 +302,7 @@ export function mapJsonPathText(
     }
     if (token === ':') return token;
     const decoded = JSON.parse(token) as string;
-    if (/^\s*:/.test(text.slice(offset + token.length))) {
+    if (isFollowedByColon(text, offset + token.length)) {
       const frame = frames.at(-1);
       if (frame?.type === 'object') frame.key = decoded;
       return token;
@@ -1103,7 +1114,14 @@ export class ExecutorWorkspace {
     const expanded = trimmed === '~' || trimmed.startsWith('~/')
       ? path.join(os.homedir(), trimmed.slice(1))
       : trimmed;
-    return path.resolve(this.mapAlias(baseDir), this.mapAlias(expanded));
+    const mapped = this.mapAlias(expanded);
+    // On POSIX, Node treats an unmapped Windows absolute path as a relative string
+    // (for example `C:/tmp` becomes `<workingDir>/C:/tmp`). Reject it before
+    // path.resolve can turn an agent-host path into a project-local path.
+    if (process.platform !== 'win32' && UNMAPPED_WINDOWS_PATH.test(mapped)) {
+      throw new ExecutorPathError('Windows absolute paths must be mapped before use');
+    }
+    return path.resolve(this.mapAlias(baseDir), mapped);
   }
 
   /** 真实路径是否落在工作目录或附加目录内(防符号链接与 `..` 借道)。 */

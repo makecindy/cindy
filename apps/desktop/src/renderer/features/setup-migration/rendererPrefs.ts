@@ -3,8 +3,13 @@
  * (theme, language, notifications, chat preferences…) is read for another computer or
  * written from one; window layout, device pickers and model memories never move.
  */
+import { isLocalePreference, LOCALE_STORAGE_KEY } from '../../../shared/locale';
+import { writeStoredLocale } from '@/lib/localePreference';
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { isPortableRendererPrefKey } from '../../../shared/setupMigration';
+import {
+  isPortableRendererPrefKey,
+  type SetupMigrationRendererPrefsItem,
+} from '../../../shared/setupMigration';
 
 const MAX_VALUE_LENGTH = 32 * 1024;
 const USER_PROMPT_KEY_PREFIX = 'userPrompt.value.';
@@ -37,17 +42,62 @@ export function readPortableRendererPrefs(
  * Writes the selected values this computer has not set itself; a preference already chosen
  * here (before or after the preview) is kept. Returns how many were written.
  */
-export function applyPortableRendererPrefs(
+export async function applyPortableRendererPrefs(
   values: Record<string, string>,
   storage: Storage = window.localStorage,
   ownerId: string | null = getDataOwnerGeneration().dataOwnerId,
-): number {
+): Promise<number> {
   let changed = 0;
+  // Commit the asynchronous language import after the other local preferences.
+  let language: string | undefined;
   for (const [key, value] of Object.entries(values)) {
     if (!isMovablePrefKey(key, ownerId) || typeof value !== 'string' || value.length > MAX_VALUE_LENGTH) continue;
     if (storage.getItem(key) !== null) continue;
+    if (key === LOCALE_STORAGE_KEY) {
+      language = value;
+      continue;
+    }
     storage.setItem(key, value);
     changed += 1;
   }
+  if (isLocalePreference(language) && await writeStoredLocale(language, storage, true)) changed += 1;
   return changed;
+}
+
+/**
+ * Compares the source computer's portable interface preferences against this window's storage:
+ * unset keys will be applied; already-set keys are kept (and counted separately when identical).
+ */
+export function diffPortableRendererPrefs(
+  values: Record<string, string>,
+  storage: Storage = window.localStorage,
+  ownerId: string | null = getDataOwnerGeneration().dataOwnerId,
+): { applyCount: number; keptCount: number; sameCount: number } {
+  let applyCount = 0;
+  let keptCount = 0;
+  let sameCount = 0;
+  for (const [key, value] of Object.entries(values)) {
+    if (!isMovablePrefKey(key, ownerId) || typeof value !== 'string' || value.length > MAX_VALUE_LENGTH) continue;
+    const current = storage.getItem(key);
+    if (current === null) {
+      applyCount += 1;
+    } else if (current === value) {
+      sameCount += 1;
+    } else {
+      keptCount += 1;
+    }
+  }
+  return { applyCount, keptCount, sameCount };
+}
+
+/** Refines Main's `rendererPrefs` plan item against this window's localStorage before review. */
+export function resolveRendererPrefsItem(
+  item: SetupMigrationRendererPrefsItem,
+  storage: Storage = window.localStorage,
+  ownerId: string | null = getDataOwnerGeneration().dataOwnerId,
+): SetupMigrationRendererPrefsItem {
+  if (item.state !== 'ready') return item;
+  const { applyCount, keptCount } = diffPortableRendererPrefs(item.values, storage, ownerId);
+  const state = applyCount > 0 ? 'ready' : keptCount > 0 ? 'kept' : 'present';
+  return state === item.state ? item : { ...item, state };
 }

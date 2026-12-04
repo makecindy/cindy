@@ -1,3 +1,4 @@
+import automations from './automations.json';
 import mcpApps from './mcpApps.json';
 import plugins from './plugins.json';
 import taskTags from './taskTags.json';
@@ -15,6 +16,7 @@ import composer from './composer.json';
 import deviceLink from './deviceLink.json';
 import devices from './devices.json';
 import files from './files.json';
+import giftCard from './giftCard.json';
 import groupChat from './groupChat.json';
 import home from './home.json';
 import interaction from './interaction.json';
@@ -30,6 +32,7 @@ import startup from './startup.json';
 import update from './update.json';
 
 export default {
+  automations,
   mcpApps,
   plugins,
   taskTags,
@@ -40,6 +43,7 @@ export default {
   deviceLink,
   devices,
   files,
+  giftCard,
   groupChat,
   home,
   interaction,

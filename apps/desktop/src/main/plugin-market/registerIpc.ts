@@ -1,3 +1,4 @@
+import { readConfirmedGhostUninstall } from '../cindy-brain/confirmedGhostUninstall.js';
 import os from 'node:os';
 
 import { ipcMain } from 'electron';
@@ -21,7 +22,7 @@ import {
   setGhostUninstallLedgerPreparer,
 } from '../cindy-brain/index.js';
 import { createLogger } from '../logger.js';
-import { getActiveAppSession } from '../appSessionState.js';
+import { getActiveAppSession, getActiveDataOwnerPushStamp } from '../appSessionState.js';
 import { markGhostRecommendationInstalled } from '../cindy-brain/ghostRecommendationStore.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
@@ -29,8 +30,10 @@ import { parseMarketSource } from './sources/parse.js';
 import { LocalIconRequestGate } from './localIconRequestGate.js';
 import {
   getPluginMarketService as service,
+  type PluginIdleUpgradeRuntimeConfig,
   type PluginMarketSnapshotOptions,
 } from './service.js';
+import type { PluginMarketRateLimitEvent } from './rateLimit.js';
 
 import { preparePluginShare } from './sharing.js';
 import { installLocalPluginShare, readLocalPluginShare, prepareLocalPluginShare, releaseLocalPluginShare, releaseLocalPluginSharesForCaller } from './localSharing.js';
@@ -39,6 +42,8 @@ const log = createLogger('plugin-market-ipc');
 let registered = false;
 const REMOVAL_NOTICE_AVAILABLE_CHANNEL = 'plugin-market:removal-notice-available';
 const UPDATE_CONSENT_HOLDS_CHANGED_CHANNEL = 'plugin-market:update-consent-holds-changed';
+/** Local display push for the window running an install; not on the device-link allowlist. */
+const INSTALL_PROGRESS_CHANNEL = 'plugin-market:install-progress';
 const localIconRequestGate = new LocalIconRequestGate();
 const localShareWindows = new Set<number>();
 
@@ -93,15 +98,25 @@ export function defaultMarketPluginSyncOutcome(
   return 'failed';
 }
 
+export interface SyncDefaultMarketPluginsOptions {
+  onRateLimited?: (info: PluginMarketRateLimitEvent) => void;
+}
+
 export async function syncDefaultMarketPlugins(
   trigger: PluginMarketSnapshotOptions['trigger'] = 'background',
+  options?: SyncDefaultMarketPluginsOptions,
 ): Promise<DefaultMarketPluginSyncOutcome> {
   try {
     let reconciliationOutcome: 'completed' | 'failed' | null = null;
+    const rateLimitState: { event: PluginMarketRateLimitEvent | null } = { event: null };
     const snapshot = await snapshotAndSignalRemovalNotice({
       trigger,
       onDefaultReconciliationOutcome: (outcome) => {
         reconciliationOutcome = outcome;
+      },
+      onRateLimited: (info) => {
+        rateLimitState.event = info;
+        options?.onRateLimited?.(info);
       },
     });
     const outcome = defaultMarketPluginSyncOutcome(
@@ -109,10 +124,17 @@ export async function syncDefaultMarketPlugins(
       reconciliationOutcome ?? 'completed',
     );
     if (outcome === 'failed') {
-      log.warn('default plugin startup sync incomplete', {
-        unavailableReason: snapshot.unavailableReason,
-        organizationAccessError: snapshot.organizationAccessError ?? null,
-      });
+      if (rateLimitState.event?.suppressedByCooldown) {
+        log.debug?.('default plugin startup sync skipped during rate-limit cooldown', {
+          trigger,
+          retryAfterMs: Math.max(0, rateLimitState.event.retryAt - Date.now()),
+        });
+      } else {
+        log.warn('default plugin startup sync incomplete', {
+          unavailableReason: snapshot.unavailableReason,
+          organizationAccessError: snapshot.organizationAccessError ?? null,
+        });
+      }
     }
     return outcome;
   } catch (error) {
@@ -131,6 +153,28 @@ export async function refreshForegroundMarketPlugins(): Promise<'completed' | 'f
     // A removal can succeed before a later maintenance step fails.
     signalRemovalNoticeAvailable();
   }
+}
+
+export function configurePluginIdleUpgradeGate(
+  config: PluginIdleUpgradeRuntimeConfig | null,
+): void {
+  service().configureIdleUpgradeGate(config);
+}
+
+export function notifyPluginIdleGlobalBusyActivity(): void {
+  service().notifyIdleGlobalBusyActivity();
+}
+
+export function notifyPluginIdleSystemResume(): void {
+  service().notifyIdleSystemResume();
+}
+
+export function notifyPluginIdleOwnerChanged(): void {
+  service().notifyIdleOwnerChanged();
+}
+
+export function disposePluginIdleUpgradeGate(): void {
+  service().disposeIdleUpgradeGate();
 }
 
 /**
@@ -174,9 +218,22 @@ export function registerPluginMarketIpc(): void {
     const query = requireObject(input, 'query');
     return invokePluginMarket(() => service().query(query));
   });
-  ipcMain.handle('plugin-market:recommendations', (event) => {
+  const activeProviderPages = new WeakMap<Electron.WebContents, symbol>();
+  ipcMain.handle('plugin-market:cancel-official-model-plugins', event => {
     assertTrustedAppRendererEvent(event);
-    return invokePluginMarket(() => service().recommendations());
+    activeProviderPages.delete(event.sender);
+  });
+  ipcMain.handle('plugin-market:official-model-plugins', (event, cursor: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const sender = event.sender;
+    const page = Symbol();
+    activeProviderPages.set(sender, page);
+    return invokePluginMarket(() => service().officialModelPlugins(cursor, () =>
+      !sender.isDestroyed() && activeProviderPages.get(sender) === page));
+  });
+  ipcMain.handle('plugin-market:recommendations', (event, pluginIds?: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    return invokePluginMarket(() => service().recommendations(pluginIds, 'public'));
   });
   ipcMain.handle('plugin-market:lookup', (event, ghostIds: unknown) => {
     assertTrustedAppRendererEvent(event);
@@ -187,10 +244,13 @@ export function registerPluginMarketIpc(): void {
     assertTrustedAppRendererEvent(event);
     return invokePluginMarket(async () => service().consumeRemovalNotice());
   });
-  ipcMain.handle('plugin-market:detail', (event, pluginId: unknown) => {
+  ipcMain.handle('plugin-market:detail', (event, pluginId: unknown, options?: { includeReadme?: boolean; includeUpdates?: boolean }) => {
     assertTrustedAppRendererEvent(event);
     return invokePluginMarket(() =>
-      service().detail(requireString(pluginId, 'pluginId'), { includeReadme: true }),
+      service().detail(requireString(pluginId, 'pluginId'), {
+        includeReadme: options?.includeReadme !== false,
+        includeUpdates: options?.includeUpdates === true,
+      }),
     );
   });
   ipcMain.handle('plugin-market:prepare-share', (event, pluginId: unknown, options: unknown) => {
@@ -283,6 +343,9 @@ export function registerPluginMarketIpc(): void {
         throwIpcError('INVALID_PARAMS', 'allowSourceReplacement must be a boolean');
       }
       const owner = getActiveAppSession();
+      // Every push carries the owner that started this install; after an account or mode switch
+      // the renderer drops it instead of drawing it on the new owner's plugin.
+      const ownerStamp = getActiveDataOwnerPushStamp();
       const previouslyInstalled = new Set(
         getGhostManager()
           .list()
@@ -303,6 +366,9 @@ export function registerPluginMarketIpc(): void {
               prompt: createWindowGhostInstallConsentPrompt(event.sender),
               initiator: 'user',
             },
+            onProgress: (progress) => {
+              if (!event.sender.isDestroyed()) event.sender.send(INSTALL_PROGRESS_CHANNEL, progress, ownerStamp);
+            },
           },
         );
         if (
@@ -319,10 +385,10 @@ export function registerPluginMarketIpc(): void {
       });
     },
   );
-  ipcMain.handle('plugin-market:uninstall', (event, pluginId: unknown) => {
+  ipcMain.handle('plugin-market:uninstall', (event, pluginId: unknown, target?: unknown) => {
     assertTrustedAppRendererEvent(event);
     return invokePluginMarket(() =>
-      service().uninstall(requireString(pluginId, 'pluginId')),
+      service().uninstall(requireString(pluginId, 'pluginId'), readConfirmedGhostUninstall(target)),
     );
   });
 

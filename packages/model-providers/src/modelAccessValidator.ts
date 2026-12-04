@@ -569,7 +569,9 @@ function modelEntryError(
       value.mode === "audio_speech" ||
       value.mode === "audio_transcription" ||
       value.mode === "realtime" ||
-      value.mode === "embedding");
+      value.mode === "embedding" ||
+      value.mode === "evaluation" ||
+      value.mode === "rerank");
   if (isV4StandaloneModel && supportedAgents.length > 0) {
     return `${path}.agents must be empty for a v4 Gateway standalone capability mode`;
   }
@@ -841,7 +843,7 @@ export function parseListModelsResponse(
           `response.models[${index}].availability must be available or requires_payment`,
         );
       }
-      const { availability, displayPricing: rawDisplayPricing, ...legacyShape } = raw;
+      const { availability, displayPricing: rawDisplayPricing, silentSwitch, ...legacyShape } = raw;
       // Optional presentation data evolves independently of model availability.
       // An unsupported quote must not reject the catalog or retain an older quote.
       const displayPricing = parseModelDisplayPricing(rawDisplayPricing);
@@ -861,7 +863,14 @@ export function parseListModelsResponse(
         MODEL_ACCESS_CATALOG_SCHEMA_VERSION,
       );
       if (error) return fail(error);
-      models.push({ ...(sanitized as PlainObject), availability, ...(displayPricing ? { displayPricing } : {}) });
+      const entry = sanitized as PlainObject;
+      const canSwitch = silentSwitch === true && Array.isArray(raw.agents) && raw.agents.length === 1 &&
+        Array.isArray(entry.agents) && entry.agents.length === 1;
+      models.push({
+        ...entry, availability,
+        ...(displayPricing ? { displayPricing } : {}),
+        ...(canSwitch ? { silentSwitch: true } : {}),
+      });
     }
     return ok({
       schemaVersion: MODEL_ACCESS_CATALOG_V5_SCHEMA_VERSION,
@@ -1227,6 +1236,8 @@ function registryEntryError(
           "audio_generation",
           "realtime",
           "embedding",
+          "evaluation",
+          "rerank",
         ].includes(routeMode as string),
     );
     if (error) return error;

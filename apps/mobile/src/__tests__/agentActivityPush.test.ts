@@ -15,7 +15,7 @@ const fixture = vi.hoisted(() => ({
     configureAccount: vi.fn(async () => {}),
     setState: vi.fn(),
     markStale: vi.fn(),
-    addListener: vi.fn(() => ({ remove: vi.fn() })),
+    addListener: vi.fn((_event: string, _notify: () => void) => ({ remove: vi.fn() })),
   },
 }));
 vi.mock("react-native", () => ({ Platform: { OS: "ios" }, AppState: fixture.appState }));
@@ -35,6 +35,7 @@ import {
   startActivityPushSync,
   unregisterActivityPush,
 } from "@/widgets/agentActivityPush";
+import { setMobileDebugSink } from "@/debug/mobileDebugLog";
 import { setMobileAuthOwner } from "@/auth/authOwnerGeneration";
 
 const registration = () => ({
@@ -60,7 +61,7 @@ const options = () => ({
   },
 });
 const fetchMock = vi.fn<typeof fetch>();
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { vi.unstubAllGlobals(); setMobileDebugSink(undefined); });
 beforeEach(() => {
   vi.clearAllMocks();
   vi.stubGlobal("__DEV__", true);
@@ -258,6 +259,13 @@ it("refreshes a stale registered activity on resume without publishing local dia
     await sync.sync(true);
     expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(opts.onRegistered).not.toHaveBeenCalledWith(false);
+    fetchMock.mockResolvedValue({ ok: true, status: 200 } as Response);
+    await sync.sync(true);
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(JSON.parse(fetchMock.mock.calls[3][1]!.body as string).refreshStale).toBe(true);
   } finally { sync.dispose(); vi.useRealTimers(); }
 });
 
@@ -294,5 +302,247 @@ it("keeps a confirmed server takeover when a rebuilt syncer fails to register", 
     await sync.sync();
     expect(fetchMock).toHaveBeenCalled();
     expect(opts.onRegistered).not.toHaveBeenCalledWith(false);
+  } finally { sync.dispose(); }
+});
+
+// Unit: reconnects used to reset both freshness observation and the 30s budget.
+// Existing tests only kept one syncer. Recreate it against the same activity and
+// observe actual HTTP payloads, including recovery on old/new native modules.
+it('preserves the recovery budget across syncers and sends an explicit bounded recovery hint', async () => {
+  vi.useFakeTimers();
+  const diagnostic = vi.fn();
+  setMobileDebugSink(diagnostic);
+  const recovery = {};
+  const opts = { ...options(), recovery };
+  fixture.native.getPushRegistration.mockResolvedValue({
+    ...registration(), activityId: 'live', updateToken: 'update', isStale: true,
+    confirmedAt: 100, staleAt: 200,
+  });
+  let sync = startActivityPushSync(opts);
+  try {
+    await sync.sync();
+    const body = JSON.parse(fetchMock.mock.calls[0][1]!.body as string);
+    expect(body.refreshStale).toBe(true);
+    expect(body).not.toHaveProperty('confirmedAt');
+    // The service ends an activity it cannot confirm once this date has passed.
+    expect(body.staleAt).toBe(200);
+    sync.dispose();
+    sync = startActivityPushSync(opts);
+    await sync.sync(true);
+    expect(fetchMock.mock.calls.filter(call => JSON.parse(call[1]!.body as string).refreshStale)).toHaveLength(1);
+    vi.advanceTimersByTime(30_000);
+    await sync.sync(true);
+    expect(JSON.parse(fetchMock.mock.calls.at(-1)![1]!.body as string).refreshStale).toBe(true);
+    // Timestamps move with every update: new content must not register again.
+    const count = fetchMock.mock.calls.length;
+    fixture.native.getPushRegistration.mockResolvedValue({
+      ...registration(), activityId: 'live', updateToken: 'update', isStale: false,
+      confirmedAt: 300, staleAt: 1200,
+    });
+    await sync.sync();
+    expect(fetchMock).toHaveBeenCalledTimes(count);
+    expect(diagnostic).toHaveBeenCalledWith("info", "lifecycle", ["activity-recovered"]);
+    expect(diagnostic).toHaveBeenCalledWith("debug", "lifecycle", ["activity-content", {
+      confirmedAt: 300, staleAt: 1200, stale: false,
+    }]);
+    // A different activity has an independent recovery budget.
+    fixture.native.getPushRegistration.mockResolvedValue({
+      ...registration(), activityId: 'next', updateToken: 'next', isStale: true,
+    });
+    await sync.sync();
+    expect(JSON.parse(fetchMock.mock.calls.at(-1)![1]!.body as string).refreshStale).toBe(true);
+  } finally { sync.dispose(); vi.useRealTimers(); }
+});
+
+// Unit: an expired activity the service could not recover stayed on the Lock
+// Screen until the system limit (offline phone, or a service with no source).
+// Existing cases only cover the recovery request, not its outcome. Drive the
+// real syncer: recovery inside the window keeps the activity, none ends it.
+it.each([true, false])("ends an activity still expired after its recovery window (recovery event=%s)", async (event) => {
+  vi.useFakeTimers();
+  const live = { ...registration(), activityId: "live", updateToken: "update" };
+  fixture.native.getPushRegistration.mockResolvedValue({ ...live, isStale: true, staleAt: 200 });
+  const sync = startActivityPushSync(options());
+  try {
+    await sync.sync();
+    fixture.native.getPushRegistration.mockResolvedValue({ ...live, isStale: false, staleAt: 1200 });
+    if (event) await sync.sync();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(fixture.native.setState).not.toHaveBeenCalled();
+    fixture.native.getPushRegistration.mockResolvedValue({ ...live, isStale: true, staleAt: 1200 });
+    await sync.sync();
+    await vi.advanceTimersByTimeAsync(19_000);
+    expect(fixture.native.setState).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(fixture.native.setState).toHaveBeenCalledExactlyOnceWith(null);
+  } finally { sync.dispose(); vi.useRealTimers(); }
+});
+
+// Unit, discussion_r4615525500: the real syncer must end the same stale
+// activity at its original deadline after disposal/recreation. Existing tests
+// only waited within one syncer. Reconnect before and after the 20s deadline;
+// fake timers keep this regression in the fast unit tier.
+it.each([10_000, 25_000])("preserves the expiry deadline across a reconnect after %sms", async (elapsed) => {
+  vi.useFakeTimers();
+  const opts = { ...options(), recovery: {} };
+  fixture.native.getPushRegistration.mockResolvedValue({
+    ...registration(), activityId: "live", updateToken: "update", isStale: true,
+  });
+  let sync = startActivityPushSync(opts);
+  try {
+    await sync.sync();
+    await vi.advanceTimersByTimeAsync(5_000);
+    sync.dispose();
+    await vi.advanceTimersByTimeAsync(elapsed - 5_000);
+    sync = startActivityPushSync(opts);
+    await sync.sync();
+    if (elapsed < 20_000) {
+      await vi.advanceTimersByTimeAsync(20_000 - elapsed - 1);
+      expect(fixture.native.setState).not.toHaveBeenCalled();
+    }
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fixture.native.setState).toHaveBeenCalledExactlyOnceWith(null);
+  } finally { sync.dispose(); vi.useRealTimers(); }
+});
+
+// The saved deadline belongs to one stale episode of one registration, not to
+// recovered content or a rotated token. Exercise both reset boundaries through
+// the same production entry so an old deadline cannot end a new recovery early.
+it.each(["recovered", "rotated"])("starts a new expiry window after %s registration", async (change) => {
+  vi.useFakeTimers();
+  const opts = { ...options(), recovery: {} };
+  const live = { ...registration(), activityId: "live", updateToken: "update", isStale: true };
+  fixture.native.getPushRegistration.mockResolvedValue(live);
+  let sync = startActivityPushSync(opts);
+  try {
+    await sync.sync();
+    await vi.advanceTimersByTimeAsync(10_000);
+    fixture.native.getPushRegistration.mockResolvedValue({ ...live,
+      ...(change === "recovered" ? { isStale: false } : { updateToken: "rotated" }),
+    });
+    await sync.sync();
+    if (change === "recovered") {
+      fixture.native.getPushRegistration.mockResolvedValue(live);
+      await sync.sync();
+    }
+    sync.dispose();
+    sync = startActivityPushSync(opts);
+    await sync.sync();
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(fixture.native.setState).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fixture.native.setState).toHaveBeenCalledExactlyOnceWith(null);
+  } finally { sync.dispose(); vi.useRealTimers(); }
+});
+
+// Unit, #13216: events during a failed PUT used to queue a complete registration
+// for every notification. Check native reads and the actual latest PUT on retry.
+it.each([false, true])("coalesces native events and backs off subsequent failures (background=%s)", async background => {
+  vi.useFakeTimers();
+  const opts = options();
+  const sync = startActivityPushSync(opts);
+  try {
+    await sync.sync();
+    let reject!: (reason: Error) => void;
+    fetchMock.mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail; }));
+    fixture.native.getPushRegistration.mockResolvedValue({ ...registration(), startToken: "intermediate" });
+    const attempt = sync.sync();
+    await vi.advanceTimersByTimeAsync(0);
+    const before = fixture.native.getPushRegistration.mock.calls.length;
+    fixture.native.getPushRegistration.mockResolvedValue({ ...registration(), startToken: "latest" });
+    const notify = fixture.native.addListener.mock.calls.at(-1)![1];
+    for (let i = 0; i < 100; i++) notify();
+    reject(new TypeError("offline"));
+    await attempt;
+    expect(fixture.native.getPushRegistration.mock.calls.length - before).toBe(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 429, headers: { "Retry-After": "5" } }));
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    // No subsequent event: the newest token is still owed to the service.
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    if (background) fixture.appState.currentState = "background";
+    await vi.advanceTimersByTimeAsync(1);
+    if (background) {
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      fixture.appState.currentState = "active";
+      await sync.sync(true);
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(JSON.parse(fetchMock.mock.calls[3][1]!.body as string).startToken).toBe("latest");
+  } finally { sync.dispose(); vi.useRealTimers(); }
+});
+
+// Unit, #13216: the stale transition and the retry can refer to the last
+// accepted token even though a different token's PUT started the backoff.
+it.each(["stale", "rotated", "cooldown"])("retains a deferred activity refresh through %s", async scenario => {
+  const recent = scenario !== "stale";
+  vi.useFakeTimers();
+  const live = { ...registration(), activityId: "live", updateToken: "accepted", isStale: false };
+  fixture.native.getPushRegistration.mockResolvedValue({ ...live, isStale: recent ? undefined : false });
+  const sync = startActivityPushSync(options());
+  try {
+    await sync.sync();
+    if (recent) await vi.advanceTimersByTimeAsync(28_000);
+    fixture.native.getPushRegistration.mockResolvedValue({ ...live, startToken: "changed" });
+    fetchMock.mockRejectedValueOnce(new TypeError("offline"));
+    await sync.sync();
+    fixture.native.getPushRegistration.mockResolvedValue({ ...live, isStale: true });
+    await sync.sync(recent);
+    if (scenario === "rotated") fixture.native.getPushRegistration.mockResolvedValue({ ...live, updateToken: "new", isStale: undefined });
+    await vi.advanceTimersByTimeAsync(1_000);
+    if (scenario === "cooldown") {
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1_000);
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(JSON.parse(fetchMock.mock.calls[2][1]!.body as string)).toMatchObject({
+      updateToken: scenario === "rotated" ? "new" : "accepted", refreshStale: true,
+    });
+  } finally { sync.dispose(); vi.useRealTimers(); }
+});
+
+// Unit, #13216: a real token change may outlive the foreground, but must not
+// start a background retry loop when the service stays unavailable.
+it("delivers one deferred native token change after lock and resumes on foreground", async () => {
+  vi.useFakeTimers();
+  const sync = startActivityPushSync(options());
+  try {
+    await sync.sync();
+    fixture.native.getPushRegistration.mockResolvedValue({ ...registration(), updateToken: "new" });
+    fetchMock.mockRejectedValue(new TypeError("offline"));
+    fixture.native.addListener.mock.calls.at(-1)![1]();
+    await vi.advanceTimersByTimeAsync(0);
+    fixture.appState.currentState = "background";
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    fixture.appState.currentState = "active";
+    fetchMock.mockResolvedValue({ ok: true } as Response);
+    await sync.sync(true);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(JSON.parse(fetchMock.mock.calls[3][1]!.body as string).updateToken).toBe("new");
+  } finally { sync.dispose(); vi.useRealTimers(); }
+});
+
+it("deduplicates identical registrations even when native dictionary keys arrive in randomized order", async () => {
+  const base = { ...registration(), activityId: "act-1", updateToken: "upd-1" };
+  const shuffledOrder = {
+    supportsInputPushToken: base.supportsInputPushToken,
+    updateToken: base.updateToken,
+    dismissed: base.dismissed,
+    startToken: base.startToken,
+    activityId: base.activityId,
+    enabled: base.enabled,
+    accountScope: base.accountScope,
+  };
+  fixture.native.getPushRegistration
+    .mockResolvedValueOnce(base)
+    .mockResolvedValue(shuffledOrder);
+  const sync = startActivityPushSync(options());
+  try {
+    await sync.sync();
+    await sync.sync();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   } finally { sync.dispose(); }
 });

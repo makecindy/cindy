@@ -1,3 +1,6 @@
+const path = require("node:path");
+const { readAlternateIcons } = require("./plugins/with-app-icons");
+
 // Keep beta-only EAS profiles out of the native runtime fingerprint.
 // Production profiles remain transparent: any production EAS/app config change
 // still changes the fingerprint and must be handled intentionally.
@@ -15,6 +18,13 @@ const sourceSkips = [
     : []),
 ];
 
+const appIconSources = [
+  "manifest.json",
+  ...readAlternateIcons().flatMap((icon) =>
+    [icon.light, icon.dark].filter(Boolean).map((file) => path.basename(file)),
+  ),
+].map((file) => `../../packages/maker-shared/app-icons/${file}`);
+
 module.exports = {
   // Hash patched native sources, not just dependency versions.
   preset: "strict",
@@ -26,6 +36,15 @@ module.exports = {
   // Adopting this boundary changes legacy hashes once; ship with a planned
   // native release, never label old installations compatible by overriding it.
   ignorePaths: [
+    // Native packages referenced by expoAutolinkingIos have their entire
+    // package directory hashed. Exclude gitignored build outputs so prebuild
+    // (agent-net-native/build-ios.mjs), multibox cache clones, or local SwiftPM
+    // builds do not drift the runtime fingerprint or break cross-worktree
+    // sim-app-cache reuse. Clean CI/release checkouts never contain these
+    // directories, so production/OTA fingerprints stay unchanged.
+    "../../packages/agent-net-native/dist/**/*",
+    "../../packages/agent-net-native/target/**/*",
+    "../../packages/remote-credentials-native/.build/**/*",
     "../../packages/remote-credentials-native/Sources/CredentialHost/**/*",
     "../../packages/remote-credentials-native/Sources/UnlockInspect/**/*",
     "../../packages/remote-credentials-native/Sources/DesktopNativeCaller/**/*",
@@ -55,6 +74,14 @@ module.exports = {
       reasons: ["native message menu assets"],
     }))
     .concat([
+      // Compiled into the iOS asset catalog by plugins/with-app-icons.js. Only
+      // the manifest and the artwork it names: the notes and the generation
+      // record beside them never reach the binary.
+      ...appIconSources.map((filePath) => ({
+        type: "file",
+        filePath,
+        reasons: ["alternate app icon artwork"],
+      })),
       ...["Cargo.toml", "Cargo.lock", "src", "include", "CindyAgentNetNative.podspec", "build-ios.mjs", "build-android.mjs"].map((entry) => ({
         type: entry === "src" || entry === "include" ? "dir" : "file",
         filePath: `../../packages/agent-net-native/${entry}`,
@@ -74,6 +101,11 @@ module.exports = {
         type: "dir",
         filePath: "plugins/communication-notifications",
         reasons: ["notification service extension native source"],
+      },
+      {
+        type: "dir",
+        filePath: "plugins/notification-content",
+        reasons: ["notification content extension native source"],
       },
       {
         type: "dir",

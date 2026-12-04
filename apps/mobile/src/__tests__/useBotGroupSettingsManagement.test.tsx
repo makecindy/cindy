@@ -48,6 +48,8 @@ beforeEach(() => {
       if (body.expectedRevision !== snapshot.room.revision) throw Object.assign(new Error('REVISION_CONFLICT'), { status: 409 });
       if (body.name !== undefined) snapshot.room.name = body.name;
       if (body.description !== undefined) snapshot.room.description = body.description;
+      if (body.allowMemberInvites !== undefined) snapshot.room.allow_member_invites = body.allowMemberInvites;
+      if (body.allowMemberMentionAll !== undefined) snapshot.room.allow_member_mention_all = body.allowMemberMentionAll;
       snapshot.room.revision++;
       return { revision: snapshot.room.revision };
     }
@@ -66,14 +68,14 @@ it('reads and saves cloud settings and offers offline companions without any hos
   expect(result.group).toMatchObject({ description: 'Original', singleSpeaker: true });
   expect(result.group?.members.find(member => member.actorId === id(3))?.homeDeviceId).toBe('pc');
   expect(candidates.rows.map(row => row.id)).toEqual([id(4)]);
-  await act(async () => { await result.act('update', { name: 'Renamed', description: 'Shared background', replyMode: 'mentioned', organizerBotId: id(3) }); });
-  expect(writes()[0]).toEqual([`/conversations/${id(1)}`, 'PATCH', { operationId: 'operation-1', expectedRevision: 4, name: 'Renamed', description: 'Shared background', responseMode: 'mentioned', organizerId: id(3) }, id(2)]);
-  expect(result.group).toMatchObject({ name: 'Renamed', description: 'Shared background', revision: 5 });
+  await act(async () => { await result.act('update', { name: 'Renamed', description: 'Shared background', replyMode: 'mentioned', organizerBotId: id(3), allowMemberInvites: true, allowMemberMentionAll: false }); });
+  expect(writes()[0]).toEqual([`/conversations/${id(1)}`, 'PATCH', { operationId: 'operation-1', expectedRevision: 4, name: 'Renamed', description: 'Shared background', responseMode: 'mentioned', organizerId: id(3), allowMemberInvites: true, allowMemberMentionAll: false }, id(2)]);
+  expect(result.group).toMatchObject({ name: 'Renamed', description: 'Shared background', revision: 5, allowMemberInvites: true, allowMemberMentionAll: false });
   await act(async () => { await result.act('add-member', { botId: id(4) }); await result.act('set-member-role', { actorId: id(3), role: 'admin' }); await result.act('remove-member', { actorId: id(3) }); });
   expect(writes().slice(1).map(call => call[2])).toEqual([
     { operationId: 'operation-2', actorId: id(4), action: 'invite' },
     { operationId: 'operation-3', actorId: id(3), action: 'role', role: 'admin' },
-    { operationId: 'operation-4', actorId: id(3), action: 'remove' },
+    { operationId: 'operation-4', actorId: id(3), action: 'leave' },
   ]);
 });
 
@@ -90,8 +92,30 @@ it.each(['member', 'guest'] as const)('keeps %s read-only based on account membe
   ]);
 });
 
+it('sets the execution computer for a phone-joined member without assuming a device', async () => {
+  snapshot.members[0].role = 'member';
+  snapshot.assistantComputers = [{ id: 'studio', name: 'Mac Studio' }];
+  snapshot.room.assistant_device_id = null;
+  const original = request.getMockImplementation()!;
+  request.mockImplementation(async (path, method, body, actor) => {
+    if (path.endsWith('/assistant-device') && method === 'POST') {
+      expect(actor).toBeUndefined();
+      snapshot.room.assistant_device_id = body.deviceId;
+      return { deviceId: body.deviceId };
+    }
+    return original(path, method, body, actor);
+  });
+  await render();
+  expect(result.group?.assistantDeviceId).toBeNull();
+  await act(async () => { await result.act('assistantDevice', { deviceId: 'studio' }); });
+  expect(result.group?.assistantDeviceId).toBe('studio');
+  expect(writes()).toHaveLength(1);
+});
+
 it('lets an ordinary member save notifications without a manager or online computer, and refreshes personal changes', async () => {
   snapshot.members[0].role = 'member';
+  // Unit regression for #13029: readback must distinguish inheriting from saving the same value.
+  snapshot.room.default_notification_scope = 'mentions';
   snapshot.reads = [{ thread_key: 'main', read_seq: '7', muted: false, notification_scope: null }];
   const original = request.getMockImplementation()!;
   request.mockImplementation(async (path, method, body, actor) => {
@@ -105,13 +129,113 @@ it('lets an ordinary member save notifications without a manager or online compu
   });
   await render();
   expect(result.editable).toBe(false);
+  expect(result.group).toMatchObject({ notificationMode: 'mentions', notificationModeInherited: true });
   await act(async () => { await result.act('notifications', { mode: 'mentions' }); });
   expect(writes()).toEqual([[`/conversations/${id(1)}/read`, 'POST', { operationId: 'operation-1', readSeq: '0', notificationMode: 'mentions' }]]);
-  expect(result.group?.notificationMode).toBe('mentions');
+  expect(result.group).toMatchObject({ notificationMode: 'mentions', notificationModeInherited: false });
+  snapshot.room.default_notification_scope = 'all';
+  await act(async () => { await result.refresh(); });
+  expect(result.group).toMatchObject({ notificationMode: 'mentions', notificationModeInherited: false });
   snapshot.reads[0].muted = true;
   source = { ...source, notificationMode: 'none' };
   await render();
   expect(result.group?.notificationMode).toBe('none');
+});
+
+// Unit regression: ordinary members can withdraw only their own companion. Prior coverage
+// exercised manager removal, not the actor identity/body required by the existing leave API.
+it('withdraws an owned companion as that actor without granting removal of other companions', async () => {
+  snapshot.members[0].role = 'member';
+  snapshot.members.push({ ...snapshot.members[1], id: id(8), ownerActorId: id(9) });
+  await render();
+  await act(async () => { await result.act('remove-member', { actorId: id(3) }); });
+  expect(writes()).toEqual([[`/conversations/${id(1)}/members`, 'POST',
+    { operationId: 'operation-1', actorId: id(3), action: 'leave' }, id(3)]]);
+  await act(async () => { await expect(result.act('remove-member', { actorId: id(8) })).rejects.toThrow('PERMISSION_DENIED'); });
+  expect(writes()).toHaveLength(1);
+  // Ownership revoked since the earlier snapshot must not be reused after refresh.
+  snapshot.members[1].ownerActorId = id(9);
+  await act(async () => { await result.refresh(); });
+  await act(async () => { await expect(result.act('remove-member', { actorId: id(3) })).rejects.toThrow('PERMISSION_DENIED'); });
+  expect(writes()).toHaveLength(1);
+});
+
+// Unit regression (#13127, direct path): the phone talking to the chat service had no 「群里的 Cindy」 switch.
+// As on Desktop it needs groupAssistant and a groupAssistantActorId Zod's uuid() accepts (the last
+// one has a valid shape but an invalid variant), and writes the same PATCH only as a manager.
+// Review on #13593: the value read back after your own write is the newest one, also offline.
+it('switches the group Cindy as a manager only on servers with groupAssistant', async () => {
+  snapshot.room.assistant = false;
+  let me: Record<string, unknown> = {};
+  let offline = false, snapshotDown = false;
+  let meGate: Promise<void> | undefined;
+  const original = request.getMockImplementation()!;
+  request.mockImplementation(async (path, method, body, actor) => {
+    if (offline || (snapshotDown && path.endsWith('/snapshot'))) throw new Error('NETWORK_ERROR');
+    if (path === '/me') { const answer = { actor: { id: id(2), kind: 'human' }, ...me }; await meGate; return answer; }
+    const saved = await original(path, method, body, actor);
+    if (method === 'PATCH' && body.assistant !== undefined) snapshot.room.assistant = body.assistant;
+    return saved;
+  });
+  for (const older of [{}, { capabilities: { groupAssistant: 1 } }, { capabilities: { groupAssistant: 1 }, groupAssistantActorId: 'cindy' },
+    { capabilities: { groupAssistant: 1 }, groupAssistantActorId: '00000000-0000-4000-0000-000000000001' }]) {
+    me = older;
+    await render(); await act(async () => { await result.refresh(); });
+    expect(result.group).not.toHaveProperty('assistantEnabled');
+    await act(async () => { await expect(result.act('set-assistant', { assistant: true })).rejects.toThrow('CHAT_UNAVAILABLE'); });
+  }
+  expect(writes()).toHaveLength(0);
+  me = { capabilities: { groupAssistant: 1 }, groupAssistantActorId: id(20) };
+  await act(async () => { await result.refresh(); });
+  expect(result.group).toMatchObject({ supportsGroupAssistant: true, assistantEnabled: false });
+  await act(async () => { await result.act('set-assistant', { assistant: true }); });
+  expect(writes()).toEqual([[`/conversations/${id(1)}`, 'PATCH', { operationId: 'operation-1', expectedRevision: 4, assistant: true }, id(2)]]);
+  expect(result.group).toMatchObject({ assistantEnabled: true, revision: 5 });
+  // A member is refused before any request, not only by a disabled switch.
+  snapshot.members[0].role = 'member';
+  await act(async () => { await result.refresh(); });
+  await act(async () => { await expect(result.act('set-assistant', { assistant: false })).rejects.toThrow('PERMISSION_DENIED'); });
+  expect(writes()).toHaveLength(1);
+  // Reopened offline over a chat page still at revision 4 (off): the read-back at revision 5 (on) is shown, read-only.
+  source = { ...source, supportsGroupAssistant: true, assistantEnabled: false };
+  h.enabled = false; await render();
+  offline = true; h.enabled = true; await render();
+  await act(async () => { await Promise.resolve(); });
+  expect(result).toMatchObject({ group: undefined, editable: false, reason: 'unavailable', shown: { revision: 4, assistantEnabled: true } });
+  // Review on #13593: reopened online, the read's snapshot fails first and the sheet shows the known value; its /me then
+  // arrives late and no longer offers the switch. The open sheet drops the row by itself (nothing renders it again),
+  // although the chat page's older copy still carries the flag.
+  let answer!: () => void;
+  h.enabled = false; await render();
+  offline = false; snapshotDown = true; me = {}; meGate = new Promise<void>(resolve => { answer = resolve; });
+  h.enabled = true; await render();
+  await act(async () => { await Promise.resolve(); });
+  expect(result).toMatchObject({ group: undefined, reason: 'unavailable', shown: { supportsGroupAssistant: true, assistantEnabled: true } });
+  await act(async () => { answer(); await meGate; });
+  expect(result.shown).toMatchObject({ supportsGroupAssistant: false });
+});
+
+// Review on #13593: the open sheet follows a newer 「群里的 Cindy」 value read elsewhere (another screen of the group)
+// without rendering again. Its own read is then behind what it shows, so it is not writable until it has read again.
+it('shows a newer group Cindy value read elsewhere on the open settings and reads again before writing', async () => {
+  snapshot.room.assistant = false;
+  let hold: Promise<void> | undefined;
+  const original = request.getMockImplementation()!;
+  request.mockImplementation(async (path, method, body, actor) => {
+    if (path === '/me') return { actor: { id: id(2), kind: 'human' }, capabilities: { groupAssistant: 1 }, groupAssistantActorId: id(20) };
+    if (path.endsWith('/snapshot')) await hold;
+    return original(path, method, body, actor);
+  });
+  await render(); await act(async () => { await result.refresh(); });
+  expect(result).toMatchObject({ editable: true, group: { revision: 4, assistantEnabled: false } });
+  // Someone turns it on; another screen reads revision 5 first, and this sheet's re-read waits.
+  snapshot.room = { ...snapshot.room, revision: 5, assistant: true };
+  let release!: () => void;
+  hold = new Promise<void>(resolve => { release = resolve; });
+  await act(async () => { h.api.client.groupAssistant(snapshot.room, id(2)); await Promise.resolve(); });
+  expect(result).toMatchObject({ editable: false, group: { assistantEnabled: true } });
+  await act(async () => { release(); await hold; });
+  await vi.waitFor(() => expect(result).toMatchObject({ editable: true, group: { revision: 5, assistantEnabled: true } }));
 });
 
 it('selects only an owned manager, never a foreign owner', async () => {
@@ -230,6 +354,23 @@ it('reuses an invitation receipt after a lost share response and clears it after
   request.mockResolvedValueOnce({ ...invite, token: 'B'.repeat(43) });
   await act(async () => { await result.invite(); });
   expect(writes().at(-1)?.[2].operationId).not.toBe(first[2].operationId);
+});
+
+// Unit: member invitation rights do not make the group's settings editable.
+it.each([false, true])('creates a friend link as a member only when enabled (%s)', async enabled => {
+  snapshot.members.forEach(member => { member.role = 'member'; });
+  snapshot.room.allow_member_invites = enabled;
+  await render();
+  expect(result.editable).toBe(false);
+  expect(result.group?.canInvite).toBe(enabled);
+  if (!enabled) {
+    await act(async () => { await expect(result.invite()).rejects.toThrow('PERMISSION_DENIED'); });
+    expect(writes()).toHaveLength(0);
+    return;
+  }
+  request.mockResolvedValueOnce({ token: 'A'.repeat(43), expiresAt: null, reusable: true });
+  await act(async () => { await expect(result.invite()).resolves.toMatchObject({ link: `${shareBase}/chat-invite/${shareId}` }); });
+  expect(writes().at(-1)).toEqual([`/conversations/${id(1)}/invite-links`, 'POST', expect.any(Object), id(2)]);
 });
 
 it.each(['account', 'group', 'manager'] as const)('does not reuse an uncertain invitation across a changed %s', async scope => {

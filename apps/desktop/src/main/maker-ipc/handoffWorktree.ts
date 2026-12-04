@@ -1,6 +1,7 @@
 import path from 'node:path';
 
 import { isReviewSessionSource } from '../../shared/sessionSource.js';
+import type { WorktreeProvisioningProgress } from '../../shared/worktreeProvisioning.js';
 import { checkWorktreeSourceRef } from '../worktree/sourceRef.js';
 
 import type {
@@ -39,18 +40,54 @@ export interface HandoffWorktreeDeps {
   listBranches: (repoDir: string) => Promise<ListBranchesResp>;
   /** 把 ref(如 HEAD)解析为 commit SHA,失败返回 null(WorktreeManager.revParseCommit)。 */
   resolveCommit?: (repoDir: string, ref: string) => Promise<string | null>;
-  createWorktree: (req: CreateWorktreeReq) => Promise<CreateWorktreeResp>;
+  createWorktree: (
+    req: CreateWorktreeReq,
+    options?: {
+      signal?: AbortSignal;
+      onStageChange?: (stage: 'queued' | 'creating') => void;
+      onProgress?: (progress: WorktreeProvisioningProgress) => void;
+    },
+  ) => Promise<CreateWorktreeResp>;
   createId: () => string;
   /**
    * 新任务基底解析(worktree/freshBase.ts 的 resolveFreshSourceBranch):fetch 基准
    * remote 默认分支并返回 `<remote>/<默认分支>`,失败回退 fallback。不注入时保持
    * 旧行为(直接用 baseRepo 当前分支)——仅用于测试或明确要跟随本地状态的调用方。
+   * fetched=false 表示没能刷新远端,reason 说明退用了哪种本地基底。
    */
-  resolveFreshSource?: (baseRepo: string, fallback: string) => Promise<{ sourceBranch: string }>;
+  resolveFreshSource?: (
+    baseRepo: string,
+    fallback: string,
+  ) => Promise<{ sourceBranch: string; fetched?: boolean; reason?: string }>;
+  /**
+   * 显式基线解析(worktree/freshBase.ts 的 resolveExplicitSourceRef):点名远端分支时先 fetch
+   * 这一条分支,并返回无歧义的 `refs/remotes/...` 全名。fetched=false 表示没能刷新,基线取自
+   * 本地已有的副本;不注入时显式基线原样使用、不联网。
+   */
+  resolveExplicitSource?: (
+    baseRepo: string,
+    ref: string,
+  ) => Promise<{ sourceBranch: string; fetched?: boolean; reason?: string }>;
 }
 
+type HandoffBaseRepoFailure = 'git-not-installed' | 'not-git-repo' | 'unregistered-worktree';
+
 export type PrepareHandoffWorktreeResult =
-  { ok: true; sessionId: string; meta: WorktreeMeta } | { ok: false; message: string };
+  | {
+      ok: true;
+      sessionId: string;
+      meta: WorktreeMeta;
+      /** 走了新鲜基底或显式远端基线解析但没能 fetch 时的原因:基底来自本地已有引用,可能落后远端。 */
+      staleBaseReason?: string;
+    }
+  | { ok: false; message: string; reason?: HandoffBaseRepoFailure };
+
+/** 显式远端基线没能刷新、随后又建不出 worktree 时,补在报错后面的原因。 */
+function explicitSourceFailureHint(reason: string | undefined): string {
+  if (reason === 'not-on-remote') return ' The remote has no such branch.';
+  if (reason) return ' It could not be fetched from the remote, and no usable local copy exists.';
+  return '';
+}
 
 /** a 是否等于 b 或位于 b 目录之下(大小写按 Windows 习惯不敏感比较,POSIX 敏感)。 */
 function isSamePathOrUnder(a: string, b: string): boolean {
@@ -68,7 +105,10 @@ export async function resolveHandoffBaseRepo(
   deps: Pick<HandoffWorktreeDeps, 'getForSession' | 'listAll' | 'detectCwd'>,
   dispatcherSessionId: string | undefined,
   workingDir: string,
-): Promise<{ baseRepo: string } | { baseRepo: null; message: string }> {
+): Promise<
+  | { baseRepo: string }
+  | { baseRepo: null; message: string; reason: HandoffBaseRepoFailure }
+> {
   // 情况 1:dispatcher 自己是 worktree session,且 workingDir 确实还在那个 worktree 下
   //(防 workingDir 后来被改走后误用旧绑定)。
   if (dispatcherSessionId) {
@@ -80,10 +120,10 @@ export async function resolveHandoffBaseRepo(
 
   const det = await deps.detectCwd(workingDir);
   if (!det.gitInstalled) {
-    return { baseRepo: null, message: 'git 未安装,无法创建 worktree' };
+    return { baseRepo: null, reason: 'git-not-installed', message: 'git 未安装,无法创建 worktree' };
   }
   if (!det.isGitRepo || !det.repoRoot) {
-    return { baseRepo: null, message: `workingDir 不是 git 仓库,无法创建 worktree: ${workingDir}` };
+    return { baseRepo: null, reason: 'not-git-repo', message: `workingDir 不是 git 仓库,无法创建 worktree: ${workingDir}` };
   }
   // 情况 2:普通 git 仓库。
   if (!det.isInsideWorktree) {
@@ -94,6 +134,7 @@ export async function resolveHandoffBaseRepo(
   if (owner) return { baseRepo: owner.baseRepo };
   return {
     baseRepo: null,
+    reason: 'unregistered-worktree',
     message: `workingDir 位于一个未登记的 git worktree 内,无法定位 base repo: ${workingDir}`,
   };
 }
@@ -123,25 +164,49 @@ export function shouldRecycleHandoffWorktreeOnFailure(sessionCreated: boolean): 
  *    工作区可落后上游上千 commit(实踩),这是本分支语义的直接动因。
  *  - 显式给出 sourceRef(调用方点名的基线)→ 直接用该引用为源,不再取默认分支。
  *    引用解析不了由 createWorktree 的 rev-parse 校验报错,不静默回退默认分支(#9513)。
+ *    点名的是远端分支时先经 resolveExplicitSource fetch 这一条分支:另一台电脑刚 push 的
+ *    分支在本机可能还不存在或停在旧提交。没能刷新时沿用本地副本并回报 staleBaseReason。
  */
 export async function prepareHandoffWorktree(
   deps: HandoffWorktreeDeps,
   dispatcherSessionId: string | undefined,
   workingDir: string,
-  options?: { sourceRef?: string },
+  options?: {
+    sourceRef?: string;
+    signal?: AbortSignal;
+    onStageChange?: (stage: 'queued' | 'creating') => void;
+    onProgress?: (progress: WorktreeProvisioningProgress) => void;
+    onNameSelected?: (name: string) => void;
+  },
 ): Promise<PrepareHandoffWorktreeResult> {
+  if (options?.signal?.aborted) {
+    return { ok: false, message: 'Worktree creation aborted' };
+  }
   const resolved = await resolveHandoffBaseRepo(deps, dispatcherSessionId, workingDir);
-  if (resolved.baseRepo === null) return { ok: false, message: resolved.message };
+  if (resolved.baseRepo === null) return { ok: false, message: resolved.message, reason: resolved.reason };
+  if (options?.signal?.aborted) {
+    return { ok: false, message: 'Worktree creation aborted' };
+  }
   const baseRepo = resolved.baseRepo;
 
   const name = await deps.suggestName(baseRepo);
+  options?.onNameSelected?.(name);
+  if (options?.signal?.aborted) {
+    return { ok: false, message: 'Worktree creation aborted' };
+  }
   const dispatcherWorktree = dispatcherSessionId ? deps.getForSession(dispatcherSessionId) : null;
   const continuingDispatcherWork =
     !!dispatcherWorktree && isSamePathOrUnder(workingDir, dispatcherWorktree.path);
   let sourceBranch: string;
+  let staleBaseReason: string | undefined;
   if (options?.sourceRef) {
     // 显式基线优先:调用方点名了分支/远端引用,就不再按默认分支或 dispatcher 在途分支推导。
     sourceBranch = options.sourceRef;
+    if (deps.resolveExplicitSource) {
+      const explicit = await deps.resolveExplicitSource(baseRepo, options.sourceRef);
+      sourceBranch = explicit.sourceBranch;
+      if (explicit.fetched === false) staleBaseReason = explicit.reason ?? 'fetch-failed';
+    }
   } else if (continuingDispatcherWork) {
     // 派生子任务:源分支取 dispatcher worktree 里当前检出的分支——baseRepo 主 checkout
     // 的 current 可能是另一条分支,用它会丢 dispatcher 分支上的在途提交。
@@ -158,20 +223,49 @@ export async function prepareHandoffWorktree(
   } else {
     const { current } = await deps.listBranches(baseRepo);
     const fallback = current || 'HEAD';
-    sourceBranch = deps.resolveFreshSource
-      ? (await deps.resolveFreshSource(baseRepo, fallback)).sourceBranch
-      : fallback;
+    if (deps.resolveFreshSource) {
+      const fresh = await deps.resolveFreshSource(baseRepo, fallback);
+      sourceBranch = fresh.sourceBranch;
+      // 只在明确报告未 fetch 时标记;未返回 fetched 的注入方按未知处理,不误报。
+      // 没有 remote 的纯本地仓库无所谓落后,也不标记。
+      if (fresh.fetched === false && fresh.reason !== 'no-remote') {
+        staleBaseReason = fresh.reason ?? 'fetch-failed';
+      }
+    } else {
+      sourceBranch = fallback;
+    }
+  }
+  if (options?.signal?.aborted) {
+    return { ok: false, message: 'Worktree creation aborted' };
   }
   const sessionId = deps.createId();
-  const resp = await deps.createWorktree({ sessionId, baseRepo, name, sourceBranch });
+  const createOpts =
+    options?.signal || options?.onStageChange || options?.onProgress
+      ? {
+          ...(options.signal ? { signal: options.signal } : {}),
+          ...(options.onStageChange ? { onStageChange: options.onStageChange } : {}),
+          ...(options.onProgress ? { onProgress: options.onProgress } : {}),
+        }
+      : undefined;
+  const resp = createOpts
+    ? await deps.createWorktree({ sessionId, baseRepo, name, sourceBranch }, createOpts)
+    : await deps.createWorktree({ sessionId, baseRepo, name, sourceBranch });
   if (!resp.ok) {
-    return { ok: false, message: resp.error.message || resp.error.kind };
+    let hint = '';
+    // 只有基线本身解析不了才补下一步:worktree 也会因为锁、路径、取消等原因建不出来,
+    // 那时说「基线拉不到」是错的,会把调用方引去改一个没问题的 base_ref。
+    if (options?.sourceRef && (await deps.resolveCommit?.(baseRepo, sourceBranch)) === null) {
+      hint = explicitSourceFailureHint(staleBaseReason)
+        // 只在远端有、本机没检出过的分支,裸分支名解析不了:告诉调用方怎么点名远端。
+        || ' If the branch only exists on the remote, pass it as "origin/<branch>".';
+    }
+    return { ok: false, message: (resp.error.message || resp.error.kind) + hint };
   }
-  return { ok: true, sessionId, meta: resp.meta };
+  return { ok: true, sessionId, meta: resp.meta, ...(staleBaseReason ? { staleBaseReason } : {}) };
 }
 
 export type PrepareTaskWorktreeResult =
-  | { ok: true; meta: WorktreeMeta; created: boolean }
+  | { ok: true; meta: WorktreeMeta; created: boolean; staleBaseReason?: string }
   | { ok: false; errorCode: 'PRECONDITION_FAILED' | 'INVALID_ARGS' | 'WORKTREE_UNAVAILABLE'; message: string };
 
 /**
@@ -182,7 +276,7 @@ export type PrepareTaskWorktreeResult =
  * 没有 dispatcher 语义:调用方此刻没有 worktree,按「新任务」从刚 fetch 的远端默认分支切出。
  *
  * baseRef:显式基线(本地分支或远端引用)。给出时按该引用切出,不再取远端默认分支;
- * 引用解析不了直接报错,不静默回退默认分支(#9513)。
+ * 引用解析不了直接报错,不静默回退默认分支(#9513)。远端分支先 fetch,见 prepareHandoffWorktree。
  */
 export async function prepareTaskWorktree(
   deps: Omit<HandoffWorktreeDeps, 'createId'>,
@@ -232,5 +326,10 @@ export async function prepareTaskWorktree(
         : prepared.message,
     };
   }
-  return { ok: true, meta: prepared.meta, created: true };
+  return {
+    ok: true,
+    meta: prepared.meta,
+    created: true,
+    ...(prepared.staleBaseReason ? { staleBaseReason: prepared.staleBaseReason } : {}),
+  };
 }

@@ -12,12 +12,13 @@ import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { getVoiceInputSettings } from '@/hooks/useVoiceInputSettings';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import { WebMicAudioEngine } from '@/voice-input/WebMicAudioEngine';
+import { playVoiceDisconnectCue, playVoiceInputStartCue } from '@/voice-input/startCue';
 import { getVoiceInputWorkletUrl } from '@/voice-input/workletUrl';
-import type { BotChatIdentity } from '../BotSessionContentHeader';
+import type { VoiceCallBot } from '@/../shared/voiceConversation';
 import { SectionCollapse } from '../../cc-agent/sidebar/SectionCollapse';
 import { VoiceConversationController, type VoiceSnapshot } from './VoiceConversationController';
 import { PcmSpeechPlayer } from './PcmSpeechPlayer';
-import { resolveVoiceConfiguration } from './voiceConfiguration';
+import { readVoiceCallConfiguration } from './voiceConfiguration';
 import { CompanionVoiceToolbar } from './CompanionVoiceToolbar';
 import type { VoiceTaskFailure } from './VoiceReplyTracker';
 import type { VoiceQuestionBridge } from '@/components/new-chat/voiceQuestionSelection';
@@ -41,7 +42,7 @@ export type VoiceCallControls = {
 
 type Props = {
   open: boolean;
-  bot: BotChatIdentity;
+  bot: VoiceCallBot;
   sessionId: string;
   messages: readonly ChatMessage[];
   blocked: boolean;
@@ -81,11 +82,12 @@ export function CompanionVoicePanel(props: Props) {
   const [loading, setLoading] = useState(true);
   const [configurationError, setConfigurationError] = useState(false);
   const launchVersion = useRef(0);
+  const effectiveBotId = props.bot.kind === 'session' || !props.bot.id ? undefined : props.bot.id;
   const controller = useMemo(
     () =>
       new VoiceConversationController({
         api: window.electronAPI.voiceConversation,
-        botId: props.bot.id,
+        botId: effectiveBotId,
         sessionId: props.sessionId,
         isTaskBusy: () =>
           window.electronAPI.voiceConversation.submitTurn
@@ -115,8 +117,16 @@ export function CompanionVoicePanel(props: Props) {
             onStateChange,
           }),
         player: (onLevel) => new PcmSpeechPlayer(onLevel),
+        playCue: (cue) => {
+          if (getVoiceInputSettings().playInteractionSound === false) return false;
+          if (cue === 'disconnect') {
+            playVoiceDisconnectCue();
+            return true;
+          }
+          return playVoiceInputStartCue().then(() => true);
+        },
       }),
-    [props.bot.id, props.sessionId],
+    [effectiveBotId, props.sessionId],
   );
   const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
   recordRef.current = state.callRecord;
@@ -126,19 +136,18 @@ export function CompanionVoicePanel(props: Props) {
     setLoading(true);
     setConfigurationError(false);
     try {
-      const [models, preference] = await Promise.all([
-        window.electronAPI.voiceConversation.models(),
-        window.electronAPI.voiceConversation.preference(props.bot.id),
-      ]);
+      const { selection, sentencePlayback, openingGreeting } = await readVoiceCallConfiguration(
+        window.electronAPI.voiceConversation,
+        effectiveBotId,
+      );
       if (version !== launchVersion.current || !latest.current.open || latest.current.blocked)
         return;
-      const { selection, protocol } = resolveVoiceConfiguration(models, preference.selection);
-      if (!selection || !protocol) {
+      if (!selection) {
         latest.current.onConfigure();
         return;
       }
       controller.setBlocked(false);
-      await controller.start(selection, preference.sentencePlayback ?? true);
+      await controller.start(selection, sentencePlayback, openingGreeting);
       if (version === launchVersion.current && latest.current.open && !latest.current.blocked)
         controller.retryUnsent();
     } catch {
@@ -146,7 +155,7 @@ export function CompanionVoicePanel(props: Props) {
     } finally {
       if (version === launchVersion.current) setLoading(false);
     }
-  }, [controller, props.bot.id]);
+  }, [controller, effectiveBotId]);
 
   useEffect(() => {
     if (!props.open) return;

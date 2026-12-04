@@ -4,7 +4,7 @@
  *
  * Electron does not expose Chromium's full native menu as a safe reusable
  * default, so we intentionally build the small platform set Cindy needs:
- * read-only selections get macOS Copy / Look Up or Windows Copy / web search,
+ * read-only selections get macOS Copy / Look Up or Windows/Linux Copy / web search,
  * and editable controls get the standard edit commands (undo … select all).
  * Browser-only actions such as reload, view source, and inspect are never
  * included.
@@ -34,7 +34,7 @@ const SEARCH_URL = 'https://www.bing.com/search?q=';
 const LABEL_PREVIEW_CHARS = 48;
 const SEARCH_QUERY_MAX_CHARS = 2000;
 
-type SupportedPlatform = 'darwin' | 'win32';
+type SupportedPlatform = 'darwin' | 'win32' | 'linux';
 let currentLocale: SupportedLocale | null = null;
 
 interface SelectionMenuActions {
@@ -83,6 +83,7 @@ function localizedActionLabel(
     if (resolvedLocale === 'de') return "Zum Chat hinzufügen";
     if (resolvedLocale === 'pt-PT') return "Adicionar à conversa";
     if (resolvedLocale === 'pt-BR') return "Adicionar à conversa";
+    if (resolvedLocale === 'id') return 'Tambahkan ke obrolan';
     return 'Add to chat';
   }
   // Copy 是两套菜单共用的同一条命令,标签只保留 catalog 一处正本。
@@ -99,6 +100,7 @@ function localizedActionLabel(
     if (resolvedLocale === 'de') return `„${preview}“ nachschlagen`;
     if (resolvedLocale === 'pt-PT') return `Pesquisar «${preview}»`;
     if (resolvedLocale === 'pt-BR') return `Consultar “${preview}”`;
+    if (resolvedLocale === 'id') return `Cari “${preview}”`;
     return `Look Up “${preview}”`;
   }
   if (resolvedLocale === 'zh-CN') return `在网页中搜索“${preview}”`;
@@ -253,7 +255,11 @@ async function showSelectionContextMenu(
   win: BrowserWindow,
   params: ContextMenuParams,
 ): Promise<void> {
-  if (process.platform !== 'darwin' && process.platform !== 'win32') return;
+  if (
+    process.platform !== 'darwin'
+    && process.platform !== 'win32'
+    && process.platform !== 'linux'
+  ) return;
   if (params.isEditable) {
     // 可编辑目标不问 renderer:「添加到对话」只对只读引用区有意义,少一次
     // executeJavaScript 也让输入框右键即时弹出。

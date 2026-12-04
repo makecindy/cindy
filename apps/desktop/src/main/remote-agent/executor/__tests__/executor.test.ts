@@ -11,7 +11,7 @@ import { RemoteExecutor, type ExecutorConfirmation, type RemoteExecutorOptions }
 import { EXECUTOR_APPROVAL_TTL_MS, ExecutorGate, executorGateModeFor, type ExecutorAction } from '../gate';
 import type { PdfTextExtractor } from '../files';
 import type { GitCredentialHistory } from '../gitCredentials';
-import { findWindowsGitBash, truncateOutput } from '../shell';
+import { findWindowsGitBash, runOnce, truncateOutput } from '../shell';
 import type { GuardedFetch } from '../webFetch';
 import { ExecutorWorkspace } from '../workspace';
 
@@ -26,7 +26,17 @@ let opaque: number;
 
 function makeExecutor(
   mode: ReturnType<typeof executorGateModeFor> = 'normal',
-  extra: { aliases?: Array<{ from: string; to: string }>; now?: () => number; extractPdfText?: PdfTextExtractor; webFetch?: GuardedFetch } = {},
+  extra: {
+    aliases?: Array<{ from: string; to: string }>;
+    now?: () => number;
+    extractPdfText?: PdfTextExtractor;
+    webFetch?: GuardedFetch;
+    confirm?: RemoteExecutorOptions['confirm'];
+    beforeWorktreeAccess?: RemoteExecutorOptions['beforeWorktreeAccess'];
+    onBackgroundJobExit?: RemoteExecutorOptions['onBackgroundJobExit'];
+    allowVideoRead?: boolean;
+    videoMaxBytes?: number;
+  } = {},
 ) {
   const workspace = new ExecutorWorkspace({ workingDir: project, aliases: extra.aliases });
   const gate = new ExecutorGate(workspace, mode, extra.now);
@@ -37,6 +47,11 @@ function makeExecutor(
     tempDir: path.join(root, 'tmp'),
     ...(extra.extractPdfText ? { extractPdfText: extra.extractPdfText } : {}),
     ...(extra.webFetch ? { webFetch: extra.webFetch } : {}),
+    ...(extra.confirm ? { confirm: extra.confirm } : {}),
+    ...(extra.beforeWorktreeAccess ? { beforeWorktreeAccess: extra.beforeWorktreeAccess } : {}),
+    ...(extra.onBackgroundJobExit ? { onBackgroundJobExit: extra.onBackgroundJobExit } : {}),
+    ...(extra.allowVideoRead !== undefined ? { allowVideoRead: extra.allowVideoRead } : {}),
+    ...(extra.videoMaxBytes !== undefined ? { videoMaxBytes: extra.videoMaxBytes } : {}),
     capture: {
       beforeWrite: async (p) => {
         captured.push(p);
@@ -257,6 +272,64 @@ describe('Claude Code style file tools', () => {
     expect(result.content[0]).toMatchObject({ type: 'image', mimeType: 'image/png' });
   });
 
+  // 测试价值（#14745）：
+  // - 生产入口与可观察结果：RemoteExecutor.callTool('Read') 在视频扩展名上的分支行为（allowVideoRead
+  //   开启/关闭、空文件、超限、虚拟工作区 URI 不泄露真实宿主机路径）。
+  // - 覆盖缺口：既有 Read 用例只覆盖文本、图片、PDF 和 notebook，未覆盖 .mp4/.webm/.mov 视频分支。
+  // - 最小失败输入：16 字节合成 MP4 + 128 字节超限上限；unit tier，无真实 ffmpeg 或编码。
+  it('returns short videos as MCP resource blobs only when allowVideoRead is enabled, with size/empty guards and virtualized URI', async () => {
+    const bytes = Buffer.from('00000018667479706d70343200000000', 'hex');
+    const clip = path.join(project, 'preview clip.mp4');
+    const webm = path.join(project, 'clip.webm');
+    const empty = path.join(project, 'empty.mp4');
+    const big = path.join(project, 'big.mp4');
+    fs.writeFileSync(clip, bytes);
+    fs.writeFileSync(webm, bytes);
+    fs.writeFileSync(empty, Buffer.alloc(0));
+    fs.writeFileSync(big, Buffer.alloc(200, 1));
+
+    // 默认（Claude Code 等不支持原生视频的引擎）拒绝并提示抽帧，不再落入 256KB 纯文本报错。
+    const disabled = makeExecutor();
+    const denied = await disabled.executor.callTool('Read', { file_path: clip });
+    expect(denied.isError).toBe(true);
+    expect(text(denied)).toContain('cannot be sent directly');
+    expect(text(denied)).toContain('ffmpeg');
+
+    // 支持视频的引擎（Antigravity）返回标准 MCP resource blob，URI 仅用投影后的虚拟路径。
+    const { executor, workspace } = makeExecutor('normal', {
+      aliases: [{ from: '/virtual/proj', to: project }],
+      allowVideoRead: true,
+      videoMaxBytes: 128,
+    });
+    workspace.setVirtualRoot('/virtual/proj');
+
+    const mp4Result = await executor.callTool('Read', { file_path: '/virtual/proj/preview clip.mp4' });
+    expect(mp4Result.isError).toBeUndefined();
+    expect(mp4Result.content).toEqual([{
+      type: 'resource',
+      resource: {
+        uri: 'file:///virtual/proj/preview%20clip.mp4',
+        mimeType: 'video/mp4',
+        blob: bytes.toString('base64'),
+      },
+    }]);
+
+    const webmResult = await executor.callTool('Read', { file_path: '/virtual/proj/clip.webm' });
+    expect(webmResult.content[0]).toMatchObject({
+      type: 'resource',
+      resource: { mimeType: 'video/webm', blob: bytes.toString('base64') },
+    });
+
+    const emptyResult = await executor.callTool('Read', { file_path: '/virtual/proj/empty.mp4' });
+    expect(emptyResult.isError).toBe(true);
+    expect(text(emptyResult)).toContain('empty');
+
+    const bigResult = await executor.callTool('Read', { file_path: '/virtual/proj/big.mp4' });
+    expect(bigResult.isError).toBe(true);
+    expect(text(bigResult)).toContain('too large');
+    expect(text(bigResult)).toContain('ffmpeg');
+  });
+
   it('returns PDF pages as text, 20 pages at a time, because tool results cannot carry documents', async () => {
     const calls: number[] = [];
     const extractPdfText: PdfTextExtractor = async (_data, lastPage) => {
@@ -363,19 +436,107 @@ describe('Claude Code style file tools', () => {
     expect(notebook.cells[0].outputs).toEqual([]);
   });
 
+  // PR #11758 / unit: prior coverage changed either the path or access mode.
+  // Two Write calls to the same sensitive file require separate fallback decisions.
+  it('does not reuse a local Write approval for a second call on the same file', async () => {
+    const confirm = vi.fn<NonNullable<RemoteExecutorOptions['confirm']>>()
+      .mockResolvedValueOnce(true).mockResolvedValue(false);
+    const { executor } = makeExecutor('normal', { confirm });
+    const file = path.join(project, '.env');
+    try {
+      expect((await executor.callTool('Write', { file_path: file, content: 'VALUE=first' })).isError).not.toBe(true);
+      expect((await executor.callTool('Write', { file_path: file, content: 'VALUE=second' })).isError).toBe(true);
+      expect(confirm).toHaveBeenCalledTimes(2);
+      expect(fs.readFileSync(file, 'utf8')).toBe('VALUE=first');
+    } finally {
+      await executor.close();
+    }
+  });
+
+  // PR #11758 / unit: confirm and check mirror the relay handoff before dispatch.
+  // A distinct request for the same file cannot use a pending approval checked first.
+  it('binds a fallback file approval to the relay action that asked', async () => {
+    const { executor } = makeExecutor('normal', { confirm: async () => true });
+    const action: ExecutorAction = { kind: 'write', path: path.join(project, '.env') };
+    try {
+      expect(await executor.confirm(action)).toBe(true);
+      expect(executor.check({ ...action }).ok).toBe(false);
+      expect(executor.check(action).ok).toBe(true);
+      expect(executor.check(action).ok).toBe(false);
+    } finally {
+      await executor.close();
+    }
+  });
+
   it('refuses credential files until confirmed on this computer', async () => {
     const { executor, gate } = makeExecutor();
     const env = path.join(project, '.env');
     fs.writeFileSync(env, 'TOKEN=1');
     const denied = await executor.callTool('Read', { file_path: env });
     expect(denied.isError).toBe(true);
-    expect(text(denied)).toContain('needs the user\'s confirmation');
+    expect(text(denied)).toContain('did not allow');
     gate.recordApproval({ kind: 'read', path: env });
     expect(text(await executor.callTool('Read', { file_path: env }))).toBe('1\tTOKEN=1');
   });
 });
 
 describe.runIf(posix)('Claude Code style Bash', () => {
+  it('asks on this computer before refusing an ordinary operation the Agent computer did not ask about', async () => {
+    // 回归(2026-11-20)：「自动」档下 Agent 所在电脑的自动审查放行了 `grep -rn`，没有弹卡；本机上限
+    // 却按「必问」直接拒绝，用户找不到任何可点的确认。现在上限拦下的普通操作也在本机补问一次。
+    let answer: ExecutorConfirmation = true;
+    const asked: ExecutorAction[] = [];
+    const { executor } = makeExecutor('normal', {
+      confirm: async (action) => {
+        asked.push(action);
+        return answer;
+      },
+    });
+    fs.writeFileSync(path.join(project, 'a.txt'), 'needle');
+    const search = { command: 'grep -rn needle .' };
+    try {
+      expect(text(await executor.callTool('Bash', search))).toContain('a.txt:1:needle');
+      expect(asked).toEqual([{ kind: 'exec', command: search.command, cwd: project }]);
+      // 只放行这一次；用户不允许时如实说明，不让 Agent 去找不存在的确认。
+      answer = false;
+      const denied = await executor.callTool('Bash', search);
+      expect(denied.isError).toBe(true);
+      expect(text(denied)).toContain('did not allow');
+      expect(asked).toHaveLength(2);
+      // 区外写同样补问，允许后写入。
+      answer = true;
+      const target = path.join(outside, 'x.txt');
+      expect((await executor.callTool('Write', { file_path: target, content: 'x' })).isError).not.toBe(true);
+      expect(fs.readFileSync(target, 'utf8')).toBe('x');
+      // 上限本就放行的操作不弹卡。
+      asked.length = 0;
+      expect(text(await executor.callTool('Bash', { command: 'cat a.txt' }))).toBe('needle');
+      expect(asked).toEqual([]);
+    } finally {
+      await executor.close();
+    }
+  });
+
+  // PR #11758 / unit: Bash can change directories while a relative command awaits approval.
+  // The existing cwd test only runs commands sequentially. The approved command must run in its shown directory.
+  it('executes an approved relative Bash command in the directory shown before another call changed it', async () => {
+    const sub = path.join(project, 'sub');
+    fs.mkdirSync(sub);
+    fs.writeFileSync(path.join(project, 'a.txt'), 'needle');
+    const { executor } = makeExecutor('normal', {
+      confirm: async (action) => {
+        expect(action).toMatchObject({ kind: 'exec', cwd: project });
+        expect(text(await executor.callTool('Bash', { command: 'cd sub && pwd' }))).toBe(sub);
+        return true;
+      },
+    });
+    try {
+      expect(text(await executor.callTool('Bash', { command: 'grep -rn needle .' }))).toContain('a.txt:1:needle');
+    } finally {
+      await executor.close();
+    }
+  });
+
   it('keeps the working directory between calls, but resets it when it leaves the project', async () => {
     const { executor } = makeExecutor();
     fs.mkdirSync(path.join(project, 'sub'));
@@ -447,6 +608,54 @@ describe.runIf(posix)('Claude Code style Bash', () => {
 });
 
 describe('raw operations for Pi', () => {
+  // #11497: existing shell tests use Git Bash/POSIX and miss cmd's disabled cwd search.
+  // Unit smoke through production exec.run/Bash: real Windows cmd must execute the
+  // wrapper with NoDefaultCurrentDirectoryInExePath set, preserving cwd and status.
+  // CI run 46694121244: also retain a real-process exit-notification smoke while
+  // backgroundJobWakeup.test.ts controls process events for the lifecycle matrix.
+  it.runIf(process.platform === 'win32')('runs cmd wrappers when current-directory executable search is disabled', async () => {
+    const exists = fs.existsSync.bind(fs);
+    const probe = vi.spyOn(fs, 'existsSync').mockImplementation((file) =>
+      /[/\\]bash\.exe$/i.test(String(file)) ? false : exists(file));
+    vi.stubEnv('NoDefaultCurrentDirectoryInExePath', '1');
+    const spaced = path.join(project, 'with spaces');
+    fs.mkdirSync(spaced);
+    fs.writeFileSync(path.join(spaced, 'marker.txt'), 'target-cwd');
+    const onBackgroundJobExit = vi.fn();
+    const { executor } = makeExecutor('normal', {
+      aliases: [{ from: '/agent/project', to: project }], onBackgroundJobExit,
+    });
+    try {
+      const hello = await executor.handle('exec.run', { command: 'echo hello', cwd: '/agent/project/with spaces' }) as { output: string; exitCode: number };
+      expect(Buffer.from(hello.output, 'base64').toString().trim()).toBe('hello');
+      expect(hello.exitCode).toBe(0);
+      const failed = await executor.handle('exec.run', {
+        command: 'type marker.txt\r\necho %NoDefaultCurrentDirectoryInExePath%\r\nexit /b 7', cwd: '/agent/project/with spaces',
+      }) as { output: string; exitCode: number };
+      expect(Buffer.from(failed.output, 'base64').toString().trim()).toBe('target-cwd1');
+      expect(failed.exitCode).toBe(7);
+      const foreground = await executor.callTool('Bash', { command: 'echo foreground' });
+      expect(foreground.isError).toBeFalsy();
+      expect(text(foreground)).toBe('foreground');
+      const started = await executor.callTool('Bash', { command: 'echo background\r\nexit /b 7', run_in_background: true });
+      expect(started.isError).toBeFalsy();
+      const id = /ID: (bash_[0-9a-f]+)/.exec(text(started))?.[1];
+      expect(id).toBeTruthy();
+      let output = '';
+      await vi.waitFor(async () => {
+        const result = await executor.callTool('BashOutput', { bash_id: id });
+        output += text(result);
+        expect(text(result)).toContain('<status>completed</status>');
+        expect(text(result)).toContain('<exit_code>7</exit_code>');
+      });
+      expect(output).toContain('background');
+      expect(onBackgroundJobExit).toHaveBeenCalledExactlyOnceWith({ id, exitCode: 7, errored: false }, 0);
+    } finally {
+      await executor.close();
+      probe.mockRestore();
+    }
+  });
+
   it('reads, writes, lists, stats and detects image types', async () => {
     const { executor } = makeExecutor();
     await executor.handle('fs.mkdir', { path: 'src' });
@@ -479,6 +688,21 @@ describe('raw operations for Pi', () => {
     expect(await executor.handle('pi.grep', { params: { pattern: 'zzz' } })).toEqual({ text: 'No matches found' });
   });
 
+  // CI #10327: cancellation during asynchronous script preparation was lost.
+  // Unit, actual runOnce: abort at the write boundary without sleeping or spawning a sleeper.
+  it('does not launch a command cancelled while its script is being written', async () => {
+    const controller = new AbortController();
+    const writeFile = fs.promises.writeFile.bind(fs.promises);
+    const write = vi.spyOn(fs.promises, 'writeFile').mockImplementationOnce(async (...args) => {
+      await writeFile(...args);
+      controller.abort();
+    });
+    try {
+      expect(await runOnce('echo should-not-run', { cwd: project, signal: controller.signal }))
+        .toMatchObject({ aborted: true, output: Buffer.alloc(0), exitCode: null });
+    } finally { write.mockRestore(); }
+  });
+
   it.runIf(posix)('runs commands once with timeout and abort semantics', async () => {
     const { executor } = makeExecutor();
     const ok = (await executor.handle('exec.run', { command: 'echo hi; pwd', cwd: project })) as { output: string; exitCode: number };
@@ -488,8 +712,13 @@ describe('raw operations for Pi', () => {
     expect(timedOut.timedOut).toBe(true);
     const controller = new AbortController();
     const pending = executor.handle('exec.run', { command: 'sleep 20' }, controller.signal);
-    setTimeout(() => controller.abort(), 100);
+    controller.abort();
     expect(await pending).toMatchObject({ aborted: true });
+    // Also cancel a running child, using its output as the readiness signal.
+    const running = new AbortController();
+    expect(await runOnce('echo ready; exec sleep 20', {
+      cwd: project, signal: running.signal, onData: () => running.abort(),
+    })).toMatchObject({ aborted: true });
   });
 
   it('refuses everything after the task has ended', async () => {
@@ -547,7 +776,7 @@ describe('cindy_exec MCP endpoint', () => {
 
     const denied = await executor.callTool('WebFetch', { url: 'http://10.0.0.5/wiki' });
     expect(denied.isError).toBe(true);
-    expect(text(denied)).toContain('needs the user\'s confirmation');
+    expect(text(denied)).toContain('did not allow');
     expect(calls).toHaveLength(1);
     gate.recordApproval({ kind: 'fetch', url: 'http://10.0.0.5/wiki' });
     expect((await executor.callTool('WebFetch', { url: 'http://10.0.0.5/wiki' })).isError).toBeUndefined();
@@ -620,9 +849,10 @@ describe('shared provider credentials', () => {
     confirm?: RemoteExecutorOptions['confirm'],
     gitCredentials?: GitCredentialHistory,
     credentialGrant?: RemoteExecutorOptions['credentialGrant'],
+    now = Date.now,
   ) {
     const workspace = new ExecutorWorkspace({ workingDir: project });
-    const gate = new ExecutorGate(workspace, mode, Date.now, { confirmCredentials: true });
+    const gate = new ExecutorGate(workspace, mode, now, { confirmCredentials: true });
     const executor = new RemoteExecutor({
       workspace,
       gate,
@@ -769,7 +999,7 @@ describe('shared provider credentials', () => {
     try {
       expect(gate.authorize(action).ok).toBe(false);
       expect(await executor.confirm(action)).toBe(false);
-      expect(asked).toHaveBeenCalledExactlyOnceWith(action, expect.any(AbortSignal));
+      expect(asked).toHaveBeenCalledExactlyOnceWith(action, expect.any(AbortSignal), true);
       expect(gate.authorize(action).ok).toBe(false);
     } finally {
       await executor.close();
@@ -794,7 +1024,7 @@ describe('shared provider credentials', () => {
       const denied = await executor.callTool('Bash', { command: action.command });
       expect(denied.isError).toBe(true);
       expect(text(denied)).not.toContain('PRIVATE_FIXTURE=changed-target');
-      expect(asked).toHaveBeenCalledExactlyOnceWith(action, expect.any(AbortSignal));
+      expect(asked).toHaveBeenCalledExactlyOnceWith(action, expect.any(AbortSignal), true);
     } finally {
       await executor.close();
     }
@@ -820,7 +1050,7 @@ describe('shared provider credentials', () => {
     gate.recordCredentialExemption(compound);
     try {
       expect(await executor.confirm(compound)).toBe(false);
-      expect(asked).toHaveBeenCalledExactlyOnceWith(compound, expect.any(AbortSignal));
+      expect(asked).toHaveBeenCalledExactlyOnceWith(compound, expect.any(AbortSignal), true);
       expect(gate.authorize(compound).ok).toBe(false);
       expect(gate.authorize(ordinary).ok).toBe(false);
     } finally {
@@ -897,26 +1127,19 @@ describe('shared provider credentials', () => {
     expect(text(await executor.callTool('Read', { file_path: env }))).toBe('1\tTOKEN=1');
     expect(asked).toEqual([{ kind: 'read', path: env }]);
 
+    // PR #11758 / unit: a local Read confirmation must never authorize Write.
     answer = false;
+    expect((await executor.callTool('Write', { file_path: env, content: 'TOKEN=changed' })).isError).toBe(true);
+    expect(asked.at(-1)).toEqual({ kind: 'write', path: env });
+    expect(fs.readFileSync(env, 'utf8')).toBe('TOKEN=1');
+
     const production = path.join(project, '.env.production');
     fs.writeFileSync(production, 'TOKEN=2');
     const denied = await executor.callTool('Read', { file_path: production });
     expect(denied.isError).toBe(true);
-    expect(text(denied)).toContain('needs the user\'s confirmation');
+    expect(text(denied)).toContain('did not allow');
     await expect(executor.handle('fs.read', { path: production })).rejects.toMatchObject({ code: 'EACCES' });
-    expect(asked).toHaveLength(3);
-  });
-
-  it('does not ask about operations that are not credentials', async () => {
-    const asked: ExecutorAction[] = [];
-    const { executor } = sharedExecutor('normal', async (action) => {
-      asked.push(action);
-      return true;
-    });
-    // 区外写在普通档要本机批准，但不是凭证类：不在这里补问，照旧拒绝。
-    const result = await executor.callTool('Write', { file_path: path.join(outside, 'x.txt'), content: 'x' });
-    expect(result.isError).toBe(true);
-    expect(asked).toEqual([]);
+    expect(asked).toHaveLength(4);
   });
 
   it('remembers an explicit credential grant across different operations only in this task', async () => {
@@ -980,7 +1203,7 @@ describe('shared provider credentials', () => {
       else resolve(answer);
       expect(await Promise.all(pending)).toEqual([answer === true, false]);
       expect(confirm).toHaveBeenCalledTimes(2);
-      expect(confirm).toHaveBeenNthCalledWith(2, second, expect.any(AbortSignal));
+      expect(confirm).toHaveBeenNthCalledWith(2, second, expect.any(AbortSignal), true);
       expect(executor.check(first).ok).toBe(answer === true);
       expect(executor.check(first).ok).toBe(false);
       expect(executor.check(second).ok).toBe(false);
@@ -1036,7 +1259,7 @@ describe('shared provider credentials', () => {
       answers[0](true);
       expect(await pending[0]).toBe(true);
       await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(2));
-      expect(confirm).toHaveBeenNthCalledWith(2, third, expect.any(AbortSignal));
+      expect(confirm).toHaveBeenNthCalledWith(2, third, expect.any(AbortSignal), true);
       answers[1](true);
       expect(await pending[2]).toBe(true);
     } finally {
@@ -1058,7 +1281,7 @@ describe('shared provider credentials', () => {
       expect(confirm).toHaveBeenCalledTimes(1);
       abort.abort();
       await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(2));
-      expect(confirm).toHaveBeenNthCalledWith(2, second, expect.any(AbortSignal));
+      expect(confirm).toHaveBeenNthCalledWith(2, second, expect.any(AbortSignal), true);
       // 已取消请求的卡片之后再回答，不建立任务授权。
       answers[0]('session');
       expect(await pending[0]).toBe(false);
@@ -1086,8 +1309,10 @@ describe('shared provider credentials', () => {
       expect(await other.confirm(first)).toBe(false);
       expect(otherConfirm).toHaveBeenCalledTimes(1);
       answer('session');
-      expect(await Promise.all(pending)).toEqual([true, true]);
-      expect(confirm).toHaveBeenCalledTimes(1);
+      // 任务级凭证授权不放宽计划模式：排在后面的写入改问普通确认，用户不允许就不放行。
+      await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(2));
+      answer(false);
+      expect(await Promise.all(pending)).toEqual([true, false]);
       expect(executor.check(first).ok).toBe(true);
       expect(executor.check(second).ok).toBe(false);
       expect(other.check(first).ok).toBe(false);
@@ -1130,8 +1355,9 @@ describe('shared provider credentials', () => {
     const unrelated: ExecutorAction = { kind: 'write', path: path.join(outside, 'plain.txt') };
     try {
       expect(text(await executor.callTool('Read', { file_path: env }))).toBe('1\tTOKEN=1');
-      expect(executor.check(write).ok).toBe(true);
       // Session consent is already active when these approvals are recorded.
+      gate.recordApproval(write);
+      expect(executor.check(write).ok).toBe(true);
       gate.recordApproval(command);
       gate.recordApproval(unrelated);
       executor.setGateMode(mode === 'normal' ? 'plan' : 'normal');
@@ -1244,15 +1470,58 @@ describe('shared provider credentials', () => {
     const action: ExecutorAction = { kind: 'exec', command: 'git remote show origin', cwd: project };
     try {
       expect(gate.authorize(action).ok).toBe(false);
-      expect(await executor.confirm(action)).toBe(true);
+      // 核实只免掉凭证确认：计划模式仍要本机批准，于是弹普通确认卡，用户不允许就不放行。
+      expect(await executor.confirm(action)).toBe(false);
+      expect(asked).toHaveBeenCalledExactlyOnceWith(action, expect.any(AbortSignal), false);
       expect(gate.authorize(action).ok).toBe(false);
-      expect(asked).not.toHaveBeenCalled();
-      gate.recordApproval(action);
+      asked.mockResolvedValueOnce('session');
+      expect(await executor.confirm(action)).toBe(true);
       expect(gate.authorize(action).ok).toBe(true);
+      expect(gate.authorize({ kind: 'read', path: path.join(project, '.env') }).ok).toBe(false);
     } finally {
       await executor.close();
     }
   });
+
+  // PR #11758 / unit: confirm + check is the production handoff used by the executor and relay.
+  // Earlier coverage answered immediately. A safe plan-mode Git command approved after the
+  // exemption TTL must run once, use a credential card if it now needs one, or stop on cancellation.
+  it.each(['still safe', 'credential refused', 'credential allowed', 'cancelled'] as const)(
+    'rechecks a Git exemption after a delayed ordinary approval: %s',
+    async (outcome) => {
+      let now = 0;
+      const abort = new AbortController();
+      const provesSafe = vi.fn<GitCredentialHistory['provesSafe']>()
+        .mockResolvedValueOnce(true)
+        .mockImplementationOnce(async () => {
+          if (outcome === 'cancelled') abort.abort();
+          return outcome === 'still safe' || outcome === 'cancelled';
+        });
+      const asked = vi.fn<NonNullable<RemoteExecutorOptions['confirm']>>()
+        .mockImplementationOnce(async () => {
+          now += EXECUTOR_APPROVAL_TTL_MS + 1000;
+          return true;
+        })
+        .mockResolvedValueOnce(outcome === 'credential allowed');
+      const { executor } = sharedExecutor(
+        'plan', asked, { provesSafe } as unknown as GitCredentialHistory, undefined, () => now,
+      );
+      const action: ExecutorAction = { kind: 'exec', command: 'git remote show origin', cwd: project };
+      const allowed = outcome === 'still safe' || outcome === 'credential allowed';
+      try {
+        expect(executor.check(action).ok).toBe(false);
+        expect(await executor.confirm(action, abort.signal)).toBe(allowed);
+        expect(executor.check({ ...action }).ok).toBe(false);
+        expect(executor.check(action).ok).toBe(allowed);
+        expect(executor.check(action).ok).toBe(false);
+        expect(asked.mock.calls.map(([, , credential]) => credential)).toEqual(
+          outcome.startsWith('credential') ? [false, true] : [false],
+        );
+      } finally {
+        await executor.close();
+      }
+    },
+  );
 
   it('lets a new request ask right away after the permission mode changed under an open card', async () => {
     const answers: Array<(result: ExecutorConfirmation) => void> = [];
@@ -1267,7 +1536,7 @@ describe('shared provider credentials', () => {
       // 旧卡还没回答：切换权限档后的新请求不必等它。
       fresh = executor.confirm(production);
       await vi.waitFor(() => expect(asked).toHaveBeenCalledTimes(2));
-      expect(asked).toHaveBeenNthCalledWith(2, production, expect.any(AbortSignal));
+      expect(asked).toHaveBeenNthCalledWith(2, production, expect.any(AbortSignal), true);
       // 旧卡之后再回答，不建立授权。
       answers[0]('session');
       expect(await stale).toBe(false);
@@ -1322,7 +1591,7 @@ describe('shared provider credentials', () => {
     try {
       expect(await executor.confirm(git)).toBe(true);
       expect(asked).toHaveBeenCalledTimes(1);
-      expect(asked).toHaveBeenCalledWith(env, expect.any(AbortSignal));
+      expect(asked).toHaveBeenCalledWith(env, expect.any(AbortSignal), true);
       answer(true);
       expect(await pending).toBe(true);
     } finally {
@@ -1342,5 +1611,51 @@ describe('shared provider credentials', () => {
     expect(grep.text).toContain('1 credential file(s) left out');
     const direct = (await executor.handle('pi.grep', { params: { pattern: 'API_KEY', path: '.env' } })) as { text: string };
     expect(direct.text).toContain('secret');
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：RemoteExecutor.callTool / handle；验证访问工作树工具前先等
+  //   beforeWorktreeAccess 完成（文件落后时不会报 ENOENT），WebFetch 不被阻塞，checkout 失败时报错不读脏树。
+  // - 规则依据：远程 ACP 延迟 full checkout 到首次工作树工具前。
+  // - 现有覆盖缺口：此前 executor.test.ts 没有工作树延迟检出就绪闸门用例。
+  // - 最小失败输入：beforeWorktreeAccess 在目标文件落盘前挂起或 reject。
+  // - tier：unit（本地临时目录 + 进程内 RemoteExecutor）。
+  it('awaits beforeWorktreeAccess before worktree tools, skips it for WebFetch, and surfaces checkout failures', async () => {
+    let finishCheckout!: () => void;
+    const checkoutDone = new Promise<void>((resolve) => { finishCheckout = resolve; });
+    const webFetch: GuardedFetch = async () => ({
+      response: new Response('<html><body>ok</body></html>', { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } }),
+      release: async () => {},
+    });
+    const { executor } = makeExecutor('full', {
+      webFetch,
+      beforeWorktreeAccess: async () => { await checkoutDone; },
+    });
+    const lateFile = path.join(project, 'checked-out-later.txt');
+    let readDone = false;
+    const readPending = executor.callTool('Read', { file_path: lateFile }).then((res) => {
+      readDone = true;
+      return res;
+    });
+    // WebFetch does not touch the local worktree and must not wait for checkout.
+    const fetched = await executor.callTool('WebFetch', { url: 'https://example.com' });
+    expect(fetched.isError).toBeFalsy();
+    expect(readDone).toBe(false);
+
+    fs.writeFileSync(lateFile, 'ready-content\n');
+    finishCheckout();
+    const readResult = await readPending;
+    expect(readResult.isError).toBeFalsy();
+    expect(text(readResult)).toContain('ready-content');
+
+    const failing = makeExecutor('full', {
+      beforeWorktreeAccess: async () => { throw new Error('worktree checkout failed'); },
+    });
+    const failedTool = await failing.executor.callTool('Read', { file_path: lateFile });
+    expect(failedTool.isError).toBe(true);
+    expect(text(failedTool)).toContain('worktree checkout failed');
+    await expect(failing.executor.handle('fs.read', { path: lateFile })).rejects.toThrow('worktree checkout failed');
+    await executor.close();
+    await failing.executor.close();
   });
 });

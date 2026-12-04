@@ -12,17 +12,23 @@ export interface UsageWindow {
   resetsAtSec: number | null | undefined;
 }
 
-function hasReset(w: UsageWindow): w is UsageWindow & { resetsAtSec: number } {
-  return typeof w.resetsAtSec === 'number' && Number.isFinite(w.resetsAtSec) && w.resetsAtSec > 0;
+/** Expired windows cannot keep an account blocked; unknown resets cannot borrow another window's reset. */
+export function accountUsageLimitFromExhaustedResets(
+  resetsMs: readonly (number | null)[],
+  nowMs: number,
+): AccountUsageLimit {
+  let latest: number | null = null;
+  for (const reset of resetsMs) {
+    if (reset === null || !Number.isFinite(reset) || reset <= 0) return { limited: true, resetAtMs: null };
+    if (reset > nowMs && (latest === null || reset > latest)) latest = reset;
+  }
+  return { limited: latest !== null, resetAtMs: latest };
 }
 
-/** Expired windows cannot keep an account blocked; unknown resets cannot borrow another window's reset. */
 export function accountUsageLimitFromWindows(windows: readonly UsageWindow[], nowMs: number): AccountUsageLimit {
-  const live = windows.filter((w) => !hasReset(w) || w.resetsAtSec * 1000 > nowMs);
-  const exhausted = live.filter((w) => w.usedPercent >= 100);
-  if (exhausted.length === 0) return { limited: false, resetAtMs: null };
-  if (exhausted.some((w) => !hasReset(w))) return { limited: true, resetAtMs: null };
-  return { limited: true, resetAtMs: Math.max(...exhausted.map((w) => w.resetsAtSec as number)) * 1000 };
+  const exhausted = windows.filter(w => w.usedPercent >= 100);
+  const resetsMs = exhausted.map(w => typeof w.resetsAtSec === 'number' ? w.resetsAtSec * 1000 : null);
+  return accountUsageLimitFromExhaustedResets(resetsMs, nowMs);
 }
 
 /** Only this model's scoped weekly window can restrict the selected model. */
@@ -36,8 +42,26 @@ export function claudeAccountUsageLimit(
   const windows: UsageWindow[] = [snapshot.fiveHour, snapshot.sevenDay, scoped]
     .filter((w): w is NonNullable<typeof w> => !!w && typeof w.utilization === 'number')
     .map((w) => ({ usedPercent: w.utilization, resetsAtSec: w.resetsAt }));
-  const claim = snapshot.rateLimitStatus === 'rejected' ? snapshot.representativeClaim : null;
-  const rejectedWindow = claim === 'five_hour' ? snapshot.fiveHour : claim === 'seven_day' ? snapshot.sevenDay : null;
-  if (rejectedWindow) windows.push({ usedPercent: 100, resetsAtSec: rejectedWindow.resetsAt });
+  const claimedWindow = snapshot.representativeClaim === 'five_hour' ? snapshot.fiveHour
+    : snapshot.representativeClaim === 'seven_day' ? snapshot.sevenDay : null;
+  if (snapshot.usingOverage === true) {
+    const reset = claudeOveragePlanReset(snapshot);
+    if (reset !== null || !windows.some(window => window.usedPercent >= 100
+      && (window.resetsAtSec == null || window.resetsAtSec * 1000 > nowMs))) {
+      windows.push({ usedPercent: 100, resetsAtSec: reset });
+    }
+  } else if (snapshot.rateLimitStatus === 'rejected' && claimedWindow) {
+    windows.push({ usedPercent: 100, resetsAtSec: claimedWindow.resetsAt });
+  }
   return windows.length === 0 ? null : accountUsageLimitFromWindows(windows, nowMs);
+}
+
+export function claudeOveragePlanReset(snapshot: ClaudeSubscriptionUsageSnapshot): number | null {
+  const claim = snapshot.representativeClaim;
+  if (claim === 'five_hour' || claim === 'seven_day') {
+    return (claim === 'five_hour' ? snapshot.fiveHour : snapshot.sevenDay)?.resetsAt ?? null;
+  }
+  const exhausted = [snapshot.fiveHour, snapshot.sevenDay].filter(window => (window?.utilization ?? 0) >= 100);
+  return exhausted.length && exhausted.every(window => window?.resetsAt != null)
+    ? Math.max(...exhausted.map(window => window!.resetsAt!)) : null;
 }

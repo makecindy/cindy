@@ -68,8 +68,14 @@ vi.mock('../../cindy-brain/index.js', () => ({
     }] : []),
   ],
 }));
-import { listCindyManagedSkills, prepareCindyCodexSkills, markCindyOfficialSkills } from '../managed-skills.js';
+import {
+  listCindyManagedSkills,
+  prepareCindyCodexSkills,
+  markCindyOfficialSkills,
+  runWithManagedSkillsRequestScope,
+} from '../managed-skills.js';
 import { codexManagedSkillLinkName } from '../codex-global-skills.js';
+import { configureAppDataDir, configureUserDataDir } from '../../userDataPath.js';
 
 async function writeSkill(root: string, slot: string, name: string) {
   const dir = path.join(root, 'skills', slot);
@@ -82,6 +88,9 @@ async function writeSkill(root: string, slot: string, name: string) {
 
 beforeEach(async () => {
   state.root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-managed-skill-catalog-'));
+  // Desktop startup injects the roots Electron reports (main/userDataPath.ts).
+  configureUserDataDir(state.root);
+  configureAppDataDir(state.root);
   state.owner = 'a';
   state.pending = false;
   state.enabled = true;
@@ -232,5 +241,32 @@ describe('Cindy managed skill catalog', () => {
       );
     }
     expect(await fs.readFile(source, 'utf8')).toContain('Fixture');
+  });
+
+  // Unit regression (maker:list-agent-skills request dedup): within one request scope,
+  // repeated listCindyManagedSkills / markCindyOfficialSkills calls share one discovery
+  // without leaking stale state into subsequent requests or across owner changes.
+  it('deduplicates managed skill discovery within one request scope without caching across requests', async () => {
+    const first = await runWithManagedSkillsRequestScope(async () => {
+      const a = await listCindyManagedSkills();
+      state.enabled = false;
+      const b = await listCindyManagedSkills();
+      const attested = await markCindyOfficialSkills([{ name: 'learn', path: a[0]!.path }]);
+      return { a, b, attested };
+    });
+    expect(first.a).toHaveLength(2);
+    expect(first.b).toBe(first.a);
+    expect(first.attested[0]?.cindyOfficial).toBe(true);
+
+    // Next request sees the updated enabled state immediately (no cross-request cache).
+    const second = await runWithManagedSkillsRequestScope(() => listCindyManagedSkills());
+    expect(second).toHaveLength(1);
+
+    // Owner boundary change mid-request still fails closed.
+    await expect(runWithManagedSkillsRequestScope(async () => {
+      await listCindyManagedSkills();
+      state.pending = true;
+      return listCindyManagedSkills();
+    })).rejects.toThrow('Skill owner is changing');
   });
 });

@@ -10,16 +10,20 @@
  */
 
 import { createId } from '@paralleldrive/cuid2';
-import { and, asc, desc, eq, gt, inArray, isNull, like, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, getTableColumns, gt, inArray, isNull, like, ne, or, sql } from 'drizzle-orm';
 
 import { getDbClient, getCurrentDbClientUserId } from '../localDb/client/current';
 import type { DbClient } from '../localDb/client/DbClient';
+import { remoteVisibleSessionSql } from '../localDb/ipc/botRemoteVisibility';
 import { messages, migrationMeta, sessionPrRefs, sessions } from '../localDb/schema';
 import { messageToCamel } from '../localDb/mapper';
+import { listProvisionalSessionIds } from '../localDb/provisionalSessions';
+import { ordinaryTaskListFilter } from '../localDb/sessionQueries';
 import { isSyntheticTriggerText } from '../../shared/interruptedTurn';
 import { createLogger } from '../logger.js';
 import { extractPrRefs, messageContentToText, type PrRef } from './prRefExtractor.js';
-import { prStatusKey, type SessionPrRefAction } from '@cindy/maker-shared';
+import { parseGithubPr, parseGithubReadArgs, prStatusKey, type SessionPrRefAction } from '@cindy/maker-shared';
+import { buildTaskDeepLink } from '@cindy/maker-shared/brand-identity';
 import { throwIpcError } from '../utils/ipcValidate';
 
 const log = createLogger('git-context/pr-refs');
@@ -40,6 +44,21 @@ export interface SessionPrRef extends PrRef {
 
 /** 只有这两类角色的文本参与提取——tool_result 里的 PR 列表是噪音(详见 prRefExtractor)。 */
 const SCANNED_ROLES = new Set(['user', 'assistant']);
+
+/**
+ * Reorder writes small positive ordinals; older add paths wrote Unix milliseconds.
+ * Those automatic timestamps must not outrank later message mentions. Interpret
+ * them as the default priority on read so existing records recover without a
+ * data migration. A trillion entries is outside any supported reorder group.
+ */
+function manualPrPriority() {
+  return sql<number>`case when ${sessionPrRefs.priority} >= 1000000000000 then 0 else ${sessionPrRefs.priority} end`;
+}
+
+/** Export the same effective priority used by SQL ordering for clients that re-sort. */
+function prRefColumns() {
+  return { ...getTableColumns(sessionPrRefs), priority: manualPrPriority().as('priority') };
+}
 
 /** PR 引用有变化时广播 renderer 的回调,由 ipc.ts 注入(解耦 Electron)。 */
 let onRefsChanged: ((sessionId: string) => void) | null = null;
@@ -173,7 +192,8 @@ async function upsertPrRefsWithinWrite(
 }
 
 /** 回填完成标记(migrationMeta kv,先例:codex_history_has_product_prompt_initialized_v1)。 */
-const BACKFILL_META_KEY = 'git_context_pr_refs_backfill_v3';
+// Re-run after versions that disabled message indexing, even if v3 already completed.
+const BACKFILL_META_KEY = 'git_context_pr_refs_backfill_v4';
 
 /**
  * 进程内防重入,按 DbClient 实例记账:同进程登出再登入另一账号时
@@ -315,6 +335,9 @@ async function reconcilePrRefsForSession(
     // 时间戳,升序处理保证 lastSeenAt 终值正确),最后再删不在存活集里的旧行:
     // 任何中断点都只会"多"不会"少",下次重算自然收敛,无需事务。
     if (scope && !scope.isCurrent()) return;
+    const readRefs = () => db.select(prRefColumns()).from(sessionPrRefs)
+      .where(eq(sessionPrRefs.sessionId, sessionId)).orderBy(asc(sessionPrRefs.id));
+    const before = await readRefs();
     const keep = new Set<string>();
     for (const row of rows) {
       if (scope && !scope.isCurrent()) return;
@@ -337,31 +360,22 @@ async function reconcilePrRefsForSession(
     }
 
     if (scope && !scope.isCurrent()) return;
-    if (!prune) {
-      if (!scope || scope.isCurrent()) onRefsChanged?.(sessionId);
-      return;
+    if (prune) {
+      const staleIds = before
+        .filter((r) => !r.manuallyAdded && r.removedAt === null && !keep.has(prStatusKey(r)))
+        .map((r) => r.id);
+      if (staleIds.length > 0) {
+        await db.delete(sessionPrRefs).where(inArray(sessionPrRefs.id, staleIds));
+      }
     }
-    const existing = await db
-      .select({
-        id: sessionPrRefs.id,
-        provider: sessionPrRefs.provider,
-        host: sessionPrRefs.host,
-        owner: sessionPrRefs.owner,
-        repo: sessionPrRefs.repo,
-        prNumber: sessionPrRefs.prNumber,
-        manuallyAdded: sessionPrRefs.manuallyAdded,
-        removedAt: sessionPrRefs.removedAt,
-      })
-      .from(sessionPrRefs)
-      .where(eq(sessionPrRefs.sessionId, sessionId));
+    // Compare final records under the write queue: repeated mentions can change
+    // timestamps transiently during recomputation without changing the result.
+    // Include ordering/provenance fields so meaningful updates still refresh.
     if (scope && !scope.isCurrent()) return;
-    const staleIds = existing
-      .filter((r) => !r.manuallyAdded && r.removedAt === null && !keep.has(prStatusKey(r)))
-      .map((r) => r.id);
-    if (staleIds.length > 0) {
-      await db.delete(sessionPrRefs).where(inArray(sessionPrRefs.id, staleIds));
+    const after = await readRefs();
+    if ((!scope || scope.isCurrent()) && JSON.stringify(before) !== JSON.stringify(after)) {
+      onRefsChanged?.(sessionId);
     }
-    if (!scope || scope.isCurrent()) onRefsChanged?.(sessionId);
   } finally {
     release?.();
   }
@@ -376,23 +390,63 @@ async function reconcilePrRefsForSession(
 export async function listAllPrRefs(): Promise<SessionPrRef[]> {
   const db = getDbClient().drizzle;
   const rows = await db
-    .select()
+    .select(prRefColumns())
     .from(sessionPrRefs)
     .where(and(isNull(sessionPrRefs.removedAt), eq(sessionPrRefs.associationSource, 'explicit')))
     .orderBy(
       desc(sessionPrRefs.pinned),
-      desc(sessionPrRefs.priority),
+      desc(manualPrPriority()),
       desc(sessionPrRefs.lastSeenAt),
     )
     .limit(2000);
   return rows.map(rowToSessionPrRef);
 }
 
+/** Look up the normalized PR on the owner database before applying the page limit. */
+export async function listGithubPrSessions(input: unknown, sourceDevice: string, remote: boolean) {
+  const args = parseGithubReadArgs(input);
+  const pr = parseGithubPr(args.pr);
+  const limit = args.limit ?? 50;
+  const dbClient = getDbClient();
+  const drafts = remote ? listProvisionalSessionIds() : [];
+  const rows = await dbClient.drizzle.select({
+    sessionId: sessionPrRefs.sessionId, title: sessions.title, status: sessions.status,
+  }).from(sessionPrRefs).innerJoin(sessions, eq(sessions.id, sessionPrRefs.sessionId)).where(and(
+    eq(sessionPrRefs.provider, 'github'),
+    eq(sessionPrRefs.host, 'github.com'),
+    eq(sessionPrRefs.owner, pr.owner),
+    eq(sessionPrRefs.repo, pr.repo),
+    eq(sessionPrRefs.prNumber, pr.prNumber),
+    eq(sessionPrRefs.associationSource, 'explicit'),
+    isNull(sessionPrRefs.removedAt),
+    ordinaryTaskListFilter(),
+    ne(sessions.status, 'deleted'),
+    remote ? sql.raw(remoteVisibleSessionSql('sessions')) : undefined,
+    drafts.length ? sql`${sessions.id} not in (select value from json_each(${JSON.stringify(drafts)}))` : undefined,
+    args.after ? gt(sessionPrRefs.sessionId, args.after) : undefined,
+  )).orderBy(asc(sessionPrRefs.sessionId)).limit(limit + 1);
+  if (getDbClient() !== dbClient) throwIpcError('PERMISSION_DENIED', 'Account changed');
+  const page = rows.slice(0, limit);
+  const hasMore = rows.length > limit;
+  return {
+    ok: true,
+    source_device: sourceDevice,
+    sessions: page.map(row => ({
+      session_id: remote ? `${sourceDevice}::${row.sessionId}` : row.sessionId,
+      title: row.title ?? '',
+      status: row.status,
+      sessionUrl: buildTaskDeepLink(row.sessionId, sourceDevice),
+    })),
+    has_more: hasMore,
+    next_cursor: hasMore ? page.at(-1)!.sessionId : null,
+  };
+}
+
 /** 列出任务可见的 PR 引用，固定与手动优先顺序在前。 */
 export async function listPrRefs(sessionId: string): Promise<SessionPrRef[]> {
   const db = getDbClient().drizzle;
   const rows = await db
-    .select()
+    .select(prRefColumns())
     .from(sessionPrRefs)
     .where(
       and(
@@ -403,7 +457,7 @@ export async function listPrRefs(sessionId: string): Promise<SessionPrRef[]> {
     )
     .orderBy(
       desc(sessionPrRefs.pinned),
-      desc(sessionPrRefs.priority),
+      desc(manualPrPriority()),
       desc(sessionPrRefs.lastSeenAt),
     );
   return rows.map(rowToSessionPrRef);
@@ -437,26 +491,31 @@ export async function managePrRefs(
   action: SessionPrRefAction | { action: 'list' },
   verifyPr: (ref: PrRef) => Promise<void>,
   origin = 'ui',
+  assertCurrent?: () => void,
 ): Promise<SessionPrRef[]> {
   const dbClient = getDbClient();
+  const assertScope = () => {
+    if (getDbClient() !== dbClient) throwIpcError('PERMISSION_DENIED', 'Account changed');
+    assertCurrent?.();
+  };
   let verified: PrRef | undefined;
   for (;;) {
     const release = await acquirePrWrite(dbClient, sessionId);
     let result: SessionPrRef[] | { verify: PrRef };
     try {
-      if (getDbClient() !== dbClient) throwIpcError('PERMISSION_DENIED', 'Account changed');
+      assertScope();
       // Re-read every row and validate the action on each pass. A concurrent
       // removal or publication during verification must not be overwritten.
-      result = await managePrRefsWithinWrite(dbClient, sessionId, action, origin, verified);
+      result = await managePrRefsWithinWrite(dbClient, sessionId, action, origin, verified, assertScope);
     } finally {
       release();
     }
     if (Array.isArray(result)) return result;
     // GitHub can take seconds. The shared PR lock must stay available to
     // message reconciliation running inside the global persistence FIFO.
-    if (getDbClient() !== dbClient) throwIpcError('PERMISSION_DENIED', 'Account changed');
+    assertScope();
     await verifyPr(result.verify);
-    if (getDbClient() !== dbClient) throwIpcError('PERMISSION_DENIED', 'Account changed');
+    assertScope();
     verified = result.verify;
   }
 }
@@ -468,6 +527,7 @@ async function managePrRefsWithinWrite(
   action: SessionPrRefAction | { action: 'list' },
   origin: string,
   verified: PrRef | undefined,
+  assertScope: () => void,
 ): Promise<SessionPrRef[] | { verify: PrRef }> {
   const isVerified = (ref: PrRef) =>
     verified !== undefined && prStatusKey(verified) === prStatusKey(ref);
@@ -484,7 +544,6 @@ async function managePrRefsWithinWrite(
     .select()
     .from(sessionPrRefs)
     .where(eq(sessionPrRefs.sessionId, sessionId));
-  const nextPriority = rows.reduce((value, row) => Math.max(value, row.priority + 1), Date.now());
   if (action.action === 'add') {
     if (action.url.length > 2048) throwIpcError('INVALID_PARAMS', 'PR URL too long');
     let url: URL;
@@ -515,7 +574,7 @@ async function managePrRefsWithinWrite(
       throwIpcError('ALREADY_EXISTS', 'Restore the removed PR first');
     if (!existing || existing.associationSource === 'legacy' || !existing.manuallyAdded) {
       if (!isVerified(ref)) return { verify: ref };
-      if (getDbClient() !== dbClient) throwIpcError('PERMISSION_DENIED', 'Account changed');
+      assertScope();
       const now = Date.now();
       if (existing) {
         await db
@@ -532,7 +591,7 @@ async function managePrRefsWithinWrite(
           manuallyAdded: true,
           associationSource: 'explicit',
           associationOrigin: origin,
-          priority: nextPriority,
+          priority: 0,
         });
     }
   } else if (action.action === 'reorder') {
@@ -554,7 +613,7 @@ async function managePrRefsWithinWrite(
     ) {
       throwIpcError('INVALID_PARAMS', 'Reorder requires every active PR in one pin group');
     }
-    if (getDbClient() !== dbClient) throwIpcError('PERMISSION_DENIED', 'Account changed');
+    assertScope();
     // One statement is atomic for both local SQLite and the async DB client.
     await db
       .update(sessionPrRefs)
@@ -585,7 +644,8 @@ async function managePrRefsWithinWrite(
       return { verify: row };
     const patch =
       action.action === 'remove'
-        ? { removedAt: row.removedAt ?? Date.now(), pinned: false }
+        ? { removedAt: row.removedAt ?? Date.now(), pinned: false,
+            ...(row.removedAt === null && origin.startsWith('plugin:') ? { associationOrigin: origin } : {}) }
         : action.action === 'restore'
           ? {
               removedAt: null,
@@ -599,19 +659,19 @@ async function managePrRefsWithinWrite(
               associationSource: 'explicit',
               associationOrigin: origin,
             };
-    if (getDbClient() !== dbClient) throwIpcError('PERMISSION_DENIED', 'Account changed');
+    assertScope();
     await db.update(sessionPrRefs).set(patch).where(eq(sessionPrRefs.id, row.id));
   }
   const result = await db
-    .select()
+    .select(prRefColumns())
     .from(sessionPrRefs)
     .where(eq(sessionPrRefs.sessionId, sessionId))
     .orderBy(
       desc(sessionPrRefs.pinned),
-      desc(sessionPrRefs.priority),
+      desc(manualPrPriority()),
       desc(sessionPrRefs.lastSeenAt),
     );
-  if (getDbClient() !== dbClient) throwIpcError('PERMISSION_DENIED', 'Account changed');
+  assertScope();
   if (action.action !== 'list') onRefsChanged?.(sessionId);
   return result.map(rowToSessionPrRef);
 }

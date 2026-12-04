@@ -17,11 +17,14 @@
 
 import { EventEmitter } from 'node:events';
 import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { Client, type ConnectConfig, type ClientChannel, type TcpConnectionDetails } from 'ssh2';
 
-import type { HostConfig, HostSnapshot, RemoteStatus } from './types.js';
-import { resolveAuth } from './credentials.js';
+import type { AuthFailureDetail, HostConfig, HostSnapshot, RemoteStatus } from './types.js';
+import { resolveAuth, type AgentAuthOutcome, type ResolvedAuth } from './credentials.js';
+import type { AgentUnavailableReason } from './sshAuthentication.js';
 import { type HostKeyStore, hostKeyFingerprint, hostKeyId, decideHostKey } from './hostKeys.js';
 
 export interface RemoteHostDeps {
@@ -37,6 +40,38 @@ export interface RemoteHostDeps {
    * ConnectionPool injects one built from its `knownHostsPath`.
    */
   hostKeys?: HostKeyStore;
+  /** Localized host-key diagnostics; the standalone package defaults to English. */
+  formatHostKeyError?: (details: HostKeyErrorDetails) => string;
+  /** Local SSH key-agent diagnostics, shared by status rows and connect errors. */
+  formatAgentUnavailableError?: (reason?: AgentUnavailableReason) => string;
+}
+
+function agentUnavailableError(
+  cause: Error,
+  format?: RemoteHostDeps['formatAgentUnavailableError'],
+  reason?: AgentUnavailableReason,
+): Error {
+  const defaultMessage = reason === 'environment-unset'
+    ? 'The environment variable referenced by IdentityAgent is not set for Cindy. Set it or correct IdentityAgent in your SSH config.'
+    : reason === 'endpoint-empty'
+      ? 'IdentityAgent resolves to an empty endpoint. Correct IdentityAgent in your SSH config.'
+      : reason === 'endpoint-unavailable'
+        ? 'The SSH key agent endpoint configured by IdentityAgent is unavailable. Check that endpoint and its agent; the default ssh-agent may use a different endpoint.'
+        : 'The local SSH key agent (ssh-agent) is unavailable. Check that it is running and that ssh-add -l lists the required key, then retry. See Manage keys for troubleshooting.';
+  const message = format?.(reason) ?? defaultMessage;
+  return Object.assign(new Error(message), {
+    code: 'SSH_AGENT_UNAVAILABLE',
+    agentUnavailableReason: reason,
+    cause,
+  });
+}
+
+export interface HostKeyErrorDetails {
+  kind: 'missing' | 'read' | 'write' | 'mismatch';
+  host: string;
+  filePath?: string;
+  fingerprint?: string;
+  reason?: string;
 }
 
 const READY_TIMEOUT_MS = 20_000;
@@ -45,7 +80,16 @@ const KEEPALIVE_COUNT_MAX = 3;
 const MAX_RECONNECT_ATTEMPTS = 5;
 const RECONNECT_BASE_DELAY_MS = 1_000;
 
-export type StatusListener = (snapshot: HostSnapshot) => void;
+/** Per-call policy. Default keeps existing explicit-connection TOFU behavior. */
+export interface ConnectOpts {
+  allowFirstTrust?: boolean;
+}
+
+function unverifiedHostError(): Error {
+  return Object.assign(new Error('[SSH_HOST_UNVERIFIED]'), { code: 'SSH_HOST_UNVERIFIED' });
+}
+
+export type StatusListener = (snapshot: HostSnapshot, hostKeyRejection?: Error) => void;
 
 export interface ExecOpts {
   /** stdin payload; channel is `end()`-ed after the write. */
@@ -198,6 +242,40 @@ export interface ExecStreamHandle {
   kill(signal?: string): void;
 }
 
+function errnoFields(err: unknown): { code?: string; address?: string } {
+  for (let current: unknown = err, depth = 0; current && typeof current === 'object' && depth < 3; depth += 1) {
+    const row = current as { code?: unknown; address?: unknown; cause?: unknown };
+    if (typeof row.code === 'string') {
+      return { code: row.code, ...(typeof row.address === 'string' ? { address: row.address } : {}) };
+    }
+    current = row.cause;
+  }
+  return {};
+}
+
+function isPrivateLanAddress(address: string | undefined): boolean {
+  if (!address) return false;
+  if (/^(10\.|192\.168\.|169\.254\.)/.test(address)) return true;
+  const second = /^172\.(\d+)\./.exec(address);
+  if (second && Number(second[1]) >= 16 && Number(second[1]) <= 31) return true;
+  return /^(fe80|fc|fd)/i.test(address);
+}
+
+/**
+ * Log-only classification (no user-facing text). macOS reports both an
+ * asleep/powered-off LAN host and a denied Local Network privacy permission as
+ * EHOSTUNREACH ("No route to host"); when even the gateway fails the same way,
+ * the app's Local Network permission is the likely cause.
+ */
+export function connectFailureHint(err: unknown): { hint?: string } {
+  const { code, address } = errnoFields(err);
+  if ((code === 'EHOSTUNREACH' || code === 'ENETUNREACH') && process.platform === 'darwin'
+    && (address === undefined || isPrivateLanAddress(address))) {
+    return { hint: 'lan-unreachable: host asleep/offline, or macOS Local Network permission denied for this app' };
+  }
+  return {};
+}
+
 /**
  * Heuristic — does this ssh2 error message indicate an auth failure
  * (as opposed to network / DNS / handshake)? Auth failures are
@@ -229,27 +307,195 @@ export function isAuthFailure(msg: string): boolean {
 }
 
 /**
- * Build a one-line user-facing message for an auth failure. Subtitle in
- * the host row + toast both show this verbatim — keep it under ~120 chars
- * so it doesn't ellipsize. CLI command text stays English (shell commands
- * are English) but a future improvement could split this into structured
- * fields for full i18n.
+ * Render an identity path for a user-facing error without leaking the raw
+ * absolute path: `~/.ssh/x` when it lives under the home directory, otherwise
+ * just the basename. Never touches the file, never guesses a `.pub` sibling.
  */
-export function authFailureHint(cfg: HostConfig): string {
-  const portArg = cfg.port && cfg.port !== 22 ? `-p ${cfg.port} ` : '';
-  if (cfg.authMethod === 'agent') {
-    const pinned = !!cfg.identityFile
-      || (cfg.sshAuthentication?.allowedAgentFingerprints?.length ?? 0) > 0;
-    if (pinned) {
-      return 'SSH agent has no key the remote accepts from the configured identity set. '
-        + 'Load the matching private key with `ssh-add`, then try again.';
+export function describeIdentityPath(identityPath: string, homeDir: string = os.homedir()): string {
+  const trimmed = identityPath.trim();
+  if (!trimmed) return '';
+  if (trimmed === '~' || trimmed.startsWith('~/') || trimmed.startsWith('~\\')) return trimmed;
+  const home = homeDir.trim();
+  if (home) {
+    const rel = path.relative(home, trimmed);
+    if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+      return `~/${rel.split(path.sep).join('/')}`;
     }
-    return `SSH agent has no key the remote accepts. Run \`ssh-copy-id ${portArg}${cfg.user}@${cfg.hostname}\` from your terminal to install your pubkey, or re-add this host with "Identity file" auth.`;
+  }
+  return path.basename(trimmed);
+}
+
+/**
+ * Identity files the attempt was actually limited to. Prefer the resolved
+ * auth's list (single source of truth); without it, mirror `resolveAuth`:
+ * ssh_config IdentityFile entries only count when they produced
+ * `allowedAgentFingerprints`, otherwise only the explicit Cindy pin does.
+ */
+function pinnedIdentityFilesFor(cfg: HostConfig, explicit?: readonly string[]): string[] {
+  if (explicit) return [...explicit];
+  if (cfg.authMethod === 'agent') {
+    if ((cfg.sshAuthentication?.allowedAgentFingerprints?.length ?? 0) > 0) {
+      return [...(cfg.sshAuthentication?.configuredIdentityFiles ?? [])];
+    }
+    return cfg.identityFile ? [cfg.identityFile] : [];
+  }
+  return cfg.identityFile ? [cfg.identityFile] : [];
+}
+
+/**
+ * Render the identity set: de-duplicate by raw path (two different files may
+ * share a basename), then disambiguate colliding labels with the parent
+ * directory name so nothing configured is silently dropped.
+ */
+function describeIdentityFiles(files: readonly string[], homeDir?: string): string[] {
+  const raws: string[] = [];
+  for (const raw of files) {
+    const trimmed = typeof raw === 'string' ? raw.trim() : '';
+    if (trimmed && !raws.includes(trimmed)) raws.push(trimmed);
+  }
+  const labels = raws.map((raw) => describeIdentityPath(raw, homeDir));
+  return labels
+    .map((label, index) => {
+      if (labels.indexOf(label) === labels.lastIndexOf(label)) return label;
+      const parent = path.basename(path.dirname(raws[index]!));
+      return parent && parent !== '.' ? `${parent}/${label}` : label;
+    })
+    .filter((label) => label.length > 0);
+}
+
+export interface AuthFailureHintOptions {
+  /**
+   * Underlying failure text from ssh2 (e.g. "All configured authentication
+   * methods failed"). Appended as a short summary so the visible error keeps
+   * the real reason instead of only a template (#4201). Never contains key
+   * material; callers must not pass passphrases or agent sockets here.
+   */
+  cause?: string;
+  /** Identity files the attempt was limited to (from `ResolvedAuth`). */
+  pinnedIdentityFiles?: readonly string[];
+  /**
+   * What the filtered agent actually did (`ResolvedAuth.readAgentAuthOutcome`).
+   * `offeredCount === 0` = nothing was offered (key not loaded);
+   * `signFailureCount > 0` with no successful signature = the agent could
+   * not sign (local problem);
+   * `signedCount > 0` with no sign failure = the agent signed, which ssh2 only
+   * asks for after the server answered USERAUTH_PK_OK for that key — so the
+   * server was willing to accept the key, yet auth still did not complete.
+   * `signedCount` counts signatures, not distinct identities (ssh2 re-signs
+   * the same RSA key once per fallback algorithm), so it never proves how
+   * many identities were tried. Mixed results (some signatures succeeded,
+   * some failed) and anything else are unknown → neutral wording.
+   */
+  agentOutcome?: AgentAuthOutcome | null;
+  /** Test seam for home-directory abbreviation. */
+  homeDir?: string;
+}
+
+/**
+ * Structured auth-failure explanation (#4201). The kind is chosen by auth
+ * *shape* plus what the FilteredAgent recorded locally; it must not assert a
+ * cause it cannot see. For `agent` + pinned identities we name the identity
+ * set the attempt was actually limited to (a wrong cached IdentityFile is the
+ * common cause) and only claim "nothing was loaded" / "the agent could not
+ * sign" / "the agent signed but auth did not complete" when the agent
+ * recorded that fact; otherwise the kind stays neutral (`agent-pinned`).
+ *
+ * The renderer localizes this; `formatAuthFailureHint` renders the canonical
+ * English text kept in `lastError`.
+ */
+export function authFailureDetail(
+  cfg: HostConfig,
+  options: AuthFailureHintOptions = {},
+): AuthFailureDetail {
+  const portArg = cfg.port && cfg.port !== 22 ? `-p ${cfg.port} ` : '';
+  const who = `${cfg.user}@${cfg.hostname}`;
+  const cause = options.cause?.trim();
+  const pinnedFiles = pinnedIdentityFilesFor(cfg, options.pinnedIdentityFiles);
+  const base = {
+    user: cfg.user,
+    hostname: cfg.hostname,
+    identities: describeIdentityFiles(pinnedFiles, options.homeDir),
+    ...(cause ? { cause } : {}),
+  };
+  if (cfg.authMethod === 'agent') {
+    const pinned = pinnedFiles.length > 0
+      || (cfg.sshAuthentication?.allowedAgentFingerprints?.length ?? 0) > 0;
+    if (!pinned) {
+      return { kind: 'agent-unpinned', ...base, command: `ssh-copy-id ${portArg}${who}` };
+    }
+    const outcome = options.agentOutcome;
+    if (outcome?.offeredCount === 0) return { kind: 'agent-not-loaded', ...base };
+    // The counts are aggregates over every key / algorithm ssh2 tried, so a
+    // cause is only known when the outcome is one-sided: a mix of successful
+    // and failed signatures cannot tell which one ended the attempt.
+    if (outcome && outcome.signFailureCount > 0 && outcome.signedCount === 0) {
+      return { kind: 'agent-sign-failed', ...base };
+    }
+    if (outcome && outcome.signedCount > 0 && outcome.signFailureCount === 0) {
+      return { kind: 'agent-signed-not-accepted', ...base };
+    }
+    return { kind: 'agent-pinned', ...base };
   }
   if (cfg.authMethod === 'key') {
-    return `The configured identity file was rejected by the remote. Verify it is the right key for ${cfg.user}@${cfg.hostname}, or run \`ssh-copy-id ${portArg}-i <public-key-file> ${cfg.user}@${cfg.hostname}\` with its matching public key.`;
+    return { kind: 'key-rejected', ...base, command: `ssh-copy-id ${portArg}-i <public-key-file> ${who}` };
   }
-  return `Authentication failed connecting as ${cfg.user}@${cfg.hostname}.`;
+  return { kind: 'generic', ...base };
+}
+
+/**
+ * Canonical English rendering of an `AuthFailureDetail`. Stored in
+ * `lastError`, used as the IPC error message, the cindy_ssh MCP hint
+ * (model-facing, so it stays English and the model relays it in the user's
+ * language) and logs. Every variant keeps a phrase `isAuthFailure()`
+ * recognizes (see the invariant test).
+ */
+export function formatAuthFailureHint(detail: AuthFailureDetail): string {
+  const who = `${detail.user}@${detail.hostname}`;
+  const identities = detail.identities.join(', ');
+  const identitySet = identities ? ` (IdentityFile: ${identities})` : '';
+  const withCause = (text: string): string => {
+    const cause = detail.cause?.trim();
+    if (!cause || text.toLowerCase().includes(cause.toLowerCase())) return text;
+    return `${text} (ssh: ${cause})`;
+  };
+  switch (detail.kind) {
+    case 'agent-not-loaded':
+      return withCause(
+        `Authentication failed for ${who}: none of the configured identities${identitySet} is currently loaded in ssh-agent, so no key was offered. `
+          + 'Load it with `ssh-add`, or re-add this host with the identity that is loaded.',
+      );
+    case 'agent-sign-failed':
+      return withCause(
+        `Authentication failed for ${who}: ssh-agent could not sign with the configured identity${identitySet} (agent locked, hardware-key confirmation refused, or signer error). `
+          + 'Unlock the agent or retry the key confirmation, then try again.',
+      );
+    case 'agent-signed-not-accepted':
+      return withCause(
+        `Authentication failed for ${who}: the remote was willing to accept a key from the configured identity set${identitySet} and ssh-agent signed with it, but authentication still did not complete. `
+          + 'The server may require an additional authentication method or may have rejected the signature; check the server\'s sshd log.',
+      );
+    case 'agent-pinned':
+      return withCause(
+        `Authentication failed for ${who} with the configured identity set${identitySet}. `
+          + 'Verify that identity\'s public key is installed on the remote, re-add this host with the right identity, or load the matching key with `ssh-add` if it is not in the agent.',
+      );
+    case 'agent-unpinned':
+      return withCause(`SSH agent has no key the remote accepts. Run \`${detail.command ?? `ssh-copy-id ${who}`}\` from your terminal to install your pubkey, or re-add this host with "Identity file" auth.`);
+    case 'key-rejected': {
+      const which = identities ? `The configured identity file (${identities})` : 'The configured identity file';
+      return withCause(`${which} was rejected by the remote. Verify it is the right key for ${who}, or run \`${detail.command ?? `ssh-copy-id -i <public-key-file> ${who}`}\` with its matching public key.`);
+    }
+    default:
+      return withCause(`Authentication failed connecting as ${who}.`);
+  }
+}
+
+/**
+ * One-line English message for an auth failure (`formatAuthFailureHint` of
+ * `authFailureDetail`). Kept for callers that only need the text.
+ */
+export function authFailureHint(cfg: HostConfig, options: AuthFailureHintOptions = {}): string {
+  return formatAuthFailureHint(authFailureDetail(cfg, options));
 }
 
 function wrapChannel(channel: ClientChannel): ExecStreamHandle {
@@ -330,6 +576,12 @@ export class RemoteHost {
   private status: RemoteStatus = 'disconnected';
   private lastError: string | undefined;
   /**
+   * Structured form of `lastError` when it is an auth-failure hint, so the
+   * renderer can localize it. Invariant: set only together with the matching
+   * `lastError` and cleared whenever `lastError` is replaced.
+   */
+  private lastAuthFailure: AuthFailureDetail | undefined;
+  /**
    * The last error thrown by `resolveAuth` during connect, kept as the full
    * Error object. Only set on the local-auth-failure path — where the error
    * carries the synthetic `KEY_FILE_NOT_FOUND_CODE` that `classifyConnectFailure`
@@ -358,11 +610,25 @@ export class RemoteHost {
   private connectionEpoch = 0;
   /** The currently running connect attempt, including reconnect attempts. */
   private inFlightConnect: Promise<void> | null = null;
+  // Captured per attempt, never loosened by a concurrent caller. Reconnects
+  // inherit the initiating policy; explicit later connects may choose anew.
+  private connectionTrust = { allowFirstTrust: true, trustedOnFirstUse: false };
+  private hostKeyUnverified = false;
   /** true = user explicitly asked to disconnect; suppress auto-reconnect. */
   private userDisconnected = false;
+  /**
+   * A previously ready connection exhausted its bounded automatic reconnect.
+   * It stays failed (no background loop) until the next use, or one more
+   * bounded round after the system network changes / the machine wakes.
+   */
+  private networkRecoveryArmed = false;
+  /** This connect cycle reached ready at least once (a probe that never connected is not recovered). */
+  private readySinceConnect = false;
   private events = new EventEmitter();
   private readonly log: RemoteHostDeps['logger'];
   private readonly hostKeys?: HostKeyStore;
+  private readonly formatHostKeyError?: RemoteHostDeps['formatHostKeyError'];
+  private readonly formatAgentUnavailableError?: RemoteHostDeps['formatAgentUnavailableError'];
   /**
    * Set by the host-key verifier when it rejects a connect, so onError can
    * surface an actionable message instead of ssh2's opaque handshake error.
@@ -383,6 +649,8 @@ export class RemoteHost {
     this.cfg = config;
     this.log = deps.logger;
     this.hostKeys = deps.hostKeys;
+    this.formatHostKeyError = deps.formatHostKeyError;
+    this.formatAgentUnavailableError = deps.formatAgentUnavailableError;
   }
 
   get config(): HostConfig {
@@ -415,6 +683,9 @@ export class RemoteHost {
       config: this.cfg,
       status: this.status,
       lastError: this.lastError,
+      authFailure: this.lastAuthFailure
+        ? { ...this.lastAuthFailure, identities: [...this.lastAuthFailure.identities] }
+        : undefined,
       hostKeyMismatch: this.hostKeyMismatch ? { ...this.hostKeyMismatch } : undefined,
       lastAuthLabel: this.lastAuthLabel,
       statusChangedAt: this.statusChangedAt,
@@ -430,19 +701,35 @@ export class RemoteHost {
    * Open the connection. Idempotent — if already ready/connecting, returns
    * the in-flight promise. Throws on definitive failure (auth, network).
    */
-  async connect(): Promise<void> {
+  async connect(options: ConnectOpts = {}): Promise<void> {
     if (this.status === 'ready') return;
     if (this.status === 'connecting' || this.status === 'authenticating') {
       // Share the actual in-flight attempt instead of waiting only for a
       // future status event. A disconnect can invalidate an attempt after it
       // has emitted its terminal status; joining the Promise guarantees that
       // every caller still receives the cancellation/error outcome.
-      if (this.inFlightConnect) {
-        await this.inFlightConnect;
-      } else {
-        await this.waitForTerminal();
+      const trust = this.connectionTrust;
+      try {
+        if (this.inFlightConnect) {
+          await this.inFlightConnect;
+        } else {
+          await this.waitForTerminal();
+        }
+      } catch (error) {
+        // An explicit connection joining a strict probe must retain its own
+        // normal TOFU path, without upgrading the probe's in-flight verifier.
+        if (options.allowFirstTrust !== false && !trust.allowFirstTrust && !this.userDisconnected
+            && (error as { code?: string }).code === 'SSH_HOST_UNVERIFIED') {
+          return this.connect(options);
+        }
+        throw error;
       }
-      if (this.getStatus() === 'ready') return;
+      if (this.getStatus() === 'ready') {
+        // A simultaneously requested explicit connection may create trust,
+        // but an automatic reader cannot consume that first-trust handshake.
+        if (options.allowFirstTrust === false && trust.trustedOnFirstUse) throw unverifiedHostError();
+        return;
+      }
       // Prefer the last resolveAuth error so the structured `.code` survives
       // (classifyConnectFailure needs it); fall back to the string otherwise.
       if (this.lastAuthError) throw this.lastAuthError;
@@ -455,8 +742,27 @@ export class RemoteHost {
     // status/channel 事件。必须在 doConnect() 前显式清掉 timer 才安全。
     this.clearReconnectTimer();
     this.userDisconnected = false;
+    this.networkRecoveryArmed = false;
+    this.readySinceConnect = false;
     this.reconnectAttempts = 0;
-    await this.startConnectAttempt();
+    await this.startConnectAttempt(options.allowFirstTrust !== false);
+  }
+
+  /**
+   * One more bounded reconnect round for a connection that was ready, dropped
+   * and exhausted its automatic retries. Called on a system network change or
+   * wake; never for user-disconnected, auth or host-key failures, and at most
+   * once per exhaustion (a new exhaustion re-arms it). Returns true if started.
+   */
+  retryAfterNetworkChange(): boolean {
+    if (!this.networkRecoveryArmed || this.status !== 'failed' || this.userDisconnected || this.hostKeyError) {
+      return false;
+    }
+    this.networkRecoveryArmed = false;
+    this.reconnectAttempts = 0;
+    this.log.info('ssh retrying after network change', { id: this.id });
+    this.scheduleReconnect();
+    return true;
   }
 
   /**
@@ -465,6 +771,7 @@ export class RemoteHost {
    */
   async disconnect(): Promise<void> {
     this.userDisconnected = true;
+    this.networkRecoveryArmed = false;
     this.connectionEpoch += 1;
     this.clearReconnectTimer();
     this.markForwardsDisarmed();
@@ -1093,11 +1400,15 @@ export class RemoteHost {
    * accept the handshake, false to reject it (ssh2 then emits an error which
    * onError maps to `hostKeyError`). Fails closed: a missing store or a read
    * error refuses the connect rather than trusting an unverified key.
+   * `strict` (StrictHostKeyChecking yes in Cindy's own block) refuses an
+   * unknown key on every path: the key must have been pinned beforehand.
    */
   private async verifyHostKey(
     hostKey: Buffer,
     storeKey: string,
     isCurrentAttempt: () => boolean,
+    trust: { allowFirstTrust: boolean; trustedOnFirstUse: boolean },
+    strict = false,
   ): Promise<boolean> {
     // A cancelled client must not even touch the shared TOFU store. In
     // particular, updateConfig() may already have published a new endpoint
@@ -1106,8 +1417,7 @@ export class RemoteHost {
     const store = this.hostKeys;
     if (!store) {
       if (isCurrentAttempt()) {
-        this.hostKeyError =
-          'SSH host key verification is not configured; refusing to connect without it.';
+        this.hostKeyError = this.hostKeyFailure({ kind: 'missing', host: storeKey });
       }
       this.log.error('ssh host key store missing — refusing connect', { id: this.id });
       return false;
@@ -1123,7 +1433,10 @@ export class RemoteHost {
       stored = await store.get(storeKey);
     } catch (err) {
       if (isCurrentAttempt()) {
-        this.hostKeyError = `failed to read trusted host keys: ${(err as Error).message}`;
+        this.hostKeyError = this.hostKeyFailure({
+          kind: 'read', host: storeKey, filePath: store.filePath,
+          reason: err instanceof Error ? err.message : String(err),
+        });
       }
       this.log.error('ssh known-hosts read failed — refusing connect', {
         id: this.id,
@@ -1136,6 +1449,11 @@ export class RemoteHost {
     const decision = decideHostKey(stored, presented);
     if (decision === 'match') return true;
     if (decision === 'trust-new') {
+      if (!trust.allowFirstTrust || strict) {
+        this.hostKeyUnverified = true;
+        this.hostKeyError = unverifiedHostError().message;
+        return false;
+      }
       if (!isCurrentAttempt()) return false;
       try {
         await store.set(storeKey, presented, isCurrentAttempt);
@@ -1144,7 +1462,10 @@ export class RemoteHost {
         // Proceeding without persistence means the next reconnect would
         // re-enter trust-new and silently accept any key, defeating TOFU.
         if (isCurrentAttempt()) {
-          this.hostKeyError = `failed to persist trusted host key: ${(err as Error).message}`;
+          this.hostKeyError = this.hostKeyFailure({
+            kind: 'write', host: storeKey, filePath: store.filePath,
+            reason: err instanceof Error ? err.message : String(err),
+          });
         }
         this.log.error('ssh known-hosts write failed — refusing connect', {
           id: this.id,
@@ -1153,6 +1474,7 @@ export class RemoteHost {
         return false;
       }
       if (!isCurrentAttempt()) return false;
+      trust.trustedOnFirstUse = true;
       this.log.info('ssh host key trusted on first use', {
         id: this.id,
         host: storeKey,
@@ -1163,13 +1485,9 @@ export class RemoteHost {
     // mismatch
     if (isCurrentAttempt()) {
       this.hostKeyMismatch = { host: storeKey, trusted: stored!, presented };
-      this.hostKeyError =
-        `SSH host key changed for ${storeKey}. Connection refused.\n` +
-        `Previously trusted: ${stored}\nPresented: ${presented}\n` +
-        `This may be a server reinstall or an intercepted connection. Verify the new fingerprint ` +
-        `with the server administrator through a trusted channel, then review the host key in ` +
-        `Cindy Settings > Remote. Cindy uses its own remote-ssh/known-hosts.json, not ` +
-        `~/.ssh/known_hosts. Changing your login key will not fix this error.`;
+      this.hostKeyError = this.hostKeyFailure({
+        kind: 'mismatch', host: storeKey, filePath: store.filePath, fingerprint: presented,
+      });
     }
     this.log.error('ssh host key mismatch — refusing connect', {
       id: this.id,
@@ -1180,7 +1498,29 @@ export class RemoteHost {
     return false;
   }
 
+  private hostKeyFailure(details: HostKeyErrorDetails): string {
+    if (this.formatHostKeyError) return this.formatHostKeyError(details);
+    if (details.kind === 'missing') {
+      return 'SSH host key verification is not configured; refusing to connect without it.';
+    }
+    const location = details.filePath ? `\nTrusted host keys file:\n${details.filePath}` : '';
+    if (details.kind === 'read' || details.kind === 'write') {
+      const action = details.kind === 'read' ? 'read trusted host keys' : 'persist trusted host key';
+      return `Failed to ${action}: ${details.reason}. Connection refused.${location}`;
+    }
+    const recovery = details.filePath
+      ? `\nCindy does not read ~/.ssh/known_hosts. The old fingerprint is stored in:\n${details.filePath}` +
+        `\nThe entry key is "${details.host}".\nIf you have verified that this change is trustworthy, quit Cindy, ` +
+        `remove only this entry, keep the file and all other hosts, then reconnect. ` +
+        `The new fingerprint will be saved on first connection. Do not delete the entire file.`
+      : '\nCindy does not read ~/.ssh/known_hosts. Verify the change with the server administrator before updating the trusted host key store.';
+    return `SSH host key changed for ${details.host} (${details.fingerprint}) and no longer matches the ` +
+      `key previously trusted by Cindy. This may mean the server was reinstalled or a man-in-the-middle attack. ` +
+      `Connection refused.${recovery}`;
+  }
+
   private async doConnect(): Promise<void> {
+    const trust = this.connectionTrust;
     const attemptEpoch = ++this.connectionEpoch;
     const isCurrentAttempt = (): boolean => attemptEpoch === this.connectionEpoch;
     const cancelledError = (): Error => new Error('SSH connection attempt cancelled');
@@ -1206,21 +1546,27 @@ export class RemoteHost {
     };
     this.setStatus('connecting');
     this.hostKeyError = null;
+    this.hostKeyUnverified = false;
     this.hostKeyMismatch = undefined;
     this.lastAuthError = null;
 
-    let auth;
+    let auth: ResolvedAuth;
     try {
       auth = await resolveAuth(attemptConfig);
     } catch (err) {
       if (!isCurrentAttempt()) throw cancelledError();
-      const msg = (err as Error).message;
+      const authError = (err as { code?: string }).code === 'SSH_AGENT_UNAVAILABLE'
+        ? agentUnavailableError(err as Error, this.formatAgentUnavailableError,
+          (err as Error & { agentUnavailableReason?: AgentUnavailableReason }).agentUnavailableReason)
+        : err;
+      const msg = (authError as Error).message;
       this.lastError = msg;
+      this.lastAuthFailure = undefined;
       // Keep the full error so concurrent connect() joiners can rethrow it
       // with its structured `.code` intact (see lastAuthError + connect()).
-      this.lastAuthError = err instanceof Error ? err : new Error(msg);
+      this.lastAuthError = authError instanceof Error ? authError : new Error(msg);
       this.setStatus('failed');
-      throw err;
+      throw authError;
     }
 
     // disconnect() may have run while local credentials were being resolved.
@@ -1229,7 +1575,11 @@ export class RemoteHost {
 
     // Unsupported configuration fails in resolveAuth above. Only a usable,
     // fully-resolved endpoint may participate in TOFU identity calculation.
-    const attemptHostKeyId = hostKeyId(attemptConfig.hostname, attemptConfig.port);
+    // A Cindy-managed HostKeyAlias names the pinned key instead of the address
+    // (the address of one of the person's own devices may change).
+    const attemptHostKeyId = attemptConfig.hostKeyAlias
+      ?? hostKeyId(attemptConfig.hostname, attemptConfig.port);
+    const strictHostKey = attemptConfig.strictHostKeyChecking === true;
     const client = new Client();
     this.client = client;
 
@@ -1246,7 +1596,7 @@ export class RemoteHost {
           verify(false);
           return;
         }
-        void this.verifyHostKey(hostKey, attemptHostKeyId, isCurrentAttempt).then(
+        void this.verifyHostKey(hostKey, attemptHostKeyId, isCurrentAttempt, trust, strictHostKey).then(
           (valid) => verify(isCurrentAttempt() ? valid : false),
           () => verify(false),
         );
@@ -1265,6 +1615,7 @@ export class RemoteHost {
 
     await new Promise<void>((resolve, reject) => {
       let settled = false;
+      let agentError: Error | undefined;
 
       const onReady = () => {
         if (settled) return;
@@ -1276,8 +1627,11 @@ export class RemoteHost {
         }
         settled = true;
         this.lastError = undefined;
+        this.lastAuthFailure = undefined;
         this.lastAuthLabel = auth.label;
         this.reconnectAttempts = 0;
+        this.networkRecoveryArmed = false;
+        this.readySinceConnect = true;
         this.setStatus('ready');
         this.log.info('ssh ready', { id: this.id, auth: auth.label });
         // 后台重挂已登记的 remote forwards; 不阻塞 connect 返回 (session
@@ -1295,6 +1649,9 @@ export class RemoteHost {
           return;
         }
         if (settled) {
+          // ssh2 may emit a generic authentication failure after its local
+          // agent error. Keep the actionable diagnosis for this failed attempt.
+          if (agentError) return;
           // Post-ready error — feed into reconnect path, not the connect promise.
           this.handlePostReadyError(err);
           return;
@@ -1304,19 +1661,34 @@ export class RemoteHost {
         // prefer the actionable MITM/re-key message the verifier stashed.
         // Otherwise swap opaque "All configured authentication methods failed"
         // for a hint pointing at ssh-copy-id / identity file. The host row
-        // subtitle + connect-failure toast both surface this verbatim.
+        // subtitle + connect-failure toast localize `authFailure`; the English
+        // text stays in lastError / the reject message for logs and MCP.
+        // ssh2 tags local agent initialization/signing errors itself. Do not
+        // infer this from message text, which may also come from the server.
+        agentError = !this.hostKeyError && (err as Error & { level?: string }).level === 'agent'
+          ? agentUnavailableError(err, this.formatAgentUnavailableError,
+            attemptConfig.sshAuthentication?.identityAgent !== undefined ? 'endpoint-unavailable' : undefined)
+          : undefined;
+        this.lastAuthFailure = !this.hostKeyError && !agentError && isAuthFailure(err.message)
+          ? authFailureDetail(attemptConfig, {
+              cause: err.message,
+              pinnedIdentityFiles: auth.pinnedIdentityFiles,
+              agentOutcome: auth.readAgentAuthOutcome?.() ?? null,
+            })
+          : undefined;
         this.lastError = this.hostKeyError
           ? this.hostKeyError
-          : isAuthFailure(err.message)
-            ? authFailureHint(attemptConfig)
-            : err.message;
+          : agentError
+            ? agentError.message
+            : this.lastAuthFailure
+              ? formatAuthFailureHint(this.lastAuthFailure)
+              : err.message;
         this.client = null;
         this.setStatus('failed');
-        this.log.warn('ssh connect failed', { id: this.id, error: err.message });
+        this.log.warn('ssh connect failed', { id: this.id, error: err.message, ...connectFailureHint(err) });
         // Reject with the friendly message so IPC layer's toast also gets
         // the actionable copy (it pulls from `.message`).
-        const rejectErr = new Error(this.lastError);
-        if (this.hostKeyMismatch) Object.assign(rejectErr, { code: 'SSH_HOST_KEY_MISMATCH' });
+        const rejectErr = agentError ?? this.hostKeyRejection() ?? new Error(this.lastError);
         // Preserve original for tests / debugging that key off message text.
         (rejectErr as Error & { cause?: unknown }).cause = err;
         reject(rejectErr);
@@ -1340,6 +1712,9 @@ export class RemoteHost {
           return;
         }
         // Post-ready close — schedule reconnect unless user-initiated.
+        // A local agent failure has already failed this connect attempt; do
+        // not treat its subsequent close as a lost established connection.
+        if (agentError) return;
         this.handlePostReadyClose();
       };
 
@@ -1365,7 +1740,8 @@ export class RemoteHost {
   }
 
   /** Start and register a connect attempt so concurrent callers can join it. */
-  private startConnectAttempt(): Promise<void> {
+  private startConnectAttempt(allowFirstTrust = this.connectionTrust.allowFirstTrust): Promise<void> {
+    this.connectionTrust = { allowFirstTrust, trustedOnFirstUse: false };
     const attempt = this.doConnect();
     this.inFlightConnect = attempt;
     void attempt.then(
@@ -1381,6 +1757,7 @@ export class RemoteHost {
 
   private handlePostReadyError(err: Error): void {
     this.lastError = err.message;
+    this.lastAuthFailure = undefined;
     this.log.warn('ssh post-ready error', { id: this.id, error: err.message });
     // 'close' will follow — reconnect is handled there to avoid double-scheduling.
   }
@@ -1410,6 +1787,7 @@ export class RemoteHost {
       return;
     }
     if (this.reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
+      this.networkRecoveryArmed = this.readySinceConnect;
       this.setStatus('failed');
       return;
     }
@@ -1438,8 +1816,17 @@ export class RemoteHost {
         if (this.userDisconnected || this.hostKeyError) return;
         if (this.reconnectAttempts < MAX_RECONNECT_ATTEMPTS) {
           this.scheduleReconnect();
+        } else if (!(this.lastError && isAuthFailure(this.lastError))) {
+          // Stay failed without a background loop; the next use, a network
+          // change or wake gets one more bounded round.
+          this.networkRecoveryArmed = this.readySinceConnect;
+          this.log.warn('ssh reconnect exhausted', {
+            id: this.id,
+            error: (err as Error).message,
+            ...connectFailureHint(err),
+          });
         } else {
-          this.log.error('ssh reconnect exhausted', { id: this.id, error: (err as Error).message });
+          this.log.warn('ssh reconnect exhausted', { id: this.id, error: (err as Error).message });
         }
       });
     }, delay);
@@ -1471,7 +1858,15 @@ export class RemoteHost {
     if (this.status === next) return;
     this.status = next;
     this.statusChangedAt = Date.now();
-    this.events.emit('status', this.snapshot());
+    this.events.emit('status', this.snapshot(), next === 'failed' ? this.hostKeyRejection() : undefined);
+  }
+
+  private hostKeyRejection(): Error | undefined {
+    if (this.hostKeyUnverified) return unverifiedHostError();
+    if (this.hostKeyMismatch) {
+      return Object.assign(new Error(this.hostKeyError ?? undefined), { code: 'SSH_HOST_KEY_MISMATCH' });
+    }
+    return undefined;
   }
 
   /** Wait until status leaves {connecting, authenticating}. */

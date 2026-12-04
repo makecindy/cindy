@@ -35,6 +35,11 @@ export function EffortSlider({
   labelOf,
   onChange,
   disabled = false,
+  showBubble = true,
+  endLabels = 'dragging',
+  onPreviewChange,
+  externalDragPos = null,
+  className,
 }: {
   /** 该 (模型, 引擎) 支持的档位,低 → 高。长度必须 ≥2。 */
   stops: readonly Effort[];
@@ -46,6 +51,16 @@ export function EffortSlider({
   labelOf: (effort: Effort) => string;
   onChange: (effort: Effort) => void;
   disabled?: boolean;
+  /** false = 不画滑块上方的档位气泡(调用方自己在别处写当前档名,配合 onPreviewChange)。 */
+  showBubble?: boolean;
+  /** 端点标签(更快 / 更智能):默认只在拖动时浮现;'always' 常驻。 */
+  endLabels?: 'dragging' | 'always';
+  /** 拖动 / 按下期间预览到的档位(还没提交);松手或取消时回 null。 */
+  onPreviewChange?: (effort: Effort | null) => void;
+  /** 外部手势(如触发按钮长按左右拖动)驱动的连续坐标(0..stops.length-1);非 null 时直接同步拖动预览态。 */
+  externalDragPos?: number | null;
+  /** 外层容器的尺寸类。 */
+  className?: string;
 }) {
   const { t } = useTranslation();
   const trackRef = useRef<HTMLDivElement>(null);
@@ -65,11 +80,24 @@ export function EffortSlider({
 
   const lastIndex = Math.max(0, stops.length - 1);
   const valueIndex = Math.max(0, value ? stops.indexOf(value) : -1);
-  const activeIndex = dragPos === null ? valueIndex : Math.round(dragPos);
+  const externalActive = !disabled && externalDragPos !== null && externalDragPos !== undefined;
+  const clampedExternalPos = externalActive
+    ? Math.min(lastIndex, Math.max(0, externalDragPos))
+    : null;
+  const effectiveDragPos = dragPos ?? clampedExternalPos;
+  const effectiveDragging = dragging || externalActive;
+  const activeIndex = effectiveDragPos === null ? valueIndex : Math.round(effectiveDragPos);
   const activeStop = stops[Math.min(lastIndex, Math.max(0, activeIndex))] ?? stops[0];
-  const position = dragPos ?? valueIndex;
+  const position = effectiveDragPos ?? valueIndex;
   const percent = lastIndex > 0 ? (position / lastIndex) * 100 : 0;
-  const color = dragPos === null ? effortTierColor(activeStop) : effortTierColorAt(stops, dragPos);
+  const color =
+    effectiveDragPos === null ? effortTierColor(activeStop) : effortTierColorAt(stops, effectiveDragPos);
+  const previewStop = effectiveDragPos === null ? null : (activeStop ?? null);
+  const previewRef = useRef(onPreviewChange);
+  previewRef.current = onPreviewChange;
+  useEffect(() => {
+    previewRef.current?.(previewStop);
+  }, [previewStop]);
 
   const positionFromEvent = useCallback(
     (clientX: number): number => {
@@ -156,19 +184,33 @@ export function EffortSlider({
     commit(Math.min(lastIndex, Math.max(0, valueIndex + delta)));
   };
 
-  const live = dragging && draggingRef.current;
+  const live = (dragging && draggingRef.current) || externalActive;
   const transition = live
     ? 'none'
     : 'left var(--motion-base) var(--motion-ease-out), width var(--motion-fast) var(--motion-ease-out), background-color var(--motion-base) var(--motion-ease-out)';
 
+  const bubbleContent = (
+    <>
+      <span
+        aria-hidden
+        className="h-1.5 w-1.5 shrink-0 rounded-full"
+        style={{ backgroundColor: effortTierColor(activeStop) }}
+      />
+      <span>{activeStop ? labelOf(activeStop) : ''}</span>
+      {recommended && activeStop === recommended && (
+        <span className="opacity-70">· {t('newChat.modelSelector.unified.recommended')}</span>
+      )}
+    </>
+  );
+
   return (
     <div
-      className={cn('group/effort relative min-w-0 flex-1 pl-1.5 pr-2.5', disabled && 'opacity-50')}
+      className={cn('group/effort relative min-w-0 flex-1 pl-1.5 pr-2.5', disabled && 'opacity-50', className)}
     >
       <div
         ref={trackRef}
         role="slider"
-        data-dragging={dragging || undefined}
+        data-dragging={effectiveDragging || undefined}
         tabIndex={disabled ? -1 : 0}
         aria-label={t('newChat.modelSelector.effortLabel')}
         aria-valuemin={0}
@@ -218,24 +260,18 @@ export function EffortSlider({
             transition: `${live ? '' : 'left var(--motion-base) var(--motion-ease-out), background-color var(--motion-base) var(--motion-ease-out), '}width var(--motion-fast) var(--motion-ease-out), height var(--motion-fast) var(--motion-ease-out), box-shadow var(--motion-fast) var(--motion-ease-out)`,
           }}
         >
-          <div
-            className={cn(
-              'pointer-events-none absolute bottom-[calc(100%-2px)] left-1/2 flex -translate-x-1/2 items-center gap-1.5 whitespace-nowrap rounded-[7px] px-2.5 py-1',
-              'bg-[var(--tooltip-bg)] text-11 text-[var(--tooltip-text)] opacity-0 transition-opacity duration-100',
-              'group-hover/effort:opacity-100',
-              dragging && 'opacity-100',
-            )}
-          >
-            <span
-              aria-hidden
-              className="h-1.5 w-1.5 shrink-0 rounded-full"
-              style={{ backgroundColor: effortTierColor(activeStop) }}
-            />
-            <span>{activeStop ? labelOf(activeStop) : ''}</span>
-            {recommended && activeStop === recommended && (
-              <span className="opacity-70">· {t('newChat.modelSelector.unified.recommended')}</span>
-            )}
-          </div>
+          {showBubble && (
+            <div
+              className={cn(
+                'pointer-events-none absolute bottom-[calc(100%-2px)] left-1/2 flex -translate-x-1/2 items-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 py-1',
+                'bg-[var(--tooltip-bg)] text-11 text-[var(--tooltip-text)] opacity-0 transition-opacity duration-100',
+                'group-hover/effort:opacity-100',
+                effectiveDragging && 'opacity-100',
+              )}
+            >
+              {bubbleContent}
+            </div>
+          )}
         </div>
       </div>
       {/* 端点标签只在拖动时浮现:静态时它们既占视觉又没人看(设计稿 v4)。 */}
@@ -244,7 +280,7 @@ export function EffortSlider({
         className={cn(
           'pointer-events-none absolute inset-x-1 -bottom-0.5 flex justify-between text-10 text-[var(--text-tertiary)]',
           'transition-opacity duration-150',
-          dragging ? 'opacity-100' : 'opacity-0',
+          effectiveDragging || endLabels === 'always' ? 'opacity-100' : 'opacity-0',
         )}
       >
         <span>{t('newChat.modelSelector.unified.effortEndFast')}</span>

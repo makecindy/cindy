@@ -61,9 +61,9 @@ describe('account-scoped home navigation overrides', () => {
     expect((await readHomeNavigationPreferences('account-a')).lastTeammate).toEqual(teammateIdentity(row()));
   });
   it('rejects malformed identities and never saves extra Session/profile fields', () => {
-    expect(normalizeHomeNavigationPreferences({ teammatesCollapsed: 'yes', lastTeammate: { resourceId: 'id' } })).toEqual({});
-    expect(normalizeHomeNavigationPreferences({ lastTeammate: { ...teammateIdentity(row()), sessionId: 'cached', name: 'Cindy' } }))
-      .toEqual({ lastTeammate: teammateIdentity(row()) });
+    expect(normalizeHomeNavigationPreferences({ teammatesCollapsed: 'yes', teammatesViewMode: 'grid', lastTeammate: { resourceId: 'id' } })).toEqual({});
+    expect(normalizeHomeNavigationPreferences({ teammatesViewMode: 'icons', lastTeammate: { ...teammateIdentity(row()), sessionId: 'cached', name: 'Cindy' } }))
+      .toEqual({ teammatesViewMode: 'icons', lastTeammate: teammateIdentity(row()) });
   });
   it('drops the retired tasks/teammates mode from stored data on the next write, keeping the rest', async () => {
     disk.set(__testing.navigationPrefix + 'account-a', JSON.stringify({ mode: 'teammates', lastTeammate: teammateIdentity(row()) }));
@@ -75,7 +75,7 @@ describe('account-scoped home navigation overrides', () => {
 describe('teammate identity navigation', () => {
   it.each(['index', 'devices/index'])('preserves the actual %s stack entry across repeated teammate opens', (name) => {
     const router = StackRouter({ initialRouteName: name });
-    const options = { routeNames: [name, 'sessions/[sessionId]'], routeParamList: { [name]: { collectionId: 'teammates', targets: 'fixture-hosts', title: 'Teammates' } }, routeGetIdList: {}, routeKeyChanges: [] };
+    const options = { routeNames: [name, 'sessions/[sessionId]'], routeParamList: { [name]: { collectionId: 'teammates', targets: 'fixture-hosts', title: "Buddies" } }, routeGetIdList: {}, routeKeyChanges: [] };
     let state = stackState(options, name);
     const home = state.routes[0];
     for (let turn = 0; turn < 3; turn++) {

@@ -23,7 +23,7 @@ export function persistSessionStreamEventCore(
     broadcastSubagentRunsChanged: typeof broadcastSubagentRunsChanged;
   },
   session: Session,
-  prepared: Pick<PreparedSessionEvent, 'event' | 'eventAgentMeta'>,
+  prepared: Pick<PreparedSessionEvent, 'event' | 'eventAgentMeta'> & Partial<Pick<PreparedSessionEvent, 'groupLaneInputClientId'>>,
 ) {
   const {
     enqueueDurableWrite,
@@ -42,6 +42,7 @@ export function persistSessionStreamEventCore(
   const { event, eventAgentMeta } = prepared;
   let persistId: string | undefined;
   let resolvedContent: string | undefined;
+  let persistedOnly = false;
   if (
     event.source === 'codex' &&
     event.turnScope !== 'background' &&
@@ -77,6 +78,16 @@ export function persistSessionStreamEventCore(
         isFinal: td.isFinal === true,
       });
     }
+    const progressInput = prepared.groupLaneInputClientId ?? '';
+    const textPhase = (event.data as { phase?: unknown } | null)?.phase;
+    // Only a finished public assistant block can leave the task. The input snapshot
+    // comes from the coordinator before it applies steering or advances the queue.
+    const pluginProgress = progressInput.startsWith('plugin-task:') && td?.isFinal === true
+      && event.turnScope !== 'background' && !event.runtimeRecovery && !eventAgentMeta?.parentUuid
+      && !eventAgentMeta?.botPrivateReply && !eventAgentMeta?.botTaskCoordination
+      && ((event.source === 'codex' && textPhase === 'commentary' && td.isFullText === true)
+        || (event.source === 'claude-code' && eventAgentMeta?.stopReason === 'tool_use')
+        || (event.source === 'pi' && eventAgentMeta?.stopReason === 'toolUse'));
     persistId = onAssistantTextEvent(
       session.id,
       event.data as {
@@ -85,27 +96,45 @@ export function persistSessionStreamEventCore(
         isFullText?: unknown;
         agentMessageId?: unknown;
       },
-      eventAgentMeta,
+      pluginProgress ? { ...eventAgentMeta, pluginProgressInputId: progressInput } : eventAgentMeta,
       event.turnScope,
     );
-    // Pi message_end carries the authoritative whole assistant message. Commit
-    // its calibrated block now: agent_settled may arrive much later (or never),
-    // and a subsequent assistant message must not overwrite this one in memory.
+    // Codex commentary carries a complete item snapshot. Keep Claude's block
+    // confirmations buffered until tool_use so later blocks cannot be written twice.
+    // A late Codex snapshot must not flush a newer streaming answer.
+    if (pluginProgress && event.source === 'codex' && persistId &&
+        deps.persistence.getSessionTextSnapshot(session.id)?.persistId === persistId) {
+      flushAssistantBlock(session.id, eventAgentMeta);
+    }
+    // Pi message_end and ACP segment flushes (AcpUpdateTranslator.flushText,
+    // fired before thinking, tool updates, messageId changes, steering,
+    // background idle, or prompt end) each carry an authoritative whole
+    // assistant segment and reset the translator buffer. Commit the calibrated
+    // block now so a later segment in the same turn cannot reuse and overwrite
+    // it in memory, and background segments (which have no done) are durable.
     // This closes only the text block; turn completion/usage still waits for done.
-    if (event.source === 'pi' && td?.isFinal === true && td.isFullText === true) {
+    if (
+      (event.source === 'pi' || session.agentKind === 'acp')
+      && td?.isFinal === true
+      && td.isFullText === true
+    ) {
       flushAssistantBlock(session.id, eventAgentMeta);
     }
   } else if (event.type === 'tool_use') {
     // tool_use 边界:先 flush 在飞 assistant(保证 assistant 行先于其 tool_use 入队
     // 落库),再落 tool_use 本身,拿回 persistId 盖进 payload。两者都只入队、不阻塞。
-    if (event.turnScope !== 'background') flushAssistantBlock(session.id, eventAgentMeta);
+    const data = event.data as { toolUseId?: unknown; toolName?: unknown; input?: unknown; acpInputPatch?: unknown };
+    const acpTool = session.agentKind === 'acp';
+    persistedOnly = acpTool && data.acpInputPatch === true;
+    if (!persistedOnly && event.turnScope !== 'background') flushAssistantBlock(session.id, eventAgentMeta);
     persistId = onToolUseEvent(
       session.id,
-      event.data as { toolUseId?: unknown; toolName?: unknown; input?: unknown },
+      data,
       eventAgentMeta,
       event.turnScope === 'background' ? 'background' : 'turn',
       event.backgroundTurnStartedAt,
       event.turnAttemptToken,
+      acpTool,
     );
   } else if (event.type === 'tool_result') {
     const r = onToolResultEvent(
@@ -192,7 +221,7 @@ export function persistSessionStreamEventCore(
         });
       });
   }
-  return { persistId, resolvedContent };
+  return { persistId, resolvedContent, ...(persistedOnly ? { persistedOnly: true } : {}) };
 }
 
 export type SessionStreamResult = ReturnType<typeof persistSessionStreamEventCore>;

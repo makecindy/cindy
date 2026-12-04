@@ -19,6 +19,7 @@ vi.mock('../../../localDb/client/current', () => ({
   tryGetDbClient: () => ({ drizzle: holder.drizzle }),
 }));
 
+import { receivedHistoryScope, recordReceivedImageMessage } from '../../shared/receivedImageHistory';
 import { buildWecomAdapter } from '../adapter';
 import type { WecomTextInteractions } from '../textInteractions';
 import { WECOM_PERSONAL_GROUP_WINDOW } from '../../shared/channelGroupWindow';
@@ -48,6 +49,17 @@ describe('wecom teammate-owned connection', () => {
       companionBotId: 'bot-mia',
     });
     expect(unbound.companionLane?.('zhangsan')).toEqual({ kind: 'guest-dm', userId: 'zhangsan' });
+  });
+
+  it('keeps guest group approval policy intact under bypassPermissions while owner turns stay unrestricted', () => {
+    const im = { getOwnerUserId: () => 'zhangsan' } as unknown as WecomIM;
+    const adapter = buildWecomAdapter(im, interactions, CONFIG, { companionBotId: 'bot-mia' });
+    const ownerEvent = { messageId: 'm1', speaker: { id: 'zhangsan', name: 'Owner', isOwner: true } } as unknown as IMMessageEvent;
+    const guestEvent = { messageId: 'm2', speaker: { id: 'lisi', name: 'Guest', isOwner: false } } as unknown as IMMessageEvent;
+    expect(adapter.turnPermissionPolicyFor?.(ownerEvent)).toBeUndefined();
+    const guestPolicy = adapter.turnPermissionPolicyFor?.(guestEvent);
+    expect(guestPolicy).toBeDefined();
+    expect(adapter.turnPolicyOptionalForMode?.('bypassPermissions', guestPolicy!) ?? false).toBe(false);
   });
 });
 
@@ -86,6 +98,21 @@ describe('wecom group window', () => {
     speaker: { id: 'zhangsan', name: 'zhangsan', isOwner: true },
     attachments: [],
     unsupported: [],
+  });
+
+  it('makes a previously received managed image addressable in the next group turn', async () => {
+    const adapter = buildWecomAdapter({ getOwnerUserId: () => 'zhangsan' } as unknown as WecomIM, interactions, CONFIG);
+    const turn = groupEvent('ask', '看看图');
+    await recordReceivedImageMessage({
+      scope: receivedHistoryScope('wecom', turn.contextId, turn.chatId),
+      messageId: 'photo-id', text: '', attachments: [{
+        kind: 'image', originalName: 'photo.jpg', mimeType: 'image/jpeg', absPath: '/photo.jpg',
+        url: `cindy-media://blobs/${'a'.repeat(64)}.jpg`,
+      }],
+    });
+    const next = await adapter.prepareAgentTurnText?.(turn);
+    expect(next?.agentText).toContain('[图片消息 #photo-id]');
+    expect(next?.agentText).toContain('get_images');
   });
 
   it('records group triggers and the bot reply, and feeds them back as the next turn prefix', async () => {

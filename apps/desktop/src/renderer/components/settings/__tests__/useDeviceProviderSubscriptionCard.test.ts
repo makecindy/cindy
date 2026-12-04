@@ -11,6 +11,7 @@ import { InvokeScheduler } from '../../../../../../../packages/device-link/src/i
 import { resolveInvokePriority } from '@cindy/device-link';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { setCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 
 vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: () => undefined },
@@ -180,6 +181,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  setCurrentAuthDeviceId(null);
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
@@ -211,6 +213,21 @@ function openCodeLiveFixture(deviceId: string | null) {
 }
 
 describe('useDeviceProviderSubscriptionCard', () => {
+  // #15145 r4781495016, unit: real picker usage + real optional auth reader.
+  // Existing null/remote-device cases missed an explicit self ID in B's catalog
+  // outside AuthProvider. It must show local quota and never invoke itself.
+  it('reads explicit self quota locally outside AuthProvider while retaining foreign device routing', () => {
+    setCurrentAuthDeviceId('self-a');
+    const hook = renderHook(({ deviceId }) => useProviderUsageSnapshots(claude, { deviceId }), {
+      initialProps: { deviceId: 'self-a' },
+    });
+    expect(hook.result.current.claude?.fiveHour?.utilization).toBe(10);
+    expect(mocks.invoke.mock.calls.some(([deviceId]) => deviceId === 'self-a')).toBe(false);
+
+    hook.rerender({ deviceId: 'mini' });
+    expect(hook.result.current.claude?.fiveHour?.utilization).toBe(13);
+    expect(mocks.remoteClaude.at(-1)).toEqual(['mini', 'anthropic-1a2b']);
+  });
   // Unit regression: the live group card's native Codex query omitted the
   // default-account scope, so the real legacy handler returned the usable pool
   // account's quota. Existing mocks returned identical data for scoped and pool
@@ -1425,7 +1442,9 @@ describe('useDeviceProviderSubscriptionCard', () => {
     await act(async () => {});
     expect(remaining(result.current.first)).toEqual([['secondary', 42]]);
     expect(remaining(result.current.other)).toEqual([['secondary', 61]]);
-    expect(result.current.named).toBeNull();
+    expect(result.current.named?.windows).toEqual([]);
+    expect(result.current.named?.updatedAt).toBeUndefined();
+    expect(result.current.named?.refreshFailure).toBeDefined();
     expect(invoke).toHaveBeenCalledWith('mini', 'maker:usage:codex-rate-limits', [named.id]);
     invoke.mockResolvedValue(liveQuota(18, named.id));
     await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
