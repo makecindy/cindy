@@ -151,7 +151,20 @@
         "failed": "Tidak dapat memperbarui Cindy di “{{name}}”."
       }
     },
-    "systemSection": "Sistem & versi"
+    "systemSection": "Sistem & versi",
+    "wol": {
+      "wakeButton": "Bangunkan",
+      "wakeA11y": "Bangunkan {{name}} melalui LAN",
+      "wakingShort": "Membangunkan…",
+      "waitingShort": "Menunggu…",
+      "feedback": {
+        "alreadyOnline": "“{{name}}” sudah online.",
+        "proxyUpdateRequired": "Perbarui Cindy di komputer online pada LAN yang sama untuk menggunakan Wake-on-LAN.",
+        "rateLimited": "Terlalu banyak permintaan bangun. Tunggu sebentar lalu coba lagi.",
+        "noLanProxy": "Tidak ada komputer Cindy online di LAN yang sama untuk membangunkan perangkat ini.",
+        "failed": "Tidak dapat membangunkan “{{name}}”."
+      }
+    }
   },
   "common": {
     "cancel": "Batal",

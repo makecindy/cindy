@@ -31,6 +31,11 @@ import { hasClaudeNativeLogin } from '../../../desktop/src/main/maker-host/claud
 import { peekClaudeCliLoginStatus } from '../../../desktop/src/main/maker-host/claude-native-cli-status.js';
 import { ensureCliProxyBridge } from '../../../desktop/src/main/maker-host/cli-proxy-bridge.js';
 import { HOST_PROFILE_IN_USE_BY_DESKTOP } from './profile-coexistence.js';
+import {
+  CODEX_POOL_RESET_PREFIX,
+  resolveHostPooledCodexAuthEnv,
+  resolveHostPooledCodexAuthState,
+} from '../device-link-usage-plugins.js';
 import { createMakerLogger } from '../../../desktop/src/main/maker-host/logger-adapter.js';
 import { getHostOutboundPathSnapshotFor, resolveHostOutboundProxy } from '../outbound-proxy.ts';
 import { readCodexLocalAuthState } from '../../../desktop/src/main/maker-host/codex-local-auth-state.js';
@@ -474,6 +479,9 @@ export function createCodexLocalCliAuth(gateway: HostGateway | null | undefined,
         return { authenticated: true, identity: 'Provider OAuth · Proxy', authSource: 'api-key' };
       }
       if (opts?.providerId && !['xd', 'cindy', 'openai'].includes(opts.providerId)) {
+        if (opts.providerId.startsWith(CODEX_POOL_RESET_PREFIX)) {
+          return await resolveHostPooledCodexAuthState(opts.providerId);
+        }
         if (accounts?.isCodexAccountProvider(opts.providerId)) return accounts.codexAccountState(opts.providerId);
         try {
           if (config) {
@@ -588,6 +596,9 @@ export function createCodexLocalCliAuth(gateway: HostGateway | null | undefined,
       // As the desktop's getAuthEnv, an independent Codex account first: its task runs in the
       // account's own home whatever credential mode it carries, never in the default codex-home.
       // (The desktop also projects Skills into that home here; release row 25.)
+      if (opts?.providerId?.startsWith(CODEX_POOL_RESET_PREFIX)) {
+        return resolveHostPooledCodexAuthEnv(opts.providerId);
+      }
       if (opts?.providerId && opts.providerId !== 'openai' && accounts?.isCodexAccountProvider(opts.providerId)) {
         if (!accounts.codexAccountState(opts.providerId).authenticated) throw new Error('Codex account requires login');
         return { CODEX_HOME: accounts.codexAccountHome(opts.providerId) };
@@ -1202,13 +1213,14 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     resolveConfiguredContextWindow: startOptions.resolveConfiguredContextWindow,
     readStoredSessionContextWindowBudget: startOptions.readStoredSessionContextWindowBudget,
     contextWindowBudgetChangesEffectiveWindow: startOptions.contextWindowBudgetChangesEffectiveWindow,
+    resolveSessionContextWindowBounds: startOptions.resolveSessionContextWindowBounds,
   };
   const hasEngine = (kind: EngineKind): boolean => {
     if (kind !== 'acp') return Boolean(agents[kind]);
     try { maker.getCapabilities('acp'); return true; } catch { return false; }
   };
   return { maker, agent, codex, pi, gatewayRestart, capabilitiesByAgent, instances: agents, autoReview, piPackages, piKernel,
-    contextRecovery, modelWindow, disposePluginEngines, hasEngine,
+    contextRecovery, modelContext, modelWindow, disposePluginEngines, hasEngine,
     refreshModels: () => refreshCatalogDerivedModels(maker, modelContext.getSelectableCatalog()),
     agents: Object.keys(agents) as AgentKind[] };
 }

@@ -20,6 +20,7 @@ import { SegmentedControl } from '@/components/ui/segmented-control';
 import { SETTINGS_HINT, SettingsCard, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 import { useAwayGuardSetting } from '@/hooks/useAwayGuardSetting';
 import { useKeepAwakeSetting } from '@/hooks/useKeepAwakeSetting';
+import { useRemotePowerControlSetting } from '@/hooks/useRemotePowerControlSetting';
 import { isAwayGuardDelaySeconds } from '../../../shared/awayGuard';
 import { awayFromComputerSettings } from './AwayFromComputerSection.settings-search';
 import { BehaviorRow } from './BehaviorRow';
@@ -27,6 +28,7 @@ import { BehaviorRow } from './BehaviorRow';
 export function AwayFromComputerSection() {
   const { t } = useTranslation();
   const { keepAwake, setKeepAwake } = useKeepAwakeSetting();
+  const { remotePowerControlEnabled, setRemotePowerControlEnabled } = useRemotePowerControlSetting();
   const awayGuard = useAwayGuardSetting();
   const privacyOn = awayGuard.available && awayGuard.state?.enabled === true;
   const platform = window.electronAPI?.platform;
@@ -69,6 +71,20 @@ export function AwayFromComputerSection() {
           disabled={privacyOn}
           onCheckedChange={(v) => void setKeepAwake(v)}
           ariaLabel={t(awayFromComputerSettings.devicesKeepAwake.titleKey)}
+        />
+      ),
+    },
+    {
+      key: 'remote-power-control',
+      node: (
+        <BehaviorRow
+          id={awayFromComputerSettings.devicesRemotePowerControl.targetId}
+          data-setting-id={awayFromComputerSettings.devicesRemotePowerControl.id}
+          label={t(awayFromComputerSettings.devicesRemotePowerControl.titleKey)}
+          hint={t(awayFromComputerSettings.devicesRemotePowerControl.descriptionKey)}
+          checked={remotePowerControlEnabled}
+          onCheckedChange={(v) => void setRemotePowerControlEnabled(v)}
+          ariaLabel={t(awayFromComputerSettings.devicesRemotePowerControl.titleKey)}
         />
       ),
     },

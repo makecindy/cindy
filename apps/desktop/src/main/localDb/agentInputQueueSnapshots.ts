@@ -38,6 +38,8 @@ export interface AgentInputQueueSnapshotState {
   queuePausedByUser?: boolean;
 }
 export type AgentInputQueueSnapshotItem = AgentInputQueuedMessage & {
+  /** Only coordinator-owned snapshots may carry this pre-vendor/ACK boundary. */
+  orcaBatchDispatch?: 'preparing' | 'unconfirmed';
   unsentGeneration?: string;
   ownedAttachmentReceipts?: QueuedAttachmentReceipt[];
   /** A retry copy of an accepted history row; its attachments replay that row's owned files. */
@@ -266,11 +268,15 @@ export async function readInputDeliveryReceipts(
   // Match restoration's per-entry validation without rewriting the durable snapshot.
   const pending = new Set<string>();
   const unsent = new Set<string>();
+  const provisional = new Set<string>();
   for (const value of raw) {
     const item = readSnapshotItem(value);
     if (!item) continue;
     const ids = item.unsentGeneration ? unsent : pending;
     ids.add(item.clientId);
+    if (item.origin?.kind === 'orca' && (item.orcaBatchDispatch === 'preparing' || item.orcaBatchDispatch === 'unconfirmed')) {
+      provisional.add(item.clientId);
+    }
     if (Array.isArray(item.mergedDeliveryClientIds)) {
       for (const id of item.mergedDeliveryClientIds) if (typeof id === 'string') ids.add(id);
     }
@@ -290,7 +296,8 @@ export async function readInputDeliveryReceipts(
     return {
       clientId,
       state: row
-        ? row.role === 'message_tombstone' || row.rewindAt !== null || row.cleared === 1 ? 'removed' : 'accepted'
+        ? row.role === 'message_tombstone' || row.rewindAt !== null || row.cleared === 1 ? 'removed'
+          : provisional.has(clientId) && row.role === 'user' ? 'pending' : 'accepted'
         : pending.has(clientId) ? 'pending'
           : unsent.has(clientId) ? options.supportsUnsentInputs ? 'pending' : 'removed'
             : 'unknown',
@@ -575,6 +582,8 @@ export async function loadAgentInputQueueSnapshotCounts(
                       SELECT 1
                       FROM messages
                       WHERE messages.session_id = snapshot.session_id
+                        AND (COALESCE(json_extract(snapshot_item.value, '$.orcaBatchDispatch'), '') NOT IN ('preparing', 'unconfirmed')
+                             OR messages.role <> 'user' OR messages.rewind_at IS NOT NULL)
                         AND messages.client_id = json_extract(
                           snapshot_item.value,
                           '$.clientId'
@@ -705,9 +714,17 @@ export async function loadAgentInputQueueSnapshotState(
 export async function getPersistedInputClientIds(
   sessionId: string,
   clientIds: string[],
+  batchRecoveryIds?: ReadonlySet<string>,
 ): Promise<Set<string>> {
   if (clientIds.length === 0) return new Set<string>();
   const db = getDbClient().drizzle;
+  if (batchRecoveryIds?.size) {
+    // A prepared user row exists before dispatch. A tombstone or rewind still wins.
+    const rows = await db.select({ clientId: messages.clientId, role: messages.role, rewindAt: messages.rewindAt })
+      .from(messages).where(and(eq(messages.sessionId, sessionId), inArray(messages.clientId, clientIds)));
+    return new Set(rows.filter(row =>
+      !batchRecoveryIds.has(row.clientId) || row.role !== 'user' || row.rewindAt !== null).map(row => row.clientId));
+  }
   const rows = await db
     .select({ clientId: messages.clientId })
     .from(messages)

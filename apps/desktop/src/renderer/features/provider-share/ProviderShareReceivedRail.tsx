@@ -35,8 +35,10 @@ import { extractIpcError, mapIpcErrorToI18nKey } from '@/utils/ipcError';
 import { pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines';
 
 import { providerShareAgentDeviceId } from './providerShareFormat';
-import { providerShareDisplayNames } from './providerShareNames';
+import { useProviderShareDisplayNames } from './providerShareNames';
 import { useProviderShareReceived } from './providerShareStore';
+import { ReceivedShareNoteButton } from './ReceivedShareNoteButton';
+import { useReceivedShareNoteOwner } from './receivedShareNotes';
 import { useProviderShareSource } from './providerShareSource';
 import { ShareAvatar } from './ShareAvatar';
 import { SharedProviderGroupStatus } from './SharedProviderGroupStatus';
@@ -90,7 +92,7 @@ export function ProviderShareReceivedRailGroup({
     ? all.filter((share) => share.shareId === selectedShareId || !hiddenShareIds.has(share.shareId))
     : all;
   // 按全部分享编号，收起一部分后序号也不变。
-  const names = providerShareDisplayNames(all, t);
+  const names = useProviderShareDisplayNames(all, t);
   if (received.length === 0) return null;
 
   return (
@@ -290,9 +292,10 @@ export function ProviderShareReceivedDetail({ share }: { share: ProviderShareRec
   // 只写来自谁；分享者建了供应商组时补一句组里有几台，不写是哪几台(provider-sharing.md §6)。
   const localReceived = useProviderShareReceived();
   const { received: allReceived } = source?.received ?? localReceived;
+  const noteOwner = useReceivedShareNoteOwner();
   const groupSize = readProviderShareGroupSize(provider);
   const ownerName =
-    providerShareDisplayNames(allReceived, t).get(share.shareId) ??
+    useProviderShareDisplayNames(allReceived, t).get(share.shareId) ??
     t('providerShare.received.fromOwner', { name: share.owner.displayName });
   const owner =
     groupSize !== null
@@ -374,6 +377,13 @@ export function ProviderShareReceivedDetail({ share }: { share: ProviderShareRec
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-2.5">
+            {noteOwner.dataOwnerId && (
+              <ReceivedShareNoteButton
+                key={JSON.stringify([noteOwner.dataOwnerId, noteOwner.generation, share.shareId])}
+                owner={noteOwner}
+                shareId={share.shareId}
+              />
+            )}
             <span role="status" className="inline-flex items-center gap-1.5 text-12 text-[var(--text-secondary)]">
               <StatusDot status={status} />
               {t(

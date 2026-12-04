@@ -5,7 +5,12 @@ import { changeAppDefaultModel, configureAppDefaultModelSelection, configureTask
 import { setNewMakerDraftCache, syncNewMakerDraftCache } from '../../maker-host/newMakerDefaultsCache';
 
 const host = vi.hoisted(() => ({ owner: 'owner:1', enabled: true, connected: true, agents: ['codex'],
-  enableSecond: false, providers: vi.fn(), remote: vi.fn(), remotePlugin: vi.fn(), pluginEngines: vi.fn((): unknown[] => []) }));
+  enableSecond: false, providers: vi.fn(), remote: vi.fn(), remotePlugin: vi.fn(), pluginEngines: vi.fn((): unknown[] => []),
+  modelGroups: vi.fn(() => ({ routes: [] as unknown[] })) }));
+vi.mock('../../model-groups/store.js', () => ({
+  readModelGroupsConfig: () => host.modelGroups(),
+  readModelGroupsConfigForSelected: () => host.modelGroups(),
+}));
 vi.mock('../pluginEnginesIpc.js', () => ({ listPluginEngineViews: host.pluginEngines }));
 vi.mock('../../remote-agent/controller/deviceCatalog.desktop.js', () => ({
   readRemoteProviderRoute: host.remote,
@@ -31,6 +36,8 @@ beforeEach(() => {
   host.enableSecond = false;
   host.pluginEngines.mockReset();
   host.pluginEngines.mockReturnValue([]);
+  host.modelGroups.mockReset();
+  host.modelGroups.mockReturnValue({ routes: [] });
   host.remotePlugin.mockReset();
   host.owner = 'owner:1'; host.enabled = true; host.connected = true; host.agents = ['codex'];
   host.providers.mockImplementation(async () => [{ id: 'openai', source: 'builtin', connected: host.connected, agents: ['codex'], routing: { codex: { upstream: 'https://example.invalid', authStrategy: 'oauth-passthrough' } },
@@ -343,5 +350,64 @@ describe('model-group route validation for teammates', () => {
       throw new Error('stale owner');
     });
     await expect(resolveAvailableTaskModels([grouped])).rejects.toThrow('Account changed');
+  });
+
+  // 2026-12-02 回归：get_app_default_model(includeCustomRoutes) 与伙伴模型候选必须把自定义路由排在最前，
+  // 且 changeAppDefaultModel 支持通过 model-group:<routeId> 切换应用默认模型。
+  it('prepends custom routes for get_app_default_model and teammate choices, and applies model-group:<id>', async () => {
+    host.modelGroups.mockReturnValue({
+      routes: [
+        {
+          id: 'expert',
+          name: '专家',
+          note: '复杂架构设计',
+          strategy: 'expiring',
+          effort: 'high',
+          candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'luna' }],
+        },
+      ],
+    });
+    configureTaskModelGroupPreview(async (groupId) =>
+      groupId === 'expert' ? { ...route, effort: 'high' } : null,
+    );
+
+    // 内部默认调用仍只返回具体内置模型，不破坏已有调用方。
+    expect((await inspectAppDefaultModel()).available.map((item) => item.id)).toEqual([id]);
+
+    const appDefault = await inspectAppDefaultModel({ includeCustomRoutes: true });
+    expect(appDefault.available[0]).toMatchObject({
+      id: 'model-group:expert',
+      kind: 'custom_route',
+      name: '专家',
+      note: '复杂架构设计',
+      efforts: [],
+      route: expect.objectContaining({ modelGroup: 'expert', model: 'luna' }),
+    });
+    expect(appDefault.available[1]?.id).toBe(id);
+
+    configureTaskModelGroupPreview(async () => ({ ...route, effort: 'high', agentDeviceId: 'other-device' }));
+    const teammate = await inspectTeammateModelChoices();
+    expect(teammate.available[0]).toMatchObject({
+      id: 'model-group:expert', route: { modelGroup: 'expert', agentDeviceId: 'other-device' },
+    });
+    configureTaskModelGroupPreview(async () => ({ ...route, effort: 'high' }));
+
+    let writes = 0;
+    configureAppDefaultModelSelection((selection) => {
+      writes++;
+      mirror(selection.route, selection.requestId);
+    });
+    // Unit regression for model-groups §6: route-only selection never exercised the false effort override.
+    await expect(changeAppDefaultModel('model-group:expert', 'low')).rejects.toThrow('路由及来源');
+    expect(writes).toBe(0);
+    const changed = await changeAppDefaultModel('model-group:expert');
+    expect(changed.current).toMatchObject({
+      harness: 'codex',
+      providerId: 'openai',
+      model: 'luna',
+      effort: 'high',
+      modelGroup: 'expert',
+      modelGroupName: '专家',
+    });
   });
 });

@@ -302,6 +302,20 @@ export interface ApprovedGhostInstallEvidence {
   legacyMigrated: boolean;
 }
 
+/**
+ * Single-pass live authorization facts for MCP App / Host UI views.
+ * Directly satisfies InstalledGhost's authorization fields plus packageSha256
+ * without market-ledger, migration-ledger, bundled-seed or locale projections.
+ */
+export interface InstalledGhostAppAuth {
+  dir: string;
+  manifest: GhostManifest;
+  enabled: boolean;
+  approval: { state: 'approved'; revision: string };
+  packageSha256: string | null;
+  uiCapabilityApproved?: true;
+}
+
 interface ParsedGhostPackage {
   unavailableUiResources?: true;
   manifest: GhostManifest;
@@ -2354,6 +2368,76 @@ export class GhostManager {
   }
 
   /**
+   * Single-pass live authorization read for MCP App / Host UI views.
+   * Verifies active registry binding, real install directory, absence of pending
+   * mutation journal, live approval receipt (via readApproval isolation),
+   * enabled/retirement state, UI resource availability, UI approval flag and
+   * packageSha256 in one receipt read, without market-ledger, migration-ledger,
+   * bundled-seed or locale projections.
+   *
+   * Tri-state result:
+   * - `undefined`: instance registry is blocked or not yet loaded; caller may fall back to `find` + `evidence`.
+   * - `null`: registry is authoritative and the instance failed live verification (fail-closed, do not fall back).
+   * - `InstalledGhostAppAuth`: verified live authorization facts.
+   */
+  readInstalledInstanceAppAuth(instanceKey: string): InstalledGhostAppAuth | null | undefined {
+    return this.withResolvedReadRootsSync(() => {
+      if (this.instanceRegistryService.isBlocked()) return undefined;
+      const registry = this.instanceRegistryService.current();
+      if (!registry) return undefined;
+      const record = registry.instances[instanceKey];
+      if (
+        !record?.active ||
+        record.instanceKey !== instanceKey ||
+        !isValidPluginInstallRelId(record.contentRelId) ||
+        !isPluginInstanceKey(record.instanceKey)
+      ) {
+        return null;
+      }
+      const identity = parsePluginInstallRelId(record.contentRelId);
+      if (
+        !identity ||
+        record.ghostId !== identity.ghostId ||
+        findInstanceByContentRelId(registry, record.contentRelId)?.instanceKey !== instanceKey
+      ) {
+        return null;
+      }
+      if (this.hasPendingMutationJournal(record.contentRelId)) return null;
+      let dir: string;
+      try {
+        dir = this.contentPath(record.contentRelId);
+        if (classifyGhostDirEntrySync(dir) !== 'directory') return null;
+      } catch {
+        return null;
+      }
+      const approval = this.readApproval(record.contentRelId);
+      if (approval.state !== 'approved') return null;
+      const receipt = approval.receipt;
+      const packageSha256 =
+        receipt.packageSha256 && /^[a-f0-9]{64}$/.test(receipt.packageSha256)
+          ? receipt.packageSha256
+          : null;
+      const retired = findFeatureRetirement(receipt.manifest);
+      const enabled = !retired && this.effectiveEnabled(dir, receipt.enabled);
+      const manifest = this.applyAvailableToolUi(
+        receipt.manifest,
+        receipt.unavailableUiResources,
+        dir,
+      );
+      return {
+        dir,
+        manifest,
+        enabled,
+        approval: { state: 'approved', revision: receipt.revision },
+        packageSha256,
+        ...(receipt.uiCapabilityApproved === true && pluginHasToolUi(manifest)
+          ? { uiCapabilityApproved: true as const }
+          : {}),
+      };
+    });
+  }
+
+  /**
    * 启停投影:receipt 为主,安装目录 `.disabled` 镜像**只往停用方向覆盖**(读时合并)。
    *
    * 为什么在读侧合并而不是只信 receipt:停用必须永远能成功(规则 §3 收敛方向不对称)。
@@ -3597,11 +3681,14 @@ export class GhostManager {
   }
 
   /** Invalid historical pages only narrow runtime UI; never invalidate the installed receipt. */
-  private projectAvailableToolUi(receipt: GhostInstallReceipt, dir: string): GhostManifest {
-    const manifest = this.localizeApprovedManifest(receipt);
+  private applyAvailableToolUi(
+    manifest: GhostManifest,
+    unavailableUiResources: true | undefined,
+    dir: string,
+  ): GhostManifest {
     const ui = getPluginToolUi(manifest);
     if (!ui) return manifest;
-    if (receipt.unavailableUiResources) return withoutToolUi(manifest);
+    if (unavailableUiResources) return withoutToolUi(manifest);
     try {
       for (const resource of ui.resources) {
         const file = resolveGhostContentPathSync(dir, resource.file, { expect: 'file', label: 'plugin App HTML' });
@@ -3612,6 +3699,15 @@ export class GhostManager {
       // Missing historical pages never invalidate the plugin or its ordinary tools.
       return withoutToolUi(manifest);
     }
+  }
+
+  /** Invalid historical pages only narrow runtime UI; never invalidate the installed receipt. */
+  private projectAvailableToolUi(receipt: GhostInstallReceipt, dir: string): GhostManifest {
+    return this.applyAvailableToolUi(
+      this.localizeApprovedManifest(receipt),
+      receipt.unavailableUiResources,
+      dir,
+    );
   }
 
   /** receipt 内的 base manifest + 已批准 locale 资源；不再读取可变安装目录。 */

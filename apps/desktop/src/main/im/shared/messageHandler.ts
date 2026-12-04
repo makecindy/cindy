@@ -1,4 +1,4 @@
-import { findImQuestionReply } from './questionPresentation';
+import { findImQuestionReply, imQuestionRespondent } from './questionPresentation';
 /**
  * main/im/shared/messageHandler.ts
  * ---------------------------------------------------------------------------
@@ -557,7 +557,7 @@ export function createMessageHandler(
         userMessageId: event.messageId,
         sourceDescription: describeInteractionSource(event),
         requesterIsOwner,
-        questionRespondentId: event.speaker?.id ?? event.senderId,
+        questionRespondentId: imQuestionRespondent(event),
         ...(channelNoteSource ? { channelNoteSource } : {}),
         ...(messageOrigin ? { messageOrigin } : {}),
         text: event.text,

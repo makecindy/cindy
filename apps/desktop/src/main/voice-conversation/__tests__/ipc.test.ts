@@ -1,3 +1,4 @@
+import { createServer } from 'node:http';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { BUNDLED_CATALOG, buildUserProvider, providerPresetOAuth, type Catalog } from '@cindy/model-providers';
 
@@ -9,6 +10,7 @@ const h = vi.hoisted(() => ({
   emit: vi.fn(),
   append: vi.fn(),
   boundary: false,
+  gatewayBaseUrl: 'https://gateway.test/v1',
   catalog: undefined as Catalog | undefined,
   oauthToken: vi.fn<() => string | null>(),
   oauthRequestToken: vi.fn<() => Promise<string | null>>(),
@@ -55,9 +57,12 @@ vi.mock('../../maker-host/generic-oauth.desktop.js', () => ({
   readGenericOAuthAccessToken: h.oauthRequestToken,
 }));
 vi.mock('../../model-access/effectiveEndpoint.js', () => ({
-  effectiveXdGatewayBaseUrl: () => 'https://gateway.test/v1',
+  effectiveXdGatewayBaseUrl: () => h.gatewayBaseUrl,
 }));
-vi.mock('../../maker-host/outbound-fetch.desktop.js', () => ({ outboundFetch: vi.fn() }));
+vi.mock('../../maker-host/outbound-fetch.desktop.js', () => ({
+  outboundFetch: vi.fn(),
+  createOutboundHttpAgent: async () => undefined,
+}));
 vi.mock('../../appCapabilities.js', () => ({
   getAppCapabilities: () => ({ canUseCindyGateway: true }),
 }));
@@ -79,6 +84,11 @@ vi.mock('../dialogue.js', () => ({ CompanionCallDialogue: class {
   async end() {}
   async submit() { return true; }
   async promote() { return true; }
+  nativeContext() { return 'Cindy'; }
+  beginNativeTurn() {}
+  nativeTurn() { return true; }
+  async nativeHandoff() { return true; }
+  nativeInterrupt() {}
 } }));
 
 import { createGenericOAuthService } from '../../maker-host/generic-oauth.js';
@@ -95,6 +105,7 @@ beforeEach(() => {
   h.trusted.mockReset();
   h.append.mockReset();
   h.boundary = false;
+  h.gatewayBaseUrl = 'https://gateway.test/v1';
   h.catalog = undefined;
   h.oauthToken.mockReset().mockReturnValue(null);
   h.oauthRequestToken.mockReset().mockImplementation(async () => h.oauthToken());
@@ -280,6 +291,52 @@ it('keeps untrusted upstream errors generic rather than forwarding their text or
   await expect(call('speak', { callId: 'call', requestId: 'one', text: 'hello' })).rejects.toThrow(
     '[PRECONDITION_FAILED] Voice conversation is unavailable.',
   );
+});
+
+it('maps gateway 429 quota refusals on realtime start and preview to VOICE_QUOTA_EXCEEDED without leaking body text', async () => {
+  const quotaBody = JSON.stringify({
+    error: {
+      message: 'Quota exceeded: this request exceeds the available budget. private-key-hint',
+      type: 'budget_exceeded',
+      param: null,
+      code: '429',
+    },
+  });
+  const server = createServer();
+  server.on('upgrade', (_req, socket) => {
+    const body = Buffer.from(quotaBody, 'utf8');
+    socket.write(
+      'HTTP/1.1 429 Too Many Requests\r\n' +
+        'Content-Type: application/json\r\n' +
+        'x-should-retry: false\r\n' +
+        `Content-Length: ${body.length}\r\n` +
+        'Connection: close\r\n\r\n',
+    );
+    socket.end(body);
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('listener');
+  h.gatewayBaseUrl = `http://127.0.0.1:${address.port}/v1`;
+  try {
+    const realtimeSelection = {
+      mode: 'realtime',
+      providerId: 'xd',
+      modelId: 'cindy/realtime',
+      protocol: 'openai-realtime',
+      voice: 'marin',
+      botId: 'bot',
+      sessionId: 'canonical',
+    };
+    await expect(
+      call('start', { ...realtimeSelection, callId: 'quota-ipc-call' }),
+    ).rejects.toThrow('[VOICE_QUOTA_EXCEEDED] Voice conversation quota exhausted.');
+    await expect(
+      call('preview', { ...realtimeSelection, previewId: 'quota-ipc-preview', text: 'Hi' }),
+    ).rejects.toThrow('[VOICE_QUOTA_EXCEEDED] Voice conversation quota exhausted.');
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });
 
 it('patches playback without replacing the saved route and validates boolean overrides', async () => {
