@@ -50,7 +50,14 @@ export default {
     lists: { about: '#10188: typed/restored composer lists keep each marker beside its mixed-direction item' },
     orca: { about: '#10188: expanded Lead/Worker messages retain per-paragraph direction and original text' },
     context: { about: '#10188: attached IM replies, thread messages and group background retain paragraph direction' },
-    'long-inline-code': { about: '#11312: unbroken inline-code tokens wrap inside the bubble instead of overflowing it' },
+    'long-inline-code': {
+      about: '#11312/#11631: unbroken inline-code tokens wrap inside the assistant bubble instead of overflowing it',
+      // The narrow column is the size #11631 reports: the long service name only
+      // exceeds the content width at 420 px (100px past the 388px column; inside
+      // it at 760). Pinned on the case so `--changed`, which runs every case,
+      // covers that size. The #11312 paragraphs overflow at both sizes.
+      viewport: { width: 420, height: 900 },
+    },
   },
   async check(page, ui) {
     const rtl = 'سلام، فایل index.html با API 123 آماده است.';
@@ -60,27 +67,73 @@ export default {
       // that an unbreakable inline-code token widens the bubble and paints past
       // its right edge; this check fails on the pre-fix component for both a
       // long path inline among prose and a single enormous standalone token.
+      // #11631: the same has to hold for a *run* of inline-code fragments —
+      // one measurement covers every fragment, the worst one is reported.
       const section = page.getByTestId('long-inline');
       const codes = section.locator('code');
       const count = await codes.count();
       assert.ok(count >= 3, `expected inline code elements, got ${count}`);
-      for (let i = 0; i < count; i += 1) {
-        const overflows = await codes.nth(i).evaluate((element) => {
-          const bubble = element.closest('[data-ui-page-subject]') ?? document.body;
-          const limit = bubble.getBoundingClientRect();
-          const rects = Array.from(element.getClientRects()).filter(r => r.width > 0);
-          if (rects.length === 0) return null;
-          // Any painted fragment sticking out past the bubble's content edge
-          // means the token did not wrap inside the available width.
-          return Math.max(...rects.map(r => r.right)) - limit.right;
-        });
-        if (overflows === null) continue;
-        assert.ok(overflows <= 1, `inline code #${i} paints ${overflows.toFixed(1)}px past the container edge`);
+      // Measure per paragraph: the worst fragment of each paragraph is
+      // reported on its own, so a failure names the body it happened in.
+      const paragraphs = section.locator('p');
+      const paragraphCount = await paragraphs.count();
+      let worst = 0;
+      let worstBody = '';
+      for (let p = 0; p < paragraphCount; p += 1) {
+        const paragraph = paragraphs.nth(p);
+        const fragments = paragraph.locator('code');
+        const fragmentCount = await fragments.count();
+        for (let i = 0; i < fragmentCount; i += 1) {
+          const overflows = await fragments.nth(i).evaluate((element) => {
+            // Measure the glyphs, not the chip's box: the inline-code chip
+            // carries horizontal padding (px-[0.4em]), so its border box always
+            // sticks out past the text it wraps.
+            const range = document.createRange();
+            range.selectNodeContents(element);
+            const rects = Array.from(range.getClientRects()).filter(r => r.width > 0 && r.height > 0);
+            if (rects.length === 0) return null;
+            // The edge the message body has to stay inside: the assistant
+            // bubble's content box, its padding and border excluded. The outer
+            // page box is wider than the message column (the page has its own
+            // padding), so measuring against it lets a fragment cross the
+            // message column unnoticed.
+            const bubble = element.closest('[data-plugin-appearance-speaker="assistant"]');
+            if (!bubble) throw Error('assistant bubble not found');
+            const bubbleStyle = getComputedStyle(bubble);
+            const limit = bubble.getBoundingClientRect().right
+              - parseFloat(bubbleStyle.paddingRight) - parseFloat(bubbleStyle.borderRightWidth);
+            // Any painted glyph sticking out past the message content edge
+            // means the token did not wrap inside the available width.
+            return Math.max(...rects.map(r => r.right)) - limit;
+          });
+          if (overflows === null || overflows <= worst) continue;
+          worst = overflows;
+          worstBody = (await paragraph.textContent())?.slice(0, 24) ?? '';
+        }
       }
+      assert.ok(worst <= 1, `inline code in 「${worstBody}」 paints ${worst.toFixed(1)}px past the container edge`);
       // The wrapping must not swallow content: every token still present in full.
       const text = await section.textContent();
       assert.ok(text?.includes('JudgeAttributeFieldWithVeryLongName.tsx'), 'long path token must stay readable in full');
       assert.ok(text?.includes(`${'a'.repeat(220)}.tsx`), 'standalone long token must stay readable in full');
+      // #11631: the last name of the run must survive the wrapping as well.
+      assert.ok(text?.includes('customer-profile'), 'last service name must stay readable in full');
+      assert.ok(text?.includes('ShippingOrchestrationDispatchRegistryClientFacade'), 'long service name must stay readable in full');
+      // The fragment runs have to be laid out over several lines — a run that
+      // stayed on one line would make the overflow check above meaningless.
+      const lines = await section.evaluate((element) => {
+        const paragraphs = Array.from(element.querySelectorAll('p'));
+        const count = (marker) => {
+          const paragraph = paragraphs.find((item) => item.textContent?.includes(marker));
+          if (!paragraph) return null;
+          const style = getComputedStyle(paragraph);
+          const lineHeight = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.5;
+          return paragraph.getBoundingClientRect().height / lineHeight;
+        };
+        return { run: count('customer-profile'), long: count('ShippingOrchestrationDispatchRegistryClientFacade') };
+      });
+      assert.ok(lines.run !== null && lines.run >= 2, `service-name run must wrap into several lines, got ${lines.run}`);
+      assert.ok(lines.long !== null && lines.long >= 2, `long-name run must wrap into several lines, got ${lines.long}`);
       await ui.capture('long-inline-code');
       return;
     }

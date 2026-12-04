@@ -2884,6 +2884,176 @@ describe('computer mcp integration', () => {
     }
   });
 
+  // 依据：B12 要求 Linux X11 下 cua-driver 的 list_windows/list_apps 超时或 @ 面板探测失败时，
+  // 经固定路径 /usr/bin/python3 走 EWMH (_NET_CLIENT_LIST + /proc) 回退，且 Wayland 不触发。
+  // 覆盖缺口：computer.test.ts 此前仅覆盖 Windows Win32 回退。
+  // 最小失败输入：Linux X11 下 list_windows/list_apps 超时及 Wayland 下超时。
+  // tier: unit。
+  it('falls back to Linux X11 EWMH snapshot when list_windows or list_apps times out on X11, but never on Wayland', async () => {
+    setPlatform('linux');
+    vi.stubEnv('DISPLAY', ':0');
+    vi.stubEnv('XDG_SESSION_TYPE', 'x11');
+    vi.stubEnv('WAYLAND_DISPLAY', '');
+    vi.useFakeTimers();
+    try {
+      const ewmhPayload = JSON.stringify({
+        Truncated: true,
+        TotalWindowCount: 300,
+        Windows: [
+          {
+            WindowId: 0x01a00003,
+            ProcessId: 5150,
+            Title: 'Terminal — bash',
+            WmClass: 'gnome-terminal-server.Gnome-terminal',
+            Left: 20,
+            Top: 40,
+            Width: 900,
+            Height: 600,
+            ZIndex: 1,
+            IsVisible: true,
+            IsIconic: false,
+            IsOnScreen: true,
+          },
+        ],
+        Processes: [
+          {
+            ProcessId: 5150,
+            ParentProcessId: 1001,
+            Name: 'gnome-terminal-',
+            CommandLine: '/usr/libexec/gnome-terminal-server',
+            ExecutablePath: '/usr/libexec/gnome-terminal-server',
+            Cwd: '/home/alice/work',
+          },
+        ],
+      });
+
+      const timedOutWindows = createDeferred<unknown>();
+      mcpCallToolMock.mockReturnValueOnce(timedOutWindows.promise);
+      mockDriverSpawn({ stdout: ewmhPayload });
+      const winCall = callComputerDriverTool(
+        'list_windows',
+        { query: 'terminal' },
+        { sessionId: 'session-linux-ewmh-windows' },
+      );
+      const winAssert = expect(winCall).resolves.toMatchObject({
+        ok: true,
+        source: 'xdmaker_linux_x11_ewmh_fallback',
+        degraded: true,
+        accessibility_unavailable: true,
+        truncated: true,
+        total_window_count: 300,
+        windows: [
+          {
+            window_id: 0x01a00003,
+            pid: 5150,
+            title: 'Terminal — bash',
+            z_index: 1,
+            source: 'xdmaker_linux_x11_ewmh_fallback',
+            accessibility_unavailable: true,
+          },
+        ],
+      });
+      await vi.advanceTimersByTimeAsync(45_000);
+      await winAssert;
+      expect(
+        spawnMock.mock.calls.some(
+          (call) =>
+            call[0] === '/usr/bin/python3' &&
+            Array.isArray(call[1]) &&
+            call[1][0] === '-I' &&
+            call[1][1] === '-B',
+        ),
+      ).toBe(true);
+
+      const timedOutApps = createDeferred<unknown>();
+      mcpCallToolMock.mockReturnValueOnce(timedOutApps.promise);
+      mockDriverSpawn({ stdout: ewmhPayload });
+      const appsCall = callComputerDriverTool(
+        'list_apps',
+        {},
+        { sessionId: 'session-linux-ewmh-apps' },
+      );
+      const appsAssert = expect(appsCall).resolves.toMatchObject({
+        ok: true,
+        source: 'xdmaker_linux_x11_ewmh_fallback',
+        degraded: true,
+        running_apps_only: true,
+        installed_app_metadata_unavailable: true,
+        accessibility_unavailable: true,
+        truncated: true,
+        total_window_count: 300,
+        apps: [
+          {
+            pid: 5150,
+            window_count: 1,
+            source: 'xdmaker_linux_x11_ewmh_fallback',
+          },
+        ],
+      });
+      await vi.advanceTimersByTimeAsync(45_000);
+      await appsAssert;
+
+      // On Wayland, never invoke X11 EWMH fallback.
+      vi.stubEnv('WAYLAND_DISPLAY', 'wayland-0');
+      vi.stubEnv('XDG_SESSION_TYPE', 'wayland');
+      const pythonCallsBefore = spawnMock.mock.calls.filter((call) => call[0] === '/usr/bin/python3').length;
+      const timedOutWayland = createDeferred<unknown>();
+      mcpCallToolMock.mockReturnValueOnce(timedOutWayland.promise);
+      const waylandCall = callComputerDriverTool(
+        'list_windows',
+        {},
+        { sessionId: 'session-linux-wayland-no-ewmh' },
+      );
+      const waylandAssert = expect(waylandCall).rejects.toThrow(/timed out after/i);
+      await vi.advanceTimersByTimeAsync(45_000);
+      await waylandAssert;
+      expect(spawnMock.mock.calls.filter((call) => call[0] === '/usr/bin/python3')).toHaveLength(
+        pythonCallsBefore,
+      );
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('falls back to Linux X11 EWMH in listComputerWindowsForAtMention when cua-driver CLI fails on X11', async () => {
+    setPlatform('linux');
+    vi.stubEnv('DISPLAY', ':0');
+    vi.stubEnv('XDG_SESSION_TYPE', 'x11');
+    vi.stubEnv('WAYLAND_DISPLAY', '');
+    try {
+      mockDriverSpawn({ stderr: 'Cua Driver daemon is not running\n', exitCode: 1 });
+      mockDriverSpawn({
+        stdout: JSON.stringify({
+          Windows: [
+            {
+              WindowId: 101,
+              ProcessId: 6000,
+              Title: 'Code - cindy',
+              Left: 0,
+              Top: 0,
+              Width: 1400,
+              Height: 900,
+              ZIndex: 0,
+              IsVisible: true,
+              IsIconic: false,
+              IsOnScreen: true,
+            },
+          ],
+          Processes: [{ ProcessId: 6000, Name: 'code', ExecutablePath: '/usr/share/code/code' }],
+        }),
+      });
+      await expect(listComputerWindowsForAtMention()).resolves.toMatchObject({
+        ok: true,
+        source: 'xdmaker_linux_x11_ewmh_fallback',
+        degraded: true,
+        windows: [{ window_id: 101, pid: 6000, title: 'Code - cindy' }],
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('does not invoke Win32 fallback for stale, transport, permission, or non-timeout list_windows failures on Windows', async () => {
     setPlatform('win32');
     const scenarios = [

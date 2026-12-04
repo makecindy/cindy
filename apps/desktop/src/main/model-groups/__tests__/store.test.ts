@@ -23,7 +23,7 @@ vi.mock('../../ownerContext.js', () => ({ ownerScopedPath: () => paths.file }));
 import { modelGroupAutoSwitchOn, type ModelGroupRoute, type ModelGroupsConfig } from '../../../shared/modelGroups.js';
 import type { PluginEngineView } from '../../../shared/pluginEngines.js';
 import { createModelGroupRuntime } from '../runtimeCore.js';
-import { readModelGroupsConfig, writeModelGroupsConfig } from '../store.js';
+import { readModelGroupsConfig, readModelGroupsConfigForSelected, writeModelGroupsConfig } from '../store.js';
 
 const ROUTE = { id: 'r1', name: 'R', strategy: 'order' as const, candidates: [{ agentKind: 'codex' as const, providerId: 'a', model: 'gpt' }] };
 
@@ -355,4 +355,52 @@ describe('model groups store', () => {
     expect(readModelGroupsConfig().sourceRoutes?.map((route) => route.id) ?? []).toContain('auto:antigravity');
     expect(remotePluginEngines).toHaveBeenCalledWith('share:agy-1');
   });
+
+  // PR #15216: a warm but expired catalog must finish its shared refresh before lookup can
+  // declare a route missing. Startup tests only covered an empty/provisional catalog. Tier: unit.
+  it('waits for an in-flight refresh of a previously populated remote catalog', async () => {
+    paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
+    let clock = 200_000;
+    const locations = vi.fn(async () => ({
+      status: 'complete' as const,
+      locations: [{ agentDeviceId: 'peer-mac' }],
+    }));
+    let release!: () => void;
+    let started!: () => void;
+    const reading = new Promise<void>((resolve) => { started = resolve; });
+    const remoteViews = vi.fn(async () => ({ views: [providerView('openai', 'gpt-old')], stale: false }))
+      .mockImplementationOnce(async () => ({ views: [providerView('openai', 'gpt-old')], stale: false }))
+      .mockImplementationOnce(async () => {
+        await new Promise<void>((resolve) => { release = resolve; started(); });
+        return { views: [providerView('openai', 'gpt-new')], stale: false };
+      });
+    const runtime = createModelGroupRuntime({
+      scope: () => paths.file,
+      localViews: async () => [providerView('openai', 'gpt-local')],
+      localAgents: () => ['codex'],
+      harnessInstalled: async () => true,
+      quotaWindows: async () => new Map(),
+      runningSessions: () => [],
+      locations,
+      remoteViews,
+      readSession: async () => null,
+      isShared: () => false,
+      hasGoal: async () => false,
+      now: () => clock,
+    });
+
+    await runtime.refreshAutoModelGroupRoutes({ waitRemote: true });
+    const models = () => readModelGroupsConfigForSelected().routes.flatMap((route) => route.candidates.map((candidate) => candidate.model));
+    expect(models()).toContain('gpt-old');
+    clock += 65_000;
+    await runtime.refreshAutoModelGroupRoutes();
+    await reading;
+    // A nearby request reuses this read rather than opening a second peer request.
+    const nextModels = runtime.refreshAutoModelGroupRoutes({ waitRemote: true }).then(models);
+    await Promise.resolve();
+    release();
+    expect(await nextModels).toContain('gpt-new');
+    expect(remoteViews).toHaveBeenCalledTimes(2);
+  });
+
 });

@@ -151,14 +151,14 @@ describe('resolveSessionTailBanner — error-tail', () => {
     expect((encrypted as { text: string }).text).toContain('加密');
   });
 
-  it('does not relabel a concrete compact overflow as unreadable encrypted history', () => {
+  it.each(['context-overflow', 'context_length_exceeded'])('keeps concrete overflow guidance for %s', reason => {
     const state = resolveSessionTailBanner(baseInput({
       messages: [errorRow('overflow', '2026-01-01T00:00:02.000Z', {
         message: 'Error running remote compact task: maximum context length exceeded',
-        reason: 'context-overflow',
+        reason,
       })],
     }));
-    expect(state).toMatchObject({ kind: 'error-tail', text: i18n.t('session.tail.replyFailed'), retryable: true });
+    expect(state).toMatchObject({ kind: 'error-tail', text: i18n.t('session.tail.contextOverflow'), retryable: false });
     expect((state as { text: string }).text).not.toContain(i18n.t('session.tail.remoteCompactEncryptedContent'));
   });
 

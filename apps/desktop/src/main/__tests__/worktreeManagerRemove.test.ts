@@ -59,7 +59,9 @@ const liveSessionRows: Array<{
 let liveSessionLookupError: Error | null = null;
 
 vi.mock('../worktree/gitExec', () => ({
-  gitExec: (...args: unknown[]) => gitExecMock(...args),
+  gitExec: (args: string[], ...rest: unknown[]) => args.includes('core.sparseCheckout')
+    ? Promise.resolve({ stdout: 'false\n', stderr: '' })
+    : gitExecMock(args, ...rest),
   GitExecError: class GitExecError extends Error {},
   globalSafeDirectoryLockPath: () => '/tmp/cindy-git-safe-directory.lock',
   safeDirectorySpellings: (p: string) => {
