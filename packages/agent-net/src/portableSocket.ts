@@ -882,6 +882,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     try {
       try { uplink = await this.options.client.connect(); }
       catch (error) {
+        if (this.closed || generation !== this.generation) return;
         const message = error instanceof Error ? error.message : '';
         if (/^AGENT_NET_UPGRADE_(401|403)$/.test(message)) this.closeOnIdentityRefusal(message);
         throw error;
