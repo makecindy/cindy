@@ -7,6 +7,7 @@ const h = vi.hoisted(() => ({
   humanRevision: "first",
   sessions: [] as Array<Record<string, unknown>>,
   running: false,
+  hostSessionStatus: 'active' as 'active' | 'archived' | 'deleted' | null,
   hostAuto: true as boolean | 'error' | 'waiting' | 'unconfirmed',
   statusReadError: null as Error | null,
   failStatusReadAfter: 0,
@@ -51,6 +52,7 @@ afterEach(() => {
   h.humanRevision = "first";
   h.statusReadError = null;
   h.failStatusReadAfter = 0;
+  h.hostSessionStatus = 'active';
   taskAutoArchive.setArmed('s', 'card', false);
   Object.assign(h, { focused: true, pathname: '/sessions/s', gate: null, running: false, hostAuto: true, bound: [], draft: null, preview: { hasWorktree: true, dirty: false } });
   vi.clearAllMocks();
@@ -66,6 +68,7 @@ const patchSession = vi.fn(async (target: Record<string, unknown>, patch: { stat
 });
 const invoke = vi.fn(async (_d: string, channel: string) => {
   if (channel === 'worktree:removal-preview') return h.preview;
+  if (channel === 'local-db:sessions:get') return h.hostSessionStatus && { id: session.id, status: h.hostSessionStatus };
   throw new Error(`unexpected ${channel}`);
 });
 const Page = ({ id, messages = [] }: { id: string; messages?: unknown[] }) => {
@@ -143,6 +146,29 @@ describe('auto-archive when leaving the phone task page', () => {
       h.hostAuto = true;
       await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000); });
       expect(patches.map(({ patch }) => patch)).toEqual(human ? [] : [{ status: 'archived' }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // #14888, unit: an archived-only list can omit a live task. The same miss
+  // must still stop when the host confirms the task is archived or deleted.
+  it.each(['active', 'archived', 'deleted', null] as const)('checks the host when the filtered list drops the task (%s)', async (status) => {
+    vi.useFakeTimers();
+    try {
+      h.hostAuto = 'waiting';
+      h.sessions = [session];
+      patches.length = 0;
+      const root = createRoot(document.createElement('div'));
+      await act(async () => root.render(createElement(Page, { id: 's' })));
+      await act(async () => root.unmount());
+      h.sessions = [];
+      h.hostSessionStatus = status;
+      await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000); });
+      expect(patches).toEqual([]);
+      h.hostAuto = true;
+      await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000); });
+      expect(patches.map(({ patch }) => patch.status)).toEqual(status === 'active' ? ['archived'] : []);
     } finally {
       vi.useRealTimers();
     }

@@ -201,12 +201,23 @@ async function autoArchiveLeftTask({ session, deviceId, invoke, patchSession, t,
   const current = () => remoteSessionStore.getSessions().find((s) => s.id === sessionId && s.deviceLinkDeviceId === deviceId);
   // 用户又回到了这个任务(任务页重新登记),或换了账号:不在眼前收走它。
   const stillAway = () => visitCurrent() && isMobileAuthOwnerCurrent(owner);
-  const ok = () => stillAway() && current()?.status === 'active' && !remoteSessionStore.isSessionRunning(sessionId);
-  if (!stillAway() || current()?.status !== 'active') return;
+  // A filtered list can omit a live task. Only a known non-active row stops the check.
+  const mayContinue = () => stillAway() && (current()?.status ?? 'active') === 'active';
+  const ok = () => mayContinue() && !remoteSessionStore.isSessionRunning(sessionId);
+  const activeTarget = async (): Promise<RemoteSession | undefined> => {
+    const cached = current();
+    if (cached) return cached.status === 'active' ? cached : undefined;
+    const row = await invoke<RemoteSession | null>(deviceId, 'local-db:sessions:get', [sessionId]);
+    if (row?.id !== sessionId || row.status !== 'active') return undefined;
+    return { ...session, ...row, deviceLinkDeviceId: deviceId };
+  };
+  const waitIfActive = async () => (await activeTarget()) && mayContinue() ? 'waiting' as const : undefined;
+  if (!mayContinue()) return;
   // 先核对完再归档:放进列表的归档事务里核对,首页会先移走这一行、核对失败再放回来。
   const status = await readStatus();
-  if (!stillAway() || status === 'disabled') return;
-  if (status === 'waiting' || remoteSessionStore.isSessionRunning(sessionId)) return 'waiting';
+  if (!mayContinue() || status === 'disabled') return;
+  if (status === 'waiting' || remoteSessionStore.isSessionRunning(sessionId))
+    return waitIfActive();
   if (!ok()) return;
   const bound = await loadConfirmedActiveBoundScheduleNames({
     deviceId,
@@ -216,14 +227,15 @@ async function autoArchiveLeftTask({ session, deviceId, invoke, patchSession, t,
     orcaRole: session.orcaRole,
   });
   if (!ok() || !bound) return;
-  if (bound.length > 0) return 'waiting';
+  if (bound.length > 0) return waitIfActive();
   if (await hasComposerDraft(sessionId) || !ok()) return;
   if (!await worktreeConfirmedClean(invoke, deviceId, sessionId) || !ok()) return;
+  const target = await activeTarget();
+  if (!target || !ok()) return;
   const confirmed = await readStatus();
-  if (confirmed === 'waiting' && stillAway() && current()?.status === 'active') return 'waiting';
-  if (confirmed !== 'ready' || !ok()) return;
+  if (!ok() || confirmed === 'disabled') return;
+  if (confirmed === 'waiting') return 'waiting';
   // 归档成功后任务会从手机的活跃列表里移走,所以撤销用归档前取到的任务快照,不再读列表。
-  const target = current() ?? session;
   try {
     await patchSession(target, { status: 'archived' });
   } catch {
