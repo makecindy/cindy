@@ -114,7 +114,7 @@ export function createHostService(deps) {
     }
     if (url.pathname === '/api/project-info/auto-icon') return { status: 200, body: await deps.resolveAutomaticProjectIcon(body) };
     if (url.pathname === '/api/project-info/image') return { status: 200, body: await deps.readProjectIconImage(body) };
-    if (url.pathname === '/api/project-info/get') return { status: 200, body: await deps.readProjectInfo() };
+    if (url.pathname === '/api/project-info/get') return { status: 200, body: await deps.readProjectInfo(body?.previewName) };
     if (pathname === '/api/project-info/desktop-set') {
       if (!context.caller?.startsWith('local-api:') || typeof body?.requestId !== 'string' || !body.requestId)
         return { status: 403, body: { error: 'desktop_project_request_required' } };
@@ -409,7 +409,11 @@ export function createHostService(deps) {
         return { status: 200, body: await deps.input.resume(String(body.sessionId ?? '')) };
     }
     if (url.pathname === '/api/input/retry-last-error') {
-        return { status: 200, body: await deps.input.retryLastError(String(body.sessionId ?? '')) };
+        const confirmedRecoveryClientId = typeof body.confirmedRecoveryClientId === 'string' && body.confirmedRecoveryClientId.trim().length > 0
+          ? body.confirmedRecoveryClientId.trim() : undefined;
+        const retryOpts = body.ownerConfirmed === true && confirmedRecoveryClientId
+          ? { ownerConfirmed: true, confirmedRecoveryClientId } : undefined;
+        return { status: 200, body: await deps.input.retryLastError(String(body.sessionId ?? ''), retryOpts) };
     }
     if (url.pathname === '/api/input/clear-error') {
         return { status: 200, body: await deps.input.clearError(String(body.sessionId ?? '')) };

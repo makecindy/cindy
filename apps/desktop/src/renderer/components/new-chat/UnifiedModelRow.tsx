@@ -17,6 +17,8 @@ import type { Effort } from '@/lib/userPreferences.types';
 
 import { PriceFreeBadge, PriceTierMarks, type UnifiedRowPriceDisplay } from './priceTierMarks';
 
+import { RouteSourceMark } from '@/components/icons/RouteSourceMark';
+import { isSourceRouteProviderId } from '@/features/model-groups/sourceRouteProviders';
 import { ModelSourceDetails } from './ModelSourceDetails';
 import { RowQuickConfigButton } from './EffortQuickMenu';
 
@@ -310,7 +312,7 @@ export function UnifiedModelRow({
     // Reuse the source/account details without mounting another quota subscriber.
     !measurementOnly && (
       <ModelSourceDetails
-        className={narrowLayout ? 'min-w-0 shrink pl-0 pt-0' : undefined}
+        className={narrowLayout ? 'w-auto min-w-0 shrink pl-0 pt-0' : undefined}
         providerId={entry.providerId}
         label={sourceDisplayLabel ?? sourceLabel}
         accountIdentity={
@@ -421,16 +423,31 @@ export function UnifiedModelRow({
             随图标实际宽度浮动,第二行描述的 26px 缩进(18+8)就对不上第一行的名字。 */}
         <span className="flex h-[18px] w-[18px] shrink-0 items-center justify-center">
           {!measurementOnly && (
-            <ModelIconMark
-              {...(entry.icon !== undefined ? { icon: entry.icon } : {})}
-              providerId={entry.providerId}
-              {...(provider?.name !== undefined ? { name: provider.name } : {})}
-              {...(provider?.routing !== undefined ? { routing: provider.routing } : {})}
-              {...(provider?.logoKind !== undefined ? { logoKind: provider.logoKind } : {})}
-              customIcon={provider?.customIcon}
-              colorClass="text-[var(--text-secondary)]"
-              withMargin={false}
-            />
+            isSourceRouteProviderId(entry.providerId) ? (
+              <RouteSourceMark markSize={14} className="text-[var(--text-secondary)]">
+                <ModelIconMark
+                  {...(entry.icon !== undefined ? { icon: entry.icon } : {})}
+                  providerId={entry.providerId}
+                  {...(provider?.name !== undefined ? { name: provider.name } : {})}
+                  {...(provider?.routing !== undefined ? { routing: provider.routing } : {})}
+                  {...(provider?.logoKind !== undefined ? { logoKind: provider.logoKind } : {})}
+                  customIcon={provider?.customIcon}
+                  colorClass="text-current"
+                  withMargin={false}
+                />
+              </RouteSourceMark>
+            ) : (
+              <ModelIconMark
+                {...(entry.icon !== undefined ? { icon: entry.icon } : {})}
+                providerId={entry.providerId}
+                {...(provider?.name !== undefined ? { name: provider.name } : {})}
+                {...(provider?.routing !== undefined ? { routing: provider.routing } : {})}
+                {...(provider?.logoKind !== undefined ? { logoKind: provider.logoKind } : {})}
+                customIcon={provider?.customIcon}
+                colorClass="text-[var(--text-secondary)]"
+                withMargin={false}
+              />
+            )
           )}
         </span>
         <span
@@ -470,8 +487,8 @@ export function UnifiedModelRow({
         </div>
       )}
       {narrowLayout && (sourceDetails || hasPrice) ? (
-        // 窄排法第二行:来源 / 描述 · 价格。价格定宽不缩,来源先截断。
-        <div data-model-row-second-line className="flex min-w-0 items-center gap-1.5 pl-[26px] pt-px">
+        // 窄排法第二行:来源 / 描述 · 价格。外层 w-0 min-w-full 不撑宽 w-max 面板;价格定宽不缩,来源先截断。
+        <div data-model-row-second-line className="flex w-0 min-w-full items-center gap-1.5 pl-[26px] pt-px">
           {sourceDetails}
           {sourceDetails && hasPrice && (
             <span aria-hidden className="shrink-0 text-12 leading-[1.4] text-[var(--text-tertiary)]">·</span>

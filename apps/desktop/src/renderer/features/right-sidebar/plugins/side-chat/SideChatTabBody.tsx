@@ -10,6 +10,10 @@ import { useDocumentVisible, useWindowVisible } from '@/hooks/useWindowVisible';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { clearDraft, discardDraft } from '@/lib/composerDraftStore';
+import {
+  invalidateLocalSessionReadFlight,
+  readLocalSessionInFlight,
+} from '@/lib/localSessionReadFlight';
 import { setStatus } from '@/lib/sessionService';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { toast } from '@/lib/toast';
@@ -86,7 +90,7 @@ function AttachedSideChat({ state, ctx, active, shellVisible = true }: TabKindBo
   const [registeredChild, setRegisteredChild] = useState<string | null>(null);
   const readChild = useCallback(async (id: string) => (state.deviceId
     ? await window.electronAPI.deviceLink.invoke(state.deviceId, 'local-db:sessions:get', [id])
-    : await window.electronAPI.localDb.sessions.get(id)) as Session | null, [state.deviceId]);
+    : await readLocalSessionInFlight(id)) as Session | null, [state.deviceId]);
   useEffect(() => {
     if (childId && state.deviceId) remoteProjectsStore.pinSessionOrigin(state.deviceId, childId);
     if (childId && state.deviceId && pendingChildSession) {
@@ -222,7 +226,12 @@ function AttachedSideChat({ state, ctx, active, shellVisible = true }: TabKindBo
           childId, { status: 'archived', archiveSideChatParentId: ctx.sessionId },
         ]);
       } else {
-        await window.electronAPI.localDb.sessions.archiveLinkedSideChat(childId, ctx.sessionId);
+        invalidateLocalSessionReadFlight(childId);
+        try {
+          await window.electronAPI.localDb.sessions.archiveLinkedSideChat(childId, ctx.sessionId);
+        } finally {
+          invalidateLocalSessionReadFlight(childId);
+        }
       }
       if (current()) makerChatStore.purgeSession(childId);
       return current();

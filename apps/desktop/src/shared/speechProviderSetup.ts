@@ -278,8 +278,50 @@ function bailianRealtimeReferences(hostname: string): string[] {
   return [];
 }
 
+const geminiLiveReferences: readonly ProviderRuntimeModelConfig[] = [
+  {
+    id: 'gemini-4-live',
+    name: 'Gemini 4 Live',
+    mode: 'realtime',
+    modalities: { input: ['audio', 'text'], output: ['audio', 'text'] },
+    defaultEnabled: true,
+  },
+  {
+    id: 'gemini-3.8-live',
+    name: 'Gemini 3.8 Live',
+    mode: 'realtime',
+    modalities: { input: ['audio', 'text'], output: ['audio', 'text'] },
+    defaultEnabled: false,
+  },
+];
+
+function isOfficialGeminiBaseUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    if (
+      url.protocol !== 'https:' ||
+      url.port ||
+      url.username ||
+      url.password ||
+      url.search ||
+      url.hash
+    ) {
+      return false;
+    }
+    return (
+      url.hostname === 'generativelanguage.googleapis.com' &&
+      /^\/(?:v1(?:beta|alpha)(?:\/openai)?)?\/?$/.test(url.pathname)
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** Onboarding realtime voice references only: no account entitlement or WS probe is implied. */
 export function realtimeReferenceModels(baseUrl: string): ProviderRuntimeModelConfig[] {
+  if (isOfficialGeminiBaseUrl(baseUrl)) {
+    return geminiLiveReferences.map((model) => structuredClone(model));
+  }
   const service = speechServiceForUrl(baseUrl);
   if (!service) return [];
   const ids =
@@ -297,7 +339,10 @@ export function realtimeReferenceModels(baseUrl: string): ProviderRuntimeModelCo
 }
 
 const NON_CONVERSATIONAL_REALTIME_RE =
-  /^(?:openai\/)?gpt-realtime-(?:whisper|translate)$|^(?:qwen\/)?qwen3-(?:asr|tts)-flash-realtime$|^fun-asr-realtime-|^volc\.seedasr\.sauc\.|^(?:google\/)?lyria-realtime-/i;
+  /^(?:openai\/)?gpt-realtime-(?:whisper|translate)$|^(?:qwen\/)?qwen3-(?:asr|tts)-flash-realtime$|^fun-asr-realtime-|^volc\.seedasr\.sauc\.|^(?:google\/)?lyria-realtime-|^(?:google\/|models\/)?gemini-[a-z0-9.-]*(?:translate|transcribe|whisper|asr)(?:$|-)/i;
+
+const GEMINI_CONVERSATIONAL_LIVE_RE =
+  /^(?:google\/|models\/)?gemini-[a-z0-9.-]*(?:-live(?:$|-)|-native-audio(?:$|-))/i;
 
 export function isRealtimeModel(
   model: {
@@ -310,7 +355,11 @@ export function isRealtimeModel(
 ): boolean {
   if (NON_CONVERSATIONAL_REALTIME_RE.test(model.id.trim())) return false;
   const base = findBaseModel(registry, model.id)?.defaults;
-  const mode = model.mode ?? model.discoveredMetadata?.mode ?? base?.mode;
+  const mode =
+    model.mode ??
+    model.discoveredMetadata?.mode ??
+    base?.mode ??
+    (GEMINI_CONVERSATIONAL_LIVE_RE.test(model.id.trim()) ? 'realtime' : undefined);
   if (mode !== 'realtime') return false;
   // Prefer authoritative registry modalities over supplemental chat-catalog rows
   // (provider-models.json only records chat modalities like text/image).
