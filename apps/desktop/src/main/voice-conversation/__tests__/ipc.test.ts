@@ -8,12 +8,14 @@ const h = vi.hoisted(() => ({
   trusted: vi.fn(),
   emit: vi.fn(),
   append: vi.fn(),
+  queryOne: vi.fn(),
   boundary: false,
   catalog: undefined as Catalog | undefined,
   oauthToken: vi.fn<() => string | null>(),
   oauthRequestToken: vi.fn<() => Promise<string | null>>(),
   readKey: vi.fn<() => string | null>(),
 }));
+vi.mock('../../localDb/client/current.js', () => ({ getDbClient: () => ({ queryOne: h.queryOne }) }));
 vi.mock('electron', () => ({
   ipcMain: {
     handle: (name: string, fn: Handler) => h.handlers.set(name, fn),
@@ -74,7 +76,7 @@ vi.mock('../dialogue.js', () => ({ CompanionCallDialogue: class {
 
 import { createGenericOAuthService } from '../../maker-host/generic-oauth.js';
 import { normalizeVoiceInputSettings } from '../../../shared/voiceInputData.js';
-import { getVoiceSettingsHostApi, registerVoiceConversationIpc } from '../index.js';
+import { getRemoteVoiceCallBridge, getVoiceSettingsHostApi, registerVoiceConversationIpc } from '../index.js';
 import { outboundFetch } from '../../maker-host/outbound-fetch.desktop.js';
 import { clearModelVisibilityMirror, setModelVisibilityMirror } from '../../maker-host/model-visibility-mirror.js';
 const sender = (id = 1) => ({ sender: { id, once: vi.fn(), on: vi.fn() } });
@@ -125,6 +127,29 @@ const startInput = () => ({
   voice: 'alloy',
 });
 const start = () => call('start', startInput());
+
+// #15500, unit: exercise the registered DB reader. The bridge mock supplies plain text
+// and cannot detect dropped rich content or a rejected usage-only historical turn.
+it('opens a usage-only rich reply but excludes failed sampling attempts', async () => {
+  await call('set-preference', 'bot', { modelId: 'voice-test', voice: 'alloy' });
+  const bridge = getRemoteVoiceCallBridge()!;
+  const open = { op: 'open-reply', callId: 'read', botId: 'bot', sessionId: 'canonical', messageId: 'history' };
+  const rich = ['```cindy-ui', JSON.stringify({
+    version: 1, seq: 1, op: 'create', id: 'reply', kind: 'text', props: { text: 'A saved answer' },
+  }), '```'].join('\n');
+  const usage = { turnUsageDetails: { totalTokens: 12 } };
+  const row = { content: rich, agentMeta: JSON.stringify(usage) };
+  h.queryOne.mockResolvedValueOnce({ ...row, agentMeta: JSON.stringify({ ...usage, failedSamplingAttempt: true }) })
+    .mockResolvedValueOnce(row);
+  const push = vi.fn();
+  await expect(bridge.handleInvoke('phone', open, push)).rejects.toThrow();
+  try {
+    await expect(bridge.handleInvoke('phone', open, push)).resolves.toEqual({ count: 1 });
+  } finally {
+    await bridge.handleInvoke('phone', { op: 'end', callId: 'read' }, push);
+  }
+  expect(outboundFetch).not.toHaveBeenCalled();
+});
 
 it('cancels only the matching window and realtime catalog request before fetching private voice details', async () => {
   const modelId = 'qwen-audio-3.1-realtime-flash';

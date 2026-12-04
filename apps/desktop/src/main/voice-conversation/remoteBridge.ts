@@ -999,12 +999,13 @@ export class RemoteVoiceCallBridge {
         if (targetError) {
           return { available: false, reason: targetError } satisfies RemoteVoiceCallProbeResult;
         }
-        if (this.deps.service.isBusy()) {
-          return { available: false, reason: 'busy' } satisfies RemoteVoiceCallProbeResult;
-        }
         const resolved = this.resolveCallConfig(req.botId);
+        const playback = this.deps.readCompletedReply && resolved.speechSelection ? { readAloud: true } : {};
+        if (this.deps.service.isBusy()) {
+          return { available: false, reason: 'busy', ...playback } satisfies RemoteVoiceCallProbeResult;
+        }
         if (!resolved.selection) {
-          return { available: false, reason: 'model_unavailable' } satisfies RemoteVoiceCallProbeResult;
+          return { available: false, reason: 'model_unavailable', ...playback } satisfies RemoteVoiceCallProbeResult;
         }
         const protocol =
           resolved.selection.mode === 'realtime'
@@ -1012,7 +1013,7 @@ export class RemoteVoiceCallBridge {
             : (resolved.selection.protocol ?? 'openai');
         return {
           available: true,
-          readAloud: Boolean(this.deps.readCompletedReply && resolved.speechSelection),
+          ...playback,
           mode: resolved.mode,
           modelName: resolved.modelName ?? resolved.selection.modelId,
           voice: resolved.selection.voice,

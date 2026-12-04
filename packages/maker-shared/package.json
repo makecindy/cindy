@@ -120,6 +120,7 @@
     "./update-channel": "./src/updateChannel.ts",
     "./url-text-boundary": "./src/urlTextBoundary.ts",
     "./usage-format": "./src/usageFormat.ts",
+    "./remote-turn-cost": "./src/remoteTurnCost.ts",
     "./usage-cost-details": "./src/usageCostDetails.ts",
     "./work-activity-projection": "./src/workActivityProjection.ts",
     "./worktree-paths": "./src/worktreePaths.ts",

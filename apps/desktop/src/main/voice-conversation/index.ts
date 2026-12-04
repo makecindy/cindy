@@ -1,3 +1,5 @@
+import { richAnswerText } from '@cindy/maker-shared/rich-answer';
+import { remoteMessageCompletesTurn } from '@cindy/maker-shared/remote-turn-cost';
 import { getDbClient } from '../localDb/client/current.js';
 import { visibleMessageText } from '../localDb/conversationSearch.pure.js';
 import { createHash } from 'node:crypto';
@@ -247,9 +249,9 @@ export function registerVoiceConversationIpc(deps: {
       );
       if (!row?.agentMeta) return '';
       const meta = JSON.parse(row.agentMeta);
-      if (meta?.turnCompleted !== true || meta.parentUuid || meta.ghostReplyPending ||
+      if (!remoteMessageCompletesTurn({ role: 'assistant', agentMeta: meta }) || meta.parentUuid || meta.ghostReplyPending ||
           meta.assistantPhase === 'commentary' || meta.voiceCall || meta.systemCardType) return '';
-      return visibleMessageText('assistant', row.content, { preserveWhitespace: true });
+      return richAnswerText(visibleMessageText('assistant', row.content, { preserveWhitespace: true }));
     },
     assertCompanionBot: async (botId) => {
       const bot = await getBotRemoteResourceSource(botId);

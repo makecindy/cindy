@@ -87,18 +87,19 @@ describe('RemoteVoiceCallBridge', () => {
   // #15500, unit: ordinary history reads must not open capture, repeat a paid segment,
   // or let a different controller read a lease. Existing call tests all start microphones.
   it('binds playback-only synthesis to the selected saved reply and controller', async () => {
+    let busy = true;
     const startPlayback = vi.fn();
     const speak = vi.fn().mockResolvedValue({ sampleRate: 24000 });
     const readCompletedReply = vi.fn(async (session: string, message: string) =>
       session === 'task' && message === 'earlier' ? 'Earlier answer.' : '');
     const bridge = new RemoteVoiceCallBridge({
-      service: { isBusy: () => false, startPlayback, speak, end: vi.fn(),
+      service: { isBusy: () => busy, startPlayback, speak, end: vi.fn(),
         readSpeech: async () => ({ pcm: new Uint8Array([0, 1]).buffer, done: true }) } as unknown as VoiceConversationService,
       assertSession: async id => { if (id === 'hidden') throw new Error(); },
       assertCompanion: async () => { throw new Error(); },
       owner: () => 'owner', readCompletedReply, isChangingAccount: () => false,
       readPreference: () => ({ selection: null, customized: false, sentencePlayback: true }),
-      readSettings: () => normalizeVoiceInputSettings({ voiceCallMode: 'speech' }),
+      readSettings: () => normalizeVoiceInputSettings({ voiceCallMode: 'realtime' }),
       realtimeModels: () => [], speechModels: () => [{ id: 'gpt-4o-mini-tts', name: 'Speech', providerId: 'xd',
         providerName: 'Cindy AI', protocol: 'openai', protocolLocked: true, defaultVoice: 'alloy' }],
     });
@@ -106,6 +107,15 @@ describe('RemoteVoiceCallBridge', () => {
     const push = vi.fn();
     const open = { op: 'open-reply', callId: 'read', sessionId: 'task', messageId: 'earlier' };
     const next = { op: 'read-segment', callId: 'read', index: 0 };
+    const probe = { op: 'probe', sessionId: 'task' };
+    await expect(bridge.handleInvoke('phone', probe, push)).resolves.toMatchObject({
+      available: false, reason: 'busy', readAloud: true,
+    });
+    await expect(bridge.handleInvoke('phone', open, push)).rejects.toThrow('busy');
+    busy = false;
+    await expect(bridge.handleInvoke('phone', probe, push)).resolves.toMatchObject({
+      available: false, reason: 'model_unavailable', readAloud: true,
+    });
     await expect(bridge.handleInvoke('phone', { ...open, sessionId: 'hidden' }, push)).rejects.toThrow();
     expect(readCompletedReply).not.toHaveBeenCalled();
     await expect(bridge.handleInvoke('phone', { ...open, sessionId: 'other' }, push)).rejects.toThrow();
