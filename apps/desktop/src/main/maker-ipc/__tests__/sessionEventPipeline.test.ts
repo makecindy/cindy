@@ -183,6 +183,7 @@ vi.mock('../../messagePersistBroadcaster.desktop.js', () => ({
   isSuccessfulCodexDoneEventData: effects.fn('isSuccessfulCodexDoneEventData'),
   markAssistantTurnCompleted: effects.fn('markAssistantTurnCompleted'),
   markAssistantTurnFailed: effects.fn('markAssistantTurnFailed'),
+  markCompletionWakeRoundEnded: effects.fn('markCompletionWakeRoundEnded'),
   clearCodexPlanRowsForSession: effects.fn('clearCodexPlanRowsForSession'),
   persistCodexPlanOnDone: effects.fn('persistCodexPlanOnDone'),
   persistCodexPlanOnTerminalError: effects.fn('persistCodexPlanOnTerminalError'),
@@ -519,7 +520,20 @@ describe('production Session event pipeline', () => {
       expect(h.deps.broadcastToAllWindows).toHaveBeenCalledWith('maker:event', expect.objectContaining({
         event: expect.objectContaining({ type: 'error', data }),
       }));
-      expect(effects.fn('onTurnErrorEvent')).toHaveBeenCalledWith('task', data, null, 'error-row');
+      expect(effects.fn('onTurnErrorEvent')).toHaveBeenCalledWith('task', data, null, 'error-row', 'turn');
+    } finally { await h.dispose(); }
+  });
+
+  // 后台轮次的终态错误不是前台轮次的边界：落库时带上归属，恢复查询据此只把前台终态
+  // 算作轮次边界（#5270 Codex P1）。
+  it('keeps the background attribution on a background turn error', async () => {
+    const h = harness();
+    try {
+      h.emit(event('error', { message: 'background boom' }, { turnScope: 'background' }));
+      await microtasks();
+      expect(effects.fn('onTurnErrorEvent')).toHaveBeenCalledWith(
+        'task', { message: 'background boom' }, null, 'error-row', 'background',
+      );
     } finally { await h.dispose(); }
   });
 
@@ -1629,6 +1643,7 @@ describe('production Session event pipeline', () => {
       { message: 'provider secret', reason: 'sdk_crash' },
       null,
       'error-row',
+      'turn',
     );
     await h.dispose();
   });
@@ -1886,8 +1901,9 @@ describe('production Session event pipeline', () => {
       const h = harness();
       effects.fn('consumeLastTopLevelAssistantPersistId').mockReturnValueOnce('completed-row');
       h.emit(event('done', { status: 'completed' }, { source }));
-      expect(effects.fn('markAssistantTurnCompleted')).toHaveBeenCalledWith('task', 'completed-row', undefined);
+      expect(effects.fn('markAssistantTurnCompleted')).toHaveBeenCalledWith('task', 'completed-row', undefined, []);
       expect(effects.fn('markAssistantTurnFailed')).not.toHaveBeenCalled();
+      expect(effects.fn('markCompletionWakeRoundEnded')).not.toHaveBeenCalled();
       await h.dispose();
     },
   );
@@ -1904,7 +1920,7 @@ describe('production Session event pipeline', () => {
     h.emit({ ...event('done'), agentMeta: { nativeForkAnchor } } as AgentEvent);
     expect(effects.fn('markAssistantTurnCompleted')).toHaveBeenCalledWith('task', 'completed-row', {
       nativeForkAnchor,
-    });
+    }, []);
     expect(effects.fn('markAssistantTurnFailed')).not.toHaveBeenCalled();
     ordered('flushOrphanToolResults', 'markAssistantTurnCompleted', 'resetTurnPersistState');
     await h.dispose();
@@ -1975,7 +1991,7 @@ describe('production Session event pipeline', () => {
       effects.fn('consumeLastTopLevelAssistantPersistId').mockReturnValueOnce('assistant-row');
       h.emit(event('done', { status: 'completed', result: 'complete reply' }, { source }));
       expect(h.activity.isSessionInTurn('task')).toBe(false);
-      expect(effects.fn('markAssistantTurnCompleted')).toHaveBeenCalledWith('task', 'assistant-row', undefined);
+      expect(effects.fn('markAssistantTurnCompleted')).toHaveBeenCalledWith('task', 'assistant-row', undefined, []);
       expect(effects.fn('resetTurnPersistState')).toHaveBeenCalledOnce();
     }
     await h.dispose();
@@ -4626,7 +4642,7 @@ describe('Bot adapters in the shared event pipeline', () => {
   });
 });
 
-it('captures task completion inputs before queue advancement and binds only a successful final', async () => {
+it('captures the turn input snapshot before queue advancement and binds only a successful final', async () => {
   const h = harness();
   h.deps.agentInputCoordinatorHolder.getActiveInputClientIds.mockReturnValue(['bot-delegation-completion:a', 'human']);
   h.deps.agentInputCoordinatorHolder.onTurnEvent.mockImplementation(() => {
@@ -4634,7 +4650,40 @@ it('captures task completion inputs before queue advancement and binds only a su
   });
   effects.fn('consumeLastTopLevelAssistantPersistId').mockReturnValueOnce('summary');
   h.emit(event('done', { status: 'completed', result: 'Summary' }));
-  expect(effects.fn('markAssistantTurnCompleted')).toHaveBeenCalledWith('task', 'summary', undefined, ['bot-delegation-completion:a']);
+  expect(effects.fn('markAssistantTurnCompleted')).toHaveBeenCalledWith('task', 'summary', undefined, ['bot-delegation-completion:a', 'human']);
+  await h.dispose();
+});
+
+// 伙伴空闲时的完成唤醒直发：没有 activeTurn，输入快照为空。空列表仍要透传给 seal，
+// 让它从持久化行恢复本轮的 completion 输入（issue #5270）。
+it('passes an empty completion input list to the seal so an idle wake can recover its results', async () => {
+  const h = harness();
+  h.deps.agentInputCoordinatorHolder.getActiveInputClientIds.mockReturnValue([]);
+  effects.fn('consumeLastTopLevelAssistantPersistId').mockReturnValueOnce('summary');
+  h.emit(event('done', { status: 'completed', result: 'Summary' }));
+  expect(effects.fn('markAssistantTurnCompleted')).toHaveBeenCalledWith('task', 'summary', undefined, []);
+  await h.dispose();
+});
+
+// 成功 done 却没有 assistant 正文的一轮：没有 assistant 行可盖 seal（失败轮会另落一条
+// error 行）。这一轮消费掉的完成唤醒要盖「本轮已结束」印记，否则下一轮的回复会把这一
+// 轮的唤醒当成自己的输入认领，把上一任务的结果卡挂到后一条回复上。
+it('marks the consumed completion wake as a round boundary when the turn produced no assistant row', async () => {
+  const h = harness();
+  h.deps.agentInputCoordinatorHolder.getActiveInputClientIds.mockReturnValue([]);
+  h.emit(event('done', { status: 'completed' }));
+  expect(effects.fn('markCompletionWakeRoundEnded')).toHaveBeenCalledWith('task', []);
+  expect(effects.fn('markAssistantTurnCompleted')).not.toHaveBeenCalled();
+  await h.dispose();
+});
+
+// 后台轮次没有前台输入快照（undefined）：它的终态不能替伙伴的前台轮次写轮次边界，
+// 否则旧后台工作收尾会把前台那一轮的恢复查询提前切断，结果卡挂不上。
+it('leaves the round boundary untouched when a background turn produces no assistant row', async () => {
+  const h = harness();
+  h.emit(event('done', { status: 'completed' }, { turnScope: 'background', backgroundTurnStartedAt: 1 }));
+  expect(effects.fn('markCompletionWakeRoundEnded')).toHaveBeenCalledWith('task', undefined);
+  expect(effects.fn('markAssistantTurnCompleted')).not.toHaveBeenCalled();
   await h.dispose();
 });
 

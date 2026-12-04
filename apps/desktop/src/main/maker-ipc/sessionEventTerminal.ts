@@ -20,6 +20,7 @@ import {
   isSuccessfulCodexDoneEventData,
   markAssistantTurnCompleted,
   markAssistantTurnFailed,
+  markCompletionWakeRoundEnded,
   clearCodexPlanRowsForSession,
   persistCodexPlanOnDone,
   persistCodexPlanOnTerminalError,
@@ -244,9 +245,18 @@ export function finishSessionTerminalEvent(
           session.id,
           turnBoundaryAssistantPersistId,
           nativeForkAnchor ? { nativeForkAnchor } : undefined,
-          ...(prepared.botTaskResultInputIds?.length ? [prepared.botTaskResultInputIds] : []),
+          // 本轮实际消费的输入：伙伴空闲时的完成唤醒直发没有登记输入快照（空列表），
+          // seal 据此从持久化行恢复本轮的完成唤醒输入；undefined = 后台轮次，无输入快照，
+          // 不做结果归属。
+          prepared.botTaskResultInputIds,
         );
       }
+    } else if (!isContinuationBoundary) {
+      // 这一轮没有产出 assistant 正文：没有 assistant 行可盖 seal（失败轮会另落一条
+      // error 行）。给这一轮消费掉的完成唤醒盖「本轮已结束」印记，否则下一轮的回复
+      // 会把这一轮的唤醒当成自己的输入认领，把上一任务的结果卡挂到后一条回复上。
+      // 续跑边界（compaction / fork 后的继续）不是一轮的结束，不落印记。
+      void markCompletionWakeRoundEnded(session.id, prepared.botTaskResultInputIds);
     }
     if (!isContinuationBoundary) {
       botLearningTracker.seal(session.id, learningTurnIdentity(session, event.sessionTurnGeneration), turnBoundaryAssistantPersistId);
@@ -405,6 +415,8 @@ export function finishSessionTerminalEvent(
           } | null,
           eventAgentMeta,
           persistId,
+          // 后台轮次的终态错误不是前台轮次的边界，落库时保留归属（#5270）。
+          event.turnScope === 'background' ? 'background' : 'turn',
         );
       }
     } else if (persistId) {
