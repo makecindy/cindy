@@ -2561,10 +2561,10 @@ export function getMaker(): Maker {
           skillLinksChanged
           || (!remoteHostId && !!workingDir && projectSkillLinksPrepHandoff.needsCodexReload(workingDir))
         );
-        const fetchSkills = () => _maker!.listAgentSkills(agentKind, {
+        const fetchSkills = (refresh = forceReload) => _maker!.listAgentSkills(agentKind, {
           workingDir,
           remoteHostId,
-          forceReload,
+          forceReload: refresh,
         });
         // Acknowledge a local Codex forceReload done during Bot hydration so the
         // immediately following onBeforeStart barrier does not issue a second scan.

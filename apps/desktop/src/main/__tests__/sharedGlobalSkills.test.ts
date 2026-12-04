@@ -1333,6 +1333,10 @@ describe('createProjectSkillLinksPrepHandoff', () => {
       return ['skill-a'];
     });
 
+    // A second Bot needs its own catalog but can read the cache after the first scan.
+    const secondFetch = vi.fn(async (_force: boolean) => ['skill-a']);
+    const secondBot = handoff.trackCodexSkillsReload(projectDir, secondFetch);
+
     // A concurrent Codex startup entering onBeforeStart shares the in-flight hydration reload.
     const onBeforeStartReload = vi.fn(async () => undefined);
     let siblingFinished = false;
@@ -1342,8 +1346,11 @@ describe('createProjectSkillLinksPrepHandoff', () => {
     expect(siblingFinished).toBe(false);
     expect(onBeforeStartReload).not.toHaveBeenCalled();
 
+    expect(secondFetch).not.toHaveBeenCalled();
     releaseHydration();
     await expect(hydrationPromise).resolves.toEqual(['skill-a']);
+    await expect(secondBot).resolves.toEqual(['skill-a']);
+    expect(secondFetch.mock.calls).toEqual([[false]]);
     await siblingBarrier;
     expect(siblingFinished).toBe(true);
     expect(handoff.needsCodexReload(projectDir)).toBe(false);

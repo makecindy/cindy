@@ -1445,21 +1445,26 @@ export function createProjectSkillLinksPrepHandoff(options?: {
 
   const trackCodexSkillsReload = async <T>(
     workingDir: string,
-    reload: () => Promise<T>,
+    reload: (forceReload: boolean) => Promise<T>,
   ): Promise<T> => {
     const dirKey = normalizeForCompare(workingDir);
     let state = codexReloads.get(dirKey);
+    while (state?.inFlight) {
+      await state.inFlight.promise;
+      state = codexReloads.get(dirKey);
+      if (!state && !mayHaveEvictedReload(dirKey)) return reload(false);
+    }
     if (!state && mayHaveEvictedReload(dirKey)) {
       state = { dirtyVersion: 1, reloadedVersion: 0, inFlight: null };
       codexReloads.set(dirKey, state);
     }
-    if (!state) return reload();
+    if (!state) return reload(true);
     const targetVersion = state.dirtyVersion;
     let finished = false;
     let ownInFlight: Promise<void> | null = null;
     const run = (async () => {
       try {
-        const result = await reload();
+        const result = await reload(true);
         if (state.reloadedVersion < targetVersion) {
           state.reloadedVersion = targetVersion;
         }
