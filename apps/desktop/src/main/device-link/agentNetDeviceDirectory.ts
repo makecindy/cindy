@@ -29,6 +29,9 @@ export function projectAgentNetDevice(device: AgentNetDeviceView, selfId: string
     online: device.online,
     busy: device.busy === true,
     remoteControlEnabled: device.remoteControlEnabled,
+    ...(typeof device.remoteDesktopEnabled === 'boolean'
+      ? { remoteDesktopEnabled: device.remoteDesktopEnabled }
+      : {}),
     isSelf: device.certificate.deviceId === selfId,
   };
 }
@@ -230,7 +233,7 @@ export async function readCurrentDeviceDirectory(
    * 物理读(Codex review #9360「Apply the caller deadline to the Agent Net directory read」)。
    */
   signal?: AbortSignal,
-): Promise<{ devices: DeviceView[]; partial?: boolean; rememberedUntilMs?: number }> {
+): Promise<{ devices: DeviceView[]; partial?: boolean; rememberedUntilMs?: number; encryptedOnly?: true }> {
   const scope = activeOwnerScopeKey();
   const assertOwner = () => {
     assertRoute();
@@ -261,10 +264,10 @@ export async function readCurrentDeviceDirectory(
   // would come back there for up to 30 minutes.
   const withoutRefused = <T extends { devices: DeviceView[] }>(value: T): T =>
     ({ ...value, devices: value.devices.filter(device => device.isSelf || runtime.agentNetDeviceAccepted(device.deviceId)) });
-  if (onlyEncrypted) return withoutRefused(await readEncrypted());
+  if (onlyEncrypted) return { ...withoutRefused(await readEncrypted()), encryptedOnly: true };
   const readDirectoryGen = providerDirectoryGeneration();
   const readMutationGen = deviceDirectoryMutationGeneration();
-  const startedAt = Date.now();
+  const startedAt = runtime.agentNetStartDeviceLinkRead();
   const [legacy, encrypted] = await Promise.allSettled([readLegacy(), readEncrypted()]);
   assertCurrent();
   // The Device Link list is the account's device list; the Agent-Net entries are judged against it (filtered below).

@@ -102,6 +102,125 @@ enum StatusButtonTests {
       check(button.writes == ButtonWrites(), "repeated empty view is a no-op")
     }
     print("PASS: status button updates in Light and Dark")
+
+    // Usage page model list: ranked by tokens first (including unpriced ACP models), falling back to money.
+    let listed = MBModelUsage.listed([
+      MBModelUsage(name: "Gemini", harness: "acp", money: 0, tokens: 29_000_000),
+      MBModelUsage(name: "Idle", harness: "codex", money: 0, tokens: 0),
+      MBModelUsage(name: "Claude", harness: "claude-code", money: 8, tokens: 1_000_000),
+      MBModelUsage(name: "GPT", harness: "codex", money: 0, tokens: 1_000_000),
+      MBModelUsage(name: "Media", harness: "codex", money: 12, tokens: 0),
+    ])
+    check(listed.map(\.name) == ["Gemini", "Claude", "GPT", "Media"], "models ranked by tokens first, then money")
+    print("PASS: usage model list ranks by tokens first")
+
+    // Integration: the production chart accessor must accept snapshots with three slots,
+    // and account for the fifth token slot and separate estimate on new snapshots.
+    let old = try! JSONDecoder().decode(MBDaily.self, from: Data(#"{"money":[1,2,0],"paid":1,"tokens":[10,20,0]}"#.utf8))
+    let plugin = try! JSONDecoder().decode(MBDaily.self, from: Data(#"{"money":[1,2,0],"paid":1,"tokens":[10,20,0,0,40],"acpEstimate":4,"acpMissingPrice":true}"#.utf8))
+    precondition(old.usage(at: 4, money: false) == 0 && old.usage(at: 4, money: true) == 0)
+    precondition(plugin.usage(at: 4, money: false) == 40 && plugin.usage(at: 4, money: true) == 4)
+    precondition(plugin.acpMissingPrice == true)
+    print("PASS: legacy and plugin usage chart amounts")
+
+    // Harness share rounding: independent rounding made [54.129, 57.548, 1.762] sum to 101%.
+    let shares = roundedSharePercents([54.129, 57.548, 1.762])
+    check(shares == [48, 51, 1], "largest-remainder shares sum to 100%, got \(shares)")
+    check(shares.reduce(0, +) == 100, "non-zero shares must total 100%")
+    check(roundedSharePercents([0, 0, 0]) == [0, 0, 0], "zero shares remain zero")
+    check(roundedSharePercents([1, 1, 1]) == [34, 33, 33], "equal three-way split totals 100%")
+    check(roundedSharePercents([52.5, 67.1, 0.933, 11.9]).reduce(0, +) == 100, "4-harness split totals 100%")
+
+    // Compact token formatting matches main snapshot formatter without "0K", "1000", "1000K", or "1000M".
+    check(Fmt.tokens(0) == "0", "0 tokens")
+    check(Fmt.tokens(520) == "520", "520 tokens")
+    check(Fmt.tokens(999.4) == "999", "999.4 stays 999")
+    check(Fmt.tokens(999.5) == "1.0K", "999.5 carries to 1.0K")
+    check(Fmt.tokens(12_400) == "12.4K", "12.4K tokens")
+    check(Fmt.tokens(99_949) == "99.9K", "99_949 stays 99.9K")
+    check(Fmt.tokens(99_950) == "100K", "99_950 carries to 100K")
+    check(Fmt.tokens(450_000) == "450K", "450K tokens")
+    check(Fmt.tokens(999_499) == "999K", "999_499 stays 999K")
+    check(Fmt.tokens(999_500) == "1.0M", "999_500 carries to 1.0M")
+    check(Fmt.tokens(12_400_000) == "12.4M", "12.4M tokens")
+    check(Fmt.tokens(99_950_000) == "100M", "99_950_000 carries to 100M")
+    check(Fmt.tokens(450_000_000) == "450M", "450M tokens")
+    check(Fmt.tokens(999_499_999) == "999M", "999_499_999 stays 999M")
+    check(Fmt.tokens(999_500_000) == "1.0B", "999_500_000 carries to 1.0B")
+    check(Fmt.tokens(132_500_000_000) == "132.5B", "132.5B tokens")
+
+    // Daily totals include extended token slots (auxiliary + ACP).
+    let dailyJson = #"{"money":[10,20,5],"paid":10,"tokens":[100,200,50,10,40],"acpEstimate":4.5}"#.data(using: .utf8)!
+    let daily = try JSONDecoder().decode(MBDaily.self, from: dailyJson)
+    check(abs(daily.totalTokens - 400) < 1e-9, "totalTokens must include all slots")
+    check(abs(daily.acpTokens - 40) < 1e-9, "acpTokens reads index 4")
+    let split = harnessTokenTotals([daily, old])
+    let splitValues = split.map { $0.value }
+    check(split.first { $0.key == "auxiliary" }?.value == 10, "auxiliary tokens appear in the split")
+    check(splitValues.reduce(0, +) == daily.totalTokens + old.totalTokens, "token split matches the displayed total")
+    check(roundedSharePercents(splitValues).reduce(0, +) == 100, "extended shares sum to 100%")
+    check(harnessTokenTotals([old]).map { $0.key } == ["codex", "claude-code", "pi"], "legacy days omit auxiliary and ACP")
+    print("PASS: usage harness shares, token formatting, and daily totals")
+
+    // Pooled providers (docs/design-rules/macos-menu-bar-quota.md, "Pooled providers"): main
+    // marks which accounts share a provider row; the helper decides which lines that makes.
+    // Entry: the JSON main sends, decoded as in production, then `QuotaRow.build`. Nothing else
+    // checks the arrangement: the snapshot tests stop at `groupId`. Minimal failures: a low
+    // account hidden while its pool is closed, a member split from its pool by the user's
+    // order listed twice, and a cell from an older main (no `low`, no `groupId`) or naming a
+    // group that was not sent dropped instead of staying a plain row.
+    let cells = try quotaCells([("cindy", nil, false), ("a", "g", false), ("x", nil, false), ("b", "g", true), ("c", "g", false)])
+    let plain = try JSONDecoder().decode(MBGroup.self, from: JSONSerialization.data(withJSONObject: [
+      "id": "g", "logoSvg": "", "name": "Codex", "accessibilityLabel": "Codex",
+    ]))
+    let summed = try JSONDecoder().decode(MBGroup.self, from: JSONSerialization.data(withJSONObject: [
+      "id": "g", "logoSvg": "", "name": "Codex", "accessibilityLabel": "Codex",
+      "summary": ["text": "3 running low", "when": "45m", "level": "error"],
+    ]))
+    func lines(_ groups: [MBGroup], open: Set<String> = []) -> [String] {
+      QuotaRow.build(cells: cells, groups: groups, open: open).map { row in
+        if case .account(_, let child) = row, child { return "  " + row.id }
+        return row.id
+      }
+    }
+    check(lines([plain]) == ["cindy", "g", "  b", "x"], "closed pool lists only its low account")
+    check(lines([plain], open: ["g"]) == ["cindy", "g", "  a", "  b", "  c", "x"], "open pool lists every account once")
+    check(lines([summed]) == ["cindy", "g", "g:summary", "x"], "summary line replaces the low accounts")
+    check(lines([]) == ["cindy", "a", "x", "b", "c"], "accounts of an unknown group stay plain rows")
+    print("PASS: pooled provider rows")
+
+    // Task list (same document, main page order): the menu bar count is the island's attention
+    // candidates, so the list must show every one of them. Entry: activities decoded as main
+    // sends them, then `TaskZone.groups`. Gap: nothing covered which group a task lands in.
+    // Minimal failure: a chat with an unread reply that is running again (`attention` with
+    // phase running) sat in the folded running row while the panel said "All caught up".
+    let activities = try JSONDecoder().decode([MBActivity].self, from: JSONSerialization.data(withJSONObject: [
+      ("ask", "needs-interaction", true), ("done", "completed", true), ("chat", "running", true),
+      ("busy", "running", false), ("seen", "completed", false),
+    ].map { (id: String, phase: String, attention: Bool) -> [String: Any] in
+      ["sessionId": id, "title": id, "logoSvg": "", "companion": false, "attention": attention, "phase": phase,
+       "preview": "", "status": "", "lastActivityAtMs": 1]
+    }))
+    let groups = TaskZone.groups(activities)
+    check(groups.waiting.map(\.id) == ["ask"], "waiting tasks")
+    check(groups.unread.map(\.id) == ["done", "chat"], "unread tasks include one that runs again")
+    check(groups.running.map(\.id) == ["busy"], "running tasks are listed once")
+    print("PASS: task groups")
+  }
+
+  static func quotaCells(_ specs: [(id: String, group: String?, low: Bool)]) throws -> [MBCell] {
+    let json: [[String: Any]] = specs.map { spec in
+      var cell: [String: Any] = [
+        "id": spec.id, "kind": "subscription", "logoSvg": "", "name": spec.id, "value": "50", "valueUnit": "%",
+        "level": spec.low ? "warn" : "normal", "fill": 0.5, "reserve": false, "emphasized": false,
+        "when": "3d", "whenLevel": "normal", "accessibilityLabel": spec.id,
+      ]
+      // Left out entirely otherwise, as an older main sends it.
+      if let group = spec.group { cell["groupId"] = group }
+      if spec.low { cell["low"] = true }
+      return cell
+    }
+    return try JSONDecoder().decode([MBCell].self, from: JSONSerialization.data(withJSONObject: json))
   }
 
   static func check(_ condition: @autoclosure () -> Bool, _ message: String) {

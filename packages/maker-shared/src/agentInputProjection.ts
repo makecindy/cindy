@@ -844,3 +844,22 @@ export function projectPersistedAgentFacingUserText(content: unknown): string | 
     agentReferences: readAgentInputReferences(record.agentReferences, record.text),
   });
 }
+/** Retained inputs stay before newer user turns without becoming turn
+ * boundaries themselves. Append them after the last turn when no anchor
+ * is loaded, ahead of the still-runnable queue. */
+export function insertUnsentInputs<T>(
+  history: readonly T[],
+  unsent: readonly T[],
+  userTime: (row: T) => number,
+  unsentTime: (row: T) => number,
+): readonly T[] {
+  if (unsent.length === 0) return history;
+  const result = [...history];
+  for (const row of unsent) {
+    const receivedAt = unsentTime(row);
+    const nextTurn = result.findIndex(item => userTime(item) > receivedAt);
+    if (nextTurn === -1) result.push(row);
+    else result.splice(nextTurn, 0, row);
+  }
+  return result;
+}

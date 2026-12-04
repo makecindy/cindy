@@ -14,7 +14,7 @@ import type { CompanionImportSelection } from '@cindy/maker-shared/companion-imp
 export function createCompanionImportProvider(): McpProvider {
   return { name: 'companion_import', toClaudeSdkConfig(context) {
     const server = new McpServer({ name: 'companion_import', version: '1.0.0' });
-    server.tool('import_agent', 'Import a selected local Hermes/OpenClaw agent into a teammate. Discover sources, preview selectable metadata, then import only IDs explicitly selected by the user. Secrets remain on the host. For takeover, the user must request taking over the automations. Poll status by the same requestId; never invent a new requestId after a lost reply.', companionImportToolArgs, async input => {
+    server.tool('import_agent', 'Import a selected local Hermes/OpenClaw/Grok Bot agent into a teammate. Discover sources, preview selectable metadata, then import only IDs explicitly selected by the user. Secrets remain on the host. For takeover, the user must request taking over the automations. Poll status by the same requestId; never invent a new requestId after a lost reply.', companionImportToolArgs, async input => {
       const session = resolveLiziMcpSessionContext(context);
       if (!session.sessionId) return { isError: true, content: [{ type: 'text', text: 'IMPORT_CALLER_UNAVAILABLE' }] };
       const controller = `command:${session.sessionId}`;

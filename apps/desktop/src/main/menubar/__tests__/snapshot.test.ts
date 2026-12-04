@@ -12,6 +12,7 @@ import {
   type MenubarSubscriptionInput,
 } from '../snapshot';
 import { buildMenubarUiStrings, createMenubarTranslate, fillTemplate } from '../strings';
+import { pluginEngineSource } from '../collect';
 import { buildAgentIslandQuota } from '../../agent-island/quota';
 import { buildUsageWidgetSnapshot } from '../../quota-overview/widgetSnapshot';
 
@@ -38,6 +39,13 @@ function codex(id: string, usedPercent: number, extra: Partial<MenubarSubscripti
   };
 }
 
+function cindyBalance(): MenubarSourceInput {
+  return {
+    kind: 'balance', id: 'cindy', logoSvg: MENUBAR_CINDY_LOGO, available: 12, fullAmount: 20,
+    burnPerDay: null, observedAtMs: NOW, currency: 'USD', quota: null,
+  };
+}
+
 function input(sources: MenubarSourceInput[], options: { locale?: SupportedLocale; settings?: Partial<MenubarSettings> } = {}): MenubarBuildInput {
   const locale = options.locale ?? 'en';
   const raw = (key: string) => rawMainString(key, locale);
@@ -60,17 +68,72 @@ function input(sources: MenubarSourceInput[], options: { locale?: SupportedLocal
 }
 
 describe('buildMenubarView', () => {
-  // Unit: selecting all devices must preserve the currency of local task rates, including the status item.
-  it('keeps a two-dollar local task in USD while the all-device overview displays CNY', () => {
+  // Unit: selecting all devices preserves local task currency metadata while status text reports tokens.
+  it('preserves task currency metadata and formats status bar usage by tokens', () => {
     const data = input([], { settings: { scope: 'all' } });
     data.moneySymbol = '¥';
     data.usage.scopes.local = { ...data.usage.scopes.local, currency: 'USD' };
     data.usage.scopes.all = { ...data.usage.scopes.all, currency: 'CNY' };
-    data.tasks = [{ sessionId: 'one', title: 'Task', harness: 'codex', model: 'gpt', tokensToday: 10,
+    data.tasks = [{ sessionId: 'one', title: 'Task', harness: 'codex', model: 'gpt', tokensToday: 1_500_000,
       valueToday: 2, contextPercent: null, running: true, startedAtMs: NOW, lastActiveAtMs: NOW }];
     const view = buildMenubarView(data);
-    expect(view).toMatchObject({ moneySymbol: '¥', taskMoneySymbol: '$', tasks: [{ value: 2 }] });
-    expect(view.statusTextByMode).toMatchObject({ task: '$2.00', today: '¥2.00' });
+    expect(view).toMatchObject({ moneySymbol: '¥', taskMoneySymbol: '$', tasks: [{ value: 2, tokens: 1_500_000 }] });
+    expect(view.statusTextByMode).toMatchObject({ task: '1.5M', today: '20' });
+  });
+
+  // 单测：今日状态栏用量计入全部 token 槽位（含 ACP 插件槽位 tokens[4]），且任务按 token 降序排列。
+  it('includes ACP tokens in today status text and ranks tasks by tokens', () => {
+    const data = input([]);
+    const daily = data.usage.scopes.all.daily.map((day, idx, arr) =>
+      idx === arr.length - 1 ? { ...day, tokens: [1_000_000, 2_000_000, 0, 500_000, 1_500_000] as [number, number, number, ...number[]] } : day,
+    );
+    data.usage.scopes.all = { ...data.usage.scopes.all, daily };
+    data.usage.scopes.local = { ...data.usage.scopes.local, daily };
+    data.tasks = [
+      { sessionId: 'expensive-small', title: 'Small', harness: 'claude-code', model: 'opus', tokensToday: 50_000,
+        valueToday: 20, contextPercent: null, running: false, startedAtMs: null, lastActiveAtMs: NOW },
+      { sessionId: 'acp-large', title: 'Large ACP', harness: 'acp', model: 'gemini-4-neon', tokensToday: 2_500_000,
+        valueToday: 0, contextPercent: 40, running: true, startedAtMs: NOW, lastActiveAtMs: NOW },
+    ];
+    const view = buildMenubarView(data);
+    expect(view.statusTextByMode.today).toBe('5.0M');
+    expect(view.statusTextByMode.task).toBe('2.5M');
+    expect(view.tasks.map((t) => t.sessionId)).toEqual(['acp-large', 'expensive-small']);
+    expect(view.tasks[0].meta).toBe('Plugin engine · gemini-4-neon · context 40%');
+    expect(view.usage.scopes.all.monthLine).toBe(view.usage.scopes.all.monthSummary?.join(' · '));
+  });
+
+  // 单测：30 天摘要行与 token 紧凑格式覆盖 0 用量、实付叠加、进位边界（不产出 1000 / 100.0K / 1000K / 1000M）。
+  it('formats token-first monthSummary/monthLine across zero, recorded spend, and rounding boundaries', () => {
+    const emptyDaily = [{ money: [0, 0, 0] as [number, number, number], paid: 0, tokens: [0, 0, 0] as [number, number, number] }];
+    const zeroData = input([]);
+    zeroData.usage = {
+      days: ['2026-04-17'],
+      scopes: {
+        local: { daily: emptyDaily, models: { '7': [], '30': [], '90': [] }, devices: [] },
+        all: { daily: emptyDaily, models: { '7': [], '30': [], '90': [] }, devices: [], monthAmounts: { recorded: 12.5, estimated: 99 } },
+      },
+    };
+    const zeroView = buildMenubarView(zeroData);
+    expect(zeroView.usage.scopes.local.monthSummary).toEqual(['0 tokens']);
+    expect(zeroView.usage.scopes.local.monthLine).toBe('0 tokens');
+    expect(zeroView.usage.scopes.all.monthSummary).toEqual(['0 tokens', 'Recorded spend $12.50']);
+    expect(zeroView.usage.scopes.all.monthLine).toBe('0 tokens · Recorded spend $12.50');
+
+    const cases: Array<[number, string]> = [
+      [999.4, '999'],
+      [999.5, '1.0K'],
+      [99_950, '100K'],
+      [999_500, '1.0M'],
+      [99_950_000, '100M'],
+      [999_500_000, '1.0B'],
+    ];
+    for (const [tokens, expected] of cases) {
+      const data = input([]);
+      data.tasks = [{ sessionId: 'b', title: 'Boundary', harness: 'codex', model: 'gpt', tokensToday: tokens,
+        valueToday: 0, contextPercent: null, running: true, startedAtMs: NOW, lastActiveAtMs: NOW }];
+      expect(buildMenubarView(data).statusTextByMode.task).toBe(expected);
+    }
   });
 
   // #10110, unit: two accounts on one peer must have distinct labels in both panel and
@@ -81,14 +144,14 @@ describe('buildMenubarView', () => {
     const sources = [codex('alpha', 80, { pooled: true, device: peer }), codex('beta', 20, { pooled: true, device: peer }),
       codex('local', 40, { pooled: true, providerId: 'openai' })];
     const view = buildMenubarView(input(sources, { settings: { privacy: false } }));
-    expect(view.sources.map(source => source.name)).toEqual(expect.arrayContaining(['alpha', 'beta', 'local']));
+    expect(view.sources.map(source => source.name)).toEqual(expect.arrayContaining(['alpha · Same computer', 'beta · Same computer', 'local']));
     expect(view.details.local.action).toEqual({ kind: 'new-task', providerId: 'openai' });
     expect(view.details.local.actionLabel).not.toContain('local');
     expect(buildUsageWidgetSnapshot(view, NOW, key => rawMainString(key, 'en'))?.sources.map(source => source.name))
-      .toEqual(expect.arrayContaining(['alpha', 'beta', 'local']));
+      .toEqual(expect.arrayContaining(['alpha · Same computer', 'beta · Same computer', 'local']));
     const privateView = buildMenubarView(input(sources, { settings: { privacy: true } }));
     expect(JSON.stringify(privateView)).not.toContain('alpha@example.com');
-    expect(privateView.sources.find(source => source.id === 'alpha')?.name).toBe('a•••a');
+    expect(privateView.sources.find(source => source.id === 'alpha')?.name).toBe('a•••a · Same computer');
   });
 
   // #10204 review / #10110, unit: different handles were covered above, but two
@@ -229,21 +292,35 @@ describe('buildMenubarView', () => {
     expect(detail.facts).toContainEqual(expect.objectContaining({ label: 'Usage limit resets', value: '2 resets' }));
   });
 
-  it('names an account on another computer by that computer and does not start a task on it', () => {
+  it('names an account on another computer by its name there plus that computer and does not start a task on it', () => {
     const remote = codex('alpha', 30, {
       id: 'remote:dev-2:anthropic', account: null, device: { id: 'dev-2', name: 'Studio' },
     });
     const view = buildMenubarView(input([remote]));
-    expect(view.sources[0].name).toBe('Studio');
+    expect(view.sources[0].name).toBe('Codex · Studio');
     expect(view.manage[0].subtitle).toBe('Studio · Codex · Pro');
     expect(view.details[remote.id].action).toEqual({ kind: 'open-app' });
     expect(view.details[remote.id].facts).toContainEqual(expect.objectContaining({ label: 'Computer', value: 'Studio' }));
   });
 
-  it('names a signed-in account on another computer by that computer, not the handle', () => {
-    const remote = codex('alpha', 30, { id: 'remote:dev-2:openai', device: { id: 'dev-2', name: 'Studio' } });
-    const view = buildMenubarView(input([remote]));
-    expect(view.sources[0].name).toBe('Studio');
+  // Owner request 2026-11-29, unit: an account read from another computer showed only that
+  // computer's name, so several tubes from one computer were indistinguishable and lost the name
+  // shown there. Real entry: buildMenubarView. Minimal failing input: two signed-in accounts and
+  // one plugin-style brand-only source on the same peer. Tier: unit.
+  it('names signed-in accounts on another computer by their handle there plus that computer', () => {
+    const device = { id: 'dev-2', name: 'Studio' };
+    const sources = [
+      codex('alpha', 30, { id: 'remote:dev-2:openai', device }),
+      codex('beta', 40, { id: 'remote:dev-2:xai', device }),
+      codex('gamma', 50, { id: 'remote:dev-2:plugin', account: null, brand: 'Antigravity', device }),
+    ];
+    const view = buildMenubarView(input(sources, { settings: { privacy: false } }));
+    expect(view.sources.map(source => source.name).sort()).toEqual(['Antigravity · Studio', 'alpha · Studio', 'beta · Studio']);
+    expect(view.details['remote:dev-2:openai'].title).toBe('alpha · Studio');
+    expect(view.details['remote:dev-2:plugin'].title).toBe('Antigravity · Studio');
+    const privateView = buildMenubarView(input(sources, { settings: { privacy: true } }));
+    expect(privateView.sources.find(source => source.id === 'remote:dev-2:openai')?.name).toBe('a•••a · Studio');
+    expect(JSON.stringify(privateView)).not.toContain('alpha@example.com');
   });
 
   // Owner rule 2026-10-31: the reset time colors only when a long window will reset with quota
@@ -382,9 +459,108 @@ describe('buildMenubarView', () => {
     expect(view.headlineAlert).toBe(false);
   });
 
+  // #14976: an independently authorized account is visible but cannot guide model use.
+  it('shows Bailian quota without recommending it, starting tasks, or animating consumption', () => {
+    const bailian = codex('personal', 10, { family: 'bailian-personal', brand: 'Bailian Token Plan', consuming: true });
+    const view = buildMenubarView(input([bailian, codex('usable', 40)]));
+    expect(view.sources.find(cell => cell.id === bailian.id)).toMatchObject({
+      value: '90', resetsAtMs: NOW + 3 * DAY, active: false, emphasized: false,
+    });
+    expect(view.headlinePrimary).toBe('usable has the most left.');
+    expect(view.details.personal.action).toEqual({ kind: 'open-settings' });
+    expect(view.details.usable.action).toEqual({ kind: 'new-task', providerId: 'codex-usable' });
+    const emptyBailian = { ...bailian, windows: [{ ...bailian.windows[0]!, usedPercent: 100 }] };
+    expect(buildMenubarView(input([emptyBailian])).headlineAlert).toBe(false);
+    expect(buildMenubarView(input([emptyBailian])).quotaVerdict).toMatchObject({ level: 'normal', text: bailian.brand });
+    expect(buildMenubarView(input([emptyBailian, codex('usable', 40)])).quotaVerdict).toMatchObject({ level: 'normal', text: 'usable has room' });
+    expect(isLowOnEverything(input([emptyBailian]))).toBe(false);
+  });
+
   it('localizes the headline', () => {
     const view = buildMenubarView(input([codex('alpha', 80), codex('beta', 20)], { locale: 'zh-CN' }));
     expect(view.headlinePrimary).toBe('beta 余量最足。');
+  });
+
+  // Rule: docs/design-rules/macos-menu-bar-quota.md, "Verdict" (the panel says whether anything
+  // is wrong before any number). Real entry: buildMenubarView. Gap: the headline tests above
+  // cover the recommendation sentence only, which the macOS panel no longer shows. Minimal
+  // failing inputs: one low account among two (named, counted), one empty (says when it is
+  // back, or "used up" when no reset time is known, not "running low"), an unreachable
+  // computer's reading (not counted as having room), an empty window whose account still has
+  // a balance (recommended, so not "used up"; PR #97 review), the same account beside a Cindy
+  // balance (subscriptions are not "used up"; PR #14974 review), a used-up account that
+  // credits keep working (not low), used-up subscriptions beside a Cindy balance, and nothing
+  // left while an unreachable computer's account resets first (the reset named is one that
+  // can be used from here; PR #14974 review). Tier: unit.
+  it.each([
+    { name: 'one low', sources: () => [codex('alpha', 80), codex('beta', 20)], verdict: { text: 'alpha is running low', level: 'warn', detail: null, count: '2 accounts' } },
+    { name: 'several low', sources: () => [codex('alpha', 95), codex('beta', 80), codex('gamma', 20)], verdict: { text: '2 accounts are running low', level: 'error', detail: null, count: '3 accounts' } },
+    { name: 'one used up', sources: () => [codex('alpha', 100), codex('beta', 20)], verdict: { text: 'alpha resets in 3 days', level: 'error', detail: null, count: '2 accounts' } },
+    { name: 'one used up, reset unknown', sources: () => [codex('alpha', 100, { windows: [{ kind: 'week', usedPercent: 100, resetsAtMs: null, windowMinutes: 10_080 }] }), codex('beta', 20)], verdict: { text: 'alpha is used up', level: 'error', detail: null, count: '2 accounts' } },
+    { name: 'several used up', sources: () => [codex('alpha', 100), codex('beta', 100), codex('gamma', 20)], verdict: { text: '2 accounts are used up', level: 'error', detail: null, count: '3 accounts' } },
+    { name: 'all fine', sources: () => [codex('alpha', 69), codex('beta', 20)], verdict: { text: 'Both accounts have room', level: 'normal', detail: null, count: null } },
+    { name: 'credits in reserve', sources: () => [codex('alpha', 100, { credits: 500 }), codex('beta', 20)], verdict: { text: 'Both accounts have room', level: 'normal', detail: null, count: null } },
+    { name: 'only account on credits', sources: () => [codex('alpha', 100, { credits: 500 })], verdict: { text: 'alpha has room', level: 'normal', detail: null, count: null } },
+    { name: 'credits beside a balance', sources: () => [codex('alpha', 100, { credits: 500 }), cindyBalance()], verdict: { text: 'Both accounts have room', level: 'normal', detail: null, count: null } },
+    { name: 'offline reading', sources: () => [codex('alpha', 20), codex('beta', 100, { lastSeenAtMs: NOW - HOUR })], verdict: { text: 'alpha has room', level: 'normal', detail: null, count: null } },
+    { name: 'empty window backed by a balance', sources: () => [codex('alpha', 100, { windows: [{ kind: 'week', usedPercent: 100, resetsAtMs: null, windowMinutes: 10_080 }], balances: [{ currency: 'USD', amount: 5 }] })], verdict: { text: 'alpha has room', level: 'normal', detail: null, count: null } },
+    { name: 'empty window backed by a balance, beside a Cindy balance', sources: () => [codex('alpha', 100, { balances: [{ currency: 'USD', amount: 5 }] }), cindyBalance()], verdict: { text: 'Both accounts have room', level: 'normal', detail: null, count: null } },
+    { name: 'balance only', sources: () => [codex('alpha', 100), cindyBalance()], verdict: { text: 'Subscriptions are used up', level: 'error', detail: 'Your Cindy balance still works.', count: '2 accounts' } },
+    { name: 'nothing left', sources: () => [codex('alpha', 100)], verdict: { text: 'Everything is used up', level: 'error', detail: 'alpha resets in 3 days.', count: null } },
+    { name: 'nothing left, soonest reset on an unreachable computer', sources: () => [codex('alpha', 100), codex('beta', 100, { lastSeenAtMs: NOW - HOUR, windows: [{ kind: 'week', usedPercent: 100, resetsAtMs: NOW + DAY, windowMinutes: 10_080 }] })], verdict: { text: 'Everything is used up', level: 'error', detail: 'alpha resets in 3 days.', count: '2 accounts' } },
+    { name: 'not read yet', sources: () => [codex('alpha', 0, { windows: [] })], verdict: { text: 'Quota not read yet', level: 'normal', detail: null, count: null } },
+  ])('opens the quota list with a verdict: $name', ({ sources, verdict }) => {
+    expect(buildMenubarView(input(sources())).quotaVerdict).toEqual(verdict);
+  });
+
+  // Rule: same document, "Pooled providers" (above six measured accounts a provider with three
+  // or more shares one row; its low accounts stay listed, or one line sums them up past two).
+  // Real entry: buildMenubarView, whose `groupId` and `sourceGroups` the Swift panel only
+  // arranges. Gap: no test built more than three sources. Minimal failing inputs: six accounts
+  // (flat), seven with a two-account provider (stays flat), three low of four (summed up
+  // with the first reset) and one member read from an unreachable computer (keeps its own
+  // row). Tier: unit.
+  it('pools a provider into one row only once the list is long', () => {
+    const claude = (id: string, usedPercent: number) =>
+      codex(id, usedPercent, { family: 'claude', brand: 'Claude', providerId: `claude-${id}`, logoSvg: familyLogo('claude') });
+    const soon = { windows: [{ kind: 'week' as const, usedPercent: 95, resetsAtMs: NOW + 45 * 60_000, windowMinutes: 10_080 }] };
+    const six = buildMenubarView(input([codex('a', 10), codex('b', 10), codex('c', 10), codex('d', 10), claude('e', 10), claude('f', 10)]));
+    expect(six.sourceGroups).toBeUndefined();
+    expect(six.sources.some((cell) => cell.groupId)).toBe(false);
+
+    const seven = buildMenubarView(input([
+      cindyBalance(), codex('a', 10), codex('b', 75), codex('c', 80), codex('d', 95, soon), claude('e', 10), claude('f', 85),
+    ]));
+    // The pool's own level (one bar past ten accounts) follows the shared thresholds: the four
+    // members average 35% left, the two of `two` below 46% (PR #14974 review).
+    expect(seven.sourceGroups).toEqual([expect.objectContaining({
+      id: 'pool:codex:Codex', name: 'Codex', summary: { text: '3 running low · first reset', when: '45m', level: 'error' },
+      fill: expect.closeTo(0.35, 5), level: 'normal',
+    })]);
+    const drained = buildMenubarView(input([cindyBalance(), codex('a', 95), codex('b', 95), codex('c', 95), codex('d', 95), claude('e', 10), claude('f', 10)]));
+    expect(drained.sourceGroups?.[0]).toMatchObject({ level: 'error' });
+    expect(drained.sourceGroups?.[0]?.fill).toBeCloseTo(0.05);
+    // Fifteen accounts at exactly 10% left average to 10.000000000000002 in floating point:
+    // the pool must still read red like each of its members (PR #14974 review).
+    const edge = buildMenubarView(input(Array.from({ length: 15 }, (_, i) => codex(`p${i}`, 90))));
+    expect(edge.sourceGroups?.[0]).toMatchObject({ level: 'error' });
+    expect(seven.sources.map((cell) => [cell.id, cell.groupId ?? null, cell.low ?? false])).toEqual([
+      ['cindy', null, false], ['a', 'pool:codex:Codex', false], ['b', 'pool:codex:Codex', true], ['c', 'pool:codex:Codex', true],
+      ['d', 'pool:codex:Codex', true], ['e', null, false], ['f', null, true],
+    ]);
+    expect(seven.quotaVerdict).toMatchObject({ text: '4 accounts are running low', count: '7 accounts' });
+
+    const two = buildMenubarView(input([cindyBalance(), codex('a', 10), codex('b', 10), codex('c', 80), codex('d', 95, soon), claude('e', 10), claude('f', 10)]));
+    expect(two.sourceGroups).toEqual([expect.objectContaining({ id: 'pool:codex:Codex', summary: null })]);
+
+    // PR #97 review: an offline reading inside the pooled row looked like quota available now.
+    const offline = buildMenubarView(input([cindyBalance(), codex('a', 10), codex('b', 10), codex('c', 10), codex('d', 10, { lastSeenAtMs: NOW - HOUR }), claude('e', 10), claude('f', 10)]));
+    expect(offline.sources.map((cell) => [cell.id, cell.groupId ?? null])).toEqual([
+      ['cindy', null], ['a', 'pool:codex:Codex'], ['b', 'pool:codex:Codex'], ['c', 'pool:codex:Codex'], ['d', null], ['e', null], ['f', null],
+    ]);
+
+    const used = buildMenubarView(input([cindyBalance(), codex('a', 100), codex('b', 100), codex('c', 100), codex('d', 100), claude('e', 10), claude('f', 10)]));
+    expect(used.sourceGroups?.[0]?.summary).toEqual({ text: 'All used up · first reset', when: '3d', level: 'error' });
   });
 });
 
@@ -424,6 +600,13 @@ describe('menubar strings', () => {
     const strings = buildMenubarUiStrings(mainStringKeysUnder('menubar.ui'), raw, 'zh-CN');
     expect(strings.updatedMinutes_one).toBe(strings.updatedMinutes_other);
     expect(strings.updatedMinutes_one).not.toMatch(/Updated/);
+  });
+
+  it('sends the localized usage history auxiliary label to the panel', () => {
+    const raw = (key: string) => rawMainString(key, 'zh-CN');
+    const label = raw('usageHistory.auxiliary.label');
+    expect(label).toBeTruthy();
+    expect(buildMenubarUiStrings(mainStringKeysUnder('menubar.ui'), raw, 'zh-CN')['harness.auxiliary']).toBe(label);
   });
 });
 
@@ -569,6 +752,89 @@ describe('plugin engine menubar and widget projection', () => {
     expect(widget?.sources[0]).toMatchObject({ id: source.id, kind: 'subscription', name: 'DeepSeek Harness', monogram: 'D', value: '40', unit: '%', fill: 0.4 });
   });
 
+  // #14509:agy 类插件同时报 5h 与 weekly 窗口时,主数字必须读周窗口(设计规则:
+  // Every subscription tube shows its weekly window),不能回落到更紧的 5h。
+  // 端到端:真实 pluginEngineSource 采集 → buildMenubarView 投影。
+  it('#14509: plugin headline reads the weekly window instead of the tighter 5h window', () => {
+    const source = pluginEngineSource(
+      { key: 'agy:agy', providerId: 'acp-plugin:agy:agy', name: 'Antigravity' },
+      { updatedAt: NOW, windows: [
+        { label: 'Gemini Models · 5h', remainingPercent: 40, resetsAt: NOW + 3 * HOUR, windowMinutes: 300 },
+        { label: 'Gemini Models · weekly', remainingPercent: 80, resetsAt: NOW + 5 * DAY, windowMinutes: 10080 },
+      ] },
+      NOW,
+    );
+    const view = buildMenubarView(input([source]));
+    expect(view.sources[0]).toMatchObject({ id: source.id, value: '80', valueUnit: '%', fill: 0.8 });
+    // 详情页按既有设计报告「实际最紧窗口」(snapshot.ts tightest 注释),主数字/小组件读周窗口。
+    expect(view.details[source.id]).toMatchObject({ bigValue: '40', bigUnit: '%' });
+    const widget = buildUsageWidgetSnapshot(view, NOW, () => null);
+    expect(widget?.sources[0]).toMatchObject({ value: '80', unit: '%', fill: 0.8 });
+  });
+
+  it('#14509: plugin windows without period info still fall back to the tightest window', () => {
+    const source = pluginEngineSource(
+      { key: 'dsh:dsh', providerId: 'acp-plugin:dsh:dsh', name: 'DeepSeek Harness' },
+      { updatedAt: NOW, windows: [
+        { label: 'Pro quota', remainingPercent: 75, resetsAt: NOW + 2 * DAY },
+        { label: 'Fast lane', remainingPercent: 40, resetsAt: NOW + 3 * HOUR },
+      ] },
+      NOW,
+    );
+    const view = buildMenubarView(input([source]));
+    expect(view.sources[0]).toMatchObject({ value: '40', valueUnit: '%', fill: 0.4 });
+  });
+
+  // review:30 天窗口不得被当成周窗口;只有日+月窗口时主数字仍取最紧(日 5%),低额度提醒不被抑制。
+  it('#14509: monthly window does not outrank the tighter daily window', () => {
+    const source = pluginEngineSource(
+      { key: 'agy:agy', providerId: 'acp-plugin:agy:agy', name: 'Antigravity' },
+      { updatedAt: NOW, windows: [
+        { label: 'Monthly', remainingPercent: 90, resetsAt: NOW + 30 * DAY, windowMinutes: 43200 },
+        { label: 'Daily', remainingPercent: 5, resetsAt: NOW + DAY, windowMinutes: 1440 },
+      ] },
+      NOW,
+    );
+    const view = buildMenubarView(input([source]));
+    expect(view.sources[0]).toMatchObject({ value: '5', valueUnit: '%', fill: 0.05 });
+    expect(isLowOnEverything(input([source]))).toBe(true);
+  });
+
+  // review:单池（未触发多池分组）的已分类插件保留原始标签且 5h 窗口不显示成 0 小时；跨多池 3+ 窗口进入模型池分组，同样不显示成 0 小时。
+  it('#14509: detail legend keeps original plugin labels for classified windows', () => {
+    const singlePool = pluginEngineSource(
+      { key: 'agy:single', providerId: 'acp-plugin:agy:single', name: 'Antigravity' },
+      { updatedAt: NOW, windows: [
+        { label: 'Gemini Models · 5h', remainingPercent: 40, resetsAt: NOW + 3 * HOUR },
+        { label: 'Gemini Models · weekly', remainingPercent: 80, resetsAt: NOW + 5 * DAY },
+      ] },
+      NOW,
+    );
+    const singleView = buildMenubarView(input([singlePool]));
+    expect(singleView.details[singlePool.id].groups).toBeUndefined();
+    expect(singleView.details[singlePool.id].legend.map((item) => item.label)).toEqual([
+      'Gemini Models · 5h 40%', 'Gemini Models · weekly 80%',
+    ]);
+
+    const multiPool = pluginEngineSource(
+      { key: 'agy:agy', providerId: 'acp-plugin:agy:agy', name: 'Antigravity' },
+      { updatedAt: NOW, windows: [
+        { label: 'Gemini Models · 5h', remainingPercent: 40, resetsAt: NOW + 3 * HOUR },
+        { label: 'Gemini Models · weekly', remainingPercent: 80, resetsAt: NOW + 5 * DAY },
+        { label: 'Claude and GPT models · weekly', remainingPercent: 60, resetsAt: NOW + 5 * DAY },
+      ] },
+      NOW,
+    );
+    const multiView = buildMenubarView(input([multiPool]));
+    expect(multiView.details[multiPool.id].groups?.map((g) => [g.label, g.value])).toEqual([
+      ['Gemini', '40%'],
+      ['Claude & GPT', '60%'],
+    ]);
+    expect(multiView.details[multiPool.id].legend.map((item) => item.label)).toEqual([
+      'Weekly 80%', '5-hour 40%',
+    ]);
+  });
+
   it('renders a balance-only plugin engine as a filled tube and keeps it in widgets and low-quota checks', () => {
     const positive: MenubarSubscriptionInput = {
       kind: 'subscription',
@@ -598,5 +864,121 @@ describe('plugin engine menubar and widget projection', () => {
     const depletedView = buildMenubarView(input([depleted]));
     expect(depletedView.sources[0]).toMatchObject({ value: '$0.00', fill: 0, level: 'error' });
     expect(isLowOnEverything(input([depleted]))).toBe(true);
+  });
+
+  /* 测试价值：菜单栏 snapshot.ts 此前无条件用 source.account.split('@')[0] 覆盖订阅名称，用户无法改掉邮箱前缀。
+   * 真实入口：buildMenubarView -> buildUsageWidgetSnapshot（含隐私模式）。
+   * 可观察结果：自定义 label 替代邮箱前缀出现在柱体标题、顶部推荐句、管理列表、详情标题与桌面小组件，详情账号栏仍保留登录邮箱并在隐私模式下脱敏。
+   * 最小失败输入：account='pricky@gmail.com' 且 label='主力订阅' 的订阅输入。tier：unit。 */
+  it('uses custom subscription labels instead of email prefixes and masks email-shaped labels in privacy mode', () => {
+    const named = codex('openai', 22, {
+      providerId: 'openai',
+      account: 'pricky@gmail.com',
+      label: '主力订阅',
+      providerName: '主力订阅',
+      pooled: true,
+    });
+    const view = buildMenubarView(input([named], { settings: { privacy: false } }));
+    expect(view.sources[0]?.name).toBe('主力订阅');
+    expect(view.headlinePrimary).toBe('主力订阅 has the most left.');
+    expect(view.manage[0]?.title).toBe('主力订阅');
+    expect(view.details.openai).toMatchObject({
+      title: '主力订阅',
+      actionLabel: 'Start a task with 主力订阅',
+    });
+    expect(view.details.openai.facts).toContainEqual(expect.objectContaining({ value: 'pricky@gmail.com' }));
+    expect(buildUsageWidgetSnapshot(view, NOW, () => null)?.sources[0]?.name).toBe('主力订阅');
+
+    const emailNamed = codex('openai', 22, {
+      providerId: 'openai',
+      account: 'pricky@gmail.com',
+      label: 'work@corp.example',
+      providerName: 'work@corp.example',
+    });
+    const privateView = buildMenubarView(input([emailNamed], { settings: { privacy: true } }));
+    expect(JSON.stringify(privateView)).not.toContain('pricky@gmail.com');
+    expect(JSON.stringify(privateView)).not.toContain('work@corp.example');
+    expect(privateView.sources[0]?.name).toBe('w•••k@corp.example');
+  });
+
+  // Unit: multi-pool plugin engines (e.g. Antigravity Gemini + Claude & GPT × weekly/5h) previously
+  // stacked 4 identical gray rings that collided with the center caption and truncated all legend items;
+  // pluginEngineSource also classifies weekly/5h labels into week/session while keeping displayLabel.
+  // Minimal failing input: 4 `<pool> · <period>` windows constructed via pluginEngineSource across 2 pools.
+  it('groups multi-pool plugin windows into two-ring tabs and preserves widget color compatibility', () => {
+    const antigravity: MenubarSubscriptionInput = {
+      ...pluginEngineSource(
+        { key: 'antigravity', providerId: 'acp-plugin:antigravity', name: 'Antigravity' },
+        {
+          updatedAt: NOW - 3 * 60_000,
+          windows: [
+            { label: 'Gemini Models · 5h', remainingPercent: 96, resetsAt: NOW + 4 * HOUR },
+            { label: 'Gemini Models · weekly', remainingPercent: 94, resetsAt: NOW + 6 * DAY },
+            { label: 'Claude and GPT models · weekly', remainingPercent: 92, resetsAt: NOW + 5 * DAY },
+            { label: 'Claude and GPT models · 5h', remainingPercent: 100 },
+          ],
+        },
+        NOW,
+        'grok-bot',
+      ),
+      id: 'remote:grok-bot:antigravity',
+      device: { id: 'grok-bot', name: 'grok-bot' },
+    };
+    // Verify the test exercises the real classified week/session windows emitted by pluginEngineSource.
+    expect(antigravity.windows.map((window) => window.kind)).toEqual(['session', 'week', 'week', 'session']);
+    const view = buildMenubarView(input([antigravity]));
+    const detail = view.details[antigravity.id];
+    expect(detail.defaultGroupId).toBe('claude and gpt models');
+    expect(detail.groups?.map((g) => [g.label, g.value])).toEqual([
+      ['Gemini', '94%'],
+      ['Claude & GPT', '92%'],
+    ]);
+    // Top-level mirrors the tightest pool so older consumers also get a clean 2-ring view.
+    expect(detail.rings).toEqual([
+      { fraction: 0.92, color: 'fill' },
+      { fraction: 1, color: 'fill2' },
+    ]);
+    expect(detail.bigValue).toBe('92');
+    expect(detail.bigCaption).toBe('Weekly left');
+    expect(detail.legend.map((item) => item.label)).toEqual(['Weekly 92%', '5-hour 100%']);
+    // Unstarted 100% 5h window still gets a paired reset fact instead of disappearing.
+    expect(detail.facts).toHaveLength(2);
+    expect(detail.facts[1]).toMatchObject({ value: 'Full', sub: 'Starts on use' });
+    expect(detail.footnote).toContain('grok-bot');
+    // Older mobile widgets map fill2 down to ink3 and retain the active pool name in plan.
+    const widget = buildUsageWidgetSnapshot(view, NOW, () => null);
+    expect(widget?.sources[0].detail).toMatchObject({
+      title: 'Antigravity · grok-bot',
+      plan: 'Claude & GPT',
+      rings: [
+        { fraction: 0.92, color: 'fill' },
+        { fraction: 1, color: 'ink3' },
+      ],
+    });
+
+    // Standard multi-ring accounts (e.g. Claude 5h + weekly + scoped model) stay ungrouped with original shades.
+    const claudeThreeRing: MenubarSubscriptionInput = {
+      kind: 'subscription',
+      id: 'claude-max',
+      providerId: 'anthropic',
+      family: 'claude',
+      logoSvg: familyLogo('claude'),
+      brand: 'Claude',
+      account: 'kiro@example.com',
+      plan: 'Max',
+      windows: [
+        { kind: 'session', usedPercent: 78, resetsAtMs: NOW + 2 * HOUR, windowMinutes: 300 },
+        { kind: 'week', usedPercent: 40, resetsAtMs: NOW + 4 * DAY, windowMinutes: 10_080 },
+        { kind: 'scoped', label: 'Sonnet', usedPercent: 20, resetsAtMs: NOW + 4 * DAY, windowMinutes: 10_080 },
+      ],
+      credits: null,
+      creditsUnlimited: false,
+      prepaidUsd: null,
+      updatedAtMs: NOW - 60_000,
+    };
+    const claudeDetail = buildMenubarView(input([claudeThreeRing])).details[claudeThreeRing.id];
+    expect(claudeDetail.groups).toBeUndefined();
+    expect(claudeDetail.footnote).toBeUndefined();
+    expect(claudeDetail.rings.map((ring) => ring.color)).toEqual(['claude', 'claude2', 'claude3']);
   });
 });

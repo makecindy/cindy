@@ -4,7 +4,7 @@ import type { TurnUsageDetails } from '../../shared/turnUsageDetails';
 import type { RegionalMoney } from '../../shared/regionalMoney';
 import {
   formatCompactTokens,
-  formatModelShort,
+  formatItemizedUsageModelLabel,
   formatTurnCostMoney,
   formatTurnCostUsd,
 } from '@/lib/usageFormat';
@@ -160,7 +160,7 @@ export function buildTurnUsageTooltipLines({
     lines.push(t('usageDetails.costBreakdownHeader'));
     for (const m of perModelCost) {
       lines.push(t('usageDetails.modelCostLine', {
-        model: formatModelShort(m.model),
+        model: formatItemizedUsageModelLabel(m.model),
         cost: formatTurnCostMoney(m.money),
       }));
     }

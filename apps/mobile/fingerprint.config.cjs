@@ -36,6 +36,15 @@ module.exports = {
   // Adopting this boundary changes legacy hashes once; ship with a planned
   // native release, never label old installations compatible by overriding it.
   ignorePaths: [
+    // Native packages referenced by expoAutolinkingIos have their entire
+    // package directory hashed. Exclude gitignored build outputs so prebuild
+    // (agent-net-native/build-ios.mjs), multibox cache clones, or local SwiftPM
+    // builds do not drift the runtime fingerprint or break cross-worktree
+    // sim-app-cache reuse. Clean CI/release checkouts never contain these
+    // directories, so production/OTA fingerprints stay unchanged.
+    "../../packages/agent-net-native/dist/**/*",
+    "../../packages/agent-net-native/target/**/*",
+    "../../packages/remote-credentials-native/.build/**/*",
     "../../packages/remote-credentials-native/Sources/CredentialHost/**/*",
     "../../packages/remote-credentials-native/Sources/UnlockInspect/**/*",
     "../../packages/remote-credentials-native/Sources/DesktopNativeCaller/**/*",
@@ -101,7 +110,12 @@ module.exports = {
       {
         type: "dir",
         filePath: "plugins/usage-widgets",
-        reasons: ["home-screen widget extension native source"],
+        reasons: ["home-screen widget and action-button control extension native source"],
+      },
+      {
+        type: "dir",
+        filePath: "plugins/shortcuts",
+        reasons: ["iOS App Intents and App Shortcuts native source and localizations"],
       },
       ...[
         "../desktop/native/menubar/BarlowCondensed-Medium.ttf",

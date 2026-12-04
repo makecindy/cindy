@@ -6,6 +6,7 @@ import { modelAccountQuotaStatus, modelQuotaWarning } from '@/components/new-cha
 import { ModelPickerAccountProvider, useModelPickerAccount } from '@/components/new-chat/ModelPickerAccount';
 import { SessionSubscriptionAccountProvider } from '@/components/new-chat/SessionSubscriptionAccount';
 import { ModelPoolQuotaSummary } from '@/components/new-chat/ModelPoolQuota';
+import { MixedBalanceLookupProvider } from '@/components/new-chat/MixedBalance';
 import type { ProviderShareReceived } from '@cindy/device-link';
 import type { ProviderShareInsights } from '../../shared/providerShareInsights';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -251,18 +252,18 @@ describe('provider weekly quota identity and windows', () => {
     await act(async () => { resolve(pool); resolveRemote?.({ ...pool, configured: false }); });
   });
 
-  // Approved picker contract / unit: single accounts warn at 10%, pools only
-  // when all accounts are exhausted. Verify actual summary and rail together.
+  // Approved picker contract / unit (updated 2026-12-04): low 5h shows a warn dot on rail &
+  // summary; exhausted/recovery states keep neutral gray text in summary and no red dot on rail.
   it.each([
-    { name: 'single low', used: [92], warning: 'quotaFiveHourRemaining' },
-    { name: 'legacy single low', used: [92], warning: 'quotaFiveHourRemaining', legacy: true },
-    { name: 'single exhausted', used: [100], warning: 'quotaRecoverIn' },
-    { name: 'partial pool', used: [100, 20], warning: null },
-    { name: 'all exhausted', used: [100, 100], warning: 'quotaRecoverIn' },
-    { name: 'unknown member', used: [100, NaN], warning: null },
-    { name: 'expired limit', used: [100], warning: 'resetPending', expired: true },
-    { name: 'unknown reset', used: [100], warning: 'quotaExhausted', unknown: true },
-  ])('$name', async ({ used, warning, expired, unknown, legacy }) => {
+    { name: 'single low', used: [92], warning: 'quotaFiveHourRemaining', railDot: true, limited: false },
+    { name: 'legacy single low', used: [92], warning: 'quotaFiveHourRemaining', legacy: true, railDot: true, limited: false },
+    { name: 'single exhausted', used: [100], warning: 'quotaRecoverIn', railDot: false, limited: true },
+    { name: 'partial pool', used: [100, 20], warning: null, railDot: false, limited: false },
+    { name: 'all exhausted', used: [100, 100], warning: 'quotaRecoverIn', railDot: false, limited: true },
+    { name: 'unknown member', used: [100, NaN], warning: null, railDot: false, limited: false },
+    { name: 'expired limit', used: [100], warning: 'resetPending', expired: true, railDot: false, limited: true },
+    { name: 'unknown reset', used: [100], warning: 'quotaExhausted', unknown: true, railDot: false, limited: true },
+  ])('$name', async ({ used, warning, expired, unknown, legacy, railDot, limited }) => {
     const providerId = 'anthropic';
     const accounts = used.map((utilization, index) => ({
       id: String(index), identity: `account-${index}`, paused: false, status: 'ready', running: 0, limit: 4,
@@ -286,11 +287,69 @@ describe('provider weekly quota identity and windows', () => {
     const indicator = summary.querySelector('[data-quota-warning]');
     if (warning) {
       expect(indicator?.textContent).toContain(warning);
-      expect(view.container.querySelector('[data-rail-item] [data-quota-warning]')).not.toBeNull();
+      if (limited) {
+        expect(indicator?.className).not.toContain('quota-bar-crit');
+      }
     } else {
       expect(indicator).toBeNull();
+    }
+    if (railDot) {
+      expect(view.container.querySelector('[data-rail-item] [data-quota-warning="low"]')).not.toBeNull();
+    } else {
       expect(view.container.querySelector('[data-rail-item] [data-quota-warning]')).toBeNull();
     }
+  });
+
+  // 2026-12-01：「推荐」等非供应商分组标题承载单一来源配额时，百分比前带来源名；供应商分组标题不传 sourceName 则不重复。
+  it('renders sourceName before quota in both pool and mixed balance summaries only when supplied', async () => {
+    const providerId = 'anthropic';
+    const accounts = [{
+      id: '0', identity: 'a@example.test', paused: false, status: 'ready', running: 0, limit: 4,
+      usage: { claude: {
+        fiveHour: { utilization: 10, resetsAt: Date.now() / 1000 + 3600 },
+        sevenDay: { utilization: 59, resetsAt: Date.now() / 1000 + 86400 * 6 },
+      } },
+    }];
+    const command = vi.fn().mockResolvedValue({ providerId, configured: true, accounts });
+    Object.assign(window, { electronAPI: { subscriptionAccounts: { command, onChanged: () => () => {} } } });
+    const providers = [provider(providerId, { auth: { method: 'oauth', native: 'claude' } })];
+
+    const plain = render(
+      <ModelSourceUsageProvider providers={providers} scope={{ deviceId: null }}>
+        <ModelPoolQuotaSummary providerId={providerId} sourceName="Anthropic" />
+      </ModelSourceUsageProvider>,
+    );
+    await act(async () => {});
+    expect(plain.container.querySelector('[data-quota-source-name]')?.textContent).toBe('Anthropic');
+    expect(plain.container.querySelector('[data-pool-quota-summary]')?.textContent).toContain('Anthropic41%');
+    plain.unmount();
+
+    const mixedLookup = () => ({
+      name: 'Anthropic',
+      left: 41,
+      resetSoon: [],
+      usageCard: { windows: [] },
+    });
+    const mixedWithSource = render(
+      <MixedBalanceLookupProvider lookup={mixedLookup}>
+        <ModelSourceUsageProvider providers={providers} scope={{ deviceId: null }}>
+          <ModelPoolQuotaSummary providerId="sroute:auto:anthropic" sourceName="Anthropic · 路由" />
+        </ModelSourceUsageProvider>
+      </MixedBalanceLookupProvider>,
+    );
+    expect(mixedWithSource.container.querySelector('[data-quota-source-name]')?.textContent).toBe('Anthropic');
+    expect(mixedWithSource.container.querySelector('[data-mixed-balance-summary]')?.getAttribute('aria-label')).toContain('Anthropic');
+    mixedWithSource.unmount();
+
+    const mixedWithoutSource = render(
+      <MixedBalanceLookupProvider lookup={mixedLookup}>
+        <ModelSourceUsageProvider providers={providers} scope={{ deviceId: null }}>
+          <ModelPoolQuotaSummary providerId="sroute:auto:anthropic" />
+        </ModelSourceUsageProvider>
+      </MixedBalanceLookupProvider>,
+    );
+    expect(mixedWithoutSource.container.querySelector('[data-quota-source-name]')).toBeNull();
+    mixedWithoutSource.unmount();
   });
 
   it('waits for every exhausted window on an account, then chooses the earliest recoverable account', () => {

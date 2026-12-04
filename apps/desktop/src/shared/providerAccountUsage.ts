@@ -1,3 +1,4 @@
+import type { BailianPersonalUsageSnapshot } from './bailianPersonalUsage';
 /**
  * providerAccountUsage —— API Key 计费供应商的账户余额 / 用量快照（renderer ↔ main 共享形状）。
  *
@@ -9,6 +10,8 @@
  * `error`，renderer 按 code 渲染分类文案与重试入口。快照本身不含任何密钥材料。
  */
 
+import type { StepFunPlanUsageSnapshot } from './stepFunPlanUsage';
+import type { CommandCodeUsageSnapshot } from './commandCodeUsage';
 import type { KimiCodingUsageSnapshot } from './kimiCodingUsage';
 import type { OpenCodeGoUsageSnapshot } from './opencodeGoUsage';
 
@@ -59,7 +62,10 @@ export type ProviderAccountUsageSnapshot =
   | DeepSeekAccountUsageSnapshot
   | ZhipuCodingPlanQuotaSnapshot
   | KimiCodingUsageSnapshot
-  | OpenCodeGoUsageSnapshot;
+  | OpenCodeGoUsageSnapshot
+  | StepFunPlanUsageSnapshot
+  | CommandCodeUsageSnapshot
+  | BailianPersonalUsageSnapshot;
 
 /** 智谱 GLM Coding Plan 一个计费窗口的已用比例与重置时间。 */
 export interface ZhipuCodingPlanWindow {
@@ -85,6 +91,7 @@ export interface ZhipuCodingPlanQuotaSnapshot {
 }
 
 export type ProviderAccountUsageError =
+  | 'official-cli-missing'
   | 'no-credentials'
   | 'updating'
   | 'auth'
@@ -133,6 +140,8 @@ export function getProviderAccountUsageDashboardUrl(upstream: string): string | 
         return ZHIPU_CODING_PLAN_USAGE_URL;
       case 'https://api.z.ai':
         return 'https://z.ai/manage-apikey/coding-plan/personal/my-plan';
+      case 'https://api.stepfun.com':
+        return 'https://platform.stepfun.com/account-overview';
       case 'https://opencode.ai':
         return 'https://opencode.ai/console';
     }

@@ -177,12 +177,107 @@ export function claimProxiedChannels(
   };
 }
 
+export interface HostRelaunchActivityPolicy {
+  /** Whether window-local maintenance (e.g., CuaDriver install/update/permission guide) would be killed by relaunch. */
+  readonly isLocalBusy: () => boolean;
+}
+
+/**
+ * Main-process relaunch activity delegate for client mode (`relaunchBusyActivityIpc.ts`).
+ * Combines window-local driver maintenance checks with Host's authoritative runtime probes
+ * and fails closed unconditionally whenever Host cannot confirm idle state (Host itself
+ * answers 200 `{ busy: false }` only when cleanly signed-out and idle, and 409 during
+ * cold start, logout, boundary transitions, or startup errors).
+ */
+export function createHostRelaunchActivityClientDelegate(
+  client: HostClient,
+  policy?: HostRelaunchActivityPolicy,
+) {
+  const localBusy = () => {
+    try {
+      return policy?.isLocalBusy() === true;
+    } catch {
+      return true;
+    }
+  };
+
+  return {
+    async readBlockingActivity(): Promise<{ busy: boolean; reasons: string[] }> {
+      if (localBusy()) return { busy: true, reasons: ['computer-driver-maintenance'] };
+      try {
+        const response = await client.request('/api/relaunch/blocking-activity', {}) as { busy?: unknown } | null;
+        if (localBusy()) return { busy: true, reasons: ['computer-driver-maintenance'] };
+        return response?.busy === false
+          ? { busy: false, reasons: [] }
+          : { busy: true, reasons: ['host-busy'] };
+      } catch {
+        return { busy: true, reasons: ['host-probe-failed'] };
+      }
+    },
+    async readActivityStatus(): Promise<{
+      busy: boolean;
+      activeTaskCount?: number;
+      hasNonResumableBackgroundWork?: boolean;
+    }> {
+      const localBefore = localBusy();
+      try {
+        const response = await client.request('/api/relaunch/status', {}) as {
+          busy?: unknown;
+          activeTaskCount?: unknown;
+          hasNonResumableBackgroundWork?: unknown;
+        } | null;
+        const hasLocal = localBefore || localBusy();
+        if (!response || typeof response.busy !== 'boolean') {
+          return { busy: true, ...(hasLocal ? { hasNonResumableBackgroundWork: true } : {}) };
+        }
+        const activeTaskCount =
+          typeof response.activeTaskCount === 'number' ? response.activeTaskCount : undefined;
+        const hostNonResumable =
+          typeof response.hasNonResumableBackgroundWork === 'boolean'
+            ? response.hasNonResumableBackgroundWork
+            : undefined;
+        if (hasLocal) {
+          return {
+            busy: true,
+            ...(activeTaskCount !== undefined ? { activeTaskCount } : {}),
+            hasNonResumableBackgroundWork: true,
+          };
+        }
+        return {
+          busy: response.busy,
+          ...(activeTaskCount !== undefined ? { activeTaskCount } : {}),
+          ...(hostNonResumable !== undefined ? { hasNonResumableBackgroundWork: hostNonResumable } : {}),
+        };
+      } catch {
+        const hasLocal = localBefore || localBusy();
+        return { busy: true, ...(hasLocal ? { hasNonResumableBackgroundWork: true } : {}) };
+      }
+    },
+    async readBackgroundActivity(): Promise<{ busy: boolean; reasons: string[] }> {
+      if (localBusy()) return { busy: true, reasons: ['computer-driver-maintenance'] };
+      try {
+        const response = await client.request('/api/relaunch/blocking-activity', { excludeTurns: true }) as {
+          busy?: unknown;
+        } | null;
+        if (localBusy()) return { busy: true, reasons: ['computer-driver-maintenance'] };
+        return response?.busy === false
+          ? { busy: false, reasons: [] }
+          : { busy: true, reasons: ['host-background-busy'] };
+      } catch {
+        return { busy: true, reasons: ['host-probe-failed'] };
+      }
+    },
+  };
+}
+
 export interface HostDelegatedIpcDeps {
   readonly forwardProjectWrite?: (client: HostClient, event: IpcMainInvokeEvent, input: unknown) => Promise<unknown>;
   readonly assertTrusted?: (event: IpcMainInvokeEvent) => void;
   readonly client: HostClient;
   /** Newly delegated approval paths require the real registered top-level window. */
   readonly authorizePluginApproval?: (event: IpcMainInvokeEvent, channel: string, args: unknown[]) => boolean;
+  /** Optional window-local relaunch busy policy for `update-relaunch:*` proxies. */
+  readonly relaunchActivity?: HostRelaunchActivityPolicy;
   readonly ipcMain: {
     removeHandler(channel: string): void;
     handle(
@@ -216,7 +311,7 @@ export function registerHostDelegatedIpc(deps: HostDelegatedIpcDeps): string[] {
   for (const entry of PROXIED_CHANNELS) {
     deps.ipcMain.removeHandler(entry.channel);
     rawHandle(entry.channel, async (event, ...args: unknown[]) => {
-      if (entry.trustedRenderer) {
+      if (entry.trustedRenderer || entry.channel === 'local-db:messages:work-details') {
         if (!deps.assertTrusted) throw new Error('Trusted renderer admission is required');
         deps.assertTrusted(event);
       }
@@ -227,6 +322,60 @@ export function registerHostDelegatedIpc(deps: HostDelegatedIpcDeps): string[] {
       if (['ghosts:request-task-approval', 'ghosts:confirm:resolve', 'ghosts:install-consent:resolve'].includes(entry.channel)
         && deps.authorizePluginApproval?.(event, entry.channel, args) !== true)
         throw createIpcError('PERMISSION_DENIED', 'Host approval requires its trusted owner window.');
+      if (entry.channel === 'update-relaunch:blocking-activity') {
+        const isLocalBusyNow = () => {
+          try {
+            return deps.relaunchActivity?.isLocalBusy() === true;
+          } catch {
+            return true;
+          }
+        };
+        if (isLocalBusyNow()) return true;
+        try {
+          const response = await deps.client.request(entry.path, entry.body(args));
+          if (isLocalBusyNow()) return true;
+          return entry.map ? entry.map(response) : response;
+        } catch {
+          return true;
+        }
+      }
+      if (entry.channel === 'update-relaunch:blocking-summary') {
+        const isLocalBusyNow = () => {
+          try {
+            return deps.relaunchActivity?.isLocalBusy() === true;
+          } catch {
+            return true;
+          }
+        };
+        // Per relaunchActivitySummary completeness invariant, any uncategorized local maintenance
+        // must surface a generic warning (empty categories/companionNames) rather than a partial list.
+        if (isLocalBusyNow()) {
+          return { busy: true, categories: [], companionNames: [] };
+        }
+        try {
+          const response = await deps.client.request(entry.path, entry.body(args)) as {
+            busy?: unknown;
+            categories?: unknown;
+            companionNames?: unknown;
+          } | null;
+          if (isLocalBusyNow()) {
+            return { busy: true, categories: [], companionNames: [] };
+          }
+          if (!response || typeof response.busy !== 'boolean') {
+            return { busy: true, categories: [], companionNames: [] };
+          }
+          if (response.busy === false) {
+            return { busy: false, categories: [], companionNames: [] };
+          }
+          return {
+            busy: true,
+            categories: Array.isArray(response.categories) ? response.categories : [],
+            companionNames: Array.isArray(response.companionNames) ? response.companionNames : [],
+          };
+        } catch {
+          return { busy: true, categories: [], companionNames: [] };
+        }
+      }
       const response = await deps.client.request(entry.path, entry.body(args));
       return entry.map ? entry.map(response) : response;
     });

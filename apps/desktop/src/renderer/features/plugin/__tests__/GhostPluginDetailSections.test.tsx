@@ -52,6 +52,7 @@ vi.mock('@/cindy-brain/GhostSettingsWebview', () => ({
 const ownerGeneration = vi.hoisted(() => ({ value: 1 }));
 vi.mock('@/contexts/AuthContext', () => ({
   useOptionalAuthUser: () => null,
+  useOptionalAuthDeviceId: () => null,
   useOptionalDataOwnerGeneration: () => ownerGeneration.value,
 }));
 
@@ -81,6 +82,7 @@ vi.mock('react-i18next', async () => {
         'settings.ghosts.detail.closeDialog': 'Close dialog',
         'settings.ghosts.perm.networkHost': `Access ${String(options?.host ?? '')}`,
         'settings.ghosts.perm.networkHostDetail': 'Can access this declared domain.',
+        'settings.ghosts.perm.uiPageAccess': `Pages ${String(options?.pages ?? '')}, tools ${String(options?.tools ?? '')}`,
         'settings.ghosts.perm.cindyTextOneshotModelDetail': `Takes effect when the model (${String(options?.model ?? '')}) is available in the catalog.`,
         'settings.ghosts.perm.command': `Command ${String(options?.command ?? '')}`,
         'settings.ghosts.perm.tool': `Tool ${String(options?.name ?? '')}`,
@@ -217,6 +219,35 @@ describe('detail content defaults', () => {
   };
   const recordRow = (name: string) => within(screen.getByRole('region', { name: 'settings.ghosts.detail.recordTitle' }))
     .getByText(name).closest('details')!;
+
+  it('opens local plugin storage from the record and reads usage only when expanded', async () => {
+    const { ConfirmDialogProvider } = await import('@/components/ui/confirm-dialog-provider');
+    const libraryOverview = vi.fn(async () => ({ state: 'ready', location: 'default', usedBytes: 1024, fileCount: 1, diskFreeBytes: null }));
+    Object.assign(window.electronAPI, { ghosts: { libraryOverview } });
+    const ghost: InstalledGhost = {
+      dir: '/fixture', enabled: true, approval: { state: 'approved', revision: 'storage-fixture' },
+      manifest: { id: local.id, schemaVersion: 3, name: local.name, version: '1.0.0', kind: 'chip', entry: 'main.js', library: true },
+    };
+    const view = (remote: boolean) => (
+      <ConfirmDialogProvider><GhostPluginDetailView {...props} ghost={ghost} remote={remote} /></ConfirmDialogProvider>
+    );
+    const { rerender } = render(view(false));
+    const storage = recordRow('settings.ghosts.library.title');
+    expect(storage.open).toBe(false);
+    expect(libraryOverview).not.toHaveBeenCalled();
+    fireEvent.click(storage.querySelector('summary')!);
+    expect(await within(storage).findByText('settings.ghosts.library.locationDefault')).toBeTruthy();
+    expect(libraryOverview).toHaveBeenCalledExactlyOnceWith(local.id);
+    // Unit / DESIGN.md §14.6: opening storage exposes a keyboard-discoverable refresh action.
+    const refresh = within(storage).getByRole('button', { name: 'settings.ghosts.library.refresh' });
+    fireEvent.keyDown(document.body, { key: 'Tab' });
+    act(() => refresh.focus());
+    expect(screen.getByRole('tooltip').textContent).toBe('settings.ghosts.library.refresh');
+    fireEvent.click(storage.querySelector('summary')!);
+    expect(storage.open).toBe(false);
+    rerender(view(true));
+    expect(screen.queryByText('settings.ghosts.library.title')).toBeNull();
+  });
 
   function geometry(height: number, bottom: (article: HTMLElement) => number, lines = 4) {
     const viewport = { height };
@@ -551,28 +582,38 @@ describe('Ghost plugin detail sections', () => {
     expect(view.container.textContent).not.toContain('capability:draft');
   });
 
-  // Unit / round2 §4.2: linked MCP tools have their own five-row limit,
-  // independent of the tools in the facts accordion.
-  it('reveals interaction-page tools after the first five without opening details', () => {
-    const tools = Array.from({ length: 6 }, (_, index) => ({ name: `view_${index}`, description: 'Open a view' }));
+  it.each([false, true])('keeps MCP Apps in permissions and hides app-only tools (chat card=%s)', chatCard => {
     const ghost: InstalledGhost = { enabled: true, dir: '/fixture', uiCapabilityApproved: true,
       approval: { state: 'approved', revision: 'one' }, manifest: { schemaVersion: 3, id: 'board', name: 'Board',
-        version: '1', kind: 'chip', entry: 'main.js', tools, mcpApps: {
-          ui: { resources: [{ uri: 'ui://board', file: 'board.html' }],
-            tools: Object.fromEntries(tools.map(tool => [tool.name, { resourceUri: 'ui://board' }])) },
+        version: '1', kind: 'chip', entry: 'main.js', tools: [
+          { name: 'read_prompt', description: 'Read a saved prompt' },
+          { name: 'open_board', description: 'Open a board' },
+        ], mcpApps: {
+          ui: { resources: [{ uri: 'ui://board', file: 'board.html' }], tools: {
+            read_prompt: { visibility: ['app'] },
+            ...(chatCard ? { open_board: { resourceUri: 'ui://board' } } : {}),
+          } },
+          host: {
+            views: [{ id: 'board', title: 'Board', resourceUri: 'ui://board', scope: 'task' }],
+            contributions: [{ id: 'append', title: 'Add a prompt', position: 'composer.header', view: 'board', composerAction: 'inline' }],
+            capabilities: ['draft'],
+          },
         } } };
     render(<GhostPluginDetailView ghost={ghost} detail={toGhostPluginDetail(ghost)} panelStatus={null}
       onBack={vi.fn()} onToggle={vi.fn()} onUse={vi.fn()} onUpdate={vi.fn()}
       onUpdateFromFile={vi.fn()} onUninstall={vi.fn()} toggleDisabled={false} />);
-    const heading = screen.getByRole('heading', { name: 'settings.ghosts.perm.mcpUi' });
-    const interaction = within(heading.closest('section')!);
-    expect(interaction.getAllByRole('listitem')).toHaveLength(5);
-    const more = interaction.getByRole('button', { name: 'settings.ghosts.detail.remainingPermissions' });
-    fireEvent.click(more);
-    expect(interaction.getByText('view_5')).toBeTruthy();
-    expect(screen.getByText('Details').closest('details')?.open).toBe(false);
-    fireEvent.click(more);
-    expect(interaction.queryByText('view_5')).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'settings.ghosts.perm.mcpUi' })).toBeNull();
+    expect(screen.queryByText('read_prompt')).toBeNull();
+    const record = within(screen.getByRole('region', { name: 'settings.ghosts.detail.recordTitle' }));
+    fireEvent.click(record.getByText('Permissions').closest('summary')!);
+    expect(Boolean(screen.queryByText('settings.ghosts.perm.mcpUi'))).toBe(chatCard);
+    const permission = screen.getByText('Read and edit the message draft').closest('li')!;
+    const technicalDetails = within(permission).getByText(/Pages ui:\/\/board, tools .*read_prompt/).closest('details')!;
+    expect(technicalDetails.open).toBe(false);
+    fireEvent.click(within(technicalDetails).getByText('Details'));
+    expect(technicalDetails.open).toBe(true);
+    expect(screen.queryByText('read_prompt')).toBeNull();
+    expect(screen.getByText('open_board')).toBeTruthy();
   });
   // Unit / round-4: installed detail no longer exposes personal call history.
   // Extend the remote-only regression to local detail; retain shared header metrics.

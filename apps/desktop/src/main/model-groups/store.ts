@@ -28,6 +28,7 @@ const store = createOverrideSettingsFile<ModelGroupsConfig>({
     ...(next.autoSwitchOff?.length ? { autoSwitchOff: next.autoSwitchOff } : {}),
     ...(next.autoSources && Object.keys(next.autoSources).length > 0 ? { autoSources: next.autoSources } : {}),
     ...(next.autoExceptions && Object.keys(next.autoExceptions).length > 0 ? { autoExceptions: next.autoExceptions } : {}),
+    ...(next.autoModelShown && Object.keys(next.autoModelShown).length > 0 ? { autoModelShown: next.autoModelShown } : {}),
   }),
   log,
   label: 'model groups',
@@ -78,16 +79,20 @@ export function readModelGroupsConfigForSelected(): ModelGroupsConfig {
   return forSelected.config;
 }
 
+/** 写入时没带就沿用已存值的那些字段(见 writeModelGroupsConfig 的 `keep`)。 */
+export const MODEL_GROUPS_KEPT_FIELDS = ['sourceRoutes', 'hiddenAuto', 'autoStrategy', 'autoSwitchOff', 'autoSources', 'autoExceptions', 'autoModelShown'] as const;
+export type ModelGroupsKeptField = typeof MODEL_GROUPS_KEPT_FIELDS[number];
+
 /**
  * 只存用户建的内容：自己排的路由、自己建的供应商路由、隐藏了哪些自动供应商路由、给它们改的选法。
  * `keep` 里列的字段这次写入没带(只改路由的界面、旧界面)，沿用已存的。
  */
 export function writeModelGroupsConfig(
   config: ModelGroupsConfig,
-  keep: readonly ('sourceRoutes' | 'hiddenAuto' | 'autoStrategy' | 'autoSwitchOff' | 'autoSources' | 'autoExceptions')[] = [],
+  keep: readonly ModelGroupsKeptField[] = [],
 ): ModelGroupsConfig {
   const before = readStored();
-  const pick = <K extends 'sourceRoutes' | 'hiddenAuto' | 'autoStrategy' | 'autoSwitchOff' | 'autoSources' | 'autoExceptions'>(key: K) => (keep.includes(key) ? before[key] : config[key]);
+  const pick = <K extends ModelGroupsKeptField>(key: K) => (keep.includes(key) ? before[key] : config[key]);
   store.writePatch({
     routes: config.routes.filter((route) => !route.parent),
     sourceRoutes: (pick('sourceRoutes') ?? []).filter((route) => !route.auto),
@@ -96,6 +101,7 @@ export function writeModelGroupsConfig(
     autoSwitchOff: pick('autoSwitchOff') ?? [],
     autoSources: pick('autoSources') ?? {},
     autoExceptions: pick('autoExceptions') ?? {},
+    autoModelShown: pick('autoModelShown') ?? {},
   });
   const saved = readModelGroupsConfig();
   log.info('model groups written', { routes: saved.routes.filter((route) => !route.parent).length, sourceRoutes: saved.sourceRoutes?.length ?? 0 });

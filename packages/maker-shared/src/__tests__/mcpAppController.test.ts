@@ -34,6 +34,65 @@ function linkFixture(authorize: () => Promise<unknown>) {
     input.op === 'authorize-link' ? authorize() : invoke(session, input));
   return f;
 }
+// Review P1, unit: the real controller receives document load before a late SDK failure.
+it('does not mark an unspecified Session page ready before its delayed handshake fails', async () => {
+  vi.useFakeTimers();
+  const state = vi.fn(), error = vi.fn(), onReady = vi.fn();
+  const controller = new McpAppController(async (_id, input) =>
+    input.op === 'open-session' ? { viewId: 'session-view', transport: 'sandbox', prefersBorder: true } : {},
+  'task', 'session-page', vi.fn(), state, error, undefined, 'session', onReady);
+  await controller.open({});
+  const receive = (method: string) => controller.receive({ jsonrpc: '2.0', method });
+  receive('ui/notifications/sandbox-resource-loaded');
+  await vi.advanceTimersByTimeAsync(370);
+  receive('ui/notifications/sandbox-handshake-started');
+  receive('ui/notifications/sandbox-failed');
+  await controller.close();
+  expect(error).toHaveBeenCalledWith(new Error('MCP_APP_SANDBOX_FAILED'));
+  expect(state.mock.calls.map(([message]) => message.method)).toEqual(['ui/notifications/sandbox-handshake-started']);
+  expect(onReady).not.toHaveBeenCalled();
+});
+
+// Review P1, unit: the selection belongs to one opened View; stale load cannot
+// make its replacement or a historical card ready.
+it('keeps document readiness isolated across release and a new Session View', async () => {
+  vi.useFakeTimers();
+  const open = async (viewId: string, readyWhen?: 'document-load', source?: 'session') => {
+    const onReady = vi.fn();
+    const invoke = vi.fn(async (_id, input) =>
+      input.op === 'open-session' || input.op === 'open'
+        ? { viewId, transport: 'sandbox', prefersBorder: true, readyWhen } : {});
+    const controller = new McpAppController(invoke, 'task', viewId, vi.fn(), vi.fn(), vi.fn(), undefined, source, onReady);
+    await controller.open({});
+    const receive = (method: string) => controller.receive({ jsonrpc: '2.0', method });
+    return { controller, invoke, onReady, receive };
+  };
+  const doc = await open('static', 'document-load', 'session');
+  doc.receive('ui/notifications/initialized');
+  expect(doc.onReady).not.toHaveBeenCalled();
+  doc.receive('ui/notifications/sandbox-resource-loaded');
+  expect(doc.onReady).toHaveBeenCalledExactlyOnceWith(true);
+
+  const release = doc.controller.close();
+  const replacement = await open('interactive', undefined, 'session');
+  doc.receive('ui/notifications/sandbox-resource-loaded');
+  replacement.receive('ui/notifications/sandbox-resource-loaded');
+  await vi.advanceTimersByTimeAsync(370);
+  expect(doc.onReady.mock.calls).toEqual([[true], [false]]);
+  expect(replacement.onReady).not.toHaveBeenCalled();
+  replacement.receive('ui/notifications/sandbox-handshake-started');
+  replacement.receive('ui/notifications/initialized');
+  expect(replacement.onReady).toHaveBeenCalledExactlyOnceWith(true);
+  await release;
+  expect(doc.invoke).toHaveBeenLastCalledWith('task', expect.objectContaining({ op: 'teardown', viewId: 'static' }));
+
+  const ordinary = await open('ordinary', 'document-load');
+  ordinary.receive('ui/notifications/sandbox-resource-loaded');
+  ordinary.receive('ui/notifications/initialized');
+  expect(ordinary.onReady).not.toHaveBeenCalled();
+  await Promise.all([ordinary.controller.close(), replacement.controller.close()]);
+});
+
 describe('MCP App transport lifecycle', () => {
   // Unit: a card can scroll away between the grant and its next open. Exercise the controller
   // transport so one real release still reaches the second card without an extra executor call.

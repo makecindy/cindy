@@ -11,12 +11,13 @@ import {
   startSubagentTabDiscovery,
 } from '../subagentTabDiscovery';
 
-function runs(count: number): SubagentRunsListResponse {
+function runs(count: number, status: 'completed' | 'running' = 'running'): SubagentRunsListResponse {
   return {
     supported: true,
     runs: Array.from({ length: count }, (_, index) => ({
       id: `run-${index}`,
       provider: 'pi',
+      status,
     })) as unknown as SubagentRunsListResponse['runs'],
   };
 }
@@ -32,15 +33,6 @@ function nonPiRuns(...providers: Array<'claude-code' | 'codex'>): SubagentRunsLi
   };
 }
 
-function mixedRuns(): SubagentRunsListResponse {
-  return {
-    supported: true,
-    runs: [
-      { id: 'legacy-0', provider: 'claude-code' },
-      { id: 'run-0', provider: 'pi' },
-    ] as unknown as SubagentRunsListResponse['runs'],
-  };
-}
 
 const EMPTY: SubagentRunsListResponse = { supported: true, runs: [] };
 const UNSUPPORTED: SubagentRunsListResponse = { supported: false, runs: [] };
@@ -139,14 +131,11 @@ describe('startSubagentTabDiscovery', () => {
     dispose();
   });
 
-  it('does not register the Pi-only tab for non-Pi history alone', async () => {
-    // The tab is Pi-only and SubagentsBody drops every non-Pi row, so a task
-    // that switched to Pi but still has Claude Code / Codex history would have
-    // opened a permanently empty tab. The remote read is already Pi-narrowed on
-    // the Main side; this is the local path.
+  it('exposes Claude history and opens the tab when a new Codex run is added', async () => {
     const h = harness();
-    h.listLocal.mockResolvedValue(nonPiRuns('claude-code', 'codex'));
+    h.listLocal.mockResolvedValue(nonPiRuns('claude-code'));
 
+    const onPresenceChange = vi.fn();
     const dispose = startSubagentTabDiscovery({
       sessionId: 's1',
       deviceId: null,
@@ -154,13 +143,14 @@ describe('startSubagentTabDiscovery', () => {
       listRemote: h.listRemote,
       subscribeLocalChanges: h.subscribeLocalChanges,
       registerTab: h.registerTab,
+      onPresenceChange,
       isRequestOwnerCurrent: () => true,
     });
     await settle();
+    expect(onPresenceChange).toHaveBeenCalledWith(true);
     expect(h.registerTab).not.toHaveBeenCalled();
 
-    // The first Pi run in the same mixed history does register it.
-    h.listLocal.mockResolvedValue(mixedRuns());
+    h.listLocal.mockResolvedValue(nonPiRuns('claude-code', 'codex'));
     h.emitLocalChange();
     await settle();
     expect(h.registerTab).toHaveBeenCalledOnce();
@@ -426,7 +416,7 @@ describe('startSubagentTabDiscovery', () => {
       // Terminal rows are still rows: a Pi task keeps its tab for reviewing
       // them, and a task that moved off Pi has to behave the same.
       const h = harness();
-      h.listLocal.mockResolvedValue(runs(1));
+      h.listLocal.mockResolvedValue(runs(1, 'completed'));
       const presence: boolean[] = [];
 
       const dispose = startSubagentTabDiscovery({
@@ -444,7 +434,19 @@ describe('startSubagentTabDiscovery', () => {
       await settle();
 
       expect(presence).toEqual([true, true]);
+      expect(h.registerTab).not.toHaveBeenCalled();
+      // A short-lived run can already be complete when the change is read.
+      h.listLocal.mockResolvedValue(runs(2, 'completed'));
+      h.emitLocalChange();
+      await settle();
       expect(h.registerTab).toHaveBeenCalledOnce();
+      h.emitLocalChange();
+      await settle();
+      expect(h.registerTab).toHaveBeenCalledOnce();
+      h.listLocal.mockResolvedValue(runs(3, 'completed'));
+      h.emitLocalChange();
+      await settle();
+      expect(h.registerTab).toHaveBeenCalledTimes(2);
       dispose();
     });
 
@@ -484,6 +486,22 @@ describe('startSubagentTabDiscovery', () => {
       await settle();
       expect(presence.at(-1)).toBe(true);
       // Still one-shot where it counts.
+      expect(h.registerTab).toHaveBeenCalledOnce();
+      dispose();
+    });
+
+    it('polls terminal history slowly on a legacy Host and discovers a newly finished run', async () => {
+      const h = harness();
+      h.listRemote.mockResolvedValueOnce(runs(1, 'completed')).mockResolvedValue(runs(2, 'completed'));
+      const dispose = startSubagentTabDiscovery({
+        ...h, sessionId: 's1', deviceId: 'legacy', isRequestOwnerCurrent: () => true,
+        onPresenceChange: vi.fn(),
+      });
+      await settle();
+      await vi.advanceTimersByTimeAsync(REMOTE_SUBAGENT_PRESENCE_POLL_MS - 1);
+      expect(h.listRemote).toHaveBeenCalledTimes(1);
+      expect(h.registerTab).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
       expect(h.registerTab).toHaveBeenCalledOnce();
       dispose();
     });
@@ -593,18 +611,18 @@ describe('startSubagentTabDiscovery', () => {
 
     it('declares the entry available for a local Pi task or for one that owns runs', () => {
       expect(source).toContain(
-        "(session.agentKind === 'pi' && !session.remoteHostId) || durablePiRunsPresent",
+        "(session.agentKind === 'pi' && !session.remoteHostId) || subagentRunsPresent",
       );
       // The harness alone is not enough: `agents/pi` treats a session with a
       // `remoteHostId` as remote and never installs the durable Subagent
       // extension for it, so an SSH-hosted Pi task can never own a run.
       // Declaring the entry from `agentKind` alone opened a tab that stays
       // empty forever and whose controls address the local filesystem rather
-      // than the remote host. `durablePiRunsPresent` stays ungated: device-link
+      // than the remote host. `subagentRunsPresent` stays ungated: device-link
       // is supported and discovers remotely, and an SSH task's local list is
       // always empty so it cannot come back through that branch.
       expect(source).not.toContain(
-        "session ? session.agentKind === 'pi' || durablePiRunsPresent : undefined",
+        "session ? session.agentKind === 'pi' || subagentRunsPresent : undefined",
       );
       // Unresolved session still reads as "not known yet" rather than
       // "unavailable" — the shell distinguishes the two.
@@ -612,7 +630,7 @@ describe('startSubagentTabDiscovery', () => {
       // Presence is keyed by the session it was observed for, so navigating to
       // another task cannot inherit the previous one's answer.
       expect(source).toContain(
-        "const durablePiRunsPresent = Boolean(sessionId) && sessionOwningDurablePiRuns === sessionId;",
+        "const subagentRunsPresent = Boolean(sessionId) && sessionOwningSubagentRuns === sessionId;",
       );
     });
   });

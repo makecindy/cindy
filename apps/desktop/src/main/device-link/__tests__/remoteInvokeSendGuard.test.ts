@@ -8,6 +8,7 @@ import { ensureInvokeLinkReady, invokeWithClosedLinkRecovery } from '../linkReco
 import { RemoteAgentRunClient, RemoteAgentPoller, remoteAgentInvoker } from '../../remote-agent/controller/runClient';
 import { isTemporaryProviderMetadataFailure } from '../providerMetadataContinuity';
 import { isShareAvailabilityRead, projectShareAvailabilityRead } from '../providerShareAvailabilityModels';
+import { createOrcaCatalogAuthority } from '../orcaCatalogAuthority.js';
 
 vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => 'owner', isAppSessionBoundaryPending: () => false }));
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://example.invalid' }));
@@ -43,14 +44,21 @@ function loadAdapters(overrides: Record<string, unknown>) {
     assertNotStandby: () => {},
     assertRemoteControlTargetEnabled: () => {},
     openLinkCloseEpochs: epochs,
+    daemonOutboundLinks: new Set<string>(),
+    isDelegatedToLiveDaemon: () => false,
+    invokeOutboundViaRemoteDaemon: async () => ({ ok: true, result: [] }),
+    closeOutboundLinkViaRemoteDaemon: () => {},
+    orcaCatalogAuthority: createOrcaCatalogAuthority({ readClient: () => null, targetAllowed: () => false }),
     remoteLinkCloseListeners: new Map<string, Set<() => void>>(),
     openLinkInFlight: new Map(),
     invalidateProviderMetadataContinuity: () => {}, stopFilePeers: () => {}, invalidatePluginOauth: () => {},
+    linkedShareUpgrade: null,
     transportTimeoutReopen: { cancel() {} }, cancelSubscriptionReplay: () => {},
     ensureOnlineForRequest: async () => {},
     isScopedPeer: () => false,
     tryPeerInvoke: async () => null,
     resolveRemoteInvokeTimeoutMs: () => undefined,
+    canUpgradeLinkedShareBackgroundLink: () => false,
     openRemoteLink: vi.fn(),
     responsivenessTracker: null,
     ...overrides,
@@ -474,6 +482,9 @@ it.each(['first-listing', 'recovery', 'unsubscribed', 'closed', 'closed and disa
     client: { invoke, isLinkReady: () => false, needsLinkRecovery: () => mode !== 'first-listing' },
     snapshotSubscriptions: () => [{ deviceId: 'host', topics }],
     openLinkCloseEpochs: epochs, ensureOnlineForRequest: async () => {},
+    daemonOutboundLinks: new Set<string>(),
+    isDelegatedToLiveDaemon: () => false,
+    invokeOutboundViaRemoteDaemon: async () => ({ ok: true, result: null }),
     requiresSessionLink: () => false, openRemoteLink: reopen,
     responsivenessTracker: null, DL_SUBSCRIBE_CHANNEL: 'device-link:subscribe',
     deviceName: () => 'test', CONTROLLER_CAPABILITIES: [],

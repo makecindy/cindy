@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
-import { sharedTaskRecoveryFor } from '../../shared/sharedTaskRecovery';
+import { sharedTaskRecoveryFor, sharedTaskRecoveryStage } from '../../shared/sharedTaskRecovery';
 import { extractUsageLimitRecoveryHint } from '../../shared/usageLimitRecovery';
 import { makerChatStore } from '@/lib/makerChatStore';
 
@@ -15,7 +15,7 @@ export function useSharedTaskRecovery(input: { sessionId?: string; agentDeviceId
   const accountLimit = input.agentKind === 'codex'
     && extractUsageLimitRecoveryHint({ message: input.error })?.isAccountUsageLimit;
   const reason = input.handledUsageLimit || accountLimit ? undefined : sharedTaskRecoveryFor(input.error, input.agentDeviceId);
-  const stage = /\[SHARED_TASK_STAGE_(owner|allocation|executor|capability|authorization)\]/.exec(input.error)?.[1] ?? 'unknown';
+  const stage = sharedTaskRecoveryStage(input.error) ?? 'unknown';
   // Live errors become persisted tail rows without creating a second episode.
   const episode = JSON.stringify([input.sessionId, input.agentDeviceId, input.error]);
   const request = manual.episode === episode ? manual.nonce : 0;
@@ -49,11 +49,13 @@ export function useSharedTaskRecovery(input: { sessionId?: string; agentDeviceId
     return () => abort.abort();
   }, [input.active, input.sessionId, key, episode, request, reason, stage, confirm, t]);
   const askAgain = useCallback(() => setManual(value => ({ episode, nonce: value.nonce + 1 })), [episode]);
+  const openModelPicker = () => setPicker(value => ({ sessionId: input.sessionId, nonce: value.nonce + 1 }));
   const consumeModelPickerRequest = useCallback((nonce: number) => {
     setConsumed({ sessionId: input.sessionId, nonce });
   }, [input.sessionId]);
   return { modelPickerRequest: picker.sessionId === input.sessionId
       && !(consumed.sessionId === input.sessionId && consumed.nonce === picker.nonce) ? picker.nonce : 0,
+    openModelPicker,
     consumeModelPickerRequest,
     askAgain: reason && input.active ? askAgain : undefined };
 }

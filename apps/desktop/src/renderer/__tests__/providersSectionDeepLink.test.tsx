@@ -18,6 +18,8 @@ import { providersSettings } from '../components/settings/ProvidersSection.setti
 import { SettingsEscapeHarness } from '../components/settings/__tests__/SettingsEscapeHarness';
 import type { ProviderShareReceived } from '@cindy/device-link';
 import type { ProviderView } from '@cindy/model-providers';
+import { AUXILIARY_MODEL_SETTINGS_DEFAULTS } from '../../shared/auxiliaryModelSettings';
+import { SUBAGENT_MODEL_SETTINGS_DEFAULTS } from '../../shared/subagentModelSettings';
 import type { SubscriptionPoolView } from '../../shared/subscriptionAccounts';
 
 const {
@@ -30,7 +32,10 @@ const {
   setModelVisibilitiesSpy,
   customDialogSpy,
   providerRefetch,
+  routingState,
 } = vi.hoisted(() => ({
+  // 智能路由的配置：默认还没读到(与没有 modelGroups 接口时一样)，个别用例改它。
+  routingState: { useReal: false, loaded: false, loadFailed: false, config: { routes: [] } as { routes: unknown[]; sourceRoutes?: unknown[] } },
   wizardSpy: vi.fn(),
   wizardPropsSpy: vi.fn(),
   providersState: { providers: [] as unknown[], order: [] as string[] },
@@ -109,10 +114,6 @@ vi.mock('@/lib/customProviders', () => ({
   updateCustomProvider: vi.fn(),
 }));
 
-vi.mock('@/lib/providerModels', () => ({
-  providerMonogram: () => 'X',
-}));
-
 vi.mock('@/lib/providerSubtitle', () => ({
   customProviderSubtitleForDisplay: () => '',
   providerSubtitleForDisplay: () => 'subtitle',
@@ -144,8 +145,13 @@ vi.mock('@/components/settings/AddProviderWizard', () => ({
 // The share management sub-page is a boundary here: which provider it opens for and where its
 // 「返回」 lands are this page's state; the page itself has its own tests (ProviderShareManagePage.test.tsx).
 vi.mock('@/features/provider-share/ProviderShareManagePage', () => ({
-  ProviderShareManagePage: (props: { providerId: string; providerName: string; onBack: () => void }) =>
-    React.createElement('div', { 'data-testid': 'share-manage-stub', 'data-provider': props.providerId },
+  ProviderShareManagePage: (props: { providerId: string; providerName: string; deviceId?: string; deviceName?: string; onBack: () => void }) =>
+    React.createElement('div', {
+      'data-testid': 'share-manage-stub',
+      'data-provider': props.providerId,
+      ...(props.deviceId ? { 'data-device': props.deviceId } : {}),
+      ...(props.deviceName ? { 'data-device-name': props.deviceName } : {}),
+    },
       React.createElement('span', null, props.providerName),
       React.createElement('button', { type: 'button', onClick: props.onBack }, 'back to providers')),
 }));
@@ -165,6 +171,24 @@ vi.mock('@/components/settings/useProviderSubscriptionCard', () => ({
 vi.mock('@/components/settings/LlamaCppProviderDetail', () => ({ LlamaCppProviderDetail: () => null }));
 
 vi.mock('@/components/settings/OllamaProviderDetail', () => ({ OllamaProviderDetail: () => null }));
+
+// Other computers of this account; empty unless a test opts in (the real list needs device-link presence).
+const controllableDevices = vi.hoisted(() => ({ value: [] as Array<{ deviceId: string; name: string; platform: string | null }> }));
+vi.mock('@/features/model-groups/modelGroupsClient', async (importOriginal) => {
+  const real = await importOriginal<typeof import('@/features/model-groups/modelGroupsClient')>();
+  return {
+    ...real,
+    useModelGroups: (enabled = true, options?: Parameters<typeof real.useModelGroups>[1]) => {
+      const result = real.useModelGroups(routingState.useReal && enabled, options);
+      return routingState.useReal ? result : routingState;
+    },
+  };
+});
+
+vi.mock('@/hooks/useControllableDevices', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/hooks/useControllableDevices')>(),
+  useControllableDevices: () => controllableDevices.value,
+}));
 
 function makeProvider(id: string, over?: Partial<ProviderView>): ProviderView {
   return {
@@ -204,6 +228,10 @@ function renderAt(search: string) {
 }
 
 beforeEach(() => {
+  routingState.useReal = false;
+  routingState.loaded = false;
+  routingState.loadFailed = false;
+  routingState.config = { routes: [] };
   providerRefetch.mockReset().mockResolvedValue(undefined);
   vi.mocked(useProviderSubscriptionCard).mockReset().mockReturnValue(null);
   confirmSpy.mockReset().mockResolvedValue(true);
@@ -1681,4 +1709,314 @@ it('lists a shared plugin provider under my shared providers instead of the ordi
     resetPluginEnginesStoreForTests();
     resetProviderShareStoreForTests();
   }
+});
+
+// 2026-11-27 user report: the Antigravity plugin on my other computer (XDMacS) was shared out, yet it
+// stayed at the top instead of under 「我分享的供应商」, and opening it offered no 「远程与分享」 management
+// entry. unit/jsdom: real ProvidersSection; the other computer answers through device-link / remote-manage
+// stand-ins. Minimal failing input: one computer offering only a shared engine; verifies rail grouping,
+// remote share management navigation and return, and returning to the ordinary list once nobody uses the share.
+it('lists my other computer’s shared plugin provider under my shared providers and opens its remote share management', async () => {
+  resetProviderShareStoreForTests();
+  resetPluginEnginesStoreForTests();
+  providersState.providers = [makeProvider('anthropic', { name: 'Anthropic', connected: true })];
+  controllableDevices.value = [{ deviceId: 'mac-b', name: 'XDMacS', platform: 'darwin' }];
+  const agy = {
+    key: 'agy-plugin:agy', providerId: 'acp-plugin:agy-plugin:agy', ghostId: 'agy-plugin', harnessId: 'agy', name: 'Antigravity',
+    availability: { state: 'available' }, models: [{ id: 'm1', displayName: 'Model One' }],
+    permissionModes: [{ id: 'ask', displayName: 'Ask' }], defaultPermissionMode: 'ask',
+    remoteUse: { supported: true, enabled: true, shareSupported: true },
+  };
+  let remoteSharedIds = [agy.providerId];
+  const remoteManageCalls: unknown[] = [];
+  Object.assign(window.electronAPI, {
+    deviceLink: {
+      invoke: vi.fn(async (_deviceId: string, channel: string) => {
+        if (channel === 'maker:list-plugin-engines') return [agy];
+        throw new Error(`offline ${channel}`);
+      }),
+      onPresenceChanged: () => () => undefined,
+      onControlTargetChanged: () => () => undefined,
+      onStatusChanged: () => () => undefined,
+      onRemotePush: () => () => undefined,
+    },
+    providerShare: {
+      command: vi.fn(async (cmd: { action: string }) => {
+        if (cmd.action === 'received') return [];
+        if (cmd.action === 'shared-provider-ids') return { ready: true, providerIds: [] };
+        throw new Error(`unexpected ${cmd.action}`);
+      }),
+      onReceivedChanged: () => () => undefined,
+      onOwnedChanged: () => () => undefined,
+    },
+    providerGroup: {
+      command: vi.fn(async (cmd: { action: string; deviceId?: string; request?: { command?: { action: string } } }) => {
+        if (cmd.action === 'remote-manage' && cmd.deviceId === 'mac-b') {
+          remoteManageCalls.push(cmd);
+          if (cmd.request?.command?.action === 'shared-provider-ids') {
+            return { ready: true, providerIds: remoteSharedIds };
+          }
+        }
+        return {};
+      }),
+      onChanged: vi.fn(() => () => undefined),
+    },
+  });
+  Object.assign((window.electronAPI as unknown as { maker: Record<string, unknown> }).maker, {
+    listPluginEngines: vi.fn(async () => []),
+    onPluginEnginesChanged: vi.fn(() => () => undefined),
+    refreshPluginEngines: vi.fn(async () => undefined),
+  });
+  const rows = () => screen.queryAllByTestId('own-remote-plugin-engine-row');
+  try {
+    renderAt('?tab=providers');
+    const owned = await screen.findByTestId('provider-share-owned');
+    await waitFor(() => expect(within(owned).queryAllByTestId('own-remote-plugin-engine-row')
+      .map(row => row.getAttribute('data-listed-source'))).toEqual([`mac-b:${agy.providerId}`]));
+    expect(rows()).toHaveLength(1);
+
+    fireEvent.click(within(owned).getByTestId('own-remote-plugin-engine-row'));
+    const detail = await screen.findByTestId('own-remote-plugin-engine-detail');
+    expect(within(detail).getByText('XDMacS')).toBeTruthy();
+    fireEvent.click(within(detail).getByTestId('provider-share-entry'));
+
+    const sharePage = await screen.findByTestId('share-manage-stub');
+    expect(sharePage.getAttribute('data-provider')).toBe(agy.providerId);
+    expect(sharePage.getAttribute('data-device')).toBe('mac-b');
+    expect(sharePage.getAttribute('data-device-name')).toBe('XDMacS');
+    expect(within(sharePage).getByText('Google Gemini')).toBeTruthy();
+    expect(remoteManageCalls).toContainEqual(expect.objectContaining({
+      action: 'remote-manage',
+      deviceId: 'mac-b',
+      request: expect.objectContaining({ action: 'manage-share', command: { action: 'shared-provider-ids' } }),
+    }));
+    fireEvent.click(within(sharePage).getByRole('button', { name: 'back to providers' }));
+    expect(screen.queryByTestId('share-manage-stub')).toBeNull();
+    expect(await screen.findByTestId('own-remote-plugin-engine-detail')).toBeTruthy();
+
+    // Nobody uses the share any more: the next read of that computer puts it back in the ordinary list.
+    remoteSharedIds = [];
+    await act(async () => document.dispatchEvent(new Event('visibilitychange')));
+    await waitFor(() => expect(screen.queryByTestId('provider-share-owned')).toBeNull());
+    expect(rows().map(row => row.getAttribute('data-listed-source'))).toEqual([`mac-b:${agy.providerId}`]);
+  } finally {
+    cleanup();
+    controllableDevices.value = [];
+    resetPluginEnginesStoreForTests();
+    resetProviderShareStoreForTests();
+  }
+});
+
+// 2026-11-27 用户要求：插件设置页的「在模型供应商里管理账号」要直接落到那个插件引擎的页面，而不是让用户自己去找。
+// unit/jsdom：真实的 ProvidersSection 与真实的引擎列表仓，引擎列表来自预加载接口的替身并晚于首帧返回。此前的深链
+// 用例只覆盖 connect／import／receivedShare，没有任何参数能选中插件引擎。
+// 最小失败输入：?pluginEngine=<key> 而引擎列表后到——默认选中的普通供应商不让位，或一次性参数留在 URL 里；
+// 点名一个不在列表里的引擎(插件刚停用)时把别的引擎选了出来。
+// PR #13383 评审补充的两种输入：列表仓留着上次访问的旧列表(刚启用的引擎不在里面)时，不能拿旧列表就把参数丢掉；
+// 本次读到的就是空列表时，参数不能一直留在 URL 里等以后某个引擎出现时再触发。
+describe('ProvidersSection — pluginEngine=<key>', () => {
+  const engine = (key: string, name: string) => ({
+    key, providerId: `acp-plugin:${key}`, ghostId: key.split(':')[0], harnessId: key.split(':')[1], name,
+    availability: { state: 'available' }, models: [{ id: 'm1', displayName: 'Model One' }],
+    permissionModes: [{ id: 'ask', displayName: 'Ask' }], defaultPermissionMode: 'ask',
+    remoteUse: { supported: true, enabled: false, shareSupported: true },
+  });
+  const agy = engine('agy-plugin:agy', 'Antigravity');
+  const dsh = engine('dsh-plugin:dsh', 'DeepSeek Harness');
+  const serveEngines = (list: () => Promise<unknown[]>) => {
+    Object.assign((window.electronAPI as unknown as { maker: Record<string, unknown> }).maker, {
+      listPluginEngines: vi.fn(list),
+      onPluginEnginesChanged: vi.fn(() => () => undefined),
+      refreshPluginEngines: vi.fn(async () => undefined),
+      setPluginEnginePrefs: vi.fn(async () => null),
+    });
+  };
+  const anthropicCurrent = () => screen.getByRole('button', { name: 'Anthropic' }).getAttribute('aria-current');
+  const openedEngine = () => screen.queryByTestId('plugin-engine-provider-detail');
+
+  it.each([
+    ['opens the named plugin provider', 'agy-plugin:agy', [agy], 'Antigravity'],
+    ['only stays on the page for a key that is not listed', 'gone-plugin:gone', [agy], null],
+    ['only stays on the page when no plugin offers an engine', 'agy-plugin:agy', [], null],
+  ])('%s once the engine list has been read', async (_name, key, list, opened) => {
+    providersState.providers = [makeProvider('anthropic', { name: 'Anthropic', connected: true })];
+    let deliver!: (engines: unknown[]) => void;
+    serveEngines(() => new Promise((resolve) => { deliver = resolve; }));
+    try {
+      renderAt(`?tab=providers&pluginEngine=${encodeURIComponent(key)}`);
+      // Until the engines are known the page shows what it would show anyway and keeps the request.
+      await waitFor(() => expect(anthropicCurrent()).toBe('true'));
+      expect(screen.getByTestId('search').textContent).toContain('pluginEngine=');
+      await act(async () => deliver(list));
+      await waitFor(() => expect(screen.getByTestId('search').textContent).toBe('?tab=providers'));
+      if (opened) {
+        expect(within(openedEngine()!).getByText(opened)).toBeTruthy();
+        expect(anthropicCurrent()).toBe('false');
+      } else {
+        expect(openedEngine()).toBeNull();
+        expect(anthropicCurrent()).toBe('true');
+      }
+    } finally {
+      cleanup();
+      resetPluginEnginesStoreForTests();
+    }
+  });
+
+  it('waits for the current list when the one kept from an earlier visit does not have the engine yet', async () => {
+    providersState.providers = [makeProvider('anthropic', { name: 'Anthropic', connected: true })];
+    try {
+      // An earlier visit to the page: only DeepSeek Harness existed then. The store keeps that list.
+      serveEngines(async () => [dsh]);
+      renderAt('?tab=providers');
+      await waitFor(() => expect(screen.getAllByTestId('plugin-engine-provider-row')).toHaveLength(1));
+      cleanup();
+
+      // Antigravity was enabled since; its settings page sends the user here before the new read returns.
+      let deliver!: (engines: unknown[]) => void;
+      serveEngines(() => new Promise((resolve) => { deliver = resolve; }));
+      renderAt('?tab=providers&pluginEngine=agy-plugin%3Aagy');
+      await waitFor(() => expect(screen.getAllByTestId('plugin-engine-provider-row')).toHaveLength(1));
+      expect(screen.getByTestId('search').textContent).toContain('pluginEngine=');
+      expect(openedEngine()).toBeNull();
+      await act(async () => deliver([dsh, agy]));
+      await waitFor(() => expect(screen.getByTestId('search').textContent).toBe('?tab=providers'));
+      expect(within(openedEngine()!).getByText('Antigravity')).toBeTruthy();
+    } finally {
+      cleanup();
+      resetPluginEnginesStoreForTests();
+    }
+  });
+});
+
+/**
+ * 2026-11-29 用户裁决：打开模型供应商页时，智能路由里有路由就默认选中智能路由。
+ * 真实入口：ProvidersSection 挂载 + 地址参数 + 智能路由配置。
+ * 失效后果：有路由时仍先落在某个供应商；或带着「连接某个供应商」之类的深链、在页面里已经点了别的，还被拉去智能路由；
+ * 或智能路由是空的也被拉过去。最小输入：一条按供应商合并的路由，分别配上深链、空配置与配置晚到前用户已点击。Tier: unit。
+ */
+describe('opening the providers page on Smart routing', () => {
+  const ROUTE = { id: 'auto:anthropic', name: 'Anthropic', strategy: 'expiring', auto: true, sources: [{ providerId: 'anthropic' }] };
+  beforeEach(() => {
+    Object.assign(window.electronAPI, { modelGroups: { decisions: vi.fn(async () => []) } });
+    Object.assign(window.electronAPI.maker, {
+      subagentModelSettingsGet: vi.fn(async () => ({
+        ...SUBAGENT_MODEL_SETTINGS_DEFAULTS,
+        defaults: SUBAGENT_MODEL_SETTINGS_DEFAULTS,
+        isCustomized: false,
+        customizedKeys: [],
+      })),
+      auxiliaryModelSettingsGet: vi.fn(async () => ({
+        ...AUXILIARY_MODEL_SETTINGS_DEFAULTS,
+        defaults: AUXILIARY_MODEL_SETTINGS_DEFAULTS,
+        isCustomized: false,
+        customizedKeys: [],
+        options: [],
+      })),
+      auxiliaryModelHealthGet: vi.fn(async () => ({ status: 'ok' })),
+    });
+  });
+
+  function renderPage(search: string, onRoutingChange = vi.fn()) {
+    const view = render(<MemoryRouter initialEntries={[`/settings${search}`]}><ProvidersSection onRoutingChange={onRoutingChange} /></MemoryRouter>);
+    return { onRoutingChange, view };
+  }
+
+  it('opens on Smart routing on the first frame when routes are already loaded, without highlighting or flashing the first provider', async () => {
+    routingState.loaded = true;
+    routingState.config = { routes: [], sourceRoutes: [ROUTE] };
+    const { onRoutingChange } = renderPage('?tab=providers');
+    const routingEntry = await screen.findByRole('button', { name: 'modelGroups.title' });
+    expect(routingEntry.getAttribute('aria-current')).toBe('true');
+    expect(screen.getByTestId('provider-routing-pane')).toBeTruthy();
+    const list = screen.getByTestId('provider-list-scroll');
+    expect(list.querySelector('[aria-current="true"]')).toBeNull();
+    await waitFor(() => expect(onRoutingChange).toHaveBeenCalledTimes(1));
+    expect(onRoutingChange).toHaveBeenCalledWith(true);
+
+    // Wait for the lazy model settings to appear before leaving Smart routing.
+    expect(await screen.findByRole('region', { name: 'settings.sections.subagentModels' })).toBeTruthy();
+
+    // 点击左栏供应商即使在父组件 routing 还没翻成 true 时也能立即退出智能路由。
+    const firstProvider = within(list).getByRole('button', { name: 'settings.providers.xd.title' });
+    fireEvent.click(firstProvider);
+    expect(onRoutingChange).toHaveBeenCalledWith(false);
+    expect(routingEntry.getAttribute('aria-current')).toBeNull();
+  });
+
+  it('hides the first provider while waiting for routes, then lands directly on Smart routing or falls back on load failure', async () => {
+    const { onRoutingChange, view } = renderPage('?tab=providers');
+    const list = await screen.findByTestId('provider-list-scroll');
+    expect(list.querySelector('[aria-current="true"]')).toBeNull();
+    expect(screen.getByTestId('provider-routing-loading')).toBeTruthy();
+
+    routingState.loaded = true;
+    routingState.config = { routes: [], sourceRoutes: [ROUTE] };
+    view.rerender(<MemoryRouter initialEntries={['/settings?tab=providers']}><ProvidersSection onRoutingChange={onRoutingChange} /></MemoryRouter>);
+    await waitFor(() => expect(onRoutingChange).toHaveBeenCalledWith(true));
+    expect(screen.queryByTestId('provider-routing-loading')).toBeNull();
+    expect(screen.getByRole('button', { name: 'modelGroups.title' }).getAttribute('aria-current')).toBe('true');
+    expect(screen.getByTestId('provider-routing-pane')).toBeTruthy();
+    expect(list.querySelector('[aria-current="true"]')).toBeNull();
+
+    view.unmount();
+
+    // 读取路由失败时不能卡在加载态，需回退到供应商列表。
+    routingState.loaded = false;
+    routingState.loadFailed = true;
+    routingState.config = { routes: [] };
+    const failed = renderPage('?tab=providers');
+    const failedList = await screen.findByTestId('provider-list-scroll');
+    await waitFor(() => expect(screen.queryByTestId('provider-routing-loading')).toBeNull());
+    expect(failedList.querySelector('[aria-current="true"]')).not.toBeNull();
+    expect(failed.onRoutingChange).not.toHaveBeenCalledWith(true);
+  });
+
+  it('stays on the providers when Smart routing is empty, only holds hidden routes, or the page was opened for a target', async () => {
+    routingState.loaded = true;
+    const hidden = renderPage('?tab=providers');
+    routingState.config = { routes: [], sourceRoutes: [{ ...ROUTE, hidden: true }] };
+    const onlyHidden = renderPage('?tab=providers');
+    routingState.config = { routes: [], sourceRoutes: [ROUTE] };
+    const targeted = renderPage('?tab=providers&connect=anthropic');
+    expect(await screen.findAllByTestId('provider-list-scroll')).toHaveLength(3);
+    await act(async () => { await Promise.resolve(); });
+    expect(hidden.onRoutingChange).not.toHaveBeenCalledWith(true);
+    expect(onlyHidden.onRoutingChange).not.toHaveBeenCalledWith(true);
+    expect(targeted.onRoutingChange).not.toHaveBeenCalledWith(true);
+  });
+
+  it('waits for Smart routing again after a failed read and opens it when the next read succeeds', async () => {
+    routingState.useReal = true;
+    const config = { routes: [], sourceRoutes: [ROUTE] };
+    const retry = Promise.withResolvers<typeof config>();
+    const getRoutes = vi.fn().mockRejectedValueOnce(new Error('routes unavailable')).mockReturnValue(retry.promise);
+    Object.assign(window.electronAPI.modelGroups, { get: getRoutes });
+
+    const first = renderPage('?tab=providers');
+    const firstList = screen.getByTestId('provider-list-scroll');
+    await waitFor(() => expect(firstList.querySelector('[aria-current="true"]')).not.toBeNull());
+    expect(first.onRoutingChange).not.toHaveBeenCalled();
+    first.view.unmount();
+
+    const second = renderPage('?tab=providers');
+    expect(screen.getByTestId('provider-routing-loading')).toBeTruthy();
+    expect(screen.getByTestId('provider-list-scroll').querySelector('[aria-current="true"]')).toBeNull();
+    // Count the failed read and retry before the mounted settings start their own reads.
+    await waitFor(() => expect(getRoutes).toHaveBeenCalledTimes(2));
+    await act(async () => retry.resolve(config));
+    expect(screen.getByRole('button', { name: 'modelGroups.title' }).getAttribute('aria-current')).toBe('true');
+    expect(second.onRoutingChange).toHaveBeenCalledWith(true);
+    // Exercise the real lazy page's preload effect before the test cleans up.
+    await waitFor(() => expect(window.electronAPI.modelGroups.decisions).toHaveBeenCalled());
+  });
+
+  it('leaves the user where they are when they acted before the routes were read', async () => {
+    const { onRoutingChange, view } = renderPage('?tab=providers');
+    fireEvent.pointerDown(await screen.findByTestId('provider-list-scroll'));
+    routingState.loaded = true;
+    routingState.config = { routes: [], sourceRoutes: [ROUTE] };
+    view.rerender(<MemoryRouter initialEntries={['/settings?tab=providers']}><ProvidersSection onRoutingChange={onRoutingChange} /></MemoryRouter>);
+    await act(async () => { await Promise.resolve(); });
+    expect(onRoutingChange).not.toHaveBeenCalledWith(true);
+  });
 });

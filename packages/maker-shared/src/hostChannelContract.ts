@@ -101,6 +101,18 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     body: () => null,
   },
   {
+    desktopChannel: 'local-db:sessions:ack-interrupted',
+    webPath: 'localDb.sessions.ackInterrupted',
+    hostPath: '/api/sessions/ack-interrupted',
+    body: ([id]) => ({ sessionId: id }),
+  },
+  {
+    desktopChannel: 'notification:clear-session-attention',
+    webPath: 'notification.clearSessionAttention',
+    hostPath: '/api/notifications/clear-session-attention',
+    body: ([sessionId, intent]) => ({ sessionId, intent }),
+  },
+  {
     desktopChannel: 'maker:discard-provisional-session',
     webPath: 'maker.discardProvisionalSession',
     hostPath: '/api/sessions/discard',
@@ -131,7 +143,24 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     body: ([sessionId, opts]) => ({
       sessionId,
       before: (opts as { before?: string | null } | undefined)?.before ?? null,
+      ...(opts && typeof opts === 'object' ? { opts } : {}),
     }),
+  },
+  {
+    desktopChannel: 'local-db:messages:work-details',
+    webPath: 'localDb.messages.workDetails',
+    hostPath: '/api/messages/work-details',
+    body: ([sessionId, ref, opts]) => ({
+      sessionId,
+      ref,
+      after: (opts as { after?: string | null } | undefined)?.after ?? null,
+    }),
+  },
+  {
+    desktopChannel: 'local-db:messages:dismiss-error',
+    webPath: 'localDb.messages.dismissError',
+    hostPath: '/api/messages/dismiss-error',
+    body: ([sessionId, clientId]) => ({ sessionId, clientId }),
   },
   {
     desktopChannel: 'local-db:messages:create',
@@ -167,6 +196,38 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     webPath: 'maker.listAvailableAgents',
     hostPath: '/api/agents',
     body: () => null,
+  },
+  {
+    desktopChannel: 'maker:list-plugin-engines',
+    webPath: 'maker.listPluginEngines',
+    hostPath: '/api/plugin-engines/list',
+    body: () => null,
+  },
+  {
+    desktopChannel: 'maker:refresh-plugin-engines',
+    webPath: 'maker.refreshPluginEngines',
+    hostPath: '/api/plugin-engines/refresh',
+    body: ([targetGhostId]) => (targetGhostId !== undefined ? { targetGhostId } : {}),
+  },
+  {
+    desktopChannel: 'maker:get-plugin-engine-usage',
+    webPath: 'maker.getPluginEngineUsage',
+    hostPath: '/api/plugin-engines/usage',
+    body: ([key, task]) => ({ key, ...(task !== undefined ? { task } : {}) }),
+  },
+  {
+    desktopChannel: 'maker:set-plugin-engine-remote-use',
+    webPath: 'maker.setPluginEngineRemoteUse',
+    hostPath: '/api/plugin-engines/set-remote-use',
+    trustedRenderer: true,
+    body: ([input]) => ({ input }),
+  },
+  {
+    desktopChannel: 'maker:set-plugin-engine-prefs',
+    webPath: 'maker.setPluginEnginePrefs',
+    hostPath: '/api/plugin-engines/set-prefs',
+    trustedRenderer: true,
+    body: ([input]) => ({ input }),
   },
   {
     desktopChannel: 'maker:provider:list',
@@ -252,7 +313,7 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     desktopChannel: 'maker:input:enqueue',
     webPath: 'maker.input.enqueue',
     hostPath: '/api/input/enqueue',
-    body: ([sessionId, item]) => ({ sessionId, item }),
+    body: ([sessionId, item, options]) => ({ sessionId, item, ...(options === undefined ? {} : { options }) }),
   },
   {
     desktopChannel: 'maker:input:stop',
@@ -280,13 +341,35 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     desktopChannel: 'maker:input:remove',
     webPath: 'maker.input.remove',
     hostPath: '/api/input/remove',
-    body: ([sessionId, clientId]) => ({ sessionId, clientId }),
+    body: ([sessionId, clientId, options]) => ({ sessionId, clientId, ...(options === undefined ? {} : { options }) }),
+  },
+  {
+    desktopChannel: 'maker:input:set-hold',
+    webPath: 'maker.input.setHold',
+    hostPath: '/api/input/set-hold',
+    // clientId 有值 = 在该条设置停点, null = 解除停点(同一处入口的两个方向)。
+    // options 带远程控制端的清空边界前置条件,与 remove 一致地转给 Host 核对。
+    body: ([sessionId, clientId, options]) => ({ sessionId, clientId, ...(options === undefined ? {} : { options }) }),
   },
   {
     desktopChannel: 'maker:input:retry-last-error',
     webPath: 'maker.input.retryLastError',
     hostPath: '/api/input/retry-last-error',
-    body: ([sessionId]) => ({ sessionId }),
+    body: ([sessionId, opts]) => {
+      const confirmedRecoveryClientId =
+        opts && typeof opts === 'object' && 'confirmedRecoveryClientId' in opts
+        && typeof opts.confirmedRecoveryClientId === 'string' && opts.confirmedRecoveryClientId.trim().length > 0
+          ? opts.confirmedRecoveryClientId.trim()
+          : undefined;
+      const ownerConfirmed = Boolean(
+        opts && typeof opts === 'object' && 'ownerConfirmed' in opts && opts.ownerConfirmed === true
+        && confirmedRecoveryClientId,
+      );
+      return {
+        sessionId,
+        ...(ownerConfirmed ? { ownerConfirmed: true, confirmedRecoveryClientId } : {}),
+      };
+    },
   },
   {
     desktopChannel: 'maker:input:clear-error',
@@ -351,7 +434,7 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
   // --- Project Aliases ---
   { desktopChannel: 'sidebar-settings:get-project-auto-icon', webPath: 'localDb.projectAliases.autoIcon', hostPath: '/api/project-info/auto-icon', body: ([input]) => input ?? {} },
   { desktopChannel: 'sidebar-settings:get-project-icon-image', webPath: 'localDb.projectAliases.iconImage', hostPath: '/api/project-info/image', body: ([input]) => input ?? {} },
-  { desktopChannel: 'sidebar-settings:get-project-aliases', webPath: 'localDb.projectAliases.snapshot', hostPath: '/api/project-info/get', body: () => null },
+  { desktopChannel: 'sidebar-settings:get-project-aliases', webPath: 'localDb.projectAliases.snapshot', hostPath: '/api/project-info/get', body: ([input]) => input ?? null },
   { desktopChannel: 'sidebar-settings:set-project-info', webPath: 'localDb.projectAliases.updateInfo', hostPath: '/api/project-info/set', body: ([input]) => input ?? {}, trustedRenderer: true },
   {
     desktopChannel: 'local-db:project-aliases:list',
@@ -430,6 +513,62 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     body: () => ({}),
   },
 
+  // --- Smart Routing / Model Groups ---
+  {
+    desktopChannel: 'model-groups:get',
+    webPath: 'modelGroups.get',
+    hostPath: '/api/model-groups/get',
+    body: ([options]) => options ?? {},
+  },
+  {
+    desktopChannel: 'model-groups:set',
+    webPath: 'modelGroups.set',
+    hostPath: '/api/model-groups/set',
+    body: ([config]) => ({ config }),
+  },
+  {
+    desktopChannel: 'model-groups:resolve',
+    webPath: 'modelGroups.resolve',
+    hostPath: '/api/model-groups/resolve',
+    body: ([request]) => request ?? {},
+  },
+  {
+    desktopChannel: 'model-groups:commit',
+    webPath: 'modelGroups.commit',
+    hostPath: '/api/model-groups/commit',
+    body: ([decisionId]) => ({ decisionId }),
+  },
+  {
+    desktopChannel: 'model-groups:bind-session',
+    webPath: 'modelGroups.bindSession',
+    hostPath: '/api/model-groups/bind-session',
+    body: ([request]) => request ?? {},
+  },
+  {
+    desktopChannel: 'model-groups:unbind-session',
+    webPath: 'modelGroups.unbindSession',
+    hostPath: '/api/model-groups/unbind-session',
+    body: ([request]) => request ?? {},
+  },
+  {
+    desktopChannel: 'model-groups:get-session-binding',
+    webPath: 'modelGroups.getSessionBinding',
+    hostPath: '/api/model-groups/get-session-binding',
+    body: ([request]) => request ?? {},
+  },
+  {
+    desktopChannel: 'model-groups:switch-offer',
+    webPath: 'modelGroups.switchOffer',
+    hostPath: '/api/model-groups/switch-offer',
+    body: ([request]) => (typeof request === 'string' ? { sessionId: request } : request ?? {}),
+  },
+  {
+    desktopChannel: 'model-groups:decisions',
+    webPath: 'modelGroups.decisions',
+    hostPath: '/api/model-groups/decisions',
+    body: () => ({}),
+  },
+
   // --- Plugins / Ghosts ---
   {
     desktopChannel: 'plugin-market:list-installed',
@@ -478,6 +617,25 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     webPath: 'ghosts.resolveInstallConsent',
     hostPath: '/api/ghosts/install-consent/resolve',
     body: ([requestId, confirmed]) => requestId && typeof requestId === 'object' ? requestId : ({ requestId, confirmed }),
+  },
+  {
+    desktopChannel: 'update-relaunch:blocking-activity',
+    webPath: 'updateRelaunch.blockingActivity',
+    hostPath: '/api/relaunch/blocking-activity',
+    body: ([opts]) => (
+      opts && typeof opts === 'object' && !Array.isArray(opts) && (opts as { silent?: unknown }).silent === true
+        ? { silent: true }
+        : {}
+    ),
+    map: (response) => (response as { busy?: unknown } | null)?.busy !== false,
+    trustedRenderer: true,
+  },
+  {
+    desktopChannel: 'update-relaunch:blocking-summary',
+    webPath: 'updateRelaunch.blockingSummary',
+    hostPath: '/api/relaunch/blocking-summary',
+    body: () => ({}),
+    trustedRenderer: true,
   },
 ];
 

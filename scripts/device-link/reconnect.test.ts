@@ -1,3 +1,4 @@
+import { once } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -314,6 +315,88 @@ describe("Device Link over real loopback WebSockets (contract fixture)", () => {
     expect(healthy.statuses.filter((status) => status !== "online")).toEqual([
       "connecting",
     ]);
+  });
+
+  // Integration, cloud status gap 9: previous loopback cases only held a live
+  // result. Two unacknowledged results at a real controller socket close, with
+  // one read deadline expiring before relink, must replay only the live result.
+  it("retires an expired read but retains a live result across a controller socket close", async () => {
+    const relay = await createRelayFixture();
+    cleanups.push(() => relay.close());
+    const host = createClient(relay.url, "host", true);
+    const phone = createClient(relay.url, "phone", false, {
+      timing: { reconnectBaseMs: 800, reconnectMaxMs: 800 },
+    });
+    const data = createHost(host.client);
+    cleanups.push(() => host.close(), () => phone.close(), data.close);
+    host.client.start();
+    phone.client.start();
+    await Promise.all([host.client.waitUntilOnline(4000), phone.client.waitUntilOnline(4000)]);
+    const open = () => phone.client.openLink("host", {
+      controllerName: "phone", protocolVersion: PROTOCOL_VERSION, appVersion: "fixture",
+    });
+    await open();
+    const idFor = (channel: string) => data.received.find(frame =>
+      frame.kind === "invoke" && (frame.payload as InvokePayload).channel === channel)?.id;
+    const held = new Set<string>();
+    relay.dropFrames(frame => {
+      if (frame.kind !== "invoke-result" || frame.src !== "host" || frame.dst !== "phone") return false;
+      if (frame.id === idFor("local-db:messages:list") || frame.id === idFor("maker:input:get")) {
+        held.add(frame.id!);
+        return true;
+      }
+      return false;
+    });
+    const expired = phone.client.invoke("host", { channel: "local-db:messages:list", args: [SESSION_ID] }, 320)
+      .then(value => ({ value }), (error: DeviceLinkError) => ({ error: error.code }));
+    const live = phone.client.invoke("host", { channel: "maker:input:get", args: [SESSION_ID] }, 8_000)
+      .then(value => ({ value }), (error: DeviceLinkError) => ({ error: error.code }));
+    await until(() => expect(held.size).toBe(2));
+    const expiredId = idFor("local-db:messages:list")!;
+    const liveId = idFor("maker:input:get")!;
+    const before = { connections: relay.connections.get("host"), depth: host.client.getReliableSendQueueDepth("phone") };
+    expect(before.depth).toBe(2);
+    let phoneOfflineOnHost = false;
+    cleanups.push(host.client.onPresenceChanged(presence => {
+      if (presence.deviceId === "phone" && !presence.online) phoneOfflineOnHost = true;
+    }));
+    const close = once(phone.sockets.at(-1)!, "close");
+    relay.disconnect("phone");
+    const [closeCode] = await close;
+    expect(closeCode).toBe(1006);
+    await until(() => expect(phoneOfflineOnHost).toBe(true));
+    // Stop dropping while phone is offline so the relay returns real DEVICE_OFFLINE to host,
+    // while still blocking premature delivery if phone reconnects before open() under heavy CI load.
+    relay.dropFrames(frame =>
+      (relay.connections.get("phone") ?? 0) > 1
+      && frame.kind === "invoke-result"
+      && frame.src === "host"
+      && frame.dst === "phone");
+    await until(() => expect(host.client.isLinkReady("phone")).toBe(false));
+    // Drain any pre-link-down frames already written to host's TCP socket before snapshotting afterClose.
+    const beforeBarrier = relay.frames.length;
+    host.client.sendPresence({ busy: false });
+    await until(() => expect(relay.frames.slice(beforeBarrier).some(
+      frame => frame.src === "host" && frame.kind === "presence-set",
+    )).toBe(true));
+    const afterClose = relay.frames.length;
+    expect(await expired).toEqual({ error: "INVOKE_TIMEOUT" });
+    expect(host.client.getReliableSendQueueDepth("phone")).toBeGreaterThan(0);
+    await phone.client.waitUntilOnline(4000);
+    const startRelink = relay.frames.length;
+    expect(relay.frames.slice(afterClose, startRelink).filter(frame =>
+      frame.src === "host" && frame.dst === "phone" && frame.kind === "invoke-result")).toHaveLength(0);
+    relay.dropFrames(() => false);
+    await open();
+    const outcome = await live;
+    await until(() => expect(host.client.getReliableSendQueueDepth("phone")).toBe(0));
+    const results = relay.frames.slice(startRelink).filter(frame => frame.src === "host" && frame.kind === "invoke-result");
+    expect(results.map(({ dst, id }) => [dst, id])).toEqual([["phone", liveId]]);
+    expect(outcome).toHaveProperty("value.ok", true);
+    expect(relay.connections.get("host")).toBe(before.connections);
+    expect(relay.connections.get("phone")).toBe(2);
+    expect(data.executions.get(expiredId)).toBe(1);
+    expect(data.executions.get(liveId)).toBe(1);
   });
 
   it("replays a lost result without executing the request twice", async () => {

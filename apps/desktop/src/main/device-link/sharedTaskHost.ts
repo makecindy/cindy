@@ -182,7 +182,9 @@ export class SharedTaskHost {
     const rememberCreated = (sharedTaskId: string) => {
       this.created.set(sharedTaskId, { sharedTaskId, sessionId, ownerAccountId: this.options.ownerAccountId, hostDeviceId: this.options.hostDeviceId });
     };
-    const creating = this.options.api.create(sessionId, session.title, rememberCreated);
+    const creating = session.source !== undefined
+      ? this.options.api.create(sessionId, session.title, rememberCreated, { sessionSource: session.source })
+      : this.options.api.create(sessionId, session.title, rememberCreated);
     this.creating.set(creating, sessionId);
     let created: Awaited<typeof creating>;
     try {

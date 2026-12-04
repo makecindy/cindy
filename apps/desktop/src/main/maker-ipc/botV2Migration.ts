@@ -31,7 +31,8 @@ import { createLogger } from '../logger.js';
 import { readEffectiveBotModelChain } from '../maker-host/bot-model-chain-settings-store.js';
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
 import { botProfileDir, ensureBotWorkspaceDir } from './botProfileFolder.js';
-import { ensureBotProjectAutomations, ensureTeammateProjectIgnored, ensureTeammateTemplate, ensureWorkspaceRepository, moveTeammateMemoryIntoProject, nameBotProject, prepareBotProjectWorkspace } from './botProjectMode.js';
+import { ensureBotProjectAutomations, ensureTeammateProjectIgnored, ensureTeammateTemplate, ensureWorkspaceRepository, moveTeammateMemoryIntoProject } from './botProjectMode.js';
+import { nameBotProject, prepareBotProjectWorkspace } from './botProjectMode.desktop.js';
 import { TEAMMATE_V2_RECEIPT_FILE, teammateWorkspaceDir } from './botProjectMemory.js';
 import { writeRoutineAutomations } from './botRoutineAutomations.js';
 import { readV1NeverDispatchedSessionIds, readV1RoutineSlice, removeV1Routine } from './botV1Routines.js';
@@ -380,6 +381,16 @@ export function migrateTeammatesToV2(): Promise<void> {
       } catch (error) {
         log.warn('teammate V2 upgrade failed; retries on next start', { botId: id, error: String(error) });
       }
+    }
+    if (activeOwnerScopeKey() !== scope) return;
+    try {
+      const { runLegacyTeammateMemoryReviewCleanup, startGlobalMemoryTidy } = await import('./globalMemoryTidyRuntime.js');
+      await runLegacyTeammateMemoryReviewCleanup(ownerRoot, () => {
+        if (activeOwnerScopeKey() !== scope) throw new Error('OWNER_CHANGED');
+      });
+      if (activeOwnerScopeKey() === scope) startGlobalMemoryTidy();
+    } catch (error) {
+      log.warn('legacy memory review cleanup or global tidy startup failed; retries on next start', { error: String(error) });
     }
   })().catch((error) => log.warn('teammate V2 upgrade skipped', { error: String(error) }))
     .finally(() => { if (running?.promise === promise) running = null; });

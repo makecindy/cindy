@@ -5,8 +5,8 @@ import wordmarkDark from '../../native/menubar/wordmark-dark.png';
 import type { MenubarView } from '../shared/menubarQuota';
 import { QUOTA_PANEL_DESIGN } from '../shared/quotaPanelDesign';
 import type { QuotaTrayBridge } from '../shared/quotaTray';
-import { Chart, Logo, Manage, Detail, Usage, money, relative } from './quota-tray-pages';
-import { CountUp, SourceValue, Tube } from './quota-tray-tube';
+import { Chart, Logo, Manage, Detail, Usage, money, relative, tokens } from './quota-tray-pages';
+import { SourceValue, Tube } from './quota-tray-tube';
 import './styles/quota-tray.css';
 
 declare global { interface Window { quotaTray: QuotaTrayBridge } }
@@ -97,7 +97,10 @@ function Card({ view, now, hidden }: { view: MenubarView; now: number; hidden: b
     return () => window.removeEventListener('keydown', key);
   }, []);
   const rows = tab === 'tabUsage' ? view.tasks.map(row => ({
-    ...row, preview: [row.idleStatus, row.meta].filter(Boolean).join(' · '), time: money(view, row.value, view.taskMoneySymbol), pulse: false,
+    ...row,
+    preview: [row.idleStatus, row.meta].filter(Boolean).join(' · '),
+    time: row.tokens > 0 || row.value <= 0 ? tokens(row.tokens) : money(view, row.value, view.taskMoneySymbol),
+    pulse: false,
   })) : (tab === 'tabUnread' ? unread : ongoing).map(row => ({
     ...row, preview: row.status ? row.status + ' · ' + row.preview : row.preview,
     time: relative(view, row.lastActivityAtMs, now), pulse: row.phase === 'running',
@@ -129,8 +132,14 @@ function Card({ view, now, hidden }: { view: MenubarView; now: number; hidden: b
           selectTab(key); setExpanded(false); if (key !== 'tabUnread') lastTab = key;
         }}>{s[key]}{count > 0 && <small>{count}</small>}</button>;
       })}</nav>
-      {tab === 'tabUsage' && <div className="section-caption task-summary"><small>{view.taskSummary}</small>
-        <b className="metric">{money(view, view.tasks.reduce((total, row) => total + row.value, 0), view.taskMoneySymbol)}</b></div>}
+      {tab === 'tabUsage' && (() => {
+        const totalTokens = view.tasks.reduce((total, row) => total + row.tokens, 0);
+        const totalValue = view.tasks.reduce((total, row) => total + row.value, 0);
+        return <div className="section-caption task-summary"><small>{view.taskSummary}</small>
+          <b className="metric">{totalTokens > 0 || totalValue <= 0
+            ? <>{tokens(totalTokens)} <small>{s.tokenUnit}</small></>
+            : money(view, totalValue, view.taskMoneySymbol)}</b></div>;
+      })()}
       <section className="rows">{(expanded ? rows : rows.slice(0, limit)).map(row =>
         <button key={row.sessionId} className="task-row" onClick={() => window.quotaTray.openSession(row.sessionId)}>
           <span className="task-icon" data-running={row.pulse}><Logo svg={row.logoSvg}/></span>
@@ -141,14 +150,14 @@ function Card({ view, now, hidden }: { view: MenubarView; now: number; hidden: b
         {rows.length > limit && <button className="more" onClick={() => setExpanded(!expanded)}>
           <span>{s[expanded ? 'collapseTasks' : 'allTasks']}</span><span>{rows.length}<ChevronRight size={14}/></span></button>}
       </section>
-      <button className="usage tile" onClick={() => go('usage')} aria-label={s.expandUsage}>
+      <button className="usage tile" onClick={() => go('usage')} aria-label={s.expandUsage} title={s.expandUsage}>
         <span><small>{s[view.settings.scope === 'all' ? 'monthScopeAll' : 'monthScopeLocal']}</small>
-          <b className="metric"><CountUp text={money(view, daily.reduce((sum, day) => sum + day.money.reduce((a, b) => a + b, 0), 0))} locale={view.locale} visible={!hidden} delay={0.2}/></b></span>
+          {view.usage.scopes[view.settings.scope].monthSummary?.map(line => <strong key={line}>{line}</strong>)}</span>
         <Chart daily={daily}/><span className="expand">{s.expand}<ArrowUpRight size={14}/></span>
       </button>
     </>}
   </>;
-  const body = (which: string) => which === 'manage' ? <Manage view={view}/> : which === 'usage' ? <Usage view={view}/> :
+  const body = (which: string) => which === 'manage' ? <Manage view={view}/> : which === 'usage' ? <Usage view={view} onOpenDetail={sourceId => go(`detail:${sourceId}`)}/> :
     which.startsWith('detail:') ? <Detail view={view} id={which.slice(7)}/> : mainPage;
   return <div className="panel" data-visible={!hidden} style={style}>
     <header ref={header}>

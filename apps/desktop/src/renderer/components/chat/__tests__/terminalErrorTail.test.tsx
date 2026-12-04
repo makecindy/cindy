@@ -3,7 +3,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type * as ReactI18next from 'react-i18next';
-import { findErrorTailMessage } from '@/lib/errorTailMessage';
+import { findDismissedErrorTailMessage, findErrorTailMessage } from '@/lib/errorTailMessage';
 import { makerChatStore, remoteErrorMessageForBanner, type ChatMessage } from '@/lib/makerChatStore';
 import type { Message } from '@/lib/ccAgent.types';
 import { ErrorTailErrorBanner } from '../InterruptedTurnBanner';
@@ -78,5 +78,10 @@ describe('terminal error tail across noninteractive boundaries', () => {
     const dismissed = messages.map(message => message.role === 'error' ? { ...message, errorDismissed: true } : message);
     expect(findErrorTailMessage([earlier, ...dismissed])).toBeNull();
     expect(findErrorTailMessage([earlier, ...messages], 'timeout')).toBeNull();
+    // The closed failure still ends the task, so its history card keeps a retry entry.
+    expect(findDismissedErrorTailMessage([earlier, ...dismissed])?.clientId).toBe('timeout');
+    expect(findDismissedErrorTailMessage([earlier, ...messages], 'timeout')?.clientId).toBe('timeout');
+    expect(findDismissedErrorTailMessage(messages)).toBeNull();
+    expect(findDismissedErrorTailMessage([...dismissed, { clientId: 'next', role: 'user', content: 'New task' }])).toBeNull();
   });
 });

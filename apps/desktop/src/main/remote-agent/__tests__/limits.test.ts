@@ -125,7 +125,13 @@ describe('provider computer session limits', () => {
     expect(host.limitUsage().total).toBe(1);
   });
   it('keeps defaults and advertises the configured limit', async () => {
-    expect(DEFAULT_REMOTE_AGENT_LIMITS).toEqual({ perDevice: 16, total: 64, idleMinutes: 30 });
+    expect(DEFAULT_REMOTE_AGENT_LIMITS).toEqual({
+      perDevice: 16,
+      total: 64,
+      idleMinutes: 30,
+      guestHomeRetentionEnabled: false,
+      guestHomeRetentionDays: -1,
+    });
     const host = makeHost();
     expect(await host.handle('a', { op: 'caps' })).toMatchObject({ maxRuns: 2 });
     limits = { perDevice: 70, total: 100 };

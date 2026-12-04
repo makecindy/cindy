@@ -5,11 +5,8 @@
  * reaches it. Local mode never scans or moves legacy data.
  */
 import { app, safeStorage } from 'electron';
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-
-import type { IMHost, IMSecretReadResult } from '@cindy/im';
 
 import {
   activeOwnerScopeKey,
@@ -20,15 +17,10 @@ import {
 } from '../appSessionState.js';
 import { hasLegacyOwnerNamespaceClaim } from '../ownerNamespaceMigration.js';
 import { createLogger } from '../logger.js';
-import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
+import { createOwnerScopedImSecretStore } from './ownerScopedSecretStore.js';
 
 const log = createLogger('im/owner-scoped-storage');
 const LEGACY_OWNER_MARKER = 'im-legacy-owner.json';
-const SAFE_SECRET_NAME = /^[A-Za-z0-9_-]+$/;
-const SECRET_REVISION = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-
-type ImSecrets = IMHost['secrets'];
-
 function safeStorageDir(): string {
   return path.join(app.getPath('userData'), 'safe-storage');
 }
@@ -146,144 +138,30 @@ export function ownerScopedImUserDataPath(...parts: string[]): string {
   return ownerScopedUserDataPath(...parts);
 }
 
-function scopedSecretPath(name: string): string | null {
-  if (!SAFE_SECRET_NAME.test(name)) return null;
-  const session = getActiveAppSession();
-  if (!session.dataOwnerId) return null;
-  const ownerKey = dataOwnerStorageKey(session.dataOwnerId);
-  return path.join(safeStorageDir(), `im_owner_${ownerKey}_${name}.enc`);
-}
-
-interface SecretFile {
-  version: 2;
-  revision: string;
-  encrypted: string;
-}
-
-function readSecretFile(contents: string): { encrypted: string; versioned: boolean } {
-  // Legacy files are base64 ciphertext: "{" cannot be its first character.
-  // A file-level envelope cannot collide with any arbitrary decrypted secret.
-  if (!contents.startsWith('{')) return { encrypted: contents, versioned: false };
-  const value = JSON.parse(contents) as Partial<SecretFile> | null;
-  if (value?.version !== 2 || typeof value.revision !== 'string' || !SECRET_REVISION.test(value.revision)
-    || typeof value.encrypted !== 'string' || !value.encrypted) throw new Error('IM_SECRET_FILE_INVALID');
-  return { encrypted: value.encrypted, versioned: true };
-}
-
-/** Non-secret binding generation for durable IM output. Never returns credential bytes. */
-export function ownerScopedImSecretRevision(name: string): string {
-  const target = scopedSecretPath(name);
-  if (!target) throw new Error('IM_ACCOUNT_SCOPE_UNAVAILABLE');
-  const encrypted = readAtomicFileSync(target);
-  if (encrypted === null) return 'missing';
-  if (!readSecretFile(encrypted).versioned) {
-    // An unchanged pre-upgrade credential must still match its persisted
-    // outbox authorization. Do not rewrite the file or reauthorize entries:
-    // the next successful write installs the random revision atomically.
-    const stat = fs.statSync(target, { bigint: true });
-    return `${stat.dev}:${stat.ino}:${stat.mtimeNs}:${stat.ctimeNs}`;
-  }
-  return `sha256:${crypto.createHash('sha256').update(encrypted).digest('hex')}`;
-}
-
-function unlinkIfPresent(file: string): void {
-  try {
-    fs.unlinkSync(file);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-  }
-}
-
-function removeSecretFiles(target: string): void {
-  unlinkIfPresent(`${target}.bak`);
-  unlinkIfPresent(target);
-}
-
-function prepareSecretPath(name: string): string | null {
-  const scoped = scopedSecretPath(name);
-  if (!scoped) return null;
-  claimLegacyImPath(path.join(safeStorageDir(), `${name}.enc`), scoped);
-  return scoped;
-}
-
-/** Read a secret without collapsing a missing file and an I/O/decryption failure. */
-function readSecretResult(name: string): IMSecretReadResult {
-  try {
-    if (!safeStorage.isEncryptionAvailable()) return { kind: 'error' };
-    const target = prepareSecretPath(name);
-    if (!target) return { kind: 'error' };
-    const encrypted = readAtomicFileSync(target);
-    if (encrypted === null) return { kind: 'missing' };
-    return {
-      kind: 'value',
-      value: safeStorage.decryptString(Buffer.from(readSecretFile(encrypted).encrypted, 'base64')),
-    };
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { kind: 'missing' };
-    return { kind: 'error' };
-  }
-}
-
-/** @cindy/im secret adapter whose logical keys follow the active data owner. */
-/** Explicit preference reset needs a durable outcome instead of best-effort cleanup. */
-export function removeOwnerScopedImSecretStrict(name: string): void {
-  const target = prepareSecretPath(name);
-  if (!target) throw new Error('IM owner is unavailable');
-  try { fs.unlinkSync(target); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-}
-
-export const ownerScopedImSecrets: ImSecrets = {
-  isAvailable: () => safeStorage.isEncryptionAvailable() && scopedSecretPath('probe') !== null,
-  write(name, plaintext) {
-    try {
-      if (!safeStorage.isEncryptionAvailable()) return false;
-      const target = prepareSecretPath(name);
-      if (!target) return false;
-      fs.mkdirSync(path.dirname(target), { recursive: true });
-      const contents: SecretFile = { version: 2, revision: crypto.randomUUID(),
-        encrypted: safeStorage.encryptString(plaintext).toString('base64') };
-      atomicWriteFileSync(target, JSON.stringify(contents));
-      return true;
-    } catch {
-      return false;
-    }
+const secretStore = createOwnerScopedImSecretStore({
+  userDataDir: () => app.getPath('userData'),
+  ownerStorageKey: () => {
+    const { dataOwnerId } = getActiveAppSession();
+    return dataOwnerId ? dataOwnerStorageKey(dataOwnerId) : null;
   },
-  read(name) {
-    const result = readSecretResult(name);
-    return result.kind === 'value' ? result.value : null;
+  isAvailable: () => safeStorage.isEncryptionAvailable(),
+  encrypt: value => safeStorage.encryptString(value).toString('base64'),
+  decrypt: value => safeStorage.decryptString(Buffer.from(value, 'base64')),
+  claimLegacy: (name, target) => claimLegacyImPath(path.join(safeStorageDir(), `${name}.enc`), target),
+  legacyAbsent(name) {
+    // An eligible legacy file that failed to migrate can reappear on a later read.
+    const session = getActiveAppSession();
+    return session.mode !== 'cloud' || !session.dataOwnerId ||
+      !hasLegacyOwnerNamespaceClaim(session.dataOwnerId) ||
+      !fs.lstatSync(path.join(safeStorageDir(), `${name}.enc`), { throwIfNoEntry: false });
   },
-  readResult: readSecretResult,
-  remove(name) {
-    try {
-      const target = prepareSecretPath(name);
-      if (target) removeSecretFiles(target);
-    } catch {
-      // Legacy callers request best-effort removal.
-    }
-  },
-  removeConfirmed(name) {
-    try {
-      const target = prepareSecretPath(name);
-      if (!target) return false;
+});
 
-      // An eligible legacy file that failed to migrate can reappear on a later
-      // read. Confirm its absence for the owner allowed to claim it.
-      const session = getActiveAppSession();
-      if (session.mode === 'cloud' && session.dataOwnerId &&
-          hasLegacyOwnerNamespaceClaim(session.dataOwnerId)) {
-        const legacy = path.join(safeStorageDir(), `${name}.enc`);
-        if (fs.lstatSync(legacy, { throwIfNoEntry: false })) return false;
-      }
-      removeSecretFiles(target);
-      return true;
-    } catch {
-      return false;
-    }
-  },
-};
+export const ownerScopedImSecrets = secretStore.secrets;
+export const ownerScopedImSecretRevision = secretStore.revision;
+export const removeOwnerScopedImSecretStrict = secretStore.removeStrict;
 
 export const __testing = {
   legacyOwnerMarkerPath,
-  scopedSecretPath,
+  scopedSecretPath: secretStore.scopedSecretPath,
 };

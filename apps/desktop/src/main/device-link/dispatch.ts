@@ -1,4 +1,8 @@
-import { TASK_ACTIVITY_CAPABILITY, TASK_ACTIVITY_SNAPSHOT, type ForegroundHostTaskActivity } from '@cindy/device-link';
+import {
+  orcaWorkerModelSessionIds, readOrcaWorkerModelIdentity,
+  parseSessionDeletionStatusRequest, SESSION_DELETE_STATUS_CHANNEL,
+  TASK_ACTIVITY_CAPABILITY, TASK_ACTIVITY_SNAPSHOT, type ForegroundHostTaskActivity,
+} from '@cindy/device-link';
 import type { readUsageWidgetSnapshot } from '../quota-overview/service.js';
 import type { configureStandbyGuestCleanup } from './providerShareAvailabilityGuests.js';
 import type { prepareShareAvailability } from './providerShareAvailability.js';
@@ -9,6 +13,9 @@ import type { readKimiCodingAccountUsage, readOpenCodeGoAccountUsage, readZhipuC
 import { PROVIDER_SHARE_INSIGHTS_CHANNEL } from '../../shared/providerShareInsights.js';
 import { PROVIDER_SHARE_AGENT_NET_LINK_CHANNEL } from '../../shared/providerShareAgentNetLink.js';
 import { sharedTaskRecoveryError } from '../../shared/sharedTaskRecovery.js';
+import { GITHUB_PLUGIN_ORIGIN_CAPABILITY, isGithubPluginWriteInvoke } from '../../shared/githubReadInvoke.js';
+import { providerShareDelegationErrorKind } from './providerShareDelegationChecks.js';
+import { isIpcError } from '../../shared/ipc-errors.js';
 import { hasRichAnswer, compactRichAnswer, richAnswerText } from '@cindy/maker-shared/rich-answer';
 import type { RemoteAgentLimitUsage } from '../../shared/remoteAgentLimits.js';
 import type { executeTaskTags, TASK_TAG_CHANNEL } from '../localDb/ipc/taskTags.js';
@@ -17,12 +24,16 @@ import type { TaskTagRequest } from '@cindy/maker-shared';
 import type { TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
 import {
   AGENT_NET_SWITCH_CHANNEL,
+  DEVICE_REMOTE_SETTINGS_CHANNEL,
   PEER_APP_UPDATE_CHANNEL,
+  WOL_WAKE_CHANNEL,
   FILE_PEER_CHANNEL,
   isFilePeerStreamTransfer,
   REMOTE_AGENT_CHANNEL,
   SETUP_SNAPSHOT_CHANNEL,
   SETUP_TRANSFER_CHANNEL,
+  SSH_ACCESS_CHANNEL,
+  sshAccessErrorCode,
   TASK_MIGRATION_CHANNEL,
   encodeSessionTagCatalog,
   decodeSessionTagCatalog,
@@ -96,6 +107,7 @@ import {
   REMOTE_INVOKE_ALLOWLIST,
   REMOTE_REVIEW_EXTERNAL_INPUT_CHANNELS,
   topicForPush,
+  isBotGroupViewTopic,
   DL_SUBSCRIBE_CHANNEL,
   DL_UNSUBSCRIBE_CHANNEL,
   DL_MEDIA_FETCH_CHANNEL,
@@ -106,15 +118,23 @@ import {
   CONTROLLER_CAPABILITY_PROVIDER_PICKER_V1,
   type ProviderPickerModel,
   DL_VOICE_DICTIONARY_GET_CHANNEL,
+  DL_VOICE_DICTIONARY_MUTATE_CHANNEL,
+  DL_VOICE_CALL_CHANNEL,
+  DL_VOICE_CALL_EVENT_CHANNEL,
   DL_TELEGRAM_STATUS_CHANNEL,
   DL_TELEGRAM_SET_ONLINE_CHANNEL,
   DL_USAGE_WIDGET_SNAPSHOT_CHANNEL,
   SESSION_ACTIVITY_CHANNEL,
   SESSION_SYNC_CHANNEL,
   MAKER_EVENT_BATCH_CHANNEL,
+  CONTROLLER_CAPABILITY_HISTORY_RELINK_FOLDED_V1,
   CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1,
+  CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
   CONTROLLER_CAPABILITY_PLUGIN_ENGINE_SWITCH_INTENT_V1,
   CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1,
+  CONTROLLER_CAPABILITY_EXACT_MESSAGE_NOT_FOUND_V1,
+  CONTROLLER_CAPABILITY_UNSENT_INPUTS_V1,
+  withoutUnsentInputs,
   DEVICE_LINK_CAPABILITY_COMPACT_MESSAGE_HISTORY_V1,
   DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
   DEVICE_LINK_CAPABILITY_GITHUB_READ_V1,
@@ -147,7 +167,7 @@ import { isModelVisible } from '@cindy/model-providers/sections';
 import type { app } from 'electron';
 import type { remoteDesktop, requestRemoteDesktop } from '../remote-desktop';
 import type { remoteCredentialHost } from '../remote-desktop/credentialHost';
-import { ORCA_REMOTE_WORKER_OPEN_CHANNEL, REMOTE_DESKTOP_CHANNEL } from '@cindy/device-link';
+import { ORCA_REMOTE_WORKER_MODELS_CHANNEL, ORCA_REMOTE_WORKER_OPEN_CHANNEL, REMOTE_DESKTOP_CHANNEL, type OrcaRemoteWorkerModelsResult } from '@cindy/device-link';
 import { SESSION_INVOKE_REPLAY, type PeerInvokePayload, type PeerLinks } from '@cindy/agent-net';
 import { isDeferredHistoryPush, deferredToolBoundary, buildHistoryWorkPatch, thinkingDeltaUpdatesWorkLine } from './historyViewPush';
 import { clearHistoryViewDeltas, withoutHistoryViewDeltaToken } from './historyViewDelta';
@@ -158,20 +178,29 @@ import { projectMobileMessagePage, projectMobileToolPush } from './mobileToolPro
 import { createToolBodyPushProjector } from './toolBodyProjection';
 import { createToolResultLiveLimiter } from './toolResultLiveLimit';
 import { normalizeSessionProviderId } from '../maker-host/session-provider-store.js';
-import type { readDeviceLinkSettings } from './settings-store.desktop';
+import type { DeviceLinkSettings, readDeviceLinkSettings } from './settings-store.desktop';
 import type { noteControllerAccessAllowed, noteControllerAccessDenied, syncRemoteControlAccessGeneration } from './remoteControlAccess.js';
-import { PLUGIN_OAUTH_CHANNEL, PROVIDER_GROUP_REMOTE_CHANNEL } from '@cindy/device-link';
+import {
+  CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
+  PLUGIN_ENGINES_CHANGED_CHANNEL,
+  PLUGIN_OAUTH_CHANNEL,
+  PROVIDER_GROUP_CHANGED_CHANNEL,
+  PROVIDER_GROUP_REMOTE_CHANNEL,
+} from '@cindy/device-link';
+import { CONTROLLED_MODEL_CATALOG_CHANGED } from '../../shared/controlledModelCatalog.js';
 import type { requestPluginOauth, invalidatePluginOauth } from '../plugin-oauth/runtime.js';
 import type { dispatchLocalInvoke } from './invoke-registry';
 import type {
   assertRemoteBotInvocationAllowed, projectRemoteSessionResult, projectRemoteBotPush,
   hasRemoteBotSessionLookup, setRemoteBotSessionLookup,
 } from './remoteBotSessionBoundary.js';
-import { getControllerPlatform } from './controllerPlatform';
+import { getControllerPlatform, isMobilePlatform, supportsRemoteGhostGrantPlatform } from './controllerPlatform';
 import { getDeviceLinkInvokeContext, runDeviceLinkInvokeContext } from './invoke-context';
+import { ORCA_WORKER_PERMISSION_PREFERENCE } from '@cindy/device-link';
 import {
   redactInputProjectionForSharedGuest,
   redactMessageRowForSharedGuest,
+  redactSessionRowForSharedGuest,
   redactSharedGuestPush,
 } from './sharedTaskMessageOrigin';
 import { isProviderSharePeer, isScopedPeer, isSharedTaskPeer, parseProviderSharePeer, PROVIDER_SHARE_RELAY_CAPABILITY, SHARED_TASK_CAPABILITY } from '@cindy/device-link';
@@ -183,7 +212,7 @@ import type { admitSharedTaskFsWatchTopics } from './sharedTaskFileAccess.js';
 import type { transcribeRemoteVoiceInput } from './voiceTranscribe';
 import type { readTelegramRemoteStatus, setTelegramRemoteOnline } from './telegramRemoteControl';
 import type { adviseAndRecordVoiceInputDictionaryLearning } from '../voice-input/index.js';
-import type { buildMobileDictionarySnapshot } from '../voice-input/dictionarySyncDriver.js';
+import type { buildMobileDictionarySnapshot, mutateMobileDictionary } from '../voice-input/dictionarySyncDriver.js';
 import type {
   setBroadcastTapListener,
 } from './broadcast-tap';
@@ -195,8 +224,13 @@ import { ScheduleEventPushStage } from './scheduleEventPushStage';
 import { createPushFailureLog } from './pushFailureLog';
 import * as subscriptions from './subscriptions';
 import { LEGACY_TOPIC, type ActiveController } from './subscriptions';
-import { MAKER_PUSH } from '../maker-ipc/channels.js';
+import {
+  createRemoteExecutionTracker,
+  type RemoteDesktopSessionActivity,
+} from './remoteExecutionTracker.js';
+import { MAKER_INVOKE, MAKER_PUSH } from '../maker-ipc/channels.js';
 import type { RECOVERY_CHECKPOINT_MARKER } from '../maker-ipc/recoveryCoordinator.js';
+import { stripGhostGrantPreviewsForRemote } from '../cindy-brain/interactionProjection.js';
 import type {
   sanitizeBotAuthorizationMetaForRemote,
   projectInteractionDismissedForRemote,
@@ -232,6 +266,8 @@ export interface ProviderShareAccessPort {
   guestAccess(controller: string): { shareId: string; memberId: string; providerId: string } | null;
   /** Catalog invalidation comes only from the share owner, never a delegated executor. */
   catalogGuestAccess?(controller: string): { shareId: string; memberId: string; providerId: string } | null;
+  /** 分享快照代次：成员/分享变更时递增，用于使短时只读目录快照立即失效。 */
+  revision?(): number;
   /** 不认识的受邀者连进来时按需刷新一次分享快照。 */
   ensureKnown(controller: string): Promise<void>;
   hasShares(): boolean;
@@ -306,6 +342,37 @@ export interface PeerAppUpdateRemoteHandler {
   handle(raw: unknown, controllerDeviceId: string, controllerName: string): Promise<unknown>;
 }
 
+/**
+ * 远程设备设置（全设备通用）：同账号电脑读写本机的 Cindy 设置（域名/修订号/操作日志及
+ * management 票据模型）。Main 或 Host 在启动时注入，未就绪时明确拒绝。
+ */
+export interface DeviceRemoteSettingsRemoteHandler {
+  handle(
+    raw: unknown,
+    controllerDeviceId: string,
+    assertAccessCurrent: () => void,
+  ): Promise<unknown>;
+}
+
+export interface WolRemoteHandlerContext {
+  controllerPlatform: string | null;
+  isMobileController: boolean;
+  assertAccessCurrent: () => void;
+}
+
+/**
+ * 同局域网 Cindy 代理 WOL 远程唤醒与可选电源闭环：仅同账号设备可用，
+ * 共享任务访客与供应商分享受邀者在 dispatch 拦截拒绝；原始网卡资料（op: 'profile'）
+ * 仅允许同账号获准桌面/Host 代理拉取，手机仅可获取脱敏摘要（op: 'probe'）。
+ */
+export interface WolRemoteHandler {
+  handle(
+    raw: unknown,
+    controllerDeviceId: string,
+    context?: WolRemoteHandlerContext,
+  ): Promise<unknown>;
+}
+
 // Local renderer IPC keeps its sender guard; remote mutations enter the shared action here.
 type RemoteTurnChangeAction = (
   sessionId: unknown, id: unknown, action: unknown, assertAccess: () => Promise<void>,
@@ -364,6 +431,8 @@ interface InFlightRemoteInvoke {
   bytes: number;
   fingerprint: string;
   linkEpoch: number;
+  coalescedWaiter?: boolean;
+  coalescedWaiters?: number;
 }
 interface QueuedRemoteInvokeResult {
   src: string;
@@ -374,6 +443,7 @@ interface QueuedRemoteInvokeResult {
   fingerprint?: string;
   bytes: number;
   queuedAt: number;
+  coalescedWaiter?: boolean;
 }
 
 /** 列表或共享任务订阅恢复时通知 host 定向补发活动状态。 */
@@ -462,10 +532,32 @@ interface TruncationState {
 
 type SharedProviderView = { agents: string[]; models: Record<string, string[]>; fastAllowed: boolean };
 
+export interface DaemonInboundLink {
+  srcDeviceId: string;
+  connectionEpoch: number;
+  linkGeneration: number;
+  controllerName?: string;
+  capabilities: string[];
+}
+
+export interface DaemonInboundBridge {
+  isOnline(): boolean;
+  getConnectionEpoch(): number;
+  getPeerLinkGeneration(peer: string): number;
+  sendPush(
+    dst: string,
+    channel: string,
+    payload: unknown,
+    guard?: { connectionEpoch: number; linkGeneration: number },
+    ownerStamp?: PushOwnerStamp,
+  ): void;
+}
+
 /** Platform-owned IO; the transport, authorization and replay rules below are shared. */
 export interface InboundDispatchPorts {
   /** A platform only advertises services actually assembled by its launcher. */
   sameAccountCapabilities?: () => string[];
+  allowBotGroupViewTopics?: boolean;
   readUsageWidgetSnapshot?: typeof readUsageWidgetSnapshot;
   configureStandbyGuestCleanup?: typeof configureStandbyGuestCleanup;
   prepareShareAvailability?: typeof prepareShareAvailability;
@@ -492,8 +584,8 @@ export interface InboundDispatchPorts {
   syncRemoteControlAccessGeneration: typeof syncRemoteControlAccessGeneration;
   requestPluginOauth?: typeof requestPluginOauth;
   invalidatePluginOauth?: typeof invalidatePluginOauth;
-  /** An omitted verdict leaves channel handling to the existing IPC path. */
-  hasLocalChannel?: (channel: string) => boolean | undefined;
+  /** A launcher may implement only a tagged request. An omitted verdict leaves handling to the existing IPC path. */
+  hasLocalChannel?: (channel: string, args?: readonly unknown[]) => boolean | undefined;
   dispatchLocalInvoke: typeof dispatchLocalInvoke;
   assertRemoteBotInvocationAllowed: typeof assertRemoteBotInvocationAllowed;
   projectRemoteSessionResult: typeof projectRemoteSessionResult;
@@ -512,9 +604,10 @@ export interface InboundDispatchPorts {
   admitSharedTaskFsWatchTopics: typeof admitSharedTaskFsWatchTopics;
   transcribeRemoteVoiceInput?: typeof transcribeRemoteVoiceInput;
   readTelegramRemoteStatus?: typeof readTelegramRemoteStatus;
-  setTelegramRemoteOnline?: typeof setTelegramRemoteOnline;
+  setTelegramRemoteOnline?: (request: unknown, controllerDeviceId: string) => ReturnType<typeof setTelegramRemoteOnline>;
   adviseAndRecordVoiceInputDictionaryLearning?: typeof adviseAndRecordVoiceInputDictionaryLearning;
   buildMobileDictionarySnapshot?: typeof buildMobileDictionarySnapshot;
+  mutateMobileDictionary?: typeof mutateMobileDictionary;
   setBroadcastTapListener: typeof setBroadcastTapListener;
   broadcastTap: typeof broadcastTap;
   RECOVERY_CHECKPOINT_MARKER: typeof RECOVERY_CHECKPOINT_MARKER;
@@ -522,6 +615,32 @@ export interface InboundDispatchPorts {
   projectInteractionDismissedForRemote: typeof projectInteractionDismissedForRemote;
   projectInteractionRequestForRemote: typeof projectInteractionRequestForRemote;
   remoteWorkingDirRejectionToIpcError: typeof remoteWorkingDirRejectionToIpcError;
+  /**
+   * The running SSH access target (ssh-access/sshAccessTargetCore.ts), read per request because it starts and stops
+   * with the signed-in account. Absent or null: `device-link:ssh-access:v1` answers [SSH_ACCESS_UNAVAILABLE].
+   */
+  sshAccessTarget?: () => SshAccessDispatchTarget | null;
+  /**
+   * Remote companion realtime voice call bridge (`voice-conversation/remoteBridge.ts`).
+   * Same-account only; absent or null answers [VOICE_CALL_UNAVAILABLE].
+   */
+  remoteVoiceCall?: () => RemoteVoiceCallDispatchTarget | null;
+}
+
+/** What the dispatcher needs from the SSH access target: one admitted same-account desktop's request. */
+export interface SshAccessDispatchTarget {
+  handleRemote(controller: string, raw: unknown): Promise<unknown>;
+}
+
+/** What the dispatcher needs from the remote voice call bridge. */
+export interface RemoteVoiceCallDispatchTarget {
+  handleInvoke(
+    controllerDeviceId: string,
+    rawRequest: unknown,
+    sendPush: (channel: typeof DL_VOICE_CALL_EVENT_CHANNEL, payload: unknown) => void,
+  ): Promise<unknown>;
+  controllerGone(controllerDeviceId: string): void;
+  endAll(): void;
 }
 
 /**
@@ -540,7 +659,6 @@ export function createInboundDispatch(ports: InboundDispatchPorts) {
   const {
     readUsageWidgetSnapshot = unavailable('readUsageWidgetSnapshot'),
     configureStandbyGuestCleanup,
-    prepareShareAvailability = unavailable('prepareShareAvailability'),
     readZhipuCodingPlanAccountUsage,
     isRemoteProviderInvocationAllowed,
     readKimiCodingAccountUsage = unavailable('readKimiCodingAccountUsage'),
@@ -551,7 +669,6 @@ export function createInboundDispatch(ports: InboundDispatchPorts) {
     stopFilePeers,
     requestTaskMigration = unavailable('requestTaskMigration'),
     delegatedProviderShareGuestAccess,
-    locallyProvenProviderShareDelegation,
     delegatedProviderShareLeases,
     invalidateProviderShareDelegation,
     app,
@@ -586,6 +703,7 @@ export function createInboundDispatch(ports: InboundDispatchPorts) {
     setTelegramRemoteOnline = unavailable('setTelegramRemoteOnline'),
     adviseAndRecordVoiceInputDictionaryLearning = unavailable('adviseAndRecordVoiceInputDictionaryLearning'),
     buildMobileDictionarySnapshot = unavailable('buildMobileDictionarySnapshot'),
+    mutateMobileDictionary = unavailable('mutateMobileDictionary'),
     setBroadcastTapListener,
     broadcastTap,
     RECOVERY_CHECKPOINT_MARKER,
@@ -593,6 +711,8 @@ export function createInboundDispatch(ports: InboundDispatchPorts) {
     projectInteractionDismissedForRemote,
     projectInteractionRequestForRemote,
     remoteWorkingDirRejectionToIpcError,
+    sshAccessTarget,
+    remoteVoiceCall,
   } = ports;
 
 
@@ -631,6 +751,20 @@ const LEGACY_DEVICE_LINK_LOGO_KINDS: ReadonlySet<ProviderLogoKind> = new Set([
 
 /** 控制端名展示上限,挡掉远端塞超长字符串撑爆被控端状态条 */
 const MAX_CONTROLLER_NAME_LEN = 64;
+/**
+ * Topic-protocol capabilities that only exist on modern clients implementing
+ * explicit `device-link:subscribe` (`sessions` vs `session:<id>`). Receiving any
+ * of these in `link-open` proves the peer will subscribe explicitly, so the host
+ * must not provisionally install the pre-topic legacy `'*'` wildcard.
+ */
+const MODERN_TOPIC_CONTROLLER_CAPABILITIES: ReadonlySet<string> = new Set([
+  DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
+  CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1,
+  CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1,
+  CONTROLLER_CAPABILITY_HISTORY_RELINK_FOLDED_V1,
+  CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
+]);
+
 const MAX_CONTROLLER_CAPABILITIES = 32;
 const MAX_CONTROLLER_CAPABILITY_LEN = 80;
 const REMOTE_MESSAGE_CHANNELS: ReadonlySet<string> = new Set([
@@ -827,6 +961,7 @@ let providerShareAccess: ProviderShareAccessPort | null = null;
 
 function setProviderShareAccess(port: ProviderShareAccessPort | null): void {
   providerShareAccess = port;
+  invalidateSharedProviderCatalogCache();
 }
 
 function providerShareGuestAccess(controller: string): ReturnType<ProviderShareAccessPort['guestAccess']> {
@@ -835,7 +970,8 @@ function providerShareGuestAccess(controller: string): ReturnType<ProviderShareA
 
 /** Empty invalidation only, scoped to the currently authorized shared provider. Never subscribe guests to owner topics. */
 function notifyProviderShareCatalogChanged(providerId: string): void {
-  for (const peer of acceptedLinkControllers) {
+  invalidateSharedProviderCatalogCache();
+  for (const peer of acceptedLinkControllers.keys()) {
     const catalogAccess = providerShareAccess?.catalogGuestAccess
       ? providerShareAccess.catalogGuestAccess(peer) : providerShareGuestAccess(peer);
     if (!isProviderSharePeer(peer) || catalogAccess?.providerId !== providerId) continue;
@@ -862,6 +998,7 @@ function logProviderShareDenial(src: string, where: string, reason?: string): vo
 let remoteAgentHandler: RemoteAgentHandler | null = null;
 
 async function revalidateRemoteModelAccess(): Promise<void> {
+  invalidateSharedProviderCatalogCache();
   await remoteAgentHandler?.revalidateModelAccess?.();
 }
 
@@ -872,6 +1009,7 @@ let providerGroupRemoteHandler: ProviderGroupRemoteHandler | null = null;
 
 function setProviderGroupRemoteHandler(handler: ProviderGroupRemoteHandler | null): void {
   providerGroupRemoteHandler = handler;
+  invalidateSharedProviderCatalogCache();
 }
 
 /** The owner's browser reaches provider management through the settings relay. */
@@ -897,6 +1035,16 @@ let peerAppUpdateRemoteHandler: PeerAppUpdateRemoteHandler | null = null;
 
 function setPeerAppUpdateRemoteHandler(handler: PeerAppUpdateRemoteHandler | null): void {
   peerAppUpdateRemoteHandler = handler;
+}
+let deviceRemoteSettingsRemoteHandler: DeviceRemoteSettingsRemoteHandler | null = null;
+
+function setDeviceRemoteSettingsRemoteHandler(handler: DeviceRemoteSettingsRemoteHandler | null): void {
+  deviceRemoteSettingsRemoteHandler = handler;
+}
+let wolRemoteHandler: WolRemoteHandler | null = null;
+
+function setWolRemoteHandler(handler: WolRemoteHandler | null): void {
+  wolRemoteHandler = handler;
 }
 
 const cloudPrivateInvokeHandlers = new Map<string, CloudPrivateInvokeHandler>();
@@ -1165,14 +1313,30 @@ function projectInvokeResultForTunnel(
     ))) {
     const complete = !Array.isArray(result);
     const rows = Array.isArray(result) ? result : (result as { sessions: unknown[] }).sessions;
+    const workerModelIds = new Set(sameAccountController ? orcaWorkerModelSessionIds(options) : []);
     const projected = rows.map((item: unknown) => {
       if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
       const row = item as Record<string, unknown>;
+      const workerModelIdentity = typeof row.sessionId === 'string' && workerModelIds.has(row.sessionId)
+        ? readOrcaWorkerModelIdentity(row.workerModelIdentity) : undefined;
       return {
         sessionId: row.sessionId,
         isTurnRunning: row.isTurnRunning,
+        ...(workerModelIdentity ? { workerModelIdentity } : {}),
         ...(typeof row.activityPhase === 'string' && typeof row.activityAttention === 'boolean'
           ? { activityPhase: row.activityPhase, activityAttention: row.activityAttention } : {}),
+        ...(typeof row.activityStartedAtMs === 'number' ? { activityStartedAtMs: row.activityStartedAtMs } : {}),
+        ...(typeof row.activityLastActivityAtMs === 'number' ? { activityLastActivityAtMs: row.activityLastActivityAtMs } : {}),
+        ...(row.worktreeProvisioningStatus === 'provisioning' || row.worktreeProvisioningStatus === 'failed'
+          ? {
+              worktreeProvisioningStatus: row.worktreeProvisioningStatus,
+              ...(row.worktreeProvisioningStage === 'queued' || row.worktreeProvisioningStage === 'creating'
+                ? { worktreeProvisioningStage: row.worktreeProvisioningStage } : {}),
+              ...(typeof row.worktreeProvisioningStartedAt === 'number'
+                ? { worktreeProvisioningStartedAt: row.worktreeProvisioningStartedAt } : {}),
+              ...(typeof row.worktreeProvisioningError === 'string'
+                ? { worktreeProvisioningError: row.worktreeProvisioningError.slice(0, 300) } : {}),
+            } : {}),
       };
     });
     return complete ? { format: 'active-sessions-v2', sessions: projected } : projected;
@@ -1196,8 +1360,50 @@ function projectInvokeResultForTunnel(
       manual: row.manual,
       recurring: row.recurring,
       intervalMs: row.intervalMs,
+      // 保留来源，让控制端归档确认区分可删的用户自动化与不可删的仓库/项目自动化。
+      ...(row.source === 'user' || row.source === 'project' || row.source === 'bot'
+        ? { source: row.source }
+        : {}),
       // 保留运行模式与旧控制端兼容；当前归档提醒包含持续会话，运行时恢复原普通任务。
       ...(row.persistentSession === true ? { persistentSession: true } : {}),
+    }));
+  }
+  // Opt-in directory summary projection before tunnel serialization: thousands of automations
+  // with multi-KB prompts / preRunHooks can otherwise exceed MAX_TRANSPORT_MESSAGE_BYTES (4 MiB).
+  // Calls without `{ summaryOnly: true }` keep the full list contract unchanged.
+  if (channel === 'maker:schedule:list'
+    && scheduleOptions && typeof scheduleOptions === 'object'
+    && (scheduleOptions as { summaryOnly?: unknown }).summaryOnly === true
+    && Array.isArray(result)) {
+    return result.map((row) => ({
+      id: row.id,
+      name: row.name,
+      status: row.status,
+      ...(row.executionMode === 'agent' || row.executionMode === 'script'
+        ? { executionMode: row.executionMode } : {}),
+      ...(row.source === 'user' || row.source === 'project' || row.source === 'bot'
+        ? { source: row.source } : {}),
+      ...(typeof row.projectConfigId === 'string' ? { projectConfigId: row.projectConfigId } : {}),
+      ...(row.kind === 'cron' ? { kind: row.kind } : {}),
+      ...(typeof row.cronExpr === 'string' ? { cronExpr: row.cronExpr } : {}),
+      ...(typeof row.timezone === 'string' ? { timezone: row.timezone } : {}),
+      ...(typeof row.recurring === 'boolean' ? { recurring: row.recurring } : {}),
+      ...(typeof row.manual === 'boolean' ? { manual: row.manual } : {}),
+      ...(typeof row.intervalMs === 'number' ? { intervalMs: row.intervalMs } : {}),
+      ...(typeof row.agentKind === 'string' ? { agentKind: row.agentKind } : {}),
+      ...(row.workspaceKind === 'project' || row.workspaceKind === 'dialogue'
+        ? { workspaceKind: row.workspaceKind } : {}),
+      ...(typeof row.workingDir === 'string' ? { workingDir: row.workingDir } : {}),
+      ...(typeof row.targetSessionId === 'string' ? { targetSessionId: row.targetSessionId } : {}),
+      ...(row.persistentSession === true ? { persistentSession: true } : {}),
+      ...(row.silentWhenIdle === true ? { silentWhenIdle: true } : {}),
+      ...(row.createdAt !== undefined ? { createdAt: row.createdAt } : {}),
+      ...(row.updatedAt !== undefined ? { updatedAt: row.updatedAt } : {}),
+      ...(row.lastFiredAt !== undefined ? { lastFiredAt: row.lastFiredAt } : {}),
+      ...(row.lastFinishedAt !== undefined ? { lastFinishedAt: row.lastFinishedAt } : {}),
+      ...(row.nextFireAt !== undefined ? { nextFireAt: row.nextFireAt } : {}),
+      ...(row.expireAt !== undefined ? { expireAt: row.expireAt } : {}),
+      summaryOnly: true as const,
     }));
   }
   if (channel !== 'maker:provider:list') {
@@ -1275,17 +1481,22 @@ function projectInvokeResultForTunnel(
     }
     // A display-only capability survives route redaction. Never forward a stored hint.
     delete rest.zhipuCodingPlanUsage;
+    delete rest.zhipuCodingPlanUsageAgents;
+    const runtimeAgents = ['claude-code', 'codex', 'pi'] as const;
     const view = p as unknown as import('@cindy/model-providers').ProviderView;
     if (sameAccountController && readZhipuCodingPlanAccountUsage && view.remoteInvocationEnabled === true
-      && view.connected && !view.suspended && !view.removed && view.auth?.method === 'apiKey'
-      && Object.values(view.routing ?? {}).some(isZhipuCodingPlanRoute)) rest.zhipuCodingPlanUsage = true;
+      && view.connected && !view.suspended && !view.removed && view.auth?.method === 'apiKey') {
+      const zhipuAgents = runtimeAgents.filter(agent => isZhipuCodingPlanRoute(view.routing?.[agent]));
+      if (zhipuAgents.length > 0) {
+        rest.zhipuCodingPlanUsage = true;
+        rest.zhipuCodingPlanUsageAgents = zhipuAgents;
+      }
+    }
     delete rest.kimiCodingUsageAgents;
-    const kimiAgents = (['claude-code', 'codex', 'pi'] as const)
-      .filter(agent => isKimiCodingProvider(p as unknown as import('@cindy/model-providers').Provider, agent));
+    const kimiAgents = runtimeAgents.filter(agent => isKimiCodingProvider(view, agent));
     if (kimiAgents.length) rest.kimiCodingUsageAgents = kimiAgents;
     delete rest.opencodeGoUsageAgents;
-    const opencodeGoAgents = (['claude-code', 'codex', 'pi'] as const)
-      .filter(agent => isOpenCodeGoProvider(p as unknown as import('@cindy/model-providers').Provider, agent));
+    const opencodeGoAgents = runtimeAgents.filter(agent => isOpenCodeGoProvider(view, agent));
     if (opencodeGoAgents.length) rest.opencodeGoUsageAgents = opencodeGoAgents;
     rest.routing = projectRoutingForDisplay(p.routing);
     return rest;
@@ -1303,8 +1514,10 @@ function projectInvokeResultForTunnel(
   };
 }
 
-/** 持有 client 的引用(转发 push 用);wireInboundDispatch 接入时设置。 */
+/** 持有 client 的引用(转发 push 用);wireInboundDispatch 或独立守护进程桥接入时设置。 */
 let activeClient: PeerLinks | null = null;
+let embeddedClient: PeerLinks | null = null;
+let daemonBridgeClient: PeerLinks | null = null;
 
 /**
  * presence「显式离线」判据(index.ts 接线,那里持有权威 presence 视图):返回 true
@@ -1387,6 +1600,16 @@ const REMOTE_INVOKE_IN_FLIGHT_PER_CONTROLLER_LIMIT = 16;
  */
 const REMOTE_INVOKE_INTERACTIVE_EXTRA_PER_CONTROLLER = 2;
 const REMOTE_INVOKE_INTERACTIVE_EXTRA_GLOBAL = 4;
+/**
+ * Coalesced waiters join an existing in-flight listing read without starting a new
+ * handler execution, so a full execution queue (16/64) must not reject them.
+ * Waiters still stay strictly bounded per flight, per controller, and globally
+ * (aligned with outbox fan-out limits) and always remain subject to the shared
+ * per-controller / global byte limits.
+ */
+const REMOTE_INVOKE_COALESCED_WAITERS_PER_FLIGHT_LIMIT = REMOTE_INVOKE_IN_FLIGHT_PER_CONTROLLER_LIMIT - 1;
+const REMOTE_INVOKE_COALESCED_WAITERS_PER_CONTROLLER_LIMIT = REMOTE_INVOKE_IN_FLIGHT_PER_CONTROLLER_LIMIT;
+const REMOTE_INVOKE_COALESCED_WAITERS_GLOBAL_LIMIT = REMOTE_INVOKE_IN_FLIGHT_LIMIT;
 const REMOTE_INVOKE_IN_FLIGHT_BYTES = 16 * 1024 * 1024;
 const REMOTE_INVOKE_IN_FLIGHT_PER_CONTROLLER_BYTES = 4 * 1024 * 1024;
 /**
@@ -1460,9 +1683,11 @@ const completedRemoteInvokeResults = new Map<string, CachedRemoteInvokeResult>()
 let completedRemoteInvokeResultBytes = 0;
 const inFlightRemoteInvokeResults = new Map<string, InFlightRemoteInvoke>();
 let inFlightRemoteInvokeBytes = 0;
+let inFlightCoalescedWaiterCount = 0;
 const remoteListingFlights = new Map<string, InFlightRemoteInvoke>();
 const remoteInvokeResultOutbox = new Map<string, QueuedRemoteInvokeResult>();
 let remoteInvokeResultOutboxBytes = 0;
+let remoteInvokeResultOutboxCoalescedWaiterCount = 0;
 let remoteInvokeResultOutboxTimer: ReturnType<typeof setTimeout> | null = null;
 /** 显式 link-close/撤权世代；旧世代仍在执行的 IPC 完成后不得把结果送进新链路。 */
 const remoteInvokeLinkEpoch = new Map<string, number>();
@@ -1480,7 +1705,35 @@ function remoteInvokeEpoch(deviceId: string): string {
 /** Controllers that have demonstrated topic-subscription support in this process/account epoch. */
 const topicSubscriptionControllers = new Set<string>();
 /** 已成功 accept、尚未显式 close 的控制端；可无 active topic(现代重连等待 subscribe)。 */
-const acceptedLinkControllers = new Set<string>();
+const acceptedLinkControllers = new Map<string, {
+  connection: PeerLinks;
+  epoch: number;
+  generation: number;
+  background: boolean;
+  catalogInvalidations: boolean;
+  githubPluginOrigin: boolean;
+  /** The same-account link-open (request id and payload) this link answered; a repeated copy does not reset it. */
+  openKey?: string;
+  pendingCatalog?: LatestStatePushStage;
+  pendingPluginCatalog?: LatestStatePushStage;
+}>();
+
+function clearAcceptedControllerLinks(): void {
+  for (const link of acceptedLinkControllers.values()) {
+    link.pendingCatalog?.dispose();
+    link.pendingPluginCatalog?.dispose();
+  }
+  acceptedLinkControllers.clear();
+}
+
+/** A new acceptance after deactivation cannot revive work from the old link. */
+function captureInboundController(peer: string): () => boolean {
+  const link = acceptedLinkControllers.get(peer);
+  return () => !!link && acceptedLinkControllers.get(peer) === link && !!activeClient &&
+    connectionOf(activeClient, peer) === link.connection &&
+    link.connection.getConnectionEpoch() === link.epoch &&
+    link.connection.getPeerLinkGeneration(peer) === link.generation;
+}
 /**
  * 当前 active controller 所属的 relay connection generation。
  * DEVICE_OFFLINE 事件带 generation，旧 socket 的迟到事实不能清掉新链路。
@@ -1564,8 +1817,15 @@ function readConnectionEpoch(client: PeerLinks): number | undefined {
   return candidate.getConnectionEpoch?.();
 }
 
-function markControllerLinkActive(client: PeerLinks, deviceId: string): void {
-  const epoch = readConnectionEpoch(connectionOf(client, deviceId));
+/**
+ * `sameLink`：client 只原样重发了这条入站链路的 accept（重复的同一 link-open），且连接与连接代次都没变。入站链路没换，只把
+ * 记录的链路代次原位更新（互控时出站 accept 也推进它），不换记录，保留待发的目录状态，已捕获的守卫照常有效。
+ */
+function markControllerLinkActive(
+  client: PeerLinks, deviceId: string, capabilities: readonly string[] = [], sameLink = false,
+): void {
+  const connection = connectionOf(client, deviceId);
+  const epoch = readConnectionEpoch(connection);
   if (epoch !== undefined) controllerConnectionEpochByDevice.set(deviceId, epoch);
   const candidate = client as PeerLinks & {
     getPeerLinkGeneration?: (peerDeviceId: string) => number;
@@ -1573,6 +1833,23 @@ function markControllerLinkActive(client: PeerLinks, deviceId: string): void {
   const linkGeneration = candidate.getPeerLinkGeneration?.(deviceId);
   if (linkGeneration !== undefined) {
     controllerLinkGenerationByDevice.set(deviceId, linkGeneration);
+  }
+  const previous = acceptedLinkControllers.get(deviceId);
+  const background = capabilities.includes(DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1);
+  const catalogInvalidations = background && capabilities.includes(CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1);
+  // Learn authority from link-open only. A generic subscribe cannot attest a Host-origin write.
+  const githubPluginOrigin = capabilities.includes(GITHUB_PLUGIN_ORIGIN_CAPABILITY);
+  const generation = connection.getPeerLinkGeneration?.(deviceId) ?? 0;
+  if (sameLink && previous?.connection === connection && previous.epoch === (epoch ?? 0)) {
+    previous.generation = generation;
+    return;
+  }
+  if (!previous || previous.connection !== connection || previous.epoch !== (epoch ?? 0) ||
+      previous.generation !== generation || previous.background !== background ||
+      previous.catalogInvalidations !== catalogInvalidations || previous.githubPluginOrigin !== githubPluginOrigin) {
+    previous?.pendingCatalog?.dispose();
+    previous?.pendingPluginCatalog?.dispose();
+    acceptedLinkControllers.set(deviceId, { connection, epoch: epoch ?? 0, generation, background, catalogInvalidations, githubPluginOrigin });
   }
 }
 
@@ -1629,12 +1906,26 @@ function clearControllerDisplayNames(): void {
   fallbackControllerNameByDevice.clear();
 }
 
+const remoteExecutionTracker = createRemoteExecutionTracker({
+  onChanged: () => syncForwarding(),
+});
+
+function setRemoteDesktopSessionActivity(session: RemoteDesktopSessionActivity | null): void {
+  remoteExecutionTracker.setRemoteDesktopSession(session);
+}
+
 function getActiveControllers(): ActiveController[] {
-  return subscriptions.getControlControllers();
+  return remoteExecutionTracker.mergeControllers(
+    subscriptions.getControlControllers(),
+    (deviceId) => resolveControllerName(deviceId, undefined) ?? deviceId.slice(0, 8),
+  );
 }
 
 function getUpdateRelaunchControllers(): ActiveController[] {
-  return subscriptions.getUpdateRelaunchControllers();
+  return remoteExecutionTracker.mergeControllers(
+    subscriptions.getUpdateRelaunchControllers(),
+    (deviceId) => resolveControllerName(deviceId, undefined) ?? deviceId.slice(0, 8),
+  );
 }
 
 function hasInFlightRemoteInvokes(): boolean {
@@ -1709,7 +2000,8 @@ const SESSION_ACTIVITY_WINDOW_SOFT_CAP = Math.floor(MAX_TRANSPORT_REASSEMBLIES /
 function canSendSessionState(dst: string): boolean {
   return !!activeClient && canUsePeerDataPath(activeClient, dst)
     && activeClient.canSendPush?.(dst) !== false
-    && activeClient.getReliableSendQueueDepth(dst) < SESSION_ACTIVITY_WINDOW_SOFT_CAP;
+    && (typeof activeClient.getReliableSendQueueDepth !== 'function'
+      || activeClient.getReliableSendQueueDepth(dst) < SESSION_ACTIVITY_WINDOW_SOFT_CAP);
 }
 
 /** Authorization can yield while another channel fills the same peer's window. */
@@ -2033,24 +2325,50 @@ function stageMakerEventPush(
  * 顺序规则与在线主路完全一致:`maker:event` 入批,其它 channel 先收口该会话的批再发,
  * 因此积压内的跨 channel 相对顺序不变。drain 完立即收口(恢复要快,不等 120ms 窗口)。
  */
+function stripGhostGrantPreviewsForPeer(
+  dst: string,
+  channel: string,
+  payload: unknown,
+): unknown {
+  if (
+    channel !== MAKER_PUSH.INTERACTION_REQUEST ||
+    !payload ||
+    typeof payload !== 'object' ||
+    !('request' in payload) ||
+    supportsRemoteGhostGrantPlatform(getControllerPlatform(dst))
+  ) {
+    return payload;
+  }
+  const original = (payload as { request: unknown }).request;
+  const withoutPreviews = stripGhostGrantPreviewsForRemote(original);
+  return withoutPreviews === original
+    ? payload
+    : { ...(payload as Record<string, unknown>), request: withoutPreviews };
+}
+
 function drainOfflinePushQueueTo(src: string, topics: readonly string[]): void {
   const batchCapable = subscriptions.controllerSupports(
     src,
     CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1,
   );
   for (const queued of offlinePushQueue.drain(src, topics)) {
+    const replayPayload = stripGhostGrantPreviewsForPeer(
+      src,
+      queued.channel,
+      queued.payload,
+    );
     const sessionId = batchCapable && queued.channel === MAKER_PUSH.EVENT
-      ? readPushSessionId(queued.payload)
+      ? readPushSessionId(replayPayload)
       : null;
     if (
       sessionId !== null
-      && estimateMakerEventBytes(queued.payload) < MAKER_EVENT_BATCH_MAX_BYTES
+      && estimateMakerEventBytes(replayPayload) < MAKER_EVENT_BATCH_MAX_BYTES
     ) {
-      stageMakerEventPush(src, sessionId, queued.payload, queued.ownerStamp);
+      stageMakerEventPush(src, sessionId, replayPayload, queued.ownerStamp);
       continue;
     }
-    flushMakerEventBatchesForSessionPush(src, queued.channel, queued.payload);
-    sendPushBestEffort(src, queued.channel, queued.payload, queued.ownerStamp);
+    flushMakerEventBatchesForSessionPush(src, queued.channel, replayPayload);
+    sendPushBestEffort(src, queued.channel, replayPayload, queued.ownerStamp);
   }
   flushMakerEventBatchesFor(src);
 }
@@ -2273,10 +2591,17 @@ function wakePeerPushStages(dst?: string): void {
   if (dst !== undefined) {
     scheduleEventPushStages.get(dst)?.nudge();
     latestStatePushStages.get(dst)?.nudge();
+    const link = acceptedLinkControllers.get(dst);
+    link?.pendingCatalog?.nudge();
+    link?.pendingPluginCatalog?.nudge();
     return;
   }
   for (const stage of scheduleEventPushStages.values()) stage.nudge();
   for (const stage of latestStatePushStages.values()) stage.nudge();
+  for (const link of acceptedLinkControllers.values()) {
+    link.pendingCatalog?.nudge();
+    link.pendingPluginCatalog?.nudge();
+  }
 }
 
 function stageScheduleEventPush(
@@ -2628,12 +2953,196 @@ function listMessagePayload(dst: string, sessionId: string, payload: unknown): u
     ? { ...(payload as object), listMessage: true } : payload;
 }
 
+const BACKGROUND_CATALOG_CHANNELS = new Set([
+  'maker:provider:changed', 'maker:agents:changed', CONTROLLED_MODEL_CATALOG_CHANGED,
+  PLUGIN_ENGINES_CHANGED_CHANNEL, CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
+]);
+const PLUGIN_CATALOG_INVALIDATION_CHANNELS = new Set<string>([
+  PLUGIN_ENGINES_CHANGED_CHANNEL, CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
+]);
+
+function isCatalogPeerAllowed(dst: string, settings: DeviceLinkSettings): boolean {
+  return !isScopedPeer(dst) && settings.remoteControlEnabled && !settings.revokedControllers.includes(dst);
+}
+
+function canVerifyCatalog(dst: string): boolean {
+  const link = acceptedLinkControllers.get(dst);
+  return link?.catalogInvalidations === true && !link.pendingCatalog?.size;
+}
+
+function sendCatalogInvalidation(
+  client: PeerLinks, dst: string, channel: string, ownerStamp?: PushOwnerStamp, payload: unknown = {},
+): void {
+  const linkCurrent = captureInboundController(dst);
+  const link = acceptedLinkControllers.get(dst);
+  if (!link?.catalogInvalidations) {
+    sendPushBestEffort(dst, channel, payload, ownerStamp, () =>
+      linkCurrent() && isCatalogPeerAllowed(dst, readDeviceLinkSettings()) && canUsePeerDataPath(client, dst));
+    return;
+  }
+  const send = (nextChannel: string, nextPayload: unknown) => {
+    sendSessionState(dst, nextChannel, nextPayload, ownerStamp);
+    observeRemoteSendPush(nextChannel, nextPayload);
+  };
+  // On these same-account links the directory signals contain no session data.
+  // A successful enqueue belongs to the transport. Keep only unwritten signals.
+  if (!link.pendingCatalog?.size && canSendSessionState(dst)) {
+    try {
+      send(channel, payload);
+      return;
+    } catch {
+      // A shared socket can reach its hard limit after the per-peer preflight.
+    }
+  }
+  if (!link.pendingCatalog || !makerEventBatchOwnerStampEquals(link.pendingCatalog.ownerStamp, ownerStamp)) {
+    link.pendingCatalog?.dispose();
+    const owner = broadcastTap.captureDataOwnerBroadcastScope();
+    const current = () => linkCurrent() && broadcastTap.isDataOwnerBroadcastScopeCurrent(owner)
+      && isCatalogPeerAllowed(dst, readDeviceLinkSettings());
+    const stage = new LatestStatePushStage(ownerStamp,
+      () => {
+        if (current()) return canSendSessionState(dst);
+        stage.dispose();
+        if (link.pendingCatalog === stage) link.pendingCatalog = undefined;
+        return false;
+      },
+      async (item, isCurrent) => {
+        if (isCurrent()) send(item.channel, item.payload);
+      },
+      (item, error) => {
+        reportPushFailure(dst, item.channel, error);
+        if (!current()) return;
+        // If this link cannot carry an invalidation at all, expire only its
+        // inbound evidence. The existing link-close invalidates the Lead's facts.
+        deactivateController(dst, 'catalog-invalidation-failed', undefined, undefined, true);
+        try { client.closeLink(dst, 'transport-timeout', 'inbound'); }
+        catch (closeError) { reportPushFailure(dst, item.channel, closeError); }
+      },
+      () => client.hasReliableSendProgress?.(dst) !== false,
+    );
+    link.pendingCatalog = stage;
+  }
+  // Bounded catalog keys per link. Coalesce only signals that
+  // have not entered the transport and share its existing write-progress wakeup.
+  link.pendingCatalog.enqueue(channel, { channel, payload });
+}
+
+const MAX_PENDING_PLUGIN_CATALOG_KEYS = 8;
+
+/**
+ * Retains the last unsent plugin engine invalidation on a background link across
+ * send-window backpressure without touching `link.pendingCatalog` (Orca's built-in
+ * approval-proof gate).
+ */
+function sendPluginCatalogInvalidation(
+  client: PeerLinks,
+  dst: string,
+  channel: string,
+  ownerStamp?: PushOwnerStamp,
+  payload: unknown = {},
+  coalesceKey: string = channel,
+): void {
+  const linkCurrent = captureInboundController(dst);
+  const link = acceptedLinkControllers.get(dst);
+  if (!link) {
+    sendPushBestEffort(dst, channel, payload, ownerStamp, () =>
+      linkCurrent() && isCatalogPeerAllowed(dst, readDeviceLinkSettings()) && canUsePeerDataPath(client, dst));
+    return;
+  }
+  const send = (nextChannel: string, nextPayload: unknown) => {
+    sendSessionState(dst, nextChannel, nextPayload, ownerStamp);
+    observeRemoteSendPush(nextChannel, nextPayload);
+  };
+  if (!link.pendingPluginCatalog?.size && canSendSessionState(dst)) {
+    try {
+      send(channel, payload);
+      return;
+    } catch {
+      // Fall through to bounded pending stage on hard socket limit.
+    }
+  }
+  if (!link.pendingPluginCatalog || !makerEventBatchOwnerStampEquals(link.pendingPluginCatalog.ownerStamp, ownerStamp)) {
+    link.pendingPluginCatalog?.dispose();
+    const owner = broadcastTap.captureDataOwnerBroadcastScope();
+    const current = () => linkCurrent() && broadcastTap.isDataOwnerBroadcastScopeCurrent(owner)
+      && isCatalogPeerAllowed(dst, readDeviceLinkSettings());
+    const stage = new LatestStatePushStage(
+      ownerStamp,
+      () => {
+        if (current()) return canSendSessionState(dst);
+        stage.dispose();
+        if (link.pendingPluginCatalog === stage) link.pendingPluginCatalog = undefined;
+        return false;
+      },
+      async (item, isCurrent) => {
+        if (isCurrent()) send(item.channel, item.payload);
+      },
+      (item, error) => {
+        reportPushFailure(dst, item.channel, error);
+      },
+      () => client.hasReliableSendProgress?.(dst) !== false,
+    );
+    link.pendingPluginCatalog = stage;
+  }
+  // Keep per-link queued keys bounded: if too many distinct routed sources queue up
+  // under sustained backpressure, collapse to a single host-wide `{}` invalidation.
+  if (link.pendingPluginCatalog.size >= MAX_PENDING_PLUGIN_CATALOG_KEYS) {
+    link.pendingPluginCatalog.enqueue(channel, { channel, payload: {} });
+    return;
+  }
+  link.pendingPluginCatalog.enqueue(coalesceKey, { channel, payload });
+}
+
+function forwardProviderGroupChange(
+  client: PeerLinks, topic: Topic, payload: unknown, ownerStamp?: PushOwnerStamp,
+): void {
+  const legacyRefresh = (payload as { refreshProviders?: unknown } | null)?.refreshProviders === true;
+  const subscribers = new Set(subscriptions.getControllersForTopic(topic));
+  const settings = readDeviceLinkSettings();
+  for (const [dst, link] of acceptedLinkControllers) {
+    if (!isCatalogPeerAllowed(dst, settings) || !captureInboundController(dst)()) continue;
+    if (link.catalogInvalidations) {
+      sendCatalogInvalidation(client, dst, PROVIDER_GROUP_CHANGED_CHANNEL, ownerStamp);
+    } else if (legacyRefresh && (link.background || subscribers.has(dst)) && canUsePeerDataPath(client, dst)) {
+      // Structural group changes already refreshed provider lists on older controllers.
+      // A compatible peer receives one spelling of this invalidation.
+      sendCatalogInvalidation(client, dst, 'maker:provider:changed', ownerStamp);
+    }
+  }
+}
+
 function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerStamp): void {
+  remoteExecutionTracker.observeBroadcast(channel, payload);
+  if (
+    channel === PROVIDER_GROUP_CHANGED_CHANNEL
+    || (BACKGROUND_CATALOG_CHANNELS.has(channel) && !PLUGIN_CATALOG_INVALIDATION_CHANNELS.has(channel))
+  ) {
+    invalidateSharedProviderCatalogCache();
+  }
   releaseSharedTaskWatchesOnWorkdirChange(channel, payload);
   if (!activeClient) return;
   const topic = topicForPush(channel, payload);
   if (!topic) return;
-  let remotePayload = payload;
+  const backgroundCatalogChange = BACKGROUND_CATALOG_CHANNELS.has(channel);
+  if (channel === PROVIDER_GROUP_CHANGED_CHANNEL || backgroundCatalogChange) {
+    const scope = broadcastTap.captureDataOwnerBroadcastScope();
+    if (!broadcastTap.isDataOwnerBroadcastScopeCurrent(scope)) return;
+    if (ownerStamp && (ownerStamp.dataOwnerId !== scope.ownerStamp?.dataOwnerId
+      || ownerStamp.ownerGeneration !== scope.ownerStamp?.ownerGeneration)) return;
+    if (channel === PROVIDER_GROUP_CHANGED_CHANNEL) {
+      forwardProviderGroupChange(activeClient, topic, payload, ownerStamp);
+      return;
+    }
+  }
+  const catalogSource = (channel === CONTROLLED_MODEL_CATALOG_CHANGED || channel === CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL)
+    ? (payload as { sourcePeer?: string } | null)?.sourcePeer : undefined;
+  let remotePayload = channel === PLUGIN_ENGINES_CHANGED_CHANNEL
+    ? {}
+    : channel === CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL
+      ? (typeof catalogSource === 'string' && catalogSource && !isScopedPeer(catalogSource)
+        ? { sourceDeviceId: catalogSource }
+        : {})
+      : catalogSource === undefined ? payload : {};
   if (
     channel === 'local-db:messages:created' &&
     payload &&
@@ -2669,6 +3178,10 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
     const lookup = known ? subscriptions.getKnownControllersForTopic : subscriptions.getControllersForTopic;
     const ordinary = [...new Set([...lookup(topic), ...(listMessage
       ? lookup('sessions').filter(receivesListMessages) : [])])];
+    if (catalogSource !== undefined) {
+      const sourceIndex = ordinary.indexOf(catalogSource);
+      if (sourceIndex !== -1) ordinary.splice(sourceIndex, 1);
+    }
     if (!sharedTaskTopic) return ordinary;
     const shared = lookup(sharedTaskTopic).filter((dst) => isSharedTaskPeer(dst)
       && captureSharedTaskPush(dst, channel, remotePayload)?.() === true);
@@ -2678,14 +3191,31 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
   // Background catalog readers have no sessions subscription and must not
   // acquire one (that changes control intent). Send only empty invalidations
   // over their already-accepted same-account link; no payload or new link.
-  if ((channel === 'maker:provider:changed' || channel === 'maker:agents:changed')
-    && readDeviceLinkSettings().remoteControlEnabled) {
-    for (const dst of acceptedLinkControllers) {
-      if (dsts.includes(dst) || isProviderSharePeer(dst) || isSharedTaskPeer(dst)
-        || !canUsePeerDataPath(activeClient, dst)
-        || isControllerRevoked(dst)
-        || !subscriptions.controllerSupports(dst, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1)) continue;
-      sendPushBestEffort(dst, channel, {}, ownerStamp);
+  if (backgroundCatalogChange) {
+    const settings = readDeviceLinkSettings();
+    const isPluginOnlyInvalidation = PLUGIN_CATALOG_INVALIDATION_CHANNELS.has(channel);
+    for (const [dst, link] of acceptedLinkControllers) {
+      if (dst === catalogSource) continue;
+      const subscriptionIndex = dsts.indexOf(dst);
+      if (isPluginOnlyInvalidation) {
+        // Plugin engine invalidations are not part of Orca's built-in approval-proof
+        // catalog gate: every accepted peer (background-only or subscribed, including
+        // Mobile and Web) retains the last unsent invalidation in `link.pendingPluginCatalog`.
+        if (!link.background && subscriptionIndex < 0) continue;
+        if (subscriptionIndex >= 0) dsts.splice(subscriptionIndex, 1);
+        const linkCurrent = captureInboundController(dst);
+        if (!isCatalogPeerAllowed(dst, settings) || !linkCurrent()) continue;
+        const coalesceKey = catalogSource ? `${channel}:${catalogSource}` : channel;
+        sendPluginCatalogInvalidation(activeClient, dst, channel, ownerStamp, remotePayload, coalesceKey);
+        continue;
+      }
+      if (!link.background) continue;
+      if (subscriptionIndex >= 0 && !link.catalogInvalidations) continue;
+      // A subscriber that relies on proof needs the same delivery guarantee.
+      if (subscriptionIndex >= 0) dsts.splice(subscriptionIndex, 1);
+      if (!isCatalogPeerAllowed(dst, settings) || !captureInboundController(dst)()
+        || (!link.catalogInvalidations && !canUsePeerDataPath(activeClient, dst))) continue;
+      sendCatalogInvalidation(activeClient, dst, channel, ownerStamp, subscriptionIndex >= 0 ? remotePayload : {});
     }
   }
   // The active registry describes peer topic intent, not whether this host can
@@ -2729,7 +3259,7 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
     return mobilePayloads.get(base);
   };
   // 共享任务访客只能看见本任务：新消息推送里的来源身份与 invoke 读取同口径脱敏。
-  const payloadFor = (dst: string): unknown => {
+  const payloadFor = (dst: string, forOfflineQueue = false): unknown => {
     let projected = projectedPayloadFor(dst);
     // 「待切到插件引擎」的意图只给认识它的控制端；旧控制端看到的是「没有待切换」，
     // 不会把插件引擎显示成 Claude Code。
@@ -2743,6 +3273,24 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
         projected = { ...push, message: versionMessageBody(push.message) };
       }
       projected = listMessagePayload(dst, readPushSessionId(remotePayload)!, projected);
+    }
+    // Keep inline image previews out of the 2 MiB offline push backlog; reconnecting desktop/web
+    // controllers receive previews from GET_PENDING_INTERACTIONS. Live pushes strip previews for mobile/unknown peers.
+    if (forOfflineQueue) {
+      if (
+        channel === MAKER_PUSH.INTERACTION_REQUEST &&
+        projected &&
+        typeof projected === 'object' &&
+        'request' in projected
+      ) {
+        const original = (projected as { request: unknown }).request;
+        const withoutPreviews = stripGhostGrantPreviewsForRemote(original);
+        if (withoutPreviews !== original) {
+          projected = { ...(projected as Record<string, unknown>), request: withoutPreviews };
+        }
+      }
+    } else {
+      projected = stripGhostGrantPreviewsForPeer(dst, channel, projected);
     }
     if (isSharedTaskPeer(dst)) projected = redactSharedGuestPush(channel, projected);
     return channel === MAKER_PUSH.EVENT ? anchorMakerSpeedSampleAge(projected) : projected;
@@ -2760,11 +3308,14 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
     && subscriptions.keepsFoldedAcrossLink(dst, historySessionId);
   for (const dst of offlineTargets) {
     if (deferred && historySessionId && (subscriptions.hasHistoryView(dst, historySessionId) || keptFolded(dst))) continue;
+    // Exclude pushes that a shared-task guest may never receive before consuming its 2 MiB offline backlog;
+    // replay still enforces captureSharedTaskPush at the last mile.
+    if (isSharedTaskPeer(dst) && captureSharedTaskPush(dst, channel, remotePayload)?.() !== true) continue;
     const sharedMetadata = isSharedTaskPeer(dst) && sharedTaskTopic !== null;
     if (OFFLINE_QUEUEABLE_PUSH_CHANNELS.has(channel) || sharedMetadata) {
       offlinePushQueue.enqueue(dst, {
         channel,
-        payload: payloadFor(dst),
+        payload: payloadFor(dst, true),
         topic: sharedMetadata ? sharedTaskTopic : listMessage && receivesListMessages(dst)
           && !subscriptions.controllerHasTopic(dst, `session:${historySessionId}`) ? 'sessions' : topic,
         ...(ownerStamp ? { ownerStamp } : {}),
@@ -2872,9 +3423,12 @@ function sendPushBestEffort(
   channel: string,
   payload: unknown,
   ownerStamp?: PushOwnerStamp,
+  isCurrent?: () => boolean,
 ): void {
   sendBotCheckedPush(dst, channel, payload,
-    (projected) => sendPushBestEffortAuthorized(dst, channel, projected, ownerStamp),
+    (projected) => {
+      if (!isCurrent || isCurrent()) sendPushBestEffortAuthorized(dst, channel, projected, ownerStamp);
+    },
     (error) => reportPushFailure(dst, channel, error));
 }
 
@@ -2903,7 +3457,9 @@ function sendPushBestEffortAuthorized(
     markForRecovery();
     return;
   }
-  const outgoing = channel === MAKER_PUSH.EVENT ? refreshMakerSpeedSampleAge(payload) : payload;
+  const outgoing = channel === MAKER_PUSH.EVENT ? refreshMakerSpeedSampleAge(payload)
+    : channel === MAKER_PUSH.INPUT_PROJECTION && !controllerSupportsUnsentInputs(dst)
+      ? withoutUnsentInputs(payload) : payload;
   try {
     if (ownerStamp === undefined) activeClient.sendPush(dst, channel, outgoing);
     else activeClient.sendPush(dst, channel, outgoing, ownerStamp);
@@ -2936,6 +3492,11 @@ function sendPushBestEffortAuthorized(
       );
     }
   }
+}
+
+function controllerSupportsUnsentInputs(deviceId: string): boolean {
+  return !isScopedPeer(deviceId)
+    && subscriptions.controllerSupports(deviceId, CONTROLLER_CAPABILITY_UNSENT_INPUTS_V1);
 }
 
 function isPayloadTooLargeError(err: unknown): boolean {
@@ -3013,22 +3574,44 @@ function truncateRemoteString(value: string, state: TruncationState): string {
  *  - 更新重启阻塞集额外包含 fs-watch:<workdir>，但不扩大 UI 被控横幅语义。
  */
 function syncForwarding(): void {
-  setBroadcastTapListener(
-    subscriptions.isEmpty() && !subscriptions.hasRememberedTopics() && acceptedLinkControllers.size === 0
-      ? null
-      : forwardPush,
+  const hasListener = !(
+    subscriptions.isEmpty()
+    && !subscriptions.hasRememberedTopics()
+    && acceptedLinkControllers.size === 0
+    && !remoteExecutionTracker.needsBroadcastTap()
   );
+  setBroadcastTapListener(hasListener ? forwardPush : null);
+  if (!hasListener) {
+    remoteExecutionTracker.onBroadcastTapDetached();
+    invalidateSharedProviderCatalogCache();
+  }
   onControllersChanged?.(
-    subscriptions.getControlControllers(),
-    subscriptions.getUpdateRelaunchControllers(),
+    getActiveControllers(),
+    getUpdateRelaunchControllers(),
   );
 }
+
+/** Best-effort cap on synchronous `link-close('shutdown')` frames during app quit so a busy hub cannot burst or stall exit. */
+const MAX_SHUTDOWN_LINK_CLOSE_PEERS = 64;
 
 /** 把所有订阅控制端踢掉(被控开关关闭 / 用户一键断开 / 退出时调用) */
 function dropAllControllers(
   client: PeerLinks,
   reason: 'user' | 'toggle-off' | 'shutdown',
+  priorityControllers?: Iterable<string>,
 ): void {
+  // Capture active remote-agent controllers before abortAll() marks runs as closing,
+  // so shutdown can send a best-effort point-to-point `link-close('shutdown')` to
+  // currently active shared/remote-agent peers without broadcasting to idle peers.
+  const activeRemoteAgentControllers = reason === 'shutdown'
+    ? (() => {
+        try {
+          return remoteAgentHandler?.activeControllers?.() ?? [];
+        } catch {
+          return [];
+        }
+      })()
+    : [];
   stopFilePeers?.();
   remoteAgentHandler?.abortAll(reason === 'shutdown' ? 'app-quit' : 'navigation');
   remoteDesktop?.stop(
@@ -3036,19 +3619,26 @@ function dropAllControllers(
     undefined,
     reason === 'user' ? 'user-stop' : reason === 'shutdown' ? 'shutdown' : 'disabled',
   );
+  remoteVoiceCall?.()?.endAll();
   void remoteCredentialHost?.closeAll().catch(() => remoteCredentialHost?.dispose());
   const controllerIds = new Set([
+    ...(reason === 'shutdown' && priorityControllers ? priorityControllers : []),
+    ...activeRemoteAgentControllers,
     ...subscriptions.getControllerIds(),
     ...topicSubscriptionControllers,
-    ...acceptedLinkControllers,
+    ...acceptedLinkControllers.keys(),
     ...reportedControllerNameByDevice.keys(),
   ]);
+  let shutdownNotified = 0;
   for (const dst of controllerIds) {
-    try {
-      client.closeLink(dst, reason, 'inbound');
-    } catch (err) {
-      // 本地授权/订阅清理不能依赖弱网下 link-close 真正写进 socket。
-      log.warn(`closeLink to ${shortId(dst)} failed during ${reason}: ${String(err)}`);
+    if (reason !== 'shutdown' || shutdownNotified < MAX_SHUTDOWN_LINK_CLOSE_PEERS) {
+      try {
+        client.closeLink(dst, reason, 'inbound');
+      } catch (err) {
+        // 本地授权/订阅清理不能依赖弱网下 link-close 真正写进 socket。
+        log.warn(`closeLink to ${shortId(dst)} failed during ${reason}: ${String(err)}`);
+      }
+      if (reason === 'shutdown') shutdownNotified += 1;
     }
     clearReportedControllerName(dst);
   }
@@ -3057,8 +3647,9 @@ function dropAllControllers(
   if (reason === 'shutdown') clearHistoryViewDeltas();
   clearAllRemoteInvokeState();
   subscriptions.clearAll();
+  remoteExecutionTracker.clearAll();
   topicSubscriptionControllers.clear();
-  acceptedLinkControllers.clear();
+  clearAcceptedControllerLinks();
   controllerConnectionEpochByDevice.clear();
   controllerLinkGenerationByDevice.clear();
   reportedControllerNameByDevice.clear();
@@ -3099,10 +3690,16 @@ function deactivateControllerState(
     return false;
   }
   let changed = false;
+  const prevLink = acceptedLinkControllers.get(deviceId);
+  prevLink?.pendingCatalog?.dispose();
+  prevLink?.pendingPluginCatalog?.dispose();
   changed = acceptedLinkControllers.delete(deviceId) || changed;
   stopFilePeers?.(deviceId);
   if (transientSignalingLoss) remoteDesktop?.signalingLost(deviceId);
-  else remoteDesktop?.stop(deviceId, undefined, 'peer-closed');
+  else {
+    remoteDesktop?.stop(deviceId, undefined, 'peer-closed');
+    remoteVoiceCall?.()?.controllerGone(deviceId);
+  }
   void remoteCredentialHost?.close(deviceId).catch(() => remoteCredentialHost?.dispose());
   changed = controllerConnectionEpochByDevice.delete(deviceId) || changed;
   changed = controllerLinkGenerationByDevice.delete(deviceId) || changed;
@@ -3157,13 +3754,14 @@ function deactivateAllControllers(
   keep?: (deviceId: string) => boolean,
 ): void {
   if (scope !== 'cross-account') {
-    stopFilePeers?.();
+    // A different live carrier keeps its files; affected peers are stopped below.
+    if (!keep) stopFilePeers?.();
     remoteDesktop?.signalingLost();
   }
   const controllerIds = new Set([
     ...subscriptions.getControllerIds(),
     ...topicSubscriptionControllers,
-    ...acceptedLinkControllers,
+    ...acceptedLinkControllers.keys(),
     ...controllerConnectionEpochByDevice.keys(),
     ...controllerLinkGenerationByDevice.keys(),
     ...reportedControllerNameByDevice.keys(),
@@ -3202,11 +3800,13 @@ function forgetControllerInvokeState(deviceId: string): void {
 function purgeRevokedController(deviceId: string, preservePendingOpen = false): void {
   stopFilePeers?.(deviceId);
   remoteDesktop?.stop(deviceId, undefined, 'authorization-lost');
+  remoteVoiceCall?.()?.controllerGone(deviceId);
   const changed = deactivateControllerState(deviceId, undefined, undefined, false, preservePendingOpen);
   topicSubscriptionControllers.delete(deviceId);
   offlinePushQueue.clear(deviceId);
   const wasKnown = subscriptions.getKnownControllerIds().includes(deviceId);
   subscriptions.forgetKnownController(deviceId);
+  remoteExecutionTracker.clearDevice(deviceId);
   if (changed || wasKnown) {
     log.info(`controller ${shortId(deviceId)} deactivated (revoked)`);
     syncForwarding();
@@ -3218,7 +3818,8 @@ function purgeRevokedController(deviceId: string, preservePendingOpen = false): 
  * 返回 unsubscribe(测试/重置用)。
  */
 function wireInboundDispatch(client: PeerLinks): () => void {
-  activeClient = client;
+  embeddedClient = client;
+  if (!daemonBridgeClient) activeClient = client;
   // 历史页增量的被控端基页与列表增量基准同时释放：控制端被主动关掉时，普通断线保留。
   const offReleased = client.onInboundPeerReleased((peer) => clearHistoryViewDeltas(peer));
   const offProgress = client.onPeerSendProgress?.((peer) => wakePeerPushStages(peer));
@@ -3380,8 +3981,11 @@ function handleLinkOpen(
     if (!guestAccess || !sanitizeControllerCapabilities(payload?.capabilities).includes(PROVIDER_SHARE_RELAY_CAPABILITY)) {
       logProviderShareDenial(src, 'link-open', guestAccess ? 'missing-relay-capability' : undefined);
       // A newly allocated M can see link-open before its delegated lease is
-      // installed. Lack of a lease is never a durable guest revocation.
-      client.closeLink(src, guestAccess ? 'revoked' : 'transport-timeout', 'inbound');
+      // installed. Lack of a lease is never a durable guest revocation; use
+      // 'user' rather than 'transport-timeout' so the peer fails fast with
+      // LINK_NOT_OPEN instead of hanging until timeout, tripping the
+      // responsiveness breaker, or triggering transport-timeout reopen storms.
+      client.closeLink(src, guestAccess ? 'revoked' : 'user', 'inbound');
       return;
     }
     try {
@@ -3394,7 +3998,7 @@ function handleLinkOpen(
       return;
     }
     markControllerLinkActive(client, src);
-    acceptedLinkControllers.add(src);
+    syncForwarding();
     flushRemoteInvokeResultOutbox(src);
     return;
   }
@@ -3440,7 +4044,6 @@ function handleLinkOpen(
       return;
     }
     markControllerLinkActive(client, src);
-    acceptedLinkControllers.add(src);
     topicSubscriptionControllers.add(src);
     subscriptions.updateControllerMetadata(src, sharedTask.author.displayName, sanitizeControllerCapabilities(payload?.capabilities));
     flushRemoteInvokeResultOutbox(src);
@@ -3474,15 +4077,22 @@ function handleLinkOpen(
   // 已在当前 link 上证明支持 topic 的客户端可能重复 open;不能重新装回兼容 wildcard。
   const capabilities = sanitizeControllerCapabilities(payload?.capabilities);
   const rememberedModernTopics = subscriptions.hasRememberedModernTopics(src);
-  // 后台链路:控制端声明本机未订阅任何 topic(如用量读取),同样不装 legacy '*'。
+  // 现代控制端(已发过 subscribe、记住过现代 topic、或 link-open 声明了现代 topic 时代能力)
+  // 一律等控制端显式发 subscribe，不再预装 legacy `'*'`，避免仅看侧边栏列表或握手抖动时误亮受控状态。
   const knownModernController =
     topicSubscriptionControllers.has(src)
     || rememberedModernTopics
-    || capabilities.includes(DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1);
+    || capabilities.some((capability) => MODERN_TOPIC_CONTROLLER_CAPABILITIES.has(capability));
+  // 控制端在连接被换掉后会以原 id 重发 link-open，原件也可能已送到：该控制端仍是这条请求建起的活动链路、client 也只是
+  // 原样重发了这条入站链路的应答时，这里不清历史视图、不重装订阅。不比链路代次：互控时本机出站方向的 accept 也会推进它。
+  // 链路已失活（如 presence 下线）或 client 已重建入站链路则照常重新激活。
+  const openKey = `${requestId}\u0000${JSON.stringify(payload ?? null)}`;
+  const repeated = acceptedLinkControllers.get(src)?.openKey === openKey;
+  let replayedAccept: boolean;
   // 先确认 link-accept 已经进入 socket/可靠层，再提交本地订阅状态。弱网背压下
   // accept 发送失败时不能留下“控制端未连上、被控端却显示已受控”的幽灵订阅。
   try {
-    client.sendLinkAccept(src, requestId, {
+    replayedAccept = client.sendLinkAccept(src, requestId, {
       appVersion: app.getVersion(),
       allowlistHash: computeAllowlistHash(),
       capabilities: ports.sameAccountCapabilities?.() ?? [DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, DEVICE_LINK_CAPABILITY_GITHUB_READ_V1],
@@ -3496,10 +4106,20 @@ function handleLinkOpen(
     scheduleLinkAcceptRetry(client, src, requestId, payload, acceptAttempt + 1);
     return;
   }
-  markControllerLinkActive(client, src);
+  if (repeated && replayedAccept) {
+    const accepted = acceptedLinkControllers.get(src);
+    const connection = connectionOf(client, src);
+    if (accepted?.connection === connection && accepted.epoch === (readConnectionEpoch(connection) ?? 0)) {
+      markControllerLinkActive(client, src, capabilities, true);
+      log.info(`control link re-accepted for a repeated link-open from ${shortId(src)}`);
+      return;
+    }
+  }
+  markControllerLinkActive(client, src, capabilities);
+  const link = acceptedLinkControllers.get(src);
+  if (link) link.openKey = openKey;
   noteControllerAccessAllowed(src);
   subscriptions.clearHistoryViews(src);
-  acceptedLinkControllers.add(src);
   if (knownModernController) {
     subscriptions.updateControllerMetadata(src, name, capabilities);
   } else {
@@ -3538,6 +4158,23 @@ async function handleInvoke(
     )) {
       throw new DeviceLinkError('BACKPRESSURE', 'admission failure invoke-result could not be queued');
     }
+    if (
+      isProviderSharePeer(src)
+      && !admissionFailure.ok
+      && admissionFailure.error.code === 'ACCESS_REVOKED'
+      && acceptedLinkControllers.has(src)
+      && !providerShareGuestAccess(src)
+    ) {
+      // A delegated lease expired or was invalidated while the inbound link stayed open.
+      // Close the stale inbound link with 'user' so the guest tears down its link
+      // without triggering transport-timeout reopen loops or durable revocation epochs.
+      deactivateController(src, 'provider-share-access-lost');
+      try {
+        client.closeLink(src, 'user', 'inbound');
+      } catch (error) {
+        log.warn(`closeLink failed after provider-share admission refusal for ${shortId(src)}: ${String(error)}`);
+      }
+    }
     return;
   }
   if (!isScopedPeer(src) && payload?.transfer) {
@@ -3567,6 +4204,7 @@ async function handleInvoke(
       payload?.channel,
       payload?.args,
       fingerprint,
+      queued.coalescedWaiter,
     )) {
       throw new DeviceLinkError('BACKPRESSURE', 'queued invoke-result could not be retried');
     }
@@ -3608,6 +4246,7 @@ async function handleInvoke(
       payload?.channel,
       payload?.args,
       fingerprint,
+      inFlight.coalescedWaiter,
     )) {
       throw new DeviceLinkError('BACKPRESSURE', 'in-flight invoke-result could not be queued');
     }
@@ -3623,15 +4262,10 @@ async function handleInvoke(
     }
     return;
   }
-  if (payload && (payload.channel === DL_SUBSCRIBE_CHANNEL || payload.channel === DL_UNSUBSCRIBE_CHANNEL)) {
-    // Only a shared-task workdir watch awaits; every other frame stays synchronous.
-    const admitting = admitSharedTaskSubscription(src, payload);
-    const settle = admitting ? await admitting : null;
-    // The workdir lookup is an await boundary; a frame from a replaced link must not subscribe.
-    if (settle && (remoteInvokeLinkEpoch.get(src) ?? 0) !== invokeLinkEpoch) return;
-    // Settled synchronously with the install below: no workdir move can slip between them.
-    const admission = settle?.();
-    const result = handleSubscriptionFrame(src, admission?.payload ?? payload, admission?.verifiedFsWatchTopics);
+  if (payload && isSubscriptionChannel(payload.channel)) {
+    const dispatch = dispatchSubscriptionInvoke(src, payload, () => (remoteInvokeLinkEpoch.get(src) ?? 0) === invokeLinkEpoch);
+    const result = dispatch instanceof Promise ? await dispatch : dispatch;
+    if (!result) return;
     if (!await sendAuthorizedInvokeResultSafe(
       client,
       src,
@@ -3652,78 +4286,47 @@ async function handleInvoke(
     : null;
   const existingListing = listingKey ? remoteListingFlights.get(listingKey) : undefined;
   const joiningExisting = !!(existingListing && existingListing.linkEpoch === invokeLinkEpoch);
-
   const controllerAdmission = remoteInvokeAdmissionState(src);
-  const interactive = !!payload?.channel && isInteractiveInvoke(payload.channel, payload.args);
-  const fileBlock = !!payload && isFilePeerStreamTransfer(payload);
-  const controllerAtLimit = (
-    controllerAdmission.messages >= REMOTE_INVOKE_IN_FLIGHT_PER_CONTROLLER_LIMIT
-      + (interactive ? REMOTE_INVOKE_INTERACTIVE_EXTRA_PER_CONTROLLER : 0)
-    || controllerAdmission.bytes + invokeBytes > REMOTE_INVOKE_IN_FLIGHT_PER_CONTROLLER_BYTES
-      + (fileBlock ? REMOTE_INVOKE_FILE_BLOCK_EXTRA_PER_CONTROLLER_BYTES : 0)
-  );
-  const globalAtLimit = (
-    inFlightRemoteInvokeResults.size + remoteInvokeResultOutbox.size >= REMOTE_INVOKE_IN_FLIGHT_LIMIT
-      + (interactive ? REMOTE_INVOKE_INTERACTIVE_EXTRA_GLOBAL : 0)
-    || inFlightRemoteInvokeBytes + remoteInvokeResultOutboxBytes + invokeBytes
-      > REMOTE_INVOKE_IN_FLIGHT_BYTES
-  );
-  if (controllerAtLimit || globalAtLimit) {
-    const channels: Record<string, number> = {};
-    let executing = 0;
-    let pendingResults = 0;
-    const countChannel = (channel?: string) => {
-      const name = channel && REMOTE_INVOKE_ALLOWLIST.has(channel) ? channel : 'unknown';
-      channels[name] = (channels[name] ?? 0) + 1;
-    };
-    for (const [key, entry] of inFlightRemoteInvokeResults) {
-      if (!key.startsWith(`${src}\u0000`)) continue;
-      executing++;
-      countChannel(entry.channel);
-    }
-    for (const entry of remoteInvokeResultOutbox.values()) {
-      if (entry.src !== src) continue;
-      pendingResults++;
-      countChannel(entry.channel);
-    }
-    log.debug('remote invoke admission busy', {
-      from: shortId(src), controllerAtLimit, globalAtLimit, executing, pendingResults,
-      controllerBytes: controllerAdmission.bytes,
-      globalExecuting: inFlightRemoteInvokeResults.size,
-      globalPendingResults: remoteInvokeResultOutbox.size,
-      channels: Object.fromEntries(Object.entries(channels).sort((a, b) => b[1] - a[1]).slice(0, 8)),
-    });
-    const result: InvokeResultPayload = {
-      ok: false,
-      error: {
-        code: 'BACKPRESSURE',
-        message: 'remote invoke execution queue is full',
-      },
-    };
-    if (!await sendAuthorizedInvokeResultSafe(
-      client,
-      src,
-      requestId,
-      result,
-      payload?.channel,
-      payload?.args,
-      fingerprint,
-    )) {
-      throw new DeviceLinkError('BACKPRESSURE', 'overload invoke-result could not be queued');
-    }
-    return;
-  }
 
   if (joiningExisting && existingListing) {
-    const waiterEntry = {
+    // Joining an active listing flight does not start a new execution, so evaluate
+    // bounded waiter caps + shared byte budgets before the execution-queue gate.
+    const controllerAtLimit = (
+      (existingListing.coalescedWaiters ?? 0) >= REMOTE_INVOKE_COALESCED_WAITERS_PER_FLIGHT_LIMIT
+      || controllerAdmission.coalescedWaiters >= REMOTE_INVOKE_COALESCED_WAITERS_PER_CONTROLLER_LIMIT
+      || controllerAdmission.bytes + invokeBytes > REMOTE_INVOKE_IN_FLIGHT_PER_CONTROLLER_BYTES
+    );
+    const globalAtLimit = (
+      inFlightCoalescedWaiterCount + remoteInvokeResultOutboxCoalescedWaiterCount
+        >= REMOTE_INVOKE_COALESCED_WAITERS_GLOBAL_LIMIT
+      || inFlightRemoteInvokeBytes + remoteInvokeResultOutboxBytes + invokeBytes
+        > REMOTE_INVOKE_IN_FLIGHT_BYTES
+    );
+    if (controllerAtLimit || globalAtLimit) {
+      await rejectRemoteInvokeOverload(
+        client,
+        src,
+        requestId,
+        payload,
+        fingerprint,
+        controllerAdmission.bytes,
+        controllerAtLimit,
+        globalAtLimit,
+      );
+      return;
+    }
+    const waiterEntry: InFlightRemoteInvoke = {
       channel: payload?.channel,
       promise: existingListing.promise,
       bytes: invokeBytes,
       fingerprint,
       linkEpoch: invokeLinkEpoch,
+      coalescedWaiter: true,
     };
     inFlightRemoteInvokeResults.set(cacheKey, waiterEntry);
     inFlightRemoteInvokeBytes += invokeBytes;
+    inFlightCoalescedWaiterCount += 1;
+    existingListing.coalescedWaiters = (existingListing.coalescedWaiters ?? 0) + 1;
     let joined: InvokeResultPayload;
     try {
       joined = normalizeInvokeResultForWire(await existingListing.promise);
@@ -3732,6 +4335,8 @@ async function handleInvoke(
       if (inFlightRemoteInvokeResults.get(cacheKey) === waiterEntry) {
         inFlightRemoteInvokeResults.delete(cacheKey);
         inFlightRemoteInvokeBytes -= invokeBytes;
+        inFlightCoalescedWaiterCount -= 1;
+        existingListing.coalescedWaiters = Math.max(0, (existingListing.coalescedWaiters ?? 1) - 1);
       }
     }
     if (!await sendAuthorizedInvokeResultSafe(
@@ -3742,9 +4347,41 @@ async function handleInvoke(
       payload?.channel,
       payload?.args,
       fingerprint,
+      true,
     )) {
       throw new DeviceLinkError('BACKPRESSURE', 'coalesced invoke-result could not be queued');
     }
+    return;
+  }
+
+  const interactive = !!payload?.channel && isInteractiveInvoke(payload.channel, payload.args);
+  const fileBlock = !!payload && isFilePeerStreamTransfer(payload);
+  const controllerAtLimit = (
+    controllerAdmission.executions >= REMOTE_INVOKE_IN_FLIGHT_PER_CONTROLLER_LIMIT
+      + (interactive ? REMOTE_INVOKE_INTERACTIVE_EXTRA_PER_CONTROLLER : 0)
+    || controllerAdmission.bytes + invokeBytes > REMOTE_INVOKE_IN_FLIGHT_PER_CONTROLLER_BYTES
+      + (fileBlock ? REMOTE_INVOKE_FILE_BLOCK_EXTRA_PER_CONTROLLER_BYTES : 0)
+  );
+  const globalExecutions =
+    (inFlightRemoteInvokeResults.size - inFlightCoalescedWaiterCount)
+    + (remoteInvokeResultOutbox.size - remoteInvokeResultOutboxCoalescedWaiterCount);
+  const globalAtLimit = (
+    globalExecutions >= REMOTE_INVOKE_IN_FLIGHT_LIMIT
+      + (interactive ? REMOTE_INVOKE_INTERACTIVE_EXTRA_GLOBAL : 0)
+    || inFlightRemoteInvokeBytes + remoteInvokeResultOutboxBytes + invokeBytes
+      > REMOTE_INVOKE_IN_FLIGHT_BYTES
+  );
+  if (controllerAtLimit || globalAtLimit) {
+    await rejectRemoteInvokeOverload(
+      client,
+      src,
+      requestId,
+      payload,
+      fingerprint,
+      controllerAdmission.bytes,
+      controllerAtLimit,
+      globalAtLimit,
+    );
     return;
   }
 
@@ -3913,21 +4550,86 @@ function isDbWorkerOverloadedError(message: string): boolean {
   return message.includes('db worker RPC queue overloaded');
 }
 
-function remoteInvokeAdmissionState(src: string): { messages: number; bytes: number } {
+async function rejectRemoteInvokeOverload(
+  client: PeerLinks,
+  src: string,
+  requestId: string,
+  payload: InvokePayload | undefined,
+  fingerprint: string,
+  controllerBytes: number,
+  controllerAtLimit: boolean,
+  globalAtLimit: boolean,
+): Promise<void> {
+  const channels: Record<string, number> = {};
+  let executing = 0;
+  let pendingResults = 0;
+  const countChannel = (channel?: string) => {
+    const name = channel && REMOTE_INVOKE_ALLOWLIST.has(channel) ? channel : 'unknown';
+    channels[name] = (channels[name] ?? 0) + 1;
+  };
+  for (const [key, entry] of inFlightRemoteInvokeResults) {
+    if (!key.startsWith(`${src}\u0000`)) continue;
+    executing++;
+    countChannel(entry.channel);
+  }
+  for (const entry of remoteInvokeResultOutbox.values()) {
+    if (entry.src !== src) continue;
+    pendingResults++;
+    countChannel(entry.channel);
+  }
+  log.debug('remote invoke admission busy', {
+    from: shortId(src), controllerAtLimit, globalAtLimit, executing, pendingResults,
+    controllerBytes,
+    globalExecuting: inFlightRemoteInvokeResults.size,
+    globalPendingResults: remoteInvokeResultOutbox.size,
+    channels: Object.fromEntries(Object.entries(channels).sort((a, b) => b[1] - a[1]).slice(0, 8)),
+  });
+  const result: InvokeResultPayload = {
+    ok: false,
+    error: {
+      code: 'BACKPRESSURE',
+      message: 'remote invoke execution queue is full',
+    },
+  };
+  if (!await sendAuthorizedInvokeResultSafe(
+    client,
+    src,
+    requestId,
+    result,
+    payload?.channel,
+    payload?.args,
+    fingerprint,
+  )) {
+    throw new DeviceLinkError('BACKPRESSURE', 'overload invoke-result could not be queued');
+  }
+}
+
+function remoteInvokeAdmissionState(src: string): {
+  messages: number;
+  executions: number;
+  coalescedWaiters: number;
+  bytes: number;
+} {
   const prefix = `${src}\u0000`;
   let messages = 0;
+  let executions = 0;
+  let coalescedWaiters = 0;
   let bytes = 0;
   for (const [key, entry] of inFlightRemoteInvokeResults) {
     if (!key.startsWith(prefix)) continue;
     messages += 1;
+    if (entry.coalescedWaiter) coalescedWaiters += 1;
+    else executions += 1;
     bytes += entry.bytes;
   }
   for (const entry of remoteInvokeResultOutbox.values()) {
     if (entry.src !== src) continue;
     messages += 1;
+    if (entry.coalescedWaiter) coalescedWaiters += 1;
+    else executions += 1;
     bytes += entry.bytes;
   }
-  return { messages, bytes };
+  return { messages, executions, coalescedWaiters, bytes };
 }
 
 /** Host work outlives the reliable frame ACK, including replies waiting in outbox. */
@@ -4007,12 +4709,14 @@ function clearRemoteInvokeStateFor(deviceId: string): void {
     if (!key.startsWith(prefix)) continue;
     remoteInvokeResultOutbox.delete(key);
     remoteInvokeResultOutboxBytes -= queued.bytes;
+    if (queued.coalescedWaiter) remoteInvokeResultOutboxCoalescedWaiterCount -= 1;
   }
   if (remoteInvokeResultOutbox.size === 0) clearRemoteInvokeResultOutboxTimer();
 }
 
 function clearAllRemoteInvokeState(): void {
   remoteInvokeClearGeneration++;
+  invalidateSharedProviderCatalogCache();
   const deviceIds = new Set<string>();
   for (const key of completedRemoteInvokeResults.keys()) {
     deviceIds.add(key.slice(0, key.indexOf('\u0000')));
@@ -4050,6 +4754,10 @@ function sanitizeMessageInvokeResult(
     const sanitized = sanitizeRemoteMessage(record);
     return sharedTaskGuest ? redactMessageRowForSharedGuest(sanitized) : sanitized;
   };
+  if (sharedTaskGuest && result.ok && channel === 'local-db:sessions:get') {
+    const redacted = redactSessionRowForSharedGuest(result.result);
+    return redacted === result.result ? result : { ok: true, result: redacted };
+  }
   if (sharedTaskGuest && result.ok && channel === 'maker:input:get-projection') {
     const projection = redactInputProjectionForSharedGuest(result.result);
     return projection === result.result ? result : { ok: true, result: projection };
@@ -4082,7 +4790,7 @@ async function authorizeRemoteBotResult(
   return withRemoteDbAdmission(channel, async () => {
     if (!result.ok) return result;
     try {
-      await assertRemoteBotInvocationAllowed(args ?? [], channel);
+      await assertRemoteBotInvocationAllowed(args ?? [], channel, result.result);
       return {
         ok: true,
         result: await projectRemoteSessionResult(
@@ -4132,6 +4840,7 @@ function sendInvokeResultSafe(
   channel?: string,
   args?: unknown[],
   fingerprint?: string,
+  coalescedWaiter = false,
 ): boolean {
   const key = `${src}\u0000${requestId}`;
   const sanitized = sanitizeMessageInvokeResult(
@@ -4188,6 +4897,7 @@ function sendInvokeResultSafe(
     fingerprint,
     bytes: invokeResultOutboxBytes(attempt.result, fingerprint),
     queuedAt: Date.now(),
+    ...(coalescedWaiter ? { coalescedWaiter: true } : {}),
   });
 }
 
@@ -4272,15 +4982,24 @@ function invokeResultOutboxBytes(
   return invokeResultWireBytes(result) + (fingerprint === undefined ? 0 : encodedByteLength(fingerprint));
 }
 
-function remoteInvokeResultOutboxState(src: string): { messages: number; bytes: number } {
+function remoteInvokeResultOutboxState(src: string): {
+  messages: number;
+  executions: number;
+  coalescedWaiters: number;
+  bytes: number;
+} {
   let messages = 0;
+  let executions = 0;
+  let coalescedWaiters = 0;
   let bytes = 0;
   for (const entry of remoteInvokeResultOutbox.values()) {
     if (entry.src !== src) continue;
     messages += 1;
+    if (entry.coalescedWaiter) coalescedWaiters += 1;
+    else executions += 1;
     bytes += entry.bytes;
   }
-  return { messages, bytes };
+  return { messages, executions, coalescedWaiters, bytes };
 }
 
 function enqueueRemoteInvokeResult(entry: QueuedRemoteInvokeResult): boolean {
@@ -4290,28 +5009,44 @@ function enqueueRemoteInvokeResult(entry: QueuedRemoteInvokeResult): boolean {
     return true;
   }
   const controllerOutbox = remoteInvokeResultOutboxState(entry.src);
-  // Admission lets an interactive request run beyond the message limits; its reply
-  // must have a slot too, or the controller times out on a write that already took
-  // effect. Reserve exactly the admission headroom (bytes stay unrelaxed).
-  const interactive = !!entry.channel && isInteractiveInvoke(entry.channel, entry.args);
+  // Admission lets interactive requests and coalesced listing waiters run beyond the
+  // base execution limits; their replies need matching outbox slots so backpressure
+  // does not drop an already-admitted reply and force the controller to wait for timeout
+  // (shared byte caps stay unrelaxed).
+  const interactive = !entry.coalescedWaiter && !!entry.channel && isInteractiveInvoke(entry.channel, entry.args);
+  const globalOutboxExecutions =
+    remoteInvokeResultOutbox.size - remoteInvokeResultOutboxCoalescedWaiterCount;
+  const countAtLimit = entry.coalescedWaiter
+    ? (
+        controllerOutbox.coalescedWaiters >= REMOTE_INVOKE_COALESCED_WAITERS_PER_CONTROLLER_LIMIT
+        || remoteInvokeResultOutboxCoalescedWaiterCount >= REMOTE_INVOKE_COALESCED_WAITERS_GLOBAL_LIMIT
+      )
+    : (
+        controllerOutbox.executions
+          >= REMOTE_INVOKE_RESULT_OUTBOX_PER_CONTROLLER_LIMIT
+            + (interactive ? REMOTE_INVOKE_INTERACTIVE_EXTRA_PER_CONTROLLER : 0)
+        || globalOutboxExecutions
+          >= REMOTE_INVOKE_RESULT_OUTBOX_LIMIT
+            + (interactive ? REMOTE_INVOKE_INTERACTIVE_EXTRA_GLOBAL : 0)
+      );
   if (
     entry.bytes <= 0
-    || controllerOutbox.messages
-      >= REMOTE_INVOKE_RESULT_OUTBOX_PER_CONTROLLER_LIMIT + (interactive ? REMOTE_INVOKE_INTERACTIVE_EXTRA_PER_CONTROLLER : 0)
+    || countAtLimit
     || controllerOutbox.bytes + entry.bytes > REMOTE_INVOKE_RESULT_OUTBOX_PER_CONTROLLER_BYTES
-    || remoteInvokeResultOutbox.size
-      >= REMOTE_INVOKE_RESULT_OUTBOX_LIMIT + (interactive ? REMOTE_INVOKE_INTERACTIVE_EXTRA_GLOBAL : 0)
     || remoteInvokeResultOutboxBytes + entry.bytes > REMOTE_INVOKE_RESULT_OUTBOX_BYTES
   ) {
     log.error(
       `invoke-result outbox full for ${entry.channel ?? '?'} to ${shortId(entry.src)} ` +
-      `(controllerMessages=${controllerOutbox.messages}, controllerBytes=${controllerOutbox.bytes}, ` +
-      `messages=${remoteInvokeResultOutbox.size}, bytes=${remoteInvokeResultOutboxBytes})`,
+      `(controllerMessages=${controllerOutbox.messages}, controllerExecutions=${controllerOutbox.executions}, ` +
+      `controllerCoalescedWaiters=${controllerOutbox.coalescedWaiters}, controllerBytes=${controllerOutbox.bytes}, ` +
+      `messages=${remoteInvokeResultOutbox.size}, coalescedWaiters=${remoteInvokeResultOutboxCoalescedWaiterCount}, ` +
+      `bytes=${remoteInvokeResultOutboxBytes})`,
     );
     return false;
   }
   remoteInvokeResultOutbox.set(key, entry);
   remoteInvokeResultOutboxBytes += entry.bytes;
+  if (entry.coalescedWaiter) remoteInvokeResultOutboxCoalescedWaiterCount += 1;
   log.warn(
     `queued invoke-result after local send backpressure for ${entry.channel ?? '?'} ` +
     `to ${shortId(entry.src)} request=${shortId(entry.requestId)}` +
@@ -4330,6 +5065,7 @@ function removeRemoteInvokeResultOutboxEntry(key: string, sent = false): void {
   }
   remoteInvokeResultOutbox.delete(key);
   remoteInvokeResultOutboxBytes -= queued.bytes;
+  if (queued.coalescedWaiter) remoteInvokeResultOutboxCoalescedWaiterCount -= 1;
   if (remoteInvokeResultOutbox.size === 0) clearRemoteInvokeResultOutboxTimer();
 }
 
@@ -4383,7 +5119,7 @@ function flushAuthorizedBotOutboxEntry(key: string, queued: QueuedRemoteInvokeRe
     if (remoteInvokeResultOutbox.get(key) !== queued || activeClient !== client ||
         (remoteInvokeLinkEpoch.get(queued.src) ?? 0) !== epoch || !broadcastTap.isDataOwnerBroadcastScopeCurrent(owner)) return;
     sendInvokeResultSafe(client, queued.src, queued.requestId,
-      currentRemoteInvokeAdmissionFailure(queued.src) ?? result, queued.channel, queued.args, queued.fingerprint);
+      currentRemoteInvokeAdmissionFailure(queued.src) ?? result, queued.channel, queued.args, queued.fingerprint, queued.coalescedWaiter);
   }).catch(() => log.warn('remote Bot reply authorization failed')).finally(() => {
     botInvokeOutboxChecks.delete(key);
     if (remoteInvokeResultOutbox.size > 0) scheduleRemoteInvokeResultOutboxFlush();
@@ -4748,12 +5484,32 @@ function safeJsonStringify(value: unknown): string | null {
   }
 }
 
+function isSubscriptionChannel(channel: string): boolean {
+  return channel === DL_SUBSCRIBE_CHANNEL || channel === DL_UNSUBSCRIBE_CHANNEL;
+}
+
+function dispatchSubscriptionInvoke(
+  src: string,
+  payload: InvokePayload,
+  isCurrent: () => boolean,
+): InvokeResultPayload | null | Promise<InvokeResultPayload | null> {
+  if (!isCurrent()) return null;
+  const admitting = admitSharedTaskSubscription(src, payload);
+  if (!admitting) return handleSubscriptionFrame(src, payload);
+  return admitting.then((settle) => {
+    if (!isCurrent()) return null;
+    const admission = settle();
+    return handleSubscriptionFrame(src, admission.payload, admission.verifiedFsWatchTopics);
+  });
+}
+
 /** 处理 subscribe / unsubscribe 控制帧;返回 invoke-result。 */
 function isRemoteSubscriptionTopic(value: unknown): value is Topic {
   if (typeof value !== 'string') return false;
   if (value === 'sessions') return true;
   if (value.startsWith('session:')) return value.length > 'session:'.length;
-  return parseFsWatchTopic(value) !== null;
+  return parseFsWatchTopic(value) !== null
+    || (ports.allowBotGroupViewTopics === true && isBotGroupViewTopic(value));
 }
 
 /**
@@ -4934,6 +5690,215 @@ async function runInvoke(
   }
 }
 
+let remoteDesktopDelegatedCheck: (() => boolean) | null = null;
+function setRemoteDesktopDelegatedCheck(check: (() => boolean) | null): void {
+  remoteDesktopDelegatedCheck = check;
+}
+
+/**
+ * Bind/unbind the independent Remote Daemon as the active inbound link & push
+ * transport while the daemon owns this machine's Device Link edge exclusively.
+ */
+function attachDaemonInboundBridge(bridge: DaemonInboundBridge | null): void {
+  if (!bridge) {
+    if (daemonBridgeClient) {
+      if (activeClient === daemonBridgeClient) {
+        deactivateAllControllers('daemon-detached', 'all');
+        clearAcceptedControllerLinks();
+        activeClient = embeddedClient;
+      }
+      daemonBridgeClient = null;
+    }
+    return;
+  }
+  if (!embeddedClient && activeClient && activeClient !== daemonBridgeClient) {
+    embeddedClient = activeClient;
+  }
+  if (daemonBridgeClient) {
+    deactivateAllControllers('daemon-reattached', 'all');
+    clearAcceptedControllerLinks();
+  }
+  const daemonClient = {
+    getStatus: () => (bridge.isOnline() ? 'online' : 'connecting'),
+    getConnectionEpoch: () => bridge.getConnectionEpoch(),
+    getPeerLinkGeneration: (peer: string) => bridge.getPeerLinkGeneration(peer),
+    connectionFor: () => daemonClient,
+    crossAccountConnection: () => daemonClient,
+    hasOfflineDirectPath: () => false,
+    canSendPush: (dst: string) => bridge.isOnline() && bridge.getPeerLinkGeneration(dst) > 0,
+    getReliableSendQueueDepth: () => 0,
+    hasReliableSendProgress: () => true,
+    sendPush: (dst: string, channel: string, payload: unknown, ownerStamp?: PushOwnerStamp) => {
+      const link = acceptedLinkControllers.get(dst);
+      const guard = link ? { connectionEpoch: link.epoch, linkGeneration: link.generation } : undefined;
+      if (ownerStamp === undefined) bridge.sendPush(dst, channel, payload, guard);
+      else bridge.sendPush(dst, channel, payload, guard, ownerStamp);
+    },
+    closeLink: () => {},
+  } as unknown as PeerLinks;
+  daemonBridgeClient = daemonClient;
+  activeClient = daemonClient;
+}
+
+function noteDaemonInboundLinkAccepted(link: DaemonInboundLink): void {
+  if (!daemonBridgeClient || activeClient !== daemonBridgeClient) return;
+  const src = link.srcDeviceId;
+  if (!src || isProviderSharePeer(src) || isSharedTaskPeer(src)) return;
+  if (!readDeviceLinkSettings().remoteControlEnabled || isControllerRevoked(src)) return;
+  if (daemonBridgeClient.getPeerLinkGeneration(src) !== link.linkGeneration) return;
+  const capabilities = sanitizeControllerCapabilities(link.capabilities);
+  const name = resolveControllerName(src, link.controllerName) ?? src.slice(0, 8);
+  const rememberedModernTopics = subscriptions.hasRememberedModernTopics(src);
+  const knownModernController =
+    topicSubscriptionControllers.has(src)
+    || rememberedModernTopics
+    || capabilities.some((capability) => MODERN_TOPIC_CONTROLLER_CAPABILITIES.has(capability));
+  markControllerLinkActive(daemonBridgeClient, src, capabilities);
+  noteControllerAccessAllowed(src);
+  subscriptions.clearHistoryViews(src);
+  if (knownModernController) {
+    subscriptions.updateControllerMetadata(src, name, capabilities);
+  } else {
+    subscriptions.subscribe(src, [LEGACY_TOPIC], name, capabilities);
+  }
+  syncForwarding();
+  if (!knownModernController) {
+    flushMakerEventBatchesFor(src);
+    drainOfflinePushQueueTo(src, [LEGACY_TOPIC]);
+  }
+  onOrdinaryPeerLinkAccepted?.(src);
+}
+
+function noteDaemonInboundLinkClosed(
+  src: string,
+  connectionEpoch: number,
+  linkGeneration: number,
+): void {
+  if (!daemonBridgeClient || activeClient !== daemonBridgeClient) return;
+  const deactivated = deactivateControllerState(src, connectionEpoch, linkGeneration);
+  if (!deactivated) return;
+  clearRemoteInvokeStateFor(src);
+  offlinePushQueue.clear(src);
+  subscriptions.forgetKnownController(src);
+  syncForwarding();
+}
+
+function noteDaemonEdgeOffline(): void {
+  if (!daemonBridgeClient || activeClient !== daemonBridgeClient) return;
+  deactivateAllControllers('relay-disconnected', 'all');
+}
+
+function sameAccountCapabilities(): string[] {
+  return ports.sameAccountCapabilities?.() ?? [
+    DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
+    DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
+    DEVICE_LINK_CAPABILITY_GITHUB_READ_V1,
+  ];
+}
+
+let daemonAdmissionSequence = 0;
+
+/**
+ * The daemon-forwarded entry runs the same business handlers as handleInvoke, so it must
+ * reserve the same per-controller (16) and global (64) execution slots and byte budgets.
+ * Reserving through inFlightRemoteInvokeResults keeps both paths on one accounting; request
+ * lookups are keyed by request id and never see this placeholder entry.
+ */
+function reserveDaemonRemoteInvokeAdmission(
+  src: string,
+  payload: InvokePayload | undefined,
+): (() => void) | null {
+  const fingerprint = JSON.stringify([payload && payload.channel, payload && payload.args]);
+  const invokeBytes = encodedByteLength(fingerprint);
+  const interactive = !!payload && isInteractiveInvoke(payload.channel, payload.args);
+  const fileBlock = !!payload && isFilePeerStreamTransfer(payload);
+  const controllerAdmission = remoteInvokeAdmissionState(src);
+  const controllerAtLimit = (
+    controllerAdmission.executions >= REMOTE_INVOKE_IN_FLIGHT_PER_CONTROLLER_LIMIT
+      + (interactive ? REMOTE_INVOKE_INTERACTIVE_EXTRA_PER_CONTROLLER : 0)
+    || controllerAdmission.bytes + invokeBytes > REMOTE_INVOKE_IN_FLIGHT_PER_CONTROLLER_BYTES
+      + (fileBlock ? REMOTE_INVOKE_FILE_BLOCK_EXTRA_PER_CONTROLLER_BYTES : 0)
+  );
+  const globalExecutions =
+    (inFlightRemoteInvokeResults.size - inFlightCoalescedWaiterCount)
+    + (remoteInvokeResultOutbox.size - remoteInvokeResultOutboxCoalescedWaiterCount);
+  const globalAtLimit = (
+    globalExecutions >= REMOTE_INVOKE_IN_FLIGHT_LIMIT
+      + (interactive ? REMOTE_INVOKE_INTERACTIVE_EXTRA_GLOBAL : 0)
+    || inFlightRemoteInvokeBytes + remoteInvokeResultOutboxBytes + invokeBytes
+      > REMOTE_INVOKE_IN_FLIGHT_BYTES
+  );
+  if (controllerAtLimit || globalAtLimit) {
+    log.debug('daemon remote invoke admission busy', {
+      from: shortId(src), channel: payload && payload.channel, controllerAtLimit, globalAtLimit,
+      executing: controllerAdmission.executions, globalExecuting: inFlightRemoteInvokeResults.size,
+    });
+    return null;
+  }
+  const key = src + '\u0000daemon-invoke:' + (++daemonAdmissionSequence);
+  const entry: InFlightRemoteInvoke = {
+    channel: payload && payload.channel,
+    promise: Promise.resolve({ ok: false, error: { code: 'BACKPRESSURE', message: 'daemon admission placeholder' } }),
+    bytes: invokeBytes,
+    fingerprint,
+    linkEpoch: remoteInvokeLinkEpoch.get(src) ?? 0,
+  };
+  inFlightRemoteInvokeResults.set(key, entry);
+  inFlightRemoteInvokeBytes += invokeBytes;
+  return () => {
+    if (inFlightRemoteInvokeResults.get(key) !== entry) return;
+    inFlightRemoteInvokeResults.delete(key);
+    inFlightRemoteInvokeBytes -= invokeBytes;
+  };
+}
+
+async function dispatchDaemonBusinessInvoke(src: string, channel: string, args: unknown[]): Promise<unknown> {
+  if (channel === REMOTE_DESKTOP_CHANNEL || !REMOTE_INVOKE_ALLOWLIST.has(channel)) {
+    throw new Error(`REMOTE_INVOKE_CHANNEL_FORBIDDEN: ${channel}`);
+  }
+  const owner = broadcastTap.captureDataOwnerBroadcastScope();
+  const ownerIsCurrent = () => broadcastTap.isDataOwnerBroadcastScopeCurrent(owner);
+  const payload = { channel, args };
+  const releaseAdmission = reserveDaemonRemoteInvokeAdmission(src, payload);
+  if (!releaseAdmission) {
+    throw new DeviceLinkError('BACKPRESSURE', 'remote invoke execution queue is full');
+  }
+  // The embedded path holds this lease for the whole invocation so update and
+  // plugin-idle gates see a busy Desktop. The daemon-forwarded path executes the
+  // same business call, so it must hold the same lease until the reply is built.
+  const releaseBusyLease = shouldAcquireRemoteInvokeBusyLease(src, payload)
+    ? acquireRemoteInvokeBusyLease()
+    : () => undefined;
+  try {
+    let result: InvokeResultPayload;
+    if (isSubscriptionChannel(channel)) {
+      const linkIsCurrent = captureInboundController(src);
+      const subscription = await dispatchSubscriptionInvoke(src, payload, () =>
+        ownerIsCurrent() && linkIsCurrent() && !!activeClient && canUsePeerDataPath(activeClient, src));
+      if (!subscription || !linkIsCurrent()) {
+        throw new DeviceLinkError('NOT_CONNECTED', '[NOT_CONNECTED] no current Device Link subscription route');
+      }
+      result = subscription;
+    } else {
+      result = await runInvoke(src, payload);
+    }
+    if (!ownerIsCurrent()) {
+      throw new Error('[NOT_FOUND] Session does not exist');
+    }
+    const admission = result.ok ? currentRemoteInvokeAdmissionFailure(src) : null;
+    const reply = sanitizeMessageInvokeResult(normalizeInvokeResultForWire(admission ?? result), channel, isSharedTaskPeer(src));
+    if (!reply.ok) {
+      const { code, message } = reply.error;
+      const wireMessage = message.startsWith('[') ? message : `[${code}] ${message}`;
+      throw code === 'IPC_ERROR' ? new Error(wireMessage) : new DeviceLinkError(code, wireMessage);
+    }
+    return reply.result;
+  } finally {
+    releaseAdmission();
+    releaseBusyLease();
+  }
+}
+
 const PROVIDER_SHARE_ACCESS_FAILURE: InvokeResultPayload = {
   ok: false,
   error: { code: 'ACCESS_REVOKED', message: 'provider share is not available' },
@@ -4970,14 +5935,233 @@ const PROVIDER_SHARE_AGENT_ARG_CHANNELS: ReadonlySet<string> = new Set(['maker:g
 const PROVIDER_SHARE_AGENT_KINDS: ReadonlySet<string> = new Set(['claude-code', 'codex', 'pi']);
 
 /**
+ * Short-lived read-only snapshot TTL for `sharedProviderView`'s internal
+ * `maker:provider:list` read (used by `maker:get-capabilities`,
+ * `maker:list-available-agents`, and `maker:agent:status`).
+ * All in-process catalog, visibility, model-access, provider-group, fast-policy,
+ * share-membership, and owner changes invalidate immediately; this TTL only caps
+ * unobserved external edits while a broadcast observer is attached.
+ */
+const SHARED_PROVIDER_CATALOG_CACHE_TTL_MS = 5_000;
+
+interface SharedProviderCatalogFlight {
+  readonly ownerKey: string;
+  readonly ownerScope: broadcastTap.DataOwnerBroadcastScope;
+  readonly accessRevision: number | undefined;
+  readonly generation: number;
+  readonly promise: Promise<InvokeResultPayload>;
+}
+
+interface SharedProviderCatalogCacheEntry {
+  readonly ownerKey: string;
+  readonly ownerScope: broadcastTap.DataOwnerBroadcastScope;
+  readonly accessRevision: number | undefined;
+  readonly generation: number;
+  readonly cachedAtWallMs: number;
+  readonly cachedAtMonoMs: number;
+  readonly result: unknown;
+}
+
+let sharedProviderCatalogGeneration = 0;
+let sharedProviderCatalogInFlight: SharedProviderCatalogFlight | null = null;
+let sharedProviderCatalogCache: SharedProviderCatalogCacheEntry | null = null;
+
+function sharedProviderCatalogOwnerKey(scope: broadcastTap.DataOwnerBroadcastScope): string {
+  const stamp = scope.ownerStamp;
+  return `${scope.ownerScopeKey ?? ''}\u0000${stamp?.dataOwnerId ?? ''}\u0000${stamp?.ownerGeneration ?? ''}`;
+}
+
+/**
+ * Invalidate the short-lived shared-provider catalog snapshot and retire any in-flight
+ * read from populating the cache once it finishes.
+ */
+function invalidateSharedProviderCatalogCache(): void {
+  sharedProviderCatalogGeneration += 1;
+  sharedProviderCatalogCache = null;
+  sharedProviderCatalogInFlight = null;
+}
+
+function isSharedProviderCatalogCacheValid(
+  entry: SharedProviderCatalogCacheEntry,
+  ownerKey: string,
+  accessRevision: number | undefined,
+  nowWallMs: number,
+  nowMonoMs: number,
+): boolean {
+  return entry.generation === sharedProviderCatalogGeneration
+    && entry.ownerKey === ownerKey
+    && entry.accessRevision === accessRevision
+    && broadcastTap.isDataOwnerBroadcastScopeCurrent(entry.ownerScope)
+    && nowWallMs >= entry.cachedAtWallMs
+    && nowWallMs - entry.cachedAtWallMs < SHARED_PROVIDER_CATALOG_CACHE_TTL_MS
+    && nowMonoMs >= entry.cachedAtMonoMs
+    && nowMonoMs - entry.cachedAtMonoMs < SHARED_PROVIDER_CATALOG_CACHE_TTL_MS;
+}
+
+function hasSharedProviderCatalogObserver(): boolean {
+  return broadcastTap.hasBroadcastTapListener?.() === true;
+}
+
+function sharedProviderCatalogCallerFailure(
+  src: string,
+  ownerScope?: broadcastTap.DataOwnerBroadcastScope,
+): Extract<InvokeResultPayload, { ok: false }> | null {
+  if (!readDeviceLinkSettings().remoteControlEnabled) {
+    return { ok: false, error: { code: 'REMOTE_DISABLED', message: 'remote control disabled' } };
+  }
+  if (isControllerRevoked(src)) {
+    log.warn(`blocked invoke from revoked controller ${shortId(src)}: maker:provider:list`);
+    return { ok: false, error: { code: 'ACCESS_REVOKED', message: 'access revoked by target device' } };
+  }
+  if (!providerShareGuestAccess(src)) {
+    return providerShareInvokeAccessFailure(src) as Extract<InvokeResultPayload, { ok: false }>;
+  }
+  if (ownerScope && !broadcastTap.isDataOwnerBroadcastScopeCurrent(ownerScope)) {
+    return { ok: false, error: { code: 'IPC_ERROR', message: '[NOT_FOUND] Session does not exist' } };
+  }
+  return null;
+}
+
+/**
+ * Read the host-level tunnel-projected `maker:provider:list` snapshot needed by
+ * `sharedProviderView`, coalescing concurrent guest reads and reusing a short-lived
+ * snapshot while broadcast invalidations are actively observed.
+ *
+ * Per-guest access checks and `projectProviderListForShare(..., src)` still run live
+ * on every call, so guests never share permission verdicts, model filters, or fast policy
+ * projections across different shares/members.
+ */
+async function readSharedProviderCatalogSnapshot(src: string): Promise<InvokeResultPayload> {
+  const initialFailure = sharedProviderCatalogCallerFailure(src);
+  if (initialFailure) return initialFailure;
+
+  const ownerScope = broadcastTap.captureDataOwnerBroadcastScope();
+  if (!broadcastTap.isDataOwnerBroadcastScopeCurrent(ownerScope)) {
+    return { ok: false, error: { code: 'IPC_ERROR', message: '[NOT_FOUND] Session does not exist' } };
+  }
+  const ownerKey = sharedProviderCatalogOwnerKey(ownerScope);
+  const accessRevision = providerShareAccess?.revision?.();
+  const nowWallMs = Date.now();
+  const nowMonoMs = performance.now();
+
+  if (sharedProviderCatalogCache) {
+    if (
+      hasSharedProviderCatalogObserver()
+      && isSharedProviderCatalogCacheValid(sharedProviderCatalogCache, ownerKey, accessRevision, nowWallMs, nowMonoMs)
+    ) {
+      return { ok: true, result: sharedProviderCatalogCache.result };
+    }
+    sharedProviderCatalogCache = null;
+  }
+
+  const existing = sharedProviderCatalogInFlight;
+  if (
+    existing
+    && existing.generation === sharedProviderCatalogGeneration
+    && existing.ownerKey === ownerKey
+    && existing.accessRevision === accessRevision
+    && broadcastTap.isDataOwnerBroadcastScopeCurrent(existing.ownerScope)
+  ) {
+    const joined = await existing.promise;
+    const afterJoinFailure = sharedProviderCatalogCallerFailure(src, ownerScope);
+    if (afterJoinFailure) return afterJoinFailure;
+    return joined;
+  }
+
+  const generation = sharedProviderCatalogGeneration;
+  const canObserveInvalidationsAtStart = hasSharedProviderCatalogObserver();
+  // Decouple the shared host catalog read from the initiating guest's revocation so revoking
+  // one guest mid-flight cannot poison concurrent authorized guests coalesced onto this flight.
+  const flightPromise = (async (): Promise<InvokeResultPayload> => {
+    if (hasLocalChannel?.('maker:provider:list') === false) {
+      return channelNotAllowed('maker:provider:list');
+    }
+    try {
+      const raw = await withRemoteDbAdmission('maker:provider:list', () => runDeviceLinkInvokeContext(
+        {
+          controllerDeviceId: src,
+          channel: 'maker:provider:list',
+          controllerPlatform: getControllerPlatform(src),
+          controllerName: resolveControllerName(src, undefined),
+        },
+        () => dispatchLocalInvoke('maker:provider:list', []),
+      ));
+      if (!broadcastTap.isDataOwnerBroadcastScopeCurrent(ownerScope)) {
+        return { ok: false, error: { code: 'IPC_ERROR', message: '[NOT_FOUND] Session does not exist' } };
+      }
+      const projected = projectInvokeResultForTunnel(
+        'maker:provider:list',
+        raw,
+        false,
+        [],
+        false,
+      );
+      if (!broadcastTap.isDataOwnerBroadcastScopeCurrent(ownerScope)) {
+        return { ok: false, error: { code: 'IPC_ERROR', message: '[NOT_FOUND] Session does not exist' } };
+      }
+      return { ok: true, result: projected };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (isDbWorkerOverloadedError(message)) {
+        return { ok: false, error: { code: 'BACKPRESSURE', message } };
+      }
+      return { ok: false, error: { code: 'IPC_ERROR', message } };
+    }
+  })();
+
+  const flight: SharedProviderCatalogFlight = {
+    ownerKey,
+    ownerScope,
+    accessRevision,
+    generation,
+    promise: flightPromise,
+  };
+  sharedProviderCatalogInFlight = flight;
+
+  let result: InvokeResultPayload;
+  try {
+    result = await flightPromise;
+  } finally {
+    if (sharedProviderCatalogInFlight === flight) {
+      sharedProviderCatalogInFlight = null;
+    }
+  }
+
+  // Never cache failures, invalidated generations, revision shifts, owner switches,
+  // or reads completed while broadcast invalidations were not being observed.
+  if (
+    result.ok
+    && canObserveInvalidationsAtStart
+    && hasSharedProviderCatalogObserver()
+    && generation === sharedProviderCatalogGeneration
+    && providerShareAccess?.revision?.() === accessRevision
+    && broadcastTap.isDataOwnerBroadcastScopeCurrent(ownerScope)
+    && sharedProviderCatalogOwnerKey(broadcastTap.captureDataOwnerBroadcastScope()) === ownerKey
+  ) {
+    sharedProviderCatalogCache = {
+      ownerKey,
+      ownerScope,
+      accessRevision,
+      generation,
+      cachedAtWallMs: Date.now(),
+      cachedAtMonoMs: performance.now(),
+      result: result.result,
+    };
+  }
+
+  const afterFlightFailure = sharedProviderCatalogCallerFailure(src, ownerScope);
+  if (afterFlightFailure) return afterFlightFailure;
+  return result;
+}
+
+/**
  * The shared provider as the guest sees it: `null` when it is no longer open for remote use,
  * or the failed read itself (the guest then retries instead of caching an empty answer).
  */
 async function sharedProviderView(
   src: string, providerId: string,
 ): Promise<SharedProviderView | null | Extract<InvokeResultPayload, { ok: false }>> {
-  // Own timing: the slow-invoke log must not file this read under the guest's channel.
-  const listed = await runAuthorizedInvoke(src, { channel: 'maker:provider:list', args: [] }, new RemoteInvokeTiming());
+  const listed = await readSharedProviderCatalogSnapshot(src);
   if (!listed.ok) return listed;
   const projected = projectProviderListForShare(listed.result, providerId, null, null, src) as { providers?: Array<Record<string, unknown>> };
   const provider = projected.providers?.[0];
@@ -5148,12 +6332,6 @@ function projectProviderListForShare(
 async function runProviderShareInvoke(
   src: string, payload: InvokePayload | undefined, timing: RemoteInvokeTiming,
 ): Promise<InvokeResultPayload> {
-  if (payload?.channel === REMOTE_AGENT_CHANNEL && Array.isArray(payload.args)) {
-    const request = payload.args[0] as { op?: unknown } | undefined;
-    if (request?.op === 'open' && delegatedProviderShareGuestAccess?.(src) && !locallyProvenProviderShareDelegation?.(src)) {
-      try { await prepareShareAvailability(src); } catch { /* Normal O-issued grants do not require this endpoint. */ }
-    }
-  }
   const access = providerShareGuestAccess(src);
   if (!access) {
     logProviderShareDenial(src, `invoke ${typeof payload?.channel === 'string' ? payload.channel : '?'}`);
@@ -5236,10 +6414,11 @@ async function revokeProviderShareControllers(
   requireComplete = false,
   preservePendingOpen = false,
 ): Promise<void> {
+  invalidateSharedProviderCatalogCache();
   const guarded = (controller: string) => isProviderSharePeer(controller) && match(controller);
   const client = activeClient;
   const ids = new Set([
-    ...acceptedLinkControllers,
+    ...acceptedLinkControllers.keys(),
     ...controllerConnectionEpochByDevice.keys(),
     ...pendingSharedTaskOpens.keys(),
   ]);
@@ -5342,6 +6521,12 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
       return { ok: false, error: { code: 'IPC_ERROR', message: code } };
     }
   }
+  if (payload.channel === SESSION_DELETE_STATUS_CHANNEL) {
+    if (!isSameAccountController(src)) return channelNotAllowed(payload.channel);
+    if (parseSessionDeletionStatusRequest(payload.args) === undefined) {
+      return { ok: false, error: { code: 'IPC_ERROR', message: '[INVALID_PARAMS] A task ID is required' } };
+    }
+  }
   if (payload.channel === TASK_ACTIVITY_SNAPSHOT && !isSameAccountController(src)) {
     return { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: 'An account-owned link is required' } };
   }
@@ -5379,7 +6564,7 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
       return { ok: true, result };
     } catch (error) {
       const message = error instanceof Error ? error.message : '';
-      const code = /\bSETUP_[A-Z_]+\b/.exec(message)?.[0] ?? 'SETUP_SOURCE_UNAVAILABLE';
+      const code = /\b(?:SETUP|SKILL)_[A-Z0-9_]+\b/.exec(message)?.[0] ?? 'SETUP_SOURCE_UNAVAILABLE';
       return { ok: false, error: { code: 'IPC_ERROR', message: `[${code}] setup transfer unavailable` } };
     }
   }
@@ -5403,6 +6588,24 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
       return { ok: false, error: { code: 'IPC_ERROR', message: `[${code}] agent-net switch failed` } };
     }
   }
+  if (payload.channel === SSH_ACCESS_CHANNEL) {
+    // 只给同账号电脑(device-link-ssh-access.md)：共享任务访客与供应商分享受邀者是其他账号；手机不登记 SSH 公钥。
+    // 平台来自对端自报的 presence，只做这一层分流；远控开关与撤销名单已在上面拦过。
+    if (!isSameAccountController(src) || isMobilePlatform(getControllerPlatform(src))) return channelNotAllowed(payload.channel);
+    const target = sshAccessTarget?.() ?? null;
+    if (!target) return { ok: false, error: { code: 'IPC_ERROR', message: '[SSH_ACCESS_UNAVAILABLE] ssh access is not available on this computer' } };
+    try {
+      const result = await runDeviceLinkInvokeContext(
+        { controllerDeviceId: src, channel: payload.channel },
+        () => timing.measure('handler', () => target.handleRemote(src, payload.args?.[0])),
+      );
+      return { ok: true, result };
+    } catch (error) {
+      // Only the protocol's own codes cross the wire; anything else (an owner change, a held Host profile) is UNAVAILABLE.
+      const code = sshAccessErrorCode(error instanceof Error ? error.message : '') ?? 'SSH_ACCESS_UNAVAILABLE';
+      return { ok: false, error: { code: 'IPC_ERROR', message: `[${code}] ssh access request failed` } };
+    }
+  }
   if (payload.channel === PEER_APP_UPDATE_CHANNEL) {
     // 只给同账号电脑：共享任务访客与供应商分享受邀者无权检查或触发这台电脑的应用更新。
     if (!isSameAccountController(src)) {
@@ -5421,6 +6624,88 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
       const message = error instanceof Error ? error.message : '';
       const code = /\bPEER_APP_UPDATE_[A-Z_]+\b/.exec(message)?.[0] ?? 'PEER_APP_UPDATE_UNAVAILABLE';
       return { ok: false, error: { code: 'IPC_ERROR', message: `[${code}] peer app update failed` } };
+    }
+  }
+  if (payload.channel === DEVICE_REMOTE_SETTINGS_CHANNEL) {
+    // 只给同账号电脑：共享任务访客与供应商分享受邀者无权读写这台电脑的设置。
+    if (!isSameAccountController(src)) {
+      return { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: `channel '${payload.channel}' not allowed` } };
+    }
+    const handler = deviceRemoteSettingsRemoteHandler;
+    if (!handler) return { ok: false, error: { code: 'IPC_ERROR', message: '[CLOUD_SETTINGS_UNSUPPORTED] remote settings not ready yet' } };
+    const assertAccessCurrent = () => {
+      if (!readDeviceLinkSettings().remoteControlEnabled || isControllerRevoked(src)) {
+        throw new Error('[CLOUD_SETTINGS_SCOPE_CHANGED] remote control access revoked');
+      }
+    };
+    try {
+      const result = await runDeviceLinkInvokeContext(
+        { controllerDeviceId: src, channel: payload.channel },
+        () => timing.measure('handler', () => handler.handle(payload.args?.[0], src, assertAccessCurrent)),
+      );
+      return { ok: true, result };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return {
+        ok: false,
+        error: {
+          code: 'IPC_ERROR',
+          message: /^\[[A-Z_]+\]/.test(message) ? message : '[CLOUD_SETTINGS_UNAVAILABLE] remote settings request failed',
+        },
+      };
+    }
+  }
+  if (payload.channel === WOL_WAKE_CHANNEL) {
+    // 仅限同账号设备：严禁向共享任务访客与供应商分享受邀者开放 WOL 信息或唤醒/电源指令。
+    if (!isSameAccountController(src)) {
+      return { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: `channel '${payload.channel}' not allowed` } };
+    }
+    const rawRequest = payload.args?.[0];
+    const controllerPlatform = getControllerPlatform(src) ?? null;
+    const isMobileController = isMobilePlatform(controllerPlatform);
+    if (
+      isMobileController
+      && rawRequest
+      && typeof rawRequest === 'object'
+      && (rawRequest as { op?: unknown }).op === 'profile'
+    ) {
+      return {
+        ok: false,
+        error: {
+          code: 'IPC_ERROR',
+          message: '[WOL_PROFILE_FORBIDDEN] Raw Wake-on-LAN network profiles are restricted to trusted desktop/host proxies',
+        },
+      };
+    }
+    const handler = wolRemoteHandler;
+    if (!handler) {
+      return { ok: false, error: { code: 'IPC_ERROR', message: '[WOL_UNAVAILABLE] wake-on-lan handler not ready yet' } };
+    }
+    const assertAccessCurrent = () => {
+      if (!readDeviceLinkSettings().remoteControlEnabled || isControllerRevoked(src)) {
+        throw new Error('[WOL_ACCESS_REVOKED] remote control access revoked');
+      }
+    };
+    try {
+      const result = await runDeviceLinkInvokeContext(
+        { controllerDeviceId: src, channel: payload.channel },
+        () => timing.measure('handler', () => handler.handle(rawRequest, src, {
+          controllerPlatform,
+          isMobileController,
+          assertAccessCurrent,
+        })),
+      );
+      return { ok: true, result };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const code = /\b(WOL_[A-Z_]+)\b/.exec(message)?.[1] ?? 'WOL_UNAVAILABLE';
+      return {
+        ok: false,
+        error: {
+          code: 'IPC_ERROR',
+          message: /^\[WOL_[A-Z_]+\]/.test(message) ? message : `[${code}] wake-on-lan request failed`,
+        },
+      };
     }
   }
   if (payload.channel === PLUGIN_OAUTH_CHANNEL) {
@@ -5442,15 +6727,49 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
       return { ok: true, result: await timing.measure('handler', () => handler.handle(src, payload.args?.[0])) };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      const bracketed = /^\[REMOTE_AGENT_[A-Z_]+\]/.test(message);
+      const record = error && typeof error === 'object'
+        ? error as { code?: unknown; status?: unknown; statusCode?: unknown; name?: unknown }
+        : null;
+      const failure = providerShareDelegationErrorKind(error);
+      const rawRequest = payload.args?.[0];
+      const delegateRequest = rawRequest && typeof rawRequest === 'object'
+        && (rawRequest as { op?: unknown }).op === 'delegate'
+        ? rawRequest as { action?: unknown }
+        : null;
+      const wireMessage = bracketed
+        ? message
+        : failure === 'denied'
+          ? '[REMOTE_AGENT_ACCESS_DENIED] remote agent request denied'
+          : failure === 'invalid'
+            ? '[REMOTE_AGENT_INVALID] invalid remote agent request'
+            : failure === 'rate'
+              ? '[REMOTE_AGENT_RATE_LIMITED] remote agent request rate limited'
+              : message === 'REMOTE_AGENT_INVALID'
+                ? '[REMOTE_AGENT_INVALID] invalid remote agent request'
+                : '[REMOTE_AGENT_UNAVAILABLE] remote agent request failed';
+      if ((!bracketed && message !== 'REMOTE_AGENT_INVALID') || delegateRequest) {
+        const delegateAction = delegateRequest
+          ? (delegateRequest.action === 'grant' || delegateRequest.action === 'revoke'
+            || delegateRequest.action === 'disarm-standby' ? delegateRequest.action : 'other')
+          : undefined;
+        const wireCode = /^\[([A-Z_]+)\]/.exec(wireMessage)?.[1];
+        log.warn('remote agent handler failed', {
+          op: delegateRequest ? 'delegate' : diagnosticOperation(payload),
+          ...(delegateAction ? { action: delegateAction } : {}),
+          from: shortId(src),
+          errorName: typeof record?.name === 'string' ? record.name : typeof error,
+          ...(typeof record?.code === 'string' ? { code: record.code } : {}),
+          ...(typeof record?.status === 'number' ? { status: record.status } : {}),
+          ...(typeof record?.statusCode === 'number' ? { statusCode: record.statusCode } : {}),
+          ...(delegateRequest ? { failure, ...(wireCode ? { wireCode } : {}) } : {}),
+        });
+      }
       return {
         ok: false,
         error: {
           code: 'IPC_ERROR',
-          message: /^\[REMOTE_AGENT_[A-Z_]+\]/.test(message)
-            ? message
-            : message === 'REMOTE_AGENT_INVALID'
-              ? '[REMOTE_AGENT_INVALID] invalid remote agent request'
-              : '[REMOTE_AGENT_UNAVAILABLE] remote agent request failed',
+          message: wireMessage,
         },
       };
     }
@@ -5476,6 +6795,9 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
     }
   }
   if (payload.channel === REMOTE_DESKTOP_CHANNEL) {
+    if (remoteDesktopDelegatedCheck?.() === true) {
+      return { ok: false, error: { code: 'IPC_ERROR', message: 'DESKTOP_DELEGATED_TO_DAEMON' } };
+    }
     try { return { ok: true, result: await timing.measure('handler', () => requestRemoteDesktop(src, payload.args?.[0])) }; }
     catch (error) { return { ok: false, error: { code: 'IPC_ERROR', message: error instanceof Error ? error.message : 'DESKTOP_UNAVAILABLE' } }; }
   }
@@ -5584,7 +6906,7 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
   }
   if (payload.channel === DL_TELEGRAM_SET_ONLINE_CHANNEL) {
     try {
-      const result = await setTelegramRemoteOnline((payload.args ?? [])[0]);
+      const result = await setTelegramRemoteOnline((payload.args ?? [])[0], src);
       return { ok: true, result };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -5634,6 +6956,65 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
     }
   }
 
+  // device-link:voice:dictionary:mutate 让手机直接通过同账号桌面 CRDT 增删改个人词典词条及别名，
+  // 变更立即经桌面 CRDT 广播同步到其它桌面与手机，避免移动端维护会分叉的可写副本。
+  if (payload.channel === DL_VOICE_DICTIONARY_MUTATE_CHANNEL) {
+    if (!isSameAccountController(src)) {
+      return {
+        ok: false,
+        error: { code: 'CHANNEL_NOT_ALLOWED', message: 'Voice dictionary editing requires the same account' },
+      };
+    }
+    try {
+      return { ok: true, result: mutateMobileDictionary((payload.args ?? [])[0]) };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      log.warn(`voice:dictionary:mutate failed from ${shortId(src)}: ${message}`);
+      return { ok: false, error: { code: 'IPC_ERROR', message } };
+    }
+  }
+
+  // device-link:voice:call 是同账号手机发起本机伙伴实时语音通话的专用控制与音频通道:
+  // 模型凭证、伙伴上下文与后台交接始终留在被控电脑 Main，不放行通用 voice-conversation:* IPC。
+  if (payload.channel === DL_VOICE_CALL_CHANNEL) {
+    if (!isSameAccountController(src)) {
+      return {
+        ok: false,
+        error: { code: 'CHANNEL_NOT_ALLOWED', message: 'Voice call requires the same account' },
+      };
+    }
+    const bridge = remoteVoiceCall?.() ?? null;
+    if (!bridge) {
+      return {
+        ok: false,
+        error: { code: 'IPC_ERROR', message: 'VOICE_CALL_UNAVAILABLE: Voice call service is not ready' },
+      };
+    }
+    try {
+      const result = await bridge.handleInvoke(
+        src,
+        (payload.args ?? [])[0],
+        (channel, eventPayload) => {
+          sendPushBestEffort(src, channel, eventPayload);
+        },
+      );
+      return { ok: true, result };
+    } catch (err) {
+      const rawMessage = err instanceof Error ? err.message : String(err);
+      const tag =
+        rawMessage === 'busy'
+          ? 'VOICE_CONVERSATION_BUSY'
+          : rawMessage === 'call_ended'
+            ? 'VOICE_CALL_ENDED'
+            : rawMessage === 'model_unavailable' || rawMessage === 'realtime_model_unavailable'
+              ? 'VOICE_MODEL_UNAVAILABLE'
+              : rawMessage === 'invalid_request' || rawMessage === 'invalid_audio'
+                ? 'INVALID_PARAMS'
+                : 'VOICE_CALL_FAILED';
+      return { ok: false, error: { code: 'IPC_ERROR', message: `${tag}: ${rawMessage}` } };
+    }
+  }
+
   // device-link:voice:dictionary-learning 是手机端 voice refine 后的术语学习 evidence 回写:
   // 手机只负责检测用户编辑,真正 advisor + 词典写入仍在被控桌面执行,避免移动端词典分叉。
   if (payload.channel === DL_VOICE_DICTIONARY_LEARNING_CHANNEL) {
@@ -5648,9 +7029,16 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
   }
 
   let handlerCompleted = false;
+  let remoteCommandToken: symbol | null = null;
   try {
     let args = payload.args ?? [];
     const invocationOwner = broadcastTap.captureDataOwnerBroadcastScope();
+    const workerPreferenceLink = payload.channel === ORCA_WORKER_PERMISSION_PREFERENCE
+      ? captureInboundController(src) : undefined;
+    const githubPluginLink = ordinaryPeer && isGithubPluginWriteInvoke(payload.channel, args)
+      && acceptedLinkControllers.get(src)?.githubPluginOrigin ? captureInboundController(src) : undefined;
+    const catalogLinkCurrent = payload.channel === ORCA_REMOTE_WORKER_MODELS_CHANNEL && canVerifyCatalog(src)
+      ? captureInboundController(src) : undefined;
     // 参数级收敛:新建任务按实际执行端探测目录;worktree 等其它入口仍只接受本地目录。
     // SSH 历史记录只能解析端点,不能替代实时探测;解析结果必须传入真正的创建 handler。
     const guardedField = PATH_GUARDED_CHANNELS.get(payload.channel);
@@ -5701,12 +7089,14 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
     if (hasRemoteBotSessionLookup()) await timing.measure('authorizeBefore', () => assertRemoteBotInvocationAllowed(args, payload.channel));
     const isTurnChangeAction = payload.channel === 'maker:turn-change-set:apply';
     const isTaskTagsAction = payload.channel === TASK_TAG_CHANNEL;
-    if (!isTurnChangeAction && !isTaskTagsAction && hasLocalChannel?.(payload.channel) === false) {
+    if (!isTurnChangeAction && !isTaskTagsAction && hasLocalChannel?.(payload.channel, args) === false) {
       return channelNotAllowed(payload.channel);
     }
     const listingCapabilities = payload.channel === 'maker:provider:list'
       ? invokeControllerCapabilities(payload)
       : [];
+    const supportsUnsentInputs = controllerSupportsUnsentInputs(src);
+    remoteCommandToken = remoteExecutionTracker.beginCommand(src, payload.channel, args);
     const result = await timing.measure('handler', () => runDeviceLinkInvokeContext(
       {
         controllerDeviceId: src,
@@ -5715,12 +7105,29 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
           ? { providerPicker: providerPickerRequest(payload) } : {}),
         sharedTask: getDeviceLinkInvokeContext()?.sharedTask,
         sharedTaskSetting: getDeviceLinkInvokeContext()?.sharedTaskSetting,
+        ...(workerPreferenceLink ? { assertWorkerPreferenceAccess: () => {
+          if (!isSameAccountController(src) || !workerPreferenceLink() ||
+              !broadcastTap.isDataOwnerBroadcastScopeCurrent(invocationOwner) ||
+              !readDeviceLinkSettings().remoteControlEnabled || isControllerRevoked(src))
+            throw new Error('[PERMISSION_DENIED] Worker permission preference access changed');
+        } } : {}),
+        ...(githubPluginLink ? { assertGithubPluginWriteAccess: () => {
+          if (!githubPluginLink() || !broadcastTap.isDataOwnerBroadcastScopeCurrent(invocationOwner)
+            || !readDeviceLinkSettings().remoteControlEnabled || isControllerRevoked(src))
+            throw new Error('[PERMISSION_DENIED] GitHub plugin association access changed');
+        } } : {}),
         // 平台按 server 盖章的 src 查本机 presence 登记表,不采信控制端自报的任何
         // 帧内字段(allowlist 只挡 channel 不挡 args,见下方 dispatchLocalInvoke 前的说明)。
         controllerPlatform: getControllerPlatform(src),
         // 来源展示名快照:presence / 目录权威名优先,其次控制帧自报名;只用于归属展示。
         controllerName: resolveControllerName(src, undefined),
         historyView,
+        ...(supportsUnsentInputs ? { supportsUnsentInputs: true } : {}),
+        ...(supportsUnsentInputs && payload.channel === MAKER_INVOKE.INPUT_REMOVE ? { assertInputDeliveryAccess: () => {
+          if (!controllerSupportsUnsentInputs(src) || !readDeviceLinkSettings().remoteControlEnabled
+            || isControllerRevoked(src) || !broadcastTap.isDataOwnerBroadcastScopeCurrent(invocationOwner))
+            throw new Error('[PERMISSION_DENIED] Retained input access changed');
+        } } : {}),
       },
       // provider:list 的首参只承载隧道能力协商，不进入本机 IPC handler。
       () =>
@@ -5746,7 +7153,12 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
       ),
     ));
     handlerCompleted = true;
-    if (hasRemoteBotSessionLookup()) await timing.measure('authorizeAfter', () => assertRemoteBotInvocationAllowed(args, payload.channel));
+    if (remoteCommandToken) {
+      remoteExecutionTracker.finishCommand(remoteCommandToken, true, result);
+      remoteCommandToken = null;
+    }
+    remoteExecutionTracker.observeStopCommand(payload.channel, args);
+    if (hasRemoteBotSessionLookup()) await timing.measure('authorizeAfter', () => assertRemoteBotInvocationAllowed(args, payload.channel, result));
     if (!broadcastTap.isDataOwnerBroadcastScopeCurrent(invocationOwner)) throw new Error('[NOT_FOUND] Session does not exist');
     if (getDeviceLinkInvokeContext()?.sharedTask?.isCurrent() === false &&
         !getDeviceLinkInvokeContext()?.sharedTaskSetting?.admitted) throw new Error('[PERMISSION_DENIED] SharedTask task access denied');
@@ -5770,8 +7182,20 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
       ? await providerGroupRemoteHandler.decorateProviderList(projected)
       : projected;
     if (!broadcastTap.isDataOwnerBroadcastScopeCurrent(invocationOwner)) throw new Error('[NOT_FOUND] Session does not exist');
-    return { ok: true, result: decorated };
+    // The old model flag also existed on execution devices with partial notifications.
+    // Confirm full coverage only for the same link on which the model read arrived.
+    if (catalogLinkCurrent?.() && activeClient && canUsePeerDataPath(activeClient, src)
+      && isCatalogPeerAllowed(src, readDeviceLinkSettings()) && canVerifyCatalog(src) && decorated && typeof decorated === 'object'
+      && (decorated as OrcaRemoteWorkerModelsResult).modelCatalogInvalidations === true) {
+      return { ok: true, result: { ...decorated, backgroundCatalogInvalidations: true } };
+    }
+    return { ok: true, result: payload.channel.startsWith('maker:input:') && !supportsUnsentInputs
+      ? withoutUnsentInputs(decorated) : decorated };
   } catch (err) {
+    if (remoteCommandToken) {
+      remoteExecutionTracker.finishCommand(remoteCommandToken, false);
+      remoteCommandToken = null;
+    }
     // A failed page read releases a session kept folded across a link change.
     const failedSessionId = payload.channel === 'local-db:messages:view' ? payload.args?.[0] : undefined;
     if (typeof failedSessionId === 'string') subscriptions.forgetFoldedAcrossLink(src, failedSessionId);
@@ -5780,6 +7204,11 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
     const message = err instanceof Error ? err.message : String(err);
     if (isDbWorkerOverloadedError(message) && (!handlerCompleted || isCompletedInvokeRetryableReadChannel(payload.channel))) {
       return { ok: false, error: { code: 'BACKPRESSURE', message } };
+    }
+    if (!handlerCompleted && payload.channel === 'local-db:messages:around-client-id'
+        && subscriptions.controllerSupports(src, CONTROLLER_CAPABILITY_EXACT_MESSAGE_NOT_FOUND_V1)
+        && (err instanceof DeviceLinkError || isIpcError(err)) && err.code === 'NOT_FOUND') {
+      return { ok: false, error: { code: err.code, message } };
     }
     return { ok: false, error: { code: 'IPC_ERROR', message } };
   }
@@ -5850,6 +7279,7 @@ function shortId(deviceId: string): string {
 const __testing = {
   reset(): void {
     subscriptions.__testing.reset();
+    remoteExecutionTracker.clearAll();
     setRemoteBotSessionLookup(null);
     botPushChecks.clear();
     botInvokeOutboxChecks.clear();
@@ -5859,17 +7289,22 @@ const __testing = {
     completedRemoteInvokeResults.clear();
     providerShareDenialLoggedAt.clear();
     providerGroupRemoteHandler = null;
+    deviceRemoteSettingsRemoteHandler = null;
+    wolRemoteHandler = null;
     cloudPrivateInvokeHandlers.clear();
     completedRemoteInvokeResultBytes = 0;
     inFlightRemoteInvokeResults.clear();
     inFlightRemoteInvokeBytes = 0;
+    inFlightCoalescedWaiterCount = 0;
     remoteListingFlights.clear();
+    invalidateSharedProviderCatalogCache();
     remoteInvokeResultOutbox.clear();
     remoteInvokeResultOutboxBytes = 0;
+    remoteInvokeResultOutboxCoalescedWaiterCount = 0;
     clearRemoteInvokeResultOutboxTimer();
     remoteInvokeLinkEpoch.clear();
     topicSubscriptionControllers.clear();
-    acceptedLinkControllers.clear();
+    clearAcceptedControllerLinks();
     controllerConnectionEpochByDevice.clear();
     controllerLinkGenerationByDevice.clear();
     controllerDisplayNameByDevice.clear();
@@ -5878,6 +7313,8 @@ const __testing = {
     onOrdinaryPeerLinkAccepted = null;
     readSessionTextSnapshot = null;
     activeClient = null;
+    embeddedClient = null;
+    daemonBridgeClient = null;
     offlinePushQueue.clear();
     clearAllSessionActivityStages();
     for (const dst of sessionSyncStages.keys()) clearSessionSyncStage(dst);
@@ -5894,6 +7331,7 @@ const __testing = {
     remoteSubscriptionPoolQuotaReader = null;
   },
   getActiveControllers,
+  setRemoteDesktopSessionActivity,
   getUpdateRelaunchControllers,
   hasInFlightRemoteInvokes,
   controllerSupports: subscriptions.controllerSupports,
@@ -5906,6 +7344,9 @@ const __testing = {
   canCoalesceRemoteListing,
   remoteInvokeInFlightLimit: REMOTE_INVOKE_IN_FLIGHT_LIMIT,
   remoteInvokeInFlightPerControllerLimit: REMOTE_INVOKE_IN_FLIGHT_PER_CONTROLLER_LIMIT,
+  remoteInvokeCoalescedWaitersPerFlightLimit: REMOTE_INVOKE_COALESCED_WAITERS_PER_FLIGHT_LIMIT,
+  remoteInvokeCoalescedWaitersPerControllerLimit: REMOTE_INVOKE_COALESCED_WAITERS_PER_CONTROLLER_LIMIT,
+  remoteInvokeCoalescedWaitersGlobalLimit: REMOTE_INVOKE_COALESCED_WAITERS_GLOBAL_LIMIT,
   remoteInvokeInteractiveExtraPerController: REMOTE_INVOKE_INTERACTIVE_EXTRA_PER_CONTROLLER,
   remoteInvokeOrphanTimeoutMs: REMOTE_INVOKE_ORPHAN_TIMEOUT_MS,
   remoteInvokeOrphanTimeoutForChannelMs: remoteInvokeOrphanTimeoutMs,
@@ -5943,12 +7384,14 @@ const __testing = {
   sessionActivityStageMaxKeys: SESSION_ACTIVITY_STAGE_MAX_KEYS,
   sessionActivityDrainRetryMs: SESSION_ACTIVITY_DRAIN_RETRY_MS,
   handleLinkOpen,
+  captureInboundController,
   handleInvoke,
   handleSubscriptionFrame,
   purgeRevokedController,
   setActiveClient(c: PeerLinks | null): void {
     activeClient = c;
   },
+  sharedProviderCatalogCacheTtlMs: SHARED_PROVIDER_CATALOG_CACHE_TTL_MS,
 };
 
 /** 提供方管理用的本机占用，不暴露给分享受邀者。 */
@@ -5965,12 +7408,20 @@ configureStandbyGuestCleanup?.((controller, reapproved) => {
   return revokeProviderShareControllers(peer => peer === controller, true, true, reapproved);
 });
 return {
+  dispatchDaemonBusinessInvoke,
+  attachDaemonInboundBridge,
+  noteDaemonInboundLinkAccepted,
+  noteDaemonInboundLinkClosed,
+  noteDaemonEdgeOffline,
+  sameAccountCapabilities,
+  setRemoteDesktopDelegatedCheck,
   drainInboundExecutions,
   setHistoryToolNameReader,
   setRemoteWorkingDirGuard,
   setRemoteReviewInputGuard,
   setProviderShareAccess,
   notifyProviderShareCatalogChanged,
+  invalidateSharedProviderCatalogCache,
   revalidateRemoteModelAccess,
   setRemoteAgentHandler,
   setProviderGroupRemoteHandler,
@@ -5982,6 +7433,8 @@ return {
   setSetupTransferRemoteHandler,
   setAgentNetSwitchRemoteHandler,
   setPeerAppUpdateRemoteHandler,
+  setDeviceRemoteSettingsRemoteHandler,
+  setWolRemoteHandler,
   setRemoteTurnChangeAction,
   setRemoteSubscriptionPoolQuotaReader,
   setRemoteClaudeSubscriptionUsageReader,
@@ -5999,6 +7452,7 @@ return {
   getControllerDisplayName,
   clearControllerDisplayNames,
   getActiveControllers,
+  setRemoteDesktopSessionActivity,
   getUpdateRelaunchControllers,
   hasInFlightRemoteInvokes,
   publishHostTaskActivity,
@@ -6013,6 +7467,7 @@ return {
   wireInboundDispatch,
   hasRemoteInvokeWorkForPeer,
   remoteInvokeEpoch,
+  captureInboundController,
   flushRemoteInvokeResultOutboxOnReconnect,
   flushMakerEventBatchesOnReconnect,
   runInvoke,

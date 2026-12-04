@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { ArrowDown, ArrowUp, ArrowUpRight } from 'lucide-react';
+import { useRef, useState, type KeyboardEvent } from 'react';
+import { ArrowDown, ArrowUp, ArrowUpRight, Info } from 'lucide-react';
 import type { MenubarView, MenubarUsageScopeData } from '../shared/menubarQuota';
 import { CINDY_MARK_PATH, CINDY_MARK_TRANSFORM } from '@cindy/model-providers/branding';
 
@@ -11,9 +11,33 @@ export function text(view: MenubarView, key: string, values: Record<string, stri
 }
 
 export function money(view: MenubarView, value: number, symbol = view.moneySymbol): string {
-  return symbol + (value >= 10_000 ? (value / 1000).toFixed(1) + 'k' :
-    new Intl.NumberFormat(view.locale, { maximumFractionDigits: value < 100 ? 2 : 0 }).format(value));
+  return new Intl.NumberFormat(view.locale, {
+    style: 'currency',
+    currency: symbol === '¥' ? 'CNY' : 'USD',
+  }).format(value);
 }
+
+export function tokens(value: number): string {
+  const safe = Math.max(0, Number.isFinite(value) ? value : 0);
+  if (safe >= 999_500_000) return `${(safe / 1e9).toFixed(1)}B`;
+  if (safe >= 99_950_000) return `${Math.round(safe / 1e6)}M`;
+  if (safe >= 999_500) return `${(safe / 1e6).toFixed(1)}M`;
+  if (safe >= 99_950) return `${Math.round(safe / 1e3)}K`;
+  if (safe >= 999.5) return `${(safe / 1e3).toFixed(1)}K`;
+  return String(Math.round(safe));
+}
+
+function dayTokens(day: MenubarUsageScopeData['daily'][number]): number {
+  return day.tokens.reduce((a, b) => a + b, 0);
+}
+
+const usageTokenSeries = [
+  { key: 'codex', slot: 1 },
+  { key: 'claude-code', slot: 0 },
+  { key: 'pi', slot: 2 },
+  { key: 'acp', slot: 4, hideWhenEmpty: true },
+  { key: 'auxiliary', slot: 3, hideWhenEmpty: true },
+] as const satisfies readonly { key: string; slot: number; hideWhenEmpty?: true }[];
 
 export function relative(view: MenubarView, time: number | null, now: number, updated = false): string {
   if (!time) return '';
@@ -36,19 +60,25 @@ export function Logo({ svg }: { svg: string }) {
 export function Chart({ daily, onSelect }: {
   daily: MenubarUsageScopeData['daily']; onSelect?: (index: number | null) => void;
 }) {
-  const totals = daily.map(day => day.money.reduce((a, b) => a + b, 0));
+  const totals = daily.map(dayTokens);
   const max = Math.max(1, ...totals);
   const points = (series: number[]) => series.map((value, i) =>
     `${i * 100 / Math.max(1, series.length - 1)},${29 - 27 * value / max}`);
+  const layers = usageTokenSeries
+    .filter(series => !('hideWhenEmpty' in series) || daily.some(day => (day.tokens[series.slot] ?? 0) > 0))
+    .map(({ key, slot }) => ({
+      name: key === 'claude-code' ? 'claude' : key,
+      pick: (day: MenubarUsageScopeData['daily'][number]) => day.tokens[slot] ?? 0,
+    }));
   return <svg className="chart" viewBox="0 0 100 32" preserveAspectRatio="none" aria-hidden="true"
     onMouseLeave={() => onSelect?.(null)} onMouseMove={event => {
       const bounds = event.currentTarget.getBoundingClientRect();
       onSelect?.(Math.min(daily.length - 1, Math.max(0, Math.round((event.clientX - bounds.left) / bounds.width * (daily.length - 1)))));
     }}>
-    {['claude', 'codex', 'pi'].map((name, index) => {
-      const lower = daily.map(day => day.money.slice(0, index).reduce((a, b) => a + b, 0));
-      const upper = daily.map((day, i) => lower[i] + day.money[index]);
-      return <polygon key={name} className={name} points={[...points(upper), ...points(lower).reverse()].join(' ')}/>;
+    {layers.map((layer, index) => {
+      const lower = daily.map(day => layers.slice(0, index).reduce((a, prev) => a + prev.pick(day), 0));
+      const upper = daily.map((day, i) => lower[i] + layer.pick(day));
+      return <polygon key={layer.name} className={layer.name} points={[...points(upper), ...points(lower).reverse()].join(' ')}/>;
     })}
     <polyline points={points(totals).join(' ')} fill="none" stroke="currentColor" strokeWidth=".6"/>
   </svg>;
@@ -111,61 +141,134 @@ const RING_START_MS = 250;
 
 export function Detail({ view, id }: { view: MenubarView; id: string }) {
   const detail = view.details[id];
+  const [selectedBySource, setSelectedBySource] = useState<Record<string, string>>({});
+  const [expandedFacts, setExpandedFacts] = useState<Record<string, boolean>>({});
+  const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   if (!detail) return null;
+  const groups = detail.groups && detail.groups.length >= 2 ? detail.groups : null;
+  const requestedId = selectedBySource[detail.id] ?? detail.defaultGroupId;
+  const activeGroup = groups ? (groups.find(group => group.id === requestedId) ?? groups[0]) : null;
+  const active = activeGroup ?? detail;
+  const ringPadding = Math.min(54, 18 + active.rings.length * 10);
+  const selectGroup = (groupId: string) => setSelectedBySource(prev => ({ ...prev, [detail.id]: groupId }));
+  const onSegmentKeyDown = (index: number, event: KeyboardEvent<HTMLButtonElement>) => {
+    if (!groups) return;
+    let next: number | null = null;
+    if (event.key === 'ArrowRight') next = (index + 1) % groups.length;
+    else if (event.key === 'ArrowLeft') next = (index - 1 + groups.length) % groups.length;
+    else if (event.key === 'Home') next = 0;
+    else if (event.key === 'End') next = groups.length - 1;
+    if (next === null) return;
+    event.preventDefault();
+    selectGroup(groups[next]!.id);
+    tabRefs.current[next]?.focus();
+  };
   return <div className="detail">
     <Logo svg={detail.logoSvg}/><h1>{detail.title}</h1><p className="secondary">{detail.plan}</p>
+    {groups && activeGroup && <div className="detail-segments" role="tablist">{groups.map((group, index) => {
+      const selected = group.id === activeGroup.id;
+      const pctColor = group.level === 'error' ? 'var(--error)' : group.level === 'warn' ? 'var(--warn)' : undefined;
+      return <button key={group.id} ref={node => { tabRefs.current[index] = node; }} type="button" role="tab"
+        aria-selected={selected} tabIndex={selected ? 0 : -1}
+        onClick={() => selectGroup(group.id)} onKeyDown={event => onSegmentKeyDown(index, event)}>
+        <span className="detail-segment-label">{group.label}</span>
+        <span className="detail-segment-value" style={pctColor ? { color: pctColor } : undefined}>{group.value}</span>
+      </button>;
+    })}</div>}
     <div className="rings">
-      <svg viewBox="0 0 200 200" aria-hidden="true">{detail.rings.map((ring, i) =>
+      <svg key={activeGroup?.id ?? 'default'} viewBox="0 0 200 200" aria-hidden="true">{active.rings.map((ring, i) =>
         <g key={i}><circle cx="100" cy="100" r={90 - i * 12} className="ring-track"/>
           <circle cx="100" cy="100" r={90 - i * 12} pathLength="1" strokeDasharray={`${ring.fraction} 1`}
             transform="rotate(-90 100 100)" style={{ stroke: `var(--${ring.color})`, animationDelay: (RING_START_MS + i * 60) + 'ms' }}/></g>)}</svg>
-      <div><b className="metric" style={{ color: detail.bigColor ? `var(--${detail.bigColor})` : undefined }}>{detail.bigValue}<small>{detail.bigUnit}</small></b><small>{detail.bigCaption}</small></div>
+      <div style={{ padding: `${ringPadding}px` }}><b className="metric" style={{ color: active.bigColor ? `var(--${active.bigColor})` : undefined }}>{active.bigValue}<small>{active.bigUnit}</small></b><small>{active.bigCaption}</small></div>
     </div>
-    <div className="legend">{detail.legend.map((item, i) => <small key={i}><i style={{ background: `var(--${item.color})` }}/>{item.label}</small>)}</div>
-    <h2>{detail.sayPrimary}</h2><p className="secondary">{detail.saySecondary}</p>
-    <div className="facts">{detail.facts.map((fact, i) => <div className="tile" key={i}>
-      <small>{fact.label}</small><strong>{fact.value}</strong><small>{fact.sub}</small>
-    </div>)}</div>
+    <div className="legend">{active.legend.map((item, i) => <small key={i}><i style={{ background: `var(--${item.color})` }}/>{item.label}</small>)}</div>
+    <h2>{active.sayPrimary}</h2><p className="secondary">{active.saySecondary}</p>
+    <div className="facts">{active.facts.map((fact, i) => {
+      const factKey = `${activeGroup?.id ?? 'default'}:${i}:${fact.label}`;
+      const isExpanded = Boolean(expandedFacts[factKey]);
+      if (fact.detail) {
+        return <button key={i} type="button" className="tile fact-card" aria-expanded={isExpanded}
+          onClick={() => setExpandedFacts(prev => ({ ...prev, [factKey]: !prev[factKey] }))}>
+          <span className="fact-header"><small>{fact.label}</small><Info size={11} aria-hidden="true"/></span>
+          <strong>{fact.value}</strong><small>{fact.sub}</small>
+          {isExpanded && <span className="fact-detail">{fact.detail}</span>}
+        </button>;
+      }
+      return <div className="tile" key={i}>
+        <small>{fact.label}</small><strong>{fact.value}</strong><small>{fact.sub}</small>
+      </div>;
+    })}</div>
+    {detail.footnote && <p className="detail-footnote"><small>{detail.footnote}</small></p>}
     {detail.action.kind !== 'none' && <button className="primary" onClick={() => window.quotaTray.detailAction(id)}>{detail.actionLabel}</button>}
   </div>;
 }
 
-export function Usage({ view }: { view: MenubarView }) {
+export function Usage({ view, onOpenDetail }: { view: MenubarView; onOpenDetail?: (sourceId: string) => void }) {
   const [range, setRange] = useState<7 | 30 | 90>(30);
   const [selected, setSelected] = useState<number | null>(null);
-  const [list, setList] = useState<'models' | 'tasks'>('models');
+  const [list, setList] = useState<'models' | 'tasks' | 'plans'>('models');
+  const plans = view.usage.plans ?? [];
+  const effectiveList = list === 'plans' && plans.length === 0 ? 'models' : list;
+  const maxPlanFull = Math.max(0.01, ...plans.filter(plan => plan.ready).map(plan => plan.fullValue));
   const scope = view.usage.scopes[view.settings.scope];
+  const note = effectiveList === 'plans' ? (view.strings.plansNote ?? scope.note) : scope.note;
   const daily = scope.daily.slice(-range);
   const dates = view.usage.days.slice(-range);
   const shown = selected === null ? daily : daily.slice(selected, selected + 1);
-  const total = shown.reduce((sum, day) => sum + day.money.reduce((a, b) => a + b, 0), 0);
+  const totalTokens = shown.reduce((sum, day) => sum + dayTokens(day), 0);
+  const paid = shown.reduce((sum, day) => sum + day.paid, 0);
+  const caption = text(view, 'wideCaptionTokens', { n: range }) || text(view, 'wideCaptionMoney', { n: range });
+  const harnesses = usageTokenSeries.flatMap(series => {
+    const value = shown.reduce((sum, day) => sum + (day.tokens[series.slot] ?? 0), 0);
+    return 'hideWhenEmpty' in series && value <= 0 ? [] : [{ key: series.key, value }];
+  });
+  const models = [...scope.models[String(range) as '7' | '30' | '90']]
+    .filter(model => model.tokens > 0 || model.money > 0)
+    .sort((a, b) => (b.tokens - a.tokens) || (b.money - a.money))
+    .slice(0, 5);
   return <div className="usage-page">
     <nav className="range">{([7, 30, 90] as const).map(n => <button key={n} aria-pressed={range === n}
       onClick={() => { setRange(n); setSelected(null); }}>{view.strings['range' + n]}</button>)}</nav>
-    <b className="usage-total metric">{money(view, total)}</b>
-    <p className="secondary">{selected === null ? text(view, 'wideCaptionMoney', { n: range }) : dates[selected]}</p>
-    <small>{view.strings[view.settings.scope === 'all' ? 'scopeAll' : 'scopeLocal']} · {view.strings.dailyAverage} {money(view, total / Math.max(1, shown.length))}</small>
-    <p className="secondary"><small>{view.strings.paid} {money(view, shown.reduce((sum, day) => sum + day.paid, 0))} · {
-      new Intl.NumberFormat(view.locale, { notation: 'compact' }).format(shown.reduce((sum, day) => sum + day.tokens.reduce((a, b) => a + b, 0), 0))
-    } {view.strings.tokenUnit}</small></p>
+    <b className="usage-total metric">{tokens(totalTokens)} <small>{view.strings.tokenUnit}</small></b>
+    <p className="secondary">{selected === null ? caption : dates[selected]}</p>
+    <small>{view.strings[view.settings.scope === 'all' ? 'scopeAll' : 'scopeLocal']} · {view.strings.dailyAverage} {tokens(totalTokens / Math.max(1, shown.length))} {view.strings.tokenUnit}{paid > 0 ? ` · ${view.strings.paid} ${money(view, paid)}` : ''}</small>
     <Chart daily={daily} onSelect={setSelected}/>
     <div className="section-caption"><small>{dates[0]}</small><small>{view.strings.today}</small></div>
-    <div className="tile">{(['claude-code', 'codex', 'pi'] as const).map((harness, index) => <div className="setting" key={harness}>
-      <span>{view.strings['harness.' + harness]}</span><b>{money(view, shown.reduce((a, day) => a + day.money[index], 0))}</b>
+    <div className="tile">{harnesses.map(({ key, value }) => <div className="setting" key={key}>
+      <span>{view.strings['harness.' + key] ?? key.toUpperCase()}</span><b>{tokens(value)}</b>
     </div>)}</div>
     <nav className="tabs">
-      <button aria-pressed={list === 'models'} onClick={() => setList('models')}>{text(view, 'listModels', { n: range })}</button>
-      <button aria-pressed={list === 'tasks'} onClick={() => setList('tasks')}>{view.strings.listTasks}</button>
+      <button aria-pressed={effectiveList === 'models'} onClick={() => setList('models')}>{text(view, 'listModels', { n: range })}</button>
+      <button aria-pressed={effectiveList === 'tasks'} onClick={() => setList('tasks')}>{view.strings.listTasks}</button>
+      {plans.length > 0 && <button aria-pressed={effectiveList === 'plans'} onClick={() => setList('plans')}>{view.strings.listPlans}</button>}
     </nav>
-    {list === 'tasks' && !view.tasks.length && <p className="empty">{view.strings.noTasksToday}</p>}
-    {list === 'tasks' ? [...view.tasks].sort((a, b) => b.value - a.value).map(task =>
+    {effectiveList === 'tasks' && !view.tasks.length && <p className="empty">{view.strings.noTasksToday}</p>}
+    {effectiveList === 'tasks' ? [...view.tasks].sort((a, b) => (b.tokens - a.tokens) || (b.value - a.value)).map(task =>
       <button key={task.sessionId} className="task-row" onClick={() => window.quotaTray.openSession(task.sessionId)}>
         <span className="task-icon"><Logo svg={task.logoSvg}/></span>
-        <span className="task-content"><span className="task-title"><strong>{task.title}</strong><small>{money(view, task.value, view.taskMoneySymbol)}</small></span>
+        <span className="task-content"><span className="task-title"><strong>{task.title}</strong><small>{task.tokens > 0 || task.value <= 0 ? tokens(task.tokens) : money(view, task.value, view.taskMoneySymbol)}</small></span>
           <span className="task-preview">{[task.running ? view.strings.running : task.idleStatus, task.meta].filter(Boolean).join(' · ')}</span></span>
-      </button>) : scope.models[String(range) as '7' | '30' | '90'].slice(0, 5).map((model, i) => <div className="setting" key={i}>
-      <span>{model.name}</span><b>{money(view, model.money)}</b>
+      </button>) : effectiveList === 'plans' ? <div className="plan-list">{plans.map(plan => {
+        const totalPct = plan.ready && plan.fullValue > 0 ? Math.min(100, Math.max(6, (plan.fullValue / maxPlanFull) * 100)) : 0;
+        const remainPct = totalPct * Math.min(1, Math.max(0, plan.remainingFraction));
+        return <button key={plan.id} type="button" className="plan-row"
+          onClick={() => { if (view.details[plan.sourceId]) onOpenDetail?.(plan.sourceId); }}>
+          <span className="plan-head">
+            <Logo svg={plan.logoSvg}/>
+            <strong className="plan-name" title={plan.name}>{plan.name}</strong>
+            {plan.subtitle && <small className="plan-sub" title={plan.subtitle}>{plan.subtitle}</small>}
+            <b className="plan-value" data-ready={plan.ready}>{plan.valueLabel}</b>
+          </span>
+          {plan.ready && plan.fullValue > 0 && <span className="plan-bar" aria-hidden="true">
+            <span className="plan-bar-full" style={{ width: `${totalPct}%`, background: `var(--${plan.color})` }}/>
+            {remainPct > 0.5 && <span className="plan-bar-rem" style={{ width: `${remainPct}%`, background: `var(--${plan.color})` }}/>}
+          </span>}
+          <small className="plan-meta">{plan.meta}</small>
+        </button>;
+      })}</div> : models.map((model, i) => <div className="setting" key={i}>
+      <span>{model.name}{model.harness === 'acp' ? <small> {model.engineName ?? view.strings['harness.acp'] ?? 'ACP'}</small> : null}</span><b>{model.tokens > 0 ? tokens(model.tokens) : (model.money > 0 ? money(view, model.money) : '—')}</b>
     </div>)}
-    <p className="secondary">{scope.note}</p>
+    {note && <p className="secondary">{note}</p>}
   </div>;
 }

@@ -47,13 +47,59 @@ const GLYPH_INSET = { x: (MARK_SIZE - GLYPH_SIZE) / 2, y: (MARK_SIZE - GLYPH_SIZ
 const XD_INSET = { x: (MARK_SIZE - XD_WIDTH) / 2, y: (MARK_SIZE - XD_WIDTH * XD_ASPECT) / 2 };
 const MONOGRAM_INSET = { x: 0, y: 0 };
 
-/** remote → 叠远程标记(右上角波纹 + 点);图形本身大小与位置不变。 */
+/**
+ * 智能路由角标：一颗细线空心四角星(Lucide Sparkle 的主星)，不带两颗小星。几何移植自桌面
+ * RouteSourceMark 在 13px 图标上的角标，两端同值。不画实心星：Google Gemini 的品牌图形本身是
+ * 一颗实心四角星，实心角标叠在旁边像第二个 Gemini。
+ */
+const ROUTED_BADGE_SIZE = 9;
+/** 24 单位画布里 1pt 的长度：线宽按屏幕 pt 定，再换算进画布。 */
+const ROUTED_BADGE_UNIT = 24 / ROUTED_BADGE_SIZE;
+const ROUTED_BADGE_PATH =
+  'M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962'
+  + 'L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0'
+  + 'L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964'
+  + 'L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z';
+
+/** routed → 叠智能路由角标；remote → 叠远程标记(右上角波纹 + 点)；两者互斥，图形本身大小与位置不变。 */
 function withRemote(
   node: ReactNode,
   remote: boolean | undefined,
   inset: { x: number; y: number },
   color: string,
+  routed?: boolean,
 ) {
+  if (routed) {
+    return (
+      <View
+        accessibilityElementsHidden
+        importantForAccessibility="no-hide-descendants"
+        pointerEvents="none"
+        style={{ height: MARK_SIZE, width: MARK_SIZE }}
+      >
+        {node}
+        <View
+          style={{
+            position: 'absolute',
+            right: Math.max(-4, inset.x - 5),
+            top: Math.max(-4, inset.y - 5),
+          }}
+        >
+          <Svg height={ROUTED_BADGE_SIZE} viewBox="0 0 24 24" width={ROUTED_BADGE_SIZE}>
+            {/* 线宽是角标自己的图形几何(0.6pt，与桌面同值)，不是阶梯图标描边。 */}
+            <Path
+              d={ROUTED_BADGE_PATH}
+              fill="none"
+              stroke={color}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              strokeWidth={0.6 * ROUTED_BADGE_UNIT}
+            />
+          </Svg>
+        </View>
+      </View>
+    );
+  }
   if (!remote) return node;
   return (
     <RemoteSourceMark color={color} inset={inset} size={MARK_SIZE}>
@@ -104,6 +150,8 @@ export interface MobileProviderMarkProps {
   color?: string;
   /** true → 另一台电脑上的供应商:右上角叠远程标记(波纹 + 点),图形不缩放不移位。 */
   remote?: boolean;
+  /** true → 合并后的智能路由条目或当前由智能路由持续托管:右上角叠路由角标。 */
+  routed?: boolean;
 }
 
 /** 渲染单个供应商的来源徽标(官方 mark 或 monogram)。 */
@@ -116,17 +164,19 @@ export function MobileProviderMark(props: MobileProviderMarkProps) {
       svg={props.customIcon}
       color={props.color}
       remote={props.remote}
+      routed={props.routed}
     >
       {fallback}
     </MobileCustomProviderIcon>
   );
 }
 
-function MobileCustomProviderIcon({ svg, children, color, remote }: {
+function MobileCustomProviderIcon({ svg, children, color, remote, routed }: {
   svg: string;
   children: ReactNode;
   color?: string;
   remote?: boolean;
+  routed?: boolean;
 }) {
   const { mode } = useTheme();
   const themedSvg = isProviderConnectionImage(svg) ? svg : resolveProviderSvgColorScheme(svg, mode);
@@ -137,15 +187,17 @@ function MobileCustomProviderIcon({ svg, children, color, remote }: {
       fallback={children}
       color={color}
       remote={remote}
+      routed={routed}
     />
   );
 }
 
-function MobileProviderImage({ svg, fallback, color, remote }: {
+function MobileProviderImage({ svg, fallback, color, remote, routed }: {
   svg: string;
   fallback: ReactNode;
   color?: string;
   remote?: boolean;
+  routed?: boolean;
 }) {
   const [failed, setFailed] = useState(false);
   const styles = useThemedStyles(makeStyles);
@@ -161,6 +213,7 @@ function MobileProviderImage({ svg, fallback, color, remote }: {
     remote,
     GLYPH_INSET,
     color ?? colors.textSecondary,
+    routed,
   );
 }
 
@@ -171,6 +224,7 @@ function DefaultProviderMark({
   name,
   color,
   remote,
+  routed,
 }: MobileProviderMarkProps) {
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
@@ -192,9 +246,10 @@ function DefaultProviderMark({
         remote,
         GLYPH_INSET,
         fill,
+        routed,
       );
     case 'openai-spectrum':
-      return withRemote(<View accessible={false} style={styles.markBox}><OpenAISpectrumArtwork fill={fill} /></View>, remote, GLYPH_INSET, fill);
+      return withRemote(<View accessible={false} style={styles.markBox}><OpenAISpectrumArtwork fill={fill} /></View>, remote, GLYPH_INSET, fill, routed);
     case 'openai':
       return withRemote(
         <View accessible={false} style={styles.markBox}>
@@ -205,9 +260,10 @@ function DefaultProviderMark({
         remote,
         GLYPH_INSET,
         fill,
+        routed,
       );
     case 'cindy':
-      return withRemote(<View accessible={false} style={styles.markBox}><CindyArtwork fill={fill} /></View>, remote, GLYPH_INSET, fill);
+      return withRemote(<View accessible={false} style={styles.markBox}><CindyArtwork fill={fill} /></View>, remote, GLYPH_INSET, fill, routed);
     case 'xd':
       return withRemote(
         <View accessible={false} style={styles.markBox}>
@@ -220,6 +276,7 @@ function DefaultProviderMark({
         remote,
         XD_INSET,
         fill,
+        routed,
       );
   }
 
@@ -233,6 +290,7 @@ function DefaultProviderMark({
       remote,
       GLYPH_INSET,
       fill,
+      routed,
     );
   }
 
@@ -245,6 +303,7 @@ function DefaultProviderMark({
     remote,
     MONOGRAM_INSET,
     fill,
+    routed,
   );
 }
 
@@ -260,6 +319,8 @@ export interface MobileModelIconMarkProps {
   color?: string;
   /** 同 MobileProviderMark.remote。 */
   remote?: boolean;
+  /** 同 MobileProviderMark.routed。 */
+  routed?: boolean;
 }
 
 /**
@@ -276,6 +337,7 @@ export function MobileModelIconMark({
   name,
   color,
   remote,
+  routed,
 }: MobileModelIconMarkProps) {
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
@@ -283,7 +345,7 @@ export function MobileModelIconMark({
   if (kind) {
     const fill = color ?? colors.textSecondary;
     if (kind === 'cindy') {
-      return withRemote(<View accessible={false} style={styles.markBox}><CindyArtwork fill={fill} /></View>, remote, GLYPH_INSET, fill);
+      return withRemote(<View accessible={false} style={styles.markBox}><CindyArtwork fill={fill} /></View>, remote, GLYPH_INSET, fill, routed);
     }
 
     return withRemote(
@@ -298,6 +360,7 @@ export function MobileModelIconMark({
       remote,
       GLYPH_INSET,
       fill,
+      routed,
     );
   }
   return (
@@ -309,6 +372,7 @@ export function MobileModelIconMark({
       logoKind={logoKind}
       customIcon={customIcon}
       remote={remote}
+      routed={routed}
     />
   );
 }

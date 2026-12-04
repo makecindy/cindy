@@ -59,6 +59,7 @@ import type { SessionLampAggregate } from '../../lib/sessionLampAggregation';
 import type { FolderPickerOption } from '@/components/new-chat/FolderPickerPopover';
 import type { SessionMoveTarget } from '../sessionMoveTarget';
 import type { FilterStatus } from '../../hooks/useSidebarFilter';
+import { HideProjectMenuItem } from '../HideProjectMenuItem';
 import { MENU_ITEM_CLASS } from '../menuStyles';
 import { RemoteProjectIcon } from '../RemoteProjectIcon';
 import { SidebarRightStatusIndicator } from '../SidebarRightStatusIndicator';
@@ -74,6 +75,10 @@ export interface ProjectNodeProps {
   project: ProjectNodeData;
   /** Optional visible subset; project-level actions still receive the full project. */
   displaySessions?: ProjectNodeData['sessions'];
+  /** 收件箱模式下置顶项目内的任务沿用收件箱显示规则。 */
+  inboxMode?: boolean;
+  /** 隐藏收件箱行上的稍后处理和完成按钮（用于置顶区）。 */
+  hideInboxActions?: boolean;
   /** 置顶栏列表模式可让展开后的会话使用满宽列表行；普通项目默认仍是紧凑文字行。 */
   sessionVariant?: 'text' | 'list';
   /** 当前会话状态筛选，决定项目菜单是批量归档还是批量恢复。 */
@@ -134,6 +139,8 @@ export interface ProjectNodeProps {
 export const ProjectNode = memo(function ProjectNode({
   project,
   displaySessions,
+  inboxMode = false,
+  hideInboxActions = false,
   sessionVariant = 'text',
   statusFilter,
   isCollapsed,
@@ -204,6 +211,8 @@ export const ProjectNode = memo(function ProjectNode({
         <div className="flex flex-col gap-0.5 pt-0.5">
           <SessionEntryList
             sessions={displaySessions ?? project.sessions}
+            inboxMode={inboxMode}
+            hideInboxActions={hideInboxActions}
             activeSessionId={activeSessionId}
             runningSessionIds={runningSessionIds}
             attachedSessionIds={attachedSessionIds}
@@ -667,6 +676,7 @@ export function ProjectMenuItems({
           {t(openProjectFolderLabel)}
         </DropdownMenuItem>
       )}
+      <HideProjectMenuItem project={project} />
       <DropdownMenuItem onSelect={handleCopyDeepLink} className={MENU_ITEM_CLASS}>
         <Link2 aria-hidden="true" className={PROJECT_MENU_ICON_CLASS} />
         {t('ccAgent.sidebar.projectAction.copyDeepLink')}

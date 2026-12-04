@@ -34,8 +34,11 @@ import {
 import { isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
 import type { Session } from '@/lib/ccAgent.types';
 import { onPatch as onSessionPatch } from '@/lib/sessionsBus';
+import type { UsagePluginEngine } from '../../shared/usagePluginEngine';
 
-export interface UsageHistoryModel {
+export interface UsageHistoryModel extends UsagePluginEngine {
+  modelLabel?: string;
+  acpMissingPrice?: boolean;
   agentKind: 'claude-code' | 'codex' | 'pi' | 'acp' | 'media' | 'auxiliary';
   model: string;
   money: RegionalMoney;
@@ -47,9 +50,11 @@ export interface UsageHistoryModel {
 }
 
 /** 每日 × 模型明细 — 右栏堆叠柱状图分段。 */
-export interface UsageHistoryModelDay {
+export interface UsageHistoryModelDay extends UsagePluginEngine {
+  modelLabel?: string;
+  acpHasEstimate?: boolean;
+  acpMissingPrice?: boolean;
   source?: string;
-  providerId?: string;
   requestCount?: number;
   day: string;
   agentKind: UsageHistoryModel['agentKind'];
@@ -116,6 +121,7 @@ export interface UsageHistoryPayload {
 }
 
 export interface UsageHistoryTask {
+  modelLabel?: string;
   taskKey: string;
   deviceId: string;
   sessionId: string;
@@ -162,6 +168,10 @@ interface StoredUsageHistoryDay {
 }
 
 interface StoredUsageHistoryModelDay {
+  modelLabel?: unknown;
+  engineName?: unknown;
+  acpHasEstimate?: boolean;
+  acpMissingPrice?: boolean;
   source?: unknown;
   providerId?: unknown;
   requestCount?: unknown;
@@ -182,6 +192,10 @@ interface StoredUsageHistoryModelDay {
 }
 
 interface StoredUsageHistoryModel {
+  providerId?: unknown;
+  modelLabel?: unknown;
+  engineName?: unknown;
+  acpMissingPrice?: boolean;
   agentKind?: unknown;
   model?: unknown;
   money?: unknown;
@@ -300,12 +314,15 @@ function readSnapshot(scopeKey: string): UsageHistoryPayload | null {
         ...(typeof row.source === 'string' ? { source: row.source.slice(0, 256) } : {}),
         ...(typeof row.providerId === 'string' ? { providerId: row.providerId.slice(0, 256) } : {}),
         ...(typeof row.requestCount === 'number' ? { requestCount: finiteNumber(row.requestCount) } : {}),
+        ...(typeof row.modelLabel === 'string' ? { modelLabel: row.modelLabel.slice(0, 256) } : {}),
+        ...(typeof row.engineName === 'string' ? { engineName: row.engineName.slice(0, 256) } : {}),
         model: row.model as string,
         money:
           normalizeRegionalMoney(row.money) ??
           (row.agentKind === 'codex'
             ? legacyEstimate(row.amountUsd)
             : legacyActual(row.amountUsd)),
+        ...(row.agentKind === 'acp' ? { acpHasEstimate: row.acpHasEstimate === true, acpMissingPrice: row.acpMissingPrice ?? !row.acpHasEstimate } : {}),
         apiMoney: normalizeRegionalMoney(row.apiMoney) ?? legacyActual(row.apiCostUsd),
         subscriptionEstimateMoney:
           normalizeRegionalMoney(row.subscriptionEstimateMoney) ??
@@ -331,9 +348,13 @@ function readSnapshot(scopeKey: string): UsageHistoryPayload | null {
           isAgentKind(row.agentKind),
       )
       .map((row): UsageHistoryModel => ({
+        ...(typeof row.providerId === 'string' ? { providerId: row.providerId.slice(0, 256) } : {}),
         agentKind: row.agentKind as UsageHistoryModel['agentKind'],
+        ...(typeof row.modelLabel === 'string' ? { modelLabel: row.modelLabel.slice(0, 256) } : {}),
+        ...(typeof row.engineName === 'string' ? { engineName: row.engineName.slice(0, 256) } : {}),
         model: row.model as string,
         money: normalizeRegionalMoney(row.money) ?? legacyActual(row.costUsd),
+        ...(row.acpMissingPrice ? { acpMissingPrice: true } : {}),
         estimatedMoney:
           normalizeRegionalMoney(row.estimatedMoney) ??
           (typeof row.estimatedCostUsd === 'number'

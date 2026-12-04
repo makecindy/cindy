@@ -191,7 +191,7 @@ export function SubscriptionSignInChoices({
 }
 
 /** Chosen before the browser sign-in starts; cancelling sign-in changes no provider. */
-function SignInPlacementChoice({
+export function SignInPlacementChoice({
   targets,
   onBack,
   onContinue,

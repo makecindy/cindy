@@ -7,6 +7,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 
 import { createLogger } from '../logger';
+import { isWaylandDesktop } from '../remote-desktop/waylandCapture';
 import type { RegionRect, RegionScreenshotBitmap } from '../../shared/regionScreenshot';
 
 /**
@@ -37,43 +38,95 @@ export interface SnapshotWindow {
   snapRects?: [number, number, number, number][];
 }
 
-const binaryName =
-  process.platform === 'darwin'
-    ? 'cindy-macos-screenshot-snapshot'
-    : 'cindy-windows-screenshot-snapshot.exe';
+const LOCAL_X11_DISPLAY_RE = /^:\d{1,5}(?:\.\d{1,2})?$/;
 
+/** Linux X11 snapshot helper runs only on pure local X11 (never Wayland/XWayland or TCP DISPLAY). */
+export function isLinuxX11SnapshotSupported(
+  platform: string = process.platform,
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  if (platform !== 'linux') return false;
+  if (isWaylandDesktop(platform, env)) return false;
+  return LOCAL_X11_DISPLAY_RE.test(env.DISPLAY ?? '');
+}
+
+function snapshotBinaryName(platform: string = process.platform): string {
+  if (platform === 'darwin') return 'cindy-macos-screenshot-snapshot';
+  if (platform === 'linux') return 'cindy-linux-screenshot-snapshot';
+  return 'cindy-windows-screenshot-snapshot.exe';
+}
+
+interface DevSourceTarget {
+  root: string;
+  files: string[];
+  directory: string;
+  binary: string;
+}
+
+type DevCacheProbeResult =
+  | { kind: 'hit'; binary: string }
+  | { kind: 'miss'; target: DevSourceTarget }
+  | { kind: 'error' };
+
+let devCacheProbe: Promise<DevCacheProbeResult> | null = null;
 let devBuild: Promise<string | null> | null = null;
 let devBinary: string | null = null;
+
+/** @internal 仅单测隔离模块级 Dev 缓存状态使用。 */
+export function resetDevSnapshotBinaryCacheForTest(): void {
+  devCacheProbe = null;
+  devBuild = null;
+  devBinary = null;
+}
 
 function cargoCommand(): string {
   const candidate = path.join(os.homedir(), '.cargo', 'bin', 'cargo.exe');
   return candidate;
 }
 
-async function buildFromSource(): Promise<string | null> {
-  const root = path.join(app.getAppPath(), 'native', 'region-screenshot');
-  const files =
-    process.platform === 'darwin'
-      ? [path.join(root, 'macos-snapshot.swift')]
-      : ['src/main.rs', 'Cargo.toml', 'Cargo.lock'].map((f) =>
-          path.join(root, 'windows-snapshot', f),
-        );
-  const digest = createHash('sha256').update(process.arch).update('v1');
-  for (const file of files) digest.update(await fs.readFile(file));
-  const directory = path.join(
-    app.getPath('userData'),
-    'region-screenshot',
-    'native',
-    digest.digest('hex'),
-  );
-  const binary = path.join(directory, binaryName);
+async function probeCachedBinary(): Promise<DevCacheProbeResult> {
   try {
-    await fs.access(binary);
-    return binary;
-  } catch {
-    /* build this source version */
+    const root = path.join(app.getAppPath(), 'native', 'region-screenshot');
+    const files =
+      process.platform === 'darwin'
+        ? [path.join(root, 'macos-snapshot.swift')]
+        : process.platform === 'linux'
+          ? ['main.c', 'build.mjs'].map((f) => path.join(root, 'linux-x11-snapshot', f))
+          : ['src/main.rs', 'Cargo.toml', 'Cargo.lock'].map((f) =>
+              path.join(root, 'windows-snapshot', f),
+            );
+    const digest = createHash('sha256').update(process.arch).update('v1');
+    for (const file of files) digest.update(await fs.readFile(file));
+    const directory = path.join(
+      app.getPath('userData'),
+      'region-screenshot',
+      'native',
+      digest.digest('hex'),
+    );
+    const binary = path.join(directory, snapshotBinaryName());
+    try {
+      await fs.access(binary);
+      devBinary = binary;
+      return { kind: 'hit', binary };
+    } catch {
+      return { kind: 'miss', target: { root, files, directory, binary } };
+    }
+  } catch (error: unknown) {
+    log.warn('snapshot helper build failed; snapping disabled in this run', { error });
+    return { kind: 'error' };
   }
+}
+
+async function compileFromSource(target: DevSourceTarget): Promise<string | null> {
+  const { root, files, directory, binary } = target;
   await fs.mkdir(directory, { recursive: true });
+  if (process.platform === 'linux') {
+    await exec('node', [path.join(root, 'linux-x11-snapshot', 'build.mjs'), directory], {
+      timeout: 60_000,
+      maxBuffer: 64_000,
+    });
+    return binary;
+  }
   const temporary = `${binary}.${process.pid}.tmp`;
   if (process.platform === 'darwin') {
     await exec('swiftc', [files[0], '-O', '-o', temporary], { timeout: 180_000 });
@@ -97,7 +150,7 @@ async function buildFromSource(): Promise<string | null> {
       ],
       { timeout: 300_000, windowsHide: true },
     );
-    await fs.copyFile(path.join(directory, 'build', 'release', binaryName), temporary);
+    await fs.copyFile(path.join(directory, 'build', 'release', snapshotBinaryName()), temporary);
   }
   await fs.rename(temporary, binary);
   return binary;
@@ -105,22 +158,36 @@ async function buildFromSource(): Promise<string | null> {
 
 /** 识别程序路径; 不支持的平台或源码模式编译失败返回 null (只尝试一次)。 */
 export function resolveSnapshotBinary(waitForBuild = true): Promise<string | null> {
-  if (process.platform !== 'win32' && process.platform !== 'darwin') return Promise.resolve(null);
+  if (
+    process.platform !== 'win32' &&
+    process.platform !== 'darwin' &&
+    !isLinuxX11SnapshotSupported()
+  ) {
+    return Promise.resolve(null);
+  }
   if (app.isPackaged) {
     return Promise.resolve(
-      path.join(process.resourcesPath, 'tools', 'region-screenshot', binaryName),
+      path.join(process.resourcesPath, 'tools', 'region-screenshot', snapshotBinaryName()),
     );
   }
-  devBuild ??= buildFromSource()
-    .then((binary) => {
-      devBinary = binary;
-      return binary;
+  if (devBinary) return Promise.resolve(devBinary);
+  devCacheProbe ??= probeCachedBinary();
+  devBuild ??= devCacheProbe
+    .then((probe) => {
+      if (probe.kind === 'hit') return probe.binary;
+      if (probe.kind === 'error') return null;
+      return compileFromSource(probe.target).then((binary) => {
+        devBinary = binary;
+        return binary;
+      });
     })
     .catch((error: unknown) => {
       log.warn('snapshot helper build failed; snapping disabled in this run', { error });
       return null;
     });
-  return waitForBuild ? devBuild : Promise.resolve(devBinary);
+  if (waitForBuild) return devBuild;
+  // 已有指纹缓存时等待毫秒级的磁盘校验直接命中；仅在真正需要后台编译时跳过等待。
+  return devCacheProbe.then((probe) => (probe.kind === 'hit' ? probe.binary : devBinary));
 }
 
 interface Pending {
@@ -131,16 +198,45 @@ interface Pending {
 
 /** 一次截图会话内的识别程序进程。所有请求失败都返回空结果, 不抛错。 */
 export class SnapshotHelper {
+  /** 原生识别程序子进程是否存活且可写；以实际能力为准，不按平台硬编码。 */
+  isAvailable(): boolean {
+    return Boolean(this.child && this.child.exitCode === null && this.child.stdin.writable);
+  }
+
   /** Resolve through input-transparent overlays, but only within the captured windows. */
-  async scrollTarget(candidates: readonly SnapshotWindow[], x: number, y: number): Promise<SnapshotWindow | null> {
-    const response = await this.request({ op: 'scroll-target', x, y });
+  async scrollTarget(
+    candidates: readonly SnapshotWindow[],
+    x: number,
+    y: number,
+    exclude: readonly number[] = [],
+  ): Promise<SnapshotWindow | null> {
+    const response = await this.request({
+      op: 'scroll-target',
+      x,
+      y,
+      ...(exclude.length > 0 ? { exclude } : {}),
+    });
     return candidates.find(({ handle, pid, rect }) => handle === response?.hwnd && pid === response?.pid
       && x >= rect[0] && x < rect[2] && y >= rect[1] && y < rect[3]) ?? null;
   }
 
   /** One bounded wheel step in the captured window; never an arbitrary input bridge. */
-  async scroll(window: SnapshotWindow, x: number, y: number, delta: number): Promise<boolean> {
-    const response = await this.request({ op: 'scroll', hwnd: window.handle, pid: window.pid, x, y, delta });
+  async scroll(
+    window: SnapshotWindow,
+    x: number,
+    y: number,
+    delta: number,
+    exclude: readonly number[] = [],
+  ): Promise<boolean> {
+    const response = await this.request({
+      op: 'scroll',
+      hwnd: window.handle,
+      pid: window.pid,
+      x,
+      y,
+      delta,
+      ...(exclude.length > 0 ? { exclude } : {}),
+    });
     return response?.ok === true;
   }
   private child: ChildProcessWithoutNullStreams | null = null;
@@ -304,7 +400,7 @@ export class SnapshotHelper {
     windows: readonly SnapshotWindow[], x: number, y: number, exclude: readonly number[],
   ): Promise<SnapshotWindow | null> {
     const contains = ({ rect }: SnapshotWindow) => x >= rect[0] && x < rect[2] && y >= rect[1] && y < rect[3];
-    if (process.platform === 'darwin') {
+    if (process.platform === 'darwin' || process.platform === 'linux') {
       const response = await this.request({ op: 'window-at', x, y, exclude });
       if (typeof response?.hwnd === 'number') {
         return windows.find((window) => window.handle === response.hwnd && contains(window)) ?? null;

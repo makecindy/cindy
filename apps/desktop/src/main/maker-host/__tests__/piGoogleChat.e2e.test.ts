@@ -22,6 +22,80 @@ const binary = process.env.CINDY_TEST_PI_BINARY ?? path.resolve('../../apps/pi-b
   `${process.platform}-${process.arch}`, process.platform === 'win32' ? 'pi.exe' : 'pi');
 const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child: () => logger };
 
+// #15368, E2E: an oversized catalog value can reach the Messages API on the
+// first turn after a model switch. Exercise the saved connection and real SDK.
+it.skipIf(!existsSync(binary))('respects the MiniMax-M4 Messages limit after switching models', async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'cindy-minimax-output-'));
+  const seen: Array<{ model: string; maxTokens: number; path?: string }> = [];
+  const server = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    const body = JSON.parse(Buffer.concat(chunks).toString());
+    seen.push({ model: body.model, maxTokens: body.max_tokens, path: req.url?.split('?')[0] });
+    if (body.model === 'MiniMax-M4' && body.max_tokens > 262_144) {
+      res.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({
+        type: 'error', error: { type: 'invalid_request_error', message: 'max tokens > 262144 (2013)' },
+      }));
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    for (const event of [
+      { type: 'message_start', message: { id: 'fixture', type: 'message', role: 'assistant', model: body.model,
+        content: [], stop_reason: null, usage: { input_tokens: 1, output_tokens: 0 } } },
+      { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'OK' } },
+      { type: 'content_block_stop', index: 0 },
+      { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 1 } },
+      { type: 'message_stop' },
+    ]) res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+    res.end();
+  });
+  let handle: AgentSessionHandle | undefined;
+  try {
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const endpoint = `http://127.0.0.1:${(server.address() as import('node:net').AddressInfo).port}`;
+    const config = { id: 'minimax-cn-saved', name: 'MiniMax', runtimes: { pi: {
+      baseUrl: 'https://api.minimaxi.com/anthropic', wireProtocol: 'anthropic-messages' as const,
+      piCatalogProviderId: 'minimax-cn', models: ['MiniMax-M3', 'MiniMax-M4'].map(id => ({ id, name: id })),
+    } } };
+    const projected = buildUserProvider(config, { modelRegistry: BUNDLED_CATALOG.modelRegistry });
+    for (const model of projected.models.pi!) {
+      model.contextWindow = 1_048_576;
+      model.maxOutput = 512_000;
+    }
+    const native = buildPiNativeProvidersFromConfigs([config], () => 'fixture-key', undefined, undefined,
+      { ...BUNDLED_CATALOG, providers: [projected] });
+    const provider = native.providers[0];
+    expect(provider.models.map(model => model.contextWindow)).toEqual([1_048_576, 1_048_576]);
+    provider.baseUrl = endpoint + '/anthropic';
+    handle = await new PiAgent({
+      binaryPath: binary, logger, runtimeConfig: { endpoint },
+      auth: { getState: async () => ({ authenticated: true, identity: 'fixture', authSource: 'api-key' }),
+        triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+      resolvePiAgentHome: () => path.join(root, 'agent'), resolvePiGlobalContextHome: () => root,
+      resolvePiNativeProviders: async () => native,
+    }).startSession({ sessionId: 'minimax-switch', workingDir: root, providerId: provider.id, model: 'MiniMax-M3' });
+    for (const model of ['MiniMax-M3', 'MiniMax-M4']) {
+      if (model === 'MiniMax-M4') await handle.setModel!(model, { providerId: provider.id });
+      await handle.send({ type: 'user', content: 'Reply OK' });
+      const events: AgentEvent[] = [];
+      for await (const event of handle.events()) {
+        events.push(event);
+        if (event.type === 'done') break;
+      }
+      expect(seen.at(-1)).toEqual({ path: '/anthropic/v1/messages', model,
+        maxTokens: model === 'MiniMax-M4' ? 262_144 : 512_000 });
+      expect(events.at(-1)?.data).toMatchObject({ status: 'completed' });
+    }
+  } finally {
+    try { await handle?.close(); } finally {
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+}, 30_000);
+
 // #10434, E2E: the native map alone cannot prove that a UI switch with no
 // intensity default survives startup, off and on again in the actual Pi SDK.
 describe.skipIf(!existsSync(binary))('MiMo thinking switch through real Pi', () => {
@@ -96,6 +170,60 @@ describe.skipIf(!existsSync(binary))('MiMo thinking switch through real Pi', () 
 });
 
 describe.skipIf(!existsSync(binary))('Google Chat launch through real Pi', () => {
+  // #15028, E2E: only the SDK request proves which version path an inherited
+  // model endpoint produces. Exercise both models on one saved connection.
+  it.each(['native-gemini', 'chat'])('streams %s on its own protocol path', async model => {
+    const root = mkdtempSync(path.join(tmpdir(), 'cindy-pi-protocol-'));
+    const seen: string[] = [];
+    const expected = model === 'chat' ? '/v1/chat/completions'
+      : '/v1beta/models/native-gemini:streamGenerateContent?alt=sse';
+    const server = createServer((req, res) => {
+      req.resume();
+      seen.push(req.url ?? '');
+      if (req.url !== expected) {
+        res.writeHead(404).end('Unknown fixture route');
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      const chunk = model === 'chat'
+        ? { choices: [{ index: 0, delta: { content: 'fixture-ok' }, finish_reason: 'stop' }] }
+        : { candidates: [{ content: { role: 'model', parts: [{ text: 'fixture-ok' }] }, finishReason: 'STOP' }] };
+      res.end(`data: ${JSON.stringify(chunk)}\n\n` + (model === 'chat' ? 'data: [DONE]\n\n' : ''));
+    });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+      const endpoint = `http://127.0.0.1:${(server.address() as import('node:net').AddressInfo).port}`;
+      const config = { id: 'mixed', name: 'Mixed', runtimes: { pi: {
+        baseUrl: endpoint + '/v1', wireProtocol: 'openai-chat' as const,
+        models: [{ id: 'native-gemini', name: 'Gemini', api: 'google-generative-ai' as const }, { id: 'chat', name: 'Chat' }],
+      } } };
+      const native = buildPiNativeProvidersFromConfigs([config], () => 'fixture-key');
+      handle = await new PiAgent({
+        binaryPath: binary, logger, runtimeConfig: { endpoint },
+        auth: { getState: async () => ({ authenticated: true, identity: 'fixture', authSource: 'api-key' }),
+          triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+        resolvePiAgentHome: () => path.join(root, 'agent'), resolvePiGlobalContextHome: () => root,
+        resolvePiNativeProviders: async () => native,
+      }).startSession({ sessionId: 'mixed-gateway', workingDir: root, providerId: native.providers[0].id, model });
+      await handle.send({ type: 'user', content: 'Hello' });
+      const events: AgentEvent[] = [];
+      for await (const event of handle.events()) {
+        events.push(event);
+        if (event.type === 'done') break;
+      }
+      expect(seen).toEqual([expected]);
+      expect(events.at(-1)?.data).toMatchObject({ status: 'completed' });
+      expect(events.some(event => event.type === 'text' && JSON.stringify(event.data).includes('fixture-ok'))).toBe(true);
+    } finally {
+      try { await handle?.close(); } finally {
+        server.closeAllConnections();
+        await new Promise<void>(resolve => server.close(() => resolve()));
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+  }, 30_000);
+
   it.each([
     { status: 200, staleRoute: false },
     // #10225: the route resolver drops this legacy path before the request.

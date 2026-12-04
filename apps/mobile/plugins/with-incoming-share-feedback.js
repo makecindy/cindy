@@ -38,19 +38,19 @@ function patchShareFeedback(source) {
   }`);
   replace(
     "      self.extensionContext?.completeRequest(returningItems: nil)",
-    '      NSLog("[CindyShare] invalid extension input")\n      showShareFeedback(received: false)',
+    '      NSLog("[CindyShare] invalid extension input")\n      showShareFeedback(received: false, messageKey: "unreadableMessage")',
   );
   replace(
     "      if !payload.isEmpty {",
-    "      guard !shareClosed else { return }\n      if !payload.isEmpty {",
+    "      guard !shareClosed else {\n        cleanupSharedPayloads(payload)\n        return\n      }\n      if !payload.isEmpty {",
   );
   replace(
     "          self.close()\n          return",
-    "          showShareFeedback(received: false)\n          return",
+    "          cleanupSharedPayloads(payload)\n          showShareFeedback(received: false, messageKey: \"storageMessage\")\n          return",
   );
   replace(
     "        self.extensionContext?.completeRequest(returningItems: nil, completionHandler: nil)",
-    '        NSLog("[CindyShare] no shareable payload")\n        showShareFeedback(received: false)',
+    '        NSLog("[CindyShare] no shareable payload")\n        showShareFeedback(received: false, messageKey: "unreadableMessage")',
   );
   replace(
     "    openURL(url)\n    self.close()",

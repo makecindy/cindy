@@ -9,7 +9,9 @@
  *   （关链走控制通道时越过了它们，推送被对方丢掉、订阅在关链之后才处理）。
  * - tier：unit，内存里的字节，默认按 1、5、64、3 字节轮流拆开喂。 */
 import { afterEach, expect, it, vi } from 'vitest';
+import { REMOTE_DESKTOP_CHANNEL } from '@cindy/device-link';
 import { SessionLanes, type SessionLane } from '../session/lanes.js';
+import { agentNetRequestLane } from '../session/sessionLinks.js';
 import { base64Codec, type Base64Platform } from '../session/binarySegments.js';
 import { RESULT_STALL_MS, SessionPeer, type SessionHandle, type SessionRole } from '../session/peer.js';
 import { serveWorkerSessions, WorkerSessions, SESSION_BACKLOG_REPORT_MS } from '../session/workerSessions.js';
@@ -583,4 +585,139 @@ it.each(['buffer', 'atob', 'table'] as const)('v2: encodes and decodes body byte
   }
   expect(canonicalBase64Bytes('QQ==')).toEqual(Uint8Array.of(65));
   for (const bad of ['QR==', 'QUJ=x', 'QUI', 'QU-_', 'Q===']) expect(canonicalBase64Bytes(bad)).toBeNull();
+});
+
+it('routes remote-desktop signaling and control ops onto the control lane while keeping heavy payloads normal', () => {
+  for (const op of ['capabilities', 'screens', 'permissions', 'start', 'offer', 'ice', 'heartbeat', 'input', 'stop']) {
+    expect(agentNetRequestLane(REMOTE_DESKTOP_CHANNEL, [{ op }]), op).toBe('control');
+  }
+  for (const op of ['frame', 'clipboardContent', 'windowAction']) {
+    expect(agentNetRequestLane(REMOTE_DESKTOP_CHANNEL, [{ op }]), op).toBeUndefined();
+  }
+});
+
+/** 测试价值
+ * - 生产入口与可观察结果：`SessionPeer.request` / `deliver` 的跨端单调时钟下界校准、NTP 跳变保护与过期请求 1-RTT 自愈回执。
+ *   ① `accept` 回程延迟导致的负偏置使首笔短超时请求到达对端时已过 `deadline`：对端仍绝不执行业务处理器（§5.4），
+ *      但立即回传携带最新 `at` 的 `INVOKE_TIMEOUT`，调用端在 1 RTT 内向上收紧 `peerClockLowerBound`，紧随其后的请求立即成功；
+ *   ② 即使本机 `Date.now()` 发生 NTP 向前跳变 +30s（单调时钟未停），`request()` 仍绝不剥离 `at`/`deadline`，
+ *      首笔写请求（timeout=20ms）在普通流延迟 100ms 且 `cancel` 未到时仍被对端拦下（业务执行次数=0，满足 §5.4），
+ *      且与不回传 `result.at` 的旧端配对也不会陷入永久失去期限保护的状态。
+ * - Bug／规则依据：生产 SLS 60+ 次 `agent-net session request timeout (attempts=1)` 假死循环根因（G5）与 GPT-6.1-Sol P1 审查回归；
+ *   `protocol-compatibility/agent-net-session.md` §5.4。
+ * - 现有覆盖缺口：已有测试只测 `accept` 一次性校准与无偏移过期，未覆盖慢 `accept` 1-RTT 自愈、NTP 向前跳变后首笔写超期且 cancel 后到。
+ * - 最小失败输入：1) 延迟 4s 投递 `accept` 后发 1s 请求触发 1-RTT 回执并紧接发第二笔；2) `Date.now() + 30_000` 后发 `timeoutMs=20` 写请求延迟 100ms 仅投递普通流。
+ * - tier：unit（假时钟 + 内存 `SessionPeer`）。
+ */
+it('self-heals skewed deadlines in one RTT without running expired invokes and preserves §5.4 deadline protection across wall-clock jumps', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance', 'Date'] });
+  try {
+    const toCallee: Array<{ lane: SessionLane; bytes: Uint8Array }> = [];
+    const toCaller: Array<{ lane: SessionLane; bytes: Uint8Array }> = [];
+    let onCalleeData: (lane: SessionLane, bytes: Uint8Array) => void = () => undefined;
+    let onCallerData: (lane: SessionLane, bytes: Uint8Array) => void = () => undefined;
+    const ran: Array<{ id: string; channel: string }> = [];
+
+    const caller = new SessionPeer({
+      laneFor: () => 'normal',
+      wire: {
+        write: (lane, bytes) => { toCallee.push({ lane, bytes }); },
+        bufferedAmount: 0,
+        onData: (handler) => { onCallerData = handler; },
+      },
+    });
+    const callee = new SessionPeer({
+      laneFor: () => 'normal',
+      wire: {
+        write: (lane, bytes) => { toCaller.push({ lane, bytes }); },
+        bufferedAmount: 0,
+        onData: (handler) => { onCalleeData = handler; },
+      },
+      onOpen: (id) => { callee.accept(id, { accepted: true }); },
+      onRequest: (req) => {
+        ran.push({ id: req.id, channel: req.channel });
+        callee.respond(req.id, { ok: true, result: req.channel });
+      },
+    });
+
+    const flushToCallee = () => {
+      for (const frame of toCallee.splice(0)) onCalleeData(frame.lane, frame.bytes);
+    };
+    const flushToCaller = () => {
+      for (const frame of toCaller.splice(0)) onCallerData(frame.lane, frame.bytes);
+    };
+
+    // 1. Slow `accept` return (4s transit): stamps peerClockLowerBound with -4000ms bias.
+    const opened = caller.open({}, 10_000);
+    flushToCallee(); // Callee immediately stamps `accept.at` at t=0.
+    vi.advanceTimersByTime(4_000); // `accept` spends 4s returning to caller.
+    flushToCaller();
+    await expect(opened).resolves.toEqual({ accepted: true });
+
+    // With -4000ms bias, a 1000ms request arrives already past `deadline` on callee:
+    // callee must NOT invoke onRequest (§5.4), and must reply immediately with `INVOKE_TIMEOUT` + fresh `at`.
+    const skewed = caller.request('test:skewed', [], { timeoutMs: 1_000 });
+    flushToCallee();
+    expect(ran).toEqual([]);
+    flushToCaller();
+    await expect(skewed).resolves.toMatchObject({ ok: false, error: { code: 'INVOKE_TIMEOUT' } });
+
+    // The 1-RTT feedback tightened `peerClockLowerBound` upward: the very next 1000ms request succeeds immediately.
+    const healed = caller.request('test:healed', [], { timeoutMs: 1_000 });
+    flushToCallee();
+    flushToCaller();
+    await expect(healed).resolves.toEqual({ ok: true, result: 'test:healed' });
+    expect(ran.map((r) => r.channel)).toEqual(['test:healed']);
+
+    // 2. Wall-clock NTP forward jump (+30s while monotonic clock stays steady):
+    // `request()` MUST still stamp `at`/`deadline` so a write delayed past timeout is NEVER executed even if cancel arrives late (§5.4).
+    vi.setSystemTime(Date.now() + 30_000);
+    const lateWrite = caller.request('write:after-ntp-jump', [], { timeoutMs: 20 });
+    vi.advanceTimersByTime(100);
+    await expect(lateWrite).resolves.toMatchObject({ ok: false, error: { code: 'INVOKE_TIMEOUT' } });
+    // Deliver ONLY the normal lane (withhold control cancel): callee must reject via `deadline` with 0 executions.
+    for (const frame of toCallee.splice(0).filter((f) => f.lane === 'normal')) onCalleeData(frame.lane, frame.bytes);
+    expect(ran.map((r) => r.channel)).toEqual(['test:healed']);
+    flushToCaller();
+
+    // And a normal on-time write right after the NTP jump still succeeds immediately.
+    const onTimeWrite = caller.request('write:on-time', [], { timeoutMs: 1_000 });
+    flushToCallee();
+    flushToCaller();
+    await expect(onTimeWrite).resolves.toEqual({ ok: true, result: 'write:on-time' });
+    expect(ran.map((r) => r.channel)).toEqual(['test:healed', 'write:on-time']);
+
+    // 3. Remote peer monotonic clock paused (-30s behind caller) + slow 3s reply:
+    // downward re-anchor MUST use `sampleLower` (true lower bound <= H - C), NEVER `sampleUpper` (~3s too high),
+    // so a subsequent 20ms write delayed 100ms with cancel withheld still expires on callee with 0 executions (§5.4).
+    const remoteClockLagMs = 30_000;
+    const realNow = performance.now.bind(performance);
+    const slowAfterRemoteSleep = caller.request('test:slow-after-remote-sleep', [], { timeoutMs: 10_000 });
+    const reqFrames = toCallee.splice(0);
+    // Simulate callee clock being 30s behind caller and executing the request for 3000ms before responding.
+    vi.advanceTimersByTime(3_000);
+    const nowSpy = vi.spyOn(performance, 'now').mockImplementation(() => realNow() - remoteClockLagMs);
+    try {
+      for (const frame of reqFrames) onCalleeData(frame.lane, frame.bytes);
+    } finally {
+      nowSpy.mockRestore();
+    }
+    flushToCaller();
+    await expect(slowAfterRemoteSleep).resolves.toEqual({ ok: true, result: 'test:slow-after-remote-sleep' });
+
+    const lateAfterRemoteSleep = caller.request('write:late-after-remote-sleep', [], { timeoutMs: 20 });
+    vi.advanceTimersByTime(100);
+    await expect(lateAfterRemoteSleep).resolves.toMatchObject({ ok: false, error: { code: 'INVOKE_TIMEOUT' } });
+    // Deliver ONLY normal lane while callee's clock is still 30s behind caller: callee MUST reject via tight `deadline`.
+    const lateNormalFrames = toCallee.splice(0).filter((f) => f.lane === 'normal');
+    const nowSpy2 = vi.spyOn(performance, 'now').mockImplementation(() => realNow() - remoteClockLagMs);
+    try {
+      for (const frame of lateNormalFrames) onCalleeData(frame.lane, frame.bytes);
+    } finally {
+      nowSpy2.mockRestore();
+    }
+    expect(ran.map((r) => r.channel)).toEqual(['test:healed', 'write:on-time', 'test:slow-after-remote-sleep']);
+  } finally {
+    vi.useRealTimers();
+  }
 });

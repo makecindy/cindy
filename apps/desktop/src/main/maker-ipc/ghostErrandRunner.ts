@@ -54,7 +54,10 @@ export interface GhostErrandSessionRow {
 }
 
 /** 共用解析结果;带运行位置时 Agent 在那台电脑运行,任务仍在本机。 */
-export type GhostErrandExecution = SessionExecutionSelection & { agentDeviceId?: string };
+export type GhostErrandExecution = Omit<SessionExecutionSelection, 'agentKind'> & {
+  agentKind: SessionExecutionSelection['agentKind'] | 'acp';
+  agentDeviceId?: string;
+};
 
 export interface GhostErrandRunnerDeps {
   readConfig(ghostId: string): PluginTaskConfig;
@@ -67,7 +70,7 @@ export interface GhostErrandRunnerDeps {
     ghostId: string;
     shouldContinue?: () => boolean;
     title: string | null;
-    agentKind?: 'cc' | 'codex' | 'pi';
+    agentKind?: 'cc' | 'codex' | 'pi' | 'acp';
     model?: string;
     effort?: string;
     fastMode?: boolean | 'ultrafast';
@@ -94,7 +97,7 @@ export interface GhostErrandRunnerDeps {
   isSessionBusy(sessionId: string): boolean;
   /** 统一投递通路(sendToSessionInternal 的窄化面)。 */
   dispatch(params: { targetSessionId: string; message: string; ghostId: string }): Promise<
-    | { ok: true; wakeKind: 'resumed' | 'already-active' | 'created' | 'queued' }
+    | { ok: true; wakeKind: 'resumed' | 'already-active' | 'created' | 'queued' | 'provisioning' }
     | { ok: false; errorCode: string; message: string }
   >;
   getObservableSession(sessionId: string): ObservableSession | null;
@@ -260,7 +263,7 @@ export function createGhostErrandRunner(deps: GhostErrandRunnerDeps): GhostErran
       }
       return failure('INTERNAL', dispatched.message);
     }
-    if (dispatched.wakeKind === 'queued') {
+    if (dispatched.wakeKind === 'queued' || dispatched.wakeKind === 'provisioning') {
       // 忙检后的窄竞态窗口:消息已进队(会在当前轮后执行,但结果不取回)。
       // 如实告知并留日志——这是已知边界,不装作没发生。
       deps.log.warn('ghost errand message queued behind a foreign turn', {

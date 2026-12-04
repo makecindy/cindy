@@ -69,6 +69,14 @@ describe('composer render gate', () => {
     ).toBe(true);
   });
 
+  it('refreshes when smart-send multiline state flips and skips when unchanged', () => {
+    const single = composerRenderSnapshot({ kind: 'none' }, true, false);
+    const multi = composerRenderSnapshot({ kind: 'none' }, true, true);
+    expect(shouldRefreshComposerRender(single, multi)).toBe(true);
+    expect(shouldRefreshComposerRender(multi, single)).toBe(true);
+    expect(shouldRefreshComposerRender(multi, composerRenderSnapshot({ kind: 'none' }, true, true))).toBe(false);
+  });
+
   it('keeps the ordinary update default explicit', () => {
     expect(__composerRenderGateDefaultsForTest.ordinaryTextUpdatesRefresh).toBe(false);
   });

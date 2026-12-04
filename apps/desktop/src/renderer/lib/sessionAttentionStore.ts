@@ -1,4 +1,9 @@
 import { useMemo, useSyncExternalStore } from 'react';
+import {
+  isDataOwnerGenerationCurrent,
+  subscribeDataOwnerGeneration,
+  type DataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { isSharedTaskPeer } from '@cindy/device-link';
 
 import { isTransientRemoteError, withTransientRemoteRetry } from '@cindy/maker-shared/device-link-contract';
@@ -30,6 +35,43 @@ export type AttentionKind = 'done' | 'awaiting' | 'error';
  * 默认 'passive'(fail-safe):忘了声明的新调用点不会误吞未处理的报错。
  */
 export type AttentionClearIntent = 'explicit' | 'passive';
+
+type ViewedSource = { source: string | null; owner: DataOwnerGeneration };
+const viewedSources = new Map<string, Set<ViewedSource>>();
+const viewedSourceListeners = new Set<() => void>();
+
+/** Keep the existing route detail's source available only while that view is mounted. */
+export function registerViewedSessionSource(sessionId: string, source: string | null, owner: DataOwnerGeneration) {
+  const entries = viewedSources.get(sessionId) ?? new Set<ViewedSource>();
+  const entry = { source, owner };
+  entries.add(entry);
+  viewedSources.set(sessionId, entries);
+  for (const notify of viewedSourceListeners) notify();
+  return () => {
+    entries.delete(entry);
+    if (entries.size === 0) viewedSources.delete(sessionId);
+    for (const notify of viewedSourceListeners) notify();
+  };
+}
+
+function subscribeViewedSessionSource(notify: () => void) {
+  viewedSourceListeners.add(notify);
+  const unsubscribeOwner = subscribeDataOwnerGeneration(notify);
+  return () => {
+    viewedSourceListeners.delete(notify);
+    unsubscribeOwner();
+  };
+}
+
+export function useViewedSessionSource(sessionId: string | undefined): string | null | undefined {
+  return useSyncExternalStore(subscribeViewedSessionSource, () => {
+    if (!sessionId) return undefined;
+    for (const entry of viewedSources.get(sessionId) ?? []) {
+      if (isDataOwnerGenerationCurrent(entry.owner)) return entry.source;
+    }
+    return undefined;
+  });
+}
 
 const listeners = new Set<() => void>();
 /** sessionId → 当前 attention 语义(只存最新一次)。 */
@@ -440,8 +482,30 @@ export function hasSessionAttention(sessionId: string): boolean {
   return attentionMap.has(sessionId);
 }
 
+type GroupReply = { clientId: string; content: string };
+const groupReplyAttention = new Map<string, GroupReply>();
+// The reducer owns this result object for one completed turn. A group read
+// during the completion debounce must also cover its not-yet-published badge.
+const readGroupReplies = new WeakSet<GroupReply>();
+subscribeDataOwnerGeneration(() => groupReplyAttention.clear());
+
+export function acknowledgeGroupReply(sessionId: string, source: GroupReply): void {
+  readGroupReplies.add(source);
+  if (attentionMap.get(sessionId) === 'done' && groupReplyAttention.get(sessionId) === source) {
+    clearSessionAttention(sessionId);
+  }
+}
+
 /** 添加/更新某会话的 attention(kind 变化也会重新广播,如 done→error)。默认 'done' 兼容旧调用。 */
-export function addSessionAttention(sessionId: string, kind: AttentionKind = 'done'): void {
+export function addSessionAttention(sessionId: string, kind: AttentionKind = 'done', reply?: GroupReply): void {
+  if (reply && kind === 'done' && readGroupReplies.has(reply)) {
+    // Main recorded completion before the renderer debounce elapsed.
+    if (!attentionMap.has(sessionId)) clearSystemAttention(sessionId, 'passive');
+    return;
+  }
+  // A previous unread result or any unscoped producer still owns its reminder.
+  if (reply && kind === 'done' && !attentionMap.has(sessionId)) groupReplyAttention.set(sessionId, reply);
+  else if (!reply || groupReplyAttention.get(sessionId) !== reply) groupReplyAttention.delete(sessionId);
   if (attentionMap.get(sessionId) === kind) return;
   attentionMap.set(sessionId, kind);
   emit();
@@ -460,6 +524,7 @@ export function clearSessionAttention(
 ): boolean {
   const intent = options.intent ?? 'passive';
   if (intent === 'passive' && attentionMap.get(sessionId) === 'error') return false;
+  groupReplyAttention.delete(sessionId);
   const removed = attentionMap.delete(sessionId);
   if (removed) emit();
   // explicit = 告警已处置 / 已消失:即使本地没有角标条目(renderer 重载丢内存态 /
@@ -480,6 +545,7 @@ export function clearSessionAttention(
  */
 export function applyMainSessionAttentionCleared(sessionId: string, intent: AttentionClearIntent): void {
   if (intent === 'passive' && attentionMap.get(sessionId) === 'error') return;
+  groupReplyAttention.delete(sessionId);
   if (!attentionMap.delete(sessionId)) return;
   emit();
 }
@@ -522,6 +588,7 @@ export function clearSessionAttentionMany(
   const bridgeSessionIds: string[] = [];
   for (const sessionId of sessionIds) {
     if (intent === 'passive' && attentionMap.get(sessionId) === 'error') continue;
+    groupReplyAttention.delete(sessionId);
     const removed = attentionMap.delete(sessionId);
     if (removed) changed += 1;
     // 同上:explicit 对全部请求的 id 桥接,不只对本地删除成功的。

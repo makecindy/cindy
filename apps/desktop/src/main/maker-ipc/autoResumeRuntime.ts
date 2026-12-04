@@ -6,6 +6,7 @@
  * bookkeeping modules (silentStopAutoResume.ts, interruptedTurnAutoResume.ts, autoResumeBookkeeping.ts).
  */
 import {
+  NETWORK_RECOVERY_AUTO_RESUME_REASON,
   USAGE_LIMIT_RESET_AUTO_RESUME_REASON,
   type AgentInputQueuedMessage,
 } from '../../shared/agentInputQueue.js';
@@ -39,7 +40,7 @@ export interface AutoResumeRuntimePorts {
   /** A dropped usage-limit continuation ends the scheduled run's quota wait it was retrying, if any. */
   finishScheduledUsageLimitWait: (sessionId: string, retryClientId: string) => void;
   /** The continuation after a provider-group switch was not dispatched. */
-  settleProviderGroupContinuation: (sessionId: string, dispatched: boolean) => void;
+  settleProviderGroupContinuation: (sessionId: string, dispatched: boolean, restoredRecovery?: boolean) => void;
 }
 
 export function createAutoResumeRuntime(ports: AutoResumeRuntimePorts) {
@@ -72,8 +73,11 @@ export function createAutoResumeRuntime(ports: AutoResumeRuntimePorts) {
   });
 
   function autoResumeAttemptToken(item: AgentInputQueuedMessage): number | null {
-    // 额度重置后的续跑不走中断自愈记账,它的 sessionTotal(0)不是令牌。
-    if (item.autoResumeInfo?.reason === USAGE_LIMIT_RESET_AUTO_RESUME_REASON) return null;
+    // 额度重置 / 网络恢复后的续跑不走中断自愈记账,它的 sessionTotal(0)不是令牌。
+    if (
+      item.autoResumeInfo?.reason === USAGE_LIMIT_RESET_AUTO_RESUME_REASON ||
+      item.autoResumeInfo?.reason === NETWORK_RECOVERY_AUTO_RESUME_REASON
+    ) return null;
     const value = item.autoResumeInfo?.sessionTotal;
     return item.autoResume === true && typeof value === 'number' ? value : null;
   }
@@ -102,15 +106,16 @@ export function createAutoResumeRuntime(ports: AutoResumeRuntimePorts) {
     sessionId: string,
     item: AgentInputQueuedMessage,
   ): boolean {
-    // 额度重置后的自动继续不走中断自愈记账(sessionTotal 刻意为 0),只需恢复原错误与手动重试入口。
+    // 额度重置 / 网络恢复后的自动继续不走中断自愈记账(sessionTotal 刻意为 0),只需恢复原错误与手动重试入口。
     if (
       item.autoResume === true &&
-      item.autoResumeInfo?.reason === USAGE_LIMIT_RESET_AUTO_RESUME_REASON
+      (item.autoResumeInfo?.reason === USAGE_LIMIT_RESET_AUTO_RESUME_REASON ||
+        item.autoResumeInfo?.reason === NETWORK_RECOVERY_AUTO_RESUME_REASON)
     ) {
-      ports.restoreAutoResumeRecovery(sessionId, item.clientId, null);
+      const restored = ports.restoreAutoResumeRecovery(sessionId, item.clientId, null);
       ports.finishScheduledUsageLimitWait(sessionId, item.clientId);
       // 供应商组换电脑后的续跑没派出去：协同 Worker 的这次异常终止回报给 Lead。
-      ports.settleProviderGroupContinuation(sessionId, false);
+      ports.settleProviderGroupContinuation(sessionId, false, restored);
       return false;
     }
     const attemptToken = autoResumeAttemptToken(item);
@@ -126,6 +131,7 @@ export function createAutoResumeRuntime(ports: AutoResumeRuntimePorts) {
     interruptedTurnAutoResumeGuard.noteResumeSendFailed(sessionId, attemptToken);
     autoResumeBookkeeping.finalizeSuppressedError(sessionId, attemptToken, {
       surfaceBanner: restored,
+      restoredRecovery: restored,
     });
     return true;
   }

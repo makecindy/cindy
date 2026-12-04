@@ -12,9 +12,11 @@ Cindy 是面向大众用户的开源 AI 助手，连接模型、工具与设备�
 - 用户凭证、令牌、授权文件和密钥不得写入仓库或任何可能被 Git 跟踪的路径。
 - 未经用户明确授权，不执行删除数据、覆盖改动、推送、发布、合并等外部或难以
   恢复的操作。
-- 发现任务会触及系统提示词、更新器、协议兼容、数据库历史 migration、权限边界
-  或用户数据安全时，必须先停下来核对专项规则，并在动手前向用户说明风险或
-  请求确认。
+- 发现任务会触及系统提示词、更新器、协议兼容、数据库 schema／migration，或会放宽／改变
+  权限边界、影响既有用户数据安全时，必须先停下来核对专项规则，并在动手前向用户说明风险
+  或请求确认；若是在已授权的修复或 PR 跟进中，为本分支代码补齐仓库既有的安全／来源校验、
+  防路径／符号链接穿越或修复跨账号／异步竞态漏洞（仅收紧缺陷，不放宽权限、不改协议或
+  预期产品行为），核对专项规则后直接修复验证，无需为此停下等待确认。
 
 ## 产品方向
 
@@ -92,7 +94,7 @@ Cindy 面向大众用户，让人以简单高效的方式用 AI 完成工作。�
 - **存量插件兼容**：修改插件（`.cindy`）运行时、沙箱、权限、能力 slot、批准状态、manifest、
   安装布局、包格式或插件市场前，必须先读 `docs/dev-rules/plugin-security-and-authoring.md`。
   用户升级后什么都不做，已装、已批准、已启用的插件必须照旧可用，不得要求重新安装、重新确认
-  权限或重新配置；漏迁移 = P0。改到插件基座的 PR 需放行人明确 Approve 才能合并。
+  权限或重新配置；漏迁移 = P0。合入 `makecindy/cindy` 的插件基座 PR 需放行人明确 Approve。
 - **Pi 原生能力非退化**：修改 PI harness 集成、PI 会话权限／配置／system prompt／桥接或上线
   判断前，必须先读 `docs/dev-rules/pi-harness.md`。Pi 原生允许的安装、更新、扩展加载与 Agent
   自助修复，Cindy 不得拒绝、停用或变成不可逆流程，不能让 Cindy Pi 比同版本原生 Pi 更难用。
@@ -104,23 +106,22 @@ Cindy 面向大众用户，让人以简单高效的方式用 AI 完成工作。�
 
 ## Git 与交付
 
-尊重用户与宿主提供的工作流，已有任务分支或 worktree 直接复用，不嵌套创建，
-不擅自搬动或混用工作区。新工作以最新的 `main` 为起点；有意基于旧提交或其他分支时，
-在汇报或 PR 中说明。本仓默认 PR-first；只有仓库维护者明确选择例外时才允许
-直推主干。仓库规则本身不额外授权 commit、push、发布或合并。
+尊重用户与宿主工作流，复用已有分支或 worktree，不嵌套创建或混用工作区。新工作基于最新
+`main`（有意基于旧提交或其他分支须说明）。本仓默认 PR-first，仅仓库维护者明确例外时直推
+主干；规则本身不额外授权 commit、push、发布或合并。上游审批门禁仅限 `makecindy/cindy`，
+fork 合并／同步上游按其分支保护与维护者指令执行。普通缺陷、本机竞态、常规加固与已公开问题
+直接走公开 PR（见 `SECURITY.md`）。
 
-每个 commit 必须带与 author 或 committer 一致的 DCO `Signed-off-by`（`git commit -s`）。
-DCO 是否通过以 PR 上的 DCO App check 和真实提交范围（`origin/main..PR head`）为准；
-自动审阅沙箱里的平台合成 HEAD 跑本地 DCO 检查失败，不构成缺签证据。
-提交 PR 遵循 [.github/PULL_REQUEST_TEMPLATE.md](.github/PULL_REQUEST_TEMPLATE.md)；
-自动审阅是建议性检查，修改 [REVIEW.md](REVIEW.md) 或自动审阅 workflow 前先读其说明。
+每个 commit 须带与 author 或 committer 一致的 DCO `Signed-off-by`（`git commit -s`），
+以 PR 的 DCO App check 与真实范围（`origin/main..PR head`）为准（合成 HEAD 本地失败不构成
+缺签）。提 PR 遵循 [.github/PULL_REQUEST_TEMPLATE.md](.github/PULL_REQUEST_TEMPLATE.md)；
+自动审阅属建议性检查，改 [REVIEW.md](REVIEW.md) 或其 workflow 前先读说明。
 
-提交前完成与风险匹配的测试和相关 package 类型检查，默认使用 `pnpm test:unit:related`；
-已完成等效定向验证时不要求重跑整仓，纯文档运行 `pnpm check:dev-docs`。完成后 review
-整体 diff。失败、既有故障、未验证项和需要用户决定的事项须如实报告，不得通过跳过、删除
-或弱化测试制造通过。本机资源预算、并发与跨任务排队由用户或宿主决定，完整检查与合并门禁
-仍由 CI 保障。DCO 核验、按风险追加验证及直推门禁见[开发工作流](docs/dev-rules/development-workflow.md)。
+提交前完成匹配风险的测试与相关 package 类型检查（默认 `pnpm test:unit:related`，已有等效
+定向验证不重跑整仓；纯文档跑 `pnpm check:dev-docs`），完成后 review 整体 diff。失败、既有
+故障、未验证与待定项须如实报告，不得跳过、删除或弱化测试。本机预算、并发与排队由用户或
+宿主决定，完整门禁由 CI 保障；DCO、追加验证与直推门禁见[开发工作流](docs/dev-rules/development-workflow.md)。
 
 可复用的项目知识写进仓库；个人路径、设备标识、账号偏好、凭据和私聊原文留在本地。
-整理文档只改组织与索引，Cindy 特有的信息不得丢失或弱化；细则见
+整理文档只改组织与索引，不得丢失或弱化 Cindy 特有信息；细则见
 [开发工作流](docs/dev-rules/development-workflow.md) §4、§5。

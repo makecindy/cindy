@@ -78,6 +78,16 @@ it.each(['host', 'server'])('requires a compatible native %s before writing priv
   expect(state.start).not.toHaveBeenCalled();
   expect(state.stop).not.toHaveBeenCalled();
 });
+// Review P1, unit: the native resource module itself supplies the publisher
+// only for an explicitly bound document-mode Session.
+it.each([true, false])('serves a load publisher according to the bound Session mode (%s)', async hasDocumentMode => {
+  const readyWhen = hasDocumentMode ? 'document-load' : undefined;
+  const view = await prepareMcpAppNativeDocument({ ...document, readyWhen }, 'view-key', true);
+  try {
+    const html = state.files.get("file:///cache/mcp-apps/" + "01".repeat(24) + "/0");
+    expect(html?.includes('data-cindy-resource-presented')).toBe(hasDocumentMode);
+  } finally { await view.close(); }
+});
 it("serves complete App HTML and its exact CSP on a different origin from the trusted proxy", async () => {
   const view = await prepareMcpAppNativeDocument(document, "native-key");
   expect(new URL(view.source.uri).origin).not.toBe(

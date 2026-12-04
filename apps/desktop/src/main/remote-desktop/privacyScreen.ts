@@ -1,10 +1,13 @@
 import { app, BrowserWindow, dialog, screen, session } from 'electron';
+import { release } from 'node:os';
 import { createLogger } from '../logger';
 import { t } from '../i18n.desktop';
 import { privacyScreenHtml } from './privacyScreenHtml';
 import { watchPrivacyInput, type PrivacyInputMonitor } from './privacyInput';
 import { loadWindowsTaskbarNative } from '../windowsTaskbarNative';
 import { scheduleMainAppPresenceRestore } from '../appPresence';
+import { configureMacPrivacyMask } from '../macosDesktopBlur';
+import { setLocalPrivacyScreenActive } from './privacyScreenPresence';
 
 /** Below 1 so windows behind stay "visible" to macOS; high enough to hide them from people. */
 const AWAY_MASK_OPACITY = 0.99;
@@ -14,6 +17,8 @@ export type PrivacyInputWatcher = (
   failed: () => void,
   /** Physical pointer movement: brings the dimmed notice back to full brightness. */
   pointer: () => void,
+  /** Native window IDs of the privacy masks (kept above popups on Linux X11). */
+  maskWindowIds?: readonly number[],
 ) => Promise<PrivacyInputMonitor>;
 
 /** Reloading the page restarts its full-brightness period; at most this often. */
@@ -46,8 +51,12 @@ export class PrivacyScreen {
     /** Returns false to keep the masks up (the away guard could not lock). */
     private readonly stopped: () => void | false | Promise<void | false>,
     private readonly suspendInput: () => Promise<() => Promise<void>>,
-    private readonly watchInput: PrivacyInputWatcher = (localInput, failed, pointer) =>
-      watchPrivacyInput(localInput, failed, undefined, pointer),
+    private readonly watchInput: PrivacyInputWatcher = (
+      localInput,
+      failed,
+      pointer,
+      maskWindowIds,
+    ) => watchPrivacyInput(localInput, failed, undefined, pointer, maskWindowIds),
     private readonly options: {
       /** Page shown on the masks; the away guard uses its own black cover. */
       html?: () => string;
@@ -124,6 +133,7 @@ export class PrivacyScreen {
       if (generation === this.generation) {
         window.setIgnoreMouseEvents(true);
         window.setFocusable(false);
+        configureMacPrivacyMask(window, false);
         try {
           // Restore input while the native fence is still up. Only then re-arm
           // local exit; a fresh physical click cannot be lost during resume.
@@ -170,6 +180,9 @@ export class PrivacyScreen {
     const html =
       this.options.html?.() ?? privacyScreenHtml(t('privacyExit.status'), t('privacyExit.hint'));
     const nonActivating = this.options.nonActivating === true && process.platform === 'darwin';
+    // An opaque DirectComposition window suppresses input redirection to the
+    // XAML taskbar on Windows build 26300 (#13046).
+    const windowsTaskbarWorkaround = process.platform === 'win32' && release() === '10.0.26300';
     try {
       const displays = screen.getAllDisplays();
       for (const display of displays) {
@@ -191,6 +204,7 @@ export class PrivacyScreen {
           fullscreenable: false,
           skipTaskbar: true,
           hasShadow: false,
+          ...(windowsTaskbarWorkaround ? { transparent: true } : {}),
           // Functional blackout pixels, independent of the application's theme.
           backgroundColor: '#000000',
           // Away masks are very slightly translucent: a fully opaque full-screen window
@@ -199,9 +213,11 @@ export class PrivacyScreen {
           // (2026-11-06: a click behind the mask changed the page, its pixels did not).
           // A transparent window whose page is opaque is still treated as occluding.
           ...(nonActivating ? { type: 'panel' } : {}),
-          // Every macOS privacy screen, including the in-session one: an opaque cover made
-          // remote viewers and Agents read frozen Electron windows.
-          ...(process.platform === 'darwin' ? { opacity: AWAY_MASK_OPACITY } : {}),
+          // Every macOS and Linux X11 privacy screen: an opaque full-screen cover can
+          // mark Chromium/Electron windows behind as occluded so remote viewers read frozen frames.
+          ...(process.platform === 'darwin' || process.platform === 'linux'
+            ? { opacity: AWAY_MASK_OPACITY }
+            : {}),
           webPreferences: {
             session: partition,
             sandbox: true,
@@ -252,6 +268,7 @@ export class PrivacyScreen {
           ...(nonActivating ? { skipTransformProcessType: true } : {}),
         });
         window.setAlwaysOnTop(true, 'screen-saver', 1);
+        configureMacPrivacyMask(window, false);
         window.webContents.on('render-process-gone', () => {
           windowFailed();
         });
@@ -265,12 +282,13 @@ export class PrivacyScreen {
         throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
       this.excluded(ids);
       this.page = html;
-      const monitor = await this.watch(generation);
+      const monitor = await this.watch(generation, ids);
       if (!current() || generation !== this.generation) {
         monitor.stop();
         throw new Error('DESKTOP_LEASE_EXPIRED');
       }
       this.monitor = monitor;
+      setLocalPrivacyScreenActive(this, true);
       for (const [index, window] of this.windows.entries()) {
         const target = screen
           .getAllDisplays()
@@ -278,6 +296,10 @@ export class PrivacyScreen {
         if (!target) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
         window.showInactive();
         window.setBounds(target, false);
+        configureMacPrivacyMask(window, false);
+        // Initialize the layered HWND's opacity explicitly so it paints the
+        // full-strength curtain even though the composition surface supports alpha.
+        if (windowsTaskbarWorkaround) window.setOpacity(1);
         // Chromium can apply its screenshot policy when showing the HWND. Set
         // and read back the exact exclusion policy on the final visible window.
         if (windowsShell && !windowsShell.excludePrivacyMaskFromCapture(window.getNativeWindowHandle()))
@@ -299,7 +321,13 @@ export class PrivacyScreen {
       throw error;
     }
   }
-  private watch(generation: number): Promise<PrivacyInputMonitor> {
+  private maskWindowIds(): number[] {
+    return this.windows
+      .filter((window) => !window.isDestroyed())
+      .map((window) => Number(window.getMediaSourceId().split(':')[1]))
+      .filter((id) => Number.isSafeInteger(id) && id > 0);
+  }
+  private watch(generation: number, maskWindowIds: readonly number[]): Promise<PrivacyInputMonitor> {
     const inputGeneration = ++this.inputGeneration;
     const current = () => generation === this.generation && inputGeneration === this.inputGeneration;
     return this.watchInput(
@@ -312,6 +340,7 @@ export class PrivacyScreen {
       () => {
         if (current()) this.wake();
       },
+      maskWindowIds,
     );
   }
 
@@ -341,7 +370,7 @@ export class PrivacyScreen {
   async rearmInput(): Promise<void> {
     if (!this.windows.length || this.monitor) return;
     const generation = this.generation;
-    const monitor = await this.watch(generation);
+    const monitor = await this.watch(generation, this.maskWindowIds());
     if (generation !== this.generation || !this.windows.length) {
       void monitor.stop();
       return;
@@ -356,8 +385,10 @@ export class PrivacyScreen {
    */
   lowerForSystemPrompt(lowered: boolean): void {
     for (const window of this.windows)
-      if (!window.isDestroyed())
+      if (!window.isDestroyed()) {
         window.setAlwaysOnTop(true, lowered ? 'pop-up-menu' : 'screen-saver', 1);
+        configureMacPrivacyMask(window, lowered);
+      }
   }
 
   /** Native handle Windows anchors its verification prompt to. */
@@ -397,6 +428,7 @@ export class PrivacyScreen {
     const windows = this.windows;
     this.windows = [];
     for (const window of windows) if (!window.isDestroyed()) window.destroy();
+    setLocalPrivacyScreenActive(this, false);
     this.excluded([]);
     // visibleOnFullScreen hides the Dock tile and never brings it back by itself.
     if (windows.length && process.platform === 'darwin')

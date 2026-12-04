@@ -33,6 +33,7 @@ vi.mock('../../appSessionState.js', () => ({
 vi.mock('../../device-link/broadcast-tap.js', () => ({ tapWindowBroadcast: vi.fn() }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ info() {}, warn() {}, error() {} }) }));
 vi.mock('../../maker-ipc/register.js', () => ({
+  probeWaitingHostConnectivity: vi.fn(async () => true),
   hasRestoredCodexQuota: vi.fn(),
   readLocalSubscriptionTaskUsageLimit: async () => undefined,
   acquirePendingAgentSwitchForDirectSend: host.acquireGoalRoute,
@@ -41,6 +42,7 @@ vi.mock('../../maker-ipc/register.js', () => ({
   isGoalInputBlocked: host.goalInputBlocked,
   stopActiveGoalTurnForClear: async () => {},
   resolveSessionRuntimeRoute: () => ({ providerId: host.row.providerId, modelId: host.row.model }),
+  tryGoalModelGroupRecovery: vi.fn(async () => false),
 }));
 vi.mock('../../device-link/sharedTaskDispatch.js', () => ({ isSessionSharedTaskActive: () => false }));
 vi.mock('../../localDb/ipc/messages.js', () => ({ createMessage: async () => {} }));

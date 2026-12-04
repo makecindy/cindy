@@ -40,8 +40,14 @@
  *   - Cindy 会话确实处于 makerChatStore 的 running 状态。
  *   两类信号共用 30 分钟节流。running 期间保留一条只在工作时存在的滚动 timer,
  *   避免长工具调用没有 renderer 事件时整小时缺数;工作停止或统计关闭即取消。
- *   TapDB 的活跃指标按天与小时去重,活跃事件使用设备口径。为满足充值对账，
- *   每次登录后登记一次区域签发的充值假名，随后立即解绑。
+ *   TapDB 的活跃指标按天与小时去重,活跃事件使用设备口径。
+ *
+ * 充值假名(pay1_)登记(2026-12-02 起):
+ *   TapDB 只要求 charge 的 user_id 在本项目「登录过一次」,不要求当天登录;服务端在
+ *   登记确认前保留订单并自动补报。但每次 user_login 都会让 pay1_ 进入当天活跃人数,
+ *   此前随启动/登录登记,可能让同一账号被多算一人(pay1_ + use1_)。因此只在
+ *   用户发起结算时登记,随后立即解绑。采集请求成功后才在本机持久化去重,否则后续
+ *   结算可以重试;启动、登录和跨日活跃都不登记。
  *
  *   刻意不做的事:
  *   - 不监听 mousemove(高频)与 wheel(高频且涉及滚动合成路径);纯滚动阅读
@@ -125,6 +131,12 @@ let currentUsageAlias: string | null = null;
 let lastUsageLoginDate: string | null = null;
 let currentChargeAlias: string | null = null;
 let registeredChargeAlias: string | null = null;
+let lastChargeRegistrationAttempt: { alias: string; time: number } | null = null;
+const BILLING_REGISTRATION_RETRY_AFTER_MS = 60_000;
+// 去重记录只存充值假名的 SHA-256 摘要，固定槽位限制本机留存量。
+const BILLING_REGISTRATION_SLOTS = Array.from({ length: 8 }, (_, index) =>
+  'cindy_tapdb_billing_registered_digest_v1_' + index,
+);
 
 // ── Engagement throttle ─────────────────────────────────────────────────────
 
@@ -289,8 +301,8 @@ export function initTapdb(auth: AuthStateObserver): void {
   currentChargeAlias = seed?.isAuthenticated ? validChargeAlias(seed.user?.tapdbChargeAlias) : null;
 
   // 登录态订阅必须先于 SDK 初始化:冷启动若已登录,auth:state-change 只广播一次,
-  // SDK 可能尚未初始化。仅在内存中暂存区域签发的充值假名，
-  // 等 SDK 真正 init 时再补一次 setUser,避免漏绑。
+  // SDK 可能尚未初始化。仅在内存中暂存区域签发的假名，供 SDK init 后的回访登记
+  // 和发起结算时的充值登记使用。
   try {
     auth.onAuthStateChange((state, source) => {
       try {
@@ -314,10 +326,8 @@ export function initTapdb(auth: AuthStateObserver): void {
           TapDBAPI.logout();
           log.info('logout');
           registeredChargeAlias = null;
-        } else if (nextAlias !== previousAlias) {
-          // 登记充值假名；定时刷新和跨日活跃都不需要重复登记。
-          reportSetUser(nextAlias, 'auth_state');
         }
+        // 充值假名不随登录登记,只在发起结算时登记(见文件头)。
       } catch (err) {
         log.error('auth state binding failed (non-fatal)', err);
       }
@@ -394,7 +404,7 @@ export function initTapdb(auth: AuthStateObserver): void {
 let visibleSinceMs: number | null = null;
 
 function reportPageShow(): void {
-  TapDBAPI.track('#cindy_desktop_page_show_v1');
+  TapDBAPI.track('cindy_desktop_page_show_v1');
   visibleSinceMs = performance.now();
 }
 
@@ -404,10 +414,11 @@ function reportPageHide(): void {
     const start = visibleSinceMs;
     visibleSinceMs = null;
     // The SDK timer serializes fractional seconds; the registered duration field is an integer.
+    // TapDBAPI.track flips leading '#' once before sending, so '#duration' serializes as preset 'duration'.
     const properties = start === null
       ? {}
       : { '#duration': Math.min(86400, Math.floor((performance.now() - start) / 1000)) };
-    TapDBAPI.track('#cindy_desktop_page_hide_v1', properties);
+    TapDBAPI.track('cindy_desktop_page_hide_v1', properties);
   } catch (err) {
     log.error('page_hide report failed (non-fatal)', err);
   }
@@ -566,13 +577,12 @@ function reportActive(tag: 'app_start' | 'app_engaged'): void {
     }
   }
 
-  TapDBAPI.trackEvent('#cindy_desktop_page_view_v1', { '#cindy_activity_trigger': tag });
+  // TapDBAPI.trackEvent flips leading '#' twice (in _resetTapdbProperties and payload serialization),
+  // so passing the bare registered property name serializes verbatim as 'cindy_activity_trigger'.
+  TapDBAPI.trackEvent('cindy_desktop_page_view_v1', { cindy_activity_trigger: tag });
   log.info(`active ${tag}`);
 
   if (tag === 'app_start' && document.visibilityState === 'visible') reportUsageLogin();
-  if (currentChargeAlias !== null && registeredChargeAlias !== currentChargeAlias) {
-    reportSetUser(currentChargeAlias, tag);
-  }
 }
 
 function reportUsageLogin(): void {
@@ -590,14 +600,67 @@ function reportUsageLogin(): void {
 }
 
 // The bundled SDK exposes named instances on the master after initInstance().
-type RegistrationSdk = Pick<typeof TapDBAPI, 'setUser' | 'logout' | 'setSuperProperties'>;
+type RegistrationSdk = Pick<typeof TapDBAPI, 'login' | 'track' | 'deviceUpdate' | 'logout' | 'setSuperProperties'>;
 const sdkInstances = TapDBAPI as typeof TapDBAPI & { billingRegistration?: RegistrationSdk };
 
-function reportSetUser(chargeAlias: string, reason: 'auth_state' | 'app_engaged' | 'app_start'): void {
+async function chargeAliasDigest(alias: string): Promise<string | null> {
+  try {
+    const data = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(alias));
+    return Array.from(new Uint8Array(data), byte => byte.toString(16).padStart(2, '0')).join('');
+  } catch {
+    return null;
+  }
+}
+
+function hasRegisteredChargeDigest(digest: string): boolean {
+  try {
+    return BILLING_REGISTRATION_SLOTS.some(key => window.localStorage.getItem(key) === digest);
+  } catch {
+    return false;
+  }
+}
+
+function rememberRegisteredChargeDigest(digest: string): void {
+  try {
+    // 优先用空槽位。满后由摘要决定替换位置，无需把从存储读出的记录写回。
+    const empty = BILLING_REGISTRATION_SLOTS.find(key => window.localStorage.getItem(key) === null);
+    const index = Number.parseInt(digest.slice(0, 2), 16) % BILLING_REGISTRATION_SLOTS.length;
+    window.localStorage.setItem(empty ?? BILLING_REGISTRATION_SLOTS[index]!, digest);
+  } catch {
+    // localStorage 不可用:退化为本进程内去重,下次重启发起结算时最多再登记一次。
+  }
+}
+
+/**
+ * 用户发起结算(充值、礼品卡、订阅首购)时调用:为当前账号登记一次充值假名,让服务端
+ * 随后上报的 charge 能计入 TapDB 收入。本机登记过就不再重复;未同意统计、未登录或
+ * 服务端未签发假名时不做任何事(订单仍留在区域账本,由服务端对账)。
+ */
+export async function registerTapdbChargeAliasForCheckout(): Promise<void> {
+  try {
+    if (!sdkInitialized || !reportingAllowed) return;
+    const alias = currentChargeAlias;
+    if (alias === null || registeredChargeAlias === alias) return;
+    const digest = await chargeAliasDigest(alias);
+    if (!reportingAllowed || currentChargeAlias !== alias || registeredChargeAlias === alias) return;
+    if (digest !== null && hasRegisteredChargeDigest(digest)) {
+      registeredChargeAlias = alias;
+      return;
+    }
+    const now = performance.now();
+    if (lastChargeRegistrationAttempt?.alias === alias &&
+        now - lastChargeRegistrationAttempt.time < BILLING_REGISTRATION_RETRY_AFTER_MS) return;
+    reportChargeLogin(alias, digest, now);
+  } catch (err) {
+    log.error('billing alias registration failed (non-fatal)', err);
+  }
+}
+
+function reportChargeLogin(chargeAlias: string, digest: string | null, now: number): void {
   if (!sdkInstances.billingRegistration) {
     TapDBAPI.initInstance('billingRegistration', {
       uuid: crypto.randomUUID(),
-      persistenceEnabled: true,
+      persistenceEnabled: false,
       persistencePrefix: 'cindy_tapdb_billing_v1_',
       isInitDeviceLogin: false,
       autoTrack: { pageShow: false, pageHide: false },
@@ -607,12 +670,19 @@ function reportSetUser(chargeAlias: string, reason: 'auth_state' | 'app_engaged'
   if (!billing) return;
   billing.setSuperProperties({ '#utm': '{}' });
   try {
-    billing.setUser(chargeAlias);
+    billing.login(chargeAlias);
+    lastChargeRegistrationAttempt = { alias: chargeAlias, time: now };
+    // setUser() 没有成功回调;拆开同一组 SDK 调用,只在登录事件收到成功响应后去重。
+    billing.track('user_login', {}, undefined, () => {
+      if (!reportingAllowed || currentChargeAlias !== chargeAlias) return;
+      registeredChargeAlias = chargeAlias;
+      if (digest !== null) rememberRegisteredChargeDigest(digest);
+      log.info('billing alias accepted by TapDB transport');
+    });
+    billing.deviceUpdate({ has_user: true });
   } finally {
     billing.logout();
   }
-  registeredChargeAlias = chargeAlias;
-  log.info(`registered billing alias (${reason})`);
 }
 
 function getLocalDateKey(date = new Date()): string {
@@ -640,6 +710,7 @@ export const __testing = {
     currentUsageAlias = null;
     lastUsageLoginDate = null;
     registeredChargeAlias = null;
+    lastChargeRegistrationAttempt = null;
     visibleSinceMs = null;
     nextEngagedReportAt = 0;
     engagedDayEndsAt = 0;
@@ -650,6 +721,7 @@ export const __testing = {
     unsubscribeWorkingState = null;
     try {
       window.localStorage.removeItem(ENGAGED_SHARED_LAST_REPORT_KEY);
+      for (const key of BILLING_REGISTRATION_SLOTS) window.localStorage.removeItem(key);
     } catch {
       // 测试环境无 localStorage 时忽略。
     }
