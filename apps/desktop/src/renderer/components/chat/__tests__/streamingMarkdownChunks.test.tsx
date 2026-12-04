@@ -127,6 +127,18 @@ describe('splitStreamingMarkdownChunks', () => {
     }
   });
 
+  it('保留有缩进歧义的围栏之后跨段引用的整篇上下文', () => {
+    for (const fencedBlock of [
+      '- ```\n  code\n  ```',
+      '1. ~~~\n   code\n   ~~~',
+      '  ```text\n  code\n```',
+    ]) {
+      const markdown = ['[link][ref]', '# Heading', fencedBlock, '[ref]: https://example.com'].join('\n\n');
+
+      expect(splitStreamingMarkdownChunks(markdown)).toEqual([{ start: 0, content: markdown }]);
+    }
+  });
+
   it('块级 HTML 出现时保留整篇解析上下文；多个标题照常分片', () => {
     // 标题 id 由渲染后统一分配（见下方「流式标题 id」），多标题长文不必整篇重解析。
     expect(splitStreamingMarkdownChunks('# Same\n\nbody\n\n# same').length).toBeGreaterThan(1);

@@ -44,22 +44,23 @@ const POTENTIAL_HTML_BLOCK_LINE_RE =
  * 多个标题不再强制整篇解析：流式期间标题 id 不在分片内各自计算，而是渲染后按
  * 文档顺序统一分配（streamingHeadingIds.ts），与整篇解析的去重结果一致。
  *
- * 跳过代码围栏内的行：代码块里的 HTML/JSX/SVG/XML/C++ 标签（例如 `<div`、
- * `<Component`、`<!--`）或 `[foo]:` 不会影响外层 Markdown 块边界，不应触发
- * 整篇回退（wholeDocument = true）。
+ * 缩进的围栏可能是列表中的闭围栏，也可能是顶层开围栏。遇到歧义后不再
+ * 跳过后续行，避免把真实的链接定义或 HTML 块误当成代码。
  */
 function needsWholeDocumentContext(markdown: string): boolean {
   let fence: FenceState | null = null;
+  let canSkipFencedContent = true;
   let lineStart = 0;
   while (lineStart <= markdown.length) {
     const newlineIndex = markdown.indexOf('\n', lineStart);
     const lineEnd = newlineIndex === -1 ? markdown.length : newlineIndex;
     const line = markdown.slice(lineStart, lineEnd).replace(/\r$/, '');
-    const fenceRun = readFenceRun(line);
+    const fenceRun = canSkipFencedContent ? readFenceRun(line) : null;
     if (fenceRun) {
       if (!fence) {
         if (!(fenceRun.marker === '`' && fenceRun.rest.includes('`'))) {
-          fence = { marker: fenceRun.marker, length: fenceRun.length };
+          if (line.startsWith(fenceRun.marker)) fence = fenceRun;
+          else canSkipFencedContent = false;
         }
       } else if (
         fenceRun.marker === fence.marker &&
