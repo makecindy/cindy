@@ -1345,17 +1345,19 @@ describe('官方渠道预设契约', () => {
     }
   });
 
-  it('normalizes the legacy output limit from an active server preset', () => {
+  it('normalizes the legacy GLM-5.4 output limit without rewriting other model entries', () => {
     const preset = {
       ...VALID_PRESET,
       runtimes: {
-        pi: { baseUrl: 'https://openrouter.ai/api/v1', models: [
+        pi: { baseUrl: 'https://openrouter.ai/api/v1', wireProtocol: 'openai-chat' as const, models: [
           { id: 'z-ai/glm-5.4', name: 'GLM-5.4', maxOutput: 131_072 },
+          { id: 'other-model', name: 'Other model', maxOutput: 64_000 },
         ] },
       },
     };
     const active = mergeWithBundled(parseCatalog(minimalCatalog({ presets: [preset] })));
-    expect(active.presets?.find(p => p.id === preset.id)?.runtimes.pi?.models[0]?.maxOutputTokens)
-      .toBe(131_072);
+    const models = active.presets?.find(p => p.id === preset.id)?.runtimes.pi?.models;
+    expect(models?.[0]?.maxOutputTokens).toBe(131_072);
+    expect(models?.[1]).toEqual(preset.runtimes.pi.models[1]);
   });
 });

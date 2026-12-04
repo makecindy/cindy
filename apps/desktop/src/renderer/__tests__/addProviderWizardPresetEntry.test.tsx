@@ -1887,7 +1887,10 @@ it('imports the same discovered OpenRouter identity, capabilities and prices int
 // preset entry with the same model offered by live discovery to all three engines (unit).
 it.each(['offline', 'discovered', 'explicit'] as const)('preserves GLM-5.4 output and engine defaults when %s', async mode => {
   const id = 'z-ai/glm-5.4';
-  const preset = BUNDLED_CATALOG.presets!.find(p => p.id === 'openrouter')!;
+  const preset = structuredClone(BUNDLED_CATALOG.presets!.find(p => p.id === 'openrouter')!);
+  for (const runtime of Object.values(preset.runtimes)) {
+    runtime!.models = runtime!.models.filter(model => model.id === id);
+  }
   vi.mocked(window.electronAPI.maker.listProviderPresets).mockResolvedValue({ presets: [preset] });
   vi.mocked(window.electronAPI.maker.fetchProviderModels).mockResolvedValue(mode === 'offline'
     ? { ok: false }
@@ -1895,14 +1898,13 @@ it.each(['offline', 'discovered', 'explicit'] as const)('preserves GLM-5.4 outpu
   renderWizard('openrouter');
   fireEvent.click(await screen.findByText('settings.providers.wizard.useApiKey'));
   fireEvent.change(screen.getByPlaceholderText('sk-…'), { target: { value: 'fixture-openrouter-key' } });
-  fireEvent.click(screen.getByText('settings.providers.wizard.next'));
-  await waitFor(() => expect(screen.queryByText('settings.providers.wizard.fetching')).toBeNull());
+  await act(async () => { fireEvent.click(screen.getByText('settings.providers.wizard.next')); });
   if (mode === 'explicit') {
     fireEvent.click(screen.getByText('GLM-5.4'));
     fireEvent.click(screen.getByText('GLM-5.4'));
   }
-  fireEvent.click(screen.getByText('settings.providers.wizard.finish'));
-  await waitFor(() => expect(createCustomProvider).toHaveBeenCalledOnce());
+  await act(async () => { fireEvent.click(screen.getByText('settings.providers.wizard.finish')); });
+  expect(createCustomProvider).toHaveBeenCalledOnce();
   const config = vi.mocked(createCustomProvider).mock.calls[0][0];
   const provider = buildUserProvider(config, { presets: [preset], modelRegistry: BUNDLED_CATALOG.modelRegistry });
   expect(provider.models.pi?.find(model => model.id === id)).toMatchObject({

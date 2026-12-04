@@ -662,8 +662,9 @@ function normalizePresetRuntimeOptions(p: ProviderPreset): ProviderPreset {
       changed = true;
     }
     const models = next.models.map((model) => {
-      // Existing server presets can still send the legacy output-limit key.
-      if (model.maxOutputTokens === undefined && 'maxOutput' in model &&
+      // The deployed OpenRouter Pi preset used the old GLM-5.4 output key.
+      if (p.id === 'openrouter' && agent === 'pi' && model.id === 'z-ai/glm-5.4' &&
+          model.maxOutputTokens === undefined && 'maxOutput' in model &&
           typeof model.maxOutput === 'number' && Number.isFinite(model.maxOutput) && model.maxOutput > 0) {
         model = { ...model, maxOutputTokens: model.maxOutput };
         changed = true;
