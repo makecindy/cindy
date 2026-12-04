@@ -4292,6 +4292,8 @@ interface OrcaCollabService {
     createDefaults?: SendToSessionCreateDefaults;
     /** True = silence completion notification / unread dot / inbox promotion for this dispatched turn. */
     silent?: boolean;
+    /** Host-only policy to restore prior archive state after an unbound silent dispatch finishes quietly. */
+    quietArchiveOnSilentComplete?: QuietTurnArchiveInput;
   }, fromSessionTool?: true) => Promise<SendToSessionResult>;
   setCurrentTurnNotification: (params: {
     sessionId: string;

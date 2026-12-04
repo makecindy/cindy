@@ -26,7 +26,7 @@ V1 伙伴后台任务退役后（2026-11-08，见[「伙伴后台任务（委派
 
 ### 通用轮次静默通知（2026-12-04）
 
-- 轮次级静默（`send_to_session(..., silent: true)`、Orca `send_to_lead(..., silent: true)`、以及任务内
+- 轮次级静默（`send_to_session(..., silent: true)`、脚本 `sessions.dispatch(..., silent: true)`、Orca `send_to_lead(..., silent: true)`、以及任务内
   `cindy_helper` 的 `silence_current_turn` / `notify_current_turn`）在完成事件上统一复用了既有的
   `SessionActivityPayload.completionNotification: 'silent'` 与 `SilencedRelayHoldRegistry`（`done` 时若携带
   `agentMeta.quietArchivePending: true` 则在远端活动流保持 `running` 直到静默归档提交，避免远端桌面与手机端

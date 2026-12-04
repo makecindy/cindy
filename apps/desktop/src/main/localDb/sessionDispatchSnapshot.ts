@@ -51,6 +51,8 @@ export interface SessionRowSnapshot {
   sdkSessionId?: string | null;
   /** Authoritative `/clear` visibility boundary (unix ms). */
   clearedAt?: number | null;
+  /** Original archive timestamp (unix ms) when status === 'archived'. */
+  archivedAt?: number | null;
   /** 上一轮结束时间(unix ms)，供智能路由持续托管判断供应商提示缓存是否已过期。 */
   lastTurnEndedAt?: number | null;
   /** 当前轮次开始时间(unix ms)。 */
@@ -78,6 +80,7 @@ async function selectSessionRowSnapshot(id: string): Promise<SessionRowSnapshot 
       // 留空沿用 meta.model 对称)。零新增查询,复用 runner 已并行取的这行快照。
       providerId: sessions.providerId,
       clearedAt: sessions.clearedAt,
+      archivedAt: sessions.archivedAt,
       remoteHostId: sessions.remoteHostId,
       agentDeviceId: sessions.agentDeviceId,
       orcaRole: sessions.orcaRole,
