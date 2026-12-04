@@ -64,7 +64,8 @@ export function ProviderImportFileButton({ onImported }: { onImported: (id: stri
 
   return (
     <>
-      <Button type="button" variant="secondary" size="lg" compact title={t('settings.providers.import.fromFile')} className="w-full min-w-0"
+      <Button data-settings-search-action="Open the provider configuration file import dialog"
+        type="button" variant="secondary" size="lg" compact title={t('settings.providers.import.fromFile')} className="w-full min-w-0"
         onClick={() => { setShowFormat(false); setOpen(true); }}>
         <FileUp size={15} />
         <span className="min-w-0 truncate">{t('settings.providers.import.fromFile')}</span>
