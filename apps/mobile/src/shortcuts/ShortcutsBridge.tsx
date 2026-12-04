@@ -155,7 +155,7 @@ export function ShortcutsRuntimeBridge() {
     actors: [] as readonly ChatActor[],
     cindyPresetIds: [] as readonly string[],
   });
-  const inFlightRequestsRef = useRef(new Set<string>());
+  const inFlightRequestsRef = useRef(new Map<string, AbortController>());
 
   // Clear App Group catalog immediately on sign-out or account switch.
   useEffect(() => {
@@ -281,11 +281,15 @@ export function ShortcutsRuntimeBridge() {
     if (!auth.initialized || !shortcutsNativeSupported || !shortcutsNative) return;
     let mounted = true;
     const native = shortcutsNative;
+    const inFlight = inFlightRequestsRef.current;
 
     const handleRaw = (raw: Record<string, unknown>) => {
       const request = parseBackgroundRequest(raw);
-      if (!request || inFlightRequestsRef.current.has(request.id)) return;
-      inFlightRequestsRef.current.add(request.id);
+      if (!request || inFlight.has(request.id)) return;
+      const isRequestPending = () => native.isRequestPending?.(request.id) ?? true;
+      if (!isRequestPending()) return;
+      const abort = new AbortController();
+      inFlight.set(request.id, abort);
       const cur = latestRef.current;
       const owner = getMobileAuthOwner();
 
@@ -293,11 +297,11 @@ export function ShortcutsRuntimeBridge() {
         const work = await beginBackgroundWork(BACKGROUND_BUDGET_MS);
         const now = Date.now();
         const untilMs = Math.min(now + work.budgetMs, (request.createdAtMs ?? now) + BACKGROUND_BUDGET_MS);
-        const abort = new AbortController();
         const timeoutTimer = setTimeout(() => abort.abort(), Math.max(0, untilMs - now));
         const releaseHold = cur.deviceLink.holdBackgroundConnection?.() ?? (() => {});
         try {
-          const isCurrent = () => mounted && !abort.signal.aborted && isMobileAuthOwnerCurrent(owner);
+          const isCurrent = () => mounted && !abort.signal.aborted && isRequestPending()
+            && isMobileAuthOwnerCurrent(owner);
           const response = await executeShortcutBackgroundRequest(
             request,
             {
@@ -335,7 +339,7 @@ export function ShortcutsRuntimeBridge() {
                 return uploadMobileAttachmentFromFile(
                   { name: file.name, size: file.size, mimeType: file.mimeType },
                   file.uri,
-                  { token, deviceId, signal },
+                  { token, deviceId, signal, isActive: isCurrent },
                 );
               },
               cleanupAttachments: (requestId) => native.cleanupAttachments(requestId),
@@ -381,7 +385,7 @@ export function ShortcutsRuntimeBridge() {
               readUsageWidgetStore,
               createSessionId: createNewSessionId,
             },
-            { untilMs, signal: abort.signal },
+            { untilMs, signal: abort.signal, isRequestPending },
           );
           await native.resolveRequest(request.id, JSON.stringify(response)).catch(() => undefined);
         } catch {
@@ -392,11 +396,16 @@ export function ShortcutsRuntimeBridge() {
           clearTimeout(timeoutTimer);
           releaseHold();
           work.end();
-          inFlightRequestsRef.current.delete(request.id);
+          inFlight.delete(request.id);
         }
       })();
     };
 
+    const cancellation = native.isRequestPending
+      ? native.addListener?.('onShortcutRequestCancelled', ({ id }) => {
+          if (typeof id === 'string') inFlight.get(id)?.abort();
+        })
+      : undefined;
     const subscription = native.addListener?.('onShortcutRequest', handleRaw);
     for (const pending of native.consumePendingRequests()) {
       handleRaw(pending);
@@ -404,6 +413,8 @@ export function ShortcutsRuntimeBridge() {
     return () => {
       mounted = false;
       subscription?.remove();
+      cancellation?.remove();
+      for (const abort of inFlight.values()) abort.abort();
     };
   }, [auth.initialized]);
 

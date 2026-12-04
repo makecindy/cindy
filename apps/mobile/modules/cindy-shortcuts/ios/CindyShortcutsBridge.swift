@@ -26,6 +26,7 @@ public final class CindyShortcutsBridge: @unchecked Sendable {
   private var pendingRequests: [String: PendingRequest] = [:]
   private var foregroundObserver: (([String: Any]) -> Void)?
   private var requestObserver: (([String: Any]) -> Void)?
+  private var cancellationObserver: ((String) -> Void)?
   private var catalogChangedHook: (() -> Void)?
 
   private init() {}
@@ -57,6 +58,12 @@ public final class CindyShortcutsBridge: @unchecked Sendable {
         observer(payload)
       }
     }
+  }
+
+  public func setCancellationObserver(_ observer: ((String) -> Void)?) {
+    lock.lock()
+    cancellationObserver = observer
+    lock.unlock()
   }
 
   public func setCatalogChangedHook(_ hook: (() -> Void)?) {
@@ -109,6 +116,12 @@ public final class CindyShortcutsBridge: @unchecked Sendable {
     return items
   }
 
+  public func isRequestPending(id: String) -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return pendingRequests[id] != nil
+  }
+
   public func resolveRequest(id: String, result: [String: Any]) {
     lock.lock()
     let pending = pendingRequests.removeValue(forKey: id)
@@ -121,9 +134,11 @@ public final class CindyShortcutsBridge: @unchecked Sendable {
   public func cancelRequest(id: String, error: Error = CindyShortcutBridgeError.cancelled) {
     lock.lock()
     let pending = pendingRequests.removeValue(forKey: id)
+    let observer = cancellationObserver
     lock.unlock()
     guard let pending else { return }
     pending.timeoutWork.cancel()
+    observer?(id)
     pending.continuation.resume(throwing: error)
   }
 
@@ -136,6 +151,7 @@ public final class CindyShortcutsBridge: @unchecked Sendable {
     payload: [String: Any],
     timeoutSeconds: TimeInterval = 24
   ) async throws -> [String: Any] {
+    guard !Task.isCancelled else { throw CindyShortcutBridgeError.cancelled }
     let unlocked = await MainActor.run { UIApplication.shared.isProtectedDataAvailable }
     guard unlocked else {
       throw CindyShortcutBridgeError.deviceLocked
@@ -162,6 +178,11 @@ public final class CindyShortcutsBridge: @unchecked Sendable {
           timeoutWork: timeoutWork
         )
         lock.lock()
+        if Task.isCancelled {
+          lock.unlock()
+          continuation.resume(throwing: CindyShortcutBridgeError.cancelled)
+          return
+        }
         pendingRequests[id] = pending
         let observer = requestObserver
         lock.unlock()

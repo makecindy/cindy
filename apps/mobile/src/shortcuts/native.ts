@@ -164,12 +164,13 @@ export interface CindyShortcutsNativeModule {
   clearCatalog(): void;
   consumePendingForegroundActions(): Record<string, unknown>[];
   consumePendingRequests(): Record<string, unknown>[];
+  isRequestPending?(id: string): boolean;
   resolveRequest(id: string, resultJson: string): Promise<void>;
   cleanupAttachments(requestId: string): void;
   reloadControls?(): void;
   isProtectedDataAvailable?(): Promise<boolean>;
   addListener?(
-    event: 'onForegroundAction' | 'onShortcutRequest',
+    event: 'onForegroundAction' | 'onShortcutRequest' | 'onShortcutRequestCancelled',
     listener: (payload: Record<string, unknown>) => void,
   ): { remove(): void };
 }

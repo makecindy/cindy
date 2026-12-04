@@ -216,12 +216,12 @@ async function matchCompanionActor(
 export async function executeShortcutBackgroundRequest(
   request: ShortcutBackgroundRequest,
   deps: ShortcutBackgroundDeps,
-  opts: { untilMs: number; signal?: AbortSignal },
+  opts: { untilMs: number; signal?: AbortSignal; isRequestPending?: () => boolean },
 ): Promise<ShortcutBackgroundResponse> {
   const now = deps.now ?? Date.now;
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const checkDeadline = () => {
-    if (opts.signal?.aborted || now() >= opts.untilMs) {
+    if (opts.signal?.aborted || now() >= opts.untilMs || opts.isRequestPending?.() === false) {
       throw new Error('SHORTCUT_DEADLINE_EXCEEDED');
     }
     if (!deps.isAuthenticated()) throw new Error('SHORTCUT_AUTH_CHANGED');
@@ -246,6 +246,7 @@ export async function executeShortcutBackgroundRequest(
   }
 
   try {
+    checkDeadline();
     if (request.kind === 'send_task') {
       const prompt = (request.prompt ?? '').trim();
       const attachments = request.attachments ?? [];
@@ -292,6 +293,7 @@ export async function executeShortcutBackgroundRequest(
         workspaceKind: 'dialogue' as const,
       };
       const created = await maker.createSession(createOpts);
+      checkDeadline();
       const resolvedSessionId = created.sessionId || sessionId;
       const remoteSession: RemoteSession = await maker.getSession(resolvedSessionId).catch(() => ({
         id: resolvedSessionId,

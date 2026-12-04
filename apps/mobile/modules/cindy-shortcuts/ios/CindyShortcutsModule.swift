@@ -7,7 +7,7 @@ public final class CindyShortcutsModule: Module {
   public func definition() -> ModuleDefinition {
     Name("CindyShortcuts")
 
-    Events("onForegroundAction", "onShortcutRequest")
+    Events("onForegroundAction", "onShortcutRequest", "onShortcutRequestCancelled")
 
     OnStartObserving("onForegroundAction") {
       CindyShortcutsBridge.shared.setForegroundObserver { [weak self] payload in
@@ -27,6 +27,16 @@ public final class CindyShortcutsModule: Module {
 
     OnStopObserving("onShortcutRequest") {
       CindyShortcutsBridge.shared.setRequestObserver(nil)
+    }
+
+    OnStartObserving("onShortcutRequestCancelled") {
+      CindyShortcutsBridge.shared.setCancellationObserver { [weak self] id in
+        self?.sendEvent("onShortcutRequestCancelled", ["id": id])
+      }
+    }
+
+    OnStopObserving("onShortcutRequestCancelled") {
+      CindyShortcutsBridge.shared.setCancellationObserver(nil)
     }
 
     Function("writeCatalog") { (json: String) -> Bool in
@@ -54,6 +64,10 @@ public final class CindyShortcutsModule: Module {
 
     Function("consumePendingRequests") { () -> [[String: Any]] in
       CindyShortcutsBridge.shared.consumePendingRequests()
+    }
+
+    Function("isRequestPending") { (id: String) -> Bool in
+      CindyShortcutsBridge.shared.isRequestPending(id: id)
     }
 
     AsyncFunction("resolveRequest") { (id: String, resultJson: String) in

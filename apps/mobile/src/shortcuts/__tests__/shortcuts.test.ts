@@ -270,6 +270,48 @@ describe('iOS Shortcuts & Action Button', () => {
       };
     }
 
+    it.each(['send_task', 'message_companion'] as const)(
+      'does not write %s when the native request is cancelled during connection setup',
+      async (kind) => {
+        const maker = makeMaker();
+        let nativePending = true;
+        const cleanupAttachments = vi.fn();
+        const deps = makeDeps({
+          makerFor: () => maker,
+          openLink: async () => { nativePending = false; },
+          cleanupAttachments,
+        });
+        const result = await executeShortcutBackgroundRequest(
+          { id: 'req-cancelled', kind, prompt: 'task', message: 'message' },
+          deps,
+          { untilMs: 1_700_000_020_000, isRequestPending: () => nativePending },
+        );
+
+        expect(result.ok).toBe(false);
+        expect(maker.createSession).not.toHaveBeenCalled();
+        expect(maker.input.enqueue).not.toHaveBeenCalled();
+        expect(cleanupAttachments).toHaveBeenCalledExactlyOnceWith('req-cancelled');
+      },
+    );
+
+    it('does not enqueue the first message if the task was already created when cancellation arrived', async () => {
+      const maker = makeMaker();
+      let nativePending = true;
+      vi.mocked(maker.createSession).mockImplementationOnce(async () => {
+        nativePending = false;
+        return { sessionId: 'created-before-cancel' };
+      });
+      const result = await executeShortcutBackgroundRequest(
+        { id: 'req-cancelled-after-create', kind: 'send_task', prompt: 'task' },
+        makeDeps({ makerFor: () => maker }),
+        { untilMs: 1_700_000_020_000, isRequestPending: () => nativePending },
+      );
+
+      expect(result.ok).toBe(false);
+      expect(maker.createSession).toHaveBeenCalledTimes(1);
+      expect(maker.input.enqueue).not.toHaveBeenCalled();
+    });
+
     it('creates a task with attachments, enqueues idempotent shortcut message, and cleans staged files', async () => {
       const maker = makeMaker();
       const cleanupAttachments = vi.fn();
