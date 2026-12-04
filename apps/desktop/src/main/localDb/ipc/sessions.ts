@@ -3454,7 +3454,7 @@ export async function setSessionImChannelInDb(
 /**
  * Stamp sessions.im_channel for an IM-relayed plugin task on its first IM turn
  * (or upgrade a generic 'im' marker to the concrete relay platform). Returns
- * true only when the row transitioned so callers can broadcast a list patch.
+ * true when the row changed and publishes the new channel to task lists.
  */
 export async function persistPluginSessionImChannelInDb(
   sessionId: string,
@@ -3463,6 +3463,7 @@ export async function persistPluginSessionImChannelInDb(
   const normalized = imChannel.trim();
   if (!normalized) return false;
   invalidateSessionGetFlight(sessionId);
+  const ownerScope = captureOwnerScope();
   try {
     const db = getDbClient().drizzle;
     const updated = await db
@@ -3491,7 +3492,9 @@ export async function persistPluginSessionImChannelInDb(
         ),
       )
       .returning({ id: sessions.id });
-    return updated.length > 0;
+    if (updated.length === 0) return false;
+    broadcastSessionPatched(sessionId, { imChannel: normalized }, ownerScope);
+    return true;
   } catch (err) {
     log.warn(
       `[localDb] persistPluginSessionImChannelInDb failed for ${sessionId}:`,

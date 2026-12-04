@@ -315,18 +315,22 @@ it('stamps a sanitized tasks.send relay beside the Host-named plugin and leaves 
   expect(start).toBeGreaterThan(0);
   const adapter = source.slice(start, source.indexOf('      inspect:', start));
   const sendToSessionInternal = vi.fn(async (_params: { sourcePlugin?: Record<string, unknown> }) => ({ ok: true }));
+  const persistPluginSessionImChannelInDb = vi.fn(async () => true);
   const bindings = {
     assertPlugin: vi.fn(), assertCurrent: vi.fn(), sanitizeSourceName, readMessageSourcePluginRelay,
     getInstalledGhostName: () => '微信群里的\nCindy', buildPluginMessage, t: () => 'Attached context',
     pluginTaskServiceForCurrentOwner: () => ({ assertDispatch: vi.fn(async () => {}) }),
     withPluginMessageAttachments: async (_images: unknown, guard: () => void, run: (files: []) => Promise<unknown>) => { guard(); return run([]); },
-    sendToSessionInternal, awaitAgentInputQueueSnapshotPersistence: vi.fn(async () => {}),
+    sendToSessionInternal, persistPluginSessionImChannelInDb, awaitAgentInputQueueSnapshotPersistence: vi.fn(async () => {}),
   };
   const dispatch = new Function(...Object.keys(bindings), compile(`return ({${adapter}}).dispatch;`))(...Object.values(bindings));
   const relay = { platform: ' wechat ', chatType: 'group', chatName: '产品「群」\n',
     sender: { id: 'wxid_a', name: `Chris${String.fromCharCode(7)}`, isOwner: false } };
   await dispatch('cindy-wechat-groups', 'task', 'plugin-task:r', '发布时间定了吗？', [], 'ctx', relay);
   await dispatch('cindy-wechat-groups', 'task', 'plugin-task:s', '发布时间定了吗？', [], undefined);
+  sendToSessionInternal.mockResolvedValueOnce({ ok: false });
+  await dispatch('cindy-wechat-groups', 'other-task', 'plugin-task:rejected', '发布时间定了吗？', [], 'ctx', relay);
+  expect(persistPluginSessionImChannelInDb.mock.calls).toEqual([['task', 'wechat']]);
   const [relayed, legacy] = sendToSessionInternal.mock.calls.map(([params]) => params.sourcePlugin);
   expect(relayed).toEqual({ pluginId: 'cindy-wechat-groups', name: '微信群里的 Cindy',
     relay: { platform: 'wechat', chatType: 'group', chatName: '产品"群"', sender: { id: 'wxid_a', name: 'Chris', isOwner: false } } });

@@ -16984,13 +16984,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             authorizationGuard: { validate, assertCurrent: () => assertPlugin(pluginId) }, onAccepted: validate });
           await awaitAgentInputQueueSnapshotPersistence(taskId);
           assertCurrent();
-          if (sourceRelay?.platform) {
-            const ownerScope = captureDataOwnerBroadcastScope();
-            const updatedImChannel = await persistPluginSessionImChannelInDb(taskId, sourceRelay.platform);
+          if (outcome.ok && sourceRelay?.platform) {
+            await persistPluginSessionImChannelInDb(taskId, sourceRelay.platform);
             assertCurrent();
-            if (updatedImChannel) {
-              broadcastSessionPatched(taskId, { imChannel: sourceRelay.platform }, ownerScope);
-            }
           }
           return outcome;
         }, { sessionId: taskId, contextItems });

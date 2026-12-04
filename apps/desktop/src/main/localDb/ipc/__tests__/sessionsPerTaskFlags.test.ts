@@ -358,6 +358,10 @@ describe('persisted IM channel provenance (sessions.im_channel)', () => {
     h.sqlite!.prepare("UPDATE sessions SET im_channel = 'im' WHERE id = 'plugin-visible'").run();
     expect(await persistPluginSessionImChannelInDb('plugin-visible', ' wechat ')).toBe(true);
     expect(readImChannel('plugin-visible')).toBe('wechat');
+    expect(h.tapWindowBroadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
+      sessionId: 'plugin-visible',
+      patch: { imChannel: 'wechat' },
+    });
     // Repeating with the same or another platform is a no-op once a concrete channel is persisted
     expect(await persistPluginSessionImChannelInDb('plugin-visible', 'wechat')).toBe(false);
     expect(await persistPluginSessionImChannelInDb('plugin-visible', 'telegram')).toBe(false);
