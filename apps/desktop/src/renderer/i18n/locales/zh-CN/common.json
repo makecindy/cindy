@@ -10098,6 +10098,7 @@
         "deleteDone": "作品数据已移入回收站",
         "deleteFailed": "删除失败",
         "pickFailed": "所选位置不可用",
+        "noFileIdentity": "该磁盘不提供文件身份信息，作品库无法在这里可靠读写；请选择本机硬盘上的目录（NTFS / APFS）",
         "installLocationLabel": "作品库存储位置",
         "installLocationDefault": "默认（Cindy 管理的位置）",
         "installLocationPickedPrefix": "已选择：",
@@ -10293,7 +10294,27 @@
         "downloadExplanation": "累计下载请求次数：成功获取安装包下载地址后计一次，包括更新、重装及重新获取地址的重试；不代表成功安装次数。",
         "downloadsValue": "{{value}} 次下载",
         "usesValue": "{{value}} 次使用",
-        "usesExplanation": "当前共享范围内各版本累计的工具调用次数。"
+        "usesExplanation": "当前共享范围内各版本累计的工具调用次数。",
+        "author": {
+          "title": "活跃设备",
+          "average": "近 7 天日均",
+          "caption": "按 UTC 自然日统计。同一设备可出现在多个分项。总数按设备去重。",
+          "kind": "分项",
+          "below_minimum": "少于 5",
+          "suppressed": "已隐藏",
+          "unavailable": "暂无数据",
+          "kinds": {
+            "total": "总数",
+            "tool": "工具调用",
+            "execution": "执行",
+            "main-view": "插件页面",
+            "panel": "侧栏面板",
+            "task-view": "任务页",
+            "card-action": "卡片操作",
+            "control-point": "控制点",
+            "engine-turn": "引擎轮次"
+          }
+        }
       },
       "contribution": {
         "unreadReview": "有新的处理结果",
