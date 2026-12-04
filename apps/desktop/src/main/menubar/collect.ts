@@ -16,7 +16,7 @@ import { opencodeGoUsageWindowMinutes } from '../../shared/opencodeGoUsage.js';
 import { parseGhostHarnessUsage, type GhostHarnessUsage } from '@cindy/plugin-protocol';
 import { actualSourceIdForModel, type ProviderView } from '@cindy/model-providers';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
-import { matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
+import { isCodexBucketStale, matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
 import type {
   ClaudeSubscriptionUsageSnapshot,
   XaiSubscriptionUsageSnapshot,
@@ -41,6 +41,7 @@ import { menubarRouteInputs, type MenubarRouteInput } from './routing.js';
 import {
   topModels,
   type MenubarBalanceInput,
+  type MenubarCodexBucketInput,
   type MenubarHarness,
   type MenubarPaygInput,
   type MenubarQuotaPeriod,
@@ -526,6 +527,14 @@ function windowFromCodex(window: RateLimitWindow | null | undefined, nowMs: numb
   };
 }
 
+/** A Codex bucket's live windows, shortest first. */
+function codexWindows(bucket: RateLimitSnapshot | null, nowMs: number): MenubarWindowInput[] {
+  return [bucket?.primary, bucket?.secondary]
+    .map((window) => windowFromCodex(window, nowMs))
+    .filter((window): window is MenubarWindowInput => window !== null)
+    .sort((a, b) => a.windowMinutes - b.windowMinutes);
+}
+
 export function codexSource(
   provider: ProviderView,
   payload: CodexAccountUsagePayload | RateLimitSnapshot | null,
@@ -539,11 +548,17 @@ export function codexSource(
         ? { [full.limitId ?? 'codex']: full }
         : null;
   // Only the account's generic bucket describes the account; model promotions never stand in.
-  const bucket = matchCodexBucketForModel(appBuckets, undefined, nowMs) ?? full?.webSnapshot ?? null;
-  const windows = [bucket?.primary, bucket?.secondary]
-    .map((window) => windowFromCodex(window, nowMs))
-    .filter((window): window is MenubarWindowInput => window !== null)
-    .sort((a, b) => a.windowMinutes - b.windowMinutes);
+  const own = matchCodexBucketForModel(appBuckets, undefined, nowMs);
+  const bucket = own ?? full?.webSnapshot ?? null;
+  const windows = codexWindows(bucket, nowMs);
+  // A promotion's bucket is kept beside it: a routing row for that model reads its own bucket.
+  const live = Object.entries(appBuckets ?? {}).filter(([, item]) => !isCodexBucketStale(item, nowMs));
+  const codexBuckets = live.some(([, item]) => item !== own)
+    ? Object.fromEntries(live.map(([id, item]): [string, MenubarCodexBucketInput] => [id, {
+        limitName: item.limitName ?? null,
+        ...(item === own ? {} : { windows: codexWindows(item, nowMs) }),
+      }]))
+    : null;
   const credits = bucket?.credits ?? full?.credits ?? null;
   const balance = credits?.balance != null ? Number(credits.balance) : NaN;
   const creditAmount = !credits || credits.unlimited
@@ -563,6 +578,7 @@ export function codexSource(
     account: accountIdentity(provider),
     plan: formatCodexPlanLabel(bucket?.planType ?? full?.planType),
     windows,
+    ...(codexBuckets ? { codexBuckets } : {}),
     credits: creditAmount,
     creditsUnlimited: credits?.unlimited === true,
     prepaidUsd: null,

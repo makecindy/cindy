@@ -167,7 +167,8 @@ export interface MenubarRoutingHost {
    * no tube of their own by default but are still what that row runs on.
    */
   routable: readonly MenubarSourceInput[];
-  read(source: MenubarSourceInput, models?: readonly MenubarRouteModelRef[]): { cell: MenubarSourceCell; remaining: number | null };
+  /** `backed`: used up yet still running, because credits or the account's own balance pay for it. */
+  read(source: MenubarSourceInput, models?: readonly MenubarRouteModelRef[]): { cell: MenubarSourceCell; remaining: number | null; backed: boolean };
   /** Short countdown duration ("20h", "6时50分") matching the flat tubes. */
   shortDuration(ms: number): string;
   displayName(name: string): string;
@@ -211,6 +212,8 @@ interface Built {
   node: MenubarRouteNode;
   /** Percent the parent averages; null leaves it out of the average. */
   value: number | null;
+  /** Credits or an account's own balance keep it running once its quota is used up; any tube below it counts. */
+  backed: boolean;
   /** Unique measured subscription source ids behind this node (for volume width and `×N`). */
   accountIds: ReadonlySet<string>;
   /** Expiring-unused quotas among this node's descendants (or this leaf itself). */
@@ -287,7 +290,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
 
   /** A single account, optionally read for particular models. */
   const leaf = (id: string, source: MenubarSourceInput, models?: readonly MenubarRouteModelRef[]): Built => {
-    const { cell: baseCell, remaining: value } = host.read(source, models);
+    const { cell: baseCell, remaining: value, backed } = host.read(source, models);
     const liveReset = !baseCell.stale && typeof baseCell.resetsAtMs === 'number' && baseCell.resetsAtMs > host.nowMs
       ? baseCell.resetsAtMs
       : null;
@@ -331,7 +334,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
       detailId: source.id,
     };
     const accountIds = new Set<string>(value !== null && source.kind === 'subscription' ? [source.id] : []);
-    return keep({ node, value, accountIds, expiring, nextResetAtMs: liveReset, order: orderOf.get(source.id) ?? Number.MAX_SAFE_INTEGER, source });
+    return keep({ node, value, backed, accountIds, expiring, nextResetAtMs: liveReset, order: orderOf.get(source.id) ?? Number.MAX_SAFE_INTEGER, source });
   };
 
   /** A member the panel has no source for: listed so the route's make-up stays complete. */
@@ -345,7 +348,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
       },
       title: name, subtitle: '', headlinePrimary: '', headlineSecondary: null, headlineAlert: false, childIds: [],
     };
-    return keep({ node, value: null, accountIds: new Set<string>(), expiring: [], nextResetAtMs: null, order: Number.MAX_SAFE_INTEGER });
+    return keep({ node, value: null, backed: false, accountIds: new Set<string>(), expiring: [], nextResetAtMs: null, order: Number.MAX_SAFE_INTEGER });
   };
 
   /** Several tubes read as one: a single tube at the average of `children`. */
@@ -357,6 +360,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
     countKey: 'routing.accounts' | 'routing.sources' | 'routing.models',
   ): Built => {
     const value = averageRemainingPercent(children.map((child) => child.value));
+    const backed = children.some((child) => child.backed);
     const accountIds = new Set<string>();
     for (const child of children) for (const accountId of child.accountIds) accountIds.add(accountId);
     const accountCount = accountIds.size > 1 ? accountIds.size : undefined;
@@ -404,9 +408,11 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
       : {
           id, kind: 'subscription', logoSvg, name, value: String(value), valueUnit: '%', valueLabel: null,
           // The mixed number carries the color; one empty member behind a healthy average does not.
+          // The hatch and the credits number stay on the account's own tube one layer down.
           level: levelOf(value), fill: value / 100, reserve: false, emphasized: false,
-          // Running low as a whole: a smart route falls back across its accounts on its own.
-          ...(levelOf(value) !== 'normal' ? { low: true } : {}),
+          // Running low as a whole: a smart route falls back across its accounts on its own, and
+          // onto credits or a balance that keep one of them running, as that account's tube is judged.
+          ...(levelOf(value) !== 'normal' && !backed ? { low: true } : {}),
           active: children.some((child) => child.node.cell.active === true),
           // Show the earliest expiring countdown in yellow with the model-picker pie when quota
           // will go unused; otherwise show the earliest upcoming reset/replenish countdown.
@@ -435,7 +441,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
       ...optionalAlert(alertFor(children)),
       childIds: children.map((child) => child.node.id),
     };
-    return keep({ node, value, accountIds, expiring: uniqueExpiring, nextResetAtMs, order: Math.min(...children.map((child) => child.order)) });
+    return keep({ node, value, backed, accountIds, expiring: uniqueExpiring, nextResetAtMs, order: Math.min(...children.map((child) => child.order)) });
   };
 
   /**
@@ -489,16 +495,17 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
     const routeName = displayName(route.name);
     if (route.kind === 'merged') {
       // One tube per connection (a provider on one computer); a local pool's accounts sit below it.
+      // Keyed by what the connection is, so its node id survives members being switched off around it.
       const byConnection = new Map<string, MenubarRouteMemberInput[]>();
       for (const item of route.members) {
-        const key = `${item.agentDeviceId ?? ''}\u0000${item.providerId}`;
+        const key = `${item.agentDeviceId ? `${item.agentDeviceId}:` : ''}${item.providerId}`;
         byConnection.set(key, [...(byConnection.get(key) ?? []), item]);
       }
       const id = `m:${route.id}`;
       // A member the panel reads nothing for is left out rather than listed as unreadable: an
       // account signed in on two computers is one source here, and its second member is not missing.
-      const connections = [...byConnection.values()].flatMap((members, index) =>
-        memberNode(`${id}/s:${index}`, members, displayName(members[0]!.name), members[0]!.logoSvg, { sources: host.visible, listUnread: false, parentName: routeName }) ?? []);
+      const connections = [...byConnection].flatMap(([key, members]) =>
+        memberNode(`${id}/s:${key}`, members, displayName(members[0]!.name), members[0]!.logoSvg, { sources: host.visible, listUnread: false, parentName: routeName }) ?? []);
       if (connections.length === 0) continue;
       if (connections.length === 1 && connections[0]!.node.childIds.length === 0) {
         // One account is all there is to read: it keeps its own tube instead of a merged tube of one.
@@ -544,7 +551,9 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
     }
   }
 
-  // Accounts no merged provider took whole keep their own tube; a pool of them reads as one.
+  // Accounts no merged provider took whole keep their own tube; a pool of them reads as one. A
+  // pool's node id names its provider and computer: the native panel keeps the open layer by id, so
+  // a pool that goes away must not hand its id to the next one.
   const pools = new Map<string, MenubarSourceInput[]>();
   const loose: Built[] = [];
   const standaloneLeaves: { built: Built; providerLabel: string }[] = [];
@@ -557,20 +566,18 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
   for (const source of host.visible) {
     if (covered.has(source.id)) continue;
     if (source.kind === 'subscription' && source.pooled && !source.shared) {
-      const key = `${source.device?.id ?? ''}\u0000${source.providerId}`;
+      const key = `p:${source.device ? `remote:${source.device.id}:` : ''}${source.providerId}`;
       pools.set(key, [...(pools.get(key) ?? []), source]);
     } else {
       pushLooseLeaf(source);
     }
   }
-  let poolIndex = 0;
-  for (const members of pools.values()) {
+  for (const [id, members] of pools) {
     if (members.length === 1) {
       pushLooseLeaf(members[0]!);
       continue;
     }
     const first = members[0]!;
-    const id = `p:${poolIndex++}`;
     const name = first.kind === 'subscription'
       ? [displayName(first.providerName?.trim() || first.brand), first.device?.name].filter(Boolean).join(' · ')
       : '';

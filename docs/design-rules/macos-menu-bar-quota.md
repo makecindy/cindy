@@ -69,7 +69,9 @@ Icon refinement reference (2026-10-18, macOS AppKit rendering; enlarged and actu
 Owner request, 2026-12-03: when smart routing has merged providers, the panel shows them first; the user switches between
 merged providers and custom routes to read each balance, and taps a tube to see what is below it, layer by layer, as on the
 routing map in Settings. Main builds the whole tree (`src/main/menubar/routing.ts`, sent as `MenubarView.routing`); the helper
-only keeps which scope and layer the user is looking at.
+only keeps which scope and layer the user is looking at. It keeps them by node id across updates, so the id of a pool or
+of a connection names its provider and computer, never its place in the list: when that tube goes away its layer closes
+instead of passing to the next one (PR #15360 review).
 
 - **When it appears & unified flat fallback.** The quota area becomes the tree when the user has a merged provider the panel
   can read as two or more tubes, or a visible custom route. Otherwise the panel shows the flat row of accounts using the same
@@ -113,7 +115,9 @@ only keeps which scope and layer the user is looking at.
   - **{n} running low** / **{n} used up** (`{n} 个快见底` / `{n} 个已用完`; yellow, red when any of them is red): the tooltip
     names them, emptiest first, and when an empty one resets.
   Low means colored by the shared quota rule, read from a computer that can be reached, and not kept working by credits or the
-  account's own balance; an unreachable computer's last reading says nothing about now and is left out, and so is a
+  account's own balance; a merged provider, a pool or a route is likewise not low while credits or a balance keep one of
+  the accounts below it running, whatever its average reads (PR #15360 review: the layer above must not raise what the
+  account's own layer leaves out). An unreachable computer's last reading says nothing about now and is left out, and so is a
   display-only account Cindy never runs on (Bailian Token Plan's personal console quota, #14976), whose tube still shows its color. The pill is a status,
   not a button — the tubes right below carry the colors: a 22pt capsule tinted with its level like the expiring pill, a 6pt
   dot and 11pt semibold text, the full sentence in the tooltip and read by VoiceOver. When the pills do not fit beside the tabs
@@ -136,7 +140,9 @@ only keeps which scope and layer the user is looking at.
   (`averageRemainingPercent`; unread and pay-as-you-go members are left out of the average). An account reads the same weekly
   window as its flat tube (the panel's one scale, owner decision 2026-10-31), so its number is the same in both views. A row
   of a custom route reads its accounts for that model only: an engine's pool for the model, and Claude's per-model weekly
-  limit caps the weekly number, so “Fable 5.2 · Anthropic” never reads fuller than Fable can run. The routing map and the model
+  limit caps the weekly number, so “Fable 5.2 · Anthropic” never reads fuller than Fable can run. A Codex model that a
+  promotion meters in a bucket of its own (GPT-5.3-Codex-Spark) reads that bucket instead of the account's own,
+  picked the way the model picker picks it (`matchCodexBucketForModel`). The routing map and the model
   picker use each account's tightest window, the 5-hour one included ([model-groups.md](../product-rules/model-groups.md));
   the panel does not, so the same provider can read higher here while a 5-hour window is the tight one.
 - **A merged tube is one uniform glass with stacked depth echoes.** Every tube keeps the same standard width (`40pt` max,

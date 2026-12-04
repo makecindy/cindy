@@ -12,6 +12,7 @@ import { usageEngineKey } from '../../shared/usagePluginEngine.js';
  */
 
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
+import { matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
 import { earliestExpiringPerAccount, expiringLeft, scopedLabelAppliesToModel } from '@cindy/maker-shared/mixed-balance';
 import {
   selectPluginWindowsForModel,
@@ -69,6 +70,14 @@ export interface MenubarWindowInput {
   windowMinutes: number;
 }
 
+/** One Codex quota bucket as the account reports it. */
+export interface MenubarCodexBucketInput {
+  /** Name a model is matched to it by ("GPT-5.3-Codex-Spark"); the account's own bucket may have none. */
+  limitName?: string | null;
+  /** Left out for the account's own bucket: that one is the source's `windows`. */
+  windows?: MenubarWindowInput[];
+}
+
 export interface MenubarCurrencyBalance {
   currency: string;
   amount: number;
@@ -93,6 +102,12 @@ export interface MenubarSubscriptionInput {
   plan: string | null;
   /** Empty while the first read is still pending. */
   windows: MenubarWindowInput[];
+  /**
+   * Every live Codex bucket by limit id, set when some models are metered apart from the account's
+   * own bucket (a promotion such as GPT-5.3-Codex-Spark). `windows` stays the account's own; only a
+   * routing row read for a model picks among these, the way the model picker does.
+   */
+  codexBuckets?: Readonly<Record<string, MenubarCodexBucketInput>>;
   /** Currency balances reported by a plugin engine (may accompany or replace percentage windows). */
   balances?: readonly MenubarCurrencyBalance[];
   /** Codex extra credits; null when the account reports none. */
@@ -906,7 +921,11 @@ class Builder {
 
   // ── Routing ───────────────────────────────────────────────────────────────
 
-  /** Windows of `source` that govern `models`: an engine's pool for them, Claude's own weekly limit for that model. */
+  /**
+   * Windows of `source` that govern `models`: an engine's pool for them, Claude's own weekly limit
+   * for that model, and for Codex the bucket each model draws on (`matchCodexBucketForModel`, as the
+   * model picker reads it) rather than the account's own when a promotion meters the model apart.
+   */
   private windowsFor(source: MenubarSubscriptionInput, models: readonly MenubarRouteModelRef[]): MenubarWindowInput[] {
     if (source.family === 'plugin') {
       const rows = new Map<PluginQuotaWindow, MenubarWindowInput>(source.windows.map((window) => [{
@@ -926,7 +945,13 @@ class Builder {
       }
       return source.windows.filter((window) => kept.has(window));
     }
-    return source.windows.filter((window) =>
+    const buckets = source.family === 'codex' ? source.codexBuckets : undefined;
+    // The account's own bucket, or no bucket for the model at all: the account's reading stands.
+    const windows = buckets
+      ? [...new Set(models.flatMap((model) =>
+          matchCodexBucketForModel(buckets, model.id.replace(/^chatgpt\//, ''), this.input.nowMs)?.windows ?? source.windows))]
+      : source.windows;
+    return windows.filter((window) =>
       (window.resetsAtMs === null || window.resetsAtMs > this.input.nowMs)
       && (window.kind !== 'scoped' || models.some((model) => scopedLabelAppliesToModel(window.label, { id: model.id, displayName: model.name }))));
   }
@@ -952,12 +977,15 @@ class Builder {
   private routedReading(source: MenubarSourceInput, models: readonly MenubarRouteModelRef[] | undefined, roomy: boolean): {
     cell: MenubarSourceCell;
     remaining: number | null;
+    backed: boolean;
   } {
-    if (source.kind !== 'subscription') return { cell: this.withLow(this.cell(source, false, roomy), source), remaining: null };
+    if (source.kind !== 'subscription') return { cell: this.withLow(this.cell(source, false, roomy), source), remaining: null, backed: false };
     const limit = models === undefined ? undefined : this.routedLimit(source, models);
+    const cell = this.withLow(this.cell(source, false, roomy, limit), source);
     return {
-      cell: this.withLow(this.cell(source, false, roomy, limit), source),
+      cell,
       remaining: source.lastSeenAtMs ? null : limit === undefined ? this.remaining(source) : limit?.remaining ?? null,
+      backed: this.keptWorking(cell, source),
     };
   }
 
@@ -1087,9 +1115,14 @@ class Builder {
     };
   }
 
+  /** Used up yet still running, read from a reachable computer: credits or the account's own balance pay for it. */
+  private keptWorking(cell: MenubarSourceCell, source: MenubarSourceInput): boolean {
+    return cell.fill !== null && !cell.stale && (cell.reserve || this.balanceBacked(source));
+  }
+
   /** Marks a cell `low`: colored, read from a reachable computer, and not kept working by credits or a balance. */
   private withLow(cell: MenubarSourceCell, source: MenubarSourceInput): MenubarSourceCell {
-    if (cell.fill !== null && cell.level !== 'normal' && !cell.reserve && !cell.stale && !this.balanceBacked(source)) cell.low = true;
+    if (cell.fill !== null && cell.level !== 'normal' && !cell.stale && !this.keptWorking(cell, source)) cell.low = true;
     return cell;
   }
 

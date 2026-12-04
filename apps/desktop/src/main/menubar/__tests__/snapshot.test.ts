@@ -13,7 +13,7 @@ import {
   type MenubarSubscriptionInput,
 } from '../snapshot';
 import { buildMenubarUiStrings, createMenubarTranslate, fillTemplate } from '../strings';
-import { pluginEngineSource } from '../collect';
+import { codexSource, pluginEngineSource } from '../collect';
 import { buildAgentIslandQuota } from '../../agent-island/quota';
 import { buildUsageWidgetSnapshot } from '../../quota-overview/widgetSnapshot';
 
@@ -949,6 +949,49 @@ describe('buildMenubarView routing tree', () => {
     expect(low.nodes['m:auto:anthropic'].quotaAlert).toMatchObject({ level: 'warn', badge: '2 running low' });
   });
 
+  // PR #15360 review (Codex, the group cell in routing.ts). Rule: same document, "Quota alert" (low
+  // means not kept working by credits or the account's own balance), which a merged tube has to keep
+  // one layer up. Real entry: buildMenubarView → the scope's and the node's `quotaAlert`. Gap: the
+  // case above only has accounts with nothing behind them, so judging a merged tube by its average
+  // alone passed. Minimal failing inputs: a merged provider with both accounts used up, one of them
+  // on Codex credits (the top said "Everything is used up") or with its own balance beside the Cindy
+  // balance ("Subscriptions are used up"), while its own layer names only the other account.
+  // Tier: unit.
+  it.each([
+    { name: 'Codex credits', backing: { credits: 500 }, beside: () => [] },
+    { name: 'its own balance', backing: { balances: [{ currency: 'USD', amount: 5 }] }, beside: () => [cindyBalance()] },
+  ])('raises no alert above a used-up merged provider that $name keeps running', ({ backing, beside }) => {
+    const routing = routed([pooled('anthropic', 'anthropic', 100, backing), pooled('anthropic:account:sub2', 'anthropic', 100), ...beside()], [anthropicRoute]).routing!;
+    expect(routing.nodes['m:auto:anthropic'].cell).toMatchObject({ value: '0', level: 'error', reserve: false });
+    expect(routing.nodes['m:auto:anthropic'].cell.low).toBeUndefined();
+    expect(routing.scopes[0]!.quotaAlert).toBeUndefined();
+    expect(routing.nodes['m:auto:anthropic'].quotaAlert).toEqual({ level: 'error', badge: '1 used up', detail: 'sub2 resets in 3 days.' });
+  });
+
+  // PR #15360 review (Codex, pool node ids). Contract: the native panel keeps the open layer by node
+  // id across updates (`reconcileRoute`), so an id names what the tube is, never its place in the
+  // list. Real entry: buildMenubarView → `routing.scopes[].nodeIds` and `nodes`. Gap: ids were only
+  // read from one build. Minimal failing inputs: two unmerged pools of one provider, here and on
+  // another computer, with the first down to one visible account (the second took over `p:0`), and
+  // a merged provider whose first connection is switched off (the next one took `s:0`). Tier: unit.
+  it('keeps the node id of a pool and of a connection when the one before it goes away', () => {
+    const mini = { id: 'mini', name: 'Mac mini' };
+    const pools = [...anthropicPool, pooled('remote:mini:anthropic', 'anthropic', 12, { device: mini }), pooled('remote:mini:anthropic:account:b', 'anthropic', 40, { device: mini })];
+    const route: MenubarRouteInput = { kind: 'custom', id: 'daily', name: 'Daily', sources: [{ model: fable, name: 'Anthropic', logoSvg: '', members: [member('anthropic')] }] };
+    const before = routed(pools, [route]).routing!;
+    const after = routed(pools, [route], { hidden: ['anthropic:account:sub2'] }).routing!;
+    expect(before.scopes[0]!.nodeIds).toEqual(['p:anthropic', 'p:remote:mini:anthropic']);
+    expect(after.scopes[0]!.nodeIds).toEqual(['a:anthropic', 'p:remote:mini:anthropic']);
+    expect(after.nodes['p:remote:mini:anthropic'].childIds).toEqual(before.nodes['p:remote:mini:anthropic'].childIds);
+
+    const sources = [...anthropicPool, codex('solo', 20), codex('other', 40)];
+    const team = (members: MenubarRouteMemberInput[]): MenubarRouteInput => ({ kind: 'merged', id: 'team', name: 'Team', members });
+    const connections = [member('anthropic'), member('codex-solo'), member('codex-other')];
+    const all = routed(sources, [team(connections)]).routing!.nodes['m:team'].childIds;
+    expect(new Set(all).size).toBe(3);
+    expect(routed(sources, [team(connections.slice(1))]).routing!.nodes['m:team'].childIds).toEqual(all.slice(1));
+  });
+
   it('keeps Providers first without a merged provider, and reads each row of a Smart routing entry for its model', () => {
     const claude = codex('anthropic', 8, { providerId: 'anthropic', family: 'claude', brand: 'Claude', windows: [
       { kind: 'week', usedPercent: 8, resetsAtMs: NOW + 3 * DAY, windowMinutes: 10_080 },
@@ -983,6 +1026,29 @@ describe('buildMenubarView routing tree', () => {
     });
     // The scope the user last picked in the panel wins over the default.
     expect(routed([claude, codex('solo', 1)], routes, { routingScope: 'routes' }).routing!.defaultScope).toBe('routes');
+  });
+
+  // PR #15360 review (Codex, `windowsFor`). Rule: same document, "One number per tube" (a row of a
+  // custom route reads its accounts for that model only). Real entry: the collector's codexSource →
+  // buildMenubarView → the row's tube and the route's average. Gap: Codex rows were only read from
+  // the account's own bucket. Minimal failing input: an account with 90% left in its own bucket and
+  // GPT-5.3-Codex-Spark's separate bucket used up, in a route with a row for Spark and one for
+  // another model (the Spark row read 90% and the other bucket's reset). Tier: unit.
+  it('reads a Codex model row from the bucket that meters that model', () => {
+    const window = (usedPercent: number, days: number) => ({ usedPercent, windowMinutes: 10_080, resetsAt: (NOW + days * DAY) / 1000 });
+    const account = codexSource({ id: 'openai', name: 'OpenAI' } as never, { appServerBuckets: {
+      codex: { limitId: 'codex', primary: window(10, 5) },
+      codex_bengalfox: { limitId: 'codex_bengalfox', limitName: 'GPT-5.3-Codex-Spark', primary: window(100, 2) },
+    } } as never, NOW);
+    const spark = { id: 'gpt-5.3-codex-spark', name: 'GPT-5.3 Codex Spark' };
+    const astra = { id: 'gpt-6-astra', name: 'GPT-6 Astra' };
+    const view = routed([account], [{ kind: 'custom', id: 'daily', name: 'Daily', sources: [spark, astra].map((model) => (
+      { model, name: 'OpenAI', logoSvg: '', members: [member('openai', undefined, { models: [model] })] })) }]);
+    const nodes = view.routing!.nodes;
+    expect(nodes['r:daily'].childIds.map((id) => [nodes[id].cell.value, nodes[id].cell.when])).toEqual([['0', '2d'], ['90', '5d']]);
+    expect(nodes['r:daily'].cell.value).toBe('45');
+    // The account's own tube keeps reading its own bucket, as in the flat view.
+    expect(view.sources.map((cell) => [cell.value, cell.when])).toEqual([['90', '5d']]);
   });
 
   it('draws no merged tube of one: a provider read as a single account keeps that account\'s tube', () => {
@@ -1021,9 +1087,9 @@ describe('buildMenubarView routing tree', () => {
       title: 'Fable 5.2 · p•••m@example.test',
       headlinePrimary: 'Fable 5.2 · p•••m@example.test has 46% left.',
     });
-    expect(masked.routing?.nodes['m:team/s:0'].title).toBe('p•••m@example.test');
+    expect(masked.routing?.nodes['m:team/s:anthropic'].title).toBe('p•••m@example.test');
     expect(masked.details['api-1'].title).toBe('a•••m@example.test');
-    expect(routed(sources, [route], { privacy: true }).routing?.nodes['p:0'].title).toBe('p•••m@example.test');
+    expect(routed(sources, [route], { privacy: true }).routing?.nodes['p:anthropic'].title).toBe('p•••m@example.test');
   });
 
   it.each(['missing', 'expired'] as const)('keeps a model row unreadable when its quota window is %s', (condition) => {
