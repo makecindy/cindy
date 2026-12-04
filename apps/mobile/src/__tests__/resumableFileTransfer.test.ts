@@ -1232,11 +1232,19 @@ describe('Mobile resumableFileTransfer adapter', () => {
     try {
       setMobileAuthOwner('acct-reconn-init', 'global');
 
-      // --- Part A: wait for reconnect (1 -> 2) -> preSend & send init on epoch 2 -> exit -> init resolves -> EXACTLY ONE cancel on epoch 2 ---
+      // --- Part A: wait for reconnect (entered on epoch 1 -> reconnect to epoch 2) -> preSend & send init on epoch 2 -> exit -> init resolves -> EXACTLY ONE cancel on epoch 2 ---
       let liveEpoch = 1;
       let releaseReconnect!: () => void;
       const reconnectWait = new Promise<void>((r) => {
         releaseReconnect = r;
+      });
+      let upEnteredWait!: () => void;
+      let dlEnteredWait!: () => void;
+      const upWaitingForReconnect = new Promise<void>((r) => {
+        upEnteredWait = r;
+      });
+      const dlWaitingForReconnect = new Promise<void>((r) => {
+        dlEnteredWait = r;
       });
       let upSentOnNewConn!: () => void;
       let dlSentOnNewConn!: () => void;
@@ -1268,6 +1276,10 @@ describe('Mobile resumableFileTransfer adapter', () => {
             return { transferId: req.transferId, state: 'cancelled' };
           }
           if (req.action === 'init') {
+            // Confirm `makeInvoke` entered on epoch 1 before reconnect starts.
+            expect(liveEpoch).toBe(1);
+            if (req.direction === 'upload') upEnteredWait();
+            else dlEnteredWait();
             // Simulate DeviceLinkContext waiting for reconnect BEFORE calling opts.preSend()!
             await reconnectWait;
             opts?.preSend?.();
@@ -1297,7 +1309,10 @@ describe('Mobile resumableFileTransfer adapter', () => {
         source: { kind: 'clipboard', token: VALID_UUID },
       });
 
-      // Reconnect finishes on epoch 2; both inits call preSend() and transmit on epoch 2.
+      // Wait until BOTH upload & download have entered invokePeer on epoch 1 and paused on reconnectWait.
+      await Promise.all([upWaitingForReconnect, dlWaitingForReconnect]);
+
+      // Only NOW does reconnect complete on epoch 2; both inits call preSend() and transmit on epoch 2.
       liveEpoch = 2;
       releaseReconnect();
       await Promise.all([upSent, dlSent]);
@@ -1346,11 +1361,15 @@ describe('Mobile resumableFileTransfer adapter', () => {
       expect(sentCancels.every((c) => c.epoch === 2)).toBe(true);
       expect(memA.files.has(dlStagingKeyA!)).toBe(false);
 
-      // --- Part B: wait for reconnect (1 -> 2) -> send init on epoch 2 -> exit -> connection replaced AGAIN (2 -> 3) -> init resolves -> ZERO cancels ---
+      // --- Part B: wait for reconnect (entered on epoch 1 -> epoch 2) -> send init on epoch 2 -> exit -> connection replaced AGAIN (2 -> 3) -> init resolves -> ZERO cancels ---
       let liveEpochB = 1;
       let releaseReconnB!: () => void;
       const reconnWaitB = new Promise<void>((r) => {
         releaseReconnB = r;
+      });
+      let enteredWaitB!: () => void;
+      const waitingForReconnB = new Promise<void>((r) => {
+        enteredWaitB = r;
       });
       let sentOnEpoch2!: () => void;
       const sentB = new Promise<void>((r) => {
@@ -1377,6 +1396,8 @@ describe('Mobile resumableFileTransfer adapter', () => {
             return { transferId: req.transferId, state: 'cancelled' };
           }
           if (req.action === 'init') {
+            expect(liveEpochB).toBe(1);
+            enteredWaitB();
             await reconnWaitB;
             opts?.preSend?.();
             sentOnEpoch2();
@@ -1394,6 +1415,8 @@ describe('Mobile resumableFileTransfer adapter', () => {
         uri: 'file:///mobile/reconn-b.bin',
         fileName: 'reconn-b.bin',
       });
+      // Wait until init has entered invokePeer on epoch 1 before advancing to epoch 2.
+      await waitingForReconnB;
       liveEpochB = 2;
       releaseReconnB();
       await sentB;
