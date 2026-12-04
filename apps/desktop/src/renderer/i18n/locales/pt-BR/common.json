@@ -19859,7 +19859,8 @@
         "compactResumeFirst": "Envie uma mensagem para retomar esta tarefa antes de compactar o contexto.",
         "compactNothing": "Nada para compactar ainda",
         "sessionBranches": "Branches da sessão",
-        "copySessionLink": "Copiar link da sessão"
+        "copySessionLink": "Copiar link da sessão",
+        "mutedByProject": "Do projeto"
       },
       "sessionBranches": {
         "title": "Branches da sessão",
@@ -26360,7 +26361,13 @@
     "sourceShort_local": "Pasta local",
     "sourceHint_local": "Digite um nome para criar uma pasta ou escolha uma existente.",
     "chooseExistingFolder": "Escolher pasta existente",
-    "changeMainDirectory": "Alterar"
+    "changeMainDirectory": "Alterar",
+    "muteNotifications": "Silenciar notificações",
+    "muteNotificationsHint": "As tarefas deste projeto ficam silenciosas por padrão: conclusões normais não enviam notificações, não mostram ponto de não lido nem entram em Pendentes. Erros e confirmações continuam alertando normalmente.",
+    "mutedToast": "Notificações silenciadas para este projeto",
+    "unmutedToast": "Notificações permitidas para este projeto",
+    "muteFailed": "Não foi possível atualizar a configuração de notificações do projeto. Tente novamente.",
+    "alreadyMutedByProject": "Este projeto já está silenciado. Desative nas configurações do projeto."
   },
   "taskManagement": {
     "scope": "Apenas para esta conta neste computador.",

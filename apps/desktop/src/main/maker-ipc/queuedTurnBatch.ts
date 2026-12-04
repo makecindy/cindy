@@ -78,6 +78,8 @@ export function sameQueueBatchDispatchOptions(a: AgentInputQueuedMessage, b: Age
     a.toolsDisabled === b.toolsDisabled && a.uiLanguage === b.uiLanguage &&
     a.classicalStyle === b.classicalStyle && a.fromMobileClient === b.fromMobileClient &&
     a.fromDeviceLinkClient === b.fromDeviceLinkClient &&
+    Boolean(a.silent) === Boolean(b.silent) &&
+    isDeepStrictEqual(a.quietArchiveOnSilentComplete, b.quietArchiveOnSilentComplete) &&
     Boolean(a.orcaReportDelivery) === Boolean(b.orcaReportDelivery) &&
     isDeepStrictEqual(a.sourceDevice, b.sourceDevice) &&
     isDeepStrictEqual(a.createOpts, b.createOpts) && isDeepStrictEqual(a.vendorOptions, b.vendorOptions);

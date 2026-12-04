@@ -19544,7 +19544,8 @@
         "compactResumeFirst": "请先发送一条消息恢复任务，再压缩上下文。",
         "compactNothing": "暂无可压缩内容",
         "sessionBranches": "任务分支",
-        "copySessionLink": "复制任务链接"
+        "copySessionLink": "复制任务链接",
+        "mutedByProject": "跟随项目"
       },
       "sessionBranches": {
         "title": "任务分支",
@@ -25931,7 +25932,13 @@
     "sourceShort_local": "本地文件夹",
     "sourceHint_local": "填写名称自动创建，也可以选择已有文件夹。",
     "chooseExistingFolder": "选择已有文件夹",
-    "changeMainDirectory": "更改"
+    "changeMainDirectory": "更改",
+    "muteNotifications": "消息免打扰",
+    "muteNotificationsHint": "此项目下的任务默认静默：正常完成不发通知、不亮未读绿点，也不进入收件箱「待处理」；出错或需要你确认时仍会照常提醒。",
+    "mutedToast": "已开启项目消息免打扰",
+    "unmutedToast": "已关闭项目消息免打扰",
+    "muteFailed": "无法更新项目免打扰状态，请重试。",
+    "alreadyMutedByProject": "所属项目已开启消息免打扰，请在项目设置中关闭。"
   },
   "taskManagement": {
     "scope": "仅应用于当前账号在这台电脑上的任务。",
