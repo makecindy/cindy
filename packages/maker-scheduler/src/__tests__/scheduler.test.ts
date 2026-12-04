@@ -10849,6 +10849,42 @@ describe('resident lifecycle (持续运行)', () => {
     }
   });
 
+  it('持续运行 review r3 N-2：结局已定为中止时不调钩子（监听先挂 + 入口短路）', async () => {
+    // 类定义：钩子不得在结局已定为中止后被调起。时序——runNow 卡在
+    // validate 门内时 pause 先同步中止在飞信号再等结算；放行后 ensure
+    // 入口看到已中止的信号，必须入口短路，钩子一个都不调。
+    let calls = 0;
+    let holdValidate = false;
+    let validateEntered!: () => void;
+    const validateEnteredPromise = new Promise<void>((resolve) => { validateEntered = resolve; });
+    let releaseValidate!: () => void;
+    const validateGate = new Promise<void>((resolve) => { releaseValidate = resolve; });
+    const h = makeHarness({
+      validateTargetSession: async () => {
+        if (holdValidate) {
+          validateEntered();
+          await validateGate;
+        }
+      },
+      ensureResidentExecutor: async () => { calls += 1; return; },
+      releaseResidentExecutor: async () => {},
+      runnerImpl: async () => ({ sessionId: 'sess-r' }),
+    });
+    await h.scheduler.start();
+    // 带 targetSessionId：validate 检查在 ensure 之前（runNowInner 顺序），
+    // 才能把中止窗口稳定地卡在钩子调用前。
+    const s = await h.scheduler.create({ ...residentInput, targetSessionId: 'session-normal' });
+    const callsAfterCreate = calls; // create 的后台拉起已计入
+    holdValidate = true;
+    const runPromise = h.scheduler.runNow(s.id);
+    await validateEnteredPromise;
+    const pausePromise = h.scheduler.pause(s.id);
+    releaseValidate();
+    await expect(pausePromise).resolves.toBeTruthy();
+    await expect(runPromise).resolves.toBeTruthy();
+    expect(calls).toBe(callsAfterCreate);
+  });
+
   it('持续运行 review r3 P1-C：过期收口先中止并等待在飞事件，再放掉执行体', async () => {
     vi.useFakeTimers();
     const clock = new FakeClock();

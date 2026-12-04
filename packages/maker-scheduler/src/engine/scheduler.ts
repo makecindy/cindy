@@ -1082,16 +1082,22 @@ export class Scheduler extends EventEmitter {
       if (!set || !set.delete(controller)) return;
       if (set.size === 0) this.residentEnsureControllers.delete(id);
     };
-    // 外层 signal（投递轮的 run signal / quiet 的哑 signal）转发给控制器；
-    // 已中止的 signal 不会再触发事件，必须先行短路（review r2 P2-5）。
-    if (outerSignal.aborted) controller.abort();
-    else outerSignal.addEventListener('abort', () => controller.abort(), { once: true });
-    // 中止必须能立刻结束等待（review P2-2）：钩子无视 signal 时不配合，
-    // 超时分支同时 abort 控制器，让守约的钩子也停。
+    // 中止观察必须先于钩子启动就绪（review r3 N-2）：abort 监听先挂，再处理
+    // 已中止的外层 signal——AbortSignal 不重播已发生的 abort，后挂的监听
+    // 永远不触发，race 就看不到这次中止，慢钩子仍会被调起。
     const abortPromise = new Promise<never>((_resolve, reject) => {
       controller.signal.addEventListener('abort', () => reject(new Error('resident executor ensure aborted')), { once: true });
     });
     abortPromise.catch(() => {}); // race 定胜负后吞掉迟到的 reject，避免 unhandled rejection
+    // 外层 signal（投递轮的 run signal / quiet 的哑 signal）转发给控制器；
+    // 已中止的 signal 不会再触发事件，必须先行短路（review r2 P2-5）。
+    if (outerSignal.aborted) controller.abort();
+    else outerSignal.addEventListener('abort', () => controller.abort(), { once: true });
+    // 结局已定为中止：不再调钩子，按中止收尾（review r3 N-2）。
+    if (controller.signal.aborted) {
+      settle();
+      throw await abortPromise;
+    }
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       // 条目挂在钩子自身的 settle 上而非 race 上：race 超时后钩子还在跑，
