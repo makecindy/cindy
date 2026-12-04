@@ -1137,6 +1137,19 @@
   "appBadge": {
     "attentionCount": "待察之差事：{{count}}"
   },
+  "deviceTerminal": {
+    "title": "终端",
+    "openFailed": "终端未能开启",
+    "ended": "SSH 连接已终",
+    "disconnected": "连接已断（退出码 {{code}}）",
+    "reconnect": "重连",
+    "retry": "再试",
+    "errors": {
+      "SSH_NOT_READY": "此设备之 SSH 尚未就绪",
+      "SSH_NOT_FOUND": "本机未见 ssh 指令",
+      "SPAWN_FAILED": "终端未能启动"
+    }
+  },
   "remoteDesktop": {
     "windowsTitle": "锁屏操控",
     "windowsready": "已为此番运行之 Cindy 启用。重启 Cindy 后，须再由管理员授权。",

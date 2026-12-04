@@ -1137,6 +1137,19 @@
   "appBadge": {
     "attentionCount": "需要關注的任務：{{count}}"
   },
+  "deviceTerminal": {
+    "title": "終端",
+    "openFailed": "無法開啟終端",
+    "ended": "SSH 連線已結束",
+    "disconnected": "連線已中斷（退出碼 {{code}}）",
+    "reconnect": "重新連線",
+    "retry": "重試",
+    "errors": {
+      "SSH_NOT_READY": "這台裝置的 SSH 尚未就緒",
+      "SSH_NOT_FOUND": "這台電腦上找不到 ssh 指令",
+      "SPAWN_FAILED": "終端無法啟動"
+    }
+  },
   "remoteDesktop": {
     "windowsTitle": "鎖定畫面控制",
     "windowsready": "已為本次執行的 Cindy 啟用。重新啟動 Cindy 後需要再次由管理員授權。",

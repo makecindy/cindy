@@ -1149,6 +1149,19 @@
   "appBadge": {
     "attentionCount": "Tugas yang perlu ditangani: {{count}}"
   },
+  "deviceTerminal": {
+    "title": "Terminal",
+    "openFailed": "Tidak dapat membuka terminal",
+    "ended": "Koneksi SSH ditutup",
+    "disconnected": "Terputus (kode keluar {{code}})",
+    "reconnect": "Sambungkan ulang",
+    "retry": "Coba lagi",
+    "errors": {
+      "SSH_NOT_READY": "SSH untuk perangkat ini belum siap",
+      "SSH_NOT_FOUND": "Perintah ssh tidak ditemukan di komputer ini",
+      "SPAWN_FAILED": "Terminal tidak dapat dimulai"
+    }
+  },
   "remoteDesktop": {
     "windowsTitle": "Kontrol layar kunci",
     "windowsready": "Aktif untuk proses Cindy saat ini. Setelah Cindy dimulai ulang, otorisasi admin diperlukan lagi.",

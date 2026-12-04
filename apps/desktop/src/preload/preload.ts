@@ -45,6 +45,7 @@ import {
 import type { ByokStatus } from '../shared/modelAccess.js';
 import type { LocalPluginOauthRequest, LocalPluginSecretRequest } from '../shared/pluginOauth';
 import { REMOTE_VIEWER } from '../shared/remoteDesktopViewer';
+import { DEVICE_TERMINAL } from '../shared/deviceTerminal';
 import {
   LOGIN_ITEM_GET_CHANNEL,
   LOGIN_ITEM_SET_CHANNEL,
@@ -5637,6 +5638,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // 隧道(远程会话控制)在 M3 接入。
   openRemoteDesktop: (target: { deviceId: string; name: string; handoff?: string }): Promise<void> =>
     ipcRenderer.invoke(REMOTE_VIEWER.OPEN, target),
+  // 设备终端窗口：只传设备，ssh 别名由 main 查。
+  openDeviceTerminal: (target: { deviceId: string; name: string }): Promise<void> =>
+    ipcRenderer.invoke(DEVICE_TERMINAL.OPEN, target),
   remoteDesktop: {
     state: (checkWindowsSupport) => ipcRenderer.invoke(DESKTOP_LOCAL.STATE, checkWindowsSupport),
     onPermissionGuideChanged: (listener) => fanOutRemoteDesktopGuideChanged(() => listener()),
