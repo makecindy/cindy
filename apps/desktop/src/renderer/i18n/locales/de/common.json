@@ -24269,6 +24269,12 @@
     "presetReference": "Referenz"
   },
   "pluginDeviceAuthorization": {
+    "slackTitle": "Dateiuploads in Slack erlauben",
+    "slackAccess": "Dateiuploads in {{team}} erlauben.",
+    "slackDm": "die ausgewählte Direktnachricht",
+    "slackChannel": "den ausgewählten Channel",
+    "slackSendThread": "Nach der Freigabe in {{team}} wird {{file}} als Thread-Antwort gesendet. Ziel: {{target}}.",
+    "slackSend": "Nach der Freigabe wird {{file}} an {{target}} in {{team}} gesendet.",
     "title": "Plugin-Anmeldung autorisieren",
     "description": "Öffne {{host}} auf diesem Gerät, um das Plugin zu autorisieren, das diese Aufgabe ausführt. Seine Zugangsdaten bleiben auf dem ursprünglichen Gerät."
   },

@@ -24503,6 +24503,12 @@
     "presetReference": "Referencia"
   },
   "pluginDeviceAuthorization": {
+    "slackTitle": "Permitir subir archivos a Slack",
+    "slackAccess": "Permitir subir archivos en {{team}}.",
+    "slackDm": "la conversación directa seleccionada",
+    "slackChannel": "el canal seleccionado",
+    "slackSendThread": "Tras la autorización en {{team}}, se enviará {{file}} como respuesta en el hilo de {{target}}.",
+    "slackSend": "Tras la autorización, se enviará {{file}} a {{target}} en {{team}}.",
     "title": "Autorizar inicio de sesión del complemento",
     "description": "Abre {{host}} en este dispositivo para autorizar el complemento que ejecuta esta tarea. Sus credenciales permanecen en el dispositivo de origen."
   },

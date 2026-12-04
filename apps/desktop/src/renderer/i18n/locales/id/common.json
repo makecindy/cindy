@@ -24264,6 +24264,12 @@
     "presetReference": "Referensi"
   },
   "pluginDeviceAuthorization": {
+    "slackTitle": "Izinkan unggahan berkas ke Slack",
+    "slackAccess": "Izinkan unggahan berkas di {{team}}.",
+    "slackDm": "pesan langsung yang dipilih",
+    "slackChannel": "kanal yang dipilih",
+    "slackSendThread": "Setelah Anda memberikan izin di {{team}}, {{file}} akan dikirim sebagai balasan di utas dalam {{target}}.",
+    "slackSend": "Setelah Anda memberikan izin di {{team}}, {{file}} akan dikirim ke {{target}}.",
     "title": "Otorisasi Masuk Plugin",
     "description": "Buka {{host}} di perangkat ini untuk memberi otorisasi pada Plugin yang menjalankan tugas ini. Kredensialnya disimpan di perangkat asalnya."
   },

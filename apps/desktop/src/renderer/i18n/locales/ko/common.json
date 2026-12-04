@@ -24163,6 +24163,12 @@
     "presetReference": "자료"
   },
   "pluginDeviceAuthorization": {
+    "slackTitle": "Slack 파일 전송 허용",
+    "slackAccess": "{{team}}에서 파일을 보낼 수 있도록 허용합니다.",
+    "slackDm": "선택한 다이렉트 메시지",
+    "slackChannel": "선택한 채널",
+    "slackSendThread": "승인하면 {{team}}의 {{target}} 스레드에 {{file}} 파일을 첨부해 답장합니다.",
+    "slackSend": "승인하면 {{file}} 파일을 {{team}}의 {{target}}에 보냅니다.",
     "title": "플러그인 로그인 인증",
     "description": "이 기기에서 {{host}}를 열어 이 작업을 실행하는 플러그인을 인증하세요. 인증 정보는 인증을 시작한 기기에 저장됩니다."
   },

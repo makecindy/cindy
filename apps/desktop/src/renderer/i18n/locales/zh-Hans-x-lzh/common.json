@@ -24163,6 +24163,12 @@
     "presetReference": "备考"
   },
   "pluginDeviceAuthorization": {
+    "slackTitle": "准传文件至 Slack",
+    "slackAccess": "准于 {{team}} 传文件。",
+    "slackDm": "所选私信",
+    "slackChannel": "所选频道",
+    "slackSendThread": "既允，将于 {{team}} 之{{target}}原帖下附 {{file}} 作答。",
+    "slackSend": "既允，将传 {{file}} 至 {{team}} 之 {{target}}。",
     "title": "授法器登门",
     "description": "于此设备启 {{host}}，为行此差事之法器授权。凭证存于发起授权之设备。"
   },
