@@ -36,7 +36,7 @@ import { addTab, closeTab, ensureHydrated, getBucket, patchTabState, setActiveTa
 import { mergeSidebarWindowBack } from './mergeSidebarWindowBack';
 import { requestRightSidebarVisibility } from './sidebarCommands';
 import { getActiveGlobalTabId, requestRevealSessionTab, setActiveGlobalTabId } from '../globalTabs';
-import { getTabGroup, setGroupActiveTabId, type TabGroupId } from '../tabGroups';
+import { DEFAULT_TAB_GROUP, getGroupActiveTabId, getTabGroup, setGroupActiveTabId, type TabGroupId } from '../tabGroups';
 import { isTabPoppedOut } from '@/lib/sidebarTabWindowState';
 import { hydrateSideChatState } from '../plugins/side-chat/state';
 import {
@@ -426,6 +426,15 @@ export async function openSideChatTab(
   const draftKey = createPendingSideChatDraftKey();
   const hasTransferredAttachments = Boolean(options.attachments?.length);
   let registeredTabId: string | null = null;
+  const pendingReveal: {
+    tabId: string | null;
+    previousGroupActive: { groupId: TabGroupId; tabId: string | null } | null;
+    clearedGlobalTabId: string | null;
+  } = {
+    tabId: null,
+    previousGroupActive: null,
+    clearedGlobalTabId: null,
+  };
   let creationPromise: Promise<Session> | null = null;
   try {
     if ((await window.electronAPI.rightSidebarWindow?.getState())?.detached) {
@@ -462,25 +471,42 @@ export async function openSideChatTab(
         },
       });
     };
+    const initialGroupId = options.placement?.groupId ?? DEFAULT_TAB_GROUP;
+    const initialGlobalTabId = getActiveGlobalTabId();
+    const initialGroupActiveTabId = getGroupActiveTabId(initialGroupId, sessionId);
+    const revealForTab = (tabId: string) => {
+      pendingReveal.tabId = tabId;
+      // Solo popout windows pass onOptimisticAdd to adopt and focus the tab
+      // inside their own window; do not touch the main window's active slots.
+      if (options.placement?.onOptimisticAdd) return;
+      const groupId = options.placement?.groupId ?? getTabGroup(tabId);
+      pendingReveal.previousGroupActive = { groupId, tabId: getGroupActiveTabId(groupId, sessionId) };
+      setGroupActiveTabId(groupId, sessionId, tabId);
+      const globalTabId = getActiveGlobalTabId();
+      if (globalTabId && getTabGroup(globalTabId) === groupId && !isTabPoppedOut(globalTabId)) {
+        pendingReveal.clearedGlobalTabId = globalTabId;
+        setActiveGlobalTabId(null);
+      }
+      requestRevealSessionTab(sessionId, tabId);
+    };
     const tab = await addTab(sessionId, 'side-chat', { sessionId: null, deviceId }, {
       ...options.placement,
       onOptimisticAdd: (tabId) => {
         registerForTab(tabId);
+        revealForTab(tabId);
         options.placement?.onOptimisticAdd?.(tabId);
       },
     });
     if (!registeredTabId) registerForTab(tab.id);
-    // Ensure a newly opened side chat takes the foreground tab slot even if a
-    // pinned global plugin tab was active in the same group.
-    if (!options.placement?.onOptimisticAdd) {
+    if (!pendingReveal.tabId) {
       const groupId = options.placement?.groupId ?? getTabGroup(tab.id);
-      setGroupActiveTabId(groupId, sessionId, tab.id);
-      const globalTabId = getActiveGlobalTabId();
-      if (globalTabId && getTabGroup(globalTabId) === groupId && !isTabPoppedOut(globalTabId)) {
-        setActiveGlobalTabId(null);
+      if (
+        getActiveGlobalTabId() === initialGlobalTabId &&
+        getGroupActiveTabId(groupId, sessionId) === initialGroupActiveTabId
+      ) {
+        revealForTab(tab.id);
       }
     }
-    requestRevealSessionTab(sessionId, tab.id);
     // Menus in other groups or popout windows already own their visible host.
     if (!options.placement?.onOptimisticAdd && (!options.placement?.groupId || options.placement.groupId === 'right')) {
       requestRightSidebarVisibility('open', { sessionId, userInitiated: true });
@@ -491,6 +517,15 @@ export async function openSideChatTab(
     if (registeredTabId) {
       cancelPendingSideChat(registeredTabId);
       removePendingSideChat(registeredTabId);
+    }
+    if (
+      pendingReveal.previousGroupActive &&
+      getGroupActiveTabId(pendingReveal.previousGroupActive.groupId, sessionId) === pendingReveal.tabId
+    ) {
+      setGroupActiveTabId(pendingReveal.previousGroupActive.groupId, sessionId, pendingReveal.previousGroupActive.tabId);
+      if (pendingReveal.clearedGlobalTabId && getActiveGlobalTabId() === null) {
+        setActiveGlobalTabId(pendingReveal.clearedGlobalTabId);
+      }
     }
     // These files still belong to the parent's rejected send; do not recycle them.
     clearDraft(draftKey);

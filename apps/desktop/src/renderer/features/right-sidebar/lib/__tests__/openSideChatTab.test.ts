@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { sharedTaskGuestPeer } from '@cindy/device-link';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { __resetTabGroupsForTest } from '../../tabGroups';
+import { __resetTabGroupsForTest, getGroupActiveTabId, setGroupActiveTabId } from '../../tabGroups';
 import {
   __resetGlobalTabsForTest,
   addGlobalPluginTab,
@@ -639,5 +639,88 @@ describe('side chat task entry', () => {
     } finally {
       unsubscribe();
     }
+  });
+
+  it('does not override a global plugin tab selected while addTab is still saving', async () => {
+    const rightGlobal = addGlobalPluginTab('plugin-right', { groupId: 'right' })!;
+    setGroupActiveTabId('right', 'parent', rightGlobal.id);
+    setActiveGlobalTabId(rightGlobal.id);
+
+    let resolveAdd!: (tab: { id: string; kind: string; state: unknown }) => void;
+    let createdTab!: { id: string; kind: string; state: unknown };
+    mocks.add.mockImplementationOnce((_parent, kind, state, opts?: { onOptimisticAdd?: (tabId: string) => void }) => {
+      createdTab = { id: `tab-${mocks.tabs.length}`, kind, state };
+      mocks.tabs = [...mocks.tabs, createdTab];
+      opts?.onOptimisticAdd?.(createdTab.id);
+      return new Promise(resolve => { resolveAdd = resolve; });
+    });
+
+    const revealed: Array<[string, string]> = [];
+    const unsubscribe = subscribeRevealSessionTab((sid, tabId) => {
+      revealed.push([sid, tabId]);
+    });
+
+    try {
+      const openPromise = openSideChatTab('parent');
+      await vi.waitFor(() => expect(mocks.add).toHaveBeenCalledTimes(1));
+
+      expect(getActiveGlobalTabId()).toBeNull();
+      expect(getGroupActiveTabId('right', 'parent')).toBe('tab-0');
+      expect(revealed).toEqual([['parent', 'tab-0']]);
+
+      // Simulate user switching back to the global plugin tab while addTab is awaiting IPC.
+      setGroupActiveTabId('right', 'parent', rightGlobal.id);
+      setActiveGlobalTabId(rightGlobal.id);
+
+      resolveAdd(createdTab);
+      expect(await openPromise).toBe(true);
+      expect(getActiveGlobalTabId()).toBe(rightGlobal.id);
+      expect(getGroupActiveTabId('right', 'parent')).toBe(rightGlobal.id);
+      expect(revealed).toEqual([['parent', 'tab-0']]);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it('restores a cleared global plugin tab on addTab failure only when the user stayed on the optimistic tab', async () => {
+    const rightGlobal = addGlobalPluginTab('plugin-right', { groupId: 'right' })!;
+    setGroupActiveTabId('right', 'parent', rightGlobal.id);
+    setActiveGlobalTabId(rightGlobal.id);
+
+    let rejectFirstAdd!: (err: Error) => void;
+    mocks.add.mockImplementationOnce((_parent, kind, state, opts?: { onOptimisticAdd?: (tabId: string) => void }) => {
+      const tab = { id: `tab-${mocks.tabs.length}`, kind, state };
+      mocks.tabs = [...mocks.tabs, tab];
+      opts?.onOptimisticAdd?.(tab.id);
+      return new Promise((_, reject) => { rejectFirstAdd = reject; });
+    });
+
+    const firstOpen = openSideChatTab('parent');
+    await vi.waitFor(() => expect(mocks.add).toHaveBeenCalledTimes(1));
+    expect(getActiveGlobalTabId()).toBeNull();
+
+    rejectFirstAdd(new Error('disk full'));
+    expect(await firstOpen).toBe(false);
+    expect(getActiveGlobalTabId()).toBe(rightGlobal.id);
+    expect(getGroupActiveTabId('right', 'parent')).toBe(rightGlobal.id);
+
+    const otherGlobal = addGlobalPluginTab('plugin-right-2', { groupId: 'right' })!;
+    let rejectSecondAdd!: (err: Error) => void;
+    mocks.add.mockImplementationOnce((_parent, kind, state, opts?: { onOptimisticAdd?: (tabId: string) => void }) => {
+      const tab = { id: `tab-${mocks.tabs.length}`, kind, state };
+      mocks.tabs = [...mocks.tabs, tab];
+      opts?.onOptimisticAdd?.(tab.id);
+      return new Promise((_, reject) => { rejectSecondAdd = reject; });
+    });
+
+    const secondOpen = openSideChatTab('parent');
+    await vi.waitFor(() => expect(mocks.add).toHaveBeenCalledTimes(2));
+    setGroupActiveTabId('right', 'parent', otherGlobal.id);
+    setActiveGlobalTabId(otherGlobal.id);
+
+    rejectSecondAdd(new Error('disk full'));
+    expect(await secondOpen).toBe(false);
+    expect(getActiveGlobalTabId()).toBe(otherGlobal.id);
+    expect(getGroupActiveTabId('right', 'parent')).toBe(otherGlobal.id);
   });
 });
