@@ -89,8 +89,8 @@ export async function restoreSessionForGoal(
 
     // 自定义提示词「保存即退役」：Goal 恢复绕过 register.ts 的 admit 终读，
     // 这里补同边界的最新读取与代数配对安装；缺读会用存档旧指令恢复（评审
-    // PRRT_kwDOTgdRUs6_0rSZ）。仅本机任务；读取失败/不可用时保留存档快照且
-    // 不安装代数（R4791929146 口径），后续保存仍会栅栏命中。
+    // PRRT_kwDOTgdRUs6_0rSJ）。仅本机任务；读取失败/不可用时保留存档快照且
+    // 不安装代数（PRRT_kwDOTgdRUs6_aF9_ 口径），后续保存仍会栅栏命中。
     const applyFreshStartupPrompt = async (): Promise<void> => {
       const readLatestStartupPrompt = deps.readLatestStartupPrompt
         ?? (deps.maker.readLatestStartupUserPrompt
@@ -117,7 +117,7 @@ export async function restoreSessionForGoal(
     if (localTask) {
       // 冷 Codex 恢复竞态窗：保存刚推进代数而本轮标记清扫仍在写入时，直接
       // 建会话会读到残留 true 并跳过新 developerInstructions（评审
-      // PRRT_kwDOTgdRUs6_3ZyE）。等本轮清扫落定再读值/建会话（无清扫在途
+      // PRRT_kwDOTgdRUs6_2xC3）。等本轮清扫落定再读值/建会话（无清扫在途
       // 时立即返回，与 register admit 同口径）。
       await whenColdCodexMarkerSweepSettled();
       await applyFreshStartupPrompt();

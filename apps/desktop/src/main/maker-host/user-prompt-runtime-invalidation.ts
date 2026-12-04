@@ -90,7 +90,7 @@ export async function invalidateLocalUserPromptRuntimes(
   // resume 会跳过 developerInstructions 投递，请求自带的新值到不了模型。
   // 清扫 promise 必须在元数据等待之前发布：admit 读行值前要等到的是「本次」
   // 清扫落定；若等 eligibleFlags 之后再赋值，与保存并发的冷恢复会拿到上一轮
-  // 已 resolved 的旧 promise，读到仍旧 true 的标记（评审 R4791929131）。
+  // 已 resolved 的旧 promise，读到仍旧 true 的标记（评审 PRRT_kwDOTgdRUs6_aF91）。
   // 活运行时由下方逐会话退役路径清，跳过 live 集避免与在途退役写竞争；
   // live 集在元数据批次之后才知道，用 deferred 在清扫内部等它。
   const markerFailures = new Set<string>();
@@ -116,7 +116,7 @@ export async function invalidateLocalUserPromptRuntimes(
         } catch (error) {
           // 清除失败必须可见：标记留在 true 会让下一次原生 resume 静默跳过
           // developerInstructions，对话停留在旧提示词且无任何痕迹
-          // （评审 R4791929158）。计入 failedSessionIds 随结果返回。
+          // （评审 PRRT_kwDOTgdRUs6_aF-F）。计入 failedSessionIds 随结果返回。
           markerFailures.add(id);
           log.warn(
             `failed to clear cold codex product-prompt marker for ${id}`,
@@ -137,7 +137,7 @@ export async function invalidateLocalUserPromptRuntimes(
   })();
   // 在任何元数据等待之前发布本轮清扫 promise。
   lastColdMarkerSweep = markerSweep;
-  // 活会话元数据读取失败的 id（评审 PRRT_kwDOTgdRUs6_3Eyb）：无法安全跨
+  // 活会话元数据读取失败的 id（评审 PRRT_kwDOTgdRUs6_2xCh）：无法安全跨
   // 远程/Review 边界就不退役，但必须随结果上报而非静默跳过。
   const metadataFailures = new Set<string>();
   const eligibleFlags = await Promise.all(
@@ -148,7 +148,7 @@ export async function invalidateLocalUserPromptRuntimes(
       } catch (error) {
         // 元数据读取失败不能静默当远程会话跳过：运行时已发布，代数栅栏
         // 不再覆盖它，直接略过会让后续发送一直用旧启动提示词且无痕迹
-        // （评审 PRRT_kwDOTgdRUs6_3Eyb）。计入 failedSessionIds 随结果上报。
+        // （评审 PRRT_kwDOTgdRUs6_2xCh）。计入 failedSessionIds 随结果上报。
         metadataFailures.add(session.id);
         log.warn(
           `failed to read session metadata during retirement for ${session.id}`,

@@ -11161,7 +11161,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       // 预检前同边界捕获启动代数：预检与终读两次读取都失败时仍保留该代数
       // （与请求快照正文绑定）——横跨预检的保存会推进代数，发布点栅栏命中；
       // 缺捕获时 Maker 会默认成保存后当代数，陈旧正文被放行（评审
-      // PRRT_kwDOTgdRUs6_3Eyd）。终读成功则以新代数覆盖。
+      // PRRT_kwDOTgdRUs6_2xCr）。终读成功则以新代数覆盖。
       (o as { startupUserPromptGeneration?: number }).startupUserPromptGeneration =
         maker.readLocalStartupUserPromptGeneration();
       try {
@@ -11175,7 +11175,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         };
         // 代数只与真正读到的正文配对安装：读取失败（userPrompt 为 undefined）时
         // 不得把旧正文配上当代数——那会让发布点栅栏误判「已最新」而放过陈旧
-        // 运行时（评审 R4791929146）。
+        // 运行时（评审 PRRT_kwDOTgdRUs6_aF9_）。
         if (typeof fresh.userPrompt === 'string') {
           if (fresh.userPrompt !== mutable.userPrompt) {
             mutable.userPrompt = fresh.userPrompt;
