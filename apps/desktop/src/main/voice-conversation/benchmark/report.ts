@@ -30,7 +30,7 @@ function scoreLabel(model: VoiceConductorModelReport): string {
 }
 
 function mdCell(raw: string): string {
-  return raw.replace(/\r?\n/g, ' ').replace(/\|/g, '\\|');
+  return raw.replace(/\r?\n/g, ' ').replace(/\\/g, '\\\\').replace(/\|/g, '\\|');
 }
 
 function modelHeaderLabel(model: VoiceConductorModelReport): string {

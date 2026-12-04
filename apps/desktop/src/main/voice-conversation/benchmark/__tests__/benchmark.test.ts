@@ -69,6 +69,16 @@ describe('Voice Conductor Benchmark suite', () => {
     expect(gemini.failed).toBe(0);
     expect(gemini.tokens.totalThoughtsTokens).toBeGreaterThan(0);
 
+    const withCellNoise = structuredClone(report);
+    const probeCheck = withCellNoise.models[0].protocolProbe!.checks[0];
+    withCellNoise.models[0].protocolProbe!.checks[0] = {
+      ...probeCheck,
+      supported: false,
+      detail: 'C:\\tmp|pipe',
+    };
+    const noisyMd = formatVoiceConductorMarkdown(withCellNoise);
+    expect(noisyMd).toContain('FAIL(C:\\\\tmp\\|pipe)');
+
     const md = formatVoiceConductorMarkdown(report);
     expect(md).toContain('# Voice Conductor Benchmark Report');
     expect(md).toContain('## Protocol Compatibility Matrix (S0)');

@@ -367,6 +367,24 @@ export function buildRealtimeTranscriptionPrompt(input: {
   return terms.join(', ');
 }
 
+/** Linear scan for fenced code blocks; a lazy-fence regex backtracks quadratically on long fence runs. */
+function unwrapSpeechCodeFences(input: string): string {
+  let output = '';
+  let cursor = 0;
+  for (;;) {
+    const open = input.indexOf('```', cursor);
+    if (open === -1) return output + input.slice(cursor);
+    const lineBreak = input.indexOf('\n', open + 3);
+    if (lineBreak === -1) return output + input.slice(cursor);
+    const close = input.indexOf('```', lineBreak + 1);
+    if (close === -1) return output + input.slice(cursor);
+    output += input.slice(cursor, open);
+    const body = input.slice(lineBreak + 1, close).trim();
+    output += body.length > 300 ? '[code block omitted for speech]' : body;
+    cursor = close + 3;
+  }
+}
+
 /**
  * Strip long deep-link URLs and heavy Markdown formatting from a main-task
  * reply before feeding it to the realtime speech model so the model focuses on
@@ -376,11 +394,7 @@ export function sanitizeVoiceCallResultForSpeech(
   raw: string,
   maxChars = 16_000,
 ): string {
-  const cleaned = (raw ?? '')
-    .replace(/```[^\n]*\n([\s\S]*?)```/g, (_match, body: string) => {
-      const trimmed = body.trim();
-      return trimmed.length > 300 ? '[code block omitted for speech]' : trimmed;
-    })
+  const cleaned = unwrapSpeechCodeFences(raw ?? '')
     .replace(/^[ \t]*\|?(?:[ \t]*:?-{3,}:?[ \t]*\|)+[ \t]*:?-{0,}:?[ \t]*\r?$/gm, '')
     .replace(/\[([^\[\]\n]{1,200})\]\((?:cindy|https?):\/\/[^()\s]{1,2000}\)/gi, '$1')
     .replace(/cindy:\/\/\S+/gi, '')

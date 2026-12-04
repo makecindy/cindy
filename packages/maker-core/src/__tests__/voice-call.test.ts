@@ -423,6 +423,19 @@ describe("realtime voice AI harness helpers", () => {
     expect(cleaned).not.toContain("https://");
   });
 
+  it("unwraps short code fences and preserves unclosed fences for speech", () => {
+    expect(sanitizeVoiceCallResultForSpeech("前```ts\nconst a = 1;\n```后")).toBe("前const a = 1;后");
+    expect(sanitizeVoiceCallResultForSpeech("前```ts\n未闭合")).toBe("前```ts\n未闭合");
+  });
+
+  // 测试价值：生产入口 sanitizeVoiceCallResultForSpeech；保护语音播报清洗在大量反引号
+  // 输入下保持线性耗时（CodeQL js/polynomial-redos）；最小失败输入为无换行的长围栏前缀；
+  // 现有长报告用例只覆盖闭合围栏；tier unit。
+  it("scans adversarial unclosed fences without polynomial backtracking", () => {
+    const adversarial = "```" + "`".repeat(100_000);
+    expect(sanitizeVoiceCallResultForSpeech(adversarial, adversarial.length)).toBe(adversarial);
+  });
+
   it("summarizes in-flight tool_use and intermediate assistant milestones while ignoring meta tools", () => {
     // Meta discovery tools alone produce no milestone.
     expect(
