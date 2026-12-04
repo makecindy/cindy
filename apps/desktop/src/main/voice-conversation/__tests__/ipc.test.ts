@@ -1,3 +1,4 @@
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { BUNDLED_CATALOG, buildUserProvider, providerPresetOAuth, type Catalog } from '@cindy/model-providers';
 
@@ -156,6 +157,44 @@ it('opens a usage-only rich reply but excludes failed sampling attempts', async 
     await bridge.handleInvoke('phone', { op: 'end', callId: 'read' }, push);
   }
   expect(outboundFetch).not.toHaveBeenCalled();
+});
+
+// #15509, unit: canned query results cannot distinguish a stored row from a visible reply.
+// Exercise the registered reader against an in-memory database through both playback entries.
+it('only opens replies strictly after the session clear boundary', async () => {
+  const db = new DatabaseSync(':memory:');
+  const bridge = getRemoteVoiceCallBridge()!;
+  const open = { op: 'open-reply', callId: 'read', botId: 'bot', sessionId: 'canonical', messageId: 'reply' };
+  const desktop = () => call('start-playback', { ...startInput(), messageId: 'reply' });
+  const mobile = () => bridge.handleInvoke('phone', open, vi.fn());
+  try {
+    db.exec(`
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER);
+      CREATE TABLE messages (session_id TEXT, client_id TEXT, role TEXT, content TEXT,
+                             agent_meta TEXT, created_at INTEGER, rewind_at INTEGER);
+      INSERT INTO sessions VALUES ('canonical', NULL);
+      INSERT INTO messages VALUES ('canonical', 'reply', 'assistant', 'Visible answer',
+                                   '{"turnCompleted":true}', 20, NULL);
+    `);
+    h.queryOne.mockImplementation((sql: string, params: string[]) => db.prepare(sql).get(...params));
+    await call('set-preference', 'bot', { modelId: 'voice-test', voice: 'alloy' });
+    for (const boundary of [null, 19]) {
+      db.prepare('UPDATE sessions SET cleared_at = ?').run(boundary);
+      await expect(desktop()).resolves.toMatchObject({ replyText: 'Visible answer' });
+      await call('end', 'call');
+      await expect(mobile()).resolves.toEqual({ count: 1 });
+      await bridge.handleInvoke('phone', { op: 'end', callId: 'read' }, vi.fn());
+    }
+    for (const boundary of [20, 21]) {
+      db.prepare('UPDATE sessions SET cleared_at = ?').run(boundary);
+      await expect(desktop()).rejects.toThrow('Voice conversation is unavailable');
+      await expect(mobile()).rejects.toThrow('invalid_reply');
+    }
+    expect(outboundFetch).not.toHaveBeenCalled();
+  } finally {
+    h.queryOne.mockReset();
+    db.close();
+  }
 });
 
 // #15509: a hook can start and finish during a DB read. Only a fresh click may

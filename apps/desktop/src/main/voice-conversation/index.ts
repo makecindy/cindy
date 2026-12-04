@@ -224,8 +224,11 @@ export function registerVoiceConversationIpc(deps: {
     assertSession,
     readCompletedReply: async (sessionId, messageId) => {
       const row = await getDbClient().queryOne<{ content: string; agentMeta: string | null }>(
-        `SELECT content, agent_meta AS agentMeta FROM messages
-         WHERE session_id = ? AND client_id = ? AND role = 'assistant' AND rewind_at IS NULL LIMIT 1`,
+        `SELECT m.content, m.agent_meta AS agentMeta
+         FROM messages m JOIN sessions s ON s.id = m.session_id
+         WHERE m.session_id = ? AND m.client_id = ? AND m.role = 'assistant'
+           AND m.rewind_at IS NULL AND (s.cleared_at IS NULL OR m.created_at > s.cleared_at)
+         LIMIT 1`,
         [sessionId, messageId],
       );
       if (!row?.agentMeta) return '';
