@@ -78,7 +78,6 @@ import { assertTrustedAppRendererEvent } from '../../security/trustedAppRenderer
 import { selectMakerBroadcastTargets } from '../../maker-ipc/broadcastTargets';
 import {
   discardLocalDeltaBroadcastForMessages,
-  discardLocalDeltaBroadcastForSession,
   flushLocalDeltaBroadcastForSession,
 } from '../../maker-ipc/localDeltaBroadcast';
 import { MAX_HISTORY_SCAN_ROWS, type HistoryPageShape } from './historyViewReader';
