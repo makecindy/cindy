@@ -15,7 +15,7 @@
 - **持久化断网恢复等待（跨短退避耗尽、发送前失败与重启）**：
   - 当短退避（3s–20s）耗尽、模型组/供应商组全候选因断网失败，或发送前预检因断网／本地代理不可达（`ECONNREFUSED`）／远端执行电脑离线（`REMOTE_AGENT_DEVICE_UNREACHABLE`）／离线态 `MODEL_SELECTION_UNAVAILABLE` 失败时，普通任务、伙伴任务与定时任务自动挂入持久化「等待网络恢复」（保存到账号作用域下的 `network-recovery-waits.json`，与 `usage-limit-waits.json` 同款原子文件存储）。
   - 错误横幅照常展示原始错误与手动「重试」按钮，同时显示「网络恢复后自动继续 · 取消」（远端执行电脑离线显示「设备重新连上后自动继续 · 取消」）；用户随时可点重试、取消、换模型或发新消息接手。
-  - **目标模式**：断网／代理不可达或派发前网络异常不再把活跃目标直接打成 `blocked`，而是复用 `usageLimited` 持久化态（`lastReason: 'network unavailable'`，零 DB 迁移、不消耗 `turnsUsed`），在重启与连通恢复后自动继续，并写入「网络已恢复，继续推进目标」提示。
+  - **目标模式**：断网／代理不可达或派发前网络异常不再把活跃目标直接打成 `blocked`，而是复用 `usageLimited` 持久化态（`lastReason: 'network unavailable'`、不消耗 `turnsUsed`），并把首次失败时刻与在线重试次数落到 `session_goals`（`network_first_failed_at` / `network_online_attempts`，0172 迁移），在重启与连通恢复后自动继续，并写入「网络已恢复，继续推进目标」提示。
 - **启动期无人值守自动继续**：
   - 应用重启或崩溃恢复后，主进程在加载持久化等待、调度器与目标模式后，默认自动恢复上次运行中被中断的任务（`activeTurnStartedAt > lastTurnEndedAt`）：
     - 若当前已连通：按 1.5s 步长（最大 30s 窗口）错峰自动继续，并在界面显示轻量提示（如「已自动继续 N 个上次中断的任务」），不再用阻塞弹窗卡住无人值守流程。

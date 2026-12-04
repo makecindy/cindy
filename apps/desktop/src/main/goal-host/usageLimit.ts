@@ -151,7 +151,8 @@ export const OVERLOAD_LAST_REASON = 'model service at capacity';
 
 /**
  * 断网 / 代理不可达置 usageLimited 时写入的 lastReason。
- * 复用既有 usageLimited 存档状态与 timer（零 DB 迁移），重启后照常按存档重排恢复。
+ * 复用既有 usageLimited 存档状态与 timer；首次失败时刻和在线重试次数随 session_goals
+ * 持久化（0172 迁移），重启后不会补回新的 24h 窗口或重试次数。
  */
 export const NETWORK_OUTAGE_LAST_REASON = 'network unavailable';
 export const GOAL_NETWORK_RECOVERY_BACKOFF_MS = NETWORK_RECOVERY_PROBE_BACKOFF_MS;

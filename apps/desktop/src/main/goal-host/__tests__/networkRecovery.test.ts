@@ -264,6 +264,78 @@ describe('GoalController network outage auto-recovery', () => {
     await controller.dispose();
   });
 
+  it('keeps the network recovery first failure and online attempts across a restart', async () => {
+    vi.useFakeTimers();
+    const firstFailedAt = 5_000_000;
+    let now = firstFailedAt;
+    let online = false;
+    const storage = createMemoryStorage();
+    const session = createFakeSession('goal-restart-budget');
+    session.setSendHandler(async () => {
+      throw new Error('connect ECONNREFUSED 127.0.0.1:54620');
+    });
+    const createController = () =>
+      new GoalController({
+        storage,
+        getSession: (id) => (id === session.id ? session : undefined),
+        ensureSession: async (id) => (id === session.id ? session : undefined),
+        isSessionInTurn: () => session.isTurnRunning(),
+        stopActiveGoalTurn: () => {},
+        emitStatus: () => {},
+        getDefaults: () => ({ maxTurns: null, budgetTokens: null, noProgressLimit: null }),
+        logger: { info() {}, warn() {}, error() {} },
+        now: () => now,
+        continuationDebounceMs: 0,
+        probeConnectivity: async () => online,
+      });
+
+    const first = createController();
+    await first.setGoal({ sessionId: session.id, objective: 'survive restart' });
+    await vi.advanceTimersByTimeAsync(10);
+    expect(await storage.get(session.id)).toMatchObject({
+      status: 'usageLimited',
+      networkFirstFailedAt: firstFailedAt,
+      networkOnlineAttempts: 0,
+    });
+
+    // One confirmed-online retry fails; both the original start and the used attempt
+    // must be persisted before the process can disappear.
+    online = true;
+    await first.notifyConnectivityRecovered();
+    now += 1_600;
+    await vi.advanceTimersByTimeAsync(1_600);
+    expect(await storage.get(session.id)).toMatchObject({
+      status: 'usageLimited',
+      networkFirstFailedAt: firstFailedAt,
+      networkOnlineAttempts: 1,
+    });
+    await first.dispose();
+
+    // Restart 23 hours later: the restored wait keeps the original 24h window.
+    now = firstFailedAt + 23 * 60 * 60 * 1000;
+    online = false;
+    const second = createController();
+    await second.resumeActiveGoals();
+    expect(await storage.get(session.id)).toMatchObject({
+      status: 'usageLimited',
+      networkFirstFailedAt: firstFailedAt,
+      networkOnlineAttempts: 1,
+    });
+
+    // Crossing the original deadline after restart stops auto-resume instead of
+    // granting a fresh 24h window.
+    now = firstFailedAt + GOAL_NETWORK_RECOVERY_MAX_WAIT_MS + 1_000;
+    const sendsBeforeExpiry = session.sendCount;
+    await vi.advanceTimersByTimeAsync(1);
+    expect(session.sendCount).toBe(sendsBeforeExpiry);
+    expect(await storage.get(session.id)).toMatchObject({
+      status: 'blocked',
+      networkFirstFailedAt: null,
+      networkOnlineAttempts: 0,
+    });
+    await second.dispose();
+  });
+
   it('defers dispatch-time network failures into usageLimited instead of marking blocked, and stops after 24h cap', async () => {
     vi.useFakeTimers();
     let now = 2_000_000;
