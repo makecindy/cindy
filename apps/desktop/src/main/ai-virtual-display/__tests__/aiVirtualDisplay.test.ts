@@ -16,8 +16,10 @@ import {
   LinuxAiVirtualDisplayBackend,
   MacOsAiVirtualDisplayBackend,
   WindowsAiVirtualDisplayBackend,
+  encodeXauthorityRecords,
   hasViewableX11WindowForPid,
   parseProcEnviron,
+  parseXauthorityCookie,
   resolveManagedBrowserPid,
   routeManagedBrowserToVirtualDisplay,
   type LinuxHelperProcess,
@@ -135,6 +137,7 @@ describe('MacOsAiVirtualDisplayBackend', () => {
       width: 1920,
       height: 1080,
       label: 'Cindy AI Canvas',
+      reqId: 1,
     });
 
     const moved = await backend.routeWindow({ pid: 4242, title: 'Chrome' });
@@ -229,37 +232,113 @@ describe('MacOsAiVirtualDisplayBackend', () => {
 
     await backend.destroy();
   });
+
+  it('correlates helper replies by reqId so a late reply from a timed-out command cannot settle the next command', async () => {
+    const displays: Array<{
+      id: number;
+      label: string;
+      bounds: { x: number; y: number; width: number; height: number };
+      size: { width: number; height: number };
+      scaleFactor: number;
+    }> = [];
+    const emitOutRef: { emit?: (obj: unknown) => void } = {};
+    const moveRequests: Array<{ pid?: number; reqId?: number }> = [];
+
+    const backend = new MacOsAiVirtualDisplayBackend({
+      platform: 'darwin',
+      isPackaged: true,
+      resourcesPath: () => '/Applications/Cindy.app/Contents/Resources',
+      access: async () => undefined,
+      exec: async () => ({ stdout: '{"available":true}\n', stderr: '' }),
+      helperReplyTimeoutMs: 30,
+      spawnHelper: () => {
+        const helper = createFakeHelper((line, emit) => {
+          emitOutRef.emit = emit;
+          const cmd = JSON.parse(line) as { op: string; reqId?: number; width?: number; height?: number; pid?: number };
+          if (cmd.op === 'create') {
+            displays.push({
+              id: 77,
+              label: 'Cindy AI Canvas',
+              bounds: { x: 1512, y: 0, width: cmd.width!, height: cmd.height! },
+              size: { width: cmd.width!, height: cmd.height! },
+              scaleFactor: 1,
+            });
+            emit({ ok: true, id: 77, x: 1512, y: 0, width: cmd.width, height: cmd.height, scaleFactor: 1, reqId: cmd.reqId });
+          } else if (cmd.op === 'move-window') {
+            moveRequests.push({ pid: cmd.pid, reqId: cmd.reqId });
+            if (cmd.pid === 111) {
+              // Hold reply so request A times out.
+              return;
+            }
+            if (cmd.pid === 222) {
+              // Emit late reply for timed-out request A AND an untagged line before B's real failure.
+              emit({ ok: true, moved: true, focusPreserved: true, reqId: moveRequests[0]!.reqId });
+              emit({ ok: true, moved: true, focusPreserved: true });
+              emit({ ok: false, error: 'VIRTUAL_DISPLAY_WINDOW_NOT_FOUND', reqId: cmd.reqId });
+              return;
+            }
+            emit({ ok: true, moved: true, focusPreserved: true, reqId: cmd.reqId });
+          }
+        });
+        return helper.proc;
+      },
+      getAllDisplays: () => displays,
+      now: () => 1_700_000_000_000,
+      sleep: async () => undefined,
+    });
+
+    await backend.create({ width: 1920, height: 1080, label: 'Cindy AI Canvas' }, vi.fn());
+
+    // Request A times out.
+    await expect(backend.routeWindow({ pid: 111 })).rejects.toMatchObject({
+      errorCode: 'VIRTUAL_DISPLAY_UNAVAILABLE',
+    });
+
+    // An orphan late reply arriving between commands is drained silently.
+    emitOutRef.emit?.({ ok: true, moved: true, reqId: moveRequests[0]!.reqId });
+
+    // Request B must receive its own WINDOW_NOT_FOUND reply, never A's late { moved: true }.
+    await expect(backend.routeWindow({ pid: 222 })).rejects.toMatchObject({
+      errorCode: 'VIRTUAL_DISPLAY_WINDOW_NOT_FOUND',
+    });
+
+    // Request C continues to work cleanly on the same helper process.
+    expect(await backend.routeWindow({ pid: 333 })).toMatchObject({ moved: true, displayId: '77' });
+
+    await backend.destroy();
+  });
 });
 
 describe('LinuxAiVirtualDisplayBackend', () => {
-  it('allocates a free Xvfb display with isolated Xauthority and cleans up on destroy', async () => {
+  it('allocates a free Xvfb display with direct binary Xauthority (never passing cookie in argv) and cleans up on destroy', async () => {
     const occupied = new Set<string>([
       path.join('/tmp/.X11-unix', 'X99'),
     ]);
     let spawnedArgs: string[] = [];
     const removed: string[] = [];
-    const execCalls: Array<{ file: string; args: string[] }> = [];
+    const writtenFiles: Array<{ target: string; data: string | Buffer; mode: number }> = [];
+    const cookieHex = 'deadbeef0123456789abcdef01234567';
 
     const backend = new LinuxAiVirtualDisplayBackend({
       platform: 'linux',
       env: {},
-      findExecutable: async (name) => (name === 'Xvfb' ? '/usr/bin/Xvfb' : name === 'xauth' ? '/usr/bin/xauth' : null),
+      // Note: xauth is NOT installed; Node writes the 0o600 binary Xauthority directly.
+      findExecutable: async (name) => (name === 'Xvfb' ? '/usr/bin/Xvfb' : null),
       exists: async (target) => occupied.has(target),
       mkdtemp: async () => path.join('/tmp', 'cindy-xvfb-test'),
-      writeFile: async () => undefined,
+      writeFile: async (target, data, mode) => {
+        writtenFiles.push({ target, data, mode });
+      },
       rm: async (target) => {
         removed.push(target);
-      },
-      exec: async (file, args) => {
-        execCalls.push({ file, args });
-        return { stdout: '', stderr: '' };
       },
       spawnProcess: (_file, args) => {
         spawnedArgs = args;
         occupied.add(path.join('/tmp/.X11-unix', 'X100'));
         return createFakeHelper().proc;
       },
-      randomHex: () => 'deadbeef0123456789abcdef01234567',
+      randomHex: () => cookieHex,
+      hostname: () => 'cindy-linux-host',
       now: () => 1_700_000_000_100,
       sleep: async () => undefined,
       x11SocketDir: '/tmp/.X11-unix',
@@ -287,6 +366,13 @@ describe('LinuxAiVirtualDisplayBackend', () => {
     expect(spawnedArgs).toContain('-nolisten');
     expect(spawnedArgs).toContain('tcp');
     expect(spawnedArgs).toContain('-auth');
+    expect(spawnedArgs.join(' ')).not.toContain(cookieHex);
+    expect(writtenFiles).toHaveLength(1);
+    expect(writtenFiles[0]!.mode).toBe(0o600);
+    expect(Buffer.isBuffer(writtenFiles[0]!.data)).toBe(true);
+    expect(parseXauthorityCookie(writtenFiles[0]!.data as Buffer, '100')).toEqual(
+      Buffer.from(cookieHex, 'hex'),
+    );
     expect(backend.getLaunchDisplayEnv()).toEqual({
       DISPLAY: ':100',
       XAUTHORITY: path.join('/tmp', 'cindy-xvfb-test', 'Xauthority'),
@@ -300,6 +386,15 @@ describe('LinuxAiVirtualDisplayBackend', () => {
     expect(backend.getActiveDisplay()).toBeNull();
     expect(backend.getLaunchDisplayEnv()).toBeNull();
     expect(removed).toEqual([path.join('/tmp', 'cindy-xvfb-test')]);
+  });
+
+  it('encodes standard libXau binary Xauthority records and rejects invalid inputs', () => {
+    const cookie = Buffer.from('00112233445566778899aabbccddeeff', 'hex');
+    const encoded = encodeXauthorityRecords('101', cookie, 'workstation');
+    expect(parseXauthorityCookie(encoded, '101')).toEqual(cookie);
+    expect(parseXauthorityCookie(encoded, '99')).toBeNull();
+    expect(() => encodeXauthorityRecords(':101', cookie, 'workstation')).toThrow();
+    expect(() => encodeXauthorityRecords('101', Buffer.alloc(8), 'workstation')).toThrow();
   });
 
   it('supports Hyprland headless output with silent window routing', async () => {
@@ -360,40 +455,74 @@ describe('LinuxAiVirtualDisplayBackend', () => {
     ).rejects.toMatchObject({ errorCode: 'VIRTUAL_DISPLAY_DEPENDENCY_MISSING' });
   });
 
-  it('fails closed when Xvfb exists without xauth and never starts an unauthenticated Xvfb', async () => {
-    const spawnProcess = vi.fn();
+  it('correlates Hyprland helper replies by reqId so late replies after timeout cannot settle subsequent commands', async () => {
+    const moveRequests: Array<{ pid?: number; reqId?: number }> = [];
     const backend = new LinuxAiVirtualDisplayBackend({
       platform: 'linux',
-      env: {},
-      findExecutable: async (name) => (name === 'Xvfb' ? '/usr/bin/Xvfb' : null),
-      spawnProcess,
+      env: { HYPRLAND_INSTANCE_SIGNATURE: 'sig-123' },
+      isPackaged: false,
+      appPath: () => path.join('app'),
+      findExecutable: async (name) =>
+        name === 'hyprctl' ? '/usr/bin/hyprctl' : name === 'python3' ? '/usr/bin/python3' : null,
+      isReadable: async () => true,
+      helperReplyTimeoutMs: 30,
+      spawnProcess: () =>
+        createFakeHelper((line, emit) => {
+          const cmd = JSON.parse(line) as { op: string; reqId?: number; width?: number; height?: number; pid?: number };
+          if (cmd.op === 'create') {
+            emit({
+              ok: true,
+              id: 'hyprland:CindyAI-abcdef012345',
+              name: 'CindyAI-abcdef012345',
+              x: 2560,
+              y: 0,
+              width: cmd.width,
+              height: cmd.height,
+              scaleFactor: 1,
+              reqId: cmd.reqId,
+            });
+          } else if (cmd.op === 'move-window') {
+            moveRequests.push({ pid: cmd.pid, reqId: cmd.reqId });
+            if (cmd.pid === 111) {
+              return;
+            }
+            if (cmd.pid === 222) {
+              // Emit stale reply for timed-out PID 111 first, then real reply for PID 222.
+              emit({ ok: true, moved: true, focusPreserved: true, reqId: moveRequests[0]!.reqId });
+              emit({ ok: false, error: 'VIRTUAL_DISPLAY_WINDOW_NOT_FOUND', reqId: cmd.reqId });
+              return;
+            }
+            emit({ ok: true, moved: true, focusPreserved: true, reqId: cmd.reqId });
+          }
+        }).proc,
+      now: () => 1_700_000_000_200,
     });
-    const probe = await backend.probe();
-    expect(probe.supported).toBe(false);
-    expect(probe.unsupportedCode).toBe('VIRTUAL_DISPLAY_DEPENDENCY_MISSING');
-    expect(probe.unsupportedReason).toContain('xauth');
-    await expect(
-      backend.create({ width: 1920, height: 1080, label: 'AI' }, vi.fn()),
-    ).rejects.toMatchObject({ errorCode: 'VIRTUAL_DISPLAY_DEPENDENCY_MISSING' });
-    expect(spawnProcess).not.toHaveBeenCalled();
+
+    await backend.create({ width: 1920, height: 1080, label: 'Cindy AI Canvas' }, vi.fn());
+    await expect(backend.routeWindow({ pid: 111 })).rejects.toMatchObject({
+      errorCode: 'VIRTUAL_DISPLAY_UNAVAILABLE',
+    });
+    await expect(backend.routeWindow({ pid: 222 })).rejects.toMatchObject({
+      errorCode: 'VIRTUAL_DISPLAY_WINDOW_NOT_FOUND',
+    });
+    expect(await backend.routeWindow({ pid: 333 })).toMatchObject({ moved: true });
+    await backend.destroy();
   });
 
-  it('fails closed and cleans up auth directory when xauth command fails instead of starting Xvfb without -auth', async () => {
+  it('fails closed and cleans up auth directory when writing Xauthority fails instead of starting Xvfb without -auth', async () => {
     const spawnProcess = vi.fn();
     const removed: string[] = [];
     const backend = new LinuxAiVirtualDisplayBackend({
       platform: 'linux',
       env: {},
-      findExecutable: async (name) =>
-        name === 'Xvfb' ? '/usr/bin/Xvfb' : name === 'xauth' ? '/usr/bin/xauth' : null,
+      findExecutable: async (name) => (name === 'Xvfb' ? '/usr/bin/Xvfb' : null),
       exists: async () => false,
       mkdtemp: async () => '/tmp/cindy-xvfb-fail',
-      writeFile: async () => undefined,
+      writeFile: async () => {
+        throw new Error('EACCES: permission denied');
+      },
       rm: async (target) => {
         removed.push(target);
-      },
-      exec: async () => {
-        throw new Error('xauth exited 1');
       },
       spawnProcess,
       x11SocketDir: '/tmp/.X11-unix',

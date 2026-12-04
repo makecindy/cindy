@@ -43,15 +43,16 @@ export {
   type ManagedBrowserIdentity,
 } from './browserRouting';
 export {
+  encodeXauthorityRecords,
   hasViewableX11WindowForPid,
   parseXauthorityCookie,
   type X11WindowProbeParams,
 } from './x11WindowProbe';
+export { HelperRpcClient, type HelperRpcProcess } from './helperRpc';
 export { MacOsAiVirtualDisplayBackend, type MacOsHelperProcess } from './macosBackend';
 export {
   LinuxAiVirtualDisplayBackend,
   LINUX_DEPENDENCY_MISSING_REASON,
-  LINUX_XVFB_XAUTH_MISSING_REASON,
   type LinuxHelperProcess,
 } from './linuxBackend';
 export {

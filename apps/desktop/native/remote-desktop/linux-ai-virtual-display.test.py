@@ -147,6 +147,49 @@ class AiVirtualDisplayHelperTests(unittest.TestCase):
         self.assertNotIn(owner.name, monitors)
         self.assertIn("DP-1", monitors)
 
+    def test_main_loop_echoes_req_id_for_every_command(self):
+        import io
+        import os
+        from unittest import mock
+
+        clients = [{"pid": 555, "address": "0x222", "title": "Agent Browser"}]
+        owner, _, _, _ = self.fixture(clients=clients)
+
+        r_fd, w_fd = os.pipe()
+        try:
+            commands = [
+                {"op": "create", "width": 1920, "height": 1080, "reqId": 1},
+                {"op": "move-window", "pid": 555, "reqId": 2},
+                {"op": "move-window", "pid": 999, "reqId": 3},
+                {"op": "destroy", "reqId": 4},
+            ]
+            os.write(w_fd, ("\n".join(json.dumps(c) for c in commands) + "\n").encode("utf-8"))
+            os.close(w_fd)
+            w_fd = None
+
+            out_buf = io.StringIO()
+            with os.fdopen(r_fd, "rb", closefd=True) as fake_stdin:
+                r_fd = None
+                with (
+                    mock.patch.object(module, "AiVirtualDisplay", return_value=owner),
+                    mock.patch.object(sys, "stdin", fake_stdin),
+                    mock.patch.object(sys, "stdout", out_buf),
+                    mock.patch.object(sys, "argv", ["linux-ai-virtual-display.py"]),
+                ):
+                    rc = module.main()
+            self.assertEqual(rc, 0)
+            replies = [json.loads(line) for line in out_buf.getvalue().splitlines() if line.strip()]
+            self.assertEqual([r.get("reqId") for r in replies], [1, 2, 3, 4])
+            self.assertTrue(replies[0]["ok"])
+            self.assertTrue(replies[1]["ok"])
+            self.assertEqual(replies[2], {"ok": False, "error": "VIRTUAL_DISPLAY_WINDOW_NOT_FOUND", "reqId": 3})
+            self.assertEqual(replies[3], {"ok": True, "destroyed": True, "reqId": 4})
+        finally:
+            if w_fd is not None:
+                os.close(w_fd)
+            if r_fd is not None:
+                os.close(r_fd)
+
 
 if __name__ == "__main__":
     unittest.main()

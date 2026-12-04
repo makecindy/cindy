@@ -222,9 +222,23 @@ int main(int argc, const char *argv[]) {
         NSData *data = [[NSString stringWithUTF8String:line] dataUsingEncoding:NSUTF8StringEncoding];
         NSDictionary *command = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
         dispatch_sync(dispatch_get_main_queue(), ^{
+          id reqId = ([command isKindOfClass:NSDictionary.class] &&
+                      ([command[@"reqId"] isKindOfClass:NSNumber.class] ||
+                       [command[@"reqId"] isKindOfClass:NSString.class]))
+                         ? command[@"reqId"]
+                         : nil;
+          void (^emitReply)(NSDictionary *) = ^(NSDictionary *payload) {
+            if (!reqId) {
+              emit(payload);
+              return;
+            }
+            NSMutableDictionary *tagged = [payload mutableCopy];
+            tagged[@"reqId"] = reqId;
+            emit(tagged);
+          };
           @try {
             if (![command isKindOfClass:NSDictionary.class]) {
-              emit(@{@"ok": @NO, @"error": @"VIRTUAL_DISPLAY_INVALID_PARAMS"});
+              emitReply(@{@"ok": @NO, @"error": @"VIRTUAL_DISPLAY_INVALID_PARAMS"});
               return;
             }
             NSString *op = [command[@"op"] isKindOfClass:NSString.class] ? command[@"op"] : @"";
@@ -233,28 +247,28 @@ int main(int argc, const char *argv[]) {
               unsigned int height = [command[@"height"] unsignedIntValue];
               NSString *label = [command[@"label"] isKindOfClass:NSString.class] ? command[@"label"] : nil;
               if (width < 640 || height < 480 || width > 4096 || height > 4096 || !createVirtualDisplay(width, height, label)) {
-                emit(@{@"ok": @NO, @"error": @"VIRTUAL_DISPLAY_UNAVAILABLE"});
+                emitReply(@{@"ok": @NO, @"error": @"VIRTUAL_DISPLAY_UNAVAILABLE"});
                 return;
               }
               NSMutableDictionary *reply = [geometryPayload([activeDisplay displayID]) mutableCopy];
               reply[@"ok"] = @YES;
-              emit(reply);
+              emitReply(reply);
             } else if ([op isEqualToString:@"geometry"]) {
               if (!activeDisplay) {
-                emit(@{@"ok": @NO, @"error": @"VIRTUAL_DISPLAY_NOT_ACTIVE"});
+                emitReply(@{@"ok": @NO, @"error": @"VIRTUAL_DISPLAY_NOT_ACTIVE"});
                 return;
               }
               NSMutableDictionary *reply = [geometryPayload([activeDisplay displayID]) mutableCopy];
               reply[@"ok"] = @YES;
-              emit(reply);
+              emitReply(reply);
             } else if ([op isEqualToString:@"move-window"]) {
               if (!activeDisplay) {
-                emit(@{@"ok": @NO, @"error": @"VIRTUAL_DISPLAY_NOT_ACTIVE"});
+                emitReply(@{@"ok": @NO, @"error": @"VIRTUAL_DISPLAY_NOT_ACTIVE"});
                 return;
               }
               pid_t pid = (pid_t)[command[@"pid"] intValue];
               if (pid <= 0) {
-                emit(@{@"ok": @NO, @"error": @"VIRTUAL_DISPLAY_INVALID_PARAMS"});
+                emitReply(@{@"ok": @NO, @"error": @"VIRTUAL_DISPLAY_INVALID_PARAMS"});
                 return;
               }
               NSNumber *windowIdNum = [command[@"windowId"] isKindOfClass:NSNumber.class] ? command[@"windowId"] : nil;
@@ -262,7 +276,7 @@ int main(int argc, const char *argv[]) {
               if (windowIdNum) {
                 long long parsedWid = [windowIdNum longLongValue];
                 if (parsedWid <= 0 || parsedWid > UINT32_MAX) {
-                  emit(@{@"ok": @NO, @"error": @"VIRTUAL_DISPLAY_INVALID_PARAMS"});
+                  emitReply(@{@"ok": @NO, @"error": @"VIRTUAL_DISPLAY_INVALID_PARAMS"});
                   return;
                 }
                 targetWindowId = (uint32_t)parsedWid;
@@ -271,16 +285,16 @@ int main(int argc, const char *argv[]) {
               CGRect bounds = CGDisplayBounds([activeDisplay displayID]);
               CGPoint origin = CGPointMake(bounds.origin.x + 24, bounds.origin.y + 24);
               CGSize size = CGSizeMake(MAX(320.0, bounds.size.width - 48), MAX(240.0, bounds.size.height - 48));
-              emit(moveWindowWithoutFocus(pid, targetWindowId, title, origin, size));
+              emitReply(moveWindowWithoutFocus(pid, targetWindowId, title, origin, size));
             } else if ([op isEqualToString:@"destroy"]) {
               cleanup();
-              emit(@{@"ok": @YES, @"destroyed": @YES});
+              emitReply(@{@"ok": @YES, @"destroyed": @YES});
               exit(0);
             } else {
-              emit(@{@"ok": @NO, @"error": @"VIRTUAL_DISPLAY_INVALID_PARAMS"});
+              emitReply(@{@"ok": @NO, @"error": @"VIRTUAL_DISPLAY_INVALID_PARAMS"});
             }
           } @catch (NSException *exception) {
-            emit(@{@"ok": @NO, @"error": @"VIRTUAL_DISPLAY_UNAVAILABLE"});
+            emitReply(@{@"ok": @NO, @"error": @"VIRTUAL_DISPLAY_UNAVAILABLE"});
           }
         });
       }

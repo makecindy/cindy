@@ -1,14 +1,75 @@
 import fs from 'node:fs/promises';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 
 const X11_PROBE_TIMEOUT_MS = 2_000;
 const X11_MAX_WINDOWS_TO_INSPECT = 512;
 const X11_CARDINAL_ATOM = 6;
 const X11_MAP_STATE_VIEWABLE = 2;
+const XAUTH_FAMILY_LOCAL = 256;
+const XAUTH_FAMILY_WILD = 65535;
+const XAUTH_MIT_MAGIC_COOKIE_1 = 'MIT-MAGIC-COOKIE-1';
 
 function pad4(len: number): number {
   return (len + 3) & ~3;
+}
+
+function encodeXauthorityRecord(
+  family: number,
+  address: Buffer,
+  displayNumber: string,
+  cookie: Buffer,
+): Buffer {
+  const numBuf = Buffer.from(displayNumber, 'utf8');
+  const nameBuf = Buffer.from(XAUTH_MIT_MAGIC_COOKIE_1, 'ascii');
+  const out = Buffer.alloc(
+    2 + 2 + address.length + 2 + numBuf.length + 2 + nameBuf.length + 2 + cookie.length,
+  );
+  let offset = 0;
+  out.writeUInt16BE(family, offset);
+  offset += 2;
+  out.writeUInt16BE(address.length, offset);
+  offset += 2;
+  address.copy(out, offset);
+  offset += address.length;
+  out.writeUInt16BE(numBuf.length, offset);
+  offset += 2;
+  numBuf.copy(out, offset);
+  offset += numBuf.length;
+  out.writeUInt16BE(nameBuf.length, offset);
+  offset += 2;
+  nameBuf.copy(out, offset);
+  offset += nameBuf.length;
+  out.writeUInt16BE(cookie.length, offset);
+  offset += 2;
+  cookie.copy(out, offset);
+  return out;
+}
+
+/**
+ * Encode standard libXau binary Xauthority records (`FamilyLocal` for the host
+ * plus `FamilyWild` fallback) for a 16-byte `MIT-MAGIC-COOKIE-1` secret without
+ * spawning `xauth` or exposing the cookie in process `argv`.
+ */
+export function encodeXauthorityRecords(
+  displayNumber: string,
+  cookie: Buffer,
+  hostname: string = os.hostname(),
+): Buffer {
+  if (!/^\d+$/.test(displayNumber)) {
+    throw new Error(`Invalid X11 display number: ${displayNumber}`);
+  }
+  if (cookie.length !== 16) {
+    throw new Error(`Expected 16-byte MIT-MAGIC-COOKIE-1 secret, got ${cookie.length} bytes`);
+  }
+  const localAddr = Buffer.from(hostname, 'utf8');
+  const records: Buffer[] = [];
+  if (localAddr.length > 0 && localAddr.length <= 0xffff) {
+    records.push(encodeXauthorityRecord(XAUTH_FAMILY_LOCAL, localAddr, displayNumber, cookie));
+  }
+  records.push(encodeXauthorityRecord(XAUTH_FAMILY_WILD, Buffer.alloc(0), displayNumber, cookie));
+  return Buffer.concat(records);
 }
 
 /**

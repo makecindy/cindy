@@ -178,6 +178,7 @@ def main():
     signal.signal(signal.SIGTERM, terminate)
     signal.signal(signal.SIGINT, terminate)
     buffer = b""
+    req_id = None
     try:
         while True:
             ready, _, _ = select.select([sys.stdin], [], [], 30)
@@ -191,29 +192,45 @@ def main():
                 raise ValueError("input too large")
             while b"\n" in buffer:
                 line, buffer = buffer.split(b"\n", 1)
+                req_id = None
                 value = json.loads(line)
+                if not isinstance(value, dict):
+                    print(json.dumps({"ok": False, "error": "VIRTUAL_DISPLAY_INVALID_PARAMS"}), flush=True)
+                    continue
+                raw_req_id = value.get("reqId")
+                if isinstance(raw_req_id, (int, str)) and not isinstance(raw_req_id, bool):
+                    req_id = raw_req_id
+
+                def emit_reply(payload):
+                    if req_id is not None:
+                        payload = {**payload, "reqId": req_id}
+                    print(json.dumps(payload), flush=True)
+
                 op = value.get("op")
                 if op == "ping":
                     continue
                 if op == "create":
-                    res = owner.create(value.get("width", 1920), value.get("height", 1080))
-                    print(json.dumps(res), flush=True)
+                    emit_reply(owner.create(value.get("width", 1920), value.get("height", 1080)))
                 elif op == "move-window":
-                    res = owner.move_window(
-                        pid=value.get("pid"),
-                        window_id=value.get("windowId"),
-                        title=value.get("title"),
+                    emit_reply(
+                        owner.move_window(
+                            pid=value.get("pid"),
+                            window_id=value.get("windowId"),
+                            title=value.get("title"),
+                        )
                     )
-                    print(json.dumps(res), flush=True)
                 elif op == "destroy":
                     owner.destroy()
-                    print(json.dumps({"ok": True, "destroyed": True}), flush=True)
+                    emit_reply({"ok": True, "destroyed": True})
                     return 0
                 else:
-                    print(json.dumps({"ok": False, "error": "VIRTUAL_DISPLAY_INVALID_PARAMS"}), flush=True)
+                    emit_reply({"ok": False, "error": "VIRTUAL_DISPLAY_INVALID_PARAMS"})
     except Exception:
         try:
-            print(json.dumps({"ok": False, "error": "VIRTUAL_DISPLAY_UNAVAILABLE"}), flush=True)
+            err_reply = {"ok": False, "error": "VIRTUAL_DISPLAY_UNAVAILABLE"}
+            if req_id is not None:
+                err_reply["reqId"] = req_id
+            print(json.dumps(err_reply), flush=True)
         except BrokenPipeError:
             pass
     finally:

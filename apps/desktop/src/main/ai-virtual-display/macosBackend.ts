@@ -16,21 +16,11 @@ import {
   type AiVirtualDisplayProbe,
   type AiVirtualDisplayRouteWindowOptions,
 } from './types';
+import { HelperRpcClient, type HelperRpcProcess } from './helperRpc';
 
 const execFileAsync = promisify(execFile);
 
-export interface MacOsHelperProcess {
-  stdin: NodeJS.WritableStream & { end(): void; on(event: string, listener: (...args: unknown[]) => void): unknown };
-  stdout: NodeJS.ReadableStream & {
-    on(event: 'data', listener: (chunk: Buffer | string) => void): unknown;
-    off(event: 'data', listener: (chunk: Buffer | string) => void): unknown;
-  };
-  stderr?: { resume(): void };
-  once(event: string, listener: (...args: unknown[]) => void): unknown;
-  on(event: string, listener: (...args: unknown[]) => void): unknown;
-  off(event: string, listener: (...args: unknown[]) => void): unknown;
-  kill(signal?: NodeJS.Signals | number): boolean;
-}
+export type MacOsHelperProcess = HelperRpcProcess;
 
 export interface MacOsAiVirtualDisplayDeps {
   platform?: NodeJS.Platform;
@@ -55,6 +45,7 @@ export interface MacOsAiVirtualDisplayDeps {
   rename?: (from: string, to: string) => Promise<void>;
   arch?: string;
   pid?: number;
+  helperReplyTimeoutMs?: number;
 }
 
 const HELPER_REPLY_TIMEOUT_MS = 8_000;
@@ -67,9 +58,9 @@ export class MacOsAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
   private readonly deps: Required<MacOsAiVirtualDisplayDeps>;
   private binaryPromise: Promise<string> | undefined;
   private child: MacOsHelperProcess | null = null;
+  private helperRpc: HelperRpcClient | null = null;
   private activeDisplay: AiVirtualDisplayInfo | null = null;
   private closing = false;
-  private requestQueue: Promise<unknown> = Promise.resolve();
 
   constructor(deps: MacOsAiVirtualDisplayDeps = {}) {
     this.deps = {
@@ -95,6 +86,7 @@ export class MacOsAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
       rename: deps.rename ?? ((from, to) => fs.rename(from, to)),
       arch: deps.arch ?? process.arch,
       pid: deps.pid ?? process.pid,
+      helperReplyTimeoutMs: deps.helperReplyTimeoutMs ?? HELPER_REPLY_TIMEOUT_MS,
     };
   }
 
@@ -268,98 +260,33 @@ export class MacOsAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
     }
   }
 
-  private sendCommand(
-    child: MacOsHelperProcess,
-    payload: Record<string, unknown>,
-  ): Promise<Record<string, unknown>> {
-    const run = async () =>
-      new Promise<Record<string, unknown>>((resolve, reject) => {
-        let buffer = '';
-        const cleanup = () => {
-          clearTimeout(timer);
-          child.stdout.off('data', onData);
-          child.off('exit', onExit);
-          child.off('error', onExit);
-        };
-        const onExit = () => {
-          cleanup();
-          reject(
-            new AiVirtualDisplayError(
-              'VIRTUAL_DISPLAY_UNAVAILABLE',
-              'macOS AI virtual display helper exited unexpectedly.',
-            ),
-          );
-        };
-        const onData = (chunk: Buffer | string) => {
-          buffer += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
-          if (buffer.length > 32_768) {
-            onExit();
-            return;
-          }
-          const nl = buffer.indexOf('\n');
-          if (nl === -1) return;
-          const line = buffer.slice(0, nl).trim();
-          cleanup();
-          try {
-            const parsed = JSON.parse(line) as Record<string, unknown>;
-            if (!parsed || typeof parsed !== 'object') {
-              reject(
-                new AiVirtualDisplayError(
-                  'VIRTUAL_DISPLAY_UNAVAILABLE',
-                  'Malformed reply from macOS AI virtual display helper.',
-                ),
-              );
-              return;
-            }
-            resolve(parsed);
-          } catch {
-            reject(
-              new AiVirtualDisplayError(
-                'VIRTUAL_DISPLAY_UNAVAILABLE',
-                'Invalid JSON reply from macOS AI virtual display helper.',
-              ),
-            );
-          }
-        };
-        const timer = setTimeout(() => {
-          cleanup();
-          reject(
-            new AiVirtualDisplayError(
-              'VIRTUAL_DISPLAY_UNAVAILABLE',
-              'Timed out waiting for macOS AI virtual display helper.',
-            ),
-          );
-        }, HELPER_REPLY_TIMEOUT_MS);
-        child.stdout.on('data', onData);
-        child.once('exit', onExit);
-        child.once('error', onExit);
-        child.stdin.write(`${JSON.stringify(payload)}\n`);
-      });
-
-    const next = this.requestQueue.catch(() => undefined).then(run);
-    this.requestQueue = next;
-    return next;
-  }
-
   async create(
     options: AiVirtualDisplayCreateOptions,
     onUnexpectedExit: () => void,
   ): Promise<AiVirtualDisplayInfo> {
-    if (this.activeDisplay && this.child) {
+    if (this.activeDisplay && this.child && this.helperRpc) {
       return this.getActiveDisplay()!;
     }
     const executable = await this.resolveBinary();
     const child = this.deps.spawnHelper(executable, []);
+    const rpc = new HelperRpcClient(
+      child,
+      'macOS AI virtual display helper',
+      this.deps.helperReplyTimeoutMs,
+    );
     this.closing = false;
     this.child = child;
+    this.helperRpc = rpc;
     child.stderr?.resume();
 
     const handleExit = () => {
       const wasActive = this.child === child;
       if (wasActive) {
         this.child = null;
+        this.helperRpc = null;
         this.activeDisplay = null;
       }
+      rpc.dispose();
       if (!this.closing && wasActive) {
         onUnexpectedExit();
       }
@@ -369,7 +296,7 @@ export class MacOsAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
     child.stdin.on('error', handleExit);
 
     try {
-      const reply = await this.sendCommand(child, {
+      const reply = await rpc.send({
         op: 'create',
         width: options.width,
         height: options.height,
@@ -430,9 +357,9 @@ export class MacOsAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
   }
 
   async routeWindow(options: AiVirtualDisplayRouteWindowOptions): Promise<AiVirtualDisplayRouteResult> {
-    const child = this.child;
+    const rpc = this.helperRpc;
     const active = this.activeDisplay;
-    if (!child || !active) {
+    if (!rpc || !this.child || !active) {
       throw new AiVirtualDisplayError(
         'VIRTUAL_DISPLAY_NOT_ACTIVE',
         'Start the AI virtual display before moving a window onto it.',
@@ -456,7 +383,7 @@ export class MacOsAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
       }
       parsedWindowId = numeric;
     }
-    const reply = await this.sendCommand(child, {
+    const reply = await rpc.send({
       op: 'move-window',
       pid: options.pid,
       ...(parsedWindowId !== undefined ? { windowId: parsedWindowId } : {}),
@@ -484,9 +411,12 @@ export class MacOsAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
 
   async destroy(): Promise<void> {
     const child = this.child;
+    const rpc = this.helperRpc;
     this.closing = true;
     this.child = null;
+    this.helperRpc = null;
     this.activeDisplay = null;
+    rpc?.dispose();
     if (!child) return;
 
     await new Promise<void>((resolve) => {

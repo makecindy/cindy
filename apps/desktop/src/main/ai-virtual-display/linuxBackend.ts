@@ -1,11 +1,10 @@
 import { app } from 'electron';
-import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
 import { constants as fsConstants } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import type {
   AiVirtualDisplayInfo,
   AiVirtualDisplayRouteResult,
@@ -19,27 +18,13 @@ import {
   type AiVirtualDisplayProbe,
   type AiVirtualDisplayRouteWindowOptions,
 } from './types';
-
-const execFileAsync = promisify(execFile);
+import { HelperRpcClient, type HelperRpcProcess } from './helperRpc';
+import { encodeXauthorityRecords } from './x11WindowProbe';
 
 export const LINUX_DEPENDENCY_MISSING_REASON =
-  'No Linux virtual display backend found. Install Xvfb and xauth (e.g. `sudo apt install xvfb xauth` or `xorg-server-xvfb xorg-xauth`) or run inside a Hyprland session with `hyprctl` and `python3`.';
+  'No Linux virtual display backend found. Install Xvfb (e.g. `sudo apt install xvfb` or `xorg-server-xvfb`) or run inside a Hyprland session with `hyprctl` and `python3`.';
 
-export const LINUX_XVFB_XAUTH_MISSING_REASON =
-  'Xvfb was found, but `xauth` is missing. Install `xauth` (e.g. `sudo apt install xauth` or `xorg-xauth`) so the AI virtual display can isolate access with a per-display Xauthority cookie.';
-
-export interface LinuxHelperProcess {
-  stdin: NodeJS.WritableStream & { end(): void; on(event: string, listener: (...args: unknown[]) => void): unknown };
-  stdout: NodeJS.ReadableStream & {
-    on(event: 'data', listener: (chunk: Buffer | string) => void): unknown;
-    off(event: 'data', listener: (chunk: Buffer | string) => void): unknown;
-  };
-  stderr?: { resume(): void };
-  once(event: string, listener: (...args: unknown[]) => void): unknown;
-  on(event: string, listener: (...args: unknown[]) => void): unknown;
-  off(event: string, listener: (...args: unknown[]) => void): unknown;
-  kill(signal?: NodeJS.Signals | number): boolean;
-}
+export type LinuxHelperProcess = HelperRpcProcess;
 
 export interface LinuxAiVirtualDisplayDeps {
   platform?: NodeJS.Platform;
@@ -52,12 +37,13 @@ export interface LinuxAiVirtualDisplayDeps {
   exists?: (filePath: string) => Promise<boolean>;
   mkdtemp?: (prefix: string) => Promise<string>;
   rm?: (target: string) => Promise<void>;
-  writeFile?: (target: string, data: string, mode: number) => Promise<void>;
-  exec?: (file: string, args: string[], options?: { timeout?: number; env?: NodeJS.ProcessEnv }) => Promise<{ stdout: string; stderr: string }>;
+  writeFile?: (target: string, data: string | Buffer, mode: number) => Promise<void>;
   spawnProcess?: (file: string, args: string[], options?: { env?: NodeJS.ProcessEnv }) => LinuxHelperProcess;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
   randomHex?: (bytes: number) => string;
+  hostname?: () => string;
+  helperReplyTimeoutMs?: number;
   x11SocketDir?: string;
   x11LockDir?: string;
 }
@@ -100,11 +86,11 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
   private readonly deps: Required<LinuxAiVirtualDisplayDeps>;
   private activeMode: 'hyprland' | 'xvfb' | null = null;
   private child: LinuxHelperProcess | null = null;
+  private helperRpc: HelperRpcClient | null = null;
   private activeDisplay: AiVirtualDisplayInfo | null = null;
   private authDir: string | null = null;
   private authFile: string | null = null;
   private closing = false;
-  private requestQueue: Promise<unknown> = Promise.resolve();
 
   constructor(deps: LinuxAiVirtualDisplayDeps = {}) {
     const env = deps.env ?? process.env;
@@ -138,12 +124,6 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
       mkdtemp: deps.mkdtemp ?? ((prefix) => fs.mkdtemp(prefix)),
       rm: deps.rm ?? ((target) => fs.rm(target, { recursive: true, force: true })),
       writeFile: deps.writeFile ?? ((target, data, mode) => fs.writeFile(target, data, { mode })),
-      exec:
-        deps.exec ??
-        (async (file, args, options) => {
-          const res = await execFileAsync(file, args, options);
-          return { stdout: String(res.stdout ?? ''), stderr: String(res.stderr ?? '') };
-        }),
       spawnProcess:
         deps.spawnProcess ??
         ((file, args, options) =>
@@ -151,6 +131,8 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
       now: deps.now ?? (() => Date.now()),
       sleep: deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
       randomHex: deps.randomHex ?? ((bytes) => randomBytes(bytes).toString('hex')),
+      hostname: deps.hostname ?? (() => os.hostname()),
+      helperReplyTimeoutMs: deps.helperReplyTimeoutMs ?? HELPER_REPLY_TIMEOUT_MS,
       x11SocketDir: deps.x11SocketDir ?? '/tmp/.X11-unix',
       x11LockDir: deps.x11LockDir ?? '/tmp',
     };
@@ -184,8 +166,7 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
 
   private async detectBackend(): Promise<
     | { kind: 'hyprland'; python: string; script: string }
-    | { kind: 'xvfb'; xvfb: string; xauth: string }
-    | { kind: 'missing-xauth' }
+    | { kind: 'xvfb'; xvfb: string }
     | null
   > {
     if (this.deps.platform !== 'linux') return null;
@@ -203,9 +184,7 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
 
     const xvfb = await this.deps.findExecutable('Xvfb');
     if (xvfb) {
-      const xauth = await this.deps.findExecutable('xauth');
-      if (!xauth) return { kind: 'missing-xauth' };
-      return { kind: 'xvfb', xvfb, xauth };
+      return { kind: 'xvfb', xvfb };
     }
 
     return null;
@@ -230,16 +209,13 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
     }
 
     const detected = await this.detectBackend();
-    if (!detected || detected.kind === 'missing-xauth') {
+    if (!detected) {
       return {
         supported: false,
         platform: 'linux',
         backend: 'unsupported',
         unsupportedCode: 'VIRTUAL_DISPLAY_DEPENDENCY_MISSING',
-        unsupportedReason:
-          detected?.kind === 'missing-xauth'
-            ? LINUX_XVFB_XAUTH_MISSING_REASON
-            : LINUX_DEPENDENCY_MISSING_REASON,
+        unsupportedReason: LINUX_DEPENDENCY_MISSING_REASON,
         capabilities: {
           create: false,
           routeWindow: false,
@@ -287,82 +263,16 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
       return this.getActiveDisplay()!;
     }
     const detected = await this.detectBackend();
-    if (!detected || detected.kind === 'missing-xauth') {
+    if (!detected) {
       throw new AiVirtualDisplayError(
         'VIRTUAL_DISPLAY_DEPENDENCY_MISSING',
-        detected?.kind === 'missing-xauth'
-          ? LINUX_XVFB_XAUTH_MISSING_REASON
-          : LINUX_DEPENDENCY_MISSING_REASON,
+        LINUX_DEPENDENCY_MISSING_REASON,
       );
     }
     if (detected.kind === 'hyprland') {
       return this.createHyprland(detected.python, detected.script, options, onUnexpectedExit);
     }
-    return this.createXvfb(detected.xvfb, detected.xauth, options, onUnexpectedExit);
-  }
-
-  private sendHyprlandCommand(
-    child: LinuxHelperProcess,
-    payload: Record<string, unknown>,
-  ): Promise<Record<string, unknown>> {
-    const run = async () =>
-      new Promise<Record<string, unknown>>((resolve, reject) => {
-        let buffer = '';
-        const cleanup = () => {
-          clearTimeout(timer);
-          child.stdout.off('data', onData);
-          child.off('exit', onExit);
-          child.off('error', onExit);
-        };
-        const onExit = () => {
-          cleanup();
-          reject(
-            new AiVirtualDisplayError(
-              'VIRTUAL_DISPLAY_UNAVAILABLE',
-              'Linux Hyprland AI virtual display helper exited unexpectedly.',
-            ),
-          );
-        };
-        const onData = (chunk: Buffer | string) => {
-          buffer += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
-          if (buffer.length > 32_768) {
-            onExit();
-            return;
-          }
-          const nl = buffer.indexOf('\n');
-          if (nl === -1) return;
-          const line = buffer.slice(0, nl).trim();
-          cleanup();
-          try {
-            const parsed = JSON.parse(line) as Record<string, unknown>;
-            resolve(parsed);
-          } catch {
-            reject(
-              new AiVirtualDisplayError(
-                'VIRTUAL_DISPLAY_UNAVAILABLE',
-                'Invalid reply from Linux Hyprland AI virtual display helper.',
-              ),
-            );
-          }
-        };
-        const timer = setTimeout(() => {
-          cleanup();
-          reject(
-            new AiVirtualDisplayError(
-              'VIRTUAL_DISPLAY_UNAVAILABLE',
-              'Timed out waiting for Linux Hyprland AI virtual display helper.',
-            ),
-          );
-        }, HELPER_REPLY_TIMEOUT_MS);
-        child.stdout.on('data', onData);
-        child.once('exit', onExit);
-        child.once('error', onExit);
-        child.stdin.write(`${JSON.stringify(payload)}\n`);
-      });
-
-    const next = this.requestQueue.catch(() => undefined).then(run);
-    this.requestQueue = next;
-    return next;
+    return this.createXvfb(detected.xvfb, options, onUnexpectedExit);
   }
 
   private async createHyprland(
@@ -372,8 +282,14 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
     onUnexpectedExit: () => void,
   ): Promise<AiVirtualDisplayInfo> {
     const child = this.deps.spawnProcess(python, ['-I', '-u', script], { env: this.deps.env });
+    const rpc = new HelperRpcClient(
+      child,
+      'Linux Hyprland AI virtual display helper',
+      this.deps.helperReplyTimeoutMs,
+    );
     this.closing = false;
     this.child = child;
+    this.helperRpc = rpc;
     this.activeMode = 'hyprland';
     child.stderr?.resume();
 
@@ -381,9 +297,11 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
       const wasActive = this.child === child;
       if (wasActive) {
         this.child = null;
+        this.helperRpc = null;
         this.activeDisplay = null;
         this.activeMode = null;
       }
+      rpc.dispose();
       if (!this.closing && wasActive) onUnexpectedExit();
     };
     child.on('error', handleExit);
@@ -391,7 +309,7 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
     child.stdin.on('error', handleExit);
 
     try {
-      const reply = await this.sendHyprlandCommand(child, {
+      const reply = await rpc.send({
         op: 'create',
         width: options.width,
         height: options.height,
@@ -442,7 +360,6 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
 
   private async createXvfb(
     xvfbBin: string,
-    xauthBin: string,
     options: AiVirtualDisplayCreateOptions,
     onUnexpectedExit: () => void,
   ): Promise<AiVirtualDisplayInfo> {
@@ -455,12 +372,18 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
     try {
       authDir = await this.deps.mkdtemp(path.join(os.tmpdir(), 'cindy-xvfb-'));
       authFile = path.join(authDir, 'Xauthority');
-      await this.deps.writeFile(authFile, '', 0o600);
-      const cookie = this.deps.randomHex(16);
-      await this.deps.exec(xauthBin, ['-f', authFile, 'add', displayStr, '.', cookie], {
-        timeout: 5_000,
-        env: this.deps.env,
-      });
+      const cookieHex = this.deps.randomHex(16);
+      if (!/^[0-9a-fA-F]{32}$/.test(cookieHex)) {
+        throw new Error('Invalid Xauthority cookie');
+      }
+      // Write standard libXau binary Xauthority directly with 0o600 permissions
+      // so the MIT-MAGIC-COOKIE-1 secret never appears in any child process argv.
+      const authData = encodeXauthorityRecords(
+        String(displayNum),
+        Buffer.from(cookieHex, 'hex'),
+        this.deps.hostname(),
+      );
+      await this.deps.writeFile(authFile, authData, 0o600);
     } catch {
       if (authDir) await this.deps.rm(authDir).catch(() => undefined);
       throw new AiVirtualDisplayError(
@@ -560,7 +483,14 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
       );
     }
     if (this.activeMode === 'hyprland') {
-      const reply = await this.sendHyprlandCommand(this.child, {
+      const rpc = this.helperRpc;
+      if (!rpc) {
+        throw new AiVirtualDisplayError(
+          'VIRTUAL_DISPLAY_NOT_ACTIVE',
+          'Start the AI virtual display before moving a window onto it.',
+        );
+      }
+      const reply = await rpc.send({
         op: 'move-window',
         ...(options.pid ? { pid: options.pid } : {}),
         ...(options.windowId ? { windowId: options.windowId } : {}),
@@ -594,14 +524,17 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
 
   async destroy(): Promise<void> {
     const child = this.child;
+    const rpc = this.helperRpc;
     const mode = this.activeMode;
     const authDir = this.authDir;
     this.closing = true;
     this.child = null;
+    this.helperRpc = null;
     this.activeDisplay = null;
     this.activeMode = null;
     this.authDir = null;
     this.authFile = null;
+    rpc?.dispose();
 
     if (child) {
       await new Promise<void>((resolve) => {
