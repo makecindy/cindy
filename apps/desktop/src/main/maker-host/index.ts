@@ -458,7 +458,11 @@ import {
   mapCodexAppServerModelsToCatalog,
 } from './codex-model-discovery.js';
 import { codexCatalogVersion } from '../agent-binaries/codexCatalogVersion.js';
-import { prepareSharedProjectSkillLinks } from './shared-global-skills.js';
+import {
+  createProjectSkillLinksPrepHandoff,
+  prepareSharedProjectSkillLinks,
+  type ProjectSkillLinksPrepHandoffToken,
+} from './shared-global-skills.js';
 import { followReferenceModelPricingAfterProviderChange } from '../usage/referenceModelPricing.js';
 import {
   DESKTOP_CAPABILITY_ROUTING_POLICY,
@@ -497,6 +501,8 @@ const AGENT_APP_UPDATE_TURN_DRAIN_MS = 2 * 60 * 1000;
 const pendingBotRuntimeSnapshots = new Map<string, BotProfileRuntimeSnapshot>();
 // Maker copies start options for every runtime, including rebuilds of one task.
 const worktreeRuntimeLeases = new WeakMap<object, WorktreeRuntimeLease>();
+const projectSkillLinksPrepHandoff = createProjectSkillLinksPrepHandoff();
+const pendingProjectSkillLinksTokens = new WeakMap<object, ProjectSkillLinksPrepHandoffToken>();
 let botRuntimeResourcePreflight:
   | ((opts: MakerSessionCreateOpts) => Promise<BotProfileRuntimeSnapshot | null>)
   | null = null;
@@ -2826,6 +2832,10 @@ export function getMaker(): Maker {
               workingDir: createOpts.workingDir,
             });
             skillLinksChanged = result.changed;
+            pendingProjectSkillLinksTokens.set(
+              opts,
+              projectSkillLinksPrepHandoff.offer(createOpts.agentKind, createOpts.workingDir, result),
+            );
             for (const warning of result.warningsToReport) {
               desktopMakerLogger.warn('shared project skill link warning', {
                 workingDir: createOpts.workingDir,
@@ -2865,6 +2875,11 @@ export function getMaker(): Maker {
             _mcpProviders[companionToolAgentKind(createOpts.agentKind)] ?? []);
         },
         onBeforeStart: async ({ agentKind, workingDir, remoteHostId }) => {
+          // Consume immediately before any await so an aborted/throwing pre-start
+          // hook cannot leave this session's handoff entry behind for a sibling start.
+          const handedOff = !remoteHostId && workingDir
+            ? projectSkillLinksPrepHandoff.consume(agentKind, workingDir)
+            : null;
           // 延迟记忆重启 pending 时,本地 Codex 新会话加入 shared host 前先尝试
           // 兑现(其它会话全空闲才会真的重启;仍 busy 则放行,残余窗口见
           // deferredCodexRestart.ts 模块注释)。
@@ -2873,20 +2888,31 @@ export function getMaker(): Maker {
           }
           // SSH remote 的 workingDir 属于远端文件系统，本机不能为它创建兼容链接。
           if (remoteHostId || !workingDir) return;
-          const result = await prepareSharedProjectSkillLinks({ workingDir });
-          for (const warning of result.warningsToReport) {
-            desktopMakerLogger.warn('shared project skill link warning', {
-              workingDir,
-              warning,
-            });
+          let skillLinksChanged: boolean;
+          if (handedOff) {
+            skillLinksChanged = handedOff.changed;
+          } else {
+            const result = await prepareSharedProjectSkillLinks({ workingDir });
+            skillLinksChanged = result.changed;
+            for (const warning of result.warningsToReport) {
+              desktopMakerLogger.warn('shared project skill link warning', {
+                workingDir,
+                warning,
+              });
+            }
           }
           // Codex app-server 会按 cwd 缓存 skills/list；本轮新建链接后必须在
           // startSession 前失效缓存，确保首个 session 就能使用刚共享的 Skill。
-          if (agentKind === 'codex' && result.changed) {
+          if (agentKind === 'codex' && skillLinksChanged) {
             await codexAgent.listAgentSkills({ workingDir, forceReload: true });
           }
         },
         onStartSucceeded: async (sessionId, opts) => {
+          const pendingToken = pendingProjectSkillLinksTokens.get(opts);
+          if (pendingToken) {
+            projectSkillLinksPrepHandoff.cancel(pendingToken);
+            pendingProjectSkillLinksTokens.delete(opts);
+          }
           const createOpts = opts as MakerSessionCreateOpts;
           markOrcaMcpHydratedIfNeeded(sessionId, createOpts);
           if (createOpts.orcaRole === 'worker') {
@@ -2908,6 +2934,11 @@ export function getMaker(): Maker {
           }
         },
         onStartFailed: async ({ sessionId, options, stage, error, runtimeMayBeAlive }) => {
+          const pendingToken = pendingProjectSkillLinksTokens.get(options);
+          if (pendingToken) {
+            projectSkillLinksPrepHandoff.cancel(pendingToken);
+            pendingProjectSkillLinksTokens.delete(options);
+          }
           const lease = worktreeRuntimeLeases.get(options);
           if (lease && !runtimeMayBeAlive) {
             await releaseWorktreeRuntimeLease(lease).catch((error) => {

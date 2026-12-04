@@ -18,6 +18,7 @@ import * as globalSkills from '../maker-host/shared-global-skills';
 import { createSharedGlobalSkillsPreparation } from '../maker-host/sharedGlobalSkillsPreparationCore';
 
 import {
+  createProjectSkillLinksPrepHandoff,
   prepareSharedGlobalSkillLinks,
   prepareSharedProjectSkillLinks,
   projectWorkingDirFromSkillPath,
@@ -27,6 +28,7 @@ import {
   sharedGlobalSkillLinksFingerprint,
   sharedGlobalSkillsPaths,
   sharedProjectSkillsPaths,
+  type SharedProjectSkillLinksResult,
 } from '../maker-host/shared-global-skills';
 
 let tmpDirs: string[] = [];
@@ -1229,5 +1231,56 @@ describe('projectWorkingDirFromSkillPath', () => {
     ).toBe(projectRoot);
     expect(projectWorkingDirFromSkillPath(path.join(projectRoot, 'skills', 'my-skill')))
       .toBeNull();
+  });
+});
+
+describe('createProjectSkillLinksPrepHandoff', () => {
+  const makeResult = (workingDir: string, changed: boolean): SharedProjectSkillLinksResult => ({
+    ...sharedProjectSkillsPaths(workingDir),
+    changed,
+    actions: [],
+    warnings: [],
+    warningsToReport: [],
+    persistentWarnings: [],
+  });
+
+  // Startup perf regression: hands off prepareStartOptions' project skill link result
+  // once to onBeforeStart (preserving changed=true for Codex skills/list invalidation)
+  // while isolating distinct (agentKind, workingDir) pairs. Unit tier.
+  it('hands off one prepared result per (agentKind, workingDir) and preserves changed=true once', () => {
+    const handoff = createProjectSkillLinksPrepHandoff();
+    const projectDir = path.resolve(path.sep, 'projects', 'demo');
+    const changedResult = makeResult(projectDir, true);
+
+    handoff.offer('codex', projectDir, changedResult);
+
+    // Different agent or different directory must not consume Codex's entry.
+    expect(handoff.consume('claude-code', projectDir)).toBeNull();
+    expect(handoff.consume('codex', path.resolve(path.sep, 'projects', 'other'))).toBeNull();
+
+    // Matching (agentKind, workingDir) receives changed=true once, then empties.
+    expect(handoff.consume('codex', path.join(projectDir, '.'))).toBe(changedResult);
+    expect(handoff.consume('codex', projectDir)).toBeNull();
+  });
+
+  // Startup perf regression: cancelling an aborted prepareStartOptions token must remove
+  // only that token and keep concurrent FIFO handoffs intact. Unit tier.
+  it('cancels only the aborted startup token without dropping sibling FIFO handoffs', () => {
+    const handoff = createProjectSkillLinksPrepHandoff();
+    const projectDir = path.resolve(path.sep, 'projects', 'demo');
+    const abortedResult = makeResult(projectDir, true);
+    const liveResult = makeResult(projectDir, false);
+
+    const abortedToken = handoff.offer('codex', projectDir, abortedResult);
+    const liveToken = handoff.offer('codex', projectDir, liveResult);
+
+    handoff.cancel(abortedToken);
+    // Repeated cancel is a no-op.
+    handoff.cancel(abortedToken);
+
+    expect(handoff.consume('codex', projectDir)).toBe(liveResult);
+    // Cancelling an already consumed token is a no-op.
+    handoff.cancel(liveToken);
+    expect(handoff.consume('codex', projectDir)).toBeNull();
   });
 });

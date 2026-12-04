@@ -1367,3 +1367,55 @@ export async function prepareSharedProjectSkillLinks(
 
   return { ...result, warningsToReport };
 }
+
+export interface ProjectSkillLinksPrepHandoffToken {
+  readonly key: string;
+}
+
+/**
+ * Hands off a just-completed `prepareSharedProjectSkillLinks` result from
+ * `prepareStartOptions` to the immediately following `onBeforeStart` hook for
+ * the same `(agentKind, workingDir)`.
+ *
+ * Avoids back-to-back duplicate directory stat/scan work during a single
+ * session start and preserves `changed: true` for Codex's `skills/list` cache
+ * invalidation (a second immediate scan would otherwise observe `changed: false`).
+ */
+export function createProjectSkillLinksPrepHandoff() {
+  const queues = new Map<
+    string,
+    Array<{ token: ProjectSkillLinksPrepHandoffToken; result: SharedProjectSkillLinksResult }>
+  >();
+  const keyOf = (agentKind: string, workingDir: string): string =>
+    `${agentKind}\0${normalizeForCompare(workingDir)}`;
+
+  return {
+    offer(
+      agentKind: string,
+      workingDir: string,
+      result: SharedProjectSkillLinksResult,
+    ): ProjectSkillLinksPrepHandoffToken {
+      const key = keyOf(agentKind, workingDir);
+      const token: ProjectSkillLinksPrepHandoffToken = { key };
+      const queue = queues.get(key) ?? [];
+      queue.push({ token, result });
+      queues.set(key, queue);
+      return token;
+    },
+    consume(agentKind: string, workingDir: string): SharedProjectSkillLinksResult | null {
+      const key = keyOf(agentKind, workingDir);
+      const queue = queues.get(key);
+      if (!queue || queue.length === 0) return null;
+      const next = queue.shift()!;
+      if (queue.length === 0) queues.delete(key);
+      return next.result;
+    },
+    cancel(token: ProjectSkillLinksPrepHandoffToken): void {
+      const queue = queues.get(token.key);
+      if (!queue) return;
+      const index = queue.findIndex((entry) => entry.token === token);
+      if (index >= 0) queue.splice(index, 1);
+      if (queue.length === 0) queues.delete(token.key);
+    },
+  };
+}
