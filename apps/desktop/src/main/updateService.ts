@@ -105,6 +105,7 @@ import { linuxPasswordStoreRelaunchArgs } from './linuxPasswordStore';
 import { CURRENT_CINDY_REGION } from '../shared/brandRegion';
 import { disposeAndroidAdb } from './mcp-integrations/android';
 import { getGhostNodeRuntimeBroker } from './cindy-brain/index';
+import { prepareRemoteDaemonForDesktopUpgrade } from './remote-daemon-bridge/index.desktop.js';
 import { cleanOldUpdateFiles } from './updateArtifacts';
 import {
   checkWindowsUpdaterPrerequisites,
@@ -2283,6 +2284,9 @@ async function executeRelaunchUnguarded(
   if (readyVersion) {
     cancelStartupBinaryUpdateCheck = writeStartupBinaryUpdateMarker(app.getPath('userData'), readyVersion);
   }
+  // Notify the independent Cindy Remote Daemon (if attached) that Desktop is
+  // restarting for an upgrade so active remote desktop sessions stay untouched.
+  prepareRemoteDaemonForDesktopUpgrade(readyVersion ?? app.getVersion());
 
   switch (process.platform) {
     case 'win32':

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import fc from 'fast-check';
 import { HistoryViewController } from '../historyViewController.js';
 import type { HistoryMessageSource, HistoryViewPage } from '../historyView.js';
 
@@ -150,5 +151,95 @@ describe('history pagination feedback', () => {
     ]);
     expect(JSON.stringify(diagnostic.mock.calls)).not.toContain('secret');
     expect(view.getSnapshot().error).toBeTruthy();
+  });
+});
+
+/*
+ * 测试价值（properties from fix history）
+ * - 生产入口与可观察结果：`HistoryViewController.refresh()` / `refresh(true)`（桌面与手机共用的历史
+ *   阅读窗口）；用户看到的消息窗口 `getSnapshot().items/hasMore/nextCursor`。
+ * - Bug 依据：d51754316e6（后台刷新丢掉已缓存的旧页）、d86b76f47d4（最新页与缓存窗口之间断档时
+ *   不补读，旧窗口被替换）、fb712ef5cca（同一时间戳的断档被当成边界，停止补读）。
+ * - 现有覆盖缺口：上面的表驱动只覆盖一个固定的 3+5 条断档；这里按「Host 历史是一个只追加的
+ *   列表」的参考模型，随机交错追加、读最新页、读更旧页、运行中工作组换 key，以及可变页长和
+ *   大量相同时间戳。
+ * - 性质：每次读完，窗口是 Host 历史的一段连续区间（不丢、不重、不乱序）；读最新页后窗口到达
+ *   历史末尾；hasMore/nextCursor 与区间起点一致；已读过的旧消息不会因为读最新页而丢失。
+ * - 最小失败输入（回退 fb712ef5cca）：两条同一时间戳的消息，页长 1，先读最新页、再追加 2 条后
+ *   读最新页 —— 旧窗口被丢弃。
+ * - tier：unit（内存 transport，无真实等待）；实测耗时：整文件约 1 s。
+ */
+describe('history reading window properties from fix history', () => {
+  type HostItem = { source: string; key: string; at: number; work: boolean };
+  type Op = { kind: 'append'; count: number; sameTime: boolean } | { kind: 'latest' } | { kind: 'older' }
+    | { kind: 'complete'; index: number };
+
+  const toViewItem = (item: HostItem): HistoryViewPage<HistoryMessageSource>['items'][number] => item.work
+    ? { type: 'work', key: item.key, summary: { key: item.key, firstMessageId: item.source, lastMessageId: item.source,
+      startedAtMs: item.at, endedAtMs: item.at, isStreaming: item.key.startsWith('run:'), messageCount: 1, toolCount: 1,
+      revision: item.key } }
+    : { type: 'messages', key: item.key, messages: [{ id: item.source, clientId: `c-${item.source}`, role: 'assistant',
+      content: item.source, createdAt: new Date(item.at).toISOString() }] };
+  const sourceOf = (item: HistoryViewPage<HistoryMessageSource>['items'][number]) => item.type === 'work'
+    ? item.summary.firstMessageId : item.messages[0].id;
+
+  const opArb: fc.Arbitrary<Op> = fc.oneof(
+    { weight: 3, arbitrary: fc.record({ kind: fc.constant('append' as const), count: fc.integer({ min: 1, max: 6 }), sameTime: fc.boolean() }) },
+    { weight: 3, arbitrary: fc.constant({ kind: 'latest' as const }) },
+    { weight: 2, arbitrary: fc.constant({ kind: 'older' as const }) },
+    { weight: 1, arbitrary: fc.record({ kind: fc.constant('complete' as const), index: fc.nat() }) },
+  );
+
+  it('keeps a contiguous, gap-free window of the append-only host history across refreshes', async () => {
+    await fc.assert(fc.asyncProperty(
+      fc.integer({ min: 1, max: 6 }),
+      fc.array(fc.integer({ min: 1, max: 4 }), { minLength: 1, maxLength: 8 }),
+      fc.array(opArb, { minLength: 1, maxLength: 12 }),
+      fc.boolean(),
+      async (initial, pageSizes, ops, sameTimeStart) => {
+        const host: HostItem[] = [];
+        let clock = 1_700_000_000_000;
+        const append = (count: number, sameTime: boolean) => {
+          for (let index = 0; index < count; index += 1) {
+            if (!sameTime) clock += 1000;
+            const n = host.length;
+            const work = n % 3 === 1;
+            host.push({ source: `m${n}`, key: work ? `run:m${n}` : `msg:m${n}`, at: clock, work });
+          }
+        };
+        append(initial, sameTimeStart);
+        let reads = 0;
+        const page = vi.fn(async (before?: string): Promise<HistoryViewPage<HistoryMessageSource>> => {
+          const size = pageSizes[reads++ % pageSizes.length];
+          const end = before === undefined ? host.length : Number(before);
+          const start = Math.max(0, end - size);
+          return { version: 1, items: host.slice(start, end).map(toViewItem), hasMore: start > 0,
+            nextCursor: start > 0 ? String(start) : null };
+        });
+        const view = new HistoryViewController<HistoryMessageSource>({ page, details: vi.fn(), expanded: vi.fn(async () => undefined) });
+        let windowStart = Number.POSITIVE_INFINITY;
+        for (const op of [{ kind: 'latest' } as Op, ...ops]) {
+          if (op.kind === 'append') { append(op.count, op.sameTime); continue; }
+          if (op.kind === 'complete') {
+            const item = host[op.index % host.length];
+            if (item.work) item.key = item.key.replace(/^run:/, 'done:');
+            continue;
+          }
+          await view.refresh(op.kind === 'older');
+          const snapshot = view.getSnapshot();
+          expect(snapshot.error).toBeNull();
+          const sources = snapshot.items.map(sourceOf);
+          const start = host.findIndex((item) => item.source === sources[0]);
+          // Contiguous slice of the host history: no gap, duplicate or reordering.
+          expect(sources).toEqual(host.slice(start, start + sources.length).map((item) => item.source));
+          if (op.kind === 'latest') expect(start + sources.length).toBe(host.length);
+          expect(snapshot.hasMore).toBe(start > 0);
+          expect(snapshot.nextCursor).toBe(start > 0 ? String(start) : null);
+          // Older rows already read are never dropped by a later refresh.
+          expect(start).toBeLessThanOrEqual(windowStart);
+          windowStart = start;
+        }
+      },
+    ), { seed: 0x6a01, numRuns: 300 });
   });
 });

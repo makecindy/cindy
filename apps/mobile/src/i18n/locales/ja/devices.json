@@ -151,7 +151,20 @@
         "failed": "「{{name}}」の Cindy を更新できませんでした。"
       }
     },
-    "systemSection": "システムとバージョン"
+    "systemSection": "システムとバージョン",
+    "wol": {
+      "wakeButton": "リモート起動",
+      "wakeA11y": "LAN 経由で {{name}} を起動",
+      "wakingShort": "起動中…",
+      "waitingShort": "接続待ち…",
+      "feedback": {
+        "alreadyOnline": "「{{name}}」はすでにオンラインです。",
+        "proxyUpdateRequired": "Wake-on-LAN を使用するには、同じ LAN 内のオンラインコンピューターの Cindy をアップデートしてください。",
+        "rateLimited": "起動リクエストが多すぎます。しばらくしてから再試行してください。",
+        "noLanProxy": "同じ LAN 内にこのデバイスを起動できるオンラインの Cindy コンピューターがありません。",
+        "failed": "「{{name}}」を起動できませんでした。"
+      }
+    }
   },
   "common": {
     "cancel": "キャンセル",

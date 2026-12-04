@@ -115,7 +115,7 @@ enum IncomingShareSlot {
   static var snapshot: Data?
   static var cancelledSnapshot: Data?
   static var fail = false
-  static func withDefaults<T>(group: String, _ action: (()) throws -> T) rethrows -> T {
+  static func withStorage<T>(group: String, _ action: (()) throws -> T) rethrows -> T {
     try action(())
   }
   static func cancel(_ expected: Data, in: Void) throws -> Bool {

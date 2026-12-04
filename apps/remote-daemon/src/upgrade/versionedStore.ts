@@ -1,0 +1,455 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import {
+  buildRemoteDaemonPaths,
+  isSafeVersionString,
+  versionDirectoryFor,
+  type RemoteDaemonPaths,
+} from '../paths.js';
+
+export interface PersistedUpgradeRecord {
+  stagedVersion: string | null;
+  stagedSha256: string | null;
+  stagedAt: number | null;
+  activeVersion: string | null;
+  previousVersion: string | null;
+  pendingCommitVersion: string | null;
+  applyAttempts: number;
+  lastRollbackAt: number | null;
+}
+
+const DEFAULT_UPGRADE_RECORD: PersistedUpgradeRecord = {
+  stagedVersion: null,
+  stagedSha256: null,
+  stagedAt: null,
+  activeVersion: null,
+  previousVersion: null,
+  pendingCommitVersion: null,
+  applyAttempts: 0,
+  lastRollbackAt: null,
+};
+
+/**
+ * Compare dotted semantic versions (e.g. "0.1.0" vs "0.2.0" or "0.1.10-beta.1").
+ * Returns 1 if a > b, -1 if a < b, 0 if equal.
+ */
+export function compareSemver(a: string, b: string): -1 | 0 | 1 {
+  const split = (v: string) => {
+    const [core, pre = ''] = v.trim().replace(/^v/i, '').split('-', 2);
+    const nums = core.split('.').map((part) => {
+      const parsed = Number.parseInt(part, 10);
+      return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+    });
+    return { nums, pre };
+  };
+  const va = split(a);
+  const vb = split(b);
+  const len = Math.max(va.nums.length, vb.nums.length, 3);
+  for (let i = 0; i < len; i++) {
+    const na = va.nums[i] ?? 0;
+    const nb = vb.nums[i] ?? 0;
+    if (na > nb) return 1;
+    if (na < nb) return -1;
+  }
+  if (va.pre === vb.pre) return 0;
+  // Release beats pre-release of the same core version.
+  if (!va.pre && vb.pre) return 1;
+  if (va.pre && !vb.pre) return -1;
+  return va.pre > vb.pre ? 1 : -1;
+}
+
+/**
+ * Deterministic SHA-256 digest of a directory tree (relative POSIX paths + file contents).
+ * Rejects symlinks inside release payloads so a staged release cannot escape its version root.
+ */
+export async function computeDirectorySha256(dirPath: string): Promise<string> {
+  const root = path.resolve(dirPath);
+  const entries: string[] = [];
+
+  async function walk(current: string): Promise<void> {
+    const dirents = await fs.readdir(current, { withFileTypes: true });
+    dirents.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const dirent of dirents) {
+      const full = path.join(current, dirent.name);
+      if (dirent.isSymbolicLink()) {
+        throw new Error(`STAGED_RELEASE_SYMLINK_REJECTED: ${dirent.name}`);
+      }
+      if (dirent.isDirectory()) {
+        await walk(full);
+      } else if (dirent.isFile()) {
+        entries.push(full);
+      }
+    }
+  }
+
+  await walk(root);
+  const hash = crypto.createHash('sha256');
+  for (const file of entries) {
+    const rel = path.relative(root, file).split(path.sep).join('/');
+    hash.update(`F:${rel}\0`);
+    const bytes = await fs.readFile(file);
+    hash.update(String(bytes.length));
+    hash.update('\0');
+    hash.update(bytes);
+    hash.update('\n');
+  }
+  return hash.digest('hex');
+}
+
+async function copyDirectoryVerified(srcDir: string, dstDir: string): Promise<void> {
+  await fs.mkdir(dstDir, { recursive: true });
+  const dirents = await fs.readdir(srcDir, { withFileTypes: true });
+  for (const dirent of dirents) {
+    if (dirent.isSymbolicLink()) {
+      throw new Error(`STAGED_RELEASE_SYMLINK_REJECTED: ${dirent.name}`);
+    }
+    const src = path.join(srcDir, dirent.name);
+    const dst = path.join(dstDir, dirent.name);
+    if (dirent.isDirectory()) {
+      await copyDirectoryVerified(src, dst);
+    } else if (dirent.isFile()) {
+      const stat = await fs.stat(src);
+      await fs.copyFile(src, dst);
+      await fs.chmod(dst, stat.mode & 0o777);
+    }
+  }
+}
+
+async function writeAtomicJson(filePath: string, value: unknown, mode = 0o600): Promise<void> {
+  await fs.mkdir(path.dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.${process.pid}.${crypto.randomUUID()}.tmp`;
+  await fs.writeFile(tmp, `${JSON.stringify(value, null, 2)}\n`, { encoding: 'utf8', mode });
+  await fs.rename(tmp, filePath);
+}
+
+async function swapSymlinkAtomic(linkPath: string, targetPath: string): Promise<void> {
+  const tmpLink = `${linkPath}.${process.pid}.${crypto.randomUUID()}.tmp`;
+  const type = process.platform === 'win32' ? 'junction' : 'dir';
+  await fs.symlink(targetPath, tmpLink, type);
+  try {
+    await fs.rename(tmpLink, linkPath);
+  } catch (err) {
+    // On Windows fs.rename cannot replace an existing directory junction atomically;
+    // unlink ONLY the junction reparse point (never recursive rm!) and retry rename cleanly.
+    if (process.platform === 'win32') {
+      try {
+        await fs.unlink(linkPath).catch(() => fs.rmdir(linkPath).catch(() => {}));
+        await fs.rename(tmpLink, linkPath);
+      } catch (retryErr) {
+        await fs.unlink(tmpLink).catch(() => fs.rmdir(tmpLink).catch(() => {}));
+        throw retryErr;
+      }
+    } else {
+      await fs.rm(tmpLink, { force: true }).catch(() => {});
+      throw err;
+    }
+  }
+}
+
+export class VersionedDaemonStore {
+  readonly paths: RemoteDaemonPaths;
+
+  constructor(root: string) {
+    this.paths = buildRemoteDaemonPaths(root);
+  }
+
+  async ensureLayout(): Promise<void> {
+    await fs.mkdir(this.paths.versionsDir, { recursive: true, mode: 0o700 });
+    await fs.mkdir(this.paths.stateDir, { recursive: true, mode: 0o700 });
+    await fs.mkdir(this.paths.logsDir, { recursive: true, mode: 0o700 });
+  }
+
+  async readUpgradeRecord(): Promise<PersistedUpgradeRecord> {
+    try {
+      const raw = await fs.readFile(this.paths.upgradeStateFile, 'utf8');
+      const parsed = JSON.parse(raw) as Partial<PersistedUpgradeRecord>;
+      return { ...DEFAULT_UPGRADE_RECORD, ...parsed };
+    } catch {
+      return { ...DEFAULT_UPGRADE_RECORD };
+    }
+  }
+
+  async writeUpgradeRecord(record: PersistedUpgradeRecord): Promise<void> {
+    await this.ensureLayout();
+    await writeAtomicJson(this.paths.upgradeStateFile, record, 0o600);
+  }
+
+  async readActiveVersion(): Promise<string | null> {
+    try {
+      const raw = await fs.readFile(this.paths.currentPointerFile, 'utf8');
+      const parsed = JSON.parse(raw) as { version?: unknown };
+      if (typeof parsed.version === 'string' && isSafeVersionString(parsed.version)) {
+        return parsed.version;
+      }
+    } catch {
+      /* fallback to symlink */
+    }
+    try {
+      const resolved = await fs.readlink(this.paths.currentLink);
+      const base = path.basename(resolved);
+      return isSafeVersionString(base) ? base : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Stage a new release into `versions/<version>` after SHA-256 verification.
+   * Never mutates the currently running version directory.
+   */
+  async stageVersion(params: {
+    version: string;
+    sourceDir: string;
+    expectedSha256: string;
+    runningVersion: string;
+    allowSameOrOlder?: boolean;
+    nowMs?: number;
+  }): Promise<PersistedUpgradeRecord> {
+    const { version, sourceDir, runningVersion, allowSameOrOlder = false } = params;
+    const expectedSha = params.expectedSha256.trim().toLowerCase();
+    if (!isSafeVersionString(version)) {
+      throw new Error(`INVALID_DAEMON_VERSION: ${version}`);
+    }
+    if (!/^[0-9a-f]{64}$/.test(expectedSha)) {
+      throw new Error('INVALID_DAEMON_SHA256');
+    }
+    if (!allowSameOrOlder && compareSemver(version, runningVersion) <= 0) {
+      throw new Error(`NON_UPGRADE_VERSION: running=${runningVersion} candidate=${version}`);
+    }
+
+    await this.ensureLayout();
+    const targetDir = versionDirectoryFor(this.paths, version);
+
+    // Verify source before copying, and verify again inside our private staging dir
+    // before atomic publish so a TOCTOU swap in sourceDir cannot slip past verification.
+    const stagingDir = path.join(
+      this.paths.versionsDir,
+      `.staging-${process.pid}-${crypto.randomUUID()}`,
+    );
+    try {
+      await copyDirectoryVerified(sourceDir, stagingDir);
+      const hasEntry = await fs
+        .stat(path.join(stagingDir, 'daemon.mjs'))
+        .then((s) => s.isFile())
+        .catch(() => false);
+      if (!hasEntry) {
+        throw new Error('STAGED_RELEASE_MISSING_ENTRY: daemon.mjs not found');
+      }
+      const actualSha = await computeDirectorySha256(stagingDir);
+      if (actualSha !== expectedSha) {
+        throw new Error(`SHA256_MISMATCH: expected=${expectedSha} actual=${actualSha}`);
+      }
+
+      // If an earlier copy of this exact version already exists, replace it only if not running.
+      if (version === runningVersion) {
+        throw new Error('CANNOT_OVERWRITE_RUNNING_VERSION');
+      }
+      const existing = await fs
+        .stat(targetDir)
+        .then(() => true)
+        .catch(() => false);
+      if (existing) {
+        const existingSha = await computeDirectorySha256(targetDir).catch(() => '');
+        if (existingSha !== expectedSha) {
+          await fs.rm(targetDir, { recursive: true, force: true });
+          await fs.rename(stagingDir, targetDir);
+        } else {
+          await fs.rm(stagingDir, { recursive: true, force: true });
+        }
+      } else {
+        await fs.rename(stagingDir, targetDir);
+      }
+    } catch (err) {
+      await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
+      throw err;
+    }
+
+    const record = await this.readUpgradeRecord();
+    const next: PersistedUpgradeRecord = {
+      ...record,
+      activeVersion: record.activeVersion ?? runningVersion,
+      stagedVersion: version,
+      stagedSha256: expectedSha,
+      stagedAt: params.nowMs ?? Date.now(),
+      applyAttempts: 0,
+    };
+    await this.writeUpgradeRecord(next);
+    return next;
+  }
+
+  /**
+   * Atomically switch `current` -> `versions/<targetVersion>` and record `previous`
+   * for automatic rollback if the new daemon fails its startup health check.
+   * Accepts an optional synchronous `canActivate` gate checked AFTER SHA-256 verification
+   * and immediately BEFORE mutating `current`/`upgrade-state.json`.
+   */
+  async activateStagedVersion(
+    runningVersion: string,
+    canActivate?: () => boolean,
+  ): Promise<{
+    activatedVersion: string;
+    previousVersion: string;
+    activeDir: string;
+  }> {
+    const record = await this.readUpgradeRecord();
+    const targetVersion = record.stagedVersion;
+    if (!targetVersion || !isSafeVersionString(targetVersion)) {
+      throw new Error('NO_STAGED_VERSION');
+    }
+    const targetDir = versionDirectoryFor(this.paths, targetVersion);
+    if (record.stagedSha256) {
+      const actual = await computeDirectorySha256(targetDir);
+      if (actual !== record.stagedSha256) {
+        throw new Error('STAGED_VERSION_CORRUPTED');
+      }
+    }
+    if (canActivate && !canActivate()) {
+      throw new Error('ACTIVATION_ABORTED_BUSY');
+    }
+
+    const prevVersion =
+      isSafeVersionString(runningVersion) &&
+      runningVersion !== '0.0.0' &&
+      runningVersion !== targetVersion
+        ? runningVersion
+        : record.activeVersion && record.activeVersion !== targetVersion
+          ? record.activeVersion
+          : runningVersion;
+    const prevDir = versionDirectoryFor(this.paths, prevVersion);
+    const prevExists = await fs
+      .stat(prevDir)
+      .then(() => true)
+      .catch(() => false);
+
+    if (prevExists) {
+      await swapSymlinkAtomic(this.paths.previousLink, prevDir);
+      await writeAtomicJson(this.paths.previousPointerFile, { version: prevVersion }, 0o600);
+    }
+
+    await swapSymlinkAtomic(this.paths.currentLink, targetDir);
+    await writeAtomicJson(this.paths.currentPointerFile, { version: targetVersion }, 0o600);
+
+    const next: PersistedUpgradeRecord = {
+      ...record,
+      activeVersion: targetVersion,
+      previousVersion: prevExists ? prevVersion : record.previousVersion,
+      pendingCommitVersion: targetVersion,
+      // Reset boot attempt counter on activation; `evaluateStartupRollback` counts actual boot attempts.
+      applyAttempts: 0,
+    };
+    await this.writeUpgradeRecord(next);
+
+    return {
+      activatedVersion: targetVersion,
+      previousVersion: prevVersion,
+      activeDir: targetDir,
+    };
+  }
+
+  /**
+   * Revert an un-restarted activation back to `runningVersion` if activity arrived
+   * right after `current` was flipped. Preserves `stagedVersion` so it can retry when idle.
+   */
+  async revertPendingActivation(runningVersion: string): Promise<void> {
+    if (!isSafeVersionString(runningVersion)) return;
+    const runningDir = versionDirectoryFor(this.paths, runningVersion);
+    const exists = await fs
+      .stat(runningDir)
+      .then(() => true)
+      .catch(() => false);
+    if (!exists) return;
+    const record = await this.readUpgradeRecord();
+    await swapSymlinkAtomic(this.paths.currentLink, runningDir);
+    await writeAtomicJson(this.paths.currentPointerFile, { version: runningVersion }, 0o600);
+    await this.writeUpgradeRecord({
+      ...record,
+      activeVersion: runningVersion,
+      pendingCommitVersion: null,
+      applyAttempts: 0,
+    });
+  }
+
+  /**
+   * Called once a newly launched daemon passes its startup self-checks.
+   * Commits the upgrade and garbage-collects versions other than `current` and `previous`.
+   */
+  async commitRunningVersion(runningVersion: string): Promise<PersistedUpgradeRecord> {
+    const record = await this.readUpgradeRecord();
+    const next: PersistedUpgradeRecord = {
+      ...record,
+      activeVersion: runningVersion,
+      stagedVersion: record.stagedVersion === runningVersion ? null : record.stagedVersion,
+      stagedSha256: record.stagedVersion === runningVersion ? null : record.stagedSha256,
+      stagedAt: record.stagedVersion === runningVersion ? null : record.stagedAt,
+      pendingCommitVersion: null,
+      applyAttempts: 0,
+    };
+    await this.writeUpgradeRecord(next);
+    await this.pruneOldVersions([
+      runningVersion,
+      next.previousVersion,
+      next.stagedVersion,
+    ].filter((v): v is string => Boolean(v)));
+    return next;
+  }
+
+  /**
+   * Startup watchdog: if a newly activated version failed to commit after
+   * `maxAttempts` launches, roll `current` back to `previous` automatically.
+   */
+  async evaluateStartupRollback(params: {
+    maxAttempts?: number;
+    nowMs?: number;
+  } = {}): Promise<{ rolledBack: boolean; restoredVersion: string | null }> {
+    const maxAttempts = params.maxAttempts ?? 2;
+    const record = await this.readUpgradeRecord();
+    if (!record.pendingCommitVersion) {
+      return { rolledBack: false, restoredVersion: null };
+    }
+    if (record.applyAttempts < maxAttempts) {
+      // Count this startup attempt before health check commits.
+      await this.writeUpgradeRecord({
+        ...record,
+        applyAttempts: record.applyAttempts + 1,
+      });
+      return { rolledBack: false, restoredVersion: null };
+    }
+    const fallback = record.previousVersion;
+    if (!fallback || !isSafeVersionString(fallback)) {
+      return { rolledBack: false, restoredVersion: null };
+    }
+    const fallbackDir = versionDirectoryFor(this.paths, fallback);
+    const exists = await fs
+      .stat(fallbackDir)
+      .then(() => true)
+      .catch(() => false);
+    if (!exists) {
+      return { rolledBack: false, restoredVersion: null };
+    }
+
+    await swapSymlinkAtomic(this.paths.currentLink, fallbackDir);
+    await writeAtomicJson(this.paths.currentPointerFile, { version: fallback }, 0o600);
+    await this.writeUpgradeRecord({
+      ...record,
+      activeVersion: fallback,
+      stagedVersion: null,
+      stagedSha256: null,
+      stagedAt: null,
+      pendingCommitVersion: null,
+      applyAttempts: 0,
+      lastRollbackAt: params.nowMs ?? Date.now(),
+    });
+    return { rolledBack: true, restoredVersion: fallback };
+  }
+
+  async pruneOldVersions(keepVersions: readonly string[]): Promise<void> {
+    const keep = new Set(keepVersions);
+    const entries = await fs.readdir(this.paths.versionsDir, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      if (keep.has(entry.name)) continue;
+      await fs.rm(path.join(this.paths.versionsDir, entry.name), { recursive: true, force: true }).catch(() => {});
+    }
+  }
+}

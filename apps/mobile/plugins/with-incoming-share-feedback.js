@@ -38,7 +38,7 @@ function patchShareFeedback(source) {
   }`);
   replace(
     "      self.extensionContext?.completeRequest(returningItems: nil)",
-    '      NSLog("[CindyShare] invalid extension input")\n      showShareFeedback(received: false)',
+    '      NSLog("[CindyShare] invalid extension input")\n      showShareFeedback(received: false, messageKey: "unreadableMessage")',
   );
   replace(
     "      if !payload.isEmpty {",
@@ -46,11 +46,11 @@ function patchShareFeedback(source) {
   );
   replace(
     "          self.close()\n          return",
-    "          cleanupSharedPayloads(payload)\n          showShareFeedback(received: false)\n          return",
+    "          cleanupSharedPayloads(payload)\n          showShareFeedback(received: false, messageKey: \"storageMessage\")\n          return",
   );
   replace(
     "        self.extensionContext?.completeRequest(returningItems: nil, completionHandler: nil)",
-    '        NSLog("[CindyShare] no shareable payload")\n        showShareFeedback(received: false)',
+    '        NSLog("[CindyShare] no shareable payload")\n        showShareFeedback(received: false, messageKey: "unreadableMessage")',
   );
   replace(
     "    openURL(url)\n    self.close()",
@@ -100,8 +100,8 @@ function patchShareFeedback(source) {
     }
     DispatchQueue.global(qos: .userInitiated).async {
       let result = Result {
-        try IncomingShareSlot.withDefaults(group: group) { defaults in
-          try IncomingShareSlot.cancel(snapshot, in: defaults)
+        try IncomingShareSlot.withStorage(group: group) { storage in
+          try IncomingShareSlot.cancel(snapshot, in: storage)
         }
       }
       DispatchQueue.main.async { finish(result) }

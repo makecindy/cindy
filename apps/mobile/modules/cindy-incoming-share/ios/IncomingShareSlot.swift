@@ -113,7 +113,7 @@ enum IncomingShareSlot {
 
   static func withLock<T>(at url: URL, wait: Bool = true, retryTimeoutMs: Int = 0, _ operation: () throws -> T) throws -> T {
     let fd = open(url.path, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
-    guard fd >= 0 else { throw POSIXError(.EIO) }
+    guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
     defer { close(fd) }
     // Synchronous JS callers must never block indefinitely behind the extension process,
     // but an explicit short retry window absorbs brief contention with background reads.
@@ -138,21 +138,43 @@ enum IncomingShareSlot {
     return try operation()
   }
 
-  static func withDefaults<T>(group: String, wait: Bool = true, retryTimeoutMs: Int = 0, _ operation: (UserDefaults) throws -> T) throws -> T {
-    guard let root = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group),
-          let defaults = UserDefaults(suiteName: group) else { throw POSIXError(.ENOENT) }
-    return try withLock(at: root.appendingPathComponent(".cindy-incoming-share.lock"), wait: wait, retryTimeoutMs: retryTimeoutMs) {
-      // Refresh the process cache while holding the same lock as the writer.
-      guard defaults.synchronize() else { throw POSIXError(.EIO) }
-      return try operation(defaults)
+  // Accessed under the shared lock. A zero-length file means the current slot
+  // has been consumed. It prevents a stale defaults value from resurfacing.
+  struct Storage {
+    let file: URL
+    let group: String
+
+    func snapshot() throws -> Data? {
+      do {
+        let bytes = try Data(contentsOf: file)
+        return bytes.isEmpty ? nil : bytes
+      } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+        guard let legacy = UserDefaults(suiteName: group) else { throw POSIXError(.ENOENT) }
+        return legacy.data(forKey: IncomingShareSlot.key)
+      }
+    }
+
+    func replace(with bytes: Data) throws {
+      try bytes.write(to: file, options: .atomic)
+      // Older versions stored the snapshot in shared preferences. The file is
+      // authoritative once published, even if preferences are unavailable.
+      UserDefaults(suiteName: group)?.removeObject(forKey: IncomingShareSlot.key)
+    }
+
+    func clear(_ expected: Data) throws -> Bool {
+      guard try snapshot() == expected else { return false }
+      try replace(with: Data())
+      return true
     }
   }
 
-  static func clear(_ expected: Data, from defaults: UserDefaults) throws -> Bool {
-    guard defaults.data(forKey: key) == expected else { return false }
-    defaults.removeObject(forKey: key)
-    guard defaults.synchronize() else { throw POSIXError(.EIO) }
-    return true
+  static func withStorage<T>(group: String, wait: Bool = true, retryTimeoutMs: Int = 0, _ operation: (Storage) throws -> T) throws -> T {
+    guard let root = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) else {
+      throw POSIXError(.ENOENT)
+    }
+    return try withLock(at: root.appendingPathComponent(".cindy-incoming-share.lock"), wait: wait, retryTimeoutMs: retryTimeoutMs) {
+      try operation(Storage(file: root.appendingPathComponent(".cindy-incoming-share.json"), group: group))
+    }
   }
 
   static func makeCancelledSnapshot(_ expected: Data) throws -> Data {
@@ -168,11 +190,9 @@ enum IncomingShareSlot {
   // Mark an unclaimed snapshot cancelled without deleting its copied files from
   // the extension process. The main app may already hold this batch in memory;
   // only the main app invalidates the batch and reclaims its files.
-  static func cancel(_ expected: Data, in defaults: UserDefaults) throws -> Bool {
-    guard defaults.data(forKey: key) == expected else { return false }
-    let cancelled = try makeCancelledSnapshot(expected)
-    defaults.set(cancelled, forKey: key)
-    guard defaults.synchronize() else { throw POSIXError(.EIO) }
+  static func cancel(_ expected: Data, in storage: Storage) throws -> Bool {
+    guard try storage.snapshot() == expected else { return false }
+    try storage.replace(with: makeCancelledSnapshot(expected))
     return true
   }
 
@@ -192,10 +212,7 @@ enum IncomingShareSlot {
   @discardableResult
   static func write(_ data: Data, group: String) throws -> Data {
     let snapshot = try makeSnapshot(data)
-    try withDefaults(group: group) { defaults in
-      defaults.set(snapshot, forKey: key)
-      guard defaults.synchronize() else { throw POSIXError(.EIO) }
-    }
+    try withStorage(group: group) { try $0.replace(with: snapshot) }
     return snapshot
   }
 }

@@ -76,3 +76,12 @@
 及持续有效的范围。Agent 等明确 enabled 后继续原工作，其余结果不授予权限。
 旧版／网络无响应如实报告，不猜测已批准，也不自动重复弹窗。拒绝、到期、并发请求与重复
 请求的处理见 [协议说明](../dev-rules/protocol-compatibility/device-link-remote-control-consent.md)。
+
+## 同局域网代理 WOL 远程唤醒（2026-12-03，提案，待维护者确认）
+
+`list_machines` 为离线同账号电脑附带可选 `wol` 字段（`canWake`、`proxyDeviceIds`、`proxyUpdateRequired`），
+不含原始 MAC。`wake_machine` 接受 `list_machines` 返回的精确设备 ID，通过同一局域网在线的同账号
+Cindy 电脑（或本机）经 `device-link:wol:wake:v1` 发送标准 102 字节 UDP 魔术包；CC/Codex 顶层可见，
+统一 helper 目录登记在 `devices.wol`（含 Pi）。共享任务、跨账号、手机与 SSH 目标一律拒绝；
+代理端校验账号归属、合法单播 MAC、同子网匹配与频控，旧代理端明确提示升级。详细协议见
+[局域网代理 WOL](../dev-rules/protocol-compatibility/device-link-wol.md)。
