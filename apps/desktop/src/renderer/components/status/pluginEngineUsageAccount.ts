@@ -10,6 +10,7 @@ import {
   type PluginQuotaModelRef,
   type PluginQuotaWindow,
 } from '@cindy/maker-shared/plugin-engine-quota';
+import { splitPluginUsageWindowLabel } from '@cindy/maker-shared/plugin-engine-usage';
 
 import type { UsageCardAccount } from './usageCardModel';
 
@@ -42,6 +43,21 @@ export function formatPluginWindowFallbackLabel(
   if (minutes >= PLUGIN_WEEKLY_WINDOW_MINUTES) return t('todaySpend.codex.weekWindow');
   if (minutes % 60 === 0) return `${minutes / 60}h`;
   return `${Math.round(minutes)}m`;
+}
+
+/**
+ * Localizes only the period portion of a plugin quota window (e.g. "Gemini Models · 5h" -> "5 小时" / "5 hours",
+ * "Claude and GPT models · weekly" -> "周限" / "Weekly"), for displays that already name the pool or model.
+ */
+export function formatPluginUsageWindowPeriodTitle(
+  window: Pick<PluginQuotaWindow, 'label' | 'windowMinutes'>,
+  t: TFunction,
+): string {
+  const parsed = parsePluginQuotaWindowLabel(window.label);
+  const minutes = effectivePluginWindowMinutes(window);
+  if (minutes === PLUGIN_FIVE_HOUR_WINDOW_MINUTES) return t('quotaCard.fiveHourLabel');
+  if (minutes === PLUGIN_WEEKLY_WINDOW_MINUTES) return t('quotaCard.weeklyLabel');
+  return parsed.periodText || splitPluginUsageWindowLabel(window.label).period || window.label;
 }
 
 /**

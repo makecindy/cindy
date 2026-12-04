@@ -10264,6 +10264,7 @@ export const GHOST_LIBRARY_ERROR_REASONS = [
   'LIBRARY_UNAVAILABLE',
   'INVALID_REQUEST',
   'CANCELLED',
+  'usage-checkpoint-io',
 ] as const;
 export type GhostLibraryErrorReason = (typeof GHOST_LIBRARY_ERROR_REASONS)[number];
 
@@ -10477,7 +10478,7 @@ export type GhostPipeLibraryResult =
     }
   | { ok: true; op: 'staging.release'; stagingId: string; released: boolean }
   | { ok: true; op: 'staging.abort'; aborted: boolean }
-  | { ok: false; errorCode: string; message: string; reason?: GhostLibraryErrorReason };
+  | { ok: false; errorCode: string; message: string; reason?: GhostLibraryErrorReason; retryable?: boolean };
 
 /** Library 概览(ghosts:library-overview IPC 载荷;设置页插件详情消费)。 */
 export interface GhostLibraryOverview {

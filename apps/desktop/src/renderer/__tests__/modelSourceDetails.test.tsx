@@ -416,19 +416,26 @@ describe('model source second line', () => {
       expect(line.querySelector('span')?.className).toContain('truncate');
     }
   });
-  it.each([70, 71, 89, 90, 98])('warns only on the percentage at %s percent used', (used) => {
+  it.each([70, 71, 89, 90, 98, 99.6, 100])('warns only on the percentage at %s percent used and keeps exhausted 0% neutral gray', (used) => {
     reads.accounts['account-a'] = snapshot(used);
     render(
       <ModelSourceUsageProvider providers={[provider('account-a')]} scope={local}>
         {details()}
       </ModelSourceUsageProvider>,
     );
-    const percentage = screen.getByText(`${100 - used}%`);
+    const remaining = Math.round(100 - used);
+    const percentage = screen.getByText(`${remaining}%`);
     expect(percentage.className).toBe(
-      used >= 90 ? 'text-[var(--quota-bar-crit)]' : used >= 70 ? 'text-[var(--quota-bar-warn)]' : '',
+      remaining <= 0
+        ? 'text-[var(--text-tertiary)]'
+        : used >= 90
+          ? 'text-[var(--quota-bar-crit)]'
+          : used >= 70
+            ? 'text-[var(--quota-bar-warn)]'
+            : '',
     );
     expect(percentage.parentElement?.className).toBe('');
-    expect(percentage.parentElement?.textContent).toBe(`2小时 ${100 - used}%`);
+    expect(percentage.parentElement?.textContent).toBe(`2小时 ${remaining}%`);
   });
   it('shows only the source when the directory may not show account usage', () => {
     render(
