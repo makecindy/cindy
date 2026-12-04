@@ -147,7 +147,7 @@ describe('createGhCliTokenSource', () => {
     );
     const src = createGhCliTokenSource({ execFileFn, existsFn: () => false });
 
-    expect(await src.listLogins()).toEqual({ logins: ['me'], complete: false });
+    expect(await src.listLogins()).toEqual({ logins: ['me'], complete: false, activeLogin: 'me' });
   });
 
   it('没查完的账号(state=timeout)也算列表不完整,不能当成没有账号能读', async () => {
@@ -167,7 +167,7 @@ describe('createGhCliTokenSource', () => {
     );
     const src = createGhCliTokenSource({ execFileFn, existsFn: () => false });
 
-    expect(await src.listLogins()).toEqual({ logins: ['me'], complete: false });
+    expect(await src.listLogins()).toEqual({ logins: ['me'], complete: false, activeLogin: 'me' });
   });
 
   it('gh auth status 非零退出时返回 null,不当成空列表', async () => {
@@ -211,7 +211,7 @@ describe('createGhCliTokenSource', () => {
     const tokenProbes = () =>
       execFileFn.mock.calls.filter((call) => call[1].includes('--user') && call[1].includes('work')).length;
 
-    expect(await src.listLogins()).toEqual({ logins: ['me', 'work'], complete: true });
+    expect(await src.listLogins()).toEqual({ logins: ['me', 'work'], complete: true, activeLogin: 'me' });
     // 读 work 的 token 是在列表快照之后(它的 TTL 比列表晚到期)。
     now = 5 * 60_000;
     expect(await src.readTokenForLogin('work')).toBe('token-work');
@@ -220,7 +220,7 @@ describe('createGhCliTokenSource', () => {
     // work 在 Cindy 外面登出:下一次列表读准后,缓存里不该再留它的 token。
     hosts = [{ login: 'me', state: 'success', active: true }];
     now = 11 * 60_000;
-    expect(await src.listLogins()).toEqual({ logins: ['me'], complete: true });
+    expect(await src.listLogins()).toEqual({ logins: ['me'], complete: true, activeLogin: 'me' });
     expect(await src.readTokenForLogin('work')).toBe('token-work');
     expect(tokenProbes()).toBe(2);
   });

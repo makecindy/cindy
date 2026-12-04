@@ -106,6 +106,8 @@ const LOGIN_RE = /^[a-zA-Z0-9-]{1,39}$/;
 export interface GhCliLoginList {
   logins: string[];
   complete: boolean;
+  /** 活跃账号;gh 把每个已登录账号标成 active,恢复探测据此少 spawn 一次读 token。 */
+  activeLogin?: string;
 }
 
 /** `null` = 账号列表没读准(探测失败、输出形状不对),不能当成「没有备用账号」。 */
@@ -120,8 +122,13 @@ function parseLogins(stdout: string): GhCliLoginList | null {
     if (!Array.isArray(entries)) return null;
     const logins: string[] = [];
     let complete = true;
+    let activeLogin: string | undefined;
     for (const entry of entries) {
-      const { login, state } = (entry ?? {}) as { login?: unknown; state?: unknown };
+      const { login, state, active } = (entry ?? {}) as {
+        login?: unknown;
+        state?: unknown;
+        active?: unknown;
+      };
       // `gh auth status --json` 在个别账号校验失败或没查完(gh 2.101 的 timeout)时仍以 0
       // 退出,只把那个账号的 state 标成 error / timeout。读得到的账号照样可用,但这时的
       // 列表不完整:不能因为它的存在得出「没有账号能读」——那会把一条读得到的 PR 钉成
@@ -130,9 +137,13 @@ function parseLogins(stdout: string): GhCliLoginList | null {
         complete = false;
         continue;
       }
-      if (typeof login === 'string' && LOGIN_RE.test(login)) logins.push(login);
+      if (typeof login === 'string' && LOGIN_RE.test(login)) {
+        logins.push(login);
+        // `active` 只在当前外壳账号段出现;老版本 gh 不给这个字段,此时不填。
+        if (active === true) activeLogin = login;
+      }
     }
-    return { logins, complete };
+    return activeLogin === undefined ? { logins, complete } : { logins, complete, activeLogin };
   } catch {
     return null;
   }

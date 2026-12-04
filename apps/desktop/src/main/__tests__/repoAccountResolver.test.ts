@@ -264,4 +264,21 @@ describe('repoAccountResolver', () => {
     expect(await resolver.tokenFor(PR)).toEqual({ ok: true, token: 'active-token' });
     expect(readToken).toHaveBeenCalledTimes(1);
   });
+
+  it('活跃账号的凭证刚被拒时,按登录名跳过它,不再 spawn 读它的 token', async () => {
+    // Codex P2 on #12767:404 恢复时活跃账号排在列表最前,旧实现在比对 token 之前就为它跑
+    // 了一次 `gh auth token --user`(钥匙串子进程、3 秒超时)。gh 已把活跃账号标成 active,
+    // 恢复探测应当据此直接跳过。
+    const readTokenForLogin = vi.fn(async (login: string) =>
+      login === 'me' ? 'active-token' : 'work-token');
+    const resolver = createRepoAccountResolver(
+      deps({
+        listLogins: async () => ({ logins: ['me', 'work'], complete: true, activeLogin: 'me' }),
+        readTokenForLogin,
+      }),
+    );
+
+    expect(await resolver.recover(PR, 'active-token')).toEqual({ ok: true, token: 'work-token' });
+    expect(readTokenForLogin.mock.calls).toEqual([['work']]);
+  });
 });

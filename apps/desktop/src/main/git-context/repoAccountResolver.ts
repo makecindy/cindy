@@ -108,7 +108,13 @@ export function createRepoAccountResolver(deps: RepoAccountDeps): RepoAccountRes
     const listed = await deps.listLogins();
     // 账号列表没探测成功:整体当没查成,不留失败记忆(下次重新探测)。
     if (!listed) return UNKNOWN_RECOVERY;
+    // 刚被拒的就是活跃账号的凭证:按登录名跳过它,不必为一个已知要跳过的账号再 spawn 一次
+    // `gh auth token`(钥匙串子进程带 3 秒超时)。列表没标 active 时退回读 token 再比对。
+    const rejectedActiveLogin = active.ok && failedToken !== undefined && active.token === failedToken
+      ? listed.activeLogin
+      : undefined;
     for (const login of listed.logins) {
+      if (login === rejectedActiveLogin) continue;
       const token = await deps.readTokenForLogin(login);
       // 账号在列表里但读不到它的 token(钥匙串/子进程失败)不等于「这个账号读不到仓库」,
       // 不能据此写失败记忆。
