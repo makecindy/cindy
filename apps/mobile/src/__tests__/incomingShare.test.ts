@@ -12,7 +12,6 @@ import {
   incomingShareGroupDestination,
   leaveIncomingShareChooser,
   incomingShareBatchId,
-  prepareIncomingShareBatch,
   removeIncomingSharePayload,
   selectIncomingShareDestination,
   selectIncomingShareUploadCandidates,
@@ -637,9 +636,9 @@ it('removes individual payloads from a multi-item batch and tombstones when the 
   __resetIncomingShareForTest();
 });
 
-// 入口/结果：hydrateIncomingShareLedger / receiveIncomingShare / discardIncomingShareBatch / abandonIncomingShareBatch / prepareIncomingShareBatch；
+// 入口/结果：hydrateIncomingShareLedger / receiveIncomingShare / discardIncomingShareBatch / abandonIncomingShareBatch；
 // 依据：#15369 取消失败冷启反复弹窗、超 30 分钟过期未同步清除内存批次导致悬空文件、以及旧原生包内容 ID 隐私与复用；
-// 缺口：原测试未覆盖跨冷启 JS 账本抑制、30 分钟过期同步清理内存批次、以及 composer 放弃与异步预清槽；
+// 缺口：原测试未覆盖跨冷启 JS 账本抑制、30 分钟过期同步清理内存批次、以及 composer 放弃；
 // 最小反例：native discard 抛错后重启 hydrate，同一 share 不再入队；滞留超过 30 分钟后内存批次同步移除；tier: unit。
 it('persists durable dismissal ledger (hashed for legacy shares), expires stale in-memory batches, and separates abandon from chooser cancel', async () => {
   authOwnerTesting.reset(); setMobileAuthOwner('account-a'); __resetIncomingShareForTest();
@@ -700,20 +699,15 @@ it('persists durable dismissal ledger (hashed for legacy shares), expires stale 
     { idempotent: true },
   ));
 
-  // 3. abandonIncomingShareBatch only discards assigned batches (never unassigned), and prepareIncomingShareBatch clears async off-thread.
-  const ackSync = vi.fn(() => { throw new Error('EWOULDBLOCK'); });
-  const ackAsync = vi.fn(async () => undefined);
+  // 3. abandonIncomingShareBatch only discards assigned batches (never unassigned).
   const discardAssigned = vi.fn();
-  const b1 = stageIncomingShareBatch([payload({ value: 'https://example.invalid/a', shareType: 'url' })], ackSync, 'prep-1', {
-    acknowledgeAsync: ackAsync,
+  const b1 = stageIncomingShareBatch([payload({ value: 'https://example.invalid/a', shareType: 'url' })], vi.fn(), 'assigned-1', {
     discard: discardAssigned,
     hasNativeId: true,
   })!;
   expect(abandonIncomingShareBatch(b1.id, b1.payloads)).toBe(false);
   expect(selectIncomingShareDestination(b1.id, 'task-1')).toBe(true);
   expect(discardIncomingShareBatch(b1.id)).toBe(false);
-  await prepareIncomingShareBatch(currentIncomingShareBatch()!);
-  expect(ackAsync).toHaveBeenCalledOnce();
   expect(consumeIncomingShareBatch(b1.id)).toBe(true);
 
   const b2 = stageIncomingShareBatch([payload({ value: 'https://example.invalid/b', shareType: 'url' })], vi.fn(), 'abandon-1', {

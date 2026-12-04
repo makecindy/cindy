@@ -6,7 +6,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { useIncomingShareComposer } from '@/session/useIncomingShareComposer';
-import { __resetIncomingShareForTest, discardIncomingShareBatch, receiveIncomingShare, stageIncomingShareBatch, selectIncomingShareDestination, incomingShareBatchId, incomingShareDestination } from '@/session/incomingShare';
+import { __resetIncomingShareForTest, currentIncomingShareBatch, discardIncomingShareBatch, receiveIncomingShare, stageIncomingShareBatch, selectIncomingShareDestination, incomingShareBatchId, incomingShareDestination } from '@/session/incomingShare';
 import { setMobileAuthOwner, __testing as ownerTesting } from '@/auth/authOwnerGeneration';
 import type { ResolvedSharePayload } from 'expo-sharing';
 const h = vi.hoisted(() => ({ focused: true, auth: { isAuthenticated: true, user: { id: 'a' }, getAccessToken: async () => 'token' } }));
@@ -186,54 +186,51 @@ it('retains file batches when a target composer does not support attachments, wh
   expect(appendText).toHaveBeenCalledExactlyOnceWith(link.value);
 });
 
-// 入口/结果：useIncomingShareComposer 异步清槽等待与退出/切会话放弃；
-// 依据：#15369 审查（Greptile P1 混入编辑/放弃重弹、Codex P1 抽屉原位切换串会话）；
-// 缺口：原测试未覆盖异步清槽期间进入编辑态/超容量/原位切换会话或卸载；
-// 最小反例：异步清槽完成后 ready=false 不得交付；原位从 task-a 切到 task-b 或卸载时必须放弃未领取批次；tier: unit。
-it('re-validates ready state after async lock-wait acknowledgement and abandons unclaimed batches on switch or unmount', async () => {
-  let resolveAsync!: () => void;
-  const ackSync = vi.fn(() => { throw new Error('EWOULDBLOCK'); });
-  const ackAsync = vi.fn(() => new Promise<void>((resolve) => { resolveAsync = resolve; }));
-  const discard = vi.fn();
-  const batch = stageIncomingShareBatch([link], ackSync, 'async-lock', {
-    acknowledgeAsync: ackAsync,
-    discard,
-    hasNativeId: true,
-  })!;
-  selectIncomingShareDestination(batch.id, 'task-a');
-
-  act(() => root.render(<Composer destination="task-a" ready={true} />));
-  expect(ackSync).toHaveBeenCalledTimes(2);
-  expect(ackAsync).toHaveBeenCalledOnce();
-  expect(onError).not.toHaveBeenCalled();
-
-  // User enters edit mode before async clear finishes: resolving must NOT deliver while ready=false.
+// 入口/结果：收件箱和真实 composer hook；依据 #15369 异步清槽可导致未交付分享冷启丢失。
+// 缺口：旧测试停在进程内；最小反例：同步清槽失败后进入编辑态，后台回收进程，
+// 冷启动仍应读到原分享。tier: unit。
+it('keeps the native share recoverable when clearing fails and the composer becomes unready', async () => {
+  const raw = [{ shareType: 'url' as const, value: link.value }];
+  let slot = raw;
+  let locked = true;
+  const native = {
+    getSharedPayloads: () => slot,
+    clearSharedPayloads: () => {
+      if (locked) throw new Error('EWOULDBLOCK');
+      slot = [];
+    },
+    // Older code calls this while no composer can accept the share.
+    clearSharedPayloadsAsync: async () => { await Promise.resolve(); slot = []; },
+  };
+  receiveIncomingShare(native);
+  selectIncomingShareDestination(currentIncomingShareBatch()!.id, 'task-a');
+  act(() => root.render(<Composer destination="task-a" />));
   act(() => root.render(<Composer destination="task-a" ready={false} />));
-  await act(async () => { resolveAsync(); await Promise.resolve(); });
+  await act(async () => { await Promise.resolve(); });
   expect(appendText).not.toHaveBeenCalled();
 
-  // Exiting edit mode delivers cleanly without re-calling native clear.
-  act(() => root.render(<Composer destination="task-a" ready={true} />));
-  expect(appendText).toHaveBeenCalledExactlyOnceWith(link.value);
-  expect(ackSync).toHaveBeenCalledTimes(2);
-
-  // In-place drawer switch from task-a to task-b while async prepare is in flight abandons task-a's batch.
-  onError.mockClear();
-  let rejectSecond!: (err: Error) => void;
-  const discardSecond = vi.fn();
   act(() => {
-    const second = stageIncomingShareBatch([link], vi.fn(() => { throw new Error('EWOULDBLOCK'); }), 'async-switch', {
-      acknowledgeAsync: vi.fn(() => new Promise<void>((_resolve, reject) => { rejectSecond = reject; })),
-      discard: discardSecond,
-      hasNativeId: true,
-    })!;
-    selectIncomingShareDestination(second.id, 'task-a');
+    __resetIncomingShareForTest(); // OS reclaimed the process without React unmount cleanup.
+    receiveIncomingShare(native);
   });
-  act(() => root.render(<Composer destination="task-a" ready={true} />));
-  act(() => root.render(<Composer destination="task-b" ready={true} />));
+  expect(currentIncomingShareBatch()?.payloads[0]?.value).toBe(link.value);
+  locked = false;
+  act(() => selectIncomingShareDestination(currentIncomingShareBatch()!.id, 'task-a'));
+  act(() => root.render(<Composer destination="task-a" />));
+  expect(appendText).toHaveBeenCalledExactlyOnceWith(link.value);
+  expect(slot).toEqual([]);
+});
+
+it('abandons an unclaimed share when switching tasks in place or unmounting', () => {
+  const discardSecond = vi.fn();
+  const second = stageIncomingShareBatch([link], vi.fn(() => { throw new Error('EWOULDBLOCK'); }), 'locked-switch', {
+    discard: discardSecond, hasNativeId: true,
+  })!;
+  selectIncomingShareDestination(second.id, 'task-a');
+  act(() => root.render(<Composer destination="task-a" />));
+  act(() => root.render(<Composer destination="task-b" />));
   expect(discardSecond).toHaveBeenCalledOnce();
-  await act(async () => { rejectSecond(new Error('late failure')); await Promise.resolve(); });
-  expect(onError).not.toHaveBeenCalled();
+  expect(appendText).not.toHaveBeenCalled();
 
   // Unmounting while unclaimed abandons the assigned batch so it never resurfaces on next cold start.
   const discardThird = vi.fn();

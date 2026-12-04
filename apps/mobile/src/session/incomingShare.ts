@@ -31,7 +31,6 @@ export interface IncomingShareBatch {
   stageToken?: object;
   payloads: readonly ResolvedSharePayload[];
   acknowledge: () => void;
-  acknowledgeAsync?: () => Promise<void>;
   discard?: () => void;
   hasNativeId?: boolean;
   expiresAt?: number;
@@ -41,7 +40,6 @@ export interface IncomingShareBatch {
 }
 
 export interface StageIncomingShareBatchOptions {
-  acknowledgeAsync?: () => Promise<void>;
   discard?: () => void;
   hasNativeId?: boolean;
   expiresAt?: number;
@@ -237,9 +235,10 @@ type IncomingShareNative = {
   getSharedPayloads(): SharePayload[];
   getSharedPayloadsAsync?(): Promise<SharePayload[]>;
   getSharedPayloadId?(payloads: SharePayload[]): string | undefined;
+  getUnfilteredLegacyPayloads?(payloads: SharePayload[]): SharePayload[];
+  isConfirmedEmptyShareRead?(payloads: SharePayload[]): boolean;
   getSharedPayloadCreatedAt?(payloads: SharePayload[]): number | undefined;
   clearSharedPayloads(expected: SharePayload[]): void;
-  clearSharedPayloadsAsync?(expected: SharePayload[]): Promise<void>;
   discardSharedPayloads?(expected: SharePayload[]): void;
   rejectUnreadableSharedPayloads?(): void;
 };
@@ -259,13 +258,17 @@ function resolveIncomingSharePayloads(raw: SharePayload[]): ResolvedSharePayload
   });
 }
 
+function legacySnapshotId(native: IncomingShareNative, raw: SharePayload[]): string {
+  return incomingShareBatchId(resolveIncomingSharePayloads(native.getUnfilteredLegacyPayloads?.(raw) ?? raw));
+}
+
 function forgetShareFirstSeen(id: string): void {
   if (legacyFirstSeenAt.delete(ledgerKey(id))) persistIncomingShareLedger();
 }
 
 function discardNativeShare(native: IncomingShareNative, raw: SharePayload[], id?: string): void {
   const observedId = raw.length > 0 && legacyFirstSeenAt.size > 0
-    ? id ?? native.getSharedPayloadId?.(raw) ?? incomingShareBatchId(resolveIncomingSharePayloads(raw))
+    ? id ?? native.getSharedPayloadId?.(raw) ?? legacySnapshotId(native, raw)
     : undefined;
   if (native.discardSharedPayloads) native.discardSharedPayloads(raw);
   else native.clearSharedPayloads(raw);
@@ -387,7 +390,6 @@ export function stageIncomingShareBatch(
     stageToken: {},
     payloads: [...payloads],
     acknowledge,
-    ...(options.acknowledgeAsync ? { acknowledgeAsync: options.acknowledgeAsync } : {}),
     ...(options.discard ? { discard: options.discard } : {}),
     ...(options.hasNativeId ? { hasNativeId: true } : {}),
     ...(options.expiresAt !== undefined ? { expiresAt: options.expiresAt } : {}),
@@ -474,25 +476,6 @@ export function consumeIncomingShareBatch(id: string): boolean {
   consumed.acknowledge();
   finalizeConsumedBatch(consumed);
   return true;
-}
-
-/** Clear the native slot without claiming the share. A focused composer will
- * re-run its normal, synchronous claim once the prepared batch is published. */
-export async function prepareIncomingShareBatch(batch: IncomingShareBatch): Promise<void> {
-  if (!batch.acknowledgeAsync || !batch.owner.accountKey || !isMobileAuthOwnerCurrent(batch.owner)
-    || !pendingBatches.includes(batch)) return;
-  await batch.acknowledgeAsync();
-  forgetShareFirstSeen(batch.id);
-  const index = pendingBatches.indexOf(batch);
-  if (index < 0 || !isMobileAuthOwnerCurrent(batch.owner)) return;
-  pendingBatches[index] = {
-    ...batch,
-    acknowledge: () => {},
-    acknowledgeAsync: undefined,
-    discard: undefined,
-  };
-  refreshCurrentBatch();
-  emit();
 }
 
 function rememberDiscardedShare(id: string, hasNativeId: boolean, nativeFailed: boolean): void {
@@ -592,6 +575,9 @@ export function receiveIncomingShare(native: IncomingShareNative): void | Promis
 }
 
 function receiveNativePayloads(native: IncomingShareNative, raw: SharePayload[], completed?: ReadonlySet<string>): void {
+  // A read can hide a rejected or unusable snapshot while cleanup is still pending.
+  // Do not release cancellation or account fences based on such a read.
+  if (raw.length === 0 && native.isConfirmedEmptyShareRead?.(raw) === false) return;
   if (rejectedNativeSnapshots.has(native)) {
     const rejected = rejectedNativeSnapshots.get(native);
     if (rejected === null || rejected === nativeSnapshotKey(native, raw)) {
@@ -609,9 +595,8 @@ function receiveNativePayloads(native: IncomingShareNative, raw: SharePayload[],
     }
     return;
   }
-  const payloads = resolveIncomingSharePayloads(raw);
   const nativeId = native.getSharedPayloadId?.(raw);
-  const id = nativeId ?? incomingShareBatchId(payloads);
+  const id = nativeId ?? legacySnapshotId(native, raw);
   if (completed?.has(id)) return;
   const key = ledgerKey(id);
   if (nativeId) {
@@ -667,11 +652,10 @@ function receiveNativePayloads(native: IncomingShareNative, raw: SharePayload[],
     ledgerChanged = true;
   }
   if (ledgerChanged) persistIncomingShareLedger();
-  stageIncomingShareBatch(payloads, () => {
+  stageIncomingShareBatch(resolveIncomingSharePayloads(raw), () => {
     // Native compares the captured bytes and clears under the writer's lock.
     native.clearSharedPayloads(raw);
   }, id, {
-    ...(native.clearSharedPayloadsAsync ? { acknowledgeAsync: () => native.clearSharedPayloadsAsync!(raw) } : {}),
     discard: () => discardNativeShare(native, raw, id),
     hasNativeId: !!nativeId,
     expiresAt,

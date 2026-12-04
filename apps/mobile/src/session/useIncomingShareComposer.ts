@@ -1,14 +1,13 @@
 import { useEffect, useRef } from 'react';
 import { useIsFocused } from 'expo-router';
 import { useAuth } from '@/auth/AuthContext';
-import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
+import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { MOBILE_MAX_ATTACHMENTS } from './attachments';
 import {
   abandonIncomingShareBatch,
   consumeIncomingShareBatch,
   deleteIncomingSharedFiles,
   incomingShareText,
-  prepareIncomingShareBatch,
   selectIncomingShareUploadCandidates,
   useIncomingShareBatchForDestination,
   type IncomingShareBatch,
@@ -41,7 +40,6 @@ export function useIncomingShareComposer(options: {
   const selectedDeviceId = options.deviceSelection?.selectedId;
   const selectDevice = options.deviceSelection?.select;
   const pendingBatch = useRef<IncomingShareBatch | null>(null);
-  const preparingBatch = useRef<IncomingShareBatch | null>(null);
 
   useEffect(() => {
     const previous = pendingBatch.current;
@@ -66,7 +64,6 @@ export function useIncomingShareComposer(options: {
     const targetDestinations = typeof target.destination === 'string' ? [target.destination] : target.destination;
     if (!focused || !target.ready || !batch || !batch.destination || !targetDestinations.includes(batch.destination)
       || !auth.isAuthenticated || getMobileAuthOwner().accountId !== auth.user?.id) return;
-    if (preparingBatch.current === batch) return;
     if (batch.newSessionDevice && selectedDeviceId !== batch.newSessionDevice.deviceId) {
       selectDevice?.(batch.newSessionDevice);
       return;
@@ -88,19 +85,9 @@ export function useIncomingShareComposer(options: {
         break;
       } catch {
         if (attempt === 1) {
-          if (!batch.acknowledgeAsync) {
-            target.onError(translate('composer.upload.shareReceiveFailed'));
-            return;
-          }
-          preparingBatch.current = batch;
-          void prepareIncomingShareBatch(batch).catch(() => {
-            // The batch remains pending after failure. Only the original editor may show its error.
-            if (pendingBatch.current === batch && isMobileAuthOwnerCurrent(batch.owner)) {
-              latest.current.onError(translateRef.current('composer.upload.shareReceiveFailed'));
-            }
-          }).finally(() => {
-            if (preparingBatch.current === batch) preparingBatch.current = null;
-          });
+          // Keep the native snapshot recoverable. An asynchronous clear could
+          // succeed after this editor stops accepting shares or is suspended.
+          target.onError(translate('composer.upload.shareReceiveFailed'));
           return;
         }
       }

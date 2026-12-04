@@ -16,6 +16,23 @@ const native = requireOptionalNativeModule<{
 const snapshots = new WeakMap<SharePayload[], string>();
 const shareIds = new WeakMap<SharePayload[], string>();
 const shareCreatedAt = new WeakMap<SharePayload[], number>();
+const unfilteredLegacyPayloads = new WeakMap<SharePayload[], SharePayload[]>();
+const confirmedEmptyReads = new WeakSet<SharePayload[]>();
+
+/** Filtered payloads are for display, not for identifying a legacy snapshot. */
+export function getUnfilteredLegacyPayloads(payloads: SharePayload[]): SharePayload[] {
+  return unfilteredLegacyPayloads.get(payloads) ?? payloads;
+}
+
+export function isConfirmedEmptyShareRead(payloads: SharePayload[]): boolean {
+  return confirmedEmptyReads.has(payloads);
+}
+
+function confirmedEmptyRead(): SharePayload[] {
+  const payloads: SharePayload[] = [];
+  confirmedEmptyReads.add(payloads);
+  return payloads;
+}
 
 export function getShareContainerUri(): string | null {
   try {
@@ -143,10 +160,15 @@ export async function getSharedPayloadsAsync(): Promise<SharePayload[]> {
 }
 
 function parseSnapshot(snapshot: string | null | undefined): SharePayload[] {
-  if (!snapshot) { rejectedSnapshot = null; return []; }
+  if (!snapshot) { rejectedSnapshot = null; return confirmedEmptyRead(); }
   if (snapshot === rejectedSnapshot) {
     // Fence before filtering deleted files: surviving text is still old content.
-    try { if (native?.clearSnapshot(snapshot)) rejectedSnapshot = null; } catch { /* Retry on refresh. */ }
+    try {
+      if (native?.clearSnapshot(snapshot)) {
+        rejectedSnapshot = null;
+        return confirmedEmptyRead();
+      }
+    } catch { /* Retry on refresh. */ }
     return [];
   }
   rejectedSnapshot = null;
@@ -182,14 +204,20 @@ function parseSnapshot(snapshot: string | null | undefined): SharePayload[] {
     : undefined;
   const payloads = raw.filter((payload) => payload.shareType === 'text' || payload.shareType === 'url' || !isMissingShareCopy(payload.value));
   snapshots.set(payloads, snapshot);
+  if (legacy && raw.length !== payloads.length) unfilteredLegacyPayloads.set(payloads, raw);
   if (!legacy && envelope) {
     shareIds.set(payloads, envelope.id as string);
     if (createdAt !== undefined) shareCreatedAt.set(payloads, createdAt);
   }
-  if ((rawItems.length > 0 || raw.length > 0) && payloads.length === 0) {
-    // Do not navigate to an empty draft, even when native acknowledgement fails.
-    // The next foreground/start checks again without retaining a JS-only tombstone.
-    try { clearSharedPayloads(payloads); } catch { /* Diagnosed by the adapter below. */ }
+  if (payloads.length === 0) {
+    if (rawItems.length === 0) confirmedEmptyReads.add(payloads);
+    else {
+      // A filtered snapshot is not an empty slot until native acknowledges it.
+      try {
+        clearSharedPayloads(payloads);
+        confirmedEmptyReads.add(payloads);
+      } catch { /* Diagnosed by the adapter below. */ }
+    }
   }
   return payloads;
 }

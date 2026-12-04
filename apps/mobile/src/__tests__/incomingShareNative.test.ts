@@ -1,3 +1,8 @@
+import {
+  __resetIncomingShareForTest, currentIncomingShareBatch, discardIncomingShareBatch,
+  hydrateIncomingShareLedger, receiveIncomingShare,
+} from '@/session/incomingShare';
+import { setMobileAuthOwner, __testing as authOwnerTesting } from '@/auth/authOwnerGeneration';
 import { beforeEach, expect, it, vi } from 'vitest';
 
 const native = vi.hoisted(() => ({
@@ -10,6 +15,14 @@ const native = vi.hoisted(() => ({
   rejectUnreadableSnapshot: vi.fn(),
   getShareContainerUri: vi.fn(),
 }));
+const storage = vi.hoisted(() => new Map<string, string>());
+vi.mock('@react-native-async-storage/async-storage', () => ({
+  default: {
+    getItem: async (key: string) => storage.get(key) ?? null,
+    setItem: async (key: string, value: string) => { storage.set(key, value); },
+  },
+}));
+vi.mock('expo-file-system/legacy', () => ({ deleteAsync: async () => undefined }));
 const fs = vi.hoisted(() => {
   const listings = new Map<string, Array<{ uri: string; name: string }> | Error>();
   class Directory {
@@ -306,4 +319,52 @@ it('self-heals corrupt snapshots, reads createdAt, and supports async lock-waiti
   native.discardSnapshotAsync.mockResolvedValueOnce(true);
   expect(() => discardSharedPayloads(payloads)).toThrow('EWOULDBLOCK');
   expect(native.discardSnapshotAsync).toHaveBeenCalledExactlyOnceWith(snapshot);
+});
+
+// 生产入口：原生适配器 + 取消/前台读取/冷启动收件箱；依据 #15369。
+// 缺口：此前分别测屏蔽空读和冷启账本，未串联；最小反例：旧数组清除失败，
+// 前台返回被屏蔽的空读后重启仍不得弹出。混合附件删除后也不能改变取消身份。tier: unit。
+it.each([false, true])('does not replay a cancelled legacy share after a suppressed empty read (file: %s)', async (withFile) => {
+  const adapter = await import('@/session/incomingShareNative');
+  const value = 'https://example.invalid/cancelled';
+  const raw = JSON.stringify([{ type: 'url', value }, ...(withFile ? [{ type: 'file', value: uri }] : [])]);
+  let slot: string | null = raw;
+  native.readSnapshot.mockImplementation(() => slot);
+  native.readSnapshotAsync.mockImplementation(async () => slot);
+  const busy = () => { throw new Error('EWOULDBLOCK'); };
+  native.clearSnapshot.mockImplementation(busy);
+  native.discardSnapshot.mockImplementation(busy);
+  native.discardSnapshotAsync.mockRejectedValue(new Error('EWOULDBLOCK'));
+  storage.clear();
+  authOwnerTesting.reset();
+  setMobileAuthOwner('account-a');
+  __resetIncomingShareForTest();
+  try {
+    await receiveIncomingShare(adapter);
+    expect(discardIncomingShareBatch(currentIncomingShareBatch()!.id)).toBe(true);
+    await vi.waitFor(() => expect(JSON.parse([...storage.values()][0] ?? '{}').dismissedLegacy).toHaveLength(1));
+    await receiveIncomingShare(adapter);
+    expect(currentIncomingShareBatch()).toBeNull();
+
+    if (withFile) fs.listings.set(root, []);
+    // reset-modules: simulate cold restart losing adapter's in-process rejectedSnapshot.
+    vi.resetModules();
+    const restarted = await import('@/session/incomingShareNative');
+    __resetIncomingShareForTest();
+    await hydrateIncomingShareLedger();
+    await receiveIncomingShare(restarted);
+    expect(currentIncomingShareBatch()).toBeNull();
+
+    native.discardSnapshot.mockImplementation(() => { slot = null; return true; });
+    native.clearSnapshot.mockImplementation(() => { slot = null; return true; });
+    await receiveIncomingShare(restarted);
+    await receiveIncomingShare(restarted);
+    expect(slot).toBeNull();
+    slot = raw;
+    await receiveIncomingShare(restarted);
+    expect(currentIncomingShareBatch()?.payloads[0]?.value).toBe(value);
+  } finally {
+    __resetIncomingShareForTest();
+    authOwnerTesting.reset();
+  }
 });
