@@ -30,6 +30,7 @@ import {
   extractPluginCapacityWindows,
   observeCodexProviderCapacityQuota,
   observePluginEngineCapacityQuota,
+  observeClaudeCapacityQuota,
   observeXaiCapacityQuota,
   xaiCapacityAccountKey,
   readMenubarCapacityEstimates,
@@ -292,6 +293,34 @@ describe('SubscriptionCapacityStore & runtime extraction', () => {
     clearLocalCapacityTurnInFlight(sessionId);
     observeXaiCapacityQuota(providerId, usedPercentAt(12, now + 5_000), now + 5_000, store);
     expect(active()?.baselineUsedPercent).toBe(12);
+  });
+
+  it('holds the baseline for default-routed native subscriptions that have no explicit provider', () => {
+    const store = new SubscriptionCapacityStore(() => path.join(tmpDir, 'default-route-in-flight.json'), 0);
+    const now = Date.UTC(2026, 11, 3, 12);
+    const resetSec = Math.floor((now + 5 * 86_400_000) / 1000);
+    const claudeAt = (utilization: number) => ({ sevenDay: { utilization, resetsAt: resetSec } });
+
+    observeClaudeCapacityQuota('default', claudeAt(0), now, store);
+    markLocalCapacityTurnInFlight('claude-default-session', undefined, 'claude-sonnet-4-6', 'claude-code');
+    observeClaudeCapacityQuota('default', claudeAt(6), now + 1_000, store);
+    expect(store.readPoolRecords('anthropic:default')[0]?.active?.baselineUsedPercent).toBe(0);
+    clearLocalCapacityTurnInFlight('claude-default-session');
+    observeClaudeCapacityQuota('default', claudeAt(7), now + 2_000, store);
+    expect(store.readPoolRecords('anthropic:default')[0]?.active?.baselineUsedPercent).toBe(7);
+
+    const generic = { limitId: 'codex', secondary: { usedPercent: 10, windowMinutes: 10_080, resetsAt: resetSec } };
+    observeCodexProviderCapacityQuota('openai', generic, now, store);
+    markLocalCapacityTurnInFlight('codex-default-session', undefined, 'gpt-5.4', 'codex');
+    observeCodexProviderCapacityQuota(
+      'openai', { ...generic, secondary: { ...generic.secondary, usedPercent: 16 } }, now + 1_000, store,
+    );
+    expect(store.readPoolRecords('openai:default')[0]?.active?.baselineUsedPercent).toBe(10);
+    clearLocalCapacityTurnInFlight('codex-default-session');
+    observeCodexProviderCapacityQuota(
+      'openai', { ...generic, secondary: { ...generic.secondary, usedPercent: 17 } }, now + 2_000, store,
+    );
+    expect(store.readPoolRecords('openai:default')[0]?.active?.baselineUsedPercent).toBe(17);
   });
 
   it('reads the native Grok estimate and discards it durably when the signed-in account changes', () => {

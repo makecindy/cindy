@@ -607,7 +607,7 @@ describe('production Session event pipeline', () => {
     const current = harness();
     try {
       current.emit(event('status', { isRunning: true }));
-      expect(effects.fn('markLocalCapacityTurnInFlight')).toHaveBeenCalledWith('task', undefined, 'test-model');
+      expect(effects.fn('markLocalCapacityTurnInFlight')).toHaveBeenCalledWith('task', undefined, 'test-model', 'codex');
       current.emit(event('done'));
       expect(effects.fn('clearLocalCapacityTurnInFlight')).toHaveBeenCalledWith('task');
     } finally { await current.dispose(); }

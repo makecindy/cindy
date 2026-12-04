@@ -88,8 +88,16 @@ const inFlightTurnBySession = new Map<string, { family: string; startedAtMs: num
 function capacityTurnFamily(
   providerId: string | null | undefined,
   model: string | null | undefined,
+  agentKind: string | null | undefined,
 ): string | null {
   const id = providerId?.trim();
+  // 订阅直连前缀说明这一轮实际走的是哪家的个人订阅，即使会话挂着别的供应商：
+  // Claude Code 里跑 chatgpt/ 模型消耗的是 Codex 套餐。它与记轮次时的解析一致。
+  const modelId = model?.trim() ?? '';
+  if (!(id && parsePluginEngineProviderId(id))) {
+    if (modelId.startsWith(CHATGPT_MODEL_PREFIX)) return 'codex';
+    if (modelId.startsWith(XAI_MODEL_PREFIX)) return 'xai';
+  }
   if (id) {
     const pluginRef = parsePluginEngineProviderId(id);
     if (pluginRef) return `plugin:${pluginRef.engineKey}`;
@@ -99,16 +107,23 @@ function capacityTurnFamily(
     if (poolRef) return poolRef.kind === 'anthropic' ? 'claude' : 'codex';
     if (id === 'openai') return 'codex';
   }
-  // Cindy 托管轮次(providerId 缺省或 xd)按订阅直连前缀归桶,与记轮次的解析保持一致。
   if (id && id !== 'xd') return null;
-  const modelId = model?.trim() ?? '';
-  if (modelId.startsWith(CHATGPT_MODEL_PREFIX)) return 'codex';
-  if (modelId.startsWith(XAI_MODEL_PREFIX)) return 'xai';
+  // 默认路由没有显式供应商：与轮次落账的缺省一致，Claude 记 'anthropic'，Codex 走隐式订阅池。
+  if (agentKind === 'claude-code') return 'claude';
+  if (agentKind === 'codex') return 'codex';
   return null;
 }
 
-function currentInFlightTurns(nowMs = Date.now()): Map<string, { family: string; startedAtMs: number }> {
-  const owner = activeOwnerScopeKey();
+function currentInFlightTurns(
+  nowMs = Date.now(),
+): Map<string, { family: string; startedAtMs: number }> | null {
+  let owner: string;
+  try {
+    owner = activeOwnerScopeKey();
+  } catch {
+    // Without a configured owner there is nothing to scope the markers to; hold no baseline.
+    return null;
+  }
   if (owner !== inFlightTurnsOwner) {
     inFlightTurnsOwner = owner;
     inFlightTurnBySession.clear();
@@ -125,21 +140,24 @@ export function markLocalCapacityTurnInFlight(
   sessionId: string | null | undefined,
   providerId: string | null | undefined,
   model?: string | null,
+  agentKind?: string | null,
 ): void {
-  const family = capacityTurnFamily(providerId, model);
+  const family = capacityTurnFamily(providerId, model, agentKind);
   if (!family || !sessionId) return;
-  currentInFlightTurns().set(sessionId, { family, startedAtMs: Date.now() });
+  currentInFlightTurns()?.set(sessionId, { family, startedAtMs: Date.now() });
 }
 
 /** That turn settled (done, terminal error, stop or session close). */
 export function clearLocalCapacityTurnInFlight(sessionId: string | null | undefined): void {
   if (!sessionId) return;
-  currentInFlightTurns().delete(sessionId);
+  currentInFlightTurns()?.delete(sessionId);
 }
 
 function isLocalCapacityTurnInFlight(family: string | null): boolean {
   if (!family) return false;
-  for (const turn of currentInFlightTurns().values()) {
+  const turns = currentInFlightTurns();
+  if (!turns) return false;
+  for (const turn of turns.values()) {
     if (turn.family === family) return true;
   }
   return false;

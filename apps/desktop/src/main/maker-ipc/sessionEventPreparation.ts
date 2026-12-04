@@ -346,7 +346,12 @@ export function prepareSessionEvent(
       }
       // Quota readings taken while this turn runs must not book its own consumption as external use.
       if (!wasInTurn && !session.remoteHostId && !session.agentDeviceId && admitUsage?.() !== false) {
-        markLocalCapacityTurnInFlight(session.id, getSessionProvider(session.id), session.model);
+        markLocalCapacityTurnInFlight(
+          session.id,
+          getSessionProvider(session.id),
+          session.model,
+          session.agentKind,
+        );
       }
     } else if (endsForegroundTurnByStatus(data, isContinuationBoundary, event)) {
       shouldMarkTurnStatusIdleAfterBroadcast = true;
