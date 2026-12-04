@@ -1,12 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  buildComposerPluginSuggestions,
   buildComposerSuggestionEntries,
   firstEnabledSuggestionIndex,
   nextEnabledSuggestionIndex,
   resolveComposerAtActivation,
   type ComposerSuggestionAction,
 } from '@/lib/composerSuggestion';
+import type { GhostComposerEntry } from '../../shared/ghostComposer';
 
 const actions: ComposerSuggestionAction[] = [
   { id: 'attach-files', label: 'Add files', run: vi.fn() },
@@ -112,5 +114,84 @@ describe('composerSuggestion', () => {
     expect(nextEnabledSuggestionIndex(entries, 0, 1)).toBe(1);
     expect(nextEnabledSuggestionIndex(entries, 1, 1)).toBe(1);
     expect(nextEnabledSuggestionIndex(entries, 1, -1)).toBe(1);
+  });
+
+  it('仅保留声明了 command 的插件进入 composer 菜单，隐藏纯后台/工具/Skill 类无指令插件', () => {
+    const roster: GhostComposerEntry[] = [
+      {
+        manifest: { id: 'my-browser', name: 'Cindy Chrome', command: 'my-browser' },
+        enabled: true,
+        iconDataUrl: 'data:image/png;base64,chrome',
+      },
+      {
+        manifest: { id: 'magpie-usage', name: 'Magpie Usage' },
+        enabled: true,
+        namespace: 'local',
+      },
+      {
+        manifest: { id: 'skill-only', name: 'Skill Only' },
+        enabled: true,
+        hasSkill: true,
+      },
+      {
+        manifest: { id: 'disabled-background', name: 'Disabled Background' },
+        enabled: false,
+      },
+      {
+        manifest: { id: 'sidecar-studio', name: '编辑模式', command: 'edit' },
+        enabled: false,
+        namespace: 'local',
+      },
+    ];
+
+    const suggestions = buildComposerPluginSuggestions(
+      roster,
+      new Set(['my-browser', '_ns__local__magpie-usage', 'skill-only']),
+      '已停用',
+    );
+
+    expect(suggestions).toEqual([
+      {
+        item: {
+          type: 'plugin-command',
+          name: 'Cindy Chrome',
+          relPath: 'my-browser',
+          pluginId: 'my-browser',
+          iconDataUrl: 'data:image/png;base64,chrome',
+          sourceLabel: 'my-browser',
+          _nameLower: 'cindy chrome my-browser',
+          _relPathLower: 'my-browser my-browser',
+        },
+      },
+      {
+        item: {
+          type: 'plugin-command',
+          name: '编辑模式',
+          relPath: 'edit',
+          pluginId: '_ns__local__sidecar-studio',
+          sourceLabel: 'edit',
+          _nameLower: '编辑模式 edit',
+          _relPathLower: 'edit _ns__local__sidecar-studio',
+        },
+        disabled: true,
+        disabledReason: '已停用',
+      },
+    ]);
+
+    const entriesWithOnlyBackgroundPlugins = buildComposerSuggestionEntries({
+      query: '',
+      actions,
+      resources: [],
+      plugins: buildComposerPluginSuggestions(
+        roster.filter((ghost) => !ghost.manifest.command),
+        new Set(['_ns__local__magpie-usage', 'skill-only']),
+        '已停用',
+      ),
+    });
+    expect(
+      entriesWithOnlyBackgroundPlugins.some(
+        (entry) => entry.kind === 'resource' && entry.item.type === 'plugin-command',
+      ),
+    ).toBe(false);
   });
 });
