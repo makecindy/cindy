@@ -72,9 +72,10 @@ export function WorkStepText({ live, style, numberOfLines, boxStyle, children }:
   const { colors } = useTheme();
   const motion = useWorkMotion();
   const [width, setWidth] = useState(0);
+  const tone = live && motion;
   const animate = live && motion && width > 0;
   const progress = useNativeCycle(animate, motionDuration.workStepSweep);
-  const color = live ? (animate ? colors.textSecondary : colors.textPrimary) : undefined;
+  const color = live ? (tone ? colors.textSecondary : colors.textPrimary) : undefined;
   const lead = width * SWEEP_BANDS[0].share / 2;
   return (
     // Measured on every step: a step that becomes live may not lay out again.
@@ -120,7 +121,7 @@ export function WorkTimelineTrack({ node }: { node: WorkTimelineNode }) {
       <View style={styles.junction}>
         <View style={[styles.node, node.state !== 'error' && styles.round,
           empty ? { borderColor: color, borderWidth: 1 } : { backgroundColor: color },
-          node.state === 'completed' && !node.live && { opacity: 0.6 }]} />
+          (node.state === 'completed' || node.state === 'running') && !node.live && { opacity: 0.6 }]} />
       </View>
       {!node.last && <View style={[rail, styles.railBottom]} />}
     </View>
