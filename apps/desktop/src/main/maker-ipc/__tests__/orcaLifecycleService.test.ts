@@ -55,6 +55,7 @@ function createDeps(overrides: Partial<OrcaLifecycleDeps> = {}) {
       return { id: 'team-1', leadSessionId };
     }),
     isOrphanedTeamInit: vi.fn(async () => false),
+    setTeamWorkerPermissionMode: vi.fn(async () => undefined),
     getWorkerPermissionMode: vi.fn(() => 'auto' as const),
     setWorkerPermissionMode: vi.fn((workerPermissionMode) => {
       calls.push(`setWorkerPermissionMode:${workerPermissionMode}`);
@@ -1267,12 +1268,15 @@ describe('Full access Lead defaults collaborative Workers to Full access', () =>
   });
 
   it('honors an explicit Auto start_team override for that team and lets Full access restore it without writing global prefs', async () => {
-    let team: { id: string; leadSessionId: string } | null = null;
+    let team: { id: string; leadSessionId: string; workerPermissionMode: 'auto' | 'bypassPermissions' | null } | null = null;
     const { deps, service } = createDeps({
       getActiveTeamByLead: vi.fn(async () => team),
       createActiveTeam: vi.fn(async (leadSessionId: string) => {
-        team = { id: 'team-full', leadSessionId };
+        team = { id: 'team-full', leadSessionId, workerPermissionMode: null };
         return team;
+      }),
+      setTeamWorkerPermissionMode: vi.fn(async (_teamId: string, mode) => {
+        if (team) team = { ...team, workerPermissionMode: mode };
       }),
       getWorkerPermissionMode: vi.fn(() => 'auto' as const),
       getLeadPermissionMode: vi.fn(async () => 'bypassPermissions'),
@@ -1281,10 +1285,32 @@ describe('Full access Lead defaults collaborative Workers to Full access', () =>
     await expect(
       service.startTeam({ leadSessionId: 'lead-1', workerPermissionMode: 'auto' }),
     ).resolves.toMatchObject({ ok: true, teamId: 'team-full', workerPermissionMode: 'auto' });
+    expect(deps.setTeamWorkerPermissionMode).toHaveBeenCalledWith('team-full', 'auto');
 
     await service.createWorker({ leadSessionId: 'lead-1', role: 'worker', label: 'w-auto', agent: 'codex' });
     expect(deps.createWorkerInTeam).toHaveBeenLastCalledWith(
       expect.objectContaining({ workerPermissionMode: 'auto' }),
+      undefined,
+      expect.any(Function),
+    );
+
+    // 跨进程/重启：同一份持久团队记录交给新的 service 实例，显式 Auto 仍然生效。
+    const restarted = createDeps({
+      getActiveTeamByLead: vi.fn(async () => team),
+      getWorkerPermissionMode: vi.fn(() => 'auto' as const),
+      getLeadPermissionMode: vi.fn(async () => 'bypassPermissions'),
+    });
+    await restarted.service.createWorker({ leadSessionId: 'lead-1', role: 'worker', label: 'w-after-restart', agent: 'codex' });
+    expect(restarted.deps.createWorkerInTeam).toHaveBeenLastCalledWith(
+      expect.objectContaining({ workerPermissionMode: 'auto' }),
+      undefined,
+      expect.any(Function),
+    );
+
+    // 表单显示「跟随默认」时，创建的权限就是弹窗显示的那一档，不被团队显式权限替换。
+    await service.createWorker({ leadSessionId: 'lead-1', role: 'worker', label: 'w-follow-default', agent: 'codex', followsWorkerPermissionDefault: true });
+    expect(deps.createWorkerInTeam).toHaveBeenLastCalledWith(
+      expect.objectContaining({ workerPermissionMode: 'bypassPermissions' }),
       undefined,
       expect.any(Function),
     );

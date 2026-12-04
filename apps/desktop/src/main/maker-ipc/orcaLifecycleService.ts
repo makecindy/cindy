@@ -99,6 +99,8 @@ export type OrcaEnableTeamResult =
 export interface OrcaLifecycleDeps {
   getActiveTeamByLead(leadSessionId: string): Promise<OrcaTeamSnapshot | null>;
   createActiveTeam(leadSessionId: string): Promise<OrcaTeamSnapshot>;
+  /** 持久化团队创建时显式指定的 Worker 权限；null 清除。旧宿主可缺省。 */
+  setTeamWorkerPermissionMode?(teamId: string, mode: OrcaWorkerPermissionMode | null): Promise<void>;
   /** #3555:active team 是否为初始化中断遗留的孤儿(零 worker 行且无存活创建 reservation)。 */
   isOrphanedTeamInit(teamId: string): Promise<boolean>;
   getWorkerPermissionMode(): OrcaWorkerPermissionMode;
@@ -220,31 +222,23 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
   // 不出现在 active team 列表。in-flight 集合覆盖同进程全部并发窗口(含长
   // 初始化);跨进程残余由 store 侧孤儿判定的最小年龄地板兜底。
   const initializingTeamIds = new Set<string>();
-  /** start_team 显式指定的团队级权限（如完全访问 Lead 主动要求 auto），供同团队后续 create_worker 遵循。 */
-  const teamExplicitPermissionModes = new Map<string, OrcaWorkerPermissionMode>();
-  const setTeamExplicitPermissionMode = (teamId: string, mode: OrcaWorkerPermissionMode) => {
-    teamExplicitPermissionModes.delete(teamId);
-    teamExplicitPermissionModes.set(teamId, mode);
-    if (teamExplicitPermissionModes.size > 256) {
-      const oldest = teamExplicitPermissionModes.keys().next().value;
-      if (oldest !== undefined) teamExplicitPermissionModes.delete(oldest);
-    }
-  };
   const dispatchSource = 'maker-ipc/collab';
 
   async function workerPermissionModeForCreate(
     leadSessionId: string,
     explicitMode: OrcaWorkerPermissionMode | undefined,
     override: Awaited<ReturnType<NonNullable<OrcaLifecycleDeps['getWorkerPermissionModeOverride']>>> | undefined,
-    options?: { teamId?: string; persistPreference?: boolean },
+    options?: {
+      teamId?: string;
+      /** 团队记录里持久化的显式权限；跨重启仍生效。 */
+      teamWorkerPermissionMode?: OrcaWorkerPermissionMode | null;
+      persistPreference?: boolean;
+    },
   ): Promise<{ workerPermissionMode: OrcaWorkerPermissionMode; assertCurrent?: () => Promise<void> }> {
     if (override?.permissionMode !== undefined) return { workerPermissionMode: override.permissionMode, assertCurrent: override.assertCurrent };
     if (explicitMode === undefined) {
-      if (options?.teamId) {
-        const teamExplicit = teamExplicitPermissionModes.get(options.teamId);
-        if (teamExplicit !== undefined) {
-          return { workerPermissionMode: teamExplicit, assertCurrent: override?.assertCurrent };
-        }
+      if (options?.teamWorkerPermissionMode) {
+        return { workerPermissionMode: options.teamWorkerPermissionMode, assertCurrent: override?.assertCurrent };
       }
       const leadPermissionMode = await deps.getLeadPermissionMode?.(leadSessionId);
       await override?.assertCurrent();
@@ -322,7 +316,12 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
       params.leadSessionId,
       params.workerPermissionMode,
       override,
-      { teamId: team.id },
+      {
+        teamId: team.id,
+        teamWorkerPermissionMode: params.followsWorkerPermissionDefault
+          ? null
+          : (team.workerPermissionMode ?? null),
+      },
     );
     const initialTask = hasNonEmptyInitialTask(params.initialTask) ? params.initialTask : undefined;
     let assertCreatedCurrent = assertCurrent;
@@ -399,7 +398,6 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
     leadSessionId: string;
     err: unknown;
   }): Promise<Extract<OrcaStartTeamResult, { ok: false }>> {
-    teamExplicitPermissionModes.delete(params.teamId);
     await deps.markTeamEnded(params.teamId, 'failed').catch(() => undefined);
     await deps.setSessionOrcaRole(params.leadSessionId, null).catch(() => undefined);
     await deps.clearLeadVendorOptions(params.leadSessionId).catch(() => undefined);
@@ -427,7 +425,11 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
       params.leadSessionId,
       params.workerPermissionMode,
       override,
-      { teamId: existing?.id, persistPreference: params.persistWorkerPermissionMode },
+      {
+        teamId: existing?.id,
+        teamWorkerPermissionMode: existing?.workerPermissionMode ?? null,
+        persistPreference: params.persistWorkerPermissionMode,
+      },
     );
     const { workerPermissionMode } = admission;
     const assertAdmission = async () => {
@@ -443,7 +445,7 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
         return internalFailure(err);
       }
       if (params.workerPermissionMode !== undefined && override?.permissionMode === undefined) {
-        setTeamExplicitPermissionMode(existing.id, workerPermissionMode);
+        await deps.setTeamWorkerPermissionMode?.(existing.id, workerPermissionMode);
       }
       return { ok: true, teamId: existing.id, workerPermissionMode, reused: true };
     }
@@ -460,7 +462,7 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
       initializingTeamIds.delete(team.id);
     }
     if (params.workerPermissionMode !== undefined && override?.permissionMode === undefined) {
-      setTeamExplicitPermissionMode(team.id, workerPermissionMode);
+      await deps.setTeamWorkerPermissionMode?.(team.id, workerPermissionMode);
     }
     return { ok: true, teamId: team.id, workerPermissionMode };
   }

@@ -799,6 +799,7 @@ import {
   reserveWorkerCreation,
   setRemoteWorkerStatusProvider,
   setSessionOrcaRole,
+  setTeamWorkerPermissionMode,
   setWorkerFocus,
   updateWorkerIdentity,
   updateWorkerStatus,
@@ -20056,6 +20057,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     getActiveTeamByLead,
     isOrphanedTeamInit,
     createActiveTeam: async (leadSessionId) => createActiveTeam({ leadSessionId }),
+    setTeamWorkerPermissionMode: (teamId, mode) => setTeamWorkerPermissionMode(teamId, mode),
     getWorkerPermissionMode: getWorkerPermissionModeFromCreationPrefs,
     getLeadPermissionMode: async (leadSessionId) => {
       const liveMode = maker.getSession(leadSessionId)?.stablePermissionModeState?.mode;

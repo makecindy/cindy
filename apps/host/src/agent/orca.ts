@@ -683,6 +683,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
   const lifecycle = createOrcaLifecycleService({
     getActiveTeamByLead: store.getActiveTeamByLead,
     createActiveTeam: leadSessionId => store.createActiveTeam({ leadSessionId }),
+    setTeamWorkerPermissionMode: (teamId, mode) => store.setTeamWorkerPermissionMode(teamId, mode),
     isOrphanedTeamInit: store.isOrphanedTeamInit,
     getWorkerPermissionMode: () => permissionMode,
     getLeadPermissionMode,
