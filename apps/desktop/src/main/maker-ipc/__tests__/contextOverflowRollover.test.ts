@@ -2603,6 +2603,28 @@ describe('createContextOverflowRollover', () => {
     );
   });
 
+  // Review (Codex P1): 真实落库的原始输入是 `stringifyUserContent` 的
+  // `{text, images, files, …}` 信封（agentHandoffHistory 解析后就是这个形状），
+  // 不是裸字符串。判定若只认字符串 / wire 对象，这个形状取不到正文 → 照旧前置说明。
+  it('replays a catalog command whose persisted content is an envelope', async () => {
+    const command = msg('user', '/subtask-fork ping', 'u1');
+    command.content = { text: '/subtask-fork ping', images: [], files: [] };
+    command.agentMeta = { sourceDevice: { deviceId: 'phone-1', name: 'iPhone', platform: 'mobile' } };
+    const deps = makeDeps([command]);
+    deps.getSessionRow.mockResolvedValue({ ...(await deps.getSessionRow()), agentKind: 'codex' });
+    const readSessionCommandNames = vi.fn(async () => ['subtask-fork']);
+    deps.getLiveSession.mockReturnValue({
+      isTurnRunning: () => false,
+      readSessionCommandNames,
+    } as never);
+    const rollover = createContextOverflowRollover(deps);
+    rollover.claim('s1');
+    await expect(rollover.tryRecover('s1', { reason: 'context-overflow', message: 'prompt too long' })).resolves.toBe(true);
+    expect(readSessionCommandNames).toHaveBeenCalledOnce();
+    // 交回去的是原始输入（不带说明），不是加了 [客户端说明] 的那一份。
+    expect(deps.replayUserMessage.mock.calls[0]?.[2]).toBe('/subtask-fork ping');
+  });
+
   it('still notes a non-command replay and skips the roster read', async () => {
     const source = msg('user', '继续', 'u1');
     source.agentMeta = { sourceDevice: { deviceId: 'phone-1', name: 'iPhone', platform: 'mobile' } };
