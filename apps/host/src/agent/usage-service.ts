@@ -145,7 +145,7 @@ export async function resolveHostPooledCodexAuthState(providerId: string) {
 /** Auth-adapter `getAuthEnv` helper for `openai-account:<accountId>`. */
 export function resolveHostPooledCodexAuthEnv(providerId: string): { CODEX_HOME: string } {
   const resolved = resolveHostPooledCodexResetAccount(providerId);
-  if (!resolved) throw new Error('PRECONDITION_FAILED: Subscription account unavailable');
+  if (!resolved) throwIpcError('PRECONDITION_FAILED', 'Subscription account unavailable');
   return { CODEX_HOME: resolved.directory };
 }
 
@@ -362,7 +362,7 @@ export function createHostUsageService(args: HostUsageServiceArgs): HostUsageSer
     if (existing) return existing;
     const assertScope = () => {
       if (!current() || isAppSessionBoundaryPending() || scope !== activeOwnerScopeKey()) {
-        throw new Error('PRECONDITION_FAILED: Account scope changed');
+        throwIpcError('PRECONDITION_FAILED', 'Account scope changed');
       }
       if (isPooledAccount) {
         resolveHostPooledCodexResetAccount(providerId!);
@@ -406,7 +406,7 @@ export function createHostUsageService(args: HostUsageServiceArgs): HostUsageSer
     const id = normalizeCodexProvider(providerId);
     const identity = await codexPorts.readAccountIdentity(id);
     if (!current() || scope !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) {
-      throw new Error('Account scope changed');
+      throwIpcError('PRECONDITION_FAILED', 'Account scope changed');
     }
     return codexResetAccountKey(identity.email, identity.accountId);
   };
@@ -422,7 +422,7 @@ export function createHostUsageService(args: HostUsageServiceArgs): HostUsageSer
         ? await codexPorts.readAccountIdentity(normalizedId)
         : { email: null, accountId: null };
       if (!current() || scope !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) {
-        throw new Error('PRECONDITION_FAILED: Account scope changed');
+        throwIpcError('PRECONDITION_FAILED', 'Account scope changed');
       }
       const pooled = normalizedId?.startsWith(CODEX_POOL_RESET_PREFIX)
         ? resolveHostPooledCodexResetAccount(normalizedId)
@@ -431,15 +431,15 @@ export function createHostUsageService(args: HostUsageServiceArgs): HostUsageSer
         ? await readStoredAccountUsage('openai', pooled.accountId).catch(() => null)
         : await readCodexAccountUsageSnapshot(normalizedId);
       if (!current() || scope !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) {
-        throw new Error('PRECONDITION_FAILED: Account scope changed');
+        throwIpcError('PRECONDITION_FAILED', 'Account scope changed');
       }
       return buildReadOnlyHeldCodexRateLimits(providerId ?? 'openai', identity, cached);
     }
     const accountKey = await accountKeyFor(providerId);
     const service = getResetService(providerId);
     const result = await service.read(false);
-    if (!current() || scope !== activeOwnerScopeKey()) throw new Error('PRECONDITION_FAILED: Account scope changed');
-    if (accountKey !== await accountKeyFor(providerId)) throw new Error('ChatGPT account changed');
+    if (!current() || scope !== activeOwnerScopeKey()) throwIpcError('PRECONDITION_FAILED', 'Account scope changed');
+    if (accountKey !== await accountKeyFor(providerId)) throwIpcError('PRECONDITION_FAILED', 'ChatGPT account changed');
     return {
       ...result,
       providerId: providerId ?? 'openai',

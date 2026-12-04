@@ -1292,7 +1292,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     // Coexistence plan A: the xAI login is neither renewed nor signed out while held (agent/xai-held-login.ts).
     isProfileHeld: () => inputQueue.isHeldForDesktop(),
     gatewayConnected: () => Boolean(currentGateway()),
-    getRemoteProviderInvocationEnabled: id => remoteProviderAccessStore?.isRemoteProviderInvocationAllowed(id) ?? true,
+    getRemoteProviderInvocationEnabled: id => remoteProviderAccessStore?.isRemoteProviderInvocationAllowed(id) ?? false,
     getCodexBinary: () => harnessBinaryPaths.codex,
     getClaudeBinary: () => harnessBinaryPaths['claude-code'],
     publish: (channel, payload) => eventHub.publish({ type: 'plugin_push', channel, payload }),
@@ -2577,8 +2577,12 @@ const ipcRoute = createHostIpcRoute({
       tapWindowBroadcast(MAKER_PUSH.PROVIDER_CHANGED, {}, getActiveDataOwnerPushStamp());
     },
     listProviderIds: () => getActiveCatalog().providers.map(provider => provider.id),
-    withAvailabilityPolicyMutation: (providerId, run) =>
-      availabilityPolicy ? availabilityPolicy.withAvailabilityPolicyMutation(providerId, run) : run(),
+    withAvailabilityPolicyMutation: (providerId, run) => {
+      if (!availabilityPolicy) {
+        throwIpcError('PRECONDITION_FAILED', 'Host runtime is not ready');
+      }
+      return availabilityPolicy.withAvailabilityPolicyMutation(providerId, run);
+    },
     setRemoteProviderInvocationEnabled: async (providerId, enabled) => {
       if (!remoteProviderAccessStore) {
         throwIpcError('PRECONDITION_FAILED', 'Host runtime is not ready');

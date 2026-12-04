@@ -67,6 +67,7 @@ function withAvailabilityPolicyMutation<T>(providerId: string | undefined, work:
       if (activeOwnerScopeKey() !== owner) throw new Error('Provider share account changed');
       options?.assertWritable?.();
       await registry.updateAtomic(({ value }) => {
+        options?.assertWritable?.();
         const retained = { ...value.shares };
         for (const [id] of shares) delete retained[id];
         return { shares: retained };
