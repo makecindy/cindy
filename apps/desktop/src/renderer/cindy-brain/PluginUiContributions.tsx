@@ -742,7 +742,19 @@ export function PluginUiSidebarSections({ entries, sessionId }: { entries: reado
 }
 function PluginUiSidebarSection({ entry, sessionId }: { entry: PluginUiEntry; sessionId: string | null }) {
   const { t } = useTranslation();
-  const [expanded, setExpanded] = useState(false);
+  const storageKey = `sidebar.pluginSection.expanded:${entry.instanceId}:${entry.contribution.id}`;
+  const [expanded, setExpanded] = useState(() => {
+    try { return localStorage.getItem(storageKey) === 'true'; }
+    catch { return false; }
+  });
+  function toggleExpanded() {
+    const next = !expanded;
+    setExpanded(next);
+    try {
+      if (next) localStorage.setItem(storageKey, 'true');
+      else localStorage.removeItem(storageKey);
+    } catch { /* Keep the section interactive when storage is unavailable. */ }
+  }
   const [visible, setVisible] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -758,7 +770,7 @@ function PluginUiSidebarSection({ entry, sessionId }: { entry: PluginUiEntry; se
   return <div ref={root} className="min-w-0">
     {/* Ordinary action hover frame: DESIGN §5 Step 2 pill; the chevron is an intrinsic icon. */}
     <button type="button" aria-expanded={expanded} disabled={!available || state?.disabled}
-      onClick={() => setExpanded(value => !value)} title={pluginSourceTooltip(entry.ghost.manifest.name, entry.ghost.installationSource, t)}
+      onClick={toggleExpanded} title={pluginSourceTooltip(entry.ghost.manifest.name, entry.ghost.installationSource, t)}
       className="flex min-h-8 w-full min-w-0 items-center gap-2 rounded-full px-2 text-left text-12 text-[var(--text-secondary)] hover:bg-sidebar-item-hover disabled:opacity-40">
       {expanded ? <ChevronDown size={13} className="shrink-0" /> : <ChevronRight size={13} className="shrink-0" />}
       <span className="truncate">{title}</span>
