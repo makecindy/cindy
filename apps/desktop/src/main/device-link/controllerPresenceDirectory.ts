@@ -193,3 +193,48 @@ export function applyControllerPresenceDirectorySnapshot(options: {
     }
   }
 }
+
+export interface BackgroundDirectoryDevice extends ControllerPresenceDirectoryDevice {
+  deviceId: string;
+  name?: string | null;
+  selfName?: string | null;
+  platform?: string | null;
+}
+
+/**
+ * Orchestrates Desktop's background directory refresh (reconnect / startup) so SSH, display names,
+ * presence, and WOL all observe the exact same account, generation, sequence, liveness, and
+ * completeness gates — including authoritative empty directories.
+ */
+export async function runAuthoritativeBackgroundDirectoryRefresh<
+  TDevice extends BackgroundDirectoryDevice = BackgroundDirectoryDevice,
+  TResult extends { devices?: readonly TDevice[]; partial?: boolean } = { devices?: readonly TDevice[]; partial?: boolean },
+>(ports: {
+  fetchDirectory: () => Promise<TResult>;
+  getOwnerScope: () => string;
+  isGenerationStale: () => boolean;
+  isSuperseded: () => boolean;
+  isLinkOnline: () => boolean;
+  onCompleteListForSsh?: (deviceIds: readonly string[], startedAt: number) => void;
+  onAuthoritativeResult: (result: TResult) => void;
+}): Promise<boolean> {
+  const startedAt = Date.now();
+  const ownerScope = ports.getOwnerScope();
+  const result = await ports.fetchDirectory();
+  const devices = Array.isArray(result.devices) ? result.devices : [];
+  if (result.partial !== true && !ports.isGenerationStale() && ports.getOwnerScope() === ownerScope) {
+    ports.onCompleteListForSsh?.(devices.map((device) => device.deviceId), startedAt);
+  }
+  if (
+    ports.isGenerationStale()
+    || ports.getOwnerScope() !== ownerScope
+    || ports.isSuperseded()
+    || !ports.isLinkOnline()
+  ) {
+    return false;
+  }
+  // 只有一条腿读到时,这份目录证明不了缺席:展示名/presence/WOL 快照都不落盘,等下一次完整目录。
+  if (result.partial === true) return false;
+  ports.onAuthoritativeResult(result);
+  return true;
+}

@@ -16,7 +16,9 @@
   分桶，默认空 fail-closed，切换账号后自动隔离且默认拒绝，不信任客户端自报的 `platform` 字段；
   未获授权的同账号设备一律返回 `[WOL_PROFILE_FORBIDDEN]`，仅允许调用脱敏 `op: "probe"` 摘要）。
   落盘于账号隔离的 `<userData>/device-link-wol-registry.json`（POSIX 权限 `0600`）；批次选定时捕获
-  设备代次并登记活跃同步集合，仅最新、完整且新鲜的权威目录（`!partial && !stale && isLatestDirectorySnapshot`，
+  设备代次并登记活跃同步集合，权威目录读取与除名独立于慢速 `op: "profile"` 同步队列执行（不会被
+  挂起的同步吞掉），且 Desktop 后台重连目录刷新与 IPC 目录刷新在通过账号、序号与完整性门禁后均
+  提交权威成员更新；仅最新、完整且新鲜的权威目录（`!partial && !stale && isLatestDirectorySnapshot`，
   含权威空目录）可将缺席作为除名或撤权依据（部分、过期、被后台刷新取代的旧快照或尚未就绪的目录
   均不剪除缓存，且 `op: "profile"` / `wake` 遇无法核实成员时返回可重试的 `[WOL_UNAVAILABLE]` 而非
   触发清档的 `[WOL_PROFILE_FORBIDDEN]`）；删除设备、权威目录成员除名（含首次尚未落盘的在途同步与

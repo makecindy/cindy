@@ -416,7 +416,6 @@ export function createWolService(ports: WolServicePorts) {
   let directoryEpoch = 0;
   let lastSeenAccountScope: string | null = null;
   let disposed = false;
-  let syncInFlight: Promise<void> | null = null;
 
   function cancelPendingPowerActions(filter?: { controllerDeviceId?: string }): void {
     const targetController = filter?.controllerDeviceId?.trim();
@@ -441,7 +440,6 @@ export function createWolService(ports: WolServicePorts) {
       deviceGeneration.clear();
       activeSyncCountByPeer.clear();
       rateLimiter.reset();
-      syncInFlight = null;
       cancelPendingPowerActions();
     }
     return current;
@@ -868,39 +866,30 @@ export function createWolService(ports: WolServicePorts) {
   ): Promise<void> {
     if (disposed) return;
     const providedSnapshot = providedDevices ? normalizeDirectorySnapshot(providedDevices) : null;
-    const preAccountScope = observeAccountScope();
-    const preSelfDeviceId = ports.getSelfDeviceId()?.trim();
-    if (preAccountScope && preSelfDeviceId) {
-      const flushed = registry.flushPendingChanges();
-      if (!flushed.persisted) {
-        log.warn('wol pending registry flush still failing', {
-          code: flushed.errorCode ?? 'WRITE_ERROR',
-        });
-      }
-      if (providedSnapshot && providedSnapshot.authoritative) {
-        // Apply authoritative directory invalidations immediately (including an authoritative empty
-        // directory) even if a previous sync is still in flight, so removals or online-disable
-        // states invalidate in-flight work immediately.
-        applyAuthoritativeDirectoryState(preAccountScope, preSelfDeviceId, providedSnapshot.devices);
-      }
-    }
-    if (syncInFlight && !options.force) return syncInFlight;
-    const work = (async () => {
-      const accountScope = observeAccountScope();
-      const selfDeviceId = ports.getSelfDeviceId()?.trim();
-      if (!accountScope || !selfDeviceId) return;
-      const capturedAccountGen = accountGeneration;
-      const syncSeq = ++directoryEpoch;
+    const accountScope = observeAccountScope();
+    const selfDeviceId = ports.getSelfDeviceId()?.trim();
+    if (!accountScope || !selfDeviceId) return;
+    const capturedAccountGen = accountGeneration;
+    const syncSeq = ++directoryEpoch;
 
-      let snapshot: WolAccountDirectorySnapshot;
-      if (providedSnapshot) {
-        snapshot = providedSnapshot;
-      } else {
-        try {
-          snapshot = normalizeDirectorySnapshot(await ports.listAccountDevices());
-        } catch {
-          snapshot = { devices: [], authoritative: false };
-        }
+    const flushed = registry.flushPendingChanges();
+    if (!flushed.persisted) {
+      log.warn('wol pending registry flush still failing', {
+        code: flushed.errorCode ?? 'WRITE_ERROR',
+      });
+    }
+
+    // Authoritative directory membership updates (pruning, online-disabled revocation, and
+    // invalidating queued/in-flight first-time syncs) ALWAYS read and apply independently of
+    // any hung/slow peer `op: 'profile'` syncs so fresh removals are never swallowed.
+    let snapshot: WolAccountDirectorySnapshot;
+    if (providedSnapshot) {
+      snapshot = providedSnapshot;
+    } else {
+      try {
+        snapshot = normalizeDirectorySnapshot(await ports.listAccountDevices());
+      } catch {
+        snapshot = { devices: [], authoritative: false };
       }
       if (
         disposed
@@ -910,88 +899,85 @@ export function createWolService(ports: WolServicePorts) {
       ) {
         return;
       }
-      const { devices, authoritative } = snapshot;
-      if (!providedSnapshot && authoritative) {
-        applyAuthoritativeDirectoryState(accountScope, selfDeviceId, devices);
-      }
-      if (devices.length === 0) return;
+    }
 
-      const currentTs = now();
-      const onlinePeers = devices.filter((d) => {
-        if (d.isSelf || d.deviceId === selfDeviceId) return false;
-        if (!d.online || !d.remoteControlEnabled || !d.controlEnabled) return false;
-        if (isMobilePlatform(d.platform)) return false;
-        const last = peerSyncedAt.get(d.deviceId) ?? 0;
-        return options.force === true || currentTs - last >= PEER_PROFILE_SYNC_COOLDOWN_MS;
-      });
+    const { devices, authoritative } = snapshot;
+    if (authoritative) {
+      applyAuthoritativeDirectoryState(accountScope, selfDeviceId, devices);
+    }
+    if (devices.length === 0) return;
 
-      // Capture each queued peer's generation at batch-selection time and register it in
-      // `activeSyncCountByPeer` so a peer removed from a newer authoritative directory while
-      // waiting for a slot OR awaiting its first profile reply is skipped and never written back.
-      const batch = onlinePeers.map((peer) => {
-        activeSyncCountByPeer.set(peer.deviceId, (activeSyncCountByPeer.get(peer.deviceId) ?? 0) + 1);
-        return {
-          peer,
-          capturedPeerGen: getDeviceGeneration(peer.deviceId),
-        };
-      });
+    const currentTs = now();
+    const onlinePeers = devices.filter((d) => {
+      if (d.isSelf || d.deviceId === selfDeviceId) return false;
+      if (!d.online || !d.remoteControlEnabled || !d.controlEnabled) return false;
+      if (isMobilePlatform(d.platform)) return false;
+      if (!options.force && activeSyncCountByPeer.has(d.deviceId)) return false;
+      const last = peerSyncedAt.get(d.deviceId) ?? 0;
+      return options.force === true || currentTs - last >= PEER_PROFILE_SYNC_COOLDOWN_MS;
+    });
+    if (onlinePeers.length === 0) return;
 
-      const releasePeerSync = (peerId: string) => {
-        const nextCount = (activeSyncCountByPeer.get(peerId) ?? 0) - 1;
-        if (nextCount > 0) {
-          activeSyncCountByPeer.set(peerId, nextCount);
-        } else {
-          activeSyncCountByPeer.delete(peerId);
-        }
+    // Capture each queued peer's generation at batch-selection time and register it in
+    // `activeSyncCountByPeer` so a peer removed from a newer authoritative directory while
+    // waiting for a slot OR awaiting its first profile reply is skipped and never written back.
+    const batch = onlinePeers.map((peer) => {
+      activeSyncCountByPeer.set(peer.deviceId, (activeSyncCountByPeer.get(peer.deviceId) ?? 0) + 1);
+      return {
+        peer,
+        capturedPeerGen: getDeviceGeneration(peer.deviceId),
       };
+    });
 
-      const isPeerSyncStillValid = (peerId: string, capturedPeerGen: number): boolean => (
-        !disposed
-        && observeAccountScope() === accountScope
-        && accountGeneration === capturedAccountGen
-        && getDeviceGeneration(peerId) === capturedPeerGen
-      );
+    const releasePeerSync = (peerId: string) => {
+      const nextCount = (activeSyncCountByPeer.get(peerId) ?? 0) - 1;
+      if (nextCount > 0) {
+        activeSyncCountByPeer.set(peerId, nextCount);
+      } else {
+        activeSyncCountByPeer.delete(peerId);
+      }
+    };
 
-      await mapBounded(batch, MAX_CONCURRENT_PEER_OPS, async ({ peer, capturedPeerGen }) => {
+    const isPeerSyncStillValid = (peerId: string, capturedPeerGen: number): boolean => (
+      !disposed
+      && observeAccountScope() === accountScope
+      && accountGeneration === capturedAccountGen
+      && getDeviceGeneration(peerId) === capturedPeerGen
+    );
+
+    await mapBounded(batch, MAX_CONCURRENT_PEER_OPS, async ({ peer, capturedPeerGen }) => {
+      try {
+        if (!isPeerSyncStillValid(peer.deviceId, capturedPeerGen)) {
+          return;
+        }
+        peerSyncedAt.set(peer.deviceId, now());
         try {
+          const raw = await ports.invokePeerWol(peer.deviceId, { op: 'profile' });
           if (!isPeerSyncStillValid(peer.deviceId, capturedPeerGen)) {
             return;
           }
-          peerSyncedAt.set(peer.deviceId, now());
-          try {
-            const raw = await ports.invokePeerWol(peer.deviceId, { op: 'profile' });
-            if (!isPeerSyncStillValid(peer.deviceId, capturedPeerGen)) {
-              return;
-            }
-            const parsed = parseWolProfileReply(raw);
-            if (parsed && parsed.interfaces.length > 0) {
-              registry.upsertDevice(accountScope, peer.deviceId, parsed.interfaces, now());
-            }
-          } catch (error) {
-            // Explicit revocation / refusal from the target (e.g. "代发唤醒" revoked, controller
-            // revoked, or remote control disabled) MUST purge cached disk/memory profiles and bump
-            // device generation so stale in-flight syncs/wakes cannot proceed. Transient offline /
-            // timeout / network failures keep the cached profile so normal offline WOL still works.
-            if (
-              isExplicitWolProfileRevocationError(error)
-              && !disposed
-              && observeAccountScope() === accountScope
-              && accountGeneration === capturedAccountGen
-            ) {
-              invalidateTargetProfile(accountScope, peer.deviceId);
-            }
+          const parsed = parseWolProfileReply(raw);
+          if (parsed && parsed.interfaces.length > 0) {
+            registry.upsertDevice(accountScope, peer.deviceId, parsed.interfaces, now());
           }
-        } finally {
-          releasePeerSync(peer.deviceId);
+        } catch (error) {
+          // Explicit revocation / refusal from the target (e.g. "代发唤醒" revoked, controller
+          // revoked, or remote control disabled) MUST purge cached disk/memory profiles and bump
+          // device generation so stale in-flight syncs/wakes cannot proceed. Transient offline /
+          // timeout / network failures keep the cached profile so normal offline WOL still works.
+          if (
+            isExplicitWolProfileRevocationError(error)
+            && !disposed
+            && observeAccountScope() === accountScope
+            && accountGeneration === capturedAccountGen
+          ) {
+            invalidateTargetProfile(accountScope, peer.deviceId);
+          }
         }
-      });
-    })();
-    syncInFlight = work;
-    try {
-      await work;
-    } finally {
-      if (syncInFlight === work) syncInFlight = null;
-    }
+      } finally {
+        releasePeerSync(peer.deviceId);
+      }
+    });
   }
 
   async function getControllerStatusSnapshot(
@@ -1282,7 +1268,6 @@ export function createWolService(ports: WolServicePorts) {
       peerSyncedAt.delete(normalized);
     }
     directoryEpoch += 1;
-    syncInFlight = null;
   }
 
   /**
@@ -1313,7 +1298,6 @@ export function createWolService(ports: WolServicePorts) {
     deviceGeneration.clear();
     activeSyncCountByPeer.clear();
     rateLimiter.reset();
-    syncInFlight = null;
     cancelPendingPowerActions();
   }
 

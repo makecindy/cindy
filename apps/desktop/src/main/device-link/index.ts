@@ -157,6 +157,7 @@ import {
   getDesktopWolAccountScope,
   readTrustedWolProxyIdsForAccount,
   updateTrustedWolProxyMapForAccount,
+  type WolAccountDevice,
 } from './wolService.desktop';
 import { createDesktopSshAccessTarget } from '../ssh-access/sshAccessTarget.desktop.js';
 import { createDesktopSshAccessController } from '../ssh-access/sshAccessController.desktop.js';
@@ -193,6 +194,7 @@ import {
   projectDirectDataDeviceIds,
   resolveControllerPresence,
   resetControllerPresenceFreshness,
+  runAuthoritativeBackgroundDirectoryRefresh,
   type ControllerPresenceDirectoryDevice,
   type ControllerPresenceEvidence,
 } from './controllerPresenceDirectory';
@@ -472,44 +474,51 @@ async function runControllerDisplayNamesFromDirectory(
   presenceRequestEpoch: number,
 ): Promise<void> {
   try {
-    const startedAt = Date.now();
-    const result = await deviceLinkApiFetch<DeviceDirectoryResponse>('/api/device-link/devices', {
-      timeoutMs: 10_000,
-    });
-    // The SSH access target reuses a complete list instead of reading its own (sshAccessTargetCore.ts membership);
-    // the controller marks the hosts of devices that left the account unavailable (sshAccessController.ts).
-    if (result.partial !== true && generation === controllerDisplayNameRefreshGeneration) {
-      sshAccessTarget?.noteDeviceList((result.devices ?? []).map((device) => device.deviceId), startedAt);
-      if (Array.isArray(result.devices)) sshAccessController?.noteDeviceList(result.devices.map((device) => device.deviceId));
-    }
-    if (
-      generation !== controllerDisplayNameRefreshGeneration ||
-      !isLatestControllerDisplayNameDirectoryRefresh(directoryRequestSequence) ||
-      linkTornDown ||
-      client?.getStatus() !== 'online'
-    ) {
-      return;
-    }
-    // 只有一条腿读到时,这份目录证明不了缺席:展示名/presence 快照都会把「列表里没有」
-    // 当成「已经不在了」,于是另一条腿上的设备被抹掉(Codex review #9360「Keep one-leg
-    // hybrid results non-authoritative」)。这种回答不落快照,等下一次完整目录。
-    if (result.partial === true) return;
-    const cachedNames = readLastKnownDeviceNames();
-    applyControllerDisplayNameDirectorySnapshot({
-      devices: result.devices ?? [],
-      cachedNames,
-      freshness: controllerDisplayNameFreshness,
-      requestEpoch: displayNameRequestEpoch,
-      normalizeName: normalizeCachedDeviceName,
-      setDisplayName: setControllerDisplayNameAndFollow,
-      rememberName: (deviceId, name) => {
-        void rememberLastKnownDeviceName(deviceId, name);
+    await runAuthoritativeBackgroundDirectoryRefresh({
+      fetchDirectory: () => deviceLinkApiFetch<DeviceDirectoryResponse>('/api/device-link/devices', {
+        timeoutMs: 10_000,
+      }),
+      getOwnerScope: activeOwnerScopeKey,
+      isGenerationStale: () => generation !== controllerDisplayNameRefreshGeneration,
+      isSuperseded: () => !isLatestControllerDisplayNameDirectoryRefresh(directoryRequestSequence),
+      isLinkOnline: () => !linkTornDown && client?.getStatus() === 'online',
+      onCompleteListForSsh: (deviceIds, startedAt) => {
+        // The SSH access target reuses a complete list instead of reading its own (sshAccessTargetCore.ts membership);
+        // the controller marks the hosts of devices that left the account unavailable (sshAccessController.ts).
+        sshAccessTarget?.noteDeviceList([...deviceIds], startedAt);
+        sshAccessController?.noteDeviceList([...deviceIds]);
       },
-      forgetName: (deviceId) => {
-        void forgetLastKnownDeviceName(deviceId);
+      onAuthoritativeResult: (result) => {
+        const cachedNames = readLastKnownDeviceNames();
+        applyControllerDisplayNameDirectorySnapshot({
+          devices: result.devices ?? [],
+          cachedNames,
+          freshness: controllerDisplayNameFreshness,
+          requestEpoch: displayNameRequestEpoch,
+          normalizeName: normalizeCachedDeviceName,
+          setDisplayName: setControllerDisplayNameAndFollow,
+          rememberName: (deviceId, name) => {
+            void rememberLastKnownDeviceName(deviceId, name);
+          },
+          forgetName: (deviceId) => {
+            void forgetLastKnownDeviceName(deviceId);
+          },
+        });
+        applyControllerPresenceListSnapshot(result.devices ?? [], presenceRequestEpoch);
+        const disabledControlIds = new Set(readDeviceLinkSettings().disabledControlDeviceIds);
+        const selfId = client?.getSelfDeviceId() ?? authManager.getDeviceId();
+        const wolDevices: WolAccountDevice[] = (result.devices ?? []).map((device) => ({
+          deviceId: device.deviceId,
+          online: device.online === true,
+          platform: device.platform ?? null,
+          remoteControlEnabled: device.remoteControlEnabled === true,
+          remoteControlExplicitlyDisabled: device.online === true && device.remoteControlEnabled === false,
+          controlEnabled: !disabledControlIds.has(device.deviceId),
+          isSelf: device.deviceId === selfId,
+        }));
+        void desktopWolService.syncOnlinePeers({ devices: wolDevices, authoritative: true }).catch(() => undefined);
       },
     });
-    applyControllerPresenceListSnapshot(result.devices ?? [], presenceRequestEpoch);
   } catch (err) {
     // 目录补齐是 best-effort；失败时展示名仍有回退，peer 状态仍可由后续 presence 补上。
     log.warn(`device directory peer refresh failed (non-fatal): ${String(err)}`);

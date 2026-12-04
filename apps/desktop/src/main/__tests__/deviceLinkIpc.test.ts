@@ -2401,5 +2401,124 @@ describe('device-link settings normalize', () => {
     await expect(
       targetWolSuperseded.handleRemoteRequest({ op: 'profile' }, 'proxy-pc', { controllerPlatform: 'darwin', isMobileController: false }),
     ).rejects.toThrow(/\[WOL_UNAVAILABLE\]/);
+
+    // Real background directory refresh (runAuthoritativeBackgroundDirectoryRefresh) starting AFTER
+    // an older IPC handleListDevices and finishing FIRST with an authoritative empty directory MUST
+    // purge already-persisted profiles AND invalidate first-time in-flight profile syncs even though
+    // the superseded IPC call skips onDevicesListed.
+    __resetDeviceListCoalescingForTests();
+    const [fsMod, pathMod, { createWolRegistryStore }, { runAuthoritativeBackgroundDirectoryRefresh }] = await Promise.all([
+      import('node:fs'),
+      import('node:path'),
+      import('../device-link/wolRegistryStore.js'),
+      import('../device-link/controllerPresenceDirectory.js'),
+    ]);
+    const wolTempDir = fsMod.mkdtempSync(pathMod.join(osMod.tmpdir(), 'cindy-ipc-bg-wol-'));
+    try {
+      let releaseFirstInFlight!: (value: unknown) => void;
+      const bgWol = createWolService({
+        getUserDataDir: () => wolTempDir,
+        getAccountScope: () => 'global:user-1',
+        getSelfDeviceId: () => 'self-mac',
+        listAccountDevices: async () => [],
+        isRemotePowerControlEnabled: () => false,
+        invokePeerWol: (deviceId) => {
+          if (deviceId === 'peer-first-inflight') {
+            return new Promise((resolve) => { releaseFirstInFlight = resolve; });
+          }
+          return Promise.resolve({
+            version: 1,
+            interfaces: [{ mac: 'A4:83:E7:12:34:56', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+            remotePowerEnabled: false,
+          });
+        },
+      });
+      const freshReader = createWolRegistryStore({ getUserDataDir: () => wolTempDir });
+      // Seed an existing persisted profile for target-existing.
+      await bgWol.syncOnlinePeers([
+        { deviceId: 'self-mac', online: true, platform: 'darwin', remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+        { deviceId: 'target-existing', online: true, platform: 'win32', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+      ]);
+      expect(freshReader.getDevice('global:user-1', 'target-existing')).not.toBeNull();
+
+      // Start a first-time in-flight profile sync for peer-first-inflight (no prior disk record).
+      const inFlightFirst = bgWol.syncOnlinePeers([
+        { deviceId: 'self-mac', online: true, platform: 'darwin', remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+        { deviceId: 'target-existing', online: true, platform: 'win32', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+        { deviceId: 'peer-first-inflight', online: true, platform: 'win32', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+      ]);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // Start old IPC handleListDevices FIRST (seq = 1).
+      let resolveOldIpc!: (value: unknown) => void;
+      let bgSeq = 0;
+      let bgPromise: Promise<boolean> | null = null;
+      const ipcListedAfterBg: unknown[] = [];
+      const depsRace = makeDeps({
+        beginControllerDisplayNameDirectoryRefresh: () => ++bgSeq,
+        isLatestControllerDisplayNameDirectoryRefresh: (seq) => seq === bgSeq,
+        waitForNewerControllerDisplayNameDirectoryRefresh: async () => { await bgPromise; },
+        apiFetch: vi.fn(
+          () => new Promise((resolve) => { resolveOldIpc = resolve; }),
+        ) as unknown as DeviceLinkIpcDeps['apiFetch'],
+        onDevicesListed: (devices) => {
+          ipcListedAfterBg.push(devices);
+          void bgWol.syncOnlinePeers(devices);
+        },
+      });
+      const oldIpcPromise = handleListDevices(depsRace);
+
+      // Start background refresh SECOND (seq = 2) and finish FIRST with authoritative empty directory.
+      const bgRefreshSeq = ++bgSeq;
+      bgPromise = runAuthoritativeBackgroundDirectoryRefresh({
+        fetchDirectory: async (): Promise<{
+          devices: Array<{ deviceId: string; online?: boolean; platform?: string | null; remoteControlEnabled?: boolean }>;
+        }> => ({ devices: [] }),
+        getOwnerScope: () => 'directory-owner-a:0',
+        isGenerationStale: () => false,
+        isSuperseded: () => bgRefreshSeq !== bgSeq,
+        isLinkOnline: () => true,
+        onAuthoritativeResult: (result) => {
+          void bgWol.syncOnlinePeers({
+            authoritative: true,
+            devices: (result.devices ?? []).map((d) => ({
+              deviceId: d.deviceId,
+              online: d.online === true,
+              platform: d.platform ?? null,
+              remoteControlEnabled: d.remoteControlEnabled === true,
+              remoteControlExplicitlyDisabled: d.online === true && d.remoteControlEnabled === false,
+              controlEnabled: true,
+              isSelf: d.deviceId === 'self-mac',
+            })),
+          });
+        },
+      });
+      expect(await bgPromise).toBe(true);
+      // Persisted profile must already be purged by the background refresh.
+      expect(freshReader.getDevice('global:user-1', 'target-existing')).toBeNull();
+
+      // Now old IPC resolves (superseded -> skips onDevicesListed) and late first-time profile resolves.
+      resolveOldIpc({
+        devices: [
+          { deviceId: 'self-mac', name: 'Self', platform: 'darwin', online: true, remoteControlEnabled: true, isSelf: true },
+          { deviceId: 'target-existing', name: 'Existing', platform: 'win32', online: true, remoteControlEnabled: true, isSelf: false },
+          { deviceId: 'peer-first-inflight', name: 'First', platform: 'win32', online: true, remoteControlEnabled: true, isSelf: false },
+        ],
+      });
+      await oldIpcPromise;
+      releaseFirstInFlight({
+        version: 1,
+        interfaces: [{ mac: 'A4:83:E7:12:34:99', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+        remotePowerEnabled: false,
+      });
+      await inFlightFirst;
+
+      expect(ipcListedAfterBg).toHaveLength(0);
+      expect(freshReader.getDevice('global:user-1', 'target-existing')).toBeNull();
+      expect(freshReader.getDevice('global:user-1', 'peer-first-inflight')).toBeNull();
+    } finally {
+      fsMod.rmSync(wolTempDir, { recursive: true, force: true });
+    }
   });
 });

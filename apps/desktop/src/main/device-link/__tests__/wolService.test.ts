@@ -1615,4 +1615,52 @@ describe('WolService & WolRegistryStore', () => {
     expect(reRegisteredSyncCount).toBe(2);
     expect(freshReader.getDevice('global:user-1', 'target-existing')?.interfaces[0]?.mac).toBe('A4:83:E7:99:88:77');
   });
+
+  it('reads a fresh authoritative empty directory on a second argument-free syncOnlinePeers call even while an earlier first-time profile sync is hung', async () => {
+    let releaseHungProfile!: (value: unknown) => void;
+    let directoryReadCount = 0;
+    let currentDirectory: WolAccountDevice[] = [
+      { deviceId: 'proxy-mac', online: true, platform: 'darwin', remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+      { deviceId: 'peer-hung-first', online: true, platform: 'win32', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+    ];
+    const h = makeHarness({
+      listAccountDevices: async () => {
+        directoryReadCount += 1;
+        return currentDirectory;
+      },
+      invokePeerWol: (deviceId) => {
+        if (deviceId === 'peer-hung-first') {
+          return new Promise((resolve) => {
+            releaseHungProfile = resolve;
+          });
+        }
+        throw new Error('unexpected peer');
+      },
+    });
+    h.registryStore.upsertDevice('global:user-1', 'peer-existing', [
+      { mac: 'A4:83:E7:12:34:56', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+    ]);
+
+    // 1) First argument-free sync reads directory (#1) and hangs waiting for peer-hung-first's first profile.
+    const hungSync = h.service.syncOnlinePeers();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(directoryReadCount).toBe(1);
+
+    // 2) Switch directory to authoritative empty list and call argument-free syncOnlinePeers() again.
+    currentDirectory = [];
+    await h.service.syncOnlinePeers();
+    expect(directoryReadCount).toBe(2);
+    const freshReader = createWolRegistryStore({ getUserDataDir: () => tempDir });
+    expect(freshReader.getDevice('global:user-1', 'peer-existing')).toBeNull();
+
+    // 3) Late profile reply for peer-hung-first resolves -> must NOT write to disk.
+    releaseHungProfile({
+      version: 1,
+      interfaces: [{ mac: 'A4:83:E7:12:34:99', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+      remotePowerEnabled: false,
+    });
+    await hungSync;
+    expect(freshReader.getDevice('global:user-1', 'peer-hung-first')).toBeNull();
+  });
 });

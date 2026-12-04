@@ -4694,3 +4694,171 @@ test('Host preserves cached WOL profiles when listAccountDeviceViews returns a p
   assert.ok(saved.includes('peer-other'), 'expected newly synced peer-other WOL profile to be persisted');
   await host.stop();
 });
+
+// Regression (PR #15380): Node Host directory refresh must NOT be swallowed by a hung first-time
+// profile sync — an authoritative empty directory read while the first profile request is still
+// pending must immediately purge persisted profiles and block the late profile reply from writing.
+// Tier: unit with loopback WebSocket relay in-process.
+test('Host reads fresh authoritative empty directory while first-time WOL profile sync is hung and blocks late write-back', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-wol-hung-'));
+  configureAppDataDir(profile);
+  configureHostOwner({ userDataDir: profile, ownerId: 'test-wol-hung-owner' });
+  let hostSocket = null;
+  let dirMode = 'existing';
+  let dirReadCount = 0;
+  let hungProfileFrame = null;
+  let pongCount = 0;
+  const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  let host;
+  t.after(async () => {
+    await host?.stop().catch(() => {});
+    wss.close();
+    fs.rmSync(profile, { recursive: true, force: true });
+  });
+  wss.on('connection', (socket, req) => {
+    const id = req.headers.authorization?.replace('Bearer synthetic-', '');
+    hostSocket = socket;
+    socket.on('message', raw => {
+      const frame = JSON.parse(raw.toString());
+      if (frame.kind === 'hello') {
+        socket.send(JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'hello-ack',
+          payload: {
+            serverProtocolVersion: PROTOCOL_VERSION,
+            deviceId: id,
+            userId: 'synthetic-same-user',
+            capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
+          },
+        }));
+      } else if (frame.kind === 'ping') {
+        pongCount += 1;
+        socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'pong' }));
+      } else if (frame.kind === 'link-open' && (frame.dst === 'peer-existing' || frame.dst === 'peer-hung')) {
+        socket.send(JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'link-accept',
+          id: frame.id,
+          src: frame.dst,
+          dst: id,
+          payload: { accepted: true, protocolVersion: PROTOCOL_VERSION, appVersion: 'test' },
+        }));
+      } else if (frame.kind === 'invoke' && frame.payload?.channel === WOL_WAKE_CHANNEL && frame.payload?.args?.[0]?.op === 'profile') {
+        if (frame.dst === 'peer-hung') {
+          // Hold the first-time profile response open until after the authoritative empty directory refresh runs.
+          hungProfileFrame = { id: frame.id, src: frame.dst, dst: id, socket };
+          return;
+        }
+        socket.send(JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'invoke-result',
+          id: frame.id,
+          src: frame.dst,
+          dst: id,
+          payload: {
+            ok: true,
+            result: {
+              version: 1,
+              interfaces: [
+                { mac: 'A4:83:E7:12:34:56', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+              ],
+              remotePowerEnabled: false,
+            },
+          },
+        }));
+      }
+    });
+  });
+  await once(wss, 'listening');
+  const url = `ws://127.0.0.1:${wss.address().port}`;
+  host = createHostDeviceLink({
+    profileDir: profile,
+    worktree: createHostWorktreeLifecycle(profile),
+    version: 'test',
+    sessionInTurn: () => false,
+    getWsUrl: () => url,
+    getToken: async () => 'synthetic-host',
+    canRegister: () => true,
+    listAccountDeviceViews: async () => {
+      dirReadCount += 1;
+      if (dirMode === 'existing') {
+        return {
+          devices: [
+            { deviceId: 'host', name: 'Host', platform: 'linux', online: true, remoteControlEnabled: true },
+            { deviceId: 'peer-existing', name: 'Peer Existing', platform: 'win32', online: true, remoteControlEnabled: true },
+          ],
+        };
+      }
+      if (dirMode === 'with-hung') {
+        return {
+          devices: [
+            { deviceId: 'host', name: 'Host', platform: 'linux', online: true, remoteControlEnabled: true },
+            { deviceId: 'peer-existing', name: 'Peer Existing', platform: 'win32', online: true, remoteControlEnabled: true },
+            { deviceId: 'peer-hung', name: 'Peer Hung', platform: 'win32', online: true, remoteControlEnabled: true },
+          ],
+        };
+      }
+      return { devices: [] };
+    },
+    invoke: async () => ({ status: 404, body: {} }),
+    subscribe: () => () => {},
+    createRuntimeSession: async () => { throw new Error('unused'); },
+    closeRuntimeSession: async () => {},
+  });
+  await host.setEnabled(true);
+  await waitFor(() => host.state().status === 'online' && hostSocket !== null);
+  const registryPath = path.join(profile, 'device-link-wol-registry.json');
+  await waitFor(() => fs.existsSync(registryPath) && fs.readFileSync(registryPath, 'utf8').includes('peer-existing'));
+
+  // Trigger first-time sync for peer-hung and hold its profile reply pending.
+  dirMode = 'with-hung';
+  hostSocket.send(JSON.stringify({
+    v: PROTOCOL_VERSION,
+    kind: 'presence-changed',
+    payload: { deviceId: 'peer-hung', online: true, remoteControlEnabled: true, platform: 'win32' },
+  }));
+  await waitFor(() => hungProfileFrame !== null);
+  const readsBeforeEmpty = dirReadCount;
+
+  // While peer-hung's first-time profile is still pending, switch directory to authoritative empty
+  // and trigger a second syncHostWolPeers() via a new online presence event.
+  dirMode = 'empty';
+  hostSocket.send(JSON.stringify({
+    v: PROTOCOL_VERSION,
+    kind: 'presence-changed',
+    payload: { deviceId: 'peer-trigger', online: true, remoteControlEnabled: true, platform: 'win32' },
+  }));
+  await waitFor(() => dirReadCount > readsBeforeEmpty && !fs.readFileSync(registryPath, 'utf8').includes('peer-existing'));
+
+  // Now release peer-hung's late profile reply; it MUST NOT be written to disk.
+  hungProfileFrame.socket.send(JSON.stringify({
+    v: PROTOCOL_VERSION,
+    kind: 'invoke-result',
+    id: hungProfileFrame.id,
+    src: hungProfileFrame.src,
+    dst: hungProfileFrame.dst,
+    payload: {
+      ok: true,
+      result: {
+        version: 1,
+        interfaces: [
+          { mac: 'A4:83:E7:12:34:99', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+        ],
+        remotePowerEnabled: false,
+      },
+    },
+  }));
+  // Flush inbound processing by verifying a subsequent presence event is processed cleanly.
+  const readsAfterRelease = dirReadCount;
+  hostSocket.send(JSON.stringify({
+    v: PROTOCOL_VERSION,
+    kind: 'presence-changed',
+    payload: { deviceId: 'peer-flush', online: true, remoteControlEnabled: true, platform: 'win32' },
+  }));
+  await waitFor(() => dirReadCount > readsAfterRelease);
+  const finalSaved = fs.readFileSync(registryPath, 'utf8');
+  assert.ok(!finalSaved.includes('peer-existing'), 'expected peer-existing to remain purged after authoritative empty directory');
+  assert.ok(!finalSaved.includes('peer-hung'), 'expected late first-time profile reply for peer-hung to be discarded');
+  assert.ok(pongCount >= 0);
+  await host.stop();
+});
