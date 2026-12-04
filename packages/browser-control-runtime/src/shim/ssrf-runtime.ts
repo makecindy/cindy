@@ -30,7 +30,7 @@ import {
   type SsrFPolicy,
 } from '../_generated/leaf/src/infra/net/ssrf.js';
 
-export { SsrFBlockedError } from '../_generated/leaf/src/infra/net/ssrf.js';
+export { isBlockedHostnameOrIp, SsrFBlockedError } from '../_generated/leaf/src/infra/net/ssrf.js';
 export type { LookupFn, SsrFPolicy } from '../_generated/leaf/src/infra/net/ssrf.js';
 
 export interface GuardedFetchOptions {
