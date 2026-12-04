@@ -275,7 +275,10 @@ export class CoreChannel implements PeerChannel {
       clearTimeout(this.peerDrainTimer); this.peerDrainTimer = undefined;
       this.drainingClose = false;
       this.gracefulFinished = true;
-      this.pendingGuarded.length = 0; this.pendingGuardedBytes = 0;
+      // If the underlying connection closes early (e.g. peer/dead) before reverse CONTROL or the
+      // drain deadline, hand off both still-authorized unstarted guarded frames (with original guard)
+      // and encoded replacement frames for already-revoked ones so nothing is dropped; settle once.
+      this.handoffUnstartedPendingGuarded(true);
       this.router.stop();
       if (this.webrtcDeviceId && this.webrtcPort) {
         this.webrtcOverlay?.detachPeer(this.webrtcDeviceId, this.webrtcPort);
@@ -352,7 +355,7 @@ export class CoreChannel implements PeerChannel {
     if (moved) this.tryFinishGracefulClose();
   }
 
-  private handoffUnstartedPendingGuarded(): void {
+  private handoffUnstartedPendingGuarded(handoffReplacements = false): void {
     if (this.pendingGuarded.length === 0) return;
     const queued = this.pendingGuarded.splice(0);
     this.pendingGuardedBytes = 0;
@@ -360,8 +363,14 @@ export class CoreChannel implements PeerChannel {
     for (const entry of queued) {
       if (!entry.guard.isAuthorized()) {
         const replacement = entry.guard.replacement;
-        if (replacement && replacement.length > 0 && !this.gracefulFinished && !this.connection.closed) {
-          this.outbound.write(replacement, undefined, entry.resend);
+        if (replacement && replacement.length > 0) {
+          if (!handoffReplacements && !this.gracefulFinished && !this.connection.closed) {
+            this.outbound.write(replacement, undefined, entry.resend);
+          } else {
+            // Old stream is closing/closed and cannot deliver new writes: hand off the sanitized
+            // unguarded replacement to the live/recovery route instead of stranding it in SendStream.
+            handoff.push({ bytes: replacement, ...(entry.resend ? { resend: true } : {}) });
+          }
         }
         continue;
       }
@@ -782,7 +791,9 @@ export class CoreChannel implements PeerChannel {
     // as the native transport; endpoint shutdown and explicit abort still stop
     // immediately, and a repeated graceful close never extends the deadline.
     this.closeTimer = setTimeout(() => {
-      this.handoffUnstartedPendingGuarded();
+      // Old connection is closing right now: hand off both still-authorized unstarted frames and
+      // encoded replacements for any frames found revoked at the deadline so none are stranded in SendStream.
+      this.handoffUnstartedPendingGuarded(true);
       this.finishGracefulClose();
       this.connection.close();
     }, DRAIN_TIMEOUT_MS);

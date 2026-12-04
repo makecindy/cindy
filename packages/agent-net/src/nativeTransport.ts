@@ -1002,8 +1002,15 @@ export class NativeTransport implements Transport {
     for (const state of result.connections) {
       let channel = this.channels.get(state.id);
       const key = this.remoteKey(state);
-      if (state.dead || state.closedByPeer || !this.options.admit(key)) {
+      if (!this.options.admit(key)) {
         channel?.close({ drain: false });
+        this.waiting.get(state.id)?.reject(new Error('NATIVE_CONNECTION_CLOSED'));
+        this.waiting.delete(state.id);
+        if (!channel) void this.call({ op: 'close', id: state.id }).catch(() => undefined);
+        continue;
+      }
+      if (state.dead || state.closedByPeer) {
+        channel?.closeFromUnderlying();
         this.waiting.get(state.id)?.reject(new Error('NATIVE_CONNECTION_CLOSED'));
         this.waiting.delete(state.id);
         if (!channel) void this.call({ op: 'close', id: state.id }).catch(() => undefined);
@@ -1032,7 +1039,7 @@ export class NativeTransport implements Transport {
         this.engine.assertCurrent?.();
       }
     }
-    for (const [id, channel] of this.channels) if (!alive.has(id)) channel.close({ drain: false });
+    for (const [id, channel] of this.channels) if (!alive.has(id)) channel.closeFromUnderlying();
     for (const [id, waiting] of this.waiting) if (now() >= waiting.deadline || (waitingAtPoll.get(id) === waiting && !alive.has(id))) {
       this.waiting.delete(id); waiting.reject(new Error('NATIVE_CONNECT_TIMEOUT'));
       void this.call({ op: 'close', id }).catch(() => undefined);
@@ -1267,7 +1274,7 @@ class NativeChannel implements PeerChannel {
     }
     if (moved) this.owner.wake();
   }
-  private handoffUnstartedPendingGuarded(): void {
+  private handoffUnstartedPendingGuarded(handoffReplacements = false): void {
     if (this.pendingGuarded.length === 0) return;
     const queued = this.pendingGuarded.splice(0);
     this.pendingGuardedBytes = 0;
@@ -1276,9 +1283,15 @@ class NativeChannel implements PeerChannel {
       this.owner.release(entry.bytes.length);
       if (!entry.guard.isAuthorized()) {
         const replacement = entry.guard.replacement;
-        if (replacement && replacement.length > 0 && !this.disposed) {
-          this.owner.reserveUnchecked(replacement.length);
-          this.enqueueData(replacement, undefined, entry.resend);
+        if (replacement && replacement.length > 0) {
+          if (!handoffReplacements && !this.disposed) {
+            this.owner.reserveUnchecked(replacement.length);
+            this.enqueueData(replacement, undefined, entry.resend);
+          } else {
+            // Old native channel is disposing and can no longer write: hand off the sanitized
+            // unguarded replacement to the live/recovery route instead of skipping it.
+            handoff.push({ bytes: replacement, ...(entry.resend ? { resend: true } : {}) });
+          }
         }
         continue;
       }
@@ -1473,9 +1486,9 @@ class NativeChannel implements PeerChannel {
   /** Hands queued bytes to the engine in `order`. */
   async flush(): Promise<void> {
     if (this.disposed) return;
+    if (this.closeDeadline && now() >= this.closeDeadline) { this.dispose(true); return; }
     this.scrubPendingGuarded();
     if (this.peerDrainDeadline && now() >= this.peerDrainDeadline) { this.peerDrainDeadline = 0; this.close(); }
-    if (this.closeDeadline && now() >= this.closeDeadline) { this.dispose(); return; }
     const before = this.bufferedAmount;
     for (const outgoing of this.order()) { if (this.disposed) return; if (outgoing.items.length) await this.flushStream(outgoing); }
     await this.drained(before);
@@ -1604,9 +1617,9 @@ class NativeChannel implements PeerChannel {
   /** `binary-io`: opens any streams with pending writes before the synchronous `plan` -> `io` step. */
   async prepareStreams(): Promise<void> {
     if (this.disposed) return;
+    if (this.closeDeadline && now() >= this.closeDeadline) { this.dispose(true); return; }
     this.scrubPendingGuarded();
     if (this.peerDrainDeadline && now() >= this.peerDrainDeadline) { this.peerDrainDeadline = 0; this.close(); }
-    if (this.closeDeadline && now() >= this.closeDeadline) { this.dispose(); return; }
     for (const outgoing of this.order()) {
       while (outgoing.items.length && outgoing.items[0].offset >= outgoing.items[0].bytes.length) outgoing.items.shift();
       if (this.resolveGuardedItems(outgoing)) return;
@@ -1938,11 +1951,16 @@ class NativeChannel implements PeerChannel {
     // out over WebRTC; `dispose()` detaches it once drain finishes (and replacement `attachPeer`
     // immediately supersedes the old port on adoption, while `!this.events.closed` guards control).
     if (options?.drain !== false) { this.closeDeadline ||= now() + 2_000; this.owner.wake(); return; }
-    this.dispose();
+    this.dispose(false);
   }
-  private dispose(): void {
+  /** Called when the native engine reports dead/closedByPeer while peer is still admitted. */
+  closeFromUnderlying(): void {
     if (this.disposed) return;
-    const drainingHandoff = this.closeDeadline > 0 && this.pendingGuarded.length > 0;
+    this.dispose(true);
+  }
+  private dispose(handoff = true): void {
+    if (this.disposed) return;
+    const shouldHandoff = handoff && this.pendingGuarded.length > 0;
     this.disposed = true;
     this.router?.stop();
     if (this.webrtcDeviceId && this.webrtcPort) {
@@ -1951,8 +1969,8 @@ class NativeChannel implements PeerChannel {
     }
     for (const item of this.data.items) this.owner.release(item.bytes.length - item.offset);
     for (const item of this.guardedData.items) this.owner.release(item.bytes.length - item.offset);
-    if (drainingHandoff) {
-      this.handoffUnstartedPendingGuarded();
+    if (shouldHandoff) {
+      this.handoffUnstartedPendingGuarded(true);
     } else {
       if (this.pendingGuardedBytes > 0) { this.owner.release(this.pendingGuardedBytes); this.pendingGuardedBytes = 0; }
       this.pendingGuarded.length = 0;

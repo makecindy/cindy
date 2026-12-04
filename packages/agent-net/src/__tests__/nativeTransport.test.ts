@@ -4288,3 +4288,322 @@ it('keeps WASM outbound writable until guardedOutbound drains, hands off legacy 
     }
   }
 });
+
+/** 测试价值
+ * - 生产入口与可观察结果：覆盖评审第 17 轮两条收尾交付路径（WASM `CoreChannel` 与 Native `NativeChannel` 双端）：
+ *   1) 排空期间底层提前关链（WASM `connection.emit('close')` / Native `state.dead`）发生在反向 CONTROL 与本地截止之前：
+ *      保留原 `guard` 移交仍获授权的未起写回包，并将已撤权帧的 `REMOTE_TERMINAL_DISABLED` 替代回包一并移交给新连接，
+ *      且整个关闭生命周期内严格只结算一次、旧终端密文零送达。
+ *   2) 到排空截止（WASM 2s `closeTimer` / Native 2s `closeDeadline`）才发现撤权：
+ *      不再把替代回包写入即将关闭的旧流队列（也不因 `disposed = true` 跳过），而是直接把编码好的替代回包与仍获授权的
+ *      未起写帧移交给新连接交付，普通 RPC 与替代回包均完整送达、旧输出零送达。
+ * - Bug 依据：PR #15381 评审（#6187276076 第 1、2 项）。
+ * - 现有覆盖缺口：此前仅测试了排空期收到 `CONTROL` 或主动 `scrubUnauthorizedPending()`，未覆盖底层提前关链与截止瞬间发现撤权。
+ * - 最小失败输入：替换连接后不发反向 CONTROL，分别触发底层提前 `close`/`dead` 与推进 2s 截止定时器并核对新连接收到的替代回包与移交帧。
+ * - tier：unit，真实 `DeviceLinkClient` + `AgentNetSocket` + `CoreChannel` / `NativeChannel`。
+ */
+it('hands off both authorized pendingGuarded and revoked replacements once on early underlying close and drain deadline for CoreChannel and NativeChannel', async () => {
+  const host = generateIdentity('z-host-r17');
+  const phone = generateIdentity('a-phone-r17');
+  const phoneKeyHex = Buffer.from(phone.transportKey, 'base64url').toString('hex');
+
+  const makeCorePair = () => {
+    const streamWrites = new Map<number, Uint8Array[]>();
+    let seq = 0;
+    const conn = Object.assign(new EventEmitter(), {
+      closed: false,
+      remotePublicKey: Buffer.from(phone.transportKey, 'base64url'),
+      openStream: () => {
+        const id = ++seq;
+        return {
+          id,
+          write(bytes: Uint8Array) {
+            const list = streamWrites.get(id) ?? [];
+            list.push(Buffer.from(bytes));
+            streamWrites.set(id, list);
+          },
+          finish() {},
+          abandon() { return 0; },
+          onPartialRevoke() {},
+          pendingBytes: 0,
+          coreBufferedBytes: 0,
+          handedOver: true,
+        };
+      },
+      peerAddress: () => ({ link: 1 }),
+      stats: () => null,
+      probe() {},
+      measure() {},
+      setPreferRelay() {},
+      close() {
+        if (conn.closed) return;
+        conn.closed = true;
+        conn.emit('close');
+      },
+    });
+    const ch = new CoreChannel(
+      conn as unknown as ConstructorParameters<typeof CoreChannel>[0],
+      [],
+      60_000,
+      () => false,
+    );
+    return { conn, ch, streamWrites };
+  };
+
+  // --- 1) WASM CoreChannel via real DeviceLinkClient + AgentNetSocket (early underlying close + deadline revocation) ---
+  vi.useFakeTimers();
+  try {
+    const { root, bootstrap } = createPrivateNetwork('R17 WASM close handoff', host);
+    const phoneView = {
+      certificate: issueCertificate(root, {
+        networkId: bootstrap.networkId,
+        subject: bootstrap.ownerCertificate.subject,
+        identity: phone,
+        role: 'member' as const,
+      }),
+      name: 'Phone',
+      online: true,
+      remoteControlEnabled: true,
+      capabilities: [] as string[],
+    };
+    const uplink = Object.assign(new EventEmitter(), {
+      kind: 'agent-net' as const,
+      devices: [phoneView],
+      delegations: [],
+      send() {},
+      presence() {},
+      onDatagram() {},
+      close() {},
+    });
+
+    const first = makeCorePair();
+    const second = makeCorePair();
+    const third = makeCorePair();
+    let incomingHandler: ((ch: PeerChannel) => void) | null = null;
+    const client = new DeviceLinkClient({
+      getWsUrl: () => 'wss://agent-net.local',
+      getToken: async () => 'agent-net-local-node',
+      getHello: () => ({
+        deviceId: host.deviceId,
+        deviceName: 'Host',
+        platform: 'darwin',
+        appVersion: '1.0.0',
+        remoteControlEnabled: true,
+        busy: false,
+        capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+      }),
+      createWebSocket: async () => AgentNetSocket.openWithBindings({
+        userId: bootstrap.ownerCertificate.subject,
+        client: {
+          base: 'https://relay.example.test',
+          rootPublicKey: bootstrap.rootPublicKey,
+          certificate: bootstrap.ownerCertificate,
+          identity: host,
+          connect: async () => uplink,
+        },
+        bindings: {
+          verifyCertificate,
+          createTransport: async (options) => {
+            incomingHandler = options.onIncoming;
+            return {
+              id: 'r17-wasm',
+              dial: {},
+              connect: async () => first.ch,
+              close: async () => undefined,
+            };
+          },
+        },
+      }),
+    });
+
+    try {
+      client.start();
+      await vi.advanceTimersByTimeAsync(20);
+      expect(client.getStatus()).toBe('online');
+      expect(first.streamWrites.get(1)).toBeDefined();
+
+      const wireEpoch = new Int32Array(new SharedArrayBuffer(4));
+      const epoch1 = Atomics.load(wireEpoch, 0);
+      let enabled1 = true;
+      const disabledPayload = {
+        ok: false as const,
+        error: { code: 'IPC_ERROR' as const, message: '[REMOTE_TERMINAL_DISABLED] disabled' },
+      };
+
+      // Case 1A: Early underlying `dead` / `close` during draining close BEFORE reverse CONTROL & BEFORE 2s deadline!
+      client.sendInvokeResult(phone.deviceId, 'req-early-normal', { ok: true, result: 'EARLY_CLOSE_NORMAL_OK' });
+      client.sendInvokeResult(
+        phone.deviceId,
+        'req-early-auth',
+        { ok: true, result: { chunks: [{ seq: 1, data: 'EARLY_AUTH_HANDOFF_OK' }], cursor: 1 } },
+        {
+          isAuthorized: () => enabled1 && Atomics.load(wireEpoch, 0) === epoch1,
+          revokedPayload: disabledPayload,
+          wireEpochs: [{ buffer: wireEpoch.buffer as SharedArrayBuffer, expected: epoch1 }],
+        },
+      );
+
+      // Replace `first` with `second` (which receives dataReset:true so it writes handed-off frames immediately).
+      incomingHandler!(second.ch);
+      const secondCtrl = Object.assign(new EventEmitter(), { id: 80 });
+      second.conn.emit('stream', secondCtrl);
+      secondCtrl.emit('data', Buffer.from(`C${JSON.stringify({ candidates: [], dataReset: true })}\n`, 'utf8'));
+
+      // Underlying `first.conn` dies early (before 2s closeTimer, before reverse CONTROL)!
+      let resetCount = 0;
+      first.ch.onStreamReset(() => { resetCount += 1; });
+      first.conn.close();
+      // Even if timers advance past 2s later, settlement MUST happen strictly ONCE!
+      await vi.advanceTimersByTimeAsync(2_500);
+      expect(resetCount).toBe(1);
+      expect(Buffer.concat(first.streamWrites.get(1) ?? []).toString('utf8')).toContain('EARLY_CLOSE_NORMAL_OK');
+      expect(Buffer.concat(second.streamWrites.get(3) ?? []).toString('utf8')).toContain('EARLY_AUTH_HANDOFF_OK');
+
+      // Case 1B: Revocation discovered AT the 2s drain deadline (without calling scrubUnauthorizedPending first)!
+      const epoch2 = Atomics.load(wireEpoch, 0);
+      let enabled2 = true;
+      const fourth = makeCorePair();
+      incomingHandler!(third.ch);
+      client.sendInvokeResult(phone.deviceId, 'req-deadline-normal', { ok: true, result: 'DEADLINE_NORMAL_OK' });
+      client.sendInvokeResult(
+        phone.deviceId,
+        'req-deadline-revoked',
+        { ok: true, result: { chunks: [{ seq: 2, data: 'DEADLINE_SECRET_NEVER_SENT' }], cursor: 2 } },
+        {
+          isAuthorized: () => enabled2 && Atomics.load(wireEpoch, 0) === epoch2,
+          revokedPayload: disabledPayload,
+          wireEpochs: [{ buffer: wireEpoch.buffer as SharedArrayBuffer, expected: epoch2 }],
+        },
+      );
+      // Replace `third` with `fourth` (active live connection); revoke WITHOUT calling scrubUnauthorizedPending!
+      incomingHandler!(fourth.ch);
+      enabled2 = false;
+      Atomics.add(wireEpoch, 0, 1);
+
+      // Advance to the 2s drain deadline -> `third` hands the encoded REMOTE_TERMINAL_DISABLED replacement to `fourth`!
+      let thirdResetCount = 0;
+      third.ch.onStreamReset(() => { thirdResetCount += 1; });
+      await vi.advanceTimersByTimeAsync(2_100);
+      expect(thirdResetCount).toBe(1);
+      const thirdS1 = Buffer.concat(third.streamWrites.get(1) ?? []).toString('utf8');
+      expect(thirdS1).toContain('DEADLINE_NORMAL_OK');
+      expect(thirdS1).not.toContain('DEADLINE_SECRET_NEVER_SENT');
+      const fourthS1 = Buffer.concat(fourth.streamWrites.get(1) ?? []).toString('utf8');
+      expect(fourthS1).toContain('req-deadline-revoked');
+      expect(fourthS1).toContain('REMOTE_TERMINAL_DISABLED');
+      expect(fourthS1).not.toContain('DEADLINE_SECRET_NEVER_SENT');
+      fourth.ch.close({ drain: false });
+    } finally {
+      client.stop();
+      first.ch.close({ drain: false });
+      second.ch.close({ drain: false });
+      third.ch.close({ drain: false });
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+
+  // --- 2) NativeChannel: early dead AND drain-deadline revocation both hand off replacement + authorized frames ONCE ---
+  for (const mode of ['early-dead', 'drain-deadline'] as const) {
+    vi.useFakeTimers();
+    try {
+      const writesByStream = new Map<number, Buffer[]>();
+      let nextStream = 0;
+      let reportDead = false;
+      const engine: NativeEnginePort = {
+        async command<T>(command: Record<string, unknown>) {
+          if (command.op === 'identity') {
+            return { deviceId: host.deviceId, transportKey: host.transportKey, udpPort: null, features: [] } as T;
+          }
+          if (command.op === 'openStream') return ++nextStream as T;
+          if (command.op === 'write') {
+            const stream = command.stream as number;
+            const buf = Buffer.from(command.data as string, 'base64url');
+            const list = writesByStream.get(stream) ?? [];
+            list.push(buf);
+            writesByStream.set(stream, list);
+            return buf.length as T;
+          }
+          if (command.op === 'poll') {
+            return {
+              packets: [],
+              connections: [{
+                id: 1, established: true, dead: reportDead, closedByPeer: false, unacked: false,
+                remoteKey: phone.transportKey, path: { link: 0 }, events: [], data: [],
+                rttUs: 0, sent: 0, received: 0, rotations: 0,
+              }],
+            } as T;
+          }
+          return undefined as T;
+        },
+        async destroy() {},
+      };
+      let nativeCh: PeerChannel | null = null;
+      const transport = await NativeTransport.create(engine, {
+        admit: (k) => k === phoneKeyHex,
+        onIncoming: (ch) => { nativeCh = ch; },
+        admittedPeers: () => [{ id: phoneKeyHex, relayId: phone.deviceId }],
+        relayIdOf: (k) => (k === phoneKeyHex ? phone.deviceId : undefined),
+      }, [], true);
+      try {
+        await vi.advanceTimersByTimeAsync(20);
+        expect(nativeCh).not.toBeNull();
+        const handedOff: Array<Array<{ bytes: Uint8Array; guard?: unknown }>> = [];
+        nativeCh!.onStreamReset?.((items) => { handedOff.push(items); });
+
+        let authRevoked = true;
+        const keptGuard = { isAuthorized: () => true, replacement: Buffer.from('NEVER', 'utf8') };
+        nativeCh!.send(Buffer.from('NATIVE_NORMAL_RPC', 'utf8'));
+        nativeCh!.send(Buffer.from('NATIVE_REVOKED_SECRET', 'utf8'), {
+          isAuthorized: () => authRevoked,
+          replacement: Buffer.from('NATIVE_DISABLED_REPLACEMENT', 'utf8'),
+        });
+        nativeCh!.send(Buffer.from('NATIVE_STILL_AUTH', 'utf8'), keptGuard);
+        await vi.advanceTimersByTimeAsync(20);
+        expect(Buffer.concat(writesByStream.get(1) ?? []).toString('utf8')).toContain('NATIVE_NORMAL_RPC');
+
+        // Enter graceful drain before reverse CONTROL arrives.
+        nativeCh!.close({ drain: true });
+
+        if (mode === 'early-dead') {
+          authRevoked = false;
+          reportDead = true;
+          transport.wake();
+          await vi.advanceTimersByTimeAsync(30);
+        } else {
+          // Keep item authorized until right before the 2s closeDeadline so revocation is first
+          // discovered AT the deadline when `dispose(true)` runs!
+          await vi.advanceTimersByTimeAsync(1_999);
+          authRevoked = false;
+          await vi.advanceTimersByTimeAsync(50);
+          transport.wake();
+          await vi.advanceTimersByTimeAsync(30);
+        }
+
+        // Settled strictly ONCE:
+        // - In `drain-deadline` mode, deadline expires before flush writes, so BOTH the sanitized replacement
+        //   (unguarded) AND the still-authorized item (original guard) are handed off directly.
+        // - In `early-dead` mode, `flush()` may have already written the replacement to stream 1 before `poll()`
+        //   reported `dead`, OR handed it off; either way it is delivered with ZERO secret leakage.
+        expect(handedOff).toHaveLength(1);
+        const flat = handedOff[0]!;
+        const texts = flat.map((entry) => Buffer.from(entry.bytes).toString('utf8'));
+        const s1Utf8 = Buffer.concat(writesByStream.get(1) ?? []).toString('utf8');
+        expect(texts).toContain('NATIVE_STILL_AUTH');
+        expect(flat.find((e) => Buffer.from(e.bytes).toString('utf8') === 'NATIVE_STILL_AUTH')?.guard).toBe(keptGuard);
+        if (mode === 'drain-deadline') {
+          expect(texts).toContain('NATIVE_DISABLED_REPLACEMENT');
+          expect(flat.find((e) => Buffer.from(e.bytes).toString('utf8') === 'NATIVE_DISABLED_REPLACEMENT')?.guard).toBeUndefined();
+        } else {
+          expect(texts.includes('NATIVE_DISABLED_REPLACEMENT') || s1Utf8.includes('NATIVE_DISABLED_REPLACEMENT')).toBe(true);
+        }
+        expect(texts.join('')).not.toContain('NATIVE_REVOKED_SECRET');
+        expect(s1Utf8).not.toContain('NATIVE_REVOKED_SECRET');
+      } finally {
+        await transport.close();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+});
