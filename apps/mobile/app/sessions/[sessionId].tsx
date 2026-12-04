@@ -13,7 +13,11 @@ import { playHaptic } from '@/platform/haptics';
 import { parseSourceSessionTarget } from '@cindy/maker-shared/message-source';
 import { TaskArchiveUndoSlot } from '@/session/TaskArchiveUndoNotice';
 import { MobileVoiceCallBar } from '@/voice-call/MobileVoiceCallBar';
-import { mobileVoiceCallStore, useMobileVoiceCallState } from '@/voice-call/mobileVoiceCallStore';
+import {
+  mobileVoiceCallStore,
+  useMobileVoiceCallState,
+  useMobileVoiceFloatingTopInset,
+} from '@/voice-call/mobileVoiceCallStore';
 import { composerRowChrome } from '@/session/composerGeometry';
 import { ResizableComposerInputRow } from '@/session/ResizableComposerInputRow';
 import { useComposerDragOpen } from '@/session/useComposerDragOpen';
@@ -37,7 +41,8 @@ import { useContentRecoveryDiagnostics } from '@/debug/useContentRecoveryDiagnos
 import { blockedSessionModelAtSend, taskModelCatalogRoutes } from '@/session/sessionModelAtSend';
 import { MountOnFirstOpen } from '@/session/MountOnFirstOpen';
 import { RunningTokenRatePopover } from '@/session/RunningTokenRatePopover';
-import { companionProcessItems } from '@/session/companionConversationPresentation';
+import { attachCompanionStartedTasks, companionProcessItems } from '@/session/companionConversationPresentation';
+import { SessionOriginBanner } from '@/session/CompanionTaskLinks';
 import { useRunningTokenRateHistory } from '@/session/useRunningTokenRateHistory';
 import Svg, { Path, Rect } from 'react-native-svg';
 import { HomeHeaderGlassButton } from '@/session/HomeHeaderGlassButton';
@@ -105,7 +110,6 @@ import {
   Pin,
   Plus,
   RefreshCw,
-  RotateCcw,
   Search,
   Settings,
   Square,
@@ -211,7 +215,15 @@ import { useMobileMakerTransport } from '@/device-link/useMobileMakerTransport';
 import { findRemoteHistoryView, useRemoteHistoryView } from '@/session/remoteHistoryView';
 import { HistoryViewHandoff, historyAfter, isHistoryViewUnavailable } from '@cindy/maker-shared/message-window';
 import { ErrorNotice, ErrorNoticeAction } from '@/components/ErrorNotice';
-import { readPendingSideChats, runSideChatCreation, sideChatErrorKey, startSideChatCreation } from '@/session/sideChatCreation';
+import {
+  consumePendingSideChatMenuAction,
+  readPendingSideChatIds,
+  readPendingSideChats,
+  runSideChatCreation,
+  sideChatErrorKey,
+  startSideChatCreation,
+  type PendingSideChatMenuState,
+} from '@/session/sideChatCreation';
 import { SideChatsSheet } from '@/session/SideChatsSheet';
 import { useSideChatCount } from '@/session/useSideChatCount';
 import { SessionTaskLayout, type SessionTaskChrome } from '@/session/SessionTaskLayout';
@@ -336,10 +348,11 @@ import { useDeviceApiKeyStatus, useDeviceModelPricing } from '@/device-link/useD
 import type { DeviceApiKeyStatus } from '@/device-link/deviceModelMetaCache';
 import type { MobileModelMemoryAccessors } from '@/session/draftModelMemory';
 import type { MobileModelConfiguration } from '@/session/unifiedMobileModels';
-import { compactModelDisplayName, resolveAgentCapability } from '@cindy/model-providers';
+import { clampEffortToSupported, compactModelDisplayName, nearestSupportedEffort, resolveAgentCapability } from '@cindy/model-providers';
 import { ModelPickerSheet } from '@/session/ModelPickerSheet';
 import {
   applyHostModelGroupResult,
+  formatHostModelGroupSwitchOfferModel,
   parseHostModelGroupSessionBinding,
   stageHostSessionModelGroup,
   resolveHostModelGroup,
@@ -535,6 +548,7 @@ import {
 import {
   mergePendingSendItems,
   buildPendingSendItems,
+  pendingSendPreparationKey,
   pendingSendItemKey,
   type MobilePendingSendActions,
   type MobilePendingSendWaitingFor,
@@ -570,6 +584,8 @@ import {
   resolveSessionTailBanner,
 } from '@/session/sessionTailBannerModel';
 import { SessionTailBanner } from '@/session/SessionTailBanner';
+import { WorktreeRestoreBanner } from '@/session/WorktreeRestoreBanner';
+import { sessionWorktreeInfo } from '@/session/sessionWorktree';
 import { buildErrorDiagnosisPrompt, type ErrorDiagnosisSource } from '@/session/errorDiagnosisPrompt';
 import { useHistoryRecoveryNavigation } from '@/session/useHistoryRecoveryNavigation';
 import { sessionActivitySignature, useSessionActivityInvalidation } from '@/session/useSessionActivityInvalidation';
@@ -705,10 +721,6 @@ import { createMobileSpeakerGate, warmMobileSpeakerFilter } from '@/session/mobi
 import { useMobileFailedVoiceRetry } from '@/session/useMobileFailedVoiceRetry';
 import { useSpeakerFilterNotice } from '@/session/useSpeakerFilterNotice';
 import {
-  applyMobileVoiceRefinementUndoToDraft,
-  useMobileVoiceRefinementUndo,
-} from '@/session/useMobileVoiceRefinementUndo';
-import {
   createMobileVoiceDictionaryLearningTracker,
   type MobileVoiceDictionaryLearningTracker,
 } from '@/session/mobileVoiceDictionaryLearning';
@@ -748,6 +760,7 @@ import { deferScheduleIndexHydration } from '@/session/scheduleIndexDefer';
 import { sessionMayHaveScheduleRuns } from '@/session/scheduleIndex';
 import { confirmArchiveWithSchedules, loadActiveBoundScheduleNames } from '@/session/archiveScheduleConfirm';
 import { useTaskAutoArchive } from '@/session/useTaskAutoArchive';
+import { taskAutoArchive } from '@/plugins/taskAutoArchive';
 import { useSessionListActions } from '@/session/useSessionListActions';
 import { markSessionScheduleRunsRead, unreadRunIdFromProjection } from '@/session/scheduleRunRead';
 import { useRemoteScheduleEventSnapshot } from '@/scheduler/remoteScheduleEvents';
@@ -1641,12 +1654,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     show: showVoiceSpeakerFiltered,
     clear: clearVoiceSpeakerFiltered,
   } = useSpeakerFilterNotice();
-  const {
-    candidate: voiceRefinementUndoCandidate,
-    offer: offerVoiceRefinementUndo,
-    dismiss: dismissVoiceRefinementUndo,
-    inspectDraft: inspectVoiceRefinementUndoDraft,
-  } = useMobileVoiceRefinementUndo();
   const [voiceReleaseToSendActive, setVoiceReleaseToSendActive] = useState(false);
   // 听写期间原生光标停在插入前的位置;停止后要等最终识别与润色完成才定位到插入末尾。
   // 这段时间继续隐藏光标,避免先在文字中间闪现再跳到末尾。
@@ -1674,11 +1681,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [menuInitialView, setMenuInitialView] = useState<SessionMenuView>('menu');
   const [sideChatsOpen, setSideChatsOpen] = useState(false);
-  const [sideChatsPendingOpen, setSideChatsPendingOpen] = useState(false);
+  const sideChatMenuPendingRef = useRef<PendingSideChatMenuState>({ pending: false });
   const sideChatCreatingRef = useRef(false);
   useEffect(() => {
     setSideChatsOpen(false);
-    setSideChatsPendingOpen(false);
+    sideChatMenuPendingRef.current.pending = false;
   }, [deviceId, sessionId]);
   const [sessionSearchPendingOpen, setSessionSearchPendingOpen] = useState(false);
   // inline 排队区:展开操作行的条目(同时只展开一条;null=全收起)。
@@ -3527,19 +3534,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
   }, [voiceState]);
   const openSessionMenu = useCallback((view: SessionMenuView = 'menu') => {
+    sideChatMenuPendingRef.current.pending = false;
     setMenuInitialView(view);
     setSettingsOpen(true);
   }, []);
-  const handleSessionMenuClosed = useCallback(() => {
-    if (sideChatsPendingOpen) {
-      setSideChatsPendingOpen(false);
-      setSideChatsOpen(true);
-    }
-    if (sessionSearchPendingOpen) {
-      setSessionSearchPendingOpen(false);
-      setSearchOpen(true);
-    }
-  }, [sessionSearchPendingOpen, sideChatsPendingOpen]);
   const measureSendButtonTarget = useCallback(() => {
     sendButtonRef.current?.measureInWindow((x, y, width, height) => {
       sendButtonFrameRef.current = { x, y, width, height };
@@ -3594,14 +3592,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
     composerDraftSource.setDocument(value);
     voiceDictionaryLearningTrackerRef.current?.inspectDraft(projected);
-    inspectVoiceRefinementUndoDraft(projected);
     if (options?.persist !== false) {
       saveComposerDocumentDraft(sessionId, value);
       // Keep the legacy string mirror during the one-way migration window so
       // older builds do not turn a rich draft into an empty composer.
       saveComposerDraft(sessionId, projected);
     }
-  }, [composerDraftSource, inspectVoiceRefinementUndoDraft, sessionId]);
+  }, [composerDraftSource, sessionId]);
 
   const applyComposerDraft = useCallback((value: string, options?: { persist?: boolean }) => {
     const document = reconcileComposerProjectedText(composerDocumentRef.current, value);
@@ -3686,34 +3683,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const writeVoiceDraft = useComposerVoiceDraftWriter(sessionId, (update: ComposerVoiceDraftUpdate) => {
     applyRichComposerChange(reconcileComposerVoiceDraft(composerDocumentRef.current, update));
   });
-
-  const undoVoiceRefinement = useCallback(() => {
-    if (!voiceRefinementUndoCandidate) return;
-    const result = applyMobileVoiceRefinementUndoToDraft(draftRef.current, voiceRefinementUndoCandidate);
-    dismissVoiceRefinementUndo();
-    if (!result) return;
-    voiceDictionaryLearningTrackerRef.current?.noteRefinementUndone({
-      draft: result.nextDraft,
-      start: result.nextStart,
-      end: result.nextEnd,
-      rawTranscriptText: voiceRefinementUndoCandidate.rawTranscriptText,
-    });
-    composerInputRef.current?.rememberSelection(result.nextDraft, {
-      start: result.nextEnd,
-      end: result.nextEnd,
-    });
-    writeVoiceDraft({
-      draft: result.nextDraft,
-      initialDocument: composerDocumentRef.current,
-      initialSelection: {
-        start: voiceRefinementUndoCandidate.start,
-        end: voiceRefinementUndoCandidate.end,
-      },
-      insertionEnd: result.nextEnd,
-      replacement: result.replacement,
-    });
-    voiceRefinementUndoCandidate.revertHistoryToRaw?.();
-  }, [dismissVoiceRefinementUndo, voiceRefinementUndoCandidate, writeVoiceDraft]);
 
   useEffect(() => {
     const tracker = createMobileVoiceDictionaryLearningTracker({
@@ -4758,7 +4727,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       : null;
     const sending = new Set(sendingQueueClientIds);
     for (const record of durableOutboxRecords) {
-      if (record.item.sessionId === sessionId && record.deviceId === deviceId && record.state !== 'host-owned') sending.add(record.item.clientId);
+      if (record.item.sessionId === sessionId && record.deviceId === deviceId
+        && !(record.state === 'host-owned' && isDurableOutboxHandedOff(record))) sending.add(record.item.clientId);
     }
     if (!creationPendingClientId || sending.has(creationPendingClientId)) {
       return sending;
@@ -5365,8 +5335,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     !(item.type === 'message' && optimisticClientIds.has(item.message.source.clientId))),
   [renderWindow.items, optimisticClientIds]);
   const timelineItems = useMemo(
-    () => companionChat ? companionProcessItems(renderWindow.items, isMessageListStreaming) : renderWindow.items,
-    [companionChat, isMessageListStreaming, renderWindow.items],
+    () => companionChat
+      ? companionProcessItems(renderWindow.items, isMessageListStreaming)
+      : isSharedTaskPeer(deviceId)
+        ? renderWindow.items
+        : attachCompanionStartedTasks(renderWindow.items),
+    [companionChat, deviceId, isMessageListStreaming, renderWindow.items],
   );
   const renderItemsStructureKey = useMemo(
     () => ({}),
@@ -5428,17 +5402,61 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       : routeFocusedItemKey && routeFocusKey
         ? `route:${routeFocusKey}`
         : null;
-  const askUserFollowUpIndex = useMemo(
-    () => buildAskUserFollowUpIndex(
+  const prevAskUserFollowUpIndexRef = useRef<ReturnType<typeof buildAskUserFollowUpIndex>>(new Map());
+  const askUserFollowUpIndex = useMemo(() => {
+    const next = buildAskUserFollowUpIndex(
       projectedMessages,
       inputProjection.pendingQueue.map((entry) => entry.clientId),
-    ),
-    [projectedMessages, inputProjection.pendingQueue],
+    );
+    const prev = prevAskUserFollowUpIndexRef.current;
+    if (prev.size === next.size) {
+      let same = true;
+      for (const [key, entry] of next) {
+        const existing = prev.get(key);
+        if (!existing || existing.status !== entry.status || existing.clientId !== entry.clientId) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return prev;
+    }
+    prevAskUserFollowUpIndexRef.current = next;
+    return next;
+  }, [projectedMessages, inputProjection.pendingQueue]);
+  const hasPendingAskUserQuestion = useMemo(
+    () => pending.some((item) => item.request.kind === 'ask_user_question'),
+    [pending],
   );
-  const askUserContextMessages = useMemo(
-    () => toMobileAskQuestionContextMessages(projectedMessages),
-    [projectedMessages],
-  );
+  const prevAskUserContextMessagesRef = useRef<ReturnType<typeof toMobileAskQuestionContextMessages>>([]);
+  const askUserContextMessages = useMemo(() => {
+    // Only project context descriptors when the session actually contains an ask_user
+    // card or a pending ask_user_question. Ignore trailing streaming-only assistant
+    // deltas when no pending question is active so streaming flushes do not break
+    // MessageRenderer's `actions` memo and force all visible history rows to re-render.
+    let lastAskUserIndex = -1;
+    for (let i = projectedMessages.length - 1; i >= 0; i -= 1) {
+      if (projectedMessages[i]?.role === 'ask_user') {
+        lastAskUserIndex = i;
+        break;
+      }
+    }
+    const prev = prevAskUserContextMessagesRef.current;
+    if (lastAskUserIndex === -1 && !hasPendingAskUserQuestion) {
+      if (prev.length === 0) return prev;
+      const empty: ReturnType<typeof toMobileAskQuestionContextMessages> = [];
+      prevAskUserContextMessagesRef.current = empty;
+      return empty;
+    }
+    const relevantMessages = hasPendingAskUserQuestion
+      ? projectedMessages
+      : projectedMessages.slice(0, lastAskUserIndex + 1);
+    const next = toMobileAskQuestionContextMessages(relevantMessages);
+    if (prev.length === next.length && prev.every((entry, idx) => entry === next[idx])) {
+      return prev;
+    }
+    prevAskUserContextMessagesRef.current = next;
+    return next;
+  }, [projectedMessages, hasPendingAskUserQuestion]);
   const getPendingAskSourceTarget = useCallback(
     (item: PendingInteraction) => {
       if (item.request.kind !== 'ask_user_question') return null;
@@ -5908,10 +5926,19 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const canUseSideChats = !!currentSession && !sessionManagedByHost && !currentSession.remoteHostId
     && !isSharedTaskPeer(deviceId) && !['bot', 'review'].includes(currentSession.source ?? '')
     && !currentSession.pendingLocalCreation;
+  const readSideChatDraftIds = useCallback(
+    (hostIds?: ReadonlySet<string>) => readPendingSideChatIds(deviceId, sessionId, hostIds),
+    [deviceId, sessionId],
+  );
   const sideChatCount = useSideChatCount({ deviceId, sessionId, maker, owner: outboxOwner,
-    enabled: !creationBlocksReads && canUseSideChats && currentSession?.source !== 'side-chat' && remoteHistoryAvailable,
+    enabled: !creationBlocksReads && canUseSideChats && currentSession?.source !== 'side-chat',
+    remoteAvailable: remoteHistoryAvailable,
     refreshKey: `${connectionEpoch}:${sideChatsOpen}`,
+    readPendingIds: readSideChatDraftIds,
   });
+  const sideChatSummaryAvailable = !companionChat && !shareSelectionActive
+    && sessionOperationLayout.composerSlot === 'editable';
+  const useSideChatPickerFallback = !remoteHistoryAvailable || (!sideChatSummaryAvailable && sideChatCount > 0);
   const openSideChat = useCallback((row: RemoteSession) => {
     if (!messageScreenFocusedRef.current || !isMobileAuthOwnerCurrent(outboxOwner)) return;
     // Native dismissal can finish after the fork. Never put its stale preview
@@ -5955,6 +5982,30 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       if (child && messageScreenFocusedRef.current) openSideChat(child);
     });
   }, [createSideChat, openSideChat]);
+  const sideChatMenuTargetRef = useRef({
+    canUseSideChats,
+    usePickerFallback: useSideChatPickerFallback,
+    session: currentSession,
+    askInSideChat,
+  });
+  sideChatMenuTargetRef.current = {
+    canUseSideChats,
+    usePickerFallback: useSideChatPickerFallback,
+    session: currentSession,
+    askInSideChat,
+  };
+  const handleSessionMenuClosed = useCallback(() => {
+    const action = consumePendingSideChatMenuAction(sideChatMenuPendingRef.current, sideChatMenuTargetRef.current);
+    if (action === 'create') {
+      sideChatMenuTargetRef.current.askInSideChat();
+    } else if (action === 'picker') {
+      setSideChatsOpen(true);
+    }
+    if (sessionSearchPendingOpen) {
+      setSessionSearchPendingOpen(false);
+      setSearchOpen(true);
+    }
+  }, [sessionSearchPendingOpen]);
   const selectSlashCommand = useCallback((command: MobileSlashCommand) => {
     // 点选 agent-skill 时记录名字+会话 id:palette 关闭后 slashCommands 被清,发送侧
     // 凭此 ref 识别「用户明确选中的 skill」;sid 绑定防止切换会话后旧点选残留。
@@ -6017,6 +6068,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       || voiceRecordingActiveRef.current
       || voiceState === 'listening'
       || voiceIsProcessing
+      || mobileVoiceCallStore.isActiveOrVisible(mobileVoiceCallStore.getState())
     ) return;
     // 开始语音输入和打字一样，是要发消息的信号。
     prewarmAgentOnTyping();
@@ -6025,7 +6077,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     voiceStopAfterStartRef.current = false;
     setVoiceError(null);
     clearVoiceSpeakerFiltered();
-    dismissVoiceRefinementUndo();
     setVoiceReleaseToSendActive(false);
     let claimedPrewarm: PrewarmedMobileVoiceAsr | null = null;
     let permissionRequestSeq: number | null = null;
@@ -6202,14 +6253,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 uiLanguage,
               ),
             });
-            offerVoiceRefinementUndo({
-              draft: input.draft,
-              rawTranscriptText: input.rawTranscriptText,
-              refinedText: input.refinedText,
-              start: input.start,
-              end: input.end,
-              revertHistoryToRaw: input.revertHistoryToRaw,
-            });
           },
         });
         createdController = controller;
@@ -6273,7 +6316,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       setVoiceState('error');
       setVoiceError(formatRemoteError(err));
     }
-  }, [clearVoiceSpeakerFiltered, failedVoiceRetry, deviceId, dismissVoiceRefinementUndo, offerVoiceRefinementUndo, openLink, prewarmAgentOnTyping, renderItems, showVoiceSpeakerFiltered, t, voiceIsProcessing, voiceState, writeVoiceDraft]);
+  }, [clearVoiceSpeakerFiltered, deviceId, failedVoiceRetry, openLink, prewarmAgentOnTyping, renderItems, showVoiceSpeakerFiltered, t, voiceIsProcessing, voiceState, writeVoiceDraft]);
 
   const cancelVoiceForAppBackground = useCallback(() => {
     voiceRetryRunSeqRef.current += 1;
@@ -6354,7 +6397,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       voiceSuppressNextPressRef.current = false;
       voiceStopAfterStartRef.current = false;
       voiceDictionaryLearningTrackerRef.current?.dispose();
-      dismissVoiceRefinementUndo();
       // 语音结束 hold 属于上一个会话的输入现场;切会话时连同迁移基点一并复位,
       // 被 cancel 的 run 迟到的状态回调不会在新会话上误布防。
       // 不依赖旧 controller 的迟到 done 回调来复位新页面。
@@ -6430,6 +6472,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       || voiceRecordingActiveRef.current
       || voiceState === 'listening'
       || voiceIsProcessing
+      || mobileVoiceCallStore.isActiveOrVisible(mobileVoiceCallStore.getState())
     ) return;
     if (!deviceId) return;
     const retained = failedVoiceRetry.peek();
@@ -6736,6 +6779,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       return { ...outboxDisplayItem(first ? { ...item,
         phase: entry.status === 'create-failed' ? 'failed' : 'uploading', enqueueError: entry.error } : item),
         sentAt: record.createdAt, pendingDelivery: isPendingDeliveryAfterLeaving(record),
+        deliveryAccepted: record.state === 'host-owned' && isDurableOutboxHandedOff(record),
         historyConfirmation: record.historyConfirmation,
         waitingForPrevious: head !== -1 && index > head && !isDurableOutboxHandedOff(record),
         canCancel: !record.historyConfirmation && !hasUncreatedHostSession(record) };
@@ -6743,7 +6787,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (entry?.attachmentPreview && !items.some(item => item.clientId === entry.firstMessageClientId)) {
       items.unshift({ ...outboxDisplayItem({ ...entry.attachmentPreview,
         phase: entry.status === 'create-failed' ? 'failed' : 'uploading', enqueueError: entry.error }),
-        sentAt: entry.startedAt, pendingDelivery: false, historyConfirmation: undefined, waitingForPrevious: false, canCancel: false });
+        sentAt: entry.startedAt, pendingDelivery: false, deliveryAccepted: false,
+        historyConfirmation: undefined, waitingForPrevious: false, canCancel: false });
     }
     return items;
   }, [taskOutboxRecords, outboxItems, outboxLeftVersion, creationTask, deviceId]);
@@ -6851,6 +6896,22 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     () => mergePendingSendItems(timelineItems, pendingSendItems, optimisticClientIds),
     [timelineItems, pendingSendItems, optimisticClientIds],
   );
+  // Receipt and execution are separate facts. Keep the host's interaction,
+  // recovery and reconnect presentation ahead of this local hint; do not let
+  // a previous turn's unread terminal activity hide preparation for a new send.
+  const preparingActivityPhase = useSyncExternalStore(
+    remoteSessionStore.subscribe,
+    () => remoteSessionStore.getSessionLiveActivity(sessionId)?.phase ?? null,
+  );
+  const preparationKey = pendingSendPreparationKey(pendingSendItems, {
+    turnRunning: makerTurnRunning,
+    runStatus: remoteSessionRunStatus,
+    activityPhase: preparingActivityPhase,
+    replyStreaming: currentTurnStreaming,
+    blocked: !showComposerActivity || outboxWaitingFor !== null
+      || !!remoteSessionRunStatus.reconnectAttempt || !!pendingRecoveryStatus,
+  });
+  const preparationLabel = preparationKey ? t(preparationKey) : null;
   const canLoadEarlierHistory = (historyView.snapshot.ready ? historyView.snapshot.hasMore : hasOlderMessages && messages.length > 0)
     && !isScheduleDetail;
   // A window of only hidden rows (a teammate's scheduled prompts) renders nothing and cannot scroll back:
@@ -6897,6 +6958,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const companionName = companionDisplay ? resolveRemoteText(companionDisplay.display.title, i18nInstance.language) : '';
   const companionOnline = !remoteUnavailableReason;
   const voiceCallState = useMobileVoiceCallState();
+  const floatingVoiceTopInset = useMobileVoiceFloatingTopInset();
   const isVoiceCallForThisSession = Boolean(
     sessionId
     && voiceCallState.target
@@ -6904,16 +6966,27 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     && voiceCallState.target.sessionId === sessionId
     && voiceCallState.snapshot.phase !== 'idle',
   );
+  const messageListTopOverlayHeight =
+    topOverlayHeight + (isVoiceCallForThisSession ? 0 : floatingVoiceTopInset);
   const isVoiceCallActiveElsewhere = Boolean(
     voiceCallState.target
     && voiceCallState.snapshot.phase !== 'idle'
     && !isVoiceCallForThisSession,
   );
-  const canShowVoiceCallButton = Boolean(
+  const isCompanionVoiceTarget = Boolean(
     companionChat
     && companionDisplay?.ref.id
     && !companionEntry.readOnly
-    && !companionEntry.threadRootSessionId
+    && !companionEntry.threadRootSessionId,
+  );
+  const isOrdinarySessionVoiceTarget = Boolean(
+    !companionChat
+    && sessionId
+    && !isScheduleDetail
+    && !currentSession?.remoteHostId,
+  );
+  const canShowVoiceCallButton = Boolean(
+    (isCompanionVoiceTarget || isOrdinarySessionVoiceTarget)
     && !isScopedPeer(deviceId)
     && canUseComposer
     && !shareSelectionActive
@@ -6924,17 +6997,43 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     && !isVoiceCallForThisSession,
   );
   const handleStartCompanionVoiceCall = useCallback(() => {
-    const botId = companionDisplay?.ref.id;
-    if (!botId || !sessionId || isVoiceCallActiveElsewhere) return;
+    if (!sessionId || isVoiceCallActiveElsewhere) return;
+    if (companionChat) {
+      const botId = companionDisplay?.ref.id;
+      if (!botId) return;
+      playHaptic('commit');
+      mobileVoiceCallStore.startCall({
+        deviceId,
+        deviceName,
+        kind: 'companion',
+        botId,
+        botName: companionName || t('message.voiceCall.companion'),
+        sessionId,
+      });
+      return;
+    }
+    const taskTitle =
+      projectDraftSessionTitle(currentSession?.title, '')
+      || 'Cindy';
     playHaptic('commit');
     mobileVoiceCallStore.startCall({
       deviceId,
       deviceName,
-      botId,
-      botName: companionName || t('message.voiceCall.companion'),
+      kind: 'session',
+      botName: taskTitle,
       sessionId,
     });
-  }, [companionDisplay?.ref.id, companionName, deviceId, deviceName, isVoiceCallActiveElsewhere, sessionId, t]);
+  }, [
+    companionChat,
+    companionDisplay?.ref.id,
+    companionName,
+    currentSession?.title,
+    deviceId,
+    deviceName,
+    isVoiceCallActiveElsewhere,
+    sessionId,
+    t,
+  ]);
   useLayoutEffect(() => {
     if (!liveScreensFocused || !sessionId || !isVoiceCallForThisSession) return;
     return mobileVoiceCallStore.registerInlineOwner(deviceId, sessionId);
@@ -7494,6 +7593,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       pendingSkillSelectionRef.current = null;
       dismissPromptRecommendation();
     }
+    // 跟桌面一样在真人发送入口取消，不等历史同步或 outbox 回执。
+    if (outboxEligible && !earlyLocalCommand && !earlyDesktopCommand) taskAutoArchive.cancelPending(sessionId);
     // 乐观第一拍:点发送立刻清空输入框并跟到底部,不等任何网络往返(enqueue 是
     // device-link 远程调用,弱网下数秒;文字已捕获进 text)。失败时若输入框仍为空
     // 则恢复原文——用户可能在 await 期间又打了字,不能覆盖。
@@ -8274,6 +8375,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         : '[NOT_CONNECTED]');
       return;
     }
+    playHaptic('commit');
     setStopPending(true);
     void runQueueAction(() => maker.input.stop(sessionId, { keepQueue: true, pauseQueue: true }))
       .finally(() => setStopPending(false));
@@ -8352,11 +8454,20 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             : null;
           const customManagedEffortLabel = customManagedRoute
             ? (customManagedRoute.pendingSwitch
-                ? (customManagedRoute.deferredEffort
-                    ? t(`models.options.effortLevels.${customManagedRoute.deferredEffort}`, {
-                        defaultValue: customManagedRoute.deferredEffort,
-                      })
-                    : '')
+                ? (() => {
+                    const pendingEfforts = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+                    const matched = sessionHostModelGroups?.find((item) => item.id === customManagedRoute.selection.id);
+                    const pendingUniform = matched?.effort && (pendingEfforts as readonly string[]).includes(matched.effort)
+                      ? matched.effort
+                      : null;
+                    const pendingEffort = customManagedRoute.deferredEffort
+                      && (pendingEfforts as readonly string[]).includes(customManagedRoute.deferredEffort)
+                      ? customManagedRoute.deferredEffort
+                      : pendingUniform;
+                    return pendingEffort
+                      ? t(`models.options.effortLevels.${pendingEffort}`, { defaultValue: pendingEffort })
+                      : t('models.modelGroups.picker.customEffort');
+                  })()
                 : composerPluginEngine
                   ? (() => {
                       const pluginEffort = resolvePluginEngineEffort(
@@ -9363,6 +9474,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (queueAvailabilityReason) return;
     void runQueueAction(() => maker.input.cancelUsageLimitWait(sessionId));
   };
+
+  const sendRef = useRef(send);
+  sendRef.current = send;
+  const quickSendText = useCallback(
+    async (text: string) => (await sendRef.current({ independentText: text })) === true,
+    [],
+  );
 
   const handleFollowUpAskUser = useCallback(async (submission: AskUserFollowUpSubmission): Promise<boolean> => {
     if (!sessionId || !canUseComposer) return false;
@@ -10396,7 +10514,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     ? (currentSession?.modelGroupBinding ?? null)
     : null;
   const { payload: sessionHostModelGroupsPayload, unsupported: sessionHostModelGroupsUnsupported } =
-    useHostModelGroupsState(deviceId, maker, sessionModelGroupsEligible && modelSheetOpen);
+    useHostModelGroupsState(deviceId, maker, sessionModelGroupsEligible && (modelSheetOpen || !!activeSessionModelGroupBinding));
   const sessionHostModelGroups = sessionHostModelGroupsPayload?.groups ?? null;
   const switchSessionByModelGroup = useCallback(async (
     id: string,
@@ -10495,16 +10613,75 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       return null;
     }
     const matchedGroup = sessionHostModelGroups?.find((item) => item.id === activeSessionModelGroupBinding.selection.id);
-    const routeDefaultEffort = matchedGroup?.effort;
+    const customEfforts = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+    const uniformEffort = matchedGroup?.effort && (customEfforts as readonly string[]).includes(matchedGroup.effort)
+      ? matchedGroup.effort
+      : null;
+    const customLabel = t('models.modelGroups.picker.customEffort');
+    const resolveSettledCandidateDefault = (running: {
+      agentKind: 'cc' | 'codex' | 'pi' | 'acp';
+      providerId: string | null | undefined;
+      model: string | null | undefined;
+      agentDeviceId: string | null | undefined;
+    }): string | undefined => {
+      const overrides = matchedGroup?.candidateEfforts ?? [];
+      const expandedRoutes = sessionHostModelGroupsPayload?.expandedRoutes ?? [];
+      const matchesCandidate = (
+        entry: NonNullable<typeof matchedGroup>['candidateEfforts'] extends Array<infer T> | undefined ? T : never,
+        matchDevice: boolean,
+      ): boolean => {
+        if (entry.mergedId && entry.mergedModel) {
+          const child = expandedRoutes.find((route) => route.parent.id === entry.mergedId && (route.parent.model ?? route.id) === entry.mergedModel);
+          if (child?.candidates.some((member) =>
+            !member.off
+            && member.agentKind === running.agentKind
+            && member.providerId === running.providerId
+            && member.model === running.model
+            && (!matchDevice || (member.agentDeviceId ?? null) === (running.agentDeviceId ?? null))
+          )) {
+            return true;
+          }
+        }
+        return entry.agentKind === running.agentKind
+          && entry.providerId === running.providerId
+          && entry.model === running.model
+          && (!matchDevice || (entry.agentDeviceId ?? null) === (running.agentDeviceId ?? null));
+      };
+      const matchedOverride = (running.providerId && running.model)
+        ? (overrides.find((entry) => matchesCandidate(entry, true)) ?? overrides.find((entry) => matchesCandidate(entry, false)))
+        : undefined;
+      const target = matchedOverride?.effort ?? matchedGroup?.routeEffort ?? uniformEffort ?? undefined;
+      return target && (customEfforts as readonly string[]).includes(target) ? target : undefined;
+    };
+    const clampRouteDefault = (target: string | undefined, supported: readonly string[]): string | undefined => {
+      if (!target || supported.length === 0) return undefined;
+      if (supported.includes(target)) return target;
+      return nearestSupportedEffort(target, supported)
+        ?? clampEffortToSupported(target, supported)
+        ?? undefined;
+    };
     if (activeSessionModelGroupBinding.pendingSwitch) {
-      const efforts = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
-      const effort = activeSessionModelGroupBinding.deferredEffort ?? routeDefaultEffort ?? 'medium';
+      const deferredEffort = activeSessionModelGroupBinding.deferredEffort
+        && (customEfforts as readonly string[]).includes(activeSessionModelGroupBinding.deferredEffort)
+        ? activeSessionModelGroupBinding.deferredEffort
+        : null;
+      const effort = deferredEffort ?? uniformEffort ?? '';
       return {
-        efforts,
+        efforts: customEfforts,
         effort,
-        effortLabel: t(`models.options.effortLevels.${effort}`, { defaultValue: effort }),
-        ...(routeDefaultEffort && (efforts as readonly string[]).includes(routeDefaultEffort)
-          ? { recommendedEffort: routeDefaultEffort }
+        effortLabel: effort
+          ? t(`models.options.effortLevels.${effort}`, { defaultValue: effort })
+          : customLabel,
+        ...(uniformEffort ? { recommendedEffort: uniformEffort } : {}),
+        ...(uniformEffort === null
+          ? {
+              customOption: {
+                label: customLabel,
+                onSelect: () => {
+                  if (deferredEffort) void switchSessionByModelGroup(activeSessionModelGroupBinding.selection.id);
+                },
+              },
+            }
           : {}),
         hint: t('models.modelGroups.picker.taskEffortHint'),
         onChange: (next: string) => {
@@ -10517,13 +10694,20 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       const efforts = pluginModel?.efforts ?? [];
       if (efforts.length < 2) return null;
       const effort = resolvePluginEngineEffort(currentPluginEngine, currentSession.model, currentSession.effort) ?? efforts[0] ?? '';
+      const clampedDefault = clampRouteDefault(
+        resolveSettledCandidateDefault({
+          agentKind: 'acp',
+          providerId: currentSession.providerId,
+          model: currentSession.model,
+          agentDeviceId: currentSession.agentDeviceId,
+        }),
+        efforts,
+      );
       return {
         efforts,
         effort,
         effortLabel: effort ? t(`models.options.effortLevels.${effort}`, { defaultValue: effort }) : '',
-        ...(routeDefaultEffort && (efforts as readonly string[]).includes(routeDefaultEffort)
-          ? { recommendedEffort: routeDefaultEffort }
-          : {}),
+        ...(clampedDefault ? { recommendedEffort: clampedDefault } : {}),
         hint: t('models.modelGroups.picker.taskEffortHint'),
         onChange: (next: string) => {
           const model = currentSession.model || PLUGIN_ENGINE_DEFAULT_MODEL;
@@ -10540,13 +10724,20 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       : (composerDisplayRuntimeOptions?.effortOptions.map((item) => item.id) ?? []);
     if (efforts.length < 2) return null;
     const effort = composerDisplaySession.effort || efforts[0] || '';
+    const clampedDefault = clampRouteDefault(
+      resolveSettledCandidateDefault({
+        agentKind: composerDisplaySession.agentKind,
+        providerId: composerDisplaySession.providerId,
+        model: composerDisplaySession.model,
+        agentDeviceId: composerDisplaySession.agentDeviceId,
+      }),
+      efforts,
+    );
     return {
       efforts,
       effort,
       effortLabel: effort ? t(`models.options.effortLevels.${effort}`, { defaultValue: effort }) : '',
-      ...(routeDefaultEffort && efforts.includes(routeDefaultEffort)
-        ? { recommendedEffort: routeDefaultEffort }
-        : {}),
+      ...(clampedDefault ? { recommendedEffort: clampedDefault } : {}),
       hint: t('models.modelGroups.picker.taskEffortHint'),
       onChange: (next: string) => {
         void runControlAction(() => maker.setEffort(sessionId, next, { taskChoice: true }), { effort: next });
@@ -10565,7 +10756,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     pluginEngineTask,
     runControlAction,
     sessionHostModelGroups,
+    sessionHostModelGroupsPayload?.expandedRoutes,
     sessionId,
+    switchSessionByModelGroup,
     t,
   ]);
   const composerModelGroupExtra = useMemo(() => ({
@@ -10645,12 +10838,32 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
   }, [currentSession, canConfigureSessionModel, controlBusy, readCurrentRecoveryClientId, selectComposerPluginEngine, selectUnifiedComposerModel, maker, sessionId,
     continueTailBanner, inputProjection.errorRetryText, retryQueueErrorWithRecovery, canContinueError, continueQueueError]);
-  const formatSwitchOfferLabel = useCallback((offer: HostModelGroupSwitchOffer) => (
-    t('models.modelGroups.switchOffer.button', {
-      model: `${offer.modelName} · ${offer.sourceName}`,
-      defaultValue: `Switch to ${offer.modelName} · ${offer.sourceName}`,
-    })
-  ), [t]);
+  const switchOfferRemoteDeviceId = sessionModelGroupSwitchOffer?.agentDeviceId ?? null;
+  const switchOfferKeepDeviceIds = useMemo(
+    () => (switchOfferRemoteDeviceId ? [switchOfferRemoteDeviceId] : []),
+    [switchOfferRemoteDeviceId],
+  );
+  const switchOfferRemoteCatalogs = useRemoteAgentCatalogs({
+    enabled: !!deviceId && !isSharedTaskPeer(deviceId) && !!switchOfferRemoteDeviceId
+      && !remoteAgentCatalogs.some((catalog) => catalog.deviceId === switchOfferRemoteDeviceId),
+    controlledDeviceId: deviceId,
+    keepDeviceIds: switchOfferKeepDeviceIds,
+    keepOnly: true,
+  });
+  const formatSwitchOfferLabel = useCallback((offer: HostModelGroupSwitchOffer) => {
+    const model = formatHostModelGroupSwitchOfferModel(
+      offer,
+      t,
+      (agentDeviceId) =>
+        remoteAgentCatalogs.find((catalog) => catalog.deviceId === agentDeviceId)?.name
+        ?? switchOfferRemoteCatalogs.find((catalog) => catalog.deviceId === agentDeviceId)?.name
+        ?? t('models.modelGroups.anotherDevice'),
+    );
+    return t('models.modelGroups.switchOffer.button', {
+      model,
+      defaultValue: `Switch to ${model}`,
+    });
+  }, [remoteAgentCatalogs, switchOfferRemoteCatalogs, t]);
 
   const selectComposerFlatModel = useCallback((option: MobileModelOption) => {
     setModelSheetOpen(false);
@@ -11813,6 +12026,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           <View style={[styles.sessionChromeContent, { paddingTop: sessionHeaderTop }, companionChat && Platform.OS !== 'ios' && { backgroundColor: colors.surface }]}>
             {headerNode}
 
+            {!companionChat && !isSharedTaskAccessRevoked && !isSharedTaskPeer(deviceId) && !currentSession?.orcaRemoteLead && currentSession?.createdBySession ? (
+              <SessionOriginBanner
+                origin={currentSession.createdBySession}
+                hostDeviceId={deviceId}
+                onOpenSession={openOriginSession}
+              />
+            ) : null}
+
             {cloudHomeActor && cloudHomeUnreachable ? (
               <CloudHomeUnreachableNotice deviceName={deviceName} onSwitch={() => router.push({
                 pathname: '/companions/cloud/[actorId]',
@@ -11878,7 +12099,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               },
             ] : undefined}
             onOpenSideChats={canUseSideChats ? () => {
-              setSideChatsPendingOpen(true);
+              sideChatMenuPendingRef.current.pending = true;
               setSettingsOpen(false);
             } : undefined}
             tagDeviceId={deviceId}
@@ -11963,7 +12184,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             }</MountOnFirstOpen>
         {currentSession ? (
             <SideChatsSheet key={`${deviceId}:${sessionId}`} visible={sideChatsOpen}
-          session={currentSession} maker={maker} onClose={() => setSideChatsOpen(false)}
+          session={currentSession} cachedParent={sideChatParent} maker={maker} remoteAvailable={remoteHistoryAvailable} onClose={() => setSideChatsOpen(false)}
           onCreate={parent => createSideChat(undefined, undefined, parent)} readPending={readSideChatDrafts} onSelect={openSideChat} />
           ) : null}
         <SessionSearchSheet
@@ -12395,7 +12616,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           {composerAnnotations.host}
         <View style={styles.sessionMainLayer} testID="session.mainLayer">
           {isSharedTaskAccessRevoked ? (
-            <ScrollView contentContainerStyle={{ paddingTop: topOverlayHeight + spacing.lg, paddingHorizontal: spacing.lg }}>
+            <ScrollView contentContainerStyle={{ paddingTop: messageListTopOverlayHeight + spacing.lg, paddingHorizontal: spacing.lg }}>
               <SharedTaskEndedState onReturnToTasks={() => router.replace('/devices')} />
             </ScrollView>
           ) : sessionOperationLayout.composerSlot === 'missing-session' && remoteUnavailableReason ? (
@@ -12414,7 +12635,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 onConfirm={() => void confirmRewind()}
                 state={rewindState}
                 bottomOverlayHeight={bottomOverlayHeight}
-                topOverlayHeight={topOverlayHeight}
+                topOverlayHeight={messageListTopOverlayHeight}
               />
 
               {!companionInlineInteraction && sessionOperationLayout.messageHistoryMode === 'collapsed' ? (
@@ -12432,13 +12653,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   ready={topOverlayHeight > 0 && (historyView.snapshot.ready || (!historyView.cacheRestoring && (messageListItems.length > 0 || (!loading && !syncingWhileEmpty))))}
                   // Android 的常驻消息层画在页面之上;顶栏经 SessionChromeLayer 盖在它上面,
                   // 所以消息层从顶部开始绘制,滚动时能透过半透明顶栏看到。
-                  topInset={Platform.OS === 'android' ? 0 : topOverlayHeight}
+                  topInset={Platform.OS === 'android' ? 0 : messageListTopOverlayHeight}
                   bottomInset={androidFrostedComposer ? 0 : bottomOverlayHeight}
                   interactive={!sessionListDrawerOverlayMounted}>
 
                 <SessionPluginCallProvider value={canUseComposer && !isSharedTaskPeer(deviceId) ? callAnswerPlugin : null}>
                 <SessionGestureLockProvider value={setAnswerGestureLock}>
-                <SessionQuickSendProvider value={canUseComposer ? async (text) => (await send({ independentText: text })) === true : null}>
+                <SessionQuickSendProvider value={canUseComposer ? quickSendText : null}>
                 <ChatFilePathContext.Provider value={chatFilePathContextValue}>
                   <SessionMessageHistory sessionId={sessionId} parentIsPi={currentSession?.agentKind === 'pi'}
                     companion={companionChat} companionQuote={companionQuoteOptions}
@@ -12456,7 +12677,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                       : nativeComposerFrameAvailable && sessionOperationLayout.composerSlot === 'editable' && !shareSelectionActive
                       ? bottomOverlayHeight > 0 ? bottomOverlayHeight : MOBILE_MESSAGE_LIST_BOTTOM_PADDING
                                 : undefined}
-                    topOverlayHeight={topOverlayHeight}
+                    topOverlayHeight={messageListTopOverlayHeight}
                     busyAction={messageActionBusy?.kind ?? null}
                     busyClientId={messageActionBusy?.clientId ?? null}
                     canLoadEarlier={canLoadEarlierHistory}
@@ -12535,6 +12756,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                           onError={setError}
                         />
                               ) : null}
+                        {/* 托管 worktree 被回收或残留未应用快照时的恢复入口(对齐桌面 WorktreeRestoreBanner)。 */}
+                        {deviceId && sessionId && !isSharedTaskPeer(deviceId) ? (
+                          <WorktreeRestoreBanner
+                            deviceId={deviceId}
+                            sessionId={sessionId}
+                            online={canUseRemoteSessionControls}
+                            hasWorktree={Boolean(currentSession?.worktreePath || (currentSession ? sessionWorktreeInfo(currentSession) : null))}
+                          />
+                        ) : null}
                         {/* error-tail / interrupted 收尾提示:live 错误与队列区互斥
                             (resolveSessionTailBanner 内部已按 projection.error 抑制)。 */}
                         {tailBannerState ? (
@@ -12928,13 +13158,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     },
                   ]}
                 >
-                  {(showComposerActivity || pendingRecoveryStatus) && (creationSlowPhase !== null || !(syncingWhileEmpty && !hasRenderedMessages)) ? (
+                  {(showComposerActivity || pendingRecoveryStatus) && (creationSlowPhase !== null || preparationLabel !== null || !(syncingWhileEmpty && !hasRenderedMessages)) ? (
                     <ComposerActivityStatus
                       availableRegion={composerRegion}
                       key={JSON.stringify([auth.accountGeneration, deviceId, sessionId])}
                       sessionKey={JSON.stringify([auth.accountGeneration, deviceId, sessionId])}
                       reconnectAttempt={remoteSessionRunStatus.reconnectAttempt}
                       pendingRecovery={pendingRecoveryStatus}
+                      preparationLabel={preparationLabel}
                       sideTaskRunning={remoteSessionRunStatus.sideTaskRunning}
                       startedAt={composerActivityStartedAtMs}
                       rateStartedAt={remoteSessionRunStatus.startedAt}
@@ -12955,9 +13186,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               ) : null}
               {/* Desktop BotWorkingStatus: a teammate's paced public status stays above the composer,
                   also while the user reads older messages. Interactions carry their own panel. */}
-              {companionChat && companionWorkingLabel && !messageListItems.some(
+              {companionChat && (preparationLabel || companionWorkingLabel) && !messageListItems.some(
                           (item) => item.type === 'work_group' && item.teammateJournal && item.isStreaming) && !companionInlineInteraction
-                && !(syncingWhileEmpty && !hasRenderedMessages) ? (
+                && (preparationLabel !== null || !(syncingWhileEmpty && !hasRenderedMessages)) ? (
                 <View
                   style={[
                     styles.composerActivityFrame,
@@ -12966,7 +13197,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 >
                   <CompanionWorkingStatus
                     key={JSON.stringify([auth.accountGeneration, deviceId, sessionId])}
-                    label={companionWorkingLabel}
+                    label={preparationLabel ?? companionWorkingLabel}
                     avatar={companionPortrait(COMPANION_STATUS_AVATAR_SIZE)}
                   />
                 </View>
@@ -13092,8 +13323,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   <Text style={styles.queueEditBarText}>{composerAgentAuthHint}</Text>
                 </View>
               ) : null}
-              {sideChatCount > 0 && !companionChat && !shareSelectionActive
-                && sessionOperationLayout.composerSlot === 'editable' ? (
+              {sideChatCount > 0 && sideChatSummaryAvailable ? (
                 <Pressable accessibilityRole="button" accessibilityLabel={t('session.sideChat.summary', { count: sideChatCount })}
                   onPress={() => { Keyboard.dismiss(); setModelSheetOpen(false); setSideChatsOpen(true); }}
                   style={({ pressed }) => [styles.queueEditBar,
@@ -13129,18 +13359,20 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               <TaskArchiveUndoSlot active={liveScreensFocused} />
               <SessionResourceCards state={sessionResourceCards} />
               {!sessionResourceCards.blocked ? (
-                isVoiceCallForThisSession ? (
-                  <View
-                    style={{
-                      paddingHorizontal: composerTouchLayout.composerPaddingHorizontal,
-                      paddingBottom: Math.max(insets.bottom, spacing.sm),
-                    }}
-                  >
-                    <MobileVoiceCallBar mode="inline" />
-                  </View>
-                ) : (
-                          <SessionComposerInput
-                canShowVoiceCallButton={canShowVoiceCallButton}
+                <>
+                  {isVoiceCallForThisSession ? (
+                    <View
+                      style={{
+                        paddingHorizontal: composerTouchLayout.composerPaddingHorizontal,
+                        paddingBottom: spacing.xs,
+                      }}
+                    >
+                      <MobileVoiceCallBar mode="inline" />
+                    </View>
+                  ) : null}
+                  <SessionComposerInput
+                    canShowVoiceCallButton={canShowVoiceCallButton}
+                    dictationBlockedByVoiceCall={isVoiceCallForThisSession || isVoiceCallActiveElsewhere}
                 promptRecommendation={promptRecommendation}
                 onDismissPromptRecommendation={dismissPromptRecommendation}
                 key={activeComposerDraftScopeKey}
@@ -13158,8 +13390,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 voiceSpeakerFiltered={voiceSpeakerFiltered}
                 canRetryVoice={failedVoiceRetry.canRetry}
                 retryVoiceRecording={retryFailedVoiceRecording}
-                canUndoVoiceRefinement={Boolean(voiceRefinementUndoCandidate)}
-                onUndoVoiceRefinement={undoVoiceRefinement}
                 composerVoiceHoldArmed={composerVoiceHoldArmed}
                 setComposerVoiceHoldArmed={setComposerVoiceHoldArmed}
                 modelSheetOpen={modelSheetOpen}
@@ -13189,8 +13419,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 onInputTopLayout={handleComposerInputTopLayout}
                 composerPullThrough={composerPullThrough}
                 renderControls={renderComposerControls}
-              />
-                )
+                  />
+                </>
                         ) : null}
             </>
         )}
@@ -14074,6 +14304,8 @@ interface SessionComposerControls {
 }
 interface SessionComposerInputProps {
   canShowVoiceCallButton?: boolean;
+  /** Hide dictation mic while a mobile voice call holds the native phone audio session. */
+  dictationBlockedByVoiceCall?: boolean;
   promptRecommendation?: string | null;
   onDismissPromptRecommendation: () => void;
   source: ComposerDraftSource;
@@ -14092,9 +14324,6 @@ interface SessionComposerInputProps {
   voiceSpeakerFiltered: boolean;
   canRetryVoice: boolean;
   retryVoiceRecording: () => void;
-  /** Lightweight post-refinement "restore original" action is currently available. */
-  canUndoVoiceRefinement: boolean;
-  onUndoVoiceRefinement: () => void;
   composerVoiceHoldArmed: boolean;
   setComposerVoiceHoldArmed: (value: boolean) => void;
   modelSheetOpen: boolean;
@@ -14127,9 +14356,10 @@ interface SessionComposerInputProps {
 /** High-frequency editor, dictation, timer and resize state stops at this boundary. */
 function SessionComposerInput({
   canShowVoiceCallButton = false,
+  dictationBlockedByVoiceCall = false,
   promptRecommendation,
   onDismissPromptRecommendation,
-  source, sessionId, composerInputRef, canUseComposer, canStopComposer, canUseRemoteSessionControls, remoteUnavailableReason, voiceState, voiceStartPending, voiceCaretPlacementPending, voiceError, voiceSpeakerFiltered, canRetryVoice, retryVoiceRecording, canUndoVoiceRefinement, onUndoVoiceRefinement, composerVoiceHoldArmed, setComposerVoiceHoldArmed, modelSheetOpen, permissionSheetOpen, sending, queueBusy, nativeShellLayout, composerTouchLayout, keyboardState, attachmentError, visualFocusComposer, applyRichComposerChange, setComposerDraft, handleComposerInputPressIn, beginPastePlaceholders, failPastePlaceholders, resolvePastedSessionLinkLabel, openVoiceSettings,
+  source, sessionId, composerInputRef, canUseComposer, canStopComposer, canUseRemoteSessionControls, remoteUnavailableReason, voiceState, voiceStartPending, voiceCaretPlacementPending, voiceError, voiceSpeakerFiltered, canRetryVoice, retryVoiceRecording, composerVoiceHoldArmed, setComposerVoiceHoldArmed, modelSheetOpen, permissionSheetOpen, sending, queueBusy, nativeShellLayout, composerTouchLayout, keyboardState, attachmentError, visualFocusComposer, applyRichComposerChange, setComposerDraft, handleComposerInputPressIn, beginPastePlaceholders, failPastePlaceholders, resolvePastedSessionLinkLabel, openVoiceSettings,
   composerSendUnavailableReason, attachmentCount, pendingUploadCount,
   onPasteImages, onDragActiveChange, onInputTopLayout, composerPullThrough, renderControls,
 }: SessionComposerInputProps) {
@@ -14152,7 +14382,7 @@ function SessionComposerInput({
   const composerScrollEnabledRef = useRef(false);
   const voiceDraftScrollRef = useRef<ScrollViewInstance>(null);
   const composerTrigger = useMemo(() => detectComposerTrigger(draft), [draft]);
-  const voiceUiAvailable = shouldShowMobileVoiceUi(Platform.OS);
+  const voiceUiAvailable = shouldShowMobileVoiceUi(Platform.OS) && !dictationBlockedByVoiceCall;
   const voiceIsListening = voiceState === 'listening';
   const voiceIsProcessing = voiceState === 'submitting' || voiceState === 'refining';
   const voiceIsBusy = voiceIsListening || voiceIsProcessing;
@@ -14246,8 +14476,7 @@ function SessionComposerInput({
   // 状态行只承载错误信息与声纹过滤提示(错误优先);「正在听 / 转写中」不再占一行,对齐桌面版——
   // 录音状态由输入框内的语音按钮形态(Mic / 红点计时胶囊 / spinner)表达。
   const voiceStatusText = voiceError ?? (voiceSpeakerFiltered ? t('composer.voice.speakerFiltered') : null);
-  const voiceRefinementUndoVisible = voiceUiAvailable && !voiceStatusText && canUndoVoiceRefinement;
-  const voiceStatusVisible = voiceUiAvailable && (Boolean(voiceStatusText) || voiceRefinementUndoVisible);
+  const voiceStatusVisible = voiceUiAvailable && Boolean(voiceStatusText);
 
   // 聚焦 / 面板打开 / 语音中呈现卡片形态（输入区全宽 + 底部工具排），其余保持单行简洁态。
   // 注意不看 composerLayout.density：有草稿 / 会话运行中未聚焦时也应收回简洁态，
@@ -14495,22 +14724,20 @@ function SessionComposerInput({
               >
                 {voiceStatusVisible ? (
                   <View style={styles.voiceStatusRow}>
-                    {voiceStatusText ? (
-                      <>
-                        <Text style={styles.voiceStatusText} testID="session.voiceStatus">
-                          {voiceStatusText}
-                        </Text>
-                        {canOpenVoiceSettings ? (
-                          <RouteActionButton
-                            accessibilityLabel={t('session.common.openMicPermission')}
-                            hitSlop={COMPOSER_CONTROL_HIT_SLOP}
-                            onPress={openVoiceSettings}
-                            style={styles.voiceCancelButton}
-                            testID="session.voiceSettingsButton"
-                          >
-                            <Settings color={colors.textSecondary} size={iconSize.md} strokeWidth={iconStroke.regular} />
-                          </RouteActionButton>
-                        ) : canRetryVoice && voiceError && !voiceIsBusy && !voiceStartPending ? (
+                    <Text style={styles.voiceStatusText} testID="session.voiceStatus">
+                      {voiceStatusText}
+                    </Text>
+                    {canOpenVoiceSettings ? (
+                      <RouteActionButton
+                        accessibilityLabel={t('session.common.openMicPermission')}
+                        hitSlop={COMPOSER_CONTROL_HIT_SLOP}
+                        onPress={openVoiceSettings}
+                        style={styles.voiceCancelButton}
+                        testID="session.voiceSettingsButton"
+                      >
+                        <Settings color={colors.textSecondary} size={iconSize.md} strokeWidth={iconStroke.regular} />
+                      </RouteActionButton>
+                    ) : canRetryVoice && voiceError && !voiceIsBusy && !voiceStartPending ? (
                       <Pressable
                         accessibilityLabel={t('composer.voice.retryRecognition')}
                         accessibilityRole="button"
@@ -14522,23 +14749,6 @@ function SessionComposerInput({
                         <Text numberOfLines={1} style={styles.voiceRetryButtonText}>
                           {t('composer.voice.retryRecognition')}
                         </Text>
-                      </Pressable>
-                        ) : null}
-                      </>
-                    ) : voiceRefinementUndoVisible ? (
-                      <Pressable
-                        accessibilityLabel={t('composer.voice.undoRefinement')}
-                        accessibilityRole="button"
-                        hitSlop={COMPOSER_CONTROL_HIT_SLOP}
-                        onPress={onUndoVoiceRefinement}
-                        style={({ pressed }) => [
-                          styles.voiceUndoRefinementPill,
-                          pressed && styles.voiceUndoRefinementPillPressed,
-                        ]}
-                        testID="session.voiceUndoRefinementButton"
-                      >
-                        <RotateCcw color={colors.textSecondary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
-                        <Text style={styles.voiceUndoRefinementText}>{t('composer.voice.undoRefinement')}</Text>
                       </Pressable>
                     ) : null}
                   </View>
@@ -15123,6 +15333,7 @@ function ComposerActivityStatus({
   sessionKey,
   reconnectAttempt,
   pendingRecovery = null,
+  preparationLabel = null,
   sideTaskRunning,
   startedAt,
   rateStartedAt = startedAt,
@@ -15143,6 +15354,8 @@ function ComposerActivityStatus({
   /** 自愈 / 供应商组换电脑进行中：只显示这一行状态(与消息流里的进行中行同一个说法)。 */
   pendingRecovery?: { label: string; attempt?: number; maxAttempts?: number;
   } | null;
+  /** A durable input was accepted but no execution signal has arrived yet. */
+  preparationLabel?: string | null;
   sideTaskRunning: boolean;
   startedAt: number | null;
   rateStartedAt?: number | null;
@@ -15193,7 +15406,7 @@ function ComposerActivityStatus({
     // The host's own speed measurement stands on its own, and outlives the pill's visibility:
     // the legacy usage-paired flag only covers the counters (it clears when a Claude turn has
     // subagent output), and the card keeps the finished turn's reading.
-    generationReliable: (tokenSpeed ? true : generationReliable && visible) && !reconnectAttempt && !sideTaskRunning,
+    generationReliable: (tokenSpeed ? true : generationReliable && visible) && !reconnectAttempt && !sideTaskRunning && !preparationLabel,
     tokenSpeed,
     streaming,
   });
@@ -15222,7 +15435,7 @@ function ComposerActivityStatus({
   const tokenCount = formatComposerActivityTokenCount(tokenUsage);
   const tokenText = t('session.screen.tokenCount', { tokens: tokenCount });
   const tokenA11yText = t('session.screen.tokenCountFull', { tokens: tokenCount });
-  const showElapsedOnly = sideTaskRunning || Boolean(reconnectAttempt);
+  const showElapsedOnly = sideTaskRunning || Boolean(reconnectAttempt) || Boolean(preparationLabel);
   const showLiveRate = !showElapsedOnly && (tokenSpeed?.measurement || !tokenSpeed || (tokenSpeed.streaming && tokenSpeed.rate > 0));
   // The pill shows only a live reading; the card keeps the last one.
   const rateValue = formatComposerActivityRateValue(
@@ -15277,6 +15490,8 @@ function ComposerActivityStatus({
             ? 'session.screen.rateLimitRetrying'
             : 'session.screen.networkReconnecting',
       )
+    : preparationLabel
+      ? preparationLabel
     : // 发送等待超过阈值时,同一行先说明卡在哪一步;创建完成后回到「思考中」。
       slowSendPhase ? t(`session.new.slowSend.${slowSendPhase}`)
     : replyStreaming && !sideTaskRunning ? t('session.screen.replyStreaming')
@@ -15288,7 +15503,7 @@ function ComposerActivityStatus({
       style={pillStyles.composerActivityStatus}
       testID="session.composerActivityStatus"
     >
-      <ComposerActivityPill label={activityText} live={Boolean(slowSendPhase) && !reconnectAttempt}>
+      <ComposerActivityPill label={activityText} live={Boolean(slowSendPhase) && !reconnectAttempt && !preparationLabel}>
         {reconnectAttempt ? (
           <Text style={[pillStyles.composerActivityStatusText, pillStyles.composerActivityProgressText]}>
             {reconnectAttempt.attempt}/{reconnectAttempt.maxAttempts}
@@ -15848,27 +16063,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   voiceRetryButtonText: {
     color: colors.textPrimary,
     fontSize: typeScale.caption,
-    fontWeight: fontWeight.medium,
-    lineHeight: lineHeight.caption,
-  },
-  voiceUndoRefinementPill: {
-    alignItems: 'center',
-    backgroundColor: colors.surfaceChip,
-    borderColor: colors.border,
-    borderRadius: radius.pill,
-    borderWidth: StyleSheet.hairlineWidth,
-    flexDirection: 'row',
-    gap: spacing.xs,
-    minHeight: 28,
-    paddingHorizontal: spacing.sm,
-  },
-  voiceUndoRefinementPillPressed: {
-    backgroundColor: colors.surfaceElevated,
-    borderColor: colors.borderStrong,
-  },
-  voiceUndoRefinementText: {
-    color: colors.textSecondary,
-    fontSize: typeScale.footnote,
     fontWeight: fontWeight.medium,
     lineHeight: lineHeight.caption,
   },

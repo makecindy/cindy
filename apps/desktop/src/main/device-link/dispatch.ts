@@ -26,6 +26,7 @@ import {
   AGENT_NET_SWITCH_CHANNEL,
   DEVICE_REMOTE_SETTINGS_CHANNEL,
   PEER_APP_UPDATE_CHANNEL,
+  WOL_WAKE_CHANNEL,
   FILE_PEER_CHANNEL,
   isFilePeerStreamTransfer,
   REMOTE_AGENT_CHANNEL,
@@ -126,6 +127,7 @@ import {
   SESSION_ACTIVITY_CHANNEL,
   SESSION_SYNC_CHANNEL,
   MAKER_EVENT_BATCH_CHANNEL,
+  CONTROLLER_CAPABILITY_HISTORY_RELINK_FOLDED_V1,
   CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1,
   CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
   CONTROLLER_CAPABILITY_PLUGIN_ENGINE_SWITCH_INTENT_V1,
@@ -222,6 +224,10 @@ import { ScheduleEventPushStage } from './scheduleEventPushStage';
 import { createPushFailureLog } from './pushFailureLog';
 import * as subscriptions from './subscriptions';
 import { LEGACY_TOPIC, type ActiveController } from './subscriptions';
+import {
+  createRemoteExecutionTracker,
+  type RemoteDesktopSessionActivity,
+} from './remoteExecutionTracker.js';
 import { MAKER_INVOKE, MAKER_PUSH } from '../maker-ipc/channels.js';
 import type { RECOVERY_CHECKPOINT_MARKER } from '../maker-ipc/recoveryCoordinator.js';
 import { stripGhostGrantPreviewsForRemote } from '../cindy-brain/interactionProjection.js';
@@ -345,6 +351,25 @@ export interface DeviceRemoteSettingsRemoteHandler {
     raw: unknown,
     controllerDeviceId: string,
     assertAccessCurrent: () => void,
+  ): Promise<unknown>;
+}
+
+export interface WolRemoteHandlerContext {
+  controllerPlatform: string | null;
+  isMobileController: boolean;
+  assertAccessCurrent: () => void;
+}
+
+/**
+ * 同局域网 Cindy 代理 WOL 远程唤醒与可选电源闭环：仅同账号设备可用，
+ * 共享任务访客与供应商分享受邀者在 dispatch 拦截拒绝；原始网卡资料（op: 'profile'）
+ * 仅允许同账号获准桌面/Host 代理拉取，手机仅可获取脱敏摘要（op: 'probe'）。
+ */
+export interface WolRemoteHandler {
+  handle(
+    raw: unknown,
+    controllerDeviceId: string,
+    context?: WolRemoteHandlerContext,
   ): Promise<unknown>;
 }
 
@@ -507,6 +532,27 @@ interface TruncationState {
 
 type SharedProviderView = { agents: string[]; models: Record<string, string[]>; fastAllowed: boolean };
 
+export interface DaemonInboundLink {
+  srcDeviceId: string;
+  connectionEpoch: number;
+  linkGeneration: number;
+  controllerName?: string;
+  capabilities: string[];
+}
+
+export interface DaemonInboundBridge {
+  isOnline(): boolean;
+  getConnectionEpoch(): number;
+  getPeerLinkGeneration(peer: string): number;
+  sendPush(
+    dst: string,
+    channel: string,
+    payload: unknown,
+    guard?: { connectionEpoch: number; linkGeneration: number },
+    ownerStamp?: PushOwnerStamp,
+  ): void;
+}
+
 /** Platform-owned IO; the transport, authorization and replay rules below are shared. */
 export interface InboundDispatchPorts {
   /** A platform only advertises services actually assembled by its launcher. */
@@ -538,8 +584,8 @@ export interface InboundDispatchPorts {
   syncRemoteControlAccessGeneration: typeof syncRemoteControlAccessGeneration;
   requestPluginOauth?: typeof requestPluginOauth;
   invalidatePluginOauth?: typeof invalidatePluginOauth;
-  /** An omitted verdict leaves channel handling to the existing IPC path. */
-  hasLocalChannel?: (channel: string) => boolean | undefined;
+  /** A launcher may implement only a tagged request. An omitted verdict leaves handling to the existing IPC path. */
+  hasLocalChannel?: (channel: string, args?: readonly unknown[]) => boolean | undefined;
   dispatchLocalInvoke: typeof dispatchLocalInvoke;
   assertRemoteBotInvocationAllowed: typeof assertRemoteBotInvocationAllowed;
   projectRemoteSessionResult: typeof projectRemoteSessionResult;
@@ -613,7 +659,6 @@ export function createInboundDispatch(ports: InboundDispatchPorts) {
   const {
     readUsageWidgetSnapshot = unavailable('readUsageWidgetSnapshot'),
     configureStandbyGuestCleanup,
-    prepareShareAvailability = unavailable('prepareShareAvailability'),
     readZhipuCodingPlanAccountUsage,
     isRemoteProviderInvocationAllowed,
     readKimiCodingAccountUsage = unavailable('readKimiCodingAccountUsage'),
@@ -624,7 +669,6 @@ export function createInboundDispatch(ports: InboundDispatchPorts) {
     stopFilePeers,
     requestTaskMigration = unavailable('requestTaskMigration'),
     delegatedProviderShareGuestAccess,
-    locallyProvenProviderShareDelegation,
     delegatedProviderShareLeases,
     invalidateProviderShareDelegation,
     app,
@@ -707,6 +751,20 @@ const LEGACY_DEVICE_LINK_LOGO_KINDS: ReadonlySet<ProviderLogoKind> = new Set([
 
 /** 控制端名展示上限,挡掉远端塞超长字符串撑爆被控端状态条 */
 const MAX_CONTROLLER_NAME_LEN = 64;
+/**
+ * Topic-protocol capabilities that only exist on modern clients implementing
+ * explicit `device-link:subscribe` (`sessions` vs `session:<id>`). Receiving any
+ * of these in `link-open` proves the peer will subscribe explicitly, so the host
+ * must not provisionally install the pre-topic legacy `'*'` wildcard.
+ */
+const MODERN_TOPIC_CONTROLLER_CAPABILITIES: ReadonlySet<string> = new Set([
+  DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
+  CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1,
+  CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1,
+  CONTROLLER_CAPABILITY_HISTORY_RELINK_FOLDED_V1,
+  CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
+]);
+
 const MAX_CONTROLLER_CAPABILITIES = 32;
 const MAX_CONTROLLER_CAPABILITY_LEN = 80;
 const REMOTE_MESSAGE_CHANNELS: ReadonlySet<string> = new Set([
@@ -982,6 +1040,11 @@ let deviceRemoteSettingsRemoteHandler: DeviceRemoteSettingsRemoteHandler | null 
 
 function setDeviceRemoteSettingsRemoteHandler(handler: DeviceRemoteSettingsRemoteHandler | null): void {
   deviceRemoteSettingsRemoteHandler = handler;
+}
+let wolRemoteHandler: WolRemoteHandler | null = null;
+
+function setWolRemoteHandler(handler: WolRemoteHandler | null): void {
+  wolRemoteHandler = handler;
 }
 
 const cloudPrivateInvokeHandlers = new Map<string, CloudPrivateInvokeHandler>();
@@ -1418,17 +1481,22 @@ function projectInvokeResultForTunnel(
     }
     // A display-only capability survives route redaction. Never forward a stored hint.
     delete rest.zhipuCodingPlanUsage;
+    delete rest.zhipuCodingPlanUsageAgents;
+    const runtimeAgents = ['claude-code', 'codex', 'pi'] as const;
     const view = p as unknown as import('@cindy/model-providers').ProviderView;
     if (sameAccountController && readZhipuCodingPlanAccountUsage && view.remoteInvocationEnabled === true
-      && view.connected && !view.suspended && !view.removed && view.auth?.method === 'apiKey'
-      && Object.values(view.routing ?? {}).some(isZhipuCodingPlanRoute)) rest.zhipuCodingPlanUsage = true;
+      && view.connected && !view.suspended && !view.removed && view.auth?.method === 'apiKey') {
+      const zhipuAgents = runtimeAgents.filter(agent => isZhipuCodingPlanRoute(view.routing?.[agent]));
+      if (zhipuAgents.length > 0) {
+        rest.zhipuCodingPlanUsage = true;
+        rest.zhipuCodingPlanUsageAgents = zhipuAgents;
+      }
+    }
     delete rest.kimiCodingUsageAgents;
-    const kimiAgents = (['claude-code', 'codex', 'pi'] as const)
-      .filter(agent => isKimiCodingProvider(p as unknown as import('@cindy/model-providers').Provider, agent));
+    const kimiAgents = runtimeAgents.filter(agent => isKimiCodingProvider(view, agent));
     if (kimiAgents.length) rest.kimiCodingUsageAgents = kimiAgents;
     delete rest.opencodeGoUsageAgents;
-    const opencodeGoAgents = (['claude-code', 'codex', 'pi'] as const)
-      .filter(agent => isOpenCodeGoProvider(p as unknown as import('@cindy/model-providers').Provider, agent));
+    const opencodeGoAgents = runtimeAgents.filter(agent => isOpenCodeGoProvider(view, agent));
     if (opencodeGoAgents.length) rest.opencodeGoUsageAgents = opencodeGoAgents;
     rest.routing = projectRoutingForDisplay(p.routing);
     return rest;
@@ -1446,8 +1514,10 @@ function projectInvokeResultForTunnel(
   };
 }
 
-/** 持有 client 的引用(转发 push 用);wireInboundDispatch 接入时设置。 */
+/** 持有 client 的引用(转发 push 用);wireInboundDispatch 或独立守护进程桥接入时设置。 */
 let activeClient: PeerLinks | null = null;
+let embeddedClient: PeerLinks | null = null;
+let daemonBridgeClient: PeerLinks | null = null;
 
 /**
  * presence「显式离线」判据(index.ts 接线,那里持有权威 presence 视图):返回 true
@@ -1836,12 +1906,26 @@ function clearControllerDisplayNames(): void {
   fallbackControllerNameByDevice.clear();
 }
 
+const remoteExecutionTracker = createRemoteExecutionTracker({
+  onChanged: () => syncForwarding(),
+});
+
+function setRemoteDesktopSessionActivity(session: RemoteDesktopSessionActivity | null): void {
+  remoteExecutionTracker.setRemoteDesktopSession(session);
+}
+
 function getActiveControllers(): ActiveController[] {
-  return subscriptions.getControlControllers();
+  return remoteExecutionTracker.mergeControllers(
+    subscriptions.getControlControllers(),
+    (deviceId) => resolveControllerName(deviceId, undefined) ?? deviceId.slice(0, 8),
+  );
 }
 
 function getUpdateRelaunchControllers(): ActiveController[] {
-  return subscriptions.getUpdateRelaunchControllers();
+  return remoteExecutionTracker.mergeControllers(
+    subscriptions.getUpdateRelaunchControllers(),
+    (deviceId) => resolveControllerName(deviceId, undefined) ?? deviceId.slice(0, 8),
+  );
 }
 
 function hasInFlightRemoteInvokes(): boolean {
@@ -3028,6 +3112,7 @@ function forwardProviderGroupChange(
 }
 
 function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerStamp): void {
+  remoteExecutionTracker.observeBroadcast(channel, payload);
   if (
     channel === PROVIDER_GROUP_CHANGED_CHANNEL
     || (BACKGROUND_CATALOG_CHANNELS.has(channel) && !PLUGIN_CATALOG_INVALIDATION_CHANNELS.has(channel))
@@ -3490,21 +3575,43 @@ function truncateRemoteString(value: string, state: TruncationState): string {
  */
 function syncForwarding(): void {
   const hasListener = !(
-    subscriptions.isEmpty() && !subscriptions.hasRememberedTopics() && acceptedLinkControllers.size === 0
+    subscriptions.isEmpty()
+    && !subscriptions.hasRememberedTopics()
+    && acceptedLinkControllers.size === 0
+    && !remoteExecutionTracker.needsBroadcastTap()
   );
   setBroadcastTapListener(hasListener ? forwardPush : null);
-  if (!hasListener) invalidateSharedProviderCatalogCache();
+  if (!hasListener) {
+    remoteExecutionTracker.onBroadcastTapDetached();
+    invalidateSharedProviderCatalogCache();
+  }
   onControllersChanged?.(
-    subscriptions.getControlControllers(),
-    subscriptions.getUpdateRelaunchControllers(),
+    getActiveControllers(),
+    getUpdateRelaunchControllers(),
   );
 }
+
+/** Best-effort cap on synchronous `link-close('shutdown')` frames during app quit so a busy hub cannot burst or stall exit. */
+const MAX_SHUTDOWN_LINK_CLOSE_PEERS = 64;
 
 /** 把所有订阅控制端踢掉(被控开关关闭 / 用户一键断开 / 退出时调用) */
 function dropAllControllers(
   client: PeerLinks,
   reason: 'user' | 'toggle-off' | 'shutdown',
+  priorityControllers?: Iterable<string>,
 ): void {
+  // Capture active remote-agent controllers before abortAll() marks runs as closing,
+  // so shutdown can send a best-effort point-to-point `link-close('shutdown')` to
+  // currently active shared/remote-agent peers without broadcasting to idle peers.
+  const activeRemoteAgentControllers = reason === 'shutdown'
+    ? (() => {
+        try {
+          return remoteAgentHandler?.activeControllers?.() ?? [];
+        } catch {
+          return [];
+        }
+      })()
+    : [];
   stopFilePeers?.();
   remoteAgentHandler?.abortAll(reason === 'shutdown' ? 'app-quit' : 'navigation');
   remoteDesktop?.stop(
@@ -3515,17 +3622,23 @@ function dropAllControllers(
   remoteVoiceCall?.()?.endAll();
   void remoteCredentialHost?.closeAll().catch(() => remoteCredentialHost?.dispose());
   const controllerIds = new Set([
+    ...(reason === 'shutdown' && priorityControllers ? priorityControllers : []),
+    ...activeRemoteAgentControllers,
     ...subscriptions.getControllerIds(),
     ...topicSubscriptionControllers,
     ...acceptedLinkControllers.keys(),
     ...reportedControllerNameByDevice.keys(),
   ]);
+  let shutdownNotified = 0;
   for (const dst of controllerIds) {
-    try {
-      client.closeLink(dst, reason, 'inbound');
-    } catch (err) {
-      // 本地授权/订阅清理不能依赖弱网下 link-close 真正写进 socket。
-      log.warn(`closeLink to ${shortId(dst)} failed during ${reason}: ${String(err)}`);
+    if (reason !== 'shutdown' || shutdownNotified < MAX_SHUTDOWN_LINK_CLOSE_PEERS) {
+      try {
+        client.closeLink(dst, reason, 'inbound');
+      } catch (err) {
+        // 本地授权/订阅清理不能依赖弱网下 link-close 真正写进 socket。
+        log.warn(`closeLink to ${shortId(dst)} failed during ${reason}: ${String(err)}`);
+      }
+      if (reason === 'shutdown') shutdownNotified += 1;
     }
     clearReportedControllerName(dst);
   }
@@ -3534,6 +3647,7 @@ function dropAllControllers(
   if (reason === 'shutdown') clearHistoryViewDeltas();
   clearAllRemoteInvokeState();
   subscriptions.clearAll();
+  remoteExecutionTracker.clearAll();
   topicSubscriptionControllers.clear();
   clearAcceptedControllerLinks();
   controllerConnectionEpochByDevice.clear();
@@ -3692,6 +3806,7 @@ function purgeRevokedController(deviceId: string, preservePendingOpen = false): 
   offlinePushQueue.clear(deviceId);
   const wasKnown = subscriptions.getKnownControllerIds().includes(deviceId);
   subscriptions.forgetKnownController(deviceId);
+  remoteExecutionTracker.clearDevice(deviceId);
   if (changed || wasKnown) {
     log.info(`controller ${shortId(deviceId)} deactivated (revoked)`);
     syncForwarding();
@@ -3703,7 +3818,8 @@ function purgeRevokedController(deviceId: string, preservePendingOpen = false): 
  * 返回 unsubscribe(测试/重置用)。
  */
 function wireInboundDispatch(client: PeerLinks): () => void {
-  activeClient = client;
+  embeddedClient = client;
+  if (!daemonBridgeClient) activeClient = client;
   // 历史页增量的被控端基页与列表增量基准同时释放：控制端被主动关掉时，普通断线保留。
   const offReleased = client.onInboundPeerReleased((peer) => clearHistoryViewDeltas(peer));
   const offProgress = client.onPeerSendProgress?.((peer) => wakePeerPushStages(peer));
@@ -3961,11 +4077,12 @@ function handleLinkOpen(
   // 已在当前 link 上证明支持 topic 的客户端可能重复 open;不能重新装回兼容 wildcard。
   const capabilities = sanitizeControllerCapabilities(payload?.capabilities);
   const rememberedModernTopics = subscriptions.hasRememberedModernTopics(src);
-  // 后台链路:控制端声明本机未订阅任何 topic(如用量读取),同样不装 legacy '*'。
+  // 现代控制端(已发过 subscribe、记住过现代 topic、或 link-open 声明了现代 topic 时代能力)
+  // 一律等控制端显式发 subscribe，不再预装 legacy `'*'`，避免仅看侧边栏列表或握手抖动时误亮受控状态。
   const knownModernController =
     topicSubscriptionControllers.has(src)
     || rememberedModernTopics
-    || capabilities.includes(DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1);
+    || capabilities.some((capability) => MODERN_TOPIC_CONTROLLER_CAPABILITIES.has(capability));
   // 控制端在连接被换掉后会以原 id 重发 link-open，原件也可能已送到：该控制端仍是这条请求建起的活动链路、client 也只是
   // 原样重发了这条入站链路的应答时，这里不清历史视图、不重装订阅。不比链路代次：互控时本机出站方向的 accept 也会推进它。
   // 链路已失活（如 presence 下线）或 client 已重建入站链路则照常重新激活。
@@ -4145,15 +4262,10 @@ async function handleInvoke(
     }
     return;
   }
-  if (payload && (payload.channel === DL_SUBSCRIBE_CHANNEL || payload.channel === DL_UNSUBSCRIBE_CHANNEL)) {
-    // Only a shared-task workdir watch awaits; every other frame stays synchronous.
-    const admitting = admitSharedTaskSubscription(src, payload);
-    const settle = admitting ? await admitting : null;
-    // The workdir lookup is an await boundary; a frame from a replaced link must not subscribe.
-    if (settle && (remoteInvokeLinkEpoch.get(src) ?? 0) !== invokeLinkEpoch) return;
-    // Settled synchronously with the install below: no workdir move can slip between them.
-    const admission = settle?.();
-    const result = handleSubscriptionFrame(src, admission?.payload ?? payload, admission?.verifiedFsWatchTopics);
+  if (payload && isSubscriptionChannel(payload.channel)) {
+    const dispatch = dispatchSubscriptionInvoke(src, payload, () => (remoteInvokeLinkEpoch.get(src) ?? 0) === invokeLinkEpoch);
+    const result = dispatch instanceof Promise ? await dispatch : dispatch;
+    if (!result) return;
     if (!await sendAuthorizedInvokeResultSafe(
       client,
       src,
@@ -5372,6 +5484,25 @@ function safeJsonStringify(value: unknown): string | null {
   }
 }
 
+function isSubscriptionChannel(channel: string): boolean {
+  return channel === DL_SUBSCRIBE_CHANNEL || channel === DL_UNSUBSCRIBE_CHANNEL;
+}
+
+function dispatchSubscriptionInvoke(
+  src: string,
+  payload: InvokePayload,
+  isCurrent: () => boolean,
+): InvokeResultPayload | null | Promise<InvokeResultPayload | null> {
+  if (!isCurrent()) return null;
+  const admitting = admitSharedTaskSubscription(src, payload);
+  if (!admitting) return handleSubscriptionFrame(src, payload);
+  return admitting.then((settle) => {
+    if (!isCurrent()) return null;
+    const admission = settle();
+    return handleSubscriptionFrame(src, admission.payload, admission.verifiedFsWatchTopics);
+  });
+}
+
 /** 处理 subscribe / unsubscribe 控制帧;返回 invoke-result。 */
 function isRemoteSubscriptionTopic(value: unknown): value is Topic {
   if (typeof value !== 'string') return false;
@@ -5556,6 +5687,215 @@ async function runInvoke(
     return result;
   } catch {
     return sharedTaskAccessFailure(src, sharedTask);
+  }
+}
+
+let remoteDesktopDelegatedCheck: (() => boolean) | null = null;
+function setRemoteDesktopDelegatedCheck(check: (() => boolean) | null): void {
+  remoteDesktopDelegatedCheck = check;
+}
+
+/**
+ * Bind/unbind the independent Remote Daemon as the active inbound link & push
+ * transport while the daemon owns this machine's Device Link edge exclusively.
+ */
+function attachDaemonInboundBridge(bridge: DaemonInboundBridge | null): void {
+  if (!bridge) {
+    if (daemonBridgeClient) {
+      if (activeClient === daemonBridgeClient) {
+        deactivateAllControllers('daemon-detached', 'all');
+        clearAcceptedControllerLinks();
+        activeClient = embeddedClient;
+      }
+      daemonBridgeClient = null;
+    }
+    return;
+  }
+  if (!embeddedClient && activeClient && activeClient !== daemonBridgeClient) {
+    embeddedClient = activeClient;
+  }
+  if (daemonBridgeClient) {
+    deactivateAllControllers('daemon-reattached', 'all');
+    clearAcceptedControllerLinks();
+  }
+  const daemonClient = {
+    getStatus: () => (bridge.isOnline() ? 'online' : 'connecting'),
+    getConnectionEpoch: () => bridge.getConnectionEpoch(),
+    getPeerLinkGeneration: (peer: string) => bridge.getPeerLinkGeneration(peer),
+    connectionFor: () => daemonClient,
+    crossAccountConnection: () => daemonClient,
+    hasOfflineDirectPath: () => false,
+    canSendPush: (dst: string) => bridge.isOnline() && bridge.getPeerLinkGeneration(dst) > 0,
+    getReliableSendQueueDepth: () => 0,
+    hasReliableSendProgress: () => true,
+    sendPush: (dst: string, channel: string, payload: unknown, ownerStamp?: PushOwnerStamp) => {
+      const link = acceptedLinkControllers.get(dst);
+      const guard = link ? { connectionEpoch: link.epoch, linkGeneration: link.generation } : undefined;
+      if (ownerStamp === undefined) bridge.sendPush(dst, channel, payload, guard);
+      else bridge.sendPush(dst, channel, payload, guard, ownerStamp);
+    },
+    closeLink: () => {},
+  } as unknown as PeerLinks;
+  daemonBridgeClient = daemonClient;
+  activeClient = daemonClient;
+}
+
+function noteDaemonInboundLinkAccepted(link: DaemonInboundLink): void {
+  if (!daemonBridgeClient || activeClient !== daemonBridgeClient) return;
+  const src = link.srcDeviceId;
+  if (!src || isProviderSharePeer(src) || isSharedTaskPeer(src)) return;
+  if (!readDeviceLinkSettings().remoteControlEnabled || isControllerRevoked(src)) return;
+  if (daemonBridgeClient.getPeerLinkGeneration(src) !== link.linkGeneration) return;
+  const capabilities = sanitizeControllerCapabilities(link.capabilities);
+  const name = resolveControllerName(src, link.controllerName) ?? src.slice(0, 8);
+  const rememberedModernTopics = subscriptions.hasRememberedModernTopics(src);
+  const knownModernController =
+    topicSubscriptionControllers.has(src)
+    || rememberedModernTopics
+    || capabilities.some((capability) => MODERN_TOPIC_CONTROLLER_CAPABILITIES.has(capability));
+  markControllerLinkActive(daemonBridgeClient, src, capabilities);
+  noteControllerAccessAllowed(src);
+  subscriptions.clearHistoryViews(src);
+  if (knownModernController) {
+    subscriptions.updateControllerMetadata(src, name, capabilities);
+  } else {
+    subscriptions.subscribe(src, [LEGACY_TOPIC], name, capabilities);
+  }
+  syncForwarding();
+  if (!knownModernController) {
+    flushMakerEventBatchesFor(src);
+    drainOfflinePushQueueTo(src, [LEGACY_TOPIC]);
+  }
+  onOrdinaryPeerLinkAccepted?.(src);
+}
+
+function noteDaemonInboundLinkClosed(
+  src: string,
+  connectionEpoch: number,
+  linkGeneration: number,
+): void {
+  if (!daemonBridgeClient || activeClient !== daemonBridgeClient) return;
+  const deactivated = deactivateControllerState(src, connectionEpoch, linkGeneration);
+  if (!deactivated) return;
+  clearRemoteInvokeStateFor(src);
+  offlinePushQueue.clear(src);
+  subscriptions.forgetKnownController(src);
+  syncForwarding();
+}
+
+function noteDaemonEdgeOffline(): void {
+  if (!daemonBridgeClient || activeClient !== daemonBridgeClient) return;
+  deactivateAllControllers('relay-disconnected', 'all');
+}
+
+function sameAccountCapabilities(): string[] {
+  return ports.sameAccountCapabilities?.() ?? [
+    DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
+    DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
+    DEVICE_LINK_CAPABILITY_GITHUB_READ_V1,
+  ];
+}
+
+let daemonAdmissionSequence = 0;
+
+/**
+ * The daemon-forwarded entry runs the same business handlers as handleInvoke, so it must
+ * reserve the same per-controller (16) and global (64) execution slots and byte budgets.
+ * Reserving through inFlightRemoteInvokeResults keeps both paths on one accounting; request
+ * lookups are keyed by request id and never see this placeholder entry.
+ */
+function reserveDaemonRemoteInvokeAdmission(
+  src: string,
+  payload: InvokePayload | undefined,
+): (() => void) | null {
+  const fingerprint = JSON.stringify([payload && payload.channel, payload && payload.args]);
+  const invokeBytes = encodedByteLength(fingerprint);
+  const interactive = !!payload && isInteractiveInvoke(payload.channel, payload.args);
+  const fileBlock = !!payload && isFilePeerStreamTransfer(payload);
+  const controllerAdmission = remoteInvokeAdmissionState(src);
+  const controllerAtLimit = (
+    controllerAdmission.executions >= REMOTE_INVOKE_IN_FLIGHT_PER_CONTROLLER_LIMIT
+      + (interactive ? REMOTE_INVOKE_INTERACTIVE_EXTRA_PER_CONTROLLER : 0)
+    || controllerAdmission.bytes + invokeBytes > REMOTE_INVOKE_IN_FLIGHT_PER_CONTROLLER_BYTES
+      + (fileBlock ? REMOTE_INVOKE_FILE_BLOCK_EXTRA_PER_CONTROLLER_BYTES : 0)
+  );
+  const globalExecutions =
+    (inFlightRemoteInvokeResults.size - inFlightCoalescedWaiterCount)
+    + (remoteInvokeResultOutbox.size - remoteInvokeResultOutboxCoalescedWaiterCount);
+  const globalAtLimit = (
+    globalExecutions >= REMOTE_INVOKE_IN_FLIGHT_LIMIT
+      + (interactive ? REMOTE_INVOKE_INTERACTIVE_EXTRA_GLOBAL : 0)
+    || inFlightRemoteInvokeBytes + remoteInvokeResultOutboxBytes + invokeBytes
+      > REMOTE_INVOKE_IN_FLIGHT_BYTES
+  );
+  if (controllerAtLimit || globalAtLimit) {
+    log.debug('daemon remote invoke admission busy', {
+      from: shortId(src), channel: payload && payload.channel, controllerAtLimit, globalAtLimit,
+      executing: controllerAdmission.executions, globalExecuting: inFlightRemoteInvokeResults.size,
+    });
+    return null;
+  }
+  const key = src + '\u0000daemon-invoke:' + (++daemonAdmissionSequence);
+  const entry: InFlightRemoteInvoke = {
+    channel: payload && payload.channel,
+    promise: Promise.resolve({ ok: false, error: { code: 'BACKPRESSURE', message: 'daemon admission placeholder' } }),
+    bytes: invokeBytes,
+    fingerprint,
+    linkEpoch: remoteInvokeLinkEpoch.get(src) ?? 0,
+  };
+  inFlightRemoteInvokeResults.set(key, entry);
+  inFlightRemoteInvokeBytes += invokeBytes;
+  return () => {
+    if (inFlightRemoteInvokeResults.get(key) !== entry) return;
+    inFlightRemoteInvokeResults.delete(key);
+    inFlightRemoteInvokeBytes -= invokeBytes;
+  };
+}
+
+async function dispatchDaemonBusinessInvoke(src: string, channel: string, args: unknown[]): Promise<unknown> {
+  if (channel === REMOTE_DESKTOP_CHANNEL || !REMOTE_INVOKE_ALLOWLIST.has(channel)) {
+    throw new Error(`REMOTE_INVOKE_CHANNEL_FORBIDDEN: ${channel}`);
+  }
+  const owner = broadcastTap.captureDataOwnerBroadcastScope();
+  const ownerIsCurrent = () => broadcastTap.isDataOwnerBroadcastScopeCurrent(owner);
+  const payload = { channel, args };
+  const releaseAdmission = reserveDaemonRemoteInvokeAdmission(src, payload);
+  if (!releaseAdmission) {
+    throw new DeviceLinkError('BACKPRESSURE', 'remote invoke execution queue is full');
+  }
+  // The embedded path holds this lease for the whole invocation so update and
+  // plugin-idle gates see a busy Desktop. The daemon-forwarded path executes the
+  // same business call, so it must hold the same lease until the reply is built.
+  const releaseBusyLease = shouldAcquireRemoteInvokeBusyLease(src, payload)
+    ? acquireRemoteInvokeBusyLease()
+    : () => undefined;
+  try {
+    let result: InvokeResultPayload;
+    if (isSubscriptionChannel(channel)) {
+      const linkIsCurrent = captureInboundController(src);
+      const subscription = await dispatchSubscriptionInvoke(src, payload, () =>
+        ownerIsCurrent() && linkIsCurrent() && !!activeClient && canUsePeerDataPath(activeClient, src));
+      if (!subscription || !linkIsCurrent()) {
+        throw new DeviceLinkError('NOT_CONNECTED', '[NOT_CONNECTED] no current Device Link subscription route');
+      }
+      result = subscription;
+    } else {
+      result = await runInvoke(src, payload);
+    }
+    if (!ownerIsCurrent()) {
+      throw new Error('[NOT_FOUND] Session does not exist');
+    }
+    const admission = result.ok ? currentRemoteInvokeAdmissionFailure(src) : null;
+    const reply = sanitizeMessageInvokeResult(normalizeInvokeResultForWire(admission ?? result), channel, isSharedTaskPeer(src));
+    if (!reply.ok) {
+      const { code, message } = reply.error;
+      const wireMessage = message.startsWith('[') ? message : `[${code}] ${message}`;
+      throw code === 'IPC_ERROR' ? new Error(wireMessage) : new DeviceLinkError(code, wireMessage);
+    }
+    return reply.result;
+  } finally {
+    releaseAdmission();
+    releaseBusyLease();
   }
 }
 
@@ -5992,12 +6332,6 @@ function projectProviderListForShare(
 async function runProviderShareInvoke(
   src: string, payload: InvokePayload | undefined, timing: RemoteInvokeTiming,
 ): Promise<InvokeResultPayload> {
-  if (payload?.channel === REMOTE_AGENT_CHANNEL && Array.isArray(payload.args)) {
-    const request = payload.args[0] as { op?: unknown } | undefined;
-    if (request?.op === 'open' && delegatedProviderShareGuestAccess?.(src) && !locallyProvenProviderShareDelegation?.(src)) {
-      try { await prepareShareAvailability(src); } catch { /* Normal O-issued grants do not require this endpoint. */ }
-    }
-  }
   const access = providerShareGuestAccess(src);
   if (!access) {
     logProviderShareDenial(src, `invoke ${typeof payload?.channel === 'string' ? payload.channel : '?'}`);
@@ -6321,6 +6655,59 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
       };
     }
   }
+  if (payload.channel === WOL_WAKE_CHANNEL) {
+    // 仅限同账号设备：严禁向共享任务访客与供应商分享受邀者开放 WOL 信息或唤醒/电源指令。
+    if (!isSameAccountController(src)) {
+      return { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: `channel '${payload.channel}' not allowed` } };
+    }
+    const rawRequest = payload.args?.[0];
+    const controllerPlatform = getControllerPlatform(src) ?? null;
+    const isMobileController = isMobilePlatform(controllerPlatform);
+    if (
+      isMobileController
+      && rawRequest
+      && typeof rawRequest === 'object'
+      && (rawRequest as { op?: unknown }).op === 'profile'
+    ) {
+      return {
+        ok: false,
+        error: {
+          code: 'IPC_ERROR',
+          message: '[WOL_PROFILE_FORBIDDEN] Raw Wake-on-LAN network profiles are restricted to trusted desktop/host proxies',
+        },
+      };
+    }
+    const handler = wolRemoteHandler;
+    if (!handler) {
+      return { ok: false, error: { code: 'IPC_ERROR', message: '[WOL_UNAVAILABLE] wake-on-lan handler not ready yet' } };
+    }
+    const assertAccessCurrent = () => {
+      if (!readDeviceLinkSettings().remoteControlEnabled || isControllerRevoked(src)) {
+        throw new Error('[WOL_ACCESS_REVOKED] remote control access revoked');
+      }
+    };
+    try {
+      const result = await runDeviceLinkInvokeContext(
+        { controllerDeviceId: src, channel: payload.channel },
+        () => timing.measure('handler', () => handler.handle(rawRequest, src, {
+          controllerPlatform,
+          isMobileController,
+          assertAccessCurrent,
+        })),
+      );
+      return { ok: true, result };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const code = /\b(WOL_[A-Z_]+)\b/.exec(message)?.[1] ?? 'WOL_UNAVAILABLE';
+      return {
+        ok: false,
+        error: {
+          code: 'IPC_ERROR',
+          message: /^\[WOL_[A-Z_]+\]/.test(message) ? message : `[${code}] wake-on-lan request failed`,
+        },
+      };
+    }
+  }
   if (payload.channel === PLUGIN_OAUTH_CHANNEL) {
     if (payload.args?.length !== 1) return { ok: false, error: { code: 'IPC_ERROR', message: '[INVALID_PARAMS] Invalid OAuth transaction' } };
     try { return { ok: true, result: await requestPluginOauth(src, payload.args[0]) }; }
@@ -6345,31 +6732,44 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
         ? error as { code?: unknown; status?: unknown; statusCode?: unknown; name?: unknown }
         : null;
       const failure = providerShareDelegationErrorKind(error);
-      if (!bracketed && message !== 'REMOTE_AGENT_INVALID') {
+      const rawRequest = payload.args?.[0];
+      const delegateRequest = rawRequest && typeof rawRequest === 'object'
+        && (rawRequest as { op?: unknown }).op === 'delegate'
+        ? rawRequest as { action?: unknown }
+        : null;
+      const wireMessage = bracketed
+        ? message
+        : failure === 'denied'
+          ? '[REMOTE_AGENT_ACCESS_DENIED] remote agent request denied'
+          : failure === 'invalid'
+            ? '[REMOTE_AGENT_INVALID] invalid remote agent request'
+            : failure === 'rate'
+              ? '[REMOTE_AGENT_RATE_LIMITED] remote agent request rate limited'
+              : message === 'REMOTE_AGENT_INVALID'
+                ? '[REMOTE_AGENT_INVALID] invalid remote agent request'
+                : '[REMOTE_AGENT_UNAVAILABLE] remote agent request failed';
+      if ((!bracketed && message !== 'REMOTE_AGENT_INVALID') || delegateRequest) {
+        const delegateAction = delegateRequest
+          ? (delegateRequest.action === 'grant' || delegateRequest.action === 'revoke'
+            || delegateRequest.action === 'disarm-standby' ? delegateRequest.action : 'other')
+          : undefined;
+        const wireCode = /^\[([A-Z_]+)\]/.exec(wireMessage)?.[1];
         log.warn('remote agent handler failed', {
-          op: diagnosticOperation(payload),
+          op: delegateRequest ? 'delegate' : diagnosticOperation(payload),
+          ...(delegateAction ? { action: delegateAction } : {}),
           from: shortId(src),
           errorName: typeof record?.name === 'string' ? record.name : typeof error,
           ...(typeof record?.code === 'string' ? { code: record.code } : {}),
           ...(typeof record?.status === 'number' ? { status: record.status } : {}),
           ...(typeof record?.statusCode === 'number' ? { statusCode: record.statusCode } : {}),
+          ...(delegateRequest ? { failure, ...(wireCode ? { wireCode } : {}) } : {}),
         });
       }
       return {
         ok: false,
         error: {
           code: 'IPC_ERROR',
-          message: failure === 'denied'
-            ? '[REMOTE_AGENT_ACCESS_DENIED] remote agent request denied'
-            : failure === 'invalid'
-              ? '[REMOTE_AGENT_INVALID] invalid remote agent request'
-              : failure === 'rate'
-                ? '[REMOTE_AGENT_RATE_LIMITED] remote agent request rate limited'
-                : bracketed
-                  ? message
-                  : message === 'REMOTE_AGENT_INVALID'
-                    ? '[REMOTE_AGENT_INVALID] invalid remote agent request'
-                    : '[REMOTE_AGENT_UNAVAILABLE] remote agent request failed',
+          message: wireMessage,
         },
       };
     }
@@ -6395,6 +6795,9 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
     }
   }
   if (payload.channel === REMOTE_DESKTOP_CHANNEL) {
+    if (remoteDesktopDelegatedCheck?.() === true) {
+      return { ok: false, error: { code: 'IPC_ERROR', message: 'DESKTOP_DELEGATED_TO_DAEMON' } };
+    }
     try { return { ok: true, result: await timing.measure('handler', () => requestRemoteDesktop(src, payload.args?.[0])) }; }
     catch (error) { return { ok: false, error: { code: 'IPC_ERROR', message: error instanceof Error ? error.message : 'DESKTOP_UNAVAILABLE' } }; }
   }
@@ -6626,6 +7029,7 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
   }
 
   let handlerCompleted = false;
+  let remoteCommandToken: symbol | null = null;
   try {
     let args = payload.args ?? [];
     const invocationOwner = broadcastTap.captureDataOwnerBroadcastScope();
@@ -6685,13 +7089,14 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
     if (hasRemoteBotSessionLookup()) await timing.measure('authorizeBefore', () => assertRemoteBotInvocationAllowed(args, payload.channel));
     const isTurnChangeAction = payload.channel === 'maker:turn-change-set:apply';
     const isTaskTagsAction = payload.channel === TASK_TAG_CHANNEL;
-    if (!isTurnChangeAction && !isTaskTagsAction && hasLocalChannel?.(payload.channel) === false) {
+    if (!isTurnChangeAction && !isTaskTagsAction && hasLocalChannel?.(payload.channel, args) === false) {
       return channelNotAllowed(payload.channel);
     }
     const listingCapabilities = payload.channel === 'maker:provider:list'
       ? invokeControllerCapabilities(payload)
       : [];
     const supportsUnsentInputs = controllerSupportsUnsentInputs(src);
+    remoteCommandToken = remoteExecutionTracker.beginCommand(src, payload.channel, args);
     const result = await timing.measure('handler', () => runDeviceLinkInvokeContext(
       {
         controllerDeviceId: src,
@@ -6748,6 +7153,11 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
       ),
     ));
     handlerCompleted = true;
+    if (remoteCommandToken) {
+      remoteExecutionTracker.finishCommand(remoteCommandToken, true, result);
+      remoteCommandToken = null;
+    }
+    remoteExecutionTracker.observeStopCommand(payload.channel, args);
     if (hasRemoteBotSessionLookup()) await timing.measure('authorizeAfter', () => assertRemoteBotInvocationAllowed(args, payload.channel, result));
     if (!broadcastTap.isDataOwnerBroadcastScopeCurrent(invocationOwner)) throw new Error('[NOT_FOUND] Session does not exist');
     if (getDeviceLinkInvokeContext()?.sharedTask?.isCurrent() === false &&
@@ -6782,6 +7192,10 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
     return { ok: true, result: payload.channel.startsWith('maker:input:') && !supportsUnsentInputs
       ? withoutUnsentInputs(decorated) : decorated };
   } catch (err) {
+    if (remoteCommandToken) {
+      remoteExecutionTracker.finishCommand(remoteCommandToken, false);
+      remoteCommandToken = null;
+    }
     // A failed page read releases a session kept folded across a link change.
     const failedSessionId = payload.channel === 'local-db:messages:view' ? payload.args?.[0] : undefined;
     if (typeof failedSessionId === 'string') subscriptions.forgetFoldedAcrossLink(src, failedSessionId);
@@ -6865,6 +7279,7 @@ function shortId(deviceId: string): string {
 const __testing = {
   reset(): void {
     subscriptions.__testing.reset();
+    remoteExecutionTracker.clearAll();
     setRemoteBotSessionLookup(null);
     botPushChecks.clear();
     botInvokeOutboxChecks.clear();
@@ -6875,6 +7290,7 @@ const __testing = {
     providerShareDenialLoggedAt.clear();
     providerGroupRemoteHandler = null;
     deviceRemoteSettingsRemoteHandler = null;
+    wolRemoteHandler = null;
     cloudPrivateInvokeHandlers.clear();
     completedRemoteInvokeResultBytes = 0;
     inFlightRemoteInvokeResults.clear();
@@ -6897,6 +7313,8 @@ const __testing = {
     onOrdinaryPeerLinkAccepted = null;
     readSessionTextSnapshot = null;
     activeClient = null;
+    embeddedClient = null;
+    daemonBridgeClient = null;
     offlinePushQueue.clear();
     clearAllSessionActivityStages();
     for (const dst of sessionSyncStages.keys()) clearSessionSyncStage(dst);
@@ -6913,6 +7331,7 @@ const __testing = {
     remoteSubscriptionPoolQuotaReader = null;
   },
   getActiveControllers,
+  setRemoteDesktopSessionActivity,
   getUpdateRelaunchControllers,
   hasInFlightRemoteInvokes,
   controllerSupports: subscriptions.controllerSupports,
@@ -6989,6 +7408,13 @@ configureStandbyGuestCleanup?.((controller, reapproved) => {
   return revokeProviderShareControllers(peer => peer === controller, true, true, reapproved);
 });
 return {
+  dispatchDaemonBusinessInvoke,
+  attachDaemonInboundBridge,
+  noteDaemonInboundLinkAccepted,
+  noteDaemonInboundLinkClosed,
+  noteDaemonEdgeOffline,
+  sameAccountCapabilities,
+  setRemoteDesktopDelegatedCheck,
   drainInboundExecutions,
   setHistoryToolNameReader,
   setRemoteWorkingDirGuard,
@@ -7008,6 +7434,7 @@ return {
   setAgentNetSwitchRemoteHandler,
   setPeerAppUpdateRemoteHandler,
   setDeviceRemoteSettingsRemoteHandler,
+  setWolRemoteHandler,
   setRemoteTurnChangeAction,
   setRemoteSubscriptionPoolQuotaReader,
   setRemoteClaudeSubscriptionUsageReader,
@@ -7025,6 +7452,7 @@ return {
   getControllerDisplayName,
   clearControllerDisplayNames,
   getActiveControllers,
+  setRemoteDesktopSessionActivity,
   getUpdateRelaunchControllers,
   hasInFlightRemoteInvokes,
   publishHostTaskActivity,

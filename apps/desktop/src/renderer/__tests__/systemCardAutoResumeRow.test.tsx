@@ -57,6 +57,31 @@ afterEach(() => {
   cleanup();
 });
 
+// 测试价值（压缩分隔条，同为 SystemCard 的分隔条形态，复用本文件已隔离好的渲染环境）
+// - 生产入口与可观察结果：<SystemCard cardType="compact">，分隔条上显示的文案。
+// - Bug／规则依据：2026-12-04 维护者要求压缩分隔线标出压缩前后的 token 数；插件引擎只知道压缩前时
+//   （agy 手动 /compact、显式 context_compacted），旧卡把缺失的压缩后当 0，显示「节省 486.7k tokens」。
+// - 现有覆盖缺口：桌面端此前没有压缩分隔条的渲染用例。
+// - 最小失败输入：{ trigger: 'auto', preTokens: 486723 }（无 postTokens）。
+// - tier：unit（jsdom，t 回显 key 与参数）。
+describe('SystemCard 压缩分隔条', () => {
+  it.each([
+    { name: '前后都已知', data: { trigger: 'auto', preTokens: 486_723, postTokens: 45_177 },
+      stats: 'chat.systemCard.compact.tokensBeforeAfter({"before":"486.7k","after":"45.2k"})' },
+    { name: '只知道压缩前', data: { trigger: 'auto', preTokens: 486_723 }, stats: null },
+    { name: 'Codex 报 0', data: { trigger: 'auto', preTokens: 0, postTokens: 0, durationMs: 0 }, stats: null },
+    { name: '压缩后没有变小', data: { trigger: 'manual', preTokens: 10_289, postTokens: 11_816 }, stats: null },
+  ])('$name', ({ data, stats }) => {
+    render(<SystemCard cardType="compact" data={data} />);
+    const separator = screen.getByRole('separator', { name: 'chat.systemCard.compact.aria' });
+    expect(separator.textContent).toContain(
+      data.trigger === 'manual' ? 'chat.systemCard.compact.manual' : 'chat.systemCard.compact.auto',
+    );
+    if (stats) expect(separator.textContent).toContain(stats);
+    else expect(separator.textContent).not.toMatch(/tokens|·/);
+  });
+});
+
 describe('SystemCard auto-resume 行', () => {
   it('无中断信息(silent-stop) → 保持分隔条形态,且用它**自己**的文案 key', () => {
     render(<SystemCard cardType="auto-resume" data={{}} />);

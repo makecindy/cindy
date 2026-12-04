@@ -1,4 +1,4 @@
-import { landedModelChoice, sessionChoicePredicate, type SessionModelChoiceCommit } from '../localDb/sessionModelChoice.js';
+import { landedModelChoiceFields, sessionChoiceCommitPredicate, type SessionModelChoiceCommit } from '../localDb/sessionModelChoice.js';
 /**
  * Transfer a local Codex native writer before changing hosts.
  *
@@ -37,9 +37,9 @@ export async function commitCodexThreadTransfer(
   commit?: SessionModelChoiceCommit,
 ): Promise<boolean> {
   const result = await db.drizzle.update(sessions).set({
-    ...target, updatedAt: Date.now(), ...(commit ? { pendingModelChoice: landedModelChoice(commit) } : {}),
+    ...target, updatedAt: Date.now(), ...(commit ? landedModelChoiceFields(commit) : {}),
   }).where(and(codexThreadTransferSourcePredicate(source),
-    commit ? sessionChoicePredicate(source.id, commit.expected) : undefined)).run();
+    commit ? sessionChoiceCommitPredicate(source.id, commit) : undefined)).run();
   return result.changes === 1;
 }
 

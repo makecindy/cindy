@@ -3,6 +3,9 @@ import * as React from 'react';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { pickLiveWorkPreview, projectWorkTimeline } from '@cindy/maker-shared/work-activity-projection';
+import { formatToolRowText } from '@cindy/maker-shared/message-presentation';
+import { WorkStepText, WorkTimelineHeading, WorkTimelineTrack, workStepLayout, workStepStatusKey } from '@/session/WorkTimeline';
 import { ToolActivityRow } from '@/session/ToolActivityRow';
 import { useTranslation } from 'react-i18next';
 import { readFailedImageDelivery, readToolProcessMedia, readToolProcessText } from '@cindy/maker-shared/tool-process-media';
@@ -12,7 +15,7 @@ import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
 import { mobileToolRowWording } from '@/i18n/toolWording';
 import { useFoldableExpandedState, __test_internals } from '@/session/expandedBlockMemory';
 import { summarizeToolRowPresentation, summarizeWorkGroupPresentation } from '@/session/messagePresentation';
-import { projectMobileWorkActivities, projectRecentMobileWorkActivities } from '@/session/workActivityProjection';
+import { mobileWorkActivityKey, projectLiveMobileWorkActivities, projectMobileWorkActivities } from '@/session/workActivityProjection';
 import { buildMessageHierarchyLayout } from '@/session/messageHierarchyLayout';
 import { buildMessageContentLayout } from '@/session/messageContentLayout';
 import { normalizeRemoteMessages } from '@/session/messageNormalize';
@@ -24,16 +27,47 @@ import { executeRenderer, rendererFunction, rendererSource } from './fixtures/me
 // §3.2: actual component bodies, React hooks and shared folding memory protect
 // lazy work-detail reads, retained pending lines and generic tool input fallback.
 // The prior source/geometry scans never exercised these visible transitions.
-function View({ children, testID, onPress, disabled }: any) {
-  return React.createElement(onPress ? 'button' : 'div', { 'data-testid': testID, onClick: onPress, disabled }, children);
+function View({ children, testID, onPress, disabled, accessibilityValue, onLayout, style }: any) {
+  // A laid-out box reports a width, which the live step's beam needs before it starts.
+  const ref = onLayout && motion.layout !== false ? () => onLayout({ nativeEvent: { layout: { width: 120 } } }) : undefined;
+  const flatten = (value: any): Record<string, unknown> => Array.isArray(value)
+    ? Object.assign({}, ...value.map(flatten))
+    : value && typeof value === 'object' ? value : {};
+  const flattened = flatten(style);
+  return React.createElement(onPress ? 'button' : 'div', { 'data-testid': testID, onClick: onPress, disabled,
+    'aria-valuetext': accessibilityValue?.text, ref,
+    style: Object.keys(flattened).length > 0 ? flattened : undefined }, children);
 }
+const motion = vi.hoisted(() => ({
+  reduced: true, listeners: new Set<(reduced: boolean) => void>(),
+  start: vi.fn(), stop: vi.fn(), land: vi.fn(),
+  layout: true,
+}));
 vi.mock('react-native', () => ({
+  AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) },
+  AccessibilityInfo: {
+    isReduceMotionEnabled: async () => motion.reduced,
+    addEventListener: (_event: string, listener: (reduced: boolean) => void) => {
+      motion.listeners.add(listener);
+      return { remove: () => motion.listeners.delete(listener) };
+    },
+  },
+  Easing: { linear: (v: number) => v, bezier: () => (v: number) => v },
+  Animated: {
+    View: (props: any) => View(props),
+    Value: class { setValue() {} interpolate({ outputRange }: any) { return outputRange[0]; } },
+    timing: (_value: unknown, config: any) => ({
+      config, start: (done?: (result: { finished: boolean }) => void) => { motion.land(config); done?.({ finished: true }); }, stop() {},
+    }),
+    loop: ({ config }: any) => ({ start: () => motion.start(config), stop: () => motion.stop(config.duration) }),
+  },
   View: (props: any) => View(props), Pressable: (props: any) => View(props), StyleSheet: { create: (styles: unknown) => styles },
 }));
 vi.mock('@/theme', async () => ({
   ...await import('@/theme/tokens'), useTheme: () => ({ colors: lightColors }),
   useThemedStyles: () => ({}),
 }));
+vi.mock('@/platform/haptics', () => ({ playHaptic: vi.fn() }));
 vi.mock('@/components/AppText', () => ({ Text: (props: any) => View(props) }));
 vi.mock('lucide-react-native', () => ({ Check: () => null, ChevronDown: () => null, ChevronRight: () => null, CircleAlert: () => null, LoaderCircle: () => null }));
 const leaf = () => null;
@@ -41,10 +75,10 @@ const child = vi.fn(({ item }: any) => React.createElement('span', null, item.ke
 const mediaPreview = vi.fn(({ media, onOpen }: any) => React.createElement(
   'button', { 'data-testid': 'process-media', 'data-url': media.url, onClick: onOpen }, 'Open image',
 ));
-const source = ['ToolActionRow', 'ToolResultPreview', 'WorkToolActivityRow', 'WorkGroupCard', 'mediaLabel'].map(name => rendererFunction(name).getText(rendererSource)).join(String.fromCharCode(10));
-const components = executeRenderer<Record<string, React.ComponentType<any>>>(source + '; return { ToolActionRow, WorkGroupCard };', {
+const source = ['ToolActionRow', 'ToolResultPreview', 'WorkToolActivityRow', 'WorkGroupCard', 'WorkLineRow', 'mediaLabel'].map(name => rendererFunction(name).getText(rendererSource)).join(String.fromCharCode(10));
+const components = executeRenderer<Record<string, React.ComponentType<any>>>(source + '; return { ToolActionRow, WorkGroupCard, WorkStepText };', {
   useState: React.useState, useRef: React.useRef, useEffect: React.useEffect, useLayoutEffect: React.useLayoutEffect, useMemo: React.useMemo,
-  useContext: React.useContext, CompanionChatContext: React.createContext({ active: false }),
+  useCallback: React.useCallback, useContext: React.useContext, CompanionChatContext: React.createContext({ active: false }),
   useTranslation, useFoldableExpandedState, summarizeWorkGroupPresentation, summarizeToolRowPresentation, mobileToolRowWording,
   mobilePresentationLocalizer, buildMessageHierarchyLayout, buildMessageContentLayout,
   readFailedImageDelivery, readToolProcessMedia, readToolProcessText, formatCollabToolResultText,
@@ -56,12 +90,13 @@ const components = executeRenderer<Record<string, React.ComponentType<any>>>(sou
   CompactActivityIndicator: leaf, WorkGroupElapsed: leaf, PluginInvocationHeader: leaf,
   Rail: View, RenderItemView: child, ExpandedWorkThinkingRow: child,
   MessageContentOpenButton: View,
-  projectMobileWorkActivities, projectRecentMobileWorkActivities,
-  FoldablePanel: ({ children, collapsedBody, controlledExpanded, onControlledToggle, testID }: any) =>
+  projectWorkTimeline, pickLiveWorkPreview, mobileWorkActivityKey, projectMobileWorkActivities, projectLiveMobileWorkActivities,
+  WorkStepText, WorkTimelineHeading, WorkTimelineTrack, workStepLayout, workStepStatusKey, formatToolRowText,
+  ThinkingInlineText: ({ content }: { content: string }) => content,
+  FoldablePanel: ({ children, collapsedBody, controlledExpanded, onControlledToggle, testID, heading }: any) =>
     React.createElement('div', null,
-      React.createElement('button', { 'data-testid': testID, onClick: onControlledToggle }, 'toggle'),
+      React.createElement('button', { 'data-testid': testID, onClick: onControlledToggle }, heading ?? 'toggle'),
       controlledExpanded ? children : collapsedBody),
-  WorkLineRow: ({ line, onPress }: any) => React.createElement('button', { onClick: onPress }, line.text),
 });
 function mount(name: string, props: any) {
   const host = document.createElement('div'), root = createRoot(host);
@@ -69,10 +104,37 @@ function mount(name: string, props: any) {
   update(props);
   return { host, update, unmount: () => act(() => root.unmount()) };
 }
+function setReducedMotion(reduced: boolean) {
+  act(() => {
+    motion.reduced = reduced;
+    motion.listeners.forEach(listener => listener(reduced));
+  });
+}
 beforeEach(async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   __test_internals.reset(); child.mockClear(); mediaPreview.mockClear();
+  setReducedMotion(true); motion.layout = true;
+  motion.start.mockClear(); motion.stop.mockClear(); motion.land.mockClear();
   await i18n.changeLanguage('zh-CN');
+});
+
+// Basis: the live step's text darkens to leave room for the beam once motion is allowed.
+// Gap: width arrives after the first render, so keying the tone off it flashed textPrimary.
+// Minimum: motion enabled, live text, layout held back → textSecondary and no beam. Tier: unit.
+it('keeps a live step on its motion tone before layout starts the beam', () => {
+  setReducedMotion(false);
+  motion.layout = false;
+  const secondary = document.createElement('div'), primary = document.createElement('div');
+  secondary.style.color = lightColors.textSecondary;
+  primary.style.color = lightColors.textPrimary;
+  const h = mount('WorkStepText', { live: true, style: { fontSize: 14 }, children: 'Reading' });
+  try {
+    const text = Array.from(h.host.querySelectorAll('div'))
+      .find((element) => element.textContent === 'Reading' && element.children.length === 0)!;
+    expect(getComputedStyle(text).color).toBe(getComputedStyle(secondary).color);
+    expect(getComputedStyle(text).color).not.toBe(getComputedStyle(primary).color);
+    expect(h.host.textContent).toBe('Reading');
+  } finally { h.unmount(); }
 });
 const url = `cindy-media://blobs/${'a'.repeat(64)}.png`;
 /** A Read call whose saved history result carries one desktop-held image. */
@@ -90,6 +152,48 @@ function decodedReadImageTool() {
   return normalizeRemoteMessages(rows)[0];
 }
 describe('message detail lifecycle', () => {
+  // Basis: the live marker follows execution through a fast result; reduced motion still shows its position.
+  // P4-1: only the heading ring and the live step's text beam loop (no title sweep, no dot halo).
+  // Gap: a projection-only test cannot see a stale memoized row or a loop surviving a setting change.
+  // Minimum: a running line before a completed tail, then the first result arrives. Tier: unit.
+  it('moves the visible live marker, stops its two native cycles, and lands only on witnessed completion', () => {
+    const tool = (key: string, status: 'done' | 'running') => ({
+      kind: 'tool', key, toolName: 'Read', descriptor: { kind: 'file', action: 'read', filePath: key, fileName: key }, status,
+    });
+    const props = (running: boolean, pending: boolean) => ({
+      actions: { screenWidth: 390, isSessionStreaming: running },
+      item: { key: 'work-timeline', type: 'work_group', children: [], isStreaming: running, durationMs: 1200,
+        deferred: { expanded: false, setVisible: () => undefined,
+          lines: [tool('slow', pending ? 'running' : 'done'), { ...tool('fast', 'done'), emptyResult: true }] } },
+    });
+    setReducedMotion(false);
+    const h = mount('WorkGroupCard', props(true, true));
+    const current = () => h.host.querySelector('[data-testid$=".live"]')?.closest('button');
+    try {
+      expect(current()?.textContent).toContain('slow');
+      expect(motion.start.mock.calls.map(([cfg]) => cfg.duration).sort()).toEqual([1100, 2400]);
+      expect(motion.start.mock.calls.every(([cfg]) => cfg.useNativeDriver && cfg.isInteraction === false)).toBe(true);
+      h.update(props(true, false));
+      expect(current()?.textContent).toContain('fast');
+      expect(current()?.getAttribute('aria-valuetext')).toBe(i18n.t('chat.agentActionRow.noContent'));
+
+      motion.stop.mockClear();
+      setReducedMotion(true);
+      expect(motion.stop.mock.calls.map(([ms]) => ms).sort()).toEqual([1100, 2400]);
+      expect(current()?.textContent).toContain('fast');
+      h.update(props(false, false));
+      expect(current()).toBeUndefined();
+      expect(motion.land).not.toHaveBeenCalled();
+
+      setReducedMotion(false);
+      h.update(props(true, false));
+      h.update(props(false, false));
+      expect(motion.land).toHaveBeenCalledOnce();
+    } finally { h.unmount(); }
+    const history = mount('WorkGroupCard', props(false, false));
+    try { expect(motion.land).toHaveBeenCalledOnce(); } finally { history.unmount(); }
+  });
+
   // Phone preview regression / unit: the actual tool row must render a decoded
   // saved image result and open the existing media viewer. Prior fixtures used
   // string results or supplied normalized media directly, missing text unwrapping.

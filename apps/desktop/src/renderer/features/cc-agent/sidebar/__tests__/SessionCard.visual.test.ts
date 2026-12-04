@@ -1,13 +1,13 @@
 // @vitest-environment jsdom
 
-import { createElement, type ReactNode } from 'react';
+import { createElement, type ReactElement, type ReactNode } from 'react';
 import { createInstance } from 'i18next';
 import {
   act,
   cleanup,
   createEvent,
   fireEvent,
-  render,
+  render as renderDom,
   screen,
   within,
 } from '@testing-library/react';
@@ -26,6 +26,7 @@ import {
 } from '@/features/device-link/remoteSessionActivityStore';
 import {
   queueOfflineInboxComplete,
+  queueOfflineSessionArchive,
   resetOfflineInboxIntents,
 } from '@/features/device-link/offlineInboxIntentsStore';
 
@@ -36,6 +37,12 @@ import { SessionItem } from '../SessionItem';
 import { sessionCardVisualCases } from '../__fixtures__/sessionCardVisualCases';
 import { SPLIT_GROUP_SESSION_MIME } from '../../splitGroupDnd';
 import { sharedTaskHostPeer } from '@cindy/device-link';
+
+import { Tooltip } from '@/components/ui/tooltip';
+
+function render(element: ReactElement) {
+  return renderDom(element, { wrapper: Tooltip.Provider });
+}
 
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
@@ -96,14 +103,9 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 
-vi.mock('@/components/ui/tooltip', () => ({
+vi.mock('@/components/ui/tooltip', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/components/ui/tooltip')>(),
   Tip: ({ children }: { children: ReactNode }) => children,
-  Tooltip: {
-    Provider: ({ children }: { children: ReactNode }) => children,
-    Root: ({ children }: { children: ReactNode }) => children,
-    Trigger: ({ children }: { children: ReactNode }) => children,
-    Content: () => null,
-  },
 }));
 
 vi.mock('@/components/ui/dropdown-menu', () => ({
@@ -1670,8 +1672,24 @@ describe('SessionCard visual cases', () => {
         deviceLinkConnectionStatus: 'disconnected',
       };
 
+      // #15518: queued archive rows must explain the pending sync on hover. Previous
+      // coverage checked only menu availability for inbox completion (jsdom unit).
       it.each(['text', 'list', 'card'] as const)(
-        '%s: 收件箱断线任务右键显示稍后处理、悬停保留完成，其余写操作仍禁用',
+        '%s: 普通已归档任务悬停显示离线归档待同步提示',
+        async (variant) => {
+          await queueOfflineSessionArchive('device-offline', disconnectedRemoteTask.id, disconnectedRemoteTask);
+          const { container } = renderVariant(variant, {
+            session: { ...disconnectedRemoteTask, status: 'archived' },
+          });
+          const row = container.querySelector<HTMLElement>('[data-sidebar-session-row="true"]')!;
+          fireEvent.pointerOver(row);
+          expect((await screen.findByRole('tooltip')).textContent).toBe('ccAgent.sidebar.inbox.pendingArchiveSync');
+        },
+      );
+
+      it.each(['text', 'list', 'card'] as const)(
+        // 2026-12-03 用户决定：离线电脑的任务可直接归档（离线意图，上线后补做）；置顶、重命名、删除仍需在线。
+        '%s: 收件箱断线任务右键显示稍后处理与归档、悬停保留完成，其余写操作仍禁用',
         (variant) => {
           const onAction = vi.fn();
           const { container } = renderVariant(variant, {
@@ -1690,9 +1708,13 @@ describe('SessionCard visual cases', () => {
           fireEvent.contextMenu(row);
           const menu = screen.getByRole('menu');
           expect(within(menu).getByText('ccAgent.sidebar.inbox.snooze')).toBeTruthy();
-          for (const label of ['置顶', '重命名', '归档', '删除']) {
+          for (const label of ['置顶', '重命名', '删除']) {
             expect(within(menu).getByRole('menuitem', { name: label }).getAttribute('aria-disabled')).toBe('true');
           }
+          const archiveItem = within(menu).getByRole('menuitem', { name: '归档' });
+          expect(archiveItem.getAttribute('aria-disabled')).toBeNull();
+          fireEvent.click(archiveItem);
+          expect(onAction).toHaveBeenCalledWith(disconnectedRemoteTask.id, 'archive');
         },
       );
 

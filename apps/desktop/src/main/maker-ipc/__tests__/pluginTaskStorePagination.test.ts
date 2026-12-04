@@ -42,6 +42,10 @@ it('durably revokes only create ownership while retaining plans, run results and
     add.run('broken','p','create','','broken-key','hash','{bad');
     add.run('run','p','send','task','send-key','hash','{"status":"completed"}');
     add.run('other','q','create','','other-key','hash','{}');
+    const addRun = sqlite.prepare("INSERT INTO plugin_task_requests VALUES (?, ?, 'send', ?, ?, ?, '{}', 0, 1)");
+    addRun.run('linked-run', 'p', 'task', 'remote-follow-up:fixture', '');
+    addRun.run('ordinary-run', 'p', 'task', 'remote-follow-up:chosen-by-plugin', 'public-send-hash');
+    addRun.run('foreign-run', 'q', 'other', 'remote-follow-up:elsewhere', '');
     const route={agentKind:'codex' as const,providerId:'test',model:'test',effort:'high',fastMode:false};
     const unused=async():Promise<never>=>{throw Error('unexpected dispatch/control');};
     const service=createPluginTaskService({store,assertCurrent(){},assertAuthorized(){},
@@ -58,6 +62,13 @@ it('durably revokes only create ownership while retaining plans, run results and
     expect(JSON.parse((await restarted.get('broken'))!.payload)).toEqual({ownershipRevoked:true});
     expect(await restarted.get('run')).toMatchObject({payload:'{"status":"completed"}',revision:0});
     expect(await restarted.get('other')).toMatchObject({payload:'{}',revision:0});
+    // Replay suppression uses the retained task partition even after a revoke or namespace move.
+    const key = 'remote-follow-up:fixture';
+    expect(await restarted.findRemoteFollowUp('task', key)).toEqual({ id: 'linked-run', pluginId: 'p' });
+    expect(await restarted.findRemoteFollowUp('task', 'remote-follow-up:chosen-by-plugin')).toBeUndefined();
+    expect(await restarted.findRemoteFollowUp('task', 'remote-follow-up:elsewhere')).toBeUndefined();
+    await restarted.relocatePlugin('p', 'archived-installation');
+    expect(await restarted.findRemoteFollowUp('task', key)).toEqual({ id: 'linked-run', pluginId: 'archived-installation' });
   } finally { sqlite.close(); }
 });
 

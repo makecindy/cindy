@@ -27,7 +27,7 @@ import { isWindowHidden } from '@/lib/hiddenAnimationGate';
 
 export const STREAM_REVEAL = {
   /** 目标显示延迟的上下限。下限决定匀速流的「跟手」程度，上限决定突发能摊多平。 */
-  minLagMs: 120,
+  minLagMs: 75,
   maxLagMs: 600,
   /** 目标延迟 = 平滑后的到达间隔 × 该系数，让一批文字恰好在下一批到达前放完。 */
   lagPerArrivalGap: 1.25,
@@ -48,9 +48,10 @@ export const STREAM_REVEAL = {
   maxStepMs: 100,
   /** 找词边界最多向后看这么多字；超长 token（URL、长代码）直接截断。 */
   boundaryLookahead: 24,
-  /** 发布间隔：渲染耗时 × costFactor，夹在 [minPublishMs, maxPublishMs]。 */
+  /** 发布间隔：渲染耗时 × costFactor，夹在 [minPublishMs, maxPublishMs]。
+   * 8ms 下限允许 120Hz ProMotion 屏跑满原生刷新率，慢机器仍由 costFactor 自动退避。 */
   costFactor: 4,
-  minPublishMs: 33,
+  minPublishMs: 8,
   maxPublishMs: 400,
   /** 输入框打字窗口内的最小发布间隔（typing-first，见 composerTypingActivity）。 */
   typingPublishMs: 50,
@@ -291,8 +292,8 @@ function isDocumentHidden(): boolean {
 
 /** 流式结束后剩余积压最多用这么久放完，再切到终版渲染。 */
 export const STREAM_REVEAL_END_DRAIN_MS = 150;
-/** rAF 时刻有抖动：差几毫秒不该整整多等一帧。 */
-const FRAME_SLACK_MS = 6;
+/** rAF 时刻有抖动：差几毫秒不该整整多等一帧（120Hz 帧周期 8.3ms，容差收窄到 2ms）。 */
+const FRAME_SLACK_MS = 2;
 /** 超过这个等待才改用定时器（约两帧）。 */
 const LONG_WAIT_MS = 34;
 /** 隐藏窗口不做动画，也不按帧刷新：沿用旧的 100ms 级节奏，只保证不丢字。 */
