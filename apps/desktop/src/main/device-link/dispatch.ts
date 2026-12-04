@@ -426,6 +426,10 @@ interface QueuedRemoteInvokeResult {
   bytes: number;
   queuedAt: number;
   coalescedWaiter?: boolean;
+  /** Cross-instance global revocation version captured when this reply was queued. */
+  controlRevocationVersion?: number;
+  /** Cross-instance per-controller revocation version captured when this reply was queued. */
+  deviceRevocationVersion?: number;
 }
 
 /** 列表或共享任务订阅恢复时通知 host 定向补发活动状态。 */
@@ -3796,8 +3800,9 @@ function getTrackedControllerIds(): string[] {
 }
 
 /**
- * Returns true if `deviceId` does not hold a fresh admitted link at or above the
- * given global and per-controller revocation versions.
+ * Returns true if `deviceId` does not hold a fresh admitted link (or retained
+ * offline reconnect state) at or above the given global and per-controller
+ * revocation versions.
  */
 function isControllerLinkBeforeRevocation(
   deviceId: string,
@@ -3805,11 +3810,20 @@ function isControllerLinkBeforeRevocation(
   minDeviceRevocationVersion: number,
 ): boolean {
   const link = acceptedLinkControllers.get(deviceId);
-  if (!link) return true;
-  return (
-    (link.admittedControlRevocationVersion ?? 0) < minControlRevocationVersion ||
-    (link.admittedDeviceRevocationVersion ?? 0) < minDeviceRevocationVersion
-  );
+  if (link) {
+    return (
+      (link.admittedControlRevocationVersion ?? 0) < minControlRevocationVersion ||
+      (link.admittedDeviceRevocationVersion ?? 0) < minDeviceRevocationVersion
+    );
+  }
+  const retained = controllerRetainedStateVersion.get(deviceId);
+  if (retained) {
+    return (
+      retained.control < minControlRevocationVersion ||
+      retained.device < minDeviceRevocationVersion
+    );
+  }
+  return true;
 }
 
 /**
@@ -4146,7 +4160,7 @@ function handleLinkOpen(
   }
   // 逐设备黑名单:已撤销访问权限的控制端,发 link-close('revoked') 给明确信号
   // (legacy openLink 仍会超时,但控制端据此 link-close 标记「已撤销」),不接受其 link-open。
-  if (settings.revokedControllers.includes(src)) {
+  if (settings.revokedControllers?.includes(src)) {
     noteControllerAccessDenied(src);
     // 清理必须每次都做:限频只挡 closeLink/日志,不能把 purge 也吞掉。
     // 否则短暂解禁再撤权时,restore 窗口里装上的订阅会在 throttle 内继续收 push。
@@ -4167,9 +4181,11 @@ function handleLinkOpen(
   syncRemoteControlAccessGeneration();
   noteControllerAccessAllowed(src);
   if (isExistingLinkStaleForSettings(src, settings) || isRetainedStateStaleForSettings(src, settings)) {
-    // Retire stale pre-revocation link and offline reconnect backlog (remembered topics,
-    // offline push queue, pending invoke results, history deltas) BEFORE admitting the
-    // restored link or flushing any backlog, without closing the new inbound offer.
+    // Retire stale pre-revocation link, dispatch reconnect backlog, AND any unacknowledged
+    // inbound reliable-transport pending frames BEFORE admitting the restored link or
+    // flushing any backlog, while keeping the newly received inbound link-open offer intact.
+    (client as PeerLinks & { retireInboundPendingFrames?: (dst: string) => number })
+      .retireInboundPendingFrames?.(src);
     forgetControllerInvokeState(src);
     purgeRevokedController(src, true);
   }
@@ -4647,7 +4663,7 @@ function currentRemoteInvokeAdmissionFailure(src: string): InvokeResultPayload |
     syncRemoteControlAccessGeneration();
     return { ok: false, error: { code: 'REMOTE_DISABLED', message: 'remote control disabled' } };
   }
-  if (settings.revokedControllers.includes(src)) {
+  if (settings.revokedControllers?.includes(src)) {
     noteControllerAccessDenied(src);
     return { ok: false, error: { code: 'ACCESS_REVOKED', message: 'access revoked by target device' } };
   }
@@ -5024,6 +5040,19 @@ function sendInvokeResultSafe(
     removeRemoteInvokeResultOutboxEntry(key, true);
     return true;
   }
+  const queuedSettings = !isScopedPeer(src) ? readDeviceLinkSettings() : null;
+  const activeLink = !isScopedPeer(src) ? acceptedLinkControllers.get(src) : undefined;
+  const retained = !isScopedPeer(src) ? controllerRetainedStateVersion.get(src) : undefined;
+  const controlRevocationVersion = queuedSettings
+    ? (activeLink?.admittedControlRevocationVersion
+      ?? retained?.control
+      ?? (queuedSettings.remoteControlRevocationVersion ?? 0))
+    : undefined;
+  const deviceRevocationVersion = queuedSettings
+    ? (activeLink?.admittedDeviceRevocationVersion
+      ?? retained?.device
+      ?? effectiveControllerRevocationVersion(queuedSettings, src))
+    : undefined;
   return enqueueRemoteInvokeResult({
     src,
     requestId,
@@ -5034,6 +5063,8 @@ function sendInvokeResultSafe(
     bytes: invokeResultOutboxBytes(attempt.result, fingerprint),
     queuedAt: Date.now(),
     ...(coalescedWaiter ? { coalescedWaiter: true } : {}),
+    ...(controlRevocationVersion !== undefined ? { controlRevocationVersion } : {}),
+    ...(deviceRevocationVersion !== undefined ? { deviceRevocationVersion } : {}),
   });
 }
 
@@ -5245,17 +5276,44 @@ function flushMakerEventBatchesOnReconnect(): void {
   }
 }
 
+function isOutboxEntryRevoked(queued: QueuedRemoteInvokeResult): boolean {
+  if (isScopedPeer(queued.src)) return false;
+  const settings = readDeviceLinkSettings();
+  if (!settings.remoteControlEnabled || settings.revokedControllers?.includes(queued.src)) {
+    return true;
+  }
+  const currentControlVer = settings.remoteControlRevocationVersion ?? 0;
+  const currentDeviceVer = effectiveControllerRevocationVersion(settings, queued.src);
+  return (
+    (queued.controlRevocationVersion ?? 0) < currentControlVer ||
+    (queued.deviceRevocationVersion ?? 0) < currentDeviceVer
+  );
+}
+
 const botInvokeOutboxChecks = new Set<string>();
 function flushAuthorizedBotOutboxEntry(key: string, queued: QueuedRemoteInvokeResult, client: PeerLinks): void {
   if (botInvokeOutboxChecks.has(key)) return;
+  if (isOutboxEntryRevoked(queued)) {
+    removeRemoteInvokeResultOutboxEntry(key);
+    return;
+  }
   botInvokeOutboxChecks.add(key);
   const owner = broadcastTap.captureDataOwnerBroadcastScope();
   const epoch = remoteInvokeLinkEpoch.get(queued.src) ?? 0;
   void authorizeRemoteBotResult(queued.channel, queued.args, queued.result).then((result) => {
     if (remoteInvokeResultOutbox.get(key) !== queued || activeClient !== client ||
         (remoteInvokeLinkEpoch.get(queued.src) ?? 0) !== epoch || !broadcastTap.isDataOwnerBroadcastScopeCurrent(owner)) return;
+    if (isOutboxEntryRevoked(queued)) {
+      removeRemoteInvokeResultOutboxEntry(key);
+      return;
+    }
+    const admissionFailure = currentRemoteInvokeAdmissionFailure(queued.src);
+    // Re-check after admission check because it may have retired/purged this peer's stale outbox entry.
+    if (remoteInvokeResultOutbox.get(key) !== queued || activeClient !== client ||
+        (remoteInvokeLinkEpoch.get(queued.src) ?? 0) !== epoch || !broadcastTap.isDataOwnerBroadcastScopeCurrent(owner) ||
+        isOutboxEntryRevoked(queued)) return;
     sendInvokeResultSafe(client, queued.src, queued.requestId,
-      currentRemoteInvokeAdmissionFailure(queued.src) ?? result, queued.channel, queued.args, queued.fingerprint, queued.coalescedWaiter);
+      admissionFailure ?? result, queued.channel, queued.args, queued.fingerprint, queued.coalescedWaiter);
   }).catch(() => log.warn('remote Bot reply authorization failed')).finally(() => {
     botInvokeOutboxChecks.delete(key);
     if (remoteInvokeResultOutbox.size > 0) scheduleRemoteInvokeResultOutboxFlush();
@@ -5277,6 +5335,10 @@ function flushRemoteInvokeResultOutbox(onlySrc?: string): void {
         `dropping expired invoke-result outbox entry for ${queued.channel ?? '?'} ` +
         `to ${shortId(queued.src)} request=${shortId(queued.requestId)} queuedMs=${now - queued.queuedAt}`,
       );
+      removeRemoteInvokeResultOutboxEntry(key);
+      continue;
+    }
+    if (isOutboxEntryRevoked(queued)) {
       removeRemoteInvokeResultOutboxEntry(key);
       continue;
     }
@@ -5693,7 +5755,7 @@ function handleSubscriptionFrame(
     return { ok: false, error: { code: 'REMOTE_DISABLED', message: 'remote control disabled' } };
   }
   // 逐设备黑名单:已撤销 → 拒绝订阅(控制端据此 ACCESS_REVOKED 标记「已撤销」+ 移除该设备)。
-  if (settings.revokedControllers.includes(src)) {
+  if (settings.revokedControllers?.includes(src)) {
     if (!isSharedTaskPeer(src)) noteControllerAccessDenied(src);
     return { ok: false, error: { code: 'ACCESS_REVOKED', message: 'access revoked by target device' } };
   }
