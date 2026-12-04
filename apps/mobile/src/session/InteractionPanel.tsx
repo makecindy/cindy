@@ -18,6 +18,7 @@ import { mobilePluginSetupActions } from '@/plugins/pluginSetupActions';
 import { isPluginMarketSourceIdentity } from '@/plugins/pluginManagementTypes';
 import { declaredTaskCardConsent, pluginConsentAllowance } from '@/plugins/pluginConsentAllowance';
 import { usePaneViewport } from '@/platform/AdaptiveWindowContext';
+import { playHaptic } from '@/platform/haptics';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useGuardedPush } from '@/utils/useGuardedPush';
@@ -731,6 +732,7 @@ function InteractionItem({
     // 取消其实没生效时留下一张被抑制、再也灌不回来的幽灵卡 —— 那类卡走非乐观
     // 路径,等被控端 dismiss 推送为准。
     const optimisticDismiss = options.optimisticDismiss !== false && item.retainedDraft !== true;
+    playHaptic('commit');
     submittingRequestIdRef.current = currentRequestId;
     setBusy(true);
     onError(null);
@@ -1741,6 +1743,7 @@ function AskUserQuestionForm({
   };
 
   const toggleLabel = (label: string) => {
+    playHaptic('selection');
     onStartAnswer();
     if (!isMulti) {
       setShowCustomInput(false);
