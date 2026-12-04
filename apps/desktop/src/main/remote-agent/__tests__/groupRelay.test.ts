@@ -268,6 +268,7 @@ function startFailurePolicy(
 function setup(options: {
   plans?: GroupRelayPlan[];
   miniCapable?: boolean;
+  isMemberAllowed?: (providerId: string, memberKey: string) => boolean;
   switchWorthy?: (failure: RelayRunFailure) => boolean;
   /** mini 这台的 Agent 表现。 */
   mini?: { failStart?: boolean; endImmediately?: boolean; onSend?: (record: Started) => void | Promise<void>;
@@ -319,6 +320,7 @@ function setup(options: {
       }
       return { invoke: poller.invoke, poller };
     }),
+    ...(options.isMemberAllowed ? { isMemberAllowed: vi.fn(options.isMemberAllowed) } : {}),
     // 与本机任务同一个判定：默认换下一台(guestRelay 的判定见 provider-group/__tests__/guestRelay.test.ts)。
     noteStartFailure: vi.fn<RemoteAgentGroupRelayDeps['noteStartFailure']>(() => true),
     noteRunFailure: vi.fn((_providerId: string, _member: GroupRelayMember, failure: RelayRunFailure) =>
@@ -3804,8 +3806,20 @@ it('does not acknowledge a repeated direct fork whose native index write failed'
 // strict writes stay fail-closed and never drop waiting non-strict updates or leave stale tmps.
 it('coalesces concurrent non-strict guest-sessions writes, preserves strict isolation, and sweeps stale tmps', async () => {
   const started: Started[] = [];
+  // Align the 9 burst runs right before phase-2 session registration so real mkdir/shadow/tunnel
+  // I/O jitter on loaded CI runners cannot stagger them into separate renames.
+  let burstBeforeStart = 0;
+  let releaseBurstStart!: () => void;
+  const burstStartBarrier = new Promise<void>((resolve) => { releaseBurstStart = resolve; });
   const host = fakeAgentHost('index-coalesce', started, {
     trust: (controller) => isProviderSharePeer(controller) ? 'guest' : 'owner',
+    beforeStart: async () => {
+      if (burstBeforeStart < 9) {
+        burstBeforeStart += 1;
+        if (burstBeforeStart === 9) releaseBurstStart();
+        await burstStartBarrier;
+      }
+    },
     directGuestExecution: {
       ownerScope: () => 'account-one', allocate: async () => null,
       status() {}, release: async () => {}, switch: async () => ({}), usage() {},
@@ -3899,6 +3913,7 @@ it('coalesces concurrent non-strict guest-sessions writes, preserves strict isol
     expect(savedFinal[dStrict]).toBeUndefined();
     expect(savedFinal[dGuest9]).toBeDefined();
   } finally {
+    releaseBurstStart();
     renameSpy.mockRestore();
     await host.dispose();
   }
@@ -3906,4 +3921,105 @@ it('coalesces concurrent non-strict guest-sessions writes, preserves strict isol
   // 4. Stale tmp leftovers were swept cleanly.
   expect(fs.existsSync(deadTmp)).toBe(false);
   expect(fs.existsSync(agedLegacyTmp)).toBe(false);
+});
+
+// Unit, 2026-12-04 incident (provider-groups.md §4/§9): pausing or removing a group member must
+// immediately block the next send or resume on existing relayed and local-hosted guest sessions,
+// emitting a group-switch token when a replacement exists and never invoking the disabled member.
+describe('immediate pause/remove enforcement on existing guest sessions', () => {
+  it('blocks next send on a live relayed guest run after member pause and emits switch token', async () => {
+    let miniAllowed = true;
+    let miniSends = 0;
+    const env = setup({
+      plans: [
+        { kind: 'member', ...MEMBER_MINI },
+        { kind: 'member', ...MEMBER_STUDIO },
+        { kind: 'member', ...MEMBER_STUDIO },
+      ],
+      isMemberAllowed: (_providerId, memberKey) => (memberKey === MEMBER_MINI.memberKey ? miniAllowed : true),
+      mini: { onSend: () => { miniSends += 1; } },
+    });
+    const guest = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
+    await guest.client.call('send', [{ content: 'turn-1', attachments: [] }, {}]);
+    expect(miniSends).toBe(1);
+
+    // Pause/remove MINI while the guest session stays live.
+    miniAllowed = false;
+    await expect(guest.client.call('send', [{ content: 'turn-2', attachments: [] }, {}])).rejects.toThrow(/SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
+    expect(miniSends).toBe(1);
+    await waitFor(() => switchTokenIn(guest.stream) !== undefined);
+    const token = switchTokenIn(guest.stream)!;
+    await guest.client.close('close', 'navigation');
+
+    // Guest hands off with the token and seamlessly reopens on STUDIO.
+    const moved = await openAsGuest(env, GUEST_A, openPayload(SESSION, {
+      acceptsGroupSwitch: true,
+      groupSwitchToken: token,
+    }));
+    expect(env.memberStarted.studio).toHaveLength(1);
+    await moved.client.close('close', 'navigation');
+  });
+
+  it('blocks resuming a guest session on a paused/removed relayed member and issues switch token without opening it', async () => {
+    let miniAllowed = true;
+    const env = setup({
+      plans: [
+        { kind: 'member', ...MEMBER_MINI },
+        { kind: 'member', ...MEMBER_STUDIO },
+      ],
+      isMemberAllowed: (_providerId, memberKey) => (memberKey === MEMBER_MINI.memberKey ? miniAllowed : true),
+    });
+    const first = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
+    const nativeId = String(first.started.id);
+    await first.client.close('close', 'navigation');
+    expect(env.memberStarted.mini).toHaveLength(1);
+
+    // Pause MINI, then guest attempts to resume its native session on O.
+    miniAllowed = false;
+    const stream: Array<{ t: 'state'; state: Record<string, unknown> }> = [];
+    const poller = new RemoteAgentPoller(async (args) => jsonRoundTrip(await env.owner.handle(GUEST_A, jsonRoundTrip(args[0]))));
+    const client = new RemoteAgentRunClient(runId(), poller, {
+      onEvent: () => undefined,
+      onState: (state) => { stream.push({ t: 'state', state }); },
+      onRequest: async () => ({ type: 'callback', value: undefined }),
+      onWs: () => undefined,
+      onClosed: () => undefined,
+    }, () => `22222222-2222-4222-8222-${String(++runSeq).padStart(12, '0')}`);
+    await expect(client.open('claude-code', openPayload(SESSION, {
+      acceptsGroupSwitch: true,
+      options: { resumeSessionId: nativeId },
+    }))).rejects.toThrow(/SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
+    // MINI must never be opened again for the paused resume.
+    expect(env.memberStarted.mini).toHaveLength(1);
+    expect(stream.some((item) => typeof item.state.providerGroupSwitch === 'string')).toBe(true);
+  });
+
+  it('blocks next send on a local-hosted guest run when O pauses local for external tasks, skipping local account swap', async () => {
+    let localAllowed = true;
+    let ownerSends = 0;
+    const canSwitchLocalAccount = vi.fn(async () => true);
+    const env = setup({
+      plans: [
+        { kind: 'local' },
+        { kind: 'member', ...MEMBER_STUDIO },
+      ],
+      isMemberAllowed: (_providerId, memberKey) => (memberKey === 'local' ? localAllowed : true),
+      owner: {
+        onSend: () => { ownerSends += 1; },
+        canSwitchLocalAccount,
+      },
+    });
+    const guest = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
+    await guest.client.call('send', [{ content: 'turn-1', attachments: [] }, {}]);
+    expect(ownerSends).toBe(1);
+
+    // O pauses its own local member ("暂停对外分配"): guest's next send is blocked immediately,
+    // does not swap to another local account on O, and gets a switch token for STUDIO.
+    localAllowed = false;
+    await expect(guest.client.call('send', [{ content: 'turn-2', attachments: [] }, {}])).rejects.toThrow(/SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
+    expect(ownerSends).toBe(1);
+    expect(canSwitchLocalAccount).not.toHaveBeenCalled();
+    await waitFor(() => switchTokenIn(guest.stream) !== undefined);
+    await guest.client.close('close', 'navigation');
+  });
 });

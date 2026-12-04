@@ -26,7 +26,13 @@ const THROTTLE_MS = 1500;
 const log = { info: vi.fn(), warn: vi.fn() };
 
 function harness(
-  opts: { requestId?: string; resultTimeoutMs?: number; directMessage?: boolean } = {},
+  opts: {
+    requestId?: string;
+    resultTimeoutMs?: number;
+    directMessage?: boolean;
+    ownerName?: string | null;
+    locale?: string;
+  } = {},
 ) {
   const router = createMsgOpResultRouter();
   const sent: HookMessageOpMessage[] = [];
@@ -41,6 +47,8 @@ function harness(
     requestId: opts.requestId ?? 'req-1',
     externalKey: 'telegram:group:bot:-100:u:g1',
     directMessage: opts.directMessage ?? false,
+    ...(opts.ownerName !== undefined ? { ownerName: opts.ownerName } : {}),
+    ...(opts.locale !== undefined ? { locale: opts.locale } : {}),
     getSend: () => (online ? send : undefined),
     router,
     log,
@@ -337,15 +345,22 @@ describe('createMsgOpResultRouter', () => {
  */
 function autoHarness(
   responder: (payload: HookMessageOpMessage['payload']) => Partial<MessageOpResultPayload> | null,
-  opts: { directMessage?: boolean; resultTimeoutMs?: number } = {},
+  opts: {
+    directMessage?: boolean;
+    resultTimeoutMs?: number;
+    ownerName?: string | null;
+    locale?: string;
+  } = {},
 ) {
   const router = createMsgOpResultRouter();
   const sent: HookMessageOpMessage[] = [];
   const carrier = createOfficialTelegramTurnCarrier({
     connectionId: 'conn-1',
     requestId: 'req-1',
-    externalKey: 'telegram:dm:bot:42',
+    externalKey: opts.directMessage ? 'telegram:dm:bot:42' : 'telegram:group:bot:-100:42:g1',
     directMessage: opts.directMessage ?? false,
+    ...(opts.ownerName !== undefined ? { ownerName: opts.ownerName } : {}),
+    ...(opts.locale !== undefined ? { locale: opts.locale } : {}),
     getSend: () => (m: HookMessage) => {
       const op = m as HookMessageOpMessage;
       sent.push(op);
@@ -602,5 +617,132 @@ describe('isClientFinalEligible', () => {
       }),
     ).toBe(false);
     expect(isClientFinalEligible({ status: 'ok', finalText: '答案', attachments: [] })).toBe(true);
+  });
+});
+
+describe('官方共享 Bot 群聊署名(telegramTurnCarrier)', () => {
+  it('群聊进度与终稿均带斜体主人署名（去 @、按 locale），私聊一律不加', async () => {
+    const group = autoHarness(() => okWithId(), {
+      directMessage: false,
+      ownerName: '@DashHuang',
+      locale: 'zh-CN',
+    });
+    group.carrier.update('**工作中**');
+    await advance(THROTTLE_MS);
+    expect(group.sent[0]!.payload.action).toMatchObject({
+      kind: 'send',
+      tier: 'html',
+      text: '<b>工作中</b>\n\n<i>— DashHuang 的 Cindy</i>',
+    });
+    const doneGroup = group.carrier.publishFinal({ status: 'ok', finalText: '完成' });
+    await advance(0);
+    await expect(doneGroup).resolves.toBe(true);
+    expect(group.sent[1]!.payload.action).toMatchObject({
+      kind: 'send',
+      tier: 'rich',
+      text: '完成\n\n*— DashHuang 的 Cindy*',
+    });
+    expect((group.sent[1]!.payload.action as { text: string }).text).not.toContain('@');
+
+    const dm = autoHarness(() => okWithId(), {
+      directMessage: true,
+      ownerName: 'Dash',
+      locale: 'zh-CN',
+    });
+    dm.carrier.update('**工作中**');
+    await advance(THROTTLE_MS);
+    expect(dm.sent[0]!.payload.action).toMatchObject({
+      text: '<b>工作中</b>',
+    });
+    const doneDm = dm.carrier.publishFinal({ status: 'ok', finalText: '完成' });
+    await advance(0);
+    await expect(doneDm).resolves.toBe(true);
+    expect(dm.sent[1]!.payload.action).toMatchObject({
+      text: '完成',
+    });
+
+    const enGroup = autoHarness(() => okWithId(), {
+      directMessage: false,
+      ownerName: 'Dash',
+      locale: 'en',
+    });
+    const doneEn = enGroup.carrier.publishFinal({ status: 'ok', finalText: 'Done' });
+    await advance(0);
+    await expect(doneEn).resolves.toBe(true);
+    expect(enGroup.sent[0]!.payload.action).toMatchObject({
+      text: "Done\n\n*— Dash's Cindy*",
+    });
+  });
+
+  it('长消息分片只在最后一片末尾加一次署名，前片不重复；HTML 400 回落纯文本不露星号', async () => {
+    const h = autoHarness((p) => {
+      if (p.action.kind === 'send' && p.action.tier === 'rich') {
+        return { ok: false, channelErrorCode: 400, error: 'Bad Request: rich unsupported' };
+      }
+      // 模拟最后一片 HTML 被拒，验证 plain 回落无裸星号
+      if (p.action.kind === 'send' && p.action.tier === 'html' && (p.finalPart ?? 0) > 0) {
+        return { ok: false, channelErrorCode: 400, error: "Bad Request: can't parse entities" };
+      }
+      return okWithId();
+    }, { directMessage: false, ownerName: 'Dash', locale: 'zh-CN' });
+
+    const longText = Array.from({ length: 4 }, (_, i) => `段落 ${i} ${'字'.repeat(1600)}`).join('\n\n');
+    const done = h.carrier.publishFinal({ status: 'ok', finalText: longText });
+    await advance(0);
+    await expect(done).resolves.toBe(true);
+
+    const acceptedFinals = h.sent.filter((m) => {
+      if (m.payload.purpose !== 'turn-final' || m.payload.action.kind !== 'send') return false;
+      if (m.payload.action.tier === 'rich') return false;
+      if (m.payload.action.tier === 'html' && (m.payload.finalPart ?? 0) > 0) return false;
+      return true;
+    });
+    expect(acceptedFinals.length).toBeGreaterThan(1);
+    for (let i = 0; i < acceptedFinals.length - 1; i += 1) {
+      const text = (acceptedFinals[i]!.payload.action as { text: string }).text;
+      expect(text).not.toContain('Dash 的 Cindy');
+    }
+    const lastText = (acceptedFinals[acceptedFinals.length - 1]!.payload.action as { text: string }).text;
+    expect(lastText).toContain('— Dash 的 Cindy');
+    expect(lastText).not.toContain('*— Dash 的 Cindy*');
+  });
+
+  it('末尾代码块闭合后署名落在代码块之外；拿不到可读主人名或已有署名时不双署名', async () => {
+    const h = autoHarness(
+      (p) =>
+        p.action.kind === 'send' && p.action.tier === 'rich'
+          ? { ok: false, channelErrorCode: 400, error: 'rich unsupported' }
+          : okWithId(),
+      { directMessage: false, ownerName: 'Dash', locale: 'zh-CN' },
+    );
+    const done = h.carrier.publishFinal({ status: 'ok', finalText: '```ts\nconst a = 1;\n```' });
+    await advance(0);
+    await expect(done).resolves.toBe(true);
+    const htmlFinal = h.sent.find(
+      (m) => m.payload.purpose === 'turn-final' && m.payload.action.kind === 'send' && m.payload.action.tier === 'html',
+    );
+    expect((htmlFinal!.payload.action as { text: string }).text).toBe(
+      '<pre><code class="language-ts">const a = 1;</code></pre>\n\n<i>— Dash 的 Cindy</i>',
+    );
+
+    const numericOwner = autoHarness(() => okWithId(), {
+      directMessage: false,
+      ownerName: '435427284',
+    });
+    await expect(
+      numericOwner.carrier.publishFinal({ status: 'ok', finalText: '完成' }),
+    ).resolves.toBe(true);
+    expect(numericOwner.sent[0]!.payload.action).toMatchObject({ text: '完成' });
+
+    const alreadySigned = autoHarness(() => okWithId(), {
+      directMessage: false,
+      ownerName: 'Dash',
+    });
+    await expect(
+      alreadySigned.carrier.publishFinal({ status: 'ok', finalText: '完成\n\n*— Dash 的 Cindy*' }),
+    ).resolves.toBe(true);
+    expect(alreadySigned.sent[0]!.payload.action).toMatchObject({
+      text: '完成\n\n*— Dash 的 Cindy*',
+    });
   });
 });

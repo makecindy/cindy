@@ -160,6 +160,13 @@ it('gives a route the average of the accounts it uses and lists the ones about t
   });
   const routeNode = (routes: ModelGroupRoute[]) => buildRelationGraph(input(routes)).groups
     .flatMap((group) => group.routes).find((node) => node.id === routeBalanceKey('main'))!;
+  // The status overlay must preserve the quota card's existing note for a paused account.
+  const merged = { ...input([]), providerRoutes: [{ route: { id: 'auto:anthropic', name: 'Anthropic', strategy: 'order' as const,
+    sources: [{ providerId: 'anthropic' }] }, children: [route] }] };
+  const source = buildRelationGraph({ ...merged, availability: { candidate: () => null, source: () => null } })
+    .groups.flatMap(group => group.sources).find(node => node.candidate?.providerId === 'anthropic')!;
+  expect(source.left).toBe(65);
+  expect(source.usageCard?.details).toContainEqual(expect.stringContaining('modelGroups.overview.balance.off'));
 
   const node = routeNode([route]);
   // 两个在用的账号各自最紧的窗口：周限剩 50 与 80，平均 65；暂停的不算。

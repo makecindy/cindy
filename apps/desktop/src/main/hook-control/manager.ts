@@ -168,6 +168,7 @@ export function telegramGroupMessageOwner(
 export interface HookControlManagerDeps {
   onTelegramDeliveryResult?: (result: MessageOpResultPayload) => void;
   listTelegramDeliveryKeys?: (connectionId: string) => string[];
+  onSlackBindUpdate?(payload: BindUpdatePayload): void;
   store: SlackHookStore;
   /** Runtime capability gate; false stops the transport without changing user prefs/bindings. */
   isAvailable?: () => boolean;
@@ -2940,6 +2941,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       if (serverMultiTeam()) {
         // multi-team 双方能力齐备: 事件帧按 team 行级处理, 老状态机不参与
         handleMultiBindUpdate(msg.payload);
+        deps.onSlackBindUpdate?.(msg.payload);
         log.info(`bind.update(multi): ${msg.payload.state}`);
         return;
       }
