@@ -225,6 +225,76 @@ function directMessage(overrides: Record<string, unknown> = {}) {
 }
 
 describe("DingTalkIM", () => {
+  // #14742: real unit final routing and chunk boundaries must retain an
+  // accepted empty list item without requiring a heading or duplicating it.
+  it.each(["-", "1."])("routes a standalone empty %s list through Markdown", async (marker) => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const text = `${marker}\n${" ".repeat(marker.length + 1)}item`;
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      const body = fetcher.mock.calls.filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(String(init?.body)))[0];
+      expect(body.msgKey).toBe("sampleMarkdown");
+      expect(JSON.parse(body.msgParam).text).toBe(text);
+    } finally { await im.dispose(); }
+  });
+
+  it.each(["-\n- second", "-\n  -\n    item"])("retains independent versus nested empty items in %s", async (text) => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      const bodies = fetcher.mock.calls.filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(String(init?.body)));
+      expect(bodies).toHaveLength(1);
+      expect(bodies[0].msgKey).toBe("sampleMarkdown");
+      expect(JSON.parse(bodies[0].msgParam).text).toBe(text);
+    } finally { await im.dispose(); }
+  });
+
+  it.each(["-", "1.", "> -"])("keeps an empty %s marker with its first continuation", async (marker) => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const padding = marker.startsWith(">") ? ">   " : " ".repeat(marker.length + 1);
+    const text = `# H\n${"a".repeat(3488)}\n\n${marker}\n${padding}${"b".repeat(4000)}`;
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      const bodies = fetcher.mock.calls.filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(String(init?.body)));
+      expect(bodies.every((body) => body.msgKey === "sampleMarkdown")).toBe(true);
+      const chunks = bodies.map((body) => JSON.parse(body.msgParam).text as string);
+      expect(chunks.some((chunk) => /(?:^|\n)(?:>\s*)?(?:-|1\.)\s*$/.test(chunk))).toBe(false);
+      expect(chunks.join("").match(/b/g)).toHaveLength(4000);
+      expect(chunks.every((chunk) => chunk.length <= 3500)).toBe(true);
+    } finally { await im.dispose(); }
+  });
+
+  it.each([
+    ["[docs\n# literal](../guide.md)", true],
+    ["[docs\n- literal](../guide.md)", true],
+    ["[docs\n  literal](../guide.md)", false],
+    ["[*docs*\n  literal](../guide.md)", true],
+  ] as const)("respects block interruptions versus real soft-line labels in %s", async (text, markdown) => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      const body = fetcher.mock.calls.filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(String(init?.body)))[0];
+      expect(body.msgKey).toBe(markdown ? "sampleMarkdown" : "sampleText");
+      expect(JSON.parse(body.msgParam)[markdown ? "text" : "content"]).toBe(text);
+    } finally { await im.dispose(); }
+  });
+
   // #14742: real unit final requests must retain complete fallback/link atoms
   // and empty list containers. Existing cases only used HTTP links and inline items.
   it.each(["mailto:reader@example.com", "../guide.md", "app:item"])(

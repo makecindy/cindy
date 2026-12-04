@@ -991,6 +991,7 @@ interface MarkdownBlocks {
   boundaries: Set<number>;
   prefixes: Map<number, MarkdownLinePrefix>;
   code: Array<{ start: number; end: number; block: boolean }>;
+  emptyItems: Array<{ start: number; end: number }>;
 }
 
 function chunkMarkdownText(text: string, analysis = analyzeMarkdown(text)): string[] | null {
@@ -1390,7 +1391,8 @@ function analyzeMarkdown(text: string, blocks = scanMarkdownBlocks(text), extraA
       if (!delimiters.has(at)) delimiters.set(at, span);
     }
   }
-  const links = [...atoms, ...extraAtoms, ...code.map((range) => ({ ...range, opening: "", closing: "" }))];
+  const links = [...atoms, ...extraAtoms,
+    ...[...code, ...blocks.emptyItems].map((range) => ({ ...range, opening: "", closing: "" }))];
   for (const [start, prefix] of blocks.prefixes) {
     if (!prefix.literalMarker) continue;
     const padding = text.slice(start + prefix.source.length).match(/^[ \t]*/)?.[0].length ?? 0;
@@ -1415,7 +1417,7 @@ function analyzeMarkdown(text: string, blocks = scanMarkdownBlocks(text), extraA
     blocks,
     code,
     supported: /^[ \t]{0,3}(?:#{1,6}|>|[-+*]|\d+\.)[ \t]+\S/m.test(syntax) ||
-      formatting.length > 0 || linksFound.length > 0,
+      formatting.length > 0 || linksFound.length > 0 || blocks.emptyItems.length > 0,
     links,
     formatting,
     delimiterRuns,
@@ -1458,9 +1460,11 @@ function scanMarkdownBlocks(text: string): MarkdownBlocks {
   const boundaries = new Set<number>();
   const prefixes: MarkdownBlocks["prefixes"] = new Map();
   const code: MarkdownBlocks["code"] = [];
+  const emptyItems: MarkdownBlocks["emptyItems"] = [];
   let fence: { start: number; marker: string; length: number; quoteDepth: number; listDepth: number } | undefined;
   let previous: { content: string; quoteDepth: number; listDepth: number; indentedCode: boolean; block: boolean } | undefined;
   const lists: Array<{ indent: number; markerColumn: number; marker: string; kind: string; quoteDepth: number; quoteColumn: number }> = [];
+  let pendingEmpty: { span: MarkdownBlocks["emptyItems"][number]; depth: number; frame: (typeof lists)[number] } | undefined;
   let lastListPrefix: { tail: (typeof lists)[number]; quoteDepth: number; heading: string; value: string } | undefined;
   let quoteColumns = [0];
   let physicalListLimit = 0;
@@ -1651,6 +1655,18 @@ function scanMarkdownBlocks(text: string): MarkdownBlocks {
       while (column < prefixColumns && end < line[0].length) {
         column += line[0][end++] === "\t" ? 4 - column % 4 : 1;
       }
+      if (pendingEmpty && lists[pendingEmpty.depth - 1] !== pendingEmpty.frame) pendingEmpty = undefined;
+      if (pendingEmpty && content.trim()) {
+        // Keep the marker with its first actual continuation, not as an empty
+        // item in one message followed by a second synthetic item in another.
+        pendingEmpty.span.end = line.index + end + (line[0].slice(end).match(/^[ \t]*/)?.[0].length ?? 0) + 1;
+        pendingEmpty = undefined;
+      }
+      if (startsList && !content.trim()) {
+        const span = { start: line.index, end: line.index + line[0].trimEnd().length };
+        emptyItems.push(span);
+        pendingEmpty ??= { span, depth: lists.length, frame: lists[lists.length - 1] };
+      }
       let listPrefix = "";
       const tail = lists.at(-1);
       if (tail && !indentedCode && !fence && content.trim()) {
@@ -1673,7 +1689,7 @@ function scanMarkdownBlocks(text: string): MarkdownBlocks {
     previous = { content, quoteDepth, listDepth: lists.length, indentedCode, block };
   }
   if (fence) code.push({ start: fence.start, end: text.length, block: true });
-  return { boundaries, prefixes, code };
+  return { boundaries, prefixes, code, emptyItems };
 }
 
 function scanMarkdownInline(text: string, blockContext: MarkdownBlocks): {
