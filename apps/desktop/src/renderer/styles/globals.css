@@ -1584,6 +1584,39 @@ body.resizing-pane [data-ghost-webview] {
   will-change: opacity;
 }
 
+/* Sidebar project icon running ring — registered loop (exceptions/motion.md).
+   Understated concentric rounded-square hairline with a 1px breathing gap
+   around the 16px/13px rounded-[25%] project icon. Compositor-only opacity
+   animation (zero rotation, zero gradients, zero SVG animation, zero blur). */
+.project-icon-running-ring {
+  --project-ring-color: var(--status-bar-accent);
+  --project-ring-outset: 2.5px;
+  --project-ring-stroke: 1.5px;
+  --project-ring-radius: 6.5px;
+  position: absolute;
+  inset: calc(var(--project-ring-outset) * -1);
+  border: var(--project-ring-stroke) solid var(--project-ring-color);
+  border-radius: var(--project-ring-radius);
+  pointer-events: none;
+  opacity: 0.6;
+  animation: project-icon-running-breathe 1.8s ease-in-out infinite;
+  will-change: opacity;
+}
+.project-icon-running-ring[data-size='sm'] {
+  --project-ring-outset: 2px;
+  --project-ring-stroke: 1.25px;
+  --project-ring-radius: 5.25px;
+}
+@keyframes project-icon-running-breathe {
+  0%,
+  100% {
+    opacity: 0.2;
+  }
+  50% {
+    opacity: 0.82;
+  }
+}
+
 /* sidebar-card-mode: SessionCard 完成 settle——运行结束时卡片底色闪一下 hover 色
    再归位(0.9s),作为低调的"完成"提示。运行中的活动感由标题左侧
    SessionStatusIcon 呼吸表达。 */
@@ -1694,6 +1727,7 @@ body.resizing-pane [data-ghost-webview] {
   .status-bar-shimmer,
   .status-done-check,
   .session-status-breathing,
+  .project-icon-running-ring,
   .session-card--settle,
   .thinking-dot,
   .star-main,
@@ -1760,6 +1794,7 @@ body.resizing-pane [data-ghost-webview] {
 /* .status-bar-shimmer 已 cadenced 化为一次性动画(2026-08-07),按「一次性动画
    不得纳入冻结清单」原则移出 —— 冻在中途帧会让状态栏停在半暗。 */
 [data-app-hidden='true'] .session-status-breathing,
+[data-app-hidden='true'] .project-icon-running-ring,
 [data-app-hidden='true'] .thinking-dot,
 [data-app-hidden='true'] .star-main,
 [data-app-hidden='true'] .star-spark-a,

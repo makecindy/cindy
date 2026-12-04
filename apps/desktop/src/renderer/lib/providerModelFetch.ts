@@ -78,6 +78,16 @@ export function resolveProviderConnectionProbeRoute(
       wireProtocol: providerWireProtocolForApi(api) ?? fields.wireProtocol };
   }
   if (agent === 'pi') {
+    // A Pi connection set to the Gemini protocol without a per-model API still runs on Pi's
+    // native Google SDK: the runtime projection derives piApi 'google-generative-ai' from the
+    // runtime protocol. resolvePiModelRoute only describes the HTTP bridges, which do not
+    // implement Google, so its null must not decide that this connection cannot be probed
+    // (docs/dev-rules/provider-interface-audit.md: the HTTP-only helper must not block SDK probes).
+    const wire = firstModel?.route?.wireProtocol ?? fields.wireProtocol;
+    if (!api && wire === 'google-generative-ai') {
+      return { api: 'google-generative-ai', baseUrl: firstModel?.route?.baseUrl ?? fields.baseUrl,
+        wireProtocol: 'google-generative-ai' };
+    }
     const route = resolvePiModelRoute(firstModel, {
       baseUrl: fields.baseUrl,
       wireProtocol: fields.wireProtocol,
