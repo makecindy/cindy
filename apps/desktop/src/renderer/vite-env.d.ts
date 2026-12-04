@@ -2364,7 +2364,10 @@ interface ElectronAPI {
     open?: (
       request: import('../shared/sidebarTabWindow').SidebarTabWindowOpenRequest,
     ) => Promise<void>;
-    focus: (tabId: string, options?: { userInitiated?: boolean }) => Promise<void>;
+    focus: (
+      tabId: string,
+      options?: import('../shared/sidebarTabWindow').SidebarTabWindowFocusOptions,
+    ) => Promise<void>;
     closeForTab: (tabId: string) => Promise<void>;
     /** 主窗口:把弹在独立窗口里的全局页签交回侧栏(任务页签不支持)。 */
     returnTab?: (tabId: string) => Promise<boolean>;

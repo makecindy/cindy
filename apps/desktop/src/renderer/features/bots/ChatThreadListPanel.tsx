@@ -301,6 +301,7 @@ export function ChatThreadListPanel({
   onRefresh,
   onClose,
   resize,
+  embedded = false,
 }: {
   groupId: string;
   threads: readonly BotGroupThreadSummary[];
@@ -313,6 +314,7 @@ export function ChatThreadListPanel({
   onRefresh?: () => void;
   onClose: () => void;
   resize?: ThreadPanelResize;
+  embedded?: boolean;
 }) {
   const { t } = useTranslation();
   const isDark = useIsDarkMode();
@@ -454,6 +456,7 @@ export function ChatThreadListPanel({
   return (
     <ThreadPanel
       inlineActions={false}
+      embedded={embedded}
       title={t(key('indexTitle'))}
       resize={resize}
       onClose={onClose}

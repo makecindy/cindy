@@ -102,8 +102,20 @@ describe('sidebar-tab-window IPC', () => {
     expect(controller.focus).toHaveBeenLastCalledWith('tab-a', { userInitiated: true });
     await call(focus, { sender: mainSender }, 'tab-a', { userInitiated: false });
     expect(controller.focus).toHaveBeenLastCalledWith('tab-a', { userInitiated: false });
+    await call(focus, { sender: mainSender }, 'tab-a', {
+      userInitiated: true,
+      statePatch: { focusMessageId: 'm1', focusNonce: 7 },
+    });
+    expect(controller.focus).toHaveBeenLastCalledWith('tab-a', {
+      userInitiated: true,
+      statePatch: { focusMessageId: 'm1', focusNonce: 7 },
+    });
     await expect(call(focus, { sender: mainSender }, 'tab-a', { userInitiated: 'false' })).rejects.toThrow(/INVALID_PARAMS/);
-    expect(controller.focus).toHaveBeenCalledTimes(2);
+    await expect(call(focus, { sender: mainSender }, 'tab-a', { statePatch: 'bad' })).rejects.toThrow(/INVALID_PARAMS/);
+    await expect(call(focus, { sender: mainSender }, 'tab-a', { statePatch: ['a'] })).rejects.toThrow(/INVALID_PARAMS/);
+    await expect(call(focus, { sender: mainSender }, 'tab-a', { statePatch: { url: 'https://evil.example' } })).rejects.toThrow(/INVALID_PARAMS/);
+    await expect(call(focus, { sender: mainSender }, 'tab-a', { statePatch: { filter: 'invalid' } })).rejects.toThrow(/INVALID_PARAMS/);
+    expect(controller.focus).toHaveBeenCalledTimes(3);
   });
   it('only the main window may pop a tab out, and the payload must be well-formed', async () => {
     const controller = makeController();
@@ -241,6 +253,18 @@ describe('sidebar-tab-window IPC', () => {
     expect(controller.adoptTab).not.toHaveBeenCalled();
     await call(adopt, { sender: otherSender }, { tabId: 'tab-n', sessionId: null });
     expect(controller.adoptTab).toHaveBeenCalledWith(otherSender, 'tab-n', null, null);
+    await call(
+      adopt,
+      { sender: otherSender },
+      { tabId: 'tab-topic', sessionId: 'bot-group:g1', topicKey: 'group-thread:g1:root-1' },
+    );
+    expect(controller.adoptTab).toHaveBeenLastCalledWith(
+      otherSender,
+      'tab-topic',
+      'bot-group:g1',
+      null,
+      'group-thread:g1:root-1',
+    );
 
     // teardown-done 回执透传真实 sender 给 controller.markTeardownDone。
     const teardownDone = handlers().get(SIDEBAR_TAB_WINDOW_TEARDOWN_DONE_CHANNEL)!;

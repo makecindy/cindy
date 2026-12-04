@@ -4,6 +4,7 @@ import { InvokeScheduler } from '../../../../../../../packages/device-link/src/i
 
 import { copyRenderedSelection } from '../../../../test/vitest/rendererSelectionStyles';
 
+import { useLayoutEffect } from 'react';
 import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { Editor } from '@tiptap/core';
 import { Tooltip } from '@/components/ui/tooltip';
@@ -28,6 +29,7 @@ import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContri
 import { acquirePageTextAccess } from '@/lib/pageTextAccess';
 import { clearBotGroupDetails, preloadBotGroupDetail } from '../botGroupDetailCache';
 import { BotGroupChatView } from '../BotGroupChatView';
+import { RightSidebarHostProvider, type RightSidebarHostBridge } from '@/features/right-sidebar/lib/rightSidebarHostContext';
 import { GroupMaskContext, type GroupMaskPresentation } from '../groupMaskPresentation';
 import { _resetComposerSendShortcutPreferenceForTests, COMPOSER_SEND_SHORTCUT_STORAGE_KEY, useComposerSendShortcutPreference } from '@/hooks/useComposerSendShortcutPreference';
 import { BotGroupProcess } from '../BotGroupProcess';
@@ -7586,5 +7588,79 @@ describe('sidebar topic reply navigation', () => {
     await waitFor(() => expect(document.querySelector('img[src="cindy-media://blobs/live.png"]')).toBeTruthy());
     expect(screen.getByText('Edited live 201')).toBeTruthy();
     expect(screen.queryByText('Latest 1101')).toBeNull();
+  });
+
+  it('registers and unregisters RightSidebar in useLayoutEffect so switching group <-> companion DM never clobbers the returning sidebar', async () => {
+    mocks.getBotGroup.mockResolvedValue({
+      ok: true,
+      group: detail({
+        id: 'g-sidebar',
+        serverBacked: true,
+        messages: [msg({ id: 'm-1', sequence: 1, content: 'hello group' })],
+      }),
+    });
+    mocks.groupId = 'g-sidebar';
+
+    let available = false;
+    let sessionId: string | null = null;
+    const collapsedBySession = new Map<string, boolean>([
+      ['dm-session-1', false],
+      ['bot-group:g-sidebar', false],
+    ]);
+    let collapsed = true;
+    const bridge: RightSidebarHostBridge = {
+      isCollapsed: () => collapsed,
+      setAvailable: (next) => {
+        available = next;
+      },
+      setSessionId: (next) => {
+        sessionId = next;
+        if (next) collapsed = collapsedBySession.get(next) ?? true;
+      },
+      setWorkdir: () => undefined,
+    };
+
+    // Mirrors CCAgentSessionView's useLayoutEffect RightSidebar registration.
+    function CompanionDmStub({ sid }: { sid: string }) {
+      useLayoutEffect(() => {
+        bridge.setAvailable(true);
+        bridge.setSessionId(sid);
+        return () => {
+          bridge.setAvailable(false);
+          bridge.setSessionId(null);
+        };
+      }, [sid]);
+      return <div data-testid="dm-stub" />;
+    }
+
+    function Switcher({ mode }: { mode: 'group' | 'dm' }) {
+      return (
+        <Tooltip.Provider>
+          <FeatureSidebarSlotProvider isCollapsed={false}>
+            <RightSidebarHostProvider value={bridge}>
+              {mode === 'group' ? <BotGroupChatView /> : <CompanionDmStub sid="dm-session-1" />}
+            </RightSidebarHostProvider>
+          </FeatureSidebarSlotProvider>
+        </Tooltip.Provider>
+      );
+    }
+
+    const view = render(<Switcher mode="group" />);
+    await waitFor(() => expect(sessionId).toBe('bot-group:g-sidebar'));
+    expect(available).toBe(true);
+    expect(collapsed).toBe(false);
+
+    // Switch from group chat to companion DM: group cleanup must NOT run after DM's layout mount.
+    view.rerender(<Switcher mode="dm" />);
+    await act(async () => {});
+    expect(available).toBe(true);
+    expect(sessionId).toBe('dm-session-1');
+    expect(collapsed).toBe(false);
+
+    // Switch back to group chat: group restores available=true, sessionId, and open collapsed state.
+    view.rerender(<Switcher mode="group" />);
+    await waitFor(() => expect(sessionId).toBe('bot-group:g-sidebar'));
+    expect(available).toBe(true);
+    expect(collapsed).toBe(false);
   });
 });

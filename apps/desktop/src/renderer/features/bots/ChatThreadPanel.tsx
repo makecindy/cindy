@@ -192,7 +192,7 @@ export function animateThreadPanel(panel: HTMLElement, direction: 'open' | 'clos
  * `quoteSources` are the main timeline's verified messages (older pages included), so a
  * 话题 root's quote reads the same as it does in the timeline; without them, the latest page.
  */
-export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onStop, stopping = false, quoteSources = group.messages, focus, sharedReplies, onPostPending, onRevealShare, onBack, onClose, resize }: {
+export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onStop, stopping = false, quoteSources = group.messages, focus, sharedReplies, onPostPending, onRevealShare, onBack, onClose, resize, embedded = false, visible = true, onRootResolved }: {
   speakers?: BotGroupLiveSpeaker[];
   onStop?: (scope?: 'all') => void;
   stopping?: boolean;
@@ -208,6 +208,10 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   onBack?: () => void;
   onClose: () => void;
   resize?: ThreadPanelResize;
+  embedded?: boolean;
+  /** False when hosted in a background or collapsed RightSidebar tab so unread receipts are not silently consumed. */
+  visible?: boolean;
+  onRootResolved?: (root: BotGroupMessageView) => void;
 }) {
   const { t, i18n } = useTranslation();
   const pluginUi = usePluginUiMessageCandidates();
@@ -312,6 +316,8 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
    * Reads the latest page, or the page before `before`. `rereadOnly` re-reads an opened page for a
    * changed copy: it is not the oldest page, so its `hasMore` says nothing about what is loaded.
    */
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
   const read = useCallback(async (before?: number, rereadOnly = false, onAccepted?: () => void) => {
     const owner = getDataOwnerGeneration();
     const epoch = historyEpochRef.current;
@@ -331,7 +337,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
     try {
       // Background updates (including a companion's replies) never consume human unread.
       // Match the main timeline: only a focused, visible reader at the newest reply acknowledges it.
-      const markRead = !before && stickToBottomRef.current
+      const markRead = !before && visibleRef.current && stickToBottomRef.current
         && document.visibilityState === 'visible' && document.hasFocus();
       const save = followSave(followKey);
       const followWrites = save.writes;
@@ -510,7 +516,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   useEffect(() => {
     aliveRef.current = true;
     const acknowledgeVisible = () => {
-      if (document.visibilityState === 'visible' && document.hasFocus() && stickToBottomRef.current)
+      if (visibleRef.current && document.visibilityState === 'visible' && document.hasFocus() && stickToBottomRef.current)
         refreshRef.current();
     };
     window.addEventListener('focus', acknowledgeVisible);
@@ -543,6 +549,14 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
       document.removeEventListener('visibilitychange', acknowledgeVisible);
     };
   }, [group.id, rootId]);
+  const prevVisibleRef = useRef(visible);
+  useEffect(() => {
+    const becameVisible = visible && !prevVisibleRef.current;
+    prevVisibleRef.current = visible;
+    if (becameVisible && document.visibilityState === 'visible' && document.hasFocus() && stickToBottomRef.current) {
+      refreshRef.current();
+    }
+  }, [visible]);
 
   const members = group.members;
   const mentionLabels = useMemo(
@@ -779,12 +793,18 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
     if (!wasFollowing && stickToBottomRef.current) refreshRef.current();
   };
 
+  const onRootResolvedRef = useRef(onRootResolved);
+  onRootResolvedRef.current = onRootResolved;
+  useEffect(() => {
+    if (root) onRootResolvedRef.current?.(root);
+  }, [root]);
+
   const liveEntries = interleaveBotGroupWork(replyRows, sharing ? [] : speakers);
   const executionSpeakers = liveEntries.flatMap(entry => entry.kind === 'work' && entry.value.activity !== 'planning' ? [entry.value] : []);
   const canStopMine = executionSpeakers.some(speaker => canStopBotGroupSpeaker(group, { ...speaker, botId: speaker.member.botId })) && group.round.canStop !== false;
   const autoOpenSpeaker = botGroupAutoOpenSpeaker(executionSpeakers);
   const stopSpeaker = [...executionSpeakers].reverse().find(speaker => group && canStopBotGroupSpeaker(group, { ...speaker, botId: speaker.member.botId }));
-  return <ThreadPanel inlineActions={false} panelRef={panelRef} resize={resize} onClose={onClose}
+  return <ThreadPanel inlineActions={false} embedded={embedded} panelRef={panelRef} resize={resize} onClose={onClose}
     leading={onBack ? (
       <Tip text={t(key('thread.backToList'))}>
         <Button variant="secondary" tone="quiet" size="md"
@@ -794,18 +814,16 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
         </Button>
       </Tip>
     ) : undefined}
-    actions={<>
-            {following !== undefined ? (
-              <Tip text={t(key(following ? 'thread.unfollowTip' : 'thread.followTip'))}>
-                <Button variant="secondary" tone="quiet" size="sm" aria-pressed={following} data-thread-follow=""
-                  className={cn('gap-1.5 px-2.5', following ? 'text-[var(--text-primary)]' : 'text-[var(--text-secondary)]')}
-                  onClick={() => void toggleFollowing()}>
-                  {following ? <BellRing size={14} aria-hidden /> : <Bell size={14} aria-hidden />}
-                  {t(key(following ? 'thread.following' : 'thread.follow'))}
-                </Button>
-              </Tip>
-            ) : null}
-        </>}>
+    actions={following !== undefined ? (
+      <Tip text={t(key(following ? 'thread.unfollowTip' : 'thread.followTip'))}>
+        <Button variant="secondary" tone="quiet" size="sm" aria-pressed={following} data-thread-follow=""
+          className={cn('gap-1.5 px-2.5', following ? 'text-[var(--text-primary)]' : 'text-[var(--text-secondary)]')}
+          onClick={() => void toggleFollowing()}>
+          {following ? <BellRing size={14} aria-hidden /> : <Bell size={14} aria-hidden />}
+          {t(key(following ? 'thread.following' : 'thread.follow'))}
+        </Button>
+      </Tip>
+    ) : undefined}>
         <div ref={scrollRef} onCopy={copyChatSelection} className="min-h-0 flex-1 overflow-y-auto px-5 pb-4 pt-3"
           onClickCapture={processScroll.onClickCapture}
           onWheel={event => navigateTimeline(() => processScroll.onWheel(event))}
