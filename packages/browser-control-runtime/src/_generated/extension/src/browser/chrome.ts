@@ -16,8 +16,8 @@ import {
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { getBrowserLaunchDisplayEnv } from "../../../../shim/chrome-launch-env.js";
 import { monitorChromeStartup } from "../../../../shim/chrome-startup.js";
+import { getBrowserLaunchDisplayEnv } from "../../../../shim/chrome-launch-env.js";
 import { loadJsonFile } from "../../../../shim/json-store.js";
 import { prepareOomScoreAdjustedSpawn } from "../../../../shim/process-runtime.js";
 import { normalizeOptionalString } from "../../../../shim/string-coerce-runtime.js";

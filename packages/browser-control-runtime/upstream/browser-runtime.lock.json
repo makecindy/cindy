@@ -28,6 +28,10 @@
     },
     {
       "file": "extension/src/browser/chrome.ts",
+      "desc": "share per-spawn Linux Xvfb display/XAUTHORITY env across pre-checks, args, and child spawn without mutating process.env"
+    },
+    {
+      "file": "extension/src/browser/chrome.ts",
       "desc": "read the selected managed Chrome profile for silent macOS startup"
     },
     {
@@ -144,7 +148,7 @@
     }
   ],
   "fileCount": 335,
-  "contentHash": "cf2f3fa3db0b3497df2e05d67c36a8c01dcf87b29db23a78bbabeb5e386117ef",
+  "contentHash": "d49752a52a166de13ecc361b9a0d549ac0975aa78b297c9c6838da28f3fc7e7f",
   "fsSafe": {
     "package": "@openclaw/fs-safe",
     "version": "0.4.0"

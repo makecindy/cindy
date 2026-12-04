@@ -2686,8 +2686,10 @@ function main() {
   console.log('[browser-runtime] downloading repo tarball...');
   shHide(`gh api repos/${repoSlug}/tarball/${commit} > ${JSON.stringify(tar)}`);
   // extract extensions/browser + the two workspace pkgs + the src/ leaf areas
+  // GNU tar on Linux requires --wildcards for glob members; BSD tar on macOS enables them by default.
+  const tarWildcards = process.platform === 'linux' ? '--wildcards ' : '';
   shHide(
-    `tar -xzf ${JSON.stringify(tar)} -C ${JSON.stringify(tmp)} --strip-components=1 ` +
+    `tar -xzf ${JSON.stringify(tar)} -C ${JSON.stringify(tmp)} --strip-components=1 ${tarWildcards}` +
       `'*/extensions/browser' '*/packages/net-policy/src' '*/packages/normalization-core/src' '*/src/infra' '*/src/security' '*/src/config'`,
   );
   const repoTmp = tmp; // strip-components=1 lands repo content directly under tmp
