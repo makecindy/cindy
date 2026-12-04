@@ -1199,6 +1199,32 @@ describe('plugin model price quotes', () => {
     expect(entries['sonnet'].map((q) => q.inputPerMtok)).toEqual([3]);
   });
 
+  it('keeps dated non-Claude ids unlisted and prefers the hinted provider for family aliases', async () => {
+    const f = fixture();
+    const registry = () => ({
+      schemaVersion: 5,
+      models: [{
+        routes: [
+          { providerId: 'gateway-x', modelId: 'claude-sonnet-4-6', agents: ['claude-code'], referencePrices: [price(9)] },
+          { providerId: 'anthropic', modelId: 'claude-sonnet-4-6', agents: ['claude-code'], referencePrices: [price(3)] },
+          { providerId: 'vendor', modelId: 'foo', agents: ['pi'], referencePrices: [price(1)] },
+        ],
+      }],
+    });
+    const entries = Object.fromEntries(
+      body(await pricesCall(f, ['vendor/foo-20260701', 'anthropic/sonnet', 'sonnet'], 'quote', registry()))
+        .quotes.map((entry: { model: string; quotes: unknown[] }) => [entry.model, entry.quotes]),
+    );
+    // `vendor/foo-20260701` 不是 Claude id：日期尾不得回落到 vendor/foo 的价目，保持未收录。
+    expect(entries['vendor/foo-20260701']).toEqual([]);
+    // `anthropic/sonnet` 即使网关兄弟路由声明在前，也按 provider 提示命中 anthropic 的价目。
+    expect(entries['anthropic/sonnet'].map((q: { inputPerMtok: number }) => q.inputPerMtok)).toEqual([3]);
+    // 裸别名无 provider 提示：按宿主判法逐 provider 求候选。家族别名只在 anthropic 下展开
+    // （`modelPriceQuoteCandidates` 的既有规则），gateway-x/sonnet 在宿主里同样不命中，
+    // 通道不得比宿主更宽。
+    expect(entries['sonnet'].map((q: { inputPerMtok: number }) => q.inputPerMtok)).toEqual([3]);
+  });
+
   it('keeps the engine dimension when engines carry different tariffs', async () => {
     const f = fixture();
     const split = {

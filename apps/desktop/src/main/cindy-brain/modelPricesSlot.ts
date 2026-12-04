@@ -1,4 +1,4 @@
-import { providerReferencePriceQuote } from '../../shared/modelPriceQuote.js';
+import { modelPriceQuoteCandidates, providerReferencePriceQuote } from '../../shared/modelPriceQuote.js';
 import type { ModelPriceQuote } from '../../shared/regionalMoney.js';
 import type { ModelRegistry } from '@cindy/model-providers';
 import {
@@ -26,14 +26,6 @@ export type PluginModelPricesSnapshot = GhostModelPricesSnapshot;
 const ENGINE_AGENTS = ['claude-code', 'codex'] as const;
 type EngineAgent = (typeof ENGINE_AGENTS)[number];
 const PI_AGENT = 'pi';
-/**
- * Historical Claude sessions can report a bare family alias. The registry
- * preserves server-curated route order, so the first matching
- * `claude-<family>-` route is the current family — same rule as
- * `getModelPriceQuote` in `shared/modelPriceQuote.ts`.
- */
-const FAMILY_ALIASES = new Set(['opus', 'sonnet', 'haiku']);
-
 /**
  * 投影层：把公开 registry 参考价层 (`getActiveCatalog().modelRegistry`) 展开成
  * `@cindy/plugin-protocol` 的 `GhostModelPrice*` wire 契约。刻意不经过
@@ -120,11 +112,21 @@ function projectQuote(
  * 目录索引：modelId（小写） -> 该模型的公开参考价，按引擎展开。
  * 同一份价目在多个引擎下命中时合并 `agents`；价目不同则分别成条。
  */
+/**
+ * 报价索引：`byModel` 按小写 modelId 分桶；`routeModelIds` 保留每个 provider 的路由
+ * id 声明序，供宿主 `modelPriceQuoteCandidates` 做家族别名回落（它取声明序首条
+ * 作为服务端策展的当前家族，顺序本身就是语义，不能丢）。
+ */
+interface QuoteIndex {
+  byModel: Map<string, PluginModelPriceQuote[]>;
+  routeModelIds: Map<string, string[]>;
+}
+
 function collectQuotes(
   registry: ModelRegistry | null | undefined,
   at: string,
-): Map<string, PluginModelPriceQuote[]> {
-  const index = new Map<string, PluginModelPriceQuote[]>();
+): QuoteIndex {
+  const index: QuoteIndex = { byModel: new Map(), routeModelIds: new Map() };
   if (!registry) return index;
   for (const entry of registry.models ?? []) {
     for (const route of entry.routes ?? []) {
@@ -157,8 +159,12 @@ function collectQuotes(
         if (hit) hit.agents.add(resolution.label);
         else grouped.set(key, { quote: projected, agents: new Set([resolution.label]) });
       }
+      // 记下声明序（同一 provider/modelId 多 route 只记一次，保持首次出现位置）。
+      const declared = index.routeModelIds.get(providerId) ?? [];
+      if (!declared.includes(modelId)) declared.push(modelId);
+      index.routeModelIds.set(providerId, declared);
       const bucketKey = modelId.toLowerCase();
-      const bucket = index.get(bucketKey) ?? [];
+      const bucket = index.byModel.get(bucketKey) ?? [];
       for (const { quote, agents } of grouped.values()) {
         // 同一 provider/模型可能分在多个 route 条目上（各自服务不同引擎），价目
         // 相同时必须合并 agents，否则查某个引擎的订阅方会看不到匹配的价目。
@@ -174,7 +180,7 @@ function collectQuotes(
           bucket.push({ ...quote, agents: [...agents].sort() });
         }
       }
-      index.set(bucketKey, bucket);
+      index.byModel.set(bucketKey, bucket);
     }
   }
   return index;
@@ -204,32 +210,37 @@ export function resolvePluginModelPrices(
     // （`a/b/c` → `b/c`），避免把多层模型名削成尾段后串号。
     const providerHint = separator > 0 ? name.slice(0, separator) : '';
     const bare = separator > 0 ? name.slice(separator + 1) : '';
-    const base = bare || name;
-    const candidates = bare ? [name, bare] : [name];
-    // Claude Code can report a dated wire id although the registry route uses
-    // the stable id (`-YYYYMMDD` suffix); normalize like the host's Anthropic
-    // pricing rule instead of silently reporting an existing model as unknown.
-    const undated = /-\d{8}$/.test(base) ? base.slice(0, -9) : '';
-    if (undated && !candidates.includes(undated)) candidates.push(undated);
+    // 先按完整 key 查：原样，以及只剥最外一层前缀（`a/b/c` → `b/c`；剥后的 `b/c`
+    // 可能本身就是目录里的 modelId，不能再往下剥，否则多层模型名会被削成尾段串号）。
+    const keys = bare ? [name, bare] : [name];
+    // 再在每个 key 上跑宿主的 provider 级回落（`chatgpt/` 前缀、Claude 日期尾 wire id、
+    // 家族别名）——全部来自 `modelPriceQuoteCandidates`，与 `getModelPriceQuote` 是
+    // 同一份判法。那份规则只看 provider 不看模型名，所以必须按 provider 逐个求候选；
+    // 带 provider 提示时只在提示命中的报价里解析，提示未命中目录就如实报未收录。
+    const hint = providerHint.toLowerCase();
+    const hintedProviders = [...index.routeModelIds.keys()].filter(
+      (providerId) => providerId.toLowerCase() === hint,
+    );
+    // provider 提示命中目录 → 只在命中的 provider 里解析；提示未命中（如 `x/vendor/glm-5.3-flash`
+    // 的 `x`）→ 退回全 provider，让 `vendor/glm-5.3-flash` 作为整串 modelId 仍可命中。
+    const providers =
+      hintedProviders.length > 0 ? hintedProviders : [...index.routeModelIds.keys()];
+    const restrict = hintedProviders.length > 0;
     let hits: PluginModelPriceQuote[] = [];
-    for (const candidate of candidates) {
-      const found = index.get(candidate) ?? [];
-      if (found.length === 0) continue;
-      const sameProvider = providerHint
-        ? found.filter((quote) => quote.providerId.toLowerCase() === providerHint)
-        : [];
-      hits = sameProvider.length > 0 ? sameProvider : found;
-      break;
-    }
-    if (hits.length === 0 && FAMILY_ALIASES.has(base)) {
-      for (const route of index.keys()) {
-        if (!route.startsWith(`claude-${base}-`)) continue;
-        const found = index.get(route) ?? [];
-        if (found.length > 0) {
-          hits = found;
+    for (const key of keys) {
+      for (const providerId of providers) {
+        const candidates = modelPriceQuoteCandidates(providerId, key, index.routeModelIds.get(providerId));
+        for (const candidate of candidates) {
+          const found = (index.byModel.get(candidate.toLowerCase()) ?? [])
+            .filter((quote) => quote.providerId === providerId);
+          if (found.length === 0) continue;
+          hits = restrict ? found : [...hits, ...found];
           break;
         }
       }
+      // 提示命中目录时第一个命中的 key 即止；否则把所有 key、所有 provider 的报价
+      // 聚合返回，调用方才能按自己实际使用的连接取价。
+      if (hits.length > 0 && restrict) break;
     }
     return { model: name, quotes: sortQuotes(hits) };
   });
