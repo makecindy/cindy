@@ -151,7 +151,20 @@
         "failed": "No se pudo actualizar Cindy en «{{name}}»."
       }
     },
-    "systemSection": "Sistema y versión"
+    "systemSection": "Sistema y versión",
+    "wol": {
+      "wakeButton": "Activar",
+      "wakeA11y": "Activar {{name}} por LAN",
+      "wakingShort": "Activando…",
+      "waitingShort": "Esperando…",
+      "feedback": {
+        "alreadyOnline": "“{{name}}” ya está en línea.",
+        "proxyUpdateRequired": "Actualiza Cindy en un equipo en línea de la misma LAN para usar Wake-on-LAN.",
+        "rateLimited": "Demasiadas solicitudes de activación. Espera un momento e inténtalo de nuevo.",
+        "noLanProxy": "No hay ningún equipo con Cindy en línea en la misma LAN capaz de activar este dispositivo.",
+        "failed": "No se pudo activar “{{name}}”."
+      }
+    }
   },
   "common": {
     "cancel": "Cancelar",

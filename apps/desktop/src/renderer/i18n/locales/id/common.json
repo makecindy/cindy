@@ -7905,7 +7905,8 @@
         "deleteFailed": "Gagal menghapus",
         "disconnected": "Semua koneksi jarak jauh diputus",
         "disconnectFailed": "Gagal memutus koneksi jarak jauh",
-        "remoteSessionEnded": "Perangkat jarak jauh mengakhiri sesi ini"
+        "remoteSessionEnded": "Perangkat jarak jauh mengakhiri sesi ini",
+        "remotePowerControlToggleFailed": "Gagal memperbarui pengaturan tidur dan mulai ulang jarak jauh"
       },
       "control": "Kontrol",
       "standbyHint": "Instans Cindy lain di komputer ini sedang memakai koneksi jarak jauh. Tutup instans itu, dan instans ini akan mengambil alih otomatis.",
@@ -7984,6 +7985,31 @@
         "activityTasksAndBackground_one": "Saat ini ada {{count}} tugas dan proses latar belakang (perintah, pembuatan, atau jadwal). Tugas percakapan dapat dilanjutkan setelah pembaruan, sedangkan perintah latar belakang dan pembuatan yang sedang berjalan akan dihentikan.",
         "activityTasksAndBackground_other": "Saat ini ada {{count}} tugas dan proses latar belakang (perintah, pembuatan, atau jadwal). Tugas percakapan dapat dilanjutkan setelah pembaruan, sedangkan perintah latar belakang dan pembuatan yang sedang berjalan akan dihentikan.",
         "activityBackgroundOnly": "Tidak ada tugas percakapan yang berlangsung, tetapi perintah latar belakang, pembuatan, atau tugas terjadwal sedang aktif dan akan dihentikan saat mulai ulang."
+      },
+      "remotePowerControl": "Izinkan tidur dan mulai ulang jarak jauh",
+      "remotePowerControlHint": "Nonaktif secara default untuk mencegah gangguan daya yang tidak disengaja. Jika diaktifkan, perangkat lain di akun Anda dapat meminta komputer ini masuk mode tidur atau mulai ulang setelah konfirmasi. Wake-on-LAN tetap berfungsi tanpa mengaktifkan ini.",
+      "wol": {
+        "wakeButton": "Bangunkan",
+        "wakeAria": "Bangunkan {{name}} melalui LAN",
+        "waking": "Membangunkan…",
+        "waitingOnline": "Menunggu…",
+        "sent": "Paket Wake-on-LAN dikirim ke “{{name}}”. Menunggu kembali online…",
+        "alreadyOnline": "“{{name}}” sudah online.",
+        "proxyUpdateRequired": "Perbarui Cindy di komputer online pada LAN yang sama untuk menggunakan Wake-on-LAN.",
+        "rateLimited": "Terlalu banyak permintaan bangun. Tunggu sebentar lalu coba lagi.",
+        "noLanProxy": "Tidak ada komputer Cindy online di LAN yang sama untuk membangunkan perangkat ini.",
+        "failed": "Tidak dapat membangunkan “{{name}}”.",
+        "sleepButton": "Tidurkan",
+        "sleepAria": "Tidurkan {{name}}",
+        "sleepConfirmTitle": "Tidurkan “{{name}}”?",
+        "sleepConfirmDescription": "“{{name}}” akan masuk mode tidur dan menjeda koneksi jarak jauh yang aktif. Tugas yang sedang berjalan mungkin terganggu.",
+        "sleepConfirmAction": "Tidurkan",
+        "sleepSent": "Perintah tidur dikirim ke “{{name}}”.",
+        "sleepDisabled": "Mode tidur jarak jauh dinonaktifkan di “{{name}}”.",
+        "sleepFailed": "Tidak dapat menidurkan “{{name}}”.",
+        "trustedProxy": "Bantu bangun",
+        "trustedProxyAria": "Izinkan {{name}} menyimpan info jaringan Wake-on-LAN komputer ini",
+        "trustedProxyFailed": "Gagal memperbarui otorisasi bantuan Wake-on-LAN."
       }
     },
     "imBot": {

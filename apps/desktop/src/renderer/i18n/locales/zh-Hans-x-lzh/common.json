@@ -7863,7 +7863,8 @@
         "deleteFailed": "删除未成",
         "disconnected": "诸远程连接已断",
         "disconnectFailed": "断开远程连接未成",
-        "remoteSessionEnded": "远程设备已结此远程差事"
+        "remoteSessionEnded": "远程设备已结此远程差事",
+        "remotePowerControlToggleFailed": "更易遥眠重启之设未成"
       },
       "control": "控",
       "standbyHint": "此机另一 Cindy 实例方用远程连接。阖之后，此实例将自行接管。",
@@ -7942,6 +7943,31 @@
         "activityTasksAndBackground_one": "此机方有 {{count}} 项事务在行，兼有幕后指令、生成或定时之务。对话事务可于更新后复续，幕后指令与在途生成则径止。",
         "activityTasksAndBackground_other": "此机方有 {{count}} 项事务在行，兼有幕后指令、生成或定时之务。对话事务可于更新后复续，幕后指令与在途生成则径止。",
         "activityBackgroundOnly": "此机无在行对话事务，然有幕后指令、生成或定时之务方行，重启将径止之。"
+      },
+      "remotePowerControl": "允许远程休眠与重启",
+      "remotePowerControlHint": "默认关闭，防止意外断电或中断运行中的任务。开启后，同账号下的其他设备经二次确认可请求本机休眠或重启；远程唤醒（WOL）无需开启此开关。",
+      "wol": {
+        "wakeButton": "远程唤醒",
+        "wakeAria": "通过局域网远程唤醒 {{name}}",
+        "waking": "唤醒中…",
+        "waitingOnline": "候其上线…",
+        "sent": "已向“{{name}}”发唤醒包，候其上线…",
+        "alreadyOnline": "“{{name}}”已在线。",
+        "proxyUpdateRequired": "请先升级同一局域网内在线电脑上的 Cindy，再使用局域网远程唤醒。",
+        "rateLimited": "操作过于频繁，请稍后再试。",
+        "noLanProxy": "当前同一局域网内没有可用的在线 Cindy 电脑可唤醒该设备。",
+        "failed": "未能唤醒“{{name}}”。",
+        "sleepButton": "远程休眠",
+        "sleepAria": "让 {{name}} 进入休眠",
+        "sleepConfirmTitle": "让“{{name}}”进入休眠？",
+        "sleepConfirmDescription": "“{{name}}”将立即进入休眠并暂停远程连接，正在运行的任务可能会被中断。",
+        "sleepConfirmAction": "确认休眠",
+        "sleepSent": "已向“{{name}}”发送休眠指令。",
+        "sleepDisabled": "“{{name}}”未开启允许远程休眠与重启。",
+        "sleepFailed": "未能让“{{name}}”进入休眠。",
+        "trustedProxy": "代唤之机",
+        "trustedProxyAria": "许 {{name}} 存本机网口之籍以代发唤醒",
+        "trustedProxyFailed": "更易代唤授权未成。"
       }
     },
     "imBot": {

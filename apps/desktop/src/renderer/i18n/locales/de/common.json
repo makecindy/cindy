@@ -7909,7 +7909,8 @@
         "deleteFailed": "Löschen fehlgeschlagen",
         "disconnected": "Alle Remote-Verbindungen getrennt",
         "disconnectFailed": "Remote-Verbindung konnte nicht getrennt werden",
-        "remoteSessionEnded": "Das entfernte Gerät hat diese Sitzung beendet"
+        "remoteSessionEnded": "Das entfernte Gerät hat diese Sitzung beendet",
+        "remotePowerControlToggleFailed": "Einstellung für Ruhezustand und Neustart aus der Ferne konnte nicht aktualisiert werden"
       },
       "control": "Steuern",
       "standbyHint": "Eine andere Cindy-Instanz auf diesem Computer verwendet die Remote-Verbindung. Schließe sie, damit diese Instanz automatisch übernimmt.",
@@ -7988,6 +7989,31 @@
         "activityTasksAndBackground_one": "Derzeit laufen {{count}} Aufgabe sowie Hintergrundarbeit (Befehle, Generierung oder Zeitpläne). Die Aufgabe lässt sich nach dem Update fortsetzen; Hintergrundbefehle und laufende Generierungen werden beendet.",
         "activityTasksAndBackground_other": "Derzeit laufen {{count}} Aufgaben sowie Hintergrundarbeit (Befehle, Generierung oder Zeitpläne). Aufgaben lassen sich nach dem Update fortsetzen; Hintergrundbefehle und laufende Generierungen werden beendet.",
         "activityBackgroundOnly": "Es laufen keine Gesprächsaufgaben, aber Hintergrundbefehle, Generierungen oder geplante Läufe sind aktiv und werden beim Neustart beendet."
+      },
+      "remotePowerControl": "Ruhezustand und Neustart aus der Ferne erlauben",
+      "remotePowerControlHint": "Standardmäßig deaktiviert, um versehentliche Unterbrechungen zu vermeiden. Wenn aktiviert, können andere Geräte deines Kontos nach Bestätigung den Ruhezustand oder Neustart dieses Computers anfordern. Wake-on-LAN funktioniert ohne diese Option.",
+      "wol": {
+        "wakeButton": "Aufwecken",
+        "wakeAria": "{{name}} über LAN aufwecken",
+        "waking": "Wecke auf…",
+        "waitingOnline": "Warte…",
+        "sent": "Wake-on-LAN-Paket an „{{name}}“ gesendet. Warte auf Verbindung…",
+        "alreadyOnline": "„{{name}}“ ist bereits online.",
+        "proxyUpdateRequired": "Aktualisiere Cindy auf einem Online-Computer im selben LAN, um Wake-on-LAN zu nutzen.",
+        "rateLimited": "Zu viele Aufweck-Anfragen. Bitte kurz warten und erneut versuchen.",
+        "noLanProxy": "Kein Online-Computer mit Cindy im selben LAN kann dieses Gerät derzeit aufwecken.",
+        "failed": "„{{name}}“ konnte nicht aufgeweckt werden.",
+        "sleepButton": "Ruhezustand",
+        "sleepAria": "{{name}} in den Ruhezustand versetzen",
+        "sleepConfirmTitle": "„{{name}}“ in den Ruhezustand versetzen?",
+        "sleepConfirmDescription": "„{{name}}“ wechselt in den Ruhezustand und pausiert aktive Fernverbindungen. Laufende Aufgaben können unterbrochen werden.",
+        "sleepConfirmAction": "In Ruhezustand",
+        "sleepSent": "Ruhezustand-Befehl an „{{name}}“ gesendet.",
+        "sleepDisabled": "Fern-Ruhezustand ist auf „{{name}}“ deaktiviert.",
+        "sleepFailed": "„{{name}}“ konnte nicht in den Ruhezustand versetzt werden.",
+        "trustedProxy": "Weck-Proxy",
+        "trustedProxyAria": "{{name}} erlauben, das Wake-on-LAN-Netzwerkprofil dieses Computers zu speichern",
+        "trustedProxyFailed": "Autorisierung des Weck-Proxys konnte nicht aktualisiert werden."
       }
     },
     "imBot": {

@@ -379,6 +379,14 @@ Claude Code／Pi 的非阻塞澄清恢复独立的 `ask_user_question_async`；P
 精确目标来自 `list_machines`。此入口只请求确认，不能远程改开关；原任务收到 enabled 后
 继续工作。未授权消息通道与普通远控命令分离，详情见 [机器能力](cindy-machines.md)。
 
+### 同局域网代理 WOL 远程唤醒（2026-12-03，提案，待维护者确认）
+
+用户可在桌面与手机设备列表通过同一局域网在线的同账号 Cindy 电脑唤醒离线电脑；Agent 对应提供
+`wake_machine` 工具，发现入口为 `devices.wol`，精确目标来自 `list_machines`（离线电脑附带
+`wol.canWake` 与可用代理列表）。共享任务访客拒绝；只接受当前账号已登记且已缓存合法单播 MAC 的
+电脑，不接受任意 MAC，旧代理端返回 `WOL_PROXY_UPDATE_REQUIRED` 并提示升级。详情见
+[机器能力](cindy-machines.md) 与 [局域网代理 WOL](../dev-rules/protocol-compatibility/device-link-wol.md)。
+
 ### GitHub App 自动任务（2026-11-11，测试）
 
 Desktop 来源选择与 `schedule_create/update` 共用 `source={preset:"github-app",repositories:["owner/repository"]}`

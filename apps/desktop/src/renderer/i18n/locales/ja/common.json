@@ -7863,7 +7863,8 @@
         "deleteFailed": "削除に失敗しました",
         "disconnected": "すべてのリモート接続を切断しました",
         "disconnectFailed": "リモート接続の切断に失敗しました",
-        "remoteSessionEnded": "リモートデバイスがこのセッションを終了しました"
+        "remoteSessionEnded": "リモートデバイスがこのセッションを終了しました",
+        "remotePowerControlToggleFailed": "リモートスリープ・再起動設定の更新に失敗しました"
       },
       "control": "操作",
       "standbyHint": "このパソコンの別の Cindy インスタンスがリモート接続を使用しています。それを閉じると、このインスタンスが自動的に引き継ぎます。",
@@ -7942,6 +7943,31 @@
         "activityTasksAndBackground_one": "現在 {{count}} 件のタスクと、バックグラウンドコマンド・生成・スケジュール処理が進行中です。会話タスクは更新後に再開できますが、バックグラウンドコマンドや生成処理は停止されます。",
         "activityTasksAndBackground_other": "現在 {{count}} 件のタスクと、バックグラウンドコマンド・生成・スケジュール処理が進行中です。会話タスクは更新後に再開できますが、バックグラウンドコマンドや生成処理は停止されます。",
         "activityBackgroundOnly": "進行中の会話タスクはありませんが、バックグラウンドコマンド・生成・スケジュール処理が動作中のため、再起動すると停止されます。"
+      },
+      "remotePowerControl": "リモートスリープと再起動を許可",
+      "remotePowerControlHint": "誤操作による電源断を防ぐためデフォルトではオフです。オンにすると、同じアカウントの他のデバイスが確認後にこのコンピューターのスリープや再起動を要求できます。Wake-on-LAN にはこの設定は不要です。",
+      "wol": {
+        "wakeButton": "リモート起動",
+        "wakeAria": "LAN 経由で {{name}} を起動",
+        "waking": "起動中…",
+        "waitingOnline": "接続待ち…",
+        "sent": "「{{name}}」に Wake-on-LAN パケットを送信しました。オンラインになるのを待っています…",
+        "alreadyOnline": "「{{name}}」はすでにオンラインです。",
+        "proxyUpdateRequired": "Wake-on-LAN を使用するには、同じ LAN 内のオンラインコンピューターの Cindy をアップデートしてください。",
+        "rateLimited": "起動リクエストが多すぎます。しばらくしてから再試行してください。",
+        "noLanProxy": "同じ LAN 内にこのデバイスを起動できるオンラインの Cindy コンピューターがありません。",
+        "failed": "「{{name}}」を起動できませんでした。",
+        "sleepButton": "スリープ",
+        "sleepAria": "{{name}} をスリープ状態にする",
+        "sleepConfirmTitle": "「{{name}}」をスリープしますか？",
+        "sleepConfirmDescription": "「{{name}}」はスリープ状態になり、リモート接続が一時停止されます。実行中のタスクが中断される場合があります。",
+        "sleepConfirmAction": "スリープにする",
+        "sleepSent": "「{{name}}」にスリープ指示を送信しました。",
+        "sleepDisabled": "「{{name}}」ではリモートスリープが無効になっています。",
+        "sleepFailed": "「{{name}}」をスリープできませんでした。",
+        "trustedProxy": "起動プロキシ",
+        "trustedProxyAria": "{{name}} にこのコンピューターの Wake-on-LAN ネットワーク情報のキャッシュを許可",
+        "trustedProxyFailed": "起動プロキシの認可更新に失敗しました。"
       }
     },
     "imBot": {

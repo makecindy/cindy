@@ -7863,7 +7863,8 @@
         "deleteFailed": "刪除失敗",
         "disconnected": "已斷開所有遠端連線",
         "disconnectFailed": "斷開遠端連線失敗",
-        "remoteSessionEnded": "遠端裝置已結束該遠端任務"
+        "remoteSessionEnded": "遠端裝置已結束該遠端任務",
+        "remotePowerControlToggleFailed": "更新遠端休眠與重新啟動設定失敗"
       },
       "control": "控制",
       "standbyHint": "本機另一個 Cindy 執行個體正在使用遠端連線。關閉它後，此執行個體會自動接管。",
@@ -7942,6 +7943,31 @@
         "activityTasksAndBackground_one": "目前有 {{count}} 個正在進行的任務，以及背景指令、生成或排程任務。對話任務可在更新後點擊「繼續任務」恢復，但背景指令與進行中的生成會被直接中止。",
         "activityTasksAndBackground_other": "目前有 {{count}} 個正在進行的任務，以及背景指令、生成或排程任務。對話任務可在更新後點擊「繼續任務」恢復，但背景指令與進行中的生成會被直接中止。",
         "activityBackgroundOnly": "目前沒有進行中的對話任務，但有背景指令、生成或排程任務正在執行，重啟會直接中止它們。"
+      },
+      "remotePowerControl": "允許遠端休眠與重新啟動",
+      "remotePowerControlHint": "預設關閉，以防意外斷電或中斷執行中的任務。開啟後，同帳號下的其他裝置經二次確認可請求本機休眠或重新啟動；遠端喚醒（WOL）無需開啟此開關。",
+      "wol": {
+        "wakeButton": "遠端喚醒",
+        "wakeAria": "透過區域網路遠端喚醒 {{name}}",
+        "waking": "喚醒中…",
+        "waitingOnline": "等待上線…",
+        "sent": "已向「{{name}}」傳送喚醒封包，正在等待上線…",
+        "alreadyOnline": "「{{name}}」已上線。",
+        "proxyUpdateRequired": "請先升級同一區域網路內上線電腦的 Cindy，再使用區域網路遠端喚醒。",
+        "rateLimited": "操作過於頻繁，請稍後再試。",
+        "noLanProxy": "目前同一區域網路內沒有可用的上線 Cindy 電腦可喚醒此裝置。",
+        "failed": "無法喚醒「{{name}}」。",
+        "sleepButton": "遠端休眠",
+        "sleepAria": "讓 {{name}} 進入休眠",
+        "sleepConfirmTitle": "讓「{{name}}」進入休眠？",
+        "sleepConfirmDescription": "「{{name}}」將立即進入休眠並暫停遠端連線，執行中的任務可能會被中斷。",
+        "sleepConfirmAction": "確認休眠",
+        "sleepSent": "已向「{{name}}」傳送休眠指令。",
+        "sleepDisabled": "「{{name}}」未開啟允許遠端休眠與重新啟動。",
+        "sleepFailed": "無法讓「{{name}}」進入休眠。",
+        "trustedProxy": "代發喚醒",
+        "trustedProxyAria": "允許 {{name}} 快取本機網卡資訊以代發區域網路喚醒",
+        "trustedProxyFailed": "更新代發喚醒授權失敗。"
       }
     },
     "imBot": {

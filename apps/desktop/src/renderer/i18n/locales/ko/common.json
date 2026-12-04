@@ -7863,7 +7863,8 @@
         "deleteFailed": "삭제에 실패했습니다",
         "disconnected": "모든 원격 연결을 끊었습니다",
         "disconnectFailed": "원격 연결 끊기에 실패했습니다",
-        "remoteSessionEnded": "원격 기기가 이 세션을 종료했습니다"
+        "remoteSessionEnded": "원격 기기가 이 세션을 종료했습니다",
+        "remotePowerControlToggleFailed": "원격 절전 및 재시작 설정을 업데이트하지 못했습니다"
       },
       "control": "제어",
       "standbyHint": "이 컴퓨터의 다른 Cindy 인스턴스가 원격 연결을 사용하고 있습니다. 그것을 닫으면 이 인스턴스가 자동으로 이어받습니다.",
@@ -7942,6 +7943,31 @@
         "activityTasksAndBackground_one": "현재 {{count}}개의 작업과 백그라운드 명령·생성·예약 작업이 진행 중입니다. 대화 작업은 업데이트 후 이어갈 수 있지만 백그라운드 명령과 진행 중인 생성은 중단됩니다.",
         "activityTasksAndBackground_other": "현재 {{count}}개의 작업과 백그라운드 명령·생성·예약 작업이 진행 중입니다. 대화 작업은 업데이트 후 이어갈 수 있지만 백그라운드 명령과 진행 중인 생성은 중단됩니다.",
         "activityBackgroundOnly": "진행 중인 대화 작업은 없지만 백그라운드 명령·생성·예약 작업이 실행 중이며, 재시작 시 중단됩니다."
+      },
+      "remotePowerControl": "원격 절전 및 재시작 허용",
+      "remotePowerControlHint": "실수로 전원이 꺼지는 것을 방지하기 위해 기본적으로 꺼져 있습니다. 켜면 같은 계정의 다른 기기가 확인 후 이 컴퓨터의 절전 또는 재시작을 요청할 수 있습니다. Wake-on-LAN은 이 설정 없이도 작동합니다.",
+      "wol": {
+        "wakeButton": "원격 깨우기",
+        "wakeAria": "LAN으로 {{name}} 깨우기",
+        "waking": "깨우는 중…",
+        "waitingOnline": "연결 대기 중…",
+        "sent": "“{{name}}”에 Wake-on-LAN 패킷을 보냈습니다. 온라인 상태가 되기를 기다리는 중…",
+        "alreadyOnline": "“{{name}}”이(가) 이미 온라인 상태입니다.",
+        "proxyUpdateRequired": "Wake-on-LAN을 사용하려면 같은 LAN의 온라인 컴퓨터에서 Cindy를 업데이트하세요.",
+        "rateLimited": "요청이 너무 많습니다. 잠시 후 다시 시도하세요.",
+        "noLanProxy": "같은 LAN에서 이 기기를 깨울 수 있는 온라인 Cindy 컴퓨터가 없습니다.",
+        "failed": "“{{name}}”을(를) 깨우지 못했습니다.",
+        "sleepButton": "원격 절전",
+        "sleepAria": "{{name}}을(를) 절전 모드로 전환",
+        "sleepConfirmTitle": "“{{name}}”을(를) 절전 모드로 전환할까요?",
+        "sleepConfirmDescription": "“{{name}}”이(가) 절전 모드로 들어가고 원격 연결이 일시 중지됩니다. 실행 중인 작업이 중단될 수 있습니다.",
+        "sleepConfirmAction": "절전 모드로 전환",
+        "sleepSent": "“{{name}}”에 절전 명령을 보냈습니다.",
+        "sleepDisabled": "“{{name}}”에서 원격 절전이 꺼져 있습니다.",
+        "sleepFailed": "“{{name}}”을(를) 절전 모드로 전환하지 못했습니다.",
+        "trustedProxy": "깨우기 프록시",
+        "trustedProxyAria": "{{name}}이(가) 이 컴퓨터의 Wake-on-LAN 네트워크 정보를 캐시하도록 허용",
+        "trustedProxyFailed": "깨우기 프록시 권한을 업데이트하지 못했습니다."
       }
     },
     "imBot": {

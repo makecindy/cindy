@@ -151,7 +151,20 @@
         "failed": "Could not update Cindy on “{{name}}”."
       }
     },
-    "systemSection": "System & version"
+    "systemSection": "System & version",
+    "wol": {
+      "wakeButton": "Wake",
+      "wakeA11y": "Wake {{name}} over LAN",
+      "wakingShort": "Waking…",
+      "waitingShort": "Waiting…",
+      "feedback": {
+        "alreadyOnline": "“{{name}}” is already online.",
+        "proxyUpdateRequired": "Update Cindy on an online computer in the same LAN to enable Wake-on-LAN.",
+        "rateLimited": "Too many wake requests. Wait a moment and try again.",
+        "noLanProxy": "No online Cindy computer in the same LAN can wake this device right now.",
+        "failed": "Could not wake “{{name}}”."
+      }
+    }
   },
   "common": {
     "cancel": "Cancel",
