@@ -728,10 +728,7 @@ async function cleanupWorktrees(
   const cleanStaleStoreRecords = async (matching: ReturnType<typeof store.getAll>) => {
     try {
       for (const meta of matching) {
-        const current = store.get(meta.sessionId);
-        if (current?.path === meta.path && current.generation === meta.generation) {
-          await store.del(meta.sessionId);
-        }
+        await store.del(meta.sessionId, meta);
       }
     } catch {
       // Non-fatal: store sync cleanup failure does not undo directory removal.
