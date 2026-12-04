@@ -43,7 +43,8 @@
  *   不依赖 React 渲染。Hook 只做 `useState` + 持久化副作用。
  */
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useStableCallback } from '@/hooks/useStableCallback';
 
 import { parsePluginSessionFilter, type PluginSessionFilter, type PluginSessionSource } from '@cindy/maker-shared/mcp-apps';
 import { useTaskListMode, type TaskListMode } from '@/hooks/useTaskListMode';
@@ -304,11 +305,11 @@ export function useSidebarPluginSources(ownerId: string | null) {
   const [pluginFilterState, setPluginFilterState] = useState<{ key: string; value: PluginSessionFilter }>();
   const pluginSources = useMemo(() => pluginFilterState?.key === pluginSourceKey
     ? pluginFilterState.value : loadPluginSources(pluginSourceKey), [pluginSourceKey, pluginFilterState]);
-  const setPluginSources = useCallback((value: PluginSessionFilter) => {
+  const setPluginSources = useStableCallback((value: PluginSessionFilter) => {
     setPluginFilterState({ key: pluginSourceKey, value });
     try { localStorage.setItem(pluginSourceKey, JSON.stringify(value)); }
     catch { /* The in-memory selection remains usable. */ }
-  }, [pluginSourceKey]);
+  });
   return useMemo(() => ({ pluginSources, setPluginSources }), [pluginSources, setPluginSources]);
 }
 
@@ -323,20 +324,20 @@ export function useSidebarFilter(
 } {
   const { mode } = useTaskListMode();
   const [hideAutomations, setHideAutomationsState, inboxHideAutomations] = useModeFilterState(mode, loadHideAutomations);
-  const setHideAutomations = useCallback((hide: boolean) => {
+  const setHideAutomations = useStableCallback((hide: boolean) => {
     setHideAutomationsState(hide);
     persistHideAutomations(hide, mode);
-  }, [mode, setHideAutomationsState]);
+  });
   const [hideIm, setHideImState, inboxHideIm] = useModeFilterState(mode, loadHideIm);
-  const setHideIm = useCallback((hide: boolean) => {
+  const setHideIm = useStableCallback((hide: boolean) => {
     setHideImState(hide);
     persistHideIm(hide, mode);
-  }, [mode, setHideImState]);
+  });
   const [hideTaskCreated, setHideTaskCreatedState, inboxHideTaskCreated] = useModeFilterState(mode, loadHideTaskCreated);
-  const setHideTaskCreated = useCallback((hide: boolean) => {
+  const setHideTaskCreated = useStableCallback((hide: boolean) => {
     setHideTaskCreatedState(hide);
     persistHideTaskCreated(hide, mode);
-  }, [mode, setHideTaskCreatedState]);
+  });
   const ownerId = initialSnapshot.dataOwnerId;
   const pluginSources = pluginSourceControls?.pluginSources ?? 'all';
   const setPluginSources = pluginSourceControls?.setPluginSources;
@@ -351,29 +352,27 @@ export function useSidebarFilter(
   const [status, setStatusState] = useState<FilterStatus>(() => loadStatus());
   const [projects, setProjectsState, inboxProjects] = useModeFilterState(mode, scope => loadProjects(ownerId, scope));
   const [storedCreators, setCreators, inboxStoredCreators] = useModeFilterState(mode, scope => loadCreators(ownerId, scope));
-  const normalizeCreators = useCallback((selected: FilterCreators): FilterCreators =>
-    normalizeTaskCreators(selected, creatorOptions), [creatorOptions]);
-  const creators = useMemo(() => normalizeCreators(storedCreators), [normalizeCreators, storedCreators]);
+  const creators = useMemo(() => normalizeTaskCreators(storedCreators, creatorOptions), [storedCreators, creatorOptions]);
   useEffect(() => {
     if (creators === storedCreators) return;
     setCreators(creators);
     persistCreators(creators, ownerId, mode);
   }, [creators, storedCreators, ownerId, mode, setCreators]);
-  const toggleCreator = useCallback((key: string) => {
+  const toggleCreator = useStableCallback((key: string) => {
     setCreators(previous => {
-      const next = nextCreatorsAfterToggle(normalizeCreators(previous), key);
+      const next = nextCreatorsAfterToggle(normalizeTaskCreators(previous, creatorOptions), key);
       persistCreators(next, ownerId, mode);
       return next;
     });
-  }, [ownerId, normalizeCreators, mode, setCreators]);
-  const setCreatorsNone = useCallback(() => {
+  });
+  const setCreatorsNone = useStableCallback(() => {
     setCreators('none');
     persistCreators('none', ownerId, mode);
-  }, [ownerId, mode, setCreators]);
-  const setCreatorsAll = useCallback(() => {
+  });
+  const setCreatorsAll = useStableCallback(() => {
     setCreators('all');
     persistCreators('all', ownerId, mode);
-  }, [ownerId, mode, setCreators]);
+  });
   const [vendor, setVendorState, inboxVendor] = useModeFilterState(mode, loadVendor);
   const [lastActivity, setLastActivityState, inboxLastActivity] = useModeFilterState(mode, loadLastActivity);
   const [groupBy, setGroupByState] = useState<FilterGroupBy>(() => loadGroupBy());
@@ -391,18 +390,18 @@ export function useSidebarFilter(
   );
   const [pinnedSortBy, setPinnedSortByState] = useState(loadPinnedSortBy);
   const pinnedSortByRef = useRef(pinnedSortBy);
-  const applyPinnedSortBy = useCallback((next: PinnedSortBy) => {
+  const applyPinnedSortBy = useStableCallback((next: PinnedSortBy) => {
     if (next === pinnedSortByRef.current) return;
     pinnedSortByRef.current = next;
     // Sortable may have moved a card into another column. Restore its DOM
     // before React reconciles the newly sorted entries against their parents.
     cancelActiveSortable('[data-sortable-scope="pinned"]');
     setPinnedSortByState(next);
-  }, []);
-  const setPinnedSortBy = useCallback((next: PinnedSortBy) => {
+  });
+  const setPinnedSortBy = useStableCallback((next: PinnedSortBy) => {
     applyPinnedSortBy(next);
     persistPinnedSortBy(next);
-  }, [applyPinnedSortBy]);
+  });
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
       if (event.key === PINNED_SORT_BY_KEY || event.key === null) {
@@ -432,7 +431,7 @@ export function useSidebarFilter(
   const legacyMigrationStartedRef = useRef(false);
   const legacyMigrationPendingRef = useRef(loadedPinned.needsLegacyMigration);
 
-  const reconcilePinnedSnapshot = useCallback(
+  const reconcilePinnedSnapshot = useStableCallback(
     (
       next: readonly string[],
       nextOwnerStamp: DataOwnerPushStamp,
@@ -457,10 +456,9 @@ export function useSidebarFilter(
       latestPinnedOrderRef.current = snapshot;
       setManualPinnedOrderState((prev) => (sameStringArray(prev, snapshot) ? prev : snapshot));
     },
-    [ownerId, ownerStamp],
   );
 
-  const enqueuePinnedPersist = useCallback(
+  const enqueuePinnedPersist = useStableCallback(
     (
       mutation: SidebarPinnedOrderMutation,
       desiredOrder: readonly string[],
@@ -529,10 +527,9 @@ export function useSidebarFilter(
       pinnedWriteQueueRef.current = task.catch(() => undefined);
       return task;
     },
-    [ownerId, ownerStamp],
   );
 
-  const updatePinnedOrder = useCallback(
+  const updatePinnedOrder = useStableCallback(
     (
       updater: (current: readonly string[]) => string[],
       createMutation: (
@@ -547,7 +544,6 @@ export function useSidebarFilter(
       setManualPinnedOrderState(next);
       return enqueuePinnedPersist(createMutation(current, next), next);
     },
-    [enqueuePinnedPersist],
   );
 
   // Hidden projects are a main-process snapshot shared by every renderer.
@@ -589,45 +585,38 @@ export function useSidebarFilter(
     return unsubscribe;
   }, [enqueuePinnedPersist, ownerStamp, reconcilePinnedSnapshot]);
 
-  const setStatus = useCallback((s: FilterStatus) => {
+  const setStatus = useStableCallback((s: FilterStatus) => {
     setStatusState(s);
     persistStatus(s);
-  }, []);
+  });
 
-  const toggleProject = useCallback(
-    (workingDir: string) => {
+  const toggleProject = useStableCallback((workingDir: string) => {
       setProjectsState((prev) => {
         const next = nextProjectsAfterToggle(prev, workingDir, window.electronAPI.platform);
         if (next === prev) return prev;
         persistProjects(next, ownerId, mode);
         return next;
       });
-    },
-    [ownerId, mode, setProjectsState],
-  );
+    });
 
-  const ensureProjectIncluded = useCallback(
-    (workingDir: string) => {
+  const ensureProjectIncluded = useStableCallback((workingDir: string) => {
       setProjectsState((prev) => {
         const next = includeProjectInFilter(prev, workingDir, window.electronAPI.platform);
         if (next === prev) return prev;
         persistProjects(next, ownerId, mode);
         return next;
       });
-    },
-    [ownerId, mode, setProjectsState],
-  );
+    });
 
-  const setProjectsAll = useCallback(() => {
+  const setProjectsAll = useStableCallback(() => {
     setProjectsState((prev) => {
       if (prev === 'all') return prev;
       persistProjects('all', ownerId, mode);
       return 'all';
     });
-  }, [ownerId, mode, setProjectsState]);
+  });
 
-  const gc = useCallback(
-    (activeWorkingDirs: readonly string[]) => {
+  const gc = useStableCallback((activeWorkingDirs: readonly string[]) => {
       setProjectsState((prev) => {
         const next = gcProjectsAgainstActive(prev, activeWorkingDirs, window.electronAPI.platform);
         if (next === prev) return prev;
@@ -646,74 +635,72 @@ export function useSidebarFilter(
         persistManualProjectOrder(next, ownerId);
         return next;
       });
-    },
-    [ownerId, mode, setProjectsState],
-  );
+    });
 
   const projectsAsSet = useMemo<Set<string> | null>(
     () => (projects === 'all' ? null : new Set(projects)),
     [projects],
   );
 
-  const setVendor = useCallback((v: FilterVendor) => {
+  const setVendor = useStableCallback((v: FilterVendor) => {
     setVendorState(v);
     persistVendor(v, mode);
-  }, [mode, setVendorState]);
+  });
 
-  const toggleVendor = useCallback((key: string) => {
+  const toggleVendor = useStableCallback((key: string) => {
     setVendorState((previous) => {
       const next = nextVendorAfterToggle(previous, key);
       persistVendor(next, mode);
       return next;
     });
-  }, [mode, setVendorState]);
+  });
 
-  const setLastActivity = useCallback((next: FilterLastActivity) => {
+  const setLastActivity = useStableCallback((next: FilterLastActivity) => {
     setLastActivityState(next);
     persistLastActivity(next, mode);
-  }, [mode, setLastActivityState]);
+  });
 
-  const setGroupBy = useCallback((next: FilterGroupBy) => {
+  const setGroupBy = useStableCallback((next: FilterGroupBy) => {
     setGroupByState(next);
     persistGroupBy(next);
-  }, []);
+  });
 
-  const setGroupDialogue = useCallback((next: boolean) => {
+  const setGroupDialogue = useStableCallback((next: boolean) => {
     setGroupDialogueState(next);
     persistGroupDialogue(next);
-  }, []);
+  });
 
-  const setGroupAutomation = useCallback((next: boolean) => {
+  const setGroupAutomation = useStableCallback((next: boolean) => {
     setGroupAutomationState(next);
     persistGroupAutomation(next);
-  }, []);
+  });
 
-  const setGroupIm = useCallback((next: boolean) => {
+  const setGroupIm = useStableCallback((next: boolean) => {
     setGroupImState(next);
     persistGroupIm(next);
-  }, []);
+  });
 
-  const setGroupPlugin = useCallback((next: boolean) => {
+  const setGroupPlugin = useStableCallback((next: boolean) => {
     setGroupPluginState(next);
     persistGroupPlugin(next);
-  }, []);
+  });
 
-  const setGroupDevice = useCallback((next: boolean) => {
+  const setGroupDevice = useStableCallback((next: boolean) => {
     setGroupDeviceState(next);
     persistGroupDevice(next);
-  }, []);
+  });
 
-  const setSortBy = useCallback((next: FilterSortBy) => {
+  const setSortBy = useStableCallback((next: FilterSortBy) => {
     setSortByState(next);
     persistSortBy(next);
-  }, []);
+  });
 
-  const setProjectOrder = useCallback((next: FilterProjectOrder) => {
+  const setProjectOrder = useStableCallback((next: FilterProjectOrder) => {
     setProjectOrderState(next);
     persistProjectOrder(next);
-  }, []);
+  });
 
-  const resetContentFilters = useCallback(() => {
+  const resetContentFilters = useStableCallback(() => {
     setPluginSources?.('all');
     setProjectsState((prev) => {
       if (prev === 'all') return prev;
@@ -730,9 +717,9 @@ export function useSidebarFilter(
     persistVendor('all', mode);
     setLastActivityState('all');
     persistLastActivity('all', mode);
-  }, [ownerId, mode, setCreators, setProjectsState, setVendorState, setLastActivityState, setPluginSources]);
+  });
 
-  const setManualProjectOrder = useCallback(
+  const setManualProjectOrder = useStableCallback(
     (order: readonly string[], activeWorkingDirs: readonly string[]) => {
       setManualProjectOrderState((prev) => {
         const next = normalizeManualProjectOrder(
@@ -746,10 +733,9 @@ export function useSidebarFilter(
         return next;
       });
     },
-    [ownerId],
   );
 
-  const setManualPinnedOrder = useCallback(
+  const setManualPinnedOrder = useStableCallback(
     (order: readonly string[], activeEntryIds: readonly string[], baseOrder: readonly string[]) => {
       // 显示排序不能写回手动顺序，也忽略切换模式后迟到的拖拽回调。
       if (pinnedSortByRef.current !== 'manual') return Promise.resolve();
@@ -765,11 +751,9 @@ export function useSidebarFilter(
         }),
       );
     },
-    [updatePinnedOrder],
   );
 
-  const promotePin = useCallback(
-    (entryId: string) =>
+  const promotePin = useStableCallback((entryId: string) =>
       updatePinnedOrder(
         (prev) => {
           const identity = sidebarPinnedEntryComparisonKey(
@@ -786,11 +770,9 @@ export function useSidebarFilter(
         },
         () => ({ kind: 'promote', entryId }),
       ),
-    [updatePinnedOrder],
   );
 
-  const removePin = useCallback(
-    (entryId: string) =>
+  const removePin = useStableCallback((entryId: string) =>
       updatePinnedOrder(
         (prev) => {
           const identity = sidebarPinnedEntryComparisonKey(
@@ -803,7 +785,6 @@ export function useSidebarFilter(
         },
         () => ({ kind: 'remove', entryId }),
       ),
-    [updatePinnedOrder],
   );
 
   const isSessionContentFiltered =
@@ -816,14 +797,14 @@ export function useSidebarFilter(
     return {
       projects: visibleProjects,
       projectsAsSet: visibleProjects === 'all' ? null : new Set(visibleProjects),
-      creators: normalizeCreators(inboxStoredCreators),
+      creators: normalizeTaskCreators(inboxStoredCreators, creatorOptions),
       vendor: inboxVendor,
       lastActivity: inboxLastActivity,
       hideAutomations: inboxHideAutomations,
       hideIm: inboxHideIm,
       hideTaskCreated: inboxHideTaskCreated,
     };
-  }, [inboxProjects, hiddenProjectKeys, inboxStoredCreators, normalizeCreators, inboxVendor, inboxLastActivity, inboxHideAutomations, inboxHideIm, inboxHideTaskCreated]);
+  }, [inboxProjects, hiddenProjectKeys, inboxStoredCreators, creatorOptions, inboxVendor, inboxLastActivity, inboxHideAutomations, inboxHideIm, inboxHideTaskCreated]);
 
   return {
     inbox,
