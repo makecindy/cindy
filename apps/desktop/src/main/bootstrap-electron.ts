@@ -1256,7 +1256,6 @@ import {
   isSecondaryAppWindow,
   openSessionInNewWindow,
   openSessionInNewWindowIfDroppedOutside,
-  prewarmSecondaryWindow,
   registerSecondaryWindowIpc,
 } from './secondary-windows.js';
 import {
@@ -3109,6 +3108,7 @@ registerRsbWindowIpc({
 // sidebar-tab-window/controller.ts。deps 同样全 lazy(isQuitting 声明在后)。
 const sidebarTabWindowsController = new SidebarTabWindowsController({
   createWindow: (cascadeIndex) => createSidebarTabWindow(cascadeIndex),
+  enableSpareReplenish: false,
   // 拖出窗口松手弹窗:窗口的标题栏落在松手点附近,整窗保持在所在显示器可见范围内。
   positionWindow: (win, point) => {
     const bounds = win.getBounds();
@@ -3197,6 +3197,8 @@ const remoteDesktopViewerWindows = new RemoteDesktopViewerWindows(
       isSecondaryAppWindow,
     }),
   (sender) => !!mainWindowRef && !mainWindowRef.isDestroyed() && mainWindowRef.webContents === sender,
+  undefined,
+  false,
 );
 remoteDesktopViewerWindows.register(pluginLiveScreenViews);
 function readViewerResumeOwnerKey(): string | null {
@@ -3456,18 +3458,6 @@ function clearSecondaryWindowPrewarmTimer(): void {
   if (!secondaryWindowPrewarmTimer) return;
   clearTimeout(secondaryWindowPrewarmTimer);
   secondaryWindowPrewarmTimer = null;
-}
-
-function scheduleSecondaryWindowPrewarm(delayMs: number): void {
-  clearSecondaryWindowPrewarmTimer();
-  if (isQuitting) return;
-  secondaryWindowPrewarmTimer = setTimeout(() => {
-    secondaryWindowPrewarmTimer = null;
-    if (isQuitting || !mainWindowRef || mainWindowRef.isDestroyed()) return;
-    if (getActiveAppSession().mode === 'signed-out') return;
-    prewarmSecondaryWindow();
-  }, delayMs);
-  secondaryWindowPrewarmTimer.unref?.();
 }
 
 setAppSessionCommitBoundaryHook(() => {
@@ -5519,21 +5509,15 @@ const createWindow = () => {
       remoteDesktopViewerWindows.setLocale(
         currentApplicationMenuLocale ?? getInitialApplicationLocale(),
       );
-      remoteDesktopViewerWindows.prewarm();
       // 只在有设备的 ssh 别名可用时才备一扇隐藏终端窗口。
       deviceTerminalWindows.setLocale(currentApplicationMenuLocale ?? getInitialApplicationLocale());
       void deviceTerminalWindows.syncSpare();
       cloudLoginWindowLifecycle.setLocale(currentApplicationMenuLocale ?? getPreferredApplicationLocale());
-      // 侧栏「弹出」已改为按页签弹出(sidebar tab window):预热一扇未指派的隐藏
-      // 窗口,弹出时直接指派 → 首份内容 → show。整栏子窗口(rsbWindowController)
-      // 不再有用户入口,不再预热,避免启动期多养一个隐藏 renderer。
-      sidebarTabWindowsController.prewarm();
-      // 插件面板保持按需创建：分离状态不跨重启恢复，多实例也不在启动期全量预热。
+      // 远程桌面查看器、侧栏弹出页签窗口与会话多开副窗均属低频重型窗口（各自独立占用
+      // 150–480 MB 渲染进程），按需在首次打开时冷建（均具备 Loading 壳 + presentation-ready
+      // 握手），不在启动期无条件常驻隐藏 Renderer。
     }, 1_500);
     resourceUsagePrewarmTimer.unref?.();
-    // 会话多开副窗(secondary-windows):错开轻辅助窗 2s 后在后台预热 1 扇隐藏待命窗,
-    // 点击「在新窗口打开」时跳过冷启动与 Auth/DB 门直接指派渲染。
-    scheduleSecondaryWindowPrewarm(3_500);
     // 日志上报的启动补传:采集 + 脱敏是同步的重活,必须让主窗口先出来(内部再延迟 15s,
     // 避开首帧的 IO 争用)。没有待补传标记时是零成本 no-op。
     scheduleStartupBackfill();
@@ -11879,8 +11863,6 @@ app.on('ready', async () => {
     await waitForCurrentAccountProviderModelsReady();
     startHookControlAccount();
     startImConnection();
-    // 登录后或切号完成后若尚无待命副窗，延迟补预热 1 扇（已有存活 spare 时幂等 no-op）。
-    scheduleSecondaryWindowPrewarm(2_500);
     return { ok: true };
   });
   // 强制引用避免 tree-shaking 干掉 feishuIm（imHost 已通过 im 间接持有，但 main/im 也直接用它）

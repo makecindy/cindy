@@ -155,6 +155,8 @@ import {
 import { t as authorizationText } from '../i18n.desktop.js';
 import { getBotAuthorizationService } from '../maker-ipc/botAuthorizationService.js';
 import { isResidentBrowserGhost, spawnResidentGhost } from './residentGhost.js';
+import { GhostIdleReaper } from './ghostIdleReaper.js';
+import { PluginHostToolPollGuard } from './hostToolPollGuard.js';
 import { handleRoutineRequest } from './routineSlot.js';
 import {
   forgetPluginEventStatus,
@@ -206,23 +208,46 @@ function requestPluginTaskApproval(id: string, isCurrent: () => boolean, confirm
   }, capability));
 }
 
-/** UI and Node requests share the installed group's authority and invocation guards. */
-function requestPluginHostToolCall(id: string, payload: unknown, current: () => boolean) {
-  return handlePluginHostToolRequest(id, payload, current, withPluginSchedulerApproval(id, {
-    getGhost: findGhostForInstanceId, owner: getActiveDataOwnerPushStamp,
-    createRuntime: (server, caller) => {
-      const root = server === 'cindy_docs' || server === 'cindy_computer' ? ownerScopedUserDataPath('ghost-fs', caller.pluginId) : '';
-      const runtime = createHostToolRuntime(server, caller, root, ghostInstallApprovalToken(findGhostForInstanceId(caller.pluginId)?.approval));
-      if (!root || !runtime) return runtime;
-      return { describe: tool => runtime.describe(tool), close: () => runtime.close(), call: async (tool, args) => {
-        // Metadata inspection and denied requests must not touch disk. The
-        // gateway invokes call only inside the current, approved caller scope.
-        await fs.promises.mkdir(root, { recursive: true });
-        return runtime.call(tool, args);
-      } };
-    },
-    recordCall: (pluginId, server, tool) => log.info('plugin host tool returned', { source: `插件 ${pluginId}`, server, tool }),
+const inFlightHostToolCalls = new Map<string, number>();
+let hostToolPollGuardSingleton: PluginHostToolPollGuard | null = null;
+function getHostToolPollGuard(): PluginHostToolPollGuard {
+  return (hostToolPollGuardSingleton ??= new PluginHostToolPollGuard({
+    isForegroundActive: (pluginId) =>
+      errandSlotSingleton?.hasActiveUserGesture(pluginId) === true ||
+      hasPendingGhostCalls(pluginId),
+    warn: (message, meta) => log.warn(message, meta),
   }));
+}
+
+/** UI and Node requests share the installed group's authority and invocation guards. */
+async function requestPluginHostToolCall(id: string, payload: unknown, current: () => boolean) {
+  inFlightHostToolCalls.set(id, (inFlightHostToolCalls.get(id) ?? 0) + 1);
+  try {
+    return await handlePluginHostToolRequest(id, payload, current, withPluginSchedulerApproval(id, {
+      getGhost: findGhostForInstanceId, owner: getActiveDataOwnerPushStamp,
+      createRuntime: (server, caller) => {
+        const root = server === 'cindy_docs' || server === 'cindy_computer' ? ownerScopedUserDataPath('ghost-fs', caller.pluginId) : '';
+        const runtime = createHostToolRuntime(server, caller, root, ghostInstallApprovalToken(findGhostForInstanceId(caller.pluginId)?.approval));
+        if (!root || !runtime) return runtime;
+        return { describe: tool => runtime.describe(tool), close: () => runtime.close(), call: async (tool, args) => {
+          // Metadata inspection and denied requests must not touch disk. The
+          // gateway invokes call only inside the current, approved caller scope.
+          await fs.promises.mkdir(root, { recursive: true });
+          return runtime.call(tool, args);
+        } };
+      },
+      paceIdlePoll: async (input) => {
+        const res = await getHostToolPollGuard().pace(input);
+        if (!res.paced) noteGhostRuntimeActivity(input.pluginId);
+        return res;
+      },
+      recordCall: (pluginId, server, tool) => log.info('plugin host tool returned', { source: `插件 ${pluginId}`, server, tool }),
+    }));
+  } finally {
+    const remaining = (inFlightHostToolCalls.get(id) ?? 1) - 1;
+    if (remaining <= 0) inFlightHostToolCalls.delete(id);
+    else inFlightHostToolCalls.set(id, remaining);
+  }
 }
 
 /** Same Main approval boundary for local dialogs and negotiated remote management receipts. */
@@ -1671,6 +1696,8 @@ function listGhostOwnerProjectionRoots(): string[] {
 export async function suspendAllGhosts(): Promise<void> {
   await revokePluginAppServers();
   runtimeSingleton?.destroyAll();
+  ghostIdleReaperSingleton?.reset();
+  hostToolPollGuardSingleton?.clear();
   resetNodeRuntimeBrokerForAccountBoundary();
   liveScreenHostSingleton?.clearAll();
   ghostLastActivityAt.clear();
@@ -2684,6 +2711,24 @@ function disposePluginRuntimeHostServices(id: string): void {
   disposePluginHostTools(id);
 }
 
+let ghostIdleReaperSingleton: GhostIdleReaper | null = null;
+function getGhostIdleReaper(): GhostIdleReaper {
+  return (ghostIdleReaperSingleton ??= new GhostIdleReaper({
+    listRuntimeStates: () => runtimeSingleton?.listStates() ?? {},
+    getGhost: findGhostForInstanceId,
+    stopRuntime: (id) => { runtimeSingleton?.stop(id); },
+    isEventSubscribed: (id) => subscribedEventPluginIds().has(id),
+    hasActivePanel: (id) => panelGuestRegistrySingleton?.hasActiveHolderForInstance(id) === true,
+    isBusy: (id) =>
+      hasPendingGhostCalls(id) ||
+      hasAdditionalGhostActivity(id) ||
+      hasRunningGhostErrand(id) ||
+      hasRunningGhostCindyWork(id),
+    getLastActivityAt: getGhostLastActivityAt,
+    log,
+  }));
+}
+
 export function getGhostRuntime(): GhostRuntime {
   if (!runtimeSingleton) {
     runtimeSingleton = new GhostRuntime({
@@ -2698,7 +2743,10 @@ export function getGhostRuntime(): GhostRuntime {
       onStateChanged: (id, state) => {
         const storagePart = isValidPluginInstallRelId(id) ? pluginInstallStoragePart(id) : id;
         log.info('ghost runtime state', { id, state });
+        getGhostIdleReaper().onRuntimeStateChanged(storagePart, state);
+        if (state === 'running') noteGhostRuntimeActivity(storagePart);
         if (['off', 'stopping', 'crashed', 'fused'].includes(state)) {
+          hostToolPollGuardSingleton?.clearPlugin(storagePart);
           pluginDeviceSync.invalidate(storagePart);
           pluginLiveScreenViews.invalidate(storagePart);
           releasePluginUiRegions(storagePart);
@@ -2927,6 +2975,7 @@ export function getGhostLastActivityAt(ghostId: string): number | null {
 /** Additional in-flight plugin runtime activity beyond pipe/errand/cindy/engine probes. */
 export function hasAdditionalGhostActivity(ghostId: string): boolean {
   return (
+    (inFlightHostToolCalls.get(ghostId) ?? 0) > 0 ||
     fsSlotSingleton?.hasInFlightRequests(ghostId) === true ||
     networkSlotSingleton?.hasInFlightRequests(ghostId) === true ||
     isGhostHandoffBusy(ghostId) ||
@@ -10459,6 +10508,7 @@ export function registerGhostIpc(): void {
     if (!ghost || !ghost.enabled) return { state: 'off' };
     const runtimeId = installedGhostStoragePart(ghost);
     if (runtime.stateOf(runtimeId) === 'fused') return { state: 'fused' };
+    noteGhostRuntimeActivity(runtimeId);
     const spawned = await runtime.spawn(ghost);
     return { state: spawned.ok ? spawned.state : runtime.stateOf(runtimeId) };
   });
@@ -10777,6 +10827,8 @@ export function registerGhostIpc(): void {
   // 主机正常退出:逐个销毁沙箱(docs/dev-rules/plugin-security-and-authoring.md 的"关完才走";
   // 主进程被强杀时 Chromium 会级联回收渲染子进程,无孤儿)。
   app.on('before-quit', () => {
+    ghostIdleReaperSingleton?.dispose();
+    hostToolPollGuardSingleton?.clear();
     runtime.destroyAll();
     getGhostNodeRuntimeBroker().destroyAll();
     changeChecksSingleton?.dispose();
@@ -11059,9 +11111,10 @@ export function registerGhostIpc(): void {
     const id = ghostIdForLogicWebContents(event.sender.id);
     if (!id) throwIpcError('PERMISSION_DENIED', '非意识电子脑上下文');
     requireGhostAvailableForActiveSession(id);
+    const type = (payload as { type?: unknown } | null)?.type;
+    if (type !== 'host-tool-request') noteGhostRuntimeActivity(id);
     const coreResult = executionPipe(id, payload, () => !event.sender.isDestroyed() && ghostIdForLogicWebContents(event.sender.id) === id);
     if (coreResult !== undefined) return coreResult;
-    const type = (payload as { type?: unknown } | null)?.type;
     if (type === 'session-state-request') {
       const owner = ghostOwnerScope.capture();
       const ownerId = getActiveAppSession().dataOwnerId;
