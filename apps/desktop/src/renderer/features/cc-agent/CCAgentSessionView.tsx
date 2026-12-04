@@ -3198,14 +3198,15 @@ function CCAgentSessionContent({
   const providerGroupExhausted = !!error && error.includes('[REMOTE_AGENT_GROUP_USAGE_LIMIT]');
   const modelGroupSwitchOffer = useModelGroupSwitchOffer(
     sessionId,
-    !hideRuntimeControls && !readOnly && !!error && !isLiveSafetyRefusalError
+    !hideRuntimeControls && !readOnly && !!error
       && (!remoteDeviceId || !!modelGroupsTaskDeviceId)
-      && (!!usageLimitWait || usageLimitRecovery?.isAccountUsageLimit === true || isQuotaExhaustedErrorMessage(error) || isOverloadErrorMessage(error, undefined, errorReason)),
+      && (isLiveSafetyRefusalError || !!usageLimitWait || usageLimitRecovery?.isAccountUsageLimit === true || isQuotaExhaustedErrorMessage(error) || isOverloadErrorMessage(error, undefined, errorReason)),
     errorPersistId ?? error,
     // 用户自己换过模型、来源或运行位置后，旧提议作废，按现在的任务重新问。
     `${session?.agentKind ?? ''}\u0000${session?.providerId ?? ''}\u0000${session?.model ?? ''}\u0000${session?.agentDeviceId ?? ''}`,
     modelGroupsTaskDeviceId,
     providerGroupExhausted,
+    isLiveSafetyRefusalError,
   );
   const modelGroupSwitchLocationName = useMemo(
     () => modelGroupLocationNameFrom(selectableDevices, providerShareDeviceName),
@@ -3220,7 +3221,10 @@ function CCAgentSessionContent({
       // (2026-11-29 用户报告「点了没反应」)。
       if (!modelGroupsTaskDeviceId) {
         const result = await window.electronAPI.modelGroups.applySwitchOffer({
-          sessionId, offer, ...(providerGroupExhausted ? { providerGroupExhausted: true } : {}),
+          sessionId,
+          offer,
+          ...(providerGroupExhausted ? { providerGroupExhausted: true } : {}),
+          ...(isLiveSafetyRefusalError ? { excludeCurrentModel: true } : {}),
         }).catch((err: unknown) => {
           // 接到无界面服务(Host Client Mode)时没有这个本机通道：退回选择器同一条换模型路径。
           log.warn('model group switch offer apply unavailable; using the picker path', err);
@@ -3229,7 +3233,7 @@ function CCAgentSessionContent({
         if (result !== null) return result === 'switched';
       }
       // 远程控制的任务：由被控端选路，照旧走选择器同一条换模型路径。
-      if (!await isModelGroupSwitchOfferCurrent(sessionId, offer, modelGroupsTaskDeviceId, providerGroupExhausted)) return false;
+      if (!await isModelGroupSwitchOfferCurrent(sessionId, offer, modelGroupsTaskDeviceId, providerGroupExhausted, isLiveSafetyRefusalError)) return false;
       let applied: boolean;
       if (offer.agentKind === 'acp') {
         const switchPlugin = pluginEngineSwitchSelectRef.current;
@@ -3268,7 +3272,7 @@ function CCAgentSessionContent({
         return applied;
       },
     };
-  }, [modelGroupSwitchOffer, modelGroupSwitchLocationName, sessionId, modelGroupsTaskDeviceId, providerGroupExhausted, session?.remoteHostId, t]);
+  }, [modelGroupSwitchOffer, modelGroupSwitchLocationName, sessionId, modelGroupsTaskDeviceId, providerGroupExhausted, isLiveSafetyRefusalError, session?.remoteHostId, t]);
   // 进行中的任务里选智能路由(2026-11-27 全面持续托管)：涵盖普通任务、伙伴对话、SSH 任务、远程控制任务、
   // 协同任务、目标任务与宿主侧共享任务；仅只读与共享任务客人端不提供。
   const modelGroupsInTask = !!sessionId && !readOnly && (!remoteDeviceId || !!modelGroupsTaskDeviceId);

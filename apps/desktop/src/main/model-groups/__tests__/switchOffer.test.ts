@@ -266,6 +266,46 @@ describe('computeModelGroupSwitchOffer', () => {
     })).toMatchObject({ providerId: 'acct-b' });
   });
 
+  it('skips same-model copies across accounts and allows another model on the same connection when excludeCurrentModel is set', async () => {
+    const sameProviderOtherModel: ModelGroupCandidate = { agentKind: 'codex', providerId: 'acct-a', model: 'gpt-mini' };
+    const otherAccountSameModel: ModelGroupCandidate = { agentKind: 'codex', providerId: 'acct-b', model: 'gpt' };
+    const otherProviderOtherModel: ModelGroupCandidate = { agentKind: 'cc', providerId: 'anthropic', model: 'claude' };
+    const d = deps({
+      config: {
+        routes: [{
+          ...route('order'),
+          candidates: [CANDIDATES[0], otherAccountSameModel, sameProviderOtherModel, otherProviderOtherModel],
+        }],
+      },
+      facts: [FACTS[0], FACTS[3], fact('A mini', used(20)), FACTS[2]],
+    });
+    // Safety refusal recovery: skips otherAccountSameModel ('gpt') and picks sameProviderOtherModel ('gpt-mini').
+    expect(await computeModelGroupSwitchOffer(d, 's1', {
+      visited: new Set(),
+      accountUnavailable: false,
+      excludeCurrentModel: true,
+      recordUnavailable: vi.fn(),
+      current: { agentKind: 'codex', providerId: 'acct-a', model: 'gpt' },
+    })).toMatchObject({ providerId: 'acct-a', model: 'gpt-mini' });
+
+    // Banner hint also respects excludeCurrentModel without banning the connection.
+    expect(await computeModelGroupSwitchOffer(d, 's1', undefined, { excludeCurrentModel: true }))
+      .toMatchObject({ providerId: 'acct-a', model: 'gpt-mini' });
+
+    // When every remaining candidate uses the same model ID, offer returns null.
+    const sameModelOnly = deps({
+      config: { routes: [{ ...route('order'), candidates: [CANDIDATES[0], otherAccountSameModel] }] },
+      facts: [FACTS[0], FACTS[3]],
+    });
+    expect(await computeModelGroupSwitchOffer(sameModelOnly, 's1', {
+      visited: new Set(),
+      accountUnavailable: false,
+      excludeCurrentModel: true,
+      recordUnavailable: vi.fn(),
+      current: { agentKind: 'codex', providerId: 'acct-a', model: 'gpt' },
+    })).toBeNull();
+  });
+
   it('gives the same answer when asked again (no rotate cursor or decision is advanced)', async () => {
     const d = deps({ config: { routes: [route('rotate')] } });
     const first = await computeModelGroupSwitchOffer(d, 's1');

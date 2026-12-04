@@ -35,7 +35,10 @@ import {
   UPSTREAM_OVERLOAD_REASON,
 } from '@cindy/maker-core';
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
-import { isProviderSafetyRefusalError } from '@cindy/maker-shared/error-redaction';
+import {
+  isProviderSafetyRefusalError,
+  PROVIDER_SAFETY_REFUSAL_REASON,
+} from '@cindy/maker-shared/error-redaction';
 
 /** 判定输入。字段全部可选：不同 agent / 不同失败路径能提供的信号不一样。 */
 export interface InterruptedTurnErrorSignals {
@@ -351,12 +354,29 @@ export function isAcpTransientEntityNotFoundError(signals: InterruptedTurnErrorS
   );
 }
 
+/** Single-model safety refusal gets one clean same-model retry before surfacing or falling back. */
+export const SAFETY_REFUSAL_MAX_CONSECUTIVE_ATTEMPTS = 1;
+/** Short delay clears the 250ms terminal-error drain without waiting for network backoff. */
+export const SAFETY_REFUSAL_RETRY_DELAY_MS = 500;
+
+export function isSafetyRefusalTurnSignals(signals: InterruptedTurnErrorSignals): boolean {
+  const reason = typeof signals.reason === 'string' ? signals.reason : '';
+  return (
+    signals.codexErrorInfo === 'cyberPolicy' ||
+    signals.codexErrorInfo === 'misalignmentPolicyViolation' ||
+    signals.sdkError === 'content_filter' ||
+    isProviderSafetyRefusalError(typeof signals.message === 'string' ? signals.message : '', reason)
+  );
+}
+
 /**
  * 接管一次中断时记进续跑记录的 reason：原样沿用引擎信号，只把 Antigravity 上游瞬时 404 换成
- * CONTINUE-only 的 {@link ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON}。
+ * CONTINUE-only 的 {@link ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON}，并把识别到的
+ * 供应商安全拦截归一为 {@link PROVIDER_SAFETY_REFUSAL_REASON}。
  */
 export function autoResumeReasonForSignals(signals: InterruptedTurnErrorSignals): string | undefined {
   if (isAcpTransientEntityNotFoundError(signals)) return ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON;
+  if (isSafetyRefusalTurnSignals(signals)) return PROVIDER_SAFETY_REFUSAL_REASON;
   return typeof signals.reason === 'string' && signals.reason.length > 0 ? signals.reason : undefined;
 }
 
@@ -390,13 +410,12 @@ export function isInterruptedTurnError(signals: InterruptedTurnErrorSignals): bo
   // first so a future stable reason cannot accidentally re-enable auto-resume.
   if (isOAuthAccountPoolUnavailableError(signals)) return false;
   const reason = typeof signals.reason === 'string' ? signals.reason : '';
-  if (
-    signals.codexErrorInfo === 'cyberPolicy' ||
-    signals.codexErrorInfo === 'misalignmentPolicyViolation' ||
-    signals.sdkError === 'content_filter' ||
-    isProviderSafetyRefusalError(typeof signals.message === 'string' ? signals.message : '', reason)
-  ) {
-    return false;
+  // 上游安全策略拦截（如 Opus 5.5 safeguards `[reasoning_extraction]`、Codex cyberPolicy、
+  // Gemini SAFETY / PROHIBITED_CONTENT 等）在正常任务中偶发误报：允许先在当前模型做一次干净重试
+  // （由 hooks 限定 maxConsecutiveAttempts = 1 并重建干净原生会话），若走智能路由且仍被拒则换其他模型。
+  // 放在 sdkError / 4xx 检查之前，避免 Claude Code 带 `sdkError: 'invalid_request'` 的拒答信封被误拦。
+  if (isSafetyRefusalTurnSignals(signals)) {
+    return true;
   }
   // 例外先行：`upstream-overload` 是**已归类为可重试**的 reason，它本身就是比文案更可靠的
   // 权威判据（结构化优先于文案，与 overload-error.ts 的论证同源），直接放行、不再看文案。

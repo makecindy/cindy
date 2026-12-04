@@ -1,5 +1,5 @@
 import { and, eq } from 'drizzle-orm';
-import { parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
+import { parseAgentErrorCode, PROVIDER_SAFETY_REFUSAL_REASON } from '@cindy/maker-shared/error-redaction';
 import { effectiveSourceIdForModel } from '@cindy/model-providers';
 import { getDbClient } from '../localDb/client/current.js';
 import { sessions } from '../localDb/schema.js';
@@ -67,7 +67,11 @@ export interface SessionRuntimeFallbackPorts<RuntimeSession extends { agentKind:
     control: { pending: unknown; generation: number; visitedRoutes: FallbackPick['visitedRoutes']; coolingRoutes?: readonly string[]; fallbackHop: number };
   } | null>;
   canApplyAutomaticRuntimeSelection(sessionId: string, generation: number): boolean;
-  readBotFallbackCandidate(sessionId: string, current: FallbackRouteProfile): Promise<{
+  readBotFallbackCandidate(
+    sessionId: string,
+    current: FallbackRouteProfile,
+    options?: { excludeModel?: string },
+  ): Promise<{
     isBot: boolean;
     candidate: FallbackRouteProfile | null;
     routeLocked?: boolean;
@@ -170,10 +174,16 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
       if (explicitTaskModel) return { session: null, outcome: requireRouteChange ? 'exhausted' : 'unchanged' };
       // Model-group inputs either stay on their source or choose from their group (model-groups.md §4).
       if (groupRecovery?.retrySameSource) return { session: null, outcome: 'unchanged' };
+      const forceCleanSession = groupRecovery?.forceCleanSession === true || fallbackReason === PROVIDER_SAFETY_REFUSAL_REASON;
+      const excludeCurrentModel = groupRecovery?.excludeCurrentModel === true || forceCleanSession;
       // Bot routes are explicit and ordered. They switch on the first recoverable
       // failure and never depend on the generic Session fallback toggle/catalog
       // guesser. Ordinary Sessions keep their existing second-attempt behavior.
-      const botFallback = await readBotFallbackCandidate(sessionId, profiles.effective);
+      const botFallback = await readBotFallbackCandidate(
+        sessionId,
+        profiles.effective,
+        excludeCurrentModel ? { excludeModel: profiles.effective.model } : undefined,
+      );
       if (!isCurrent()) return { session: null, outcome: 'superseded' };
       let expectedGeneration = profiles.control.generation;
       let currentForFallback: FallbackRouteProfile = profiles.effective;
@@ -210,8 +220,14 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
       let groupLabels = usingGroup ? group?.labels : undefined;
       // The candidate being tried and its own commit callbacks; advancing the chain replaces both together.
       let groupStep = usingGroup ? group : null;
-      const switchedResult = (session: RuntimeSession | null): RuntimeFallbackResult<RuntimeSession> => ({
-        session, outcome: 'switched', ...(usingGroup && groupLabels ? { sourceSwitch: groupLabels } : {}),
+      const switchedResult = (
+        session: RuntimeSession | null,
+        cleanReplayOriginal?: boolean,
+      ): RuntimeFallbackResult<RuntimeSession> => ({
+        session,
+        outcome: 'switched',
+        ...(usingGroup && groupLabels ? { sourceSwitch: groupLabels } : {}),
+        ...(cleanReplayOriginal !== undefined ? { cleanReplayOriginal } : {}),
       });
       if (!botFallback.isBot && !group) {
         if (profiles.effective.agentKind === 'acp') return { session: null, outcome: requireRouteChange ? 'exhausted' : 'unchanged' };
@@ -307,7 +323,11 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
           }
         }
         if (!botFallback.isBot) return false;
-        const next = await readBotFallbackCandidate(sessionId, currentForFallback);
+        const next = await readBotFallbackCandidate(
+          sessionId,
+          currentForFallback,
+          excludeCurrentModel ? { excludeModel: currentForFallback.model } : undefined,
+        );
         candidate = next.candidate;
         return candidate !== null;
       };
@@ -370,8 +390,10 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
         const pluginEngineChanges = selected.agentKind === 'acp' && selected.providerId !== currentForFallback.providerId;
         if (selected.agentKind !== currentForFallback.agentKind || pluginEngineChanges
           || (selected.agentDeviceId ?? null) !== (currentForFallback.agentDeviceId ?? null)
-          || step?.localAccount?.changes === true) {
+          || step?.localAccount?.changes === true
+          || forceCleanSession) {
           let committedGeneration: number | undefined;
+          let switchedCleanReplayOriginal: boolean | undefined;
           try {
             const result = await withSendToSessionLock(sessionId, async () => {
               if (!isCurrent() || !sessionRuntimeControlOwnerEpochMatches(runtimeOwnerEpoch) ||
@@ -390,6 +412,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
                 configStaged: true,
                 preserveModelGroupBinding: true,
                 routeChangeAttribution,
+                ...(forceCleanSession ? { forceCleanSession: true } : {}),
                 ...(effectiveRetryClientId ? { retryClientId: effectiveRetryClientId } : {}),
                 ...(localAccount ? {
                   localSubscriptionAccount: {
@@ -419,6 +442,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
               if (await advanceConfiguredRoute(selected)) continue;
               return { session: runtimeSession, outcome: 'exhausted' };
             }
+            switchedCleanReplayOriginal = result.cleanReplayOriginal;
             if (!result.engineReady) {
               // Bootstrap runs inside a committed switch. Only a definite quota refusal permits
               // another configured hop, and only while we still own that switch's generation.
@@ -452,7 +476,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
             toProviderId: selected.providerId,
             toModel: selected.model,
           });
-          return switchedResult(runtimeSession);
+          return switchedResult(runtimeSession, switchedCleanReplayOriginal);
         }
         let result: Awaited<ReturnType<typeof applySessionRuntimeSelection>>;
         try {

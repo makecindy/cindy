@@ -274,9 +274,16 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
     async switchOffer(raw: unknown, assertLocal?: () => void) {
       assertCaller(assertLocal);
       const value = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
-      // providerGroupExhausted：新版控制端附带的只读事实(append-only，旧主机忽略)，只会让提议更保守。
-      return ports.runtime().readModelGroupRecoveryOffer(sessionIdOf(value), undefined,
-        value.providerGroupExhausted === true ? { providerGroupExhausted: true } : undefined);
+      // providerGroupExhausted / excludeCurrentModel：新版控制端附带的只读事实(append-only，旧主机忽略)。
+      const hint = {
+        ...(value.providerGroupExhausted === true ? { providerGroupExhausted: true } : {}),
+        ...(value.excludeCurrentModel === true ? { excludeCurrentModel: true } : {}),
+      };
+      return ports.runtime().readModelGroupRecoveryOffer(
+        sessionIdOf(value),
+        undefined,
+        Object.keys(hint).length > 0 ? hint : undefined,
+      );
     },
 
     async routeNote(raw: unknown, assertLocal?: () => void) {

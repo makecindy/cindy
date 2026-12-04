@@ -2,14 +2,15 @@ import { isContextOverflowErrorMessage, isNetworkishErrorMessage, isOverloadErro
 import {
   extractNonSecretErrorSignals,
   isAccountUsageLimitReachedText,
-  isProviderSafetyRefusalError,
   matchesDeterministicUsageExhaustionText,
+  PROVIDER_SAFETY_REFUSAL_REASON,
   TLS_CERTIFICATE_ERROR_REASON,
 } from '@cindy/maker-shared/error-redaction';
 import {
   isAcceptedTurnContinuationOnlyReason,
   isAcpTransientEntityNotFoundError,
   isRemoteAgentRouteLostReason,
+  isSafetyRefusalTurnSignals,
   type InterruptedTurnErrorSignals,
 } from './interruptedTurnAutoResume.js';
 import { isBillingDepletionError } from '../../shared/usageLimitRecovery.js';
@@ -27,6 +28,7 @@ export const BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON = 'bot-subscription-start
 const PROVIDER_TURN_FAILURE_REASONS = new Set([
   'pi-gateway-drop', 'upstream-overload', 'acp-overloaded', 'empty-response', 'turn-failed', 'acp-request-failed',
   'acp-agent-exited', 'acp-auth-required',
+  PROVIDER_SAFETY_REFUSAL_REASON,
   TLS_CERTIFICATE_ERROR_REASON,
   'provider-rejected-before-dispatch',
   'provider_auth_or_access', 'provider_quota_limit', 'provider_rate_limit',
@@ -46,13 +48,8 @@ export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals):
   const reason = signals.reason ?? '';
   const tag = signals.sdkError ?? '';
   const message = signals.message ?? '';
-  if (
-    signals.codexErrorInfo === 'cyberPolicy' ||
-    signals.codexErrorInfo === 'misalignmentPolicyViolation' ||
-    tag === 'content_filter' ||
-    isProviderSafetyRefusalError(message, reason)
-  ) {
-    return false;
+  if (isSafetyRefusalTurnSignals(signals)) {
+    return true;
   }
   // Explicit product/control failures must never be reinterpreted from their text.
   if (reason && !PROVIDER_TURN_FAILURE_REASONS.has(reason)) return false;
@@ -94,14 +91,18 @@ export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals):
  * - `overload`: this model/source is at capacity (529 / `upstream-overload` / `acp-overloaded`); retry on the same
  *   model/source first (expediting to 500ms if a healthy sibling account in the same pool can take over), then switch
  *   immediately to the next route source after two same-source retries fail, without ruling out the whole connection.
+ * - `safety-refusal`: upstream safeguard / policy refusal; perform one clean retry on the same model first,
+ *   then switch immediately to a different model in the route without banning the connection.
  * - `model`: this model on this source can't serve; switch now, other models on the connection stay candidates.
  * - `connection`: the whole connection (account, quota, login) can't serve; switch now and skip every model on it.
  * `null`: switching would not help (or the failure is not a provider failure); leave it to the existing handling.
  */
-export type ModelGroupFailureScope = 'transient' | 'overload' | 'model' | 'connection';
+export type ModelGroupFailureScope = 'transient' | 'overload' | 'safety-refusal' | 'model' | 'connection';
 
 /** Same-source retries a transient failure gets before the model group switches source (model-groups.md §4.1). */
 export const MODEL_GROUP_SAME_SOURCE_RETRIES = 2;
+/** Clean same-model retries a provider safety refusal gets before switching to another model. */
+export const MODEL_GROUP_SAFETY_REFUSAL_SAME_SOURCE_RETRIES = 1;
 
 /**
  * Some engines hand the provider's reply on as text that starts with its HTTP status (Pi: `401: {"message":"Invalid
@@ -177,10 +178,14 @@ function isTransientRateLimitOnly(signals: InterruptedTurnErrorSignals, message:
 export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): ModelGroupFailureScope | null {
   const reason = input.reason ?? '';
   const tag = input.sdkError ?? '';
-  if (input.toolLoop || input.outputLimit ||
-    ['sessionBudgetExceeded', 'contextWindowExceeded', 'cyberPolicy', 'misalignmentPolicyViolation'].includes(input.codexErrorInfo ?? '') ||
-    ['invalid_request', 'invalid_request_error', 'context_length_exceeded', 'content_filter'].includes(tag) ||
-    isProviderSafetyRefusalError(input.message ?? '', reason)) return null;
+  if (input.toolLoop || input.outputLimit) return null;
+  // Check safety refusal before generic invalid_request / 4xx exclusions because providers such as
+  // Claude Code emit `sdkError: 'invalid_request'` alongside `stop_reason: 'refusal'`.
+  if (isSafetyRefusalTurnSignals(input)) return 'safety-refusal';
+  if (
+    ['sessionBudgetExceeded', 'contextWindowExceeded'].includes(input.codexErrorInfo ?? '') ||
+    ['invalid_request', 'invalid_request_error', 'context_length_exceeded'].includes(tag)
+  ) return null;
   if (reason === 'acp-usage-limit' || reason === TLS_CERTIFICATE_ERROR_REASON) return 'connection';
   if (isRemoteAgentRouteLostReason(reason) || reason === 'remote_agent_restarted') return 'model';
   if (reason === UPSTREAM_STREAM_INTERRUPTED_REASON || isAcceptedTurnContinuationOnlyReason(reason)) return 'transient';
@@ -248,6 +253,10 @@ export interface ModelGroupRecovery {
   manualOffer?: ModelGroupSwitchOffer;
   /** The provider group refused the whole group for this model (REMOTE_AGENT_GROUP_USAGE_LIMIT): skip its other own-computer members. */
   providerGroupExhausted?: true;
+  /** Skip candidates using the same model ID (even on other accounts/computers), e.g. after a model safeguard refusal. */
+  excludeCurrentModel?: true;
+  /** Force a clean native session rebuild even when switching models within the same engine/location. */
+  forceCleanSession?: true;
   /**
    * Zero-output channel replay clientId: when a cross-engine switch builds a handoff for a turn whose
    * user message is already persisted and will be replayed verbatim on the new engine, pass its clientId
@@ -260,6 +269,7 @@ export interface ModelGroupRecovery {
 export type ModelGroupSwitchCause = 'usage-limit' | 'auth' | 'unavailable' | 'overload' | 'failed';
 
 export function modelGroupSwitchCause(signals: InterruptedTurnErrorSignals, scope: ModelGroupFailureScope | null): ModelGroupSwitchCause {
+  if (scope === 'safety-refusal' || isSafetyRefusalTurnSignals(signals)) return 'failed';
   const reason = signals.reason ?? '';
   const tag = signals.sdkError ?? '';
   const text = signals.message ?? (typeof signals.sdkError === 'string' ? signals.sdkError : '');
@@ -289,6 +299,8 @@ export interface RuntimeFallbackResult<T> {
   outcome: 'unchanged' | 'switched' | 'exhausted' | 'failed' | 'superseded';
   /** A model group moved the task to another source: the display names, for the activity line (model-groups.md §4.6). */
   sourceSwitch?: { from: string; to: string };
+  /** True when a clean safety-refusal switch verified zero side effects so the original prompt can be replayed cleanly. */
+  cleanReplayOriginal?: boolean;
 }
 
 /**

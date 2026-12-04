@@ -422,6 +422,11 @@ import { pluginTokenAttribution } from '../product-token-usage/pluginAttribution
 import { createTurnModelAttribution } from './turnModelAttribution.js';
 import { createUserMessageDurableWrite } from './userMessageDurableWrite.js';
 import { createInterruptedTurnAutoResumeHooks } from './interruptedTurnAutoResumeHooks.js';
+import {
+  prepareCleanSafetyRefusalRetryWithPorts,
+  type CleanSafetyRefusalRetryRequest,
+  type CleanSafetyRefusalRetryResult,
+} from './safetyRefusalCleanRetry.js';
 import { createAutoResumeRuntime } from './autoResumeRuntime.js';
 import { createSessionRuntimeFallback } from './sessionRuntimeFallback.js';
 import { handleDesktopSilentStopTurnEnd } from './silentStopTurnEnd.desktop.js';
@@ -1609,7 +1614,7 @@ import {
 } from '../maker-host/provider-model-auto-refresh.js';
 import { setProviderUpstreamErrorBroadcaster, setProviderUpstreamHealthCapture, setProviderUpstreamSuccessObserver } from '../maker-host/provider-upstream-error-observer.js';
 import { captureOpenAiGroupApiResponse, captureOpenAiGroupDirectRecovery, isOpenAiGroupApiAccount } from '../provider-group/localOpenAiAccounts.js';
-import { readProviderBillingCode } from '@cindy/maker-shared/error-redaction';
+import { PROVIDER_SAFETY_REFUSAL_REASON, readProviderBillingCode } from '@cindy/maker-shared/error-redaction';
 import { isOpenAiApiEndpoint } from '../../shared/openAiAccountGroup.js';
 import { matchesCustomProviderBearer } from '../maker-host/provider-route.js';
 import {
@@ -6197,6 +6202,8 @@ let canUseModelGroupOverloadFallbackHolder: ((sessionId: string) => Promise<bool
 let canUseBotRuntimeFallbackHolder: ((sessionId: string) => Promise<boolean>) | null = null;
 let tryChannelModelGroupOverloadFallbackHolder:
   ((sessionId: string, options: ChannelModelGroupOverloadFallbackOptions) => Promise<ChannelModelGroupOverloadFallbackResult>) | null = null;
+let prepareCleanSafetyRefusalRetryHolder:
+  ((sessionId: string, request: CleanSafetyRefusalRetryRequest) => Promise<CleanSafetyRefusalRetryResult | null>) | null = null;
 
 /**
  * 渠道直发（官方 Hook / 个人 IM）查询会话是否绑定了开启自动换源的智能路由（排除 review 与固定定时模型）。
@@ -6224,6 +6231,18 @@ export async function tryChannelModelGroupOverloadFallback(
 ): Promise<ChannelModelGroupOverloadFallbackResult> {
   if (!tryChannelModelGroupOverloadFallbackHolder) return { outcome: 'unchanged' };
   return tryChannelModelGroupOverloadFallbackHolder(sessionId, options);
+}
+
+/**
+ * 渠道直发遇到上游安全护栏拒绝时，在 send 锁外拆除脏原生会话并按干净历史重建上下文，
+ * 使原地同模型 1 次重试在干净线程上执行。
+ */
+export async function prepareCleanSafetyRefusalRetry(
+  sessionId: string,
+  request: CleanSafetyRefusalRetryRequest,
+): Promise<CleanSafetyRefusalRetryResult | null> {
+  if (!prepareCleanSafetyRefusalRetryHolder) return null;
+  return prepareCleanSafetyRefusalRetryHolder(sessionId, request);
 }
 
 const rewindInputSessions = new Set<string>();
@@ -21059,7 +21078,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     maker,
     readSessionRuntimeProfiles: (sessionId) => readSessionRuntimeProfiles(sessionId),
     canApplyAutomaticRuntimeSelection: (sessionId, generation) => canApplyAutomaticRuntimeSelection(sessionId, generation),
-    readBotFallbackCandidate: (sessionId, current) => readBotFallbackCandidate(sessionId, current),
+    readBotFallbackCandidate: (sessionId, current, options) => readBotFallbackCandidate(
+      sessionId,
+      current,
+      sessionId,
+      options?.excludeModel ? (route) => route.model !== options.excludeModel : undefined,
+    ),
     readModelGroupFallbackCandidate: async (sessionId, current, visited, recovery, generation) => {
       const row = await getSessionRowSnapshot(sessionId);
       const binding = row && await activeModelGroupBinding(sessionId, row);
@@ -21148,12 +21172,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (!sameOffer(latest)) return 'stale';
     const fallback = await maybeApplySessionRuntimeFallback(sessionId, 1, Date.now(), true, () => true, {
       retrySameSource: false,
-      accountUnavailable: true,
+      accountUnavailable: !hint.excludeCurrentModel,
       hasImages: false,
       manual: true,
       manualOffer: latest!,
       ...(hint.providerGroupExhausted ? { providerGroupExhausted: true as const } : {}),
-    }).catch((error: unknown) => {
+      ...(hint.excludeCurrentModel ? { excludeCurrentModel: true as const, forceCleanSession: true as const } : {}),
+    }, hint.excludeCurrentModel ? PROVIDER_SAFETY_REFUSAL_REASON : undefined).catch((error: unknown) => {
       log.warn('model group switch offer apply failed', { sessionId, error: error instanceof Error ? error.message : String(error) });
       return null;
     });
@@ -21196,9 +21221,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         retrySameSource: false,
         accountUnavailable,
         hasImages: false,
+        ...(scope === 'safety-refusal' ? { excludeCurrentModel: true as const, forceCleanSession: true as const } : {}),
         ...(normalizedSignals.providerGroupUsageLimit ? { providerGroupExhausted: true as const } : {}),
       },
-      cause,
+      scope === 'safety-refusal' ? PROVIDER_SAFETY_REFUSAL_REASON : cause,
     );
     return fallback.outcome === 'switched';
   };
@@ -23128,6 +23154,59 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       /* best-effort companion fallback tagging for direct sends */
     }
   }
+  const prepareCleanSafetyRefusalRetryImpl = (
+    sessionId: string,
+    request: CleanSafetyRefusalRetryRequest,
+  ) => prepareCleanSafetyRefusalRetryWithPorts<Session>({
+    withSendToSessionLock,
+    getLiveSession: (id) => maker.getSession(id),
+    closeSession: (id) => maker.closeSession(id, 'runtime-refresh'),
+    pendingSessionRuntimeFallbackRebuilds,
+    drainPersistQueue,
+    readSessionRow: async (id) => {
+      const [row] = await getDbClient()
+        .drizzle.select({
+          status: sessions.status,
+          agentKind: sessions.agentKind,
+          model: sessions.model,
+          providerId: sessions.providerId,
+          clearedAt: sessions.clearedAt,
+          remoteHostId: sessions.remoteHostId,
+          agentDeviceId: sessions.agentDeviceId,
+        })
+        .from(sessions)
+        .where(eq(sessions.id, id))
+        .limit(1);
+      if (!row) return null;
+      return {
+        status: row.status,
+        agentKind: row.agentKind === 'codex' || row.agentKind === 'pi' || row.agentKind === 'acp' ? row.agentKind : 'cc',
+        model: row.model ?? null,
+        providerId: row.providerId ?? null,
+        clearedAt: row.clearedAt ?? null,
+        remoteHostId: row.remoteHostId ?? null,
+        agentDeviceId: row.agentDeviceId ?? null,
+      };
+    },
+    listMessagesForAgentHandoff: (id, limit) => listMessagesForAgentHandoff(id, limit, undefined, 'replay'),
+    resolveHandoffWindow: (id, route) =>
+      route.agentKind === 'acp'
+        ? Promise.resolve(null)
+        : resolveDesktopHandoffWindow(id, {
+            agentKind: dbToMakerAgentKind(route.agentKind),
+            model: route.model,
+            providerId: route.providerId,
+            agentDeviceId: route.agentDeviceId,
+          }),
+    readHandoffGeneration: (id) => agentHandoffPending.readGeneration(id),
+    setPendingHandoff: (id, handoff, generation) => agentHandoffPending.set(id, handoff, generation),
+    clearPendingHandoff: (id) => agentHandoffPending.clear(id),
+    commitContextRebuild: (id, handoff, meta) => commitContextRebuild(id, handoff, meta),
+    broadcastSessionPatched: (id, patch) => broadcastSessionPatched(id, patch),
+    log,
+  }, sessionId, request);
+  prepareCleanSafetyRefusalRetryHolder = prepareCleanSafetyRefusalRetryImpl;
+
   const interruptedTurnAutoResumeHooks = createInterruptedTurnAutoResumeHooks<Session>({
     inputCoordinator: {
       isExecutionPaused: (sessionId) => inputCoordinator.isExecutionPaused(sessionId),
@@ -23148,6 +23227,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     pendingContinuationOnlyAutoResumeRebuilds,
     pendingRuntimeRebuildAutoResumes,
     closeSessionForRebuild: (sessionId) => maker.closeSession(sessionId, 'runtime-refresh'),
+    prepareCleanSafetyRefusalRetry: prepareCleanSafetyRefusalRetryImpl,
     maybeApplySessionRuntimeFallback, pendingSessionRuntimeFallbackRebuilds,
     providerGroupHeldErrors, providerGroupHeldTerminals, pendingSchedulerAutoResumeRunBySession,
     notifySchedulerAutoResumeFailed, autoResumeAttemptToken, log,

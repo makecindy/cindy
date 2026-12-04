@@ -74,6 +74,8 @@ export interface ModelGroupRecoveryRequest {
   manual?: true;
   /** 见 {@link ModelGroupSwitchOfferHint.providerGroupExhausted}。 */
   providerGroupExhausted?: true;
+  /** 跳过与当前模型同名(model ID 相同)的所有账号/电脑副本，例如模型安全策略拦截时优先换其他模型。 */
+  excludeCurrentModel?: true;
   /** 允许在已有独立覆盖选择(如伙伴 profile modelGroup)时无需 sessionBindings 直接解析。 */
   overrideSelection?: ModelGroupSessionBinding['selection'];
   recordUnavailable(candidate: ModelGroupRoute['candidates'][number]): void;
@@ -96,6 +98,8 @@ export interface ModelGroupSwitchOfferHint {
    * 分享来的同名供应商不是这份额度，保留。
    */
   providerGroupExhausted?: boolean;
+  /** 模型安全策略拦截：跳过与当前模型同名(model ID 相同)的副本，但保留同连接下的其他模型。 */
+  excludeCurrentModel?: boolean;
 }
 
 export async function computeModelGroupSwitchOffer(
@@ -147,10 +151,12 @@ export async function computeModelGroupSwitchOffer(
   const { route } = target;
 
   const sshHostId = row.remoteHostId || undefined;
-  const accountUnavailable = recovery?.accountUnavailable ?? true;
+  const excludeCurrentModel = recovery?.excludeCurrentModel === true || hint?.excludeCurrentModel === true;
+  const accountUnavailable = recovery?.accountUnavailable ?? !excludeCurrentModel;
   const groupExhausted = recovery?.providerGroupExhausted === true || hint?.providerGroupExhausted === true;
   // 同一运行位置上的同一个供应商连接是同一个账号、同一份配额：一并跳过，连同正在用的这个。
   // 不同电脑或不同分享上即使 providerId 同名，也不是同一份额度，保留为可用接替候选。
+  // 模型安全策略拦截(excludeCurrentModel)时跳过同模型的所有账号/电脑副本，但保留同连接下的其他模型。
   // SSH 任务不能跨 agentDeviceId，仅允许本机直传/SSH 原生候选。
   const eligible: ModelGroupRoute = {
     ...route,
@@ -160,7 +166,8 @@ export async function computeModelGroupSwitchOffer(
       const sameAccount = !currentAccountId || !candidate.accountId || candidate.accountId === currentAccountId;
       const sameGroup = groupExhausted && candidate.providerId === current.providerId
         && !isProviderShareAgentDeviceId(candidate.agentDeviceId) && !isProviderShareAgentDeviceId(currentLocation);
-      const failed = key === currentKey || sameGroup
+      const sameModel = excludeCurrentModel && candidate.model === current.model;
+      const failed = key === currentKey || sameGroup || sameModel
         || (accountUnavailable && sameLocation && candidate.providerId === current.providerId && sameAccount);
       if (failed) recovery?.recordUnavailable(candidate);
       const locationBlocked = (!!sshHostId || recovery?.scheduled === true) && !!candidate.agentDeviceId;
