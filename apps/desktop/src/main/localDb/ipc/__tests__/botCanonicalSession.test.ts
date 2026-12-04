@@ -318,6 +318,8 @@ function createDb(filename = ':memory:'): void {
     CREATE TABLE sessions (
       id TEXT PRIMARY KEY NOT NULL,
       title TEXT NOT NULL DEFAULT 'New Maker',
+      title_source TEXT,
+      im_channel TEXT,
       working_dir TEXT,
       project_dir TEXT,
       workspace_kind TEXT NOT NULL DEFAULT 'project',
@@ -1762,6 +1764,28 @@ describe('Bot canonical Session lifecycle', () => {
     expect(updated.invitation.stage).toBe('avatar');
   });
 
+  // #6448: the read-back test above checks only the returned profile. This one also checks the saved
+  // profile version in SQLite and the update response, so a save that drops either choice is caught
+  // even if a later read happens to show it. Absent keys mean the defaults (follow off, handoff on).
+  it('persists scheduler follow and input handoff choices to the saved profile version in both directions', async () => {
+    for (const capabilities of [
+      { allowSchedulerFollow: true, inputHandoff: false },
+      { allowSchedulerFollow: false, inputHandoff: true },
+    ]) {
+      const saved = await invoke('local-db:bots:update', { id: 'bot-1', capabilities });
+      const loaded = await invoke('local-db:bots:get', 'bot-1');
+      const version = h.sqlite!.prepare(
+        'SELECT capabilities_json FROM bot_profile_versions WHERE bot_id = ? AND version = ?',
+      ).get('bot-1', saved.currentVersion) as { capabilities_json: string };
+
+      expect(JSON.parse(version.capabilities_json)).toMatchObject(capabilities);
+      for (const profile of [saved.capabilities, loaded.capabilities]) {
+        expect(profile.allowSchedulerFollow === true).toBe(capabilities.allowSchedulerFollow);
+        expect(profile.inputHandoff !== false).toBe(capabilities.inputHandoff);
+      }
+    }
+  });
+
   it.each([['ask', 'ask'], ['auto', 'auto'], ['trusted', 'bypassPermissions']])('applies saved %s permissions to the existing chat and live runtime', async (permissions, mode) => {
     const created = await invoke('local-db:bots:create-canonical-session', {
       botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
@@ -2889,9 +2913,10 @@ describe('Bot canonical Session lifecycle', () => {
     await expect(ensureBotChannelLaneSession({ botId: 'bot-1', routeKey, title: 'ignored' }))
       .resolves.toEqual({ ok: true, sessionId: first.sessionId, created: false });
     // The owner archived the lane from the task list: the next message resumes it, not a second lane.
-    // Restoring re-reads the task row with its tags, as in the production schema.
+    // Restoring re-reads the task row with its tags and IM origin, as in the production schema.
     h.sqlite!.exec(`CREATE TABLE IF NOT EXISTS task_tags(id TEXT PRIMARY KEY,name TEXT,color TEXT,favorite_order INTEGER,sort_order INTEGER,revision INTEGER,name_customized INTEGER NOT NULL DEFAULT 0);
-      CREATE TABLE IF NOT EXISTS session_task_tags(session_id TEXT,tag_id TEXT);`);
+      CREATE TABLE IF NOT EXISTS session_task_tags(session_id TEXT,tag_id TEXT);
+      CREATE TABLE IF NOT EXISTS plugin_task_requests(id TEXT PRIMARY KEY, plugin_id TEXT, operation TEXT, payload TEXT);`);
     h.sqlite!.prepare("UPDATE sessions SET status = 'archived' WHERE id = ?").run(first.sessionId);
     await expect(ensureBotChannelLaneSession({ botId: 'bot-1', routeKey, title: 'ignored' }))
       .resolves.toEqual({ ok: true, sessionId: first.sessionId, created: false });

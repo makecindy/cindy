@@ -42,6 +42,8 @@ interface SnapshotMeta {
   elements?: Map<string, number>;
   /** Screen frames by element_index, to ask the OS what an action would land on. */
   frames?: Map<number, ElementFrame>;
+  /** Element indices marked as password/secure fields in the observed AX/UIA tree. */
+  secureElements?: Set<number>;
 }
 
 export interface WindowObservationScope {
@@ -156,12 +158,30 @@ export class WindowSnapshotTracker {
     if (!meta || !Array.isArray(elements)) return;
     meta.elements = new Map();
     meta.frames = new Map();
+    meta.secureElements = new Set();
     for (const element of elements.slice(0, 2000)) {
       if (typeof element?.element_index !== 'number') continue;
       if (typeof element.element_token === 'string') meta.elements.set(element.element_token, element.element_index);
       const frame = readFrame(element.frame);
       if (frame) meta.frames.set(element.element_index, frame);
+      if (isSecureElementMetadata(element)) meta.secureElements.add(element.element_index);
     }
+  }
+
+  /** Whether the observed AX/UIA element metadata marks this index as a password/secure field. */
+  isSecureElement(
+    sessionId: string | undefined,
+    pid: number,
+    windowId: number | undefined,
+    index: number,
+    snapshotId?: string,
+  ): boolean {
+    const key = sessionId ?? '';
+    const id = snapshotId !== undefined
+      ? this.aliasToId.get(this.aliasKey(key, snapshotId)) ?? snapshotId
+      : windowId !== undefined ? this.latestByWindow.get(this.windowKey(key, pid, windowId))?.snapshotId : undefined;
+    const meta = id === undefined ? undefined : this.metaById.get(id);
+    return meta?.sessionKey === key && meta.pid === pid && meta.secureElements?.has(index) === true;
   }
 
   /** Screen frame of an element in the observation it came from (given, or the window's latest). */
@@ -239,4 +259,20 @@ function readFrame(raw: unknown): ElementFrame | undefined {
   return [x, y, w, h].every((value) => typeof value === 'number' && Number.isFinite(value))
     ? { x: x as number, y: y as number, w: w as number, h: h as number }
     : undefined;
+}
+
+function isSecureElementMetadata(raw: unknown): boolean {
+  if (!raw || typeof raw !== 'object') return false;
+  const el = raw as Record<string, unknown>;
+  if (el.is_password === true || el.isPassword === true || el.secure === true || el.is_secure === true) {
+    return true;
+  }
+  for (const field of [el.role, el.subrole, el.control_type, el.input_type]) {
+    if (typeof field !== 'string') continue;
+    const lower = field.toLowerCase();
+    if (lower.includes('securetext') || lower.includes('password')) {
+      return true;
+    }
+  }
+  return false;
 }

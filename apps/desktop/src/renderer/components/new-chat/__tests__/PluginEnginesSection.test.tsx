@@ -21,8 +21,8 @@
  *   那台没开开关或报告不可用的引擎仍被列出。
  * - tier：unit(jsdom，渲染真实组件，外部 hook 用内存替身)。
  */
-import { ANTIGRAVITY_MARK_DATA_URL } from '@cindy/maker-shared/branding';
-import { act, cleanup, fireEvent, render, renderHook, screen, within } from '@testing-library/react';
+import { GOOGLE_GEMINI_MARK_DATA_URL } from '@cindy/maker-shared/branding';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -416,8 +416,9 @@ it('discovers newly enabled remote engines after an initially empty list, stops 
       draft.result.current.refresh();
       await Promise.resolve();
     });
-    // A legacy peer can omit artwork. The local catalogue supplies the approved mark.
-    expect(draft.result.current.engines).toEqual([{ ...newlyEnabled, iconDataUrl: ANTIGRAVITY_MARK_DATA_URL }]);
+    // A legacy peer can omit artwork and still report the old "Antigravity" provider name.
+    const branding = { name: 'Google Gemini', iconDataUrl: GOOGLE_GEMINI_MARK_DATA_URL, harnessBrand: 'antigravity' };
+    expect(draft.result.current.engines).toEqual([{ ...newlyEnabled, ...branding }]);
     expect(invoke.mock.calls.filter((call) => call[1] === PLUGIN_ENGINES_INVOKE.REFRESH)).toHaveLength(1);
 
     // Leaving before the in-flight REFRESH resolves prevents scheduling a delayed LIST download while away.
@@ -433,7 +434,7 @@ it('discovers newly enabled remote engines after an initially empty list, stops 
     // Returning within the 15s/60s cooldown completes the owed post-REFRESH LIST read once without re-sending REFRESH.
     draft.rerender({ active: true });
     await act(async () => { await Promise.resolve(); });
-    expect(draft.result.current.engines).toEqual([{ ...newlyPublished, iconDataUrl: ANTIGRAVITY_MARK_DATA_URL }]);
+    expect(draft.result.current.engines).toEqual([{ ...newlyPublished, ...branding }]);
     expect(invoke.mock.calls).toHaveLength(callsWhenLeaving + 1);
     expect(invoke.mock.calls.filter((call) => call[1] === PLUGIN_ENGINES_INVOKE.REFRESH)).toHaveLength(1);
 
@@ -944,6 +945,7 @@ describe('agent working modes of a plugin engine', () => {
     // Unified cross-harness fallback: built-in permission carries into Antigravity when selection omitted it.
     expect(start(undefined, 'bypassPermissions')).toBe('bypassPermissions');
     expect(start(undefined, 'auto')).toBe('auto');
+    expect(start('bypassPermissions', 'auto')).toBe('auto');
     expect(start(undefined, 'acceptEdits')).toBe('acceptEdits');
     // Cindy's canonical 'ask' is recognized as Antigravity's 'default' mode.
     expect(start('ask')).toBe('default');
@@ -1221,19 +1223,18 @@ describe('a task running on a plugin engine', () => {
       renderDraftPicker({ engines: [agy], active: null, onSelect: vi.fn() });
 
       showAllModels();
-      // Each pool keeps its own weekly-first value; Gemini's 5h at 8% shows as that pool's warning.
-      const quotaHeader = await screen.findByLabelText(/Gemini · 89%.*Claude & GPT · 84%/);
+      // Header focuses on the single active/first visible model's pool (Gemini 89% with 5h low),
+      // without surfacing unrelated Claude & GPT balances in the header.
+      const quotaHeader = await screen.findByLabelText(/Gemini · 89%/);
       expect(quotaHeader.getAttribute('data-plugin-engine-quota')).toBe(agy.providerId);
       expect(within(quotaHeader).queryByRole('progressbar')).toBeNull();
 
       const groupParts = [...quotaHeader.querySelectorAll('[data-plugin-engine-quota-group]')];
-      expect(groupParts).toHaveLength(2);
+      expect(groupParts).toHaveLength(1);
       expect(groupParts[0]?.textContent).toContain('Gemini');
       expect(groupParts[0]?.textContent).toContain('89%');
+      expect(groupParts[0]?.textContent).not.toContain('Claude & GPT');
       expect(groupParts[0]?.querySelector('[data-quota-warning]')).toBeTruthy();
-      expect(groupParts[1]?.textContent).toContain('Claude & GPT');
-      expect(groupParts[1]?.textContent).toContain('84%');
-      expect(groupParts[1]?.querySelector('[data-quota-warning]')).toBeNull();
 
       // Each model row shows its own pool's quota on L2, matching built-in ModelSourceDetails.
       const geminiRow = screen.getByRole('option', { name: /Gemini 4 Neon/ });
@@ -1242,11 +1243,13 @@ describe('a task running on a plugin engine', () => {
       expect(claudeRow.querySelector('[data-model-source-details]')?.textContent).toContain('84%');
       expect(claudeRow.querySelector('[data-model-source-details]')?.textContent).not.toContain('8%');
 
-      // Left rail tab keeps one single 22×3px weekly bar for the most constrained pool (Gemini, 5h low).
+      // Left rail tab keeps one single 22×3px weekly bar for the tightest available pool (Claude & GPT 84%)
+      // and carries the low-5h warning dot for Gemini.
       const railTab = screen.getByRole('button', { name: 'Antigravity' });
       const railBars = [...railTab.querySelectorAll('[data-weekly-remaining]')];
       expect(railBars).toHaveLength(1);
-      expect(railBars[0]?.getAttribute('data-weekly-remaining')).toBe('89');
+      expect(railBars[0]?.getAttribute('data-weekly-remaining')).toBe('84');
+      expect(railTab.querySelector('[data-quota-warning="low"]')).toBeTruthy();
       expect(railTab.getAttribute('aria-description')).toContain('Gemini');
       expect(railTab.getAttribute('aria-description')).toContain('Claude and GPT models');
 
@@ -1304,11 +1307,10 @@ describe('a task running on a plugin engine', () => {
         }),
       );
       fireEvent.click(screen.getByRole('button', { name: /Select model/ }));
-      const quotaHeader = await screen.findByLabelText(/Gemini · 57%.*Claude & GPT · 84%/);
+      const quotaHeader = await screen.findByLabelText(/Gemini · 57%/);
       expect(quotaHeader.textContent).toContain('Gemini');
       expect(quotaHeader.textContent).toContain('57%');
-      expect(quotaHeader.textContent).toContain('Claude & GPT');
-      expect(quotaHeader.textContent).toContain('84%');
+      expect(quotaHeader.textContent).not.toContain('Claude & GPT');
       expect(invoke).toHaveBeenCalledWith('device-remote-host', 'maker:get-plugin-engine-usage', [agy.key]);
       expect(getPluginEngineUsage).not.toHaveBeenCalled();
     } finally {
@@ -1410,15 +1412,16 @@ describe('a task running on a plugin engine', () => {
       expect(railButton.querySelector('[data-weekly-remaining]')?.getAttribute('data-weekly-remaining')).toBe('60');
       expect(railButton.querySelector('[data-quota-warning="low"]')).toBeTruthy();
 
-      // Group header uses clickable [data-pool-quota-summary]; separate pools keep separate weekly
-      // values (Gemini 95%, Claude & GPT 60%) and only the Claude & GPT pool carries the 5h warning.
-      const headerQuota = screen.getByLabelText(/Gemini · 95%.*Claude & GPT · 60%/);
+      // Group header uses clickable [data-pool-quota-summary] focused on the single visible/active
+      // pool (Gemini 95%), without pulling unrelated Claude & GPT quota or warning into the header.
+      const headerQuota = screen.getByLabelText(/Gemini · 95%/);
       expect(headerQuota.tagName).toBe('BUTTON');
       expect(headerQuota.hasAttribute('data-pool-quota-summary')).toBe(true);
-      expect(headerQuota.textContent).toContain('60%');
       expect(headerQuota.textContent).toContain('95%');
+      expect(headerQuota.textContent).not.toContain('Claude & GPT');
       const poolParts = [...headerQuota.querySelectorAll('[data-plugin-engine-quota-group]')];
-      expect(poolParts.map((part) => !!part.querySelector('[data-quota-warning]'))).toEqual([false, true]);
+      expect(poolParts).toHaveLength(1);
+      expect(poolParts[0]?.querySelector('[data-quota-warning]')).toBeNull();
 
       // In All view, each model row displays its own model group's tightest quota via [data-model-source-details],
       // and an unmatched model shows only the engine label without borrowing another group's quota.
@@ -1476,6 +1479,219 @@ describe('a task running on a plugin engine', () => {
       await act(async () => { await Promise.resolve(); });
       expect(invoke).toHaveBeenCalledWith('studio-mac', PLUGIN_ENGINES_INVOKE.USAGE, [controlledEngine.key]);
       expect(getPluginEngineUsage).not.toHaveBeenCalled();
+    } finally {
+      window.electronAPI = prevApi;
+    }
+  });
+
+  // 回归(2026-12-04 用户裁决 方案 2)：
+  // - 依据：看 Gemini 模型时不展示无关 Claude & GPT 余额；单池或模型组里有池用完/等待恢复时，
+  //   顶栏、模型行、悬停弹窗与左侧栏图标均不标红、不打红点。
+  // - 最小失败输入：Antigravity 上报 Gemini (5h 97%, weekly 19%) + Claude & GPT (5h 0% 92m 后重置, weekly 50%)。
+  // - tier: unit（jsdom，真实 ModelSelectorContent + UnifiedModelRail + PluginEnginesSection）。
+  it('isolates the focused pool in header/tooltip, annotates exhausted rows calmly, and avoids red styling or rail red dots', async () => {
+    const now = Date.now();
+    const getPluginEngineUsage = vi.fn(async () => ({
+      updatedAt: now,
+      windows: [
+        { label: 'Gemini Models · 5h', windowMinutes: 300, remainingPercent: 97, resetsAt: now + 184 * 60_000 },
+        { label: 'Gemini Models · weekly', windowMinutes: 10080, remainingPercent: 19, resetsAt: now + 93 * 3_600_000 },
+        { label: 'Claude and GPT models · 5h', windowMinutes: 300, remainingPercent: 0, resetsAt: now + 92 * 60_000 },
+        { label: 'Claude and GPT models · weekly', windowMinutes: 10080, remainingPercent: 50, resetsAt: now + 164 * 3_600_000 },
+      ],
+    }));
+    const prevApi = window.electronAPI;
+    window.electronAPI = { ...(prevApi ?? {}), maker: { ...(prevApi?.maker ?? {}), getPluginEngineUsage } } as typeof window.electronAPI;
+    try {
+      const agy = engine('calm-focused:agy', 'Google Gemini', {
+        reportsUsage: true,
+        models: [
+          { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' },
+          { id: 'claude-opus-4-6', displayName: 'Claude Opus 4.6' },
+        ],
+      });
+
+      // 1) Viewing while Gemini is selected: header & tooltip show ONLY Gemini; rail keeps Gemini's 19% bar with no red dot;
+      //    exhausted Claude row carries a calm gray sub-line with no red styling.
+      const view = renderDraftPicker({
+        engines: [agy],
+        active: { providerId: agy.providerId, modelId: 'gemini-4-neon' },
+        onSelect: vi.fn(),
+      });
+      const railTab = await screen.findByRole('button', { name: 'Google Gemini' });
+      fireEvent.click(railTab);
+
+      const quotaHeader = await screen.findByLabelText(/Gemini · 19%/);
+      expect(quotaHeader.textContent).toContain('Gemini');
+      expect(quotaHeader.textContent).toContain('19%');
+      expect(quotaHeader.textContent).not.toContain('Claude & GPT');
+      expect(quotaHeader.textContent).not.toContain('50%');
+      expect(quotaHeader.innerHTML).not.toContain('quota-bar-crit');
+
+      // Rail button uses the tightest still-available pool (Gemini 19%) and renders NO red corner dot.
+      expect(railTab.querySelector('[data-weekly-remaining]')?.getAttribute('data-weekly-remaining')).toBe('19');
+      expect(railTab.querySelector('[data-quota-warning]')).toBeNull();
+      expect(railTab.innerHTML).not.toContain('quota-bar-crit');
+
+      // Single-engine list rows: Gemini stays clean; Claude shows calm neutral exhausted note without red.
+      const list = screen.getByRole('listbox', { name: 'Models' });
+      const group = within(list).getByRole('group', { name: 'Google Gemini' });
+      const geminiRow = within(group).getByRole('option', { name: /Gemini 4 Neon/ });
+      const claudeRow = within(group).getByRole('option', { name: /Claude Opus 4\.6/ });
+      expect(geminiRow.querySelector('[data-plugin-model-exhausted]')).toBeNull();
+      const exhaustedSub = claudeRow.querySelector('[data-plugin-model-exhausted]');
+      expect(exhaustedSub).not.toBeNull();
+      expect(exhaustedSub?.textContent).toContain('quotaCard.fiveHourLabel');
+      expect(exhaustedSub?.textContent).toContain('quotaCard.exhausted');
+      expect(exhaustedSub?.textContent).toContain('quotaCard.resetIn');
+      expect(exhaustedSub?.className).not.toContain('quota-bar-crit');
+
+      // Clicking header opens details tooltip for ONLY Gemini (no Claude & GPT pool, no duplicate recovery line).
+      fireEvent.click(quotaHeader);
+      await waitFor(() => {
+        expect(document.querySelector('[data-plugin-engine-quota-pool-details="label:gemini models"]')).not.toBeNull();
+      });
+      expect(document.querySelector('[data-plugin-engine-quota-pool-details="label:claude and gpt models"]')).toBeNull();
+
+      // 2) Switching active model to Claude Opus 4.6 focuses the header & tooltip on Claude & GPT,
+      //    showing calm exhausted reason + reset countdown with zero red styling and no misleading 50%.
+      view.unmount();
+      renderDraftPicker({
+        engines: [agy],
+        active: { providerId: agy.providerId, modelId: 'claude-opus-4-6' },
+        onSelect: vi.fn(),
+      });
+      fireEvent.click(await screen.findByRole('button', { name: 'Google Gemini' }));
+      const claudeHeader = await screen.findByLabelText(/Claude & GPT.*quotaCard\.exhausted/);
+      expect(claudeHeader.textContent).toContain('Claude & GPT');
+      expect(claudeHeader.textContent).toContain('quotaCard.exhausted');
+      expect(claudeHeader.textContent).not.toContain('Gemini');
+      expect(claudeHeader.textContent).not.toContain('50%');
+      expect(claudeHeader.innerHTML).not.toContain('quota-bar-crit');
+
+      fireEvent.click(claudeHeader);
+      await waitFor(() => {
+        expect(document.querySelector('[data-plugin-engine-quota-pool-details="label:claude and gpt models"]')).not.toBeNull();
+      });
+      const claudeDetails = document.querySelector('[data-plugin-engine-quota-pool-details="label:claude and gpt models"]')!;
+      expect(document.querySelector('[data-plugin-engine-quota-pool-details="label:gemini models"]')).toBeNull();
+      expect(claudeDetails.textContent).toContain('quotaCard.exhausted');
+      expect(claudeDetails.textContent).not.toContain('quotaRecoverIn');
+      expect(claudeDetails.innerHTML).not.toContain('quota-bar-crit');
+    } finally {
+      window.electronAPI = prevApi;
+    }
+  });
+
+  // 2026-12-04 review edge cases:
+  // - Searching "claude" while Gemini is selected switches the focused header pool to Claude & GPT.
+  // - When all pools are exhausted, rail falls back with earliest recovery in aria-description and no red dot.
+  // - Single-pool explicit `window.models[]` never leaks exhausted status to unaffected rows, and missing
+  //   resetsAt shows calm exhausted text without a duplicate window prefix in aria-label.
+  // - Actionable expiring-unused (`resetSoon`) reminders stay visible on focused multi-pool headers.
+  it('handles search pool switching, all-pools exhausted earliest recovery, explicit single-pool models, and resetSoon', async () => {
+    const now = Date.now();
+    const getPluginEngineUsage = vi.fn(async (key: string) => {
+      if (key === 'all-exhausted:agy') {
+        return {
+          updatedAt: now,
+          windows: [
+            // Gemini recovers sooner (30m) than Claude (90m), while Claude has the lower weekly % (10% vs 40%).
+            { label: 'Gemini Models · weekly', remainingPercent: 40, resetsAt: now + 4 * 86_400_000, windowMinutes: 10080 },
+            { label: 'Gemini Models · 5h', remainingPercent: 0, resetsAt: now + 30 * 60_000, windowMinutes: 300 },
+            { label: 'Claude and GPT models · weekly', remainingPercent: 10, resetsAt: now + 6 * 86_400_000, windowMinutes: 10080 },
+            { label: 'Claude and GPT models · 5h', remainingPercent: 0, resetsAt: now + 90 * 60_000, windowMinutes: 300 },
+          ],
+        };
+      }
+      if (key === 'single-scoped:dsh') {
+        return {
+          updatedAt: now,
+          windows: [
+            { label: '5h', remainingPercent: 0, windowMinutes: 300, models: ['limited-a'] },
+          ],
+        };
+      }
+      if (key === 'reset-soon:agy') {
+        return {
+          updatedAt: now,
+          windows: [
+            { label: 'Gemini Models · weekly', remainingPercent: 75, resetsAt: now + 12 * 3_600_000, windowMinutes: 10080 },
+            { label: 'Claude and GPT models · weekly', remainingPercent: 50, resetsAt: now + 5 * 86_400_000, windowMinutes: 10080 },
+          ],
+        };
+      }
+      return null;
+    });
+    const prevApi = window.electronAPI;
+    window.electronAPI = { ...(prevApi ?? {}), maker: { ...(prevApi?.maker ?? {}), getPluginEngineUsage } } as typeof window.electronAPI;
+    try {
+      // 1) All pools exhausted + dynamic search switch from Gemini to Claude & GPT
+      const allExhausted = engine('all-exhausted:agy', 'Antigravity', {
+        reportsUsage: true,
+        models: [
+          { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' },
+          { id: 'claude-opus-4-6', displayName: 'Claude Opus 4.6' },
+        ],
+      });
+      const v1 = renderDraftPicker({
+        engines: [allExhausted],
+        active: { providerId: allExhausted.providerId, modelId: 'gemini-4-neon' },
+        onSelect: vi.fn(),
+      });
+      const railTab = await screen.findByRole('button', { name: 'Antigravity' });
+      fireEvent.click(railTab);
+      const geminiHeader = await screen.findByLabelText(/Gemini.*quotaCard\.exhausted/);
+      expect(geminiHeader.innerHTML).not.toContain('quota-bar-crit');
+      // Rail tab uses earliest recovery (Gemini 30m) and shows no red dot.
+      expect(railTab.querySelector('[data-quota-warning]')).toBeNull();
+      expect(railTab.getAttribute('aria-description')).toContain('Gemini · subscriptionAccounts.quotaRecoverIn');
+      // Both rows show calm exhausted sub-lines.
+      const list = screen.getByRole('listbox', { name: 'Models' });
+      expect(list.querySelectorAll('[data-plugin-model-exhausted]')).toHaveLength(2);
+      // Searching "claude" switches the focused header pool to Claude & GPT.
+      const searchInput = screen.getByRole('textbox');
+      fireEvent.change(searchInput, { target: { value: 'claude' } });
+      const switchedHeader = await screen.findByLabelText(/Claude & GPT.*quotaCard\.exhausted/);
+      expect(switchedHeader.textContent).not.toContain('Gemini');
+      v1.unmount();
+
+      // 2) Single-pool with explicit `window.models` and missing `resetsAt`
+      const singleScoped = engine('single-scoped:dsh', 'Scoped Engine', {
+        reportsUsage: true,
+        models: [
+          { id: 'limited-a', displayName: 'Limited A' },
+          { id: 'healthy-b', displayName: 'Healthy B' },
+        ],
+      });
+      const v2 = renderDraftPicker({ engines: [singleScoped], active: null, onSelect: vi.fn() });
+      fireEvent.click(await screen.findByRole('button', { name: 'Scoped Engine' }));
+      const scopedHeader = await screen.findByLabelText('quotaCard.fiveHourLabel · quotaCard.exhausted');
+      expect(scopedHeader.innerHTML).not.toContain('quota-bar-crit');
+      expect(scopedHeader.textContent).not.toContain('quotaCard.resetIn');
+      const scopedList = screen.getByRole('listbox', { name: 'Models' });
+      const rowA = within(scopedList).getByRole('option', { name: /Limited A/ });
+      const rowB = within(scopedList).getByRole('option', { name: /Healthy B/ });
+      expect(rowA.querySelector('[data-plugin-model-exhausted]')).not.toBeNull();
+      expect(rowB.querySelector('[data-plugin-model-exhausted]')).toBeNull();
+      v2.unmount();
+
+      // 3) Focused multi-pool header preserves actionable expiring-unused (`resetSoon`) countdown
+      const resetSoonEngine = engine('reset-soon:agy', 'Soon Engine', {
+        reportsUsage: true,
+        models: [
+          { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' },
+          { id: 'claude-opus-4-6', displayName: 'Claude Opus 4.6' },
+        ],
+      });
+      renderDraftPicker({
+        engines: [resetSoonEngine],
+        active: { providerId: resetSoonEngine.providerId, modelId: 'gemini-4-neon' },
+        onSelect: vi.fn(),
+      });
+      fireEvent.click(await screen.findByRole('button', { name: 'Soon Engine' }));
+      const soonHeader = await screen.findByLabelText(/Gemini · 75%/);
+      expect(soonHeader.querySelector('[data-pool-reset-time]')).not.toBeNull();
     } finally {
       window.electronAPI = prevApi;
     }
@@ -1995,6 +2211,9 @@ describe('plugin engine favorites', () => {
     }));
     const settledTrigger = document.querySelector<HTMLElement>('button[aria-haspopup="listbox"]')!;
     expect(settledTrigger.querySelector('[data-route-source-mark]')).toBeTruthy();
+    // DESIGN §15.14: the 8px mark is reserved for Worker pills. This merged
+    // plugin route trigger introduced a 13px mark on main; retain its 9px mark.
+    expect(settledTrigger.querySelector('[data-route-source-mark] > svg:last-child')?.getAttribute('width')).toBe('9');
     expect(settledTrigger.getAttribute('title')).toContain('Antigravity');
 
     settledView.rerender(React.createElement(ModelSelector, {
@@ -2016,5 +2235,74 @@ describe('plugin engine favorites', () => {
       },
     }));
     expect(document.querySelector('button[aria-haspopup="listbox"] [data-route-source-mark]')).toBeNull();
+  });
+
+  // 测试价值：旧来源已断开(sourceDisconnected: true)时，切入待生效智能路由(pendingSwitch: true)后，
+  // ModelSelector 触发器与浮层顶部均不再显示旧来源的「已断开 / 重新连接」告警，解除托管后恢复提示。tier: unit。
+  it('suppresses disconnected source warning banner while a deferred smart route switch is pending', async () => {
+    const deadProvider = {
+      id: 'dead-source',
+      name: 'Dead Source',
+      kind: 'builtin',
+      category: 'direct',
+      connected: false,
+      agents: ['claude-code'],
+      models: { 'claude-code': [{ id: 'claude-opus-5', name: 'Opus 5', efforts: ['medium', 'high'] }] },
+      routing: { 'claude-code': { enabled: true } },
+    } as unknown as NonNullable<React.ComponentProps<typeof ModelSelector>['providersOverride']>[number];
+    const healthyRoute = {
+      id: 'healthy-route',
+      name: 'Healthy Route',
+      strategy: 'order' as const,
+      autoSwitch: false as const,
+      candidates: [{ agentKind: 'cc' as const, providerId: 'anthropic', model: 'claude-opus-5' }],
+    };
+    const onReconnectSource = vi.fn();
+    const baseProps = {
+      purpose: 'chat' as const,
+      modelId: 'claude-opus-5',
+      effort: 'high' as const,
+      onModelChange: vi.fn(),
+      onEffortChange: vi.fn(),
+      providersOverride: [deadProvider],
+      currentProviderId: 'dead-source',
+      actualRoute: true,
+      sourceDisconnected: true,
+      onReconnectSource,
+      vendorKey: 'cc' as const,
+      remoteAgent: undefined,
+    };
+
+    const view = render(React.createElement(ModelSelector, {
+      ...baseProps,
+      modelGroups: {
+        config: { routes: [healthyRoute] },
+        active: { type: 'route', id: 'healthy-route' },
+        managedMeta: {
+          selection: { type: 'route', id: 'healthy-route' },
+          routeName: 'Healthy Route',
+          autoSwitch: false,
+          pendingSwitch: true,
+        },
+        onSelect: vi.fn(),
+      },
+    }));
+
+    const trigger = document.querySelector<HTMLElement>('button[aria-haspopup="listbox"]')!;
+    expect(trigger.getAttribute('aria-label')).not.toContain('disconnected');
+    await act(async () => { fireEvent.click(trigger); });
+    expect(screen.queryByRole('button', { name: 'newChat.modelSelector.source.reconnect' })).toBeNull();
+
+    // Without pendingSwitch, the disconnected source reconnect banner is still rendered.
+    view.rerender(React.createElement(ModelSelector, {
+      ...baseProps,
+      modelGroups: {
+        config: { routes: [healthyRoute] },
+        active: null,
+        managedMeta: null,
+        onSelect: vi.fn(),
+      },
+    }));
+    expect(screen.getByRole('button', { name: 'newChat.modelSelector.source.reconnect' })).toBeTruthy();
   });
 });

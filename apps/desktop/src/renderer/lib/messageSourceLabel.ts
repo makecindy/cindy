@@ -74,6 +74,13 @@ export function myDevicesFocusPath(deviceId: string): string {
   return `/settings?tab=remote-control&section=devices&device=${encodeURIComponent(deviceId)}`;
 }
 
+/** 来源群聊的桌面路由；空值或含路径穿越字符的异常 id 返回 null（仅展示、不跳转）。 */
+export function botGroupSourcePath(groupId: string | undefined): string | null {
+  const id = groupId?.trim();
+  if (!id || id === '.' || id === '..' || id.includes('\\')) return null;
+  return `/bots/groups/${encodeURIComponent(id)}`;
+}
+
 /** 来源标签悬停提示：首行动作说明（可选），其后每行一个 id。 */
 export function joinSourceTooltip(
   lines: ReadonlyArray<string | null | undefined | false>,

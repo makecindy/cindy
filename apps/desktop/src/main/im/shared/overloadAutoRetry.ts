@@ -30,7 +30,8 @@
 import { UPSTREAM_OVERLOAD_REASON } from '@cindy/maker-core';
 import type { OutputLimitDetails } from '@cindy/maker-shared';
 import { extractNonSecretErrorSignals } from '@cindy/maker-shared/error-redaction';
-import { classifyTurnOverload } from '../../goal-host/usageLimit.js';
+import { classifyTurnOverload, classifyTurnUsageLimit } from '../../goal-host/usageLimit.js';
+import { isBillingDepletionError, isClaudeUsageLimitMessage } from '../../../shared/usageLimitRecovery.js';
 import { readImRuntimePorts } from './runtimePorts.js';
 import {
   interruptedTurnResumeDelayMs,
@@ -304,7 +305,7 @@ export function extractChannelTurnErrorSignals(
       ?? extracted.errorStatus
       ?? extractHttpStatusFromMessage(message);
     const codexErrorInfo = readStringField(record, 'codexErrorInfo');
-    const usageLimit = record.usageLimit === true || extracted.usageLimit === true;
+    const usageLimit = record.usageLimit === true || extracted.usageLimit === true || isClaudeUsageLimitMessage(message ?? '');
     const usageResetAt = readNumberField(record, 'usageResetAt');
     const pendingToolCount = readNumberField(record, 'pendingToolCount');
     const providerGroupUsageLimit = readProviderGroupUsageLimit(record.providerGroupUsageLimit, message);
@@ -328,7 +329,7 @@ export function extractChannelTurnErrorSignals(
     return {
       ...(reason ? { reason } : {}),
       ...(errorStatus !== undefined ? { errorStatus } : {}),
-      ...(extracted.usageLimit ? { usageLimit: true } : {}),
+      ...(extracted.usageLimit || isClaudeUsageLimitMessage(errorData) ? { usageLimit: true } : {}),
       ...(providerGroupUsageLimit ? { providerGroupUsageLimit } : {}),
       message: errorData,
     };
@@ -348,7 +349,7 @@ export function extractChannelTurnErrorSignals(
       ?? extracted.errorStatus
       ?? extractHttpStatusFromMessage(message);
     const codexErrorInfo = readStringField(record, 'codexErrorInfo');
-    const usageLimit = record.usageLimit === true || extracted.usageLimit === true;
+    const usageLimit = record.usageLimit === true || extracted.usageLimit === true || isClaudeUsageLimitMessage(message ?? '');
     const usageResetAt = readNumberField(record, 'usageResetAt');
     const pendingToolCount = readNumberField(record, 'pendingToolCount');
     const toolLoop = record.toolLoop && typeof record.toolLoop === 'object'
@@ -411,6 +412,8 @@ export type ChannelFallbackRecoveryDecision =
        * 执行器必须发送 `CONTINUE_AFTER_ERROR_PROMPT`，不得按零产出重放原用户消息。
        */
       forceContinuation: boolean;
+      /** 非过载账号限额 / 计费耗尽触发的同池换号重试：发送前若未能实际切号，不再在原耗尽账号上重发。 */
+      requireAccountSwitch?: boolean;
     }
   | {
       action: 'switch-model-group';
@@ -428,6 +431,7 @@ export type ChannelFallbackRecoveryDecision =
  * 1. 容量过载优先走既有的 `decideChannelOverloadRecovery`（保留先同源 2 次再换源、零产出单号 0ms 换源等口径）；
  * 2. 非过载故障（限额 429/usageLimit、欠费 402、鉴权 401/403、模型不可用、供应商组耗尽、瞬态 5xx/断流、首派被拒）：
  *    - 绑定开启自动换源的智能路由时：按 `modelGroupFailureScope` 决定立即换源（connection/model）或先同源重试 2 次再换源（transient）；
+ *    - 未走智能路由自动换源但同池存在健康兄弟账号时：遇到账号限额或计费耗尽错误短延迟重试，由发送前 `prepareUnhealthySessionForSend` 换号交接；
  *    - 未绑智能路由但为伙伴任务时：按 `isBotCandidateUnavailable` 决定回落伙伴静态备用链。
  */
 export function decideChannelFallbackRecovery(input: {
@@ -516,6 +520,33 @@ export function decideChannelFallbackRecovery(input: {
       allowBotFallback: input.botFallback === true,
       forceContinuation,
     };
+  }
+
+  // 非过载账号限额 / 计费耗尽（如多账号订阅池或 Antigravity 插件账号池单个账号撞额度）：
+  // 未走智能路由自动换源时，若同池仍有健康兄弟账号可接手，短延迟触发重试并由发送前
+  // `prepareUnhealthySessionForSend` 完成换号交接（对齐桌面端 `UsageLimitAutoResume` 的 `canSwitchAccount` 路径）。
+  const groupExhausted =
+    Boolean(signals.providerGroupUsageLimit) ||
+    /\[REMOTE_AGENT_GROUP_USAGE_LIMIT\]/.test(signals.message ?? '');
+  if (
+    !input.fromStartupFailure &&
+    input.canSwitchAccount === true &&
+    !groupExhausted &&
+    modelGroupFailureScope(signals) !== null &&
+    ((classifyTurnUsageLimit(signals) && !classifyTurnOverload(signals)) || isBillingDepletionError(signals))
+  ) {
+    const maxSameSource = input.maxSameSourceAttempts ?? CHANNEL_OVERLOAD_RETRY_MAX_ATTEMPTS;
+    if (input.sameSourceAttempt < maxSameSource) {
+      const attempt = input.sameSourceAttempt + 1;
+      return {
+        action: 'retry-same-source',
+        attempt,
+        maxAttempts: maxSameSource,
+        delayMs: CHANNEL_OVERLOAD_ACCOUNT_SWITCH_DELAY_MS,
+        forceContinuation,
+        requireAccountSwitch: true,
+      };
+    }
   }
 
   if (input.botFallback === true && isBotCandidateUnavailable(signals)) {

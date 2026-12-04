@@ -27,15 +27,22 @@ function shortcut(overrides: ShortcutOverrides = {}): VoiceInputShortcut {
 
 describe('findComposerVoiceInputConflict', () => {
   it.each([
-    ['darwin', shortcut({ modifiers: { meta: true, ctrl: false } })],
-    ['darwin', shortcut()],
-    ['win32', shortcut()],
-    ['linux', shortcut()],
-  ] as const)('detects the platform modifier+Enter conflict on %s', (platform, voiceShortcut) => {
-    expect(findComposerVoiceInputConflict('modifier-enter', voiceShortcut, platform)).toBe(
-      'composer-voice-input',
-    );
-  });
+    ['modifier-enter', 'darwin', shortcut({ modifiers: { meta: true, ctrl: false } })],
+    ['modifier-enter', 'darwin', shortcut()],
+    ['modifier-enter', 'win32', shortcut()],
+    ['modifier-enter', 'linux', shortcut()],
+    ['smart', 'darwin', shortcut({ modifiers: { meta: true, ctrl: false } })],
+    ['smart', 'darwin', shortcut()],
+    ['smart', 'win32', shortcut()],
+    ['smart', 'linux', shortcut()],
+  ] as const)(
+    'detects the platform modifier+Enter conflict for %s on %s',
+    (preference, platform, voiceShortcut) => {
+      expect(findComposerVoiceInputConflict(preference, voiceShortcut, platform)).toBe(
+        'composer-voice-input',
+      );
+    },
+  );
 
   it.each([
     ['default Composer mode', 'enter', shortcut(), 'win32'],

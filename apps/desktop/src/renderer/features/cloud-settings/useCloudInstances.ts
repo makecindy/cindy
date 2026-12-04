@@ -1,5 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  subscribeDataOwnerGeneration,
+  type DataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import type { CloudSettingsRendererApi } from '../../../shared/cloudSettingsClient';
 import type { CloudInstanceView } from '../../../shared/cloudInstanceControl';
@@ -50,10 +56,40 @@ const powerVerdict = (list: readonly CloudInstanceView[], pending: PowerPending)
  * A sleep or wake with an unknown result is read back, never submitted again.
  * Each instance sleeps and wakes on its own: one still waking never holds up another.
  */
+let cloudInstancesCacheByReader = new WeakMap<
+  object,
+  { owner: DataOwnerGeneration; instances: CloudInstanceView[] }
+>();
+subscribeDataOwnerGeneration(() => {
+  cloudInstancesCacheByReader = new WeakMap();
+});
+
+function readCachedCloudInstances(api: CloudInstancesApi): CloudInstanceView[] | null {
+  const cached = cloudInstancesCacheByReader.get(api.instanceList);
+  if (!cached || !isDataOwnerGenerationCurrent(cached.owner) || cached.instances.length === 0) {
+    return null;
+  }
+  return cached.instances;
+}
+
+function writeCachedCloudInstances(
+  api: CloudInstancesApi,
+  owner: DataOwnerGeneration,
+  instances: CloudInstanceView[],
+): void {
+  if (!isDataOwnerGenerationCurrent(owner)) return;
+  cloudInstancesCacheByReader.set(api.instanceList, { owner, instances });
+}
+
 export function useCloudInstances(api: CloudInstancesApi, onOpen: (deviceId: string) => void) {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
-  const [instances, setInstances] = useState<CloudInstanceView[] | null>(null);
+  const ownerGeneration = useSyncExternalStore(
+    subscribeDataOwnerGeneration,
+    getDataOwnerGeneration,
+    getDataOwnerGeneration,
+  );
+  const [instances, setInstances] = useState<CloudInstanceView[] | null>(() => readCachedCloudInstances(api));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   // Failed list reads, counted so a caller can try again after each (useBlockRetry).
@@ -87,6 +123,7 @@ export function useCloudInstances(api: CloudInstancesApi, onOpen: (deviceId: str
   const notBefore = useRef(0);
   const live = useRef(false),
     inFlight = useRef(false),
+    loadTokenRef = useRef(0),
     openWhenReady = useRef<string | undefined>(undefined);
   const settlePower = (verdict: 'done' | 'notDone', pending: PowerPending) => {
     if (!live.current) return;
@@ -98,8 +135,10 @@ export function useCloudInstances(api: CloudInstancesApi, onOpen: (deviceId: str
     }
   };
   const readList = async () => {
+    const owner = getDataOwnerGeneration();
     const next = await api.instanceList({});
-    if (live.current) {
+    if (live.current && isDataOwnerGenerationCurrent(owner)) {
+      writeCachedCloudInstances(api, owner, next);
       setInstances(next);
       setError(undefined);
     }
@@ -116,10 +155,13 @@ export function useCloudInstances(api: CloudInstancesApi, onOpen: (deviceId: str
   const load = useCallback(
     async () => {
       if (inFlight.current || Date.now() < notBefore.current) return;
+      const token = ++loadTokenRef.current;
       inFlight.current = true;
       try {
+        const owner = getDataOwnerGeneration();
         const next = await api.instanceList({});
-        if (live.current) {
+        if (live.current && isDataOwnerGenerationCurrent(owner)) {
+          writeCachedCloudInstances(api, owner, next);
           setInstances(next);
           setError(undefined);
           const { power: powerState } = checks.current;
@@ -167,18 +209,26 @@ export function useCloudInstances(api: CloudInstancesApi, onOpen: (deviceId: str
           setFailures((count) => count + 1);
         }
       } finally {
-        inFlight.current = false;
+        if (loadTokenRef.current === token) inFlight.current = false;
       }
     },
     [api],
   );
+  const seenOwnerRef = useRef<DataOwnerGeneration>(ownerGeneration);
   useEffect(() => {
     live.current = true;
+    if (seenOwnerRef.current !== ownerGeneration) {
+      seenOwnerRef.current = ownerGeneration;
+      loadTokenRef.current += 1;
+      inFlight.current = false;
+      setInstances(readCachedCloudInstances(api));
+      setError(undefined);
+    }
     void load();
     return () => {
       live.current = false;
     };
-  }, [load]);
+  }, [api, load, ownerGeneration]);
   useEffect(
     () =>
       api.onLoginCompleted?.(() => {

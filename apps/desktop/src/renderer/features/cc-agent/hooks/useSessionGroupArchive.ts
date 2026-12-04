@@ -10,6 +10,7 @@ import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
 } from '@/contexts/dataOwnerGeneration';
+import { invalidateLocalSessionReadFlight } from '@/lib/localSessionReadFlight';
 import { isSessionRemovalRouteCurrent } from '../lib/sessionRemovalNavigation';
 import { useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -126,7 +127,7 @@ export function useSessionGroupArchive({
       const owner = getDataOwnerGeneration();
       const deviceId = scope.kind === 'project' ? scope.project.deviceLinkDeviceId : null;
       const project = scope.kind === 'project' ? scope.project : null;
-      const invokeProject = (operation: ProjectArchiveOperation) => {
+      const invokeProject = async (operation: ProjectArchiveOperation) => {
         if (!project) throw new Error('Missing archive project');
         const request = {
           ...operation,
@@ -134,9 +135,15 @@ export function useSessionGroupArchive({
           action: removal ? 'archiveOnRemoval' as const : action,
           remoteHostId: project.remoteHostId,
         };
-        return deviceId
-          ? window.electronAPI.deviceLink.invoke(deviceId, PROJECT_ARCHIVE_CHANNEL, [request])
-          : window.electronAPI.localDb.sessions.projectArchive(request);
+        if (deviceId) {
+          return window.electronAPI.deviceLink.invoke(deviceId, PROJECT_ARCHIVE_CHANNEL, [request]);
+        }
+        if (operation.operation !== 'preview') invalidateLocalSessionReadFlight();
+        try {
+          return await window.electronAPI.localDb.sessions.projectArchive(request);
+        } finally {
+          if (operation.operation !== 'preview') invalidateLocalSessionReadFlight();
+        }
       };
       let projectMembers: ProjectArchiveMember[] = [];
       if (project) {
@@ -166,7 +173,7 @@ export function useSessionGroupArchive({
           } else {
             patchLocal(id, { status: nextStatus });
             if (nextStatus === 'archived') {
-              makerChatStore.closeSessionQuery(id);
+              makerChatStore.closeSessionQuery(id, undefined, { onlyIfIdle: true });
               makerChatStore.purgeSession(id);
             }
           }
@@ -413,8 +420,8 @@ export function useSessionGroupArchive({
             newlyRunning++;
             continue;
           }
-          makerChatStore.closeSessionQuery(s.id);
           await sessionService.setStatus(s.id, 'archived', statusWriteTarget);
+          makerChatStore.closeSessionQuery(s.id, undefined, { onlyIfIdle: true });
           succeededIds.add(s.id);
           // 写入后同步各状态桶，再清理该任务的运行视图；未发送草稿保留到恢复。
           patchLocal(s.id, { status: 'archived', pinnedAt: null });

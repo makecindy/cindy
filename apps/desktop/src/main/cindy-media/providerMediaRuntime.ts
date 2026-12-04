@@ -22,6 +22,7 @@ export interface ProviderVideoConnection {
   headers: Record<string, string>;
   /** Opaque binding revision; never contains the source's credentials. */
   revision: string;
+  imageProtocol?: 'gemini';
   /** Native account adapters may resolve a namespaced catalog id at the wire boundary. */
   requestModelId?: string;
   onAuthRejected?(failure: { status: number; body: string }): Promise<unknown>;

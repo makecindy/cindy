@@ -41,7 +41,8 @@ export class RealtimeVoicePreview {
         };
         const send = (event: object) => {
           this.assertCurrent();
-          socket.send(adapter.encode(event));
+          const encoded = adapter.encode(event);
+          if (encoded !== null) socket.send(encoded);
         };
         socket.on('error', () => finish(new SpeechError('request')));
         socket.on('close', () => finish(new SpeechError('request')));
@@ -63,53 +64,55 @@ export class RealtimeVoicePreview {
           if (ended) return;
           try {
             this.assertCurrent();
-            const event = adapter.decode(raw.toString());
-            if (event.type === 'session.updated' && !requested) {
-              requested = true;
-              send({
-                type: 'conversation.item.create',
-                item: {
-                  type: 'message',
-                  role: 'user',
-                  content: [
-                    {
-                      type: 'input_text',
-                      text: 'Read this sample aloud exactly as written: ' + text,
+            for (const event of adapter.decodeEvents(raw.toString())) {
+              if (ended) break;
+              if (event.type === 'session.updated' && !requested) {
+                requested = true;
+                const prompt = 'Read this sample aloud exactly as written: ' + text;
+                if (adapter.isGeminiLive) {
+                  send({ type: 'gemini.client_content', text: prompt, turnComplete: true });
+                } else {
+                  send({
+                    type: 'conversation.item.create',
+                    item: {
+                      type: 'message',
+                      role: 'user',
+                      content: [{ type: 'input_text', text: prompt }],
                     },
-                  ],
-                },
-              });
-              send({ type: 'response.create' });
-            } else if (
-              requested &&
-              event.type === 'response.audio.delta'
-            ) {
-              if (typeof event.delta !== 'string' || !/^[A-Za-z0-9+/]+={0,2}$/.test(event.delta))
-                throw new Error('invalid_audio');
-              const pcm = Buffer.from(event.delta, 'base64');
-              received += pcm.length;
-              if (!pcm.length || pcm.length % 2 || received > MAX_BYTES)
-                throw new Error('invalid_audio');
-              controller.enqueue(Uint8Array.from(pcm).buffer);
-            } else if (event.type === 'response.done') {
-              finish(
-                received && event.response?.status === 'completed'
-                  ? undefined
-                  : new SpeechError('request'),
-              );
-            } else if (event.type === 'error') {
-              if (
-                !requested &&
-                requestedSpeed !== undefined &&
-                !retriedWithoutSpeed &&
-                (event.error?.type === 'invalid_request_error' ||
-                  String(event.error?.param ?? '').includes('speed'))
-              ) {
-                retriedWithoutSpeed = true;
-                send(adapter.start({ kind: 'preview', model: this.model, voice }));
-                return;
+                  });
+                  send({ type: 'response.create' });
+                }
+              } else if (requested && event.type === 'response.audio.delta') {
+                if (
+                  typeof event.delta !== 'string' ||
+                  !/^[A-Za-z0-9+/]+={0,2}$/.test(event.delta)
+                )
+                  throw new Error('invalid_audio');
+                const pcm = Buffer.from(event.delta, 'base64');
+                received += pcm.length;
+                if (!pcm.length || pcm.length % 2 || received > MAX_BYTES)
+                  throw new Error('invalid_audio');
+                controller.enqueue(Uint8Array.from(pcm).buffer);
+              } else if (event.type === 'response.done') {
+                finish(
+                  received && event.response?.status === 'completed'
+                    ? undefined
+                    : new SpeechError('request'),
+                );
+              } else if (event.type === 'error') {
+                if (
+                  !requested &&
+                  requestedSpeed !== undefined &&
+                  !retriedWithoutSpeed &&
+                  (event.error?.type === 'invalid_request_error' ||
+                    String(event.error?.param ?? '').includes('speed'))
+                ) {
+                  retriedWithoutSpeed = true;
+                  send(adapter.start({ kind: 'preview', model: this.model, voice }));
+                  return;
+                }
+                finish(new SpeechError('request'));
               }
-              finish(new SpeechError('request'));
             }
           } catch {
             finish(new SpeechError('request'));

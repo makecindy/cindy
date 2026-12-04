@@ -74,6 +74,11 @@ async function renderSetting() {
   return view;
 }
 
+async function expandList() {
+  fireEvent.click(screen.getByRole('button', { name: 'settings.remoteControl.sshAccess.listHeading {"count":2}' }));
+  await screen.findAllByRole('button', { name: 'settings.remoteControl.sshAccess.remove' });
+}
+
 beforeEach(() => { toast.success.mockReset(); toast.warning.mockReset(); toast.error.mockReset(); });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
@@ -102,7 +107,24 @@ describe('SshAccessSetting (this computer)', () => {
     const command = screen.getByText('ssh cindy-vm-4-7-ubuntu');
     expect(command.tagName).toBe('CODE');
     expect(command.parentElement?.textContent).toBe('settings.remoteControl.sshAccess.aliasIntrossh cindy-vm-4-7-ubuntu');
-    expect(screen.getByText('settings.remoteControl.sshAccess.listHeading {"count":2}')).toBeTruthy();
+    const toggle = screen.getByRole('button', { name: 'settings.remoteControl.sshAccess.listHeading {"count":2}' });
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByText('Studio Mac')).toBeNull();
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByText('Studio Mac')).toBeTruthy();
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(toggle);
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      const panel = document.getElementById(toggle.getAttribute('aria-controls')!);
+      expect(panel?.hasAttribute('inert')).toBe(true);
+      expect(panel?.textContent).toContain('Studio Mac');
+      act(() => { vi.runOnlyPendingTimers(); });
+      expect(screen.queryByText('Studio Mac')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
     fireEvent.click(screen.getByRole('switch', { name: 'settings.remoteControl.sshAccess.title' }));
     await act(async () => {});
     expect(api.setEnabled).toHaveBeenCalledWith(false);
@@ -129,6 +151,7 @@ describe('SshAccessSetting (this computer)', () => {
   it('revokes a device only after a confirmation that says remote control goes too, and removes a manual key directly', async () => {
     const { api } = stubApi(base);
     await renderSetting();
+    await expandList();
     const removeButtons = screen.getAllByRole('button', { name: 'settings.remoteControl.sshAccess.remove' });
     expect(screen.getByText('Studio Mac')).toBeTruthy();
     expect(screen.getByText('settings.remoteControl.sshAccess.manualMeta {"fingerprint":"SHA256:9fQ2…k1Zc"}')).toBeTruthy();
@@ -162,6 +185,7 @@ describe('SshAccessSetting (this computer)', () => {
     const state = { ...base, endsDeviceSessions };
     stubApi(state, { removeDevice: vi.fn(async () => ({ state: { ...state, devices: [] }, revoked: true, sessions })) });
     await renderSetting();
+    await expandList();
     fireEvent.click(screen.getAllByRole('button', { name: 'settings.remoteControl.sshAccess.remove' })[0]!);
     const dialog = await screen.findByRole('alertdialog');
     expect(within(dialog).getByText(`settings.remoteControl.sshAccess.removeDeviceConfirm.${body} {"name":"Studio Mac"}`)).toBeTruthy();
@@ -177,6 +201,7 @@ describe('SshAccessSetting (this computer)', () => {
       removeKey: vi.fn(async () => { throw new Error('[INTERNAL] authorized keys could not be written'); }),
     });
     await renderSetting();
+    await expandList();
     fireEvent.click(screen.getByRole('switch', { name: 'settings.remoteControl.sshAccess.title' }));
     await act(async () => {});
     fireEvent.click(screen.getAllByRole('button', { name: 'settings.remoteControl.sshAccess.remove' })[1]!);
@@ -208,6 +233,9 @@ describe('SshAccessSetting (this computer)', () => {
     expect(api.addKey).toHaveBeenLastCalledWith('ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJfYPtO9L0UmsOJcs+BJ3iMNHFGtQIONiQHLRdZfuvr7', '办公室');
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(toast.success).toHaveBeenCalledWith('settings.remoteControl.sshAccess.addedKey');
+    // Adding a key expands the list so the user immediately sees the newly added entry.
+    expect(screen.getByRole('button', { name: 'settings.remoteControl.sshAccess.listHeading {"count":2}' }).getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByText('Studio Mac')).toBeTruthy();
   });
 
   it('says the limit was reached when every added key is in use, rather than "try again later"', async () => {

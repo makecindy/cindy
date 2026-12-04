@@ -43,6 +43,7 @@ function setup(opts?: { sessionId?: string | undefined; result?: SendResult }) {
       workingDir: '/tmp/wd',
     }),
     sendToSession,
+    supportsExpiry: true,
   });
   return { registry, sendToSession };
 }
@@ -56,6 +57,16 @@ function parse(result: XdtHelperToolResult) {
 }
 
 describe('send_to_session tool', () => {
+  // #15217, unit: a sender deadline must reach the local host and never silently
+  // disappear on a route which cannot honor it. One local ID and one remote ID suffice.
+  it('passes an absolute deadline to a local receiver and rejects unsupported routes', async () => {
+    const { registry, sendToSession } = setup();
+    const args = { message: 'fresh', expires_at: '2026-12-01T10:00:00+08:00' };
+    await registry.call('send_to_session', { ...args, target_session_id: UUID });
+    expect(sendToSession).toHaveBeenCalledWith(expect.objectContaining({ expiresAtMs: Date.parse(args.expires_at) }));
+    expect(parse(await registry.call('send_to_session', { ...args, target_session_id: 'remote::' + UUID })).ok).toBe(false);
+    expect(sendToSession).toHaveBeenCalledOnce();
+  });
   // Unit, shared-task-mode.md: shared links previously fell through to local
   // lookup; neither remote-ID nor create tests covered the guest route.
   // Minimal failure: one copied shared link. Standalone: 1.7s on Windows.
