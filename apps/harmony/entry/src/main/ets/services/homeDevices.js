@@ -2,7 +2,7 @@ import { CONTROLLER_CAPABILITIES, openControllerLink } from './controllerLink';
 import { botGroupResourceRef, REMOTE_RESOURCE_PROTOCOL_VERSION, BOT_GROUP_CLIENT_PRIMITIVES } from './protocol.generated';
 // The homepage can read several peers. Navigation and every mutation still use
 // Workspace's selected peer and version. Each subscription owns its own rows.
-import { HomeDeviceSyncLimiter, buildSessionScheduleIndex, normalizeScheduleList, normalizeScheduleRuns } from './protocol.generated';
+import { HomeDeviceSyncLimiter, readHomeSessionList, isTransientRemoteError, buildSessionScheduleIndex, normalizeScheduleList, normalizeScheduleRuns } from './protocol.generated';
 import { hostGroups, hostGroupHistory } from './groupChats';
 import { hostCompanions } from './companions';
 import { hasMessageContent, taskPage } from './taskModel';
@@ -29,18 +29,30 @@ function scheduleIndex(bindings, snapshot) {
   return new Map([...index].map(([id, info]) => [id, info.allSchedulesStopped === true]));
 }
 
+const LIST_LIMIT = 200;
+const rowStatus = row => row.status === 'archived' ? 'archived' : 'active';
+
 export class HomeDevices {
   constructor(workspace) {
     this.app = workspace;
     this.peers = new Map();
     this.pool = new HomeDeviceSyncLimiter();
     this.scope = '';
+    this.status = 'active';
+  }
+  get listStatus() {
+    if (this.app.state.shareLabel) return 'active';
+    return this.app.state.homeDisplay?.inbox ? 'all' : this.status;
+  }
+  includes(id) {
+    return !this.scope || this.scope === id || this.app.state.device === id || !!this.app.state.shareLabel;
   }
   drop(id, close = false) {
     const peer = this.peers.get(id);
     if (!peer) return;
     this.peers.delete(id);
     clearTimeout(peer.timer);
+    if (peer.cacheTimer) this.flushRowCache(peer);
     clearTimeout(peer.scheduleTimer);
     for (const list of [peer.bots, peer.groups]) clearTimeout(list?.timer);
     if (peer.bots || peer.groups) this.app.companions?.publish();
@@ -49,30 +61,48 @@ export class HomeDevices {
   clear(close) {
     for (const id of this.peers.keys()) this.drop(id, close);
   }
-  sync(refresh = false) {
+  sync(refresh = false, details = refresh) {
     const app = this.app;
     const owner = app.session?.id;
     const request = this.syncRequest = (this.syncRequest || 0) + 1;
-    const ids = app.state.devices.filter(d => app.available(d.id) &&
-      (!this.scope || d.id === this.scope || d.id === app.state.device)).map(d => d.id);
+    const ids = app.state.devices.filter(d => app.available(d.id) && this.includes(d.id)).map(d => d.id);
     const removed = [...this.peers.keys()].filter(id => !ids.includes(id));
     for (const id of removed) this.drop(id, true);
     if (removed.length) app.show({});
-    return Promise.allSettled(ids.map(id => this.load(id, undefined, refresh))).then(results => {
+    return Promise.allSettled(ids.map(id => this.load(id, refresh, details))).then(results => {
       if (app.home !== this || app.session?.id !== owner || this.syncRequest !== request) return;
       const unsyncedHosts = ids.filter((id, i) => results[i].status === 'rejected' && this.peers.has(id));
       if (unsyncedHosts.length || app.state.unsyncedHosts?.length) app.show({ unsyncedHosts });
+      results.forEach((result, i) => {
+        const id = ids[i];
+        if (result.status === 'rejected' && this.peers.has(id) && isTransientRemoteError(result.reason) &&
+            app.peerRecovery?.getSnapshot(id).phase === 'idle') app.requestPeerRecovery(id);
+      });
     });
   }
-  load(id, limit, refresh = false) {
+  load(id, refresh = false, details = false) {
     const app = this.app;
+    const status = this.listStatus;
     let peer = this.peers.get(id);
     if (!peer) {
-      peer = { id, owner: app.session.id, client: app.client, limit: 40, rows: new Map(), signals: new Map(), schedules: new Map() };
+      peer = { id, owner: app.session.id, client: app.client, rows: new Map(), signals: new Map(), schedules: new Map(), fetched: new Set(), truncated: new Set() };
       this.peers.set(id, peer);
     }
-    if (peer.flight) return peer.flight;
-    if (peer.loaded && !limit && !refresh) return Promise.resolve();
+    if (peer.flight) {
+      if (peer.reading === status && !refresh) return peer.flight;
+      // A foreground return may follow a missed push while an older list is
+      // still in flight. Keep one trailing read for the final filter.
+      peer.forceNext ||= refresh;
+      peer.detailsNext ||= details;
+      peer.nextRead ??= peer.flight.catch(() => {}).then(() => {
+        const force = peer.forceNext, withDetails = peer.detailsNext;
+        peer.nextRead = null;
+        peer.forceNext = peer.detailsNext = false;
+        if (this.peers.get(id) === peer) return this.load(id, force, withDetails);
+      });
+      return peer.nextRead;
+    }
+    if (peer.loaded && peer.filter === status && !refresh) return Promise.resolve();
     const guard = () => {
       if (this.peers.get(id) !== peer || app.client !== peer.client || app.session?.id !== peer.owner || !app.available(id)) {
         throw new Error('电脑连接已变更');
@@ -86,10 +116,10 @@ export class HomeDevices {
         if (!['CHANNEL_NOT_ALLOWED','NOT_FOUND'].includes(error.code)) throw error;
       }
     };
+    peer.reading = status;
     peer.flight = this.pool.run(async () => {
       guard();
       peer.deltas = new Map();
-      peer.activity = new Map();
       if (!peer.opened) {
         const accepted = await openControllerLink(peer.client, id);
         // A scope change can overtake the handshake. A replacement reader owns
@@ -98,30 +128,38 @@ export class HomeDevices {
         guard();
         peer.capabilities = accepted?.capabilities || [];
         peer.opened = true;
+        app.suppressedPeers?.delete(id);
       }
       if (!peer.subscribed) {
         await optional('device-link:subscribe', [{ topics: ['sessions'], controllerName: 'Cindy HarmonyOS', capabilities: CONTROLLER_CAPABILITIES }]);
         peer.subscribed = true;
       }
-      const count = limit || peer.limit;
-      const rows = await call('local-db:sessions:list', [count, 'all', { includePinned: true }]);
-      const active = await optional('maker:list-active', [{ summary: true, snapshotVersion: 2 }]);
-      const refreshSchedules = !peer.loaded || refresh;
+      const windows = new Map();
+      const rows = await readHomeSessionList(status, async filter => {
+        const list = await call('local-db:sessions:list', [LIST_LIMIT, filter, { includePinned: true, fresh: true }]);
+        windows.set(filter, list.length >= LIST_LIMIT);
+        return list;
+      });
+      const first = !peer.loaded;
       const drafts = await app.cache.draftTasks?.(peer.owner, id);
       guard();
-      peer.rows = new Map(rows.filter(row => row?.id).map(row => [row.id, row]));
+      if (this.listStatus !== status) return;
+      for (const [key, row] of peer.rows) if (windows.has(rowStatus(row))) peer.rows.delete(key);
+      for (const [filter, truncated] of windows) {
+        peer.fetched.add(filter);
+        if (truncated) peer.truncated.add(filter);
+        else peer.truncated.delete(filter);
+      }
+      for (const row of rows) if (row?.id) peer.rows.set(row.id, row);
       for (const [key, patch] of peer.deltas) this.patchRow(peer, key, patch);
-      const signals = Array.isArray(active) ? active : active?.sessions || [];
-      peer.signals = new Map(signals.map(s => [s.sessionId, { ...s, isTurnRunning: s.isTurnRunning !== false }]));
-      for (const [key, signal] of peer.activity) peer.signals.set(key, signal);
-      peer.deltas = peer.activity = null;
+      peer.deltas = null;
       peer.drafts = drafts || new Set();
-      peer.limit = count;
-      peer.more = rows.length >= count && count < 1000;
+      peer.filter = status;
       peer.loaded = true;
       await this.publish(peer);
       guard();
-      if (refreshSchedules) {
+      if (first || refresh) this.readActivity(peer, optional, guard);
+      if (first || details) {
         this.readSchedules(peer, optional, guard);
         peer.refreshProjects = () => {
           if (peer.projectFlight) return peer.projectFlight;
@@ -156,8 +194,26 @@ export class HomeDevices {
     }, id === app.state.device ? 'foreground' : 'background').catch(async error => {
       if (this.peers.get(id) === peer && ['ACCESS_REVOKED','REMOTE_DISABLED'].includes(error.code)) await app.forgetHost(id);
       throw error;
-    }).finally(() => { peer.flight = null; });
+    }).finally(() => { peer.flight = null; peer.deltas = null; });
     return peer.flight;
+  }
+  readActivity(peer, optional, guard) {
+    if (peer.activityFlight) return;
+    peer.activityFlight = this.pool.run(async () => {
+      guard();
+      peer.activity = new Map();
+      const snapshot = await optional('maker:list-active', [{ summary: true, snapshotVersion: 2 }]);
+      guard();
+      if (!snapshot) return;
+      const active = Array.isArray(snapshot) ? snapshot : snapshot.sessions || [];
+      const signals = new Map(active.map(s => [s.sessionId, { ...s, isTurnRunning: s.isTurnRunning !== false }]));
+      for (const [key, signal] of peer.activity) signals.set(key, signal);
+      if (!signals.size && !peer.signals.size) return;
+      peer.signals = signals;
+      await this.publish(peer);
+    }).catch(async error => {
+      if (this.peers.get(peer.id) === peer && ['ACCESS_REVOKED','REMOTE_DISABLED'].includes(error.code)) await this.app.forgetHost(peer.id);
+    }).finally(() => { peer.activity = peer.activityFlight = null; });
   }
   collectionReader(peer, guard, read) {
     const list = { rows: [], error: false, dirty: false };
@@ -221,9 +277,8 @@ export class HomeDevices {
       try {
         await peer.flight?.catch(() => {});
         peer.timer = null;
-        if (this.peers.get(peer.id) === peer) await this.load(peer.id, peer.limit);
+        if (this.peers.get(peer.id) === peer) await this.load(peer.id, true);
       } catch (error) { if (this.peers.get(peer.id) === peer) this.app.report(error); }
-
     }, 200);
   }
   push(host, channel, payload) {
@@ -246,9 +301,11 @@ export class HomeDevices {
     } else if (channel === 'local-db:sessions:activity' && id && ['running','needs-interaction','completed','error'].includes(payload.phase)) {
       const signal = { activityPhase: payload.phase, activityAttention: payload.attention === true,
         isTurnRunning: ['running', 'needs-interaction'].includes(payload.phase) };
+      const previous = peer.signals.get(id);
       peer.signals.set(id, signal);
       peer.activity?.set(id, signal);
       if (peer.loaded && peer.rows.has(id)) this.publishRow(peer, id);
+      else if (signal.isTurnRunning && !previous?.isTurnRunning && this.listStatus !== 'archived') this.refreshSoon(peer);
     } else if (id && channel === 'usage:session-tokens-changed' && Number.isFinite(payload.totalTokens) && payload.totalTokens >= 0) {
       this.metadata(host, id, { totalTokenUsage: payload.totalTokens });
     } else if (id && channel === 'usage:session-spend-changed') {
@@ -260,7 +317,19 @@ export class HomeDevices {
         ...(typeof payload.totalCostUsdIsApproximate === 'boolean' ? { totalCostUsdIsApproximate: payload.totalCostUsdIsApproximate } : {}),
       });
     } else if (channel === 'local-db:sessions:patched' && id && payload.patch) {
-      this.metadata(host, id, payload.patch);
+      const row = peer.rows.get(id);
+      const patch = payload.patch;
+      this.metadata(host, id, patch);
+      if (row) this.cacheSoon(peer);
+      // An unseen active task can move into the window. Removing a visible row
+      // from a full window can expose the next one even without a creation event.
+      const mayEnter = !row && !patch.hiddenAt && patch.status !== 'deleted' &&
+        (!patch.status || this.listStatus === 'all' || this.listStatus === patch.status) &&
+        (patch.status || patch.updatedAt || patch.pinnedAt);
+      if (mayEnter ||
+          (row && peer.truncated.has(rowStatus(row)) && (patch.hiddenAt || patch.status && patch.status !== row.status || 'pinnedAt' in patch))) {
+        this.refreshSoon(peer);
+      }
     } else if (channel === 'maker:schedule:event' && ['changed', 'session-bound', 'resync'].includes(payload?.type) && !payload.skippedRunId) {
       if (!peer.scheduleTimer) peer.scheduleTimer = setTimeout(() => {
         peer.scheduleTimer = null;
@@ -375,13 +444,28 @@ export class HomeDevices {
     else previous.push(this.item(peer, raw));
     this.app.putHomeRows(peer.id, previous);
   }
+  mergeCached(peer, rows) {
+    const other = rows.filter(row => !peer.fetched.has(rowStatus(row)) && !peer.rows.has(row.id));
+    const current = [...peer.rows.values()].filter(row => row.status !== 'deleted' && !row.hiddenAt).map(row => this.item(peer, row));
+    return other.concat(current);
+  }
+  cacheSoon(peer) {
+    if (!peer.cacheTimer) peer.cacheTimer = setTimeout(() => this.flushRowCache(peer), 400);
+  }
+  flushRowCache(peer) {
+    clearTimeout(peer.cacheTimer);
+    peer.cacheTimer = null;
+    // The account cache serializes operations. Queue the last edit before an
+    // offline read or a revocation purge can run.
+    const tasks = this.app.state.homeIndex.filter(row => row.host === peer.id);
+    this.app.cache.write([peer.owner, peer.id, '', 'tasks'], tasks).catch(error => {
+      if (this.peers.get(peer.id) === peer) this.app.report(error);
+    });
+  }
   publish(peer) {
-    const tasks = [...peer.rows.values()].filter(row => row.status !== 'deleted' && !row.hiddenAt).map(row => this.item(peer, row));
+    const cached = (this.app.state.homeIndex || []).filter(row => row.host === peer.id);
+    const tasks = this.mergeCached(peer, cached);
     this.app.putHomeRows(peer.id, tasks);
     return this.app.cache.write([peer.owner, peer.id, '', 'tasks'], tasks);
-  }
-  more() {
-    return Promise.all([...this.peers.values()].filter(peer => peer.more && (!this.scope || this.scope === peer.id))
-      .map(peer => this.load(peer.id, Math.min(1000, peer.limit + 40))));
   }
 }

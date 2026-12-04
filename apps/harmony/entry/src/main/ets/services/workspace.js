@@ -16,6 +16,7 @@ import { DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1 } from './protocol.generated';
 import { desktopViewer, projectMark, readTaskFiles, TaskFileSearch, taskMedia } from './taskTools';
 import { taskWorkRows } from './taskWork';
 import { TaskPlanStream } from './taskPlanStream';
+import { HOME_LIST_FOCUS_REUSE_MAX_MS, PeerRecoveryScheduler, isScopedPeer, isTransientRemoteError } from './protocol.generated';
 import { feedbackError, feedbackText, setFeedbackResources } from './interfaceFeedback';
 import { conversationRows } from './companionTimeline';
 import { editAttachments, updateEditRanges } from './messageEdit';
@@ -70,6 +71,7 @@ export class Workspace {
     this.state = { ...hostView, ...companionDisplayDefaults, shareLabel: '', shareText: '', shareFiles: [], pushStatus: '', pushEnabled: false, ssoWaiting: false, ssoMethods: [], verification: '', accounts: [], account: '', relay: '', devices: [], error: '' };
   }
   show(patch, errorSource) {
+    const previousFilter = this.home?.listStatus;
     if ('error' in patch) this.errorSource = errorSource;
     if ('model' in patch || 'provider' in patch || 'agent' in patch) {
       const model = patch.model ?? this.state.model, provider = patch.provider ?? this.state.provider;
@@ -90,8 +92,16 @@ export class Workspace {
         if (!owner || this.home.peers.get(host.id)?.loaded) continue;
         Promise.all([this.cache.read([owner, host.id, '', 'tasks']), this.cache.draftTasks?.(owner, host.id)])
           .then(([rows, drafts]) => {
-            if (!rows || this.session?.id !== owner || this.state.devices !== devices || this.home.peers.get(host.id)?.loaded) return;
-            this.putHomeRows(host.id, rows.map(row => ({ ...row, title: cachedHomeTitle(row), localDraft: drafts ? drafts.has(row.id) : row.localDraft })));
+            if (!rows || this.session?.id !== owner || this.state.devices !== devices) return;
+            const peer = this.home.peers.get(host.id);
+            const cached = rows.map(row => ({ ...row, title: cachedHomeTitle(row), localDraft: drafts ? drafts.has(row.id) : row.localDraft }));
+            if (peer?.loaded) {
+              if (!cached.some(row => !peer.fetched.has(row.status === 'archived' ? 'archived' : 'active') && !peer.rows.has(row.id))) return;
+              const merged = this.home.mergeCached(peer, cached);
+              this.putHomeRows(host.id, merged);
+              return this.cache.write([owner, host.id, '', 'tasks'], merged);
+            }
+            this.putHomeRows(host.id, cached);
           }).catch(() => {});
       }
     }
@@ -124,7 +134,6 @@ export class Workspace {
     if (this.home) {
       const live = [...this.home.peers.values()].filter(peer => peer.loaded);
       this.state.liveHosts = live.map(peer => peer.id);
-      this.state.moreTasks = live.some(peer => peer.more && (!this.home.scope || this.home.scope === peer.id));
     }
     const running = this.state.running;
     const refreshActions = patch.messages || wasRunning !== running || 'linked' in patch || 'taskCompanion' in patch ||
@@ -152,6 +161,7 @@ export class Workspace {
     this.state.metrics = this.metrics?.snapshot();
     this.state.prompt = this.suggestion?.observe(this.state) || '';
     this.changed({ ...this.state, messages: this.textStream.project(this.visibleMessages || this.state.messages) });
+    if (this.directoryReady && this.home && previousFilter !== this.home.listStatus) this.home.sync();
   }
   runningMetrics() {
     // Opening a running task may deliver the activity snapshot before its history.
@@ -260,8 +270,16 @@ export class Workspace {
     this.show({});
     if (this.directoryReady) this.home.sync();
   }
+  setHomeStatus(status) {
+    if (!this.home || !['active','archived','all'].includes(status) || this.home.status === status) return;
+    const previous = this.home.listStatus;
+    this.home.status = status;
+    if (this.directoryReady && previous !== this.home.listStatus) return this.home.sync();
+  }
   setNetworkUnavailable(value) {
-    if (this.state.networkUnavailable !== value) this.show({ networkUnavailable: value });
+    const wasDown = this.state.networkUnavailable;
+    if (wasDown !== value) this.show({ networkUnavailable: value });
+    if (wasDown && !value && !this.backgrounded) this.client?.notifyNetworkChanged?.({ urgent: true });
   }
   setLocale(locale) {
     if (!locale || locale === this.locale) return;
@@ -526,16 +544,20 @@ export class Workspace {
     this.client?.stop();
     const client = new DeviceLinkClient({
       getWsUrl: () => relayUrl, getToken: () => this.token(), createWebSocket: createSocket,
+      ...(this.home ? { peerFailurePolicy: 'isolate-peer', backoffOfflineLinkOpen: true } : {}),
       getHello: () => ({ deviceName: 'Cindy HarmonyOS', platform: 'harmonyos', capabilities:[SHARED_TASK_CAPABILITY], app: 'cindy', appVersion: '0.1.0', remoteControlEnabled: false, busy: false }),
       logger: { debug() {}, info() {}, warn() {}, error() {} }
     });
     this.client = client;
     this.homePresence = new Map();
+    this.suppressedPeers = new Set();
+    this.peerRecovery = new PeerRecoveryScheduler(id => this.restoreHomePeer(client, id));
+    if (this.backgrounded) this.peerRecovery.pause();
     client.onPresenceChanged?.(snapshot => {
-      if (this.client !== client || !this.state.devices.some(row => row.id === snapshot.deviceId)) return;
-      if (this.homePresence.get(snapshot.deviceId) === snapshot.online) return;
-      this.homePresence.set(snapshot.deviceId, snapshot.online);
-      this.show({ connectionSignal: true });
+      if (this.client === client) this.homePresenceChanged(snapshot);
+    });
+    client.onPeerTransportReset?.(({ deviceId }) => {
+      if (this.client === client) this.peerClosed(deviceId, 'transport-timeout');
     });
     client.onConnectionIssue?.(() => { if (this.client === client) this.show({ connectionSignal: true }); });
     this.show({ account: this.session.name, error: '', ...this.readCompanionDisplay() });
@@ -562,7 +584,11 @@ export class Workspace {
       this.version++;
       this.callController?.handleHostDisconnected();
       this.directoryReady = false;
+      this.directoryRead = this.directoryFlight = undefined;
+      this.homeReturn = undefined;
       this.homePresence.clear();
+      this.peerRecovery.clear();
+      this.cancelDiscovery();
       this.home?.clear(false);
       this.ready = false;
       this.cancelVoice();
@@ -575,21 +601,7 @@ export class Workspace {
     client.onFrame(env => {
       if (client !== this.client || !env.src) return;
       if (env.kind === 'link-close') {
-        if(this.guestTasks.active?.peer===env.src) {this.guestTasks.lost();}
-        if(env.src===this.state.device)this.callController?.handleHostDisconnected();
-        this.home?.drop(env.src);
-        if (this.home) this.show({});
-        if (['revoked', 'toggle-off'].includes(env.payload?.reason)) {
-          this.forgetHost(env.src).catch(e => this.report(e));
-        } else if (env.src === this.state.device) {
-          this.version++;
-          this.ready = false;
-          this.cancelVoice(); this.cancelTransfer(); this.discardFailed();
-          this.show({ linked: false, cards: [], running: false, paused: false, activity: '', live: '', error: feedbackText('host_disconnected') });
-          if (env.payload?.reason === 'transport-timeout' && !this.reopening) {
-            this.reopening = this.recover().catch(e => { if (this.client === client) this.report(e); }).finally(() => { this.reopening = null; });
-          }
-        }
+        this.peerClosed(env.src, env.payload?.reason);
         return;
       }
       if (env.kind !== 'push') return;
@@ -608,6 +620,112 @@ export class Workspace {
     client.start();
     this.refreshPush();
   }
+  peerClosed(id, reason) {
+    if (this.guestTasks.active?.peer === id) this.guestTasks.lost();
+    const selected = id === this.state.device;
+    if (reason === 'transport-timeout' && this.peerRecovery?.getSnapshot(id).phase === 'running' &&
+        !this.home?.peers.get(id)?.opened && !(selected && this.state.linked)) return;
+    if (selected) this.callController?.handleHostDisconnected();
+    this.home?.drop(id);
+    if (reason === 'revoked' || reason === 'toggle-off') {
+      this.forgetHost(id).catch(error => this.report(error));
+      return;
+    }
+    if (selected) {
+      this.version++;
+      this.ready = false;
+      this.cancelVoice(); this.cancelTransfer(); this.discardFailed();
+      this.show({ linked: false, cards: [], running: false, paused: false, activity: '', live: '', error: feedbackText('host_disconnected') });
+    } else if (this.home) this.show({});
+    if (reason === 'transport-timeout') this.requestPeerRecovery(id);
+    else this.peerRecovery?.cancel(id);
+  }
+  requestPeerRecovery(id) {
+    if (!this.suppressedPeers?.has(id) && this.available(id) && (this.home ? this.home.includes(id) : id === this.state.device)) {
+      this.peerRecovery?.request(id);
+    }
+  }
+  async restoreHomePeer(client, id) {
+    const current = () => this.client === client && !this.suppressedPeers?.has(id) && this.available(id) &&
+      (this.home ? this.home.includes(id) : id === this.state.device);
+    if (!current()) return { retry: false };
+    const version = this.version;
+    try {
+      if (this.home) await this.home.load(id, this.state.unsyncedHosts?.includes(id));
+      if (current() && this.version === version && this.state.device === id) {
+        if (!this.state.linked) await this.connectDevice(id, version);
+        this.guard(version);
+        if (this.state.task && !this.ready) await this.attachTask(version);
+        else if (this.newDraft && !this.state.agent) await this.configureNew();
+      }
+      if (current() && this.state.unsyncedHosts?.includes(id)) this.show({ unsyncedHosts: this.state.unsyncedHosts.filter(host => host !== id) });
+      return { retry: false };
+    } catch (error) {
+      if (!current()) return { retry: false };
+      if (this.home && !this.state.unsyncedHosts?.includes(id)) this.show({ unsyncedHosts: [...(this.state.unsyncedHosts || []), id] });
+      return { retry: isTransientRemoteError(error) };
+    }
+  }
+  homePresenceChanged(snapshot) {
+    const id = snapshot.deviceId;
+    if (!id || id === this.id || isScopedPeer(id) || isMobilePlatform(snapshot.platform)) return;
+    const device = this.state.devices.find(row => row.id === id);
+    const online = snapshot.online === true && snapshot.remoteControlEnabled !== false;
+    this.directoryFlight?.presence.set(id, online);
+    if (!device) {
+      // Presence is a discovery hint. Only the authenticated roster can admit a computer.
+      if (!online) { this.homePresence.delete(id); this.discovery?.ids.delete(id); }
+      else if (this.home && snapshot.remoteControlEnabled === true && !this.suppressedPeers.has(id) && !this.homePresence.get(id)) {
+        this.homePresence.set(id, true);
+        this.discoverHomePeer(id);
+      }
+      return;
+    }
+    const previous = this.homePresence.get(id);
+    const offline = !online;
+    if (previous === online && Boolean(device.offline) === offline) return;
+    this.homePresence.set(id, online);
+    if (!this.home || !this.directoryReady) { this.show({ connectionSignal: true }); return; }
+    if (!online) {
+      this.peerRecovery.cancel(id);
+      if (this.home.peers.has(id) || id === this.state.device && this.state.linked) this.peerClosed(id, 'offline');
+    }
+    if (Boolean(device.offline) !== offline) this.show({ devices: this.state.devices.map(row => row.id === id ? { ...row, offline } : row) });
+    else this.show({ connectionSignal: true });
+    if (online && !this.home.peers.get(id)?.loaded) this.requestPeerRecovery(id);
+  }
+  cancelDiscovery() {
+    if (this.discovery) clearTimeout(this.discovery.timer);
+    this.discovery = undefined;
+  }
+  discoverHomePeer(id) {
+    if (this.backgrounded || this.state.relay !== 'online') return;
+    if (this.discovery) { this.discovery.ids.add(id); return; }
+    const batch = this.discovery = { ids: new Set([id]) };
+    batch.timer = setTimeout(async () => {
+      let pending = [];
+      try {
+        if (this.directoryFlight) await this.directoryFlight.promise;
+        if (this.discovery !== batch) return;
+        pending = [...batch.ids];
+        batch.ids.clear();
+        if (pending.some(host => !this.available(host))) await this.devices(false);
+        if (this.discovery !== batch) return;
+        for (const host of pending) if (!this.home.peers.get(host)?.loaded) this.requestPeerRecovery(host);
+      } catch (error) {
+        if (this.discovery === batch) {
+          for (const host of pending) if (!this.available(host)) this.homePresence.delete(host);
+          this.report(error);
+        }
+      } finally {
+        if (this.discovery === batch) {
+          this.discovery = undefined;
+          for (const host of batch.ids) if (!this.available(host)) this.discoverHomePeer(host);
+          else if (!this.home.peers.get(host)?.loaded) this.requestPeerRecovery(host);
+        }
+      }
+    }, 200);
+  }
   report(error) { this.show({ error: error.message || feedbackText('network_retry') }); }
   key(name, host = this.state.device, task = this.state.task) {
     return [this.session.id, host, task, name];
@@ -618,6 +736,8 @@ export class Workspace {
   async forgetHost(host, directoryUpdate = false) {
     if (!this.session) return;
     const owner = this.session.id;
+    this.peerRecovery?.cancel(host);
+    if (!directoryUpdate) this.suppressedPeers?.add(host);
     const lostScope = this.home?.scope === host;
     this.directoryRead?.add(host);
     this.home?.drop(host, true);
@@ -634,8 +754,23 @@ export class Workspace {
   }
   async devices(syncHome = true) {
     const client = this.client;
-    const revoked = new Set();
-    this.directoryRead = revoked;
+    // An explicit directory refresh may retry access through the normal handshake.
+    // Passive presence scans and foreground refreshes keep a received denial.
+    if (syncHome) this.suppressedPeers?.clear();
+    let flight = this.directoryFlight;
+    if (!flight || flight.client !== client) {
+      flight = this.directoryFlight = { client, presence: new Map() };
+      flight.promise = this.readDirectory(flight);
+    }
+    try {
+      if (await flight.promise === false || this.client !== client) return false;
+    } finally {
+      if (this.directoryFlight === flight) this.directoryRead = this.directoryFlight = undefined;
+    }
+    if (syncHome) await this.home?.sync(true);
+  }
+  async readDirectory({ client, presence }) {
+    const revoked = this.directoryRead = new Set();
     const nameRevision = this.nameRevision;
     const current = () => client === this.client && this.directoryRead === revoked;
     let result;
@@ -673,19 +808,22 @@ export class Workspace {
       await this.publishSelfName(self.name);
       if (!current()) return false;
     }
-    const listed = result.devices.filter(d => !d.isSelf && d.deviceId !== this.id && !isMobilePlatform(d.platform) && d.remoteControlEnabled && (d.online || known.some(old => old.id === d.deviceId)))
-      .map(d => ({ id: d.deviceId, title: d.name, platform: d.platform, offline: !d.online }));
+    // Only a row from the account directory grants access. Within that set, a
+    // presence transition received during this HTTP read is fresher than the snapshot.
+    const online = device => presence.get(device.deviceId) ?? device.online;
+    const listed = result.devices.filter(d => !d.isSelf && d.deviceId !== this.id && !isMobilePlatform(d.platform) && d.remoteControlEnabled && (online(d) || known.some(old => old.id === d.deviceId)))
+      .map(d => ({ id: d.deviceId, title: d.name, platform: d.platform, offline: !online(d) }));
     for (const d of known) {
       if (!listed.some(row => row.id === d.id)) {
         await this.forgetHost(d.id, true);
         if (!current()) return false;
       }
     }
-    const devices = listed.filter(d => !revoked.has(d.id));
+    const devices = listed.filter(d => !revoked.has(d.id) && !this.suppressedPeers?.has(d.id));
     this.directoryReady = true;
     this.show({ devices });
     await this.cache.write(key, devices);
-    if (current() && syncHome) await this.home?.sync(true);
+    return current();
   }
   async invoke(channel, args, version) {
     this.guard(version);
@@ -766,8 +904,7 @@ export class Workspace {
     await this.cache.write(this.key('tasks', this.state.device, ''), tasks);
   }
   async more() {
-    if (this.home) { await this.home.more(); return; }
-    if (this.state.moreTasks && this.state.linked) await this.listTasks(this.version, Math.min(1000, this.limit + 40));
+    if (!this.home && this.state.moreTasks && this.state.linked) await this.listTasks(this.version, Math.min(1000, this.limit + 40));
   }
   async openDevice(id) {
     if (!this.state.devices.some(d => d.id === id)) throw new Error('电脑不在当前账号的设备列表');
@@ -783,8 +920,9 @@ export class Workspace {
     if (version === this.version) this.show({ tasks: (tasks || []).map(row => drafts ? { ...row, localDraft: drafts.has(row.id) } : row) });
   }
   async reconnect() {
-    if (this.state.relay === 'online') await this.recover();
-    else throw feedbackError('network_offline');
+    if (this.state.relay !== 'online') throw feedbackError('network_offline');
+    this.suppressedPeers?.clear();
+    await this.recover();
   }
   async beginCompanionCall() {
     const buddy=this.state.taskCompanion, client=this.client, owner=this.session?.id, version=this.version;
@@ -1137,6 +1275,7 @@ export class Workspace {
     if (this.companions?.open) this.companions.close();
     const version = ++this.version;
     this.resetTask();
+    this.homeCoveredAt = Date.now();
     this.companion = companion;
     this.show({ ...taskView, task: id, taskCompanion: companion, error: '' });
     const cached = await this.loadLocalTask(version);
@@ -2274,7 +2413,29 @@ export class Workspace {
     if (!this.state.tasks.some(r => r.id === row.id)) this.show({ tasks: [homeTask(row), ...this.state.tasks] });
     await this.openTask(row.id);
   }
+  background() {
+    this.backgrounded = true;
+    this.peerRecovery?.pause();
+    this.cancelDiscovery();
+    this.cancelVoice();
+  }
+  refreshHomeOnReturn() {
+    if (!this.home || !this.directoryReady || this.state.relay !== 'online' || this.homeReturn) return;
+    const client = this.client;
+    const read = this.devices(false).then(ok => {
+      if (ok === false || this.client !== client || this.backgrounded) return;
+      const syncing = this.home.sync(true, false);
+      if (this.state.device && !this.state.linked) this.requestPeerRecovery(this.state.device);
+      return syncing;
+    }).catch(error => { if (this.client === client) this.report(error); }).finally(() => { if (this.homeReturn === read) this.homeReturn = undefined; });
+    this.homeReturn = read;
+    return read;
+  }
   foreground() {
+    this.backgrounded = false;
+    this.peerRecovery?.resume();
+    if (this.state.task && this.state.linked) this.refreshAfterTask = true;
+    else this.refreshHomeOnReturn();
     if (this.companions && !this.state.task) {
       if (this.companions.open) this.companions.readRoom();
       else this.refreshCompanions().catch(() => {});
@@ -2743,6 +2904,8 @@ export class Workspace {
     this.resetTask();
     if (task) {
       this.show({ ...taskView, error: '' });
+      if (this.refreshAfterTask || Date.now() - this.homeCoveredAt >= HOME_LIST_FOCUS_REUSE_MAX_MS) this.refreshHomeOnReturn();
+      this.refreshAfterTask = false;
       if (linked) await this.invoke('device-link:unsubscribe', [{ topics: ['session:' + task] }], version);
     } else if (device) {
       if (!this.home && linked) this.client.closeLink(device, 'user');
@@ -2765,6 +2928,12 @@ export class Workspace {
     this.companions = null;
     this.version++;
     const client = this.client;
+    this.cancelDiscovery();
+    this.peerRecovery?.clear();
+    this.homeReturn = undefined;
+    this.refreshAfterTask = false;
+    this.directoryRead = this.directoryFlight = undefined;
+    if (this.home) this.home.status = 'active';
     this.home?.clear(false);
     this.directoryReady = false;
     this.client = null;

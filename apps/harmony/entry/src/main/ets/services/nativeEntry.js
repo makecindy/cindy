@@ -98,7 +98,7 @@ export function installInputs(workspace) {
   lifecycle = active => {
     workspace.guestTasks.setForeground(active);
     if (active) workspace.foreground();
-    else workspace.cancelVoice();
+    else workspace.background();
   };
   if (onRotation) { try { pushService.off('tokenUpdate', onRotation); } catch {} }
   onRotation = token => workspace.refreshPush(token);

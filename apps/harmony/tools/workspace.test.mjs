@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as pause } from 'node:timers/promises';
 import { build } from 'esbuild';
@@ -56,6 +57,7 @@ test('roster changes during login do not stall the companion avatar queue', asyn
 async function until(predicate) {
   for (let i = 0; i < 300; i++) {
     if (predicate()) return;
+    // real-wait: the relay reconnect and subscription fixtures publish from the controller's real timers.
     await pause(25);
   }
   assert.fail('Expected application state was not reached');
@@ -917,7 +919,7 @@ test('group home tasks by computer and apply row actions only to their owning pe
   const writes = [];
   app.session = { id: 'owner' };
   app.token = async () => 'fixture';
-  let releaseCache, blockList;
+  let releaseCache, blockList, activityError;
   const staleCache = new Promise(resolve => { releaseCache = resolve; });
   const lists = [];
   app.cache = { read: async key => key[1] === 'b' && key[3] === 'tasks' ? staleCache : saved.get(JSON.stringify(key)),
@@ -929,9 +931,12 @@ test('group home tasks by computer and apply row actions only to their owning pe
     if (channel === 'local-db:sessions:list') {
       lists.push(host);
       if (host === 'b' && blockList) await blockList;
-      result = rows.slice(0, args[0]);
+      result = rows.filter(r => args[1] === 'all' || r.status === args[1]).slice(0, args[0]);
     }
-    if (channel === 'maker:list-active' && host === 'b') result = [{sessionId:'same',isTurnRunning:true}];
+    if (channel === 'maker:list-active' && host === 'b') {
+      if (activityError) throw activityError;
+      result = [{sessionId:'same',isTurnRunning:true}];
+    }
     if (channel === 'local-db:sessions:get') result = rows.find(row => row.id === args[0]);
     if (channel === 'maker:schedule:list-sidebar-index-runs') result = {runs:[{
       scheduleId:'paused', scheduleName:'Paused', scheduleStatus:'paused', runId:'r', sessionId:'solo', status:'completed', firedAt:10,
@@ -984,12 +989,37 @@ test('group home tasks by computer and apply row actions only to their owning pe
   assert.deepEqual([result.title, result.status, result.pinnedAt], ['Changed', 'active', '']);
   assert.deepEqual(peers.get('b')[0], { id: 'same', title: 'b', workingDir: '/work', status: 'active' });
   assert.deepEqual(writes, ['a', 'a', 'a', 'a']);
-  for (let i = 0; i < 40; i++) peers.get('b').push({id: 'page-' + i, title: 'Page ' + i});
+  // Tier 1: a full window of newer archives previously hid every active task,
+  // and a separate activity timeout discarded even a successful list.
+  const archived = Array.from({ length: 40 }, (_, i) => ({ id: 'old-' + i, title: 'Archived ' + i, status: 'archived' }));
+  peers.get('b').unshift(...archived);
+  activityError = Object.assign(new Error('activity timeout'), { code: 'INVOKE_TIMEOUT' });
+  peers.get('b')[40].title = 'Latest task';
   await app.reconnect();
-  assert.equal(app.state.moreTasks, true);
-  await app.more();
-  assert.ok(app.state.homeIndex.some(row => row.id === 'page-39' && row.host === 'b'));
-  assert.equal(app.state.moreTasks, false);
+  assert.equal(rowB()?.title, 'Latest task');
+  await app.setHomeStatus('archived');
+  assert.equal(app.state.homeIndex.filter(r => r.host === 'b' && r.status === 'archived').length, 40);
+  await app.setHomeStatus('all');
+  assert.equal(app.state.homeIndex.filter(r => r.host === 'b').length, 42);
+  await app.setHomeStatus('active');
+  // An older active task can move into a full list through a patch alone.
+  // Only its owning computer needs an authoritative refill.
+  const backlog = Array.from({ length: 205 }, (_, i) => ({ id: 'backlog-' + i, title: 'Older task ' + i, status: 'active' }));
+  peers.get('b').push(...backlog);
+  await app.refreshHome();
+  const oldTask = peers.get('b').pop();
+  assert.ok(!app.state.homeIndex.some(row => row.id === oldTask.id));
+  oldTask.updatedAt = '2026-01-01T00:00:00.000Z';
+  peers.get('b').unshift(oldTask);
+  const readsBeforePromotion = lists.length;
+  app.home.push('b', 'local-db:sessions:patched', { sessionId: oldTask.id, patch: { updatedAt: oldTask.updatedAt, status: 'active' } });
+  app.home.push('b', 'local-db:sessions:activity', { sessionId: oldTask.id, phase: 'running' });
+  await until(() => app.state.homeIndex.some(row => row.id === oldTask.id));
+  assert.deepEqual(lists.slice(readsBeforePromotion), ['b']);
+  app.background();
+  oldTask.title = 'Changed while away';
+  app.foreground();
+  await until(() => app.state.homeIndex.some(row => row.id === oldTask.id && row.title === oldTask.title));
   app.setHomeScope('a');
   assert.deepEqual(app.state.liveHosts, ['a']);
   let releaseList;
@@ -1003,6 +1033,111 @@ test('group home tasks by computer and apply row actions only to their owning pe
   assert.ok(app.state.homeIndex.every(row => row.host !== 'b'));
   assert.ok(!saved.has(JSON.stringify(['owner','b','','tasks'])));
   delete globalThis.harmonyPorts;
+});
+
+// Tier 1: Home used to keep an online computer's old rows after its link timed
+// out, and never acquired a computer that came online after the initial roster.
+// Exercise the page's actual Device Link frames and its account directory.
+test('home resumes just the affected computer and never opens a peer from presence alone', async t => {
+  const titles = { a: 'First', b: 'Second', c: 'Third' };
+  const directory = [{ deviceId: 'a', name: 'A', online: true, platform: 'darwin', remoteControlEnabled: true }];
+  const subscriptions = [];
+  const opens = [];
+  const listReads = [];
+  let socket, pendingDirectory;
+  function receive(kind, payload, src, id) {
+    socket.emit('message', JSON.stringify({ v: 1, kind, payload, src, id, dst: 'phone' }));
+  }
+  function presence(deviceId) {
+    receive('presence-changed', { deviceId, platform: 'darwin', online: true, remoteControlEnabled: true });
+  }
+  globalThis.harmonyPorts = {
+    directoryUrl: '/devices', relayUrl: 'ws://fixture.invalid',
+    request: async url => {
+      if (url !== '/devices') return [];
+      const snapshot = directory.map(row => ({ ...row }));
+      if (pendingDirectory) await new Promise(resolve => { pendingDirectory.release = resolve; });
+      return { devices: snapshot };
+    },
+    homeDisplayPreferences: () => ({ getSync: (_, fallback) => fallback }),
+    createSocket() {
+      socket = new EventEmitter();
+      socket.close = () => socket.emit('close', 1000);
+      socket.send = raw => {
+        const frame = JSON.parse(raw);
+        queueMicrotask(() => {
+          const reply = (kind, payload) => receive(kind, payload, frame.dst, frame.id);
+          if (frame.kind === 'hello') return reply('hello-ack', { serverProtocolVersion: 1, deviceId: 'phone', userId: 'owner' });
+          if (frame.kind === 'link-open') {
+            opens.push(frame.dst);
+            return reply('link-accept', { appVersion: 'fixture', allowlistHash: 'fixture' });
+          }
+          if (frame.kind !== 'invoke') return;
+          const { channel } = frame.payload;
+          if (channel === 'device-link:subscribe') subscriptions.push(frame.dst);
+          if (channel === 'local-db:sessions:list') {
+            const firstRead = !listReads.includes(frame.dst);
+            listReads.push(frame.dst);
+            if (frame.dst === 'c' && firstRead) return reply('invoke-result', { ok: false, error: { code: 'INVOKE_TIMEOUT', message: 'test timeout' } });
+          }
+          const result = channel === 'local-db:sessions:list'
+            ? [{ id: 'task', title: titles[frame.dst], status: 'active' }] : [];
+          reply('invoke-result', { ok: true, result });
+        });
+      };
+      setImmediate(() => socket.emit('open'));
+      return socket;
+    },
+  };
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#peer-recovery');
+  const app = new Workspace(() => {}, true);
+  const saved = new Map();
+  app.cache = { read: async key => saved.get(JSON.stringify(key)), write: async (key, value) => saved.set(JSON.stringify(key), value), forget: async () => {} };
+  app.session = { id: 'owner' };
+  app.token = async () => 'fixture';
+  app.id = 'phone';
+  app.start();
+  t.after(() => { app.client.stop(); delete globalThis.harmonyPorts; });
+  const title = host => app.state.homeIndex?.find(row => row.host === host)?.title;
+  await until(() => title('a') === titles.a && app.state.linked);
+  directory.push({ ...directory[0], deviceId: 'b', name: 'B' });
+  presence('unlisted');
+  presence('b');
+  presence('b');
+  await until(() => title('b') === titles.b);
+  assert.deepEqual(opens, ['a', 'b']);
+  titles.b = 'Updated on B';
+  receive('link-close', { reason: 'transport-timeout' }, 'b');
+  await until(() => title('b') === titles.b);
+  titles.a = 'Updated on A';
+  receive('link-close', { reason: 'transport-timeout' }, 'a');
+  await until(() => title('a') === titles.a && app.state.linked);
+  assert.deepEqual(subscriptions, ['a', 'b', 'b', 'a']);
+  receive('link-close', { reason: 'revoked' }, 'b');
+  await until(() => !app.state.devices.some(row => row.id === 'b'));
+  presence('b');
+  receive('push', { channel: 'local-db:sessions:patched', payload: { sessionId: 'task', patch: { title: 'A is still live' } } }, 'a');
+  await until(() => title('a') === 'A is still live');
+  // The roster still lists B after its explicit denial. While the next roster
+  // is in flight, C goes online; only C can be opened from that shared read.
+  directory.push({ ...directory[0], deviceId: 'c', name: 'C', online: false });
+  pendingDirectory = {};
+  const reading = app.devices(false);
+  await until(() => pendingDirectory.release);
+  presence('c');
+  pendingDirectory.release();
+  pendingDirectory = undefined;
+  await reading;
+  await until(() => title('c') === titles.c);
+  assert.equal(title('b'), undefined);
+  assert.deepEqual(opens, ['a', 'b', 'b', 'a', 'c']);
+  assert.deepEqual(subscriptions, opens);
+  assert.deepEqual(listReads, ['a', 'b', 'b', 'a', 'c', 'c']);
+  receive('push', { channel: 'local-db:sessions:patched', payload: { sessionId: 'task', patch: { title: 'Before sleep' } } }, 'a');
+  receive('presence-changed', { deviceId: 'a', platform: 'darwin', online: false, remoteControlEnabled: true });
+  await until(() => app.state.devices.find(row => row.id === 'a')?.offline &&
+    saved.get(JSON.stringify(['owner', 'a', '', 'tasks']))?.[0]?.title === 'Before sleep');
+  assert.equal(title('a'), 'Before sleep');
 });
 
 // M2 regression through the page controller, replacing only native storage and

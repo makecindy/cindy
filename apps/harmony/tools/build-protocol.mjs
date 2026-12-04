@@ -45,7 +45,7 @@ const bundle = await build({
       export { readSessionMenuAccountUsage } from './apps/mobile/src/session/readSessionMenuAccountUsage.ts';
       export { NATIVE_SUBSCRIPTION_DEFAULT_PROVIDER_IDS } from './packages/model-providers/src/types.ts';
       export { summarizeContextUsage, summarizeAccountRateLimits } from './packages/maker-shared/src/sessionControls.ts';
-      export { patchSessionWithDeleteTarget } from './packages/maker-shared/src/deviceLinkContract.ts';
+      export { patchSessionWithDeleteTarget, isTransientRemoteError } from './packages/maker-shared/src/deviceLinkContract.ts';
       export { SHARED_TASK_HOST_CHANNEL } from './packages/device-link/src/sharedTaskApi.ts';
       export { sharedTaskErrorKey } from './apps/mobile/src/device-link/sharedTaskCompatibility.ts';
       export { filterCindyMakeSharedTasks, isCindyMakeSource } from './packages/maker-shared/src/cindyMakeFeature.ts';
@@ -132,7 +132,9 @@ const bundle = await build({
       export { BOT_GROUP_ASSISTANT_AVATAR } from './packages/maker-shared/src/botGroupChat.ts';
       export { botGroupListMessage, botGroupListTaskTitle, botGroupActivityAt, chatGroupMemberName } from './packages/maker-shared/src/botGroupPresentation.ts';
       export { botGroupMessageSummaryText, readBotGroupTaskCard, readBotGroupThreadShareCard } from './packages/maker-shared/src/botGroupChat.ts';
-      export { HomeDeviceSyncLimiter } from './apps/mobile/src/session/homeDeviceSync.ts';
+      export { HomeDeviceSyncLimiter, readHomeSessionList } from './apps/mobile/src/session/homeDeviceSync.ts';
+      export { HOME_LIST_FOCUS_REUSE_MAX_MS } from './apps/mobile/src/session/homeListFreshness.ts';
+      export { PeerRecoveryScheduler } from './packages/device-link/src/peerRecoveryScheduler.ts';
       export { resolveMobileSessionRightStatus } from './apps/mobile/src/session/sessionRightStatus.ts';
       export { mobileSessionBulkPatch } from './packages/maker-shared/src/sessionSelection.ts';
       export { resolveTeammateStatus } from './packages/maker-shared/src/teammateStatus.ts';
@@ -161,7 +163,7 @@ const bundle = await build({
         CINDY_MARK_TRANSFORM, CINDY_MARK_PATH, CINDY_MARK_EARRING_PATH, CINDY_MARK_EARRING_COLOR } from './packages/model-providers/src/providerBranding.ts';
       export { OPENAI_PROVIDER_PATH, ANTHROPIC_PROVIDER_PATH, XD_SYMBOL_PATHS, XD_VIEW_BOX } from './apps/mobile/src/components/vendorIconPaths.ts';
       export { resolveProviderSvgColorScheme } from './apps/mobile/src/session/resolveProviderSvgColorScheme.ts';
-      export { PROTOCOL_VERSION, providerPickerListArgs } from './packages/device-link/src/protocol.ts';
+      export { PROTOCOL_VERSION, providerPickerListArgs, isScopedPeer } from './packages/device-link/src/protocol.ts';
       export { readVoiceCallRecord } from './apps/desktop/src/shared/voiceConversation.ts';
       export { dbToMakerEngineKind } from './apps/desktop/src/shared/agentKindConversion.ts';
       export { BOT_AVATAR_MAX_BYTES, isManagedBotAvatarUrl } from './apps/desktop/src/shared/botAvatarValue.ts';

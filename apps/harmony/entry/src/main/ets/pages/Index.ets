@@ -51,7 +51,7 @@ const TERMS_URL = 'https://cindy.cn/terms';
 
 interface DirectoryEntry {
   key: string;
-  kind: 'device' | 'heading' | 'task' | 'moreGroup' | 'empty' | 'more';
+  kind: 'device' | 'heading' | 'task' | 'moreGroup' | 'empty';
   group?: HomeGroup;
   task?: Item;
   attention?: string;
@@ -137,7 +137,8 @@ struct Index {
   private homeNetwork: HomeNetwork = new HomeNetwork();
   @State query: string = '';
   @State companionsExpanded: boolean = false;
-  @State statusFilter: string = 'active';
+  @State @Watch('homeStatusChanged') statusFilter: string = 'active';
+  private homeStatusChanged(): void { this.workspace.setHomeStatus(this.statusFilter); }
   @State scope: string = '';
   @State collapsed: string[] = INBOX_COLLAPSED.slice();
   @State @Watch('scheduleRoutes') projectList: Item | undefined = undefined;
@@ -1510,7 +1511,6 @@ struct Index {
     }
     const matchedBuddies = page === 'home' && this.showsBuddies() && this.matchingCompanions().length > 0;
     if (!entries.length && !matchedBuddies) entries.push({ key: 'empty', kind: 'empty' });
-    if (this.view.moreTasks) entries.push({ key: 'more', kind: 'more' });
     return entries;
   }
 
@@ -2615,8 +2615,6 @@ struct Index {
                 }
               }.width('100%').padding(24)
             }
-          } else {
-            ListItem() { PillAction({ label: $r('app.string.more_tasks'), available: !this.busy, onTap: () => this.run(() => this.workspace.more()) }) }
           }
         }, (entry: DirectoryEntry) => {
           if (entry.kind === 'heading') return JSON.stringify([entry.key, entry.group!.total, entry.attention, entry.group!.head.projectSettings, entry.group!.head.projectName, entry.group!.head.projectIcon, entry.group!.head.id]);

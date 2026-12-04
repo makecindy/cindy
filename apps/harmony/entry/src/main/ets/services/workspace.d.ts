@@ -170,6 +170,7 @@ export class Workspace {
   retryFile(id?: string): Promise<boolean | undefined>;
   reconnect(): Promise<void>;
   setHomeScope(id: string): void;
+  setHomeStatus(status: string): Promise<void> | void;
   more(): Promise<void>;
   older(): Promise<void>;
   decide(id: string, choice: string, confirmedKey?: string): Promise<void>;
