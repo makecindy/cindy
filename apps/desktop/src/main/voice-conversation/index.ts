@@ -23,7 +23,10 @@ import { getAppCapabilities } from '../appCapabilities.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { getBotRemoteResourceSource } from '../localDb/ipc/bots.js';
 import { isProviderModelRouteDisabled } from '../utility-model/oneShotCandidates.js';
-import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
+import {
+  assertTrustedAppRendererEvent,
+  guardTrustedAppRendererIpcOnEvent,
+} from '../security/trustedAppRenderer.js';
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
 import { voiceCallCoordinator } from './callCoordinator.js';
 import type {
@@ -582,8 +585,8 @@ export function registerVoiceConversationIpc(deps: {
     });
   }
   ipcMain.on('voice-conversation:audio', (event, raw: unknown) => {
+    if (!guardTrustedAppRendererIpcOnEvent(event, 'voice-conversation:audio')) return;
     try {
-      assertTrustedAppRendererEvent(event);
       const value = requireObject(raw);
       if (
         !(value.pcm instanceof ArrayBuffer) ||
@@ -647,8 +650,8 @@ export function registerVoiceConversationIpc(deps: {
     return { ok: voiceCallCoordinator.command(readVoiceCallCommand(raw)) };
   });
   ipcMain.on('voice-conversation:call-publish', (event, raw: unknown) => {
+    if (!guardTrustedAppRendererIpcOnEvent(event, 'voice-conversation:call-publish')) return;
     try {
-      assertTrustedAppRendererEvent(event);
       observe(event);
       const update = readVoiceCallStatusUpdate(raw);
       if (update) voiceCallCoordinator.publish(event.sender.id, update);
