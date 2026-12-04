@@ -3131,6 +3131,90 @@ describe('CodexAgent capability routing', () => {
     await resumeHandle.close();
   });
 
+  // Startup perf regression: when prepareCodexSkills already reloaded skills/list (forceReload: true)
+  // on the same session host, capability routing must reuse that snapshot instead of issuing a second
+  // skills/list RPC on every local Codex session start. Unit tier.
+  it.each(['start', 'resume'] as const)(
+    'reuses the freshly reloaded skills/list snapshot for capability routing on %s instead of querying twice',
+    async (operation) => {
+      const restrictedSkillPath =
+        '/home/dash/.codex/plugins/cache/openai-bundled/computer-use/1.0.0/skills/computer-use/SKILL.md';
+      const brokenRestrictedPath =
+        '/home/dash/.codex/plugins/cache/openai-bundled/computer-use/1.0.0/skills/broken/SKILL.md';
+      const disabledUserSkillPath = '/home/dash/.codex/skills/disabled-user-skill/SKILL.md';
+      const prepareCodexSkills = vi.fn(async () => {});
+      const agent = new CodexAgent(createDeps({}, { capabilityRouting, prepareCodexSkills }));
+      const host = installFakeHost(
+        agent,
+        (method, params) => {
+          if (method !== Method.SkillsList) return undefined;
+          const { cwds = ['/repo'] } = params as { cwds?: string[] };
+          return {
+            data: cwds.map((cwd) => ({
+              cwd,
+              skills: [
+                {
+                  name: 'computer-use:computer-use',
+                  description: 'Control local Mac apps',
+                  path: restrictedSkillPath,
+                  scope: 'user',
+                  enabled: true,
+                },
+                {
+                  name: 'disabled-user-skill',
+                  description: 'Already disabled by the user',
+                  path: disabledUserSkillPath,
+                  scope: 'user',
+                  enabled: false,
+                },
+              ],
+              errors: [{ path: brokenRestrictedPath, message: 'invalid metadata' }],
+            })),
+          };
+        },
+        {
+          codexHome: '/tmp/mock-codex-home',
+          userAgent: 'mock-codex/0.145.0',
+        },
+      );
+      try {
+        const handle = await agent.startSession({
+          sessionId: `session-capability-reuse-${operation}`,
+          model: 'gpt-5.4',
+          workingDir: '/repo',
+          ...(operation === 'resume'
+            ? { resumeSessionId: '123e4567-e89b-12d3-a456-426614174000' }
+            : {}),
+        });
+        const skillsListCalls = host.request.mock.calls.filter(
+          ([method]) => method === Method.SkillsList,
+        );
+        expect(prepareCodexSkills).toHaveBeenCalledTimes(1);
+        expect(skillsListCalls).toHaveLength(1);
+        expect(skillsListCalls[0]?.[1]).toEqual({
+          cwds: ['/repo'],
+          forceReload: true,
+          perCwdExtraUserRoots: null,
+        });
+        const threadMethod = operation === 'resume' ? Method.ThreadResume : Method.ThreadStart;
+        const threadParams = host.request.mock.calls.find(
+          ([method]) => method === threadMethod,
+        )?.[1] as { config?: Record<string, unknown> };
+        expect(threadParams.config).toMatchObject({
+          'plugins."computer-use@openai-bundled".enabled': false,
+          'skills.config': [
+            { path: brokenRestrictedPath, enabled: false },
+            { path: restrictedSkillPath, enabled: false },
+            { path: disabledUserSkillPath, enabled: false },
+          ],
+        });
+        await handle.close();
+      } finally {
+        await agent.dispose();
+      }
+    },
+  );
+
   it('keeps the plugin enabled when Cindy Computer Use is unavailable but hides its incompatible Skill', async () => {
     const compatibilityOnlyRouting = {
       overrides: [capabilityRouting.overrides[1]],
