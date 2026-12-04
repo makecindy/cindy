@@ -792,7 +792,8 @@ async function maybeAttachHostRemoteDaemon(restartingBridge: AttachedHostRemoteD
         currentBridge.client.currentEdgeState?.connected === true,
       getConnectionEpoch: () => currentBridge.client.currentConnectionEpoch,
       getPeerLinkGeneration: (peer) => currentBridge.client.getInboundLinkGeneration(peer),
-      sendPush: (dst, channel, payload, guard) => currentBridge.sendPush(dst, channel, payload, guard),
+      sendPush: (dst, channel, payload, guard, ownerStamp) =>
+        currentBridge.sendPush(dst, channel, payload, guard, ownerStamp),
     },
   );
   for (const link of currentBridge.client.currentInboundLinks) {

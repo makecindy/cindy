@@ -130,12 +130,13 @@ test('attachHostToRemoteDaemon advertises capabilities, tracks inbound links, an
       connectionEpoch: acceptedLink.connectionEpoch,
       linkGeneration: acceptedLink.linkGeneration + 5,
     });
+    const ownerStamp = { dataOwnerId: 'account-user', ownerGeneration: 3 };
     host.sendPush('mobile-1', 'sessions:changed', { fresh: true }, {
       connectionEpoch: acceptedLink.connectionEpoch,
       linkGeneration: acceptedLink.linkGeneration,
-    });
+    }, ownerStamp);
     const pushFrame = await pushFramePromise;
-    assert.deepEqual(pushFrame.payload, { channel: 'sessions:changed', payload: { fresh: true } });
+    assert.deepEqual(pushFrame.payload, { channel: 'sessions:changed', payload: { fresh: true }, ownerStamp });
 
     const closedEventPromise = once(events, 'inbound-closed', { signal: AbortSignal.timeout(4_000) });
     relaySock.send(
