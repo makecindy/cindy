@@ -2454,6 +2454,87 @@ describe('Mobile resumableFileTransfer adapter', () => {
         expect(caught?.backupUri).toBe(capturedBackupUri);
         expect(fake.fsFiles.get(capturedBackupUri)).toEqual(originalBytes);
       }
+
+      // Part H: Default `rename` under Expo Android copy+delete fallback when `reset()` (viewer
+      //         exit or account switch) fires AFTER destination bytes are copied and BEFORE source
+      //         deletion. Publish must keep `.part` until move & rollback finish (while `reset()`
+      //         immediately revokes and clears UI), and BOTH destination and `.part` must be
+      //         cleaned up with zero `finalize` whether source deletion succeeds or rejects.
+      for (const variant of ['delete-succeeds', 'delete-fails'] as const) {
+        authOwnerTesting.reset();
+        setMobileAuthOwner(`mobile-owner-rename-reset-${variant}`);
+        let copiedBeforeDelete!: () => void;
+        const pausedBetweenCopyAndDelete = new Promise<void>((r) => {
+          copiedBeforeDelete = r;
+        });
+        let releaseDeletePhase!: () => void;
+        const deletePhaseGate = new Promise<void>((r) => {
+          releaseDeletePhase = r;
+        });
+        let partPresentAtDeletePhase = false;
+        let deletePhaseHits = 0;
+        const fileName = `reset-copy-del-${variant}.bin`;
+        const destUri = `file:///doc/cindy-received/${fileName}`;
+        const fake = makeFakeExpoFs({
+          onMove: async (srcUri, dstUri, fsFiles) => {
+            if (srcUri.endsWith('.part') && dstUri === destUri) {
+              // Phase 1 of Android CopyMoveStrategy fallback: destination bytes copied.
+              const stagedData = fsFiles.get(srcUri);
+              if (stagedData) fsFiles.set(dstUri, new Uint8Array(stagedData));
+              copiedBeforeDelete();
+              await deletePhaseGate;
+              // Phase 2: check whether `.part` stayed owned by publish across `reset()`.
+              deletePhaseHits += 1;
+              partPresentAtDeletePhase = fsFiles.has(srcUri);
+              if (variant === 'delete-fails') {
+                throw new Error('EIO: simulated source delete failure after copy');
+              }
+              if (!partPresentAtDeletePhase) {
+                throw new Error('ENOENT: source deleted out from under move()');
+              }
+            }
+          },
+        });
+        const seenActions: string[] = [];
+        const baseInvoke = makeInvoke(
+          variant === 'delete-succeeds'
+            ? '67111111-1111-4111-8111-111111111111'
+            : '67222222-2222-4222-8222-222222222222',
+          fileName,
+        );
+        const storage = createExpoFileStoragePort(fake.loadFs);
+        const mgr = createMobileResumableFileTransferManager({
+          storage,
+          invokePeer: async (peer, channel, args, opts) => {
+            const req = args[0] as ResumableFileTransferRequest;
+            seenActions.push(req.action);
+            return baseInvoke(peer, channel, args, opts);
+          },
+        });
+
+        const dlPromise = mgr.receiveFile({
+          peerDeviceId: 'desktop-mac-1',
+          source: { kind: 'workdir', workdir: '/repo', relPath: fileName },
+          conflictPolicy: 'rename',
+        });
+        await pausedBetweenCopyAndDelete;
+        // Trigger `reset()` (account switch / viewer exit) between copy and source delete.
+        mgr.reset({ allowRemoteCancel: false });
+        // UI list is cleared immediately, while `.part` remains owned by publish until exit.
+        expect(mgr.list()).toEqual([]);
+        await Promise.resolve();
+        await Promise.resolve();
+        expect([...fake.fsFiles.keys()].some((k) => k.endsWith('.part'))).toBe(true);
+        releaseDeletePhase();
+
+        await expect(dlPromise).rejects.toThrow(/FILE_TRANSFER_CANCELLED/);
+        expect(deletePhaseHits).toBe(1);
+        expect(partPresentAtDeletePhase).toBe(true);
+        expect(seenActions).not.toContain('finalize');
+        expect(mgr.list()).toEqual([]);
+        expect(fake.fsFiles.has(destUri)).toBe(false);
+        expect([...fake.fsFiles.keys()].some((k) => k.endsWith('.part'))).toBe(false);
+      }
     } finally {
       authOwnerTesting.reset();
     }

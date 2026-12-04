@@ -238,6 +238,9 @@ export function createExpoFileStoragePort(
             hooks?.assertAllowed();
             sourceMoveAttempted = true;
             await source.move(new File(destUri));
+            // Re-verify authorization before deleting backup and releasing the publish lock so
+            // an account switch / reset mid-move restores the original file cleanly.
+            hooks?.assertAllowed();
           } catch (error) {
             let restoreError: unknown = null;
             const pinnedBackup = new File(backupUri);
@@ -300,17 +303,21 @@ export function createExpoFileStoragePort(
         hooks?.enterPublish();
         try {
           await source.move(new File(destUri));
+          // Re-verify authorization before releasing the publish lock so a reset / account switch
+          // that occurred mid-move (e.g. between Android copy and source delete) removes any
+          // newly written destination instead of leaving an orphaned file when the transfer aborts.
+          hooks?.assertAllowed();
         } catch (error) {
-          // If Expo Android copy+delete fallback wrote `destUri` before rejecting (e.g. failed
-          // source deletion), remove that leftover destination while holding the publish lock.
+          // Because we hold the receive-dir publish lock and verified `!targetExists` before
+          // `source.move()`, any file at `destUri` after a failed or revoked move was written by
+          // this attempt and must be removed before releasing the lock.
           try {
             const pinnedTarget = new File(destUri);
-            const pinnedSource = new File(stagedUri);
-            if (pinnedTarget.exists && pinnedSource.exists) {
+            if (pinnedTarget.exists) {
               pinnedTarget.delete();
             }
           } catch {
-            /* best-effort cleanup of leftover destination after failed move */
+            /* best-effort cleanup of leftover destination after failed/aborted move */
           }
           hooks?.rollbackPublish();
           throw error;
@@ -812,6 +819,15 @@ export function createMobileResumableFileTransferManager(
 
     const item: InternalMobileTransfer = { epoch, record, control };
     let downloadCleaned = false;
+    let publishInProgress = false;
+    let deferredStagingCleanup = false;
+    const removeStagedSafely = () => {
+      try {
+        staged.remove();
+      } catch {
+        /* best-effort staging removal */
+      }
+    };
     item.cleanupFn = async (allowRemoteCancel = true) => {
       if (downloadCleaned) return;
       downloadCleaned = true;
@@ -821,10 +837,11 @@ export function createMobileResumableFileTransferManager(
           await sendRemoteCancel(params.peerDeviceId, remoteTransferId, epoch, allowRemoteCancel);
         }
       } finally {
-        try {
-          staged.remove();
-        } catch {
-          /* best-effort staging removal */
+        if (publishInProgress) {
+          // Publish owns `.part` until move & rollback complete; defer removal to publish exit.
+          deferredStagingCleanup = true;
+        } else {
+          removeStagedSafely();
         }
       }
     };
@@ -894,21 +911,31 @@ export function createMobileResumableFileTransferManager(
             }
             assertDownloadCommitAllowed();
             let enteredViaStorage = false;
-            const committed = await storage.commitStagedFile(
-              staged.uri,
-              meta.fileName,
-              params.conflictPolicy ?? 'rename',
-              {
-                assertAllowed: assertDownloadCommitAllowed,
-                enterPublish: () => {
-                  enteredViaStorage = true;
-                  item.commitLocked = true;
+            publishInProgress = true;
+            let committed: { savedUri: string; finalName: string };
+            try {
+              committed = await storage.commitStagedFile(
+                staged.uri,
+                meta.fileName,
+                params.conflictPolicy ?? 'rename',
+                {
+                  assertAllowed: assertDownloadCommitAllowed,
+                  enterPublish: () => {
+                    enteredViaStorage = true;
+                    item.commitLocked = true;
+                  },
+                  rollbackPublish: () => {
+                    item.commitLocked = false;
+                  },
                 },
-                rollbackPublish: () => {
-                  item.commitLocked = false;
-                },
-              },
-            );
+              );
+            } finally {
+              publishInProgress = false;
+              if (deferredStagingCleanup) {
+                deferredStagingCleanup = false;
+                removeStagedSafely();
+              }
+            }
             if (!enteredViaStorage) {
               item.commitLocked = true;
             }
