@@ -4419,6 +4419,7 @@
           "engines": "引擎所支",
           "enginesHint": "兼容模式由 Cindy 于此机转换请求，预设为阖，可依需启之。",
           "engineUnsupported": "不可",
+          "searchModelUnavailable": "此模型须以 Chat Completions 携 web_search_options。Cindy 对话引擎今未能传此参数。",
           "engineNotConfigured": "尚未设",
           "engineNoFast": "无 Fast",
           "vision": {

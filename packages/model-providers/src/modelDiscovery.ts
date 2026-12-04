@@ -3,7 +3,26 @@ import { discoveredMagpieSource } from './modelSource.js';
 import {
   pickModelMetadata,
   type DiscoveredModel,
+  type ModelMetadata,
 } from "./modelMetadataLayers.js";
+
+/** Public OpenAI's ID-only catalog omits the endpoint required by these models. */
+export function openAiSpecializedModelDefaults(id: string, baseUrl: string | undefined): ModelMetadata | undefined {
+  if (baseUrl?.replace(/\/+$/, '') !== 'https://api.openai.com/v1') return undefined;
+  switch (id) {
+    case 'gpt-5-search-api':
+      return { mode: 'web_search', nativeApi: 'openai-completions' };
+    case 'gpt-transcribe':
+      return { mode: 'audio_transcription', nativeApi: 'openai-audio-transcriptions' };
+    case 'gpt-live-transcribe':
+      return { mode: 'realtime', nativeApi: null, modalities: { input: ['audio'], output: ['text'] } };
+    case 'gpt-realtime-translate':
+      // The translation session has its own endpoint and cannot run a voice-agent session.
+      return { mode: 'realtime', nativeApi: null, modalities: { input: ['audio'], output: ['audio', 'text'] } };
+    default:
+      return undefined;
+  }
+}
 
 /** The official Copilot account endpoints share one models discovery contract. */
 export function copilotModelsUrl(value: string): URL | undefined {
@@ -136,6 +155,7 @@ export function parseModelsListResponse(
     return null;
   })();
   if (!list) return null;
+  const openAiModels = /^https:\/\/api\.openai\.com\/v1\/models\/?(?:\?[^#]*)?$/.test(sourceUrl ?? '');
   const glmModels = /^https:\/\/open\.bigmodel\.cn\/api\/paas\/v4\/models\/?(?:\?[^#]*)?$/.test(sourceUrl ?? '');
   const copilot = sourceUrl && copilotModelsUrl(sourceUrl);
   const magpieCatalog = list.some(item => !!item && typeof item === "object" && !!discoveredMagpieSource(item as Record<string, unknown>));
@@ -273,7 +293,7 @@ export function parseModelsListResponse(
       && architecture.output_modalities.includes('speech');
     const copilotApi = copilot ? copilotEndpointApi(record.supported_endpoints) : undefined;
     const glmRealtime = glmModels && id === 'glm-realtime-flash';
-    const discoveredMetadata = { ...nestedLimits, ...pickModelMetadata(record), ...pickModelMetadata({
+    const discoveredMetadata = { ...(openAiModels ? openAiSpecializedModelDefaults(id, 'https://api.openai.com/v1') : undefined), ...nestedLimits, ...pickModelMetadata(record), ...pickModelMetadata({
       nativeApi: record.nativeApi !== undefined ? record.nativeApi
         : record.native_api !== undefined ? record.native_api : copilotApi,
       ...([rec?.display_name, rec?.name, google?.displayName].some(

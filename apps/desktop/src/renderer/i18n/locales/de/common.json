@@ -4461,6 +4461,7 @@
           "engines": "Engine-Unterstützung",
           "enginesHint": "Im Kompatibilitätsmodus wandelt Cindy Anfragen lokal um. Er ist standardmäßig ausgeschaltet und kann bei Bedarf aktiviert werden.",
           "engineUnsupported": "Nicht unterstützt",
+          "searchModelUnavailable": "Dieses Modell benötigt web_search_options in Chat Completions. Die Chat-Engines von Cindy senden diesen Parameter nicht.",
           "engineNotConfigured": "Nicht konfiguriert",
           "engineNoFast": "Kein Fast",
           "vision": {

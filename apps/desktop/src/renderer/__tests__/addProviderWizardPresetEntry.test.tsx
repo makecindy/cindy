@@ -2388,6 +2388,27 @@ describe('speech models in the existing provider wizard', () => {
     fireEvent.click(screen.getByText('settings.providers.wizard.next'));
     await waitFor(() => expect(screen.queryByText('settings.providers.wizard.fetching')).toBeNull());
   }
+  // Renderer unit, #15359: selecting a bare transcription ID must save a media row for both engines.
+  it('groups and saves OpenAI file transcription separately from dedicated realtime and search', async () => {
+    const ids = ['gpt-transcribe', 'gpt-live-transcribe', 'gpt-realtime-translate', 'gpt-5-search-api'];
+    vi.mocked(window.electronAPI.maker.fetchProviderModels).mockResolvedValue({
+      ok: true, models: parseModelsListResponse({ data: ids.map(id => ({ id })) }, 'https://api.openai.com/v1/models')!,
+    });
+    await enter('openai-api');
+    const group = await screen.findByText('newChat.modelSelector.category.stt');
+    const choices = within(group.nextElementSibling as HTMLElement);
+    fireEvent.click(choices.getByRole('checkbox', { name: 'gpt-transcribe' }));
+    expect(choices.getAllByRole('checkbox')).toHaveLength(1);
+    expect(screen.getByText('settings.providers.models.advanced.searchModelUnavailable')).toBeTruthy();
+    fireEvent.click(screen.getByText('settings.providers.wizard.finish'));
+    await waitFor(() => expect(createCustomProvider).toHaveBeenCalledOnce());
+    const config = vi.mocked(createCustomProvider).mock.calls[0][0];
+    for (const agent of ['codex', 'pi'] as const) {
+      const entry = config.runtimes[agent]?.models.find(m => m.id === 'gpt-transcribe');
+      expect(entry?.discoveredMetadata?.mode).toBe('audio_transcription');
+      expect(entry?.defaultEnabled).not.toBe(false);
+    }
+  });
   it('defaults to one recommended speech model, allows speech-only and does not save unchecked references', async () => {
     await enter('openai-api', true);
     const recommended = await screen.findByRole('checkbox', { name: /gpt-4o-mini-tts/i });

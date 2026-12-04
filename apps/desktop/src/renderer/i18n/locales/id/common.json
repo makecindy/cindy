@@ -4461,6 +4461,7 @@
           "engines": "Dukungan engine",
           "enginesHint": "Mode kompatibilitas mengonversi permintaan secara lokal di Cindy, nonaktif secara default, dan bisa diaktifkan bila diperlukan.",
           "engineUnsupported": "Tidak didukung",
+          "searchModelUnavailable": "Model ini memerlukan web_search_options dalam permintaan Chat Completions. Mesin obrolan Cindy tidak mengirim parameter ini.",
           "engineNotConfigured": "Belum dikonfigurasi",
           "engineNoFast": "Tanpa Fast",
           "vision": {

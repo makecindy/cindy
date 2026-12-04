@@ -4515,6 +4515,7 @@
           "engines": "Suporte do motor",
           "enginesHint": "O modo de compatibilidade converte os pedidos localmente na Cindy. Está desativado por predefinição e pode ser ativado quando necessário.",
           "engineUnsupported": "Não suportado",
+          "searchModelUnavailable": "Este modelo requer web_search_options no pedido de Chat Completions. Os motores de conversa da Cindy não enviam esse parâmetro.",
           "engineNotConfigured": "Não configurado",
           "engineNoFast": "Sem Fast",
           "vision": {
