@@ -1139,6 +1139,8 @@ describe('runtime self-close preserves active provider-group switch hold', () =>
       agentInputCoordinatorHolder: coordinator,
       pendingSchedulerAutoResumeRunBySession: new Map(),
       pendingContinuationOnlyAutoResumeRebuilds: new WeakMap(),
+      pendingRuntimeRebuildAutoResumes: new WeakMap(),
+      shouldPreserveRuntimeRebuildAutoResume: () => false,
       shouldPreserveSessionRuntimeFallbackAutoResume: () => false,
       shouldPreservePreSendAutoResume: () => false,
       shouldPreserveContinuationOnlyAutoResume: () => false,

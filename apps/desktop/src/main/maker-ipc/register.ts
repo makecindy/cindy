@@ -2458,6 +2458,28 @@ async function isSavedNetworkRecoveryWaitValid(record: SavedNetworkRecoveryWait)
   return true;
 }
 
+async function stopSavedStartupWaitOrTake(
+  record: SavedNetworkRecoveryWait,
+): Promise<void> {
+  if (savedNetworkRecoveryWaits.has(record.sessionId)) return;
+  const scope = activeOwnerScopeKey();
+  const row = await getSessionRowSnapshot(record.sessionId);
+  if (
+    scope === activeOwnerScopeKey() &&
+    !networkRecoverySuspended &&
+    row?.status === 'active' &&
+    isSameStartupInterruptedTurn(record, row) &&
+    (row.userSendAt ?? 0) <= record.savedAt
+  ) {
+    await networkRecoveryStore.save(
+      { ...record, autoResumeStoppedAt: Date.now() },
+      () => scope === activeOwnerScopeKey() && !networkRecoverySuspended,
+    );
+    return;
+  }
+  await networkRecoveryStore.take(record.sessionId, record.id);
+}
+
 function forgetSavedNetworkRecoveryWait(sessionId: string): void {
   if (networkRecoverySuspended) return;
   const pending = savedNetworkRecoveryWaits.get(sessionId);
@@ -2465,6 +2487,20 @@ function forgetSavedNetworkRecoveryWait(sessionId: string): void {
   savedNetworkRecoveryWaits.delete(sessionId);
   void networkRecoveryStore.take(sessionId, pending.record.id).catch((error) =>
     log.warn('could not cancel saved network-recovery wait', { sessionId, error: String(error) }),
+  );
+}
+
+/** User Stop / cancel is a durable decision for a startup recovery, but still allows manual resume. */
+function cancelSavedNetworkRecoveryWaitForUser(sessionId: string): void {
+  if (networkRecoverySuspended) return;
+  const pending = savedNetworkRecoveryWaits.get(sessionId);
+  if (!pending) return;
+  savedNetworkRecoveryWaits.delete(sessionId);
+  void stopSavedStartupWaitOrTake(pending.record).catch((error) =>
+    log.warn('could not persist cancelled startup network-recovery wait', {
+      sessionId,
+      error: String(error),
+    }),
   );
 }
 
@@ -2530,20 +2566,8 @@ async function restoreSavedNetworkRecoveryWait(sessionId: string): Promise<void>
     // scan still sees activeTurnStartedAt > lastTurnEndedAt and immediately starts
     // the same turn with a fresh 24h window.
     if (record.startupInterruptedAt !== undefined && Date.now() >= record.expiresAt) {
-      const row = await getSessionRowSnapshot(sessionId);
-      if (
-        scope === activeOwnerScopeKey() &&
-        !networkRecoverySuspended &&
-        row?.status === 'active' &&
-        isSameStartupInterruptedTurn(record, row) &&
-        (row.userSendAt ?? 0) <= record.savedAt
-      ) {
-        await networkRecoveryStore.save(
-          { ...record, autoResumeStoppedAt: Date.now() },
-          () => scope === activeOwnerScopeKey() && !networkRecoverySuspended,
-        );
-        return;
-      }
+      await stopSavedStartupWaitOrTake(record);
+      return;
     }
     await networkRecoveryStore.take(sessionId, record.id);
     return;
@@ -3552,7 +3576,7 @@ function resetAutomaticRecoveryForExplicitStop(sessionId: string): void {
   autoResumeBookkeeping.teardown(sessionId);
   deferredProductTurnFailureGate.clearSession(sessionId);
   networkRecoveryAutoResume.noteUserAction(sessionId);
-  forgetSavedNetworkRecoveryWait(sessionId);
+  cancelSavedNetworkRecoveryWaitForUser(sessionId);
 }
 
 /**
@@ -25900,7 +25924,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await assertRemoteInputControlBoundary(sid, remote, opts);
       usageLimitAutoResume.clear(sid);
       networkRecoveryAutoResume.noteUserAction(sid);
-      forgetSavedNetworkRecoveryWait(sid);
+      cancelSavedNetworkRecoveryWaitForUser(sid);
       return inputCoordinator.cancelUsageLimitWait(sid);
     },
   );
