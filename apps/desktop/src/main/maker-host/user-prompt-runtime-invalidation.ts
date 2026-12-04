@@ -14,6 +14,8 @@ export interface UserPromptRuntimeInvalidationResult {
   failedSessionIds: string[];
   /** 冷 Codex 会话清掉的 product-prompt 标记数（无活运行时、下次原生 resume 恢复投递）。 */
   coldMarkersCleared: number;
+  /** 冷标记清单读取失败：清扫整轮未跑，冷行标记残留，如实上报而非当成功收尾。 */
+  coldSweepFailed: boolean;
 }
 
 type UserPromptInvalidationMaker = Pick<
@@ -97,6 +99,7 @@ export async function invalidateLocalUserPromptRuntimes(
     eligibilityResolve = resolve;
   });
   let coldMarkersCleared = 0;
+  let coldSweepFailed = false;
   const markerSweep = (async () => {
     try {
       const markerCandidates = await listCodexSessionsWithProductPromptMarker();
@@ -120,8 +123,15 @@ export async function invalidateLocalUserPromptRuntimes(
           );
         }
       }
-    } catch {
-      /* 标记清单读取失败不阻塞退役结果 */
+    } catch (error) {
+      // 清单读取失败 ≠ 清扫成功（评审 PRRT_kwDOTgdRUs6_1UrD）：冷行标记残留
+      // true 会让下一次原生 resume 静默跳过 developerInstructions。如实上报，
+      // 不阻塞退役结果。
+      coldSweepFailed = true;
+      log.warn(
+        'failed to list cold codex product-prompt markers',
+        error instanceof Error ? { error: error.message } : { error: String(error) },
+      );
     }
   })();
   // 在任何元数据等待之前发布本轮清扫 promise。
@@ -177,5 +187,6 @@ export async function invalidateLocalUserPromptRuntimes(
     ),
     failedSessionIds: [...failures],
     coldMarkersCleared,
+    coldSweepFailed,
   };
 }

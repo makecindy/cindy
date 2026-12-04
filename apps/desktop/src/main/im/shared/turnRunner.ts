@@ -3294,6 +3294,29 @@ export function createTurnRunner(
     // "总结当前状态" 就变成总结空会话, agent 输出短促/无内容; 用户看到渠道卡片
     // 停在 "灵感正在路上..." 然后秒收 finalize, 像是没回应 (Bug 2)。
     // 非接管路径 (渠道默认 session) 也带上, 进程重启后能继续之前的会话。
+    // 自定义提示词「保存即退役」：进程重启后活运行时全灭，IM 冷复活走这里。
+    // 存档 userPrompt 不入 DB（renderer localStorage），缺读会以无提示词起
+    // 会话（评审 PRRT_kwDOTgdRUs6_1Uq-）。与 register admit / Goal 恢复同边界
+    // 现读 + 代数配对；仅本机任务，读取失败保留冷复活原状。
+    let coldStartPatch: {
+      userPrompt?: string;
+      hostStartupPreferences?: { userPrompt?: string };
+      startupUserPromptGeneration?: number;
+    } = {};
+    if (row.agentKind !== 'acp' && !row.remoteHostId && !row.agentDeviceId) {
+      try {
+        const latestPrompt = await maker.readLatestStartupUserPrompt(readWindowUserPrompt);
+        if (typeof latestPrompt.userPrompt === 'string') {
+          coldStartPatch = {
+            userPrompt: latestPrompt.userPrompt,
+            hostStartupPreferences: { userPrompt: latestPrompt.userPrompt },
+            startupUserPromptGeneration: latestPrompt.generation,
+          };
+        }
+      } catch {
+        // 读取失败不阻塞冷复活；下次保存仍会栅栏命中。
+      }
+    }
     const makerSession = await runtime.createSession({
       id: row.id,
       agentKind: row.agentKind,
@@ -3312,6 +3335,7 @@ export function createTurnRunner(
       title: preserveSessionConfig ? undefined : adapter.sessions.defaultTitle(userId),
       vendorOptions,
       resumeSessionId: row.sdkSessionId ?? undefined,
+      ...coldStartPatch,
     });
 
     // 把 desktop 端的 IPC fan-out (broadcastToAllWindows + messagePersistBroadcaster

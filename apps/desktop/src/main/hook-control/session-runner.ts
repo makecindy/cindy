@@ -1469,15 +1469,15 @@ export function createMakerHookSessionRunner(
       // 按原实例投递,由回合收口边界收敛。重建复用上方同一获取路径;createOpts
       // 已带最新读值,重建实例不会二次触发栅栏。
       let fenceRetired = false;
-      if (session.hasPendingSoftRetirement?.() ?? false) {
-        if (session.hasStartedClosing()) {
-          fenceRetired = true;
-        } else if (!session.isTurnRunning()) {
-          const retired = await session
-            .closeAfterCurrentTurn({ soft: true })
-            .catch(() => undefined);
-          fenceRetired = retired === 'closed';
-        }
+      // 终止已开始时 hasPendingSoftRetirement 翻 false，但栅栏软关仍可能刚落
+      // 进来 —— 已在关停就直接重建（评审 PRRT_kwDOTgdRUs6_1Uq4）。
+      if (session.hasStartedClosing()) {
+        fenceRetired = true;
+      } else if ((session.hasPendingSoftRetirement?.() ?? false) && !session.isTurnRunning()) {
+        const retired = await session
+          .closeAfterCurrentTurn({ soft: true })
+          .catch(() => undefined);
+        fenceRetired = retired === 'closed';
       }
       if (fenceRetired) {
         try {

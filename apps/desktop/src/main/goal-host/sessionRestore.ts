@@ -90,30 +90,41 @@ export async function restoreSessionForGoal(
     // 这里补同边界的最新读取与代数配对安装；缺读会用存档旧指令恢复（评审
     // PRRT_kwDOTgdRUs6_0rSZ）。仅本机任务；读取失败/不可用时保留存档快照且
     // 不安装代数（R4791929146 口径），后续保存仍会栅栏命中。
-    const readLatestStartupPrompt = deps.readLatestStartupPrompt
-      ?? (deps.maker.readLatestStartupUserPrompt
-        ? () => deps.maker.readLatestStartupUserPrompt!(readWindowUserPrompt)
-        : undefined);
-    if (!pluginEngine && !opts.remoteHostId && !opts.agentDeviceId && readLatestStartupPrompt) {
+    const applyFreshStartupPrompt = async (): Promise<void> => {
+      const readLatestStartupPrompt = deps.readLatestStartupPrompt
+        ?? (deps.maker.readLatestStartupUserPrompt
+          ? () => deps.maker.readLatestStartupUserPrompt!(readWindowUserPrompt)
+          : undefined);
+      if (!readLatestStartupPrompt) return;
       const fresh = await readLatestStartupPrompt();
-      if (typeof fresh.userPrompt === 'string') {
-        // CreateOpts 的三处 userPrompt 通道均 readonly；仓库惯例用局部投影
-        // 解除（register.ts admit 的 mutableCast 先例）。
-        const mutable = opts as {
-          userPrompt?: string;
-          hostStartupPreferences?: { userPrompt?: string };
-          startupUserPromptGeneration?: number;
-        };
-        mutable.userPrompt = fresh.userPrompt;
-        mutable.hostStartupPreferences = {
-          ...mutable.hostStartupPreferences,
-          userPrompt: fresh.userPrompt,
-        };
-        mutable.startupUserPromptGeneration = fresh.generation;
-      }
-    }
+      if (typeof fresh.userPrompt !== 'string') return; // 保留存档快照，不装代数
+      // CreateOpts 的三处 userPrompt 通道均 readonly；仓库惯例用局部投影
+      // 解除（register.ts admit 的 mutableCast 先例）。
+      const mutable = opts as {
+        userPrompt?: string;
+        hostStartupPreferences?: { userPrompt?: string };
+        startupUserPromptGeneration?: number;
+      };
+      mutable.userPrompt = fresh.userPrompt;
+      mutable.hostStartupPreferences = {
+        ...mutable.hostStartupPreferences,
+        userPrompt: fresh.userPrompt,
+      };
+      mutable.startupUserPromptGeneration = fresh.generation;
+    };
+    const localTask = !pluginEngine && !opts.remoteHostId && !opts.agentDeviceId;
+    if (localTask) await applyFreshStartupPrompt();
 
-    const session = await deps.maker.createSession(opts);
+    // 终读与建会话之间落进的保存会让发布点栅栏软关新实例，而目标模式直发
+    // 不重建（评审 PRRT_kwDOTgdRUs6_1EYL）。返回前确认实例仍可发：已被关停
+    // 则重新终读并重建一次（maker.createSession 等关停后按 id 重建）；重建
+    // 实例仍被关停就如实返回，由目标控制器下轮唤醒收敛。
+    let session = await deps.maker.createSession(opts);
+    if (localTask && session.hasStartedClosing()) {
+      await applyFreshStartupPrompt();
+      const rebuilt = await deps.maker.createSession(opts);
+      if (!rebuilt.hasStartedClosing()) session = rebuilt;
+    }
     (deps.markOrcaHydrated ?? markOrcaMcpHydratedIfNeeded)(session.id, opts);
     (deps.wireSession ?? wireSessionToIpc)(session);
     return session;

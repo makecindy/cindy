@@ -8766,10 +8766,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     // 账号边界切换中的过期通知直接丢弃，避免旧账号的保存退役新账号刚起的运行时。
     if (isAppSessionBoundaryPending()) return { requested: 0, deferred: 0, failed: 0 };
     const result = await invalidateLocalUserPromptRuntimes(maker);
+    if (result.coldSweepFailed) {
+      log.warn('user prompt save: cold codex marker sweep did not run (list failure)');
+    }
     return {
       requested: result.requestedSessionIds.length,
       deferred: result.deferredSessionIds.length,
       failed: result.failedSessionIds.length,
+      coldSweepFailed: result.coldSweepFailed,
     };
   });
 

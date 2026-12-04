@@ -2950,8 +2950,13 @@ export class MakerScheduleRunner implements ScheduleRunner {
     // 最新启动提示词);deferred(后台仍在跑)按原运行时投递,由回合收口/空闲
     // 回收收敛 —— 与 makerSendTransaction 的派发预检分支同口径。必须在 waiter
     // 与 IPC 广播绑定到实例之前换实例,否则重建后的回复不进本轮监听。
-    if (session.hasPendingSoftRetirement?.()) {
-      if (await session.closeAfterCurrentTurn?.({ soft: true }) === 'closed') {
+    // 终止已开始时 hasPendingSoftRetirement 翻 false,但栅栏软关仍可能刚落进来
+    // —— 已在关停就跳过 close 直接重建(评审 PRRT_kwDOTgdRUs6_1Uq4)。
+    if (session.hasPendingSoftRetirement?.() || session.hasStartedClosing?.()) {
+      if (
+        session.hasStartedClosing?.()
+        || (await session.closeAfterCurrentTurn?.({ soft: true })) === 'closed'
+      ) {
         this.deps.logger.info?.('[runner] startup prompt retired, rebuilding runtime before scheduled dispatch', { sessionId: session.id });
         session = await this.deps.maker.createSession({ ...createSessionOpts });
         // 同 recycle 重建:wireSessionToIpc 按 Session 实例幂等,换实例需重接。

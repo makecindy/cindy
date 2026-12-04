@@ -177,6 +177,7 @@ describe('invalidateLocalUserPromptRuntimes', () => {
       deferredSessionIds: [],
       failedSessionIds: [],
       coldMarkersCleared: 0,
+      coldSweepFailed: false,
     });
     expect(maker.closeCalls).toEqual([]);
   });
@@ -223,5 +224,16 @@ describe('invalidateLocalUserPromptRuntimes', () => {
     releaseMarkerList(['cold-1']);
     const result = await runPromise;
     expect(result.failedSessionIds).toEqual(['cold-1']);
+  });
+
+  it('清单读取失败时上报 coldSweepFailed，不当成功收尾（评审 Codex P2）', async () => {
+    listCodexMarker.mockRejectedValueOnce(new Error('marker list unavailable'));
+    const result = await invalidateLocalUserPromptRuntimes(fakeMaker([]));
+    expect(result.coldSweepFailed).toBe(true);
+  });
+
+  it('清单读取正常时 coldSweepFailed 为 false', async () => {
+    const result = await invalidateLocalUserPromptRuntimes(fakeMaker([]));
+    expect(result.coldSweepFailed).toBe(false);
   });
 });
