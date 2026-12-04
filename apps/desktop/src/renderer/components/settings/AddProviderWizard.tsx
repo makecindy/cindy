@@ -450,6 +450,7 @@ export function AddProviderWizard({
         name: string;
         checked: boolean;
         recommended: boolean;
+        explicitSelection?: boolean;
         speechReference?: boolean;
         manualSpeech?: boolean;
         realtime?: boolean;
@@ -1484,11 +1485,15 @@ export function AddProviderWizard({
   const handleFinish = useCallback(async () => {
     if (savingRef.current || !sel || sel.kind !== 'preset') return;
     const preset = sel.preset;
+    const recommendedModelIds = new Set(configuredPresetAgents(preset).flatMap(agent =>
+      preset.runtimes[agent]!.models.filter(model => model.defaultEnabled !== false).map(model => model.id),
+    ));
     const selected = [...picks.entries()]
       .filter(([, value]) => (!value.speechReference && !value.realtimeReference) || value.checked)
       .map(([id, v]) => ({
         id,
         checked: v.checked,
+        useRecommendation: v.recommended && !v.explicitSelection && recommendedModelIds.has(id),
         name: v.name,
         agents: v.agents,
         contextWindows: v.contextWindows,
@@ -1535,6 +1540,11 @@ export function AddProviderWizard({
           .filter((m) => m.agents.includes(agent))
           .map((m) => {
             const presetModel = rt.models.find((candidate) => candidate.id === m.id);
+            // Discovery can add this model to other engines, but only the
+            // preset's recommended engines start enabled without a user pick.
+            const enabled = m.checked && (!m.useRecommendation || (
+              presetModel !== undefined && presetModel.defaultEnabled !== false
+            ));
             // Only interface facts belong to discovery. Preset defaults follow a live reference.
             const discoveredMetadata = m.discoveredMetadata?.[agent] ?? {};
             // Current picks own visibility; an old disabled draft must not override
@@ -1550,7 +1560,7 @@ export function AddProviderWizard({
               name: m.name,
               // Selecting a model follows native-engine defaults; it is not an
               // explicit opt-in to every compatibility engine carrying the model.
-              ...(!m.checked ? { defaultEnabled: false } : {}),
+              ...(!enabled ? { defaultEnabled: false } : {}),
               discoveredMetadata,
               discoveredSource: m.discoveredSources?.[agent],
               discoverySnapshotId: m.discoverySnapshotIds?.[agent],
@@ -1680,13 +1690,13 @@ export function AddProviderWizard({
     const next = new Map(previous);
     for (const [id] of rows) {
       const value = next.get(id);
-      if (value && value.checked !== checked) next.set(id, { ...value, checked });
+      if (value && (value.checked !== checked || checked)) next.set(id, { ...value, checked, explicitSelection: true });
     }
     return next;
   });
   const togglePick = (id: string) => setPicks(previous => {
     const next = new Map(previous); const value = next.get(id);
-    if (value) next.set(id, { ...value, checked: !value.checked });
+    if (value) next.set(id, { ...value, checked: !value.checked, explicitSelection: true });
     return next;
   });
   const checkedCount = [...picks.values()].filter((v) => v.checked).length;

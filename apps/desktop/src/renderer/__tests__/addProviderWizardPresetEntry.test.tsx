@@ -1883,6 +1883,38 @@ it('imports the same discovered OpenRouter identity, capabilities and prices int
   }
 });
 
+// #15641: exercise the actual wizard save and runtime projection for one Pi-only
+// preset entry with the same model offered by live discovery to all three engines (unit).
+it.each(['offline', 'discovered', 'explicit'] as const)('preserves GLM-5.4 output and engine defaults when %s', async mode => {
+  const id = 'z-ai/glm-5.4';
+  const preset = BUNDLED_CATALOG.presets!.find(p => p.id === 'openrouter')!;
+  vi.mocked(window.electronAPI.maker.listProviderPresets).mockResolvedValue({ presets: [preset] });
+  vi.mocked(window.electronAPI.maker.fetchProviderModels).mockResolvedValue(mode === 'offline'
+    ? { ok: false }
+    : { ok: true, models: [{ id, name: 'GLM-5.4' }] });
+  renderWizard('openrouter');
+  fireEvent.click(await screen.findByText('settings.providers.wizard.useApiKey'));
+  fireEvent.change(screen.getByPlaceholderText('sk-…'), { target: { value: 'fixture-openrouter-key' } });
+  fireEvent.click(screen.getByText('settings.providers.wizard.next'));
+  await waitFor(() => expect(screen.queryByText('settings.providers.wizard.fetching')).toBeNull());
+  if (mode === 'explicit') {
+    fireEvent.click(screen.getByText('GLM-5.4'));
+    fireEvent.click(screen.getByText('GLM-5.4'));
+  }
+  fireEvent.click(screen.getByText('settings.providers.wizard.finish'));
+  await waitFor(() => expect(createCustomProvider).toHaveBeenCalledOnce());
+  const config = vi.mocked(createCustomProvider).mock.calls[0][0];
+  const provider = buildUserProvider(config, { presets: [preset], modelRegistry: BUNDLED_CATALOG.modelRegistry });
+  expect(provider.models.pi?.find(model => model.id === id)).toMatchObject({
+    defaultEnabled: true, maxOutput: 131_072,
+  });
+  for (const agent of ['claude-code', 'codex'] as const) {
+    const model = provider.models[agent]?.find(candidate => candidate.id === id);
+    if (mode === 'offline') expect(model).toBeUndefined();
+    else expect(model?.defaultEnabled).toBe(mode === 'explicit');
+  }
+});
+
 describe.each([true, false])('native defaults with discovery available=%s', discoveryAvailable => {
   it.each([
     ['openai/gpt-6-astra', 'openai-responses'],

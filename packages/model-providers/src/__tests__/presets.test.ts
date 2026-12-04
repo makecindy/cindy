@@ -1337,11 +1337,25 @@ describe('官方渠道预设契约', () => {
 
     expect(runtimes?.pi?.models[0]).toMatchObject({
       id: 'z-ai/glm-5.4',
-      maxOutput: 131_072,
+      maxOutputTokens: 131_072,
       supportsImageInput: true,
     });
     for (const agent of ['claude-code', 'codex'] as const) {
       expect(runtimes?.[agent]?.models.some(model => model.id === 'z-ai/glm-5.4')).toBe(false);
     }
+  });
+
+  it('normalizes the legacy output limit from an active server preset', () => {
+    const preset = {
+      ...VALID_PRESET,
+      runtimes: {
+        pi: { baseUrl: 'https://openrouter.ai/api/v1', models: [
+          { id: 'z-ai/glm-5.4', name: 'GLM-5.4', maxOutput: 131_072 },
+        ] },
+      },
+    };
+    const active = mergeWithBundled(parseCatalog(minimalCatalog({ presets: [preset] })));
+    expect(active.presets?.find(p => p.id === preset.id)?.runtimes.pi?.models[0]?.maxOutputTokens)
+      .toBe(131_072);
   });
 });

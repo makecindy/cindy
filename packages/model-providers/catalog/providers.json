@@ -464,7 +464,7 @@
           "id": "z-ai/glm-5.4",
           "name": "GLM-5.4",
           "contextWindow": 1048576,
-          "maxOutput": 131072,
+          "maxOutputTokens": 131072,
           "supportsImageInput": true,
           "engines": [
             "pi"

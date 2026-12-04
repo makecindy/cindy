@@ -662,6 +662,12 @@ function normalizePresetRuntimeOptions(p: ProviderPreset): ProviderPreset {
       changed = true;
     }
     const models = next.models.map((model) => {
+      // Existing server presets can still send the legacy output-limit key.
+      if (model.maxOutputTokens === undefined && 'maxOutput' in model &&
+          typeof model.maxOutput === 'number' && Number.isFinite(model.maxOutput) && model.maxOutput > 0) {
+        model = { ...model, maxOutputTokens: model.maxOutput };
+        changed = true;
+      }
       if (model.route === undefined || isValidModelRoute(agent, next.baseUrl, model.route)) {
         return model;
       }
