@@ -109,6 +109,8 @@ async function fixture(t) {
 test('idle release: ordinary Claude, Codex and Pi tasks release their runtimes after 30 idle minutes, idle-only and resumable', async t => {
   const f = await fixture(t);
   await f.task('claude', 'claude-code');
+  await f.task('plugin', 'claude-code');
+  f.db.prepare("UPDATE sessions SET source = 'plugin', hidden_at = 1, status = 'archived' WHERE id = 'plugin'").run();
   await f.task('codex', 'codex');
   await f.task('pi', 'pi');
   await f.release.scanNow();
@@ -117,7 +119,7 @@ test('idle release: ordinary Claude, Codex and Pi tasks release their runtimes a
   assert.deepEqual(f.released(), [], 'not before 30 minutes');
   f.pass(2 * MINUTE);
   await f.release.scanNow();
-  assert.deepEqual(f.released(), ['claude', 'codex', 'pi']);
+  assert.deepEqual(f.released(), ['claude', 'codex', 'pi', 'plugin']);
   for (const close of f.closes) {
     assert.equal(close.reason, 'runtime-refresh', 'a transient close: task resources and native identity stay');
     assert.deepEqual(close.options, { onlyIfIdle: true });

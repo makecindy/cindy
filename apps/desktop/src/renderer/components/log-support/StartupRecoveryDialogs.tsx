@@ -23,6 +23,9 @@ export function StartupRecoveryDialogs({ suspended = false }: { suspended?: bool
   const { brandStageMounted } = useLoginHandoff();
   const [pending, setPending] = useState<CrashDiagnosisSummary | null>(null);
   const [resumePending, setResumePending] = useState(true);
+  const [autoContinueInterrupted, setAutoContinueInterrupted] = useState<boolean | null>(() => (
+    typeof window.electronAPI.consumeStartupResumeInterruptedTasks === 'function' ? null : false
+  ));
   const [autoResumeDisabled, setAutoResumeDisabled] = useState(false);
   const [pendingAutoResumeToast, setPendingAutoResumeToast] = useState<{
     mode: 'resumed' | 'waiting-network';
@@ -42,6 +45,19 @@ export function StartupRecoveryDialogs({ suspended = false }: { suspended?: bool
       log.warn('Could not check previous exit');
     });
     return () => { active = false; alive.current = false; };
+  }, []);
+
+  useEffect(() => {
+    const consume = window.electronAPI.consumeStartupResumeInterruptedTasks;
+    if (typeof consume !== 'function') {
+      setAutoContinueInterrupted(false);
+      return;
+    }
+    let active = true;
+    void consume()
+      .then((value) => { if (active) setAutoContinueInterrupted(Boolean(value)); })
+      .catch(() => { if (active) setAutoContinueInterrupted(false); });
+    return () => { active = false; };
   }, []);
 
   useEffect(() => {
@@ -141,7 +157,7 @@ export function StartupRecoveryDialogs({ suspended = false }: { suspended?: bool
       onConfirm={() => { void diagnose(); }}
     />
     {autoResumeDisabled && (
-      <InterruptedTasksResumeDialog suspended={hidden} onPendingChange={setResumePending} />
+      <InterruptedTasksResumeDialog suspended={hidden} autoContinue={autoContinueInterrupted} onPendingChange={setResumePending} />
     )}
   </>;
 }
