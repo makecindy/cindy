@@ -3020,3 +3020,307 @@ it('recognizes non-host Agent-Net provider shares via cached origin lists and li
   state.allowLegacy = false;
   expect(isLegacyProviderShareAvailabilityAllowed()).toBe(false);
 });
+
+/**
+ * 测试价值
+ * - 生产入口与可观察结果：执行机在官方 `account:` 网络上经 `checkProviderShareDelegation` 核验
+ *   目录中的 V1 linked-share 委托证明或 `/delegations/check` 响应时，不会把未经官方分享列表确认为原生的
+ *   V1 分享钉入 `sharing-v2.enc`；经官方列表确认为原生 V2 或私有自建网络上的分享仍正常钉入。
+ * - Bug／规则依据：2026-12-04 生产 `profiling`/`ios11` 37 次 `delegation_not_active` 拒收；
+ *   `docs/dev-rules/protocol-compatibility/agent-net-linked-provider-shares.md`（不把旧 V1 分享钉入原生 V2 路由表）。
+ * - 现有覆盖缺口：已有 executor proof 测试仅覆盖私有网络，未覆盖官方 `account:` 网络上 linked V1 证明触发钉入污染。
+ * - 最小失败输入：`account:` 网络执行机收到匹配 `generation` 的目录证明，调用 `checkProviderShareDelegation` 后检查 `agentNetSharingRoute`。
+ * - tier：unit（内存 vault/HTTP，无真实网络）。
+ */
+it('does not pin unconfirmed account-network linked V1 shares from executor proofs or check responses', async () => {
+  state.allowLegacy = true;
+  const owner = generateIdentity('cooker02'), guest = generateIdentity('guest-pc');
+  const executor = generateIdentity('self-device');
+  const { root, bootstrap } = createPrivateNetwork('Account executor fixture', owner);
+  const networkId = 'account:account-owner-a';
+  const ownerCert = issueCertificate(root, { networkId, subject: 'account-owner-a', identity: owner, role: 'owner' });
+  const execCert = issueCertificate(root, { networkId, subject: 'account-owner-a', identity: executor, role: 'member' });
+  state.api = new AgentNetClient('https://official.example.test', executor, execCert, bootstrap.rootPublicKey, undefined, { fetch: state.http });
+
+  const makeSigned = (shareId: string, gen: string, expiresAt: number): Delegation => {
+    const base = createDelegation(owner, ownerCert, {
+      kind: 'provider-share', resourceId: shareId, guest,
+      scope: { memberId: 'member-1', guestSubject: 'guest-account', memberVersion: 1 },
+    });
+    const plain = { ...base, executors: [{ generation: gen, expiresAt, certificate: execCert }] };
+    return { ...plain, signature: signature(owner.signingPrivateKey, delegationPayload(plain)) };
+  };
+
+  // 1. Linked V1 share proof in scopedTarget must verify without pinning into sharing-v2.enc.
+  const linkedGen = randomUUID();
+  const expiresAt = Date.now() + 60_000;
+  const linkedShareId = '4d304999-linked-v1';
+  const linkedDelegation = makeSigned(linkedShareId, linkedGen, expiresAt);
+  state.scopedTarget.mockReturnValue({ delegation: linkedDelegation });
+  const linkedInput = { shareId: linkedShareId, memberId: 'member-1', guestDeviceId: guest.deviceId, executorDeviceId: 'self-device' };
+  await expect(checkProviderShareDelegation(linkedInput, linkedGen)).resolves.toEqual({
+    active: true, ownerDeviceId: owner.deviceId, expiresAt, generation: linkedGen, proofId: linkedDelegation.id,
+  });
+  expect(agentNetSharingRoute('provider-share', linkedShareId)).toBeNull();
+
+  // 2. Unconfirmed account-network HTTP /delegations/check returning active:true must also not pin into sharing-v2.enc.
+  state.scopedTarget.mockReturnValue(null);
+  const httpShareId = '4d304999-http-unconfirmed';
+  const httpGen = randomUUID();
+  const httpDelegation = makeSigned(httpShareId, httpGen, expiresAt);
+  state.http.mockImplementation(async (url: string) => {
+    if (String(url).endsWith('/api/agent-net/sharing/provider-shares/delegations/check')) {
+      return Response.json({
+        active: true, ownerDeviceId: owner.deviceId, generation: httpGen, expiresAt,
+        delegation: httpDelegation, executorCertificate: execCert,
+      });
+    }
+    return Response.json({ shares: [] });
+  });
+  await expect(checkAgentNetProviderExecutor({ ...linkedInput, shareId: httpShareId }, undefined, httpGen))
+    .resolves.toMatchObject({ active: true, generation: httpGen, ownerDeviceId: owner.deviceId });
+  expect(agentNetSharingRoute('provider-share', httpShareId)).toBeNull();
+
+  // 3. Once the account origin's native owned list confirms a native V2 share, pinning works normally.
+  const nativeShareId = 'native-v2-share';
+  const createdAt = new Date().toISOString();
+  state.http.mockImplementation(async (url: string) => {
+    if (String(url).endsWith('/sharing-origins')) return Response.json({ origins: [] });
+    if (String(url).endsWith('/api/agent-net/sharing/provider-shares')) {
+      return Response.json({
+        shares: [{
+          shareId: nativeShareId, hostDeviceId: owner.deviceId, providerId: 'group-1',
+          providerLabel: 'Native', createdAt, members: [], requests: [],
+        }],
+      });
+    }
+    return Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 });
+  });
+  state.card.mockImplementation(async (reqPath: string) => {
+    if (reqPath === '/api/device-link/provider-shares') return { shares: [] };
+    return unitIdentityCard();
+  });
+  await providerShareApi.listOwned();
+  const nativeGen = randomUUID();
+  const nativeDelegation = makeSigned(nativeShareId, nativeGen, expiresAt);
+  state.scopedTarget.mockReturnValue({ delegation: nativeDelegation });
+  await expect(checkProviderShareDelegation({ ...linkedInput, shareId: nativeShareId }, nativeGen))
+    .resolves.toMatchObject({ active: true, generation: nativeGen, ownerDeviceId: owner.deviceId });
+  expect(agentNetSharingRoute('provider-share', nativeShareId)).toMatchObject({
+    v: 2, resourceId: nativeShareId, hostDeviceId: owner.deviceId, networkId,
+  });
+});
+
+/**
+ * 测试价值
+ * - 生产入口与可观察结果：存量被误钉入 `sharing-v2.enc` 的非本机官方 `account:` 执行机路由在收到 V1 `delegate: grant`
+ *   时，不白等 1.5s，经官方 `/provider-shares` 确认为非原生后自动清除持久化路由并释放 `RoutedDeviceLinkClient` scoped pin，
+ *   随即回退 V1 核验成功；而真正原生 V2 分享、本机托管分享、仅加密模式及验证接口故障均严格 fail-closed 不降级 V1。
+ * - Bug／规则依据：2026-12-04 生产 `profiling`/`ios11` 37 次 `1571~1651ms` + `delegation_not_active` 死锁；
+ *   `docs/dev-rules/protocol-compatibility/agent-net-linked-provider-shares.md` 与 `docs/product-rules/agent-net.md` fail-closed 红线。
+ * - 现有覆盖缺口：已有测试只覆盖私有网络 pinned fail-closed 与未钉入 V1 回退，未覆盖存量误钉官方 `account:` 路由的自愈与边界。
+ * - 最小失败输入：预置 `sharing-v2.enc` 中非本机 `account:` 路由，调用 `waitAgentNetProviderExecutorProof` 与 `checkProviderShareDelegation`。
+ * - tier：unit（fake timers + 内存 vault/HTTP，无真实网络或等待）。
+ */
+it.each([
+  { label: 'mis-pinned V1 share with Agent-Net active:false', selfHosted: false, allowLegacy: true, agentNetCheck: 'inactive' as const, nativeList: 'absent' as const, expectHeal: true },
+  { label: 'mis-pinned V1 share with Agent-Net 404', selfHosted: false, allowLegacy: true, agentNetCheck: '404' as const, nativeList: 'absent' as const, expectHeal: true },
+  { label: 'mis-pinned V1 share with mismatched Agent-Net generation', selfHosted: false, allowLegacy: true, agentNetCheck: 'other-generation' as const, nativeList: 'absent' as const, expectHeal: true },
+  { label: 'genuine native V2 share on account network with active:false', selfHosted: false, allowLegacy: true, agentNetCheck: 'inactive' as const, nativeList: 'present' as const, expectHeal: false },
+  { label: 'mis-pinned route when native list verification fails (503)', selfHosted: false, allowLegacy: true, agentNetCheck: 'inactive' as const, nativeList: 'error' as const, expectHeal: false },
+  { label: 'mis-pinned route in encrypted-only mode', selfHosted: false, allowLegacy: false, agentNetCheck: 'inactive' as const, nativeList: 'absent' as const, expectHeal: false },
+  { label: 'own-hosted account V2 share with active:false', selfHosted: true, allowLegacy: true, agentNetCheck: 'inactive' as const, nativeList: 'absent' as const, expectHeal: false },
+])('self-heals or fails closed for $label', async ({
+  selfHosted, allowLegacy, agentNetCheck, nativeList, expectHeal,
+}) => {
+  vi.useFakeTimers();
+  try {
+    const owner = generateIdentity(selfHosted ? 'self-device' : 'cooker02');
+    const guest = generateIdentity('guest-pc');
+    const executor = generateIdentity('self-device');
+    const { root, bootstrap } = createPrivateNetwork('Self-heal fixture', owner);
+    const networkId = 'account:account-owner-a';
+    const ownerCert = issueCertificate(root, { networkId, subject: 'account-owner-a', identity: owner, role: 'owner' });
+    const execCert = issueCertificate(root, { networkId, subject: 'account-owner-a', identity: executor, role: 'member' });
+    state.api = new AgentNetClient('https://official.example.test', executor, execCert, bootstrap.rootPublicKey, undefined, { fetch: state.http });
+    state.allowLegacy = allowLegacy;
+    state.scopedTarget.mockReturnValue(null);
+
+    const shareId = `heal-${selfHosted}-${allowLegacy}-${agentNetCheck}-${nativeList}`;
+    state.listEndpoint = `https://${shareId}.example.test`;
+    const v1Gen = randomUUID();
+    const otherGen = randomUUID();
+    const expiresAt = Date.now() + 60_000;
+    const input = { shareId, memberId: 'member-1', guestDeviceId: guest.deviceId, executorDeviceId: 'self-device' };
+
+    rememberAgentNetSharingHost('provider-share', shareId, {
+      ...selectedAgentNetSharingRoute('provider-share')!,
+      hostDeviceId: owner.deviceId,
+    });
+    const fakeClient = {
+      preferPrimaryScopedConnection: vi.fn(() => () => undefined),
+      registerScopedConnection: vi.fn(() => () => undefined),
+      releaseScopedConnectionPin: vi.fn(),
+    } as unknown as RoutedDeviceLinkClient;
+    const unbind = bindAgentNetSharing(fakeClient, {
+      getHello: () => ({ deviceName: 'unit', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false }),
+      createWebSocket: vi.fn() as never,
+    });
+
+    try {
+      // Unconfirmed non-host account route with allowLegacy must not stall 1.5s waiting for a directory push.
+      if (!selfHosted && allowLegacy) {
+        expect(waitAgentNetProviderExecutorProof(input, v1Gen)).toBeNull();
+      } else {
+        const abortWait = new AbortController();
+        const waited = waitAgentNetProviderExecutorProof(input, v1Gen, abortWait.signal);
+        expect(waited).not.toBeNull();
+        abortWait.abort();
+        await waited?.catch(() => undefined);
+      }
+
+      let nativeListCalls = 0;
+      state.http.mockImplementation(async (url: string) => {
+        const u = String(url);
+        if (u.endsWith('/api/agent-net/sharing/provider-shares/delegations/check')) {
+          if (agentNetCheck === '404') return Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 });
+          if (agentNetCheck === 'other-generation') {
+            const base = createDelegation(owner, ownerCert, {
+              kind: 'provider-share', resourceId: shareId, guest,
+              scope: { memberId: 'member-1', guestSubject: 'guest-account', memberVersion: 1 },
+            });
+            const plain = { ...base, executors: [{ generation: otherGen, expiresAt, certificate: execCert }] };
+            const signed: Delegation = { ...plain, signature: signature(owner.signingPrivateKey, delegationPayload(plain)) };
+            return Response.json({
+              active: true, ownerDeviceId: owner.deviceId, generation: otherGen, expiresAt,
+              delegation: signed, executorCertificate: execCert,
+            });
+          }
+          return Response.json({ active: false });
+        }
+        if (u.endsWith('/api/agent-net/sharing/provider-shares')) {
+          nativeListCalls++;
+          if (nativeList === 'error') return Response.json({ error: { code: 'UNAVAILABLE' } }, { status: 503 });
+          if (nativeList === 'present') {
+            return Response.json({
+              shares: [{
+                shareId, hostDeviceId: owner.deviceId, providerId: 'group-1',
+                providerLabel: 'Native', createdAt: new Date().toISOString(), members: [], requests: [],
+              }],
+            });
+          }
+          return Response.json({ shares: [] });
+        }
+        return Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 });
+      });
+
+      let v1Checks = 0;
+      state.card.mockImplementation(async (reqPath: string) => {
+        if (reqPath === '/api/device-link/provider-shares/delegations/check') {
+          v1Checks++;
+          return { active: true, ownerDeviceId: owner.deviceId, generation: v1Gen, expiresAt };
+        }
+        return unitIdentityCard();
+      });
+
+      const pending = checkProviderShareDelegation(input, v1Gen);
+      await vi.advanceTimersByTimeAsync(2_000);
+      const result = await pending;
+
+      if (expectHeal) {
+        expect(result).toEqual({ active: true, ownerDeviceId: owner.deviceId, generation: v1Gen, expiresAt });
+        expect(v1Checks).toBe(1);
+        expect(nativeListCalls).toBe(1);
+        expect(agentNetSharingRoute('provider-share', shareId)).toBeNull();
+        expect((fakeClient as unknown as { releaseScopedConnectionPin: ReturnType<typeof vi.fn> }).releaseScopedConnectionPin)
+          .toHaveBeenCalledWith({ kind: 'provider-share', resourceId: shareId });
+        // Subsequent check does not re-probe native list because the bad pin is gone.
+        const second = checkProviderShareDelegation(input, v1Gen);
+        await vi.advanceTimersByTimeAsync(0);
+        await expect(second).resolves.toEqual({ active: true, ownerDeviceId: owner.deviceId, generation: v1Gen, expiresAt });
+        expect(nativeListCalls).toBe(1);
+      } else {
+        expect(result).toEqual({ active: false });
+        expect(v1Checks).toBe(0);
+        expect(agentNetSharingRoute('provider-share', shareId)).not.toBeNull();
+        expect((fakeClient as unknown as { releaseScopedConnectionPin: ReturnType<typeof vi.fn> }).releaseScopedConnectionPin)
+          .not.toHaveBeenCalled();
+        if (selfHosted || !allowLegacy) expect(nativeListCalls).toBe(0);
+      }
+    } finally {
+      unbind();
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+/**
+ * 测试价值
+ * - 生产入口与可观察结果：`providerShareApi.listOwned()` 启动刷新时自动清理 `sharing-v2.enc` 中
+ *   已被官方列表证伪（或关闭 Agent-Net 时由 V1 owned 列表确认为 V1）的非本机 `account:` 执行机误钉路由，
+ *   同时保留真正的原生 V2 分享路由。
+ * - Bug／规则依据：2026-12-04 生产 `profiling`/`ios11` 存量 `sharing-v2.enc` 污染需升级后零人工干预自愈。
+ * - 现有覆盖缺口：已有 `listOwned()` 测试未覆盖存量非本机误钉路由的自动清理。
+ * - 最小失败输入：预置 `sharing-v2.enc` 中一个误钉 V1 分享与一个原生 V2 分享，调用 `providerShareApi.listOwned()`。
+ * - tier：unit（内存 vault/HTTP，无真实网络）。
+ */
+it('proactively unpins stale non-host account routes during listOwned while preserving native V2 routes', async () => {
+  state.allowLegacy = true;
+  const owner = generateIdentity('cooker02');
+  const executor = generateIdentity('self-device');
+  const { root, bootstrap } = createPrivateNetwork('List heal fixture', owner);
+  const networkId = 'account:account-owner-a';
+  const execCert = issueCertificate(root, { networkId, subject: 'account-owner-a', identity: executor, role: 'member' });
+  state.api = new AgentNetClient('https://official.example.test', executor, execCert, bootstrap.rootPublicKey, undefined, { fetch: state.http });
+
+  const baseRoute = { ...selectedAgentNetSharingRoute('provider-share')!, hostDeviceId: owner.deviceId };
+  rememberAgentNetSharingHost('provider-share', 'poisoned-v1-share', baseRoute);
+  rememberAgentNetSharingHost('provider-share', 'genuine-v2-share', baseRoute);
+  const createdAt = new Date().toISOString();
+  state.http.mockImplementation(async (url: string) => {
+    const u = String(url);
+    if (u.endsWith('/sharing-origins')) return Response.json({ origins: [] });
+    if (u.endsWith('/api/agent-net/sharing/provider-shares')) {
+      return Response.json({
+        shares: [{
+          shareId: 'genuine-v2-share', hostDeviceId: owner.deviceId, providerId: 'group-v2',
+          providerLabel: 'Genuine V2', createdAt, members: [], requests: [],
+        }],
+      });
+    }
+    return Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 });
+  });
+  state.card.mockImplementation(async (reqPath: string) => {
+    if (reqPath === '/api/device-link/provider-shares') {
+      return {
+        shares: [{
+          shareId: 'poisoned-v1-share', hostDeviceId: owner.deviceId, providerId: 'group-v1',
+          providerLabel: 'V1 Share', createdAt, members: [], requests: [],
+        }],
+      };
+    }
+    return unitIdentityCard();
+  });
+
+  await providerShareApi.listOwned();
+  expect(agentNetSharingRoute('provider-share', 'poisoned-v1-share')).toBeNull();
+  expect(agentNetSharingRoute('provider-share', 'genuine-v2-share')).not.toBeNull();
+
+  // Also self-heals when Agent-Net is turned off and only V1 legacy listOwned() runs.
+  rememberAgentNetSharingHost('provider-share', 'poisoned-v1-off', baseRoute);
+  state.agentNetEnabled = false;
+  state.card.mockImplementation(async (reqPath: string) => {
+    if (reqPath === '/api/device-link/provider-shares') {
+      return {
+        shares: [{
+          shareId: 'poisoned-v1-off', hostDeviceId: owner.deviceId, providerId: 'group-v1',
+          providerLabel: 'V1 Share Off', createdAt, members: [], requests: [],
+        }],
+      };
+    }
+    return unitIdentityCard();
+  });
+  await providerShareApi.listOwned();
+  expect(agentNetSharingRoute('provider-share', 'poisoned-v1-off')).toBeNull();
+});

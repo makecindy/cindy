@@ -141,6 +141,17 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     };
   }
 
+  /** Removes a mistaken non-host executor pin so a legacy V1 share can route over
+   * the compatibility connection again without restarting or retiring the resource. */
+  releaseScopedConnectionPin(scope: ScopedConnectionScope): void {
+    if (!['shared-task', 'provider-share'].includes(scope.kind) || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(scope.resourceId)) return;
+    const key = scope.kind + ':' + scope.resourceId;
+    const previous = this.scopedConnections.get(key);
+    if (!previous) return;
+    this.scopedConnections.delete(key);
+    this.releaseScopedConnection(previous.connection);
+  }
+
   private extraScopedConnections(): DeviceLinkClient[] {
     return [...new Set([...this.scopedConnections.values()].filter(entry => entry.live && entry.connection !== this).map(entry => entry.connection))];
   }
