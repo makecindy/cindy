@@ -1556,8 +1556,17 @@ function taskId(record: Record<string, unknown> | undefined): string | undefined
   return firstString(record, ['taskId', 'task_id', 'id']);
 }
 
+/** First character that is not JSON insignificant whitespace (RFC 8259: space, tab, LF, CR). */
+const FIRST_NON_JSON_WHITESPACE = /[^ \t\n\r]/;
+
 function tryParseJsonRecord(text: string | undefined): Record<string, unknown> | null {
   if (!text) return null;
+  // Only a JSON object can yield a record, and a JSON object's first
+  // non-whitespace character is `{`. Most Task results are plain text
+  // ("Task #3 created successfully: …"); letting JSON.parse throw on them cost
+  // ~10µs per call and plan derivation reads each result several times.
+  const first = FIRST_NON_JSON_WHITESPACE.exec(text);
+  if (!first || text[first.index] !== '{') return null;
   try {
     const parsed = JSON.parse(text) as unknown;
     return readRecord(parsed);

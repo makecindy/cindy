@@ -1797,7 +1797,12 @@ describe('message render todo grouping', () => {
     ])).toBeNull();
   });
 
-  it('treats explicit empty TaskList snapshots as clearing the latest task plan', () => {
+  // The pretty-printed variant guards the plain-text shortcut in front of
+  // JSON.parse: JSON objects may start with insignificant whitespace.
+  it.each([
+    ['compact', JSON.stringify({ tasks: [] })],
+    ['pretty-printed', `\r\n\t ${JSON.stringify({ tasks: [] }, null, 2)}\n`],
+  ])('treats explicit empty TaskList snapshots (%s) as clearing the latest task plan', (_name, snapshot) => {
     const create = tool('task1', 'TaskCreate', { subject: 'Collect logs' }, 'create-1');
     const listEmpty = tool('task2', 'TaskList', {}, 'list-1');
 
@@ -1805,7 +1810,7 @@ describe('message render todo grouping', () => {
       create,
       result('create-1', 'Task #abc created successfully: Collect logs'),
       listEmpty,
-      result('list-1', JSON.stringify({ tasks: [] })),
+      result('list-1', snapshot),
     ])).toBeNull();
   });
 
