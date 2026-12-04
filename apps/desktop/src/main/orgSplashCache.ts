@@ -17,11 +17,94 @@ import type { DesktopActiveOrgSplash, DesktopOrgSplashFitMode } from '../shared/
 export const ORG_SPLASH_CACHE_DIR = 'org-splash-cache';
 export const ORG_SPLASH_MANIFEST_FILE = 'active-org-splash.json';
 export const ORG_SPLASH_MEDIA_ORIGIN = 'cindy-media://org-splash/';
+export const AUTH_GET_ORG_SPLASH_SYNC_CHANNEL = 'auth:get-org-splash-sync';
 export const ORG_SPLASH_MAX_BYTES = 8 * 1024 * 1024;
 const DOWNLOAD_TIMEOUT_MS = 15_000;
 
+export interface OrgSplashSyncIpcEvent {
+  returnValue: unknown;
+}
+
+export interface OrgSplashSyncIpcRegistrar<TEvent extends OrgSplashSyncIpcEvent> {
+  on(channel: string, listener: (event: TEvent) => void): unknown;
+}
+
 const SAFE_FILENAME_RE = /^[a-f0-9]{64}\.(png|jpg|webp)$/;
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+
+function noFollowReadFlags(): number {
+  return fs.constants.O_RDONLY | (process.platform === 'win32' ? 0 : (fs.constants.O_NOFOLLOW ?? 0));
+}
+
+function isZeroDev(value: number | bigint): boolean {
+  return typeof value === 'bigint' ? value === 0n : value === 0;
+}
+
+function sameFileIdentity(left: fs.Stats, right: fs.Stats, platform = process.platform): boolean {
+  if (left.ino !== right.ino) return false;
+  if (left.dev === right.dev) return true;
+  // Windows path-based stat can report dev=0 while fd-based stat reports a
+  // real volume serial; treat either-side 0 as unknown device (matches blobStore).
+  return platform === 'win32' && (isZeroDev(left.dev) || isZeroDev(right.dev));
+}
+
+function assertRegularDirStats(st: fs.Stats, label: string): void {
+  if (st.isSymbolicLink()) {
+    throw Object.assign(new Error(`cindy-media: ${label} is a symlink`), { code: 'ELOOP' });
+  }
+  if (!st.isDirectory()) {
+    throw Object.assign(new Error(`cindy-media: ${label} is not a directory`), { code: 'ENOTDIR' });
+  }
+}
+
+async function resolvePhysicalUserData(userDataPath: string): Promise<string> {
+  // Only the Host-selected userData root may redirect (e.g. macOS /var -> /private/var or
+  // a Windows Junction); links inside org-splash-cache remain rejected.
+  const root = await fs.promises.realpath(userDataPath);
+  assertRegularDirStats(await fs.promises.lstat(root), 'org-splash userData root');
+  return root;
+}
+
+function resolvePhysicalUserDataSync(userDataPath: string): string {
+  const root = fs.realpathSync(userDataPath);
+  assertRegularDirStats(fs.lstatSync(root), 'org-splash userData root');
+  return root;
+}
+
+async function assertRegularDir(dirPath: string, label: string): Promise<fs.Stats> {
+  const st = await fs.promises.lstat(dirPath);
+  assertRegularDirStats(st, label);
+  return st;
+}
+
+function assertRegularDirSync(dirPath: string, label: string): fs.Stats {
+  const st = fs.lstatSync(dirPath);
+  assertRegularDirStats(st, label);
+  return st;
+}
+
+function ensureContainedChildPath(parentDir: string, filename: string, label: string): string {
+  const resolvedParent = path.resolve(parentDir);
+  const fullPath = path.resolve(resolvedParent, filename);
+  if (!fullPath.startsWith(resolvedParent + path.sep)) {
+    throw new Error(`cindy-media: ${label} path out of bounds`);
+  }
+  return fullPath;
+}
+
+function isContainedRegularCacheFileSync(userDataPath: string, filename: string | null): boolean {
+  if (!isSafeFilename(filename)) return false;
+  try {
+    const physicalUserData = resolvePhysicalUserDataSync(userDataPath);
+    const cacheDir = ensureContainedChildPath(physicalUserData, ORG_SPLASH_CACHE_DIR, 'org-splash cache dir');
+    assertRegularDirSync(cacheDir, 'org-splash cache dir');
+    const fullPath = ensureContainedChildPath(cacheDir, filename, 'org-splash file');
+    const st = fs.lstatSync(fullPath);
+    return !st.isSymbolicLink() && st.isFile();
+  } catch {
+    return false;
+  }
+}
 
 interface PersistedDesktopOrgSplashManifest {
   orgId: string;
@@ -40,10 +123,6 @@ const EXT_TO_MIME: Record<string, string> = {
   jpg: 'image/jpeg',
   webp: 'image/webp',
 };
-
-function cacheDirPath(userDataPath: string): string {
-  return path.join(userDataPath, ORG_SPLASH_CACHE_DIR);
-}
 
 function manifestPath(userDataPath: string): string {
   return path.join(userDataPath, ORG_SPLASH_MANIFEST_FILE);
@@ -103,8 +182,16 @@ export function sniffSplashImageExt(bytes: Buffer): 'png' | 'jpg' | 'webp' | nul
 }
 
 function readManifestSync(userDataPath: string): PersistedDesktopOrgSplashManifest | null {
+  let fd: number | null = null;
   try {
-    const raw = fs.readFileSync(manifestPath(userDataPath), 'utf-8');
+    const physicalUserData = resolvePhysicalUserDataSync(userDataPath);
+    const mPath = ensureContainedChildPath(physicalUserData, ORG_SPLASH_MANIFEST_FILE, 'org-splash manifest');
+    const pathStat = fs.lstatSync(mPath);
+    if (pathStat.isSymbolicLink() || !pathStat.isFile()) return null;
+    fd = fs.openSync(mPath, noFollowReadFlags());
+    const fdStat = fs.fstatSync(fd);
+    if (!fdStat.isFile() || !sameFileIdentity(pathStat, fdStat)) return null;
+    const raw = fs.readFileSync(fd, 'utf-8');
     const parsed = JSON.parse(raw) as Partial<PersistedDesktopOrgSplashManifest>;
     if (
       !parsed
@@ -133,22 +220,29 @@ function readManifestSync(userDataPath: string): PersistedDesktopOrgSplashManife
     };
   } catch {
     return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore
+      }
+    }
   }
 }
 
 /**
  * 冷启动同步读取当前激活的企业启动图元数据（供 preload sync IPC 首帧消费）。
- * 验证缓存文件真实存在后才返回协议地址；任意缺失或损坏静默返回 null。
+ * 验证缓存文件真实存在且为受检普通文件后才返回协议地址；任意缺失、损坏或符号链接静默返回 null。
  */
 export function readActiveDesktopOrgSplashSync(userDataPath: string): DesktopActiveOrgSplash | null {
   const manifest = readManifestSync(userDataPath);
   if (!manifest) return null;
 
-  const dir = cacheDirPath(userDataPath);
-  const lightSrc = manifest.lightFile && fs.existsSync(path.join(dir, manifest.lightFile))
+  const lightSrc = manifest.lightFile && isContainedRegularCacheFileSync(userDataPath, manifest.lightFile)
     ? `${ORG_SPLASH_MEDIA_ORIGIN}${manifest.lightFile}`
     : null;
-  const darkSrc = manifest.darkFile && fs.existsSync(path.join(dir, manifest.darkFile))
+  const darkSrc = manifest.darkFile && isContainedRegularCacheFileSync(userDataPath, manifest.darkFile)
     ? `${ORG_SPLASH_MEDIA_ORIGIN}${manifest.darkFile}`
     : null;
   if (!lightSrc && !darkSrc) return null;
@@ -164,10 +258,30 @@ export function readActiveDesktopOrgSplashSync(userDataPath: string): DesktopAct
   };
 }
 
-/** 解析 `cindy-media://org-splash/<sha256>.<ext>`，非法路径一律返回 null。 */
+/**
+ * 注册 `auth:get-org-splash-sync` 同步 IPC：只回答受信任的 Cindy 应用窗口顶层页面，
+ * 非可信或销毁期来源一律同步返回 null，不读取企业启动图元数据也不抛出未捕获异常。
+ */
+export function registerOrgSplashSyncIpc<TEvent extends OrgSplashSyncIpcEvent>(options: {
+  ipcMain: OrgSplashSyncIpcRegistrar<TEvent>;
+  getUserDataPath: () => string;
+  isTrustedEvent: (event: TEvent) => boolean;
+}): void {
+  const { ipcMain, getUserDataPath, isTrustedEvent } = options;
+  ipcMain.on(AUTH_GET_ORG_SPLASH_SYNC_CHANNEL, (event) => {
+    if (!isTrustedEvent(event)) {
+      // sendSync 必须同步回值，否则渲染进程永久阻塞；消费方对 null 静默回落默认启动页。
+      event.returnValue = null;
+      return;
+    }
+    event.returnValue = readActiveDesktopOrgSplashSync(getUserDataPath());
+  });
+}
+
+/** 解析 `cindy-media://org-splash/<sha256>.<ext>`，非法或非规范路径一律返回 null。 */
 export function parseOrgSplashMediaUrl(rawUrl: string): { filename: string; mimeType: string } | null {
   if (!rawUrl.startsWith(ORG_SPLASH_MEDIA_ORIGIN)) return null;
-  const rest = rawUrl.slice(ORG_SPLASH_MEDIA_ORIGIN.length).split(/[?#]/, 1)[0] ?? '';
+  const rest = rawUrl.slice(ORG_SPLASH_MEDIA_ORIGIN.length);
   if (!isSafeFilename(rest)) return null;
   const ext = rest.slice(rest.lastIndexOf('.') + 1);
   const mimeType = EXT_TO_MIME[ext];
@@ -175,7 +289,7 @@ export function parseOrgSplashMediaUrl(rawUrl: string): { filename: string; mime
   return { filename: rest, mimeType };
 }
 
-/** 供 cindyMediaProtocol 读取落盘缓存的企业启动图字节。 */
+/** 供 cindyMediaProtocol 读取落盘缓存的企业启动图字节（拒绝内部符号链接与越界路径）。 */
 export async function readOrgSplashMediaFile(
   userDataPath: string,
   rawUrl: string,
@@ -184,9 +298,47 @@ export async function readOrgSplashMediaFile(
   if (!parsed) {
     throw new Error('cindy-media: invalid org-splash url');
   }
-  const fullPath = path.join(cacheDirPath(userDataPath), parsed.filename);
-  const buffer = await fs.promises.readFile(fullPath);
-  return { buffer, mimeType: parsed.mimeType };
+  const physicalUserData = await resolvePhysicalUserData(userDataPath);
+  const cacheDir = ensureContainedChildPath(physicalUserData, ORG_SPLASH_CACHE_DIR, 'org-splash cache dir');
+  await assertRegularDir(cacheDir, 'org-splash cache dir');
+  const fullPath = ensureContainedChildPath(cacheDir, parsed.filename, 'org-splash file');
+  const before = await fs.promises.lstat(fullPath);
+  if (before.isSymbolicLink()) {
+    throw Object.assign(new Error('cindy-media: org-splash file is a symlink'), { code: 'ELOOP' });
+  }
+  if (!before.isFile()) {
+    throw new Error('cindy-media: org-splash file is not a regular file');
+  }
+  let handle: fs.promises.FileHandle;
+  try {
+    handle = await fs.promises.open(fullPath, noFollowReadFlags() | (fs.constants.O_NONBLOCK ?? 0));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'ELOOP') {
+      throw Object.assign(new Error('cindy-media: org-splash file is a symlink'), { code: 'ELOOP' });
+    }
+    throw err;
+  }
+  try {
+    const opened = await handle.stat();
+    await assertRegularDir(cacheDir, 'org-splash cache dir');
+    const after = await fs.promises.lstat(fullPath);
+    if (
+      !opened.isFile()
+      || after.isSymbolicLink()
+      || !after.isFile()
+      || !sameFileIdentity(before, opened)
+      || !sameFileIdentity(after, opened)
+    ) {
+      throw new Error('cindy-media: org-splash media changed while opening');
+    }
+    if (opened.size > ORG_SPLASH_MAX_BYTES) {
+      throw new Error('cindy-media: org-splash file exceeds size limit');
+    }
+    const buffer = await handle.readFile();
+    return { buffer, mimeType: parsed.mimeType };
+  } finally {
+    await handle.close().catch(() => undefined);
+  }
 }
 
 interface DesktopSplashScopeState {
@@ -234,12 +386,63 @@ export function clearActiveDesktopOrgSplash(userDataPath: string): void {
   }
 }
 
-function writeFileAtomicSync(targetPath: string, data: string | Buffer): void {
-  const dir = path.dirname(targetPath);
-  fs.mkdirSync(dir, { recursive: true });
-  const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmpPath, data);
-  fs.renameSync(tmpPath, targetPath);
+function ensurePhysicalUserDataSync(userDataPath: string): string {
+  fs.mkdirSync(userDataPath, { recursive: true });
+  return resolvePhysicalUserDataSync(userDataPath);
+}
+
+function ensureCacheDirRegularSync(physicalUserData: string): string {
+  const cacheDir = ensureContainedChildPath(physicalUserData, ORG_SPLASH_CACHE_DIR, 'org-splash cache dir');
+  try {
+    assertRegularDirSync(cacheDir, 'org-splash cache dir');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
+    try {
+      fs.mkdirSync(cacheDir, { recursive: false });
+    } catch (mkdirErr) {
+      if ((mkdirErr as NodeJS.ErrnoException)?.code !== 'EEXIST') throw mkdirErr;
+    }
+    assertRegularDirSync(cacheDir, 'org-splash cache dir');
+  }
+  return cacheDir;
+}
+
+function writeFileAtomicInDirSync(
+  dir: string,
+  filename: string,
+  data: string | Buffer,
+  label: string,
+): void {
+  assertRegularDirSync(dir, `${label} parent dir`);
+  const targetPath = ensureContainedChildPath(dir, filename, label);
+  try {
+    const existingStat = fs.lstatSync(targetPath);
+    if (existingStat.isSymbolicLink()) {
+      throw Object.assign(new Error(`cindy-media: ${label} is a symlink`), { code: 'ELOOP' });
+    }
+    if (!existingStat.isFile()) {
+      throw new Error(`cindy-media: ${label} is not a regular file`);
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
+  }
+  const tmpPath = ensureContainedChildPath(
+    dir,
+    `.tmp-${filename}-${process.pid}-${crypto.randomBytes(6).toString('hex')}`,
+    `${label} tmp`,
+  );
+  try {
+    fs.writeFileSync(tmpPath, data, { flag: 'wx' });
+    assertRegularDirSync(dir, `${label} parent dir`);
+    fs.renameSync(tmpPath, targetPath);
+  } catch (err) {
+    try {
+      fs.unlinkSync(tmpPath);
+    } catch {
+      // ignore cleanup failure
+    }
+    throw err;
+  }
 }
 
 async function readResponseBytesWithLimit(
@@ -316,10 +519,22 @@ async function downloadAndCacheSplashImage(
     if (!ext) return null;
     const hash = crypto.createHash('sha256').update(bytes).digest('hex');
     const filename = `${hash}.${ext}`;
-    const target = path.join(cacheDirPath(userDataPath), filename);
     if (!isCurrent()) return null;
-    if (!fs.existsSync(target)) {
-      writeFileAtomicSync(target, bytes);
+    const physicalUserData = ensurePhysicalUserDataSync(userDataPath);
+    const cacheDir = ensureCacheDirRegularSync(physicalUserData);
+    const target = ensureContainedChildPath(cacheDir, filename, 'org-splash file');
+    let alreadyCached = false;
+    try {
+      const existingStat = fs.lstatSync(target);
+      if (existingStat.isSymbolicLink() || !existingStat.isFile()) {
+        return null;
+      }
+      alreadyCached = true;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') return null;
+    }
+    if (!alreadyCached) {
+      writeFileAtomicInDirSync(cacheDir, filename, bytes, 'org-splash file');
     }
     return isCurrent() ? filename : null;
   } catch {
@@ -332,12 +547,16 @@ async function downloadAndCacheSplashImage(
 
 function pruneUnreferencedCacheFiles(userDataPath: string, keep: Set<string>): void {
   try {
-    const dir = cacheDirPath(userDataPath);
-    if (!fs.existsSync(dir)) return;
+    const physicalUserData = resolvePhysicalUserDataSync(userDataPath);
+    const dir = ensureContainedChildPath(physicalUserData, ORG_SPLASH_CACHE_DIR, 'org-splash cache dir');
+    assertRegularDirSync(dir, 'org-splash cache dir');
     for (const entry of fs.readdirSync(dir)) {
       if (keep.has(entry)) continue;
       try {
-        fs.unlinkSync(path.join(dir, entry));
+        const entryPath = ensureContainedChildPath(dir, entry, 'org-splash cache entry');
+        const entryStat = fs.lstatSync(entryPath);
+        if (entryStat.isSymbolicLink() || !entryStat.isFile()) continue;
+        fs.unlinkSync(entryPath);
       } catch {
         // best-effort cleanup
       }
@@ -417,18 +636,17 @@ export async function syncDesktopOrgSplashCache(options: {
   const isCurrent = () => state.generation === myGen;
 
   const existing = readManifestSync(userDataPath);
-  const dir = cacheDirPath(userDataPath);
   const lightStillCached = Boolean(
     existing
     && existing.lightUrl === lightUrl
     && existing.lightFile
-    && fs.existsSync(path.join(dir, existing.lightFile)),
+    && isContainedRegularCacheFileSync(userDataPath, existing.lightFile),
   );
   const darkStillCached = Boolean(
     existing
     && existing.darkUrl === darkUrl
     && existing.darkFile
-    && fs.existsSync(path.join(dir, existing.darkFile)),
+    && isContainedRegularCacheFileSync(userDataPath, existing.darkFile),
   );
 
   // 版本、URL 与展示参数完全一致且文件都在 → 零网络直接返回
@@ -492,7 +710,13 @@ export async function syncDesktopOrgSplashCache(options: {
       };
       try {
         if (!isCurrent()) return;
-        writeFileAtomicSync(manifestPath(userDataPath), JSON.stringify(nextManifest));
+        const physicalUserData = ensurePhysicalUserDataSync(userDataPath);
+        writeFileAtomicInDirSync(
+          physicalUserData,
+          ORG_SPLASH_MANIFEST_FILE,
+          JSON.stringify(nextManifest),
+          'org-splash manifest',
+        );
         if (!isCurrent()) return;
         const keep = new Set<string>();
         if (lightFile) keep.add(lightFile);

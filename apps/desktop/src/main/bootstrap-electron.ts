@@ -364,7 +364,7 @@ import {
   type RelaunchBusyActivitySources,
 } from './relaunchBusyActivity';
 import { hasPersistedSessionHint } from './authSessionHint';
-import { readActiveDesktopOrgSplashSync } from './orgSplashCache';
+import { AUTH_GET_ORG_SPLASH_SYNC_CHANNEL, registerOrgSplashSyncIpc } from './orgSplashCache';
 import {
   hasExclusiveSharedLegacyUserDataAccess,
   warmStaleProcessProvenance,
@@ -6196,8 +6196,12 @@ const registerIpcHandlers = () => {
 
   // 企业定制启动图同步缓存读取(见 orgSplashCache.ts):renderer 首帧挂载 LoginBrandStage
   // 前必须同步得知是否存在已落盘的企业启动图，否则冷启动会出现 Cindy 默认图→企业图闪切。
-  ipcMain.on('auth:get-org-splash-sync', (event) => {
-    event.returnValue = readActiveDesktopOrgSplashSync(app.getPath('userData'));
+  // 仅回答 Cindy 自有应用窗口顶层页面；非可信或销毁期来源同步回 null，避免同步抛错。
+  registerOrgSplashSyncIpc({
+    ipcMain,
+    getUserDataPath: () => app.getPath('userData'),
+    isTrustedEvent: (event) =>
+      guardTrustedAppRendererIpcOnEvent(event, AUTH_GET_ORG_SPLASH_SYNC_CHANNEL),
   });
 
   ipcMain.on('get-app-display-version-info', (event) => {

@@ -269,4 +269,61 @@ describe('Mobile orgSplashCache', () => {
     expect(streamCancelled).toBe(true);
     expect(chunksPulled).toBeLessThanOrEqual(Math.floor(MOBILE_ORG_SPLASH_MAX_BYTES / chunkSize) + 2);
   });
+
+  /*
+   * 测试价值
+   * - 生产入口与可观察结果：syncMobileOrgSplashCache(isTablet: true)；平板首次同步时，
+   *   若 mobile、tablet 与 desktop 回退槽位复用同一 URL，只发起一次网络 fetch 并把同一落盘文件分配给所有槽位。
+   * - Bug／规则依据：PR #15452 review P2（平板首次同步跨槽位同图重复下载浪费流量）。
+   * - 现有覆盖缺口：原测试仅覆盖并发 syncMobileOrgSplashCache 去重和同槽位 light/dark 去重，未覆盖同一次同步内跨槽位同 URL。
+   * - 最小失败输入：空缓存下 isTablet=true，mobile.lightUrl === tablet.lightUrl 且 mobile.darkUrl === desktop.darkUrl。
+   * - tier：unit；纯内存 fsAdapter 与 mock fetch，无网络与等待。
+   */
+  it('coalesces duplicate image URLs across mobile, tablet, and desktop fallback slots in one tablet sync', async () => {
+    const fs = createMemoryFs();
+    const sharedLightUrl = 'https://cdn.example.test/shared-light.png';
+    const sharedDarkUrl = 'https://cdn.example.test/shared-dark.webp';
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      return new Response(url === sharedDarkUrl ? WEBP_BYTES : PNG_BYTES, { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const membership = makeMembership({
+      orgSplash: {
+        version: 3,
+        fitMode: 'cover',
+        desktop: {
+          lightUrl: sharedLightUrl,
+          darkUrl: sharedDarkUrl,
+          bgLight: '#FFFFFF',
+          bgDark: '#101010',
+        },
+        mobile: {
+          lightUrl: sharedLightUrl,
+          darkUrl: sharedDarkUrl,
+          bgLight: '#FFFFFF',
+          bgDark: '#101010',
+          statusBarLight: 'dark',
+          statusBarDark: 'light',
+        },
+        tablet: {
+          lightUrl: sharedLightUrl,
+          darkUrl: null,
+          bgLight: '#FFFFFF',
+          bgDark: null,
+        },
+      },
+    });
+
+    await syncMobileOrgSplashCache(membership, { fsAdapter: fs, fetchImpl: fetchMock, isTablet: true });
+
+    // Only 2 unique URLs across mobile (light+dark), tablet (light), and desktopFallback (dark).
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const active = readActiveMobileOrgSplashSync(fs);
+    expect(active).not.toBeNull();
+    expect(active?.mobile.lightUri).toBeTruthy();
+    expect(active?.tablet.lightUri).toBe(active?.mobile.lightUri);
+    expect(active?.mobile.darkUri).toBeTruthy();
+    expect(active?.desktopFallback.darkUri).toBe(active?.mobile.darkUri);
+  });
 });

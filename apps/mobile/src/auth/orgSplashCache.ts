@@ -459,17 +459,12 @@ async function readResponseBytesWithLimit(
 
 async function downloadAndCacheImage(
   url: string | null,
-  previousUrl: string | null,
-  previousFile: string | null,
   fsAdapter: MobileOrgSplashFsAdapter,
   fetchImpl: typeof fetch,
   parentSignal: AbortSignal,
   isCurrent: () => boolean,
 ): Promise<string | null> {
   if (!isAllowedHttpsUrl(url) || !isCurrent()) return null;
-  if (previousUrl === url && previousFile && fsAdapter.fileExistsSync(previousFile)) {
-    return previousFile;
-  }
   const controller = new AbortController();
   const onParentAbort = () => controller.abort();
   if (parentSignal.aborted) {
@@ -656,6 +651,31 @@ export async function syncMobileOrgSplashCache(
   const controller = new AbortController();
   const promise = (async () => {
     try {
+      const cachedByUrl = new Map<string, string>();
+      if (existing) {
+        for (const slot of [existing.mobile, existing.tablet, existing.desktopFallback]) {
+          if (slot.lightUrl && slot.lightFile && fsAdapter.fileExistsSync(slot.lightFile)) {
+            cachedByUrl.set(slot.lightUrl, slot.lightFile);
+          }
+          if (slot.darkUrl && slot.darkFile && fsAdapter.fileExistsSync(slot.darkFile)) {
+            cachedByUrl.set(slot.darkUrl, slot.darkFile);
+          }
+        }
+      }
+      // 同一轮同步内按 URL 合并下载 Promise，避免平板跨槽位复用同图时发起重复 fetch。
+      const downloadsByUrl = new Map<string, Promise<string | null>>();
+      const resolveSlotFile = (url: string | null): Promise<string | null> => {
+        if (!url) return Promise.resolve(null);
+        const cached = cachedByUrl.get(url);
+        if (cached) return Promise.resolve(cached);
+        let pending = downloadsByUrl.get(url);
+        if (!pending) {
+          pending = downloadAndCacheImage(url, fsAdapter, fetchImpl, controller.signal, isCurrent);
+          downloadsByUrl.set(url, pending);
+        }
+        return pending;
+      };
+
       const [
         mobileLightFile,
         mobileDarkFile,
@@ -664,34 +684,24 @@ export async function syncMobileOrgSplashCache(
         desktopLightFile,
         desktopDarkFile,
       ] = await Promise.all([
-        downloadAndCacheImage(mobileLightUrl, existing?.mobile.lightUrl ?? null, existing?.mobile.lightFile ?? null, fsAdapter, fetchImpl, controller.signal, isCurrent),
-        mobileDarkUrl && mobileDarkUrl === mobileLightUrl
-          ? Promise.resolve(null)
-          : downloadAndCacheImage(mobileDarkUrl, existing?.mobile.darkUrl ?? null, existing?.mobile.darkFile ?? null, fsAdapter, fetchImpl, controller.signal, isCurrent),
-        downloadAndCacheImage(tabletLightUrl, existing?.tablet.lightUrl ?? null, existing?.tablet.lightFile ?? null, fsAdapter, fetchImpl, controller.signal, isCurrent),
-        tabletDarkUrl && tabletDarkUrl === tabletLightUrl
-          ? Promise.resolve(null)
-          : downloadAndCacheImage(tabletDarkUrl, existing?.tablet.darkUrl ?? null, existing?.tablet.darkFile ?? null, fsAdapter, fetchImpl, controller.signal, isCurrent),
-        downloadAndCacheImage(desktopFallbackLightUrl, existing?.desktopFallback.lightUrl ?? null, existing?.desktopFallback.lightFile ?? null, fsAdapter, fetchImpl, controller.signal, isCurrent),
-        desktopFallbackDarkUrl && desktopFallbackDarkUrl === desktopFallbackLightUrl
-          ? Promise.resolve(null)
-          : downloadAndCacheImage(desktopFallbackDarkUrl, existing?.desktopFallback.darkUrl ?? null, existing?.desktopFallback.darkFile ?? null, fsAdapter, fetchImpl, controller.signal, isCurrent),
+        resolveSlotFile(mobileLightUrl),
+        resolveSlotFile(mobileDarkUrl),
+        resolveSlotFile(tabletLightUrl),
+        resolveSlotFile(tabletDarkUrl),
+        resolveSlotFile(desktopFallbackLightUrl),
+        resolveSlotFile(desktopFallbackDarkUrl),
       ]);
 
       if (!isCurrent()) return;
 
-      const resolvedMobileDark = mobileDarkUrl === mobileLightUrl ? mobileLightFile : mobileDarkFile;
-      const resolvedTabletDark = tabletDarkUrl === tabletLightUrl ? tabletLightFile : tabletDarkFile;
-      const resolvedDesktopDark = desktopFallbackDarkUrl === desktopFallbackLightUrl ? desktopLightFile : desktopDarkFile;
-
       const keep = new Set<string>([MOBILE_ORG_SPLASH_MANIFEST_NAME]);
       for (const f of [
         mobileLightFile,
-        resolvedMobileDark,
+        mobileDarkFile,
         tabletLightFile,
-        resolvedTabletDark,
+        tabletDarkFile,
         desktopLightFile,
-        resolvedDesktopDark,
+        desktopDarkFile,
       ]) {
         if (f) keep.add(f);
       }
@@ -712,7 +722,7 @@ export async function syncMobileOrgSplashCache(
           lightUrl: mobileLightUrl,
           darkUrl: mobileDarkUrl,
           lightFile: mobileLightFile,
-          darkFile: resolvedMobileDark,
+          darkFile: mobileDarkFile,
           bgLight: mobileBgLight,
           bgDark: mobileBgDark,
           statusBarLight: mobileStatusBarLight,
@@ -722,7 +732,7 @@ export async function syncMobileOrgSplashCache(
           lightUrl: tabletLightUrl,
           darkUrl: tabletDarkUrl,
           lightFile: tabletLightFile,
-          darkFile: resolvedTabletDark,
+          darkFile: tabletDarkFile,
           bgLight: tabletBgLight,
           bgDark: tabletBgDark,
         },
@@ -730,7 +740,7 @@ export async function syncMobileOrgSplashCache(
           lightUrl: desktopFallbackLightUrl,
           darkUrl: desktopFallbackDarkUrl,
           lightFile: desktopLightFile,
-          darkFile: resolvedDesktopDark,
+          darkFile: desktopDarkFile,
           bgLight: desktopBgLight,
           bgDark: desktopBgDark,
         },

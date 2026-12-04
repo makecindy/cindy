@@ -1,18 +1,25 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AuthMembership } from '@cindy/auth-client';
+import { fileSymlinkFixture } from '../cindy-media/__tests__/fileSymlinkFixture';
 import {
+  AUTH_GET_ORG_SPLASH_SYNC_CHANNEL,
   clearActiveDesktopOrgSplash,
   ORG_SPLASH_CACHE_DIR,
+  ORG_SPLASH_MANIFEST_FILE,
   ORG_SPLASH_MAX_BYTES,
   parseOrgSplashMediaUrl,
   readActiveDesktopOrgSplashSync,
   readOrgSplashMediaFile,
+  registerOrgSplashSyncIpc,
   sniffSplashImageExt,
   syncDesktopOrgSplashCache,
 } from '../orgSplashCache';
+
+const directoryLinkType: 'junction' | 'dir' = process.platform === 'win32' ? 'junction' : 'dir';
 
 const PNG_BYTES = Buffer.from([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
@@ -286,4 +293,162 @@ describe('orgSplashCache (Desktop)', () => {
     expect(streamCancelled).toBe(true);
     expect(chunksPulled).toBeLessThanOrEqual(Math.floor(ORG_SPLASH_MAX_BYTES / chunkSize) + 2);
   });
+
+  /*
+   * 测试价值
+   * - 生产入口与可观察结果：registerOrgSplashSyncIpc 注册的 auth:get-org-splash-sync handler；
+   *   非可信 sender 同步收到 null（不泄露 orgId/启动图配置且不抛错），可信主窗口顶层 frame 收到完整配置。
+   * - Bug／规则依据：docs/dev-rules/electron-security-and-process-boundaries.md §5、§8 第 7 条（PR #15452 review P1）。
+   * - 现有覆盖缺口：原测试仅直调 readActiveDesktopOrgSplashSync，未覆盖 IPC 注册入口的 sender 校验边界。
+   * - 最小失败输入：已写入企业启动图后，非可信 event 调用 auth:get-org-splash-sync handler。
+   * - tier：unit；纯进程内依赖注入，无真实 Electron 进程或网络等待。
+   */
+  it('returns cached org splash only to trusted app renderer senders via auth:get-org-splash-sync', async () => {
+    const fetchMock = vi.fn(async () => new Response(PNG_BYTES, { status: 200 })) as unknown as typeof fetch;
+    await syncDesktopOrgSplashCache({
+      userDataPath: tmpDir,
+      membership: makeOrgMembership(),
+      fetchImpl: fetchMock,
+    });
+
+    const handlers = new Map<string, (event: { trusted: boolean; returnValue: unknown }) => void>();
+    registerOrgSplashSyncIpc<{ trusted: boolean; returnValue: unknown }>({
+      ipcMain: {
+        on: (channel, listener) => {
+          handlers.set(channel, listener);
+        },
+      },
+      getUserDataPath: () => tmpDir,
+      isTrustedEvent: (event) => event.trusted,
+    });
+
+    const handler = handlers.get(AUTH_GET_ORG_SPLASH_SYNC_CHANNEL);
+    expect(handler).toBeTypeOf('function');
+
+    const untrustedEvent = { trusted: false, returnValue: undefined as unknown };
+    handler!(untrustedEvent);
+    expect(untrustedEvent.returnValue).toBeNull();
+
+    const trustedEvent = { trusted: true, returnValue: undefined as unknown };
+    handler!(trustedEvent);
+    expect(trustedEvent.returnValue).toMatchObject({
+      orgId: 'org-1',
+      fitMode: 'cover',
+    });
+  });
+
+  /*
+   * 测试价值
+   * - 生产入口与可观察结果：readOrgSplashMediaFile、readActiveDesktopOrgSplashSync、syncDesktopOrgSplashCache；
+   *   重定向 userData 根照常可读，但 org-splash-cache 目录或缓存文件内部符号链接必须被拒绝（抛 cindy-media: 错误供协议回 403）
+   *   且不读取、不覆盖、不删除仓外目标文件。
+   * - Bug／规则依据：docs/dev-rules/media-storage-and-protocols.md「读取、协议与边界」（PR #15452 review P1）。
+   * - 现有覆盖缺口：原测试仅覆盖 `../` 字符串路径遍历，未覆盖目录/文件符号链接穿透。
+   * - 最小失败输入：将 org-splash-cache 或目标 <sha256>.png 替换为指向 userData 外文件的符号链接并读取。
+   * - tier：unit；临时目录本地 fs 实测，Windows 无提权环境使用 junction + fileSymlinkFixture。
+   */
+  it('allows a redirected userData root while rejecting non-canonical query/hash URLs', async () => {
+    const fetchMock = vi.fn(async () => new Response(PNG_BYTES, { status: 200 })) as unknown as typeof fetch;
+    await syncDesktopOrgSplashCache({
+      userDataPath: tmpDir,
+      membership: makeOrgMembership(),
+      fetchImpl: fetchMock,
+    });
+
+    const redirectRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-org-splash-link-'));
+    try {
+      const linkedUserData = path.join(redirectRoot, 'userData-link');
+      fs.symlinkSync(tmpDir, linkedUserData, directoryLinkType);
+      const active = readActiveDesktopOrgSplashSync(linkedUserData);
+      expect(active?.lightSrc).toBeTruthy();
+
+      const loaded = await readOrgSplashMediaFile(linkedUserData, active!.lightSrc!);
+      expect(loaded.buffer.equals(PNG_BYTES)).toBe(true);
+
+      expect(parseOrgSplashMediaUrl(`${active!.lightSrc!}?v=1`)).toBeNull();
+      expect(parseOrgSplashMediaUrl(`${active!.lightSrc!}#frag`)).toBeNull();
+      await expect(readOrgSplashMediaFile(linkedUserData, `${active!.lightSrc!}?v=1`)).rejects.toThrow('cindy-media:');
+    } finally {
+      fs.rmSync(redirectRoot, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['dir', 'file'] as const)(
+    'rejects internal %s symlink without reading, overwriting, or deleting external bytes',
+    async (level) => {
+      const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-org-splash-outside-'));
+      try {
+        const hash = crypto.createHash('sha256').update(PNG_BYTES).digest('hex');
+        const filename = `${hash}.png`;
+        const externalSecret = Buffer.concat([PNG_BYTES, Buffer.from('EXTERNAL_SECRET')]);
+        const target = level === 'dir'
+          ? path.join(outside, filename)
+          : path.join(outside, 'secret.png');
+        fs.writeFileSync(target, externalSecret);
+
+        const physicalUserData = fs.realpathSync(tmpDir);
+        const cacheDir = path.join(physicalUserData, ORG_SPLASH_CACHE_DIR);
+        let fixture: ReturnType<typeof fileSymlinkFixture> | undefined;
+        if (level === 'dir') {
+          fs.symlinkSync(outside, cacheDir, directoryLinkType);
+        } else {
+          fs.mkdirSync(cacheDir, { recursive: true });
+          fixture = fileSymlinkFixture(target, path.join(cacheDir, filename));
+        }
+
+        fs.writeFileSync(
+          path.join(physicalUserData, ORG_SPLASH_MANIFEST_FILE),
+          JSON.stringify({
+            orgId: 'org-1',
+            version: 1,
+            fitMode: 'cover',
+            lightUrl: 'https://cdn.example.test/desktop-light.png',
+            darkUrl: null,
+            lightFile: filename,
+            darkFile: null,
+            bgLight: null,
+            bgDark: null,
+          }),
+        );
+
+        try {
+          const url = `cindy-media://org-splash/${filename}`;
+          await expect(readOrgSplashMediaFile(tmpDir, url)).rejects.toThrow(/cindy-media:.*symlink/);
+
+          if (level === 'dir') {
+            expect(readActiveDesktopOrgSplashSync(tmpDir)).toBeNull();
+          }
+
+          // Sync must never overwrite or replace the symlinked cache dir/file or touch external bytes.
+          const fetchMock = vi.fn(async () => new Response(PNG_BYTES, { status: 200 })) as unknown as typeof fetch;
+          await syncDesktopOrgSplashCache({
+            userDataPath: tmpDir,
+            membership: makeOrgMembership({
+              orgSplash: {
+                ...makeOrgMembership().orgSplash!,
+                version: 2,
+                desktop: { lightUrl: 'https://cdn.example.test/new.png', darkUrl: null, bgLight: null, bgDark: null },
+              },
+            }),
+            fetchImpl: fetchMock,
+          });
+          fixture?.expectIntact();
+
+          // Disabling splash must never delete external files through the symlinked cache dir/file.
+          await syncDesktopOrgSplashCache({
+            userDataPath: tmpDir,
+            membership: makeOrgMembership({ orgSplash: null }),
+            fetchImpl: fetchMock,
+          });
+
+          expect(fs.readFileSync(target).equals(externalSecret)).toBe(true);
+          expect(fs.readdirSync(outside)).toEqual([path.basename(target)]);
+        } finally {
+          fixture?.restore();
+        }
+      } finally {
+        fs.rmSync(outside, { recursive: true, force: true });
+      }
+    },
+  );
 });
