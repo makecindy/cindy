@@ -23,14 +23,22 @@ export interface PluginPageCall {
   assertCurrent(): Promise<void>;
 }
 
-/** Queue create options deliberately omit the business id; cold page restores must add it back. */
-export async function restorePluginPageSession<Session extends { id: string }, Meta, Options>(
+/** Queue create options deliberately omit the business id and collapse plugin engines
+ * to a builtin placeholder; cold page restores must add the id back and reconcile
+ * against the persisted session before bootstrapping. */
+export async function restorePluginPageSession<
+  Session extends { id: string },
+  Meta,
+  QueuedOptions,
+  BootstrapOptions = QueuedOptions & { id: string },
+>(
   sessionId: string,
   deps: {
     getSession(id: string): Session | undefined;
     getMeta(id: string): Promise<Meta | null | undefined>;
-    buildCreateOpts(id: string, meta: NonNullable<Meta>): Promise<Options>;
-    bootstrap(opts: Options & { id: string }): Promise<Session>;
+    buildCreateOpts(id: string, meta: NonNullable<Meta>): Promise<QueuedOptions>;
+    reconcileCreateOpts(id: string, opts: QueuedOptions & { id: string }): Promise<BootstrapOptions>;
+    bootstrap(opts: BootstrapOptions & { id: string }): Promise<Session>;
     assertCurrent(): Promise<void>;
   },
 ): Promise<Session> {
@@ -41,7 +49,9 @@ export async function restorePluginPageSession<Session extends { id: string }, M
   if (!meta) throw new Error('MCP_APP_SESSION_UNAVAILABLE');
   const opts = await deps.buildCreateOpts(sessionId, meta);
   await deps.assertCurrent();
-  const session = await deps.bootstrap({ ...opts, id: sessionId });
+  const createOpts = await deps.reconcileCreateOpts(sessionId, { ...opts, id: sessionId });
+  await deps.assertCurrent();
+  const session = await deps.bootstrap({ ...createOpts, id: sessionId });
   await deps.assertCurrent();
   if (session.id !== sessionId) throw new Error('MCP_APP_SESSION_UNAVAILABLE');
   return session;
