@@ -85,7 +85,7 @@ export type GhostSkillProjectionBoundaryState =
       updatedAt: number;
     };
 
-interface OwnerCommitOptions<T> {
+export interface OwnerCommitOptions<T> {
   previousOwnerId: string | null;
   nextOwnerId: string | null;
   prepareTransition?: (context: { ownerChanged: boolean }) => Promise<void>;
@@ -93,6 +93,8 @@ interface OwnerCommitOptions<T> {
   onCommitFailure?: (context: { commitApplied: boolean }) => void | Promise<void>;
   commit: () => T | Promise<T>;
 }
+
+export type ScopedOwnerCommitFn = <R>(options: OwnerCommitOptions<R>) => Promise<R>;
 
 type StateRead =
   | { kind: 'ok'; state: GhostSkillProjectionBoundaryState }
@@ -386,6 +388,52 @@ export async function withGhostSkillProjectionOwnerCommit<T>(
   }
   if (!ownerCommitAllowed()) {
     throw new Error('This process cannot publish the Ghost projection owner');
+  }
+  return runGhostSkillProjectionOwnerCommit(options);
+}
+
+/**
+ * Grant a lexically scoped, single-use owner-commit capability for an explicit
+ * Host account switch, login completion, or startup reconciliation without
+ * relaxing the process-wide `ownerCommitAllowed()` refusal gate. Concurrent
+ * callers of `withGhostSkillProjectionOwnerCommit` remain refused, re-entrant
+ * commits inside the scope are refused, and the capability is permanently
+ * revoked when the scope settles (including on error).
+ */
+export async function withScopedOwnerCommitCapability<T>(
+  task: (commitOwner: ScopedOwnerCommitFn) => Promise<T>,
+): Promise<T> {
+  if (isPassiveSharedUserDataInstance()) {
+    throw new Error('Passive shared-userData instances cannot publish the Ghost projection owner');
+  }
+  let active = true;
+  let inFlight = false;
+  const scopedCommit: ScopedOwnerCommitFn = async <R>(options: OwnerCommitOptions<R>): Promise<R> => {
+    if (!active) {
+      throw new Error('Scoped Ghost projection owner commit capability has expired');
+    }
+    if (inFlight) {
+      throw new Error('Another scoped Ghost projection owner commit is already in progress');
+    }
+    inFlight = true;
+    try {
+      return await runGhostSkillProjectionOwnerCommit(options);
+    } finally {
+      inFlight = false;
+    }
+  };
+  try {
+    return await task(scopedCommit);
+  } finally {
+    active = false;
+  }
+}
+
+async function runGhostSkillProjectionOwnerCommit<T>(
+  options: OwnerCommitOptions<T>,
+): Promise<T> {
+  if (isPassiveSharedUserDataInstance()) {
+    throw new Error('Passive shared-userData instances cannot publish the Ghost projection owner');
   }
   const previousOwnerId = normalizeOwnerArgument(options.previousOwnerId);
   const nextOwnerId = normalizeOwnerArgument(options.nextOwnerId);

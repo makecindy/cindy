@@ -6249,6 +6249,7 @@ let pendingAgentSwitchApplyHolder:
     scheduledInput?: boolean,
     hasImages?: boolean,
     skipPrepareUnhealthySession?: boolean,
+    assertModelCurrent?: () => void,
   ) => Promise<{ release: () => void; selection?: ScheduledModelSelection }>) | null = null;
 let cancelPendingAgentSwitchHolder: ((sessionId: string) => Promise<void>) | null = null;
 type ScheduledBillingFallback = (sessionId: string, model: string, providerId: string) => Promise<ScheduledModelSelection | null>;
@@ -6630,6 +6631,13 @@ export function disposeRemoteStartupRecoveriesForOwnerBoundary(): void {
   agentInputCoordinatorHolder?.disposeRemoteStartupRecoveries();
 }
 
+type DirectSendSwitchOptions = {
+  scheduled?: boolean;
+  hasImages?: boolean;
+  skipPrepareUnhealthySession?: boolean;
+  assertModelCurrent?: () => void;
+};
+
 /**
  * Goal / IM / scheduler 直发 `Session.send()` 的 deferred agent-switch 锁桥。
  *
@@ -6643,28 +6651,28 @@ export function acquirePendingAgentSwitchForDirectSend(
   signal?: AbortSignal,
   selection?: undefined,
   scheduledModelOverride?: boolean,
-  options?: { scheduled?: boolean; hasImages?: boolean; skipPrepareUnhealthySession?: boolean },
+  options?: DirectSendSwitchOptions,
 ): Promise<() => void>;
 export function acquirePendingAgentSwitchForDirectSend(
   sessionId: string,
   signal: AbortSignal | undefined,
   selection: ScheduledModelSelection,
   scheduledModelOverride?: boolean,
-  options?: { scheduled?: boolean; hasImages?: boolean; skipPrepareUnhealthySession?: boolean },
+  options?: DirectSendSwitchOptions,
 ): Promise<ScheduledModelSelectionLease>;
 export function acquirePendingAgentSwitchForDirectSend(
   sessionId: string,
   signal?: AbortSignal,
   selection?: ScheduledModelSelection,
   scheduledModelOverride?: boolean,
-  options?: { scheduled?: boolean; hasImages?: boolean; skipPrepareUnhealthySession?: boolean },
+  options?: DirectSendSwitchOptions,
 ): Promise<(() => void) | ScheduledModelSelectionLease>;
 export async function acquirePendingAgentSwitchForDirectSend(
   sessionId: string,
   signal?: AbortSignal,
   selection?: ScheduledModelSelection,
   scheduledModelOverride?: boolean,
-  options?: { scheduled?: boolean; hasImages?: boolean; skipPrepareUnhealthySession?: boolean },
+  options?: DirectSendSwitchOptions,
 ): Promise<(() => void) | ScheduledModelSelectionLease> {
   if (selection && !pendingAgentSwitchApplyHolder) throw new Error('Scheduled model selection is not initialized');
   const scheduled = options?.scheduled ?? Boolean(selection || scheduledModelOverride);
@@ -6677,6 +6685,7 @@ export async function acquirePendingAgentSwitchForDirectSend(
     scheduled,
     options?.hasImages,
     options?.skipPrepareUnhealthySession,
+    options?.assertModelCurrent,
   );
   if (!selection) return lease?.release ?? (() => {});
   if (!lease?.selection) {
@@ -14163,7 +14172,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return { ...target, ...route, agentDeviceId: route.agentDeviceId ?? null, effort: route.effort ?? '' };
   });
   const applyScheduledProfile = async (
-    sessionId: string, selection: ScheduledModelSelection, signal?: AbortSignal,
+    sessionId: string, selection: ScheduledModelSelection, signal?: AbortSignal, assertModelCurrent?: () => void,
   ) => applyScheduledModelSelection(await resolveScheduledExecutionSelection(sessionId, selection), {
     getTarget: async () => {
       const row = await agentSwitchDeps.getSessionRow(sessionId);
@@ -14248,7 +14257,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const thinking = route.agentKind === 'pi' ? route.thinking : undefined;
       const result = await applySessionRuntimeSelection(sessionId, route.model, route.providerId,
         { effort: route.effort, fastMode: route.fastMode, ...(thinking !== undefined ? { thinking } : {}) },
-        { source: 'user', configStaged: true, sessionLockHeld: true, applyingUserSelectionOnSend: true }).catch(error => {
+        { source: 'user', configStaged: true, sessionLockHeld: true, applyingUserSelectionOnSend: true, assertScheduledModelCurrent: assertModelCurrent }).catch(error => {
         if (isCredentialModeSwitchBusyError(error)) {
           throw new ScheduledModelSelectionBusyError('Scheduled model selection deferred', { cause: error });
         }
@@ -14411,7 +14420,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   let recoverRenamedSessionModelOnSend: (sessionId: string) => Promise<void> = async () => {
     throw new Error('session model recovery is not ready');
   };
-  pendingAgentSwitchApplyHolder = async (sessionId, signal, selection, beforeApply, scheduledModelOverride, scheduledInput, hasImagesInput, skipPrepareUnhealthySession) => {
+  pendingAgentSwitchApplyHolder = async (sessionId, signal, selection, beforeApply, scheduledModelOverride, scheduledInput, hasImagesInput, skipPrepareUnhealthySession, assertModelCurrent) => {
     await takeOverLocalAgentVisibleSession(sessionId);
     let stage = 'direct-send:acquire';
     let deferPendingApply = false;
@@ -14472,7 +14481,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (selection) {
         stage = 'direct-send:applyScheduledModelSelection';
         await scheduledModelScope.begin(sessionId);
-        resolvedSelection = await applyScheduledProfile(sessionId, selection, signal);
+        resolvedSelection = await applyScheduledProfile(sessionId, selection, signal, assertModelCurrent);
       }
       stage = 'direct-send:prepareUnhealthySession';
       const recovered = skipPrepareUnhealthySession ? false : await prepareUnhealthySessionForSend(sessionId);
@@ -25205,8 +25214,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   // 新本地 Codex 会话加入 shared host 前先尝试兑现 pending 的延迟重启,
   // 让它直接在新状态的 fresh host 上起跑(maker-host onBeforeStart 接线)。
   setBeforeLocalCodexSessionStartHook(async () => {
-    await gatewayCodexRestartService.flushBeforeLocalCodexSessionStart();
-    await deferredCodexRestartService.flushBeforeLocalCodexSessionStart();
+    const hadGatewayRestartPending = await gatewayCodexRestartService.flushBeforeLocalCodexSessionStart();
+    const hadDeferredRestartPending = await deferredCodexRestartService.flushBeforeLocalCodexSessionStart();
+    return hadGatewayRestartPending || hadDeferredRestartPending;
   });
 
   const requireSessionId = (value: unknown): string => {

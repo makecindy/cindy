@@ -8,6 +8,11 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import {
+  __resetDeviceIconStoreForTests,
+  recordKnownCloudDeviceIds,
+  setDeviceCustomIcon,
+} from '@/features/remote-device/deviceIconStore';
 import { TaskMoveSubmenu, moveRemoteTaskProject } from '../TaskMoveSubmenu';
 const h = vi.hoisted(() => ({
   request: vi.fn(),
@@ -80,7 +85,10 @@ beforeEach(() => {
     },
   });
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  __resetDeviceIconStoreForTests();
+});
 async function mount(task = session) {
   render(
     <DropdownMenu defaultOpen>
@@ -243,4 +251,67 @@ it.each([
     isSelf: false,
     project: null,
   });
+});
+
+it('renders each target computer with its own device icon instead of a generic Monitor icon', async () => {
+  h.list.mockResolvedValue({
+    devices: [
+      {
+        deviceId: 'A',
+        name: 'Source Mac',
+        online: true,
+        isSelf: false,
+        controlEnabled: true,
+        remoteControlEnabled: true,
+        platform: 'darwin',
+      },
+      {
+        deviceId: 'studio',
+        name: 'Dash的Mac Studio',
+        online: true,
+        isSelf: false,
+        controlEnabled: true,
+        remoteControlEnabled: true,
+        platform: 'darwin',
+        deviceInfo: { modelLabel: 'Mac Studio (M2 Ultra)' },
+      },
+      {
+        deviceId: 'cloud-host',
+        name: '硅谷 Host',
+        online: true,
+        isSelf: false,
+        controlEnabled: true,
+        remoteControlEnabled: true,
+        platform: 'linux',
+        app: 'cindy-host',
+      },
+      {
+        deviceId: 'custom-mac',
+        name: 'MacBook 16',
+        online: true,
+        isSelf: false,
+        controlEnabled: true,
+        remoteControlEnabled: true,
+        platform: 'darwin',
+      },
+    ],
+  });
+  recordKnownCloudDeviceIds(['cloud-host']);
+  setDeviceCustomIcon('custom-mac', 'rocket');
+
+  await mount();
+
+  const studioRow = screen.getByRole('menuitem', { name: 'Dash的Mac Studio' });
+  expect(studioRow.querySelector('[data-task-move-device-icon="true"] .lucide-monitor')).toBeNull();
+  expect(studioRow.querySelector('[data-task-move-device-icon="true"] svg')).not.toBeNull();
+
+  const cloudRow = screen.getByRole('menuitem', { name: '硅谷 Host' });
+  expect(
+    cloudRow.querySelectorAll('[data-task-move-device-icon="true"] svg path').length,
+  ).toBeGreaterThanOrEqual(2);
+
+  const customRow = screen.getByRole('menuitem', { name: 'MacBook 16' });
+  expect(
+    customRow.querySelector('[data-task-move-device-icon="true"] .lucide-rocket'),
+  ).not.toBeNull();
 });

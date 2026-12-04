@@ -668,8 +668,11 @@ export class RemoteDesktopController {
     };
   }
   private exitLockEnabled(): boolean {
+    // An explicit viewer choice wins over idle-policy fallback. Idle expiry
+    // independently calls stop(..., true), so opting out only affects exit.
+    if (this.active?.lockOnExit !== undefined) return this.active.lockOnExit;
     return (
-      (this.active?.lockOnExit ?? this.active?.privacyLockOnExit) === true ||
+      this.active?.privacyLockOnExit === true ||
       Boolean(this.active?.idleTimeoutMinutes || this.active?.hostIdle)
     );
   }
