@@ -45,11 +45,11 @@ interface Scenario {
 }
 
 const SCENARIOS: Scenario[] = [
-  { id: 'calm', title: '一切正常', about: '路由里三个来源都有余量。外面只有一个数；悬停先看到路由一共剩多少，再是正在用的账号。',
+  { id: 'calm', title: '一切正常', about: '路由里三个来源都有余量。模型选择器只写一个数，任务右下角并列列出各成员余量；悬停先看到路由一共剩多少，再是正在用的账号。',
     brand: 'anthropic',
     balance: balance('Anthropic', [['ada@example.com', 70], ['lin@example.com', 82], ['Mac mini · ops@example.com', 64]]),
     current: { identity: 'ada@example.com', plan: 'Max 20x', usage: claude(20, 30) } },
-  { id: 'current-low', title: '正在用的账号快用完', about: '这个账号 5 小时窗口只剩 6%，但路由还有别的来源：外面不变色、不提醒，悬停能看到是它快用完了。',
+  { id: 'current-low', title: '正在用的账号快用完', about: '这个账号 5 小时窗口只剩 6%，但路由还有别的来源：选择器不变色、不提醒，右下角按成员分别显示余量（仅 6% 着色），悬停能看到是它快用完了。',
     brand: 'anthropic',
     balance: balance('Anthropic', [['ada@example.com', 6], ['lin@example.com', 88], ['Mac mini · ops@example.com', 79]]),
     current: { identity: 'ada@example.com', plan: 'Max 20x', usage: claude(94, 41) } },
@@ -63,7 +63,7 @@ const SCENARIOS: Scenario[] = [
     balance: balance('Anthropic', [['ada@example.com', 61], ['kai@example.com', 22], ['Mac mini · ops@example.com', 70]],
       [expiring('kai@example.com', 22, 4)]),
     current: { identity: 'ada@example.com', plan: 'Max 20x', usage: claude(30, 39) } },
-  { id: 'many-expiring', title: '很多配额可以尽情用', about: '六个账号的周限都在一天内重置：外面仍是一个饼图(几份合起来占总量多少)，卡片里一句话说有几份，只列最先回满的三个。',
+  { id: 'many-expiring', title: '很多配额可以尽情用', about: '六个账号的周限都在一天内重置：右下角列出前三个成员并折成 +3，外面仍是一个饼图(几份合起来占总量多少)，卡片里一句话说有几份，只列最先回满的三个。',
     brand: 'openai',
     balance: balance('OpenAI', [['ada@example.com', 71], ['lin@example.com', 64], ['kai@example.com', 80], ['mo@example.com', 58],
       ['Studio · ops@example.com', 77], ['Mac mini · dev@example.com', 69]], [
@@ -172,7 +172,7 @@ void mountPage({
       <header className="pb-5">
         <h1 className="text-16 font-medium text-[var(--text-primary)]">混合余额：各种情况</h1>
         <p className="mt-1 text-12 leading-5 text-[var(--text-secondary)]">
-          选的是一条路由，或一个有几个账号的供应商时：外面只写「剩余 N%」，不写平均、不写时间。把鼠标放到三个位置上看悬停的内容。
+          选的是一条路由，或一个有几个账号的供应商时：左栏与分组标题写「剩余 N%」，任务右下角按成员并列写出各来源余量（超过 4 个折成 +N），不写平均、不写时间。把鼠标放到三个位置上看悬停的内容。
         </p>
       </header>
       <div className="grid grid-cols-2 gap-4">

@@ -539,7 +539,7 @@ export function PluginEngineUsageChip({
           </span>,
         ]
       : [];
-  // 路由或有几个账号的引擎：只写成员的平均余额，这一个账号各窗口的数不写(哪个快用完由路由去换)。
+  // 路由或有几个账号的引擎：展开显示各成员剩余百分比，不写单个账号的各窗口明细(哪个快用完由路由去换)。
   const chipSegments = mixed
     ? mixedBalanceSegments(mixed, t, now)
     : windowSegments.length > 0

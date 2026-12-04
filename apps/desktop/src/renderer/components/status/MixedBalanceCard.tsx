@@ -1,6 +1,8 @@
 /**
- * 混合余额怎么写(2026-11-30 用户裁决，同日定稿的版式)：选的是一条路由，或一个有几个账号的供应商时——
- *   - 只放得下一个数的地方(任务右下角、模型选择器的分组标题)写「剩余 N%」：不写「平均」，不写重置时间；
+ * 混合余额怎么写(2026-11-30 用户裁决，同日定稿的版式；任务右下角指示器按成员并列展开)：选的是一条路由，或一个有几个账号的供应商时——
+ *   - 只放得下一个数的地方(模型选择器的左栏和分组标题)写「剩余 N%」：不写「平均」，不写重置时间；
+ *   - 任务右下角指示器有横向空间，且成员数 ≥ 2 时按来源顺序列出各成员剩余百分比（「剩余 1% · 4% · 78%」，超过 4 个成员时展示前 3 个并折成 `+N`），
+ *     每个百分比各自按余额着色，避免平均值把高余量账号与已用尽账号混成误导性的单数；只有 1 个可读成员或缺少明细时退回单个「剩余 N%」；
  *   - 悬停卡片从上到下：这条路由一共剩多少 → 可以尽情用的额度(有才出现；它是外面那个小饼图的解释，也是唯一请用户
  *     自己动手的事，所以紧跟在总数后面) → 正在用的那个账号和它各窗口的余额(由调用方给) → 全部来源各剩多少；
  *   - 可以尽情用的额度收成一块，一句话说有几份，下面只列最先回满的几个，其余折成「另有 N 份」。
@@ -9,7 +11,7 @@
  *     请用户放开去做想做的事，不是损失警告。所以叫「尽情用」，饼图和「多久后回满」的时间各处都用同一种青绿
  *     (--quota-bar-spare)，不用黄色，离重置再近也不变红。
  * 这里只管写：余额由 features/model-groups/relationGraph.tsx 算好交进来。任务右下角的指示器、模型选择器的悬停提示、
- * 设置里关系图的悬停卡片共用这几块，三处看到的是同一种写法。
+ * 设置里关系图的悬停卡片共用这几块。
  */
 import React from 'react';
 import type { TFunction } from 'i18next';
@@ -64,11 +66,42 @@ export function QuotaLeftPie({ percent, size = QUOTA_PIE_SIZE.inline, className 
   );
 }
 
-/** 指示器上的那一段：「剩余 68%」(数字按余额着色)；受 5h 限流或余量较低时附简洁恢复目标「2小时 → 79%」；有可以尽情用的配额时跟一个小饼图和「尽情用」。 */
+/** 任务右下角指示器最多直接展开几个成员；超过时展示前 3 个并折成 `+N`，避免状态栏过长。 */
+export const MIXED_INDICATOR_MAX_MEMBERS = 4;
+const MIXED_INDICATOR_COLLAPSED_MEMBERS = 3;
+
+function memberRemainingPercent(utilization: number): number | null {
+  if (!Number.isFinite(utilization)) return null;
+  return Math.round(Math.max(0, Math.min(100, 100 - utilization)));
+}
+
+/**
+ * 拆开 `quotaCard.remainingPercent` 模板（如「剩余 {{percent}}%」/「{{percent}} % verbleibend」），
+ * 抽出前缀、百分号单位与后缀，让多账号并列写法在不同语言下都自然贴合本地语序。
+ */
+function splitRemainingPercentTemplate(t: TFunction): { before: string; unit: string; after: string } {
+  const [before, rawAfter = ''] = t('quotaCard.remainingPercent', { percent: '\uE000' }).split('\uE000');
+  const unitMatch = /^(\s*%)/.exec(rawAfter);
+  const unit = unitMatch ? unitMatch[1] : '%';
+  const after = unitMatch ? rawAfter.slice(unit.length) : rawAfter;
+  return { before, unit, after };
+}
+
+/**
+ * 指示器上的那一段：有多个可读成员时按来源顺序列出各成员剩余百分比（「剩余 1% · 4% · 78%」），
+ * 超过 4 个成员时展示前 3 个并折成 `+N`；每个百分比各自按余额着色，分隔符与前后文案保持中性。
+ * 只有 1 个可读成员或缺少成员明细时退回单个「剩余 N%」。受 5h 限流或余量较低时附简洁恢复目标「2小时 → 79%」；
+ * 有可以尽情用的配额时跟一个小饼图和「尽情用」。
+ */
 export function mixedBalanceSegments(balance: RouteBalance, t: TFunction, nowMs = Date.now()): React.ReactNode[] {
   const left = balance.left ?? 0;
-  const level = remainingQuotaLevel(left);
-  const [before, after = ''] = t('quotaCard.remainingPercent', { percent: '' }).split('');
+  const members = (balance.usageCard?.windows ?? [])
+    .map((row) => {
+      const remaining = memberRemainingPercent(row.window.utilization);
+      return remaining === null ? null : { key: row.key, remaining };
+    })
+    .filter((item): item is { key: string; remaining: number } => item !== null);
+  const { before, unit, after } = splitRemainingPercentTemplate(t);
   const soon = summarizePoolExpiring(balance.resetSoon, balance.pool)?.poolPercent ?? null;
   const nextWave = balance.pool?.recovery.nextWave ?? null;
   const shortThrottled = balance.pool?.shortThrottled === true;
@@ -83,11 +116,48 @@ export function mixedBalanceSegments(balance: RouteBalance, t: TFunction, nowMs 
     showRecoveryHint && balance.pool
       ? (projectPoolPercentAt(balance.pool, nextWave.atMs, nowMs) ?? nextWave.projectedPercent)
       : nextWave?.projectedPercent ?? null;
+
+  let valueNode: React.ReactNode;
+  if (members.length >= 2) {
+    const collapsed = members.length > MIXED_INDICATOR_MAX_MEMBERS;
+    const shown = collapsed ? members.slice(0, MIXED_INDICATOR_COLLAPSED_MEMBERS) : members;
+    const overflow = members.length - shown.length;
+    valueNode = (
+      <>
+        {before}
+        {shown.map((member, index) => {
+          const level = remainingQuotaLevel(member.remaining);
+          const text = `${member.remaining}${unit}`;
+          return (
+            <React.Fragment key={member.key}>
+              {index > 0 && ' · '}
+              {level !== 'normal' ? (
+                <span className={QUOTA_TEXT_COLOR_CLASSES[level]}>{text}</span>
+              ) : (
+                text
+              )}
+            </React.Fragment>
+          );
+        })}
+        {overflow > 0 && ` · +${overflow}`}
+        {after}
+      </>
+    );
+  } else {
+    const singleLeft = members[0]?.remaining ?? left;
+    const level = remainingQuotaLevel(singleLeft);
+    const text = `${singleLeft}${unit}`;
+    valueNode = (
+      <>
+        {before}
+        {level !== 'normal' ? <span className={QUOTA_TEXT_COLOR_CLASSES[level]}>{text}</span> : text}
+        {after}
+      </>
+    );
+  }
   return [
     <span key="mixed" data-testid="task-usage-mixed" data-mixed-remaining={left}>
-      {before}
-      {level !== 'normal' ? <span className={QUOTA_TEXT_COLOR_CLASSES[level]}>{left}</span> : left}
-      {after}
+      {valueNode}
     </span>,
     ...(showRecoveryHint && recoveryDuration && recoveryTarget !== null ? [
       <span key="mixed-recovery" data-testid="task-usage-recovery" className="text-[var(--text-secondary)]">
@@ -271,7 +341,7 @@ export function MixedBalanceMembers({ balance, t, nowMs = Date.now(), className 
       <div className="pb-1 text-12 text-[var(--text-secondary)]">{t('modelGroups.balance.sources')}</div>
       <div className="grid grid-cols-[minmax(0,1fr)_56px_auto] items-center gap-x-3 gap-y-1">
         {rows.map((row) => {
-          const left = Math.round(Math.max(0, Math.min(100, 100 - row.window.utilization)));
+          const left = memberRemainingPercent(row.window.utilization) ?? 0;
           const level = remainingQuotaLevel(left);
           const poolMember = memberByKey.get(row.key) ?? memberByName.get(row.title) ?? null;
           // A row standing for several accounts (a provider inside a route) matches no single pool

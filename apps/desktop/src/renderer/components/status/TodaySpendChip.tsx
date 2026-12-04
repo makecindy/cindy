@@ -2308,7 +2308,7 @@ export function TodaySpendChip({
   }
 
   if (mixed) {
-    // 路由或有几个账号的供应商：指示器只写这条路由一共剩多少和任务价值，单个账号的窗口、限流与「快用完」不写在外面
+    // 路由或有几个账号的供应商：指示器按成员并列写出各来源剩余百分比和任务价值，单个账号的窗口、限流与「快用完」不写在外面
     // (由路由去换)。悬停卡片最上面是路由的数，下面仍是正在用的这个账号和它各窗口的余额(MixedBalanceCard.tsx)。
     labelNode = renderSegmentedLabel([...mixedBalanceSegments(mixed, t, windowLabelNowMs), ...(sessionSegment ? [sessionSegment] : [])]);
     account = account.windows.length > 0 || account.identity
