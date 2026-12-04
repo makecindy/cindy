@@ -66,6 +66,7 @@ export const RATCHET_RULES = [
   'noMainSyncSqliteOutsideLocalDb',
   'noUnsafeInodeNumberCast',
   'requireMotionReduceOnLoopAnim',
+  'memoCustomComparatorPropCoverage',
 ];
 
 const LOCKED_BW_BOOLEANS = {
@@ -269,6 +270,172 @@ function inspectForgeFuses(ts, sf, add) {
   }
 }
 
+function collectObjectBindingPropNames(ts, pattern) {
+  const names = [];
+  let hasRest = false;
+  for (const el of pattern.elements) {
+    if (el.dotDotDotToken) {
+      hasRest = true;
+      continue;
+    }
+    const name = el.propertyName
+      ? getPropName(ts, el.propertyName)
+      : (ts.isIdentifier(el.name) ? el.name.text : null);
+    if (name) names.push(name);
+  }
+  return { names, hasRest };
+}
+
+function collectTopLevelFunctions(ts, sf) {
+  const map = new Map();
+  for (const stmt of sf.statements) {
+    if (ts.isFunctionDeclaration(stmt) && stmt.name) {
+      map.set(stmt.name.text, stmt);
+    } else if (ts.isVariableStatement(stmt)) {
+      for (const decl of stmt.declarationList.declarations) {
+        if (ts.isIdentifier(decl.name) && decl.initializer) {
+          let init = decl.initializer;
+          while (ts.isParenthesizedExpression(init)) init = init.expression;
+          if (ts.isFunctionExpression(init) || ts.isArrowFunction(init)) {
+            map.set(decl.name.text, init);
+          }
+        }
+      }
+    }
+  }
+  return map;
+}
+
+function resolveFunctionLike(ts, expr, topLevelFns) {
+  let cur = expr;
+  while (ts.isParenthesizedExpression(cur)) cur = cur.expression;
+  if (ts.isFunctionExpression(cur) || ts.isArrowFunction(cur)) return cur;
+  if (ts.isIdentifier(cur)) return topLevelFns.get(cur.text) ?? null;
+  return null;
+}
+
+function extractMemoIgnoreProps(code, ranges) {
+  const ignored = new Set();
+  for (const [start, end] of ranges) {
+    const slice = code.slice(Math.max(0, start), Math.min(code.length, end));
+    for (const match of slice.matchAll(/memo-ignore-prop\s*:\s*([A-Za-z0-9_,\s]+)/g)) {
+      for (const raw of match[1].split(/[,\s]+/)) {
+        const trimmed = raw.trim();
+        if (trimmed) ignored.add(trimmed);
+      }
+    }
+  }
+  return ignored;
+}
+
+function inspectMemoCustomComparator(ts, sf, code, callExpr, topLevelFns, add) {
+  const compFn = resolveFunctionLike(ts, callExpr.arguments[0], topLevelFns);
+  const cmpFn = resolveFunctionLike(ts, callExpr.arguments[1], topLevelFns);
+  if (!compFn || !cmpFn) return;
+
+  const firstParam = compFn.parameters[0];
+  if (!firstParam || !ts.isObjectBindingPattern(firstParam.name)) return;
+  const { names: componentProps } = collectObjectBindingPropNames(ts, firstParam.name);
+  if (componentProps.length === 0) return;
+
+  const coveredProps = new Set();
+  const cmpParamNames = new Set();
+  let isDynamic = false;
+
+  for (const param of cmpFn.parameters.slice(0, 2)) {
+    if (ts.isIdentifier(param.name)) {
+      cmpParamNames.add(param.name.text);
+    } else if (ts.isObjectBindingPattern(param.name)) {
+      const { names, hasRest } = collectObjectBindingPropNames(ts, param.name);
+      if (hasRest) isDynamic = true;
+      for (const n of names) coveredProps.add(n);
+    }
+  }
+  if (isDynamic) return;
+
+  function scanComparator(node) {
+    if (isDynamic) return;
+    // Direct delegation or Object.keys(prev) / helper(prev, next)
+    if (ts.isCallExpression(node)) {
+      for (const arg of node.arguments) {
+        if (ts.isIdentifier(arg) && cmpParamNames.has(arg.text)) {
+          isDynamic = true;
+          return;
+        }
+      }
+    }
+    // Object spread { ...prev }
+    if (ts.isSpreadAssignment(node) && ts.isIdentifier(node.expression) && cmpParamNames.has(node.expression.text)) {
+      isDynamic = true;
+      return;
+    }
+    // for (const k in prev)
+    if (ts.isForInStatement(node) && ts.isIdentifier(node.expression) && cmpParamNames.has(node.expression.text)) {
+      isDynamic = true;
+      return;
+    }
+    // prev.propName
+    if (
+      ts.isPropertyAccessExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      cmpParamNames.has(node.expression.text)
+    ) {
+      coveredProps.add(node.name.text);
+    }
+    // prev['propName']
+    if (
+      ts.isElementAccessExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      cmpParamNames.has(node.expression.text) &&
+      node.argumentExpression &&
+      ts.isStringLiteral(node.argumentExpression)
+    ) {
+      coveredProps.add(node.argumentExpression.text);
+    }
+    // const { a, b } = prev
+    if (
+      ts.isVariableDeclaration(node) &&
+      ts.isObjectBindingPattern(node.name) &&
+      node.initializer &&
+      ts.isIdentifier(node.initializer) &&
+      cmpParamNames.has(node.initializer.text)
+    ) {
+      const { names, hasRest } = collectObjectBindingPropNames(ts, node.name);
+      if (hasRest) {
+        isDynamic = true;
+        return;
+      }
+      for (const n of names) coveredProps.add(n);
+    }
+    ts.forEachChild(node, scanComparator);
+  }
+
+  if (cmpFn.body) scanComparator(cmpFn.body);
+  if (isDynamic) return;
+
+  let enclosingStmt = callExpr;
+  while (enclosingStmt.parent && !ts.isSourceFile(enclosingStmt.parent)) {
+    if (ts.isStatement(enclosingStmt)) break;
+    enclosingStmt = enclosingStmt.parent;
+  }
+  const commentRanges = [
+    [enclosingStmt.getFullStart(), enclosingStmt.getStart(sf)],
+    [callExpr.getFullStart(), callExpr.getEnd()],
+    [cmpFn.getFullStart(), cmpFn.getEnd()],
+  ];
+  const ignoredProps = extractMemoIgnoreProps(code, commentRanges);
+  const line = lineOf(sf, callExpr);
+  for (const prop of componentProps) {
+    if (!coveredProps.has(prop) && !ignoredProps.has(prop)) {
+      add(
+        'memoCustomComparatorPropCoverage',
+        line,
+        `custom React.memo comparator does not reference destructured prop "${prop}" (update comparator or add // memo-ignore-prop: ${prop})`,
+      );
+    }
+  }
+}
+
 /**
  * Scan a single file's source text and return structured rule hits.
  * Exported for unit testing.
@@ -292,6 +459,8 @@ export function scanFileSource(relPath, code) {
   const isSharedCore = inDesktopMain && rel.endsWith('Core.ts');
   const isLoggerFile = rel.endsWith('/logger.ts') || rel === 'apps/desktop/src/main/logger.ts';
   const inLocalDb = rel.startsWith('apps/desktop/src/main/localDb/') || rel.startsWith('apps/desktop/drizzle/');
+  const isTsxOrJsx = rel.endsWith('.tsx') || rel.endsWith('.jsx');
+  const topLevelFns = isTsxOrJsx ? collectTopLevelFunctions(ts, sf) : null;
 
   // Track .ino access vs non-bigint stat calls within file (production files)
   let fileReadsIno = false;
@@ -491,6 +660,21 @@ export function scanFileSource(relPath, code) {
         );
       }
 
+      // Custom React.memo(Component, comparator) prop coverage guard (post-ablation guard:
+      // catches silent stale-UI bugs when a new destructured prop is added without updating comparator)
+      if (isTsxOrJsx && node.arguments.length >= 2) {
+        const callee = node.expression;
+        const isMemoCall =
+          (ts.isIdentifier(callee) && callee.text === 'memo') ||
+          (ts.isPropertyAccessExpression(callee) &&
+            ts.isIdentifier(callee.expression) &&
+            callee.expression.text === 'React' &&
+            callee.name.text === 'memo');
+        if (isMemoCall) {
+          inspectMemoCustomComparator(ts, sf, code, node, topLevelFns, add);
+        }
+      }
+
       // Number.isInteger(ino) instead of Number.isSafeInteger(ino) (post-ablation guard)
       if (
         ts.isPropertyAccessExpression(node.expression) &&
@@ -588,7 +772,7 @@ function walkSourceFiles(rootDir) {
 }
 
 const FAST_PREFILTER_RE =
-  /apps\/(?:desktop|mobile)|['"`](?:electron|node:)|\bimport\s*\(|\bconsole\.log\b|\bBrowserWindow\b|\bonHeadersReceived\b|\bsetWindowOpenHandler\b|\bsetPermissionRequestHandler\b|will-navigate|will-redirect|\bIpcErrorCode\b|\.message\.match\b|\banimate-(?:spinner|spin|pulse|bounce|ping)\b|\bsendSync\b|\.prepare\s*\(|\.ino\b|\bisInteger\s*\(/;
+  /apps\/(?:desktop|mobile)|['"`](?:electron|node:)|\bimport\s*\(|\bconsole\.log\b|\bBrowserWindow\b|\bonHeadersReceived\b|\bsetWindowOpenHandler\b|\bsetPermissionRequestHandler\b|will-navigate|will-redirect|\bIpcErrorCode\b|\.message\.match\b|\banimate-(?:spinner|spin|pulse|bounce|ping)\b|\bsendSync\b|\.prepare\s*\(|\.ino\b|\bisInteger\s*\(|\bmemo\s*(?:<[^>]*>)?\s*\(/;
 
 export function scanRepository(rootDir = ROOT) {
   const allHits = [];

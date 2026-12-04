@@ -216,3 +216,48 @@ test('ratcheted rules flag dynamic import, bare console.log, non-bigint inode, s
   assert.equal(resFail.ok, false);
   assert.equal(resFail.errors.length, 5);
 });
+
+test('memoCustomComparatorPropCoverage catches omitted destructured props and allows dynamic/ignored comparators', () => {
+  const bad = scanFileSource(
+    'apps/mobile/src/session/HomeSurface.tsx',
+    `function HomeSessionRowInner({ item, inboxWorking = false }: { item: string; inboxWorking?: boolean }) {
+      return <div>{item}{String(inboxWorking)}</div>;
+    }
+    function homeRowPropsEqual(prev: { item: string }, next: { item: string }) {
+      return prev.item === next.item;
+    }
+    export const HomeSessionRow = React.memo(HomeSessionRowInner, homeRowPropsEqual);`,
+  );
+  const badHits = bad.filter((h) => h.rule === 'memoCustomComparatorPropCoverage');
+  assert.equal(badHits.length, 1);
+  assert.match(badHits[0].detail, /inboxWorking/);
+
+  const goodMatch = scanFileSource(
+    'apps/mobile/src/session/HomeSurface.tsx',
+    `export const Row = memo(function Row({ item, inboxWorking }: { item: string; inboxWorking: boolean }) {
+      return <div>{item}{String(inboxWorking)}</div>;
+    }, (prev, next) => prev.item === next.item && prev.inboxWorking === next.inboxWorking);`,
+  );
+  assert.equal(goodMatch.filter((h) => h.rule === 'memoCustomComparatorPropCoverage').length, 0);
+
+  const goodDynamic = scanFileSource(
+    'apps/mobile/src/session/HomeSurface.tsx',
+    `function RowInner({ item, inboxWorking }: { item: string; inboxWorking: boolean }) {
+      return <div>{item}{String(inboxWorking)}</div>;
+    }
+    function dynamicCmp(prev: Record<string, unknown>, next: Record<string, unknown>) {
+      return Object.keys(prev).every((k) => prev[k] === next[k]);
+    }
+    export const Row = memo(RowInner, dynamicCmp);`,
+  );
+  assert.equal(goodDynamic.filter((h) => h.rule === 'memoCustomComparatorPropCoverage').length, 0);
+
+  const goodIgnored = scanFileSource(
+    'apps/mobile/src/session/Frozen.tsx',
+    `// memo-ignore-prop: children
+    const FrozenPane = memo(function FrozenPane({ children }: { frozen: boolean; children: unknown }) {
+      return <>{children}</>;
+    }, (_prev, next) => next.frozen);`,
+  );
+  assert.equal(goodIgnored.filter((h) => h.rule === 'memoCustomComparatorPropCoverage').length, 0);
+});
