@@ -100,6 +100,7 @@ export class NativeMediaClient {
   private readyInfo: NativeMediaReadyInfo | null = null;
   private starting: Promise<NativeMediaReadyInfo> | null = null;
   private readonly pending = new Map<string, PendingReply>();
+  private videoDrainPingId: string | null = null;
   private disposed = false;
 
   constructor(options: { binaryPath?: string; callbacks?: NativeMediaCallbacks } = {}) {
@@ -178,6 +179,10 @@ export class NativeMediaClient {
           return;
         }
         if (type === 'reply' && typeof msg.id === 'string') {
+          if (msg.id === this.videoDrainPingId) {
+            this.videoDrainPingId = null;
+            return;
+          }
           const waiter = this.pending.get(msg.id);
           if (!waiter) return;
           this.pending.delete(msg.id);
@@ -243,6 +248,7 @@ export class NativeMediaClient {
     this.rl = null;
     this.child = null;
     this.readyInfo = null;
+    this.videoDrainPingId = null;
     for (const [id, waiter] of this.pending.entries()) {
       this.pending.delete(id);
       clearTimeout(waiter.timer);
@@ -330,9 +336,8 @@ export class NativeMediaClient {
     });
   }
 
-  pushJpegFrame(lease: string, jpegBase64: string, durationMs = 33, cursor?: unknown): void {
-    if (!this.isRunning) return;
-    this.sendLine({
+  pushJpegFrame(lease: string, jpegBase64: string, durationMs = 33, cursor?: unknown): boolean {
+    return this.trySendVideoUpdate({
       op: 'frame-jpeg',
       lease,
       jpegBase64,
@@ -341,9 +346,18 @@ export class NativeMediaClient {
     });
   }
 
-  updateCursor(lease: string, cursor: unknown): void {
-    if (!this.isRunning) return;
-    this.sendLine({ op: 'cursor', lease, cursor });
+  updateCursor(lease: string, cursor: unknown): boolean {
+    return this.trySendVideoUpdate({ op: 'cursor', lease, cursor });
+  }
+
+  private trySendVideoUpdate(payload: Record<string, unknown>): boolean {
+    if (this.disposed || !this.isRunning || !this.child?.stdin.writable || this.videoDrainPingId !== null) {
+      return false;
+    }
+    this.sendLine(payload);
+    this.videoDrainPingId = crypto.randomUUID();
+    this.sendLine({ op: 'ping', id: this.videoDrainPingId });
+    return true;
   }
 
   async setViewerHidden(lease: string, hidden: boolean): Promise<boolean> {

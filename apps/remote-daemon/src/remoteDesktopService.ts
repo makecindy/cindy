@@ -33,9 +33,9 @@ export interface ResolveVideoSourceContext {
 }
 
 export interface ExternalVideoSink {
-  pushJpegFrame(lease: string, jpegBase64: string, durationMs?: number, cursor?: unknown): void;
+  pushJpegFrame(lease: string, jpegBase64: string, durationMs?: number, cursor?: unknown): boolean;
   pushH264Frame(lease: string, data: Buffer | Uint8Array, durationMs?: number, cursor?: unknown): void;
-  updateCursor(lease: string, cursor: unknown): void;
+  updateCursor(lease: string, cursor: unknown): boolean;
 }
 
 export interface PlatformDesktopAdapter {

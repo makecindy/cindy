@@ -652,13 +652,13 @@ export class LinuxCaptureSession {
         const frameChanged = this.pumpForceKeyframe || digest !== this.lastJpegDigest;
 
         if (frameChanged) {
-          this.pumpForceKeyframe = false;
-          this.lastJpegDigest = digest;
-          this.lastCursorJson = cursorJson;
-          sink.pushJpegFrame(lease, jpeg, durationMs, cursor);
+          if (sink.pushJpegFrame(lease, jpeg, durationMs, cursor)) {
+            this.pumpForceKeyframe = false;
+            this.lastJpegDigest = digest;
+            this.lastCursorJson = cursorJson;
+          }
         } else if (cursor !== undefined && cursorJson !== this.lastCursorJson) {
-          this.lastCursorJson = cursorJson;
-          sink.updateCursor(lease, cursor);
+          if (sink.updateCursor(lease, cursor)) this.lastCursorJson = cursorJson;
         }
       }
 

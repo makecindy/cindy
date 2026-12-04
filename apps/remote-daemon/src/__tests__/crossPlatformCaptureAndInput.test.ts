@@ -356,11 +356,12 @@ process.stdin.on('data', () => {
     });
     const pushed = vi.fn((_lease: string, jpeg: string) => {
       (pushed.mock.calls.length === 1 ? firstFrame : secondFrame).resolve(jpeg);
+      return true;
     });
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       session.startPump('same-lease', display, {
-        pushH264Frame: () => {}, pushJpegFrame: pushed, updateCursor: () => {},
+        pushH264Frame: () => {}, pushJpegFrame: pushed, updateCursor: () => true,
       }, { quality: 'hd', fps: 30, audio: false });
       await exited.promise;
       await vi.advanceTimersByTimeAsync(250);
@@ -377,6 +378,35 @@ process.stdin.on('data', () => {
       expect(reads).toHaveBeenCalledTimes(before);
     } finally {
       session.stop('same-lease');
+      vi.useRealTimers();
+    }
+  });
+
+  it('sends a newly static Linux desktop frame after the media process becomes available', async () => {
+    const display: LinuxNativeDisplay = {
+      id: 'x11:DP-1', name: 'DP-1', x: 0, y: 0, width: 1280, height: 720,
+      scale: 1, sessionKind: 'x11', captureOutput: 'x11:0,0,1280,720',
+    };
+    const session = new LinuxCaptureSession();
+    vi.spyOn(session, 'readFrame').mockResolvedValueOnce(FAKE_JPEG_1).mockResolvedValue(FAKE_JPEG_2);
+    const sent: string[] = [];
+    let available = false;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      session.startPump('lease', display, {
+        pushH264Frame: () => {},
+        pushJpegFrame: (_lease, jpeg) => {
+          if (available) sent.push(jpeg);
+          return available;
+        },
+        updateCursor: () => true,
+      }, { quality: 'hd', fps: 30, audio: false });
+      await vi.advanceTimersByTimeAsync(70);
+      available = true;
+      await vi.advanceTimersByTimeAsync(70);
+      expect(sent).toEqual([FAKE_JPEG_2]);
+    } finally {
+      session.stop('lease');
       vi.useRealTimers();
     }
   });
@@ -451,10 +481,12 @@ process.stdin.on('data', (chunk) => {
           pushJpegFrame: (_lease, jpeg, _durationMs, cursor) => {
             pushedFrames.push({ jpeg, cursor: cursor as RemoteDesktopCursor | null | undefined });
             [firstFrame, secondFrame, resumedFrame][pushedFrames.length - 1]?.resolve();
+            return true;
           },
           updateCursor: (_lease, cursor) => {
             cursorUpdates.push(cursor as RemoteDesktopCursor | null);
             cursorMoved.resolve();
+            return true;
           },
         },
         { quality: 'auto', fps: 30, audio: false },
