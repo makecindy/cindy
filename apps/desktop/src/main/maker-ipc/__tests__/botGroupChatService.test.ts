@@ -691,6 +691,21 @@ describe('group mention and prompt helpers', () => {
 
   // 冷启动失败是从 dispatch 抛出来的异常，不是返回的拒绝；组步骤只有拿到这个 code
   // 才会显示「工作目录不可用」，其它任何准备失败都应保持通用的成员失败。
+  //
+  // 测试价值（engineering-conventions §3.2）
+  // - 生产入口与可观察结果：`dispatchAndWait` 的 catch 走 `dispatchFailureCode()`；组步骤显示
+  //   「工作目录不可用」还是通用的「成员执行失败」由它的返回值决定。
+  // - Bug／规则依据：bot-group-chat.md §7.0 —— `botGroupChatService.ts` 只认
+  //   `BOT_GROUP_WORKDIR_UNAVAILABLE` 这一个 code，其余一律降级成 `member-failed`。
+  // - 现有覆盖缺口：`botGroupLaneTx.test.ts` 只证明准备阶段会抛这个 code，没有覆盖
+  //   dispatch 抛出来之后被 `catch` 压成 `DISPATCH_FAILED` 这一段（修复前的行为）。
+  // - 最小失败输入：dispatch 抛出
+  //   `Object.assign(new Error(), { code: 'BOT_GROUP_WORKDIR_UNAVAILABLE' })`；摘掉
+  //   `dispatchFailureCode()` 直接写 `'DISPATCH_FAILED'` 后第一条断言即失败。
+  // - tier：unit（纯函数，无 I/O；本文件其余用例的 SQLite fixture 与之无关）。
+  // - 实测耗时：`pnpm --dir apps/desktop exec vitest run src/main/maker-ipc/__tests__/botGroupChatService.test.ts`
+  //   → 97 条用例，用例 3.81s，墙钟 7.94s。该文件早已超 §3.2 的 5s 单文件预算（97 条
+  //   SQLite 用例的收集与准备），本条纯函数用例自身不到 1ms，没有新增额外开销。
   it('keeps the workdir code when dispatch throws it, and only that code', () => {
     expect(dispatchFailureCode(Object.assign(new Error('分工的工作目录不可用'), { code: 'BOT_GROUP_WORKDIR_UNAVAILABLE' })))
       .toBe('BOT_GROUP_WORKDIR_UNAVAILABLE');
