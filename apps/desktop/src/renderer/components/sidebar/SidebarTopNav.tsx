@@ -43,12 +43,15 @@ import { matchPath, useLocation, useNavigate, useMatch, useNavigation } from 're
 import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
+import { subscribeDesktopShortcutCommand } from '@/lib/desktopShortcutCommands';
+import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
 import { CountBadge } from '@/components/ui/badge';
 import { useAuth } from '@/contexts/AuthContext';
 import { usePluginReviewUpdates } from '@/contexts/PluginReviewUpdatesContext';
 import { AttentionDot, type DotTone } from '@/components/sidebar/AttentionDot';
 import { useAnyGhostUnread } from '@/cindy-brain/ghostUnreadStore';
 import { useGhostMainViews, type GhostMainViewItem } from '@/cindy-brain/ghostMainViews';
+import { pluginViewNavigationState } from '@/cindy-brain/pluginViewUsage';
 import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
 import { readPluginUiEntries, PluginUiSlotControls } from '@/cindy-brain/PluginUiContributions';
 import { useActiveMainView } from '@/hooks/useActiveMainView';
@@ -283,7 +286,8 @@ function SidebarNavigationMoreMenu({
                 onSelect={() => {
                   const openDetails = openDetailsRef.current;
                   openDetailsRef.current = false;
-                  navigate(openDetails ? `/settings?tab=ghosts&ghost=${ghostId}` : `/apps/${ghostId}`);
+                  if (openDetails) navigate(`/settings?tab=ghosts&ghost=${ghostId}`);
+                  else navigate(`/apps/${ghostId}`, { state: pluginViewNavigationState(app.instanceId, 'main-view') });
                 }}
                 className="group/more-app gap-2.5"
               >
@@ -485,6 +489,17 @@ export function SidebarTopNav({
 
   const showPinned = section !== 'scrollable' && section !== 'rail';
   const showScrollable = section !== 'pinned' && section !== 'rail';
+  const newTaskShortcut = useAppShortcutDisplay('new-maker');
+
+  useEffect(() => {
+    if (!showScrollable) return;
+    return subscribeDesktopShortcutCommand((command) => {
+      if (command.type !== 'search-tasks') return false;
+      setShowHiddenSearch(true);
+      setSearchOpenSignal((signal) => signal + 1);
+      return true;
+    });
+  }, [showScrollable]);
   const pinSearch = section === 'scrollable' && search.query.trim().length > 0;
   const searchRowRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -686,7 +701,7 @@ export function SidebarTopNav({
             onContextMenu={newTaskMenu.onContextMenu}
             onKeyDown={newTaskMenu.onKeyDown}
             aria-haspopup="menu"
-            className={cn(ROW_CLASS, newTaskMenu.menuOpen && 'bg-sidebar-item-hover')}
+            className={cn('group', ROW_CLASS, newTaskMenu.menuOpen && 'bg-sidebar-item-hover')}
             aria-label={t('ccAgent.layout.new')}
           >
             <CirclePlus
@@ -695,6 +710,14 @@ export function SidebarTopNav({
               className="shrink-0 text-[var(--sidebar-nav-text)]"
             />
             <span className="leading-none">{t('ccAgent.layout.new')}</span>
+            {newTaskShortcut ? (
+              <span
+                aria-hidden="true"
+                className="ml-auto text-12 font-normal tracking-widest text-[var(--cmd-palette-item-meta)] opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
+              >
+                {newTaskShortcut}
+              </span>
+            ) : null}
           </button>
           {newTaskMenu.contextMenu}
         </>

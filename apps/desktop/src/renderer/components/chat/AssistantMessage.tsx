@@ -209,7 +209,7 @@ interface AssistantMessageProps {
   replyToClientId?: string;
   /** Owning agent kind — gates Fork icon visibility via capabilities,
    *  same scheme as UserMessage. */
-  agentKind?: RendererAgentKind;
+  agentKind?: RendererAgentKind | 'acp';
   /** Owning session's remote SSH host id (null for local). Remote cc daemon
    *  sessions don't support the query-rebuild that Fork needs yet (MVP). */
   remoteHostId?: string | null;
@@ -495,7 +495,7 @@ export const AssistantMessage = memo(function AssistantMessage({
         )}
         {/* 模型改派提示:所选模型本轮被模型供应商改派(main turn 结束检测,详见
             shared/modelMismatch.ts)。常显不随 hover,并附带「了解原因」浮层。 */}
-        {botBubble && botStartedTasks?.length ? (
+        {!sharedGuest && botStartedTasks?.length ? (
           <BotStartedTasksFooter tasks={botStartedTasks} hostSessionId={currentSessionId} />
         ) : null}
         {modelMismatch && <ModelMismatchNotice mismatch={modelMismatch} />}

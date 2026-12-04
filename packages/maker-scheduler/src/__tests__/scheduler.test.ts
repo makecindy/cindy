@@ -367,6 +367,43 @@ it.each(['manual-get', 'manual-insert', 'automatic-claim', 'automatic-insert'] a
   },
 );
 
+// Regression (2026-12-03, PR #15097 follow-up): a PR status event arrived 2s
+// after before-quit had stopped the scheduler. runNow still registered a run,
+// ran its pre-run hook, then hit "Maker is shutting down; refusing to create a
+// new session" and surfaced as a blocked-automation failure. The windows above
+// cover stop() racing a run that was already registered; this covers a trigger
+// that only arrives after stop(). Automatic triggers must defer with no run row
+// (their caller re-reconciles after restart); manual run-now must reject.
+// Minimal input: stop({ interrupted: true }) then runNow. Unit, in-memory I/O.
+it.each(['pr-status', 'webhook', 'manual'] as const)(
+  'refuses run-now that arrives after app exit stopped the scheduler (%s)', async (source) => {
+    const h = makeHarness();
+    await h.scheduler.start();
+    const schedule = await h.scheduler.create(baseInput);
+    await h.scheduler.stop({ interrupted: true });
+    expect(h.scheduler.isStopping()).toBe(true);
+    const pending = source === 'pr-status'
+      ? h.scheduler.runNow(schedule.id, {
+        deferToCaller: true,
+        trigger: { kind: 'watch', source: 'pr-status', detail: 'https://github.com/acme/repo/pull/1' },
+      })
+      : source === 'webhook'
+        ? h.scheduler.runNow(schedule.id, {
+          deferToCaller: true,
+          webhook: { events: [{ deliveryId: 'd1', event: 'issues', receivedAt: 1 }], omitted: 0 },
+        })
+        : h.scheduler.runNow(schedule.id);
+    if (source === 'manual') await expect(pending).rejects.toThrow('scheduler stopped');
+    else expect(await pending).toMatchObject({ deferred: true });
+    expect(h.storage.runs.size).toBe(0);
+    expect(h.runner.fire).not.toHaveBeenCalled();
+    expect(h.scheduler.getRuntimeSnapshot().inFlightRuns).toHaveLength(0);
+    await h.scheduler.start();
+    expect(h.scheduler.isStopping()).toBe(false);
+    await h.scheduler.stop();
+  },
+);
+
 // discussion_r4418886395: a busy target binds a session but has not accepted
 // this run's prompt. Existing active-run tests do not cover this queue boundary.
 // Real tick/runNow/resume + stop must cancel fresh queues and preserve reclaimed
@@ -3620,6 +3657,28 @@ describe('Scheduler', () => {
     await expect(h.scheduler.update(saved.id, { modelAgentDeviceId: 'other' })).rejects.toThrow('host');
   });
 
+  // #14702 / unit: create-only coverage misses a binding-only edit retaining the fresh
+  // task's explicit plugin route. Reload the stored rule before firing its next turn.
+  it('follows the bound task after a fresh ACP schedule changes only its binding', async () => {
+    const route = { agentKind: 'acp', modelAgentKind: 'acp', model: 'old-model',
+      providerId: 'acp-plugin:test:engine', effort: 'high', agentDeviceId: 'old-device',
+      modelAgentDeviceId: 'old-device' } as const;
+    const saved = await h.scheduler.create({ ...baseInput, ...route });
+    await h.scheduler.update(saved.id, { targetSessionId: 'buddy' });
+
+    const reloaded = makeHarness({ storage: h.storage });
+    const follows = { targetSessionId: 'buddy', modelAgentKind: undefined, model: undefined,
+      providerId: undefined, effort: undefined, fastMode: false, agentDeviceId: undefined,
+      modelAgentDeviceId: undefined };
+    expect(await reloaded.scheduler.get(saved.id)).toMatchObject(follows);
+    await reloaded.scheduler.runNow(saved.id);
+    expect(reloaded.fireCalls.map(call => call.schedule)).toMatchObject([follows]);
+
+    const explicit = await h.scheduler.create({ ...baseInput, ...route });
+    await expect(h.scheduler.update(explicit.id, { targetSessionId: 'buddy', ...route }))
+      .resolves.toMatchObject(route);
+  });
+
   // Plugin engines (docs/plans/acp-plugin-bridge.md, 2026-11-19; bound switch & remote 2026-11-26):
   // unit through Scheduler.create / update. A plugin engine runs as a fresh task (with optional
   // worktree and/or another computer) or bound to an ordinary task; persistent/script shapes,
@@ -6190,6 +6249,56 @@ describe('Scheduler', () => {
 
     // 豁免 caller,兄弟 run 照常 abort;delete 等兄弟 settle 后返回
     await local.scheduler.delete(sch.id, { exemptRunId: callerRunId });
+    expect(abortedRunIds).toEqual([siblingRunId]);
+    expect(await local.storage.get(sch.id)).toBeNull();
+
+    resolvers.get(callerRunId)!({ sessionId: 'sess-caller' });
+    await Promise.allSettled([tickPromise, runNowPromise]);
+    expect(local.scheduler.getInflightCount(sch.id)).toBe(0);
+    expect(local.storage.runs.get(siblingRunId)?.status).toBe('aborted');
+    expect(local.storage.runs.get(callerRunId)?.status).toBe('success');
+  });
+
+  // 回归(插件多会话并发豁免):exemptRunIds 同时带入多个候选 runId 时,命中本
+  // schedule 的 caller run 豁免且可取回 closureFailure 回执,无关 runId 不干扰,
+  // 兄弟 run 照常 abort。
+  it('delete/pause with exemptRunIds exempts matching caller run and still aborts unexempt sibling runs', async () => {
+    const abortedRunIds: string[] = [];
+    const resolvers = new Map<string, (v: { sessionId: string }) => void>();
+    const receipt = {
+      errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED' as const,
+      firedAt: Date.UTC(2026, 0, 1, 0, 0, 0),
+      laterRunSucceeded: true,
+    };
+    const local = makeHarness({
+      runnerImpl: (_s, ctx) =>
+        new Promise<{ sessionId: string }>((resolve, reject) => {
+          resolvers.set(ctx.runId, resolve);
+          ctx.onTurnActive?.(ctx.runId === local.fireCalls[0]?.ctx.runId ? 'sess-caller' : 'sess-sibling');
+          ctx.signal.addEventListener('abort', () => {
+            abortedRunIds.push(ctx.runId);
+            reject(new DOMException('aborted', 'AbortError'));
+          });
+        }),
+    });
+    local.storage.latestClosureFailure = vi.fn(async () => receipt);
+    const sch = await local.scheduler.create({ ...baseInput });
+    local.clock.setTo(Date.UTC(2026, 0, 1, 0, 1, 5));
+    const tickPromise = local.scheduler.tick();
+    await new Promise((r) => setTimeout(r, 5));
+    const runNowPromise = local.scheduler.runNow(sch.id);
+    await new Promise((r) => setTimeout(r, 5));
+    expect(local.scheduler.getInflightCount(sch.id)).toBe(2);
+    const callerRunId = local.fireCalls[0].ctx.runId;
+    const siblingRunId = local.fireCalls[1].ctx.runId;
+
+    const paused = await local.scheduler.pause(sch.id, { exemptRunIds: ['run-other-schedule', callerRunId] });
+    expect(paused.status).toBe('paused');
+    expect(abortedRunIds).toEqual([siblingRunId]);
+    expect(local.scheduler.getInflightCount(sch.id)).toBe(1);
+
+    expect(await local.scheduler.delete(sch.id, { exemptRunIds: ['run-other-schedule', callerRunId] })).toEqual(receipt);
+    expect(local.storage.latestClosureFailure).toHaveBeenCalledWith(sch.id, 'sess-caller');
     expect(abortedRunIds).toEqual([siblingRunId]);
     expect(await local.storage.get(sch.id)).toBeNull();
 
@@ -9360,6 +9469,8 @@ describe('Scheduler: attempt 生命周期状态机(#1016)', () => {
     // stop 清空 attempts 的同时必须一并清 silencedRuns:留着的话,同实例后续第一次
     // beginInflightAttempt 的不变量断言会把它当悬挂登记抛错(codex review P1)。
     expect(h.scheduler.isRunSilenced(running.id)).toBe(false);
+    // stop() 后同实例拒收新触发;重新 start() 后再验证 begin 的不变量断言不被误杀。
+    await h.scheduler.start();
     const second = h.scheduler.runNow(sch.id);
     second.catch(() => {});
     await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().inFlight).toBe(1));
@@ -9395,7 +9506,8 @@ describe('Scheduler: attempt 生命周期状态机(#1016)', () => {
     gated = false;
     releaseInsert!();
     expect(await firstOutcome).toMatch(/stopped while starting runNow/);
-    // 无悬挂登记:同实例再 runNow,begin 的不变量断言不抛,run 正常收尾。
+    // 无悬挂登记:同实例重新 start() 后再 runNow,begin 的不变量断言不抛,run 正常收尾。
+    await h.scheduler.start();
     const second = await h.scheduler.runNow(sch.id);
     expect(second.runId).toBeTruthy();
     await h.scheduler.stop();
@@ -9731,11 +9843,17 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
     ['prCheck timeout', { ...baseHook, prCheckDiagnosis: { kind: 'timeout', device: 'Mac', failures: 3, retryAt: 2000 } }, true],
     ['prCheck dns', { ...baseHook, prCheckDiagnosis: { kind: 'dns', host: 'api.github.com', device: 'Mac', failures: 3, retryAt: 2000 } }, true],
     ['generic stderr rate limit', { ...baseHook, stderr: 'API rate limit exceeded' }, true],
+    ['generic stderr truncated JSON', { ...baseHook, stderr: 'main-scan failed (status 1): unexpected end of JSON input' }, true],
+    ['generic stderr EAI_AGAIN', { ...baseHook, stderr: 'getaddrinfo EAI_AGAIN api.github.com' }, true],
+    ['generic stderr HTTP 503', { ...baseHook, stderr: 'gh: HTTP 503 Service Unavailable' }, true],
+    ['bash syntax error with unexpected EOF', { ...baseHook, stderr: 'bash: -c: line 1: unexpected EOF while looking for matching quote' }, false],
+    ['network EOF', { ...baseHook, stderr: 'gh: unexpected EOF' }, true],
     ['prCheck auth', { ...baseHook, prCheckDiagnosis: { kind: 'auth', device: 'Mac', failures: 1, retryAt: 2000 }, stderr: 'rate limit mention' }, false],
     ['prCheck unknown', { ...baseHook, prCheckDiagnosis: { kind: 'unknown', device: 'Mac', failures: 3, retryAt: 2000 } }, false],
     ['missingPlugin', { ...baseHook, stderr: 'API rate limit exceeded', missingPlugin: { ghostId: 'cindy-github' } }, false],
     ['aborted hook', { ...baseHook, status: 'aborted' as const, aborted: true, stderr: 'rate limit' }, false],
     ['ordinary precheck error', { ...baseHook, stderr: 'syntax error' }, false],
+    ['ordinary auth error', { ...baseHook, stderr: 'HTTP 401 Unauthorized' }, false],
   ])('classifies %s as transient=%s', (_label, hook, expected) => {
     expect(isTransientPrecheckHookFailure(hook)).toBe(expected);
   });

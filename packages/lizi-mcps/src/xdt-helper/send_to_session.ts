@@ -21,6 +21,7 @@ import { errorPayload, okPayload } from "./_payload.js";
  * create_worker / orca server 引用,与本工具无关,不随迁。
  */
 export type SendToSessionCallback = (params: {
+  expiresAtMs?: number;
   targetSessionId?: string;
   /** Create on this Cindy computer; omitted/local keeps existing local behavior. */
   device?: string;
@@ -44,6 +45,8 @@ export type SendToSessionCallback = (params: {
   effort?: "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
   /** create 模式可选:显式 Fast 开关；缺省继承 dispatcher。jump 忽略。 */
   fast?: boolean | 'ultrafast';
+  /** create 模式可选:显式模型组(智能路由) id，取 list_available_models 的 model_groups[].id；省略时若来源任务绑定了本机模型组且未改写模型/来源则自动继承。jump 忽略。 */
+  modelGroup?: string;
   /** create 模式可选:新任务的 Agent 所在电脑；null = 本机，缺省继承 dispatcher。jump 不传。 */
   agentDeviceId?: string | null;
 }) => Promise<
@@ -80,6 +83,7 @@ export type SendToSessionCallback = (params: {
       effort?: "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | null;
       fastMode?: boolean | 'ultrafast';
       providerId?: string | null;
+      modelGroup?: string | null;
     },
     | "REMOTE_UNSUPPORTED"
     | "REMOTE_DEVICE_OFFLINE"
@@ -98,6 +102,7 @@ export type SendToSessionCallback = (params: {
     | "INVALID_ARGS"
     | "LEAD_NOT_SUPPORTED"
     | "WORKTREE_UNAVAILABLE"
+    | "TASK_ACTION_AUTHORIZATION_EXPIRED"
     | "HOST_NOT_READY"
   > & { recoverySessionId?: string }
 >;
@@ -134,6 +139,7 @@ export function parseQualifiedSessionId(
 }
 
 export interface SendToSessionDeps {
+  supportsExpiry?: boolean;
   /** 解析当前 MCP 调用绑定的 session ctx(取 dispatcherSessionId)。 */
   getSessionContext: () => LiziMcpSessionContext;
   /** Host 注入的 handoff 实现(jump / create 在 host 侧按 targetSessionId 有无判定)。 */
@@ -343,6 +349,9 @@ export function registerSendToSessionTool(
       provider_device_id: z.string().trim().min(1).max(128).optional().describe(
         '仅 create：模型供应商所在电脑，取 list_available_models 的 locations；local 表示任务所在电脑。与 device（任务和文件位置）独立。旧名 agent_device_id 兼容保留，同时填写必须一致。',
       ),
+      ...(deps.supportsExpiry ? { expires_at: z.string().datetime({ offset: true }).optional().describe(
+        "本机既有任务的消息截止时间（带时区）。到期仍未开始投递时跳过，可按 queued_message_id 查询。",
+      ) } : {}),
       target_session_id: z
         .string()
         .min(1)
@@ -419,6 +428,15 @@ export function registerSendToSessionTool(
         .describe(
           "仅 create 模式可选:Fast 模式开关。目标 Agent/provider/model 不支持时创建前失败；jump 模式忽略。",
         ),
+      model_group: z
+        .string()
+        .trim()
+        .min(1)
+        .max(128)
+        .optional()
+        .describe(
+          '仅本机 create 模式可选:智能路由 / 模型组 id，取 list_available_models 的 model_groups[].id。不能与 agent_kind / model / provider_id / provider_device_id 同传；省略且未改写模型/来源时，若来源任务绑定了本机模型组则自动继承并持续托管。jump 忽略。',
+        ),
       agent_device_id: z
         .string()
         .trim()
@@ -432,6 +450,7 @@ export function registerSendToSessionTool(
     handler: async ({
       target_session_id,
       delivery_id,
+      expires_at,
       device,
       provider_device_id,
       provider_id,
@@ -445,6 +464,7 @@ export function registerSendToSessionTool(
       model,
       effort,
       fast,
+      model_group,
       agent_device_id,
     }) => {
       if (target_session_id && device !== undefined)
@@ -455,10 +475,24 @@ export function registerSendToSessionTool(
       if (!target_session_id && provider_device_id !== undefined && agent_device_id !== undefined
         && provider_device_id !== agent_device_id)
         return errorPayload("INVALID_ARGS", "provider_device_id 与旧名 agent_device_id 指向不同位置，请只选一个供应商位置。");
+      if (
+        !target_session_id
+        && model_group !== undefined
+        && (agent_kind !== undefined || model !== undefined || provider_id !== undefined
+          || provider_device_id !== undefined || agent_device_id !== undefined)
+      ) {
+        return errorPayload(
+          "INVALID_ARGS",
+          "model_group 与 agent_kind / model / provider_id / provider_device_id 不能同时提供；传 model_group 时由模型组决定具体来源，可搭配 effort 或 fast。",
+        );
+      }
       const ctx = deps.getSessionContext();
       // URLs and scoped references must never reach local lookup/create or the
       // same-account remote handoff. The Host validates the full shared target.
       const sharedTarget = target_session_id && (/^[a-z][a-z0-9+.-]*:\/\//i.test(target_session_id) || target_session_id.startsWith('['));
+      if (expires_at !== undefined && (!target_session_id || sharedTarget || (parseQualifiedSessionId(target_session_id)?.deviceId ?? "local") !== "local" || !ctx.sessionId)) {
+        return errorPayload("INVALID_ARGS", "expires_at 需要从当前任务发往本机既有任务。");
+      }
       if (sharedTarget) {
         if (!deps.sendToSharedTask) return errorPayload('UNSUPPORTED_CAPABILITY', '当前宿主不支持向共享任务投递。');
         const result = await deps.sendToSharedTask({ target: target_session_id, message,
@@ -501,6 +535,7 @@ export function registerSendToSessionTool(
       }
       const result = await deps.sendToSession({
         targetSessionId: localTargetId,
+        ...(expires_at !== undefined ? { expiresAtMs: Date.parse(String(expires_at)) } : {}),
         ...(device !== undefined ? { device } : {}),
         message,
         dispatcherSessionId: ctx.sessionId,
@@ -515,6 +550,7 @@ export function registerSendToSessionTool(
         ...(localTargetId === undefined && provider_id !== undefined ? { providerId: provider_id } : {}),
         ...(effort !== undefined ? { effort } : {}),
         ...(fast !== undefined ? { fast } : {}),
+        ...(localTargetId === undefined && model_group !== undefined ? { modelGroup: model_group } : {}),
         // jump 不改既有任务的位置：只在 create 时传。
         ...(localTargetId === undefined ? toHostAgentDeviceId(provider_device_id ?? agent_device_id) : {}),
       });
@@ -579,6 +615,7 @@ export function registerSendToSessionTool(
         ...(result.effort !== undefined ? { effort: result.effort } : {}),
         ...(result.fastMode !== undefined ? { fast_mode: result.fastMode } : {}),
         ...(result.providerId !== undefined ? { provider_id: result.providerId } : {}),
+        ...(result.modelGroup ? { model_group: result.modelGroup } : {}),
       });
     },
   });

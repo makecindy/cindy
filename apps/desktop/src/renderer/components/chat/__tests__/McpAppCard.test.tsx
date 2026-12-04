@@ -1502,12 +1502,14 @@ it.each(['light', 'dark'])('shows the remote local-files placeholder in %s mode'
 // Minimum failure: a lifecycle error containing a code plus HTML, arguments, result
 // and a credential-bearing URL. Only a fixed code/stage and hashed card may cross IPC.
 it.each([
-  ['open', 'MCP_APP_FILES_LOCAL_ONLY'],
-  ['sandbox', 'MCP_APP_SANDBOX_FAILED'],
-  ['initialize', 'MCP_APP_INITIALIZATION_FAILED'],
-  ['timeout', 'MCP_APP_INITIALIZATION_TIMEOUT'],
-  ['open', 'UNKNOWN'],
-] as const)('logs a content-free %s failure (%s) through the renderer logger', async (stage, code) => {
+  ['open', 'MCP_APP_FILES_LOCAL_ONLY', 'mcpApps.filesOnExecutionComputer'],
+  ['open', 'MCP_APP_INVALID_CSP_DOMAIN', 'mcpApps.invalidCspDomain'],
+  ['open', 'MCP_PLUGIN_CSP_DOMAIN_NOT_DECLARED', 'mcpApps.pluginCspRejected'],
+  ['sandbox', 'MCP_APP_SANDBOX_FAILED', 'mcpApps.loadFailed'],
+  ['initialize', 'MCP_APP_INITIALIZATION_FAILED', 'mcpApps.loadFailed'],
+  ['timeout', 'MCP_APP_INITIALIZATION_TIMEOUT', 'mcpApps.loadFailed'],
+  ['open', 'UNKNOWN', 'mcpApps.loadFailed'],
+] as const)('logs a content-free %s failure (%s) through the renderer logger', async (stage, code, messageKey) => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
   vi.stubGlobal('matchMedia', () => ({ matches: false }));
@@ -1539,7 +1541,7 @@ it.each([
     expect(text).toContain(`"stage":"${stage}"`);
     expect(text).toMatch(/"card":"[a-f0-9]{12}"/);
     expect(text).not.toMatch(/PRIVATE|https:|<html>|args=|result=|Error:|stack/i);
-    expect(container.textContent).toContain(code === 'MCP_APP_FILES_LOCAL_ONLY' ? 'mcpApps.filesOnExecutionComputer' : 'mcpApps.loadFailed');
+    expect(container.textContent).toContain(messageKey);
   } finally {
     await act(async () => root.unmount()); container.remove();
   }
@@ -1624,4 +1626,50 @@ it.each([true, {}, { name: 42 }, { name: 'Team reports' }])('renders configured 
     await act(async () => root.render(<McpAppCard sessionId="task" clientId="custom" title="Tool title" customMcp={customMcp} />));
     expect(container.textContent).toBe((typeof customMcp === 'object' && customMcp.name === 'Team reports' ? 'Team reports' : 'Tool title') + 'mcpApps.customMcp');
   } finally { await act(async () => root.unmount()); container.remove(); }
+});
+
+// GLOBAL-96ZM-N6GP / unit: compute iframe backdrop before appendChild(frame) so
+// style reads run on the pre-mutation tree instead of forcing synchronous style
+// recalculation immediately after iframe insertion.
+it('computes initial iframe backdrop before appending the iframe to the DOM', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+  vi.stubGlobal('matchMedia', () => ({ matches: false }));
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private callback: (entries: Array<{ isIntersecting: boolean }>) => void) {}
+    observe(element: Element) { state.intersections.set(element, this.callback); }
+    disconnect() {}
+  });
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  const container = document.createElement('div');
+  container.style.backgroundColor = 'rgb(24, 24, 24)';
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const events: string[] = [];
+  const origAppendChild = Element.prototype.appendChild;
+  const origGetComputedStyle = window.getComputedStyle;
+  vi.spyOn(Element.prototype, 'appendChild').mockImplementation(function (this: Element, child: Node) {
+    if (child instanceof HTMLIFrameElement) events.push('append-iframe');
+    return origAppendChild.call(this, child);
+  });
+  vi.spyOn(window, 'getComputedStyle').mockImplementation((el: Element, pseudo?: string | null) => {
+    if (el === container) events.push('read-backdrop');
+    return origGetComputedStyle.call(window, el, pseudo);
+  });
+  try {
+    await act(async () => root.render(<McpAppCard sessionId="order-task" clientId="order-card" title="App" />));
+    container.querySelector('dialog')!.style.backgroundColor = 'transparent';
+    events.length = 0;
+    await act(async () => [...state.intersections.values()][0]([{ isIntersecting: true }]));
+    const frame = container.querySelector('iframe')!;
+    expect(frame.style.backgroundColor).toBe('rgb(24, 24, 24)');
+    const appendIdx = events.indexOf('append-iframe');
+    const lastBackdropReadIdx = events.lastIndexOf('read-backdrop');
+    expect(appendIdx).toBeGreaterThan(-1);
+    expect(lastBackdropReadIdx).toBeGreaterThan(-1);
+    expect(lastBackdropReadIdx).toBeLessThan(appendIdx);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
 });

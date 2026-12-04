@@ -9,6 +9,7 @@ import { sharedTaskHostPeer } from '@cindy/device-link';
 
 import { ErrorBanner } from '../ErrorBanner';
 import { ErrorTailErrorBanner } from '../InterruptedTurnBanner';
+import { ErrorMessageCard } from '../ErrorMessageCard';
 import { useCodexAuth } from '@/hooks/useCodexAuth';
 import { useCodexSessionExpiredPrompt } from '@/hooks/useCodexSessionExpiredPrompt';
 import {
@@ -72,6 +73,12 @@ function deferred<T>() {
   });
   return { promise, resolve, reject };
 }
+
+vi.mock('@/lib/makerChatStore', () => ({
+  decodeRemoteErrorMessage: (message: string) => message,
+  remoteErrorI18nKey: () => undefined,
+  remoteErrorMessageForBanner: (message: string) => message,
+}));
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -1197,10 +1204,12 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     });
     const onInlineRecoveryRequired = vi.fn();
     const onPromptClosed = vi.fn();
-    const prompt = renderHook(() => useCodexSessionExpiredPrompt({
-      onInlineRecoveryRequired,
-      onPromptClosed,
-    }));
+    const prompt = renderHook(() =>
+      useCodexSessionExpiredPrompt({
+        onInlineRecoveryRequired,
+        onPromptClosed,
+      }),
+    );
 
     act(() => {
       expect(prompt.result.current('token_revoked')).toBe(true);
@@ -1265,6 +1274,18 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     );
     await waitFor(() => expect(mocks.openChatGPTApp).toHaveBeenCalledOnce());
     expect(mocks.triggerLogin).not.toHaveBeenCalled();
+  });
+
+  it('localizes malformed tool markup in live and historical errors', () => {
+    const message = '模型输出了格式错误的工具调用块';
+    render(
+      <>
+        <ErrorBanner error={message} errorReason="malformed-tool-markup" onRetry={vi.fn()} />
+        <ErrorMessageCard message={message} reason="malformed-tool-markup" />
+      </>,
+    );
+    expect(screen.getAllByText('logic.errors.malformedToolMarkup')).toHaveLength(2);
+    expect(screen.queryByText(message)).toBeNull();
   });
 
   it('localizes event-loop terminal errors from the stable reason key', () => {
@@ -1383,6 +1404,38 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     if (retries) expect(retry).toHaveBeenCalledWith('retry this turn');
     expect(screen.getByText('chat.errorBanner.usageLimitAutoContinueAt')).toBeTruthy();
   });
+
+  // PR #14854 / r4773000074, unit: model-group switch-and-retry must capture the live
+  // recovery clientId synchronously at click time, before awaiting onSwitch, so a newer
+  // unattended failure arriving mid-switch cannot inherit the owner's click confirmation.
+  // Entry: ErrorBanner. Minimal failing input: getRecoveryClientId changes during onSwitch.
+  it.each([['failed-before-switch'], [null]] as const)(
+    'captures recovery clientId (%s) before awaiting model group switch',
+    async (initialRecoveryId) => {
+      let liveRecoveryId: string | null = initialRecoveryId;
+      const retry = vi.fn();
+      const onSwitch = vi.fn(async () => {
+        liveRecoveryId = 'unattended-during-switch';
+        return true;
+      });
+      render(
+        <ErrorBanner
+          error="usageLimitExceeded"
+          retryText="retry this turn"
+          onRetry={retry}
+          getRecoveryClientId={() => liveRecoveryId}
+          agentKind="cc"
+          usageLimitWait={{ resumeAt: Date.now() + 60 * 60 * 1000 }}
+          onCancelUsageLimitWait={vi.fn()}
+          usageLimitRecovery={{ resetAtMs: null, isAccountUsageLimit: true }}
+          modelGroupSwitch={{ label: 'modelGroups.switchOffer.action', onSwitch }}
+        />,
+      );
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: 'modelGroups.switchOffer.action' })));
+      expect(onSwitch).toHaveBeenCalledOnce();
+      expect(retry).toHaveBeenCalledExactlyOnceWith('retry this turn', initialRecoveryId);
+    },
+  );
 
   it('offers a confirmed reset at a local ChatGPT limit without retrying the turn', async () => {
     const key = '00000000-0000-4000-8000-000000000001';
@@ -1667,15 +1720,17 @@ describe('ErrorBanner OpenAI connection recovery', () => {
   });
 
   it('shows model access guidance instead of authentication advice for a custom provider', () => {
-    render(<ErrorBanner
-      error="Failed to authenticate. API Error: 403 user not allowed to access model"
-      errorReason="user_model_access_denied"
-      agentKind="cc"
-      providerId="custom-provider"
-      modelId="claude-opus-5"
-      retryText="retry after changing access"
-      onRetry={vi.fn()}
-    />);
+    render(
+      <ErrorBanner
+        error="Failed to authenticate. API Error: 403 user not allowed to access model"
+        errorReason="user_model_access_denied"
+        agentKind="cc"
+        providerId="custom-provider"
+        modelId="claude-opus-5"
+        retryText="retry after changing access"
+        onRetry={vi.fn()}
+      />,
+    );
     expect(screen.getByText('chat.errorBanner.modelAccessDenied')).toBeTruthy();
     expect(screen.queryByText(/Failed to authenticate/)).toBeNull();
   });

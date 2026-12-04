@@ -608,6 +608,32 @@ export function persistHideTaskCreated(hide: boolean, mode: TaskListMode): void 
   }
 }
 
+/** 「筛选」一级行计数：只数「只看哪些」的维度，不含「隐藏」开关（自动化 / 由其他任务创建 / 伙伴的任务）。 */
+export function sidebarNarrowFilterCount(filter: {
+  projects: FilterProjects;
+  vendor: FilterVendor;
+  lastActivity: FilterLastActivity;
+  creators: FilterCreators;
+  pluginSources?: import('@cindy/maker-shared/mcp-apps').PluginSessionFilter;
+}): number {
+  return Number(filter.projects !== 'all')
+    + Number(filter.vendor !== 'all')
+    + Number((filter.pluginSources ?? 'all') !== 'all')
+    + Number(filter.lastActivity !== 'all')
+    + Number(Array.isArray(filter.creators) && filter.creators.length > 0);
+}
+
+/** 「隐藏」一级行生效项数：自动化任务 / 由其他任务创建的任务 / 伙伴的任务（creators === 'none'）。 */
+export function sidebarHideCount(filter: {
+  creators: FilterCreators;
+  hideAutomations: boolean;
+  hideTaskCreated?: boolean;
+}): number {
+  return (filter.hideAutomations ? 1 : 0)
+    + (filter.hideTaskCreated ? 1 : 0)
+    + (filter.creators === 'none' ? 1 : 0);
+}
+
 export function sidebarContentFilterCount(filter: {
   projects: FilterProjects;
   vendor: FilterVendor;
@@ -617,10 +643,7 @@ export function sidebarContentFilterCount(filter: {
   pluginSources?: import('@cindy/maker-shared/mcp-apps').PluginSessionFilter;
   hideTaskCreated?: boolean;
 }): number {
-  return Number(filter.projects !== 'all') + Number(filter.vendor !== 'all')
-    + Number((filter.pluginSources ?? 'all') !== 'all')
-    + Number(filter.lastActivity !== 'all') + Number(filter.creators !== 'all')
-    + (filter.hideAutomations ? 1 : 0) + (filter.hideTaskCreated ? 1 : 0);
+  return sidebarNarrowFilterCount(filter) + sidebarHideCount(filter);
 }
 
 /* ============================== groupDevice load/persist ============================== */
@@ -1200,6 +1223,147 @@ export function mergeVisibleReorder(
   // visibleNewOrder 里不在 currentFullOrder 的新置顶 id(刚 pin)→ 追加末尾。
   for (const id of queue) result.push(id);
   return result;
+}
+
+export interface VisibleProjectReorderMove {
+  movedId: string;
+  oldIndex: number;
+  newIndex: number;
+}
+
+function resolveCollapsedSingleMove(
+  visibleBefore: readonly string[],
+  visibleNewOrder: readonly string[],
+  comparisonKey: (id: string) => string,
+  move?: VisibleProjectReorderMove,
+): { movedIdentity: string; targetIdentity: string; position: ManualProjectDropPosition } | null {
+  if (
+    move &&
+    move.oldIndex !== move.newIndex &&
+    move.oldIndex >= 0 &&
+    move.newIndex >= 0 &&
+    move.oldIndex < visibleBefore.length &&
+    move.newIndex < visibleNewOrder.length
+  ) {
+    const movedIdentity = comparisonKey(move.movedId);
+    if (
+      comparisonKey(visibleBefore[move.oldIndex] as string) === movedIdentity &&
+      comparisonKey(visibleNewOrder[move.newIndex] as string) === movedIdentity
+    ) {
+      if (move.newIndex < move.oldIndex) {
+        const nextNeighbor = visibleNewOrder[move.newIndex + 1];
+        if (nextNeighbor != null) {
+          return {
+            movedIdentity,
+            targetIdentity: comparisonKey(nextNeighbor),
+            position: 'before',
+          };
+        }
+      } else {
+        const prevNeighbor = visibleNewOrder[move.newIndex - 1];
+        if (prevNeighbor != null) {
+          return {
+            movedIdentity,
+            targetIdentity: comparisonKey(prevNeighbor),
+            position: 'after',
+          };
+        }
+      }
+    }
+  }
+
+  if (visibleBefore.length !== visibleNewOrder.length || visibleBefore.length < 2) return null;
+  const beforeIds = visibleBefore.map(comparisonKey);
+  const afterIds = visibleNewOrder.map(comparisonKey);
+  let firstDiff = -1;
+  let lastDiff = -1;
+  for (let i = 0; i < beforeIds.length; i += 1) {
+    if (beforeIds[i] !== afterIds[i]) {
+      if (firstDiff < 0) firstDiff = i;
+      lastDiff = i;
+    }
+  }
+  if (firstDiff < 0 || lastDiff <= firstDiff) return null;
+
+  if (afterIds[firstDiff] === beforeIds[lastDiff]) {
+    let matchesUpward = true;
+    for (let i = firstDiff + 1; i <= lastDiff; i += 1) {
+      if (afterIds[i] !== beforeIds[i - 1]) {
+        matchesUpward = false;
+        break;
+      }
+    }
+    if (matchesUpward) {
+      return {
+        movedIdentity: afterIds[firstDiff] as string,
+        targetIdentity: afterIds[firstDiff + 1] as string,
+        position: 'before',
+      };
+    }
+  }
+
+  if (afterIds[lastDiff] === beforeIds[firstDiff]) {
+    let matchesDownward = true;
+    for (let i = firstDiff; i < lastDiff; i += 1) {
+      if (afterIds[i] !== beforeIds[i + 1]) {
+        matchesDownward = false;
+        break;
+      }
+    }
+    if (matchesDownward) {
+      return {
+        movedIdentity: afterIds[lastDiff] as string,
+        targetIdentity: afterIds[lastDiff - 1] as string,
+        position: 'after',
+      };
+    }
+  }
+
+  return null;
+}
+
+/**
+ * 合并可见项目列表的拖拽重排到全量手动序。
+ * - 未折叠溢出时沿用 mergeVisibleReorder（保持跨机器/筛选隐藏项原槽位）。
+ * - 折叠溢出时，在当前设备段和筛选范围的完整项目序（含折叠项）内相邻插入，
+ *   再填回该范围原有的槽位；其它设备和被过滤项目不移动。
+ */
+export function applyVisibleProjectReorder(
+  currentFullOrder: readonly string[],
+  visibleBefore: readonly string[],
+  visibleNewOrder: readonly string[],
+  options: {
+    collapsedScope?: readonly string[];
+    move?: VisibleProjectReorderMove;
+    comparisonKey?: (id: string) => string;
+  },
+): string[] {
+  const keyOf = options.comparisonKey ?? ((id: string) => id);
+  if (!options.collapsedScope) {
+    return mergeVisibleReorder(currentFullOrder, visibleNewOrder, keyOf);
+  }
+  const scopeIdentities = new Set(options.collapsedScope.map(keyOf));
+  const scopedOrder = currentFullOrder.filter((id) => scopeIdentities.has(keyOf(id)));
+  const scopedIdentities = new Set(scopedOrder.map(keyOf));
+  if (visibleNewOrder.some((id) => !scopedIdentities.has(keyOf(id)))) {
+    return mergeVisibleReorder(currentFullOrder, visibleNewOrder, keyOf);
+  }
+  const resolved = resolveCollapsedSingleMove(visibleBefore, visibleNewOrder, keyOf, options.move);
+  if (!resolved || resolved.movedIdentity === resolved.targetIdentity) {
+    return mergeVisibleReorder(currentFullOrder, visibleNewOrder, keyOf);
+  }
+  const sourceIndex = scopedOrder.findIndex((id) => keyOf(id) === resolved.movedIdentity);
+  if (sourceIndex < 0) {
+    return mergeVisibleReorder(currentFullOrder, visibleNewOrder, keyOf);
+  }
+  const [sourceRepresentative] = scopedOrder.splice(sourceIndex, 1);
+  const targetIndex = scopedOrder.findIndex((id) => keyOf(id) === resolved.targetIdentity);
+  if (targetIndex < 0) {
+    return mergeVisibleReorder(currentFullOrder, visibleNewOrder, keyOf);
+  }
+  const insertIndex = resolved.position === 'after' ? targetIndex + 1 : targetIndex;
+  scopedOrder.splice(insertIndex, 0, sourceRepresentative as string);
+  return mergeVisibleReorder(currentFullOrder, scopedOrder, keyOf);
 }
 
 /** Build the same pinned drag request for the expanded sidebar and collapsed rail. */

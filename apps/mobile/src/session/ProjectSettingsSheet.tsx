@@ -1,7 +1,9 @@
 import {
   isExplicitProjectRepositoryAddress,
   parseProjectRepository,
-  projectCreationFolderName,
+  projectCreationDirectoryPreview,
+  type ProjectFolderAvailability,
+  type HostProjectAliasesSnapshot,
 } from "@cindy/maker-shared/project-alias-sync";
 import { createMobileMakerTransport } from "@/device-link/mobileMakerTransport";
 import { useOrcaWorkerDirectoryPicker } from "./useOrcaWorkerDirectoryPicker";
@@ -33,6 +35,7 @@ import {
   defaultProjectLetters,
   defaultProjectColor,
   resolveProjectIcon,
+  resolveProjectSettingsNamePatch,
   projectAliasComparisonKey,
   validProjectIcon,
 } from "@cindy/maker-shared/project-alias-sync";
@@ -132,8 +135,18 @@ export function ProjectSettingsSheet({
   };
   const repositoryCreation = create && (snapshot?.settingsVersion ?? 0) >= 7;
   const automaticDirectory = repositoryCreation && !directory;
+  const [conflict, setConflict] = useState<ProjectFolderAvailability | null>(null);
+  const formEpoch = useRef(0);
+  useEffect(() => {
+    setConflict(null);
+    return () => { formEpoch.current++; };
+  }, [deviceId, name, directory, source, snapshot?.creationRoot, snapshot?.ownerStamp?.ownerGeneration, visible]);
   const directoryPreview = automaticDirectory
-    ? `${snapshot?.creationRoot ?? ""}/${projectCreationFolderName(name || parseProjectRepository(repositoryUrl)?.name || "Project")}`
+    ? projectCreationDirectoryPreview(
+        snapshot?.creationRoot,
+        snapshot?.platform,
+        name || parseProjectRepository(repositoryUrl)?.name || "Project",
+      )
     : directory;
   const changeRepository = (value: string) => {
     const previous = parseProjectRepository(repositoryUrl);
@@ -287,7 +300,10 @@ export function ProjectSettingsSheet({
       { text: label("discard"), style: "destructive", onPress: onClose },
     ]);
   };
-  const save = async () => {
+  const useExisting = () => {
+    if (conflict?.existingKind === "directory") setDirectory(conflict.requestedPath);
+  };
+  const save = async (createNumbered = false) => {
     if (
       lock.current ||
       !available ||
@@ -314,9 +330,15 @@ export function ProjectSettingsSheet({
       icon?: string | null;
       directories?: readonly ProjectDirectory[];
     } = {};
-    if (name.trim() !== initial!.name)
-      value.name = name.trim() === defaultName ? "" : name.trim();
-    if (create && !directory && name.trim()) value.name = name.trim();
+    const nextName = resolveProjectSettingsNamePatch({
+      create,
+      directory,
+      name,
+      initialName: initial!.name,
+      defaultName,
+      nameEdited: nameEdited.current,
+    });
+    if (nextName !== undefined) value.name = nextName;
     if (icon !== initial!.icon) value.icon = icon;
     if (
       (create &&
@@ -325,6 +347,20 @@ export function ProjectSettingsSheet({
     )
       value.directories = directories;
     try {
+      if (automaticDirectory && !repositoryExpanded && (snapshot.settingsVersion ?? 0) >= 8 && !createNumbered) {
+        const epoch = formEpoch.current;
+        const reply = (await invoke(deviceId, PROJECT_ALIASES_GET_CHANNEL, [{ previewName: name }])) as HostProjectAliasesSnapshot;
+        if (formEpoch.current !== epoch || !isMobileAuthOwnerCurrent(owner)) return;
+        if (!reply?.folderAvailability || reply.ownerStamp?.dataOwnerId !== snapshot.ownerStamp.dataOwnerId ||
+            reply.ownerStamp?.ownerGeneration !== snapshot.ownerStamp.ownerGeneration) {
+          setError(label("checkLocationFailed"));
+          return;
+        }
+        if (reply.folderAvailability.existingKind) {
+          setConflict(reply.folderAvailability);
+          return;
+        }
+      }
       const result = (await invoke(deviceId, PROJECT_SETTINGS_SET_CHANNEL, [
         {
           create,
@@ -507,7 +543,7 @@ export function ProjectSettingsSheet({
           disabled:
             disabled ||
             (stage === "profile"
-              ? !dirty ||
+              ? !!conflict || !dirty ||
                 (create &&
                   (snapshot?.settingsVersion ?? 0) < 7 &&
                   !directory.trim())
@@ -697,7 +733,22 @@ export function ProjectSettingsSheet({
                     {deviceName || label("thisComputer")}
                   </Text>
                 </View>
-                <ProjectDirectoriesEditor
+                {conflict && (
+                  <View style={styles.location}>
+                    <Text selectable style={[styles.note, { color: colors.textPrimary }]}>
+                      {label(conflict.existingKind === "directory" ? "folderExists" : "pathOccupied")} {conflict.requestedPath}
+                    </Text>
+                    <Text selectable style={[styles.note, noteColor]}>{conflict.availablePath}</Text>
+                    {conflict.existingKind === "directory" && (
+                      <MainWindowActionButton action={{ label: label("useExistingFolder"), onPress: useExisting, disabled }} />
+                    )}
+                    <MainWindowActionButton action={{
+                      label: t("settings.projectInfo.createNamedFolder", { name: projectDirectoryName(conflict.availablePath) }),
+                      onPress: () => void save(true), tone: "secondary", disabled,
+                    }} />
+                  </View>
+                )}
+                {!conflict && (<ProjectDirectoriesEditor
                   mainDirectory={directoryPreview}
                   automatic={automaticDirectory}
                   onChooseMainDirectory={
@@ -728,7 +779,7 @@ export function ProjectSettingsSheet({
                       ? undefined
                       : () => browse(directoryPreview ? "additional" : "main")
                   }
-                />
+                />)}
               </View>
             </>
           ) : (

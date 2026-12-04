@@ -45,12 +45,63 @@ export interface ControlledModelCatalogDeps {
   assertCaller(): void;
   captureOwner(): () => void;
   retryShareDirectory(agentDeviceId: string): Promise<{ receivedChangeSequence?: number }>;
-  locations(): Promise<{ status: 'complete' | 'degraded'; locations: ControlledModelLocation[] }>;
+  locations(): Promise<LocationsSnapshot>;
   invoke(deviceId: string, channel: string, args: unknown[], assertOwner: () => void): Promise<InvokeResultPayload>;
 }
 
+type LocationsSnapshot = { status: 'complete' | 'degraded'; locations: ControlledModelLocation[] };
+
+/**
+ * How long a complete source directory may admit the *next* read before it is forwarded.
+ *
+ * Every forwarded read used to fetch the directory twice: once to admit the source and once to
+ * re-check it after the source answered. Each fetch is a server directory read (~350–650ms on
+ * the 2026-12-03 Mac mini trace), and a controller opening a picker sends its catalog reads in
+ * bursts of 6–7 about a second apart, so every burst paid a full directory round trip up front
+ * even though the previous burst had just fetched the same directory.
+ *
+ * Reusing it is only for admission. The post-read re-check still reads the directory after the
+ * source answered and alone decides whether a catalog is published, so a revocation inside this
+ * window can at most let one read-only request reach a source whose result is then discarded
+ * (the source enforces its own access too). A source missing from the reused directory is not
+ * refused from it: admission reads the directory again. Degraded directories are never reused.
+ */
+export const CONTROLLED_SOURCE_ADMISSION_REUSE_MS = 5_000;
+
 /** B supplies both the locations and their catalogs; A's received shares are irrelevant. */
 export function createControlledModelCatalogReader(deps: ControlledModelCatalogDeps) {
+  /**
+   * Last complete directory, kept with the owner fence of the request that read it. `at` is when
+   * this request asked for it (it may have joined a read already in flight, so the directory can
+   * be older by at most one directory read); a read requested before a newer one, or before a
+   * share directory retry, never replaces it.
+   */
+  let recent: { snapshot: LocationsSnapshot; at: number; assertOwner: () => void } | undefined;
+  let directoryGeneration = 0;
+  const readLocations = async (assertOwner: () => void): Promise<LocationsSnapshot> => {
+    const generation = directoryGeneration;
+    const startedAt = Date.now();
+    const snapshot = await deps.locations();
+    assertOwner();
+    if (generation === directoryGeneration && (!recent || recent.at <= startedAt)) {
+      recent = snapshot.status === 'complete' ? { snapshot, at: startedAt, assertOwner } : undefined;
+    }
+    return snapshot;
+  };
+  const admissionLocations = async (deviceId: string, assertOwner: () => void): Promise<LocationsSnapshot> => {
+    const cached = recent;
+    if (cached && Date.now() - cached.at <= CONTROLLED_SOURCE_ADMISSION_REUSE_MS
+      && cached.snapshot.locations.some(location => location.agentDeviceId === deviceId)) {
+      try {
+        // The account that read it must still be the current one.
+        cached.assertOwner();
+        return cached.snapshot;
+      } catch {
+        if (recent === cached) recent = undefined;
+      }
+    }
+    return readLocations(assertOwner);
+  };
   return async (raw: unknown): Promise<unknown> => {
     deps.assertCaller();
     const assertOwner = deps.captureOwner();
@@ -60,9 +111,7 @@ export function createControlledModelCatalogReader(deps: ControlledModelCatalogD
     }
     const request = raw as Record<string, unknown>;
     if (request.op === 'locations') {
-      const snapshot = await deps.locations();
-      assertOwner();
-      return snapshot;
+      return readLocations(assertOwner);
     }
     if (request.op === CONTROLLED_MODEL_CATALOG_RETRY_SHARE) {
       const deviceId = request.agentDeviceId;
@@ -70,7 +119,14 @@ export function createControlledModelCatalogReader(deps: ControlledModelCatalogD
         || Object.keys(request).some(key => key !== 'op' && key !== 'agentDeviceId')) {
         throwIpcError('INVALID_PARAMS', 'Invalid shared model directory retry');
       }
-      const result = await deps.retryShareDirectory(deviceId);
+      // The share directory is being re-read: admit later reads only from a directory read
+      // that started after the retry settled.
+      directoryGeneration += 1;
+      recent = undefined;
+      const result = await deps.retryShareDirectory(deviceId).finally(() => {
+        directoryGeneration += 1;
+        recent = undefined;
+      });
       assertOwner();
       return { ok: true, ...result };
     }
@@ -97,9 +153,8 @@ export function createControlledModelCatalogReader(deps: ControlledModelCatalogD
       : request.channel === 'maker:provider:list' ? !validProviderOptions && !shareStatusRead : request.args.length !== 0) {
       throwIpcError('INVALID_PARAMS', 'Invalid model catalog arguments');
     }
-    const snapshot = await deps.locations();
-    assertOwner();
     const deviceId = request.agentDeviceId;
+    const snapshot = await admissionLocations(deviceId, assertOwner);
     const source = snapshot.locations.find(location => location.agentDeviceId === deviceId);
     if (!source) {
       if (snapshot.status === 'degraded') throwIpcError('MODEL_VISIBILITY_NOT_READY', 'Model source directory is temporarily unavailable');
@@ -129,8 +184,8 @@ export function createControlledModelCatalogReader(deps: ControlledModelCatalogD
     }
     assertOwner();
     // A revoked/paused share or a disabled device must not publish a late catalog.
-    const current = await deps.locations();
-    assertOwner();
+    // Always a directory read that ends after the source answered, never the admission reuse.
+    const current = await readLocations(assertOwner);
     if (!current.locations.some(location => location.agentDeviceId === deviceId)) {
       if (current.status === 'degraded') throwIpcError('MODEL_VISIBILITY_NOT_READY', 'Model source directory is temporarily unavailable');
       throwIpcError('PRECONDITION_FAILED', 'Model source is no longer available');

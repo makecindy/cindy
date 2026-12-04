@@ -19,7 +19,7 @@ import { appendSpeechModels, missingSpeechReference } from '../../shared/speechP
 import { cloudManagementExecution } from '../host-settings/managementCalls.js';
 import { presentManagementDeviceCode } from '../host-settings/managementAuthorization.js';
 import { isProviderConnectionIcon, isProviderConnectionImage } from '@cindy/model-providers/branding';
-import { readProviderConnectionIcons, setProviderConnectionIcon, setProviderPresentation, retainProviderPresentationAfterAuthChange } from '../maker-host/provider-presentation-store.js';
+import { readProviderConnectionIcons, readProviderPresentation, setProviderConnectionIcon, setProviderPresentation, retainProviderPresentationAfterAuthChange } from '../maker-host/provider-presentation-store.js';
 import type { DeploymentDetectionResult } from '../../shared/providerDetection.js';
 import { pruneProviderGroupBindings } from '../provider-group/bindings.desktop.js';
 import { writeProviderGroup } from '../provider-group/store.js';
@@ -550,6 +550,7 @@ export interface ProviderHandlerDeps {
    * 可选 —— 未注入(单测最小桩)时对应 handler 报 INTERNAL 而不是静默成功。
    */
   readCodexContextWindowInfo?(target: ModelPriceOverrideTarget, sessionId?: string): Promise<CodexContextWindowInfo | null>;
+  readModelContextLimits?(): Record<string, number>;
   readModelContextLimit?(target: ModelPriceOverrideTarget): ModelContextLimitView;
   readModelImageInputOverride?(target: ModelPriceOverrideTarget): boolean | null;
   writeModelImageInputOverride?(targets: readonly ModelPriceOverrideTarget[], value: boolean | null): Promise<void>;
@@ -789,7 +790,7 @@ export function registerProviderHandlers(
           const storedKey = previous ? deps.readCustomProviderKeyForMutation(config.id, agent as AgentKind) : null;
           const storedHeaders = previous ? deps.readCustomProviderHeadersForMutation(config.id, agent as AgentKind) : null;
           const request = buildModelsFetchRequest({ agent: agent as AgentKind,
-            baseUrl: runtime.baseUrl, modelsUrl: runtime.modelsUrl,
+            baseUrl: runtime.baseUrl, modelsUrl: runtime.modelsUrl, catalogPresetId: runtime.catalogPresetId,
             wireProtocol: runtime.wireProtocol, authMethod: config.auth?.method ?? 'apiKey',
             apiKey: keys[agent] ?? (typeof storedKey === 'string' ? storedKey : undefined),
             // Saving replaces the complete secret header map; omitted old keys
@@ -1921,9 +1922,17 @@ export function registerProviderHandlers(
             throw error;
           }
           assertOptionalRequestedOwner(value);
+          if (provider.auth?.method === 'oauth') {
+            await setProviderPresentation(providerId, { name }).catch(() => {
+              log.warn('Failed to record OAuth provider presentation name', { providerId });
+            });
+            assertOptionalRequestedOwner(value);
+          }
           await refreshCatalogAfterCommit();
         });
       }
+    } else if (value.action === 'resetName' && provider.source === 'builtin') {
+      await setProviderPresentation(providerId, { name: null });
     } else if (value.action === 'remove' && provider.source === 'builtin') {
       if (provider.connected) throwIpcError('INVALID_PARAMS', 'Disconnect the provider first');
       await setProviderPresentation(providerId, { removed: true });
@@ -3081,6 +3090,19 @@ export function registerProviderHandlers(
               });
               assertProviderMutationOwner(ownerAtIngress);
             }
+            // 展示配置损坏或不可读时只记录，不能阻断删除后的目录刷新与供应商组清理。
+            let hasCustomName = false;
+            try {
+              hasCustomName = readProviderPresentation(runtimeProviderId, { allowSideEffects: false }).name !== undefined;
+            } catch {
+              log.warn('Failed to read presentation name after provider deletion', { providerId });
+            }
+            if (hasCustomName) {
+              await setProviderPresentation(runtimeProviderId, { name: null }).catch(() => {
+                log.warn('Failed to clear presentation name after provider deletion', { providerId });
+              });
+              assertProviderMutationOwner(ownerAtIngress);
+            }
             // 在队列内尝试刷新目录；刷新失败不撤销已经提交的删除。
             // 凭证/override 的恢复只覆盖删除本身失败的场景。
             await afterChange(codexHostPrepared, commitRouteMutation);
@@ -3612,7 +3634,7 @@ export function registerProviderHandlers(
       }
     },
   );
-  return { list: modelSettingsList, presentation: modelSettingsPresentation, order: modelSettingsOrder, visibility: modelSettingsVisibility, getPrice: modelSettingsGetPrice, setPrice: modelSettingsSetPrice, resetPrice: modelSettingsResetPrice, getImageInput: modelSettingsGetImageInput, setImageInput: modelSettingsSetImageInput, getContext: modelSettingsGetContext, setCompaction: modelSettingsSetCompaction, setContext: modelSettingsSetContext, resetContext: modelSettingsResetContext, rediscover: modelSettingsRediscover,
+  return { readContextLimits: deps.readModelContextLimits ?? (() => ({})), list: modelSettingsList, presentation: modelSettingsPresentation, order: modelSettingsOrder, visibility: modelSettingsVisibility, getPrice: modelSettingsGetPrice, setPrice: modelSettingsSetPrice, resetPrice: modelSettingsResetPrice, getImageInput: modelSettingsGetImageInput, setImageInput: modelSettingsSetImageInput, getContext: modelSettingsGetContext, setCompaction: modelSettingsSetCompaction, setContext: modelSettingsSetContext, resetContext: modelSettingsResetContext, rediscover: modelSettingsRediscover,
     owner: () => { const owner = captureProviderOwnerSession(); return { dataOwnerId: owner?.dataOwnerId ?? null, ownerGeneration: owner?.generation ?? 0 }; },
     connections: {
       presets: () => deps.listPresets(),

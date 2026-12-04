@@ -85,7 +85,15 @@ export function useEnvironmentHealthAlerts({
   const [auxiliaryHealth, setAuxiliaryHealth] = useState<AuxiliaryModelHealth | null>(null);
   const [auxiliaryRoutes, setAuxiliaryRoutes] = useState<AuxiliaryModelHealthEvent[]>([]);
   const [scheduleRuns, setScheduleRuns] = useState<ScheduleSidebarIndexRun[]>([]);
-  const [worktreeRecycles, setWorktreeRecycles] = useState<WorktreeRecycleStatus[]>([]);
+  const [worktreeSnapshot, setWorktreeSnapshot] = useState<{
+    dataOwnerId: typeof dataOwnerId;
+    dataOwnerGeneration: typeof dataOwnerGeneration;
+    rows: WorktreeRecycleStatus[];
+  }>();
+  const worktreeRecycles = worktreeSnapshot &&
+    worktreeSnapshot.dataOwnerId === dataOwnerId &&
+    worktreeSnapshot.dataOwnerGeneration === dataOwnerGeneration
+    ? worktreeSnapshot.rows : undefined;
   const [dismissedFingerprints, setDismissedFingerprints] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
@@ -220,7 +228,7 @@ export function useEnvironmentHealthAlerts({
   // Load and reactively refresh paused local worktree cleanup requests without polling.
   useEffect(() => {
     if (!enabled) {
-      setWorktreeRecycles([]);
+      setWorktreeSnapshot(undefined);
       return;
     }
     const listRecycles = window.electronAPI?.worktreeRecycle?.list;
@@ -236,7 +244,9 @@ export function useEnvironmentHealthAlerts({
       inFlight = true;
       void listRecycles()
         .then((rows) => {
-          if (!disposed && Array.isArray(rows)) setWorktreeRecycles(rows);
+          if (!disposed && Array.isArray(rows)) {
+            setWorktreeSnapshot({ dataOwnerId, dataOwnerGeneration, rows });
+          }
         })
         .catch(() => {})
         .finally(() => {
@@ -302,10 +312,16 @@ export function useEnvironmentHealthAlerts({
     worktreeRecycles,
   ]);
 
-  const previousAlertFingerprints = useRef<ReadonlySet<string>>(new Set());
+  const previousAlertFingerprints = useRef<ReadonlyMap<string, EnvironmentHealthAlert['kind']>>(new Map());
   useEffect(() => {
-    const current = new Set(rawAlerts.map((alert) => alert.fingerprint));
+    const current = new Map(rawAlerts.map((alert) => [alert.fingerprint, alert.kind]));
     const previous = previousAlertFingerprints.current;
+    // Only a successful worktree read can retire a dismissed pause.
+    if (!enabled || worktreeRecycles === undefined) {
+      for (const [fingerprint, kind] of previous) {
+        if (kind === 'worktree-recycle') current.set(fingerprint, kind);
+      }
+    }
     previousAlertFingerprints.current = current;
     setDismissedFingerprints((dismissed) => {
       if (![...dismissed].some((fingerprint) => previous.has(fingerprint) && !current.has(fingerprint))) {
@@ -313,7 +329,7 @@ export function useEnvironmentHealthAlerts({
       }
       return new Set([...dismissed].filter((fingerprint) => !previous.has(fingerprint) || current.has(fingerprint)));
     });
-  }, [rawAlerts]);
+  }, [rawAlerts, enabled, worktreeRecycles]);
 
   const alerts = useMemo(
     () => filterDismissedEnvironmentHealthAlerts(rawAlerts, dismissedFingerprints),

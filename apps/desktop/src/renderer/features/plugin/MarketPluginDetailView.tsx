@@ -1,3 +1,4 @@
+import { pluginDetailTools } from './lib/ghostPluginViewModel';
 import { PluginShareButton } from './PluginShareButton';
 import { Button } from '@/components/ui/button';
 import { ErrorNotice } from '@/components/ui/error-notice';
@@ -6,7 +7,7 @@ import { PluginRecentUpdates } from './PluginRecentUpdates';
 import { PluginMoreDetails, type PluginRelatedCatalog } from './PluginMoreDetails';
 import { PluginDetailFactsSection, PluginDetailHeader, pluginPackageSizeFacts, PluginPermissionCount, ToolsSection } from './GhostPluginDetailView';
 import { PluginDetailArticle, PluginDetailPermissionRow, PluginDetailRecord, usePluginDetailLayout } from './PluginDetailRecord';
-import { PluginPermissionList, usePluginPermissionFacts, type PluginPermissionFact } from './PluginPermissionList';
+import { PluginPermissionList, usePluginDetailPermissionFacts, type PluginPermissionFact } from './PluginPermissionList';
 import { memo, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ShieldCheck } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -33,6 +34,7 @@ interface MarketPluginDetailViewProps {
    * Plugin page turns it on; a remote computer's market view is not about installs here.
    */
   showInstallProgress?: boolean;
+  showAuthorUsage?: boolean;
   onBack: () => void;
   backLabel?: string;
   relatedCatalog?: PluginRelatedCatalog;
@@ -48,6 +50,7 @@ export function MarketPluginDetailView({
   onRetry,
   busy,
   showInstallProgress = false,
+  showAuthorUsage = false,
   onBack,
   backLabel,
   relatedCatalog,
@@ -61,7 +64,7 @@ export function MarketPluginDetailView({
   const readme = 'readme' in detail ? detail.readme : undefined;
   const updates = 'updates' in detail ? detail.updates : undefined;
   const permissionItems = useMemo(() => manifest ? ghostPermissionItems(manifest) : [], [manifest]);
-  const permissions = usePluginPermissionFacts(permissionItems);
+  const permissions = usePluginDetailPermissionFacts(permissionItems, manifest);
   const layout = usePluginDetailLayout({
     id: `market:${detail.pluginId}`,
     ready: Boolean(manifest),
@@ -142,6 +145,7 @@ export function MarketPluginDetailView({
           author={pluginPresentationAuthor(detail)}
           version={detail.version}
           marketItem={detail}
+          showAuthorUsage={showAuthorUsage && Boolean(manifest) && !error}
           origin={presentationOrigin}
           publisherKind={detail.publisherKind}
           iconContainerRef={marketIcon.containerRef}
@@ -266,7 +270,7 @@ const MarketPluginDetailBody = memo(function MarketPluginDetailBody({ detail, er
         {origin === 'public' && detail.publisherKind === 'personal' ? null : (
           <PluginPublisherDescription origin={origin} kind={detail.publisherKind} />
         )}
-        {manifest?.tools ? <ToolsSection tools={manifest.tools} /> : null}
+        {manifest?.tools ? <ToolsSection tools={pluginDetailTools(manifest)} /> : null}
       </PluginDetailFactsSection>
     </PluginDetailRecord>
     </>

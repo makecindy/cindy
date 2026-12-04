@@ -50,7 +50,8 @@ export function isMacReservedShortcut(input: ReservedShortcutInput): boolean {
     return input.code === 'KeyZ' || input.code === 'Equal';
   }
   if (commandAlt) {
-    return input.code === 'KeyH'; // hideOthers
+    // ⌥⌘H 隐藏其他; ⌥⌘D 显示/隐藏程序坞 (系统全局拦截)
+    return input.code === 'KeyH' || input.code === 'KeyD';
   }
   if (commandCtrl) {
     return input.code === 'KeyF'; // togglefullscreen

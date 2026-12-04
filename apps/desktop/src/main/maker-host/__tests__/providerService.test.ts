@@ -13,6 +13,27 @@ import type { XdOrgIdentity } from '../../../shared/xdOrg.js';
 const bundledCatalog = () => BUNDLED_CATALOG;
 
 describe('createProviderService', () => {
+  // G7, unit: picker preflight used to join upstream discovery even on read-only
+  // calls. Existing snapshot tests omitted the picker. A pending refresh must leave
+  // the current model visible, including when a caller supplies a discovery hint.
+  it('returns the read-only picker snapshot without joining its pending pool refresh', async () => {
+    let release!: () => void;
+    const upstream = new Promise<void>(resolve => { release = resolve; });
+    const service = createProviderService({
+      getCatalog: bundledCatalog,
+      refreshPickerPools: () => upstream,
+      connection: { xd: () => true, anthropic: () => false, openai: () => true, xai: () => false },
+    });
+    let rows: Awaited<ReturnType<typeof service.listProviders>> | undefined;
+    const read = service.listProviders({ allowSideEffects: false, waitForDiscovery: true,
+      picker: { scope: 'available' } }).then(value => { rows = value; });
+    try {
+      await vi.waitFor(() => expect(rows?.find(p => p.id === 'openai')?.connected).toBe(true));
+    } finally {
+      release();
+      await read;
+    }
+  });
   // Unit, #10223: successful catalog transport does not mean every native read
   // succeeded. Model discovery can fail with authentication still connected;
   // explicit failure evidence, rather than connection state, drives recovery.

@@ -329,16 +329,36 @@ Claude 保留官方 `subscriptionType` 与 `planTier`，另存可选 `planDispla
   Anthropic 保持窗口准入；重置卡提前唤醒仍须确认实际账号的套餐额度恢复。实现与回归见
   `subscription-accounts/runtime.ts`、`provider-group/usage.ts`、`subscription-accounts/__tests__/runtime.test.ts`
   及 `provider-group/__tests__/router.usage.test.ts`。
+- **Claude Extra Usage / Usage credits 防静默消耗与暂停／移出即时生效（2026-12-04 事故修复）**：
+  - 开启 Extra Usage / Usage credits 的 Claude 订阅账号在 5 小时、7 天或分模型周窗口达到 100%（剩余 0%）后，
+    Anthropic 不会返回 HTTP 429，而是静默按量扣减付费 credits。为杜绝未经用户允许静默烧钱：
+    1. 解析 SDK `rate_limit_event` 时同时识别 `isUsingOverage` / `overageInUse` / `rateLimitType='overage'` 及
+       `status='rejected'` 附带 `overageStatus` 的超额计费状态（`usingOverage`）；当实时事件报告窗口达 100% 且未以 `rejected` 拒流时，
+       `mergeHeaderWindow` 不得用较早的 `<100%` OAuth 端点快照掩盖 100% 耗尽信号。
+    2. `claudeAccountUsageLimit` 在任意有效的适用窗口达到 100% 或 `usingOverage === true` 时即判定 `limited: true`；
+       已知关联窗口到达重置时刻后，旧的超额标记不再拦截，也不随仅更新窗口的新事件续期。
+    3. 本机多账号池与未建池的单账号 Claude 运行时（含本机与远端托管／分享的存活会话句柄）在每次派发新回合前均实时核对缓存可信额度：
+       一旦套餐窗口耗尽即直接抛出 `[SUBSCRIPTION_ACCOUNT_LIMITED]`（携带已知重置时刻），自动切往同池或组内其他尚有套餐额度的账号／电脑，
+       无替补时停下等待重置，绝不在存活句柄上继续向 Anthropic 发请求烧 credits。
+  - 订阅账号池内暂停或移出任意账号后，本机、同账号远端与分享托管会话均在下一轮立即拦截（抛出 `[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]`），
+    `canSwitchHostedSubscriptionAccount` 与直连 `direct-switch` 同机换号同时识别 `paused` 与已移出（`unavailable`）账号，
+    有其他可用账号时自动交接换号，无可用账号时明确报错停止，无需用户手动切模型。
+    （上述规则只收紧 Claude 套餐耗尽与所有池账号的暂停／移出，不影响下方 ChatGPT 的 credits 兜底约定。）
 - **ChatGPT 套餐用完先换号（2026-11-24 用户裁决）**：用户反馈一个供应商里两个 ChatGPT 账号，套餐周额度
   明显到 0% 的那个仍在接新任务、已有任务也一直留在上面花 credits，另一个账号还剩 49%。credits 只作最后手段：
   - 新分配按原策略、并发上限、权重和冷却选择账号，用**可信快照**（10 分钟内）确认该模型的套餐窗口是否用完。
     如果找不到能接任务的套餐账号，先等已在进行且可能改变选号结果的额度读取，每次读完重新选号；
-    仍无可接账号时才将套餐用完的账号纳入选择，由上游判断能否使用 credits。
+    **2026-12-01 收紧（用户裁决）**：只要同池仍有已认证、未暂停且套餐尚有余量的账号（仅因达到并发上限 `SUBSCRIPTION_ACCOUNTS_FULL` 或短暂过载冷却而暂时不能接），**绝不**把任务回退给套餐已用完的账号去烧 credits，避免把新任务永久钉在花 credits 的旧号上；只有当池内所有未暂停且未认证失效的账号套餐均已用完或触发限额冷却时，才将套餐用完的账号纳入 credits 兜底，由上游判断能否使用 credits。
+    混合池中的按量 API Key 不参与套餐额度保护；没有剩余套餐额度时，按量 API Key 满并发不会阻止可用账号使用 Credits 兜底。
   - 已绑定任务在发送前（含新开原生会话与同账号远程 Agent 的 `blocked`／`switchAvailable` 判断）把「套餐用完」也当作
     需要换号，但只换到套餐还有余量的账号；其他账号也都用完、满载或不可用时留在原账号，照常交给上游用 credits，
-    不为换到另一个只能花 credits 的账号丢掉原生上下文。登录失效、真实失败冷却等不能用的情况仍可换到 credits 账号。
+    不为换到另一个只能花 credits 的账号丢掉原生上下文。登录失效、真实失败冷却等不能用的情况仍可换到 credits 账号（但同样在存在套餐尚有余量、仅满载或短暂过载冷却的兄弟账号时不退回 credits）。
+    补充（2026-12-01）：有套餐余量的兄弟账号刚发生上游过载（如 `at capacity` / 529）时，其 2 分钟短冷却期满后
+    允许新任务与不可用换号探测，但在观察期（首次 15 分钟、重复过载指数退避至 60 分钟，任意一次正常回合成功即解除）
+    内不作为「套餐用完」主动迁回的目标，避免 credits 账号与持续过载账号每 2 分钟来回换号并反复重建原生上下文。
   - 运行中的回合不打断：套餐在回合中途用完时继续由上游判断，下一次发送前再换号。
-  - 额度未知不算用完；供应商组看到的整池投影仍不按套餐窗口拦截（池内有 credits 账号就算有容量），
+  - 额度未知不算用完；供应商组看到的整池投影仍不按套餐窗口拦截（池内有 credits 账号就算有容量，但同样遵守上述并发/过载保护），
+    自定义模型组查询池余量时，保留符合准入的按量 API Key，并排除套餐用完的订阅账号所提供的 Credits 兜底。
     上游的准入判断与真实失败冷却不变。
   沿用既有字段与通道：执行电脑对 ChatGPT 账号的 `blocked` 取值范围变大，`switchAvailable` 仍是真实选号准入的只读结果；
   旧控制端两者都为真才交接，行为一致；新控制端连旧执行电脑时旧端不报套餐用完，保持原行为。官方与自建中转无需适配。

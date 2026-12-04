@@ -53,8 +53,8 @@ export interface RemoteSession {
   fastMode: boolean | 'ultrafast';
   /** Temporary host runtime route; optional for older controlled Desktop versions. */
   runtimeGeneration?: number;
-  runtimeBaseline?: RemoteSessionRuntimeProfile;
-  runtimeEffective?: RemoteSessionRuntimeProfile;
+  runtimeBaseline?: RemoteSessionRuntimeProfile | null;
+  runtimeEffective?: RemoteSessionRuntimeProfile | null;
   runtimePending?: RemoteSessionRuntimePending | null;
   /** 计划模式一级开关(#494,与 permissionMode 正交)。被控端 sessionToCamel 带出,
    *  一次性消耗(plan_mode_changed)后经 sessions:patched 回流置 false;老被控端缺省。 */
@@ -155,6 +155,8 @@ export interface RemoteSession {
    *  createSession 还没确认,会话页据此禁发(输入可编辑存草稿)、syncSession 守卫
    *  跳过 NOT_FOUND。fresh 对象来自服务器,天然无此标记,权威 upsert 后自净。 */
   pendingLocalCreation?: boolean;
+  /** A phone-only preview until its host confirms creation. Never belongs in the cold task list. */
+  creationPreviewOnly?: boolean;
   /** Local retry state for a side chat whose fork has not been acknowledged. */
   sideChatCreationError?: 'session.sideChat.unsupported' | 'session.sideChat.waitForReply' | 'session.sideChat.createFailed';
 }
@@ -167,6 +169,12 @@ export interface RemoteSessionModelGroupBinding {
   isSourceRoute?: true;
   autoSwitch: boolean;
   pendingSwitch?: true;
+  /** 用户在本任务内手动调过思考强度；发前/换源时沿用目标档位（不支持时就近钳位）。 */
+  taskEffort?: true;
+  /** 用户手动选定的目标思考强度（多跳换源时按原目标就近钳位）。 */
+  taskEffortLevel?: string;
+  /** 路由处于 pendingSwitch 延迟选源态时用户已选的思考强度。 */
+  deferredEffort?: string;
 }
 
 export interface RemoteSessionRuntimeProfile {
