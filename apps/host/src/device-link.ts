@@ -1615,6 +1615,20 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       return { ok: false, code: 'UNSUPPORTED_CAPABILITY' };
     },
   });
+  let delegatedToDaemon = false;
+  let daemonInboundBridgeAttached = false;
+  let daemonEdgeStatus: { connected: boolean; issue: string | null; selfDeviceId: string | null } | null = null;
+  const getEffectiveSelfDeviceId = (): string | null => {
+    if (!current() || !deps.canRegister()) return null;
+    if (delegatedToDaemon) {
+      if (!daemonInboundBridgeAttached || !daemonEdgeStatus?.connected) return null;
+      const daemonSelfId = daemonEdgeStatus.selfDeviceId;
+      return typeof daemonSelfId === 'string' && daemonSelfId.trim()
+        ? daemonSelfId.trim()
+        : null;
+    }
+    return client.getSelfDeviceId() ?? null;
+  };
   const hostResumableTransfer = createResumableFileTransferHost({
     captureOwner: () => ({
       ownerKey: activeOwnerScopeKey(),
@@ -1623,7 +1637,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       current,
     }),
     validateWorkdir: createLocalAuthorizedTransferWorkdirValidator({
-      getSelfDeviceId: () => client.getSelfDeviceId(),
+      getSelfDeviceId: getEffectiveSelfDeviceId,
     }),
   });
   dispatch.setResumableFileTransferRemoteHandler({
@@ -2196,9 +2210,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     await settings.updateDeviceLinkSetting('revokedControllers', ids => [...new Set([...ids, deviceId])]);
     access.noteControllerAccessDenied(deviceId); dispatch.purgeRevokedController(deviceId);
   }
-  let delegatedToDaemon = false;
-  let daemonInboundBridgeAttached = false;
-  let daemonEdgeStatus: { connected: boolean; issue: string | null } | null = null;
   const decodeJwtExpMs = (token: string): number | undefined => {
     const parts = token.split('.');
     if (parts.length < 2) return undefined;
@@ -2377,9 +2388,13 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         daemonInboundBridgeAttached = true;
       }
     },
-    setDaemonEdgeStatus(edge: { connected: boolean; issue: string | null }) {
+    setDaemonEdgeStatus(edge: { connected: boolean; issue: string | null; selfDeviceId?: string | null }) {
       const wasConnected = daemonEdgeStatus?.connected === true;
-      daemonEdgeStatus = edge;
+      daemonEdgeStatus = {
+        connected: edge.connected,
+        issue: edge.issue,
+        selfDeviceId: edge.selfDeviceId ?? null,
+      };
       if (delegatedToDaemon && daemonInboundBridgeAttached && wasConnected && !edge.connected) {
         dispatch.noteDaemonEdgeOffline();
       }

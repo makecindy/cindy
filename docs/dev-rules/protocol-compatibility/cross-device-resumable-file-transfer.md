@@ -34,6 +34,7 @@
 - **双向兼容**：
   - 新控制端仅在对端声明 `clipboardFiles: true` 时发送 `acceptFiles: true` 或触发本地剪贴板文件上传；连接旧被控端时行为与既有文本/图片同步完全一致，不发送新字段。
   - 旧控制端不会发送 `acceptFiles: true`，新被控端遇到纯文件剪贴板仍按既有语义返回 `CLIPBOARD_UNSUPPORTED`，既有文字/HTML/RTF/URL/PNG 同步零改动。
+  - **独立 Remote Daemon 模式降级**：独立 daemon（`apps/remote-daemon/src/remoteDesktopService.ts`）当前在 `RemoteDesktopCapabilities` 中不声明 `clipboardFiles`，因此即使控制端与被控端均已升级，被控端处于独立 daemon 委托模式时，远控文件剪贴板仍按能力位降级，不触发剪贴板文件交接。
   - 剪贴板令牌绑定远控 `lease` 与同账号 `peer`，租约结束、切号或过期立即作废。
 
 ## 4. 自建中转同步维护与影响说明

@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter, once } from 'node:events';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { register as registerTsRequire } from 'tsx/cjs/api';
 import WebSocket, { WebSocketServer } from 'ws';
@@ -16,7 +16,7 @@ import { eq, getTableColumns, getTableName } from 'drizzle-orm';
 import {
   DL_TELEGRAM_SET_ONLINE_CHANNEL, DL_TELEGRAM_STATUS_CHANNEL,
   REMOTE_RESOURCE_INVOKE_CHANNEL, REMOTE_RESOURCE_MANIFEST_CHANNEL, REMOTE_RESOURCE_PROTOCOL_VERSION,
-  REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_GET_CHANNEL, SSH_ACCESS_CHANNEL, WOL_WAKE_CHANNEL, botGroupViewTopic,
+  REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_GET_CHANNEL, RESUMABLE_FILE_TRANSFER_CHANNEL, SSH_ACCESS_CHANNEL, WOL_WAKE_CHANNEL, botGroupViewTopic,
 } from '@cindy/device-link';
 import { BOT_SETTINGS_ACTION_ID, BOT_SETTINGS_PROTOCOL_VERSION } from '../../desktop/src/shared/botRemoteSettings.ts';
 import { CLOUD_IM_SETTINGS_CHANNEL } from '../../desktop/src/shared/cloudImSettings.ts';
@@ -5154,4 +5154,244 @@ test('Host discards late WOL profile reply started from a partial official direc
     'expected late profile reply from partial official directory to be discarded after complete official directory removal',
   );
   await host.stop();
+});
+
+/*
+ * Test value (engineering-conventions §3.2)
+ * - Basis: PR #15382 review — when the independent Remote Daemon takes over before Host's embedded DeviceLinkClient
+ *   completes its first handshake, Host must authorize local `device:<daemonSelfDeviceId>:<dir>` workdirs in both
+ *   upload and download directions using the daemon's selfDeviceId, while still failing closed when device or account
+ *   identity is unknown or disconnected.
+ * - Production entry: createHostDeviceLink + setDaemonEdgeStatus + setDelegatedToDaemon + dispatchDaemonBusinessInvoke.
+ * - Coverage gap: prior Host transfer tests only ran via the embedded client (where client.getSelfDeviceId() was set).
+ * - Minimal failing input: delegating to daemon before embedded handshake and invoking RESUMABLE_FILE_TRANSFER_CHANNEL
+ *   for a workdir authorized only under `device:<daemonSelfDeviceId>:<dir>` previously failed with FILE_TRANSFER_DENIED.
+ * - Tier: integration (real createHostDeviceLink, in-memory SQLite DB, temp profile/workdir, no external network).
+ */
+test('host resumable file transfer authorizes local device workdirs bidirectionally when daemon takes over before embedded handshake and fails closed on unknown identity', async t => {
+  const prevDb = getCurrentDbClientSnapshot();
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-daemon-transfer-'));
+  const profile = path.join(root, 'profile');
+  const authorizedDir = path.join(root, 'daemon-authorized-project');
+  const otherDeviceDir = path.join(root, 'other-device-project');
+  fs.mkdirSync(profile, { recursive: true });
+  fs.mkdirSync(authorizedDir, { recursive: true });
+  fs.mkdirSync(otherDeviceDir, { recursive: true });
+
+  configureAppDataDir(profile);
+  configureHostOwner({ userDataDir: profile, ownerId: 'daemon-transfer-owner' });
+
+  const sqlite = new Database(':memory:');
+  sqlite.exec(`
+    CREATE TABLE sessions (
+      id TEXT PRIMARY KEY,
+      working_dir TEXT,
+      project_dir TEXT,
+      remote_host_id TEXT,
+      agent_device_id TEXT,
+      status TEXT NOT NULL DEFAULT 'active',
+      extra_dirs TEXT,
+      writable_dirs TEXT
+    );
+    CREATE TABLE orca_workers (
+      session_id TEXT PRIMARY KEY,
+      execution_device_id TEXT
+    );
+  `);
+  const db = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite) });
+  setCurrentDbClient(db, 'daemon-transfer-owner');
+
+  const daemonSelfId = 'daemon-host-dev-1';
+  const projectDirsPath = ownerScopedUserDataPath('project-directories.json');
+  fs.mkdirSync(path.dirname(projectDirsPath), { recursive: true });
+  fs.writeFileSync(
+    projectDirsPath,
+    JSON.stringify({
+      directories: {
+        [`device:${daemonSelfId}:${authorizedDir}`]: [],
+        [`device:other-host-dev:${otherDeviceDir}`]: [],
+      },
+    }),
+    'utf8',
+  );
+
+  let canRegisterFlag = true;
+  let daemonOnline = true;
+  const host = createHostDeviceLink({
+    profileDir: profile,
+    worktree: createHostWorktreeLifecycle(profile),
+    version: 'test',
+    sessionInTurn: () => false,
+    // Deliberately unreachable: embedded DeviceLinkClient never handshakes, so client.getSelfDeviceId() stays null.
+    getWsUrl: () => 'ws://127.0.0.1:1',
+    getToken: async () => 'synthetic-host',
+    canRegister: () => canRegisterFlag,
+    invoke: async () => ({ status: 404, body: {} }),
+    subscribe: () => () => {},
+    createRuntimeSession: async () => { throw new Error('unused'); },
+    closeRuntimeSession: async () => {},
+  });
+
+  t.after(async () => {
+    await host.stop();
+    if (prevDb?.client) setCurrentDbClient(prevDb.client, prevDb.ownerKey);
+    else clearCurrentDbClient(db);
+    sqlite.close();
+    commitVolatileAppSession('signed-out', null, true);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  // Daemon takes over BEFORE embedded client ever connects or receives a selfDeviceId.
+  host.setDaemonEdgeStatus({ connected: true, issue: null, selfDeviceId: daemonSelfId });
+  host.setDelegatedToDaemon(
+    true,
+    () => {},
+    {
+      isOnline: () => daemonOnline,
+      getConnectionEpoch: () => 1,
+      getPeerLinkGeneration: () => 1,
+      sendPush: () => {},
+    },
+  );
+  await host.setEnabled(true);
+  host.handleDaemonInboundLinkAccepted({
+    srcDeviceId: 'controller-desktop',
+    connectionEpoch: 1,
+    linkGeneration: 1,
+    controllerName: 'Desktop',
+    capabilities: [],
+  });
+
+  const callTransfer = (req) =>
+    host.dispatchDaemonBusinessInvoke('controller-desktop', RESUMABLE_FILE_TRANSFER_CHANNEL, [req]);
+
+  // 1. Upload direction: controller uploads a file into the `device:<daemonSelfId>:<dir>` workdir.
+  const payload = Buffer.from('daemon-first bidirectional resumable transfer payload\n', 'utf8');
+  const payloadSha = createHash('sha256').update(payload).digest('hex');
+  const upInit = await callTransfer({
+    action: 'init',
+    direction: 'upload',
+    fileName: 'daemon-note.txt',
+    size: payload.length,
+    sha256: payloadSha,
+    target: { kind: 'workdir', workdir: authorizedDir },
+    conflictPolicy: 'rename',
+  });
+  assert.equal(upInit.direction, 'upload');
+  assert.ok(upInit.transferId);
+
+  const upChunk = await callTransfer({
+    action: 'chunk',
+    transferId: upInit.transferId,
+    offset: 0,
+    data: payload.toString('base64'),
+    chunkSha256: payloadSha,
+  });
+  assert.equal(upChunk.receivedBytes, payload.length);
+
+  const upDone = await callTransfer({
+    action: 'finalize',
+    transferId: upInit.transferId,
+  });
+  assert.equal(upDone.sha256, payloadSha);
+  const landedPath = path.join(authorizedDir, upDone.fileName);
+  assert.equal(fs.readFileSync(landedPath, 'utf8'), payload.toString('utf8'));
+
+  // 2. Download direction: controller downloads the file back from the same daemon-authorized workdir.
+  const dlInit = await callTransfer({
+    action: 'init',
+    direction: 'download',
+    source: { kind: 'workdir', workdir: authorizedDir, relPath: upDone.fileName },
+  });
+  assert.equal(dlInit.direction, 'download');
+  assert.equal(dlInit.size, payload.length);
+  assert.equal(dlInit.sha256, payloadSha);
+
+  const dlChunk = await callTransfer({
+    action: 'chunk',
+    transferId: dlInit.transferId,
+    offset: 0,
+    length: payload.length,
+  });
+  assert.equal(Buffer.from(dlChunk.data, 'base64').toString('utf8'), payload.toString('utf8'));
+  assert.equal(dlChunk.eof, true);
+  await callTransfer({ action: 'finalize', transferId: dlInit.transferId });
+
+  // 3. Another device's project key stays denied even while daemon selfDeviceId is known.
+  await assert.rejects(
+    callTransfer({
+      action: 'init',
+      direction: 'upload',
+      fileName: 'blocked.txt',
+      size: payload.length,
+      sha256: payloadSha,
+      target: { kind: 'workdir', workdir: otherDeviceDir },
+    }),
+    /FILE_TRANSFER_DENIED|unauthorized|not authorized/i,
+  );
+
+  // 4. Fail-closed when daemon selfDeviceId is unknown (null): both upload and download reject.
+  host.setDaemonEdgeStatus({ connected: true, issue: null, selfDeviceId: null });
+  await assert.rejects(
+    callTransfer({
+      action: 'init',
+      direction: 'upload',
+      fileName: 'unknown-dev.txt',
+      size: payload.length,
+      sha256: payloadSha,
+      target: { kind: 'workdir', workdir: authorizedDir },
+    }),
+    /FILE_TRANSFER_DENIED|unauthorized|not authorized/i,
+  );
+  await assert.rejects(
+    callTransfer({
+      action: 'init',
+      direction: 'download',
+      source: { kind: 'workdir', workdir: authorizedDir, relPath: upDone.fileName },
+    }),
+    /FILE_TRANSFER_DENIED|unauthorized|not authorized/i,
+  );
+
+  // 5. Fail-closed when daemon edge is disconnected (even if selfDeviceId lingers).
+  daemonOnline = false;
+  host.setDaemonEdgeStatus({ connected: false, issue: null, selfDeviceId: daemonSelfId });
+  await assert.rejects(
+    callTransfer({
+      action: 'init',
+      direction: 'download',
+      source: { kind: 'workdir', workdir: authorizedDir, relPath: upDone.fileName },
+    }),
+    /FILE_TRANSFER_DENIED|LINK_NOT_OPEN|NOT_CONNECTED|unauthorized|not authorized/i,
+  );
+
+  // 6. Fail-closed when account registration status is unavailable (`canRegister() === false`).
+  daemonOnline = true;
+  host.setDaemonEdgeStatus({ connected: true, issue: null, selfDeviceId: daemonSelfId });
+  host.handleDaemonInboundLinkAccepted({
+    srcDeviceId: 'controller-desktop',
+    connectionEpoch: 2,
+    linkGeneration: 2,
+    controllerName: 'Desktop',
+    capabilities: [],
+  });
+  canRegisterFlag = false;
+  await assert.rejects(
+    callTransfer({
+      action: 'init',
+      direction: 'upload',
+      fileName: 'signed-out.txt',
+      size: payload.length,
+      sha256: payloadSha,
+      target: { kind: 'workdir', workdir: authorizedDir },
+    }),
+    /FILE_TRANSFER_DENIED|REMOTE_DISABLED|unauthorized|not authorized/i,
+  );
+  await assert.rejects(
+    callTransfer({
+      action: 'init',
+      direction: 'download',
+      source: { kind: 'workdir', workdir: authorizedDir, relPath: upDone.fileName },
+    }),
+    /FILE_TRANSFER_DENIED|REMOTE_DISABLED|unauthorized|not authorized/i,
+  );
 });

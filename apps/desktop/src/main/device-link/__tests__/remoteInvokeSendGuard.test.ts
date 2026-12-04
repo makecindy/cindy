@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
-import { DeviceLinkError, FILE_PEER_CHANNEL, ProviderShareScopeChangedError, parseProviderSharePeer, providerShareHostPeer, type DeviceLinkClient } from '@cindy/device-link';
+import { DeviceLinkError, FILE_PEER_CHANNEL, RESUMABLE_FILE_TRANSFER_CHANNEL, ProviderShareScopeChangedError, parseProviderSharePeer, providerShareHostPeer, type DeviceLinkClient } from '@cindy/device-link';
 import { ServerApiError } from '../../serverApiClient';
 import { ensureInvokeLinkReady, invokeWithClosedLinkRecovery } from '../linkRecovery';
 import { RemoteAgentRunClient, RemoteAgentPoller, remoteAgentInvoker } from '../../remote-agent/controller/runClient';
@@ -28,7 +28,7 @@ type PeerInvoke = (peer: string, channel: string, args: unknown[]) => Promise<un
 function loadAdapters(overrides: Record<string, unknown>) {
   const epochs = overrides.openLinkCloseEpochs as Map<string, number> ?? new Map<string, number>();
   const dependencies = {
-    DeviceLinkError, ServerApiError, FILE_PEER_CHANNEL, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
+    DeviceLinkError, ServerApiError, FILE_PEER_CHANNEL, RESUMABLE_FILE_TRANSFER_CHANNEL, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
     parseProviderSharePeer, providerShareHostPeer,
     parseProviderShareAgentDeviceId: (id: string) => id.startsWith('share:') ? id.slice(6) : null,
     findReceivedShareForExecution: () => null,
@@ -401,6 +401,57 @@ it.each([false, true])('never reopens a link for late file cleanup (ready=%s)', 
   expect(online).not.toHaveBeenCalled();
   expect(reopen).not.toHaveBeenCalled();
 });
+
+// Test value (engineering-conventions §3.2)
+// - Basis: PR #15382 review — cancelling or clearing a failed resumable transfer must never reopen a user-closed device link.
+// - Coverage gap: the existing-link cleanup test only exercised FILE_PEER_CHANNEL close in embedded mode, not RESUMABLE_FILE_TRANSFER_CHANNEL cancel across embedded and daemon modes.
+// - Minimal failing input: disconnecting a peer with closeRemoteLink and sending RESUMABLE_FILE_TRANSFER_CHANNEL { action: 'cancel' } previously fell through to openRemoteLink.
+// - Tier: unit (real production remoteInvoke + closeRemoteLink adapter, no IO).
+it.each(['embedded', 'daemon'] as const)(
+  'uses existing link for resumable transfer cancel and never reopens after close (%s mode)',
+  async (mode) => {
+    const online = vi.fn();
+    const reopen = vi.fn();
+    let embeddedReady = mode === 'embedded';
+    const daemonLinks = new Set<string>(mode === 'daemon' ? ['host'] : []);
+    const embeddedInvoke = vi.fn(async () => ({ ok: true, result: { ok: true, state: 'cancelled' } }));
+    const daemonInvoke = vi.fn(async () => ({ ok: true, result: { ok: true, state: 'cancelled' } }));
+    const daemonClose = vi.fn();
+    const { remoteInvoke, closeRemoteLink } = loadAdapters({
+      ensureOnlineForRequest: online,
+      openRemoteLink: reopen,
+      isDelegatedToLiveDaemon: () => mode === 'daemon',
+      daemonOutboundLinks: daemonLinks,
+      invokeOutboundViaRemoteDaemon: daemonInvoke,
+      closeOutboundLinkViaRemoteDaemon: daemonClose,
+      client: {
+        isLinkReady: () => embeddedReady,
+        invoke: embeddedInvoke,
+        closeLink: vi.fn(() => { embeddedReady = false; }),
+      },
+    });
+
+    // Existing link is open: cancel succeeds directly over the existing link without reopening.
+    await expect(
+      remoteInvoke('host', RESUMABLE_FILE_TRANSFER_CHANNEL, [{ action: 'cancel', transferId: 'tx-open' }]),
+    ).resolves.toEqual({ ok: true, result: { ok: true, state: 'cancelled' } });
+    expect(embeddedInvoke).toHaveBeenCalledTimes(mode === 'embedded' ? 1 : 0);
+    expect(daemonInvoke).toHaveBeenCalledTimes(mode === 'daemon' ? 1 : 0);
+    expect(online).not.toHaveBeenCalled();
+    expect(reopen).not.toHaveBeenCalled();
+
+    // User closes the link: subsequent cancel / clearFinished cleanup rejects with LINK_NOT_OPEN and never reopens.
+    closeRemoteLink('host');
+    if (mode === 'daemon') expect(daemonClose).toHaveBeenCalledWith('host', 'user');
+    await expect(
+      remoteInvoke('host', RESUMABLE_FILE_TRANSFER_CHANNEL, [{ action: 'cancel', transferId: 'tx-closed' }]),
+    ).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+    expect(embeddedInvoke).toHaveBeenCalledTimes(mode === 'embedded' ? 1 : 0);
+    expect(daemonInvoke).toHaveBeenCalledTimes(mode === 'daemon' ? 1 : 0);
+    expect(online).not.toHaveBeenCalled();
+    expect(reopen).not.toHaveBeenCalled();
+  },
+);
 
 // The direct connection keeps this invoke and calls it later from timers (idle close),
 // where `void invoke(...).catch(() => {})` only absorbs rejections. A synchronous throw
