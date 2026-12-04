@@ -189,4 +189,49 @@ describe('claudeBehaviorFlagsForSpawn', () => {
       fs.rmSync(home, { recursive: true, force: true });
     }
   });
+
+  // 回归（PR #15449 Greptile P2）：默认 ~/.claude/settings.json 与当前账号 CLAUDE_CONFIG_DIR
+  // 取值相反（或当前账号未配置）时，必须只读取当前账号目录，不得把默认目录的 "0" 串进当前账号。
+  it('reads overrides from the active CLAUDE_CONFIG_DIR instead of leaking ~/.claude/settings.json', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-claude-config-dir-'));
+    try {
+      const home = path.join(root, 'home');
+      const accountDir = path.join(root, 'account-work');
+      const unsetAccountDir = path.join(root, 'account-clean');
+      fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
+      fs.mkdirSync(accountDir, { recursive: true });
+      fs.mkdirSync(unsetAccountDir, { recursive: true });
+
+      fs.writeFileSync(
+        path.join(home, '.claude', 'settings.json'),
+        JSON.stringify({ env: { CLAUDE_CODE_ENABLE_TODO_TOOLS: '0', ENABLE_TOOL_SEARCH: 'false' } }),
+      );
+      fs.writeFileSync(
+        path.join(accountDir, 'settings.json'),
+        JSON.stringify({ env: { CLAUDE_CODE_ENABLE_TODO_TOOLS: '1', ENABLE_TOOL_SEARCH: 'true' } }),
+      );
+
+      // 默认目录与当前账号取值相反：以当前账号目录为准。
+      expect(readUserTodoToolsOverride({}, home)).toBe('0');
+      expect(readUserTodoToolsOverride({}, home, accountDir)).toBe('1');
+      expect(readUserToolSearchOverride({}, home, accountDir)).toBe('true');
+
+      // 当前账号目录未配置该键时回落默认（undefined → '1'），绝不串读 ~/.claude 的 '0'。
+      expect(readUserTodoToolsOverride({}, home, unsetAccountDir)).toBeUndefined();
+      expect(readUserToolSearchOverride({}, home, unsetAccountDir)).toBeUndefined();
+
+      // 反向验证：默认目录为 '1'、当前账号为 '0' 时，尊重当前账号关闭。
+      fs.writeFileSync(
+        path.join(home, '.claude', 'settings.json'),
+        JSON.stringify({ env: { CLAUDE_CODE_ENABLE_TODO_TOOLS: '1' } }),
+      );
+      fs.writeFileSync(
+        path.join(accountDir, 'settings.json'),
+        JSON.stringify({ env: { CLAUDE_CODE_ENABLE_TODO_TOOLS: '0' } }),
+      );
+      expect(readUserTodoToolsOverride({}, home, accountDir)).toBe('0');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

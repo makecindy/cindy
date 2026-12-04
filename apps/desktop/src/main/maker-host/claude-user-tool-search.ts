@@ -66,9 +66,14 @@ function normalizeByPattern(value: unknown, pattern: RegExp): string | undefined
   return pattern.test(trimmed) ? trimmed.toLowerCase() : undefined;
 }
 
-function readClaudeSettingsEnv(homeDir: string): Record<string, unknown> | undefined {
+function resolveClaudeConfigDir(homeDir: string, configDir?: string): string {
+  const trimmed = configDir?.trim();
+  return trimmed || path.join(homeDir, '.claude');
+}
+
+function readClaudeSettingsEnv(configDir: string): Record<string, unknown> | undefined {
   try {
-    const raw = fs.readFileSync(path.join(homeDir, '.claude', 'settings.json'), 'utf8');
+    const raw = fs.readFileSync(path.join(configDir, 'settings.json'), 'utf8');
     const text = raw.startsWith('\uFEFF') ? raw.slice(1) : raw;
     const parsed: unknown = JSON.parse(stripJsonc(text));
     const settingsEnv = (parsed as { env?: unknown } | null)?.env;
@@ -83,20 +88,25 @@ function readClaudeSettingsEnv(homeDir: string): Record<string, unknown> | undef
 export function readUserToolSearchOverride(
   env: NodeJS.ProcessEnv = process.env,
   homeDir: string = os.homedir(),
+  configDir?: string,
 ): string | undefined {
   const fromEnv = normalizeByPattern(env.ENABLE_TOOL_SEARCH, TOOL_SEARCH_VALUE);
   if (fromEnv) return fromEnv;
-  return normalizeByPattern(readClaudeSettingsEnv(homeDir)?.ENABLE_TOOL_SEARCH, TOOL_SEARCH_VALUE);
+  return normalizeByPattern(
+    readClaudeSettingsEnv(resolveClaudeConfigDir(homeDir, configDir))?.ENABLE_TOOL_SEARCH,
+    TOOL_SEARCH_VALUE,
+  );
 }
 
 export function readUserTodoToolsOverride(
   env: NodeJS.ProcessEnv = process.env,
   homeDir: string = os.homedir(),
+  configDir?: string,
 ): string | undefined {
   const fromEnv = normalizeByPattern(env.CLAUDE_CODE_ENABLE_TODO_TOOLS, BOOLEAN_ENV_VALUE);
   if (fromEnv) return fromEnv;
   return normalizeByPattern(
-    readClaudeSettingsEnv(homeDir)?.CLAUDE_CODE_ENABLE_TODO_TOOLS,
+    readClaudeSettingsEnv(resolveClaudeConfigDir(homeDir, configDir))?.CLAUDE_CODE_ENABLE_TODO_TOOLS,
     BOOLEAN_ENV_VALUE,
   );
 }

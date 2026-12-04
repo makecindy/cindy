@@ -219,11 +219,13 @@ it('never treats a retired independent Claude account as a connected subscriptio
     readToolSearchOverride.mockReturnValue('true');
     readTodoToolsOverride.mockReturnValue('0');
     const custom = { credentialMode: 'provider-oauth', sessionProviderId: 'openrouter-custom' };
-    expect(flags({ ...custom, spawnMode: 'local' } as never))
+    expect(flags({ ...custom, spawnMode: 'local', claudeConfigDir: '/tmp/account-work' } as never))
       .toMatchObject({ ENABLE_TOOL_SEARCH: 'true', CLAUDE_CODE_ENABLE_TODO_TOOLS: '0' });
+    expect(readToolSearchOverride).toHaveBeenLastCalledWith(process.env, undefined, '/tmp/account-work');
+    expect(readTodoToolsOverride).toHaveBeenLastCalledWith(process.env, undefined, '/tmp/account-work');
     readToolSearchOverride.mockClear();
     readTodoToolsOverride.mockClear();
-    expect(flags({ ...custom, spawnMode: 'remote' } as never))
+    expect(flags({ ...custom, spawnMode: 'remote', claudeConfigDir: '/tmp/account-work' } as never))
       .toMatchObject({ ENABLE_TOOL_SEARCH: 'false', CLAUDE_CODE_ENABLE_TODO_TOOLS: '1' });
     expect(readToolSearchOverride).not.toHaveBeenCalled();
     expect(readTodoToolsOverride).not.toHaveBeenCalled();
