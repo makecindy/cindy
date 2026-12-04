@@ -1732,10 +1732,10 @@ function ExpandedView({
   );
 
   const taskCreatorIndex = useTaskCreatorIndex();
-  const { hideAutomations, hideTaskCreated, creators, lastActivity } = filter;
+  const { hideAutomations, hideIm, hideTaskCreated, creators, lastActivity } = filter;
   const filterTaskSessions = useCallback(
-    (source: Session[]) => filterSidebarTasks(source, { hideAutomations, hideTaskCreated, creators, lastActivity }, taskCreatorIndex),
-    [hideAutomations, hideTaskCreated, creators, lastActivity, taskCreatorIndex],
+    (source: Session[]) => filterSidebarTasks(source, { hideAutomations, hideIm, hideTaskCreated, creators, lastActivity }, taskCreatorIndex),
+    [hideAutomations, hideIm, hideTaskCreated, creators, lastActivity, taskCreatorIndex],
   );
   const activityFilteredSessions = useMemo(() => {
     const tasks = filterTaskSessions(sidebarSessions);

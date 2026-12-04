@@ -468,7 +468,8 @@
       "orcaRemoteLead": "來自 {{device}} 的協同",
       "createdByTask": "由其他任務建立",
       "createdByTaskNamed": "由任務「{{title}}」建立",
-      "unknownDevice": "另一台電腦"
+      "unknownDevice": "另一台電腦",
+      "im": "IM 分組"
     },
     "accounts": {
       "title": "切換帳號",
@@ -625,7 +626,8 @@
       "groupHint": {
         "device": "最外層",
         "dialogue": "沒有專案的任務",
-        "automation": "自動化執行的任務"
+        "automation": "自動化執行的任務",
+        "im": "來自 IM 頻道的任務"
       },
       "sortByHint": {
         "priority": "等你處理的在前",
@@ -641,12 +643,15 @@
       "hideOptions": {
         "automations": "自動化任務",
         "taskCreated": "由其他任務建立的任務",
-        "teammates": "夥伴的任務"
+        "teammates": "夥伴的任務",
+        "im": "IM 任務"
       },
       "taskInfoSection": {
         "identity": "任務標識",
         "meta": "右側資訊 · 按勾選順序顯示"
-      }
+      },
+      "groupIm": "IM",
+      "imFolder": "IM"
     },
     "search": {
       "placeholder": "搜尋標題或內容…",

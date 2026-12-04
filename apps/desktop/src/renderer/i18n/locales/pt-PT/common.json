@@ -19206,12 +19206,14 @@
         "flat": "Lista simples",
         "device": "Dispositivo",
         "dialogue": "Conversa",
-        "automation": "Automatização"
+        "automation": "Automatização",
+        "im": "IM"
       },
       "filterGroupByHint": {
         "device": "Nível exterior",
         "dialogue": "Sessões sem projeto",
-        "automation": "Execuções de automatizações"
+        "automation": "Execuções de automatizações",
+        "im": "Tarefas de canais de IM"
       },
       "filterGroupByDeviceManualTip": "O agrupamento por dispositivo não está disponível durante a ordenação manual",
       "deviceGroup": {
@@ -19271,7 +19273,8 @@
       "hideOptions": {
         "automations": "Tarefas automatizadas",
         "taskCreated": "Tarefas criadas por outras tarefas",
-        "teammates": "Tarefas de amigos"
+        "teammates": "Tarefas de amigos",
+        "im": "Tarefas de IM"
       },
       "filterCreatorsNone": "Ocultar tudo",
       "filterSelectedCreators": "{{count}} selecionadas",
@@ -19636,7 +19639,8 @@
         "project": "Projeto",
         "dialogue": "Conversa",
         "automation": "Automatização",
-        "device": "Dispositivo"
+        "device": "Dispositivo",
+        "im": "IM"
       },
       "taskStatusHeading": "Estado da sessão",
       "taskStatus": {

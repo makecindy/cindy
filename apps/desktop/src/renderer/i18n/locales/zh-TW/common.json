@@ -18935,12 +18935,14 @@
         "flat": "平鋪",
         "device": "裝置",
         "dialogue": "對話",
-        "automation": "自動化"
+        "automation": "自動化",
+        "im": "IM"
       },
       "filterGroupByHint": {
         "device": "最外層",
         "dialogue": "沒有專案的任務",
-        "automation": "自動化執行的任務"
+        "automation": "自動化執行的任務",
+        "im": "來自 IM 頻道的任務"
       },
       "filterGroupByDeviceManualTip": "手動排序時按裝置分組暫不可用",
       "deviceGroup": {
@@ -19000,7 +19002,8 @@
       "hideOptions": {
         "automations": "自動化任務",
         "taskCreated": "由其他任務建立的任務",
-        "teammates": "夥伴的任務"
+        "teammates": "夥伴的任務",
+        "im": "IM 任務"
       },
       "filterCreatorsNone": "都不顯示",
       "filterSelectedCreators": "已選 {{count}} 位",
@@ -19356,7 +19359,8 @@
         "project": "專案",
         "dialogue": "對話",
         "automation": "自動化",
-        "device": "裝置"
+        "device": "裝置",
+        "im": "IM"
       },
       "taskStatusHeading": "任務狀態",
       "taskStatus": {

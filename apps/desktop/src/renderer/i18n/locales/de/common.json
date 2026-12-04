@@ -19022,12 +19022,14 @@
         "flat": "Flache Liste",
         "device": "Gerät",
         "dialogue": "Chat",
-        "automation": "Automatisierung"
+        "automation": "Automatisierung",
+        "im": "IM"
       },
       "filterGroupByHint": {
         "device": "Äußerste Ebene",
         "dialogue": "Sitzungen ohne Projekt",
-        "automation": "Automatisierungsläufe"
+        "automation": "Automatisierungsläufe",
+        "im": "Aufgaben aus IM-Kanälen"
       },
       "filterGroupByDeviceManualTip": "Bei manueller Sortierung ist die Gruppierung nach Gerät nicht verfügbar",
       "deviceGroup": {
@@ -19087,7 +19089,8 @@
       "hideOptions": {
         "automations": "Automatisierte Aufgaben",
         "taskCreated": "Von anderen Aufgaben erstellte Aufgaben",
-        "teammates": "Aufgaben von Freunden"
+        "teammates": "Aufgaben von Freunden",
+        "im": "IM-Aufgaben"
       },
       "filterCreatorsNone": "Alle ausblenden",
       "filterSelectedCreators": "{{count}} ausgewählt",
@@ -19443,7 +19446,8 @@
         "project": "Projekt",
         "dialogue": "Chat",
         "automation": "Automatisierung",
-        "device": "Gerät"
+        "device": "Gerät",
+        "im": "IM"
       },
       "taskStatusHeading": "Sitzungsstatus",
       "taskStatus": {

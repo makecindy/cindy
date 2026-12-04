@@ -18935,12 +18935,14 @@
         "flat": "平铺",
         "device": "设备",
         "dialogue": "对话",
-        "automation": "自动化"
+        "automation": "自动化",
+        "im": "IM"
       },
       "filterGroupByHint": {
         "device": "最外层",
         "dialogue": "没有项目的任务",
-        "automation": "自动化运行的任务"
+        "automation": "自动化运行的任务",
+        "im": "来自 IM 渠道的任务"
       },
       "filterGroupByDeviceManualTip": "手动排序时按设备分组暂不可用",
       "deviceGroup": {
@@ -19000,7 +19002,8 @@
       "hideOptions": {
         "automations": "自动化任务",
         "taskCreated": "由其他任务创建的任务",
-        "teammates": "伙伴的任务"
+        "teammates": "伙伴的任务",
+        "im": "IM 任务"
       },
       "filterCreatorsNone": "都不显示",
       "filterSelectedCreators": "已选 {{count}} 位",
@@ -19356,7 +19359,8 @@
         "project": "项目",
         "dialogue": "对话",
         "automation": "自动化",
-        "device": "设备"
+        "device": "设备",
+        "im": "IM"
       },
       "taskStatusHeading": "任务状态",
       "taskStatus": {

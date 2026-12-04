@@ -468,7 +468,8 @@
       "orcaRemoteLead": "Zusammenarbeit von {{device}}",
       "createdByTask": "Von einer anderen Aufgabe geöffnet",
       "createdByTaskNamed": "Von Aufgabe „{{title}}“ geöffnet",
-      "unknownDevice": "einem anderen Computer"
+      "unknownDevice": "einem anderen Computer",
+      "im": "IM-Gruppe"
     },
     "accounts": {
       "title": "Konto wechseln",
@@ -625,7 +626,8 @@
       "groupHint": {
         "device": "Äußerste Ebene",
         "dialogue": "Sitzungen ohne Projekt",
-        "automation": "Automatisierungsläufe"
+        "automation": "Automatisierungsläufe",
+        "im": "Aufgaben aus IM-Kanälen"
       },
       "sortByHint": {
         "priority": "Wartet auf dich zuerst",
@@ -641,12 +643,15 @@
       "hideOptions": {
         "automations": "Automatisierte Aufgaben",
         "taskCreated": "Von anderen Aufgaben erstellte Aufgaben",
-        "teammates": "Aufgaben von Freunden"
+        "teammates": "Aufgaben von Freunden",
+        "im": "IM-Aufgaben"
       },
       "taskInfoSection": {
         "identity": "Sitzungskennzeichen",
         "meta": "Details rechts · in Auswahlreihenfolge"
-      }
+      },
+      "groupIm": "IM",
+      "imFolder": "IM"
     },
     "search": {
       "placeholder": "Titel oder Inhalte durchsuchen…",

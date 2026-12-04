@@ -12,6 +12,7 @@ import { richAnswerText } from '@cindy/maker-shared/rich-answer';
 
 import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
 import { hasPendingSessionInterruption } from '@cindy/maker-shared/session-activity';
+import { getImSidebarSessionChannel } from '@cindy/maker-shared/session-list';
 import { DESKTOP_VISIBLE_SESSION_SOURCES } from '../../shared/sessionSource.js';
 import { getSessionInterruptionBootAt } from './sessionInterruptionBoot';
 import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
@@ -147,6 +148,7 @@ export function projectSessionRuntimeFields(session: SessionRuntimeFields): Part
 export type SessionRowWithCount = SessionRow & {
   orcaLeadSessionId?: string | null;
   pluginSessionJson?: string | null;
+  imChannel?: string | null;
   companion?: Session['companion'];
   tags?: import('@cindy/maker-shared').TaskTag[];
   messageCount: number;
@@ -329,6 +331,17 @@ export function sessionToCamel(row: SessionRowWithCount): Session {
     lastActivityAt: msToIso(row.lastActivityAt),
     agentKind: row.agentKind as AgentKind,
     source: row.source === 'side-chat' && row.sideChatPromoted ? 'desktop' : normalizeSessionSource(row.source),
+    ...(() => {
+      const resolvedSource = row.source === 'side-chat' && row.sideChatPromoted
+        ? 'desktop'
+        : normalizeSessionSource(row.source);
+      const imChannel = getImSidebarSessionChannel({
+        source: resolvedSource,
+        imChannel: row.imChannel,
+        companion: row.companion,
+      });
+      return imChannel ? { imChannel } : {};
+    })(),
     ...(row.source === 'side-chat' && row.sideChatPromoted && { sideChatPromoted: true as const }),
     ...(row.orcaLeadSessionId ? { orcaLeadSessionId: row.orcaLeadSessionId } : {}),
     orcaRole: row.orcaRole as OrcaRole | null,

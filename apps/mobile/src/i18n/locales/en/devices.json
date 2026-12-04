@@ -468,7 +468,8 @@
       "orcaRemoteLead": "Collaboration from {{device}}",
       "createdByTask": "Opened by another task",
       "createdByTaskNamed": "Opened by task “{{title}}”",
-      "unknownDevice": "another computer"
+      "unknownDevice": "another computer",
+      "im": "IM group"
     },
     "accounts": {
       "title": "Switch account",
@@ -625,7 +626,8 @@
       "groupHint": {
         "device": "Outermost",
         "dialogue": "Sessions without a project",
-        "automation": "Automation runs"
+        "automation": "Automation runs",
+        "im": "Tasks from IM channels"
       },
       "sortByHint": {
         "priority": "Waiting on you first",
@@ -641,12 +643,15 @@
       "hideOptions": {
         "automations": "Automation tasks",
         "taskCreated": "Tasks from other tasks",
-        "teammates": "Buddy tasks"
+        "teammates": "Buddy tasks",
+        "im": "IM tasks"
       },
       "taskInfoSection": {
         "identity": "Session markers",
         "meta": "Right-side details · shown in the order you select"
-      }
+      },
+      "groupIm": "IM",
+      "imFolder": "IM"
     },
     "search": {
       "placeholder": "Search titles or content…",

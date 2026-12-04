@@ -18935,12 +18935,14 @@
         "flat": "평면 목록",
         "device": "기기",
         "dialogue": "대화",
-        "automation": "자동화"
+        "automation": "자동화",
+        "im": "IM"
       },
       "filterGroupByHint": {
         "device": "최상위",
         "dialogue": "프로젝트가 없는 세션",
-        "automation": "자동화 실행"
+        "automation": "자동화 실행",
+        "im": "IM 채널의 작업"
       },
       "filterGroupByDeviceManualTip": "수동 정렬 중에는 기기별 그룹을 사용할 수 없습니다",
       "deviceGroup": {
@@ -19000,7 +19002,8 @@
       "hideOptions": {
         "automations": "자동화 작업",
         "taskCreated": "다른 작업에서 만든 작업",
-        "teammates": "동반자의 작업"
+        "teammates": "동반자의 작업",
+        "im": "IM 작업"
       },
       "filterCreatorsNone": "모두 숨기기",
       "filterSelectedCreators": "{{count}}명 선택됨",
@@ -19356,7 +19359,8 @@
         "project": "프로젝트",
         "dialogue": "대화",
         "automation": "자동화",
-        "device": "기기"
+        "device": "기기",
+        "im": "IM"
       },
       "taskStatusHeading": "세션 상태",
       "taskStatus": {
