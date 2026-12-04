@@ -582,6 +582,11 @@ PR 按冷更边界说明影响平台与旧包兼容。Android 使用现有 Expo 
   只要链路还在就继续发完；锁屏或挂起由系统截断，回前台与重连再续。任务发件箱的范围更窄，只让刚点
   发送的那条普通文字在离开 App 后的预算内继续（`outboxBackgroundSend.ts`），不是所有记录都能在后台跑。
   实现与回归见 `chatOutbox.ts`、`useChatOutboxDelivery.ts`、`chatServerMobileEntry.test.tsx`。
+- 聊天发件箱（群聊、伙伴私聊）派发不把「App 在前台」当发送前提：点完发送就切走时，退到后台的那几秒里
+  只要链路还在就继续发完；锁屏或挂起由系统截断，回前台与重连再续。边界与会话发件箱同一口径
+  （`outboxBackgroundSend.ts`）：只有刚落盘的那条消息有自己的窗口，一次发送、不排后台重试；整轮扫描、
+  退避与确认仍要求前台。实现与回归见 `chatOutbox.ts`、`useChatOutboxDelivery.ts`、
+  `chatServerMobileEntry.test.tsx`。
 - 首页预读最新历史页时，复用聊天页的连续边界判据，保留能够衔接的已读历史及其分页游标，
   不能直接把多页缓存缩成最新一页。已读工作详情只按内容版本是否有效保留，收起不等于
   删除缓存；离线重开仍可读取。无法证明连续、主机返回完整历史或明确回退时沿用原替换语义。
