@@ -1228,6 +1228,7 @@ import { registerSearchIpc } from './file-browser/search/index.js';
 import { registerVoiceInputIpc } from './voice-input/index.js';
 import { initRegionScreenshot, setRegionScreenshotLocale, stopRegionScreenshot } from './region-screenshot/index.js';
 import { installWindowHiddenBroadcast } from './windowHiddenBroadcast.js';
+import { installWindowNavigationGestures } from './windowNavigationGestures.js';
 import { getRenderWatchdogContext } from './renderWatchdogContext.js';
 import {
   destroySecondaryWindowSpare,
@@ -5506,6 +5507,7 @@ const createWindow = () => {
     return { observedMainWindowState, observedScreenState };
   });
   installWindowHiddenBroadcast(mainWindow);
+  installWindowNavigationGestures(mainWindow, { role: 'main' });
   // Keyboard hello when the window comes back from hide / minimize / Dock.
   attachWorkLouderCodexWindowReveal(mainWindow);
 

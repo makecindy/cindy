@@ -11624,6 +11624,7 @@
     "modelWeeklyLabel": "{{model}} 주간",
     "usedPercent": "사용 {{percent}}%",
     "remainingPercent": "남은 {{percent}}%",
+    "exhausted": "한도 소진",
     "resetIn": "{{duration}} 후 초기화",
     "resetPending": "초기화 정보 업데이트 대기 중",
     "resetAt": "{{at}} 재설정",

@@ -24,9 +24,11 @@
 
 import path from 'node:path';
 import { installNativeTrackpad } from './nativeTrackpad';
+import { installBrowserGuestNavigationGestures } from './windowNavigationGestures.js';
 
-import { app, session, type BrowserWindow, type Session, type WebContents } from 'electron';
+import { app, BrowserWindow, session, type Session, type WebContents } from 'electron';
 import { CURRENT_APP_ID } from '../shared/brandRegion';
+import { RSB_POPUP_SWIPE_ENABLE_CHANNEL } from '../shared/navigationGestures.js';
 
 import {
   BROWSER_PARTITION,
@@ -78,6 +80,16 @@ import {
  */
 export function getBrowserCommentPreloadPath(): string {
   return path.join(__dirname, 'browserCommentPreload.js');
+}
+
+function installBrowserPopupSwipePreload(browserSession: Session): void {
+  const id = 'rsb-popup-swipe';
+  if (browserSession.getPreloadScripts().some((script) => script.id === id)) return;
+  browserSession.registerPreloadScript({
+    id,
+    type: 'frame',
+    filePath: path.join(__dirname, 'browserPopupSwipePreload.js'),
+  });
 }
 
 /**
@@ -836,6 +848,11 @@ export function installBrowserGuestHandlers(
   guestContents: WebContents,
 ): void {
   installNativeTrackpad(hostContents, guestContents);
+  const ownerWindow =
+    typeof BrowserWindow?.fromWebContents === 'function'
+      ? BrowserWindow.fromWebContents(hostContents)
+      : null;
+  installBrowserGuestNavigationGestures(guestContents, ownerWindow);
   guestContents.setWindowOpenHandler((details) => {
     if (!isRoutablePopupUrl(details.url) && !isInitialBlankPopupUrl(details.url)) {
       return { action: 'deny' };
@@ -875,6 +892,9 @@ export function installBrowserGuestHandlers(
         }
         // Popup-of-popup keeps the same security and WindowProxy semantics.
         installBrowserGuestHandlers(hostContents, popupContents);
+        popupContents.on('dom-ready', () => {
+          if (!popupContents.isDestroyed()) popupContents.send(RSB_POPUP_SWIPE_ENABLE_CHANNEL);
+        });
         routeBrowserPopup(hostContents, guestContents.id, {
           url: details.url,
           disposition: details.disposition,
@@ -1111,7 +1131,9 @@ export function installWebviewHardener(): void {
         pendingCaptchaAttach = true;
         return;
       }
-      installBrowserVideoReferrer(session.fromPartition(BROWSER_PARTITION));
+      const browserSession = session.fromPartition(BROWSER_PARTITION);
+      installBrowserVideoReferrer(browserSession);
+      installBrowserPopupSwipePreload(browserSession);
       applyWebviewHardening(
         webPreferences as unknown as Record<string, unknown>,
         params,

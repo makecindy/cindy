@@ -11624,6 +11624,7 @@
     "modelWeeklyLabel": "{{model}} 週間",
     "usedPercent": "使用済み {{percent}}%",
     "remainingPercent": "残り {{percent}}%",
+    "exhausted": "上限到達",
     "resetIn": "{{duration}}後にリセット",
     "resetPending": "リセット情報の更新待ち",
     "resetAt": "{{at}} にリセット",
