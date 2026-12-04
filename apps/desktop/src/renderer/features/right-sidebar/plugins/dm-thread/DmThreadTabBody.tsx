@@ -6,6 +6,7 @@ import {
   isDataOwnerGenerationCurrent,
   subscribeDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
+import { UnavailableWorktreeProvider } from '@/contexts/WorktreeContext';
 import { Spinner } from '@/components/ui/spinner';
 import { useWindowShown } from '@/hooks/useWindowVisible';
 import { makerChatStore } from '@/lib/makerChatStore';
@@ -225,7 +226,7 @@ export function DmThreadTabBody({
           `/bots/${encodeURIComponent(bot.id)}/session/${encodeURIComponent(rootSessionId)}`,
         ]}
       >
-        {content}
+        <UnavailableWorktreeProvider>{content}</UnavailableWorktreeProvider>
       </MemoryRouter>
     );
   }

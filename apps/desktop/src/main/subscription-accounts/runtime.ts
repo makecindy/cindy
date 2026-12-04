@@ -41,6 +41,7 @@ import {
   mergeClaudeSubscriptionUsageDuringRead,
   parseClaudeSdkRateLimitInfo,
 } from '../../shared/claudeSubscriptionUsage.js';
+import { subscriptionBrandName } from '../../shared/subscriptionProviderName.js';
 import type {
   SubscriptionAccountCommand,
   SubscriptionAccountConfig,
@@ -1708,7 +1709,10 @@ export function listSubscriptionPoolSources(providerId: string): LocalSubscripti
       const cached = state.cache.get(keyOf(found.kind, account.id));
       const disconnected = disconnectedFor(found.pool, found.kind, account.id);
       const accountKey = cached?.auth.authenticated && !cached.unavailable && cached.accountKey ? cached.accountKey : undefined;
-      const label = cached?.auth.identity?.trim() || account.lastConfirmedIdentity?.trim() || '';
+      const label = readSubscriptionAccountName(found.kind, account.id)?.trim()
+        || cached?.auth.identity?.trim()
+        || account.lastConfirmedIdentity?.trim()
+        || '';
       const codexCatalog = found.kind === 'openai' && !readLegacyCodexProviderId(account.id)
         ? state.codexModels.get(account.id)
         : undefined;
@@ -4142,6 +4146,9 @@ export async function runSubscriptionAccountCommand(
         ...(command.paused === undefined ? {} : { paused: command.paused }) }], () => assertOwner(state));
     } else if (command.action === 'remove') {
       await restoreStandaloneApiKeyMember(api, () => assertOwner(state));
+      assertOwner(state);
+      await syncCreatedSubscriptionProviderDefaultName(state, provider, owned);
+      assertOwner(state);
     } else throw new Error('Unsupported API key account action');
     changed(provider);
     return readSubscriptionPool(owned);
@@ -4230,6 +4237,8 @@ export async function runSubscriptionAccountCommand(
       state.overloadProbation.delete(keyOf(provider, id));
       await clearSubscriptionAccountCooling(provider, id);
     }
+    await syncCreatedSubscriptionProviderDefaultName(state, provider, owned);
+    assertOwner(state);
   } else {
     const initial = readPool(provider);
     const adding = command.action === 'add' || command.action === 'connect' || command.action === 'create';
@@ -4440,10 +4449,14 @@ export async function runSubscriptionAccountCommand(
       state.quotaCooling.delete(keyOf(provider, accountId));
       state.authCoolingUntil.delete(keyOf(provider, accountId));
       state.overloadProbation.delete(keyOf(provider, accountId));
-      // A separate provider is named after its account once the official CLI confirms who it is.
+      // A separate provider is named after its account once the official CLI confirms who it is;
+      // when it holds multiple accounts its auto-generated default name stays on the clean brand.
       if (createdProviderId && verified.auth.identity?.trim()) {
         await renameCreatedSubscriptionProvider(createdProviderId,
           `${providerBrandName(provider)} · ${verified.auth.identity.trim()}`);
+        assertOwner(state);
+      } else if (!createdProviderId) {
+        await syncCreatedSubscriptionProviderDefaultName(state, provider, owned);
         assertOwner(state);
       }
     } catch (error) {
@@ -4567,7 +4580,38 @@ async function changeLongLivedToken(
 
 /** Display name of a provider's brand; a created provider is renamed after its account. */
 function providerBrandName(kind: SubscriptionProvider): string {
-  return kind === 'anthropic' ? 'Claude' : 'OpenAI';
+  return subscriptionBrandName(kind);
+}
+
+/**
+ * Keep a created subscription provider's auto-generated default name aligned with its
+ * current membership: clean brand ("OpenAI" / "Claude") once it holds 2+ accounts so a
+ * multi-account pool never carries a stale single-account email, and "Brand · identity"
+ * when back down to a single identified account. Explicit user renames live in
+ * providerPresentation and always override this default name.
+ */
+async function syncCreatedSubscriptionProviderDefaultName(
+  state: OwnerRuntime,
+  kind: SubscriptionProvider,
+  providerId: string,
+): Promise<void> {
+  const ref = resolveSubscriptionPoolProvider(providerId);
+  if (!ref?.created) return;
+  const pool = readPool(kind);
+  const native = pool ? providerAccounts(kind, pool.accounts, providerId) : [];
+  const apiMembers = kind === 'openai' ? apiKeyPoolMembers(providerId) : [];
+  const total = native.length + apiMembers.length;
+  if (total === 0) return;
+  const identities = native
+    .map((account) => state.cache.get(keyOf(kind, account.id))?.auth.identity?.trim() || account.lastConfirmedIdentity?.trim())
+    .filter((value): value is string => Boolean(value));
+  const brand = providerBrandName(kind);
+  const desired = total >= 2
+    ? brand
+    : native.length === 1 && identities[0]
+      ? `${brand} · ${identities[0]}`
+      : brand;
+  await renameCreatedSubscriptionProvider(providerId, desired, { onlyIfGenerated: true, identities });
 }
 
 /**
@@ -4594,6 +4638,13 @@ async function changeAccountPlacement(
     const move = async (target: string) => {
       assertOwner(state);
       await placeSubscriptionAccount(kind, [...managed], target);
+      assertOwner(state);
+      await syncCreatedSubscriptionProviderDefaultName(state, kind, ref.providerId);
+      assertOwner(state);
+      if (target !== ref.providerId) {
+        await syncCreatedSubscriptionProviderDefaultName(state, kind, target);
+        assertOwner(state);
+      }
     };
     if (command.target !== null) {
       await move(destination(command.target));
@@ -4624,6 +4675,9 @@ async function changeAccountPlacement(
       () => randomUUID().replaceAll('-', '').slice(0, 8),
       copyOverrides,
       [...managed].filter(id => id !== command.accountId));
+    assertOwner(state);
+    await syncCreatedSubscriptionProviderDefaultName(state, kind, ref.providerId);
+    assertOwner(state);
     return;
   }
   const accounts = providerAccounts(kind, pool.accounts, ref.providerId);
@@ -4636,6 +4690,9 @@ async function changeAccountPlacement(
     if (assertCanMerge && (accounts.length !== 1 || accounts[0]?.id !== ref.ownAccount))
       throw new Error('Subscription upgrade repair no longer applies');
     await placeSubscriptionAccount(kind, accounts.map(account => account.id), target, assertCanMerge);
+    assertOwner(state);
+    await syncCreatedSubscriptionProviderDefaultName(state, kind, target);
+    assertOwner(state);
     return;
   }
   // Deleting a created provider stops using its accounts; their CLI logins and histories stay.

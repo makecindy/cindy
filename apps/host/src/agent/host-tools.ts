@@ -1,6 +1,7 @@
+import { runFeishuCard } from '../../../desktop/src/main/im/feishu/personalCards.js';
 import { holdError, holdRefusal, type ProfileHold } from './profile-hold.js';
 import type { createHostSessionControl } from './session-control.js';
-import { createLiziMcpProviders, type HostDiagnosticsToolCallbacks, type OrcaMcpDeps, type SchedulerMcpDeps, type ToolCallAuthorizer } from '@cindy/mcps';
+import { createLiziMcpProviders, type HostDiagnosticsToolCallbacks, type OrcaMcpDeps, type SchedulerMcpDeps, type ToolCallAuthorizer, type TurnNotificationCallbacks } from '@cindy/mcps';
 import type { Session } from '@cindy/maker-core';
 import type { DataOwnerPushStamp } from '../../../desktop/src/shared/dataOwnerPush.js';
 import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
@@ -42,6 +43,7 @@ interface Options {
   owner(): DataOwnerPushStamp;
   current(): boolean;
   profileHold?(): ProfileHold | null;
+  hasFeishuConnection?(): boolean;
   deviceId?(): string;
   onProjectsChanged?(catalogChanged: boolean): void;
   getGhost(id: string): InstalledGhost | null;
@@ -59,6 +61,7 @@ interface Options {
   orca?: OrcaMcpDeps;
   taskActions?: Omit<Parameters<typeof createDesktopTaskActionAuthorizer>[0], 'getSession' | 'confirm'>;
   sessionControl?: ReturnType<typeof createHostSessionControl>;
+  turnNotification?: TurnNotificationCallbacks;
   hostDiagnostics?: HostDiagnosticsToolCallbacks;
   groupTasks?: ReturnType<typeof import('./group-task-tool.js').createHostGroupTaskTool>;
   groupChat?: Omit<GroupChatToolCallbackDeps, 'withAccountDataAccess'> | GroupChatAgentService;
@@ -191,6 +194,12 @@ export function createHostToolService(options: Options) {
   // Agent providers remain unchanged; plugins fail before setup.
   const supportsPluginServer = (server: string) => server !== 'cindy_computer';
   const providers = createLiziMcpProviders({
+    feishuInteractiveCardEnabled: () => current() && options.hasFeishuConnection?.() === true,
+    feishuInteractiveCard: (input, session) => {
+      if (!current() || options.profileHold?.() || !session.sessionId || !session.sessionInstanceId ||
+          options.getSession(session.sessionId)?.instanceId !== session.sessionInstanceId) throw new Error('CARD_SCOPE_UNAVAILABLE');
+      return runFeishuCard(input, session);
+    },
     ...(options.scheduler ? { scheduler: {
       ...options.scheduler,
       ...(options.getPluginPendingCallLookup ? {
@@ -231,6 +240,7 @@ export function createHostToolService(options: Options) {
           },
         },
       } : {}),
+      ...(options.turnNotification ? { turnNotification: options.turnNotification } : {}),
       hostServices: createHostServiceToolExecutor(services, { pluginCall: getPluginHostToolCaller, getGhost: options.getGhost, supportsPluginServer }),
       ...(options.hostDiagnostics ? { hostDiagnostics: options.hostDiagnostics } : {}),
       // The product help the desktop gives get_capabilities({ scope: 'help' }) (mcp-providers.ts productHelpDocs).

@@ -26,8 +26,14 @@ import type {
   VoiceTaskListResult,
   VoiceTaskListView,
 } from './taskBridge.js';
+import type { IncomingMessage } from 'node:http';
 import WebSocket from 'ws';
 import type { AudioGate, AudioTrace } from '@cindy/voice-input-core';
+import { isTlsCertificateErrorCode } from '@cindy/maker-shared/error-redaction';
+import {
+  isQuotaExhaustedErrorMessage,
+  providerRetryAfterAt,
+} from '../../shared/providerErrors.js';
 import {
   DEFAULT_OPENAI_REALTIME_SPEED,
   type GeminiLiveThinkingLevel,
@@ -148,66 +154,287 @@ const SAFE_DIAG_TOKEN = /^[A-Za-z0-9_.:/-]{1,64}$/;
 // Desktop uses UUIDs, while the mobile controller generates mcall IDs.
 const DIAGNOSTIC_CALL_ID =
   /^(?:[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}|mcall-[a-z0-9]{1,12}-[a-z0-9]{1,8})$/;
-const NON_RECOVERABLE_CLOSE_CODES = new Set([1008, 4001, 4003, 4401, 4403]);
+const HANDSHAKE_BODY_MAX_BYTES = 4_096;
+const HANDSHAKE_BODY_TIMEOUT_MS = 500;
+/** Interactive voice calls abort instead of hammering early or hanging past this Retry-After window. */
+export const MAX_REALTIME_RETRY_AFTER_MS = 10_000;
+const QUOTA_ERROR_CODES = new Set([
+  'quota_exceeded',
+  'insufficient_quota',
+  'budget_exceeded',
+  'insufficient_balance_error',
+  'billing_hard_limit_reached',
+  'credit_balance_exhausted',
+  'organization_spend_limit_exceeded',
+  'project_spend_limit_exceeded',
+  'organization_usage_limit_exceeded',
+]);
 const NON_RECOVERABLE_ERROR_TYPES = new Set([
   'authentication_error',
   'permission_error',
   'invalid_request_error',
   'not_found_error',
+  ...QUOTA_ERROR_CODES,
 ]);
 const NON_RECOVERABLE_ERROR_CODES = new Set([
   'invalid_api_key',
-  'insufficient_quota',
-  'billing_hard_limit_reached',
   'model_not_found',
   'account_deactivated',
   'unauthorized',
   'forbidden',
+  ...QUOTA_ERROR_CODES,
 ]);
 const NON_RECOVERABLE_REASONS = new Set([
   'connection_changed',
   'call_ended',
   'call_limit',
+  'cert_error',
   'invalid_audio',
   'audio_limit',
   'text_limit',
   'overlapping_responses',
+  'quota_exceeded',
 ]);
+
+type RealtimeDisconnectDetails = {
+  httpStatus?: number;
+  closeCode?: number;
+  closeReasonToken?: string;
+  errorCode?: string;
+  errorType?: string;
+  quotaExceeded?: boolean;
+  shouldRetry?: boolean;
+  retryAfterMs?: number;
+};
+
+export type RealtimeHandshakeRefusal = {
+  httpStatus?: number;
+  shouldRetry?: boolean;
+  retryAfterMs?: number;
+  errorCode?: string;
+  errorType?: string;
+  quotaExceeded: boolean;
+};
 
 export type RealtimeDisconnectInfo = {
   reason: string;
   recoverable: boolean;
   wasReady: boolean;
   uptimeMs: number;
+  stage?: 'websocket_handshake' | 'session_setup' | 'active';
+  httpStatus?: number;
   closeCode?: number;
+  /** Controlled allowlisted close-reason token; never arbitrary peer text. */
+  closeReasonToken?: string;
   errorCode?: string;
   errorType?: string;
+  quotaExceeded?: boolean;
+  shouldRetry?: boolean;
+  retryAfterMs?: number;
 };
 
 class RealtimeSessionError extends Error {
   constructor(
     readonly reason: string,
-    readonly details?: { closeCode?: number; errorCode?: string; errorType?: string },
+    readonly details?: RealtimeDisconnectDetails,
   ) {
     super(reason);
   }
 }
 
 function safeDiagToken(value: unknown): string | undefined {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    value = String(value);
+  }
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim();
   return SAFE_DIAG_TOKEN.test(trimmed) ? trimmed : undefined;
 }
 
+function parseShouldRetryHeader(
+  headers: Record<string, string | string[] | undefined> | undefined,
+): boolean | undefined {
+  const raw = headers?.['x-should-retry'];
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  if (typeof value !== 'string') return undefined;
+  const normalized = value.trim().toLowerCase();
+  if (normalized === 'false' || normalized === '0') return false;
+  if (normalized === 'true' || normalized === '1') return true;
+  return undefined;
+}
+
+function parseRetryAfterMs(
+  headers: Record<string, string | string[] | undefined> | undefined,
+  now = Date.now(),
+): number | undefined {
+  const raw = headers?.['retry-after'];
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  const at = providerRetryAfterAt(value, now);
+  return at !== undefined ? Math.max(0, Math.ceil(at - now)) : undefined;
+}
+
+export function isRealtimeQuotaErrorPayload(
+  message: unknown,
+  code: unknown,
+  type: unknown,
+): boolean {
+  for (const token of [code, type]) {
+    if (typeof token === 'string') {
+      const normalized = token.trim().toLowerCase();
+      if (normalized && (QUOTA_ERROR_CODES.has(normalized) || isQuotaExhaustedErrorMessage(token))) {
+        return true;
+      }
+    }
+  }
+  return typeof message === 'string' && message.trim().length > 0 && isQuotaExhaustedErrorMessage(message);
+}
+
+/**
+ * Classify a WebSocket close reason against a strict allowlist plus the shared
+ * quota-exhaustion matcher so arbitrary upstream/private peer text never enters logs.
+ */
+function classifyCloseReason(rawReason: string): {
+  closeReasonToken?: string;
+  quotaExceeded: boolean;
+} {
+  const trimmed = rawReason.trim();
+  if (!trimmed) return { quotaExceeded: false };
+  if (QUOTA_ERROR_CODES.has(trimmed.toLowerCase()) || isQuotaExhaustedErrorMessage(trimmed)) {
+    return { closeReasonToken: 'quota_exceeded', quotaExceeded: true };
+  }
+  if (/^websocket passthrough error$/i.test(trimmed)) {
+    return { closeReasonToken: 'websocket_passthrough_error', quotaExceeded: false };
+  }
+  if (/^session expired$/i.test(trimmed)) {
+    return { closeReasonToken: 'session_expired', quotaExceeded: false };
+  }
+  if (/^idle timeout$/i.test(trimmed)) {
+    return { closeReasonToken: 'idle_timeout', quotaExceeded: false };
+  }
+  return { quotaExceeded: false };
+}
+
+/**
+ * Read a bounded prefix of a rejected WebSocket HTTP handshake response to
+ * extract safe diagnostic tokens, `x-should-retry`, `Retry-After`, and
+ * chat-aligned quota exhaustion classification without ever logging raw body text.
+ */
+export function readRealtimeHandshakeRefusal(
+  response: IncomingMessage,
+  onDone: (refusal: RealtimeHandshakeRefusal) => void,
+): () => void {
+  const status = response.statusCode;
+  const httpStatus =
+    status !== undefined && Number.isInteger(status) && status >= 100 && status <= 599
+      ? status
+      : undefined;
+  const shouldRetry = parseShouldRetryHeader(response.headers);
+  const retryAfterMs = parseRetryAfterMs(response.headers);
+  const chunks: Buffer[] = [];
+  let totalBytes = 0;
+  let settled = false;
+
+  const cleanup = () => {
+    clearTimeout(timer);
+    response.off('data', onData);
+    response.off('end', finish);
+    response.off('close', finish);
+    response.off('error', finish);
+  };
+
+  const finish = () => {
+    if (settled) return;
+    settled = true;
+    cleanup();
+    if (!response.destroyed) response.destroy();
+    const bodyText = totalBytes > 0 ? Buffer.concat(chunks, totalBytes).toString('utf8') : '';
+    let errorCode: string | undefined;
+    let errorType: string | undefined;
+    let parsedMessage: unknown;
+    if (bodyText.trim()) {
+      try {
+        const parsed = JSON.parse(bodyText) as {
+          error?: { code?: unknown; type?: unknown; message?: unknown };
+        };
+        if (parsed && typeof parsed === 'object' && parsed.error && typeof parsed.error === 'object') {
+          errorCode = safeDiagToken(parsed.error.code);
+          errorType = safeDiagToken(parsed.error.type);
+          parsedMessage = parsed.error.message;
+        }
+      } catch {
+        // Non-JSON bodies still go through deterministic quota text matching below.
+      }
+    }
+    const quotaExceeded =
+      httpStatus === 402 ||
+      (bodyText.length > 0 && isQuotaExhaustedErrorMessage(bodyText)) ||
+      isRealtimeQuotaErrorPayload(parsedMessage, errorCode, errorType);
+    onDone({
+      ...(httpStatus !== undefined ? { httpStatus } : {}),
+      ...(shouldRetry !== undefined ? { shouldRetry } : {}),
+      ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+      ...(errorCode ? { errorCode } : {}),
+      ...(errorType ? { errorType } : {}),
+      quotaExceeded,
+    });
+  };
+
+  const onData = (chunk: Buffer | string) => {
+    if (settled) return;
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    const remaining = HANDSHAKE_BODY_MAX_BYTES - totalBytes;
+    if (remaining > 0) {
+      const slice = buf.byteLength > remaining ? buf.subarray(0, remaining) : buf;
+      chunks.push(slice);
+      totalBytes += slice.byteLength;
+    }
+    if (totalBytes >= HANDSHAKE_BODY_MAX_BYTES) finish();
+  };
+
+  const timer = setTimeout(finish, HANDSHAKE_BODY_TIMEOUT_MS);
+  response.on('data', onData);
+  response.once('end', finish);
+  response.once('close', finish);
+  response.once('error', finish);
+  if (response.readableEnded || response.destroyed) {
+    finish();
+  }
+
+  return () => {
+    if (settled) return;
+    settled = true;
+    cleanup();
+    if (!response.destroyed) response.destroy();
+  };
+}
+
+function isNonRecoverableCloseCode(code: number | undefined): boolean {
+  if (code === undefined) return false;
+  return code === 1008 || (code >= 4000 && code <= 4999);
+}
+
+function isNonRecoverableHttpStatus(status: number | undefined): boolean {
+  if (status === undefined) return false;
+  // followRedirects is disabled and valid WebSocket upgrades return 101, so any
+  // non-5xx unexpected-response status other than 408 / 429 never recovers on retry.
+  return status < 500 && status !== 408 && status !== 429;
+}
+
 function isRecoverableDisconnect(
   reason: string,
-  details?: { closeCode?: number; errorCode?: string; errorType?: string },
+  details?: RealtimeDisconnectDetails,
 ): boolean {
-  if (NON_RECOVERABLE_REASONS.has(reason)) return false;
-  if (details?.closeCode !== undefined && NON_RECOVERABLE_CLOSE_CODES.has(details.closeCode))
+  if (details?.quotaExceeded) return false;
+  if (details?.shouldRetry === false) return false;
+  if (details?.retryAfterMs !== undefined && details.retryAfterMs > MAX_REALTIME_RETRY_AFTER_MS)
     return false;
-  if (details?.errorType && NON_RECOVERABLE_ERROR_TYPES.has(details.errorType)) return false;
-  if (details?.errorCode && NON_RECOVERABLE_ERROR_CODES.has(details.errorCode)) return false;
+  if (NON_RECOVERABLE_REASONS.has(reason)) return false;
+  if (isNonRecoverableHttpStatus(details?.httpStatus)) return false;
+  if (isNonRecoverableCloseCode(details?.closeCode)) return false;
+  if (details?.errorType && NON_RECOVERABLE_ERROR_TYPES.has(details.errorType.toLowerCase()))
+    return false;
+  if (details?.errorCode && NON_RECOVERABLE_ERROR_CODES.has(details.errorCode.toLowerCase()))
+    return false;
   return true;
 }
 
@@ -217,6 +444,9 @@ export class RealtimeVoiceSession {
   private routeDiagnostics?: RealtimeConnection['diagnostics'];
   private stopped = false;
   private ready = false;
+  private lastDisconnect: RealtimeDisconnectInfo | null = null;
+  private dialTimer?: ReturnType<typeof setTimeout>;
+  private cancelHandshakeRead?: () => void;
   private startedAt = 0;
   private muted = false;
   private inputAudioMs = 0;
@@ -356,6 +586,14 @@ export class RealtimeVoiceSession {
     return this.appliedSpeed;
   }
 
+  getLastDisconnect(): RealtimeDisconnectInfo | null {
+    return this.lastDisconnect;
+  }
+
+  isStopped(): boolean {
+    return this.stopped;
+  }
+
   private isPlaybackActive(): boolean {
     if (this.now() < this.playbackBusyUntilMs) return true;
     for (const output of this.outputs.values()) {
@@ -424,9 +662,12 @@ export class RealtimeVoiceSession {
     };
     await new Promise<void>((resolve, reject) => {
       this.dialReject = reject;
+      let handshakeRefused = false;
       const timer = setTimeout(() => this.fail('dial_timeout'), 15_000);
+      this.dialTimer = timer;
       const done = () => {
         clearTimeout(timer);
+        if (this.dialTimer === timer) this.dialTimer = undefined;
         this.dialReject = undefined;
         resolve();
       };
@@ -440,23 +681,60 @@ export class RealtimeVoiceSession {
         }
       };
       socket.on('open', opened);
-      socket.on('error', () => this.fail('socket_error'));
-      socket.once('unexpected-response', (_request, response) => {
-        // Handling this event suppresses ws's default abort. fail() terminates
-        // the pending socket and emits the same application-level failure.
-        const status = response.statusCode;
-        const httpStatus =
-          status !== undefined && Number.isInteger(status) && status >= 100 && status <= 599
-            ? status
+      socket.on('error', (err) => {
+        if (handshakeRefused || this.stopped) return;
+        const errnoCode =
+          err && typeof err === 'object' && 'code' in err && typeof err.code === 'string'
+            ? err.code
             : undefined;
-        this.fail('socket_error', { httpStatus });
+        if (errnoCode && isTlsCertificateErrorCode(errnoCode)) {
+          this.fail('cert_error');
+          return;
+        }
+        const isTimeout =
+          (err instanceof Error && err.message === 'Opening handshake has timed out') ||
+          errnoCode === 'ETIMEDOUT';
+        this.fail(isTimeout ? 'dial_timeout' : 'socket_error');
       });
-      socket.on('close', (code) => {
+      socket.once('unexpected-response', (_request, response) => {
+        // Handling this event suppresses ws's default abort. Read a bounded
+        // body prefix so gateway 429 quota denials & x-should-retry are
+        // classified before fail() terminates the pending socket.
+        handshakeRefused = true;
         clearTimeout(timer);
-        if (!this.stopped)
-          this.fail('socket_close', {
-            closeCode: typeof code === 'number' ? code : undefined,
-          });
+        if (this.dialTimer === timer) this.dialTimer = undefined;
+        if (this.stopped) {
+          if (!response.destroyed) response.destroy();
+          return;
+        }
+        let settled = false;
+        let cancel: (() => void) | undefined;
+        cancel = readRealtimeHandshakeRefusal(response, (refusal) => {
+          settled = true;
+          if (cancel && this.cancelHandshakeRead === cancel) this.cancelHandshakeRead = undefined;
+          if (!this.stopped) {
+            this.fail(refusal.quotaExceeded ? 'quota_exceeded' : 'socket_error', refusal);
+          }
+        });
+        if (!settled && !this.stopped) {
+          this.cancelHandshakeRead = cancel;
+        }
+      });
+      socket.on('close', (code, reasonBuffer) => {
+        clearTimeout(timer);
+        if (this.dialTimer === timer) this.dialTimer = undefined;
+        if (handshakeRefused || this.stopped) return;
+        const rawReason = Buffer.isBuffer(reasonBuffer)
+          ? reasonBuffer.toString('utf8')
+          : typeof reasonBuffer === 'string'
+            ? reasonBuffer
+            : '';
+        const classified = classifyCloseReason(rawReason);
+        this.fail(classified.quotaExceeded ? 'quota_exceeded' : 'socket_close', {
+          closeCode: typeof code === 'number' ? code : undefined,
+          ...(classified.closeReasonToken ? { closeReasonToken: classified.closeReasonToken } : {}),
+          ...(classified.quotaExceeded ? { quotaExceeded: true } : {}),
+        });
       });
       socket.on('pong', () => {
         clearTimeout(this.pong);
@@ -642,9 +920,13 @@ export class RealtimeVoiceSession {
         this.cancellationEvents.clear();
         return;
       }
-      throw new RealtimeSessionError('provider_error', {
-        errorCode: safeDiagToken(e.error?.code),
-        errorType: safeDiagToken(e.error?.type),
+      const errorCode = safeDiagToken(e.error?.code);
+      const errorType = safeDiagToken(e.error?.type);
+      const quotaExceeded = isRealtimeQuotaErrorPayload(e.error?.message, e.error?.code, e.error?.type);
+      throw new RealtimeSessionError(quotaExceeded ? 'quota_exceeded' : 'provider_error', {
+        errorCode,
+        errorType,
+        ...(quotaExceeded ? { quotaExceeded: true } : {}),
       });
     }
     if (type === 'input_audio_buffer.speech_started' && id) {
@@ -906,11 +1188,21 @@ export class RealtimeVoiceSession {
         }
       }
       if (this.response === responseId) this.response = null;
-      if (e.response?.status === 'failed')
-        throw new RealtimeSessionError('response_failed', {
-          errorCode: safeDiagToken(e.response?.status_details?.error?.code),
-          errorType: safeDiagToken(e.response?.status_details?.error?.type),
+      if (e.response?.status === 'failed') {
+        const failedError = e.response?.status_details?.error;
+        const errorCode = safeDiagToken(failedError?.code);
+        const errorType = safeDiagToken(failedError?.type);
+        const quotaExceeded = isRealtimeQuotaErrorPayload(
+          failedError?.message,
+          failedError?.code,
+          failedError?.type,
+        );
+        throw new RealtimeSessionError(quotaExceeded ? 'quota_exceeded' : 'response_failed', {
+          errorCode,
+          errorType,
+          ...(quotaExceeded ? { quotaExceeded: true } : {}),
         });
+      }
       if (e.response?.status === 'incomplete') {
         (this.deps.log?.warn ?? this.deps.log?.info)?.('realtime response incomplete', {
           responseId: safeDiagToken(responseId),
@@ -1898,6 +2190,10 @@ export class RealtimeVoiceSession {
     }
     const summary = progress.summary.trim().slice(0, 240);
     if (!summary) return false;
+    // Gateway wire contract (xindong/litellm#334 Qwen Realtime adapter):
+    // The gateway inspects the first input_text JSON object of role:"system" items
+    // for top-level `taskProgress` (with optional `taskId`) and `narrationRequirement`
+    // to build Qwen's proactive narration trigger. Coordinate with AI Gateway before renaming.
     const progressPayload = JSON.stringify({
       taskProgress: {
         taskId,
@@ -2017,6 +2313,10 @@ export class RealtimeVoiceSession {
         return;
       }
       for (const item of resultsToFlush) {
+        // Gateway wire contract (xindong/litellm#334 Qwen Realtime adapter):
+        // The gateway inspects the first input_text JSON object of role:"system" items
+        // for top-level `taskResult` (with optional `taskId`) and `narrationRequirement`
+        // to direct Qwen's proactive narration. Coordinate with AI Gateway before renaming.
         this.send({
           type: 'conversation.item.create',
           item: {
@@ -2085,20 +2385,32 @@ export class RealtimeVoiceSession {
   }
   private fail(
     reason = 'realtime_unavailable',
-    details?: { closeCode?: number; errorCode?: string; errorType?: string; httpStatus?: number },
+    details?: RealtimeDisconnectDetails,
   ): void {
     if (this.stopped) return;
     const wasReady = this.ready;
+    const stage: NonNullable<RealtimeDisconnectInfo['stage']> = wasReady
+      ? 'active'
+      : this.socketOpened
+        ? 'session_setup'
+        : 'websocket_handshake';
     const uptimeMs = this.startedAt ? Math.max(0, Date.now() - this.startedAt) : 0;
     const info: RealtimeDisconnectInfo = {
       reason,
       recoverable: isRecoverableDisconnect(reason, details),
       wasReady,
       uptimeMs,
+      stage,
+      ...(details?.httpStatus !== undefined ? { httpStatus: details.httpStatus } : {}),
       ...(details?.closeCode !== undefined ? { closeCode: details.closeCode } : {}),
+      ...(details?.closeReasonToken ? { closeReasonToken: details.closeReasonToken } : {}),
       ...(details?.errorCode ? { errorCode: details.errorCode } : {}),
       ...(details?.errorType ? { errorType: details.errorType } : {}),
+      ...(details?.quotaExceeded ? { quotaExceeded: true } : {}),
+      ...(details?.shouldRetry !== undefined ? { shouldRetry: details.shouldRetry } : {}),
+      ...(details?.retryAfterMs !== undefined ? { retryAfterMs: details.retryAfterMs } : {}),
     };
+    this.lastDisconnect = info;
     this.stop();
     const callId = this.deps.callId;
     const route = this.routeDiagnostics;
@@ -2111,16 +2423,20 @@ export class RealtimeVoiceSession {
         credentialSource: route.credentialSource,
       } : {}),
       protocol: this.adapter.protocol,
-      stage: wasReady ? 'active' : this.socketOpened ? 'session_setup' : 'websocket_handshake',
-      ...(details?.httpStatus !== undefined ? { httpStatus: details.httpStatus } : {}),
     });
     const handled = wasReady && info.recoverable && this.deps.onDisconnect?.(info) === true;
-    if (!handled) this.deps.emit({ type: 'error', text: '' });
+    if (!handled) this.deps.emit({ type: 'error', text: info.quotaExceeded ? 'quota' : '' });
   }
   stop(): void {
     if (this.stopped) return;
     this.stopped = true;
-    this.dialReject?.(new Error('realtime_unavailable'));
+    clearTimeout(this.dialTimer);
+    this.dialTimer = undefined;
+    this.cancelHandshakeRead?.();
+    this.cancelHandshakeRead = undefined;
+    this.dialReject?.(
+      new Error(this.lastDisconnect?.quotaExceeded ? 'quota_exceeded' : 'realtime_unavailable'),
+    );
     this.dialReject = undefined;
     this.clearServerUserResponseWait();
     clearInterval(this.ping);

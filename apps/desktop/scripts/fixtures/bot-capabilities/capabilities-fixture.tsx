@@ -26,11 +26,11 @@ const TOOLS = ['docs', 'browser', 'computer', 'android', 'contacts', 'feishu', '
   .map((id) => ({ id, name: id, description: '', available: id !== 'android' }));
 const CORE = '## teammate-guide — 伙伴核心技能\nThis core is shared by every teammate and updated with the app.\n### Tasks and teammates\nPrefer finishing work in this chat.';
 
-function Page({ initial }: { initial: BotCapabilities }) {
+function Page({ initial, payload }: { initial: BotCapabilities; payload: boolean }) {
   const [capabilities, setCapabilities] = useState(initial);
   return (
     <div className="mx-auto max-w-xl p-5">
-      <BotCapabilitySettings expanded bot={{ id: 'fixture', canonicalSessionId: 'session-1' } as BotProfile}
+      <BotCapabilitySettings expanded showCompanionPayloadPlugins={payload} bot={{ id: 'fixture', canonicalSessionId: 'session-1' } as BotProfile}
         capabilities={capabilities} skills={[]} onChange={() => {}} onConfigure={() => {}}
         onInputHandoffChange={(allowed) => setCapabilities((current) => ({ ...current, inputHandoff: allowed }))} />
     </div>
@@ -40,7 +40,18 @@ function Page({ initial }: { initial: BotCapabilities }) {
 mountPage({
   host: (ctx) => {
     const learned = ctx.case === 'empty' || ctx.case === 'official' ? [] : LEARNED;
+    let payloadPluginEnabled = false;
     return {
+      ghosts: {
+        listControlPointCandidates: async () => [
+          ...Array.from({ length: 5 }, (_, i) => ({ pluginId: `example-${i}`, name: `Example plugin ${i}` })),
+          { pluginId: 'folder', name: 'Context Folder' },
+        ],
+        companionPayloadPlugins: async (_botId: string, _pluginId?: string, enabled?: boolean) => {
+          if (enabled !== undefined) payloadPluginEnabled = enabled;
+          return payloadPluginEnabled ? ['folder'] : [];
+        },
+      },
       localDb: {
         sessions: { get: async () => ({ id: 'session-1', agentKind: 'pi', workingDir: '/fixture' }) },
         sessionsPush: { onPatched: subscription('sessions') },
@@ -68,7 +79,7 @@ mountPage({
       },
     };
   },
-  render: () => <Page initial={{
+  render: ctx => <Page payload={ctx.case === 'payload'} initial={{
     modelChain: [], modelChainOverride: null, skillMode: 'allowlist', skillsExcluded: [], mcpMode: 'inherit', mcpServers: [],
     toolsetMode: 'inherit', toolsets: [], memory: true, permissions: 'ask',
   } as unknown as BotCapabilities} />,

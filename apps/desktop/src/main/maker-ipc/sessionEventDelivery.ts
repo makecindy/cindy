@@ -19,6 +19,10 @@ import type { PreparedSessionEvent } from './sessionEventPreparation.js';
 import type { SessionStreamResult } from './sessionEventStream.js';
 import { isSessionErrorSuppressed } from './sessionErrorSuppression.js';
 import { isAppCompletionSilencedSchedulerTurn } from '../scheduler-host/silent-output.js';
+import {
+  isEventMarkedSilentCompletion,
+  type TurnNotificationRegistry,
+} from './turnNotificationState.js';
 export interface DeliverSessionEventDeps {
   readonly sessionListActivityTracker: SessionListActivityTracker;
   readonly attemptBotCompactRuntimeRefresh: (session: Session, reason: string) => void;
@@ -66,6 +70,7 @@ export interface DeliverSessionEventDeps {
    * 智能体不会回报自己用的是哪把 Key。
    */
   readonly reportAgentCindyGatewayKeyRejected?: () => void;
+  readonly turnNotificationRegistry?: Pick<TurnNotificationRegistry, 'isSilenced'> | null;
 }
 
 export function deliverSessionEvent(
@@ -188,9 +193,13 @@ export function deliverSessionEvent(
     deps.sessionTurnActivityTracker.scheduleIdleAfterStatusBroadcast(session.id);
     // status:isRunning=false 即逻辑 turn 结束(可重试 error 不发这个信号)。
     deps.markTurnEndedAfterPersistDrain(session.id, event);
+    const turnSilenced =
+      deps.turnNotificationRegistry?.isSilenced(session.id, attributedEvent) ??
+      isEventMarkedSilentCompletion(attributedEvent);
     if (
       wasInTurn &&
       event.turnOrigin?.kind !== 'goal' &&
+      !turnSilenced &&
       !isAppCompletionSilencedSchedulerTurn(event.turnOrigin)
     ) {
       deps.sessionListActivityTracker.end(session.id, {

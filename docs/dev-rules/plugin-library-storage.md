@@ -191,8 +191,10 @@ backups）对插件不可达——路径语法段首不许点，协议层天然�
     （含 vault 透传的 open/status 失败），非法请求=`INVALID_REQUEST`（含非法/越界
     `dbPath` 与未知 op），取消=`CANCELLED`。成功 `open`/`status` 的 `state:'unavailable'`
     仍用结果体 `reason`（如 `disk-missing`），不是失败 `reason` 枚举。查询/传输层本地分类
-    `TIMEOUT` / `TRANSPORT_ERROR`。插件不得解析人类 `message` 猜类别。插件基座改动按仓库白名单人工
-    Approve 才能合并。合同示例：
+    `TIMEOUT` / `TRANSPORT_ERROR`。插件不得解析人类 `message` 猜类别。合入 `makecindy/cindy` 的
+    插件基座改动按 [`plugin-security-and-authoring.md`](plugin-security-and-authoring.md) 第 5 节走
+    白名单人工 Approve（fork 合并与上游同步边界同见该节与
+    [`development-workflow.md`](development-workflow.md)）。合同示例：
 
     ```ts
     // 旧宿主 unknown-op：没有 capabilities，不得当成全部支持或版本过旧

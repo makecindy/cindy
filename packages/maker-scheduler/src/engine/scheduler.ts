@@ -655,6 +655,7 @@ interface ReplanWriteReceipt {
 }
 
 interface InflightAttempt extends SchedulerInflightRun {
+  completionNotificationRequested?: boolean;
   lastLongRunningLogAt?: number;
   /** 卡死判定命中并已发出 abort 的时刻；用于计算强制收回槽位的宽限。 */
   stallAbortedAt?: number;
@@ -3707,6 +3708,8 @@ export class Scheduler extends EventEmitter {
     if (!scheduleId) return false;
     this.silencedRuns.add(runId);
     this.explicitlyReportedRuns.delete(runId);
+    const attempt = this.inflightAttempts.get(runId);
+    if (attempt) attempt.completionNotificationRequested = false;
     const sessionId = this.runIdToSessionId.get(runId) ?? this.runIdToBoundSessionId.get(runId);
     if (sessionId) this.emitEvent({ type: 'silenced', scheduleId, runId, sessionId });
     return true;
@@ -3724,7 +3727,7 @@ export class Scheduler extends EventEmitter {
    */
   notifyRun(
     runId: string,
-    options?: { reason?: 'agent-report' | 'async-question' },
+    options?: { reason?: 'agent-report' | 'async-question'; overrideProjectMute?: boolean },
   ): boolean {
     if (!this.inflightControllers.has(runId)) return false;
     const scheduleId = this.findInflightScheduleId(runId);
@@ -3734,6 +3737,8 @@ export class Scheduler extends EventEmitter {
     if ((options?.reason ?? 'agent-report') === 'agent-report') {
       this.explicitlyReportedRuns.add(runId);
     }
+    const attempt = this.inflightAttempts.get(runId);
+    if (attempt && options?.overrideProjectMute) attempt.completionNotificationRequested = true;
     if (wasCindySilenced && !this.isRunCindyCompletionSilenced(runId)) {
       const sessionId = this.runIdToSessionId.get(runId) ?? this.runIdToBoundSessionId.get(runId);
       if (sessionId) this.emitEvent({ type: 'notified', scheduleId, runId, sessionId });
@@ -3802,6 +3807,10 @@ export class Scheduler extends EventEmitter {
         this.emitEvent({ type: 'notified', scheduleId: attempt.scheduleId, runId, sessionId });
       }
     }
+  }
+
+  isRunCompletionNotificationRequested(runId: string): boolean {
+    return this.inflightAttempts.get(runId)?.completionNotificationRequested === true;
   }
 
   /** run 是否为静默期内的瞬时前置检查故障(quietRunArchive 在异常出口查询)。 */

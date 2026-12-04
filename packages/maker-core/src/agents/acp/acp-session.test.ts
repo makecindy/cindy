@@ -189,9 +189,9 @@ function createFakeAgent(options: FakeAgentOptions = {}) {
         toClient({ jsonrpc: '2.0', id, method: 'elicitation/create', params: { sessionId: 'sess-1', ...params } });
       });
     },
-    exit() {
+    exit(info: AcpTransportClosed = { reason: 'peer-exited', detail: 'exit code 1' }) {
       closed = true;
-      for (const listener of [...closeListeners]) listener({ reason: 'peer-exited', detail: 'exit code 1' });
+      for (const listener of [...closeListeners]) listener(info);
     },
   };
 }
@@ -276,6 +276,23 @@ describe('ACP line decoder (host stdout chunks)', () => {
   it('rejects a runaway line instead of buffering without bound', () => {
     const decoder = new AcpLineDecoder(() => {}, 8);
     expect(() => decoder.push('0123456789')).toThrow(AcpLineTooLongError);
+  });
+
+  // The decoder defers joining newline-free chunks (a multi-MB line used to be
+  // rescanned once per pipe chunk). The limit must still apply to the line's
+  // accumulated length, and deferred parts must join in order once it ends.
+  it('applies the limit to a line split over chunks and joins deferred chunks in order', () => {
+    const lines: string[] = [];
+    const decoder = new AcpLineDecoder((line) => lines.push(line), 8);
+    decoder.push('{"a"');
+    decoder.push(':1}');
+    decoder.push('\n{"b"');
+    decoder.push(':2}');
+    decoder.flush();
+    expect(lines).toEqual(['{"a":1}', '{"b":2}']);
+    decoder.push('0123');
+    decoder.push('4567');
+    expect(() => decoder.push('89')).toThrow(AcpLineTooLongError);
   });
 });
 
@@ -644,6 +661,39 @@ describe('openAcpSession handshake', () => {
     expect(isNetworkishErrorMessage(message)).toBe(expectNetworkish);
     expect(agent.closedByClient).toBe(true);
   });
+
+  // #14989, unit: startup has no published session to map its close event. Interrupt the
+  // actual adapter during each pending startup RPC; ordinary exit 0 must remain generic.
+  it.each(['initialize', 'session/new', 'session/set_config_option', 'session/load', 'effort'])(
+    'preserves confirmed update attribution during startup %s', async stage => {
+      const method = stage === 'effort' ? 'session/set_config_option' : stage;
+      for (const update of [false, true]) {
+        const entered = deferred<void>();
+        const agent = createFakeAgent({
+          agentCapabilities: { loadSession: true },
+          configOptions: [
+            { id: 'model', name: 'Model', category: 'model', type: 'select',
+              currentValue: 'old', options: [{ value: 'old', name: 'Old' }, { value: 'next', name: 'Next' }] },
+            { id: 'thinking', name: 'Thinking', category: 'thought_level', type: 'select',
+              currentValue: 'low', options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }] },
+          ],
+          handlers: { [method]: () => { entered.resolve(); return new Promise(() => {}); } },
+        });
+        const pending = createAcpAgent(() => agent.transport).startSession({
+          workingDir: '/w', model: stage === 'effort' ? 'old' : 'next', providerId: 'acp-plugin:fixture:engine',
+          ...(stage === 'effort' ? { effort: 'high' as const } : {}),
+          ...(method === 'session/load' ? { resumeSessionId: 'existing' } : {}),
+        }).catch((error: unknown) => error);
+        await entered.promise;
+        agent.exit({ reason: 'peer-exited', detail: 'exit 0', ...(update ? { hostStopReason: 'plugin-update' as const } : {}) });
+        const failure = await pending;
+        expect(failure).toBeInstanceOf(AgentStartupStoppedError);
+        expect((failure as Error).message).toBe(update
+          ? 'The engine plugin was stopped for an update. Continue in this task after the plugin restarts.'
+          : 'ACP agent ended (peer-exited: exit 0)');
+      }
+    },
+  );
 
   it('closes transport eagerly and wraps AcpNetworkError in AgentStartupStoppedError on AcpAgent.startSession', async () => {
     const agent = createFakeAgent({
@@ -2078,6 +2128,23 @@ describe('AcpSession stop and failure', () => {
     await ended;
     expect(events.at(-1)).toMatchObject({ type: 'error', data: { isTerminal: true, reason: 'acp-agent-exited' } });
     await expect(session.send({ type: 'user', content: 'again' })).rejects.toThrow('closed');
+  });
+
+  // #14989 · unit: exit codes do not identify an update. Exercise the public session with a
+  // pending prompt: only explicit Host context may change the explanation; keep continuation reason.
+  it.each([false, true])('explains an update interruption only with Host stop context (%s)', async (update) => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent);
+    await session.send({ type: 'user', content: 'go' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.exit({ reason: 'peer-exited', detail: 'exit 0', ...(update ? { hostStopReason: 'plugin-update' as const } : {}) });
+    await ended;
+    expect(events.at(-1)).toMatchObject({ type: 'error', data: {
+      isTerminal: true, reason: 'acp-agent-exited',
+      message: update
+        ? 'The engine plugin was stopped for an update. Continue in this task after the plugin restarts.'
+        : 'The agent process ended unexpectedly.',
+    } });
   });
 
   // 测试价值：AcpAgent.startSession 发出的 session/new 是否带 ACP `systemPrompt`。依据 #13515：远程供应商与

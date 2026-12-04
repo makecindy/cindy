@@ -4,7 +4,7 @@ import type { RemoteMessage } from '@/session/types';
 
 /**
  * 手机端的卡片归档任务按钮状态。约定、状态机与电脑端相同(maker-shared ghostCardTaskArchive):
- * 卡片露出「立即归档」与自动归档提示由电脑端的 `taskArchive` 决定,看过、取消与离开时的归档在手机这一侧。
+ * 卡片露出「立即归档」与自动归档提示由电脑端的 `taskArchive` 决定,任务访问、取消与离开后的归档在手机这一侧。
  */
 export const taskAutoArchive = createGhostCardTaskAutoArchive();
 

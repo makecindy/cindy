@@ -541,6 +541,7 @@ export interface MrRunObservation {
 }
 
 export interface ScheduleRun {
+  completionNotificationRequested?: boolean;
   mrObservation?: MrRunObservation;
   id: string;
   scheduleId: string;

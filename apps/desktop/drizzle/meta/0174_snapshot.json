@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "5cb7bfd9-3d4c-4beb-81c5-e4dbb6850d88",
+  "id": "0f5d5f01-6bfc-4a86-9397-603938ca9a8d",
   "prevId": "4345059d-3158-434e-a2f7-2319b1ac1b61",
   "tables": {
     "account_usage_snapshots": {
@@ -3849,6 +3849,13 @@
           "autoincrement": false,
           "default": "'active'"
         },
+        "worker_permission_mode": {
+          "name": "worker_permission_mode",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
         "completed_at": {
           "name": "completed_at",
           "type": "integer",
@@ -5454,13 +5461,6 @@
           "notNull": true,
           "autoincrement": false,
           "default": false
-        },
-        "notify_cindy": {
-          "name": "notify_cindy",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
         },
         "status": {
           "name": "status",

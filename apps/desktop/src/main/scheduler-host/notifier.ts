@@ -40,6 +40,7 @@ export interface ScheduleNotifierDeps {
 export interface ScheduleNotifierRuntime {
   getMobileNotifyGeneration(): number;
   isSessionNotificationsMutedSync(sessionId: string): boolean;
+  isRunProjectMuted?(target: { sessionId?: string; workingDir?: string }): Promise<boolean>;
   showSessionNotification(payload: { sessionId: string; title: string; kind: 'done' | 'error' }): void;
   sendMobileSessionNotify(payload: {
     sessionId: string; title: string; kind: 'done' | 'error'; generation: number; detail?: string;
@@ -62,10 +63,15 @@ export class ScheduleNotifier implements Notifier {
         this.deps.logger.warn?.('scheduler failure dedup lookup failed', error);
       }
     }
+    const mutedByProject =
+      run.status === 'success' &&
+      run.completionNotificationRequested !== true &&
+      (await this.runtime.isRunProjectMuted?.({ sessionId: run.sessionId, workingDir: schedule.workingDir })) === true;
     if (this.runtime.getMobileNotifyGeneration() !== generation) return;
     // 「消息免打扰」任务不再发个人提醒。wecomGroup 是共享群通知,不跟个人静音走;
     // 手机通道在 sendMobileSessionNotify 内另有同一道门,覆盖不走这里的调用方。
-    const muted = run.sessionId ? this.runtime.isSessionNotificationsMutedSync(run.sessionId) : false;
+    const mutedBySession = run.sessionId ? this.runtime.isSessionNotificationsMutedSync(run.sessionId) : false;
+    const muted = mutedBySession || mutedByProject;
     const isSuccess = run.status === 'success';
     // 仅对旧版无 notify.cindy 且显式 desktop=false 的任务（如纯企微群/无桌面通知配置）保留原有静默口径；
     // 其中未改动的旧版 desktop=false 且 feishu=true 任务在成功态保留原有手机推送（仍受全局开关与 AI 主动上报约束），
@@ -117,10 +123,11 @@ export class ScheduleNotifier implements Notifier {
         this.deps.logger.warn?.('WeCom group notify failed', err);
       }
     }
-    // 手机推送在成功态跟随 Cindy 完成提醒策略（显式设置 notify.cindy 后与飞书外部通道彻底解耦）；
-    // 对未改动的旧版 desktop=false 且 feishu=true 任务在成功态保留原有手机推送（受全局开关与 AI 主动上报约束），
-    // 失败态遵循 fail-safe，同时保留旧版纯企微群等 desktop=false 且无 feishu 的静默口径。
-    if (run.sessionId && allowMobile) {
+    // 手机推送在成功态跟随 Cindy 完成提醒策略（显式设置 notify.cindy 后与飞书外部通道彻底解耦），
+    // 且尊重项目级免打扰（mutedByProject）；对未改动的旧版 desktop=false 且 feishu=true 任务
+    // 在成功态保留原有手机推送（受全局开关与 AI 主动上报约束），失败态遵循 fail-safe，
+    // 同时保留旧版纯企微群等 desktop=false 且无 feishu 的静默口径。
+    if (run.sessionId && !mutedByProject && allowMobile) {
       try {
         // 正文带运行结果摘要(与飞书卡片同源素材):成功给 resultText,失败给
         // errorMsg;缺省回退终态短文案。截断由 mobileNotify 按协议上限统一处理。

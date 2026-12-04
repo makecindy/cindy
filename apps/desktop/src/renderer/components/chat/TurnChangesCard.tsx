@@ -272,7 +272,9 @@ export const TurnChangesCard = memo(function TurnChangesCard({
               onClick={() => void applyTurnChange()}
             >
               {applying ? (
-                <LoaderCircle size={15} className="animate-spin" />
+                <span className="inline-flex shrink-0 animate-spinner motion-reduce:animate-none">
+                  <LoaderCircle size={15} />
+                </span>
               ) : workspaceState === 'undone' ? (
                 <Redo2 size={15} />
               ) : (

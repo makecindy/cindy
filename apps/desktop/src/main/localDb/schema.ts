@@ -830,6 +830,13 @@ export const orcaTeams = sqliteTable(
     status: text('status', { enum: ['active', 'completed', 'cancelled', 'failed'] })
       .notNull()
       .default('active'),
+    /**
+     * 团队创建时显式指定的 Worker 权限（仅 `auto` / `bypassPermissions`）。
+     * null = 团队未显式选择，按 Lead 权限与已保存偏好解析；老团队不回填。
+     */
+    workerPermissionMode: text('worker_permission_mode', {
+      enum: ['auto', 'bypassPermissions'],
+    }),
     completedAt: integer('completed_at'),
     createdAt: integer('created_at').notNull(),
     updatedAt: integer('updated_at').notNull(),

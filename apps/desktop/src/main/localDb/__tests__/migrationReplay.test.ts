@@ -336,7 +336,8 @@ describeMigrationReplay('existing side-chat teams', () => {
         '0171_session_title_source.sql',
         '0172_goal_network_recovery_budget.sql',
         '0173_session_im_channel.sql',
-        '0174_schedule_notify_cindy.sql',
+        '0174_spicy_secret_warriors.sql',
+        '0175_schedule_notify_cindy.sql',
       ]);
       expect(columnNames(db, 'schedules')).toContain('model_group');
       expect(columnNames(db, 'schedules')).toContain('schedule_revision');
@@ -571,7 +572,7 @@ describeMigrationReplay('migration replay', () => {
         const result = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 124 });
         expect(result.applied.map((migration) => migration.seq)).toEqual([
           125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142,
-          143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174,
+          143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175,
         ]);
         expect(columnNames(db, 'chat_cache_rooms')).toEqual(['namespace', 'room_id', 'state', 'version']);
         expect(columnNames(db, 'sessions')).toContain('scheduled_model_baseline');
@@ -751,7 +752,7 @@ describeMigrationReplay('migration replay', () => {
       db.exec(readFileSync(path.join(drizzleDir(), '0045_living_namor.sql'), 'utf-8'));
       const result = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 129 });
       expect(result.applied.map((migration) => migration.seq)).toEqual([
-        130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174,
+        130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175,
       ]);
       expect(columnNames(db, 'sessions')).toContain('notifications_muted');
       // 存量任务全部回填为「未静音」：升级不能替用户少发提醒。
@@ -1269,7 +1270,7 @@ describeMigrationReplay('migration replay', () => {
         INSERT INTO daily_model_usage VALUES (12, 0.75${alreadyPresent ? ', 1' : ''});
       `);
       const replay = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 164 });
-      expect(replay.applied.map((migration) => migration.seq)).toEqual([165, 166, 167, 168, 169, 170, 171, 172, 173, 174]);
+      expect(replay.applied.map((migration) => migration.seq)).toEqual([165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175]);
       expect(columnNames(db, 'sessions')).toContain('title_source');
       expect(columnNames(db, 'session_goals')).toContain('network_first_failed_at');
       expect(columnNames(db, 'session_goals')).toContain('network_online_attempts');
@@ -1388,7 +1389,7 @@ describeMigrationReplay('migration replay', () => {
       insertMsg.run('m5', 'deleted-slack', 'user', JSON.stringify({ hookSource: { im: 'slack' } }), 10);
 
       const replay = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 171 });
-      expect(replay.applied.map((migration) => migration.seq)).toEqual([172, 173, 174]);
+      expect(replay.applied.map((migration) => migration.seq)).toEqual([172, 173, 174, 175]);
       expect(columnNames(db, 'sessions')).toContain('im_channel');
 
       const readChannels = () =>
@@ -1428,8 +1429,8 @@ describeMigrationReplay('migration replay', () => {
         CREATE TABLE schedules (id TEXT PRIMARY KEY, notify_desktop INTEGER NOT NULL DEFAULT 1${alreadyPresent ? ', notify_cindy TEXT' : ''});
         INSERT INTO schedules VALUES ('legacy-1', 1${alreadyPresent ? ", 'off'" : ''}), ('legacy-2', 0${alreadyPresent ? ', NULL' : ''});
       `);
-      const replay = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 173 });
-      expect(replay.applied.map((m) => m.fileName)).toEqual(['0174_schedule_notify_cindy.sql']);
+      const replay = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 174 });
+      expect(replay.applied.map((m) => m.fileName)).toEqual(['0175_schedule_notify_cindy.sql']);
       expect(columnNames(db, 'schedules')).toContain('notify_cindy');
       expect(db.prepare('SELECT id, notify_desktop, notify_cindy FROM schedules ORDER BY id').all()).toEqual([
         { id: 'legacy-1', notify_desktop: 1, notify_cindy: alreadyPresent ? 'off' : null },

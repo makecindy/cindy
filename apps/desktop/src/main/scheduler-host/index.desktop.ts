@@ -48,6 +48,7 @@ import {
 import { DrizzleScheduleStorage } from './storage.desktop';
 import { listPluginEngineViews } from '../maker-ipc/pluginEnginesIpc.js';
 import { admitPluginEngineSwitchTarget } from '../maker-ipc/pluginEngineSessionAdmission.js';
+import { readModelDisableOverrides } from '../maker-host/model-disable-store.js';
 import { MakerScheduleRunner } from './runner.desktop';
 import { captureScheduledOwnerGuard } from '../maker-ipc/scheduledSessionBootstrap.js';
 import { readAutoReviewHistoryPage } from '../localDb/ipc/messages.js';
@@ -127,13 +128,9 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
       }),
       resolveBillingFallback: resolveScheduledBillingFallback,
       findUsageLimitWait: findSchedulerUsageLimitWait,
-      acquirePendingAgentSwitch: (sessionId, selection, scheduledModelOverride, preSendPolicy) =>
+      acquirePendingAgentSwitch: (sessionId, signal, selection, scheduledModelOverride, assertModelCurrent) =>
         acquirePendingAgentSwitchForDirectSend(
-          sessionId,
-          selection,
-          scheduledModelOverride,
-          preSendPolicy,
-          { scheduled: true },
+          sessionId, signal, selection, scheduledModelOverride, { scheduled: true, assertModelCurrent },
         ),
       prepareModelPreferences: prepareScheduledModelPreferencesUnderLock,
       onModelDispatched: recordDispatchedModel,
@@ -169,7 +166,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
         if (deviceId) {
           return admitPluginEngineSwitchTarget(target, await readRemotePluginEngines(deviceId));
         }
-        return admitPluginEngineSwitchTarget(target, listPluginEngineViews());
+        return admitPluginEngineSwitchTarget(target, listPluginEngineViews(), readModelDisableOverrides());
       },
       // 心跳撞忙排队桥:实现挂在 maker-ipc/register.ts 的 coordinator 装配处
       // 先恢复快照再判忙闲；holder 未就绪时恢复返回 false，由 runner 顺延。

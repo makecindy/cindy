@@ -1,12 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket, { WebSocketServer } from 'ws';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
+import type { IncomingMessage } from 'node:http';
 import { VoiceCallContext } from '@cindy/maker-core';
 import {
   RealtimeVoiceSession,
   clearOpeningGreetingAudioCache,
   isPromptEchoTranscript,
+  readRealtimeHandshakeRefusal,
   type RealtimeDisconnectInfo,
+  type RealtimeHandshakeRefusal,
 } from '../realtimeSession.js';
 import { RealtimeVoicePreview } from '../realtimePreview.js';
 import { RealtimePcmResampler } from '../realtimeProtocol.js';
@@ -90,6 +93,7 @@ async function fixture(
     record: context.record,
     events,
     turns,
+    closePeer: (code?: number, reason?: string) => peer.close(code, reason),
     handoff,
     send,
     async drainEvents() {
@@ -2504,4 +2508,169 @@ it('disambiguates manage_queue promote vs handoff steer, uses headline narration
   const muteAppend = g3.received.filter((e) => e.type === 'input_audio_buffer.append').at(-1);
   const muteSilenceMs = Buffer.from(muteAppend.audio, 'base64').byteLength / 48;
   expect(muteSilenceMs).toBeGreaterThanOrEqual(1_200);
+});
+
+// Regression (review P1/P2): verify ws handshake timeout / ETIMEDOUT -> dial_timeout,
+// TLS certificate errors -> non-recoverable cert_error, canonical snake_case billing
+// codes -> quota_exceeded, and readRealtimeHandshakeRefusal byte cap / 500ms timeout / cancel.
+it('classifies ws handshake timeout, TLS cert errors, canonical billing codes, and bounded refusal reads', async () => {
+  // 1. ws Opening handshake timeout and TLS cert errors map to dial_timeout / non-recoverable cert_error.
+  for (const [err, expectedReason, expectedRecoverable] of [
+    [new Error('Opening handshake has timed out'), 'dial_timeout', true],
+    [Object.assign(new Error('connect ETIMEDOUT'), { code: 'ETIMEDOUT' }), 'dial_timeout', true],
+    [Object.assign(new Error('certificate has expired'), { code: 'CERT_HAS_EXPIRED' }), 'cert_error', false],
+  ] as const) {
+    const fakeSocket = Object.assign(new EventEmitter(), {
+      readyState: WebSocket.CONNECTING,
+      terminate: vi.fn(),
+      send: vi.fn(),
+      ping: vi.fn(),
+    });
+    const session = new RealtimeVoiceSession({
+      selection: {
+        mode: 'realtime',
+        protocol: 'openai-realtime',
+        providerId: 'xd',
+        modelId: CINDY_REALTIME_MODEL_ID,
+        voice: 'marin',
+      },
+      connection: () => ({ protocol: 'openai-realtime', url: 'ws://127.0.0.1:1', headers: {} }),
+      connect: async () => fakeSocket as unknown as WebSocket,
+      assertCurrent: () => {},
+      reference: 'Cindy',
+      emit: vi.fn(),
+      beginTurn: vi.fn(),
+      turn: vi.fn(() => true),
+      handoff: vi.fn(async () => true),
+      interrupted: vi.fn(),
+    });
+    const started = session.start();
+    await vi.waitFor(() => expect(fakeSocket.listenerCount('error')).toBeGreaterThan(0));
+    fakeSocket.emit('error', err);
+    await expect(started).rejects.toThrow('realtime_unavailable');
+    expect(session.getLastDisconnect()).toMatchObject({
+      reason: expectedReason,
+      recoverable: expectedRecoverable,
+    });
+  }
+
+  // 2. Canonical snake_case billing error codes on provider error, response.done(failed), and close reason.
+  const checkBilling = async (trigger: (sub: Awaited<ReturnType<typeof fixture>>) => void) => {
+    const sub = await fixture('openai-realtime');
+    trigger(sub);
+    await vi.waitFor(() => expect(sub.events).toContainEqual({ type: 'error', text: 'quota' }));
+    expect(sub.session.getLastDisconnect()).toMatchObject({
+      reason: 'quota_exceeded',
+      quotaExceeded: true,
+      recoverable: false,
+    });
+  };
+  await checkBilling((sub) =>
+    sub.send({
+      type: 'error',
+      error: { code: 'ORGANIZATION_SPEND_LIMIT_EXCEEDED', message: 'Request rejected' },
+    }),
+  );
+  await checkBilling((sub) =>
+    sub.send({
+      type: 'response.done',
+      response: {
+        status: 'failed',
+        status_details: { error: { code: 'billing_hard_limit_reached', message: 'Rejected' } },
+      },
+    }),
+  );
+  await checkBilling((sub) => sub.closePeer(1008, 'quota_exceeded'));
+
+  // 3. readRealtimeHandshakeRefusal enforces 4KB cap, 500ms timeout, and clean cancel().
+  const makeFakeResponse = (statusCode: number, headers: Record<string, string> = {}) => {
+    const res = Object.assign(new EventEmitter(), {
+      statusCode,
+      headers,
+      destroyed: false,
+      readableEnded: false,
+      destroy: vi.fn(function (this: { destroyed: boolean }) {
+        this.destroyed = true;
+      }),
+    });
+    return res as unknown as IncomingMessage & { destroy: ReturnType<typeof vi.fn> };
+  };
+
+  // 3a. >4KB body settles immediately once cap is reached and destroys response.
+  const largeRes = makeFakeResponse(429, { 'x-should-retry': 'false' });
+  let largeRefusal: RealtimeHandshakeRefusal | undefined;
+  readRealtimeHandshakeRefusal(largeRes, (r) => {
+    largeRefusal = r;
+  });
+  largeRes.emit('data', Buffer.from('Quota exceeded ' + 'x'.repeat(5_000)));
+  expect(largeRefusal).toMatchObject({
+    httpStatus: 429,
+    shouldRetry: false,
+    quotaExceeded: true,
+  });
+  expect(largeRes.destroy).toHaveBeenCalledOnce();
+
+  // 3b. Stalled body settles at 500ms under fake timers; cancel() suppresses callback and destroys response.
+  vi.useFakeTimers();
+  try {
+    const stalledRes = makeFakeResponse(429, { 'retry-after': '12' });
+    let stalledRefusal: RealtimeHandshakeRefusal | undefined;
+    readRealtimeHandshakeRefusal(stalledRes, (r) => {
+      stalledRefusal = r;
+    });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(stalledRefusal).toMatchObject({
+      httpStatus: 429,
+      retryAfterMs: 12_000,
+      quotaExceeded: false,
+    });
+    expect(stalledRes.destroy).toHaveBeenCalledOnce();
+
+    const cancelledRes = makeFakeResponse(503);
+    const onDone = vi.fn();
+    const cancel = readRealtimeHandshakeRefusal(cancelledRes, onDone);
+    cancel();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(onDone).not.toHaveBeenCalled();
+    expect(cancelledRes.destroy).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
+
+  // 3c. Synchronous readableEnded=true refusal inside unexpected-response must NOT hit TDZ ReferenceError.
+  const syncSocket = Object.assign(new EventEmitter(), {
+    readyState: WebSocket.CONNECTING,
+    terminate: vi.fn(),
+    send: vi.fn(),
+    ping: vi.fn(),
+  });
+  const syncSession = new RealtimeVoiceSession({
+    selection: {
+      mode: 'realtime',
+      protocol: 'openai-realtime',
+      providerId: 'xd',
+      modelId: CINDY_REALTIME_MODEL_ID,
+      voice: 'marin',
+    },
+    connection: () => ({ protocol: 'openai-realtime', url: 'ws://127.0.0.1:1', headers: {} }),
+    connect: async () => syncSocket as unknown as WebSocket,
+    assertCurrent: () => {},
+    reference: 'Cindy',
+    emit: vi.fn(),
+    beginTurn: vi.fn(),
+    turn: vi.fn(() => true),
+    handoff: vi.fn(async () => true),
+    interrupted: vi.fn(),
+  });
+  const syncStarted = syncSession.start();
+  await vi.waitFor(() => expect(syncSocket.listenerCount('unexpected-response')).toBeGreaterThan(0));
+  const syncEndedRes = Object.assign(makeFakeResponse(402), { readableEnded: true });
+  syncSocket.emit('unexpected-response', {}, syncEndedRes);
+  await expect(syncStarted).rejects.toThrow('quota_exceeded');
+  expect(syncSession.getLastDisconnect()).toMatchObject({
+    reason: 'quota_exceeded',
+    httpStatus: 402,
+    quotaExceeded: true,
+    recoverable: false,
+  });
 });
