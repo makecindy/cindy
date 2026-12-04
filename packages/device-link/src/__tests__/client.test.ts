@@ -17211,4 +17211,168 @@ describe('listing read coalescing and stale read invoke-result retirement', () =
       vi.useRealTimers();
     }
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：经真实 `openLink` / `link-accept` 重连恢复链路时，若可靠队列在重放前仅剩可丢弃的未 ACK
+  //   `maker:event` 推送并被 `dropDiscardablePendingPrefix` 清空，验证 `replayPending` 在清理后统一处理空队列：
+  //   1) 重连 socket 已可写时立即补发暂存的无像素 `unavailable`（无需任何新 ACK）；
+  //   2) 重连 socket 仍处于共享背压时保留有界 `retryTimer` 唤醒并在背压降零后无 ACK 自动补发；全程零像素。
+  // - Bug／规则依据：PR #15383 复审指出 `replayPending` 仅在清理前检查空队列，清掉最后一条旧推送后早返回导致暂存回复失活。
+  // - 现有覆盖缺口：已有用例仅覆盖在线空队列背压排水，未覆盖重连清理最后一条旧推送后队列变空经 `openLink`/`link-accept` 恢复。
+  // - 最小失败输入：1 条未 ACK `maker:event` + 共享异步中继背压暂存无像素回复 -> 断链重连 + `openLink`/`link-accept`（无新 ACK）。
+  // - tier：unit（fake WebSocket + fake timers）。
+  it('flushes deferred pixel-free unavailable after openLink/link-accept reconnect drops the last stale push without any new ACK', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({
+      timing: {
+        pingIntervalMs: 600_000,
+        reconnectBaseMs: 100,
+        reconnectMaxMs: 100,
+        transportRetryIntervalMs: 2_000,
+        transportMaxRetryAttempts: 4,
+        requestTimeoutMs: 10_000,
+      },
+    });
+    const completeOpenLink = async (peer: string, streamId: string, beforeAccept?: () => void) => {
+      const opened = h.client.openLink(peer, { controllerName: 'Ctrl', protocolVersion: 1, appVersion: '1' });
+      const request = h.current().sent.filter((e) => e.kind === 'link-open' && e.dst === peer).at(-1)!;
+      expect(request).toBeDefined();
+      beforeAccept?.();
+      h.current().push({
+        v: PROTOCOL_VERSION,
+        kind: 'link-accept',
+        id: request.id,
+        src: peer,
+        payload: {
+          appVersion: '1',
+          allowlistHash: 'hash',
+          capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+          transportStreamId: streamId,
+        },
+      });
+      await opened;
+    };
+    const decodeSentResults = (ws: { sent: Envelope[] }, requestId: string) => ws.sent
+      .filter((env) => env.kind === 'invoke-result' && env.id === requestId)
+      .map((env) => {
+        const wrapped = parseTransportPayload(env.payload);
+        return wrapped ? JSON.parse(wrapped.data) : env.payload;
+      });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(0);
+      const ws1 = h.current();
+      (ws1 as unknown as { asyncQueuedSend?: boolean }).asyncQueuedSend = true;
+      ws1.ack();
+
+      await completeOpenLink('ctrl-rc', 'stream-rc-1');
+      ws1.sent.length = 0;
+
+      const peerState = (h.client as unknown as {
+        peerTransport: Map<string, {
+          pending: Map<number, { envelope: Envelope }>;
+          deferredEphemeralFallbacks?: Map<string, { payload: InvokeResultPayload; expiresAt: number }>;
+          retryTimer: ReturnType<typeof setInterval> | null;
+        }>;
+      }).peerTransport.get('ctrl-rc')!;
+
+      const SYNTHETIC_JPEG = 'SYNTHETIC_JPEG_RECONNECT_DROP_PUSH_BASE64';
+      const fallbackPayload = {
+        ok: true as const,
+        result: { version: 1, status: 'unavailable', capturedAt: '2026-12-04T00:00:00.000Z' },
+      };
+
+      // Case 1: 1 un-ACKed discardable maker:event push + saturated async relay -> deferred fallback ->
+      // reconnect with writable socket + openLink/link-accept drops last push and immediately emits unavailable.
+      h.client.sendPush('ctrl-rc', 'maker:event', { kind: 'stale-push-1' });
+      expect(peerState.pending.size).toBe(1);
+      ws1.bufferedAmount = 32 * 1024 * 1024;
+      h.client.sendInvokeResult(
+        'ctrl-rc',
+        'req-rc-writable',
+        {
+          ok: true,
+          result: {
+            version: 1,
+            status: 'ok',
+            mimeType: 'image/jpeg',
+            dataBase64: SYNTHETIC_JPEG,
+            width: 320,
+            height: 180,
+            capturedAt: '2026-12-04T00:00:00.000Z',
+          },
+        },
+        { authorizeSend: () => true, ephemeral: true, fallbackPayload },
+      );
+      expect(peerState.deferredEphemeralFallbacks?.has('req-rc-writable')).toBe(true);
+      expect(ws1.sent.some((env) => JSON.stringify(env).includes(SYNTHETIC_JPEG))).toBe(false);
+
+      ws1.close(1006, 'relay-drop-1');
+      await vi.advanceTimersByTimeAsync(250);
+      const ws2 = h.current();
+      expect(ws2).not.toBe(ws1);
+      (ws2 as unknown as { asyncQueuedSend?: boolean }).asyncQueuedSend = true;
+      ws2.ack();
+      ws2.sent.length = 0;
+
+      await completeOpenLink('ctrl-rc', 'stream-rc-1');
+      expect(peerState.deferredEphemeralFallbacks?.size ?? 0).toBe(0);
+      expect(decodeSentResults(ws2, 'req-rc-writable')).toContainEqual(fallbackPayload);
+      expect(ws2.sent.some((env) => JSON.stringify(env).includes(SYNTHETIC_JPEG))).toBe(false);
+      expect(
+        Array.from(peerState.pending.values()).some((entry) => JSON.stringify(entry.envelope).includes(SYNTHETIC_JPEG)),
+      ).toBe(false);
+
+      // Case 2: reconnect while shared relay socket is still saturated as link-accept arrives ->
+      // replayPending drops stale push, preserves bounded drain wake-up on empty pending, and flushes once drained.
+      peerState.pending.clear();
+      ws2.sent.length = 0;
+      h.client.sendPush('ctrl-rc', 'maker:event', { kind: 'stale-push-2' });
+      expect(peerState.pending.size).toBe(1);
+      ws2.bufferedAmount = 32 * 1024 * 1024;
+      h.client.sendInvokeResult(
+        'ctrl-rc',
+        'req-rc-bp',
+        {
+          ok: true,
+          result: {
+            version: 1,
+            status: 'ok',
+            mimeType: 'image/jpeg',
+            dataBase64: SYNTHETIC_JPEG,
+            width: 320,
+            height: 180,
+            capturedAt: '2026-12-04T00:00:00.000Z',
+          },
+        },
+        { authorizeSend: () => true, ephemeral: true, fallbackPayload },
+      );
+      expect(peerState.deferredEphemeralFallbacks?.has('req-rc-bp')).toBe(true);
+
+      ws2.close(1006, 'relay-drop-2');
+      await vi.advanceTimersByTimeAsync(250);
+      const ws3 = h.current();
+      expect(ws3).not.toBe(ws2);
+      (ws3 as unknown as { asyncQueuedSend?: boolean }).asyncQueuedSend = true;
+      ws3.ack();
+      ws3.sent.length = 0;
+
+      await completeOpenLink('ctrl-rc', 'stream-rc-1', () => {
+        ws3.bufferedAmount = 32 * 1024 * 1024;
+      });
+      expect(peerState.pending.size).toBe(0);
+      expect(peerState.deferredEphemeralFallbacks?.has('req-rc-bp')).toBe(true);
+      expect(peerState.retryTimer).not.toBeNull();
+      expect(ws3.sent.some((env) => JSON.stringify(env).includes(SYNTHETIC_JPEG))).toBe(false);
+
+      ws3.bufferedAmount = 0;
+      await vi.advanceTimersByTimeAsync(500);
+      expect(peerState.deferredEphemeralFallbacks?.size ?? 0).toBe(0);
+      expect(decodeSentResults(ws3, 'req-rc-bp')).toContainEqual(fallbackPayload);
+      expect(ws3.sent.some((env) => JSON.stringify(env).includes(SYNTHETIC_JPEG))).toBe(false);
+    } finally {
+      h.client.stop();
+      vi.useRealTimers();
+    }
+  });
 });

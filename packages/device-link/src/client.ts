@@ -1262,7 +1262,7 @@ export class DeviceLinkClient {
       shareActivityTracked: true,
       isBusy: (id) => {
         const peer = this.peerTransport.get(id);
-        return this.opts.isPeerBusy?.(id) === true || !!peer?.pending.size || [...this.pending.values()].some(p => p.dst === id)
+        return this.opts.isPeerBusy?.(id) === true || (!!peer && this.hasPeerPendingWork(peer)) || [...this.pending.values()].some(p => p.dst === id)
           || !!peer && [...peer.receive.values()].some(s => s.deliveringSeq !== null || s.bufferedBytes > 0)
           || this.isOfflineRetainedDirectPath(id);
       },
@@ -1923,8 +1923,8 @@ export class DeviceLinkClient {
     void Promise.resolve().then(() => {
       this.retryPending(deviceId, { ignoreInterval: false, onlyUnsent: true });
       const current = this.peerTransport.get(deviceId);
-      if (current?.reliable && this.isPeerSendReady(current) && current.pending.size > 0) {
-        this.ensureRetryTimer(deviceId);
+      if (current?.reliable && this.isPeerSendReady(current)) {
+        this.reconcilePeerRetryTimer(deviceId, current);
       }
     });
     return moved;
@@ -2583,6 +2583,39 @@ export class DeviceLinkClient {
     return this.hasSynchronousRelaySocket();
   }
 
+  private hasPeerPendingWork(peer: PeerTransportState): boolean {
+    return peer.pending.size > 0 || (peer.deferredEphemeralFallbacks?.size ?? 0) > 0;
+  }
+
+  private pruneExpiredDeferredEphemeralFallbacks(peer: PeerTransportState, now = this.monotonicNow()): void {
+    const queue = peer.deferredEphemeralFallbacks;
+    if (!queue || queue.size === 0) return;
+    for (const [id, entry] of queue) {
+      if (now >= entry.expiresAt) queue.delete(id);
+    }
+  }
+
+  private reconcilePeerRetryTimer(dst: string, peer: PeerTransportState): void {
+    if (!peer.reliable || peer.explicitlyClosed || !this.isPeerSendReady(peer) || !this.hasPeerPendingWork(peer)) {
+      if (peer.retryTimer) {
+        clearInterval(peer.retryTimer);
+        peer.retryTimer = null;
+      }
+      return;
+    }
+    const deferredPending = (peer.deferredEphemeralFallbacks?.size ?? 0) > 0;
+    const targetIntervalMs = Math.min(250, this.timing.transportRetryIntervalMs);
+    if (
+      deferredPending
+      && peer.retryTimer
+      && (peer.retryIntervalMs === undefined || peer.retryIntervalMs > targetIntervalMs)
+    ) {
+      clearInterval(peer.retryTimer);
+      peer.retryTimer = null;
+    }
+    this.ensureRetryTimer(dst);
+  }
+
   private queueDeferredEphemeralFallback(
     dst: string,
     peer: PeerTransportState,
@@ -2606,14 +2639,7 @@ export class DeviceLinkClient {
       queue.delete(oldest);
     }
     queue.set(requestId, { payload: fallbackPayload, expiresAt: deadline });
-    if (this.isPeerSendReady(peer) && !peer.explicitlyClosed) {
-      const targetIntervalMs = Math.min(250, this.timing.transportRetryIntervalMs);
-      if (peer.retryTimer && (peer.retryIntervalMs === undefined || peer.retryIntervalMs > targetIntervalMs)) {
-        clearInterval(peer.retryTimer);
-        peer.retryTimer = null;
-      }
-      this.ensureRetryTimer(dst);
-    }
+    this.reconcilePeerRetryTimer(dst, peer);
   }
 
   private sendOrDeferEphemeralFallback(
@@ -2638,10 +2664,7 @@ export class DeviceLinkClient {
   private flushDeferredEphemeralFallbacks(dst: string, peer: PeerTransportState): void {
     const queue = peer.deferredEphemeralFallbacks;
     if (!queue || queue.size === 0) return;
-    const now = this.monotonicNow();
-    for (const [id, entry] of queue) {
-      if (now >= entry.expiresAt) queue.delete(id);
-    }
+    this.pruneExpiredDeferredEphemeralFallbacks(peer);
     if (queue.size === 0) return;
     if (!peer.reliable || peer.explicitlyClosed || !this.isPeerSendReady(peer)) return;
     if (this.status !== 'online' && !this.hasOfflineDirectPath(dst)) return;
@@ -4863,6 +4886,7 @@ export class DeviceLinkClient {
 
   private trimStalledReliableQueue(dst: string, peer: PeerTransportState, trigger: string): void {
     this.retireExpiredInvokeResults(dst, peer);
+    this.pruneExpiredDeferredEphemeralFallbacks(peer);
     if (peer.sendPhase === 'ready') return;
     const oldest = peer.pending.values().next().value;
     const cutoff = this.monotonicNow() - this.timing.stalledLinkPendingMaxAgeMs;
@@ -5694,8 +5718,8 @@ export class DeviceLinkClient {
     void Promise.resolve().then(() => {
       this.retryPending(deviceId, { ignoreInterval: false, onlyUnsent: true });
       const current = this.peerTransport.get(deviceId);
-      if (current?.reliable && this.isPeerSendReady(current) && current.pending.size > 0) {
-        this.ensureRetryTimer(deviceId);
+      if (current?.reliable && this.isPeerSendReady(current)) {
+        this.reconcilePeerRetryTimer(deviceId, current);
       }
     });
   }
@@ -5827,7 +5851,7 @@ export class DeviceLinkClient {
     return [...this.peerTransport.entries()]
       // Include the initial target before enqueue; unacknowledged data still needs retries.
       .filter(([id, peer]) => peer.reliable && this.isPeerSendReady(peer)
-        && (id === target || peer.pending.size > 0))
+        && (id === target || this.hasPeerPendingWork(peer)))
       .map(([id]) => id);
   }
 
@@ -6926,11 +6950,7 @@ export class DeviceLinkClient {
       && ackSeq >= peer.recoveryTrace.replayThroughSeq) {
       this.logRecoveryStage(src, 'replay-backlog-acked', ` ack=${ackSeq}`);
     }
-    if (
-      peer.pending.size === 0
-      && (!peer.deferredEphemeralFallbacks || peer.deferredEphemeralFallbacks.size === 0)
-      && peer.retryTimer
-    ) {
+    if (!this.hasPeerPendingWork(peer) && peer.retryTimer) {
       clearInterval(peer.retryTimer);
       peer.retryTimer = null;
     }
@@ -7115,11 +7135,7 @@ export class DeviceLinkClient {
     }
     peer.pending.delete(seq);
     peer.pendingBytes -= pending.bytes;
-    if (
-      peer.pending.size === 0
-      && (!peer.deferredEphemeralFallbacks || peer.deferredEphemeralFallbacks.size === 0)
-      && peer.retryTimer
-    ) {
+    if (!this.hasPeerPendingWork(peer) && peer.retryTimer) {
       clearInterval(peer.retryTimer);
       peer.retryTimer = null;
     }
@@ -7210,7 +7226,7 @@ export class DeviceLinkClient {
           || (deferredFallbackDrain && !deferredFallbackStillPending)) && peer.retryTimer) {
           clearInterval(peer.retryTimer);
           peer.retryTimer = null;
-          if (peer.pending.size > 0 || deferredFallbackStillPending) this.ensureRetryTimer(dst);
+          if (this.hasPeerPendingWork(peer)) this.ensureRetryTimer(dst);
         }
       },
       peer.retryIntervalMs,
@@ -7238,10 +7254,7 @@ export class DeviceLinkClient {
     this.retireExpiredInvokeResults(dst, peer);
     this.flushDeferredEphemeralFallbacks(dst, peer);
     if (peer.pending.size === 0) {
-      if ((!peer.deferredEphemeralFallbacks || peer.deferredEphemeralFallbacks.size === 0) && peer.retryTimer) {
-        clearInterval(peer.retryTimer);
-        peer.retryTimer = null;
-      }
+      this.reconcilePeerRetryTimer(dst, peer);
       return;
     }
     const now = Date.now();
@@ -7418,7 +7431,7 @@ export class DeviceLinkClient {
       duplicateOpen,
       resumedLink,
       enterRecovery: resumedLink
-        && (hadPriorResume || peer.pending.size > 0 || peer.recoveryNeedsAck),
+        && (hadPriorResume || this.hasPeerPendingWork(peer) || peer.recoveryNeedsAck),
     };
   }
 
@@ -7450,7 +7463,7 @@ export class DeviceLinkClient {
       // discard。这里保持 ready、不进 awaiting-confirm，但仍要结算该记录，
       // 否则每次重复 open 泄漏一条，满 1024 后后续 accept 全 BACKPRESSURE。
       this.settleOutboundRouteAttemptsForId(dst, requestId);
-      if (peer.pending.size > 0 || (peer.deferredEphemeralFallbacks?.size ?? 0) > 0) this.ensureRetryTimer(dst);
+      this.reconcilePeerRetryTimer(dst, peer);
       this.logRecoverySend(dst, peer, 'link-replay', true);
       return;
     }
@@ -7537,7 +7550,7 @@ export class DeviceLinkClient {
       // 同连接同 stream 的重复 open 仍可能带着未确认的可靠帧。确认阶段
       // 会先清掉旧 retryTimer;不能因为这是 duplicate open 就让 pending 永久
       // 停在队列里。这里不做全量 replay,只恢复原有有界重试计时器。
-      if (peer.pending.size > 0 || (peer.deferredEphemeralFallbacks?.size ?? 0) > 0) this.ensureRetryTimer(dst);
+      this.reconcilePeerRetryTimer(dst, peer);
       this.logRecoverySend(dst, peer, 'link-replay', true);
       return;
     }
@@ -7571,21 +7584,21 @@ export class DeviceLinkClient {
   private replayPending(dst: string, resumedLink = false): void {
     const peer = this.peerTransport.get(dst);
     if (!peer || !peer.reliable || !this.isPeerSendReady(peer)) return;
+    if (peer.pending.size > 0) {
+      // 重放前先丢弃队头连续的可丢弃前缀（push 不分新旧 + skip 占位）：重放一旦把
+      // 它们写进 WebSocket FIFO 就无法撤回，之后的 invoke-result 驱逐救不回已发出
+      // 的帧，接收端仍会按 seq 顺序先消化整段重放洪峰。丢弃后重放的第一帧就是最
+      // 早的 live 帧。
+      this.retireExpiredInvokeResults(dst, peer, false);
+      this.dropDiscardablePendingPrefix(dst, peer, false, 'before link re-establishment replay');
+    }
     if (peer.pending.size === 0) {
-      if ((peer.deferredEphemeralFallbacks?.size ?? 0) === 0) return;
-      this.flushDeferredEphemeralFallbacks(dst, peer);
-      if (peer.pending.size > 0 || (peer.deferredEphemeralFallbacks?.size ?? 0) > 0) {
-        this.ensureRetryTimer(dst);
+      if ((peer.deferredEphemeralFallbacks?.size ?? 0) > 0) {
+        this.flushDeferredEphemeralFallbacks(dst, peer);
       }
+      this.reconcilePeerRetryTimer(dst, peer);
       return;
     }
-    // 重放前先丢弃队头连续的可丢弃前缀（push 不分新旧 + skip 占位）：重放一旦把
-    // 它们写进 WebSocket FIFO 就无法撤回，之后的 invoke-result 驱逐救不回已发出
-    // 的帧，接收端仍会按 seq 顺序先消化整段重放洪峰。丢弃后重放的第一帧就是最
-    // 早的 live 帧。
-    this.retireExpiredInvokeResults(dst, peer, false);
-    this.dropDiscardablePendingPrefix(dst, peer, false, 'before link re-establishment replay');
-    if (peer.pending.size === 0) return;
     if (resumedLink || peer.lastReplayEpoch !== this.connEpoch) {
       peer.lastReplayEpoch = this.connEpoch;
       for (const pending of peer.pending.values()) resetReliableSendRound(pending);
@@ -7593,7 +7606,7 @@ export class DeviceLinkClient {
     if (peer.recoveryTrace) peer.recoveryTrace.replayThroughSeq = peer.nextSeq - 1;
     this.retryPending(dst, { ignoreInterval: true });
     this.logRecoveryStage(dst, 'first-replay-pass', ` frames=${peer.recoveryFramesSent}`);
-    this.ensureRetryTimer(dst);
+    this.reconcilePeerRetryTimer(dst, peer);
     this.logRecoverySend(dst, peer, 'link-replay', false);
   }
 
@@ -7751,9 +7764,7 @@ export class DeviceLinkClient {
     peer.pendingLinkConfirmation = null;
     if (restorePreviousSendPhase && peer.sendPhase === 'awaiting-confirm') {
       peer.sendPhase = confirmation.previousSendPhase;
-      if (peer.sendPhase === 'ready' && peer.pending.size > 0) {
-        this.ensureRetryTimer(dst);
-      }
+      this.reconcilePeerRetryTimer(dst, peer);
     }
   }
 
