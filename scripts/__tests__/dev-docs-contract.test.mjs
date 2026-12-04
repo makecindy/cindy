@@ -881,6 +881,37 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 		}
 	}
 
+	// Root test:runner suites that directly load real files under apps/ or packages/
+	// must stay in test:runner:contracts (every PR on Linux) AND trigger runner_full
+	// when those targets change (so Windows windows-runner-checks exercises them too).
+	const rootPkg = readJson("package.json");
+	const parseNodeTestFiles = (script) =>
+		script.split("&&")[0].replace(/^node\s+--test\s+/, "").trim().split(/\s+/).filter(Boolean);
+	const allRunnerFiles = parseNodeTestFiles(rootPkg.scripts["test:runner"]);
+	const contractRunnerSet = new Set(parseNodeTestFiles(rootPkg.scripts["test:runner:contracts"]));
+	const RUNNER_META_TESTS = new Set([
+		"scripts/__tests__/test-workspaces.test.mjs",
+		"scripts/__tests__/check-test-hygiene.test.mjs",
+	]);
+	for (const file of allRunnerFiles) {
+		if (RUNNER_META_TESTS.has(file)) continue;
+		const text = readText(file);
+		if (!text.includes("../../apps/") && !text.includes("../../packages/")) continue;
+		for (const prefix of ["apps/", "packages/"]) {
+			for (const target of extractCrossAppTargets(file, text, prefix, { includeExplicitRepoPaths: false })) {
+				const abs = path.join(ROOT, ...target.split("/"));
+				if (!fs.existsSync(abs) || fs.statSync(abs).isDirectory()) continue;
+				if (!contractRunnerSet.has(file)) {
+					uncovered.push(`root runner test ${file} loads ${target} but is missing from test:runner:contracts`);
+				}
+				const probe = normalizeTargetForClassification(target);
+				if (!classifyCiChanges([probe]).runner_full) {
+					uncovered.push(`root runner test ${file} loads ${target} (probe ${probe}) without triggering runner_full`);
+				}
+			}
+		}
+	}
+
 	assert.deepEqual(
 		uncovered,
 		[],

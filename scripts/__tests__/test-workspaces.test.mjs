@@ -237,6 +237,18 @@ test("CI classifies docs, mobile, desktop, packages, cross-app references, and r
 	assert.equal(desktopThemeColors.packages_unit, true);
 	assert.ok(desktopThemeColors.packages_workspaces.split(",").includes("packages/design-tokens"));
 
+	// Business files directly loaded by root scripts/__tests__/* suites trigger full Linux + Windows test:runner.
+	for (const file of [
+		"packages/lizi-mcps/src/browser/result-cache.ts",
+		"apps/desktop/scripts/dev-remote-env.mjs",
+		"apps/desktop/scripts/lib/migration-freeze.mjs",
+		"apps/desktop/scripts/typecheck-shard.mjs",
+	]) {
+		const runnerImpact = classifyCiChanges([file]);
+		assert.equal(runnerImpact.runner_full, true, file);
+		assert.equal(runnerImpact.windows_runner_checks, true, file);
+	}
+
 	// Built-in skills & drizzle migrations require deep git history.
 	const skillsChange = classifyCiChanges(["apps/desktop/resources/system-skills/_versions/100.md"]);
 	assert.equal(skillsChange.built_in_skills, true);

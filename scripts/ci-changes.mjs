@@ -155,6 +155,19 @@ export const CROSS_APP_DESKTOP_TO_PACKAGE_RULES = Object.freeze([
 	},
 ]);
 
+// Business/app paths directly loaded by root scripts/__tests__/* suites.
+// Changes here trigger full Linux + Windows test:runner coverage.
+export const CROSS_APP_BUSINESS_TO_RUNNER_PATTERNS = Object.freeze([
+	"apps/desktop/scripts/**",
+	"apps/desktop/package.json",
+	"apps/desktop/src/main/bootstrap-electron.ts",
+	"apps/desktop/src/shared/pluginPageManual.mjs",
+	"apps/mobile/eas.json",
+	"apps/host/src/main.ts",
+	"apps/host/src/server.mjs",
+	"packages/lizi-mcps/src/browser/result-cache.ts",
+]);
+
 const FULL_CI_ROOT_FILES = new Set([
 	".github/workflows/ci.yml",
 	".gitattributes",
@@ -372,6 +385,7 @@ export function classifyCiChanges(files, options = {}) {
 	let deviceLinkSmoke = false;
 	let gitIntegration = false;
 	let windowsGitChecks = false;
+	let runnerFull = false;
 
 	const requireDesktopFull = ({ includeDatabaseMaybe = false } = {}) => {
 		desktopFull = true;
@@ -393,6 +407,9 @@ export function classifyCiChanges(files, options = {}) {
 	for (const file of runtimeFiles) {
 		if (isFullCiTriggerPath(file)) {
 			return fullCiChanges();
+		}
+		if (matchesAny(file, CROSS_APP_BUSINESS_TO_RUNNER_PATTERNS)) {
+			runnerFull = true;
 		}
 
 		// 1. Mobile changes
@@ -605,7 +622,6 @@ export function classifyCiChanges(files, options = {}) {
 			? ""
 			: sortedGuards.join(",");
 
-	const runnerFull = false;
 	const verifyDeepHistory = builtInSkills || dbValidate;
 	const windowsRunnerChecks =
 		runnerFull || desktopCompanionDb || windowsGitChecks || databaseMaybe;
