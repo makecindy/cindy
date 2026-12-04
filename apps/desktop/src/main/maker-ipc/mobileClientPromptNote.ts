@@ -176,12 +176,14 @@ export async function readSessionCommandNamesForInput(
 }
 
 /**
- * 行首 `/name` 的 name 是否在本会话的命令清单里（整名匹配：`/compactness` 不算，
- * `/tmp/...` 这类路径与未注册的相似词仍按普通消息处理）。
+ * 行首 `/name` 的 name 是否在本会话的命令清单里。斜杠后的整名直接与清单比较，
+ * 不另加比引擎更窄的命名限制（SkillHub 允许 `123-review` 这类数字开头的名字，
+ * 插件 Skill 会挂成 `cindy-plugin-demo:123-review`）；清单外的相似词（`/compactness`）、
+ * 路径（`/tmp/...`）与未注册命令仍按普通消息处理。
  */
-function startsWithSessionCommand(text: string, names?: readonly string[]): boolean {
+export function startsWithSessionCommand(text: string, names?: readonly string[]): boolean {
   if (!names?.length) return false;
-  const match = /^\/([A-Za-z][A-Za-z0-9_-]*(?::[A-Za-z][A-Za-z0-9_-]*)?)(?:\s|$)/.exec(text);
+  const match = /^\/(\S+)/.exec(text);
   return match !== null && names.includes(match[1]!);
 }
 

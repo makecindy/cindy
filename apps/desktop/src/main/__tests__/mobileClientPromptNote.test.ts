@@ -317,10 +317,14 @@ describe('shouldPrependMobileClientPromptNote(内置命令旁路)', () => {
   // 模型看不到它;前置 [客户端说明] 后 CLI 不再把整行当命令派发。命令清单来自会话本身,
   // 只认完整名字 —— 未注册的相似词、路径和带附件的消息保持旧行为。
   it('会话命令清单里的自定义 Skill 保持在消息开头，清单外的相似输入照常加说明', () => {
-    const names = ['subtask-fork', 'compact', 'cindy:learn', 'worktree:create'];
+    const names = ['subtask-fork', 'compact', 'cindy:learn', 'worktree:create', '123-review', 'demo:123-review'];
     expect(shouldPrependMobileClientPromptNote('/subtask-fork ping', 'claude-code', names)).toBe(false);
     expect(shouldPrependMobileClientPromptNote('/subtask-fork', 'claude-code', names)).toBe(false);
     expect(shouldPrependMobileClientPromptNote('/worktree:create fix', 'claude-code', names)).toBe(false);
+    // SkillHub 允许数字开头的名字（`^[a-z0-9-]{1,200}$`），插件 Skill 会挂成 `ns:123-review` ——
+    // 斜杠后的整名与清单比，不另加比引擎更窄的命名限制。
+    expect(shouldPrependMobileClientPromptNote('/123-review 看看这次改动', 'claude-code', names)).toBe(false);
+    expect(shouldPrependMobileClientPromptNote('/demo:123-review', 'claude-code', names)).toBe(false);
     expect(shouldPrependMobileClientPromptNote('/compactness', 'claude-code', names)).toBe(true);
     expect(shouldPrependMobileClientPromptNote('/subtask-forked ping', 'claude-code', names)).toBe(true);
     expect(shouldPrependMobileClientPromptNote('/other:create fix', 'claude-code', names)).toBe(true);

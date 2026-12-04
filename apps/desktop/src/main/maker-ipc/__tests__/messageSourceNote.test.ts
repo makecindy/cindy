@@ -290,7 +290,9 @@ describe('delivery-path wiring (source contract)', () => {
       'async function sendUserMessageWithAwaitedGitBaseline',
       'async function readSenderIdentity',
     );
-    expect(direct).toContain('shouldPrependMobileClientPromptNote(message, session.agentKind, sessionCommandNames)');
+    expect(direct).toContain('const allowsWireNotes = shouldPrependMobileClientPromptNote(message, session.agentKind, sessionCommandNames)');
+    // 命令轮里交接同样让开,留到下一条普通消息。
+    expect(direct).toContain('const pendingHandoff = allowsWireNotes ? await agentHandoffPending.peek(session.id) : null;');
     expect(direct).toContain(
       'prependNoteToWireUserMessage(withHandoff as HandoffWireMessage, sourceNote)',
     );
