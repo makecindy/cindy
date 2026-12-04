@@ -314,3 +314,179 @@ it("drops late config and offers, and coalesces a repeat while replacing media",
     "new",
   ]);
 });
+
+// Unit: verifies auto relay→backup→all fallback, manual relay/direct overrides,
+// no-TURN safety, and legacy host compatibility without iceTransportPolicy cap.
+it("enforces server relay policy in auto mode and falls back to all after relay attempts fail", async () => {
+  const transport = vi.fn(async (request: Record<string, unknown>) =>
+    request.retire
+      ? { attemptId: request.attemptId, candidates: [], next: 0, complete: true }
+      : { sdp: "answer" },
+  );
+  const onIceAvailability = vi.fn();
+  const state = {
+    lease: {
+      lease: "lease",
+      controlling: true,
+      display: { id: "screen", name: "Screen", width: 800, height: 600 },
+    },
+    caps: {
+      version: 1 as const,
+      enabled: true,
+      platform: "darwin" as const,
+      canControl: true,
+      displays: [],
+      trickleIce: true,
+      iceRegion: true,
+      iceTransportPolicy: true,
+    },
+    settings: { fps: 30 as const, quality: "auto" as const, audio: false },
+    route: "auto" as "auto" | "direct" | "relay",
+  };
+  const send = vi.fn();
+  const loadIce = vi.fn(() =>
+    resolveDesktopVideoIceConfig(async () => ({
+      iceServers: nodes,
+      expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+      iceServerGroups: [
+        { region: "east", indexes: [0, 1], iceTransportPolicy: "relay" },
+        { region: "west", indexes: [2, 3], iceTransportPolicy: "relay" },
+      ],
+    })),
+  );
+  const media = new RemoteDesktopViewerMedia({
+    request: transport as unknown as DesktopViewerRequest,
+    send,
+    loadIce,
+    current: () => state,
+    onIceAvailability,
+  });
+
+  // 1) Primary relay-only attempt.
+  await media.handle({ type: "iceConfig", epoch: "lease", attemptId: "a1" });
+  expect(send).toHaveBeenLastCalledWith({
+    type: "iceConfig",
+    epoch: "lease",
+    attemptId: "a1",
+    iceServers: nodes.slice(0, 2),
+    iceTransportPolicy: "relay",
+  });
+  expect(onIceAvailability).toHaveBeenLastCalledWith(true);
+  await media.handle({ type: "offer", epoch: "lease", attemptId: "a1", sdp: "offer" });
+  expect(transport).toHaveBeenLastCalledWith(
+    expect.objectContaining({ op: "offer", iceRegion: "east" }),
+    expect.any(Function),
+  );
+  expect(transport.mock.calls.at(-1)?.[0]).not.toHaveProperty("iceRoute");
+
+  // 2) Primary fails -> retires and moves to backup (also relay-only).
+  media.fallback({ attemptId: "a1", reason: "connect-timeout" });
+  await media.handle({ type: "iceConfig", epoch: "lease", attemptId: "a2" });
+  expect(send).toHaveBeenLastCalledWith({
+    type: "iceConfig",
+    epoch: "lease",
+    attemptId: "a2",
+    iceServers: nodes.slice(2),
+    iceTransportPolicy: "relay",
+  });
+  await media.handle({ type: "offer", epoch: "lease", attemptId: "a2", sdp: "offer" });
+
+  // 3) Backup relay-only fails -> retires and relaxes auto mode to 'all' with offer.iceRoute='all'.
+  media.fallback({ attemptId: "a2", reason: "transport" });
+  await media.handle({ type: "iceConfig", epoch: "lease", attemptId: "a3" });
+  expect(send).toHaveBeenLastCalledWith({
+    type: "iceConfig",
+    epoch: "lease",
+    attemptId: "a3",
+    iceServers: nodes.slice(2),
+  });
+  await media.handle({ type: "offer", epoch: "lease", attemptId: "a3", sdp: "offer" });
+  expect(transport).toHaveBeenLastCalledWith(
+    expect.objectContaining({ op: "offer", iceRegion: "west", iceRoute: "all" }),
+    expect.any(Function),
+  );
+});
+
+it("honors manual direct and relay routes, skips ICE fetch for direct, and respects no-TURN / legacy hosts", async () => {
+  const transport = vi.fn(
+    async (_request: Record<string, unknown>, _check?: unknown) => ({ sdp: "answer" }),
+  );
+  const onIceAvailability = vi.fn();
+  const state = {
+    lease: {
+      lease: "lease",
+      controlling: true,
+      display: { id: "screen", name: "Screen", width: 800, height: 600 },
+    },
+    caps: {
+      version: 1 as const,
+      enabled: true,
+      platform: "darwin" as const,
+      canControl: true,
+      displays: [],
+      trickleIce: true,
+      iceRegion: true,
+      iceTransportPolicy: true,
+    },
+    settings: { fps: 30 as const, quality: "auto" as const, audio: false },
+    route: "direct" as "auto" | "direct" | "relay",
+  };
+  const send = vi.fn();
+  const loadIce = vi.fn(() => resolveDesktopVideoIceConfig(async () => grouped()));
+  const media = new RemoteDesktopViewerMedia({
+    request: transport as unknown as DesktopViewerRequest,
+    send,
+    loadIce,
+    current: () => state,
+    onIceAvailability,
+  });
+
+  // Manual direct: never fetches TURN config, omits iceRegion, sends iceRoute='direct'.
+  await media.handle({ type: "iceConfig", epoch: "lease", attemptId: "d1" });
+  expect(loadIce).not.toHaveBeenCalled();
+  expect(send).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: "iceConfig", attemptId: "d1" }),
+  );
+  expect(send.mock.calls.at(-1)?.[0]).not.toHaveProperty("iceTransportPolicy");
+  await media.handle({ type: "offer", epoch: "lease", attemptId: "d1", sdp: "offer" });
+  expect(transport).toHaveBeenLastCalledWith(
+    expect.objectContaining({ op: "offer", iceRoute: "direct" }),
+    expect.any(Function),
+  );
+  expect(transport.mock.calls.at(-1)?.[0]).not.toHaveProperty("iceRegion");
+
+  // Manual relay: forces relay locally and sends iceRoute='relay'.
+  state.route = "relay";
+  media.resetPlan();
+  await media.handle({ type: "iceConfig", epoch: "lease", attemptId: "r1" });
+  expect(send).toHaveBeenLastCalledWith({
+    type: "iceConfig",
+    epoch: "lease",
+    attemptId: "r1",
+    iceServers: nodes.slice(0, 2),
+    iceTransportPolicy: "relay",
+  });
+  await media.handle({ type: "offer", epoch: "lease", attemptId: "r1", sdp: "offer" });
+  expect(transport).toHaveBeenLastCalledWith(
+    expect.objectContaining({ op: "offer", iceRegion: "east", iceRoute: "relay" }),
+    expect.any(Function),
+  );
+
+  // Manual relay without TURN (e.g. self-hosted 404): does not force relay, reports turnAvailable=false.
+  loadIce.mockImplementationOnce(() =>
+    resolveDesktopVideoIceConfig(async () => ({ iceServers: [], expiresAt: null })),
+  );
+  media.resetPlan();
+  await media.handle({ type: "iceConfig", epoch: "lease", attemptId: "r2" });
+  expect(onIceAvailability).toHaveBeenLastCalledWith(false);
+  expect(send.mock.calls.at(-1)?.[0]).not.toHaveProperty("iceTransportPolicy");
+  await media.handle({ type: "offer", epoch: "lease", attemptId: "r2", sdp: "offer" });
+  expect(transport.mock.calls.at(-1)?.[0]).not.toHaveProperty("iceRoute");
+
+  // Legacy host without iceTransportPolicy capability: never sends iceRoute.
+  state.caps = { ...state.caps, iceTransportPolicy: undefined as unknown as boolean };
+  media.resetPlan();
+  await media.handle({ type: "iceConfig", epoch: "lease", attemptId: "r3" });
+  await media.handle({ type: "offer", epoch: "lease", attemptId: "r3", sdp: "offer" });
+  expect(transport.mock.calls.at(-1)?.[0]).not.toHaveProperty("iceRoute");
+});

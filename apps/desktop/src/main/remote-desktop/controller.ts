@@ -21,6 +21,7 @@ import {
   type RemoteDesktopIceReply,
   type RemoteDesktopLeaseScreen,
   type RemoteLiveScreen,
+  type DesktopIceRouteOverride,
   desktopPermissionReady,
   isLiveScreenOnlyInput,
 } from '@cindy/device-link';
@@ -140,6 +141,7 @@ const HANDOFF_WINDOW_OPS = new Set([
 export interface DesktopOfferIceContext {
   peerDeviceId: string;
   region?: string;
+  route?: DesktopIceRouteOverride;
 }
 
 export interface DesktopControllerDeps {
@@ -1753,7 +1755,11 @@ export class RemoteDesktopController {
           request.settings,
           request.cursorOverlay,
           request.attemptId,
-          { peerDeviceId: active.peer, region: request.iceRegion },
+          {
+            peerDeviceId: active.peer,
+            region: request.iceRegion,
+            ...(request.iceRoute === undefined ? {} : { route: request.iceRoute }),
+          },
         );
         this.require(peer, request.lease);
         return { sdp };

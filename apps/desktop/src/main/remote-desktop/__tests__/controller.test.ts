@@ -49,11 +49,11 @@ function harness() {
 it('uses only the authorized lease owner for the video ICE context', async () => {
   const h = harness();
   const { lease } = await h.start();
-  const offer = { op: 'offer', lease, attemptId: 'attempt', sdp: 'offer', iceRegion: 'east', peerDeviceId: 'untrusted' };
+  const offer = { op: 'offer', lease, attemptId: 'attempt', sdp: 'offer', iceRegion: 'east', iceRoute: 'relay', peerDeviceId: 'untrusted' };
   await expect(h.controller.request('other', offer)).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
   expect(h.deps.offer).not.toHaveBeenCalled();
   await expect(h.controller.request('phone', offer)).resolves.toEqual({ sdp: 'answer' });
-  expect(h.deps.offer).toHaveBeenCalledWith(expect.any(Object), 'offer', undefined, undefined, 'attempt', { peerDeviceId: 'phone', region: 'east' });
+  expect(h.deps.offer).toHaveBeenCalledWith(expect.any(Object), 'offer', undefined, undefined, 'attempt', { peerDeviceId: 'phone', region: 'east', route: 'relay' });
 });
 
 it('records bounded received heartbeats and the unchanged expiration deadline without lease secrets', async () => {

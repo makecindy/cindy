@@ -671,15 +671,19 @@ async function sources(thumbnail = false, timeoutMs = REMOTE_DESKTOP_OFFER_BUDGE
     timeoutMs,
   );
 }
-function loadOfferIce(context?: DesktopOfferIceContext) {
+function loadOfferIce(context?: DesktopOfferIceContext): Promise<DesktopVideoIceConfig> {
+  if (context?.route === 'direct') return Promise.resolve({ kind: 'stun' });
   // CIS browser sessions have their own authorized controller identity, not a Device Link device.
   const peer = context?.peerDeviceId;
   return loadDesktopVideoIceConfig(peer?.startsWith('web:') ? undefined : peer);
 }
-function offerIceServers(config: DesktopVideoIceConfig, context?: DesktopOfferIceContext) {
-  const result = selectDesktopAnswerIce(config, context?.region);
+function offerIce(config: DesktopVideoIceConfig, context?: DesktopOfferIceContext) {
+  const result = selectDesktopAnswerIce(config, context?.region, context?.route);
   if (result.kind === 'region-unavailable') log.debug('offer ICE region unavailable');
-  return result.iceServers;
+  return {
+    iceServers: result.iceServers,
+    ...(result.iceTransportPolicy === 'relay' ? { iceTransportPolicy: 'relay' as const } : {}),
+  };
 }
 
 async function offer(
@@ -722,7 +726,7 @@ async function offer(
           settings,
           background: remoteDesktop.isBackgroundViewing(lease.lease),
           attemptId,
-          iceServers: offerIceServers(iceConfig, ice),
+          ...offerIce(iceConfig, ice),
         },
         REMOTE_DESKTOP_OFFER_BUDGET.hostMs,
       );
@@ -862,7 +866,7 @@ async function offer(
         settings,
         background: remoteDesktop.isBackgroundViewing(lease.lease),
         attemptId,
-        iceServers: offerIceServers(iceConfig, ice),
+        ...offerIce(iceConfig, ice),
       },
       REMOTE_DESKTOP_OFFER_BUDGET.hostMs,
     );
@@ -916,7 +920,7 @@ async function liveScreenOffer(
         settings,
         background: remoteDesktop.isBackgroundViewing(lease.lease),
         attemptId,
-        iceServers: offerIceServers(iceConfig, ice),
+        ...offerIce(iceConfig, ice),
       },
       REMOTE_DESKTOP_OFFER_BUDGET.hostMs,
     );
@@ -1294,6 +1298,7 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
       videoSettings: true,
       trickleIce: true,
       iceRegion: true,
+      iceTransportPolicy: true,
       backgroundViewing: true,
       systemAudio: supportsSystemAudio(),
       viewerDisplay,

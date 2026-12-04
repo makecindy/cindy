@@ -17,11 +17,15 @@ credentials cross the media bridge. They cannot authorize desktop input or
 invoke business APIs and are never embedded in static HTML, persisted or logged.
 
 Response: `{iceServers: [{urls: string[], username: string, credential: string}],
-expiresAt: string | null, iceServerGroups?: {region: string, indexes: number[]}[]}`.
+expiresAt: string | null, iceTransportPolicy?: 'all' | 'relay',
+iceServerGroups?: {region: string, indexes: number[], iceTransportPolicy?: 'all' | 'relay'}[]}`.
 At most four entries and four STUN/TURN URLs per entry;
 URL scheme/length/ports and credential lifetime are checked before bridge delivery.
 Require two minutes of remaining lifetime for cold capture/SDP/ICE headroom.
-The owning backend supplies its deployment's node pool; no new user region setting.
+The owning backend supplies its deployment's node pool and default per-group
+transport policy; no user region picker is exposed, while viewers provide an
+optional per-device route preference (`auto` / `direct` / `relay`, defaulting
+to `auto`) in Display settings.
 
 Missing endpoint, empty configuration, invalid response and an eight-second timeout
 fall back to the old public STUN list. With a valid self-hosted list, public STUN

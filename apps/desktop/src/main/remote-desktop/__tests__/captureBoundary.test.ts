@@ -783,6 +783,58 @@ it('hands the active capture window only the named group and retires its peer be
   expect(owner.dead).toBe(true);
 });
 
+// Unit: host applies server-supplied relay policy and viewer iceRoute overrides ('direct' skips TURN API).
+it('forwards iceTransportPolicy to capture host and skips ICE API on explicit direct route', async () => {
+  const iceServers = [0, 1].map((node) => ({
+    urls: [`turns:node${node}.example.test:5349?transport=tcp`],
+    username: 'temporary',
+    credential: 'test-only',
+  }));
+  vi.mocked(deviceLinkApiFetch).mockResolvedValueOnce({
+    iceServers,
+    expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    iceServerGroups: [
+      { region: 'sg-accel', indexes: [0], iceTransportPolicy: 'relay' },
+      { region: 'hk-backup', indexes: [1] },
+    ],
+  });
+  const relayPending = h.deps.offer(
+    { lease: h.lease, display: { id: '1' } },
+    'sdp',
+    undefined,
+    false,
+    'attempt-relay',
+    { peerDeviceId: 'phone', region: 'sg-accel' },
+  );
+  const owner = h.owner;
+  h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+  await flush();
+  const relayCommand = owner.send.mock.lastCall[1];
+  expect(relayCommand.iceServers).toEqual([iceServers[0]]);
+  expect(relayCommand.iceTransportPolicy).toBe('relay');
+  h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), relayCommand.id, 'answer');
+  await relayPending;
+
+  vi.mocked(deviceLinkApiFetch).mockClear();
+  const directPending = h.deps.offer(
+    { lease: h.lease, display: { id: '1' } },
+    'sdp',
+    undefined,
+    false,
+    'attempt-direct',
+    { peerDeviceId: 'phone', route: 'direct' },
+  );
+  const directOwner = h.owner;
+  h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+  await flush();
+  const directCommand = directOwner.send.mock.lastCall[1];
+  expect(deviceLinkApiFetch).not.toHaveBeenCalled();
+  expect(directCommand.iceTransportPolicy).toBeUndefined();
+  expect(directCommand.iceServers.every((server: { credential?: string }) => !server.credential)).toBe(true);
+  h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), directCommand.id, 'answer');
+  await directPending;
+});
+
 it('revocation while fetching ICE config prevents a late credential from starting capture', async () => {
   let finish!: (servers: any[]) => void;
   h.iceConfig.mockImplementationOnce(

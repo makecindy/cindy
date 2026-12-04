@@ -12,6 +12,32 @@ export function remoteDesktopVideoIcePath(peerDeviceId: string): string {
 export function isDesktopIceRegion(value: unknown): value is string {
   return typeof value === "string" && /^[a-z0-9][a-z0-9-]{0,31}$/.test(value);
 }
+export type DesktopIceTransportPolicy = "all" | "relay";
+export function isDesktopIceTransportPolicy(
+  value: unknown,
+): value is DesktopIceTransportPolicy {
+  return value === "all" || value === "relay";
+}
+export type DesktopIceRouteOverride = "all" | "direct" | "relay";
+export function isDesktopIceRouteOverride(
+  value: unknown,
+): value is DesktopIceRouteOverride {
+  return value === "all" || value === "direct" || value === "relay";
+}
+export const REMOTE_DESKTOP_CONNECTION_ROUTES = [
+  "auto",
+  "direct",
+  "relay",
+] as const;
+export type RemoteDesktopConnectionRoute =
+  (typeof REMOTE_DESKTOP_CONNECTION_ROUTES)[number];
+export function isRemoteDesktopConnectionRoute(
+  value: unknown,
+): value is RemoteDesktopConnectionRoute {
+  return (
+    value === "auto" || value === "direct" || value === "relay"
+  );
+}
 export interface DesktopIceServer {
   urls: string[];
   username?: string;
@@ -106,11 +132,17 @@ export function parseDesktopIceConfig(
 interface DesktopIceGroup {
   region: string;
   iceServers: DesktopIceServer[];
+  iceTransportPolicy: DesktopIceTransportPolicy;
 }
 
 export type DesktopVideoIceConfig =
   | { kind: "stun" }
-  | { kind: "flat"; expiresAt: number; iceServers: DesktopIceServer[] }
+  | {
+      kind: "flat";
+      expiresAt: number;
+      iceServers: DesktopIceServer[];
+      iceTransportPolicy: DesktopIceTransportPolicy;
+    }
   | { kind: "grouped"; expiresAt: number; groups: DesktopIceGroup[] };
 
 export function desktopStunServers(): DesktopIceServer[] {
@@ -119,14 +151,30 @@ export function desktopStunServers(): DesktopIceServer[] {
 
 function parseDesktopVideoIceConfig(value: unknown): DesktopVideoIceConfig {
   const iceServers = parseDesktopIceConfig(value);
-  const { expiresAt, iceServerGroups } = value as {
+  const { expiresAt, iceServerGroups, iceTransportPolicy } = value as {
     expiresAt: string | null;
     iceServerGroups?: unknown;
+    iceTransportPolicy?: unknown;
   };
+  if (
+    iceTransportPolicy !== undefined &&
+    !isDesktopIceTransportPolicy(iceTransportPolicy)
+  ) {
+    throw new Error("INVALID_DESKTOP_ICE_CONFIG");
+  }
+  if (expiresAt === null && iceTransportPolicy === "relay") {
+    throw new Error("INVALID_DESKTOP_ICE_CONFIG");
+  }
+  const topPolicy: DesktopIceTransportPolicy = iceTransportPolicy ?? "all";
   if (iceServerGroups === undefined) {
     return expiresAt === null
       ? { kind: "stun" }
-      : { kind: "flat", expiresAt: Date.parse(expiresAt), iceServers };
+      : {
+          kind: "flat",
+          expiresAt: Date.parse(expiresAt),
+          iceServers,
+          iceTransportPolicy: topPolicy,
+        };
   }
   const fail = (): never => {
     throw new Error("INVALID_DESKTOP_ICE_GROUPS");
@@ -153,9 +201,14 @@ function parseDesktopVideoIceConfig(value: unknown): DesktopVideoIceConfig {
       group.indexes.length > iceServers.length
     )
       return fail();
+    const rawPolicy = (group as { iceTransportPolicy?: unknown })
+      .iceTransportPolicy;
+    if (rawPolicy !== undefined && !isDesktopIceTransportPolicy(rawPolicy))
+      return fail();
     regions.add(group.region);
     return {
       region: group.region,
+      iceTransportPolicy: rawPolicy ?? topPolicy,
       iceServers: group.indexes.map((index: unknown) => {
         if (
           typeof index !== "number" ||
@@ -183,7 +236,16 @@ export function desktopVideoIceIsFresh(config: DesktopVideoIceConfig): boolean {
 export function selectDesktopAnswerIce(
   config: DesktopVideoIceConfig,
   region?: string,
+  route?: DesktopIceRouteOverride,
 ) {
+  if (route === "direct") {
+    return {
+      kind: "direct",
+      iceServers: desktopStunServers(),
+      iceTransportPolicy: "all" as DesktopIceTransportPolicy,
+      hasTurn: false,
+    } as const;
+  }
   if (desktopVideoIceIsFresh(config)) {
     if (config.kind === "grouped") {
       const group =
@@ -191,18 +253,42 @@ export function selectDesktopAnswerIce(
           ? config.groups[0]
           : config.groups.find((group) => group.region === region);
       if (group)
-        return { kind: "grouped", iceServers: group.iceServers } as const;
+        return {
+          kind: "grouped",
+          iceServers: group.iceServers,
+          iceTransportPolicy: (
+            route === "relay"
+              ? "relay"
+              : route === "all"
+                ? "all"
+                : group.iceTransportPolicy
+          ) as DesktopIceTransportPolicy,
+          hasTurn: true,
+        } as const;
     } else if (
       config.kind === "flat" &&
       region === undefined &&
       config.iceServers.length
     ) {
-      return { kind: "flat", iceServers: config.iceServers } as const;
+      return {
+        kind: "flat",
+        iceServers: config.iceServers,
+        iceTransportPolicy: (
+          route === "relay"
+            ? "relay"
+            : route === "all"
+              ? "all"
+              : config.iceTransportPolicy
+        ) as DesktopIceTransportPolicy,
+        hasTurn: true,
+      } as const;
     }
   }
   return {
     kind: region === undefined ? "stun" : "region-unavailable",
     iceServers: desktopStunServers(),
+    iceTransportPolicy: "all" as DesktopIceTransportPolicy,
+    hasTurn: false,
   } as const;
 }
 

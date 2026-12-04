@@ -1,5 +1,9 @@
 import { REMOTE_DESKTOP_DEFAULT_IDLE_MINUTES } from '@cindy/device-link';
-import type { DesktopVideoIceConfig, RemoteDesktopRequest } from '@cindy/device-link';
+import type {
+  DesktopVideoIceConfig,
+  RemoteDesktopConnectionRoute,
+  RemoteDesktopRequest,
+} from '@cindy/device-link';
 
 export const REMOTE_VIEWER = {
   OPEN: 'remote-desktop-viewer:open',
@@ -111,6 +115,7 @@ export interface RemoteViewerPreferences {
   clipboardSync: boolean;
   lockOnExit: boolean;
   idleTimeoutMinutes: number;
+  connectionRoute: RemoteDesktopConnectionRoute;
 }
 export const DEFAULT_VIEWER_PREFERENCES: RemoteViewerPreferences = {
   audio: true,
@@ -119,6 +124,7 @@ export const DEFAULT_VIEWER_PREFERENCES: RemoteViewerPreferences = {
   clipboardSync: false,
   lockOnExit: true,
   idleTimeoutMinutes: REMOTE_DESKTOP_DEFAULT_IDLE_MINUTES,
+  connectionRoute: 'auto',
 };
 export interface RemoteViewerSafety {
   privacyActive: boolean;

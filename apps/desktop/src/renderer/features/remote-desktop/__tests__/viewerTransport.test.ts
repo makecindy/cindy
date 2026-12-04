@@ -4,6 +4,7 @@ import { DesktopViewerController, type ViewerSnapshot } from '../viewerControlle
 
 const runtime = vi.hoisted(() => ({
   post: null as ((message: Record<string, unknown>) => void) | null,
+  receive: vi.fn(),
   logInfo: vi.fn(),
   logDebug: vi.fn(),
 }));
@@ -20,7 +21,7 @@ vi.mock('@/lib/logger', () => ({
 vi.mock('@cindy/maker-shared/remote-desktop-viewer', () => ({
   mountRemoteDesktopViewer: (_root: HTMLElement, post: typeof runtime.post) => {
     runtime.post = post;
-    return { receive: vi.fn(), dispose: vi.fn() };
+    return { receive: runtime.receive, dispose: vi.fn() };
   },
 }));
 
@@ -29,6 +30,7 @@ let controller: DesktopViewerController;
 let snapshot: ViewerSnapshot;
 beforeEach(async () => {
   vi.useFakeTimers();
+  runtime.receive.mockClear();
   runtime.logInfo.mockClear();
   runtime.logDebug.mockClear();
   api = {
@@ -220,4 +222,121 @@ it('logs privacy-safe route transitions once per path change and resets after fa
       },
     ],
   ]);
+});
+
+// Unit (§3.2): switching connectionRoute must persist the override, rebuild media without
+// ending the lease, enforce relay when TURN exists, and skip ICE fetch on direct.
+it('rebuilds media without stopping the lease when connectionRoute changes between relay and direct', async () => {
+  controller.dispose();
+  const requests: Array<Record<string, unknown>> = [];
+  const ice = vi.fn(async () => ({
+    kind: 'grouped' as const,
+    expiresAt: Date.now() + 3_600_000,
+    groups: [
+      {
+        region: 'sg',
+        iceServers: [
+          { urls: ['turns:relay.example.test:5349?transport=tcp'], username: 'u', credential: 'c' },
+        ],
+        iceTransportPolicy: 'all' as const,
+      },
+    ],
+  }));
+  const preferences = vi.fn(async (_generation: number, patch?: Record<string, unknown>) => ({
+    audio: true,
+    idleTimeoutMinutes: 5 as const,
+    privacyScreen: false,
+    hostMute: false,
+    clipboardSync: false,
+    lockOnExit: false,
+    connectionRoute: (patch?.connectionRoute as 'auto' | 'direct' | 'relay') ?? 'auto',
+  }));
+  api = {
+    ...api,
+    ice,
+    preferences,
+    request: async (_generation, request) => {
+      requests.push(request as unknown as Record<string, unknown>);
+      if (request.op === 'capabilities')
+        return {
+          version: 1,
+          enabled: true,
+          canControl: true,
+          trickleIce: true,
+          iceRegion: true,
+          iceTransportPolicy: true,
+          displays: [{ id: 'one', width: 1280, height: 720 }],
+        };
+      if (request.op === 'start')
+        return {
+          lease: 'lease',
+          controlling: false,
+          display: { id: 'one', width: 1280, height: 720 },
+        };
+      if (request.op === 'offer') return { sdp: 'answer' };
+      if (request.op === 'control' || request.op === 'heartbeat') return { controlling: true };
+      return {};
+    },
+  };
+  controller = new DesktopViewerController(api, {} as HTMLElement, (state) => {
+    snapshot = state;
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  receive({ type: 'iceConfig', attemptId: '1' });
+  await vi.advanceTimersByTimeAsync(0);
+  receive({ type: 'streaming', attemptId: '1' });
+  runtime.receive.mockClear();
+  ice.mockClear();
+  requests.length = 0;
+
+  controller.connectionRoute('relay');
+  await vi.advanceTimersByTimeAsync(0);
+  expect(preferences).toHaveBeenLastCalledWith(1, { connectionRoute: 'relay' });
+  expect(runtime.receive).toHaveBeenCalledWith(expect.objectContaining({ type: 'videoSettings' }));
+  expect(requests.filter((r) => r.op === 'stop')).toEqual([]);
+
+  receive({ type: 'iceConfig', attemptId: '2' });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(ice).toHaveBeenCalledTimes(1);
+  expect(runtime.receive).toHaveBeenCalledWith(
+    expect.objectContaining({
+      type: 'iceConfig',
+      attemptId: '2',
+      iceTransportPolicy: 'relay',
+    }),
+  );
+  expect(snapshot.turnAvailable).toBe(true);
+  receive({ type: 'offer', attemptId: '2', sdp: 'offer-2' });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(requests.findLast((r) => r.op === 'offer')).toMatchObject({
+    op: 'offer',
+    iceRegion: 'sg',
+    iceRoute: 'relay',
+  });
+
+  receive({ type: 'streaming', attemptId: '2' });
+  ice.mockClear();
+  runtime.receive.mockClear();
+
+  controller.connectionRoute('direct');
+  await vi.advanceTimersByTimeAsync(0);
+  expect(preferences).toHaveBeenLastCalledWith(1, { connectionRoute: 'direct' });
+  expect(snapshot.turnAvailable).toBeNull();
+  receive({ type: 'iceConfig', attemptId: '3' });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(ice).not.toHaveBeenCalled();
+  expect(runtime.receive).toHaveBeenCalledWith(
+    expect.objectContaining({
+      type: 'iceConfig',
+      attemptId: '3',
+    }),
+  );
+  const directConfig = runtime.receive.mock.calls.findLast(([m]) => m.type === 'iceConfig')?.[0];
+  expect(directConfig).not.toHaveProperty('iceTransportPolicy');
+  receive({ type: 'offer', attemptId: '3', sdp: 'offer-3' });
+  await vi.advanceTimersByTimeAsync(0);
+  const directOffer = requests.findLast((r) => r.op === 'offer');
+  expect(directOffer).toMatchObject({ op: 'offer', iceRoute: 'direct' });
+  expect(directOffer).not.toHaveProperty('iceRegion');
+  expect(requests.filter((r) => r.op === 'stop')).toEqual([]);
 });
