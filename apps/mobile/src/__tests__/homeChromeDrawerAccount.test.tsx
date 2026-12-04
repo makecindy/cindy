@@ -47,6 +47,10 @@ vi.mock('react-native-reanimated', async () => {
     cancelAnimation: vi.fn(),
     runOnJS: (fn: unknown) => fn,
     runOnUI: (fn: unknown) => fn,
+    withSpring: (to: number, _config: unknown, complete?: (finished: boolean) => void) => {
+      driver.animations.push({ to, complete });
+      return to;
+    },
     withTiming: (to: number, _config: unknown, complete?: (finished: boolean) => void) => {
       driver.animations.push({ to, complete });
       return to;

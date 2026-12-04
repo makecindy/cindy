@@ -7887,7 +7887,9 @@
         "updateAria": "Check and manage updates for {{name}}",
         "offlineReason": "Device is offline",
         "controlOffReason": "Remote control for this device is turned off",
-        "notReadyReason": "Unavailable in current state"
+        "notReadyReason": "Unavailable in current state",
+        "menuAria": "More actions for {{name}}",
+        "deleteOnlineReason": "Available once the device is offline"
       },
       "updateDialog": {
         "title": "Updates · {{name}}",
@@ -17332,11 +17334,15 @@
       "label_other": "{{count}} new messages"
     },
     "messageNavRail": {
+      "onlyMine": "Show only my questions",
+      "showAll": "Show all questions",
       "you": "You",
       "aria": "Prompt navigation",
       "jumpAria": "Jump to prompt {{index}}: {{preview}}",
       "attachmentOnly_one": "{{count}} attachment",
       "attachmentOnly_other": "{{count}} attachments",
+      "hiddenEarlierOwn_one": "{{count}} earlier question of yours not shown",
+      "hiddenEarlierOwn_other": "{{count}} earlier questions of yours not shown",
       "hiddenEarlier_one": "{{count}} earlier prompt not shown",
       "hiddenEarlier_other": "{{count}} earlier prompts not shown"
     },

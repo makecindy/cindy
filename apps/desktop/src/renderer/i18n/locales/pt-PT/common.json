@@ -7958,7 +7958,9 @@
         "updateAria": "Verificar e gerir atualizações de {{name}}",
         "offlineReason": "Dispositivo offline",
         "controlOffReason": "O controlo remoto deste dispositivo está desativado",
-        "notReadyReason": "Indisponível no estado atual"
+        "notReadyReason": "Indisponível no estado atual",
+        "menuAria": "Mais ações para {{name}}",
+        "deleteOnlineReason": "Disponível quando o dispositivo estiver offline"
       },
       "updateDialog": {
         "title": "Atualizações · {{name}}",
@@ -17445,11 +17447,16 @@
       "label_many": "{{count}} novas mensagens"
     },
     "messageNavRail": {
+      "onlyMine": "Mostrar apenas as minhas perguntas",
+      "showAll": "Mostrar todas as perguntas",
       "you": "Eu",
       "aria": "Navegação entre pedidos",
       "jumpAria": "Ir para o pedido {{index}}: {{preview}}",
       "attachmentOnly_one": "{{count}} anexo",
       "attachmentOnly_other": "{{count}} anexos",
+      "hiddenEarlierOwn_one": "{{count}} pergunta anterior tua não apresentada",
+      "hiddenEarlierOwn_other": "{{count}} perguntas anteriores tuas não apresentadas",
+      "hiddenEarlierOwn_many": "{{count}} perguntas anteriores tuas não apresentadas",
       "hiddenEarlier_one": "{{count}} pedido anterior não apresentado",
       "hiddenEarlier_other": "{{count}} pedidos anteriores não apresentados",
       "attachmentOnly_many": "{{count}} anexos",
