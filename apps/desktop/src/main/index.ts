@@ -40,6 +40,10 @@ import { recognizeLinuxUserInstallation, linuxUserDesktopName } from './linuxIns
 import { prepareCindyVersionStartup, dispatchCindyVersionStartup } from './cindy-make/versionStartup.js';
 import { mainBundleBuildId, startMainCompileCache } from './mainCompileCache.js';
 import { markStartupMilestone } from './startupTimeline.js';
+import { getCindyVersionLockScope } from './cindy-make/versionRuntimeIdentity.js';
+import { DEEP_LINK_URL_PREFIX } from '../shared/deepLinkSchemes.js';
+import { forwardWindowsLaunchActivation } from './windowsDeepLinkHandoff.js';
+import { loadPackagedWindowsShellNative } from './windowsTaskbarNative.js';
 
 if (process.platform === 'linux' && app.isPackaged) {
   const installation = recognizeLinuxUserInstallation(app.getPath('exe'), os.homedir(), process.getuid?.() ?? -1);
@@ -387,6 +391,24 @@ const mainCompileCache = startMainCompileCache({
 
 async function dispatch(): Promise<void> {
   if (await dispatchCindyVersionStartup()) return;
+  // An ordinary Windows launch can acquire a second Electron lock while an
+  // elevated primary is running. Try its verified pipe before loading the main
+  // bundle and before arbitration. Packaged profile locks use the final userData.
+  if (
+    process.platform === 'win32' &&
+    app.isPackaged &&
+    getCindyVersionLockScope() !== 'dev' &&
+    forwardWindowsLaunchActivation({
+      argv: process.argv,
+      lockScopeDir: app.getPath('userData'),
+      deepLinkPrefix: DEEP_LINK_URL_PREFIX,
+      loadNative: loadPackagedWindowsShellNative,
+      onFailure: () => createLogger('deepLink:handoff').warn('Windows launch activation handoff failed'),
+    })
+  ) {
+    app.exit(0);
+    return;
+  }
   const cleanupDevInstance = await beginDesktopDevInstance(desktopDevInstanceOptions);
   // Windows updater forceQuit() ends in process.exit(0), which bypasses Electron will-quit.
   process.once('exit', cleanupDevInstance);
