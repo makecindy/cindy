@@ -43,7 +43,7 @@ export const desktopWolService = createWolService({
   getAccountScope: getDesktopWolAccountScope,
   getSelfDeviceId: () => transportPorts?.getSelfDeviceId() ?? authManager.getDeviceId() ?? null,
   listAccountDevices: async () => {
-    if (!transportPorts) return [];
+    if (!transportPorts) return { devices: [], authoritative: false };
     return transportPorts.listAccountDevices();
   },
   isRemotePowerControlEnabled: () => readDeviceLinkSettings().remotePowerControlEnabled === true,

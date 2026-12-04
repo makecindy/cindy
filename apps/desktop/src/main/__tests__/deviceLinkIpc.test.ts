@@ -2359,5 +2359,47 @@ describe('device-link settings normalize', () => {
     await expect(
       targetWol.handleRemoteRequest({ op: 'profile' }, 'proxy-pc', { controllerPlatform: 'darwin', isMobileController: false }),
     ).rejects.toThrow(/\[WOL_UNAVAILABLE\]/);
+
+    // Background refresh started AFTER an older IPC handleListDevices and completed FIRST:
+    // `isLatestControllerDisplayNameDirectoryRefresh` is false while `latestDeviceListRequest`
+    // is NOT replaced. The superseded IPC snapshot MUST be marked `authoritative: false`
+    // so omitting a newly-registered proxy cannot trigger explicit [WOL_PROFILE_FORBIDDEN] revocation.
+    __resetDeviceListCoalescingForTests();
+    let resolveOldApiFetch!: (value: unknown) => void;
+    let latestSeq = 0;
+    const depsSuperseded = makeDeps({
+      beginControllerDisplayNameDirectoryRefresh: () => ++latestSeq,
+      isLatestControllerDisplayNameDirectoryRefresh: (seq) => seq === latestSeq,
+      waitForNewerControllerDisplayNameDirectoryRefresh: async () => { /* newer bg refresh already finished */ },
+      apiFetch: vi.fn(
+        () => new Promise((resolve) => { resolveOldApiFetch = resolve; }),
+      ) as unknown as DeviceLinkIpcDeps['apiFetch'],
+      onDevicesListed: (devices) => { listedBatches.push(devices); },
+    });
+    const oldListPromise = handleListDevices(depsSuperseded);
+    // Simulate background refresh starting later (advancing sequence) and finishing before old IPC fetch.
+    latestSeq += 1;
+    resolveOldApiFetch({
+      devices: [
+        { deviceId: 'self-mac', name: 'Self', platform: 'darwin', online: true, remoteControlEnabled: true, isSelf: true },
+      ],
+    });
+    const supersededResult = await oldListPromise;
+    expect(listedBatches).toHaveLength(2); // superseded snapshot does not trigger onDevicesListed
+    const supersededSnapshot = readWolDirectorySnapshotForListResult(supersededResult);
+    expect(supersededSnapshot.authoritative).toBe(false);
+    const targetWolSuperseded = createWolService({
+      getUserDataDir: () => osMod.tmpdir(),
+      getAccountScope: () => 'global:user-1',
+      getSelfDeviceId: () => 'self-mac',
+      listAccountDevices: async () => supersededSnapshot,
+      isRemotePowerControlEnabled: () => false,
+      isControllerAuthorized: () => true,
+      isProfileProxyAuthorized: (id) => id === 'proxy-pc',
+      invokePeerWol: async () => { throw new Error('unused'); },
+    });
+    await expect(
+      targetWolSuperseded.handleRemoteRequest({ op: 'profile' }, 'proxy-pc', { controllerPlatform: 'darwin', isMobileController: false }),
+    ).rejects.toThrow(/\[WOL_UNAVAILABLE\]/);
   });
 });

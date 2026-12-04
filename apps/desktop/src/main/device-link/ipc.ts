@@ -857,6 +857,7 @@ export function handleListDevices(
         authoritative && isLatestDirectorySnapshot,
         !isLatestDirectorySnapshot,
       );
+      const wolAuthoritative = authoritative && isLatestDirectorySnapshot;
       const wolDevices: WolAccountDevice[] = [];
       const projected = {
         devices: reconciled.devices.map(device => {
@@ -868,8 +869,9 @@ export function handleListDevices(
           const presenceFresh = deps.isPresenceFreshAfterRequest?.(deviceId, presenceRequestEpoch) === true;
           const evidence = appliedEvidence.get(deviceId);
           // Separate authoritative explicit online disable from UI reachability (`controlAvailable`),
-          // so transient transport/control-path unavailability never purges cached WOL profiles.
-          const explicitlyDisabledOnline = authoritative && (
+          // so transient transport/control-path unavailability or superseded snapshots never purge
+          // cached WOL profiles.
+          const explicitlyDisabledOnline = wolAuthoritative && (
             presenceFresh
               ? (current?.online === true && current?.disabled === true)
               : evidence
@@ -956,8 +958,8 @@ export function handleListDevices(
         // 服务端限流给出的重试期限:调用方的退避要让过它(见 handleListDevices)。
         ...(retryDeadlineMs > 0 ? { retryAtMs: retryDeadlineMs } : {}),
       };
-      wolDevicesByListResult.set(projected, { devices: wolDevices, authoritative });
-      if (authoritative && isLatestDirectorySnapshot) {
+      wolDevicesByListResult.set(projected, { devices: wolDevices, authoritative: wolAuthoritative });
+      if (wolAuthoritative) {
         deps.onDevicesListed?.(wolDevices);
       }
       return projected;

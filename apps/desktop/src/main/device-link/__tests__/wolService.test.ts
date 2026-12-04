@@ -1547,4 +1547,72 @@ describe('WolService & WolRegistryStore', () => {
     await proxy.service.syncOnlinePeers(undefined, { force: true });
     expect(proxy.registryStore.getDevice('global:user-1', 'target-pc')?.interfaces[0]?.mac).toBe('A4:83:E7:12:34:56');
   });
+
+  it('prunes cached profiles, invalidates in-flight first-time syncs, and clears sync cooldown on an authoritative empty directory while preserving cache on non-authoritative empty reads', async () => {
+    let releaseInFlight!: (value: unknown) => void;
+    let reRegisteredSyncCount = 0;
+    const h = makeHarness({
+      invokePeerWol: (deviceId, req) => {
+        if (req.op !== 'profile') throw new Error('unexpected op');
+        if (deviceId === 'peer-first-inflight') {
+          return new Promise((resolve) => {
+            releaseInFlight = resolve;
+          });
+        }
+        if (deviceId === 'target-existing') {
+          reRegisteredSyncCount += 1;
+          return Promise.resolve({
+            version: 1,
+            interfaces: [{ mac: 'A4:83:E7:99:88:77', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+            remotePowerEnabled: false,
+          });
+        }
+        throw new Error('unexpected device');
+      },
+    });
+
+    // Seed an existing persisted profile (recently synced so cooldown would otherwise skip it).
+    await h.service.syncOnlinePeers([
+      { deviceId: 'proxy-mac', online: true, platform: 'darwin', remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+      { deviceId: 'target-existing', online: true, platform: 'win32', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+    ]);
+    expect(reRegisteredSyncCount).toBe(1);
+    const freshReader = createWolRegistryStore({ getUserDataDir: () => tempDir });
+    expect(freshReader.getDevice('global:user-1', 'target-existing')).not.toBeNull();
+
+    // Start a first-time in-flight sync for peer-first-inflight (no prior disk record).
+    const firstSync = h.service.syncOnlinePeers([
+      { deviceId: 'proxy-mac', online: true, platform: 'darwin', remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+      { deviceId: 'target-existing', online: true, platform: 'win32', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+      { deviceId: 'peer-first-inflight', online: true, platform: 'win32', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+    ]);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // 1) Non-authoritative empty snapshot (e.g. unreadable directory) MUST keep existing cache.
+    const nonAuthSync = h.service.syncOnlinePeers({ devices: [], authoritative: false });
+    expect(freshReader.getDevice('global:user-1', 'target-existing')).not.toBeNull();
+
+    // 2) Authoritative empty snapshot MUST purge target-existing, clear its cooldown, AND invalidate peer-first-inflight.
+    const authEmptySync = h.service.syncOnlinePeers({ devices: [], authoritative: true });
+    expect(freshReader.getDevice('global:user-1', 'target-existing')).toBeNull();
+
+    // Late first-time profile reply for peer-first-inflight resolves AFTER authoritative empty directory -> must NOT write back.
+    releaseInFlight({
+      version: 1,
+      interfaces: [{ mac: 'A4:83:E7:12:34:56', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+      remotePowerEnabled: false,
+    });
+    await Promise.all([firstSync, nonAuthSync, authEmptySync]);
+    expect(freshReader.getDevice('global:user-1', 'peer-first-inflight')).toBeNull();
+    expect(freshReader.getDevice('global:user-1', 'target-existing')).toBeNull();
+
+    // 3) Re-registering target-existing with same ID immediately (no clock advance) MUST re-sync fresh profile rather than skipping cooldown.
+    await h.service.syncOnlinePeers([
+      { deviceId: 'proxy-mac', online: true, platform: 'darwin', remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+      { deviceId: 'target-existing', online: true, platform: 'win32', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+    ]);
+    expect(reRegisteredSyncCount).toBe(2);
+    expect(freshReader.getDevice('global:user-1', 'target-existing')?.interfaces[0]?.mac).toBe('A4:83:E7:99:88:77');
+  });
 });

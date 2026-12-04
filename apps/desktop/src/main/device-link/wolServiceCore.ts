@@ -477,7 +477,6 @@ export function createWolService(ports: WolServicePorts) {
     selfDeviceId: string,
     devices: readonly WolAccountDevice[],
   ): void {
-    if (devices.length === 0) return;
     const registeredIds = new Set(devices.map((d) => d.deviceId));
     const pruned = registry.pruneUnregisteredDevices(accountScope, registeredIds);
     const removedPeerIds = new Set<string>(pruned.removedIds);
@@ -878,9 +877,10 @@ export function createWolService(ports: WolServicePorts) {
           code: flushed.errorCode ?? 'WRITE_ERROR',
         });
       }
-      if (providedSnapshot && providedSnapshot.authoritative && providedSnapshot.devices.length > 0) {
-        // Apply authoritative directory invalidations immediately even if a previous sync is
-        // still in flight, so an online target disabling remote control invalidates in-flight work.
+      if (providedSnapshot && providedSnapshot.authoritative) {
+        // Apply authoritative directory invalidations immediately (including an authoritative empty
+        // directory) even if a previous sync is still in flight, so removals or online-disable
+        // states invalidate in-flight work immediately.
         applyAuthoritativeDirectoryState(preAccountScope, preSelfDeviceId, providedSnapshot.devices);
       }
     }
@@ -911,11 +911,10 @@ export function createWolService(ports: WolServicePorts) {
         return;
       }
       const { devices, authoritative } = snapshot;
-      if (devices.length === 0) return;
-
       if (!providedSnapshot && authoritative) {
         applyAuthoritativeDirectoryState(accountScope, selfDeviceId, devices);
       }
+      if (devices.length === 0) return;
 
       const currentTs = now();
       const onlinePeers = devices.filter((d) => {
