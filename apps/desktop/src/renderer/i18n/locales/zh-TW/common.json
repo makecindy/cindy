@@ -2619,7 +2619,22 @@
         "hintLinux": "開啟後，電腦不會自動關閉螢幕或鎖定，離開後由隱私畫面遮住螢幕，AI 可隨時在後面工作；有人按鍵或點按就立即鎖定，用密碼解鎖。遠端控制結束後，也用隱私畫面保護這台電腦。",
         "permissionMissing": "隱私畫面未開啟。Cindy 需要系統授權，才能在有人按鍵或點按時鎖定 Mac。",
         "checkFailed": "目前無法確認這台電腦的隱私畫面權限。",
-        "saveFailed": "無法儲存隱私畫面設定。"
+        "saveFailed": "無法儲存隱私畫面設定。",
+        "image": {
+          "label": "隱私畫面圖片",
+          "hint": "用 Cindy 桌布預設或自己的圖片作為遮罩。有人碰電腦時仍會立即鎖定。",
+          "choose": "選擇圖片",
+          "defaultOption": "Cindy 插畫",
+          "customOption": "自己的圖片",
+          "pickFile": "從檔案選擇…",
+          "replaceFile": "更換圖片…",
+          "preparing": "正在準備圖片…",
+          "failed": "未能使用這張圖片，請重試。",
+          "done": "完成",
+          "pickerHeading": "隱私畫面圖片",
+          "pickerBody": "選一張 Cindy 桌布預設，或用你自己的圖片。畫面上的說明文字會保留。",
+          "invalidImage": "請選擇不超過 20 MB、4000 萬像素的 PNG、JPEG 或 WebP 圖片。"
+        }
       }
     },
     "agentIsland": {

@@ -2619,7 +2619,22 @@
         "hintLinux": "开启后，电脑不自动关屏或锁定，离开后由隐私屏遮住屏幕，AI 可随时在后面工作；有人按键或点按就立即锁定，用密码解锁。远程控制结束后，也用隐私屏保护这台电脑。",
         "permissionMissing": "隐私屏未开启。Cindy 需要系统授权，才能在有人按键或点击时锁定 Mac。",
         "checkFailed": "暂时无法确认这台电脑的隐私屏权限。",
-        "saveFailed": "未能保存隐私屏设置。"
+        "saveFailed": "未能保存隐私屏设置。",
+        "image": {
+          "label": "隐私屏图片",
+          "hint": "用 Cindy 壁纸预设或自己的图片作为遮罩。有人碰电脑时仍会立即锁屏。",
+          "choose": "选择图片",
+          "defaultOption": "Cindy 插画",
+          "customOption": "自己的图片",
+          "pickFile": "从文件选择…",
+          "replaceFile": "更换图片…",
+          "preparing": "正在准备图片…",
+          "failed": "未能使用这张图片，请重试。",
+          "done": "完成",
+          "pickerHeading": "隐私屏图片",
+          "pickerBody": "选一张 Cindy 壁纸预设，或用你自己的图片。屏幕上的说明文字会保留。",
+          "invalidImage": "请选择不超过 20 MB、4000 万像素的 PNG、JPEG 或 WebP 图片。"
+        }
       }
     },
     "agentIsland": {

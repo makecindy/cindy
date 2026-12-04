@@ -19,11 +19,18 @@ vi.mock('@/hooks/useKeepAwakeSetting', () => ({
 
 const awayGuard = vi.hoisted(() => ({
   available: true,
-  state: { available: true, enabled: false, delaySeconds: null, permission: 'granted' } as {
+  state: {
+    available: true,
+    enabled: false,
+    delaySeconds: null,
+    permission: 'granted',
+    image: { kind: 'default' as const },
+  } as {
     available: boolean;
     enabled: boolean;
     delaySeconds: null;
     permission: string;
+    image: { kind: 'default' };
   },
   busy: false,
   preview: null,

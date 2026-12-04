@@ -109,6 +109,18 @@ describe('on-demand wallpaper assets', () => {
     unmount();
     expect(progressListeners.size).toBe(0);
   });
+
+  it('clears a previous failure before retrying the same media', async () => {
+    image.mockRejectedValueOnce(new Error('offline'));
+    const { result } = renderHook(() => useWallpaperAsset('cindy-whisper', 'image', true));
+    await waitFor(() => expect(result.current.failed).toBe(true));
+    image.mockResolvedValueOnce('cindy-media://client-wallpaper/retried.webp');
+    act(() => result.current.reset());
+    await waitFor(() => expect(result.current.url).toBe('cindy-media://client-wallpaper/retried.webp'));
+    expect(result.current.failed).toBe(false);
+    expect(image).toHaveBeenCalledTimes(2);
+  });
+
   // User request 2026-10-17: selecting a still now downloads its image, while
   // inactive images and still-only videos stay idle. Existing scene-only tests
   // missed that distinction. Minimal input: one selected static ID; unit tier.

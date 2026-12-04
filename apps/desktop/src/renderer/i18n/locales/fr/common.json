@@ -2693,7 +2693,22 @@
         "hintLinux": "Lorsque cette option est activée, cet ordinateur n'éteint pas l'écran et ne se verrouille pas automatiquement. Un écran de confidentialité le masque en votre absence pour que l'IA puisse travailler derrière à tout moment. Une touche ou un clic le verrouille aussitôt ; déverrouillez avec votre mot de passe. À la fin d'une prise en main à distance, l'écran de confidentialité protège aussi cet ordinateur.",
         "permissionMissing": "L’écran de confidentialité est inactif. Cindy a besoin de votre autorisation pour verrouiller le Mac en cas de clic ou de pression sur une touche.",
         "checkFailed": "Cindy n’a pas pu vérifier les autorisations de l’écran de confidentialité sur cet ordinateur.",
-        "saveFailed": "Impossible d’enregistrer le réglage de l’écran de confidentialité."
+        "saveFailed": "Impossible d’enregistrer le réglage de l’écran de confidentialité.",
+        "image": {
+          "label": "Image de l'écran de confidentialité",
+          "hint": "Utilisez un fond d'écran Cindy ou votre propre image comme voile. Toucher l'ordinateur le verrouille aussitôt.",
+          "choose": "Choisir une image",
+          "defaultOption": "Illustration Cindy",
+          "customOption": "Votre image",
+          "pickFile": "Choisir un fichier…",
+          "replaceFile": "Changer d'image…",
+          "preparing": "Préparation de l'image…",
+          "failed": "Cette image n'a pas pu être utilisée. Réessayez.",
+          "done": "Terminé",
+          "pickerHeading": "Image de l'écran de confidentialité",
+          "pickerBody": "Choisissez un fond Cindy ou votre propre image. Le texte d'état reste au-dessus.",
+          "invalidImage": "Choisissez une image PNG, JPEG ou WebP de 20 Mo maximum et 40 mégapixels au plus."
+        }
       }
     },
     "agentIsland": {

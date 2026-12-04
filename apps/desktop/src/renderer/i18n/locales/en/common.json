@@ -2652,7 +2652,22 @@
         "hintLinux": "While this is on, this computer won’t turn off its display or lock automatically. A privacy screen covers it while you’re away so AI can work behind it anytime. Pressing a key or clicking locks it right away; unlock with your password. After a remote session ends, the privacy screen protects this computer too.",
         "permissionMissing": "The privacy screen is off. Cindy needs permission to lock the Mac when someone clicks or presses a key.",
         "checkFailed": "Cindy couldn’t check the privacy screen permissions on this computer.",
-        "saveFailed": "Could not save the privacy screen setting."
+        "saveFailed": "Could not save the privacy screen setting.",
+        "image": {
+          "label": "Privacy screen image",
+          "hint": "Use a Cindy wallpaper preset or your own picture as the cover. Touching the computer still locks it right away.",
+          "choose": "Choose image",
+          "defaultOption": "Cindy illustration",
+          "customOption": "Your picture",
+          "pickFile": "Choose a file…",
+          "replaceFile": "Replace image…",
+          "preparing": "Preparing the image…",
+          "failed": "That image could not be used. Try again.",
+          "done": "Done",
+          "pickerHeading": "Privacy screen image",
+          "pickerBody": "Pick a preset from Cindy wallpapers, or use your own picture. The status text stays on top.",
+          "invalidImage": "Choose a PNG, JPEG or WebP image up to 20 MB and 40 megapixels."
+        }
       }
     },
     "agentIsland": {

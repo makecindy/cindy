@@ -2693,7 +2693,22 @@
         "hintLinux": "Enquanto estiver ativada, este computador não desliga a tela nem se bloqueia automaticamente. Uma tela de privacidade a cobre enquanto você estiver ausente para que a IA possa trabalhar por trás a qualquer momento. Pressionar uma tecla ou clicar bloqueia na hora; desbloqueie com sua senha. Ao fim de um controle remoto, a tela de privacidade também protege este computador.",
         "permissionMissing": "A tela de privacidade está desativada. A Cindy precisa de permissão para bloquear o Mac quando alguém clicar ou pressionar uma tecla.",
         "checkFailed": "O Cindy não conseguiu verificar as permissões da tela de privacidade neste computador.",
-        "saveFailed": "Não foi possível salvar a configuração da tela de privacidade."
+        "saveFailed": "Não foi possível salvar a configuração da tela de privacidade.",
+        "image": {
+          "label": "Imagem da tela de privacidade",
+          "hint": "Use um papel de parede Cindy ou sua própria imagem como cobertura. Tocar no computador bloqueia na hora.",
+          "choose": "Escolher imagem",
+          "defaultOption": "Ilustração Cindy",
+          "customOption": "Sua imagem",
+          "pickFile": "Escolher arquivo…",
+          "replaceFile": "Trocar imagem…",
+          "preparing": "Preparando a imagem…",
+          "failed": "Não foi possível usar esta imagem. Tente novamente.",
+          "done": "Concluído",
+          "pickerHeading": "Imagem da tela de privacidade",
+          "pickerBody": "Escolha um papel de parede Cindy ou sua própria imagem. O texto de status fica por cima.",
+          "invalidImage": "Escolha uma imagem PNG, JPEG ou WebP de até 20 MB e 40 megapixels."
+        }
       }
     },
     "agentIsland": {

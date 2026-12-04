@@ -9,11 +9,13 @@
  * 遥控端只决定这一次连接什么时候保护,不在这里设置。
  */
 
-import { Fragment, type ReactNode } from 'react';
+import { Fragment, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { toast } from '@/lib/toast';
+import { getBuiltinWallpaperPreview } from '@/lib/wallpaper';
+import defaultArtwork from '@/assets/splash/illustration.webp';
 import { usesMacProtectionOverride } from '../../../shared/macControlPermission';
 import { Button } from '@/components/ui/button';
 import { SegmentedControl } from '@/components/ui/segmented-control';
@@ -23,11 +25,15 @@ import { useKeepAwakeSetting } from '@/hooks/useKeepAwakeSetting';
 import { isAwayGuardDelaySeconds } from '../../../shared/awayGuard';
 import { awayFromComputerSettings } from './AwayFromComputerSection.settings-search';
 import { BehaviorRow } from './BehaviorRow';
+import { PrivacyScreenImageDialog } from './PrivacyScreenImageDialog';
 
 export function AwayFromComputerSection() {
   const { t } = useTranslation();
   const { keepAwake, setKeepAwake } = useKeepAwakeSetting();
   const awayGuard = useAwayGuardSetting();
+  const [imageOpen, setImageOpen] = useState(false);
+  // The picker has no Radix Trigger; hand focus back to the row button on close.
+  const imageButton = useRef<HTMLButtonElement>(null);
   const privacyOn = awayGuard.available && awayGuard.state?.enabled === true;
   const platform = window.electronAPI?.platform;
   // Hyprland draws its cover in the compositor; there is no preview there yet.
@@ -162,6 +168,47 @@ export function AwayFromComputerSection() {
 
   if (privacyOn && awayGuard.state) {
     const state = awayGuard.state;
+    const image = state.image;
+    const preview =
+      image.kind === 'wallpaper'
+        ? getBuiltinWallpaperPreview(image.id)
+        : image.kind === 'custom' && state.customImageUrl
+          ? `url("${state.customImageUrl}")`
+          : `url("${defaultArtwork}")`;
+    if (platform === 'darwin') {
+      rows.push({
+        key: 'away-guard-image',
+        node: (
+          <SettingsRow
+            title={
+              <span id={awayFromComputerSettings.awayGuardImage.targetId}>
+                {t(awayFromComputerSettings.awayGuardImage.titleKey)}
+              </span>
+            }
+            hint={t(awayFromComputerSettings.awayGuardImage.descriptionKey)}
+            trailing={
+              <div className="flex items-center gap-3">
+                <span
+                  aria-hidden
+                  className="h-9 w-14 shrink-0 rounded-lg border border-[var(--border-default)] bg-[var(--settings-input-bg)] bg-cover bg-center"
+                  style={{ backgroundImage: preview }}
+                />
+                <Button
+                  data-setting-id={awayFromComputerSettings.awayGuardImage.id}
+                  ref={imageButton}
+                  variant="secondary"
+                  size="sm"
+                  type="button"
+                  onClick={() => setImageOpen(true)}
+                >
+                  {t('settings.windowBehavior.awayGuard.image.choose')}
+                </Button>
+              </div>
+            }
+          />
+        ),
+      });
+    }
     rows.push({
       key: 'away-guard-delay',
       node: (
@@ -200,6 +247,19 @@ export function AwayFromComputerSection() {
           <Fragment key={row.key}>{row.node}</Fragment>
         ))}
       </SettingsCard>
+      {privacyOn && awayGuard.state && platform === 'darwin' ? (
+        <PrivacyScreenImageDialog
+          open={imageOpen}
+          onOpenChange={setImageOpen}
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            imageButton.current?.focus();
+          }}
+          state={awayGuard.state}
+          onSelect={awayGuard.setImage}
+          onImport={awayGuard.importImage}
+        />
+      ) : null}
     </SettingsSection>
   );
 }

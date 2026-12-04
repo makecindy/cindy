@@ -2649,7 +2649,22 @@
         "hintLinux": "Saat AI memerlukan layar, komputer tidak mematikan layar atau mengunci; layar ditutup penutup dan AI tetap bekerja di belakangnya. Begitu ada yang menekan tombol atau mengklik, layar langsung terkunci, dan dibuka dengan kata sandi. Jika tidak ada tugas, layar mati dan terkunci seperti biasa. Setelah kontrol jarak jauh berakhir, penutup layar juga melindungi komputer ini.",
         "permissionMissing": "Layar privasi belum aktif. Cindy butuh izin sistem untuk mengunci Mac saat ada orang menekan tombol atau mengklik.",
         "checkFailed": "Belum bisa memastikan izin Layar privasi di komputer ini.",
-        "saveFailed": "Pengaturan Layar privasi gagal disimpan."
+        "saveFailed": "Pengaturan Layar privasi gagal disimpan.",
+        "image": {
+          "label": "Gambar penutup layar",
+          "hint": "Pakai preset wallpaper Cindy atau gambar sendiri sebagai penutup. Menyentuh komputer tetap langsung menguncinya.",
+          "choose": "Pilih gambar",
+          "pickerHeading": "Gambar penutup layar",
+          "pickerBody": "Pilih preset wallpaper Cindy atau gambar sendiri. Teks status tetap di atas.",
+          "defaultOption": "Ilustrasi Cindy",
+          "customOption": "Gambar sendiri",
+          "pickFile": "Pilih file…",
+          "replaceFile": "Ganti gambar…",
+          "preparing": "Menyiapkan gambar…",
+          "failed": "Gambar itu tidak dapat digunakan. Coba lagi.",
+          "invalidImage": "Pilih gambar PNG, JPEG, atau WebP maksimal 20 MB dan 40 megapiksel.",
+          "done": "Selesai"
+        }
       }
     },
     "agentIsland": {

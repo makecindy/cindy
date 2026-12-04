@@ -2,7 +2,12 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/toast';
-import type { AwayGuardDelaySeconds, AwayGuardPreviewResult, AwayGuardState } from '../../shared/awayGuard';
+import type {
+  AwayGuardDelaySeconds,
+  AwayGuardPreviewResult,
+  AwayGuardState,
+  PrivacyScreenImage,
+} from '../../shared/awayGuard';
 
 type PreviewState = 'idle' | 'starting' | Extract<AwayGuardPreviewResult, { ok: false }>['reason'];
 
@@ -89,6 +94,26 @@ export function useAwayGuardSetting() {
     (seconds: AwayGuardDelaySeconds | null) => save(() => window.electronAPI.windowBehavior.setAwayGuardDelay(seconds)),
     [save],
   );
+  // Image changes surface inline in the picker; they must not collapse into a toast.
+  const applyImageState = useCallback(
+    async (request: () => Promise<AwayGuardState>) => {
+      const current = ++generation.current;
+      const next = await request();
+      if (!mounted.current) return;
+      if (generation.current === current) applyState(next);
+      else void refresh();
+    },
+    [applyState, refresh],
+  );
+  const setImage = useCallback(
+    (image: PrivacyScreenImage) =>
+      applyImageState(() => window.electronAPI.windowBehavior.setPrivacyScreenImage(image)),
+    [applyImageState],
+  );
+  const importImage = useCallback(
+    () => applyImageState(() => window.electronAPI.windowBehavior.importPrivacyScreenImage()),
+    [applyImageState],
+  );
 
   const startPreview = useCallback(async () => {
     setPreview('starting');
@@ -108,6 +133,8 @@ export function useAwayGuardSetting() {
     busy,
     setEnabled,
     setDelay,
+    setImage,
+    importImage,
     preview,
     startPreview,
     refresh,
