@@ -100,7 +100,18 @@ describe('installed Computer Use contract', () => {
       pid: 1, window_id: 2, element_index: 5, element_token: 's0000002d:5', snapshot_id: 's0000002d',
     }, tokenOnly)).toEqual({ pid: 1, window_id: 2, element_token: 's0000002d:5' });
     expect(() => adaptComputerDriverArgs('click', { pid: 1, window_id: 2, element_index: 5 }, tokenOnly))
-      .toThrow('fresh snapshot_id or element_token');
+      .toThrow(expect.objectContaining({
+        code: 'STALE_SNAPSHOT',
+        message: expect.stringContaining('fresh snapshot_id or element_token'),
+      }));
+    const snapshotScoped = new Map<string, ComputerDriverToolSchema>([
+      ['click', { properties: { pid: {}, window_id: {}, element_index: {}, snapshot_id: {} }, additionalProperties: false }],
+    ]);
+    expect(() => adaptComputerDriverArgs('click', { pid: 1, window_id: 2, element_index: 5 }, snapshotScoped))
+      .toThrow(expect.objectContaining({
+        code: 'STALE_SNAPSHOT',
+        message: expect.stringContaining('fresh driver snapshot_id or element_token'),
+      }));
     expect(adaptComputerDriverArgs('get_window_state', { pid: 1, window_id: 2 }, tokenOnly))
       .toMatchObject({ tree_format: 'both' });
     expect(adaptComputerDriverArgs('get_window_state', { pid: 1, window_id: 2, tree_format: 'markdown' }, tokenOnly))

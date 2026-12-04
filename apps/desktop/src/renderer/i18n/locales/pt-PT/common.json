@@ -1627,6 +1627,25 @@
       "sentence": "{{text}}.",
       "joiner": ", "
     },
+    "verdict": {
+      "none": "Tudo esgotado",
+      "unread": "Quota ainda não consultada",
+      "empty": "Ainda não há fontes com quota",
+      "low": "{{n}} contas estão a esgotar-se",
+      "usedOne": "{{name}} esgotou-se",
+      "usedMany": "{{n}} contas esgotaram-se",
+      "fineOne": "{{name}} tem margem",
+      "fineBoth": "As duas contas têm margem",
+      "fineAll": "As {{n}} contas têm margem",
+      "count": "{{n}} contas"
+    },
+    "pool": {
+      "lowAll": "Todas a esgotar-se",
+      "low": "{{n}} a esgotar-se",
+      "usedAll": "Todas esgotadas",
+      "used": "{{n}} esgotadas",
+      "nextReset": "primeira reposição"
+    },
     "cell": {
       "payg": "API",
       "plan": "Plano",
@@ -1786,7 +1805,8 @@
       "deviceSynced": "{{name}} (sincronizado em {{date}})",
       "deviceNotSynced": "{{name}} (ainda não sincronizado)",
       "deviceJoiner": " + ",
-      "allDevices": "Todos os dispositivos = {{list}}."
+      "allDevices": "Todos os dispositivos = {{list}}.",
+      "spendLine": "{{spent}} gasto · valor da subscrição {{value}}"
     },
     "manage": {
       "balance": "Saldo · não é reposto automaticamente",
@@ -1890,7 +1910,17 @@
       "updatedDays_many": "Atualizado há {{n}} dias",
       "moreTasks_many": "Mais {{n}} tarefas",
       "wideCaptionMoney_many": "Últimos {{n}} dias · Valor da subscrição",
-      "listModels_many": "Modelos · {{n}} dias"
+      "listModels_many": "Modelos · {{n}} dias",
+      "needsInput_one": "{{n}} tarefa precisa da sua intervenção",
+      "needsInput_other": "{{n}} tarefas precisam da sua intervenção",
+      "needsInput_many": "{{n}} tarefas precisam da sua intervenção",
+      "unreadCount_one": "{{n}} não lida",
+      "unreadCount_other": "{{n}} não lidas",
+      "unreadCount_many": "{{n}} não lidas",
+      "moreRunning": "+{{n}} em execução",
+      "runningCount_one": "{{n}} em execução",
+      "runningCount_other": "{{n}} em execução",
+      "runningCount_many": "{{n}} em execução"
     }
   },
   "settings": {
@@ -1925,7 +1955,7 @@
       "usage": "Histórico de utilização",
       "personalization": "Personalização",
       "apiKeys": "Chaves de ferramentas",
-      "voiceInput": "Entrada de voz",
+      "voiceInput": "Voz",
       "shortcuts": "Atalhos de teclado",
       "agentIsland": "Dynamic Island",
       "import": "Importação de sessões",
@@ -1968,7 +1998,7 @@
       "linkOpen": "Abrir ligações",
       "streamFade": "Animação de resposta",
       "compatMode": "Dicas",
-      "voiceInput": "Entrada de voz",
+      "voiceInput": "Voz",
       "import": "Importação de sessões",
       "providers": "Fornecedores",
       "remote": "Máquinas remotas",
@@ -3206,8 +3236,8 @@
       "hideKey": "Ocultar chave"
     },
     "voiceInput": {
-      "title": "Entrada de voz",
-      "description": "Definir idioma, microfone, atalho, aperfeiçoamento e silenciamento durante a entrada de voz.",
+      "title": "Voz",
+      "description": "Configure a conversa por voz global, reconhecimento partilhado (microfone, idioma, impressão vocal, dicionário) e ditado.",
       "saveFailed": "Não foi possível guardar as definições de entrada de voz: {{message}}",
       "sections": {
         "serviceSource": "Origem do serviço",
@@ -3216,7 +3246,11 @@
         "preferences": "Preferências",
         "usageData": "Utilização",
         "speakerFilter": "Filtro de impressão vocal",
-        "offlineAsr": "Reconhecimento offline"
+        "offlineAsr": "Reconhecimento offline",
+        "conversation": "Conversa por voz",
+        "shared": "Reconhecimento e áudio partilhados",
+        "dictionary": "Dicionário pessoal de voz",
+        "dictation": "Ditado por voz"
       },
       "serviceSource": {
         "label": "Serviço de voz",
@@ -3371,7 +3405,7 @@
       },
       "interactionSound": {
         "label": "Sinais sonoros",
-        "hint": "Reproduzir sinais breves ao iniciar e terminar a introdução por voz.",
+        "hint": "Reproduzir sinais breves ao iniciar e terminar a introdução por voz e ao iniciar, interromper ou restabelecer uma chamada de voz.",
         "ariaLabel": "Ativar/desativar sinais sonoros"
       },
       "fastActivation": {
@@ -3400,7 +3434,7 @@
         },
         "dictionary": {
           "label": "Dicionário personalizado",
-          "hint": "Adicione nomes, termos de produtos, jargão ou erros de reconhecimento frequentes a priorizar no aperfeiçoamento.",
+          "hint": "Adicione nomes, termos ou erros frequentes para os priorizar na conversa por voz e no ditado.",
           "ariaLabel": "Dicionário personalizado",
           "autoLearning": {
             "label": "Aprendizagem automática",
@@ -3633,6 +3667,41 @@
             "unavailable": "O modelo de reconhecimento não está disponível de momento. Tente novamente mais tarde."
           }
         }
+      },
+      "conversation": {
+        "caption": "Aplica-se ao modo voz e leitura de mensagens em todas as tarefas. Os amigos herdam estas definições e podem substituir modo ou voz.",
+        "mode": {
+          "label": "Modo de conversa predefinido",
+          "hint": "Voz em tempo real usa áudio bidirecional de baixa latência; síntese de voz usa o modelo do chat com TTS.",
+          "realtime": "Voz em tempo real",
+          "speech": "Síntese de voz"
+        },
+        "realtimeModel": {
+          "label": "Modelo de voz em tempo real",
+          "hint": "Usado em chamadas de voz bidirecionais."
+        },
+        "speechModel": {
+          "label": "Modelo de síntese de voz",
+          "hint": "Usado em chamadas de síntese e leitura de mensagens."
+        },
+        "voice": {
+          "label": "Voz predefinida",
+          "hint": "Ouça uma pré-visualização diretamente no seletor."
+        },
+        "sentencePlayback": {
+          "label": "Reprodução frase a frase"
+        },
+        "openingGreeting": {
+          "label": "Saudação inicial",
+          "hint": "Depois do sinal de entrada, reproduz uma breve saudação falada para indicar que a gravação está pronta."
+        },
+        "byok": {
+          "label": "Gerir fornecedores de modelos (BYOK)"
+        },
+        "secondarySpeechTitle": "Reserva: Síntese de voz e leitura",
+        "secondarySpeechHint": "Usado para leitura de mensagens e amigos com síntese de voz.",
+        "secondaryRealtimeTitle": "Reserva: Modelo e voz em tempo real",
+        "secondaryRealtimeHint": "Usado para amigos definidos em tempo real."
       }
     },
     "sessionImport": {
@@ -4763,7 +4832,22 @@
         },
         "retryPlugin": "Tentar novamente",
         "officialModelPlugins": "Plugins oficiais de modelos",
-        "moreLocal": "Mais servidores locais"
+        "moreLocal": "Mais servidores locais",
+        "googleGeminiSubscription": {
+          "subtitle": "Ligue a sua subscrição do Google Gemini através do plugin oficial do Antigravity, sem API key.",
+          "preparing": "A preparar o plugin Antigravity…",
+          "enabling": "A ativar o plugin Antigravity…",
+          "installing": "A instalar o plugin Antigravity…",
+          "awaitingConsent": "Confirme a instalação do plugin Antigravity na caixa de permissão.",
+          "cancelledNote": "Instale o plugin Antigravity para ligar a sua subscrição do Google Gemini.",
+          "installAction": "Instalar plugin Antigravity",
+          "detecting": "A verificar o ambiente do Google Gemini…",
+          "connectedHeading": "Contas Google ligadas",
+          "signInWithGoogle": "Iniciar sessão com a Google",
+          "addAnotherAccount": "Iniciar sessão noutra conta Google",
+          "signingInHint": "Conclua o início de sessão Google na janela do navegador aberta.",
+          "cliSetupHint": "Instale a CLI local do Antigravity abaixo para avançar automaticamente para o início de sessão Google."
+        }
       },
       "local": {
         "title": "Ollama",
@@ -7883,7 +7967,7 @@
         "hostNote": "Atualize o serviço em segundo plano do Cindy pelo gestor de pacotes ou pela linha de comandos do computador. Para atualizar o kernel Pi, abra as definições remotas.",
         "openRemoteSettings": "Abrir definições remotas",
         "availableNote": "Atualize de {{current}} para {{target}}. Atualizar agora transfere a versão neste dispositivo e reinicia o Cindy.",
-        "busyHint": "Este dispositivo tem tarefas em execução ou trabalho em segundo plano. Atualizar agora irá interrompê-los.",
+        "busyHint": "Este dispositivo tem tarefas ou trabalhos em segundo plano ativos. Atualizar agora irá interrompê-los; as tarefas de conversa podem ser retomadas depois em «Continuar tarefa».",
         "downloadingNote": "A transferir {{version}} neste dispositivo. O Cindy reiniciará automaticamente quando terminar. Pode fechar esta janela.",
         "relaunchingNote": "A reiniciar para aplicar {{version}}. A ligação será brevemente interrompida.",
         "upToDateNote": "A versão {{version}} já é a mais recente no canal deste dispositivo.",
@@ -7896,7 +7980,15 @@
         "legacyPolicyNote": "Atualize o Cindy neste dispositivo para uma versão mais recente para gerir atualizações automáticas e janelas remotamente.",
         "policySaveFailed": "Não foi possível guardar as definições de atualização automática",
         "installNow": "Atualizar agora para {{version}}",
-        "done": "Concluído"
+        "done": "Concluído",
+        "activityIdle": "Não existem tarefas em curso. Pronto para atualizar.",
+        "activityTasksOnly_one": "Existe {{count}} tarefa em curso. Reiniciar para atualizar irá pausá-la temporariamente; pode clicar em «Continuar tarefa» após a atualização.",
+        "activityTasksOnly_other": "Existem {{count}} tarefas em curso. Reiniciar para atualizar irá pausá-las temporariamente; pode clicar em «Continuar tarefa» em cada tarefa após a atualização.",
+        "activityTasksAndBackground_one": "Existe {{count}} tarefa em curso e trabalhos em segundo plano (comandos, geração ou agendamentos). A tarefa pode ser retomada após atualizar, mas comandos em segundo plano e gerações em curso serão terminados.",
+        "activityTasksAndBackground_other": "Existem {{count}} tarefas em curso e trabalhos em segundo plano (comandos, geração ou agendamentos). As tarefas podem ser retomadas após atualizar, mas comandos em segundo plano e gerações em curso serão terminados.",
+        "activityBackgroundOnly": "Não existem tarefas de conversa em curso, mas existem comandos, gerações ou execuções agendadas em segundo plano que serão terminados ao reiniciar.",
+        "activityTasksOnly_many": "Existem {{count}} tarefas em curso. Reiniciar para atualizar irá pausá-las temporariamente; pode clicar em «Continuar tarefa» em cada tarefa após a atualização.",
+        "activityTasksAndBackground_many": "Existem {{count}} tarefas em curso e trabalhos em segundo plano (comandos, geração ou agendamentos). As tarefas podem ser retomadas após atualizar, mas comandos em segundo plano e gerações em curso serão terminados."
       }
     },
     "imBot": {
@@ -10986,9 +11078,11 @@
     "indicator": {
       "tooltipOnline": "Devices · {{count}} online",
       "tooltipNone": "Devices · No other devices online",
-      "tooltipControllingOne": "{{name}} is connected to this computer",
-      "tooltipControllingMany": "{{name}} and {{count}} devices are connected to this computer",
-      "tooltipManage": "Click to manage linked devices"
+      "tooltipManage": "Click to manage linked devices",
+      "tooltipViewingOne": "{{name}} está a ver tarefas neste computador",
+      "tooltipViewingMany": "{{count}} dispositivos (incluindo {{name}}) estão a ver tarefas neste computador",
+      "tooltipExecutingOne": "{{name}} está a executar uma tarefa neste computador",
+      "tooltipExecutingMany": "{{count}} dispositivos (incluindo {{name}}) estão a executar tarefas neste computador"
     },
     "newDeviceNotice": {
       "title": "New device connected",
@@ -11023,15 +11117,19 @@
         "connected": "Connected",
         "revoked": "Access revoked",
         "remoteControlOff": "Remote off",
-        "controllingThisMac": "Connected here",
         "newBadge": "New",
-        "controllingBadge": "Connected here"
+        "viewingThisMac": "A ver aqui",
+        "viewingBadge": "A ver",
+        "executingThisMac": "A executar aqui",
+        "executingBadge": "A executar aqui"
       },
       "drawer": {
         "ariaLabel": "Device details: {{name}}",
         "close": "Close details",
         "status": "Status",
-        "permissions": "Permissions"
+        "permissions": "Permissions",
+        "viewingThisMac": "A ver tarefas neste computador",
+        "executingThisMac": "A executar uma tarefa neste computador"
       },
       "thisDeviceTitle": "Este dispositivo",
       "thisDeviceDisabledHint": "Ative o controlo remoto acima para configurar o Ambiente de Trabalho Remoto e o acesso SSH.",
@@ -11308,7 +11406,14 @@
     "confirm": "Continuar",
     "migrating": "A migrar dados, aguarde…",
     "failedTitle": "Migração incompleta",
-    "failedDescription": "Não foi possível concluir a migração de dados desta vez. Pode continuar a utilizar {{appName}} — a migração será tentada automaticamente da próxima vez que iniciar sessão."
+    "failedDescription": "Não foi possível concluir a migração de dados desta vez. Pode continuar a utilizar {{appName}} — a migração será tentada automaticamente da próxima vez que iniciar sessão.",
+    "continueUsing": "Continuar a utilizar",
+    "stage": {
+      "db": "A migrar a base de dados…",
+      "media": "A migrar ficheiros multimédia…",
+      "dialogues": "A migrar o histórico de conversas…",
+      "browser": "A migrar a sessão do navegador…"
+    }
   },
   "splash": {
     "tips": {
@@ -11728,7 +11833,6 @@
     "historyForwardUnavailable": "Sem tarefa seguinte",
     "minimize": "Minimizar",
     "maximize": "Maximizar",
-
     "restore": "Restaurar",
     "close": "Fechar",
     "menuItems": {
@@ -13521,6 +13625,7 @@
         "threadRecent": "Mensagens recentes do tópico",
         "threadNew": "Mensagens novas do tópico",
         "replyingTo": "Em resposta a «{{name}}»: {{text}}",
+        "filesUnavailable": "Algumas ligações apontam para pastas ou ficheiros vazios ou que já não existem. Esses itens não foram anexados.",
         "filesOutsideWorkingDir": "Os ficheiros fora do diretório de trabalho não foram anexados.",
         "modelFallback": "O modelo selecionado não está neste computador, por isso esta resposta usa {{model}}.",
         "modelFallbackUnnamed": "O modelo selecionado não está neste computador, por isso esta resposta usa um modelo disponível aqui.",
@@ -14014,7 +14119,7 @@
     "import": {
       "title": "Importar um amigo",
       "entry": "Importar um Agent",
-      "description": "Escolha o que pretende trazer do Hermes ou do OpenClaw.",
+      "description": "Escolha o que trazer do Hermes, OpenClaw ou Grok Bot.",
       "empty": "Não foi encontrado nenhum Agent instalado neste computador.",
       "personality": "Personalidade e hábitos",
       "memory": "Memórias",
@@ -14082,6 +14187,21 @@
       "botsNote": "Após a importação, estes bots param em {{source}} e o amigo assume o controlo.",
       "sourceDisabled": "Já desligado",
       "botOwner": "ID do proprietário {{id}}",
+      "grokBotTitle": "Importar do Grok Bot",
+      "grokBotHint": "O Grok Bot guarda memórias e competências na nuvem. Copie o prompt de exportação para o seu Bot—os ficheiros guardados em Transferências aparecem aqui automaticamente, ou cole a resposta ou escolha um ficheiro.",
+      "grokBotCopyPrompt": "Copiar prompt de exportação",
+      "grokBotPromptCopied": "Prompt copiado",
+      "grokBotOpenApp": "Abrir Grok Bot",
+      "grokBotImportClipboard": "Importar da área de transferência",
+      "grokBotPasteToggle": "Colar resposta",
+      "grokBotPastePlaceholder": "Cole a resposta JSON do Grok Bot…",
+      "grokBotPasteSubmit": "Analisar e continuar",
+      "grokBotChooseFile": "Escolher ficheiro de exportação",
+      "grokBotExportInvalid": "Não foi possível ler uma exportação válida do Grok Bot. Copie a resposta JSON completa do Bot ou escolha um ficheiro (.json / .zip).",
+      "grokBotExportSecrets": "Esta exportação parece conter chaves ou tokens e foi bloqueada. Remova os dados sensíveis e volte a exportar.",
+      "grokBotReviewNote": "As memórias e automações não selecionadas não são gravadas cegamente—o seu novo amigo ajuda-o a rever e adaptar o contexto na conversa.",
+      "grokBotPausedNote": "As automações importadas diretamente começam em pausa. Desative as originais no Grok Bot antes de as ativar aqui.",
+      "chatGrokBotReview": "O seu amigo está pronto com a personalidade e as competências selecionadas. Para evitar memórias desatualizadas ou automações sem contexto, as restantes {{memories}} memórias e {{automations}} automações (bem como os conectores originais) foram guardadas em {{file}} nesta área de trabalho.\n\nResponda «iniciar revisão» para revermos o que manter na memória e adaptarmos cada automação às ferramentas e entrega do Cindy.",
       "loading": "A verificar Agents instalados…"
     },
     "learning": {
@@ -14455,11 +14575,15 @@
         "add": "Adicionar modelos de áudio em tempo real",
         "off": "Usar síntese de voz",
         "proTitle": "Voz em tempo real Pro",
-        "proCostHint": "O nível Pro oferece melhor compreensão falada e cumprimento de instruções a uma tarifa mais elevada cobrada consoante a utilização.",
+        "standardCostHint": "O nível padrão oferece respostas rápidas com menor custo, normalmente cerca de {{price}}/min (cobrado consoante o uso real de tokens; varia conforme a densidade e a duração da conversa).",
+        "proCostHint": "O nível Pro oferece melhor compreensão falada e cumprimento de instruções, normalmente cerca de {{price}}/min (cobrado consoante o uso real de tokens a uma tarifa superior ao padrão; varia conforme a densidade e a duração da conversa).",
+        "standardOptionHint": "Cerca de {{price}}/min · Nível padrão, resposta rápida, cobrado por uso",
+        "proOptionHint": "Cerca de {{price}}/min · Nível Pro, compreensão mais forte, cobrado por uso",
         "byokHint": "Também pode utilizar a sua própria chave de API (OpenAI, Alibaba Cloud Model Studio, Zhipu GLM ou proxies compatíveis).",
         "manageByok": "Chave API própria"
       },
       "openConversation": "Abrir conversa",
+      "dragFloatingBar": "Arraste para mover, faça duplo clique para repor",
       "inCallWith": "Em chamada com {{name}}",
       "showDetails": "Mostrar transcrição da chamada",
       "hideDetails": "Ocultar transcrição da chamada",
@@ -14479,6 +14603,9 @@
       },
       "settingsTitle": "Voz",
       "openSettings": "Definições de voz",
+      "expand": "Expandir",
+      "collapse": "Recolher",
+      "tapForMoreHint": "Clique para transcrição e definições",
       "startConversation": "Iniciar conversa de voz",
       "settingsHint": "Quando as chamadas usam síntese de voz, o modelo e a voz abaixo também são usados para ler mensagens.",
       "previewNeedsChat": "Inicie uma conversa com este amigo para ouvir uma amostra de voz.",
@@ -14575,6 +14702,20 @@
       "callHistoryTitle": "Chamada de voz",
       "you": "Eu",
       "companion": "Amigo",
+      "companionOverride": {
+        "globalSummaryTitle": "Definições globais de voz atuais",
+        "globalUnconfigured": "Nenhum modelo de voz configurado",
+        "openGlobalSettings": "Editar definições globais",
+        "modeLabel": "Modo de conversa",
+        "modeHint": "Segue as definições globais por predefinição; substitua aqui apenas para este amigo.",
+        "followGlobalMode": "Seguir global ({{mode}})",
+        "voiceLabel": "Voz do amigo",
+        "followGlobalVoice": "Seguir global ({{voice}})",
+        "voiceFallbackNotice": "A voz personalizada guardada não é compatível com o modelo global atual e regressou à voz global.",
+        "modeModelUnavailable": "Nenhum modelo configurado para este modo. Configure em Definições → Voz.",
+        "resetToGlobal": "Repor seguir global",
+        "footerHint": "Apenas modo e voz são guardados aqui. Modelos, velocidade e leitura por frase ficam em Definições → Voz."
+      },
       "callInProgress": "Em chamada",
       "callSendFailed": "Não foi possível enviar. As suas palavras foram mantidas.",
       "handoff": {
@@ -14587,7 +14728,15 @@
       "taskFromCall": "Trabalho desta chamada",
       "viewTaskProgress": "Ver progresso",
       "liveDraft": "A transcrever",
-      "questionDraft": "A aguardar confirmação"
+      "questionDraft": "A aguardar confirmação",
+      "refreshModels": "Atualizar modelos de voz",
+      "protocols": {
+        "openai": "OpenAI TTS",
+        "elevenlabs": "ElevenLabs",
+        "minimax": "MiniMax",
+        "qwen-tts": "Qwen3-TTS",
+        "dashscope-tts": "DashScope TTS"
+      }
     },
     "dmThread": {
       "newReply": "Nova resposta",
@@ -17121,6 +17270,7 @@
     "prevMessageJump": "Ir para o pedido anterior: {{preview}}",
     "sessionLoading": "A carregar tarefa",
     "askUserQuestion": {
+      "recommended": "Recomendado",
       "unanswered": "Sem resposta",
       "withdrawn": "Já não precisa de resposta",
       "withdrawnDraft": "Esta pergunta já não precisa de resposta.\n{{reason}}\nO rascunho foi guardado e pode ser enviado como complemento.",
@@ -17432,7 +17582,7 @@
       "piManagerUnavailable": "O gestor do Pi remoto não está pronto. Tente novamente dentro de momentos; se o problema persistir, reinstale o Pi em Definições → Máquinas remotas.",
       "piBundledNodeMissing": "O anfitrião remoto não tem o ambiente de execução (Node.js). Expanda o anfitrião em Definições → Máquinas remotas e clique primeiro em Instalar no Claude Code ou no Codex (incluem Node.js). Depois, inicie uma tarefa do Pi.",
       "remoteCompactEncryptedContent": "A compactação do contexto falhou porque o modelo não conseguiu ler o histórico encriptado. A continuação automática não foi concluída. Tente novamente para recuperar.",
-      "contextOverflow": "Esta mensagem, por si só, excede a janela de contexto do modelo, pelo que o Cindy não a pode continuar numa nova sessão do Agent. Encurte a entrada ou remova um anexo grande e tente novamente.",
+      "contextOverflow": "Este pedido excede o limite de contexto do modelo. Crie uma tarefa com o objetivo e as informações necessárias para continuar. Se o texto ou os anexos forem grandes, envie-os por partes.",
       "attachmentAccessDeniedTitle": "O Cindy não consegue ler o anexo de origem; a mensagem não foi enviada.",
       "attachmentAccessDeniedRecovery": "Guarde uma cópia em Transferências ou noutra pasta acessível, remova o anexo original e adicione a cópia através do botão de anexos antes de voltar a enviar.",
       "providerSafetyRefusalWithProvider": "A política de segurança de {{provider}} bloqueou esta resposta. Ajusta o pedido e tenta enviar novamente.",
@@ -17955,7 +18105,9 @@
         "label": "A restabelecer ligação",
         "continuingWithProgress": "A continuar automaticamente ({{attempt}}/{{total}})…",
         "labelWithProgress": "A restabelecer ligação {{attempt}}/{{total}}",
-        "groupSwitch": "A mudar para outro computador"
+        "groupSwitch": "A mudar para outro computador",
+        "providerRestarting": "O fornecedor está a reiniciar — a aguardar para voltar a ligar…",
+        "providerRestartingWithProgress": "O fornecedor está a reiniciar — a aguardar para voltar a ligar ({{attempt}}/{{total}})"
       },
       "agentSwitch": {
         "label": "Alterado de {{from}} para {{to}}",
@@ -18093,6 +18245,7 @@
       "botSentNamed": "Enviado pelo amigo «{{name}}»",
       "groupThreadSent": "Enviado por «{{name}}» num tópico de «{{group}}»",
       "groupRequestSent": "Do grupo «{{group}}» · {{name}}",
+      "groupViewChat": "Ver conversa de grupo",
       "orcaFromLead": "Mensagem do Lead",
       "orcaFromWorker": "Mensagem do Worker",
       "orcaFromWorkerBatch": "Relatório do sistema: {{count}} resultados de Worker",
@@ -24632,7 +24785,9 @@
       "mcpTokenCopy": "MCP · {{url}} · As credenciais podem ser copiadas com Chaves",
       "checklistDescriptionWithKeys": "Os inícios de sessão e as permissões do sistema ficam no computador original; as chaves só são copiadas depois de “{{name}}” o permitir. Depois de transferir, conclua o resto a partir desta lista.",
       "partialSections": "Desta vez não foi possível ler parte do conteúdo desse computador ({{sections}}). Abaixo aparece apenas o que foi lido.",
-      "skillLocalTransfer": "Transferência encriptada a partir de «{{name}}» (confirmada lá)"
+      "skillLocalTransfer": "Transferência encriptada a partir de «{{name}}» (confirmada lá)",
+      "expandDetails": "Mostrar detalhes",
+      "collapseDetails": "Ocultar detalhes"
     },
     "permissions": {
       "title": "Confirmar permissões dos plugins",
@@ -24642,13 +24797,15 @@
       "pluginTitle": "{{name}} · Versão {{version}}",
       "confirm_one": "Permitir e instalar {{count}} plugin",
       "confirm_other": "Permitir e instalar {{count}} plugins",
-      "confirm_many": "Permitir e instalar {{count}} plugins"
+      "confirm_many": "Permitir e instalar {{count}} plugins",
+      "skipAll": "Ignorar plugins e continuar"
     },
     "running": {
       "progress": "A transferir: {{completed}} de {{total}} concluídos",
       "label": "A transferir…",
       "confirm": "Escolha Permitir em “{{name}}”.",
-      "confirmCode": "Os dois computadores devem mostrar o mesmo código:"
+      "confirmCode": "Os dois computadores devem mostrar o mesmo código:",
+      "confirmRemaining": "Expira em {{time}}"
     },
     "done": {
       "summary_one": "{{count}} item transferido de “{{name}}”",
@@ -24663,7 +24820,10 @@
       "checklistDescription": "Também encontra esta lista mais tarde em Definições → Geral.",
       "restartHint": "Algumas definições só têm efeito depois de voltar a abrir o Cindy.",
       "finish": "Concluído",
-      "finishReload": "Concluir e recarregar"
+      "finishReload": "Concluir e recarregar",
+      "retryFailed_one": "Tentar novamente {{count}} item com falha",
+      "retryFailed_other": "Tentar novamente {{count}} itens com falha",
+      "retryFailed_many": "Tentar novamente {{count}} itens com falha"
     },
     "failure": {
       "generic": "Não foi possível transferir ({{code}})",
@@ -24784,6 +24944,14 @@
         "slack": "Slack",
         "imessage": "iMessage",
         "x": "X"
+      },
+      "completedGroup_one": "{{count}} item concluído",
+      "completedGroup_other": "{{count}} itens concluídos",
+      "completedGroup_many": "{{count}} itens concluídos",
+      "android-automation": {
+        "title": "Ativar a automação Android",
+        "detail": "Configure o ADB e autorize o seu dispositivo Android neste computador",
+        "action": "Ativar"
       }
     },
     "settingsGroups": {
@@ -24924,7 +25092,8 @@
     "legacy": {
       "title": "Os seus dados da versão anterior já estão aqui",
       "body": "As sessões anteriores, os ficheiros multimédia e os inícios de sessão do navegador do Agent foram transferidos para esta versão e estão prontos a usar.",
-      "note": "As chaves e credenciais de terceiros que autorizou não são transferidas com os dados. Autorize-as ou introduza-as novamente nas Definições."
+      "note": "As chaves e credenciais de terceiros que autorizou não são transferidas com os dados. Autorize-as ou introduza-as novamente nas Definições.",
+      "openSettings": "Verificar credenciais nas Definições"
     },
     "intro": {
       "lead": "O Cindy é o assistente de IA que o ajuda a tornar realidade o que tem em mente.",
@@ -24949,7 +25118,35 @@
       "manualBody": "Se já usou o Cindy noutro computador, o Assistente de migração pode copiar os plugins, Skills, definições e ligações dele para este computador.",
       "done": "Migrado de «{{name}}»",
       "from": "Computador antigo",
-      "to": "Este computador"
+      "to": "Este computador",
+      "readyBody": "«{{name}}» já está configurado na sua conta. O assistente de migração pode copiar a respetiva configuração para este computador; as chaves só são copiadas após selecionar Permitir nesse computador.",
+      "unavailableBody": "Os outros computadores da sua conta estão offline ou têm a ligação remota desativada. Abra o Cindy no outro computador e verifique novamente, ou abra o assistente de migração.",
+      "startFrom": "Migrar a partir de «{{name}}»",
+      "chooseOther": "Escolher outro computador",
+      "recheck": "Verificar novamente",
+      "finishChecklist_one": "Concluir {{count}} item restante",
+      "finishChecklist_other": "Concluir {{count}} itens restantes",
+      "finishChecklist_many": "Concluir {{count}} itens restantes",
+      "summary": {
+        "plugins_one": "{{count}} plugin",
+        "plugins_other": "{{count}} plugins",
+        "plugins_many": "{{count}} plugins",
+        "skills_one": "{{count}} Skill",
+        "skills_other": "{{count}} Skills",
+        "skills_many": "{{count}} Skills",
+        "providers_one": "{{count}} fornecedor",
+        "providers_other": "{{count}} fornecedores",
+        "providers_many": "{{count}} fornecedores",
+        "mcpServers_one": "{{count}} MCP",
+        "mcpServers_other": "{{count}} MCP",
+        "mcpServers_many": "{{count}} MCP",
+        "sshHosts_one": "{{count}} servidor SSH",
+        "sshHosts_other": "{{count}} servidores SSH",
+        "sshHosts_many": "{{count}} servidores SSH",
+        "settings_one": "{{count}} grupo de definições",
+        "settings_other": "{{count}} grupos de definições",
+        "settings_many": "{{count}} grupos de definições"
+      }
     },
     "models": {
       "title": "Dê um modelo ao Cindy",
@@ -25018,6 +25215,12 @@
       "title": "Guia de introdução",
       "description": "Veja novamente como conhecer o Cindy, migrar de outro computador, ligar um modelo e trazer o que já tem.",
       "open": "Abrir o guia"
+    },
+    "offerBanner": {
+      "ready": "«{{name}}» está pronto para migrar para este computador.",
+      "generic": "Conclua a configuração do Cindy neste computador.",
+      "migrate": "Migrar agora",
+      "open": "Abrir guia"
     }
   },
   "forwardedRequest": {
@@ -25384,8 +25587,11 @@
       "detached": "Desassociado do roteamento inteligente. O modelo atual mantém-se.",
       "autoTab": "Auto",
       "routeDefault": "Padrão da rota",
-      "taskEffortHint": "Aplica-se apenas a esta tarefa; o padrão da rota «{{name}}» mantém-se",
-      "draftEffortHint": "Aplica-se apenas a esta nova tarefa; o padrão da rota «{{name}}» mantém-se"
+      "taskEffortHint": "Apenas esta tarefa",
+      "draftEffortHint": "Apenas esta tarefa",
+      "routeSettings": "Definições de rota",
+      "customEffort": "Personalizado",
+      "restoreCustomEffort": "Repor personalizado"
     },
     "why": {
       "expiringQuota": "Restam {{left}}% da quota, que é reposta {{reset}}, por isso vai primeiro",
@@ -25450,8 +25656,7 @@
       "moreStrategies": "Mais opções",
       "retiredStrategies": "Já não é disponibilizado",
       "effort": "Esforço de raciocínio",
-      "effortUnset": "Não definido",
-      "effortHint": "Se o modelo escolhido não suportar este nível, corre com a sua própria predefinição.",
+      "effortHint": "Predefinição para fontes que seguem a rota; se o modelo não suportar o nível, utiliza o nível suportado mais próximo.",
       "weight": "Peso",
       "weightAria": "Peso de «{{name}}»",
       "weightHint": "Com «Distribuir por proporção», um valor maior recebe mais tarefas novas. 1–1000.",
@@ -25712,7 +25917,12 @@
     "sourceShort_blank": "Novo",
     "sourceShort_existing": "Pasta",
     "sourceShort_repository": "Repositório",
-    "automaticMain": "Principal · Automático",
+    "folderExists": "A pasta já existe",
+    "pathOccupied": "Nome em utilização",
+    "useExistingFolder": "Utilizar pasta existente",
+    "createNamedFolder": "Criar {{name}}",
+    "checkLocationFailed": "Não foi possível verificar a localização. Tente novamente.",
+    "automaticMain": "Localização prevista. Se a pasta já existir, a Cindy acrescenta -2, -3 e assim sucessivamente ao nome.",
     "source_local": "Pasta local",
     "sourceShort_local": "Pasta local",
     "sourceHint_local": "Introduza um nome para criar uma pasta ou escolha uma existente.",
