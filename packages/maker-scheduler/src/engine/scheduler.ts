@@ -1460,7 +1460,18 @@ export class Scheduler extends EventEmitter {
     // spec「停用与删除时放掉执行体」原文「之后才落库或返回」：放掉也等——上限
     // 在共用放掉函数内（stopGraceMs，超时先中止钩子信号），退出不被拖死
     // （review r2 P2-1，review r3 P2-D 收敛到共用函数）。
-    await Promise.all(residentStopTargets.map((schedule) => this.releaseResidentExecutorQuiet(schedule)));
+    // 排水窗口重扫（review r11 Codex P1）：排水期间完成回滚的 pause/update
+    // 会按旧配置补拉执行体，其持有登记发生在上方目标快照之后；在飞拉起的
+    // 控制器同理。把登记表快照并入放掉集、中止新拉起（幂等），迟到的钩子
+    // 成功由共用排水钩子放掉，不留孤儿执行体越过 stop()。
+    const residentReleaseTargets = new Map<string, Schedule>(residentStopTargets.map((s) => [s.id, s]));
+    for (const [holderId, holder] of this.residentExecutorHolders) residentReleaseTargets.set(holderId, holder);
+    for (const pendingId of this.residentEnsureControllers.keys()) {
+      this.abortResidentEnsure(pendingId);
+      const pendingSchedule = this.residentExecutorHolders.get(pendingId) ?? residentReleaseTargets.get(pendingId);
+      if (pendingSchedule) residentReleaseTargets.set(pendingId, pendingSchedule);
+    }
+    await Promise.all([...residentReleaseTargets.values()].map((schedule) => this.releaseResidentExecutorQuiet(schedule)));
     if (options?.interrupted) {
       // A returned runner no longer owns a live turn, but its original terminal
       // writes still own the attempt. Keep those writes (and silence) alive.
@@ -1755,12 +1766,16 @@ export class Scheduler extends EventEmitter {
       // 要经这里才能被派发，栅栏期间一律不认领（review r3 Codex P2）。
       if (this.residentTeardownFences.has(sch.id)) continue;
       // expireSchedule 只要在途(探针写 pending / 预算超时 / CAS 败者回读)一律
-      // 返回 true → continue,本轮不派发;返回 false 的 !hasExpired 路径是同步的,
-      // 没有可插入拆除的窗口 —— 探针 await 之后无需再复检(Reachability 见
-      // r4 守卫「过期探针在途期间完成暂停」;真正的认领后窗口在 insertRun 之后,
-      // 由 fireOneInner 的 DB 真值复查扼流)。
+      // 返回 true → continue,本轮不派发;返回 false 的 !hasExpired 函数体是同步的,
+      // 但 await 本身仍让渡一次微任务(见下方 await 后复检注释)。
+      // 真正的认领后窗口在 insertRun 之后,由 fireOneInner 的 DB 真值复查扼流。
       if (await this.expireSchedule(sch, this.clock.now(), preGateDeadline)) continue;
       if (this.tickHandle !== tickHandle) return;
+      // await 窗口后复检(review r11 Codex P1,家族口径同 runNow 落库窗口复查):
+      // expireSchedule 声明为 async,await 即便走同步快路径也让渡一次微任务;
+      // 窗口内完成的拆除(栅栏在持或缓存行已摘)不得再进 due。非 resident 行
+      // 中途被摘同样不再可派发,一并保守跳过。
+      if (this.residentTeardownFences.has(sch.id) || !this.activeSchedules.has(sch.id)) continue;
       if (sch.nextFireAt !== undefined && sch.nextFireAt <= now && !this.inflightByschedule.has(sch.id)) {
         due.push(sch);
       }

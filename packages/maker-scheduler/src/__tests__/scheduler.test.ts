@@ -12104,17 +12104,70 @@ describe('resident lifecycle (持续运行)', () => {
     let g3Err: unknown;
     try {
       await h.scheduler.runNow(s.id);
-      console.log('G3:resolved');
     } catch (e) {
       g3Err = e;
-      console.log('G3:rejected', (e as Error)?.message);
     }
-    void g3Err;
-    console.log('G3:releaseCalls', releaseCalls);
     await yieldUntil(() => releaseCalls >= 1);
     expect(releaseCalls).toBe(1);
     expect(g3Err).toBeInstanceOf(Error);
     updateSpy.mockRestore();
     await h.scheduler.stop();
+  });
+
+  it('r11 守卫：stop 排水窗口里回滚补拉的持有被重扫放掉', async () => {
+    const clock = new FakeClock();
+    let ensureCalls = 0;
+    let releaseCalls = 0;
+    let runnerStarted = false;
+    let stoppingSettled = false;
+    let resolveS2Run!: () => void;
+    let rejectPausedWrite!: (err: Error) => void;
+    const pausedWriteGate = new Promise<never>((_, reject) => {
+      rejectPausedWrite = reject;
+    });
+    const h = makeHarness({
+      clock,
+      // 第 1/2 次调用 = s1/s2 的启动拉起；第 3 次 = s1 写库失败后的回滚补拉，
+      // 必须发生在 stop 的目标快照之后、排水窗口之内。
+      ensureResidentExecutor: async () => {
+        ensureCalls += 1;
+      },
+      releaseResidentExecutor: async () => {
+        releaseCalls += 1;
+      },
+      // s2 的强投 run 挂死，把 stop 的排水窗口撑开；窗口内让 s1 的回滚
+      // 补拉注册持有（快照之后），排水结束后由重扫并入放掉集。
+      runnerImpl: (schedule) =>
+        new Promise<{ sessionId: string }>((resolve) => {
+          if (schedule.id === s2.id) {
+            runnerStarted = true;
+            resolveS2Run = () => resolve({ sessionId: 'sess-s2' });
+          }
+        }),
+    });
+    await h.scheduler.start();
+    const s1 = await h.scheduler.create(residentInput);
+    const s2 = await h.scheduler.create({ ...residentInput, name: 'r11-s2' });
+    void h.scheduler.runNow(s2.id);
+    await yieldUntil(() => { console.log("P:runnerStarted",runnerStarted); return runnerStarted; }); // s2 的 run 在飞
+    // pause 的状态写挂起：让 pause 停在校验写上，随后按 r6 回滚语义补拉。
+    const realUpdate = h.storage.update.bind(h.storage);
+    const updateSpy = vi.spyOn(h.storage, 'update').mockImplementation(async (id, patch) => {
+      if ((patch as { status?: string } | undefined)?.status === 'paused') {
+        await pausedWriteGate;
+      }
+      return realUpdate(id, patch);
+    });
+    const pausing = h.scheduler.pause(s1.id);
+    await yieldUntil(() => { console.log("P:rel",releaseCalls); return releaseCalls >= 1; });
+    const stopping = h.scheduler.stop(); stopping.then(()=>{stoppingSettled=true;},()=>{stoppingSettled=true;}); // 目标快照在此刻定格
+    rejectPausedWrite(new Error('db down'));
+    await yieldUntil(() => { console.log("P:ensure",ensureCalls); return ensureCalls >= 3; });
+    resolveS2Run(); // s2 run 结算 → 排水完成 → 重扫并入 s1 的迟到持有
+    await yieldUntil(()=>{ console.log("P:stopping?", stoppingSettled); return stoppingSettled; });
+    await expect(pausing).rejects.toThrow('db down');
+    await yieldUntil(() => releaseCalls >= 3); // 快照外的迟到持有也被放掉
+    expect(releaseCalls).toBe(3);
+    updateSpy.mockRestore();
   });
 });
