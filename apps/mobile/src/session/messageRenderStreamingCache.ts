@@ -4,6 +4,10 @@ import {
 } from '@cindy/maker-shared/agent-task';
 import type { MessageRenderOptions } from '@cindy/maker-shared/message-render';
 import { isDeliveryProseText, isPlanUserBoundary } from '@cindy/maker-shared/message-render';
+import {
+  answeredAsyncQuestionRequestId,
+  isAnsweredAsyncQuestionClientId,
+} from '@cindy/maker-shared/interaction';
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import { extractPayloadToolResultMedia } from '@cindy/maker-shared/payload-summary';
 import {
@@ -16,7 +20,13 @@ import type { RemoteMessage } from '@/session/types';
 import { contentToPreview } from '@/utils/contentPreview';
 import { remoteMessageCompletesTurn, remoteUserMessageIsSynthetic } from '@/session/messageNormalize';
 
+interface PrefixAsyncQuestionMetadata {
+  answeredAskRequestIds: ReadonlySet<string>;
+  hasOptimisticAsyncAnswer: boolean;
+}
+
 export interface MobileStreamingRenderPrefixCache {
+  asyncQuestionMeta?: PrefixAsyncQuestionMetadata;
   boundaryMessage?: RemoteMessage;
   cacheKey: string;
   items: readonly MobileMessageRenderItem[];
@@ -156,6 +166,11 @@ export function buildMobileStreamingRenderWindow(
         && previousPrefix.boundaryMessage === messages[stableAssistantBoundary]
         ? previousPrefix.markdownImageUrls
         : undefined,
+      trustedPreviousBoundary?.mode === 'truncated-turn'
+        && trustedPreviousBoundary.messages.length === stableAssistantBoundary + 1
+        && trustedPreviousBoundary.boundaryMessage === messages[stableAssistantBoundary]
+        ? trustedPreviousBoundary.asyncQuestionMeta
+        : undefined,
     )
   ) {
     const truncated = buildTruncatedActiveTurnWindow({
@@ -174,7 +189,14 @@ export function buildMobileStreamingRenderWindow(
     // prefix instead of rebuilding the entire window for every delta.
     if (truncated.prefix !== null || activeTurnStart <= 0) return truncated;
   }
-  if (activeTurnStart <= 0) {
+  const cachedHistoryAsyncQuestionMeta = trustedPreviousBoundary?.mode === 'history'
+    && trustedPreviousBoundary.messages.length === activeTurnStart
+    ? trustedPreviousBoundary.asyncQuestionMeta
+    : undefined;
+  if (
+    activeTurnStart <= 0
+    || prefixHasRelocatedAsyncQuestion(messages, activeTurnStart, cachedHistoryAsyncQuestionMeta)
+  ) {
     const items = buildMobileMessageRenderItems(messages, options, taskUpdates);
     const result = {
       diffCount: countMobileRenderItemDiffs(items),
@@ -223,6 +245,7 @@ export function buildMobileStreamingRenderWindow(
   const prefix = canReusePrefix
     ? previousPrefix
     : {
+        asyncQuestionMeta: collectPrefixAsyncQuestionMetadata(prefixMessages, prefixMessages.length),
         cacheKey,
         diffCount: countMobileRenderItemDiffs(prefixItems),
         items: prefixItems,
@@ -436,6 +459,7 @@ function buildTruncatedTurnPrefix(input: {
   if (!input.items.slice(boundaryItemIndex + 1).some((item) => item.type === 'work_group')) return null;
   const prefixMessages = input.messages.slice(0, boundaryIndex + 1);
   return {
+    asyncQuestionMeta: collectPrefixAsyncQuestionMetadata(prefixMessages, prefixMessages.length),
     boundaryMessage,
     cacheKey: input.cacheKey,
     diffCount: countMobileRenderItemDiffs(input.items.slice(0, boundaryItemIndex + 1)),
@@ -538,6 +562,7 @@ function stableAssistantBoundaryCanSplit(
   boundaryIndex: number,
   cachedPrefixToolUseIds?: ReadonlySet<string>,
   cachedPrefixMarkdownImageUrls?: ReadonlySet<string>,
+  cachedPrefixAsyncQuestionMeta?: PrefixAsyncQuestionMetadata,
 ): boolean {
   const boundaryText = contentToPreview(messages[boundaryIndex]?.content);
   if (!isDeliveryProseText(boundaryText)) return false;
@@ -545,7 +570,10 @@ function stableAssistantBoundaryCanSplit(
   // If it contains an inline image, however, full-turn normalization may use it to remove an
   // earlier tool-media row. Keep that boundary in the full build so cross-boundary image dedupe
   // cannot diverge when the completed assistant and its following delta arrive in one batch.
-  if (collectMobileMarkdownImages(boundaryText).length > 0) {
+  if (
+    collectMobileMarkdownImages(boundaryText).length > 0
+    || prefixHasRelocatedAsyncQuestion(messages, boundaryIndex + 1, cachedPrefixAsyncQuestionMeta)
+  ) {
     return false;
   }
 
@@ -690,6 +718,65 @@ function remoteToolUseId(message: RemoteMessage): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null;
 }
 
+function collectPrefixAsyncQuestionMetadata(
+  messages: readonly RemoteMessage[],
+  endExclusive: number,
+): PrefixAsyncQuestionMetadata {
+  const end = Math.min(messages.length, Math.max(0, endExclusive));
+  const prefixReplyRequestIds = new Set<string>();
+  const answeredAskRequestIds = new Set<string>();
+  const optimisticAskRequestIds = new Set<string>();
+  let hasAnonymousOptimisticAsk = false;
+  for (let index = 0; index < end; index += 1) {
+    const message = messages[index];
+    if (message.role === 'user') {
+      const requestId = answeredAsyncQuestionRequestId(message.clientId);
+      if (requestId) prefixReplyRequestIds.add(requestId);
+      continue;
+    }
+    if (message.role !== 'ask_user') continue;
+    const content = message.content && typeof message.content === 'object' && !Array.isArray(message.content)
+      ? (message.content as Record<string, unknown>)
+      : null;
+    const requestId = typeof content?.requestId === 'string' && content.requestId.length > 0
+      ? content.requestId
+      : null;
+    if (message.agentMeta?.optimisticAsyncAnswer === true) {
+      if (requestId) optimisticAskRequestIds.add(requestId);
+      else hasAnonymousOptimisticAsk = true;
+    }
+    if (content?.status === 'answered' && requestId) {
+      answeredAskRequestIds.add(requestId);
+    }
+  }
+  for (const requestId of prefixReplyRequestIds) {
+    answeredAskRequestIds.delete(requestId);
+    optimisticAskRequestIds.delete(requestId);
+  }
+  return {
+    answeredAskRequestIds,
+    hasOptimisticAsyncAnswer: hasAnonymousOptimisticAsk || optimisticAskRequestIds.size > 0,
+  };
+}
+
+function prefixHasRelocatedAsyncQuestion(
+  messages: readonly RemoteMessage[],
+  splitIndex: number,
+  cachedPrefixMeta?: PrefixAsyncQuestionMetadata,
+): boolean {
+  if (splitIndex <= 0 || splitIndex >= messages.length) return false;
+  const prefixMeta = cachedPrefixMeta ?? collectPrefixAsyncQuestionMetadata(messages, splitIndex);
+  if (prefixMeta.hasOptimisticAsyncAnswer) return true;
+  if (prefixMeta.answeredAskRequestIds.size === 0) return false;
+  for (let index = splitIndex; index < messages.length; index += 1) {
+    const message = messages[index];
+    if (message.role !== 'user') continue;
+    const requestId = answeredAsyncQuestionRequestId(message.clientId);
+    if (requestId && prefixMeta.answeredAskRequestIds.has(requestId)) return true;
+  }
+  return false;
+}
+
 function findLastRootUserMessageIndex(messages: readonly RemoteMessage[], includeSteering = true): number {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
@@ -698,6 +785,7 @@ function findLastRootUserMessageIndex(messages: readonly RemoteMessage[], includ
       && (includeSteering || message.agentMeta?.delivery !== 'steer')
       && isPlanUserBoundary(message)
       && !remoteUserMessageIsSynthetic(message.content)
+      && !isAnsweredAsyncQuestionClientId(message.clientId)
     ) {
       return index;
     }

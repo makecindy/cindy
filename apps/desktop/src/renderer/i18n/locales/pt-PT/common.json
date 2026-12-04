@@ -44,6 +44,25 @@
     }
   },
   "providerAccountUsage": {
+    "bailian": {
+      "dashboard": "Abrir o painel de utilização do Bailian",
+      "title": "Quota da conta do Bailian",
+      "connect": "Ligar ao Bailian",
+      "disconnect": "Desligar do Bailian",
+      "cliMissing": "Instale a CLI oficial do Bailian (bl) para estabelecer ligação.",
+      "note": "Mostra a quota da conta do Bailian com sessão iniciada. A correspondência com a chave do modelo não é verificada. A autorização só se aplica a esta sessão.",
+      "error": {
+        "no-credentials": "Ligue uma conta do Bailian para ver a respetiva quota.",
+        "auth": "Não foi possível autorizar a sessão da CLI oficial do Bailian. Ligue novamente a conta.",
+        "rate-limited": "O Bailian está a limitar as consultas de quota. Tente novamente mais tarde.",
+        "network": "O Cindy não conseguiu contactar o serviço de quota do Bailian. Verifique a rede.",
+        "server": "O Bailian não consegue devolver a quota neste momento. Tente novamente mais tarde.",
+        "invalid-response": "A CLI do Bailian devolveu dados de quota que o Cindy não conseguiu ler.",
+        "throttled": "A quota foi atualizada recentemente. Tente novamente mais tarde.",
+        "unknown": "O Cindy não conseguiu carregar a quota da conta do Bailian. Tente novamente.",
+        "updating": "A ligação ao Bailian foi alterada. Atualize para carregar a quota."
+      }
+    },
     "kimi": {
       "refresh": "Atualizar quota",
       "usage": "Ver utilização do Kimi Code",
@@ -1165,6 +1184,19 @@
   },
   "appBadge": {
     "attentionCount": "Tarefas que precisam de atenção: {{count}}"
+  },
+  "deviceTerminal": {
+    "title": "Terminal",
+    "openFailed": "Não foi possível abrir o terminal",
+    "ended": "Ligação SSH terminada",
+    "disconnected": "Desligado (código de saída {{code}})",
+    "reconnect": "Voltar a ligar",
+    "retry": "Tentar novamente",
+    "errors": {
+      "SSH_NOT_READY": "O SSH deste dispositivo ainda não está pronto",
+      "SSH_NOT_FOUND": "Não foi encontrado o comando ssh neste computador",
+      "SPAWN_FAILED": "Não foi possível iniciar o terminal"
+    }
   },
   "remoteDesktop": {
     "windowsTitle": "Controlo do ecrã de bloqueio",
@@ -19677,7 +19709,7 @@
             "body": "Tudo o que precisava de si está tratado. Saia e apanhe um pouco de sol."
           },
           "moon": {
-            "title": "Pode descansar à vontade",
+            "title": "Desfrute de um momento calmo",
             "body": "Nada está à sua espera. Os novos resultados aparecerão aqui."
           },
           "sprout": {

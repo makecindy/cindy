@@ -1,7 +1,7 @@
 /** Mobile adapter for the shared desktop/mobile work activity projection. */
 import {
   buildWorkRhythm,
-  projectRecentWorkActivities,
+  projectLiveWorkPreview,
   projectWorkActivities,
   workBeatForStep,
   type ProjectableWorkChild,
@@ -96,12 +96,13 @@ function projectableChild(
   return { kind: child.type, key: child.key };
 }
 
-export function projectRecentMobileWorkActivities(
+/** Folded running preview shared with Desktop and Host lines: the latest three activities,
+ * with an older call that is still running pinned to the first row. */
+export function projectLiveMobileWorkActivities(
   children: readonly MobileWorkChildItem[],
   isStreaming: boolean,
-  limit: number,
 ): MobileProjectedWorkActivity[] {
-  return projectRecentWorkActivities(children.map(projectableChild), isStreaming, limit);
+  return projectLiveWorkPreview(children.map(projectableChild), isStreaming).activities;
 }
 
 export function projectMobileWorkActivities(

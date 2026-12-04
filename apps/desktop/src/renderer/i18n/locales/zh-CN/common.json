@@ -44,6 +44,25 @@
     }
   },
   "providerAccountUsage": {
+    "bailian": {
+      "dashboard": "打开百炼用量页",
+      "title": "百炼账号余量",
+      "connect": "连接百炼",
+      "disconnect": "断开百炼",
+      "cliMissing": "请先安装百炼官方 CLI（bl），再连接。",
+      "note": "显示已登录的百炼账号余量，不校验模型 Key 归属。退出应用后需要重新授权。",
+      "error": {
+        "no-credentials": "请先连接百炼账号以查看余量。",
+        "auth": "百炼官方 CLI 授权失败，请重新连接百炼账号。",
+        "rate-limited": "百炼限制了余量查询频率，请稍后重试。",
+        "network": "Cindy 无法连接百炼余量服务，请检查网络。",
+        "server": "百炼暂时无法返回余量，请稍后重试。",
+        "invalid-response": "百炼 CLI 返回了无法读取的余量数据。",
+        "throttled": "刚刚查询过百炼余量，请稍后重试。",
+        "unknown": "Cindy 无法读取百炼账号余量，请重试。",
+        "updating": "百炼连接状态已变化，请刷新余量。"
+      }
+    },
     "kimi": {
       "refresh": "刷新配额",
       "usage": "查看 Kimi Code 用量",
@@ -1136,6 +1155,19 @@
   },
   "appBadge": {
     "attentionCount": "需要关注的任务：{{count}}"
+  },
+  "deviceTerminal": {
+    "title": "终端",
+    "openFailed": "打不开终端",
+    "ended": "SSH 连接已结束",
+    "disconnected": "连接已断开（退出码 {{code}}）",
+    "reconnect": "重新连接",
+    "retry": "重试",
+    "errors": {
+      "SSH_NOT_READY": "这台设备的 SSH 还没准备好",
+      "SSH_NOT_FOUND": "这台电脑上没有找到 ssh 命令",
+      "SPAWN_FAILED": "终端没能启动"
+    }
   },
   "remoteDesktop": {
     "windowsTitle": "锁屏控制",
@@ -19397,7 +19429,7 @@
             "body": "需要你动手的事都处理完了，起来走走，晒晒太阳。"
           },
           "moon": {
-            "title": "可以安心休息了",
+            "title": "享受片刻宁静",
             "body": "暂时没有等你处理的任务，有新进展会再出现在这里。"
           },
           "sprout": {

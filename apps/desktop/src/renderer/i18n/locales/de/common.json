@@ -44,6 +44,25 @@
     }
   },
   "providerAccountUsage": {
+    "bailian": {
+      "dashboard": "Bailian-Kontingent öffnen",
+      "title": "Bailian-Kontingent",
+      "connect": "Bailian verbinden",
+      "disconnect": "Bailian trennen",
+      "cliMissing": "Installiere zum Verbinden die offizielle Bailian-CLI (bl).",
+      "note": "Zeigt das Kontingent des angemeldeten Bailian-Kontos. Die Zuordnung zum Modellschlüssel wird nicht geprüft. Die Autorisierung gilt nur für diese App-Sitzung.",
+      "error": {
+        "no-credentials": "Verbinde ein Bailian-Konto, um sein Kontingent anzuzeigen.",
+        "auth": "Bailian konnte die offizielle CLI-Sitzung nicht autorisieren. Verbinde das Konto erneut.",
+        "rate-limited": "Bailian begrenzt Kontingentabfragen. Versuche es später erneut.",
+        "network": "Cindy konnte den Bailian-Kontingentdienst nicht erreichen. Prüfe deine Netzwerkverbindung.",
+        "server": "Bailian kann das Kontingent momentan nicht zurückgeben. Versuche es später erneut.",
+        "invalid-response": "Die Bailian-CLI hat Kontingentdaten zurückgegeben, die Cindy nicht lesen konnte.",
+        "throttled": "Das Kontingent wurde kürzlich aktualisiert. Versuche es später erneut.",
+        "unknown": "Cindy konnte das Bailian-Kontingent nicht laden. Versuche es erneut.",
+        "updating": "Die Bailian-Verbindung wurde geändert. Aktualisiere, um das Kontingent zu laden."
+      }
+    },
     "kimi": {
       "refresh": "Kontingent aktualisieren",
       "usage": "Kimi Code-Nutzung anzeigen",
@@ -1148,6 +1167,19 @@
   },
   "appBadge": {
     "attentionCount": "Aufgaben, die Aufmerksamkeit benötigen: {{count}}"
+  },
+  "deviceTerminal": {
+    "title": "Terminal",
+    "openFailed": "Terminal konnte nicht geöffnet werden",
+    "ended": "SSH-Verbindung beendet",
+    "disconnected": "Verbindung getrennt (Exit-Code {{code}})",
+    "reconnect": "Neu verbinden",
+    "retry": "Erneut versuchen",
+    "errors": {
+      "SSH_NOT_READY": "SSH für dieses Gerät ist noch nicht bereit",
+      "SSH_NOT_FOUND": "Auf diesem Computer wurde kein ssh-Befehl gefunden",
+      "SPAWN_FAILED": "Das Terminal konnte nicht gestartet werden"
+    }
   },
   "remoteDesktop": {
     "windowsTitle": "Steuerung des Sperrbildschirms",
@@ -19484,7 +19516,7 @@
             "body": "Alles, was dich brauchte, ist erledigt. Geh raus und tank etwas Sonne."
           },
           "moon": {
-            "title": "Zeit zum Durchatmen",
+            "title": "Genieß einen ruhigen Moment",
             "body": "Nichts wartet auf dich. Neue Ergebnisse erscheinen hier."
           },
           "sprout": {

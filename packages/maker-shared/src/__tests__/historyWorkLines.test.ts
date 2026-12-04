@@ -4,7 +4,7 @@ import type { HistoryDetailPage, HistoryMessageSource, HistoryViewPage, HistoryW
 import { renderHistoryView } from '../historyViewRender.js';
 import { HISTORY_WORK_LINE_LIMIT, HISTORY_WORK_LINE_MAX_BYTES, HISTORY_WORK_LINES_MAX_BYTES, projectHistoryWorkLines } from '../historyWorkLines.js';
 
-import { buildWorkRhythm, projectRecentWorkActivities, projectWorkTimeline, workBeatForStep, WORK_RHYTHM_MAX_BEATS } from '../workActivityProjection.js';
+import { buildWorkRhythm, pickLiveWorkPreview, projectLiveWorkPreview, projectWorkTimeline, workBeatForStep, WORK_RHYTHM_MAX_BEATS } from '../workActivityProjection.js';
 
 let n = 0;
 function row(role: string, content: unknown, extra: Partial<HistoryMessageSource> = {}): HistoryMessageSource {
@@ -20,7 +20,7 @@ function result(use: HistoryMessageSource, content: string) {
 }
 
 describe('projectHistoryWorkLines', () => {
-  it('uses the shared latest-five projection: Codex split actions and repeated reads', () => {
+  it('uses the shared latest-three projection: Codex split actions and repeated reads', () => {
     const codex = tool('exec', {
       command: 'cat a.ts && rg needle && ls src',
       cwd: '/repo',
@@ -41,20 +41,21 @@ describe('projectHistoryWorkLines', () => {
     expect(lines[0]).toMatchObject({ kind: 'tool', status: 'done', descriptor: { intent: { action: 'search' } } });
   });
 
-  // Basis: both renderers use the same nodes for full tool rows and compact Host lines.
-  // Gap: a settled tail used to lose all activity feedback, or steal it from a slower tool.
-  // Minimum: one executing tool followed by a settled result. Tier: unit.
+  // Basis: both renderers use the same nodes for full tool rows and compact Host lines, and the
+  // same slow-call rule (P4-1, xdanger/cindy#118): an older call still running keeps the first row.
+  // Gap: a settled tail used to lose all activity feedback, or push the slower tool out.
+  // Minimum: one executing tool followed by three settled results. Tier: unit.
   it('keeps outcome and current position consistent across Host previews and expanded activities', () => {
     const slow = tool('Bash', {}), read = tool('Read', { file_path: '/README.md' }), empty = tool('Bash', {}), failed = tool('Bash', {});
     const uses = [slow, read, empty, failed];
     const outputs = new Map([[read.clientId, 'Release notes mention a past error'], [empty.clientId, '  '], [failed.clientId, 'exit code 2']]);
-    const local = () => projectRecentWorkActivities([{
+    const local = () => projectLiveWorkPreview([{
       kind: 'tools', key: 'group', resultMap: outputs,
       toolCalls: uses.map(use => {
         const { toolName, input } = use.content as { toolName: string; input: unknown };
         return { clientId: use.clientId, content: '', toolName, toolInput: input };
       }),
-    }], true, 5);
+    }], true).activities;
     const remote = () => projectHistoryWorkLines(uses.flatMap(use =>
       outputs.has(use.clientId) ? [use, result(use, outputs.get(use.clientId)!)] : [use]), true);
     const timeline = () => {
@@ -63,13 +64,20 @@ describe('projectHistoryWorkLines', () => {
       return [...nodes.values()].map(node => [node.state, node.live, node.last]);
     };
 
+    // The slow call takes the oldest of the three rows; the newest settled ones follow it.
+    expect(remote().map(line => line.key)).toEqual([slow.clientId, empty.clientId, failed.clientId]);
     expect(timeline()).toEqual([
-      ['running', true, false], ['completed', false, false], ['empty', false, false], ['error', false, true],
+      ['running', true, false], ['empty', false, false], ['error', false, true],
     ]);
     outputs.set(slow.clientId, 'ok');
+    expect(remote().map(line => line.key)).toEqual([read.clientId, empty.clientId, failed.clientId]);
     expect(timeline()).toEqual([
-      ['completed', false, false], ['completed', false, false], ['empty', false, false], ['error', true, true],
+      ['completed', false, false], ['empty', false, false], ['error', true, true],
     ]);
+    // A controller applies the same rule to the five lines an older Host sends.
+    const legacyWindow = [slow, read, empty, failed].map(use => ({ kind: 'tool' as const, key: use.clientId,
+      status: use === slow ? 'running' as const : 'done' as const }));
+    expect(pickLiveWorkPreview(legacyWindow).map(line => line.key)).toEqual([slow.clientId, empty.clientId, failed.clientId]);
     const settled = remote();
     expect([...projectWorkTimeline(settled, false).values()].some(node => node.live)).toBe(false);
     // An older Host has no emptyResult fact; missing bytes do not imply an empty result.
@@ -100,7 +108,7 @@ describe('projectHistoryWorkLines', () => {
     expect(line.kind === 'thinking' && line.text.startsWith('first second')).toBe(true);
     const wide = Array.from({ length: 5 }, (_, index) => tool('mcp__srv__do_it', { query: `${index}${'界'.repeat(2000)}` }));
     const lines = projectHistoryWorkLines(wide, true);
-    expect(lines).toHaveLength(5);
+    expect(lines).toHaveLength(HISTORY_WORK_LINE_LIMIT);
     expect(Buffer.byteLength(JSON.stringify(lines), 'utf8')).toBeLessThanOrEqual(HISTORY_WORK_LINES_MAX_BYTES);
   });
 
@@ -112,7 +120,7 @@ describe('projectHistoryWorkLines', () => {
       path: path(index), kind: { type: 'update', move_path: path(index + 100) }, diff: '+x\n'.repeat(500),
     })) });
     const lines = projectHistoryWorkLines([change(20), change(20), change(3), change(20), change(15)], true);
-    expect(lines).toHaveLength(5);
+    expect(lines).toHaveLength(HISTORY_WORK_LINE_LIMIT);
     expect(Buffer.byteLength(JSON.stringify(lines), 'utf8')).toBeLessThanOrEqual(HISTORY_WORK_LINES_MAX_BYTES);
     for (const line of lines) expect(Buffer.byteLength(JSON.stringify(line), 'utf8')).toBeLessThanOrEqual(HISTORY_WORK_LINE_MAX_BYTES);
     const newest = lines.at(-1)!;
@@ -121,12 +129,13 @@ describe('projectHistoryWorkLines', () => {
     expect(newest.descriptor.kind === 'fileChange' ? newest.descriptor.changes.length : newest.descriptor.kind).toBe(15);
   });
 
-  it('lets a line spend its whole byte share without dropping the oldest of five', () => {
+  it('lets a line spend its whole byte share without dropping the oldest of a full window', () => {
     // The id length is the 1-byte knob: a path character costs 4 bytes, so sweeping only
     // the path cannot land on the budget and the fixture would miss the failing byte.
     const id = (length: number) => `cw${'0'.repeat(length)}`;
+    // Two renamed files: one path no longer fills the wider three-line share once cut.
     const wideRow = (pathLength: number, idLength: number, index = 1) => tool('file_change', {
-      changes: [{ path: 'a'.repeat(pathLength), kind: { type: 'update', move_path: 'b'.repeat(pathLength) }, diff: '+x\n'.repeat(400) }],
+      changes: ['a', 'c'].map((letter) => ({ path: letter.repeat(pathLength), kind: { type: 'update', move_path: 'b'.repeat(pathLength) }, diff: '+x\n'.repeat(400) })),
     }, { clientId: id(idLength) + String(index) });
     const lineBytes = (pathLength: number, idLength: number) =>
       Buffer.byteLength(JSON.stringify(projectHistoryWorkLines([wideRow(pathLength, idLength)], true)[0]), 'utf8');
@@ -144,7 +153,7 @@ describe('projectHistoryWorkLines', () => {
     expect(widest.bytes).toBe(HISTORY_WORK_LINE_MAX_BYTES);
     const rows = Array.from({ length: HISTORY_WORK_LINE_LIMIT }, (_entry, index) => wideRow(widest.pathLength, widest.idLength, index + 1));
     const lines = projectHistoryWorkLines(rows, true);
-    // Five lines that each spend the whole share still fit the window, so none is dropped.
+    // A full window of lines that each spend the whole share still fits, so none is dropped.
     expect(lines).toHaveLength(HISTORY_WORK_LINE_LIMIT);
     expect(Buffer.byteLength(JSON.stringify(lines), 'utf8')).toBeLessThanOrEqual(HISTORY_WORK_LINES_MAX_BYTES);
     expect(lines.at(-1)?.key).toBe(rows.at(-1)?.clientId);
@@ -205,13 +214,13 @@ describe('projectHistoryWorkLines', () => {
 // P4-2 rhythm bar: the tick heights and error marks a fold header draws for its steps. The same
 // classification serves expanded projections and Host-projected running lines.
 describe('work rhythm bar', () => {
-  it('grades thinking, looking, acting and editing, and marks failed steps from both step sources', () => {
+  it('grades thinking, looking, acting and editing, and marks failed Host steps', () => {
     const thought = row('thinking', 'plan the change');
     const read = tool('Read', { file_path: '/repo/a.ts' });
     const build = tool('Bash', { command: 'pnpm build' });
     const edit = tool('Edit', { file_path: '/repo/a.ts', old_string: 'a', new_string: 'b' });
-    const rows = [thought, read, result(read, 'x'), build, result(build, 'Error: exit code 2'), edit, result(edit, 'ok')];
-    const lineBeats = projectHistoryWorkLines(rows, false).map(workBeatForStep);
+    const rows = [read, result(read, 'x'), build, result(build, 'Error: exit code 2'), edit, result(edit, 'ok')];
+    const lineBeats = [...projectHistoryWorkLines([thought], false), ...projectHistoryWorkLines(rows, false)].map(workBeatForStep);
     expect(lineBeats).toEqual([
       { level: 1, error: false },
       { level: 2, error: false },
