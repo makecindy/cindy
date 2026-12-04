@@ -19,6 +19,7 @@ import {
   type LinkAcceptPayload,
   type LinkClosePayload,
   type LinkOpenPayload,
+  type NotifyPayload,
   type PresenceSnapshot,
   type PushPayload,
   type WsLike,
@@ -390,6 +391,18 @@ export class DeviceLinkEdge {
       }
       throw error;
     }
+  }
+
+  /**
+   * Phone system notifications are a server-side delivery: prefer the Device
+   * Link relay connection when it exists (it serves every phone registered for
+   * the account, and using a single transport avoids duplicate alerts), then
+   * fall back to the primary Agent-Net connection.
+   */
+  sendNotify(payload: NotifyPayload): boolean {
+    const legacy = this.getLegacyConnection();
+    if (legacy && legacy.getStatus() === 'online' && legacy.sendNotify(payload)) return true;
+    return this.client.sendNotify(payload);
   }
 
   async openOutboundLink(

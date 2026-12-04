@@ -5,6 +5,7 @@ import type {
   LinkAcceptPayload,
   LinkClosePayload,
   LinkOpenPayload,
+  NotifyPayload,
   PresenceSnapshot,
 } from '@cindy/device-link';
 
@@ -208,6 +209,11 @@ export type UpstreamToDaemonMessage =
       payload: unknown;
       connectionEpoch?: number;
       linkGeneration?: number;
+    }
+  | {
+      /** Phone system notification delivered on the daemon-owned edge. */
+      type: 'notify';
+      payload: NotifyPayload;
     }
   | {
       type: 'outbound-open-link';

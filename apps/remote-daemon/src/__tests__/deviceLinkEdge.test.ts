@@ -30,6 +30,7 @@ import {
   DeviceLinkError,
   PROTOCOL_VERSION,
   REMOTE_DESKTOP_CHANNEL,
+  SERVER_CAPABILITY_NOTIFY,
   type Envelope,
   type PresenceSnapshot,
 } from '@cindy/device-link';
@@ -76,6 +77,7 @@ async function createLoopbackRelay(): Promise<RelayHarness> {
             deviceId: 'daemon-dev-1',
             userId: 'user-1',
             serverTime: Date.now(),
+            capabilities: [SERVER_CAPABILITY_NOTIFY],
           },
         };
         sock.send(JSON.stringify(ack));
@@ -449,6 +451,7 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
                   deviceId: 'daemon-dev-1',
                   userId: 'user-1',
                   serverTime: Date.now(),
+                  capabilities: [SERVER_CAPABILITY_NOTIFY],
                 },
               }),
             );
@@ -574,6 +577,19 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     edge.sendPush('legacy-phone', 'sessions:changed', { count: 1 });
     expect((await legPush).payload).toEqual({ channel: 'sessions:changed', payload: { count: 1 } });
 
+    // Phone notifications ride the relay connection (one transport, no duplicates),
+    // even while Agent-Net is the primary.
+    const notifyFrame = relay.nextFrame((e) => e.kind === 'notify');
+    expect(edge.sendNotify({
+      notificationId: 'notify-dual',
+      category: 'session-done',
+      title: 'Dual transport',
+      deepLink: 'cindy://sessions/dual',
+      collapseId: 'dual',
+    })).toBe(true);
+    expect((await notifyFrame).payload).toMatchObject({ notificationId: 'notify-dual' });
+    expect(agentNetSock.sent.some((e) => e.kind === 'notify')).toBe(false);
+
     // 3. Agent-Net-capable peer attempting business invoke on legacy WS is rejected (Encrypted transport required).
     const probeAccept = relay.nextFrame((e) => e.kind === 'link-accept' && e.dst === 'an-over-legacy');
     relay.sendToDaemon({
@@ -639,6 +655,17 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
       opts?: { reliablePeerTransport?: () => boolean };
     }).opts?.reliablePeerTransport;
     expect(agentNetUnderlay?.()).toBe(true);
+
+    // With no relay connection, notifications use the Agent-Net primary.
+    expect(edge.sendNotify({
+      notificationId: 'notify-enc',
+      category: 'session-done',
+      title: 'Encrypted only',
+      deepLink: 'cindy://sessions/enc',
+      collapseId: 'enc',
+    })).toBe(true);
+    expect(encSock.sent.some((e) => e.kind === 'notify')).toBe(true);
+    expect(legacyWsSpy).not.toHaveBeenCalled();
   });
 
   it('negotiates dynamic upstream capabilities in link-accept and resets non-desktop peers when capabilities shrink outside upgrade', async () => {
@@ -846,6 +873,17 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
         expect(pushes).toEqual([{ srcDeviceId: 'remote-mac', channel: 'sessions:changed', payload: { added: 's1' } }]);
         expect(closes).toEqual([{ srcDeviceId: 'remote-mac', reason: 'user' }]);
       });
+
+      // 4b. Phone notifications forwarded over the bridge reach the daemon edge and relay.
+      const notifyFrame = relay.nextFrame((e) => e.kind === 'notify');
+      expect(desktop.sendNotify({
+        notificationId: 'notify-bridge',
+        category: 'session-needs-reply',
+        title: 'Bridge notify',
+        deepLink: 'cindy://sessions/bridge',
+        collapseId: 'bridge',
+      })).toBe(true);
+      expect((await notifyFrame).payload).toMatchObject({ notificationId: 'notify-bridge' });
 
       // 5. Outbound closeLink -> relay receives link-close.
       const outCloseFrame = relay.nextFrame((e) => e.kind === 'link-close' && e.dst === 'remote-mac');

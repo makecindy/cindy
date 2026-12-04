@@ -897,6 +897,17 @@ export class RemoteDaemonServer {
         return;
       }
 
+      if (msg.type === 'notify') {
+        // Fire-and-forget phone alert: a failed delivery must not escape the
+        // synchronous socket listener (same containment as pushes).
+        try {
+          this.edgeManager?.sendNotify(msg.payload);
+        } catch (error) {
+          console.warn('[cindy-remote-daemon] notification delivery failed', error instanceof Error ? error.message : error);
+        }
+        return;
+      }
+
       if (msg.type === 'outbound-open-link') {
         const callerWs = ws;
         const edge = this.edgeManager?.edge;

@@ -98,6 +98,7 @@ import {
   notifyRemoteDaemonNetworkChanged,
   openOutboundLinkViaRemoteDaemon,
   revokeRemoteDaemonEdge,
+  sendNotifyViaRemoteDaemon,
   sendPushViaRemoteDaemon,
   syncEdgeConfigToRemoteDaemon,
   syncSettingsToRemoteDaemon,
@@ -4113,7 +4114,7 @@ export function sendMobileSessionNotify(payload: {
   /** The alert offers a text reply into this task. */
   reply?: boolean;
 }): boolean {
-  if (!client) return false;
+  if (!isDelegatedToLiveDaemon() && !client) return false;
   // 「消息免打扰」任务不推手机。放在这里而不是各调用方:代输入等旁路不经过
   // notification:show-session-event,这里是所有发起方的唯一出口。
   if (!payload.muteExempt && isSessionNotificationsMutedSync(payload.sessionId)) return false;
@@ -4123,7 +4124,7 @@ export function sendMobileSessionNotify(payload: {
     );
     return false;
   }
-  const selfDeviceId = client.getSelfDeviceId();
+  const selfDeviceId = getSelfDeviceId();
   if (!selfDeviceId) return false;
   const notificationId = mobileNotificationIdentity(payload.remoteDeviceId ?? selfDeviceId, payload.sessionId, payload.kind, payload.eventId);
   // A watching desktop may forward the same stable event even when this host
@@ -4140,23 +4141,24 @@ export function sendMobileSessionNotify(payload: {
   if (!mobileNotifyDeduper.shouldSend(payload.sessionId, payload.kind, now, payload.eventId)) return false;
   const activity = !payload.remoteDeviceId ? notificationActivity?.(payload.sessionId) : undefined;
   if (!payload.muteExempt && shouldSuppressForActivity(payload.kind, activity, payload.attentionExempt)) return false;
-  const sent = sendNotifyToPhones(client,
-    { notificationId, recipientId: authManager.getCurrentUserId() ?? undefined, ...buildSessionNotifyPayload({
-      sessionId: payload.sessionId,
-      title: payload.title,
-      kind: payload.kind,
-      selfDeviceId,
-      ...(payload.remoteDeviceId ? { targetDeviceId: payload.remoteDeviceId } : {}),
-      fallbackBody: payload.fallbackBody ?? getSessionNotificationBody(payload.kind),
-      detail: payload.detail,
-      imageFallback: getNotificationImageLabel(),
-      ...(payload.teammateBotId ? { teammateBotId: payload.teammateBotId } : {}),
-      ...(payload.teammateAvatar ? { teammateAvatar: payload.teammateAvatar } : {}),
-      ...(payload.permission ? { permission: payload.permission } : {}),
-      ...(payload.question ? { question: payload.question } : {}),
-      ...(payload.reply ? { reply: true } : {}),
-    }) },
-  );
+  const notifyPayload = { notificationId, recipientId: authManager.getCurrentUserId() ?? undefined, ...buildSessionNotifyPayload({
+    sessionId: payload.sessionId,
+    title: payload.title,
+    kind: payload.kind,
+    selfDeviceId,
+    ...(payload.remoteDeviceId ? { targetDeviceId: payload.remoteDeviceId } : {}),
+    fallbackBody: payload.fallbackBody ?? getSessionNotificationBody(payload.kind),
+    detail: payload.detail,
+    imageFallback: getNotificationImageLabel(),
+    ...(payload.teammateBotId ? { teammateBotId: payload.teammateBotId } : {}),
+    ...(payload.teammateAvatar ? { teammateAvatar: payload.teammateAvatar } : {}),
+    ...(payload.permission ? { permission: payload.permission } : {}),
+    ...(payload.question ? { question: payload.question } : {}),
+    ...(payload.reply ? { reply: true } : {}),
+  }) };
+  const sent = isDelegatedToLiveDaemon()
+    ? sendNotifyViaRemoteDaemon(notifyPayload)
+    : client ? sendNotifyToPhones(client, notifyPayload) : false;
   if (sent) {
     mobileNotifyDeduper.recordSent(payload.sessionId, payload.kind, now, payload.eventId);
     log.debug(`mobile notify sent: session=${payload.sessionId.slice(0, 8)} kind=${payload.kind}`);
@@ -4192,19 +4194,22 @@ export function sendMobileBotGroupNotify(payload: {
   eventId: string;
   generation?: number;
 }): boolean {
-  if (!client) return false;
+  if (!isDelegatedToLiveDaemon() && !client) return false;
   if (payload.generation !== undefined && payload.generation !== mobileNotifyGeneration) return false;
-  const selfDeviceId = client.getSelfDeviceId();
+  const selfDeviceId = getSelfDeviceId();
   if (!selfDeviceId) return false;
   const key = `bot-group:${payload.groupId}`;
   const now = Date.now();
   if (!mobileNotifyDeduper.shouldSend(key, 'needs-reply', now, payload.eventId)) return false;
-  const sent = sendNotifyToPhones(client, buildBotGroupNotifyPayload({
+  const notifyPayload = buildBotGroupNotifyPayload({
     groupId: payload.groupId,
     title: payload.title,
     body: payload.body,
     selfDeviceId,
-  }));
+  });
+  const sent = isDelegatedToLiveDaemon()
+    ? sendNotifyViaRemoteDaemon(notifyPayload)
+    : client ? sendNotifyToPhones(client, notifyPayload) : false;
   if (sent) mobileNotifyDeduper.recordSent(key, 'needs-reply', now, payload.eventId);
   return sent;
 }

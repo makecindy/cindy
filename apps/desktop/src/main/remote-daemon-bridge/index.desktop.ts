@@ -18,6 +18,7 @@ import {
   type LinkAcceptPayload,
   type LinkClosePayload,
   type LinkOpenPayload,
+  type NotifyPayload,
 } from '@cindy/device-link';
 import type {
   ActiveRemoteDesktopSummary,
@@ -539,6 +540,12 @@ export function sendPushViaRemoteDaemon(
   if (!activeClient || !activeClient.isConnected) return false;
   activeClient.sendPush(targetDeviceId, channel, payload, guard);
   return true;
+}
+
+/** Phone system notification delivered on the daemon-owned edge. */
+export function sendNotifyViaRemoteDaemon(payload: NotifyPayload): boolean {
+  if (!activeClient || !activeClient.isConnected) return false;
+  return activeClient.sendNotify(payload);
 }
 
 export function openOutboundLinkViaRemoteDaemon(

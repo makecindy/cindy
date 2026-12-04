@@ -11,6 +11,7 @@ import {
   type LinkAcceptPayload,
   type LinkClosePayload,
   type LinkOpenPayload,
+  type NotifyPayload,
   type PresenceSnapshot,
 } from '@cindy/device-link';
 import { buildRemoteDaemonPaths } from './paths.js';
@@ -565,6 +566,13 @@ export class RemoteDaemonBridgeClient {
       );
     }
     this.ws.send(text);
+  }
+
+  /** Phone system notification forwarded to the daemon-owned edge. */
+  sendNotify(payload: NotifyPayload): boolean {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+    this.send({ type: 'notify', payload });
+    return true;
   }
 
   notifyNetworkChanged(): void {

@@ -18,6 +18,7 @@ import {
   RelayFrameAuthenticator,
   type DeviceLinkClientOptions,
   type DeviceLinkFrameAuth,
+  type NotifyPayload,
 } from '@cindy/device-link';
 import { nodeRelayAuthCrypto } from '@cindy/device-link/node-relay-crypto';
 import type {
@@ -683,6 +684,10 @@ export class RemoteDaemonEdgeManager {
     guard?: { connectionEpoch: number; linkGeneration: number },
   ): void {
     this.activeEdge?.sendPush(targetDeviceId, channel, payload, guard);
+  }
+
+  sendNotify(payload: NotifyPayload): boolean {
+    return this.activeEdge?.sendNotify(payload) ?? false;
   }
 
   reconcileUpstreamCapabilities(nextCapabilities: readonly string[]): void {
