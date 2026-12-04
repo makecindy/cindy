@@ -308,6 +308,8 @@ export function RemoteDesktopSession({
   const focusedRef = useRef(focused);
   focusedRef.current = focused;
   const link = useDeviceLink();
+  const fileTransferLinkRef = useRef(link);
+  fileTransferLinkRef.current = link;
   const [fileTransferOpen, setFileTransferOpen] = useState(false);
   const [fileTransfers, setFileTransfers] = useState<MobileFileTransferRecord[]>([]);
   const fileTransferManagerRef = useRef<ReturnType<
@@ -315,7 +317,8 @@ export function RemoteDesktopSession({
   > | null>(null);
   if (!fileTransferManagerRef.current) {
     fileTransferManagerRef.current = createMobileResumableFileTransferManager({
-      invokePeer: (peer, channel, args) => link.invoke(peer, channel, args),
+      invokePeer: (peer, channel, args, opts) =>
+        fileTransferLinkRef.current.invoke(peer, channel, args, opts),
     });
   }
   useEffect(() => {
@@ -325,6 +328,11 @@ export function RemoteDesktopSession({
       setFileTransfers(records.filter((item) => item.peerDeviceId === deviceId));
     });
   }, [deviceId]);
+  useEffect(() => {
+    return () => {
+      fileTransferManagerRef.current?.reset();
+    };
+  }, []);
   const pickAndSendFile = useCallback(async () => {
     const manager = fileTransferManagerRef.current;
     if (!manager || !deviceId) return;

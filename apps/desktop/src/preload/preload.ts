@@ -5627,8 +5627,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
   resumableFileTransfer: {
     list: (peerDeviceId) => ipcRenderer.invoke(RESUMABLE_FILE_TRANSFER_IPC.LIST, peerDeviceId),
     pickAndSend: (req) => ipcRenderer.invoke(RESUMABLE_FILE_TRANSFER_IPC.PICK_AND_SEND, req),
-    send: (req) => ipcRenderer.invoke(RESUMABLE_FILE_TRANSFER_IPC.SEND, req),
-    receive: (req) => ipcRenderer.invoke(RESUMABLE_FILE_TRANSFER_IPC.RECEIVE, req),
     pause: (id) => ipcRenderer.invoke(RESUMABLE_FILE_TRANSFER_IPC.PAUSE, id),
     resume: (id) => ipcRenderer.invoke(RESUMABLE_FILE_TRANSFER_IPC.RESUME, id),
     cancel: (id) => ipcRenderer.invoke(RESUMABLE_FILE_TRANSFER_IPC.CANCEL, id),

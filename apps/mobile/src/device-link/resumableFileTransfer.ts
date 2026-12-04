@@ -210,11 +210,16 @@ export interface MobileFileTransferRecord {
 }
 
 export interface MobileResumableFileTransferDeps {
+  /**
+   * Matches `DeviceLinkContext.invoke`: resolves to the unwrapped business payload
+   * and throws an Error on transport or remote handler failure.
+   */
   invokePeer(
     peerDeviceId: string,
     channel: string,
     args: unknown[],
-  ): Promise<{ ok: boolean; result?: unknown; error?: { code?: string; message?: string } }>;
+    opts?: { background?: boolean; noResultCache?: boolean },
+  ): Promise<unknown>;
   storage?: MobileFileStoragePort;
   now?: () => number;
   nextId?: () => string;
@@ -224,6 +229,7 @@ interface InternalMobileTransfer {
   record: MobileFileTransferRecord;
   control: ReturnType<typeof createResumableTransferControl>;
   resumeFn?: () => Promise<MobileFileTransferRecord>;
+  cleanupFn?: () => Promise<void>;
 }
 
 let fallbackSeq = 0;
@@ -263,11 +269,13 @@ export function createMobileResumableFileTransferManager(
   const makeInvoke = (peerDeviceId: string): ResumableInvoke => {
     return async <T = unknown>(req: ResumableFileTransferRequest): Promise<T> => {
       assertSameAccountPeer(peerDeviceId);
-      const response = await deps.invokePeer(peerDeviceId, RESUMABLE_FILE_TRANSFER_CHANNEL, [req]);
-      if (!response.ok) {
-        throw new Error(response.error?.message || response.error?.code || 'FILE_TRANSFER_UNAVAILABLE');
-      }
-      return response.result as T;
+      const isChunk = req.action === 'chunk';
+      return (await deps.invokePeer(
+        peerDeviceId,
+        RESUMABLE_FILE_TRANSFER_CHANNEL,
+        [req],
+        isChunk ? { background: true, noResultCache: true } : undefined,
+      )) as T;
     };
   };
 
@@ -328,6 +336,18 @@ export function createMobileResumableFileTransferManager(
     };
 
     const item: InternalMobileTransfer = { record, control };
+    let uploadCleaned = false;
+    item.cleanupFn = async () => {
+      if (uploadCleaned) return;
+      uploadCleaned = true;
+      const remoteTransferId = item.record.remoteTransferId;
+      if (remoteTransferId) {
+        await makeInvoke(params.peerDeviceId)({
+          action: 'cancel',
+          transferId: remoteTransferId,
+        }).catch(() => {});
+      }
+    };
     transfers.set(id, item);
     emit();
 
@@ -419,6 +439,19 @@ export function createMobileResumableFileTransferManager(
     };
 
     const item: InternalMobileTransfer = { record, control };
+    let downloadCleaned = false;
+    item.cleanupFn = async () => {
+      if (downloadCleaned) return;
+      downloadCleaned = true;
+      const remoteTransferId = item.record.remoteTransferId;
+      if (remoteTransferId) {
+        await makeInvoke(params.peerDeviceId)({
+          action: 'cancel',
+          transferId: remoteTransferId,
+        }).catch(() => {});
+      }
+      staged.remove();
+    };
     transfers.set(id, item);
     emit();
 
@@ -544,10 +577,15 @@ export function createMobileResumableFileTransferManager(
     const item = transfers.get(id);
     if (!item) return false;
     if (item.record.state === 'completed' || item.record.state === 'cancelled') return false;
+    const wasStopped = item.record.state === 'failed';
+    item.resumeFn = undefined;
     item.control.cancel();
     item.record.state = 'cancelled';
     item.record.updatedAt = now();
     emit();
+    if (wasStopped) {
+      void item.cleanupFn?.().catch(() => {});
+    }
     return true;
   }
 
@@ -558,7 +596,24 @@ export function createMobileResumableFileTransferManager(
         item.record.state === 'failed' ||
         item.record.state === 'cancelled'
       ) {
+        if (item.record.state !== 'completed') {
+          void item.cleanupFn?.().catch(() => {});
+        }
+        item.resumeFn = undefined;
         transfers.delete(id);
+      }
+    }
+    emit();
+  }
+
+  function reset(): void {
+    const stale = [...transfers.values()];
+    transfers.clear();
+    for (const item of stale) {
+      item.resumeFn = undefined;
+      item.control.cancel();
+      if (item.record.state !== 'completed') {
+        void item.cleanupFn?.().catch(() => {});
       }
     }
     emit();
@@ -579,6 +634,7 @@ export function createMobileResumableFileTransferManager(
     resume,
     cancel,
     clearFinished,
+    reset,
     list: snapshot,
     subscribe,
   };

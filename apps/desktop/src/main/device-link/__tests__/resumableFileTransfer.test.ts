@@ -423,4 +423,147 @@ describe('resumableFileTransferCore + dispatch security boundaries', () => {
 
     await host.dispose();
   });
+
+  it('rejects download init transferId overwrites, sweeps orphaned dl-*.part files, cleans failed cancels, and isolates accounts', async () => {
+    let fakeNow = 2_000_000;
+    const ttlMs = 60_000;
+    let ownerKey = 'cloud:acct-a:1';
+    let ownerGen = 1;
+    const activeParts = new Set<string>();
+
+    const captureOwner = () => {
+      const capturedGen = ownerGen;
+      const capturedKey = ownerKey;
+      return {
+        ownerKey: capturedKey,
+        stagingRoot,
+        receiveRoot,
+        current: () => ownerGen === capturedGen && ownerKey === capturedKey,
+      };
+    };
+
+    const host = createResumableFileTransferHost({
+      captureOwner,
+      validateWorkdir: async (dir) =>
+        path.resolve(dir) === path.resolve(workdir)
+          ? { ok: true, canonicalDir: workdir }
+          : { ok: false, message: 'denied' },
+      now: () => fakeNow,
+      ttlMs,
+      checkFreeSpace: async () => true,
+      isPartPathInUse: (partPath) => activeParts.has(partPath),
+    });
+
+    // 1) Download init transferId collision guard (Thread #4)
+    const fileA = path.join(workdir, 'a.bin');
+    const fileB = path.join(workdir, 'b.bin');
+    await fs.writeFile(fileA, Buffer.from('content-a'));
+    await fs.writeFile(fileB, Buffer.from('content-b-different'));
+    const fixedId = '11111111-2222-4333-8444-555555555555';
+
+    const dl1 = (await host.handle('ctrl-a', {
+      action: 'init',
+      direction: 'download',
+      transferId: fixedId,
+      source: { kind: 'workdir', workdir, relPath: 'a.bin' },
+    })) as ResumableTransferSnapshot;
+    expect(dl1.transferId).toBe(fixedId);
+
+    // Different controller cannot overwrite or hijack `fixedId`
+    await expect(
+      host.handle('ctrl-b', {
+        action: 'init',
+        direction: 'download',
+        transferId: fixedId,
+        source: { kind: 'workdir', workdir, relPath: 'b.bin' },
+      }),
+    ).rejects.toThrow('FILE_TRANSFER_DENIED');
+
+    // Same controller cannot overwrite `fixedId` with a different source file
+    await expect(
+      host.handle('ctrl-a', {
+        action: 'init',
+        direction: 'download',
+        transferId: fixedId,
+        source: { kind: 'workdir', workdir, relPath: 'b.bin' },
+      }),
+    ).rejects.toThrow('FILE_TRANSFER_INVALID');
+
+    // Same controller re-initializing with the exact same source reuses without leaking handle
+    const dlReuse = (await host.handle('ctrl-a', {
+      action: 'init',
+      direction: 'download',
+      transferId: fixedId,
+      source: { kind: 'workdir', workdir, relPath: 'a.bin' },
+    })) as ResumableTransferSnapshot;
+    expect(dlReuse.transferId).toBe(fixedId);
+    expect(dlReuse.fileName).toBe('a.bin');
+
+    // 2) Orphan `dl-<uuid>.part` GC respects `isPartPathInUse` (Thread #5)
+    const orphanDlPart = path.join(stagingRoot, 'dl-22222222-3333-4444-8555-666666666666.part');
+    const inUseDlPart = path.join(stagingRoot, 'dl-33333333-4444-4555-8666-777777777777.part');
+    await fs.writeFile(orphanDlPart, 'stale');
+    await fs.writeFile(inUseDlPart, 'active');
+    const oldTime = new Date(fakeNow - ttlMs - 5_000);
+    await fs.utimes(orphanDlPart, oldTime, oldTime);
+    await fs.utimes(inUseDlPart, oldTime, oldTime);
+    activeParts.add(inUseDlPart);
+
+    await host.sweepExpired();
+    await expect(fs.stat(orphanDlPart)).rejects.toThrow();
+    await expect(fs.stat(inUseDlPart)).resolves.toBeTruthy();
+    activeParts.delete(inUseDlPart);
+
+    // 3) Cancel on failed download triggers remote cancel & removes local dl-*.part (Thread #7)
+    const remoteCancelIds: string[] = [];
+    const manager = createResumableFileTransferManager({
+      captureOwner,
+      invokePeer: async (_peer, req) => {
+        if (req.action === 'cancel' && req.transferId) {
+          remoteCancelIds.push(req.transferId);
+          return { transferId: req.transferId, state: 'cancelled' };
+        }
+        if (req.action === 'chunk') {
+          throw new Error('FILE_TRANSFER_INTEGRITY');
+        }
+        return host.handle('ctrl-a', req);
+      },
+      now: () => fakeNow,
+    });
+
+    await expect(
+      manager.receiveFile({
+        peerDeviceId: 'peer-host',
+        source: { kind: 'workdir', workdir, relPath: 'a.bin' },
+      }),
+    ).rejects.toThrow('FILE_TRANSFER_INTEGRITY');
+
+    const failedRecord = manager.list()[0]!;
+    expect(failedRecord.state).toBe('failed');
+    const failedPartPath = path.join(stagingRoot, `dl-${failedRecord.id}.part`);
+    expect(manager.hasActivePartPath(failedPartPath)).toBe(true);
+    await expect(fs.stat(failedPartPath)).resolves.toBeTruthy();
+
+    expect(manager.cancel(failedRecord.id)).toBe(true);
+    await vi.waitFor(async () => {
+      await expect(fs.stat(failedPartPath)).rejects.toThrow();
+      expect(remoteCancelIds.length).toBeGreaterThanOrEqual(1);
+    });
+
+    // 4) Account switch hides Account A's records and blocks resuming Account A's transfer (Thread #3)
+    const snapshots: number[] = [];
+    const unsub = manager.subscribe((list) => snapshots.push(list.length));
+    expect(manager.list().length).toBe(1);
+
+    ownerKey = 'cloud:acct-b:2';
+    ownerGen = 2;
+    expect(manager.list()).toEqual([]);
+    expect(manager.get(failedRecord.id)).toBeNull();
+    expect(manager.resume(failedRecord.id)).toBe(false);
+    await manager.resetForAccountChange();
+    expect(snapshots.at(-1)).toBe(0);
+
+    unsub();
+    await host.dispose();
+  });
 });

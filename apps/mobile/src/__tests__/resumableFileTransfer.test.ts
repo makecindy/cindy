@@ -107,49 +107,44 @@ describe('Mobile resumableFileTransfer adapter', () => {
     const manager = createMobileResumableFileTransferManager({
       storage: mem.storage,
       now: () => (fakeNow += 100),
+      // Match real `DeviceLinkContext.invoke`: returns unwrapped business payload and throws on error.
       invokePeer: async (_peer, channel, args) => {
         expect(channel).toBe(RESUMABLE_FILE_TRANSFER_CHANNEL);
         const req = args[0] as ResumableFileTransferRequest;
         if (req.action === 'init' && req.direction === 'upload') {
           return {
-            ok: true,
-            result: {
-              transferId: VALID_UUID,
-              direction: 'upload',
-              fileName: req.fileName,
-              size: req.size,
-              sha256: req.sha256,
-              chunkSize: 16 * 1024,
-              receivedBytes: remoteBuf.length,
-              state: 'active',
-              createdAt: fakeNow,
-              updatedAt: fakeNow,
-              expiresAt: fakeNow + 60_000,
-            } satisfies ResumableTransferSnapshot,
-          };
+            transferId: VALID_UUID,
+            direction: 'upload',
+            fileName: req.fileName,
+            size: req.size,
+            sha256: req.sha256,
+            chunkSize: 16 * 1024,
+            receivedBytes: remoteBuf.length,
+            state: 'active',
+            createdAt: fakeNow,
+            updatedAt: fakeNow,
+            expiresAt: fakeNow + 60_000,
+          } satisfies ResumableTransferSnapshot;
         }
         if (req.action === 'resume') {
           return {
-            ok: true,
-            result: {
-              transferId: VALID_UUID,
-              direction: 'upload',
-              fileName: 'video.mp4',
-              size: sourceBytes.length,
-              sha256: expectedHash,
-              chunkSize: 16 * 1024,
-              receivedBytes: remoteBuf.length,
-              state: 'active',
-              createdAt: fakeNow,
-              updatedAt: fakeNow,
-              expiresAt: fakeNow + 60_000,
-            } satisfies ResumableTransferSnapshot,
-          };
+            transferId: VALID_UUID,
+            direction: 'upload',
+            fileName: 'video.mp4',
+            size: sourceBytes.length,
+            sha256: expectedHash,
+            chunkSize: 16 * 1024,
+            receivedBytes: remoteBuf.length,
+            state: 'active',
+            createdAt: fakeNow,
+            updatedAt: fakeNow,
+            expiresAt: fakeNow + 60_000,
+          } satisfies ResumableTransferSnapshot;
         }
         if (req.action === 'chunk' && req.data) {
           if (!droppedOnce && req.offset === 16 * 1024) {
             droppedOnce = true;
-            return { ok: false, error: { code: 'OFFLINE', message: 'peer offline' } };
+            throw new Error('peer offline');
           }
           const chunk = base64ToUint8Array(req.data);
           expect(bytesToHex(sha256(chunk))).toBe(req.chunkSha256);
@@ -157,57 +152,45 @@ describe('Mobile resumableFileTransfer adapter', () => {
           merged.set(remoteBuf, 0);
           merged.set(chunk, remoteBuf.length);
           remoteBuf = merged;
-          return {
-            ok: true,
-            result: { transferId: VALID_UUID, receivedBytes: remoteBuf.length, state: 'active' },
-          };
+          return { transferId: VALID_UUID, receivedBytes: remoteBuf.length, state: 'active' };
         }
         if (req.action === 'finalize') {
           expect(bytesToHex(sha256(remoteBuf))).toBe(expectedHash);
           return {
-            ok: true,
-            result: {
-              transferId: VALID_UUID,
-              state: 'completed',
-              fileName: 'video.mp4',
-              size: remoteBuf.length,
-              sha256: expectedHash,
-            },
+            transferId: VALID_UUID,
+            state: 'completed',
+            fileName: 'video.mp4',
+            size: remoteBuf.length,
+            sha256: expectedHash,
           };
         }
         if (req.action === 'init' && req.direction === 'download') {
           return {
-            ok: true,
-            result: {
-              transferId: VALID_UUID,
-              direction: 'download',
-              fileName: 'clip.bin',
-              size: sourceBytes.length,
-              sha256: expectedHash,
-              chunkSize: 16 * 1024,
-              receivedBytes: 0,
-              state: 'active',
-              createdAt: fakeNow,
-              updatedAt: fakeNow,
-              expiresAt: fakeNow + 60_000,
-            } satisfies ResumableTransferSnapshot,
-          };
+            transferId: VALID_UUID,
+            direction: 'download',
+            fileName: 'clip.bin',
+            size: sourceBytes.length,
+            sha256: expectedHash,
+            chunkSize: 16 * 1024,
+            receivedBytes: 0,
+            state: 'active',
+            createdAt: fakeNow,
+            updatedAt: fakeNow,
+            expiresAt: fakeNow + 60_000,
+          } satisfies ResumableTransferSnapshot;
         }
         if (req.action === 'chunk' && req.length) {
           const slice = sourceBytes.subarray(req.offset, req.offset + req.length);
           return {
-            ok: true,
-            result: {
-              transferId: VALID_UUID,
-              offset: req.offset,
-              data: uint8ArrayToBase64(slice),
-              chunkSha256: bytesToHex(sha256(slice)),
-              eof: req.offset + slice.length >= sourceBytes.length,
-              totalSize: sourceBytes.length,
-            },
+            transferId: VALID_UUID,
+            offset: req.offset,
+            data: uint8ArrayToBase64(slice),
+            chunkSha256: bytesToHex(sha256(slice)),
+            eof: req.offset + slice.length >= sourceBytes.length,
+            totalSize: sourceBytes.length,
           };
         }
-        return { ok: true, result: { transferId: VALID_UUID, state: 'completed' } };
+        return { transferId: VALID_UUID, state: 'completed' };
       },
     });
 
@@ -255,5 +238,52 @@ describe('Mobile resumableFileTransfer adapter', () => {
     ).rejects.toThrow('FILE_TRANSFER_DENIED');
 
     expect(invokePeer).not.toHaveBeenCalled();
+  });
+
+  it('cleans up local partial file and sends remote cancel when cancelling a failed download', async () => {
+    const mem = createMemoryStorage();
+    const cancelledIds: string[] = [];
+    const manager = createMobileResumableFileTransferManager({
+      storage: mem.storage,
+      nextId: () => 'dl-fail-1',
+      invokePeer: async (_peer, _channel, args) => {
+        const req = args[0] as ResumableFileTransferRequest;
+        if (req.action === 'init') {
+          return {
+            transferId: VALID_UUID,
+            direction: 'download',
+            fileName: 'broken.bin',
+            size: 1024,
+            sha256: 'a'.repeat(64),
+            chunkSize: 512,
+            receivedBytes: 0,
+            state: 'active',
+            createdAt: 1,
+            updatedAt: 1,
+            expiresAt: 100_000,
+          } satisfies ResumableTransferSnapshot;
+        }
+        if (req.action === 'chunk') throw new Error('FILE_TRANSFER_INTEGRITY');
+        if (req.action === 'cancel' && req.transferId) {
+          cancelledIds.push(req.transferId);
+          return { transferId: req.transferId, state: 'cancelled' };
+        }
+        return {};
+      },
+    });
+
+    await expect(
+      manager.receiveFile({
+        peerDeviceId: 'desktop-mac-1',
+        source: { kind: 'clipboard', token: VALID_UUID },
+      }),
+    ).rejects.toThrow('FILE_TRANSFER_INTEGRITY');
+
+    expect(mem.files.has('mem://staging/dl-fail-1.part')).toBe(true);
+    expect(manager.cancel('dl-fail-1')).toBe(true);
+    await vi.waitFor(() => {
+      expect(mem.files.has('mem://staging/dl-fail-1.part')).toBe(false);
+      expect(cancelledIds).toEqual([VALID_UUID]);
+    });
   });
 });

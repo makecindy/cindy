@@ -402,6 +402,123 @@ describe('resumable upload & download client drivers', () => {
     expect(droppedOnce).toBe(true);
     expect(result.savedPath).toBe('/received/out.bin');
   });
+
+  it('retries transient resume failures during upload and download recovery while fast-failing non-retryable errors', async () => {
+    const payload = Buffer.alloc(32 * 1024, 0x3a);
+    const expectedHash = sha256(payload);
+    let received = Buffer.alloc(0);
+    let resumeAttempts = 0;
+    let droppedChunk = false;
+    let fakeNow = 70_000;
+
+    const uploadResult = await runResumableUpload({
+      fileName: 'retry-resume.bin',
+      size: payload.length,
+      sha256: expectedHash,
+      target: { kind: 'inbox' },
+      chunkSize: 16 * 1024,
+      maxReconnectRetries: 3,
+      retryDelayMs: 0,
+      now: () => fakeNow,
+      sleep: async () => {},
+      readChunk: async (offset, length) => {
+        const slice = payload.subarray(offset, offset + length);
+        return { data: slice.toString('base64'), chunkSha256: sha256(slice) };
+      },
+      invoke: async <T = unknown>(req: ResumableFileTransferRequest): Promise<T> => {
+        fakeNow += 100;
+        if (req.action === 'init') {
+          return {
+            transferId: VALID_UUID,
+            direction: 'upload',
+            fileName: 'retry-resume.bin',
+            size: payload.length,
+            sha256: expectedHash,
+            chunkSize: 16 * 1024,
+            receivedBytes: 0,
+            state: 'active',
+            createdAt: fakeNow,
+            updatedAt: fakeNow,
+            expiresAt: fakeNow + 60_000,
+          } satisfies ResumableTransferSnapshot as T;
+        }
+        if (req.action === 'chunk') {
+          if (!droppedChunk && req.offset === 16 * 1024) {
+            droppedChunk = true;
+            throw new Error('PEER_OFFLINE');
+          }
+          received = Buffer.concat([received, Buffer.from(req.data!, 'base64')]);
+          return { transferId: VALID_UUID, receivedBytes: received.length, state: 'active' } as T;
+        }
+        if (req.action === 'resume') {
+          resumeAttempts++;
+          if (resumeAttempts === 1) throw new Error('LINK_TIMEOUT');
+          return {
+            transferId: VALID_UUID,
+            direction: 'upload',
+            fileName: 'retry-resume.bin',
+            size: payload.length,
+            sha256: expectedHash,
+            chunkSize: 16 * 1024,
+            receivedBytes: received.length,
+            state: 'active',
+            createdAt: fakeNow,
+            updatedAt: fakeNow,
+            expiresAt: fakeNow + 60_000,
+          } satisfies ResumableTransferSnapshot as T;
+        }
+        return {
+          transferId: VALID_UUID,
+          state: 'completed',
+          fileName: 'retry-resume.bin',
+          size: received.length,
+          sha256: expectedHash,
+        } as T;
+      },
+    });
+
+    expect(resumeAttempts).toBe(2);
+    expect(uploadResult.state).toBe('completed');
+
+    // Non-retryable error during download resume must fail fast without exhausting retries.
+    let downloadResumeCalls = 0;
+    await expect(
+      runResumableDownload({
+        source: { kind: 'workdir', workdir: '/work', relPath: 'gone.bin' },
+        chunkSize: 16 * 1024,
+        maxReconnectRetries: 5,
+        retryDelayMs: 0,
+        now: () => fakeNow,
+        sleep: async () => {},
+        writeChunk: async () => {},
+        commitDownload: async () => ({ savedPath: '/never' }),
+        invoke: async <T = unknown>(req: ResumableFileTransferRequest): Promise<T> => {
+          if (req.action === 'init') {
+            return {
+              transferId: VALID_UUID,
+              direction: 'download',
+              fileName: 'gone.bin',
+              size: payload.length,
+              sha256: expectedHash,
+              chunkSize: 16 * 1024,
+              receivedBytes: 0,
+              state: 'active',
+              createdAt: fakeNow,
+              updatedAt: fakeNow,
+              expiresAt: fakeNow + 60_000,
+            } satisfies ResumableTransferSnapshot as T;
+          }
+          if (req.action === 'chunk') throw new Error('LINK_RESET');
+          if (req.action === 'resume') {
+            downloadResumeCalls++;
+            throw new Error('FILE_TRANSFER_EXPIRED');
+          }
+          throw new Error('unexpected');
+        },
+      }),
+    ).rejects.toThrow('FILE_TRANSFER_EXPIRED');
+    expect(downloadResumeCalls).toBe(1);
+  });
 });
 
 describe('clipboard file handoff negotiation & legacy degradation', () => {

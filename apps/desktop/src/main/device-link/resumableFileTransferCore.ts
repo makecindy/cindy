@@ -76,6 +76,7 @@ interface StagedUploadMeta {
 interface ActiveDownloadEntry {
   transferId: string;
   peer: string;
+  ownerScope: ResumableTransferOwnerScope;
   absPath: string;
   fileName: string;
   size: number;
@@ -96,6 +97,7 @@ interface ClipboardFileGrant {
   token: string;
   peer: string;
   lease: string;
+  ownerScope: ResumableTransferOwnerScope;
   absPath: string;
   fileName: string;
   size: number;
@@ -107,6 +109,8 @@ interface ClipboardFileGrant {
 }
 
 export interface ResumableTransferOwnerScope {
+  /** Optional stable key identifying the current data owner / account boundary. */
+  ownerKey?: string;
   /** Managed staging directory for `.part` and `.meta.json` files. */
   stagingRoot: string;
   /** Safe user downloads/receive directory for `inbox` and `clipboard` targets. */
@@ -130,6 +134,8 @@ export interface ResumableFileTransferHostDeps {
   ttlMs?: number;
   /** Optional free-space safety check override (for tests). */
   checkFreeSpace?(dir: string, requiredBytes: number): Promise<boolean>;
+  /** Returns true when a staging `.part` file is actively tracked by the local download manager. */
+  isPartPathInUse?(partPath: string): boolean;
 }
 
 /** True iff `candidate` is `root` itself or strictly inside `root` (normalized, platform-safe). */
@@ -432,12 +438,12 @@ export function createResumableFileTransferHost(deps: ResumableFileTransferHostD
   async function sweepExpired(root: string): Promise<void> {
     const t = now();
     for (const [id, entry] of [...downloads]) {
-      if (entry.expiresAt <= t) {
+      if (entry.expiresAt <= t || !entry.ownerScope.current()) {
         await closeDownloadEntry(id);
       }
     }
     for (const [token, grant] of [...clipboardGrants]) {
-      if (grant.expiresAt <= t) {
+      if (grant.expiresAt <= t || !grant.ownerScope.current()) {
         clipboardGrants.delete(token);
       }
     }
@@ -461,14 +467,19 @@ export function createResumableFileTransferHost(deps: ResumableFileTransferHostD
         await removeUploadArtifacts(root, id);
       }
     }
-    // Remove orphaned `.part` files with no metadata older than TTL.
+    // Remove orphaned upload (`<uuid>.part`) and local download (`dl-<uuid>.part`) partials
+    // older than TTL, while preserving any `.part` actively tracked by the local manager.
     for (const name of names) {
       if (!name.endsWith('.part')) continue;
-      const id = name.slice(0, -'.part'.length);
-      if (!isValidTransferId(id) || knownMetaIds.has(id)) continue;
-      const stat = await fs.lstat(path.join(root, name)).catch(() => null);
+      const base = name.slice(0, -'.part'.length);
+      const isUploadPart = isValidTransferId(base) && !knownMetaIds.has(base);
+      const isDownloadPart = base.startsWith('dl-') && isValidTransferId(base.slice(3));
+      if (!isUploadPart && !isDownloadPart) continue;
+      const fullPath = path.join(root, name);
+      if (deps.isPartPathInUse?.(fullPath)) continue;
+      const stat = await fs.lstat(fullPath).catch(() => null);
       if (stat && t - stat.mtimeMs > ttlMs) {
-        await fs.rm(path.join(root, name), { force: true }).catch(() => {});
+        await fs.rm(fullPath, { force: true }).catch(() => {});
       }
     }
   }
@@ -646,90 +657,135 @@ export function createResumableFileTransferHost(deps: ResumableFileTransferHostD
       }
 
       // Download init
-      return queue(`${root}:download-init`, async () => {
-        check();
-        await sweepExpired(root);
+      return queue(
+        request.transferId ? `${root}:${request.transferId}` : `${root}:download-init`,
+        async () => {
+          check();
+          await sweepExpired(root);
 
-        let absPath: string;
-        let fileName: string;
-        let mimeType: string | undefined;
-
-        if (request.source.kind === 'clipboard') {
-          const grant = clipboardGrants.get(request.source.token);
-          if (!grant || grant.peer !== peer) throw new Error('FILE_TRANSFER_DENIED');
-          if (grant.expiresAt <= now()) {
-            clipboardGrants.delete(request.source.token);
-            throw new Error('FILE_TRANSFER_EXPIRED');
-          }
-          absPath = grant.absPath;
-          fileName = grant.fileName;
-          mimeType = grant.mimeType;
-        } else {
-          const validation = await deps.validateWorkdir(request.source.workdir);
-          if (!validation.ok) throw new Error('FILE_TRANSFER_DENIED');
-          const baseDir = validation.canonicalDir ?? request.source.workdir;
-          absPath = await resolveSafeSourceFile(baseDir, request.source.relPath);
-          const sanitized = sanitizeTransferFileName(path.basename(absPath));
-          if (!sanitized) throw new Error('FILE_TRANSFER_PATH_ESCAPE');
-          fileName = sanitized;
-          mimeType = deps.mimeOf?.(fileName);
-        }
-
-        const handle = await fs.open(absPath, constants.O_RDONLY | O_NOFOLLOW);
-        try {
-          const stat = await handle.stat({ bigint: true });
-          if (!stat.isFile()) throw new Error('FILE_TRANSFER_SYMLINK_REJECTED');
-          const size = Number(stat.size);
-          if (size > RESUMABLE_FILE_MAX_BYTES) throw new Error('FILE_TRANSFER_TOO_LARGE');
-
-          // Compute full SHA-256 upfront so downloader can verify integrity before commit.
-          const hash = createHash('sha256');
-          const buf = Buffer.allocUnsafe(256 * 1024);
-          let pos = 0;
-          while (pos < size) {
-            check();
-            const { bytesRead } = await handle.read(buf, 0, buf.length, pos);
-            if (bytesRead === 0) break;
-            hash.update(buf.subarray(0, bytesRead));
-            pos += bytesRead;
-          }
-          const afterStat = await handle.stat({ bigint: true });
-          if (
-            afterStat.ino !== stat.ino ||
-            afterStat.dev !== stat.dev ||
-            afterStat.size !== stat.size ||
-            Math.trunc(Number(afterStat.mtimeMs)) !== Math.trunc(Number(stat.mtimeMs))
-          ) {
-            throw new Error('FILE_TRANSFER_SOURCE_CHANGED');
+          const requestedId = request.transferId;
+          if (requestedId) {
+            const existingDownload = downloads.get(requestedId);
+            if (existingDownload) {
+              if (!existingDownload.ownerScope.current() || existingDownload.expiresAt <= now()) {
+                await closeDownloadEntry(requestedId);
+              } else if (existingDownload.peer !== peer) {
+                throw new Error('FILE_TRANSFER_DENIED');
+              }
+            }
+            const existingUpload = await readMeta(root, requestedId);
+            if (existingUpload) {
+              throw new Error(
+                existingUpload.peer !== peer ? 'FILE_TRANSFER_DENIED' : 'FILE_TRANSFER_INVALID',
+              );
+            }
           }
 
-          const transferId = request.transferId ?? randomUUID();
-          const t = now();
-          const entry: ActiveDownloadEntry = {
-            transferId,
-            peer,
-            absPath,
-            fileName,
-            size,
-            sha256: hash.digest('hex'),
-            ...(mimeType ? { mimeType } : {}),
-            chunkSize: request.chunkSize ?? RESUMABLE_FILE_CHUNK_BYTES,
-            ino: stat.ino,
-            dev: stat.dev,
-            mtimeMs: Math.trunc(Number(stat.mtimeMs)),
-            state: 'active',
-            createdAt: t,
-            updatedAt: t,
-            expiresAt: t + ttlMs,
-            handle,
-          };
-          downloads.set(transferId, entry);
-          return toDownloadSnapshot(entry);
-        } catch (error) {
-          await handle.close().catch(() => {});
-          throw error;
-        }
-      });
+          let absPath: string;
+          let fileName: string;
+          let mimeType: string | undefined;
+
+          if (request.source.kind === 'clipboard') {
+            const grant = clipboardGrants.get(request.source.token);
+            if (!grant || grant.peer !== peer || !grant.ownerScope.current()) {
+              throw new Error('FILE_TRANSFER_DENIED');
+            }
+            if (grant.expiresAt <= now()) {
+              clipboardGrants.delete(request.source.token);
+              throw new Error('FILE_TRANSFER_EXPIRED');
+            }
+            absPath = grant.absPath;
+            fileName = grant.fileName;
+            mimeType = grant.mimeType;
+          } else {
+            const validation = await deps.validateWorkdir(request.source.workdir);
+            if (!validation.ok) throw new Error('FILE_TRANSFER_DENIED');
+            const baseDir = validation.canonicalDir ?? request.source.workdir;
+            absPath = await resolveSafeSourceFile(baseDir, request.source.relPath);
+            const sanitized = sanitizeTransferFileName(path.basename(absPath));
+            if (!sanitized) throw new Error('FILE_TRANSFER_PATH_ESCAPE');
+            fileName = sanitized;
+            mimeType = deps.mimeOf?.(fileName);
+          }
+
+          const handle = await fs.open(absPath, constants.O_RDONLY | O_NOFOLLOW);
+          try {
+            const stat = await handle.stat({ bigint: true });
+            if (!stat.isFile()) throw new Error('FILE_TRANSFER_SYMLINK_REJECTED');
+            const size = Number(stat.size);
+            if (size > RESUMABLE_FILE_MAX_BYTES) throw new Error('FILE_TRANSFER_TOO_LARGE');
+
+            // If caller supplied an existing transferId owned by this peer, reuse it when
+            // identical or reject on mismatch — never overwrite or leak its open file handle.
+            if (requestedId) {
+              const existing = downloads.get(requestedId);
+              if (existing) {
+                const sameSource =
+                  existing.absPath === absPath &&
+                  existing.ino === stat.ino &&
+                  existing.dev === stat.dev &&
+                  existing.size === size &&
+                  existing.mtimeMs === Math.trunc(Number(stat.mtimeMs));
+                if (!sameSource) {
+                  throw new Error('FILE_TRANSFER_INVALID');
+                }
+                existing.updatedAt = now();
+                existing.expiresAt = now() + ttlMs;
+                await handle.close().catch(() => {});
+                return toDownloadSnapshot(existing);
+              }
+            }
+
+            // Compute full SHA-256 upfront so downloader can verify integrity before commit.
+            const hash = createHash('sha256');
+            const buf = Buffer.allocUnsafe(256 * 1024);
+            let pos = 0;
+            while (pos < size) {
+              check();
+              const { bytesRead } = await handle.read(buf, 0, buf.length, pos);
+              if (bytesRead === 0) break;
+              hash.update(buf.subarray(0, bytesRead));
+              pos += bytesRead;
+            }
+            const afterStat = await handle.stat({ bigint: true });
+            if (
+              afterStat.ino !== stat.ino ||
+              afterStat.dev !== stat.dev ||
+              afterStat.size !== stat.size ||
+              Math.trunc(Number(afterStat.mtimeMs)) !== Math.trunc(Number(stat.mtimeMs))
+            ) {
+              throw new Error('FILE_TRANSFER_SOURCE_CHANGED');
+            }
+
+            const transferId = requestedId ?? randomUUID();
+            const t = now();
+            const entry: ActiveDownloadEntry = {
+              transferId,
+              peer,
+              ownerScope: scope,
+              absPath,
+              fileName,
+              size,
+              sha256: hash.digest('hex'),
+              ...(mimeType ? { mimeType } : {}),
+              chunkSize: request.chunkSize ?? RESUMABLE_FILE_CHUNK_BYTES,
+              ino: stat.ino,
+              dev: stat.dev,
+              mtimeMs: Math.trunc(Number(stat.mtimeMs)),
+              state: 'active',
+              createdAt: t,
+              updatedAt: t,
+              expiresAt: t + ttlMs,
+              handle,
+            };
+            downloads.set(transferId, entry);
+            return toDownloadSnapshot(entry);
+          } catch (error) {
+            await handle.close().catch(() => {});
+            throw error;
+          }
+        },
+      );
     }
 
     const transferId = request.transferId!;
@@ -739,7 +795,10 @@ export function createResumableFileTransferHost(deps: ResumableFileTransferHostD
       // Check active downloads first.
       const download = downloads.get(transferId);
       if (download) {
-        if (download.peer !== peer) throw new Error('FILE_TRANSFER_DENIED');
+        if (download.peer !== peer || !download.ownerScope.current()) {
+          if (!download.ownerScope.current()) await closeDownloadEntry(transferId);
+          throw new Error('FILE_TRANSFER_DENIED');
+        }
         if (download.expiresAt <= now()) {
           await closeDownloadEntry(transferId);
           throw new Error('FILE_TRANSFER_EXPIRED');
@@ -995,6 +1054,8 @@ export function createResumableFileTransferHost(deps: ResumableFileTransferHostD
     lease: string,
     filePaths: readonly string[],
   ): Promise<RemoteClipboardFileEntry[]> {
+    const scope = deps.captureOwner();
+    if (!scope.current()) return [];
     const entries: RemoteClipboardFileEntry[] = [];
     const expiresAt = now() + CLIPBOARD_TOKEN_TTL_MS;
     for (const rawPath of filePaths) {
@@ -1021,6 +1082,7 @@ export function createResumableFileTransferHost(deps: ResumableFileTransferHostD
         token,
         peer,
         lease,
+        ownerScope: scope,
         absPath,
         fileName,
         size,
@@ -1102,9 +1164,12 @@ export interface ResumableFileTransferManagerDeps {
 
 interface InternalManagedTransfer {
   record: ManagedTransferRecord;
+  ownerScope: ResumableTransferOwnerScope;
   control: ReturnType<typeof createResumableTransferControl>;
   promise: Promise<ManagedTransferRecord>;
+  localPartPath?: string;
   resumeFn?: () => Promise<ManagedTransferRecord>;
+  cleanupFn?: () => Promise<void>;
 }
 
 /**
@@ -1116,13 +1181,23 @@ export function createResumableFileTransferManager(deps: ResumableFileTransferMa
   const transfers = new Map<string, InternalManagedTransfer>();
   const listeners = new Set<(records: ManagedTransferRecord[]) => void>();
 
-  const snapshot = (): ManagedTransferRecord[] =>
-    [...transfers.values()]
-      .map((item) => ({ ...item.record }))
-      .sort((a, b) => b.createdAt - a.createdAt);
+  const isItemOwnerCurrent = (
+    item: InternalManagedTransfer,
+    currentScope?: ResumableTransferOwnerScope,
+  ): boolean => {
+    if (!item.ownerScope.current()) return false;
+    if (
+      currentScope?.ownerKey !== undefined &&
+      item.ownerScope.ownerKey !== undefined &&
+      currentScope.ownerKey !== item.ownerScope.ownerKey
+    ) {
+      return false;
+    }
+    return true;
+  };
 
   const emit = () => {
-    const list = snapshot();
+    const list = snapshotRaw();
     for (const listener of listeners) {
       try {
         listener(list);
@@ -1132,10 +1207,44 @@ export function createResumableFileTransferManager(deps: ResumableFileTransferMa
     }
   };
 
+  const snapshotRaw = (): ManagedTransferRecord[] =>
+    [...transfers.values()]
+      .map((item) => ({ ...item.record }))
+      .sort((a, b) => b.createdAt - a.createdAt);
+
+  const pruneStaleOwners = (notifyIfPruned = true): boolean => {
+    const currentScope = deps.captureOwner();
+    let pruned = false;
+    for (const [id, item] of [...transfers]) {
+      if (isItemOwnerCurrent(item, currentScope)) continue;
+      pruned = true;
+      transfers.delete(id);
+      item.resumeFn = undefined;
+      item.control.cancel();
+      if (item.localPartPath) {
+        const stalePart = item.localPartPath;
+        item.localPartPath = undefined;
+        void fs.rm(stalePart, { force: true }).catch(() => {});
+      }
+    }
+    if (pruned && notifyIfPruned) emit();
+    return pruned;
+  };
+
+  const snapshot = (): ManagedTransferRecord[] => {
+    pruneStaleOwners(false);
+    return snapshotRaw();
+  };
+
   const applyProgress = (
     item: InternalManagedTransfer,
     progress: ResumableTransferProgress,
   ) => {
+    if (!isItemOwnerCurrent(item)) {
+      pruneStaleOwners(true);
+      return;
+    }
+    if (!transfers.has(item.record.id)) return;
     item.record.remoteTransferId = progress.transferId;
     item.record.transferredBytes = progress.transferredBytes;
     item.record.size = progress.totalBytes;
@@ -1154,6 +1263,10 @@ export function createResumableFileTransferManager(deps: ResumableFileTransferMa
     chunkSize?: number;
     existingTransferId?: string;
   }): Promise<ManagedTransferRecord> {
+    pruneStaleOwners(true);
+    const scope = deps.captureOwner();
+    if (!scope.current()) throw new Error('FILE_TRANSFER_DENIED');
+
     const lstat = await fs.lstat(params.localFilePath);
     if (lstat.isSymbolicLink() || !lstat.isFile()) {
       throw new Error('FILE_TRANSFER_SYMLINK_REJECTED');
@@ -1163,6 +1276,7 @@ export function createResumableFileTransferManager(deps: ResumableFileTransferMa
     if (!fileName) throw new Error('FILE_TRANSFER_PATH_ESCAPE');
     const { sha256, size } = await computeFileSha256(absPath);
     if (size > RESUMABLE_FILE_MAX_BYTES) throw new Error('FILE_TRANSFER_TOO_LARGE');
+    if (!scope.current()) throw new Error('FILE_TRANSFER_DENIED');
 
     const id = randomUUID();
     const control = createResumableTransferControl();
@@ -1187,10 +1301,13 @@ export function createResumableFileTransferManager(deps: ResumableFileTransferMa
       remoteId: string | undefined,
       activeControl: ReturnType<typeof createResumableTransferControl>,
     ): Promise<ManagedTransferRecord> => {
+      if (!scope.current()) throw new Error('FILE_TRANSFER_DENIED');
       const handle = await fs.open(absPath, constants.O_RDONLY | O_NOFOLLOW);
       try {
-        const invoke: ResumableInvoke = <T = unknown>(req: ResumableFileTransferRequest) =>
-          deps.invokePeer(params.peerDeviceId, req) as Promise<T>;
+        const invoke: ResumableInvoke = <T = unknown>(req: ResumableFileTransferRequest) => {
+          if (!scope.current()) return Promise.reject(new Error('FILE_TRANSFER_DENIED'));
+          return deps.invokePeer(params.peerDeviceId, req) as Promise<T>;
+        };
         const result = await runResumableUpload({
           fileName,
           size,
@@ -1204,6 +1321,7 @@ export function createResumableFileTransferManager(deps: ResumableFileTransferMa
           control: activeControl,
           invoke,
           readChunk: async (offset, length) => {
+            if (!scope.current()) throw new Error('FILE_TRANSFER_DENIED');
             const buf = Buffer.allocUnsafe(length);
             let totalRead = 0;
             while (totalRead < length) {
@@ -1224,6 +1342,10 @@ export function createResumableFileTransferManager(deps: ResumableFileTransferMa
           },
           onProgress: (progress) => applyProgress(item, progress),
         });
+        if (!scope.current() || !transfers.has(id)) {
+          pruneStaleOwners(true);
+          throw new Error('FILE_TRANSFER_DENIED');
+        }
         item.record.remoteTransferId = result.transferId;
         item.record.state = 'completed';
         item.record.transferredBytes = result.size;
@@ -1235,6 +1357,10 @@ export function createResumableFileTransferManager(deps: ResumableFileTransferMa
         emit();
         return { ...item.record };
       } catch (error) {
+        if (!scope.current() || !transfers.has(id)) {
+          pruneStaleOwners(true);
+          throw error;
+        }
         const code = extractFileTransferErrorCode(error) ?? 'FILE_TRANSFER_UNAVAILABLE';
         item.record.state = activeControl.isCancelled ? 'cancelled' : 'failed';
         item.record.errorCode = code;
@@ -1249,10 +1375,26 @@ export function createResumableFileTransferManager(deps: ResumableFileTransferMa
 
     const item: InternalManagedTransfer = {
       record,
+      ownerScope: scope,
       control,
       promise: Promise.resolve(record),
     };
+    let cleanedUp = false;
+    item.cleanupFn = async () => {
+      if (cleanedUp) return;
+      cleanedUp = true;
+      const remoteTransferId = item.record.remoteTransferId;
+      if (remoteTransferId && scope.current()) {
+        await deps
+          .invokePeer(params.peerDeviceId, { action: 'cancel', transferId: remoteTransferId })
+          .catch(() => {});
+      }
+    };
     item.resumeFn = () => {
+      if (!isItemOwnerCurrent(item, deps.captureOwner())) {
+        pruneStaleOwners(true);
+        return Promise.reject(new Error('FILE_TRANSFER_DENIED'));
+      }
       const nextControl = createResumableTransferControl();
       item.control = nextControl;
       item.record.state = 'active';
@@ -1279,7 +1421,9 @@ export function createResumableFileTransferManager(deps: ResumableFileTransferMa
     conflictPolicy?: FileConflictPolicy;
     chunkSize?: number;
   }): Promise<ManagedTransferRecord> {
+    pruneStaleOwners(true);
     const scope = deps.captureOwner();
+    if (!scope.current()) throw new Error('FILE_TRANSFER_DENIED');
     const destDir = await resolveSafeDestinationDir(
       params.localDestDir ?? scope.receiveRoot,
       undefined,
@@ -1308,8 +1452,22 @@ export function createResumableFileTransferManager(deps: ResumableFileTransferMa
 
     const item: InternalManagedTransfer = {
       record,
+      ownerScope: scope,
       control,
       promise: Promise.resolve(record),
+      localPartPath,
+    };
+    let cleanedUp = false;
+    item.cleanupFn = async () => {
+      if (cleanedUp) return;
+      cleanedUp = true;
+      const remoteTransferId = item.record.remoteTransferId;
+      if (remoteTransferId && scope.current()) {
+        await deps
+          .invokePeer(params.peerDeviceId, { action: 'cancel', transferId: remoteTransferId })
+          .catch(() => {});
+      }
+      await fs.rm(localPartPath, { force: true }).catch(() => {});
     };
     transfers.set(id, item);
     emit();
@@ -1318,6 +1476,7 @@ export function createResumableFileTransferManager(deps: ResumableFileTransferMa
       remoteId: string | undefined,
       activeControl: ReturnType<typeof createResumableTransferControl>,
     ): Promise<ManagedTransferRecord> => {
+      if (!scope.current()) throw new Error('FILE_TRANSFER_DENIED');
       const existingStat = await fs.lstat(localPartPath).catch(() => null);
       let initialOffset = 0;
       if (existingStat && !existingStat.isSymbolicLink() && existingStat.isFile()) {
@@ -1325,8 +1484,10 @@ export function createResumableFileTransferManager(deps: ResumableFileTransferMa
       } else {
         await fs.writeFile(localPartPath, '', { flag: 'wx', mode: 0o600 });
       }
-      const invoke: ResumableInvoke = <T = unknown>(req: ResumableFileTransferRequest) =>
-        deps.invokePeer(params.peerDeviceId, req) as Promise<T>;
+      const invoke: ResumableInvoke = <T = unknown>(req: ResumableFileTransferRequest) => {
+        if (!scope.current()) return Promise.reject(new Error('FILE_TRANSFER_DENIED'));
+        return deps.invokePeer(params.peerDeviceId, req) as Promise<T>;
+      };
       try {
         const result = await runResumableDownload({
           source: params.source,
@@ -1387,6 +1548,10 @@ export function createResumableFileTransferManager(deps: ResumableFileTransferMa
           },
           onProgress: (progress) => applyProgress(item, progress),
         });
+        if (!scope.current() || !transfers.has(id)) {
+          pruneStaleOwners(true);
+          throw new Error('FILE_TRANSFER_DENIED');
+        }
         item.record.remoteTransferId = result.transferId;
         item.record.state = 'completed';
         item.record.transferredBytes = result.size;
@@ -1397,6 +1562,10 @@ export function createResumableFileTransferManager(deps: ResumableFileTransferMa
         emit();
         return { ...item.record };
       } catch (error) {
+        if (!scope.current() || !transfers.has(id)) {
+          pruneStaleOwners(true);
+          throw error;
+        }
         const code = extractFileTransferErrorCode(error) ?? 'FILE_TRANSFER_UNAVAILABLE';
         item.record.state = activeControl.isCancelled ? 'cancelled' : 'failed';
         item.record.errorCode = code;
@@ -1408,6 +1577,10 @@ export function createResumableFileTransferManager(deps: ResumableFileTransferMa
     };
 
     item.resumeFn = () => {
+      if (!isItemOwnerCurrent(item, deps.captureOwner())) {
+        pruneStaleOwners(true);
+        return Promise.reject(new Error('FILE_TRANSFER_DENIED'));
+      }
       const nextControl = createResumableTransferControl();
       item.control = nextControl;
       item.record.state = 'active';
@@ -1426,6 +1599,7 @@ export function createResumableFileTransferManager(deps: ResumableFileTransferMa
   }
 
   function pause(id: string): boolean {
+    pruneStaleOwners(true);
     const item = transfers.get(id);
     if (!item || item.record.state !== 'active') return false;
     item.control.pause();
@@ -1436,8 +1610,9 @@ export function createResumableFileTransferManager(deps: ResumableFileTransferMa
   }
 
   function resume(id: string): boolean {
+    pruneStaleOwners(true);
     const item = transfers.get(id);
-    if (!item) return false;
+    if (!item || !isItemOwnerCurrent(item, deps.captureOwner())) return false;
     if (item.control.isPaused) {
       item.control.resume();
       item.record.state = 'active';
@@ -1453,6 +1628,7 @@ export function createResumableFileTransferManager(deps: ResumableFileTransferMa
   }
 
   function cancel(id: string): boolean {
+    pruneStaleOwners(true);
     const item = transfers.get(id);
     if (!item) return false;
     if (
@@ -1461,21 +1637,60 @@ export function createResumableFileTransferManager(deps: ResumableFileTransferMa
     ) {
       return false;
     }
+    const wasStopped = item.record.state === 'failed';
+    item.resumeFn = undefined;
     item.control.cancel();
     item.record.state = 'cancelled';
     item.record.updatedAt = now();
     emit();
+    if (wasStopped) {
+      void item.cleanupFn?.().catch(() => {});
+    }
     return true;
   }
 
   function clearFinished(): void {
+    pruneStaleOwners(false);
     for (const [id, item] of [...transfers]) {
       if (
         item.record.state === 'completed' ||
         item.record.state === 'failed' ||
         item.record.state === 'cancelled'
       ) {
+        if (item.record.state !== 'completed') {
+          void item.cleanupFn?.().catch(() => {});
+        }
+        item.resumeFn = undefined;
         transfers.delete(id);
+      }
+    }
+    emit();
+  }
+
+  function hasActivePartPath(partPath: string): boolean {
+    pruneStaleOwners(false);
+    for (const item of transfers.values()) {
+      if (
+        item.localPartPath === partPath &&
+        item.record.state !== 'completed' &&
+        item.record.state !== 'cancelled'
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async function resetForAccountChange(): Promise<void> {
+    const stale = [...transfers.values()];
+    transfers.clear();
+    for (const item of stale) {
+      item.resumeFn = undefined;
+      item.control.cancel();
+      if (item.localPartPath) {
+        const stalePart = item.localPartPath;
+        item.localPartPath = undefined;
+        await fs.rm(stalePart, { force: true }).catch(() => {});
       }
     }
     emit();
@@ -1497,10 +1712,13 @@ export function createResumableFileTransferManager(deps: ResumableFileTransferMa
     cancel,
     list: snapshot,
     get: (id: string) => {
+      pruneStaleOwners(false);
       const item = transfers.get(id);
       return item ? { ...item.record } : null;
     },
     clearFinished,
+    hasActivePartPath,
+    resetForAccountChange,
     subscribe,
   };
 }

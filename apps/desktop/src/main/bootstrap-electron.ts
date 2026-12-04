@@ -23,6 +23,7 @@ import {
   getResumableFileTransferRemoteHandler,
   registerClipboardTransferFiles,
   registerResumableFileTransferIpc,
+  resetResumableFileTransferForAccountChange,
   revokeClipboardTransferLease,
 } from './device-link/resumableFileTransfer.desktop';
 import { registerTaskMigrationIpc } from './task-migration/service';
@@ -3399,6 +3400,7 @@ const oauthPostCommitStep = new StableOwnerPostCommitStep({
   warn: (message, meta) => ownerBackgroundLog.warn(message, meta),
 });
 authManager.setStableOwnerPostCommitTask(async ({ reason, scopeKey, dataOwnerId }) => {
+  void resetResumableFileTransferForAccountChange();
   const isCurrent = () => !isAppSessionBoundaryPending()
     && activeOwnerScopeKey() === scopeKey
     && getActiveAppSession().dataOwnerId === dataOwnerId;

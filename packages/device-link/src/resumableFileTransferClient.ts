@@ -271,6 +271,36 @@ export async function runResumableUpload(
 
   let consecutiveRetries = 0;
 
+  const recoverUploadWithResume = async (
+    initialError?: unknown,
+  ): Promise<ResumableTransferSnapshot> => {
+    let lastError = initialError;
+    while (true) {
+      assertNotCancelled();
+      if (watchdog(offset) === 'stalled') {
+        throw new Error('FILE_TRANSFER_STALLED');
+      }
+      if (consecutiveRetries >= maxRetries) {
+        throw lastError ?? new Error('FILE_TRANSFER_UNAVAILABLE');
+      }
+      consecutiveRetries++;
+      if (retryDelayMs > 0) await sleep(retryDelayMs);
+      assertNotCancelled();
+      try {
+        return await options.invoke<ResumableTransferSnapshot>({
+          action: 'resume',
+          transferId,
+        });
+      } catch (resumeError) {
+        assertNotCancelled();
+        if (!isRetryableTransferError(resumeError)) {
+          throw resumeError;
+        }
+        lastError = resumeError;
+      }
+    }
+  };
+
   try {
     while (offset < options.size) {
       if (control.isPaused) {
@@ -280,11 +310,30 @@ export async function runResumableUpload(
         // Reset inactivity watchdog after an intentional user pause.
         watchdog = createFileTransferWatchdog(now);
         if (offset > 0) watchdog(offset);
-        // Re-sync authoritative offset with receiver after pause.
-        const resumed = await options.invoke<ResumableTransferSnapshot>({
-          action: 'resume',
-          transferId,
-        });
+        // Re-sync authoritative offset with receiver after pause (with bounded retry).
+        let resumed: ResumableTransferSnapshot;
+        try {
+          resumed = await options.invoke<ResumableTransferSnapshot>({
+            action: 'resume',
+            transferId,
+          });
+        } catch (pauseResumeErr) {
+          assertNotCancelled();
+          if (!isRetryableTransferError(pauseResumeErr)) throw pauseResumeErr;
+          resumed = await recoverUploadWithResume(pauseResumeErr);
+        }
+        if (resumed.state === 'completed') {
+          offset = options.size;
+          report('completed');
+          return {
+            transferId,
+            state: 'completed',
+            fileName: resumed.fileName,
+            size: resumed.size,
+            sha256: resumed.sha256,
+            savedPath: resumed.savedPath,
+          };
+        }
         offset = resumed.receivedBytes;
         report('active');
         continue;
@@ -316,18 +365,8 @@ export async function runResumableUpload(
         assertNotCancelled();
         const code = extractFileTransferErrorCode(error);
         if (code === 'FILE_TRANSFER_OFFSET_MISMATCH' || isRetryableTransferError(error)) {
-          if (watchdog(offset) === 'stalled') {
-            throw new Error('FILE_TRANSFER_STALLED');
-          }
-          if (consecutiveRetries >= maxRetries) throw error;
-          consecutiveRetries++;
-          if (retryDelayMs > 0) await sleep(retryDelayMs);
-          assertNotCancelled();
-          // Re-query authoritative offset from receiver and resume cleanly without losing bytes.
-          const synced = await options.invoke<ResumableTransferSnapshot>({
-            action: 'resume',
-            transferId,
-          });
+          // Re-query authoritative offset from receiver inside bounded retry protection.
+          const synced = await recoverUploadWithResume(error);
           if (synced.state === 'completed') {
             offset = options.size;
             report('completed');
@@ -460,6 +499,36 @@ export async function runResumableDownload(
   report('active');
   let consecutiveRetries = 0;
 
+  const recoverDownloadWithResume = async (
+    initialError?: unknown,
+  ): Promise<ResumableTransferSnapshot> => {
+    let lastError = initialError;
+    while (true) {
+      assertNotCancelled();
+      if (watchdog(offset) === 'stalled') {
+        throw new Error('FILE_TRANSFER_STALLED');
+      }
+      if (consecutiveRetries >= maxRetries) {
+        throw lastError ?? new Error('FILE_TRANSFER_UNAVAILABLE');
+      }
+      consecutiveRetries++;
+      if (retryDelayMs > 0) await sleep(retryDelayMs);
+      assertNotCancelled();
+      try {
+        return await options.invoke<ResumableTransferSnapshot>({
+          action: 'resume',
+          transferId,
+        });
+      } catch (resumeError) {
+        assertNotCancelled();
+        if (!isRetryableTransferError(resumeError)) {
+          throw resumeError;
+        }
+        lastError = resumeError;
+      }
+    }
+  };
+
   try {
     while (offset < meta.size) {
       if (control.isPaused) {
@@ -468,10 +537,16 @@ export async function runResumableDownload(
         assertNotCancelled();
         watchdog = createFileTransferWatchdog(now);
         if (offset > 0) watchdog(offset);
-        await options.invoke<ResumableTransferSnapshot>({
-          action: 'resume',
-          transferId,
-        });
+        try {
+          await options.invoke<ResumableTransferSnapshot>({
+            action: 'resume',
+            transferId,
+          });
+        } catch (pauseResumeErr) {
+          assertNotCancelled();
+          if (!isRetryableTransferError(pauseResumeErr)) throw pauseResumeErr;
+          await recoverDownloadWithResume(pauseResumeErr);
+        }
         report('active');
         continue;
       }
@@ -521,18 +596,8 @@ export async function runResumableDownload(
       } catch (error) {
         assertNotCancelled();
         if (isRetryableTransferError(error)) {
-          if (watchdog(offset) === 'stalled') {
-            throw new Error('FILE_TRANSFER_STALLED');
-          }
-          if (consecutiveRetries >= maxRetries) throw error;
-          consecutiveRetries++;
-          if (retryDelayMs > 0) await sleep(retryDelayMs);
-          assertNotCancelled();
-          // Re-verify download session is still alive on peer and continue from local `offset`.
-          await options.invoke<ResumableTransferSnapshot>({
-            action: 'resume',
-            transferId,
-          });
+          // Re-verify download session is still alive inside bounded retry protection.
+          await recoverDownloadWithResume(error);
           report('active');
           continue;
         }
