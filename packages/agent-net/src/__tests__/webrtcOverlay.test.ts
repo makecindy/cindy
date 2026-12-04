@@ -5,6 +5,9 @@
  *   keepalive failover back to Relay, and message-passing bridge binary roundtrips.
  * - Tier: unit
  */
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { Endpoint, generateIdentity, type Link } from '@cindy/agent-net-core/node';
 import { describe, expect, it, vi } from 'vitest';
 import {
   AGENT_NET_WEBRTC_CAPABILITY,
@@ -38,11 +41,12 @@ function createLinkedRtcRuntimes(options: { oneWayDelayMs?: number; loadIceServe
   let responderOpen = false;
   let closed = false;
   let closeCount = 0;
+  let blackholed = false;
 
   const deliver = (target: () => AgentNetRtcSessionEvents | null, isOpen: () => boolean, frame: Uint8Array) => {
     const copy = frame.slice();
     const run = () => {
-      if (closed || !isOpen()) return;
+      if (closed || blackholed || !isOpen()) return;
       target()?.datagram(copy);
     };
     if (delayMs > 0) setTimeout(run, delayMs);
@@ -123,6 +127,7 @@ function createLinkedRtcRuntimes(options: { oneWayDelayMs?: number; loadIceServe
     getOfferedIce: () => offeredIce,
     getAcceptedIce: () => acceptedIce,
     getCloseCount: () => closeCount,
+    blackhole: () => { blackholed = true; },
     dropLink: () => closeBoth('network-failed'),
   };
 }
@@ -260,6 +265,54 @@ describe('AgentNetWebRtcOverlay', () => {
 
     browserOverlay.close();
     desktopOverlay.close();
+  });
+
+  it('establishes a fresh Noise connection over relay while the old RTC path silently drops packets', async () => {
+    const corePath = createRequire(import.meta.url).resolve('@cindy/agent-net-core/prebuilt/core.wasm');
+    const module = await WebAssembly.compile(readFileSync(corePath));
+    vi.useFakeTimers();
+    const pair = createLinkedRtcRuntimes({ oneWayDelayMs: 1 });
+    const initiator = new AgentNetWebRtcOverlay({ runtime: pair.initiatorRuntime, role: 'initiator' });
+    const responder = new AgentNetWebRtcOverlay({ runtime: pair.responderRuntime, role: 'responder' });
+    const options = { udp: false, prologue: 'rtc-reconnect', module };
+    const phone = await Endpoint.create({ ...options, identity: generateIdentity() });
+    const host = await Endpoint.create({ ...options, identity: generateIdentity(), accept: { admit: () => true } });
+    try {
+      let hostLink: Link;
+      const phoneLink = phone.createLink(packet => {
+        if (!initiator.send('host', packet)) queueMicrotask(() => hostLink.deliver(packet));
+      });
+      hostLink = host.createLink(packet => {
+        if (!responder.send('phone', packet)) queueMicrotask(() => phoneLink.deliver(packet));
+      });
+      const received = vi.fn();
+      initiator.attachPeer('host', { sendControl: m => responder.onControl('phone', m),
+        deliverDatagram: d => phoneLink.deliver(d), relayRttMs: () => 250 });
+      responder.attachPeer('phone', { sendControl: m => initiator.onControl('host', m),
+        deliverDatagram: received, relayRttMs: () => 250 });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(initiator.isActive('host')).toBe(true);
+      expect(responder.isActive('phone')).toBe(true);
+      const data = Uint8Array.of(0x84);
+      expect(initiator.send('host', data)).toBe(true);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(received).toHaveBeenCalledWith(data);
+      for (const type of [0x81, 0x82, 0x83]) {
+        expect(initiator.send('host', Uint8Array.of(type))).toBe(false);
+      }
+      pair.blackhole();
+      expect(responder.send('phone', Uint8Array.of(0x83))).toBe(false);
+      const connection = phone.connect(host.publicKey, phoneLink.address);
+      await vi.advanceTimersByTimeAsync(50);
+      expect(connection.established).toBe(true);
+      expect(initiator.isActive('host')).toBe(true);
+      expect(responder.isActive('phone')).toBe(true);
+    } finally {
+      initiator.close();
+      responder.close();
+      await Promise.all([phone.close(), host.close()]);
+      vi.useRealTimers();
+    }
   });
 
   it('stays on Relay and closes TURN session when WebRTC RTT is materially slower than Relay (e.g. CN-CN symmetric NAT)', async () => {

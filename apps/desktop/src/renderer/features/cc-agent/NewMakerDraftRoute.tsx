@@ -170,6 +170,10 @@ import {
   resolveBuiltinVendorPermissionMode,
   setDraftPermissionMode,
   patchDraft,
+  updatePluginEngineEffortIfCurrent,
+  clearUnavailableRemoteAgentDevice,
+  clearUnavailableRemotePluginEngine,
+  isDraftSourcePinned,
   patchCollab,
   patchVendorPrefs,
   patchVendorPrefsPreservingModelChoice,
@@ -1620,7 +1624,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           });
           return;
         }
-        const currentDraft = rebaseDraftFromStorage();
+        const currentDraft = getDraft();
         const previous = currentDraft.pluginEngine;
         const sameLocal =
           previous?.providerId === selection.providerId
@@ -1630,12 +1634,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           selectPluginEngine(selection);
           return;
         }
-        const effort = selection.effort ?? previous.effort;
-        patchDraft({
-          pluginEngine: {
-            ...previous,
-            ...(effort ? { effort } : {}),
-          },
+        return updatePluginEngineEffortIfCurrent(selection, {
+          modelGroupId: currentDraft.modelGroup?.id ?? null,
+          modelGroupDeviceId: currentDraft.modelGroup?.deviceId ?? null,
+          sourcePinned: isDraftSourcePinned(currentDraft),
         });
       };
       return {
@@ -1710,8 +1712,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     [modelGroupDeviceIds, devicesModelGroups, selectableDevices],
   );
   // 非 SSH 草稿、没在用插件模型时，供应商路由成员的模型一律经路由开任务(本机与被控端一致)。
-  // 用户在某一家自己那一格里选的(draft.sourcePinned)不算：那是「只用这一家」。没有这个标记的旧草稿照旧交给路由。
-  const sourcePinnedForRouting = dlPluginEngine ? !draft.modelGroup : draft.sourcePinned;
+  // 用户或工具固定到某一家时(isDraftSourcePinned)不算：那是「只用这一家」。远程/ACP 固定标记各自独立，回到本机恢复本机原标记。
+  const sourcePinnedForRouting = dlPluginEngine ? !draft.modelGroup : isDraftSourcePinned(draft);
   const sourceRoutesImplicit = modelGroupsAllowed && !effectiveRemoteHostId && !activePluginModel
     && !sourcePinnedForRouting;
   // 远端/被控端记住的插件引擎目录未就绪或离线时，与发送层一致地不启用合并路由，也不退回休眠内置模型的隐式路由。
@@ -4498,15 +4500,25 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       // 紧接着 switchVendor rebase 把另一窗口刚选的 pluginEngine / modelGroup 拉回覆盖本次显式选模。
       // 手动选了普通模型 = 取消插件模型、模型组与插件引擎，并记下「只用这一家」(选的是合并后的供应商里的一行时，
       // 面板随后补记那条路由并清掉这个标记，见 modelGroupsProps.onAttach)。
-      patchDraft({ pluginModel: null, modelGroup: null, pluginEngine: null, sourcePinned: true });
-      switchVendor(selection.vendor, { userSelected: true });
+      // 选远程模型时仅清旧路由/插件状态，固定标记随下方 remoteModelChoice.sourcePinned: true 写入，不覆盖本机标记。
+      if (localRemoteChoice) {
+        patchDraft({ pluginModel: null, modelGroup: null, pluginEngine: null });
+      } else {
+        patchDraft({ pluginModel: null, modelGroup: null, pluginEngine: null, sourcePinned: true });
+      }
       // ── 远程 Agent:模型面板里选到了另一台电脑上的模型(或从那台回到任务所在电脑)──────
       // 连 Agent 的运行位置一起换。任务、项目、附件都在任务所在电脑(本机或被控电脑),一概不动;
       // 只有模型目录与这次选择改按目标电脑。
       const targetAgentDevice = selection.agentDevice;
+      const targetAgentDeviceId = targetAgentDevice?.deviceId ?? null;
+      const isLocalTaskSelection = !isDeviceLinkDraft && !effectiveRemoteHostId;
+      // 上方 patchDraft 已先合入共享存储：另一窗口刚把应用默认切到远端电脑且 storage 事件尚未到达本窗口时，
+      // 渲染闭包里的 effectiveAgentDeviceId 仍是旧值 null；按合入后的草稿一并判定，确保手选本机必定清掉远端来源。
       const switchesAgentDevice =
-        targetAgentDevice !== undefined &&
-        (targetAgentDevice?.deviceId ?? null) !== (effectiveAgentDeviceId ?? null);
+        (targetAgentDevice !== undefined || isLocalTaskSelection) &&
+        (targetAgentDeviceId !== (effectiveAgentDeviceId ?? null) ||
+          (isLocalTaskSelection &&
+            targetAgentDeviceId !== (getDraft().agentDeviceId ?? getDraft().remoteModelChoice?.deviceId ?? null)));
       if (localRemoteChoice) {
         seedSwitchedCatalog(modelCatalogKey(localRemoteChoice.deviceId, controlledModelRoute.catalogHostDeviceId)!);
         patchDraft({
@@ -4516,8 +4528,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             deviceId: localRemoteChoice.deviceId, deviceName: localRemoteChoice.name, vendor: selection.vendor,
             model: selection.modelId, providerId: selection.providerId,
             effort: selection.effort ?? 'high', fastMode: selection.fast,
+            sourcePinned: true,
           },
         });
+        switchVendor(selection.vendor, { userSelected: true });
         return;
       }
       if (switchesAgentDevice && targetAgentDevice) {
@@ -4528,9 +4542,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           agentDeviceId: targetAgentDevice.deviceId,
           agentDeviceName: targetAgentDevice.name,
         });
+        switchVendor(selection.vendor, { userSelected: true });
         return;
       }
       if (switchesAgentDevice && isDeviceLinkDraft && effectiveDeviceLinkDeviceId) {
+        switchVendor(selection.vendor, { userSelected: true });
         // 回到被控电脑:这次选择落在被控电脑的目录里,同样作为那里的种子(不写本机草稿),并与
         // 被控电脑目录里的普通选中一样把 effort / Fast 写穿被控端(目标显式给,理由同下)。
         seedSwitchedCatalog(effectiveDeviceLinkDeviceId);
@@ -4560,6 +4576,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         dlExplicitChoiceRef.current = false;
         patchDraft({ agentDeviceId: null, agentDeviceName: null });
       }
+      switchVendor(selection.vendor, { userSelected: true });
       if (usesDeviceCatalog && !switchesAgentDevice) {
         dlRuntimeTouchedRef.current = true;
         // 面板里选中的一行自带来源:模型与来源都是他当场选的。
@@ -4873,8 +4890,33 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       setDlSel(null);
       return;
     }
-    patchDraft({ agentDeviceId: null, agentDeviceName: null });
+    clearUnavailableRemoteAgentDevice(effectiveAgentDeviceId);
   }, [effectiveAgentDeviceId, controlledModelRoute.catalogHostDeviceId, selectableDevices, selectableDevicesLoaded, localAlternate, setAlternateModel, forgetRemoteAlternateDraftModel, setDlSel]);
+
+  // 远程 ACP 插件引擎（同账号另一台电脑）：目标被解除配对或撤销远程控制后清理已存选择并恢复原本机默认；
+  // 普通断线（离线设备仍留在 selectableDevices 中）与分享来源（share:<id>）保持不变。
+  useEffect(() => {
+    const remotePluginEngine = draft.pluginEngine;
+    const remotePluginDeviceId = remotePluginEngine?.deviceId ?? null;
+    if (!remotePluginEngine || !remotePluginDeviceId) return;
+    if (isProviderShareAgentDeviceId(remotePluginDeviceId)) return;
+    if (controlledModelRoute.catalogHostDeviceId) return;
+    if (!selectableDevicesLoaded) return;
+    if (selectableDevices.some((d) => d.deviceId === remotePluginDeviceId)) return;
+    log.warn('[new-maker] selected plugin engine computer is no longer selectable, falling back to local');
+    clearUnavailableRemotePluginEngine({
+      deviceId: remotePluginDeviceId,
+      providerId: remotePluginEngine.providerId,
+      modelId: remotePluginEngine.modelId,
+    });
+  }, [
+    draft.pluginEngine?.deviceId,
+    draft.pluginEngine?.providerId,
+    draft.pluginEngine?.modelId,
+    controlledModelRoute.catalogHostDeviceId,
+    selectableDevices,
+    selectableDevicesLoaded,
+  ]);
 
   // 创建目标正在异步提交时，发送、建目标以及设备／工作区切换必须共用同一把锁。
   // ref 负责同步 guard，state 只负责驱动 UI 禁用；所有写入都经 markSendInFlight，
@@ -5606,7 +5648,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   remoteHostId: targetDraft.remoteHostId,
                   agentDeviceId: targetDraft.agentDeviceId,
                   agentDeviceName: targetDraft.agentDeviceName,
-                  ...(!remoteDeviceId ? { pluginEngine: engineSelectionAtSend, sourcePinned: targetDraft.sourcePinned } : {}),
+                  ...(!remoteDeviceId ? {
+                    pluginEngine: engineSelectionAtSend,
+                    sourcePinned: targetDraft.sourcePinned,
+                    pluginEngineSourcePinned: targetDraft.pluginEngineSourcePinned,
+                  } : {}),
                   extraDirs: targetDraft.extraDirs,
                   writableDirs: targetDraft.writableDirs,
                   vendor: targetDraft.vendor,
