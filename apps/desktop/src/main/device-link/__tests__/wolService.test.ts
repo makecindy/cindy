@@ -3215,4 +3215,122 @@ describe('WolService & WolRegistryStore', () => {
       interfaces: [{ mac: 'A4:83:E7:77:00:02', broadcastAddress: '10.0.7.255', subnetCidr: '10.0.7.0/24' }],
     });
   });
+
+  // Regression (PR #15380): dual-handle write failure recovery MUST replay only the exact adopt /
+  // prune targets computed from the clean disk read (re-checking record preconditions on recovery)
+  // rather than a stale full-directory allowlist, so a new device later persisted by handle B is
+  // never deleted when handle A flushes after `renameSync EIO`.
+  // Tier: unit.
+  it('preserves a new device persisted by another handle when flushing after a clean-read renameSync EIO', () => {
+    let failRenameOnA = false;
+    const handleA = createWolRegistryStore({
+      getUserDataDir: () => tempDir,
+      fsOps: {
+        renameSync: (oldPath, newPath) => {
+          if (failRenameOnA) {
+            throw Object.assign(new Error('injected handle A renameSync EIO'), { code: 'EIO' });
+          }
+          fs.renameSync(oldPath, newPath);
+        },
+      },
+    });
+    const handleB = createWolRegistryStore({ getUserDataDir: () => tempDir });
+
+    // --- Part A: Handle A only needs to adopt `'official'` on existing untagged peer; rename fails;
+    //             Handle B writes a brand-new `'official'` peer; Handle A recovers & flushes. ---
+    expect(
+      handleB.upsertDevice('global:user-1', 'peer-adopt-only', [
+        { mac: 'A4:83:E7:88:00:01', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+      ]),
+    ).toBe(true);
+    expect(handleB.getDevice('global:user-1', 'peer-adopt-only')?.directoryScopes).toBeUndefined();
+
+    failRenameOnA = true;
+    const pruneResA = handleA.pruneUnregisteredDevices(
+      'global:user-1',
+      new Set(['proxy-mac', 'peer-adopt-only']),
+      'official',
+      { tagRegisteredMembers: true },
+    );
+    expect(pruneResA.persisted).toBe(false);
+    expect(pruneResA.removedIds).toEqual([]);
+
+    // Handle B persists a brand-new device under `'official'` while Handle A's write is pending.
+    expect(
+      handleB.upsertDevice(
+        'global:user-1',
+        'peer-new-by-b',
+        [{ mac: 'A4:83:E7:88:00:02', broadcastAddress: '10.0.8.255', subnetCidr: '10.0.8.0/24' }],
+        undefined,
+        { directoryScope: 'official' },
+      ),
+    ).toBe(true);
+
+    // Handle A recovers & flushes -> original peer finishes adopting `'official'` AND Handle B's new peer survives.
+    failRenameOnA = false;
+    expect(handleA.flushPendingChanges()).toEqual({ persisted: true });
+
+    const freshReader1 = createWolRegistryStore({ getUserDataDir: () => tempDir });
+    expect(freshReader1.getDevice('global:user-1', 'peer-adopt-only')).toMatchObject({
+      directoryScopes: ['official'],
+      interfaces: [{ mac: 'A4:83:E7:88:00:01', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+    });
+    expect(freshReader1.getDevice('global:user-1', 'peer-new-by-b')).toMatchObject({
+      directoryScopes: ['official'],
+      interfaces: [{ mac: 'A4:83:E7:88:00:02', broadcastAddress: '10.0.8.255', subnetCidr: '10.0.8.0/24' }],
+    });
+
+    // --- Part B: Handle A computes both adopt + prune targets; rename fails; Handle B concurrently
+    //             tags the untagged peer with `'relay:other'` and writes another new `'official'` peer. ---
+    expect(
+      handleB.upsertDevice('global:user-1', 'peer-b-tagged', [
+        { mac: 'A4:83:E7:88:00:03', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+      ]),
+    ).toBe(true);
+    expect(
+      handleB.upsertDevice(
+        'global:user-1',
+        'peer-old-prune',
+        [{ mac: 'A4:83:E7:88:00:04', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+        undefined,
+        { directoryScope: 'official' },
+      ),
+    ).toBe(true);
+
+    failRenameOnA = true;
+    const pruneResB = handleA.pruneUnregisteredDevices(
+      'global:user-1',
+      new Set(['proxy-mac', 'peer-adopt-only', 'peer-new-by-b', 'peer-b-tagged']),
+      'official',
+      { tagRegisteredMembers: true },
+    );
+    expect(pruneResB.persisted).toBe(false);
+    expect(pruneResB.removedIds).toEqual(['peer-old-prune']);
+
+    // Before Handle A recovers, Handle B claims `peer-b-tagged` under `'relay:other'` and saves `peer-new-by-b-2`.
+    expect(handleB.attachDirectoryScope('global:user-1', 'peer-b-tagged', 'relay:other')).toBe(true);
+    expect(
+      handleB.upsertDevice(
+        'global:user-1',
+        'peer-new-by-b-2',
+        [{ mac: 'A4:83:E7:88:00:05', broadcastAddress: '10.0.8.255', subnetCidr: '10.0.8.0/24' }],
+        undefined,
+        { directoryScope: 'official' },
+      ),
+    ).toBe(true);
+
+    failRenameOnA = false;
+    expect(handleA.flushPendingChanges()).toEqual({ persisted: true });
+
+    const freshReader2 = createWolRegistryStore({ getUserDataDir: () => tempDir });
+    expect(freshReader2.getDevice('global:user-1', 'peer-old-prune')).toBeNull();
+    expect(freshReader2.getDevice('global:user-1', 'peer-b-tagged')).toMatchObject({
+      directoryScopes: ['relay:other'],
+      interfaces: [{ mac: 'A4:83:E7:88:00:03', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+    });
+    expect(freshReader2.getDevice('global:user-1', 'peer-new-by-b-2')).toMatchObject({
+      directoryScopes: ['official'],
+      interfaces: [{ mac: 'A4:83:E7:88:00:05', broadcastAddress: '10.0.8.255', subnetCidr: '10.0.8.0/24' }],
+    });
+  });
 });

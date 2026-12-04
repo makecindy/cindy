@@ -227,6 +227,8 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     | { kind: 'clear_account'; scopeKey: string }
     | { kind: 'remove_device'; scopeKey: string; deviceId: string }
     | { kind: 'attach_scope'; scopeKey: string; deviceId: string; directoryScope: string }
+    | { kind: 'adopt_untagged_targets'; scopeKey: string; directoryScope: string; deviceIds: readonly string[] }
+    | { kind: 'prune_scope_targets'; scopeKey: string; directoryScope: string; deviceIds: readonly string[] }
     | {
       kind: 'reconcile_scope';
       scopeKey: string;
@@ -285,6 +287,14 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
         && op.kind === 'attach_scope'
         && prev.deviceId === op.deviceId
         && prev.directoryScope === op.directoryScope
+      ) {
+        return;
+      }
+      if (
+        (prev.kind === 'adopt_untagged_targets' && op.kind === 'adopt_untagged_targets'
+          || prev.kind === 'prune_scope_targets' && op.kind === 'prune_scope_targets')
+        && prev.directoryScope === op.directoryScope
+        && directoryScopesEqual(prev.deviceIds, op.deviceIds)
       ) {
         return;
       }
@@ -353,7 +363,38 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
         }
         continue;
       }
-      // `reconcile_scope`: adopt confirmed untagged records and prune absent records owned by
+      if (op.kind === 'adopt_untagged_targets') {
+        // Explicit targets computed from a clean disk read whose write later failed: only adopt
+        // records that STILL exist and remain untagged at recovery time so concurrent writes from
+        // another handle (e.g. a newly saved device or a device already tagged under another relay)
+        // are never overwritten or deleted.
+        for (const id of op.deviceIds) {
+          const rec = bucket[id];
+          if (!rec || (rec.directoryScopes && rec.directoryScopes.length > 0)) continue;
+          rec.directoryScopes = [op.directoryScope];
+        }
+        continue;
+      }
+      if (op.kind === 'prune_scope_targets') {
+        // Explicit prune targets computed from a clean disk read whose write later failed: only
+        // strip `op.directoryScope` from targets that still carry it, leaving newly added devices
+        // written by another handle completely untouched.
+        for (const id of op.deviceIds) {
+          const rec = bucket[id];
+          if (!rec || !rec.directoryScopes || !rec.directoryScopes.includes(op.directoryScope)) continue;
+          const surviving = rec.directoryScopes.filter((s) => s !== op.directoryScope);
+          if (surviving.length === 0) {
+            delete bucket[id];
+          } else {
+            rec.directoryScopes = surviving;
+          }
+        }
+        if (Object.keys(bucket).length === 0) {
+          delete accounts[op.scopeKey];
+        }
+        continue;
+      }
+      // `reconcile_scope` (queued only when disk could not be read): adopt confirmed untagged records and prune absent records owned by
       // `op.directoryScope` in chronological order; once a record's last scope is removed it is
       // deleted immediately so subsequent offline directory listings cannot resurrect it.
       for (const [id, rec] of Object.entries(bucket)) {
@@ -731,17 +772,24 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
         removedIds.push(id);
       }
     }
-    if (prunedScopeIds.length === 0 && newlyTaggedIds.length === 0) {
+    // Also include any pending unpersisted `attach_scope` targets for THIS directoryScope that are
+    // absent from `registeredDeviceIds` (even if pushed out by a temporary >16-scope slice in `data`)
+    // so recovery strips them before capping without ever enqueueing a stale full-directory allowlist.
+    const explicitPruneTargetSet = new Set<string>(prunedScopeIds);
+    for (const op of pendingOps) {
+      if (
+        op.kind === 'attach_scope'
+        && op.scopeKey === scopeKey
+        && op.directoryScope === directoryScope
+        && !registeredDeviceIds.has(op.deviceId)
+      ) {
+        explicitPruneTargetSet.add(op.deviceId);
+      }
+    }
+    const explicitPruneTargets = [...explicitPruneTargetSet];
+    if (explicitPruneTargets.length === 0 && newlyTaggedIds.length === 0) {
       if (!pendingPersist) return { removedIds: [], prunedScopeIds: [], persisted: true };
-      enqueuePendingOp({
-        kind: 'reconcile_scope',
-        scopeKey,
-        directoryScope,
-        registeredIds: new Set(registeredDeviceIds),
-        tagRegisteredMembers: tagMembers,
-      });
-      const merged = applyPendingOps(loaded.data);
-      const persist = writeData(merged);
+      const persist = writeData(data);
       return {
         removedIds: [],
         prunedScopeIds: [],
@@ -749,13 +797,22 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
         ...(persist.errorCode ? { errorCode: persist.errorCode } : {}),
       };
     }
-    enqueuePendingOp({
-      kind: 'reconcile_scope',
-      scopeKey,
-      directoryScope,
-      registeredIds: new Set(registeredDeviceIds),
-      tagRegisteredMembers: tagMembers,
-    });
+    if (newlyTaggedIds.length > 0) {
+      enqueuePendingOp({
+        kind: 'adopt_untagged_targets',
+        scopeKey,
+        directoryScope,
+        deviceIds: newlyTaggedIds,
+      });
+    }
+    if (explicitPruneTargets.length > 0) {
+      enqueuePendingOp({
+        kind: 'prune_scope_targets',
+        scopeKey,
+        directoryScope,
+        deviceIds: explicitPruneTargets,
+      });
+    }
     const merged = applyPendingOps(loaded.data);
     const persist = writeData(merged);
     return {
