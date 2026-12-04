@@ -130,6 +130,7 @@ vi.mock('../index', () => ({
   getUnresponsiveDeviceIds: () => [],
   clearDeviceResponsiveness: vi.fn(),
   setRemoteControlEnabled: vi.fn(),
+  setRemoteTerminalEnabled: vi.fn(),
   setKeepAwakeEnabled: vi.fn(),
   rejoinThisDevice: vi.fn(),
   openRemoteLink: vi.fn(),

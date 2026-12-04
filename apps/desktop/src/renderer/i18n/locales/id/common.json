@@ -26148,5 +26148,10 @@
         "restoreDetail": "Layanan otomatis aktif kembali segera setelah perangkat online."
       }
     }
+  },
+  "remoteTerminal": {
+    "allow": "Izinkan terminal jarak jauh",
+    "allowHint": "Izinkan perangkat dengan akun yang sama untuk membuka shell interaktif di komputer ini dengan izin pengguna lokal Anda. Tidak pernah tersedia untuk tamu tugas bersama. Mematikannya segera menutup semua terminal jarak jauh yang aktif.",
+    "saveError": "Tidak dapat memperbarui pengaturan terminal jarak jauh. Coba lagi."
   }
 }

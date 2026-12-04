@@ -26428,5 +26428,10 @@
         "restoreDetail": "Los servicios se reanudan automáticamente al volver a estar en línea."
       }
     }
+  },
+  "remoteTerminal": {
+    "allow": "Permitir terminal remoto",
+    "allowHint": "Permite que tus dispositivos con la misma cuenta abran un shell interactivo en esta computadora con tus permisos de usuario locales. Nunca está disponible para invitados de tareas compartidas. Al desactivarlo se cierran de inmediato los terminales remotos activos.",
+    "saveError": "No se pudo actualizar la configuración del terminal remoto. Inténtalo de nuevo."
   }
 }

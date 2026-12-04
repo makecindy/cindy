@@ -26152,5 +26152,10 @@
         "restoreDetail": "Services resume automatically as soon as the device comes online."
       }
     }
+  },
+  "remoteTerminal": {
+    "allow": "Allow remote terminal",
+    "allowHint": "Allow your signed-in devices to open an interactive shell on this computer with your local user permissions. Never available to shared-task guests. Turning this off ends active remote terminals.",
+    "saveError": "Could not update the remote terminal setting. Try again."
   }
 }

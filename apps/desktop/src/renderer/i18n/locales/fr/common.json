@@ -26428,5 +26428,10 @@
         "restoreDetail": "Les services reprennent automatiquement dès le retour en ligne."
       }
     }
+  },
+  "remoteTerminal": {
+    "allow": "Autoriser le terminal à distance",
+    "allowHint": "Autorisez vos appareils connectés au même compte à ouvrir un shell interactif sur cet ordinateur avec vos permissions utilisateur locales. Jamais accessible aux invités de tâches partagées. La désactivation ferme immédiatement les terminaux distants actifs.",
+    "saveError": "Impossible de mettre à jour le réglage du terminal à distance. Réessayez."
   }
 }
