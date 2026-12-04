@@ -26,6 +26,14 @@ vi.mock('electron', () => ({
 }));
 vi.mock('../../security/trustedAppRenderer.js', () => ({
   assertTrustedAppRendererEvent: h.trusted,
+  guardTrustedAppRendererIpcOnEvent: (event: unknown) => {
+    try {
+      h.trusted(event);
+      return true;
+    } catch {
+      return false;
+    }
+  },
 }));
 vi.mock('../../cindy-brain/index.js', () => ({ hasEnabledGhostAssistantHook: () => false }));
 vi.mock('../../maker-host/active-catalog.js', () => ({
@@ -59,6 +67,7 @@ vi.mock('../../appCapabilities.js', () => ({
 vi.mock('../../appSessionState.js', () => ({
   activeOwnerScopeKey: () => 'test-owner',
   isAppSessionBoundaryPending: () => h.boundary,
+  onAppSessionInvalidated: vi.fn(() => () => {}),
 }));
 vi.mock('../../localDb/ipc/bots.js', () => ({
   getBotRemoteResourceSource: async () => ({ hiddenAt: null, canonicalSessionId: 'canonical' }),

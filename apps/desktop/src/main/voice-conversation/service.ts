@@ -2,7 +2,11 @@ import { observeAssistantReply } from '../cindy-brain/assistantReplyHook.js';
 import { buildVoiceOpeningGreeting } from '@cindy/maker-core';
 import type { CompanionCallDialogue, VoiceChatSyncUpdate } from './dialogue.js';
 import { RealtimeVoicePreview } from './realtimePreview.js';
-import { RealtimeVoiceSession, type RealtimeDisconnectInfo } from './realtimeSession.js';
+import {
+  RealtimeVoiceSession,
+  clearOpeningGreetingAudioCache,
+  type RealtimeDisconnectInfo,
+} from './realtimeSession.js';
 import type { RealtimeConnection } from './realtimeModels.js';
 import type {
   RealtimeProtocol,
@@ -105,6 +109,7 @@ type Preview = {
 export class VoiceConversationService {
   private call: Call | null = null;
   private preview: Preview | null = null;
+  private lastRealtimeOwner: string | null = null;
 
   constructor(
     private readonly deps: {
@@ -293,6 +298,10 @@ export class VoiceConversationService {
     if (!this.deps.realtimeConnection) throw new Error('model_unavailable');
     const initialConnection = this.deps.realtimeConnection(selection);
     const id = selection.callId, owner = this.deps.owner();
+    if (this.lastRealtimeOwner !== null && this.lastRealtimeOwner !== owner) {
+      clearOpeningGreetingAudioCache();
+    }
+    this.lastRealtimeOwner = owner;
     if (!acquireVoiceConversationLease(id)) throw new Error('busy');
     const call: Call = {
       id,

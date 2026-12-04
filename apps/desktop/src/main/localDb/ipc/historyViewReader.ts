@@ -48,6 +48,24 @@ function isRunningLeafWork<T extends HistoryMessageSource>(item: HistoryViewItem
   return item.type === 'work' && !item.children && item.summary.isStreaming;
 }
 
+/** The newest main-agent call in rows[from..to) whose result is not anywhere in the range.
+ *  Outline rows carry `toolUseId` as a column; a row without one cannot be paired and is skipped. */
+function latestPendingToolUse<T extends HistoryMessageSource>(
+  rows: readonly T[], start: number, to: number, end: number,
+): T | undefined {
+  const settled = new Set<string>();
+  for (let index = start; index <= end; index += 1) {
+    if (rows[index].role === 'tool_result' && rows[index].toolUseId) settled.add(rows[index].toolUseId!);
+  }
+  for (let index = to - 1; index >= start; index -= 1) {
+    const row = rows[index];
+    if (row.role !== 'tool_use' || (row.agentMeta as { parentUuid?: unknown } | null | undefined)?.parentUuid) continue;
+    const id = row.toolUseId ?? parseMessageToolUse(row).toolUseId;
+    if (id && !settled.has(id)) return row;
+  }
+  return undefined;
+}
+
 function fingerprint(value: unknown): string {
   return createHash('sha1').update(JSON.stringify(value)).digest('base64');
 }
@@ -324,7 +342,7 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
           try {
             // Repeated reads and empty thoughts are dropped by the projection, so a fixed
             // source tail can yield fewer lines than are visible. Widen from the end until
-            // five display lines exist or the group starts, hydrating each row only once.
+            // the preview's display lines exist or the group starts, hydrating each row only once.
             const full = new Map<string, T>();
             let lines: HistoryWorkLine[] = [];
             for (let take = WORK_LINE_SOURCE_BATCH; start >= 0 && end >= start; take *= 2) {
@@ -333,7 +351,23 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
               const missing = outlined ? tail.filter((row) => !row.id.startsWith('history-live:') && !full.has(row.id)) : [];
               if (missing.length) for (const row of await deps.hydrate!(sessionId, missing.map((row) => row.id))) full.set(row.id, row);
               lines = projectHistoryWorkLines(tail.map((row) => full.get(row.id) ?? row), true);
-              if (lines.length >= HISTORY_WORK_LINE_LIMIT || from === start || take >= MAX_WORK_LINE_SOURCE_ROWS) break;
+              if (lines.length >= HISTORY_WORK_LINE_LIMIT || from === start || take >= MAX_WORK_LINE_SOURCE_ROWS) {
+                // A slow call that started before the scanned tail still owns the first line
+                // (the shared slow-call rule). Add only its own row instead of widening to it.
+                const pending = from > start && !lines.some((line) => line.kind === 'tool' && line.status === 'running')
+                  ? latestPendingToolUse(rows, start, from, end) : undefined;
+                if (pending) {
+                  try {
+                    const source = outlined && !pending.id.startsWith('history-live:')
+                      ? (await deps.hydrate!(sessionId, [pending.id]))[0] : pending;
+                    if (source) lines = projectHistoryWorkLines([source, ...tail.map((row) => full.get(row.id) ?? row)], true);
+                  } catch {
+                    // The tail is already a complete preview. A failed extra read of an older
+                    // call should not discard the rows the user is currently seeing.
+                  }
+                }
+                break;
+              }
             }
             item.summary.lines = lines;
           } catch {

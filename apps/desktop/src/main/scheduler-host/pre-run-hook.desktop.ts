@@ -6,13 +6,14 @@ import { utilityProcess } from 'electron';
 import { adaptPluginNodeProcess, pluginNodeEnvironment } from '../cindy-brain/nodeRuntimeProcessAdapter.js';
 import { GHOST_NODE_CHILD_MODE_FLAG } from '../../shared/ghost.js';
 import { configurePreRunNodeScriptSpawner } from './pre-run-hook.js';
+import { PRE_RUN_HOOK_UTILITY_SERVICE_NAME } from './pre-run-hook-protocol.js';
 
 /** Reuse the shipped utilityProcess bootstrap in raw child mode: no plugin APIs or broker
  * authorization are exposed. RunAsNode stays disabled. stdin remains a normal byte stream. */
 configurePreRunNodeScriptSpawner((script, cwd) => {
   const child = utilityProcess.fork(path.join(__dirname, 'nodeRuntimeWorkerProcess.desktop.js'),
     [script, GHOST_NODE_CHILD_MODE_FLAG], { cwd, env: pluginNodeEnvironment('schedule-hook'),
-      stdio: ['ignore', 'pipe', 'pipe'], serviceName: 'cindy-schedule-hook' });
+      stdio: ['ignore', 'pipe', 'pipe'], serviceName: PRE_RUN_HOOK_UTILITY_SERVICE_NAME });
   const worker = adaptPluginNodeProcess(child, true);
   const events = new EventEmitter();
   let spawned = false;

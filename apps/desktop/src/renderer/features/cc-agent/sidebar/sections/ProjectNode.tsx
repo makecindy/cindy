@@ -59,6 +59,7 @@ import type { SessionLampAggregate } from '../../lib/sessionLampAggregation';
 import type { FolderPickerOption } from '@/components/new-chat/FolderPickerPopover';
 import type { SessionMoveTarget } from '../sessionMoveTarget';
 import type { FilterStatus } from '../../hooks/useSidebarFilter';
+import { HideProjectMenuItem } from '../HideProjectMenuItem';
 import { MENU_ITEM_CLASS } from '../menuStyles';
 import { RemoteProjectIcon } from '../RemoteProjectIcon';
 import { SidebarRightStatusIndicator } from '../SidebarRightStatusIndicator';
@@ -675,6 +676,7 @@ export function ProjectMenuItems({
           {t(openProjectFolderLabel)}
         </DropdownMenuItem>
       )}
+      <HideProjectMenuItem project={project} />
       <DropdownMenuItem onSelect={handleCopyDeepLink} className={MENU_ITEM_CLASS}>
         <Link2 aria-hidden="true" className={PROJECT_MENU_ICON_CLASS} />
         {t('ccAgent.sidebar.projectAction.copyDeepLink')}

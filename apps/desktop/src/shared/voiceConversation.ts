@@ -340,10 +340,13 @@ export interface VoiceConversationApi {
   onCallCommand(callback: (command: VoiceCallCommand) => void): () => void;
   /** Opt-in isolated dev-only runner for `pnpm benchmark:voice-conductor --cdp`. */
   runVoiceConductorBenchmark?(input?: {
-    models?: string[];
+    models?: Array<string | { modelId: string; voice?: string; label?: string }>;
     voice?: string;
     targetKind?: 'companion' | 'session';
     scenarioIds?: string[];
+    runs?: number;
+    probeProtocol?: boolean;
+    audioVad?: boolean | { pauseCasesMs?: number[] };
   }): Promise<unknown>;
 }
 

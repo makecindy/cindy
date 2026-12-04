@@ -49,7 +49,7 @@ export function createGroupAssistantTasks(deps: {
     if (folder.continueConversation && saved?.resolved && saved.projectDir
       && await deps.folders.registered(saved.projectDir)) folder.dir = saved.projectDir;
     if (!isCurrent() || !deps.current()) throw new Error('OWNER_CHANGED');
-    const name = formatGroupTaskName(room.name, BOT_GROUP_ASSISTANT_NAME, deps.groupChannel(), threadRootId ? subject ?? '' : undefined);
+    const name = formatGroupTaskName(room.name, BOT_GROUP_ASSISTANT_NAME, deps.groupChannel(), subject ?? '');
     const ensured = await deps.ensureSession({ ...(saved?.projectDir === folder.dir ? { sessionId: saved.sessionId } : {}),
       title: name.title, projectDir: folder.dir });
     if (!ensured.ok) throw new Error(botGroupRuntimeFailureCode({ code: ensured.errorCode, message: ensured.message }));

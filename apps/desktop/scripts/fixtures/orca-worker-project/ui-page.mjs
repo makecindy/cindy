@@ -243,8 +243,8 @@ async function checkModelIdentity(page, ui) {
       assert.ok(Math.abs(dimensions.width - 12.3) < 0.05 && dimensions.height === 24, JSON.stringify(dimensions));
       assert.equal(dimensions.gap, badge ? 8 : 6);
       if (badge === 'route') {
-        assert.equal(dimensions.star, 7);
-        assert.ok(closeTo(dimensions.starTop, 3.5), JSON.stringify(dimensions));
+        assert.equal(dimensions.star, 8);
+        assert.ok(closeTo(dimensions.starTop, 2.5), JSON.stringify(dimensions));
       } else if (badge === 'remote') {
         assert.ok(Math.abs(dimensions.remote - 15.744) < 0.05);
       }
@@ -261,7 +261,7 @@ async function checkModelIdentity(page, ui) {
   await card.getByText('Codex', { exact: true }).waitFor();
   assert.equal(await card.locator('[data-route-source-mark]').count(), 1);
   assert.equal((await card.locator('[data-route-source-mark] > svg').first().boundingBox()).width, 13);
-  assert.equal((await card.locator('[data-route-source-mark] > svg').last().boundingBox()).width, 8);
+  assert.equal((await card.locator('[data-route-source-mark] > svg').last().boundingBox()).width, 9);
   await ui.capture('source-detail');
   await page.keyboard.press('Escape');
   await page.mouse.move(0, 0);
@@ -303,7 +303,7 @@ async function checkModelIdentity(page, ui) {
     const bounds = await mark.boundingBox();
     assert.equal(bounds.width, 13);
     assert.equal(bounds.height, 13);
-    assert.equal((await route.locator('[data-route-source-mark] > svg').last().boundingBox()).width, 8);
+    assert.equal((await route.locator('[data-route-source-mark] > svg').last().boundingBox()).width, 9);
     assert.equal(await legacy.locator('[data-worker-model-name]').evaluate(el => getComputedStyle(el).whiteSpace), 'nowrap');
   };
   await check();

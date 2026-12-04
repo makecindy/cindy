@@ -627,6 +627,20 @@ describe('validateCustomProviderConfig (per-runtime)', () => {
 });
 
 describe('custom-provider-store CRUD (per-runtime)', () => {
+  it('round-trips explicit deferred tools on Claude Messages only', async () => {
+    mountDb();
+    const runtime = { baseUrl: 'http://127.0.0.1:8080/v1', models: [{ id: 'local', name: 'Local' }], supportsDeferredTools: true };
+    const config = { id: 'custom-messages', name: 'Messages', runtimes: { 'claude-code': runtime } };
+    for (const runtimes of [
+      { 'claude-code': { ...runtime, supportsDeferredTools: 'true' } },
+      { 'claude-code': { ...runtime, wireProtocol: 'openai-chat' } },
+      { pi: { ...runtime, wireProtocol: 'anthropic-messages' } },
+    ]) expect(validateCustomProviderConfig({ ...config, runtimes }).ok).toBe(false);
+    await createCustomProvider(config);
+    expect((await getCustomProvider(config.id))?.runtimes['claude-code']?.supportsDeferredTools).toBe(true);
+    await updateCustomProvider(config.id, { ...config, runtimes: { 'claude-code': { ...runtime, supportsDeferredTools: false } } });
+    expect((await getCustomProvider(config.id))?.runtimes['claude-code']?.supportsDeferredTools).toBeUndefined();
+  });
   it('round-trips an explicit standalone Images API independently of chat wire and hosted tools', async () => {
     mountDb();
     const config = {

@@ -8,10 +8,11 @@ import { createHash } from 'node:crypto';
 import { CompanionCallDialogue } from './dialogue.js';
 import { normalizeRealtimeVoiceSelection } from '../../shared/realtimeVoice.js';
 import { loadSpeechVoices } from './voices.js';
-import { realtimeCustomVoiceConnection, realtimeModels, resolveRealtimeConnection } from './realtimeModels.js';
+import { realtimeCustomVoiceConnection, realtimeModels, resolveRealtimeConnection, type RealtimeConnection } from './realtimeModels.js';
+import { realtimeHeaders, realtimeSocketUrl } from './realtimeProtocol.js';
 import { ipcMain, webContents, type IpcMainInvokeEvent } from 'electron';
 import type { AsrProvider, AudioGate } from '@cindy/voice-input-core';
-import { storedCustomProviderId } from '@cindy/model-providers';
+import { isLoopbackProviderUrl, storedCustomProviderId } from '@cindy/model-providers';
 import {
   normalizeCompanionVoiceOverride,
   normalizeVoiceCallMode,
@@ -26,10 +27,17 @@ import { getProviderSecretStore, readCustomProviderKey } from '../secrets/provid
 import { effectiveXdGatewayBaseUrl } from '../model-access/effectiveEndpoint.js';
 import { outboundFetch } from '../maker-host/outbound-fetch.desktop.js';
 import { getAppCapabilities } from '../appCapabilities.js';
-import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
+import {
+  activeOwnerScopeKey,
+  isAppSessionBoundaryPending,
+  onAppSessionInvalidated,
+} from '../appSessionState.js';
 import { getBotRemoteResourceSource } from '../localDb/ipc/bots.js';
 import { isProviderModelRouteDisabled } from '../utility-model/oneShotCandidates.js';
-import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
+import {
+  assertTrustedAppRendererEvent,
+  guardTrustedAppRendererIpcOnEvent,
+} from '../security/trustedAppRenderer.js';
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
 import { voiceCallCoordinator } from './callCoordinator.js';
 import type {
@@ -38,6 +46,7 @@ import type {
   VoiceCallStatusUpdate,
 } from '../../shared/voiceConversation.js';
 import { VoiceConversationService } from './service.js';
+import { clearOpeningGreetingAudioCache } from './realtimeSession.js';
 import { RemoteVoiceCallBridge } from './remoteBridge.js';
 import { SpeechError } from './speechError.js';
 import { resolveSpeechConnection, resolveSpeechConnectionForRequest, speechModels, type SpeechCatalogDeps } from './models.js';
@@ -87,6 +96,7 @@ export function getVoiceSettingsHostApi(): VoiceSettingsHostApi | null {
 }
 
 let remoteVoiceBridge: RemoteVoiceCallBridge | null = null;
+let greetingCacheInvalidationBound = false;
 export function getRemoteVoiceCallBridge(): RemoteVoiceCallBridge | null {
   return remoteVoiceBridge;
 }
@@ -166,6 +176,12 @@ export function registerVoiceConversationIpc(deps: {
   getSettings(): VoiceInputSettings;
   updateSettings(patch: Partial<VoiceInputSettings>): VoiceInputSettings;
 }): VoiceConversationDictationCoordinator {
+  if (!greetingCacheInvalidationBound && typeof onAppSessionInvalidated === 'function') {
+    greetingCacheInvalidationBound = true;
+    onAppSessionInvalidated(() => {
+      clearOpeningGreetingAudioCache();
+    });
+  }
   const catalogDeps = (): SpeechCatalogDeps => {
     if (isAppSessionBoundaryPending()) throw new Error('changing_account');
     return {
@@ -606,8 +622,8 @@ export function registerVoiceConversationIpc(deps: {
     });
   }
   ipcMain.on('voice-conversation:audio', (event, raw: unknown) => {
+    if (!guardTrustedAppRendererIpcOnEvent(event, 'voice-conversation:audio')) return;
     try {
-      assertTrustedAppRendererEvent(event);
       const value = requireObject(raw);
       if (
         !(value.pcm instanceof ArrayBuffer) ||
@@ -671,8 +687,8 @@ export function registerVoiceConversationIpc(deps: {
     return { ok: voiceCallCoordinator.command(readVoiceCallCommand(raw)) };
   });
   ipcMain.on('voice-conversation:call-publish', (event, raw: unknown) => {
+    if (!guardTrustedAppRendererIpcOnEvent(event, 'voice-conversation:call-publish')) return;
     try {
-      assertTrustedAppRendererEvent(event);
       observe(event);
       const update = readVoiceCallStatusUpdate(raw);
       if (update) voiceCallCoordinator.publish(event.sender.id, update);
@@ -723,27 +739,129 @@ export function registerVoiceConversationIpc(deps: {
       const electron = await import('electron');
       if (electron.app?.isPackaged !== false) throw new Error('dev_only');
       const value = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
-      const models = Array.isArray(value.models)
-        ? value.models.filter((m): m is string => typeof m === 'string' && m.trim().length > 0)
-        : ['cindy/realtime', 'cindy/realtime-pro'];
-      const voice = typeof value.voice === 'string' && value.voice.trim() ? value.voice.trim() : 'cedar';
+      const defaultVoice =
+        typeof value.voice === 'string' && value.voice.trim() ? value.voice.trim() : 'cedar';
+      const parseModelSpec = (
+        entry: unknown,
+      ): { modelId: string; voice: string; label?: string } | null => {
+        if (typeof entry === 'string') {
+          const trimmed = entry.trim();
+          if (!trimmed) return null;
+          const atIdx = trimmed.lastIndexOf('@');
+          if (atIdx > 0 && atIdx < trimmed.length - 1) {
+            return {
+              modelId: trimmed.slice(0, atIdx).trim(),
+              voice: trimmed.slice(atIdx + 1).trim(),
+            };
+          }
+          return { modelId: trimmed, voice: defaultVoice };
+        }
+        if (entry && typeof entry === 'object') {
+          const obj = entry as Record<string, unknown>;
+          const modelId = typeof obj.modelId === 'string' ? obj.modelId.trim() : '';
+          if (!modelId) return null;
+          const voice =
+            typeof obj.voice === 'string' && obj.voice.trim() ? obj.voice.trim() : defaultVoice;
+          const label =
+            typeof obj.label === 'string' && obj.label.trim() ? obj.label.trim() : undefined;
+          return { modelId, voice, ...(label ? { label } : {}) };
+        }
+        return null;
+      };
+      const rawModels = Array.isArray(value.models)
+        ? value.models.map(parseModelSpec).filter((m): m is NonNullable<typeof m> => m !== null)
+        : [];
+      const models = rawModels.length
+        ? rawModels
+        : [
+            { modelId: 'cindy/realtime', voice: defaultVoice },
+            { modelId: 'cindy/realtime-pro', voice: defaultVoice },
+          ];
       const targetKind = value.targetKind === 'session' ? 'session' : 'companion';
       const scenarioIds = Array.isArray(value.scenarioIds)
         ? value.scenarioIds.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
         : undefined;
+      const runs =
+        typeof value.runs === 'number' && Number.isFinite(value.runs)
+          ? Math.max(1, Math.min(10, Math.floor(value.runs)))
+          : 1;
+      const probeProtocol = value.probeProtocol === true;
+      const audioVad =
+        value.audioVad === true
+          ? true
+          : value.audioVad && typeof value.audioVad === 'object'
+            ? {
+                pauseCasesMs: Array.isArray((value.audioVad as Record<string, unknown>).pauseCasesMs)
+                  ? ((value.audioVad as Record<string, unknown>).pauseCasesMs as unknown[]).filter(
+                      (n): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 100 && n <= 10_000,
+                    )
+                  : undefined,
+              }
+            : undefined;
+
+      const resolveBenchmarkGatewayConnection = (modelId: string): RealtimeConnection => {
+        const cDeps = catalogDeps();
+        try {
+          return resolveRealtimeConnection(cDeps, {
+            providerId: 'xd',
+            modelId,
+            protocol: 'openai-realtime',
+          });
+        } catch (err) {
+          // Dev-only isolated benchmark allows testing internal/beta Gateway
+          // aliases (e.g. cindy/realtime-beta, cindy/realtime:qwen) before they
+          // appear in the public catalog, while enforcing the same URL/disabled
+          // guards as production `realtimeModels.ts`.
+          if (
+            !/^cindy\/[A-Za-z0-9._:-]{1,96}$/.test(modelId) ||
+            !cDeps.gatewayAllowed ||
+            cDeps.disabled('xd', modelId)
+          ) {
+            throw err;
+          }
+          const gw = cDeps.gatewayConnection();
+          const apiKey = gw.apiKey.trim();
+          if (!apiKey || !gw.baseUrl) throw err;
+          const base = new URL(gw.baseUrl);
+          if (
+            !['https:', 'http:'].includes(base.protocol) ||
+            base.username ||
+            base.password ||
+            base.search ||
+            base.hash
+          ) {
+            throw err;
+          }
+          if (base.protocol === 'http:' && !isLoopbackProviderUrl(gw.baseUrl)) {
+            throw err;
+          }
+          const trimmedPath = base.pathname.replace(/\/+$/, '');
+          base.pathname = trimmedPath.endsWith('/v1') ? trimmedPath : `${trimmedPath}/v1`;
+          return {
+            url: realtimeSocketUrl(base, modelId, 'openai-realtime'),
+            headers: realtimeHeaders(apiKey),
+            protocol: 'openai-realtime',
+            diagnostics: {
+              provider: 'xd',
+              requestedModel: 'custom',
+              credentialSource: 'gateway',
+            },
+          };
+        }
+      };
+
       return runVoiceConductorBenchmark({
         mode: 'cdp',
         targetKind,
         scenarioIds,
-        models: models.map((modelId) => ({
-          modelId,
-          voice,
-          resolveConnection: () =>
-            resolveRealtimeConnection(catalogDeps(), {
-              providerId: 'xd',
-              modelId,
-              protocol: 'openai-realtime',
-            }),
+        runs,
+        probeProtocol,
+        audioVad,
+        models: models.map((spec) => ({
+          modelId: spec.modelId,
+          ...(spec.label ? { label: spec.label } : {}),
+          voice: spec.voice,
+          resolveConnection: () => resolveBenchmarkGatewayConnection(spec.modelId),
         })),
       });
     });
