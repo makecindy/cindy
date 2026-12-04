@@ -41,7 +41,7 @@ import {
   type HandoffWireMessage,
 } from './agentHandoff.js';
 import { readMessageSourceDevice } from '@cindy/maker-shared/message-source';
-import { buildClientEnvironmentNote, startsWithSessionCommand } from './mobileClientPromptNote.js';
+import { buildClientEnvironmentNote, isSessionCommandMessage } from './mobileClientPromptNote.js';
 import { buildWireMessageSourceNote } from './messageSourceNote.js';
 import { isPiPromptRpcTimeoutError } from '../../shared/inputError.js';
 import { isEmptyModelChangeMarker } from './recoveryCoordinator.js';
@@ -362,9 +362,9 @@ export function withReplaySourceNotes(
 ): OverflowReplayWireMessage {
   if (!agentMeta) return wire;
   // 重放的是本会话可派发的命令时同样不能前置说明：命令离开开头后 CLI 只当普通文本，
-  // 重放这一轮就白跑（与派发侧的占位规则一致）。
+  // 重放这一轮就白跑（与派发侧的占位规则一致）。带图片 / 文件的消息不算命令轮。
+  if (isSessionCommandMessage(wire, sessionCommandNames)) return wire;
   const visibleText = typeof wire === 'string' ? wire : extractPlainText(wire.content);
-  if (startsWithSessionCommand(visibleText, sessionCommandNames)) return wire;
   const sourceNote = buildWireMessageSourceNote(
     { origin: agentMeta.origin, sourcePlugin: agentMeta.sourcePlugin, sharedTaskAuthor: agentMeta.sharedTaskAuthor,
       autoReviewUserText: agentMeta.autoReviewUserText },
@@ -396,7 +396,8 @@ function replayWireWithSourceNotes(
   sessionCommandNames?: readonly string[],
 ): unknown {
   // 判据取原始输入：sourceWire 可能已经带了说明，行首就不是斜杠了。
-  if (startsWithSessionCommand(extractPlainText(plan.sourceUserContent), sessionCommandNames)) {
+  // 形态判定与派发侧共用：带图片 / 文件的消息不是命令轮，重放要照常补来源说明。
+  if (isSessionCommandMessage(plan.sourceUserContent, sessionCommandNames)) {
     return persistedUserContentToWireMessage(plan.sourceUserContent);
   }
   const withNotes = withReplaySourceNotes(sourceWire, plan.sourceUserAgentMeta, sendToSession);
