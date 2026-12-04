@@ -244,6 +244,7 @@ const PROVIDER_LOGO_KIND_BY_ID: Readonly<Record<string, ProviderLogoKind>> = {
   "amazon-bedrock-eu-central-1": "bedrock",
   "azure-openai-responses": "azure",
   "google-vertex": "google",
+  "google-ai-ultra": "google",
   "cloudflare-ai-gateway": "cloudflare",
   "cloudflare-workers-ai": "cloudflare",
   "nous": "nousresearch",
