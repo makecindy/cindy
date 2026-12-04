@@ -620,6 +620,15 @@ describe('runtime harness selection', () => {
     })).toMatchObject({ ok: true, status: 'deferred' });
     expect(pending.get('writer-s1')?.preserveModelGroupBinding).toBe(true);
 
+    // #15365: revising a picker selection before send must retain its manual opt-out.
+    const staged = pending.get('writer-s1')!;
+    await pending.set('writer-s1', { ...staged, runtimeSource: undefined, preserveModelGroupBinding: undefined });
+    expect(await writerForPreserve({
+      targetSessionId: 'writer-s1', expectedGeneration: 0, patch: { fastMode: true },
+    })).toMatchObject({ ok: true, status: 'deferred' });
+    expect(pending.get('writer-s1')).toMatchObject({ fastMode: true });
+    expect(pending.get('writer-s1')?.preserveModelGroupBinding).toBeUndefined();
+
     // Without a staged selection, effort-only or preserveModelGroupBinding=true passes preserveModelGroupBinding: true.
     await pending.clear('writer-s1');
     expect(await writerForPreserve({
