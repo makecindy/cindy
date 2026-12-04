@@ -212,7 +212,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
   touchUserSendInDb: (...args) => touchUserSendInDb(...args),
   isPassive: () => !app.isPackaged && process.env.XDT_SCHEDULER_PASSIVE === '1',
   dialogueWorkspaceRoots: () => dialogueWorkspaceRoots(),
-  beforeAutomaticTimers: (active, deps) => warnMissingHookNode(active, deps.getMainWindow()),
+  beforeAutomaticTimers: (active, deps) => warnMissingHookNode(active, deps.getMainWindow(), companionHomes.snapshot().demotedBotIds),
   onStarted(scheduler, deps, passive) {
     startRewoundSchedulerPromptCleanup({ logger: deps.logger });
     if (!passive) void startScheduleWebhooks(scheduler, deps.logger).catch(error =>

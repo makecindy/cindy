@@ -962,6 +962,7 @@
     }
   },
   "schedulerNodeMissing": {
+    "generate": "Node.js를 설치하고 실행 파일이 있는 디렉터리를 Cindy를 시작할 때 사용하는 PATH에 추가하세요. Cindy를 다시 시작한 뒤 사전 검사를 다시 생성하세요.",
     "title": "다음 자동화에 Node.js가 필요합니다",
     "repair": "Cindy의 PATH에서 node를 찾을 수 없습니다. 필요한 경우 Node.js를 설치하고 터미널에서 node -p process.execPath를 실행하세요. 각 자동화에서 xdt-node만 따옴표로 감싼 절대 경로로 바꾸고 인수는 유지하세요. 사전 검사를 테스트한 후 저장하세요."
   },

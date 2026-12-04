@@ -6,6 +6,7 @@ import type { ModelGroupSelection } from '../../../../shared/modelGroups';
 import * as Dialog from '@radix-ui/react-dialog';
 import { CalendarClock, FolderOpen, Info, Maximize2, Minimize2, Play, Sparkles, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import rendererI18n from '@/i18n';
 
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import {
@@ -143,7 +144,7 @@ function showHookErrorToast(err: unknown): void {
     : err instanceof Error
       ? err.message
       : String(err);
-  toast.error(message);
+  toast.error(message === 'HOOK_NODE_REQUIRED' ? rendererI18n.t('schedulerNodeMissing.generate') : message);
 }
 
 interface Props {

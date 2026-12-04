@@ -323,7 +323,7 @@ export function buildHookCommand(
 async function requireNodeForGeneration(deps: HookScriptGeneratorDeps): Promise<void> {
   const probe = deps.hasSystemNode ?? (await import('./hook-runtimes.js')).hasSystemNode;
   if (!(await probe({ forceProbe: true }))) {
-    throw new Error('Node.js is required to generate a pre-run check. Install Node.js, add its executable directory to the PATH used to launch Cindy, restart Cindy and try again.');
+    throw Object.assign(new Error('Node.js is required to generate a pre-run check. Install Node.js, add its executable directory to the PATH used to launch Cindy, restart Cindy and try again.'), { code: 'HOOK_NODE_REQUIRED' });
   }
 }
 
