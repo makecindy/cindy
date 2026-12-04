@@ -498,33 +498,34 @@ function refHourMatches(c: ReturnType<typeof parseCron>, w: RefWall): boolean {
 }
 
 /**
- * Reference: the first real epoch minute strictly after `from` whose wall clock matches.
- * Every IANA offset is a multiple of 15 minutes, so a wall hour can only start on an epoch
- * quarter-hour; non-matching hours are skipped in 15-minute steps.
+ * Reference: first matching epoch minute strictly after `from`, excluding the first pass of
+ * repeated wall minutes. In the tested zones, wall-hour boundaries and transitions align
+ * with epoch quarter-hours, so non-matching hours can be skipped in 15-minute steps.
  */
 function refFirstMatch(expr: string, from: number, tz: string, limitMs: number): number | null {
   const c = parseCron(expr);
   let t = Math.floor(from / 60_000) * 60_000 + 60_000;
   const end = from + limitMs;
+  const overlaps = TRANSITIONS.filter((transition) => transition.tz === tz && transition.overlapMs > 0);
   while (t <= end) {
     const w = refWall(t, tz);
     if (!refHourMatches(c, w)) {
       t = Math.floor(t / 900_000) * 900_000 + 900_000;
       continue;
     }
-    if (c.minute.includes(w.mi)) return t;
+    if (c.minute.includes(w.mi) && !overlaps.some(({ at, overlapMs }) => t >= at - overlapMs && t < at)) return t;
     t += 60_000;
   }
   return null;
 }
 
 /** Find the DST transition instants of `tz` in [startMs, endMs) via daily offset sampling + bisection. */
-function dstTransitions(tz: string, startMs: number, endMs: number): number[] {
+function dstTransitions(tz: string, startMs: number, endMs: number) {
   const offset = (t: number) => {
     const w = refWall(t, tz);
     return Date.UTC(w.y, w.mo - 1, w.d, w.h, w.mi) - Math.floor(t / 60_000) * 60_000;
   };
-  const out: number[] = [];
+  const out: Array<{ tz: string; at: number; overlapMs: number }> = [];
   const DAY = 86_400_000;
   for (let t = startMs; t < endMs; t += DAY) {
     if (offset(t) === offset(t + DAY)) continue;
@@ -535,13 +536,13 @@ function dstTransitions(tz: string, startMs: number, endMs: number): number[] {
       if (offset(mid) === offset(lo)) lo = mid;
       else hi = mid;
     }
-    out.push(hi);
+    out.push({ tz, at: hi, overlapMs: Math.max(0, offset(lo) - offset(hi)) });
   }
   return out;
 }
 
-const TRANSITIONS: Array<{ tz: string; at: number }> = PROP_TZS.flatMap((tz) =>
-  dstTransitions(tz, Date.UTC(2026, 0, 1), Date.UTC(2027, 0, 1)).map((at) => ({ tz, at })),
+const TRANSITIONS = PROP_TZS.flatMap((tz) =>
+  dstTransitions(tz, Date.UTC(2026, 0, 1), Date.UTC(2027, 0, 1)),
 );
 
 const fieldValue = (min: number, max: number) => fc.integer({ min, max }).map(String);
@@ -591,12 +592,11 @@ describe('properties from fix history (cron engine)', () => {
     }
   });
 
-  // Law: nextRun(expr, from, tz) is strictly after `from`, lands on a whole minute whose wall clock
-  // matches the cron, and is the first such wall minute. The only allowed deviation is the
-  // documented fall-back rule: when a wall time repeats, nextRun may pick its LATER occurrence.
+  // Law: nextRun returns the earliest matching instant strictly after `from`, counting repeated
+  // wall minutes only at their later occurrence.
   // Revert of 25a437cc041 → fails (past instant inside NY repeated 01:xx hour / gap iteration limit).
   // Revert of 0f2337b3cd0 → fails (Lord Howe 30-minute fall-back minute wrap goes backwards).
-  it('nextRun = first matching wall minute after `from` (later occurrence allowed in fall-back overlaps)', () => {
+  it('nextRun returns the first matching instant after from, excluding the first pass of repeated minutes', () => {
     fc.assert(
       fc.property(denseCronArb, tzAndFromArb, (expr, { tz, from }) => {
         const next = nextRun(expr, from, tz);
@@ -606,14 +606,13 @@ describe('properties from fix history (cron engine)', () => {
         const w = refWall(next, tz);
         expect(refHourMatches(c, w) && c.minute.includes(w.mi)).toBe(true);
         const ref = refFirstMatch(expr, from, tz, 40 * 86_400_000);
-        expect(ref).not.toBeNull();
-        if (next !== ref) {
-          // Only the repeated-wall-time case may differ: same wall reading, later instant.
-          expect(next).toBeGreaterThan(ref!);
-          expect(refWall(next, tz)).toEqual(refWall(ref!, tz));
-        }
+        expect(next).toBe(ref);
       }),
-      { seed: 0x5c4ed, numRuns: 400 },
+      {
+        seed: 0x5c4ed,
+        numRuns: 400,
+        examples: [['*/5 1 * * *', { tz: 'Europe/London', from: Date.UTC(2026, 9, 25, 0, 37, 36) }]],
+      },
     );
   });
 
