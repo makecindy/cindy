@@ -1088,20 +1088,26 @@ test("product philosophy stays anchored in AGENTS.md and intact in core-product-
 
 	const principles = readText("docs/product-rules/core-product-principles.md").replace(/\r\n/g, "\n");
 	for (const required of [
-		"## 服务大众，追求极致",
-		"提出或实现新功能前，先回答：",
-		"## 由产品承担复杂度，把控制留给人",
-		"## 多端连接与任务连续性",
-		"Cindy 是 Agent 的上游 GUI",
-		"用户能操作的自己的资源，Agent 也有可发现的工具",
-		"## 清楚的分工，让能力持续生长",
+		"## 1. 服务大众，追求极致",
+		"能没有的元素就不要；能合并的入口或页面不拆分",
+		"动手做新功能前先答清五件事",
+		"## 2. 产品扛复杂度，把控制留给人",
+		"消灭手动刷新与静默恢复",
+		"保留旧内容不闪白不转圈",
+		"## 3. 连接与连续性：上游 GUI、同权与不断线",
+		"上游 GUI 非退化",
+		"用户能操作的自己资源，Agent 也有第一步即可发现的工具",
+		"## 4. 清楚的分工，让能力持续生长",
 		"Cindy 的所有界面都可以通过插件来修改，所有信息都可以通过插件来获取",
-		"伙伴是一个带对外身份的项目",
-		"## 原则与现状",
+		"伙伴（带对外身份的项目）",
+		"## 5. 原则与现状",
 	]) {
 		assert.ok(
 			principles.includes(required),
 			`docs/product-rules/core-product-principles.md is missing required product philosophy anchor: ${required}`,
 		);
 	}
+
+	const design = readText("docs/design-rules/DESIGN.md").replace(/\r\n/g, "\n");
+	assert.match(design, /单一动效焦点与视觉克制/, "DESIGN.md must preserve the single motion focus & visual restraint rule");
 });
