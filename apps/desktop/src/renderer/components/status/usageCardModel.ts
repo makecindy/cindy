@@ -8,6 +8,7 @@ import type { XaiRateLimitSnapshot } from '@/hooks/useXaiRateLimit';
 import type { ClaudeSubscriptionUsageSnapshot } from '../../../shared/claudeSubscriptionUsage';
 import type { SubscriptionAccountUsage } from '../../../shared/subscriptionAccounts';
 import { matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
+import { selectCodexCapacityWindow } from '@cindy/maker-shared/subscription-capacity';
 import type {
   DeepSeekAccountUsageSnapshot,
   ZhipuCodingPlanQuotaSnapshot,
@@ -38,7 +39,8 @@ export interface UsageCardWindow {
   };
   /** Only set when the provider supplies a known duration and observation time. */
   paceWindowMinutes?: number;
-  /** Ready-only local API-equivalent capacity line rendered under the weekly window in popovers. */
+  capacityWindow?: { poolKey: string; windowMinutes: number } | null;
+  /** Ready-only local API-equivalent capacity line rendered under the calibrated window in popovers. */
   capacityNote?: string;
   detail?: string;
   /** Composition of this window, not independently enforceable quota windows. */
@@ -270,6 +272,7 @@ export function buildCodexUsageCard(
   locale?: string,
 ): UsageCardAccount {
   const windows: UsageCardWindow[] = [];
+  const capacityWindow = selectCodexCapacityWindow(snapshot, nowMs);
   for (const key of ['primary', 'secondary'] as const) {
     const window = snapshot?.[key];
     if (!window || !Number.isFinite(window.usedPercent)) continue;
@@ -279,6 +282,7 @@ export function buildCodexUsageCard(
       showRemaining: true,
       window: { utilization: window.usedPercent, resetsAt: window.resetsAt },
       paceWindowMinutes: window.windowMinutes === 10_080 ? 10_080 : undefined,
+      capacityWindow: capacityWindow?.slot === key ? capacityWindow : null,
     });
   }
   const details: string[] = [];

@@ -164,7 +164,11 @@ export function attachCapacityNotesToCard(
     const groupPoolKey = resolveWindowGroupPoolKey(win.title, knownPoolKeys);
     let estimate: SubscriptionCapacityEstimate | undefined;
 
-    if (groupPoolKey) {
+    if (win.capacityWindow !== undefined) {
+      const target = win.capacityWindow;
+      if (target) estimate = ready.find(item => item.poolKey === target.poolKey
+        && item.windowMinutes === target.windowMinutes && !matchedPools.has(item.poolKey));
+    } else if (groupPoolKey) {
       // Multi-pool plugin engine card: attach only to that group's weekly (or longest) window.
       const candidate = ready.find((item) => item.poolKey === groupPoolKey);
       if (candidate && !matchedPools.has(candidate.poolKey)) {

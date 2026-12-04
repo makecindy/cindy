@@ -21,12 +21,14 @@ vi.mock('@/components/ui/tooltip', () => ({
   Tip: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));
 import {
+  CAPACITY_FIVE_HOUR_POOL_KEY,
+  CAPACITY_MONTHLY_POOL_KEY,
   CAPACITY_WEEKLY_POOL_KEY,
   capacityGroupPoolKey,
   type SubscriptionCapacityEstimate,
 } from '@cindy/maker-shared/subscription-capacity';
 import { QuotaHoverCard } from '../QuotaHoverCard';
-import { buildClaudeUsageCard, type UsageCardAccount } from '../usageCardModel';
+import { buildClaudeUsageCard, buildCodexUsageCard, type UsageCardAccount } from '../usageCardModel';
 import { attachCapacityNotesToCard } from '@/hooks/useSubscriptionCapacity';
 import { SubscriptionCapacityStrip } from '../../settings/SubscriptionCapacityStrip';
 import { Detail, Usage } from '../../../quota-tray-pages';
@@ -99,6 +101,26 @@ describe('Subscription capacity UI surfaces', () => {
     // Embedded variant (Settings) -> omitted inside window rows (Settings renders SubscriptionCapacityStrip instead)
     rerender(<QuotaHoverCard variant="embedded" account={readyCard} nowMs={NOW} />);
     expect(screen.queryByTestId('quota-capacity')).toBeNull();
+  });
+
+  it.each([
+    { primary: 300, secondary: undefined, expected: [true] },
+    { primary: 10_080, secondary: 300, expected: [true, false] },
+    { primary: undefined, secondary: 43_200, expected: [true] },
+    { primary: 1440, secondary: undefined, expected: [false] },
+  ])('matches capacity to the selected Codex window ($primary / $secondary)', ({ primary, secondary, expected }) => {
+    const quota = (windowMinutes: number | undefined) => windowMinutes === undefined ? null : {
+      usedPercent: 50, windowMinutes, resetsAt: NOW / 1000 + 3600,
+    };
+    const card = buildCodexUsageCard({ primary: quota(primary), secondary: quota(secondary) }, null, t, NOW);
+    const annotated = attachCapacityNotesToCard(card, [
+      READY,
+      { ...READY, poolKey: CAPACITY_FIVE_HOUR_POOL_KEY, windowMinutes: 300 },
+      { ...READY, poolKey: CAPACITY_MONTHLY_POOL_KEY, windowMinutes: 43_200 },
+    ], 'USD', 'en-US', t);
+    expect(annotated.windows.map(window => Boolean(window.capacityNote))).toEqual(expected);
+    render(<QuotaHoverCard account={annotated} nowMs={NOW} />);
+    expect(screen.queryAllByTestId('quota-capacity')).toHaveLength(expected.filter(Boolean).length);
   });
 
   it('Surface 2: SubscriptionCapacityStrip renders single-pool and multi-pool rows', () => {

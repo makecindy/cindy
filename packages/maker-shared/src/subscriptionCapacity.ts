@@ -18,6 +18,8 @@
  * Zero React/Electron/Node runtime dependencies. No credentials or PII ever enter this model.
  */
 
+import { codexLimitBucketKey, GENERIC_BUCKET_KEYS, type BucketSnapshotLike } from './codexUsageBuckets.js';
+
 export type SubscriptionCapacityStatus = 'ready' | 'warming';
 
 export interface SubscriptionCapacitySample {
@@ -136,6 +138,35 @@ export interface ObserveCapacityQuotaInput {
 export const CAPACITY_WEEKLY_POOL_KEY = 'weekly';
 export const CAPACITY_MONTHLY_POOL_KEY = 'monthly';
 export const CAPACITY_FIVE_HOUR_POOL_KEY = '5h';
+
+export function capacityPoolKeyForWindow(minutes: number): string {
+  if (minutes > 0 && minutes <= 6 * 60) return CAPACITY_FIVE_HOUR_POOL_KEY;
+  if (minutes >= 28 * 1440) return CAPACITY_MONTHLY_POOL_KEY;
+  return CAPACITY_WEEKLY_POOL_KEY;
+}
+
+export function selectCodexCapacityWindow(bucket: BucketSnapshotLike | null | undefined, nowMs: number) {
+  if (!bucket || !GENERIC_BUCKET_KEYS.has(codexLimitBucketKey(bucket))) return null;
+  const weeklyMinutes = 10_080;
+  const choices = (['secondary', 'primary'] as const).flatMap(slot => {
+    const window = bucket[slot];
+    if (!window || typeof window.usedPercent !== 'number' || !Number.isFinite(window.usedPercent)) return [];
+    const minutes = window.windowMinutes;
+    const resetsAt = window.resetsAt;
+    return [{ slot, usedPercent: window.usedPercent,
+      minutes: typeof minutes === 'number' && Number.isFinite(minutes) && minutes > 0 ? minutes : 0,
+      resetsAtMs: typeof resetsAt === 'number' && Number.isFinite(resetsAt) && resetsAt > 0 ? resetsAt * 1000 : null }];
+  });
+  const chosen = choices.find(window => window.minutes === weeklyMinutes)
+    ?? choices.reduce<(typeof choices)[number] | undefined>(
+      (longest, window) => !longest || window.minutes > longest.minutes ? window : longest, undefined,
+    );
+  if (!chosen || (chosen.resetsAtMs !== null && chosen.resetsAtMs <= nowMs)) return null;
+  const { slot, usedPercent, resetsAtMs } = chosen;
+  const windowMinutes = chosen.minutes || weeklyMinutes;
+  return { slot, usedPercent, resetsAtMs, windowMinutes, poolKey: capacityPoolKeyForWindow(windowMinutes) };
+}
+
 export const CAPACITY_MIN_SAMPLE_DELTA_PERCENT = 3;
 export const CAPACITY_REQUIRED_DELTA_PERCENT = 10;
 export const CAPACITY_MIN_SAMPLES_FOR_READY = 2;

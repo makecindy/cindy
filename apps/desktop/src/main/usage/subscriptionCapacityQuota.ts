@@ -15,13 +15,13 @@ import {
   type PluginQuotaWindow,
 } from '@cindy/maker-shared/plugin-engine-quota';
 import {
-  CAPACITY_FIVE_HOUR_POOL_KEY,
-  CAPACITY_MONTHLY_POOL_KEY,
   CAPACITY_WEEKLY_POOL_KEY,
   capacityGroupPoolKey,
+  capacityPoolKeyForWindow,
   compactCapacityPoolLabel,
   computeCapacityEstimate,
   createWarmingCapacityEstimate,
+  selectCodexCapacityWindow,
   type SubscriptionCapacityEstimate,
 } from '@cindy/maker-shared/subscription-capacity';
 import {
@@ -45,12 +45,6 @@ import { SubscriptionCapacityStore } from './subscriptionCapacityStore.js';
 
 const WEEK_MINUTES = 10_080;
 const MONTH_MINUTES = 43_200;
-
-function capacityPoolKeyForWindow(minutes: number): string {
-  if (minutes > 0 && minutes <= 6 * 60) return CAPACITY_FIVE_HOUR_POOL_KEY;
-  if (minutes >= 28 * 1440) return CAPACITY_MONTHLY_POOL_KEY;
-  return CAPACITY_WEEKLY_POOL_KEY;
-}
 
 export interface LiveCapacityWindow {
   poolKey: string;
@@ -242,38 +236,11 @@ export function extractCodexCapacityWindows(
   const genericBucket = buckets && Object.keys(buckets).length > 0
     ? selectCodexGenericCapacityBucket(codex, null, nowMs)
     : codex;
-  const pickFromBucket = (bucket: CodexCapacityBucketShape | null | undefined): LiveCapacityWindow[] => {
-    if (!bucket || !GENERIC_BUCKET_KEYS.has(codexLimitBucketKey(bucket))) return [];
-    const candidates = [bucket.secondary, bucket.primary].filter(
-      (w): w is CodexCapacityWindowShape & { usedPercent: number } =>
-        Boolean(w && typeof w.usedPercent === 'number' && Number.isFinite(w.usedPercent)),
-    );
-    if (candidates.length === 0) return [];
-    const weekly = candidates.find((w) => w.windowMinutes === WEEK_MINUTES);
-    const chosen =
-      weekly ??
-      candidates.reduce((longest, w) =>
-        (w.windowMinutes ?? 0) > (longest.windowMinutes ?? 0) ? w : longest,
-      );
-    const resetsAtMs = epochSecondsToMs(chosen.resetsAt);
-    if (resetsAtMs !== null && resetsAtMs <= nowMs) return [];
-    const windowMinutes =
-      chosen.windowMinutes && chosen.windowMinutes > 0 ? chosen.windowMinutes : WEEK_MINUTES;
-    const poolKey = capacityPoolKeyForWindow(windowMinutes);
-    return [
-      {
-        poolKey,
-        windowMinutes,
-        usedPercent: chosen.usedPercent,
-        resetsAtMs,
-      },
-    ];
-  };
-  for (const candidate of [genericBucket, codex.webSnapshot]) {
-    const extracted = pickFromBucket(candidate);
-    if (extracted.length > 0) return extracted;
-  }
-  return [];
+  const chosen = selectCodexCapacityWindow(genericBucket, nowMs)
+    ?? selectCodexCapacityWindow(codex.webSnapshot, nowMs);
+  if (!chosen) return [];
+  const { poolKey, windowMinutes, usedPercent, resetsAtMs } = chosen;
+  return [{ poolKey, windowMinutes, usedPercent, resetsAtMs }];
 }
 
 export function selectCodexGenericCapacityBucket(
