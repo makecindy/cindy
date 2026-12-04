@@ -1216,8 +1216,9 @@
     {
       "idx": 173,
       "version": "6",
-      "when": 1796374501895,
-      "tag": "0173_schedule_resident_lifecycle",      "breakpoints": true
+      "when": 1796390229210,
+      "tag": "0173_schedule_resident_lifecycle",
+      "breakpoints": true
     }
   ]
 }

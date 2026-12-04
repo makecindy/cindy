@@ -270,50 +270,6 @@ export function normalizeScheduleLifecycle(value: unknown): ScheduleLifecycle {
   throw new Error(`Invalid schedule lifecycle: ${String(value)}`);
 }
 
-/** 持续运行执行体租约行：按「自动化 × 设备」一行，跨应用重启持久（spec「执行体租约」）。 */
-export type ScheduleResidentLeaseStatus = 'starting' | 'running' | 'stopped';
-
-export interface ScheduleResidentLease {
-  scheduleId: string;
-  deviceId: string;
-  status: ScheduleResidentLeaseStatus;
-  /** 启动代次：每次执行体启动原子加一；低代次的心跳不得复活旧执行体。 */
-  generation: number;
-  /** 保活实例标识（schedulerInstanceId）；空 = 尚无实例认领。 */
-  holderKey: string | null;
-  /** 执行体进程标识（监督器进程树根）；空 = 尚未记录。 */
-  pid: number | null;
-  startedAt: number;
-  heartbeatAt: number;
-  restartCount: number;
-  lastError: string | null;
-}
-
-/** 执行体启动时随代次递增一并写入的字段。 */
-export interface ResidentLeaseStartPatch {
-  holderKey: string;
-  pid?: number;
-  status: ScheduleResidentLeaseStatus;
-  startedAt: number;
-  heartbeatAt: number;
-}
-
-/** 租约读写口：引擎把它递给运行器的持续运行钩子，自身不解释租约语义。 */
-export interface ResidentLeaseAccess {
-  /** 按「自动化 × 设备」写入/覆盖租约行。 */
-  upsert: (lease: ScheduleResidentLease) => Promise<void>;
-  /** 执行体启动：代次原子加一并刷新启动字段，返回新代次；行不存在时先建行。 */
-  incrementGeneration: (
-    scheduleId: string,
-    deviceId: string,
-    patch: ResidentLeaseStartPatch,
-  ) => Promise<number>;
-  /** 心跳续租。 */
-  heartbeat: (scheduleId: string, deviceId: string, generation: number, heartbeatAt: number) => Promise<void>;
-  /** 按自动化查询全部租约行。 */
-  list: (scheduleId: string) => Promise<ScheduleResidentLease[]>;
-}
-
 /**
  * 'aborted': 用户暂停/删除计划，或调度器 stop（切账号/退出）主动中断。
  * 视为终态；落库时自带 readAt（不是用户要处理的失败，不产生未读红点）。

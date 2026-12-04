@@ -1,6 +1,5 @@
 import type {
   PreRunHookRunResult,
-  ResidentLeaseAccess,
   RunStatus,
   Schedule,
   ScheduleResidentConfig,
@@ -196,8 +195,6 @@ export interface ResidentExecutorEnsureInput {
   schedule: Schedule;
   /** 生效阈值（默认值已补齐）。 */
   config: Required<ScheduleResidentConfig>;
-  /** 租约读写口：监督器经它登记代次与心跳；引擎不解释租约语义。 */
-  leases: ResidentLeaseAccess;
   /** 中止信号：本轮被暂停/删除/应用停止中止时触发。 */
   signal: AbortSignal;
 }

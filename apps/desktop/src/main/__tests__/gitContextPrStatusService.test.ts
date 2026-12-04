@@ -16,8 +16,6 @@ import {
   type ListFilter,
   type Schedule as EngineSchedule,
   type ScheduleRun,
-  type ScheduleResidentLease,
-  type ResidentLeaseStartPatch,
   type ScheduleStorage,
 } from '@cindy/maker-scheduler';
 import { executePreRunHook } from '../scheduler-host/pre-run-hook';
@@ -1441,7 +1439,6 @@ describe('PR follow watch', () => {
     };
     const schedulesMap = new Map<string, EngineSchedule>();
     const runsMap = new Map<string, ScheduleRun>();
-    const residentLeases = new Map<string, ScheduleResidentLease>();
     const storage: ScheduleStorage = {
       async list(filter?: ListFilter) {
         const all = [...schedulesMap.values()];
@@ -1526,49 +1523,6 @@ describe('PR follow watch', () => {
         if (!ex || ex.status !== 'active' || ex.nextFireAt !== expectedNextFireAt) return null;
         ex.nextFireAt = undefined;
         return { ...ex };
-      },
-      upsertResidentLease(lease: ScheduleResidentLease) {
-        residentLeases.set(`${lease.scheduleId}:${lease.deviceId}`, { ...lease });
-        return Promise.resolve();
-      },
-      incrementResidentLeaseGeneration(
-        scheduleId: string,
-        deviceId: string,
-        patch: ResidentLeaseStartPatch,
-      ) {
-        const key = `${scheduleId}:${deviceId}`;
-        const existing = residentLeases.get(key);
-        residentLeases.set(key, {
-          scheduleId,
-          deviceId,
-          status: patch.status,
-          generation: (existing?.generation ?? 0) + 1,
-          holderKey: patch.holderKey,
-          pid: patch.pid ?? null,
-          startedAt: patch.startedAt,
-          heartbeatAt: patch.heartbeatAt,
-          restartCount: existing?.restartCount ?? 0,
-          lastError: existing?.lastError ?? null,
-        });
-        return Promise.resolve(residentLeases.get(key)!.generation);
-      },
-      renewResidentLeaseHeartbeat(scheduleId: string, deviceId: string, heartbeatAt: number) {
-        const existing = residentLeases.get(`${scheduleId}:${deviceId}`);
-        if (!existing) throw new Error(`Resident lease not found for ${scheduleId}:${deviceId}`);
-        residentLeases.set(`${scheduleId}:${deviceId}`, { ...existing, heartbeatAt });
-        return Promise.resolve();
-      },
-      listResidentLeases(scheduleId: string) {
-        return Promise.resolve(
-          [...residentLeases.values()].filter((lease) => lease.scheduleId === scheduleId).map((lease) => ({ ...lease })),
-        );
-      },
-      async deleteResidentLease(scheduleId: string, deviceId?: string) {
-        for (const [key, lease] of [...residentLeases.entries()]) {
-          if (lease.scheduleId !== scheduleId) continue;
-          if (deviceId !== undefined && lease.deviceId !== deviceId) continue;
-          residentLeases.delete(key);
-        }
       },
     };
     const readWorld = () =>

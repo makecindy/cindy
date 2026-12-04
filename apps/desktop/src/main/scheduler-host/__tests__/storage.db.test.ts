@@ -234,21 +234,6 @@ const SCHEDULER_DDL = [
   `CREATE INDEX idx_schedule_runs_unread_terminal ON schedule_runs(schedule_id, status, fired_at)
     WHERE read_at IS NULL AND status IN ('success', 'failed', 'aborted', 'interrupted')`,
   `
-    CREATE TABLE schedule_leases (
-      schedule_id TEXT NOT NULL REFERENCES schedules(id) ON DELETE CASCADE,
-      device_id TEXT NOT NULL,
-      status TEXT NOT NULL,
-      generation INTEGER NOT NULL,
-      holder_key TEXT,
-      pid INTEGER,
-      started_at INTEGER NOT NULL,
-      heartbeat_at INTEGER NOT NULL,
-      restart_count INTEGER NOT NULL DEFAULT 0,
-      last_error TEXT,
-      PRIMARY KEY (schedule_id, device_id)
-    )
-  `,
-  `
     CREATE TABLE schedule_session_latest_runs (
       session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
       run_id TEXT NOT NULL UNIQUE REFERENCES schedule_runs(id) ON DELETE CASCADE,
@@ -821,67 +806,6 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
       });
       expect(updated?.residentConfig).toEqual({ heartbeatIntervalMs: 30_000, memoryLimitMb: 512 });
 
-      // 租约：upsert → 代次原子递增（保留 restartCount/lastError）→ 心跳 → 按自动化查询。
-      await harness.storage.upsertResidentLease({
-        scheduleId: 'sch-resident',
-        deviceId: 'device-local',
-        status: 'starting',
-        generation: 0,
-        holderKey: 'host-1:pid:4242',
-        pid: 4242,
-        startedAt: 1_000,
-        heartbeatAt: 1_000,
-        restartCount: 3,
-        lastError: 'previous crash',
-      });
-      const generation = await harness.storage.incrementResidentLeaseGeneration(
-        'sch-resident',
-        'device-local',
-        { status: 'running', holderKey: 'host-1:pid:4243', pid: 4243, startedAt: 2_000, heartbeatAt: 2_000 },
-      );
-      expect(generation).toBe(1);
-      expect(await harness.storage.listResidentLeases('sch-resident')).toEqual([
-        {
-          scheduleId: 'sch-resident',
-          deviceId: 'device-local',
-          status: 'running',
-          generation: 1,
-          holderKey: 'host-1:pid:4243',
-          pid: 4243,
-          startedAt: 2_000,
-          heartbeatAt: 2_000,
-          restartCount: 3,
-          lastError: 'previous crash',
-        },
-      ]);
-      await harness.storage.renewResidentLeaseHeartbeat('sch-resident', 'device-local', 1, 3_000);
-      expect((await harness.storage.listResidentLeases('sch-resident'))[0]?.heartbeatAt).toBe(3_000);
-      // 心跳代次守卫：旧代次心跳不落（review P2-3）。
-      await harness.storage.renewResidentLeaseHeartbeat('sch-resident', 'device-local', 999, 4_000);
-      expect((await harness.storage.listResidentLeases('sch-resident'))[0]?.heartbeatAt).toBe(3_000);
-      // 清租约：按设备精确删；不带设备清该自动化全部（review P2-6）。
-      await harness.storage.upsertResidentLease({
-        scheduleId: 'sch-resident',
-        deviceId: 'device-remote',
-        status: 'running',
-        generation: 1,
-        holderKey: 'host-2:pid:5150',
-        pid: 5150,
-        startedAt: 2_000,
-        heartbeatAt: 2_000,
-        restartCount: 0,
-        lastError: null,
-      });
-      await harness.storage.deleteResidentLease('sch-resident', 'device-remote');
-      expect(await harness.storage.listResidentLeases('sch-resident')).toHaveLength(1);
-      await harness.storage.deleteResidentLease('sch-resident');
-      expect(await harness.storage.listResidentLeases('sch-resident')).toEqual([]);
-      // 按自动化查询只回本自动化的租约。
-      expect(await harness.storage.listResidentLeases('sch-1')).toEqual([]);
-
-      // FK 级联：删除自动化时租约随行消失。
-      await harness.storage.delete('sch-resident');
-      expect(await harness.storage.listResidentLeases('sch-resident')).toEqual([]);
     } finally {
       harness.close();
     }
@@ -898,14 +822,6 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
       expect(scheduleDdlCols).toEqual(
         expect.arrayContaining(
           Object.values(getTableColumns(schema.schedules)).map((c) => c.name),
-        ),
-      );
-      const leaseDdlCols = (
-        harness.sqlite.pragma('table_info(schedule_leases)') as Array<{ name: string }>
-      ).map((c) => c.name);
-      expect(leaseDdlCols).toEqual(
-        expect.arrayContaining(
-          Object.values(getTableColumns(schema.scheduleLeases)).map((c) => c.name),
         ),
       );
     } finally {

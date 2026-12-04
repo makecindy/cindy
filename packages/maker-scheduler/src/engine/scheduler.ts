@@ -22,7 +22,6 @@ import type {
   ScheduleWebhookTrigger,
   ScheduleWebhookTriggerInput,
   ScheduleRunTrigger,
-  ResidentLeaseAccess,
 } from '../types.js';
 import {
   normalizePreRunPlugin,
@@ -834,6 +833,11 @@ export class Scheduler extends EventEmitter {
    * 一个自动化可同时有多个在飞拉起（如创建的后台拉起与首次投递的拉起重叠），
    * 全部各自登记：新拉起不得覆盖旧拉起的中止入口（review r3 P1-A）。 */
   private readonly residentEnsureControllers = new Map<string, Set<AbortController>>();
+  /** 已成功拉起的持续运行执行体登记表（review r5）：手动强投可发生在非 active
+   * 行上（任务列表允许强投暂停行），执行体持有状态不能只从自动派发登记表推断。
+   * ensure 成功即登记、release 单点注销——停机经此遍历全部持有者，暂停/删除/
+   * 编辑/过期/手动结算放掉时同步摘除。 */
+  private readonly residentExecutorHolders = new Map<string, Schedule>();
   /**
    * claim 阶段被拆除打标的 runId:abortInflightAndWait 清扫时,attempt 已登记
    * (inflightAttempts)但尚未进入 inflightByschedule 的派发管线没有 controller 可
@@ -1142,11 +1146,10 @@ export class Scheduler extends EventEmitter {
       const hookPromise = ensure({
         schedule,
         config,
-        leases: this.buildResidentLeaseAccess(),
         signal: controller.signal,
       });
       void hookPromise.catch(() => {}).then(settle, settle);
-      return await Promise.race([
+      const ensured = await Promise.race([
         hookPromise,
         abortPromise,
         new Promise<never>((_resolve, reject) => {
@@ -1156,6 +1159,10 @@ export class Scheduler extends EventEmitter {
           }, capMs);
         }),
       ]);
+      // 执行体就绪即登记持有（review r5 A2）：登记表是停机的完整释放目标源，
+      // 覆盖手动强投在非 active 行上建立的持有。
+      this.residentExecutorHolders.set(id, schedule);
+      return ensured;
     } finally {
       if (timer) clearTimeout(timer);
     }
@@ -1220,6 +1227,8 @@ export class Scheduler extends EventEmitter {
    * 路径（停机/删除/暂停/编辑/过期收口）共用，卡死的释放钩子不拖死调用方
    * （review r3 P2-D）。 */
   private releaseResidentExecutorQuiet(schedule: Schedule): Promise<void> {
+    // 单点注销（review r5）：所有放掉路径都经此函数，持有登记同步摘除。
+    this.residentExecutorHolders.delete(schedule.id);
     const release = this.runner.releaseResidentExecutor;
     if (!release) return Promise.resolve();
     const controller = new AbortController();
@@ -1250,18 +1259,6 @@ export class Scheduler extends EventEmitter {
     ]).finally(() => {
       if (timer) clearTimeout(timer);
     });
-  }
-
-  /** 租约读写口：监督器经它登记租约；引擎自身不解释租约语义（spec「执行体租约」）。 */
-  private buildResidentLeaseAccess(): ResidentLeaseAccess {
-    return {
-      upsert: (lease) => this.storage.upsertResidentLease(lease),
-      incrementGeneration: (scheduleId, deviceId, patch) =>
-        this.storage.incrementResidentLeaseGeneration(scheduleId, deviceId, patch),
-      heartbeat: (scheduleId, deviceId, generation, heartbeatAt) =>
-        this.storage.renewResidentLeaseHeartbeat(scheduleId, deviceId, generation, heartbeatAt),
-      list: (scheduleId) => this.storage.listResidentLeases(scheduleId),
-    };
   }
 
   async start(): Promise<void> {
@@ -1417,7 +1414,10 @@ export class Scheduler extends EventEmitter {
     // （runId 键，见 tick 认领注释）。stop 必须合并两处再按 id 去重，否则在飞事件的
     // 执行体既不被 abort ensure 也不被放掉，成为孤儿（review r3 Codex P1）。
     const residentById = new Map<string, Schedule>();
-    for (const s of [...this.activeSchedules.values(), ...this.automaticDispatchSchedules.values()]) {
+    // 持有登记表并入目标源（review r5 P1）：手动强投在非 active 行上建立的
+    // 执行体持有不在 activeSchedules/automaticDispatchSchedules 内，只看这两张
+    // 表停机会漏放。
+    for (const s of [...this.activeSchedules.values(), ...this.automaticDispatchSchedules.values(), ...this.residentExecutorHolders.values()]) {
       if (s.lifecycle === 'resident') residentById.set(s.id, s);
     }
     const residentStopTargets = [...residentById.values()];
@@ -2955,6 +2955,17 @@ export class Scheduler extends EventEmitter {
     }
   }
 
+  /** 内存派发可见性：activeSchedules 在册，或该任务有自动派发轮在途（tick 摘行
+   * 窗口）。用于手动投递的拆除复查与非活跃结算判定，避免把 tick 自摘行误判
+   * 为拆除。 */
+  private isScheduleDispatchableInMemory(id: string): boolean {
+    if (this.activeSchedules.has(id)) return true;
+    for (const s of this.automaticDispatchSchedules.values()) {
+      if (s.id === id) return true;
+    }
+    return false;
+  }
+
   private async runNowInner(id: string, runId: string, options?: RunNowOptions, recovery?: ScheduleRun, runner: ScheduleRunner = this.runner, assertFireContext = this.captureFireContext?.()): Promise<{ runId: string; deferred?: boolean; silenced?: boolean }> {
     // The original turn's restored mapping is not acceptance of this Continue.
     // One owner covers both engine setup and host/queue preparation failures.
@@ -2971,6 +2982,10 @@ export class Scheduler extends EventEmitter {
       return { runId, deferred: true };
     }
     this.updateInflightAttempt(runId, 'persisting', schedule);
+    // 入窗快照（review r5 A1）：后续 lastFiredAt 落库等 await 窗口内 pause/
+    // delete 可整体完成且手动 run 未登记（abortInflightAndWait 不可见），
+    // 需要在最后一个等待后以「是否仍在册」复查。
+    const dispatchableAtEntry = !recovery && this.isScheduleDispatchableInMemory(schedule.id);
     const firedAt = recovery?.firedAt ?? this.clock.now();
     const initialRun: ScheduleRun = {
       id: runId,
@@ -3041,6 +3056,33 @@ export class Scheduler extends EventEmitter {
         scheduleId: schedule.id,
       });
       throw new Error(`scheduler stopped while starting runNow (scheduleId=${schedule.id})`);
+    }
+    // 拆除复查（review r5 A1）：storage.update(lastFiredAt) 的 await 窗口内
+    // pause/delete 可整体完成——栅栏已随拆除结束退场，仅重查栅栏不够。以
+    // 入窗快照判定「在册→离册」：离册且无自动派发轮在途即拆除已完成，不再
+    // 以旧配置拉起执行体/投递。tick 自摘行有 automaticDispatchSchedules
+    // 在途记录，不会误判。
+    if (!recovery && schedule.lifecycle === 'resident') {
+      const fenceHeld = this.residentTeardownFences.has(schedule.id);
+      const leftRegistry = dispatchableAtEntry && !this.isScheduleDispatchableInMemory(schedule.id);
+      if (fenceHeld || leftRegistry) {
+        try {
+          await this.storage.updateRun(runId, {
+            status: 'aborted', finishedAt: this.clock.now(), readAt: this.clock.now(),
+            errorMsg: fenceHeld ? 'schedule torn down before dispatch' : 'schedule no longer active before dispatch',
+          });
+        } catch (err) {
+          this.logger?.warn?.('scheduler: failed to mark runNow dropped after teardown window', {
+            runId, error: String(err),
+          });
+        }
+        this.logger?.info?.('scheduler: manual run dropped, schedule torn down before dispatch', {
+          scheduleId: schedule.id,
+          runId,
+          fenceHeld,
+        });
+        return { runId };
+      }
     }
     const controller = new AbortController();
     this.registerInflight(schedule.id, runId, controller);
@@ -3286,6 +3328,20 @@ export class Scheduler extends EventEmitter {
     } else {
       const updated = !wasAborted || stallAborted ? await finish() : undefined;
       this.emitScheduleChanged(schedule.id, updated?.status !== schedule.status ? updated : undefined);
+    }
+    // 非活跃行手动结算放掉执行体（review r5 A3/Codex P1）：任务列表允许强投
+    // 暂停行；结算时行仍非在册且无自动派发在途 → 本次持有无归属，放掉
+    // （release 幂等且安静；expired 已由 retireResident 放过，二次放掉无害）。
+    // wasAborted 路径不动：暂停/删除/停机各自的放掉已覆盖。
+    if (
+      schedule.lifecycle === 'resident' &&
+      !wasAborted &&
+      !this.isScheduleDispatchableInMemory(schedule.id)
+    ) {
+      const current = await this.storage.get(schedule.id).catch(() => undefined);
+      if (current && current.status !== 'active') {
+        void this.releaseResidentExecutorQuiet(current);
+      }
     }
     return { runId, ...(silenced ? { silenced: true } : {}) };
     } catch (error) {
@@ -3739,18 +3795,6 @@ export class Scheduler extends EventEmitter {
       // 一切抛出路径（守卫不匹配、新增 await 路径）统一兜底退栅栏，不再逐出口
       // 手写（review r4 Greptile P1-A / Codex P2-E）。
       this.exitResidentTeardownFence(id);
-    }
-    if (existing.lifecycle === 'resident' && updated.lifecycle !== 'resident') {
-      // 退出持续运行：清租约历史（一次性不留租约，spec「执行体租约」；review
-      // P2-6）。失败只记日志，不阻断编辑。
-      try {
-        await this.storage.deleteResidentLease?.(id);
-      } catch (err) {
-        this.logger?.warn?.('scheduler: resident lease cleanup failed', {
-          scheduleId: id,
-          error: err instanceof Error ? err.message : String(err),
-        });
-      }
     }
     if (
       updated.status === 'active' && updated.lifecycle === 'resident' &&
