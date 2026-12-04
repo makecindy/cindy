@@ -153,9 +153,11 @@ export interface MyDevicesCloudSlot {
   /**
    * Optional: the instance's own actions as menu rows (DropdownMenuItem / Separator), placed in the
    * device's shared 「⋯」 menu (card button, right-click, detail header). When present, that menu
-   * replaces headerActions in the device cards; null for other devices.
+   * replaces headerActions in the device cards; null for other devices (or when it has no rows).
+   * `place` says where the menu opened: rows that act on the open details (展开 / 收起详情) only
+   * belong in `details`, since a click on the card is what opens them.
    */
-  menuItems?(device: DeviceLinkDeviceView): ReactNode;
+  menuItems?(device: DeviceLinkDeviceView, place: DeviceMenuPlace): ReactNode;
   /** Optional footer below the access rows (e.g. Cloud Computer renewal strip and details). */
   footer?(device: DeviceLinkDeviceView): ReactNode;
   /** Cards after the directory's instances: unlinked/stopped cloud computers or CIS-only instances. */
@@ -170,6 +172,9 @@ export interface MyDevicesCloudSlot {
   refresh?(): void;
 }
 
+/** Where a device's shared 「⋯」 menu opened: on its card (button or right-click) or in its open details. */
+export type DeviceMenuPlace = 'card' | 'details';
+
 export interface MyDevicesStandaloneCloudCard {
   deviceId: string;
   name: string;
@@ -181,7 +186,7 @@ export interface MyDevicesStandaloneCloudCard {
   badge?: ReactNode;
   headerActions?: ReactNode;
   /** Optional: the same actions as menu rows for the card's shared 「⋯」 menu (see MyDevicesCloudSlot.menuItems). */
-  menuItems?: ReactNode;
+  menuItems?: (place: DeviceMenuPlace) => ReactNode;
   extras?: ReactNode;
   footer?: ReactNode;
 }

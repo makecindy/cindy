@@ -43,6 +43,7 @@ import { Spinner } from '@/components/ui/spinner';
 import { Tip } from '@/components/ui/tooltip';
 import { toast } from '@/lib/toast';
 import type {
+  DeviceMenuPlace,
   MyDevicesCloudSlot,
   MyDevicesStandaloneCloudCard,
 } from '@/components/settings/MyDevicesPanel';
@@ -216,7 +217,8 @@ export function mergeCloudSlots(
     },
     extras: (device) => primary.extras(device) ?? secondary.extras(device),
     headerActions: (device) => primary.headerActions?.(device) ?? secondary.headerActions?.(device) ?? null,
-    menuItems: (device) => primary.menuItems?.(device) ?? secondary.menuItems?.(device) ?? null,
+    menuItems: (device, place) =>
+      primary.menuItems?.(device, place) ?? secondary.menuItems?.(device, place) ?? null,
     footer: (device) => primary.footer?.(device) ?? secondary.footer?.(device) ?? null,
     extraRows: [...primary.extraRows, ...secondary.extraRows],
     ...(primary.standaloneCards || secondary.standaloneCards
@@ -342,8 +344,10 @@ export function CloudComputerSlotProvider({
 
   // The instance's actions as menu rows: the device cards put them in their shared 「⋯」 menu
   // (MyDevicesCloudSlot.menuItems); renderMenu below keeps its own trigger for the other surfaces.
+  // 展开 / 收起详情 only acts on details that are already open, so a card's menu leaves it out
+  // (a click on the card opens them); null when nothing is left to offer.
   const renderMenuItems = useCallback(
-    (machine: CloudComputerMachine, displayName: string) => {
+    (machine: CloudComputerMachine, displayName: string, place: DeviceMenuPlace = 'details') => {
       const key = machineKey(machine);
       const pending = cloud.pendingPower[machine.computerId ?? machine.id];
       const powerState = effectivePowerState(machine, pending);
@@ -353,6 +357,9 @@ export function CloudComputerSlotProvider({
       const isRunning = powerState === 'running';
       const canReconnectMachine = Boolean(machine.computerId && machine.reconnect) && isRunning;
       const expanded = expandedIds.has(key);
+      const showDetailsToggle = place === 'details';
+      const hasLeadingRows = isStopped || isRunning || canReconnectMachine || showDetailsToggle;
+      if (!hasLeadingRows && !entry) return null;
 
       return (
         <>
@@ -389,13 +396,15 @@ export function CloudComputerSlotProvider({
               {t('cloudComputer.menu.reconnect')}
             </DropdownMenuItem>
           )}
-          <DropdownMenuItem onSelect={() => toggleDetails(key)}>
-            <Info size={14} className="mr-2.5 shrink-0" aria-hidden />
-            {expanded ? t('cloudComputer.details.collapse') : t('cloudComputer.details.expand')}
-          </DropdownMenuItem>
+          {showDetailsToggle && (
+            <DropdownMenuItem onSelect={() => toggleDetails(key)}>
+              <Info size={14} className="mr-2.5 shrink-0" aria-hidden />
+              {expanded ? t('cloudComputer.details.collapse') : t('cloudComputer.details.expand')}
+            </DropdownMenuItem>
+          )}
           {entry && (
             <>
-              <DropdownMenuSeparator />
+              {hasLeadingRows && <DropdownMenuSeparator />}
               <DropdownMenuItem onSelect={openConsole}>
                 <ExternalLink size={14} className="mr-2.5 shrink-0" aria-hidden />
                 {t('cloudComputer.menu.billing')}
@@ -676,7 +685,7 @@ export function CloudComputerSlotProvider({
           </Badge>
         ),
         headerActions: renderMenu(machine, name),
-        menuItems: renderMenuItems(machine, name),
+        menuItems: (place) => renderMenuItems(machine, name, place),
         extras: renderInlineBanner(machine, false),
         footer: renderFooter(machine),
       };
@@ -775,10 +784,10 @@ export function CloudComputerSlotProvider({
         if (!machine) return null;
         return renderMenu(machine, displayNameFor(machine, device.name));
       },
-      menuItems: (device) => {
+      menuItems: (device, place) => {
         const machine = byDeviceId.get(device.deviceId);
         if (!machine) return null;
-        return renderMenuItems(machine, displayNameFor(machine, device.name));
+        return renderMenuItems(machine, displayNameFor(machine, device.name), place);
       },
       extras: (device) => {
         const machine = byDeviceId.get(device.deviceId);

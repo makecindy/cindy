@@ -337,7 +337,13 @@ describe('DeviceManagementCards (shared modal & settings body)', () => {
       status: () => null,
       extras: () => null,
       headerActions: () => <button type="button">cloud-menu</button>,
-      menuItems: () => <DropdownMenuItem onSelect={startCloud}>cloud-start</DropdownMenuItem>,
+      // Rows for the open details only (展开 / 收起详情) come with place 'details'.
+      menuItems: (_device, place) => (
+        <>
+          <DropdownMenuItem onSelect={startCloud}>cloud-start</DropdownMenuItem>
+          {place === 'details' && <DropdownMenuItem>cloud-details-only</DropdownMenuItem>}
+        </>
+      ),
       extraRows: [],
       notice: null,
     };
@@ -355,10 +361,19 @@ describe('DeviceManagementCards (shared modal & settings body)', () => {
     fireEvent.click(menuItem('cloud-start'));
     expect(startCloud).toHaveBeenCalledOnce();
 
-    // In the drawer the same shared menu replaces the cloud computer's separate header button.
+    // In the drawer the same shared menu replaces the cloud computer's separate header button,
+    // and offers the rows that act on the open details.
     fireEvent.click(cardOf('cloud-off'));
-    expect(screen.getByLabelText('remoteDevice.statusModal.drawer.ariaLabel')).toBeTruthy();
+    const drawer = screen.getByLabelText('remoteDevice.statusModal.drawer.ariaLabel');
     expect(screen.queryByRole('button', { name: 'cloud-menu' })).toBeNull();
+    fireEvent.keyDown(within(drawer).getByRole('button', { name: 'settings.devices.actions.menuAria' }), {
+      key: 'Enter',
+    });
+    expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual([
+      'cloud-start',
+      'cloud-details-only',
+      'settings.devices.rename',
+    ]);
   });
 
   it('renders official cloud hosts inside the same equal-size grid with CindyMark and gives regular computers uniform System/Specs detail rows', () => {

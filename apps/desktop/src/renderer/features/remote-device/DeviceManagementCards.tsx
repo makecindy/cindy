@@ -58,6 +58,7 @@ import { toast } from '@/lib/toast';
 import { deviceDisplayName } from '@/lib/deviceName';
 import type { DeviceLinkSettings } from '@/hooks/useDeviceLinkSettings';
 import type {
+  DeviceMenuPlace,
   MyDevicesCloudSlot,
   MyDevicesStandaloneCloudCard,
 } from '@/components/settings/MyDevicesPanel';
@@ -557,7 +558,12 @@ export function DeviceManagementCards({
    * 设备「⋯」菜单的内容，按设备状态只列用得上的项：在线可控时的远程操作 → 云主机自己的操作 →
    * 重命名 / 复制 SSH 命令 → 删除。权限开关、线路选择和状态信息留在详情里，不进菜单。
    */
-  const renderDeviceMenuItems = (d: DeviceLinkDeviceView, title: string, handOffFocus: () => void) => {
+  const renderDeviceMenuItems = (
+    d: DeviceLinkDeviceView,
+    title: string,
+    place: DeviceMenuPlace,
+    handOffFocus: () => void,
+  ) => {
     const a = deviceActionState(d);
     const groups: ReactNode[] = [];
     if (d.online && a.controllable) {
@@ -611,7 +617,7 @@ export function DeviceManagementCards({
         </>,
       );
     }
-    const cloudItems = cloud?.menuItems?.(d) ?? null;
+    const cloudItems = cloud?.menuItems?.(d, place) ?? null;
     if (cloudItems) groups.push(cloudItems);
     groups.push(
       <>
@@ -862,7 +868,7 @@ export function DeviceManagementCards({
                 open={menuFor === `card:${d.deviceId}`}
                 onOpenChange={(next) => setMenuFor(next ? `card:${d.deviceId}` : null)}
               >
-                {(handOffFocus) => renderDeviceMenuItems(d, title, handOffFocus)}
+                {(handOffFocus) => renderDeviceMenuItems(d, title, 'card', handOffFocus)}
               </DeviceActionsMenu>
             )}
           </div>
@@ -1026,7 +1032,7 @@ export function DeviceManagementCards({
               open={menuFor === `card:${card.deviceId}`}
               onOpenChange={(next) => setMenuFor(next ? `card:${card.deviceId}` : null)}
             >
-              {() => card.menuItems}
+              {() => card.menuItems?.('card')}
             </DeviceActionsMenu>
           ) : null}
         </div>
@@ -1192,14 +1198,14 @@ export function DeviceManagementCards({
           </div>
           <div className="flex shrink-0 items-center gap-1">
             {/* 云电脑的操作已并入下面的「⋯」；只提供独立按钮的云实例（CIS）仍保留它自己的入口。 */}
-            {cloud?.menuItems?.(d) ? null : cloud?.headerActions?.(d)}
+            {cloud?.menuItems?.(d, 'details') ? null : cloud?.headerActions?.(d)}
             <DeviceActionsMenu
               size="header"
               label={t('settings.devices.actions.menuAria', { name: title })}
               open={menuFor === `drawer:${d.deviceId}`}
               onOpenChange={(next) => setMenuFor(next ? `drawer:${d.deviceId}` : null)}
             >
-              {(handOffFocus) => renderDeviceMenuItems(d, title, handOffFocus)}
+              {(handOffFocus) => renderDeviceMenuItems(d, title, 'details', handOffFocus)}
             </DeviceActionsMenu>
             <button
               type="button"
@@ -1395,7 +1401,7 @@ export function DeviceManagementCards({
               open={menuFor === `drawer:${card.deviceId}`}
               onOpenChange={(next) => setMenuFor(next ? `drawer:${card.deviceId}` : null)}
             >
-              {() => card.menuItems}
+              {() => card.menuItems?.('details')}
             </DeviceActionsMenu>
           ) : (
             card.headerActions
