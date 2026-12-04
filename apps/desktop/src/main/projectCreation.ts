@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { homedir } from 'node:os';
+import { setTimeout as delay } from 'node:timers/promises';
 import {
   type ProjectDirectory,
   type ProjectFolderAvailability,
@@ -22,10 +23,14 @@ import {
   requireCanonicalProjectDirectory,
   validateProjectDirectories,
 } from './projectDirectoryValidation.js';
+import { createLogger } from './logger.js';
 import { throwIpcError } from './utils/ipcValidate.js';
 
 import { inferProjectsRoot } from './projectRootInference.js';
 export { inferProjectsRoot } from './projectRootInference.js';
+
+const log = createLogger('project-creation');
+const cloneCleanupRetryDelaysMs = [100, 200, 400];
 
 export async function projectCreationRoot(): Promise<string> {
   const configured = readProjectsRootDirectory();
@@ -129,18 +134,28 @@ export async function prepareNewProject(
   let cloneStarted = false;
   const cleanup = async () => {
     if (!identity) return;
-    const current = await fs.lstat(directory).catch(() => null);
-    if (
-      current &&
-      !current.isSymbolicLink() &&
-      current.dev === identity.dev &&
-      current.ino === identity.ino
-    ) {
-      if (cloneStarted) await fs.rm(directory, { recursive: true, force: true });
-      else
+    for (let attempt = 0; ; attempt++) {
+      const current = await fs.lstat(directory).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT') throw error;
+        return null;
+      });
+      if (!current || !current.isDirectory() || current.dev !== identity.dev || current.ino !== identity.ino) {
+        return;
+      }
+      if (!cloneStarted) {
         await fs.rmdir(directory).catch((error: NodeJS.ErrnoException) => {
           if (error.code !== 'ENOTEMPTY' && error.code !== 'EEXIST') throw error;
         });
+        return;
+      }
+      try {
+        await fs.rm(directory, { recursive: true, force: true });
+        return;
+      } catch (error) {
+        const retryDelay = cloneCleanupRetryDelaysMs[attempt];
+        if ((error as NodeJS.ErrnoException).code !== 'EBUSY' || retryDelay === undefined) throw error;
+        await delay(retryDelay);
+      }
     }
   };
   try {
@@ -202,7 +217,12 @@ export async function prepareNewProject(
     }
     return { directory, cleanup };
   } catch (error) {
-    await cleanup();
+    try {
+      await cleanup();
+    } catch (cleanupError) {
+      const busy = (cleanupError as NodeJS.ErrnoException).code === 'EBUSY';
+      log.warn('Could not clean up the allocated directory after project creation failed', { busy });
+    }
     throw error;
   }
 }

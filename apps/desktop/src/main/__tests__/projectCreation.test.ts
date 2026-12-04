@@ -2,7 +2,7 @@
 // Existing registration tests require an existing folder and cannot cover allocation.
 // Minimum failures: two creates with the same name; rejected clone; owner switch.
 // Exercises prepareNewProject on isolated temporary folders with injected Git.
-import { realpath, mkdtemp, mkdir, readdir, readFile, writeFile, rm } from 'node:fs/promises';
+import fs, { realpath, mkdtemp, mkdir, readdir, readFile, writeFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -136,6 +136,32 @@ it.each([
     prepareNewProject({ repositoryUrl: 'https://gitlab.com/g/repo' }, () => {}, d),
   ).rejects.toMatchObject({ message: `[PRECONDITION_FAILED] ${message}` });
   expect(await readdir(root)).toEqual(['keep']);
+});
+// #15627 (unit): the previous timeout test assumes cleanup succeeds. Inject the
+// Windows sharing violation at the removal boundary and assert the public error
+// and the resulting on-disk state for a released or continuously held lock.
+it.each([false, true])('preserves the clone timeout when the cleanup lock persists: %s', async (persistentLock) => {
+  const d = deps();
+  d.git.mockImplementationOnce(async (args) => {
+    await writeFile(path.join(args[args.length - 1]!, 'partial'), 'incomplete');
+    throw new GitRunError({
+      args, timeoutMs: 300_000, cloneStalled: true, exitCode: null, stdout: '', stderr: '',
+    });
+  });
+  const busy = Object.assign(new Error('sharing violation'), { code: 'EBUSY' });
+  const remove = vi.spyOn(fs, 'rm');
+  if (persistentLock) remove.mockRejectedValue(busy);
+  else remove.mockRejectedValueOnce(busy);
+  try {
+    await expect(
+      prepareNewProject({ name: 'stalled', repositoryUrl: 'https://gitlab.com/g/repo' }, () => {}, d),
+    ).rejects.toMatchObject({
+      message: '[PRECONDITION_FAILED] Git reported no clone progress for 5 minutes. The clone timed out.',
+    });
+    expect(await readdir(root)).toEqual(persistentLock ? ['stalled'] : []);
+  } finally {
+    remove.mockRestore();
+  }
 });
 it('never clones over a non-empty selected directory', async () => {
   await writeFile(path.join(root, 'keep'), 'mine');
