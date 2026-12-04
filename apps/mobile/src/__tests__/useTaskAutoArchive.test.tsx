@@ -8,6 +8,8 @@ const h = vi.hoisted(() => ({
   sessions: [] as Array<Record<string, unknown>>,
   running: false,
   hostAuto: true as boolean | 'error' | 'waiting',
+  statusReadError: null as Error | null,
+  failStatusReadAfter: 0,
   bound: [] as string[] | null,
   draft: null as string | null,
   preview: { hasWorktree: true, dirty: false } as unknown,
@@ -23,10 +25,13 @@ vi.mock('@/device-link/remoteResources', () => ({
   getRemoteResource: async (_invoke: unknown, _device: unknown, _ref: unknown, _locale: unknown, _primitives: unknown, query?: string) => {
     await h.gate;
     if (h.hostAuto === 'error') throw new Error('NOT_CONNECTED');
-    if (query === 'task-auto-archive') return { blocks: [{ id: 'archive', data: {
-      humanRevision: h.humanRevision,
-      archiveStatus: h.hostAuto === 'waiting' ? 'waiting' : h.hostAuto ? 'ready' : 'disabled',
-    } }] };
+    if (query === 'task-auto-archive') {
+      if (h.statusReadError && h.failStatusReadAfter-- <= 0) throw h.statusReadError;
+      return { blocks: [{ id: 'archive', data: {
+        humanRevision: h.humanRevision,
+        archiveStatus: h.hostAuto === 'waiting' ? 'waiting' : h.hostAuto ? 'ready' : 'disabled',
+      } }] };
+    }
     return { blocks: [{ primitive: 'plugin-card-actions', data: { taskArchive: { auto: h.hostAuto } } }] };
   },
 }));
@@ -43,6 +48,8 @@ import { useTaskAutoArchive } from '../session/useTaskAutoArchive';
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 afterEach(() => {
   h.humanRevision = "first";
+  h.statusReadError = null;
+  h.failStatusReadAfter = 0;
   taskAutoArchive.setArmed('s', 'card', false);
   Object.assign(h, { focused: true, pathname: '/sessions/s', gate: null, running: false, hostAuto: true, bound: [], draft: null, preview: { hasWorktree: true, dirty: false } });
   vi.clearAllMocks();
@@ -138,6 +145,41 @@ describe('auto-archive when leaving the phone task page', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  // #14888, unit: an already waiting visit survives a lost read but never forgets the
+  // original human revision. Exercise the first status read and the final pre-write read.
+  it.each([
+    [0, false, 'DEVICE_OFFLINE', true],
+    [1, false, 'NOT_CONNECTED', true],
+    [0, true, 'DEVICE_OFFLINE', false],
+    [0, false, 'ACCESS_REVOKED', false],
+  ] as const)('recovers from read %s (new message=%s, error=%s)', async (skip, human, code, archives) => {
+    vi.useFakeTimers();
+    try {
+      h.hostAuto = 'waiting';
+      h.sessions = [session];
+      patches.length = 0;
+      const root = createRoot(document.createElement('div'));
+      await act(async () => root.render(createElement(Page, { id: 's' })));
+      await act(async () => root.unmount());
+      h.hostAuto = true;
+      h.statusReadError = Object.assign(new Error('remote check failed'), { code });
+      h.failStatusReadAfter = skip;
+      await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000); });
+      expect(patches).toEqual([]);
+      h.statusReadError = null;
+      if (human) h.humanRevision = 'after-human';
+      await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000); });
+      expect(patches.map(({ patch }) => patch)).toEqual(archives ? [{ status: 'archived' }] : []);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('only uses the per-card check when a legacy host rejects the task query', async () => {
+    h.statusReadError = Object.assign(new Error('Card does not exist'), { code: 'NOT_FOUND' });
+    expect(await leaveAfterSeeing()).toEqual([{ status: 'archived' }]);
   });
 
   // Rule: same leave-time conditions as Desktop (useGhostCardTaskArchive); the phone had no auto-archive at all.

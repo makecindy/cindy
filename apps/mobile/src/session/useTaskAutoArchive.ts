@@ -1,3 +1,4 @@
+import { formatRemoteError, isTransientRemoteError } from '@cindy/maker-shared/device-link-contract';
 import { taskArchiveStatusForVisit, type TaskArchiveSnapshot, type TaskPrArchiveStatus } from '@cindy/maker-shared/ghost-card-task-archive';
 import { useEffect, useRef } from 'react';
 import { useIsFocused, usePathname } from 'expo-router';
@@ -93,15 +94,20 @@ export function useTaskAutoArchive({
       if (!snapshot) return;
       let hostTracksChanges = false;
       const readStatus = taskArchiveStatusForVisit(async () => {
-        const facts = await hostArchiveStatus(snapshot.invoke, snapshot.deviceId, sessionId, cards);
-        hostTracksChanges = facts.humanRevision !== undefined;
+        const facts = await hostArchiveStatus(snapshot.invoke, snapshot.deviceId, sessionId, hostTracksChanges ? [] : cards);
+        hostTracksChanges ||= facts.humanRevision !== undefined;
         return facts;
       }, continuedWithoutCard);
       taskAutoArchive.checkAfterLeave(
         sessionId,
         async (current) => {
-          const next = await autoArchiveLeftTask({ ...snapshot, readStatus, owner, current });
-          return hostTracksChanges ? next : undefined;
+          try {
+            const next = await autoArchiveLeftTask({ ...snapshot, readStatus, owner, current });
+            return hostTracksChanges ? next : undefined;
+          } catch (error) {
+            if (hostTracksChanges && isMobileAuthOwnerCurrent(owner) && isTransientRemoteError(error)) return 'waiting';
+            throw error;
+          }
         },
       );
     };
@@ -143,8 +149,13 @@ async function hostArchiveStatus(invoke: RemoteInvoke, deviceId: string, session
     if (status === 'disabled') return { status };
     if ((status === 'ready' || status === 'waiting') && typeof data?.humanRevision === 'string')
       return { status, humanRevision: data.humanRevision };
-  } catch {
-    // Older hosts support per-card reads only.
+    return { status: 'disabled' };
+  } catch (error) {
+    // Old hosts treat the task ID as a malformed card reference. Other failures
+    // must not downgrade a task-scoped check to a card snapshot.
+    const reason = formatRemoteError(error);
+    if (!reason.includes('NOT_FOUND') ||
+      (!reason.includes('Card does not exist') && !reason.includes('Task archive status unavailable'))) throw error;
   }
   for (const callId of cards) {
     try {
@@ -208,7 +219,9 @@ async function autoArchiveLeftTask({ session, deviceId, invoke, patchSession, t,
   if (bound.length > 0) return 'waiting';
   if (await hasComposerDraft(sessionId) || !ok()) return;
   if (!await worktreeConfirmedClean(invoke, deviceId, sessionId) || !ok()) return;
-  if (await readStatus() !== 'ready' || !ok()) return;
+  const confirmed = await readStatus();
+  if (confirmed === 'waiting' && stillAway() && current()?.status === 'active') return 'waiting';
+  if (confirmed !== 'ready' || !ok()) return;
   // 归档成功后任务会从手机的活跃列表里移走,所以撤销用归档前取到的任务快照,不再读列表。
   const target = current() ?? session;
   try {
