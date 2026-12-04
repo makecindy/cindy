@@ -225,7 +225,8 @@
       "complete": "已完成",
       "budgetLimited": "已達上限",
       "usageLimited": "用量受限",
-      "capacityLimited": "模型服務繁忙"
+      "capacityLimited": "模型服務繁忙",
+      "networkWaiting": "等待網路恢復"
     },
     "goalLabel": "目標",
     "goalObjectiveAccessibility": "目標內容",
@@ -250,7 +251,8 @@
     "enablePhotoPermission": "開啟照片權限",
     "enable": "去開啟",
     "icloudTimeout": "照片還在從 iCloud 下載，等待逾時。請檢查網路，稍後重試。",
-    "photoNotReadable": "這張照片暫時無法讀取（可能還沒從 iCloud 下載完成），請稍後重試。"
+    "photoNotReadable": "這張照片暫時無法讀取（可能還沒從 iCloud 下載完成），請稍後重試。",
+    "goalNetworkHint": "網路或 Proxy 暫時無法連線，恢復後會自動繼續目標"
   },
   "pluginSetup": {
     "remoteDesktop": "開啟桌面",

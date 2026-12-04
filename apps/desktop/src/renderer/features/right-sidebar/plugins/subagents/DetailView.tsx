@@ -44,6 +44,7 @@ import {
   resolveComposerEnterIntent,
   useComposerSendShortcutPreference,
 } from '@/hooks/useComposerSendShortcutPreference';
+import { isMultilineComposerText } from '@/components/new-chat/composerDocState';
 import { cn } from '@/lib/utils';
 import { ConversationStream } from './ConversationStream';
 import {
@@ -402,6 +403,9 @@ function TranscriptDetailView({
   const sendShortcutLabel = getComposerSendShortcutLabel(
     sendShortcutPreference,
     window.electronAPI?.platform,
+    sendShortcutPreference === 'smart'
+      ? { multiline: isMultilineComposerText(controlVoice.displayText) }
+      : undefined,
   );
   const controlActionBusy = controlBusy || stoppingVoice;
   const submitControl = async (action: SubagentControlIntent | undefined): Promise<void> => {
@@ -747,6 +751,10 @@ function TranscriptDetailView({
                     {
                       turnRunning: detail.status === 'running',
                       platform: window.electronAPI?.platform,
+                      multiline:
+                        event.key === 'Enter' &&
+                        sendShortcutPreference === 'smart' &&
+                        isMultilineComposerText(controlVoice.displayText),
                     },
                   );
                   if (intent === 'native' || intent === null) return;

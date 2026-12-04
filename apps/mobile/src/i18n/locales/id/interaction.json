@@ -225,7 +225,8 @@
       "complete": "Selesai",
       "budgetLimited": "Mencapai batas",
       "usageLimited": "Penggunaan dibatasi",
-      "capacityLimited": "Layanan model sibuk"
+      "capacityLimited": "Layanan model sibuk",
+      "networkWaiting": "Menunggu jaringan"
     },
     "goalLabel": "Tujuan",
     "goalObjectiveAccessibility": "Isi tujuan",
@@ -250,7 +251,8 @@
     "enablePhotoPermission": "Aktifkan izin foto",
     "enable": "Aktifkan",
     "icloudTimeout": "Foto masih diunduh dari iCloud dan waktu tunggunya habis. Periksa jaringan lalu coba lagi nanti.",
-    "photoNotReadable": "Foto ini belum bisa dibaca (mungkin belum selesai diunduh dari iCloud). Coba lagi nanti."
+    "photoNotReadable": "Foto ini belum bisa dibaca (mungkin belum selesai diunduh dari iCloud). Coba lagi nanti.",
+    "goalNetworkHint": "Jaringan atau proksi sedang tidak tersedia — tujuan akan dilanjutkan otomatis saat koneksi pulih"
   },
   "pluginSetup": {
     "remoteDesktop": "Buka desktop jarak jauh",

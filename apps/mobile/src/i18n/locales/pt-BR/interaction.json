@@ -225,7 +225,8 @@
       "complete": "Concluído",
       "budgetLimited": "Limite atingido",
       "usageLimited": "Uso limitado",
-      "capacityLimited": "Serviço do modelo ocupado"
+      "capacityLimited": "Serviço do modelo ocupado",
+      "networkWaiting": "Aguardando rede"
     },
     "goalLabel": "Objetivo",
     "goalObjectiveAccessibility": "Conteúdo do objetivo",
@@ -250,7 +251,8 @@
     "enablePhotoPermission": "Ativar acesso às fotos",
     "enable": "Ativar",
     "icloudTimeout": "A foto ainda está sendo baixada do iCloud e o tempo limite foi excedido. Verifique sua rede e tente novamente.",
-    "photoNotReadable": "Não é possível ler esta foto agora (talvez o download do iCloud ainda não tenha terminado). Tente novamente mais tarde."
+    "photoNotReadable": "Não é possível ler esta foto agora (talvez o download do iCloud ainda não tenha terminado). Tente novamente mais tarde.",
+    "goalNetworkHint": "A rede ou o proxy está temporariamente indisponível — o objetivo será retomado automaticamente ao reconectar"
   },
   "pluginSetup": {
     "remoteDesktop": "Abrir área de trabalho remota",

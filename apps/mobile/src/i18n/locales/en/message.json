@@ -377,6 +377,8 @@
     "clearError": "Clear Error",
     "usageLimitAutoContinueAt": "Continues automatically at {{time}}",
     "usageLimitAutoContinueCancel": "Cancel Auto-Continue",
+    "networkRecoveryAutoContinue": "Continues automatically when network returns",
+    "networkRecoveryRemoteDeviceAutoContinue": "Continues automatically when device reconnects",
     "noRetryContent": "No content is available to resend. Clear the error and enter your input again.",
     "piImageInputUnsupported": "Image input is not enabled for the current Pi model. Switch to a model that supports images. For a custom model, enable “Supports image input” in provider settings, then start a new Pi task.",
     "codexResumeNotReady": "Codex can't resume this task right now. Try again in a little while.",
@@ -454,6 +456,7 @@
       "failed": "Reconnect failed",
       "neutral": "Reconnect",
       "usageReset": "Usage reset, continued automatically",
+      "networkRecovered": "Network restored — continued automatically",
       "pending": "Reconnecting…",
       "continuingWithProgress": "Continuing automatically ({{attempt}}/{{total}})…",
       "pendingWithProgress": "Reconnecting {{attempt}}/{{total}}…",
@@ -490,7 +493,8 @@
     "learnFailed": "Skill learning couldn't start",
     "learnBusyBody": "A learning task is already running. Try again after it finishes.",
     "learnFailedBody": "Failed to start: {{detail}}",
-    "unknownError": "Unknown error"
+    "unknownError": "Unknown error",
+    "goalNetworkResumed": "Network restored — resuming the goal"
   },
   "queuePresentation": {
     "panel": {

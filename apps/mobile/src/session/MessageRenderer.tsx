@@ -10,7 +10,7 @@ import {
   PreviewFooter,
 } from "./PreviewChrome";
 import { RemoteAttachmentPreview } from "./RemoteAttachmentPreview";
-import { projectWorkTimeline, type WorkTimelineNode, segmentTeammateWork, summarizeTeammateWork, teammateWorkSummaryText } from '@cindy/maker-shared/work-activity-projection';
+import { pickLiveWorkPreview, projectWorkTimeline, type WorkTimelineNode, segmentTeammateWork, summarizeTeammateWork, teammateWorkSummaryText } from '@cindy/maker-shared/work-activity-projection';
 import { TeammateProcess, TeammateWorkSegment, useTeammateElapsedTitle } from './TeammateProcess';
 import { ProcessDisclosureViewport, useProcessDisclosureViewport } from './useProcessDisclosureViewport';
 import { VideoSitePreview } from './VideoSitePreview';
@@ -155,7 +155,7 @@ import {
 import { HighlightedCodeText } from './HighlightedCodeText';
 import { buildComposerTouchLayout } from '@/session/composerTouchLayout';
 import { useFoldableExpandedState } from '@/session/expandedBlockMemory';
-import { WorkTimelineHeading, WorkTimelineTrack, workStepLayout, workStepStatusKey } from './WorkTimeline';
+import { WorkStepText, WorkTimelineHeading, WorkTimelineTrack, workStepLayout, workStepStatusKey } from './WorkTimeline';
 import { CompactActivityIndicator, ToolActivityRow, toolActivityStyles } from './ToolActivityRow';
 import {
   joinChatQuoteTextSegments,
@@ -174,6 +174,7 @@ import {
   usesSystemActionMenu,
 } from '@/platform/chrome';
 import { MessageActionSheet } from '@/session/MessageActionSheet';
+import { playHaptic } from '@/platform/haptics';
 import { MessageUsageCost } from '@/session/MessageUsageCost';
 import { FailedSamplingNotice } from '@/session/FailedSamplingNotice';
 import { ModelMismatchNotice } from '@/session/ModelMismatchNotice';
@@ -422,7 +423,7 @@ import type { ContinuationInFlightProjectionCapability } from '@/session/types';
 import {
   mobileWorkActivityKey,
   projectMobileWorkActivities,
-  projectRecentMobileWorkActivities,
+  projectLiveMobileWorkActivities,
   type MobileProjectedToolActivity,
   sameMobileWorkToolActivity,
 } from '@/session/workActivityProjection';
@@ -482,7 +483,8 @@ import {
 } from '@/session/mobileMarkdownRenderMetrics';
 import { tokenizeInlineMath } from '@cindy/maker-shared/math-markdown';
 import type { RemoteTextFilePreviewResult } from '@/device-link/mobileMakerTransport';
-import { fontWeight, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
+import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
+import { fontWeight, lineHeight, motionDuration, radius, spacing, typeScale } from '@/theme/tokens';
 import { iconSize, iconStroke, monoFont, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { createReadingStyles } from '@/theme/useReadingStyles';
 import { useUserBubbleAppearance } from '@/theme/userBubblePreference';
@@ -3320,6 +3322,38 @@ export function MessageRenderer({
   // readingOlderRef 在事务开始与结束时都会伴随一次重渲染（loadingEarlier / 事务收尾的 state），
   // 这里在渲染期读取它足以让 prepend 那次数据提交带上锚定。
   const anchorVisibleRowsOnDataChange = isAwayFromBottom || readingOlderRef.current;
+  const listHeaderElement = useMemo(() => (
+    <>
+      {processLeadingSpace !== null && processLeadingSpace > 0 && <View style={{ height: processLeadingSpace }} />}
+      {conversationHeader}
+      {loadEarlierAction.visible ? (
+        <MessageListActionButton
+          accessibilityLabel={loadEarlierAction.accessibilityLabel}
+          disabled={loadEarlierAction.disabled}
+          onPress={handleLoadEarlierPress}
+          style={styles.loadEarlierButton}
+          testID="message.loadEarlierButton"
+        >
+          <Text style={styles.loadEarlierText}>{loadEarlierAction.label}</Text>
+        </MessageListActionButton>
+      ) : null}
+    </>
+  ), [
+    conversationHeader,
+    handleLoadEarlierPress,
+    loadEarlierAction.accessibilityLabel,
+    loadEarlierAction.disabled,
+    loadEarlierAction.label,
+    loadEarlierAction.visible,
+    processLeadingSpace,
+    styles.loadEarlierButton,
+    styles.loadEarlierText,
+  ]);
+  const listFooterElement = useMemo(() => (
+    (queueFooter || processViewport.footerHeight > 0
+      ? <>{queueFooter}{processViewport.footerHeight > 0 && <View style={{ height: processViewport.footerHeight }} />}</>
+      : null) ?? undefined
+  ), [processViewport.footerHeight, queueFooter]);
 
   return (
     // chat-text-quote:Provider 恒挂载(值可为 null),避免启用态翻转时整棵消息树
@@ -3345,7 +3379,7 @@ export function MessageRenderer({
         importantForAccessibility={listRevealed ? 'auto' : 'no-hide-descendants'}>
       <LegendList
         keyboardShouldPersistTaps="handled"
-        keyboardDismissMode={inlineEditorCount > 0 ? 'none' : 'on-drag'}
+        keyboardDismissMode={inlineEditorCount > 0 ? 'none' : Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
         // 与 main 一致：每个任务用完整历史重挂；首次命令式落底在 opacity 遮罩下完成。
         key={scrollResetKey}
         data={listData}
@@ -3385,23 +3419,8 @@ export function MessageRenderer({
                         <EmptyMessages testID={emptyTestID} copy={emptyMessage} />
                       )
                     }
-        ListHeaderComponent={<>
-          {processLeadingSpace !== null && processLeadingSpace > 0 && <View style={{ height: processLeadingSpace }} />}
-          {conversationHeader}
-          {loadEarlierAction.visible ? (
-            <MessageListActionButton
-              accessibilityLabel={loadEarlierAction.accessibilityLabel}
-              disabled={loadEarlierAction.disabled}
-              onPress={handleLoadEarlierPress}
-              style={styles.loadEarlierButton}
-              testID="message.loadEarlierButton"
-            >
-              <Text style={styles.loadEarlierText}>{loadEarlierAction.label}</Text>
-            </MessageListActionButton>
-          ) : null}
-        </>}
-        ListFooterComponent={(queueFooter || processViewport.footerHeight > 0
-          ? <>{queueFooter}{processViewport.footerHeight > 0 && <View style={{ height: processViewport.footerHeight }} />}</> : null) ?? undefined}
+        ListHeaderComponent={listHeaderElement}
+        ListFooterComponent={listFooterElement}
         onLayout={handleListLayout}
         onMetricsChange={handleListMetricsChange}
         onContentSizeChange={handleContentSize}
@@ -3726,8 +3745,8 @@ const RenderItemView = memo(function RenderItemView({
   const entering = localSendAt !== null
     ? (
       <CompanionEntering key={item.key} id={item.key} createdAt={localSendAt} kind="send">{aligned}</CompanionEntering>
-    ) : actions.companion && item.type === 'message' && !item.message.systemCardType
-    && (item.message.kind === 'user' || item.message.kind === 'assistant')
+    ) : item.type === 'message' && !item.message.systemCardType
+    && (item.message.kind === 'assistant' || (actions.companion && item.message.kind === 'user'))
     ? (
       <CompanionEntering
         key={item.key}
@@ -4292,6 +4311,7 @@ function MessageBubble({
   copyOwnerRef.current = clientId;
   const copyMessage = useCallback(() => {
     if (!canCopy || copyState === 'copying') return;
+    playHaptic('selection');
     setCopyState('copying');
     const owner = clientId;
     void copyMessageText(copyText).then((status) => {
@@ -4361,6 +4381,7 @@ function MessageBubble({
     actions.onCopyMessageLink?.(clientId);
   }, [actions, clientId, copyText, selectControlAction]);
   const openMessageActionMenu = useCallback(() => {
+    playHaptic('selection');
     if (usesSystemActionMenu()) {
       const disabled = actionBusy
         ? new Set<MobileMessageMenuActionId>(['edit', 'rewind', 'delete'])
@@ -5688,7 +5709,9 @@ function WorkGroupCard({
   const companionWorkingLabel = useContext(CompanionChatContext).working;
   const [rememberedExpanded, toggleExpanded] = useFoldableExpandedState(item.key, false);
   const expanded = item.deferred?.setVisible ? rememberedExpanded : (item.deferred?.expanded ?? rememberedExpanded);
-  const lines = isStreaming ? item.deferred?.lines : undefined;
+  // A Host older than the three-line preview sends up to five lines; show the rows a current Host would.
+  const hostLines = isStreaming ? item.deferred?.lines : undefined;
+  const lines = useMemo(() => hostLines && pickLiveWorkPreview(hostLines), [hostLines]);
   const lineMode = lines !== undefined;
   const deferredRef = useRef(item.deferred);
   deferredRef.current = item.deferred;
@@ -5703,7 +5726,7 @@ function WorkGroupCard({
   }), [actions.screenWidth, header.summaryCount]);
   const contentLayout = useMemo(() => buildMessageContentLayout({ screenWidth: actions.screenWidth }), [actions.screenWidth]);
   const liveActivities = useMemo(() => isStreaming && !lineMode
-    ? projectRecentMobileWorkActivities(item.children, true, 5) : [], [item.children, isStreaming, lineMode]);
+    ? projectLiveMobileWorkActivities(item.children, true) : [], [item.children, isStreaming, lineMode]);
   // The outer group already occupies the reply column. Keep companion actions,
   // but neither repeat its portrait nor indent nested work groups a second time.
   const childActions = useMemo(() => actions.companion && actions.companionAvatar
@@ -5866,10 +5889,10 @@ const WorkLineRow = memo(function WorkLineRow({
       style={({ pressed }) => [styles.toolRowHeader, workStepLayout.header, pressed && styles.pressed]}
       testID="message.workLine"
     >
-      <Text numberOfLines={1} style={[styles.toolName, workStepLayout.label,
-        line.kind === 'thinking' && styles.italicText, node?.live && { color: colors.textPrimary }]}>
+      <WorkStepText live={node?.live === true} numberOfLines={1} boxStyle={workStepLayout.label}
+        style={[styles.toolName, line.kind === 'thinking' && styles.italicText]}>
         {line.kind === 'thinking' ? <ThinkingInlineText content={label} /> : label}
-      </Text>
+      </WorkStepText>
       {line.kind === 'tool' && line.repeatCount && line.repeatCount > 1 ? (
         <Text style={styles.toolInputActionText}>×{line.repeatCount}</Text>
       ) : null}
@@ -5965,12 +5988,13 @@ const ExpandedWorkThinkingRow = memo(function ExpandedWorkThinkingRow({
         <Sparkles color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
       </View>}
       <View style={node ? workStepLayout.label : styles.workThinkingText}>
-        <Text
+        <WorkStepText
+          live={node?.live === true}
           numberOfLines={expanded ? undefined : 1}
-          style={[styles.workActivityText, styles.italicText, node?.live && { color: colors.textPrimary }]}
+          style={[styles.workActivityText, styles.italicText]}
         >
           <ThinkingInlineText content={rawContent || t('message.renderer.thinkingNoContent')} />
-        </Text>
+        </WorkStepText>
         {!expanded ? (
           <View
             accessibilityElementsHidden
@@ -6078,6 +6102,26 @@ function SubagentCard({
   );
 }
 
+function FoldBodyReveal({ children, style }: { children: ReactNode; style: StyleProp<ViewStyle> }) {
+  const reduceMotion = useReduceMotionEnabled();
+  const opacity = useRef(new Animated.Value(reduceMotion === false ? 0 : 1)).current;
+  useEffect(() => {
+    if (reduceMotion !== false) {
+      opacity.setValue(1);
+      return;
+    }
+    const anim = Animated.timing(opacity, {
+      duration: motionDuration.fast,
+      easing: Easing.out(Easing.quad),
+      toValue: 1,
+      useNativeDriver: true,
+    });
+    anim.start();
+    return () => anim.stop();
+  }, [opacity, reduceMotion]);
+  return <Animated.View style={[style, { opacity }]}>{children}</Animated.View>;
+}
+
 function FoldablePanel({
   blockId,
   title,
@@ -6137,8 +6181,12 @@ function FoldablePanel({
     [setRecycledLocalExpanded],
   );
   const expanded = controlledExpanded ?? localExpanded;
-  const toggleExpanded = onControlledToggle
+  const rawToggleExpanded = onControlledToggle
     ?? (blockId ? toggleRememberedExpanded : toggleLocalExpanded);
+  const toggleExpanded = useCallback(() => {
+    playHaptic('selection');
+    rawToggleExpanded();
+  }, [rawToggleExpanded]);
   const headerLayoutStyle = variant === 'plain'
     ? styles.foldHeaderPlain
     : {
@@ -6185,7 +6233,7 @@ function FoldablePanel({
       </FoldableHeaderButton>
       {footer}
       {expanded ? (
-        <View style={[
+        <FoldBodyReveal style={[
           styles.foldBody,
           variant === 'plain'
             ? styles.foldBodyPlain
@@ -6195,7 +6243,7 @@ function FoldablePanel({
             },
         ]}>
           {children}
-        </View>
+        </FoldBodyReveal>
       ) : collapsedBody ? (
         <View style={[
           styles.foldBody,
@@ -6505,6 +6553,8 @@ function MobileAutoResumeActionRow({
     ? t('chat.geminiRateLimit.retried')
     : info.usageLimitReset
     ? t('message.systemCard.autoResume.usageReset')
+    : info.networkRecovery
+    ? t('message.systemCard.autoResume.networkRecovered')
     : state === 'live'
     ? hasProgress
       ? t(reconnectStalled ? 'message.systemCard.autoResume.continuingWithProgress' : 'message.systemCard.autoResume.pendingWithProgress', {
@@ -8556,6 +8606,7 @@ export function MessagePayloadModal({
   const copyPayload = useCallback(() => {
     const text = payloadSummary?.copyableText ?? '';
     if (!text.trim() || payloadCopyState === 'copying') return;
+    playHaptic('selection');
     const seq = ++payloadCopySeqRef.current;
     setPayloadCopyState('copying');
     void writeClipboardText(text)

@@ -225,7 +225,8 @@
       "complete": "Completed",
       "budgetLimited": "Limit reached",
       "usageLimited": "Usage limited",
-      "capacityLimited": "Model service busy"
+      "capacityLimited": "Model service busy",
+      "networkWaiting": "Waiting for network"
     },
     "goalLabel": "Goal",
     "goalObjectiveAccessibility": "Goal content",
@@ -250,7 +251,8 @@
     "enablePhotoPermission": "Turn on photo access",
     "enable": "Turn on",
     "icloudTimeout": "The photo is still downloading from iCloud and timed out. Check your network and retry.",
-    "photoNotReadable": "This photo can't be read right now (it may not have finished downloading from iCloud). Try again later."
+    "photoNotReadable": "This photo can't be read right now (it may not have finished downloading from iCloud). Try again later.",
+    "goalNetworkHint": "Network or proxy is temporarily unavailable — the goal will resume automatically once connected"
   },
   "pluginSetup": {
     "remoteDesktop": "Open Desktop",
