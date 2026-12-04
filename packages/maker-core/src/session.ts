@@ -792,24 +792,31 @@ export class Session {
       isLateAnswer: (generation) => generation !== this.turnGeneration || !this.handle.isTurnRunning?.()
         || !this.capabilities.sameTurnSteer.supported,
       resolve: (request) => this.interactionListener!(request),
-      deliver: async (text, signal, requestId, displayText, origin, attachments) => {
+      deliver: async (text, signal, requestId, displayText, origin, autoReviewText, attachments) => {
         if (this.asyncQuestionAnswerDispatcher) {
           return attachments?.length
             ? this.asyncQuestionAnswerDispatcher(text, signal, requestId, displayText, origin, attachments)
             : this.asyncQuestionAnswerDispatcher(text, signal, requestId, displayText, origin);
         }
-        const options = { signal, [ASYNC_QUESTION_ANSWER]: true as const };
-        const payload: UserMessage | string = attachments?.length
+        const imageBlocks = (attachments ?? []).map((img) => ({
+          type: 'image' as const,
+          path: img.url || img.path,
+          mimeType: img.mimeType,
+          ...(img.pathOrigin ? { pathOrigin: img.pathOrigin } : {}),
+        }));
+        const options = {
+          signal,
+          [ASYNC_QUESTION_ANSWER]: true as const,
+          [AUTO_REVIEW_SOURCE_CONTENT]: imageBlocks.length
+            ? [...(autoReviewText ? [{ type: 'text' as const, text: autoReviewText }] : []), ...imageBlocks]
+            : autoReviewText,
+        };
+        const payload: UserMessage | string = imageBlocks.length
           ? {
               type: 'user',
               content: [
                 ...(text ? [{ type: 'text' as const, text }] : []),
-                ...attachments.map((img) => ({
-                  type: 'image' as const,
-                  path: img.url || img.path,
-                  mimeType: img.mimeType,
-                  ...(img.pathOrigin ? { pathOrigin: img.pathOrigin } : {}),
-                })),
+                ...imageBlocks,
               ],
             }
           : text;

@@ -314,6 +314,7 @@
     "rateHistory": "生成速度之史",
     "outputTotal": "累出",
     "observedPeak": "峰值",
+    "thinkingShare": "思占所出",
     "tokenRateUnit": "tok/s",
     "tokenRateDescription": "近一段之生成速度，不计工具之行与等候。",
     "networkReconnecting": "方重连…",

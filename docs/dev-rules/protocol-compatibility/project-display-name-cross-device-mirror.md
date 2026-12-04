@@ -1,5 +1,9 @@
 # 项目显示名的跨设备镜像
 
+## 创建前检查同名文件夹（settingsVersion 8）
+
+v8 控制端在提交自动创建的本地文件夹前，通过现有 `sidebar-settings:get-project-aliases` 读取一次，带可选 `{ previewName }`。主机自行取得创建根目录并净化名称，只检查对应名称和连续编号项的元数据，返回 `folderAvailability` 的 `requestedPath`、`existingKind` 和 `availablePath`。该结果不产生目录授权。旧端不带参数，旧主机沿用 v7 自动编号；无新增 relay 消息或服务端调用。实际创建仍原子分配并以回执为准。
+
 ## 项目目录与创建（settingsVersion 6 / 7）
 
 v6 的快照增加 `directories`，组合保存支持 `profile.directories`（省略保留，空数组撤销）与 `create: true` 注册已有目录。

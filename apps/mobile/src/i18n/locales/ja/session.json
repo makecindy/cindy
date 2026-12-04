@@ -314,6 +314,7 @@
     "rateHistory": "生成速度の推移",
     "outputTotal": "累計出力",
     "observedPeak": "ピーク",
+    "thinkingShare": "推論の割合",
     "tokenRateUnit": "tok/s",
     "tokenRateDescription": "直近の生成区間の速度。ツール実行と待機は除きます。",
     "networkReconnecting": "再接続中…",

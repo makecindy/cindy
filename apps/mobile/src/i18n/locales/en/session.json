@@ -314,6 +314,7 @@
     "rateHistory": "Generation speed history",
     "outputTotal": "Output",
     "observedPeak": "Peak",
+    "thinkingShare": "Reasoning",
     "tokenRateUnit": "tok/s",
     "tokenRateDescription": "Latest generation interval. Excludes tools and waits.",
     "networkReconnecting": "Reconnecting…",

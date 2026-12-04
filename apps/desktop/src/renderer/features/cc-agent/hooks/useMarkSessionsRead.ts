@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 
 import { refreshPendingAlerts } from '@/hooks/usePendingAlertAttention';
 import { createLogger } from '@/lib/logger';
+import { invalidateLocalSessionReadFlight } from '@/lib/localSessionReadFlight';
 import { clearSessionAttentionMany } from '@/lib/sessionAttentionStore';
 import { invalidateSessionScrollBookmark } from '@/lib/sessionScrollStore';
 import { toast } from '@/lib/toast';
@@ -22,12 +23,15 @@ export function useMarkSessionsRead() {
       // 清除（对错误提醒同样生效），并经既有已读回执桥接到所属电脑。
       clearSessionAttentionMany([...sessionIds], deviceId ? { intent: 'explicit' } : undefined);
       if (!deviceId) {
+        for (const id of sessionIds) invalidateLocalSessionReadFlight(id);
         try {
           const { processed, failed } =
             await window.electronAPI.localDb.sessions.dismissPendingAlerts([...sessionIds]);
+          for (const id of sessionIds) invalidateLocalSessionReadFlight(id);
           clearSessionAttentionMany(processed, { intent: 'explicit' });
           if (failed.length > 0) log.warn('some pending alerts were not dismissed', failed);
         } catch (e) {
+          for (const id of sessionIds) invalidateLocalSessionReadFlight(id);
           log.warn('dismiss pending alerts failed', e);
         }
         void refreshPendingAlerts();

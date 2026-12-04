@@ -314,6 +314,7 @@
     "rateHistory": "Verlauf der Generierungsgeschwindigkeit",
     "outputTotal": "Ausgabe",
     "observedPeak": "Spitzenwert",
+    "thinkingShare": "Denkanteil",
     "tokenRateUnit": "tok/s",
     "tokenRateDescription": "Letztes Generierungsintervall. Ohne Tools und Wartezeiten.",
     "networkReconnecting": "Verbindung wird wiederhergestellt…",

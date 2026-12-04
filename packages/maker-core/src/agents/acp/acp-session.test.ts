@@ -36,11 +36,14 @@ import {
   ACP_IN_TURN_TEXT_IDLE_MS,
   AcpAccountError,
   AcpAuthRequiredError,
+  AcpModelCatalogUnavailableError,
+  AcpNetworkError,
   AcpResumeUnavailableError,
   openAcpSession,
   type AcpSession,
   type OpenAcpSessionOptions,
 } from './session.js';
+import { isNetworkishErrorMessage } from '../shared/network-error.js';
 import { asRecord, type AcpRecord } from './protocol.js';
 import { AcpAgent, acpMcpServersFromBridge, type AcpAgentDeps } from './acp-agent.js';
 import {
@@ -461,6 +464,165 @@ describe('openAcpSession handshake', () => {
     expect(failure).toBeInstanceOf(AcpAccountError);
     expect((failure as AcpAccountError).message).toMatch(/^\[SUBSCRIPTION_ACCOUNT_LIMITED\]/);
     expect((failure as AcpAccountError).signals).toEqual({ usageLimit: true, usageResetAt: 1_900_000_000_000 });
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：openAcpSession / AcpAgent.startSession 在 session/new 与 session/resume 遇到网络或代理错误时抛出 AcpNetworkError（而非 AcpAccountError 或 AcpResumeUnavailableError），并脱敏 proxy 凭据、立即收尾进程。
+  // - 规则依据：docs/dev-rules/protocol-compatibility/plugin-harnesses.md「引擎账号」错误类型（2026-12-04 追加 network-error）。
+  // - 现有覆盖缺口：此前仅覆盖 usage-limit / auth-required / overloaded；session/resume 遇连接失败会被误包成 AcpResumeUnavailableError。
+  // - 最小失败输入与 tier：unit，session/new 或 session/resume 返回带 _meta.cindy.kind='network-error' 或 ECONNREFUSED 的 JSON-RPC 错误。
+  it.each([
+    {
+      name: 'session/new with classified proxy error redacts userinfo in both proxy and message and avoids account cooling',
+      method: 'session/new' as const,
+      caps: {},
+      openOpts: {},
+      rpcError: Object.assign(new Error("connect ECONNREFUSED http://alice:se'cret@127.0.0.1:54620"), {
+        code: -32603,
+        data: { _meta: { cindy: { kind: 'network-error', proxy: 'http://alice:secret@127.0.0.1:54620/path' } } },
+      }),
+      expectClass: AcpNetworkError,
+      expectProxy: 'http://127.0.0.1:54620',
+      expectNetworkish: true,
+      forbidWords: ['alice', "se'cret"],
+    },
+    {
+      name: 'session/new strips account/policy keywords (HTTP 407 / quota / overload) from network-error detail',
+      method: 'session/new' as const,
+      caps: {},
+      openOpts: {},
+      rpcError: Object.assign(new Error('Proxy Authentication Required: unauthorized quota currently overloaded'), {
+        code: -32603,
+        data: { _meta: { cindy: { kind: 'network-error', proxy: 'socks5://alice:secret@127.0.0.1:1080' } } },
+      }),
+      expectClass: AcpNetworkError,
+      expectProxy: 'socks5://127.0.0.1:1080',
+      expectNetworkish: true,
+      forbidWords: ['authentication', 'unauthorized', 'quota', 'overloaded'],
+    },
+    {
+      name: 'session/new accepts IPv6 proxy and drops invalid opaque/port-0 proxy values',
+      method: 'session/new' as const,
+      caps: {},
+      openOpts: {},
+      rpcError: Object.assign(new Error('proxy unreachable'), {
+        code: -32603,
+        data: { _meta: { cindy: { kind: 'network-error', proxy: 'socks5://unauthorized,quota:1080' } } },
+      }),
+      expectClass: AcpNetworkError,
+      expectProxy: undefined,
+      expectNoProxy: true,
+      expectNetworkish: true,
+      forbidWords: ['unauthorized', 'quota'],
+    },
+    {
+      name: 'session/new preserves valid IPv6 authority proxy',
+      method: 'session/new' as const,
+      caps: {},
+      openOpts: {},
+      rpcError: Object.assign(new Error('connect ECONNREFUSED [::1]:54620'), {
+        code: -32603,
+        data: { _meta: { cindy: { kind: 'network-error', proxy: '[::1]:54620' } } },
+      }),
+      expectClass: AcpNetworkError,
+      expectProxy: '[::1]:54620',
+      expectNetworkish: true,
+    },
+    {
+      name: 'session/new rejects port 0 proxy value cleanly',
+      method: 'session/new' as const,
+      caps: {},
+      openOpts: {},
+      rpcError: Object.assign(new Error('proxy connect failed'), {
+        code: -32603,
+        data: { _meta: { cindy: { kind: 'network-error', proxy: '127.0.0.1:0' } } },
+      }),
+      expectClass: AcpNetworkError,
+      expectProxy: undefined,
+      expectNoProxy: true,
+      expectNetworkish: true,
+    },
+    {
+      name: 'session/resume with classified network-error does not misreport AcpResumeUnavailableError',
+      method: 'session/resume' as const,
+      caps: { sessionCapabilities: { resume: {} } },
+      openOpts: { resumeSessionId: 'old-1' },
+      rpcError: Object.assign(new Error('Antigravity could not load available models: upstream unreachable via outbound proxy 127.0.0.1:54620 (connect ECONNREFUSED 127.0.0.1:54620).'), {
+        code: -32603,
+        data: { _meta: { cindy: { kind: 'network-error', proxy: '127.0.0.1:54620' } } },
+      }),
+      expectClass: AcpNetworkError,
+      expectProxy: '127.0.0.1:54620',
+      expectNetworkish: true,
+    },
+    {
+      name: 'session/resume with raw ECONNREFUSED preserves connectivity failure instead of AcpResumeUnavailableError',
+      method: 'session/resume' as const,
+      caps: { sessionCapabilities: { resume: {} } },
+      openOpts: { resumeSessionId: 'old-1' },
+      rpcError: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:54620'), { code: -32603 }),
+      expectClass: Error,
+      expectProxy: undefined,
+      expectNetworkish: true,
+    },
+    {
+      name: 'session/resume with non-network failure still throws AcpResumeUnavailableError',
+      method: 'session/resume' as const,
+      caps: { sessionCapabilities: { resume: {} } },
+      openOpts: { resumeSessionId: 'old-1' },
+      rpcError: Object.assign(new Error('session not found'), { code: -32002 }),
+      expectClass: AcpResumeUnavailableError,
+      expectProxy: undefined,
+      expectNetworkish: false,
+    },
+  ])('handles connectivity errors on session open: $name', async ({ method, caps, openOpts, rpcError, expectClass, expectProxy, expectNoProxy, expectNetworkish, forbidWords }) => {
+    const agent = createFakeAgent({
+      agentCapabilities: caps,
+      handlers: { [method]: () => { throw rpcError; } },
+    });
+    const failure = await openAcpSession({
+      transport: agent.transport, cwd: '/w', clientInfo: { name: 'c', version: '1' }, ...openOpts,
+    }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(expectClass);
+    expect(failure).not.toBeInstanceOf(AcpAccountError);
+    if (expectClass !== AcpResumeUnavailableError) {
+      expect(failure).not.toBeInstanceOf(AcpResumeUnavailableError);
+    }
+    const message = (failure as Error).message;
+    expect(message).not.toContain('secret');
+    expect(message).not.toContain('alice');
+    for (const word of forbidWords ?? []) {
+      expect(message.toLowerCase()).not.toContain(word);
+    }
+    if (expectProxy !== undefined) {
+      expect((failure as AcpNetworkError).proxy).toBe(expectProxy);
+      expect(message).toContain(expectProxy);
+    }
+    if (expectNoProxy) {
+      expect((failure as AcpNetworkError).proxy).toBeUndefined();
+    }
+    expect(isNetworkishErrorMessage(message)).toBe(expectNetworkish);
+    expect(agent.closedByClient).toBe(true);
+  });
+
+  it('closes transport eagerly and wraps AcpNetworkError in AgentStartupStoppedError on AcpAgent.startSession', async () => {
+    const agent = createFakeAgent({
+      handlers: {
+        'session/new': () => {
+          throw Object.assign(new Error('Antigravity could not load available models: upstream unreachable via outbound proxy 127.0.0.1:54620 (connect ECONNREFUSED 127.0.0.1:54620).'), {
+            code: -32603,
+            data: { _meta: { cindy: { kind: 'network-error', proxy: '127.0.0.1:54620' } } },
+          });
+        },
+      },
+    });
+    const failure = await createAcpAgent(() => agent.transport).startSession({
+      workingDir: '/w', model: 'gemini-4-neon', providerId: 'acp-plugin:agy:agy',
+    }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(AgentStartupStoppedError);
+    expect((failure as AgentStartupStoppedError).cause).toBeInstanceOf(AcpNetworkError);
+    expect(isNetworkishErrorMessage((failure as Error).message)).toBe(true);
+    expect(agent.closedByClient).toBe(true);
   });
 
   it('refuses to silently start fresh when the agent cannot resume', async () => {
@@ -1678,15 +1840,66 @@ describe('AcpSession stop and failure', () => {
       expected: { reason: 'acp-overloaded', message: 'upstream busy', errorStatus: 529 },
     },
     { kind: 'auth-required', message: 'upstream said no', expected: { reason: 'acp-auth-required' } },
+    {
+      kind: 'network-error',
+      proxy: '127.0.0.1:54620',
+      message: 'proxy connect refused',
+      expected: { reason: 'acp-request-failed', message: 'upstream unreachable via outbound proxy 127.0.0.1:54620' },
+      forbidAccountSignals: true,
+    },
+    {
+      kind: 'network-error',
+      proxy: '127.0.0.1:54620',
+      message: 'Antigravity could not load available models: upstream unreachable via outbound proxy 127.0.0.1:54620 (connect ECONNREFUSED 127.0.0.1:54620).',
+      expected: {
+        reason: 'acp-request-failed',
+        message: 'upstream unreachable via outbound proxy 127.0.0.1:54620 (ECONNREFUSED)',
+      },
+      forbidAccountSignals: true,
+    },
+    {
+      kind: 'network-error',
+      proxy: 'http://alice:secret@127.0.0.1:54620',
+      message: 'Post "http://alice:secret@127.0.0.1:54620": Proxy Authentication Required (unauthorized quota)',
+      expected: {
+        reason: 'acp-request-failed',
+        message: 'upstream unreachable via outbound proxy http://127.0.0.1:54620',
+      },
+      forbidAccountSignals: true,
+    },
+    {
+      kind: 'network-error',
+      proxy: 'http://quota.proxy.example:8080',
+      message: 'proxy connect failed',
+      expected: { reason: 'acp-request-failed', message: 'upstream unreachable via outbound proxy' },
+      forbidAccountSignals: true,
+    },
+    {
+      kind: 'network-error',
+      proxy: '[::1]:54620',
+      message: "connect ECONNREFUSED http://alice:se'cret@127.0.0.1:54620 (HTTP 401)",
+      expected: { reason: 'acp-request-failed', message: 'upstream unreachable via outbound proxy [::1]:54620 (ECONNREFUSED)' },
+      forbidAccountSignals: true,
+    },
     { kind: 'something-new', message: 'upstream said no', expected: { reason: 'acp-request-failed' } },
-  ])('reports a turn the agent classified as $kind with failure fields Cindy understands', async ({ kind, resetsAt, message, expected }) => {
+  ])('reports a turn the agent classified as $kind with failure fields Cindy understands', async ({ kind, resetsAt, proxy, message, expected, forbidAccountSignals }) => {
     const agent = createFakeAgent();
     const { session, events } = await open(agent);
     await session.send({ type: 'user', content: 'go' });
     await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
-    agent.prompts[0]!.settle.reject(Object.assign(new Error(message), { code: -32603, data: { _meta: { cindy: { kind, ...(resetsAt ? { resetsAt } : {}) } } } }));
+    agent.prompts[0]!.settle.reject(Object.assign(new Error(message), {
+      code: -32603,
+      data: { _meta: { cindy: { kind, ...(resetsAt ? { resetsAt } : {}), ...(proxy ? { proxy } : {}) } } },
+    }));
     await vi.waitFor(() => expect(events.at(-1)?.type).toBe('error'));
-    expect(events.at(-1)?.data).toMatchObject({ isTerminal: true, ...expected });
+    const data = events.at(-1)?.data as Record<string, unknown>;
+    expect(data).toMatchObject({ isTerminal: true, ...expected });
+    if (forbidAccountSignals) {
+      expect(data.usageLimit).toBeUndefined();
+      expect(data.errorStatus).toBeUndefined();
+      expect(String(data.message)).not.toContain('secret');
+      expect(isNetworkishErrorMessage(String(data.message))).toBe(true);
+    }
   });
 
   it('close() ends a running turn, closes the agent session and waits for the endpoint', async () => {
@@ -1840,6 +2053,38 @@ describe('AcpSession model and effort', () => {
     const { session } = await open(agent, { model: 'retired-model' });
     expect(session.model).toBe('v4-flash');
     expect(agent.methods()).toEqual(['initialize', 'session/new']);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：openAcpSession / AcpAgent.startSession 在新建会话显式指定模型却拿不到任何模型选项且无默认模型时立即以 AcpModelCatalogUnavailableError 失败并关闭进程，不再静默放行到 session/prompt 撞出底层 "plan model not specified"；default / 空模型与 session/resume 省略 configOptions 仍正常放行。
+  // - 规则依据：2026-12-04 真实事故复盘（断网/代理不可达导致 agy session/new 无 model 选项，applyInitialSelection 吞错后发 prompt 报误导性错误）。
+  // - 现有覆盖缺口：此前仅有「代理已有默认模型时旧模型下架回退默认」用例，未覆盖「无任何可用模型且无默认模型」场景。
+  // - 最小失败输入与 tier：unit，session/new 返回空 configOptions 或 options: [] 且传入 model: 'gemini-4-neon'。
+  it.each([
+    { name: 'no model option in session/new', config: [] },
+    { name: 'empty model options and empty currentValue', config: [{ id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: '', options: [] }] },
+  ])('fails fast with AcpModelCatalogUnavailableError when explicit model requested and $name', async ({ config }) => {
+    const agent = createFakeAgent({ configOptions: config });
+    const failure = await createAcpAgent(() => agent.transport).startSession({
+      workingDir: '/w', model: 'gemini-4-neon', providerId: 'acp-plugin:agy:agy',
+    }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(AgentStartupStoppedError);
+    expect((failure as AgentStartupStoppedError).cause).toBeInstanceOf(AcpModelCatalogUnavailableError);
+    expect((failure as Error).message).toContain('gemini-4-neon');
+    expect(isNetworkishErrorMessage((failure as Error).message)).toBe(true);
+    expect(agent.prompts).toHaveLength(0);
+    expect(agent.closedByClient).toBe(true);
+  });
+
+  it.each([
+    { name: 'default model on session/new without model option', caps: {}, handlers: undefined, openOpts: { model: 'default' } },
+    { name: 'whitespace-only model on session/new without model option', caps: {}, handlers: undefined, openOpts: { model: '   ' } },
+    { name: 'explicit model on session/resume omitting configOptions', caps: { sessionCapabilities: { resume: {} } }, handlers: { 'session/resume': () => ({}) }, openOpts: { resumeSessionId: 'old-1', model: 'gemini-4-neon' } },
+  ])('still opens cleanly for $name', async ({ caps, handlers, openOpts }) => {
+    const agent = createFakeAgent({ agentCapabilities: caps, configOptions: [], ...(handlers ? { handlers } : {}) });
+    const { session } = await open(agent, openOpts);
+    expect(session.model).toBe('');
+    await session.close();
   });
 });
 
