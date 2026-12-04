@@ -991,6 +991,7 @@ interface MarkdownBlocks {
   boundaries: Set<number>;
   prefixes: Map<number, MarkdownLinePrefix>;
   code: Array<{ start: number; end: number; block: boolean }>;
+  opaque: Array<{ start: number; end: number }>;
   emptyItems: Array<{ start: number; end: number }>;
 }
 
@@ -1463,12 +1464,16 @@ function startsMarkdownBlock(content: string, setext = false): boolean {
     Boolean(fence && isMarkdownFenceOpener(fence[1], fence[2]));
 }
 
-function scanMarkdownBlocks(text: string): MarkdownBlocks {
+function scanMarkdownBlocks(text: string, definitions?: MarkdownBlocks["opaque"]): MarkdownBlocks {
   const boundaries = new Set<number>();
   const prefixes: MarkdownBlocks["prefixes"] = new Map();
   const code: MarkdownBlocks["code"] = [];
+  const opaque: MarkdownBlocks["opaque"] = definitions?.slice() ?? [];
+  const referenceLines: Array<{ start: number; end: number; content: string; eligible: boolean }> = [];
+  let definitionIndex = 0;
   const emptyItems: MarkdownBlocks["emptyItems"] = [];
   let fence: { start: number; marker: string; length: number; quoteDepth: number; listDepth: number } | undefined;
+  let rawHtml: { start: number; closer: RegExp; quoteDepth: number; listDepth: number } | undefined;
   let previous: { content: string; quoteDepth: number; listDepth: number; indentedCode: boolean; block: boolean } | undefined;
   const lists: Array<{ indent: number; markerColumn: number; marker: string; kind: string; quoteDepth: number; quoteColumn: number }> = [];
   let pendingEmpty: { span: MarkdownBlocks["emptyItems"][number]; depth: number; frame: (typeof lists)[number] } | undefined;
@@ -1526,6 +1531,12 @@ function scanMarkdownBlocks(text: string): MarkdownBlocks {
   };
   for (const line of text.matchAll(/[^\n]*(?:\n|$)/g)) {
     if (!line[0]) continue;
+    const referenceLine = { start: line.index, end: line.index + line[0].length,
+      content: line[0].replace(/\r\n?$/, "\n"), eligible: false };
+    if (!definitions) referenceLines.push(referenceLine);
+    while (definitions?.[definitionIndex] && definitions[definitionIndex].end <= line.index) definitionIndex += 1;
+    const definition = definitions?.[definitionIndex];
+    if (definition && definition.start < line.index && line.index < definition.end) continue;
     const lineText = expandMarkdownTabs(line[0]);
     const quote = lineText.match(/^(?: {0,3}>[ \t]?)+/)?.[0] ?? "";
     quoteColumns = [0];
@@ -1555,6 +1566,23 @@ function scanMarkdownBlocks(text: string): MarkdownBlocks {
           code.push({ start: fence.start, end: line.index + line[0].length, block: true });
           fence = undefined;
           // The next line follows a completed block, not a paragraph.
+          previous = { content: "", quoteDepth: physical.depth, listDepth: lists.length, indentedCode: false, block: true };
+        }
+        continue;
+      }
+    }
+    if (rawHtml) {
+      if (physical.depth < rawHtml.quoteDepth ||
+        (content.trim() && matchedListCount(contentColumn, physical.depth) < rawHtml.listDepth)) {
+        opaque.push({ start: rawHtml.start, end: line.index });
+        rawHtml = undefined;
+        previous = undefined;
+        boundaries.add(line.index - 1);
+        lists.length = matchedListCount(contentColumn, physical.depth);
+      } else {
+        if (rawHtml.closer.test(content)) {
+          opaque.push({ start: rawHtml.start, end: line.index + line[0].length });
+          rawHtml = undefined;
           previous = { content: "", quoteDepth: physical.depth, listDepth: lists.length, indentedCode: false, block: true };
         }
         continue;
@@ -1611,6 +1639,11 @@ function scanMarkdownBlocks(text: string): MarkdownBlocks {
       content = content.slice(item.length);
       startsList = true;
     }
+    if (definition?.start === line.index) {
+      boundaries.add(line.index - 1);
+      previous = { content: "", quoteDepth, listDepth: lists.length, indentedCode: false, block: true };
+      continue;
+    }
     // A Setext underline must belong to an existing paragraph in the same
     // physical quote/list containers; an isolated '=' is ordinary text.
     const block = startsMarkdownBlock(content, Boolean(previous && !startsList && previous.content.trim() &&
@@ -1641,10 +1674,27 @@ function scanMarkdownBlocks(text: string): MarkdownBlocks {
     if (indentedCode) {
       code.push({ start: line.index, end: line.index + line[0].length, block: true });
     } else {
+      const html = content.match(/^ {0,3}<(script|pre|style|textarea)(?=[\s>]|$)/i);
       const opener = content.match(/^ {0,3}(`{3,}|~{3,})([^\n]*)$/);
-      if (opener && isMarkdownFenceOpener(opener[1], opener[2])) {
+      if (html) {
+        // The renderer's type-1 HTML block owns its body, including ticks,
+        // until its closing tag or physical container exit. It is not code.
+        const closer = new RegExp(`</${html[1]}>`, "i");
+        boundaries.add(line.index - 1);
+        if (closer.test(content)) opaque.push({ start: line.index, end: line.index + line[0].length });
+        else rawHtml = { start: line.index, closer, quoteDepth, listDepth: lists.length };
+      } else if (opener && isMarkdownFenceOpener(opener[1], opener[2])) {
         fence = { start: line.index, marker: opener[1][0], length: opener[1].length,
           quoteDepth, listDepth: lists.length };
+      }
+      if (!definitions && !html && !fence) {
+        let column = 0;
+        let offset = 0;
+        while (column < containerIndent && offset < line[0].length) {
+          column += line[0][offset++] === "\t" ? 4 - column % 4 : 1;
+        }
+        referenceLine.content = lazyQuote ? "\n" : line[0].slice(offset).replace(/\r\n?$/, "\n");
+        referenceLine.eligible = !lazyQuote && (line.index === 0 || boundaries.has(line.index - 1));
       }
     }
     const headingPrefix = content.match(/^ {0,3}#{1,6}[ \t]+/)?.[0] ?? "";
@@ -1693,10 +1743,36 @@ function scanMarkdownBlocks(text: string): MarkdownBlocks {
       }
       prefixes.set(line.index, { source: line[0].slice(0, end), lazyQuote, listPrefix: listPrefix || undefined, paragraphContinuation, literalMarker });
     }
-    previous = { content, quoteDepth, listDepth: lists.length, indentedCode, block };
+    previous = { content, quoteDepth, listDepth: lists.length, indentedCode, block: block || Boolean(rawHtml) || opaque.at(-1)?.start === line.index };
   }
   if (fence) code.push({ start: fence.start, end: text.length, block: true });
-  return { boundaries, prefixes, code, emptyItems };
+  if (rawHtml) opaque.push({ start: rawHtml.start, end: text.length });
+  // Reuse the renderer's definition grammar over the existing block/container
+  // view. Definitions cannot interrupt a paragraph, and their labels, URLs
+  // and optional multiline titles do not participate in inline code pairing.
+  const definition = / {0,3}\[((?!\s*\])(?:\\[\s\S]|[^[\]\\])+)\]: *(?:\n[ \t]*)?([^<\s][^\s]*|<.*?>)(?:(?: +(?:\n[ \t]*)?| *\n[ \t]*)("(?:\\"?|[^"\\])*"|'[^'\n]*(?:\n[^'\n]+)*\n?'|\([^()]*\)))? *(?:\n+|$)/y;
+  const foundDefinitions: MarkdownBlocks["opaque"] = [];
+  let offset = 0;
+  const view = referenceLines.map((line) => {
+    const start = offset;
+    offset += line.content.length;
+    return { ...line, start, sourceStart: line.start };
+  });
+  const source = referenceLines.map((line) => line.content).join("");
+  let matchedEnd = 0;
+  for (const line of view) {
+    if (line.start < matchedEnd || (!line.eligible && line.start !== matchedEnd)) continue;
+    definition.lastIndex = line.start;
+    if (!definition.exec(source)) continue;
+    matchedEnd = definition.lastIndex;
+    const final = view[markdownSpanIndex(view, matchedEnd) - 1];
+    foundDefinitions.push({ start: line.sourceStart, end: final.end });
+  }
+  // Reuse the block classifier with definitions known, so following indented
+  // lines are code after a block, rather than lazy paragraph continuations.
+  if (foundDefinitions.length) return scanMarkdownBlocks(text, foundDefinitions);
+  opaque.sort((left, right) => left.start - right.start);
+  return { boundaries: new Set([...boundaries].sort((left, right) => left - right)), prefixes, code, opaque, emptyItems };
 }
 
 function scanMarkdownInline(text: string, blockContext: MarkdownBlocks): {
@@ -1707,7 +1783,7 @@ function scanMarkdownInline(text: string, blockContext: MarkdownBlocks): {
 } {
   const ranges: Array<{ start: number; end: number; block?: boolean }> = blockContext.code.slice();
   const blockBoundaries = blockContext.boundaries;
-  const blocks = ranges.slice();
+  const blocks = [...ranges, ...blockContext.opaque].sort((left, right) => left.start - right.start);
   let blockIndex = 0;
   const ticks = [...text.matchAll(/`+/g)].filter((match) => {
     while (blocks[blockIndex] && blocks[blockIndex].end <= match.index) blockIndex += 1;
@@ -1733,8 +1809,8 @@ function scanMarkdownInline(text: string, blockContext: MarkdownBlocks): {
   // owns its contents, but ticks in an already recognized URL cannot open code.
   const syntax = maskMarkdownCode(text, blocks);
   const linksFound: MarkdownChunkSpan[] = [];
-  const atoms: MarkdownChunkSpan[] = [];
-  const opaque: Array<{ start: number; end: number; image?: boolean }> = [];
+  const atoms: MarkdownChunkSpan[] = blockContext.opaque.map((range) => ({ ...range, opening: "", closing: "" }));
+  const opaque: Array<{ start: number; end: number; image?: boolean }> = blockContext.opaque.slice();
   const parentheses: number[] = [];
   const destinationEnds = new Map<number, number>();
   const parens: Array<{ start: number }> = [];
@@ -1887,7 +1963,7 @@ function scanMarkdownInline(text: string, blockContext: MarkdownBlocks): {
     index = linkEnd - 1;
   }
 
-  return { code: ranges.sort((left, right) => left.start - right.start), links: linksFound, atoms, opaque };
+  return { code: ranges.sort((left, right) => left.start - right.start), links: linksFound, atoms, opaque: opaque.sort((left, right) => left.start - right.start) };
 }
 
 function maskMarkdownCode(text: string, ranges: Array<{ start: number; end: number }>): string {
