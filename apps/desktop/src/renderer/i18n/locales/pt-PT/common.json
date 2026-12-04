@@ -1841,7 +1841,12 @@
       "capacityDetailCache": "Estimado localmente com {{samples}} variações de quota ({{delta}}% no total, {{cache}}% leitura em cache) a preços públicos de API. A utilização noutros dispositivos é excluída da calibração.",
       "capacityWarmingProgress": "{{current}}% / {{target}}% medidos",
       "capacityWarmingEmpty": "A calibrar com utilização local",
-      "capacityWarmingDetail": "As estimativas surgem após observar {{target}}% de utilização local de quota nesta janela."
+      "capacityWarmingDetail": "As estimativas surgem após observar {{target}}% de utilização local de quota nesta janela.",
+      "nextRecovery": "Próxima recuperação",
+      "nextRecoveryUnlock": "+{{percent}}% desbloqueia",
+      "nextRecoveryRefill": "+{{percent}}% repõe",
+      "nextRecoverySub": "em {{duration}} · ~{{tokens}} tokens",
+      "nextRecoverySubPlain": "em {{duration}}"
     },
     "action": {
       "newTask": "Iniciar uma tarefa com {{name}}",
@@ -26250,7 +26255,21 @@
       "expiringMore_one": "mais {{count}}",
       "expiringMore_many": "mais {{count}}",
       "expiringMore_other": "mais {{count}}",
-      "expiringHint": "O que não for utilizado perde-se ao reiniciar. Utilize agora."
+      "expiringHint": "O que não for utilizado perde-se ao reiniciar. Utilize agora.",
+      "cycleRemaining": "Ciclo {{percent}}%",
+      "tokensRemaining": "~{{remaining}} / {{total}} tokens",
+      "tokensRemainingPartial": "~{{remaining}} tokens calibrados",
+      "recoveryTitle": "Próxima recuperação",
+      "recoveryUnlockShort": "+{{percent}}% em {{duration}}",
+      "recoveryRefillShort": "+{{percent}}% em {{duration}}",
+      "recoveryKindUnlock": "desbloqueia",
+      "recoveryKindRefill": "repõe",
+      "recoveryWaveTokens": "~{{tokens}} tokens",
+      "recoveryCadenceStaggered": "{{count}} contas escalonadas · ~1 vaga a cada {{interval}}",
+      "recoveryCadenceShort": "Janela de 5h recarrega a cada {{hours}}h",
+      "recoveryCadenceShortTokens": "Janela de 5h recarrega ~{{tokens}} tokens a cada {{hours}}h",
+      "memberShare": "{{percent}}%",
+      "weightingEstimatedNote": "Algumas fontes ainda estão a calibrar; peso estimado pelo plano."
     }
   },
   "projectSettings": {

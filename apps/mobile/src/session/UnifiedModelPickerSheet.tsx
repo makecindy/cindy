@@ -340,7 +340,7 @@ export interface UnifiedMobileQuota {
    * 混合余额(一条路由，或被控电脑上一个有几个账号的供应商；mobileMixedBalance.ts)：`remaining` 是它一共剩多少，
    * 不写重置时间，成员与快过期的额度逐行写在 `label` 里。`expiringLeft`：有额度快过期还没用完时，外面那个小饼图画的百分比。
    */
-  mixed?: { expiringLeft?: number };
+  mixed?: { expiringLeft?: number; cycleRemaining?: number };
 }
 export type UnifiedMobileFavoriteItem =
   | { kind: "model"; row: UnifiedMobileRow }
@@ -2262,11 +2262,18 @@ export function UnifiedModelPickerSheet(
         note: t(member.off ? "models.unified.mixed.off" : "models.unified.mixed.unreadable"),
       }));
     const expiringTitle = sorted.length ? t("models.unified.mixed.expiringTitle", { count: sorted.length }) : undefined;
+    const cycleRemaining =
+      balance.pool?.cycleRemainingPercent != null && balance.pool.cycleRemainingPercent > balance.left + 1
+        ? balance.pool.cycleRemainingPercent
+        : undefined;
     return {
       remaining: balance.left,
       summary,
       ...(expiringTitle ? { resetDescription: expiringTitle } : {}),
-      mixed: soon === null ? {} : { expiringLeft: soon },
+      mixed: {
+        ...(soon !== null ? { expiringLeft: soon } : {}),
+        ...(cycleRemaining !== undefined ? { cycleRemaining } : {}),
+      },
       // 一行一件事：一共剩多少 → 逐个成员(只有一个成员时那个数就是它自己，不再写一遍) → 快过期的额度(最急的几份) → 没在用或读不到的。
       label: [
         soon === null ? summary : `${summary} · ${t("models.unified.mixed.expiringShort")}`,

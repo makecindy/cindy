@@ -2,6 +2,8 @@ import { modelAccountQuotaStatus, modelQuotaWarning } from './modelAccountQuotaS
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { subscriptionQuotaOverview } from '@cindy/maker-shared/subscription-selection';
+import { primaryCapacityEstimates, resolveMemberCapacityWeights } from '@cindy/maker-shared/subscription-capacity';
+import { extractAccountQuotaState } from '@cindy/maker-shared/quota-pool-math';
 import { Tip } from '@/components/ui/tooltip';
 import { MixedBalanceSummary, useMixedBalanceLookup } from './MixedBalance';
 import { useModelPickerAccount } from './ModelPickerAccount';
@@ -28,9 +30,26 @@ export function useModelPoolQuota(providerId: string, deviceId?: string | null, 
       } } : null;
   const accounts = account?.members ?? (account?.usage ? [account] : legacyUsage ? [{ usage: legacyUsage, identity: providerId }] : []);
   const quotaProviderId = account?.kind ?? (legacy?.source === 'codex' ? 'openai' : legacy?.source === 'claude' ? 'anthropic' : providerId);
+  const resolvedWeights = resolveMemberCapacityWeights(
+    accounts.map((member, index) => {
+      const capList = 'capacity' in member ? member.capacity : undefined;
+      const primaryCap = capList ? primaryCapacityEstimates(capList)[0] ?? null : null;
+      return {
+        id: String(index),
+        family: quotaProviderId,
+        plan: ('planDisplayName' in member ? member.planDisplayName : undefined)
+          ?? ('planTier' in member ? member.planTier : undefined)
+          ?? ('planType' in member ? member.planType : undefined)
+          ?? ('plan' in member ? member.plan : undefined)
+          ?? null,
+        primaryEstimate: primaryCap,
+      };
+    }),
+  );
   const members = accounts.map((member, index) => {
     const quota = pickerAccountWeeklyQuota(quotaProviderId, member, now);
     const status = modelAccountQuotaStatus(quotaProviderId, member.usage, now);
+    const extracted = extractAccountQuotaState({ usage: member.usage }, now);
     const recovery = status.pending ? t('quotaCard.resetPending')
       : status.reset ? t('subscriptionAccounts.quotaRecoverIn', { duration: formatQuotaResetDuration(status.reset, now, t) })
       : t('subscriptionAccounts.quotaExhausted');
@@ -40,7 +59,11 @@ export function useModelPoolQuota(providerId: string, deviceId?: string | null, 
       fiveHourLabel: status.fiveHourExhausted ? t('subscriptionAccounts.quotaFiveHourExhausted')
         : status.fiveHourRemaining !== null ? t('subscriptionAccounts.quotaFiveHourRemaining', { percent: status.fiveHourRemaining }) : null,
       identity: member.identity ?? t('providerGroup.member.accountFallback', { index: index + 1 }),
-      remaining: quota ? Math.round(100 - quota.usedPercent) : null,
+      remaining: extracted !== null
+        ? Math.round(extracted.usableNowPercent)
+        : quota ? Math.round(100 - quota.usedPercent) : null,
+      cycleRemaining: extracted !== null ? Math.round(extracted.cycleRemainingPercent) : null,
+      weight: resolvedWeights[index]?.weight ?? 1,
       resetsAt: quota?.resetsAt,
       reset: formatQuotaResetCountdown(quota?.resetsAt, now, t),
     };

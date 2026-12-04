@@ -569,13 +569,15 @@ it.each(['task menu', 'picker'] as const)('updates mixed balance windows in an o
   }
   const isTask = surface === 'task menu';
   await act(async () => root.render(createElement(isTask ? Task : Picker)));
-  expect(balance!).toMatchObject({ left: isTask ? 30 : 55, expiring: [{ resetsAt: 2 }] });
+  // 2026-12-05 统一按底层账号扁平加权：Picker 含 2 个本机账号 (0%, 60%) + 1 个分享 (80%) → (0+60+80)/3 = 47%。
+  expect(balance!).toMatchObject({ left: isTask ? 30 : 47, expiring: [{ resetsAt: 2 }] });
   expect(vi.getTimerCount()).toBe(1);
   expect(h.invoke.mock.calls.map(([, channel]) => channel)).toEqual([isTask ? 'maker:subscription-accounts' : 'model-groups:resolve']);
   await advance(1_000);
-  expect(balance!).toMatchObject({ left: isTask ? 70 : 75, expiring: [{ resetsAt: 2 }] });
+  // 1s 后账号 a 的 5h 过期，3 个账号为 (80%, 60%, 80%) → 73%。
+  expect(balance!).toMatchObject({ left: isTask ? 70 : 73, expiring: [{ resetsAt: 2 }] });
   await advance(1_000);
-  expect(balance!).toMatchObject({ left: isTask ? 70 : 75, expiring: [{ resetsAt: 10 }] });
+  expect(balance!).toMatchObject({ left: isTask ? 70 : 73, expiring: [{ resetsAt: 10 }] });
   await advance(1_000);
   expect(balance!.left).toBe(70);
   await advance(7_000);

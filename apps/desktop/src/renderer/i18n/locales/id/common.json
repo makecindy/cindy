@@ -1806,7 +1806,12 @@
       "capacityDetailCache": "Diperkirakan secara lokal dari {{samples}} perubahan kuota (total {{delta}}%, cache read {{cache}}%) memakai harga referensi API publik. Penggunaan di perangkat lain dikecualikan.",
       "capacityWarmingProgress": "Sampel {{current}}% / {{target}}%",
       "capacityWarmingEmpty": "Mengkalibrasi dari penggunaan lokal",
-      "capacityWarmingDetail": "Estimasi muncul setelah {{target}}% penggunaan kuota lokal kumulatif teramati pada periode ini."
+      "capacityWarmingDetail": "Estimasi muncul setelah {{target}}% penggunaan kuota lokal kumulatif teramati pada periode ini.",
+      "nextRecovery": "Pemulihan berikutnya",
+      "nextRecoveryUnlock": "+{{percent}}% terbuka",
+      "nextRecoveryRefill": "+{{percent}}% pulih",
+      "nextRecoverySub": "dalam {{duration}} · ~{{tokens}} token",
+      "nextRecoverySubPlain": "dalam {{duration}}"
     },
     "action": {
       "newTask": "Jalankan tugas baru dengan {{name}}",
@@ -25943,7 +25948,21 @@
       "expiringTitle_other": "{{count}} kuota akan kedaluwarsa tanpa digunakan",
       "expiringMore_one": "{{count}} lagi",
       "expiringMore_other": "{{count}} lagi",
-      "expiringHint": "Kuota yang belum digunakan akan hangus saat direset. Gunakan sekarang."
+      "expiringHint": "Kuota yang belum digunakan akan hangus saat direset. Gunakan sekarang.",
+      "cycleRemaining": "Siklus {{percent}}%",
+      "tokensRemaining": "~{{remaining}} / {{total}} token",
+      "tokensRemainingPartial": "~{{remaining}} token terkalibrasi",
+      "recoveryTitle": "Pemulihan berikutnya",
+      "recoveryUnlockShort": "+{{percent}}% dalam {{duration}}",
+      "recoveryRefillShort": "+{{percent}}% dalam {{duration}}",
+      "recoveryKindUnlock": "terbuka",
+      "recoveryKindRefill": "diatur ulang",
+      "recoveryWaveTokens": "~{{tokens}} token",
+      "recoveryCadenceStaggered": "{{count}} akun bergiliran · ~1 gelombang tiap {{interval}}",
+      "recoveryCadenceShort": "Jendela 5j pulih tiap {{hours}}j",
+      "recoveryCadenceShortTokens": "Jendela 5j memulihkan ~{{tokens}} token tiap {{hours}}j",
+      "memberShare": "{{percent}}%",
+      "weightingEstimatedNote": "Sebagian sumber masih dikalibrasi; dibobot berdasarkan tingkat paket."
     }
   },
   "projectSettings": {

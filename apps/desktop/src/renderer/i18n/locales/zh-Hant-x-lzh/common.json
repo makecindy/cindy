@@ -1779,7 +1779,12 @@
       "capacityDetailCache": "依公開 API 參價與本機 {{samples}} 次限額之變（累 {{delta}}%，快取命中約 {{cache}}%）推算，他機耗用不計入校準。",
       "capacityWarmingProgress": "已採 {{current}}% / {{target}}%",
       "capacityWarmingEmpty": "尚待續用以校準",
-      "capacityWarmingDetail": "本機累觀 {{target}}% 限額耗用後，即自動呈其約估，唯於本地推算。"
+      "capacityWarmingDetail": "本機累觀 {{target}}% 限額耗用後，即自動呈其約估，唯於本地推算。",
+      "nextRecovery": "下階復充",
+      "nextRecoveryUnlock": "啟封 +{{percent}}%",
+      "nextRecoveryRefill": "復充 +{{percent}}%",
+      "nextRecoverySub": "{{duration}}後 · 約 {{tokens}} tokens",
+      "nextRecoverySubPlain": "{{duration}}後"
     },
     "action": {
       "newTask": "以 {{name}} 新開差事",
@@ -25829,7 +25834,21 @@
       "expiringTitle_other": "{{count}} 份配額將屆期而未盡",
       "expiringMore_one": "另有 {{count}} 份",
       "expiringMore_other": "另有 {{count}} 份",
-      "expiringHint": "重置則不存，宜及今用之。"
+      "expiringHint": "重置則不存，宜及今用之。",
+      "cycleRemaining": "週期餘 {{percent}}%",
+      "tokensRemaining": "約 {{remaining}} / {{total}} tokens",
+      "tokensRemainingPartial": "已校約 {{remaining}} tokens",
+      "recoveryTitle": "下階復充",
+      "recoveryUnlockShort": "{{duration}}後啟 +{{percent}}%",
+      "recoveryRefillShort": "{{duration}}後復 +{{percent}}%",
+      "recoveryKindUnlock": "啟封",
+      "recoveryKindRefill": "重置",
+      "recoveryWaveTokens": "約 {{tokens}} tokens",
+      "recoveryCadenceStaggered": "{{count}} 號錯時復充 · 約每 {{interval}} 一復",
+      "recoveryCadenceShort": "五時窗每 {{hours}} 時自復",
+      "recoveryCadenceShortTokens": "五時窗每 {{hours}} 時復約 {{tokens}} tokens",
+      "memberShare": "佔 {{percent}}%",
+      "weightingEstimatedNote": "數源尚在校準，暫以等階權衡。"
     }
   },
   "projectSettings": {

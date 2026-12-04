@@ -11,7 +11,12 @@
 import { matchCodexBucketForModel, type BucketSnapshotLike } from './codexUsageBuckets';
 import { effectivePluginWindowMinutes, selectPluginWindowsForModel, type PluginQuotaModelRef, type PluginQuotaWindow } from './pluginEngineQuota';
 import {
-  QUOTA_EXPIRING_MIN_UNUSED_PERCENT, QUOTA_RESET_CRIT_MS, QUOTA_RESET_MIN_WINDOW_MS, QUOTA_RESET_WARN_MS, resetTimeLevel, type QuotaLevel,
+  QUOTA_EXPIRING_MIN_UNUSED_PERCENT,
+  QUOTA_RESET_CRIT_MS,
+  QUOTA_RESET_MIN_WINDOW_MS,
+  QUOTA_RESET_WARN_MS,
+  resetTimeLevel,
+  type QuotaLevel,
 } from './quotaLevel';
 import { claudeModelFamily, matchScopedWindowForModel, scopedWindowBelongsToFamily, type ClaudeScopedUsageWindow } from './subscriptionUsage';
 
@@ -29,6 +34,26 @@ export function averageRemainingPercent(members: readonly (number | null | undef
   const values = members.filter(finite);
   return values.length > 0 ? percent(values.reduce((sum, value) => sum + value, 0) / values.length) : null;
 }
+
+/**
+ * 容量加权剩余百分比；所有成员权重为正数时按权重加权，权重未知或均为等权时自然退化为算术平均。
+ * 读不到的成员跳过；全都读不到时为 null。
+ */
+export function weightedRemainingPercent(
+  members: readonly { remaining: number | null | undefined; weight?: number | null | undefined }[],
+): number | null {
+  let weightedSum = 0;
+  let totalWeight = 0;
+  for (const member of members) {
+    if (!finite(member.remaining)) continue;
+    const w = finite(member.weight) && member.weight > 0 ? member.weight : 1;
+    weightedSum += clamp01(member.remaining / 100) * 100 * w;
+    totalWeight += w;
+  }
+  return totalWeight > 0 ? percent(weightedSum / totalWeight) : null;
+}
+
+const clamp01 = (v: number): number => Math.max(0, Math.min(1, v));
 
 /** Claude 的一个额度窗口：已用百分比，重置时刻(秒)。 */
 interface ClaudeWindowLike { utilization?: number | null; resetsAt?: number | null }

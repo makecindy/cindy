@@ -78,8 +78,10 @@ export interface MenubarSourceCell {
   valueUnit: string | null;
   valueLabel: string | null;
   level: MenubarLevel;
-  /** Liquid height 0...1; null draws the dashed empty tube for pay-as-you-go. */
+  /** Liquid height 0...1 (immediately usable); null draws the dashed empty tube for pay-as-you-go. */
   fill: number | null;
+  /** Optional upper dual-layer height 0...1 for full-cycle remaining when 5h throttles below weekly (Decision 1A). */
+  cycleFill?: number | null;
   /** Diagonal hatch: the window is used up but extra credits keep the account working. */
   reserve: boolean;
   /**

@@ -1841,7 +1841,12 @@
       "capacityDetailCache": "Estimé localement à partir de {{samples}} variations de quota ({{delta}}% au total, {{cache}}% lus en cache) selon les tarifs API publics. La consommation sur d’autres appareils est exclue.",
       "capacityWarmingProgress": "{{current}}% / {{target}}% mesurés",
       "capacityWarmingEmpty": "Calibration en cours",
-      "capacityWarmingDetail": "Les estimations s’affichent dès {{target}}% de quota consommé localement sur cette période."
+      "capacityWarmingDetail": "Les estimations s’affichent dès {{target}}% de quota consommé localement sur cette période.",
+      "nextRecovery": "Prochaine récupération",
+      "nextRecoveryUnlock": "+{{percent}}% débloque",
+      "nextRecoveryRefill": "+{{percent}}% réinitialise",
+      "nextRecoverySub": "dans {{duration}} · ~{{tokens}} tokens",
+      "nextRecoverySubPlain": "dans {{duration}}"
     },
     "action": {
       "newTask": "Démarrer une tâche avec {{name}}",
@@ -26250,7 +26255,21 @@
       "expiringMore_one": "{{count}} de plus",
       "expiringMore_many": "{{count}} de plus",
       "expiringMore_other": "{{count}} de plus",
-      "expiringHint": "Le quota inutilisé est perdu à la réinitialisation. Utilisez-le maintenant."
+      "expiringHint": "Le quota inutilisé est perdu à la réinitialisation. Utilisez-le maintenant.",
+      "cycleRemaining": "Cycle {{percent}}%",
+      "tokensRemaining": "~{{remaining}} / {{total}} tokens",
+      "tokensRemainingPartial": "~{{remaining}} tokens calibrés",
+      "recoveryTitle": "Prochaine récupération",
+      "recoveryUnlockShort": "+{{percent}}% dans {{duration}}",
+      "recoveryRefillShort": "+{{percent}}% dans {{duration}}",
+      "recoveryKindUnlock": "débloque",
+      "recoveryKindRefill": "réinitialise",
+      "recoveryWaveTokens": "~{{tokens}} tokens",
+      "recoveryCadenceStaggered": "{{count}} comptes décalés · ~1 vague toutes les {{interval}}",
+      "recoveryCadenceShort": "Fenêtre 5h rechargée toutes les {{hours}}h",
+      "recoveryCadenceShortTokens": "Fenêtre 5h recharge ~{{tokens}} tokens toutes les {{hours}}h",
+      "memberShare": "{{percent}}%",
+      "weightingEstimatedNote": "Certaines sources se calibrent encore ; pondération selon le forfait."
     }
   },
   "projectSettings": {

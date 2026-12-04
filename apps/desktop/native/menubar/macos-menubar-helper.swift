@@ -39,6 +39,8 @@ struct MBCell: Decodable, Identifiable, Equatable {
   let valueLabel: String?
   let level: String
   let fill: Double?
+  /// Optional cycle (e.g. weekly) remaining fraction shown behind the usable liquid when 5h throttles below it.
+  let cycleFill: Double?
   let reserve: Bool
   /// A running task is drawing on this source; its liquid ripples. Optional for older main.
   let active: Bool?
@@ -2028,6 +2030,7 @@ struct TrackedScroll<Content: View>: View {
 
 struct TubeView: View {
   let fill: Double?
+  var cycleFill: Double? = nil
   let level: String
   let reserve: Bool
   /// A running task is drawing on this source: the liquid surface ripples gently.
@@ -2097,7 +2100,9 @@ struct TubeView: View {
   var body: some View {
     let wellHeight = height - Self.inset * 2
     let fraction = max(0, min(1, fill ?? 0))
+    let cycleFraction = max(0, min(1, cycleFill ?? 0))
     let liquid = fraction > 0 ? max(3, fraction * wellHeight) : 0
+    let cycleHeight = cycleFraction > fraction + 0.01 ? min(wellHeight, max(liquid + 3, cycleFraction * wellHeight)) : 0
     let warn = Palette.level(level)
     ZStack {
       if fill == nil {
@@ -2114,6 +2119,21 @@ struct TubeView: View {
             .stroke(Palette.ink4, lineWidth: 2)
             .clipShape(RoundedRectangle(cornerRadius: Self.outerRadius - Self.inset, style: .circular))
             .padding(Self.inset)
+        }
+        if cycleHeight > 0 {
+          VStack(spacing: 0) {
+            Spacer(minLength: 0)
+            ZStack {
+              Rectangle().fill(Palette.fill3)
+              HatchPattern(step: 6)
+                .stroke(Palette.ink4, lineWidth: 1)
+            }
+            .frame(height: cycleHeight)
+            .clipShape(RoundedRectangle(cornerRadius: max(3, Self.outerRadius - Self.inset), style: .circular))
+          }
+          .clipShape(RoundedRectangle(cornerRadius: Self.outerRadius - Self.inset, style: .circular))
+          .padding(Self.inset)
+          .animation(fillAnimation, value: cycleHeight)
         }
         // Liquid lives in a well inset 3pt on every side; the well's rounded bottom shapes low
         // levels, so the liquid never touches the tube wall.
@@ -3075,6 +3095,7 @@ struct CellView: View {
           let home = parted && !route.collapsing ? nil : route.origin
           TubeView(
             fill: cell.kind == "payg" ? nil : (home?.fill ?? cell.fill),
+            cycleFill: cell.kind == "payg" ? nil : (home != nil ? nil : cell.cycleFill),
             level: home?.level ?? cell.level,
             reserve: cell.reserve,
             active: cell.active == true,
@@ -3093,6 +3114,7 @@ struct CellView: View {
         } else {
           TubeView(
             fill: cell.kind == "payg" ? nil : cell.fill,
+            cycleFill: cell.kind == "payg" ? nil : cell.cycleFill,
             level: cell.level,
             reserve: cell.reserve,
             active: cell.active == true,

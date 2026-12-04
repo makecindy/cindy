@@ -126,7 +126,21 @@
       "expiringHint": "Ungenutztes verfällt beim Zurücksetzen. Jetzt nutzen.",
       "memberNote": "{{name}}: {{note}}",
       "off": "Nicht in Verwendung",
-      "unreadable": "Kontingent nicht lesbar"
+      "unreadable": "Kontingent nicht lesbar",
+      "cycleRemaining": "Zyklus {{percent}}%",
+      "tokensRemaining": "ca. {{remaining}} / {{total}} Tokens",
+      "tokensRemainingPartial": "ca. {{remaining}} Tokens kalibriert",
+      "recoveryTitle": "Nächste Erholung",
+      "recoveryUnlockShort": "+{{percent}}% in {{duration}}",
+      "recoveryRefillShort": "+{{percent}}% in {{duration}}",
+      "recoveryKindUnlock": "entsperrt",
+      "recoveryKindRefill": "zurückgesetzt",
+      "recoveryWaveTokens": "ca. {{tokens}} Tokens",
+      "recoveryCadenceStaggered": "{{count}} Konten versetzt · ca. 1 Welle alle {{interval}}",
+      "recoveryCadenceShort": "5h-Fenster füllt sich alle {{hours}}h",
+      "recoveryCadenceShortTokens": "5h-Fenster füllt ca. {{tokens}} Tokens alle {{hours}}h",
+      "memberShare": "{{percent}}%",
+      "weightingEstimatedNote": "Einige Quellen kalibrieren noch; Gewichtung nach Tarifstufe."
     },
     "brandTabs": "Nach Hersteller filtern"
   },

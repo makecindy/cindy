@@ -130,7 +130,21 @@
       "expiringHint": "Le quota inutilisé est perdu à la réinitialisation. Utilisez-le maintenant.",
       "memberNote": "{{name}} : {{note}}",
       "off": "Non utilisé",
-      "unreadable": "Quota illisible"
+      "unreadable": "Quota illisible",
+      "cycleRemaining": "Cycle {{percent}}%",
+      "tokensRemaining": "~{{remaining}} / {{total}} tokens",
+      "tokensRemainingPartial": "~{{remaining}} tokens calibrés",
+      "recoveryTitle": "Prochaine récupération",
+      "recoveryUnlockShort": "+{{percent}}% dans {{duration}}",
+      "recoveryRefillShort": "+{{percent}}% dans {{duration}}",
+      "recoveryKindUnlock": "débloque",
+      "recoveryKindRefill": "réinitialise",
+      "recoveryWaveTokens": "~{{tokens}} tokens",
+      "recoveryCadenceStaggered": "{{count}} comptes décalés · ~1 vague toutes les {{interval}}",
+      "recoveryCadenceShort": "Fenêtre 5h rechargée toutes les {{hours}}h",
+      "recoveryCadenceShortTokens": "Fenêtre 5h recharge ~{{tokens}} tokens toutes les {{hours}}h",
+      "memberShare": "{{percent}}%",
+      "weightingEstimatedNote": "Certaines sources se calibrent encore ; pondération selon le forfait."
     },
     "brandTabs": "Filtrer par éditeur"
   },

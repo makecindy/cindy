@@ -1806,7 +1806,12 @@
       "capacityDetailCache": "Lokal geschätzt aus {{samples}} Kontingent-Änderungen ({{delta}}% gesamt, {{cache}}% Cache-Treffer) anhand öffentlicher API-Referenzpreise. Nutzung auf anderen Geräten wird ausgeblendet.",
       "capacityWarmingProgress": "{{current}}% / {{target}}% erfasst",
       "capacityWarmingEmpty": "Kalibriert bei lokaler Nutzung",
-      "capacityWarmingDetail": "Schätzungen erscheinen nach {{target}}% kumulierter lokaler Kontingent-Nutzung in diesem Fenster."
+      "capacityWarmingDetail": "Schätzungen erscheinen nach {{target}}% kumulierter lokaler Kontingent-Nutzung in diesem Fenster.",
+      "nextRecovery": "Nächste Erholung",
+      "nextRecoveryUnlock": "+{{percent}}% entsperrt",
+      "nextRecoveryRefill": "+{{percent}}% erneuert",
+      "nextRecoverySub": "in {{duration}} · ca. {{tokens}} Tokens",
+      "nextRecoverySubPlain": "in {{duration}}"
     },
     "action": {
       "newTask": "Eine Aufgabe mit {{name}} starten",
@@ -25960,7 +25965,21 @@
       "expiringTitle_other": "{{count}} Kontingente werden bald ungenutzt zurückgesetzt",
       "expiringMore_one": "{{count}} weitere",
       "expiringMore_other": "{{count}} weitere",
-      "expiringHint": "Ungenutztes verfällt beim Zurücksetzen. Jetzt nutzen."
+      "expiringHint": "Ungenutztes verfällt beim Zurücksetzen. Jetzt nutzen.",
+      "cycleRemaining": "Zyklus {{percent}}%",
+      "tokensRemaining": "ca. {{remaining}} / {{total}} Tokens",
+      "tokensRemainingPartial": "ca. {{remaining}} Tokens kalibriert",
+      "recoveryTitle": "Nächste Erholung",
+      "recoveryUnlockShort": "+{{percent}}% in {{duration}}",
+      "recoveryRefillShort": "+{{percent}}% in {{duration}}",
+      "recoveryKindUnlock": "entsperrt",
+      "recoveryKindRefill": "zurückgesetzt",
+      "recoveryWaveTokens": "ca. {{tokens}} Tokens",
+      "recoveryCadenceStaggered": "{{count}} Konten versetzt · ca. 1 Welle alle {{interval}}",
+      "recoveryCadenceShort": "5h-Fenster füllt sich alle {{hours}}h",
+      "recoveryCadenceShortTokens": "5h-Fenster füllt ca. {{tokens}} Tokens alle {{hours}}h",
+      "memberShare": "{{percent}}%",
+      "weightingEstimatedNote": "Einige Quellen kalibrieren noch; Gewichtung nach Tarifstufe."
     }
   },
   "projectSettings": {

@@ -27,16 +27,20 @@ export interface SubscriptionCapacitySample {
   resetsAtMs: number | null;
   /** Positive percentage-point increase in usedPercent (e.g. 4 means +4% of the window). */
   deltaPercent: number;
-  /** Locally observed API-equivalent value in canonical USD across this delta. */
+  /** Locally observed API-equivalent value in canonical USD across this delta (0 if unpriced). */
   usd: number;
   /** Total local tokens (input + output + cacheRead + cacheCreate) across this delta. */
   tokens: number;
   /** Local cache-read tokens across this delta. */
   cacheReadTokens: number;
-  /** Extrapolated 100%-window API-equivalent USD (`usd / (deltaPercent / 100)`). */
+  /** Cache-weighted effective tokens (`input + 5*output + 0.1*cacheRead + 1.25*cacheCreate`). */
+  weightedTokens?: number;
+  /** Extrapolated 100%-window API-equivalent USD (`usd / (deltaPercent / 100)`), or 0 if unpriced. */
   fullUsd: number;
   /** Extrapolated 100%-window total tokens (`tokens / (deltaPercent / 100)`). */
   fullTokens: number;
+  /** Extrapolated 100%-window cache-weighted effective tokens (`weightedTokens / (deltaPercent / 100)`). */
+  fullWeightedTokens?: number;
   /** Number of local turns contributing to this delta. */
   turnCount: number;
   /** Epoch ms when this sample was finalized. */
@@ -58,6 +62,10 @@ export interface SubscriptionCapacityActiveWindow {
   segmentTokens: number;
   /** Local cache-read tokens accumulated since `baselineUsedPercent`. */
   segmentCacheReadTokens: number;
+  /** Cache-weighted effective tokens accumulated since `baselineUsedPercent`. */
+  segmentWeightedTokens?: number;
+  /** Turns in the current segment that had no reference USD price (used to avoid biasing fullUsd downward). */
+  segmentUnpricedTurns?: number;
   /** Local turns accumulated since `baselineUsedPercent`. */
   segmentTurns: number;
   /** Local USD accumulated across the entire current reset window. */
@@ -90,14 +98,18 @@ export interface SubscriptionCapacityEstimate {
   poolLabel?: string;
   windowMinutes: number;
   status: SubscriptionCapacityStatus;
-  /** Estimated 100%-window API-equivalent value in canonical USD; null while warming. */
+  /** Estimated 100%-window API-equivalent value in canonical USD; null while warming or unpriced. */
   fullUsd: number | null;
   /** Estimated 100%-window approximate tokens; null while warming. */
   fullTokens: number | null;
+  /** Estimated 100%-window cache-weighted effective tokens; null while warming or unavailable. */
+  fullWeightedTokens?: number | null;
   /** Estimated remaining value in canonical USD; null while warming or when remaining% is unknown. */
   remainingUsd: number | null;
   /** Estimated remaining approximate tokens; null while warming or when remaining% is unknown. */
   remainingTokens: number | null;
+  /** Estimated remaining cache-weighted effective tokens; null while warming or unknown. */
+  remainingWeightedTokens?: number | null;
   /** Remaining percentage (0..100) used for remainingUsd/remainingTokens, if known. */
   remainingPercent: number | null;
   /** Local USD spent in the current active window. */
@@ -122,6 +134,8 @@ export interface RecordCapacityTurnInput {
   usd: number;
   tokens: number;
   cacheReadTokens?: number;
+  /** Optional cache-weighted effective tokens (`computeWeightedEffectiveTokens`) for unpriced fallback. */
+  weightedTokens?: number;
   atMs: number;
 }
 
@@ -136,11 +150,53 @@ export interface ObserveCapacityQuotaInput {
   /** A local turn for this account is still in flight, so a quota rise may be its in-progress
    * consumption rather than external usage. Hold the baseline instead of discarding the delta. */
   localTurnInFlight?: boolean;
+  /** Integer-percent providers (Claude, Codex, coding plans) suffer up to ±33% quantization error
+   * at Δp=3%; passing `'integer'` raises the sample threshold to 5% (`CAPACITY_MIN_INTEGER_SAMPLE_DELTA_PERCENT`). */
+  percentPrecision?: 'integer' | 'decimal';
 }
 
 export const CAPACITY_WEEKLY_POOL_KEY = 'weekly';
 export const CAPACITY_MONTHLY_POOL_KEY = 'monthly';
 export const CAPACITY_FIVE_HOUR_POOL_KEY = '5h';
+
+/** Returns the paired short-window (5h) pool key for a base pool (`'5h'` or `pool:<slug>:5h`). */
+export function capacityShortPoolKey(basePoolKey?: string | null): string {
+  if (!basePoolKey || basePoolKey === CAPACITY_WEEKLY_POOL_KEY || basePoolKey === CAPACITY_MONTHLY_POOL_KEY || basePoolKey === CAPACITY_FIVE_HOUR_POOL_KEY) {
+    return CAPACITY_FIVE_HOUR_POOL_KEY;
+  }
+  return basePoolKey.endsWith(':5h') ? basePoolKey : `${basePoolKey}:5h`;
+}
+
+/** True when a poolKey tracks a short (<=6h) rate-limit window rather than a primary weekly/monthly cycle. */
+export function isShortCapacityPoolKey(poolKey: string): boolean {
+  return poolKey === CAPACITY_FIVE_HOUR_POOL_KEY || poolKey.endsWith(':5h');
+}
+
+/** Filters an account's capacity estimates down to primary cycle pools (hiding secondary 5h pools when a longer pool exists). */
+export function primaryCapacityEstimates(
+  estimates: readonly SubscriptionCapacityEstimate[],
+): SubscriptionCapacityEstimate[] {
+  const nonShort = estimates.filter((entry) => !isShortCapacityPoolKey(entry.poolKey));
+  return nonShort.length > 0 ? nonShort : [...estimates];
+}
+
+/**
+ * Cache-weighted effective tokens (`input + 5*output + 0.1*cacheRead + 1.25*cacheCreate`).
+ * Mirrors standard LLM compute billing ratios so capacity calibration stays invariant to
+ * cache-hit swings and still works when a brand-new model lacks reference USD pricing.
+ */
+export function computeWeightedEffectiveTokens(tokens: {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens?: number;
+  cacheCreateTokens?: number;
+}): number {
+  const input = finitePositive(tokens.inputTokens);
+  const output = finitePositive(tokens.outputTokens);
+  const cacheRead = finitePositive(tokens.cacheReadTokens);
+  const cacheCreate = finitePositive(tokens.cacheCreateTokens);
+  return input + 5 * output + 0.1 * cacheRead + 1.25 * cacheCreate;
+}
 
 export function capacityPoolKeyForWindow(minutes: number): string {
   if (minutes > 0 && minutes <= 6 * 60) return CAPACITY_FIVE_HOUR_POOL_KEY;
@@ -171,6 +227,7 @@ export function selectCodexCapacityWindow(bucket: BucketSnapshotLike | null | un
 }
 
 export const CAPACITY_MIN_SAMPLE_DELTA_PERCENT = 3;
+export const CAPACITY_MIN_INTEGER_SAMPLE_DELTA_PERCENT = 5;
 export const CAPACITY_REQUIRED_DELTA_PERCENT = 10;
 export const CAPACITY_MIN_SAMPLES_FOR_READY = 2;
 export const CAPACITY_SINGLE_SAMPLE_READY_DELTA_PERCENT = 20;
@@ -240,8 +297,10 @@ export function recordCapacityTurn(
   const usd = finitePositive(input.usd);
   const tokens = finitePositive(input.tokens);
   const cacheReadTokens = Math.min(tokens, finitePositive(input.cacheReadTokens));
-  // Require positive USD so unpriced $0 turns never inflate segmentTokens and skew fullTokens.
-  if (usd <= 0) return record;
+  const weightedTokens = finitePositive(input.weightedTokens);
+  // Require positive USD or positive cache-weighted effective tokens so empty turns are ignored
+  // while unpriced models can still calibrate via weightedTokens without biasing fullUsd.
+  if (usd <= 0 && weightedTokens <= 0) return record;
   if (!record || !record.active) return record;
   if (!Number.isFinite(input.atMs)) return record;
 
@@ -260,6 +319,12 @@ export function recordCapacityTurn(
       segmentUsd: active.segmentUsd + usd,
       segmentTokens: active.segmentTokens + tokens,
       segmentCacheReadTokens: active.segmentCacheReadTokens + cacheReadTokens,
+      ...(weightedTokens > 0 || (active.segmentWeightedTokens ?? 0) > 0
+        ? { segmentWeightedTokens: (active.segmentWeightedTokens ?? 0) + weightedTokens }
+        : {}),
+      ...(usd <= 0 || (active.segmentUnpricedTurns ?? 0) > 0
+        ? { segmentUnpricedTurns: (active.segmentUnpricedTurns ?? 0) + (usd <= 0 ? 1 : 0) }
+        : {}),
       segmentTurns: active.segmentTurns + 1,
       windowUsd: active.windowUsd + usd,
       windowTokens: active.windowTokens + tokens,
@@ -289,23 +354,34 @@ function isSameResetWindow(
   return atMs - active.baselineAtMs <= spanMs;
 }
 
+function isValidSample(sample: SubscriptionCapacitySample, nowMs: number): boolean {
+  if (
+    !Number.isFinite(sample.observedAtMs) ||
+    nowMs - sample.observedAtMs > CAPACITY_SAMPLE_RETENTION_MS ||
+    !Number.isFinite(sample.deltaPercent) ||
+    sample.deltaPercent < CAPACITY_MIN_SAMPLE_DELTA_PERCENT
+  ) {
+    return false;
+  }
+  const hasValidUsd =
+    Number.isFinite(sample.usd) &&
+    sample.usd > 0 &&
+    Number.isFinite(sample.fullUsd) &&
+    sample.fullUsd >= CAPACITY_MIN_FULL_USD &&
+    sample.fullUsd <= CAPACITY_MAX_FULL_USD;
+  const hasValidWeighted =
+    typeof sample.fullWeightedTokens === 'number' &&
+    Number.isFinite(sample.fullWeightedTokens) &&
+    sample.fullWeightedTokens > 0;
+  return hasValidUsd || hasValidWeighted;
+}
+
 function pruneSamples(
   samples: readonly SubscriptionCapacitySample[],
   nowMs: number,
 ): SubscriptionCapacitySample[] {
   return samples
-    .filter(
-      (sample) =>
-        Number.isFinite(sample.observedAtMs) &&
-        nowMs - sample.observedAtMs <= CAPACITY_SAMPLE_RETENTION_MS &&
-        Number.isFinite(sample.deltaPercent) &&
-        sample.deltaPercent >= CAPACITY_MIN_SAMPLE_DELTA_PERCENT &&
-        Number.isFinite(sample.fullUsd) &&
-        sample.fullUsd >= CAPACITY_MIN_FULL_USD &&
-        sample.fullUsd <= CAPACITY_MAX_FULL_USD &&
-        Number.isFinite(sample.usd) &&
-        sample.usd > 0,
-    )
+    .filter((sample) => isValidSample(sample, nowMs))
     .slice(-CAPACITY_MAX_SAMPLES_PER_POOL);
 }
 
@@ -420,22 +496,38 @@ export function observeCapacityQuota(
   // While a local turn is in flight the rise may be that turn's own consumption, whether or not
   // earlier turns are still waiting for Δp: hold both the sample and the baseline until it settles,
   // so its USD pairs with the full Δp instead of leaving a tail that overstates the estimate.
-  if (deltaPercent >= CAPACITY_MIN_SAMPLE_DELTA_PERCENT && input.localTurnInFlight !== true) {
-    if (active.segmentTurns > 0 && active.segmentUsd > 0) {
-      const fullUsd = active.segmentUsd / (deltaPercent / 100);
-      const fullTokens = active.segmentTokens / (deltaPercent / 100);
-      if (
+  // Pure external usage (segmentTurns === 0) advances the baseline promptly at 3%, while local
+  // integer-percent samples wait for 5% to cut quantization noise from ±33% down to ±20%.
+  const hasLocalSpend =
+    active.segmentTurns > 0 &&
+    (active.segmentUsd > 0 || finitePositive(active.segmentWeightedTokens) > 0);
+  const minDelta =
+    hasLocalSpend && input.percentPrecision === 'integer'
+      ? CAPACITY_MIN_INTEGER_SAMPLE_DELTA_PERCENT
+      : CAPACITY_MIN_SAMPLE_DELTA_PERCENT;
+  if (deltaPercent >= minDelta && input.localTurnInFlight !== true) {
+    const segWeighted = finitePositive(active.segmentWeightedTokens);
+    const hasUnpriced = (active.segmentUnpricedTurns ?? 0) > 0;
+    if (hasLocalSpend) {
+      const cleanUsd = !hasUnpriced && active.segmentUsd > 0;
+      const fullUsd = cleanUsd ? active.segmentUsd / (deltaPercent / 100) : 0;
+      const validUsd =
+        cleanUsd &&
         Number.isFinite(fullUsd) &&
         fullUsd >= CAPACITY_MIN_FULL_USD &&
-        fullUsd <= CAPACITY_MAX_FULL_USD
-      ) {
+        fullUsd <= CAPACITY_MAX_FULL_USD;
+      const fullWeightedTokens = segWeighted > 0 ? segWeighted / (deltaPercent / 100) : 0;
+      const validWeighted = Number.isFinite(fullWeightedTokens) && fullWeightedTokens > 0;
+      const fullTokens = active.segmentTokens / (deltaPercent / 100);
+      if (validUsd || validWeighted) {
         const sample: SubscriptionCapacitySample = {
           resetsAtMs: nextResetsAtMs,
           deltaPercent: Number(deltaPercent.toFixed(2)),
-          usd: active.segmentUsd,
+          usd: validUsd ? active.segmentUsd : 0,
           tokens: active.segmentTokens,
           cacheReadTokens: active.segmentCacheReadTokens,
-          fullUsd,
+          ...(validWeighted ? { weightedTokens: segWeighted, fullWeightedTokens } : {}),
+          fullUsd: validUsd ? fullUsd : 0,
           fullTokens: Number.isFinite(fullTokens) && fullTokens > 0 ? fullTokens : 0,
           turnCount: active.segmentTurns,
           observedAtMs: atMs,
@@ -453,6 +545,8 @@ export function observeCapacityQuota(
       segmentUsd: 0,
       segmentTokens: 0,
       segmentCacheReadTokens: 0,
+      segmentWeightedTokens: 0,
+      segmentUnpricedTurns: 0,
       segmentTurns: 0,
     };
   }
@@ -532,21 +626,41 @@ export function computeCapacityEstimate(
     };
   }
 
-  const sortedFullUsd = valid.map((sample) => sample.fullUsd).sort((a, b) => a - b);
-  const fullUsd = percentileSorted(sortedFullUsd, 0.75);
-  const totalLocalUsd = valid.reduce((sum, sample) => sum + sample.usd, 0);
+  const pricedSamples = valid.filter((sample) => sample.usd > 0 && sample.fullUsd >= CAPACITY_MIN_FULL_USD);
+  const weightedSamples = valid.filter(
+    (sample) => typeof sample.fullWeightedTokens === 'number' && Number.isFinite(sample.fullWeightedTokens) && sample.fullWeightedTokens > 0,
+  );
+  const sortedFullUsd = pricedSamples.map((sample) => sample.fullUsd).sort((a, b) => a - b);
+  const fullUsd = sortedFullUsd.length > 0 ? percentileSorted(sortedFullUsd, 0.75) : null;
+  const sortedFullWeighted = weightedSamples
+    .map((sample) => sample.fullWeightedTokens!)
+    .sort((a, b) => a - b);
+  const fullWeightedTokens =
+    sortedFullWeighted.length > 0 ? Math.round(percentileSorted(sortedFullWeighted, 0.75)) : null;
+
+  const totalPricedUsd = pricedSamples.reduce((sum, sample) => sum + sample.usd, 0);
+  const totalPricedTokens = pricedSamples.reduce((sum, sample) => sum + sample.tokens, 0);
+  const totalWeighted = weightedSamples.reduce((sum, sample) => sum + finitePositive(sample.weightedTokens), 0);
+  const totalWeightedRawTokens = weightedSamples.reduce((sum, sample) => sum + sample.tokens, 0);
   const totalLocalTokens = valid.reduce((sum, sample) => sum + sample.tokens, 0);
   const totalLocalCacheRead = valid.reduce((sum, sample) => sum + sample.cacheReadTokens, 0);
+
   const fullTokens =
-    totalLocalUsd > 0 && totalLocalTokens > 0
-      ? Math.round(fullUsd * (totalLocalTokens / totalLocalUsd))
-      : null;
+    fullUsd !== null && totalPricedUsd > 0 && totalPricedTokens > 0
+      ? Math.round(fullUsd * (totalPricedTokens / totalPricedUsd))
+      : fullWeightedTokens !== null && totalWeighted > 0 && totalWeightedRawTokens > 0
+        ? Math.round(fullWeightedTokens * (totalWeightedRawTokens / totalWeighted))
+        : null;
   const cacheReadRatio =
     totalLocalTokens > 0 ? clamp(totalLocalCacheRead / totalLocalTokens, 0, 1) : null;
-  const remainingUsd = liveRemaining !== null ? fullUsd * (liveRemaining / 100) : null;
+  const remainingUsd = liveRemaining !== null && fullUsd !== null ? fullUsd * (liveRemaining / 100) : null;
   const remainingTokens =
     liveRemaining !== null && fullTokens !== null
       ? Math.round(fullTokens * (liveRemaining / 100))
+      : null;
+  const remainingWeightedTokens =
+    liveRemaining !== null && fullWeightedTokens !== null
+      ? Math.round(fullWeightedTokens * (liveRemaining / 100))
       : null;
 
   return {
@@ -556,8 +670,10 @@ export function computeCapacityEstimate(
     status: 'ready',
     fullUsd,
     fullTokens,
+    ...(fullWeightedTokens !== null ? { fullWeightedTokens } : {}),
     remainingUsd,
     remainingTokens,
+    ...(remainingWeightedTokens !== null ? { remainingWeightedTokens } : {}),
     remainingPercent: liveRemaining,
     currentWindowUsd,
     currentWindowTokens,
@@ -712,6 +828,12 @@ export function parseSubscriptionCapacityFile(raw: unknown): SubscriptionCapacit
           segmentUsd: finitePositive(a.segmentUsd),
           segmentTokens: finitePositive(a.segmentTokens),
           segmentCacheReadTokens: finitePositive(a.segmentCacheReadTokens),
+          ...(finitePositive(a.segmentWeightedTokens) > 0
+            ? { segmentWeightedTokens: finitePositive(a.segmentWeightedTokens) }
+            : {}),
+          ...(typeof a.segmentUnpricedTurns === 'number' && Number.isSafeInteger(a.segmentUnpricedTurns) && a.segmentUnpricedTurns > 0
+            ? { segmentUnpricedTurns: a.segmentUnpricedTurns }
+            : {}),
           segmentTurns:
             typeof a.segmentTurns === 'number' && Number.isSafeInteger(a.segmentTurns) && a.segmentTurns > 0
               ? a.segmentTurns
@@ -729,36 +851,48 @@ export function parseSubscriptionCapacityFile(raw: unknown): SubscriptionCapacit
       for (const s of item.samples) {
         if (!s || typeof s !== 'object' || Array.isArray(s)) continue;
         const row = s as Record<string, unknown>;
-        if (
+        const deltaOk =
           typeof row.deltaPercent === 'number' &&
           Number.isFinite(row.deltaPercent) &&
           row.deltaPercent >= CAPACITY_MIN_SAMPLE_DELTA_PERCENT &&
+          typeof row.observedAtMs === 'number' &&
+          Number.isFinite(row.observedAtMs);
+        if (!deltaOk) continue;
+        const usdOk =
           typeof row.usd === 'number' &&
           Number.isFinite(row.usd) &&
           row.usd > 0 &&
           typeof row.fullUsd === 'number' &&
           Number.isFinite(row.fullUsd) &&
           row.fullUsd >= CAPACITY_MIN_FULL_USD &&
-          row.fullUsd <= CAPACITY_MAX_FULL_USD &&
-          typeof row.observedAtMs === 'number' &&
-          Number.isFinite(row.observedAtMs)
-        ) {
+          row.fullUsd <= CAPACITY_MAX_FULL_USD;
+        const weightedOk =
+          typeof row.fullWeightedTokens === 'number' &&
+          Number.isFinite(row.fullWeightedTokens) &&
+          row.fullWeightedTokens > 0;
+        if (usdOk || weightedOk) {
           samples.push({
             resetsAtMs:
               typeof row.resetsAtMs === 'number' && Number.isFinite(row.resetsAtMs) && row.resetsAtMs > 0
                 ? row.resetsAtMs
                 : null,
-            deltaPercent: row.deltaPercent,
-            usd: row.usd,
+            deltaPercent: row.deltaPercent as number,
+            usd: usdOk ? (row.usd as number) : 0,
             tokens: finitePositive(row.tokens),
             cacheReadTokens: finitePositive(row.cacheReadTokens),
-            fullUsd: row.fullUsd,
+            ...(weightedOk
+              ? {
+                  weightedTokens: finitePositive(row.weightedTokens),
+                  fullWeightedTokens: row.fullWeightedTokens as number,
+                }
+              : {}),
+            fullUsd: usdOk ? (row.fullUsd as number) : 0,
             fullTokens: finitePositive(row.fullTokens),
             turnCount:
               typeof row.turnCount === 'number' && Number.isSafeInteger(row.turnCount) && row.turnCount > 0
                 ? row.turnCount
                 : 1,
-            observedAtMs: row.observedAtMs,
+            observedAtMs: row.observedAtMs as number,
           });
         }
       }
@@ -777,4 +911,424 @@ export function parseSubscriptionCapacityFile(raw: unknown): SubscriptionCapacit
     };
   }
   return { version: 1, pools };
+}
+
+// ── Plan-tier priors & pool capacity weight resolution ───────────────────────
+
+export interface NormalizedCapacityPlanTier {
+  family: string;
+  tierKey: string;
+  multiplier: number;
+  defaultWeeklyUsd: number;
+}
+
+export type CapacityWeightSource =
+  | 'calibrated'
+  | 'tier-calibrated'
+  | 'tier-scaled'
+  | 'plan-prior'
+  | 'equal';
+
+export interface CapacityWeightMemberInput {
+  id: string;
+  /** Normalized family key (e.g. 'claude', 'codex', 'plugin:agy', 'grok', 'zhipu', 'kimi'). */
+  family?: string | null;
+  /** Human-readable or raw plan label (e.g. 'Max 20x', 'Pro', 'Plus', 'Ultra'). */
+  plan?: string | null;
+  /** Primary (weekly/monthly) capacity estimate for this member, if available. */
+  estimate?: SubscriptionCapacityEstimate | null;
+  /** Optional short-window (5h) capacity estimate for this member, if available. */
+  shortEstimate?: SubscriptionCapacityEstimate | null;
+}
+
+export interface ResolvedMemberCapacity {
+  id: string;
+  /** Positive relative capacity weight used for weighted remaining% & recovery math. */
+  weight: number;
+  /** Normalized share (0..1) of total pool capacity across all members in the group. */
+  share: number;
+  source: CapacityWeightSource;
+  /** Calibrated (or same-tier borrowed) full-cycle USD; null when only prior/equal weight exists. */
+  fullUsd: number | null;
+  /** Calibrated (or same-tier borrowed) full-cycle tokens; null when uncalibrated. */
+  fullTokens: number | null;
+  /** Calibrated 5h-window tokens, when available. */
+  shortFullTokens: number | null;
+  /** Calibrated 5h-window USD, when available. */
+  shortFullUsd: number | null;
+}
+
+const DEFAULT_USD_PER_MILLION_WEIGHTED_TOKENS = 3;
+
+function normalizeFamilyKey(raw: string | null | undefined): string {
+  const lower = (raw ?? '').trim().toLowerCase();
+  if (!lower) return 'unknown';
+  if (lower === 'anthropic' || lower === 'claude' || lower.startsWith('claude')) return 'claude';
+  if (lower === 'openai' || lower === 'codex' || lower.startsWith('chatgpt')) return 'codex';
+  if (lower === 'xai' || lower === 'grok') return 'grok';
+  if (lower === 'zhipu' || lower === 'glm' || lower.includes('zhipu') || lower.includes('zai')) return 'zhipu';
+  if (lower === 'kimi' || lower.includes('kimi')) return 'kimi';
+  if (lower.includes('antigravity') || lower === 'agy' || lower.endsWith(':agy')) return 'plugin:agy';
+  return lower;
+}
+
+/**
+ * Maps a provider family + plan label to a conservative relative multiplier and weekly USD prior.
+ * Used ONLY for relative capacity weighting while local calibration is warming; never displayed
+ * as fabricated dollar/token numbers.
+ */
+export function normalizeCapacityPlanTier(
+  familyRaw: string | null | undefined,
+  planRaw: string | null | undefined,
+): NormalizedCapacityPlanTier | null {
+  const family = normalizeFamilyKey(familyRaw);
+  const plan = (planRaw ?? '').trim().toLowerCase();
+  if (!plan) return null;
+
+  if (family === 'claude') {
+    if (/\b20x\b|max[_\s-]*20/i.test(plan)) {
+      return { family, tierKey: 'max-20x', multiplier: 20, defaultWeeklyUsd: 1200 };
+    }
+    if (/\b5x\b|max[_\s-]*5/i.test(plan)) {
+      return { family, tierKey: 'max-5x', multiplier: 5, defaultWeeklyUsd: 300 };
+    }
+    if (/\bmax\b/i.test(plan)) {
+      return { family, tierKey: 'max-5x', multiplier: 5, defaultWeeklyUsd: 300 };
+    }
+    if (/\b(team|enterprise)\b/i.test(plan)) {
+      return { family, tierKey: 'team', multiplier: 2, defaultWeeklyUsd: 120 };
+    }
+    if (/\bpro\b/i.test(plan)) {
+      return { family, tierKey: 'pro', multiplier: 1, defaultWeeklyUsd: 60 };
+    }
+    return null;
+  }
+
+  if (family === 'codex') {
+    if (/\bpro\b/i.test(plan)) {
+      return { family, tierKey: 'pro', multiplier: 10, defaultWeeklyUsd: 600 };
+    }
+    if (/\b(team|enterprise|business|edu)\b/i.test(plan)) {
+      return { family, tierKey: 'team', multiplier: 2, defaultWeeklyUsd: 120 };
+    }
+    if (/\bplus\b/i.test(plan)) {
+      return { family, tierKey: 'plus', multiplier: 1, defaultWeeklyUsd: 60 };
+    }
+    return null;
+  }
+
+  if (family === 'plugin:agy' || family.startsWith('plugin:')) {
+    if (/\bultra\b/i.test(plan)) {
+      return { family, tierKey: 'ultra', multiplier: 2, defaultWeeklyUsd: 1200 };
+    }
+    if (/\bpro\b/i.test(plan)) {
+      return { family, tierKey: 'pro', multiplier: 1, defaultWeeklyUsd: 600 };
+    }
+    return null;
+  }
+
+  if (family === 'zhipu') {
+    if (/\bmax\b/i.test(plan)) {
+      return { family, tierKey: 'max', multiplier: 4, defaultWeeklyUsd: 240 };
+    }
+    if (/\bpro\b/i.test(plan)) {
+      return { family, tierKey: 'pro', multiplier: 2, defaultWeeklyUsd: 120 };
+    }
+    if (/\blite\b/i.test(plan)) {
+      return { family, tierKey: 'lite', multiplier: 1, defaultWeeklyUsd: 60 };
+    }
+    return null;
+  }
+
+  if (family === 'grok') {
+    if (/\bheavy\b/i.test(plan)) {
+      return { family, tierKey: 'heavy', multiplier: 10, defaultWeeklyUsd: 600 };
+    }
+    if (/\b(supergrok|pro|premium)\b/i.test(plan)) {
+      return { family, tierKey: 'supergrok', multiplier: 2, defaultWeeklyUsd: 120 };
+    }
+    return null;
+  }
+
+  if (/\b(ultra|heavy)\b/i.test(plan)) {
+    return { family, tierKey: 'ultra', multiplier: 4, defaultWeeklyUsd: 240 };
+  }
+  if (/\bmax\b/i.test(plan)) {
+    return { family, tierKey: 'max', multiplier: 4, defaultWeeklyUsd: 240 };
+  }
+  if (/\bpro\b/i.test(plan)) {
+    return { family, tierKey: 'pro', multiplier: 2, defaultWeeklyUsd: 120 };
+  }
+  if (/\b(plus|lite|basic|starter)\b/i.test(plan)) {
+    return { family, tierKey: 'basic', multiplier: 1, defaultWeeklyUsd: 60 };
+  }
+  return null;
+}
+
+function medianPositive(values: readonly number[]): number | null {
+  const sorted = values.filter((v) => Number.isFinite(v) && v > 0).sort((a, b) => a - b);
+  if (sorted.length === 0) return null;
+  return percentileSorted(sorted, 0.5);
+}
+
+/**
+ * Resolves comparable relative capacity weights across a set of subscription accounts / route
+ * members using the 5-level cascade:
+ *   1. Own ready calibrated capacity (`fullUsd`, or `fullWeightedTokens` converted cleanly).
+ *   2. Same `(family, tierKey)` sibling calibrated average (instant warm-up for matching plans).
+ *   3. Same `family` calibrated sibling scaled by tier multiplier ratio.
+ *   4. Static plan-tier weekly USD prior (weights only, no fabricated token display).
+ *   5. Unknown tier: median of resolved same-family peers -> overall resolved median -> equal `1`.
+ */
+export function resolveMemberCapacityWeights(
+  members: readonly CapacityWeightMemberInput[],
+): ResolvedMemberCapacity[] {
+  if (members.length === 0) return [];
+
+  const parsed = members.map((member) => {
+    const family = normalizeFamilyKey(member.family);
+    const tier = normalizeCapacityPlanTier(family, member.plan);
+    const est = member.estimate?.status === 'ready' ? member.estimate : null;
+    const shortEst = member.shortEstimate?.status === 'ready' ? member.shortEstimate : null;
+    return { member, family, tier, est, shortEst };
+  });
+
+  // Collect USD-per-weighted-token ratio per family for converting unpriced weighted-token estimates.
+  const familyUsdPerWeighted = new Map<string, number[]>();
+  for (const row of parsed) {
+    const usd = row.est?.fullUsd ?? null;
+    const wt = row.est?.fullWeightedTokens ?? null;
+    if (usd && usd > 0 && wt && wt > 0) {
+      const list = familyUsdPerWeighted.get(row.family) ?? [];
+      list.push(usd / wt);
+      familyUsdPerWeighted.set(row.family, list);
+    }
+  }
+
+  // Pass 1: Own calibrated members.
+  const direct = new Map<
+    string,
+    { weight: number; fullUsd: number | null; fullTokens: number | null; family: string; tier: NormalizedCapacityPlanTier | null }
+  >();
+  for (const row of parsed) {
+    if (!row.est) continue;
+    const ownUsd = row.est.fullUsd && row.est.fullUsd > 0 ? row.est.fullUsd : null;
+    const ownWt = row.est.fullWeightedTokens && row.est.fullWeightedTokens > 0 ? row.est.fullWeightedTokens : null;
+    const ownTokens = row.est.fullTokens && row.est.fullTokens > 0 ? row.est.fullTokens : null;
+    if (ownUsd !== null) {
+      direct.set(row.member.id, {
+        weight: ownUsd,
+        fullUsd: ownUsd,
+        fullTokens: ownTokens,
+        family: row.family,
+        tier: row.tier,
+      });
+    } else if (ownWt !== null) {
+      const ratio =
+        medianPositive(familyUsdPerWeighted.get(row.family) ?? []) ??
+        DEFAULT_USD_PER_MILLION_WEIGHTED_TOKENS / 1_000_000;
+      direct.set(row.member.id, {
+        weight: Math.max(CAPACITY_MIN_FULL_USD, ownWt * ratio),
+        fullUsd: null,
+        fullTokens: ownTokens,
+        family: row.family,
+        tier: row.tier,
+      });
+    }
+  }
+
+  // Group calibrated peers by `(family, tierKey)` and by `family` (with known tier).
+  const byFamilyTier = new Map<string, { weights: number[]; usds: number[]; tokens: number[] }>();
+  const byFamilyWithTier = new Map<string, Array<{ weight: number; fullUsd: number | null; fullTokens: number | null; multiplier: number }>>();
+  for (const entry of direct.values()) {
+    if (entry.tier) {
+      const key = `${entry.family}|${entry.tier.tierKey}`;
+      const bucket = byFamilyTier.get(key) ?? { weights: [], usds: [], tokens: [] };
+      bucket.weights.push(entry.weight);
+      if (entry.fullUsd !== null) bucket.usds.push(entry.fullUsd);
+      if (entry.fullTokens !== null) bucket.tokens.push(entry.fullTokens);
+      byFamilyTier.set(key, bucket);
+
+      const famList = byFamilyWithTier.get(entry.family) ?? [];
+      famList.push({
+        weight: entry.weight,
+        fullUsd: entry.fullUsd,
+        fullTokens: entry.fullTokens,
+        multiplier: entry.tier.multiplier,
+      });
+      byFamilyWithTier.set(entry.family, famList);
+    }
+  }
+
+  // Pass 2: Resolve every member with calibrated / tier-calibrated / tier-scaled / plan-prior.
+  const preliminary = parsed.map((row) => {
+    const shortFullTokens =
+      row.shortEst?.fullTokens && row.shortEst.fullTokens > 0 ? row.shortEst.fullTokens : null;
+    const shortFullUsd =
+      row.shortEst?.fullUsd && row.shortEst.fullUsd > 0 ? row.shortEst.fullUsd : null;
+
+    const own = direct.get(row.member.id);
+    if (own) {
+      return {
+        id: row.member.id,
+        family: row.family,
+        weight: own.weight,
+        source: 'calibrated' as CapacityWeightSource,
+        fullUsd: own.fullUsd,
+        fullTokens: own.fullTokens,
+        shortFullTokens,
+        shortFullUsd,
+      };
+    }
+
+    if (row.tier) {
+      const sameTier = byFamilyTier.get(`${row.family}|${row.tier.tierKey}`);
+      const borrowedWeight = sameTier ? medianPositive(sameTier.weights) : null;
+      if (sameTier && borrowedWeight !== null) {
+        return {
+          id: row.member.id,
+          family: row.family,
+          weight: borrowedWeight,
+          source: 'tier-calibrated' as CapacityWeightSource,
+          fullUsd: medianPositive(sameTier.usds),
+          fullTokens: medianPositive(sameTier.tokens) !== null ? Math.round(medianPositive(sameTier.tokens)!) : null,
+          shortFullTokens,
+          shortFullUsd,
+        };
+      }
+
+      const famSiblings = byFamilyWithTier.get(row.family);
+      if (famSiblings && famSiblings.length > 0) {
+        const scaledWeights = famSiblings.map((s) => s.weight * (row.tier!.multiplier / s.multiplier));
+        const scaledUsds = famSiblings
+          .filter((s) => s.fullUsd !== null)
+          .map((s) => s.fullUsd! * (row.tier!.multiplier / s.multiplier));
+        const scaledTokens = famSiblings
+          .filter((s) => s.fullTokens !== null)
+          .map((s) => s.fullTokens! * (row.tier!.multiplier / s.multiplier));
+        const w = medianPositive(scaledWeights);
+        if (w !== null) {
+          return {
+            id: row.member.id,
+            family: row.family,
+            weight: w,
+            source: 'tier-scaled' as CapacityWeightSource,
+            fullUsd: medianPositive(scaledUsds),
+            fullTokens: medianPositive(scaledTokens) !== null ? Math.round(medianPositive(scaledTokens)!) : null,
+            shortFullTokens,
+            shortFullUsd,
+          };
+        }
+      }
+
+      return {
+        id: row.member.id,
+        family: row.family,
+        weight: row.tier.defaultWeeklyUsd,
+        source: 'plan-prior' as CapacityWeightSource,
+        fullUsd: null,
+        fullTokens: null,
+        shortFullTokens,
+        shortFullUsd,
+      };
+    }
+
+    return {
+      id: row.member.id,
+      family: row.family,
+      weight: null as number | null,
+      source: 'equal' as CapacityWeightSource,
+      fullUsd: null,
+      fullTokens: null,
+      shortFullTokens,
+      shortFullUsd,
+    };
+  });
+
+  // Pass 3: Fill unknown-tier members using same-family median -> overall median -> 1.
+  const knownByFamily = new Map<string, number[]>();
+  const allKnownWeights: number[] = [];
+  for (const item of preliminary) {
+    if (item.weight !== null && item.weight > 0) {
+      allKnownWeights.push(item.weight);
+      const list = knownByFamily.get(item.family) ?? [];
+      list.push(item.weight);
+      knownByFamily.set(item.family, list);
+    }
+  }
+  const overallMedian = medianPositive(allKnownWeights) ?? 1;
+
+  const finalized = preliminary.map((item) => {
+    const weight =
+      item.weight !== null && item.weight > 0
+        ? item.weight
+        : (medianPositive(knownByFamily.get(item.family) ?? []) ?? overallMedian);
+    return { ...item, weight };
+  });
+
+  const totalWeight = finalized.reduce((sum, item) => sum + item.weight, 0) || 1;
+  return finalized.map((item) => ({
+    id: item.id,
+    weight: item.weight,
+    share: item.weight / totalWeight,
+    source: item.source,
+    fullUsd: item.fullUsd,
+    fullTokens: item.fullTokens,
+    shortFullTokens: item.shortFullTokens,
+    shortFullUsd: item.shortFullUsd,
+  }));
+}
+
+const MAX_REMOTE_CAPACITY_ESTIMATES = 32;
+
+function finiteNonNegative(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+/**
+ * Validates and bounds an untrusted `account.capacity` payload arriving over device-link or IPC.
+ * Malformed entries are dropped individually; returns `undefined` if nothing valid remains.
+ */
+export function sanitizeSubscriptionCapacityEstimates(
+  raw: unknown,
+): SubscriptionCapacityEstimate[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: SubscriptionCapacityEstimate[] = [];
+  for (const item of raw.slice(0, MAX_REMOTE_CAPACITY_ESTIMATES)) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const poolKey = typeof rec.poolKey === 'string' ? rec.poolKey.trim().slice(0, 128) : '';
+    const status = rec.status === 'ready' || rec.status === 'warming' ? rec.status : null;
+    const windowMinutes = finiteNonNegative(rec.windowMinutes);
+    if (!poolKey || !status || windowMinutes === null || windowMinutes <= 0) continue;
+    const poolLabel =
+      typeof rec.poolLabel === 'string' && rec.poolLabel.trim()
+        ? rec.poolLabel.trim().slice(0, 128)
+        : undefined;
+    const remainingPercent = finiteNonNegative(rec.remainingPercent);
+    const cacheReadRatio = finiteNonNegative(rec.cacheReadRatio);
+    const fullWeightedTokens = finiteNonNegative(rec.fullWeightedTokens);
+    const remainingWeightedTokens = finiteNonNegative(rec.remainingWeightedTokens);
+    out.push({
+      poolKey,
+      ...(poolLabel ? { poolLabel } : {}),
+      windowMinutes,
+      status,
+      fullUsd: finiteNonNegative(rec.fullUsd),
+      fullTokens: finiteNonNegative(rec.fullTokens),
+      ...(fullWeightedTokens !== null ? { fullWeightedTokens } : {}),
+      remainingUsd: finiteNonNegative(rec.remainingUsd),
+      remainingTokens: finiteNonNegative(rec.remainingTokens),
+      ...(remainingWeightedTokens !== null ? { remainingWeightedTokens } : {}),
+      remainingPercent: remainingPercent !== null ? Math.min(100, remainingPercent) : null,
+      currentWindowUsd: finiteNonNegative(rec.currentWindowUsd) ?? 0,
+      currentWindowTokens: finiteNonNegative(rec.currentWindowTokens) ?? 0,
+      cacheReadRatio: cacheReadRatio !== null ? Math.min(1, cacheReadRatio) : null,
+      sampleCount: Math.max(0, Math.floor(finiteNonNegative(rec.sampleCount) ?? 0)),
+      observedDeltaPercent: finiteNonNegative(rec.observedDeltaPercent) ?? 0,
+      requiredDeltaPercent: finiteNonNegative(rec.requiredDeltaPercent) ?? CAPACITY_REQUIRED_DELTA_PERCENT,
+      updatedAtMs: finiteNonNegative(rec.updatedAtMs) ?? 0,
+    });
+  }
+  return out.length > 0 ? out : undefined;
 }

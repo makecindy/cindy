@@ -1779,7 +1779,12 @@
       "capacityDetailCache": "공개 API 참고가와 이 기기의 {{samples}}회 할당량 변화(누적 {{delta}}%, 캐시 적중 {{cache}}%)로 로컬 추정합니다. 다른 기기 사용량은 보정에서 제외됩니다.",
       "capacityWarmingProgress": "{{current}}% / {{target}}% 수집됨",
       "capacityWarmingEmpty": "로컬 사용량으로 보정 중",
-      "capacityWarmingDetail": "이 기기에서 누적 {{target}}% 할당량 소모가 관측되면 추정치가 표시됩니다."
+      "capacityWarmingDetail": "이 기기에서 누적 {{target}}% 할당량 소모가 관측되면 추정치가 표시됩니다.",
+      "nextRecovery": "다음 회복 예정",
+      "nextRecoveryUnlock": "+{{percent}}% 해제",
+      "nextRecoveryRefill": "+{{percent}}% 회복",
+      "nextRecoverySub": "{{duration}} 후 · 약 {{tokens}} tokens",
+      "nextRecoverySubPlain": "{{duration}} 후"
     },
     "action": {
       "newTask": "{{name}}(으)로 새 작업 시작",
@@ -25829,7 +25834,21 @@
       "expiringTitle_other": "할당량 {{count}}개가 다 쓰지 못한 채 곧 초기화됩니다",
       "expiringMore_one": "{{count}}개 더",
       "expiringMore_other": "{{count}}개 더",
-      "expiringHint": "초기화되면 남지 않습니다. 지금 더 사용하세요."
+      "expiringHint": "초기화되면 남지 않습니다. 지금 더 사용하세요.",
+      "cycleRemaining": "주기 남은 비율 {{percent}}%",
+      "tokensRemaining": "약 {{remaining}} / {{total}} tokens",
+      "tokensRemainingPartial": "보정됨 약 {{remaining}} tokens",
+      "recoveryTitle": "다음 회복 예정",
+      "recoveryUnlockShort": "{{duration}} 후 +{{percent}}% 해제",
+      "recoveryRefillShort": "{{duration}} 후 +{{percent}}% 회복",
+      "recoveryKindUnlock": "해제",
+      "recoveryKindRefill": "초기화",
+      "recoveryWaveTokens": "약 {{tokens}} tokens",
+      "recoveryCadenceStaggered": "계정 {{count}}개 시차 회복 · 약 {{interval}}마다 한 번 회복",
+      "recoveryCadenceShort": "5시간 창은 {{hours}}시간마다 자동 회복",
+      "recoveryCadenceShortTokens": "5시간 창은 {{hours}}시간마다 약 {{tokens}} tokens 회복",
+      "memberShare": "{{percent}}%",
+      "weightingEstimatedNote": "일부 소스는 보정 중이며 플랜 등급 기준으로 가중치를 계산했습니다."
     }
   },
   "projectSettings": {

@@ -32,6 +32,7 @@ import {
   subscribeRemoteSubscriptionAccountsChanged,
 } from "@/device-link/DeviceLinkContext";
 import type { BalanceAccountUsage } from "@cindy/maker-shared/mixed-balance";
+import { sanitizeSubscriptionCapacityEstimates } from "@cindy/maker-shared/subscription-capacity";
 import type { BalancePool } from "./mobileMixedBalance";
 import {
   mobileQuotaSource,
@@ -62,9 +63,13 @@ type PickerPool = {
     limit: number;
     identity?: string;
     plan?: string;
+    planTier?: string;
+    planDisplayName?: string;
+    planType?: string;
     /** Host-verified login digest; the same login listed twice counts once. Older hosts omit it. */
     accountKey?: string;
     usage?: { claude?: unknown; codex?: { buckets: Record<string, unknown> } };
+    capacity?: unknown;
   }[];
 };
 
@@ -360,15 +365,21 @@ export function useMobileModelQuotas(
                 };
                 const members = subscriptionQuotaAccounts(pool);
                 const balancePool: BalancePool = {
-                  accounts: pool.accounts.map((member) => ({
-                    ...(typeof member.id === "string" ? { id: member.id } : {}),
-                    paused: member.paused === true,
-                    status: member.status,
-                    running: member.running,
-                    ...(member.identity?.trim() ? { identity: member.identity.trim() } : {}),
-                    ...(typeof member.accountKey === "string" && member.accountKey ? { accountKey: member.accountKey } : {}),
-                    ...(member.usage ? { usage: member.usage as BalanceAccountUsage } : {}),
-                  })),
+                  accounts: pool.accounts.map((member) => {
+                    const plan = member.planDisplayName ?? member.planTier ?? member.planType ?? member.plan;
+                    const capacity = sanitizeSubscriptionCapacityEstimates(member.capacity);
+                    return {
+                      ...(typeof member.id === "string" ? { id: member.id } : {}),
+                      paused: member.paused === true,
+                      status: member.status,
+                      running: member.running,
+                      ...(member.identity?.trim() ? { identity: member.identity.trim() } : {}),
+                      ...(typeof member.accountKey === "string" && member.accountKey ? { accountKey: member.accountKey } : {}),
+                      ...(typeof plan === "string" && plan.trim() ? { plan: plan.trim() } : {}),
+                      ...(capacity ? { capacity } : {}),
+                      ...(member.usage ? { usage: member.usage as BalanceAccountUsage } : {}),
+                    };
+                  }),
                 };
                 values[key] = {
                   ...(account && (pool.boundAccountId || members.length <= 1)

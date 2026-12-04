@@ -1806,7 +1806,12 @@
       "capacityDetailCache": "Estimated locally from {{samples}} quota deltas ({{delta}}% total, {{cache}}% cache reads) using public API reference prices. Usage on other devices is excluded from calibration.",
       "capacityWarmingProgress": "{{current}}% / {{target}}% sampled",
       "capacityWarmingEmpty": "Calibrating with local usage",
-      "capacityWarmingDetail": "Estimates appear after {{target}}% cumulative local quota usage is observed in this window."
+      "capacityWarmingDetail": "Estimates appear after {{target}}% cumulative local quota usage is observed in this window.",
+      "nextRecovery": "Next recovery",
+      "nextRecoveryUnlock": "+{{percent}}% unlocks",
+      "nextRecoveryRefill": "+{{percent}}% resets",
+      "nextRecoverySub": "in {{duration}} · ~{{tokens}} tokens",
+      "nextRecoverySubPlain": "in {{duration}}"
     },
     "action": {
       "newTask": "Start a task with {{name}}",
@@ -25958,7 +25963,21 @@
       "expiringTitle_other": "{{count}} quotas expiring unused",
       "expiringMore_one": "{{count}} more",
       "expiringMore_other": "{{count}} more",
-      "expiringHint": "Unused quota is lost at reset. Use it now."
+      "expiringHint": "Unused quota is lost at reset. Use it now.",
+      "cycleRemaining": "Cycle {{percent}}%",
+      "tokensRemaining": "~{{remaining}} / {{total}} tokens",
+      "tokensRemainingPartial": "~{{remaining}} tokens calibrated",
+      "recoveryTitle": "Next recovery",
+      "recoveryUnlockShort": "+{{percent}}% in {{duration}}",
+      "recoveryRefillShort": "+{{percent}}% in {{duration}}",
+      "recoveryKindUnlock": "unlocks",
+      "recoveryKindRefill": "resets",
+      "recoveryWaveTokens": "~{{tokens}} tokens",
+      "recoveryCadenceStaggered": "{{count}} accounts staggered · ~1 wave every {{interval}}",
+      "recoveryCadenceShort": "5h window refills every {{hours}}h",
+      "recoveryCadenceShortTokens": "5h window refills ~{{tokens}} tokens every {{hours}}h",
+      "memberShare": "{{percent}}%",
+      "weightingEstimatedNote": "Some sources are still calibrating; weighted by plan tier."
     }
   },
   "projectSettings": {

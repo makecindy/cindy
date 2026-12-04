@@ -147,9 +147,9 @@ describe('手机上的混合余额', () => {
       '/xai': { accounts: [{ id: 'default', left: 100 }] },
     });
     expect(balances.get(mixedBalanceKeyOfSourceRoute('auto:anthropic'))?.left).toBe(60);
-    // 合并的供应商 60%、OpenAI 20%，关掉的 xAI 不算。
+    // 2026-12-05 统一按底层去重账号加权汇总：anthropic 80%、team 40%、OpenAI 20% → (80+40+20)/3 = 47%，关掉的 xAI 不算。
     expect(balances.get(mixedBalanceKeyOfUserRoute('daily'))).toMatchObject({
-      left: 40,
+      left: 47,
       members: [{ name: 'opus · anthropic · Anthropic', left: 60 }, { name: 'gpt · openai', left: 20 }, { name: 'grok · xai', off: true }],
     });
   });
@@ -427,7 +427,7 @@ describe('任务菜单看哪一份混合余额', () => {
     expect(fableBalance?.left).toBe(10);
     expect(fableBalance?.members.map((m) => [m.name, m.left])).toEqual([['a@x.dev', 0], ['b@x.dev', 20]]);
 
-    // 2) Opus 4.7：Anthropic 按 Opus 窗口算(80% 与 70% → 75%，不被 Fable=0% 拉低)，加上支持 Opus 的 Antigravity(42%) → 平均 59%。
+    // 2) Opus 4.7：2026-12-05 统一按底层去重账号加权汇总：2 个 Anthropic 账号 (80%, 70%) + Antigravity (42%) → (80+70+42)/3 = 64%。
     const opusScope = sessionMixedBalanceScope(
       { modelGroupBinding: { selection: { id: 'x:opus' }, parentId: 'auto:anthropic' }, providerId: 'anthropic', model: 'claude-opus-4-7' },
       fablePayload,
@@ -444,7 +444,7 @@ describe('任务菜单看哪一份混合余额', () => {
       accountName: (index) => `账号 ${index}`,
       nowMs: NOW,
     }).get(opusScope!.key);
-    expect(opusBalance?.left).toBe(59);
+    expect(opusBalance?.left).toBe(64);
 
     // 3) 自定义路由引用合并供应商的 Fable 5.2：同样只算支持 Fable 的两个 Anthropic 账号(10%)，不混入 Antigravity。
     const customBalances = buildMobileMixedBalances({
@@ -504,5 +504,77 @@ describe('任务菜单看哪一份混合余额', () => {
     });
     expect(sessionMixedBalanceScope({ providerId: 'anthropic', agentDeviceId: 'mac-2' }, payload)).toBeNull();
     expect(sessionMixedBalanceScope({ providerId: 'acp-plugin:x', agentKind: 'acp' }, payload)).toBeNull();
+  });
+
+  it('按实测容量加权计算混合余额，并输出双层周期余量与错峰恢复波次', () => {
+    const bigCapacity = [{
+      poolKey: 'weekly',
+      windowMinutes: 10_080,
+      status: 'ready' as const,
+      fullUsd: 1200,
+      fullTokens: 2_400_000_000,
+      remainingUsd: 960,
+      remainingTokens: 1_920_000_000,
+      remainingPercent: 80,
+      currentWindowUsd: 100,
+      currentWindowTokens: 200_000_000,
+      cacheReadRatio: 0.9,
+      sampleCount: 3,
+      observedDeltaPercent: 18,
+      requiredDeltaPercent: 10,
+      updatedAtMs: NOW,
+    }];
+    const smallCapacity = [{
+      ...bigCapacity[0]!,
+      fullUsd: 300,
+      fullTokens: 600_000_000,
+      remainingUsd: 30,
+      remainingTokens: 60_000_000,
+      remainingPercent: 10,
+    }];
+    const balances = build(
+      payloadOf({
+        sourceRoutes: [{
+          id: 'auto:anthropic',
+          name: 'Anthropic',
+          sources: [{ providerId: 'anthropic' }],
+        }],
+      }),
+      {
+        '/anthropic': {
+          accounts: [
+            {
+              id: 'big',
+              identity: 'big@x.dev',
+              plan: 'Max 20x',
+              capacity: bigCapacity,
+              // 5h 剩 20%（2h 后解锁），周限剩 80%（72h 后重置）
+              usage: claude(80, 20, 72),
+            },
+            {
+              id: 'small',
+              identity: 'small@x.dev',
+              plan: 'Pro',
+              capacity: smallCapacity,
+              // 5h 剩 100%，周限剩 10%（24h 后重置）
+              usage: claude(0, 90, 24),
+            },
+          ],
+        },
+      },
+    );
+    const mixed = balances.get(mixedBalanceKeyOfSourceRoute('auto:anthropic'));
+    expect(mixed).toBeDefined();
+    // 权重 1200:300 = 80%:20%。立即可用 = 0.8*20 + 0.2*10 = 18%；周限 = 0.8*80 + 0.2*10 = 66%。
+    expect(mixed!.left).toBe(18);
+    expect(mixed!.pool?.cycleRemainingPercent).toBe(66);
+    expect(mixed!.pool?.lockedByShortPercent).toBe(48);
+    expect(mixed!.pool?.hasWeightedCapacity).toBe(true);
+    expect(mixed!.pool?.recovery.nextWave).toMatchObject({
+      kind: 'unlock',
+      deltaPercent: 48,
+      projectedPercent: 66,
+    });
+    expect(mixed!.pool?.recovery.cadence.staggeredWavesPerCycle).toBe(2);
   });
 });

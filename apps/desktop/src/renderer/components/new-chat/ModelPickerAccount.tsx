@@ -13,6 +13,7 @@ import {
 } from '@/contexts/dataOwnerGeneration';
 import type {
   SubscriptionAccountUsage,
+  SubscriptionAccountView,
   SubscriptionProvider,
   SubscriptionPoolView,
 } from '../../../shared/subscriptionAccounts';
@@ -29,6 +30,7 @@ export interface ModelPickerAccountInfo {
   planDisplayName?: string;
   planType?: string;
   usage: SubscriptionAccountUsage | null;
+  capacity?: SubscriptionAccountView['capacity'];
 }
 interface ModelPickerAccount extends ModelPickerAccountInfo {
   /** Account pool kind (OpenAI or Anthropic), also for providers Cindy created for accounts. */
@@ -161,6 +163,7 @@ function ScopedModelPickerAccount({
                           planDisplayName: account.planDisplayName,
                           planType: account.planType,
                           usage: account.usage ?? null,
+                          ...(account.capacity?.length ? { capacity: account.capacity } : {}),
                         }
                       : {
                           ...UNASSIGNED,
@@ -172,6 +175,7 @@ function ScopedModelPickerAccount({
                             planDisplayName: member.planDisplayName,
                             planType: member.planType,
                             usage: member.usage ?? null,
+                            ...(member.capacity?.length ? { capacity: member.capacity } : {}),
                           })),
                         },
                 ] as const;
@@ -261,6 +265,9 @@ export function useModelPickerAccount(providerId: string, deviceId?: string | nu
       planDisplayName: display.planDisplayName,
       planType: display.planType,
       usage: session?.state === 'bound' ? session.account.usage ?? null : display.usage,
+      ...(preview.accounts[providerId]?.capacity?.length
+        ? { capacity: preview.accounts[providerId]?.capacity }
+        : {}),
     };
   }
   return providerId in preview.accounts &&

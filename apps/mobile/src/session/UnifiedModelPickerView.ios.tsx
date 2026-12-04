@@ -908,6 +908,7 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
               <RNHostView matchContents>
                 <ModelQuotaBar
                   remaining={item.quota.remaining}
+                  cycleRemaining={item.quota.mixed?.cycleRemaining}
                   label={item.quota.label}
                   expiringLeft={item.quota.mixed?.expiringLeft}
                   testID={`${p.testID}.source.${item.id}.quota`}

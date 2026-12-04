@@ -126,7 +126,21 @@
       "expiringHint": "重置則不存，宜及今用之。",
       "memberNote": "{{name}}：{{note}}",
       "off": "未用",
-      "unreadable": "餘額不可讀"
+      "unreadable": "餘額不可讀",
+      "cycleRemaining": "週期餘 {{percent}}%",
+      "tokensRemaining": "約 {{remaining}} / {{total}} tokens",
+      "tokensRemainingPartial": "已校約 {{remaining}} tokens",
+      "recoveryTitle": "下階復充",
+      "recoveryUnlockShort": "{{duration}}後啟 +{{percent}}%",
+      "recoveryRefillShort": "{{duration}}後復 +{{percent}}%",
+      "recoveryKindUnlock": "啟封",
+      "recoveryKindRefill": "重置",
+      "recoveryWaveTokens": "約 {{tokens}} tokens",
+      "recoveryCadenceStaggered": "{{count}} 號錯時復充 · 約每 {{interval}} 一復",
+      "recoveryCadenceShort": "五時窗每 {{hours}} 時自復",
+      "recoveryCadenceShortTokens": "五時窗每 {{hours}} 時復約 {{tokens}} tokens",
+      "memberShare": "佔 {{percent}}%",
+      "weightingEstimatedNote": "數源尚在校準，暫以等階權衡。"
     },
     "brandTabs": "依廠家而擇"
   },

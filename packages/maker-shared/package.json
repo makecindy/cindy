@@ -127,6 +127,7 @@
     "./codex-usage-buckets": "./src/codexUsageBuckets.ts",
     "./subscription-usage": "./src/subscriptionUsage.ts",
     "./subscription-capacity": "./src/subscriptionCapacity.ts",
+    "./quota-pool-math": "./src/quotaPoolMath.ts",
     "./quota-level": "./src/quotaLevel.ts",
     "./mixed-balance": "./src/mixedBalance.ts",
     "./plugin-engine-quota": "./src/pluginEngineQuota.ts",

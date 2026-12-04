@@ -126,7 +126,21 @@
       "expiringHint": "リセット後は残りません。今のうちに使いましょう。",
       "memberNote": "{{name}}：{{note}}",
       "off": "使用していません",
-      "unreadable": "クォータを読み取れません"
+      "unreadable": "クォータを読み取れません",
+      "cycleRemaining": "周期残り {{percent}}%",
+      "tokensRemaining": "約 {{remaining}} / {{total}} tokens",
+      "tokensRemainingPartial": "計測済み約 {{remaining}} tokens",
+      "recoveryTitle": "次の回復予定",
+      "recoveryUnlockShort": "{{duration}}後に +{{percent}}% 解除",
+      "recoveryRefillShort": "{{duration}}後に +{{percent}}% 回復",
+      "recoveryKindUnlock": "解除",
+      "recoveryKindRefill": "リセット",
+      "recoveryWaveTokens": "約 {{tokens}} tokens",
+      "recoveryCadenceStaggered": "{{count}} アカウントが分散回復 · 約 {{interval}} ごとに回復",
+      "recoveryCadenceShort": "5時間枠は {{hours}} 時間ごとに回復",
+      "recoveryCadenceShortTokens": "5時間枠は {{hours}} 時間ごとに約 {{tokens}} tokens 回復",
+      "memberShare": "{{percent}}%",
+      "weightingEstimatedNote": "一部ソースは計測中のため、プラン帯で重み付けしています。"
     },
     "brandTabs": "メーカーで絞り込む"
   },

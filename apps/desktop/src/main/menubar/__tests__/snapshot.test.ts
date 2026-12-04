@@ -416,7 +416,7 @@ describe('buildMenubarView', () => {
     expect(view.headlineSecondary).toBeNull();
   });
 
-  it('shows every account by its weekly window, even when the 5-hour one is tighter or not started', () => {
+  it('shows immediately usable remaining (min of 5h and weekly) with weekly cycleFill upper layer when 5h is tighter', () => {
     const idle = codex('alpha', 0, {
       windows: [
         { kind: 'session', usedPercent: 0, resetsAtMs: null, windowMinutes: 300 },
@@ -431,10 +431,17 @@ describe('buildMenubarView', () => {
     });
     const view = buildMenubarView(input([idle, burst], { locale: 'zh-CN' }));
     expect(view.sources.find((cell) => cell.id === 'alpha')).toMatchObject({ value: '100', when: '4天22时' });
-    expect(view.sources.find((cell) => cell.id === 'beta')).toMatchObject({ value: '60', when: '3天', whenLevel: 'normal' });
+    expect(view.sources.find((cell) => cell.id === 'alpha')?.cycleFill).toBeUndefined();
+    expect(view.sources.find((cell) => cell.id === 'beta')).toMatchObject({
+      value: '5',
+      fill: 0.05,
+      cycleFill: 0.6,
+      when: '2时',
+      whenLevel: 'normal',
+    });
   });
 
-  it('keeps the detail page on the window that limits the account when the tube shows the weekly one', () => {
+  it('shows 0% usable with weekly cycleFill upper layer when 5h is exhausted and keeps reset action on detail', () => {
     const blocked = codex('alpha', 0, {
       resetCredits: { count: 1, earliestExpiryMs: NOW + 5 * DAY },
       windows: [
@@ -443,7 +450,7 @@ describe('buildMenubarView', () => {
       ],
     });
     const view = buildMenubarView(input([blocked]));
-    expect(view.sources[0]).toMatchObject({ value: '60' });
+    expect(view.sources[0]).toMatchObject({ value: '0', fill: 0, cycleFill: 0.6 });
     expect(view.details.alpha).toMatchObject({ bigValue: '0', action: { kind: 'open-settings' } });
   });
 
@@ -731,10 +738,10 @@ describe('plugin engine menubar and widget projection', () => {
     expect(widget?.sources[0]).toMatchObject({ id: source.id, kind: 'subscription', name: 'DeepSeek Harness', monogram: 'D', value: '40', unit: '%', fill: 0.4 });
   });
 
-  // #14509:agy 类插件同时报 5h 与 weekly 窗口时,主数字必须读周窗口(设计规则:
-  // Every subscription tube shows its weekly window),不能回落到更紧的 5h。
-  // 端到端:真实 pluginEngineSource 采集 → buildMenubarView 投影。
-  it('#14509: plugin headline reads the weekly window instead of the tighter 5h window', () => {
+  // 2026-12-05 unified dual-layer quota rule: agy-like plugins with both 5h and weekly windows
+  // report immediately usable remaining (40%) as primary fill/value, and expose weekly (80%) on cycleFill.
+  // End-to-end: pluginEngineSource -> buildMenubarView -> buildUsageWidgetSnapshot.
+  it('#14509: plugin headline reads immediately usable 5h window and exposes weekly cycleFill upper layer', () => {
     const source = pluginEngineSource(
       { key: 'agy:agy', providerId: 'acp-plugin:agy:agy', name: 'Antigravity' },
       { updatedAt: NOW, windows: [
@@ -744,11 +751,10 @@ describe('plugin engine menubar and widget projection', () => {
       NOW,
     );
     const view = buildMenubarView(input([source]));
-    expect(view.sources[0]).toMatchObject({ id: source.id, value: '80', valueUnit: '%', fill: 0.8 });
-    // 详情页按既有设计报告「实际最紧窗口」(snapshot.ts tightest 注释),主数字/小组件读周窗口。
+    expect(view.sources[0]).toMatchObject({ id: source.id, value: '40', valueUnit: '%', fill: 0.4, cycleFill: 0.8 });
     expect(view.details[source.id]).toMatchObject({ bigValue: '40', bigUnit: '%' });
     const widget = buildUsageWidgetSnapshot(view, NOW, () => null);
-    expect(widget?.sources[0]).toMatchObject({ value: '80', unit: '%', fill: 0.8 });
+    expect(widget?.sources[0]).toMatchObject({ value: '40', unit: '%', fill: 0.4 });
   });
 
   it('#14509: plugin windows without period info still fall back to the tightest window', () => {

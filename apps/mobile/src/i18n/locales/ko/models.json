@@ -126,7 +126,21 @@
       "expiringHint": "초기화되면 남지 않습니다. 지금 더 사용하세요.",
       "memberNote": "{{name}}: {{note}}",
       "off": "사용 안 함",
-      "unreadable": "잔여량을 읽을 수 없습니다"
+      "unreadable": "잔여량을 읽을 수 없습니다",
+      "cycleRemaining": "주기 남은 비율 {{percent}}%",
+      "tokensRemaining": "약 {{remaining}} / {{total}} tokens",
+      "tokensRemainingPartial": "보정됨 약 {{remaining}} tokens",
+      "recoveryTitle": "다음 회복 예정",
+      "recoveryUnlockShort": "{{duration}} 후 +{{percent}}% 해제",
+      "recoveryRefillShort": "{{duration}} 후 +{{percent}}% 회복",
+      "recoveryKindUnlock": "해제",
+      "recoveryKindRefill": "초기화",
+      "recoveryWaveTokens": "약 {{tokens}} tokens",
+      "recoveryCadenceStaggered": "계정 {{count}}개 시차 회복 · 약 {{interval}}마다 한 번 회복",
+      "recoveryCadenceShort": "5시간 창은 {{hours}}시간마다 자동 회복",
+      "recoveryCadenceShortTokens": "5시간 창은 {{hours}}시간마다 약 {{tokens}} tokens 회복",
+      "memberShare": "{{percent}}%",
+      "weightingEstimatedNote": "일부 소스는 보정 중이며 플랜 등급 기준으로 가중치를 계산했습니다."
     },
     "brandTabs": "제조사별 필터"
   },

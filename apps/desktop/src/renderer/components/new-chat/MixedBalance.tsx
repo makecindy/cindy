@@ -8,7 +8,8 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { expiringLeft, QUOTA_PIE_SIZE, QuotaExpiringBlock, QuotaLeftPie } from '@/components/status/MixedBalanceCard';
+import { expiringLeft, QUOTA_PIE_SIZE, QuotaExpiringBlock, QuotaLeftPie, QuotaRecoveryBlock } from '@/components/status/MixedBalanceCard';
+import { formatCapacityTokens } from '@cindy/maker-shared/subscription-capacity';
 import { Tip } from '@/components/ui/tooltip';
 import {
   routeBalanceKey,
@@ -90,13 +91,39 @@ export function MixedBalanceDetails({ balance, title }: { balance: RouteBalance;
   const { t } = useTranslation();
   const card = balance.usageCard;
   const rows = card?.windows ?? [];
+  const pool = balance.pool ?? null;
+  const cycleLeft = pool?.cycleRemainingPercent ?? null;
+  const hasLockedCycle = balance.left != null && cycleLeft != null && cycleLeft > balance.left + 1;
+  const tokensText =
+    pool?.totalUsableTokens != null && pool.totalFullTokens != null
+      ? t('modelGroups.balance.tokensRemaining', {
+          remaining: formatCapacityTokens(pool.totalUsableTokens),
+          total: formatCapacityTokens(pool.totalFullTokens),
+        })
+      : pool?.totalRemainingTokens != null
+        ? t('modelGroups.balance.tokensRemainingPartial', {
+            remaining: formatCapacityTokens(pool.totalRemainingTokens),
+          })
+        : null;
+  const nowMs = Date.now();
   return (
     <div className="min-w-[200px] space-y-2" data-mixed-balance>
-      <div className="flex items-baseline justify-between gap-4 font-medium">
-        <span className="min-w-0 truncate">{title ?? balance.name}</span>
-        {balance.left != null && <span className="shrink-0 tabular-nums">{t('quotaCard.remainingPercent', { percent: balance.left })}</span>}
+      <div>
+        <div className="flex items-baseline justify-between gap-4 font-medium">
+          <span className="min-w-0 truncate">{title ?? balance.name}</span>
+          {balance.left != null && <span className="shrink-0 tabular-nums">{t('quotaCard.remainingPercent', { percent: balance.left })}</span>}
+        </div>
+        {(tokensText || hasLockedCycle) && (
+          <div className="mt-0.5 flex items-baseline justify-between gap-3 text-11 opacity-75 tabular-nums">
+            <span>{tokensText ?? ''}</span>
+            {hasLockedCycle && <span>{t('modelGroups.balance.cycleRemaining', { percent: cycleLeft })}</span>}
+          </div>
+        )}
       </div>
-      <QuotaExpiringBlock items={balance.resetSoon} nowMs={Date.now()} t={t} plain />
+      <QuotaExpiringBlock items={balance.resetSoon} nowMs={nowMs} t={t} plain />
+      {pool?.recovery && (
+        <QuotaRecoveryBlock recovery={pool.recovery} nowMs={nowMs} t={t} plain maxWaves={2} />
+      )}
       {rows.length > 0 && (
         <div>
           {rows.map((row) => (

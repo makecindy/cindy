@@ -2,7 +2,7 @@
   "picker": {
     "adjust": "Sesuaikan",
     "chooseToAdjust": "Pilih model untuk disesuaikan",
-    "useModel": "Gunakan model",
+    "useModel": "Pakai model",
     "otherModels": "Model lain ({{count}})",
     "title": "Model",
     "permissionTitle": "Izin",
@@ -26,11 +26,7 @@
     "priceAmounts": "Input {{input}} · Output {{output}}",
     "discountedVsStandard": "Sedang diskon, hemat {{percent}}% dari harga standar",
     "contextSuffix": "Konteks {{size}}",
-    "fastTag": "Cepat",
-    "adjust": "Sesuaikan",
-    "chooseToAdjust": "Pilih model untuk disesuaikan",
-    "useModel": "Pakai model",
-    "otherModels": "Model lain ({{count}})"
+    "fastTag": "Cepat"
   },
   "options": {
     "speed": {
@@ -130,7 +126,21 @@
       "expiringHint": "Kuota yang tidak terpakai akan hilang saat direset. Gunakan sekarang.",
       "memberNote": "{{name}}: {{note}}",
       "off": "Tidak digunakan",
-      "unreadable": "Kuota tidak dapat dibaca"
+      "unreadable": "Kuota tidak dapat dibaca",
+      "cycleRemaining": "Siklus {{percent}}%",
+      "tokensRemaining": "~{{remaining}} / {{total}} token",
+      "tokensRemainingPartial": "~{{remaining}} token terkalibrasi",
+      "recoveryTitle": "Pemulihan berikutnya",
+      "recoveryUnlockShort": "+{{percent}}% dalam {{duration}}",
+      "recoveryRefillShort": "+{{percent}}% dalam {{duration}}",
+      "recoveryKindUnlock": "terbuka",
+      "recoveryKindRefill": "diatur ulang",
+      "recoveryWaveTokens": "~{{tokens}} token",
+      "recoveryCadenceStaggered": "{{count}} akun bergiliran · ~1 gelombang tiap {{interval}}",
+      "recoveryCadenceShort": "Jendela 5j pulih tiap {{hours}}j",
+      "recoveryCadenceShortTokens": "Jendela 5j memulihkan ~{{tokens}} token tiap {{hours}}j",
+      "memberShare": "{{percent}}%",
+      "weightingEstimatedNote": "Sebagian sumber masih dikalibrasi; dibobot berdasarkan tingkat paket."
     },
     "brandTabs": "Filter berdasarkan pembuat"
   },
@@ -150,11 +160,11 @@
     },
     "sourceOnDevice": "{{provider}} · {{device}}",
     "why": {
-      "off": "Dinonaktifkan di rute ini",
-      "unavailable": "Belum terhubung, atau model ini belum bisa dipilih saat ini",
+      "off": "Nonaktif di rute ini",
+      "unavailable": "Belum tersambung, atau model ini tidak bisa dipilih sekarang",
       "limited": "Kuota habis",
-      "tight": "Kuota 5 jamnya hampir habis, jadi dilewati untuk sementara",
-      "noVision": "Pesan berisi gambar, tetapi sumber ini tidak bisa membaca gambar",
+      "tight": "Kuota 5 jam hampir penuh, jadi untuk sementara dilewati",
+      "noVision": "Pesan berisi gambar, dan model ini tidak bisa melihat gambar",
       "expiringQuota": "Sisa kuota {{left}}%, direset {{reset}}; pakai ini dulu",
       "expiring": "Diurutkan paling atas berdasarkan kuota",
       "order": "Sumber tersedia yang paling atas",
@@ -180,17 +190,12 @@
       "lessBusy": "Sumber lain sedang menjalankan tugas, jadi yang menganggur ini didahulukan",
       "paygFallback": "Langganan dan sumber bersama tidak tersedia, mundur ke bayar-per-pakai",
       "secondaryFallback": "Sumber utama tidak tersedia atau menipis, beralih ke sumber cadangan",
-      "tierFallback": "Sumber utama dan cadangan tidak tersedia, beralih ke sumber darurat",
-      "off": "Nonaktif di rute ini",
-      "unavailable": "Belum tersambung, atau model ini tidak bisa dipilih sekarang",
-      "limited": "Kuota habis",
-      "tight": "Kuota 5 jam hampir penuh, jadi untuk sementara dilewati",
-      "noVision": "Pesan berisi gambar, dan model ini tidak bisa melihat gambar"
+      "tierFallback": "Sumber utama dan cadangan tidak tersedia, beralih ke sumber darurat"
     },
     "picker": {
       "switched": "“{{name}}” mengganti tugas ini ke {{model}}",
       "switchUnavailable": "“{{name}}” saat ini tidak punya sumber yang bisa dipakai tugas ini; model tidak diganti.",
-      "selectedRouteUnavailable": "Rute yang dipilih saat ini tidak punya sumber yang tersedia. Pesan tidak terkirim.",
+      "selectedRouteUnavailable": "Rute yang dipilih tidak punya sumber yang tersedia untuk saat ini. Pesan tidak terkirim.",
       "chooseUnavailable": "“{{name}}” saat ini tidak punya sumber yang bisa dipakai; tidak dipilih.",
       "managedBy": "Dikelola oleh “{{name}}”",
       "detach": "Lepaskan",
@@ -199,8 +204,7 @@
       "routeDefault": "Pengaturan default rute",
       "taskEffortHint": "Hanya Tugas ini",
       "draftEffortHint": "Hanya Tugas ini",
-      "customEffort": "Kustom",
-      "selectedRouteUnavailable": "Rute yang dipilih tidak punya sumber yang tersedia untuk saat ini. Pesan tidak terkirim."
+      "customEffort": "Kustom"
     },
     "anotherDevice": "Komputer lain",
     "sourceRouteTitle_one": "{{name}} · Rute Pintar ({{count}} sumber)",

@@ -250,4 +250,35 @@ describe('menubar snapshot capacity presentation', () => {
     expect(plans[2]!.ready).toBe(false);
     expect(plans[2]!.valueLabel).toBe('fact.estimating');
   });
+
+  it('adds a next-recovery fact card with calibrated tokens when 5h throttles below weekly', () => {
+    const throttled: MenubarSubscriptionInput = {
+      kind: 'subscription',
+      id: 'anthropic',
+      providerId: 'anthropic',
+      family: 'claude',
+      logoSvg: '<svg/>',
+      brand: 'Claude',
+      account: 'dash@example.com',
+      plan: 'Max',
+      windows: [
+        { kind: 'session', usedPercent: 90, resetsAtMs: RESET_5H, windowMinutes: 300 },
+        { kind: 'week', usedPercent: 30, resetsAtMs: RESET_WEEK, windowMinutes: 10_080 },
+      ],
+      credits: null,
+      creditsUnlimited: false,
+      prepaidUsd: null,
+      updatedAtMs: NOW,
+      capacity: [
+        readyEstimate({ fullUsd: 1000, remainingUsd: 700, remainingPercent: 70, fullTokens: 2_000_000_000 }),
+      ],
+    };
+
+    const view = buildMenubarView(makeInput([throttled]));
+    expect(view.sources[0]).toMatchObject({ fill: 0.1, cycleFill: 0.7, value: '10' });
+    const recovery = view.details.anthropic!.facts.find((fact) => fact.label === 'fact.nextRecovery');
+    expect(recovery).toBeDefined();
+    expect(recovery!.value).toContain('percent=60');
+    expect(recovery!.sub).toContain('tokens=');
+  });
 });

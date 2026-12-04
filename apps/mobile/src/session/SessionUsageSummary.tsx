@@ -28,6 +28,7 @@ import { formatModelShortLabel } from "./messageActions";
 import { UsageCostDetails } from './UsageCostDetails';
 import { EXPIRING_ROWS, expiringLeft, sortExpiring } from '@cindy/maker-shared/mixed-balance';
 import { quotaLevelFromRemaining } from '@cindy/maker-shared/quota-level';
+import { formatCapacityTokens } from '@cindy/maker-shared/subscription-capacity';
 import type { MobileMixedBalance } from './mobileMixedBalance';
 import { QuotaLeftPie } from './QuotaLeftPie';
 import { formatQuotaResetCountdown } from './sessionUsagePresentation';
@@ -134,24 +135,85 @@ export function SessionUsageSummary({
         : t("session.menu.usage.taskCost");
   const mixedLeft = mixed?.left ?? null;
   const mixedLevel = mixedLeft === null ? "normal" : quotaLevelFromRemaining(mixedLeft);
+  const mixedPool = mixed?.pool ?? null;
+  const mixedCycleLeft = mixedPool?.cycleRemainingPercent ?? null;
+  const hasLockedCycle = mixedLeft !== null && mixedCycleLeft !== null && mixedCycleLeft > mixedLeft + 1;
+  const mixedTokensText =
+    mixedPool?.totalUsableTokens != null && mixedPool.totalFullTokens != null
+      ? t("models.unified.mixed.tokensRemaining", {
+          remaining: formatCapacityTokens(mixedPool.totalUsableTokens),
+          total: formatCapacityTokens(mixedPool.totalFullTokens),
+        })
+      : mixedPool?.totalRemainingTokens != null
+        ? t("models.unified.mixed.tokensRemainingPartial", {
+            remaining: formatCapacityTokens(mixedPool.totalRemainingTokens),
+          })
+        : null;
+  const recovery = mixedPool?.recovery ?? null;
+  const recoveryWaves = recovery?.waves.slice(0, 2) ?? [];
   const expiring = mixed ? sortExpiring(mixed.expiring) : [];
   const expiringPie = expiringLeft(expiring);
   const expiringMore = expiring.length - Math.min(expiring.length, EXPIRING_ROWS);
   const nowMs = Date.now();
+  const recoveryCadenceParts: string[] = [];
+  if (recovery) {
+    if (recovery.cadence.staggeredWavesPerCycle >= 2 && recovery.cadence.averageWaveIntervalMs !== null) {
+      const interval = formatQuotaResetCountdown(
+        Math.round((nowMs + recovery.cadence.averageWaveIntervalMs) / 1000),
+        nowMs,
+        t,
+      );
+      if (interval) {
+        recoveryCadenceParts.push(
+          t("models.unified.mixed.recoveryCadenceStaggered", {
+            count: recovery.cadence.staggeredWavesPerCycle,
+            interval,
+          }),
+        );
+      }
+    }
+    if (recovery.cadence.shortIntervalMinutes !== null && recovery.cadence.shortIntervalMinutes > 0) {
+      const hours = Math.max(1, Math.round(recovery.cadence.shortIntervalMinutes / 60));
+      recoveryCadenceParts.push(
+        recovery.cadence.shortTypicalTokens !== null
+          ? t("models.unified.mixed.recoveryCadenceShortTokens", {
+              hours,
+              tokens: formatCapacityTokens(recovery.cadence.shortTypicalTokens),
+            })
+          : t("models.unified.mixed.recoveryCadenceShort", { hours }),
+      );
+    }
+  }
+  const poolMemberByKey = new Map((mixedPool?.members ?? []).map((member) => [member.id, member]));
+  const poolMemberByName = new Map((mixedPool?.members ?? []).map((member) => [member.name, member]));
+  const showEstimatedWeightNote =
+    mixedPool !== null
+    && mixedPool.hasWeightedCapacity
+    && mixedPool.calibrationCoverage !== "full";
   const mixedRow = mixed && mixedLeft !== null ? (
-    <View style={styles.row} testID="session.usage.mixed">
-      <Text style={styles.label}>{mixed.name}</Text>
-      <View style={styles.inline}>
-        <Text style={[styles.value, mixedLevel === "warn" && styles.quotaWarn, mixedLevel === "crit" && styles.quotaCrit]}>
-          {t("session.menu.usage.remaining", { percent: mixedLeft })}
-        </Text>
-        {expiringPie !== null ? (
-          <>
-            <QuotaLeftPie percent={expiringPie} testID="session.usage.mixed.expiring" />
-            <Text style={styles.label}>{t("models.unified.mixed.expiringShort")}</Text>
-          </>
-        ) : null}
+    <View style={styles.quotaRow} testID="session.usage.mixed">
+      <View style={styles.row}>
+        <Text style={styles.label}>{mixed.name}</Text>
+        <View style={styles.inline}>
+          <Text style={[styles.value, mixedLevel === "warn" && styles.quotaWarn, mixedLevel === "crit" && styles.quotaCrit]}>
+            {t("session.menu.usage.remaining", { percent: mixedLeft })}
+          </Text>
+          {expiringPie !== null ? (
+            <>
+              <QuotaLeftPie percent={expiringPie} testID="session.usage.mixed.expiring" />
+              <Text style={styles.label}>{t("models.unified.mixed.expiringShort")}</Text>
+            </>
+          ) : null}
+        </View>
       </View>
+      {detail && (mixedTokensText || hasLockedCycle) ? (
+        <View style={styles.row}>
+          <Text style={styles.note}>{mixedTokensText ?? ""}</Text>
+          {hasLockedCycle ? (
+            <Text style={styles.note}>{t("models.unified.mixed.cycleRemaining", { percent: mixedCycleLeft })}</Text>
+          ) : null}
+        </View>
+      ) : null}
     </View>
   ) : null;
   const usedMembers = mixed?.members.filter((member) => !member.off && member.left !== null) ?? [];
@@ -194,6 +256,34 @@ export function SessionUsageSummary({
           </Text>
         </View>
       ) : null}
+      {mixedRow && detail && (recoveryWaves.length > 0 || recoveryCadenceParts.length > 0) ? (
+        <View style={styles.quotaRow} testID="session.usage.mixed.recovery">
+          <Text style={styles.label}>{t("models.unified.mixed.recoveryTitle")}</Text>
+          {recoveryWaves.map((wave, index) => {
+            const duration = formatQuotaResetCountdown(Math.round(wave.atMs / 1000), nowMs, t) ?? t("models.unified.quotaResetSoon");
+            const kindText = t(
+              wave.kind === "unlock"
+                ? "models.unified.mixed.recoveryKindUnlock"
+                : "models.unified.mixed.recoveryKindRefill",
+            );
+            const waveTokens =
+              wave.deltaTokens !== null
+                ? t("models.unified.mixed.recoveryWaveTokens", { tokens: formatCapacityTokens(wave.deltaTokens) })
+                : null;
+            return (
+              <View key={`${wave.atMs}-${wave.kind}-${index}`} style={styles.row}>
+                <Text style={styles.label} numberOfLines={1}>
+                  {duration} · {waveTokens ? `${waveTokens} · ${kindText}` : kindText}
+                </Text>
+                <Text style={styles.value}>+{wave.deltaPercent}%</Text>
+              </View>
+            );
+          })}
+          {recoveryCadenceParts.length > 0 ? (
+            <Text style={styles.note}>{recoveryCadenceParts.join(" · ")}</Text>
+          ) : null}
+        </View>
+      ) : null}
       {mixedRow && detail && rows.length > 0 ? <Text style={styles.label}>{t("models.unified.mixed.current")}</Text> : null}
       {(mixedRow && !detail ? [] : rows).map((row, index) => (
         <View key={index} style={styles.quotaRow}>
@@ -211,14 +301,20 @@ export function SessionUsageSummary({
           <Text style={styles.label}>{t("models.unified.mixed.sources")}</Text>
           {usedMembers.map((member) => {
             const level = quotaLevelFromRemaining(member.left!);
+            const poolMember = poolMemberByKey.get(member.key) ?? poolMemberByName.get(member.name) ?? null;
+            const shareText =
+              mixedPool?.hasWeightedCapacity && poolMember && poolMember.sharePercent > 0
+                ? ` · ${t("models.unified.mixed.memberShare", { percent: poolMember.sharePercent })}`
+                : "";
             return (
               <View key={member.key} style={styles.row}>
-                <Text style={styles.label} numberOfLines={1}>{member.name}</Text>
+                <Text style={styles.label} numberOfLines={1}>{member.name}{shareText}</Text>
                 <Text style={[styles.value, level === "warn" && styles.quotaWarn, level === "crit" && styles.quotaCrit]}>{member.left}%</Text>
               </View>
             );
           })}
           {memberNotes.length > 0 ? <Text style={styles.note}>{memberNotes.join(" · ")}</Text> : null}
+          {showEstimatedWeightNote ? <Text style={styles.note}>{t("models.unified.mixed.weightingEstimatedNote")}</Text> : null}
         </View>
       ) : null}
       {!mixedRow && rows.length === 0 && source !== "api" ? (

@@ -34,8 +34,14 @@ import {
   capacityGroupPoolKey,
   formatCapacityMoney,
   formatCapacityTokens,
+  isShortCapacityPoolKey,
+  primaryCapacityEstimates,
   type SubscriptionCapacityEstimate,
 } from '@cindy/maker-shared/subscription-capacity';
+import {
+  computeWeightedQuotaPool,
+  type QuotaPoolMemberInput,
+} from '@cindy/maker-shared/quota-pool-math';
 import {
   type MenubarColor,
   type MenubarDetail,
@@ -349,9 +355,14 @@ interface WindowState {
 
 interface SubscriptionState {
   windows: WindowState[];
-  /** The window the tube and headline read: the weekly one, else the tightest (scoped windows excluded). */
+  /** The window the tube and headline read: tightest live window (Decision 1A: 5h constrains usableNow). */
   limit: WindowState | null;
+  /** Immediately usable remaining % (Decision 1A: min across focused live windows). */
   remaining: number | null;
+  /** Full-cycle (weekly/primary) window for dual-layer shadow and expiring-soon check. */
+  cycleLimit: WindowState | null;
+  /** Full-cycle remaining %, >= remaining when 5h throttles below weekly. */
+  cycleRemaining: number | null;
   /** The tightest window that actually limits the account; the detail page reports on it. */
   tightest: WindowState | null;
 }
@@ -399,8 +410,21 @@ function subscriptionState(source: MenubarSubscriptionInput, nowMs: number): Sub
       null,
     );
   const tightest = tightestOf(limits);
-  const limit = tightestOf(weekly.length > 0 ? weekly : focused);
-  return { windows, limit, remaining: limit ? limit.remaining : null, tightest };
+  const cycleLimit = tightestOf(weekly.length > 0 ? weekly : focused);
+  // Decision 1A: primary usable level is constrained by any tighter short window (e.g. 5h),
+  // while cycleLimit retains the full-cycle (weekly) window for the upper translucent layer.
+  const focusedTightest = tightestOf(focused);
+  const limit = focusedTightest && cycleLimit && focusedTightest.remaining < cycleLimit.remaining
+    ? focusedTightest
+    : cycleLimit;
+  return {
+    windows,
+    limit,
+    remaining: limit ? limit.remaining : null,
+    cycleLimit,
+    cycleRemaining: cycleLimit ? cycleLimit.remaining : null,
+    tightest,
+  };
 }
 
 /** The windows governing `focusModels`, but only when every model maps to a quota group. */
@@ -1250,6 +1274,8 @@ class Builder {
     const creditValue = source.creditsUnlimited ? '∞' : new Intl.NumberFormat(this.input.locale, {
       notation: 'compact', maximumSignificantDigits: 3,
     }).format(source.credits ?? 0);
+    const state = this.state(source);
+    const cycleLimit = modelLimit === undefined ? (state.cycleLimit ?? limit) : limit;
     // Read together with the percentage above: "90% · resets in 6d 7h", for the window shown.
     // An unreachable computer's reading says how old it is instead of a countdown.
     const seenAtMs = source.lastSeenAtMs ?? null;
@@ -1258,14 +1284,20 @@ class Builder {
       when = this.ago(seenAtMs);
     } else if (limit.window.resetsAtMs !== null) {
       when = this.shortDuration(limit.window.resetsAtMs - this.input.nowMs);
+    } else if (cycleLimit.window.resetsAtMs !== null) {
+      when = this.shortDuration(cycleLimit.window.resetsAtMs - this.input.nowMs);
     }
     // The number keeps its ink (the liquid shows how much is left); the reset time colors only
     // when a long window will reset with quota still unused at the current pace (2026-10-31).
-    const unusedAtReset = seenAtMs === null && limit.window.resetsAtMs !== null
-      && willLeaveQuotaUnused({ usedPercent: 100 - remaining, windowMs: limit.window.windowMinutes * 60_000, leftMs: limit.leftMs });
-    const whenLevel = panelLevel(resetTimeLevel(limit.leftMs, unusedAtReset));
+    const unusedAtReset = seenAtMs === null && limit === cycleLimit && cycleLimit.window.resetsAtMs !== null
+      && willLeaveQuotaUnused({ usedPercent: 100 - cycleLimit.remaining, windowMs: cycleLimit.window.windowMinutes * 60_000, leftMs: cycleLimit.leftMs });
+    const whenLevel = limit === cycleLimit ? panelLevel(resetTimeLevel(cycleLimit.leftMs, unusedAtReset)) : 'normal';
     const isExpiring = !source.shared && unusedAtReset && whenLevel !== 'normal'
-      && limit.window.resetsAtMs !== null && limit.window.resetsAtMs > this.input.nowMs;
+      && cycleLimit.window.resetsAtMs !== null && cycleLimit.window.resetsAtMs > this.input.nowMs;
+    const cycleFill =
+      modelLimit === undefined && state.cycleRemaining !== null && state.cycleRemaining > remaining + 0.5
+        ? clamp(state.cycleRemaining / 100, clamp(remaining / 100, 0, 1), 1)
+        : undefined;
     return {
       ...base,
       name,
@@ -1274,10 +1306,11 @@ class Builder {
       valueLabel: null,
       level,
       fill: clamp(remaining / 100, 0, 1),
+      ...(cycleFill !== undefined ? { cycleFill } : {}),
       reserve,
       when,
       whenLevel,
-      resetsAtMs: seenAtMs !== null ? null : limit.window.resetsAtMs,
+      resetsAtMs: seenAtMs !== null ? null : (limit.window.resetsAtMs ?? cycleLimit.window.resetsAtMs),
       ...(unusedAtReset ? { unusedAtReset: true } : {}),
       ...(isExpiring ? { expiringPercent: Math.round(remaining) } : {}),
       ...(seenAtMs !== null ? { stale: true } : {}),
@@ -1567,6 +1600,8 @@ class Builder {
         sub: source.creditsUnlimited || credits > 0 ? this.t('fact.creditsUsedAfter') : this.t('fact.noCredits'),
       });
     }
+    const recoveryFact = this.recoveryFact(source, state.windows);
+    if (recoveryFact) facts.push(recoveryFact);
     for (const fact of this.ungroupedCapacityFacts(source)) facts.push(fact);
     facts.push(...this.subscriptionExtraFacts(source, resets), ...this.accountFacts(source));
     return {
@@ -1739,6 +1774,8 @@ class Builder {
       }
       const groupCapacity = this.groupCapacityEstimate(source, group.name);
       if (groupCapacity) facts.push(this.capacityFact(groupCapacity));
+      const groupRecovery = this.recoveryFact(source, entries.map((entry) => entry.state), groupCapacity);
+      if (groupRecovery) facts.push(groupRecovery);
       facts.push(...extraFacts);
       const built: MenubarDetailGroup = {
         id: group.id,
@@ -1848,11 +1885,63 @@ class Builder {
 
   private ungroupedCapacityFacts(source: MenubarSubscriptionInput): MenubarFact[] {
     if (source.device || source.shared || !source.capacity?.length) return [];
-    if (source.capacity.length >= 2) {
-      return source.capacity.map((estimate) => this.capacityFact(estimate, estimate.poolLabel));
+    const primaryList = primaryCapacityEstimates(source.capacity);
+    if (primaryList.length >= 2) {
+      return primaryList.map((estimate) => this.capacityFact(estimate, estimate.poolLabel));
     }
-    const primary = source.capacity.find((item) => item.poolKey === 'weekly') ?? source.capacity[0];
+    const primary = primaryList.find((item) => item.poolKey === 'weekly') ?? primaryList[0];
     return primary ? [this.capacityFact(primary)] : [];
+  }
+
+  /**
+   * Adds a concise "Next recovery" fact when an account is 5h-throttled or below 50% usable
+   * and has an upcoming recovery wave, keeping full/healthy detail sheets quiet.
+   */
+  private recoveryFact(
+    source: MenubarSubscriptionInput,
+    windows: readonly WindowState[],
+    scopedPrimary?: SubscriptionCapacityEstimate | null,
+  ): MenubarFact | null {
+    if (windows.length === 0) return null;
+    const pool = computeWeightedQuotaPool(
+      [{
+        id: source.id,
+        dedupeKey: source.id,
+        name: source.brand,
+        family: source.family,
+        plan: source.plan ?? null,
+        windows: windows.map((entry) => ({
+          remainingPercent: entry.remaining,
+          resetsAtMs: entry.window.resetsAtMs,
+          windowMinutes: entry.window.windowMinutes,
+          label: entry.window.label,
+        })),
+        capacity: scopedPrimary ? [scopedPrimary] : source.capacity ?? null,
+      }],
+      this.input.nowMs,
+    );
+    const wave = pool.recovery.nextWave;
+    if (!wave || wave.deltaPercent < 5) return null;
+    const usable = pool.usableNowPercent ?? 100;
+    const locked = pool.lockedByShortPercent ?? 0;
+    if (locked < 5 && usable > 50) return null;
+    const duration = this.duration(Math.max(0, wave.atMs - this.input.nowMs));
+    const value = this.t(
+      wave.kind === 'unlock' ? 'fact.nextRecoveryUnlock' : 'fact.nextRecoveryRefill',
+      { percent: wave.deltaPercent },
+    );
+    const sub =
+      wave.deltaTokens !== null
+        ? this.t('fact.nextRecoverySub', {
+            duration,
+            tokens: formatCapacityTokens(wave.deltaTokens),
+          })
+        : this.t('fact.nextRecoverySubPlain', { duration });
+    return {
+      label: this.t('fact.nextRecovery'),
+      value,
+      sub,
+    };
   }
 
   private groupCapacityEstimate(source: MenubarSubscriptionInput, groupName: string): SubscriptionCapacityEstimate | null {
@@ -1861,7 +1950,7 @@ class Builder {
     const lowerName = groupName.trim().toLowerCase();
     return (
       source.capacity.find((item) => item.poolKey === expectedKey) ??
-      source.capacity.find((item) => item.poolLabel?.trim().toLowerCase() === lowerName) ??
+      source.capacity.find((item) => !isShortCapacityPoolKey(item.poolKey) && item.poolLabel?.trim().toLowerCase() === lowerName) ??
       null
     );
   }
@@ -1932,12 +2021,13 @@ class Builder {
     }
     const rows: Array<{ row: MenubarPlanCapacity; observedDelta: number }> = [];
     for (const source of localSubs) {
-      const multi = source.capacity!.length >= 2;
+      const primaryList = primaryCapacityEstimates(source.capacity!);
+      const multi = primaryList.length >= 2;
       const baseTitle = titleFor(source);
       const duplicateTitle = (titleCounts.get(baseTitle) ?? 0) > 1;
       const accountHandle = duplicateTitle ? this.handle(source) : null;
       const color = FAMILY_COLORS[source.family][0] ?? 'fill';
-      for (const est of source.capacity!) {
+      for (const est of primaryList) {
         const name = multi && est.poolLabel ? `${baseTitle} · ${est.poolLabel}` : baseTitle;
         const subtitleParts = [
           source.plan?.trim() || null,

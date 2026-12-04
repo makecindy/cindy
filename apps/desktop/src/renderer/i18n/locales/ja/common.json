@@ -1779,7 +1779,12 @@
       "capacityDetailCache": "公開 API 参考価格とこの端末での {{samples}} 回のクォータ変動（計 {{delta}}%、キャッシュ参照 {{cache}}%）から算出。他端末の使用量は除外します。",
       "capacityWarmingProgress": "計測中 {{current}}% / {{target}}%",
       "capacityWarmingEmpty": "利用しながら校正中",
-      "capacityWarmingDetail": "この端末で累計 {{target}}% のクォータ消費を観測すると推定値が表示されます。"
+      "capacityWarmingDetail": "この端末で累計 {{target}}% のクォータ消費を観測すると推定値が表示されます。",
+      "nextRecovery": "次の回復予定",
+      "nextRecoveryUnlock": "+{{percent}}% 解除",
+      "nextRecoveryRefill": "+{{percent}}% 回復",
+      "nextRecoverySub": "{{duration}}後 · 約 {{tokens}} tokens",
+      "nextRecoverySubPlain": "{{duration}}後"
     },
     "action": {
       "newTask": "{{name}} で新しいタスクを開始",
@@ -25829,7 +25834,21 @@
       "expiringTitle_other": "{{count}} 件の枠が使い切れないまま、まもなくリセットされます",
       "expiringMore_one": "ほか {{count}} 件",
       "expiringMore_other": "ほか {{count}} 件",
-      "expiringHint": "リセット後は残りません。今のうちに使いましょう。"
+      "expiringHint": "リセット後は残りません。今のうちに使いましょう。",
+      "cycleRemaining": "周期残り {{percent}}%",
+      "tokensRemaining": "約 {{remaining}} / {{total}} tokens",
+      "tokensRemainingPartial": "計測済み約 {{remaining}} tokens",
+      "recoveryTitle": "次の回復予定",
+      "recoveryUnlockShort": "{{duration}}後に +{{percent}}% 解除",
+      "recoveryRefillShort": "{{duration}}後に +{{percent}}% 回復",
+      "recoveryKindUnlock": "解除",
+      "recoveryKindRefill": "リセット",
+      "recoveryWaveTokens": "約 {{tokens}} tokens",
+      "recoveryCadenceStaggered": "{{count}} アカウントが分散回復 · 約 {{interval}} ごとに回復",
+      "recoveryCadenceShort": "5時間枠は {{hours}} 時間ごとに回復",
+      "recoveryCadenceShortTokens": "5時間枠は {{hours}} 時間ごとに約 {{tokens}} tokens 回復",
+      "memberShare": "{{percent}}%",
+      "weightingEstimatedNote": "一部ソースは計測中のため、プラン帯で重み付けしています。"
     }
   },
   "projectSettings": {

@@ -138,6 +138,17 @@ export function setAccountUsageOAuthReader(read: KeyReader, prepare: typeof prep
 let providerReader: ProviderReader = () => undefined;
 let keyReader: KeyReader = () => null;
 let ownerStampReader: OwnerStampReader = () => ({ dataOwnerId: null, generation: 0 });
+type ProviderAccountUsageObserver = (
+  providerId: string,
+  snapshot: ProviderAccountUsageSnapshot,
+  observedAtMs: number,
+  identity?: { agent: string; keyDigest: string },
+) => void;
+let usageObserver: ProviderAccountUsageObserver | undefined;
+export function setProviderAccountUsageObserver(observer: ProviderAccountUsageObserver | undefined): void {
+  usageObserver = observer;
+}
+
 type BailianUsageAdapter = {
   read(owner: string, force: boolean): Promise<ProviderAccountUsageResult>;
   connect(owner: string): Promise<ProviderAccountUsageResult>;
@@ -164,6 +175,13 @@ async function readBailianPersonalUsage(
     ? await bailianUsageAdapter[action](scope)
     : await bailianUsageAdapter.read(scope, request.forceRefresh === true);
   if (scope !== JSON.stringify(ownerStampReader()) || !eligible(providerReader(request.providerId))) return { status: 'unsupported' };
+  if (result.status === 'ready' && !result.stale) {
+    const bailianDigest = createHash('sha256').update(`bailian:${owner.dataOwnerId}`).digest('hex').slice(0, 12);
+    usageObserver?.(request.providerId, result.snapshot, result.snapshot.fetchedAt || accountUsageNow(), {
+      agent: request.agent ?? 'bailian',
+      keyDigest: bailianDigest,
+    });
+  }
   return { ...result, dashboardUrl: BAILIAN_PERSONAL_DASHBOARD };
 }
 let fetchImpl: typeof fetch = globalThis.fetch;
@@ -784,6 +802,11 @@ async function readResolvedAccountUsage(
       lastAttemptAt: fetchedAt,
       retryAt: 0,
     });
+    const keyDigest = createHash('sha256').update(resolution.key).digest('hex').slice(0, 12);
+    usageObserver?.(request.providerId, snapshot, fetchedAt, {
+      agent: resolution.agent,
+      keyDigest,
+    });
     return { status: 'ready', snapshot, stale: false, agent: resolution.agent };
   } catch (err) {
     if (!current()) return { status: 'unavailable', error: 'updating' };
@@ -866,6 +889,7 @@ export function resetProviderAccountUsageForTest(): void {
   providerReader = () => undefined;
   keyReader = () => null;
   ownerStampReader = () => ({ dataOwnerId: null, generation: 0 });
+  usageObserver = undefined;
   fetchImpl = globalThis.fetch;
   accountUsageNow = Date.now;
 }
@@ -909,4 +933,18 @@ export async function readZhipuCodingPlanAccountUsage(request: ProviderAccountUs
     }
   }
   return matchingRoute ? { status: 'unavailable', error: 'no-credentials' } : { status: 'unsupported' };
+}
+
+/**
+ * Returns a non-secret 12-hex-char digest of the verified official coding-plan credential for
+ * `(providerId, agent)`, or null when this route does not use a verified coding-plan integration.
+ */
+export function readVerifiedCodingPlanKeyDigest(
+  providerId: string,
+  agent: AgentKind,
+): { agent: AgentKind; keyDigest: string } | null {
+  const resolution = resolveProviderAccountUsage(providerId, agent);
+  if (!resolution || resolution.integrationId === 'deepseek-balance-v1') return null;
+  const keyDigest = createHash('sha256').update(resolution.key).digest('hex').slice(0, 12);
+  return { agent: resolution.agent, keyDigest };
 }

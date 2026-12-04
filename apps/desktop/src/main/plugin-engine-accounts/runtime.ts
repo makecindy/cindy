@@ -1758,7 +1758,7 @@ function accountView(state: RuntimeState, ref: PluginEngineProviderRef, account:
     ...(usage ? { usage: { plugin: usage } } : {}),
     ...(usage
       ? (() => {
-          const capacity = readPluginEngineCapacityEstimates(ref.engineKey, account.id, usage);
+          const capacity = readPluginEngineCapacityEstimates(ref.engineKey, account.id, usage, undefined, undefined, { includeShort: true });
           return capacity.length > 0 ? { capacity } : {};
         })()
       : {}),

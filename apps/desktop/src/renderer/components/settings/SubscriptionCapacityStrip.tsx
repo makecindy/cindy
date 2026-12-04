@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next';
 import {
   formatCapacityMoney,
   formatCapacityTokens,
+  primaryCapacityEstimates,
   type SubscriptionCapacityEstimate,
 } from '@cindy/maker-shared/subscription-capacity';
 import { Tip } from '@/components/ui/tooltip';
@@ -93,8 +94,9 @@ export function SubscriptionCapacityStrip({
   const { t } = useTranslation();
   if (!estimates || estimates.length === 0) return null;
 
-  const multi = estimates.length >= 2;
-  const primary = estimates[0]!;
+  const primaryList = primaryCapacityEstimates(estimates);
+  const multi = primaryList.length >= 2;
+  const primary = primaryList[0]!;
   const labelKey =
     !multi && primary.windowMinutes >= 28 * 1440
       ? 'subscriptionAccounts.capacity.monthlyLabel'
@@ -135,7 +137,7 @@ export function SubscriptionCapacityStrip({
     >
       <div className="text-[var(--text-tertiary)]">{t(labelKey)}</div>
       <div className="space-y-1">
-        {estimates.map((estimate) => {
+        {primaryList.map((estimate) => {
           const value = estimateValueText(estimate, locale, t);
           const tipText = estimateTooltip(estimate, t);
           return (

@@ -1841,7 +1841,12 @@
       "capacityDetailCache": "Estimado localmente con {{samples}} variaciones de cuota ({{delta}}% en total, {{cache}}% lectura caché) según precios API públicos. El uso en otros dispositivos se excluye de la calibración.",
       "capacityWarmingProgress": "{{current}}% / {{target}}% muestreado",
       "capacityWarmingEmpty": "Calibrando con uso local",
-      "capacityWarmingDetail": "Las estimaciones aparecen tras observar {{target}}% de uso local de cuota en esta ventana."
+      "capacityWarmingDetail": "Las estimaciones aparecen tras observar {{target}}% de uso local de cuota en esta ventana.",
+      "nextRecovery": "Próxima recuperación",
+      "nextRecoveryUnlock": "+{{percent}}% desbloquea",
+      "nextRecoveryRefill": "+{{percent}}% reinicia",
+      "nextRecoverySub": "en {{duration}} · ~{{tokens}} tokens",
+      "nextRecoverySubPlain": "en {{duration}}"
     },
     "action": {
       "newTask": "Iniciar una tarea con {{name}}",
@@ -26250,7 +26255,21 @@
       "expiringMore_one": "{{count}} más",
       "expiringMore_many": "{{count}} más",
       "expiringMore_other": "{{count}} más",
-      "expiringHint": "Lo que no se use se pierde al reiniciarse. Úsalo ahora."
+      "expiringHint": "Lo que no se use se pierde al reiniciarse. Úsalo ahora.",
+      "cycleRemaining": "Ciclo {{percent}}%",
+      "tokensRemaining": "~{{remaining}} / {{total}} tokens",
+      "tokensRemainingPartial": "~{{remaining}} tokens calibrados",
+      "recoveryTitle": "Próxima recuperación",
+      "recoveryUnlockShort": "+{{percent}}% en {{duration}}",
+      "recoveryRefillShort": "+{{percent}}% en {{duration}}",
+      "recoveryKindUnlock": "desbloquea",
+      "recoveryKindRefill": "reinicia",
+      "recoveryWaveTokens": "~{{tokens}} tokens",
+      "recoveryCadenceStaggered": "{{count}} cuentas escalonadas · ~1 oleada cada {{interval}}",
+      "recoveryCadenceShort": "La ventana de 5h se recarga cada {{hours}}h",
+      "recoveryCadenceShortTokens": "La ventana de 5h recarga ~{{tokens}} tokens cada {{hours}}h",
+      "memberShare": "{{percent}}%",
+      "weightingEstimatedNote": "Algunas fuentes siguen calibrando; ponderadas por nivel de plan."
     }
   },
   "projectSettings": {

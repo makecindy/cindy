@@ -130,7 +130,21 @@
       "expiringHint": "Lo que no se use se pierde al reiniciarse. Úsalo ahora.",
       "memberNote": "{{name}}: {{note}}",
       "off": "Sin usar",
-      "unreadable": "No se puede leer la cuota"
+      "unreadable": "No se puede leer la cuota",
+      "cycleRemaining": "Ciclo {{percent}}%",
+      "tokensRemaining": "~{{remaining}} / {{total}} tokens",
+      "tokensRemainingPartial": "~{{remaining}} tokens calibrados",
+      "recoveryTitle": "Próxima recuperación",
+      "recoveryUnlockShort": "+{{percent}}% en {{duration}}",
+      "recoveryRefillShort": "+{{percent}}% en {{duration}}",
+      "recoveryKindUnlock": "desbloquea",
+      "recoveryKindRefill": "reinicia",
+      "recoveryWaveTokens": "~{{tokens}} tokens",
+      "recoveryCadenceStaggered": "{{count}} cuentas escalonadas · ~1 oleada cada {{interval}}",
+      "recoveryCadenceShort": "La ventana de 5h se recarga cada {{hours}}h",
+      "recoveryCadenceShortTokens": "La ventana de 5h recarga ~{{tokens}} tokens cada {{hours}}h",
+      "memberShare": "{{percent}}%",
+      "weightingEstimatedNote": "Algunas fuentes siguen calibrando; ponderadas por nivel de plan."
     },
     "brandTabs": "Filtrar por fabricante"
   },

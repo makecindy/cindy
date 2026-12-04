@@ -532,6 +532,7 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
             <ModelQuotaBar
               label={item.quota.label}
               remaining={item.quota.remaining}
+              cycleRemaining={item.quota.mixed?.cycleRemaining}
               expiringLeft={item.quota.mixed?.expiringLeft}
               testID={`${p.testID}.source.${item.id}.quota`}
             />

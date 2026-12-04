@@ -85,14 +85,16 @@ it('loads the single local subscription used by the overview', () => {
 });
 const t = ((key: string, options?: Record<string, unknown>) => (options ? `${key} ${JSON.stringify(options)}` : key)) as unknown as TFunction;
 
-// #14738, unit: the settings graph used to count one login twice when
-// a local source and a remote pool overlapped. The newest reading can be on either device.
+// #14738 + 2026-12-05 flat capacity-weighted aggregation:
+// deduplicates overlapping verified logins across devices and weights distinct accounts equally
+// when uncalibrated (3 distinct accounts at 80%, 20%, 40% -> (80+20+40)/3 = 47%, instead of
+// hierarchical 50/50 re-averaging that gave the 1 local account double the weight of each remote account).
 it.each([
   { label: 'local newer', remoteNewer: false, remoteKey: 'same', duration: 300, off: false, expected: 60 },
   { label: 'remote newer', remoteNewer: true, remoteKey: 'same', duration: 300, off: false, expected: 60 },
-  { label: 'different login', remoteNewer: false, remoteKey: 'distinct', duration: 300, off: false, expected: 55 },
-  { label: 'unknown login', remoteNewer: false, remoteKey: undefined, duration: 300, off: false, expected: 55 },
-  { label: 'different window', remoteNewer: false, remoteKey: 'same', duration: 10080, off: false, expected: 55 },
+  { label: 'different login', remoteNewer: false, remoteKey: 'distinct', duration: 300, off: false, expected: 47 },
+  { label: 'unknown login', remoteNewer: false, remoteKey: undefined, duration: 300, off: false, expected: 47 },
+  { label: 'different window', remoteNewer: false, remoteKey: 'same', duration: 10080, off: false, expected: 47 },
   { label: 'disabled source', remoteNewer: false, remoteKey: 'same', duration: 300, off: true, expected: 80 },
 ])('aggregates OpenAI windows for $label', ({ remoteNewer, remoteKey, duration, off, expected }) => {
   const reset = nowSec() + HOUR;
@@ -375,7 +377,8 @@ it('useSelectionBalance scopes expanded merged routes strictly to that model and
     ['b@anthropic.test', 20],
   ]);
 
-  // 2) Opus 4.7：Anthropic(两个账号按 Opus 算为 80% 与 70% → 75%，不被 Fable=0% 拉低) 与 Antigravity(Claude 组 42%，不被 Gemini=10% 拉低)，平均 59%。
+  // 2) Opus 4.7：Anthropic 2 个账号(80%、70%) + Antigravity 1 个账号(Claude 组 42%，不被 Gemini=10% 拉低)，
+  // 扁平去重后按 3 个等权账号汇总：(80 + 70 + 42) / 3 = 64%。
   const opus = renderHook(() => useSelectionBalance(config, {
     routeId: 'src:opus',
     providerId: 'anthropic',
@@ -383,7 +386,7 @@ it('useSelectionBalance scopes expanded merged routes strictly to that model and
     modelName: 'Opus 4.7',
   }));
   expect(opus.result.current?.name).toBe('Opus 4.7 · Anthropic');
-  expect(opus.result.current?.left).toBe(59);
+  expect(opus.result.current?.left).toBe(64);
   expect(opus.result.current?.usageCard?.windows.map((w) => [w.title, Math.round(100 - w.window.utilization)])).toEqual([
     ['Anthropic', 75],
     ['Antigravity', 42],
@@ -401,7 +404,7 @@ it('useSelectionBalance scopes expanded merged routes strictly to that model and
   const customOpusBalance = renderHook(() => useSelectionBalance(
     { ...config, routes: [...config.routes, customOpus] }, { routeId: customOpus.id, providerId: 'anthropic' },
   ));
-  expect(customOpusBalance.result.current?.left).toBe(59);
+  expect(customOpusBalance.result.current?.left).toBe(64);
   expect(customOpusBalance.result.current?.usageCard?.expiring ?? []).toEqual([]);
 
   // 4) 未绑路由的多账号本机供应商：选 Opus 4.7 时按 Opus 窗口算(75%)，选 Fable 5.2 时按 Fable 窗口算(10%)。

@@ -126,7 +126,21 @@
       "expiringHint": "重置后不保留，趁现在多用。",
       "memberNote": "{{name}}：{{note}}",
       "off": "没在用",
-      "unreadable": "读不到余额"
+      "unreadable": "读不到余额",
+      "cycleRemaining": "周期余量 {{percent}}%",
+      "tokensRemaining": "约 {{remaining}} / {{total}} tokens",
+      "tokensRemainingPartial": "已校准约 {{remaining}} tokens",
+      "recoveryTitle": "下一阶段恢复",
+      "recoveryUnlockShort": "{{duration}}后解锁 +{{percent}}%",
+      "recoveryRefillShort": "{{duration}}后恢复 +{{percent}}%",
+      "recoveryKindUnlock": "解锁",
+      "recoveryKindRefill": "重置",
+      "recoveryWaveTokens": "约 {{tokens}} tokens",
+      "recoveryCadenceStaggered": "{{count}} 个账号错峰恢复 · 约每 {{interval}} 恢复一波",
+      "recoveryCadenceShort": "5h 窗口每 {{hours}}h 自动恢复",
+      "recoveryCadenceShortTokens": "5h 窗口每 {{hours}}h 恢复约 {{tokens}} tokens",
+      "memberShare": "占 {{percent}}%",
+      "weightingEstimatedNote": "部分来源校准中，暂按套餐档位估算权重。"
     },
     "brandTabs": "按厂商筛选"
   },
