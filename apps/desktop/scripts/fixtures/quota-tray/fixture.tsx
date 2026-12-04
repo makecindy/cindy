@@ -48,14 +48,15 @@ mountPage({
       const modelSlices = [
         { id: 'model:opus', name: 'Opus 5.5', color: 'model1' }, { id: 'model:sol', name: 'GPT-6.2 Sol', color: 'model2' },
         { id: 'model:neon', name: 'Gemini 4 Neon', color: 'model3' }, { id: 'model:fable', name: 'Fable 5.2', color: 'model4' },
-        { id: 'model:astra', name: 'GPT-6.2 Astra', color: 'model5' }, { id: 'other', color: 'ink3' },
+        { id: 'model:astra', name: 'GPT-6.2 Astra', color: 'model5' }, { id: 'other', color: 'ink2' },
+        { id: 'auxiliary', color: 'ink3' },
       ] as const;
       const engineSlices = [
         { id: 'codex', color: 'codex' }, { id: 'claude-code', color: 'claude' }, { id: 'pi', color: 'pi' },
         { id: 'engine:acp-plugin:agy', name: 'Antigravity', color: 'acp' }, { id: 'engine:acp-plugin:dsh', name: 'DSH', color: 'model5' },
         { id: 'auxiliary', color: 'ink3' },
       ] as const;
-      const weights = [[16, 11, 6, 5, 4, 1], [21, 22, 1, 6, 2, 0.1]];
+      const weights = [[16, 11, 6, 5, 4, 1, 0.1], [21, 22, 1, 6, 2, 0.1]];
       Object.assign(scope, { breakdowns: {
         models: windows([...modelSlices], (slice, day) => weights[0][slice] * (2 + Math.sin(day / 3 + slice)) * 300_000),
         engines: windows([...engineSlices], (slice, day) => weights[1][slice] * (2 + Math.sin(day / 3 + slice)) * 300_000),

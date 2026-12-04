@@ -230,7 +230,8 @@ describe('collectMenubarInputs', () => {
   // each plugin engine. Real entries: collectMenubarInputs -> buildMenubarView. Rows written
   // before Cindy recorded the engine carry only the model; they read as the generic plugin engine
   // and stayed apart from the same engine's newer rows. Minimal failing input: one such row whose
-  // model only the installed Antigravity offers, beside a recorded Antigravity row.
+  // model only the installed Antigravity offers, beside a recorded Antigravity row. Every day of
+  // every range must add up to the day's total in both tabs, or the chart and the total disagree.
   it('charts models per range and names plugin engines, including rows recorded before engines were', async () => {
     const engine = {
       key: 'agy:agy', providerId: 'acp-plugin:agy:agy', ghostId: 'agy', harnessId: 'agy', name: 'Antigravity',
@@ -249,31 +250,80 @@ describe('collectMenubarInputs', () => {
       ...['m1', 'm2', 'm3', 'm4'].map((model, i) => row({ agentKind: 'claude-code', model, tokens: 100 - i * 10 })),
       row({ agentKind: 'auxiliary', model: codex.model, tokens: 50 }),
       row({ day: '2026-08-20', model: 'old-heavy', tokens: 99_999 }),
+      row({ day: '2026-10-08', agentKind: 'claude-code', model: 'm1', tokens: 7 }),
     ];
     const view = await panel(deps({ listPluginEngines: () => [engine], readUsage: async () => input }));
     const scope = view.usage.scopes.all;
     const { models, engines } = scope.breakdowns!;
     const today = (breakdown: { tokens: number[][] }) => breakdown.tokens.at(-1);
-    expect(models['30'].slices.map(slice => slice.color)).toEqual(['model1', 'model2', 'model3', 'model4', 'model5', 'ink3']);
+    const sum = (values: number[]) => values.reduce((a, b) => a + b, 0);
+    // Auxiliary requests stack apart in both tabs, so a model's slice equals its rows in the list.
+    const auxiliary = rawMainString('usageHistory.auxiliary.label', 'en');
+    expect(models['30'].slices.map(slice => slice.color)).toEqual(['model1', 'model2', 'model3', 'model4', 'model5', 'ink2', 'ink3']);
     expect(models['30'].slices[0].id).toBe('model:gemini-4-neon');
-    expect(models['30'].slices.at(-1)!.name).toBe(rawMainString('menubar.ui.other', 'en'));
-    expect(today(models['30'])).toEqual([3500, 1050, 200, 100, 90, 150]);
-    expect(models['30'].tokens).toHaveLength(30);
+    expect(models['30'].slices.slice(-2).map(slice => slice.name)).toEqual([rawMainString('menubar.ui.other', 'en'), auxiliary]);
+    expect(today(models['30'])).toEqual([3500, 1000, 200, 100, 90, 150, 50]);
     expect(models['90'].slices[0].id).toBe('model:old-heavy');
     expect(models['30'].slices.map(slice => slice.id)).not.toContain('model:old-heavy');
-    // An engine known only by its id (uninstalled, recorded without a name) is still a plugin engine.
-    const plugin = rawMainString('menubar.harness.acp', 'en');
+    // An engine known only by its id (uninstalled, recorded without a name) joins the generic one.
     expect(engines['30'].slices.map(slice => [slice.name, slice.color])).toEqual([
       ['Codex', 'codex'], ['Claude Code', 'claude'], ['Pi', 'pi'], ['Antigravity', 'acp'],
-      [plugin, 'model5'], [plugin, 'model2'], [rawMainString('usageHistory.auxiliary.label', 'en'), 'ink3'],
+      [rawMainString('menubar.harness.acp', 'en'), 'model5'], [auxiliary, 'ink3'],
     ]);
-    expect(today(engines['30'])).toEqual([1000, 340, 0, 3500, 150, 50, 50]);
-    expect(today(engines['30'])!.reduce((a, b) => a + b, 0)).toBe(scope.daily.at(-1)!.tokens.reduce((a, b) => a + b, 0));
+    expect(today(engines['30'])).toEqual([1000, 340, 0, 3500, 200, 50]);
+    for (const range of ['7', '30', '90'] as const) {
+      const days = scope.daily.slice(-Number(range)).map(day => sum(day.tokens));
+      expect(models[range].tokens.map(sum)).toEqual(days);
+      expect(engines[range].tokens.map(sum)).toEqual(days);
+    }
+    // A past day lands on its own row: 2026-10-08 is the fourth of the last seven days.
+    const m1 = models['7'].slices.findIndex(slice => slice.id === 'model:m1');
+    expect(models['7'].tokens.map(day => day[m1])).toEqual([0, 0, 0, 7, 0, 0, 100]);
     expect(scope.models['30'].filter(model => model.harness === 'acp')).toMatchObject([
       { engineName: 'Antigravity', tokens: 3500, color: 'model1' },
-      { tokens: 150, color: 'model3' },
-      { tokens: 50, color: 'model3' },
+      { tokens: 200, color: 'model3' },
     ]);
+    expect(scope.models['30'].find(model => model.harness === 'codex')).toMatchObject({ tokens: 1000, color: 'model2' });
+  });
+
+  // Owner request 2026-12-05, unit, review follow-up: one plugin engine reads as one slice however
+  // its rows were recorded. Real entries: collectMenubarInputs -> buildMenubarView. The history
+  // stores a model the catalog does not know without its effort suffix, runs through another
+  // computer's model as `…@<provider>`, accounts taken out of the engine as `…~<suffix>`, and
+  // older rows without the engine name. Minimal failing inputs: each row below on its own; any of
+  // them appearing as an extra "plugin engine" or a second Antigravity.
+  it('credits every kind of plugin engine row to the engine that ran it', async () => {
+    const view = (key: string, name: string, models: string[], extra: object = {}) => ({
+      key, providerId: 'acp-plugin:' + key, ghostId: key.split(':')[0], harnessId: key.split(':')[1], name,
+      availability: { state: 'available' as const }, models: models.map(id => ({ id, displayName: id })),
+      permissionModes: [], defaultPermissionMode: 'ask' as const, ...extra,
+    });
+    const agy = view('agy:agy', 'Antigravity', ['zeta-9-pro-high', 'shared-model'], { disabledModels: [{ id: 'zeta-old', displayName: 'Zeta Old' }] });
+    const dsh = view('dsh:dsh', 'DSH', ['shared-model']);
+    const account = view('agy:agy~aaaaaaaa', 'Antigravity · alpha', ['zeta-account'], { accountProviderOf: 'agy:agy' });
+    const input = usage([]);
+    const acp = (tokens: number, model: string, providerId?: string, engineName?: string) =>
+      ({ ...input.modelDaily[0], agentKind: 'acp' as const, model, tokens, ...(providerId ? { providerId } : {}), ...(engineName ? { engineName } : {}) });
+    input.modelDaily = [
+      acp(1, 'zeta-9-pro'),
+      acp(2, 'shared-model'),
+      acp(4, 'zeta-old'),
+      acp(8, 'zeta-account'),
+      acp(16, 'gpt-x', 'acp-plugin:agy:agy@openai'),
+      acp(32, 'zeta-9-pro', 'acp-plugin:agy:agy~bbbbbbbb'),
+      acp(64, 'gone-model', 'acp-plugin:gone:x', 'Gone'),
+      acp(128, 'old-model', 'acp-plugin:old:z', 'Old Engine'),
+      acp(256, 'old-model', 'acp-plugin:old:z'),
+      acp(512, 'lost-model', 'acp-plugin:lost:y'),
+    ];
+    const result = await panel(deps({ listPluginEngines: () => [agy, dsh, account], readUsage: async () => input }));
+    const engines = result.usage.scopes.all.breakdowns!.engines['30'];
+    const today = engines.tokens.at(-1)!;
+    const plugin = String(rawMainString('menubar.harness.acp', 'en'));
+    expect(Object.fromEntries(engines.slices.slice(3).map((slice, i) => [slice.name, today[i + 3]]))).toEqual({
+      'Antigravity': 61, [plugin]: 514, 'Old Engine': 384, 'Gone': 64,
+    });
+    expect(result.usage.scopes.all.models['30'].filter(model => model.engineName === 'Old Engine').map(model => model.tokens)).toEqual([384]);
   });
 
   // Unit (#13768): the overview and widget consume the same account slots before
