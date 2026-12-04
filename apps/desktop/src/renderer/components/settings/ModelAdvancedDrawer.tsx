@@ -80,6 +80,7 @@ import {
   isOrganizationManagedProvider,
   modelProtocolComparison,
   pickRecommendedAgent,
+  PI_REASONING_EFFORTS,
 } from '@cindy/model-providers';
 import type {
   AgentKind,
@@ -413,12 +414,16 @@ export function ModelAdvancedDrawer({
     // for other tiers, whether they come from the stored declaration or a projected
     // catalog/interface list. Clearing every visible tier still means "send none".
     const clearingAll = reasoningTouched && reasoningDraft.length === 0;
+    // Only Pi-only tiers can be hidden: `Effort` also carries Cindy-only values (ultra)
+    // that must never be written back as a Pi declaration.
     const hiddenEfforts = clearingAll
       ? []
       : [...new Set([
           ...(primaryModel?.userModelConfig?.reasoningEfforts ?? []),
           ...(primaryModel?.efforts ?? []),
-        ])].filter((effort) => !DECLARABLE_EFFORTS.includes(effort));
+        ])].filter((effort): effort is PiReasoningEffort =>
+          PI_REASONING_EFFORTS.includes(effort as PiReasoningEffort)
+          && !DECLARABLE_EFFORTS.includes(effort as PiReasoningEffort));
     const efforts = [...new Set([...reasoningDraft, ...hiddenEfforts])];
     // The default selector cannot show a hidden tier, so keep the stored hidden default
     // unless the user picked a default explicitly.
