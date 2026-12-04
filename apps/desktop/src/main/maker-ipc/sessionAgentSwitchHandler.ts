@@ -740,12 +740,20 @@ export function createPendingAgentSwitchRegistry(
       } else if (current?.persistedModelChoice) {
         const cleared = await persistence.clear(sessionId, current.persistedModelChoice);
         if (!cleared && expectedRevision !== undefined) return null;
-      } else if (isUserPendingAgentSwitchIntent(intent) && !intent.preserveModelGroupBinding) {
-        const saved = await persistence.read(sessionId);
-        assertCurrent();
-        if (saved) {
-          clearedDeferredRoute = saved.choice.kind === 'route';
-          await persistence.clear(sessionId, saved.raw);
+      } else if (intent && !intent.preserveModelGroupBinding && !intent.configStaged) {
+        const explicitAgentChoice = intent.runtimeSource === 'agent' &&
+          intent.routeChangeAttribution?.by === 'agent' && intent.routeChangeAttribution.reason === 'explicit';
+        const userChoice = isUserPendingAgentSwitchIntent(intent);
+        if (userChoice || explicitAgentChoice) {
+          const saved = await persistence.read(sessionId);
+          assertCurrent();
+          if (saved && (userChoice || saved.choice.kind === 'route')) {
+            const cleared = await persistence.clear(sessionId, saved.raw);
+            if (!cleared && explicitAgentChoice) {
+              throwIpcError('PRECONDITION_FAILED', 'Model selection changed while saving the task choice');
+            }
+            clearedDeferredRoute = cleared && saved.choice.kind === 'route';
+          }
         }
       }
       assertCurrent();

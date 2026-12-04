@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { testModelChoiceStore } from './helpers/modelChoiceStore';
 import {
   applyPendingAgentSwitchIfIdle,
   createPendingAgentSwitchRegistry,
@@ -491,7 +492,12 @@ describe('runtime harness selection', () => {
   // Minimal input: writer called with self device ID, conflict attempt, and effort-only update; tier: unit.
   it('normalizes selfDeviceId to local and notifies onExplicitRouteSelected only on accepted route changes', async () => {
     clearAllSessionRuntimeControlStates();
-    const pending = createPendingAgentSwitchRegistry();
+    // #15363 (unit): the accepted local next-send selection must supersede the route read by before-send.
+    const store = testModelChoiceStore(() => 'owner');
+    const oldRoute = await store.write('writer-s1', { kind: 'route', selection: { type: 'route', id: 'old' }, options: {} });
+    const originalClear = store.clear;
+    const clearChoice = vi.spyOn(store, 'clear');
+    const pending = createPendingAgentSwitchRegistry(store);
     const onExplicitRouteSelected = vi.fn();
     const updateScheduledPreference = vi.fn(async () => true);
     const acceptTaskChoice = vi.fn(async () => {});
@@ -575,6 +581,16 @@ describe('runtime harness selection', () => {
     expect(onExplicitRouteSelected).not.toHaveBeenCalled();
 
     // Passing self-mac normalizes to agentDeviceId: null and triggers onExplicitRouteSelected.
+    expect((await store.read('writer-s1'))?.raw).toBe(oldRoute);
+    // A newer selection written after the read owns its revision. The older call must fail before staging.
+    clearChoice.mockImplementationOnce(async (id, expected) => {
+      await store.write(id, { kind: 'route', selection: { type: 'route', id: 'newer' }, options: {} }, expected);
+      return originalClear(id, expected);
+    });
+    const conflicted = await writer({ targetSessionId: 'writer-s1', expectedGeneration: 0, patch: { agentDeviceId: 'self-mac' } });
+    expect(conflicted.ok).toBe(false);
+    expect(pending.get('writer-s1')).toBeUndefined();
+    expect((await store.read('writer-s1'))?.choice).toMatchObject({ selection: { id: 'newer' } });
     const movedLocal = await writer({
       targetSessionId: 'writer-s1',
       expectedGeneration: 0,
@@ -587,6 +603,7 @@ describe('runtime harness selection', () => {
       pendingMutation: { profile: { agentDeviceId: null, agentKind: 'codex', model: 'gpt-6-astra', providerId: 'openai' } },
     });
     expect(onExplicitRouteSelected).toHaveBeenCalledTimes(1);
+    expect(await store.read('writer-s1')).toBeNull();
     expect(onExplicitRouteSelected).toHaveBeenCalledWith('writer-s1');
     expect(updateScheduledPreference).toHaveBeenLastCalledWith('writer-s1', null);
     expect(acceptTaskChoice).toHaveBeenLastCalledWith('writer-s1');
