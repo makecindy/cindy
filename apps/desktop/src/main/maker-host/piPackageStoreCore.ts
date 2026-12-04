@@ -2568,13 +2568,21 @@ async function inspectAllPackagesServed(
   // account for the whole wait, not only for the time after token I/O resolves.
   // A fresh re-read (bypassListCoalesce) must not join the in-flight walk it is
   // meant to replace.
-  if (inspectionPromise && !options.bypassListCoalesce) {
+  // A forced reload (reuseMs = 0) accepts no pre-computed data at all: it must
+  // not join — nor wait behind — an in-flight walk that started before the
+  // caller arrived, because a tree change made after that walk read the
+  // package list (a terminal `pi install`, which publishes no Cindy change
+  // token) would be invisible to identity checks yet missing from the result.
+  if (inspectionPromise && reuseMs > 0 && !options.bypassListCoalesce) {
     const pending = inspectionPromise;
     const joined = await measurePiPackageStartupStage(startupTiming, 'package-inspection', () => pending);
     // A mutation or token edge during the walk means the scan we joined
     // predates the change: its result never became cacheable and must not
     // stand in for this caller's tree either. Fall through to a fresh read.
-    if (!joined.identityMismatch) return joined;
+    // The caller's reuse window bounds the join the same way the cache hit
+    // below is bounded; a joined result is freshly computed, so only
+    // reuseMs = 0 (a caller that allows no reuse) can fail this predicate.
+    if (!joined.identityMismatch && Date.now() - joined.computedAt < reuseMs) return joined;
   }
   // The identity binds the cached value to the package/approval state it was
   // computed against, so a token edge or a local mutation invalidates it.
@@ -2583,13 +2591,14 @@ async function inspectAllPackagesServed(
     && Date.now() - inspectionCache.computedAt < reuseMs) {
     return { inspected: inspectionCache.value, computedAt: inspectionCache.computedAt };
   }
-  if (inspectionPromise) {
+  if (inspectionPromise && reuseMs > 0) {
     // Reusing in-flight work still blocks this startup. Attribute only its wait
     // to inspection; completed-cache hits above remain skipped. A mid-walk
     // identity mismatch still falls through: this caller's tree has moved on.
+    // The caller's reuse window bounds the join as in the handoff above.
     const pending = inspectionPromise;
     const joined = await measurePiPackageStartupStage(startupTiming, 'package-inspection', () => pending);
-    if (!joined.identityMismatch) return joined;
+    if (!joined.identityMismatch && Date.now() - joined.computedAt < reuseMs) return joined;
   }
   const pending = inspectAllPackagesUncached({
     startupTiming,

@@ -895,6 +895,52 @@ describe('Pi package executable-code boundary', () => {
     }
   });
 
+  // 测试价值：生产入口 listManagedPiPromptCommands(forceReload=true)（reuseMs=0 的唯一入口）；
+  // 用户看到的是强制刷新命令面板不继承在飞扫描的旧结果。
+  // Bug 依据：join 分支只查 identityMismatch，绕过调用方 reuseMs 契约——reuseMs=0 的调用方
+  // 会 join 并等待一个先于它开始的 walk；walk 读包列表之后的外部改动（terminal `pi install`
+  // 不发 Cindy token）对 identity 不可见，结果却不含该包。
+  // 覆盖缺口：既有 join 用例只覆盖 reuseMs>0（默认窗口）的合并与等待计时。
+  // 最小失败输入：挂起一个在飞 walk，随后发起 forceReload 调用；旧代码 join 后只产生 1 次 list spawn。
+  // tier：unit（进程内 fs gate，无真实等待）。
+  it('re-inspects instead of joining in-flight work when the caller forbids reuse', async () => {
+    const { root } = await createSkillOnlyPackage('npm:forced-reload-no-join');
+    const store = await import('../pi-package-store.js');
+    const manifest = path.join(await fs.realpath(root), 'package.json');
+    const open = fs.open.bind(fs);
+    let entered = false;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const openSpy = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+      if (!entered && path.resolve(String(args[0])) === manifest) {
+        entered = true;
+        await gate;
+      }
+      return open(...args);
+    });
+    const passive = store.resolveManagedPiPackageResources();
+    try {
+      await vi.waitFor(() => expect(entered).toBe(true));
+      // reuseMs = 0 must neither consume nor wait behind the in-flight walk:
+      // the forced caller walks the tree itself. Wait for the second list
+      // spawn before releasing so the forced caller is guaranteed to have
+      // passed the join decision while the first walk is still gated; a
+      // regression that joins regardless of reuseMs would hang here waiting
+      // for a second spawn that never starts, and after release it would
+      // consume the joined walk (one spawn total) and fail the final count.
+      const commands = store.listManagedPiPromptCommands(true);
+      await vi.waitFor(() => expect(runtime.spawns.filter(({ args }) => args.includes('list'))).toHaveLength(2));
+      release();
+      expect(await commands).toEqual([]);
+      expect(await passive).toMatchObject({ skills: expect.any(Array) });
+      expect(runtime.spawns.filter(({ args }) => args.includes('list'))).toHaveLength(2);
+    } finally {
+      release();
+      await Promise.allSettled([passive]);
+      openSpy.mockRestore();
+    }
+  });
+
   // 测试价值：生产入口 resolveManagedPiPackageResources；用户看到的是相邻新对话不再重付整树扫描。
   // Bug 依据：旧 INSPECTION_CACHE_MS=1s 使间隔超过 1 秒的每次启动都重扫约 8s 的包树。
   // 覆盖缺口：既有缓存用例只验证同一时刻的并发合并，未验证时间前进后的复用。
