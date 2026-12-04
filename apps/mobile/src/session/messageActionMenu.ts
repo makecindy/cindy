@@ -7,7 +7,7 @@
  */
 import { i18n } from '@/i18n';
 
-export type MobileMessageMenuActionId = 'read-aloud' | 'side-chat' | 'add-to-chat' | 'copy-link' | 'edit' | 'rewind' | 'delete';
+export type MobileMessageMenuActionId = 'read-aloud' | 'stop-read-aloud' | 'side-chat' | 'add-to-chat' | 'copy-link' | 'edit' | 'rewind' | 'delete';
 
 export interface MobileMessageMenuItem {
   id: MobileMessageMenuActionId;
@@ -30,7 +30,8 @@ export function buildMobileMessageMenu(input: {
 }): MobileMessageMenuItem[] {
   const items: MobileMessageMenuItem[] = [];
   if (input.readAction) {
-    items.push({ id: 'read-aloud', label: i18n.t(`message.voiceCall.${input.readAction}`), image: input.readAction === 'stopReadAloud' ? 'stop.fill' : 'speaker.wave.2' });
+    const stopping = input.readAction === 'stopReadAloud';
+    items.push({ id: stopping ? 'stop-read-aloud' : 'read-aloud', label: i18n.t(`message.voiceCall.${input.readAction}`), image: stopping ? 'stop.fill' : 'speaker.wave.2' });
   }
   if (input.canSideChat) {
     items.push({ id: 'side-chat', label: i18n.t('session.sideChat.ask'), image: 'cindy-message-square-plus' });

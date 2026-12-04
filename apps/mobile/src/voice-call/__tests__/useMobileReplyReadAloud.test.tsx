@@ -33,15 +33,17 @@ async function mount(supported: boolean, recordingBusy = () => false) {
     if (req.op === 'open-reply') return { count: 2 };
     return {};
   });
-  function Harness() {
-    value = useMobileReplyReadAloud({ enabled: true, recordingBusy, invoke: invoke as never, deviceId: 'phone-host',
-      owner: 1, sessionId: 'task', failed: vi.fn() });
+  const stopForRecording = { current: null as (() => void) | null };
+  function Harness({ enabled = true, sessionId = 'task' }) {
+    value = useMobileReplyReadAloud({ enabled, stopForRecording, recordingBusy, invoke: invoke as never, deviceId: 'phone-host',
+      owner: 1, sessionId, failed: vi.fn() });
     return null;
   }
   const root = createRoot(document.createElement('div'));
   cleanup.push(() => act(() => root.unmount()));
   await act(async () => { root.render(<Harness />); });
-  return { current: () => value, invoke };
+  return { current: () => value, invoke, stopForRecording, render: (enabled: boolean, sessionId: string) =>
+    act(async () => { root.render(<Harness enabled={enabled} sessionId={sessionId} />); }) };
 }
 
 // #15500, unit: a configured older host has voice calls yet cannot read selected history.
@@ -55,7 +57,7 @@ it('leaves the reply action unavailable on a host without the capability', async
 it.each([false, true])('stops earlier reply playback and ignores late audio (playing=%s)', async playing => {
   h.subscribe.mockReturnValue(() => {});
   const { current, invoke } = await mount(true);
-  await act(async () => { void current()?.toggle('earlier'); });
+  await act(async () => { void current()?.start('earlier'); });
   expect(current()?.messageId).toBe('earlier');
   const frame = () => h.subscribe.mock.calls[0][0]('phone-host', { callId: 'call', event: {
     type: 'realtime-audio-chunk', seq: 0, pcmBase64: 'AAA=', sampleRate: 24000, itemId: '0', done: true,
@@ -64,7 +66,7 @@ it.each([false, true])('stops earlier reply playback and ignores late audio (pla
     await act(async () => { frame(); });
     expect(h.play).toHaveBeenCalledOnce();
   }
-  await act(async () => { void current()?.toggle('earlier'); });
+  await act(async () => { void current()?.stop(); });
   await act(async () => { frame(); });
   expect(current()?.messageId).toBeNull();
   expect(h.play).toHaveBeenCalledTimes(playing ? 1 : 0);
@@ -74,7 +76,7 @@ it.each([false, true])('stops earlier reply playback and ignores late audio (pla
 
 it('ignores an already open history menu when microphone acquisition starts', async () => {
   const { current, invoke } = await mount(true, () => true);
-  await act(async () => { await current()?.toggle('earlier'); });
+  await act(async () => { await current()?.start('earlier'); });
   expect(invoke.mock.calls.map(call => call[2][0].op)).toEqual(['probe']);
 });
 
@@ -83,7 +85,7 @@ it('keeps the host session alive across a long split PCM segment until the next 
   vi.useFakeTimers();
   h.subscribe.mockReturnValue(() => {});
   const { current, invoke } = await mount(true);
-  await act(async () => { void current()?.toggle('earlier'); });
+  await act(async () => { void current()?.start('earlier'); });
   const frame = (seq: number, length: number, done: boolean) => h.subscribe.mock.calls[0][0]('phone-host', {
     callId: 'call', event: { type: 'realtime-audio-chunk', seq, pcmBase64: Buffer.alloc(length).toString('base64'),
       sampleRate: 8000, itemId: '0', done },
@@ -95,7 +97,51 @@ it('keeps the host session alive across a long split PCM segment until the next 
   expect(requests().filter(req => req.op === 'ping')).toHaveLength(3);
   await act(async () => { h.listen.mock.calls[0][1]({ didJustFinish: true }); });
   expect(requests().at(-1)).toMatchObject({ op: 'read-segment', index: 1 });
-  await act(async () => { await current()?.toggle('earlier'); });
+  await act(async () => { await current()?.stop(); });
   await vi.advanceTimersByTimeAsync(60000);
   expect(requests().at(-1)?.op).toBe('end');
+});
+
+it('ignores a menu from an earlier probe after blur, refocus or a session change', async () => {
+  const { current, render, invoke } = await mount(true);
+  const first = current()!;
+  await render(false, 'task');
+  await first.start('old');
+  await render(true, 'task');
+  await first.start('old');
+  const second = current()!;
+  await render(true, 'other');
+  await second.start('old');
+  expect(invoke.mock.calls.map(call => call[2][0].op)).toEqual(['probe', 'probe', 'probe']);
+});
+
+it('keeps a stale stop harmless after natural completion and releases locally before a remote end reply', async () => {
+  h.subscribe.mockReturnValue(() => {});
+  const { current, invoke, stopForRecording } = await mount(true);
+  let finishEnd = () => {};
+  const pendingEnd = new Promise<void>(resolve => { finishEnd = resolve; });
+  invoke.mockImplementation(async (_device, _channel, [req]) => {
+    if (req.op === 'end') await pendingEnd;
+    return { count: 1 };
+  });
+  const play = async (id: string) => {
+    await act(async () => { void current()?.start(id); });
+    await act(async () => { h.subscribe.mock.calls.at(-1)![0]('phone-host', { callId: 'call', event: {
+      type: 'realtime-audio-chunk', seq: 0, pcmBase64: 'AAA=', sampleRate: 24000, itemId: '0', done: true,
+    } }); });
+  };
+  await play('first');
+  const menu = current()!;
+  await act(async () => { h.listen.mock.calls[0][1]({ didJustFinish: true }); });
+  await menu.stop();
+  await play('second');
+  await menu.stop();
+  expect(current()?.messageId).toBe('second');
+  act(() => {
+    expect(stopForRecording.current?.()).toBeUndefined();
+    expect(h.release).toHaveBeenCalledTimes(2);
+  });
+  expect(invoke.mock.calls.filter(call => call[2][0].op === 'open-reply')).toHaveLength(2);
+  expect(invoke.mock.calls.filter(call => call[2][0].op === 'end')).toHaveLength(2);
+  finishEnd();
 });

@@ -4389,7 +4389,11 @@ function MessageBubble({
   ]);
   const selectMenuAction = useCallback((id: MobileMessageMenuActionId) => {
     if (!clientId) return;
-    if (id === 'read-aloud') return readAloud?.toggle(clientId);
+    if (id === 'read-aloud') return readAloud?.start(clientId);
+    if (id === 'stop-read-aloud') {
+      if (readAloud?.messageId === clientId) return readAloud.stop();
+      return;
+    }
     if (id === 'rewind') return selectControlAction('rewind');
     if (id === 'edit') return selectControlAction('edit');
     if (id === 'delete') return selectControlAction('delete');

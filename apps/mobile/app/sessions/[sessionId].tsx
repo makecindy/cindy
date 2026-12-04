@@ -6111,7 +6111,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     composerInputRef.current?.applyDocumentAndSetSelectionToEnd(nextDocument);
   }, [applyComposerDocument]);
 
-  const stopReplyForRecording = useRef<(() => Promise<void>) | null>(null);
+  const stopReplyForRecording = useRef<(() => void) | null>(null);
   const startVoiceRecording = useCallback(async () => {
     const requestedAt = Date.now();
     if (
@@ -6160,7 +6160,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       voicePermissionRequestInFlightRef.current = true;
       let permissionResult: Awaited<ReturnType<typeof resolveMobileVoiceRecordingPermission>>;
       try {
-        await stopReplyForRecording.current?.();
+        stopReplyForRecording.current?.();
         if (currentPermissionAbortController.signal.aborted) return;
         permissionResult = await resolveMobileVoiceRecordingPermission({
           getPermission: getRecordingPermissionsAsync,

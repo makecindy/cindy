@@ -7,6 +7,7 @@ import {
   Pencil,
   Trash2,
   Undo2,
+  Square,
   Volume2,
   type LucideIcon,
 } from 'lucide-react-native';
@@ -19,6 +20,7 @@ import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScal
 
 const ACTION_ICONS: Record<MobileMessageMenuActionId, LucideIcon> = {
   'read-aloud': Volume2,
+  'stop-read-aloud': Square,
   'side-chat': MessageSquarePlus,
   'add-to-chat': MessageSquarePlus,
   'copy-link': Link2,

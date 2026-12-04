@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createAudioPlayer } from 'expo-audio';
 import { File, Paths } from 'expo-file-system';
 import { randomUUID } from 'expo-crypto';
@@ -9,7 +9,7 @@ import { buildWav } from '@/session/mobileVoiceCue';
 
 export function useMobileReplyReadAloud(options: {
   deviceId: string; sessionId: string; botId?: string; enabled: boolean; owner: number;
-  stopForRecording?: { current: (() => Promise<void>) | null };
+  stopForRecording?: { current: (() => void) | null };
   recordingBusy?(): boolean;
   invoke: ReturnType<typeof useDeviceLink>['invoke']; failed(): void;
 }) {
@@ -18,40 +18,44 @@ export function useMobileReplyReadAloud(options: {
   recordingBusy.current = options.recordingBusy;
   const failed = useRef(options.failed);
   failed.current = options.failed;
-  const [messageId, setMessageId] = useState<string | null>(null);
-  const active = useRef<{ id: string; stop(): Promise<void> } | null>(null);
+  type Playback = { id: string; stop(): Promise<void> };
+  const [playback, setPlayback] = useState<Playback | null>(null);
+  const active = useRef<Playback | null>(null);
   const stopRef = options.stopForRecording;
   useEffect(() => {
     if (!stopRef) return;
-    stopRef.current = async () => { await active.current?.stop(); };
+    stopRef.current = () => { void active.current?.stop(); };
     return () => { stopRef.current = null; };
   }, [stopRef]);
-  const [available, setAvailable] = useState('');
+  const [available, setAvailable] = useState<{ scope: string } | null>(null);
+  const capability = useRef(available);
   const scope = JSON.stringify([owner, deviceId, sessionId, botId]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!enabled) return;
-    let live = true;
+    const token = { scope };
+    capability.current = token;
     void invoke<RemoteVoiceCallProbeResult>(deviceId, DL_VOICE_CALL_CHANNEL, [{ op: 'probe', sessionId, botId }])
-      .then(result => { if (live && result?.readAloud) setAvailable(scope); }).catch(() => {});
+      .then(result => { if (capability.current === token && result?.readAloud) setAvailable(token); }).catch(() => {});
     const unsubscribe = subscribeRemoteVoiceCallHostDisconnected(peer => {
       if (peer === deviceId) {
-        setAvailable('');
+        capability.current = null;
+        setAvailable(null);
         void active.current?.stop();
       }
     });
     return () => {
-      live = false;
+      capability.current = null;
       unsubscribe();
-      setAvailable('');
+      setAvailable(null);
       void active.current?.stop();
     };
   }, [enabled, scope, deviceId, sessionId, botId, invoke]);
 
-  const toggle = useCallback(async (id: string) => {
-    if (!enabled || available !== scope || recordingBusy.current?.()) return;
+  const start = useCallback(async (id: string) => {
+    if (!enabled || !available || capability.current !== available || recordingBusy.current?.()) return;
     const previous = active.current;
-    const stopped = previous?.stop();
     if (previous?.id === id) return;
+    const stopped = previous?.stop();
     const callId = randomUUID();
     const request = <T>(op: string, fields: Record<string, unknown> = {}) =>
       invoke<T>(deviceId, DL_VOICE_CALL_CHANNEL, [{ op, callId, ...fields }]);
@@ -64,7 +68,7 @@ export function useMobileReplyReadAloud(options: {
       active.current = null;
       clearTimeout(keepalive);
       cancelPlayer?.();
-      setMessageId(null);
+      setPlayback(null);
       if (opened) await end();
     } };
     const renewLease = async () => {
@@ -80,7 +84,7 @@ export function useMobileReplyReadAloud(options: {
       }
     };
     active.current = run;
-    setMessageId(id);
+    setPlayback(run);
     try {
       await stopped;
       if (active.current !== run) return;
@@ -127,19 +131,25 @@ export function useMobileReplyReadAloud(options: {
           await file.write(buildWav(samples.data, samples.rate));
           if (active.current !== run) return;
           const player = createAudioPlayer(file.uri);
+          let released = false;
+          const release = () => {
+            if (released) return;
+            released = true;
+            player.release();
+          };
           try {
             await new Promise<void>((resolve, reject) => {
               const sub = player.addListener('playbackStatusUpdate', status => {
                 if (status.didJustFinish) resolve();
               });
               const timer = setTimeout(() => reject(new Error('playback_timeout')), 15000 + samples.data.length * 1000 / samples.rate);
-              cancelPlayer = () => { clearTimeout(timer); sub.remove(); resolve(); };
+              cancelPlayer = () => { clearTimeout(timer); sub.remove(); release(); resolve(); };
               player.play();
             });
           } finally {
             cancelPlayer?.();
             cancelPlayer = undefined;
-            player.release();
+            release();
           }
         } finally {
           if (file.exists) await file.delete();
@@ -150,6 +160,6 @@ export function useMobileReplyReadAloud(options: {
     } finally {
       await run.stop();
     }
-  }, [available, scope, enabled, invoke, deviceId, botId, sessionId]);
-  return enabled && available === scope ? { messageId, toggle } : null;
+  }, [available, enabled, invoke, deviceId, botId, sessionId]);
+  return enabled && available?.scope === scope ? { messageId: playback?.id ?? null, start, stop: () => playback?.stop() } : null;
 }
