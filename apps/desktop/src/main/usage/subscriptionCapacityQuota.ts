@@ -6,7 +6,7 @@
  * `quota-overview/service.ts`) stay decoupled from model-pricing modules.
  */
 import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
-import { matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
+import { CODEX_DEFAULT_LIMIT_BUCKET, codexLimitBucketKey, GENERIC_BUCKET_KEYS, isCodexBucketStale, matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
 import {
   effectivePluginWindowMinutes,
   parsePluginQuotaWindowLabel,
@@ -61,12 +61,13 @@ export interface LiveCapacityWindow {
 }
 
 export interface CodexCapacityWindowShape {
-  usedPercent?: number | null;
+  usedPercent?: number;
   windowMinutes?: number | null;
   resetsAt?: number | null;
 }
 
 export interface CodexCapacityBucketShape {
+  source?: string | null;
   limitId?: string | null;
   limitName?: string | null;
   updatedAt?: number | null;
@@ -75,13 +76,11 @@ export interface CodexCapacityBucketShape {
 }
 
 export type CodexCapacityUsageInput =
-  | {
+  | (CodexCapacityBucketShape & {
       buckets?: Record<string, CodexCapacityBucketShape> | null;
       appServerBuckets?: Record<string, CodexCapacityBucketShape> | null;
       webSnapshot?: CodexCapacityBucketShape | null;
-      primary?: CodexCapacityWindowShape | null;
-      secondary?: CodexCapacityWindowShape | null;
-    }
+    })
   | null
   | undefined;
 
@@ -241,25 +240,12 @@ export function extractCodexCapacityWindows(
   nowMs: number,
 ): LiveCapacityWindow[] {
   if (!codex) return [];
-  const rawBuckets = codex.buckets ?? codex.appServerBuckets ?? null;
-  const matchedBucket: CodexCapacityBucketShape | null | undefined = rawBuckets
-    ? matchCodexBucketForModel(
-        rawBuckets as Record<
-          string,
-          {
-            limitId?: string | null;
-            limitName?: string | null;
-            updatedAt?: number | null;
-            primary?: { usedPercent?: number; windowMinutes?: number | null; resetsAt?: number | null } | null;
-            secondary?: { usedPercent?: number; windowMinutes?: number | null; resetsAt?: number | null } | null;
-          }
-        >,
-        undefined,
-        nowMs,
-      )
-    : null;
+  const buckets = codex.buckets ?? codex.appServerBuckets;
+  const genericBucket = buckets && Object.keys(buckets).length > 0
+    ? selectCodexGenericCapacityBucket(codex, null, nowMs)
+    : codex;
   const pickFromBucket = (bucket: CodexCapacityBucketShape | null | undefined): LiveCapacityWindow[] => {
-    if (!bucket) return [];
+    if (!bucket || !GENERIC_BUCKET_KEYS.has(codexLimitBucketKey(bucket))) return [];
     const candidates = [bucket.secondary, bucket.primary].filter(
       (w): w is CodexCapacityWindowShape & { usedPercent: number } =>
         Boolean(w && typeof w.usedPercent === 'number' && Number.isFinite(w.usedPercent)),
@@ -285,11 +271,27 @@ export function extractCodexCapacityWindows(
       },
     ];
   };
-  for (const candidate of [matchedBucket, codex, codex.webSnapshot]) {
+  for (const candidate of [genericBucket, codex.webSnapshot]) {
     const extracted = pickFromBucket(candidate);
     if (extracted.length > 0) return extracted;
   }
   return [];
+}
+
+export function selectCodexGenericCapacityBucket(
+  usage: CodexCapacityUsageInput,
+  model: string | null,
+  nowMs: number,
+): CodexCapacityBucketShape | null {
+  const buckets = usage?.buckets ?? usage?.appServerBuckets;
+  if (!buckets) return null;
+  const generic = buckets.codex ?? (Object.keys(buckets).every((key) => GENERIC_BUCKET_KEYS.has(key))
+    ? buckets[CODEX_DEFAULT_LIMIT_BUCKET] : null);
+  if (!generic || !GENERIC_BUCKET_KEYS.has(codexLimitBucketKey(generic))) return null;
+  if (model && Object.entries(buckets).some(([key, bucket]) =>
+    !GENERIC_BUCKET_KEYS.has(key) && !bucket.limitName?.trim() && !isCodexBucketStale(bucket, nowMs))) return null;
+  return matchCodexBucketForModel(buckets, model, nowMs) === generic
+    ? generic : null;
 }
 
 export function extractPluginCapacityWindows(
@@ -510,6 +512,7 @@ export function observeCodexProviderCapacityQuota(
   store: SubscriptionCapacityStore = defaultStore,
 ): void {
   const effectiveProvider = providerId?.trim() || 'openai';
+  if (!codex?.limitId && codex?.source !== 'openai-web' && !codex?.buckets && !codex?.appServerBuckets && !codex?.webSnapshot) return;
   const poolRef = resolveSubscriptionPoolProvider(effectiveProvider);
   if (poolRef) {
     const accountId = resolveLocalSubscriptionAccountId(poolRef);

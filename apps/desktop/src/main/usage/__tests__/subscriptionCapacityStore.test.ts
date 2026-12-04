@@ -13,6 +13,9 @@ import {
 } from '@cindy/maker-shared/subscription-capacity';
 import { pluginEngineProviderId } from '../../plugin-engine-accounts/ids.js';
 
+const readCodexUsage = vi.hoisted(() => vi.fn());
+vi.mock('../../subscription-accounts/runtime.js', () => ({ readCachedSubscriptionPoolUsage: readCodexUsage }));
+
 vi.mock('../../appSessionState.js', () => ({
   activeOwnerScopeKey: () => 'owner-a',
   isAppSessionBoundaryPending: () => false,
@@ -26,6 +29,7 @@ import {
   extractOpenCodeGoCapacityWindows,
   extractPluginCapacityWindows,
   extractZhipuCapacityWindows,
+  observeCodexProviderCapacityQuota,
   observePluginEngineCapacityQuota,
   observeZhipuCapacityQuota,
   providerCapacityAccountKey,
@@ -42,6 +46,7 @@ describe('SubscriptionCapacityStore & runtime extraction', () => {
   });
 
   afterEach(() => {
+    readCodexUsage.mockReset();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
@@ -317,5 +322,33 @@ describe('SubscriptionCapacityStore & runtime extraction', () => {
     );
     expect(polluted).toBe(false);
     expect(store.readPoolRecords('anthropic:default')[0]?.active?.segmentUsd).toBe(0);
+  });
+
+  it('calibrates Codex from the generic bucket without mixing model-specific turns or quota updates', () => {
+    const store = new SubscriptionCapacityStore(() => path.join(tmpDir, 'codex-pools.json'), 0);
+    const now = Date.UTC(2026, 11, 2, 12);
+    const generic = {
+      limitId: 'codex', secondary: { usedPercent: 10, windowMinutes: 10_080, resetsAt: now / 1000 + 604_800 },
+    };
+    const promo = {
+      limitId: 'codex_bengalfox', limitName: 'GPT-5.3-Codex-Spark',
+      secondary: { ...generic.secondary, usedPercent: 43 },
+    };
+    readCodexUsage.mockReturnValue({ codex: { buckets: { codex: generic, [promo.limitId]: promo } } });
+    observeCodexProviderCapacityQuota('openai', generic, now, store);
+    const signal = {
+      sessionId: 'capacity-codex-session', agentKind: 'codex' as const, providerId: 'openai',
+      billingRoute: 'subscription' as const,
+      money: { amount: 15, currency: 'USD' as const, kind: 'actual-cost' as const, approximate: false },
+      tokens: { inputTokens: 90_000, outputTokens: 10_000, cacheReadTokens: 0, cacheCreateTokens: 0 },
+    };
+    expect(recordSubscriptionCapacityTurn({ ...signal, model: 'gpt-5.3-codex-spark', atMs: now + 100 }, store)).toBe(false);
+    expect(recordSubscriptionCapacityTurn({ ...signal, model: 'gpt-5.4', atMs: now + 200 }, store)).toBe(true);
+    observeCodexProviderCapacityQuota('openai', promo, now + 300, store);
+    observeCodexProviderCapacityQuota('openai', { secondary: promo.secondary }, now + 400, store);
+    observeCodexProviderCapacityQuota('openai', { ...promo, appServerBuckets: { [promo.limitId]: promo } }, now + 500, store);
+    observeCodexProviderCapacityQuota('openai', { ...generic, secondary: { ...generic.secondary, usedPercent: 30 } }, now + 600, store);
+    expect(store.readEstimate('openai:default', CAPACITY_WEEKLY_POOL_KEY, { nowMs: now + 600 }))
+      .toMatchObject({ status: 'ready', sampleCount: 1, fullUsd: 75 });
   });
 });

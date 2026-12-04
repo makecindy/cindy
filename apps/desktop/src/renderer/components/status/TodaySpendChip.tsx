@@ -53,6 +53,7 @@ import { useSessionUsageMoney, type SessionUsageMoney } from '@/hooks/useSession
 import { useSessionTokens } from '@/hooks/useSessionTokens';
 import { useUsageCostDetails } from '@/hooks/useUsageCostDetails';
 import { attachCapacityNotesToCard, useSubscriptionCapacity } from '@/hooks/useSubscriptionCapacity';
+import { codexLimitBucketKey, GENERIC_BUCKET_KEYS } from '@cindy/maker-shared/codex-usage-buckets';
 import { UsageCostDetails } from './UsageCostDetails';
 import { useChatDisplaySnapshot } from '@/components/chat/ChatDisplaySnapshotContext';
 import {
@@ -1955,7 +1956,8 @@ export function TodaySpendChip({
             ? identityProvider?.openAiAccount?.identity
             : identityProvider?.subscriptionAccount?.identity;
       }
-      if (!isAnyRemoteSession && !mixed && !usesDeepSeekAccountForm && localSubscriptionCapacity.length > 0) {
+      if (!isAnyRemoteSession && !mixed && !usesDeepSeekAccountForm && localSubscriptionCapacity.length > 0
+        && (!usesCodexQuotaForm || GENERIC_BUCKET_KEYS.has(codexLimitBucketKey(accountUsage)))) {
         account = attachCapacityNotesToCard(
           account,
           localSubscriptionCapacity,

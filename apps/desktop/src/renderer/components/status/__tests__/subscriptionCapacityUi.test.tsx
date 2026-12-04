@@ -229,6 +229,20 @@ describe('Subscription capacity UI surfaces', () => {
     expect(openDetail).toHaveBeenCalledWith('anthropic');
   });
 
+  it.each(['en', 'zh-CN'])('shows a generic weekly estimate on a single named %s plugin pool', (locale) => {
+    const account: UsageCardAccount = {
+      title: 'Antigravity',
+      windows: [
+        { key: 'short', title: 'Gemini Models · 5h', window: { utilization: 25, resetsAt: null }, paceWindowMinutes: 300 },
+        { key: 'long', title: locale === 'en' ? 'Gemini Models · Weekly' : 'Gemini Models · 周限',
+          window: { utilization: 30, resetsAt: null }, paceWindowMinutes: 10_080 },
+      ],
+    };
+    const annotated = attachCapacityNotesToCard(account, [READY], 'USD', locale, t);
+    expect(annotated.windows[0]?.capacityNote).toBeUndefined();
+    expect(annotated.windows[1]?.capacityNote).toBeDefined();
+  });
+
   it('matches localized multi-pool plugin window titles (e.g. zh-CN 周限) to their pool estimates', () => {
     const localizedPluginAccount: UsageCardAccount = {
       title: 'Antigravity',

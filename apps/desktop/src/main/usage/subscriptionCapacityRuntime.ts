@@ -18,7 +18,9 @@ import { isAppSessionBoundaryPending } from '../appSessionState.js';
 import { isClaudeSubscriptionProviderId, isXaiSubscriptionProviderId } from '../maker-host/subscription-account-kind.js';
 import { parsePluginEngineProviderId } from '../plugin-engine-accounts/ids.js';
 import { resolveSubscriptionPoolProvider } from '../subscription-accounts/placement.js';
+import { readCachedSubscriptionPoolUsage } from '../subscription-accounts/runtime.js';
 import { readAccountBinding } from '../subscription-accounts/store.js';
+import { peekCodexAccountUsageSnapshot } from '../usageBroadcasterCore.js';
 import { getReferenceModelPricing, getSubscriptionDirectValuePrice } from './referenceModelPricingCore.js';
 import {
   claudeCapacityAccountKey,
@@ -29,6 +31,8 @@ import {
   resolveObservedPluginCapacityPool,
   resolveLocalPluginAccountId,
   resolveLocalSubscriptionAccountId,
+  selectCodexGenericCapacityBucket,
+  extractCodexCapacityWindows,
 } from './subscriptionCapacityQuota.js';
 import type { SubscriptionCapacityStore } from './subscriptionCapacityStore.js';
 import {
@@ -180,6 +184,18 @@ function activePoolKeysOrWeekly(
   return [{ poolKey: CAPACITY_WEEKLY_POOL_KEY }];
 }
 
+function resolveCodexTurnTarget(providerId: string, accountId: string, ownAccount: string, model: string, agentKind: SubscriptionCapacityTurnSignal['agentKind'], nowMs: number) {
+  const native = readCachedSubscriptionPoolUsage(providerId, accountId)?.codex;
+  const legacy = native || accountId !== ownAccount ? null : peekCodexAccountUsageSnapshot(providerId);
+  const usage = native ?? legacy;
+  const modelId = model.startsWith(CHATGPT_MODEL_PREFIX) ? model.slice(CHATGPT_MODEL_PREFIX.length) : model;
+  const bucket = native || agentKind === 'codex'
+    ? selectCodexGenericCapacityBucket(usage, modelId, nowMs)
+    : legacy?.webSnapshot;
+  const poolKeys = extractCodexCapacityWindows(bucket, nowMs).map(({ poolKey }) => ({ poolKey }));
+  return poolKeys.length > 0 ? { accountScopeKey: codexCapacityAccountKey(accountId), poolKeys } : null;
+}
+
 function resolveTurnTarget(
   signal: SubscriptionCapacityTurnSignal,
   nowMs: number,
@@ -205,10 +221,8 @@ function resolveTurnTarget(
     if (isProviderApi) return null;
     const accountId = resolveLocalSubscriptionAccountId(poolRef, signal.sessionId);
     if (!accountId) return null;
-    const scopeKey =
-      poolRef.kind === 'anthropic'
-        ? claudeCapacityAccountKey(accountId)
-        : codexCapacityAccountKey(accountId);
+    if (poolRef.kind === 'openai') return resolveCodexTurnTarget(poolRef.providerId, accountId, poolRef.ownAccount ?? 'default', model, signal.agentKind, nowMs);
+    const scopeKey = claudeCapacityAccountKey(accountId);
     return {
       accountScopeKey: scopeKey,
       poolKeys: activePoolKeysOrWeekly(scopeKey, store),
@@ -218,11 +232,7 @@ function resolveTurnTarget(
   if (model.startsWith(CHATGPT_MODEL_PREFIX) || (signal.agentKind === 'codex' && !providerId)) {
     if (isProviderApi) return null;
     const binding = readAccountBinding(`task:${signal.sessionId}`, 'openai');
-    const scopeKey = codexCapacityAccountKey(binding?.accountId ?? 'default');
-    return {
-      accountScopeKey: scopeKey,
-      poolKeys: activePoolKeysOrWeekly(scopeKey, store),
-    };
+    return resolveCodexTurnTarget(providerId ?? 'openai', binding?.accountId ?? 'default', 'default', model, signal.agentKind, nowMs);
   }
   if (
     isXaiSubscriptionProviderId(providerId) ||

@@ -127,7 +127,8 @@ function resolveWindowGroupPoolKey(
 ): string | null {
   const parsed = parsePluginQuotaWindowLabel(title);
   if (parsed.groupName) {
-    return capacityGroupPoolKey(parsed.groupName);
+    const key = capacityGroupPoolKey(parsed.groupName);
+    return knownPoolKeys.has(key) ? key : null;
   }
   // `pluginEngineUsageAccount` localizes the period suffix (`Gemini Models · 周限`),
   // so fall back to the prefix before ` · ` when it maps to an existing pool estimate.
