@@ -559,7 +559,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
    * does not come. Only devices of this account the directory has online; delegations dial on demand.
    */
   private scheduleRedial(deviceId: string): void {
-    if (this.closed || this.redials.has(deviceId) || this.deviceId === deviceId) return;
+    if (this.closed || this.redials.has(deviceId) || this.isSelfPeer(deviceId)) return;
     if (!this.roster.get(deviceId)?.online || !this.authorized(deviceId)) return;
     const step = this.redialSteps.get(deviceId) ?? 0;
     this.redialSteps.set(deviceId, step + 1);
@@ -573,6 +573,16 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     (timer as { unref?: () => void }).unref?.();
     this.redials.set(deviceId, timer);
   }
+  private isSelfPeer(deviceId: string): boolean {
+    if (deviceId !== this.deviceId) return false;
+    const grant = this.ownDelegation;
+    if (!this.options.client.delegation || grant?.kind !== 'provider-share' || !grant.scope || !this.delegationValid(grant)) return true;
+
+    const endpoint = delegationEndpointCertificate(grant, deviceId);
+    const identity = this.options.client.identity;
+    // Windows can give the guest and an authorized owner or executor the same ID.
+    return !endpoint || endpoint.signingKey === identity.signingKey || endpoint.transportKey === identity.transportKey;
+  }
   private authorized(deviceId: string): boolean {
     const delegate = this.delegations.get(deviceId);
     if (delegate) return !this.closed && Date.now() < this.rosterValidUntil
@@ -580,8 +590,9 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     const own = this.ownDelegation, endpoint = own && delegationEndpointCertificate(own, deviceId);
     if (this.options.client.delegation && (!own?.scope || !endpoint || !this.delegationValid(own))) return false;
     const view = this.roster.get(deviceId), c = view?.certificate;
-    return !this.closed && Date.now() < this.rosterValidUntil && !!c && c.deviceId !== this.deviceId && this.memberAccepted(deviceId)
-      && this.verifiedUntil(c, () => this.options.bindings.verifyCertificate(this.options.client.rootPublicKey, c), () => c.expiresAt)
+    return !this.closed && Date.now() < this.rosterValidUntil && !!c && !this.isSelfPeer(deviceId) && this.memberAccepted(deviceId)
+      && this.verifiedWindow(c, () => this.options.bindings.verifyCertificate(this.options.client.rootPublicKey, c),
+        () => ({ notBefore: c.issuedAt - 30_000, expiresAt: c.expiresAt }))
       && (!endpoint || endpoint.signingKey === c.signingKey && endpoint.transportKey === c.transportKey)
       && c.networkId === this.options.client.certificate.networkId && c.subject === this.options.client.certificate.subject;
   }
@@ -591,17 +602,23 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
    * on directory updates, and a verified object stays valid until its own expiry, after which it is checked again.
    * Only successes are cached, so a not-yet-valid certificate is re-checked.
    */
-  private readonly verified = new WeakMap<object, number>();
-  private verifiedUntil(value: object, check: () => boolean, until: () => number): boolean {
-    const cached = this.verified.get(value);
-    if (cached !== undefined && Date.now() < cached) return true;
-    if (!check()) return false;
-    this.verified.set(value, until());
+  private readonly verified = new WeakMap<object, { notBefore: number; expiresAt: number }>();
+  private verifiedWindow(value: object, check: () => boolean, window: () => { notBefore: number; expiresAt: number }): boolean {
+    const cached = this.verified.get(value), now = Date.now();
+    if (cached !== undefined && now >= cached.notBefore && now < cached.expiresAt) return true;
+    if (!check()) {
+      this.verified.delete(value);
+      return false;
+    }
+    this.verified.set(value, window());
     return true;
   }
   private delegationValid(d: Delegation): boolean {
-    return this.verifiedUntil(d, () => !!this.options.bindings.verifyDelegation?.(this.options.client.rootPublicKey, d),
-      () => Math.min(d.expiresAt, d.issuerCertificate.expiresAt));
+    return this.verifiedWindow(d, () => !!this.options.bindings.verifyDelegation?.(this.options.client.rootPublicKey, d),
+      () => ({
+        notBefore: Math.max(d.issuedAt, d.issuerCertificate.issuedAt) - 30_000,
+        expiresAt: Math.min(d.expiresAt, d.issuerCertificate.expiresAt),
+      }));
   }
   /**
    * Transport key (hex) → the ids carrying it, in `peerIds` order, and each id's key. The phone's engine asks for every
@@ -673,11 +690,11 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       this.delegations.clear();
       if (this.options.client.delegation) this.ownDelegation = grants.find(d => d.scope
         && delegationVisibleTo(d, this.options.client.identity, this.options.client.delegation)
-        && this.options.bindings.verifyDelegation?.(this.options.client.rootPublicKey, d)) ?? null;
+        && this.delegationValid(d)) ?? null;
       if (this.options.scoped && !this.options.client.delegation) for (const d of grants) {
         if (d.scope && d.networkId === this.options.client.certificate.networkId
           && delegationVisibleTo(d, this.options.client.identity)
-          && this.options.bindings.verifyDelegation?.(this.options.client.rootPublicKey, d)) this.delegations.set('guest:' + d.id, d);
+          && this.delegationValid(d)) this.delegations.set('guest:' + d.id, d);
       }
       // Resource channels must have distinct transport keys. Ambiguity cannot
       // turn one resource's Noise connection into another resource or a member.
@@ -735,7 +752,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
    * dial does not come (LATE_DIAL_MS). A socket that has just opened dials now whatever the ids (`arriving`).
    */
   private dialOnline(id: string, view: DeviceView): void {
-    if (!view.online || id === this.deviceId || !this.memberAccepted(id)) return;
+    if (!view.online || this.isSelfPeer(id) || !this.memberAccepted(id)) return;
     const offlineIfUnconnected = () => { if (!this.peers.has(id)) this.presence(id, false); };
     if (this.deviceId < id || this.arriving) void this.dial(id).catch(() => { offlineIfUnconnected(); this.scheduleRedial(id); });
     else this.scheduleRedial(id);
@@ -941,7 +958,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       this.localHello = frame.payload as HelloPayload; this.ready = true;
       if (!this.options.client.delegation) this.uplink?.presence(this.localHello.remoteControlEnabled, this.localHello.capabilities ?? [], this.localHello);
       this.acknowledgeHello();
-      for (const [id, view] of this.roster) if (id !== this.deviceId) {
+      for (const [id, view] of this.roster) if (!this.isSelfPeer(id)) {
         if (!this.openingRelay && !this.peers.has(id) && !this.dialing.has(id) && !this.lanCandidates.has(id) && !(view.online && this.memberAccepted(id))) {
           this.presence(id, false);
         }

@@ -28,6 +28,12 @@ export interface GenerationTrace {
    * split: what the turn's reasoning is a share of. 0 when none did.
    */
   reportedOutputTokens: number;
+  /**
+   * Whole-turn reasoning tokens reported by the provider when per-request splits
+   * were unavailable for some or all steps (for example, ACP `PromptResponse.usage`).
+   * Omitted when per-request `marks` already carry the complete split.
+   */
+  reportedThinkingTokens?: number;
 }
 
 const MAX_TRACE_ENTRIES = 512;
@@ -55,6 +61,13 @@ export function normalizeGenerationTrace(value: unknown): GenerationTrace | unde
     marks.push([entry[0], entry[1], Math.floor(entry[2])]);
   }
   if (marks.length === 0) return undefined;
+  const reportedOutputTokens = finiteAtLeast(raw.reportedOutputTokens, 0) ? raw.reportedOutputTokens : 0;
+  const rawReportedThinking = finiteAtLeast(raw.reportedThinkingTokens, 0)
+    ? Math.floor(raw.reportedThinkingTokens)
+    : undefined;
+  const reportedThinkingTokens = rawReportedThinking !== undefined && reportedOutputTokens > 0
+    ? Math.min(reportedOutputTokens, rawReportedThinking)
+    : undefined;
   return {
     durationMs: raw.durationMs,
     requests: Math.floor(raw.requests),
@@ -63,18 +76,41 @@ export function normalizeGenerationTrace(value: unknown): GenerationTrace | unde
       raw.requestRateTimes.every(t => finiteAtLeast(t, 0))
       ? { requestRateTimes: raw.requestRateTimes as number[] } : {}),
     marks,
-    reportedOutputTokens: finiteAtLeast(raw.reportedOutputTokens, 0) ? raw.reportedOutputTokens : 0,
+    reportedOutputTokens,
+    ...(reportedThinkingTokens !== undefined ? { reportedThinkingTokens } : {}),
   };
 }
 
 /**
- * Whether a stored trace has anything to draw: a speed curve needs two readings,
- * the strokes need a provider that reported its reasoning split. A short turn
- * from a provider that reports none has neither, and gets no chart at all
- * rather than an empty frame.
+ * Total provider-reported reasoning tokens of a trace, or null when the
+ * provider reported no reasoning split for this turn.
+ */
+export function traceThinkingTokens(trace: GenerationTrace): number | null {
+  if (trace.reportedThinkingTokens !== undefined && trace.reportedOutputTokens > 0) {
+    return Math.min(trace.reportedOutputTokens, trace.reportedThinkingTokens);
+  }
+  let sum = 0;
+  let reported = false;
+  for (const mark of trace.marks) {
+    if (mark[1] >= 0) {
+      sum += mark[1];
+      reported = true;
+    }
+  }
+  return reported ? sum : null;
+}
+
+/** Whether a stored trace has a speed curve or per-request reasoning strokes to draw. */
+export function traceHasPlot(trace: GenerationTrace): boolean {
+  return trace.speed.length > 1 || Boolean(trace.requestRateTimes?.length) || trace.marks.some((mark) => mark[1] >= 0);
+}
+
+/**
+ * Whether a stored trace has anything worth displaying at the top of usage details:
+ * a speed curve, per-request reasoning strokes, or a provider-reported turn reasoning share.
  */
 export function traceHasChart(trace: GenerationTrace): boolean {
-  return trace.speed.length > 1 || Boolean(trace.requestRateTimes?.length) || trace.marks.some((mark) => mark[1] >= 0);
+  return traceHasPlot(trace) || traceThinkingTokens(trace) !== null;
 }
 
 /** The marks of a stored trace in the shape the live chart keeps them. */

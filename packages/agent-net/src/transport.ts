@@ -24,14 +24,14 @@ import os from 'node:os';
 import { StunClient } from './stun.js';
 import { createPortMapSession, portMappingToCandidate } from './portMap.js';
 import { RelaySendCounters, RelayUdpPath } from './relayUdp.js';
-import { PathRouter } from './pathRouter.js';
+import { PathRouter, type PathRouteEvent } from './pathRouter.js';
 import { AGENT_NET_WEBRTC_CONTROL_MAX_BYTES, AgentNetWebRtcOverlay, type AgentNetRtcPeerPort } from './webrtcOverlay.js';
 import { UDP_RELAY_UP_OVERHEAD } from '@cindy/agent-net-relay/client';
 import {
   AGENT_NET_SESSION_V1, AGENT_NET_SESSION_V2, ChannelEvents, EARLY_BODY_EVENT_BYTES, MAX_CHANNEL_PENDING_BYTES, MAX_EARLY_SESSION_BYTES,
   SESSION_BODY_KIND, SESSION_LANE_KINDS,
   SESSION_LANE_PRIORITY as SESSION_PRIORITY, candidatePriorityRank, classifyNatMapping, formatPeerRelayDiagnosticsLog,
-  formatTransportDiagnosticsLog, isPrivateCandidateAddress,
+  formatPeerRouteEventLog, formatTransportDiagnosticsLog, isPrivateCandidateAddress,
   type DirectConnectBlocker, type PathPreference, type PeerChannel, type PeerPathMetrics, type PortMapController, type PortMappingEntry, type RosterEntry,
   type SessionBodyWriter, type SessionLaneName, type Transport, type TransportDiagnostics, type TransportOptions, type UdpRebindReason,
 } from './types.js';
@@ -147,6 +147,7 @@ class CoreChannel implements PeerChannel {
       directRttMs: number | null;
       relayRttMs: number | null;
     }) => void,
+    onRouteEvent?: (event: PathRouteEvent) => void,
   ) {
     this.remoteId = hex(connection.remotePublicKey);
     this.outbound = connection.openStream('normal');
@@ -174,6 +175,11 @@ class CoreChannel implements PeerChannel {
       writeControl: (line) => this.control.write(Buffer.from(line)),
       localRelayVia,
       ...(onRelayDiagnostics ? { onRelayDiagnostics } : {}),
+      ...(onRouteEvent ? { onRouteEvent } : {}),
+      wireBytes: () => {
+        const stats = this.stats();
+        return stats ? (stats.wireBytesSent ?? 0) + (stats.wireBytesReceived ?? 0) : null;
+      },
     }, reprobeMs);
     this.announceCandidates();
     this.router.announceRelayVia();
@@ -718,6 +724,7 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
             }));
           }
         : undefined,
+      options.onLog ? (event) => options.onLog!('info', formatPeerRouteEventLog(peerDeviceId ?? remoteId, event)) : undefined,
     );
     channels.add(channel); connection.once('close', () => channels.delete(channel)); return channel;
   };

@@ -47,6 +47,8 @@ export function createRuntimePluginControl(deps: {
   readTaskSettings?(sessionId: string): RuntimePluginSettings | undefined;
   captureOwner(): () => boolean;
   screen(point: RuntimeControlPoint, data: GhostControlPointData, target: RuntimePluginTarget, timeoutMs?: number): Promise<RuntimePluginControlResult>;
+  /** Optional Forge observation before a host failure is handled by task policy. */
+  onHostFailure?(): void;
   warmSession?(sessionId: string): void;
   now?(): number;
 }) {
@@ -146,6 +148,7 @@ export function createRuntimePluginControl(deps: {
             // An owner/selection/cancellation boundary always wins, including allow-on-failure.
             assertCurrent();
             if (error instanceof RuntimePluginControlError) throw error;
+            deps.onHostFailure?.();
             if (target.onFailure !== 'allow') {
               throw new RuntimePluginControlError(target.onFailure, target.pluginId, true);
             }
