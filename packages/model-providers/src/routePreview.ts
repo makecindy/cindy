@@ -14,6 +14,7 @@
  *
  * 不做 IO、不发请求；决策结果由调用方记录。
  */
+import { isChatEligible } from './classification.js';
 import { arenaCostCentsFor } from './modelLeaderboard.js';
 import { selectRoute } from './routePolicy.js';
 import type {
@@ -36,8 +37,10 @@ export interface ProviderModelEntry {
   availability?: 'available' | 'requires_payment';
   /** 生命周期状态；`retired` 是客户端本地判定（远端已下架但 discovery 仍能发现）。 */
   status?: 'active' | 'alpha' | 'deprecated' | 'retired';
-  /** 网关原生能力类型（'chat' / 'embedding' / 'image_generation' …）；缺省按聊天处理。 */
+  /** 网关原生能力类型（'chat' / 'responses' / 'embedding' …）；判断走 `isChatEligible`。 */
   mode?: string;
+  /** 厂商分组；`isChatEligible` 用它兜底判断是不是对话模型。 */
+  group?: string;
 }
 
 export interface ProviderDirectoryEntry {
@@ -111,8 +114,9 @@ export function routableRoutes(providers: readonly ProviderDirectoryEntry[]): Ro
       for (const model of models ?? []) {
         if (model.disabled === true || model.availability === 'requires_payment') continue;
         if (model.status === 'retired') continue;
-        // 只有聊天模型能派单：embedding / 图像 / 语音条目即使挂在 agent 的 models 下也不是对话路线。
-        if (model.mode !== undefined && model.mode !== 'chat') continue;
+        // 只有聊天模型能派单：判断复用 `classification.ts` 的 `isChatEligible`（含
+        // `responses` 等对话模式与厂商分类兜底），不在这里另写一份 mode 白名单。
+        if (!isChatEligible(model)) continue;
         const declared = [...new Set(model.efforts ?? [])];
         // 没有声明档位 → 没有可承诺的路线；留给调用方去补目录，不在这里编一个。
         if (model.effortsUnknown === true || declared.length === 0) continue;

@@ -71,6 +71,11 @@ describe('候选摊平', () => {
       ] } },
     ], 'code');
     expect(candidates.map((c) => c.model)).toEqual(['chat']);
+    // responses 也是对话模式，不能被误伤
+    const responses = candidatesFromProviders([
+      { id: 'p', connected: true, models: { codex: [{ id: 'r', efforts: ['high'], mode: 'responses' }] } },
+    ], 'code');
+    expect(responses.candidates.map((c) => c.model)).toEqual(['r']);
   });
 
   it('已退役的模型不进候选', () => {
