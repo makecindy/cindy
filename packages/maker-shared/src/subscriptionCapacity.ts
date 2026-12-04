@@ -198,17 +198,26 @@ export function capacityRecordStorageKey(accountScopeKey: string, poolKey: strin
  * (e.g. "Gemini Models" -> "Gemini", "Claude and GPT Models" -> "Claude & GPT").
  */
 export function compactCapacityPoolLabel(raw: string): string {
-  const withoutSuffix = raw.replace(/\s+models$/i, '').trim() || raw.trim();
-  return withoutSuffix.replace(/\s+and\s+/gi, ' & ');
+  const suffix = 'models';
+  const suffixStart = raw.length - suffix.length;
+  const prefix = suffixStart > 0 && raw.slice(suffixStart).toLowerCase() === suffix
+    && /\s/.test(raw.charAt(suffixStart - 1)) ? raw.slice(0, suffixStart).trim() : '';
+  const parts = (prefix || raw.trim()).split(/(\s+)/);
+  for (let index = 1; index + 2 < parts.length; index += 2) {
+    if (parts[index + 1]?.toLowerCase() !== 'and') continue;
+    parts[index] = ' & ';
+    parts[index + 1] = '';
+    parts[index + 2] = '';
+    index += 2;
+  }
+  return parts.join('');
 }
 
 /** Deterministic slug for a multi-pool model group (e.g. "Claude and GPT Models" -> "claude-gpt"). */
 export function normalizeCapacityPoolSlug(raw: string): string {
   const compact = compactCapacityPoolLabel(raw)
     .toLowerCase()
-    .replace(/&/g, ' ')
-    .replace(/[^a-z0-9\u4e00-\u9fff]+/g, '-')
-    .replace(/^-+|-+$/g, '');
+    .match(/[a-z0-9\u4e00-\u9fff]+/g)?.join('-');
   return compact || 'default';
 }
 

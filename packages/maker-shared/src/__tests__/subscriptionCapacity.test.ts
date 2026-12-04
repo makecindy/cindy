@@ -332,12 +332,22 @@ describe('subscriptionCapacity', () => {
     expect(estimate.sampleCount).toBe(0);
   });
 
-  it('normalizes multi-pool labels and formats money & tokens cleanly', () => {
-    expect(compactCapacityPoolLabel('Gemini Models')).toBe('Gemini');
-    expect(compactCapacityPoolLabel('Claude and GPT Models')).toBe('Claude & GPT');
-    expect(normalizeCapacityPoolSlug('Claude and GPT Models')).toBe('claude-gpt');
-    expect(capacityGroupPoolKey('Gemini Models')).toBe('pool:gemini');
+  it.each([
+    ['Gemini Models', 'Gemini', 'gemini'],
+    ['Claude and GPT Models', 'Claude & GPT', 'claude-gpt'],
+    ['  文心\u00a0AND\nGPT MoDeLs', '文心 & GPT', '文心-gpt'],
+    ['Claude and and GPT Models', 'Claude & and GPT', 'claude-and-gpt'],
+    ['Claude and GPT Models ', 'Claude & GPT Models', 'claude-gpt-models'],
+    ['and Gemini and', 'and Gemini and', 'and-gemini-and'],
+    ['  Models', 'Models', 'models'],
+    ['-- & --', '-- & --', 'default'],
+  ])('keeps the display name and persisted group key for %j', (raw, label, slug) => {
+    expect(compactCapacityPoolLabel(raw)).toBe(label);
+    expect(normalizeCapacityPoolSlug(raw)).toBe(slug);
+    expect(capacityGroupPoolKey(raw)).toBe('pool:' + slug);
+  });
 
+  it('formats capacity money & tokens cleanly', () => {
     expect(percentileSorted([100, 200, 300, 400], 0.75)).toBe(325);
     expect(formatCapacityMoney(220.4, 'USD', 'en-US')).toBe('~$220');
     expect(formatCapacityMoney(4.56, 'USD', 'en-US')).toBe('~$4.6');
