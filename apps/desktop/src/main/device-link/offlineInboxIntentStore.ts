@@ -1,6 +1,7 @@
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import {
+  MAX_OFFLINE_INBOX_INTENTS,
   normalizeOfflineInboxIntent,
   normalizeOfflineInboxIntents,
   offlineInboxIntentKey,
@@ -27,7 +28,7 @@ export interface OfflineInboxIntentStore {
 }
 
 /**
- * Owner-scoped local persistence for queued offline inbox actions (`snooze` / `complete`).
+ * Owner-scoped local persistence for queued offline inbox actions (`snooze` / `complete` / `archive`).
  * Main owns all disk IO and serializes read-modify-write operations so multiple windows
  * never clobber one another; callers receive normalized snapshots and cross-window broadcasts.
  */
@@ -93,6 +94,9 @@ export function createOfflineInboxIntentStore(
         const filtered = current.filter(
           (item) => offlineInboxIntentKey(item.deviceId, item.sessionId) !== key,
         );
+        if (filtered.length >= MAX_OFFLINE_INBOX_INTENTS) {
+          throwIpcError('INVALID_PARAMS', 'Offline inbox intent queue is full');
+        }
         return writeAllSync(filePath, [intent, ...filtered]);
       });
     },

@@ -510,6 +510,12 @@
     "createRejectedResend": "所書已歸，可修之而再發。"
   },
   "menu": {
+    "fork": "另開差事",
+    "forkDescription": "自最近已畢之答另開差事，前文隨之。",
+    "forkFailed": "未能另開差事",
+    "forkNoReply": "近來對答中未見已畢之答。可開原差事，擇一答另起。",
+    "forkPending": "電腦尚未回報，可再查詢此事。",
+    "forkCheckList": "差事或已開。請先閱差事錄，再定是否另開。",
     "moveToProject": "移差事",
     "moveFailed": "移差事未成",
     "moveRunning": "差事方行，畢後再移",
@@ -673,6 +679,7 @@
     "toolUseLoopDetectedPingPongWithCount": "模型於數工具呼叫間往復循環，Cindy 察此輪已有 {{count}} 次呼叫，遂止此輪。可遣新訊以續。",
     "toolUseLoopDetectedRotationWithCount": "模型持續輪轉呼叫數工具，Cindy 察此輪已有 {{count}} 次呼叫，遂止此輪。可遣新訊以續。",
     "codexThreadLost": "Codex 鑑權模式已易，此差事不能再續，請新開差事。",
+    "contextOverflow": "此請已逾模型上下文之限。可另立任務，述其所求，附所需之要。若輸入或附件過大，可分次發送。",
     "remoteCompactEncryptedContent": "整理上下文未成：模型不能讀歷史中之加密內容。自動接續未竟，可再試以復。",
     "encryptedContentInvalid": "因易供方致加密不可用，此差事僅能於原供方下使用；請歸電腦端處置（可用「自此另開差事」棄協議加密內容，於新差事中續之）。",
     "providerSafetyRefusal": "模型供方之安策阻此覆。欲續，請修所請再發",

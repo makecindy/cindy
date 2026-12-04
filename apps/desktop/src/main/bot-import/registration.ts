@@ -1,8 +1,8 @@
-import { ipcMain } from 'electron';
-import { COMPANION_IMPORT_BOTS_PRIMITIVE, COMPANION_IMPORT_CHUNK_PRIMITIVE, type CompanionImportSelection, type CompanionImportSubmission } from '@cindy/maker-shared/companion-import';
+import { BrowserWindow, ipcMain } from 'electron';
+import { COMPANION_IMPORT_BOTS_PRIMITIVE, COMPANION_IMPORT_CHUNK_PRIMITIVE, COMPANION_IMPORT_GROK_BOT_PRIMITIVE, type CompanionImportSelection, type CompanionImportSubmission } from '@cindy/maker-shared/companion-import';
 import { remoteResourceRegistry, RemoteResourceRegistryError } from '../device-link/remoteResourceRegistry.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
-import { listCompanionImportSources, previewCompanionImport, startCompanionImport, getCompanionImportResult, readRemoteCompanionImport, submitRemoteCompanionImport, listNativeBotPackages, inviteNativeBotPackage } from './host.js';
+import { listCompanionImportSources, previewCompanionImport, startCompanionImport, getCompanionImportResult, readRemoteCompanionImport, submitRemoteCompanionImport, listNativeBotPackages, inviteNativeBotPackage, getGrokBotImportGuide, openGrokBotApp, pickGrokBotExportFile, importGrokBotExportText } from './host.js';
 import type { BotPackageIdentity } from '../../shared/botMarket.js';
 import { CompanionImportError } from './types.js';
 import { isIpcErrorCode } from '../../shared/ipc-errors.js';
@@ -20,6 +20,10 @@ export function registerCompanionImport(): void {
       if (operation === 'preview' && typeof input === 'string') return await previewCompanionImport(input, controller);
       if (operation === 'start') return await startCompanionImport(input as CompanionImportSelection, controller);
       if (operation === 'status' && typeof input === 'string') return await getCompanionImportResult(input);
+      if (operation === 'grok-bot-guide') return await getGrokBotImportGuide();
+      if (operation === 'open-grok-bot') return await openGrokBotApp();
+      if (operation === 'pick-grok-bot-file') return await pickGrokBotExportFile(controller, BrowserWindow.fromWebContents(event.sender));
+      if (operation === 'import-grok-bot-text' && typeof input === 'string') return await importGrokBotExportText(input, controller);
       throw new CompanionImportError('INVALID_REQUEST');
     } catch (error) {
       const code = error instanceof CompanionImportError && isIpcErrorCode(error.code) ? error.code : 'IMPORT_FAILED';
@@ -33,9 +37,11 @@ export function registerCompanionImport(): void {
       try {
         const id = request.ref.id;
         const data = await readRemoteCompanionImport(id, context.controllerDeviceId,
-          request.client.primitives.includes(COMPANION_IMPORT_CHUNK_PRIMITIVE), request.client.primitives.includes(COMPANION_IMPORT_BOTS_PRIMITIVE));
+          request.client.primitives.includes(COMPANION_IMPORT_CHUNK_PRIMITIVE),
+          request.client.primitives.includes(COMPANION_IMPORT_BOTS_PRIMITIVE),
+          request.client.primitives.includes(COMPANION_IMPORT_GROK_BOT_PRIMITIVE));
         return { ref: request.ref, revision: '1', display: { title: 'Import' }, links: [],
-          blocks: [{ id: 'import', primitive: 'companion-import', fallbackMarkdown: 'Hermes / OpenClaw', data }],
+          blocks: [{ id: 'import', primitive: 'companion-import', fallbackMarkdown: 'Hermes / OpenClaw / Grok Bot', data }],
           actions: id.startsWith('preview:') ? [{ id: 'import', label: 'Import' }] : [] };
       } catch (error) {
         const code = error instanceof CompanionImportError ? error.code : 'IMPORT_FAILED';

@@ -50,7 +50,7 @@ adds an agent switch between the role row and the first-task box (see Fallbacks 
   when the task computer supports it. When the phone is clearing an existing explicit Full access
   setting, it skips the duplicate confirmation if the task computer can recheck that setting.
 - **Model picker.** The trigger opens the composer's full model picker: provider sources, smart
-  routes (model groups) and, for a task on this computer, plugin engines. A chosen smart route
+  routes (model groups) and, for non-SSH tasks outside shared-task guest views, plugin engines. A chosen smart route
   shows its name with the route mark on the trigger. A chosen plugin engine limits the permission
   menu to the modes that both the engine and Worker creation allow — the intersection of the two
   lists — so the menu can show a single mode. When the Worker's agent runs on another computer,

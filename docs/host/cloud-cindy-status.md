@@ -1,6 +1,6 @@
 # 云端 Cindy：验收结果与剩余缺口
 
-截至 2026-12-03。云端 Cindy 使用全新资料、单独登录。桌面和手机通过 Device Link 把它当作
+截至 2026-12-04。云端 Cindy 使用全新资料、单独登录。桌面和手机通过 Device Link 把它当作
 另一台电脑连接。推进顺序和各阶段的完成条件见[分阶段路线](headless-runtime-plan.md#分阶段路线2026-11-25-起)。
 
 ## 阶段 1：自用实例验收
@@ -52,7 +52,7 @@ Discord 仍只管理单条绑定，并自动取消需要替换确认的授权。
 2026-12-03 在 Debian 13 ARM64 来宾上，用包含 [#14452](https://github.com/makecindy/cindy/pull/14452)
 的源码 `5dc12185975` 验证了 Chromium 156 原生沙箱。普通用户通过
 [Host 的 Chromium 探针](../../apps/host/src/plugins/chromium-readiness.ts)。
-[签名控制端回环](../../apps/host/src/plugins/remote-management.test.mjs)通过 2 项、无跳过，
+[签名 Agent-Net 控制端回环](../../apps/host/src/plugins/remote-management.test.mjs)通过 2 项、无跳过，
 覆盖插件包上传、发起控制端批准以及拒绝其他控制端代批。
 
 沿用[已安装插件夹具](../../apps/host/scripts/plugins-installed.e2e.mjs)，在同一测试资料目录中分两个
@@ -67,7 +67,15 @@ Discord 仍只管理单条绑定，并自动取消需要替换确认的授权。
 `cindy_helper.list_projects`，两次均返回同一个测试项目。首轮写入插件 KV，重启后只读并取得同一值。
 登录服务和模型响应均由本地协议夹具提供，Chromium 沙箱和系统钥匙环为来宾原生运行环境。
 
-**待实机验收。** 用专用账号登录，沿同一流程安装、批准并由真实模型调用插件，再验证完整重启后的复调。
+2026-12-04（UTC）在专用账号登录的 CN Linux x64 Host 发布包上完成实网验收。实体 Mac 经
+Device Link 连接，通过 WebRTC 上传专用测试插件包，并在正式安装界面批准插件声明的 `control` 权限。
+上传前为切换到管理员保护目录中的 Chromium 做过一次准备重启。
+
+同一个普通聊天任务使用 Host 本机 XD Gateway 的 Codex（GPT-5.6 Luna），重启前后各实际调用一次
+插件工具 `verify_projects`，两次均经任务权限卡单次批准。首轮读取测试项目并写入插件 KV。
+控制端断开后，有序停止 Host 服务并以新进程打开原资料，再从 Mac 复连并打开原任务。次轮只读取得
+同一项目和首轮 KV 标记，原插件实例、安装批准和启用状态均保留。该账号的 Claude 请求因网关策略被拒，
+未进入插件调用。
 
 ### IM 代码审查后的状态与后续项
 

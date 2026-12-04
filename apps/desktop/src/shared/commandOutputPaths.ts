@@ -100,21 +100,25 @@ function extractCommandPathTokens(command: string): CommandPathToken[] {
       push(raw, matchStart + 1, matchStart + 1 + raw.length);
     }
   };
-  scanQuoted(/'([^'\r\n]+)'/g);
-  scanQuoted(/"([^"\r\n]+)"/g);
+  if (command.includes("'")) scanQuoted(/'([^'\r\n]+)'/g);
+  if (command.includes('"')) scanQuoted(/"([^"\r\n]+)"/g);
   // 裸 Windows 盘符路径与裸 POSIX 绝对路径(前面是行首/空白/常见分隔)。
   // 盘符前不允许字母数字:排除 URL scheme 尾字母被当盘符(https://…)。
   // 引号区间按起点排序后二分查找;逐 token 线性扫描在数千候选 × 数千引号时是
   // 平方级成本(#5503)。单、双引号区间可以嵌套(`"print('ok') # > /work/x.txt"`),
   // 判定必须是「任一起点不晚于该位置的区间仍未结束」,所以用前缀最大 end,
   // 而不是只看起点最靠后的那一个区间。
-  quotedRanges.sort((a, b) => a.start - b.start);
+  const hasQuotedRanges = quotedRanges.length > 0;
   const quotedPrefixMaxEnd: number[] = [];
-  for (const range of quotedRanges) {
-    const previous = quotedPrefixMaxEnd.at(-1) ?? -1;
-    quotedPrefixMaxEnd.push(Math.max(previous, range.end));
+  if (hasQuotedRanges) {
+    quotedRanges.sort((a, b) => a.start - b.start);
+    for (const range of quotedRanges) {
+      const previous = quotedPrefixMaxEnd.at(-1) ?? -1;
+      quotedPrefixMaxEnd.push(Math.max(previous, range.end));
+    }
   }
   const insideQuotedRange = (index: number): boolean => {
+    if (!hasQuotedRanges) return false;
     let low = 0;
     let high = quotedRanges.length - 1;
     let found = -1;
@@ -129,31 +133,43 @@ function extractCommandPathTokens(command: string): CommandPathToken[] {
     }
     return found >= 0 && index < quotedPrefixMaxEnd[found];
   };
-  for (const m of command.matchAll(/(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\s'"<>|?*]+/g)) {
-    const start = m.index ?? 0;
-    if (!insideQuotedRange(start)) push(m[0], start, start + m[0].length);
-  }
-  for (const m of command.matchAll(/(?:^|[\s=(,>])(\/[^\s'"<>|?*:]+)/g)) {
-    const start = (m.index ?? 0) + m[0].length - m[1].length;
-    if (!insideQuotedRange(start)) push(m[1], start, start + m[1].length);
-  }
-  for (const m of command.matchAll(RELATIVE_PATH_TOKEN_RE)) {
-    const raw = m[1];
-    const start = (m.index ?? 0) + m[0].length - raw.length;
-    if (!insideQuotedRange(start) && !/^https?:\/\//i.test(raw)) {
-      push(raw, start, start + raw.length);
+  const hasSlash = command.includes('/');
+  const hasBackslash = command.includes('\\');
+  const hasSep = hasSlash || hasBackslash;
+  if (hasSep && command.includes(':')) {
+    for (const m of command.matchAll(/(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\s'"<>|?*]+/g)) {
+      const start = m.index ?? 0;
+      if (!insideQuotedRange(start)) push(m[0], start, start + m[0].length);
     }
   }
-  for (const m of command.matchAll(EXPLICIT_OUTPUT_RELATIVE_TOKEN_RE)) {
-    const raw = m[1] ?? '';
-    const start = (m.index ?? 0) + m[0].length - raw.length;
-    if (!insideQuotedRange(start) && !/^https?:\/\//i.test(raw)) {
-      push(raw, start, start + raw.length);
+  if (hasSlash) {
+    for (const m of command.matchAll(/(?:^|[\s=(,>])(\/[^\s'"<>|?*:]+)/g)) {
+      const start = (m.index ?? 0) + m[0].length - m[1].length;
+      if (!insideQuotedRange(start)) push(m[1], start, start + m[1].length);
     }
   }
-  for (const token of extractTransferPlainFilenameDestinations(command)) {
-    out.push(token);
+  if (hasSep) {
+    for (const m of command.matchAll(RELATIVE_PATH_TOKEN_RE)) {
+      const raw = m[1];
+      const start = (m.index ?? 0) + m[0].length - raw.length;
+      if (!insideQuotedRange(start) && !/^https?:\/\//i.test(raw)) {
+        push(raw, start, start + raw.length);
+      }
+    }
+    for (const m of command.matchAll(EXPLICIT_OUTPUT_RELATIVE_TOKEN_RE)) {
+      const raw = m[1] ?? '';
+      const start = (m.index ?? 0) + m[0].length - raw.length;
+      if (!insideQuotedRange(start) && !/^https?:\/\//i.test(raw)) {
+        push(raw, start, start + raw.length);
+      }
+    }
   }
+  if (/\b(?:Copy-Item|Move-Item|copy|move|cp|mv)\b/i.test(command)) {
+    for (const token of extractTransferPlainFilenameDestinations(command)) {
+      out.push(token);
+    }
+  }
+  if (out.length <= 1) return out;
   // 同一段文本可能被多条扫描规则同时命中(例如 `> out/a.json` 既是相对路径又是
   // 输出参数形态)。按位置去重,否则 transferDirectoryOutputs 的来源列表会出现
   // 重复项、chip 也可能重复。
@@ -385,33 +401,50 @@ interface CommandSegmentInfo {
  * 的扫描提前做一次,候选只做二分查找与窗口判定。
  */
 class CommandScanIndex {
-  private readonly cmdlets: CommandCmdlet[] = [];
-  private readonly writeCmdlets: CommandCmdlet[] = [];
-  private readonly separators: CommandSeparator[] = [];
+  private cmdlets?: CommandCmdlet[];
+  private writeCmdlets?: CommandCmdlet[];
+  private separators?: CommandSeparator[];
   private readonly segments = new Map<number, CommandSegmentInfo>();
   private readonly tailScans = new Map<number, PowerShellTailScan>();
 
   constructor(
     readonly command: string,
     private readonly tokens: readonly CommandPathToken[],
-  ) {
-    for (const match of command.matchAll(POWERSHELL_CMDLET_RE)) {
-      const start = match.index ?? 0;
-      const cmdlet = {
-        start,
-        end: start + match[0].length,
-        write: POWERSHELL_WRITE_COMMANDS.has(match[0].toLowerCase()),
-      };
-      this.cmdlets.push(cmdlet);
-      if (cmdlet.write) this.writeCmdlets.push(cmdlet);
-    }
-    for (let index = 0; index < command.length; index += 1) {
-      const char = command[index];
-      if (char === ';' || char === '\n') this.separators.push({ index, length: 1 });
-      else if ((char === '&' || char === '|') && command[index + 1] === char) {
-        this.separators.push({ index, length: 2 });
+  ) {}
+
+  private ensureCmdlets(): void {
+    if (this.cmdlets) return;
+    const cmdlets: CommandCmdlet[] = [];
+    const writeCmdlets: CommandCmdlet[] = [];
+    if (this.command.includes('-')) {
+      for (const match of this.command.matchAll(POWERSHELL_CMDLET_RE)) {
+        const start = match.index ?? 0;
+        const cmdlet = {
+          start,
+          end: start + match[0].length,
+          write: POWERSHELL_WRITE_COMMANDS.has(match[0].toLowerCase()),
+        };
+        cmdlets.push(cmdlet);
+        if (cmdlet.write) writeCmdlets.push(cmdlet);
       }
     }
+    this.cmdlets = cmdlets;
+    this.writeCmdlets = writeCmdlets;
+  }
+
+  private ensureSeparators(): CommandSeparator[] {
+    if (this.separators) return this.separators;
+    const separators: CommandSeparator[] = [];
+    const command = this.command;
+    for (let index = 0; index < command.length; index += 1) {
+      const char = command[index];
+      if (char === ';' || char === '\n') separators.push({ index, length: 1 });
+      else if ((char === '&' || char === '|') && command[index + 1] === char) {
+        separators.push({ index, length: 2 });
+      }
+    }
+    this.separators = separators;
+    return separators;
   }
 
   /** 最后一个结束位置不超过 limit 的 cmdlet(等价于在 command.slice(0, limit) 上 matchAll 取末项)。 */
@@ -432,9 +465,11 @@ class CommandScanIndex {
   }
 
   isPowerShellOutputPosition(tokenStart: number): boolean {
-    const lastCmdlet = CommandScanIndex.lastEndingBefore(this.cmdlets, tokenStart);
-    const lastWriteCmdlet = CommandScanIndex.lastEndingBefore(this.writeCmdlets, tokenStart);
-    if (!lastCmdlet || !lastWriteCmdlet) return false;
+    this.ensureCmdlets();
+    const lastWriteCmdlet = CommandScanIndex.lastEndingBefore(this.writeCmdlets!, tokenStart);
+    if (!lastWriteCmdlet) return false;
+    const lastCmdlet = CommandScanIndex.lastEndingBefore(this.cmdlets!, tokenStart);
+    if (!lastCmdlet) return false;
     // Support the first positional path and the cmdlets' explicit path switches.
     // An explicit switch may follow a nested read expression, but it must remain at the writer's
     // top level so a nested `Get-Content -Path` cannot leak its input path.
@@ -452,8 +487,9 @@ class CommandScanIndex {
   private tailScanFrom(writeCmdlet: CommandCmdlet): PowerShellTailScan {
     const cached = this.tailScans.get(writeCmdlet.start);
     if (cached) return cached;
-    const position = this.writeCmdlets.indexOf(writeCmdlet);
-    const next = this.writeCmdlets[position + 1];
+    const writeCmdlets = this.writeCmdlets!;
+    const position = writeCmdlets.indexOf(writeCmdlet);
+    const next = writeCmdlets[position + 1];
     const scan = scanPowerShellTail(this.command, writeCmdlet.end, next ? next.start : this.command.length);
     this.tailScans.set(writeCmdlet.start, scan);
     return scan;
@@ -482,13 +518,14 @@ class CommandScanIndex {
 
   /** token 所在的命令段:前一个分隔符(起点 < tokenStart)之后到下一个分隔符(起点 ≥ tokenEnd)之前。 */
   segmentFor(tokenStart: number, tokenEnd: number): CommandSegmentInfo {
+    const separators = this.ensureSeparators();
     let low = 0;
-    let high = this.separators.length - 1;
+    let high = separators.length - 1;
     let previous: CommandSeparator | undefined;
     while (low <= high) {
       const mid = (low + high) >> 1;
-      if (this.separators[mid].index < tokenStart) {
-        previous = this.separators[mid];
+      if (separators[mid].index < tokenStart) {
+        previous = separators[mid];
         low = mid + 1;
       } else {
         high = mid - 1;
@@ -496,12 +533,12 @@ class CommandScanIndex {
     }
     const segmentStart = previous ? previous.index + previous.length : 0;
     low = 0;
-    high = this.separators.length - 1;
+    high = separators.length - 1;
     let next: CommandSeparator | undefined;
     while (low <= high) {
       const mid = (low + high) >> 1;
-      if (this.separators[mid].index >= tokenEnd) {
-        next = this.separators[mid];
+      if (separators[mid].index >= tokenEnd) {
+        next = separators[mid];
         high = mid - 1;
       } else {
         low = mid + 1;
@@ -731,20 +768,30 @@ function positionalConverterOutputs(args: readonly string[]): string[] {
   return output ? [output] : [];
 }
 
+const HEADLESS_BROWSER_HINT_RE = /--(?:print-to-pdf|screenshot)=/i;
+const CONVERTER_EXEC_HINT_RE = /(?:soffice|libreoffice|wkhtmltopdf|wkhtmltoimage|weasyprint)/i;
+
 /** 转换器 / 无头浏览器写出的产物路径(合成,可能不在命令文本里字面出现)。 */
 export function extractConverterOutputPaths(command: string): string[] {
   if (!command) return [];
+  const hasHeadless = HEADLESS_BROWSER_HINT_RE.test(command);
+  const hasConverter = CONVERTER_EXEC_HINT_RE.test(command);
+  if (!hasHeadless && !hasConverter) return [];
   const out: string[] = [];
-  for (const match of command.matchAll(HEADLESS_BROWSER_OUTPUT_RE)) {
-    const value = match[1] ?? match[2] ?? match[3] ?? '';
-    if (value) out.push(value);
+  if (hasHeadless) {
+    for (const match of command.matchAll(HEADLESS_BROWSER_OUTPUT_RE)) {
+      const value = match[1] ?? match[2] ?? match[3] ?? '';
+      if (value) out.push(value);
+    }
   }
-  for (const segment of splitCommandSegments(command)) {
-    const args = extractCommandArguments(segment)
-      .map((argument) => argument.value)
-      .filter((value) => value.length > 0);
-    if (args.length === 0) continue;
-    out.push(...libreOfficeConvertOutputs(args), ...positionalConverterOutputs(args));
+  if (hasConverter) {
+    for (const segment of splitCommandSegments(command)) {
+      const args = extractCommandArguments(segment)
+        .map((argument) => argument.value)
+        .filter((value) => value.length > 0);
+      if (args.length === 0) continue;
+      out.push(...libreOfficeConvertOutputs(args), ...positionalConverterOutputs(args));
+    }
   }
   return out.filter((value) => isSynthesizedOutputCandidate(value));
 }
@@ -758,15 +805,17 @@ export function extractConverterOutputPaths(command: string): string[] {
  */
 export function extractCommandOutputPathCandidates(command: string): string[] {
   const tokens = extractCommandPathTokens(command);
-  const index = new CommandScanIndex(command, tokens);
   const seen = new Set<string>();
   const out: string[] = [];
-  for (const token of tokens) {
-    if (!isExplicitOutputPath(index, token)) continue;
-    for (const output of transferDirectoryOutputs(index, token)) {
-      if (seen.has(output)) continue;
-      seen.add(output);
-      out.push(output);
+  if (tokens.length > 0) {
+    const index = new CommandScanIndex(command, tokens);
+    for (const token of tokens) {
+      if (!isExplicitOutputPath(index, token)) continue;
+      for (const output of transferDirectoryOutputs(index, token)) {
+        if (seen.has(output)) continue;
+        seen.add(output);
+        out.push(output);
+      }
     }
   }
   for (const output of extractConverterOutputPaths(command)) {

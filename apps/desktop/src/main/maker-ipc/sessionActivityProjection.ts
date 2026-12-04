@@ -98,3 +98,18 @@ export function createCanonicalSessionRightStatusBatchReader(
     }));
   };
 }
+
+export function createCanonicalSessionActivityBatchReader(
+  persisted: ReadonlyMap<string, PersistedSessionActivityFacts>,
+  getLatestTerminal: typeof readLatestSessionTerminal = readLatestSessionTerminal,
+) {
+  const live = new Map(
+    (getAgentIslandService()?.getSessionActivitySnapshots() ?? []).map((item) => [item.sessionId, item]),
+  );
+  return createSessionActivityReader({
+    getLiveSnapshot: (sessionId) => live.get(sessionId) ?? null,
+    getProvisioningSnapshot: (sessionId) => provisioningSnapshotLookup?.(sessionId) ?? null,
+    getPersistedFacts: async (sessionId) => persisted.get(sessionId) ?? null,
+    getLatestTerminal,
+  });
+}
