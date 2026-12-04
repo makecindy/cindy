@@ -2420,6 +2420,49 @@ describe('retirement migration from the original plugin', () => {
     expect(loadDetail).not.toHaveBeenCalled();
   });
 
+  // Unit regression, #14836 discussion_r4783520768: panel replacements never
+  // read setupStatus. Hold a command replacement's read until selection renders
+  // to exercise the intended transition and unrelated navigation.
+  it.each(['replacement detail', 'plugin list'] as const)(
+    'scopes the retirement configuration prompt to the %s after selection',
+    async destination => {
+      const installed = {
+        ...replacement, dir: path.join('plugins', 'cindy-simulator'), namespace: null, enabled: true,
+        manifest: {
+          ...replacement.manifest, settingsHtml: 'settings.html',
+          setup: { requires: [{ anyOf: [{ kind: 'kv', key: 'mode', label: 'Mode' }] }] },
+        },
+      };
+      const bridge = installFixture([old, installed]);
+      type SetupStatus = Awaited<ReturnType<typeof bridge.ghosts.setupStatus>>;
+      let completeSetup!: (status: SetupStatus) => void;
+      bridge.ghosts.setupStatus = vi.fn(() => new Promise<SetupStatus>(resolve => {
+        completeSetup = resolve;
+      }));
+      confirmDialog.mockResolvedValueOnce(false);
+
+      render(page('/plugins?retired=ios-simulator'));
+      fireEvent.click(await screen.findByRole('button', { name: 'settings.ghosts.retirement.open' }));
+      await screen.findByRole('heading', { name: 'Baguette' });
+      expect(bridge.ghosts.setupStatus).toHaveBeenCalledOnce();
+      if (destination === 'plugin list') {
+        fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.detail.backToList' }));
+        await screen.findByRole('button', { name: 'Legacy Simulator' });
+      }
+
+      await act(async () => {
+        completeSetup({ ready: false, missingGroups: [[{ ref: 'kv:mode', label: 'Mode', kind: 'kv' }]], reauth: [] });
+      });
+      if (destination === 'plugin list') {
+        expect(confirmDialog).not.toHaveBeenCalled();
+      } else {
+        expect(confirmDialog).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          confirmText: 'settings.ghosts.setupGate.configure',
+        }));
+      }
+    },
+  );
+
   it('does not manufacture a retirement entry for a user without the former installation', () => {
     installFixture([]);
     render(page('/plugins?retired=ios-simulator'));

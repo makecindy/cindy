@@ -654,7 +654,9 @@ function LocalPluginCatalogSource({
       async () => retainMarketDetailIcon(await window.electronAPI.pluginMarket.detail(item.pluginId, fields), item),
       () => isCurrent() && lastDetailScrollRef.current === scrollStamp && activeDetailCacheRef.current === detailCache, fields);
   }, [detailCache]);
-  const contributionViewKey = JSON.stringify([location.key, selectedId, marketDetail?.pluginId]);
+  const viewKeyFor = (nextSelectedId: string | null, nextMarketPluginId: string | undefined) =>
+    JSON.stringify([location.key, nextSelectedId, nextMarketPluginId]);
+  const contributionViewKey = viewKeyFor(selectedId, marketDetail?.pluginId);
   const contributionView = useRef({ key: contributionViewKey, token: {} });
   if (contributionView.current.key !== contributionViewKey)
     contributionView.current = { key: contributionViewKey, token: {} };
@@ -1982,6 +1984,9 @@ function LocalPluginCatalogSource({
     if (replacement) {
       const replacementId = installedGhostStoragePart(replacement);
       if (replacement.enabled) {
+        const nextViewKey = viewKeyFor(replacementId, marketDetail?.pluginId);
+        if (contributionView.current.key !== nextViewKey)
+          contributionView.current = { key: nextViewKey, token: {} };
         setSelectedId(replacementId);
         handlePrimaryAction(toGhostPluginListItem(replacement));
       } else {
