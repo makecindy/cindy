@@ -1,9 +1,12 @@
 import { promises as fs } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { prepareCodexDesktopInputRules } from './codexDesktopInputRules.js';
 import type { AgentDeps } from '@cindy/maker-core';
 import type { ProviderView, Catalog } from '@cindy/model-providers';
 import type { createCodexProxyHost } from './codex-proxy-host.js';
 import { desktopMakerLogger } from './logger-adapter.js';
+import { readUserCodexUpdatePlanOverride } from './codex-config-toml.js';
 import { buildCodexProxySpawnArgs, CODEX_CINDY_COMPACT_PROVIDER_ID, CODEX_GATEWAY_PROVIDER_ID, CODEX_SUMMARY_COMPACT_PROVIDER_ID, CODEX_OPENAI_COMPACT_PROVIDER_ID } from './codex-gateway-config.js';
 import { buildCodexCustomProviderArgs, deriveCodexCustomProviderRoutes, registerCodexScopedCustomProviderRoutes, toCodexCustomProviderHostRoutes } from './codex-custom-provider-route.js';
 import { buildCodexSubagentSpawnArgs, codexHostUsesSmartSubagentRouting, resolveCodexSubagentRoutingProfile, type CodexSmartSubagentConfig } from './codex-subagent-config.js';
@@ -353,6 +356,15 @@ export function createCodexSpawnConfig(ports: {
         const releaseScopedCapabilities = usesScopedProxy
           ? registerCodexScopedCustomProviderRoutes(scopedProxyKey, codexCustomProviderRoutes)
           : undefined;
+        // 用户在本地 Codex config.toml 显式设置 tools.update_plan.enabled = false 时，
+        // 跳过宿主的默认 `-c tools.update_plan.enabled=true` 注入；受邀者会话不读取本机
+        // 用户的 ~/.codex 配置，保持租户隔离。
+        const runtimeCodexHome = ctx.runtimeCodexHome ?? effectiveCodexHome;
+        const userUpdatePlan = await readUserCodexUpdatePlanOverride(
+          guestProviderId
+            ? [runtimeCodexHome]
+            : [runtimeCodexHome, path.join(os.homedir(), '.codex')],
+        );
         return {
           // 默认不碰 Codex 原生 Sol/Terra 调配。用户开启智能调配后才为这个本地
           // app-server 冻结扩展目录与逐模型 Provider 路由。
@@ -362,7 +374,9 @@ export function createCodexSpawnConfig(ports: {
               ? buildCodexSubagentSpawnArgs(storedSubagentModelSettings, smartSubagentConfig)
               : []),
             ...customContextCatalogArgs,
-            ...buildCodexProxySpawnArgs(endpoint, authInjection),
+            ...buildCodexProxySpawnArgs(endpoint, authInjection, {
+              enableUpdatePlan: userUpdatePlan !== false,
+            }),
             ...codexCustomProviderSpawn.extraArgs,
           ],
           extraEnv: { ...mcpExtraEnv, ...codexCustomProviderSpawn.extraEnv },

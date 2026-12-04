@@ -270,17 +270,57 @@ describe('buildClaudeEnv', () => {
   });
 
   it('does not forward a controller-local CLAUDE_CONFIG_DIR to a remote host', async () => {
+    const behaviorFlags = vi.fn(() => ({}));
     const env = await buildClaudeEnv(
       createAuthAdapter({
         ANTHROPIC_API_KEY: 'sk-gw',
         CLAUDE_CONFIG_DIR: 'C:\\Users\\Admin\\AppData\\Roaming\\Cindy-dev2\\claude-home',
       }),
-      {},
+      { behaviorFlags },
       { credentialMode: 'gateway-key', mode: 'remote' },
     );
 
     expect(env.ANTHROPIC_API_KEY).toBe('sk-gw');
     expect(env.CLAUDE_CONFIG_DIR).toBeUndefined();
+    expect(behaviorFlags).toHaveBeenCalledWith({
+      credentialMode: 'gateway-key',
+      sessionProviderId: undefined,
+      spawnMode: 'remote',
+    });
+  });
+
+  // 测试价值（PR #15449 Greptile P2）：验证 buildClaudeEnv 在本机多账号订阅使用独立
+  // CLAUDE_CONFIG_DIR 时将其传给 behaviorFlags，避免宿主误读默认 ~/.claude/settings.json；
+  // 最小失败输入：authEnv 返回非默认 CLAUDE_CONFIG_DIR 时 behaviorFlags 未收到 claudeConfigDir；tier: unit。
+  it('passes the active local CLAUDE_CONFIG_DIR into behaviorFlags for multi-account spawns', async () => {
+    const behaviorFlags = vi.fn(() => ({ CLAUDE_CODE_ENABLE_TODO_TOOLS: '1' }));
+    const accountDir = '/tmp/claude-account-work';
+
+    const env = await buildClaudeEnv(
+      createAuthAdapter({ CLAUDE_CONFIG_DIR: accountDir }),
+      { behaviorFlags },
+      {
+        credentialMode: 'oauth-bearer',
+        sessionProviderId: 'anthropic',
+        nativeCliAuth: true,
+        nativeSubscriptionAccount: {
+          id: 'acct-work',
+          configDir: accountDir,
+          defaultProfile: false,
+          assertCurrent: () => {},
+          readState: async () => ({ authenticated: true }),
+        },
+      },
+    );
+
+    expect(behaviorFlags).toHaveBeenCalledWith({
+      credentialMode: 'oauth-bearer',
+      sessionProviderId: 'anthropic',
+      spawnMode: 'local',
+      claudeConfigDir: accountDir,
+    });
+    expect(env.CLAUDE_CONFIG_DIR).toBe(accountDir);
+    expect(env.CLAUDE_CODE_ENABLE_TODO_TOOLS).toBe('1');
   });
 
   it('lets behaviorFlags override an inherited CLAUDE_CODE_ATTRIBUTION_HEADER from the host env', async () => {

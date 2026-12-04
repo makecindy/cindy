@@ -4,7 +4,7 @@ import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 import { claudeBehaviorFlagsForSpawn, claudeToolSearchMode } from '../claude-behavior-flags.js';
-import { readUserToolSearchOverride } from '../claude-user-tool-search.js';
+import { readUserTodoToolsOverride, readUserToolSearchOverride } from '../claude-user-tool-search.js';
 import { shouldCloseSessionForCredentialSwitch } from '../codex-credential-switch.js';
 
 describe('claudeBehaviorFlagsForSpawn', () => {
@@ -155,6 +155,83 @@ describe('claudeBehaviorFlagsForSpawn', () => {
       expect(readUserToolSearchOverride({}, home)).toBeUndefined();
     } finally {
       fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  // 测试价值（#14082 后续）：验证 claudeBehaviorFlagsForSpawn 尊重用户显式配置的
+  // CLAUDE_CODE_ENABLE_TODO_TOOLS，同时保留默认 '1'；最小失败输入为 userTodoTools 返回 '0'/'false'
+  // 时仍被静态表写死为 '1'；tier: unit。
+  it('lets an explicit user CLAUDE_CODE_ENABLE_TODO_TOOLS override the default opt-in', () => {
+    const base = { credentialMode: 'gateway-key', providerId: 'xd', oauthConnected: () => false } as const;
+    expect(claudeBehaviorFlagsForSpawn({ ...base, userTodoTools: () => '0' }).CLAUDE_CODE_ENABLE_TODO_TOOLS).toBe('0');
+    expect(claudeBehaviorFlagsForSpawn({ ...base, userTodoTools: () => 'false' }).CLAUDE_CODE_ENABLE_TODO_TOOLS).toBe('false');
+    expect(claudeBehaviorFlagsForSpawn({ ...base, userTodoTools: () => '1' }).CLAUDE_CODE_ENABLE_TODO_TOOLS).toBe('1');
+    expect(claudeBehaviorFlagsForSpawn({ ...base, userTodoTools: () => undefined }).CLAUDE_CODE_ENABLE_TODO_TOOLS).toBe('1');
+    expect(claudeBehaviorFlagsForSpawn(base).CLAUDE_CODE_ENABLE_TODO_TOOLS).toBe('1');
+  });
+
+  it('reads user CLAUDE_CODE_ENABLE_TODO_TOOLS from host env first, then ~/.claude/settings.json env; ignores junk', () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-todotools-'));
+    try {
+      expect(readUserTodoToolsOverride({}, home)).toBeUndefined();
+      fs.mkdirSync(path.join(home, '.claude'));
+      const write = (body: string) => fs.writeFileSync(path.join(home, '.claude', 'settings.json'), body);
+      write(JSON.stringify({ env: { CLAUDE_CODE_ENABLE_TODO_TOOLS: ' FALSE ' } }));
+      expect(readUserTodoToolsOverride({}, home)).toBe('false');
+      expect(readUserTodoToolsOverride({ CLAUDE_CODE_ENABLE_TODO_TOOLS: '0' }, home)).toBe('0');
+      write(JSON.stringify({ env: { CLAUDE_CODE_ENABLE_TODO_TOOLS: 'maybe' } }));
+      expect(readUserTodoToolsOverride({}, home)).toBeUndefined();
+      write(`\uFEFF{\n  // opt out of todo tools\n  "env": { /* note */ "CLAUDE_CODE_ENABLE_TODO_TOOLS": "0", },\n}`);
+      expect(readUserTodoToolsOverride({}, home)).toBe('0');
+      write('{ not json');
+      expect(readUserTodoToolsOverride({}, home)).toBeUndefined();
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  // 回归（PR #15449 Greptile P2）：默认 ~/.claude/settings.json 与当前账号 CLAUDE_CONFIG_DIR
+  // 取值相反（或当前账号未配置）时，必须只读取当前账号目录，不得把默认目录的 "0" 串进当前账号。
+  it('reads overrides from the active CLAUDE_CONFIG_DIR instead of leaking ~/.claude/settings.json', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-claude-config-dir-'));
+    try {
+      const home = path.join(root, 'home');
+      const accountDir = path.join(root, 'account-work');
+      const unsetAccountDir = path.join(root, 'account-clean');
+      fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
+      fs.mkdirSync(accountDir, { recursive: true });
+      fs.mkdirSync(unsetAccountDir, { recursive: true });
+
+      fs.writeFileSync(
+        path.join(home, '.claude', 'settings.json'),
+        JSON.stringify({ env: { CLAUDE_CODE_ENABLE_TODO_TOOLS: '0', ENABLE_TOOL_SEARCH: 'false' } }),
+      );
+      fs.writeFileSync(
+        path.join(accountDir, 'settings.json'),
+        JSON.stringify({ env: { CLAUDE_CODE_ENABLE_TODO_TOOLS: '1', ENABLE_TOOL_SEARCH: 'true' } }),
+      );
+
+      // 默认目录与当前账号取值相反：以当前账号目录为准。
+      expect(readUserTodoToolsOverride({}, home)).toBe('0');
+      expect(readUserTodoToolsOverride({}, home, accountDir)).toBe('1');
+      expect(readUserToolSearchOverride({}, home, accountDir)).toBe('true');
+
+      // 当前账号目录未配置该键时回落默认（undefined → '1'），绝不串读 ~/.claude 的 '0'。
+      expect(readUserTodoToolsOverride({}, home, unsetAccountDir)).toBeUndefined();
+      expect(readUserToolSearchOverride({}, home, unsetAccountDir)).toBeUndefined();
+
+      // 反向验证：默认目录为 '1'、当前账号为 '0' 时，尊重当前账号关闭。
+      fs.writeFileSync(
+        path.join(home, '.claude', 'settings.json'),
+        JSON.stringify({ env: { CLAUDE_CODE_ENABLE_TODO_TOOLS: '1' } }),
+      );
+      fs.writeFileSync(
+        path.join(accountDir, 'settings.json'),
+        JSON.stringify({ env: { CLAUDE_CODE_ENABLE_TODO_TOOLS: '0' } }),
+      );
+      expect(readUserTodoToolsOverride({}, home, accountDir)).toBe('0');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
     }
   });
 });

@@ -88,9 +88,19 @@ export function buildCodexGatewayBaseUrl(upstream: string): string {
  * 独立子代理 Provider 路由由 loopback proxy 根据 upgrade 携带的 thread / subagent 血缘
  * 单独回 426，使对应子 thread 降到 HTTP；父 thread 继续保留原生 WS。
  */
+export interface CodexProxySpawnArgsOptions {
+  /**
+   * 是否通过 `-c tools.update_plan.enabled=true` 开启 Codex `update_plan` 工具。
+   * 默认 `true`（#11024/#9871/#14082）；当用户在本地 Codex `config.toml` 中显式设置
+   * `tools.update_plan.enabled = false` 时传 `false`，不再覆盖用户配置。
+   */
+  enableUpdatePlan?: boolean;
+}
+
 export function buildCodexProxySpawnArgs(
   baseUrl: string,
   authMode: CodexProxySpawnAuthMode,
+  options?: CodexProxySpawnArgsOptions,
 ): string[] {
   const p = CODEX_GATEWAY_PROVIDER_ID;
   const authArg = authMode === 'oauth-bearer'
@@ -100,9 +110,9 @@ export function buildCodexProxySpawnArgs(
     // 统一使用 CodeModeOnly，解决 Codex namespace tools 发现不及时的问题。
     '-c', 'features.code_mode_only=true',
     // update_plan 默认关闭(网关 / 自定义供应商模型都拿不到),计划面板因此收不到
-    // 结构化步骤。由宿主统一开启,与 Claude Code 的 CLAUDE_CODE_ENABLE_TODO_TOOLS
-    // 对齐(#11024、#9871)。纯配置开关,去掉即回滚。
-    '-c', 'tools.update_plan.enabled=true',
+    // 结构化步骤。由宿主默认开启,与 Claude Code 的 CLAUDE_CODE_ENABLE_TODO_TOOLS
+    // 对齐(#11024、#9871、#14082);若用户在本地 config.toml 显式关闭则不再注入。
+    ...(options?.enableUpdatePlan === false ? [] : ['-c', 'tools.update_plan.enabled=true']),
     '-c', `model_provider="${p}"`,
     '-c', `model_providers.${p}.name="Cindy Gateway"`,
     '-c', `model_providers.${p}.base_url="${baseUrl}"`,

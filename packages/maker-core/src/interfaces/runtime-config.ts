@@ -22,6 +22,11 @@ export interface BehaviorFlagsContext {
    * (未接入该字段的调用方保持旧行为)。
    */
   spawnMode?: 'local' | 'remote';
+  /**
+   * 本机 Claude Code 子进程实际使用的配置目录（如多账号订阅 profile 的 `CLAUDE_CONFIG_DIR`）。
+   * 仅在 `spawnMode === 'local'` 且子进程使用非默认配置目录时传入；未传时按默认 `~/.claude` 处理。
+   */
+  claudeConfigDir?: string;
 }
 
 export interface AgentRuntimeConfig {
