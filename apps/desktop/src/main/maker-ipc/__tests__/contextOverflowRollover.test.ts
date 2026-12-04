@@ -2585,10 +2585,14 @@ describe('createContextOverflowRollover', () => {
     const deps = makeDeps([command]);
     deps.getSessionRow.mockResolvedValue({ ...(await deps.getSessionRow()), agentKind: 'codex' });
     const readSessionCommandNames = vi.fn(async () => ['subtask-fork']);
-    const rollover = createContextOverflowRollover({ ...deps, readSessionCommandNames });
+    deps.getLiveSession.mockReturnValue({
+      isTurnRunning: () => false,
+      readSessionCommandNames,
+    } as never);
+    const rollover = createContextOverflowRollover(deps);
     rollover.claim('s1');
     await expect(rollover.tryRecover('s1', { reason: 'context-overflow', message: 'prompt too long' })).resolves.toBe(true);
-    expect(readSessionCommandNames).toHaveBeenCalledWith('s1');
+    expect(readSessionCommandNames).toHaveBeenCalledOnce();
     // 交回去的是没有说明的原始 wire；带说明的 agentFacingWireContent 不能沿用。
     // 交回去的是原始输入，不是那份带着 [客户端说明] 的 wire。
     expect(deps.replayUserMessage.mock.calls[0]?.[2]).toBe('/subtask-fork ping');
@@ -2600,7 +2604,11 @@ describe('createContextOverflowRollover', () => {
     const deps = makeDeps([source]);
     deps.getSessionRow.mockResolvedValue({ ...(await deps.getSessionRow()), agentKind: 'codex' });
     const readSessionCommandNames = vi.fn(async () => ['subtask-fork']);
-    const rollover = createContextOverflowRollover({ ...deps, readSessionCommandNames });
+    deps.getLiveSession.mockReturnValue({
+      isTurnRunning: () => false,
+      readSessionCommandNames,
+    } as never);
+    const rollover = createContextOverflowRollover(deps);
     rollover.claim('s1');
     await expect(rollover.tryRecover('s1', { reason: 'context-overflow', message: 'prompt too long' })).resolves.toBe(true);
     expect(readSessionCommandNames).not.toHaveBeenCalled();
