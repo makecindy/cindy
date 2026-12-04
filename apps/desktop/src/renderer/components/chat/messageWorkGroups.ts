@@ -12,6 +12,7 @@ import {
   groupWorkRuns as groupSharedWorkRuns,
   isDeliveryProseText,
   isSteerUserRow,
+  type WorkProcessFoldState,
 } from '@cindy/maker-shared/message-render';
 import type { AgentTaskUpdate, ChatMessage } from '@/hooks/useCCAgentChat';
 import type { GeneratedFileRef } from '@/lib/generatedFiles';
@@ -115,6 +116,10 @@ interface WorkGroupRenderItem {
    *  (用户消息/上一句正文,可能早于段内首个活动),边界缺失时退回首个活动
    *  时间戳 —— 与 durationMs 的段起点同源(见 createWorkGroup)。 */
   startedAtMs?: number;
+  /** 未有最终答复的一轮(运行中或中途停下)把已完成阶段边跑边折成外层摘要时才有:
+   *  收起态仍露出的尾部子项数 —— 当前这句说明与正在跑(或停在)的动作组。
+   *  完成态摘要与普通动作组不带此字段。 */
+  openTail?: number;
 }
 
 export type RenderItem =
@@ -551,6 +556,27 @@ function createCompletedWorkGroup(
   };
 }
 
+/** 未答复一轮的外层摘要:子项是已建好的内层动作组与其间的说明文字。key 与完成态
+ *  摘要同源(首个活动),一轮收尾后展开记忆从运行中延续到完成态。 */
+function createProcessFold(
+  children: RenderItem[],
+  nextItem: RenderItem | undefined,
+  prevBoundaryTs: number | null,
+  state: WorkProcessFoldState,
+): WorkGroupRenderItem {
+  const groupChildren = children as WorkGroupChildItem[];
+  const flat = groupChildren.flatMap((child): WorkChildItem[] =>
+    child.type === 'work_group' ? (child.children as WorkChildItem[]) : [child]);
+  const outer = createWorkGroup(flat, nextItem, state.running, prevBoundaryTs);
+  return {
+    ...outer,
+    key: `work-summary-${workGroupClientId(flat)}`,
+    children: groupChildren,
+    isStreaming: state.running,
+    openTail: state.openTail,
+  };
+}
+
 /** Keep desktop card shapes and stable keys while sharing turn, gap and answer boundaries. */
 export function groupWorkRuns(items: RenderItem[], isSessionStreaming: boolean): RenderItem[] {
   return groupSharedWorkRuns<RenderItem, WorkChildItem>(items, isSessionStreaming, {
@@ -572,5 +598,6 @@ export function groupWorkRuns(items: RenderItem[], isSessionStreaming: boolean):
     userBoundaryEnd: (item, previousEnd) => renderItemEndMs(item) ?? previousEnd,
     createGroup: createWorkGroup,
     createCompletedGroup: createCompletedWorkGroup,
+    createProcessFold,
   });
 }
