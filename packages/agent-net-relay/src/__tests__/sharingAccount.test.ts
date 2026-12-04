@@ -57,3 +57,61 @@ it('filters received providers by network before querying each host once per req
   expect(await sharing.handle(request, Buffer.alloc(0))).toMatchObject({ shares: [{ shareId: 'share-b', hostOnline: false, hostCapable: false }] });
   expect(hostStatus.mock.calls).toEqual([['same-host', 'network-a'], ['same-host', 'network-b']]);
 });
+
+// Unit, protocol-compatibility.md: self-hosted relay accepts optional sessionSource on POST /shared-tasks,
+// stores it in the shared task record, and returns it in list/get while still allowing older 2-field creates.
+it('round-trips optional sessionSource through self-hosted shared-tasks endpoints', async () => {
+  let state: SharingState = emptySharingState();
+  const sharing = createAgentNetSharing({
+    authenticate: async () => ({ accountId: 'owner-account', deviceId: 'host-dev', networkId: 'net-1' }),
+    providers: {
+      hostCapability: 'provider-share-v1',
+      identityCards: {
+        verify: async () => { throw new Error('unused'); },
+        inspect: async () => { throw new Error('unused'); },
+      },
+    },
+  }, {
+    storage: {
+      read: () => structuredClone(state),
+      transaction: async work => {
+        const draft = structuredClone(state);
+        const result = await work(draft);
+        state = draft;
+        return result;
+      },
+    },
+    hostStatus: () => ({ online: true, capabilities: [] }),
+    now: Date.now,
+    requests: () => [],
+    saveRequest: async () => undefined,
+    changed: () => undefined,
+    member: async () => ({ networkId: 'net-1', deviceId: 'host-dev', subject: 'owner-account' }),
+    grant: () => { throw new Error('unused'); },
+    rootPublicKey: () => 'test-root-key',
+    remember: () => undefined,
+  });
+
+  const createNew = await sharing.handle(
+    { method: 'POST', url: '/api/agent-net/sharing/shared-tasks', headers: {} } as IncomingMessage,
+    Buffer.from(JSON.stringify({ sessionId: 'sess-new', title: 'Tagged task', sessionSource: 'desktop' })),
+  ) as { sharedTaskId: string };
+  const createLegacy = await sharing.handle(
+    { method: 'POST', url: '/api/agent-net/sharing/shared-tasks', headers: {} } as IncomingMessage,
+    Buffer.from(JSON.stringify({ sessionId: 'sess-old', title: 'Legacy task' })),
+  ) as { sharedTaskId: string };
+
+  const listed = await sharing.handle(
+    { method: 'GET', url: '/api/agent-net/sharing/shared-tasks', headers: {} } as IncomingMessage,
+    Buffer.alloc(0),
+  ) as { sharedTasks: Array<{ sharedTaskId: string; sessionSource?: string | null }> };
+  const byId = new Map(listed.sharedTasks.map(item => [item.sharedTaskId, item]));
+  expect(byId.get(createNew.sharedTaskId)?.sessionSource).toBe('desktop');
+  expect('sessionSource' in (byId.get(createLegacy.sharedTaskId) ?? {})).toBe(false);
+
+  const detail = await sharing.handle(
+    { method: 'GET', url: `/api/agent-net/sharing/shared-tasks/${createNew.sharedTaskId}`, headers: {} } as IncomingMessage,
+    Buffer.alloc(0),
+  ) as { sessionSource?: string | null };
+  expect(detail.sessionSource).toBe('desktop');
+});

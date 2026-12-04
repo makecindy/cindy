@@ -34,12 +34,6 @@ export interface AwayGuardDeps {
   msSinceOwnerInput(): number | null;
   /** Owner absence after which the cover goes up. */
   awayAfterMs(): number;
-  /**
-   * Something needs the screen awake: an Agent task is running, a scheduled task is
-   * about to start, or a preview is shown. Otherwise the display is left to the system,
-   * which sleeps and locks on its own schedule (docs/product-rules/privacy-screen.md).
-   */
-  needsDisplay(): boolean;
   keepDisplayAwake(awake: boolean): void;
   /** Rejects when masks or the native input guard cannot start. */
   showMasks(): Promise<void>;
@@ -157,7 +151,7 @@ export class AwayGuardController {
       if (this.mask !== 'shown') await this.show();
       if (!this.inputShielded && !this.deps.screenLocked())
         throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
-      if (this.inputShielded) this.deps.keepDisplayAwake(this.deps.needsDisplay());
+      if (this.inputShielded) this.deps.keepDisplayAwake(true);
     } catch (error) {
       this.remoteExit = false;
       throw error;
@@ -248,8 +242,8 @@ export class AwayGuardController {
       this.remoteExit = false;
       return this.standDown(false, 'locked');
     }
-    // A persistent cover stays until the lock; the display only stays on while work needs it.
-    if (this.remoteExit && this.mask === 'shown') return deps.keepDisplayAwake(deps.needsDisplay());
+    // A persistent cover stays awake until the lock (failed-lock hold releases in the service).
+    if (this.remoteExit && this.mask === 'shown') return deps.keepDisplayAwake(true);
     if (this.previewUntil) {
       if (this.mask === 'shown' && now < this.previewUntil) return deps.keepDisplayAwake(true);
       this.previewUntil = 0;
@@ -260,7 +254,7 @@ export class AwayGuardController {
       return this.standDown(true, 'disabled');
     }
     if (this.mask !== 'none') {
-      deps.keepDisplayAwake(this.mask !== 'ending' && deps.needsDisplay());
+      deps.keepDisplayAwake(this.mask !== 'ending');
       return;
     }
     const since = deps.msSinceOwnerInput();
@@ -270,11 +264,6 @@ export class AwayGuardController {
     }
     if (Number.isFinite(since)) this.ownerInputAt = Math.max(this.ownerInputAt, now - since);
     if (now < this.retryAt) {
-      deps.keepDisplayAwake(false);
-      return;
-    }
-    // No work needs the screen: leave it to the system, which sleeps and locks by itself.
-    if (!deps.needsDisplay()) {
       deps.keepDisplayAwake(false);
       return;
     }

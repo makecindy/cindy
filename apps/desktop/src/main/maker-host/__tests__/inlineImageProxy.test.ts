@@ -85,10 +85,10 @@ it.each([
     const compressedPng = decode(content[1].image_url!);
     expect(compressedPng.mime).toBe(route.providerId === 'openai' && !route.deniedMimeTypes?.includes('image/webp') ? 'image/webp' : 'image/png');
     expect(compressedPng.bytes.length).toBeLessThanOrEqual(png.length * 0.85);
-    expect(await sharp(compressedPng.bytes).raw().toBuffer()).toEqual(await sharp(png).raw().toBuffer());
+    expect((await sharp(compressedPng.bytes).raw().toBuffer()).equals(await sharp(png).raw().toBuffer())).toBe(true);
     const compressedJpeg = decode(content[2].image_url!);
     expect(compressedJpeg.mime).toBe('image/jpeg');
-    expect(compressedJpeg.bytes).toEqual(jpeg);
+    expect(compressedJpeg.bytes.equals(jpeg)).toBe(true);
     expect(await sharp(compressedJpeg.bytes).metadata()).toMatchObject({ width: 128, height: 96 });
     expect(content[3]).toEqual(original.input[0].content[3]);
     expect(content[0]).toEqual(original.input[0].content[0]);
@@ -160,7 +160,8 @@ it('retries only the still-oversized image from its original bytes and MIME', as
     expect(smallPrepared.bytes.length).toBeLessThanOrEqual(limit);
     const budgetCalls = encode.mock.calls.filter(([input]) => input.budget);
     expect(budgetCalls).toHaveLength(1);
-    expect(budgetCalls[0][0]).toMatchObject({ bytes: png, mimeType: 'image/png', budget: { maxBytes: limit } });
+    expect(budgetCalls[0][0].bytes.equals(png)).toBe(true);
+    expect(budgetCalls[0][0]).toMatchObject({ mimeType: 'image/png', budget: { maxBytes: limit } });
     const content = forwarded.input[0].content;
     expect(content.filter(item => item.type === 'input_image')).toHaveLength(2);
     expect(decode(content[1].image_url!).bytes.length).toBeLessThanOrEqual(limit);
@@ -217,7 +218,7 @@ it('compresses the retained image after legacy ingress recovery with removal dis
       expect(allowRemovals).toEqual([false]);
       expect(prepareCalls()).toBe(1);
       expect(encode).toHaveBeenCalledOnce();
-      expect(encode.mock.calls[0][0].bytes).toEqual(retained);
+      expect(encode.mock.calls[0][0].bytes.equals(retained)).toBe(true);
       const content = result.input[0].content;
       expect(content[1].type).toBe('input_text');
       expect(content[1].text).toContain('Preserved local file:');
@@ -225,7 +226,7 @@ it('compresses the retained image after legacy ingress recovery with removal dis
       expect(compressed.mime).toBe('image/webp');
       expect(compressed.bytes.length).toBeLessThan(retained.length * 0.85);
       expect(await sharp(compressed.bytes).metadata()).toMatchObject({ width: 64, height: 48 });
-      expect(await sharp(compressed.bytes).raw().toBuffer()).toEqual(await sharp(retained).raw().toBuffer());
+      expect((await sharp(compressed.bytes).raw().toBuffer()).equals(await sharp(retained).raw().toBuffer())).toBe(true);
     }, undefined, legacy, maxRequestBodyBytes);
   } finally {
     if (previous === undefined) delete process.env.XDT_REQUEST_SIZE_CONTROL_DISABLE;
@@ -254,5 +255,7 @@ it('budgets forty PNG images after real compression and preserves all of them', 
   const images = (JSON.parse(result!.body.toString()) as Body).input[0].content.filter(item => item.type === 'input_image');
   expect(images).toHaveLength(40);
   for (const item of images) expect(decode(item.image_url!).mime).toBe('image/webp');
-  expect(await sharp(decode(images[0].image_url!).bytes).raw().toBuffer()).toEqual(await sharp(png).raw().toBuffer());
+  // Compare raw pixel bytes via Buffer.equals (native memcmp): Vitest deep toEqual
+  // iterates ~639 KiB element-by-element and can exceed 5000ms under Linux CI load.
+  expect((await sharp(decode(images[0].image_url!).bytes).raw().toBuffer()).equals(await sharp(png).raw().toBuffer())).toBe(true);
 });

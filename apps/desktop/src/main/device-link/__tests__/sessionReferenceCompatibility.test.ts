@@ -233,3 +233,60 @@ describe('device-link target session-reference capability gate', () => {
     expect(invoke).toHaveBeenCalledTimes(1);
   });
 });
+
+// Unit: exercise the actual Renderer IPC entry. A wrong receipt ID or a lost
+// invoke-result may follow one committed write. An older peer cannot prove it.
+describe('remote deletion through Renderer IPC', () => {
+  const channel = 'local-db:sessions:patch-meta';
+  const statusChannel = 'local-db:sessions:delete-status:v1';
+  const request = ['task-a', { status: 'deleted' }];
+  const receipt = { ok: true as const, result: { id: 'task-a', status: 'deleted' } };
+
+  it('accepts a direct exact receipt without reading', async () => {
+    const invoke = vi.fn<DeviceLinkIpcDeps['invoke']>().mockResolvedValue(receipt);
+    await expect(handleInvoke(depsForInvoke(invoke), 'computer', channel, request)).resolves.toEqual(receipt.result);
+    expect(invoke.mock.calls.map(call => call.slice(0, 3))).toEqual([['computer', channel, request]]);
+  });
+
+  it.each([true, false])('reads the original target once when the deletion reply is lost (supported=%s)', async supported => {
+    const invoke = vi.fn<DeviceLinkIpcDeps['invoke']>()
+      .mockResolvedValueOnce({ ok: false, error: { code: 'INVOKE_TIMEOUT', message: 'reply lost' } })
+      .mockResolvedValueOnce(supported ? receipt
+        : { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: 'unknown channel' } });
+    const answer = handleInvoke(depsForInvoke(invoke), 'computer', channel, request);
+    if (supported) await expect(answer).resolves.toEqual(receipt.result);
+    else await expect(answer).rejects.toThrow('REMOTE_RESULT_UNKNOWN');
+    expect(invoke.mock.calls.map(call => call.slice(0, 3))).toEqual([
+      ['computer', channel, request], ['computer', statusChannel, ['task-a']],
+    ]);
+  });
+
+  it('never reads under a replacement grant after a lost write reply', async () => {
+    let laterGrant = false;
+    const invoke = vi.fn<DeviceLinkIpcDeps['invoke']>().mockImplementation(async () => {
+      laterGrant = true;
+      return { ok: false, error: { code: 'INVOKE_TIMEOUT', message: 'write sent before revocation' } };
+    });
+    const deps = depsForInvoke(invoke);
+    deps.captureRemoteControlTargetAccess = () => () => {
+      if (laterGrant) throw new Error('Previous control grant ended');
+    };
+    await expect(handleInvoke(deps, 'computer', channel, request)).rejects.toThrow('REMOTE_RESULT_UNKNOWN');
+    expect(invoke).toHaveBeenCalledOnce();
+  });
+});
+
+// Unit / plugin Host attribution: the generic Renderer bridge can already send
+// the GitHub channel. A spoofed pluginId must never reach the target, while
+// ordinary association requests keep their existing path.
+it('reserves attributed GitHub writes for the Host before remote dispatch', async () => {
+  const channel = 'git-context:github-read';
+  const args = { action: 'detach', session_id: 'task-a', pr: { repo: 'o/r', number: 1 } };
+  const invoke = vi.fn<DeviceLinkIpcDeps['invoke']>().mockResolvedValue({ ok: true, result: { accepted: true } });
+  const deps = depsForInvoke(invoke);
+  await expect(handleInvoke(deps, 'computer', channel, [{ method: 'manage_plugin_session_prs', args, pluginId: 'forged' }]))
+    .rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+  expect(invoke).not.toHaveBeenCalled();
+  await expect(handleInvoke(deps, 'computer', channel, [{ method: 'manage_session_prs', args }]))
+    .resolves.toEqual({ accepted: true });
+});

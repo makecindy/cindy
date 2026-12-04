@@ -10,6 +10,8 @@
 
 import { app, Notification } from 'electron';
 import { QUOTA_PANEL_DESIGN } from '../../shared/quotaPanelDesign.js';
+import { dismissLocalDesktopNotification, showLocalDesktopNotification } from '../localDesktopNotification.js';
+import { isLocalPrivacyScreenActive } from '../remote-desktop/privacyScreenPresence.js';
 
 import type {
   MenubarGate,
@@ -31,7 +33,12 @@ import {
 import { getActiveControllers } from '../device-link/dispatch.desktop.js';
 import { getResolvedMainLocale, mainStringKeysUnder, rawMainString } from '../i18n.desktop.js';
 import { createLogger } from '../logger.js';
+import {
+  PLUGIN_ENGINE_DEFAULT_MODEL,
+  pluginEngineKeyFromProviderId,
+} from '../../shared/pluginEngines.js';
 import { inspectAppDefaultModel } from '../maker-ipc/appDefaultModelControl.js';
+import { listPluginEngineViews } from '../maker-ipc/pluginEnginesIpc.js';
 import { applyNewMakerDraftRoute } from '../maker-ipc/register.js';
 import { getDesktopNotificationsEnabled } from '../notificationService.js';
 import { emptyMenubarInputs } from '../menubar/collect.js';
@@ -199,8 +206,7 @@ export class QuotaPanelController {
     this.overview.setInteractive(false);
     this.lastView = null;
     this.viewOwnerId = null;
-    this.lowNotification?.close();
-    this.lowNotification = null;
+    if (this.lowNotification) dismissLocalDesktopNotification(this.lowNotification);
   }
 
   /** Remote activity updates the indicator immediately, independently of usage collection. */
@@ -317,11 +323,10 @@ export class QuotaPanelController {
     const previous = this.wasLow;
     this.wasLow = low;
     if (!low) {
-      this.lowNotification?.close();
-      this.lowNotification = null;
+      if (this.lowNotification) dismissLocalDesktopNotification(this.lowNotification);
       return;
     }
-    if (previous !== false || !this.overview.settings.lowAlert || !getDesktopNotificationsEnabled()) return;
+    if (previous !== false || !this.overview.settings.lowAlert || !getDesktopNotificationsEnabled() || isLocalPrivacyScreenActive()) return;
     if (!Notification.isSupported()) return;
     const notification = new Notification({
       title: input.t('notify.lowTitle'),
@@ -332,15 +337,12 @@ export class QuotaPanelController {
       if (this.lowNotification === notification) this.lowNotification = null;
     };
     notification.on('click', () => {
-      release();
       if (this.started) this.presenter.open();
     });
-    notification.on('close', release);
     notification.on('failed', (_event, error) => {
       log.warn('quota low alert failed', { error: String(error) });
-      release();
     });
-    notification.show();
+    showLocalDesktopNotification(notification, release);
   }
 
   private async runDetailAction(sourceId: string): Promise<void> {
@@ -367,6 +369,23 @@ export class QuotaPanelController {
   /** New task preselected on this account: the default model when it already uses it. */
   private async openTaskWith(providerId: string): Promise<void> {
     try {
+      if (pluginEngineKeyFromProviderId(providerId)) {
+        const engine = listPluginEngineViews().find(
+          (item) => item.providerId === providerId && !item.suspended && item.availability.state !== 'unavailable',
+        );
+        const model = engine
+          ? engine.defaultModelAllowed !== false
+            ? PLUGIN_ENGINE_DEFAULT_MODEL
+            : engine.models[0]?.id ?? null
+          : null;
+        if (engine && model) {
+          applyNewMakerDraftRoute({ harness: 'acp', providerId: engine.providerId, model, effort: '', fastMode: false });
+        } else {
+          log.info('no model available for plugin engine quota panel task', { providerId });
+        }
+        this.deps.openNewTask();
+        return;
+      }
       const { current, available } = await inspectAppDefaultModel();
       const route = current && current.providerId === providerId
         ? current

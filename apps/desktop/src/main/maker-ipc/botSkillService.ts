@@ -8,7 +8,7 @@
  */
 
 import path from 'node:path';
-import { app } from 'electron';
+import { getUserDataDir } from '../userDataPath.js';
 import { collectTeammateGuideMount } from './teammateGuideStore.js';
 import { botSkillRuntimeSummary, projectBotSkillMounts } from './botSkillRuntimeProjection.js';
 import { isStandardProjectSkill } from './botProjectSettingsGuide.js';
@@ -71,7 +71,7 @@ function toWire(item: BotSkillSummary): BotSkillWireSummary {
   };
 }
 
-/** 测试注入用:默认取 Electron 的 userData 根。 */
+/** 默认由启动器绑定 userData 根，测试也可注入。 */
 export interface BotSkillServiceDeps {
   userDataDir?: string;
   ownerScopeKey?: () => string;
@@ -135,7 +135,7 @@ async function skillHomeOf(
   await migrateBotSkillsIntoProfileFolder(
     dir,
     botId,
-    deps.userDataDir ? undefined : app.getPath('userData'),
+    deps.userDataDir ? undefined : getUserDataDir(),
   ).catch(() => {});
   // Every entry decides the skills folder from the stored profile: a cloud upload or take-over
   // may come before anything else registered it, and must never read the old `skills/` folder

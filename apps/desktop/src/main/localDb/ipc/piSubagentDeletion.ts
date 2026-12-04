@@ -4,7 +4,7 @@
  */
 import path from 'node:path';
 
-import { app } from 'electron';
+import { getUserDataDir } from '../../userDataPath.js';
 
 import { clearPiSubagentDeletedTombstone } from '@cindy/maker-core/pi-subagent-runs';
 
@@ -21,7 +21,7 @@ export function cancelDeletedPiSubagentCleanup(sessionId: string): void {
 export async function retireDeletedPiSubagentState(sessionId: string): Promise<void> {
   cancelDeletedPiSubagentCleanup(sessionId);
   await clearPiSubagentDeletedTombstone(
-    path.join(app.getPath('userData'), 'pi-agent-home'),
+    path.join(getUserDataDir(), 'pi-agent-home'),
     sessionId,
   );
 }

@@ -14,6 +14,7 @@ export default {
     'create-device': { about: 'Device-row add action appears on hover/focus and opens the creation form', data: { create: true } },
     'create-legacy': { about: 'Version 6 still requires an existing directory and hides clone fields', data: { create: true, version: 6 } },
     'create-blank': { about: 'Repository creation is opt-in and returning to blank cannot send a hidden clone URL', data: { create: true } },
+    'create-conflict': { about: 'Offer the existing folder and the target’s next free folder', data: { create: true, version: 8 } },
     'create-auto': { about: 'Create by name without choosing a directory', data: { create: true } },
     'create-repository': {
       about: 'Paste a GitLab URL as the name and clone into the automatically allocated directory',
@@ -147,6 +148,15 @@ export default {
       await ui.capture('device-create');
       return;
     }
+    if (ui.case === 'create-conflict') {
+      await page.getByRole('textbox', { name: await ui.t('projectSettings.name'), exact: true }).fill('Demo');
+      await page.getByRole('button', { name: await ui.t('projectSettings.createAction'), exact: true }).click();
+      await page.getByText('/Projects/Demo-3', { exact: true }).waitFor();
+      await page.getByRole('button', { name: await ui.t('projectSettings.useExistingFolder'), exact: true }).waitFor();
+      if (await page.evaluate(() => window.projectSettingsWrites.length)) throw Error('Created before user chose');
+      await ui.capture('choose-folder');
+      return;
+    }
     if (['create-auto', 'create-repository', 'create-blank'].includes(ui.case)) {
       const repositoryInput = page.getByRole('textbox', { name: await ui.t('projectSettings.repository'), exact: true });
       if (await repositoryInput.count()) throw new Error('Repository field appeared before opting in');
@@ -175,7 +185,10 @@ export default {
       }
       if (ui.case === 'create-auto') {
         await page.evaluate(() => window.projectPickerCancelled = true);
-        await page.getByRole('button', { name: await ui.t('projectSettings.changeMainDirectory'), exact: true }).click();
+        const chooseFolder = page.getByRole('button', { name: await ui.t('projectSettings.chooseExistingFolder'), exact: true });
+        if (!(await chooseFolder.isVisible()))
+          throw new Error('The default location must name the action to choose an existing folder');
+        await chooseFolder.click();
         await page.getByText(await ui.t('projectSettings.automaticMain'), { exact: true }).waitFor();
         await page.evaluate(() => window.projectPickerCancelled = false);
       }
@@ -205,10 +218,11 @@ export default {
           window.projectPickerPath = path;
         }, path);
         await page
-          .getByRole('button', { name: await ui.t(path === '/Projects/First' ? 'projectSettings.changeMainDirectory' : 'projectSettings.addDirectory'), exact: true })
+          .getByRole('button', { name: await ui.t(path === '/Projects/First' ? 'projectSettings.chooseExistingFolder' : 'projectSettings.addDirectory'), exact: true })
           .click();
         if ((await nameInput.inputValue()) !== 'First') throw new Error('Selecting the main folder did not fill its name, or adding another folder changed it');
       }
+      await page.getByRole('button', { name: await ui.t('projectSettings.changeMainDirectory'), exact: true }).waitFor();
       await ui.capture('folder-name');
       // Clearing a name returns to automatic naming on the next folder choice.
       await nameInput.fill(' ');
@@ -237,7 +251,7 @@ export default {
         window.projectPickerPath = path;
       }, '/Projects/Cindy');
       await page
-        .getByRole('button', { name: await ui.t('projectSettings.changeMainDirectory'), exact: true })
+        .getByRole('button', { name: await ui.t('projectSettings.chooseExistingFolder'), exact: true })
         .click();
       await page.getByText('/Projects/Reference', { exact: true }).waitFor();
       if (
@@ -260,7 +274,7 @@ export default {
         window.projectPickerPath = path;
       }, '/Projects/Example');
       await page
-        .getByRole('button', { name: await ui.t('projectSettings.changeMainDirectory'), exact: true })
+        .getByRole('button', { name: await ui.t('projectSettings.chooseExistingFolder'), exact: true })
         .click();
       await page.evaluate(() => {
         window.projectPickerPath = '/Projects/Reference';
@@ -295,7 +309,7 @@ export default {
           window.projectPickerPath = path;
         }, '/Projects/Example');
         await page
-          .getByRole('button', { name: await ui.t(ui.case === 'create-legacy' ? 'projectSettings.chooseExistingFolder' : 'projectSettings.changeMainDirectory'), exact: true })
+          .getByRole('button', { name: await ui.t('projectSettings.chooseExistingFolder'), exact: true })
           .click();
         if ((await page.getByRole('textbox', { name: await ui.t('projectSettings.name'), exact: true }).inputValue()) !== 'My project') throw new Error('Choosing a folder replaced the manually entered name');
         await page.evaluate(() => {

@@ -20,6 +20,7 @@ import {
   AGENT_ISLAND_UNREAD_TRANSIENT_TTL_MS,
   buildAgentIslandDisplayState,
   buildAgentIslandTaskOverview,
+  buildLocalAgentIslandTaskOverview,
   buildAllSessionActivitySnapshots,
   closeAgentIslandSessionPreservingUnread,
   completedReplySummary,
@@ -39,7 +40,9 @@ import {
   setAgentIslandPointerZones,
   setAgentIslandSessionBackgroundWork,
   setAgentIslandSessionDisplaySuppressed,
+  setAgentIslandSessionSidebarHidden,
   setAgentIslandVisibleSession,
+  syncAgentIslandDeviceSessions,
   type AgentIslandCompanionChatProjection,
 } from '../state.js';
 
@@ -3481,5 +3484,202 @@ describe('plugin engine work after its turn', () => {
     applyAgentIslandEvent(state, meta, doneEvent(), 6_000);
     expect(setAgentIslandSessionBackgroundWork(state, meta, false, 6_100)).toBe(false);
     expect(snapshot(state)?.phase).toBe('completed');
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：applyAgentIslandUserPrompt 的状态写入；合成触发指令不得写入活动行或卡片预览。
+  // - Bug 依据：群聊伙伴唤起等 [UI_ACTION_TRIGGER] 指令进入灵动岛后直接展示原始英文提示。
+  // - 缺口：既有测试只传普通用户输入，未覆盖合成触发前缀的兜底拦截。
+  // - 最小失败输入：以 [UI_ACTION_TRIGGER] 开头的 prompt；tier=unit。
+  it('ignores synthetic trigger prompts instead of showing hidden instructions in previews', () => {
+    const state = createAgentIslandState();
+    const changed = applyAgentIslandUserPrompt(
+      state,
+      { sessionId: 'group-lane', agentKind: 'claude-code' },
+      '[UI_ACTION_TRIGGER]You are participating as yourself in a Cindy group chat.',
+      1_000,
+    );
+    expect(changed).toBe(false);
+    expect(state.sessions.size).toBe(0);
+  });
+});
+
+// 测试价值
+// - 生产入口与可观察结果：setAgentIslandSessionSidebarHidden / syncAgentIslandDeviceSessions →
+//   buildAgentIslandDisplayState / buildAgentIslandTaskOverview / buildLocalAgentIslandTaskOverview /
+//   buildAllSessionActivitySnapshots，断言侧栏隐藏任务在灵动岛各阶段（运行中、提问、完成、报错、审批等）的展示面与非回退边界。
+// - 需求依据：灵动岛遵循左侧任务栏显示规则，被隐藏任务仅允许「运行中」与「提问（ask_user_question）」上岛，
+//   「等待查看（completed）」与「等待处理（error / 非提问交互）」不上岛，且不影响底层活动快照与手机计数。
+// - 现有覆盖缺口：state.test.ts 此前只有无条件免打扰（displaySuppressed），未覆盖按阶段区分的侧栏隐藏规则。
+// - 最小失败输入：1 条本机或远程隐藏任务先后进入 running / ask_user_question / permission / plan_review / completed / error；tier=unit。
+describe('sidebar-hidden tasks on Agent Island', () => {
+  const questionRequest = (requestId: string): InteractionRequest => ({
+    kind: 'ask_user_question',
+    requestId,
+    questions: [{ question: 'Pick an option?', header: 'Choice', options: [], multiSelect: false }],
+  });
+
+  const planReviewRequest = (requestId: string): InteractionRequest => ({
+    kind: 'plan_review',
+    requestId,
+    plan: '1. Ship feature',
+  });
+
+  it('shows running and ask_user_question for sidebar-hidden local tasks, but hides completed, error, and non-question interactions', () => {
+    const state = createAgentIslandState();
+    const meta = { sessionId: 'auto-1', title: 'Daily Digest', agentKind: 'claude-code' };
+    expect(setAgentIslandSessionSidebarHidden(state, 'auto-1', true)).toBe(true);
+
+    // 1. Running: allowed on island, menu bar overview, and mobile local overview.
+    applyAgentIslandEvent(state, meta, statusEvent(true, 'Working'), 1_000);
+    expect(buildAgentIslandDisplayState(state, 1_100).sessions.map((s) => s.sessionId)).toEqual(['auto-1']);
+    expect(buildAgentIslandTaskOverview(state, 1_100).map((s) => s.sessionId)).toEqual(['auto-1']);
+
+    // 2. Ask-user question: exception allowed on island as a blocking interaction card.
+    applyAgentIslandInteractionRequest(state, meta, questionRequest('q-1'), 1_200);
+    const questionDisplay = buildAgentIslandDisplayState(state, 1_300);
+    expect(questionDisplay.sessions.map((s) => s.sessionId)).toEqual(['auto-1']);
+    expect(questionDisplay.displayPolicy).toBe('blocking');
+    expect(questionDisplay.pillSnapshot.pendingInteractionCount).toBe(1);
+    applyAgentIslandInteractionDismissed(state, 'auto-1', 'q-1', 1_400);
+
+    // 3. Permission / plan_review / plugin_setup / input_handoff: suppressed from island & menu bar.
+    for (const [idx, req] of ([
+      permissionRequest('p-1'),
+      planReviewRequest('pl-1'),
+      { kind: 'plugin_setup', requestId: 'ps-1', detail: 'Setup plugin' } as const,
+      { kind: 'input_handoff', requestId: 'ih-1', detail: 'Need login' } as const,
+    ]).entries()) {
+      const t = 2_000 + idx * 200;
+      applyAgentIslandInteractionRequest(state, meta, req, t);
+      expect(buildAgentIslandDisplayState(state, t + 50).sessions).toEqual([]);
+      expect(buildAgentIslandTaskOverview(state, t + 50)).toEqual([]);
+      // Underlying activity & mobile local overview stay intact.
+      expect(buildAllSessionActivitySnapshots(state)).toEqual([
+        expect.objectContaining({ sessionId: 'auto-1', phase: 'needs-interaction', interactionKind: req.kind }),
+      ]);
+      expect(buildLocalAgentIslandTaskOverview(state, t + 50).map((s) => s.sessionId)).toEqual(['auto-1']);
+      applyAgentIslandInteractionDismissed(state, 'auto-1', req.requestId, t + 100);
+    }
+
+    // 4. Completed (waiting to view): hidden from island & menu bar, preserved for sidebar/mobile.
+    applyAgentIslandEvent(state, meta, doneEvent(), 3_000);
+    expect(buildAgentIslandDisplayState(state, 3_100).sessions).toEqual([]);
+    expect(buildAgentIslandDisplayState(state, 3_100).pillSnapshot.attentionCount).toBe(0);
+    expect(buildAgentIslandTaskOverview(state, 3_100)).toEqual([]);
+    expect(buildLocalAgentIslandTaskOverview(state, 3_100).map((s) => s.sessionId)).toEqual(['auto-1']);
+    expect(buildAllSessionActivitySnapshots(state)).toEqual([
+      expect.objectContaining({ sessionId: 'auto-1', phase: 'completed', attention: true }),
+    ]);
+
+    // 5. Error (waiting to handle): hidden from island & menu bar, preserved for sidebar/mobile.
+    applyAgentIslandEvent(state, meta, statusEvent(true, 'Retrying'), 4_000);
+    applyAgentIslandEvent(state, meta, terminalErrorEvent('Boom'), 4_100);
+    expect(buildAgentIslandDisplayState(state, 4_200).sessions).toEqual([]);
+    expect(buildAgentIslandTaskOverview(state, 4_200)).toEqual([]);
+    expect(buildLocalAgentIslandTaskOverview(state, 4_200).map((s) => s.sessionId)).toEqual(['auto-1']);
+    expect(buildAllSessionActivitySnapshots(state)).toEqual([
+      expect.objectContaining({ sessionId: 'auto-1', phase: 'error', attention: true }),
+    ]);
+
+    // 6. Un-hiding restores the unread error task immediately without losing unread state.
+    expect(setAgentIslandSessionSidebarHidden(state, 'auto-1', false)).toBe(true);
+    expect(buildAgentIslandDisplayState(state, 4_300).sessions).toEqual([
+      expect.objectContaining({ sessionId: 'auto-1', phase: 'error', attention: true }),
+    ]);
+  });
+
+  it('keeps a hidden non-question interaction from blocking another visible completion or hover expand', () => {
+    const state = createAgentIslandState();
+    setAgentIslandSessionSidebarHidden(state, 'hidden-perm', true);
+    applyAgentIslandEvent(state, { sessionId: 'visible-done', title: 'Visible' }, doneEvent(), 1_000);
+    applyAgentIslandInteractionRequest(
+      state,
+      { sessionId: 'hidden-perm', title: 'Hidden' },
+      permissionRequest('p-hidden'),
+      1_100,
+    );
+
+    const display = buildAgentIslandDisplayState(state, 1_200);
+    expect(display.sessions.map((s) => s.sessionId)).toEqual(['visible-done']);
+    expect(display.displayPolicy).toBe('transient');
+    expect(display.currentSessionId).toBe('visible-done');
+
+    // After transient dwell expires, hover expansion is not blocked by the hidden permission request.
+    setAgentIslandHovered(state, true, 12_000);
+    expect(buildAgentIslandDisplayState(state, 12_600).mode).toBe('expanded');
+  });
+
+  it('never suppresses companion chats or group chats even if their id is marked sidebar-hidden', () => {
+    const state = createAgentIslandState();
+    const companion = { name: 'Lizi', hue: 'teal' as const, glyph: 'L', glyphIsInitial: true };
+    const companionProjection: AgentIslandCompanionChatProjection = {
+      sessionId: 'bot-main',
+      deviceId: null,
+      companion,
+      visible: true,
+      unread: true,
+      lastMessageAt: 1_000,
+      preview: 'Hi there',
+      token: 'tok-1',
+    };
+    setAgentIslandSessionSidebarHidden(state, 'bot-main', true);
+    syncAgentIslandGroupChat(
+      state,
+      'g-1',
+      { groupId: 'g-1', name: 'Team', messageId: 'm-1', preview: 'Hello', mentioned: false, lastMessageAt: 1_100, members: [] },
+      [companion],
+      'Mentioned you',
+      1_100,
+    );
+    setAgentIslandSessionSidebarHidden(state, 'chat-group:g-1', true);
+
+    const display = buildAgentIslandDisplayState(state, 1_200, [companionProjection]);
+    expect(display.sessions.map((s) => s.sessionId).sort()).toEqual(['bot-main', 'chat-group:g-1']);
+  });
+
+  it('applies the same running/question allowance and un-hide silent baseline to remote sidebar-hidden tasks', () => {
+    const state = createAgentIslandState();
+    const base = {
+      sessionId: 'remote-auto',
+      deviceId: 'dev-1',
+      deviceName: 'Mac Mini',
+      title: 'Nightly',
+      workingDir: '/repo',
+      workspaceKind: 'project',
+      agentKind: 'cc',
+      detail: '',
+      sidebarHidden: true,
+    } as const;
+
+    syncAgentIslandDeviceSessions(state, [{ ...base, phase: 'running', detail: 'Running' }], 1_000);
+    expect(buildAgentIslandDisplayState(state, 1_100).sessions.map((s) => s.sessionId)).toEqual(['remote-auto']);
+
+    syncAgentIslandDeviceSessions(
+      state,
+      [{ ...base, phase: 'needs-interaction', interactionKind: 'permission', detail: 'Allow bash' }],
+      1_200,
+    );
+    expect(buildAgentIslandDisplayState(state, 1_300).sessions).toEqual([]);
+
+    syncAgentIslandDeviceSessions(
+      state,
+      [{ ...base, phase: 'needs-interaction', interactionKind: 'ask_user_question', detail: 'Which branch?' }],
+      1_400,
+    );
+    expect(buildAgentIslandDisplayState(state, 1_500).sessions.map((s) => s.sessionId)).toEqual(['remote-auto']);
+
+    syncAgentIslandDeviceSessions(state, [{ ...base, phase: 'completed', detail: 'Done' }], 1_600);
+    expect(buildAgentIslandDisplayState(state, 1_700).sessions).toEqual([]);
+
+    // Un-hiding the completed remote session restores display and records it in baselineSessionIds.
+    const unhide = syncAgentIslandDeviceSessions(
+      state,
+      [{ ...base, sidebarHidden: undefined, phase: 'completed', detail: 'Done' }],
+      1_800,
+    );
+    expect(unhide.changed).toBe(true);
+    expect(unhide.baselineSessionIds).toContain('remote-auto');
+    expect(buildAgentIslandDisplayState(state, 1_900).sessions.map((s) => s.sessionId)).toEqual(['remote-auto']);
   });
 });

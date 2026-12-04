@@ -421,6 +421,17 @@ describe('renderer input queue facade', () => {
     expect(legacySteer).not.toHaveBeenCalled();
   });
 
+  it('refuses to steer a row the host marks as the stop point', async () => {
+    const sid = `row-held-${Math.random().toString(36).slice(2, 8)}`;
+    const item = queued('q-held', 'paused row');
+
+    makerChatStore.initGlobalListeners();
+    projectionHandler?.(projection(sid, { pendingQueue: [{ ...item, held: true }] }));
+
+    await expect(makerChatStore.steerQueuedMessage(sid, item.clientId)).resolves.toBe(false);
+    expect(input.steer).not.toHaveBeenCalled();
+  });
+
   it('replaces queued text and attachments through update-content', async () => {
     const sid = `content-${Math.random().toString(36).slice(2, 8)}`;
     const item = queued('q-content', 'keep metadata');
@@ -1168,7 +1179,7 @@ describe('renderer input queue facade', () => {
       expect.objectContaining({ text: 'interrupt me' }),
       { touchUserSend: true },
     );
-    expect(input.stop).toHaveBeenCalledWith(sid, { keepQueue: true, pauseQueue: true });
+    expect(input.stop).toHaveBeenCalledWith(sid, { keepQueue: true, pauseQueue: true, stopRequestId: expect.stringMatching(/^[a-f0-9]{8}$/) });
     expect(input.resume).toHaveBeenCalledWith(sid);
     expect(input.retryLastError).toHaveBeenCalledWith(sid);
     expect(input.clearError).toHaveBeenCalledWith(sid);

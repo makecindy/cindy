@@ -8,6 +8,7 @@ import { useRef, useState } from 'react';
 import { ChevronRight, Monitor } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { isCloudDeviceId } from '@cindy/device-link';
 
 import { CompanionCindyConflictAction, useCompanionCindyConflictAction } from './CompanionCindyConflictAction';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
@@ -46,7 +47,14 @@ const SWITCH_ERROR_KEYS: Record<CompanionCloudFailureCode, string> = {
   BUSY: 'bots.cloud.transferBusy',
   HOME_OUTDATED: 'bots.cloud.homeOutdated',
   PAUSED: 'bots.cloud.resumeToMove',
+  TARGET_OUTDATED: 'bots.cloud.projectMoveRefused',
+  SKILL_TARGET_OUTDATED: 'bots.cloud.skillTargetOutdated',
+  PROFILE_SNAPSHOT_MISSING: 'bots.cloud.missingProfileFailed',
+};
+
+const DESKTOP_TARGET_ERROR_KEYS: Partial<Record<CompanionCloudFailureCode, string>> = {
   TARGET_OUTDATED: 'bots.cloud.targetOutdated',
+  SKILL_TARGET_OUTDATED: 'bots.cloud.desktopSkillTargetOutdated',
 };
 
 /** How long a companion moved here from its online home may take to be built on this computer. */
@@ -94,6 +102,8 @@ export function useCompanionHomeSwitch(bot: CompanionHomeBot, failures: 'inline'
   const [pending, setPending] = useState<CompanionTransferTarget | null>(null);
   /** The companion was still working when asked to move there: wait for it, or stop it. */
   const [busyTarget, setBusyTarget] = useState<CompanionTransferTarget | null>(null);
+  /** Another computer never uploaded a profile snapshot: ask before starting fresh here. */
+  const [missingProfileTarget, setMissingProfileTarget] = useState<CompanionTransferTarget | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [repairOpen, setRepairOpen] = useState(false);
@@ -141,15 +151,23 @@ export function useCompanionHomeSwitch(bot: CompanionHomeBot, failures: 'inline'
       if (!current()) return;
       setPending(null);
       setBusyTarget(null);
+      setMissingProfileTarget(null);
       // Still working and nothing chosen yet: offer to wait for the turn or stop it.
       if (!result.ok && result.code === 'BUSY' && !options?.whenBusy) {
         setBusyTarget(target);
         return;
       }
+      if (!result.ok && result.code === 'PROFILE_SNAPSHOT_MISSING' && !options?.allowMissingProfile) {
+        setMissingProfileTarget(target);
+        return;
+      }
       if (!result.ok) {
         setRepairAvailable(!!result.profileFailure);
+        const targetErrorKey = isCloudDeviceId(target.deviceId) ? undefined : DESKTOP_TARGET_ERROR_KEYS[result.code];
         report(result.profileFailure ? t(result.profileFailure.field === 'identitySource' ? 'bots.cloud.profileIdentityTooLong' : 'bots.cloud.profileUserTooLong', { limit: result.profileFailure.maxLength })
-          : t(SWITCH_ERROR_KEYS[result.code] ?? 'bots.cloud.switchFailed', { name: bot.name, device }),
+          : t(targetErrorKey ?? SWITCH_ERROR_KEYS[result.code] ?? 'bots.cloud.switchFailed', {
+            name: bot.name, device, context: result.oversizedSkill ? 'skill' : undefined, ...result.oversizedSkill,
+          }),
           result.profileFailure ? { label: t('bots.cloud.repair.action'), onClick: () => setRepairOpen(true) } : conflict.report(result));
         refreshCompanionCloud();
         return;
@@ -183,6 +201,7 @@ export function useCompanionHomeSwitch(bot: CompanionHomeBot, failures: 'inline'
       if (!current()) return;
       setPending(null);
       setBusyTarget(null);
+      setMissingProfileTarget(null);
       report(t('bots.cloud.switchFailed', { name: bot.name, device }));
     } finally {
       inFlight.current = false;
@@ -193,7 +212,8 @@ export function useCompanionHomeSwitch(bot: CompanionHomeBot, failures: 'inline'
   const homeName = homeHere
     ? t('bots.cloud.thisComputer')
     : actor?.homeDevice?.name?.trim() || t('bots.cloud.unknownDevice');
-  return { actor, home, homeHere, homeName, movable, choices, choicesFailed, pending, setPending, busyTarget, setBusyTarget, busy,
+  return { actor, home, homeHere, homeName, movable, choices, choicesFailed, pending, setPending, busyTarget, setBusyTarget,
+    missingProfileTarget, setMissingProfileTarget, busy,
     error, setError, inFlight, load, confirm, targetName, conflictAction: conflict.action, repairOpen, setRepairOpen, repairAvailable };
 }
 
@@ -220,15 +240,17 @@ function HomeMenuItems({ bot, state }: { bot: CompanionHomeBot; state: HomeSwitc
     return <><DropdownMenuItem disabled className="whitespace-normal">{t('bots.cloud.noTargets')}</DropdownMenuItem>{hereOff}</>;
   return (
     <>
-      {choices.targets.map((target) => (
-        <DropdownMenuItem key={target.deviceId} onSelect={() => { state.setError(null); state.setPending(target); }}>
-          <span className="min-w-0 truncate">
-            {target.isSelf ? t('bots.cloud.switchHere')
-              // An older Cindy: it can take the teammate, which then runs there the older way.
-              : t(target.outdated ? 'bots.cloud.targetOutdatedItem' : 'bots.cloud.switchTo', { device: state.targetName(target) })}
-          </span>
-        </DropdownMenuItem>
-      ))}
+      {choices.targets.map((target) => {
+        const limitedItem = isCloudDeviceId(target.deviceId) ? 'bots.cloud.projectUnavailableItem' : 'bots.cloud.targetOutdatedItem';
+        return (
+          <DropdownMenuItem key={target.deviceId} onSelect={() => { state.setError(null); state.setPending(target); }}>
+            <span className={target.outdated ? 'min-w-0 whitespace-normal break-words' : 'min-w-0 truncate'}>
+              {target.isSelf ? t('bots.cloud.switchHere')
+                : t(target.outdated ? limitedItem : 'bots.cloud.switchTo', { device: state.targetName(target) })}
+            </span>
+          </DropdownMenuItem>
+        );
+      })}
       {hereOff}
     </>
   );
@@ -238,6 +260,8 @@ export function HomeSwitchConfirm({ bot, state }: { bot: CompanionHomeBot; state
   const { t } = useTranslation();
   const device = state.pending ? state.targetName(state.pending) : '';
   const busyDevice = state.busyTarget ? state.targetName(state.busyTarget) : '';
+  const cloudTarget = isCloudDeviceId(state.pending?.deviceId);
+  const limitedNote = cloudTarget ? 'bots.cloud.projectUnavailableNote' : 'bots.cloud.olderTargetNote';
   return (
     <>
     <CompanionProfileRepairDialog botId={bot.id} open={state.repairOpen} onOpenChange={state.setRepairOpen} />
@@ -254,13 +278,25 @@ export function HomeSwitchConfirm({ bot, state }: { bot: CompanionHomeBot; state
       onTertiary={() => void state.confirm(state.busyTarget, { whenBusy: 'stop' })}
     />
     <ConfirmDialog
+      open={state.missingProfileTarget !== null}
+      onOpenChange={(open) => { if (!open && !state.inFlight.current) state.setMissingProfileTarget(null); }}
+      title={t('bots.cloud.missingProfileTitle', { name: bot.name })}
+      description={t('bots.cloud.missingProfileDescription', { name: bot.name })}
+      confirmText={t('bots.cloud.missingProfileConfirm')}
+      cancelText={t('bots.cancel')}
+      loading={state.busy}
+      onConfirm={() => void state.confirm(state.missingProfileTarget, { allowMissingProfile: true })}
+    />
+    <ConfirmDialog
       open={state.pending !== null}
       onOpenChange={(open) => { if (!open && !state.inFlight.current) state.setPending(null); }}
       title={t('bots.cloud.switchTitle', { name: bot.name, device })}
       description={t('bots.cloud.switchDescription', { name: bot.name, device })}
-      // An older Cindy there: say what the teammate keeps and what does not apply.
       content={state.pending?.outdated
-        ? <p className="text-base text-[var(--confirm-desc)]">{t('bots.cloud.olderTargetNote', { name: bot.name, device })}</p> : undefined}
+        ? <p className="text-base text-[var(--confirm-desc)]">{t(limitedNote, { device })}</p>
+        : cloudTarget && state.pending?.projectAutomationNotice
+          ? <p className="text-base text-[var(--confirm-desc)]">{t('bots.cloud.projectDesktopNotificationUnavailable')}</p>
+          : undefined}
       confirmText={t('bots.cloud.switchAction', { device })}
       cancelText={t('bots.cancel')}
       loading={state.busy}

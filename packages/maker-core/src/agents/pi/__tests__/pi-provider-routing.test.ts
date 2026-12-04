@@ -232,6 +232,7 @@ import { PiAgent, pickSupportedEffort } from "../index.js";
 import { PiRpcRequestTimeoutError } from "../rpc-client.js";
 import {
   PiNativeProviderProxyNotReadyError,
+  PiByomRouteAbsentError,
   MAIN_OWNED_SEND_CONTEXT,
   type AgentDeps,
   type PiNativeProvidersResult,
@@ -333,6 +334,85 @@ describe("Pi provider-aware model routing", () => {
       restoreStartSession();
       rmSync(agentHome, { recursive: true, force: true });
       rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  // #15029 / #12920, unit: exercise PiAgent startup with an explicit native
+  // source whose catalog lacks the saved model. Existing switch coverage did
+  // not protect old-task startup: it silently launched the cindy provider.
+  it('rejects a missing model on the selected native source for new and existing tasks', async () => {
+    const models = [{ id: 'gpt-6-sol', wireId: 'gpt-6-sol' }];
+    const agent = new PiAgent({
+      auth: {
+        getState: async () => ({ authenticated: true }),
+        triggerLogin: async () => ({ authenticated: true }),
+        logout: async () => {},
+        getAuthEnv: async () => ({}),
+      },
+      runtimeConfig: { endpoint: 'http://127.0.0.1:9' },
+      binaryPath: path.join(agentHome, 'pi'),
+      logger: noopLogger,
+      resolvePiAgentHome: () => agentHome,
+      resolvePiNativeProviders: async () => ({
+        providers: [{
+          id: 'openai-codex', sourceProviderId: 'openai', name: 'OpenAI',
+          baseUrl: 'http://127.0.0.1:9', api: 'openai-codex-responses',
+          models,
+        }],
+        env: {},
+      }),
+    });
+    const options = { workingDir: cwd, model: 'chatgpt/gpt-6.2-sol', providerId: 'openai' };
+
+    await expect(agent.startSession({ ...options, isNewMakerTask: async () => true }))
+      .rejects.toThrow("Model 'chatgpt/gpt-6.2-sol' is unavailable in the current Pi catalog.");
+    expect(captured.spawnBinaryPath).toBeUndefined();
+
+    await expect(agent.startSession({ ...options, isNewMakerTask: async () => false }))
+      .rejects.toThrow("Model 'chatgpt/gpt-6.2-sol' is unavailable in the current Pi catalog.");
+    expect(captured.spawnBinaryPath).toBeUndefined();
+
+    // The next explicit start re-reads this same source, without latching the
+    // failure or borrowing another account. Once offered, keep the native wire ID.
+    models.push({ id: options.model, wireId: 'gpt-6.2-sol' });
+    const restored = await agent.startSession({ ...options, isNewMakerTask: async () => false });
+    expect(captured.initialProvider).toBe('openai-codex');
+    expect(captured.initialModel).toBe('gpt-6.2-sol');
+    await restored.close();
+  });
+
+  // #13899, unit: the host resolver and child transport are fixtures. Exercise
+  // both launches on the same PiAgent and inspect each child's actual config and argv.
+  it('projects the upgraded subscription model into the next Pi launch', async () => {
+    const oldModel = 'gpt-6.1-sol';
+    const newModel = 'gpt-6.2-sol';
+    const oldBinary = path.join(agentHome, 'pi-1.5.2');
+    const newBinary = path.join(agentHome, 'pi-1.7.0');
+    let activeBinary = oldBinary;
+    const deps = byomDeps(async ({ runtimeBinaryPath }) => ({
+      providers: [{
+        id: 'openai-codex', sourceProviderId: 'openai', name: 'ChatGPT',
+        baseUrl: 'http://127.0.0.1:9', inheritModels: true,
+        models: (runtimeBinaryPath === newBinary ? [oldModel, newModel] : [oldModel]).map(id => ({
+          id: `chatgpt/${id}`, wireId: id, api: 'openai-codex-responses' as const,
+        })),
+      }], env: {},
+    }));
+    const agent = new PiAgent({ ...deps, get binaryPath() { return activeBinary; } });
+    for (const [binary, model, expectedModels] of [
+      [oldBinary, oldModel, [oldModel]], [newBinary, newModel, [oldModel, newModel]],
+    ] as const) {
+      activeBinary = binary;
+      const session = await agent.startSession({
+        sessionId: 'managed-upgrade', workingDir: cwd, providerId: 'openai', model: `chatgpt/${model}`,
+      });
+      try {
+        const config = JSON.parse(readFileSync(path.join(captured.env.PI_CODING_AGENT_DIR!, 'models.json'), 'utf8'));
+        expect(config.providers['openai-codex'].models.map((entry: { id: string }) => entry.id)).toEqual(expectedModels);
+        expect(captured.spawnBinaryPath).toBe(binary);
+        expect(captured.args[captured.args.indexOf('--provider') + 1]).toBe('openai-codex');
+        expect(captured.args[captured.args.indexOf('--model') + 1]).toBe(model);
+      } finally { await session.close(); }
     }
   });
 
@@ -3138,6 +3218,270 @@ describe("Pi provider-aware model routing", () => {
         sourceProviderId: "cindy-gateway",
         proxySessionAuth: true,
       },
+    ]);
+    await handle.close();
+  });
+
+  // #12298: 断开的订阅来源不得进子代理路由 —— 按它的名字派发会在首次上游请求时必败。
+  it("keeps a disconnected subscription source out of the subagent model routes", async () => {
+    const deps = byomDeps(
+      async () => ({
+        providers: [
+          {
+            id: "openai-codex",
+            sourceProviderId: "openai",
+            name: "OpenAI (ChatGPT)",
+            baseUrl: "http://openai.test",
+            api: "openai-codex-responses" as const,
+            modelIdAliases: {
+              "chatgpt/gpt-5.5-pro": "chatgpt/gpt-5.5-pro",
+              "gpt-5.5-pro": "chatgpt/gpt-5.5-pro",
+            },
+            models: [{ id: "chatgpt/gpt-5.5-pro", wireId: "gpt-5.5-pro" }],
+          },
+          {
+            id: "magpie",
+            sourceProviderId: "magpie-211d8cf5",
+            name: "Magpie",
+            baseUrl: "http://magpie.test",
+            api: "openai-responses" as const,
+            models: [{ id: "gpt-5.5-pro", wireId: "gpt-5.5-pro" }],
+          },
+        ],
+        env: {},
+      }),
+      [
+        {
+          id: "local-model",
+          displayName: "Local",
+          contextWindow: 200_000,
+          efforts: [],
+          defaultEffort: null,
+        },
+      ],
+    );
+    // 宿主知道自己这条来源已断开(账号断开或被移除)。
+    deps.isNativeProviderSourceConnected = sourceProviderId => sourceProviderId !== "openai";
+    const handle = await new PiAgent(deps).startSession({
+      sessionId: "subagent-disconnected-subscription",
+      workingDir: cwd,
+      model: "local-model",
+      providerId: "xd",
+    });
+    const runtime = JSON.parse(
+      readFileSync(
+        runtimeFileOf("subagent", "subagent-disconnected-subscription"),
+        "utf8",
+      ),
+    ) as {
+      modelRoutes: Record<
+        string,
+        Array<{ provider: string; model: string; sourceProviderId?: string }>
+      >;
+    };
+    // 断开来源的两个名字都不再出现在路由里。
+    expect(runtime.modelRoutes["chatgpt/gpt-5.5-pro"]).toBeUndefined();
+    // 另一个仍连接的同名来源照常可指定。
+    expect(runtime.modelRoutes["gpt-5.5-pro"]).toEqual([
+      {
+        provider: "magpie",
+        model: "gpt-5.5-pro",
+        sourceProviderId: "magpie-211d8cf5",
+      },
+    ]);
+    await handle.close();
+  });
+
+  it("keeps a subscription source the host knows is connected in the subagent model routes", async () => {
+    const deps = byomDeps(
+      async () => ({
+        providers: [
+          {
+            id: "openai-codex",
+            sourceProviderId: "openai",
+            name: "OpenAI (ChatGPT)",
+            baseUrl: "http://openai.test",
+            api: "openai-codex-responses" as const,
+            modelIdAliases: {
+              "chatgpt/gpt-5.5-pro": "chatgpt/gpt-5.5-pro",
+            },
+            models: [{ id: "chatgpt/gpt-5.5-pro", wireId: "gpt-5.5-pro" }],
+          },
+          {
+            id: "xai",
+            sourceProviderId: "xai",
+            name: "xAI",
+            baseUrl: "http://xai.test",
+            api: "openai-responses" as const,
+            models: [{ id: "xai/grok-4.6", wireId: "grok-4.6" }],
+          },
+        ],
+        env: {},
+      }),
+      [
+        {
+          id: "local-model",
+          displayName: "Local",
+          contextWindow: 200_000,
+          efforts: [],
+          defaultEffort: null,
+        },
+      ],
+    );
+    deps.isNativeProviderSourceConnected = () => true;
+    const handle = await new PiAgent(deps).startSession({
+      sessionId: "subagent-connected-subscription",
+      workingDir: cwd,
+      model: "local-model",
+      providerId: "xd",
+    });
+    const runtime = JSON.parse(
+      readFileSync(
+        runtimeFileOf("subagent", "subagent-connected-subscription"),
+        "utf8",
+      ),
+    ) as {
+      modelRoutes: Record<
+        string,
+        Array<{ provider: string; model: string; sourceProviderId?: string }>
+      >;
+    };
+    expect(runtime.modelRoutes["chatgpt/gpt-5.5-pro"]).toEqual([
+      {
+        provider: "openai-codex",
+        model: "gpt-5.5-pro",
+        sourceProviderId: "openai",
+      },
+    ]);
+    expect(runtime.modelRoutes["xai/grok-4.6"]).toEqual([
+      { provider: "xai", model: "grok-4.6", sourceProviderId: "xai" },
+    ]);
+    await handle.close();
+  });
+
+  it("keeps subscription sources in the subagent model routes when the host has no connection state", async () => {
+    // 宿主没给判据(读不到结论)→ 不剔除:宁可多列也不误伤可用来源。
+    const deps = byomDeps(
+      async () => ({
+        providers: [
+          {
+            id: "openai-codex",
+            sourceProviderId: "openai",
+            name: "OpenAI (ChatGPT)",
+            baseUrl: "http://openai.test",
+            api: "openai-codex-responses" as const,
+            modelIdAliases: {
+              "chatgpt/gpt-5.5-pro": "chatgpt/gpt-5.5-pro",
+            },
+            models: [{ id: "chatgpt/gpt-5.5-pro", wireId: "gpt-5.5-pro" }],
+          },
+          {
+            id: "xai",
+            sourceProviderId: "xai",
+            name: "xAI",
+            baseUrl: "http://xai.test",
+            api: "openai-responses" as const,
+            models: [{ id: "xai/grok-4.6", wireId: "grok-4.6" }],
+          },
+        ],
+        env: {},
+      }),
+      [
+        {
+          id: "local-model",
+          displayName: "Local",
+          contextWindow: 200_000,
+          efforts: [],
+          defaultEffort: null,
+        },
+      ],
+    );
+    const handle = await new PiAgent(deps).startSession({
+      sessionId: "subagent-unknown-connection-state",
+      workingDir: cwd,
+      model: "local-model",
+      providerId: "xd",
+    });
+    const runtime = JSON.parse(
+      readFileSync(
+        runtimeFileOf("subagent", "subagent-unknown-connection-state"),
+        "utf8",
+      ),
+    ) as {
+      modelRoutes: Record<
+        string,
+        Array<{ provider: string; model: string; sourceProviderId?: string }>
+      >;
+    };
+    expect(runtime.modelRoutes["chatgpt/gpt-5.5-pro"]).toEqual([
+      {
+        provider: "openai-codex",
+        model: "gpt-5.5-pro",
+        sourceProviderId: "openai",
+      },
+    ]);
+    expect(runtime.modelRoutes["xai/grok-4.6"]).toEqual([
+      { provider: "xai", model: "grok-4.6", sourceProviderId: "xai" },
+    ]);
+    await handle.close();
+  });
+
+  // greptile P1 on #12329: the startup filter alone is not enough — a live catalog
+  // refresh rebuilds every native route from the provider list, which carries no
+  // connection state, so a disconnected source would re-enter modelRoutes and
+  // restore the #12298 dispatch-then-fail path.
+  it("keeps a disconnected subscription source out of the routes after a live catalog refresh", async () => {
+    let magpieUrl = "http://magpie.test";
+    const deps = byomDeps(
+      async () => ({
+        providers: [
+          {
+            id: "openai-codex",
+            sourceProviderId: "openai",
+            name: "OpenAI (ChatGPT)",
+            baseUrl: "http://openai.test",
+            api: "openai-codex-responses" as const,
+            modelIdAliases: {
+              "chatgpt/gpt-5.5-pro": "chatgpt/gpt-5.5-pro",
+              "gpt-5.5-pro": "chatgpt/gpt-5.5-pro",
+            },
+            models: [{ id: "chatgpt/gpt-5.5-pro", wireId: "gpt-5.5-pro" }],
+          },
+          {
+            id: "magpie",
+            sourceProviderId: "magpie",
+            name: "Magpie",
+            baseUrl: magpieUrl,
+            api: "openai-responses" as const,
+            models: [{ id: "gpt-5.5-pro", wireId: "gpt-5.5-pro", contextWindow: 200_000 }],
+          },
+        ],
+        env: {},
+      }),
+    );
+    deps.isNativeProviderSourceConnected = sourceProviderId => sourceProviderId !== "openai";
+    const handle = await new PiAgent(deps).startSession({
+      sessionId: "subagent-refresh-disconnected",
+      workingDir: cwd,
+      model: "gpt-5.5-pro",
+      providerId: "magpie",
+    });
+    const readRoutes = (): Record<string, Array<{ provider: string; model: string }>> =>
+      (JSON.parse(readFileSync(runtimeFileOf("subagent", "subagent-refresh-disconnected"), "utf8")) as {
+        modelRoutes: Record<string, Array<{ provider: string; model: string }>>;
+      }).modelRoutes;
+    // 启动时过滤已生效:断开来源不在路由里。
+    expect(readRoutes()["chatgpt/gpt-5.5-pro"]).toBeUndefined();
+    // 改动当前 provider 的端点 → 预演判为 refresh,刷新会按 provider 清单整体重建路由。
+    magpieUrl = "http://magpie-b.test";
+    expect(await handle.previewModelSwitch?.("gpt-5.5-pro", { providerId: "magpie" }))
+      .toMatchObject({ action: "refresh" });
+    await handle.setModel!("gpt-5.5-pro", { providerId: "magpie" });
+    const routes = readRoutes();
+    // 刷新后断开来源仍不得回到路由里;仍连接的来源照常在。
+    expect(routes["chatgpt/gpt-5.5-pro"]).toBeUndefined();
+    expect(routes["gpt-5.5-pro"]).toEqual([
+      { provider: "magpie", model: "gpt-5.5-pro", sourceProviderId: "magpie" },
     ]);
     await handle.close();
   });
@@ -6413,9 +6757,10 @@ describe("Pi provider-aware model routing", () => {
         model: "local-model",
         providerId: "my-local",
       }),
-    ).rejects.toThrow(
-      /BYOM provider 'my-local' cannot serve model 'local-model'/,
-    );
+    ).rejects.toMatchObject({
+      message: expect.stringMatching(/BYOM provider 'my-local' cannot serve model 'local-model'/),
+      cause: expect.not.objectContaining({ name: "PiByomRouteAbsentError" }),
+    });
     // 未走到 spawn(--provider 参数从未拼装)。
     expect(captured.args).toEqual([]);
   });
@@ -6445,9 +6790,10 @@ describe("Pi provider-aware model routing", () => {
         model: "local-model",
         providerId: "my-local",
       }),
-    ).rejects.toThrow(
-      /cannot serve model 'local-model'.*refusing to fall back/s,
-    );
+    ).rejects.toMatchObject({
+      message: expect.stringMatching(/cannot serve model 'local-model'.*refusing to fall back/s),
+      cause: expect.not.objectContaining({ name: "PiByomRouteAbsentError" }),
+    });
     expect(captured.args).toEqual([]);
   });
 
@@ -6473,7 +6819,10 @@ describe("Pi provider-aware model routing", () => {
         model: "local-model",
         providerId: "my-local",
       }),
-    ).rejects.toThrow(/refusing to fall back to the Cindy gateway/);
+    ).rejects.toMatchObject({
+      message: expect.stringMatching(/refusing to fall back to the Cindy gateway/),
+      cause: expect.any(PiByomRouteAbsentError),
+    });
     expect(captured.args).toEqual([]);
   });
 
@@ -6532,6 +6881,8 @@ describe("Pi provider-aware model routing", () => {
       model: "local-model",
       providerId: "native-a",
     });
+    await expect(handle.previewModelSwitch!("ghost-model", { providerId: "native-a" }))
+      .resolves.toMatchObject({ action: "unavailable", modelNotOffered: true });
     await expect(
       handle.setModel!("ghost-model", { providerId: "native-a" }),
     ).rejects.toThrow(/does not offer model 'ghost-model'/);
@@ -7424,13 +7775,53 @@ describe("Pi provider-aware model routing", () => {
     },
   );
 
-  it('reports the oversized history response before retry accepts another prompt', async () => {
+  // #11339, unit: a stopped Pi turn can leave a hidden native extension
+  // marker as the retry parent. The RPC must confirm that raw leaf and send
+  // the retried prompt once; existing tests only navigated to visible parents.
+  it('confirms retry navigation to a hidden native subagent history parent', async () => {
+    let navigated = false;
+    const marker = {
+      id: 'marker', parentId: 'previous', type: 'custom',
+      customType: 'cindy-native-subagent-call', data: { toolCallId: 'call' },
+    };
+    captured.requestHandler = async command => {
+      if (command.type === 'get_state') return { success: true, data: {
+        sessionFile: '/mock/s.jsonl', model: { contextWindow: 200_000 },
+      } };
+      if (command.type === 'get_tree') return { success: true, data: {
+        leafId: navigated ? 'marker' : 'failed',
+        tree: [{ entry: { id: 'previous', type: 'message', message: { role: 'assistant' } }, children: [
+          { entry: marker, children: [{ entry: {
+            id: 'accepted', parentId: 'marker', type: 'message', message: { role: 'user' },
+          }, children: [{ entry: {
+            id: 'failed', parentId: 'accepted', type: 'message',
+            message: { role: 'assistant', stopReason: 'error', content: [] },
+          }, children: [] }] }] },
+        ] }],
+      } };
+      if (command.type === 'prompt' && String(command.message).startsWith('/cindy-branch-switch ')) navigated = true;
+      return { success: true, data: {} };
+    };
+    const agent = new PiAgent(byomDeps(async () => ({ providers: [], env: {} })));
+    const handle = await agent.startSession({ sessionId: 'retry-hidden-parent', workingDir: cwd, model: 'local-model' });
+    try {
+      await handle.send({ type: 'user', content: 'same input' }, { retryTranscriptUserEntryId: 'accepted' });
+      expect(captured.requests.filter(r => r.type === 'prompt' && r.message === 'same input')).toHaveLength(1);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it.each([
+    ['RPC response exceeded 16 MiB and was discarded.', 'pi-retry-history-frame-too-large', undefined],
+    ['550 status code (no body)', 'pi-retry-history-unavailable', 550],
+  ])('rejects a failed history read before retry accepts another prompt: %s', async (error, diagnostic, upstreamStatus) => {
     captured.requestHandler = async command => {
       if (command.type === 'get_state') return { success: true, data: {
         sessionFile: '/mock/s.jsonl', model: { contextWindow: 200_000 },
       } };
       if (command.type === 'get_tree') return {
-        success: false, error: 'RPC response exceeded 16 MiB and was discarded.',
+        success: false, error,
       };
       return { success: true, data: {} };
     };
@@ -7439,7 +7830,13 @@ describe("Pi provider-aware model routing", () => {
     const retryStart = captured.requests.length;
     await expect(handle.send({ type: 'user', content: 'same input' }, {
       retryTranscriptUserEntryId: 'accepted',
-    })).rejects.toThrow('RPC response exceeded 16 MiB and was discarded.');
+    })).rejects.toMatchObject({
+      message: diagnostic === 'pi-retry-history-frame-too-large'
+        ? `Pi retry history unavailable: ${error}`
+        : 'Pi retry history unavailable',
+      diagnostic,
+      upstreamStatus,
+    });
     expect(captured.requests.slice(retryStart).filter(r => r.type === 'prompt')).toHaveLength(0);
     await handle.close();
   });
@@ -7942,6 +8339,9 @@ describe("Pi provider-aware model routing", () => {
     }], env: {} }));
     const agent = new PiAgent({
       ...deps,
+      // #13899: signed-out Desktop has no remote gateway. An empty URL in
+      // any provider invalidates the entire file, including this reachable BYOM.
+      runtimeConfig: { ...deps.runtimeConfig, remoteEndpoint: "" },
       probeRemotePiProviderEndpoint: probe,
       getRemotePiAgentProxyEnv: async () => ({ HTTP_PROXY: 'http://proxy.test:8080',
         NO_PROXY: 'localhost,127.0.0.1,::1', no_proxy: 'corp.test' }),
@@ -7969,6 +8369,7 @@ describe("Pi provider-aware model routing", () => {
     try {
       expect(probe).toHaveBeenCalledExactlyOnceWith("shared-network-host", modelBaseUrl);
       const models = JSON.parse([...captured.remoteModels].find(([file]) => file.endsWith("/models.json"))![1]);
+      expect(models.providers.cindy).toBeUndefined();
       expect(models.providers["shared-loopback"].baseUrl).toBe(baseUrl);
       expect(models.providers["shared-loopback"].models).toContainEqual(expect.objectContaining({ id: "wire-model", baseUrl: modelBaseUrl }));
       // #11573 P1: successful --noproxy probe must agree with the keyed Pi

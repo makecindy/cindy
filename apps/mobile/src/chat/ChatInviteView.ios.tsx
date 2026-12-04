@@ -12,11 +12,18 @@ import { useTheme } from '@/theme';
 import { fontWeight, iconSize, lineHeight, radius, typeScale } from '@/theme/tokens';
 import { ChatInviteAvatar } from './ChatInviteAvatar';
 import type { ChatInviteViewProps } from './ChatInviteView';
+import { useNativeSheetPresentation } from '@/session/nativeModalPresentation';
 
 export function ChatInviteView({ visible, title, model, input, validity, message, otherInvitationMessage, primary }: ChatInviteViewProps) {
   const { colors, mode } = useTheme();
   const { t } = useTranslation();
   const { width, height, fontScale } = useWindowDimensions();
+  const presentation = useNativeSheetPresentation({
+    kind: 'invite-sheet',
+    name: 'chatInvite.sheet',
+    visible,
+    awaitDismiss: true,
+  });
   const [scrollSize, setScrollSize] = useState({ width: 0, height: 0 });
   const [bodyHeight, setBodyHeight] = useState(0);
   const [footerSize, setFooterSize] = useState({ width: 0, height: 0 });
@@ -52,7 +59,19 @@ export function ChatInviteView({ visible, title, model, input, validity, message
         frame({ maxWidth: Infinity, minHeight: 50 }), background(colors.cta, shapes.capsule()), contentShape(shapes.capsule())]}>{primary.label}</Text>
     </Button>) : null;
   return <Host colorScheme={mode} seedColor={colors.textPrimary} pointerEvents="none" style={{ position: 'absolute' }}>
-    <BottomSheet isPresented={visible} onIsPresentedChange={open => { if (!open && visible) close(); }} onDismiss={model.closed}>
+    <BottomSheet
+      isPresented={visible}
+      onIsPresentedChange={open => {
+        if (!open && visible) {
+          presentation.markCloseRequested();
+          close();
+        }
+      }}
+      onDismiss={() => {
+        presentation.markDismissed();
+        model.closed();
+      }}
+    >
       <Group modifiers={[presentationDetents(width > height || fontScale >= 1.35 ? ['large']
         : input ? [{ height: compactHeight }] : [{ height: compactHeight }, 'large']),
         presentationDragIndicator('visible'), interactiveDismissDisabled(joining)]}>
@@ -69,7 +88,7 @@ export function ChatInviteView({ visible, title, model, input, validity, message
                     <Text modifiers={[...note, multilineTextAlignment('center'), padding({ top: 4 })]}>{model.preview.memberCount === undefined ? t('groupChat.invitation.countUnknown') : t('groupChat.memberCount', { count: model.preview.memberCount })}</Text>
                   </VStack>
                   <VStack spacing={4} modifiers={[frame({ maxWidth: Infinity }), padding({ top: 20 }), multilineTextAlignment('center')]}>
-                    <Text modifiers={note}>{t('groupChat.invitation.invitedBy', { name: model.preview.inviterName })}</Text>
+                    <Text modifiers={note}>{(model.preview.publicAddress ? t('groupChat.invitation.publicGroup') : t('groupChat.invitation.invitedBy', { name: model.preview.inviterName ?? '' }))}</Text>
                     {validity ? <Text modifiers={note}>{validity}</Text> : null}
                   </VStack>
                 </> : <HStack spacing={12} modifiers={[frame({ maxWidth: Infinity, minHeight: 44, alignment: 'leading' })]}>

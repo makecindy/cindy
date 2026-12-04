@@ -20,6 +20,8 @@ import {
   resolveVerifiedContextWindow,
 } from './catalog-to-descriptors.js';
 import { readCodexContextWindowInfo } from './codex-context-window.js';
+import { prepareCodexNativeRequestCatalog, supportsCodexNativeRequestTier } from './codex-custom-context-catalog.js';
+import { needsOpenAiApiCodexFastDeclaration } from './codex-api-model-capabilities.js';
 import { resolveRouteModelEfforts, type ModelContextProviderResolver } from './routeModelEfforts.js';
 
 export type { ModelContextProviderResolver };
@@ -56,9 +58,11 @@ export function createClaudeModelResolvers(ports: EngineModelResolverPorts): Cla
       const source = resolveContextProviderId(getCatalog(), 'claude-code', providerId, modelId);
       return resolveModelCompactionPct(getCatalog(), 'claude-code', source, modelId);
     },
-    resolveVerifiedContextWindow: (providerId, modelId) =>
-      resolveVerifiedContextWindow(getCatalog(), 'claude-code',
-        resolveContextProviderId(getCatalog(), 'claude-code', providerId, modelId), modelId),
+    resolveVerifiedContextWindow: (providerId, modelId, workingBudget) => {
+      const catalog = getCatalog();
+      const source = resolveContextProviderId(catalog, 'claude-code', providerId, modelId);
+      return resolveVerifiedContextWindow(catalog, 'claude-code', source, modelId, workingBudget);
+    },
     resolveModelEfforts: (providerId, modelId) =>
       resolveRouteModelEfforts(resolveContextProviderId, getCatalog(), 'claude-code', providerId, modelId),
   };
@@ -75,7 +79,10 @@ export type CodexModelResolvers = Required<Pick<AgentDeps,
   | 'resolveModelCompactionPct'
   | 'resolveVerifiedContextWindow'
   | 'resolveCodexContextWindowInfo'
+  | 'prepareCodexNativeRequestCatalog'
+  | 'supportsCodexNativeRequestTier'
   | 'resolveCodexThreadContextWindow'
+  | 'needsCodexFastCatalog'
 >>;
 
 export function createCodexModelResolvers(ports: CodexModelResolverPorts): CodexModelResolvers {
@@ -96,6 +103,14 @@ export function createCodexModelResolvers(ports: CodexModelResolverPorts): Codex
         resolveContextProviderId(getCatalog(), 'codex', providerId, modelId), modelId),
     resolveCodexContextWindowInfo: (modelId, config, reportedUsableWindow, codexHome) =>
       readCodexContextWindowInfo({ codexHome: codexHome ?? ports.getCodexHome(), binaryPath: ports.getCodexBinaryPath(), modelId, config, reportedUsableWindow }),
+    prepareCodexNativeRequestCatalog,
+    supportsCodexNativeRequestTier: route =>
+      supportsCodexNativeRequestTier({ ...route, binaryPath: ports.getCodexBinaryPath() }),
+    needsCodexFastCatalog: (providerId, modelId) => {
+      const catalog = getCatalog();
+      const source = resolveContextProviderId(catalog, 'codex', providerId, modelId);
+      return needsOpenAiApiCodexFastDeclaration(catalog.providers.find(provider => provider.id === source), modelId);
+    },
     resolveCodexThreadContextWindow: (providerId, modelId) => {
       const source = resolveContextProviderId(getCatalog(), 'codex', providerId, modelId);
       const override = source ? readModelContextLimit('codex', source, modelId) : null;

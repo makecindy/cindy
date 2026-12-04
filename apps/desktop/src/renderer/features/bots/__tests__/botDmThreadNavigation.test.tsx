@@ -12,6 +12,7 @@ import { MemoryRouter, useNavigate, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
+  nativeSidebar: false, nativeOpen: vi.fn(),
   ensure: vi.fn(), reload: vi.fn(), send: vi.fn(), around: vi.fn(),
   realRouter: false, navigationType: 'REPLACE', location: { key: 'initial', state: null as unknown }, pendingState: null as unknown,
   params: new URLSearchParams(), pending: null as URLSearchParams | null,
@@ -35,7 +36,6 @@ vi.mock('react-router-dom', async importOriginal => {
   };
 });
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }));
-import { aroundClientId } from '@/lib/messageService';
 import { createIpcError } from '../../../../shared/ipc-errors';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 vi.mock('@/lib/makerChatStore', () => ({ makerChatStore: {
@@ -45,7 +45,15 @@ vi.mock('@/lib/makerChatStore', () => ({ makerChatStore: {
     h.historyListeners.add(listener); return () => { h.historyListeners.delete(listener); };
   },
 } }));
-vi.mock('@/lib/makerTransport', () => ({ aroundMessagesByClientIdFor: h.around }));
+vi.mock('@/lib/messageService', () => ({ aroundClientId: h.around }));
+// Sidebar integration uses the real Host; only the external tab host/store are substitutes.
+vi.mock('@/features/right-sidebar/lib/rightSidebarHostContext', () => ({
+  useRightSidebarHost: () => h.nativeSidebar ? { sessionId: 'chat' } : null,
+  useRightSidebarCollapsed: () => false,
+  useRightSidebarVisibleTabId: () => undefined,
+}));
+vi.mock('@/features/right-sidebar/lib/openTopicTab', () => ({ openDmThreadTab: h.nativeOpen }));
+vi.mock('@/features/right-sidebar/store', () => ({ getBucket: () => null, subscribe: () => () => {} }));
 vi.mock('../botStore', () => ({ useBotProfiles: () => h.profiles }));
 vi.mock('../botReadState', () => ({ botDmThreadReadKey: (id: string) => id, markBotRead: vi.fn() }));
 vi.mock('../botDmThreads', () => ({ isBotDmThreadUnread: () => false,
@@ -76,6 +84,7 @@ function commitUrl(params = h.pending, state = params === h.pending ? h.pendingS
 }
 async function click(id: string) { await act(async () => { fireEvent.click(screen.getByText('open ' + id)); }); }
 beforeEach(() => {
+  h.nativeSidebar = false; h.nativeOpen.mockReset();
   setDataOwnerGeneration('test-owner');
   h.realRouter = false; h.navigationType = 'REPLACE';
   h.location = { key: 'initial', state: null }; h.pendingState = null;
@@ -469,13 +478,18 @@ it.each(['hidden', 'unmount', 'owner', 'cached'])('drops or defers a queued sour
   expect(h.around).toHaveBeenCalledTimes(1);
   if (event === 'hidden') act(() => { h.hiddenListeners.forEach(fn => fn(true)); });
   else if (event === 'unmount') view.unmount();
-  else if (event === 'owner') setDataOwnerGeneration('changed-owner');
+  else if (event === 'owner') {
+    h.around.mockResolvedValueOnce([{ sessionId: 'chat', clientId: 'old', role: 'assistant', content: 'current owner source' }]);
+    await act(async () => { setDataOwnerGeneration('changed-owner'); });
+  }
   else act(() => {
     h.snapshots.set('chat', { messages: [{ clientId: 'old', role: 'assistant', content: 'cached source' }] });
     h.historyListeners.forEach(fn => fn());
   });
   await act(async () => { finish([{ sessionId: 'chat', clientId: 'old', role: 'assistant', content: 'stale source' }]); });
-  expect(h.around).toHaveBeenCalledTimes(1);
+  // The owner subscription immediately reads for the new owner, never the stale epoch.
+  expect(h.around).toHaveBeenCalledTimes(event === 'owner' ? 2 : 1);
+  if (event === 'owner') expect(screen.getByText('current owner source')).toBeTruthy();
   expect(screen.queryByText('stale source')).toBeNull();
   if (event === 'hidden') {
     h.around.mockResolvedValueOnce([{ sessionId: 'chat', clientId: 'old', role: 'assistant', content: 'visible source' }]);
@@ -541,6 +555,7 @@ it.each(['NOT_FOUND', 'INTERNAL'])('classifies real messageService %s before dec
   const ipc = vi.fn().mockRejectedValue(new Error("Error invoking remote method 'local-db:messages:around-client-id': Error: "
     + createIpcError(code as 'NOT_FOUND' | 'INTERNAL', 'synthetic read result').message));
   Object.assign(window.electronAPI.localDb, { messages: { aroundClientId: ipc } });
+  const { aroundClientId } = await vi.importActual<typeof import('@/lib/messageService')>('@/lib/messageService');
   h.around.mockImplementation(aroundClientId);
   await act(async () => { render(<Host />); });
   expect(ipc).toHaveBeenCalledTimes(1);
@@ -552,4 +567,26 @@ it.each(['NOT_FOUND', 'INTERNAL'])('classifies real messageService %s before dec
   await act(async () => { h.historyEpoch++; h.historyListeners.forEach(fn => fn()); });
   expect(ipc).toHaveBeenCalledTimes(previous + 1);
   expect(screen.getByText('restored root')).toBeTruthy();
+});
+
+// Upstream sidebar merge: a deep link must select the same root/session in its native tab,
+// clear the transient URL once, and never start the inline ensure path. Unit, synthetic tabs.
+it('routes repeated external topic links to native tabs without restoring the inline panel', async () => {
+  h.nativeSidebar = true;
+  await act(async () => { render(<Host />); });
+  expect(h.nativeOpen).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    rootSessionId: 'chat', rootClientId: 'old', threadSessionId: 'old-topic',
+  }));
+  expect(h.pending?.get('thread')).toBeNull();
+  commitUrl();
+  expect(h.nativeOpen).toHaveBeenCalledTimes(1);
+  commitUrl(new URLSearchParams('thread=new-topic'));
+  expect(h.nativeOpen).toHaveBeenLastCalledWith(expect.objectContaining({
+    rootSessionId: 'chat', rootClientId: 'new', threadSessionId: 'new-topic',
+  }));
+  commitUrl();
+  await click('third');
+  expect(h.nativeOpen).toHaveBeenLastCalledWith(expect.objectContaining({ rootClientId: 'third' }));
+  expect(h.ensure).not.toHaveBeenCalled();
+  expect(screen.queryByTestId('session')).toBeNull();
 });

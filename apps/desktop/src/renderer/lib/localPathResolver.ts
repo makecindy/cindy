@@ -252,7 +252,24 @@ export function resolveKnownLocalFileHref(
  * text instead of throwing — remote sessions call this synchronously during
  * render and a URIError took down the whole route.
  */
-function fileUrlToPath(href: string): string {
+/**
+ * Strip URI-only leading slashes before a Windows drive letter inside a
+ * hostless `file://` URL. Single-slash RFC 8089 forms (`file:///C:/x`) always
+ * unwrap via `stripWindowsDriveUriSlash`; extra leading slashes
+ * (`file:////C:/x`, `file:////C:`) are stripped only when the file owner is
+ * Windows so POSIX hosts keep `//C:/...` as an absolute path instead of a
+ * workspace-relative string. A drive letter with `:` can never be a UNC
+ * hostname, so real SMB shares (`file:////nas/share/x`) stay untouched.
+ */
+function stripFileUrlDriveSlashes(decoded: string, windowsOwner: boolean): string {
+  if (windowsOwner) {
+    if (/^[\\/]+[A-Za-z]:$/.test(decoded)) return `${decoded.replace(/^[\\/]+/, '')}/`;
+    if (/^[\\/]+[A-Za-z]:[\\/]/.test(decoded)) return decoded.replace(/^[\\/]+/, '');
+  }
+  return stripWindowsDriveUriSlash(decoded);
+}
+
+function fileUrlToPath(href: string, windowsOwner = false): string {
   const rest = href.slice('file://'.length);
   // URL parsers treat `\` like `/` in file URLs, so either ends the authority.
   const authorityEnd = rest.search(/[\\/]/);
@@ -260,7 +277,10 @@ function fileUrlToPath(href: string): string {
   // Decode the host on its own so an escaped separator cannot move the share
   // boundary (`file://a%2Fb/share` names host `a%2Fb`, not host `a`).
   const decodedHost = safeDecodeURIComponent(host);
-  if (!host || /^(?:\.\.?|\?)$/.test(decodedHost)) {
+  if (!host) {
+    return stripFileUrlDriveSlashes(safeDecodeURIComponent(rest), windowsOwner);
+  }
+  if (/^(?:\.\.?|\?)$/.test(decodedHost)) {
     return stripWindowsDriveUriSlash(safeDecodeURIComponent(rest));
   }
   if (/^[A-Za-z]:$/.test(host)) return safeDecodeURIComponent(rest);
@@ -296,7 +316,7 @@ function fileUrlToPath(href: string): string {
  */
 export function resolveLocalPath(href: string, cwd: string): string {
   if (href.startsWith('file://')) {
-    const localPath = fileUrlToPath(href);
+    const localPath = fileUrlToPath(href, isWindowsPathLike(cwd));
     // Windows accepts slash-form UNC, but local media protocols reject the
     // canonical backslash form. Preserve that refusal before an automatic load.
     return /^(?:[A-Za-z]:[\\/]|[\\/]{2})/.test(cwd) && /^[\\/]{2}/.test(localPath)
@@ -547,7 +567,9 @@ function settleSmartResult(
  * pre-checks and media loads skip it; only an explicit open asks for it.
  */
 export function isFileUrlHostHref(href: string, workingDir = ''): boolean {
-  if (!href.startsWith('file://') || !/^[\\/]{2}/.test(fileUrlToPath(href))) return false;
+  if (!href.startsWith('file://') || !/^[\\/]{2}/.test(fileUrlToPath(href, isWindowsPathLike(workingDir)))) {
+    return false;
+  }
   // file:////host/share and mixed separators also name a share on Windows.
   // Keep POSIX // paths local when the file owner has a POSIX workdir.
   return /^file:\/\/[^\\/]/.test(href) || /^(?:[A-Za-z]:[\\/]|[\\/]{2})/.test(workingDir);
@@ -831,6 +853,32 @@ export function normalizeXdtFileUrlForRenderer(url: string): string {
  * xdt-file query strings and remote URLs, whose existing escapes belong to
  * their own protocol rather than to a local filesystem path.
  */
+/**
+ * Collapse `.` and `..` segments in a resolved absolute path while keeping
+ * separator style and UNC paths untouched. Ensures `docs/guide.md` referencing
+ * `../assets/pic.png` resolves cleanly inside SSH workdir checks.
+ */
+export function normalizeResolvedPathSegments(absPath: string): string {
+  if (!/(?:^|[\\/])\.\.?(?:[\\/]|$)/.test(absPath)) return absPath;
+  if (absPath.startsWith('\\\\')) return absPath;
+  const winDrive = /^([A-Za-z]:)([\\/])/.exec(absPath);
+  const sep = winDrive ? winDrive[2] : '/';
+  const prefix = winDrive ? `${winDrive[1]}${sep}` : absPath.startsWith('/') ? '/' : '';
+  if (!prefix) return absPath;
+  const rest = absPath.slice(prefix.length);
+  const parts = rest.split(/[\\/]/);
+  const stack: string[] = [];
+  for (const part of parts) {
+    if (!part || part === '.') continue;
+    if (part === '..') {
+      stack.pop();
+      continue;
+    }
+    stack.push(part);
+  }
+  return `${prefix}${stack.join(sep)}`;
+}
+
 export function normalizeMarkdownImageSrc(
   src: string | undefined,
   workingDir: string,
@@ -876,11 +924,21 @@ export function normalizeMarkdownImageSrc(
   ) {
     return src;
   }
-  if (src.startsWith('xdt-file://')) return normalizeXdtFileUrlForRenderer(src);
+  if (src.startsWith('xdt-file://')) {
+    const normalized = normalizeXdtFileUrlForRenderer(src);
+    if (origin?.kind === 'ssh' && !isSshRewritableMediaUrl(normalized, origin.workdir)) {
+      return undefined;
+    }
+    return normalized;
+  }
 
   // A file URL is decoded exactly once (file:///C:/x.png → C:/x.png,
   // file://host/share/a.png → \\host\share\a.png). A raw /C:/x.png path drops
   // its URL-only leading slash before the native Windows path goes onward.
   const localPath = src.startsWith('file://') ? resolveLocalPath(src, workingDir) : stripWindowsDriveUriSlash(src);
-  return toLocalFileUrl(resolveLocalPath(localPath, workingDir));
+  const resolvedAbs = normalizeResolvedPathSegments(resolveLocalPath(localPath, workingDir));
+  if (origin?.kind === 'ssh' && !isSshRewritableMediaUrl(toLocalFileUrl(resolvedAbs), origin.workdir)) {
+    return undefined;
+  }
+  return toLocalFileUrl(resolvedAbs);
 }

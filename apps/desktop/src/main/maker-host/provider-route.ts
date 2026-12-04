@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { resolveCopilotAccountUrl } from './copilot-account-url.js';
 import { withProviderAppAttribution } from './provider-app-attribution.js';
 /**
@@ -38,11 +39,13 @@ import {
   isCustomRoutedProvider,
 } from '@cindy/model-providers';
 import type { RoutingDecision } from '@cindy/anthropic-compat-proxy';
+import { joinAnthropicMessagesUrl } from '@cindy/responses-anthropic-bridge';
 
 import { getActiveCatalog } from './active-catalog.js';
 import { getAppCapabilities } from '../appCapabilities.js';
 import { sessionModelInterface, assertModelInterfaceAvailable } from './session-model-interface.js';
 import { routeLookupModelId } from './claude-model-id.js';
+import { anthropicCatalogModelIds, isAnthropicWireModel } from './claude-gateway-config.js';
 import { getSessionProvider } from './session-provider-store.js';
 
 /**
@@ -66,6 +69,11 @@ const providerRouteMutationCounts = new Map<string, number>();
 const providerRouteCredentialRevisions = new Map<string, number>();
 let nextProviderRouteCredentialRevision = 1;
 const providerRouteMutationWaiters = new Map<string, Set<() => void>>();
+
+/** Non-sensitive generation for read/validate/commit operations that span awaits. */
+export function getProviderRouteMutationStamp(): string {
+  return `${nextProviderRouteCredentialRevision}:${providerRouteMutationCounts.size}`;
+}
 
 export type ProviderRouteMutationRelease = (() => void) & {
   /** Publish the new non-sensitive route/capability/credential dispatch generation. */
@@ -149,6 +157,18 @@ export function setOAuthTokenReader(reader: OAuthTokenReader): void {
 export function hasCustomProviderKey(providerId: string, agent: AgentKind): boolean {
   if (isProviderRouteMutationInProgress(providerId)) return false;
   return Boolean(customProviderKeyReader(storedCustomProviderId(providerId), agent));
+}
+
+export function matchesCustomProviderBearer(providerId: string, agent: AgentKind, authorization: string | undefined): boolean {
+  if (!authorization || isProviderRouteMutationInProgress(providerId)) return false;
+  const key = customProviderKeyReader(storedCustomProviderId(providerId), agent);
+  return !!key && authorization === `Bearer ${key}`;
+}
+
+/** Main-only comparison of the credential actually read by the route. */
+export function customProviderCredentialFingerprint(providerId: string, agent: AgentKind): string | undefined {
+  const key = customProviderKeyReader(storedCustomProviderId(providerId), agent);
+  return key ? createHash('sha256').update(key).digest('hex') : undefined;
 }
 
 export interface ProviderOAuthTokenReadOptions {
@@ -546,7 +566,7 @@ export function gatewayDefaultRouteDecision(
  * 未声明 = universal(网关 / Anthropic 直连 / 自定义供应商,上游本身能服务任意模型);
  * wireModel 为空 = 控制面请求(如 codex `GET /models`,无 body.model),不受范围限制。
  */
-function routingServesWireModel(
+export function routingServesWireModel(
   routing: RoutingDescriptor,
   wireModel: string | undefined,
 ): boolean {
@@ -623,9 +643,11 @@ export function providerRoutingForModel(
 
 /** Pin only the model transport. Live credentials, provider disable and namespace
  * restrictions still come from the current connection. */
-export function sessionProviderRoutingForModel(sessionId: string, provider: Provider, agent: AgentKind, wireModel?: string): RoutingDescriptor | null {
+export function sessionProviderRoutingForModel(
+  sessionId: string, provider: Provider, agent: AgentKind, wireModel?: string, options?: { readOnly?: boolean },
+): RoutingDescriptor | null {
   const model = provider.models[agent]?.find(m => m.id === wireModel);
-  const selected = model && sessionModelInterface(sessionId, provider.id, agent, model, getActiveCatalog().modelRegistry);
+  const selected = model && sessionModelInterface(sessionId, provider.id, agent, model, getActiveCatalog().modelRegistry, undefined, options);
   const pinned = selected ? { ...provider, models: { ...provider.models,
     [agent]: provider.models[agent]?.map(m => m.id === wireModel ? modelWithInterface(m, selected) : m),
   } } : provider;
@@ -1104,6 +1126,49 @@ function hasImplicitLocalBridgeCandidate(modelId: string, agent: AgentKind): boo
     const wire = implicitBridgeWire(providerRoutingForModel(provider, agent, modelId), agent);
     return wire === 'openai-chat' || wire === 'anthropic-messages' || wire === 'google-generative-ai' || (agent === 'claude-code' && wire === 'openai-responses');
   });
+}
+
+/** #14219: decide on the selected transport, not the connection name or model brand. */
+export function needsClaudeMidConversationSystemFallback(opts: {
+  sessionId?: string;
+  providerId?: string | null;
+  wireModel: string;
+}): boolean | Promise<boolean> {
+  const agent = 'claude-code';
+  const catalog = getActiveCatalog();
+  const boundProvider = opts.providerId === undefined && opts.sessionId
+    ? getSessionProvider(opts.sessionId) : opts.providerId;
+  if (boundProvider) return matchesCommandCodeMessagesRoute(boundProvider, opts.wireModel, opts.sessionId);
+  if (isAnthropicWireModel(opts.wireModel, anthropicCatalogModelIds(catalog))) return false;
+  const model = opts.wireModel.replace(/\[1m\]$/, '');
+  if (!hasImplicitLocalBridgeCandidate(model, agent)) return false;
+  return connectedDefaultProviderForModel(model, agent).then(source =>
+    source.kind === 'provider' && matchesCommandCodeMessagesRoute(source.provider.id, opts.wireModel),
+  );
+}
+
+function matchesCommandCodeMessagesRoute(providerId: string, wireModel: string, sessionId?: string): boolean {
+  const agent = 'claude-code';
+  if (providerId === 'xd' || isProviderRouteMutationInProgress(providerId)) return false;
+  const provider = getActiveCatalog().providers.find(p => p.id === providerId);
+  if (!provider) return false;
+  const modelId = routeLookupModelId(provider, wireModel);
+  const routing = sessionId
+    ? sessionProviderRoutingForModel(sessionId, provider, agent, modelId, { readOnly: true })
+    : providerRoutingForModel(provider, agent, modelId);
+  if (!routing?.upstream || routing.disabled || routing.authStrategy === 'gateway-key'
+    || !routingServesWireModel(routing, modelId) || implicitBridgeWire(routing, agent) !== 'anthropic-messages') {
+    return false;
+  }
+  const model = provider.models[agent]?.find(m => m.id === modelId);
+  const api = model && modelWithInterface(model, routing.modelInterface).api;
+  if (api && api !== 'anthropic-messages') return false;
+  try {
+    const url = new URL(joinAnthropicMessagesUrl(routing.upstream, routing.requestPath ?? '/v1/messages'));
+    return url.origin === 'https://api.commandcode.ai' && url.pathname === '/provider/v1/messages';
+  } catch {
+    return false;
+  }
 }
 
 function uniqueProviderForModel(modelId: string, agent: AgentKind) {

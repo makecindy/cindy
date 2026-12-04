@@ -11,6 +11,8 @@ import {
   subscribeAppShortcuts,
 } from '../lib/appShortcutStore';
 import { isAppInteractionLocked } from '../lib/appInteractionLock';
+import { getTerminalPreferCtrlShortcuts } from '../lib/terminalShortcutPriority';
+import { subscribeForwardedAppShortcut } from '../lib/desktopShortcutCommands';
 
 export interface UseAppShortcutOptions {
   /** false 时不挂监听 (如 BrowserTabBody 仅 active tab 响应)。默认 true。 */
@@ -20,6 +22,28 @@ export interface UseAppShortcutOptions {
    * capture 监听的场景 (缩放键、doc 内查找对全局查找的接管)。默认 false。
    */
   stopImmediate?: boolean;
+  /**
+   * true = 焦点在内置终端 (.xterm) 内时仍响应 Ctrl 组合键（仅用于 Ctrl+` 等显式跳出键）。
+   * 默认 false：开启「内置终端优先接收 Ctrl 快捷键」时，带 Ctrl 的组合键让路给终端 PTY。
+   */
+  allowInTerminal?: boolean;
+  /**
+   * true = 焦点在 CodeMirror 文档编辑器 (.cm-editor) 内时自动让路，保留编辑器自身
+   * 快捷键（如 Alt+↑/↓ 移整行、Mod+/ 切换注释）。默认 false。
+   */
+  yieldToCodeMirror?: boolean;
+}
+
+function isTargetInTerminal(target: EventTarget | null): boolean {
+  if (target instanceof Element && target.closest('.xterm')) return true;
+  const active = typeof document !== 'undefined' ? document.activeElement : null;
+  return Boolean(active instanceof Element && active.closest('.xterm'));
+}
+
+function isTargetInCodeMirror(target: EventTarget | null): boolean {
+  if (target instanceof Element && target.closest('.cm-editor')) return true;
+  const active = typeof document !== 'undefined' ? document.activeElement : null;
+  return Boolean(active instanceof Element && active.closest('.cm-editor'));
 }
 
 /**
@@ -39,7 +63,12 @@ export function useAppShortcut(
   handler: (event: KeyboardEvent) => boolean,
   options: UseAppShortcutOptions = {},
 ): void {
-  const { enabled = true, stopImmediate = false } = options;
+  const {
+    enabled = true,
+    stopImmediate = false,
+    allowInTerminal = false,
+    yieldToCodeMirror = false,
+  } = options;
   const handlerRef = useRef(handler);
   handlerRef.current = handler;
 
@@ -53,7 +82,22 @@ export function useAppShortcut(
       if (document.body.dataset.appShortcutRecording === '1') return;
       const combos = getAppShortcutCombos(id);
       if (combos.length === 0) return;
-      if (!combos.some((combo) => matchesKeyboardEvent(event, combo))) return;
+      const matched = combos.find((combo) => matchesKeyboardEvent(event, combo));
+      if (!matched) return;
+      // 内置终端优先接收 Ctrl 组合键（及非 Meta 修饰键），避免 capture 阶段抢走
+      // Shell / Vim / Tmux 的 Ctrl+B / C / E / K / N / F / R 等原生按键。
+      // macOS 上的 ⌘ 系列（meta=true, ctrl=false）天生不与终端冲突，照常生效。
+      if (
+        !allowInTerminal &&
+        getTerminalPreferCtrlShortcuts() &&
+        (matched.ctrl || !matched.meta) &&
+        isTargetInTerminal(event.target)
+      ) {
+        return;
+      }
+      if (yieldToCodeMirror && isTargetInCodeMirror(event.target)) {
+        return;
+      }
       if (isAppInteractionLocked()) {
         event.preventDefault();
         event.stopPropagation();
@@ -66,8 +110,17 @@ export function useAppShortcut(
       if (stopImmediate) event.stopImmediatePropagation();
     };
     window.addEventListener('keydown', listener, true);
-    return () => window.removeEventListener('keydown', listener, true);
-  }, [id, enabled, stopImmediate]);
+    const unsubscribeForwarded = subscribeForwardedAppShortcut((forwardedId) => {
+      if (forwardedId !== id) return false;
+      if (document.body.dataset.appShortcutRecording === '1') return false;
+      if (isAppInteractionLocked()) return true;
+      return handlerRef.current(new KeyboardEvent('keydown'));
+    });
+    return () => {
+      window.removeEventListener('keydown', listener, true);
+      unsubscribeForwarded();
+    };
+  }, [id, enabled, stopImmediate, allowInTerminal, yieldToCodeMirror]);
 }
 
 /**

@@ -55,6 +55,7 @@ import { useTranslation } from "react-i18next";
 import {
   pinToggleAction,
   statusToggleAction,
+  type SessionOptionsContext,
   type SwipeRowRegistry,
 } from "@/session/swipeRowRegistry";
 import type { RemoteSession } from "@/session/types";
@@ -108,7 +109,7 @@ export interface SessionSwipeControls {
   onTogglePin(session: RemoteSession): void;
   onMarkRead(session: RemoteSession): void;
   onArchive(session: RemoteSession): void;
-  onShowOptions(session: RemoteSession): void;
+  onShowOptions(session: RemoteSession, context?: SessionOptionsContext): void;
   onSnooze?(session: RemoteSession): void;
   /** Inbox: one-tap Done (archives without the automation reminder). */
   onComplete?(session: RemoteSession): void;
@@ -116,6 +117,10 @@ export interface SessionSwipeControls {
 
 export interface SwipeableSessionRowProps {
   inboxMode?: boolean;
+  /** Row sits in the pinned section: its options sheet leaves out the inbox actions. */
+  pinnedSection?: boolean;
+  /** Suppresses the trailing left-swipe panel and full left-swipe trigger (e.g. inbox working section). */
+  hideRightActions?: boolean;
   /** 目标会话:id 作互斥 key,pinnedAt 决定右滑按钮图标(Pin/PinOff)与动作方向。 */
   session: RemoteSession;
   registry: SwipeRowRegistry;
@@ -129,7 +134,7 @@ export interface SwipeableSessionRowProps {
   /** 左滑「归档」按钮 / 左滑全滑(不关行:乐观更新立即把行移出列表,失败由页面层回滚收口)。 */
   onArchive(session: RemoteSession): void;
   /** 左滑「选项」按钮:先关行,再由页面层弹出操作菜单。 */
-  onShowOptions(session: RemoteSession): void;
+  onShowOptions(session: RemoteSession, context?: SessionOptionsContext): void;
   onSnooze?(session: RemoteSession): void;
   /** Inbox: one-tap Done (archives without the automation reminder). */
   onComplete?(session: RemoteSession): void;
@@ -147,12 +152,14 @@ function SwipeableSessionRowInner({
   onSnooze,
   onComplete,
   inboxMode = false,
+  pinnedSection = false,
+  hideRightActions = false,
   testID,
   children,
 }: SwipeableSessionRowProps) {
   const { t } = useTranslation();
   // Inbox: archive becomes a one-tap Done (button and full swipe alike).
-  const completeAction = inboxMode && session.status !== 'archived' && onComplete !== undefined;
+  const completeAction = !hideRightActions && inboxMode && session.status !== 'archived' && onComplete !== undefined;
   const onArchive = completeAction && onComplete !== undefined ? onComplete : onArchiveProp;
   // Project and inbox copies of the same task have independent swipe lifecycles.
   const instanceId = useId();
@@ -173,6 +180,7 @@ function SwipeableSessionRowInner({
   // 供松手回调(handleWillOpen)同步读取当前位移做全滑判定。
   const translationRef = useRef<SharedValue<number> | null>(null);
   const previousRowKeyRef = useRef(rowKey);
+  const previousHideRightActionsRef = useRef(hideRightActions);
 
   // Project child windowing reuses a small pool of native swipe rows. When a
   // slot starts representing another session, clear the previous gesture
@@ -186,6 +194,13 @@ function SwipeableSessionRowInner({
     // SharedValue: reset() clears the position, not the SharedValue identity.
     previousRowKeyRef.current = rowKey;
   }, [rowKey]);
+
+  useEffect(() => {
+    if (!previousHideRightActionsRef.current && hideRightActions) {
+      methodsRef.current?.close();
+    }
+    previousHideRightActionsRef.current = hideRightActions;
+  }, [hideRightActions]);
 
   // 行卸载(归档/删除后随数据消失、列表虚拟化回收)时注销;registry 内部只清
   // 「当前记录仍是自己」的条目,不会误伤已经接管的新行。
@@ -202,9 +217,9 @@ function SwipeableSessionRowInner({
 
   // RNGH rebuilds its serialized worklet graph when these JS callbacks change.
   // Row refreshes and rotation only update the action's committed inputs.
-  const gestureInputs = useRef({ registry, rowKey, fullSwipeThreshold, onMarkRead, onArchive, session });
+  const gestureInputs = useRef({ registry, rowKey, fullSwipeThreshold, onMarkRead, onArchive, session, hideRightActions });
   useLayoutEffect(() => {
-    gestureInputs.current = { registry, rowKey, fullSwipeThreshold, onMarkRead, onArchive, session };
+    gestureInputs.current = { registry, rowKey, fullSwipeThreshold, onMarkRead, onArchive, session, hideRightActions };
   });
   const handleOpenStartDrag = useCallback(() => {
     const { registry, rowKey } = gestureInputs.current;
@@ -222,7 +237,7 @@ function SwipeableSessionRowInner({
   // direction 语义:RIGHT = 右滑(露出左面板/置顶),LEFT = 左滑(露出右面板/归档)。
   const handleWillOpen = useCallback(
     (direction: (typeof SwipeDirection)[keyof typeof SwipeDirection]) => {
-      const { fullSwipeThreshold, onMarkRead, onArchive, session } = gestureInputs.current;
+      const { fullSwipeThreshold, onMarkRead, onArchive, session, hideRightActions } = gestureInputs.current;
       const translation = translationRef.current;
       if (!translation) return;
       if (direction === SwipeDirection.RIGHT) {
@@ -233,6 +248,7 @@ function SwipeableSessionRowInner({
         }
         return;
       }
+      if (hideRightActions) return;
       if (-translation.value >= fullSwipeThreshold) {
         // 归档刻意不先关:乐观更新立即把行移出列表(卸载即收行);失败由页面层回滚 + Alert 收口。
         onArchive(session);
@@ -251,15 +267,16 @@ function SwipeableSessionRowInner({
     onTogglePin(session);
   }, [close, onTogglePin, session]);
 
-  const snoozeAction = inboxMode && !session.pinnedAt && session.status !== 'archived' && !!onSnooze;
+  const snoozeAction = !hideRightActions && inboxMode && session.status !== 'archived' && !!onSnooze;
   const secondaryLabel = snoozeAction
     ? t(taskSnoozeUntil(session) > Date.now() ? 'devices.list.menu.inbox.wake' : 'devices.list.menu.inbox.snooze')
     : t('session.row.moreOptions');
   const handleOptionsPress = useCallback(() => {
     close();
     if (snoozeAction) onSnooze?.(session);
+    else if (pinnedSection) onShowOptions(session, { pinnedSection: true });
     else onShowOptions(session);
-  }, [close, onShowOptions, onSnooze, snoozeAction, session]);
+  }, [close, onShowOptions, onSnooze, pinnedSection, snoozeAction, session]);
 
   const handleArchivePress = useCallback(() => {
     onArchive(session);
@@ -340,7 +357,7 @@ function SwipeableSessionRowInner({
       onSwipeableOpenStartDrag={handleOpenStartDrag}
       onSwipeableWillOpen={handleWillOpen}
       renderLeftActions={renderLeftActions}
-      renderRightActions={renderRightActions}
+      renderRightActions={hideRightActions ? undefined : renderRightActions}
       testID={testID}
     >
       <View onLayout={onRowLayout}>{children}</View>

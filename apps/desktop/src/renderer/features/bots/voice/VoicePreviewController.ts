@@ -1,6 +1,6 @@
 import type {
   VoiceConversationApi,
-  VoiceConversationSelection,
+  VoicePreviewSelection,
 } from '@/../shared/voiceConversation';
 import { extractIpcError } from '@/utils/ipcError';
 import type { SpeechPlayer } from './PcmSpeechPlayer';
@@ -18,8 +18,8 @@ export class VoicePreviewController {
   constructor(
     private readonly deps: {
       api: Pick<VoiceConversationApi, 'preview' | 'readPreview' | 'stopPreview'>;
-      botId: string;
-      sessionId: string;
+      botId?: string;
+      sessionId?: string;
       player(): SpeechPlayer;
     },
   ) {}
@@ -47,7 +47,7 @@ export class VoicePreviewController {
     return this.stopping;
   }
 
-  async start(selection: VoiceConversationSelection, text: string): Promise<void> {
+  async start(selection: VoicePreviewSelection, text: string): Promise<void> {
     const stopped = this.stop();
     const generation = this.generation;
     const id = crypto.randomUUID();
@@ -67,8 +67,8 @@ export class VoicePreviewController {
       const audio = await this.deps.api.preview({
         ...selection,
         previewId: id,
-        botId: this.deps.botId,
-        sessionId: this.deps.sessionId,
+        ...(this.deps.botId ? { botId: this.deps.botId } : {}),
+        ...(this.deps.sessionId ? { sessionId: this.deps.sessionId } : {}),
         text,
       });
       if (generation !== this.generation) return;

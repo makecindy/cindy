@@ -74,6 +74,8 @@ export interface BrowserExtensionSlotDeps {
   policyDir(): string;
   /** 当前数据所有者标识;变化时所有桥接重建(配对不跨账号)。 */
   ownerScopeKey(): string;
+  /** 用户在浏览器操作标记上点击「查看任务」时聚焦 Cindy 主窗口并打开该任务。 */
+  onOpenTask?(taskId: string): boolean | Promise<boolean>;
   createBridge?(options: BrowserExtensionBridgeOptions): BrowserExtensionBridge;
   createNativeBinding?(options: NativeBindingOptions): NativeBinding;
   now?(): number;
@@ -249,6 +251,7 @@ export class GhostBrowserExtensionSlot {
       extensionIds: needs.extensionIds,
       ...(native ? { nativeToken: native.token } : {}),
       onRelay: (notice) => void this.relay(instanceId, notice),
+      ...(this.deps.onOpenTask ? { onOpenTask: (taskId) => this.deps.onOpenTask!(taskId) } : {}),
       ...(this.deps.now ? { now: this.deps.now } : {}),
       ...(this.deps.log ? { log: this.deps.log } : {}),
     });
@@ -326,6 +329,8 @@ export class GhostBrowserExtensionSlot {
     clearTimeout(entry.nativeRetryTimer);
     entry.nativeRetryTimer = undefined;
     if (result.ok) {
+      if (entry.nativeFailureReason)
+        this.deps.log?.info('browser extension native binding restored', { instanceId: entry.instanceId });
       entry.nativeFailures = 0;
       entry.nativeRetryAt = undefined;
       entry.nativeRetryBlocked = false;
@@ -534,10 +539,13 @@ export class GhostBrowserExtensionSlot {
             return fail('HOST_NOT_READY', '浏览器扩展桥接已重建;稍后重试');
           const status = await entry.bridge.status();
           if (!status.ok) return { ...status, errorCode: 'HOST_NOT_READY' };
+          const nativeBinding = entry.native?.status() ?? 'unavailable';
           return {
             ...status,
             host: true,
-            nativeBinding: entry.native ? entry.native.status() : 'unavailable',
+            nativeBinding,
+            ...(nativeBinding === 'unavailable' && entry.nativeFailureReason
+              ? { nativeBindingReason: entry.nativeFailureReason } : {}),
           };
         }
         case 'act':

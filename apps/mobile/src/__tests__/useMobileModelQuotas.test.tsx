@@ -27,6 +27,13 @@ vi.mock("react-native", () => ({
   },
 }));
 vi.mock("@/device-link/DeviceLinkContext", () => ({ useDeviceLink: () => h, subscribeRemoteSubscriptionAccountsChanged: (cb: (device: string) => void) => { h.changed.add(cb); return () => h.changed.delete(cb); } }));
+import { setMobileAuthOwner } from "@/auth/authOwnerGeneration";
+import type { MobilePluginEngine } from "@/session/pluginEngines";
+vi.mock('@/device-link/useMobileMakerTransport', () => ({ useMobileMakerTransport: () => null }));
+import type { RemoteSession } from '@/session/types';
+import { useSessionMixedBalance } from '@/session/useSessionMixedBalance';
+import { mixedBalanceKeyOfSourceRoute, routeQuotaReadingKey } from '@/session/mobileMixedBalance';
+import { useMixedBalanceSnapshot, useMobileMixedBalances } from '@/session/useMobileMixedBalances';
 import { useMobileModelQuotas } from "@/session/useMobileModelQuotas";
 import {
   mobileWeeklyQuota,
@@ -40,12 +47,14 @@ const providers = [
 let root: Root;
 let view: ReturnType<typeof useMobileModelQuotas>;
 let renders: number;
-function Probe({ sources = providers, remoteCatalogs = [], taskId }: {
+function Probe({ sources = providers, remoteCatalogs = [], taskId, pluginEngines, visible = true }: {
   sources?: ProviderView[];
   remoteCatalogs?: { deviceId: string; providers: ProviderView[] }[];
   taskId?: string;
+  pluginEngines?: MobilePluginEngine[];
+  visible?: boolean;
 }) {
-  view = useMobileModelQuotas('["account","host"]', true, sources, remoteCatalogs, taskId);
+  view = useMobileModelQuotas('["account","host"]', visible, sources, remoteCatalogs, taskId, pluginEngines);
   renders++;
   return null;
 }
@@ -250,4 +259,335 @@ it("reads an independent subscription's account pool, not the default login", as
   expect(h.invoke).toHaveBeenCalledWith('host', 'maker:subscription-accounts', [{ action: 'read', providerId: 'openai-sub-second' }]);
   expect(h.invoke).toHaveBeenCalledTimes(1);
   expect(view.quotas['openai-sub-second']).toMatchObject({ accountIdentity: 'second@example.test', remaining: 80 });
+});
+
+// Unit: useMobileModelQuotas must read account usage for selectable plugin engines with
+// reportsUsage=true and ignore engines that do not report usage or are unavailable.
+it("reads usage for selectable reporting plugin engines through the shared usage channel", async () => {
+  setMobileAuthOwner("plugin-quota-acct");
+  const updatedAt = 1_700_000_000_000;
+  h.invoke.mockImplementation(async (_device, channel, args) => {
+    if (channel === "maker:get-plugin-engine-usage" && args?.[0] === "dsh:dsh") {
+      return { updatedAt, windows: [{ label: "Weekly", remainingPercent: 75, resetsAt: updatedAt + 3_600_000 }] };
+    }
+    return null;
+  });
+  const engines: MobilePluginEngine[] = [
+    {
+      key: "dsh:dsh",
+      providerId: "acp-plugin:dsh:dsh",
+      name: "DeepSeek Harness",
+      reportsUsage: true,
+      availability: { state: "available" },
+      models: [],
+      permissionModes: [],
+      defaultPermissionMode: "ask",
+    },
+    {
+      key: "off:cli",
+      providerId: "acp-plugin:off:cli",
+      name: "Silent CLI",
+      availability: { state: "available" },
+      models: [],
+      permissionModes: [],
+      defaultPermissionMode: "ask",
+    },
+    {
+      key: "down:cli",
+      providerId: "acp-plugin:down:cli",
+      name: "Down CLI",
+      reportsUsage: true,
+      availability: { state: "unavailable" },
+      models: [],
+      permissionModes: [],
+      defaultPermissionMode: "ask",
+    },
+  ];
+  await act(async () => {
+    root.render(createElement(Probe, { sources: [], pluginEngines: engines }));
+  });
+  expect(h.invoke).toHaveBeenCalledTimes(1);
+  expect(h.invoke).toHaveBeenCalledWith("host", "maker:get-plugin-engine-usage", ["dsh:dsh"]);
+  expect(view.pluginEngineQuotas["acp-plugin:dsh:dsh"]).toMatchObject({
+    updatedAt,
+    windows: [{ label: "Weekly", remainingPercent: 75 }],
+  });
+  expect(view.pluginEngineQuotas["acp-plugin:off:cli"]).toBeUndefined();
+  expect(view.pluginEngineQuotas["acp-plugin:down:cli"]).toBeUndefined();
+});
+
+// Regression (#12247 review): on a computer with no built-in subscription sources, plugin engine
+// windows must still drive the local display clock while visible and refresh `now` on reopen.
+it("advances display clock for plugin-only computers and refreshes now on reopen without extra reads", async () => {
+  vi.useFakeTimers();
+  const baseNow = new Date("2026-11-23T10:00:00.000Z").getTime();
+  vi.setSystemTime(baseNow);
+  setMobileAuthOwner("plugin-clock-acct");
+  h.invoke.mockImplementation(async (_device, channel, args) => {
+    if (channel === "maker:get-plugin-engine-usage" && args?.[0] === "clock:dsh") {
+      return {
+        updatedAt: baseNow,
+        windows: [{ label: "Short", remainingPercent: 20, resetsAt: baseNow + 90_000 }],
+      };
+    }
+    return null;
+  });
+  const engines: MobilePluginEngine[] = [
+    {
+      key: "clock:dsh",
+      providerId: "acp-plugin:clock:dsh",
+      name: "Clock Harness",
+      reportsUsage: true,
+      availability: { state: "available" },
+      models: [],
+      permissionModes: [],
+      defaultPermissionMode: "ask",
+    },
+  ];
+  try {
+    await act(async () => {
+      root.render(createElement(Probe, { sources: [], visible: true, pluginEngines: engines }));
+    });
+    expect(view.now).toBe(baseNow);
+    expect(h.invoke).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      vi.advanceTimersByTime(95_000);
+    });
+    expect(view.now).toBeGreaterThanOrEqual(baseNow + 90_000);
+    expect(h.invoke).toHaveBeenCalledTimes(1);
+
+    // Hide the picker for an hour: clock stops while hidden, then refreshes immediately on reopen.
+    await act(async () => {
+      root.render(createElement(Probe, { sources: [], visible: false, pluginEngines: engines }));
+    });
+    const hiddenAt = view.now;
+    await act(async () => {
+      vi.advanceTimersByTime(3_600_000);
+    });
+    expect(view.now).toBe(hiddenAt);
+
+    await act(async () => {
+      root.render(createElement(Probe, { sources: [], visible: true, pluginEngines: engines }));
+    });
+    expect(view.now).toBeGreaterThanOrEqual(hiddenAt + 3_600_000);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+// Regression (#12247 review P1): when no plugin engines report usage (or while loading),
+// useMobilePluginEngineQuotas must return a stable empty reference so the visibility effect
+// never triggers a render -> setNow -> render feedback loop.
+it("keeps a stable empty pluginEngineQuotas reference and does not loop renders when no plugin reports usage", async () => {
+  setMobileAuthOwner("no-plugin-acct");
+  await act(async () => {
+    root.render(createElement(Probe, { sources: [], visible: true, pluginEngines: [] }));
+  });
+  const firstRef = view.pluginEngineQuotas;
+  const countAfterMount = renders;
+  // Advance time across several milliseconds and re-render with equivalent props: reference stays stable.
+  vi.advanceTimersByTime(5);
+  await act(async () => {
+    root.render(createElement(Probe, { sources: [], visible: true, pluginEngines: [] }));
+  });
+  expect(view.pluginEngineQuotas).toBe(firstRef);
+  expect(renders).toBe(countAfterMount + 1);
+  // No pending timers or extra effect-driven renders.
+  await act(async () => {
+    vi.advanceTimersByTime(5_000);
+  });
+  expect(renders).toBe(countAfterMount + 1);
+});
+
+// Regression (#13331 review P2): maker:model-catalog:read strips reportsUsage from all remote
+// plugin engines. Same-account remote computers must check their direct plugin-engine catalogue
+// once and fetch usage directly when reportsUsage=true; shares must never be queried.
+it("discovers reportsUsage directly for same-account remote plugin engines while keeping shares disabled", async () => {
+  setMobileAuthOwner("remote-plugin-quota-acct");
+  const updatedAt = 1_700_000_000_000;
+  h.invoke.mockImplementation(async (device, channel, args) => {
+    if (device === "studio-quota" && channel === "maker:list-plugin-engines") {
+      return [
+        {
+          key: "dsh:dsh",
+          providerId: "acp-plugin:dsh:dsh",
+          name: "DeepSeek Harness",
+          reportsUsage: true,
+          availability: { state: "available" },
+          models: [],
+          permissionModes: [],
+          defaultPermissionMode: "ask",
+        },
+        {
+          key: "silent:cli",
+          providerId: "acp-plugin:silent:cli",
+          name: "Silent CLI",
+          availability: { state: "available" },
+          models: [],
+          permissionModes: [],
+          defaultPermissionMode: "ask",
+        },
+      ];
+    }
+    if (device === "studio-quota" && channel === "maker:get-plugin-engine-usage" && args?.[0] === "dsh:dsh") {
+      return {
+        updatedAt,
+        windows: [{ label: "Weekly", remainingPercent: 64, resetsAt: updatedAt + 3_600_000 }],
+      };
+    }
+    return null;
+  });
+  // Remote entries come from maker:model-catalog:read with reportsUsage stripped.
+  const remoteEngines: MobilePluginEngine[] = [
+    {
+      key: "dsh:dsh",
+      providerId: "acp-plugin:dsh:dsh",
+      deviceId: "studio-quota",
+      deviceName: "Studio",
+      name: "DeepSeek Harness",
+      availability: { state: "available" },
+      models: [],
+      permissionModes: [],
+      defaultPermissionMode: "ask",
+    },
+    {
+      key: "silent:cli",
+      providerId: "acp-plugin:silent:cli",
+      deviceId: "studio-quota",
+      deviceName: "Studio",
+      name: "Silent CLI",
+      availability: { state: "available" },
+      models: [],
+      permissionModes: [],
+      defaultPermissionMode: "ask",
+    },
+    {
+      key: "dsh:dsh",
+      providerId: "acp-plugin:dsh:dsh",
+      deviceId: "share:alice-1",
+      deviceName: "Alice Share",
+      name: "DeepSeek Harness",
+      availability: { state: "available" },
+      models: [],
+      permissionModes: [],
+      defaultPermissionMode: "ask",
+    },
+  ];
+  await act(async () => {
+    root.render(createElement(Probe, { sources: [], visible: true, pluginEngines: remoteEngines }));
+  });
+  expect(h.invoke).toHaveBeenCalledWith("studio-quota", "maker:list-plugin-engines", []);
+  expect(h.invoke).toHaveBeenCalledWith("studio-quota", "maker:get-plugin-engine-usage", ["dsh:dsh"]);
+  expect(h.invoke.mock.calls.some(([device]) => device === "share:alice-1")).toBe(false);
+  expect(h.invoke.mock.calls.some(([, channel, args]) => channel === "maker:get-plugin-engine-usage" && args?.[0] === "silent:cli")).toBe(false);
+  expect(view.pluginEngineQuotas["studio-quota\nacp-plugin:dsh:dsh"]).toMatchObject({
+    updatedAt,
+    windows: [{ label: "Weekly", remainingPercent: 64 }],
+  });
+  expect(view.pluginEngineQuotas["share:alice-1\nacp-plugin:dsh:dsh"]).toBeUndefined();
+});
+
+// Real shared hook for the picker and the task menu. A covered reading must survive the
+// shorter window's reset without another Device Link request or an unrelated UI update.
+it('expires fallback quotas while open and stops local expiry work while hidden', async () => {
+  const engine = 'acp-plugin:antigravity:agy';
+  const share = 'share:abc';
+  const key = routeQuotaReadingKey(share, engine, 'a', 'opus');
+  const providerKey = routeQuotaReadingKey(share, engine);
+  const otherKey = routeQuotaReadingKey(share, engine, 'b', 'gemini');
+  h.invoke.mockResolvedValue({ trace: [
+    { agentDeviceId: share, providerId: engine, accountId: 'a', model: 'opus', quota: { usedPercent: 100, resetAtMs: 1_000 } },
+    { agentDeviceId: share, providerId: engine, accountId: 'a', model: 'opus', quota: { usedPercent: 40, resetAtMs: 2_000 } },
+    { agentDeviceId: share, providerId: engine, accountId: 'b', model: 'gemini', quota: { usedPercent: 10 } },
+    { providerId: 'anthropic', model: 'sonnet', quota: { usedPercent: 20, resetAtMs: 3_000 } },
+  ] });
+  let readings: ReadonlyMap<string, number> = new Map();
+  function Fallback({ visible }: { visible: boolean }) {
+    readings = useMixedBalanceSnapshot('host', ['route:opus'], visible, (_now, value) => ({ value, nextResetAtMs: null })) ?? new Map();
+    return null;
+  }
+  await act(async () => root.render(createElement(Fallback, { visible: true })));
+  expect([readings.get(key), readings.get(providerKey), readings.get(otherKey)]).toEqual([0, 0, 90]);
+  await advance(1_000);
+  expect([readings.get(key), readings.get(providerKey), readings.get(otherKey)]).toEqual([60, 60, 90]);
+  await advance(1_000);
+  expect([readings.get(key), readings.get(providerKey), readings.get(otherKey)]).toEqual([undefined, 90, 90]);
+  expect(h.invoke).toHaveBeenCalledTimes(1);
+
+  expect(vi.getTimerCount()).toBe(1);
+  await act(async () => root.render(createElement(Fallback, { visible: false })));
+  expect(readings.size).toBe(0);
+  expect(vi.getTimerCount()).toBe(0);
+  await advance(30_000);
+  expect(h.invoke).toHaveBeenCalledTimes(1);
+});
+
+// Regression: the task's readable accounts need to expire even without fallback probes;
+// the picker must use both sources' deadlines when a route combines those accounts with a share.
+it.each(['task menu', 'picker'] as const)('updates mixed balance windows in an open %s without new host reads', async (surface) => {
+  const share = 'share:abc';
+  const routeId = 'auto:anthropic';
+  const pool = { providerId: 'anthropic', accounts: [
+    { id: 'a', usage: { claude: {
+      fiveHour: { utilization: 100, resetsAt: 1 },
+      sevenDay: { utilization: 20, resetsAt: 10 },
+      scoped: [{ modelId: 'claude-opus', utilization: 10, resetsAt: 2 }],
+    } } },
+    { id: 'b', usage: { claude: {
+      fiveHour: { utilization: 40, resetsAt: 10 },
+      sevenDay: { utilization: 40, resetsAt: 86_410 },
+    } } },
+  ] };
+  const payload = {
+    groups: [],
+    expandedRoutes: [{
+      id: 'expanded:opus', name: 'Opus', parent: { id: routeId, name: 'Claude' },
+      candidates: [{ agentKind: 'cc' as const, providerId: 'anthropic', agentDeviceId: share, model: 'claude-opus' }],
+    }],
+    sourceRoutes: [{ id: routeId, name: 'Claude', sources: [
+      { providerId: 'anthropic' }, { providerId: 'anthropic', agentDeviceId: share },
+    ] }],
+  };
+  const session = { deviceLinkDeviceId: 'host', providerId: 'anthropic', model: 'claude-opus', agentKind: 'cc' } as RemoteSession;
+  h.invoke.mockImplementation(async (_device, channel) => channel === 'maker:subscription-accounts' ? pool : { trace: [
+    { providerId: 'anthropic', agentDeviceId: share, quota: { usedPercent: 20, resetAtMs: 3_000 } },
+  ] });
+  let balance: ReturnType<typeof useSessionMixedBalance>;
+  const labels = { remoteProvider: (name: string) => name, account: String };
+  const poolOf = (deviceId: string | null) => deviceId ? undefined : pool;
+  function Task() {
+    balance = useSessionMixedBalance(session, true, labels);
+    return null;
+  }
+  function Picker() {
+    balance = useMobileMixedBalances({
+      deviceId: 'host', visible: true, payload, localProviderIds: ['anthropic'], poolsReady: true, poolOf,
+      memberName: (_, name) => name, candidateName: (candidate) => candidate.model, accountName: String,
+    }).get(mixedBalanceKeyOfSourceRoute(routeId)) ?? null;
+    return null;
+  }
+  const isTask = surface === 'task menu';
+  await act(async () => root.render(createElement(isTask ? Task : Picker)));
+  expect(balance!).toMatchObject({ left: isTask ? 30 : 55, expiring: [{ resetsAt: 2 }] });
+  expect(vi.getTimerCount()).toBe(1);
+  expect(h.invoke.mock.calls.map(([, channel]) => channel)).toEqual([isTask ? 'maker:subscription-accounts' : 'model-groups:resolve']);
+  await advance(1_000);
+  expect(balance!).toMatchObject({ left: isTask ? 70 : 75, expiring: [{ resetsAt: 2 }] });
+  await advance(1_000);
+  expect(balance!).toMatchObject({ left: isTask ? 70 : 75, expiring: [{ resetsAt: 10 }] });
+  await advance(1_000);
+  expect(balance!.left).toBe(70);
+  await advance(7_000);
+  expect(balance!.expiring).toEqual([expect.objectContaining({ resetsAt: 86_410, level: 'warn' })]);
+  await advance(18 * 3_600_000);
+  expect(balance!.expiring).toEqual([expect.objectContaining({ resetsAt: 86_410, level: 'crit' })]);
+  h.app = 'background';
+  await act(async () => { for (const listener of h.listeners) listener(h.app); });
+  expect(vi.getTimerCount()).toBe(0);
+  await advance(6 * 3_600_000);
+  expect(h.invoke).toHaveBeenCalledTimes(1);
+  h.app = 'active';
+  await act(async () => { for (const listener of h.listeners) listener(h.app); });
+  expect(balance!).toBeNull();
 });

@@ -8,12 +8,13 @@ import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { makerChatStore, type ChatMessage } from '@/lib/makerChatStore';
-import { aroundMessagesByClientIdFor } from '@/lib/makerTransport';
+import { aroundClientId } from '@/lib/messageService';
 import { extractIpcError } from '@/utils/ipcError';
 import { createCoalescedRefresh } from '@/lib/coalescedRefresh';
 import { isWindowHidden } from '@/lib/hiddenAnimationGate';
+import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { parseUserContent } from '@/lib/imageRef';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { CCAgentSessionView } from '@/features/cc-agent/CCAgentSessionView';
 import type { ComposerBotMention } from '@/lib/fileTypes';
 import type { BotChatIdentity } from './BotSessionContentHeader';
@@ -42,7 +43,7 @@ function rootAttachments(root: RootMessage): BotGroupAttachment[] {
 }
 
 /** Resolve the exact root even when restoring an older topic outside the main chat window. */
-function useRootMessage(rootSessionId: string, rootClientId: string) {
+function useRootMessage(rootSessionId: string, rootClientId: string, visible: boolean) {
   const snapshot = useSyncExternalStore(
     (listener) => makerChatStore.subscribe(rootSessionId, listener),
     () => makerChatStore.getSnapshot(rootSessionId),
@@ -54,11 +55,16 @@ function useRootMessage(rootSessionId: string, rootClientId: string) {
     () => makerChatStore.getMessageHistoryEpoch(rootSessionId),
   );
   const message = snapshot?.messages?.find((row) => row.clientId === rootClientId);
-  const owner = getDataOwnerGeneration();
+  const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   // Keep the existing coordinator across history epochs, not across roots/owners.
   const refresh = useMemo(() => createCoalescedRefresh<void>(), [rootSessionId, rootClientId, owner]);
   const [loaded, setLoaded] = useState<(RootMessage & { sessionId: string;
     owner: ReturnType<typeof getDataOwnerGeneration>; historyEpoch: number }) | null>(null);
+  // Visibility changes wake the existing read lifecycle without forgetting a settled
+  // result (including NOT_FOUND) or replacing its in-flight coordinator.
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
+  const loadVisibleRoot = useRef<() => void>(() => {});
   useEffect(() => {
     if (message) return;
     let cancelled = false;
@@ -67,7 +73,7 @@ function useRootMessage(rootSessionId: string, rootClientId: string) {
     let windowHidden = isWindowHidden();
     // Invalidate display immediately, but let the coordinator finish the active
     // read before the latest epoch. Recheck visibility/lifecycle at actual start.
-    const canRead = () => !cancelled && !windowHidden && document.visibilityState !== 'hidden'
+    const canRead = () => visibleRef.current && !cancelled && !windowHidden && document.visibilityState !== 'hidden'
       && isDataOwnerGenerationCurrent(owner)
       && makerChatStore.getMessageHistoryEpoch(rootSessionId) === historyEpoch;
     const load = () => {
@@ -75,7 +81,7 @@ function useRootMessage(rootSessionId: string, rootClientId: string) {
       readState = 'scheduled';
       void refresh(async () => {
         if (!canRead()) { readState = 'idle'; return; }
-        const rows = await aroundMessagesByClientIdFor(rootSessionId, rootClientId, { radius: 0 }).catch(error => {
+        const rows = await aroundClientId(rootSessionId, rootClientId, { radius: 0 }).catch(error => {
           // The exact-anchor IPC reports deleted/rewound roots as NOT_FOUND, not [].
           // Normalize absence at the read boundary; only real failures remain retryable.
           if (extractIpcError(error)?.code === 'NOT_FOUND') return [];
@@ -99,6 +105,7 @@ function useRootMessage(rootSessionId: string, rootClientId: string) {
         readState = 'idle';
       });
     };
+    loadVisibleRoot.current = load;
     document.addEventListener('visibilitychange', load);
     const offHidden = window.electronAPI?.onWindowHiddenChange?.(hidden => {
       windowHidden = hidden;
@@ -107,10 +114,12 @@ function useRootMessage(rootSessionId: string, rootClientId: string) {
     load();
     return () => {
       cancelled = true;
+      loadVisibleRoot.current = () => {};
       document.removeEventListener('visibilitychange', load);
       offHidden?.();
     };
   }, [message, rootClientId, rootSessionId, historyEpoch, owner, refresh]);
+  useEffect(() => { if (visible) loadVisibleRoot.current(); }, [visible]);
   if (message) return message.role === 'user' || message.role === 'assistant' ? message : null;
   return loaded?.sessionId === rootSessionId && loaded.clientId === rootClientId
     && loaded.historyEpoch === historyEpoch
@@ -126,7 +135,7 @@ export type BotDmThreadPanelState =
  * The topic beside the private chat: its root message on top, then the topic's own task view.
  * Read while open — the newest companion reply in it counts as seen.
  */
-export function BotDmThreadPanel({ bot, rootSessionId, rootClientId, state, mentions, lastAssistantAt, replyCount, onRetry, onClose, resize }: {
+export function BotDmThreadPanel({ bot, rootSessionId, rootClientId, state, mentions, lastAssistantAt, replyCount, onRetry, onClose, resize, embedded = false, visible = true }: {
   bot: BotChatIdentity;
   rootSessionId: string;
   rootClientId: string;
@@ -139,16 +148,19 @@ export function BotDmThreadPanel({ bot, rootSessionId, rootClientId, state, ment
   onClose: () => void;
   /** Drag and arrow-key sizing supplied by the host, shared with group topics. */
   resize?: ThreadPanelResize;
+  embedded?: boolean;
+  /** False when hosted in a background or collapsed RightSidebar tab so unread dots are not silently cleared. */
+  visible?: boolean;
 }) {
   const { t, i18n } = useTranslation();
   const pluginUi = usePluginUiMessageCandidates();
-  const root = useRootMessage(rootSessionId, rootClientId);
+  const root = useRootMessage(rootSessionId, rootClientId, visible);
   const panelRef = useRef<HTMLElement>(null);
   const threadSessionId = state.kind === 'ready' ? state.sessionId : null;
 
-  // Seen only while the window shows it: a reply that arrived while hidden is read on return.
+  // Seen only while the window AND tab actually show it: a reply that arrived while hidden is read on return.
   useEffect(() => {
-    if (!threadSessionId) return;
+    if (!threadSessionId || !visible) return;
     const markRead = () => {
       if (document.visibilityState !== 'visible') return;
       markBotRead(botDmThreadReadKey(threadSessionId), Math.max(Date.now(), lastAssistantAt ?? 0));
@@ -160,7 +172,7 @@ export function BotDmThreadPanel({ bot, rootSessionId, rootClientId, state, ment
       document.removeEventListener('visibilitychange', markRead);
       window.removeEventListener('focus', markRead);
     };
-  }, [lastAssistantAt, threadSessionId]);
+  }, [lastAssistantAt, threadSessionId, visible]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -206,7 +218,7 @@ export function BotDmThreadPanel({ bot, rootSessionId, rootClientId, state, ment
       )}
   </ThreadPanelRoot>;
   return (
-    <ThreadPanel panelRef={panelRef} rootClientId={rootClientId} onClose={onClose} resize={resize}>
+    <ThreadPanel embedded={embedded} panelRef={panelRef} rootClientId={rootClientId} onClose={onClose} resize={resize}>
       <div className="flex min-h-0 flex-1 flex-col">
         {state.kind === 'ready' ? (
           <CCAgentSessionView
@@ -215,8 +227,9 @@ export function BotDmThreadPanel({ bot, rootSessionId, rootClientId, state, ment
             messageStreamHeader={threadRoot}
             compact
             compactToolbar
-            focusComposerOnOpen
-            viewVisible
+            hideRuntimeControls={isSidebarWindow()}
+            focusComposerOnOpen={visible}
+            viewVisible={visible}
             navigationMode="sidebar-embedded"
             sidebarTargetSessionId={rootSessionId}
             botIdentity={{ ...bot, sessionId: state.sessionId }}

@@ -59,6 +59,8 @@ export interface ChannelGroupContextArgs {
   replyMessageId?: string;
   reservedChars?: number;
   reservedMessages?: number;
+  /** Host runtimes do not expose the desktop-only group history MCP. */
+  historyMediaToolsAvailable?: boolean;
 }
 
 export interface ChannelGroupWindow {
@@ -132,6 +134,7 @@ export function createChannelGroupWindow(options: {
         replyMessageId: args.replyMessageId,
         reservedChars: args.reservedChars,
         reservedMessages: args.reservedMessages,
+        historyMediaToolsAvailable: args.historyMediaToolsAvailable,
         neutralize: neutralizeFenceTags,
         log,
       });

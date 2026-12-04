@@ -2,6 +2,8 @@
 
 > 迁自 `DESIGN.md` §14.5，规范效力不变。文中未注明文档的 `§N` 均指 [DESIGN.md](./DESIGN.md)。
 > 其中「不变量清单」和「第二次检查点」是工程约束，不是视觉规则。
+> **读取时机**：改动聊天正文里链接、文件路径与引用的显示、可点判定或点击行为之前
+> **适用路径**：`apps/desktop/src/renderer/components/chat/MarkdownRenderer.tsx`、`apps/desktop/src/renderer/components/chat/remarkLocalPathLinks.ts`、`apps/desktop/src/renderer/components/chat/linkInteraction.ts`、`apps/desktop/src/renderer/components/chat/InlineReferenceChip.tsx`、`apps/desktop/src/renderer/lib/markdownTarget.ts`、`apps/desktop/src/renderer/lib/remoteFileOpen.ts`、`apps/mobile/src/session/MessageRenderer.tsx`、`apps/mobile/src/session/chatPathCandidate.ts`、`apps/mobile/src/session/messageMarkdown.ts`、`apps/mobile/src/session/selectableMarkdownHtml.ts`、`apps/mobile/src/session/remotePathVerdict.ts`
 
 ### 14.5 聊天正文的可点性信号(Clickability in message bodies)
 

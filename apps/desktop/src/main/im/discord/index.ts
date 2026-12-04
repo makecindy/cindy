@@ -1,34 +1,38 @@
 /**
  * main/im/discord/index.ts
  * ---------------------------------------------------------------------------
- * Wire the Discord IM channel up to the shared orchestrator. 设置页那份个人 bot 与
- * 伙伴自有连接都走这里: 后者每条连接一份传输层实例, 带 `instanceKey` 与
- * `companionBotId`, 且不注册设置卡的 session-auth IPC。
+ * Wire personal and companion Discord connections to the shared orchestrator.
  */
 
 import type { DiscordIM } from '@cindy/im';
 
+import { IM_DEFAULT_EFFORT_OVERRIDES, IM_DEFAULT_SETTINGS } from '../../../shared/imDefaultSettings.js';
 import { createImOrchestrator, type ImOrchestrator } from '../shared/orchestrator';
 import type { ImOrchestratorConfig } from '../shared/types';
-import { buildDiscordAdapter } from './adapter';
-import { registerDiscordSessionAuthIpc } from './sessionAuth';
+import { buildDiscordAdapterCore, type DiscordAdapterPorts } from './adapterCore';
+
+export const DISCORD_ORCHESTRATOR_CONFIG: ImOrchestratorConfig = {
+  agentKind: IM_DEFAULT_SETTINGS.agentKind,
+  defaultModel: IM_DEFAULT_SETTINGS.agents[IM_DEFAULT_SETTINGS.agentKind].model,
+  defaultPermissionMode: 'auto',
+  effortOverrides: IM_DEFAULT_EFFORT_OVERRIDES,
+};
 
 export interface WireDiscordOrchestratorOptions {
+  adapterPorts: DiscordAdapterPorts;
   /** 注册表键(缺省 = 渠道名, 即设置页那份)。 */
   instanceKey?: string;
-  /** 伙伴自有连接: 这个 bot 属于哪位伙伴。 */
-  companionBotId?: string;
-  /** 是否注册设置卡的 `discordBot:check-session-auth`(缺省 true; 伙伴连接不注册)。 */
-  sessionAuthIpc?: boolean;
+  /** 固定 id(伙伴自有连接), 或每条消息现读(设置页那份个人机器人的「谁来回复」)。 */
+  companionBotId?: string | (() => string | null);
 }
 
 export function wireDiscordOrchestrator(
   discordIm: DiscordIM,
   config: ImOrchestratorConfig,
-  options: WireDiscordOrchestratorOptions = {},
+  options: WireDiscordOrchestratorOptions,
 ): ImOrchestrator {
-  const orchestrator = createImOrchestrator(
-    buildDiscordAdapter(discordIm, config, {
+  return createImOrchestrator(
+    buildDiscordAdapterCore(discordIm, config, options.adapterPorts, {
       connectionKey: options.instanceKey ?? 'personal',
       ...(options.companionBotId ? { companionBotId: options.companionBotId } : {}),
     }),
@@ -37,6 +41,4 @@ export function wireDiscordOrchestrator(
       ...(options.companionBotId ? { companionBotId: options.companionBotId } : {}),
     },
   );
-  if (options.sessionAuthIpc !== false) registerDiscordSessionAuthIpc(config);
-  return orchestrator;
 }

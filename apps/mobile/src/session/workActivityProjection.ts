@@ -32,6 +32,7 @@ export function sameMobileWorkToolActivity(
     && previous.message.normalized === next.message.normalized
     && previous.status === next.status
     && previous.toolResult === next.toolResult
+    && previous.repeatCount === next.repeatCount
     && previous.intentOverride?.action === next.intentOverride?.action
     && previous.intentOverride?.target === next.intentOverride?.target
     && previous.intentOverride?.path === next.intentOverride?.path
@@ -50,13 +51,17 @@ function activityMessage(
 ): MobileWorkActivityMessage {
   const sourceContent = readRecord(normalized.source.content);
   return {
-    clientId: normalized.source.clientId || normalized.source.id || normalized.key,
+    clientId: mobileWorkActivityKey(normalized),
     content: normalized.body,
     toolName: readString(sourceContent?.toolName) ?? readString(sourceContent?.name) ?? normalized.label,
     toolInput: sourceContent?.input,
     thinkingRedacted,
     normalized,
   };
+}
+
+export function mobileWorkActivityKey(message: NormalizedRemoteMessage): string {
+  return message.source.clientId || message.source.id || message.key;
 }
 
 function readString(value: unknown): string | undefined {

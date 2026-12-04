@@ -8,7 +8,8 @@ export interface PluginNodeProcess extends Pick<NodeJS.EventEmitter, 'on' | 'rem
   postMessage(message: unknown): void;
   kill(): boolean;
 }
-export function pluginNodeEnvironment(ghostId: string, inherited: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+export function pluginNodeEnvironment(ghostId: string, inherited: NodeJS.ProcessEnv = process.env, inheritEnv = false): NodeJS.ProcessEnv {
+  if (inheritEnv) return { ...inherited, CINDY_GHOST_ID: ghostId };
   // 不继承 API key / token 等宿主环境变量。Node 本身仍有用户级本机权限，
   // 这里只是在“无意泄露宿主秘密”和“系统运行必需变量”之间取最小集合。
   const inheritedKeys = [
@@ -34,6 +35,18 @@ export function pluginNodeEnvironment(ghostId: string, inherited: NodeJS.Process
     'GH_CONFIG_DIR',
     // XDG_CONFIG_HOME 也可指定 gh 配置目录，且在 Windows 上同样可能优先于 APPDATA。
     'XDG_CONFIG_HOME',
+    // Linux 图形会话定位变量（显示器名、socket 与 cookie 路径，不含秘密）：缺少它们时
+    // 插件或其代启的 CLI 打不开浏览器（如 agy 的 Google 登录报“没有图形界面”）。
+    // 与 cindy-make/testRunner 的桌面会话清单同一口径；macOS/Windows 上不存在，透传为空。
+    'DISPLAY',
+    'WAYLAND_DISPLAY',
+    'XAUTHORITY',
+    'XDG_RUNTIME_DIR',
+    'XDG_SESSION_TYPE',
+    'XDG_CURRENT_DESKTOP',
+    'XDG_SESSION_DESKTOP',
+    'DESKTOP_SESSION',
+    'DBUS_SESSION_BUS_ADDRESS',
   ] as const;
   const env: NodeJS.ProcessEnv = {
     CINDY_GHOST_ID: ghostId,
@@ -51,7 +64,9 @@ return env;
 export function adaptPluginNodeProcess(
   child: PluginNodeProcess,
   isChild: boolean,
-  probeProcess: (pid: number, signal: 0) => unknown = process.kill,
+  probeProcess: (pid: number, signal: 0) => unknown = (pid, signal) => process.kill(pid, signal),
+  signalProcess: (pid: number, signal: NodeJS.Signals) => unknown = (pid, signal) => process.kill(pid, signal),
+  platform?: NodeJS.Platform,
 ): NodeWorkerProcess {
   const stdout = child.stdout;
   const stderr = child.stderr;
@@ -220,16 +235,35 @@ export function adaptPluginNodeProcess(
       events.once(event, listener);
       return adapter;
     },
+    off(event: 'exit', listener: (code: number | null, signal: string | null) => void) {
+      events.off(event, listener);
+      return adapter;
+    },
     kill(signal?: NodeJS.Signals): boolean {
       if (exited) return false;
       destroyed = true;
       killed = true;
-      if (signal === 'SIGKILL' && child.pid !== undefined) {
+      const pid = readNativePid();
+      // Electron 的 utilityProcess.kill() 在 macOS/POSIX 上会同步等待子进程退出，
+      // 阻塞主线程事件循环；stopAndWait 依次停多个进程时会被串行拖过超时线。
+      // POSIX 侧直接用 process.kill 发信号（0ms 非阻塞、多进程并行收尾），
+      // Windows 侧常规停止仍走 child.kill()，SIGKILL 走直接强杀。
+      const activePlatform = platform ?? process.platform;
+      const targetSignal: NodeJS.Signals | null =
+        signal === 'SIGKILL'
+          ? 'SIGKILL'
+          : activePlatform !== 'win32'
+            ? (signal ?? 'SIGTERM')
+            : null;
+      if (targetSignal !== null && pid !== undefined) {
         try {
-          process.kill(child.pid, 'SIGKILL');
+          signalProcess(pid, targetSignal);
           return true;
-        } catch {
-          // 已退出或平台不支持时落回 utilityProcess 自带的终止。
+        } catch (error) {
+          if (error && typeof error === 'object' && 'code' in error && error.code === 'ESRCH') {
+            return false;
+          }
+          // 权限拒绝或平台不支持时落回 utilityProcess 自带的终止。
         }
       }
       return child.kill();

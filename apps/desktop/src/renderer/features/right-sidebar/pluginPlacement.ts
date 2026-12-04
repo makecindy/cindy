@@ -13,6 +13,7 @@
 
 import { useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { acceptPluginViewIntent, capturePluginViewIntent } from '@/cindy-brain/pluginViewUsage';
 
 import type { InstalledGhost } from '../../../shared/ghost';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
@@ -23,7 +24,7 @@ import {
   addGlobalPluginTab,
   findGlobalTabByInstance,
   resetPluginPlacement,
-  tabShowsMainView,
+  tabShowsPluginView,
   type PluginViewKind,
   type PluginViewTabState,
   isPluginWindowPlacement,
@@ -39,17 +40,17 @@ const log = createLogger('rightSidebar.pluginPlacement');
 
 export type PluginOpenTarget = 'page' | 'sidebar' | 'window';
 
-/** 实例当前的页签若承载的就是主视图(整页入口那一份),返回它;承载别的页面(停靠面板)返回 null。 */
-function existingMainViewTab(ghost: InstalledGhost) {
+/** 返回当前实例中承载目标页面的页签。 */
+function existingPluginViewTab(ghost: InstalledGhost, view: PluginViewKind = 'main') {
   const existing = findGlobalTabByInstance(installedGhostStoragePart(ghost));
   if (!existing) return null;
-  return tabShowsMainView(existing.state as PluginViewTabState, ghost) ? existing : null;
+  return tabShowsPluginView(existing.state as PluginViewTabState, ghost, view) ? existing : null;
 }
 
 /** 左侧栏入口点击时的打开目标(不含「已在侧边栏 / 窗口里」的聚焦分支)。 */
 export function resolvePluginOpenTarget(ghost: InstalledGhost): PluginOpenTarget {
   const instanceId = installedGhostStoragePart(ghost);
-  const existing = existingMainViewTab(ghost);
+  const existing = existingPluginViewTab(ghost);
   if (existing) return isTabPoppedOut(existing.id) ? 'window' : 'sidebar';
   if (isPluginWindowPlacement(instanceId)) return 'window';
   const open = ghost.manifest.mainView?.open;
@@ -80,10 +81,12 @@ export async function openPluginInSidebar(
   const instanceId = installedGhostStoragePart(ghost);
   const tab = addGlobalPluginTab(instanceId, { ghost, view });
   if (!tab) return;
+  const activation = capturePluginViewIntent(instanceId, 'panel');
   await returnPluginTabFromWindow(tab.id);
   rememberPluginWindowPlacement(instanceId, false);
   setActiveGlobalTabId(tab.id);
   if (getTabGroup(tab.id) === 'right') requestRightSidebarVisibility('open');
+  acceptPluginViewIntent(activation, ghost);
 }
 
 /** 弹到独立窗口(已弹出则聚焦那扇窗口)。只在主窗口可用:弹出请求只接受主窗 sender。 */
@@ -92,15 +95,18 @@ export function openPluginInWindow(ghost: InstalledGhost): void {
   const api = window.electronAPI?.sidebarTabWindow;
   const tab = addGlobalPluginTab(instanceId, { ghost, view: 'main' });
   if (!tab || !api) return;
+  const activation = capturePluginViewIntent(instanceId, 'panel');
   // 弹出窗口里的 preload 同样暴露 api.open,但 main 只接受主窗 sender:副窗口退回侧边栏,
   // 且不记「窗口放置」(记了用户看不到窗口,后续点击还会按这份记忆继续尝试开窗)。
   if (isSidebarTabWindow() || !api.open) {
     setActiveGlobalTabId(tab.id);
+    acceptPluginViewIntent(activation, ghost);
     return;
   }
   rememberPluginWindowPlacement(instanceId, true);
   if (isTabPoppedOut(tab.id)) {
-    void api.focus(tab.id).catch((err) => log.warn('focus plugin window failed', { err }));
+    void api.focus(tab.id).then(() => acceptPluginViewIntent(activation, ghost))
+      .catch((err) => log.warn('focus plugin window failed', { err }));
     return;
   }
   void api
@@ -110,11 +116,13 @@ export function openPluginInWindow(ghost: InstalledGhost): void {
       context: { workdir: null, remoteHostId: null },
       handoff: null,
     })
+    .then(() => acceptPluginViewIntent(activation, ghost))
     .catch((err) => {
       // 没开成:撤销窗口放置记忆,页签回到侧边栏,避免留下错误记忆。
       log.warn('pop out plugin view failed', { instanceId, err });
       rememberPluginWindowPlacement(instanceId, false);
       setActiveGlobalTabId(tab.id);
+      acceptPluginViewIntent(activation, ghost);
     });
 }
 
@@ -129,16 +137,19 @@ export async function resetPluginPlacementAndReturn(ghost: InstalledGhost): Prom
   resetPluginPlacement(instanceId, ghost);
 }
 
-/** 已在侧边栏 / 窗口里、且承载的就是主视图的页签:聚焦它。返回 false = 没有(含页签承载别的页面)。 */
-export function focusExistingPluginTab(ghost: InstalledGhost): boolean {
-  const existing = existingMainViewTab(ghost);
+/** 已在侧边栏 / 窗口里、且承载指定页面的页签:聚焦它。返回 false = 没有(含页签承载别的页面)。 */
+export function focusExistingPluginTab(ghost: InstalledGhost, view: PluginViewKind = 'main'): boolean {
+  const existing = existingPluginViewTab(ghost, view);
   if (!existing) return false;
+  const activation = capturePluginViewIntent(installedGhostStoragePart(ghost), 'panel');
   if (isTabPoppedOut(existing.id)) {
-    void window.electronAPI?.sidebarTabWindow?.focus(existing.id).catch(() => undefined);
+    void window.electronAPI?.sidebarTabWindow?.focus(existing.id)
+      .then(() => acceptPluginViewIntent(activation, ghost)).catch(() => undefined);
     return true;
   }
   setActiveGlobalTabId(existing.id);
   if (getTabGroup(existing.id) === 'right') requestRightSidebarVisibility('open');
+  acceptPluginViewIntent(activation, ghost);
   return true;
 }
 
@@ -170,7 +181,7 @@ export function useSingleInstanceViewGuard(ghost: InstalledGhost | null): void {
       (tab) =>
         (tab.state as PluginViewTabState | null)?.instanceId === instanceId &&
         ghost !== null &&
-        tabShowsMainView(tab.state as PluginViewTabState, ghost),
+        tabShowsPluginView(tab.state as PluginViewTabState, ghost),
     );
     if (settledRef.current !== instanceId) {
       // 刚进整页:页签在别处就收掉。

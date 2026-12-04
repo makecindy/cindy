@@ -20,7 +20,7 @@ interface BoundaryProps {
   children?: ReactNode;
   hitSlop?: unknown;
   renderLeftActions(progress: object, translation: BoundaryTranslation): ReactNode;
-  renderRightActions(progress: object, translation: BoundaryTranslation): ReactNode;
+  renderRightActions?: (progress: object, translation: BoundaryTranslation) => ReactNode;
   onSwipeableOpenStartDrag(): void;
   onSwipeableClose(): void;
   onSwipeableWillOpen(direction: 'left' | 'right'): void;
@@ -94,12 +94,14 @@ vi.mock('@/platform/gestureHandler', async () => {
   return { ClassicSwipeable: forwardRef((props: BoundaryProps, ref) => {
     runtime.props = props;
     useImperativeHandle(ref, () => ({ close: runtime.close, reset: runtime.reset }));
-    return el(Fragment, null, props.renderLeftActions({}, runtime.translation),
-      props.renderRightActions({}, runtime.translation), props.children);
+    return el(Fragment, null,
+      el('div', { 'data-side': 'left' }, props.renderLeftActions({}, runtime.translation)),
+      el('div', { 'data-side': 'right' }, props.renderRightActions?.({}, runtime.translation)),
+      props.children);
   }) };
 });
 vi.mock('lucide-react-native', () => Object.fromEntries(
-  ['Check', 'CircleDashed', 'Archive', 'ArchiveRestore', 'Ellipsis', 'Pin', 'PinOff', 'List', 'Search', 'SquarePen'].map((name) => [name, () => null]),
+  ['Check', 'CircleDashed', 'Archive', 'ArchiveRestore', 'Ellipsis', 'Pin', 'PinOff', 'List', 'Search', 'Settings', 'SquarePen'].map((name) => [name, () => null]),
 ));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 // Registry ownership is real; locale startup is outside this native-boundary fixture.
@@ -217,20 +219,56 @@ describe('classic swipe row lifecycle', () => {
     expect(runtime.stopped.mock.calls.length).toBeGreaterThan(stoppedBefore);
     expect(controls.registry.onRowClose).toHaveBeenCalledWith(expect.stringMatching(/:row$/));
   });
+
+  // Unit regression (docs/product-rules/task-inbox.md, 2026-12-03):
+  // Classic/Android SwipeableSessionRow omits renderRightActions and suppresses full left swipe
+  // for Inbox Working rows while keeping right swipe (Pin/MarkRead) intact.
+  it('omits right actions and ignores full left swipe when hideRightActions is enabled', () => {
+    render('working');
+    expect(runtime.props.renderRightActions).toBeTypeOf('function');
+    runtime.close.mockClear();
+    const session = { id: 'working', status: 'active' } as RemoteSession;
+    act(() => root.render(createElement(SwipeableSessionRow, {
+      ...controls, hideRightActions: true, session, testID: 'swipe', children: 'row',
+    })));
+    expect(runtime.close).toHaveBeenCalledOnce();
+    expect(runtime.props.renderRightActions).toBeUndefined();
+    runtime.release = -260;
+    act(() => runtime.props.onSwipeableWillOpen('right'));
+    expect(controls.onArchive).not.toHaveBeenCalled();
+    runtime.release = 260;
+    act(() => runtime.props.onSwipeableWillOpen('left'));
+    expect(controls.onMarkRead).toHaveBeenCalledWith(session);
+  });
 });
 
 // Unit, #10586: exercise Android's production project entry at the native boundary.
 describe('Android project swipe actions', () => {
   let registry: SwipeRowRegistry;
   beforeEach(() => { registry = createSwipeRowRegistry(); });
-  function renderProject(projectKey = 'project', edgeInset = 0) {
+  function renderProject(projectKey = 'project', edgeInset = 0, onSettings?: () => void) {
     const actions = { onNewTask: vi.fn(), onOpenTasks: vi.fn(), onSearch: vi.fn() };
     act(() => root.render(createElement(PaneEdgeInsetProvider, { value: edgeInset },
       createElement(SwipeableProjectHeader, {
-        ...actions, projectKey, registry, children: 'header',
+        ...actions, projectKey, registry, onSettings, children: 'header',
       }))));
     return actions;
   }
+
+  it('closes the left-swiped project row before opening settings on Android', () => {
+    const onSettings = vi.fn(() => {
+      expect(runtime.close).toHaveBeenCalledOnce();
+      expect(registry.closeOpenRow()).toBe(false);
+    });
+    renderProject('project', 0, onSettings);
+    act(() => runtime.props.onSwipeableOpenStartDrag());
+    const selector = '[aria-label="settings.projectInfo.title"]';
+    expect(host.querySelectorAll(selector)).toHaveLength(1);
+    const button = host.querySelector<HTMLButtonElement>(`[data-side="right"] ${selector}`);
+    expect(button).not.toBeNull();
+    act(() => button!.click());
+    expect(onSettings).toHaveBeenCalledOnce();
+  });
 
   it('closes through the registry and ref for each explicit action', () => {
     const actions = renderProject();

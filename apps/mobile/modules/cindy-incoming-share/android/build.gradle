@@ -1,0 +1,48 @@
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.tasks.OutputDirectory
+
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'app.cindy.incomingshare'
+version = '0.1.0'
+
+android {
+  namespace 'app.cindy.incomingshare'
+  defaultConfig {
+    minSdkVersion 24
+    versionCode 1
+    versionName '0.1.0'
+    consumerProguardFiles 'consumer-rules.pro'
+  }
+}
+
+dependencies {
+  implementation 'androidx.core:core-ktx:1.15.0'
+  testImplementation 'junit:junit:4.13.2'
+  testImplementation 'org.json:json:20240303'
+}
+
+// Reuse the same localized feedback strings as the iOS Share Extension so
+// iOS and Android never drift out of sync.
+abstract class CopyIncomingShareStrings extends Copy {
+  @OutputDirectory
+  abstract DirectoryProperty getAssetsDirectory()
+}
+
+def copyIncomingShareStrings = tasks.register('copyIncomingShareStrings', CopyIncomingShareStrings) {
+  assetsDirectory.set(layout.buildDirectory.dir('generated/incoming-share-assets'))
+  from(file("$projectDir/../../../plugins")) {
+    include 'incoming-share-strings.json'
+    into 'incoming-share'
+  }
+  into(assetsDirectory)
+}
+
+androidComponents {
+  onVariants(selector().all()) { variant ->
+    variant.sources.assets.addGeneratedSourceDirectory(copyIncomingShareStrings) { it.assetsDirectory }
+  }
+}

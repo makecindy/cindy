@@ -25,6 +25,7 @@ import { randomUUID } from 'node:crypto';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { isLooseBase64Chars } from '@cindy/maker-shared';
 import { replaceFile } from '../utils/replaceFile.js';
 
 import { isSafeGhostRelativePath } from '../../shared/ghost.js';
@@ -187,23 +188,23 @@ const USAGE_BATCH_SIZE = 32;
 
 export async function readLibraryUsageSnapshot(root: string): Promise<UsageCheckpoint | null> {
   const filename = path.join(root, META_DIR, USAGE_FILE);
-  let entry: fs.Stats;
+  let entry: fs.BigIntStats;
   try {
-    entry = await fs.promises.lstat(filename);
+    entry = await fs.promises.lstat(filename, { bigint: true });
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw err;
   }
-  if (!entry.isFile() || entry.size > 4096) return null;
+  if (!entry.isFile() || entry.size > 4096n) return null;
   const handle = await fs.promises.open(filename, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
   try {
-    const held = await handle.stat();
-    if (!held.isFile() || held.dev !== entry.dev || held.ino !== entry.ino || held.size > 4096) {
+    const held = await handle.stat({ bigint: true });
+    if (!held.isFile() || held.dev !== entry.dev || held.ino !== entry.ino || held.size > 4096n) {
       throw new Error('Library usage entry changed');
     }
     const buffer = Buffer.alloc(4097);
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-    if (bytesRead !== held.size) throw new Error('Library usage entry changed');
+    if (BigInt(bytesRead) !== held.size) throw new Error('Library usage entry changed');
     try {
       const raw = JSON.parse(buffer.toString('utf8', 0, bytesRead)) as UsageCheckpoint;
       if (!raw || !Number.isSafeInteger(raw.files) || raw.files < 0 || !Number.isSafeInteger(raw.bytes) || raw.bytes < 0) return null;
@@ -308,7 +309,7 @@ function decodeContent(
   let bytes: Buffer;
   if (encoding === 'base64') {
     if (content.length > (maxBytes * 4) / 3 + 8) return { errorCode: 'TOO_LARGE', message: overLimit };
-    if (!/^[A-Za-z0-9+/=\r\n]*$/.test(content)) {
+    if (!isLooseBase64Chars(content, { allowEmpty: true, allowLineBreaks: true })) {
       return { errorCode: 'PATH_INVALID', message: 'content 不是合法 base64' };
     }
     bytes = Buffer.from(content, 'base64');
@@ -381,7 +382,7 @@ export class LibraryVault {
   private usageTripped = false;
   private usageScanIncomplete = false;
   private usage: UsageLedger = { files: 0, bytes: 0, updatedAt: 0, mutations: 0 };
-  private usageDirectory: { dev: number; ino: number } | null = null;
+  private usageDirectory: { dev: bigint; ino: bigint } | null = null;
   private usageNeedsRescan = false;
   private readonly sqliteUsage = new Map<string, { target: string; size: number | null }>();
   private sqliteUsageIgnoreCase: boolean | undefined;
@@ -539,14 +540,14 @@ export class LibraryVault {
 
   /** Path vs held parent inode vs grant after fd-relative create. */
   private async assertHeldCustomParent(held: {
-    dev: number;
-    ino: number;
+    dev: bigint;
+    ino: bigint;
   }): Promise<ReturnType<LibraryVault['customRootUnavailable']> | null> {
     const parent = path.dirname(this.root);
     try {
-      const st = await fs.promises.lstat(parent);
+      const st = await fs.promises.lstat(parent, { bigint: true });
       if (st.isSymbolicLink() || !st.isDirectory()) return this.customRootUnavailable('disk-missing');
-      if (held.ino !== 0 && (st.dev !== held.dev || st.ino !== held.ino)) {
+      if (held.ino !== 0n && (st.dev !== held.dev || st.ino !== held.ino)) {
         return this.customRootUnavailable('binding-moved');
       }
       return this.inspectCustomParent();
@@ -568,7 +569,7 @@ export class LibraryVault {
         return fail('LIBRARY_UNAVAILABLE', 'Library 实例已作废(owner 切换/宿主收口);请重新 open');
       }
       let customUsage: UsageLedger | null = null;
-      let customUsageDirectory: { dev: number; ino: number } | null = null;
+      let customUsageDirectory: { dev: bigint; ino: bigint } | null = null;
       try {
         if ((this.deps.locationKind ?? 'default') === 'custom') {
           const before = await this.inspectCustomParent();
@@ -592,7 +593,7 @@ export class LibraryVault {
               if ((err as NodeJS.ErrnoException).code === 'ENOENT') return this.customRootUnavailable('disk-missing');
               throw err;
             }
-            const held = await parentHandle.stat();
+            const held = await parentHandle.stat({ bigint: true });
             if (!held.isDirectory()) return this.customRootUnavailable('disk-missing');
             const heldId = { dev: held.dev, ino: held.ino };
             const heldBefore = await this.assertHeldCustomParent(heldId);
@@ -846,10 +847,22 @@ export class LibraryVault {
     return { target, realBase, usageTarget: path.join(base, path.relative(realBase, realTarget)) };
   }
 
-  /** 目标本身不得是 symlink(不穿透);返回 stat 或 null(不存在)。写路径继续用 numeric。 */
+  /** 目标本身不得是 symlink(不穿透);返回 stat 或 null(不存在)。仅用于类型/体积/mtime 检查。 */
   private async lstatTarget(target: string): Promise<fs.Stats | null> {
     try {
       return await fs.promises.lstat(target);
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * dev/ino 身份复验专用 bigint lstat:Windows NTFS 64 位 File ID 超过 2^53 时,
+   * 默认 numeric Stats 会在 IEEE-754 float64 舍入下把相邻的不同文件比成相等。
+   */
+  private async lstatTargetBigInt(target: string): Promise<fs.BigIntStats | null> {
+    try {
+      return await fs.promises.lstat(target, { bigint: true });
     } catch {
       return null;
     }
@@ -895,16 +908,17 @@ export class LibraryVault {
     target: string,
     bytes: Buffer,
     opts: { ifNotExists?: boolean; sync?: boolean; createParent?: boolean; trackUsage?: boolean } = {},
-  ): Promise<LibraryResult<{ dev: number; ino: number }>> {
+  ): Promise<LibraryResult<{ dev: bigint; ino: bigint }>> {
     const tmp = path.join(this.tmpDir, `${randomUUID()}.tmp`);
-    let openedStat: fs.Stats | null = null;
+    let openedStat: fs.BigIntStats | null = null;
     let fh: fs.promises.FileHandle | null = null;
+    let renameVerified = false;
     try {
       if (opts.createParent !== false) await fs.promises.mkdir(path.dirname(target), { recursive: true });
       fh = await fs.promises.open(tmp, 'wx', 0o600);
       await fh.writeFile(bytes);
       if (opts.sync !== false) await fh.sync();
-      openedStat = await fh.stat();
+      openedStat = await fh.stat({ bigint: true });
       await fh.close();
       fh = null;
       if (opts.ifNotExists) {
@@ -920,23 +934,24 @@ export class LibraryVault {
       } else {
         await fs.promises.rename(tmp, target);
       }
-      const after = await this.lstatTarget(target);
+      const after = await this.lstatTargetBigInt(target);
       if (!after || !after.isFile() || after.dev !== openedStat.dev || after.ino !== openedStat.ino) {
         if (opts.trackUsage) this.usageNeedsRescan = true;
         // 就位后被换(或落到了非预期对象):如实报内部错误,不静默。
         return fail('INTERNAL', '写入就位校验失败(目标 identity 不一致)');
       }
+      renameVerified = !opts.ifNotExists;
       return { ok: true as const, dev: after.dev, ino: after.ino };
     } catch (err) {
       return this.tmpFailure(err, '写入失败(主机 IO 错误)');
     } finally {
       if (fh) await fh.close().catch(() => {});
-      await fs.promises.unlink(tmp).catch(() => {});
+      if (!renameVerified) await fs.promises.unlink(tmp).catch(() => {});
     }
   }
 
   /** 元数据/账本小文件写(meta 目录内,自身也走原子写)。 */
-  private async writeJsonAtomic(absFile: string, value: unknown): Promise<LibraryResult<{ dev: number; ino: number }>> {
+  private async writeJsonAtomic(absFile: string, value: unknown): Promise<LibraryResult<{ dev: bigint; ino: bigint }>> {
     return this.atomicWrite(absFile, Buffer.from(JSON.stringify(value, null, 2), 'utf8'));
   }
 
@@ -946,10 +961,10 @@ export class LibraryVault {
     return w.ok ? null : w;
   }
 
-  private async inspectUsageDirectory(): Promise<{ dev: number; ino: number } | null> {
+  private async inspectUsageDirectory(): Promise<{ dev: bigint; ino: bigint } | null> {
     const root = await this.lstatTarget(this.root);
     if (!root?.isDirectory()) return null;
-    const directory = await this.lstatTarget(this.metaDir);
+    const directory = await this.lstatTargetBigInt(this.metaDir);
     return directory?.isDirectory() ? { dev: directory.dev, ino: directory.ino } : null;
   }
 
@@ -1010,8 +1025,8 @@ export class LibraryVault {
   private async detectUsageCaseAliasing(): Promise<boolean> {
     if (process.platform === 'win32') return true;
     try {
-      const alternate = await fs.promises.lstat(path.join(this.root, META_DIR.toUpperCase()));
-      return alternate.isDirectory() && alternate.ino !== 0
+      const alternate = await fs.promises.lstat(path.join(this.root, META_DIR.toUpperCase()), { bigint: true });
+      return alternate.isDirectory() && alternate.ino !== 0n
         && alternate.dev === this.usageDirectory?.dev && alternate.ino === this.usageDirectory.ino;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
@@ -1764,7 +1779,7 @@ export class LibraryVault {
       if (!('target' in src)) return src;
       const dst = await this.resolveTarget(to);
       if (!('target' in dst)) return dst;
-      const st = await this.lstatTarget(src.target);
+      const st = await this.lstatTargetBigInt(src.target);
       if (!st) return fail('NOT_FOUND', `源不存在:${from}`);
       if (!st.isFile()) return fail('PATH_INVALID', `只能重命名文件(目录请逐文件处理):${from}`);
       const prior = await this.lstatTarget(dst.target);
@@ -1795,14 +1810,15 @@ export class LibraryVault {
         if (linked) this.usageNeedsRescan = true;
         return this.tmpFailure(err, '重命名失败(主机 IO 错误)');
       }
-      const after = await this.lstatTarget(dst.target);
-      if (!after || after.dev !== identity.dev || after.ino !== identity.ino) {
+      const after = await this.lstatTargetBigInt(dst.target);
+      if (!after || !after.isFile() || after.dev !== identity.dev || after.ino !== identity.ino) {
         this.usageNeedsRescan = true;
         return fail('INTERNAL', '重命名就位校验失败(identity 不一致)');
       }
       // 账本:文件数不变;覆盖替换时扣掉被替换文件的体积与计数。
-      this.accountFileUsageChange(src.usageTarget, st.size, null);
-      this.accountFileUsageChange(dst.usageTarget, prior?.isFile() ? prior.size : null, st.size);
+      const fileBytes = Number(st.size);
+      this.accountFileUsageChange(src.usageTarget, fileBytes, null);
+      this.accountFileUsageChange(dst.usageTarget, prior?.isFile() ? prior.size : null, fileBytes);
       await this.recordUsageMutationUnlocked();
       // 源空目录剪枝(rename 腾出的父目录不残留)。
       let dir = path.dirname(src.target);

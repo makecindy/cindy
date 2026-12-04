@@ -5,6 +5,9 @@ import {
   createProductTurnFailureFinalizer,
   type ProductTurnFailureOwner,
 } from '../../../desktop/src/main/maker-ipc/productTurnFailureOwner.js';
+import { rebaseRestoredWorkerTerminal, type OrcaTeamService, type WorkerTerminalTurnParams } from '../../../desktop/src/main/maker-ipc/orcaTeamService.js';
+import type { OrcaSuppressedTerminal } from '../../../desktop/src/main/maker-ipc/autoResumeBookkeeping.js';
+import { isKnownOrcaWorkerSession } from '../../../desktop/src/main/maker-ipc/orcaManualInterrupt.js';
 import { SessionListActivityTracker } from '../../../desktop/src/main/maker-ipc/sessionTurnActivityTracker.js';
 
 /**
@@ -27,8 +30,14 @@ export function createHostProductTurn(deps: {
   getBoundSession: (sessionId: string) => Session | undefined;
   /** The task list's activity write (session-activity.ts), as register.ts's tracker writes it. */
   touchActivity?: (sessionId: string, atMs: number, skipActiveGoal: boolean) => Promise<void>;
+  getOrcaTeam?(): OrcaTeamService | undefined;
   log: { warn(message: string): void };
 }) {
+  const workerTerminal = Symbol('worker terminal');
+  type OrcaTurnOwner = ProductTurnFailureOwner & { [workerTerminal]?: {
+    terminal: WorkerTerminalTurnParams;
+    settled: boolean;
+  } };
   const gate = createDeferredProductTurnFailureGate();
   const listActivity = new SessionListActivityTracker((sessionId, atMs) => {
     void deps.touchActivity?.(sessionId, atMs, true);
@@ -48,18 +57,61 @@ export function createHostProductTurn(deps: {
     }
   }
 
+  const settleWorker = (owner: OrcaTurnOwner) => {
+    const state = owner[workerTerminal];
+    if (!state || state.settled) return;
+    state.settled = true;
+    const team = deps.getOrcaTeam?.();
+    if (!team) return;
+    const terminal = state.terminal;
+    team.noteWorkerProductTerminal(terminal.capture);
+    return team.handleWorkerTerminalTurn({
+      ...terminal,
+      capture: owner.originalExecution ? rebaseRestoredWorkerTerminal(terminal.capture, owner.session) : terminal.capture,
+    });
+  };
   const finalize = createProductTurnFailureFinalizer({
     gate,
     isCurrentOwner,
     commitActivity: (sessionId) => listActivity.commit(sessionId),
     settlePluginTasks: () => {},
-    interrupt: async () => {},
+    interrupt: async (_sessionId, owner) => { if (owner) await settleWorker(owner); },
   });
 
   return {
     listActivity,
-    capture: (session: Session, event: AgentEvent): ProductTurnFailureOwner =>
-      captureProductTurnFailureOwner(session, event, (event as AgentEvent & { agentMeta?: unknown }).agentMeta),
+    capture(session: Session, event: AgentEvent): ProductTurnFailureOwner {
+      const owner: OrcaTurnOwner = captureProductTurnFailureOwner(session, event, (event as AgentEvent & { agentMeta?: unknown }).agentMeta);
+      const team = deps.getOrcaTeam?.();
+      if (team && isKnownOrcaWorkerSession(session.id)) {
+        const body = event.data as { result?: unknown; message?: unknown; isError?: boolean } | undefined;
+        const failed = event.type === 'error' || (event.data as { is_error?: boolean })?.is_error === true;
+        owner[workerTerminal] = { settled: false, terminal: {
+          sessionId: session.id,
+          status: failed ? 'error' : 'done',
+          finalText: typeof body?.result === 'string' ? body.result : '',
+          diagnostic: typeof body?.message === 'string' ? body.message : undefined,
+          capture: team.captureWorkerTerminalTurn(session.id),
+        } };
+      }
+      return owner;
+    },
+    /** Reads an unsettled Worker error terminal so autoResumeBookkeeping can hold it across runtime close. */
+    peekWorkerTerminal(owner: ProductTurnFailureOwner): OrcaSuppressedTerminal | null {
+      const state = (owner as OrcaTurnOwner)[workerTerminal];
+      if (!state || state.settled || state.terminal.status !== 'error') return null;
+      return {
+        status: 'error',
+        finalText: state.terminal.finalText,
+        diagnostic: state.terminal.diagnostic,
+        capture: state.terminal.capture,
+      };
+    },
+    /** Marks the Worker terminal owned by autoResumeBookkeeping so productTurn will not double-settle it. */
+    markWorkerTerminalSettled(owner: ProductTurnFailureOwner): void {
+      const state = (owner as OrcaTurnOwner)[workerTerminal];
+      if (state) state.settled = true;
+    },
     /** A held terminal: its failure is settled later by its holder (the desktop's deferUnsuccessfulProductTurn). */
     defer: (owner: ProductTurnFailureOwner) => gate.defer(owner),
     /** An unheld unsuccessful terminal, or a holder's final failure (register.ts interruptProductTurn). */
@@ -69,6 +121,7 @@ export function createHostProductTurn(deps: {
     /** A successful done (register.ts finishProductTurn): its owner no longer has a failure to settle. */
     finish(owner: ProductTurnFailureOwner): void {
       gate.clear(owner);
+      void settleWorker(owner)?.catch(() => deps.log.warn('Could not settle Worker turn'));
     },
     /** A holder gave up (register.ts settleDeferredProductTurnFailure). */
     settleDeferred(sessionId: string): void {

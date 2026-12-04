@@ -35,7 +35,9 @@ import { useDeviceLinkRemoteProjects } from '@/features/device-link/useDeviceLin
 import { onRequestRightSidebarVisibility } from '@/features/right-sidebar/lib/sidebarCommands';
 import { executeSidebarCommand } from '@/features/right-sidebar/lib/executeSidebarCommand';
 import { mergeSidebarWindowBack } from '@/features/right-sidebar/lib/mergeSidebarWindowBack';
-import { closeTab, getBucket, importTabSnapshot } from '@/features/right-sidebar/store';
+import { closeTab, getBucket, getTabSnapshot, importTabSnapshot } from '@/features/right-sidebar/store';
+import { browserWebviewPool } from '@/features/right-sidebar/lib/browserWebviewPool';
+import { markPtyDetached } from '@/features/right-sidebar/plugins/terminal/lib/xtermEntries';
 import { getGlobalTabs, type PluginViewTabState } from '@/features/right-sidebar/globalTabs';
 import { WindowControls } from '@/components/title-bar/WindowControls';
 import { ChromeIconButton } from '@/components/title-bar/ChromeIconButton';
@@ -112,6 +114,17 @@ export function SidebarWindowLayout() {
     const offTabHandoff = window.electronAPI.rightSidebarWindow.onTabHandoff((handoff) => {
       for (const snapshot of handoff.snapshots) importTabSnapshot(snapshot);
     });
+    const sidebar = window.electronAPI.rightSidebarWindow;
+    const offYield = sidebar.onYieldToSecondaryWindow?.((payload) => {
+      const snapshot = getTabSnapshot(payload.sessionId);
+      for (const tab of getBucket(payload.sessionId).tabs) {
+        browserWebviewPool.release(tab.id);
+        if (tab.kind === 'terminal') markPtyDetached(tab.id);
+      }
+      void sidebar.handoffToSecondaryWindow?.({ ...payload, snapshot, reveal: true }).catch((err) => {
+        log.warn('handoff to secondary window failed', err);
+      });
+    });
     // renderer-ready:Shell 已挂载,controller 可知 React 组件树就绪。
     void window.electronAPI.rightSidebarWindow.rendererReady().catch((err) => {
       log.warn('renderer-ready handshake failed', err);
@@ -120,6 +133,7 @@ export function SidebarWindowLayout() {
       cancelled = true;
       offCtx();
       offTabHandoff();
+      offYield?.();
     };
   }, []);
 

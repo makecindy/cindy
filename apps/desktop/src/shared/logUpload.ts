@@ -27,10 +27,12 @@ export interface LogUploadSettingsPayload {
   /** 用户是否显式设置过该开关（盘上有 override）。false = 跟随当前版本默认值。 */
   crashAutoUploadCustomized: boolean;
   /**
-   * 手动上传当前是否可用 = `targetConfigured && privacyConsentAccepted`。
+   * 已配置目标且有既有隐私同意或有效的手动日志授权时，手动上传可用。
    * 刻意**不看**「使用统计」开关——那是行为埋点的偏好，与排障上传不是一件事。
    */
   manualUploadAvailable: boolean;
+  /** 当前同意记录可读但缺少手动上传授权。 */
+  manualUploadConsentRequired: boolean;
 }
 
 /** 手动上传成功的结果。编号短、可读，用户报障时口述给我们。 */
@@ -38,6 +40,51 @@ export interface LogUploadResult {
   uploadCode: string;
   /** 本次实际上报的记录条数（>0；为 0 时走 LOG_UPLOAD_EMPTY 错误路径）。 */
   recordCount: number;
+}
+
+/** 发送前预览返回的单条脱敏记录（与第四层字段白名单逐字段一致）。 */
+export interface LogUploadPreviewRecord {
+  ts: string;
+  level: string;
+  src: 'main' | 'proxy';
+  scope: string;
+  msg: string;
+}
+
+/** 发送前预览的环境元数据（与手动上报实际附带的字段一致，不含尚未生成的上传编号）。 */
+export interface LogUploadPreviewMeta {
+  /** 未登录为空串。 */
+  userId: string;
+  deviceId: string;
+  appVersion: string;
+  region: CindyRegion;
+  platform: string;
+  arch: string;
+  osVersion: string;
+  uiLanguage: string;
+}
+
+/** 发送前预览的采集摘要统计。 */
+export interface LogUploadPreviewStats {
+  kept: number;
+  droppedBySource: number;
+  droppedByCap: number;
+  lookbackDays: number;
+  filesRead: number;
+}
+
+/** 手动上传发送前预览快照。`previewToken` 绑定到主进程内存中的同一批脱敏记录。 */
+export interface LogUploadPreviewPayload {
+  previewToken: string;
+  generatedAtMs: number;
+  meta: LogUploadPreviewMeta;
+  stats: LogUploadPreviewStats;
+  records: LogUploadPreviewRecord[];
+}
+
+export interface ManualLogUploadOptions {
+  /** 指定由 `log-upload:preview-manual` 返回的令牌，确保上传与刚审阅的脱敏快照一致。 */
+  previewToken?: string;
 }
 
 export const LOG_UPLOAD_SETTINGS_CHANGE_CHANNEL = 'log-upload:settings-change';

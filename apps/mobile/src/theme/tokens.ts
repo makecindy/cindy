@@ -138,6 +138,13 @@ export interface ThemeColors {
   ctaText: string;
   /** 就绪 / 在线状态点(品牌 teal,语义不变) */
   statusReady: string;
+  statusConnecting: string;
+  statusOffline: string;
+  statusUnavailable: string;
+  toolRunning: string;
+  toolDone: string;
+  taskDone: string;
+  toolError: string;
   /**
    * 录音中状态指示红(#D91F37,与 statusError 同值、对齐桌面;区分「停止录音」与中性色的
    * 「停止任务」)。红色系分工:状态指示(点/波形)用 statusError / statusRecording;
@@ -168,11 +175,9 @@ export interface ThemeColors {
   permAutoAccent: string;
   /**
    * 伙伴列表未读点(信息蓝 #417CDD,L=D 同值)。对齐桌面 `--bot-unread-bg`(DESIGN.md「Bot Unread Badge」):
-   * 表示 IM 未读语义,用于伙伴列表行(伙伴与群聊)及群内话题入口的未读提示,不是 CTA、不是状态色,不得挪作他用。
+   * 表示 IM 未读语义,用于伙伴列表行(伙伴与群聊)、群内话题入口的未读提示和时间线未读分割线,不是 CTA、不是状态色,不得挪作他用。
    */
   botUnread: string;
-  /** 话题内新回复分界线及标签；列表与摘要继续使用 botUnread。 */
-  threadUnreadDivider: string;
   /**
    * PR 已合并图标色(焦点蓝 #417CDD,L=D 同值)。对齐桌面 PR_STATUS_COLOR.merged = `--focus-ring`;
    * 只用于 PR 状态图标,不得挪作他用。其余 PR 状态复用 statusDone / statusError / textTertiary。
@@ -484,6 +489,13 @@ export const lightColors: ThemeColors = {
   cta: '#0F0F0F',
   ctaText: '#FFFFFF',
   statusReady: '#19D2C1',
+  statusConnecting: '#4D4D4A',
+  statusOffline: '#CCCCC8',
+  statusUnavailable: '#858581',
+  toolRunning: '#686864',
+  toolDone: '#686864',
+  taskDone: '#0F0F0F',
+  toolError: '#0F0F0F',
   statusRecording: '#D91F37',
   statusAccent: '#EA6B17',
   warningFg: '#F3A115',
@@ -495,7 +507,6 @@ export const lightColors: ThemeColors = {
   statusDone: '#2AAE5B',
   permAutoAccent: '#417CDD',
   botUnread: '#417CDD',
-  threadUnreadDivider: '#D91F37',
   prMerged: '#417CDD',
   errorText: '#0F0F0F',
   destructive: '#f43d3f',
@@ -586,6 +597,13 @@ export const darkColors: ThemeColors = {
   cta: '#EDEDED',
   ctaText: '#121212',
   statusReady: '#19D2C1',
+  statusConnecting: '#BDBDBD',
+  statusOffline: '#383838',
+  statusUnavailable: '#8A8A8A',
+  toolRunning: '#999999',
+  toolDone: '#999999',
+  taskDone: '#EDEDED',
+  toolError: '#EDEDED',
   statusRecording: '#D91F37',
   statusAccent: '#EA6B17',
   warningFg: '#F3A115',
@@ -597,7 +615,6 @@ export const darkColors: ThemeColors = {
   statusDone: '#2AAE5B',
   permAutoAccent: '#417CDD',
   botUnread: '#417CDD',
-  threadUnreadDivider: '#FF667A',
   prMerged: '#417CDD',
   errorText: '#EDEDED',
   destructive: '#f43d3f',
@@ -622,6 +639,95 @@ export const palettes: Record<ThemeMode, ThemeColors> = {
   light: lightColors,
   dark: darkColors,
 };
+
+const accessibleStatusInks = {
+  light: { positive: '#00689E', attention: '#865300', error: '#973966', awaiting: '#00685D' },
+  dark: { positive: '#56B4E9', attention: '#F0AD49', error: '#EC91BF', awaiting: '#8BD6CA' },
+} as const;
+
+function accessiblePalette(mode: ThemeMode): ThemeColors {
+  const { positive, attention, error, awaiting } = accessibleStatusInks[mode];
+  return {
+    ...palettes[mode],
+    statusReady: positive,
+    statusDone: positive,
+    statusAccent: attention,
+    warningFg: attention,
+    statusAwaiting: awaiting,
+    statusError: error,
+    statusRecording: error,
+    statusConnecting: attention,
+    statusOffline: error,
+    statusUnavailable: error,
+    toolRunning: attention,
+    toolDone: positive,
+    taskDone: positive,
+    toolError: error,
+  };
+}
+
+const accessiblePalettes = { light: accessiblePalette('light'), dark: accessiblePalette('dark') };
+
+export function resolveThemeColors(mode: ThemeMode, colorBlindFriendly: boolean): ThemeColors {
+  return (colorBlindFriendly ? accessiblePalettes : palettes)[mode];
+}
+
+/**
+ * 首页账号头像连接圆环的渐变色停点（DESIGN.md §2 Gradient System 登记例外，只服务
+ * `HomeConnectionAvatar`）。顺序固定为 deep → core → mid → highlight，沿视觉左下 → 右上的
+ * 对角线排布；core 恒等于当前色板的语义状态色（已连接 statusDone、连接中 warningFg），
+ * 其余停点只做明暗与色相上的微移，保证圆环仍读作同一状态色。辨色友好色板沿用
+ * accessibleStatusInks 的蓝 / 橙两族，不引入绿红。几何见下方 `homeAvatarRingGeometry`。
+ */
+export interface HomeAvatarRingStops {
+  deep: string;
+  core: string;
+  mid: string;
+  highlight: string;
+}
+
+export interface HomeAvatarRingPalette {
+  connected: HomeAvatarRingStops;
+  connecting: HomeAvatarRingStops;
+  /** 顶层白色高光弧的颜色与整层不透明度（浅色底上压低，深色底上提亮）。 */
+  sheen: { color: string; opacity: number };
+}
+
+const homeAvatarRingPalettes: Record<'standard' | 'friendly', Record<ThemeMode, HomeAvatarRingPalette>> = {
+  standard: {
+    light: {
+      connected: { deep: '#0B6E4F', core: lightColors.statusDone, mid: '#0E9AA0', highlight: '#0A86B8' },
+      connecting: { deep: '#8A4A12', core: lightColors.warningFg, mid: '#C27A0E', highlight: '#B8650A' },
+      sheen: { color: '#FFFFFF', opacity: 0.22 },
+    },
+    dark: {
+      connected: { deep: '#168964', core: darkColors.statusDone, mid: '#36C4DA', highlight: '#C8EEF4' },
+      connecting: { deep: '#CB6B1F', core: darkColors.warningFg, mid: '#EEB52B', highlight: '#F9EEB7' },
+      sheen: { color: '#FFFFFF', opacity: 0.78 },
+    },
+  },
+  friendly: {
+    light: {
+      connected: { deep: '#114D92', core: accessibleStatusInks.light.positive, mid: '#1258C2', highlight: '#017CBB' },
+      connecting: { deep: '#7A480A', core: accessibleStatusInks.light.attention, mid: '#9B5304', highlight: '#995E05' },
+      sheen: { color: '#FFFFFF', opacity: 0.22 },
+    },
+    dark: {
+      connected: { deep: '#4192EA', core: accessibleStatusInks.dark.positive, mid: '#6F9DF2', highlight: '#CADFFB' },
+      connecting: { deep: '#D98B31', core: accessibleStatusInks.dark.attention, mid: '#F6B734', highlight: '#FCEDAF' },
+      sheen: { color: '#FFFFFF', opacity: 0.78 },
+    },
+  },
+};
+
+export function resolveHomeAvatarRingPalette(mode: ThemeMode, colorBlindFriendly: boolean): HomeAvatarRingPalette {
+  return homeAvatarRingPalettes[colorBlindFriendly ? 'friendly' : 'standard'][mode];
+}
+
+export const READING_SCALE_VALUES = { xs: 0.88, sm: 0.94, md: 1, lg: 1.12, xl: 1.25 } as const;
+export type ReadingScale = keyof typeof READING_SCALE_VALUES;
+export const READING_SCALES = Object.keys(READING_SCALE_VALUES) as ReadingScale[];
+export const DEFAULT_READING_SCALE: ReadingScale = 'md';
 
 // —— 以下为主题无关(light / dark 一致)的不变量阶梯 ——
 
@@ -813,6 +919,7 @@ export const fontWeight = {
  * 非标准配对(如 subtitle 字号 + listTitle 行高)手动组合两个 token,但禁止字面量。
  */
 export const textStyles = {
+  unreadDivider: { fontSize: typeScale.micro, lineHeight: lineHeight.micro, fontWeight: fontWeight.medium, letterSpacing: typeScale.micro * 0.08 },
   micro: { fontSize: typeScale.micro, lineHeight: lineHeight.micro },
   caption: { fontSize: typeScale.caption, lineHeight: lineHeight.caption },
   footnote: { fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
@@ -862,6 +969,17 @@ export const iconStroke = {
   regular: 2,
   medium: 2.2,
   bold: 2.5,
+} as const;
+
+/**
+ * 首页账号头像连接圆环几何（顶栏 compact 32pt、抽屉 regular 44pt）。圆环外沿贴齐头像外框，
+ * 不越界裁切；`gap` 是圆环内沿到头像照片的同心留白，`inset = stroke + gap` 传给
+ * MobileUserAvatar。高光弧压在圆环外半带上：半径外移 `sheenOffset`，线宽 `sheenStroke`
+ * （约为圆环线宽 36%），整条落在圆环色带内。色值见 `resolveHomeAvatarRingPalette`。
+ */
+export const homeAvatarRingGeometry = {
+  compact: { stroke: iconStroke.regular, gap: 1.75, inset: 3.75, sheenStroke: 0.72, sheenOffset: 0.32 },
+  regular: { stroke: iconStroke.bold, gap: 2, inset: 4.5, sheenStroke: 0.9, sheenOffset: 0.4 },
 } as const;
 
 /**
@@ -924,8 +1042,7 @@ export const loginSizes = {
 /**
  * Motion token(全局动效档位,ms)——与桌面端 DESIGN.md §14.4 的 --motion-* 同名
  * 同值,双端同构。新增动效一律引用这些档位,不要在组件里硬编码时长。
- * spinnerCycle 与 sidebarTitleMarqueePerViewport 是 §14.4 登记的语义例外,
- * 不是额外交互时长档位。
+ * 功能性循环的独立周期登记在设计规范「动效例外」，仅供对应组件使用。
  */
 export const motionDuration = {
   /** hover / 即时反馈、轻浮层退场 */
@@ -940,6 +1057,12 @@ export const motionDuration = {
   exit: 150,
   /** 功能性 loading spinner 完整一圈(§14.4 窄例外) */
   spinnerCycle: 1000,
+  /** 工具活动组细环、标题微光、当前步骤光晕的完整周期（含静止段）。 */
+  workGroupOrbit: 1100,
+  workGroupTitleSweep: 2600,
+  workStepHalo: 2400,
+  /** Desktop 流式正文逐词淡入时长(§14.4 窄例外;双端 token 同构,移动端不消费) */
+  streamWord: 500,
   /** Desktop 侧栏溢出标题每个可视宽度的阅读时长(双端 token 同构,移动端不消费) */
   sidebarTitleMarqueePerViewport: 2400,
 } as const;

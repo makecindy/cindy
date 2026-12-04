@@ -1,11 +1,10 @@
-import { hasAgentIslandNotificationSound } from '../../shared/agentIsland';
-import { getAgentIslandEnabled, getAgentIslandSoundSettings, isAgentIslandSupported } from '@/hooks/useAgentIslandSettings';
 import { getFeishuNotificationsEnabled } from '@/hooks/useFeishuNotificationSettings';
 import { getNotificationsEnabled } from '@/hooks/useNotificationSettings';
 import { isDefaultDraftSessionTitle } from '@cindy/maker-shared/session-title';
 import { getRemoteSessionActivity, subscribeRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
 import { isReviewSessionSource } from '../../shared/sessionSource';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { readLocalSessionInFlight } from '@/lib/localSessionReadFlight';
 
 export type SessionEventNotificationKind = 'done' | 'error' | 'needs-reply';
 
@@ -49,7 +48,7 @@ export const BOT_GROUP_LANE_SESSION: unique symbol = Symbol('bot-group-lane-sess
  *   and notify again once the user shows them in the task list.
  */
 export async function isReviewSessionNotificationTarget(sessionId: string): Promise<boolean> {
-  const row = await window.electronAPI.localDb.sessions.get(sessionId).catch(() => null);
+  const row = await readLocalSessionInFlight(sessionId).catch(() => null);
   return (
     !!row
     && typeof row === 'object'
@@ -155,7 +154,7 @@ export function sendSessionEventNotification(
 async function sendUnhandledHandoffFeishuNotification(sessionId: string, title: string, requestId: string): Promise<void> {
   const owner = getDataOwnerGeneration();
   try {
-    const row = await window.electronAPI.localDb.sessions.get(sessionId);
+    const row = await readLocalSessionInFlight(sessionId);
     // Missing session data is not proof of a valid local notification target.
     if (!row || typeof row !== 'object' || Array.isArray(row)) return;
     if (!isDataOwnerGenerationCurrent(owner) || !getFeishuNotificationsEnabled()
@@ -215,7 +214,6 @@ function deliverSessionEventNotification(
   // A handoff can finish after the user has opened Cindy or changed preferences.
   if (typeof document !== 'undefined' && document.hasFocus()) return;
 
-  const islandActive = isAgentIslandSupported() && getAgentIslandEnabled();
   if (!remoteDevice) void window.electronAPI.notificationMarkSessionAttention(sessionId);
   void window.electronAPI.notificationShowSessionEvent({
     sessionId,
@@ -227,7 +225,10 @@ function deliverSessionEventNotification(
     // payload is rejected, so only carry it for the two kinds it describes.
     ...(kind !== 'done' && options.alertEventId ? { alertEventId: options.alertEventId } : {}),
     channels: {
-      desktop: !remoteDevice && getNotificationsEnabled() && (!islandActive || !hasAgentIslandNotificationSound(getAgentIslandSoundSettings(), kind)),
+      // Main arbitrates live Agent Notch display visibility and Live Activity alert
+      // ownership via `isTaskAlertShownElsewhere`; renderer only gates the global
+      // desktop notification preference and remote-device scope.
+      desktop: !remoteDevice && getNotificationsEnabled(),
       feishu: options.feishu !== false && getFeishuNotificationsEnabled(),
       // Mobile owns registration/unregistration of its push token. There is
       // deliberately no second desktop setting for the same channel.

@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createControlledModelCatalogReader, type ControlledModelCatalogDeps } from '../controlledModelCatalog.js';
+import { CONTROLLED_SOURCE_ADMISSION_REUSE_MS, CONTROLLED_SOURCE_READ_TIMEOUT_MS, createControlledModelCatalogReader, type ControlledModelCatalogDeps } from '../controlledModelCatalog.js';
+import { isDeviceUnresponsiveRemoteError, isTransientRemoteError } from '@cindy/maker-shared/device-link-contract';
+import { REMOTE_AGENT_INVOKE_TIMEOUT_MS } from '@cindy/device-link';
 import { invokeModelCatalog } from '../../../renderer/lib/invokeModelCatalog';
-import { modelCatalogKey } from '../../../shared/controlledModelCatalog';
+import { CONTROLLED_MODEL_CATALOG_RETRY_SHARE, modelCatalogKey } from '../../../shared/controlledModelCatalog';
 import { extractIpcError } from '../../../shared/ipcError';
 
 // #8010, unit: real reader must use B's sources (including A and B-only shares),
@@ -15,14 +17,38 @@ function fixture() {
   const invoke = vi.fn<ControlledModelCatalogDeps['invoke']>().mockResolvedValue({ ok: true, result: { providers: [{ id: 'a-provider' }] } });
   const assertOwner = vi.fn();
   const assertCaller = vi.fn();
-  return { locations, invoke, assertOwner, assertCaller,
-    read: createControlledModelCatalogReader({ locations, invoke, assertCaller, captureOwner: () => assertOwner }) };
+  const retryShareDirectory = vi.fn<ControlledModelCatalogDeps['retryShareDirectory']>(async () => ({ receivedChangeSequence: 4 }));
+  return { locations, invoke, assertOwner, assertCaller, retryShareDirectory,
+    read: createControlledModelCatalogReader({ locations, invoke, retryShareDirectory, assertCaller, captureOwner: () => assertOwner }) };
 }
 const request = (agentDeviceId = 'device-a') => ({
   op: 'read', agentDeviceId, channel: 'maker:provider:list', args: [],
 });
 
 describe('controlled model catalogs', () => {
+  // Unit: recovery must work even when the task host's failed discovery currently
+  // omits the source. Keep the same caller and owner fences as catalog reads.
+  it('recovers a task-host share before ordinary discovery without forwarding extra calls', async () => {
+    const f = fixture();
+    f.locations.mockResolvedValue({ status: 'degraded', locations: [] });
+    const retry = { op: CONTROLLED_MODEL_CATALOG_RETRY_SHARE, agentDeviceId: 'share:b-only' };
+    await expect(f.read({ ...retry, agentDeviceId: 'device-a' })).rejects.toThrow('INVALID_PARAMS');
+    f.assertCaller.mockImplementationOnce(() => { throw new Error('guest denied'); });
+    await expect(f.read(retry)).rejects.toThrow('guest denied');
+    expect(f.retryShareDirectory).not.toHaveBeenCalled();
+
+    await expect(f.read(retry)).resolves.toEqual({ ok: true, receivedChangeSequence: 4 });
+    expect(f.retryShareDirectory).toHaveBeenCalledExactlyOnceWith('share:b-only');
+    expect(f.locations).not.toHaveBeenCalled();
+    expect(f.invoke).not.toHaveBeenCalled();
+
+    f.retryShareDirectory.mockImplementationOnce(async () => {
+      f.assertOwner.mockImplementation(() => { throw new Error('account changed'); });
+      return {};
+    });
+    await expect(f.read(retry)).rejects.toThrow('account changed');
+  });
+
   // #8010 review / unit: missing devices in a failed directory lookup are unknown,
   // not revoked. Exercise both admission and the post-read authorization recheck.
   it.each(['before read', 'after read'] as const)('keeps a degraded directory retryable %s', async phase => {
@@ -177,5 +203,120 @@ describe('controlled model catalogs', () => {
     await expect(f.read(request())).rejects.toThrow('account changed');
     f.assertCaller.mockImplementation(() => { throw new Error('guest denied'); });
     await expect(f.read({ op: 'locations' })).rejects.toThrow('guest denied');
+  });
+
+  // Gap (2026-11-23): a slow/offline sharer behind the task computer came back to the controller as
+  // PRECONDITION_FAILED, which Desktop and Mobile treat as final and drop the share's catalog.
+  // Minimal input: one temporary source failure per form, plus one hung source read.
+  it.each([
+    ['envelope timeout', { ok: false as const, error: { code: 'INVOKE_TIMEOUT' as const, message: 'no reply' } }, 'DEVICE_LINK_TIMEOUT'],
+    ['envelope offline', { ok: false as const, error: { code: 'DEVICE_OFFLINE' as const, message: 'offline' } }, 'DEVICE_LINK_DEVICE_OFFLINE'],
+    ['thrown link closed', Object.assign(new Error('[LINK_CLOSED] closed'), { code: 'LINK_CLOSED' }), 'DEVICE_LINK_NOT_CONNECTED'],
+  ] as const)('keeps a %s from the source temporary for the controller', async (_label, failure, code) => {
+    const f = fixture();
+    if (failure instanceof Error) f.invoke.mockRejectedValue(failure);
+    else f.invoke.mockResolvedValue(failure);
+    const error = await f.read(request('share:b-only')).catch((caught: unknown) => caught);
+    expect(extractIpcError(error)?.code).toBe(code);
+    expect(isTransientRemoteError(error) || isDeviceUnresponsiveRemoteError(error)).toBe(true);
+  });
+
+  it('still reports a refused source as unavailable', async () => {
+    const f = fixture();
+    f.invoke.mockResolvedValue({ ok: false, error: { code: 'ACCESS_REVOKED', message: 'revoked' } });
+    await expect(f.read(request('share:b-only'))).rejects.toThrow('PRECONDITION_FAILED');
+  });
+
+  it('answers a hung source read before the controller request times out', async () => {
+    vi.useFakeTimers();
+    try {
+      const f = fixture();
+      f.invoke.mockImplementation(() => new Promise(() => {}));
+      const pending = f.read(request('share:b-only')).catch((caught: unknown) => caught);
+      await vi.advanceTimersByTimeAsync(CONTROLLED_SOURCE_READ_TIMEOUT_MS);
+      expect(extractIpcError(await pending)?.code).toBe('DEVICE_LINK_TIMEOUT');
+      expect(CONTROLLED_SOURCE_READ_TIMEOUT_MS).toBeLessThan(REMOTE_AGENT_INVOKE_TIMEOUT_MS);
+    } finally { vi.useRealTimers(); }
+  });
+
+  // 2026-12-03 Mac mini trace (v0.1.150, task computer): the controller's picker sent
+  // maker:model-catalog:read in bursts of 6 and 7 about 0.85s apart, and every request paid two
+  // server directory reads (admission + post-read re-check), so handlers took 0.56–2.0s in
+  // ~400ms steps. Gap: no test measured directory reads per burst. Minimal input: two bursts on a
+  // fake clock, directory read 400ms with the in-flight sharing register.ts applies, source 100ms.
+  // Before: burst 2 = 2 directory reads, 900ms per request. After: 1 read, 500ms.
+  it('admits a burst from the directory the previous burst just read', async () => {
+    vi.useFakeTimers();
+    try {
+      let directoryReads = 0;
+      let inFlight: Promise<Awaited<ReturnType<ControlledModelCatalogDeps['locations']>>> | undefined;
+      const locations = vi.fn<ControlledModelCatalogDeps['locations']>(() => {
+        inFlight ??= new Promise<Awaited<ReturnType<ControlledModelCatalogDeps['locations']>>>((resolve) => {
+          directoryReads += 1;
+          setTimeout(() => resolve({ status: 'complete', locations: [{ agentDeviceId: 'device-a', name: 'A' }] }), 400);
+        }).finally(() => { inFlight = undefined; });
+        return inFlight;
+      });
+      const invoke = vi.fn<ControlledModelCatalogDeps['invoke']>(() =>
+        new Promise((resolve) => setTimeout(() => resolve({ ok: true, result: { providers: [] } }), 100)));
+      const read = createControlledModelCatalogReader({
+        locations, invoke, retryShareDirectory: vi.fn(), assertCaller: vi.fn(), captureOwner: () => vi.fn(),
+      });
+      const timed = async (size: number) => {
+        const startedAt = Date.now();
+        let settledAt = 0;
+        const reads = Array.from({ length: size }, () => read(request()).then(() => { settledAt = Math.max(settledAt, Date.now()); }));
+        await vi.advanceTimersByTimeAsync(2_000);
+        await Promise.all(reads);
+        return settledAt - startedAt;
+      };
+      expect(await timed(6)).toBe(900);
+      expect(directoryReads).toBe(2);
+      directoryReads = 0;
+      expect(await timed(7)).toBe(500);
+      expect(directoryReads).toBe(1);
+      expect(invoke).toHaveBeenCalledTimes(13);
+    } finally { vi.useRealTimers(); }
+  });
+
+  // The reuse only admits; publication is still decided by a directory read made after the source
+  // answered. Minimal inputs: a revocation, a new source, an expired directory, an account switch
+  // and a share directory retry inside or around the reuse window.
+  it.each([
+    // Admitted from the reused directory, then refused by the re-check: nothing is published.
+    { change: 'revoked source', reads: 1, forwarded: 1, result: 'PRECONDITION_FAILED' },
+    { change: 'new source', reads: 2, forwarded: 1, result: 'ok', source: 'device-new' },
+    { change: 'expired directory', reads: 2, forwarded: 1, result: 'ok', waitMs: CONTROLLED_SOURCE_ADMISSION_REUSE_MS + 1 },
+    { change: 'account switch', reads: 2, forwarded: 1, result: 'ok', switchAccount: true },
+    { change: 'share retry', reads: 2, forwarded: 1, result: 'ok', retry: true },
+    { change: 'nothing', reads: 1, forwarded: 1, result: 'ok' },
+  ])('re-checks every published catalog after a $change', async ({ change, reads, forwarded, result, source = 'device-a', waitMs = 0, switchAccount, retry }) => {
+    vi.useFakeTimers();
+    try {
+      let current = [{ agentDeviceId: 'device-a', name: 'A' }, { agentDeviceId: 'share:b-only', name: 'S' }];
+      const locations = vi.fn<ControlledModelCatalogDeps['locations']>(async () => ({ status: 'complete', locations: current }));
+      const invoke = vi.fn<ControlledModelCatalogDeps['invoke']>().mockResolvedValue({ ok: true, result: { providers: [] } });
+      let account = 1;
+      const read = createControlledModelCatalogReader({
+        locations, invoke, assertCaller: vi.fn(),
+        retryShareDirectory: vi.fn(async () => ({})),
+        captureOwner: () => {
+          const owner = account;
+          return () => { if (account !== owner) throw new Error('account changed'); };
+        },
+      });
+      await read(request());
+      locations.mockClear();
+      invoke.mockClear();
+      if (change === 'revoked source') current = [];
+      if (change === 'new source') current = [...current, { agentDeviceId: 'device-new', name: 'N' }];
+      if (switchAccount) account = 2;
+      if (retry) await read({ op: CONTROLLED_MODEL_CATALOG_RETRY_SHARE, agentDeviceId: 'share:b-only' });
+      vi.advanceTimersByTime(waitMs);
+      const outcome = await read(request(source)).then(() => 'ok', (error: unknown) => extractIpcError(error)?.code);
+      expect(outcome).toBe(result);
+      expect(locations).toHaveBeenCalledTimes(reads);
+      expect(invoke).toHaveBeenCalledTimes(forwarded);
+    } finally { vi.useRealTimers(); }
   });
 });
