@@ -129,9 +129,11 @@ P1／P2。按下表转换，**不要**把仓库口径的 P2 改写成评论里�
   不是篡改。自动迁移做不到时，必须有明确提示 + 一次性批量恢复入口（不能只留"去市场
   重装"）、不清掉用户已存的凭证与偏好、且新状态被旧版本读到不判损坏。还要看有没有基于
   旧布局 fixture 的升级用例——只测全新安装不算覆盖，这类回归只在存量数据上出现。判据见
-  `docs/dev-rules/plugin-security-and-authoring.md` 第 5 节与 Review 清单第 5 条。这类 PR 同时
-  要走白名单确认门（放行人明确 Approve 才能合并），命中就在评论里点名；门本身不看 diff
-  大小，也不因「是 bugfix／纯技术改动」豁免。
+  `docs/dev-rules/plugin-security-and-authoring.md` 第 5 节与 Review 清单第 5 条。向官方主仓
+  `makecindy/cindy` 合入的这类 PR 同时要走白名单确认门（放行人明确 Approve 才能合并），
+  命中就在评论里点名；门本身不看 diff 大小，也不因「是 bugfix／纯技术改动」豁免（该门禁仅
+  约束 `makecindy/cindy`，个人或下游 fork 的自有分支合并及原样同步上游提交按该 fork 自身
+  规则处理）。
 - **UI 双模式**：新增或修改的界面必须同时实现 Light 与 Dark，颜色走语义 token；
   只适配一种模式的硬编码或条件补丁视为未完成。见 `docs/design-rules/DESIGN.md`。
 - **UI 圆角分类与点击目标尺寸**：普通 UI 改动同样先读 `docs/design-rules/DESIGN.md §5`（间距例外与已登记的内容形状在
