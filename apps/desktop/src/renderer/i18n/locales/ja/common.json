@@ -2195,6 +2195,18 @@
         "trust": "新しい鍵を信頼して再接続",
         "updateFailed": "ホストの信頼記録を更新できませんでした。接続情報や保存済みの鍵が変更されたか、記録ファイルに書き込めない可能性があります。再接続してフィンガープリントを再取得し、ファイルの権限を確認してください。"
       },
+      "authFailure": {
+        "identitySeparator": "、",
+        "identitySet": " (IdentityFile: {{identities}})",
+        "cause": "ssh: {{cause}}",
+        "agentNotLoaded": "{{target}} の認証に失敗しました。設定された鍵{{identitySet}}はいずれも ssh-agent に登録されていないため、鍵が提示されませんでした。`ssh-add` で登録するか、登録済みの鍵でこのホストを追加し直してください。",
+        "agentSignFailed": "{{target}} の認証に失敗しました。ssh-agent が設定された鍵{{identitySet}}で署名できませんでした (ssh-agent のロック、ハードウェアキーの確認拒否、または署名処理のエラー)。ssh-agent のロックを解除するか、鍵の確認をやり直してから再試行してください。",
+        "agentSignedNotAccepted": "{{target}} の認証に失敗しました。リモートは設定された鍵{{identitySet}}のうち 1 本を受け入れ可能と応答し、ssh-agent もその鍵で署名しましたが、認証は完了しませんでした。サーバーが追加の認証方式を要求しているか、署名を拒否した可能性があります。サーバーの sshd ログを確認してください。",
+        "agentPinned": "設定された鍵{{identitySet}}で {{target}} の認証に失敗しました。その鍵の公開鍵がリモートに登録されているか確認するか、正しい鍵でこのホストを追加し直してください。対応する鍵が ssh-agent にない場合は `ssh-add` で登録してください。",
+        "agentUnpinned": "ssh-agent にリモートが受け入れる鍵がありません。ターミナルで `{{command}}` を実行して公開鍵をインストールするか、「秘密鍵ファイル」認証でこのホストを追加し直してください。",
+        "keyRejected": "設定された秘密鍵ファイル{{identitySet}}がリモートに拒否されました。{{target}} 用の正しい鍵か確認するか、対応する公開鍵を指定して `{{command}}` を実行してください。",
+        "generic": "{{target}} として接続する際に認証に失敗しました。"
+      },
       "fromMyDevice": "自分のデバイスから",
       "fromMyDeviceKeyPinned": "自分のデバイスから · ホストのフィンガープリントを確認済み",
       "deviceUnavailable": "利用不可"
@@ -2456,6 +2468,10 @@
         "label": "トレイのホバーカード",
         "hint": "システムトレイの Cindy アイコンにポインターを合わせると、残りのクォータと未読のタスクを表示します。"
       },
+      "linuxTrayCard": {
+        "label": "トレイのクォータカード",
+        "hint": "システムトレイの Cindy アイコンをクリックすると、残りのクォータと未読のタスクを表示します。"
+      },
       "menubar": {
         "label": "メニューバーに残り使用量を表示",
         "hint": "macOS のメニューバーに Cindy アイコンを置きます。クリックすると、サブスクリプションの残り、Cindy 残高、今日の使用量を確認できます。"
@@ -2486,6 +2502,7 @@
         "linuxDetail": "ウィンドウを画面から消しても、タスクは実行を続けます。Cindy をもう一度開けばウィンドウが戻ります。後から設定で変更することもできます。"
       },
       "trayMenu": {
+        "quota": "クォータとタスク",
         "show": "Cindy を開く",
         "quit": "Cindy を終了"
       },
@@ -3251,7 +3268,7 @@
       "shortcut": {
         "label": "ショートカット",
         "hint": "組み合わせキー、F1-F24 単独、または左右の Command / Option / Control / Fn の長押しを使えます。",
-        "linuxUnsupported": "Linux 初版ではグローバル音声入力ショートカットをまだサポートしていません。代わりにアプリ内の音声入力ボタンを使ってください。",
+        "linuxUnsupported": "Wayland セッションではグローバル音声入力ショートカットをまだサポートしていません。ログイン時に X11（Xorg）セッションを選ぶか、アプリ内の音声入力ボタンを使ってください。",
         "ariaLabel": "ショートカットを設定",
         "recording": "新しいショートカットを押してください",
         "none": "未設定",
@@ -6090,6 +6107,8 @@
         "userDefaultToggleHint": "ブラウザーの既定値を変更すると、ローカルの Codex がアイドルになった時点で自動的に更新されます。セッションとチャット履歴は保持されます。Codex はすべての組み込みツール設定を読み直し、プロジェクトの設定を優先します。Pi などの Agent では、セッションの開始時または再起動時にブラウザーの既定値が反映されます。",
         "noProjectHint": "プロジェクトのセッションから「設定」を開くと、そのプロジェクトのブラウザ自動操作を切り替えられます。",
         "detected": "{{browser}} を検出しました",
+        "snapDetected": "Snap 版の {{browser}} を検出しました。Snap のサンドボックス制限により独立ブラウザから Cindy 専用プロファイルディレクトリにアクセスできません。「サイドバーブラウザ」に切り替えるか、ネイティブパッケージ（Google Chrome .deb など）をインストールしてください。",
+        "switchToSidebarBrowser": "サイドバーブラウザを使う",
         "notDetected": "ローカルブラウザが見つかりません。Chrome をインストールするとブラウザ自動操作を利用できます。",
         "download": "Chrome をダウンロード",
         "toast": {
@@ -7754,7 +7773,7 @@
         "hostNote": "Cindy バックグラウンドサービスは対象マシンのパッケージマネージャーまたはコマンドラインから更新してください。Pi カーネルはリモート設定で更新できます。",
         "openRemoteSettings": "リモート設定を開く",
         "availableNote": "{{current}} から {{target}} へ更新できます。今すぐ更新すると、対象デバイスでダウンロードして Cindy を再起動します。",
-        "busyHint": "このデバイスでは実行中のタスクまたはバックグラウンド処理があります。今すぐ更新すると中断されます。",
+        "busyHint": "このデバイスでは現在タスクまたはバックグラウンド処理が進行中です。今すぐ更新すると一時中断されます。会話タスクは更新後に「タスクを続行」から再開できます。",
         "downloadingNote": "このデバイスで {{version}} をダウンロード中です。完了すると自動で再起動します。ウィンドウを閉じても続行されます。",
         "relaunchingNote": "{{version}} を適用するため再起動中です。接続が一時的に切断されます。",
         "upToDateNote": "{{version}} はこのデバイスの更新チャネルで最新です。",
@@ -7767,7 +7786,13 @@
         "legacyPolicyNote": "このデバイスの Cindy を新しいバージョンに更新すると、アイドル自動更新と時間帯をここから設定できます。",
         "policySaveFailed": "このデバイスの自動更新設定を保存できませんでした",
         "installNow": "今すぐ {{version}} に更新",
-        "done": "完了"
+        "done": "完了",
+        "activityIdle": "現在進行中のタスクはありません。そのまま更新できます。",
+        "activityTasksOnly_one": "現在 {{count}} 件のタスクが進行中です。更新に伴う再起動で一時中断されますが、更新後に各タスクから「タスクを続行」で再開できます。",
+        "activityTasksOnly_other": "現在 {{count}} 件のタスクが進行中です。更新に伴う再起動で一時中断されますが、更新後に各タスクから「タスクを続行」で再開できます。",
+        "activityTasksAndBackground_one": "現在 {{count}} 件のタスクと、バックグラウンドコマンド・生成・スケジュール処理が進行中です。会話タスクは更新後に再開できますが、バックグラウンドコマンドや生成処理は停止されます。",
+        "activityTasksAndBackground_other": "現在 {{count}} 件のタスクと、バックグラウンドコマンド・生成・スケジュール処理が進行中です。会話タスクは更新後に再開できますが、バックグラウンドコマンドや生成処理は停止されます。",
+        "activityBackgroundOnly": "進行中の会話タスクはありませんが、バックグラウンドコマンド・生成・スケジュール処理が動作中のため、再起動すると停止されます。"
       }
     },
     "imBot": {
@@ -10845,9 +10870,11 @@
     "indicator": {
       "tooltipOnline": "ステータス · {{count}} 台オンライン",
       "tooltipNone": "ステータス · 他のオンラインデバイスなし",
-      "tooltipControllingOne": "{{name}} がこのコンピュータに接続中",
-      "tooltipControllingMany": "{{name}} ほか {{count}} 台がこのコンピュータに接続中",
-      "tooltipManage": "クリックしてデバイスを管理"
+      "tooltipManage": "クリックしてデバイスを管理",
+      "tooltipViewingOne": "{{name}} がこのコンピュータのタスクを閲覧中",
+      "tooltipViewingMany": "{{name}} を含む {{count}} 台がこのコンピュータのタスクを閲覧中",
+      "tooltipExecutingOne": "{{name}} がこのコンピュータでタスクを実行中",
+      "tooltipExecutingMany": "{{name}} を含む {{count}} 台がこのコンピュータでタスクを実行中"
     },
     "newDeviceNotice": {
       "title": "新しいデバイスが接続されました",
@@ -10882,15 +10909,19 @@
         "connected": "接続済み",
         "revoked": "アクセス取消済み",
         "remoteControlOff": "リモート無効",
-        "controllingThisMac": "接続中",
         "newBadge": "新規",
-        "controllingBadge": "接続中"
+        "viewingThisMac": "閲覧中",
+        "viewingBadge": "閲覧中",
+        "executingThisMac": "ここで実行中",
+        "executingBadge": "ここで実行中"
       },
       "drawer": {
         "ariaLabel": "デバイス詳細: {{name}}",
         "close": "詳細を閉じる",
         "status": "状態",
-        "permissions": "アクセス権限"
+        "permissions": "アクセス権限",
+        "viewingThisMac": "このコンピュータのタスクを閲覧中",
+        "executingThisMac": "このコンピュータでタスクを実行中"
       },
       "thisDeviceTitle": "このデバイスの設定",
       "thisDeviceDisabledHint": "上のリモート操作の許可をオンにすると、リモートデスクトップや SSH アクセスを設定できます。",
@@ -11167,7 +11198,14 @@
     "confirm": "続行",
     "migrating": "データを移行しています。しばらくお待ちください…",
     "failedTitle": "移行が完了しませんでした",
-    "failedDescription": "今回はデータ移行を完了できませんでした。{{appName}} はそのまま利用できます。次回のログイン時に自動的に再試行されます。"
+    "failedDescription": "今回はデータ移行を完了できませんでした。{{appName}} はそのまま利用できます。次回のログイン時に自動的に再試行されます。",
+    "continueUsing": "このまま使う",
+    "stage": {
+      "db": "データベースを移行しています…",
+      "media": "メディアファイルを移行しています…",
+      "dialogues": "会話履歴を移行しています…",
+      "browser": "ブラウザのログイン状態を移行しています…"
+    }
   },
   "splash": {
     "tips": {
@@ -13350,6 +13388,7 @@
         "threadRecent": "スレッドの最近のメッセージ",
         "threadNew": "スレッドの新しいメッセージ",
         "replyingTo": "「{{name}}」への返信：{{text}}",
+        "filesUnavailable": "フォルダー、空のファイル、または既に存在しないファイルへのリンクがあるため、それらの項目は添付されませんでした。",
         "filesOutsideWorkingDir": "作業ディレクトリ外のファイルは添付されていません。",
         "modelFallback": "選択したモデルはこのコンピューターにないため、今回は {{model}} で回答します。",
         "modelFallbackUnnamed": "選択したモデルはこのコンピューターにないため、今回はこのコンピューターで使えるモデルで回答します。",
@@ -13835,7 +13874,7 @@
     "import": {
       "title": "仲間をインポート",
       "entry": "Agent からインポート",
-      "description": "Hermes または OpenClaw から引き継ぐ内容を選びます。",
+      "description": "Hermes、OpenClaw、または Grok Bot から引き継ぐ内容を選んでください。",
       "empty": "このコンピューターにインストール済みの Agent が見つかりません。",
       "personality": "性格と仕事の習慣",
       "memory": "メモリ",
@@ -13903,6 +13942,21 @@
       "botsNote": "インポート後、{{source}} のこれらのボットは停止し、仲間が引き継ぎます。",
       "sourceDisabled": "元から停止中",
       "botOwner": "オーナー ID {{id}}",
+      "grokBotTitle": "Grok Bot から移行",
+      "grokBotHint": "Grok Bot の記憶とスキルはクラウドに保存されています。エクスポート用プロンプトを Bot に送ると、ダウンロードフォルダに保存されたファイルが自動表示されます。返信の貼り付けやファイル選択もできます。",
+      "grokBotCopyPrompt": "エクスポート指示をコピー",
+      "grokBotPromptCopied": "コピーしました",
+      "grokBotOpenApp": "Grok Bot を開く",
+      "grokBotImportClipboard": "クリップボードから読み込む",
+      "grokBotPasteToggle": "返信を貼り付け",
+      "grokBotPastePlaceholder": "Grok Bot が返した JSON を貼り付け…",
+      "grokBotPasteSubmit": "解析して続行",
+      "grokBotChooseFile": "エクスポートファイルを選択",
+      "grokBotExportInvalid": "有効な Grok Bot エクスポートを読み取れませんでした。Bot の JSON 返信全文をコピーするか、エクスポートファイル（.json / .zip）を選んでください。",
+      "grokBotExportSecrets": "エクスポートに秘密鍵やトークンが含まれているため読み込みを中止しました。機密情報を除いて再エクスポートしてください。",
+      "grokBotReviewNote": "未選択の記憶と自動化はそのまま書き込まず、作成後にチャットでコンテキストを確認しながら一緒に整理します。",
+      "grokBotPausedNote": "直接インポートした自動化は一時停止状態で作成されます。有効化する前に Grok Bot 側の元のタスクをオフにしてください。",
+      "chatGrokBotReview": "仲間を作成し、人格と選択したスキルを取り込みました。古い記憶や前提が合わない自動化をそのまま入れないよう、残りの記憶 {{memories}} 件と自動化 {{automations}} 件（および元の連携一覧）はワークスペースの {{file}} に整理してあります。\n\n「整理を始めて」と返信していただければ、残す記憶の選別と、Cindy のツール・作業ディレクトリ・通知先に合わせた自動化の再構成を一緒に進めます。",
       "loading": "インストール済みの Agent を確認中…"
     },
     "learning": {
@@ -17226,7 +17280,7 @@
       "piManagerUnavailable": "リモート Pi マネージャーが準備できていません。しばらくして再試行してください。失敗が続く場合は「設定 → リモートマシン」で Pi を再インストールしてください。",
       "piBundledNodeMissing": "リモートホストに実行環境（Node.js）がありません。「設定 → リモートマシン」でホストを展開し、まず Claude Code または Codex の「インストール」をクリックしてください（Node.js もインストールされます）。その後 Pi タスクを開始してください。",
       "remoteCompactEncryptedContent": "履歴内の暗号化された内容をモデルが読み取れず、コンテキストの圧縮に失敗しました。自動継続は完了していません。再試行して復旧を試せます。",
-      "contextOverflow": "このメッセージ自体がモデルのコンテキスト上限を超えているため、新しい Agent セッションへ自動的に引き継いで続行できません。入力を短くするか大きな添付ファイルを外してから再試行してください。",
+      "contextOverflow": "今回のリクエストはモデルのコンテキスト上限を超えています。新しいタスクを作成し、目的と続行に必要な情報を入力してください。入力や添付ファイルが大きい場合は、分割して送信してください。",
       "attachmentAccessDeniedTitle": "Cindy が元の添付ファイルを読み取れないため、メッセージは送信されていません。",
       "attachmentAccessDeniedRecovery": "「ダウンロード」などアクセス可能なフォルダーにコピーを保存し、元の添付ファイルを削除してから、添付ボタンでコピーを追加し、再送信してください。",
       "providerSafetyRefusalWithProvider": "{{provider}} の安全ポリシーによりこの返信がブロックされました。リクエスト内容を調整して再送信してください。",
@@ -17735,7 +17789,9 @@
         "label": "再接続中",
         "continuingWithProgress": "自動で続行中（{{attempt}}/{{total}}）…",
         "labelWithProgress": "再接続中 {{attempt}}/{{total}}",
-        "groupSwitch": "別のパソコンに切り替え中"
+        "groupSwitch": "別のパソコンに切り替え中",
+        "providerRestarting": "プロバイダーを再起動中 — 再接続を待機しています…",
+        "providerRestartingWithProgress": "プロバイダーを再起動中 — 再接続を待機しています（{{attempt}}/{{total}}）"
       },
       "agentSwitch": {
         "label": "{{from}} から {{to}} に切り替えました",
@@ -21945,6 +22001,7 @@
       "dingtalkBotDisconnectFailed": "DingTalk ボットの連携解除に失敗しました"
     },
     "errors": {
+      "malformedToolMarkup": "モデルが不正な形式のツール呼び出しを返したため、このターンではツールが実行されませんでした。メッセージを再送信して再試行してください。",
       "piStartupCloudFile": "クラウド上にのみある指示ファイルが Pi の起動を遅らせている可能性があります：{{path}}。Finder でこのファイルをダウンロードし、ローカルで利用できることを確認してから再試行してください。タイムアウトには別の原因がある可能性もあります。",
       "remoteEngineMissing": "リモートのコンピューターに利用できるエンジンがありません。そのコンピューターにエンジンをインストールし、Cindy を再起動してから再試行してください。",
       "remoteEngineMissingOnDevice": "「{{deviceName}}」に利用できるエンジンがありません。そのコンピューターにエンジンをインストールし、{{appName}} を再起動してから再試行してください。",
@@ -24272,7 +24329,9 @@
       "mcpTokenCopy": "MCP · {{url}} · 認証情報は「キー」と一緒にコピーできます",
       "checklistDescriptionWithKeys": "ログイン状態とシステムの権限は元のパソコンに残ります。キーは「{{name}}」で許可された後にだけコピーされます。移行後、このチェックリストで残りを完了できます。",
       "partialSections": "そのパソコンの一部の内容は今回読み込めませんでした（{{sections}}）。読み込めた内容だけを表示しています。",
-      "skillLocalTransfer": "「{{name}}」から暗号化して転送（相手のパソコンで確認が必要）"
+      "skillLocalTransfer": "「{{name}}」から暗号化して転送（相手のパソコンで確認が必要）",
+      "expandDetails": "詳細を表示",
+      "collapseDetails": "詳細を隠す"
     },
     "permissions": {
       "title": "プラグインの権限を確認",
@@ -24280,13 +24339,15 @@
       "description_other": "下の {{count}} 個のプラグインはインストール後にこれらの権限を持ちます。確認するとまとめてインストールします。",
       "pluginTitle": "{{name}} · バージョン {{version}}",
       "confirm_one": "許可して {{count}} 個のプラグインをインストール",
-      "confirm_other": "許可して {{count}} 個のプラグインをインストール"
+      "confirm_other": "許可して {{count}} 個のプラグインをインストール",
+      "skipAll": "プラグインをスキップして続行"
     },
     "running": {
       "progress": "移行中：{{completed}} / {{total}} 件完了",
       "label": "移行中…",
       "confirm": "「{{name}}」で「許可」を選んでください。",
-      "confirmCode": "両方のパソコンに同じコードが表示されているはずです："
+      "confirmCode": "両方のパソコンに同じコードが表示されているはずです：",
+      "confirmRemaining": "残り {{time}}"
     },
     "done": {
       "summary_one": "「{{name}}」から {{count}} 件を移行しました",
@@ -24299,7 +24360,9 @@
       "checklistDescription": "このリストはあとで「設定 → 一般」でも確認できます。",
       "restartHint": "一部の設定は Cindy を開き直すと反映されます。",
       "finish": "完了",
-      "finishReload": "完了して画面を再読み込み"
+      "finishReload": "完了して画面を再読み込み",
+      "retryFailed_one": "失敗した {{count}} 件を再試行",
+      "retryFailed_other": "失敗した {{count}} 件を再試行"
     },
     "failure": {
       "generic": "移行できませんでした（{{code}}）",
@@ -24418,6 +24481,13 @@
         "slack": "Slack",
         "imessage": "iMessage",
         "x": "X"
+      },
+      "completedGroup_one": "完了済み {{count}} 件",
+      "completedGroup_other": "完了済み {{count}} 件",
+      "android-automation": {
+        "title": "Android デバイス自動操作をオン",
+        "detail": "このパソコンで ADB を設定し、Android デバイスを許可する必要があります",
+        "action": "オンにする"
       }
     },
     "settingsGroups": {
@@ -24557,7 +24627,8 @@
     "legacy": {
       "title": "旧バージョンのデータを引き継ぎました",
       "body": "過去のセッション、メディアファイル、Agent ブラウザーのログイン状態をこのバージョンに移しました。そのまま使えます。",
-      "note": "承認済みのサードパーティーのキーと認証情報はデータと一緒に移行されません。設定でもう一度承認または入力してください。"
+      "note": "承認済みのサードパーティーのキーと認証情報はデータと一緒に移行されません。設定でもう一度承認または入力してください。",
+      "openSettings": "設定で認証情報を確認"
     },
     "intro": {
       "lead": "Cindy は、思い描いたことを形にする AI アシスタントです。",
@@ -24582,7 +24653,28 @@
       "manualBody": "別のパソコンで Cindy を使っていた場合、移行アシスタントでそのプラグイン、スキル、設定、接続をこのパソコンにコピーできます。",
       "done": "「{{name}}」から移行しました",
       "from": "以前のパソコン",
-      "to": "このパソコン"
+      "to": "このパソコン",
+      "readyBody": "アカウント内の「{{name}}」は設定済みです。移行アシスタントでこのパソコンにコピーできます。キーは相手のパソコンで「許可」を押した場合のみコピーされます。",
+      "unavailableBody": "アカウント内の他のパソコンがオフラインか、リモート接続がオフになっています。もう一台で Cindy を開いて再確認するか、移行アシスタントを開いてください。",
+      "startFrom": "「{{name}}」から移行",
+      "chooseOther": "他のパソコンを選択",
+      "recheck": "再確認",
+      "finishChecklist_one": "残り {{count}} 件を順に完了",
+      "finishChecklist_other": "残り {{count}} 件を順に完了",
+      "summary": {
+        "plugins_one": "プラグイン {{count}} 件",
+        "plugins_other": "プラグイン {{count}} 件",
+        "skills_one": "スキル {{count}} 件",
+        "skills_other": "スキル {{count}} 件",
+        "providers_one": "プロバイダー {{count}} 件",
+        "providers_other": "プロバイダー {{count}} 件",
+        "mcpServers_one": "MCP {{count}} 件",
+        "mcpServers_other": "MCP {{count}} 件",
+        "sshHosts_one": "SSH サーバー {{count}} 件",
+        "sshHosts_other": "SSH サーバー {{count}} 件",
+        "settings_one": "設定 {{count}} グループ",
+        "settings_other": "設定 {{count}} グループ"
+      }
     },
     "models": {
       "title": "Cindy にモデルを接続",
@@ -24642,6 +24734,12 @@
     "settings": {
       "title": "はじめにガイド",
       "description": "Cindy の紹介、別のパソコンからの移行、モデルの接続、既存の内容の取り込みをもう一度確認します。",
+      "open": "ガイドを開く"
+    },
+    "offerBanner": {
+      "ready": "「{{name}}」からこのパソコンへ移行できます。",
+      "generic": "このパソコンの初期設定を続けます。",
+      "migrate": "移行を開始",
       "open": "ガイドを開く"
     }
   },

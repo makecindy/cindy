@@ -4,24 +4,21 @@
  * 旧主机继续沿用直接读取与可读性限制。
  */
 import { act, cleanup, renderHook } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { useWorkerAgentDevices } from '../hooks/useWorkerAgentDevices';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { setCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { evictAllDeviceProviders, useDeviceProviders } from '@/hooks/useDeviceProviders';
 import { evictAllRemoteCapabilities, useAgentCapabilities } from '@/hooks/useAgentCapabilities';
 import { modelCatalogKey } from '../../../../shared/controlledModelCatalog';
 import { __resetAvailableAgentsCacheForTest, useAvailableAgents } from '@/hooks/useAvailableAgents';
 
 const mocks = vi.hoisted(() => ({
-  selfDeviceId: 'self-pc' as string | null,
   devices: [] as Array<{ deviceId: string; name: string; online: boolean }>,
   received: [] as Array<{ deviceId: string; name: string }>,
 }));
 
-vi.mock('@/contexts/AuthContext', () => ({
-  useAuth: () => ({ deviceId: mocks.selfDeviceId }),
-}));
 vi.mock('@/hooks/useControllableDevices', () => ({
   useSelectableDevices: () => ({ devices: mocks.devices }),
 }));
@@ -32,8 +29,13 @@ vi.mock('@/features/provider-share/useProviderShareAgentDevices', () => ({
   }),
 }));
 
+// #15145: the production route reads the shared device snapshot, including
+// outside AuthProvider. Keep the self-source refresh and legacy-host assertions.
+beforeEach(() => setCurrentAuthDeviceId('self-pc'));
+
 afterEach(() => {
   cleanup();
+  setCurrentAuthDeviceId(null);
   vi.useRealTimers();
   evictAllDeviceProviders();
   evictAllRemoteCapabilities();

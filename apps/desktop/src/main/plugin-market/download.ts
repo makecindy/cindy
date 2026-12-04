@@ -1,7 +1,10 @@
 import { PLUGIN_MEMBER_UPLOAD_MAX_ARCHIVE_BYTES } from '@cindy/plugin-protocol';
-import { download, DownloadError, type DownloadOptions } from '../downloader/index.js';
+import { createDownloader, DownloadError, type DownloadOptions } from '../downloader/index.js';
 import { createIpcError } from '../../shared/ipc-errors.js';
 import { pluginObjectUrlAllowed, pluginObjectUrlOptions } from './objectUrlPolicy.js';
+
+// Market installs share one slot, independent of background app updates.
+const download = createDownloader();
 
 /** Plugin policy only; transport, timeouts, byte limits and hashing are shared. */
 export async function downloadVerifiedPlugin(

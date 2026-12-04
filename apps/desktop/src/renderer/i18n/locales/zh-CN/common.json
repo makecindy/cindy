@@ -2195,6 +2195,18 @@
         "trust": "信任新密钥并重连",
         "updateFailed": "无法更新主机信任记录。连接信息或已存密钥可能已变化，也可能无法写入记录文件。请重新连接以刷新指纹，并检查文件权限"
       },
+      "authFailure": {
+        "identitySeparator": "、",
+        "identitySet": "（IdentityFile：{{identities}}）",
+        "cause": "ssh：{{cause}}",
+        "agentNotLoaded": "{{target}} 认证失败：配置的身份{{identitySet}}都没有加载到 ssh-agent，因此没有提供任何密钥。请用 `ssh-add` 加载，或用已加载的身份重新添加这台主机。",
+        "agentSignFailed": "{{target}} 认证失败：ssh-agent 无法用配置的身份{{identitySet}}签名（ssh-agent 已锁定、硬件密钥确认被拒绝，或签名程序出错）。请解锁 ssh-agent 或重新确认密钥后再试。",
+        "agentSignedNotAccepted": "{{target}} 认证失败：远端表示可以接受配置的身份集合{{identitySet}}中的一把密钥，ssh-agent 也已用它签名，但认证仍未完成。服务器可能要求额外的认证方式，或拒绝了该签名；请查看服务器的 sshd 日志。",
+        "agentPinned": "使用配置的身份集合{{identitySet}}连接 {{target}} 时认证失败。请确认该身份的公钥已安装到远端，或用正确的身份重新添加这台主机；如果对应私钥不在 ssh-agent 中，请用 `ssh-add` 加载。",
+        "agentUnpinned": "ssh-agent 中没有远端接受的密钥。请在终端运行 `{{command}}` 安装你的公钥，或改用「私钥文件」认证重新添加这台主机。",
+        "keyRejected": "配置的私钥文件{{identitySet}}被远端拒绝。请确认它是 {{target}} 对应的密钥，或用与它匹配的公钥运行 `{{command}}`。",
+        "generic": "以 {{target}} 连接时认证失败。"
+      },
       "fromMyDevice": "来自我的设备",
       "fromMyDeviceKeyPinned": "来自我的设备 · 主机指纹已核对",
       "deviceUnavailable": "暂不可用"
@@ -2456,6 +2468,10 @@
         "label": "托盘悬浮卡片",
         "hint": "鼠标停在 Cindy 托盘图标上时，显示剩余配额和未读任务。"
       },
+      "linuxTrayCard": {
+        "label": "托盘配额卡片",
+        "hint": "点击 Cindy 托盘图标时，显示剩余配额和未读任务。"
+      },
       "menubar": {
         "label": "在菜单栏显示余量",
         "hint": "在 macOS 菜单栏放一个 Cindy 图标，点开查看订阅余量、Cindy 余额和今天的用量。"
@@ -2486,6 +2502,7 @@
         "linuxDetail": "收起窗口后，任务会继续运行；再次打开 Cindy 即可恢复窗口，也可以稍后在设置中修改。"
       },
       "trayMenu": {
+        "quota": "配额与任务",
         "show": "打开 Cindy",
         "quit": "退出 Cindy"
       },
@@ -3251,7 +3268,7 @@
       "shortcut": {
         "label": "快捷键",
         "hint": "支持组合键、F1-F24 单键，也支持按住左/右 Command、Option、Control 或 Fn。",
-        "linuxUnsupported": "Linux 首版暂不支持全局语音输入快捷键。请改用应用内的语音输入按钮。",
+        "linuxUnsupported": "Wayland 会话暂不支持全局语音输入快捷键。可在登录时选择 X11（Xorg）会话，或改用应用内的语音输入按钮。",
         "ariaLabel": "设置快捷键",
         "recording": "按下新的快捷键",
         "none": "未设置",
@@ -6090,6 +6107,8 @@
         "userDefaultToggleHint": "更改浏览器默认值后，Cindy 会在本地 Codex 空闲时自动刷新。原任务和对话记录会保留。Codex 会重新读取所有内置工具设置，并优先采用项目覆盖。Pi 等其他 Agent 在下次启动或重启时采用浏览器默认值。",
         "noProjectHint": "从项目任务中打开「设置」可针对该项目开关浏览器自动化。",
         "detected": "已检测到 {{browser}}",
+        "snapDetected": "检测到 Snap 版 {{browser}}。Snap 沙箱会限制独立浏览器读写 Cindy 专用配置目录；建议改用「侧边栏浏览器」，或安装原生版本（如 Google Chrome .deb 包）。",
+        "switchToSidebarBrowser": "改用侧边栏浏览器",
         "notDetected": "未检测到本机浏览器。安装 Chrome 后即可使用浏览器自动化。",
         "download": "下载 Chrome",
         "toast": {
@@ -7754,7 +7773,7 @@
         "hostNote": "请在该电脑上通过包管理器或命令行更新 Cindy 后台服务；如需更新 Pi 内核，请前往远程设置。",
         "openRemoteSettings": "打开远程设置",
         "availableNote": "可从 {{current}} 更新到 {{target}}。立即更新会在该设备下载安装包并重启 Cindy。",
-        "busyHint": "该设备当前有运行中的任务或后台工作，立即更新会中断它们。",
+        "busyHint": "该设备当前有正在进行的任务或后台工作，立即更新会暂时中断它们。对话任务可在更新完成后点击「继续任务」恢复。",
         "downloadingNote": "正在该设备上下载 {{version}}，下载完成后将自动重启。可关闭窗口在后台等待。",
         "relaunchingNote": "正在重启以应用 {{version}}，期间连接会短暂断开。",
         "upToDateNote": "当前已安装 {{version}}，已是该设备更新通道的最新版本。",
@@ -7767,7 +7786,13 @@
         "legacyPolicyNote": "将该设备更新到较新版本的 Cindy 后，可在此直接配置空闲自动更新与更新时段。",
         "policySaveFailed": "未能保存该设备的自动更新设置",
         "installNow": "立即更新到 {{version}}",
-        "done": "完成"
+        "done": "完成",
+        "activityIdle": "当前没有正在进行的任务，可直接更新。",
+        "activityTasksOnly_one": "当前有 {{count}} 个正在进行的任务。重启更新会暂时中断，更新完成后可在对应任务中点击「继续任务」恢复。",
+        "activityTasksOnly_other": "当前有 {{count}} 个正在进行的任务。重启更新会暂时中断，更新完成后可在对应任务中点击「继续任务」恢复。",
+        "activityTasksAndBackground_one": "当前有 {{count}} 个正在进行的任务，以及后台命令、生成或定时任务。对话任务可在更新后点击「继续任务」恢复，但后台命令与在途生成会被直接中止。",
+        "activityTasksAndBackground_other": "当前有 {{count}} 个正在进行的任务，以及后台命令、生成或定时任务。对话任务可在更新后点击「继续任务」恢复，但后台命令与在途生成会被直接中止。",
+        "activityBackgroundOnly": "当前没有进行中的对话任务，但有后台命令、生成或定时任务正在运行，重启会直接中止它们。"
       }
     },
     "imBot": {
@@ -10845,9 +10870,11 @@
     "indicator": {
       "tooltipOnline": "状态 · {{count}} 台设备在线",
       "tooltipNone": "状态 · 暂无其他设备在线",
-      "tooltipControllingOne": "{{name}} 正在连接本机",
-      "tooltipControllingMany": "{{name}} 等 {{count}} 台正在连接本机",
-      "tooltipManage": "点击打开设备管理"
+      "tooltipManage": "点击打开设备管理",
+      "tooltipViewingOne": "{{name}} 正在查看本机任务",
+      "tooltipViewingMany": "{{name}} 等 {{count}} 台正在查看本机任务",
+      "tooltipExecutingOne": "{{name}} 正在本机执行任务",
+      "tooltipExecutingMany": "{{name}} 等 {{count}} 台正在本机执行任务"
     },
     "newDeviceNotice": {
       "title": "新设备已连接",
@@ -10882,15 +10909,19 @@
         "connected": "已连接",
         "revoked": "已撤销访问",
         "remoteControlOff": "未开远控",
-        "controllingThisMac": "连入本机",
         "newBadge": "新设备",
-        "controllingBadge": "连入本机"
+        "viewingThisMac": "查看本机",
+        "viewingBadge": "查看中",
+        "executingThisMac": "本机执行中",
+        "executingBadge": "本机执行中"
       },
       "drawer": {
         "ariaLabel": "设备详情：{{name}}",
         "close": "关闭详情",
         "status": "状态",
-        "permissions": "访问权限"
+        "permissions": "访问权限",
+        "viewingThisMac": "正在查看本机任务",
+        "executingThisMac": "正在本机执行任务"
       },
       "thisDeviceTitle": "本机设置",
       "thisDeviceDisabledHint": "开启上方「允许同账号设备控制本机」后，可继续配置本机的远程桌面与 SSH 访问。",
@@ -11167,7 +11198,14 @@
     "confirm": "继续",
     "migrating": "正在迁移数据，请稍候…",
     "failedTitle": "迁移未完成",
-    "failedDescription": "本次数据迁移未能完成。你可以继续使用 {{appName}}，下次登录时会自动重试。"
+    "failedDescription": "本次数据迁移未能完成。你可以继续使用 {{appName}}，下次登录时会自动重试。",
+    "continueUsing": "继续使用",
+    "stage": {
+      "db": "正在迁移数据库…",
+      "media": "正在迁移媒体文件…",
+      "dialogues": "正在迁移历史对话…",
+      "browser": "正在迁移浏览器登录态…"
+    }
   },
   "splash": {
     "tips": {
@@ -13350,6 +13388,7 @@
         "threadRecent": "话题里最近的消息",
         "threadNew": "话题里的新消息",
         "replyingTo": "回复「{{name}}」：{{text}}",
+        "filesUnavailable": "部分链接指向目录、空文件或已不存在的文件，这些项目未附上。",
         "filesOutsideWorkingDir": "部分文件不在工作目录内，未附上。",
         "modelFallback": "这台电脑上没有选定的模型，这次改用 {{model}} 回答。",
         "modelFallbackUnnamed": "这台电脑上没有选定的模型，这次改用本机可用的模型回答。",
@@ -13835,7 +13874,7 @@
     "import": {
       "title": "导入伙伴",
       "entry": "从其他 Agent 导入",
-      "description": "选择要从 Hermes 或 OpenClaw 带来的内容。",
+      "description": "选择要从 Hermes、OpenClaw 或 Grok Bot 带来的内容。",
       "empty": "这台电脑上没有找到已安装的 Agent。",
       "personality": "性格与做事习惯",
       "memory": "关于你的记忆",
@@ -13903,6 +13942,21 @@
       "botsNote": "导入后，{{source}} 里的这些机器人会停用，由伙伴接管。",
       "sourceDisabled": "原来已停用",
       "botOwner": "主人 ID {{id}}",
+      "grokBotTitle": "从 Grok Bot 迁移",
+      "grokBotHint": "Grok Bot 的记忆和技能保存在云端。复制导出指令发给目标 Bot，它保存到下载目录后会自动出现，也可直接粘贴回复或选择导出文件。",
+      "grokBotCopyPrompt": "复制导出指令",
+      "grokBotPromptCopied": "已复制指令",
+      "grokBotOpenApp": "打开 Grok Bot",
+      "grokBotImportClipboard": "从剪贴板导入",
+      "grokBotPasteToggle": "粘贴内容",
+      "grokBotPastePlaceholder": "粘贴 Grok Bot 回复的 JSON 内容…",
+      "grokBotPasteSubmit": "解析并继续",
+      "grokBotChooseFile": "选择导出文件",
+      "grokBotExportInvalid": "没有识别到有效的 Grok Bot 导出内容。请复制 Bot 的完整 JSON 回复，或选择导出文件（.json / .zip）。",
+      "grokBotExportSecrets": "导出内容包含密钥或令牌字段，已拒绝读取。请移除敏感信息后再重新导出。",
+      "grokBotReviewNote": "未勾选的记忆与自动化不会直接写入，创建后将交由这位伙伴陪你核对上下文再整理落地。",
+      "grokBotPausedNote": "直接导入的自动化默认暂停，请先在 Grok Bot 中关闭原任务后再启用。",
+      "chatGrokBotReview": "伙伴已创建，人设和已选技能已导入。为避免带入过时记忆或缺少上下文的自动任务，其余 {{memories}} 条记忆、{{automations}} 个自动任务（以及原连接器清单）已脱敏整理在工作区的 {{file}} 中，暂未直接写入。\n\n直接回复我「开始整理」，我会带你逐项筛选要保留的记忆，并核对每个自动任务在 Cindy 里的工具、工作目录和通知方式后再正式创建。",
       "loading": "正在查找已安装的 Agent…"
     },
     "learning": {
@@ -17226,7 +17280,7 @@
       "piManagerUnavailable": "远端 Pi 管理器未就绪，请稍后重试；若持续失败请到「设置 → 远端机器」重新安装 Pi。",
       "piBundledNodeMissing": "远端缺少运行环境（Node.js）。请到「设置 → 远端机器」展开该主机，先在 Claude Code 或 Codex 行点击「安装」（会附带 Node.js），再创建 Pi 任务。",
       "remoteCompactEncryptedContent": "整理上下文失败：模型无法读取历史中的加密内容。自动接续未完成，可重试恢复。",
-      "contextOverflow": "这条消息本身已经超过模型上下文上限，没法在当前 Agent 里自动换窗继续。请缩短输入或去掉超大附件后再试。",
+      "contextOverflow": "本次请求超过了模型的上下文上限。可以新建任务，写明目标和继续所需的信息。如果输入或附件较大，可以分段发送。",
       "attachmentAccessDeniedTitle": "Cindy 无法读取源附件，消息未发送。",
       "attachmentAccessDeniedRecovery": "请将文件另存到「下载」或其他可访问的文件夹，移除原附件，再用附件按钮添加副本后发送。",
       "providerSafetyRefusalWithProvider": "{{provider}} 的安全策略拦截了本次回复。如需继续，请调整请求内容后再发送",
@@ -17735,7 +17789,9 @@
         "label": "重新连接中",
         "continuingWithProgress": "正在自动继续（{{attempt}}/{{total}}）…",
         "labelWithProgress": "重新连接中 {{attempt}}/{{total}}",
-        "groupSwitch": "正在换一台电脑继续"
+        "groupSwitch": "正在换一台电脑继续",
+        "providerRestarting": "供应商正在重启，正在等待恢复…",
+        "providerRestartingWithProgress": "供应商正在重启，等待恢复并自动重试（{{attempt}}/{{total}}）"
       },
       "agentSwitch": {
         "label": "已从 {{from}} 切换到 {{to}}",
@@ -21945,6 +22001,7 @@
       "dingtalkBotDisconnectFailed": "钉钉机器人解绑失败"
     },
     "errors": {
+      "malformedToolMarkup": "模型返回了格式错误的工具调用，本轮工具未执行。请重新发送消息重试",
       "piStartupCloudFile": "发现仅在云端的指令文件：{{path}}。它可能使 Pi 启动等待。请在访达中下载该文件，确认已保存在本机后重试；超时也可能另有原因。",
       "remoteEngineMissing": "远程电脑没有可用的引擎。请在那台电脑上安装引擎并重启 Cindy 后重试。",
       "remoteEngineMissingOnDevice": "「{{deviceName}}」没有可用的引擎。请在那台电脑上安装引擎并重启 {{appName}} 后重试。",
@@ -24272,7 +24329,9 @@
       "mcpTokenCopy": "MCP · {{url}} · 访问凭证可随「密钥」一起复制",
       "checklistDescriptionWithKeys": "登录状态和系统权限不会离开原来的电脑；密钥在「{{name}}」允许后才会复制。迁移完成后，可以按这份清单逐项补上。",
       "partialSections": "那台电脑上有部分内容这次没能读取（{{sections}}），下面只列出读到的内容。",
-      "skillLocalTransfer": "将从「{{name}}」加密传输到这台电脑（需在那台电脑确认）"
+      "skillLocalTransfer": "将从「{{name}}」加密传输到这台电脑（需在那台电脑确认）",
+      "expandDetails": "展开详情",
+      "collapseDetails": "收起详情"
     },
     "permissions": {
       "title": "确认插件权限",
@@ -24280,13 +24339,15 @@
       "description_other": "下面 {{count}} 个插件安装后会获得这些权限。确认后会一起安装。",
       "pluginTitle": "{{name}} · 版本 {{version}}",
       "confirm_one": "允许并安装 {{count}} 个插件",
-      "confirm_other": "允许并安装 {{count}} 个插件"
+      "confirm_other": "允许并安装 {{count}} 个插件",
+      "skipAll": "跳过插件并继续"
     },
     "running": {
       "progress": "正在迁移：已完成 {{completed}} / {{total}}",
       "label": "正在迁移…",
       "confirm": "请在「{{name}}」上点「允许」。",
-      "confirmCode": "两台电脑显示的校验码应一致："
+      "confirmCode": "两台电脑显示的校验码应一致：",
+      "confirmRemaining": "剩余 {{time}}"
     },
     "done": {
       "summary_one": "已从「{{name}}」迁移 {{count}} 项",
@@ -24299,7 +24360,9 @@
       "checklistDescription": "这份清单之后也可以在「设置 → 通用」中查看。",
       "restartHint": "部分设置在重新打开 Cindy 后生效。",
       "finish": "完成",
-      "finishReload": "完成并刷新界面"
+      "finishReload": "完成并刷新界面",
+      "retryFailed_one": "重试失败项（{{count}} 项）",
+      "retryFailed_other": "重试失败项（{{count}} 项）"
     },
     "failure": {
       "generic": "未能迁移（{{code}}）",
@@ -24418,6 +24481,13 @@
         "slack": "Slack",
         "imessage": "iMessage",
         "x": "X"
+      },
+      "completedGroup_one": "已完成 {{count}} 项",
+      "completedGroup_other": "已完成 {{count}} 项",
+      "android-automation": {
+        "title": "开启 Android 设备自动化",
+        "detail": "需要在这台电脑上配置 ADB 并授权 Android 设备",
+        "action": "去开启"
       }
     },
     "settingsGroups": {
@@ -24557,7 +24627,8 @@
     "legacy": {
       "title": "旧版本的数据已经带过来了",
       "body": "历史任务、媒体文件和 Agent 浏览器的登录状态已迁到新版本，可以接着用。",
-      "note": "已授权的第三方密钥与凭证不随数据迁移，需要在设置中重新授权或填写。"
+      "note": "已授权的第三方密钥与凭证不随数据迁移，需要在设置中重新授权或填写。",
+      "openSettings": "前往设置检查凭证"
     },
     "intro": {
       "lead": "Cindy 是助你心想事成的 AI 助手。",
@@ -24582,7 +24653,28 @@
       "manualBody": "在另一台电脑上用过 Cindy 的话，迁移助理可以把它的插件、技能、设置和连接复制到这台电脑。",
       "done": "已从「{{name}}」迁移",
       "from": "旧电脑",
-      "to": "这台电脑"
+      "to": "这台电脑",
+      "readyBody": "检测到你账号下的「{{name}}」已经配置好了。迁移助理可以把它的配置复制到这台电脑；密钥只在你在那台电脑上点「允许」后复制。",
+      "unavailableBody": "你账号下还有其他电脑，但目前离线或未开启远程连接。在旧电脑上打开 Cindy 后可刷新检测，或直接打开迁移助理。",
+      "startFrom": "从「{{name}}」迁移",
+      "chooseOther": "选择其他电脑",
+      "recheck": "刷新检测",
+      "finishChecklist_one": "依次完成剩余 {{count}} 项",
+      "finishChecklist_other": "依次完成剩余 {{count}} 项",
+      "summary": {
+        "plugins_one": "{{count}} 个插件",
+        "plugins_other": "{{count}} 个插件",
+        "skills_one": "{{count}} 个技能",
+        "skills_other": "{{count}} 个技能",
+        "providers_one": "{{count}} 个供应商",
+        "providers_other": "{{count}} 个供应商",
+        "mcpServers_one": "{{count}} 个 MCP",
+        "mcpServers_other": "{{count}} 个 MCP",
+        "sshHosts_one": "{{count}} 台 SSH 服务器",
+        "sshHosts_other": "{{count}} 台 SSH 服务器",
+        "settings_one": "{{count}} 组设置",
+        "settings_other": "{{count}} 组设置"
+      }
     },
     "models": {
       "title": "给 Cindy 接上模型",
@@ -24642,6 +24734,12 @@
     "settings": {
       "title": "开始引导",
       "description": "重新查看认识 Cindy、从旧电脑迁移、连接模型和导入已有内容的引导。",
+      "open": "打开引导"
+    },
+    "offerBanner": {
+      "ready": "「{{name}}」已就绪，可将配置迁移到这台电脑。",
+      "generic": "完成这台电脑的入门配置。",
+      "migrate": "开始迁移",
       "open": "打开引导"
     }
   },
