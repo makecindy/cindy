@@ -105,6 +105,29 @@ interface InFlightResult {
   captureEpoch: string | number | null;
 }
 
+const thumbnailSendAuthorizers = new WeakMap<object, () => boolean>();
+
+/**
+ * Transport-layer send gate for thumbnail pixel replies.
+ *
+ * Fail-closed: non-`ok` status responses (zero pixels) are always allowed; `ok` pixel
+ * payloads MUST carry a live registered authorizer whose synchronous check (control
+ * authorization, remote desktop enablement, privacy/away cover, sensitive handoff,
+ * OS lock / capture epoch) still passes at the exact wire-write moment.
+ */
+export function authorizeRemoteDesktopThumbnailSend(result: unknown): boolean {
+  if (!result || typeof result !== 'object') return false;
+  const status = (result as { status?: unknown }).status;
+  if (status !== 'ok') return true;
+  const authorizer = thumbnailSendAuthorizers.get(result);
+  if (!authorizer) return false;
+  try {
+    return authorizer() === true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Host-side handler for `device-link:remote-desktop:thumbnail:v1`.
  *
@@ -302,11 +325,21 @@ export function createRemoteDesktopThumbnailHandler(deps: RemoteDesktopThumbnail
     const settled = await task;
     // Per-caller final synchronous authorization & privacy check (also protects peers
     // that joined a coalesced in-flight capture).
-    const callerGuard = checkSyncGuards(
-      peer,
-      settled.response.status === 'ok' && deps.readCaptureEpoch ? settled.captureEpoch : undefined,
-    );
+    const expectedEpoch =
+      settled.response.status === 'ok' && deps.readCaptureEpoch ? settled.captureEpoch : undefined;
+    const callerGuard = checkSyncGuards(peer, expectedEpoch);
     if (callerGuard.blocked) return callerGuard.blocked;
+    if (settled.response.status === 'ok') {
+      const authorizedResponse: RemoteDesktopThumbnailResponse = { ...settled.response };
+      thumbnailSendAuthorizers.set(authorizedResponse, () => {
+        try {
+          return checkSyncGuards(peer, expectedEpoch).blocked === null;
+        } catch {
+          return false;
+        }
+      });
+      return authorizedResponse;
+    }
     return settled.response;
   };
 }

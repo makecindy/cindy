@@ -566,10 +566,15 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     return this.routed(dst)?.invoke(dst, payload, timeoutMs, options) ?? super.invoke(dst, payload, timeoutMs, options);
   }
 
-  override sendInvokeResult(dst: string, requestId: string, payload: InvokeResultPayload): void {
+  override sendInvokeResult(
+    dst: string,
+    requestId: string,
+    payload: InvokeResultPayload,
+    options?: Parameters<DeviceLinkClient['sendInvokeResult']>[3],
+  ): void {
     const connection = this.legacyReplies.delete(dst + '\0' + requestId) ? this.legacy : this.routed(dst);
-    if (connection) connection.sendInvokeResult(dst, requestId, payload);
-    else super.sendInvokeResult(dst, requestId, payload);
+    if (connection) connection.sendInvokeResult(dst, requestId, payload, options);
+    else super.sendInvokeResult(dst, requestId, payload, options);
   }
 
   override sendLinkAccept(dst: string, requestId: string, payload: LinkAcceptPayload): boolean {

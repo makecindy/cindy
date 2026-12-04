@@ -1133,7 +1133,14 @@ export async function requestRemoteDesktop(
 
 let pendingInteractionCountReader: (() => number) | null = null;
 
-function readDesktopCaptureEpoch(): string {
+function readDesktopCaptureEpoch(): string | null {
+  try {
+    if (powerMonitor.getSystemIdleState(1) === 'locked') {
+      return null;
+    }
+  } catch {
+    /* fall through */
+  }
   const handoffEpoch = getInputHandoffService()?.sensitiveEpoch?.() ?? 0;
   const coverEpoch =
     getLocalPrivacyScreenEpoch() + linuxPrivacy.transitionEpoch + privacyCoverToggleEpoch;
@@ -1186,6 +1193,7 @@ const thumbnailHandler = createRemoteDesktopThumbnailHandler({
   readCaptureEpoch: () => readDesktopCaptureEpoch(),
   captureDisplay: async (requestedDisplayId, maxWidth) => {
     const originEpoch = readDesktopCaptureEpoch();
+    if (originEpoch === null) return null;
     const displays = screen.getAllDisplays();
     if (displays.length === 0) return null;
     const targetDisplay = requestedDisplayId

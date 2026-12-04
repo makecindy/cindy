@@ -12,15 +12,26 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import {
+  DeviceLinkClient,
+  PROTOCOL_VERSION,
   REMOTE_DESKTOP_THUMBNAIL_CHANNEL,
   REMOTE_DESKTOP_THUMBNAIL_MAX_BYTES,
   REMOTE_DESKTOP_THUMBNAIL_MAX_HEIGHT,
   REMOTE_DESKTOP_THUMBNAIL_MAX_WIDTH,
+  DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT,
+  DEVICE_LINK_CAPABILITY_RELIABLE_LINK_CONFIRM,
+  DEVICE_LINK_TRANSPORT_ACK_CHANNEL,
+  encodeReliableFrames,
+  isTransportSkipPayload,
+  parseTransportPayload,
   providerShareGuestPeer,
   sharedTaskGuestPeer,
+  type Envelope,
+  type WsLike,
 } from '@cindy/device-link';
 import { createInboundDispatch, type InboundDispatchPorts } from '../../device-link/dispatch';
 import {
+  authorizeRemoteDesktopThumbnailSend,
   createRemoteDesktopThumbnailHandler,
   encodeThumbnailImage,
   type ThumbnailImageLike,
@@ -651,6 +662,219 @@ describe('dispatch same-account gate for thumbnail channel', () => {
       expect('dataBase64' in (delivered[0]?.payload?.result ?? {})).toBe(false);
     } finally {
       unwire();
+    }
+  });
+
+  it('wires transport-layer authorizeSend and ephemeral policy into real DeviceLinkClient reliable queues for thumbnail pixels', async () => {
+    vi.useFakeTimers();
+    let privacyCovered = false;
+    let captureEpoch: string | null = 'desktop:0:0:0';
+
+    const hostThumbnail = createRemoteDesktopThumbnailHandler({
+      readSettings: () => ({
+        remoteControlEnabled: true,
+        remoteDesktopEnabled: true,
+        revokedControllers: [],
+      }),
+      isPrivacyCovered: () => privacyCovered,
+      readLockState: async () => 'unlocked',
+      readScreenPermission: async () => 'granted',
+      readCaptureEpoch: () => captureEpoch,
+      captureDisplay: async () => ({
+        image: fakeImage(640, 360, 0.05),
+        displayId: '1',
+        displayCount: 1,
+        captureEpoch: captureEpoch ?? undefined,
+      }),
+      now: () => Date.UTC(2026, 11, 3, 10, 0, 0),
+    });
+
+    // Unregistered `ok` pixel objects fail closed; non-`ok` metadata passes.
+    expect(authorizeRemoteDesktopThumbnailSend({ status: 'ok', dataBase64: 'forged' })).toBe(false);
+    expect(authorizeRemoteDesktopThumbnailSend({ status: 'locked' })).toBe(true);
+
+    const sent: Envelope[] = [];
+    const handlers = new Map<string, Array<(...args: unknown[]) => void>>();
+    const ws: WsLike = {
+      bufferedAmount: 0,
+      send(data: string) {
+        sent.push(JSON.parse(data) as Envelope);
+      },
+      close() {},
+      terminate() {},
+      on(event: string, cb: (...args: never[]) => void) {
+        const list = handlers.get(event) ?? [];
+        list.push(cb as (...args: unknown[]) => void);
+        handlers.set(event, list);
+      },
+    };
+    const emit = (event: string, ...args: unknown[]) => {
+      for (const cb of handlers.get(event) ?? []) cb(...args);
+    };
+    const pushInbound = (env: Envelope) => {
+      emit('message', { toString: () => JSON.stringify(env) });
+    };
+
+    const hostClient = new DeviceLinkClient({
+      getWsUrl: () => 'wss://relay.invalid',
+      getToken: async () => 'test-token',
+      getHello: () => ({
+        deviceName: 'Host Mac',
+        platform: 'darwin',
+        appVersion: '1.0.0',
+        remoteControlEnabled: true,
+        busy: false,
+      }),
+      createWebSocket: () => ws,
+      timing: {
+        pingIntervalMs: 600_000,
+        transportRetryIntervalMs: 1_000,
+        transportMaxRetryAttempts: 4,
+      },
+    });
+
+    const dispatch = createInboundDispatch({
+      app: { getVersion: () => '1.0.0' },
+      readDeviceLinkSettings: () => ({
+        remoteControlEnabled: true,
+        remoteDesktopEnabled: true,
+        keepAwake: false,
+        revokedControllers: [],
+      }),
+      noteControllerAccessAllowed: vi.fn(),
+      noteControllerAccessDenied: vi.fn(),
+      syncRemoteControlAccessGeneration: vi.fn(),
+      dispatchLocalInvoke: vi.fn(async () => undefined),
+      assertRemoteBotInvocationAllowed: vi.fn(),
+      projectRemoteSessionResult: (_ch: string, _args: unknown, value: unknown) => value,
+      projectRemoteBotPush: (_ch: string, payload: unknown) => payload,
+      hasRemoteBotSessionLookup: () => false,
+      setRemoteBotSessionLookup: vi.fn(),
+      captureSharedTaskPeer: () => null,
+      captureSharedTaskPush: () => null,
+      assertSharedTaskInvoke: () => ({ ok: false, error: { code: 'ACCESS_REVOKED', message: 'denied' } }),
+      sharedTaskMetadataTopic: () => null,
+      sharedTaskAccessFailure: () => ({ ok: false, error: { code: 'ACCESS_REVOKED', message: 'denied' } }),
+      MAX_SHARED_TASK_TOPICS: 32,
+      refreshSharedTaskPeer: vi.fn(),
+      releaseSharedTaskWatchesOnWorkdirChange: vi.fn(),
+      admitSharedTaskFsWatchTopics: () => ({ ok: false, error: { code: 'ACCESS_REVOKED', message: 'denied' } }),
+      readTelegramRemoteStatus: vi.fn(async () => ({ online: false })),
+      setTelegramRemoteOnline: vi.fn(async () => ({ online: false })),
+      setBroadcastTapListener: vi.fn(),
+      broadcastTap: {
+        setBroadcastTapListener: vi.fn(),
+        tapBroadcast: vi.fn(),
+        isTapActive: () => false,
+      },
+      RECOVERY_CHECKPOINT_MARKER: '__checkpoint__',
+      sanitizeBotAuthorizationMetaForRemote: (m: unknown) => m,
+      projectInteractionDismissedForRemote: (p: unknown) => p,
+      projectInteractionRequestForRemote: (p: unknown) => p,
+      remoteWorkingDirRejectionToIpcError: () => new Error('denied'),
+      executeTaskTags: vi.fn(async () => ({ ok: false })),
+      TASK_TAG_CHANNEL: 'local-db:task-tags:execute',
+      requestRemoteDesktopThumbnail: (peer: string, value: unknown) => hostThumbnail(peer, value),
+    } as unknown as InboundDispatchPorts);
+
+    const unwire = dispatch.wireInboundDispatch(hostClient as never);
+    try {
+      hostClient.start();
+      await vi.advanceTimersByTimeAsync(0);
+      emit('open');
+      pushInbound({
+        v: PROTOCOL_VERSION,
+        kind: 'hello-ack',
+        payload: {
+          serverProtocolVersion: PROTOCOL_VERSION,
+          deviceId: 'host-mac-1',
+          userId: 'u1',
+        },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      // Establish reliable link from own-laptop-1.
+      pushInbound({
+        v: PROTOCOL_VERSION,
+        kind: 'link-open',
+        id: 'lo-real-1',
+        src: 'own-laptop-1',
+        dst: 'host-mac-1',
+        payload: {
+          protocolVersion: 1,
+          controllerName: 'ctrl',
+          appVersion: '1.0.0',
+          capabilities: [
+            DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT,
+            DEVICE_LINK_CAPABILITY_RELIABLE_LINK_CONFIRM,
+          ],
+          transportStreamId: 'ctrl-stream-1',
+          transportBaseSeq: 1,
+        },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      const acceptEnv = sent.find((e) => e.kind === 'link-accept' && e.id === 'lo-real-1');
+      expect(acceptEnv).toBeDefined();
+      const acceptPayload = acceptEnv!.payload as { transportStreamId?: string; transportBaseSeq?: number };
+      pushInbound({
+        v: PROTOCOL_VERSION,
+        kind: 'push',
+        src: 'own-laptop-1',
+        dst: 'host-mac-1',
+        payload: {
+          channel: DEVICE_LINK_TRANSPORT_ACK_CHANNEL,
+          payload: {
+            streamId: acceptPayload.transportStreamId,
+            ackSeq: (acceptPayload.transportBaseSeq ?? 1) - 1,
+            linkRequestId: 'lo-real-1',
+          },
+        },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      sent.length = 0;
+
+      // Live invoke over the reliable stream: pixel reply leaves the wire once; controller drops it (no ACK).
+      for (const frame of encodeReliableFrames(
+        {
+          v: PROTOCOL_VERSION,
+          kind: 'invoke',
+          id: 'req-live-pixel-1',
+          src: 'own-laptop-1',
+          dst: 'host-mac-1',
+          payload: { channel: REMOTE_DESKTOP_THUMBNAIL_CHANNEL, args: [{ version: 1, maxWidth: 640 }] },
+        },
+        'ctrl-stream-1',
+        1,
+      )) {
+        pushInbound(frame);
+      }
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+      await dispatch.drainInboundExecutions();
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+
+      const firstSent = sent.filter((e) => e.kind === 'invoke-result' && e.id === 'req-live-pixel-1');
+      expect(firstSent).toHaveLength(1);
+      expect(JSON.stringify(firstSent[0])).toContain('dataBase64');
+
+      // Flip privacy cover ON and advance capture epoch before retry fires.
+      privacyCovered = true;
+      captureEpoch = 'desktop:0:0:1';
+      sent.length = 0;
+      await vi.advanceTimersByTimeAsync(1_500);
+
+      // Reliable queue MUST NOT retransmit pixel frames — only payload-free transport-skip.
+      expect(sent.some((e) => JSON.stringify(e).includes('dataBase64'))).toBe(false);
+      expect(
+        sent.some((e) => {
+          if (e.kind !== 'invoke-result' || e.id !== 'req-live-pixel-1') return false;
+          const t = parseTransportPayload(e.payload);
+          return t !== null && isTransportSkipPayload(JSON.parse(t.data));
+        }),
+      ).toBe(true);
+    } finally {
+      unwire();
+      hostClient.stop();
+      vi.useRealTimers();
     }
   });
 });

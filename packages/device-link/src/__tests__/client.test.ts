@@ -16675,4 +16675,112 @@ describe('listing read coalescing and stale read invoke-result retirement', () =
       vi.useRealTimers();
     }
   });
+
+  it('enforces transport-layer authorizeSend and disables delayed initial send / replay for ephemeral pixel replies on reliable queues', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({
+      timing: {
+        pingIntervalMs: 600_000,
+        transportRetryIntervalMs: 1_000,
+        transportMaxRetryAttempts: 4,
+      },
+    });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(0);
+      h.current().ack();
+      const ws = h.current();
+
+      // Establish a real reliable inbound link for peer 'ctrl-1'.
+      const linked = establishInboundReliableLink(h, 'stream-ctrl-1', 1, 'ctrl-1');
+      await vi.advanceTimersByTimeAsync(0);
+      await linked;
+      ws.sent.length = 0;
+
+      // 1) Ready reliable link + ephemeral pixel reply: first send leaves the wire ONCE.
+      // Without ACK, retry timer fires -> reliable queue MUST retire it to payload-free
+      // transport-skip and NEVER retransmit the pixel payload.
+      let liveAllowed = true;
+      const pixelMarker = 'SENSITIVE_JPEG_PIXELS_1';
+      h.client.sendInvokeResult(
+        'ctrl-1',
+        'req-ephemeral-1',
+        { ok: true, result: { status: 'ok', dataBase64: pixelMarker } },
+        { authorizeSend: () => liveAllowed, ephemeral: true },
+      );
+
+      const initialPixelFrames = ws.sent.filter((env) => JSON.stringify(env).includes(pixelMarker));
+      expect(initialPixelFrames).toHaveLength(1);
+
+      // Advance past retry interval with no ACK from controller.
+      ws.sent.length = 0;
+      await vi.advanceTimersByTimeAsync(1_500);
+      const retryPixelFrames = ws.sent.filter((env) => JSON.stringify(env).includes(pixelMarker));
+      expect(retryPixelFrames).toHaveLength(0);
+      const retrySkipFrames = ws.sent.filter((env) => {
+        if (env.kind !== 'invoke-result' || env.id !== 'req-ephemeral-1') return false;
+        const t = parseTransportPayload(env.payload);
+        return t !== null && isTransportSkipPayload(JSON.parse(t.data));
+      });
+      expect(retrySkipFrames.length).toBeGreaterThanOrEqual(1);
+
+      // 2) Unready reliable link + ephemeral pixel reply: when peer link is NOT send-ready
+      // (closed / awaiting reconnect), ephemeral reply MUST NOT be retained in peer.pending
+      // for delayed initial send after link recovery.
+      const peerState = (h.client as unknown as {
+        peerTransport: Map<string, { sendPhase: string; pending: Map<number, { envelope: Envelope }> }>;
+      }).peerTransport.get('ctrl-1')!;
+      peerState.sendPhase = 'down';
+      ws.sent.length = 0;
+
+      // Payload > MAX_FRAME_BYTES cannot take the unlinked bare-frame shortcut and would
+      // normally sit in peer.pending awaiting link recovery; ephemeral must drop it cleanly.
+      const largePixelMarker = 'SENSITIVE_DELAYED_PIXELS_2';
+      h.client.sendInvokeResult(
+        'ctrl-1',
+        'req-ephemeral-unready',
+        { ok: true, result: { status: 'ok', dataBase64: `${largePixelMarker}_${'A'.repeat(200_000)}` } },
+        { authorizeSend: () => liveAllowed, ephemeral: true },
+      );
+      expect(
+        Array.from(peerState.pending.values()).some((entry) => JSON.stringify(entry.envelope).includes(largePixelMarker)),
+      ).toBe(false);
+
+      // Flip privacy gate off and recover the link: zero delayed pixel frames leave the wire.
+      liveAllowed = false;
+      const relinked = establishInboundReliableLink(h, 'stream-ctrl-1-v2', 1, 'ctrl-1');
+      await vi.advanceTimersByTimeAsync(0);
+      await relinked;
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(ws.sent.some((env) => JSON.stringify(env).includes(largePixelMarker))).toBe(false);
+
+      // 3) Even a non-ephemeral reliable reply queued while link is down MUST be retired to
+      // transport-skip (zero payload bytes sent) if authorizeSend flips to false before recovery.
+      let gatedAllowed = true;
+      peerState.sendPhase = 'down';
+      ws.sent.length = 0;
+      const gatedMarker = 'SENSITIVE_GATED_QUEUED_3';
+      h.client.sendInvokeResult(
+        'ctrl-1',
+        'req-gated-queued',
+        { ok: true, result: { status: 'ok', dataBase64: `${gatedMarker}_${'B'.repeat(200_000)}` } },
+        { authorizeSend: () => gatedAllowed },
+      );
+      expect(
+        Array.from(peerState.pending.values()).some((entry) => JSON.stringify(entry.envelope).includes(gatedMarker)),
+      ).toBe(true);
+
+      // Invalidate send authorization before link recovers.
+      gatedAllowed = false;
+      ws.sent.length = 0;
+      const relinked2 = establishInboundReliableLink(h, 'stream-ctrl-1-v3', 1, 'ctrl-1');
+      await vi.advanceTimersByTimeAsync(0);
+      await relinked2;
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(ws.sent.some((env) => JSON.stringify(env).includes(gatedMarker))).toBe(false);
+    } finally {
+      h.client.stop();
+      vi.useRealTimers();
+    }
+  });
 });

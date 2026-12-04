@@ -520,9 +520,9 @@ import {
 import {
   drainComposerAnnotationSubmissions,
   drainComposerAttachments,
-  drainRemoteDesktopHandBack,
   queueComposerAnnotationSubmission,
 } from '@/session/composerAttachmentInbox';
+import { useRemoteDesktopHandBackConsumer } from '@/session/useRemoteDesktopHandBackConsumer';
 import {
   isHiddenPendingQueueClientId,
   mapVisibleQueueTargetIndex,
@@ -4816,15 +4816,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           })();
         }
       }
-      if (canUseComposer && auth.user?.id) {
-        const handBack = drainRemoteDesktopHandBack(
-          sessionId,
-          `${auth.user.id}:${auth.accountGeneration}`,
-        );
-        if (handBack) {
-          void send({ independentText: handBack.text });
-        }
-      }
       if (
         canUseComposer
         && routeFocusComposerRequestKey
@@ -4838,6 +4829,24 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       };
     }, [auth.accountGeneration, auth.user?.id, canUseComposer, routeFocusComposerRequestKey, sessionId]),
   );
+
+  useRemoteDesktopHandBackConsumer({
+    sessionId,
+    accountKey: auth.user?.id ? `${auth.user.id}:${auth.accountGeneration}` : null,
+    focused: liveScreensFocused,
+    canUseComposer,
+    composerDraftHydrated,
+    hasDevice: Boolean(deviceId),
+    hasSession: Boolean(currentSession),
+    sending,
+    messageEditSubmitting,
+    modelSheetOpen,
+    sendHandBack: (text, callbacks) => send({
+      independentText: text,
+      onMessageEntered: callbacks.onEntered,
+      onMessageAccepted: callbacks.onAccepted,
+    }),
+  });
 
   useFocusEffect(
     useCallback(() => {
@@ -7218,6 +7227,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     independentText?: string;
     /** 编辑消息提交流程内部的重发:绕过编辑入口与提交锁。 */
     messageEditResend?: boolean;
+    /** Invoked synchronously once pre-send busy/hydration guards pass and send lock is acquired. */
+    onMessageEntered?: () => void;
+    /** Invoked synchronously once the message is durably accepted by outbox or remote enqueue. */
+    onMessageAccepted?: () => void;
   } = {}) {
     const clickedAt = Date.now();
     const independent = options.independentText !== undefined;
@@ -7245,6 +7258,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
     if (sendInFlightRef.current || sending) return;
     sendInFlightRef.current = true;
+    options.onMessageEntered?.();
     setSending(true);
     const messageWorkLease = remoteSessionStore.acquireSessionMessageWork(sessionId, true);
     const ownerAtSend = getMobileAuthOwner();
@@ -7720,6 +7734,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           }
           committed = true;
           messageAccepted = true;
+          options.onMessageAccepted?.();
           mobileDebugLog('debug', 'device-link', 'send saved on phone', {
             client: item.clientId.slice(-8), clickToSavedMs: Date.now() - clickedAt,
           });
@@ -8164,6 +8179,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       // 消息已由 A 路径落定；若等待期间切到 B，只停止旧 continuation，不能再用
       // A 的附件 id / plan 状态去清理 B 的 composer UI。
       messageAccepted = enqueueAccepted;
+      if (enqueueAccepted) options.onMessageAccepted?.();
       // 取消归档属于任务本身,不属于页面:电脑已接收就要做,即使用户已离开这个页面。
       if (enqueueAccepted) void unarchiveSessionAfterSend(sessionId, deviceId, invoke);
       if (!sendScopeStillAlive()) return messageAccepted;

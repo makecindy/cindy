@@ -166,7 +166,8 @@ import { isModelVisible } from '@cindy/model-providers/sections';
 import type { app } from 'electron';
 import type { remoteDesktop, requestRemoteDesktop, requestRemoteDesktopThumbnail } from '../remote-desktop';
 import type { remoteCredentialHost } from '../remote-desktop/credentialHost';
-import { ORCA_REMOTE_WORKER_MODELS_CHANNEL, ORCA_REMOTE_WORKER_OPEN_CHANNEL, REMOTE_DESKTOP_CHANNEL, REMOTE_DESKTOP_THUMBNAIL_CHANNEL, type OrcaRemoteWorkerModelsResult } from '@cindy/device-link';
+import { ORCA_REMOTE_WORKER_MODELS_CHANNEL, ORCA_REMOTE_WORKER_OPEN_CHANNEL, REMOTE_DESKTOP_CHANNEL, REMOTE_DESKTOP_THUMBNAIL_CHANNEL, type OrcaRemoteWorkerModelsResult, type SendInvokeResultOptions } from '@cindy/device-link';
+import { authorizeRemoteDesktopThumbnailSend } from '../remote-desktop/thumbnail.js';
 import { SESSION_INVOKE_REPLAY, type PeerInvokePayload, type PeerLinks } from '@cindy/agent-net';
 import { isDeferredHistoryPush, deferredToolBoundary, buildHistoryWorkPatch, thinkingDeltaUpdatesWorkLine } from './historyViewPush';
 import { clearHistoryViewDeltas, withoutHistoryViewDeltaToken } from './historyViewDelta';
@@ -4890,8 +4891,22 @@ function trySendInvokeResult(
   if (isProviderSharePeer(src) && channel === PROVIDER_SHARE_INSIGHTS_CHANNEL && result.ok
     && !providerShareAccess?.insightsCurrent?.(src, result.result)) result = PROVIDER_SHARE_ACCESS_FAILURE;
   let candidate = result;
+  const thumbnailPixelResult =
+    channel === REMOTE_DESKTOP_THUMBNAIL_CHANNEL
+    && candidate.ok
+    && candidate.result
+    && typeof candidate.result === 'object'
+    && (candidate.result as { status?: unknown }).status === 'ok'
+      ? candidate.result
+      : undefined;
+  const sendOptions: SendInvokeResultOptions | undefined = thumbnailPixelResult
+    ? {
+        authorizeSend: () => authorizeRemoteDesktopThumbnailSend(thumbnailPixelResult),
+        ephemeral: true,
+      }
+    : undefined;
   try {
-    client.sendInvokeResult(src, requestId, candidate);
+    client.sendInvokeResult(src, requestId, candidate, sendOptions);
     return { sent: true, result: candidate };
   } catch (err) {
     const code = err instanceof DeviceLinkError ? err.code : 'INTERNAL';

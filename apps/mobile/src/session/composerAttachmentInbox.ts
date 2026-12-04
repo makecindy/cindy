@@ -88,7 +88,12 @@ export interface RemoteDesktopHandBackSignal {
   text: string;
 }
 
-const handBackInbox = new Map<string, RemoteDesktopHandBackSignal>();
+export interface QueuedRemoteDesktopHandBack extends RemoteDesktopHandBackSignal {
+  readonly id: number;
+}
+
+let nextHandBackId = 1;
+const handBackInbox = new Map<string, QueuedRemoteDesktopHandBack>();
 
 /**
  * Queues a one-shot "manual operation complete, hand back to Agent" signal for
@@ -100,7 +105,44 @@ export function queueRemoteDesktopHandBack(
 ): void {
   const key = sessionId.trim();
   if (!key || !signal.accountKey || !signal.text.trim()) return;
-  handBackInbox.set(key, signal);
+  handBackInbox.set(key, {
+    id: nextHandBackId++,
+    accountKey: signal.accountKey,
+    text: signal.text,
+  });
+}
+
+/**
+ * Peeks the pending hand-back signal without removing it from the inbox.
+ * Discards and returns `null` if the queued signal belongs to a different account.
+ */
+export function peekRemoteDesktopHandBack(
+  sessionId: string,
+  accountKey: string,
+): QueuedRemoteDesktopHandBack | null {
+  const key = sessionId.trim();
+  const signal = handBackInbox.get(key) ?? null;
+  if (!signal) return null;
+  if (signal.accountKey !== accountKey) {
+    handBackInbox.delete(key);
+    return null;
+  }
+  return signal;
+}
+
+/**
+ * Removes a specific queued hand-back signal once the target session's send pipeline
+ * confirms acceptance. Matches by unique id so a newer signal is never discarded.
+ */
+export function consumeRemoteDesktopHandBack(
+  sessionId: string,
+  signalId: number,
+): boolean {
+  const key = sessionId.trim();
+  const current = handBackInbox.get(key);
+  if (!current || current.id !== signalId) return false;
+  handBackInbox.delete(key);
+  return true;
 }
 
 /** Drains the pending hand-back signal only if it matches the active account. */
