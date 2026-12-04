@@ -11833,7 +11833,6 @@
     "historyForwardUnavailable": "Sem tarefa seguinte",
     "minimize": "Minimizar",
     "maximize": "Maximizar",
-
     "restore": "Restaurar",
     "close": "Fechar",
     "menuItems": {
@@ -25588,8 +25587,11 @@
       "detached": "Desassociado do roteamento inteligente. O modelo atual mantém-se.",
       "autoTab": "Auto",
       "routeDefault": "Padrão da rota",
-      "taskEffortHint": "Aplica-se apenas a esta tarefa; o padrão da rota «{{name}}» mantém-se",
-      "draftEffortHint": "Aplica-se apenas a esta nova tarefa; o padrão da rota «{{name}}» mantém-se"
+      "taskEffortHint": "Apenas esta tarefa",
+      "draftEffortHint": "Apenas esta tarefa",
+      "routeSettings": "Definições de rota",
+      "customEffort": "Personalizado",
+      "restoreCustomEffort": "Repor personalizado"
     },
     "why": {
       "expiringQuota": "Restam {{left}}% da quota, que é reposta {{reset}}, por isso vai primeiro",
@@ -25654,8 +25656,7 @@
       "moreStrategies": "Mais opções",
       "retiredStrategies": "Já não é disponibilizado",
       "effort": "Esforço de raciocínio",
-      "effortUnset": "Não definido",
-      "effortHint": "Se o modelo escolhido não suportar este nível, corre com a sua própria predefinição.",
+      "effortHint": "Predefinição para fontes que seguem a rota; se o modelo não suportar o nível, utiliza o nível suportado mais próximo.",
       "weight": "Peso",
       "weightAria": "Peso de «{{name}}»",
       "weightHint": "Com «Distribuir por proporção», um valor maior recebe mais tarefas novas. 1–1000.",

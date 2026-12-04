@@ -11702,7 +11702,6 @@
     "historyForwardUnavailable": "无后一差事",
     "minimize": "敛之",
     "maximize": "展尽",
-
     "restore": "复原",
     "close": "阖",
     "menuItems": {
@@ -25213,8 +25212,11 @@
       "detached": "已解智能路由常管，仍用今之模型",
       "autoTab": "自动",
       "routeDefault": "路定",
-      "taskEffortHint": "独施此务，路「{{name}}」常设不易",
-      "draftEffortHint": "独施此新务，路「{{name}}」常设不易"
+      "taskEffortHint": "仅此务",
+      "draftEffortHint": "仅此务",
+      "routeSettings": "路由之设",
+      "customEffort": "自定",
+      "restoreCustomEffort": "复归自定"
     },
     "why": {
       "expiringQuota": "限额尚余 {{left}}%，{{reset}} 重设，故先用之",
@@ -25279,8 +25281,7 @@
       "moreStrategies": "他法",
       "retiredStrategies": "今已不设",
       "effort": "思之深浅",
-      "effortUnset": "不指定",
-      "effortHint": "所择模型不支此档时，依其常例而行。",
+      "effortHint": "未别设之源皆从此档；所择模型不支此档时，自动就近配档而行。",
       "weight": "权",
       "weightAria": "「{{name}}」之权",
       "weightHint": "按比例分时，数愈大得新差事愈多，一至一千。",

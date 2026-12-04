@@ -11702,7 +11702,6 @@
     "historyForwardUnavailable": "다음 세션이 없습니다",
     "minimize": "최소화",
     "maximize": "최대화",
-
     "restore": "복원",
     "close": "닫기",
     "menuItems": {
@@ -25213,8 +25212,11 @@
       "detached": "스마트 라우팅 관리를 해제했습니다. 현재 모델을 유지합니다.",
       "autoTab": "자동",
       "routeDefault": "경로 기본",
-      "taskEffortHint": "이 작업에만 적용되며 경로 “{{name}}” 기본값은 유지됩니다",
-      "draftEffortHint": "이 새 작업에만 적용되며 경로 “{{name}}” 기본값은 유지됩니다"
+      "taskEffortHint": "이 작업만",
+      "draftEffortHint": "이 작업만",
+      "routeSettings": "라우팅 설정",
+      "customEffort": "사용자 지정",
+      "restoreCustomEffort": "사용자 지정으로 복원"
     },
     "why": {
       "expiringQuota": "할당량이 {{left}}% 남았고 {{reset}}에 초기화되어 먼저 사용",
@@ -25279,8 +25281,7 @@
       "moreStrategies": "기타 방식",
       "retiredStrategies": "더 이상 제공되지 않음",
       "effort": "추론 강도",
-      "effortUnset": "지정 안 함",
-      "effortHint": "선택된 모델이 이 단계를 지원하지 않으면 해당 모델의 기본값으로 실행합니다.",
+      "effortHint": "개별 설정이 없는 소스의 기본값입니다. 모델이 해당 단계를 지원하지 않으면 가장 가까운 지원 단계로 실행합니다.",
       "weight": "가중치",
       "weightAria": "“{{name}}”의 가중치",
       "weightHint": "비율대로 배분할 때 숫자가 클수록 새 작업을 더 많이 받습니다. 1–1000.",

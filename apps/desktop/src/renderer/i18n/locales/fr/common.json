@@ -11833,7 +11833,6 @@
     "historyForwardUnavailable": "Aucune tâche suivante",
     "minimize": "Réduire",
     "maximize": "Agrandir",
-
     "restore": "Restaurer",
     "close": "Fermer",
     "menuItems": {
@@ -25588,8 +25587,11 @@
       "detached": "Détaché du routage intelligent. Le modèle actuel est conservé.",
       "autoTab": "Auto",
       "routeDefault": "Défaut de route",
-      "taskEffortHint": "S’applique uniquement à cette tâche ; la route « {{name}} » reste inchangée",
-      "draftEffortHint": "S’applique uniquement à cette nouvelle tâche ; la route « {{name}} » reste inchangée"
+      "taskEffortHint": "Cette tâche uniquement",
+      "draftEffortHint": "Cette tâche uniquement",
+      "routeSettings": "Paramètres de routage",
+      "customEffort": "Personnalisé",
+      "restoreCustomEffort": "Revenir au personnalisé"
     },
     "why": {
       "expiringQuota": "Il lui reste {{left}} % de quota, réinitialisé le {{reset}} : elle passe en premier",
@@ -25654,8 +25656,7 @@
       "moreStrategies": "Autres options",
       "retiredStrategies": "N’est plus proposé",
       "effort": "Effort de raisonnement",
-      "effortUnset": "Non défini",
-      "effortHint": "Si le modèle choisi ne prend pas en charge ce niveau, il s'exécute avec sa valeur par défaut.",
+      "effortHint": "Valeur par défaut pour les sources suivant la route ; si un modèle ne prend pas en charge un niveau, il utilise le plus proche compatible.",
       "weight": "Poids",
       "weightAria": "Poids de « {{name}} »",
       "weightHint": "Avec « Répartir par ratio », une valeur plus élevée reçoit plus de nouvelles tâches. 1–1000.",
