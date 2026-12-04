@@ -89,7 +89,8 @@ describe('incoming Share Extension payloads', () => {
   it('keeps a share retryable when the native release fails, then discards it', () => {
     const acknowledge = vi.fn().mockImplementationOnce(() => { throw new Error('storage unavailable'); });
     const batch = stageIncomingShareBatch([payload({})], acknowledge)!;
-    expect(discardIncomingShareBatch(batch.id)).toBe(false);
+    // The cancel failure surfaces to the chooser, which keeps the batch for a retry.
+    expect(() => discardIncomingShareBatch(batch.id)).toThrow('storage unavailable');
     expect(deleteAsync).not.toHaveBeenCalled();
     expect(stageIncomingShareBatch([payload({})], vi.fn())).toBe(batch);
     expect(discardIncomingShareBatch(batch.id)).toBe(true);
@@ -556,7 +557,7 @@ it('never deadlocks a newer share when an earlier batch stays unconsumed or fail
 
   // Also verify failed cancellation on an earlier unassigned batch does not block a later share.
   const failedCancel = stageIncomingShareBatch([payload({ value: 'file:///shared/fail.pdf', contentUri: 'file:///shared/fail.pdf' })], stuckAck, 'fail-3')!;
-  expect(discardIncomingShareBatch(failedCancel.id)).toBe(false);
+  expect(() => discardIncomingShareBatch(failedCancel.id)).toThrow('storage busy');
   const thirdAck = vi.fn();
   const third = stageIncomingShareBatch([payload({ value: 'file:///shared/third.pdf', contentUri: 'file:///shared/third.pdf' })], thirdAck, 'third-4')!;
   expect(selectIncomingShareDestination(third.id, 'task-ok')).toBe(true);
