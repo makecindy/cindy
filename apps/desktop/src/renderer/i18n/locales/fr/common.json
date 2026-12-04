@@ -7958,7 +7958,9 @@
         "updateAria": "Vérifier et gérer les mises à jour de {{name}}",
         "offlineReason": "Appareil hors ligne",
         "controlOffReason": "Le contrôle distant est désactivé pour cet appareil",
-        "notReadyReason": "Indisponible dans l'état actuel"
+        "notReadyReason": "Indisponible dans l'état actuel",
+        "menuAria": "Plus d'actions pour {{name}}",
+        "deleteOnlineReason": "Disponible une fois l'appareil hors ligne"
       },
       "updateDialog": {
         "title": "Mises à jour · {{name}}",
@@ -17441,11 +17443,16 @@
       "label_many": "{{count}} nouveaux messages"
     },
     "messageNavRail": {
+      "onlyMine": "Afficher uniquement mes questions",
+      "showAll": "Afficher toutes les questions",
       "you": "Vous",
       "aria": "Navigation entre les prompts",
       "jumpAria": "Aller au prompt {{index}} : {{preview}}",
       "attachmentOnly_one": "{{count}} pièce jointe",
       "attachmentOnly_other": "{{count}} pièces jointes",
+      "hiddenEarlierOwn_one": "{{count}} question précédente de votre part non affichée",
+      "hiddenEarlierOwn_other": "{{count}} questions précédentes de votre part non affichées",
+      "hiddenEarlierOwn_many": "{{count}} questions précédentes de votre part non affichées",
       "hiddenEarlier_one": "{{count}} prompt précédent non affiché",
       "hiddenEarlier_other": "{{count}} prompts précédents non affichés",
       "attachmentOnly_many": "{{count}} pièces jointes",

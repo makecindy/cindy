@@ -7842,7 +7842,9 @@
         "updateAria": "察理「{{name}}」之更新",
         "offlineReason": "此器已离线",
         "controlOffReason": "未许遥控此器",
-        "notReadyReason": "今状不可用"
+        "notReadyReason": "今状不可用",
+        "menuAria": "「{{name}}」之余者",
+        "deleteOnlineReason": "此器离线方可删"
       },
       "updateDialog": {
         "title": "更新 · {{name}}",
@@ -17247,11 +17249,15 @@
       "label_other": "新讯 {{count}} 条"
     },
     "messageNavRail": {
+      "onlyMine": "但观吾问",
+      "showAll": "尽显诸问",
       "you": "君",
       "aria": "问目导览",
       "jumpAria": "至第 {{index}} 问：{{preview}}",
       "attachmentOnly_one": "附卷 {{count}} 件",
       "attachmentOnly_other": "附卷 {{count}} 件",
+      "hiddenEarlierOwn_one": "其前尚有汝 {{count}} 问",
+      "hiddenEarlierOwn_other": "其前尚有汝 {{count}} 问",
       "hiddenEarlier_one": "其前尚有 {{count}} 问",
       "hiddenEarlier_other": "其前尚有 {{count}} 问"
     },

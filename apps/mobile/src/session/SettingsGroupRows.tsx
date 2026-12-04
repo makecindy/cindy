@@ -25,6 +25,14 @@ export const SettingsCardFill = createContext<string | undefined>(undefined);
 
 export type SettingsGroupMessage = { text: string; testID?: string } | null | undefined | false;
 
+export type SettingsGroupFooterAction = {
+  accessibilityLabel: string;
+  accessibilityRole?: 'button' | 'link';
+  label: string;
+  onPress(): void;
+  testID?: string;
+};
+
 /**
  * iOS 风格分组:组标题在外侧 gutter,组内一块统一卡片,行间用 inset 分隔线。
  * rows 为空则不渲染卡片;footer 为卡片下方 gutter 里的说明文字(iOS 分组 footer 惯例),
@@ -33,6 +41,7 @@ export type SettingsGroupMessage = { text: string; testID?: string } | null | un
 export function SettingsGroup({
   children,
   footer,
+  footerAction,
   footerTestID,
   messages,
   testID,
@@ -41,6 +50,7 @@ export function SettingsGroup({
 }: {
   children: ReactNode;
   footer?: string | null;
+  footerAction?: SettingsGroupFooterAction | null;
   footerTestID?: string;
   messages?: ReadonlyArray<SettingsGroupMessage>;
   testID?: string;
@@ -73,7 +83,12 @@ export function SettingsGroup({
         </DisclosureItem>
       ) : null}
       {rows.length > 0 ? (
-        <SettingsGroupFooter footer={footer} messages={messages} testID={footerTestID} />
+        <SettingsGroupFooter
+          footer={footer}
+          footerAction={footerAction}
+          messages={messages}
+          testID={footerTestID}
+        />
       ) : null}
     </DisclosureItem>
   );
@@ -81,16 +96,18 @@ export function SettingsGroup({
 
 function SettingsGroupFooter({
   footer,
+  footerAction,
   messages,
   testID,
 }: {
   footer?: string | null;
+  footerAction?: SettingsGroupFooterAction | null;
   messages?: ReadonlyArray<SettingsGroupMessage>;
   testID?: string;
 }) {
   const styles = useSettingsRowStyles();
   const lines = messages?.filter((message): message is { text: string; testID?: string } => Boolean(message)) ?? [];
-  if (!footer && lines.length === 0) return null;
+  if (!footer && lines.length === 0 && !footerAction) return null;
   return (
     <View style={styles.groupFooterStack}>
       {footer ? <Text style={styles.groupFooter} testID={testID}>{footer}</Text> : null}
@@ -99,6 +116,18 @@ function SettingsGroupFooter({
           {message.text}
         </Text>
       ))}
+      {footerAction ? (
+        <Pressable
+          accessibilityLabel={footerAction.accessibilityLabel}
+          accessibilityRole={footerAction.accessibilityRole ?? 'link'}
+          hitSlop={{ top: 6, bottom: 8, left: 4, right: 8 }}
+          onPress={footerAction.onPress}
+          style={({ pressed }) => [styles.groupFooterActionRow, pressed && styles.pressed]}
+          testID={footerAction.testID}
+        >
+          <Text style={styles.groupFooterAction}>{footerAction.label}</Text>
+        </Pressable>
+      ) : null}
     </View>
   );
 }
@@ -261,6 +290,16 @@ const makeSettingsRowStyles = (colors: ThemeColors) => StyleSheet.create({
     fontSize: typeScale.footnote,
     lineHeight: lineHeight.caption,
     paddingHorizontal: spacing.md,
+  },
+  groupFooterActionRow: {
+    alignSelf: 'flex-start',
+    paddingHorizontal: spacing.md,
+  },
+  groupFooterAction: {
+    color: colors.textTertiary,
+    fontSize: typeScale.footnote,
+    fontWeight: fontWeight.regular,
+    lineHeight: lineHeight.caption,
   },
   card: {
     backgroundColor: colors.surfaceElevated,

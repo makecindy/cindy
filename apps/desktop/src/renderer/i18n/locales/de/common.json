@@ -7888,7 +7888,9 @@
         "updateAria": "Updates für {{name}} prüfen und verwalten",
         "offlineReason": "Gerät ist offline",
         "controlOffReason": "Fernsteuerung für dieses Gerät ist deaktiviert",
-        "notReadyReason": "Im aktuellen Zustand nicht verfügbar"
+        "notReadyReason": "Im aktuellen Zustand nicht verfügbar",
+        "menuAria": "Weitere Aktionen für {{name}}",
+        "deleteOnlineReason": "Erst möglich, wenn das Gerät offline ist"
       },
       "updateDialog": {
         "title": "Updates · {{name}}",
@@ -17293,11 +17295,15 @@
       "label_other": "{{count}} neue Nachrichten"
     },
     "messageNavRail": {
+      "onlyMine": "Nur meine Fragen anzeigen",
+      "showAll": "Alle Fragen anzeigen",
       "you": "Du",
       "aria": "Prompt-Navigation",
       "jumpAria": "Zu Prompt {{index}} springen: {{preview}}",
       "attachmentOnly_one": "{{count}} Anhang",
       "attachmentOnly_other": "{{count}} Anhänge",
+      "hiddenEarlierOwn_one": "{{count}} frühere Frage von dir nicht angezeigt",
+      "hiddenEarlierOwn_other": "{{count}} frühere Fragen von dir nicht angezeigt",
       "hiddenEarlier_one": "{{count}} früherer Prompt nicht angezeigt",
       "hiddenEarlier_other": "{{count}} frühere Prompts nicht angezeigt"
     },
