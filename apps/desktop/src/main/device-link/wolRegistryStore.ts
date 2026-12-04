@@ -77,6 +77,12 @@ export interface WolRegistryClearResult extends WolRegistryPersistResult {
   cleared: boolean;
 }
 
+export interface WolRegistryUpsertResult extends WolRegistryPersistResult {
+  outcome: 'created' | 'updated' | 'unchanged' | 'preserved' | 'read_failed' | 'write_failed' | 'invalid';
+  /** True only when `rawInterfaces` is confirmed on disk (created, updated, or already identical). */
+  interfacesPersisted: boolean;
+}
+
 const REGISTRY_FILE_NAME = 'device-link-wol-registry.json';
 const MAX_DEVICES_PER_ACCOUNT = 128;
 const MAX_DIRECTORY_SCOPES_PER_DEVICE = 16;
@@ -313,6 +319,18 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     } else {
       byDirectory.set(directoryScope, new Set(registeredDeviceIds));
     }
+    const pendingAdopt = pendingScopedAdoptUntaggedByAccount.get(accountScopeKey)?.get(directoryScope);
+    if (pendingAdopt) {
+      for (const id of [...pendingAdopt]) {
+        if (!registeredDeviceIds.has(id)) pendingAdopt.delete(id);
+      }
+    }
+    const pendingAttach = pendingScopedAttachByAccount.get(accountScopeKey)?.get(directoryScope);
+    if (pendingAttach) {
+      for (const id of [...pendingAttach]) {
+        if (!registeredDeviceIds.has(id)) pendingAttach.delete(id);
+      }
+    }
   }
 
   function applyTombstones(data: WolRegistryFileData): WolRegistryFileData {
@@ -480,26 +498,50 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     set.add(deviceId);
   }
 
-  function upsertDevice(
+  function upsertDeviceProfile(
     rawAccountScope: string,
     deviceId: string,
     rawInterfaces: readonly WolInterfaceTarget[],
     updatedAt = now(),
-    options?: { directoryScope?: string },
-  ): boolean {
+    options?: {
+      directoryScope?: string;
+      /**
+       * When true, keep an existing valid record's interfaces/updatedAt untouched (only attaching
+       * `directoryScope` if confirmed and not yet present), while creating a new record only when
+       * this single disk read confirms no valid record currently exists.
+       */
+      preserveExistingInterfaces?: boolean;
+    },
+  ): WolRegistryUpsertResult {
     const scope = rawAccountScope.trim();
     const id = deviceId.trim();
-    if (!scope || !id || id.length > 256) return false;
+    if (!scope || !id || id.length > 256) {
+      return { outcome: 'invalid', persisted: false, interfacesPersisted: false };
+    }
     const interfaces = normalizeInterfaces(rawInterfaces);
-    if (interfaces.length === 0) return false;
+    if (interfaces.length === 0) {
+      return { outcome: 'invalid', persisted: false, interfacesPersisted: false };
+    }
     const directoryScope = normalizeDirectoryScope(options?.directoryScope);
+    const preserveExisting = options?.preserveExistingInterfaces === true;
 
     const scopeKey = hashWolAccountScope(scope);
     const loaded = loadDiskState();
     if (loaded.status === 'read_failed') {
-      // Never overwrite an unreadable registry file with a partial write; preserve unrelated accounts.
+      // Never overwrite an unreadable registry file or assume the record is absent on a transient
+      // read error; when preserving a newer record with a confirmed directory scope, queue the
+      // scope attachment so disk recovery attaches it without overwriting newer interfaces.
+      if (preserveExisting && directoryScope) {
+        recordScopedTagMembers(pendingScopedAttachByAccount, scopeKey, directoryScope, [id]);
+        pendingPersist = true;
+      }
       lastPersistErrorCode = loaded.errorCode;
-      return false;
+      return {
+        outcome: 'read_failed',
+        persisted: false,
+        interfacesPersisted: false,
+        errorCode: loaded.errorCode,
+      };
     }
     const data = applyTombstones(loaded.data);
     const bucket = data.accounts[scopeKey] ?? {};
@@ -514,6 +556,45 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
         nextDirectoryScopes = [...nextDirectoryScopes, directoryScope].slice(-MAX_DIRECTORY_SCOPES_PER_DEVICE);
       }
     }
+
+    if (preserveExisting && existing) {
+      if (directoryScopesEqual(existing.directoryScopes, nextDirectoryScopes)) {
+        if (!pendingPersist) {
+          return { outcome: 'preserved', persisted: true, interfacesPersisted: false };
+        }
+        const res = writeData(data);
+        return {
+          outcome: 'preserved',
+          persisted: res.persisted,
+          interfacesPersisted: false,
+          ...(res.errorCode ? { errorCode: res.errorCode } : {}),
+        };
+      }
+      const nextBucket: Record<string, WolStoredDeviceRecord> = {
+        ...bucket,
+        [id]: {
+          ...existing,
+          ...(nextDirectoryScopes ? { directoryScopes: nextDirectoryScopes } : {}),
+        },
+      };
+      const res = writeData({
+        version: 1,
+        accounts: {
+          ...data.accounts,
+          [scopeKey]: nextBucket,
+        },
+      });
+      if (!res.persisted && directoryScope) {
+        recordScopedTagMembers(pendingScopedAttachByAccount, scopeKey, directoryScope, [id]);
+      }
+      return {
+        outcome: 'preserved',
+        persisted: res.persisted,
+        interfacesPersisted: false,
+        ...(res.errorCode ? { errorCode: res.errorCode } : {}),
+      };
+    }
+
     // Avoid redundant disk writes when interfaces and covering directory scopes are identical
     // and recently saved (< 5 min), unless a previous persistence failure left pending tombstones.
     if (
@@ -523,7 +604,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
       && interfacesEqual(existing.interfaces, interfaces)
       && updatedAt - existing.updatedAt < 300_000
     ) {
-      return false;
+      return { outcome: 'unchanged', persisted: true, interfacesPersisted: true };
     }
 
     const nextBucket: Record<string, WolStoredDeviceRecord> = {
@@ -542,7 +623,30 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
         [scopeKey]: nextBucket,
       },
     });
-    return res.persisted;
+    if (!res.persisted) {
+      return {
+        outcome: 'write_failed',
+        persisted: false,
+        interfacesPersisted: false,
+        ...(res.errorCode ? { errorCode: res.errorCode } : {}),
+      };
+    }
+    return {
+      outcome: existing ? 'updated' : 'created',
+      persisted: true,
+      interfacesPersisted: true,
+    };
+  }
+
+  function upsertDevice(
+    rawAccountScope: string,
+    deviceId: string,
+    rawInterfaces: readonly WolInterfaceTarget[],
+    updatedAt = now(),
+    options?: { directoryScope?: string },
+  ): boolean {
+    const res = upsertDeviceProfile(rawAccountScope, deviceId, rawInterfaces, updatedAt, options);
+    return res.persisted && (res.outcome === 'created' || res.outcome === 'updated');
   }
 
   function getDevice(rawAccountScope: string, deviceId: string): WolStoredDeviceRecord | null {
@@ -782,6 +886,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
 
   return {
     upsertDevice,
+    upsertDeviceProfile,
     getDevice,
     listAccountDevices,
     removeDevice,

@@ -463,23 +463,6 @@ export function createWolService(ports: WolServicePorts) {
     return `${scopeKey}\0${deviceId}`;
   }
 
-  function wolInterfacesEqual(
-    a?: readonly WolInterfaceTarget[],
-    b?: readonly WolInterfaceTarget[],
-  ): boolean {
-    if (!a || !b || a.length !== b.length) return false;
-    for (let i = 0; i < a.length; i += 1) {
-      if (
-        a[i]!.mac !== b[i]!.mac
-        || a[i]!.broadcastAddress !== b[i]!.broadcastAddress
-        || a[i]!.subnetCidr !== b[i]!.subnetCidr
-      ) {
-        return false;
-      }
-    }
-    return true;
-  }
-
   function clearPeerSyncTimestampsForDevice(deviceId: string): void {
     const suffix = `\0${deviceId}`;
     for (const key of peerSyncedAtByScope.keys()) {
@@ -1233,31 +1216,18 @@ export function createWolService(ports: WolServicePorts) {
               if (parsed && parsed.interfaces.length > 0) {
                 const finalPersistScope = persistScope ?? syncEntry.confirmedPersistScope;
                 const lastAcceptedSeq = lastAcceptedProfileSeqByPeer.get(peer.deviceId) ?? 0;
-                const existingRecord = registry.getDevice(accountScope, peer.deviceId);
-                if (existingRecord === null || rpcSeq >= lastAcceptedSeq) {
-                  const persisted = registry.upsertDevice(
-                    accountScope,
-                    peer.deviceId,
-                    parsed.interfaces,
-                    now(),
-                    finalPersistScope ? { directoryScope: finalPersistScope } : undefined,
-                  );
-                  if (
-                    persisted
-                    || (
-                      !registry.hasPendingPersistenceFailure()
-                      && wolInterfacesEqual(
-                        registry.getDevice(accountScope, peer.deviceId)?.interfaces,
-                        parsed.interfaces,
-                      )
-                    )
-                  ) {
-                    lastAcceptedProfileSeqByPeer.set(peer.deviceId, rpcSeq);
-                  }
-                } else if (finalPersistScope) {
-                  // Newer profile RPC already persisted fresher NIC/subnet data; preserve those
-                  // interfaces while still recording this confirmed directory scope if needed.
-                  registry.attachDirectoryScope(accountScope, peer.deviceId, finalPersistScope);
+                const upsertResult = registry.upsertDeviceProfile(
+                  accountScope,
+                  peer.deviceId,
+                  parsed.interfaces,
+                  now(),
+                  {
+                    ...(finalPersistScope ? { directoryScope: finalPersistScope } : {}),
+                    preserveExistingInterfaces: rpcSeq < lastAcceptedSeq,
+                  },
+                );
+                if (upsertResult.interfacesPersisted) {
+                  lastAcceptedProfileSeqByPeer.set(peer.deviceId, rpcSeq);
                 }
               }
             } catch (error) {

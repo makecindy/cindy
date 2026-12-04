@@ -2774,4 +2774,145 @@ describe('WolService & WolRegistryStore', () => {
       interfaces: [{ mac: 'A4:83:E7:BB:20:02', broadcastAddress: '10.0.2.255', subnetCidr: '10.0.2.0/24' }],
     });
   });
+
+  // Regression (PR #15380): a single transient `statSync EIO` while processing an earlier in-flight
+  // relay B profile reply MUST NOT be mistaken for "record absent" and overwrite relay A's newer
+  // on-disk NIC/subnet on the next read. Instead, the single atomic read-modify-write treats
+  // `read_failed` as unknown state, preserves A's newer interfaces, and queues B's confirmed
+  // directory scope so disk recovery attaches `'relay:bbb'` without clobbering A's NIC/subnet.
+  // Tier: unit.
+  it('preserves newer on-disk interfaces and attaches confirmed scope after a single transient statSync EIO', async () => {
+    let failNextStatCount = 0;
+    const pendingByPeer = new Map<string, Array<(val: unknown) => void>>();
+    const h = makeHarness({
+      registryFsOps: {
+        statSync: ((...args: Parameters<typeof fs.statSync>) => {
+          if (failNextStatCount > 0) {
+            failNextStatCount -= 1;
+            throw Object.assign(new Error('injected single statSync EIO'), { code: 'EIO' });
+          }
+          return fs.statSync(...args);
+        }) as typeof fs.statSync,
+      },
+      invokePeerWol: (deviceId) =>
+        new Promise((resolve) => {
+          const list = pendingByPeer.get(deviceId) ?? [];
+          list.push(resolve);
+          pendingByPeer.set(deviceId, list);
+        }),
+    });
+
+    const selfRow: WolAccountDevice = {
+      deviceId: 'proxy-mac',
+      online: true,
+      platform: 'darwin',
+      remoteControlEnabled: true,
+      controlEnabled: true,
+      isSelf: true,
+    };
+    const makePeer = (deviceId: string): WolAccountDevice => ({
+      deviceId,
+      online: true,
+      platform: 'win32',
+      remoteControlEnabled: true,
+      controlEnabled: true,
+      isSelf: false,
+    });
+
+    // --- Part A: complete relay B reply hits a single transient statSync EIO ---
+    const syncB = h.service.syncOnlinePeers({
+      authoritative: false,
+      directoryScope: 'relay:bbb',
+      devices: [selfRow, makePeer('peer-stat-eio')],
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const syncA = h.service.syncOnlinePeers({
+      authoritative: true,
+      directoryScope: 'official',
+      devices: [selfRow, makePeer('peer-stat-eio')],
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const resolveB = pendingByPeer.get('peer-stat-eio')!.shift()!;
+    const resolveA = pendingByPeer.get('peer-stat-eio')!.shift()!;
+
+    // A returns first with newer NIC/subnet and persists cleanly.
+    resolveA({
+      version: 1,
+      interfaces: [{ mac: 'A4:83:E7:AA:30:01', broadcastAddress: '10.0.2.255', subnetCidr: '10.0.2.0/24' }],
+      remotePowerEnabled: false,
+    });
+    await syncA;
+    expect(h.registryStore.getDevice('global:user-1', 'peer-stat-eio')).toMatchObject({
+      directoryScopes: ['official'],
+      interfaces: [{ mac: 'A4:83:E7:AA:30:01', broadcastAddress: '10.0.2.255', subnetCidr: '10.0.2.0/24' }],
+    });
+
+    // Inject exactly ONE transient `statSync EIO` when B's older reply lands.
+    failNextStatCount = 1;
+    resolveB({
+      version: 1,
+      interfaces: [{ mac: 'A4:83:E7:BB:30:02', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+      remotePowerEnabled: false,
+    });
+    await syncB;
+    expect(failNextStatCount).toBe(0);
+
+    // After disk recovers: A's newer NIC/subnet MUST remain intact AND confirmed `'relay:bbb'` is attached.
+    expect(h.registryStore.getDevice('global:user-1', 'peer-stat-eio')).toMatchObject({
+      directoryScopes: ['official', 'relay:bbb'],
+      interfaces: [{ mac: 'A4:83:E7:AA:30:01', broadcastAddress: '10.0.2.255', subnetCidr: '10.0.2.0/24' }],
+    });
+    expect(h.registryStore.flushPendingChanges()).toEqual({ persisted: true });
+    const freshReader = createWolRegistryStore({ getUserDataDir: () => tempDir });
+    expect(freshReader.getDevice('global:user-1', 'peer-stat-eio')).toMatchObject({
+      directoryScopes: ['official', 'relay:bbb'],
+      interfaces: [{ mac: 'A4:83:E7:AA:30:01', broadcastAddress: '10.0.2.255', subnetCidr: '10.0.2.0/24' }],
+    });
+
+    // --- Part B: partial older reply (no confirmed persistScope) hits a single transient statSync EIO ---
+    const syncBPartial = h.service.syncOnlinePeers({
+      authoritative: false,
+      directoryScope: 'relay:bbb',
+      pruneAuthoritative: false,
+      devices: [selfRow, makePeer('peer-stat-eio-partial')],
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const syncAPartial = h.service.syncOnlinePeers({
+      authoritative: true,
+      directoryScope: 'official',
+      devices: [selfRow, makePeer('peer-stat-eio-partial')],
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const resolveBPartial = pendingByPeer.get('peer-stat-eio-partial')!.shift()!;
+    const resolveAPartial = pendingByPeer.get('peer-stat-eio-partial')!.shift()!;
+
+    resolveAPartial({
+      version: 1,
+      interfaces: [{ mac: 'A4:83:E7:AA:40:01', broadcastAddress: '10.0.3.255', subnetCidr: '10.0.3.0/24' }],
+      remotePowerEnabled: false,
+    });
+    await syncAPartial;
+
+    failNextStatCount = 1;
+    resolveBPartial({
+      version: 1,
+      interfaces: [{ mac: 'A4:83:E7:BB:40:02', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+      remotePowerEnabled: false,
+    });
+    await syncBPartial;
+    expect(failNextStatCount).toBe(0);
+
+    expect(freshReader.getDevice('global:user-1', 'peer-stat-eio-partial')).toMatchObject({
+      directoryScopes: ['official'],
+      interfaces: [{ mac: 'A4:83:E7:AA:40:01', broadcastAddress: '10.0.3.255', subnetCidr: '10.0.3.0/24' }],
+    });
+  });
 });
