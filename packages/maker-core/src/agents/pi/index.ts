@@ -2479,6 +2479,7 @@ export class PiAgent extends BaseAgent {
       const supportsImageInput = m.supportsImageInput !== false;
       gatewayImageInputByModel.set(m.id, supportsImageInput);
       const thinkingLevelMap = gatewayThinkingLevelMap(m.efforts, resolvedSpec?.thinkingLevelMap);
+      const maxTokens = m.maxOutputTokens && m.maxOutputTokens > 0 ? m.maxOutputTokens : piMaxTokensFallback(m.contextWindow);
       return [{
         id: m.id,
         name: m.displayName,
@@ -2504,7 +2505,9 @@ export class PiAgent extends BaseAgent {
         // Keep request capacity at least as large as the catalog default. A
         // smaller working budget is expressed by native compaction settings.
         contextWindow: Math.max(m.contextWindow, this.deps.resolveModelContextLimit?.(gatewayProviderId ?? 'xd', m.id) ?? 0),
-        maxTokens: m.maxOutputTokens && m.maxOutputTokens > 0 ? m.maxOutputTokens : piMaxTokensFallback(m.contextWindow),
+        // The XD MiniMax M4 Messages route rejects larger requests even when discovery advertises more.
+        maxTokens: m.id === 'minimax/minimax-m4' && api === 'anthropic-messages'
+          ? Math.min(maxTokens, 262_144) : maxTokens,
         // 计费单位与目录一致($/1M tokens);pi 按此自行计价,usage 事件的 cost 才有真值。
         cost: {
           input: m.cost?.input ?? 0,
