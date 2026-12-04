@@ -662,6 +662,39 @@ describe('openAcpSession handshake', () => {
     expect(agent.closedByClient).toBe(true);
   });
 
+  // #14989, unit: startup has no published session to map its close event. Interrupt the
+  // actual adapter during each pending startup RPC; ordinary exit 0 must remain generic.
+  it.each(['initialize', 'session/new', 'session/set_config_option', 'session/load', 'effort'])(
+    'preserves confirmed update attribution during startup %s', async stage => {
+      const method = stage === 'effort' ? 'session/set_config_option' : stage;
+      for (const update of [false, true]) {
+        const entered = deferred<void>();
+        const agent = createFakeAgent({
+          agentCapabilities: { loadSession: true },
+          configOptions: [
+            { id: 'model', name: 'Model', category: 'model', type: 'select',
+              currentValue: 'old', options: [{ value: 'old', name: 'Old' }, { value: 'next', name: 'Next' }] },
+            { id: 'thinking', name: 'Thinking', category: 'thought_level', type: 'select',
+              currentValue: 'low', options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }] },
+          ],
+          handlers: { [method]: () => { entered.resolve(); return new Promise(() => {}); } },
+        });
+        const pending = createAcpAgent(() => agent.transport).startSession({
+          workingDir: '/w', model: stage === 'effort' ? 'old' : 'next', providerId: 'acp-plugin:fixture:engine',
+          ...(stage === 'effort' ? { effort: 'high' as const } : {}),
+          ...(method === 'session/load' ? { resumeSessionId: 'existing' } : {}),
+        }).catch((error: unknown) => error);
+        await entered.promise;
+        agent.exit({ reason: 'peer-exited', detail: 'exit 0', ...(update ? { hostStopReason: 'plugin-update' as const } : {}) });
+        const failure = await pending;
+        expect(failure).toBeInstanceOf(AgentStartupStoppedError);
+        expect((failure as Error).message).toBe(update
+          ? 'The engine plugin was stopped for an update. Continue in this task after the plugin restarts.'
+          : 'ACP agent ended (peer-exited: exit 0)');
+      }
+    },
+  );
+
   it('closes transport eagerly and wraps AcpNetworkError in AgentStartupStoppedError on AcpAgent.startSession', async () => {
     const agent = createFakeAgent({
       handlers: {

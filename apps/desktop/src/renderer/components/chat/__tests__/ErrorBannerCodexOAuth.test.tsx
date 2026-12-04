@@ -408,9 +408,14 @@ describe('ErrorBanner OpenAI connection recovery', () => {
   });
 
   // #14989 · unit: live summary (not collapsed diagnostics) must explain the Host-confirmed update.
-  it.each([true, false])('shows only confirmed update cause in the live summary (%s)', (update) => {
-    render(<ErrorBanner agentKind="acp" errorReason="acp-agent-exited" error={update
-      ? ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE : 'The agent process ended unexpectedly.'} onRetry={vi.fn()} />);
+  it.each([
+    { update: true, reason: 'acp-agent-exited', prefix: '' },
+    { update: false, reason: 'acp-agent-exited', prefix: '' },
+    { update: true, reason: undefined, prefix: 'LAZY_CREATE_FAILED: ' },
+    { update: true, reason: undefined, prefix: 'REHYDRATE_FAILED: ' },
+  ])('shows only confirmed update cause in the live summary ($prefix$reason)', ({ update, reason, prefix }) => {
+    render(<ErrorBanner agentKind="acp" errorReason={reason} error={prefix + (update
+      ? ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE : 'The agent process ended unexpectedly.')} onRetry={vi.fn()} />);
     expect(screen.getByText(update
       ? 'chat.errorBanner.acpPluginUpdateInterrupted' : 'chat.errorBanner.replyFailed')).toBeTruthy();
     expect(screen.queryByText(update

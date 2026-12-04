@@ -160,7 +160,15 @@ export const ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE =
   'The engine plugin was stopped for an update. Continue in this task after the plugin restarts.';
 
 export function isAcpPluginUpdateInterruption(message: string, reason?: unknown): boolean {
-  return reason === 'acp-agent-exited' && message === ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE;
+  if (reason === 'acp-agent-exited') return message === ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE;
+  // Startup failures retain the host's pre-dispatch classification and queue recovery.
+  // Its live projection may omit reason, but always includes this exact host envelope.
+  const startup = /^(LAZY_CREATE_FAILED|REHYDRATE_FAILED): (.*)$/.exec(message);
+  if (startup) {
+    return (reason == null || reason === startup[1]) && startup[2] === ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE;
+  }
+  return (reason === 'LAZY_CREATE_FAILED' || reason === 'REHYDRATE_FAILED')
+    && message === ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE;
 }
 
 /**

@@ -13,6 +13,16 @@ it('does not infer update presentation from exit reason, exit code or loosely ma
   expect(isAcpPluginUpdateInterruption('exit 0', 'acp-agent-exited')).toBe(false);
   expect(isAcpPluginUpdateInterruption(ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE, 'acp-error')).toBe(false);
   expect(isAcpPluginUpdateInterruption('upstream: ' + ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE, 'acp-agent-exited')).toBe(false);
+  // Startup projections retain the original pre-dispatch host code; never infer from loose text.
+  for (const code of ['LAZY_CREATE_FAILED', 'REHYDRATE_FAILED']) {
+    expect(isAcpPluginUpdateInterruption(ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE, code)).toBe(true);
+    expect(isAcpPluginUpdateInterruption(`${code}: ${ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE}`)).toBe(true);
+    expect(isAcpPluginUpdateInterruption(`${code}: ${ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE}`, code)).toBe(true);
+    expect(isAcpPluginUpdateInterruption(`${code}: ${ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE}`, 'acp-error')).toBe(false);
+    expect(isAcpPluginUpdateInterruption(`${code}: exit 0`)).toBe(false);
+  }
+  expect(isAcpPluginUpdateInterruption(ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE)).toBe(false);
+  expect(isAcpPluginUpdateInterruption(`upstream: LAZY_CREATE_FAILED: ${ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE}`)).toBe(false);
 });
 
 // #8706 unit: the shared allowlist feeds Desktop and Mobile error presentation.

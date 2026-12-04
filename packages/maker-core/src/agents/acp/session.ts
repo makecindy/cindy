@@ -695,6 +695,9 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
       opts.reviewMode ? 'ask' : opts.permissionMode,
       opts.reviewMode ? false : opts.planMode,
     );
+    // Optional selections may tolerate an unsupported option, but never publish a
+    // session whose endpoint exited during startup (including an attributed update).
+    if (connection.closed) throw new AcpConnectionClosedError(connection.closed);
     return session;
   } catch (error) {
     await connection.close().catch(() => {});

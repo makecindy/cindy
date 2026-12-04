@@ -73,10 +73,13 @@ it('keeps a legacy snapshot deadline in cold history generic', async () => {
 
 // #14989 · unit: real live/tail components and history projection must expose the Host update cause
 // before opening details. Previous core tests only observed the hidden raw English diagnostic.
-it.each(['live', 'tail'] as const)('shows confirmed update cause in the mobile %s summary', async surface => {
+it.each([
+  { surface: 'live', startup: false }, { surface: 'tail', startup: false },
+  { surface: 'live', startup: true }, { surface: 'tail', startup: true },
+] as const)('shows confirmed update cause in the mobile $surface summary (startup=$startup)', async ({ surface, startup }) => {
   await i18n.changeLanguage('zh-CN');
-  const message = ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE;
-  const reason = 'acp-agent-exited';
+  const message = (startup ? 'LAZY_CREATE_FAILED: ' : '') + ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE;
+  const reason = startup ? undefined : 'acp-agent-exited';
   const errorRow = { ...row(message), content: JSON.stringify({ message, reason }) };
   const state = resolveSessionTailBanner({ messages: [errorRow], session: null,
     projection: { error: null, credentialSwitchWait: null }, isSessionStreaming: false,
