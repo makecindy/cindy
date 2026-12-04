@@ -9,7 +9,7 @@ import {
 
 import { BaseIM } from "../BaseIM.js";
 import { ConnectionRetry } from "../connectionRetry.js";
-import { cutMarkdownPrefix } from "../markdownSplit.js";
+import { cutMarkdownPrefix } from "../feishu/cardSplit.js";
 import type { ChannelIM, ImFinalOutput } from "../channelIM.js";
 import type {
   IMCardActionEvent,
