@@ -13,13 +13,14 @@ import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AgentStartupCleanupPendingError, AgentStartupStoppedError, createConsoleLogger } from '@cindy/maker-core';
 
-import { adaptPluginNodeProcess, pluginNodeEnvironment } from '../nodeRuntimeProcessAdapter';
+import { adaptPluginNodeProcess, mergeMissingEnv, pluginNodeEnvironment } from '../nodeRuntimeProcessAdapter';
 import type { InstalledGhost } from '../../../shared/ghost';
 import { withGhostResolvedLocale } from '../../../shared/ghost';
 import { handlePluginHostToolRequest, type PluginHostToolPorts } from '../hostToolSlot.js';
 import { authorizePluginHostToolCall } from '../../mcp-integrations/hostToolCaller.js';
 import { bindTaskActionInput } from '../../maker-ipc/taskActionAuthorization.js';
 import { createAcpProcessTransport } from '../../maker-host/acp-transport.js';
+import { computeToolchainThreadCapEnv } from '../../maker-host/toolchain-thread-cap.js';
 import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../../maker-ipc/agent-input-coordinator.js';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import {
@@ -444,6 +445,21 @@ describe('nodeRuntimeBroker · Electron utilityProcess 适配', () => {
     expect(pluginNodeEnvironment('demo', inherited, false)).toEqual(filtered);
     expect(pluginNodeEnvironment('demo', inherited, true)).toEqual({ ...inherited, CINDY_GHOST_ID: 'demo' });
     expect(inherited.CINDY_GHOST_ID).toBe('parent');
+  });
+
+  // Regression (#15390): Desktop snapshots process.env into a plain object before calling this
+  // helper, so Windows' original `Path` spelling must still satisfy the canonical `PATH` entry.
+  // POSIX keeps exact matching: a stray `Path` is not `PATH`.
+  it('keeps Windows environment entries whose inherited key casing differs', () => {
+    const inherited = { Path: 'C:\\Windows\\System32;C:\\Windows', SystemRoot: 'C:\\Windows',
+      Windir: 'C:\\Windows', userprofile: 'C:\\Users\\probe' };
+    expect(pluginNodeEnvironment('demo', inherited, false, 'win32')).toEqual({
+      PATH: inherited.Path, SystemRoot: inherited.SystemRoot, WINDIR: inherited.Windir,
+      USERPROFILE: inherited.userprofile, CINDY_GHOST_ID: 'demo' });
+    // POSIX keeps exact matching: `Path`/`Windir`/`userprofile` must not satisfy the
+    // uppercase entries, and only the exact `SystemRoot` spelling survives.
+    expect(pluginNodeEnvironment('demo', inherited, false, 'linux')).toEqual({
+      SystemRoot: inherited.SystemRoot, CINDY_GHOST_ID: 'demo' });
   });
 
   it.each([{ childArgs: undefined }, { childArgs: ['probe-child'] }])('passes the complete environment to the utility process: %j', ({ childArgs }) => {
@@ -3707,6 +3723,79 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
       await closeCliProxyBridge();
     }
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：GhostNodeRuntimeBroker.spawnHarness 与 listHarnessProcessPids 在本机
+  //   ACP 会话合并工具链限核 env(不覆盖用户已有变量,含 Windows 大小写不敏感键)、远端/访客会话跳过注入,
+  //   并准确暴露活体 harness PID 供 agent-process-priority 使用(退出即移除,绝不含共享 worker PID)。
+  // - Bug／规则依据：agent 资源占用治理第二/三层(toolchain-thread-cap.ts + agent-process-priority.ts)
+  //   补齐 ACP 插件引擎;跨平台 env 规则见 engineering-conventions.md §4。
+  // - 现有覆盖缺口：#14456 用例仅测代理 env,未覆盖限核 env 合并/远端隔离及 listHarnessProcessPids。
+  // - 最小失败输入：宿主有 CARGO_BUILD_JOBS、插件不继承环境时，本机 spawnHarness 仍应收到限核值；远端/访客不注入。
+  // - tier：unit(mock utilityProcess.fork,无真实子进程)。
+  it.each([['local', true], ['local', false], ['remote', true], ['guest', true]] as const)(
+    'applies the harness cap for %s workspace (inheritEnv=%s) and tracks live harness PIDs',
+    async (mode, inheritEnv) => {
+      const original = process.env;
+      process.env = { ...original, CARGO_BUILD_JOBS: '12' };
+      delete process.env.VITEST_MAX_FORKS;
+      delete process.env.MAKEFLAGS;
+      const child = new FakeUtilityProcess();
+      child.pid = 7766;
+      const fork = vi.spyOn(utilityProcess, 'fork').mockImplementation(() => {
+        queueMicrotask(() => child.emit('message', { type: 'ready' }));
+        return child as never;
+      });
+      const resolveLocalHarnessExtraEnv = vi.fn((baseEnv: NodeJS.ProcessEnv = process.env) =>
+        computeToolchainThreadCapEnv({ capToolchainThreads: true, processPriority: 'low' }, baseEnv, 8));
+      const ghost = harnessGhost((g) => {
+        g.manifest.node!.inheritEnv = inheritEnv;
+      });
+      const broker = new GhostNodeRuntimeBroker({
+        getGhost: () => ghost,
+        prepareLocalHarnessProxy: () => undefined,
+        resolveLocalHarnessExtraEnv,
+      });
+      try {
+        await broker.spawnHarness(
+          'node-ghost',
+          'dsh',
+          mode === 'remote'
+            ? { remoteWorkspace: true }
+            : mode === 'guest'
+              ? { remoteWorkspace: true, guestWorkspace: true }
+              : undefined,
+        );
+        const env = fork.mock.calls[0][2]!.env as NodeJS.ProcessEnv;
+        expect(broker.listHarnessProcessPids()).toEqual([7766]);
+        if (mode === 'local') {
+          expect(resolveLocalHarnessExtraEnv).toHaveBeenCalledTimes(1);
+          expect(env.VITEST_MAX_FORKS).toBe('4');
+          expect(env.MAKEFLAGS).toBe(process.platform === 'win32' ? undefined : '-j4');
+          expect(env.CARGO_BUILD_JOBS).toBe(inheritEnv ? '12' : '4');
+          // Windows 环境变量大小写不敏感:已存在小写键时不重复注入大写键
+          expect(
+            mergeMissingEnv(
+              { vitest_max_forks: '9' },
+              { VITEST_MAX_FORKS: '4', CARGO_BUILD_JOBS: '4' },
+              'win32',
+            ),
+          ).toEqual({ vitest_max_forks: '9', CARGO_BUILD_JOBS: '4' });
+        } else {
+          expect(resolveLocalHarnessExtraEnv).not.toHaveBeenCalled();
+          expect(env.VITEST_MAX_FORKS).toBeUndefined();
+          expect(env.MAKEFLAGS).toBeUndefined();
+          expect(env.CARGO_BUILD_JOBS).toBe('12');
+        }
+        child.emit('exit', 0);
+        expect(broker.listHarnessProcessPids()).toEqual([]);
+      } finally {
+        broker.destroyAll();
+        fork.mockRestore();
+        process.env = original;
+      }
+    },
+  );
 
   // The async listener startup introduces a new pre-fork approval window.
   it('rechecks ACP approval after preparing the local bridge and before fork', async () => {

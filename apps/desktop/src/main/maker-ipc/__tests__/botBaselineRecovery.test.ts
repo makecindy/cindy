@@ -504,6 +504,32 @@ describe('production restoration rejection classification', () => {
         ? 'INVALID_PARAMS' : 'MODEL_SELECTION_UNAVAILABLE',
     });
   });
+  // Refs #15302: a signed-out provider can still advertise the saved model.
+  // Exercise the restore entry so an IPC downgrade cannot hide an obsolete-binding recovery.
+  it.each([
+    [true, 'active', 'PRECONDITION_FAILED'], [false, 'active', 'REMOTE_AGENT_MODEL_UNAVAILABLE'],
+    [false, 'retired', 'MODEL_SELECTION_UNAVAILABLE'],
+    [false, 'provider-disabled', 'MODEL_SELECTION_UNAVAILABLE'],
+    [false, 'agent-disabled', 'MODEL_SELECTION_UNAVAILABLE'],
+    [false, 'model-disabled', 'MODEL_SELECTION_UNAVAILABLE'],
+  ] as const)('restores a disconnected subscription (device-link: %s, route state: %s)', async (deviceLink, state, code) => {
+    const providerId = 'mac-subscription';
+    const model = 'gpt-6.2-sol';
+    const readUsableAgentDeviceCatalog = registeredFunction('readUsableAgentDeviceCatalog', {
+      throwIpcError, checkDeviceRoute, readDeviceProviderCatalog,
+      isProviderShareAgentDeviceId: () => false, isDeviceLinkInvoke: () => deviceLink, log: { warn: vi.fn() },
+      remoteBackgroundInvoke: async () => ({ ok: true, result: { providers: [{
+        id: providerId, name: 'Subscription', agents: ['codex'], connected: false,
+        remoteInvocationEnabled: true, suspended: state === 'provider-disabled',
+        routing: { codex: { disabled: state === 'agent-disabled' } },
+        models: { codex: [{ id: model, disabled: state === 'model-disabled', ...(state === 'retired' && { status: 'retired' }) }] },
+      }] } }),
+    });
+    const read = registeredFunction('readUsableAgentDeviceProviders', { readUsableAgentDeviceCatalog });
+    await expect(read('device', 'codex', model, providerId, 'MODEL_SELECTION_UNAVAILABLE')).rejects.toMatchObject({
+      code, ...(state === 'active' && { message: expect.stringContaining('(mac-subscription) is disconnected') }),
+    });
+  });
   it.each(['not-offered', 'REMOTE_AGENT_SHARE_REMOVED', 'REMOTE_AGENT_SHARE_PAUSED', 'unreachable', 'REMOTE_AGENT_SHARE_UNAVAILABLE'])(
     'classifies remote %s before IPC downgrade, retaining transient errors', async (rejection) => {
       const readUsableAgentDeviceCatalog = registeredFunction('readUsableAgentDeviceCatalog', {

@@ -18,6 +18,8 @@ import { providersSettings } from '../components/settings/ProvidersSection.setti
 import { SettingsEscapeHarness } from '../components/settings/__tests__/SettingsEscapeHarness';
 import type { ProviderShareReceived } from '@cindy/device-link';
 import type { ProviderView } from '@cindy/model-providers';
+import { AUXILIARY_MODEL_SETTINGS_DEFAULTS } from '../../shared/auxiliaryModelSettings';
+import { SUBAGENT_MODEL_SETTINGS_DEFAULTS } from '../../shared/subagentModelSettings';
 import type { SubscriptionPoolView } from '../../shared/subscriptionAccounts';
 
 const {
@@ -110,10 +112,6 @@ vi.mock('@/lib/customProviders', () => ({
   }),
   readCustomProviderKey: vi.fn(async () => null),
   updateCustomProvider: vi.fn(),
-}));
-
-vi.mock('@/lib/providerModels', () => ({
-  providerMonogram: () => 'X',
 }));
 
 vi.mock('@/lib/providerSubtitle', () => ({
@@ -1900,6 +1898,22 @@ describe('opening the providers page on Smart routing', () => {
   const ROUTE = { id: 'auto:anthropic', name: 'Anthropic', strategy: 'expiring', auto: true, sources: [{ providerId: 'anthropic' }] };
   beforeEach(() => {
     Object.assign(window.electronAPI, { modelGroups: { decisions: vi.fn(async () => []) } });
+    Object.assign(window.electronAPI.maker, {
+      subagentModelSettingsGet: vi.fn(async () => ({
+        ...SUBAGENT_MODEL_SETTINGS_DEFAULTS,
+        defaults: SUBAGENT_MODEL_SETTINGS_DEFAULTS,
+        isCustomized: false,
+        customizedKeys: [],
+      })),
+      auxiliaryModelSettingsGet: vi.fn(async () => ({
+        ...AUXILIARY_MODEL_SETTINGS_DEFAULTS,
+        defaults: AUXILIARY_MODEL_SETTINGS_DEFAULTS,
+        isCustomized: false,
+        customizedKeys: [],
+        options: [],
+      })),
+      auxiliaryModelHealthGet: vi.fn(async () => ({ status: 'ok' })),
+    });
   });
 
   function renderPage(search: string, onRoutingChange = vi.fn()) {
@@ -1918,6 +1932,9 @@ describe('opening the providers page on Smart routing', () => {
     expect(list.querySelector('[aria-current="true"]')).toBeNull();
     await waitFor(() => expect(onRoutingChange).toHaveBeenCalledTimes(1));
     expect(onRoutingChange).toHaveBeenCalledWith(true);
+
+    // Wait for the lazy model settings to appear before leaving Smart routing.
+    expect(await screen.findByRole('region', { name: 'settings.sections.subagentModels' })).toBeTruthy();
 
     // 点击左栏供应商即使在父组件 routing 还没翻成 true 时也能立即退出智能路由。
     const firstProvider = within(list).getByRole('button', { name: 'settings.providers.xd.title' });
@@ -1984,10 +2001,13 @@ describe('opening the providers page on Smart routing', () => {
     const second = renderPage('?tab=providers');
     expect(screen.getByTestId('provider-routing-loading')).toBeTruthy();
     expect(screen.getByTestId('provider-list-scroll').querySelector('[aria-current="true"]')).toBeNull();
+    // Count the failed read and retry before the mounted settings start their own reads.
+    await waitFor(() => expect(getRoutes).toHaveBeenCalledTimes(2));
     await act(async () => retry.resolve(config));
     expect(screen.getByRole('button', { name: 'modelGroups.title' }).getAttribute('aria-current')).toBe('true');
     expect(second.onRoutingChange).toHaveBeenCalledWith(true);
-    expect(getRoutes).toHaveBeenCalledTimes(2);
+    // Exercise the real lazy page's preload effect before the test cleans up.
+    await waitFor(() => expect(window.electronAPI.modelGroups.decisions).toHaveBeenCalled());
   });
 
   it('leaves the user where they are when they acted before the routes were read', async () => {
