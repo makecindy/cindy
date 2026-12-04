@@ -1,4 +1,4 @@
-import type { TaskPrArchiveStatus } from '@cindy/maker-shared/ghost-card-task-archive';
+import { taskArchiveStatusForVisit, type TaskArchiveSnapshot, type TaskPrArchiveStatus } from '@cindy/maker-shared/ghost-card-task-archive';
 import { useEffect, useRef } from 'react';
 import { useIsFocused, usePathname } from 'expo-router';
 import { useTranslation } from 'react-i18next';
@@ -80,7 +80,8 @@ export function useTaskAutoArchive({
   const movedToOtherTask = !focused && isOtherTaskPath(pathname, sessionId);
   const lastFocusedTask = useRef<string | null>(null);
   if (focused) lastFocusedTask.current = sessionId;
-  const canAutoArchive = lastFocusedTask.current === sessionId && enabled && !!deviceId && session?.status === 'active' && !movedToOtherTask;
+  else if (movedToOtherTask) lastFocusedTask.current = null;
+  const canAutoArchive = lastFocusedTask.current === sessionId && enabled && !!deviceId && session?.status === 'active';
   useEffect(() => {
     if (!sessionId || !canAutoArchive) return;
     const owner = getMobileAuthOwner();
@@ -89,10 +90,19 @@ export function useTaskAutoArchive({
       const cards = taskAutoArchive.armedCards(sessionId);
       disable();
       const snapshot = latest.current.get(sessionId);
-      if (snapshot) taskAutoArchive.checkAfterLeave(
+      if (!snapshot) return;
+      let hostTracksChanges = false;
+      const readStatus = taskArchiveStatusForVisit(async () => {
+        const facts = await hostArchiveStatus(snapshot.invoke, snapshot.deviceId, sessionId, cards);
+        hostTracksChanges = facts.humanRevision !== undefined;
+        return facts;
+      });
+      taskAutoArchive.checkAfterLeave(
         sessionId,
-        () => lastUserAuthoredClientId(remoteSessionStore.getMessages(sessionId)),
-        (current) => autoArchiveLeftTask({ ...snapshot, cards, owner, current }),
+        async (current) => {
+          const next = await autoArchiveLeftTask({ ...snapshot, readStatus, owner, current });
+          return hostTracksChanges ? next : undefined;
+        },
       );
     };
   }, [sessionId, canAutoArchive]);
@@ -124,13 +134,15 @@ const LEAVE_SNAPSHOTS_KEPT = 4;
 const CARD_PRIMITIVES = ['plugin-card-actions', 'plugin-card-forms', 'plugin-card-rich'];
 
 /** 电脑端此刻的判断:任一张符合条件的卡片仍带 `taskArchive.auto`(全部 PR 已合并、没被 IM 接管)。 */
-async function hostArchiveStatus(invoke: RemoteInvoke, deviceId: string, sessionId: string, cards: readonly string[]): Promise<TaskPrArchiveStatus> {
+async function hostArchiveStatus(invoke: RemoteInvoke, deviceId: string, sessionId: string, cards: readonly string[]): Promise<TaskArchiveSnapshot> {
   try {
     const result = await getRemoteResource(invoke, { deviceId, deviceName: deviceId },
       { collectionId: 'plugin-results', kind: 'card', id: sessionId }, undefined, CARD_PRIMITIVES, 'task-auto-archive');
-    const data = result.blocks?.find(block => block.id === 'archive')?.data as { archiveStatus?: TaskPrArchiveStatus } | undefined;
+    const data = result.blocks?.find(block => block.id === 'archive')?.data as { archiveStatus?: TaskPrArchiveStatus; humanRevision?: string } | undefined;
     const status = data?.archiveStatus;
-    if (status === 'ready' || status === 'waiting' || status === 'disabled') return status;
+    if (status === 'disabled') return { status };
+    if ((status === 'ready' || status === 'waiting') && typeof data?.humanRevision === 'string')
+      return { status, humanRevision: data.humanRevision };
   } catch {
     // Older hosts support per-card reads only.
   }
@@ -139,12 +151,12 @@ async function hostArchiveStatus(invoke: RemoteInvoke, deviceId: string, session
       const resource = await getRemoteResource(invoke, { deviceId, deviceName: deviceId },
         { collectionId: 'plugin-results', kind: 'card', id: JSON.stringify([sessionId, callId]) }, undefined, CARD_PRIMITIVES);
       const data = resource.blocks?.find((block) => block.primitive === 'plugin-card-actions')?.data as { taskArchive?: { auto?: unknown } } | undefined;
-      if (data?.taskArchive?.auto === true) return 'ready';
+      if (data?.taskArchive?.auto === true) return { status: 'ready' };
     } catch {
       // 读不到这一张就看下一张;都读不到不归档。
     }
   }
-  return 'disabled';
+  return { status: 'disabled' };
 }
 
 /** 静默归档没有确认框兜底:查询失败按「有改动」处理,保留任务。 */
@@ -169,9 +181,9 @@ async function hasComposerDraft(sessionId: string): Promise<boolean> {
   return !!text?.trim() || !!document;
 }
 
-async function autoArchiveLeftTask({ session, deviceId, invoke, patchSession, t, cards, owner, current: visitCurrent }: LeaveSnapshot & {
+async function autoArchiveLeftTask({ session, deviceId, invoke, patchSession, t, readStatus, owner, current: visitCurrent }: LeaveSnapshot & {
   current: () => boolean;
-  cards: readonly string[];
+  readStatus: ReturnType<typeof taskArchiveStatusForVisit>;
   owner: ReturnType<typeof getMobileAuthOwner>;
 }): Promise<'waiting' | void> {
   const sessionId = session.id;
@@ -181,7 +193,7 @@ async function autoArchiveLeftTask({ session, deviceId, invoke, patchSession, t,
   const ok = () => stillAway() && current()?.status === 'active' && !remoteSessionStore.isSessionRunning(sessionId);
   if (!stillAway() || current()?.status !== 'active') return;
   // 先核对完再归档:放进列表的归档事务里核对,首页会先移走这一行、核对失败再放回来。
-  const status = await hostArchiveStatus(invoke, deviceId, sessionId, cards);
+  const status = await readStatus();
   if (!stillAway() || status === 'disabled') return;
   if (status === 'waiting' || remoteSessionStore.isSessionRunning(sessionId)) return 'waiting';
   if (!ok()) return;
@@ -196,7 +208,7 @@ async function autoArchiveLeftTask({ session, deviceId, invoke, patchSession, t,
   if (bound.length > 0) return 'waiting';
   if (await hasComposerDraft(sessionId) || !ok()) return;
   if (!await worktreeConfirmedClean(invoke, deviceId, sessionId) || !ok()) return;
-  if (await hostArchiveStatus(invoke, deviceId, sessionId, cards) !== 'ready' || !ok()) return;
+  if (await readStatus() !== 'ready' || !ok()) return;
   // 归档成功后任务会从手机的活跃列表里移走,所以撤销用归档前取到的任务快照,不再读列表。
   const target = current() ?? session;
   try {

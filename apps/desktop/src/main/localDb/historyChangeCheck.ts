@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { getDbClient } from './client/current.js';
 
 /** Existence only: no message text, metadata or session identifiers leave the reader.
@@ -23,4 +24,21 @@ export async function hasConversationChanges(from: number, to: number): Promise<
     [from, to],
   );
   return Boolean(hit);
+}
+
+/** Stable across display-cache eviction. No message body or origin metadata leaves the host. */
+export async function readTaskArchiveHumanRevision(sessionId: string): Promise<string> {
+  const row = await getDbClient().queryOne<{ id: string }>(
+    `SELECT id FROM (
+      SELECT id, created_at, rowid AS seq, CASE WHEN json_valid(agent_meta) THEN agent_meta ELSE '{}' END AS meta
+      FROM messages WHERE session_id = ? AND role = 'user' AND rewind_at IS NULL
+    ) WHERE trim(COALESCE(json_extract(meta, '$.sourcePlugin.pluginId'), '')) = ''
+      AND (json_extract(meta, '$.origin') IS NULL OR
+        (json_extract(meta, '$.origin.kind') = 'scheduler' AND json_extract(meta, '$.origin.scheduleId') GLOB 'hook:*'))
+      AND json_extract(meta, '$.autoResume') IS NOT 1
+      AND trim(COALESCE(json_extract(meta, '$.parentToolUseId'), json_extract(meta, '$.parent_tool_use_id'), '')) = ''
+    ORDER BY created_at DESC, seq DESC LIMIT 1`,
+    [sessionId],
+  );
+  return row ? createHash('sha256').update(row.id).digest('hex') : 'empty';
 }

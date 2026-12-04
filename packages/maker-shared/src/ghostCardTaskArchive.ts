@@ -15,6 +15,23 @@
  */
 
 export type TaskPrArchiveStatus = 'disabled' | 'waiting' | 'ready';
+/** Opaque revision of the host's latest human message. Older per-card reads lack it. */
+export interface TaskArchiveSnapshot {
+  status: TaskPrArchiveStatus;
+  humanRevision?: string;
+}
+
+/** Scope the authoritative comparison to one departure, across polls and the last write check. */
+export function taskArchiveStatusForVisit(read: () => Promise<TaskArchiveSnapshot>): () => Promise<TaskPrArchiveStatus> {
+  let baseline: string | undefined;
+  return async () => {
+    const { status, humanRevision } = await read();
+    if (status === 'disabled') return status;
+    baseline ??= humanRevision;
+    return baseline === humanRevision ? status : 'disabled';
+  };
+}
+
 type LeaveCheck = (isCurrent: () => boolean) => Promise<'waiting' | void>;
 
 type Listener = (sessionId: string) => void;
@@ -47,7 +64,7 @@ export interface GhostCardTaskAutoArchive {
    */
   noteUserMessage(sessionId: string, clientId: string | null): void;
   /** Last view left. Only an explicitly enabled, unmerged PR warrants a later check. */
-  checkAfterLeave(sessionId: string, latestHumanMessage: () => string | null, check: LeaveCheck): void;
+  checkAfterLeave(sessionId: string, check: LeaveCheck): void;
 }
 
 export function createGhostCardTaskAutoArchive(): GhostCardTaskAutoArchive {
@@ -138,18 +155,12 @@ export function createGhostCardTaskAutoArchive(): GhostCardTaskAutoArchive {
       if (entry.baseline === undefined) entry.baseline = clientId;
       else if (entry.baseline !== clientId) cancel(sessionId);
     },
-    checkAfterLeave(sessionId, latestHumanMessage, check) {
+    checkAfterLeave(sessionId, check) {
       if (enabledViews.has(sessionId) || cancelled.has(sessionId)) return;
       stopChecking(sessionId);
       const visit: { timer?: ReturnType<typeof setTimeout> } = {};
       left.set(sessionId, visit);
-      const baseline = lastUserMessage.get(sessionId);
-      const current = () => {
-        if (left.get(sessionId) !== visit) return false;
-        if (baseline === undefined) return true;
-        const latest = latestHumanMessage();
-        return latest === null || latest === baseline;
-      };
+      const current = () => left.get(sessionId) === visit;
       const run = async () => {
         try {
           if (await check(current) === 'waiting' && current()) {
@@ -159,7 +170,7 @@ export function createGhostCardTaskAutoArchive(): GhostCardTaskAutoArchive {
         } catch {
           // Unknown eligibility or a departed owner never authorizes an archive.
         }
-        if (left.get(sessionId) === visit) stopChecking(sessionId);
+        if (current()) stopChecking(sessionId);
       };
       void run();
     },

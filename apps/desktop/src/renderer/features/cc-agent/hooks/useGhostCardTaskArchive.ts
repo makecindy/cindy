@@ -1,3 +1,4 @@
+import { taskArchiveStatusForVisit } from '@cindy/maker-shared/ghost-card-task-archive';
 import { useEffect, useRef } from 'react';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { useTranslation } from 'react-i18next';
@@ -92,10 +93,10 @@ export function useGhostCardTaskArchive({
     return () => {
       disable();
       const snapshot = latest.current.get(sessionId);
+      const readStatus = taskArchiveStatusForVisit(() => window.electronAPI.ghosts.taskArchiveStatus(sessionId));
       if (snapshot) checkGhostTaskAfterLeave(
         sessionId,
-        () => lastUserAuthoredMessage(makerChatStore.getSnapshot(sessionId).messages),
-        (current) => autoArchiveLeftTask(snapshot, () => current() && isDataOwnerGenerationCurrent(owner)),
+        (current) => autoArchiveLeftTask(snapshot, readStatus, () => current() && isDataOwnerGenerationCurrent(owner)),
       );
     };
   }, [sessionId, canAutoArchive]);
@@ -136,13 +137,14 @@ const LEAVE_SNAPSHOTS_KEPT = 4;
 
 async function autoArchiveLeftTask(
   { session, remoteWritesBlocked, runSessionAction, unarchiveSession, t }: LeaveSnapshot,
+  readStatus: ReturnType<typeof taskArchiveStatusForVisit>,
   visitCurrent: () => boolean,
 ): Promise<'waiting' | void> {
   const sessionId = session.id;
   // 与登记待生效同一个判断(注册时已经过了一次,这里按离开前最后一次渲染的信息再核一次)。
   if (!canAutoArchiveOnLeave(session, { autoArchive: true, remoteWritesBlocked })) return;
   if (!visitCurrent()) return;
-  const status = await window.electronAPI.ghosts.taskArchiveStatus(sessionId);
+  const status = await readStatus();
   if (!visitCurrent() || isSessionRemovalRouteCurrent(sessionId) || status === 'disabled') return;
   if (status === 'waiting') return 'waiting';
   // 先自己查运行状态:归档流程查到运行中会弹提示,自动归档应该什么都不说。
@@ -165,7 +167,7 @@ async function autoArchiveLeftTask(
       const latest = await window.electronAPI.localDb.sessions.get(sessionId);
       if (latest?.status !== 'active') return false;
       // 检查期间用户又回到这个任务:不在眼前收走它。输入框里还有没发的草稿时也留着(草稿说明用户还没收尾,不静默把它收出列表;归档本身会保留草稿)。
-      if (await window.electronAPI.ghosts.taskArchiveStatus(sessionId) !== 'ready' || !visitCurrent() || !isCurrent() || isSessionRemovalRouteCurrent(sessionId)) return false;
+      if (await readStatus() !== 'ready' || !visitCurrent() || !isCurrent() || isSessionRemovalRouteCurrent(sessionId)) return false;
       if (isDirtyWorktree(preflight)) {
         toast.info(t('chat.ghostCall.taskAutoArchiveBlockedDirty', { title: session.title }), { duration: 8000 });
         return false;

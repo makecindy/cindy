@@ -1,5 +1,5 @@
 import { readGhostCardSupersededBy } from '@cindy/maker-shared/ghost-card-form';
-import type { TaskPrArchiveStatus } from '@cindy/maker-shared/ghost-card-task-archive';
+import type { TaskArchiveSnapshot } from '@cindy/maker-shared/ghost-card-task-archive';
 
 import { assertConfirmedGhostUninstallOwner, readConfirmedGhostUninstall } from './confirmedGhostUninstall.js';
 import type { ConfirmedGhostUninstall } from '../../shared/ghost.js';
@@ -12,7 +12,7 @@ import { warmRuntimePluginSettings } from '../maker-host/runtime-plugin-settings
 import type { AgentDeps } from '@cindy/maker-core';
 import { createGhostExecutionPipe } from './executionPipe.js';
 import { GhostChangeChecksSlot } from './changeChecksSlot.js';
-import { hasConversationChanges } from '../localDb/historyChangeCheck.js';
+import { hasConversationChanges, readTaskArchiveHumanRevision } from '../localDb/historyChangeCheck.js';
 import { createPluginFileAccess } from '../mcp-apps/pluginFileAccess.js';
 import { ownsPersonalBuildMonitor } from '../personalBuildMonitor.js';
 import { importPickedFiles } from './pickedFiles.js';
@@ -10109,21 +10109,22 @@ async function installRemoteGhostFile(peer: string, attachment: string, target: 
   } finally { await fs.promises.rm(dir, { recursive: true, force: true }); }
 }
 
-async function readTaskArchiveStatus(sessionId: string): Promise<TaskPrArchiveStatus> {
+async function readTaskArchiveStatus(sessionId: string): Promise<TaskArchiveSnapshot> {
   const scope = captureDataOwnerBroadcastScope();
   const current = () => isDataOwnerBroadcastScopeCurrent(scope);
-  if (getDeviceLinkInvokeContext()?.sharedTask || bindingStore.findByTarget(sessionId)) return 'disabled';
+  if (getDeviceLinkInvokeContext()?.sharedTask || bindingStore.findByTarget(sessionId)) return { status: 'disabled' };
   const rows = await listTaskArchiveCards(sessionId);
   const keys = new Set<string>();
   for (const { html } of rows) {
     const button = readTaskArchiveButton(html);
     if (button?.auto && !readGhostCardSupersededBy(html)) keys.add(button.key);
   }
-  if (!keys.size || !current()) return 'disabled';
+  if (!keys.size || !current()) return { status: 'disabled' };
+  const humanRevision = await readTaskArchiveHumanRevision(sessionId);
   const git = await loadGitContextIpc();
-  if (!current()) return 'disabled';
+  if (!current()) return { status: 'disabled' };
   const status = await git.readOptedInTaskArchiveStatus(sessionId, keys);
-  return current() && !bindingStore.findByTarget(sessionId) ? status : 'disabled';
+  return current() && !bindingStore.findByTarget(sessionId) && status !== 'disabled' ? { status, humanRevision } : { status: 'disabled' };
 }
 
 /** Lazy on purpose: git-context/ipc.ts -> scheduler-host -> script-capability-broker -> this module is a real import cycle. */

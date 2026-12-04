@@ -23,15 +23,15 @@ const context = { controllerDeviceId: 'phone' };
 it('reads only the task archive decision and rechecks access before returning it', async () => {
   let current = true;
   const authorize = vi.fn(async () => {});
-  const archiveStatus = vi.fn(async () => 'ready' as const);
+  const archiveStatus = vi.fn(async () => ({ status: 'ready' as const, humanRevision: 'rev1' }));
   const readCard = vi.fn();
   const provider = createGhostCardRemoteProvider({ readCard, authorize, archiveStatus, captureScope: () => () => current });
   const query = { ...request, query: 'task-auto-archive', ref: { ...request.ref, id: 's' } };
   const response = await provider.get!(context, query);
-  expect(response.blocks?.map(block => block.data)).toEqual([{ archiveStatus: 'ready' }]);
+  expect(response.blocks?.map(block => block.data)).toEqual([{ archiveStatus: 'ready', humanRevision: 'rev1' }]);
   expect(authorize.mock.calls).toEqual([['s'], ['s']]);
   expect(readCard).not.toHaveBeenCalled();
-  archiveStatus.mockImplementationOnce(async () => { current = false; return 'ready'; });
+  archiveStatus.mockImplementationOnce(async () => { current = false; return { status: 'ready', humanRevision: 'rev1' }; });
   await expect(provider.get!(context, query)).rejects.toThrow('Task unavailable');
 });
 

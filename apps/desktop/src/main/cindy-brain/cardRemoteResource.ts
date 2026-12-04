@@ -2,7 +2,7 @@ import { cardPrSlotKey as prSlotKey, cardPrLinkKey as githubPrKey } from '@cindy
 import { GHOST_CARD_ACTION_ID_RE, isGhostCardLinkAllowed, isGhostCardModelSelection, type GhostCardModelSelection } from '../../shared/ghost.js';
 import { readMailCard, readGhostCardSupersededBy, isLegacyMailCard, readGhostCardFormChange, readGhostCardForm, parseGhostCardFormValues, omitGhostCardFormPreview, ghostCardSessionLinkId } from '@cindy/maker-shared/ghost-card-form';
 import type { GhostCardRow } from './cardService.js';
-import type { TaskPrArchiveStatus } from '@cindy/maker-shared/ghost-card-task-archive';
+import type { TaskArchiveSnapshot } from '@cindy/maker-shared/ghost-card-task-archive';
 import { createHash } from 'node:crypto';
 import { REMOTE_RESOURCE_CHANGED_CHANNEL, type RemoteResourceBlock } from '@cindy/device-link';
 import { managedToolMediaKind } from '@cindy/maker-shared/payload-summary';
@@ -451,7 +451,7 @@ export function createGhostCardRemoteProvider(deps: {
     sessionId: string,
     options?: { onWarmed?: () => void },
   ) => Promise<{ allMerged: boolean; attached: boolean }>;
-  archiveStatus?: (sessionId: string) => Promise<TaskPrArchiveStatus>;
+  archiveStatus?: (sessionId: string) => Promise<TaskArchiveSnapshot>;
   /** Emitted once when a cold/stale background PR status warm produces updated state for this card. */
   notifyChanged?: (sessionId: string, callId: string) => void;
 }): RemoteResourceProvider {
@@ -501,11 +501,11 @@ export function createGhostCardRemoteProvider(deps: {
           throw new RemoteResourceRegistryError('NOT_FOUND', 'Task archive status unavailable');
         await deps.authorize(id);
         if (!current()) throw new RemoteResourceRegistryError('NOT_FOUND', 'Task unavailable');
-        const status = await deps.archiveStatus(id);
+        const { status, humanRevision } = await deps.archiveStatus(id);
         await deps.authorize(id);
         if (!current()) throw new RemoteResourceRegistryError('NOT_FOUND', 'Task unavailable');
-        return { ref: request.ref, revision: status, display: { title: 'Task archive' }, links: [],
-          blocks: [{ id: 'archive', primitive: 'plugin-card-actions', fallbackMarkdown: '', data: { archiveStatus: status } }] };
+        return { ref: request.ref, revision: `${status}:${humanRevision ?? ''}`, display: { title: 'Task archive' }, links: [],
+          blocks: [{ id: 'archive', primitive: 'plugin-card-actions', fallbackMarkdown: '', data: { archiveStatus: status, humanRevision } }] };
       }
       const { card, callId, valid, revision } = await read(request.ref.id);
       const supportsForms = Boolean(deps.interactions) && request.client.primitives.includes('plugin-card-actions') && request.client.primitives.includes('plugin-card-forms');
@@ -648,7 +648,7 @@ export function registerGhostCardRemoteProvider(
     sessionId: string,
     options?: { onWarmed?: () => void },
   ) => Promise<{ allMerged: boolean; attached: boolean }>,
-  archiveStatus?: (sessionId: string) => Promise<TaskPrArchiveStatus>,
+  archiveStatus?: (sessionId: string) => Promise<TaskArchiveSnapshot>,
 ): void {
   if (registered) return;
   remoteResourceRegistry.register(createGhostCardRemoteProvider({

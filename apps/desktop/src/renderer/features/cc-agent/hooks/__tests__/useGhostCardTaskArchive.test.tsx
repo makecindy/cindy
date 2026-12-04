@@ -22,6 +22,7 @@ const mocks = vi.hoisted(() => ({
   chat: { historyLoaded: true, messages: [] as Msg[] },
   chatListeners: new Set<() => void>(),
   eligible: true,
+  humanRevision: "first",
   attached: false,
   schedules: [] as string[],
   schedulesKnown: true,
@@ -74,7 +75,7 @@ describe('useGhostCardTaskArchive', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     session = { id: `task-${++n}`, title: '#12 Fix it', status: 'active' } as Session;
-    Object.assign(mocks, { eligible: true, attached: false, schedules: [], schedulesKnown: true, preflight: 'clean', routeCurrent: false, draft: false });
+    Object.assign(mocks, { humanRevision: "first", eligible: true, attached: false, schedules: [], schedulesKnown: true, preflight: 'clean', routeCurrent: false, draft: false });
     mocks.chat = { historyLoaded: true, messages: [{ role: 'user', clientId: 'u1' }] };
     mocks.running.clear();
     mocks.chatListeners.clear();
@@ -82,7 +83,7 @@ describe('useGhostCardTaskArchive', () => {
       (await options.prepareArchive(() => true)) ? true : undefined);
     (window as unknown as { electronAPI: unknown }).electronAPI = {
       localDb: { sessions: { get: async () => session } },
-      ghosts: { taskArchiveStatus: async () => mocks.eligible ? 'ready' : 'waiting' },
+      ghosts: { taskArchiveStatus: async () => ({ status: mocks.eligible ? 'ready' : 'waiting', humanRevision: mocks.humanRevision }) },
       binding: { resolveSession: async () => ({ attached: mocks.attached }) },
     };
   });
@@ -121,7 +122,8 @@ describe('useGhostCardTaskArchive', () => {
       expect(mocks.toastSuccess).not.toHaveBeenCalled();
       session = { ...session, userSendAt: '2026-12-04T09:00:00Z' };
       mocks.chat.messages.push({ role: 'user', clientId: 'scheduler', automationOrigin: { kind: 'scheduler' } });
-      if (human) mocks.chat.messages.push({ role: 'user', clientId: 'human' });
+      if (human) mocks.humanRevision = 'after-human';
+      mocks.chat.messages = []; // The departed transcript can be evicted before the retry.
       mocks.schedules = [];
       await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000); });
       expect(mocks.toastSuccess).toHaveBeenCalledTimes(human ? 0 : 1);
