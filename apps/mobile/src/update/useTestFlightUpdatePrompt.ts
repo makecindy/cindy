@@ -141,11 +141,9 @@ export function useTestFlightUpdatePrompt({
 
   const checkNow = useCallback(async (): Promise<BundleUpdateCheckOutcome> => {
     if (!gateEnabled) return 'skipped';
-    const outcome = await getSharedTestFlightCoordinator().runCheck('manual', {
+    return await getSharedTestFlightCoordinator().runCheck('manual', {
       isCurrent: () => mountedRef.current,
     });
-    // 手动检查时如果 tf-release.json 拉取失败，不阻断后续 JS OTA 检查
-    return outcome === 'error' ? 'up-to-date' : outcome;
   }, [gateEnabled]);
 
   return { enabled: gateEnabled, checkNow };

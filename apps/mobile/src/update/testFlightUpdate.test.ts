@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { TFunction } from 'i18next';
+import { manualUpdateCheckMessage } from './manualUpdateCheck';
 import {
   createTestFlightUpdateCoordinator,
   DEDICATED_TESTFLIGHT_VERSION,
@@ -6,6 +8,7 @@ import {
   fetchTestFlightRelease,
   isAllowedTestFlightUrl,
   parseTestFlightRelease,
+  reconcileTestFlightManualOutcome,
   shouldCheckTestFlightUpdate,
   TESTFLIGHT_FALLBACK_URL,
   TESTFLIGHT_RESUME_COOLDOWN_MS,
@@ -305,6 +308,73 @@ describe('fetchTestFlightRelease & coordinator', () => {
       'update-available',
     ]);
     expect(prompted).toEqual(['2026120401', '2026120401']);
+  });
+
+  it('surfaces TestFlight pointer fetch failures (network/500/timeout) as checkFailed instead of up-to-date while not blocking JS OTA', async () => {
+    const t = ((key: string) => key) as unknown as TFunction;
+
+    const runWithFetch = async (fetchImpl: typeof fetch, timeoutMs = 5000) => {
+      const coordinator = createTestFlightUpdateCoordinator({
+        enabled: true,
+        fetchLatest: () => fetchTestFlightRelease('https://hotfix.cindy.app/cindy', timeoutMs, fetchImpl),
+        getCurrentVersion: () => '0.999.0',
+        getCurrentBuildNumber: () => '2026120202',
+        getLocale: () => 'zh-CN',
+        onUpdateAvailable: vi.fn(),
+      });
+      return await coordinator.runCheck('manual');
+    };
+
+    // 1. Network rejection
+    const networkOutcome = await runWithFetch(
+      vi.fn(async () => {
+        throw new Error('network down');
+      }) as typeof fetch,
+    );
+    expect(networkOutcome).toBe('error');
+
+    // 2. HTTP 500
+    const http500Outcome = await runWithFetch(
+      vi.fn(async () => ({ ok: false, status: 500, json: async () => ({}) } as Response)) as typeof fetch,
+    );
+    expect(http500Outcome).toBe('error');
+
+    // 3. Timeout abort (deterministic with fake timers)
+    vi.useFakeTimers();
+    try {
+      const timeoutPromise = runWithFetch(
+        vi.fn((_url, init) => new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+        })) as typeof fetch,
+        50,
+      );
+      await vi.advanceTimersByTimeAsync(60);
+      expect(await timeoutPromise).toBe('error');
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // Reconciling TF failure with up-to-date / ota-unavailable surfaces checkFailed (never "no content update")
+    const reconciledUpToDate = reconcileTestFlightManualOutcome(networkOutcome, { kind: 'up-to-date' });
+    expect(reconciledUpToDate).toEqual({ kind: 'error', reason: 'testflight-check' });
+    expect(manualUpdateCheckMessage(reconciledUpToDate, { isTestFlightBuild: true, t }))
+      .toBe('settings.version.checkFailed');
+
+    const reconciledUnavailable = reconcileTestFlightManualOutcome(http500Outcome, { kind: 'ota-unavailable' });
+    expect(reconciledUnavailable).toEqual({ kind: 'error', reason: 'testflight-check' });
+    expect(manualUpdateCheckMessage(reconciledUnavailable, { isTestFlightBuild: true, t }))
+      .toBe('settings.version.checkFailed');
+
+    // TF failure does NOT block a real JS OTA update result
+    expect(reconcileTestFlightManualOutcome(networkOutcome, { kind: 'reloading' }))
+      .toEqual({ kind: 'reloading' });
+    expect(reconcileTestFlightManualOutcome(networkOutcome, { kind: 'restart-required' }))
+      .toEqual({ kind: 'restart-required' });
+
+    // Normal up-to-date TF check still shows testFlightNoContentUpdate
+    const normalUpToDate = reconcileTestFlightManualOutcome('up-to-date', { kind: 'up-to-date' });
+    expect(manualUpdateCheckMessage(normalUpToDate, { isTestFlightBuild: true, t }))
+      .toBe('settings.version.testFlightNoContentUpdate');
   });
 
   it('is a complete no-op when disabled', async () => {

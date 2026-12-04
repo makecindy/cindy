@@ -93,6 +93,10 @@ import {
 } from '@/update/manualUpdateCheck';
 import { runSelfHostedOtaRequest } from '@/update/otaRequestCoordinator';
 import { useBundleUpdatePrompt } from '@/update/useBundleUpdatePrompt';
+import {
+  reconcileTestFlightManualOutcome,
+  type TestFlightCheckOutcome,
+} from '@/update/testFlightUpdate';
 import { useTestFlightUpdatePrompt } from '@/update/useTestFlightUpdatePrompt';
 import { useUpdateChannelGate } from '@/update/useUpdateChannelGate';
 import { useBetaChannel } from '@/update/useBetaChannel';
@@ -379,9 +383,10 @@ export default function SettingsScreen() {
     updateCheckInFlightRef.current = true;
     setUpdateOutcome(null);
     try {
+      let tfOutcome: TestFlightCheckOutcome = 'skipped';
       if (tfUpdateCheckEnabled) {
         setUpdatePhase('checking');
-        const tfOutcome = await checkTestFlightUpdate();
+        tfOutcome = await checkTestFlightUpdate();
         if (tfOutcome === 'update-available') {
           setUpdateOutcome({ kind: 'bundle-update-available' });
           setUpdatePhase('idle');
@@ -393,7 +398,7 @@ export default function SettingsScreen() {
           return;
         }
       }
-      const outcome = await runManualUpdateCheck({
+      const manualOutcome = await runManualUpdateCheck({
         checkBundleUpdate: bundleCheckEnabled ? checkBundleUpdate : undefined,
         otaEnabled: updatesEnabled,
         // 自建线由事务协调器覆盖共享 UUID，因此不再借用 analytics consent；EAS /
@@ -412,6 +417,7 @@ export default function SettingsScreen() {
         isEmergencyLaunch: () => currentlyRunning.isEmergencyLaunch,
         onPhase: (phase) => setUpdatePhase(phase),
       });
+      const outcome = reconcileTestFlightManualOutcome(tfOutcome, manualOutcome);
       setUpdateOutcome(outcome);
       if (outcome.kind === 'bundle-update-available') {
         setUpdatePhase('idle');

@@ -10,6 +10,8 @@
 // 3. 白名单跳转: 只允许官方 TestFlight 链接 (https://testflight.apple.com/join/... 或 itms-beta://),
 //    拒绝任何企业签 itms-services:// 或三方域名, 绝不触发强更阻断屏。
 
+import type { ManualUpdateCheckOutcome } from './manualUpdateCheck';
+
 export const DEDICATED_TESTFLIGHT_VERSION = '0.999.0';
 export const TESTFLIGHT_FALLBACK_URL = 'itms-beta://';
 export const TESTFLIGHT_RESUME_COOLDOWN_MS = 30 * 60 * 1000;
@@ -380,4 +382,23 @@ export function createTestFlightUpdateCoordinator(deps: TestFlightCoordinatorDep
     runCheck,
     getDismissedBuildNumber: () => dismissedBuildNumber,
   };
+}
+
+/**
+ * 合并手动检查路径中 TestFlight 指针检查与后续 JS OTA 检查的结果：
+ * - TF 拉取失败时不阻断后续 JS OTA 检查（若确实存在 JS 热更，允许继续下载/重启）；
+ * - 若后续 JS OTA 返回「无更新 / 不可用」，不得把 TF 拉取失败吞成「已是最新」，
+ *   须按本目录「连不上 ≠ 无更新」合同向设置页返回失败结果。
+ */
+export function reconcileTestFlightManualOutcome(
+  tfOutcome: TestFlightCheckOutcome,
+  manualOutcome: ManualUpdateCheckOutcome,
+): ManualUpdateCheckOutcome {
+  if (
+    tfOutcome === 'error'
+    && (manualOutcome.kind === 'up-to-date' || manualOutcome.kind === 'ota-unavailable')
+  ) {
+    return { kind: 'error', reason: 'testflight-check' };
+  }
+  return manualOutcome;
 }
