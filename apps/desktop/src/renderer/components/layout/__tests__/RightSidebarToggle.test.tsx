@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
-import { act, fireEvent, render, screen } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({ secondary: false, status: 'running', awaiting: false }));
 const useWorkerProjectionMock = vi.fn((sessionId: string) => ({
@@ -176,5 +176,57 @@ describe('RightSidebarToggle', () => {
     state.status = 'idle';
     rerender(toggle(true));
     expect(screen.queryByRole('img', { name: 'orca.rolePill.unread' })).toBeNull();
+  });
+
+  // Long press is a separate activation from the click toggle; a missing click
+  // guard would both toggle the panel and persist the new state.
+  function renderLongPressToggle() {
+    const onToggle = vi.fn();
+    const onLongPress = vi.fn();
+    const view = render(
+      <RightSidebarToggle collapsed onToggle={onToggle} onLongPress={onLongPress} />,
+    );
+    return { button: view.getByRole('button'), onToggle, onLongPress };
+  }
+
+  function pointerDown(button: HTMLElement) {
+    fireEvent.pointerDown(button, {
+      button: 0,
+      pointerId: 1,
+      isPrimary: true,
+      clientX: 1,
+      clientY: 1,
+    });
+  }
+
+  it('keeps a short press as a normal toggle', () => {
+    const { button, onToggle, onLongPress } = renderLongPressToggle();
+    pointerDown(button);
+    fireEvent.pointerUp(button, { pointerId: 1 });
+    fireEvent.click(button);
+    expect(onToggle).toHaveBeenCalledTimes(1);
+    expect(onLongPress).not.toHaveBeenCalled();
+  });
+
+  it('activates persistence after two seconds and suppresses the release click', () => {
+    vi.useFakeTimers();
+    const { button, onToggle, onLongPress } = renderLongPressToggle();
+    pointerDown(button);
+    act(() => vi.advanceTimersByTime(2000));
+    expect(onLongPress).toHaveBeenCalledTimes(1);
+    fireEvent.pointerUp(button, { pointerId: 1 });
+    fireEvent.click(button);
+    expect(onToggle).not.toHaveBeenCalled();
+  });
+});
+
+describe('RightSidebarToggle long press', () => {
+  it('still toggles on a plain click', () => {
+    const onToggle = vi.fn();
+    render(
+      <RightSidebarToggle action="toggle" collapsed onToggle={onToggle} onLongPress={vi.fn()} />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'contentHeader.expandPanel' }));
+    expect(onToggle).toHaveBeenCalledOnce();
   });
 });
