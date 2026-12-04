@@ -134,6 +134,67 @@ const mocks = vi.hoisted(() => {
   };
 });
 
+// #15217, unit tier. A deadline can pass while the receiver is paused or running.
+// Older tests only settle explicit withdrawals and do not exercise dispatch at equality.
+describe('session delivery deadline', () => {
+  // #15217 review: both recovery paths copy the accepted input back to the queue.
+  it.each([false, true])('recovers an accepted turn after its deadline (progress=%s)', async progress => {
+    let now = 999;
+    const h = createHarness({ now: () => now });
+    h.setHasAssistantProgressAfter(async () => progress);
+    const sid = 'deadline-recovery';
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, makeItem('accepted', 'original', { expiresAtMs: 1000,
+      origin: { kind: 'session', senderSessionId: 'sender', displayText: 'original' } }));
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    now = 1000;
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', 'turn failed');
+    await flush();
+    await h.coordinator.retryLastError(sid);
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(h.onDiscardedQueuedMessage).not.toHaveBeenCalled();
+  });
+
+  it('skips an already expired delivery admitted to an idle queue', async () => {
+    const h = createHarness({ now: () => 1000 });
+    const sid = 'idle-deadline-target';
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, makeItem('expired', 'stale', { expiresAtMs: 999,
+      origin: { kind: 'session', senderSessionId: 'sender', displayText: 'stale' } }));
+    await vi.waitFor(() => expect(h.onDiscardedQueuedMessage).toHaveBeenCalledOnce());
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+  });
+
+  it.each(['drain', 'steer'] as const)('skips expired input on %s and sends the next item once', async path => {
+    let now = 999;
+    const h = createHarness({ now: () => now });
+    const sid = 'deadline-target';
+    await h.coordinator.ensureQueueRestored(sid);
+    h.setRunning(true);
+    const first = makeItem('A', 'stale', { expiresAtMs: 1000,
+      origin: { kind: 'session', senderSessionId: 'sender', displayText: 'stale' } });
+    h.coordinator.enqueue(sid, first);
+    h.coordinator.enqueue(sid, makeItem('B', 'still valid'));
+    await flush();
+    if (path === 'drain') h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
+    now = 1000;
+    if (path === 'steer') {
+      expect(await h.coordinator.steer(sid, first, { removeFromQueue: true })).toBe(false);
+      expect(h.steerToAgent).not.toHaveBeenCalled();
+    }
+    h.setRunning(false);
+    if (path === 'drain') h.coordinator.resume(sid);
+    else h.coordinator.wakeSession(sid, 'idle');
+    await vi.waitFor(() => expect(h.sendToAgent).toHaveBeenCalledOnce());
+    expect(h.sendToAgent.mock.calls[0]![3].persistUserMessage?.clientId).toBe('B');
+    expect(h.onDiscardedQueuedMessage).toHaveBeenCalledWith(sid, expect.objectContaining({ clientId: 'A' }), { expired: true });
+  });
+});
+
 describe('task action dispatch authorization', () => {
   // Unit integration, shared-task-mode.md: the new native handoff must join the
   // existing busy input queue and dispatch once when idle, preserving author/runtime.
@@ -2361,6 +2422,7 @@ function unsupportedChatBridgeImageError(feature = "input content part 'input_im
 }
 
 function createHarness(opts?: {
+  now?: () => number;
   workerInputs?: WeakSet<object>;
   isScheduledQuotaInput?: (item: AgentInputQueuedMessage) => boolean;
   canRestoreOrcaReport?: AgentInputCoordinatorDeps['canRestoreOrcaReport'];
@@ -2520,6 +2582,7 @@ function createHarness(opts?: {
   >(async () => []);
   const rewindPersistedUserMessageAfterClear = vi.fn(async (_sessionId: string, _clientId: string) => {});
   const coordinator = new AgentInputCoordinator({
+    now: opts?.now,
     workerInputs: opts?.workerInputs,
     sendToSessionHint: opts?.sendToSessionHint,
     rewindPersistedUserMessageAfterClear,
