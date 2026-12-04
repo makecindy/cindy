@@ -26,6 +26,7 @@ import {
 } from '@cindy/model-providers';
 import type { AgentKind } from '@cindy/maker-core';
 import type { GhostHarnessModelProtocol } from '@cindy/plugin-protocol';
+import { resolveCopilotAccountUrl, withCopilotInferenceHeaders } from './copilot-account-url.js';
 import {
   getProviderRouteCredentialRevision,
   isProviderRouteMutationInProgress,
@@ -78,6 +79,11 @@ export interface PluginHarnessModelProxyRoute {
   /** Per-request live upstream auth & custom headers. */
   resolveUpstreamHeaders: () => Promise<Record<string, string>>;
   /**
+   * Optional per-request upstream base URL resolver (e.g. GitHub Copilot OAuth tokens
+   * specifying a Business/Enterprise `proxy-ep` host for the default Individual URL).
+   */
+  resolveUpstreamBaseUrl?: (upstreamHeaders: Record<string, string>) => string;
+  /**
    * Optional owner/provider-coherence guard checked before and after reading credentials.
    * Throwing `ProxyAuthorizationError` with `revokeProxy: true` revokes and closes the proxy.
    */
@@ -95,6 +101,11 @@ export interface PluginHarnessModelProxyHandle {
   modelId: string;
   /** Immediately revokes the session token and closes the loopback server. */
   close: () => Promise<void>;
+  /**
+   * Fires once if the proxy revokes itself due to an authorization or provider-config change,
+   * so the host can close and evict the bound ACP session for clean recovery on the next turn.
+   */
+  onRevoked?: (listener: () => void) => () => void;
 }
 
 export interface PluginHarnessModelProxyPorts {
@@ -166,8 +177,12 @@ function allowedInferencePath(protocol: GhostHarnessModelProtocol): string {
   }
 }
 
-function resolveUpstreamEndpointUrl(route: PluginHarnessModelProxyRoute, incomingPath: string): string {
-  const baseUrl = route.upstreamBaseUrl.trim();
+function resolveUpstreamEndpointUrl(
+  route: PluginHarnessModelProxyRoute,
+  incomingPath: string,
+  baseUrlOverride?: string,
+): string {
+  const baseUrl = (baseUrlOverride ?? route.upstreamBaseUrl).trim();
   if (route.requestPath) {
     const rel = route.requestPath.startsWith('/') ? route.requestPath : `/${route.requestPath}`;
     return appendProviderRequestPath(baseUrl, rel);
@@ -221,23 +236,50 @@ export async function openPluginHarnessModelProxy(
     return closePromise;
   };
 
+  let revoked = false;
+  const revokeListeners = new Set<() => void>();
+  const notifyRevoked = (): void => {
+    if (revoked) return;
+    revoked = true;
+    for (const listener of [...revokeListeners]) {
+      revokeListeners.delete(listener);
+      try {
+        listener();
+      } catch {
+        // Keep proxy teardown resilient if a listener throws.
+      }
+    }
+  };
+
+  const handleAuthorizationError = (res: ServerResponse, error: unknown): void => {
+    const status = error instanceof ProxyAuthorizationError ? error.status : 403;
+    const shouldRevoke = error instanceof ProxyAuthorizationError && error.revokeProxy;
+    if (shouldRevoke) void closeProxy();
+    if (!res.headersSent && !res.destroyed) {
+      sendJson(
+        res,
+        status,
+        { error: { message: error instanceof Error ? error.message : 'Authorization boundary changed' } },
+        shouldRevoke || closed,
+      );
+    }
+    if (shouldRevoke) {
+      if (res.writableFinished || res.destroyed) {
+        queueMicrotask(notifyRevoked);
+      } else {
+        res.once('finish', notifyRevoked);
+        res.once('close', notifyRevoked);
+      }
+    }
+  };
+
   const enforceAuthorized = async (res: ServerResponse): Promise<boolean> => {
     if (!route.assertAuthorized) return true;
     try {
       await route.assertAuthorized();
       return true;
     } catch (error) {
-      const status = error instanceof ProxyAuthorizationError ? error.status : 403;
-      const shouldRevoke = error instanceof ProxyAuthorizationError && error.revokeProxy;
-      if (shouldRevoke) void closeProxy();
-      if (!res.headersSent && !res.destroyed) {
-        sendJson(
-          res,
-          status,
-          { error: { message: error instanceof Error ? error.message : 'Authorization boundary changed' } },
-          shouldRevoke || closed,
-        );
-      }
+      handleAuthorizationError(res, error);
       return false;
     }
   };
@@ -325,6 +367,10 @@ export async function openPluginHarnessModelProxy(
       try {
         upstreamHeaders = await route.resolveUpstreamHeaders();
       } catch (error) {
+        if (error instanceof ProxyAuthorizationError) {
+          handleAuthorizationError(res, error);
+          return;
+        }
         if (closed || controller.signal.aborted) {
           if (!res.headersSent && !res.destroyed) {
             sendJson(res, 503, { error: { message: 'Session model proxy is closed' } }, true);
@@ -357,7 +403,8 @@ export async function openPluginHarnessModelProxy(
         forwardHeaders['content-type'] = 'application/json';
       }
 
-      const upstreamUrl = resolveUpstreamEndpointUrl(route, expectedPath);
+      const resolvedBaseUrl = route.resolveUpstreamBaseUrl?.(upstreamHeaders) ?? route.upstreamBaseUrl;
+      const upstreamUrl = resolveUpstreamEndpointUrl(route, expectedPath, resolvedBaseUrl);
       const upstreamRes = await ports.outboundFetch(upstreamUrl, {
         method: 'POST',
         headers: forwardHeaders,
@@ -434,7 +481,7 @@ export async function openPluginHarnessModelProxy(
     } finally {
       res.off('close', abortOnResponseClose);
       activeControllers.delete(controller);
-      if (closed && !res.writableFinished && !res.destroyed) {
+      if (closed && !res.writableEnded && !res.destroyed) {
         res.destroy();
       }
     }
@@ -460,6 +507,14 @@ export async function openPluginHarnessModelProxy(
     protocol: route.protocol,
     modelId: route.upstreamModelId,
     close: closeProxy,
+    onRevoked(listener) {
+      if (revoked) {
+        queueMicrotask(listener);
+        return () => {};
+      }
+      revokeListeners.add(listener);
+      return () => revokeListeners.delete(listener);
+    },
   };
 }
 
@@ -712,6 +767,15 @@ export async function resolveHostModelProxyRoute(
     ...(requestPath ? { requestPath } : {}),
     upstreamModelId,
     assertAuthorized: assertCustomCoherent,
+    ...(authMethod === 'oauth'
+      ? {
+          resolveUpstreamBaseUrl: (upstreamHeaders: Record<string, string>) => {
+            const auth = upstreamHeaders.authorization;
+            const token = auth?.startsWith('Bearer ') ? auth.slice('Bearer '.length) : '';
+            return token ? resolveCopilotAccountUrl(baseUrl, token) : baseUrl;
+          },
+        }
+      : {}),
     resolveUpstreamHeaders: async () => {
       await assertCustomCoherent();
       const customHeaders = deps.readCustomProviderHeaders?.(storedId, agent) ?? {};
@@ -719,7 +783,11 @@ export async function resolveHostModelProxyRoute(
       if (authMethod === 'oauth') {
         const token = await deps.readGenericOAuthToken?.(storedId);
         if (!token) throw new Error(`Provider ${custom.name} OAuth sign-in is unavailable`);
-        headers.authorization = `Bearer ${token}`;
+        const resolvedAccountBase = resolveCopilotAccountUrl(baseUrl, token);
+        return {
+          ...withCopilotInferenceHeaders(resolvedAccountBase, headers),
+          authorization: `Bearer ${token}`,
+        };
       } else if (authMethod === 'apiKey') {
         const apiKey = deps.readCustomProviderKey(storedId, agent)?.trim();
         if (!apiKey) throw new Error(`Provider ${custom.name} API key is not configured`);

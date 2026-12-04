@@ -563,6 +563,14 @@ describe('pluginHarnessModelProxy', () => {
       },
     });
 
+    let revokedCount = 0;
+    const revokedPromise = new Promise<void>((resolve) => {
+      proxy.onRevoked?.(() => {
+        revokedCount += 1;
+        resolve();
+      });
+    });
+
     try {
       const okRes = await fetch(`${proxy.url}/responses`, {
         method: 'POST',
@@ -571,6 +579,7 @@ describe('pluginHarnessModelProxy', () => {
       });
       expect(okRes.status).toBe(200);
       expect(forwarded).toEqual([{ url: 'https://old.example/v1/responses', auth: 'Bearer sk-old' }]);
+      expect(revokedCount).toBe(0);
 
       // User updates both endpoint and key while the session is alive.
       baseUrl = 'https://new.example/v1';
@@ -582,8 +591,83 @@ describe('pluginHarnessModelProxy', () => {
         body: JSON.stringify({ model: 'grok-4', input: [] }),
       });
       expect(rejected.status).toBe(403);
+      await revokedPromise;
+      expect(revokedCount).toBe(1);
       // Updated key must never be sent to the stale cached endpoint.
       expect(forwarded).toHaveLength(1);
+    } finally {
+      await proxy.close();
+    }
+  });
+
+  // 回归：自定义 GitHub Copilot OAuth 供应商默认配置 Individual 端点，但登录令牌含 Business/Enterprise
+  // proxy-ep 时，代理必须按本次令牌实时解析实际账号域名，与内置引擎保持一致。
+  it('resolves GitHub Copilot OAuth Business/Enterprise account host from the live token per request', async () => {
+    const forwarded: Array<{ url: string; auth?: string; integration?: string }> = [];
+    const route = await resolveHostModelProxyRoute(
+      {
+        hostProviderId: 'copilot-biz',
+        modelId: 'gpt-5',
+        supportedProtocols: ['openai-responses'],
+      },
+      {
+        isXaiSubscriptionProviderId: () => false,
+        hasGrokOAuthLogin: () => false,
+        getGrokAccessToken: async () => '',
+        getCustomProvider: async (id) => id === 'copilot-biz'
+          ? {
+              id: 'copilot-biz',
+              name: 'GitHub Copilot',
+              auth: {
+                method: 'oauth',
+                oauth: {
+                  flow: 'device-code',
+                  clientId: 'client',
+                  deviceAuthorizationUrl: 'https://github.com/login/device/code',
+                  tokenUrl: 'https://github.com/login/oauth/access_token',
+                  scopes: 'read:user',
+                },
+              },
+              runtimes: {
+                pi: {
+                  baseUrl: 'https://api.individual.githubcopilot.com',
+                  wireProtocol: 'openai-responses',
+                  models: [{ id: 'gpt-5', name: 'GPT-5' }],
+                },
+              },
+            }
+          : null,
+        readCustomProviderKey: () => undefined,
+        readGenericOAuthToken: async () => 'tid=1;proxy-ep=proxy.business.githubcopilot.com;exp=9999999999',
+      },
+    );
+
+    const proxy = await openPluginHarnessModelProxy(route, {
+      outboundFetch: async (input, init) => {
+        const headers = (init?.headers ?? {}) as Record<string, string>;
+        forwarded.push({
+          url: String(input),
+          auth: headers.authorization,
+          integration: headers['copilot-integration-id'],
+        });
+        return new Response('{"ok":true}', { status: 200, headers: { 'content-type': 'application/json' } });
+      },
+    });
+
+    try {
+      const res = await fetch(`${proxy.url}/responses`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${proxy.token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'gpt-5', input: [] }),
+      });
+      expect(res.status).toBe(200);
+      expect(forwarded).toEqual([
+        {
+          url: 'https://api.business.githubcopilot.com/responses',
+          auth: 'Bearer tid=1;proxy-ep=proxy.business.githubcopilot.com;exp=9999999999',
+          integration: 'vscode-chat',
+        },
+      ]);
     } finally {
       await proxy.close();
     }

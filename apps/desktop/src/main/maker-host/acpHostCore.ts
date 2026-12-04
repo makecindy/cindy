@@ -226,10 +226,17 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
           proxyClosePromise ??= activeProxy.close().catch(() => {});
           return proxyClosePromise;
         };
-        transport.onClose(() => { void closeProxyOnce(); });
+        const detachRevoked = activeProxy.onRevoked?.(() => {
+          void transport.close().catch(() => {});
+        });
+        transport.onClose(() => {
+          detachRevoked?.();
+          void closeProxyOnce();
+        });
         return {
           ...transport,
           async close() {
+            detachRevoked?.();
             try {
               await transport.close();
             } finally {

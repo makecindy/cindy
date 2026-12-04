@@ -25,6 +25,7 @@ import {
   createPluginEngineContextWatermarkStore,
   resetPluginEngineContextWatermarkStoreForTests,
 } from '../pluginEngineBriefingState.js';
+import type { PluginHarnessModelProxyHandle } from '../pluginHarnessModelProxy.js';
 import { createPluginEngineRemoteUse } from '../pluginEngineRemoteUseCore.js';
 
 // 测试价值
@@ -295,7 +296,7 @@ describe('plugin engine turn tracking', () => {
   // 传输关闭或 spawn 失败时必须立即关闭代理，不得泄漏环回端口。
   it('opens and tears down a per-session host model proxy around harness spawn and transport close', async () => {
     const closeProxy = vi.fn(async () => {});
-    const openHostModelProxy = vi.fn(async () => ({
+    const openHostModelProxy = vi.fn(async (): Promise<PluginHarnessModelProxyHandle> => ({
       url: 'http://127.0.0.1:43210',
       token: 'ephemeral-token',
       protocol: 'openai-responses' as const,
@@ -395,6 +396,53 @@ describe('plugin engine turn tracking', () => {
       listSpy.mockRestore();
     }
     expect(closeProxy).toHaveBeenCalledTimes(1);
+
+    // Proxy self-revocation (e.g. provider config/credential change) must close the bound ACP transport
+    // so the stale harness session is evicted and the next turn opens a fresh proxy + harness process.
+    let triggerRevoked: (() => void) | null = null;
+    const closeRevokedProxy = vi.fn(async () => {});
+    const revokedExitListeners: Array<(code: number | null, signal: string | null) => void> = [];
+    const emitRevokedExit = () => {
+      for (const listener of revokedExitListeners.splice(0)) listener(0, null);
+    };
+    const revokedChild = {
+      stdin: { write: vi.fn(() => true), end: vi.fn(() => { emitRevokedExit(); }), on: vi.fn(), off: vi.fn() },
+      stdout: { on: vi.fn(), once: vi.fn(), off: vi.fn() },
+      stderr: { on: vi.fn(), once: vi.fn(), off: vi.fn() },
+      on: vi.fn((event: string, listener: (code: number | null, signal: string | null) => void) => {
+        if (event === 'exit') revokedExitListeners.push(listener);
+      }),
+      once: vi.fn((event: string, listener: (code: number | null, signal: string | null) => void) => {
+        if (event === 'exit') revokedExitListeners.push(listener);
+      }),
+      off: vi.fn(),
+      sendControl: vi.fn(() => { emitRevokedExit(); }),
+      kill: vi.fn(() => { emitRevokedExit(); return true; }),
+      killed: false,
+      exitCode: null,
+    };
+    openHostModelProxy.mockResolvedValueOnce({
+      url: 'http://127.0.0.1:43212',
+      token: 'ephemeral-token-3',
+      protocol: 'openai-responses',
+      modelId: 'grok-4.6',
+      close: closeRevokedProxy,
+      onRevoked: (listener: () => void) => {
+        triggerRevoked = listener;
+        return () => { triggerRevoked = null; };
+      },
+    });
+    spawnHarness.mockResolvedValueOnce(revokedChild as never);
+    const revokedTransport = await endpoints!.connect('grok-acp:grok', {
+      hostModelRoute: { providerId: 'xai', model: 'grok-4.6' },
+    });
+    const onTransportClose = vi.fn();
+    revokedTransport.onClose(onTransportClose);
+    expect(triggerRevoked).not.toBeNull();
+    triggerRevoked!();
+    await Promise.resolve();
+    expect(revokedChild.sendControl).toHaveBeenCalledWith({ type: 'stdin-end' });
+    expect(onTransportClose).toHaveBeenCalledTimes(1);
 
     // Spawn failure must close the newly opened proxy immediately.
     const closeFailedProxy = vi.fn(async () => {});
