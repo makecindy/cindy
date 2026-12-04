@@ -16,6 +16,11 @@
 import { useCallback, useEffect, useState } from 'react';
 
 import { connectedProvidersForAgent, type AgentKind, type ProviderView } from '@cindy/model-providers';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  type DataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { getCachedProvidersSnapshot } from '@/lib/providersSnapshotStore';
 
 export type Readiness = 'ready' | 'unauthenticated' | 'binary-missing' | 'loading';
@@ -29,6 +34,30 @@ export function readinessFromBinaryStatus(
   binaryReady: boolean,
 ): Readiness | null {
   return binaryReady ? null : 'binary-missing';
+}
+
+let inflightListProviders: {
+  ownerGen: DataOwnerGeneration;
+  promise: Promise<{ providers: ProviderView[] }>;
+} | null = null;
+
+function listProvidersForReadiness(allowDedupe: boolean): Promise<{ providers: ProviderView[] }> {
+  const ownerGen = getDataOwnerGeneration();
+  if (allowDedupe && inflightListProviders && isDataOwnerGenerationCurrent(inflightListProviders.ownerGen)) {
+    return inflightListProviders.promise;
+  }
+  const promise = window.electronAPI.maker.listProviders().finally(() => {
+    if (inflightListProviders?.promise === promise) {
+      inflightListProviders = null;
+    }
+  });
+  if (allowDedupe) {
+    inflightListProviders = { ownerGen, promise };
+  } else if (inflightListProviders && isDataOwnerGenerationCurrent(inflightListProviders.ownerGen)) {
+    // Explicit fresh revalidation supersedes any earlier background/mount read.
+    inflightListProviders = null;
+  }
+  return promise;
 }
 
 export function useVendorReadiness(
@@ -52,8 +81,11 @@ export function useVendorReadiness(
     [trackState],
   );
 
-  const revalidate = useCallback(
-    async (opts?: { includeSuspended?: boolean; skipBinary?: boolean }): Promise<Readiness> => {
+  const runRevalidate = useCallback(
+    async (
+      opts?: { includeSuspended?: boolean; skipBinary?: boolean },
+      allowDedupe = false,
+    ): Promise<Readiness> => {
       const agent: AgentKind = vendorKey === 'cc' ? 'claude-code' : vendorKey === 'pi' ? 'pi' : 'codex';
       const includeSuspended = opts?.includeSuspended === true;
 
@@ -73,7 +105,7 @@ export function useVendorReadiness(
       const needProviders = !cachedSourceReady;
 
       if (needBinary && trackState && eager) {
-        setReadiness((prev) => (prev === 'loading' ? prev : 'loading'));
+        setReadiness((prev) => (prev === 'ready' || prev === 'loading' ? prev : 'loading'));
       }
 
       const [statusResult, providersResult] = await Promise.allSettled([
@@ -81,7 +113,7 @@ export function useVendorReadiness(
           ? window.electronAPI.maker.agent.getStatus(agent, { binaryOnly: true })
           : Promise.resolve(null),
         needProviders
-          ? window.electronAPI.maker.listProviders()
+          ? listProvidersForReadiness(allowDedupe)
           : Promise.resolve(null),
       ]);
 
@@ -118,10 +150,15 @@ export function useVendorReadiness(
     [commitReadiness, eager, trackState, vendorKey],
   );
 
+  const revalidate = useCallback(
+    (opts?: { includeSuspended?: boolean; skipBinary?: boolean }) => runRevalidate(opts, false),
+    [runRevalidate],
+  );
+
   useEffect(() => {
     if (!eager) return;
-    void revalidate();
-  }, [eager, revalidate]);
+    void runRevalidate(undefined, true);
+  }, [eager, runRevalidate]);
 
   return { readiness, revalidate };
 }

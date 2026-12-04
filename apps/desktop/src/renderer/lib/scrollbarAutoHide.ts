@@ -18,12 +18,27 @@
 
 const FADE_DELAY = 2000;
 const ACTIVE_CLASS = 'is-scrolling';
-const MOUSE_THROTTLE = 80;
+const MOUSE_THROTTLE = 100;
+/**
+ * 祖先元素的可滚动状态与右边界缓存时长（ms）：避免正常移动鼠标时每 80ms 沿
+ * 整条 DOM 链触发 getComputedStyle + scrollHeight + getBoundingClientRect 强制回流。
+ * 窗口 resize 会整体失效，容器 scroll 会立即刷新该容器缓存。
+ */
+const PROBE_CACHE_TTL_MS = 300;
 /** 滚动条横向占位宽度,与 globals.css 里的 `::-webkit-scrollbar { width }` 保持一致。 */
 const SCROLLBAR_ZONE_PX = 12;
 
+interface ScrollProbeEntry {
+  scrollable: boolean;
+  right: number;
+  checkedAt: number;
+  epoch: number;
+}
+
 const timers = new WeakMap<Element, number>();
 const suppressUntil = new WeakMap<Element, number>();
+const probeCache = new WeakMap<Element, ScrollProbeEntry>();
+let probeCacheEpoch = 0;
 
 function activate(el: Element): void {
   el.classList.add(ACTIVE_CLASS);
@@ -63,10 +78,26 @@ function isVerticallyScrollable(el: Element): boolean {
   return el.scrollHeight > el.clientHeight;
 }
 
-function findScrollContainer(target: EventTarget | null): Element | null {
+function probeElementForHover(el: Element, now: number): ScrollProbeEntry {
+  const cached = probeCache.get(el);
+  if (cached && cached.epoch === probeCacheEpoch && now - cached.checkedAt < PROBE_CACHE_TTL_MS) {
+    return cached;
+  }
+  const scrollable = isVerticallyScrollable(el);
+  const right = scrollable ? el.getBoundingClientRect().right : 0;
+  const entry: ScrollProbeEntry = { scrollable, right, checkedAt: now, epoch: probeCacheEpoch };
+  probeCache.set(el, entry);
+  return entry;
+}
+
+function findScrollContainerWithRight(
+  target: EventTarget | null,
+  now: number,
+): { container: Element; right: number } | null {
   let el = target instanceof Element ? target : null;
   while (el && el !== document.body) {
-    if (isVerticallyScrollable(el)) return el;
+    const entry = probeElementForHover(el, now);
+    if (entry.scrollable) return { container: el, right: entry.right };
     el = el.parentElement;
   }
   return null;
@@ -74,6 +105,7 @@ function findScrollContainer(target: EventTarget | null): Element | null {
 
 function handleScroll(e: Event): void {
   if (!(e.target instanceof Element)) return;
+  probeCache.delete(e.target);
   const until = suppressUntil.get(e.target);
   if (until !== undefined) {
     if (performance.now() < until) return;
@@ -82,20 +114,41 @@ function handleScroll(e: Event): void {
   activate(e.target);
 }
 
-let lastMouseTime = 0;
+function handleResize(): void {
+  probeCacheEpoch += 1;
+}
+
+let lastMouseCheckTime = 0;
+let pendingMouseRaf: number | null = null;
+let latestMouseTarget: EventTarget | null = null;
+let latestMouseClientX = 0;
+
+function flushMouseMoveProbe(): void {
+  pendingMouseRaf = null;
+  const target = latestMouseTarget;
+  latestMouseTarget = null;
+  const now = performance.now();
+  if (now - lastMouseCheckTime < MOUSE_THROTTLE) return;
+  lastMouseCheckTime = now;
+
+  if (!(target instanceof Element) || !target.isConnected) return;
+
+  const found = findScrollContainerWithRight(target, now);
+  if (!found) return;
+  // 鼠标横坐标距容器右边的距离;只有 ≤ SCROLLBAR_ZONE_PX 的时候才算"在滚动条上"
+  const distFromRight = found.right - latestMouseClientX;
+  if (distFromRight < 0 || distFromRight > SCROLLBAR_ZONE_PX) return;
+  activate(found.container);
+}
 
 function handleMouseMove(e: MouseEvent): void {
-  const now = performance.now();
-  if (now - lastMouseTime < MOUSE_THROTTLE) return;
-  lastMouseTime = now;
-
-  const container = findScrollContainer(e.target);
-  if (!container) return;
-  const rect = container.getBoundingClientRect();
-  // 鼠标横坐标距容器右边的距离;只有 ≤ SCROLLBAR_ZONE_PX 的时候才算"在滚动条上"
-  const distFromRight = rect.right - e.clientX;
-  if (distFromRight < 0 || distFromRight > SCROLLBAR_ZONE_PX) return;
-  activate(container);
+  // 按键拖拽（划选文本、拖分栏等）期间不做滚动条 hover 探测。
+  if (e.buttons !== 0) return;
+  if (pendingMouseRaf === null && performance.now() - lastMouseCheckTime < MOUSE_THROTTLE) return;
+  latestMouseTarget = e.target;
+  latestMouseClientX = e.clientX;
+  if (pendingMouseRaf !== null) return;
+  pendingMouseRaf = window.requestAnimationFrame(flushMouseMoveProbe);
 }
 
 let installed = false;
@@ -105,4 +158,5 @@ export function installScrollbarAutoHide(): void {
   installed = true;
   document.addEventListener('scroll', handleScroll, { capture: true, passive: true });
   document.addEventListener('mousemove', handleMouseMove, { capture: true, passive: true });
+  window.addEventListener('resize', handleResize, { passive: true });
 }

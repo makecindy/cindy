@@ -17427,6 +17427,9 @@
       "usageLimitAutoContinueTitle": "用量上限重置后，如果你还没处理，这个任务会自动继续",
       "usageLimitAutoContinueCancel": "取消",
       "usageLimitAutoContinueCancelTitle": "取消自动继续，错误与重试仍保留",
+      "networkRecoveryAutoContinue": "网络恢复后自动继续",
+      "networkRecoveryRemoteDeviceAutoContinue": "设备重新连上后自动继续",
+      "networkRecoveryAutoContinueTitle": "网络恢复后，如果你还没处理，这个任务会自动继续",
       "usageLimitReached": "模型账号已达到用量上限",
       "usageLimitReachedWithReset": "模型账号已达到用量上限，预计于 {{resetAt}} 恢复。",
       "usageLimitReachedNoReset": "模型账号已达到用量上限。请等待用量上限重置，或切换其他模型后再重试。",
@@ -17550,6 +17553,10 @@
       "later": "暂不继续",
       "continueFailed_one": "有 {{count}} 个任务没能继续，可以打开任务后重试。",
       "continueFailed_other": "有 {{count}} 个任务没能继续，可以打开任务后重试。"
+    },
+    "interruptedAutoResume": {
+      "resumedToast": "已自动继续 {{count}} 个上次中断的任务",
+      "waitingNetworkToast": "发现 {{count}} 个上次中断的任务，将在网络恢复后自动继续"
     },
     "unreadFailedScheduleBanner": {
       "modelCatalogUnconfirmed": "暂时无法确认模型列表。已保留你选择的模型，可刷新模型列表后重试。",
@@ -17982,6 +17989,7 @@
         "labelFailed": "重新连接未成功",
         "labelNeutral": "重新连接",
         "labelUsageReset": "用量已重置，已自动继续",
+        "labelNetworkRecovered": "网络已恢复，已自动继续",
         "detail": {
           "reason": "中断原因",
           "attempt": "本次重试 {{attempt}}/{{total}}",
@@ -22553,7 +22561,8 @@
       "complete": "已完成",
       "budgetLimited": "已达上限",
       "usageLimited": "用量受限",
-      "capacityLimited": "模型服务繁忙"
+      "capacityLimited": "模型服务繁忙",
+      "networkWaiting": "等待网络恢复"
     },
     "turns": "{{used}} 轮",
     "turnsWithMax": "{{used}} / {{max}} 轮",
@@ -22580,6 +22589,7 @@
     "capacityRetryAt": "{{time}} 重试",
     "usageResumeNotice": "用量限制已重置，继续推进目标",
     "capacityRetryNotice": "模型服务繁忙，正在重试目标",
+    "networkResumeNotice": "网络已恢复，继续推进目标",
     "complete": {
       "record": "目标已达成 · {{turns}} 轮 · 耗时 {{duration}}"
     },

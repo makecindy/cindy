@@ -158,7 +158,7 @@ import { getBranchName } from '../../../shared/managedWorktreeBranches';
 import { AgentSelect } from '@/components/new-chat/AgentSelect';
 import { TopRightChipStack, TopRightChipStackProvider } from '@/components/chat/TopRightChipStack';
 import { STANDARD_CHAT_MESSAGE_WIDTH, useProportionalWidth } from '@/hooks/useProportionalWidth';
-import { useCCSessions } from '@/hooks/useCCSessions';
+import { useCCSessionsSummary } from '@/hooks/useCCSessions';
 import { useVendorAuthGate } from '@/hooks/useVendorAuthGate';
 import { useAttachments } from '@/hooks/useAttachments';
 import {
@@ -927,8 +927,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   // Icon-only mode is reserved for the tighter toolbar state, not merely a
   // moderately narrow content rail (for example, when attachments are present).
   const isDraftToolbarNarrow = inputWidthBand <= 1;
-  const { createSession: createSessionRow, sessions: localSessions, isLoading: localSessionsLoading, error: localSessionsError } = useCCSessions();
-  const hasLocalTasks = Array.isArray(localSessions) && localSessions.length > 0;
+  const { createSession: createSessionRow, hasSessions: hasLocalTasks, isLoading: localSessionsLoading, error: localSessionsError } = useCCSessionsSummary();
   const createSessionErrorRef = useRef<unknown>(null);
   const createSessionErrorHandledRef = useRef(false);
   const directoryRecoveryRef = useRef<DraftDirectoryRecovery | null>(null);
@@ -6446,6 +6445,28 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             branchView?.deviceId === (effectiveDeviceLinkDeviceId ?? null)
               ? branchView.displayedBranch
               : undefined;
+          // 常规本地草稿的跨 Agent 迁移检测是只读 FS 检查，与分支复检和就绪门禁并行启动，
+          // 消除创建前的一轮串行 IPC 等待。
+          const prefetchConvertAgentKind =
+            !isDeviceLinkDraft &&
+            !isRemoteProjectDraft &&
+            !pluginModelAtSend &&
+            !modelGroupAtSend &&
+            selectedWorkingDir &&
+            sendBaseRoute.persistedAgentKind !== 'pi'
+              ? (sendBaseRoute.persistedAgentKind === 'cc'
+                  ? 'claude-code'
+                  : sendBaseRoute.persistedAgentKind)
+              : null;
+          const prefetchedCrossAgentDetect =
+            prefetchConvertAgentKind && selectedWorkingDir
+              ? crossAgentConvertService
+                  .detect(selectedWorkingDir, prefetchConvertAgentKind)
+                  .catch((err) => {
+                    log.warn('[cross-agent migration] non-fatal', err);
+                    return null;
+                  })
+              : null;
           const branchError = await checkDraftBranchBeforeStart({
             workingDir: selectedWorkingDir,
             deviceId: effectiveDeviceLinkDeviceId,
@@ -7017,11 +7038,14 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           try {
             const wd = selectedWorkingDir;
             if (wd && !isRemoteProjectDraft && persistedAgentKind !== 'pi' && persistedAgentKind !== 'acp') {
-              const r = await crossAgentConvertService.detect(
-                wd,
-                persistedAgentKind === 'cc' ? 'claude-code' : persistedAgentKind,
-              );
-              if (r.items.length > 0) {
+              const targetConvertKind = persistedAgentKind === 'cc' ? 'claude-code' : persistedAgentKind;
+              const r =
+                prefetchedCrossAgentDetect &&
+                wd === selectedWorkingDir &&
+                targetConvertKind === prefetchConvertAgentKind
+                  ? await prefetchedCrossAgentDetect
+                  : await crossAgentConvertService.detect(wd, targetConvertKind);
+              if (r && r.items.length > 0) {
                 // 阻塞等弹窗关闭（用户点不要 / 完成转换 / 失败）—— 都视为流程结束
                 await crossAgentDialog.runMigrationFlow(r.items);
               }
