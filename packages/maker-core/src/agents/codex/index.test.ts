@@ -38971,10 +38971,18 @@ describe('Codex startup memory preparation overlap', () => {
 
   // Startup perf regression: when host initialization fails while background memory prep is
   // still pending or rejects later, startSession must surface the host error cleanly without
-  // leaking an unhandled rejection. Unit tier.
-  it('does not leak an unhandled rejection if memory loading fails after early host startup failure', async () => {
+  // leaking an unhandled rejection, and dispose() must wait for an already in-flight store
+  // open before returning. Unit tier.
+  it('drains in-flight memory load on dispose and does not leak an unhandled rejection after early host failure', async () => {
     let failMemory!: (err: Error) => void;
-    const memoryGate = new Promise<never>((_resolve, reject) => { failMemory = reject; });
+    let settledMemory = false;
+    const memoryGate = new Promise<never>((_resolve, reject) => {
+      failMemory = (err: Error) => {
+        if (settledMemory) return;
+        settledMemory = true;
+        reject(err);
+      };
+    });
     const unhandled: unknown[] = [];
     const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
     process.on('unhandledRejection', onUnhandled);
@@ -39000,12 +39008,79 @@ describe('Codex startup memory preparation overlap', () => {
         workingDir: '/repo',
         makerMemoryScopeKey: '/repo',
       })).rejects.toThrow('app-server failed to start');
+
+      // dispose() must wait for the already in-flight loadMemoryContext() to settle
+      // so Maker.shutdown() cannot dispose MakerMemoryManager while getStore() is running.
+      let disposeFinished = false;
+      const disposePromise = agent.dispose().then(() => { disposeFinished = true; });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(disposeFinished).toBe(false);
+
       failMemory(new Error('late memory io error'));
-      for (let i = 0; i < 10; i++) await Promise.resolve();
+      await disposePromise;
+      // Wait an explicit macrotask turn so Node would emit unhandledRejection if uncaptured.
+      await new Promise<void>((resolve) => setImmediate(resolve));
       expect(unhandled).toEqual([]);
     } finally {
+      failMemory(new Error('cleanup'));
       process.off('unhandledRejection', onUnhandled);
       await agent.dispose();
     }
   });
+
+  // Startup perf regression: when host startup fails or dispose() runs before git scope
+  // resolution finishes, the late scope completion must not open MakerMemoryManager.getStore()
+  // after shutdown. Unit tier.
+  it.each(['early-host-failure', 'dispose'] as const)(
+    'skips opening the memory store if scope resolution completes after %s',
+    async (trigger) => {
+      let resolveScope!: (scopeKey: string) => void;
+      const scopeGate = new Promise<string>((resolve) => { resolveScope = resolve; });
+      const getStore = vi.fn(async () => ({ async getIndex() { return ''; } }));
+      const agent = new CodexAgent(
+        createDeps(
+          { makerMemoryEnabled: true },
+          {
+            makerMemory: { getStore },
+          } as never,
+        ),
+      );
+      Object.defineProperty(agent, 'resolveMemoryScopeKeyForStart', {
+        value: () => scopeGate,
+      });
+      const host = installFakeHost(agent);
+      let markEnsureStarted!: () => void;
+      const ensureStartedReached = new Promise<void>((resolve) => { markEnsureStarted = resolve; });
+      if (trigger === 'early-host-failure') {
+        host.ensureStartedWithTimeout.mockRejectedValueOnce(new Error('app-server failed to start'));
+      } else {
+        host.ensureStartedWithTimeout.mockImplementationOnce(async () => {
+          markEnsureStarted();
+          return { userAgent: 'mock-codex/0.144.6', codexHome: '/tmp/mock-codex-home' };
+        });
+      }
+      try {
+        const startPromise = agent.startSession({
+          sessionId: `memory-cancel-${trigger}`,
+          model: 'gpt-5.4',
+          workingDir: '/repo',
+        });
+        if (trigger === 'early-host-failure') {
+          await expect(startPromise).rejects.toThrow('app-server failed to start');
+          await agent.dispose();
+        } else {
+          await ensureStartedReached;
+          const disposePromise = agent.dispose();
+          await expect(startPromise).rejects.toThrow();
+          await disposePromise;
+        }
+        resolveScope('/repo');
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(getStore).not.toHaveBeenCalled();
+      } finally {
+        resolveScope('/repo');
+        await agent.dispose();
+      }
+    },
+  );
 });
