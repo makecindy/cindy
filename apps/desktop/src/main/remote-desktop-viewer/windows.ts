@@ -150,6 +150,7 @@ export class RemoteDesktopViewerWindows {
     private readonly isOpenSender: (sender: WebContents) => boolean,
     private readonly isRelayHost: (sender: WebContents) => boolean = isOpenSender,
     private readonly inactiveBoundIdleMs = DEFAULT_INACTIVE_BOUND_VIEWER_IDLE_MS,
+    private readonly enableSpareReplenish = true,
   ) {}
   prewarm(): void {
     // Remote desktop needs a Cindy account, so local and signed-out profiles
@@ -201,8 +202,8 @@ export class RemoteDesktopViewerWindows {
       entry.connection.updateTargetName(normalized.name);
     }
     entry.controller.open(sender);
-    // The spare shell is created off the next click path, never connects to a peer.
-    this.prewarm();
+    // Only replenish a spare shell when enabled; Desktop low-memory mode keeps zero idle viewers.
+    if (this.enableSpareReplenish) this.prewarm();
   }
   /** Read-only snapshot of the primary active whole-desktop viewer target (for post-upgrade resume). */
   getPrimaryActiveTarget(): { deviceId: string; deviceName?: string } | null {

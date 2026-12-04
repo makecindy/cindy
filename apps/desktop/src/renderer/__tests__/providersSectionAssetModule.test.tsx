@@ -50,7 +50,16 @@ const {
   },
 }));
 
+// These settings regressions don't exercise task-list loading; use the existing empty-cache boundary.
+vi.mock('@/components/settings/useProviderTasksInUse', () => ({
+  useProviderTasksInUse: () => ({
+    rows: [],
+    summary: { counts: { running: 0, awaiting: 0, error: 0, idle: 0 }, total: 0, truncated: false, status: 'idle', count: 0 },
+  }),
+}));
+
 vi.mock('react-i18next', () => ({
+  Trans: ({ i18nKey }: { i18nKey: string }) => i18nKey,
   useTranslation: () => ({
     t: (key: string) => key,
     i18n: { language: 'zh-CN', resolvedLanguage: 'zh-CN' },

@@ -97,8 +97,10 @@ import { AuthProvider, useAuth } from '@/contexts/AuthContext';
 import {
   __testing as dataOwnerGenerationTesting,
   getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
   setDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
+import { recentWorkdirsStore } from '@/lib/recentWorkdirsStore';
 import {
   __resetForTest as resetEnginePrefs,
   getModelEngineOverride,
@@ -927,5 +929,87 @@ describe('AuthContext session cache boundaries', () => {
       expect(mocks.service.consumeAccountDeletionRestoredNotice).toHaveBeenCalledTimes(1);
     });
     expect(view.result.current.accountDeletionRestored).toBe(false);
+  });
+
+  // §8.6: Host-pushed direct A -> B switch (without this window calling runDataOwnerBoundary)
+  // finalizes A's session cache, resets sessionsStore & workers cache, switches partitioned
+  // stores to B, and discards late-arriving in-flight responses issued under A.
+  it('cleans up A state and discards stale A responses on a direct Host-pushed A to B auth_changed event (§8.6)', async () => {
+    resetFavorites();
+    resetEnginePrefs();
+    resetRecentModels();
+    const view = renderHook(() => useAuth(), { wrapper });
+    await waitFor(() => expect(view.result.current.user?.id).toBe('account-a'));
+
+    // Seed account-A partitioned state
+    addModelFavorite({ providerId: 'xd', modelId: 'model-a', agent: 'cc' });
+    setModelEngineOverride('xd', 'model-a', 'cc');
+    recordRecentModel({ providerId: 'xd', modelId: 'model-a', agent: 'cc' }, 1000);
+    const generationUnderA = getDataOwnerGeneration();
+    expect(generationUnderA.dataOwnerId).toBe('account-a');
+
+    // Start an in-flight renderer read under account A that will settle ONLY AFTER B arrives
+    let resolveWorkdirsA!: (entries: Array<{ path: string; lastUsedAt: string; exists: boolean }>) => void;
+    const prevElectronApi = window.electronAPI;
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      ...(prevElectronApi ?? {}),
+      localDb: {
+        recentWorkdirs: {
+          list: () =>
+            new Promise((resolve) => {
+              resolveWorkdirsA = resolve;
+            }),
+        },
+      },
+    };
+    try {
+      const inflightA = recentWorkdirsStore.ensure();
+
+      mocks.cancelRemoteOptimisticSendsForDataOwnerBoundary.mockClear();
+      mocks.reset.mockClear();
+      mocks.clearWorkersCache.mockClear();
+      mocks.invalidateProvidersSnapshot.mockClear();
+      mocks.setModelVisibilityOwner.mockClear();
+      mocks.setMemorySettingsOwner.mockClear();
+
+      // Host pushes B directly (no local runDataOwnerBoundary fence)
+      act(() => {
+        mocks.emitAuth({
+          ...authState('account-b'),
+          ownerGeneration: generationUnderA.generation + 1,
+        });
+      });
+
+      await waitFor(() => expect(view.result.current.user?.id).toBe('account-b'));
+      expect(mocks.cancelRemoteOptimisticSendsForDataOwnerBoundary).toHaveBeenCalledWith({
+        finalizeSessions: true,
+      });
+      expect(mocks.reset).toHaveBeenCalledOnce();
+      expect(mocks.clearWorkersCache).toHaveBeenCalledOnce();
+      expect(mocks.invalidateProvidersSnapshot).toHaveBeenCalledOnce();
+      expect(mocks.setModelVisibilityOwner).toHaveBeenCalledWith(
+        'account-b',
+        generationUnderA.generation + 1,
+        'cloud',
+      );
+      expect(mocks.setMemorySettingsOwner).toHaveBeenCalledWith('account-b');
+
+      // Partitioned stores now belong to B with zero leakage from A
+      expect(listModelFavorites()).toHaveLength(0);
+      expect(getModelEngineOverride('xd', 'model-a')).toBeUndefined();
+      expect(listRecentModels()).toHaveLength(0);
+      expect(isDataOwnerGenerationCurrent(generationUnderA)).toBe(false);
+
+      // Late A response arrives after B's push: must be discarded, never populating B's store
+      resolveWorkdirsA([{ path: '/private/account-a-project', lastUsedAt: '2026-12-05T00:00:00Z', exists: true }]);
+      await inflightA;
+      expect(recentWorkdirsStore.get()).toBeNull();
+    } finally {
+      (window as unknown as { electronAPI: unknown }).electronAPI = prevElectronApi;
+      resetFavorites();
+      resetEnginePrefs();
+      resetRecentModels();
+      window.localStorage.clear();
+    }
   });
 });

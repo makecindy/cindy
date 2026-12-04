@@ -1,4 +1,4 @@
-import { syncNewMakerDraftCache, getSelectedNewMakerPermissionMode, getSelectedNewMakerModelGroup, getGroupAssistantPluginSelection, getSelectedNewMakerRoute, GroupCindyRemoteEngineError } from '../../maker-host/newMakerDefaultsCache.js';
+import { syncNewMakerDraftCache, getSelectedAppDefaultRoute, getSelectedNewMakerPermissionMode, getSelectedNewMakerModelGroup, getGroupAssistantPluginSelection, getSelectedNewMakerRoute, GroupCindyRemoteEngineError } from '../../maker-host/newMakerDefaultsCache.js';
 import { admitPluginEngineSwitchTarget } from '../pluginEngineSessionAdmission.js';
 import { resolveSessionExecutionSelection, SessionModelUnavailableError, type SessionModelSelection } from '../sessionExecutionSelection.js';
 import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../../shared/pluginEngines.js';
@@ -349,7 +349,7 @@ function botTaskDispatchHarness(
     getSelfDeviceId: () => 'self-device',
     tagDirectSessionModelGroupInput: asyncNoop,
     tagDirectSessionBotFallbackInput: asyncNoop,
-    getSelectedNewMakerModelGroup, getSelectedNewMakerPermissionMode,
+    getSelectedAppDefaultRoute, getSelectedNewMakerModelGroup, getSelectedNewMakerPermissionMode,
     refreshAutoModelGroupRoutes: asyncNoop,
   };
   Object.assign(stubs, overrides);
@@ -739,6 +739,59 @@ describe('external handoff to hidden group lanes', () => {
     expect(events).toEqual(['created/pick', 'visible']);
   });
 
+  // PR #14634 review (6148117319): selectedRoute is reserved for local built-in fallback while
+  // selectedAppDefaultRoute holds the active remote default. Previously group-Cindy prepare()
+  // read model/effort/fastMode from selectedRoute, leaking local Codex tuning (low/fast=true)
+  // into a merged route whose active default was a shared Claude (high/fast=false). tier: unit.
+  it('feeds modelGroupSessionStart.prepare from the effective app default instead of the local fallback route', async () => {
+    const owner = { dataOwnerId: 'user', ownerGeneration: 1 };
+    const prepare = vi.fn(async (_id: string, _opts: { keptModelName: string; context?: { effort?: string; fastMode?: boolean | 'ultrafast' } }) => ({
+      token: 'pick',
+      route: { agentKind: 'cc' as const, model: 'claude-sonnet-4-6', providerId: 'shared-claude', agentDeviceId: 'share:peer', effort: 'high', fastMode: false },
+    }));
+    const openSession = vi.fn(async () => ({ row: { id: 'created' } }));
+    const h = botTaskDispatchHarness({}, {}, {
+      captureSessionOwner: () => () => {}, activeOwnerScopeKey: () => 'user:1',
+      getSelectedAppDefaultRoute, getSelectedNewMakerRoute, getGroupAssistantPluginSelection, getSelectedNewMakerModelGroup,
+      SessionModelUnavailableError, log: { warn: vi.fn() },
+      modelGroupSessionStart: { prepare, attach: vi.fn() },
+      openSession, getRemoteNewMakerDefaults: () => ({ permissionMode: 'ask' }), permissionModeOrAsk,
+      markGroupCindyTask: vi.fn(), broadcastSessionCreated: vi.fn(),
+    });
+
+    // Local fallback is Codex (low, fastMode=true); active remote app default is shared Claude (high, fastMode=false).
+    syncNewMakerDraftCache({
+      ownerStamp: owner,
+      selectedRoute: { harness: 'codex', providerId: 'local-codex', model: 'gpt-5.4', effort: 'low', fastMode: true },
+      selectedAppDefaultRoute: { harness: 'claude', providerId: 'shared-claude', model: 'claude-sonnet-4-6', effort: 'high', fastMode: false, agentDeviceId: 'share:peer' },
+      selectedModelGroup: { type: 'route', id: 'merged-claude' },
+      lastByVendor: {}, effortByModel: {}, fastModeByModel: {},
+    }, owner, 'user:1', false);
+
+    expect(await h.ensureGroupAssistantSession({ title: 'Group Cindy', projectDir: null })).toMatchObject({ ok: true, sessionId: 'created', created: true });
+    expect(prepare).toHaveBeenLastCalledWith('merged-claude', expect.objectContaining({
+      keptModelName: 'claude-sonnet-4-6',
+      throwOnResolveError: true,
+      context: { effort: 'high', fastMode: undefined },
+    }));
+
+    // Reverse tuning: local fallback has fastMode=false while active remote app default has ultrafast.
+    syncNewMakerDraftCache({
+      ownerStamp: owner,
+      selectedRoute: { harness: 'claude', providerId: 'local-claude', model: 'claude-sonnet-4-6', effort: 'high', fastMode: false },
+      selectedAppDefaultRoute: { harness: 'codex', providerId: 'remote-codex', model: 'gpt-5.4', effort: 'medium', fastMode: 'ultrafast', agentDeviceId: 'peer-b' },
+      selectedModelGroup: { type: 'route', id: 'merged-codex' },
+      lastByVendor: {}, effortByModel: {}, fastModeByModel: {},
+    }, owner, 'user:1', false);
+
+    expect(await h.ensureGroupAssistantSession({ title: 'Group Cindy', projectDir: null })).toMatchObject({ ok: true, sessionId: 'created', created: true });
+    expect(prepare).toHaveBeenLastCalledWith('merged-codex', expect.objectContaining({
+      keptModelName: 'gpt-5.4',
+      throwOnResolveError: true,
+      context: { effort: 'medium', fastMode: 'ultrafast' },
+    }));
+  });
+
   // #14436, unit: a routed plugin task used its default even when the picker saved Plan.
   // Both local and remote destinations must still clamp the request to their advertised modes.
   it.each([null, 'remote-device'])('admits the saved permission on the routed plugin engine at %s', async deviceId => {
@@ -786,7 +839,7 @@ describe('external handoff to hidden group lanes', () => {
       ? [{ route: { providerId, model: 'chosen' }, displayName: 'Fixture Model' }] : []));
     const h = botTaskDispatchHarness({ created: { permissionMode: 'plan', planModeEnabled: true } }, {}, {
       captureSessionOwner: () => () => {}, activeOwnerScopeKey: () => 'user:1',
-      getGroupAssistantPluginSelection, getSelectedNewMakerRoute, admitPluginEngineSwitchTarget, GroupCindyRemoteEngineError,
+      getGroupAssistantPluginSelection, getSelectedAppDefaultRoute, getSelectedNewMakerRoute, admitPluginEngineSwitchTarget, GroupCindyRemoteEngineError,
       SessionModelUnavailableError, PLUGIN_ENGINE_DEFAULT_MODEL,
       listPluginEngineViews: () => [engine], openSession, markGroupCindyTask: vi.fn(), broadcastSessionCreated: vi.fn(),
       inspectAppDefaultModel, teammatePluginEngineModelChoices, getRemoteNewMakerDefaults: () => ({ permissionMode: 'ask' }),
@@ -859,7 +912,7 @@ describe('external handoff to hidden group lanes', () => {
       }));
       const h = botTaskDispatchHarness({}, {}, {
         captureSessionOwner: () => () => {}, activeOwnerScopeKey: () => 'user:1',
-        getGroupAssistantPluginSelection, getSelectedNewMakerRoute, GroupCindyRemoteEngineError, SessionModelUnavailableError,
+        getGroupAssistantPluginSelection, getSelectedAppDefaultRoute, getSelectedNewMakerRoute, GroupCindyRemoteEngineError, SessionModelUnavailableError,
         inspectAppDefaultModel: async () => ({ available: scenario === 'no fallback' ? [] : [{ route: local }] }),
         listPluginEngineViews: () => [], teammatePluginEngineModelChoices: () => [],
         getRemoteNewMakerDefaults: () => ({ permissionMode: 'ask' }), permissionModeOrAsk,

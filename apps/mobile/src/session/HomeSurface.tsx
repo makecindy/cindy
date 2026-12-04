@@ -1,4 +1,5 @@
 import { getColdStartScope, putColdStartValue } from './mobileColdStartCache';
+import { homeDeviceRosterPublisher, type HomeDeviceRosterState } from './homeDeviceRosterPublisher';
 import { buildRecentWorkspaceOptions } from './newSession';
 import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
 import { useWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
@@ -763,6 +764,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const lastSyncedAtRef = useRef<number | null>(null);
   const [devices, setDevices] = useState<DeviceView[]>([]);
   const [directoryAuthoritative, setDirectoryAuthoritative] = useState(false);
+  const [deviceRosterState, setDeviceRosterState] = useState<HomeDeviceRosterState>('none');
+  const deviceRosterStateRef = useRef<HomeDeviceRosterState>('none');
+  deviceRosterStateRef.current = deviceRosterState;
   const [deviceIdentityCacheReady, setDeviceIdentityCacheReady] = useState(false);
   // 首页列表缓存(设备+会话快照)是否已尝试种入:首次 loadHome 等它先落地,保证「先画缓存、
   // fresh 回来再覆盖」的顺序确定性(规则 7),缓存为空时该状态同样置 true、行为与现状一致。
@@ -800,11 +804,24 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     devicesRef.current = [];
     setDevices([]);
     setDirectoryAuthoritative(false);
+    if (homeDeviceRosterPublisher.shouldClearRoster(
+      owner,
+      HOME_LIST_SUBSCRIPTION_OWNER,
+      deviceRosterStateRef.current,
+      screenFocusedRef.current,
+    )) {
+      homeDeviceRosterPublisher.claim(owner, HOME_LIST_SUBSCRIPTION_OWNER);
+      deviceRosterStateRef.current = 'cleared';
+      setDeviceRosterState('cleared');
+    } else {
+      deviceRosterStateRef.current = 'none';
+      setDeviceRosterState('none');
+    }
     lastSyncedAtRef.current = null;
     setLastSyncedAt(null);
     setRefreshing(true);
     void loadHomeRef.current({ visible: true });
-  }, []);
+  }, [HOME_LIST_SUBSCRIPTION_OWNER]);
   const armDirectoryBudget = useCallback((requestedAt: { wall: number; mono: number }, remainingMs: number,
     authoritative: boolean) => {
     const wasExpired = directoryBudgetRef.current.expired;
@@ -1049,8 +1066,11 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     pinnedDragEpochRef.current += 1;
     pinnedDragRef.current = null;
 
+    homeDeviceRosterPublisher.resetForAccount(accountGeneration);
+    deviceRosterStateRef.current = 'none';
     setDevices([]);
     setDirectoryAuthoritative(false);
+    setDeviceRosterState('none');
     setHomeListCacheHydrated(false);
     setDisplayOrderSeed(null);
     setRefreshing(false);
@@ -1725,6 +1745,19 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         devicesRef.current = [];
         setDevices([]);
         setDirectoryAuthoritative(false);
+        if (homeDeviceRosterPublisher.shouldClearRoster(
+          accountGenerationAtStart,
+          HOME_LIST_SUBSCRIPTION_OWNER,
+          deviceRosterStateRef.current,
+          screenFocusedRef.current,
+        )) {
+          homeDeviceRosterPublisher.claim(accountGenerationAtStart, HOME_LIST_SUBSCRIPTION_OWNER);
+          deviceRosterStateRef.current = 'cleared';
+          setDeviceRosterState('cleared');
+        } else {
+          deviceRosterStateRef.current = 'none';
+          setDeviceRosterState('none');
+        }
         setRefreshing(true);
         return;
       }
@@ -1745,8 +1778,12 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       // 设备清单 / presence 不等列表 fan-out：先发布全量设备状态，再用最多 6 个 worker
       // 补当前显示范围。scope effect 看到的 owner 已在上面领取，不会重复派发。
       devicesRef.current = serverDevices;
+      const nextRosterState: HomeDeviceRosterState = directoryComplete ? 'complete' : 'partial';
+      homeDeviceRosterPublisher.claim(accountGenerationAtStart, HOME_LIST_SUBSCRIPTION_OWNER);
+      deviceRosterStateRef.current = nextRosterState;
       setDevices(serverDevices);
       setDirectoryAuthoritative(directoryComplete && res.accountDirectory === true);
+      setDeviceRosterState(nextRosterState);
       setDeviceConnectionStates((current) => pruneHomeDeviceConnectionStates(
         current,
         new Set(availableRows.map((item) => item.device.deviceId)),
@@ -1816,6 +1853,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         || (directoryBudgetRef.current.token === budgetToken && !directoryBudgetRef.current.expired);
       if (finalBudgetAllowsDisplay) {
         devicesRef.current = nextDevices;
+        if (screenFocusedRef.current) {
+          homeDeviceRosterPublisher.claim(accountGenerationAtStart, HOME_LIST_SUBSCRIPTION_OWNER);
+        }
         setDevices(nextDevices);
         if (!staleDirectory) {
           lastSyncedAtRef.current = now;
@@ -1826,6 +1866,19 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         devicesRef.current = [];
         setDevices([]);
         setDirectoryAuthoritative(false);
+        if (homeDeviceRosterPublisher.shouldClearRoster(
+          accountGenerationAtStart,
+          HOME_LIST_SUBSCRIPTION_OWNER,
+          deviceRosterStateRef.current,
+          screenFocusedRef.current,
+        )) {
+          homeDeviceRosterPublisher.claim(accountGenerationAtStart, HOME_LIST_SUBSCRIPTION_OWNER);
+          deviceRosterStateRef.current = 'cleared';
+          setDeviceRosterState('cleared');
+        } else {
+          deviceRosterStateRef.current = 'none';
+          setDeviceRosterState('none');
+        }
       }
       if (selectedDeviceIdRef.current === selectedDeviceIdAtSyncStart) {
         setError(failures.length > 0 ? failures : null);
@@ -1854,7 +1907,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     return task.finally(() => {
       if (visible && homeAccountGenerationRef.current === accountGenerationAtStart) setRefreshing(false);
     });
-  }, [accountGeneration, armDirectoryBudget, clearDirectoryBudget, readDeviceList, deviceIdentityCacheReady,
+  }, [HOME_LIST_SUBSCRIPTION_OWNER, accountGeneration, armDirectoryBudget, clearDirectoryBudget, readDeviceList, deviceIdentityCacheReady,
     homeCacheUserId, hydrateDeviceSessions, reconcileDeviceViews, reconcileHomeDeviceSyncScope,
     revokedDevices, softInvalidateDeviceMirror]);
   // A manual refresh also recovers the teammate section: roster, group chats and cloud companions.
@@ -2194,8 +2247,15 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       const blurredAt = homeBlurredAtRef.current;
       const forceFull = homeFullReloadOnFocusRef.current !== null;
       homeBlurredAtRef.current = null;
+      const canReuseRoster = homeDeviceRosterPublisher.reclaimOnFocus(
+        accountGeneration,
+        HOME_LIST_SUBSCRIPTION_OWNER,
+        deviceRosterStateRef.current,
+        devicesRef.current,
+        remoteSessionStore.getDeviceIdentity(),
+      );
       const plan = planHomeListFocusReturn({
-        forceFull,
+        forceFull: forceFull || !canReuseRoster,
         blurredAt,
         lastSyncedAt: lastSyncedAtRef.current,
         now: Date.now(),
@@ -2211,7 +2271,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       }
       refreshHomeScheduleIndexes();
       startSilentHomeSync();
-    }, [refillStaleHomeDevices, refreshHomeScheduleIndexes, startSilentHomeSync]),
+    }, [refillStaleHomeDevices, refreshHomeScheduleIndexes, startSilentHomeSync, accountGeneration, HOME_LIST_SUBSCRIPTION_OWNER]),
   );
 
   // Close the focus ref synchronously on navigation blur (before React re-renders
@@ -2232,8 +2292,22 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     devicesRef.current = [];
     setDevices([]);
     setDirectoryAuthoritative(false);
+    const ownerGeneration = homeAccountGenerationRef.current;
+    if (homeDeviceRosterPublisher.shouldClearRoster(
+      ownerGeneration,
+      HOME_LIST_SUBSCRIPTION_OWNER,
+      deviceRosterStateRef.current,
+      screenFocusedRef.current,
+    )) {
+      homeDeviceRosterPublisher.claim(ownerGeneration, HOME_LIST_SUBSCRIPTION_OWNER);
+      deviceRosterStateRef.current = 'cleared';
+      setDeviceRosterState('cleared');
+    } else {
+      deviceRosterStateRef.current = 'none';
+      setDeviceRosterState('none');
+    }
     setDeviceConnectionStates({});
-  }, [rosterVersion]);
+  }, [HOME_LIST_SUBSCRIPTION_OWNER, rosterVersion]);
 
   useEffect(() => {
     startSilentHomeSync();
@@ -2250,20 +2324,34 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   // 设备详情页)统一算展示用 canonicalDeviceId:re-link 后残留的 stale shard 会话按设备名唯一匹配认领回
   // 当前设备,首页归并进哪张卡、详情页就能看到同样这批会话(消除「卡片 N 条、点进去 N-1 条」)。
   useEffect(() => {
-    remoteSessionStore.setDeviceIdentity(devices.map((device) => ({ deviceId: device.deviceId, name: device.name })));
-    remoteSessionStore.setDeviceDirectory(
-      devices.map((device) => ({
-        deviceId: device.deviceId,
-        name: device.name,
-        online: device.online,
-        isSelf: device.isSelf,
-      })),
-      directoryAuthoritative,
+    const policy = homeDeviceRosterPublisher.canPublish(
+      accountGeneration,
+      HOME_LIST_SUBSCRIPTION_OWNER,
+      deviceRosterState,
+      devices.length,
     );
-  }, [devices, directoryAuthoritative]);
+    if (policy.publishIdentity) {
+      remoteSessionStore.setDeviceIdentity(devices.map((device) => ({ deviceId: device.deviceId, name: device.name })));
+    }
+    if (policy.publishDirectory) {
+      remoteSessionStore.setDeviceDirectory(
+        devices.map((device) => ({
+          deviceId: device.deviceId,
+          name: device.name,
+          online: device.online,
+          isSelf: device.isSelf,
+        })),
+        directoryAuthoritative,
+      );
+    }
+  }, [HOME_LIST_SUBSCRIPTION_OWNER, accountGeneration, deviceRosterState, devices, directoryAuthoritative, screenFocused]);
 
   useEffect(() => {
     if (!deviceIdentityCacheReady || !lastPresenceSnapshot) return;
+    // Pre-warmed unfocused Home instances (e.g. hidden task drawer) that have never loaded
+    // a device roster must not synthesize a single-device list or write identity cache from
+    // ambient presence snapshots; they fetch the authoritative roster on first focus.
+    if (!screenFocusedRef.current && deviceRosterStateRef.current === 'none') return;
     if (lastPresenceSnapshotProcessedRef.current !== lastPresenceSnapshot) {
       lastPresenceSnapshotProcessedRef.current = lastPresenceSnapshot;
       markPresenceFresh(presenceFreshnessRef.current, lastPresenceSnapshot.deviceId);
@@ -2293,6 +2381,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   // list subscription. Scope reconciliation then hydrates it only when it is actually visible.
   useEffect(() => {
     if (status !== 'online') return;
+    // Skip duplicate reconnect probes from uninitialized hidden drawer Home instances.
+    if (!screenFocusedRef.current && deviceRosterStateRef.current === 'none') return;
     const revoked = revokedDevicesStore.getSnapshot();
     if (revoked.size === 0) return;
     void runHomeDeviceSyncBatch([...revoked], (deviceId) => (
@@ -2522,13 +2612,20 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     invoke,
   ]);
   useEffect(() => {
+    const policy = homeDeviceRosterPublisher.canPublish(
+      accountGeneration,
+      HOME_LIST_SUBSCRIPTION_OWNER,
+      deviceRosterState,
+      devices.length,
+    );
+    if (!policy.publishSearchModels) return;
     remoteSessionStore.setConversationSearchDeviceModels(deviceModels.map((item) => ({
       canOpen: item.canOpen,
       deviceId: item.deviceId,
       name: item.name,
       state: item.state,
     })));
-  }, [deviceModels]);
+  }, [HOME_LIST_SUBSCRIPTION_OWNER, accountGeneration, deviceModels, deviceRosterState, devices.length, screenFocused]);
   const searchOrigins = useMemo(() => conversationSearchOriginsFromDeviceModels(
     deviceModels,
     {

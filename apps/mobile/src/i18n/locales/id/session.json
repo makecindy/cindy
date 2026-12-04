@@ -32,7 +32,8 @@
       "failed": "Tidak bisa memperbarui tautan PR"
     },
     "urlPlaceholder": "Tautan GitHub PR atau GitLab MR",
-    "moveUp": "Naikkan"
+    "moveUp": "Naikkan",
+    "strip": "PR yang terhubung ke tugas ini"
   },
   "paneResize": {
     "label": "Lebar kolom",

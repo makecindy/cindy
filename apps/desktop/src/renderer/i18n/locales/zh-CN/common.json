@@ -1263,6 +1263,7 @@
     "packetLoss": "丢包 {{value}}",
     "shortcut": {
       "open": "打开远程桌面",
+      "label": "桌面",
       "checking": "正在检查远程桌面…",
       "opening": "正在打开远程桌面…",
       "unavailable": "无法连接远程桌面：{{reason}}",
@@ -1640,24 +1641,25 @@
       "sentence": "{{text}}。",
       "joiner": "，"
     },
-    "verdict": {
-      "none": "余量都用完了",
-      "unread": "还没读到余量",
-      "empty": "还没有带余量的账号",
-      "low": "{{n}} 个账号快见底",
-      "usedOne": "{{name}} 用完了",
-      "usedMany": "{{n}} 个账号用完了",
-      "fineOne": "{{name}} 余量充足",
-      "fineBoth": "两个账号余量都充足",
-      "fineAll": "{{n}} 个账号余量都充足",
-      "count": "{{n}} 个账号"
+    "routing": {
+      "scopeMerged": "供应商",
+      "scopeRoutes": "智能路由",
+      "left": "{{name}} 还剩 {{n}}%。",
+      "unread": "{{name}} 还没读到余量。",
+      "expiring_other": "{{count}} 份配额快过期，还没用完",
+      "expiringShort": "快过期",
+      "expiringBadge_other": "{{count}} 份快过期",
+      "accounts_other": "{{count}} 个账号",
+      "sources_other": "{{count}} 个来源",
+      "models_other": "{{count}} 个模型",
+      "modelSource": "{{model}} · {{name}}",
+      "unreadable": "读不到",
+      "a11y": "{{name}}，剩余 {{n}}%，{{detail}}"
     },
-    "pool": {
-      "lowAll": "都快见底",
-      "low": "{{n}} 个快见底",
-      "usedAll": "都用完了",
+    "alert": {
+      "none": "余量都用完了",
       "used": "{{n}} 个已用完",
-      "nextReset": "最早重置"
+      "usedOne": "{{name}} 用完了"
     },
     "cell": {
       "payg": "按量",
@@ -1914,6 +1916,9 @@
       "reorderHint": "拖动，或用操作菜单调整顺序",
       "moveUp": "上移",
       "moveDown": "下移",
+      "routingScope": "余量范围",
+      "routingManage": "管理智能路由",
+      "routingOpenLayer": "查看 {{name}} 的组成",
       "needsInput_other": "{{n}} 个任务等你确认",
       "unreadCount_other": "{{n}} 个未读",
       "moreRunning": "+{{n}} 个运行中",
@@ -3892,6 +3897,40 @@
       }
     },
     "providers": {
+      "tasksInUse": {
+        "count": {
+          "running_other": "{{count}} 个运行中",
+          "awaiting_other": "{{count}} 个等你处理",
+          "error_other": "{{count}} 个出错",
+          "idle_other": "{{count}} 个任务在用",
+          "awaitingAtLeast": "{{amount}}+ 个等你处理",
+          "errorAtLeast": "{{amount}}+ 个出错",
+          "idleAtLeast": "{{amount}}+ 个任务在用"
+        },
+        "status": {
+          "running": "运行中",
+          "awaiting": "等你处理",
+          "error": "出错了",
+          "idle": "闲置"
+        },
+        "close": "关闭",
+        "title": "正在使用 {{provider}} 的任务",
+        "total_other": "共 {{count}} 个",
+        "menu": "正在使用的任务",
+        "activeGroup_other": "活跃中 <qty>{{count}}</qty>",
+        "idleGroup_other": "闲置 <qty>{{count}}</qty>",
+        "tip_other": "共 {{count}} 个任务在用这个供应商。点击查看",
+        "tipRunning_other": "共 {{count}} 个任务在用这个供应商，{{running}} 个正在运行。点击查看",
+        "allShown_other": "已显示全部 {{count}} 个",
+        "smartRouting": "智能路由",
+        "hint": "想少用这个供应商：打开任务换一个模型。带「智能路由」的任务由路由分配，去智能路由里调整更有效。",
+        "totalAtLeast": "共 {{amount}}+ 个",
+        "activeGroupAtLeast": "活跃中 <qty>{{amount}}+</qty>",
+        "idleGroupAtLeast": "闲置 <qty>{{amount}}+</qty>",
+        "tipAtLeast": "共 {{amount}}+ 个任务在用这个供应商。点击查看",
+        "tipRunningAtLeast": "共 {{amount}}+ 个任务在用这个供应商，{{running}} 个正在运行。点击查看",
+        "recentShown_other": "已显示最近活跃的 {{count}} 个"
+      },
       "llamacpp": {
         "ownedElsewhere": "模型服务正在另一个 Cindy 实例中运行。请在那里下载模型或修改上下文，或先在该实例停止服务。",
         "primaryPick": "主推 · 先试这个",
@@ -11179,6 +11218,60 @@
         "openAria": "查看和配置本机详细设置（远程桌面、SSH 与连接线路）",
         "controlOff": "未开启被控"
       }
+    },
+    "iconEditor": {
+      "title": "编辑设备图标",
+      "edit": "编辑图标",
+      "sectionLabel": "图标",
+      "default": "恢复默认",
+      "defaultPlatformHint": "默认（系统平台）",
+      "defaultCloudHint": "默认（官方云主机）",
+      "ownImage": "自定义图片",
+      "imageError": "无法读取该图片，请换一张 PNG、JPG 或 WebP 图片。",
+      "cancel": "取消",
+      "save": "保存",
+      "presets": {
+        "cindy": "Cindy 云主机",
+        "laptop": "笔记本",
+        "desktop": "台式显示器",
+        "pc-case": "主机",
+        "server": "服务器",
+        "cloud": "云端",
+        "smartphone": "手机",
+        "tablet": "平板",
+        "terminal": "终端",
+        "apple": "Apple",
+        "windows": "Windows",
+        "linux": "Linux",
+        "android": "Android",
+        "home": "家里",
+        "building": "办公室",
+        "briefcase": "工作",
+        "globe": "海外节点",
+        "sparkles": "主力机",
+        "rocket": "构建与发布",
+        "wrench": "开发调试",
+        "shield": "安全专用",
+        "bot": "AI 主机",
+        "gamepad": "测试机",
+        "macbook": "MacBook",
+        "mac-studio": "Mac Studio",
+        "mac-mini": "Mac mini",
+        "imac": "iMac",
+        "mac-pro": "Mac Pro",
+        "nas": "NAS",
+        "raspberry-pi": "树莓派",
+        "docker": "Docker",
+        "ubuntu": "Ubuntu",
+        "debian": "Debian",
+        "arch": "Arch Linux",
+        "fedora": "Fedora",
+        "nixos": "NixOS",
+        "alpine": "Alpine Linux",
+        "mini-pc": "迷你主机",
+        "handheld": "掌机"
+      },
+      "defaultDetectedHint": "默认 · 自动识别为 {{label}}"
     }
   },
   "accountDeletion": {
@@ -14682,6 +14775,7 @@
         "busy": "语音正被其他通话、朗读、试听或听写占用，请结束后重试。",
         "connection": "语音连接中断，未发送的文字已保留。",
         "microphone": "麦克风已停止，请检查权限和设备连接后继续。",
+        "quota": "配额或余额不足，请检查供应商账户或切换其他模型。",
         "send": "这条消息未被接收，文字已保留。",
         "speech": "回复朗读失败，文字回复仍保留在对话中。",
         "speechTimeout": "语音响应超时"
@@ -19033,7 +19127,7 @@
         "tasksLoadFailed": "暂时读取不到 {{device}} 上的任务，正在自动重试…",
         "tasksPartiallyFailed": "暂时读取不到 {{device}} 上的任务，正在自动重试；先显示已加载的内容",
         "devicesLoading": "正在读取远程设备…",
-        "remoteSettings": "远程连接设置",
+        "manageDevices": "管理设备",
         "multiSelect": "多选",
         "deselect": "取消勾选",
         "menuTrigger": "任务范围",
@@ -19186,8 +19280,11 @@
       "taskInfoSummarySeparator": "、",
       "taskInfo": {
         "harness": "Harness 图标",
-        "project": "项目图标和名称",
+        "project": "项目图标",
+        "projectName": "项目名称",
+        "automation": "自动化图标",
         "teammate": "伙伴头像",
+        "remote": "远程设备图标",
         "time": "时间",
         "pr": "PR 状态",
         "worktree": "worktree",

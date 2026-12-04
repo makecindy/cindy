@@ -55,6 +55,7 @@ export const HOST_NETWORK_MODULES: Readonly<Record<string, { uses: readonly stri
   'apps/desktop/src/main/ssh-access/sshdProbe.ts': { uses: ['imports net', 'network API calls ×1'], route: 'loopback', reason: 'SSH access checks that this machine\'s sshd greets on 127.0.0.1 (one banner line)' },
   'apps/desktop/src/main/usage/xaiSubscriptionUsage.ts': { uses: ['fetch ×1'], route: 'injected', reason: 'Global fetch is only the default for fetchFn; Host passes hostOutbound.outboundFetch for xAI subscription usage requests' },
   'apps/host/src/auth/device-link-registration.mjs': { uses: ['imports ws', 'network API calls ×1', 'new WebSocket ×1'], route: 'resolver', reason: 'Fresh sign-in restores relay registration with createHostWebSocketAgent.' },
+  'apps/host/src/auth/login-flow.ts': { uses: ['imports http', 'network API calls ×1'], route: 'loopback', reason: 'The in-Host OAuth sign-in callback listener on loopback; auth requests use hostAuthFetch' },
   'apps/host/src/auth/login.mjs': { uses: ['imports http', 'network API calls ×1'], route: 'loopback', reason: 'The sign-in callback listener on loopback; auth requests use hostAuthFetch' },
   'apps/host/src/browser-open.mjs': { uses: ['fetch ×1'], route: 'loopback', reason: 'The Host\'s own loopback endpoint (pairing)' },
   'apps/host/src/control.mjs': { uses: ['fetch ×1'], route: 'loopback', reason: 'The running Host\'s loopback control endpoint' },

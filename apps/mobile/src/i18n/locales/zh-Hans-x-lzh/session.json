@@ -32,7 +32,8 @@
       "failed": "不能更 PR 链接"
     },
     "urlPlaceholder": "GitHub PR 或 GitLab MR 链接",
-    "moveUp": "上移"
+    "moveUp": "上移",
+    "strip": "此差事所系之 PR"
   },
   "paneResize": {
     "label": "分栏之宽",

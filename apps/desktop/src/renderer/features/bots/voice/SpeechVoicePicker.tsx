@@ -340,7 +340,9 @@ export function SpeechVoicePicker({
             {t(
               phase === 'timeout'
                 ? 'bots.voiceMode.errors.speechTimeout'
-                : `bots.voiceMode.previewStatus.${phase}`,
+                : phase === 'quota'
+                  ? 'bots.voiceMode.errors.quota'
+                  : `bots.voiceMode.previewStatus.${phase}`,
             )}
           </p>
         </div>
