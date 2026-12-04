@@ -2,7 +2,7 @@
   "feishuLocalCli": {
     "setup": {
       "importTerminal": "Importer une connexion Feishu CLI existante depuis le terminal dans {{appName}} pour ce compte ? Aucune information d’autorisation n’est affichée dans le chat.",
-      "login": "Ouvrez ce lien HTTPS vérifié sur l’ordinateur qui exécute Feishu CLI, approuvez la demande, puis revenez ici. Vous pouvez sélectionner et copier le lien : {{url}}"
+      "login": "Ouvrez ce lien HTTPS vérifié sur l’ordinateur où Feishu CLI est en cours d'exécution, approuvez la demande, puis revenez ici. Vous pouvez sélectionner et copier le lien : {{url}}"
     }
   },
   "antigravityVerification": {
@@ -3981,6 +3981,62 @@
       }
     },
     "providers": {
+      "tasksInUse": {
+        "count": {
+          "running_many": "{{count}} en cours",
+          "running_one": "{{count}} en cours",
+          "running_other": "{{count}} en cours",
+          "awaiting_many": "{{count}} en attente de votre réponse",
+          "awaiting_one": "{{count}} en attente de votre réponse",
+          "awaiting_other": "{{count}} en attente de votre réponse",
+          "error_many": "{{count}} en erreur",
+          "error_one": "{{count}} en erreur",
+          "error_other": "{{count}} en erreur",
+          "idle_many": "{{count}} tâches utilisatrices",
+          "idle_one": "{{count}} tâche utilisatrice",
+          "idle_other": "{{count}} tâches utilisatrices",
+          "awaitingAtLeast": "{{amount}}+ en attente de votre réponse",
+          "errorAtLeast": "{{amount}}+ en erreur",
+          "idleAtLeast": "{{amount}}+ tâches utilisatrices"
+        },
+        "status": {
+          "running": "En cours",
+          "awaiting": "En attente de votre réponse",
+          "error": "Erreur",
+          "idle": "Inactive"
+        },
+        "close": "Fermer",
+        "title": "Tâches utilisant {{provider}}",
+        "total_many": "{{count}} au total",
+        "total_one": "{{count}} au total",
+        "total_other": "{{count}} au total",
+        "menu": "Tâches en cours d’utilisation",
+        "activeGroup_many": "Actives (<qty>{{count}}</qty>)",
+        "activeGroup_one": "Active (<qty>{{count}}</qty>)",
+        "activeGroup_other": "Actives (<qty>{{count}}</qty>)",
+        "idleGroup_many": "Inactives (<qty>{{count}}</qty>)",
+        "idleGroup_one": "Inactive (<qty>{{count}}</qty>)",
+        "idleGroup_other": "Inactives (<qty>{{count}}</qty>)",
+        "tip_many": "{{count}} tâches utilisent ce fournisseur. Cliquez pour les afficher",
+        "tip_one": "{{count}} tâche utilise ce fournisseur. Cliquez pour l’afficher",
+        "tip_other": "{{count}} tâches utilisent ce fournisseur. Cliquez pour les afficher",
+        "tipRunning_many": "{{count}} tâches utilisent ce fournisseur, dont {{running}} en cours. Cliquez pour les afficher",
+        "tipRunning_one": "{{count}} tâche utilise ce fournisseur, dont {{running}} en cours. Cliquez pour l’afficher",
+        "tipRunning_other": "{{count}} tâches utilisent ce fournisseur, dont {{running}} en cours. Cliquez pour les afficher",
+        "allShown_many": "Les {{count}} tâches sont affichées",
+        "allShown_one": "{{count}} tâche est affichée",
+        "allShown_other": "Les {{count}} tâches sont affichées",
+        "smartRouting": "Routage intelligent",
+        "hint": "Pour moins utiliser ce fournisseur, ouvrez une tâche et changez de modèle. Pour les tâches « Routage intelligent », il est plus efficace de modifier le routage.",
+        "totalAtLeast": "{{amount}}+ au total",
+        "activeGroupAtLeast": "Actives (<qty>{{amount}}+</qty>)",
+        "idleGroupAtLeast": "Inactives (<qty>{{amount}}+</qty>)",
+        "tipAtLeast": "{{amount}}+ tâches utilisent ce fournisseur. Cliquez pour les afficher",
+        "tipRunningAtLeast": "{{amount}}+ tâches utilisent ce fournisseur, dont {{running}} en cours. Cliquez pour les afficher",
+        "recentShown_many": "{{count}} tâches récemment actives affichées",
+        "recentShown_one": "{{count}} tâche récemment active affichée",
+        "recentShown_other": "{{count}} tâches récemment actives affichées"
+      },
       "llamacpp": {
         "ownedElsewhere": "Le service de modèles s'exécute dans une autre instance de Cindy. Téléchargez les modèles ou modifiez le contexte depuis celle-ci, ou arrêtez d'abord son service.",
         "primaryPick": "Choix principal · à essayer en premier",
@@ -17677,6 +17733,7 @@
       "piRetryHistoryUnavailable": "Message non envoyé. Pi n’a pas pu lire l’historique nécessaire à l’envoi. Vous pouvez réessayer ou continuer dans une nouvelle tâche.",
       "upstreamStatusError": "Le service du fournisseur de modèles a renvoyé une erreur (HTTP {{status}}). La réponse n’a pas pu aboutir.",
       "messageNotSent": "Message non envoyé.",
+      "acpPluginUpdateInterrupted": "Le plugin du moteur a été arrêté pour une mise à jour, interrompant cette réponse. Vous pouvez continuer dans cette tâche après son redémarrage.",
       "replyFailed": "Impossible de terminer la réponse",
       "queuedSendRecovery": "Ton message n’a pas été envoyé. Sélectionne « Réessayer » pour le renvoyer tel quel. Si tu envoies un nouveau message, il remplacera le précédent.",
       "retryTitle": "Renvoyer le dernier message",
@@ -26433,5 +26490,10 @@
         "restoreDetail": "Les services reprennent automatiquement dès le retour en ligne."
       }
     }
+  },
+  "remoteTerminal": {
+    "allow": "Autoriser le terminal à distance",
+    "allowHint": "Autorisez vos appareils connectés au même compte à ouvrir un shell interactif sur cet ordinateur avec vos permissions utilisateur locales. Jamais accessible aux invités de tâches partagées. La désactivation ferme immédiatement les terminaux distants actifs.",
+    "saveError": "Impossible de mettre à jour le réglage du terminal à distance. Réessayez."
   }
 }

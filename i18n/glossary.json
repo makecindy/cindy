@@ -131,12 +131,28 @@
           {
             "text": "ativo",
             "when": "句中使用小写首字母；标题仍可使用大写首字母。"
+          },
+          {
+            "text": "Ativa",
+            "when": "阴性名词（如 tarefa）作标题或状态标签时使用 Ativa / Ativas。"
+          },
+          {
+            "text": "ativa",
+            "when": "阴性名词（如 tarefa）在句中使用 ativa / ativas；阳性仍用 ativo。"
           }
         ],
         "pt-BR": [
           {
             "text": "ativo",
             "when": "句中使用小写首字母；标题仍可使用大写首字母。"
+          },
+          {
+            "text": "Ativa",
+            "when": "阴性名词（如 tarefa）作标题或状态标签时使用 Ativa / Ativas。"
+          },
+          {
+            "text": "ativa",
+            "when": "阴性名词（如 tarefa）在句中使用 ativa / ativas；阳性仍用 ativo。"
           }
         ],
         "id": [

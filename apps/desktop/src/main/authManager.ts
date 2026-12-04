@@ -1,6 +1,7 @@
 import { isDefinitiveRefreshError } from './authRefreshError.js';
 import { mapMembershipToAuthUser, type User, type CurrentUser } from '../shared/authUser.js';
-import { HOST_NOT_STARTED, readHostUnavailableReason, type HostUnavailable } from '../shared/hostStartFailure.js';
+import type { HostUnavailable } from '../shared/hostStartFailure.js';
+import { syncSavedAccountsCore } from './authAccountVaultCore.js';
 import { createIpcError } from '../shared/ipc-errors.js';
 export type { User } from '../shared/authUser.js';
 import {
@@ -557,16 +558,44 @@ export function setAuthRefreshOverride(
 }
 
 /**
- * Client mode, while the Host serving this window reports that it did not start: the window does not sign in
- * or skip sign-in on its own. Doing so would write a session, the saved accounts and the owner beside a Host
- * that stays down. Lifted when sign-in moves to the Host (docs/host/client-mode-account-switch.md 3.5).
+ * Second line of defense in host client mode (docs/host/client-mode-account-switch.md S6 #2):
+ * once the Host refresh override is installed, Electron main must never execute a local login
+ * commit, session write, account-vault mutation, or durable owner commit.
  */
-function hostNotStartedInClientMode(): boolean {
-  return authRefreshOverride !== null && readHostUnavailableReason(delegatedAuthState) !== null;
+function assertNotClientModeLocalAuthWrite(operation: string): void {
+  if (authRefreshOverride !== null) {
+    throw new AuthApiError(
+      'CLIENT_MODE_AUTH_DELEGATED',
+      409,
+      `Local auth write (${operation}) is disabled in host client mode`,
+    );
+  }
 }
 
 export function receiveHostAuthState(state: AuthState): void {
   if (!authRefreshOverride) throw new Error('Host auth state requires explicit client mode');
+  const previousOwnerId =
+    delegatedAuthState?.isAuthenticated && delegatedAuthState.user?.id
+      ? delegatedAuthState.user.id
+      : null;
+  const nextOwnerId =
+    state.isAuthenticated && state.user?.id
+      ? state.user.id
+      : null;
+  const ownerChanged = previousOwnerId !== nextOwnerId;
+  // Clear per-account main-process state whenever the Host switches owners or signs out (§8.6).
+  if (ownerChanged) {
+    currentUser = null;
+    accessToken = null;
+    pendingAuthRealm = null;
+    pendingAccountToken = null;
+    pendingAccountRefreshToken = null;
+    pendingAccountMemberships = [];
+    confirmedAccountDeletionCredential = null;
+    accountDeletionRestoredNoticePending = false;
+    loginFlowState = null;
+    canaryFlagStore.clear();
+  }
   // The Host owns durable credentials and owner selection. This client only
   // commits its in-memory owner so local readers never fall back to a stale
   // account (and a remote logout clears that owner before notifying windows).
@@ -577,6 +606,9 @@ export function receiveHostAuthState(state: AuthState): void {
   }
   delegatedAuthState = state;
   notifyRenderer();
+  if (ownerChanged) {
+    notifyAuthListeners();
+  }
 }
 
 /**
@@ -789,6 +821,7 @@ function isPersistedSecretAbsent(key: string): boolean {
 }
 
 function writeSafe(key: string, value: string): boolean {
+  assertNotClientModeLocalAuthWrite('writeSafe');
   if (!isCredentialEncryptionAvailable()) {
     logSafeStorageIssueOnce('encryption unavailable (write)', key, undefined, {
       stage: 'backend',
@@ -869,6 +902,7 @@ function readAtomicSafeCiphertext(key: string): string | null {
 }
 
 function writeAtomicSafeCiphertext(key: string, ciphertext: string): boolean {
+  assertNotClientModeLocalAuthWrite('writeAtomicSafeCiphertext');
   try {
     atomicWriteFileSync(path.join(SAFE_STORAGE_DIR(), `${key}.enc`), ciphertext);
     return true;
@@ -912,6 +946,7 @@ function writeAtomicSafe(
   value: string,
   preserveExistingBackup = false,
 ): boolean {
+  assertNotClientModeLocalAuthWrite('writeAtomicSafe');
   if (!isCredentialEncryptionAvailable()) {
     logSafeStorageIssueOnce('encryption unavailable (atomic write)', key, undefined, {
       stage: 'backend',
@@ -944,6 +979,7 @@ function writeAtomicSafe(
 }
 
 function removeAtomicSafeOrThrow(key: string): void {
+  assertNotClientModeLocalAuthWrite('removeAtomicSafeOrThrow');
   const filepath = path.join(SAFE_STORAGE_DIR(), `${key}.enc`);
   try {
     // Remove the backup first so deleting the main file cannot resurrect an
@@ -966,6 +1002,7 @@ function removeAtomicSafeOrThrow(key: string): void {
 }
 
 function removeSafe(key: string): void {
+  assertNotClientModeLocalAuthWrite('removeSafe');
   try {
     fs.unlinkSync(path.join(SAFE_STORAGE_DIR(), `${key}.enc`));
   } catch {
@@ -980,6 +1017,7 @@ function removeSafe(key: string): void {
  * new owner from being published at all.
  */
 function commitWithClearedAccountDeletionReceipt(commit: () => void): void {
+  assertNotClientModeLocalAuthWrite('commitWithClearedAccountDeletionReceipt');
   if (isPassiveSharedUserDataInstance()) return commit();
   const filepath = path.join(SAFE_STORAGE_DIR(), `${ACCOUNT_DELETION_RECEIPT_KEY}.enc`);
   let previousEncrypted: string | null;
@@ -1302,6 +1340,7 @@ function writeAuthAccountVault(
   vault: AuthAccountVault,
   options: { replaceUnreadableLogoutTombstones?: boolean; preserveExistingBackup?: boolean } = {},
 ): boolean {
+  assertNotClientModeLocalAuthWrite('writeAuthAccountVault');
   const previousLogoutRaw = readAtomicSafe(AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY);
   const previousLogoutWasAbsent =
     previousLogoutRaw === null && isAtomicPersistedSecretAbsent(AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY);
@@ -1394,6 +1433,7 @@ async function transactAuthAccountVault<T>(
     waitWhileBusyAfterRotation?: boolean;
   } = {},
 ): Promise<T> {
+  assertNotClientModeLocalAuthWrite('transactAuthAccountVault');
   type Attempt = { kind: 'busy' } | { kind: 'committed'; result: T };
   let reportedBusyWait = false;
   for (;;) {
@@ -1533,6 +1573,7 @@ async function clearAuthAccountVault(
   customize: (vault: AuthAccountVault) => void = () => undefined,
   afterPersist: () => void | Promise<void> = () => undefined,
 ): Promise<void> {
+  assertNotClientModeLocalAuthWrite('clearAuthAccountVault');
   await withCrossProcessLock(
     authAccountVaultLockPath(),
     { label: 'auth-account-vault-clear', waitMs: 5_000 },
@@ -1561,6 +1602,7 @@ async function clearAuthAccountVault(
  * closed for the account being logged out.
  */
 async function persistLogoutTombstoneOnly(accountKey: string): Promise<void> {
+  assertNotClientModeLocalAuthWrite('persistLogoutTombstoneOnly');
   await withCrossProcessLock(
     authAccountVaultLockPath(),
     { label: 'auth-account-logout-tombstone', waitMs: 5_000 },
@@ -2229,6 +2271,7 @@ function readPersistedRefreshToken(realm = activeAuthRealm): string | null {
 }
 
 function writePersistedAuthSession(refreshToken: string, realm = activeAuthRealm): boolean {
+  assertNotClientModeLocalAuthWrite('writePersistedAuthSession');
   const written = writeSafe(AUTH_SESSION_KEY, serializeAuthSessionRecord(realm, refreshToken));
   // v1 记录是唯一权威;legacy 只是给尚未升级的实例看的从属副本,写成功才镜像。
   if (written) mirrorLegacyResourceRefreshToken(refreshToken, realm);
@@ -2501,6 +2544,7 @@ type RemoveIfUnchangedResult =
   | 'failed';
 
 function removeSafeIfUnchanged(key: string, expected: string): RemoveIfUnchangedResult {
+  assertNotClientModeLocalAuthWrite('removeSafeIfUnchanged');
   const filepath = path.join(SAFE_STORAGE_DIR(), `${key}.enc`);
   // 三态:拿到身份 / 文件确定不在(ENOENT) / stat 本身失败。后两者必须分开——
   // 「已经不在」是目标状态达成,「读不到状态」是我们不敢动它。
@@ -2662,6 +2706,7 @@ async function withCloudOwnerCommit<T>(opts: {
   prepareCommit?: () => Promise<void>;
   commit: () => T | Promise<T>;
 }): Promise<T> {
+  assertNotClientModeLocalAuthWrite('withCloudOwnerCommit');
   if (isPassiveSharedUserDataInstance()) {
     return withGhostSkillProjectionReadOnlyOwner(opts.nextOwnerId, opts.commit);
   }
@@ -2774,6 +2819,7 @@ async function withAccountFreeOwnerCommit(opts: {
   /** Retain consumed-token evidence during local startup failure cleanup. */
   preserveResourceRefreshUncertainty?: boolean;
 }): Promise<void> {
+  assertNotClientModeLocalAuthWrite('withAccountFreeOwnerCommit');
   let authCleared = opts.authAlreadyCleared ?? false;
   let releaseBoundary: (() => void) | null = null;
   let heldOwnerChangeShell = false;
@@ -4707,10 +4753,11 @@ export function listSavedAccounts(): DesktopAccountSwitcherSnapshot {
 }
 
 export async function syncSavedAccounts(): Promise<DesktopAccountSwitcherSnapshot> {
+  assertNotClientModeLocalAuthWrite('syncSavedAccounts');
   if (isPassiveSharedUserDataInstance()) return listSavedAccounts();
-  const initial = readAuthAccountVault();
-  for (const passport of Object.values(initial.passports)) {
-    try {
+  await syncSavedAccountsCore({
+    readVault: readAuthAccountVault,
+    refreshPassport: async (passport) => {
       await loadClientEndpointsForRealm(passport.realm);
       const client = createAuthClient(passport.realm);
       const pair = await refreshPassportSessionSingleFlight(
@@ -4718,22 +4765,24 @@ export async function syncSavedAccounts(): Promise<DesktopAccountSwitcherSnapsho
         passport.realm,
         passport.passportId,
       );
-      const memberships = await client.getAccountMemberships(pair.accountToken);
-      assertPassportReplacementStored(
-        await replacePassportSessionIfCurrent({
-          realm: passport.realm,
-          passportId: passport.passportId,
-          expectedAccountRefreshToken: pair.accountRefreshToken,
-          accountRefreshToken: pair.accountRefreshToken,
-          memberships,
-        }),
-      );
-    } catch (error) {
-      if (!isDefinitiveRefreshError(error)) {
-        log.warn('saved account membership sync failed transiently', error);
-      }
-    }
-  }
+      return {
+        accountToken: pair.accountToken,
+        expectedAccountRefreshToken: pair.accountRefreshToken,
+        accountRefreshToken: pair.accountRefreshToken,
+      };
+    },
+    getMemberships: async (realm, accountToken) => {
+      await loadClientEndpointsForRealm(realm);
+      return createAuthClient(realm).getAccountMemberships(accountToken);
+    },
+    replacePassportIfCurrent: async (input) => {
+      assertPassportReplacementStored(await replacePassportSessionIfCurrent(input));
+      return 'stored';
+    },
+    onTransientError: (_realm, error) => {
+      log.warn('saved account membership sync failed transiently', error);
+    },
+  });
   return listSavedAccounts();
 }
 
@@ -4745,6 +4794,7 @@ export async function switchSavedAccount(
     validateBeforeCommit?: (loginEpoch: number) => void;
   } = {},
 ): Promise<void> {
+  assertNotClientModeLocalAuthWrite('switchSavedAccount');
   assertInstanceAuthMutationAllowed();
   const switchLoginFlowEpoch = loginFlowEpoch;
   const parsedKey = parseDesktopAccountKey(rawAccountKey);
@@ -4851,6 +4901,7 @@ export async function switchSavedAccount(
 }
 
 export async function beginAddAccountLogin(): Promise<DesktopLoginActionResult> {
+  assertNotClientModeLocalAuthWrite('beginAddAccountLogin');
   assertInstanceAuthMutationAllowed();
   if (isPassiveSharedUserDataInstance()) {
     throw new AuthApiError(
@@ -4910,7 +4961,7 @@ export function hasNoPersistedAuthCredentials(): boolean {
 
 /** Enter the account-free local session through the shared projection boundary. */
 export async function enterLocalMode(): Promise<AuthState> {
-  if (hostNotStartedInClientMode()) throw createIpcError('PRECONDITION_FAILED', HOST_NOT_STARTED);
+  assertNotClientModeLocalAuthWrite('enterLocalMode');
   assertInstanceAuthMutationAllowed();
   stopColdStartRecovery();
   browserAuthorizationSlot.cancelActive();
@@ -4927,6 +4978,7 @@ export async function enterLocalMode(): Promise<AuthState> {
 
 /** Leave local mode without deleting its owner-scoped data. */
 export async function exitLocalMode(): Promise<AuthState> {
+  assertNotClientModeLocalAuthWrite('exitLocalMode');
   if (getActiveAppSession().mode !== 'local') return snapshotAuthState();
   await withAccountFreeOwnerCommit({
     reason: 'exit-local-mode',
@@ -6384,6 +6436,7 @@ async function completeLogin(
     validateBeforeCommit?: (loginEpoch: number) => void;
   } = {},
 ): Promise<AuthFlowState> {
+  assertNotClientModeLocalAuthWrite('completeLogin');
   assertInstanceAuthMutationAllowed(outcome);
   assertLoginFlowCurrent(expectedLoginFlowEpoch);
   const loginEpoch = ++authStateEpoch;
@@ -7066,7 +7119,9 @@ async function runLoginAction(
 }
 
 export async function dispatchLoginAction(action: unknown): Promise<DesktopLoginActionResult> {
-  if (hostNotStartedInClientMode()) return { success: false, code: HOST_NOT_STARTED, state: loginFlowState };
+  if (authRefreshOverride !== null) {
+    return { success: false, code: 'CLIENT_MODE_AUTH_DELEGATED', state: null };
+  }
   assertInstanceAuthMutationAllowed();
   const dispatchLoginFlowEpoch = loginFlowEpoch;
   // Terminal logout clears credentials synchronously, then tears down the old
@@ -7515,6 +7570,7 @@ function revokeLoggedOutAccountBestEffort(input: {
 }
 
 export async function logout(): Promise<void> {
+  assertNotClientModeLocalAuthWrite('logout');
   assertInstanceAuthMutationAllowed();
   if (isPassiveSharedUserDataInstance()) {
     throw new AuthApiError(

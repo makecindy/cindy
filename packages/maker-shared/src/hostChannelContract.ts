@@ -512,6 +512,69 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     hostPath: '/api/auth/state',
     body: () => ({}),
   },
+  {
+    desktopChannel: 'auth:accounts:list',
+    webPath: 'auth.accounts.list',
+    hostPath: '/api/auth/accounts/list',
+    body: () => ({}),
+    trustedRenderer: true,
+  },
+  {
+    desktopChannel: 'auth:accounts:sync',
+    webPath: 'auth.accounts.sync',
+    hostPath: '/api/auth/accounts/sync',
+    body: () => ({}),
+    trustedRenderer: true,
+  },
+  {
+    desktopChannel: 'auth:accounts:switch',
+    webPath: 'auth.accounts.switch',
+    hostPath: '/api/auth/accounts/switch',
+    body: ([accountKey, options]) => ({
+      accountKey,
+      ...((options as { interruptConfirmed?: unknown } | null | undefined)?.interruptConfirmed === true
+        ? { interruptConfirmed: true }
+        : {}),
+    }),
+    map: () => undefined,
+    trustedRenderer: true,
+  },
+  {
+    desktopChannel: 'auth:accounts:begin-add',
+    webPath: 'auth.accounts.beginAdd',
+    hostPath: '/api/auth/accounts/add/begin',
+    body: () => ({}),
+    trustedRenderer: true,
+  },
+  {
+    desktopChannel: 'auth:accounts:cancel-add',
+    webPath: 'auth.accounts.cancelAdd',
+    hostPath: '/api/auth/accounts/add/cancel',
+    body: () => ({}),
+    map: () => undefined,
+    trustedRenderer: true,
+  },
+  {
+    desktopChannel: 'auth:dispatch-login-action',
+    webPath: 'auth.dispatchLoginAction',
+    hostPath: '/api/auth/accounts/add/action',
+    body: ([action]) => ({ action }),
+    trustedRenderer: true,
+  },
+  {
+    desktopChannel: 'auth:get-login-state',
+    webPath: 'auth.getLoginState',
+    hostPath: '/api/auth/accounts/add/state',
+    body: () => ({}),
+    trustedRenderer: true,
+  },
+  {
+    desktopChannel: 'auth:get-captcha-challenge-url',
+    webPath: 'auth.getCaptchaChallengeUrl',
+    hostPath: '/api/auth/accounts/add/captcha-url',
+    body: () => ({}),
+    trustedRenderer: true,
+  },
 
   // --- Smart Routing / Model Groups ---
   {
