@@ -33,25 +33,9 @@
 
 import { promises as fsp } from 'node:fs';
 import path from 'node:path';
-import { gzip as gzipCb, gunzip as gunzipCb } from 'node:zlib';
-import { promisify } from 'node:util';
 import { ipcMain } from 'electron';
 import { eq, isNotNull, and } from 'drizzle-orm';
-import {
-  listAllFiles,
-  listDir,
-  loadIgnoreMatcher,
-  readFile,
-  writeFile,
-  createFile,
-  createFolder,
-  renameEntry,
-  deleteEntry,
-  statEntry,
-  RipgrepSearcher,
-  type SearchEvent,
-  type SearchMatch,
-} from '@cindy/file-browser-core';
+import { statEntry, type SearchEvent, type SearchMatch } from '@cindy/file-browser-core';
 import {
   FILE_BROWSER_EVENT_CHANNEL,
   FILE_BROWSER_REMOTE_OP_CHANNEL,
@@ -68,132 +52,32 @@ import { sessions } from '../localDb/schema.js';
 import { normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
 import {
   checkRemoteWorkingDir,
-  remoteWorkingDirRejectionToIpcError,
   type RemoteWorkingDirCheckResult,
 } from '../device-link/remote-workdir-guard.js';
-import { throwIpcError } from '../utils/ipcValidate.js';
 import { uploadLocalFile } from '../device-link/mediaTransfer.desktop.js';
 import { pushToTopicSubscribers } from '../device-link/dispatch.desktop.js';
 import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
-import { sharedTaskFileOperation } from '../device-link/sharedTaskDispatch.js';
-import { assertSharedTaskWorkdir } from '../device-link/sharedTaskFileAccess.js';
 import { getSafeDataOwnerPushStamp } from '../device-link/broadcast-tap.js';
 import * as subscriptions from '../device-link/subscriptions.js';
 import { getRipgrepBinaryPath } from '../maker-host/runtime-configs.js';
 import { getRemoteFileBrowser } from './remote-deps.js';
-import { generateFileThumbnail } from './thumbnail.js';
 import {
   createDirExportDeps,
   getDirExportStatus,
   startDirExport,
   type DirExportDeps,
 } from './dir-export.js';
+import {
+  badRemoteOp,
+  createFileBrowserRemoteOpHandler,
+  encodeReadFileResult,
+  SEARCH_COLLECT_MAX_MATCHES,
+  SEARCH_COLLECT_TIMEOUT_MS,
+  type RemoteOpArgs,
+  type WorkdirExecution,
+} from './deviceOpCore.js';
 
 const log = createLogger('file-browser/device-op');
-
-/**
- * readFile 内容的 device-link 上限。量纲必须与帧限一致:relay 单帧
- * MAX_FRAME_BYTES=2MiB 按 **UTF-8 字节**判(见 @cindy/device-link client),
- * 而 content.length 是 UTF-16 码元——中文 1 字符 = 3 字节、JSON 转义(引号 /
- * 反斜杠 / 换行)还会再膨胀,按字符数预判会放行必超帧的内容(core readFile
- * 按 2MiB 字节截断,≥2MiB 的中文文件恰好全量踩中)。用 JSON.stringify 后的
- * 字节数精确覆盖两种膨胀,再给 envelope 留余量。超出回 OVERSIZE(带 stat
- * 供占位卡),不截断——半个文件比明确的"文件过大"更糟。
- */
-const DEVICE_READ_MAX_JSON_BYTES = 1_800_000;
-
-/** content 序列化进 invoke-result 帧后是否会逼近帧限(≤2MiB 字符串一次 stringify 开销可忽略)。 */
-function exceedsFrameBudget(content: string): boolean {
-  return Buffer.byteLength(JSON.stringify(content), 'utf8') > DEVICE_READ_MAX_JSON_BYTES;
-}
-
-const gzipAsync = promisify(gzipCb);
-const gunzipAsync = promisify(gunzipCb);
-
-/**
- * contentGz 解压输出上限:被写入内容本受 core writeFile 的 2MiB 上限约束,
- * 给足余量后拒绝更大的解压结果——gzip 可 1000:1 膨胀,不设上限的话一个几 KB
- * 的 gzip bomb 能在被控端一次性分配到 node 默认 ~2GB,是解压炸弹向量。
- * 超限由 zlib 直接报错,走与损坏 contentGz 同一条结构化错误路径。
- */
-const CONTENT_GZ_MAX_DECODED_BYTES = 4 * 1024 * 1024;
-
-/**
- * readFile 出口的按需 gzip 编码(本地与 SSH 二跳分支共用)。
- *
- * 明文不超帧 → 原样返回(小文件不压,省 CPU 且响应形状对老控制端无歧义);
- * 超帧且控制端声明 acceptGzip → gzip+base64,编码后仍在预算内则以
- * `contentEncoding:'gzip'` 返回——CJK 大文档的可编辑上限由此从明文 JSON
- * 膨胀撞线(~1.5MB)提升到 core 读取截断上限(2MiB);编码后仍超(不可压缩
- * 内容)→ 维持 OVERSIZE 占位语义。老控制端不带 acceptGzip,永远走明文/OVERSIZE。
- */
-async function encodeReadFileResult(
-  data: { relPath: string; content: string; size: number; mtimeMs: number; truncated?: boolean },
-  acceptGzip: boolean | undefined,
-): Promise<unknown> {
-  if (!exceedsFrameBudget(data.content)) {
-    return { ok: true as const, data };
-  }
-  if (acceptGzip === true) {
-    const gzB64 = (await gzipAsync(Buffer.from(data.content, 'utf8'))).toString('base64');
-    if (!exceedsFrameBudget(gzB64)) {
-      return {
-        ok: true as const,
-        data: { ...data, content: gzB64, contentEncoding: 'gzip' as const },
-      };
-    }
-  }
-  return {
-    ok: false as const,
-    code: 'OVERSIZE' as const,
-    stat: { relPath: data.relPath, type: 'file' as const, size: data.size, mtimeMs: data.mtimeMs },
-  };
-}
-
-/** searchCollect 收集上限:500 条 match × ~200B ≈ 100KB,离帧限很远。 */
-const SEARCH_COLLECT_MAX_MATCHES = 500;
-const SEARCH_COLLECT_TIMEOUT_MS = 20_000;
-
-interface RemoteOpArgs {
-  expectedResolvedPath?: string;
-  op: string;
-  workdir: string;
-  relPath?: string;
-  fromRel?: string;
-  toRel?: string;
-  content?: string;
-  /** writeFile 内容的 gzip+base64 形态(与 content 互斥;控制端仅在 caps 探测确认后发)。 */
-  contentGz?: string;
-  /** readFile:控制端声明可接受 gzip 编码返回(老被控端忽略此字段,无害)。 */
-  acceptGzip?: boolean;
-  hideMetaFiles?: boolean;
-  includeIgnored?: boolean;
-  maxEntries?: number;
-  docMode?: boolean;
-  /**
-   * 「显示被忽略的目录」开关(控制端下发的视图偏好)。listDir 生效;
-   * device-link 的 watch 不走本 op(控制端订阅 topic 触发),那边仍是
-   * hideMetaFiles:true 的默认过滤 —— 打开开关后这些目录在被控端可见，
-   * 但内部改动不会有实时事件(手动刷新可见)。
-   */
-  showIgnoredDirs?: boolean;
-  cap?: number;
-  query?: string;
-  caseSensitive?: boolean;
-  maxMatches?: number;
-  transferId?: string;
-  /** Optional export budget; omitted by older controllers. */
-  maxBytes?: number;
-  name?: unknown;
-  file?: unknown;
-}
-
-/** 该 workdir 在被控端的执行位置:本地 fs、二跳到 SSH remote host,或歧义拒绝。 */
-type WorkdirExecution =
-  | { kind: 'local' }
-  | { kind: 'ssh'; hostId: string }
-  | { kind: 'ambiguous'; reason: string }
-  | { kind: 'unavailable'; reason: 'unavailable' | 'timeout' };
 
 /**
  * 判定执行位置。按 workdir 反查天然有歧义面:同一绝对路径可能同时是本地
@@ -253,9 +137,7 @@ async function resolveWorkdirExecution(
   return { kind: 'local' };
 }
 
-function bad(message: string): { ok: false; message: string } {
-  return { ok: false, message };
-}
+const bad = badRemoteOp;
 
 /**
  * exportFile 是分钟级长任务(2GB 上 OSS),不能塞进单次 invoke(relay 请求
@@ -378,303 +260,39 @@ async function sshSearchCollect(
   });
 }
 
-/** 本地非流式搜索:RipgrepSearcher 一次性收集(控制端拿全量,伪流式回放给 UI)。 */
-function localSearchCollect(q: {
-  workdir: string;
-  query: string;
-  caseSensitive: boolean;
-  maxMatches: number;
-}): Promise<{
-  matches: SearchMatch[];
-  truncated: boolean;
-  totalMatches: number;
-  totalFiles: number;
-}> {
-  const searcher = new RipgrepSearcher({ rgPath: getRipgrepBinaryPath(), logger: log });
-  const matches: SearchMatch[] = [];
-  return new Promise((resolve, reject) => {
-    searcher.on('event', (evt: SearchEvent) => {
-      if (evt.type === 'match') {
-        matches.push(evt);
-      } else if (evt.type === 'end') {
-        resolve({
-          matches,
-          truncated: evt.truncated,
-          totalMatches: evt.totalMatches,
-          totalFiles: evt.totalFiles,
-        });
-      } else {
-        reject(new Error(evt.message));
-      }
-    });
-    searcher.start(q);
-  });
-}
-
 /**
- * remote-op 主分发。返回形状与本地同名 IPC handler 逐字段一致(listDir 返
- * entries 数组、readFile 返 {ok,...} 等),控制端 transport 零转换。
+ * Desktop SSH 二跳执行体:直接透传给本机的 SSH file-service 路由。
  */
-async function handleRemoteOp(args: RemoteOpArgs): Promise<unknown> {
-  if (!args || typeof args.op !== 'string' || typeof args.workdir !== 'string' || !args.workdir) {
-    return bad('invalid remote-op args');
-  }
-  // 共享任务访客:只放行本任务工作目录内的读写(与房主一致);导出类长任务仍只给
-  // 同账号控制端。workdir 必须与本机记录的任务目录一致,先于任何 fs 访问校验。
-  const sharedTask = getDeviceLinkInvokeContext()?.sharedTask;
-  const sharedTaskOperation = sharedTask ? sharedTaskFileOperation(args.op) : null;
-  if (sharedTask && !sharedTaskOperation) return bad('REMOTE_UNSUPPORTED');
-  const sharedTaskEndpoint =
-    sharedTask && sharedTaskOperation && args.op !== 'caps'
-      ? await assertSharedTaskWorkdir(sharedTask, args.workdir, sharedTaskOperation)
-      : null;
-  // 能力探测:与 workdir 无关、零 fs 访问,放在 guard 之前。老被控端没有
-  // 这个分支,会走到 default 返回 `unknown op: caps`——控制端把它当确定性
-  // 的"能力全无"信号(见 fileBrowserTransport 的 caps 缓存)。
-  //
-  // gzip / completeDirectoryListing / fileRead:上游已落地的能力位;
-  // showIgnoredDirs:listDir 支持「显示被忽略的目录」开关(控制端据此决定
-  // 标题行的开关是可点还是禁用+升级提示;老端会静默忽略该字段)。
-  if (args.op === 'caps') {
-    return {
-      ok: true as const,
-      gzip: true as const,
-      showIgnoredDirs: true as const,
-      completeDirectoryListing: true as const,
-      fileRead: true as const,
-      dirExport: true as const,
-      folderAttachment: !sharedTask,
-    };
-  }
-  const guardResult = await checkRemoteWorkingDir(args.workdir);
-  if (!guardResult.allowed && guardResult.reason === 'invalid') {
-    const rejection = remoteWorkingDirRejectionToIpcError(guardResult.reason);
-    throwIpcError(rejection.code, rejection.message);
-  }
-
-  // 共享访客已从任务记录拿到权威端点,直接按它选择本地或 SSH 执行;只有同账号
-  // 请求才按路径反查全部会话(同一路径在本地与其它 SSH 会话并存时不误判歧义)。
-  const exec: WorkdirExecution = sharedTaskEndpoint
-    ? sharedTaskEndpoint.remoteHostId
-      ? { kind: 'ssh', hostId: sharedTaskEndpoint.remoteHostId }
-      : { kind: 'local' }
-    : await resolveWorkdirExecution(args.workdir, guardResult);
+async function executeDesktopSshRemoteOp(params: {
+  hostId: string;
+  args: RemoteOpArgs;
+  writeContent: string | undefined;
+  gate?: { beforeSend: () => void | Promise<void> };
+}): Promise<unknown> {
+  const { hostId, args, writeContent, gate } = params;
   const workdir = args.workdir;
-
-  if (exec.kind === 'unavailable') {
-    const rejection = remoteWorkingDirRejectionToIpcError(exec.reason);
-    throwIpcError(rejection.code, rejection.message);
-  }
-  if (exec.kind === 'ambiguous') {
-    // 端点不确定时执行任何读写都可能落在错误机器上,显式失败最安全。
-    // 详细归属只写本机日志,避免把 SSH host ID 等内部路由信息带回控制端。
-    log.warn('remote-op workdir endpoint ambiguous', { op: args.op, workdir, reason: exec.reason });
-    throwIpcError('INVALID_PARAMS', 'Remote working directory endpoint is ambiguous.');
-  }
-  if (exec.kind === 'local' && !guardResult.allowed) {
-    log.warn('remote-op workdir rejected by guard', {
-      op: args.op,
-      workdir: args.workdir,
-      reason: guardResult.reason,
-    });
-    // throw(而非 resolve {ok:false}):经 invoke error 信封让 renderer 侧
-    // reject,命中既有 catch/loadError 通路——listDir/stat 等成功形状不是
-    // {ok} 的 op,resolve 错误对象会被当数据用(坏渲染且无错误提示),与
-    // SSH 通道(throwRemoteFsIpcError 抛出)行为对齐。
-    const rejection = remoteWorkingDirRejectionToIpcError(guardResult.reason);
-    throwIpcError(rejection.code, rejection.message);
-  }
-
-  // 先完成目录授权和执行端点判定,再处理可能昂贵的压缩输入。解码后的明文
-  // 同时供本地与 SSH 二跳分支使用;失败时不落任何写操作。
-  let writeContent = args.content;
-  if (typeof args.contentGz === 'string') {
-    try {
-      writeContent = (
-        await gunzipAsync(Buffer.from(args.contentGz, 'base64'), {
-          maxOutputLength: CONTENT_GZ_MAX_DECODED_BYTES,
-        })
-      ).toString('utf8');
-    } catch (err) {
-      log.warn('remote-op contentGz decode failed', { op: args.op, error: String(err) });
-      return bad('invalid contentGz');
-    }
-  }
-
-  if (sharedTask && sharedTaskEndpoint) {
-    // 上面的 guard / 端点判定 / 解压都是 await 边界:房主可能已撤权或移动任务目录。
-    // 落盘或读出前按最新任务记录重新绑定目录与端点(内含成员资格复核)。
-    const current = await assertSharedTaskWorkdir(sharedTask, args.workdir, sharedTaskOperation!);
-    // exec 取自请求开始时的任务端点;任务中途换了端点则拒绝,不落到旧端点。
-    if (current.remoteHostId !== sharedTaskEndpoint.remoteHostId)
-      throw new Error('[PERMISSION_DENIED] Shared task working directory endpoint mismatch');
-  }
-
-  // —— SSH 二跳:直接透传给本机的 SSH file-service 路由 ——
-  if (exec.kind === 'ssh') {
-    const mgr = getRemoteFileBrowser();
-    const hostId = exec.hostId;
-    // 共享访客:SSH 建链可能等待数秒,期间房主可能撤权或移动任务目录。每次真正
-    // 发送前按最新任务记录重新绑定目录与端点(内含成员资格复核)。
-    const gate =
-      sharedTask && sharedTaskEndpoint
-        ? {
-            beforeSend: async () => {
-              const latest = await assertSharedTaskWorkdir(
-                sharedTask,
-                args.workdir,
-                sharedTaskOperation!,
-              );
-              if (latest.remoteHostId !== hostId)
-                throw new Error(
-                  '[PERMISSION_DENIED] Shared task working directory endpoint mismatch',
-                );
-            },
-          }
-        : undefined;
-    const request = <M extends keyof FsRpcMethods>(method: M, params: FsRpcMethods[M]['params']) =>
-      gate ? mgr.request(hostId, method, params, gate) : mgr.request(hostId, method, params);
-    switch (args.op) {
-      case 'listDir': {
-        const { entries } = await request('listDir', {
-          workdir,
-          relPath: args.relPath ?? '',
-          hideMetaFiles: args.hideMetaFiles ?? true,
-          docMode: args.docMode,
-          showIgnoredDirs: args.showIgnoredDirs === true,
-          includeIgnored: args.includeIgnored,
-          maxEntries: args.maxEntries,
-        });
-        return entries;
-      }
-      case 'readFile': {
-        try {
-          const data = await request('readFile', {
-            workdir,
-            relPath: args.relPath ?? '',
-          });
-          return await encodeReadFileResult(data, args.acceptGzip);
-        } catch (err) {
-          const code = (err as Error & { code?: string }).code;
-          if (code === 'BINARY_FILE') return { ok: false as const, code: 'BINARY_FILE' as const };
-          return { ok: false as const, code: 'READ_FAILED' as const, message: String(err) };
-        }
-      }
-      case 'stat':
-        return request('stat', { workdir, relPath: args.relPath ?? '' });
-      case 'writeFile': {
-        try {
-          const r = await request('writeFile', {
-            workdir,
-            relPath: args.relPath ?? '',
-            content: writeContent ?? '',
-            expectedResolvedPath: args.expectedResolvedPath,
-          });
-          return { ok: true as const, ...r };
-        } catch (err) {
-          // Preserve the existing save-result contract so the editor can explain
-          // how to keep the draft. Authorization and transport errors still reject.
-          if (
-            err instanceof FileServiceRpcError &&
-            err.code === 'OPERATION_FAILED' &&
-            err.message.startsWith('FILE_TARGET_CHANGED:')
-          ) {
-            return bad('FILE_TARGET_CHANGED');
-          }
-          throw err;
-        }
-      }
-      case 'createFile':
-        return {
-          ok: true as const,
-          stat: await request('createFile', { workdir, relPath: args.relPath ?? '' }),
-        };
-      case 'createFolder':
-        return {
-          ok: true as const,
-          stat: await request('createFolder', { workdir, relPath: args.relPath ?? '' }),
-        };
-      case 'renameEntry':
-        return {
-          ok: true as const,
-          stat: await request('renameEntry', {
-            workdir,
-            fromRel: args.fromRel ?? '',
-            toRel: args.toRel ?? '',
-          }),
-        };
-      case 'deleteEntry':
-        await request('deleteEntry', { workdir, relPath: args.relPath ?? '' });
-        return { ok: true as const };
-      case 'listAllFiles':
-        return request('listAllFiles', { workdir, cap: args.cap });
-      case 'exportFileStart':
-      case 'exportFileStatus':
-      case 'fileUrl':
-        // 嵌套(device-link 套 SSH)的大文件导出要先经 daemon 分片拉回被控端再
-        // 上传 OSS,本期不做——控制端对嵌套会话维持 OVERSIZE 占位。
-        return bad('exportFile is not supported for nested SSH workdirs yet');
-      case 'exportDirStart':
-      case 'exportDirStatus':
-        return bad('REMOTE_UNSUPPORTED: nested SSH workdir');
-      case 'thumbnail':
-        // 嵌套 SSH 的缩略图要先分片拉回原图再缩放,成本与收益不成比例,本期
-        // 不做——控制端(手机网格)对嵌套会话回退类型占位图。
-        return {
-          ok: false as const,
-          code: 'THUMB_UNSUPPORTED' as const,
-          message: 'nested SSH workdir',
-        };
-      case 'searchCollect':
-        return sshSearchCollect(
-          hostId,
-          {
-            workdir,
-            query: args.query ?? '',
-            caseSensitive: args.caseSensitive === true,
-            maxMatches: Math.min(
-              args.maxMatches ?? SEARCH_COLLECT_MAX_MATCHES,
-              SEARCH_COLLECT_MAX_MATCHES,
-            ),
-          },
-          gate,
-        );
-      default:
-        return bad(`unknown op: ${args.op}`);
-    }
-  }
-
-  // —— 本地执行(被控端自身 fs)——
+  const mgr = getRemoteFileBrowser();
+  const request = <M extends keyof FsRpcMethods>(method: M, reqParams: FsRpcMethods[M]['params']) =>
+    gate ? mgr.request(hostId, method, reqParams, gate) : mgr.request(hostId, method, reqParams);
   switch (args.op) {
-    case 'fileUrl': {
-      const relPath = args.relPath ?? '';
-      const st = await statEntry(workdir, relPath);
-      if (st.type !== 'file') return bad('not a file');
-      const url = new URL('xdt-file://open');
-      url.searchParams.set('path', path.resolve(workdir, relPath));
-      url.searchParams.set('baseDir', workdir);
-      url.searchParams.set('maxBytes', String(Math.max(1, st.size)));
-      return { ok: true, url: url.toString(), size: st.size, mtimeMs: st.mtimeMs };
-    }
     case 'listDir': {
-      // includeIgnored 是完全绕过展示过滤(手机 HTML 快照枚举用);
-      // showIgnoredDirs 只放行可放行层(依赖 / 构建产物 / 缓存),VCS / OS 垃圾仍隐藏。
-      const matcher =
-        args.includeIgnored === true
-          ? null
-          : await loadIgnoreMatcher(workdir, {
-              hideMetaFiles: args.hideMetaFiles ?? true,
-              honorVcsIgnore: false,
-              showIgnoredDirs: args.showIgnoredDirs === true,
-            });
-      return listDir(workdir, args.relPath ?? '', matcher, {
-        docMode: args.includeIgnored === true ? false : args.docMode,
+      const { entries } = await request('listDir', {
+        workdir,
+        relPath: args.relPath ?? '',
+        hideMetaFiles: args.hideMetaFiles ?? true,
+        docMode: args.docMode,
+        showIgnoredDirs: args.showIgnoredDirs === true,
+        includeIgnored: args.includeIgnored,
         maxEntries: args.maxEntries,
       });
+      return entries;
     }
     case 'readFile': {
       try {
-        const data = await readFile(workdir, args.relPath ?? '');
+        const data = await request('readFile', {
+          workdir,
+          relPath: args.relPath ?? '',
+        });
         return await encodeReadFileResult(data, args.acceptGzip);
       } catch (err) {
         const code = (err as Error & { code?: string }).code;
@@ -683,184 +301,205 @@ async function handleRemoteOp(args: RemoteOpArgs): Promise<unknown> {
       }
     }
     case 'stat':
-      return statEntry(workdir, args.relPath ?? '');
+      return request('stat', { workdir, relPath: args.relPath ?? '' });
     case 'writeFile': {
       try {
-        const r = await writeFile(workdir, args.relPath ?? '', writeContent ?? '', args.expectedResolvedPath);
+        const r = await request('writeFile', {
+          workdir,
+          relPath: args.relPath ?? '',
+          content: writeContent ?? '',
+          expectedResolvedPath: args.expectedResolvedPath,
+        });
         return { ok: true as const, ...r };
       } catch (err) {
-        return bad(String(err));
-      }
-    }
-    case 'createFile': {
-      try {
-        return { ok: true as const, stat: await createFile(workdir, args.relPath ?? '') };
-      } catch (err) {
-        return bad(String(err));
-      }
-    }
-    case 'createFolder': {
-      try {
-        return { ok: true as const, stat: await createFolder(workdir, args.relPath ?? '') };
-      } catch (err) {
-        return bad(String(err));
-      }
-    }
-    case 'renameEntry': {
-      try {
-        return {
-          ok: true as const,
-          stat: await renameEntry(workdir, args.fromRel ?? '', args.toRel ?? ''),
-        };
-      } catch (err) {
-        return bad(String(err));
-      }
-    }
-    case 'deleteEntry': {
-      try {
-        await deleteEntry(workdir, args.relPath ?? '');
-        return { ok: true as const };
-      } catch (err) {
-        return bad(String(err));
-      }
-    }
-    case 'listAllFiles': {
-      try {
-        return await listAllFiles({ workdir, rgPath: getRipgrepBinaryPath(), cap: args.cap });
-      } catch (err) {
-        return { files: [] as string[], truncated: false, elapsedMs: 0, error: String(err) };
-      }
-    }
-    case 'exportFileStart': {
-      // 大文件导出(两段式第一段):路径安全 = statEntry(assertInsideWorkdir
-      // 同源)+ realpath 兜底(挡 symlink 逃逸);上传后台跑,立即回 transferId。
-      try {
-        const relPath = args.relPath ?? '';
-        const st = await statEntry(workdir, relPath);
-        if (args.maxBytes !== undefined && st.size > args.maxBytes) {
-          return bad('REMOTE_FILE_TOO_LARGE');
+        // Preserve the existing save-result contract so the editor can explain
+        // how to keep the draft. Authorization and transport errors still reject.
+        if (
+          err instanceof FileServiceRpcError &&
+          err.code === 'OPERATION_FAILED' &&
+          err.message.startsWith('FILE_TARGET_CHANGED:')
+        ) {
+          return bad('FILE_TARGET_CHANGED');
         }
-        const abs = path.resolve(workdir, relPath);
-        const realAbs = await fsp.realpath(abs);
-        const realRoot = await fsp.realpath(workdir);
-        if (realAbs !== realRoot && !realAbs.startsWith(realRoot + path.sep)) {
-          return bad(`path escapes workdir: ${relPath}`);
-        }
-        const transferId = `exp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-        exportJobs.set(transferId, { state: 'uploading', size: st.size, uploaded: 0 });
-        void uploadLocalFile(realAbs, {
-          ...(args.maxBytes !== undefined ? { maxBytes: args.maxBytes } : {}),
-          onProgress: (uploadedBytes) => {
-            const j = exportJobs.get(transferId);
-            if (j && j.state === 'uploading') j.uploaded = uploadedBytes;
-          },
-        })
-          .then((up) => {
-            setExportJobTerminal(transferId, {
-              state: 'done',
-              key: up.key,
-              size: up.size,
-              uploaded: up.size,
-            });
-          })
-          .catch((err) => {
-            // 回包用 message 而非 String(err):这条会原样显示在控制端(手机预览页)
-            // 的失败占位上,'Error: ' / 'TypeError: ' 前缀对用户没有意义。message
-            // 为空时回落到错误名,别让控制端收到空串。
-            const message = err instanceof Error ? err.message || err.name : String(err);
-            // 日志单独带原始 error(stack 与 cause 链都要留着排障),不跟着回包降级成字符串。
-            log.warn('exportFile upload failed', { transferId }, err);
-            setExportJobTerminal(transferId, {
-              state: 'error',
-              message,
-              size: st.size,
-              uploaded: 0,
-            });
-          });
-        return { ok: true as const, transferId, size: st.size, mtimeMs: st.mtimeMs };
-      } catch (err) {
-        return bad(String(err));
+        throw err;
       }
     }
-    case 'exportFileStatus': {
-      const job = exportJobs.get(args.transferId ?? '');
-      if (!job) return bad(`unknown transfer: ${args.transferId ?? '<none>'}`);
-      // 幂等:终态不因读取而删除(延迟清理见 setExportJobTerminal),回包丢失后重查仍拿到 done/key。
+    case 'createFile':
       return {
         ok: true as const,
-        state: job.state,
-        key: job.key,
-        message: job.message,
-        size: job.size,
-        uploaded: job.uploaded,
+        stat: await request('createFile', { workdir, relPath: args.relPath ?? '' }),
       };
-    }
-    case 'exportDirStart': {
-      // 文件夹下载(两段式第一段):路径安全与 exportFileStart 同源;打包 + 推送在后台
-      // 跑(dir-export.ts),字节直接推给发起下载的控制端,不经 relay。
-      const ctx = getDeviceLinkInvokeContext();
-      if (!ctx?.controllerDeviceId || ctx.sharedTask) return bad('REMOTE_UNSUPPORTED');
-      try {
-        // relPath 为空 = 下载工作目录本身(statEntry 不接受根,根是目录由 guard 保证)。
-        const relPath = args.relPath ?? '';
-        if (relPath && (await statEntry(workdir, relPath)).type !== 'directory') {
-          return bad('not a directory');
-        }
-        const realAbs = await fsp.realpath(path.resolve(workdir, relPath));
-        const realRoot = await fsp.realpath(workdir);
-        if (realAbs !== realRoot && !realAbs.startsWith(realRoot + path.sep)) {
-          return bad(`path escapes workdir: ${relPath}`);
-        }
-        dirExportDeps ??= createDirExportDeps();
-        return {
-          ok: true as const,
-          transferId: startDirExport(realAbs, ctx.controllerDeviceId, dirExportDeps),
-        };
-      } catch (err) {
-        return bad(String(err));
-      }
-    }
-    case 'exportDirStatus': {
-      const status = getDirExportStatus(args.transferId ?? '');
-      if (!status) return bad(`unknown transfer: ${args.transferId ?? '<none>'}`);
-      return { ok: true as const, ...status };
-    }
+    case 'createFolder':
+      return {
+        ok: true as const,
+        stat: await request('createFolder', { workdir, relPath: args.relPath ?? '' }),
+      };
+    case 'renameEntry':
+      return {
+        ok: true as const,
+        stat: await request('renameEntry', {
+          workdir,
+          fromRel: args.fromRel ?? '',
+          toRel: args.toRel ?? '',
+        }),
+      };
+    case 'deleteEntry':
+      await request('deleteEntry', { workdir, relPath: args.relPath ?? '' });
+      return { ok: true as const };
+    case 'listAllFiles':
+      return request('listAllFiles', { workdir, cap: args.cap });
+    case 'exportFileStart':
+    case 'exportFileStatus':
+    case 'fileUrl':
+      // 嵌套(device-link 套 SSH)的大文件导出要先经 daemon 分片拉回被控端再
+      // 上传 OSS,本期不做——控制端对嵌套会话维持 OVERSIZE 占位。
+      return bad('exportFile is not supported for nested SSH workdirs yet');
+    case 'exportDirStart':
+    case 'exportDirStatus':
+      return bad('REMOTE_UNSUPPORTED: nested SSH workdir');
+    case 'thumbnail':
+      // 嵌套 SSH 的缩略图要先分片拉回原图再缩放,成本与收益不成比例,本期
+      // 不做——控制端(手机网格)对嵌套会话回退类型占位图。
+      return {
+        ok: false as const,
+        code: 'THUMB_UNSUPPORTED' as const,
+        message: 'nested SSH workdir',
+      };
     case 'searchCollect':
-      return localSearchCollect({
-        workdir,
-        query: args.query ?? '',
-        caseSensitive: args.caseSensitive === true,
-        maxMatches: Math.min(
-          args.maxMatches ?? SEARCH_COLLECT_MAX_MATCHES,
-          SEARCH_COLLECT_MAX_MATCHES,
-        ),
-      });
-    case 'thumbnail': {
-      // 图片缩略图(手机网格视图):路径安全与 exportFileStart 同源
-      // (statEntry 越界断言 + realpath 挡 symlink 逃逸),缩放失败一律
-      // 结构化返回,由控制端静默回退类型占位图。
-      try {
-        const relPath = args.relPath ?? '';
-        const st = await statEntry(workdir, relPath);
-        if (st.type !== 'file')
-          return { ok: false as const, code: 'THUMB_FAILED' as const, message: 'not a file' };
-        const abs = path.resolve(workdir, relPath);
-        const realAbs = await fsp.realpath(abs);
-        const realRoot = await fsp.realpath(workdir);
-        if (realAbs !== realRoot && !realAbs.startsWith(realRoot + path.sep)) {
-          return bad(`path escapes workdir: ${relPath}`);
-        }
-        const thumb = await generateFileThumbnail(realAbs);
-        if (!thumb.ok) return thumb;
-        return { ...thumb, size: st.size, mtimeMs: st.mtimeMs };
-      } catch (err) {
-        return { ok: false as const, code: 'THUMB_FAILED' as const, message: String(err) };
-      }
-    }
+      return sshSearchCollect(
+        hostId,
+        {
+          workdir,
+          query: args.query ?? '',
+          caseSensitive: args.caseSensitive === true,
+          maxMatches: Math.min(
+            args.maxMatches ?? SEARCH_COLLECT_MAX_MATCHES,
+            SEARCH_COLLECT_MAX_MATCHES,
+          ),
+        },
+        gate,
+      );
     default:
       return bad(`unknown op: ${args.op}`);
   }
 }
+
+/**
+ * remote-op 主分发。核心逻辑在 deviceOpCore.ts(桌面与 Node Host 共用);
+ * 本文件只注入桌面专有端口(SSH 二跳、xdt-file://、OSS 导出、文件夹导出)。
+ */
+const handleRemoteOp = createFileBrowserRemoteOpHandler({
+  checkRemoteWorkingDir: (dir) => checkRemoteWorkingDir(dir),
+  getRipgrepBinaryPath: () => getRipgrepBinaryPath(),
+  capabilities: {
+    fileRead: true,
+    dirExport: true,
+    folderAttachment: true,
+  },
+  resolveWorkdirExecution: (workdir, localProbe) => resolveWorkdirExecution(workdir, localProbe),
+  executeSshOp: (params) => executeDesktopSshRemoteOp(params),
+  fileUrl: async (workdir, relPath) => {
+    const st = await statEntry(workdir, relPath);
+    if (st.type !== 'file') return bad('not a file');
+    const url = new URL('xdt-file://open');
+    url.searchParams.set('path', path.resolve(workdir, relPath));
+    url.searchParams.set('baseDir', workdir);
+    url.searchParams.set('maxBytes', String(Math.max(1, st.size)));
+    return { ok: true, url: url.toString(), size: st.size, mtimeMs: st.mtimeMs };
+  },
+  exportFileStart: async (workdir, relPath, maxBytes) => {
+    // 大文件导出(两段式第一段):路径安全 = statEntry(assertInsideWorkdir
+    // 同源)+ realpath 兜底(挡 symlink 逃逸);上传后台跑,立即回 transferId。
+    try {
+      const st = await statEntry(workdir, relPath);
+      if (maxBytes !== undefined && st.size > maxBytes) {
+        return bad('REMOTE_FILE_TOO_LARGE');
+      }
+      const abs = path.resolve(workdir, relPath);
+      const realAbs = await fsp.realpath(abs);
+      const realRoot = await fsp.realpath(workdir);
+      if (realAbs !== realRoot && !realAbs.startsWith(realRoot + path.sep)) {
+        return bad(`path escapes workdir: ${relPath}`);
+      }
+      const transferId = `exp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+      exportJobs.set(transferId, { state: 'uploading', size: st.size, uploaded: 0 });
+      void uploadLocalFile(realAbs, {
+        ...(maxBytes !== undefined ? { maxBytes } : {}),
+        onProgress: (uploadedBytes) => {
+          const j = exportJobs.get(transferId);
+          if (j && j.state === 'uploading') j.uploaded = uploadedBytes;
+        },
+      })
+        .then((up) => {
+          setExportJobTerminal(transferId, {
+            state: 'done',
+            key: up.key,
+            size: up.size,
+            uploaded: up.size,
+          });
+        })
+        .catch((err) => {
+          // 回包用 message 而非 String(err):这条会原样显示在控制端(手机预览页)
+          // 的失败占位上,'Error: ' / 'TypeError: ' 前缀对用户没有意义。message
+          // 为空时回落到错误名,别让控制端收到空串。
+          const message = err instanceof Error ? err.message || err.name : String(err);
+          // 日志单独带原始 error(stack 与 cause 链都要留着排障),不跟着回包降级成字符串。
+          log.warn('exportFile upload failed', { transferId }, err);
+          setExportJobTerminal(transferId, {
+            state: 'error',
+            message,
+            size: st.size,
+            uploaded: 0,
+          });
+        });
+      return { ok: true as const, transferId, size: st.size, mtimeMs: st.mtimeMs };
+    } catch (err) {
+      return bad(String(err));
+    }
+  },
+  exportFileStatus: (transferId) => {
+    const job = exportJobs.get(transferId ?? '');
+    if (!job) return bad(`unknown transfer: ${transferId ?? '<none>'}`);
+    // 幂等:终态不因读取而删除(延迟清理见 setExportJobTerminal),回包丢失后重查仍拿到 done/key。
+    return {
+      ok: true as const,
+      state: job.state,
+      key: job.key,
+      message: job.message,
+      size: job.size,
+      uploaded: job.uploaded,
+    };
+  },
+  exportDirStart: async (workdir, relPath) => {
+    // 文件夹下载(两段式第一段):路径安全与 exportFileStart 同源;打包 + 推送在后台
+    // 跑(dir-export.ts),字节直接推给发起下载的控制端,不经 relay。
+    const ctx = getDeviceLinkInvokeContext();
+    if (!ctx?.controllerDeviceId || ctx.sharedTask) return bad('REMOTE_UNSUPPORTED');
+    try {
+      // relPath 为空 = 下载工作目录本身(statEntry 不接受根,根是目录由 guard 保证)。
+      if (relPath && (await statEntry(workdir, relPath)).type !== 'directory') {
+        return bad('not a directory');
+      }
+      const realAbs = await fsp.realpath(path.resolve(workdir, relPath));
+      const realRoot = await fsp.realpath(workdir);
+      if (realAbs !== realRoot && !realAbs.startsWith(realRoot + path.sep)) {
+        return bad(`path escapes workdir: ${relPath}`);
+      }
+      dirExportDeps ??= createDirExportDeps();
+      return {
+        ok: true as const,
+        transferId: startDirExport(realAbs, ctx.controllerDeviceId, dirExportDeps),
+      };
+    } catch (err) {
+      return bad(String(err));
+    }
+  },
+  exportDirStatus: (transferId) => {
+    const status = getDirExportStatus(transferId ?? '');
+    if (!status) return bad(`unknown transfer: ${transferId ?? '<none>'}`);
+    return { ok: true as const, ...status };
+  },
+});
 
 /* ============================ watch(订阅驱动) ============================ */
 
