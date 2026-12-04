@@ -3890,9 +3890,12 @@
         "installDescription": "Cindy が llama.cpp をインストールします。モデルをダウンロードすると、使用時にサービスが自動で起動します。",
         "manualConnect": "既存のサービスに接続",
         "manageRuntime": "サービスを管理",
+        "updateRuntime": "ランタイムを更新",
         "restartHint": "モデルのダウンロードやコンテキストの変更後は、「サービスを管理」で再起動すると変更が反映されます。再起動すると進行中の生成が中断されます。",
         "applyModels": "ダウンロード済みモデルを使用",
-        "startOnUse": "使用時に起動"
+        "startOnUse": "使用時に起動",
+        "updateRecommendedHint": "インストール済みの llama.cpp {{version}} は古いため、最新の推奨モデルを利用するには {{need}} 以上へ更新してください。",
+        "upToDate": "llama.cpp {{version}} はすでに最新です。"
       },
       "catalogRecovery": {
         "pending": "モデル設定の準備ができていません。しばらく待ってからモデルを再読み込みしてください。",
@@ -4827,6 +4830,7 @@
         "installConsent": "Cindy は公式 Ollama ランタイム（約 {{size}}）を Cindy のデータフォルダにダウンロードして起動します。システムのアプリフォルダには入れません。Ollama は無料・オープンソースのサードパーティ製ソフトウェアです。",
         "installCancel": "インストールをキャンセル",
         "installFailed": "Ollama のインストールに失敗しました",
+        "updateRecommendedHint": "現在の Ollama（{{version}}）は新しい推奨モデルの要件（{{need}}+）より古いため、ダウンロード前に更新をおすすめします。",
         "installPhase": {
           "error": "インストール失敗"
         },

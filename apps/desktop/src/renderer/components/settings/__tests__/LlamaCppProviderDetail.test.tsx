@@ -256,4 +256,37 @@ describe('llama.cpp uses the Ollama detail flow', () => {
     );
     expect(screen.getByRole('progressbar').closest('article')?.textContent).toContain('Test model');
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：LlamaCppProviderDetail 在已安装且停止态展示运行环境版本与「更新运行环境」入口，让存量用户能升级到支持 Qwen4 的 llama.cpp v1.1.1+。
+  // - Bug／规则依据：此前管理入口仅在 running 时显示且无更新按钮，旧版 llama.cpp 用户无法运行新架构模型。
+  // - 现有覆盖缺口：原测试仅覆盖未安装态 install 与运行态 restart/stop。
+  // - 最小失败输入：installed: true, running: false, version: 'b11178'，点击 updateRuntime 触发 force install。
+  // - tier：unit（jsdom 组件）。
+  it('exposes runtime version and force-update action when installed and stopped', async () => {
+    const maker = api(true);
+    maker.llamaCppStatus.mockResolvedValue({
+      installed: true,
+      supported: true,
+      running: false,
+      canConfigure: true,
+      version: 'b11178',
+      models: [],
+      catalog,
+    });
+    render(<LlamaCppProviderDetail onChanged={() => {}} />);
+    expect(
+      await screen.findByText('settings.providers.llamacpp.updateRecommendedHint'),
+    ).toBeTruthy();
+    const manage = screen.getByText('settings.providers.llamacpp.manageRuntime');
+    fireEvent.click(manage);
+    expect(screen.getByText('b11178')).toBeTruthy();
+    const updateButtons = screen.getAllByRole('button', {
+      name: 'settings.providers.llamacpp.updateRuntime',
+    });
+    expect(updateButtons.length).toBeGreaterThanOrEqual(2);
+    fireEvent.click(updateButtons[0]!);
+    await waitFor(() => expect(maker.llamaCppInstall).toHaveBeenCalledWith({ force: true }));
+    expect(screen.queryByRole('button', { name: 'settings.providers.llamacpp.stop' })).toBeNull();
+  });
 });

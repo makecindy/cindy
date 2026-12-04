@@ -20,16 +20,32 @@ describe('shared local shortlist', () => {
         arch: 'arm64',
         totalmemBytes: 256 * 1024 ** 3,
       }).map((m) => m.id),
-    ).toEqual(source.featuredIds);
+    ).toEqual(source.featuredIds.slice(0, 2));
   });
-  it('projects the shared primary for the 256 GB Apple host without borrowing its runtime settings', () => {
+  it('projects the shared primary for Apple hosts across tiers without borrowing runtime settings', () => {
     const input = { platform: 'darwin' as const, arch: 'arm64', totalmemBytes: 256 * 1024 ** 3 };
     const lists = resolveLlamaCppModelLists(input);
     expect(lists.recommendation).toEqual({
-      featuredIds: ['qwen38-flash-next', 'qwen38-27b'],
+      featuredIds: ['qwen38-flash-next', 'qwen4-35b-a3b'],
       memoryGb: 256,
       appleSilicon: true,
     });
+    expect(
+      resolveLlamaCppModelLists({ ...input, totalmemBytes: 64 * 1024 ** 3 }).recommendation
+        .featuredIds,
+    ).toEqual(['qwen4-35b-a3b', 'qwen38-27b']);
+    expect(
+      resolveLlamaCppModelLists({ ...input, totalmemBytes: 36 * 1024 ** 3 }).recommendation
+        .featuredIds,
+    ).toEqual(['qwen38-27b']);
+    // Multi-quantization host selection: Apple Silicon picks Q8_0 (64GB+), Q6_K (48GB), Q4_K_M (<=36GB or non-Apple).
+    const qwen4Quant = (host: { platform: NodeJS.Platform; arch: string; totalmemBytes: number }) =>
+      resolveLlamaCppModelLists(host).catalog.find((entry) => entry.id === 'qwen4-35b-a3b')
+        ?.variants.map((v) => v.quantization);
+    expect(qwen4Quant({ platform: 'darwin', arch: 'arm64', totalmemBytes: 64 * 1024 ** 3 })).toEqual(['Q8_0']);
+    expect(qwen4Quant({ platform: 'darwin', arch: 'arm64', totalmemBytes: 48 * 1024 ** 3 })).toEqual(['Q6_K']);
+    expect(qwen4Quant({ platform: 'darwin', arch: 'arm64', totalmemBytes: 36 * 1024 ** 3 })).toEqual(['Q4_K_M']);
+    expect(qwen4Quant({ platform: 'win32', arch: 'x64', totalmemBytes: 64 * 1024 ** 3 })).toEqual(['Q4_K_M']);
     expect(
       lists.catalog.find((entry) => entry.id === lists.recommendation.featuredIds[0])?.variants[0]
         ?.quantization,

@@ -116,7 +116,13 @@ export function registerLlamaCppHandlers(
       recommendation: { ...lists.recommendation, chip: os.cpus()[0]?.model },
     };
   });
-  handle(MAKER_INVOKE.LLAMACPP_INSTALL, () => service.install());
+  handle(MAKER_INVOKE.LLAMACPP_INSTALL, (opts) =>
+    service.install(
+      opts && typeof opts === 'object' && (opts as { force?: unknown }).force === true
+        ? { force: true }
+        : undefined,
+    ),
+  );
   handle(MAKER_INVOKE.LLAMACPP_FILES, async (repo) => {
     if (!validLlamaCppRepo(repo)) throw new Error('INVALID_MODEL');
     const result = await resolveHfRepository(repo, AbortSignal.timeout(30_000));

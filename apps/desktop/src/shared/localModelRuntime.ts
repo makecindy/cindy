@@ -73,6 +73,8 @@ export const OLLAMA_MODEL_NAME_RE = new RegExp(
   `^(?:hf\\.co\\/${OLLAMA_NAME_SEGMENT}\\/${OLLAMA_NAME_SEGMENT}|${OLLAMA_NAME_SEGMENT}(?:\\/${OLLAMA_NAME_SEGMENT})?)(?::${OLLAMA_NAME_SEGMENT})?$`,
 );
 export const MAX_CURATED_OLLAMA_MODELS = 32;
+/** Minimum Ollama daemon version required by current featured local models (e.g. Qwen4 35B A3B). */
+export const MIN_RECOMMENDED_OLLAMA_VERSION = '0.40.21';
 
 export type LocalRuntimeId = 'ollama';
 
@@ -359,6 +361,15 @@ function recommendedFromTag(
 }
 // Runtime support is client-owned and survives withdrawal from the catalog.
 export const QWEN38_CURATED_TAGS = new Set(['qwen3.8:27b', 'qwen3.8:27b-mlx', 'qwen3.8:27b-mxfp8']);
+export const QWEN4_CURATED_TAGS = new Set([
+  'qwen4:35b-a3b-nvfp4',
+  'qwen4:35b-a3b-q4_K_M',
+  'qwen4:35b-a3b',
+  'qwen4:latest',
+  'qwen4:35b-a3b-bf16',
+  'qwen4:35b-a3b-gguf-bf16',
+  'qwen4:35b-a3b-mlx-bf16',
+]);
 
 export function isOllamaModelName(value: unknown): value is string {
   return typeof value === 'string' && OLLAMA_MODEL_NAME_RE.test(value);
@@ -494,6 +505,10 @@ export function isCuratedQwen38Tag(name: string): boolean {
   return QWEN38_CURATED_TAGS.has(name);
 }
 
+export function isCuratedQwen4Tag(name: string): boolean {
+  return QWEN4_CURATED_TAGS.has(canonicalOllamaModelRef(name));
+}
+
 export function resolveCuratedCatalogSpec(remote?: unknown): LocalModelCatalog {
   return parseLocalModelCatalog(remote) ?? BUNDLED_CURATED_CATALOG;
 }
@@ -564,13 +579,15 @@ export function recommendForHost(
       ? (spec.featuredIds.map(byId).find((entry) => entry && fits(entry, memoryGb)) ?? null)
       : null;
   let reason: LocalRecommendReason = memoryGb > 0 ? 'compact' : 'unknown';
-  if (primary?.id === 'qwen38-flash-next') reason = 'high-memory';
-  if (primary?.id === 'qwen38-27b') {
-    reason = !appleSilicon
-      ? 'generic-27b'
-      : primary.libraryName === 'qwen3.8:27b-mxfp8'
-        ? 'apple-mxfp8'
-        : 'apple-mlx';
+  if (primary) {
+    if (primary.minUnifiedMemoryGb >= 192) {
+      reason = 'high-memory';
+    } else if (!appleSilicon) {
+      reason = 'generic-27b';
+    } else {
+      const packaging = detectOllamaPackaging(primary.libraryName);
+      reason = packaging === 'mxfp8' ? 'apple-mxfp8' : 'apple-mlx';
+    }
   }
   const coder = spec.featuredIds
     .map(byId)

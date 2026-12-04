@@ -6,9 +6,11 @@ import {
   canonicalOllamaModelRef,
   findCuratedOllamaModel,
   isCuratedQwen38Tag,
+  isCuratedQwen4Tag,
   isOllamaModelName,
   normalizeOllamaPullName,
   ollamaModelRefsEqual,
+  ollamaVersionGte,
   recommendForHost,
   resolveManagedOllamaAgents,
   resolveOllamaModelLists,
@@ -47,6 +49,7 @@ import { detectLocalConnectPresets } from './localConnectDetect.js';
 import { installOfficialSidecar } from './ollamaInstall.js';
 import { supportsManagedOllamaInstall } from './ollamaRelease.js';
 import { probeOllamaStatus, startOfficialOllamaApp } from './ollamaRuntime.js';
+import { findInstalledSidecarBinary, stopManagedSidecarAndWait } from './ollamaSidecar.js';
 import {
   ensureManagedOllamaProvider,
   managedOllamaRemovalGeneration,
@@ -55,6 +58,7 @@ import {
   removeManagedOllamaModel,
   toPlainRuntimeModel,
   toQwenRuntimeModel,
+  toQwen4RuntimeModel,
   upsertManagedOllamaModel,
   upsertManagedOllamaModels,
   type ManagedEnsureResult,
@@ -265,6 +269,7 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
 
   async function installRuntime(): Promise<LocalRuntimeStatus> {
     if (installInFlight) return installInFlight;
+    if (actives.size > 0) throw new PullBusyError();
     if (!supportsManagedOllamaInstall(platform, arch)) {
       throw new Error('managed ollama install is not available on this system');
     }
@@ -272,27 +277,43 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
       throw new Error('managed ollama install needs a userData directory');
     }
     const userDataDir = deps.userDataDir;
+    const hadInstalledSidecar = Boolean(findInstalledSidecarBinary(userDataDir));
     installAbort = new AbortController();
     const signal = installAbort.signal;
     const run = (async () => {
       deps.onStatus?.({
         runtime: 'ollama',
         kind: 'starting',
-        appInstalled: false,
+        appInstalled: hadInstalledSidecar,
         canInstallRuntime: true,
       });
       try {
-        await installOfficialSidecar(userDataDir, {
+        const installed = await installOfficialSidecar(userDataDir, {
           platform,
           arch,
           signal,
           onProgress: deps.onInstallProgress,
+          onBeforeSwap: () => stopManagedSidecarAndWait(),
         });
         if (signal.aborted) throw new Error('aborted');
         deps.onInstallProgress?.({ phase: 'starting', done: false });
         const next = await startOfficialOllamaApp({ ...runtimeDeps(), signal });
         if (signal.aborted) throw new Error('aborted');
         deps.onStatus?.(next);
+        if (
+          next.kind === 'ready' &&
+          !installed.alreadyCurrent &&
+          next.version &&
+          !ollamaVersionGte(next.version, installed.version)
+        ) {
+          const staleMsg = `running Ollama ${next.version} is older than installed ${installed.version}`;
+          deps.onInstallProgress?.({
+            phase: 'error',
+            done: true,
+            error: staleMsg,
+          });
+          return { ...next, kind: 'error' as const, message: staleMsg };
+        }
         if (next.kind === 'ready') {
           deps.onInstallProgress?.({ phase: 'success', version: next.version, done: true });
         } else if (!signal.aborted) {
@@ -894,9 +915,11 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
       /* show is best-effort */
     }
     const curated = findCuratedOllamaModel(name, deps.getLocalCatalog?.());
-    const model = isCuratedQwen38Tag(name)
-      ? toQwenRuntimeModel(name, contextLength)
-      : toPlainRuntimeModel(name, contextLength);
+    const model = isCuratedQwen4Tag(name)
+      ? toQwen4RuntimeModel(name, contextLength)
+      : isCuratedQwen38Tag(name)
+        ? toQwenRuntimeModel(name, contextLength)
+        : toPlainRuntimeModel(name, contextLength, capabilities);
     if (curated) model.name = curated.name;
     return {
       model,

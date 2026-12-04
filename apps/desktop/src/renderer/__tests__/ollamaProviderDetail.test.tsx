@@ -201,4 +201,20 @@ describe('Ollama download snapshot ordering', () => {
     expect(actual.managedOllamaInstallSizeHint('win32')).toBe('1.4GB');
     expect(actual.managedOllamaInstallSizeHint('darwin')).toBe('150MB');
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：OllamaProviderDetail 在本机 Ollama 低于推荐模型最低版本（0.40.21）时展示升级提醒，并在就绪/停止态下展示版本信息。
+  // - Bug／规则依据：Qwen4 要求 Ollama >= 0.40.21，旧版本拉取或启用工具调用会失败，界面须提前告知用户。
+  // - 现有覆盖缺口：原测试未覆盖版本过旧提醒与运行环境管理折叠区。
+  // - 最小失败输入：status = { kind: 'ready', appInstalled: true, version: '0.38.0' }。
+  // - tier：unit（jsdom 组件）。
+  it('shows an update notice when the running Ollama daemon is older than the recommended minimum', async () => {
+    list.mockResolvedValue({
+      ...snapshot(),
+      status: { kind: 'ready', appInstalled: true, version: '0.38.0' },
+    });
+    await mount();
+    expect(screen.getByText('settings.providers.local.updateRecommendedHint')).toBeTruthy();
+    expect(screen.getByText('Ollama 0.38.0')).toBeTruthy();
+  });
 });

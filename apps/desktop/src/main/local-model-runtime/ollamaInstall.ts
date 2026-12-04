@@ -1,5 +1,5 @@
-import { createReadStream, constants as fsConstants } from 'node:fs';
-import { access, chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { createReadStream, existsSync, constants as fsConstants } from 'node:fs';
+import { access, chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { execFile, spawn } from 'node:child_process';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
@@ -11,6 +11,7 @@ import {
   createDownloadProgressReporter,
   type DownloadOptions,
 } from '../downloader/index.js';
+import { replaceFile } from '../utils/replaceFile.js';
 
 import {
   downloadPhaseOfInstall,
@@ -285,8 +286,9 @@ export async function installOfficialSidecar(
     download?: typeof downloadOfficialAsset;
     extract?: typeof extractOfficialArchive;
     resolve?: typeof resolveOfficialSidecarAsset;
+    onBeforeSwap?: () => Promise<void>;
   } = {},
-): Promise<{ version: string; binary: string }> {
+): Promise<{ version: string; binary: string; alreadyCurrent?: boolean }> {
   const platform = opts.platform ?? process.platform;
   const arch = opts.arch ?? process.arch;
   const emit = (progress: LocalRuntimeInstallProgress) => opts.onProgress?.(progress);
@@ -323,8 +325,17 @@ export async function installOfficialSidecar(
   if (opts.signal?.aborted) throw new Error('aborted');
   version = asset.version;
   const root = ollamaRuntimeRoot(userDataDir);
+  const existing = await readSidecarManifest(userDataDir);
+  if (existing && existing.version === asset.version && existsSync(existing.binary)) {
+    return { version: existing.version, binary: existing.binary, alreadyCurrent: true };
+  }
+  const previousDir = existing
+    ? path.join(root, path.relative(root, existing.binary).split(path.sep)[0] ?? '')
+    : undefined;
   const archivePath = path.join(root, 'downloads', asset.assetName);
   const destDir = path.join(root, `v${asset.version}`);
+  const manifestPath = sidecarManifestPath(userDataDir);
+  let published = false;
   try {
     installPhase = 'downloading';
     reporter.reset('downloading', asset.sizeBytes);
@@ -342,22 +353,35 @@ export async function installOfficialSidecar(
     const extract = opts.extract ?? extractOfficialArchive;
     const binary = await extract(archivePath, destDir, platform, opts.signal);
     if (opts.signal?.aborted) throw new Error('aborted');
+    await opts.onBeforeSwap?.();
+    if (opts.signal?.aborted) throw new Error('aborted');
     const manifest: SidecarManifest = {
       version: asset.version,
       binary,
       sha256: asset.sha256,
     };
-    const manifestPath = sidecarManifestPath(userDataDir);
     await mkdir(path.dirname(manifestPath), { recursive: true });
     await writeFile(`${manifestPath}.tmp`, `${JSON.stringify(manifest)}\n`, 'utf8');
-    await rename(`${manifestPath}.tmp`, manifestPath);
-    await rm(archivePath, { force: true });
+    await replaceFile(`${manifestPath}.tmp`, manifestPath);
+    published = true;
+    await rm(archivePath, { force: true }).catch(() => {});
+    if (
+      previousDir &&
+      previousDir !== root &&
+      previousDir !== destDir &&
+      previousDir.startsWith(`${root}${path.sep}`)
+    ) {
+      await rm(previousDir, { recursive: true, force: true }).catch(() => {});
+    }
     return { version: asset.version, binary };
   } catch (error) {
     await cleanupDownload(archivePath);
-    await rm(`${archivePath}.tmp`, { force: true });
-    await rm(archivePath, { force: true });
-    await rm(destDir, { recursive: true, force: true });
+    await rm(`${archivePath}.tmp`, { force: true }).catch(() => {});
+    await rm(archivePath, { force: true }).catch(() => {});
+    await rm(`${manifestPath}.tmp`, { force: true }).catch(() => {});
+    if (!published) {
+      await rm(destDir, { recursive: true, force: true }).catch(() => {});
+    }
     throw error;
   }
 }

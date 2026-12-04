@@ -3,6 +3,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import path from 'node:path';
 
 import { OLLAMA_LOOPBACK_ORIGIN } from '../../shared/localModelRuntime.js';
+import { killProcessTree } from '../scheduler-host/proc-util.js';
 
 const MAX_WALK_DEPTH = 3;
 
@@ -71,6 +72,68 @@ export function stopManagedSidecar(): void {
   }
   sidecarChild.kill('SIGTERM');
   sidecarChild = null;
+}
+
+export async function stopManagedSidecarAndWait(timeoutMs = 3_000): Promise<void> {
+  const active = sidecarChild;
+  if (!active || active.killed || active.exitCode !== null || active.signalCode !== null) {
+    sidecarChild = null;
+    return;
+  }
+  sidecarChild = null;
+  await new Promise<void>((resolve) => {
+    const windows = process.platform === 'win32';
+    let settled = false;
+    let exited = false;
+    let treeSettled = !windows;
+    let hardKillTimer: ReturnType<typeof setTimeout> | undefined;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (hardKillTimer) clearTimeout(hardKillTimer);
+      active.off('exit', onExit);
+      resolve();
+    };
+    const maybeDone = () => {
+      if (exited && treeSettled) finish();
+    };
+    const onExit = () => {
+      exited = true;
+      maybeDone();
+    };
+    const timer = setTimeout(() => {
+      if (windows) {
+        finish();
+        return;
+      }
+      // Escalate to SIGKILL on the process tree, then wait briefly for 'exit'
+      // so the loopback port and old binary files are released before restart.
+      try {
+        killProcessTree(active.pid, active);
+      } catch {
+        try {
+          active.kill('SIGKILL');
+        } catch {
+          /* already exited */
+        }
+      }
+      hardKillTimer = setTimeout(finish, 1_500);
+    }, timeoutMs);
+    active.once('exit', onExit);
+    if (windows) {
+      killProcessTree(active.pid, active, () => {
+        treeSettled = true;
+        maybeDone();
+      });
+    } else {
+      try {
+        active.kill('SIGTERM');
+      } catch {
+        finish();
+      }
+    }
+  });
 }
 
 export function spawnManagedSidecar(

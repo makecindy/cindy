@@ -6,7 +6,12 @@ import { PI_REASONING_EFFORTS, resolvePiModelRoute, runtimeCustomProviderId } fr
 import { providerCatalogForPi, providerModelRecord, providerModelGenerationRecord } from '@cindy/model-providers';
 import type { Catalog, ModelCost, PiModelApi, PiReasoningEffort, ProviderWireProtocol } from '@cindy/model-providers';
 import { matchesManagedOllamaFingerprint } from '../../shared/localModelRuntime.js';
-import { applyQwen38NativeOverlay, shouldApplyQwen38Overlay } from '../local-model-runtime/qwenProfile.js';
+import {
+  applyQwen38NativeOverlay,
+  applyQwen4NativeOverlay,
+  shouldApplyQwen38Overlay,
+  shouldApplyQwen4Overlay,
+} from '../local-model-runtime/qwenProfile.js';
 import { hostCredentialEndpointAllowed } from './pi-provider-transport.js';
 import { withProviderAppAttribution } from './provider-app-attribution.js';
 
@@ -644,6 +649,9 @@ export function buildPiNativeProvidersFromConfigs(
           if (resolved?.maxToolCallIdLength !== undefined) {
             spec.compat = { ...spec.compat, maxToolCallIdLength: resolved.maxToolCallIdLength };
           }
+        }
+        if (managedOllama && shouldApplyQwen4Overlay(m.id)) {
+          return applyQwen4NativeOverlay(spec);
         }
         return managedOllama && shouldApplyQwen38Overlay(m.id)
           ? applyQwen38NativeOverlay(spec)

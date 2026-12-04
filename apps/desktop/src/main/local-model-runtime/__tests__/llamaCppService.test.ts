@@ -1349,4 +1349,159 @@ describe('managed llama.cpp model lifecycle', () => {
     expect((await service.snapshot()).models).toEqual([]);
     expect((await service.snapshot()).operation).toBeUndefined();
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：install({ force: true }) 负责在已安装旧版 llama.cpp 时下载并切换至最新 release（如 v1.1.1），同版本时跳过重复下载。
+  // - Bug／规则依据：此前 install() 在检测到已安装时直接返回，存量用户无法就地升级到支持 Qwen4-35B-A3B 的新版 llama-server。
+  // - 现有覆盖缺口：原测试只覆盖首次安装，未覆盖 force 升级、同版跳过与旧版本目录清理。
+  // - 最小失败输入：预置 b11178 安装目录，依次调用 install({ force: true }) 升到 v1.1.1 并再次调用验证幂等。
+  // - tier：unit（临时目录 + mock release/tar）。
+  it('upgrades an existing runtime when force is true and skips download if already current', async () => {
+    const runtimeRoot = path.join(root, 'llamacpp-runtime');
+    const oldDir = path.join(runtimeRoot, 'b11178-install-old');
+    await mkdir(oldDir, { recursive: true });
+    const binName = process.platform === 'win32' ? 'llama-server.exe' : 'llama-server';
+    await writeFile(path.join(oldDir, binName), '#!/bin/sh\n');
+    await writeFile(
+      path.join(runtimeRoot, 'current.json'),
+      JSON.stringify({ version: 'b11178', binary: path.join('b11178-install-old', binName) }),
+    );
+    const service = createLlamaCppService(root);
+    // Without force, existing installation returns immediately without resolving releases.
+    await service.install();
+    expect(mocks.release).not.toHaveBeenCalled();
+
+    // Prepare a real tiny tar archive containing llama-server so extraction runs end-to-end.
+    const archiveSource = await mkdtemp(path.join(os.tmpdir(), 'cindy-llamacpp-tar-'));
+    const archiveFile = path.join(archiveSource, 'llama-v1.1.1.tar.gz');
+    try {
+      await writeFile(path.join(archiveSource, binName), '#!/bin/sh\n');
+      execFileSync(
+        process.platform === 'win32' ? 'tar.exe' : '/usr/bin/tar',
+        ['-czf', archiveFile, '-C', archiveSource, binName],
+      );
+      const archiveBytes = await readFile(archiveFile);
+      mocks.release.mockResolvedValue({
+        version: 'v1.1.1',
+        name: 'llama-v1.1.1.tar.gz',
+        url: 'https://github.com/ggml-org/llama.cpp/releases/download/v1.1.1/llama-v1.1.1.tar.gz',
+        sha256: 'b'.repeat(64),
+        size: archiveBytes.length,
+      });
+      mocks.download.mockImplementation(async (_asset, dest) => {
+        await writeFile(dest, archiveBytes);
+      });
+
+      await service.install({ force: true });
+      expect((await service.snapshot()).version).toBe('v1.1.1');
+      expect(await readdir(runtimeRoot)).not.toContain('b11178-install-old');
+
+      // Calling force again when already on v1.1.1 must not re-download.
+      mocks.download.mockClear();
+      await service.install({ force: true });
+      expect(mocks.download).not.toHaveBeenCalled();
+    } finally {
+      await rm(archiveSource, { recursive: true, force: true });
+    }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：download() 对 Qwen4 仓库自动拉取匹配的 mmproj 视觉投影与 mtp 投机解码 sidecar，写入 model.json 并在 start() 生成的 models.ini 中写入 spec-draft-model / spec-type = draft-mtp。
+  // - Bug／规则依据：Qwen4-35B-A3B 属于多模态 + MTP 模型，只下主权重会导致视觉输入与 MTP 加速失效。
+  // - 现有覆盖缺口：既有 download/start 测试仅覆盖单 GGUF 文件，未覆盖 companion sidecar 下载、落盘与 preset 路径生成。
+  // - 最小失败输入：resolveHfRepository 返回主权重 + mmproj-BF16.gguf + mtp-Qwen4-35B-A3B-Q4_K_M.gguf，验证下载列表、model.json、models.ini 及损坏 sidecar 字段过滤。
+  // - tier：unit（临时目录 + mock HF/spawn）。
+  it('downloads Qwen4 mmproj and mtp sidecars, persists them, and writes MTP preset into models.ini', async () => {
+    const runtime = path.join(root, 'llamacpp-runtime');
+    await mkdir(runtime);
+    await writeFile(path.join(runtime, 'server'), 'stub');
+    await writeFile(
+      path.join(runtime, 'current.json'),
+      JSON.stringify({ binary: 'server', version: 'v1.1.1' }),
+    );
+    const mainFile = 'Qwen4-35B-A3B-Q4_K_M.gguf';
+    const mmprojFile = 'mmproj-BF16.gguf';
+    const mtpFile = 'mtp-Qwen4-35B-A3B-Q4_K_M.gguf';
+    mocks.resolve.mockResolvedValue({
+      revision: 'a'.repeat(40),
+      files: [{ name: mainFile, size: 100, sha256: '1'.repeat(64) }],
+      sidecars: [
+        { name: mmprojFile, size: 20, sha256: '2'.repeat(64) },
+        { name: mtpFile, size: 30, sha256: '3'.repeat(64) },
+      ],
+    });
+    const downloadedNames: string[] = [];
+    mocks.download.mockImplementation(async (_asset, dest) => {
+      downloadedNames.push(path.basename(String(dest)).replace(/\.part$/, ''));
+      await writeFile(dest, 'GGUF');
+    });
+    mocks.spawn.mockImplementation(() => {
+      const child = new EventEmitter();
+      return Object.assign(child, {
+        kill: vi.fn(() => {
+          child.emit('exit');
+          return true;
+        }),
+      });
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json({ status: 'ok' })),
+    );
+
+    let limits: Record<string, number> = {};
+    const service = createLlamaCppService(root, () => limits);
+    try {
+      await service.download({ repo: 'ggml-org/Qwen4-35B-A3B-GGUF', file: mainFile });
+      expect(downloadedNames).toEqual([mainFile, mmprojFile, mtpFile]);
+
+      const expectedId = managedModelId('ggml-org/Qwen4-35B-A3B-GGUF', mainFile);
+      const snapshot = await service.snapshot();
+      expect(snapshot.models).toEqual([
+        {
+          id: expectedId,
+          repo: 'ggml-org/Qwen4-35B-A3B-GGUF',
+          file: mainFile,
+          size: 150,
+          mmproj: mmprojFile,
+          mtp: mtpFile,
+        },
+      ]);
+
+      await service.start();
+      const ini = await readFile(path.join(runtime, 'models.ini'), 'utf8');
+      const expectedMmprojPath = path.join(runtime, 'models', expectedId, mmprojFile);
+      const expectedMtpPath = path.join(runtime, 'models', expectedId, mtpFile);
+      expect(ini).toContain(`[${expectedId}]`);
+      expect(ini).toContain('ctx-size = 262144');
+      expect(ini).not.toContain('rope-scaling = yarn');
+      expect(ini).toContain(`mmproj = ${expectedMmprojPath}`);
+      expect(ini).toContain(`spec-draft-model = ${expectedMtpPath}`);
+      expect(ini).toContain('spec-type = draft-mtp');
+      expect(ini).toContain('spec-draft-n-max = 3');
+
+      // Raising context limit to native 1M keeps MTP and does not emit YaRN scaling.
+      limits = { [`pi:cindy-local-llamacpp:${expectedId}`]: 1_000_000 };
+      await service.start(true);
+      const ini1m = await readFile(path.join(runtime, 'models.ini'), 'utf8');
+      expect(ini1m).toContain('ctx-size = 1000000');
+      expect(ini1m).not.toContain('rope-scaling = yarn');
+      expect(ini1m).toContain(`spec-draft-model = ${expectedMtpPath}`);
+
+      // Corrupt sidecar paths in model.json (traversal or invalid prefix) must be skipped on scan.
+      await writeFile(
+        path.join(runtime, 'models', expectedId, 'model.json'),
+        JSON.stringify({
+          id: expectedId,
+          repo: 'ggml-org/Qwen4-35B-A3B-GGUF',
+          file: mainFile,
+          size: 150,
+          mmproj: '../evil.gguf',
+        }),
+      );
+      expect((await service.snapshot()).models).toEqual([]);
+    } finally {
+      await service.dispose();
+    }
+  });
 });

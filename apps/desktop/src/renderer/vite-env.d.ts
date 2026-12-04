@@ -6370,7 +6370,7 @@ interface ElectronAPI {
     localModelStatus: () => Promise<import('../shared/localModelRuntime').LocalRuntimeStatus>;
     llamaCppEnsure: () => Promise<void>;
     llamaCppStatus: () => Promise<import('../shared/llamaCpp').LlamaCppSnapshot>;
-    llamaCppInstall: () => Promise<void>;
+    llamaCppInstall: (opts?: { force?: boolean }) => Promise<void>;
     llamaCppFiles: (repo: string) => Promise<import('../shared/llamaCpp').LlamaCppFile[]>;
     llamaCppDownload: (input: import('../shared/llamaCpp').LlamaCppDownloadInput) => Promise<void>;
     llamaCppStart: () => Promise<void>;

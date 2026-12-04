@@ -3986,9 +3986,12 @@
         "installDescription": "O Cindy irá instalar o llama.cpp. Descarregue um modelo e o serviço inicia-se automaticamente quando o utilizar.",
         "manualConnect": "Ligar um serviço existente",
         "manageRuntime": "Gerir serviço",
+        "updateRuntime": "Atualizar ambiente",
         "restartHint": "Após descarregar modelos ou alterar o contexto, utilize Gerir serviço para reiniciar e aplicar as alterações. O reinício interrompe a geração em curso.",
         "applyModels": "Utilizar modelos descarregados",
-        "startOnUse": "Inicia quando necessário"
+        "startOnUse": "Inicia quando necessário",
+        "updateRecommendedHint": "A versão instalada do llama.cpp {{version}} está desatualizada. Atualize para {{need}} ou superior para os modelos recomendados mais recentes.",
+        "upToDate": "llama.cpp {{version}} já está atualizado."
       },
       "catalogRecovery": {
         "pending": "As definições do modelo ainda não estão prontas. Aguarde um momento e volte a carregar os modelos.",
@@ -4932,6 +4935,7 @@
         "installConsent": "Cindy irá descarregar o ambiente de execução oficial Ollama (cerca de {{size}}) para a pasta de dados do Cindy e iniciá-lo. Não será adicionado à pasta de aplicações do sistema. O Ollama é software de terceiros gratuito e de código aberto.",
         "installCancel": "Cancelar instalação",
         "installFailed": "Não foi possível instalar o Ollama",
+        "updateRecommendedHint": "O Ollama {{version}} é mais antigo do que os modelos recomendados mais recentes exigem ({{need}}+). Atualize o Ollama antes de transferir.",
         "installPhase": {
           "error": "Falha na instalação"
         },
