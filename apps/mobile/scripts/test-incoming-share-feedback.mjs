@@ -64,7 +64,8 @@ enum ShareType: String { case text, url, image, audio, video, file }
 struct SharePayload { let type: ShareType; let value: String; let mimeType: String; let metadata: String? }
 class NSItemProvider {
   let payload: SharePayload?
-  init(_ payload: SharePayload?) { self.payload = payload }
+  let auxiliary: Bool
+  init(_ payload: SharePayload?, auxiliary: Bool = false) { self.payload = payload; self.auxiliary = auxiliary }
 }
 class NSExtensionItem {
   var attachments: [NSItemProvider]?
@@ -104,22 +105,43 @@ class TestQueue {
   func flush() { let jobs = callbacks; callbacks = []; jobs.forEach { $0() } }
   func expire() { let jobs = deadlines; deadlines = []; jobs.forEach { $0() } }
 }
-enum DispatchQueue { static let main = TestQueue() }
+enum QoS { case userInitiated }
+enum DispatchQueue {
+  static let main = TestQueue()
+  static let background = TestQueue()
+  static func global(qos: QoS) -> TestQueue { background }
+}
+enum IncomingShareSlot {
+  static var snapshot: Data?
+  static var fail = false
+  static func withDefaults<T>(group: String, _ action: (()) throws -> T) rethrows -> T {
+    try action(())
+  }
+  static func clear(_ expected: Data, from: Void) throws -> Bool {
+    if fail { throw CocoaError(.fileWriteUnknown) }
+    guard snapshot == expected else { return false }
+    snapshot = nil
+    return true
+  }
+}
 class Context {
   var completions = 0
   func completeRequest(returningItems: [String]?, completionHandler: (() -> Void)?) { completions += 1 }
 }
 class ShareIntoViewController: UIResponder {
   let hostAppScheme = "cindy"
+  let appGroupId = "group.test"
   var shareClosed = false
   var openResultHandled = false
-  var clearSavedCalls = 0
+  var cancellingShare = false
+  var savedSnapshot: Data?
+  var savedPayloads: [SharePayload] = []
   var extensionContext: Context? = Context()
   var alerts: [UIAlertController] = []
   func present(_ alert: UIAlertController, animated: Bool) { alerts.append(alert) }
   func shareString(_ key: String) -> String { key }
   func parseProvider(_ provider: NSItemProvider) async -> SharePayload? { provider.payload }
-  func clearSavedShareSnapshot() { clearSavedCalls += 1 }
+  nonisolated func isAuxiliaryUnsupportedProvider(_ provider: NSItemProvider) -> Bool { provider.auxiliary }
   ${method("nonisolated private func cleanupSharedPayloads").replace("private func", "func")}
   ${method("nonisolated private func processInputItems").replace("private func", "func")}
   ${method("func openParentApp()")}
@@ -165,11 +187,27 @@ do {
   let (waiting, _) = make(); DispatchQueue.main.expire()
   check(waiting.alerts.count == 1 && waiting.extensionContext!.completions == 0)
 }
-// Cancel is terminal, clears any already-written snapshot, and ignores timeout/late reply.
+// Integration (#15369): execute generated cancellation with a saved snapshot and deferred
+// App Group access. A late app-open callback cannot close, and a failed clear can be retried.
 do {
-  let (controller, app) = make(); controller.didSelectCancel()
-  app.reply!(false); DispatchQueue.main.flush(); DispatchQueue.main.expire()
-  check(controller.clearSavedCalls == 1 && controller.alerts.isEmpty && controller.extensionContext!.completions == 1)
+  let (controller, app) = make()
+  let snapshot = Data([1])
+  controller.savedSnapshot = snapshot
+  IncomingShareSlot.snapshot = snapshot
+  IncomingShareSlot.fail = true
+  controller.didSelectCancel()
+  controller.didSelectCancel()
+  app.reply!(true); DispatchQueue.main.flush(); DispatchQueue.main.expire()
+  check(DispatchQueue.background.callbacks.count == 1 && controller.extensionContext!.completions == 0)
+  DispatchQueue.background.flush(); DispatchQueue.main.flush()
+  check(controller.savedSnapshot == snapshot && IncomingShareSlot.snapshot == snapshot)
+  check(controller.extensionContext!.completions == 0)
+
+  IncomingShareSlot.fail = false
+  controller.didSelectCancel()
+  DispatchQueue.background.flush(); DispatchQueue.main.flush()
+  check(IncomingShareSlot.snapshot == nil && controller.savedSnapshot == nil)
+  check(controller.alerts.isEmpty && controller.extensionContext!.completions == 1)
 }
 // Reception failure uses its own message, and does not close until Done.
 do {
@@ -208,6 +246,11 @@ Task.detached {
   check(duplicate.count == 1)
   let standalone = await controller.processInputItems([NSExtensionItem([], "selection")])
   check(standalone.count == 1 && standalone[0].value == "selection")
+  // Auxiliary private providers alongside a real payload are ignored instead of aborting the share.
+  let withAuxiliary = await controller.processInputItems([
+    NSExtensionItem([NSItemProvider(text), NSItemProvider(nil, auxiliary: true)]),
+  ])
+  check(withAuxiliary.count == 1 && withAuxiliary[0].value == text.value)
   // Verify cancel / save-failure cleanup removes owned copies but never touches text payloads.
   let cancelledCopy = root.appendingPathComponent("cindy-share-" + UUID().uuidString).appendingPathComponent("cancelled.pdf")
   try! FileManager.default.createDirectory(at: cancelledCopy.deletingLastPathComponent(), withIntermediateDirectories: true)

@@ -19,8 +19,11 @@ let root: Root;
 const appendText = vi.fn(), enqueueUploads = vi.fn(), onError = vi.fn();
 const link: ResolvedSharePayload = { value: 'https://example.com', shareType: 'url', contentUri: 'https://example.com', contentType: 'website', contentMimeType: 'text/uri-list', originalName: 'example.com', contentSize: null };
 const file: ResolvedSharePayload = { value: 'file:///share/report.pdf', shareType: 'file', contentUri: 'file:///share/report.pdf', contentType: 'file', contentMimeType: 'application/pdf', originalName: 'report.pdf', contentSize: 20 };
-function Composer({ destination = 'chosen', ready = true, count = 0 }: { destination?: string | readonly string[]; ready?: boolean; count?: number }) {
-  useIncomingShareComposer({ destination, ready, attachmentCount: count, appendText, enqueueUploads, onError, getPendingUploadCount: () => 0 });
+function Composer({ destination = 'chosen', ready = true, count = 0, attachmentsSupported, deviceSelection }: {
+  destination?: string | readonly string[]; ready?: boolean; count?: number; attachmentsSupported?: boolean;
+  deviceSelection?: Parameters<typeof useIncomingShareComposer>[0]['deviceSelection'];
+}) {
+  useIncomingShareComposer({ destination, ready, attachmentsSupported, deviceSelection, attachmentCount: count, appendText, enqueueUploads, onError, getPendingUploadCount: () => 0 });
   return null;
 }
 beforeEach(() => {
@@ -45,6 +48,28 @@ it('waits for the chosen focused composer to hydrate, then appends text and uplo
   act(() => root.render(<Composer />));
   expect(ack).toHaveBeenCalledOnce();
 });
+it('switches the reused new-task composer before consuming an explicitly targeted share', () => {
+  const acknowledge = vi.fn();
+  const batch = stageIncomingShareBatch([link, file], acknowledge)!;
+  const destinationDevice = { deviceId: 'computer-b', name: 'Computer B' };
+  selectIncomingShareDestination(batch.id, 'new', destinationDevice);
+  const selectDevice = vi.fn();
+  act(() => root.render(<Composer destination="new" ready={false} deviceSelection={{ selectedId: 'computer-a', select: selectDevice }} />));
+  expect(selectDevice).not.toHaveBeenCalled();
+
+  act(() => root.render(<Composer destination="new" deviceSelection={{ selectedId: 'computer-a', select: selectDevice }} />));
+  expect(selectDevice).toHaveBeenCalledExactlyOnceWith(destinationDevice);
+  expect(acknowledge).not.toHaveBeenCalled();
+  expect(appendText).not.toHaveBeenCalled();
+  expect(enqueueUploads).not.toHaveBeenCalled();
+
+  act(() => root.render(<Composer destination="new" deviceSelection={{ selectedId: 'computer-b', select: selectDevice }} />));
+  expect(selectDevice).toHaveBeenCalledOnce();
+  expect(acknowledge).toHaveBeenCalledOnce();
+  expect(appendText).toHaveBeenCalledExactlyOnceWith(link.value);
+  expect(enqueueUploads).toHaveBeenCalledOnce();
+});
+
 it('keeps every file pending when the destination tray is full', () => {
   const ack = share();
   act(() => root.render(<Composer count={20} />));
@@ -53,14 +78,23 @@ it('keeps every file pending when the destination tray is full', () => {
   act(() => root.render(<Composer count={19} />));
   expect(ack).toHaveBeenCalledOnce(); expect(enqueueUploads).toHaveBeenCalledOnce();
 });
-it('does not expose unacknowledged content, and retries when the composer refocuses', () => {
-  const ack = share(vi.fn().mockImplementationOnce(() => { throw new Error('disk'); }));
+it('retries a transient acknowledgement failure once automatically before reporting an error', () => {
+  const ack = share(vi.fn().mockImplementationOnce(() => { throw new Error('EWOULDBLOCK'); }));
+  act(() => root.render(<Composer />));
+  expect(ack).toHaveBeenCalledTimes(2);
+  expect(appendText).toHaveBeenCalledExactlyOnceWith(link.value);
+  expect(onError).toHaveBeenCalledWith(null);
+});
+it('does not expose unacknowledged content after repeated failure, and retries when the composer refocuses', () => {
+  const ack = share(vi.fn()
+    .mockImplementationOnce(() => { throw new Error('disk'); })
+    .mockImplementationOnce(() => { throw new Error('disk'); }));
   act(() => root.render(<Composer />));
   expect(appendText).not.toHaveBeenCalled();
   expect(onError).toHaveBeenCalledWith('composer.upload.shareReceiveFailed');
   h.focused = false; act(() => root.render(<Composer />));
   h.focused = true; act(() => root.render(<Composer />));
-  expect(appendText).toHaveBeenCalledOnce(); expect(ack).toHaveBeenCalledTimes(2);
+  expect(appendText).toHaveBeenCalledOnce(); expect(ack).toHaveBeenCalledTimes(3);
 });
 it('never hands a previous account share to the current composer', () => {
   share(); setMobileAuthOwner('b');
@@ -78,7 +112,8 @@ it('receives a native text-only share as text instead of a fictitious file', () 
 });
 
 it('cancels an unclaimed share so sharing the same text again can open a fresh chooser', () => {
-  const ack = share();
+  const ack = vi.fn();
+  stageIncomingShareBatch([link, file], ack);
   expect(discardIncomingShareBatch(incomingShareBatchId([link, file]))).toBe(true);
   act(() => root.render(<Composer />));
   expect(ack).toHaveBeenCalledOnce(); expect(appendText).not.toHaveBeenCalled();
@@ -134,31 +169,80 @@ it('does not re-run the intake effect when re-rendered with an equivalent fresh 
   expect(onError).toHaveBeenCalledTimes(1);
 });
 
-// 入口/结果：真实 useIncomingShareComposer 在同步清槽遇到锁竞争时经 acknowledgeAsync 重试落地；
-// 依据：非阻塞 clearSnapshot 偶发 EWOULDBLOCK 曾导致用户转发直接报失败；
-// 缺口：原测试无 acknowledgeAsync 路径；最小反例：sync ack 抛错但 acknowledgeAsync 成功时须正常写入正文且不报错。
-it('retries transient sync acknowledgement failure via acknowledgeAsync before reporting error', async () => {
-  const syncAck = vi.fn(() => { throw new Error('INCOMING_SHARE_ACK_FAILED'); });
-  const asyncAck = vi.fn(async () => undefined);
-  const batch = stageIncomingShareBatch([link], syncAck, 'async-retry', { acknowledgeAsync: asyncAck })!;
-  selectIncomingShareDestination(batch.id, 'chosen');
-  await act(async () => { root.render(<Composer />); });
-  expect(syncAck).toHaveBeenCalledOnce();
-  expect(asyncAck).toHaveBeenCalledOnce();
+it('retains file batches when a target composer does not support attachments, while still delivering text-only shares', () => {
+  const fileAck = share();
+  act(() => root.render(<Composer destination="chosen" attachmentsSupported={false} />));
+  expect(fileAck).not.toHaveBeenCalled();
+  expect(enqueueUploads).not.toHaveBeenCalled();
+  expect(onError).toHaveBeenCalledWith('composer.upload.noFileRead');
+
+  __resetIncomingShareForTest();
+  vi.clearAllMocks();
+  const textAck = vi.fn();
+  const textBatch = stageIncomingShareBatch([link], textAck, 'text-only')!;
+  selectIncomingShareDestination(textBatch.id, 'chosen');
+  act(() => root.render(<Composer destination="chosen" attachmentsSupported={false} />));
+  expect(textAck).toHaveBeenCalledOnce();
   expect(appendText).toHaveBeenCalledExactlyOnceWith(link.value);
-  expect(onError).toHaveBeenCalledWith(null);
 });
 
-// 入口/结果：真实 useIncomingShareComposer 卸载未就绪目标页时丢弃已指派批次；
-// 依据：用户退出未就绪/离线目标页后，若批次滞留原生槽位，下次冷启动会反复弹选择页；
-// 缺口：原测试未断言卸载清理；最小反例：ready=false 卸载后须调用 discard 并清出信箱。
-it('discards an unconsumed assigned batch when the destination screen unmounts', () => {
+// 入口/结果：useIncomingShareComposer 异步清槽等待与退出/切会话放弃；
+// 依据：#15369 审查（Greptile P1 混入编辑/放弃重弹、Codex P1 抽屉原位切换串会话）；
+// 缺口：原测试未覆盖异步清槽期间进入编辑态/超容量/原位切换会话或卸载；
+// 最小反例：异步清槽完成后 ready=false 不得交付；原位从 task-a 切到 task-b 或卸载时必须放弃未领取批次；tier: unit。
+it('re-validates ready state after async lock-wait acknowledgement and abandons unclaimed batches on switch or unmount', async () => {
+  let resolveAsync!: () => void;
+  const ackSync = vi.fn(() => { throw new Error('EWOULDBLOCK'); });
+  const ackAsync = vi.fn(() => new Promise<void>((resolve) => { resolveAsync = resolve; }));
   const discard = vi.fn();
-  const batch = stageIncomingShareBatch([link], vi.fn(), 'abandoned-1', { discard, hasNativeId: true })!;
-  selectIncomingShareDestination(batch.id, 'chosen');
-  act(() => root.render(<Composer ready={false} />));
-  expect(discard).not.toHaveBeenCalled();
+  const batch = stageIncomingShareBatch([link], ackSync, 'async-lock', {
+    acknowledgeAsync: ackAsync,
+    discard,
+    hasNativeId: true,
+  })!;
+  selectIncomingShareDestination(batch.id, 'task-a');
+
+  act(() => root.render(<Composer destination="task-a" ready={true} />));
+  expect(ackSync).toHaveBeenCalledTimes(2);
+  expect(ackAsync).toHaveBeenCalledOnce();
+  expect(onError).not.toHaveBeenCalled();
+
+  // User enters edit mode before async clear finishes: resolving must NOT deliver while ready=false.
+  act(() => root.render(<Composer destination="task-a" ready={false} />));
+  await act(async () => { resolveAsync(); await Promise.resolve(); });
+  expect(appendText).not.toHaveBeenCalled();
+
+  // Exiting edit mode delivers cleanly without re-calling native clear.
+  act(() => root.render(<Composer destination="task-a" ready={true} />));
+  expect(appendText).toHaveBeenCalledExactlyOnceWith(link.value);
+  expect(ackSync).toHaveBeenCalledTimes(2);
+
+  // In-place drawer switch from task-a to task-b while async prepare is in flight abandons task-a's batch.
+  onError.mockClear();
+  let rejectSecond!: (err: Error) => void;
+  const discardSecond = vi.fn();
+  act(() => {
+    const second = stageIncomingShareBatch([link], vi.fn(() => { throw new Error('EWOULDBLOCK'); }), 'async-switch', {
+      acknowledgeAsync: vi.fn(() => new Promise<void>((_resolve, reject) => { rejectSecond = reject; })),
+      discard: discardSecond,
+      hasNativeId: true,
+    })!;
+    selectIncomingShareDestination(second.id, 'task-a');
+  });
+  act(() => root.render(<Composer destination="task-a" ready={true} />));
+  act(() => root.render(<Composer destination="task-b" ready={true} />));
+  expect(discardSecond).toHaveBeenCalledOnce();
+  await act(async () => { rejectSecond(new Error('late failure')); await Promise.resolve(); });
+  expect(onError).not.toHaveBeenCalled();
+
+  // Unmounting while unclaimed abandons the assigned batch so it never resurfaces on next cold start.
+  const discardThird = vi.fn();
+  act(() => {
+    const third = stageIncomingShareBatch([link], vi.fn(), 'unmount-abandon', { discard: discardThird, hasNativeId: true })!;
+    selectIncomingShareDestination(third.id, 'task-c');
+  });
+  act(() => root.render(<Composer destination="task-c" ready={false} />));
   act(() => root.unmount());
+  expect(discardThird).toHaveBeenCalledOnce();
   root = createRoot(document.createElement('div'));
-  expect(discard).toHaveBeenCalledOnce();
 });

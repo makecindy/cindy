@@ -30,12 +30,11 @@ const fs = vi.hoisted(() => {
 vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: () => native }));
 vi.mock('expo-file-system', () => ({ Directory: fs.Directory }));
 import {
-  INCOMING_SHARE_SNAPSHOT_TTL_MS,
   getShareContainerUri,
   getSharedPayloads,
   getSharedPayloadsAsync,
-  getSharedPayloadId,
   getSharedPayloadCreatedAt,
+  getSharedPayloadId,
   clearSharedPayloads,
   clearSharedPayloadsAsync,
   discardSharedPayloads,
@@ -265,43 +264,46 @@ it('returns only valid file:// share container URIs from the native module', () 
   expect(getShareContainerUri()).toBeNull();
 });
 
-// 入口/结果：真实 getSharedPayloads 自愈损坏 JSON / 非法 schema 快照；依据：坏快照抛错会导致每次打开 Cindy 反复失败且卡死冷启动恢复；
-// 缺口：原测试未覆盖坏快照输入；最小反例：非法 JSON 或缺 payloads 字段时须丢弃并返回空数组。
-it.each(['{broken json', JSON.stringify({ version: 2, id: 'bad' })])('self-heals corrupt snapshot %s instead of looping forever', (corrupt) => {
-  native.readSnapshot.mockReturnValueOnce(corrupt);
-  expect(getSharedPayloads()).toEqual([]);
-  expect(native.discardSnapshot).toHaveBeenCalledExactlyOnceWith(corrupt);
-});
-
-// 入口/结果：真实 getSharedPayloads 按 createdAt 丢弃超期快照；依据：分享失败后残留在原生槽位的内容不得跨小时反复弹出；
-// 缺口：原测试无 createdAt 过期用例；最小反例：createdAt 早于 30 分钟的快照须丢弃返回空，未超期快照正常返回。
-it('discards snapshots older than INCOMING_SHARE_SNAPSHOT_TTL_MS and keeps fresh ones', () => {
-  const freshCreatedAt = Date.now() - 1000;
-  const fresh = JSON.stringify({ version: 1, id: 'fresh-1', createdAt: freshCreatedAt, payloads: [{ type: 'text', value: 'fresh' }] });
-  native.readSnapshot.mockReturnValueOnce(fresh);
-  const freshPayloads = getSharedPayloads();
-  expect(freshPayloads).toHaveLength(1);
-  expect(getSharedPayloadCreatedAt(freshPayloads)).toBe(freshCreatedAt);
-
-  const expired = JSON.stringify({
-    version: 1,
-    id: 'expired-1',
-    createdAt: Date.now() - INCOMING_SHARE_SNAPSHOT_TTL_MS - 1000,
-    payloads: [{ type: 'text', value: 'stale' }],
-  });
-  native.readSnapshot.mockReturnValueOnce(expired);
-  expect(getSharedPayloads()).toEqual([]);
-  expect(native.discardSnapshot).toHaveBeenCalledWith(expired);
-});
-
-// 入口/结果：真实 clearSharedPayloadsAsync 走原生等待锁清理；依据：同步非阻塞清槽在锁竞争时误报接收失败；
-// 缺口：原测试仅覆盖同步 clearSharedPayloads；最小反例：clearSnapshotAsync 返回 true 时不触发同步 clearSnapshot。
-it('acknowledges via clearSnapshotAsync when supported by the native module', async () => {
-  const rawSnapshot = JSON.stringify({ version: 1, id: 'async-1', payloads: [{ type: 'text', value: 'hi' }] });
-  native.readSnapshot.mockReturnValueOnce(rawSnapshot);
-  native.clearSnapshotAsync.mockResolvedValueOnce(true);
-  const payloads = getSharedPayloads();
-  await clearSharedPayloadsAsync(payloads);
-  expect(native.clearSnapshotAsync).toHaveBeenCalledExactlyOnceWith(rawSnapshot);
+it('rejects acknowledgement or discard of a non-empty array with no captured native snapshot', () => {
+  const uncaptured = [{ shareType: 'text' as const, value: 'not read from native' }];
+  expect(() => clearSharedPayloads(uncaptured)).toThrow('INCOMING_SHARE_ACK_FAILED');
+  expect(() => discardSharedPayloads(uncaptured)).toThrow('INCOMING_SHARE_ACK_FAILED');
   expect(native.clearSnapshot).not.toHaveBeenCalled();
+  expect(native.discardSnapshot).not.toHaveBeenCalled();
+});
+
+// 入口/结果：getSharedPayloads / getSharedPayloadCreatedAt / clearSharedPayloadsAsync / discardSharedPayloads；
+// 依据：#15369 损坏快照曾永久抛错阻断恢复、锁竞争超过 150ms 无异步等待退路；
+// 缺口：原测试未覆盖损坏 JSON/schema 自愈、createdAt 解析与异步清槽/丢弃回退；
+// 最小反例：非法 JSON/schema 被丢弃返回 []，同步 discard 失败后自动触发 discardSnapshotAsync；tier: unit。
+it('self-heals corrupt snapshots, reads createdAt, and supports async lock-waiting clear/discard', async () => {
+  native.readSnapshot.mockReturnValueOnce('{broken-json');
+  expect(getSharedPayloads()).toEqual([]);
+  expect(native.discardSnapshot).toHaveBeenCalledExactlyOnceWith('{broken-json');
+
+  const badSchema = JSON.stringify({ version: 2, payloads: [] });
+  native.readSnapshot.mockReturnValueOnce(badSchema);
+  expect(getSharedPayloads()).toEqual([]);
+  expect(native.discardSnapshot).toHaveBeenCalledWith(badSchema);
+
+  const createdAt = 1_796_000_000_000;
+  const snapshot = JSON.stringify({
+    version: 1,
+    id: 'share-async',
+    createdAt,
+    payloads: [{ type: 'text', value: 'hello' }, { bad: true }],
+  });
+  native.readSnapshot.mockReturnValueOnce(snapshot);
+  const payloads = getSharedPayloads();
+  expect(payloads).toEqual([{ shareType: 'text', value: 'hello', mimeType: undefined }]);
+  expect(getSharedPayloadCreatedAt(payloads)).toBe(createdAt);
+
+  native.clearSnapshotAsync.mockResolvedValueOnce(true);
+  await clearSharedPayloadsAsync(payloads);
+  expect(native.clearSnapshotAsync).toHaveBeenCalledExactlyOnceWith(snapshot);
+
+  native.discardSnapshot.mockImplementationOnce(() => { throw new Error('EWOULDBLOCK'); });
+  native.discardSnapshotAsync.mockResolvedValueOnce(true);
+  expect(() => discardSharedPayloads(payloads)).toThrow('EWOULDBLOCK');
+  expect(native.discardSnapshotAsync).toHaveBeenCalledExactlyOnceWith(snapshot);
 });

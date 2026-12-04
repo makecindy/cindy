@@ -15,7 +15,7 @@ function patchShareFeedback(source) {
   };
   replace(
     "  private var shareStarted = false",
-    "  private var shareStarted = false\n  private var shareClosed = false\n  private var openResultHandled = false\n  private var savedSnapshot: Data? = nil\n  private var savedPayloads: [SharePayload] = []",
+    "  private var shareStarted = false\n  private var shareClosed = false\n  private var openResultHandled = false\n  private var cancellingShare = false\n  private var savedSnapshot: Data? = nil\n  private var savedPayloads: [SharePayload] = []",
   );
   // Alerts need a presenter that is already on screen (including very fast failures).
   replace("viewWillAppear", "viewDidAppear", 3);
@@ -74,22 +74,38 @@ function patchShareFeedback(source) {
   replace(
     "  private func close() {",
     `  func didSelectCancel() {
-    clearSavedShareSnapshot()
-    close()
-  }
+    guard !shareClosed, !cancellingShare else { return }
+    guard let snapshot = savedSnapshot else {
+      close()
+      return
+    }
 
-  private func clearSavedShareSnapshot() {
-    let snapshot = savedSnapshot
-    let payloads = savedPayloads
-    savedSnapshot = nil
-    savedPayloads = []
-    if let snapshot {
-      _ = try? IncomingShareSlot.withDefaults(group: appGroupId, wait: false) { defaults in
-        try IncomingShareSlot.clear(snapshot, from: defaults)
+    cancellingShare = true
+    openResultHandled = true
+    let group = appGroupId
+    let finish: (Result<Bool, Error>) -> Void = { [weak self] result in
+      guard let self else { return }
+      self.cancellingShare = false
+      switch result {
+      case .success(let cleared):
+        // If the app already claimed the snapshot, it owns the copied files.
+        if cleared { self.cleanupSharedPayloads(self.savedPayloads) }
+        self.savedSnapshot = nil
+        self.savedPayloads = []
+        self.close()
+      case .failure:
+        // Keep the snapshot and Cancel action available if the App Group
+        // is unavailable. Lock contention with the app waits off-main below.
+        NSLog("[CindyShare] could not cancel saved share")
       }
     }
-    if !payloads.isEmpty {
-      cleanupSharedPayloads(payloads)
+    DispatchQueue.global(qos: .userInitiated).async {
+      let result = Result {
+        try IncomingShareSlot.withDefaults(group: group) { defaults in
+          try IncomingShareSlot.clear(snapshot, from: defaults)
+        }
+      }
+      DispatchQueue.main.async { finish(result) }
     }
   }
 

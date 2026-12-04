@@ -23,7 +23,10 @@ export function IncomingShareBridge() {
   const router = useRouter();
   const segments = useSegments();
   const batch = useIncomingShareBatch();
-  const presentedBatchIds = useRef(new Set<string>());
+  // Each staged batch owns a fresh stageToken even if a legacy binary repeats
+  // identical content; removing an item or restoring auth keeps that token.
+  const presentedTokens = useRef(new WeakSet<object>());
+  const presentedIds = useRef(new Set<string>());
   useEffect(() => {
     if (Platform.OS !== 'ios' && Platform.OS !== 'android') { resolveResumeSource('share', false); return; }
     let active = true;
@@ -92,23 +95,27 @@ export function IncomingShareBridge() {
   }, []);
 
   useEffect(() => {
-    if (!batch) return;
+    if (!batch) {
+      presentedIds.current.clear();
+      return;
+    }
     resolveResumeSource('share', true);
+    const alreadyPresented = batch.stageToken
+      ? presentedTokens.current.has(batch.stageToken)
+      : presentedIds.current.has(batch.id);
     if (
       !auth.initialized
       || !auth.isAuthenticated
       || segments[0] === '(auth)'
+      || segments[0] === 'add-account'
       || !!batch.destination
-      || presentedBatchIds.current.has(batch.id)
+      || alreadyPresented
     ) {
       return;
     }
-    if (segments.join('/') === 'incoming-share') {
-      presentedBatchIds.current.add(batch.id);
-      return;
-    }
-    presentedBatchIds.current.add(batch.id);
-    router.navigate('/incoming-share');
+    if (batch.stageToken) presentedTokens.current.add(batch.stageToken);
+    else presentedIds.current.add(batch.id);
+    if (segments.join('/') !== 'incoming-share') router.navigate('/incoming-share');
   }, [auth.initialized, auth.isAuthenticated, batch, router, segments]);
 
   return null;

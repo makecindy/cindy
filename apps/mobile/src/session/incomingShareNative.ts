@@ -3,9 +3,6 @@ import { Directory } from 'expo-file-system';
 import type { SharePayload } from 'expo-sharing';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 
-/** Abandon unconsumed native shares older than 30 minutes so stale/failed calls never haunt later launches. */
-export const INCOMING_SHARE_SNAPSHOT_TTL_MS = 30 * 60 * 1000;
-
 const native = requireOptionalNativeModule<{
   readSnapshot(): string | null;
   readSnapshotAsync?(): Promise<string | null>;
@@ -38,6 +35,17 @@ export function getSharedPayloadCreatedAt(payloads: SharePayload[]): number | un
 }
 let rejectedSnapshot: string | null = null;
 
+function describeNativeError(error: unknown): string {
+  if (error && typeof error === 'object') {
+    const code = 'code' in error && typeof (error as { code?: unknown }).code === 'string'
+      ? (error as { code: string }).code : '';
+    const name = 'name' in error && typeof (error as { name?: unknown }).name === 'string'
+      ? (error as { name: string }).name : '';
+    if (code || name) return [name, code].filter(Boolean).join(':');
+  }
+  return 'unknown';
+}
+
 function bestEffortDiscardRawSnapshot(snapshot: string): void {
   rejectedSnapshot = snapshot;
   try {
@@ -64,24 +72,13 @@ function bestEffortDiscardRawSnapshot(snapshot: string): void {
   }
 }
 
-function bestEffortDeleteExpiredCopies(payloads: readonly SharePayload[]): void {
-  const uris = payloads
-    .filter((payload) => payload.shareType !== 'text' && payload.shareType !== 'url')
-    .map((payload) => payload.value)
-    .filter((uri) => uri.startsWith('file://'));
-  if (uris.length === 0) return;
-  void import('expo-file-system/legacy').then((FileSystem) => Promise.all(
-    [...new Set(uris)].map((uri) => FileSystem.deleteAsync(
-      uri.match(/^(file:\/\/.*\/cindy-share-[\da-f-]{36})\/[^/]+$/i)?.[1] ?? uri,
-      { idempotent: true },
-    ).catch(() => undefined)),
-  )).catch(() => undefined);
-}
-
 /** Account-boundary or user-cancel discard persists an exact tombstone before App Group I/O. */
 export function discardSharedPayloads(expected: SharePayload[]): void {
   const snapshot = snapshots.get(expected);
-  if (snapshot === undefined) return;
+  if (snapshot === undefined) {
+    if (expected.length === 0) return;
+    throw new Error('INCOMING_SHARE_ACK_FAILED');
+  }
   rejectedSnapshot = snapshot;
   if (native?.discardSnapshot) {
     try {
@@ -145,7 +142,7 @@ export async function getSharedPayloadsAsync(): Promise<SharePayload[]> {
   return parseSnapshot(native?.readSnapshotAsync ? await native.readSnapshotAsync() : native?.readSnapshot());
 }
 
-function parseSnapshot(snapshot: string | null | undefined, now = Date.now()): SharePayload[] {
+function parseSnapshot(snapshot: string | null | undefined): SharePayload[] {
   if (!snapshot) { rejectedSnapshot = null; return []; }
   if (snapshot === rejectedSnapshot) {
     // Fence before filtering deleted files: surviving text is still old content.
@@ -183,19 +180,13 @@ function parseSnapshot(snapshot: string | null | undefined, now = Date.now()): S
   const createdAt = envelope && typeof envelope.createdAt === 'number' && Number.isFinite(envelope.createdAt)
     ? envelope.createdAt
     : undefined;
-  if (createdAt !== undefined && now - createdAt > INCOMING_SHARE_SNAPSHOT_TTL_MS) {
-    mobileDebugLog('info', 'files', 'Discarding expired incoming share snapshot');
-    bestEffortDeleteExpiredCopies(raw);
-    bestEffortDiscardRawSnapshot(snapshot);
-    return [];
-  }
   const payloads = raw.filter((payload) => payload.shareType === 'text' || payload.shareType === 'url' || !isMissingShareCopy(payload.value));
   snapshots.set(payloads, snapshot);
   if (!legacy && envelope) {
     shareIds.set(payloads, envelope.id as string);
     if (createdAt !== undefined) shareCreatedAt.set(payloads, createdAt);
   }
-  if (raw.length > 0 && payloads.length === 0) {
+  if ((rawItems.length > 0 || raw.length > 0) && payloads.length === 0) {
     // Do not navigate to an empty draft, even when native acknowledgement fails.
     // The next foreground/start checks again without retaining a JS-only tombstone.
     try { clearSharedPayloads(payloads); } catch { /* Diagnosed by the adapter below. */ }
@@ -205,13 +196,16 @@ function parseSnapshot(snapshot: string | null | undefined, now = Date.now()): S
 
 export function clearSharedPayloads(expected: SharePayload[]): void {
   const snapshot = snapshots.get(expected);
-  if (snapshot === undefined) return;
+  if (snapshot === undefined) {
+    if (expected.length === 0) return;
+    throw new Error('INCOMING_SHARE_ACK_FAILED');
+  }
   try {
     if (native?.clearSnapshot(snapshot)) return;
     // False normally means a newer share replaced this one. Never clear it.
     if (native?.readSnapshot() !== snapshot) return;
-  } catch {
-    mobileDebugLog('warn', 'files', 'Incoming share acknowledgement failed');
+  } catch (error) {
+    mobileDebugLog('warn', 'files', `Incoming share acknowledgement failed (${describeNativeError(error)})`);
   }
   // Never hand off an unacknowledged batch or mutate individual copies: a partial
   // filesystem fallback could hide unclaimed files after a failed rollback.
@@ -221,14 +215,17 @@ export function clearSharedPayloads(expected: SharePayload[]): void {
 /** Async acknowledgement waits on the cross-process lock off the JS thread, avoiding transient EWOULDBLOCK. */
 export async function clearSharedPayloadsAsync(expected: SharePayload[]): Promise<void> {
   const snapshot = snapshots.get(expected);
-  if (snapshot === undefined) return;
+  if (snapshot === undefined) {
+    if (expected.length === 0) return;
+    throw new Error('INCOMING_SHARE_ACK_FAILED');
+  }
   if (native?.clearSnapshotAsync) {
     try {
       if (await native.clearSnapshotAsync(snapshot)) return;
       const current = native.readSnapshotAsync ? await native.readSnapshotAsync() : native.readSnapshot();
       if (current !== snapshot) return;
-    } catch {
-      mobileDebugLog('warn', 'files', 'Incoming share async acknowledgement failed');
+    } catch (error) {
+      mobileDebugLog('warn', 'files', `Incoming share async acknowledgement failed (${describeNativeError(error)})`);
     }
     throw new Error('INCOMING_SHARE_ACK_FAILED');
   }

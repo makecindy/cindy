@@ -166,6 +166,16 @@ export function createPluginTaskStore(db: DbClient): PluginTaskStore {
         .select()
         .from(table)
         .where(and(eq(table.operation, 'send'), eq(table.targetId, taskId))),
+    findRemoteFollowUp: async (targetId, deliveryKey) => {
+      // A follow-up's target always has its original create receipt. Uninstall retains it and
+      // relocation moves all receipts together. Use its partition key, never its live permissions.
+      const partition = db.drizzle.select({ pluginId: table.pluginId }).from(table)
+        .where(and(eq(table.id, targetId), eq(table.operation, 'create')));
+      const [prior] = await db.drizzle.select({ id: table.id, pluginId: table.pluginId }).from(table)
+        .where(and(eq(table.pluginId, partition), eq(table.operation, 'send'), eq(table.targetId, targetId),
+          eq(table.requestKey, deliveryKey), eq(table.fingerprint, ''))).limit(1);
+      return prior;
+    },
     followUpLinks: (openedTaskId) =>
       db.drizzle
         .select()

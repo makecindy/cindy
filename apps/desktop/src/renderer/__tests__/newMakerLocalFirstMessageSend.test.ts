@@ -97,22 +97,32 @@ describe('NewMakerDraftRoute local first-message send', () => {
   });
 
   it('hands slash-looking first messages to SessionView instead of copying desktop dispatch', () => {
-    const slashMatch = source.indexOf('const slashMatch = message.match(', localFence);
-    const leading = source.indexOf('leadingSlashInvocation(message)', slashMatch);
-    const pendingHandoff = source.indexOf('setPending(newSession.id, {', slashMatch);
+    const classification = source.lastIndexOf('const needsSlashHandoff = ', localFence);
+    const optimisticBranch = source.indexOf('&& !needsSlashHandoff) {', classification);
+    const optimisticPreview = source.indexOf('sessionsStore.setCreationPreview(', optimisticBranch);
+    const handoffBranch = source.indexOf('if (needsSlashHandoff) {', localFence);
+    const handoffEnd = source.indexOf('\n            }', handoffBranch);
+    const pendingHandoff = source.indexOf('setPending(newSession.id, {', handoffBranch);
+    const navigate = source.indexOf('navigateToSession();', pendingHandoff);
     const sendPromise = source.indexOf(
       'const sendPromise = makerChatStore.sendMessage(',
       localFence,
     );
-    const reviewStart = source.indexOf('window.electronAPI.maker.startReview({', localFence);
+    const reviewStart = source.indexOf('window.electronAPI.maker.startReview({', classification);
 
-    expect(slashMatch).toBeGreaterThan(localFence);
-    expect(leading).toBeGreaterThan(slashMatch);
-    expect(leading).toBeLessThan(pendingHandoff);
-    expect(pendingHandoff).toBeGreaterThan(slashMatch);
-    expect(pendingHandoff).toBeLessThan(sendPromise);
+    expect(classification).toBeGreaterThan(-1);
+    expect(optimisticBranch).toBeGreaterThan(classification);
+    expect(optimisticPreview).toBeGreaterThan(optimisticBranch);
+    expect(optimisticPreview).toBeLessThan(localFence);
+    expect(handoffBranch).toBeGreaterThan(localFence);
+    expect(pendingHandoff).toBeGreaterThan(handoffBranch);
+    expect(navigate).toBeGreaterThan(pendingHandoff);
+    expect(navigate).toBeLessThan(handoffEnd);
+    expect(handoffEnd).toBeLessThan(sendPromise);
     expect(reviewStart).toBe(-1);
-    expect(source.slice(slashMatch, pendingHandoff)).toContain("capabilityAgentKind === 'pi'");
+    const classificationSource = source.slice(classification, optimisticBranch);
+    expect(classificationSource).toContain('.test(message)');
+    expect(classificationSource).toContain("capabilityAgentKind === 'pi' && !!leadingSlashInvocation(message)");
     expect(sessionViewSource).toContain('const pending = consumePending(sessionId);');
     expect(sessionViewSource).toContain('maybeDispatchDesktopSlashCommand');
     expect(sessionViewSource).toContain('leadingSlashInvocation(message)');

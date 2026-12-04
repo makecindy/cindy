@@ -19,33 +19,33 @@ public final class CindyIncomingShareModule: Module {
       }
     }
     let ioQueue = DispatchQueue(label: "cindy.incoming-share.read")
-    let clear = { (expected: String, wait: Bool) throws -> Bool in
-      try IncomingShareSlot.withDefaults(group: self.group, wait: wait) { defaults in
+    let clear = { (expected: String, wait: Bool, retryTimeoutMs: Int) throws -> Bool in
+      try IncomingShareSlot.withDefaults(group: self.group, wait: wait, retryTimeoutMs: retryTimeoutMs) { defaults in
         try IncomingShareSlot.clear(Data(expected.utf8), from: defaults)
       }
     }
-    let discard = { (expected: String, wait: Bool) throws -> Bool in
+    let discard = { (expected: String, wait: Bool, retryTimeoutMs: Int) throws -> Bool in
       let bytes = Data(expected.utf8)
       return try IncomingShareSlot.discard(bytes) { expected in
-        try IncomingShareSlot.withDefaults(group: self.group, wait: wait) { defaults in
+        try IncomingShareSlot.withDefaults(group: self.group, wait: wait, retryTimeoutMs: retryTimeoutMs) { defaults in
           try IncomingShareSlot.clear(expected, from: defaults)
         }
       }
     }
-    // Foreground receipt and async clear/discard wait off the JS/UI thread on a shared serial queue.
-    // Synchronous entries remain for atomic account fences and older JS bundles.
+    // Foreground receipt and fallback acknowledgements can wait on the writer off
+    // the JS/UI thread. Synchronous entries remain for atomic fences and old JS bundles.
     Function("readSnapshot") { () throws -> String? in try read(false) }
     AsyncFunction("readSnapshotAsync") { () throws -> String? in try read(true) }
       .runOnQueue(ioQueue)
-    Function("clearSnapshot") { (expected: String) throws -> Bool in try clear(expected, false) }
-    AsyncFunction("clearSnapshotAsync") { (expected: String) throws -> Bool in try clear(expected, true) }
+    Function("clearSnapshot") { (expected: String) throws -> Bool in try clear(expected, false, 150) }
+    AsyncFunction("clearSnapshotAsync") { (expected: String) throws -> Bool in try clear(expected, true, 0) }
       .runOnQueue(ioQueue)
     Function("rejectUnreadableSnapshot") { () throws -> Void in
       // Deliberately independent of self.group / App Group locks and I/O.
       try IncomingShareSlot.rejectUnreadable()
     }
-    Function("discardSnapshot") { (expected: String) throws -> Bool in try discard(expected, false) }
-    AsyncFunction("discardSnapshotAsync") { (expected: String) throws -> Bool in try discard(expected, true) }
+    Function("discardSnapshot") { (expected: String) throws -> Bool in try discard(expected, false, 150) }
+    AsyncFunction("discardSnapshotAsync") { (expected: String) throws -> Bool in try discard(expected, true, 0) }
       .runOnQueue(ioQueue)
     Function("getShareContainerUri") { () -> String? in
       guard let group = try? self.group,

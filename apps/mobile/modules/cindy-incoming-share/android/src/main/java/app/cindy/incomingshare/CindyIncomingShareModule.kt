@@ -29,7 +29,7 @@ class CindyIncomingShareModule : Module() {
     }
 
     Function("clearSnapshot") { expected: String ->
-      slot().clear(expected, wait = false)
+      slot().clear(expected, wait = false, retryTimeoutMs = 150L)
     }
 
     AsyncFunction("clearSnapshotAsync") Coroutine { expected: String ->
@@ -39,7 +39,7 @@ class CindyIncomingShareModule : Module() {
     }
 
     Function("discardSnapshot") { expected: String ->
-      slot().discard(expected, wait = false)
+      slot().discard(expected, wait = false, retryTimeoutMs = 150L)
     }
 
     AsyncFunction("discardSnapshotAsync") Coroutine { expected: String ->
