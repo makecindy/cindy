@@ -2,5 +2,7 @@
   "back": "Kembali",
   "syncing": "Menyinkronkan…",
   "selectOption": "Pilih {{label}}",
-  "closePanel": "Tutup panel"
+  "closePanel": "Tutup panel",
+  "cancel": "Batal",
+  "clear": "Bersihkan"
 }

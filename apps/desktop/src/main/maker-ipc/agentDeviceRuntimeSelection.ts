@@ -125,7 +125,9 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
           ? { targetAgentDeviceId: runtimeStatus.agentDeviceId, rememberRemoteSelection: true as const }
           : {}),
       };
-      await agentSwitchPending.set(sessionId, remoteChoice);
+      await agentSwitchPending.set(sessionId, remoteChoice, {
+        beforeMutation: internalOptions.beforeMutation, assertSelectionCurrent: assertRuntimeOwnerCurrent,
+      });
       agentSwitchDeps.onPendingSwitchChanged?.(sessionId, projectPendingAgentSwitchIntent(remoteChoice));
       wakeSessionInputAfterCredentialSwitch(sessionId);
       const response = { deferred: true, superseded: false, pendingUntilSend: true };

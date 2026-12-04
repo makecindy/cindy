@@ -1,4 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
+import { testModelChoiceStore } from './helpers/modelChoiceStore';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { providerShareGuestPeer, sharedTaskGuestPeer } from '@cindy/device-link';
 import type { CatalogModel, ProviderView } from '@cindy/model-providers';
 import {
@@ -1156,6 +1160,7 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
       disableRemotePluginAdmission?: boolean;
       disableRemoteProviders?: boolean;
       remoteProviders?: unknown[];
+      choiceStore?: ReturnType<typeof testModelChoiceStore>;
       subscriptionProvider?: ProviderView;
     } = {},
   ) {
@@ -1195,7 +1200,7 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
       },
     };
     setCurrentDbClient(db as never, 'fixture-owner');
-    const pending = createPendingAgentSwitchRegistry();
+    const pending = createPendingAgentSwitchRegistry(portOverrides.choiceStore);
     const persistSessionFields = vi.fn(async () => {});
     const broadcastSessionPatched = vi.fn();
     const broadcastSessionRuntimeProjection = vi.fn(async () => {});
@@ -1233,6 +1238,7 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
     });
     const runtimeSetModel = vi.fn();
     const maker = {
+      requiresCodexThreadHostTransfer: async () => false,
       getSession: () => ({
         id,
         agentKind: row.agentKind === 'cc' ? 'claude-code' : row.agentKind,
@@ -1324,6 +1330,7 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
       pending,
       handleSetModel,
       selectSameAgentModel,
+      providers,
       assertModelRouteUsable,
       admitPluginEngineTarget,
       admitRemotePluginEngineTarget,
@@ -1335,6 +1342,129 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
       cleanup: () => clearCurrentDbClient(),
     };
   }
+
+  // #15363, unit. Exercise the runtime writer, idle switch and before-send route resolution
+  // on the original failed queue head. No scheduler baseline or live account is involved.
+  it('sends the failed head once on the explicitly selected local runtime', async () => {
+    const { AgentInputCoordinator } = await import('../agent-input-coordinator.desktop');
+    const { applyPendingAgentSwitchIfIdle } = await import('../sessionAgentSwitchHandler');
+    const { createKeepSessionTaskChoice, createSessionControlRuntimeWriter } = await import('../sessionControlRuntimeWriter');
+    const { createSessionControlService } = await import('../sessionControlService');
+    const { getSessionRuntimeControlSnapshot } = await import('../sessionRuntimeControl');
+    const { runModelGroupBeforeSend } = await import('../../model-groups/applyTurnRouting');
+    const store = testModelChoiceStore(() => 'fixture-owner');
+    const model = 'gpt-6.2-astra';
+    const h = await setupSetModelHarness({ agentKind: 'codex', model, providerId: 'openai', scheduledModelBaseline: null }, { choiceStore: store });
+    h.row.source = 'bot';
+    const profile = { agentKind: 'codex' as const, model, providerId: 'openai', agentDeviceId: null, effort: 'high' as const, fastMode: false };
+    const deps = {
+      getSessionRow: async () => ({ ...h.row, id: h.id }), getLiveSession: () => ({ isTurnRunning: () => false }),
+      pendingSwitches: h.pending, selectSameAgentModel: h.selectSameAgentModel,
+      log: { info: vi.fn(), warn: vi.fn() },
+    } as unknown as import('../sessionAgentSwitchHandler').MakerSessionAgentSwitchHandlerDeps;
+    const writer = createSessionControlRuntimeWriter({
+      agentSwitchPending: h.pending, agentSwitchDeps: deps, assertModelRouteUsable: async () => undefined,
+      getDesktopProviderService: () => ({ listProviders: async () => h.providers as never }),
+      keepSessionTaskChoice: createKeepSessionTaskChoice({
+        updateScheduledPreference: h.updateScheduledPreference,
+        reconcileBotModelRoute: { acceptTaskChoice: async () => {} },
+      }), readSessionRuntimeProfiles: async () => ({
+        baseline: profile, effective: profile, control: getSessionRuntimeControlSnapshot(h.id), pendingMutation: null,
+      }), readUsableAgentDeviceProviders: async () => [], shouldApplyExclusiveProviderRerouteLive: () => false,
+      applySessionRuntimeSelection: (id, m, p, s, options) => h.handleSetModel(id, m, p, undefined, s, options),
+      runtimeSelectionRequiresModelWindowConfirmation: () => false,
+    });
+    const control = createSessionControlService({
+      setSessionRuntime: writer,
+      sessionExists: async () => true,
+      isPluginEngineTask: async () => false,
+      getLiveSession: () => null,
+    } as never);
+    const staleSelection = vi.fn(async () => { throw new Error('fixture route unavailable'); });
+    const persisted = vi.fn();
+    const dispatched = vi.fn();
+    const accepted = vi.fn();
+    const botGroup = vi.fn(async () => ({ type: 'route' as const, id: 'bot-profile' }));
+    const { createMakerSendTransaction } = await import('../makerSendTransaction');
+    const { getMainClassicalStyle, getResolvedMainLocale } = await import('../../i18n.desktop');
+    const local: import('../makerSendTransaction').MakerSendTransactionSession = {
+      id: h.id, instanceId: 'local', agentKind: 'codex', workDir: '/repo', remoteHostId: null, isTurnRunning: () => false,
+      send: async (_input, options) => {
+        await options?.beforeProviderStart?.();
+        await options?.onAccepted?.();
+        options?.onDispatching?.();
+        dispatched(h.row.agentDeviceId, h.row.providerId, h.row.model);
+        return { accepted: true };
+      },
+    };
+    const transaction = createMakerSendTransaction({
+      getMainClassicalStyle, getResolvedMainLocale,
+      readMcpAppModelContext: async () => ({ text: '', assertCurrent: async () => {}, consume: () => {} }),
+      getSession: () => local, getSessionMeta: async () => ({}), closeSession: vi.fn(), closeSessionIfCurrent: vi.fn(),
+      preflightBotRuntimeResources: vi.fn(), ensureRemoteReadyForSessionStart: vi.fn(),
+      statDirectory: async () => ({ isDirectory: () => true }), checkWorkDirExists: async () => true,
+      isOrcaMcpHydrated: () => true, buildCreateOptsWithStderr: x => x, synthesizeOrcaVendorOptionsFromDb: async () => false,
+      readSessionExtraDirsFromDb: async () => [], readSessionWorkingDirFromDb: async () => '/repo',
+      readWorkingDirectoryRecoveryCreateOpts: async () => ({ agentKind: 'codex', workingDir: '/repo', model }),
+      withRehydrateCloseSuppressed: async (_id, fn) => fn(), bootstrapSession: vi.fn(),
+      markOrcaRoleIfNeeded: vi.fn(), broadcastSessionCreated: vi.fn(), prepareSendUserMessage: async (_id, m) => m as string,
+      createDbMessage: async (_id, row) => { persisted(row.clientId); },
+      isSessionRunningError: () => false, log: { info: vi.fn(), warn: vi.fn() },
+      applyPendingAgentSwitch: async id => {
+        await applyPendingAgentSwitchIfIdle(deps, id);
+        await runModelGroupBeforeSend({
+          readSession: async () => h.row, readDeferredChoice: store.read,
+          resolveDeferredSelection: staleSelection, readBotProfileModelGroup: botGroup,
+          evaluateTurnRouting: async () => ({ action: 'keep' }),
+        } as never, id);
+      },
+    });
+    const coordinator = new AgentInputCoordinator({
+      sendToAgent: async (...args) => (await transaction.sendToAgentAccepted(...args)).outcome,
+      getAgentKind: () => 'codex', getSdkSessionId: async () => undefined,
+      isTurnRunning: () => false, hasPendingInteraction: () => false, emitProjection: vi.fn(),
+      touchUserSend: vi.fn(async () => {}), createUserMessage: vi.fn(), steerToAgent: vi.fn(), abortSession: vi.fn(),
+      onAcceptedQueuedMessage: accepted,
+    });
+    const clientId = 'original';
+    const owner = await import('../../ownerContext');
+    const fixtureDir = await mkdtemp(join(tmpdir(), 'cindy-next-send-'));
+    const ownerId = vi.spyOn(owner, 'activeDataOwnerId').mockReturnValue('fixture-owner');
+    const ownerPath = vi.spyOn(owner, 'ownerScopedPath').mockImplementation((...parts) => join(fixtureDir, ...parts));
+    try {
+      const previous = await store.write(h.id, { kind: 'route', selection: { type: 'route', id: 'old' }, options: {} });
+      coordinator.enqueue(h.id, { clientId, text: 'fixture', persistedContent: 'fixture', workingDir: '/repo',
+        chatMessage: { clientId, role: 'user', content: 'fixture', createdAt: '2026-01-01', isStreaming: false },
+        createOpts: { agentKind: 'codex', workingDir: '/repo', model, permissionMode: 'default' },
+      } as Parameters<typeof coordinator.enqueue>[1]);
+      await vi.waitFor(() => expect(coordinator.getProjection(h.id).recovery).toMatchObject({ kind: 'queue-head', clientId }));
+      expect(persisted).not.toHaveBeenCalled();
+      const selectLocal = (preserveModelGroupBinding: boolean) => control.setSessionRuntime({
+        targetSessionId: h.id, expectedGeneration: getSessionRuntimeControlSnapshot(h.id).generation, preserveModelGroupBinding,
+        patch: { harness: 'codex', model, providerId: 'openai', agentDeviceId: null },
+      });
+      expect(await selectLocal(true)).toMatchObject({ ok: true, effectiveBoundary: 'next_send' });
+      expect((await store.read(h.id))?.raw).toBe(previous);
+      const result = await selectLocal(false);
+      expect(result).toMatchObject({ ok: true, status: 'deferred', effectiveBoundary: 'next_send' });
+      coordinator.resume(h.id);
+      expect(coordinator.getProjection(h.id).recovery).toMatchObject({ kind: 'queue-head', clientId });
+      await coordinator.retryLastError(h.id, clientId);
+      await vi.waitFor(() => expect(dispatched, coordinator.getProjection(h.id).error ?? '').toHaveBeenCalledOnce());
+      expect((await coordinator.retryLastErrorWithOutcome(h.id, clientId)).outcome).toBe('superseded');
+      expect(persisted).toHaveBeenCalledExactlyOnceWith(clientId);
+      expect(dispatched).toHaveBeenCalledExactlyOnceWith(null, 'openai', model);
+      expect(accepted).toHaveBeenCalledOnce();
+      expect(staleSelection).toHaveBeenCalledOnce();
+      expect(botGroup).toHaveBeenCalledExactlyOnceWith(h.id);
+      expect(coordinator.getProjection(h.id).pendingQueue).toHaveLength(0);
+    } finally {
+      ownerPath.mockRestore();
+      ownerId.mockRestore();
+      h.cleanup();
+      await rm(fixtureDir, { recursive: true, force: true });
+    }
+  });
 
   // #15376 (unit): the confirmed window belongs to the newly selected subscription.
   // Existing same-model tests use identical provider and base catalogs, hiding this mismatch.

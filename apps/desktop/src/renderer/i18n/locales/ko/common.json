@@ -44,6 +44,25 @@
     }
   },
   "providerAccountUsage": {
+    "bailian": {
+      "dashboard": "바이롄 사용량 페이지 열기",
+      "title": "바이롄 계정 잔여 한도",
+      "connect": "바이롄 연결",
+      "disconnect": "바이롄 연결 해제",
+      "cliMissing": "연결하려면 공식 바이롄 CLI(bl)를 설치하세요.",
+      "note": "로그인한 바이롄 계정의 한도를 표시합니다. 모델 키 소유자는 확인하지 않으며, 인증은 현재 앱 세션에만 적용됩니다.",
+      "error": {
+        "no-credentials": "사용량을 보려면 바이롄 계정을 연결하세요.",
+        "auth": "공식 CLI 세션을 인증하지 못했습니다. 바이롄 계정을 다시 연결하세요.",
+        "rate-limited": "바이롄 사용량 조회가 제한되고 있습니다. 나중에 다시 시도하세요.",
+        "network": "바이롄 사용량 서비스에 연결할 수 없습니다. 네트워크를 확인하세요.",
+        "server": "바이롄에서 지금 사용량을 반환할 수 없습니다. 나중에 다시 시도하세요.",
+        "invalid-response": "바이롄 CLI가 Cindy에서 읽을 수 없는 사용량 데이터를 반환했습니다.",
+        "throttled": "사용량이 최근에 새로 고쳐졌습니다. 나중에 다시 시도하세요.",
+        "unknown": "바이롄 계정 사용량을 불러오지 못했습니다. 다시 시도하세요.",
+        "updating": "바이롄 연결이 변경되었습니다. 새로 고쳐 사용량을 불러오세요."
+      }
+    },
     "kimi": {
       "refresh": "할당량 새로고침",
       "usage": "Kimi Code 사용량 보기",
@@ -1136,6 +1155,19 @@
   },
   "appBadge": {
     "attentionCount": "확인이 필요한 세션: {{count}}"
+  },
+  "deviceTerminal": {
+    "title": "터미널",
+    "openFailed": "터미널을 열 수 없습니다",
+    "ended": "SSH 연결이 종료되었습니다",
+    "disconnected": "연결이 끊어졌습니다 (종료 코드 {{code}})",
+    "reconnect": "다시 연결",
+    "retry": "다시 시도",
+    "errors": {
+      "SSH_NOT_READY": "이 기기의 SSH가 아직 준비되지 않았습니다",
+      "SSH_NOT_FOUND": "이 컴퓨터에서 ssh 명령을 찾을 수 없습니다",
+      "SPAWN_FAILED": "터미널을 시작할 수 없습니다"
+    }
   },
   "remoteDesktop": {
     "windowsTitle": "잠금 화면 제어",
@@ -5899,10 +5931,16 @@
     "composer": {
       "title": "메시지 입력",
       "sendShortcut": {
-        "label": "{{shortcut}}로 보내기",
+        "label": "전송 단축키",
         "hint": "Enter로 전송하고 Shift+Enter로 줄을 바꿉니다.",
-        "ariaLabel": "{{shortcut}}로 메시지 보내기",
-        "hintModifierEnter": "{{shortcut}}로 전송하고 Enter로 줄을 바꿉니다."
+        "hintSmart": "한 줄일 때는 Enter로 전송하고, 여러 줄일 때는 {{shortcut}}로 전송하며 Enter로 줄을 바꿉니다.",
+        "ariaLabel": "메시지 전송 단축키",
+        "hintModifierEnter": "{{shortcut}}로 전송하고 Enter로 줄을 바꿉니다.",
+        "options": {
+          "enter": "Enter",
+          "smart": "스마트",
+          "modifierEnter": "{{shortcut}}"
+        }
       },
       "followUp": {
         "label": "실행 중 전송 방식",
@@ -10301,6 +10339,42 @@
         "noProjects": "이 컴퓨터에는 아직 선택할 프로젝트가 없습니다.",
         "projectLoading": "프로젝트 설정을 읽는 중…",
         "projectReadFailed": "프로젝트 설정을 읽지 못했습니다. 다시 시도하세요."
+      },
+      "reviews": {
+        "tab": "리뷰",
+        "edit": "리뷰 수정",
+        "noText": "아직 작성된 댓글이 없습니다",
+        "moderationPending": "심사 중 · 나만 볼 수 있음",
+        "moderationRejected": "심사 미통과 · 나만 볼 수 있음",
+        "noPublicReviews": "아직 공개된 리뷰가 없습니다",
+        "title": "평점 및 리뷰",
+        "view": "리뷰 보기",
+        "mine": "내 리뷰",
+        "all": "모든 리뷰",
+        "reviewPlugin": "{{name}} 평가",
+        "rating": "평점",
+        "stars_one": "별 {{count}}개",
+        "stars_other": "별 {{count}}개",
+        "textOptional": "리뷰 내용 (선택 사항)",
+        "submit": "리뷰 제출",
+        "update": "리뷰 수정",
+        "cancel": "취소",
+        "action": "리뷰",
+        "distribution": "평점 분포",
+        "open": "플러그인 평가",
+        "collapse": "리뷰 닫기",
+        "choosePlugin": "평가할 플러그인 선택",
+        "loading": "리뷰 불러오는 중…",
+        "loadFailed": "리뷰를 불러오거나 저장할 수 없습니다.",
+        "notInstalled": "이 플러그인을 설치하면 평가할 수 있습니다.",
+        "more": "더 불러오기",
+        "count": "평가 {{count}}개",
+        "score": "{{value}} · 평가 {{count}}개",
+        "anonymousToggle": "익명",
+        "anonymousAuthor": "익명 사용자",
+        "noReviews": "아직 리뷰가 없습니다",
+        "publicName": "{{name}} 이름으로 공개됩니다",
+        "signIn": "로그인하면 이 플러그인을 평가할 수 있습니다."
       },
       "usage": {
         "downloadExplanation": "누적 다운로드 URL 요청 수입니다. 패키지 URL 발급 성공마다 1회로 집계하며 업데이트, 재설치, 새 URL을 요청하는 재시도도 포함합니다. 설치 완료 횟수가 아닙니다.",
@@ -19397,7 +19471,7 @@
             "body": "직접 처리할 일은 모두 끝났어요. 잠깐 나가서 햇볕을 쬐어 보세요."
           },
           "moon": {
-            "title": "편히 쉬어도 돼요",
+            "title": "잠시 고요함을 즐겨요",
             "body": "기다리는 작업이 없어요. 새 결과가 생기면 여기에 표시돼요."
           },
           "sprout": {
