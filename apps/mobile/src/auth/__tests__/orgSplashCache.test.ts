@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { AuthMembership } from '@cindy/auth-client';
 import {
   clearActiveMobileOrgSplash,
+  MOBILE_ORG_SPLASH_MAX_BYTES,
   readActiveMobileOrgSplashSync,
   resolveMobileOrgSplashPresentation,
   syncMobileOrgSplashCache,
@@ -135,5 +136,137 @@ describe('Mobile orgSplashCache', () => {
     await syncMobileOrgSplashCache(makeMembership(), { fsAdapter: fs, fetchImpl: fetchMock });
     clearActiveMobileOrgSplash(fs);
     expect(readActiveMobileOrgSplashSync(fs)).toBeNull();
+  });
+
+  it('invalidates in-flight downloads on logout/clear and org switch so stale tasks never republish or prune new files', async () => {
+    const fs = createMemoryFs();
+    let releaseOrg1!: () => void;
+    const org1Gate = new Promise<void>((resolve) => { releaseOrg1 = resolve; });
+    let org1Signal: AbortSignal | undefined;
+    const org2Bytes = new Uint8Array([...PNG_BYTES, 7, 8, 9]);
+
+    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('org1')) {
+        org1Signal = init?.signal ?? undefined;
+        await org1Gate;
+        return new Response(PNG_BYTES, { status: 200 });
+      }
+      return new Response(org2Bytes, { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const org1 = makeMembership({
+      orgId: 'org-1',
+      orgSplash: {
+        ...makeMembership().orgSplash!,
+        mobile: {
+          ...makeMembership().orgSplash!.mobile,
+          lightUrl: 'https://cdn.example.test/org1-mobile.png',
+          darkUrl: null,
+        },
+      },
+    });
+    const org2 = makeMembership({
+      orgId: 'org-2',
+      orgSplash: {
+        ...makeMembership().orgSplash!,
+        mobile: {
+          ...makeMembership().orgSplash!.mobile,
+          lightUrl: 'https://cdn.example.test/org2-mobile.png',
+          darkUrl: null,
+        },
+      },
+    });
+
+    // Clear during in-flight download must abort and prevent stale write-back.
+    const firstSync = syncMobileOrgSplashCache(org1, { fsAdapter: fs, fetchImpl: fetchMock });
+    clearActiveMobileOrgSplash(fs);
+    expect(org1Signal?.aborted).toBe(true);
+    releaseOrg1();
+    await firstSync;
+    expect(readActiveMobileOrgSplashSync(fs)).toBeNull();
+
+    // Switching to org-2 while org-1 is in flight must preserve org-2 manifest and cached image.
+    const org1Gate2 = new Promise<void>((resolve) => { releaseOrg1 = resolve; });
+    const fetchMock2 = vi.fn(async (input: string | URL | Request) => {
+      if (String(input).includes('org1')) {
+        await org1Gate2;
+        return new Response(PNG_BYTES, { status: 200 });
+      }
+      return new Response(org2Bytes, { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const slowOrg1 = syncMobileOrgSplashCache(org1, { fsAdapter: fs, fetchImpl: fetchMock2 });
+    await syncMobileOrgSplashCache(org2, { fsAdapter: fs, fetchImpl: fetchMock2 });
+    releaseOrg1();
+    await slowOrg1;
+
+    const active = readActiveMobileOrgSplashSync(fs);
+    expect(active?.orgId).toBe('org-2');
+    expect(active?.mobile.lightUri).not.toBeNull();
+  });
+
+  it('deduplicates concurrent syncs (login + loadMe) and skips disk writes when already cached', async () => {
+    const fs = createMemoryFs();
+    const writeTextSpy = vi.spyOn(fs, 'writeText');
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      await gate;
+      return new Response(String(input).endsWith('.webp') ? WEBP_BYTES : PNG_BYTES, { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const membership = makeMembership();
+    const loginSync = syncMobileOrgSplashCache(membership, { fsAdapter: fs, fetchImpl: fetchMock, isTablet: false });
+    const loadMeSync = syncMobileOrgSplashCache(membership, { fsAdapter: fs, fetchImpl: fetchMock, isTablet: false });
+    release();
+    await Promise.all([loginSync, loadMeSync]);
+
+    // 2 images total (light + dark), NOT 4 duplicate fetches.
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(writeTextSpy).toHaveBeenCalledTimes(1);
+
+    // Subsequent sync with identical membership/config does zero fetches and zero manifest writes.
+    await syncMobileOrgSplashCache(membership, { fsAdapter: fs, fetchImpl: fetchMock, isTablet: false });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(writeTextSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops streaming downloads over 8MB when Content-Length is missing', async () => {
+    const fs = createMemoryFs();
+    let chunksPulled = 0;
+    let streamCancelled = false;
+    const chunkSize = 1024 * 1024;
+    const fetchMock = vi.fn(async () => {
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          chunksPulled += 1;
+          const chunk = new Uint8Array(chunkSize);
+          if (chunksPulled === 1) chunk.set(PNG_BYTES, 0);
+          controller.enqueue(chunk);
+          if (chunksPulled >= 20) controller.close();
+        },
+        cancel() {
+          streamCancelled = true;
+        },
+      });
+      return new Response(body, { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const membership = makeMembership({
+      orgSplash: {
+        ...makeMembership().orgSplash!,
+        mobile: {
+          ...makeMembership().orgSplash!.mobile,
+          lightUrl: 'https://cdn.example.test/huge.png',
+          darkUrl: null,
+        },
+      },
+    });
+    await syncMobileOrgSplashCache(membership, { fsAdapter: fs, fetchImpl: fetchMock });
+
+    expect(readActiveMobileOrgSplashSync(fs)).toBeNull();
+    expect(streamCancelled).toBe(true);
+    expect(chunksPulled).toBeLessThanOrEqual(Math.floor(MOBILE_ORG_SPLASH_MAX_BYTES / chunkSize) + 2);
   });
 });

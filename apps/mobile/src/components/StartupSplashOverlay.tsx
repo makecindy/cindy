@@ -26,13 +26,21 @@ const SPLASH_FADE_OUT_MS = 220;
 const ORG_SPLASH_MIN_DISPLAY_MS = 850;
 const nativeSplashHeroAsset = require('../../assets/login/login-hero.png');
 
+function metricsFromSize(win: { width?: number; height?: number } | null | undefined): {
+  isTablet: boolean;
+  isLandscape: boolean;
+} | null {
+  if (win && typeof win.width === 'number' && typeof win.height === 'number') {
+    const shortest = Math.min(win.width, win.height);
+    return { isTablet: shortest >= 600, isLandscape: win.width > win.height };
+  }
+  return null;
+}
+
 function readViewportMetrics(): { isTablet: boolean; isLandscape: boolean } {
   try {
-    const win = Dimensions?.get?.('window');
-    if (win && typeof win.width === 'number' && typeof win.height === 'number') {
-      const shortest = Math.min(win.width, win.height);
-      return { isTablet: shortest >= 600, isLandscape: win.width > win.height };
-    }
+    const parsed = metricsFromSize(Dimensions?.get?.('window'));
+    if (parsed) return parsed;
   } catch {
     // 兼容极简测试环境
   }
@@ -44,6 +52,8 @@ type StartupSplashContextValue = {
   releaseSplash: () => void;
   /** splash 是否仍完整盖在业务树之上(淡出开始即为 false),供状态栏样式等联动 */
   splashActive: boolean;
+  /** Android 原生红底过渡层是否仍在覆盖屏幕（未淡出完毕前状态栏需保持浅色图标） */
+  nativeBridgeActive: boolean;
   /** 企业定制启动图激活时的状态栏图标样式；默认 Cindy 启动页为 null。 */
   splashStatusBarStyle: ResolvedStatusBarStyle | null;
 };
@@ -51,6 +61,7 @@ type StartupSplashContextValue = {
 const StartupSplashContext = createContext<StartupSplashContextValue>({
   releaseSplash: () => {},
   splashActive: false,
+  nativeBridgeActive: false,
   splashStatusBarStyle: null,
 });
 
@@ -88,7 +99,25 @@ export function StartupSplashOverlay({
   const nativeBridgeOpacity = useRef(new Animated.Value(1)).current;
   const [orgSplash] = useState(() => readActiveMobileOrgSplashSync());
   const [customSplashError, setCustomSplashError] = useState(false);
-  const [viewportMetrics] = useState(readViewportMetrics);
+  const [viewportMetrics, setViewportMetrics] = useState(readViewportMetrics);
+  useEffect(() => {
+    try {
+      const subscription = Dimensions?.addEventListener?.(
+        'change',
+        (change?: { window?: { width?: number; height?: number } }) => {
+          const next = metricsFromSize(change?.window) ?? readViewportMetrics();
+          setViewportMetrics((prev) => (
+            prev.isTablet === next.isTablet && prev.isLandscape === next.isLandscape ? prev : next
+          ));
+        },
+      );
+      return () => {
+        subscription?.remove?.();
+      };
+    } catch {
+      return undefined;
+    }
+  }, []);
   const customPresentation = useMemo(
     () => (
       customSplashError
@@ -189,9 +218,18 @@ export function StartupSplashOverlay({
     () => ({
       releaseSplash,
       splashActive: mounted && !released && !hidden,
+      nativeBridgeActive: nativeBridgeMounted || handoff.showNativeBridge,
       splashStatusBarStyle: customPresentation ? customPresentation.statusBarStyle : null,
     }),
-    [customPresentation, hidden, mounted, released, releaseSplash],
+    [
+      customPresentation,
+      handoff.showNativeBridge,
+      hidden,
+      mounted,
+      nativeBridgeMounted,
+      released,
+      releaseSplash,
+    ],
   );
 
   return (

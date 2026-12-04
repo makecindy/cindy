@@ -563,7 +563,7 @@ export function SplashScreen() {
               }}
             />
             {title !== null && (
-              <span className="text-[13px] leading-[18px] text-[var(--text-secondary)]">
+              <span className="text-13 leading-snug text-[var(--text-secondary)]">
                 {title}
               </span>
             )}

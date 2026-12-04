@@ -367,11 +367,94 @@ export function resolveMobileOrgSplashPresentation(
   };
 }
 
+interface MobileSplashScopeState {
+  generation: number;
+  inFlight: {
+    generation: number;
+    signature: string;
+    orgId: string;
+    controller: AbortController;
+    promise: Promise<void>;
+  } | null;
+}
+
+const mobileScopeStates = new WeakMap<MobileOrgSplashFsAdapter, MobileSplashScopeState>();
+
+function getScopeState(fsAdapter: MobileOrgSplashFsAdapter): MobileSplashScopeState {
+  let state = mobileScopeStates.get(fsAdapter);
+  if (!state) {
+    state = { generation: 0, inFlight: null };
+    mobileScopeStates.set(fsAdapter, state);
+  }
+  return state;
+}
+
+function advanceScopeGeneration(state: MobileSplashScopeState): number {
+  state.generation += 1;
+  if (state.inFlight) {
+    state.inFlight.controller.abort();
+    state.inFlight = null;
+  }
+  return state.generation;
+}
+
 export function clearActiveMobileOrgSplash(
   fsAdapter: MobileOrgSplashFsAdapter | null = getDefaultFsAdapter(),
 ): void {
   if (!fsAdapter) return;
+  const state = getScopeState(fsAdapter);
+  advanceScopeGeneration(state);
   fsAdapter.deleteFile(MOBILE_ORG_SPLASH_MANIFEST_NAME);
+}
+
+async function readResponseBytesWithLimit(
+  res: Response,
+  maxBytes: number,
+  controller: AbortController,
+): Promise<Uint8Array | null> {
+  if (res.body && typeof res.body.getReader === 'function') {
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      while (true) {
+        if (controller.signal.aborted) {
+          void reader.cancel().catch(() => undefined);
+          return null;
+        }
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        total += value.byteLength;
+        if (total > maxBytes) {
+          controller.abort();
+          void reader.cancel().catch(() => undefined);
+          return null;
+        }
+        chunks.push(value);
+      }
+      if (total === 0) return null;
+      if (chunks.length === 1) return chunks[0]!;
+      const merged = new Uint8Array(total);
+      let offset = 0;
+      for (const chunk of chunks) {
+        merged.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      return merged;
+    } catch {
+      return null;
+    } finally {
+      try {
+        reader.releaseLock();
+      } catch {
+        // ignore
+      }
+    }
+  }
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  if (bytes.byteLength === 0 || bytes.byteLength > maxBytes) return null;
+  return bytes;
 }
 
 async function downloadAndCacheImage(
@@ -380,32 +463,66 @@ async function downloadAndCacheImage(
   previousFile: string | null,
   fsAdapter: MobileOrgSplashFsAdapter,
   fetchImpl: typeof fetch,
+  parentSignal: AbortSignal,
+  isCurrent: () => boolean,
 ): Promise<string | null> {
-  if (!isAllowedHttpsUrl(url)) return null;
+  if (!isAllowedHttpsUrl(url) || !isCurrent()) return null;
   if (previousUrl === url && previousFile && fsAdapter.fileExistsSync(previousFile)) {
     return previousFile;
   }
   const controller = new AbortController();
+  const onParentAbort = () => controller.abort();
+  if (parentSignal.aborted) {
+    controller.abort();
+    return null;
+  }
+  parentSignal.addEventListener('abort', onParentAbort, { once: true });
   const timer = setTimeout(() => controller.abort(), DOWNLOAD_TIMEOUT_MS);
   try {
     const res = await fetchImpl(url, { signal: controller.signal });
-    if (!res.ok) return null;
+    if (!res.ok || !isCurrent()) return null;
     const contentLength = Number(res.headers.get('content-length'));
-    if (Number.isFinite(contentLength) && contentLength > MOBILE_ORG_SPLASH_MAX_BYTES) return null;
-    const bytes = new Uint8Array(await res.arrayBuffer());
-    if (bytes.length === 0 || bytes.length > MOBILE_ORG_SPLASH_MAX_BYTES) return null;
+    if (Number.isFinite(contentLength) && contentLength > MOBILE_ORG_SPLASH_MAX_BYTES) {
+      controller.abort();
+      void res.body?.cancel().catch(() => undefined);
+      return null;
+    }
+    const bytes = await readResponseBytesWithLimit(res, MOBILE_ORG_SPLASH_MAX_BYTES, controller);
+    if (!bytes || !isCurrent()) return null;
     const ext = sniffMobileSplashImageExt(bytes);
     if (!ext) return null;
     const filename = `${stableBytesKey(bytes)}.${ext}`;
+    if (!isCurrent()) return null;
     if (!fsAdapter.fileExistsSync(filename)) {
       await fsAdapter.writeBytes(filename, bytes);
     }
-    return filename;
+    return isCurrent() ? filename : null;
   } catch {
     return null;
   } finally {
     clearTimeout(timer);
+    parentSignal.removeEventListener('abort', onParentAbort);
   }
+}
+
+function slotMatchesExisting(
+  slot: PersistedSlot | undefined,
+  lightUrl: string | null,
+  darkUrl: string | null,
+  bgLight: string | null,
+  bgDark: string | null,
+  fsAdapter: MobileOrgSplashFsAdapter,
+): boolean {
+  if (!slot) return false;
+  if (slot.lightUrl !== lightUrl || slot.darkUrl !== darkUrl) return false;
+  if (slot.bgLight !== bgLight || slot.bgDark !== bgDark) return false;
+  const lightOk = lightUrl === null
+    ? slot.lightFile === null
+    : Boolean(slot.lightFile && fsAdapter.fileExistsSync(slot.lightFile));
+  const darkOk = darkUrl === null
+    ? slot.darkFile === null
+    : Boolean(slot.darkFile && fsAdapter.fileExistsSync(slot.darkFile));
+  return lightOk && darkOk;
 }
 
 /**
@@ -422,6 +539,7 @@ export async function syncMobileOrgSplashCache(
   const fsAdapter = options.fsAdapter !== undefined ? options.fsAdapter : getDefaultFsAdapter();
   const fetchImpl = options.fetchImpl ?? fetch;
   if (!fsAdapter) return;
+  const state = getScopeState(fsAdapter);
 
   if (!membership || membership.kind !== 'org' || !membership.orgId) {
     clearActiveMobileOrgSplash(fsAdapter);
@@ -429,6 +547,9 @@ export async function syncMobileOrgSplashCache(
   }
 
   if (membership.orgSplash === undefined) {
+    if (state.inFlight && state.inFlight.orgId !== membership.orgId) {
+      advanceScopeGeneration(state);
+    }
     const existing = readManifestSync(fsAdapter);
     if (existing && existing.orgId !== membership.orgId) {
       clearActiveMobileOrgSplash(fsAdapter);
@@ -445,7 +566,6 @@ export async function syncMobileOrgSplashCache(
   }
 
   const splash = membership.orgSplash;
-  const existing = readManifestSync(fsAdapter);
   const wantTabletAssets = options.isTablet === true;
 
   const mobileLightUrl = isAllowedHttpsUrl(splash.mobile.lightUrl) ? splash.mobile.lightUrl : null;
@@ -471,89 +591,174 @@ export async function syncMobileOrgSplashCache(
     return;
   }
 
-  const [
-    mobileLightFile,
-    mobileDarkFile,
-    tabletLightFile,
-    tabletDarkFile,
-    desktopLightFile,
-    desktopDarkFile,
-  ] = await Promise.all([
-    downloadAndCacheImage(mobileLightUrl, existing?.mobile.lightUrl ?? null, existing?.mobile.lightFile ?? null, fsAdapter, fetchImpl),
-    mobileDarkUrl && mobileDarkUrl === mobileLightUrl
-      ? Promise.resolve(null)
-      : downloadAndCacheImage(mobileDarkUrl, existing?.mobile.darkUrl ?? null, existing?.mobile.darkFile ?? null, fsAdapter, fetchImpl),
-    downloadAndCacheImage(tabletLightUrl, existing?.tablet.lightUrl ?? null, existing?.tablet.lightFile ?? null, fsAdapter, fetchImpl),
-    tabletDarkUrl && tabletDarkUrl === tabletLightUrl
-      ? Promise.resolve(null)
-      : downloadAndCacheImage(tabletDarkUrl, existing?.tablet.darkUrl ?? null, existing?.tablet.darkFile ?? null, fsAdapter, fetchImpl),
-    downloadAndCacheImage(desktopFallbackLightUrl, existing?.desktopFallback.lightUrl ?? null, existing?.desktopFallback.lightFile ?? null, fsAdapter, fetchImpl),
-    desktopFallbackDarkUrl && desktopFallbackDarkUrl === desktopFallbackLightUrl
-      ? Promise.resolve(null)
-      : downloadAndCacheImage(desktopFallbackDarkUrl, existing?.desktopFallback.darkUrl ?? null, existing?.desktopFallback.darkFile ?? null, fsAdapter, fetchImpl),
+  const fitMode: OrgSplashFitMode = splash.fitMode === 'contain' ? 'contain' : 'cover';
+  const mobileBgLight = normalizeHex(splash.mobile.bgLight);
+  const mobileBgDark = normalizeHex(splash.mobile.bgDark);
+  const mobileStatusBarLight = normalizeStatusBar(splash.mobile.statusBarLight);
+  const mobileStatusBarDark = normalizeStatusBar(splash.mobile.statusBarDark);
+  const tabletBgLight = normalizeHex(splash.tablet.bgLight);
+  const tabletBgDark = normalizeHex(splash.tablet.bgDark);
+  const desktopBgLight = normalizeHex(splash.desktop.bgLight);
+  const desktopBgDark = normalizeHex(splash.desktop.bgDark);
+
+  const signature = JSON.stringify([
+    membership.orgId,
+    splash.version,
+    fitMode,
+    mobileLightUrl,
+    mobileDarkUrl,
+    mobileBgLight,
+    mobileBgDark,
+    mobileStatusBarLight,
+    mobileStatusBarDark,
+    tabletLightUrl,
+    tabletDarkUrl,
+    tabletBgLight,
+    tabletBgDark,
+    desktopFallbackLightUrl,
+    desktopFallbackDarkUrl,
+    desktopBgLight,
+    desktopBgDark,
   ]);
-
-  const resolvedMobileDark = mobileDarkUrl === mobileLightUrl ? mobileLightFile : mobileDarkFile;
-  const resolvedTabletDark = tabletDarkUrl === tabletLightUrl ? tabletLightFile : tabletDarkFile;
-  const resolvedDesktopDark = desktopFallbackDarkUrl === desktopFallbackLightUrl ? desktopLightFile : desktopDarkFile;
-
-  const keep = new Set<string>([MOBILE_ORG_SPLASH_MANIFEST_NAME]);
-  for (const f of [
-    mobileLightFile,
-    resolvedMobileDark,
-    tabletLightFile,
-    resolvedTabletDark,
-    desktopLightFile,
-    resolvedDesktopDark,
-  ]) {
-    if (f) keep.add(f);
+  if (
+    state.inFlight
+    && state.inFlight.signature === signature
+    && state.inFlight.generation === state.generation
+  ) {
+    return state.inFlight.promise;
   }
 
-  if (keep.size === 1) {
-    if (existing && existing.orgId !== membership.orgId) {
-      clearActiveMobileOrgSplash(fsAdapter);
-    }
+  const myGen = advanceScopeGeneration(state);
+  const isCurrent = () => state.generation === myGen;
+
+  const existing = readManifestSync(fsAdapter);
+  if (
+    existing
+    && existing.orgId === membership.orgId
+    && existing.version === splash.version
+    && existing.fitMode === fitMode
+    && existing.mobile.statusBarLight === mobileStatusBarLight
+    && existing.mobile.statusBarDark === mobileStatusBarDark
+    && slotMatchesExisting(existing.mobile, mobileLightUrl, mobileDarkUrl, mobileBgLight, mobileBgDark, fsAdapter)
+    && slotMatchesExisting(existing.tablet, tabletLightUrl, tabletDarkUrl, tabletBgLight, tabletBgDark, fsAdapter)
+    && slotMatchesExisting(
+      existing.desktopFallback,
+      desktopFallbackLightUrl,
+      desktopFallbackDarkUrl,
+      desktopBgLight,
+      desktopBgDark,
+      fsAdapter,
+    )
+  ) {
     return;
   }
 
-  const nextManifest: PersistedMobileOrgSplashManifest = {
-    orgId: membership.orgId,
-    version: splash.version,
-    fitMode: splash.fitMode === 'contain' ? 'contain' : 'cover',
-    mobile: {
-      lightUrl: mobileLightUrl,
-      darkUrl: mobileDarkUrl,
-      lightFile: mobileLightFile,
-      darkFile: resolvedMobileDark,
-      bgLight: normalizeHex(splash.mobile.bgLight),
-      bgDark: normalizeHex(splash.mobile.bgDark),
-      statusBarLight: normalizeStatusBar(splash.mobile.statusBarLight),
-      statusBarDark: normalizeStatusBar(splash.mobile.statusBarDark),
-    },
-    tablet: {
-      lightUrl: tabletLightUrl,
-      darkUrl: tabletDarkUrl,
-      lightFile: tabletLightFile,
-      darkFile: resolvedTabletDark,
-      bgLight: normalizeHex(splash.tablet.bgLight),
-      bgDark: normalizeHex(splash.tablet.bgDark),
-    },
-    desktopFallback: {
-      lightUrl: desktopFallbackLightUrl,
-      darkUrl: desktopFallbackDarkUrl,
-      lightFile: desktopLightFile,
-      darkFile: resolvedDesktopDark,
-      bgLight: normalizeHex(splash.desktop.bgLight),
-      bgDark: normalizeHex(splash.desktop.bgDark),
-    },
-  };
+  const controller = new AbortController();
+  const promise = (async () => {
+    try {
+      const [
+        mobileLightFile,
+        mobileDarkFile,
+        tabletLightFile,
+        tabletDarkFile,
+        desktopLightFile,
+        desktopDarkFile,
+      ] = await Promise.all([
+        downloadAndCacheImage(mobileLightUrl, existing?.mobile.lightUrl ?? null, existing?.mobile.lightFile ?? null, fsAdapter, fetchImpl, controller.signal, isCurrent),
+        mobileDarkUrl && mobileDarkUrl === mobileLightUrl
+          ? Promise.resolve(null)
+          : downloadAndCacheImage(mobileDarkUrl, existing?.mobile.darkUrl ?? null, existing?.mobile.darkFile ?? null, fsAdapter, fetchImpl, controller.signal, isCurrent),
+        downloadAndCacheImage(tabletLightUrl, existing?.tablet.lightUrl ?? null, existing?.tablet.lightFile ?? null, fsAdapter, fetchImpl, controller.signal, isCurrent),
+        tabletDarkUrl && tabletDarkUrl === tabletLightUrl
+          ? Promise.resolve(null)
+          : downloadAndCacheImage(tabletDarkUrl, existing?.tablet.darkUrl ?? null, existing?.tablet.darkFile ?? null, fsAdapter, fetchImpl, controller.signal, isCurrent),
+        downloadAndCacheImage(desktopFallbackLightUrl, existing?.desktopFallback.lightUrl ?? null, existing?.desktopFallback.lightFile ?? null, fsAdapter, fetchImpl, controller.signal, isCurrent),
+        desktopFallbackDarkUrl && desktopFallbackDarkUrl === desktopFallbackLightUrl
+          ? Promise.resolve(null)
+          : downloadAndCacheImage(desktopFallbackDarkUrl, existing?.desktopFallback.darkUrl ?? null, existing?.desktopFallback.darkFile ?? null, fsAdapter, fetchImpl, controller.signal, isCurrent),
+      ]);
 
-  try {
-    await fsAdapter.writeText(MOBILE_ORG_SPLASH_MANIFEST_NAME, JSON.stringify(nextManifest));
-    for (const name of fsAdapter.listFiles()) {
-      if (!keep.has(name)) fsAdapter.deleteFile(name);
+      if (!isCurrent()) return;
+
+      const resolvedMobileDark = mobileDarkUrl === mobileLightUrl ? mobileLightFile : mobileDarkFile;
+      const resolvedTabletDark = tabletDarkUrl === tabletLightUrl ? tabletLightFile : tabletDarkFile;
+      const resolvedDesktopDark = desktopFallbackDarkUrl === desktopFallbackLightUrl ? desktopLightFile : desktopDarkFile;
+
+      const keep = new Set<string>([MOBILE_ORG_SPLASH_MANIFEST_NAME]);
+      for (const f of [
+        mobileLightFile,
+        resolvedMobileDark,
+        tabletLightFile,
+        resolvedTabletDark,
+        desktopLightFile,
+        resolvedDesktopDark,
+      ]) {
+        if (f) keep.add(f);
+      }
+
+      if (keep.size === 1) {
+        const latestExisting = readManifestSync(fsAdapter);
+        if (latestExisting && latestExisting.orgId !== membership.orgId && isCurrent()) {
+          fsAdapter.deleteFile(MOBILE_ORG_SPLASH_MANIFEST_NAME);
+        }
+        return;
+      }
+
+      const nextManifest: PersistedMobileOrgSplashManifest = {
+        orgId: membership.orgId!,
+        version: splash.version,
+        fitMode,
+        mobile: {
+          lightUrl: mobileLightUrl,
+          darkUrl: mobileDarkUrl,
+          lightFile: mobileLightFile,
+          darkFile: resolvedMobileDark,
+          bgLight: mobileBgLight,
+          bgDark: mobileBgDark,
+          statusBarLight: mobileStatusBarLight,
+          statusBarDark: mobileStatusBarDark,
+        },
+        tablet: {
+          lightUrl: tabletLightUrl,
+          darkUrl: tabletDarkUrl,
+          lightFile: tabletLightFile,
+          darkFile: resolvedTabletDark,
+          bgLight: tabletBgLight,
+          bgDark: tabletBgDark,
+        },
+        desktopFallback: {
+          lightUrl: desktopFallbackLightUrl,
+          darkUrl: desktopFallbackDarkUrl,
+          lightFile: desktopLightFile,
+          darkFile: resolvedDesktopDark,
+          bgLight: desktopBgLight,
+          bgDark: desktopBgDark,
+        },
+      };
+
+      try {
+        if (!isCurrent()) return;
+        await fsAdapter.writeText(MOBILE_ORG_SPLASH_MANIFEST_NAME, JSON.stringify(nextManifest));
+        if (!isCurrent()) return;
+        for (const name of fsAdapter.listFiles()) {
+          if (!keep.has(name)) fsAdapter.deleteFile(name);
+        }
+      } catch {
+        // 忽略落盘异常，保留回退能力
+      }
+    } finally {
+      if (state.inFlight?.generation === myGen) {
+        state.inFlight = null;
+      }
     }
-  } catch {
-    // 忽略落盘异常，保留回退能力
-  }
+  })();
+
+  state.inFlight = {
+    generation: myGen,
+    signature,
+    orgId: membership.orgId,
+    controller,
+    promise,
+  };
+  return promise;
 }

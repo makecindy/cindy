@@ -189,8 +189,42 @@ export async function readOrgSplashMediaFile(
   return { buffer, mimeType: parsed.mimeType };
 }
 
-/** 立即移除激活指针（切个人账号、登出或组织停用启动图时调用）。 */
+interface DesktopSplashScopeState {
+  generation: number;
+  inFlight: {
+    generation: number;
+    signature: string;
+    orgId: string;
+    controller: AbortController;
+    promise: Promise<void>;
+  } | null;
+}
+
+const desktopScopeStates = new Map<string, DesktopSplashScopeState>();
+
+function getScopeState(userDataPath: string): DesktopSplashScopeState {
+  const key = path.resolve(userDataPath);
+  let state = desktopScopeStates.get(key);
+  if (!state) {
+    state = { generation: 0, inFlight: null };
+    desktopScopeStates.set(key, state);
+  }
+  return state;
+}
+
+function advanceScopeGeneration(state: DesktopSplashScopeState): number {
+  state.generation += 1;
+  if (state.inFlight) {
+    state.inFlight.controller.abort();
+    state.inFlight = null;
+  }
+  return state.generation;
+}
+
+/** 立即移除激活指针并作废全部在途下载（切个人账号、登出或组织停用启动图时调用）。 */
 export function clearActiveDesktopOrgSplash(userDataPath: string): void {
+  const state = getScopeState(userDataPath);
+  advanceScopeGeneration(state);
   try {
     fs.unlinkSync(manifestPath(userDataPath));
   } catch (err) {
@@ -208,34 +242,91 @@ function writeFileAtomicSync(targetPath: string, data: string | Buffer): void {
   fs.renameSync(tmpPath, targetPath);
 }
 
+async function readResponseBytesWithLimit(
+  res: Response,
+  maxBytes: number,
+  controller: AbortController,
+): Promise<Buffer | null> {
+  if (res.body && typeof res.body.getReader === 'function') {
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      while (true) {
+        if (controller.signal.aborted) {
+          void reader.cancel().catch(() => undefined);
+          return null;
+        }
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        total += value.byteLength;
+        if (total > maxBytes) {
+          controller.abort();
+          void reader.cancel().catch(() => undefined);
+          return null;
+        }
+        chunks.push(value);
+      }
+      if (total === 0) return null;
+      return Buffer.concat(chunks, total);
+    } catch {
+      return null;
+    } finally {
+      try {
+        reader.releaseLock();
+      } catch {
+        // ignore
+      }
+    }
+  }
+  const bytes = Buffer.from(await res.arrayBuffer());
+  if (bytes.length === 0 || bytes.length > maxBytes) return null;
+  return bytes;
+}
+
 async function downloadAndCacheSplashImage(
   userDataPath: string,
   url: string,
   fetchImpl: typeof fetch,
+  parentSignal: AbortSignal,
+  isCurrent: () => boolean,
 ): Promise<string | null> {
-  if (!isAllowedHttpsUrl(url)) return null;
+  if (!isAllowedHttpsUrl(url) || !isCurrent()) return null;
   const controller = new AbortController();
+  const onParentAbort = () => controller.abort();
+  if (parentSignal.aborted) {
+    controller.abort();
+    return null;
+  }
+  parentSignal.addEventListener('abort', onParentAbort, { once: true });
   const timer = setTimeout(() => controller.abort(), DOWNLOAD_TIMEOUT_MS);
   try {
     const res = await fetchImpl(url, { signal: controller.signal });
-    if (!res.ok) return null;
+    if (!res.ok || !isCurrent()) return null;
     const contentLength = Number(res.headers.get('content-length'));
-    if (Number.isFinite(contentLength) && contentLength > ORG_SPLASH_MAX_BYTES) return null;
-    const bytes = Buffer.from(await res.arrayBuffer());
-    if (bytes.length === 0 || bytes.length > ORG_SPLASH_MAX_BYTES) return null;
+    if (Number.isFinite(contentLength) && contentLength > ORG_SPLASH_MAX_BYTES) {
+      controller.abort();
+      void res.body?.cancel().catch(() => undefined);
+      return null;
+    }
+    const bytes = await readResponseBytesWithLimit(res, ORG_SPLASH_MAX_BYTES, controller);
+    if (!bytes || !isCurrent()) return null;
     const ext = sniffSplashImageExt(bytes);
     if (!ext) return null;
     const hash = crypto.createHash('sha256').update(bytes).digest('hex');
     const filename = `${hash}.${ext}`;
     const target = path.join(cacheDirPath(userDataPath), filename);
+    if (!isCurrent()) return null;
     if (!fs.existsSync(target)) {
       writeFileAtomicSync(target, bytes);
     }
-    return filename;
+    return isCurrent() ? filename : null;
   } catch {
     return null;
   } finally {
     clearTimeout(timer);
+    parentSignal.removeEventListener('abort', onParentAbort);
   }
 }
 
@@ -266,15 +357,19 @@ export async function syncDesktopOrgSplashCache(options: {
   fetchImpl?: typeof fetch;
 }): Promise<void> {
   const { userDataPath, membership, fetchImpl = fetch } = options;
+  const state = getScopeState(userDataPath);
 
-  // 非企业身份 → 立即清指针，下次启动回归 Cindy 默认启动页
+  // 非企业身份 → 立即清指针并作废在途下载，下次启动回归 Cindy 默认启动页
   if (!membership || membership.kind !== 'org' || !membership.orgId) {
     clearActiveDesktopOrgSplash(userDataPath);
     return;
   }
 
-  // undefined = 旧版服务端未返回该字段：仅当旧缓存属于别的组织时清理，同组织保持现状
+  // undefined = 旧版服务端未返回该字段：若在途下载或旧缓存属于别的组织则清理，同组织保持现状
   if (membership.orgSplash === undefined) {
+    if (state.inFlight && state.inFlight.orgId !== membership.orgId) {
+      advanceScopeGeneration(state);
+    }
     const existing = readManifestSync(userDataPath);
     if (existing && existing.orgId !== membership.orgId) {
       clearActiveDesktopOrgSplash(userDataPath);
@@ -300,6 +395,26 @@ export async function syncDesktopOrgSplashCache(options: {
   const bgLight = normalizeHex(splash.desktop.bgLight);
   const bgDark = normalizeHex(splash.desktop.bgDark);
   const fitMode: DesktopOrgSplashFitMode = splash.fitMode === 'contain' ? 'contain' : 'cover';
+
+  const signature = JSON.stringify([
+    membership.orgId,
+    splash.version,
+    fitMode,
+    lightUrl,
+    darkUrl,
+    bgLight,
+    bgDark,
+  ]);
+  if (
+    state.inFlight
+    && state.inFlight.signature === signature
+    && state.inFlight.generation === state.generation
+  ) {
+    return state.inFlight.promise;
+  }
+
+  const myGen = advanceScopeGeneration(state);
+  const isCurrent = () => state.generation === myGen;
 
   const existing = readManifestSync(userDataPath);
   const dir = cacheDirPath(userDataPath);
@@ -330,48 +445,75 @@ export async function syncDesktopOrgSplashCache(options: {
     return;
   }
 
-  const [lightFile, darkFile] = await Promise.all([
-    lightUrl === null
-      ? Promise.resolve(null)
-      : lightStillCached
-        ? Promise.resolve(existing!.lightFile)
-        : downloadAndCacheSplashImage(userDataPath, lightUrl, fetchImpl),
-    darkUrl === null
-      ? Promise.resolve(null)
-      : darkStillCached
-        ? Promise.resolve(existing!.darkFile)
-        : darkUrl === lightUrl
+  const controller = new AbortController();
+  const promise = (async () => {
+    try {
+      const [lightFile, darkFile] = await Promise.all([
+        lightUrl === null
           ? Promise.resolve(null)
-          : downloadAndCacheSplashImage(userDataPath, darkUrl, fetchImpl),
-  ]);
+          : lightStillCached
+            ? Promise.resolve(existing!.lightFile)
+            : downloadAndCacheSplashImage(userDataPath, lightUrl, fetchImpl, controller.signal, isCurrent),
+        darkUrl === null
+          ? Promise.resolve(null)
+          : darkStillCached
+            ? Promise.resolve(existing!.darkFile)
+            : darkUrl === lightUrl
+              ? Promise.resolve(null)
+              : downloadAndCacheSplashImage(userDataPath, darkUrl, fetchImpl, controller.signal, isCurrent),
+      ]);
 
-  const resolvedDarkFile = darkUrl && darkUrl === lightUrl ? lightFile : darkFile;
-  if (!lightFile && !resolvedDarkFile) {
-    // 下载失败时不写入坏清单；若当前已切换到了新组织则清理旧组织缓存
-    if (existing && existing.orgId !== membership.orgId) {
-      clearActiveDesktopOrgSplash(userDataPath);
+      if (!isCurrent()) return;
+
+      const resolvedDarkFile = darkUrl && darkUrl === lightUrl ? lightFile : darkFile;
+      if (!lightFile && !resolvedDarkFile) {
+        // 下载失败时不写入坏清单；若当前已切换到了新组织则清理旧组织缓存
+        const latestExisting = readManifestSync(userDataPath);
+        if (latestExisting && latestExisting.orgId !== membership.orgId) {
+          try {
+            fs.unlinkSync(manifestPath(userDataPath));
+          } catch {
+            // ignore
+          }
+        }
+        return;
+      }
+
+      const nextManifest: PersistedDesktopOrgSplashManifest = {
+        orgId: membership.orgId!,
+        version: splash.version,
+        fitMode,
+        lightUrl,
+        darkUrl,
+        lightFile,
+        darkFile: resolvedDarkFile,
+        bgLight,
+        bgDark,
+      };
+      try {
+        if (!isCurrent()) return;
+        writeFileAtomicSync(manifestPath(userDataPath), JSON.stringify(nextManifest));
+        if (!isCurrent()) return;
+        const keep = new Set<string>();
+        if (lightFile) keep.add(lightFile);
+        if (resolvedDarkFile) keep.add(resolvedDarkFile);
+        pruneUnreferencedCacheFiles(userDataPath, keep);
+      } catch {
+        // 写入异常静默回退
+      }
+    } finally {
+      if (state.inFlight?.generation === myGen) {
+        state.inFlight = null;
+      }
     }
-    return;
-  }
+  })();
 
-  const nextManifest: PersistedDesktopOrgSplashManifest = {
+  state.inFlight = {
+    generation: myGen,
+    signature,
     orgId: membership.orgId,
-    version: splash.version,
-    fitMode,
-    lightUrl,
-    darkUrl,
-    lightFile,
-    darkFile: resolvedDarkFile,
-    bgLight,
-    bgDark,
+    controller,
+    promise,
   };
-  try {
-    writeFileAtomicSync(manifestPath(userDataPath), JSON.stringify(nextManifest));
-    const keep = new Set<string>();
-    if (lightFile) keep.add(lightFile);
-    if (resolvedDarkFile) keep.add(resolvedDarkFile);
-    pruneUnreferencedCacheFiles(userDataPath, keep);
-  } catch {
-    // 写入异常静默回退
-  }
+  return promise;
 }

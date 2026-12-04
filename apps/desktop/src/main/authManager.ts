@@ -1607,12 +1607,27 @@ async function rememberResourceSession(
     },
     { waitWhileBusyAfterRotation: true },
   );
-  if (!isPassiveSharedUserDataInstance() && options.markActive !== false) {
-    void syncDesktopOrgSplashCache({
-      userDataPath: app.getPath('userData'),
-      membership: pair.membership,
-    });
+}
+
+function scheduleDesktopOrgSplashSync(
+  membership: AuthMembership | null,
+  expectedAuthEpoch: number,
+  expectedUserId?: string,
+): void {
+  if (isPassiveSharedUserDataInstance()) return;
+  if (authStateEpoch !== expectedAuthEpoch) return;
+  if (expectedUserId && currentUser?.id !== expectedUserId) return;
+  let userDataPath: string;
+  try {
+    userDataPath = app.getPath('userData');
+  } catch {
+    return;
   }
+  if (!userDataPath) return;
+  void syncDesktopOrgSplashCache({
+    userDataPath,
+    membership,
+  });
 }
 
 type ResourceSessionReplacementResult = 'stored' | 'stale' | 'missing';
@@ -5412,17 +5427,7 @@ export async function reloadCurrentMembershipProfile(): Promise<void> {
   const realm = activeAuthRealm;
   const me = await runProtectedAuthRequest(() => createAuthClient(realm).getMe(token));
   const membership = me.membership;
-  if (
-    authStateEpoch === epochAtStart &&
-    currentUser !== null &&
-    currentUser.id === membership.id &&
-    !isPassiveSharedUserDataInstance()
-  ) {
-    void syncDesktopOrgSplashCache({
-      userDataPath: app.getPath('userData'),
-      membership,
-    });
-  }
+  scheduleDesktopOrgSplashSync(membership, epochAtStart, membership.id);
   if (
     authStateEpoch !== epochAtStart ||
     currentUser === null ||
@@ -6236,6 +6241,7 @@ async function runColdStartRefreshFlow(
       expectedAuthEpoch: flowAuthEpoch,
       expectedUserId: refreshData.membership.id,
     });
+    scheduleDesktopOrgSplashSync(refreshData.membership, flowAuthEpoch, refreshData.membership.id);
     scheduleRefresh(refreshData.accessToken);
     // XD / Mivo key 均为本地 only,不再在冷启动从服务器同步到本地。
     // 账号边界对账:换账号则清掉上一个账号留在本机的 provider key,同账号保留(不必重填)。
@@ -6518,6 +6524,7 @@ async function completeLogin(
       expectedAuthEpoch: loginEpoch,
       expectedUserId: nextUser.id,
     });
+    scheduleDesktopOrgSplashSync(outcome.membership, loginEpoch, nextUser.id);
     scheduleRefresh(outcome.accessToken);
     getProviderSecretStore().reconcileOwner(outcome.membership.id);
     pendingLoginTicket = null;
@@ -7404,6 +7411,7 @@ export async function refresh(options?: { serverRejectedToken?: boolean }): Prom
           expectedAuthEpoch: refreshEpoch,
           expectedUserId: nextUser.id,
         });
+        scheduleDesktopOrgSplashSync(data.membership, refreshEpoch, nextUser.id);
         scheduleRefresh(data.accessToken);
         notifyAccessTokenRefreshed();
         notifyRenderer();
@@ -7440,6 +7448,7 @@ export async function refresh(options?: { serverRejectedToken?: boolean }): Prom
       });
       await migrateLocalProviderBindingsAfterCloudCommit(nextUser.id);
       persistedRefreshTokenNeedsIdentityCheck = false;
+      scheduleDesktopOrgSplashSync(data.membership, refreshEpoch, nextUser.id);
       scheduleRefresh(data.accessToken);
       notifyAccessTokenRefreshed();
       notifyRenderer();

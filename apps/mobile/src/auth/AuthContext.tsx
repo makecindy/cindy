@@ -16,6 +16,15 @@ import {
   clearActiveMobileOrgSplash,
   syncMobileOrgSplashCache,
 } from '@/auth/orgSplashCache';
+
+function readIsTabletWindow(): boolean {
+  try {
+    const win = Dimensions?.get?.('window');
+    return Boolean(win && Math.min(win.width, win.height) >= 600);
+  } catch {
+    return false;
+  }
+}
 import {
   AuthApiError,
   CAPTCHA_CHALLENGE_PAGE_PATH,
@@ -981,9 +990,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           identityResult.value.passportId,
         );
         applyUser(next);
-        const win = Dimensions?.get?.('window');
-        const isTablet = Boolean(win && Math.min(win.width, win.height) >= 600);
-        void syncMobileOrgSplashCache(identityResult.value.membership, { isTablet });
+        void syncMobileOrgSplashCache(identityResult.value.membership, {
+          isTablet: readIsTabletWindow(),
+        });
         void patchMobileAccountMetadata({
           realm: activeAuthRealmRef.current,
           passportId: identityResult.value.passportId,
@@ -1232,11 +1241,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
                     passportId || undefined,
                   ),
                 );
-                {
-                  const win = Dimensions?.get?.('window');
-                  const isTablet = Boolean(win && Math.min(win.width, win.height) >= 600);
-                  void syncMobileOrgSplashCache(outcome.membership, { isTablet });
-                }
                 additionalLoginRef.current = false;
                 sessionRecoverySuspendedRef.current = false;
                 setAccountGeneration((value) => value + 1);
@@ -1274,6 +1278,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       void clearCanaryChannel().catch(() => undefined);
       scheduleCanaryChannelSync(outcome.accessToken, generation);
       scheduleXdOrgBetaDefault(outcome.accessToken, generation);
+      void syncMobileOrgSplashCache(outcome.membership, {
+        isTablet: readIsTabletWindow(),
+      });
       // Identity is already durable. Product preferences/profile hydration is best effort
       // and must not turn a successful login into an error on a transient downstream outage.
       void loadMe(outcome.accessToken, did, generation).catch(() => undefined);
@@ -1461,6 +1468,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           refreshSavedAccountsSnapshotBestEffort();
           scheduleCanaryChannelSync(pair.accessToken, generation);
           scheduleXdOrgBetaDefault(pair.accessToken, generation);
+          void syncMobileOrgSplashCache(pair.membership, {
+            isTablet: readIsTabletWindow(),
+          });
           void loadMe(pair.accessToken, did, generation).catch(
             () => undefined,
           );
@@ -3139,11 +3149,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
                         metadata.passportId,
                       ),
                     );
-                    {
-                      const win = Dimensions?.get?.('window');
-                      const isTablet = Boolean(win && Math.min(win.width, win.height) >= 600);
-                      void syncMobileOrgSplashCache(pair!.membership, { isTablet });
-                    }
                     sessionRecoverySuspendedRef.current = false;
                     updateLoginState(null);
                     setAccountGeneration((value) => value + 1);
@@ -3172,6 +3177,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         void clearCanaryChannel().catch(() => undefined);
         scheduleCanaryChannelSync(pair.accessToken, generation);
         scheduleXdOrgBetaDefault(pair.accessToken, generation);
+        void syncMobileOrgSplashCache(pair.membership, {
+          isTablet: readIsTabletWindow(),
+        });
         void loadMe(pair.accessToken, did, generation).catch(() => undefined);
       } catch (error) {
         setAccountsError(authErrorCode(error));
@@ -3274,6 +3282,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // 迟到的 canary / XD beta 探测仍会把旧账号结果写回本地。
     authGenerationRef.current += 1;
     refreshInFlightRef.current = null;
+    clearActiveMobileOrgSplash();
     await unregisterActivityPush(accessTokenRef.current, activeAuthRealmRef.current);
     await unregisterPushTokenBestEffort(
       accessTokenRef.current,

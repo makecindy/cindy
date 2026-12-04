@@ -160,6 +160,32 @@ describe('resolveStatusBarStyle', () => {
       expected: 'light',
     },
     {
+      name: 'Android keeps light icons while red native bridge covers a light enterprise custom splash',
+      input: {
+        platform: 'android',
+        mode: 'light' as const,
+        splashActive: true,
+        showNativeBridge: true,
+        stageTheme: 'light' as const,
+        inAuthGroup: false,
+        customSplashStatusBarStyle: 'dark' as const,
+      },
+      expected: 'light',
+    },
+    {
+      name: 'Android applies enterprise custom splash status bar style once native bridge clears',
+      input: {
+        platform: 'android',
+        mode: 'dark' as const,
+        splashActive: true,
+        showNativeBridge: false,
+        stageTheme: 'dark' as const,
+        inAuthGroup: false,
+        customSplashStatusBarStyle: 'dark' as const,
+      },
+      expected: 'dark',
+    },
+    {
       name: 'iOS ignores Android native bridge flag and follows stage theme during splash',
       input: {
         platform: 'ios',
