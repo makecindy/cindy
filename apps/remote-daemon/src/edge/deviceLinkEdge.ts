@@ -419,14 +419,16 @@ export class DeviceLinkEdge {
     targetDeviceId: string,
     payload: LinkOpenPayload,
     timeoutMs?: number,
+    options?: { preSend?: () => void; preSendAsync?: () => Promise<void> },
   ): Promise<LinkAcceptPayload> {
-    return this.client.openLink(targetDeviceId, payload, timeoutMs);
+    return this.client.openLink(targetDeviceId, payload, timeoutMs, options);
   }
 
   async invokeOutbound(
     targetDeviceId: string,
     payload: InvokePayload,
     timeoutMs?: number,
+    options?: { preSend?: () => void; preSendAsync?: () => Promise<void> },
   ): Promise<InvokeResultPayload> {
     if (!payload || typeof payload.channel !== 'string' || !REMOTE_INVOKE_ALLOWLIST.has(payload.channel)) {
       throw new DeviceLinkError(
@@ -434,7 +436,7 @@ export class DeviceLinkEdge {
         `[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel '${String(payload?.channel)}' not allowed remotely`,
       );
     }
-    return this.client.invoke(targetDeviceId, payload, timeoutMs);
+    return this.client.invoke(targetDeviceId, payload, timeoutMs, options);
   }
 
   closeOutboundLink(targetDeviceId: string, reason: LinkClosePayload['reason']): void {

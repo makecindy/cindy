@@ -19,6 +19,8 @@ import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import {
   Archive,
   ArchiveRestore,
+  Bell,
+  BellOff,
   ChevronDown,
   ChevronRight,
   EllipsisVertical,
@@ -66,6 +68,12 @@ import { isDeviceLinkWriteBlocked } from '../../lib/remoteSessionWriteGuard';
 import { projectBulkArchiveActionForStatus } from '../../lib/projectBulkArchiveAction';
 import { getRemoteProjectMachineIdentity } from '../../lib/remoteProjectIdentity';
 import type { CollapsedProjectAttentionTone } from '../projectCollapsedAttention';
+import {
+  HOST_PROJECT_SETTINGS_VERSION_NOTIFICATIONS_MUTED,
+  resolveProjectNotificationsMuted,
+} from '@cindy/maker-shared/project-alias-sync';
+import { toggleProjectNotificationsMuted, useProjectInfo } from '../../hooks/useProjectInfo';
+import { projectHostKey } from '../ProjectSettingsDialog';
 
 const log = createLogger('ProjectNode');
 const PROJECT_MENU_ICON_CLASS = 'size-4 shrink-0 text-muted-foreground';
@@ -285,14 +293,19 @@ const ProjectHeader = memo(function ProjectHeader({
   const isDeviceLink = project.deviceLinkDeviceId != null;
   const remoteIdentity = getRemoteProjectMachineIdentity(project);
   const projectWritesBlocked = isDeviceLinkWriteBlocked(project);
+  const projectInfo = useProjectInfo(project.deviceLinkDeviceId ?? null);
+  const projectMuted = resolveProjectNotificationsMuted(projectInfo, projectHostKey(project));
   const Chevron = isCollapsed ? ChevronRight : ChevronDown;
   // 红绿汇总保留既有判据;收起文件夹还需承接机器展开后下放的待回复提示。
+  // 免打扰项目（方案 B）不亮完成绿点，错误红点与等待回复照常保留。
   const collapsedStatusTone =
     collapsedAttentionTone === 'error'
       ? 'error'
       : lamp?.dotTone === 'awaiting'
         ? 'awaiting'
-        : collapsedAttentionTone;
+        : projectMuted && collapsedAttentionTone === 'done'
+          ? null
+          : collapsedAttentionTone;
   // 右键菜单：参照 ChatImageView 的 controlled DropdownMenu + 隐形定位 trigger 模式，
   // 鼠标点击位置即菜单出现位置。
   const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
@@ -463,6 +476,16 @@ const ProjectHeader = memo(function ProjectHeader({
               {remoteIdentity.displayLabel}
             </span>
           ) : null}
+          {!isEditingName && projectMuted ? (
+            <Tip text={t('projectSettings.muteNotificationsHint')}>
+              <span
+                aria-label={t('projectSettings.muteNotifications')}
+                className="inline-flex shrink-0 items-center text-[var(--cmd-palette-item-meta)]"
+              >
+                <BellOff size={13} strokeWidth={1.8} aria-hidden="true" />
+              </span>
+            </Tip>
+          ) : null}
           {/* 展开/收起指示箭头:标题右侧、hover 才渐显(参考 MivoCanvas 的
               row-hover-arrow;仅 opacity 渐显,不做位移,守 docs/design-rules/cindy-design-system.md §14.4)。 */}
           {!isEditingName && (
@@ -611,6 +634,13 @@ export function ProjectMenuItems({
 }: ProjectMenuProps) {
   const { t } = useTranslation();
   const projectWritesBlocked = isDeviceLinkWriteBlocked(project);
+  const projectInfo = useProjectInfo(project.deviceLinkDeviceId ?? null);
+  const hostKey = projectHostKey(project);
+  const projectMuted = resolveProjectNotificationsMuted(projectInfo, hostKey);
+  const canToggleMute =
+    !!hostKey &&
+    !!projectInfo?.ownerStamp &&
+    (projectInfo.settingsVersion ?? 0) >= HOST_PROJECT_SETTINGS_VERSION_NOTIFICATIONS_MUTED;
   const isRemote = project.scope === 'remote';
   const platform = window.electronAPI?.platform;
   const openProjectFolderLabel = platform === 'darwin'
@@ -640,6 +670,38 @@ export function ProjectMenuItems({
         <Settings aria-hidden="true" className={PROJECT_MENU_ICON_CLASS} />
         {t('projectSettings.title')}
       </DropdownMenuItem>
+      {canToggleMute && (
+        <DropdownMenuItem
+          className={MENU_ITEM_CLASS}
+          disabled={projectWritesBlocked}
+          onSelect={() => {
+            if (!projectInfo) return;
+            const nextMuted = !projectMuted;
+            void toggleProjectNotificationsMuted(
+              { hostKey, deviceId: project.deviceLinkDeviceId ?? null },
+              nextMuted,
+              projectInfo,
+            )
+              .then(() => {
+                toast.info(
+                  t(nextMuted ? 'projectSettings.mutedToast' : 'projectSettings.unmutedToast'),
+                );
+              })
+              .catch(() => toast.error(t('projectSettings.muteFailed')));
+          }}
+        >
+          {projectMuted ? (
+            <Bell aria-hidden="true" className={PROJECT_MENU_ICON_CLASS} />
+          ) : (
+            <BellOff aria-hidden="true" className={PROJECT_MENU_ICON_CLASS} />
+          )}
+          {t(
+            projectMuted
+              ? 'ccAgent.sidebar.sessionMenu.unmuteNotifications'
+              : 'ccAgent.sidebar.sessionMenu.muteNotifications',
+          )}
+        </DropdownMenuItem>
+      )}
       <DropdownMenuSeparator />
       <DropdownMenuItem
         className={MENU_ITEM_CLASS}

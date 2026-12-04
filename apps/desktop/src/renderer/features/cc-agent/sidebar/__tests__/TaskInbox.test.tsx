@@ -12,7 +12,9 @@ vi.mock('react-i18next', async (original) => ({
   ...await original<typeof import('react-i18next')>(),
   useTranslation: () => ({ t: (s: string) => s, i18n: { language: 'en' } }),
 }));
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { applyRemoteSessionActivity, clearRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
+import { remoteProjectAliases } from '@/features/device-link/remoteProjectAliases';
 import { remoteProjectsStore, useRemoteUnreadScheduleRows } from '@/features/device-link/remoteProjectsStore';
 const following = vi.hoisted(() => new Set<Session>());
 const mockNavigate = vi.hoisted(() => vi.fn());
@@ -100,6 +102,7 @@ it('retains the dismissed worktree group until a successful snapshot changes it 
 afterEach(() => {
   cleanup();
   clearRemoteSessionActivity();
+  remoteProjectAliases.clear();
   remoteProjectsStore.clear();
   resetSilencedSessionDoneStoreForTests();
 });
@@ -891,4 +894,71 @@ it('hides inbox actions and tracks working row keys only for tasks in the Workin
 
   view.unmount();
   expect(getInboxWorkingRow(sessionRowKey(pendingTask))).toBeNull();
+});
+
+// Unit: Project-level Do-Not-Disturb (Plan B) in Desktop TaskInbox keeps normal/unread
+// tasks out of Pending, keeps running tasks in Working, and still surfaces errors / waiting interactions in Pending.
+it('keeps muted-project tasks out of Pending unless they need user attention or error', async () => {
+  const quietIdle = {
+    id: 'quiet-idle',
+    title: 'Quiet Idle',
+    status: 'active',
+    workingDir: '/repos/quiet',
+    deviceLinkDeviceId: 'studio',
+  } as Session;
+  const quietRunning = {
+    id: 'quiet-running',
+    title: 'Quiet Running',
+    status: 'active',
+    workingDir: '/repos/quiet',
+    deviceLinkDeviceId: 'studio',
+  } as Session;
+  const quietWaiting = {
+    id: 'quiet-waiting',
+    title: 'Quiet Waiting',
+    status: 'active',
+    workingDir: '/repos/quiet',
+    deviceLinkDeviceId: 'studio',
+  } as Session;
+  const activeTask = {
+    id: 'active-task',
+    title: 'Active Task',
+    status: 'active',
+    workingDir: '/repos/active',
+    deviceLinkDeviceId: 'studio',
+  } as Session;
+
+  setDataOwnerGeneration('test', 1);
+  remoteProjectAliases.hydrate('studio', {
+    aliases: [],
+    platform: 'darwin',
+    mutedProjects: ['local:/repos/quiet'],
+  });
+  act(() => {
+    applyRemoteSessionActivity('studio', { sessionId: 'quiet-idle', phase: 'completed', attention: true });
+    applyRemoteSessionActivity('studio', { sessionId: 'quiet-running', phase: 'running', attention: false });
+    applyRemoteSessionActivity('studio', { sessionId: 'quiet-waiting', phase: 'needs-interaction', attention: true });
+  });
+
+  const view = render(
+    <TaskInbox
+      sessions={[quietIdle, quietRunning, quietWaiting, activeTask]}
+      priorityContext={{ runningSessionIds: new Set(), attentionSessionIds: new Set() }}
+      runningSessionIds={new Set()}
+      attachedSessionIds={new Set()}
+      notifications={new Set()}
+      onSessionClick={() => {}}
+      onAction={() => {}}
+      onRename={() => {}}
+      onTogglePin={() => {}}
+      onScheduleAction={() => {}}
+    />,
+  );
+  const rowIds = (section: string) =>
+    Array.from(
+      view.container.querySelectorAll(`[data-task-inbox-section="${section}"] [data-testid="row"]`),
+    ).map((node) => node.textContent);
+
+  expect(rowIds('inbox')).toEqual(['quiet-waiting', 'active-task']);
+  expect(rowIds('working')).toEqual(['quiet-running']);
 });

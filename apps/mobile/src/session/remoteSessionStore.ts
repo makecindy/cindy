@@ -5757,13 +5757,16 @@ export const remoteSessionStore = {
       // 右侧状态槽靠 phase+attention 点亮完成绿点 / 出错红点(与桌面侧栏同语义);
       // 已读(attention=false,桌面侧真实展示后 relay 会重发)或收尾包才删除条目。
       // isRunning 等运行态照常收敛,不受保留影响。
-      if (payload.attention === true) {
+      const turnInboxPolicy = phase === 'completed' && (payload.turnInboxPolicy === 'silent' || payload.turnInboxPolicy === 'notify')
+        ? payload.turnInboxPolicy : undefined;
+      if (payload.attention === true || turnInboxPolicy !== undefined) {
         changed = writeSessionLiveActivity(sessionId, {
           sessionId,
           phase,
           compactDetail,
           interactionKind: readString(payload, 'interactionKind') ?? undefined,
-          attention: true,
+          attention: payload.attention === true,
+          turnInboxPolicy,
         }) || changed;
       } else {
         changed = deleteSessionLiveActivity(sessionId) || changed;

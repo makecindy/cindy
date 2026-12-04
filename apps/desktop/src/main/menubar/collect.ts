@@ -31,6 +31,7 @@ import { sessionProviderSource } from '../../shared/sessionProviderSource.js';
 import { isPluginEngineKind, pluginEngineProviderId, type PluginEngineView } from '../../shared/pluginEngines.js';
 import { providerUsageReaderSource } from '../../shared/providerQuotaSource.js';
 import { isSubscriptionProvider, isUnusedDefaultAccount, type SubscriptionAccountUsage, type SubscriptionPoolView } from '../../shared/subscriptionAccounts.js';
+import { isGeneratedSubscriptionProviderName } from '../../shared/subscriptionProviderName.js';
 import { pluginQuotaWindowKind, type PluginQuotaModelRef } from '@cindy/maker-shared/plugin-engine-quota';
 import { usageEngineKey } from '../../shared/usagePluginEngine.js';
 import { formatModelShort, usageModelIdentity } from '../../shared/usageModelLabel.js';
@@ -482,30 +483,8 @@ function accountIdentity(provider: ProviderView): string | null {
   return identity && identity.trim() ? identity.trim() : null;
 }
 
-const GENERATED_SUBSCRIPTION_BRANDS = ['OpenAI', 'Anthropic', 'Claude', 'xAI', 'Grok'] as const;
-
 function isGeneratedUserSubscriptionName(name: string, identities: readonly string[]): boolean {
-  if (/^(?:openai|anthropic|claude|xai|grok)(?:\s*\((?:[2-9]|[1-9]\d+)\))?$/i.test(name)) return true;
-  const lower = name.toLowerCase();
-  for (const identity of identities) {
-    for (const brand of GENERATED_SUBSCRIPTION_BRANDS) {
-      const base = `${brand} · ${identity}`.slice(0, 50);
-      const baseLower = base.toLowerCase();
-      if (
-        lower === baseLower ||
-        (lower.startsWith(baseLower) && /^ \((?:[2-9]|[1-9]\d+)\)$/.test(name.slice(base.length)))
-      ) {
-        return true;
-      }
-    }
-  }
-  if (
-    identities.length === 0 &&
-    /^(?:openai|anthropic|claude|xai|grok)\s*·\s*\S+@\S+(?:\s*\((?:[2-9]|[1-9]\d+)\))?$/i.test(name)
-  ) {
-    return true;
-  }
-  return false;
+  return isGeneratedSubscriptionProviderName(name, identities);
 }
 
 /**
