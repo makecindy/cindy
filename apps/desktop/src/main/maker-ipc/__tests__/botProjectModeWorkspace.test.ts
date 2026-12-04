@@ -20,7 +20,7 @@
  *   过不了进程边界，所以对外翻译成 `PRECONDITION_FAILED`，原始 errno 留在 `cause` 上。
  * - tier：unit（进程内 `better-sqlite3` 内存库 + 真实临时目录，不触网、不起子进程）。
  * - 实测耗时：`pnpm --dir apps/desktop exec vitest run src/main/maker-ipc/__tests__/botProjectModeWorkspace.test.ts`
- *   → 3 条用例，墙钟 2.13s（用例本身 19ms，其余是模块收集）。
+ *   → 4 条用例，墙钟 2.26s（用例本身 18ms，其余是模块收集）。
  *
  * 为什么不并入 `botWorkspaceRuntimePlan.test.ts`（只有 3 条用例的新文件必须说明）：
  * 那个文件用 `/owner-root` 这种静态路径和纯函数 deps 断言「选哪个目录」，没有真实目录、
@@ -43,6 +43,8 @@ const h = vi.hoisted(() => ({
   dialogueRoot: '',
   // Per-case syscall behaviour: the helper under test must run for real.
   statFails: false,
+  /** Only this path fails, so the other probe in the same run still sees a real answer. */
+  statFailsFor: '' as string,
 }));
 
 // Stub the syscall, not the helper: the regression is the error classification inside
@@ -52,7 +54,9 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   return {
     ...actual,
     stat: async (...args: Parameters<typeof actual.stat>) => {
-      if (h.statFails) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+      if (h.statFails || (h.statFailsFor && String(args[0]) === h.statFailsFor)) {
+        throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+      }
       return actual.stat(...args);
     },
   };
@@ -89,6 +93,7 @@ describe('an unreadable project-mode workspace is not a missing one', () => {
   beforeEach(async () => {
     const { drizzle } = await import('drizzle-orm/better-sqlite3');
     h.statFails = false;
+    h.statFailsFor = '';
     ownerRoot = await mkdtemp(path.join(os.tmpdir(), 'cindy-bot-project-'));
     workspace = path.join(ownerRoot, 'bots', 'mimi', 'workspace');
     await mkdir(workspace, { recursive: true });
@@ -161,5 +166,24 @@ describe('an unreadable project-mode workspace is not a missing one', () => {
 
     expect(h.sqlite!.prepare('SELECT workspace_kind, working_dir FROM sessions WHERE id = ?').get('mimi-main'))
       .toEqual({ workspace_kind: 'dialogue', working_dir: '/dialogues/mimi-main' });
+  });
+
+  // 伙伴工作区不在、退回已保存的对话目录时还要再探一次；那一路同样是 IPC 边界。
+  it('sanitizes an unreadable stored dialogue directory too', async () => {
+    // 伙伴自己的工作区不存在，才会退到已保存的对话目录。
+    await rm(workspace, { recursive: true, force: true });
+    // 受管对话目录的形状是 <root>/<dayKey>/<sessionId>。
+    const stored = path.join(ownerRoot, 'dialogues', '2026-01-01', 'mimi-main');
+    await mkdir(stored, { recursive: true });
+    h.sqlite!.prepare('UPDATE sessions SET working_dir = ? WHERE id = ?').run(stored, 'mimi-main');
+    // 伙伴工作区那条走真实 ENOENT，只有已保存的对话目录读不出来。
+    h.statFailsFor = stored;
+
+    const error = (await prepareBotWorkspaceRuntime(
+      { id: 'mimi-main', workingDir: stored, workspaceKind: 'dialogue' } as MakerSessionCreateOpts,
+      { ownerUserDataPath: () => ownerRoot },
+    ).catch((cause: unknown) => cause)) as { code?: string; message?: string };
+    expect(error.code).toBe('PRECONDITION_FAILED');
+    expect(error.message).not.toContain(ownerRoot);
   });
 });

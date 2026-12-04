@@ -164,7 +164,7 @@ export async function prepareBotWorkspaceRuntime(
     workingDir: sessions.workingDir, createdAt: sessions.createdAt }).from(sessions).where(eq(sessions.id, sessionId)).limit(1);
   let dir = workspace.workingDir;
   if (!dir) {
-    dir = stored?.workingDir && isManagedDialogueWorkspace(stored.workingDir) && await isExistingDirectory(stored.workingDir)
+    dir = stored?.workingDir && isManagedDialogueWorkspace(stored.workingDir) && await probeWorkspace(deps, stored.workingDir)
       ? stored.workingDir : (deps.dialogueWorkspace ?? ensureDialogueWorkspaceDir)(sessionId, stored?.createdAt ?? Date.now());
   }
   opts.workingDir = dir;
