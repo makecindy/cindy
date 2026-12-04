@@ -187,6 +187,7 @@ function DeviceRow({ row, name, onWillOpen, ...props }: DeviceManagementListProp
   const wolTarget = !device.online ? wolTargets?.get(device.deviceId) : undefined;
   const wolPhase = wolTarget?.phase ?? 'idle';
   const showWolAction = Boolean(wolTarget?.canWake) || wolPhase !== 'idle';
+  const showWolUpgradeHint = !showWolAction && Boolean(wolTarget?.proxyUpdateRequired);
 
   return (
     <ClassicSwipeable
@@ -276,6 +277,10 @@ function DeviceRow({ row, name, onWillOpen, ...props }: DeviceManagementListProp
               </Text>
             </View>
           </Pressable>
+        ) : showWolUpgradeHint ? (
+          <View style={styles.wolHintRow} testID={`deviceManagement.wolUpgradeHint.${device.deviceId}`}>
+            <Text style={styles.wolHintText}>{t('devices.management.wol.proxyUpdateRequired')}</Text>
+          </View>
         ) : null}
       </View>
     </ClassicSwipeable>
@@ -321,6 +326,16 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     fontSize: typeScale.micro,
     fontWeight: fontWeight.medium,
     lineHeight: lineHeight.micro,
+  },
+  wolHintRow: {
+    paddingBottom: spacing.sm,
+    paddingHorizontal: spacing.lg,
+  },
+  wolHintText: {
+    color: colors.textSecondary,
+    fontSize: typeScale.caption,
+    fontWeight: fontWeight.regular,
+    lineHeight: lineHeight.caption,
   },
   toggleRow: {
     alignItems: 'center',

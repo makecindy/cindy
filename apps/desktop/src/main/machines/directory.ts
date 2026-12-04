@@ -89,7 +89,10 @@ export interface MachineDirectoryDeps {
   /** 传输层等多久算这次没问到：一台卡住不能拖住其他机器。 */
   probeTimeoutMs?: number;
   /** Optional WOL proxy status probe for offline same-account computers. */
-  getWolStatus?(devices: readonly DeviceLinkDeviceView[]): Promise<DeviceLinkWolStatusSnapshot | null>;
+  getWolStatus?(
+    devices: readonly DeviceLinkDeviceView[],
+    probeTimeoutMs?: number,
+  ): Promise<DeviceLinkWolStatusSnapshot | null>;
 }
 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -175,7 +178,11 @@ export async function listMachines(deps: MachineDirectoryDeps): Promise<MachineD
       return others.length ? { ...host, sameAddressAs: others } : host;
     }) }), (error: unknown) => ({ error: message(error) })),
     hasOfflineComputers && deps.getWolStatus
-      ? withTimeout(deps.getWolStatus(devices), deps.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS).catch(() => null)
+      ? (() => {
+          const outerTimeoutMs = deps.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
+          const perProxyTimeoutMs = Math.min(3_000, Math.max(500, outerTimeoutMs - 500));
+          return withTimeout(deps.getWolStatus(devices, perProxyTimeoutMs), outerTimeoutMs).catch(() => null);
+        })()
       : Promise.resolve(null),
   ]);
   const enrichedComputers = wolSnapshot

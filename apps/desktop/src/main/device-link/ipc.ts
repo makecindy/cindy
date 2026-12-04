@@ -890,7 +890,7 @@ export function handleListDevices(
         // 服务端限流给出的重试期限:调用方的退避要让过它(见 handleListDevices)。
         ...(retryDeadlineMs > 0 ? { retryAtMs: retryDeadlineMs } : {}),
       };
-      if (!stale && !partial) {
+      if (authoritative && isLatestDirectorySnapshot) {
         deps.onDevicesListed?.(projected.devices);
       }
       return projected;

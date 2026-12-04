@@ -11,25 +11,30 @@
 
 - `{ op: "profile" }`：返回本机过滤后的物理私有 IPv4 局域网网卡列表（`mac`、`broadcastAddress`、
   `subnetCidr`，已排除回环、链路本地、公网、隧道、VPN、容器与虚拟网卡）及 `remotePowerEnabled`。
-  仅用于同账号在线桌面端之间缓存离线唤醒档案，落盘于账号隔离的 `<userData>/device-link-wol-registry.json`
-  （POSIX 权限 `0600`）；原始 MAC 与局域网 IP 不写入公开／上报日志，不返回给移动端、渲染层或 Agent。
+  **仅允许同账号已登记且获准的非手机桌面/Host 代理拉取**（`dispatch.ts` 与 `wolServiceCore.ts` 双层校
+  验来源设备类型与账号目录归属，手机或未登记设备返回 `[WOL_PROFILE_FORBIDDEN]`），落盘于账号隔离的
+  `<userData>/device-link-wol-registry.json`（POSIX 权限 `0600`）；删除设备或切换账号时递增代次使在途
+  同步失效；原始 MAC 与局域网 IP 不写入公开／上报日志，不返回给移动端、渲染层或 Agent。
 - `{ op: "probe" }`：只返回代理端本机私有子网 `selfSubnets`、当前账号内已登记且处于同一私有子网的可唤醒
   `wakeableTargets: [{ deviceId, subnetCidrs, updatedAt }]` 及 `remotePowerEnabled`，不含任何原始 MAC。
 - `{ op: "wake", targetDeviceId, port?: 7 | 9 }`：只接受已登记设备 ID，协议层显式拒绝携带任意 `mac`、
   `broadcastAddress` 或 `subnetCidr` 字段的请求。代理端逐项核验：① `targetDeviceId` 属于当前账号已登记
   非手机设备；② 账号隔离持久化库中存在该设备已验证的合法单播 MAC（排除全零、广播与多播 MAC）；③ 目标
   至少一个网卡与代理端当前活跃物理网卡位于同一 RFC1918 私有 IPv4 子网；④ 通过防滥用频控（单目标 10 秒冷却
-  且 5 分钟最多 5 次；单控制端 5 分钟最多 10 次）。通过后构造标准 102 字节 UDP 魔术包（`6x 0xFF + 16x MAC`）
-  向匹配子网的定向广播地址发送（默认 UDP 9 端口）。目标已在线时幂等返回 `alreadyOnline: true`、`packetsSent: 0`。
-- `{ op: "power", action: "sleep" | "restart" }`：默认关闭。目标电脑须由本机用户在设置中显式开启
-  `remotePowerControlEnabled`（默认 `false`），否则返回 `[WOL_POWER_CONTROL_DISABLED]`；控制端发起前须做
-  二次确认，执行侧带 30 秒频控。
+  且 5 分钟最多 5 次；单控制端 5 分钟最多 10 次；在 UDP 发送前同步占槽，防止并发绕过）。通过后构造标准 102
+  字节 UDP 魔术包（`6x 0xFF + 16x MAC`）向匹配子网的定向广播地址发送（默认 UDP 9 端口）。目标已在线时幂等返回
+  `alreadyOnline: true`、`packetsSent: 0`。
+- `{ op: "power", action: "sleep" | "restart" }`：默认关闭。目标电脑须由本机用户在「设置 → 通用 → 离开电脑时」
+  中显式开启 `remotePowerControlEnabled`（默认 `false`），否则返回 `[WOL_POWER_CONTROL_DISABLED]`；控制端
+  发起前须做二次确认，执行侧带 30 秒频控。延迟执行前再次复核开关、控制端授权与账号状态，并在关开关、撤权、
+  切账号或停止 Host 时立即取消待执行动作。
 
 ## 旧端降级与自建中转
 
-- 旧代理端无此 channel，按既有 allowlist 返回 `CHANNEL_NOT_ALLOWED`（或旧端不支持后台链路返回
-  `UNSUPPORTED_CAPABILITY`）。Desktop、Mobile 与 Agent 工具均映射为 `WOL_PROXY_UPDATE_REQUIRED`，明确提示
-  升级同一局域网内在线代理电脑上的 Cindy，不静默失败。
+- 旧代理端无此 channel，按既有 allowlist 返回 `CHANNEL_NOT_ALLOWED`（消息含 `not allowed remotely`）或
+  `UNSUPPORTED_CAPABILITY`。Desktop、Mobile 与 Agent 工具仅对通道未登记/能力不支持映射为
+  `WOL_PROXY_UPDATE_REQUIRED`，不将传输策略或权限拒绝（如 `Encrypted transport required`、`Untrusted transport mode`、
+  `Transport disabled by current host policy`）误判为代理端版本过旧。
 - 复用既有 `invoke` / `invoke-result` 帧，不新增 relay 帧 `kind`、顶层字段或能力协商变更。官方中转与已部署
   自建中转（`packages/device-link-relay`）均按既有通用转发透传，无需升级中转程序或修改服务端。
 - 回归覆盖：`packages/device-link/src/__tests__/wol.test.ts`、`apps/desktop/src/main/device-link/__tests__/wolService.test.ts`、

@@ -1485,16 +1485,28 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       }));
     },
     isRemotePowerControlEnabled: () => settings.readDeviceLinkSettings().remotePowerControlEnabled === true,
+    isControllerAuthorized: (controllerDeviceId) =>
+      !closed
+      && current()
+      && settings.readDeviceLinkSettings().remoteControlEnabled
+      && access.isControllerAccessAllowed(controllerDeviceId),
     invokePeerWol: async (peer, request) => {
       const res = await invokeSameAccountDevice(peer, WOL_WAKE_CHANNEL, [request], true, undefined, true);
       if (res.ok) return res.result;
       throw Object.assign(new Error(res.error.message || res.error.code), { code: res.error.code });
     },
   });
+  const syncHostWolPeers = () => {
+    if (closed || !current() || !deps.canRegister() || !deps.listAccountDeviceViews || !client.getSelfDeviceId()) return;
+    void hostWolService.syncOnlinePeers().catch(() => undefined);
+  };
+  const offWolAccess = access.onRemoteControlAccessChanged((scope) => {
+    hostWolService.cancelPendingPowerActions(scope === 'all' ? undefined : { controllerDeviceId: scope.deviceId });
+  });
   dispatch.setWolRemoteHandler({
-    handle: (raw, controllerDeviceId) => {
+    handle: (raw, controllerDeviceId, context) => {
       assertCurrent();
-      return hostWolService.handleRemoteRequest(raw, controllerDeviceId);
+      return hostWolService.handleRemoteRequest(raw, controllerDeviceId, context);
     },
   });
   dispatch.setDeviceRemoteSettingsRemoteHandler({
@@ -1875,6 +1887,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     } else {
       dispatch.flushMakerEventBatchesOnReconnect();
       dispatch.flushRemoteInvokeResultOutboxOnReconnect();
+      syncHostWolPeers();
     }
   });
   let authRecovery: Promise<void> | null = null;
@@ -1906,7 +1919,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       offlineControllers.delete(value.deviceId);
       setControllerPlatform(value.deviceId, value.platform ?? null);
       if (value.deviceName) dispatch.setControllerDisplayName(value.deviceId, value.deviceName);
-      if (!wasOnline && isDesktopPlatform(value.platform) && !isScopedPeer(value.deviceId)) sshAccess?.peerOnline(value.deviceId);
+      if (!wasOnline && isDesktopPlatform(value.platform) && !isScopedPeer(value.deviceId)) {
+        sshAccess?.peerOnline(value.deviceId);
+        syncHostWolPeers();
+      }
     } else {
       noteControllerOffline(value.deviceId);
     }
@@ -2011,6 +2027,9 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     for (const id of value.revokedControllers) {
       dispatch.purgeRevokedController(id);
       if (appCallers.has(id)) releaseAppsInBackground([id]);
+    }
+    if (!value.remotePowerControlEnabled || !value.remoteControlEnabled || !deps.canRegister()) {
+      hostWolService.cancelPendingPowerActions();
     }
     if (!value.remoteControlEnabled || !deps.canRegister()) {
       dispatch.dropAllControllers(client, 'toggle-off'); client.stop();
@@ -2221,8 +2240,9 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       })();
       dispatch.setRemoteAgentHandler(null);
       dispatch.setDeviceRemoteSettingsRemoteHandler(null);
+      offWolAccess();
       dispatch.setWolRemoteHandler(null);
-      hostWolService.resetRuntimeState();
+      hostWolService.dispose();
       dispatch.setPeerAppUpdateRemoteHandler(null);
       dispatch.setCloudPrivateInvokeHandler(null);
       clearInterval(poll); offSettings(); offEvents(); offPresence(); offPeerRoute(); offIssue(); offCompatibilityIssue?.(); offStatus(); unbind();

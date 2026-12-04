@@ -98,6 +98,8 @@ export type WolErrorCode =
   | 'WOL_SEND_FAILED'
   | 'WOL_POWER_CONTROL_DISABLED'
   | 'WOL_POWER_UNSUPPORTED'
+  | 'WOL_PROFILE_FORBIDDEN'
+  | 'WOL_ACCESS_REVOKED'
   | 'WOL_UNAVAILABLE'
   | 'WOL_PROXY_UPDATE_REQUIRED';
 
@@ -120,6 +122,8 @@ const WOL_ERROR_CODES: ReadonlySet<string> = new Set<WolErrorCode>([
   'WOL_SEND_FAILED',
   'WOL_POWER_CONTROL_DISABLED',
   'WOL_POWER_UNSUPPORTED',
+  'WOL_PROFILE_FORBIDDEN',
+  'WOL_ACCESS_REVOKED',
   'WOL_UNAVAILABLE',
   'WOL_PROXY_UPDATE_REQUIRED',
 ]);
@@ -586,18 +590,32 @@ export function parseWolPowerReply(value: unknown): WolPowerReply | null {
   };
 }
 
+const TRANSPORT_OR_POLICY_DENIAL_RE =
+  /encrypted transport|untrusted transport|transport disabled|host policy|shared provider|account-owned|revoked|remote control disabled/i;
+
+function isLegacyChannelNotAllowedMessage(message: string): boolean {
+  if (!message || TRANSPORT_OR_POLICY_DENIAL_RE.test(message)) return false;
+  return /not allowed remotely/i.test(message);
+}
+
 export function extractWolErrorCode(error: unknown): WolErrorCode | null {
   const obj = error && typeof error === 'object' ? (error as { code?: unknown; message?: unknown }) : null;
   const rawCode = typeof obj?.code === 'string' ? obj.code : '';
-  if (rawCode === 'CHANNEL_NOT_ALLOWED' || rawCode === 'UNSUPPORTED_CAPABILITY') {
+  const message = error instanceof Error ? error.message : typeof obj?.message === 'string' ? obj.message : String(error ?? '');
+  if (rawCode === 'UNSUPPORTED_CAPABILITY') {
     return 'WOL_PROXY_UPDATE_REQUIRED';
+  }
+  if (rawCode === 'CHANNEL_NOT_ALLOWED') {
+    return isLegacyChannelNotAllowedMessage(message) ? 'WOL_PROXY_UPDATE_REQUIRED' : 'WOL_UNAVAILABLE';
   }
   if (WOL_ERROR_CODES.has(rawCode)) {
     return rawCode as WolErrorCode;
   }
-  const message = error instanceof Error ? error.message : typeof obj?.message === 'string' ? obj.message : String(error ?? '');
-  if (/\b(?:CHANNEL_NOT_ALLOWED|UNSUPPORTED_CAPABILITY)\b/.test(message)) {
+  if (/\bUNSUPPORTED_CAPABILITY\b/.test(message)) {
     return 'WOL_PROXY_UPDATE_REQUIRED';
+  }
+  if (/\bCHANNEL_NOT_ALLOWED\b/.test(message)) {
+    return isLegacyChannelNotAllowedMessage(message) ? 'WOL_PROXY_UPDATE_REQUIRED' : 'WOL_UNAVAILABLE';
   }
   const bracketed = /\b(WOL_[A-Z_]+)\b/.exec(message)?.[1];
   if (bracketed && WOL_ERROR_CODES.has(bracketed)) {

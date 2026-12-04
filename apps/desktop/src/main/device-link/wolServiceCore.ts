@@ -44,6 +44,13 @@ const log = createLogger('device-link:wol');
 const MAX_CONCURRENT_PEER_OPS = 4;
 const PEER_PROFILE_SYNC_COOLDOWN_MS = 60_000;
 const REMOTE_POWER_EXECUTION_DELAY_MS = 250;
+const DEFAULT_PEER_PROBE_TIMEOUT_MS = 3_000;
+
+export interface WolRemoteRequestContext {
+  controllerPlatform?: string | null;
+  isMobileController?: boolean;
+  assertAccessCurrent?: () => void;
+}
 
 export interface WolAccountDevice {
   deviceId: string;
@@ -82,11 +89,16 @@ export interface WolServicePorts {
   getSelfDeviceId: () => string | null;
   listAccountDevices: () => Promise<readonly WolAccountDevice[]>;
   isRemotePowerControlEnabled: () => boolean;
+  /** Optional live check verifying remote control is still enabled and controller is not revoked. */
+  isControllerAuthorized?: (controllerDeviceId: string) => boolean;
   invokePeerWol: (deviceId: string, request: WolRequest) => Promise<unknown>;
   readNetworkInterfaces?: () => Readonly<Record<string, readonly NetworkInterfaceEntryLike[] | undefined>>;
   sendUdpPacket?: (packet: Uint8Array, broadcastAddress: string, port: WolPort) => Promise<void>;
   executePowerAction?: (action: WolPowerAction) => Promise<void>;
-  schedulePowerAction?: (fn: () => void, delayMs: number) => void;
+  /** Schedules a delayed power action and optionally returns a cancellation handle. */
+  schedulePowerAction?: (fn: () => void, delayMs: number) => (() => void) | void;
+  /** Per-peer timeout for `op: 'probe'` calls inside `getControllerStatusSnapshot`. */
+  probeTimeoutMs?: number;
   now?: () => number;
   registryStore?: WolRegistryStore;
   rateLimiter?: WolRateLimiter;
@@ -187,6 +199,33 @@ async function mapBounded<T, R>(
   return results;
 }
 
+function withProbeTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return promise;
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error('[WOL_UNAVAILABLE] WOL peer probe timed out'));
+    }, timeoutMs);
+    timer.unref?.();
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
+}
+
+function isTrustedDesktopProxyPlatform(platform: string | null | undefined): boolean {
+  if (typeof platform !== 'string') return false;
+  const trimmed = platform.trim();
+  if (!trimmed) return false;
+  return !isMobilePlatform(trimmed);
+}
+
 export function createWolService(ports: WolServicePorts) {
   const now = ports.now ?? Date.now;
   const readNetworkInterfaces =
@@ -199,20 +238,64 @@ export function createWolService(ports: WolServicePorts) {
     ?? ((fn: () => void, delayMs: number) => {
       const timer = setTimeout(fn, delayMs);
       timer.unref?.();
+      return () => clearTimeout(timer);
     });
+  const defaultProbeTimeoutMs = ports.probeTimeoutMs ?? DEFAULT_PEER_PROBE_TIMEOUT_MS;
   const registry =
     ports.registryStore ?? createWolRegistryStore({ getUserDataDir: ports.getUserDataDir, now });
   const rateLimiter = ports.rateLimiter ?? new WolRateLimiter({ now });
 
   const peerSyncedAt = new Map<string, number>();
+  const deviceGeneration = new Map<string, number>();
+  const pendingPowerActions = new Map<number, { controllerDeviceId: string; cancel: () => void }>();
+  let nextPowerActionId = 1;
+  let accountGeneration = 0;
+  let directoryEpoch = 0;
+  let lastSeenAccountScope: string | null = null;
+  let disposed = false;
   let syncInFlight: Promise<void> | null = null;
+
+  function cancelPendingPowerActions(filter?: { controllerDeviceId?: string }): void {
+    const targetController = filter?.controllerDeviceId?.trim();
+    for (const [id, entry] of pendingPowerActions.entries()) {
+      if (targetController && entry.controllerDeviceId !== targetController) continue;
+      pendingPowerActions.delete(id);
+      try {
+        entry.cancel();
+      } catch {
+        // Ignore timer cancel errors.
+      }
+    }
+  }
+
+  function observeAccountScope(): string | null {
+    const current = ports.getAccountScope()?.trim() || null;
+    if (current !== lastSeenAccountScope) {
+      lastSeenAccountScope = current;
+      accountGeneration += 1;
+      directoryEpoch += 1;
+      peerSyncedAt.clear();
+      deviceGeneration.clear();
+      rateLimiter.reset();
+      syncInFlight = null;
+      cancelPendingPowerActions();
+    }
+    return current;
+  }
+
+  function getDeviceGeneration(deviceId: string): number {
+    return deviceGeneration.get(deviceId) ?? 0;
+  }
 
   function getLocalInterfaces(): WolInterfaceTarget[] {
     return collectWolInterfacesFromNetworkMap(readNetworkInterfaces());
   }
 
   function requireAccountContext(): { accountScope: string; selfDeviceId: string } {
-    const accountScope = ports.getAccountScope()?.trim();
+    if (disposed) {
+      throw new Error('[WOL_UNAVAILABLE] Wake-on-LAN service has stopped');
+    }
+    const accountScope = observeAccountScope();
     const selfDeviceId = ports.getSelfDeviceId()?.trim();
     if (!accountScope || !selfDeviceId) {
       throw new Error('[WOL_UNAVAILABLE] Account or device identity is not ready');
@@ -299,6 +382,9 @@ export function createWolService(ports: WolServicePorts) {
     if (!limit.allowed) {
       throw new Error(`[WOL_RATE_LIMITED] Wake rate limit exceeded; retry after ${Math.ceil(limit.retryAfterMs / 1000)}s`);
     }
+    // Synchronously reserve the rate-limit slot BEFORE awaiting UDP I/O so concurrent
+    // wake requests for the same target cannot bypass per-target cooldown or window caps.
+    rateLimiter.recordWake(controllerDeviceId, normalizedTarget);
 
     let packetsSent = 0;
     const sentCidrs: string[] = [];
@@ -324,7 +410,6 @@ export function createWolService(ports: WolServicePorts) {
       throw new Error('[WOL_SEND_FAILED] Failed to send Wake-on-LAN magic packet');
     }
 
-    rateLimiter.recordWake(controllerDeviceId, normalizedTarget);
     const sentAt = now();
     log.info('wol magic packet sent', {
       target: shortRef(normalizedTarget),
@@ -344,16 +429,50 @@ export function createWolService(ports: WolServicePorts) {
     };
   }
 
+  function assertRemoteControllerAuthorized(
+    controllerDeviceId: string,
+    context?: WolRemoteRequestContext,
+  ): void {
+    context?.assertAccessCurrent?.();
+    if (ports.isControllerAuthorized && !ports.isControllerAuthorized(controllerDeviceId)) {
+      throw new Error('[WOL_ACCESS_REVOKED] Remote control access has been revoked');
+    }
+  }
+
   async function handleRemoteRequest(
     rawRequest: unknown,
     controllerDeviceId: string,
+    context?: WolRemoteRequestContext,
   ): Promise<WolProfileReply | WolProbeReply | WolWakeReply | WolPowerReply> {
+    if (disposed) {
+      throw new Error('[WOL_UNAVAILABLE] Wake-on-LAN service has stopped');
+    }
     const request = parseWolRequest(rawRequest);
     if (!request) {
       throw new Error('[WOL_INVALID_PARAMS] Invalid Wake-on-LAN request payload');
     }
+    assertRemoteControllerAuthorized(controllerDeviceId, context);
 
     if (request.op === 'profile') {
+      // Raw NIC / MAC profiles are strictly restricted to registered, authorized,
+      // same-account non-mobile desktop/host peers. Mobile clients must use `op: 'probe'`.
+      if (
+        context?.isMobileController === true
+        || (context?.controllerPlatform && isMobilePlatform(context.controllerPlatform))
+      ) {
+        throw new Error('[WOL_PROFILE_FORBIDDEN] Raw Wake-on-LAN network profiles are restricted to trusted desktop/host proxies');
+      }
+      const { accountScope, selfDeviceId } = requireAccountContext();
+      const capturedAccountGen = accountGeneration;
+      const devices = await ports.listAccountDevices();
+      if (disposed || observeAccountScope() !== accountScope || accountGeneration !== capturedAccountGen) {
+        throw new Error('[WOL_UNAVAILABLE] Account context changed while validating WOL profile request');
+      }
+      assertRemoteControllerAuthorized(controllerDeviceId, context);
+      const caller = devices.find((d) => d.deviceId === controllerDeviceId);
+      if (!caller || caller.isSelf || caller.deviceId === selfDeviceId || !isTrustedDesktopProxyPlatform(caller.platform)) {
+        throw new Error('[WOL_PROFILE_FORBIDDEN] Raw Wake-on-LAN network profiles are restricted to trusted desktop/host proxies');
+      }
       return {
         version: WOL_PROTOCOL_VERSION,
         interfaces: getLocalInterfaces(),
@@ -363,9 +482,14 @@ export function createWolService(ports: WolServicePorts) {
 
     if (request.op === 'probe') {
       const { accountScope, selfDeviceId } = requireAccountContext();
+      const capturedAccountGen = accountGeneration;
       const localInterfaces = getLocalInterfaces();
       const selfSubnets = [...new Set(localInterfaces.map((item) => item.subnetCidr))];
       const devices = await ports.listAccountDevices();
+      if (disposed || observeAccountScope() !== accountScope || accountGeneration !== capturedAccountGen) {
+        throw new Error('[WOL_UNAVAILABLE] Account context changed while probing WOL targets');
+      }
+      assertRemoteControllerAuthorized(controllerDeviceId, context);
       const wakeableTargets = await computeLocalWakeableTargets(
         accountScope,
         selfDeviceId,
@@ -389,6 +513,8 @@ export function createWolService(ports: WolServicePorts) {
     }
 
     // request.op === 'power'
+    const { accountScope } = requireAccountContext();
+    const capturedAccountGen = accountGeneration;
     if (ports.isRemotePowerControlEnabled() !== true) {
       throw new Error('[WOL_POWER_CONTROL_DISABLED] Remote sleep/restart is disabled on this computer');
     }
@@ -402,11 +528,44 @@ export function createWolService(ports: WolServicePorts) {
       action: request.action,
       controller: shortRef(controllerDeviceId),
     });
-    schedulePowerAction(() => {
+    const actionId = nextPowerActionId++;
+    let cancelTimer: (() => void) | null = null;
+    pendingPowerActions.set(actionId, {
+      controllerDeviceId,
+      cancel: () => {
+        cancelTimer?.();
+      },
+    });
+    const cancelHandle = schedulePowerAction(() => {
+      if (!pendingPowerActions.delete(actionId)) return;
+      if (
+        disposed
+        || observeAccountScope() !== accountScope
+        || accountGeneration !== capturedAccountGen
+        || ports.isRemotePowerControlEnabled() !== true
+      ) {
+        log.info('cancelled scheduled remote power action after state/setting change', {
+          action: request.action,
+          controller: shortRef(controllerDeviceId),
+        });
+        return;
+      }
+      try {
+        assertRemoteControllerAuthorized(controllerDeviceId, context);
+      } catch {
+        log.info('cancelled scheduled remote power action after authorization revocation', {
+          action: request.action,
+          controller: shortRef(controllerDeviceId),
+        });
+        return;
+      }
       void executePowerAction(request.action).catch(() => {
         log.warn('scheduled remote power action failed', { action: request.action });
       });
     }, REMOTE_POWER_EXECUTION_DELAY_MS);
+    if (typeof cancelHandle === 'function') {
+      cancelTimer = cancelHandle;
+    }
     return {
       version: WOL_PROTOCOL_VERSION,
       action: request.action,
@@ -419,13 +578,24 @@ export function createWolService(ports: WolServicePorts) {
     providedDevices?: readonly WolAccountDevice[],
     options: { force?: boolean } = {},
   ): Promise<void> {
+    if (disposed) return;
     if (syncInFlight && !options.force) return syncInFlight;
     const work = (async () => {
-      const accountScope = ports.getAccountScope()?.trim();
+      const accountScope = observeAccountScope();
       const selfDeviceId = ports.getSelfDeviceId()?.trim();
       if (!accountScope || !selfDeviceId) return;
+      const capturedAccountGen = accountGeneration;
+      const syncSeq = ++directoryEpoch;
 
       const devices = providedDevices ?? (await ports.listAccountDevices().catch(() => []));
+      if (
+        disposed
+        || observeAccountScope() !== accountScope
+        || accountGeneration !== capturedAccountGen
+        || syncSeq !== directoryEpoch
+      ) {
+        return;
+      }
       if (devices.length === 0) return;
 
       const registeredIds = new Set(devices.map((d) => d.deviceId));
@@ -441,9 +611,25 @@ export function createWolService(ports: WolServicePorts) {
       });
 
       await mapBounded(onlinePeers, MAX_CONCURRENT_PEER_OPS, async (peer) => {
+        const peerGen = getDeviceGeneration(peer.deviceId);
+        if (
+          disposed
+          || observeAccountScope() !== accountScope
+          || accountGeneration !== capturedAccountGen
+        ) {
+          return;
+        }
         peerSyncedAt.set(peer.deviceId, now());
         try {
           const raw = await ports.invokePeerWol(peer.deviceId, { op: 'profile' });
+          if (
+            disposed
+            || observeAccountScope() !== accountScope
+            || accountGeneration !== capturedAccountGen
+            || getDeviceGeneration(peer.deviceId) !== peerGen
+          ) {
+            return;
+          }
           const parsed = parseWolProfileReply(raw);
           if (parsed && parsed.interfaces.length > 0) {
             registry.upsertDevice(accountScope, peer.deviceId, parsed.interfaces, now());
@@ -463,14 +649,23 @@ export function createWolService(ports: WolServicePorts) {
 
   async function getControllerStatusSnapshot(
     providedDevices?: readonly WolAccountDevice[],
+    options: { probeTimeoutMs?: number } = {},
   ): Promise<WolControllerStatusSnapshot> {
-    const accountScope = ports.getAccountScope()?.trim();
+    if (disposed) {
+      return { offlineTargets: {}, remotePowerEnabledDeviceIds: [], outdatedProxyDeviceIds: [] };
+    }
+    const accountScope = observeAccountScope();
     const selfDeviceId = ports.getSelfDeviceId()?.trim();
     if (!accountScope || !selfDeviceId) {
       return { offlineTargets: {}, remotePowerEnabledDeviceIds: [], outdatedProxyDeviceIds: [] };
     }
+    const capturedAccountGen = accountGeneration;
+    const probeTimeoutMs = options.probeTimeoutMs ?? defaultProbeTimeoutMs;
 
     const devices = providedDevices ?? (await ports.listAccountDevices());
+    if (disposed || observeAccountScope() !== accountScope || accountGeneration !== capturedAccountGen) {
+      return { offlineTargets: {}, remotePowerEnabledDeviceIds: [], outdatedProxyDeviceIds: [] };
+    }
     const offlineComputers = devices.filter(
       (d) => !d.isSelf && !d.online && !isMobilePlatform(d.platform),
     );
@@ -502,11 +697,17 @@ export function createWolService(ports: WolServicePorts) {
       proxyMap.set(item.deviceId, list);
     }
 
-    // 2. Probe online controllable same-account desktop peers (for both remote WOL proxies
-    //    and whether each online peer opted into remotePowerControlEnabled).
+    // 2. Probe online controllable same-account desktop peers with a per-peer timeout so one
+    //    slow/unresponsive computer never blocks or drops results from local or fast proxies.
     await mapBounded(onlineDesktopPeers, MAX_CONCURRENT_PEER_OPS, async (peer) => {
       try {
-        const raw = await ports.invokePeerWol(peer.deviceId, { op: 'probe' });
+        const raw = await withProbeTimeout(
+          ports.invokePeerWol(peer.deviceId, { op: 'probe' }),
+          probeTimeoutMs,
+        );
+        if (disposed || observeAccountScope() !== accountScope || accountGeneration !== capturedAccountGen) {
+          return;
+        }
         const parsed = parseWolProbeReply(raw);
         if (!parsed) return;
         if (parsed.remotePowerEnabled) {
@@ -518,11 +719,18 @@ export function createWolService(ports: WolServicePorts) {
           proxyMap.set(item.deviceId, list);
         }
       } catch (error) {
+        if (disposed || observeAccountScope() !== accountScope || accountGeneration !== capturedAccountGen) {
+          return;
+        }
         if (extractWolErrorCode(error) === 'WOL_PROXY_UPDATE_REQUIRED') {
           outdatedProxies.push(peer.deviceId);
         }
       }
     });
+
+    if (disposed || observeAccountScope() !== accountScope || accountGeneration !== capturedAccountGen) {
+      return { offlineTargets: {}, remotePowerEnabledDeviceIds: [], outdatedProxyDeviceIds: [] };
+    }
 
     const offlineTargets: Record<string, WolOfflineDeviceAvailability> = {};
     for (const target of offlineComputers) {
@@ -671,16 +879,29 @@ export function createWolService(ports: WolServicePorts) {
   }
 
   function forgetDevice(deviceId: string): void {
-    const accountScope = ports.getAccountScope()?.trim();
+    const accountScope = observeAccountScope();
     if (accountScope) {
       registry.removeDevice(accountScope, deviceId);
     }
+    deviceGeneration.set(deviceId, getDeviceGeneration(deviceId) + 1);
+    directoryEpoch += 1;
     peerSyncedAt.delete(deviceId);
+    syncInFlight = null;
   }
 
   function resetRuntimeState(): void {
+    accountGeneration += 1;
+    directoryEpoch += 1;
     peerSyncedAt.clear();
+    deviceGeneration.clear();
     rateLimiter.reset();
+    syncInFlight = null;
+    cancelPendingPowerActions();
+  }
+
+  function dispose(): void {
+    disposed = true;
+    resetRuntimeState();
   }
 
   return {
@@ -692,7 +913,9 @@ export function createWolService(ports: WolServicePorts) {
     wakeTargetFromController,
     requestRemotePowerFromController,
     forgetDevice,
+    cancelPendingPowerActions,
     resetRuntimeState,
+    dispose,
     registry,
   };
 }

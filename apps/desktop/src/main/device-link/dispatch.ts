@@ -354,12 +354,23 @@ export interface DeviceRemoteSettingsRemoteHandler {
   ): Promise<unknown>;
 }
 
+export interface WolRemoteHandlerContext {
+  controllerPlatform: string | null;
+  isMobileController: boolean;
+  assertAccessCurrent: () => void;
+}
+
 /**
  * 同局域网 Cindy 代理 WOL 远程唤醒与可选电源闭环：仅同账号设备可用，
- * 共享任务访客与供应商分享受邀者在 dispatch 拦截拒绝。
+ * 共享任务访客与供应商分享受邀者在 dispatch 拦截拒绝；原始网卡资料（op: 'profile'）
+ * 仅允许同账号获准桌面/Host 代理拉取，手机仅可获取脱敏摘要（op: 'probe'）。
  */
 export interface WolRemoteHandler {
-  handle(raw: unknown, controllerDeviceId: string): Promise<unknown>;
+  handle(
+    raw: unknown,
+    controllerDeviceId: string,
+    context?: WolRemoteHandlerContext,
+  ): Promise<unknown>;
 }
 
 // Local renderer IPC keeps its sender guard; remote mutations enter the shared action here.
@@ -6402,14 +6413,40 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
     if (!isSameAccountController(src)) {
       return { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: `channel '${payload.channel}' not allowed` } };
     }
+    const rawRequest = payload.args?.[0];
+    const controllerPlatform = getControllerPlatform(src) ?? null;
+    const isMobileController = isMobilePlatform(controllerPlatform);
+    if (
+      isMobileController
+      && rawRequest
+      && typeof rawRequest === 'object'
+      && (rawRequest as { op?: unknown }).op === 'profile'
+    ) {
+      return {
+        ok: false,
+        error: {
+          code: 'IPC_ERROR',
+          message: '[WOL_PROFILE_FORBIDDEN] Raw Wake-on-LAN network profiles are restricted to trusted desktop/host proxies',
+        },
+      };
+    }
     const handler = wolRemoteHandler;
     if (!handler) {
       return { ok: false, error: { code: 'IPC_ERROR', message: '[WOL_UNAVAILABLE] wake-on-lan handler not ready yet' } };
     }
+    const assertAccessCurrent = () => {
+      if (!readDeviceLinkSettings().remoteControlEnabled || isControllerRevoked(src)) {
+        throw new Error('[WOL_ACCESS_REVOKED] remote control access revoked');
+      }
+    };
     try {
       const result = await runDeviceLinkInvokeContext(
         { controllerDeviceId: src, channel: payload.channel },
-        () => timing.measure('handler', () => handler.handle(payload.args?.[0], src)),
+        () => timing.measure('handler', () => handler.handle(rawRequest, src, {
+          controllerPlatform,
+          isMobileController,
+          assertAccessCurrent,
+        })),
       );
       return { ok: true, result };
     } catch (error) {

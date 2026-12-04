@@ -16,7 +16,7 @@ import { eq, getTableColumns, getTableName } from 'drizzle-orm';
 import {
   DL_TELEGRAM_SET_ONLINE_CHANNEL, DL_TELEGRAM_STATUS_CHANNEL,
   REMOTE_RESOURCE_INVOKE_CHANNEL, REMOTE_RESOURCE_MANIFEST_CHANNEL, REMOTE_RESOURCE_PROTOCOL_VERSION,
-  REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_GET_CHANNEL, SSH_ACCESS_CHANNEL, botGroupViewTopic,
+  REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_GET_CHANNEL, SSH_ACCESS_CHANNEL, WOL_WAKE_CHANNEL, botGroupViewTopic,
 } from '@cindy/device-link';
 import { BOT_SETTINGS_ACTION_ID, BOT_SETTINGS_PROTOCOL_VERSION } from '../../desktop/src/shared/botRemoteSettings.ts';
 import { CLOUD_IM_SETTINGS_CHANNEL } from '../../desktop/src/shared/cloudImSettings.ts';
@@ -4250,4 +4250,103 @@ test('Host stop() prioritizes active executing remote-agent controller for shutd
     shutdownTargets.includes('active-ctrl'),
     `expected active-ctrl in shutdown targets (got ${shutdownTargets.length} targets, first 3: ${shutdownTargets.slice(0, 3).join(',')})`,
   );
+});
+
+// Regression (PR #15380): Node Host must sync online same-account desktop peers' WOL profiles
+// when coming online so it persists their MAC/subnet profile on disk and can act as a LAN proxy.
+// Tier: unit with loopback WebSocket relay in-process.
+test('Host syncs online peer WOL profile on connect and persists it to profileDir registry', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-wol-sync-'));
+  configureAppDataDir(profile);
+  configureHostOwner({ userDataDir: profile, ownerId: 'test-wol-sync-owner' });
+  const sockets = new Map();
+  let profileRequested = false;
+  const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  let host;
+  t.after(async () => {
+    await host?.stop().catch(() => {});
+    wss.close();
+    fs.rmSync(profile, { recursive: true, force: true });
+  });
+  wss.on('connection', (socket, req) => {
+    const id = req.headers.authorization?.replace('Bearer synthetic-', '');
+    sockets.set(id, socket);
+    socket.on('close', () => { if (sockets.get(id) === socket) sockets.delete(id); });
+    socket.on('message', raw => {
+      const frame = JSON.parse(raw.toString());
+      if (frame.kind === 'hello') {
+        socket.send(JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'hello-ack',
+          payload: {
+            serverProtocolVersion: PROTOCOL_VERSION,
+            deviceId: id,
+            userId: 'synthetic-same-user',
+            capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
+          },
+        }));
+      } else if (frame.kind === 'ping') {
+        socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'pong' }));
+      } else if (frame.kind === 'link-open' && frame.dst === 'peer-pc') {
+        socket.send(JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'link-accept',
+          id: frame.id,
+          src: 'peer-pc',
+          dst: id,
+          payload: { accepted: true, protocolVersion: PROTOCOL_VERSION, appVersion: 'test' },
+        }));
+      } else if (frame.kind === 'invoke' && frame.dst === 'peer-pc' && frame.payload?.channel === WOL_WAKE_CHANNEL) {
+        if (frame.payload?.args?.[0]?.op === 'profile') {
+          profileRequested = true;
+          socket.send(JSON.stringify({
+            v: PROTOCOL_VERSION,
+            kind: 'invoke-result',
+            id: frame.id,
+            src: 'peer-pc',
+            dst: id,
+            payload: {
+              ok: true,
+              result: {
+                version: 1,
+                interfaces: [
+                  { mac: 'A4:83:E7:12:34:56', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+                ],
+                remotePowerEnabled: false,
+              },
+            },
+          }));
+        }
+      }
+    });
+  });
+  await once(wss, 'listening');
+  const url = `ws://127.0.0.1:${wss.address().port}`;
+  host = createHostDeviceLink({
+    profileDir: profile,
+    worktree: createHostWorktreeLifecycle(profile),
+    version: 'test',
+    sessionInTurn: () => false,
+    getWsUrl: () => url,
+    getToken: async () => 'synthetic-host',
+    canRegister: () => true,
+    listAccountDeviceViews: async () => ({
+      devices: [
+        { deviceId: 'host', name: 'Host', platform: 'linux', online: true, remoteControlEnabled: true },
+        { deviceId: 'peer-pc', name: 'Peer PC', platform: 'win32', online: true, remoteControlEnabled: true },
+      ],
+    }),
+    invoke: async () => ({ status: 404, body: {} }),
+    subscribe: () => () => {},
+    createRuntimeSession: async () => { throw new Error('unused'); },
+    closeRuntimeSession: async () => {},
+  });
+  await host.setEnabled(true);
+  await waitFor(() => host.state().status === 'online');
+  const registryPath = path.join(profile, 'device-link-wol-registry.json');
+  await waitFor(() => profileRequested && fs.existsSync(registryPath));
+  const saved = fs.readFileSync(registryPath, 'utf8');
+  assert.ok(saved.includes('peer-pc'), 'expected peer-pc to be persisted in Host WOL registry');
+  assert.ok(saved.includes('A4:83:E7:12:34:56'), 'expected peer-pc MAC profile to be persisted');
+  await host.stop();
 });

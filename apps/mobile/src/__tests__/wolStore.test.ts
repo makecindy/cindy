@@ -106,10 +106,30 @@ describe('Mobile wolStore', () => {
     expect(mobileWolStore.getSnapshot().wakePhases.has('offline-pc')).toBe(false);
   });
 
-  it('surfaces WOL_PROXY_UPDATE_REQUIRED when online proxy returns CHANNEL_NOT_ALLOWED', async () => {
-    const invoke = vi.fn(async () => {
-      throw new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'channel not allowed');
-    });
+  it('surfaces WOL_PROXY_UPDATE_REQUIRED only for legacy allowlist rejections, not transport policy denials', async () => {
+    const invoke = vi.fn(async (deviceId: string) => {
+      if (deviceId === 'policy-mac') {
+        throw new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'Encrypted transport required');
+      }
+      throw new DeviceLinkError('CHANNEL_NOT_ALLOWED', `channel '${WOL_WAKE_CHANNEL}' not allowed remotely`);
+    }) as unknown as MachineStatusInvoker;
+
+    await probeMobileWolProxies(invoke, ['policy-mac'], { force: true });
+    const policyRows = toDeviceListItems(
+      [
+        makeDevice({ deviceId: 'policy-mac', online: true, platform: 'darwin' }),
+        makeDevice({ deviceId: 'offline-pc', online: false, platform: 'win32' }),
+      ],
+      1_700_000_000_000,
+    );
+    expect(mobileWolStore.getSnapshot().proxyEntries.get('policy-mac')?.kind).toBe('unavailable');
+    expect(
+      deriveMobileWolTargets(
+        policyRows,
+        mobileWolStore.getSnapshot().proxyEntries,
+        mobileWolStore.getSnapshot().wakePhases,
+      ).get('offline-pc'),
+    ).toBeUndefined();
 
     await probeMobileWolProxies(invoke, ['legacy-mac'], { force: true });
 

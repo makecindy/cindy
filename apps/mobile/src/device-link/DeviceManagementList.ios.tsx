@@ -165,6 +165,7 @@ export function DeviceManagementList(props: DeviceManagementListProps) {
     const wolTarget = !device.online ? wolTargets?.get(device.deviceId) : undefined;
     const wolPhase = wolTarget?.phase ?? 'idle';
     const showWolAction = Boolean(wolTarget?.canWake) || wolPhase !== 'idle';
+    const showWolUpgradeHint = !showWolAction && Boolean(wolTarget?.proxyUpdateRequired);
     const trailing = updating ? (
       <HStack
         spacing={spacing.xs}
@@ -275,6 +276,17 @@ export function DeviceManagementList(props: DeviceManagementListProps) {
           </HStack>
         </Button>
       )
+    ) : showWolUpgradeHint ? (
+      <Text
+        modifiers={[
+          font({ textStyle: 'caption' }),
+          secondaryText,
+          padding({ bottom: spacing.sm }),
+        ]}
+        testID={`deviceManagement.wolUpgradeHint.${device.deviceId}`}
+      >
+        {t('devices.management.wol.proxyUpdateRequired')}
+      </Text>
     ) : null;
 
     return (

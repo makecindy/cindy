@@ -19,19 +19,26 @@ import type {
 export type DesktopWolWakePhase = 'idle' | 'waking' | 'waiting';
 
 const WAKE_WAITING_TIMEOUT_MS = 60_000;
+const FOCUS_REFRESH_THROTTLE_MS = 3_000;
 
-export function useDeviceWol(devices: readonly DeviceLinkDeviceView[] | null) {
+export function useDeviceWol(
+  devices: readonly DeviceLinkDeviceView[] | null,
+  selectedDeviceId?: string | null,
+) {
   const { t } = useTranslation();
   const [snapshot, setSnapshot] = useState<DeviceLinkWolStatusSnapshot | null>(null);
   const [wakePhaseById, setWakePhaseById] = useState<Record<string, DesktopWolWakePhase>>({});
   const [powerBusyById, setPowerBusyById] = useState<Record<string, boolean>>({});
   const waitTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const mountedRef = useRef(true);
+  const requestSeqRef = useRef(0);
+  const lastFetchedAtRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      requestSeqRef.current += 1;
       for (const timer of waitTimersRef.current.values()) clearTimeout(timer);
       waitTimersRef.current.clear();
     };
@@ -68,24 +75,44 @@ export function useDeviceWol(devices: readonly DeviceLinkDeviceView[] | null) {
     });
   }, [devices]);
 
-  useEffect(() => {
+  const refresh = useCallback(() => {
     const getWolStatus = window.electronAPI?.deviceLink?.getWolStatus;
     if (!getWolStatus || !deviceKey) {
+      requestSeqRef.current += 1;
       setSnapshot(null);
       return;
     }
-    let cancelled = false;
+    const seq = ++requestSeqRef.current;
+    lastFetchedAtRef.current = Date.now();
     void getWolStatus()
       .then((next) => {
-        if (!cancelled && mountedRef.current) setSnapshot(next);
+        if (mountedRef.current && requestSeqRef.current === seq) {
+          setSnapshot(next);
+        }
       })
       .catch(() => {
         // Keep previous snapshot on transient failures.
       });
-    return () => {
-      cancelled = true;
-    };
   }, [deviceKey]);
+
+  useEffect(() => {
+    refresh();
+  }, [refresh, selectedDeviceId]);
+
+  // Re-probe when the user switches back to this window (e.g. after toggling remote power
+  // on the target computer), throttled to avoid redundant IPC calls.
+  useEffect(() => {
+    if (!deviceKey) return;
+    const onFocus = () => {
+      if (Date.now() - lastFetchedAtRef.current >= FOCUS_REFRESH_THROTTLE_MS) {
+        refresh();
+      }
+    };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [deviceKey, refresh]);
 
   const clearWaitTimer = useCallback((deviceId: string) => {
     const existing = waitTimersRef.current.get(deviceId);
@@ -207,6 +234,7 @@ export function useDeviceWol(devices: readonly DeviceLinkDeviceView[] | null) {
     remotePowerEnabledIds,
     wakePhaseById,
     powerBusyById,
+    refresh,
     wake,
     remoteSleep,
   };

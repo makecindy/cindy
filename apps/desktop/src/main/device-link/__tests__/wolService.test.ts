@@ -26,6 +26,7 @@ import {
 import { createWolRegistryStore } from '../wolRegistryStore.js';
 import { createWolService, type WolAccountDevice } from '../wolServiceCore.js';
 import { createInboundDispatch } from '../dispatch.js';
+import { clearControllerPlatforms, setControllerPlatform } from '../controllerPlatform.js';
 
 describe('WolService & WolRegistryStore', () => {
   let tempDir: string;
@@ -35,6 +36,7 @@ describe('WolService & WolRegistryStore', () => {
   });
 
   afterEach(() => {
+    clearControllerPlatforms();
     fs.rmSync(tempDir, { recursive: true, force: true });
   });
 
@@ -42,9 +44,14 @@ describe('WolService & WolRegistryStore', () => {
     accountScope?: string | null;
     selfDeviceId?: string;
     devices?: WolAccountDevice[];
+    listAccountDevices?: () => Promise<readonly WolAccountDevice[]>;
     localNetworks?: Record<string, Array<{ address: string; netmask: string; family: 'IPv4'; mac: string; internal: boolean }>>;
     remotePowerEnabled?: boolean;
+    isControllerAuthorized?: (controllerDeviceId: string) => boolean;
     invokePeerWol?: (deviceId: string, request: WolRequest) => Promise<unknown>;
+    sendUdpPacket?: (packet: Uint8Array, broadcastAddress: string, port: WolPort) => Promise<void>;
+    schedulePowerAction?: (fn: () => void, delayMs: number) => (() => void) | void;
+    probeTimeoutMs?: number;
   } = {}) {
     let clock = 1_700_000_000_000;
     let accountScope = overrides.accountScope !== undefined ? overrides.accountScope : 'global:user-1';
@@ -76,17 +83,21 @@ describe('WolService & WolRegistryStore', () => {
       getUserDataDir: () => tempDir,
       getAccountScope: () => accountScope,
       getSelfDeviceId: () => overrides.selfDeviceId ?? 'proxy-mac',
-      listAccountDevices: async () => devices,
+      listAccountDevices: overrides.listAccountDevices ?? (async () => devices),
       isRemotePowerControlEnabled: () => remotePowerEnabled,
+      isControllerAuthorized: overrides.isControllerAuthorized,
       invokePeerWol,
       readNetworkInterfaces: () => localNetworks,
-      sendUdpPacket: async (packet, broadcastAddress, port) => {
-        sentPackets.push({ packet: new Uint8Array(packet), broadcastAddress, port });
-      },
+      sendUdpPacket:
+        overrides.sendUdpPacket
+        ?? (async (packet, broadcastAddress, port) => {
+          sentPackets.push({ packet: new Uint8Array(packet), broadcastAddress, port });
+        }),
       executePowerAction: async (action) => {
         powerActions.push(action);
       },
-      schedulePowerAction: (fn) => fn(),
+      schedulePowerAction: overrides.schedulePowerAction ?? ((fn) => { fn(); }),
+      probeTimeoutMs: overrides.probeTimeoutMs,
       now: () => clock,
       registryStore,
     });
@@ -234,7 +245,7 @@ describe('WolService & WolRegistryStore', () => {
       ],
       selfDeviceId: 'controller-mac',
       invokePeerWol: async () => {
-        throw Object.assign(new Error(`channel '${WOL_WAKE_CHANNEL}' not allowed`), {
+        throw Object.assign(new Error(`channel '${WOL_WAKE_CHANNEL}' not allowed remotely`), {
           code: 'CHANNEL_NOT_ALLOWED',
         });
       },
@@ -307,12 +318,282 @@ describe('WolService & WolRegistryStore', () => {
     }
     expect(wolHandle).not.toHaveBeenCalled();
 
-    // Same-account controller succeeds
+    // Same-account desktop proxy controller succeeds
+    setControllerPlatform('same-account-ctrl', 'darwin');
     const ownerRes = await dispatch.runInvoke('same-account-ctrl', {
       channel: WOL_WAKE_CHANNEL,
       args: [{ op: 'profile' }],
     });
     expect(ownerRes.ok).toBe(true);
     expect(wolHandle).toHaveBeenCalledOnce();
+  });
+
+  it('restricts raw NIC profile responses to registered trusted desktop/host proxies and denies mobile/unknown peers', async () => {
+    const h = makeHarness({
+      devices: [
+        { deviceId: 'proxy-mac', online: true, platform: 'darwin', remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+        { deviceId: 'trusted-host', online: true, platform: 'linux', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+        { deviceId: 'target-pc', online: false, platform: 'win32', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+        { deviceId: 'phone-1', online: true, platform: 'ios', remoteControlEnabled: false, controlEnabled: true, isSelf: false },
+      ],
+    });
+    h.registryStore.upsertDevice('global:user-1', 'target-pc', [
+      { mac: 'A4:83:E7:12:34:56', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+    ]);
+
+    const dispatch = createInboundDispatch({
+      readDeviceLinkSettings: () => ({
+        remoteControlEnabled: true,
+        remoteDesktopEnabled: false,
+        keepAwake: false,
+        revokedControllers: [],
+        disabledControlDeviceIds: [],
+        lastKnownDeviceNames: {},
+      }),
+      app: { getVersion: () => '1.0.0' },
+      noteControllerAccessAllowed: () => undefined,
+      noteControllerAccessDenied: () => undefined,
+      syncRemoteControlAccessGeneration: () => undefined,
+    } as never);
+    dispatch.setWolRemoteHandler({
+      handle: (raw, controllerDeviceId, context) =>
+        h.service.handleRemoteRequest(raw, controllerDeviceId, context),
+    });
+
+    // 1. Registered same-account desktop/host proxy is allowed to fetch raw profile
+    setControllerPlatform('trusted-host', 'linux');
+    const hostProfile = await dispatch.runInvoke('trusted-host', {
+      channel: WOL_WAKE_CHANNEL,
+      args: [{ op: 'profile' }],
+    });
+    expect(hostProfile.ok).toBe(true);
+    if (hostProfile.ok) {
+      expect(hostProfile.result).toMatchObject({
+        interfaces: [{ mac: 'DC:A6:32:10:20:30', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+      });
+    }
+
+    // 2. Same-account mobile device is denied raw profile (both dispatch & service guard)
+    setControllerPlatform('phone-1', 'ios');
+    const mobileProfile = await dispatch.runInvoke('phone-1', {
+      channel: WOL_WAKE_CHANNEL,
+      args: [{ op: 'profile' }],
+    });
+    expect(mobileProfile.ok).toBe(false);
+    if (!mobileProfile.ok) {
+      expect(mobileProfile.error.message).toContain('[WOL_PROFILE_FORBIDDEN]');
+      expect(mobileProfile.error.message).not.toContain('DC:A6:32:10:20:30');
+    }
+
+    // 3. Same-account mobile device can still call `probe` and receives only summary without raw MACs
+    const mobileProbe = await dispatch.runInvoke('phone-1', {
+      channel: WOL_WAKE_CHANNEL,
+      args: [{ op: 'probe' }],
+    });
+    expect(mobileProbe.ok).toBe(true);
+    if (mobileProbe.ok) {
+      expect(JSON.stringify(mobileProbe.result)).not.toContain('A4:83:E7:12:34:56');
+      expect(JSON.stringify(mobileProbe.result)).not.toContain('DC:A6:32:10:20:30');
+    }
+
+    // 4. Unregistered device spoofing desktop platform is denied raw profile
+    setControllerPlatform('unknown-peer', 'darwin');
+    const unknownProfile = await dispatch.runInvoke('unknown-peer', {
+      channel: WOL_WAKE_CHANNEL,
+      args: [{ op: 'profile' }],
+    });
+    expect(unknownProfile.ok).toBe(false);
+    if (!unknownProfile.ok) {
+      expect(unknownProfile.error.message).toContain('[WOL_PROFILE_FORBIDDEN]');
+    }
+  });
+
+  it('prevents in-flight sync or stale directory reads from writing back after forgetDevice or account switch', async () => {
+    let resolveProfile!: (val: unknown) => void;
+    const profilePending = new Promise((resolve) => {
+      resolveProfile = resolve;
+    });
+    const h = makeHarness({
+      devices: [
+        { deviceId: 'proxy-mac', online: true, platform: 'darwin', remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+        { deviceId: 'target-pc', online: true, platform: 'win32', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+      ],
+      invokePeerWol: async (deviceId, req) => {
+        if (deviceId === 'target-pc' && req.op === 'profile') return profilePending;
+        throw new Error('unexpected');
+      },
+    });
+
+    // Start sync, suspend profile response, then delete target-pc, then release profile response.
+    const syncPromise = h.service.syncOnlinePeers();
+    await Promise.resolve();
+    await Promise.resolve();
+    h.service.forgetDevice('target-pc');
+    resolveProfile({
+      version: 1,
+      interfaces: [
+        { mac: 'A4:83:E7:12:34:56', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+      ],
+      remotePowerEnabled: false,
+    });
+    await syncPromise;
+
+    // Fresh reader from disk must confirm target-pc was NOT resurrected.
+    const diskReader = createWolRegistryStore({ getUserDataDir: () => tempDir });
+    expect(diskReader.getDevice('global:user-1', 'target-pc')).toBeNull();
+
+    // Account switch while an earlier directory read is pending must not write back either.
+    let resolveDir!: (val: readonly WolAccountDevice[]) => void;
+    const staleDirPending = new Promise<readonly WolAccountDevice[]>((resolve) => {
+      resolveDir = resolve;
+    });
+    const h2 = makeHarness({
+      listAccountDevices: () => staleDirPending,
+      invokePeerWol: async () => ({
+        version: 1,
+        interfaces: [
+          { mac: 'A4:83:E7:12:34:57', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+        ],
+        remotePowerEnabled: false,
+      }),
+    });
+    const staleSync = h2.service.syncOnlinePeers();
+    h2.setAccountScope('global:user-2');
+    h2.service.resetRuntimeState();
+    resolveDir([
+      { deviceId: 'proxy-mac', online: true, platform: 'darwin', remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+      { deviceId: 'target-pc', online: true, platform: 'win32', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+    ]);
+    await staleSync;
+    const diskReader2 = createWolRegistryStore({ getUserDataDir: () => tempDir });
+    expect(diskReader2.getDevice('global:user-1', 'target-pc')).toBeNull();
+    expect(diskReader2.getDevice('global:user-2', 'target-pc')).toBeNull();
+  });
+
+  it('cancels or aborts queued remote power actions on toggle-off, revoke, account switch, or dispose', async () => {
+    const queuedTimers: Array<{ fn: () => void; cancelled: boolean }> = [];
+    let authorized = true;
+    const makeControlled = () =>
+      makeHarness({
+        remotePowerEnabled: true,
+        isControllerAuthorized: () => authorized,
+        schedulePowerAction: (fn) => {
+          const entry = { fn, cancelled: false };
+          queuedTimers.push(entry);
+          return () => {
+            entry.cancelled = true;
+          };
+        },
+      });
+    const flushTimers = () => {
+      while (queuedTimers.length > 0) {
+        const next = queuedTimers.shift()!;
+        if (!next.cancelled) next.fn();
+      }
+    };
+
+    // Case 1: toggle turned OFF before scheduled callback fires
+    const h1 = makeControlled();
+    await h1.service.handleRemoteRequest({ op: 'power', action: 'sleep' }, 'ctrl-1');
+    h1.setRemotePowerEnabled(false);
+    flushTimers();
+    expect(h1.powerActions).toEqual([]);
+
+    // Case 2: controller revoked before scheduled callback fires
+    authorized = true;
+    const h2 = makeControlled();
+    await h2.service.handleRemoteRequest({ op: 'power', action: 'sleep' }, 'ctrl-1');
+    authorized = false;
+    flushTimers();
+    expect(h2.powerActions).toEqual([]);
+
+    // Case 3: account switched before scheduled callback fires
+    authorized = true;
+    const h3 = makeControlled();
+    await h3.service.handleRemoteRequest({ op: 'power', action: 'sleep' }, 'ctrl-1');
+    h3.setAccountScope('global:user-2');
+    flushTimers();
+    expect(h3.powerActions).toEqual([]);
+
+    // Case 4: Host/service disposed before scheduled callback fires
+    authorized = true;
+    const h4 = makeControlled();
+    await h4.service.handleRemoteRequest({ op: 'power', action: 'sleep' }, 'ctrl-1');
+    h4.service.dispose();
+    flushTimers();
+    expect(h4.powerActions).toEqual([]);
+
+    // Case 5: permissions remain valid -> fires once when timer elapses
+    authorized = true;
+    const h5 = makeControlled();
+    await h5.service.handleRemoteRequest({ op: 'power', action: 'sleep' }, 'ctrl-1');
+    expect(h5.powerActions).toEqual([]);
+    flushTimers();
+    expect(h5.powerActions).toEqual(['sleep']);
+  });
+
+  it('prevents concurrent wake requests from bypassing per-target cooldown', async () => {
+    let releaseUdp!: () => void;
+    const udpGate = new Promise<void>((resolve) => {
+      releaseUdp = resolve;
+    });
+    const sent: Array<{ broadcastAddress: string; port: WolPort }> = [];
+    const h = makeHarness({
+      sendUdpPacket: async (_packet, broadcastAddress, port) => {
+        sent.push({ broadcastAddress, port });
+        await udpGate;
+      },
+    });
+    h.registryStore.upsertDevice('global:user-1', 'target-pc', [
+      { mac: 'A4:83:E7:12:34:56', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+    ]);
+
+    const p1 = h.service.handleRemoteRequest({ op: 'wake', targetDeviceId: 'target-pc' }, 'ctrl-1');
+    const p2 = h.service.handleRemoteRequest({ op: 'wake', targetDeviceId: 'target-pc' }, 'ctrl-2');
+    releaseUdp();
+    const results = await Promise.allSettled([p1, p2]);
+    const fulfilled = results.filter((r) => r.status === 'fulfilled');
+    const rejected = results.filter((r) => r.status === 'rejected') as PromiseRejectedResult[];
+
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect(String(rejected[0]!.reason)).toContain('[WOL_RATE_LIMITED]');
+    expect(sent).toHaveLength(1);
+  });
+
+  it('preserves local and fast proxy wake results when another online peer hangs during probe', async () => {
+    const h = makeHarness({
+      selfDeviceId: 'controller-mac',
+      devices: [
+        { deviceId: 'controller-mac', online: true, platform: 'darwin', remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+        { deviceId: 'hung-mac', online: true, platform: 'darwin', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+        { deviceId: 'fast-mac', online: true, platform: 'linux', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+        { deviceId: 'target-pc', online: false, platform: 'win32', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+      ],
+      invokePeerWol: async (deviceId, req) => {
+        if (deviceId === 'hung-mac' && req.op === 'probe') {
+          return new Promise(() => undefined); // never resolves
+        }
+        if (deviceId === 'fast-mac' && req.op === 'probe') {
+          return {
+            version: 1,
+            selfSubnets: ['192.168.1.0/24'],
+            wakeableTargets: [{ deviceId: 'target-pc', subnetCidrs: ['192.168.1.0/24'], updatedAt: 100 }],
+            remotePowerEnabled: true,
+          };
+        }
+        throw new Error('unexpected');
+      },
+      probeTimeoutMs: 40,
+    });
+
+    const snapshot = await h.service.getControllerStatusSnapshot();
+    expect(snapshot.offlineTargets['target-pc']).toEqual({
+      deviceId: 'target-pc',
+      canWake: true,
+      proxyDeviceIds: ['fast-mac'],
+      proxyUpdateRequired: false,
+    });
+    expect(snapshot.remotePowerEnabledDeviceIds).toEqual(['fast-mac']);
   });
 });

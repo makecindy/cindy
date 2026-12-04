@@ -272,7 +272,7 @@ export function DeviceManagementCards({
   const [showAllOffline, setShowAllOffline] = useState(false);
   const [updateDialogTarget, setUpdateDialogTarget] = useState<DeviceUpdateDialogTarget | null>(null);
   const [sleepConfirmTarget, setSleepConfirmTarget] = useState<{ deviceId: string; name: string } | null>(null);
-  const wol = useDeviceWol(s.devices);
+  const wol = useDeviceWol(s.devices, selectedId);
 
   const handleRemove = useCallback(
     async (deviceId: string) => {

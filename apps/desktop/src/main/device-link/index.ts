@@ -1103,7 +1103,8 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
   appliedKeepAwake = initialKeepAwake;
   appliedRemotePowerControlEnabled = initialSettings.remotePowerControlEnabled === true;
   setWolRemoteHandler({
-    handle: (raw, controllerDeviceId) => desktopWolService.handleRemoteRequest(raw, controllerDeviceId),
+    handle: (raw, controllerDeviceId, context) =>
+      desktopWolService.handleRemoteRequest(raw, controllerDeviceId, context),
   });
 
   if (client) {
@@ -2326,6 +2327,7 @@ export function getMobileNotifyGeneration(): number {
  * 同进程换账号登录还会把上一账号的控制端串到新账号。
  */
 function teardownActiveLink(): void {
+  desktopWolService.resetRuntimeState();
   sshAccessTarget?.deactivate();
   sshAccessController?.deactivate();
   stopSharingPolicy?.(); stopSharingPolicy = null;
@@ -2634,6 +2636,9 @@ export async function setRemoteControlEnabled(enabled: boolean, assertCurrent?: 
   // receiving link-close, and it must run before an in-flight inspect/admit
   // can resume after the permission change.
   syncRemoteControlAccessGeneration();
+  if (!enabled) {
+    desktopWolService.cancelPendingPowerActions();
+  }
   client?.sendPresence({ remoteControlEnabled: enabled });
   if (!enabled && client) {
     // 开关关闭立即踢断所有在控链路(server 侧此后也拒转发,双保险)
@@ -2687,6 +2692,9 @@ export async function setKeepAwakeEnabled(enabled: boolean): Promise<void> {
 export async function setRemotePowerControlEnabled(enabled: boolean): Promise<void> {
   await writeDeviceLinkSetting('remotePowerControlEnabled', enabled ? true : undefined);
   appliedRemotePowerControlEnabled = enabled;
+  if (!enabled) {
+    desktopWolService.cancelPendingPowerActions();
+  }
   broadcast(DEVICE_LINK_PUSH.REMOTE_POWER_CONTROL_CHANGED, { remotePowerControlEnabled: enabled });
   log.info(`remote-power-control ${enabled ? 'enabled' : 'disabled'}`);
 }
@@ -2707,6 +2715,7 @@ export function disconnectAllControllers(): void {
  * 直到 restoreController 恢复。
  */
 export async function revokeController(deviceId: string): Promise<void> {
+  desktopWolService.cancelPendingPowerActions({ controllerDeviceId: deviceId });
   invalidatePluginOauth(deviceId);
   const releaseRevocation = pluginSyncAccess.beginRevocation(deviceId);
   try {
@@ -2835,7 +2844,10 @@ function pollExternalSettingsChange(): void {
       remoteControlEnabled,
       ...(prev.remoteDesktopEnabled !== remoteDesktopEnabled ? { remoteDesktopEnabled } : {}),
     });
-    if (!remoteControlEnabled) dropAllControllers(client, 'toggle-off');
+    if (!remoteControlEnabled) {
+      desktopWolService.cancelPendingPowerActions();
+      dropAllControllers(client, 'toggle-off');
+    }
     taskActivityShareChanged?.();
     log.info(
       `remote control ${remoteControlEnabled ? 'enabled' : 'disabled'} (external settings change)`,
@@ -2849,6 +2861,7 @@ function pollExternalSettingsChange(): void {
 
   const newlyRevoked = revokedControllers.filter((id) => !prev.revokedControllers.includes(id));
   for (const deviceId of newlyRevoked) {
+    desktopWolService.cancelPendingPowerActions({ controllerDeviceId: deviceId });
     pluginSyncAccess.invalidate(deviceId);
     bumpDeviceAccessGeneration(deviceId);
     try {
@@ -2891,6 +2904,9 @@ function pollExternalKeepAwakeChange(): void {
   const remotePowerControlEnabled = settings.remotePowerControlEnabled === true;
   if (remotePowerControlEnabled !== appliedRemotePowerControlEnabled) {
     appliedRemotePowerControlEnabled = remotePowerControlEnabled;
+    if (!remotePowerControlEnabled) {
+      desktopWolService.cancelPendingPowerActions();
+    }
     broadcast(DEVICE_LINK_PUSH.REMOTE_POWER_CONTROL_CHANGED, { remotePowerControlEnabled });
   }
 }

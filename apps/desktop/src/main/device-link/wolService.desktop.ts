@@ -7,6 +7,7 @@
 import { app } from 'electron';
 import { WOL_WAKE_CHANNEL, type WolRequest } from '@cindy/device-link';
 import * as authManager from '../authManager.js';
+import { isControllerAccessAllowed } from './remoteControlAccess.js';
 import { readDeviceLinkSettings } from './settings-store.desktop.js';
 import { createWolService, type WolAccountDevice } from './wolServiceCore.js';
 
@@ -38,6 +39,8 @@ export const desktopWolService = createWolService({
     return transportPorts.listAccountDevices();
   },
   isRemotePowerControlEnabled: () => readDeviceLinkSettings().remotePowerControlEnabled === true,
+  isControllerAuthorized: (controllerDeviceId) =>
+    readDeviceLinkSettings().remoteControlEnabled && isControllerAccessAllowed(controllerDeviceId),
   invokePeerWol: async (deviceId, request) => {
     if (!transportPorts) {
       throw new Error('[WOL_UNAVAILABLE] Device Link transport is not ready');

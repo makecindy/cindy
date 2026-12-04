@@ -152,15 +152,30 @@ describe('LAN proxy WOL protocol helpers', () => {
     expect(limiter.checkPower().allowed).toBe(true);
   });
 
-  it('registers WOL_WAKE_CHANNEL on allowlist with 15s timeout and maps legacy rejections', () => {
+  it('registers WOL_WAKE_CHANNEL on allowlist with 15s timeout and distinguishes legacy rejections from policy denials', () => {
     expect(REMOTE_INVOKE_ALLOWLIST.has(WOL_WAKE_CHANNEL)).toBe(true);
     expect(INVOKE_TIMEOUT_OVERRIDES_MS[WOL_WAKE_CHANNEL]).toBe(WOL_WAKE_TIMEOUT_MS);
     expect(resolveRemoteInvokeTimeoutMs(WOL_WAKE_CHANNEL, [], 'desktop')).toBe(WOL_WAKE_TIMEOUT_MS);
-    expect(extractWolErrorCode({ code: 'CHANNEL_NOT_ALLOWED', message: 'not allowed' })).toBe(
-      'WOL_PROXY_UPDATE_REQUIRED',
-    );
+    expect(
+      extractWolErrorCode({
+        code: 'CHANNEL_NOT_ALLOWED',
+        message: `channel '${WOL_WAKE_CHANNEL}' not allowed remotely`,
+      }),
+    ).toBe('WOL_PROXY_UPDATE_REQUIRED');
     expect(extractWolErrorCode(new Error('[UNSUPPORTED_CAPABILITY] legacy host'))).toBe(
       'WOL_PROXY_UPDATE_REQUIRED',
     );
+    // Transport-policy and scope denials must NOT be misclassified as an outdated proxy.
+    for (const policyMessage of [
+      'Encrypted transport required',
+      'Untrusted transport mode',
+      'Transport disabled by current host policy',
+      `channel '${WOL_WAKE_CHANNEL}' not allowed for shared providers`,
+      'An account-owned link is required',
+    ]) {
+      expect(
+        extractWolErrorCode({ code: 'CHANNEL_NOT_ALLOWED', message: policyMessage }),
+      ).toBe('WOL_UNAVAILABLE');
+    }
   });
 });
