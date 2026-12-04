@@ -374,7 +374,7 @@ export {
   candidatesFromProviders,
   capabilitiesForRoute,
   capabilitiesForTask,
-  inferTaskType,
+  DEFAULT_TASK_TYPE,
   planTask,
   routableRoutes,
 } from './routePreview.js';

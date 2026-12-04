@@ -25772,6 +25772,12 @@
       "previous_route_failed": "The previous route failed; switch to another one.",
       "user_selected_route": "A route was chosen explicitly, which overrides the threshold.",
       "front_desk_infeasible": "The front desk route is not usable here (model or effort mismatch), so dispatch is the only option."
+    },
+    "trialTaskType": "Task type",
+    "taskType": {
+      "code": "Code",
+      "document": "Document",
+      "qa": "Question"
     }
   },
   "shortcuts": {

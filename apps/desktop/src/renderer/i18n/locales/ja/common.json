@@ -25805,6 +25805,12 @@
       "previous_route_failed": "前の経路が失敗しました。別の経路に切り替えます。",
       "user_selected_route": "経路が明示指定されたため、しきい値より優先します。",
       "front_desk_infeasible": "フロントの経路がここでは使えません（モデルまたは推論段の不一致）。委任のみ可能です。"
+    },
+    "trialTaskType": "タスク種別",
+    "taskType": {
+      "code": "コード",
+      "document": "文書",
+      "qa": "質問"
     }
   }
 }

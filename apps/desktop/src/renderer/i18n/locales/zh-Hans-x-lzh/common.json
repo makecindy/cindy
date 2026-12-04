@@ -25805,6 +25805,12 @@
       "previous_route_failed": "前道已敗，易道承之。",
       "user_selected_route": "人已明指其道，先於限。",
       "front_desk_infeasible": "前台之道於錄中不可用（模或檔不合），唯派而已。"
+    },
+    "trialTaskType": "务之类",
+    "taskType": {
+      "code": "程式",
+      "document": "文书",
+      "qa": "问答"
     }
   }
 }

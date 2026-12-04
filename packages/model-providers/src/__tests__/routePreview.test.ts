@@ -10,7 +10,6 @@ import {
   buildLeaderboard,
   candidatesFromProviders,
   capabilitiesForRoute,
-  inferTaskType,
   normalizeEffort,
   planTask,
   routableRoutes,
@@ -52,6 +51,16 @@ describe('候选摊平', () => {
       { id: 'no-runtime', connected: true, routing: { codex: {} }, models },
     ], 'code');
     expect(candidates).toEqual([]);
+  });
+
+  it('非 agent 运行时的条目（图像/视频/语音）不进候选', () => {
+    const { candidates } = candidatesFromProviders([
+      { id: 'p', connected: true, models: {
+        pi: [{ id: 'chat-model', efforts: ['high'] }],
+        image: [{ id: 'img-model', efforts: ['high'] }],
+      } },
+    ], 'code');
+    expect(candidates.map((c) => `${c.engine}/${c.model}`)).toEqual(['pi/chat-model']);
   });
 
   it('已退役的模型不进候选', () => {
@@ -205,26 +214,4 @@ describe('试算的验收口径', () => {
   });
 });
 
-describe('任务分类', () => {
-  it('中英文都能认出代码任务', () => {
-    expect(inferTaskType('修一个 Python 函数的空列表崩溃')).toBe('code');
-    expect(inferTaskType('fix an empty-list crash in a Python function')).toBe('code');
-  });
 
-  it('文档任务与普通问答分开', () => {
-    expect(inferTaskType('把这份会议记录整理成待办')).toBe('document');
-    expect(inferTaskType('summarize these meeting minutes')).toBe('document');
-    expect(inferTaskType('78 人里至少几个人同月出生')).toBe('qa');
-    // 裸「函数」是通用词：讲概念是问答，写/修函数才是代码任务
-    expect(inferTaskType('解释一下什么是函数')).toBe('qa');
-    expect(inferTaskType('写个去重函数')).toBe('code');
-    // 英文关键词要卡词边界：trust / classical 不是代码任务
-    expect(inferTaskType('Why trust is hard to rebuild')).toBe('qa');
-    expect(inferTaskType('An essay about classical music')).toBe('qa');
-    expect(inferTaskType('How does a group of neurons communicate')).toBe('qa');
-    expect(inferTaskType('Write a project report from these notes')).toBe('document');
-    // `function` 只有在写成函数签名时才算代码任务
-    expect(inferTaskType('What is the function of the heart?')).toBe('qa');
-    expect(inferTaskType('fix the crash in function parseRows(x)')).toBe('code');
-  });
-});

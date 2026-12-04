@@ -6,7 +6,7 @@
  * 用户只在需要时覆盖。
  */
 import {
-  inferTaskType,
+  DEFAULT_TASK_TYPE,
   selectRoute,
   type CatalogEfforts,
   type RouteCandidate,
@@ -15,8 +15,6 @@ import {
   type RouteTaskType,
   type RouteTuple,
 } from '@cindy/model-providers';
-
-export { inferTaskType };
 
 export type WorkOrderTaskType = 'code' | 'document' | 'qa';
 
@@ -37,13 +35,9 @@ export interface WorkOrderInput {
   remainingSeconds?: number;
 }
 
-/**
- * 按原话里的动词与产物推断任务类型；两者都不像时按普通问答处理。
- * 分类只有一份实现（`@cindy/model-providers` 的 `inferTaskType`）：试算界面和
- * 后台工单必须给出同一个答案，否则同一句话在界面上和实际派单里会走不同榜。
- */
 export function buildWorkOrder(input: WorkOrderInput): RouteRequest {
-  const taskType = input.taskType ?? inferTaskType(input.request);
+  // 任务类型由调用方决定（界面上用户选，宿主侧显式传）；没有就按问答处理。
+  const taskType = (input.taskType ?? DEFAULT_TASK_TYPE) as WorkOrderTaskType;
   const customAcceptance = input.acceptance?.trim();
   const usesDefaultAcceptance = !customAcceptance;
   const acceptance = customAcceptance || defaultAcceptance(taskType);

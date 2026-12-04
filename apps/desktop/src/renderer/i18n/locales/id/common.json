@@ -25914,6 +25914,12 @@
       "previous_route_failed": "Rute sebelumnya gagal; ganti ke rute lain.",
       "user_selected_route": "Rute dipilih secara eksplisit, sehingga mengalahkan ambang.",
       "front_desk_infeasible": "Rute meja depan tidak bisa dipakai di sini (model atau tingkat tidak cocok), jadi hanya bisa delegasi."
+    },
+    "trialTaskType": "Jenis tugas",
+    "taskType": {
+      "code": "Kode",
+      "document": "Dokumen",
+      "qa": "Pertanyaan"
     }
   }
 }

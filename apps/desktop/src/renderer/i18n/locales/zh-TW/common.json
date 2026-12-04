@@ -25800,6 +25800,12 @@
       "previous_route_failed": "上一條路線失敗了，換一條接手。",
       "user_selected_route": "使用者明確指定了路線，優先於門檻。",
       "front_desk_infeasible": "前台這條路線在目錄裡不可用（模型或推理檔位對不上），只能派單。"
+    },
+    "trialTaskType": "任務類型",
+    "taskType": {
+      "code": "程式碼",
+      "document": "文件",
+      "qa": "問答"
     }
   }
 }

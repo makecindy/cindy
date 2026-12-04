@@ -18,7 +18,6 @@ import { catalogEntriesFromProviders } from './catalogEntries';
 import { Button } from '@/components/ui/button';
 import {
   buildLeaderboard,
-  inferTaskType,
   planTask,
   type RouteDecision,
   type RouteTuple,
@@ -36,6 +35,8 @@ export function ModelArenaPanel() {
   const [onlyAvailable, setOnlyAvailable] = useState(true);
   const [selected, setSelected] = useState<string | null>(null);
   const [order, setOrder] = useState('修一个 Python 函数的空列表崩溃');
+  // 任务类型由用户选，不从原话猜：猜错会换榜、换能力要求、换验收成本。
+  const [taskType, setTaskType] = useState<'code' | 'document' | 'qa'>('code');
   const [budgetInput, setBudgetInput] = useState('10');
   const [decision, setDecision] = useState<RouteDecision | null>(null);
   const [trialError, setTrialError] = useState<string | null>(null);
@@ -98,6 +99,20 @@ export function ModelArenaPanel() {
 
         <div className="border-b border-border-subtle px-4 py-3">
           <div className="flex flex-wrap items-end gap-2">
+            <label className="text-11 text-text-tertiary">
+              {t('modelArena.trialTaskType')}
+              <SegmentedControl
+                density="sm"
+                value={taskType}
+                onValueChange={(value) => setTaskType(value as 'code' | 'document' | 'qa')}
+                options={[
+                  { value: 'code', label: t('modelArena.taskType.code') },
+                  { value: 'document', label: t('modelArena.taskType.document') },
+                  { value: 'qa', label: t('modelArena.taskType.qa') },
+                ]}
+                aria-label={t('modelArena.trialTaskType')}
+              />
+            </label>
             <label className="min-w-[220px] flex-1 text-11 text-text-tertiary">
               {t('modelArena.trialRequest')}
               <input
@@ -128,7 +143,7 @@ export function ModelArenaPanel() {
                 try {
                   setDecision(planTask({
                     request: order.trim(),
-                    taskType: inferTaskType(order),
+                    taskType,
                     acceptance: t('modelArena.trialAcceptance'),
                     budgetCents,
                     frontDesk,

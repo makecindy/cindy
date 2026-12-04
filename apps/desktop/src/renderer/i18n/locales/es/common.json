@@ -26190,6 +26190,12 @@
       "previous_route_failed": "La ruta anterior falló; se cambia a otra.",
       "user_selected_route": "Se eligió una ruta explícitamente, lo que prevalece sobre el umbral.",
       "front_desk_infeasible": "La ruta de recepción no sirve aquí (modelo o nivel incompatible); solo queda delegar."
+    },
+    "trialTaskType": "Tipo de tarea",
+    "taskType": {
+      "code": "Código",
+      "document": "Documento",
+      "qa": "Pregunta"
     }
   }
 }

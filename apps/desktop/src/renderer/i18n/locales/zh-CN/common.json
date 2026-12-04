@@ -25655,6 +25655,12 @@
       "previous_route_failed": "上一条路线失败了，换一条接手。",
       "user_selected_route": "用户显式指定了路线，优先于阈值。",
       "front_desk_infeasible": "前台这条路线在目录里不可用（模型或推理档对不上），只能派单。"
+    },
+    "trialTaskType": "任务类型",
+    "taskType": {
+      "code": "代码",
+      "document": "文档",
+      "qa": "问答"
     }
   },
   "shortcuts": {

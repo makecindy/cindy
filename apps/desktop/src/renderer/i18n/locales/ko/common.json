@@ -25805,6 +25805,12 @@
       "previous_route_failed": "이전 경로가 실패했습니다. 다른 경로로 바꿉니다.",
       "user_selected_route": "경로를 직접 지정했으므로 기준보다 우선합니다.",
       "front_desk_infeasible": "프런트 경로를 여기서 쓸 수 없습니다(모델 또는 추론 단계 불일치). 위임만 가능합니다."
+    },
+    "trialTaskType": "작업 유형",
+    "taskType": {
+      "code": "코드",
+      "document": "문서",
+      "qa": "질의"
     }
   }
 }

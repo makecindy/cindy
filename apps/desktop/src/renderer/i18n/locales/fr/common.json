@@ -26190,6 +26190,12 @@
       "previous_route_failed": "La route précédente a échoué ; on en change.",
       "user_selected_route": "Une route a été choisie explicitement, ce qui prime sur le seuil.",
       "front_desk_infeasible": "La route d'accueil est inutilisable ici (modèle ou palier incompatible) : seule la délégation reste."
+    },
+    "trialTaskType": "Type de tâche",
+    "taskType": {
+      "code": "Code",
+      "document": "Document",
+      "qa": "Question"
     }
   }
 }

@@ -25919,6 +25919,12 @@
       "previous_route_failed": "Die vorherige Route ist fehlgeschlagen; wechsle die Route.",
       "user_selected_route": "Eine Route wurde ausdrücklich gewählt; das schlägt die Schwelle.",
       "front_desk_infeasible": "Die Front-Route ist hier nicht nutzbar (Modell oder Stufe passt nicht), daher nur Delegieren."
+    },
+    "trialTaskType": "Aufgabentyp",
+    "taskType": {
+      "code": "Code",
+      "document": "Dokument",
+      "qa": "Frage"
     }
   }
 }

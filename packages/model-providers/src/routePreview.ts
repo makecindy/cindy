@@ -90,6 +90,8 @@ export interface RoutableRoute {
  * 路由表里没有这个运行时 / 运行时被关掉 → 停用模型 / 需付费开通 → 没声明推理档。
  * 调用方不要另写一份过滤：候选、榜单、工单都从这里取。
  */
+const AGENT_ENGINES: ReadonlySet<string> = new Set(['claude-code', 'codex', 'pi', 'acp']);
+
 export function routableRoutes(providers: readonly ProviderDirectoryEntry[]): RoutableRoute[] {
   const routes: RoutableRoute[] = [];
   for (const provider of providers) {
@@ -97,6 +99,9 @@ export function routableRoutes(providers: readonly ProviderDirectoryEntry[]): Ro
     // 合并别名与已移除的条目只为旧路线解析保留，不能当新派单的目标。
     if (provider.subscriptionPoolAlias === true || provider.removed === true) continue;
     for (const [engine, models] of Object.entries(provider.models ?? {})) {
+      // 只认真实 agent 运行时（正向白名单）：目录里挂的图像/视频/语音等非对话条目
+      // 不会因为多了一个字段就被当成可派发路线。
+      if (!AGENT_ENGINES.has(engine)) continue;
       // 声明了路由表却没有这个运行时 → 这条路线跑不起来；完全没有路由表（旧数据/测试桩）
       // 时不据此判断，留给可用性字段说话。
       if (provider.routing !== undefined && provider.routing[engine] === undefined) continue;
@@ -154,27 +159,14 @@ function catalogFrom(
   return { get: (key) => map.get(key) };
 }
 
-// 英文关键词一律加词边界：`rust` 不能匹配 `trust`，`class` 不能匹配 `classical`。
-const CODE_HINTS = /代码|脚本|测试|报错|异常|编译|重构|正则|接口|修\s*bug|\bbug\b|\bdebug\b|\bpython\b|\bjavascript\b|\btypescript\b|\brust\b|\bgolang\b|\bjava\b|\bclass\b|\bdef\b|\bfunction\s+\w+\s*\(|\bfunction\s*\(/i;
-// 英文只认**动作**：`group`、`report`、`minutes` 这些也能当普通名词出现在提问里
-// （"a group of neurons"、"why is my report late"），所以不拿裸名词当判据。
-const CODE_FUNCTION_CONTEXT = /(?:写|修|改|实现|调试|优化|补全|重构|测试)[^。！？\n]{0,12}函数|函数[^。！？\n]{0,12}(?:报错|崩溃|错误|失败|测试|用例|空列表|空指针)/;
-const DOCUMENT_HINTS = /总结|整理|提取|归类|分组|待办|会议记录|摘要|纪要|文档|表格|报告|公告|合同|邮件|字段|\bsummari[sz]e\b|\bsummary of\b|\bextract\b|\bgroup (?:by|into)\b|\bbreak .* into\b|\bturn .* into\b|\bmeeting minutes\b|\bwrite (?:a|the|up) (?:\w+ )?report\b|\bdraft (?:a|the) (?:\w+ )?report\b/i;
-
 /**
- * 从用户原话猜任务类型（中文、英文都要认）。
+ * 任务类型由调用方决定，**不从原话猜**。
  *
- * 猜错会让试算用错榜、错估验收成本；所以只认明确的词，其余按问答处理。
- * 界面多语言时，关键词表跟着界面语言走，而不是只看中文。
+ * 关键词分类器看起来便宜，实际是个无底洞：每条新说法都可能是漏判或误判，而判错会
+ * 直接换榜、换能力要求、换验收成本。界面让用户选（三种：代码 / 文档 / 问答），
+ * 宿主没有明确任务类型时按「问答」处理——要求最少、不会凭空要终端能力。
  */
-export function inferTaskType(request: string): 'code' | 'document' | 'qa' {
-  if (CODE_HINTS.test(request)) return 'code';
-  // 裸「函数」是通用词（"解释一下什么是函数"）；只有在编程语境里（写/修/实现…
-  // 一个函数，或函数报错/崩溃/测试）才算代码任务。
-  if (CODE_FUNCTION_CONTEXT.test(request)) return 'code';
-  if (DOCUMENT_HINTS.test(request)) return 'document';
-  return 'qa';
-}
+export const DEFAULT_TASK_TYPE: RouteTaskType = 'qa';
 
 export interface PlanTaskInput {
   /** 用户原话，原样进工单。 */

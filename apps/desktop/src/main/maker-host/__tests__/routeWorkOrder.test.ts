@@ -6,7 +6,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { buildLeaderboard } from '../modelLeaderboard.js';
-import { buildWorkOrder, inferTaskType, planRoute } from '../routeWorkOrder.js';
+import { buildWorkOrder, planRoute } from '../routeWorkOrder.js';
 import { catalogEffortsFrom, type RouteCandidate, type RouteTuple } from '@cindy/model-providers';
 import { candidatesFromProviders, planTask } from '../routeCandidates.js';
 
@@ -27,14 +27,15 @@ const candidate = (model: string, extra: Partial<RouteCandidate> = {}): RouteCan
   ...extra,
 });
 
-describe('任务类型推断', () => {
-  it('代码、文档、问答各归其类', () => {
-    expect(inferTaskType('帮我修一下这个函数的空指针')).toBe('code');
-    expect(inferTaskType('把这份会议记录整理成待办')).toBe('document');
-    expect(inferTaskType('78 人里至少几个人同月出生')).toBe('qa');
+describe('任务类型由调用方决定', () => {
+  it('没有明确类型时按问答处理：要求最少，不凭空要终端', () => {
+    const order = buildWorkOrder({ request: '解释一下什么是函数', budgetCents: 100, frontDesk });
+    expect(order.taskType).toBe('qa');
+    expect(order.requiredCapabilities).toEqual(['text']);
+    expect(order.acceptanceMachineCheckable).toBe(false);
   });
 
-  it('显式指定优先于推断', () => {
+  it('显式指定的类型与验收口径都照用', () => {
     const order = buildWorkOrder({ request: '修个函数', budgetCents: 100, frontDesk, taskType: 'qa' });
     expect(order.taskType).toBe('qa');
     expect(order.requiredCapabilities).toEqual(['text']);
@@ -43,7 +44,7 @@ describe('任务类型推断', () => {
 
 describe('工单', () => {
   it('代码任务默认要求终端能力并可由机器验收', () => {
-    const order = buildWorkOrder({ request: '写个去重函数', budgetCents: 50, frontDesk });
+    const order = buildWorkOrder({ request: '写个去重函数', budgetCents: 50, frontDesk, taskType: 'code' });
     expect(order.taskType).toBe('code');
     expect(order.requiredCapabilities).toEqual(['text', 'terminal']);
     expect(order.acceptanceMachineCheckable).toBe(true);
@@ -52,7 +53,7 @@ describe('工单', () => {
   });
 
   it('文档任务不带终端能力，也不假设可机器验收', () => {
-    const order = buildWorkOrder({ request: '把订单按状态分组', budgetCents: 50, frontDesk });
+    const order = buildWorkOrder({ request: '把订单按状态分组', budgetCents: 50, frontDesk, taskType: 'document' });
     expect(order.taskType).toBe('document');
     expect(order.requiredCapabilities).toEqual(['text']);
     expect(order.acceptanceMachineCheckable).toBe(false);
