@@ -11629,7 +11629,6 @@
     "historyForwardUnavailable": "Tidak ada tugas berikutnya",
     "minimize": "Perkecil",
     "maximize": "Perbesar",
-
     "restore": "Kembalikan",
     "close": "Tutup",
     "menuItems": {
@@ -11738,6 +11737,8 @@
         "maximizeAria": "Maksimalkan sidebar",
         "restoreAria": "Kembalikan sidebar",
         "closeAria": "Tutup sidebar",
+        "persistentHint": "Klik untuk membuka atau menutup; tahan 2 detik agar panel tetap terbuka",
+        "persistentHintActive": "Klik untuk membuka atau menutup; panel tetap terbuka — tahan 2 detik untuk mematikan",
         "detachAria": "Buka tab saat ini di jendela baru"
       },
       "contextMenu": {
