@@ -11,7 +11,7 @@
 //   依据：2026-11-28 云桌面掉登录后只能重装；主人在控制台发起重新连接后，机器需要自己在 15 分钟窗口内报到。
 // - 实测耗时：单独运行约 0.5 秒（7 条用例）。
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -25,6 +25,11 @@ import {
   markCloudGuestSaved,
   watchCloudGuestReconnect,
 } from "../linuxCloud.mjs";
+
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return { ...actual, lstatSync: vi.fn(actual.lstatSync) };
+});
 
 const authBase = "https://auth.example.invalid/";
 
@@ -210,7 +215,7 @@ describe("watchCloudGuestReconnect", () => {
 // - Bug／规则依据：2026-12-01 正式服云桌面原地重装撞上宿主机固定 machine-id 导致 401；存量已报到或已登录过的云桌面原地升级时
 //   绝不能轮换 deviceId。
 // - 现有覆盖缺口：原模块仅有异步 cloudGuestSaved，缺少启动期同步状态探测与 verifier key 契约单测。
-// - 最小失败输入：状态目录下存在 signed-in/linked/pkce，或父路径被非目录文件挡住导致 ENOTDIR。
+// - 最小失败输入：状态目录下存在 signed-in/linked/pkce，或首次探测返回 EACCES。
 // - tier：unit（显式传入临时 homeDir，不依赖 HOME 环境变量，不碰真实个人目录）。
 // - 实测耗时：与本文件其余用例合计约 0.5 秒。
 describe("hasCloudGuestStateSync", () => {
@@ -245,10 +250,8 @@ describe("hasCloudGuestStateSync", () => {
 
   it("throws on non-ENOENT errors so callers fail closed instead of rotating an existing desktop", () => {
     const guest = makeGuest();
-    const stateRoot = join(home, ".local", "state");
-    mkdirSync(stateRoot, { recursive: true });
-    // A regular file blocking the cindy-cloud directory yields ENOTDIR on lstat.
-    writeFileSync(join(stateRoot, "cindy-cloud"), "not-a-dir");
-    expect(() => hasCloudGuestStateSync(guest, home)).toThrow();
+    const accessDenied = Object.assign(new Error("cannot read cloud guest state"), { code: "EACCES" });
+    vi.mocked(lstatSync).mockImplementationOnce(() => { throw accessDenied; });
+    expect(() => hasCloudGuestStateSync(guest, home)).toThrow(accessDenied);
   });
 });

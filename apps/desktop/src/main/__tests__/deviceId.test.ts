@@ -10,11 +10,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import os from 'node:os';
 import path from 'node:path';
-import {
+import fs, {
   existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -186,6 +187,26 @@ describe('fresh Linux cloud desktop auto-provisioned device identity', () => {
     });
   });
 
+  // PR #14804 评审：现有 unit 用例未覆盖写入中断；对真实临时文件写入部分内容后抛出 ENOSPC，
+  // 从 resolveRuntimeDeviceIdentity 验证回退硬件身份且 profile 不遗留文件。
+  it('removes the partially written identity file when provisioning runs out of space', () => {
+    const hardwareId = 'd'.repeat(64);
+    const originalWrite = fs.writeFileSync;
+    const write = vi.spyOn(fs, 'writeFileSync').mockImplementationOnce((file) => {
+      originalWrite(file, '{');
+      throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+    });
+
+    try {
+      expect(resolveRuntimeDeviceIdentity(() => hardwareId, '', profileDir, {
+        shouldProvisionReplacement: () => true,
+      })).toEqual({ deviceId: hardwareId, source: 'hardware', hardwareId });
+      expect(readdirSync(profileDir)).toEqual([]);
+    } finally {
+      write.mockRestore();
+    }
+  });
+
   it('preserves hardware identity for existing or mid-enrollment cloud desktops', () => {
     const hardwareId = 'c'.repeat(64);
     const check = () =>
@@ -255,13 +276,19 @@ describe('fresh Linux cloud desktop auto-provisioned device identity', () => {
     expect(existsSync(path.join(profileDir, DEVICE_IDENTITY_FILE))).toBe(false);
   });
 
-  it('never follows or overwrites an existing symlink at device-identity.json', () => {
-    if (process.platform === 'win32') return;
+  it('never follows or overwrites an existing symlink at device-identity.json', ({ skip }) => {
     const hardwareId = '9'.repeat(64);
     const decoy = path.join(homeDir, 'decoy');
     writeFileSync(decoy, 'keep-untouched');
     const target = path.join(profileDir, DEVICE_IDENTITY_FILE);
-    symlinkSync(decoy, target);
+    try {
+      symlinkSync(decoy, target);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code !== 'EPERM' && code !== 'EACCES' && code !== 'ENOTSUP') throw error;
+      skip(true, 'File symlinks are unavailable on this host');
+      return;
+    }
 
     const resolved = resolveRuntimeDeviceIdentity(() => hardwareId, ' ', profileDir, {
       shouldProvisionReplacement: () => true,

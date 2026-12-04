@@ -135,26 +135,26 @@ function ensureReplacementDeviceIdentity(
   const target = path.join(profileDir, DEVICE_IDENTITY_FILE);
   const temp = path.join(profileDir, `.${DEVICE_IDENTITY_FILE}.${randomBytes(16).toString('hex')}.tmp`);
   fs.mkdirSync(profileDir, { recursive: true, mode: 0o700 });
-  fs.writeFileSync(
-    temp,
-    JSON.stringify({ version: 1, deviceId, replaces: physicalId, retiredDeviceIds: [], createdAt: Date.now() }),
-    { mode: 0o600, flag: 'wx' },
-  );
-  let existed = false;
+  const contents = JSON.stringify({ version: 1, deviceId, replaces: physicalId, retiredDeviceIds: [], createdAt: Date.now() });
+  const descriptor = fs.openSync(temp, 'wx', 0o600);
   try {
-    fs.linkSync(temp, target);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code !== 'EEXIST') throw error;
-    existed = true;
+    try {
+      fs.writeFileSync(descriptor, contents);
+    } finally {
+      fs.closeSync(descriptor);
+    }
+    try {
+      fs.linkSync(temp, target);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== 'EEXIST') throw error;
+      return readReplacementDeviceIdentity(profileDir, physicalId);
+    }
   } finally {
     try {
       fs.unlinkSync(temp);
     } catch {
       // Best-effort temp cleanup.
     }
-  }
-  if (existed) {
-    return readReplacementDeviceIdentity(profileDir, physicalId);
   }
   return { deviceId, retiredDeviceIds: [physicalId] };
 }
