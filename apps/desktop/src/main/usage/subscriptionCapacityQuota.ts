@@ -169,17 +169,15 @@ export function resolveLocalSubscriptionAccountId(
 export function clearClaudeAccountCapacity(
   accountId: string,
   store: SubscriptionCapacityStore = defaultStore,
-): void {
-  if (isAppSessionBoundaryPending()) return;
-  store.clearAccount(claudeCapacityAccountKey(accountId));
+): boolean {
+  return !isAppSessionBoundaryPending() && store.clearAccount(claudeCapacityAccountKey(accountId));
 }
 
 export function clearCodexAccountCapacity(
   accountId: string,
   store: SubscriptionCapacityStore = defaultStore,
-): void {
-  if (isAppSessionBoundaryPending()) return;
-  store.clearAccount(codexCapacityAccountKey(accountId));
+): boolean {
+  return !isAppSessionBoundaryPending() && store.clearAccount(codexCapacityAccountKey(accountId));
 }
 
 export function clearPluginEngineAccountCapacity(

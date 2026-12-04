@@ -118,6 +118,7 @@ import { readStoredAccountUsage, writeStoredAccountUsage } from '../usage/accoun
 import {
   clearClaudeAccountCapacity,
   clearCodexAccountCapacity,
+  flushSubscriptionCapacityStore,
   observeClaudeCapacityQuota,
   observeCodexCapacityQuota,
   readClaudeCapacityEstimates,
@@ -458,6 +459,11 @@ function isCurrentRuntime(state: OwnerRuntime): boolean {
   return state === runtime && state.owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending();
 }
 
+function clearSlotCapacity(provider: SubscriptionProvider, id: string): void {
+  const cleared = provider === 'anthropic' ? clearClaudeAccountCapacity(id) : clearCodexAccountCapacity(id);
+  if (cleared) flushSubscriptionCapacityStore();
+}
+
 function accountStillPresent(state: OwnerRuntime, provider: SubscriptionProvider, id: string): boolean {
   if (!isCurrentRuntime(state)) return false;
   const pool = readPool(provider);
@@ -487,13 +493,16 @@ async function persistUsage(state: OwnerRuntime, provider: SubscriptionProvider,
     && state.cache.get(keyOf(provider, id)) === info).catch(() => log.warn('Account quota persistence unavailable'));
 }
 
-async function restoreUsage(provider: SubscriptionProvider, id: string, info: AccountSnapshot): Promise<AccountSnapshot> {
-  const fingerprint = usageFingerprint(provider, info);
-  if (!fingerprint || !info.auth.authenticated) return info;
+function readSavedUsage(provider: SubscriptionProvider, id: string) {
   const legacy = id === 'default' ? [provider === 'anthropic' ? 'claude-code' : 'codex']
     : provider === 'openai' && readLegacyCodexProviderId(id) ? [`codex:${readLegacyCodexProviderId(id)}`] : [];
-  const raw = await readStoredAccountUsage(provider, id, legacy).catch(() => null);
-  if (!raw || raw.accountFingerprint !== fingerprint) return info;
+  return readStoredAccountUsage(provider, id, legacy).catch(() => null);
+}
+
+function restoreUsage(
+  provider: SubscriptionProvider, info: AccountSnapshot, raw: Record<string, unknown> | null, fingerprint: string,
+): AccountSnapshot {
+  if (raw?.accountFingerprint !== fingerprint) return info;
   const usage: Usage = provider === 'anthropic'
     ? { claudeUsage: raw as unknown as NonNullable<Usage['claudeUsage']> }
     : { codexUsage: providerGroupCodexUsageSnapshot(raw),
@@ -1327,14 +1336,22 @@ async function snapshot(
         }
         // Auth reads yield: quota events may have replaced the captured cache.
         let current = state.cache.get(key);
-        if (!current?.usage && auth.authenticated) {
+        const confirmed = { auth, accountKey, at: Date.now() };
+        const fingerprint = auth.authenticated ? usageFingerprint(provider, confirmed) : undefined;
+        let previousFingerprint = current?.auth.authenticated ? usageFingerprint(provider, current) : undefined;
+        if (!current?.usage && fingerprint) {
           const beforeRestore = current;
-          const restored = await restoreUsage(provider, id, { auth, accountKey, at: Date.now() });
+          const savedUsage = await readSavedUsage(provider, id);
           assertOwner(state);
           // A task event may have arrived while SQLite was answering.
           const afterRestore = state.cache.get(key);
+          if (afterRestore?.auth.authenticated) previousFingerprint = usageFingerprint(provider, afterRestore);
+          previousFingerprint ??= typeof savedUsage?.accountFingerprint === 'string' ? savedUsage.accountFingerprint : undefined;
+          const restored = restoreUsage(provider, confirmed, savedUsage, fingerprint);
           current = afterRestore !== beforeRestore ? afterRestore ?? restored : restored;
         }
+        if (id !== 'default' && fingerprint && previousFingerprint !== fingerprint
+          && accountStillPresent(state, provider, id)) clearSlotCapacity(provider, id);
         const sameAccount = (previous: AccountSnapshot | undefined) => previous?.auth.identity === auth.identity
           && (provider !== 'openai' || (!!accountKey && previous?.accountKey === accountKey));
         const claudeThrottle = provider === 'anthropic' && auth.authenticated
@@ -4192,10 +4209,8 @@ export async function runSubscriptionAccountCommand(
       ...pool,
       accounts: pool.accounts.filter((a) => !managed.has(a.id)),
     }));
-    for (const removedId of managed) {
-      if (provider === 'anthropic') clearClaudeAccountCapacity(removedId);
-      else clearCodexAccountCapacity(removedId);
-    }
+    assertOwner(state);
+    for (const removedId of managed) clearSlotCapacity(provider, removedId);
     // The removal is already committed; a broken placement file must not skip the cleanup below.
     await writeSubscriptionAccountName(provider, [...managed], null).catch((error: unknown) => {
       log.warn('failed to clear removed subscription account names', {
