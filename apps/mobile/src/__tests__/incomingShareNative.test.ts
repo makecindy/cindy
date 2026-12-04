@@ -1,16 +1,31 @@
+import {
+  __resetIncomingShareForTest, consumeIncomingShareBatch, currentIncomingShareBatch,
+  discardIncomingShareBatch, hydrateIncomingShareLedger, receiveIncomingShare,
+  selectIncomingShareDestination, watchIncomingShareAccount,
+} from '@/session/incomingShare';
+import { setMobileAuthOwner, __testing as authOwnerTesting } from '@/auth/authOwnerGeneration';
 import { beforeEach, expect, it, vi } from 'vitest';
-// Static imports keep the sink attached to the module instance the subject imported
-// before an earlier test's vi.resetModules().
-import { setMobileDebugSink } from '@/debug/mobileDebugLog';
-import { serializeMobileDebugRecord } from '@/debug/mobileDebugRecord';
 
 const native = vi.hoisted(() => ({
   readSnapshot: vi.fn(),
   readSnapshotAsync: vi.fn(),
   clearSnapshot: vi.fn(),
+  clearSnapshotAsync: vi.fn(),
   discardSnapshot: vi.fn(),
+  completeDiscardSnapshotAsync: vi.fn(),
   rejectUnreadableSnapshot: vi.fn(),
   getShareContainerUri: vi.fn(),
+}));
+const storage = vi.hoisted(() => new Map<string, string>());
+const deletedUris = vi.hoisted(() => [] as string[]);
+vi.mock('@react-native-async-storage/async-storage', () => ({
+  default: {
+    getItem: async (key: string) => storage.get(key) ?? null,
+    setItem: async (key: string, value: string) => { storage.set(key, value); },
+  },
+}));
+vi.mock('expo-file-system/legacy', () => ({
+  deleteAsync: async (uri: string) => { deletedUris.push(uri); },
 }));
 const fs = vi.hoisted(() => {
   const listings = new Map<string, Array<{ uri: string; name: string }> | Error>();
@@ -35,14 +50,17 @@ import {
   getShareContainerUri,
   getSharedPayloads,
   getSharedPayloadsAsync,
+  getSharedPayloadCreatedAt,
   getSharedPayloadId,
   clearSharedPayloads,
+  clearSharedPayloadsAsync,
   discardSharedPayloads,
   rejectUnreadableSharedPayloads,
 } from '@/session/incomingShareNative';
 
 beforeEach(() => {
   vi.resetAllMocks();
+  deletedUris.length = 0;
   native.readSnapshot.mockReturnValue(null);
   getSharedPayloads();
   native.readSnapshot.mockReset();
@@ -61,111 +79,11 @@ it('acknowledges the exact captured bytes, not a subsequent read or re-encoded p
   expect(native.readSnapshot).toHaveBeenCalledTimes(2);
 });
 
-it('never acknowledges captured-but-unknown bytes as cleared', () => {
+it('never clears a slot for an unknown array or missing native snapshot', () => {
   native.readSnapshot.mockReturnValue(null);
   clearSharedPayloads(getSharedPayloads());
+  clearSharedPayloads([]);
   expect(native.clearSnapshot).not.toHaveBeenCalled();
-  // A non-empty array that never came from a native read cannot be proven gone.
-  const unknown = [{ shareType: 'url' as const, value: 'https://example.invalid/share' }];
-  expect(() => clearSharedPayloads(unknown)).toThrow('INCOMING_SHARE_ACK_FAILED');
-  expect(() => discardSharedPayloads(unknown)).toThrow('INCOMING_SHARE_ACK_FAILED');
-  expect(native.clearSnapshot).not.toHaveBeenCalled();
-  expect(native.discardSnapshot).not.toHaveBeenCalled();
-});
-
-// 测试价值：真实 clearSharedPayloads / discardSharedPayloads；可观察结果是未捕获字节报 ACK_FAILED，
-// 墓碑写入失败但槽位本身可证明清空时按已释放处理。
-// Bug／规则依据：快照不在 WeakMap 时静默 return，consume 却当成功，邮箱与原生槽分叉；
-// 且墓碑过滤后的读取会把本进程隐藏快照误当成持久释放，漏掉墓碑写入失败。
-// 缺口：既有用例只验证空槽不清理；最小失败输入：从未读取过的非空 payload 数组。tier：unit。
-// The rejection is written before the slot is cleared, so a failed clear must not
-// read as a failure once the slot itself is proven cleared.
-it('treats a snapshot as released when only the tombstone flush fails but the slot clear succeeds', () => {
-  const bytes = '[{"type":"text","value":"cancelled"}]';
-  native.readSnapshot.mockReturnValueOnce(bytes).mockReturnValue(null);
-  const raw = getSharedPayloads();
-  native.discardSnapshot.mockImplementation(() => { throw new Error('App Group locked'); });
-  expect(() => discardSharedPayloads(raw)).not.toThrow();
-  expect(native.discardSnapshot).toHaveBeenCalledExactlyOnceWith(bytes);
-  // The tombstone-filtered read hid the bytes, so release is proven by the clear.
-  expect(native.clearSnapshot).toHaveBeenCalledExactlyOnceWith(bytes);
-});
-
-// 测试价值：真实 discardSharedPayloads 回退路径；可观察结果是槽位不再返回同一批字节时取消
-// 视为完成，不会把已清空的槽位当成永久失败。
-// Bug／规则依据：取消遇锁失败后原生槽可能已被清空或已被墓碑隐藏，继续报错会让仅留在 JS 邮箱
-// 里的分享再也无法领取。缺口：既有用例只覆盖 clear 返回 true 的成功路径。
-// 最小失败输入：墓碑写入抛错、clearSnapshot 返回 false 且回读为空。tier：unit。
-it('releases a cancel once the slot no longer returns the same bytes', () => {
-  const bytes = '[{"type":"text","value":"cancelled"}]';
-  native.readSnapshot.mockReturnValueOnce(bytes).mockReturnValue(null);
-  const raw = getSharedPayloads();
-  native.discardSnapshot.mockImplementation(() => { throw new Error('App Group locked'); });
-  native.clearSnapshot.mockReturnValue(false);
-  expect(() => discardSharedPayloads(raw)).not.toThrow();
-  expect(native.clearSnapshot).toHaveBeenCalledExactlyOnceWith(bytes);
-});
-
-it('treats a false clear as released only when a newer share replaced the bytes', () => {
-  const bytes = '[{"type":"text","value":"cancelled"}]';
-  const newer = '[{"type":"text","value":"next"}]';
-  native.readSnapshot.mockReturnValueOnce(bytes).mockReturnValue(newer);
-  const raw = getSharedPayloads();
-  native.discardSnapshot.mockImplementation(() => { throw new Error('App Group locked'); });
-  native.clearSnapshot.mockReturnValue(false);
-  expect(() => discardSharedPayloads(raw)).not.toThrow();
-  expect(native.clearSnapshot).toHaveBeenCalledExactlyOnceWith(bytes);
-});
-
-// 测试价值：真实 getSharedPayloads／clearSharedPayloads；可观察结果是较旧批次在较新分享被
-// 领取、槽位清空后仍能完成确认。依据：单槽被较新分享覆盖并领取后，旧批次确认时 clear 返回
-// false、回读为空，若继续当成 ACK_FAILED，旧分享在本次运行中再也无法领取。
-// 缺口：既有用例只覆盖「较新快照仍可回读」的替换路径。最小失败输入：A 捕获 → B 覆盖并清空 → 确认 A。tier：unit。
-it('releases an earlier capture once a newer share was cleared', () => {
-  const first = '[{"type":"url","value":"https://example.invalid/a"}]';
-  const second = '[{"type":"url","value":"https://example.invalid/b"}]';
-  let slot: string | null = first;
-  native.readSnapshot.mockImplementation(() => slot);
-  native.clearSnapshot.mockImplementation((expected: string) => {
-    if (slot !== expected) return false;
-    slot = null;
-    return true;
-  });
-  const older = getSharedPayloads();
-  slot = second;
-  const newer = getSharedPayloads();
-  clearSharedPayloads(newer);
-  expect(slot).toBeNull();
-  native.clearSnapshot.mockClear();
-  expect(() => clearSharedPayloads(older)).not.toThrow();
-  // The slot is already empty; a read that no longer returns these bytes proves it.
-  expect(native.clearSnapshot).toHaveBeenCalledExactlyOnceWith(first);
-});
-
-// 槽位仍原样返回同一批字节时，不能把较旧批次当成已释放：内容还在，领取后会在冷启动重现。
-it('keeps an earlier capture unacknowledged while the slot still returns it', () => {
-  const first = '[{"type":"url","value":"https://example.invalid/read-a"}]';
-  const second = '[{"type":"url","value":"https://example.invalid/read-b"}]';
-  let slot: string | null = first;
-  native.readSnapshot.mockImplementation(() => slot);
-  const older = getSharedPayloads();
-  slot = second;
-  getSharedPayloads();
-  slot = first;
-  native.clearSnapshot.mockReturnValue(false);
-  expect(() => clearSharedPayloads(older)).toThrow('INCOMING_SHARE_ACK_FAILED');
-});
-
-// A failed tombstone flush keeps in-process rejection state, so a filtered read
-// returning null proves nothing; the failure must survive an unprovable clear.
-it('keeps the failure when neither the tombstone nor the slot clear succeeds', () => {
-  const bytes = '[{"type":"text","value":"cancelled"}]';
-  native.readSnapshot.mockReturnValue(bytes);
-  const raw = getSharedPayloads();
-  native.discardSnapshot.mockImplementation(() => { throw new Error('App Group locked'); });
-  native.clearSnapshot.mockImplementation(() => { throw new Error('App Group locked'); });
-  expect(() => discardSharedPayloads(raw)).toThrow('App Group locked');
-  expect(native.clearSnapshot).toHaveBeenCalledExactlyOnceWith(bytes);
 });
 
 const root = 'file:///group';
@@ -279,25 +197,14 @@ it.each(['throw', 'false'])('preserves all mixed payloads after acknowledgement 
   expect(restarted.getSharedPayloads()).toHaveLength(1);
 });
 
-// Bug／规则依据：iOS 的 clear 在 removeObject 后同步失败时，下一次读取已不再返回原字节；若仍
-// 要求一次可证明的 clear，单批次会永久 ACK_FAILED。单槽原生 API 无法再区分 Android 失败提交的
-// 内存缺键，这里选择“槽位不再返回这些字节即已释放”，避免把已展示的分享锁死在邮箱里。
-// 最小失败输入：clearSnapshot 返回 false、回读为 null。tier：unit。
-it('acknowledges once the slot no longer returns the bytes even if the clear reported failure', () => {
-  const bytes = '[{"type":"text","value":"A passage"}]';
-  native.readSnapshot.mockReturnValueOnce(bytes).mockReturnValue(null);
+// 入口/结果：clearSharedPayloads；依据：清理抛错可能发生在槽位已被清空或被下一批分享替换之后，
+// 只看异常会把已释放的批次误报为收件失败。缺口：既有抛错用例在清理抛错时槽位仍保留同一批字节。
+// 最小反例：clearSnapshot 抛错，但再次读取已不再返回捕获的字节。tier：unit。
+it('treats a thrown acknowledgement as released once the slot no longer returns the captured bytes', () => {
+  const bytes = '[{"type":"text","value":"already cleared"}]';
+  native.readSnapshot.mockReturnValueOnce(bytes).mockReturnValueOnce(null);
   const payloads = getSharedPayloads();
-  native.clearSnapshot.mockReturnValue(false);
-  expect(() => clearSharedPayloads(payloads)).not.toThrow();
-  expect(native.clearSnapshot).toHaveBeenCalledExactlyOnceWith(bytes);
-});
-
-it('treats a false clear as released only when a newer share replaced the bytes', () => {
-  const bytes = '[{"type":"text","value":"A passage"}]';
-  const newer = '[{"type":"text","value":"next"}]';
-  native.readSnapshot.mockReturnValueOnce(bytes).mockReturnValue(newer);
-  const payloads = getSharedPayloads();
-  native.clearSnapshot.mockReturnValue(false);
+  native.clearSnapshot.mockImplementation(() => { throw new Error('native storage failed'); });
   expect(() => clearSharedPayloads(payloads)).not.toThrow();
   expect(native.clearSnapshot).toHaveBeenCalledExactlyOnceWith(bytes);
 });
@@ -316,12 +223,9 @@ it('discards the exact captured snapshot through the durable rejection API', () 
   native.readSnapshot.mockReturnValue(snapshot);
   const raw = getSharedPayloads();
   native.discardSnapshot.mockImplementation(() => { throw new Error('App Group locked'); });
-  native.clearSnapshot.mockImplementation(() => { throw new Error('App Group locked'); });
   expect(() => discardSharedPayloads(raw)).toThrow('App Group locked');
   expect(native.discardSnapshot).toHaveBeenCalledExactlyOnceWith(snapshot);
-  // The clear is only a last attempt to prove the bytes gone; it is not a
-  // fallback acknowledgement channel when it fails too.
-  expect(native.clearSnapshot).toHaveBeenCalledExactlyOnceWith(snapshot);
+  expect(native.clearSnapshot).not.toHaveBeenCalled();
 });
 
 it('fences old text before filtering files that account cleanup deleted', () => {
@@ -331,7 +235,6 @@ it('fences old text before filtering files that account cleanup deleted', () => 
   native.readSnapshot.mockReturnValue(mixed);
   const raw = getSharedPayloads();
   native.discardSnapshot.mockImplementation(() => { throw new Error('storage unavailable'); });
-  native.clearSnapshot.mockImplementation(() => { throw new Error('storage unavailable'); });
   expect(() => discardSharedPayloads(raw)).toThrow();
   fs.listings.set(root, []);
   native.clearSnapshot.mockReturnValue(false);
@@ -391,59 +294,6 @@ it('returns only valid file:// share container URIs from the native module', () 
   expect(getShareContainerUri()).toBeNull();
 });
 
-// 测试价值：真实 discardSharedPayloads → getSharedPayloads → clearSharedPayloads；可观察结果是
-// 槽位仍返回同一批字节时取消报错并保持围栏，槽位不再返回后才允许领取。
-// Bug／规则依据：取消遇锁失败后不能把邮箱里的批次永久锁死，也不能在槽位仍持有原字节时当作已取消。
-// 缺口：既有用例只覆盖一次性成功；最小失败输入：discard 抛错 → 读取仍返回原字节 → 之后的读取为空。tier：unit。
-const cancelled = '[{"type":"text","value":"cancelled"}]';
-it('keeps an interrupted cancel retryable until the slot stops returning the bytes', () => {
-  native.readSnapshot.mockReturnValueOnce(cancelled).mockReturnValue(cancelled);
-  const raw = getSharedPayloads();
-  native.discardSnapshot.mockImplementation(() => { throw new Error('App Group locked'); });
-  native.clearSnapshot.mockImplementation(() => { throw new Error('App Group locked'); });
-  expect(() => discardSharedPayloads(raw)).toThrow('App Group locked');
-  // The fenced bytes are still in the slot, so the cancel has not taken effect.
-  expect(getSharedPayloads()).toEqual([]);
-  expect(() => clearSharedPayloads(raw)).toThrow('INCOMING_SHARE_ACK_FAILED');
-  // Once the slot no longer returns them, the retained batch becomes claimable.
-  native.readSnapshot.mockReturnValue(null);
-  native.clearSnapshot.mockReturnValue(false);
-  expect(() => clearSharedPayloads(raw)).not.toThrow();
-});
-
-// Bug／规则依据：旧原生包没有 discardSnapshot，取消时 clearSnapshot 因锁竞争失败；之后的读取
-// 仍返回同一批字节，成功清空时必须把释放事实关联到原 capture，否则选择目的地永远 ACK_FAILED。
-// 最小失败输入：无 discardSnapshot、首次 clear 抛错、之后 clear 成功。tier：unit。
-it('releases an old-binary cancel once a later clear removes the exact bytes', () => {
-  native.readSnapshot.mockReturnValue(cancelled);
-  const raw = getSharedPayloads();
-  const discardSnapshot = native.discardSnapshot;
-  // Simulate an installed binary that predates the tombstone API.
-  (native as { discardSnapshot?: unknown }).discardSnapshot = undefined;
-  try {
-    native.clearSnapshot.mockImplementationOnce(() => { throw new Error('App Group locked'); });
-    native.clearSnapshot.mockReturnValue(true);
-    expect(() => discardSharedPayloads(raw)).toThrow();
-    expect(getSharedPayloads()).toEqual([]);
-    expect(() => clearSharedPayloads(raw)).not.toThrow();
-  } finally {
-    native.discardSnapshot = discardSnapshot;
-  }
-});
-
-// 同一失败输入下，若墓碑并未持久化、下一次读取仍返回原字节，取消必须保持可重试，
-// 不能因为一次读取就被当成已释放。
-it('keeps the interrupted cancel retryable when the fenced bytes reappear', () => {
-  const bytes = cancelled;
-  native.readSnapshot.mockReturnValueOnce(bytes).mockReturnValue(bytes);
-  const raw = getSharedPayloads();
-  native.discardSnapshot.mockImplementation(() => { throw new Error('App Group locked'); });
-  native.clearSnapshot.mockImplementation(() => { throw new Error('App Group locked'); });
-  expect(() => discardSharedPayloads(raw)).toThrow('App Group locked');
-  native.clearSnapshot.mockReturnValue(false);
-  expect(getSharedPayloads()).toEqual([]);
-  expect(() => clearSharedPayloads(raw)).toThrow('INCOMING_SHARE_ACK_FAILED');
-});
 it('rejects acknowledgement or discard of a non-empty array with no captured native snapshot', () => {
   const uncaptured = [{ shareType: 'text' as const, value: 'not read from native' }];
   expect(() => clearSharedPayloads(uncaptured)).toThrow('INCOMING_SHARE_ACK_FAILED');
@@ -452,31 +302,317 @@ it('rejects acknowledgement or discard of a non-empty array with no captured nat
   expect(native.discardSnapshot).not.toHaveBeenCalled();
 });
 
-// 测试价值：真实 clearSharedPayloads 的失败诊断；可观察结果是确认失败时诊断仍带原生异常类型与
-// 错误码，但不含原生 message 里的路径或内容。依据：确认失败持续发生时，移动端调试日志需要保留
-// 故障分类依据（mobile-development.md「iOS 入站分享的消费与取消」）。
-// 缺口：既有用例只断言抛错，未覆盖诊断内容。最小失败输入：clear 与回读都抛带 name／code 的错。tier：unit。
-it('keeps the sanitized native error kind and code in the acknowledgement failure diagnostic', () => {
-  const records: string[] = [];
-  setMobileDebugSink((level, scope, args) => { records.push(serializeMobileDebugRecord(level, scope, args)); });
+// 入口/结果：getSharedPayloads / getSharedPayloadCreatedAt / clearSharedPayloadsAsync / discardSharedPayloads；
+// 依据：#15369 损坏快照曾永久抛错阻断恢复、锁竞争超过 150ms 无异步等待退路；
+// 缺口：原测试未覆盖损坏 JSON/schema 自愈、createdAt 解析与异步清槽/丢弃回退；
+// 最小反例：非法 JSON/schema 被丢弃返回 []，同步 discard 失败后自动触发 discardSnapshotAsync；tier: unit。
+it('self-heals corrupt snapshots, reads createdAt, and supports async lock-waiting clear/discard', async () => {
+  native.readSnapshot.mockReturnValueOnce('{broken-json');
+  expect(getSharedPayloads()).toEqual([]);
+  expect(native.clearSnapshot).toHaveBeenCalledExactlyOnceWith('{broken-json');
+  expect(native.discardSnapshot).not.toHaveBeenCalled();
+
+  const badSchema = JSON.stringify({ version: 2, payloads: [] });
+  native.readSnapshot.mockReturnValueOnce(badSchema);
+  expect(getSharedPayloads()).toEqual([]);
+  expect(native.clearSnapshot).toHaveBeenCalledWith(badSchema);
+
+  const createdAt = 1_796_000_000_000;
+  const snapshot = JSON.stringify({
+    version: 1,
+    id: 'share-async',
+    createdAt,
+    payloads: [{ type: 'text', value: 'hello' }, { bad: true }],
+  });
+  native.readSnapshot.mockReturnValueOnce(snapshot);
+  const payloads = getSharedPayloads();
+  expect(payloads).toEqual([{ shareType: 'text', value: 'hello', mimeType: undefined }]);
+  expect(getSharedPayloadCreatedAt(payloads)).toBe(createdAt);
+
+  native.clearSnapshotAsync.mockResolvedValueOnce(true);
+  await clearSharedPayloadsAsync(payloads);
+  expect(native.clearSnapshotAsync).toHaveBeenCalledExactlyOnceWith(snapshot);
+
+  native.discardSnapshot.mockImplementationOnce(() => { throw new Error('EWOULDBLOCK'); });
+  native.completeDiscardSnapshotAsync.mockResolvedValueOnce(true);
+  expect(() => discardSharedPayloads(payloads)).toThrow('EWOULDBLOCK');
+  expect(native.completeDiscardSnapshotAsync).toHaveBeenCalledExactlyOnceWith(snapshot);
+});
+
+// 生产入口：原生适配器 + 取消/前台读取/冷启动收件箱；依据 #15369。
+// 缺口：此前分别测屏蔽空读和冷启账本，未串联；最小反例：旧数组清除失败，
+// 前台返回被屏蔽的空读后重启仍不得弹出。混合附件删除后也不能改变取消身份。tier: unit。
+it.each([false, true])('does not replay a cancelled legacy share after a suppressed empty read (file: %s)', async (withFile) => {
+  const adapter = await import('@/session/incomingShareNative');
+  const value = 'https://example.invalid/cancelled';
+  const raw = JSON.stringify([{ type: 'url', value }, ...(withFile ? [{ type: 'file', value: uri }] : [])]);
+  let slot: string | null = raw;
+  native.readSnapshot.mockImplementation(() => slot);
+  native.readSnapshotAsync.mockImplementation(async () => slot);
+  const busy = () => { throw new Error('EWOULDBLOCK'); };
+  native.clearSnapshot.mockImplementation(busy);
+  native.discardSnapshot.mockImplementation(busy);
+  native.completeDiscardSnapshotAsync.mockRejectedValue(new Error('EWOULDBLOCK'));
+  storage.clear();
+  authOwnerTesting.reset();
+  setMobileAuthOwner('account-a');
+  __resetIncomingShareForTest();
   try {
-    const bytes = '[{"type":"text","value":"lost"}]';
-    native.readSnapshot.mockReturnValue(bytes);
-    const raw = getSharedPayloads();
-    native.clearSnapshot.mockImplementation(() => {
-      throw Object.assign(new Error('App Group locked for /var/mobile/secret.txt'), { name: 'IncomingShareSlotError', code: 'EAGROUPBUSY' });
-    });
-    native.readSnapshot.mockImplementation(() => {
-      throw Object.assign(new Error('read failed for file:///var/mobile/secret.txt'), { name: 'IncomingShareSlotReadError', code: 'EREADLOCKED' });
-    });
-    expect(() => clearSharedPayloads(raw)).toThrow('INCOMING_SHARE_ACK_FAILED');
-    const log = records.join('');
-    expect(log).toContain('IncomingShareSlotError');
-    expect(log).toContain('EAGROUPBUSY');
-    expect(log).toContain('IncomingShareSlotReadError');
-    expect(log).toContain('EREADLOCKED');
-    expect(log).not.toContain('secret.txt');
+    await receiveIncomingShare(adapter);
+    expect(discardIncomingShareBatch(currentIncomingShareBatch()!.id)).toBe(true);
+    await vi.waitFor(() => expect(JSON.parse([...storage.values()][0] ?? '{}').dismissedLegacy).toHaveLength(1));
+    await receiveIncomingShare(adapter);
+    expect(currentIncomingShareBatch()).toBeNull();
+
+    if (withFile) fs.listings.set(root, []);
+    // reset-modules: simulate cold restart losing adapter's in-process rejectedSnapshot.
+    vi.resetModules();
+    const restarted = await import('@/session/incomingShareNative');
+    __resetIncomingShareForTest();
+    await hydrateIncomingShareLedger();
+    await receiveIncomingShare(restarted);
+    expect(currentIncomingShareBatch()).toBeNull();
+
+    native.discardSnapshot.mockImplementation(() => { slot = null; return true; });
+    native.clearSnapshot.mockImplementation(() => { slot = null; return true; });
+    await receiveIncomingShare(restarted);
+    await receiveIncomingShare(restarted);
+    expect(slot).toBeNull();
+    slot = raw;
+    await receiveIncomingShare(restarted);
+    expect(currentIncomingShareBatch()?.payloads[0]?.value).toBe(value);
   } finally {
-    setMobileDebugSink(undefined);
+    __resetIncomingShareForTest();
+    authOwnerTesting.reset();
   }
 });
+
+// 入口/结果：discardSharedPayloads + watchIncomingShareAccount + 原生完整交接状态机；
+// 依据：#15369 取消 A 后的异步清理若重跑 discard 会覆写并删掉切号写入的 unknown-slot 围栏；
+// 缺口：原测试未覆盖取消 A 等锁期间槽位替换为 B 且切号读失败后重启的交错；
+// 最小反例：A 同步 discard 遇锁失败后排队 completeDiscardSnapshotAsync，期间 B 写入并切号持久化 "" 围栏，
+// 异步清理不触碰该围栏，重启后新账号仍拦截 B。tier: unit。
+it('preserves a newer unknown-slot account fence while a delayed discard for an older share runs', async () => {
+  const adapter = await import('@/session/incomingShareNative');
+  const shareA = JSON.stringify({
+    version: 1,
+    id: 'share-a',
+    createdAt: Date.now(),
+    payloads: [{ type: 'text', value: 'account A draft' }],
+  });
+  const shareB = JSON.stringify({
+    version: 1,
+    id: 'share-b',
+    createdAt: Date.now() + 1,
+    payloads: [{ type: 'text', value: 'account A second draft' }],
+  });
+  let slot: string | null = shareA;
+  let tombstone: string | null = null;
+  let readThrows = false;
+  let resolveAsyncDiscard!: () => void;
+  const asyncDiscardGate = new Promise<void>((resolve) => { resolveAsyncDiscard = resolve; });
+
+  const nativeRead = () => {
+    if (readThrows) throw new Error('EWOULDBLOCK');
+    if (tombstone !== null) {
+      if (tombstone === '' && slot !== null) tombstone = slot;
+      if (slot !== null && slot === tombstone) slot = null;
+      const matched = slot === tombstone;
+      tombstone = null;
+      return matched ? null : slot;
+    }
+    return slot;
+  };
+  native.readSnapshot.mockImplementation(nativeRead);
+  native.readSnapshotAsync.mockImplementation(async () => nativeRead());
+  native.discardSnapshot.mockImplementation((expected: string) => {
+    tombstone = expected;
+    throw new Error('EWOULDBLOCK');
+  });
+  native.completeDiscardSnapshotAsync.mockImplementation(async (expected: string) => {
+    await asyncDiscardGate;
+    if (tombstone !== expected) return false;
+    const cleared = slot === expected;
+    if (cleared) slot = null;
+    if (tombstone === expected) tombstone = null;
+    return cleared;
+  });
+  native.rejectUnreadableSnapshot.mockImplementation(() => { tombstone = ''; });
+
+  storage.clear();
+  authOwnerTesting.reset();
+  setMobileAuthOwner('account-a');
+  __resetIncomingShareForTest();
+  const stopWatching = watchIncomingShareAccount(adapter);
+  try {
+    await receiveIncomingShare(adapter);
+    expect(currentIncomingShareBatch()?.id).toBe('share-a');
+    expect(discardIncomingShareBatch('share-a')).toBe(true);
+    expect(tombstone).toBe(shareA);
+    expect(native.completeDiscardSnapshotAsync).toHaveBeenCalledExactlyOnceWith(shareA);
+
+    // Another share B replaces the native slot, then account switch hits an unreadable App Group.
+    slot = shareB;
+    readThrows = true;
+    setMobileAuthOwner('account-b');
+    expect(tombstone).toBe('');
+
+    // Now the queued async cleanup for A executes: it must keep the unknown-slot fence intact.
+    resolveAsyncDiscard();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(tombstone).toBe('');
+    expect(slot).toBe(shareB);
+
+    // Simulate process restart before JS re-checks: account B must never receive share B.
+    readThrows = false;
+    // reset-modules: simulate process restart losing adapter's in-process rejectedSnapshot.
+    vi.resetModules();
+    const restarted = await import('@/session/incomingShareNative');
+    __resetIncomingShareForTest();
+    await hydrateIncomingShareLedger();
+    await receiveIncomingShare(restarted);
+    expect(currentIncomingShareBatch()).toBeNull();
+    expect(slot).toBeNull();
+    expect(tombstone).toBeNull();
+  } finally {
+    stopWatching();
+    __resetIncomingShareForTest();
+    authOwnerTesting.reset();
+  }
+});
+
+// #15369，unit：真实适配器、切号观察者及收件箱。旧异步读捕获坏快照后切号读失败，
+// 旧解析不能重写新账号围栏；下一次读取必须拦截旧账号尚未入队的分享。
+it('does not let a stale corrupt read replace a newer account fence', async () => {
+  const adapter = await import('@/session/incomingShareNative');
+  const corrupt = '{broken-json';
+  const oldShare = JSON.stringify({ version: 1, id: 'old-account', createdAt: Date.now(),
+    payloads: [{ type: 'text', value: 'old account share' }] });
+  let slot: string | null = oldShare;
+  let fenced = false;
+  let finishRead!: (value: string) => void;
+  native.readSnapshotAsync.mockImplementationOnce(() => new Promise<string>((resolve) => { finishRead = resolve; }));
+  native.readSnapshot.mockImplementation(() => { throw new Error('EWOULDBLOCK'); });
+  native.rejectUnreadableSnapshot.mockImplementation(() => { fenced = true; });
+  native.discardSnapshot.mockImplementation((expected: string) => {
+    fenced = false;
+    if (slot !== expected) return false;
+    slot = null;
+    return true;
+  });
+
+  authOwnerTesting.reset();
+  setMobileAuthOwner('account-a');
+  __resetIncomingShareForTest();
+  const stop = watchIncomingShareAccount(adapter);
+  try {
+    const staleRead = receiveIncomingShare(adapter);
+    setMobileAuthOwner('account-b');
+    expect(fenced).toBe(true);
+    finishRead(corrupt);
+    await staleRead;
+
+    expect(fenced).toBe(true);
+    native.readSnapshotAsync.mockImplementation(async () => {
+      if (fenced) { slot = null; fenced = false; }
+      return slot;
+    });
+    await receiveIncomingShare(adapter);
+    expect(currentIncomingShareBatch()).toBeNull();
+    expect(slot).toBeNull();
+  } finally {
+    stop();
+    __resetIncomingShareForTest();
+    authOwnerTesting.reset();
+  }
+});
+
+// 入口/结果：receiveIncomingShare / consumeIncomingShareBatch + 原生适配器取消标记；
+// 依据：#15369 扩展在主 App 已读入 pendingBatches 后取消，直接删文件会导致选择页/编辑器上传缺源文件；
+// 缺口：原测试未覆盖扩展标记 cancelled:true 后主 App 刷新作废与领取前拦截两条路径；
+// 最小反例：主 App 已入队 share-cancel 后扩展把槽位改标 cancelled:true，无论先触发刷新还是先触发领取，
+// 批次都必须作废、不得进入上传且由主 App 回收副本目录。tier: unit。
+// 迟到路径：读取捕获 A 的取消标记后，B 先替换槽位，A 先交给编辑器；此后不得删 A 的附件。
+it.each(['refresh', 'consume', 'late-after-handoff'] as const)(
+  'reclaims a cancelled copy only while it is still owned by intake (%s path)',
+  async (path) => {
+    const adapter = await import('@/session/incomingShareNative');
+    const dir = new fs.Directory(`${root}/cindy-share-abcdef01-2345-6789-abcd-ef0123456789`);
+    const fileUri = `${dir.uri}/photo.jpg`;
+    fs.listings.set(root, [dir]);
+    fs.listings.set(dir.uri, [{ uri: fileUri, name: 'photo.jpg' }]);
+    const original = JSON.stringify({
+      version: 1,
+      id: 'share-cancel',
+      createdAt: Date.now(),
+      payloads: [{ type: 'image', value: fileUri, mimeType: 'image/jpeg' }],
+    });
+    const cancelled = JSON.stringify({
+      version: 1,
+      id: 'share-cancel',
+      createdAt: Date.now(),
+      cancelled: true,
+      payloads: [{ type: 'image', value: fileUri, mimeType: 'image/jpeg' }],
+    });
+    let slot: string | null = original;
+    native.readSnapshot.mockImplementation(() => slot);
+    native.readSnapshotAsync.mockImplementation(async () => slot);
+    native.clearSnapshot.mockImplementation((expected: string) => {
+      if (slot !== expected) return false;
+      slot = null;
+      return true;
+    });
+    native.discardSnapshot.mockImplementation((expected: string) => {
+      if (slot !== expected) return false;
+      slot = null;
+      return true;
+    });
+
+    storage.clear();
+    authOwnerTesting.reset();
+    setMobileAuthOwner('account-a');
+    __resetIncomingShareForTest();
+    try {
+      await receiveIncomingShare(adapter);
+      expect(currentIncomingShareBatch()?.id).toBe('share-cancel');
+      expect(deletedUris).toEqual([]);
+
+      // Share extension cancels without deleting the file; it marks the slot cancelled instead.
+      slot = cancelled;
+
+      if (path === 'late-after-handoff') {
+        let deliver!: (snapshot: string) => void;
+        native.readSnapshotAsync.mockImplementationOnce(() => new Promise<string>((resolve) => { deliver = resolve; }));
+        const delayedRead = receiveIncomingShare(adapter);
+        const nextShare = JSON.stringify({ version: 1, id: 'share-next', createdAt: Date.now(),
+          payloads: [{ type: 'text', value: 'next share' }] });
+        slot = nextShare;
+        expect(selectIncomingShareDestination('share-cancel', 'task-a')).toBe(true);
+        expect(consumeIncomingShareBatch('share-cancel')).toBe(true);
+
+        deliver(cancelled);
+        await delayedRead;
+        await import('expo-file-system/legacy');
+        expect(deletedUris).toEqual([]);
+        expect(slot).toBe(nextShare);
+        await receiveIncomingShare(adapter);
+        expect(currentIncomingShareBatch()?.id).toBe('share-next');
+        return;
+      }
+      if (path === 'refresh') {
+        await receiveIncomingShare(adapter);
+        expect(currentIncomingShareBatch()).toBeNull();
+      } else {
+        expect(selectIncomingShareDestination('share-cancel', '["dev-1","sess-1"]')).toBe(true);
+        expect(consumeIncomingShareBatch('share-cancel')).toBe(false);
+        expect(currentIncomingShareBatch()).toBeNull();
+      }
+      expect(slot).toBeNull();
+      await vi.waitFor(() => expect(deletedUris).toContain(dir.uri));
+    } finally {
+      __resetIncomingShareForTest();
+      authOwnerTesting.reset();
+    }
+  },
+);

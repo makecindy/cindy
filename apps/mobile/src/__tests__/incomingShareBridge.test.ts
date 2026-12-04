@@ -8,10 +8,11 @@ const mock = vi.hoisted(() => ({
   os: 'ios' as 'ios' | 'android' | 'web',
   linkReceived: undefined as ((event: { url: string }) => void) | undefined,
   foreground: undefined as ((state: string) => void) | undefined,
-  cleanup: vi.fn(), receive: vi.fn(), stop: vi.fn(), markPresented: vi.fn(),
+  cleanup: vi.fn(), hydrate: vi.fn(), receive: vi.fn(), stop: vi.fn(),
+  resolveResumeSource: vi.fn(),
   ownerChanged: undefined as (() => void) | undefined,
   switching: false, appState: 'active', unsubscribe: vi.fn(),
-  batch: null as { id: string; destination?: string } | null,
+  batch: null as { id: string; stageToken?: object; destination?: string } | null,
   segments: [] as string[], navigate: vi.fn(),
   auth: { initialized: true, isAuthenticated: true },
 }));
@@ -33,11 +34,16 @@ vi.mock('@/auth/authOwnerGeneration', () => ({
   getMobileAuthOwner: () => ({ switching: mock.switching }),
   subscribeMobileAuthOwner: (listener: () => void) => { mock.ownerChanged = listener; return mock.unsubscribe; },
 }));
+vi.mock('@/session/mobileSessionResume', () => ({
+  resolveResumeSource: (...args: unknown[]) => mock.resolveResumeSource(...args),
+}));
 vi.mock('@/session/incomingShare', () => ({
-  receiveIncomingShare: mock.receive, useIncomingShareBatch: () => mock.batch,
+  currentIncomingShareBatch: () => mock.batch,
+  hydrateIncomingShareLedger: mock.hydrate,
+  receiveIncomingShare: mock.receive,
+  useIncomingShareBatch: () => mock.batch,
   watchIncomingShareAccount: () => mock.stop,
 }));
-vi.mock('@/session/incomingSharePresented', () => ({ markIncomingSharePresented: mock.markPresented }));
 vi.mock('@/session/incomingShareNative', () => ({}));
 vi.mock('@/session/incomingShareCleanup', () => ({ cleanupExpiredIncomingShares: mock.cleanup }));
 
@@ -53,8 +59,8 @@ beforeEach(() => {
   mock.auth = { initialized: true, isAuthenticated: true };
   mock.switching = false; mock.appState = 'active';
   mock.cleanup.mockReset().mockResolvedValue(undefined);
+  mock.hydrate.mockReset().mockResolvedValue(undefined);
   mock.receive.mockReset().mockResolvedValue(undefined);
-  mock.markPresented.mockReset().mockResolvedValue(undefined);
   container = document.createElement('div'); document.body.append(container);
   root = createRoot(container); mounted = true;
 });
@@ -102,13 +108,11 @@ it('does not mark a batch presented until authentication is ready', async () => 
   mock.batch = { id: 'pending-login' }; mock.auth.initialized = false;
   mock.segments = ['incoming-share']; await render();
   expect(mock.navigate).not.toHaveBeenCalled();
-  expect(mock.markPresented).not.toHaveBeenCalled();
   mock.segments = []; mock.auth.initialized = true; await render();
   expect(mock.navigate).toHaveBeenCalledExactlyOnceWith('/incoming-share');
-  expect(mock.markPresented).toHaveBeenCalledExactlyOnceWith('pending-login');
 });
 
-it('serializes overlapping foreground and URL reads', async () => {
+it('serializes overlapping foreground and URL reads after expiry cleanup', async () => {
   const cleanup = deferred(); const read = deferred();
   mock.cleanup.mockReturnValueOnce(cleanup.promise);
   mock.receive.mockReturnValueOnce(read.promise);
@@ -203,4 +207,27 @@ it('waits while add-account is active and opens the chooser once the user leaves
   mock.segments = [];
   await render();
   expect(mock.navigate).toHaveBeenCalledExactlyOnceWith('/incoming-share');
+});
+
+// 入口/结果：IncomingShareBridge 读取异常与 stageToken 展示去重；依据：#15369 坏读阻断冷启会话恢复，以及旧原生包重复分享同文本时仅按字符串 ID 拦截；
+// 缺口：原测试未覆盖读取抛错后的 resolveResumeSource('share', false) 与同 ID 新 stageToken 再次展示；
+// 最小反例：receive 抛错应传 false 放行恢复；同一 legacy id 换新 stageToken 时应再次打开 /incoming-share；tier: unit。
+it('unblocks cold-start resume on share read failure and presents a fresh legacy share with identical id', async () => {
+  mock.receive.mockRejectedValueOnce(new Error('native read error'));
+  await render();
+  expect(mock.hydrate).toHaveBeenCalledOnce();
+  expect(mock.resolveResumeSource).toHaveBeenCalledWith('share', false);
+
+  const firstToken = {};
+  mock.batch = { id: '["same legacy text"]', stageToken: firstToken };
+  await render();
+  expect(mock.navigate).toHaveBeenCalledTimes(1);
+  // Same staged batch keeps its token across payload edits / re-renders and never re-opens.
+  mock.batch = { id: '["same legacy text"]', stageToken: firstToken };
+  await render();
+  expect(mock.navigate).toHaveBeenCalledTimes(1);
+  // A fresh share of the same legacy text gets a new stageToken and opens the chooser again.
+  mock.batch = { id: '["same legacy text"]', stageToken: {} };
+  await render();
+  expect(mock.navigate).toHaveBeenCalledTimes(2);
 });

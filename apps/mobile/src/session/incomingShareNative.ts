@@ -1,58 +1,43 @@
 import { requireOptionalNativeModule } from 'expo-modules-core';
 import { Directory } from 'expo-file-system';
 import type { SharePayload } from 'expo-sharing';
+import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 
 const native = requireOptionalNativeModule<{
   readSnapshot(): string | null;
   readSnapshotAsync?(): Promise<string | null>;
   clearSnapshot(expected: string): boolean;
+  clearSnapshotAsync?(expected: string): Promise<boolean>;
   discardSnapshot?(expected: string): boolean;
+  completeDiscardSnapshotAsync?(expected: string): Promise<boolean>;
   rejectUnreadableSnapshot?(): void;
   getShareContainerUri?(): string | null;
 }>('CindyIncomingShare');
 const snapshots = new WeakMap<SharePayload[], string>();
 const shareIds = new WeakMap<SharePayload[], string>();
-// Older binaries only expose the slot, so a failed cancel keeps these exact
-// bytes fenced in JS: the next read hides them and retries the clear. Binaries
-// with a native tombstone persist that fence themselves.
-let rejectedSnapshot: string | null = null;
+const shareCreatedAt = new WeakMap<SharePayload[], number>();
+const unfilteredLegacyPayloads = new WeakMap<SharePayload[], SharePayload[]>();
+const confirmedEmptyReads = new WeakSet<SharePayload[]>();
+const cancelledShares = new WeakSet<SharePayload[]>();
 
-/** Native messages can carry paths or payloads, so diagnostics only keep the kind and code. */
-type NativeFailure = { stage: 'clear' | 'read'; name: string; code?: string };
-
-function describeNativeFailure(stage: NativeFailure['stage'], error: unknown): NativeFailure {
-  const name = error instanceof Error ? error.name : typeof error;
-  const code = (error as { code?: unknown } | null)?.code;
-  return typeof code === 'string' || typeof code === 'number'
-    ? { stage, name, code: String(code) }
-    : { stage, name };
+/** Filtered payloads are for display, not for identifying a legacy snapshot. */
+export function getUnfilteredLegacyPayloads(payloads: SharePayload[]): SharePayload[] {
+  return unfilteredLegacyPayloads.get(payloads) ?? payloads;
 }
 
-function releaseFence(snapshot: string): void {
-  if (rejectedSnapshot === snapshot) rejectedSnapshot = null;
+export function isConfirmedEmptyShareRead(payloads: SharePayload[]): boolean {
+  return confirmedEmptyReads.has(payloads);
 }
 
-/** "Released" is the slot no longer returning these exact bytes. A clear that
- * reports success proves it; so does any later read with different or no bytes,
- * because the single slot can never expose this capture again. A read that still
- * returns them means the share is present and must stay unacknowledged.
- */
-function slotReleased(snapshot: string): { released: boolean; failures: NativeFailure[] } {
-  if (!native) return { released: true, failures: [] };
-  const failures: NativeFailure[] = [];
-  try {
-    if (native.clearSnapshot(snapshot)) return { released: true, failures };
-  } catch (error) {
-    // Locked or a failed synchronous write: the read below decides.
-    failures.push(describeNativeFailure('clear', error));
-  }
-  try {
-    return { released: native.readSnapshot() !== snapshot, failures };
-  } catch (error) {
-    failures.push(describeNativeFailure('read', error));
-    return { released: false, failures };
-  }
+export function isCancelledSharedPayloads(payloads: SharePayload[]): boolean {
+  return cancelledShares.has(payloads);
+}
+
+function confirmedEmptyRead(): SharePayload[] {
+  const payloads: SharePayload[] = [];
+  confirmedEmptyReads.add(payloads);
+  return payloads;
 }
 
 export function getShareContainerUri(): string | null {
@@ -68,34 +53,67 @@ export function getSharedPayloadId(payloads: SharePayload[]): string | undefined
   return shareIds.get(payloads);
 }
 
-/** Account-boundary discard persists an exact tombstone before App Group I/O. */
+export function getSharedPayloadCreatedAt(payloads: SharePayload[]): number | undefined {
+  return shareCreatedAt.get(payloads);
+}
+let rejectedSnapshot: string | null = null;
+
+function describeNativeError(error: unknown): string {
+  if (error && typeof error === 'object') {
+    const code = 'code' in error && typeof (error as { code?: unknown }).code === 'string'
+      ? (error as { code: string }).code : '';
+    const name = 'name' in error && typeof (error as { name?: unknown }).name === 'string'
+      ? (error as { name: string }).name : '';
+    if (code || name) return [name, code].filter(Boolean).join(':');
+  }
+  return 'unknown';
+}
+
+function bestEffortClearRawSnapshot(snapshot: string): void {
+  // Self-healing must never write or retire an account fence. Compare only
+  // against the captured bytes, even when waiting for the native lock.
+  try {
+    native?.clearSnapshot(snapshot);
+  } catch {
+    void native?.clearSnapshotAsync?.(snapshot).catch(() => undefined);
+  }
+}
+
+/** Account-boundary or user-cancel discard persists an exact tombstone before App Group I/O. */
 export function discardSharedPayloads(expected: SharePayload[]): void {
   const snapshot = snapshots.get(expected);
   if (snapshot === undefined) {
-    // An empty slot has nothing to fence; captured-but-unknown bytes cannot be
-    // proven cleared, so callers must treat them as still pending.
     if (expected.length === 0) return;
     throw new Error('INCOMING_SHARE_ACK_FAILED');
   }
+  rejectedSnapshot = snapshot;
   if (native?.discardSnapshot) {
     try {
       native.discardSnapshot(snapshot);
+      rejectedSnapshot = null;
       return;
     } catch (error) {
-      // The tombstone can land while the slot write fails under the writer's
-      // lock, and the slot may already be gone; either way the cancel took
-      // effect. Otherwise keep the share fenced so it cannot replay, and let
-      // the retry below report the failure.
-      rejectedSnapshot = snapshot;
-      if (slotReleased(snapshot).released) { releaseFence(snapshot); return; }
+      // Lock contention on the App Group still persisted the tombstone; finish clearing off the JS
+      // thread only while this exact tombstone remains active so newer account fences stay intact.
+      if (native.completeDiscardSnapshotAsync) {
+        void Promise.resolve(native.completeDiscardSnapshotAsync(snapshot))
+          .then((cleared) => { if (cleared && rejectedSnapshot === snapshot) rejectedSnapshot = null; })
+          .catch(() => undefined);
+      }
       throw error;
     }
   }
-  // Older binaries only expose the slot: fence here first, then clear. A failed
-  // clear keeps the fence so the next read retries instead of replaying it.
-  rejectedSnapshot = snapshot;
-  clearSharedPayloads(expected);
-  releaseFence(snapshot);
+  try {
+    clearSharedPayloads(expected);
+    rejectedSnapshot = null;
+  } catch (error) {
+    if (native?.clearSnapshotAsync) {
+      void Promise.resolve(native.clearSnapshotAsync(snapshot))
+        .then((cleared) => { if (cleared && rejectedSnapshot === snapshot) rejectedSnapshot = null; })
+        .catch(() => undefined);
+    }
+    throw error;
+  }
 }
 
 /** Account changed while the App Group was unreadable: fence its next snapshot. */
@@ -129,49 +147,148 @@ export function getSharedPayloads(): SharePayload[] {
 
 /** Routine receipt waits off the JS thread; old installed binaries keep working. */
 export async function getSharedPayloadsAsync(): Promise<SharePayload[]> {
-  return parseSnapshot(native?.readSnapshotAsync ? await native.readSnapshotAsync() : native?.readSnapshot());
+  const owner = getMobileAuthOwner();
+  const snapshot = native?.readSnapshotAsync ? await native.readSnapshotAsync() : native?.readSnapshot();
+  // Parsing may itself clean up a corrupt or empty snapshot.
+  return isMobileAuthOwnerCurrent(owner) ? parseSnapshot(snapshot) : [];
 }
 
 function parseSnapshot(snapshot: string | null | undefined): SharePayload[] {
-  if (!snapshot) { rejectedSnapshot = null; return []; }
+  if (!snapshot) { rejectedSnapshot = null; return confirmedEmptyRead(); }
   if (snapshot === rejectedSnapshot) {
     // Fence before filtering deleted files: surviving text is still old content.
     try {
-      if (native?.clearSnapshot(snapshot)) releaseFence(snapshot);
+      if (native?.clearSnapshot(snapshot)) {
+        rejectedSnapshot = null;
+        return confirmedEmptyRead();
+      }
     } catch { /* Retry on refresh. */ }
     return [];
   }
   rejectedSnapshot = null;
-  const decoded = JSON.parse(snapshot);
-  const legacy = Array.isArray(decoded);
-  if (!legacy && (decoded?.version !== 1 || typeof decoded.id !== 'string' || !Array.isArray(decoded.payloads))) {
-    throw new Error('INCOMING_SHARE_INVALID_SNAPSHOT');
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(snapshot);
+  } catch {
+    mobileDebugLog('warn', 'files', 'Discarding corrupt incoming share snapshot (invalid JSON)');
+    bestEffortClearRawSnapshot(snapshot);
+    return [];
   }
-  const raw: SharePayload[] = (legacy ? decoded : decoded.payloads).map((item: { value: string; type: SharePayload['shareType']; mimeType?: string }) => ({
-    value: item.value, shareType: item.type, mimeType: item.mimeType,
-  }));
-  const payloads = raw.filter((payload) => payload.shareType === 'text' || payload.shareType === 'url' || !isMissingShareCopy(payload.value));
+  const legacy = Array.isArray(decoded);
+  const envelope = !legacy && decoded && typeof decoded === 'object'
+    ? decoded as { version?: unknown; id?: unknown; createdAt?: unknown; cancelled?: unknown; payloads?: unknown }
+    : null;
+  if (!legacy && (!envelope || envelope.version !== 1 || typeof envelope.id !== 'string' || !Array.isArray(envelope.payloads))) {
+    mobileDebugLog('warn', 'files', 'Discarding corrupt incoming share snapshot (invalid schema)');
+    bestEffortClearRawSnapshot(snapshot);
+    return [];
+  }
+  const rawItems = (legacy ? decoded : envelope!.payloads) as Array<{ value?: unknown; type?: unknown; mimeType?: unknown }>;
+  const raw: SharePayload[] = rawItems
+    .filter((item): item is { value: string; type: SharePayload['shareType']; mimeType?: string } => (
+      !!item && typeof item.value === 'string' && typeof item.type === 'string'
+    ))
+    .map((item) => ({
+      value: item.value,
+      shareType: item.type,
+      mimeType: typeof item.mimeType === 'string' ? item.mimeType : undefined,
+    }));
+  const createdAt = envelope && typeof envelope.createdAt === 'number' && Number.isFinite(envelope.createdAt)
+    ? envelope.createdAt
+    : undefined;
+  const cancelled = !legacy && envelope?.cancelled === true;
+  const payloads = cancelled
+    ? raw
+    : raw.filter((payload) => payload.shareType === 'text' || payload.shareType === 'url' || !isMissingShareCopy(payload.value));
   snapshots.set(payloads, snapshot);
-  if (!legacy) shareIds.set(payloads, decoded.id);
-  if (raw.length > 0 && payloads.length === 0) {
-    // Do not navigate to an empty draft, even when native acknowledgement fails.
-    // The next foreground/start checks again without retaining a JS-only tombstone.
-    try { clearSharedPayloads(payloads); } catch { /* Diagnosed by the adapter below. */ }
+  if (legacy && raw.length !== payloads.length) unfilteredLegacyPayloads.set(payloads, raw);
+  if (!legacy && envelope) {
+    shareIds.set(payloads, envelope.id as string);
+    if (createdAt !== undefined) shareCreatedAt.set(payloads, createdAt);
+    if (cancelled) cancelledShares.add(payloads);
+  }
+  if (cancelled) return payloads;
+  if (payloads.length === 0) {
+    if (rawItems.length === 0) confirmedEmptyReads.add(payloads);
+    else {
+      // A filtered snapshot is not an empty slot until native acknowledges it.
+      try {
+        clearSharedPayloads(payloads);
+        confirmedEmptyReads.add(payloads);
+      } catch { /* Diagnosed by the adapter below. */ }
+    }
   }
   return payloads;
+}
+
+function isCancelledSnapshotFor(snapshot: string | null | undefined, expectedId: string | undefined): boolean {
+  if (!snapshot || !expectedId) return false;
+  try {
+    const decoded = JSON.parse(snapshot) as { version?: unknown; id?: unknown; cancelled?: unknown } | null;
+    return !!decoded && typeof decoded === 'object'
+      && decoded.version === 1
+      && decoded.cancelled === true
+      && decoded.id === expectedId;
+  } catch {
+    return false;
+  }
 }
 
 export function clearSharedPayloads(expected: SharePayload[]): void {
   const snapshot = snapshots.get(expected);
   if (snapshot === undefined) {
     if (expected.length === 0) return;
-    // Never report a share as acknowledged unless its captured bytes are gone.
     throw new Error('INCOMING_SHARE_ACK_FAILED');
   }
-  const release = slotReleased(snapshot);
-  if (release.released) { releaseFence(snapshot); return; }
-  mobileDebugLog('warn', 'files', 'Incoming share acknowledgement failed', { failures: release.failures });
+  try {
+    if (native?.clearSnapshot(snapshot)) return;
+    // False normally means a newer share replaced this one. Check whether the
+    // extension marked this exact batch cancelled before allowing handoff.
+    const current = native?.readSnapshot();
+    if (current !== snapshot) {
+      if (isCancelledSnapshotFor(current, shareIds.get(expected))) {
+        bestEffortClearRawSnapshot(current!);
+        throw new Error('INCOMING_SHARE_CANCELLED');
+      }
+      return;
+    }
+  } catch (error) {
+    if (error instanceof Error && error.message === 'INCOMING_SHARE_CANCELLED') throw error;
+    // A throw can land after the slot already moved on (or was cleared); the only
+    // way to tell "still captured" from "released" is to read the raw slot again.
+    try {
+      if (native && native.readSnapshot() !== snapshot) return;
+    } catch { /* The slot cannot be proven released: report the failure. */ }
+    mobileDebugLog('warn', 'files', `Incoming share acknowledgement failed (${describeNativeError(error)})`);
+  }
   // Never hand off an unacknowledged batch or mutate individual copies: a partial
   // filesystem fallback could hide unclaimed files after a failed rollback.
   throw new Error('INCOMING_SHARE_ACK_FAILED');
+}
+
+/** Async acknowledgement waits on the cross-process lock off the JS thread, avoiding transient EWOULDBLOCK. */
+export async function clearSharedPayloadsAsync(expected: SharePayload[]): Promise<void> {
+  const snapshot = snapshots.get(expected);
+  if (snapshot === undefined) {
+    if (expected.length === 0) return;
+    throw new Error('INCOMING_SHARE_ACK_FAILED');
+  }
+  if (native?.clearSnapshotAsync) {
+    try {
+      if (await native.clearSnapshotAsync(snapshot)) return;
+      const current = native.readSnapshotAsync ? await native.readSnapshotAsync() : native.readSnapshot();
+      if (current !== snapshot) {
+        if (isCancelledSnapshotFor(current, shareIds.get(expected))) {
+          bestEffortClearRawSnapshot(current!);
+          throw new Error('INCOMING_SHARE_CANCELLED');
+        }
+        return;
+      }
+    } catch (error) {
+      if (error instanceof Error && error.message === 'INCOMING_SHARE_CANCELLED') throw error;
+      mobileDebugLog('warn', 'files', `Incoming share async acknowledgement failed (${describeNativeError(error)})`);
+    }
+    throw new Error('INCOMING_SHARE_ACK_FAILED');
+  }
+  clearSharedPayloads(expected);
 }

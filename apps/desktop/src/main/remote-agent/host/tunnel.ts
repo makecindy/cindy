@@ -9,6 +9,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo, Socket } from 'node:net';
 
+import type { RemoteAgentWalkApproval } from '@cindy/device-link';
 import type { DeviceHostedLinkActivity } from '@cindy/maker-core';
 import { WebSocketServer, type WebSocket } from 'ws';
 
@@ -71,6 +72,7 @@ export interface RunTunnel {
   closeWs(connId: string): void;
   /** 这条隧道上的往来记录(见 linkActivity.ts)。 */
   linkActivity(): DeviceHostedLinkActivity;
+  walkApproval?(approval: RemoteAgentWalkApproval): void;
   /** 结束插件引擎的启动观测并取出各 MCP 服务的握手结果。 */
   mcpHandshakes(): McpHandshakeSnapshot;
   close(): Promise<void>;
@@ -218,7 +220,7 @@ export async function createRunTunnel(handlers: TunnelHandlers): Promise<RunTunn
       if (callKey !== undefined) pendingExecCalls.set(callKey, cancel);
       res.once('close', release);
       const handshake = handshakes && parseMcpHandshakeRequest(req.method ?? 'GET', requestPath, body);
-      // 只有回包完整交给了 Agent 才算成功；Agent 先放弃（连接关闭）或出错都记为失败。
+      // 只有回包完整交给了 Agent 才算成功；出错记为失败，Agent 先放弃（连接关闭）记为没等到答复。
       const settleHandshake = handshake ? handshakes?.begin(handshake) : undefined;
       activity.httpStarted();
       try {
@@ -254,7 +256,7 @@ export async function createRunTunnel(handlers: TunnelHandlers): Promise<RunTunn
         res.writeHead(502, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ error: { code: 'REMOTE_AGENT_TUNNEL', message } }));
       } finally {
-        settleHandshake?.('failed');
+        settleHandshake?.(abort.signal.aborted ? 'unanswered' : 'failed');
         release();
         activity.httpFinished();
       }
@@ -320,6 +322,7 @@ export async function createRunTunnel(handlers: TunnelHandlers): Promise<RunTunn
       ws.close();
     },
     linkActivity: () => activity.snapshot(),
+    walkApproval: approval => activity.walkApproval(approval),
     mcpHandshakes: () => {
       const snapshot = handshakes?.finish() ?? {};
       handshakes = undefined;

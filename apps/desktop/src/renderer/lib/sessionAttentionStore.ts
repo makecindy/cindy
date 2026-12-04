@@ -482,8 +482,30 @@ export function hasSessionAttention(sessionId: string): boolean {
   return attentionMap.has(sessionId);
 }
 
+type GroupReply = { clientId: string; content: string };
+const groupReplyAttention = new Map<string, GroupReply>();
+// The reducer owns this result object for one completed turn. A group read
+// during the completion debounce must also cover its not-yet-published badge.
+const readGroupReplies = new WeakSet<GroupReply>();
+subscribeDataOwnerGeneration(() => groupReplyAttention.clear());
+
+export function acknowledgeGroupReply(sessionId: string, source: GroupReply): void {
+  readGroupReplies.add(source);
+  if (attentionMap.get(sessionId) === 'done' && groupReplyAttention.get(sessionId) === source) {
+    clearSessionAttention(sessionId);
+  }
+}
+
 /** 添加/更新某会话的 attention(kind 变化也会重新广播,如 done→error)。默认 'done' 兼容旧调用。 */
-export function addSessionAttention(sessionId: string, kind: AttentionKind = 'done'): void {
+export function addSessionAttention(sessionId: string, kind: AttentionKind = 'done', reply?: GroupReply): void {
+  if (reply && kind === 'done' && readGroupReplies.has(reply)) {
+    // Main recorded completion before the renderer debounce elapsed.
+    if (!attentionMap.has(sessionId)) clearSystemAttention(sessionId, 'passive');
+    return;
+  }
+  // A previous unread result or any unscoped producer still owns its reminder.
+  if (reply && kind === 'done' && !attentionMap.has(sessionId)) groupReplyAttention.set(sessionId, reply);
+  else if (!reply || groupReplyAttention.get(sessionId) !== reply) groupReplyAttention.delete(sessionId);
   if (attentionMap.get(sessionId) === kind) return;
   attentionMap.set(sessionId, kind);
   emit();
@@ -502,6 +524,7 @@ export function clearSessionAttention(
 ): boolean {
   const intent = options.intent ?? 'passive';
   if (intent === 'passive' && attentionMap.get(sessionId) === 'error') return false;
+  groupReplyAttention.delete(sessionId);
   const removed = attentionMap.delete(sessionId);
   if (removed) emit();
   // explicit = 告警已处置 / 已消失:即使本地没有角标条目(renderer 重载丢内存态 /
@@ -522,6 +545,7 @@ export function clearSessionAttention(
  */
 export function applyMainSessionAttentionCleared(sessionId: string, intent: AttentionClearIntent): void {
   if (intent === 'passive' && attentionMap.get(sessionId) === 'error') return;
+  groupReplyAttention.delete(sessionId);
   if (!attentionMap.delete(sessionId)) return;
   emit();
 }
@@ -564,6 +588,7 @@ export function clearSessionAttentionMany(
   const bridgeSessionIds: string[] = [];
   for (const sessionId of sessionIds) {
     if (intent === 'passive' && attentionMap.get(sessionId) === 'error') continue;
+    groupReplyAttention.delete(sessionId);
     const removed = attentionMap.delete(sessionId);
     if (removed) changed += 1;
     // 同上:explicit 对全部请求的 id 桥接,不只对本地删除成功的。

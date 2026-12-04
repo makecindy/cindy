@@ -255,10 +255,11 @@ export function AccountSwitcherDialog({
               type="button"
               disabled={!mutationAllowed || switchingKey !== null || addingAccount}
               onClick={() => void handleAddAccount()}
-              className="w-full"
+              title={t('sidebar.accountSwitcher.addAccount')}
+              className="w-full min-w-0"
             >
               <Plus className="h-4 w-4" aria-hidden="true" />
-              {t('sidebar.accountSwitcher.addAccount')}
+              <span className="min-w-0 truncate">{t('sidebar.accountSwitcher.addAccount')}</span>
             </Button>
           </div>
         </Dialog.Content>

@@ -11,7 +11,8 @@ type Snapshot = { home: RemoteHomeCollection[]; items: Record<string, HostedRemo
 const empty = (): Snapshot => ({ home: [], items: {}, read: {}, readSequences: {} });
 const validSequence = (value: unknown): value is string => typeof value === 'string' && /^\d{1,30}$/.test(value);
 let epoch = 0;
-const writes = new Map<string, Promise<void>>();
+type PendingWrite = { expected: number; change: (snapshot: Snapshot) => void; resolve: () => void };
+const writeQueues = new Map<string, { pending: PendingWrite[]; running: Promise<void> }>();
 const snapshots = new Map<string, Snapshot>();
 // Users whose last disk write failed; the next update retries it even when unchanged.
 const unsaved = new Set<string>();
@@ -159,36 +160,73 @@ function diskSnapshot(raw: string): string {
   return JSON.stringify(copy);
 }
 
-async function update(userId: string, change: (snapshot: Snapshot) => void): Promise<void> {
-  if (!userId) return;
-  const expected = epoch;
-  const previous = writes.get(userId) ?? Promise.resolve();
-  const next = previous.then(async () => {
-    const snapshot = await readRemoteResourceSnapshot(userId);
-    if (expected !== epoch) return;
-    const before = JSON.stringify(snapshot);
-    const previousCloudHomes = { ...snapshot.cloudHomes };
-    change(snapshot);
-    const cleaned = normalize(snapshot);
-    // Selectors need stable snapshots: normalizing unrelated task/read changes must not
-    // invalidate companion consumers. Writers replace cloud homes rather than mutate them.
-    for (const [realm, home] of Object.entries(cleaned.cloudHomes ?? {})) {
-      const previousHome = previousCloudHomes[realm];
-      if (previousHome && (snapshot.cloudHomes?.[realm] === previousHome
-        || JSON.stringify(previousHome) === JSON.stringify(home))) cleaned.cloudHomes![realm] = previousHome;
+async function drainWriteQueue(userId: string, queue: { pending: PendingWrite[]; running: Promise<void> }): Promise<void> {
+  try {
+    while (queue.pending.length > 0) {
+      const firstBatch = queue.pending.splice(0);
+      const valid = firstBatch.filter((item) => {
+        if (item.expected !== epoch) { item.resolve(); return false; }
+        return true;
+      });
+      if (valid.length === 0) continue;
+      const expected = valid[0].expected;
+      const snapshot = await readRemoteResourceSnapshot(userId);
+      // Coalesce any additional mutations that arrived while disk hydration was in flight.
+      while (queue.pending.length > 0 && queue.pending[0].expected === expected) {
+        valid.push(queue.pending.shift()!);
+      }
+      if (expected !== epoch) {
+        for (const item of valid) item.resolve();
+        continue;
+      }
+      const before = JSON.stringify(snapshot);
+      const previousCloudHomes = { ...snapshot.cloudHomes };
+      for (const item of valid) item.change(snapshot);
+      const cleaned = normalize(snapshot);
+      // Selectors need stable snapshots: normalizing unrelated task/read changes must not
+      // invalidate companion consumers. Writers replace cloud homes rather than mutate them.
+      for (const [realm, home] of Object.entries(cleaned.cloudHomes ?? {})) {
+        const previousHome = previousCloudHomes[realm];
+        if (previousHome && (snapshot.cloudHomes?.[realm] === previousHome
+          || JSON.stringify(previousHome) === JSON.stringify(home))) cleaned.cloudHomes![realm] = previousHome;
+      }
+      const raw = JSON.stringify(cleaned);
+      snapshots.set(userId, cleaned);
+      // An unchanged cache must stay silent: subscribers re-render on every emit, and an
+      // open companion chat re-acknowledges its read position on render (a JS render loop).
+      if (raw !== before || unsaved.has(userId)) {
+        if (raw !== before) emit();
+        const saved = await AsyncStorage.setItem(PREFIX + userId, diskSnapshot(raw)).then(() => true, () => false);
+        if (expected !== epoch) {
+          await AsyncStorage.removeItem(PREFIX + userId).catch(() => undefined);
+          for (const item of valid) item.resolve();
+          continue;
+        }
+        if (saved) unsaved.delete(userId); else unsaved.add(userId);
+      }
+      for (const item of valid) item.resolve();
     }
-    const raw = JSON.stringify(cleaned);
-    snapshots.set(userId, cleaned);
-    // An unchanged cache must stay silent: subscribers re-render on every emit, and an
-    // open companion chat re-acknowledges its read position on render (a JS render loop).
-    if (raw === before && !unsaved.has(userId)) return;
-    if (raw !== before) emit();
-    const saved = await AsyncStorage.setItem(PREFIX + userId, diskSnapshot(raw)).then(() => true, () => false);
-    if (expected !== epoch) { await AsyncStorage.removeItem(PREFIX + userId).catch(() => undefined); return; }
-    if (saved) unsaved.delete(userId); else unsaved.add(userId);
+  } finally {
+    for (const item of queue.pending.splice(0)) item.resolve();
+    if (writeQueues.get(userId) === queue) writeQueues.delete(userId);
+  }
+}
+
+function update(userId: string, change: (snapshot: Snapshot) => void): Promise<void> {
+  if (!userId) return Promise.resolve();
+  const expected = epoch;
+  return new Promise<void>((resolve) => {
+    let queue = writeQueues.get(userId);
+    if (!queue) {
+      const pending: PendingWrite[] = [{ expected, change, resolve }];
+      const created = { pending, running: Promise.resolve() };
+      writeQueues.set(userId, created);
+      created.running = drainWriteQueue(userId, created);
+      queue = created;
+    } else {
+      queue.pending.push({ expected, change, resolve });
+    }
   });
-  writes.set(userId, next);
-  await next.finally(() => { if (writes.get(userId) === next) writes.delete(userId); });
 }
 export const cacheRemoteResourceHome = (userId: string, home: RemoteHomeCollection[]) => update(userId, (s) => { s.home = home; });
 export const readCachedChatRoster = async (userId: string, realm: string): Promise<ChatRoster | null> =>
@@ -273,7 +311,7 @@ export function cachedBotItem(userId: string, collectionId: string, deviceId: st
 }
 export async function clearRemoteResourceCache(): Promise<void> {
   epoch += 1; snapshots.clear(); unsaved.clear(); emit();
-  await Promise.allSettled([...writes.values()]);
+  await Promise.allSettled([...writeQueues.values()].map((queue) => queue.running));
   const keys = await AsyncStorage.getAllKeys().catch(() => []);
   await AsyncStorage.multiRemove(keys.filter((key) => key.startsWith(PREFIX))).catch(() => undefined);
 }

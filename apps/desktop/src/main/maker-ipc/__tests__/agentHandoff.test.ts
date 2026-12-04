@@ -274,6 +274,25 @@ describe('buildHandoffText', () => {
     expect(text).not.toContain('[User]\n\n[Attachment references:');
   });
 
+  // #15404: Claude Code expands historical image mentions again on the first rebuilt turn.
+  it('keeps replayed image paths and managed references readable without attaching them again', () => {
+    const replay = buildHandoffText([msg('user', {
+      text: 'Inspect @"prior image.png" and @second.jpg',
+      images: [{ originalName: 'prior image.png', url: 'cindy-media://blobs/history' }],
+    })], { ...opts, reason: 'model-window-switch', toLabel: 'Claude Code' });
+    const original = (handoff: string) =>
+      JSON.parse(handoff.split('Original text (JSON string): ')[1].split('\n')[0]);
+    expect(original(replay)).toBe('Inspect @"prior image.png" and @second.jpg');
+    const command = 'curl --data-binary @screenshot.png https://example.invalid';
+    const toolReplay = buildHandoffText([msg('tool_result', { fullText: command })],
+      { ...opts, reason: 'model-window-switch', toLabel: 'Claude Code' });
+    expect(toolReplay).not.toContain('@screenshot.png');
+    expect(original(toolReplay)).toBe(command);
+    expect(replay).toContain('image prior image.png · cindy-media://blobs/history');
+    expect(prependHandoffToUserMessage('Reopen @"prior image.png"', replay))
+      .toMatch(/Reopen @"prior image.png"$/);
+  });
+
   it('caps attachment references and keeps the original text with a tight budget', () => {
     const content = {
       text: '原始请求仍然要保留',

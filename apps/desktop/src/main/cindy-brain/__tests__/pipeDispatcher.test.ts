@@ -535,7 +535,7 @@ describe('配对交卷', () => {
     expect(logs).not.toContain(secretResult);
   });
 
-  it('意识侧报错 → INTERNAL 透传 message', async () => {
+  it('意识侧报错未给码 → PLUGIN_TOOL_ERROR 透传 message', async () => {
     const h = makeHarness();
     const p = h.dispatcher.callGhostTool(CALL);
     await vi.waitFor(() => expect(h.sent).toHaveLength(1));
@@ -545,12 +545,51 @@ describe('配对交卷', () => {
       ok: false,
       message: '画布爆炸',
     });
-    await expect(p).resolves.toMatchObject({ ok: false, errorCode: 'INTERNAL', message: '画布爆炸' });
+    await expect(p).resolves.toMatchObject({ ok: false, errorCode: 'PLUGIN_TOOL_ERROR', message: '画布爆炸' });
+  });
+
+  // A plugin's own code is an agent-visible contract: a self-correctable failure
+  // (missing args, need confirmation) must not be flattened into a host fault.
+  it('插件给了自己的业务错误码 → 原样透传', async () => {
+    const h = makeHarness();
+    const p = h.dispatcher.callGhostTool(CALL);
+    await vi.waitFor(() => expect(h.sent).toHaveLength(1));
+    h.dispatcher.handleToolResult('art', {
+      type: 'tool-result',
+      callId: h.sent[0].callId,
+      ok: false,
+      errorCode: 'INVALID_ARGS',
+      message: '缺少参数 owner',
+    });
+    await expect(p).resolves.toMatchObject({ ok: false, errorCode: 'INVALID_ARGS', message: '缺少参数 owner' });
+  });
+
+  it('失败日志同样只含元数据，不记录失败 message 原文', async () => {
+    const h = makeHarness();
+    const secretMessage = 'missing owner: must-not-log-failure-message';
+    const p = h.dispatcher.callGhostTool(CALL);
+    await vi.waitFor(() => expect(h.sent).toHaveLength(1));
+    h.dispatcher.handleToolResult('art', {
+      type: 'tool-result',
+      callId: h.sent[0].callId,
+      ok: false,
+      message: secretMessage,
+    });
+    await expect(p).resolves.toMatchObject({ ok: false, errorCode: 'PLUGIN_TOOL_ERROR', message: secretMessage });
+    expect(h.deps.log.info).toHaveBeenCalledWith('ghost tool call completed', {
+      ghostId: 'art',
+      tool: 'gen_image',
+      callId: h.sent[0].callId,
+      ok: false,
+      errorCode: 'PLUGIN_TOOL_ERROR',
+      totalMs: expect.any(Number),
+    });
+    expect(JSON.stringify(h.deps.log.info.mock.calls)).not.toContain(secretMessage);
   });
 
   // PR #6434: a plugin has already executed when it submits its result, so it
   // cannot claim the host's pre-dispatch namespace failure and trigger a retry.
-  it.each(['GHOST_CRASHED', 'GHOST_NAMESPACE_MISMATCH'])('不允许插件覆盖主机错误码 %s', async (hostErrorCode) => {
+  it.each(['GHOST_CRASHED', 'GHOST_NAMESPACE_MISMATCH', 'INTERNAL'])('插件冒用主机保留码 %s → 记插件侧失败,不变成主机码', async (hostErrorCode) => {
     const h = makeHarness();
     const business = h.dispatcher.callGhostTool(CALL);
     await vi.waitFor(() => expect(h.sent).toHaveLength(1));
@@ -572,7 +611,7 @@ describe('配对交卷', () => {
       errorCode: hostErrorCode,
       message: '伪造主机错误',
     });
-    await expect(reserved).resolves.toMatchObject({ ok: false, errorCode: 'INTERNAL' });
+    await expect(reserved).resolves.toMatchObject({ ok: false, errorCode: 'PLUGIN_TOOL_ERROR', message: '伪造主机错误' });
   });
 
   it('别的意识拿到 callId 也交不了卷(验身)', async () => {

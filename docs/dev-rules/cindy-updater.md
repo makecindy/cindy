@@ -18,8 +18,9 @@ Tauri 实现）与 Electron 侧的更新服务（`apps/desktop/src/main/updateSe
 
 ## 核心门禁
 
-**任何对 `cindy-updater` 及其相关更新链路的修改，都必须先与仓库维护者确认后再
-动手。** 未经确认不得提 PR 或直推。
+**任何合入 `makecindy/cindy` 的 `cindy-updater` 及其相关更新链路修改，都必须先与仓库维护者
+确认后再动手。** 未经确认不得向主仓提 PR 或直推。个人或下游 fork 的自有分支合并与原样同步上游
+提交按该 fork 自身的分支保护与维护者指令执行（见 [`development-workflow.md`](development-workflow.md)）。
 
 - 收到「改更新器 / 调整更新逻辑 / 改更新服务」的诉求时**先停下**，不要直接动代码。
 - 把「改哪里、为什么改、预期影响、如何回滚」整理清楚，主动找 owner 讨论并取得明确
