@@ -191,6 +191,8 @@ interface McpAppCardProps {
   plugin?: unknown;
   customMcp?: unknown;
   composerPlacement?: string;
+  /** Optional discriminator (e.g. dynamic item / input key) to partition compact panel height caches. */
+  panelHeightDiscriminator?: string;
   chrome?: 'card' | 'panel';
   sizing?: 'content' | 'fill' | 'sidebar-section' | 'popover';
   source?: McpAppResourceSource | 'session';
@@ -237,7 +239,7 @@ export function McpAppCard(props: McpAppCardProps) {
   return <InteractiveMcpAppCard {...props} deviceId={deviceId} />;
 }
 
-function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, deviceId, plugin, source, composerPlacement, contextSource, onUnavailable, onPageReady, onRevealStateChange, onManagePlugin, customMcp, initialHeight, chrome = 'card', sizing = 'content' }: McpAppCardProps & { deviceId?: string }) {
+function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, deviceId, plugin, source, composerPlacement, panelHeightDiscriminator, contextSource, onUnavailable, onPageReady, onRevealStateChange, onManagePlugin, customMcp, initialHeight, chrome = 'card', sizing = 'content' }: McpAppCardProps & { deviceId?: string }) {
   const { t, i18n } = useTranslation();
   const [canFullscreen, setCanFullscreen] = useState(false);
   const appTitle = title || t('mcpApps.appName');
@@ -265,7 +267,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       ? desktopPopoverMcpAppHeights
       : undefined;
   const panelHeightKey = compactPanel
-    ? JSON.stringify([deviceId ?? null, sessionId, clientId, declaredSource?.instanceId, declaredSource?.viewId, composerPlacement])
+    ? JSON.stringify([deviceId ?? null, sessionId, clientId, declaredSource?.instanceId, declaredSource?.viewId, composerPlacement, panelHeightDiscriminator ?? null])
     : undefined;
   const declaredInitialHeight = mcpAppInitialHeight(initialHeight);
   const [height, setHeight] = useState<number | undefined>(() => (panelHeightKey ? panelHeights?.get(panelHeightKey) : undefined));

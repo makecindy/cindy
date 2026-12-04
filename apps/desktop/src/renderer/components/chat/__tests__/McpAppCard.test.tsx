@@ -683,6 +683,64 @@ it('honors declared initialHeight, remembers measured height, and reports reveal
     setDataOwnerGeneration(null);
   }
 });
+it('partitions popover height cache by dynamic item discriminator even during slow loads', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+  vi.stubGlobal('matchMedia', () => ({ matches: false }));
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private callback: (entries: Array<{ isIntersecting: boolean }>) => void) {}
+    observe(element: Element) { state.intersections.set(element, this.callback); }
+    disconnect() {}
+  });
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const height = () => container.querySelector<HTMLElement>('dialog > div:last-child')?.style.height;
+  const popover = (itemKey: string) => (
+    <McpAppCard sessionId="task-a" clientId="collection:view" title="Action"
+      chrome="panel" sizing="popover" composerPlacement='["actions",null]'
+      panelHeightDiscriminator={itemKey}
+      source={{ instanceId: 'collection', viewId: 'view' }} />
+  );
+  setDataOwnerGeneration('dynamic-popover-owner');
+  try {
+    await act(async () => root.render(popover('{"value":"item-a"}')));
+    expect(height()).toBe('48px');
+    await act(async () => state.intersections.get(container.querySelector('dialog')!)!([{ isIntersecting: true }]));
+    const controllerA = state.controllers.at(-1)!;
+    await act(async () => {
+      controllerA.message({ method: 'ui/notifications/initialized' });
+      controllerA.message({ method: 'ui/notifications/size-changed', params: { height: 360 } });
+    });
+    expect(height()).toBe('360px');
+
+    await act(async () => root.render(null));
+    await act(async () => root.render(popover('{"value":"item-b"}')));
+    expect(height()).toBe('48px');
+    await act(async () => state.intersections.get(container.querySelector('dialog')!)!([{ isIntersecting: true }]));
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    expect(height()).toBe('48px');
+    const controllerB = state.controllers.at(-1)!;
+    await act(async () => {
+      controllerB.message({ method: 'ui/notifications/initialized' });
+      controllerB.message({ method: 'ui/notifications/size-changed', params: { height: 140 } });
+    });
+    expect(height()).toBe('140px');
+
+    await act(async () => root.render(null));
+    await act(async () => root.render(popover('{"value":"item-a"}')));
+    expect(height()).toBe('360px');
+    await act(async () => root.render(null));
+    await act(async () => root.render(popover('{"value":"item-b"}')));
+    expect(height()).toBe('140px');
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    setDataOwnerGeneration(null);
+  }
+});
 it('restores the measured height before opening a historical card in a fresh renderer at a matching width', async () => {
   vi.useFakeTimers();
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);

@@ -499,7 +499,7 @@ function WorkdirPopoverPage({ entry, sessionId, path, close, onRevealStateChange
   useEffect(() => { if (unavailable) close(); }, [unavailable, close]);
   if (unavailable) return null;
   return <Suspense fallback={<Spinner size={16} />}><PluginUiView chrome="panel" sizing="popover" ghost={entry.ghost} viewId={view}
-    sessionId={sessionId} composerPlacement={JSON.stringify([id])} input={input} context={context}
+    sessionId={sessionId} composerPlacement={JSON.stringify([id, ...(entry.item ? [entry.item.id] : [])])} input={input} context={context}
     onUnavailable={close} onRevealStateChange={onRevealStateChange} /></Suspense>;
 }
 
@@ -606,7 +606,7 @@ function EntryControl({ entry, sessionId, clientId, active, appearance }: { entr
     <PluginUiPopoverContent open={open && active} side={action.position === 'composer.header' || action.position === 'composer.toolbar' || action.position === 'statusbar' ? 'top' : 'bottom'}
       title={title}>
       {onRevealStateChange => <Suspense fallback={<Spinner size={16} />}><PluginUiView chrome="panel" sizing="popover" ghost={entry.ghost} viewId={action.view!}
-        sessionId={sessionId} composerPlacement={JSON.stringify([action.id, clientId])}
+        sessionId={sessionId} composerPlacement={JSON.stringify([action.id, clientId, ...(entry.item ? [entry.item.id] : [])])}
         input={{ ...action.arguments, ...(entry.item ? { value: entry.item.id } : {}) }}
         onUnavailable={() => setOpen(false)} onRevealStateChange={onRevealStateChange} /></Suspense>}
     </PluginUiPopoverContent>

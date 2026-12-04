@@ -16,6 +16,28 @@ function sameContext(left: unknown, right: unknown, depth = 1): boolean {
     sameContext((left as Record<string, unknown>)[key], (right as Record<string, unknown>)[key], depth - 1));
 }
 
+function canonicalValue(value: unknown, depth = 3): unknown {
+  if (depth < 0 || !value || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map(item => canonicalValue(item, depth - 1));
+  if (Object.getPrototypeOf(value) !== Object.prototype) return value;
+  const sorted: Record<string, unknown> = {};
+  for (const key of Object.keys(value).sort()) {
+    const entry = (value as Record<string, unknown>)[key];
+    if (entry !== undefined) sorted[key] = canonicalValue(entry, depth - 1);
+  }
+  return sorted;
+}
+
+function inputCacheKey(input: Record<string, unknown> | undefined): string | undefined {
+  if (!input) return undefined;
+  const entries = Object.entries(input).filter(([, value]) => value !== undefined);
+  if (!entries.length) return undefined;
+  try {
+    return JSON.stringify(canonicalValue(input));
+  } catch {
+    return undefined;
+  }
+}
 export function PluginUiView({ ghost, viewId, composerPlacement, composerAction, sessionId: requestedSessionId, input, context, onUnavailable, onRevealStateChange, chrome = 'card', sizing = 'content' }: {
   ghost: InstalledGhost; viewId: string; sessionId: string | null; context?: Record<string, unknown> | (() => Record<string, unknown>);
   input?: Record<string, unknown>;
@@ -68,8 +90,10 @@ export function PluginUiView({ ghost, viewId, composerPlacement, composerAction,
     },
   }), [sessionId, hasContext]);
   if (!view) return null;
+  const panelHeightDiscriminator = inputCacheKey(input);
   return <McpAppCard key={`${instanceId}:${viewId}:${ghost.approval.state === 'approved' ? ghost.approval.revision : ''}`}
     source={{ instanceId, viewId, ...(composerAction ? { composerAction } : {}) }} composerPlacement={composerPlacement}
+    panelHeightDiscriminator={panelHeightDiscriminator}
     contextSource={contextSource} onUnavailable={onUnavailable} onRevealStateChange={onRevealStateChange}
     initialHeight={resource?.initialHeight}
     sessionId={view.scope === 'task' ? sessionId : null} clientId={`${instanceId}:${viewId}`}
