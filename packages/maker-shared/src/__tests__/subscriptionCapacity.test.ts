@@ -40,6 +40,23 @@ describe('subscriptionCapacity', () => {
     expect(afterTurn).toBeUndefined();
   });
 
+  it('does not pair late-settled spend with a later percentage segment', () => {
+    const pool = { accountScopeKey: 'openai:default', poolKey: CAPACITY_WEEKLY_POOL_KEY };
+    const quota = { ...pool, resetsAtMs: RESET_MS, windowMinutes: WEEK_MINUTES };
+    const start = observeCapacityQuota(undefined, { ...quota, usedPercent: 10, atMs: BASE_MS }).record;
+    const advanced = observeCapacityQuota(start, { ...quota, usedPercent: 30, atMs: BASE_MS + 20 });
+    expect(advanced.sampleEmitted).toBe(false);
+    const delayed = recordCapacityTurn(advanced.record, { ...pool, usd: 15, tokens: 3_000, atMs: BASE_MS + 10 });
+    const next = observeCapacityQuota(delayed, { ...quota, usedPercent: 33, atMs: BASE_MS + 30 });
+    expect(next.record.samples).toEqual([]);
+
+    const timely = recordCapacityTurn(next.record, { ...pool, usd: 15, tokens: 3_000, atMs: BASE_MS + 50 });
+    const olderQuota = observeCapacityQuota(timely, { ...quota, usedPercent: 36, atMs: BASE_MS + 40 });
+    expect(olderQuota.sampleEmitted).toBe(false);
+    const closing = observeCapacityQuota(olderQuota.record, { ...quota, usedPercent: 53, atMs: BASE_MS + 60 });
+    expect(closing.record.samples).toMatchObject([{ deltaPercent: 20, usd: 15, fullUsd: 75 }]);
+  });
+
   it('calibrates a weekly capacity estimate after reaching the warming threshold across multiple segments', () => {
     let record: SubscriptionCapacityPoolRecord | undefined;
 

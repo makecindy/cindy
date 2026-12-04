@@ -187,8 +187,8 @@ export function capacityGroupPoolKey(groupName: string): string {
 
 /**
  * Attributes a local turn's API-equivalent USD and tokens to an active bracketed quota window.
- * Turns that occur before any baseline quota snapshot exists are ignored so unbracketed spend
- * cannot artificially inflate the first sample.
+ * Turns at or before the active baseline are ignored, including those whose asynchronous
+ * accounting finishes after that baseline advanced. A closed interval never funds a later one.
  */
 export function recordCapacityTurn(
   record: SubscriptionCapacityPoolRecord | undefined,
@@ -203,6 +203,7 @@ export function recordCapacityTurn(
   if (!Number.isFinite(input.atMs)) return record;
 
   const active = record.active;
+  if (input.atMs <= active.baselineAtMs) return record;
   // Ignore turns after an already-elapsed reset deadline while waiting for the next quota snapshot.
   if (active.resetsAtMs !== null && input.atMs > active.resetsAtMs + CAPACITY_RESET_TOLERANCE_MS) {
     return record;
@@ -302,8 +303,8 @@ export function observeCapacityQuota(
       : null;
   const atMs = input.atMs;
 
-  // Drop out-of-order lagging snapshots so stale lower percentages never reset the active baseline.
-  if (record?.active && atMs < record.active.lastObservedAtMs) {
+  // Drop lagging snapshots so they neither reset the baseline nor consume later spend.
+  if (record?.active && atMs < Math.max(record.active.lastObservedAtMs, record.active.lastTurnAtMs ?? 0)) {
     return { sampleEmitted: false, record };
   }
 
