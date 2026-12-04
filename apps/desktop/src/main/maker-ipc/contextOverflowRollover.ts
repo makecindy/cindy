@@ -396,8 +396,9 @@ function replayWireWithSourceNotes(
   sessionCommandNames?: readonly string[],
 ): unknown {
   // 判据取原始输入：sourceWire 可能已经带了说明，行首就不是斜杠了。
+  // 落库的原始输入是 `{text, images, files}` 信封，先转成 wire 再判形态；
   // 形态判定与派发侧共用：带图片 / 文件的消息不是命令轮，重放要照常补来源说明。
-  if (isSessionCommandMessage(plan.sourceUserContent, sessionCommandNames)) {
+  if (isSessionCommandMessage(persistedUserContentToWireMessage(plan.sourceUserContent), sessionCommandNames)) {
     return persistedUserContentToWireMessage(plan.sourceUserContent);
   }
   const withNotes = withReplaySourceNotes(sourceWire, plan.sourceUserAgentMeta, sendToSession);
