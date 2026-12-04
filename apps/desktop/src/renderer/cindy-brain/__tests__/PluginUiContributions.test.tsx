@@ -614,7 +614,10 @@ it('restores each sidebar section on remount and waits for visibility to load it
   ];
   const mount = () => render(<aside><PluginUiSidebarSections entries={entries} sessionId={null} /></aside>);
   const showSidebar = () => act(() => {
-    visibility([{ target: screen.getByRole('complementary'), isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver);
+    const target = screen.getByRole('complementary');
+    const bounds = target.getBoundingClientRect();
+    visibility([{ target, boundingClientRect: bounds, intersectionRect: bounds, rootBounds: null,
+      intersectionRatio: 1, isIntersecting: true, time: performance.now() }], {} as IntersectionObserver);
   });
   const summary = () => screen.getByRole('button', { name: 'Summary · Planner' });
   const first = mount();
