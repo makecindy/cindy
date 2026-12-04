@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { measureRetained, scheduleTokenMeterRecord } from '../tokenMeter/attach.js';
+import { measureRetained, meterRouteFor, scheduleTokenMeterRecord } from '../tokenMeter/attach.js';
 import { tokenMeterTurnUsageOf } from '../tokenMeter/collect.js';
 import { rehydrateModelRequestPayload } from '@cindy/maker-core/tool-lifecycle';
 import {
@@ -1272,5 +1272,20 @@ describe('token meter usage collection', () => {
     expect(counts).toEqual(featureCountsOfRequestBody(body));
     expect(countsTotalOf(counts)).toBe(1_800_012);
     expect(slices).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe('meter route key', () => {
+  const route = { agentKind: 'pi' as const, providerId: 'p', model: 'm-a' };
+
+  it('keys calibration by the model actually sent', async () => {
+    const { meterRouteFor } = await import('../tokenMeter/attach.js');
+    // 插件改写 request.model：用量的分词器族跟着发送侧走，另立一池。
+    expect(meterRouteFor(route, { model: 'm-b' })).toEqual({ ...route, model: 'm-b' });
+    // 未改写、无发送体、或 model 不是字符串：保持原路由。
+    expect(meterRouteFor(route, { model: 'm-a' })).toBe(route);
+    expect(meterRouteFor(route, undefined)).toBe(route);
+    expect(meterRouteFor(route, { model: 7 })).toBe(route);
+    expect(meterRouteFor(route, { model: '' })).toBe(route);
   });
 });

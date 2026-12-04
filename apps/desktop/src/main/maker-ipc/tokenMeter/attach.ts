@@ -103,6 +103,22 @@ export async function measureRetained(
   return { counts, unfilled };
 }
 
+/**
+ * 校准路由键按“实际发出的模型”算。
+ *
+ * 插件可以改写 `request.model`，而用量的分词器族跟着发送侧走：改写后的模型
+ * 与原路由不是同一族，校准必须另立一池。orig 与 sent 是同一次请求的两侧，
+ * 整条记录归到发送侧的键，相减才在同一池内。
+ */
+export function meterRouteFor(
+  route: TokenMeterRouteKey,
+  sentBody: Record<string, unknown> | undefined,
+): TokenMeterRouteKey {
+  const sentModel = sentBody?.model;
+  if (typeof sentModel !== 'string' || !sentModel || sentModel === route.model) return route;
+  return { ...route, model: sentModel };
+}
+
 export interface TokenMeterRecordInput {
   sessionId: string;
   route: TokenMeterRouteKey;

@@ -19,7 +19,7 @@ import {
 } from '../../shared/pluginRuntime.js';
 import { activeOwnerScopeKey } from '../appSessionState.js';
 import { RuntimePluginControlError, type createRuntimePluginControl } from '../cindy-brain/runtimeControl.js';
-import { isIncrementalBody, scheduleTokenMeterRecord } from './tokenMeter/attach.js';
+import { isIncrementalBody, meterRouteFor, scheduleTokenMeterRecord } from './tokenMeter/attach.js';
 import {
   defaultRetentionRoot,
   getToolResultRetention,
@@ -101,7 +101,7 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
       if (!input.request) return;
       scheduleTokenMeterRecord({
         sessionId: input.sessionId,
-        route: meterRoute,
+        route: meterRouteFor(meterRoute, sentRequest),
         origBody: input.request,
         sentBody: sentRequest,
         restorePlaceholders: Boolean(input.preRetained?.length),
