@@ -169,27 +169,37 @@ export function arenaScoreFor(
   const wanted = arena.matches[modelId];
   if (!wanted) return null;
   const wantedEffort = normalizeEffortName(effort);
+  const columnRank = wantedEffort === null ? null : effortRank(effortForRank(wantedEffort));
   let best: { index: number; usdPerTask: number | null; effort: string | null } | null = null;
   let exact: { index: number; usdPerTask: number | null; effort: string | null } | null = null;
+  /** 可比行里档位最接近、且不比本机档位更强的那一行（保守借用）。 */
+  let comparable: { index: number; usdPerTask: number | null; effort: string | null; rank: number } | null = null;
   for (const [model, rowEffort, index, usdPerTask] of arena.boards[board]?.rows ?? []) {
     if (model !== wanted) continue;
     if (!best || index > best.index) best = { index, usdPerTask, effort: rowEffort };
+    const rowRank = rowEffort === null ? null : effortRank(rowEffort.toLowerCase() as Effort);
+    // 榜上那行没写档位：评的是模型本身，对任何本机档位都不构成更强的成绩。
+    if (rowRank === null && comparable === null) {
+      comparable = { index, usdPerTask, effort: rowEffort, rank: -1 };
+    }
     if (wantedEffort !== null && normalizeEffortName(rowEffort) === wantedEffort
       && (!exact || index > exact.index)) {
       exact = { index, usdPerTask, effort: rowEffort };
     }
+    // 先挑「可比行」：档位不比本机更强（同档或更弱）里最接近的那一行，
+    // 这样本机 high 有 High+Low 两行时用 High，而不是用 Max 去判达标。
+    if (columnRank !== null && rowRank !== null && rowRank <= columnRank
+      && (!comparable || comparable.rank === -1 || rowRank > comparable.rank
+        || (rowRank === comparable.rank && index > comparable.index))) {
+      comparable = { index, usdPerTask, effort: rowEffort, rank: rowRank };
+    }
   }
-  // 档位能对上就用那一行。对不上时只允许**保守**借用：本机档位不低于榜上档位
-  // （例如本机 max、榜上是 High）时，用一个更弱配置的成绩垫底，质量下限只会上调
-  // 不会漏过；本机档位更弱时借用更强的成绩会让路线"看起来达标"，直接判无分。
-  // 榜上那行没写档位，表示它在评的是模型本身而不是某个档位，因此对任何本机档位都不构成
-  // 「更强的成绩」；来源串也不带档位后缀，界面不会把它标成某个档的成绩。
-  if (!exact && best !== null && wantedEffort !== null && best.effort !== null) {
-    const rowRank = effortRank(best.effort.toLowerCase() as Effort);
-    const columnRank = effortRank(effortForRank(wantedEffort));
-    if (columnRank < rowRank) return null;
+  if (wantedEffort === null) {
+    // 没问档位：按这个模型在该榜的最好成绩回答（历史行为，来源里自带档位）。
+  } else {
+    if (!exact && comparable === null) return null;
+    best = exact ?? comparable;
   }
-  best = exact ?? best;
   if (!best) return null;
   return {
     index: best.index,

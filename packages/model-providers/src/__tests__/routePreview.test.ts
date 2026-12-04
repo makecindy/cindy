@@ -179,6 +179,14 @@ describe('分数与成本按档位/分榜取', () => {
     expect(high?.index).toBeLessThan(max?.index as number);
   });
 
+  it('回退先挑可比行：本机 high 有 High 行就不用 Max 行判达标', () => {
+    // claude-opus-5-5 在 Code 榜有 Max 与 High 两行。
+    const high = arenaScoreFor('anthropic/claude-opus-5-5', 'code', 'high');
+    expect(high?.source).toContain(':High');
+    // 本机 medium 没有不可比的行 → 只能借用更弱的 Low 行；这里没有 Low 行，判无分。
+    expect(arenaScoreFor('anthropic/claude-opus-5-5', 'code', 'low')).toBeNull();
+  });
+
   it('只许保守借用：本机档位更弱时不给分', () => {
     // gpt-6.2-sol 只有 Max 一行：本机跑 max 可以（同档），跑 high 不能拿 Max 的成绩。
     expect(arenaScoreFor('gpt-6.2-sol', 'code', 'max')?.index).toBe(1258);
