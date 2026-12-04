@@ -26,6 +26,7 @@ import { constants } from 'node:fs';
 import { access, stat } from 'node:fs/promises';
 import type { PreRunHookRunResult, ScheduleWebhookEvent } from '@cindy/maker-scheduler';
 import { capAppend as capAppendBase, killProcessTree } from './proc-util';
+import { PRE_RUN_HOOK_SKIP_EXIT_CODE } from './pre-run-hook-protocol.js';
 import { readPrCheckDiagnosis } from '@cindy/maker-shared/schedule-model';
 import { deviceName } from '../device-link/deviceName.js';
 import os from 'node:os';
@@ -368,7 +369,7 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
             ? 'failed'
             : exitCode === 0
               ? 'passed'
-              : exitCode === 2
+              : exitCode === PRE_RUN_HOOK_SKIP_EXIT_CODE
                 ? 'skipped'
                 : 'failed';
       const diagnosis = status === 'failed' && !stdoutTruncated ? parsePrCheckOutput(stdout) : undefined;

@@ -69,6 +69,7 @@ import { readWindowThemeSnapshot } from './window-theme-mode-store.js';
 import { sidebarWindowExpansion } from './sidebarWindowExpansion.js';
 import { assertTrustedAppRendererEvent, isTrustedAppRendererEvent } from './security/trustedAppRenderer.js';
 import { installWindowHiddenBroadcast } from './windowHiddenBroadcast.js';
+import { installWindowNavigationGestures } from './windowNavigationGestures.js';
 import { sendToLiveWindow } from './sendToLiveWindow.js';
 import {
   SECONDARY_WINDOW_ASSIGN_CHANNEL,
@@ -323,6 +324,7 @@ function createSecondaryBrowserWindow(
   });
   markAppContentWindow(win);
   installWindowHiddenBroadcast(win);
+  installWindowNavigationGestures(win, { role: 'main' });
   if (process.platform === 'win32' && ctx.windowTransparent) markWindowsTransparentWindow(win);
   if (process.platform === 'darwin' && ctx.windowTransparent) markMacTransparentWindow(win);
   installWindowsTransparentTitleBar(win);

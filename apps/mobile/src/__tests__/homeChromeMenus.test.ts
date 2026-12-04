@@ -166,6 +166,7 @@ describe("home chrome menus", () => {
     expect(find(inboxActions, "filter.projects")).toBeDefined();
     expect(find(inboxActions, "hide")?.subactions?.map((item) => [item.id, item.state, item.keepPresented])).toEqual([
       ["hide.automations", "off", true],
+      ["hide.im", "off", true],
       ["hide.taskCreated", "off", true],
       ["hide.teammates", "off", true],
     ]);
@@ -173,6 +174,7 @@ describe("home chrome menus", () => {
     const hiddenAll: HomeDisplayMenuState = {
       ...inboxState,
       ...homeDisplayActionPatch("hide.automations", inboxState),
+      ...homeDisplayActionPatch("hide.im", inboxState),
       ...homeDisplayActionPatch("hide.taskCreated", inboxState),
       ...homeDisplayActionPatch("hide.teammates", inboxState),
     };
@@ -180,6 +182,7 @@ describe("home chrome menus", () => {
     expect(find(hiddenActions, "hide")?.subtitle).toBe(
       [
         "devices.list.menu.hideOptions.automations",
+        "devices.list.menu.hideOptions.im",
         "devices.list.menu.hideOptions.taskCreated",
         "devices.list.menu.hideOptions.teammates",
       ].join("devices.list.menu.summarySeparator"),
@@ -214,12 +217,13 @@ describe("home chrome menus", () => {
       "taskInfo",
     ]);
 
-    // Grouping order: device → project → dialogue → automation with hints.
+    // Grouping order: device → project → dialogue → automation → im with hints.
     expect(find(actions, "group")?.subactions?.map((item) => [item.id, item.subtitle, !!item.keepPresented])).toEqual([
       ["group.device", "devices.list.menu.groupHint.device", true],
       ["group.project", undefined, false],
       ["group.dialogue", "devices.list.menu.groupHint.dialogue", true],
       ["group.automation", "devices.list.menu.groupHint.automation", true],
+      ["group.im", "devices.list.menu.groupHint.im", true],
     ]);
 
     // Merged Sort submenu: two titled inline sections (task sort + project order) with hints.

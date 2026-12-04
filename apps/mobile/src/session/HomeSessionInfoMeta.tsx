@@ -219,10 +219,11 @@ export function useHomeSessionPr(
         refreshKey,
       });
       // 事件触发却撞上在途请求或 10 秒防抖:到点补查一次,不等下一轮轮询。
+      // 保留原始 eventful 语义:普通 refreshKey 变动延迟重试时仍复用 60s 主机状态缓存,不强刷 pr-status。
       if (retryIn > 0 && retry === undefined) {
         retry = setTimeout(() => {
           retry = undefined;
-          refresh(true);
+          refresh(eventful);
         }, retryIn);
       }
     };

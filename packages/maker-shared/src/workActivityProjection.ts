@@ -72,7 +72,7 @@ export interface WorkTimelineNode {
   last: boolean;
 }
 
-type WorkStep = ProjectedWorkActivity | HistoryWorkLine;
+export type WorkStep = ProjectedWorkActivity | HistoryWorkLine;
 
 export function resolveWorkStepState(step: WorkStep, descriptor?: ToolUseDescriptor): WorkStepState {
   if (step.kind === 'thinking') return 'completed';
@@ -618,6 +618,105 @@ export function segmentTeammateWork<T extends { key: string }>(
   }
   flush();
   return result;
+}
+
+/**
+ * Rhythm bar of a work fold: one tick per step, its height saying how much the step changes —
+ * thinking (1), looking (2: read, search, list, fetch), acting (3: commands and other tools) or
+ * editing files (4). Failed steps are marked so the bar can draw them in the error color.
+ */
+export type WorkBeatLevel = 1 | 2 | 3 | 4;
+
+export interface WorkBeat {
+  level: WorkBeatLevel;
+  error: boolean;
+}
+
+/** The strip never draws more ticks than this; longer runs share ticks between neighbours. */
+export const WORK_RHYTHM_MAX_BEATS = 40;
+
+const LOOKING_COMMAND_ACTIONS: ReadonlySet<string> = new Set([
+  'read', 'list', 'search', 'inspect', 'inspectRepository', 'inspectEnvironment', 'fetch',
+]);
+
+function beatLevelForDescriptor(descriptor: ToolUseDescriptor, intentOverride?: CommandIntent): WorkBeatLevel {
+  switch (descriptor.kind) {
+    case 'file':
+      return descriptor.action === 'read' ? 2 : 4;
+    case 'fileChange':
+      return 4;
+    case 'search':
+    case 'web':
+      return 2;
+    case 'command': {
+      const action = (intentOverride ?? descriptor.intent)?.action;
+      return action && LOOKING_COMMAND_ACTIONS.has(action) ? 2 : 3;
+    }
+    default:
+      return 3;
+  }
+}
+
+/** Classifies one projected step (or a Host-projected running line) for the rhythm bar. */
+export function workBeatForStep(step: WorkStep): WorkBeat {
+  if (step.kind === 'thinking') return { level: 1, error: false };
+  if ('message' in step) {
+    const descriptor = describeToolUse(step.message.toolName ?? '', step.message.toolInput);
+    return {
+      level: step.exploration ? 2 : beatLevelForDescriptor(descriptor, step.intentOverride),
+      error: resolveWorkStepState(step, descriptor) === 'error',
+    };
+  }
+  return { level: beatLevelForDescriptor(step.descriptor), error: resolveWorkStepState(step) === 'error' };
+}
+
+/** Merges neighbouring steps into `count` ticks: the strongest step sets the height, any failure marks it. */
+function sampleBeats(beats: readonly WorkBeat[], count: number): WorkBeat[] {
+  const sampled: WorkBeat[] = [];
+  for (let index = 0; index < count; index += 1) {
+    const from = Math.floor((index * beats.length) / count);
+    const to = Math.max(from + 1, Math.floor(((index + 1) * beats.length) / count));
+    let level: WorkBeatLevel = 1;
+    let error = false;
+    for (let at = from; at < to; at += 1) {
+      level = Math.max(level, beats[at].level) as WorkBeatLevel;
+      error ||= beats[at].error;
+    }
+    sampled.push({ level, error });
+  }
+  return sampled;
+}
+
+/**
+ * Lays out a fold's rhythm: one cluster per group of steps, one tick per step. Past `maxBeats`
+ * steps every group keeps at least one tick and the remaining budget goes by size (largest
+ * remainder first), so the strip never exceeds `maxBeats` ticks; with more groups than ticks
+ * all steps share one cluster.
+ */
+export function buildWorkRhythm(
+  groups: readonly (readonly WorkBeat[])[],
+  maxBeats: number = WORK_RHYTHM_MAX_BEATS,
+): WorkBeat[][] {
+  const clusters = groups.filter((beats) => beats.length > 0);
+  const total = clusters.reduce((sum, beats) => sum + beats.length, 0);
+  if (total === 0) return [];
+  const cap = Math.max(1, Math.floor(maxBeats));
+  if (total <= cap) return clusters.map((beats) => [...beats]);
+  if (clusters.length > cap) return [sampleBeats(clusters.flat(), cap)];
+  const spare = cap - clusters.length;
+  const shares = clusters.map((beats) => ((beats.length - 1) * spare) / (total - clusters.length));
+  const counts = shares.map((share) => 1 + Math.floor(share));
+  let left = cap - counts.reduce((sum, count) => sum + count, 0);
+  const byRemainder = shares
+    .map((share, index) => ({ index, remainder: share - Math.floor(share) }))
+    .sort((a, b) => b.remainder - a.remainder);
+  for (const { index } of byRemainder) {
+    if (left <= 0) break;
+    if (counts[index] >= clusters[index].length) continue;
+    counts[index] += 1;
+    left -= 1;
+  }
+  return clusters.map((beats, index) => sampleBeats(beats, Math.min(beats.length, counts[index])));
 }
 
 export function teammateWorkSummaryText(

@@ -23,6 +23,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import type { BrowserWindow, Session, WebContents } from 'electron';
+import { RSB_POPUP_SWIPE_ENABLE_CHANNEL } from '../../shared/navigationGestures';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const nativeSurfaceMocks = vi.hoisted(() => ({
@@ -379,6 +380,9 @@ describe('installBrowserGuestHandlers(main-owned popup)', () => {
 
     const returned = response.createWindow({ webContents: popup as never });
     expect(returned).toBe(popup);
+    popup.emit('dom-ready');
+    expect(popup.send).toHaveBeenCalledWith(RSB_POPUP_SWIPE_ENABLE_CHANNEL);
+    expect(opener.send).not.toHaveBeenCalledWith(RSB_POPUP_SWIPE_ENABLE_CHANNEL);
     expect(nativeSurfaceMocks.create).toHaveBeenCalledWith(host, popup);
     // Nested popup handler is installed on the adopted child too.
     expect(popup.setWindowOpenHandler).toHaveBeenCalledOnce();
