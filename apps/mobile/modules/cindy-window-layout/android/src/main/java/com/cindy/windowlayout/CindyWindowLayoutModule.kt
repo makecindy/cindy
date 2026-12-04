@@ -59,9 +59,9 @@ class CindyWindowLayoutView(context: Context, appContext: AppContext) : ExpoView
             publishGeometry()
           }
           .collect { info ->
-            // Flat continuous displays have a crease but no logical division.
-            // Physical hinges remain separating even when opened flat.
-            folds = info.displayFeatures.filterIsInstance<FoldingFeature>().filter { it.isSeparating }
+            // Separating folds/hinges become divisions. A flexible display opened
+            // flat reports a non-separating crease: JS places panes on it only.
+            folds = info.displayFeatures.filterIsInstance<FoldingFeature>()
             publishGeometry()
           }
       }
@@ -87,7 +87,8 @@ class CindyWindowLayoutView(context: Context, appContext: AppContext) : ExpoView
       // WindowManager uses window-relative physical pixels; RN uses local dp.
       // Do not Rect.intersect/isEmpty: zero-thickness folds are valid separators.
       mapOf(
-        "kind" to "division",
+        // Physical hinges stay separating even when opened flat.
+        "kind" to if (fold.isSeparating) "division" else "crease",
         "x" to (bounds.left - origin[0]) / density,
         "y" to (bounds.top - origin[1]) / density,
         "width" to bounds.width() / density,
