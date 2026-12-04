@@ -542,5 +542,26 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
       </I18nextProvider>,
     );
     expect(screen.getByTestId('task-usage-mixed').textContent).toBe('剩余 28%');
+
+    // Narrow pane (compact) collapses multi-account expansion to the aggregate percent and allows wrapping.
+    view.rerender(
+      <I18nextProvider i18n={zh}>
+        <PluginEngineUsageChip
+          engineKey="agy-mixed:agy"
+          name="Antigravity"
+          deviceId={null}
+          modelId="gemini-4-neon"
+          modelName="Gemini 4 Neon"
+          running={false}
+          mixedBalance={threeAccounts}
+          compact
+        />
+      </I18nextProvider>,
+    );
+    const compactTrigger = screen.getByTestId('task-usage-trigger');
+    expect(screen.getByTestId('task-usage-mixed').textContent).toBe('剩余 28%');
+    expect(compactTrigger.className).toContain('flex-wrap');
+    expect(compactTrigger.className).not.toContain('shrink-0');
+    expect(compactTrigger.parentElement?.className).not.toContain('shrink-0');
   });
 });

@@ -2041,4 +2041,25 @@ describe('TodaySpendChip mixed balance', () => {
     expect(screen.getByTestId('task-usage-trigger').textContent).toContain('5h 剩余 88%');
     expect(openCardFromHover().card.querySelector('[data-testid="mixed-balance-header"]')).toBeNull();
   });
+
+  it('collapses per-member expansion in narrow panes and allows non-Claude mixed balance chips to wrap', () => {
+    mocks.codexSnapshot = { primary: { usedPercent: 30 }, secondary: { usedPercent: 40 } };
+    render(
+      <TodaySpendChip
+        vendorKey="codex"
+        providerId="openai"
+        modelId="gpt-5.4"
+        sessionId="session-1"
+        mixedBalance={balance}
+        compact
+      />,
+    );
+
+    const trigger = screen.getByTestId('task-usage-trigger');
+    expect(within(trigger).getByTestId('task-usage-mixed').textContent).toBe('剩余 42%');
+    expect(within(trigger).getByTestId('task-usage-expiring').textContent).toBe('modelGroups.balance.expiringShort');
+    expect(trigger.className).toContain('flex-wrap');
+    expect(trigger.className).not.toContain('shrink-0');
+    expect(trigger.parentElement?.className).not.toContain('shrink-0');
+  });
 });

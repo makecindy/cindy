@@ -1125,6 +1125,9 @@ export function CCAgentSessionView(props: CCAgentSessionViewProps) {
   );
 }
 
+/** 输入区宽度低于此阈值（与 ChatInput TOOLBAR_DENSE_MAX_WIDTH=520 对齐，覆盖 360px 副窗与紧凑分栏）时，底栏混合余额收起为单数。 */
+const SESSION_STATUS_BAR_BREAKPOINTS = [520] as const;
+
 function CCAgentSessionContent({
   messageStreamHeader,
   sessionIdProp,
@@ -1343,10 +1346,13 @@ function CCAgentSessionContent({
     inputWidth,
     inputPad,
     isCompact,
+    inputWidthBand,
     getMessageWidth,
   } = useProportionalWidth(STANDARD_CHAT_MESSAGE_WIDTH, {
     compact: isCompactRail,
+    responsiveBreakpoints: SESSION_STATUS_BAR_BREAKPOINTS,
   });
+  const compactMixedBalance = isCompactRail || inputWidthBand === 0;
   useLayoutEffect(() => {
     const element = containerRef.current;
     if (!viewVisible || !sessionId || !element) return;
@@ -8454,7 +8460,8 @@ function CCAgentSessionContent({
                         sessionInitialUsdApproximate={session?.totalCostUsdIsApproximate}
                         sessionInitialTokens={session?.totalTokenUsage ?? null}
                         routingContext={sessionQuotaRoutingContext}
-                        mixedBalance={mixedBalance} />
+                        mixedBalance={mixedBalance}
+                        compact={compactMixedBalance} />
                     )}
                     {!pluginUsageKey && (!pluginEngineTask || agentSwitchIntent) && (
                       <TodaySpendChip
@@ -8472,6 +8479,7 @@ function CCAgentSessionContent({
                         usageAccount={usageAccount}
                         mixedBalance={mixedBalance}
                         routingContext={sessionQuotaRoutingContext}
+                        compact={compactMixedBalance}
                       />
                     )}
                     </>)}</TaskMixedBalanceScope>
