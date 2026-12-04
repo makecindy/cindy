@@ -14840,6 +14840,7 @@
         "busy": "La voz está en uso por otra llamada, lectura, muestra o dictado. Termínalo e inténtalo de nuevo.",
         "connection": "Se interrumpió la conexión de voz. Tu texto sin enviar se conserva abajo.",
         "microphone": "El micrófono se detuvo. Revisa sus permisos y su conexión y luego reanuda.",
+        "quota": "Cuota o saldo agotado. Comprueba tu cuenta del proveedor o cambia a otro modelo.",
         "send": "Este mensaje no se aceptó. Tu texto se conserva abajo.",
         "speech": "No se pudo leer la respuesta en voz alta. La respuesta de texto permanece en la conversación.",
         "speechTimeout": "Se agotó el tiempo de espera de la respuesta de voz"
