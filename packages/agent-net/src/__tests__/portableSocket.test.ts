@@ -1936,3 +1936,120 @@ it.each(['recover-on-second-dial', 'reject-after-exhausted-dials'] as const)(
     }
   },
 );
+
+/** 测试价值
+ * - 生产入口与可观察结果：后台自动拨号（如 LAN 发现或目录自动拨号，调用方吞掉错误）在途期间，
+ *   `route()` 收到新的 `invoke` 请求并入队；当该拨号失败（例如 `CONNECTION_CLOSED` / `closed-before-admission`）时，
+ *   由 `dial()` 自身统一结算待发队列，立即向该请求回报 `DEVICE_OFFLINE`，不再遗留至超时。
+ * - Bug 依据：PR #15381 评审（#6185725419 第 1 项）及三平台 `native-host` CI `closed-before-admission` 失败。
+ * - 现有覆盖缺口：前一测试仅覆盖 `onStreamReset` 触发的恢复拨号，未覆盖普通 LAN/自动拨号期间入队并失败的路径。
+ * - 最小失败输入：挂起首次自动拨号、期间经 `socket.send` 入队 1 条 `invoke`，随后拒绝该拨号并断言立刻收到 `DEVICE_OFFLINE`。
+ * - tier：unit，真实 `AgentNetSocket` 路由与 `dial()` 状态机。
+ */
+it.each(['connect-rejects', 'closed-before-admission'] as const)(
+  'fails pending requests enqueued during an in-flight LAN or auto dial with DEVICE_OFFLINE (%s)',
+  async (mode) => {
+  const local = generateIdentity(`a-host-lan-${mode}`);
+  const remote = generateIdentity(`z-phone-lan-${mode}`);
+  const { root, bootstrap } = createPrivateNetwork('LAN dial fail', local);
+  const remoteView: DeviceView = {
+    certificate: issueCertificate(root, {
+      networkId: bootstrap.networkId,
+      subject: bootstrap.ownerCertificate.subject,
+      identity: remote,
+      role: 'member',
+    }),
+    name: 'Phone',
+    online: false,
+    remoteControlEnabled: true,
+    capabilities: [],
+  };
+  const uplink = Object.assign(new EventEmitter(), {
+    kind: 'agent-net' as const,
+    devices: [remoteView],
+    delegations: [],
+    send() {},
+    presence() {},
+    onDatagram() {},
+    close() {},
+  });
+
+  let resolveAutoDial: ((channel: PeerChannel) => void) | null = null;
+  let rejectAutoDial: ((err: Error) => void) | null = null;
+  const socket = await AgentNetSocket.openWithBindings({
+    client: {
+      base: 'https://relay.example.test',
+      rootPublicKey: bootstrap.rootPublicKey,
+      certificate: bootstrap.ownerCertificate,
+      identity: local,
+      connect: async () => uplink,
+    },
+    userId: bootstrap.ownerCertificate.subject,
+    bindings: {
+      verifyCertificate,
+      createTransport: async () => ({
+        id: 'local',
+        dial: {},
+        connect: async () => new Promise<PeerChannel>((resolve, reject) => {
+          resolveAutoDial = resolve;
+          rejectAutoDial = reject;
+        }),
+        close: async () => undefined,
+      }),
+    },
+  });
+
+  const delivered: Array<{ kind: string; id?: string; payload?: unknown }> = [];
+  socket.on('message', (raw) => {
+    delivered.push(JSON.parse(raw.toString()));
+  });
+
+  try {
+    socket.send(JSON.stringify({
+      v: PROTOCOL_VERSION,
+      kind: 'hello',
+      payload: { deviceName: 'Host', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false },
+    }));
+
+    // Simulate LAN discovery starting a dial and swallowing its rejection (portableSocket.ts:282).
+    void socket.dial(remote.deviceId).catch(() => undefined);
+    await vi.waitFor(() => { expect(rejectAutoDial).not.toBeNull(); });
+
+    // A normal request arrives while that LAN auto-dial is in flight.
+    socket.send(JSON.stringify({
+      v: PROTOCOL_VERSION,
+      kind: 'invoke',
+      id: 'req-during-lan-dial',
+      dst: remote.deviceId,
+      payload: { channel: 'device-link:ping', args: [] },
+    }));
+
+    if (mode === 'connect-rejects') {
+      rejectAutoDial!(new Error('DIAL_FAILED'));
+    } else {
+      // Simulate closed-before-admission: connect() resolves with a channel that already closed,
+      // causing adopt() to invoke onClose synchronously and throw CONNECTION_CLOSED.
+      const deadChannel: PeerChannel = {
+        remoteId: Buffer.from(remote.transportKey, 'base64url').toString('hex'),
+        bufferedAmount: 0,
+        send() {},
+        onData() {},
+        onClose(handler) { handler(); },
+        close() {},
+      };
+      resolveAutoDial!(deadChannel);
+    }
+
+    await vi.waitFor(() => {
+      expect(delivered).toContainEqual(
+        expect.objectContaining({
+          kind: 'relay-error',
+          id: 'req-during-lan-dial',
+          payload: expect.objectContaining({ code: 'DEVICE_OFFLINE' }),
+        }),
+      );
+    });
+  } finally {
+    socket.close();
+  }
+});

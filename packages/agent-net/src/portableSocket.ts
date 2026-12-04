@@ -553,7 +553,10 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     if (this.closed || this.peers.has(deviceId)) return;
     const existing = this.dialing.get(deviceId); if (existing) return existing;
     const key = this.transportKey(deviceId);
-    if (!key || !this.authorized(deviceId)) throw new Error('UNAUTHORIZED_PEER');
+    if (!key || !this.authorized(deviceId)) {
+      if (this.pending.has(deviceId)) this.failPending(deviceId);
+      throw new Error('UNAUTHORIZED_PEER');
+    }
     const lan = this.lanCandidates.get(deviceId);
     const remembered = lan !== undefined && this.rememberedCandidates.has(deviceId);
     const entry: RosterEntry = { id: keyHex(key), dial: { relayId: deviceId,
@@ -573,14 +576,28 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       }
     };
     const uplink = this.uplink;
-    const dialing = connect().then((channel) => this.adopt(channel, true), error => {
-      // A lost relay may prevent even the first session. Only test the original
-      // socket, once per probe window; an offline peer alone cannot close it.
-      if (!this.closed && uplink === this.uplink && this.roster.get(deviceId)?.online && !this.peers.has(deviceId)) {
-        uplink?.probeRelay?.();
-      }
-      throw error;
-    });
+    const dialing = connect()
+      .then(
+        (channel) => this.adopt(channel, true),
+        (error) => {
+          // A lost relay may prevent even the first session. Only test the original
+          // socket, once per probe window; an offline peer alone cannot close it.
+          if (!this.closed && uplink === this.uplink && this.roster.get(deviceId)?.online && !this.peers.has(deviceId)) {
+            uplink?.probeRelay?.();
+          }
+          throw error;
+        },
+      )
+      .catch((error) => {
+        // The dial itself is the single owner for settling pending frames (whether started by
+        // LAN auto-dial, route(), onStreamReset, or scheduleRedial) — including when connect()
+        // resolves with a channel that closed before admission (`adopt()` throws CONNECTION_CLOSED).
+        if (!this.closed && !this.peers.has(deviceId) && this.pending.has(deviceId)) {
+          if (this.pendingRecoveryPeers.has(deviceId)) this.onPendingDialFailure(deviceId);
+          else this.failPending(deviceId);
+        }
+        throw error;
+      });
     this.dialing.set(deviceId, dialing);
     try { await dialing; } finally { if (this.dialing.get(deviceId) === dialing) this.dialing.delete(deviceId); }
   }
@@ -629,8 +646,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
         return;
       }
       void this.dial(deviceId).catch(() => {
-        if (this.pending.has(deviceId)) this.onPendingDialFailure(deviceId);
-        else this.scheduleRedial(deviceId);
+        if (!this.redials.has(deviceId)) this.scheduleRedial(deviceId);
       });
     }, delay);
     (timer as { unref?: () => void }).unref?.();
@@ -1137,13 +1153,10 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     const queue = this.pending.get(id) ?? [];
     if (queue.length >= 64 || this.bufferedAmount + bytes > MAX_CHANNEL_PENDING_BYTES) { if (!resend) this.reject(frame, 'BACKPRESSURE'); return; }
     queue.push({ frame, bytes, resend, ...(wireGuard ? { wireGuard } : {}) }); this.pending.set(id, queue); this.pendingBytes += bytes;
-    // A dial or recovery backoff already owns the pending queue for this peer: only enqueue,
-    // never attach a second catch handler that would clear surviving frames on first dial failure.
+    // A running dial already owns failure settlement for this peer's pending queue; during recovery
+    // backoff only enqueue and let the scheduled retry drive the next dial.
     if (this.dialing.has(id) || (this.pendingRecoveryPeers.has(id) && this.redials.has(id))) return;
-    void this.dial(id).catch(() => {
-      if (this.pendingRecoveryPeers.has(id)) this.onPendingDialFailure(id);
-      else this.failPending(id);
-    });
+    void this.dial(id).catch(() => undefined);
   }
   private reject(frame: Envelope, code: string): void {
     if (frame.id && ['invoke', 'link-open'].includes(frame.kind)) this.sentRequests.delete(frame.id);
@@ -1195,10 +1208,9 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
         }
         if (this.dialing.has(deviceId)) return;
         void this.dial(deviceId).catch(() => {
-          if (this.pending.has(deviceId)) this.onPendingDialFailure(deviceId);
-          else {
+          if (!this.pending.has(deviceId)) {
             this.pendingRecoveryPeers.delete(deviceId);
-            this.scheduleRedial(deviceId);
+            if (!this.redials.has(deviceId)) this.scheduleRedial(deviceId);
           }
         });
       } else {

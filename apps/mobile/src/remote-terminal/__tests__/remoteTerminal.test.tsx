@@ -1370,5 +1370,12 @@ describe('RemoteTerminalScreen', () => {
     expect(wrapBuf.plainText()).toBe('$ echo hello wor\nld');
     wrapBuf.append('\x1b[A\x1b[3G\x1b[0JXecho hello world');
     expect(wrapBuf.plainText()).toBe('$ Xecho hello wo\nrld');
+
+    // Narrowing viewport from 40 -> 20 reflows soft-wrapped rows & cursor so `\r\x1b[KX` only erases row 1.
+    const reflowBuf = new AnsiTerminalBuffer({ cols: 40 });
+    reflowBuf.append(`${'A'.repeat(20)}${'B'.repeat(10)}`);
+    reflowBuf.setCols(20);
+    reflowBuf.append('\r\x1b[KX');
+    expect(reflowBuf.plainText()).toBe(`${'A'.repeat(20)}\nX`);
   });
 });

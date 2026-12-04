@@ -119,6 +119,7 @@ function charDisplayWidth(ch: string): 1 | 2 {
 interface MutableLine {
   id: number;
   cells: Cell[];
+  wrapped?: boolean;
 }
 
 function sameStyle(a: TextStyle, b: TextStyle): boolean {
@@ -192,7 +193,80 @@ export class AnsiTerminalBuffer {
   }
 
   setCols(cols: number | null): void {
-    this.cols = typeof cols === 'number' && Number.isFinite(cols) && cols >= 1 ? Math.floor(cols) : null;
+    const nextCols = typeof cols === 'number' && Number.isFinite(cols) && cols >= 1 ? Math.floor(cols) : null;
+    if (nextCols === this.cols) return;
+    this.cols = nextCols;
+    if (nextCols === null || this.lines.length === 0) return;
+
+    const newLines: MutableLine[] = [];
+    let mappedRow = 0;
+    let mappedCol = 0;
+    let cursorMapped = false;
+
+    let start = 0;
+    while (start < this.lines.length) {
+      let end = start;
+      while (end + 1 < this.lines.length && this.lines[end]!.wrapped) {
+        end += 1;
+      }
+
+      const flatCells: Cell[] = [];
+      let cursorOffset: number | null = null;
+      for (let r = start; r <= end; r += 1) {
+        const line = this.lines[r]!;
+        if (r === this.cursorRow) {
+          cursorOffset = flatCells.length + this.cursorCol;
+        }
+        for (const cell of line.cells) flatCells.push(cell);
+      }
+
+      const firstId = this.lines[start]!.id;
+      let row: MutableLine = { id: firstId, cells: [], wrapped: false };
+      let consumed = 0;
+      let idx = 0;
+      let paraCursorMapped = false;
+
+      while (idx < flatCells.length) {
+        const cell = flatCells[idx]!;
+        const hasCont = idx + 1 < flatCells.length && flatCells[idx + 1]?.continuation === true;
+        const step = hasCont ? 2 : 1;
+        if (row.cells.length > 0 && row.cells.length + step > nextCols) {
+          row.wrapped = true;
+          newLines.push(row);
+          row = { id: this.nextLineId++, cells: [], wrapped: false };
+        }
+        if (cursorOffset !== null && !paraCursorMapped && cursorOffset < consumed + step) {
+          mappedRow = newLines.length;
+          mappedCol = row.cells.length + (cursorOffset - consumed);
+          paraCursorMapped = true;
+          cursorMapped = true;
+        }
+        row.cells.push(cell);
+        if (hasCont) row.cells.push(flatCells[idx + 1]!);
+        consumed += step;
+        idx += step;
+      }
+
+      newLines.push(row);
+      if (cursorOffset !== null && !paraCursorMapped) {
+        const extra = Math.max(0, cursorOffset - consumed);
+        mappedRow = newLines.length - 1;
+        mappedCol = Math.min(nextCols, row.cells.length + extra);
+        cursorMapped = true;
+      }
+
+      start = end + 1;
+    }
+
+    this.lines = newLines.length > 0 ? newLines : [{ id: this.nextLineId++, cells: [], wrapped: false }];
+    if (cursorMapped) {
+      this.cursorRow = Math.max(0, Math.min(this.lines.length - 1, mappedRow));
+      this.cursorCol = Math.max(0, mappedCol);
+    } else {
+      this.cursorRow = Math.max(0, Math.min(this.lines.length - 1, this.cursorRow));
+      this.cursorCol = Math.max(0, Math.min(nextCols, this.cursorCol));
+    }
+    this.enforceLimits();
   }
 
   clear(): void {
@@ -381,9 +455,10 @@ export class AnsiTerminalBuffer {
   }
 
   private newLine(): void {
+    this.currentLine().wrapped = false;
     this.cursorRow += 1;
     if (this.cursorRow >= this.lines.length) {
-      this.lines.push({ id: this.nextLineId++, cells: [] });
+      this.lines.push({ id: this.nextLineId++, cells: [], wrapped: false });
       this.cursorRow = this.lines.length - 1;
     }
     this.cursorCol = 0;
@@ -405,9 +480,10 @@ export class AnsiTerminalBuffer {
   private writeChar(ch: string): void {
     const width = charDisplayWidth(ch);
     if (this.cols !== null && this.cursorCol + width > this.cols) {
+      this.currentLine().wrapped = true;
       this.cursorRow += 1;
       if (this.cursorRow >= this.lines.length) {
-        this.lines.push({ id: this.nextLineId++, cells: [] });
+        this.lines.push({ id: this.nextLineId++, cells: [], wrapped: false });
         this.cursorRow = this.lines.length - 1;
       }
       this.cursorCol = 0;
@@ -462,6 +538,7 @@ export class AnsiTerminalBuffer {
         }
         const removed = line.cells.splice(this.cursorCol);
         for (const c of removed) this.totalChars -= c.ch.length;
+        line.wrapped = false;
         const removedLines = this.lines.splice(this.cursorRow + 1);
         for (const rl of removedLines) {
           for (const c of rl.cells) this.totalChars -= c.ch.length;
@@ -480,6 +557,7 @@ export class AnsiTerminalBuffer {
         }
         const removed = line.cells.splice(this.cursorCol);
         for (const c of removed) this.totalChars -= c.ch.length;
+        line.wrapped = false;
       } else if (mode === 1) {
         const end = Math.min(this.cursorCol, line.cells.length - 1);
         if (end >= 0 && end + 1 < line.cells.length && line.cells[end + 1]?.continuation) {
@@ -493,6 +571,7 @@ export class AnsiTerminalBuffer {
       } else if (mode === 2) {
         for (const c of line.cells) this.totalChars -= c.ch.length;
         line.cells.length = 0;
+        line.wrapped = false;
       }
       return;
     }

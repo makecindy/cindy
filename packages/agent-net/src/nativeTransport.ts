@@ -1139,9 +1139,16 @@ class NativeChannel implements PeerChannel {
   private readonly drainHandlers: Array<() => void> = [];
   private readonly pathHandlers: Array<(path: 'direct' | 'relay' | null) => void> = [];
   private readonly streamResetHandlers: Array<(surviving: PeerChannelResetItem[]) => void> = [];
-  private peerDataReset = false;
+  private peerDataResetState: 'unknown' | 'supported' | 'legacy' = 'unknown';
+  private get peerDataReset(): boolean { return this.peerDataResetState === 'supported'; }
+  private pendingGuarded: Array<{ bytes: Uint8Array; guard: PeerChannelSendGuard; resend?: boolean }> = [];
+  private pendingGuardedBytes = 0;
+  private guardedHoldTimer: ReturnType<typeof setTimeout> | null = null;
   private peerControlEnded = false;
   private peerDrainDeadline = 0;
+  private readonly endedInboundData = new Set<number>();
+  private expectedCloseDataStreams: Set<number> | null = null;
+  private closeBoundarySent = false;
   private dataNeedsPrefix = false;
   private guardedDataNeedsPrefix = true;
   private reportedPath = '';
@@ -1240,6 +1247,43 @@ class NativeChannel implements PeerChannel {
   }
   /** Local network changed: drop stale direct RTT / auto-switch cooldown and re-probe direct if currently relayed. */
   onLocalNetworkChanged(): void { this.router?.onLocalNetworkChanged(); }
+  private flushPendingGuarded(state: 'supported' | 'legacy'): void {
+    if (this.guardedHoldTimer) { clearTimeout(this.guardedHoldTimer); this.guardedHoldTimer = null; }
+    if (state === 'supported' || this.peerDataResetState === 'unknown') this.peerDataResetState = state;
+    if (this.disposed || this.pendingGuarded.length === 0) return;
+    const queued = this.pendingGuarded.splice(0);
+    this.pendingGuardedBytes = 0;
+    for (const entry of queued) {
+      if (!entry.guard.isAuthorized()) {
+        this.owner.release(entry.bytes.length);
+        const replacement = entry.guard.replacement;
+        if (replacement && replacement.length > 0) {
+          this.owner.reserveUnchecked(replacement.length);
+          this.enqueueData(replacement, undefined, entry.resend);
+        }
+        continue;
+      }
+      if (this.peerDataReset) this.enqueueGuardedData(entry.bytes, entry.guard, entry.resend);
+      else this.enqueueData(entry.bytes, entry.guard, entry.resend);
+    }
+    this.owner.wake();
+  }
+  private enqueueData(bytes: Uint8Array, guard?: PeerChannelSendGuard, resend?: boolean): void {
+    if (this.dataNeedsPrefix) {
+      this.dataNeedsPrefix = false;
+      this.owner.reserveUnchecked(1);
+      this.data.push(Uint8Array.of(DATA));
+    }
+    this.data.push(bytes, guard, resend);
+  }
+  private enqueueGuardedData(bytes: Uint8Array, guard?: PeerChannelSendGuard, resend?: boolean): void {
+    if (this.guardedDataNeedsPrefix) {
+      this.guardedDataNeedsPrefix = false;
+      this.owner.reserveUnchecked(1);
+      this.guardedData.push(Uint8Array.of(DATA));
+    }
+    this.guardedData.push(bytes, guard, resend);
+  }
   send(bytes: Uint8Array, guard?: PeerChannelSendGuard, resend?: boolean): void {
     if (this.events.closed) throw new Error('NATIVE_CONNECTION_CLOSED');
     if (guard && !guard.isAuthorized()) {
@@ -1248,27 +1292,34 @@ class NativeChannel implements PeerChannel {
       guard = undefined;
     }
     this.owner.reserve(bytes.length);
-    if (guard && this.peerDataReset) {
-      if (this.guardedDataNeedsPrefix) {
-        this.guardedDataNeedsPrefix = false;
-        this.owner.reserveUnchecked(1);
-        this.guardedData.push(Uint8Array.of(DATA));
+    if (guard) {
+      if (this.peerDataResetState === 'supported') {
+        this.enqueueGuardedData(bytes.slice(), guard, resend);
+      } else if (this.peerDataResetState === 'legacy') {
+        this.enqueueData(bytes.slice(), guard, resend);
+      } else {
+        // Capability not yet received from peer CONTROL line: hold guarded frames off `this.data`
+        // so normal frames on `this.data` are never mixed into a stream that may later be abandoned.
+        this.pendingGuarded.push({ bytes: bytes.slice(), guard, ...(resend ? { resend: true } : {}) });
+        this.pendingGuardedBytes += bytes.length;
+        if (!this.guardedHoldTimer) {
+          this.guardedHoldTimer = setTimeout(() => {
+            this.guardedHoldTimer = null;
+            this.flushPendingGuarded('legacy');
+          }, 250);
+          (this.guardedHoldTimer as { unref?: () => void }).unref?.();
+        }
+        return;
       }
-      this.guardedData.push(bytes.slice(), guard, resend);
     } else {
-      if (this.dataNeedsPrefix) {
-        this.dataNeedsPrefix = false;
-        this.owner.reserveUnchecked(1);
-        this.data.push(Uint8Array.of(DATA));
-      }
-      this.data.push(bytes.slice(), guard, resend);
+      this.enqueueData(bytes.slice(), undefined, resend);
     }
     this.owner.wake();
   }
-  get bufferedAmount(): number { return this.data.queued + this.guardedData.queued + this.control.queued; }
+  get bufferedAmount(): number { return this.data.queued + this.guardedData.queued + this.pendingGuardedBytes + this.control.queued; }
   /** Bytes still waiting here for the engine, or a close still draining: the transport keeps polling fast. */
   get moving(): boolean {
-    return !this.disposed && (this.closeDeadline > 0 || this.peerDrainDeadline > 0 || this.data.queued > 0 || this.guardedData.queued > 0 || this.control.queued > 0
+    return !this.disposed && (this.closeDeadline > 0 || this.peerDrainDeadline > 0 || this.data.queued > 0 || this.guardedData.queued > 0 || this.pendingGuardedBytes > 0 || this.control.queued > 0
       || (this.lanes !== null && (this.lanes.control.queued > 0 || this.lanes.normal.queued > 0 || this.lanes.background.queued > 0))
       || this.bodies.some(body => body.queued > 0 || (body.closing && !body.ended)));
   }
@@ -1398,7 +1449,14 @@ class NativeChannel implements PeerChannel {
     }
     if (this.disposed) return;
     const order = this.order();
-    if (this.closeDeadline && !this.finished && order.every(outgoing => !outgoing.items.length)) {
+    if (this.closeDeadline && !this.finished && this.pendingGuarded.length === 0 && order.every(outgoing => !outgoing.items.length)) {
+      if (!this.closeBoundarySent && this.peerDataReset && this.control.stream !== null) {
+        this.closeBoundarySent = true;
+        const closeDataStreams = [this.data.stream, this.guardedData.stream].filter((s): s is number => s !== null);
+        this.control.push(utf8(JSON.stringify({ closeDataStreams }) + '\n'));
+        this.owner.wake();
+        return;
+      }
       this.finished = true;
       // As CoreChannel.close: every stream this side opened ends, so the peer sees this side leave.
       for (const outgoing of order) if (outgoing.stream !== null) await this.owner.call({ op: 'finish', id: this.id, stream: outgoing.stream });
@@ -1678,21 +1736,22 @@ class NativeChannel implements PeerChannel {
       const stream = this.streams.get(event.stream);
       this.streams.delete(event.stream);
       if (stream?.kind === DATA) {
+        this.endedInboundData.add(event.stream);
         if (!this.peerDataReset) { this.close(); return; }
-        if (this.peerControlEnded && !this.hasActiveInboundData()) {
+        if (this.peerControlEnded && !this.hasPendingInboundData()) {
           this.peerDrainDeadline = 0;
           this.close();
           return;
         }
       } else if (stream?.kind === CONTROL && this.peerDataReset) {
         this.peerControlEnded = true;
-        if (!this.hasActiveInboundData()) {
+        if (!this.hasPendingInboundData()) {
           this.peerDrainDeadline = 0;
           this.close();
           return;
         }
-        // Interactive CONTROL FIN can outrun trailing DATA bytes on slow links:
-        // wait boundedly until all active inbound DATA streams finish.
+        // Interactive CONTROL FIN can outrun trailing DATA bytes or a newly opened DATA stream's
+        // first packet on slow links: wait boundedly until every expected/active DATA stream ends.
         this.peerDrainDeadline ||= now() + 2_000;
         this.owner.wake();
       }
@@ -1711,17 +1770,33 @@ class NativeChannel implements PeerChannel {
       this.candidateCursor = (this.candidateCursor + count) % this.candidates.length;
     }
   }
-  private hasActiveInboundData(): boolean {
+  private hasPendingInboundData(): boolean {
     for (const stream of this.streams.values()) {
       if (stream.kind === DATA || stream.kind === null) return true;
+    }
+    if (this.expectedCloseDataStreams) {
+      for (const id of this.expectedCloseDataStreams) {
+        if (!this.endedInboundData.has(id)) return true;
+      }
     }
     return false;
   }
   private onControl(line: string): void {
-    let value: { candidates?: unknown; session?: unknown; pathPreference?: unknown; autoRelay?: unknown; relayVia?: unknown; dataReset?: unknown };
+    let value: { candidates?: unknown; session?: unknown; pathPreference?: unknown; autoRelay?: unknown; relayVia?: unknown; dataReset?: unknown; closeDataStreams?: unknown };
     // Ignore malformed control lines, never business frames.
     try { value = JSON.parse(line); } catch { return; }
-    if (value?.dataReset === true) this.peerDataReset = true;
+    if (value?.dataReset === true) {
+      this.flushPendingGuarded('supported');
+    } else if (this.peerDataResetState === 'unknown' && value && typeof value === 'object') {
+      this.flushPendingGuarded('legacy');
+    }
+    if (Array.isArray(value?.closeDataStreams)) {
+      this.expectedCloseDataStreams = new Set(
+        value.closeDataStreams
+          .filter((id): id is number => typeof id === 'number' && Number.isInteger(id) && id > 0)
+          .slice(0, 16),
+      );
+    }
     if (this.owner.enhanced && Array.isArray(value?.session) && value.session.includes(AGENT_NET_SESSION_V1) && !this.sessionCapable) {
       this.sessionCapable = true;
       this.peerSessionFeatures = value.session
@@ -1819,6 +1894,9 @@ class NativeChannel implements PeerChannel {
   }
   close(options?: { drain?: boolean }): void {
     if (this.disposed) return;
+    if (options?.drain !== false && this.pendingGuarded.length > 0) {
+      this.flushPendingGuarded(this.peerDataResetState === 'supported' ? 'supported' : 'legacy');
+    }
     this.events.close();
     // Keep `webrtcPort` attached during graceful drain so Noise FIN/close packets can still go
     // out over WebRTC; `dispose()` detaches it once drain finishes (and replacement `attachPeer`
@@ -1829,6 +1907,7 @@ class NativeChannel implements PeerChannel {
   private dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    if (this.guardedHoldTimer) { clearTimeout(this.guardedHoldTimer); this.guardedHoldTimer = null; }
     this.router?.stop();
     if (this.webrtcDeviceId && this.webrtcPort) {
       this.owner.webrtcOverlay?.detachPeer(this.webrtcDeviceId, this.webrtcPort);
@@ -1836,6 +1915,8 @@ class NativeChannel implements PeerChannel {
     }
     for (const item of this.data.items) this.owner.release(item.bytes.length - item.offset);
     for (const item of this.guardedData.items) this.owner.release(item.bytes.length - item.offset);
+    if (this.pendingGuardedBytes > 0) { this.owner.release(this.pendingGuardedBytes); this.pendingGuardedBytes = 0; }
+    this.pendingGuarded.length = 0;
     for (const outgoing of [this.data, this.guardedData, this.control, ...(this.lanes ? Object.values(this.lanes) : []), ...this.bodies]) { outgoing.items = []; outgoing.queued = 0; }
     this.bodies = [];
     this.streams.clear(); this.earlySession = []; this.earlyBodies = []; this.events.close(); this.owner.detach(this.id);

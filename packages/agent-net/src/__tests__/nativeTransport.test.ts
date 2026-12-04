@@ -1863,6 +1863,7 @@ it('resets stream and recovers cleanly without submitting suffix when revocation
   openPrefix.writeUInt32BE(openBytes.length, 0);
   let inboundPending: Uint8Array | null = Buffer.concat([Buffer.from([0x44]), openPrefix, openBytes]);
   let inboundArmed = false;
+  const legacyControlLine = Buffer.concat([Buffer.from([0x43]), Buffer.from(`${JSON.stringify({ candidates: [] })}\n`, 'utf8')]);
 
   const buildPoll = () => {
     const arrived = inboundArmed && inboundPending ? inboundPending : null;
@@ -1877,8 +1878,8 @@ it('resets stream and recovers cleanly without submitting suffix when revocation
         unacked: false,
         remoteKey: phone.transportKey,
         path: { link: 0 },
-        events: id === 1 && arrived ? [{ kind: 'open', stream: 71 }] : [],
-        data: id === 1 && arrived ? [{ stream: 71, len: arrived.length }] : [],
+        events: id === 1 && arrived ? [{ kind: 'open', stream: 70 }, { kind: 'open', stream: 71 }] : [],
+        data: id === 1 && arrived ? [{ stream: 70, len: legacyControlLine.length }, { stream: 71, len: arrived.length }] : [],
         rttUs: 0,
         sent: 0,
         received: 0,
@@ -1886,7 +1887,7 @@ it('resets stream and recovers cleanly without submitting suffix when revocation
       }));
     return {
       value: { packets: [], connections },
-      payload: arrived ? [arrived] : [],
+      payload: arrived ? [legacyControlLine, arrived] : [],
     };
   };
 
@@ -2815,5 +2816,352 @@ it('delivers trailing DATA frames when CONTROL FIN arrives before DATA FIN on bo
   dataRecv.emit('data', dataTail);
   expect(Buffer.concat(wasmChunks).toString('utf8')).toBe('HEAD_FRAME_FINAL_TAIL_BYTES');
   dataRecv.emit('end');
+  expect(wasmClosed).toBe(true);
+});
+
+/** 测试价值
+ * - 生产入口与可观察结果：连接建立后在远端 `CONTROL` 的 `dataReset: true` 能力声明到达之前，
+ *   先提交普通帧再提交受保护终端帧，随后才收到能力声明并触发短写撤权；分别验证 Native (`NativeChannel`) 与
+ *   WASM (`CoreChannel`) 均不在能力未定时将受保护帧混入主 `DATA` 流，撤权仅废弃隔离后的受保护流，
+ *   普通帧与禁用替代帧均可完整送达。
+ * - Bug 依据：PR #15381 评审（#6185725419 第 2 项），能力声明迟到时混流会导致短写撤权废弃主 `DATA` 流。
+ * - 现有覆盖缺口：此前测试均先收到 `dataReset: true` 再提交受保护帧。
+ * - 最小失败输入：先 `send(normal)` + `send(guarded, guard)`，再投递 `CONTROL { dataReset: true }`，随后在受保护流短写并撤权。
+ * - tier：unit，真实 `NativeChannel` 与 `CoreChannel`。
+ */
+it('does not mix guarded frames into primary DATA stream when dataReset capability arrives late, on both NativeChannel and CoreChannel', async () => {
+  const host = generateIdentity('z-host-late-cap');
+  const phone = generateIdentity('a-phone-late-cap');
+  const peerKeyHex = Buffer.from(phone.transportKey, 'base64url').toString('hex');
+
+  // 1) NativeChannel
+  const writesByStream = new Map<number, Uint8Array[]>();
+  const abandoned: number[] = [];
+  let nextStream = 0;
+  let deliverCap = false;
+  let capSent = false;
+  let guardedStreamId: number | null = null;
+  let armShortWrite = false;
+  let authorized = true;
+  const ctrlCap = Buffer.from(`C${JSON.stringify({ candidates: [], dataReset: true })}\n`, 'utf8');
+
+  const engine: NativeEnginePort = {
+    async command<T>(command: Record<string, unknown>) {
+      if (command.op === 'identity') {
+        return { deviceId: host.deviceId, transportKey: host.transportKey, udpPort: null, features: [] } as T;
+      }
+      if (command.op === 'openStream') return (++nextStream) as T;
+      if (command.op === 'abandon') { abandoned.push(command.stream as number); return undefined as T; }
+      if (command.op === 'write') {
+        const sid = command.stream as number;
+        const bytes = Buffer.from(command.data as string, 'base64url');
+        const list = writesByStream.get(sid) ?? [];
+        if (sid > 1 && bytes.length === 1 && bytes[0] === 0x44 && guardedStreamId === null) {
+          guardedStreamId = sid;
+        }
+        if (armShortWrite && sid === guardedStreamId && bytes.length > 40) {
+          armShortWrite = false;
+          list.push(bytes.subarray(0, 40));
+          writesByStream.set(sid, list);
+          authorized = false;
+          return 40 as T;
+        }
+        list.push(bytes);
+        writesByStream.set(sid, list);
+        return bytes.length as T;
+      }
+      if (command.op === 'poll') {
+        const sendNow = deliverCap && !capSent;
+        if (sendNow) capSent = true;
+        return {
+          packets: [],
+          connections: [{
+            id: 1,
+            established: true,
+            dead: false,
+            closedByPeer: false,
+            unacked: false,
+            remoteKey: phone.transportKey,
+            path: { link: 0 },
+            events: sendNow ? [{ kind: 'open', stream: 70 }] : [],
+            data: sendNow ? [{ stream: 70, data: ctrlCap.toString('base64url') }] : [],
+            rttUs: 0,
+            sent: 0,
+            received: 0,
+            rotations: 0,
+          }],
+        } as T;
+      }
+      return undefined as T;
+    },
+    async destroy() {},
+  };
+
+  let nativeCh: PeerChannel | null = null;
+  const transport = await NativeTransport.create(engine, {
+    admit: (k) => k === peerKeyHex,
+    onIncoming: (ch) => { nativeCh = ch; },
+    admittedPeers: () => [{ id: peerKeyHex, relayId: phone.deviceId }],
+    relayIdOf: (k) => (k === peerKeyHex ? phone.deviceId : undefined),
+  }, [], true);
+
+  try {
+    await vi.waitFor(() => { expect(nativeCh).not.toBeNull(); });
+
+    // Submit normal frame AND guarded frame BEFORE peer CONTROL { dataReset: true } arrives!
+    nativeCh!.send(Buffer.from('NORMAL_BEFORE_CAP', 'utf8'));
+    nativeCh!.send(
+      Buffer.from(`LATE_CAP_PREFIX_${'Z'.repeat(120)}_LATE_CAP_SUFFIX_NEVER_SENT`, 'utf8'),
+      { isAuthorized: () => authorized, replacement: Buffer.from('LATE_CAP_DISABLED', 'utf8') },
+    );
+
+    await vi.waitFor(() => {
+      const s1 = Buffer.concat(writesByStream.get(1) ?? []).toString('utf8');
+      expect(s1).toContain('NORMAL_BEFORE_CAP');
+    }, { interval: 5 });
+    // Guarded frame MUST NOT have mixed into stream 1 while capability was undecided!
+    expect(Buffer.concat(writesByStream.get(1) ?? []).toString('utf8')).not.toContain('LATE_CAP_PREFIX_');
+
+    // Now deliver peer CONTROL { dataReset: true } -> guarded frame opens isolated stream, short-writes, and revokes!
+    armShortWrite = true;
+    deliverCap = true;
+    transport.wake();
+
+    await vi.waitFor(() => {
+      const s1 = Buffer.concat(writesByStream.get(1) ?? []).toString('utf8');
+      expect(s1).toContain('LATE_CAP_DISABLED');
+      expect(nativeCh!.bufferedAmount).toBe(0);
+    });
+    expect(guardedStreamId).not.toBeNull();
+    expect(abandoned).toContain(guardedStreamId!);
+    expect(abandoned).not.toContain(1);
+    const allNative = [...writesByStream.values()].flat().map((b) => Buffer.from(b).toString('utf8')).join('');
+    expect(allNative).not.toContain('LATE_CAP_SUFFIX_NEVER_SENT');
+  } finally {
+    await transport.close();
+  }
+
+  // 2) WASM CoreChannel
+  const streamWrites = new Map<number, Uint8Array[]>();
+  let wasmStreamSeq = 0;
+  let wasmPartialRevoke: ((items: Array<{ bytes: Uint8Array; guard?: unknown; resend?: boolean }>) => void) | null = null;
+  const makeFakeStream = () => {
+    const id = ++wasmStreamSeq;
+    return {
+      id,
+      write(bytes: Uint8Array) {
+        const arr = streamWrites.get(id) ?? [];
+        arr.push(Buffer.from(bytes));
+        streamWrites.set(id, arr);
+      },
+      finish() {},
+      abandon() { return 0; },
+      onPartialRevoke(fn: (items: Array<{ bytes: Uint8Array; guard?: unknown; resend?: boolean }>) => void) {
+        if (id >= 3) wasmPartialRevoke = fn;
+      },
+      pendingBytes: 0,
+      coreBufferedBytes: 0,
+      handedOver: true,
+    };
+  };
+  const fakeConn = Object.assign(new EventEmitter(), {
+    closed: false,
+    remotePublicKey: Buffer.from(phone.transportKey, 'base64url'),
+    openStream: () => makeFakeStream(),
+    peerAddress: () => ({ link: 1 }),
+    stats: () => null,
+    probe() {},
+    measure() {},
+    setPreferRelay() {},
+    close() { fakeConn.closed = true; fakeConn.emit('close'); },
+  });
+  const coreCh = new CoreChannel(
+    fakeConn as unknown as ConstructorParameters<typeof CoreChannel>[0],
+    [],
+    60_000,
+    () => false,
+  );
+  // Send normal + guarded BEFORE peer CONTROL { dataReset: true } arrives.
+  coreCh.send(Buffer.from('WASM_NORMAL_BEFORE_CAP', 'utf8'));
+  coreCh.send(Buffer.from('WASM_GUARDED_SECRET', 'utf8'), {
+    isAuthorized: () => true,
+    replacement: Buffer.from('WASM_DISABLED', 'utf8'),
+  });
+  // Primary DATA stream (id=1) got normal frame only — guarded frame was NOT mixed into stream 1!
+  expect(Buffer.concat(streamWrites.get(1) ?? []).toString('utf8')).toContain('WASM_NORMAL_BEFORE_CAP');
+  expect(Buffer.concat(streamWrites.get(1) ?? []).toString('utf8')).not.toContain('WASM_GUARDED_SECRET');
+
+  // Deliver peer CONTROL { dataReset: true } -> guarded frame routes to isolated stream (id=3)!
+  const ctrlRecv = Object.assign(new EventEmitter(), { id: 90 });
+  fakeConn.emit('stream', ctrlRecv);
+  ctrlRecv.emit('data', ctrlCap);
+  expect(Buffer.concat(streamWrites.get(3) ?? []).toString('utf8')).toContain('WASM_GUARDED_SECRET');
+  expect(wasmPartialRevoke).not.toBeNull();
+  // Trigger partial-write revoke on stream 3 -> replacement goes onto untouched stream 1!
+  wasmPartialRevoke!([{ bytes: Buffer.from('WASM_DISABLED', 'utf8') }]);
+  expect(Buffer.concat(streamWrites.get(1) ?? []).toString('utf8')).toContain('WASM_DISABLED');
+  coreCh.close({ drain: false });
+});
+
+/** 测试价值
+ * - 生产入口与可观察结果：发送端优雅关闭前在 `CONTROL` 写出 `{ closeDataStreams: [71, 72] }` 再发 `CONTROL FIN`，
+ *   即使新开的受保护 `DATA` 流（`72`）的首包尚未到达，Native (`NativeChannel`) 与 WASM (`CoreChannel`) 均保持连接开启，
+ *   完整接收迟到流 `72` 的首包、载荷与 FIN 后才关闭连接。
+ * - Bug 依据：PR #15381 评审（#6185725419 第 3 项），新开 `DATA` 流首包晚于 `CONTROL FIN` 到达时此前会提前关链丢帧。
+ * - 现有覆盖缺口：既有 `CONTROL FIN` 测试预先打开了 `DATA` 流，未覆盖首包晚于 `CONTROL FIN` 的情形。
+ * - 最小失败输入：先结束已知流 `71` 并发送 `{ closeDataStreams: [71, 72] }` + `CONTROL FIN`，之后才投递流 `72` 的 `open`、`data`、`finish`。
+ * - tier：unit，真实 `NativeChannel` 与 `CoreChannel`。
+ */
+it('waits for an unopened DATA stream declared in closeDataStreams when CONTROL FIN arrives before its first packet on both NativeChannel and CoreChannel', async () => {
+  const host = generateIdentity('z-host-unopened');
+  const phone = generateIdentity('a-phone-unopened');
+  const peerKeyHex = Buffer.from(phone.transportKey, 'base64url').toString('hex');
+
+  const ctrlInit = Buffer.from(`C${JSON.stringify({ candidates: [], dataReset: true })}\n`, 'utf8');
+  const ctrlBoundary = Buffer.from(`${JSON.stringify({ closeDataStreams: [71, 72] })}\n`, 'utf8');
+  const data71 = Buffer.concat([Buffer.from([0x44]), Buffer.from('STREAM_71_OK')]);
+  const data72 = Buffer.concat([Buffer.from([0x44]), Buffer.from('LATE_FIRST_PACKET_72_OK')]);
+
+  // 1) NativeChannel
+  let step = 0;
+  const engine: NativeEnginePort = {
+    async command<T>(command: Record<string, unknown>) {
+      if (command.op === 'identity') {
+        return { deviceId: host.deviceId, transportKey: host.transportKey, udpPort: null, features: [] } as T;
+      }
+      if (command.op === 'openStream') return 1 as T;
+      if (command.op === 'write') return Buffer.from(command.data as string, 'base64url').length as T;
+      if (command.op === 'poll') {
+        let events: Array<{ kind: string; stream: number }> = [];
+        let data: Array<{ stream: number; data: string }> = [];
+        if (step === 1) {
+          step = 2;
+          events = [{ kind: 'open', stream: 70 }, { kind: 'open', stream: 71 }, { kind: 'finish', stream: 71 }];
+          data = [
+            { stream: 70, data: ctrlInit.toString('base64url') },
+            { stream: 71, data: data71.toString('base64url') },
+          ];
+        } else if (step === 3) {
+          // CONTROL declares closeDataStreams=[71, 72] and sends FIN BEFORE stream 72 has even opened!
+          step = 4;
+          data = [{ stream: 70, data: ctrlBoundary.toString('base64url') }];
+          events = [{ kind: 'finish', stream: 70 }];
+        } else if (step === 5) {
+          // Stream 72's VERY FIRST packet (open + data + finish) arrives AFTER CONTROL FIN!
+          step = 6;
+          events = [{ kind: 'open', stream: 72 }, { kind: 'finish', stream: 72 }];
+          data = [{ stream: 72, data: data72.toString('base64url') }];
+        }
+        return {
+          packets: [],
+          connections: [{
+            id: 1,
+            established: true,
+            dead: false,
+            closedByPeer: false,
+            unacked: false,
+            remoteKey: phone.transportKey,
+            path: { link: 0 },
+            events,
+            data,
+            rttUs: 0,
+            sent: 0,
+            received: 0,
+            rotations: 0,
+          }],
+        } as T;
+      }
+      return undefined as T;
+    },
+    async destroy() {},
+  };
+
+  let nativeCh: PeerChannel | null = null;
+  const transport = await NativeTransport.create(engine, {
+    admit: (k) => k === peerKeyHex,
+    onIncoming: (ch) => { nativeCh = ch; },
+    admittedPeers: () => [{ id: peerKeyHex, relayId: phone.deviceId }],
+    relayIdOf: (k) => (k === peerKeyHex ? phone.deviceId : undefined),
+  }, [], true);
+
+  try {
+    await vi.waitFor(() => { expect(nativeCh).not.toBeNull(); });
+    const received: Uint8Array[] = [];
+    let closed = false;
+    nativeCh!.onData((bytes) => received.push(bytes.slice()));
+    nativeCh!.onClose(() => { closed = true; });
+
+    step = 1;
+    transport.wake();
+    await vi.waitFor(() => { expect(Buffer.concat(received).toString('utf8')).toBe('STREAM_71_OK'); });
+
+    step = 3;
+    transport.wake();
+    await vi.waitFor(() => { expect(step).toBe(4); });
+    // Stream 72 hasn't opened yet, so channel MUST remain open waiting for it!
+    expect(closed).toBe(false);
+
+    step = 5;
+    transport.wake();
+    await vi.waitFor(() => {
+      expect(Buffer.concat(received).toString('utf8')).toBe('STREAM_71_OKLATE_FIRST_PACKET_72_OK');
+      expect(closed).toBe(true);
+    });
+  } finally {
+    await transport.close();
+  }
+
+  // 2) WASM CoreChannel
+  const makeFakeSendStream = () => ({
+    id: 1,
+    write() {},
+    finish() {},
+    abandon() { return 0; },
+    onPartialRevoke() {},
+    pendingBytes: 0,
+    coreBufferedBytes: 0,
+    handedOver: true,
+  });
+  const fakeConn = Object.assign(new EventEmitter(), {
+    closed: false,
+    remotePublicKey: Buffer.from(phone.transportKey, 'base64url'),
+    openStream: () => makeFakeSendStream(),
+    peerAddress: () => ({ link: 1 }),
+    stats: () => null,
+    probe() {},
+    measure() {},
+    setPreferRelay() {},
+    close() { fakeConn.closed = true; fakeConn.emit('close'); },
+  });
+  const coreCh = new CoreChannel(
+    fakeConn as unknown as ConstructorParameters<typeof CoreChannel>[0],
+    [],
+    60_000,
+    () => false,
+  );
+  const wasmChunks: Uint8Array[] = [];
+  let wasmClosed = false;
+  coreCh.onData((bytes) => wasmChunks.push(bytes.slice()));
+  coreCh.onClose(() => { wasmClosed = true; });
+
+  const ctrlRecv = Object.assign(new EventEmitter(), { id: 70 });
+  const data71Recv = Object.assign(new EventEmitter(), { id: 71 });
+  fakeConn.emit('stream', ctrlRecv);
+  fakeConn.emit('stream', data71Recv);
+  ctrlRecv.emit('data', ctrlInit);
+  data71Recv.emit('data', data71);
+  data71Recv.emit('end');
+
+  // CONTROL announces closeDataStreams=[71, 72] and ends BEFORE stream 72 opens!
+  ctrlRecv.emit('data', ctrlBoundary);
+  ctrlRecv.emit('end');
+  expect(wasmClosed).toBe(false);
+
+  // Stream 72 opens and delivers its first packet + end AFTER CONTROL FIN -> delivered intact, then closes!
+  const data72Recv = Object.assign(new EventEmitter(), { id: 72 });
+  fakeConn.emit('stream', data72Recv);
+  data72Recv.emit('data', data72);
+  expect(Buffer.concat(wasmChunks).toString('utf8')).toBe('STREAM_71_OKLATE_FIRST_PACKET_72_OK');
+  data72Recv.emit('end');
   expect(wasmClosed).toBe(true);
 });
