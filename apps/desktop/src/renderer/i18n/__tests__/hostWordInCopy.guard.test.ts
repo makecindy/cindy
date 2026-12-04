@@ -156,6 +156,7 @@ const OTHER_MEANINGS: ReadonlyArray<{ meaning: string; entries: Readonly<Record<
         'settings.remoteControl.v2.providers.popover.relayHost',
         'settings.ghosts.forgeOidcInstallConfirm.hostsLabel',
         'scheduler.runs.automationHost.selectedDevice',
+        'remoteDevice.iconEditor.presets.bot',
       ],
     },
   },
