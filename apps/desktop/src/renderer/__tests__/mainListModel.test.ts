@@ -1602,6 +1602,10 @@ describe('properties from fix history', () => {
               rowKeys(dialogueGroupActionSessions(dialogues, { groupAutomation: flags.groupAutomation })),
             );
           }
+          // Flat mode too: only dialogue rows join the dialogue group, even when a project task on
+          // another computer shares the id (found by this property; same id class as 9bf83981380).
+          const dialogueRows = new Set(dialogues.map(sessionRowKey));
+          for (const row of dialogueGroup) expect(dialogueRows.has(sessionRowKey(row))).toBe(true);
 
           const sections = splitEntriesByDevice(entries, ['d1', 'd2'], { sortBy: flags.sortBy });
           expect(rowKeys(sections.flatMap((section) => section.entries.flatMap(getMainListEntrySessions)))).toEqual(
