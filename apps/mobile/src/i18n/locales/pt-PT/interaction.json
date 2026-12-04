@@ -45,6 +45,8 @@
     "exit": "Sair do modo de planeamento"
   },
   "panel": {
+    "recommended": "Recomendado",
+    "recommendedOption": "{{label}} (Recomendado)",
     "questionUnanswered": "Sem resposta",
     "questionWithdrawn": "Já não precisa de resposta",
     "withdrawnDraft": "Esta pergunta já não precisa de resposta.\n{{reason}}\nO rascunho foi guardado e pode ser enviado como complemento.",

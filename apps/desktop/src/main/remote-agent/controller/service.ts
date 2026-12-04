@@ -129,6 +129,8 @@ export interface DeviceAgentServiceDeps {
   backgroundContinuation?(): RemoteExecBackgroundContinuation | null;
   /** 远程执行器上仍会唤醒会话的后台命令有没有(见 StartRemoteAgentDeps.backgroundCommandWork)。 */
   backgroundCommandWork?(sessionId: string, reporterId: string, working: boolean): void;
+  /** 远程插件引擎(ACP)连接释放远端运行实例时清空旧进程遗留的后台活动态。 */
+  onRemotePluginEngineReset?(sessionId: string): void;
   logger: Logger;
 }
 
@@ -833,6 +835,9 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
                 }
               : {}),
           }
+        : {}),
+      ...(deps.onRemotePluginEngineReset
+        ? { onRemotePluginEngineReset: (sid: string) => deps.onRemotePluginEngineReset?.(sid) }
         : {}),
       invoke: poller.invoke,
       poller,

@@ -17,6 +17,8 @@ import {
   humanizeToolToken,
   type ToolUseDescriptor,
 } from './toolUseDescriptor';
+import type { HistoryWorkLine } from './historyWorkLines';
+import { shouldHideToolResult } from './messageNormalize';
 
 export interface WorkActivityMessageLike {
   clientId: string;
@@ -60,6 +62,45 @@ export interface ProjectedThinkingActivity {
 export type ProjectedWorkActivity<
   TMessage extends WorkActivityMessageLike = WorkActivityMessageLike,
 > = ProjectedToolActivity<TMessage> | ProjectedThinkingActivity;
+
+export type WorkStepState = 'running' | 'completed' | 'empty' | 'error';
+
+export interface WorkTimelineNode {
+  state: WorkStepState;
+  /** The current position is independent of the tool's own outcome. */
+  live: boolean;
+  last: boolean;
+}
+
+type WorkStep = ProjectedWorkActivity | HistoryWorkLine;
+
+export function resolveWorkStepState(step: WorkStep, descriptor?: ToolUseDescriptor): WorkStepState {
+  if (step.kind === 'thinking') return 'completed';
+  if (step.status === 'running') return 'running';
+  if ('message' in step) {
+    const toolName = step.message.toolName ?? '';
+    const result = step.toolResult;
+    if (!result?.trim() || shouldHideToolResult(toolName, result)) return 'empty';
+    const tool = descriptor ?? describeToolUse(toolName, step.message.toolInput);
+    return isToolResultFailureLike(tool, result) ? 'error' : 'completed';
+  }
+  if (step.hasError) return 'error';
+  return step.emptyResult ? 'empty' : 'completed';
+}
+
+/** Resolve only the rows actually on screen (latest-N, Host lines, or expanded details).
+ * A fast result stays live until the next step arrives, unless another visible call is in flight. */
+export function projectWorkTimeline(steps: readonly WorkStep[], running: boolean): Map<string, WorkTimelineNode> {
+  const lastId = steps.at(-1)?.key;
+  const liveTailId = running && !steps.some(step => step.kind === 'tool' && step.status === 'running')
+    ? lastId
+    : undefined;
+  return new Map(steps.map(step => {
+    const state = resolveWorkStepState(step);
+    const live = running && (state === 'running' || step.key === liveTailId);
+    return [step.key, { state, live, last: step.key === lastId }];
+  }));
+}
 
 export interface WorkActivityProjection<
   TMessage extends WorkActivityMessageLike = WorkActivityMessageLike,

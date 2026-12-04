@@ -45,6 +45,8 @@
     "exit": "出谋划式"
   },
   "panel": {
+    "recommended": "所荐",
+    "recommendedOption": "{{label}}（所荐）",
     "questionUnanswered": "未答",
     "questionWithdrawn": "无须再答",
     "withdrawnDraft": "此问无须再答。\n{{reason}}\n草稿尚存，可另作补充发送。",

@@ -323,6 +323,8 @@ export interface RecoveryCheckpoint {
 export const HOST_ONLY_AGENT_PREFIX = Symbol('host-only-agent-prefix');
 
 export interface AgentInputQueuedMessage {
+  /** Absolute start deadline of a session delivery, preserved across queue restore. */
+  expiresAtMs?: number;
   /** A recovered direct agent message retains the original turn's lack of account authority. */
   directSessionRecovery?: { permissionMode: string | null; planMode: boolean };
   waitingForRemoteAccount?: true;

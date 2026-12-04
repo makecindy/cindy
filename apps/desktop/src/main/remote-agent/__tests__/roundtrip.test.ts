@@ -1997,6 +1997,56 @@ describe('a plugin engine of another computer', () => {
     },
   );
 
+  // #14745: 经真实反向隧道 /mcp/cindy_exec 验证短视频按引擎能力门控，Antigravity 拿到 MCP resource blob
+  // 且 URI 保持投影后的虚拟路径，非视频引擎收到明确的抽帧提示。
+  it.each([['acp-plugin:_root__cindy-antigravity-acp:agy', true], [ENGINE, false]] as const)(
+    'gates cindy_exec Read video resources for %s through the real reverse tunnel', async (provider, allowsVideo) => {
+      const clipBytes = Buffer.from('00000018667479706d70343200000000', 'hex');
+      fs.writeFileSync(path.join(project, 'demo.mp4'), clipBytes);
+      const { host, started } = createPluginEngineHost({ provider });
+      const handle = await startRemoteAgentSession('acp', {
+        sessionId: 'video-read-task', workingDir: project, model: 'default', providerId: provider,
+      }, makeDeps(host));
+      try {
+        const { url, token } = started[0].tunnel;
+        const agentClip = path.join(started[0].shadowDir, 'demo.mp4');
+        const response = await fetch(`${url}/mcp/cindy_exec`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 2,
+            method: 'tools/call',
+            params: { name: 'Read', arguments: { file_path: agentClip } },
+          }),
+        });
+        const { result } = await response.json() as {
+          result: { isError?: boolean; content: Array<Record<string, unknown>> };
+        };
+        if (allowsVideo) {
+          expect(result.isError).toBeUndefined();
+          const expectedPosix = agentClip.replace(/\\/g, '/');
+          const expectedUri = `file://${expectedPosix.startsWith('/') ? expectedPosix : `/${expectedPosix}`}`;
+          expect(result.content).toEqual([{
+            type: 'resource',
+            resource: {
+              uri: expectedUri,
+              mimeType: 'video/mp4',
+              blob: clipBytes.toString('base64'),
+            },
+          }]);
+          expect(JSON.stringify(result)).not.toContain(project);
+        } else {
+          expect(result.isError).toBe(true);
+          expect(String(result.content[0]?.text ?? '')).toContain('cannot be sent directly');
+        }
+      } finally {
+        await handle.close({ reason: 'navigation' });
+        host.dispose();
+      }
+    },
+  );
+
   it('runs through the engine\'s own entry with files staying here, until the owner closes it', async () => {
     let offered = true;
     const { host, started } = createPluginEngineHost({ offered: () => offered });
