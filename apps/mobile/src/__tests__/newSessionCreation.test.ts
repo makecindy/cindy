@@ -51,6 +51,7 @@ vi.mock('expo-crypto', () => ({
 import {
   completeNewSessionDurableEdit,
   findNewSessionEditDraft,
+  findFailedCreationForEditor,
   appendNewSessionEditComposer,
   dismissNewSessionCreation,
   dismissRecoveredPrecreatedSession,
@@ -876,6 +877,8 @@ describe('newSessionCreation pipeline', () => {
     startNewSessionCreation(makeParams('s1', maker));
     const row = remoteSessionStore.getSessions().find((s) => s.id === 's1');
     expect(row?.pendingLocalCreation).toBe(true);
+    expect(row?.creationPreviewOnly).toBe(true);
+    expect(remoteSessionStore.getHomeSessions().some(s => s.id === 's1')).toBe(false);
     expect(row?.workingDir).toBe('/repo');
     expect(row?.title).toBe('hello world');
     const projection = remoteSessionStore.getInputProjection('s1');
@@ -900,7 +903,10 @@ describe('newSessionCreation pipeline', () => {
     expect(shouldBlockSessionSync('s2')).toBe(false);
     // fresh getSession 失败(makeMaker 默认抛 NOT_FOUND)时权威覆盖没发生,管线
     // 收口前必须主动清 pendingLocalCreation 禁发标(codex P2)。
-    expect(remoteSessionStore.getSessions().find((s) => s.id === 's2')?.pendingLocalCreation).toBe(false);
+    const confirmed = remoteSessionStore.getSessions().find((s) => s.id === 's2');
+    expect(confirmed?.pendingLocalCreation).toBe(false);
+    expect(confirmed?.creationPreviewOnly).not.toBe(true);
+    expect(remoteSessionStore.getHomeSessions().some(s => s.id === 's2')).toBe(true);
     // 没拿到权威行时乐观行仍须标明是普通任务,任务入口才不会在管线收口后切成「正在读取任务」。
     expect(remoteSessionStore.getSessions().find((s) => s.id === 's2')?.source).toBeNull();
     // 入队成功只解禁,标题预览要等到权威标题离开哨兵才让位。
@@ -1239,6 +1245,9 @@ describe('newSessionCreation pipeline', () => {
     const task = getNewSessionCreationTask('s4');
     expect(task?.status).toBe('create-failed');
     expect(shouldBlockSessionSync('s4')).toBe(true);
+    expect(remoteSessionStore.getHomeSessions().some(s => s.id === 's4')).toBe(false);
+    expect(findFailedCreationForEditor('dev-1', task?.draft.workingDir)?.sessionId).toBe('s4');
+    expect(findFailedCreationForEditor('other-device')).toBeUndefined();
     // 重试(同 id 幂等):这次放行。
     maker.createSession.mockImplementation(async (opts: { id?: string }) => ({ sessionId: opts.id }));
     retryNewSessionCreation('s4');
@@ -1259,6 +1268,7 @@ describe('newSessionCreation pipeline', () => {
     expect(remoteSessionStore.getInputProjection('s5').pendingQueue).toHaveLength(0);
     // 会话已建成:同步不再被挡(会话页可正常拉权威数据)。
     expect(shouldBlockSessionSync('s5')).toBe(false);
+    expect(remoteSessionStore.getHomeSessions().some(s => s.id === 's5')).toBe(true);
     // 禁发标同步清除:用户要用 composer 重发回填草稿,不能被 pendingLocalCreation
     // 卡到 load 成功才解禁(codex P2)。
     expect(remoteSessionStore.getSessions().find((s) => s.id === 's5')?.pendingLocalCreation).toBe(false);
