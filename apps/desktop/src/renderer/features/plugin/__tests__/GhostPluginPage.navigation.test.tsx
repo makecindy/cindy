@@ -808,8 +808,9 @@ async function openFromCatalog() {
 }
 
 describe('plugin page return navigation', () => {
-  // Unit: real market detail and installed detail. An installed command plugin needs a setting.
-  it('opens the installed configuration from the market conversation action', async () => {
+  // Unit: the existing market-to-installed jump must also reveal configuration when
+  // both details use the same review ID and the market review tab was selected.
+  it.each(['details', 'reviews'] as const)('opens installed configuration from the market %s tab', async (tab) => {
     const manifest: PluginMarketDetail['manifest'] = {
       ...detail.manifest, command: detail.ghostId, settingsHtml: 'settings.html',
       setup: { requires: [{ anyOf: [{ kind: 'kv', key: 'mode', label: 'Mode' }] }] },
@@ -821,6 +822,10 @@ describe('plugin page return navigation', () => {
       approval: { state: 'approved', revision: 'configuration-test' },
     };
     let ghosts: InstalledGhost[] = [];
+    window.electronAPI.pluginMarket.snapshot = async () => ({
+      items: [marketItemSummary(ghosts.length === 0 ? detail : market)],
+      unavailableReason: null, customSourceNames: [], unavailableCustomSourceNames: [],
+    });
     const changed = new Set<Parameters<typeof window.electronAPI.ghosts.onChanged>[0]>();
     window.electronAPI.ghosts.listSync = () => ({ ghosts });
     window.electronAPI.ghosts.onChanged = callback => { changed.add(callback); return () => { changed.delete(callback); }; };
@@ -843,10 +848,14 @@ describe('plugin page return navigation', () => {
     const action = await screen.findByRole('button', { name: 'settings.ghosts.detail.chatAction' });
     expect(detailRenders).toHaveBeenCalled();
     expect(screen.queryByRole('heading', { name: 'settings.ghosts.detail.configurationTitle' })).toBeNull();
+    const marketReviewTab = screen.getByRole('tab', { name: 'settings.ghosts.reviews.tab' });
+    if (tab === 'reviews') fireEvent.click(marketReviewTab);
     fireEvent.click(action);
     await waitFor(() => expect(confirmDialog).toHaveBeenCalledWith(expect.objectContaining({
       confirmText: 'settings.ghosts.setupGate.configure',
     })));
+    await waitFor(() => expect(marketReviewTab.isConnected).toBe(false));
+    expect(screen.getByRole('tab', { name: 'settings.ghosts.market.details' }).getAttribute('aria-selected')).toBe('true');
     const configuration = await screen.findByRole('heading', { name: 'settings.ghosts.detail.configurationTitle' });
     await waitFor(() => expect(vi.mocked(Element.prototype.scrollIntoView).mock.contexts).toContain(configuration));
   });

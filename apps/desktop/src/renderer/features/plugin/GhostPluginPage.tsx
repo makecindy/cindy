@@ -3,6 +3,7 @@ import { CatalogDeviceScope, type CatalogDeviceControl } from './useCatalogDevic
 import { RemotePluginCatalogSource } from './RemotePluginCatalogSource';
 import { PluginCatalogView } from './PluginCatalogView';
 import { PluginDetailEnableControl } from './PluginDetailHero';
+import { clearPluginReviewLocation } from './PluginReviewPage';
 import { LocalPluginShareView } from './LocalPluginShareView';
 import { useSignInToCindy } from '@/hooks/useSignInToCindy';
 import { rememberContributionIntent, consumeContributionIntent, matchesContributionIntent } from './lib/contributionIntent';
@@ -1474,6 +1475,7 @@ function LocalPluginCatalogSource({
   // 打开插件详情并滚到「配置」区(就绪弹窗的「去配置」动作)。详情视图
   // 可能尚未挂载,滚动排到渲染之后的下一帧;减弱动效时改即时定位。
   const openGhostConfiguration = useCallback((id: string) => {
+    clearPluginReviewLocation(location, navigate);
     marketDetailRequestRef.current += 1;
     setMarketDetail(null);
     setSelectedId(id);
@@ -1485,7 +1487,7 @@ function LocalPluginCatalogSource({
           ?.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' });
       });
     });
-  }, []);
+  }, [location, navigate]);
 
   const handleUseGhost = useCallback(
     async (id: string, displayName: string) => {

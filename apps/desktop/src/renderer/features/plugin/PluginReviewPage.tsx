@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type MouseEventHandler, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useInRouterContext, useLocation, useNavigate } from 'react-router-dom';
+import { useInRouterContext, useLocation, useNavigate, type Location, type NavigateFunction } from 'react-router-dom';
 import { cn } from '@/lib/utils';
 import { PluginReviewsSection } from './PluginReviewsSection';
 
@@ -17,6 +17,14 @@ type ReviewNavigationProps = {
     renderDetails?: (details: ReactNode) => ReactNode;
   }) => ReactNode;
 };
+
+export function clearPluginReviewLocation(location: Location, navigate: NavigateFunction): void {
+  if (!location.state?.pluginReview) return;
+  const state = { ...location.state };
+  delete state.pluginReview;
+  const { pathname, search, hash } = location;
+  void navigate({ pathname, search, hash }, { replace: true, state, preventScrollReset: true });
+}
 
 export function PluginDetailReviewNavigation(props: ReviewNavigationProps) {
   const routed = useInRouterContext();
@@ -94,11 +102,7 @@ function RoutedReviewNavigation({ pluginId, name, installedVersion, onChanged, c
     void navigate(-1);
   }
   function leaveDetail(onBack: () => void) {
-    if (showingReviews) {
-      const state = { ...location.state };
-      delete state.pluginReview;
-      void navigate(currentUrl, { replace: true, state, preventScrollReset: true });
-    }
+    if (showingReviews) clearPluginReviewLocation(location, navigate);
     onBack();
   }
   const openReviews: MouseEventHandler<HTMLButtonElement> = event => open(event.currentTarget);
