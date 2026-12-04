@@ -252,9 +252,11 @@ describe('GhostInstallConsentHost', () => {
     const localInstall = vi.fn();
     const invoke = vi.fn(async (_device: string, _channel: string, args: Array<{ actionId: string; input: Record<string, unknown> }>) => {
       const [{ actionId, input }] = args;
+      if (actionId === 'management:ui-consent') throw new Error('[UNSUPPORTED_CAPABILITY] Page consent unavailable');
       if (actionId === 'management:begin') {
         operationId = input.operationId as string;
         expect(input).toMatchObject({ pluginId: 'board', expectedReleaseId: 'release', kind: 'install' });
+        expect(input).not.toHaveProperty('uiConsentVersion');
         return { result: { operationId, phase: 'confirmation', consent: { requestId: 'on-host', initiator: 'user', origin: 'market',
           facts: { kind: 'install', ghostId: 'board', name: 'Board', version: '1', permissions: [] } } } };
       }
@@ -270,7 +272,7 @@ describe('GhostInstallConsentHost', () => {
       }} />);
       fireEvent.click(screen.getByRole('button', { name: 'chat.pluginRecommendation.install:{"name":"Board"}' }));
       await screen.findByText('chat.pluginRecommendation.installed');
-      expect(invoke.mock.calls.map(([device]) => device)).toEqual(['task-host', 'task-host']);
+      expect(invoke.mock.calls.map(([device]) => device)).toEqual(['task-host', 'task-host', 'task-host']);
       expect(mocks.confirm).toHaveBeenCalledOnce();
       expect(localInstall).not.toHaveBeenCalled();
     } finally {
@@ -290,6 +292,7 @@ describe('GhostInstallConsentHost', () => {
     }));
     const invoke = vi.fn(async (_device: string, _channel: string, args: Array<{ actionId: string; input: Record<string, unknown> }>) => {
       const [{ actionId, input }] = args;
+      if (actionId === 'management:ui-consent') return { result: { version: 1 } };
       const { operationId } = input;
       if (actionId === 'management:begin') return { result: { operationId, phase: 'confirmation', consent: {
         requestId: 'on-host', initiator: 'user', origin: 'market',
@@ -312,17 +315,40 @@ describe('GhostInstallConsentHost', () => {
       await act(async () => view.rerender(task('second', 'notes', 'Notes')));
       expect(screen.queryByText('Board')).toBeNull();
       expect(screen.getByText('Notes')).toBeTruthy();
-      expect(invoke.mock.calls.map(([, , [request]]) => request.actionId)).toEqual(['management:begin']);
+      expect(invoke.mock.calls.map(([, , [request]]) => request.actionId)).toEqual(['management:ui-consent', 'management:begin']);
 
       await act(async () => {
         if (action === 'answer') approve?.(true);
         else view.unmount();
       });
-      const operationId = invoke.mock.calls[0][2][0].input.operationId;
-      expect(invoke.mock.calls.map(([, , [request]]) => request.actionId)).toEqual(['management:begin', `management:${action}`]);
-      expect(invoke.mock.calls[1][0]).toBe('task-host');
-      expect(invoke.mock.calls[1][2][0].input).toEqual(action === 'answer'
+      const operationId = invoke.mock.calls[1][2][0].input.operationId;
+      expect(invoke.mock.calls.map(([, , [request]]) => request.actionId)).toEqual(['management:ui-consent', 'management:begin', `management:${action}`]);
+      expect(invoke.mock.calls[2][0]).toBe('task-host');
+      expect(invoke.mock.calls[2][2][0].input).toEqual(action === 'answer'
         ? { operationId, requestId: 'on-host', confirmed: true } : { operationId });
+    } finally {
+      cleanup();
+      setDataOwnerGeneration(null);
+    }
+  });
+
+  // The new pre-install read must not start a write after the task is closed.
+  it('ignores page consent capability returned after the task is closed', async () => {
+    let reply: ((value: unknown) => void) | undefined;
+    const invoke = vi.fn((_device: string, _channel: string, _args: Array<{ actionId: string }>) =>
+      new Promise<unknown>(resolve => { reply = resolve; }));
+    Object.assign(window.electronAPI, { deviceLink: { invoke } });
+    setDataOwnerGeneration('local');
+    try {
+      const view = render(<RemoteTaskRecommendations batch={{
+        taskId: 'task', messageClientId: 'first', items: [{ name: 'Board', pluginId: 'board', releaseId: 'release' }],
+      }} />);
+      fireEvent.click(screen.getByRole('button', { name: 'chat.pluginRecommendation.install:{"name":"Board"}' }));
+      expect(invoke.mock.calls[0]?.[2][0].actionId).toBe('management:ui-consent');
+      view.unmount();
+      await act(async () => reply?.({ result: { version: 1, uiCapabilityApproval: true } }));
+      expect(invoke).toHaveBeenCalledOnce();
+      expect(mocks.confirm).not.toHaveBeenCalled();
     } finally {
       cleanup();
       setDataOwnerGeneration(null);

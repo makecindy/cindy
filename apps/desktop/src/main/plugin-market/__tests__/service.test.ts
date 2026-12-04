@@ -1,5 +1,6 @@
 import { MarketSourceStore } from '../sources/store';
 import { compareCindyVersions, getPluginToolUi, parsePluginResolveRequest, pluginHasToolUi, pluginToolVisible } from '@cindy/plugin-protocol';
+import type { RemoteActionInvokeRequest } from '@cindy/device-link';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -14,6 +15,8 @@ import { assertGhostInstallConsent, confirmedUiCapability, type GhostInstallCons
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity.js';
 import { emptyPluginInstanceRegistry } from '../../cindy-brain/pluginInstanceRegistry.js';
 import { trackPluginEngineSession } from '../../cindy-brain/pluginHarnesses.js';
+import { installRemoteTaskPluginRecommendation } from '../../../renderer/components/chat/remoteTaskPluginRecommendation.js';
+import type { GhostInstallConsentRequest } from '../../../shared/ghostInstallConsent.js';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -8236,6 +8239,62 @@ describe('server default UI approval receipts', () => {
       expect(h.read()!.uiCapabilityApproved).toBe(answer === 'confirmed' ? true : undefined);
     }
     expect(prompt).toHaveBeenCalledOnce();
+  });
+
+  // #15138 / 4793776383, unit: task-card installs must carry the device's page
+  // consent capability through the real Host transaction to the package receipt.
+  // Manual market tests do not cover this recommendation entry or old targets.
+  it.each(['confirmed', 'declined', 'legacy', 'no-pages'] as const)('records task recommendation page approval: %s', async outcome => {
+    const h = await setup({ defaultInstall: false, ...(outcome === 'no-pages' ? { historicalMcpApps: null } : {}) });
+    const current = () => () => true;
+    const host = new RemotePluginManagement({
+      list: () => h.manager.list(), capture: current, captureReceipt: current,
+      setEnabled: async () => {}, uninstall: async () => {},
+      market: {
+        snapshot: () => h.service.snapshot({ discoveryOnly: true }),
+        detail: id => h.service.detail(id),
+        install: (id, options, prompt, assertCurrent, assertScope) =>
+          h.service.install(id, options, { consent: { prompt, initiator: 'user' }, assertCurrent, assertScope }),
+      },
+      ...(outcome === 'legacy' ? {} : { ui: { approve: async () => false, defer: () => {}, suppressed: () => false } }),
+    });
+    const invoke = vi.fn(async (_device: string, _channel: string, [request]: [RemoteActionInvokeRequest]) => {
+      const response = await host.invoke('fixture-controller', request);
+      const receipt = response.result as PluginManagementReceipt;
+      const ready = receipt.phase === 'running' ? await vi.waitFor(async () => {
+        const next = await host.invoke('fixture-controller', { ...request,
+          actionId: 'management:operation', input: { operationId: receipt.operationId } });
+        expect((next.result as PluginManagementReceipt).phase).not.toBe('running');
+        return next;
+      }) : response;
+      // Device Link serializes the payload before the renderer receives it.
+      return JSON.parse(JSON.stringify(ready));
+    });
+    vi.stubGlobal('window', { electronAPI: { deviceLink: { invoke } } });
+    try {
+      const confirm = vi.fn(async ({ facts }: GhostInstallConsentRequest) => {
+        if (facts.kind !== 'install') throw new Error('Expected first install');
+        expect(facts.permissions.some(item => item.key === 'ui:pages')).toBe(outcome !== 'no-pages');
+        return outcome !== 'declined';
+      });
+      const { id, name, currentRelease } = h.item;
+      const install = installRemoteTaskPluginRecommendation('task-host', { pluginId: id, name, releaseId: currentRelease.id },
+        confirm, new AbortController().signal);
+      if (outcome === 'declined') {
+        await expect(install).rejects.toThrow('[MUTATION_CANCELLED]');
+        expect(h.manager.list()).toEqual([]);
+      } else {
+        await install;
+        expect(h.read()!.uiCapabilityApproved).toBe(outcome === 'confirmed' ? true : undefined);
+      }
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(invoke.mock.calls.map(([, , [request]]) => request.actionId)).toEqual([
+        'management:ui-consent', 'management:begin', 'management:answer',
+      ]);
+      expect(invoke.mock.calls[1][2][0].input?.uiConsentVersion).toBe(outcome === 'legacy' ? undefined : 1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('reconsiders a held permission update when the server starts default delivery', async () => {

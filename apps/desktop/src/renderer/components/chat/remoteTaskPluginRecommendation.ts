@@ -2,6 +2,7 @@ import { isValidPluginResourceId } from '@cindy/plugin-protocol';
 import { invokePluginManagement, parsePluginManagementReceipt } from '@/features/plugin/remotePluginManagementClient';
 import type { GhostInstallConsentRequest } from '../../../shared/ghostInstallConsent';
 import type { TaskPluginRecommendation, TaskPluginRecommendationBatch } from '../../../shared/pluginMarket';
+import type { PluginUiConsentSnapshot } from '../../../shared/pluginUiConsent';
 
 export async function readRemoteTaskPluginRecommendation(deviceId: string, taskId: string): Promise<TaskPluginRecommendationBatch | null> {
   const value = await invokePluginManagement(deviceId, 'task-recommendations', { taskId }) as Partial<TaskPluginRecommendationBatch> | null;
@@ -27,17 +28,22 @@ export async function installRemoteTaskPluginRecommendation(
     invokePluginManagement(deviceId, action, { operationId, ...input });
   const deadline = AbortSignal.timeout(15 * 60_000);
   const current = AbortSignal.any([signal, deadline]);
-  let terminal = false;
+  let needsCancel = false;
   try {
     current.throwIfAborted();
+    // A target that cannot advertise page consent can still use ordinary install.
+    const pageConsent = await invokePluginManagement(deviceId, 'ui-consent').catch(() => null) as PluginUiConsentSnapshot | null;
+    current.throwIfAborted();
+    needsCancel = true;
     const begin = await invoke('begin', {
       kind: 'install', pluginId: item.pluginId, expectedReleaseId: item.releaseId,
+      ...(pageConsent?.version === 1 && pageConsent.uiCapabilityApproval === true ? { uiConsentVersion: 1 } : {}),
     });
     let next = parsePluginManagementReceipt(begin, operationId);
     while (!current.aborted) {
-      if (next.phase === 'succeeded') { terminal = true; return; }
+      if (next.phase === 'succeeded') return;
       if (next.phase === 'failed' || next.phase === 'cancelled') {
-        terminal = true;
+        needsCancel = false;
         const code = next.phase === 'cancelled' ? 'MUTATION_CANCELLED' : next.errorCode ?? 'INTERNAL';
         throw new Error(`[${code}] Plugin installation ended`);
       }
@@ -56,7 +62,7 @@ export async function installRemoteTaskPluginRecommendation(
     }
     throw new Error('[PRECONDITION_FAILED] Plugin installation receipt expired');
   } catch (error) {
-    if (!terminal) {
+    if (needsCancel) {
       // The begin may already have reached the task computer. Never start it a
       // second time or let a late response target the next displayed device.
       void invoke('cancel').catch(() => undefined);
