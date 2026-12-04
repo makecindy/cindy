@@ -178,16 +178,16 @@ export function createChatReplyImagePreparer(ports: {
       const imported = await ports.materializeTaskImageTextResult(sessionId, imageMarkdown);
       assertCurrent();
       if (imported.failures.length || hasLocalTaskImages(imported.text)) throw new Error('ATTACHMENT_UNAVAILABLE');
-      const originalByImportUrl = new Map<string, string>();
+      const originalsByImportUrl = new Map<string, string[]>();
       for (const ref of originalImages) {
         const importUrl = relativeSources.get(ref.url) ?? ref.url;
-        originalByImportUrl.set(importUrl, ref.url);
+        const originals = originalsByImportUrl.get(importUrl);
+        if (originals) originals.push(ref.url);
+        else originalsByImportUrl.set(importUrl, [ref.url]);
       }
       for (const [importUrl, mediaUrl] of imported.replacements) {
-        const original = originalByImportUrl.get(importUrl);
-        if (original) {
+        for (const original of originalsByImportUrl.get(importUrl) ?? [])
           replacements.set(original, mediaUrl);
-        }
       }
       text = rewriteTaskImageReferences(text, replacements);
     }

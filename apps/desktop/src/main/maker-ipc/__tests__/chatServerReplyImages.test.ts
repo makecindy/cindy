@@ -65,6 +65,16 @@ describe('generated reply image attachments', () => {
     expect(f.materialize).not.toHaveBeenCalled();
     expect(f.stat).not.toHaveBeenCalled();
   });
+  it('maps one imported file back to every original image alias', async () => {
+    const workingDir = path.resolve('fixture', 'workdir');
+    mockGroupSession(workingDir);
+    const importImage = vi.fn().mockResolvedValue(url);
+    f.materialize.mockImplementation(async (_session, text) => materializeTaskImageMarkdown(text, { importImage }));
+    const result = await prepareChatReplyImages('![a](plot.png) ![b](./plot.png)', 'lane', vi.fn());
+    expect(importImage).toHaveBeenCalledExactlyOnceWith(path.join(workingDir, 'plot.png'));
+    expect(result.text).toBe('a b');
+    expect(result.attachments).toHaveLength(1);
+  });
   it('leaves relative images unchanged outside group replies', async () => {
     f.db.select = vi.fn(() => ({
       from: () => ({ where: () => ({ limit: async () => [{ role: 'personal', routeKey: 'personal' }] }) }),
