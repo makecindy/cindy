@@ -4303,26 +4303,33 @@ describe('统一面板 · 合并行与 wire id', () => {
   it.each([
     { providerId: 'openai', modelName: 'GPT-5.6', accountField: 'openAiAccount', named: false },
     { providerId: 'openai', modelName: 'GPT-5.6', accountField: 'openAiAccount', named: true },
+    { providerId: 'openai', modelName: 'GPT-5.6', accountField: 'openAiAccount', named: false, customName: true },
     { providerId: 'anthropic', modelName: 'Opus 5', accountField: 'subscriptionAccount', named: false },
     { providerId: 'anthropic', modelName: 'Opus 5', accountField: 'subscriptionAccount', named: true },
-  ])('全部和收藏显示识别出的账号，不重复已有账号名：$providerId / $named', async ({ providerId, modelName, accountField, named }) => {
+  ])('显示识别出的账号，保留手动改的连接名且不重复已有账号名：$providerId / $named / $customName', async ({ providerId, modelName, accountField, named, customName }) => {
     const original = providersRef.providers;
     const identity = 'recognized@example.test';
+    const connectionName = customName ? 'OpenAI · team@example.test' : '工作账号';
+    const expected = `${connectionName} · ${identity}`;
     providersRef.providers = original.map((value) => {
       const provider = value as Record<string, unknown>;
       return provider.id === providerId ? {
         ...provider,
-        name: named ? `工作账号 · ${identity}` : '工作账号',
+        name: named ? expected : connectionName,
+        ...(customName ? { customName } : {}),
         [accountField]: { source: 'oauth', identity },
       } : provider;
     });
     try {
       renderPanel();
       await act(async () => {});
-      expect(rowFor(modelName).querySelector('[data-model-source-details]')?.textContent).toBe(`工作账号 · ${identity}`);
+      expect(rowFor(modelName).querySelector('[data-model-source-details]')?.textContent).toBe(expected);
+      if (customName) {
+        expect(document.querySelector(`[data-rail-item="provider:${providerId}"]`)?.getAttribute('aria-label')).toBe(expected);
+      }
       fireEvent.click(within(rowFor(modelName)).getByRole('button', { name: '存为收藏' }));
       fireEvent.click(document.querySelector('[data-picker-sub-tab=":favorites"]')!);
-      expect(rowFor(modelName).querySelector('[data-model-source-details]')?.textContent).toBe(`工作账号 · ${identity}`);
+      expect(rowFor(modelName).querySelector('[data-model-source-details]')?.textContent).toBe(expected);
     } finally {
       providersRef.providers = original;
     }

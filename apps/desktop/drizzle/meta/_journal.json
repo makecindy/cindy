@@ -1223,8 +1223,15 @@
     {
       "idx": 174,
       "version": "6",
+      "when": 1796401753648,
+      "tag": "0174_spicy_secret_warriors",
+      "breakpoints": true
+    },
+    {
+      "idx": 175,
+      "version": "6",
       "when": 1796390229210,
-      "tag": "0174_schedule_resident_lifecycle",
+      "tag": "0175_schedule_resident_lifecycle",
       "breakpoints": true
     }
   ]

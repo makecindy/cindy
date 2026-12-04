@@ -173,6 +173,7 @@ export interface FeishuBotLaneScope {
 }
 
 export interface FeishuBotMcpHostDeps {
+  interactiveCard?(input: import('./feishuCardTool.js').FeishuCardToolInput, session: FeishuBotHostSession): Promise<unknown>;
   /**
    * 读取当前 session 的飞书逐轮作用域;非飞书轮次 / 轮次已结束返回 null。宿主实现
    * 用 `session.sessionId` + `sessionInstanceId` 查租约(旧实例借不到新实例权限)。
@@ -348,6 +349,18 @@ export interface DedicatedScheduleSessionRequest {
   useWorktree?: boolean | 'auto';
   workingDir?: string;
   baseRef?: string;
+  /** Optional Smart Routing model group from `schedule_create.modelGroup` to resolve and bind onto the dedicated session. */
+  modelGroup?: string;
+  /** Optional schedule-level fallback route & context when provisioning a dedicated session with `modelGroup`. */
+  modelRoute?: {
+    agentKind?: 'claude-code' | 'codex' | 'pi' | 'acp';
+    model?: string;
+    providerId?: string;
+    effort?: string;
+    fastMode?: boolean | 'ultrafast';
+    agentDeviceId?: string;
+    localOnly?: boolean;
+  };
 }
 
 export interface ProvisionedDedicatedScheduleSession {
