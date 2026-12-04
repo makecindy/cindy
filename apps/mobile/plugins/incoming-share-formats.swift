@@ -2,13 +2,16 @@
   // Unknown exportable types use their original bytes; new formats normally need
   // no special handler. Add an adapter only when its representation needs decoding.
   private func parseProvider(_ provider: NSItemProvider) async -> SharePayload? {
+    var isSafariPreprocessingEnvelope = false
     if provider.hasItemConformingToTypeIdentifier(UTType.propertyList.identifier),
        let value = await loadShareItem(provider, identifier: UTType.propertyList.identifier) as? [String: Any],
-       let page = value[NSExtensionJavaScriptPreprocessingResultsKey] as? [String: Any],
-       let url = page["url"] as? String {
-      let text = [page["title"] as? String, url, page["selection"] as? String]
-        .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n\n")
-      return SharePayload(type: .text, value: text, mimeType: "text/plain", metadata: nil)
+       let page = value[NSExtensionJavaScriptPreprocessingResultsKey] as? [String: Any] {
+      isSafariPreprocessingEnvelope = true
+      if let url = page["url"] as? String, !url.isEmpty {
+        let text = [page["title"] as? String, url, page["selection"] as? String]
+          .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n\n")
+        return SharePayload(type: .text, value: text, mimeType: "text/plain", metadata: nil)
+      }
     }
     if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
       if let file = await loadSharePayload(provider, identifier: UTType.fileURL.identifier) { return file }
@@ -29,8 +32,19 @@
       if let file = await loadShareFile(provider, format: format, kind: kind) { return file }
     }
     // Concrete exports (including ordinary property lists) win over previews.
-    // Only the positively identified Safari envelope above is composer text.
-    if let file = await loadShareFile(provider, format: .data, kind: .file, excludePlainText: true, excludeImages: true) { return file }
+    // Exclude Safari preprocessing envelopes (even if URL was empty) and rich-text
+    // previews when the provider also carries a web URL or plain-text representation.
+    let hasURLOrPlainText = provider.hasItemConformingToTypeIdentifier(UTType.url.identifier)
+      || provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier)
+    if let file = await loadShareFile(
+      provider,
+      format: .data,
+      kind: .file,
+      excludePlainText: true,
+      excludeImages: true,
+      excludeRichTextPreviews: hasURLOrPlainText,
+      excludePropertyLists: isSafariPreprocessingEnvelope
+    ) { return file }
     // Concrete image files are primary exports; only abstract public.image
     // remains behind a source URL, where it commonly represents a thumbnail.
     if let image = await loadShareFile(provider, format: .image, kind: .image, includeAbstract: false) { return image }
@@ -106,9 +120,20 @@
       }
     }
     // PDF, Office, archives, vCard, calendar, HTML/RTF, models and custom exports.
-    if let file = await loadShareFile(provider, format: .data, kind: .file) { return file }
+    if let file = await loadShareFile(provider, format: .data, kind: .file, excludePropertyLists: isSafariPreprocessingEnvelope) { return file }
     NSLog("[CindyShare] unhandled provider types=%@", provider.registeredTypeIdentifiers.joined(separator: ","))
     return nil
+  }
+
+  /// Providers that expose no standard exportable representation (e.g. private link-preview
+  /// metadata attached alongside a real URL/image) should be ignored rather than aborting
+  /// the entire share. Any failure on an exportable provider still rolls back all items.
+  nonisolated private func isAuxiliaryUnsupportedProvider(_ provider: NSItemProvider) -> Bool {
+    let exportable: [UTType] = [.data, .url, .text, .directory, .propertyList]
+    return !provider.registeredTypeIdentifiers.contains { identifier in
+      guard let type = UTType(identifier) else { return false }
+      return exportable.contains { type.conforms(to: $0) }
+    }
   }
 
   private func loadShareItem(_ provider: NSItemProvider, identifier: String) async -> NSSecureCoding? {
@@ -127,16 +152,19 @@
     }
   }
 
-  private func loadShareFile(_ provider: NSItemProvider, format: UTType, kind: ShareType, excludePlainText: Bool = false, excludeImages: Bool = false, includeAbstract: Bool = true) async -> SharePayload? {
+  private func loadShareFile(_ provider: NSItemProvider, format: UTType, kind: ShareType, excludePlainText: Bool = false, excludeImages: Bool = false, includeAbstract: Bool = true, excludeRichTextPreviews: Bool = false, excludePropertyLists: Bool = false) async -> SharePayload? {
     // These exact representations are text previews. Concrete subtypes such as
     // Markdown and source code also conform to plainText, but remain files.
     let textPreviews = [UTType.plainText, .utf8PlainText, .utf16PlainText, .utf16ExternalPlainText]
       .map(\.identifier)
+    let richTextPreviews = [UTType.rtf.identifier, UTType.html.identifier, UTType.flatRTFD.identifier, "public.xhtml"]
     let identifiers = provider.registeredTypeIdentifiers.filter {
       let type = UTType($0)
       return type?.conforms(to: format) == true && type?.conforms(to: .url) != true
         && (includeAbstract || $0 != format.identifier)
         && (!excludePlainText || !textPreviews.contains($0))
+        && (!excludeRichTextPreviews || !richTextPreviews.contains($0))
+        && (!excludePropertyLists || type?.conforms(to: .propertyList) != true)
         && (!excludeImages || ($0 != UTType.data.identifier && type?.conforms(to: .image) != true))
     }
     for identifier in identifiers {

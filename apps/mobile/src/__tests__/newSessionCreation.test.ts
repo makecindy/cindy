@@ -2074,4 +2074,194 @@ describe('newSessionCreation pipeline', () => {
       expect(remoteAgentMaker.createSession.mock.calls[0]?.[0]?.deferRuntimeStart).toBeUndefined();
     });
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：经 startNewSessionCreation + retryNewSessionCreation 验证 resolveModelRoute
+  //   在 openLink/subscribe 之后、confirmUnauthenticated/revalidateDraftAfterAuth/createSession 之前运行，
+  //   应用选路后的草稿与回调，且 create-failed 重试时不重复选路。
+  // - Bug／规则依据：把模型组/合并供应商选路从导航前移入后台管线，消除新建页冷链选路阻塞，同时保持
+  //   鉴权终检、createSession 和 onSessionCreated 使用最终路由且重试幂等。
+  // - 现有覆盖缺口：原有单测未覆盖 resolveModelRoute 阶段顺序、参数替换与重试复用。
+  // - 最小失败输入：1) 带 resolveModelRoute 的新建流程切换 agentKind/providerId/model；2) 首次 createSession
+  //   失败后调用 retryNewSessionCreation。
+  // - tier：unit（进程内 fake，毫秒级）。
+  describe('deferred model route resolution inside creation pipeline', () => {
+    it('keeps the routed model and the original workspace in a durable draft after create fails', async () => {
+      const bytes = new Map<string, string>();
+      const outbox = createDurableOutbox({
+        getAllKeys: async () => [...bytes.keys()],
+        getItem: async key => bytes.get(key) ?? null,
+        setItem: async (key, value) => { bytes.set(key, value); },
+        removeItem: async key => { bytes.delete(key); },
+      });
+      const original = recoveryOutboxRecord('s1');
+      const savedDraft = { ...DRAFT, workingDir: '/original', agentDeviceId: 'old-agent' };
+      const record = { ...original, accountId: getMobileAuthOwner().accountKey,
+        state: 'queued' as const, creation: { ...original.creation!, draft: savedDraft } };
+      await outbox.activate(record.accountId);
+      await outbox.add(record);
+      editOutbox.records.mockImplementation(() => [...outbox.getSnapshot()]);
+      editOutbox.update.mockImplementation(async (entry, patch) => { await outbox.update(entry, patch); });
+      const routedDraft: NewSessionDraft = { ...DRAFT, workingDir: '/runtime', agentKind: 'codex',
+        model: 'routed-model', providerId: 'routed-provider', effort: 'high' };
+      const maker = makeMaker({ createSession: vi.fn(async () => {
+        expect(outbox.getSnapshot()[0].creation?.draft.model).toBe('routed-model');
+        throw new Error('[MODEL_UNAVAILABLE] unavailable');
+      }) });
+      startNewSessionCreation(makeParams('s1', maker, { firstMessageClientId: record.item.clientId,
+        resolveModelRoute: async () => ({ draft: routedDraft }) }));
+      await flushPipeline();
+      const onReady = vi.fn();
+      await returnNewSessionToEdit({ sessionId: 's1', deviceId: 'dev-1', isCurrent: () => true, onReady });
+      expect(onReady).toHaveBeenCalledWith({ deviceId: 'dev-1', deviceName: 'Mac', recoverySessionId: 's1' });
+      expect(outbox.getSnapshot()[0].creation).toMatchObject({ editReady: true, draft: {
+        workingDir: '/original', firstMessage: savedDraft.firstMessage, agentKind: 'codex',
+        providerId: 'routed-provider', model: 'routed-model', effort: 'high',
+      } });
+      expect(outbox.getSnapshot()[0].creation?.draft.agentDeviceId).toBeUndefined();
+      expect(getNewSessionCreationTask('s1')?.error).toBe('[MODEL_UNAVAILABLE] unavailable');
+    });
+
+    it('resolves model route after openLink and before auth/create, and reuses the routed draft on retry', async () => {
+      const order: string[] = [];
+      let failCreateOnce = true;
+      const maker = makeMaker({
+        createSession: vi.fn(async (opts: Record<string, unknown>) => {
+          order.push(`create:${String(opts.agentKind)}:${String(opts.providerId)}:${String(opts.model)}`);
+          if (failCreateOnce) {
+            failCreateOnce = false;
+            throw new Error('INVALID_PARAMS: temporary create failure');
+          }
+          return { sessionId: String(opts.id), workingDir: '/repo' };
+        }),
+      });
+      const routedDraft: NewSessionDraft = {
+        ...DRAFT,
+        agentKind: 'codex',
+        providerId: 'openai-official',
+        model: 'gpt-5.4',
+        effort: 'high',
+      };
+      const routedConfirm = vi.fn(async () => {
+        order.push('routedConfirm');
+        return { unauthenticated: false, fresh: { providers: [] } };
+      });
+      const routedRevalidate = vi.fn(async () => {
+        order.push('routedRevalidate');
+        return null;
+      });
+      const routedOnCreated = vi.fn(async (id: string) => {
+        order.push(`routedOnCreated:${id}`);
+      });
+      const baseConfirm = vi.fn(async () => {
+        order.push('baseConfirm');
+        return { unauthenticated: false, fresh: null };
+      });
+      const resolveModelRoute = vi.fn(async (baseDraft: NewSessionDraft) => {
+        order.push(`resolveRoute:${baseDraft.agentKind}`);
+        return {
+          draft: routedDraft,
+          confirmUnauthenticated: routedConfirm,
+          revalidateDraftAfterAuth: routedRevalidate,
+          authGateHint: 'codex-auth-hint',
+          onSessionCreated: routedOnCreated,
+        };
+      });
+      const params = makeParams('deferred-route-1', maker, {
+        confirmUnauthenticated: baseConfirm,
+        resolveModelRoute,
+      });
+      const origOpenLink = params.transport.openLink;
+      params.transport.openLink = vi.fn(async (deviceId: string) => {
+        order.push('openLink');
+        return origOpenLink(deviceId);
+      });
+      startNewSessionCreation(params);
+      await flushPipeline();
+
+      expect(getNewSessionCreationTask('deferred-route-1')?.status).toBe('create-failed');
+      expect(baseConfirm).not.toHaveBeenCalled();
+      expect(resolveModelRoute).toHaveBeenCalledTimes(1);
+      expect(order).toEqual([
+        'openLink',
+        'resolveRoute:claude-code',
+        'routedConfirm',
+        'routedRevalidate',
+        'create:codex:openai-official:gpt-5.4',
+      ]);
+
+      // Retry should reuse the resolved route without calling resolveModelRoute again.
+      retryNewSessionCreation('deferred-route-1');
+      await flushPipeline();
+
+      expect(getNewSessionCreationTask('deferred-route-1')).toBeNull();
+      expect(resolveModelRoute).toHaveBeenCalledTimes(1);
+      expect(routedOnCreated).toHaveBeenCalledWith('deferred-route-1');
+      expect(maker.input.enqueue).toHaveBeenCalledTimes(1);
+      expect(order.slice(5)).toEqual([
+        'openLink',
+        'routedConfirm',
+        'routedRevalidate',
+        'create:codex:openai-official:gpt-5.4',
+        'routedOnCreated:deferred-route-1',
+      ]);
+    });
+
+    it('writes routed fields back to remoteSessionStore when getSession fails and retries null transient route resolution', async () => {
+      let failCreateOnce = true;
+      let routeCalls = 0;
+      const maker = makeMaker({
+        createSession: vi.fn(async (opts: Record<string, unknown>) => {
+          if (failCreateOnce) {
+            failCreateOnce = false;
+            throw new Error('INVALID_PARAMS: transient failure during route outage');
+          }
+          return { sessionId: String(opts.id), workingDir: '/repo' };
+        }),
+        getSession: vi.fn(async () => {
+          throw new Error('timeout reading authoritative session');
+        }),
+      });
+      const routedDraft: NewSessionDraft = {
+        ...DRAFT,
+        agentKind: 'codex',
+        providerId: 'openai-official',
+        model: 'gpt-5.4',
+        effort: 'high',
+      };
+      const routedOnCreated = vi.fn(async () => undefined);
+      const resolveModelRoute = vi.fn(async () => {
+        routeCalls += 1;
+        // First attempt simulates resolveHostModelGroup returning null on link blip.
+        if (routeCalls === 1) return null;
+        return {
+          draft: routedDraft,
+          confirmUnauthenticated: async () => ({ unauthenticated: false, fresh: null }),
+          revalidateDraftAfterAuth: async () => null,
+          onSessionCreated: routedOnCreated,
+        };
+      });
+      const params = makeParams('deferred-route-fallback', maker, {
+        resolveModelRoute,
+      });
+      startNewSessionCreation(params);
+      await flushPipeline();
+
+      expect(getNewSessionCreationTask('deferred-route-fallback')?.status).toBe('create-failed');
+      expect(resolveModelRoute).toHaveBeenCalledTimes(1);
+
+      retryNewSessionCreation('deferred-route-fallback');
+      await flushPipeline();
+
+      expect(getNewSessionCreationTask('deferred-route-fallback')).toBeNull();
+      expect(resolveModelRoute).toHaveBeenCalledTimes(2);
+      expect(routedOnCreated).toHaveBeenCalledWith('deferred-route-fallback');
+      const stored = remoteSessionStore.getSessions().find((s) => s.id === 'deferred-route-fallback');
+      expect(stored).toMatchObject({
+        agentKind: 'codex',
+        providerId: 'openai-official',
+        model: 'gpt-5.4',
+      });
+    });
+  });
 });

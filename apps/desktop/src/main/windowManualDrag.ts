@@ -6,8 +6,8 @@
  * "既能拖窗、又能响应双击"的元素(如会话标题文字)无法用原生拖拽区实现。
  * 解法:元素标 no-drag 保留 DOM 事件,renderer 检测到按住移动后通过 IPC 请求
  * 本控制器接管——用光标屏幕坐标驱动 win.setBounds() 跟随,直到 renderer
- * 发 stop(pointerup / pointercancel)。Windows 优先由原生 bridge 在物理坐标下
- * 使用 SWP_NOSIZE 移窗,避免分数 DPI 下宽高反复取整。
+ * 发 stop(pointerup / pointercancel)。Windows 优先交给系统移动循环，以保留
+ * Snap 和原生取消行为；系统接管后不再用定时器写窗口位置或大小。
  *
  * 逻辑:start 时记录"光标 → 窗口原点"的偏移,之后按固定间隔把窗口移动到
  * (cursor - offset)。窗口 y 以光标所在显示器的 workArea.y 为上限 clamp,
@@ -61,7 +61,7 @@ export class WindowManualDragController {
     private readonly screen: ScreenLike,
     private readonly intervalMs: number = FOLLOW_INTERVAL_MS,
     private readonly maxDurationMs: number = MAX_DRAG_DURATION_MS,
-    private readonly nativeFollower?: (win: DragWindowLike) => (() => boolean) | null,
+    private readonly nativeFollower?: (win: DragWindowLike) => (() => boolean) | 'system' | null,
     private readonly onNativeStartError?: (error: unknown) => void,
   ) {}
 
@@ -78,7 +78,7 @@ export class WindowManualDragController {
     this.stop();
     if (win.isDestroyed() || win.isMaximized() || win.isFullScreen()) return;
 
-    let followNative: (() => boolean) | null | undefined;
+    let followNative: (() => boolean) | 'system' | null | undefined;
     try {
       followNative = this.nativeFollower?.(win);
     } catch (error: unknown) {
@@ -86,6 +86,10 @@ export class WindowManualDragController {
       // available through the fixed-bounds fallback instead of escaping IPC.
       this.onNativeStartError?.(error);
     }
+    // Native mouse release, Escape and window destruction end a system move,
+    // just as for an app-region drag. DOM capture loss/stop must not cancel it
+    // or a polling tick could overwrite the Shell's snapped bounds (#14857).
+    if (followNative === 'system') return;
     const cursor = this.screen.getCursorScreenPoint();
     const { x: winX, y: winY, width, height } = win.getBounds();
     const offsetX = cursor.x - winX;

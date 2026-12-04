@@ -568,6 +568,7 @@ export async function listRemoteCollection(
   collectionId: string,
   locale?: string,
   query?: string,
+  cursor?: string,
 ): Promise<RemoteCollectionListResponse> {
   assertMobileRemoteCollectionSupported(collectionId);
   return invoke<RemoteCollectionListResponse>(target.deviceId, REMOTE_RESOURCE_LIST_CHANNEL, [{
@@ -575,6 +576,7 @@ export async function listRemoteCollection(
     collectionId,
     limit: 200,
     ...(query ? { query } : {}),
+    ...(cursor ? { cursor } : {}),
   }]);
 }
 

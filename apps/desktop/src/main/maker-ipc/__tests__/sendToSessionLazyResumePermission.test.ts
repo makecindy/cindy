@@ -12,7 +12,8 @@ import { BotCapabilityRefreshDeferredError } from '../botCompactRuntimeRefresh.j
 import { createScheduledModelScope } from '../scheduledModelSelection.js';
 import { assertTaskActionCurrent, hasTaskActionAuthorization } from '../taskActionAuthorization.js';
 import { withRemoteAccountReads } from '../../subscription-accounts/remotePreflight.js';
-import { createSessionHandoffHandler, type SessionHandoffSendResult } from '../sessionHandoffCore.js';
+import { deliverRemotePluginTaskReturn } from '../remotePluginTaskReturn.js';
+import { createSessionHandoffHandler, type SessionHandoffSendParams, type SessionHandoffSendResult } from '../sessionHandoffCore.js';
 import {
   assertSessionNotRestarting, sendToSessionLocks, trackSendToSessionLockRun, SessionRestartInProgressError,
   waitForSendToSessionLock, withSessionRestartLock,
@@ -293,7 +294,7 @@ function botTaskDispatchHarness(
     syncBotLanePermission: asyncNoop,
     reconcileBotModelRoute: asyncNoop,
     runDesktopModelGroupBeforeSend: async () => ({ switched: false }),
-    scheduledModelScope: { restore: asyncNoop },
+    scheduledModelScope: { restoreBeforeSend: asyncNoop },
     modelChoiceStore: { read: async () => null },
     refreshBotCapabilityEpochBeforeSend: asyncNoop,
     assertSessionNotRestarting: noop,
@@ -403,6 +404,32 @@ it('settles a created handoff refused at the desktop restart fence', async () =>
   }
 });
 
+it('releases the remote follow-up receipt when the real send path fails to read the target model before enqueue', async () => {
+  const modelRead = vi.fn(async () => { throw new Error('Fixture model store unavailable'); });
+  const enqueue = vi.fn();
+  const host = botTaskDispatchHarness({ target: { permissionMode: 'ask', planModeEnabled: false } }, {}, {
+    modelChoiceStore: { read: modelRead }, enqueueSendToSessionMessage: enqueue,
+  });
+  const send = (params: SessionHandoffSendParams) => host.sendToSessionInternal({ ...params }) as Promise<SessionHandoffSendResult>;
+  const abandon = vi.fn(async () => {});
+  let released = false;
+  const handle = createSessionHandoffHandler({ send,
+    validate: async (_device, input) => {
+      if (input.release) { released = true; return true; }
+      return !released;
+    },
+    sendTaskReturn: (params, guard) => deliverRemotePluginTaskReturn(params, guard, { send, abandon,
+      open: async () => ({ clientId: 'plugin-task:fixture', runId: 'fixture', pluginId: 'fixture' }), name: () => undefined }),
+  });
+  const wire = { sessionId: 'target', taskActionReceipt: 'receipt', message: 'Fixture', sender: { sessionId: 'child' } };
+  expect(await handle('peer', wire)).toMatchObject({ ok: false, errorCode: 'HOST_NOT_READY' });
+  expect(modelRead).toHaveBeenCalledExactlyOnceWith('target');
+  expect(enqueue).not.toHaveBeenCalled();
+  expect(abandon).toHaveBeenCalledExactlyOnceWith('fixture');
+  expect(released).toBe(true);
+  expect(await handle('peer', wire)).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+});
+
 // Unit/guard: execute the same service closure as Agent tools. A plugin has no task to
 // impersonate; its approved input carries one Host source for both saved labels and model notes.
 it('stamps plugin Host input without a dispatcher task and preserves target permissions', async () => {
@@ -472,6 +499,7 @@ it.each(['continue', 'fork'] as const)('preserves stored permissions through plu
 it.each([
   { agentKind: 'acp' as const, storedEffort: 'xhigh', storedFastMode: true, expectedFastMode: false },
   { agentKind: 'codex' as const, storedEffort: 'xhigh', storedFastMode: true, expectedFastMode: true },
+  { agentKind: 'claude-code' as const, storedEffort: 'high', storedFastMode: false, expectedFastMode: false },
 ])('preserves stored effort and fastMode on $agentKind lazy resume via plugin continue', async ({ agentKind, storedEffort, storedFastMode, expectedFastMode }) => {
   const rows = {
     source: {
@@ -479,14 +507,14 @@ it.each([
       planModeEnabled: false,
       effort: storedEffort,
       fastMode: storedFastMode,
-      providerId: agentKind === 'acp' ? 'acp-plugin:_root__cindy-antigravity-acp:agy' : 'openai',
+      providerId: agentKind === 'acp' ? 'acp-plugin:_root__cindy-antigravity-acp:agy' : agentKind === 'claude-code' ? 'anthropic' : 'openai',
     },
   };
   const getSessionMeta = async (id: string) => ({
     id,
     agentKind,
     workDir: '/tmp/fixture/source',
-    model: agentKind === 'acp' ? 'gemini-4-neon' : 'gpt-6.2-sol',
+    model: agentKind === 'acp' ? 'gemini-4-neon' : agentKind === 'claude-code' ? 'claude-opus-fixture' : 'gpt-6.2-sol',
     providerId: rows.source.providerId,
     agentDeviceId: undefined,
     remoteHostId: undefined,
@@ -515,6 +543,7 @@ it.each([
   expect(h.bootstrapped).toHaveLength(1);
   expect(h.bootstrapped[0]).toMatchObject({
     id: 'source',
+    resumeSessionId: 'sdk-source',
     agentKind,
     effort: storedEffort,
     fastMode: expectedFastMode,
@@ -873,7 +902,7 @@ describe('companion internal delivery after automation', () => {
     const h = botTaskDispatchHarness({ child: { permissionMode: 'auto', planModeEnabled: false } }, {}, {
       getDbClient: () => ({ drizzle: { select: () => dbChain } }),
       isShadowedCompanionSession, isCompanionShadowed: () => shadowed,
-      scheduledModelScope: { restore }, reconcileBotModelRoute: reconcile,
+      scheduledModelScope: { restoreBeforeSend: restore }, reconcileBotModelRoute: reconcile,
       waitForSendToSessionLock: async () => { shadowed = true; },
     });
     expect(await h.dispatchBotSessionMessage({ targetSessionId: 'child', message: 'Late cloud input' }))
@@ -897,7 +926,7 @@ describe('companion internal delivery after automation', () => {
     }, {
       getDbClient: () => ({ drizzle: { select: () => dbChain } }),
       isShadowedCompanionSession, isCompanionShadowed: () => shadowed,
-      scheduledModelScope: { restore: async () => { shadowed = true; } },
+      scheduledModelScope: { restoreBeforeSend: async () => { shadowed = true; } },
       inputCoordinator: { ensureQueueRestored: async () => undefined, shouldQueueNewTurn: () => path === 'queued' },
       enqueueSendToSessionMessage: enqueue,
     });

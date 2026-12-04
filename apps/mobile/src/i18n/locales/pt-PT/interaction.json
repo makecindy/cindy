@@ -45,6 +45,8 @@
     "exit": "Sair do modo de planeamento"
   },
   "panel": {
+    "recommended": "Recomendado",
+    "recommendedOption": "{{label}} (Recomendado)",
     "questionUnanswered": "Sem resposta",
     "questionWithdrawn": "Já não precisa de resposta",
     "withdrawnDraft": "Esta pergunta já não precisa de resposta.\n{{reason}}\nO rascunho foi guardado e pode ser enviado como complemento.",
@@ -222,7 +224,8 @@
       "complete": "Concluído",
       "budgetLimited": "Limite atingido",
       "usageLimited": "Utilização limitada",
-      "capacityLimited": "Serviço do modelo ocupado"
+      "capacityLimited": "Serviço do modelo ocupado",
+      "networkWaiting": "A aguardar rede"
     },
     "goalLabel": "Objetivo",
     "goalObjectiveAccessibility": "Conteúdo do objetivo",
@@ -247,7 +250,8 @@
     "enablePhotoPermission": "Ativar acesso às fotografias",
     "enable": "Ativar",
     "icloudTimeout": "A fotografia ainda está a ser descarregada do iCloud e o tempo limite foi excedido. Verifique a rede e tente novamente.",
-    "photoNotReadable": "Não é possível ler esta fotografia neste momento (poderá não ter terminado de ser descarregada do iCloud). Tente novamente mais tarde."
+    "photoNotReadable": "Não é possível ler esta fotografia neste momento (poderá não ter terminado de ser descarregada do iCloud). Tente novamente mais tarde.",
+    "goalNetworkHint": "A rede ou o proxy está temporariamente indisponível — o objetivo será retomado automaticamente ao restabelecer a ligação"
   },
   "pluginSetup": {
     "remoteDesktop": "Abrir ambiente de trabalho remoto",

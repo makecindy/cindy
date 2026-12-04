@@ -177,9 +177,9 @@ describe('route cells in the rail', () => {
     expect(own.querySelectorAll('svg')).toHaveLength(1);
     const route = screen.getByRole('button', { name: 'sroute:openai' }).querySelector('[data-route-source-mark]');
     expect(route).not.toBeNull();
-    // The shared badge now permits 7px in Worker pills (DESIGN §15.14);
-    // the rail is a 16px production entry and must keep its 9px star.
-    expect(route?.querySelector('svg:last-child')?.getAttribute('width')).toBe('9');
+    // The shared badge permits 8px in Worker pills (DESIGN §15.14);
+    // the rail is a 16px production entry and must keep its 10px mark.
+    expect(route?.querySelector('svg:last-child')?.getAttribute('width')).toBe('10');
     expect(screen.getByRole('button', { name: 'openai' }).querySelector('[data-route-source-mark]')).toBeNull();
   });
 });

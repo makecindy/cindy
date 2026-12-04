@@ -90,9 +90,30 @@ export const REGION_SCREENSHOT_COMPOSE_CHANNEL = {
   WAKE: 'region-screenshot:compose-wake',
   /** invoke: 主窗口取走待处理的截图请求 (只认主窗口)。 */
   TAKE: 'region-screenshot:compose-take',
+  /**
+   * invoke({@link RegionScreenshotComposeTarget}): 主窗口输入框「+」菜单发起截图,
+   * 完成后添加到发起的输入框 (只认主窗口顶层 frame, 只在 macOS / Windows 可用)。
+   */
+  START: 'region-screenshot:compose-start',
 } as const;
 
-export const REGION_SCREENSHOT_AI_ACTIONS = ['ask', 'translate', 'explain', 'extract'] as const;
+/** 从输入框发起的截图要回到的输入框 (草稿键)。 */
+export interface RegionScreenshotComposeTarget {
+  draftKey: string;
+}
+
+const COMPOSE_TARGET_MAX_LENGTH = 256;
+
+/** 校验页面传来的目标输入框; 不合法返回 null。 */
+export function parseRegionScreenshotComposeTarget(value: unknown): RegionScreenshotComposeTarget | null {
+  if (!value || typeof value !== 'object') return null;
+  const { draftKey } = value as Record<string, unknown>;
+  if (typeof draftKey !== 'string' || !draftKey || draftKey.length > COMPOSE_TARGET_MAX_LENGTH) return null;
+  return { draftKey };
+}
+
+/** 交给主窗口的动作 (工具条「Cindy」菜单): attach 只把截图添加到输入框, 其余开新任务。 */
+export const REGION_SCREENSHOT_AI_ACTIONS = ['ask', 'attach', 'translate', 'explain', 'extract'] as const;
 export type RegionScreenshotAiAction = (typeof REGION_SCREENSHOT_AI_ACTIONS)[number];
 export type RegionScreenshotAction = 'copy' | 'save' | 'pin' | RegionScreenshotAiAction;
 
@@ -210,6 +231,8 @@ export interface RegionScreenshotComposeRequest {
   id: string;
   ownerStamp: import('./dataOwnerPush').DataOwnerPushStamp;
   action: RegionScreenshotAiAction;
+  /** 从输入框发起的截图: 添加到该输入框; 缺省时 attach 添加到主窗口当前可见的输入框。 */
+  target?: RegionScreenshotComposeTarget;
   url: string;
   filename: string;
   bytes: number;

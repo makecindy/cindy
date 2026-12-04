@@ -2,5 +2,7 @@
   "back": "戻る",
   "syncing": "同期しています",
   "selectOption": "{{label}} を選択",
-  "closePanel": "パネルを閉じる"
+  "closePanel": "パネルを閉じる",
+  "cancel": "キャンセル",
+  "clear": "クリア"
 }

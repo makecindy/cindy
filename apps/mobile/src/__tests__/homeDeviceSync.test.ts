@@ -1,8 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  createHomeHydrateRerunTracker,
   diffHomeDeviceSyncScope,
   HOME_DEVICE_SYNC_CONCURRENCY,
+  HOME_HYDRATE_MUTATION_RERUN_DELAYS_MS,
   HomeDeviceSyncLimiter,
   readHomeSessionList,
   resolveHomeDeviceSyncIds,
@@ -127,5 +129,57 @@ describe('home session list allowance', () => {
       if (status === 'archived') throw new Error('offline');
       return [old];
     })).rejects.toThrow('offline');
+  });
+});
+
+// Unit regression: continuous sessions:patched / usage pushes during hydration previously
+// triggered immediate 0ms infinite needsRerun loops. Verify backoff, cap, reset, and cancel.
+describe('home hydrate mutation rerun tracker', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('backs off across configured delays and caps consecutive mutation reruns', () => {
+    vi.useFakeTimers();
+    const tracker = createHomeHydrateRerunTracker();
+    const run = vi.fn();
+
+    for (let i = 0; i < HOME_HYDRATE_MUTATION_RERUN_DELAYS_MS.length; i += 1) {
+      expect(tracker.scheduleMutationRerun('mac', run)).toBe(true);
+      const delay = HOME_HYDRATE_MUTATION_RERUN_DELAYS_MS[i];
+      vi.advanceTimersByTime(delay - 1);
+      expect(run).toHaveBeenCalledTimes(i);
+      vi.advanceTimersByTime(1);
+      expect(run).toHaveBeenCalledTimes(i + 1);
+    }
+
+    // Exceeding the budget stops scheduling instead of spinning forever.
+    expect(tracker.scheduleMutationRerun('mac', run)).toBe(false);
+    vi.runAllTimers();
+    expect(run).toHaveBeenCalledTimes(HOME_HYDRATE_MUTATION_RERUN_DELAYS_MS.length);
+  });
+
+  it('resets the cap after settle or external start and cancels pending timers cleanly', () => {
+    vi.useFakeTimers();
+    const tracker = createHomeHydrateRerunTracker([100, 200]);
+    const run = vi.fn();
+
+    expect(tracker.scheduleMutationRerun('mac', run)).toBe(true);
+    tracker.onExternalStart('mac');
+    vi.advanceTimersByTime(500);
+    expect(run).not.toHaveBeenCalled();
+
+    expect(tracker.scheduleMutationRerun('mac', run)).toBe(true);
+    vi.advanceTimersByTime(100);
+    expect(run).toHaveBeenCalledTimes(1);
+    tracker.onSettled('mac');
+
+    // Back to full 2-attempt budget after clean settle.
+    expect(tracker.scheduleMutationRerun('mac', run)).toBe(true);
+    vi.advanceTimersByTime(100);
+    expect(tracker.scheduleMutationRerun('mac', run)).toBe(true);
+    tracker.cancel('mac');
+    vi.advanceTimersByTime(500);
+    expect(run).toHaveBeenCalledTimes(2);
   });
 });
