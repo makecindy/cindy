@@ -34,6 +34,8 @@ export interface ProviderModelEntry {
   effortsUnknown?: boolean;
   /** 需要另行付费开通的条目只用于只读展示，不能当作可执行路线。 */
   availability?: 'available' | 'requires_payment';
+  /** 生命周期状态；`retired` 是客户端本地判定（远端已下架但 discovery 仍能发现）。 */
+  status?: 'active' | 'alpha' | 'deprecated' | 'retired';
 }
 
 export interface ProviderDirectoryEntry {
@@ -101,6 +103,7 @@ export function routableRoutes(providers: readonly ProviderDirectoryEntry[]): Ro
       if (provider.routing?.[engine]?.disabled === true) continue;
       for (const model of models ?? []) {
         if (model.disabled === true || model.availability === 'requires_payment') continue;
+        if (model.status === 'retired') continue;
         const declared = [...new Set(model.efforts ?? [])];
         // 没有声明档位 → 没有可承诺的路线；留给调用方去补目录，不在这里编一个。
         if (model.effortsUnknown === true || declared.length === 0) continue;
@@ -152,9 +155,10 @@ function catalogFrom(
 }
 
 // 英文关键词一律加词边界：`rust` 不能匹配 `trust`，`class` 不能匹配 `classical`。
-const CODE_HINTS = /代码|函数|脚本|测试|报错|异常|编译|重构|正则|接口|修\s*bug|\bbug\b|\bdebug\b|\bpython\b|\bjavascript\b|\btypescript\b|\brust\b|\bgolang\b|\bjava\b|\bclass\b|\bdef\b|\bfunction\s+\w+\s*\(|\bfunction\s*\(/i;
+const CODE_HINTS = /代码|脚本|测试|报错|异常|编译|重构|正则|接口|修\s*bug|\bbug\b|\bdebug\b|\bpython\b|\bjavascript\b|\btypescript\b|\brust\b|\bgolang\b|\bjava\b|\bclass\b|\bdef\b|\bfunction\s+\w+\s*\(|\bfunction\s*\(/i;
 // 英文只认**动作**：`group`、`report`、`minutes` 这些也能当普通名词出现在提问里
 // （"a group of neurons"、"why is my report late"），所以不拿裸名词当判据。
+const CODE_FUNCTION_CONTEXT = /(?:写|修|改|实现|调试|优化|补全|重构|测试)[^。！？\n]{0,12}函数|函数[^。！？\n]{0,12}(?:报错|崩溃|错误|失败|测试|用例|空列表|空指针)/;
 const DOCUMENT_HINTS = /总结|整理|提取|归类|分组|待办|会议记录|摘要|纪要|文档|表格|报告|公告|合同|邮件|字段|\bsummari[sz]e\b|\bsummary of\b|\bextract\b|\bgroup (?:by|into)\b|\bbreak .* into\b|\bturn .* into\b|\bmeeting minutes\b|\bwrite (?:a|the|up) (?:\w+ )?report\b|\bdraft (?:a|the) (?:\w+ )?report\b/i;
 
 /**
@@ -165,6 +169,9 @@ const DOCUMENT_HINTS = /总结|整理|提取|归类|分组|待办|会议记录|�
  */
 export function inferTaskType(request: string): 'code' | 'document' | 'qa' {
   if (CODE_HINTS.test(request)) return 'code';
+  // 裸「函数」是通用词（"解释一下什么是函数"）；只有在编程语境里（写/修/实现…
+  // 一个函数，或函数报错/崩溃/测试）才算代码任务。
+  if (CODE_FUNCTION_CONTEXT.test(request)) return 'code';
   if (DOCUMENT_HINTS.test(request)) return 'document';
   return 'qa';
 }

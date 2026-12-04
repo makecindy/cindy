@@ -54,6 +54,13 @@ describe('候选摊平', () => {
     expect(candidates).toEqual([]);
   });
 
+  it('已退役的模型不进候选', () => {
+    const { candidates } = candidatesFromProviders([
+      { id: 'p', connected: true, models: { pi: [{ id: 'old', efforts: ['high'], status: 'retired' }] } },
+    ], 'code');
+    expect(candidates).toEqual([]);
+  });
+
   it('需要付费开通的条目不当可执行路线', () => {
     const { candidates } = candidatesFromProviders([
       { id: 'p', connected: true, models: { pi: [{ id: 'locked', efforts: ['high'], availability: 'requires_payment' }] } },
@@ -208,6 +215,9 @@ describe('任务分类', () => {
     expect(inferTaskType('把这份会议记录整理成待办')).toBe('document');
     expect(inferTaskType('summarize these meeting minutes')).toBe('document');
     expect(inferTaskType('78 人里至少几个人同月出生')).toBe('qa');
+    // 裸「函数」是通用词：讲概念是问答，写/修函数才是代码任务
+    expect(inferTaskType('解释一下什么是函数')).toBe('qa');
+    expect(inferTaskType('写个去重函数')).toBe('code');
     // 英文关键词要卡词边界：trust / classical 不是代码任务
     expect(inferTaskType('Why trust is hard to rebuild')).toBe('qa');
     expect(inferTaskType('An essay about classical music')).toBe('qa');
