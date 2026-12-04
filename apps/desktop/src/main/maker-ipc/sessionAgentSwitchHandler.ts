@@ -740,12 +740,17 @@ export function createPendingAgentSwitchRegistry(
       } else if (current?.persistedModelChoice) {
         const cleared = await persistence.clear(sessionId, current.persistedModelChoice);
         if (!cleared && expectedRevision !== undefined) return null;
-      } else if (isUserPendingAgentSwitchIntent(intent) && !intent.preserveModelGroupBinding) {
+      } else if (intent && !intent.preserveModelGroupBinding && !intent.configStaged &&
+          (intent.runtimeSource !== 'agent' || intent.routeChangeAttribution?.reason === 'explicit')) {
         const saved = await persistence.read(sessionId);
         assertCurrent();
-        if (saved) {
+        // A concrete set_session_runtime selection supersedes a deferred group
+        // route just like the picker. Other durable receipts retain their owner.
+        if (saved && (saved.choice.kind === 'route' || isUserPendingAgentSwitchIntent(intent))) {
+          if (!await persistence.clear(sessionId, saved.raw)) {
+            throwIpcError('PRECONDITION_FAILED', 'Model selection changed while staging the next send');
+          }
           clearedDeferredRoute = saved.choice.kind === 'route';
-          await persistence.clear(sessionId, saved.raw);
         }
       }
       assertCurrent();
