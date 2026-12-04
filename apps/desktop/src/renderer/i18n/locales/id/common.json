@@ -1600,6 +1600,25 @@
       "sentence": "{{text}}.",
       "joiner": ", "
     },
+    "verdict": {
+      "none": "Semuanya sudah habis",
+      "unread": "Sisa belum terbaca",
+      "empty": "Belum ada akun dengan sisa kuota",
+      "low": "{{n}} akun hampir habis",
+      "usedOne": "{{name}} sudah habis",
+      "usedMany": "{{n}} akun sudah habis",
+      "fineOne": "{{name}} masih banyak tersisa",
+      "fineBoth": "Kedua akun masih banyak tersisa",
+      "fineAll": "Semua {{n}} akun masih banyak tersisa",
+      "count": "{{n}} akun"
+    },
+    "pool": {
+      "lowAll": "Semua hampir habis",
+      "low": "{{n}} hampir habis",
+      "usedAll": "Semua sudah habis",
+      "used": "{{n}} sudah habis",
+      "nextReset": "reset paling awal"
+    },
     "cell": {
       "payg": "Per pemakaian",
       "plan": "Langganan",
@@ -1754,7 +1773,8 @@
       "deviceSynced": "{{name}} (disinkronkan {{date}})",
       "deviceNotSynced": "{{name}} (belum disinkronkan)",
       "deviceJoiner": " + ",
-      "allDevices": "Semua perangkat = {{list}}."
+      "allDevices": "Semua perangkat = {{list}}.",
+      "spendLine": "Pengeluaran {{spent}} · nilai langganan {{value}}"
     },
     "manage": {
       "balance": "Saldo · tidak terisi penuh otomatis",
@@ -1852,7 +1872,11 @@
       "showSource": "Tampilkan {{name}} di menu",
       "reorderHint": "Seret, atau pakai menu tindakan untuk mengubah urutan",
       "moveUp": "Naikkan",
-      "moveDown": "Turunkan"
+      "moveDown": "Turunkan",
+      "needsInput_other": "{{n}} tugas menunggu konfirmasimu",
+      "unreadCount_other": "{{n}} belum dibaca",
+      "moreRunning": "+{{n}} berjalan",
+      "runningCount_other": "{{n}} berjalan"
     }
   },
   "settings": {
@@ -4746,7 +4770,22 @@
         },
         "retryPlugin": "Coba lagi",
         "officialModelPlugins": "Plugin model resmi",
-        "moreLocal": "Server lokal lainnya"
+        "moreLocal": "Server lokal lainnya",
+        "googleGeminiSubscription": {
+          "subtitle": "Hubungkan langganan Google Gemini lewat Plugin resmi Antigravity, tanpa API key.",
+          "preparing": "Menyiapkan Plugin Antigravity…",
+          "enabling": "Mengaktifkan Plugin Antigravity…",
+          "installing": "Memasang Plugin Antigravity…",
+          "awaitingConsent": "Konfirmasi pemasangan Plugin Antigravity di dialog izin.",
+          "cancelledNote": "Pasang Plugin Antigravity untuk menghubungkan langganan Google Gemini.",
+          "installAction": "Pasang Plugin Antigravity",
+          "detecting": "Memeriksa lingkungan Google Gemini…",
+          "connectedHeading": "Akun Google terhubung",
+          "signInWithGoogle": "Masuk dengan Google",
+          "addAnotherAccount": "Masuk ke akun Google lain",
+          "signingInHint": "Selesaikan masuk Google di jendela browser yang terbuka.",
+          "cliSetupHint": "Pasang Antigravity CLI lokal di bawah untuk lanjut otomatis ke masuk Google."
+        }
       },
       "local": {
         "title": "Ollama",
@@ -11706,7 +11745,6 @@
     "historyForwardUnavailable": "Tidak ada tugas berikutnya",
     "minimize": "Perkecil",
     "maximize": "Perbesar",
-
     "restore": "Kembalikan",
     "close": "Tutup",
     "menuItems": {
@@ -17121,6 +17159,7 @@
     "prevMessageJump": "Lompat ke pertanyaan sebelumnya: {{preview}}",
     "sessionLoading": "Memuat tugas",
     "askUserQuestion": {
+      "recommended": "Disarankan",
       "unanswered": "Belum dijawab",
       "withdrawn": "Tidak perlu dijawab lagi",
       "withdrawnDraft": "Pertanyaan ini tidak perlu dijawab lagi.\n{{reason}}\nDrafmu disimpan; kamu masih bisa mengirimnya sebagai tambahan.",
@@ -18070,6 +18109,7 @@
       "botSentNamed": "Dikirim oleh rekan “{{name}}”",
       "groupThreadSent": "Dikirim oleh “{{name}}” di Thread dalam “{{group}}”",
       "groupRequestSent": "Dari grup “{{group}}” · {{name}}",
+      "groupViewChat": "Lihat obrolan grup",
       "orcaFromLead": "Pesan dari Lead",
       "orcaFromWorker": "Pesan dari Worker",
       "orcaFromWorkerBatch": "Laporan sistem: {{count}} hasil Worker",
@@ -25279,8 +25319,11 @@
       "detached": "Dilepas dari perutean pintar. Model saat ini dipertahankan.",
       "autoTab": "Otomatis",
       "routeDefault": "Bawaan rute",
-      "taskEffortHint": "Hanya berlaku untuk Tugas ini; pengaturan bawaan rute \"{{name}}\" tetap tidak berubah",
-      "draftEffortHint": "Hanya berlaku untuk Tugas baru ini; pengaturan bawaan rute \"{{name}}\" tetap tidak berubah"
+      "taskEffortHint": "Hanya Tugas ini",
+      "draftEffortHint": "Hanya Tugas ini",
+      "routeSettings": "Pengaturan rute",
+      "customEffort": "Kustom",
+      "restoreCustomEffort": "Kembali ke kustom"
     },
     "why": {
       "expiringQuota": "Sisa kuota {{left}}%, di-reset {{reset}}, jadi dipakai dulu",
@@ -25345,8 +25388,7 @@
       "moreStrategies": "Opsi lainnya",
       "retiredStrategies": "Tidak lagi ditawarkan",
       "effort": "Tingkat penalaran",
-      "effortUnset": "Tidak ditentukan",
-      "effortHint": "Jika model terpilih tidak mendukung tingkat ini, model berjalan pada default-nya sendiri.",
+      "effortHint": "Bawaan untuk sumber yang mengikuti rute; jika model tidak mendukung tingkat ini, digunakan tingkat terdekat yang didukung.",
       "weight": "Bobot",
       "weightAria": "Bobot untuk “{{name}}”",
       "weightHint": "Dengan “Berdasarkan bobot”, bobot lebih tinggi mendapat lebih banyak tugas baru. 1–1000.",

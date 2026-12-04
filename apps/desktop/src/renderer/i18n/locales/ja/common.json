@@ -1581,6 +1581,25 @@
       "sentence": "{{text}}。",
       "joiner": "、"
     },
+    "verdict": {
+      "none": "すべて使い切りました",
+      "unread": "残りをまだ取得できていません",
+      "empty": "残りを表示できるアカウントがまだありません",
+      "low": "{{n}} 件のアカウントがまもなく上限",
+      "usedOne": "{{name}} は使い切りました",
+      "usedMany": "{{n}} 件のアカウントを使い切りました",
+      "fineOne": "{{name}} は余裕があります",
+      "fineBoth": "どちらのアカウントも余裕があります",
+      "fineAll": "{{n}} 件すべてのアカウントに余裕があります",
+      "count": "{{n}} アカウント"
+    },
+    "pool": {
+      "lowAll": "すべてまもなく上限",
+      "low": "{{n}} 件がまもなく上限",
+      "usedAll": "すべて使い切り",
+      "used": "{{n}} 件使い切り",
+      "nextReset": "最初のリセット"
+    },
     "cell": {
       "payg": "従量",
       "plan": "プラン",
@@ -1730,7 +1749,8 @@
       "deviceSynced": "{{name}}（{{date}} まで同期）",
       "deviceNotSynced": "{{name}}（未同期）",
       "deviceJoiner": " + ",
-      "allDevices": "すべてのデバイス = {{list}}。"
+      "allDevices": "すべてのデバイス = {{list}}。",
+      "spendLine": "支出 {{spent}} · サブスク換算 {{value}}"
     },
     "manage": {
       "balance": "残高 · 自動では回復しない",
@@ -1822,7 +1842,11 @@
       "showSource": "{{name}} をメニューに表示",
       "reorderHint": "ドラッグするか、アクションメニューで並べ替えます",
       "moveUp": "上へ移動",
-      "moveDown": "下へ移動"
+      "moveDown": "下へ移動",
+      "needsInput_other": "{{n}} 件のタスクが確認待ち",
+      "unreadCount_other": "未読 {{n}} 件",
+      "moreRunning": "ほか {{n}} 件実行中",
+      "runningCount_other": "{{n}} 件実行中"
     }
   },
   "settings": {
@@ -4703,7 +4727,22 @@
         },
         "retryPlugin": "再試行",
         "officialModelPlugins": "公式モデルプラグイン",
-        "moreLocal": "その他のローカルサーバー"
+        "moreLocal": "その他のローカルサーバー",
+        "googleGeminiSubscription": {
+          "subtitle": "公式 Antigravity プラグインで Google Gemini サブスクリプションに接続します（API key 不要）。",
+          "preparing": "Antigravity プラグインを準備しています…",
+          "enabling": "Antigravity プラグインを有効にしています…",
+          "installing": "Antigravity プラグインをインストールしています…",
+          "awaitingConsent": "確認ダイアログで Antigravity プラグインのインストールを許可してください。",
+          "cancelledNote": "Google Gemini サブスクリプションに接続するには Antigravity プラグインをインストールします。",
+          "installAction": "Antigravity プラグインをインストール",
+          "detecting": "Google Gemini の実行環境を確認しています…",
+          "connectedHeading": "接続済みの Google アカウント",
+          "signInWithGoogle": "Google アカウントでログイン",
+          "addAnotherAccount": "別の Google アカウントでログイン",
+          "signingInHint": "開いたブラウザーウィンドウで Google ログインを完了してください。",
+          "cliSetupHint": "下でローカルの Antigravity CLI をインストールすると、自動で Google ログインへ進みます。"
+        }
       },
       "local": {
         "title": "Ollama",
@@ -11663,7 +11702,6 @@
     "historyForwardUnavailable": "次のセッションがありません",
     "minimize": "最小化",
     "maximize": "最大化",
-
     "restore": "元のサイズに戻す",
     "close": "閉じる",
     "menuItems": {
@@ -17052,6 +17090,7 @@
     "prevMessageJump": "前の質問へ移動：{{preview}}",
     "sessionLoading": "セッションを読み込み中",
     "askUserQuestion": {
+      "recommended": "推奨",
       "unanswered": "未回答",
       "withdrawn": "回答は不要になりました",
       "withdrawnDraft": "この質問への回答は不要になりました。\n{{reason}}\n下書きは保存されています。補足として送信できます。",
@@ -17997,6 +18036,7 @@
       "botSentNamed": "仲間「{{name}}」から送信",
       "groupThreadSent": "「{{name}}」がグループチャット「{{group}}」のスレッドから送信",
       "groupRequestSent": "グループ「{{group}}」から · {{name}}",
+      "groupViewChat": "グループチャットを表示",
       "orcaFromLead": "Lead からのメッセージ",
       "orcaFromWorker": "Worker からのメッセージ",
       "orcaFromWorkerBatch": "システムから報告された {{count}} 件の Worker 結果",
@@ -25172,8 +25212,11 @@
       "detached": "スマートルーティングの管理を解除しました。現在のモデルを維持します。",
       "autoTab": "自動",
       "routeDefault": "ルート既定",
-      "taskEffortHint": "このタスクのみに適用（ルート「{{name}}」の既定は変わりません）",
-      "draftEffortHint": "この新しいタスクのみに適用（ルート「{{name}}」の既定は変わりません）"
+      "taskEffortHint": "このタスクのみ",
+      "draftEffortHint": "このタスクのみ",
+      "routeSettings": "ルーティング設定",
+      "customEffort": "カスタム",
+      "restoreCustomEffort": "カスタムに戻す"
     },
     "why": {
       "expiringQuota": "残り {{left}}%、{{reset}} にリセットされるため先に使用",
@@ -25238,8 +25281,7 @@
       "moreStrategies": "その他",
       "retiredStrategies": "提供終了",
       "effort": "推論強度",
-      "effortUnset": "指定しない",
-      "effortHint": "選ばれたモデルがこのレベルに対応していない場合は、そのモデルの既定で実行します。",
+      "effortHint": "個別設定のないソースの既定値です。モデルが非対応の場合は最も近い対応レベルを使用します。",
       "weight": "重み",
       "weightAria": "「{{name}}」の重み",
       "weightHint": "比率で配分するとき、数値が大きいほど多くの新しいタスクを割り振ります。1–1000。",

@@ -99,6 +99,7 @@ export interface PluginEngineView {
   harnessId: string;
   /** Localized by the main process. */
   name: string;
+  harnessBrand?: 'antigravity';
   description?: string;
   /** The providing plugin's icon as a data URL; absent = the generic engine mark. */
   iconDataUrl?: string;

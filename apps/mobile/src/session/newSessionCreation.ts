@@ -166,6 +166,17 @@ export interface NewSessionCreationParams {
   /** 退避 / 轮询的 sleep 注入点(单测替换为立即返回;对齐 resolveInteractionResilient 的 opts.sleep 模式)。 */
   sleep?: (ms: number) => Promise<void>;
   /**
+   * 建链完成后、鉴权终检与 createSession 之前解析被控电脑的模型组/合并供应商路由：
+   * 让新建页不必在导航前阻塞等待远端选路 RPC；返回 null 时沿用原草稿。
+   */
+  resolveModelRoute?: (draft: NewSessionDraft) => Promise<{
+    draft: NewSessionDraft;
+    confirmUnauthenticated?: NewSessionCreationParams['confirmUnauthenticated'];
+    revalidateDraftAfterAuth?: NewSessionCreationParams['revalidateDraftAfterAuth'];
+    authGateHint?: string;
+    onSessionCreated?: NewSessionCreationParams['onSessionCreated'];
+  } | null>;
+  /**
    * 会话在被控电脑上建成后调用一次(重跑管线不再调用)：经模型组选的来源要请那台记下任务用着谁、
    * 提交选路记录并在任务里写说明(model-groups.md §6.3)。返回 Promise 时会在首条消息入队前有界等待，抛错不影响创建。
    */
@@ -217,6 +228,10 @@ interface InternalTask extends NewSessionCreationTask {
   firstMessageSessionRefs: MobileSessionReference[];
   hostCreateAttempted?: true;
   precreatedWorktreeSessionCreateStarted: boolean;
+  /** resolveModelRoute 已经收到宿主明确路由结果(重试同一个任务时直接复用解析结果)。 */
+  modelRouteResolved?: boolean;
+  /** resolveModelRoute 已将选路后的运行字段写入草稿(弱网 getSession 失败时须同步回写乐观行)。 */
+  modelRouteApplied?: boolean;
   /** onSessionCreated 已经调用过(重试同一个任务时不再调用)。 */
   sessionCreatedNotified?: boolean;
   /** 首条消息已交出、管线正常收口(只用于计时记录的结果)。 */
@@ -1522,6 +1537,43 @@ async function runPipelineSteps(task: InternalTask, timer: NewSessionCreationTim
     // 前就返回旧目录快照(来源 A),而建链期间工作站已替换为 B,后续拿旧 A 快照
     // 重验仍会向已删除来源创建。改为建链后拉取,终检目录是「建链后最新」。
     phase('checkingModel');
+    if (params.resolveModelRoute && !task.modelRouteResolved) {
+      const routed = await params.resolveModelRoute(task.draft);
+      assertTaskOwnerCurrent(task);
+      if (tasks.get(sessionId) !== task) return;
+      if (routed) {
+        if (routed.draft !== task.draft) {
+          const record = getCurrentMobileOutboxRecords().find(record => record.deviceId === params.deviceId
+            && record.item.sessionId === sessionId && record.item.clientId === task.firstMessageClientId);
+          if (record?.creation && !record.creation.hostCreated) {
+            const { agentKind, providerId, model, effort, fastMode, pluginEngine, agentDeviceId } = routed.draft;
+            await mobileDurableOutbox.update(record, {
+              creation: { ...record.creation, draft: { ...record.creation.draft,
+                agentKind, providerId, model, effort, fastMode, pluginEngine, agentDeviceId,
+              } },
+            });
+            assertTaskOwnerCurrent(task);
+            if (tasks.get(sessionId) !== task) return;
+          }
+        }
+        task.modelRouteResolved = true;
+        task.modelRouteApplied = true;
+        task.draft = routed.draft;
+        params.draft = routed.draft;
+        if (routed.confirmUnauthenticated) {
+          params.confirmUnauthenticated = routed.confirmUnauthenticated;
+        }
+        if (routed.revalidateDraftAfterAuth) {
+          params.revalidateDraftAfterAuth = routed.revalidateDraftAfterAuth;
+        }
+        if (routed.authGateHint !== undefined) {
+          params.authGateHint = routed.authGateHint;
+        }
+        if (routed.onSessionCreated) {
+          params.onSessionCreated = routed.onSessionCreated;
+        }
+      }
+    }
     const freshUnauthenticated = (async (): Promise<{ unauthenticated: boolean; fresh: DeviceProvidersPayload | null } | null> => {
       if (!isTaskOwnerCurrent(task)) return null;
       try {
@@ -1560,6 +1612,7 @@ async function runPipelineSteps(task: InternalTask, timer: NewSessionCreationTim
     timer.lap('skill');
     assertTaskOwnerCurrent(task);
     const createOutcome = await createSessionIdempotent(task, creationDraft);
+    task.modelRouteResolved = true;
     timer.lap('create');
     // started 写盘后二次重验可能修正草稿(codex review P2:将 started 后修正的
     // 草稿传给排队消息)——createOpts 用修正版创建,排队消息合成也必须用同一
@@ -1664,7 +1717,7 @@ async function runPipelineSteps(task: InternalTask, timer: NewSessionCreationTim
     // 修正(首次 auth 刷新 fail-open 时 draftPatch 为 null,但 createOutcome
     // 已按 started 后目录修正)——任一发生都必须回写,否则 UI/后续发送仍用
     // 已删除来源。
-    if (!freshSession && (draftPatch !== null || effectiveFinalDraft !== finalDraft)) {
+    if (!freshSession && (draftPatch !== null || effectiveFinalDraft !== finalDraft || task.modelRouteApplied)) {
       remoteSessionStore.upsertDeviceSession(params.deviceId, params.deviceName, sessionForQueue);
     }
     if (!freshSession) {

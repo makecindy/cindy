@@ -103,7 +103,6 @@
     "missingRefinerTargetProvider": "Penyempurnaan suara sementara tidak tersedia. Masuk lagi ke {{appName}} lalu coba lagi.",
     "emptyTranscript": "Pengenalan suara tidak mengembalikan teks. Rekam lagi.",
     "speakerFiltered": "Suara orang lain diabaikan",
-    "undoRefinement": "Pulihkan asli",
     "connectionInterrupted": "Koneksi suara terputus. Periksa jaringan, lalu coba lagi.",
     "recognitionStalled": "Pengenalan suara berhenti mengembalikan hasil. Coba lagi.",
     "transcriptKept": "{{message}} Teks yang sudah dikenali tetap disimpan; bisa langsung diubah.",

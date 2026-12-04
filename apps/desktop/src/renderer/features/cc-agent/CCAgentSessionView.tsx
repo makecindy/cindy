@@ -534,6 +534,8 @@ import { useTaskBotMentions } from './hooks/useTaskBotMentions';
 import { refreshRemoteDeviceSessions } from '@/features/device-link/refreshRemoteSessions';
 import {
   SessionNavigationModeProvider,
+  useSessionNavigationIntent,
+  useSessionNavigationMode,
   type SessionNavigationIntentReporter,
   type SessionNavigationMode,
 } from './embeddedSessionNavigation';
@@ -961,17 +963,24 @@ function LocalHistoryLoading({ sessionId }: { sessionId: string }) {
 
 export function CCAgentSessionView(props: CCAgentSessionViewProps) {
   const { sessionId } = useParams<{ sessionId: string }>();
+  const inheritedNavigationMode = useSessionNavigationMode();
+  const effectiveNavigationMode = props.navigationMode ?? inheritedNavigationMode;
   const provisionalDraftId = useSyncExternalStore(subscribeProvisionalDraftTaskId, getProvisionalDraftTaskId);
+  const hasLocalCreationPreview = useSyncExternalStore(
+    sessionsStore.subscribe,
+    () => Boolean(sessionsStore.getCreationPreview(sessionId)),
+  );
   const location = useLocation();
   const jump = props.searchJumpProp !== undefined ? props.searchJumpProp : parseSearchJumpState(location.state);
   // 新建页里还没发送的任务从任何入口(侧栏、搜索、深链)打开都回到新建页继续编辑:
-  // 工作区、协同等草稿选项只在新建页上有。
-  if (!props.sessionIdProp && sessionId && sessionId === provisionalDraftId) {
+  // 工作区、协同等草稿选项只在新建页上有。已进入乐观发送交接(存在本地 creationPreview)时
+  // 不得再重定向回新建页。
+  if (!props.sessionIdProp && sessionId && sessionId === provisionalDraftId && !hasLocalCreationPreview) {
     return <Navigate to="/cc-agent/new" replace />;
   }
   return (
     <SessionRouteOriginGate sessionId={props.sessionIdProp ?? sessionId}
-      ownsWindowRoute={!props.navigationMode || props.navigationMode === 'route-owner'}>
+      ownsWindowRoute={effectiveNavigationMode === 'route-owner'}>
       <CindyMakeSessionGate
         sessionId={props.sessionIdProp ?? sessionId}
         sessionSnapshot={props.sessionSnapshotProp}
@@ -999,8 +1008,8 @@ function CCAgentSessionContent({
   chatRealtime = true,
   searchJumpProp,
   onSearchJumpConsumed,
-  navigationMode = 'route-owner',
-  onSessionNavigate,
+  navigationMode: navigationModeProp,
+  onSessionNavigate: onSessionNavigateProp,
   sidebarTargetSessionId,
   disableAutofocus = false,
   focusComposerOnOpen = false,
@@ -1016,6 +1025,10 @@ function CCAgentSessionContent({
   onPendingSendStateChange,
   onPendingDraftSettled,
 }: CCAgentSessionViewProps = {}) {
+  const inheritedNavigationMode = useSessionNavigationMode();
+  const inheritedSessionNavigate = useSessionNavigationIntent();
+  const navigationMode = navigationModeProp ?? inheritedNavigationMode;
+  const onSessionNavigate = onSessionNavigateProp ?? inheritedSessionNavigate ?? undefined;
   const { t } = useTranslation();
   const hasWorkdirMenu = usePluginUiHas('workdir.menu');
   const hasPluginStatusbar = usePluginUiHas('statusbar');
@@ -1028,6 +1041,25 @@ function CCAgentSessionContent({
   const remoteCreationPreview = useSyncExternalStore(remoteProjectsStore.subscribe, () =>
     remoteProjectsStore.getCreationPreview(sessionId));
   const creationPreview = localCreationPreview ?? remoteCreationPreview;
+  // 普通本机任务乐观秒切通常在 <200ms 内完成：延迟 280ms 再显示左下角「正在启动…」，
+  // 避免正常创建闪一下 spinner；本机 worktree 检出与远程创建仍立即提示。
+  const localTaskStartingPreview =
+    !!localCreationPreview &&
+    !localCreationPreview.editAfterFailure &&
+    localCreationPreview.kind !== 'worktree';
+  const [showDelayedLocalCreationStatus, setShowDelayedLocalCreationStatus] = useState(false);
+  useEffect(() => {
+    if (!localTaskStartingPreview) {
+      setShowDelayedLocalCreationStatus(false);
+      return;
+    }
+    const timer = setTimeout(() => setShowDelayedLocalCreationStatus(true), 280);
+    return () => clearTimeout(timer);
+  }, [localTaskStartingPreview, sessionId]);
+  const showCreationStatusFooter =
+    !!creationPreview &&
+    !creationPreview.editAfterFailure &&
+    (!localTaskStartingPreview || showDelayedLocalCreationStatus);
   const awaitingCreation = (!!creationPreview && !creationPreview.handedOff)
     || awaitingSessionCreation
     || creationFailed;
@@ -3302,6 +3334,18 @@ function CCAgentSessionContent({
       finishSwitch();
     }
   }, [sessionId, session?.remoteHostId, session?.agentKind, session?.providerId, session?.agentDeviceId, modelGroupsConfig, t, modelGroupsTaskDeviceId]);
+  const resetDeferredModelGroupEffort = useCallback(async (): Promise<boolean> => {
+    if (!sessionId || !effectiveManagedBinding?.pendingSwitch || effectiveManagedBinding.isSourceRoute) return false;
+    if (hasPendingAgentSendDispatch(sessionId) || hasPendingAgentSwitchOperation(sessionId)) return false;
+    const finishSwitch = beginAgentSwitchOperation(sessionId);
+    try {
+      return modelGroupsTaskDeviceId
+        ? await stageDeviceSessionModelGroup(modelGroupsTaskDeviceId, sessionId, effectiveManagedBinding.selection, {})
+        : await stageSessionModelGroup(sessionId, effectiveManagedBinding.selection, {});
+    } finally {
+      finishSwitch();
+    }
+  }, [sessionId, effectiveManagedBinding, modelGroupsTaskDeviceId]);
   const taskModelGroups = useMemo(() => (modelGroupsInTask && modelGroupsConfig
     ? {
         config: modelGroupsConfig,
@@ -3310,15 +3354,22 @@ function CCAgentSessionContent({
         onDetach: effectiveManagedBinding ? detachTaskModelGroup : undefined,
         detachDisabled: taskModelGroupSwitchBusy,
         onSelect: (selection: ModelGroupSelection) => switchTaskByModelGroup(selection),
+        ...(effectiveManagedBinding?.pendingSwitch && !effectiveManagedBinding.isSourceRoute
+          ? { onResetDeferredEffort: resetDeferredModelGroupEffort }
+          : {}),
         // 合并整个供应商的路由也像一个供应商列出来(SSH 除外)：点其中一个模型 = 按这条路由挑成员换过去并纳入持续托管。
         ...(session?.remoteHostId ? {} : {
           onPickMerged: (selection: ModelGroupSelection, context: { effort?: string; taskEffort?: true; fastMode?: true | 'ultrafast' }) =>
             switchTaskByModelGroup(selection, context),
         }),
         // 管理入口只在本机：另一台电脑的模式在那台上改。
-        ...(modelGroupsTaskDeviceId ? {} : { onManage: () => navigate('/settings?tab=model-groups') }),
+        ...(modelGroupsTaskDeviceId ? {} : {
+          onManage: (routeId?: string) => navigate(
+            routeId ? `/settings?tab=model-groups&route=${encodeURIComponent(routeId)}` : '/settings?tab=model-groups',
+          ),
+        }),
       }
-    : undefined), [modelGroupsInTask, modelGroupsConfig, effectiveManagedBinding, detachTaskModelGroup, taskModelGroupSwitchBusy, switchTaskByModelGroup, session?.remoteHostId, navigate, modelGroupsTaskDeviceId]);
+    : undefined), [modelGroupsInTask, modelGroupsConfig, effectiveManagedBinding, detachTaskModelGroup, taskModelGroupSwitchBusy, switchTaskByModelGroup, resetDeferredModelGroupEffort, session?.remoteHostId, navigate, modelGroupsTaskDeviceId]);
   // 本地隐藏态:点主按钮后立即隐藏,不等新消息入流(视觉连续性,规则 7)。
   // 「忽略/关闭」走 store 的乐观 errorDismissed 更新,无需本地态。
   // 按错误行 clientId 归属(不是 sessionId,review P2):续跑后同一会话再次以
@@ -7858,14 +7909,17 @@ function CCAgentSessionContent({
                 <div
                   className={cn(
                     'mt-1.5 flex w-full items-center justify-between gap-3 px-1',
-                    !creationPreview && !session?.workingDir && !worktreeCreation && !hasPluginStatusbar && 'invisible',
+                    !showCreationStatusFooter && !session?.workingDir && !worktreeCreation && !hasPluginStatusbar && 'invisible',
                   )}
                 >
                   {/* Left: workingDir — 点击在系统文件管理器中打开;
                   click 区域宽度与文本一致(不拉伸到整行) */}
-                  {creationPreview && !creationPreview.editAfterFailure ? (
+                  {showCreationStatusFooter ? (
                     <span role="status" className="inline-flex items-center gap-1.5 text-12 text-muted-foreground">
-                      <Spinner size={12} />{localCreationPreview ? t('ccAgent.layout.worktreeCreating') : t('goal.newGoalDialog.starting')}
+                      <Spinner size={12} />
+                      {localCreationPreview?.kind === 'worktree'
+                        ? t('ccAgent.layout.worktreeCreating')
+                        : t('goal.newGoalDialog.starting')}
                     </span>
                   ) : worktreeCreation?.status === 'creating' ? (
                     <div className="flex min-w-0 items-center gap-1.5">

@@ -57,6 +57,7 @@ import {
   type AutoReviewUserIntent,
 } from '../shared/auto-review-decision.js';
 import { libraryNativeReadContext } from '../shared/library-native-read.js';
+import { isNetworkishErrorMessage } from '../shared/network-error.js';
 import {
   assertReviewMessageContentPaths,
   type ReviewReadGrant,
@@ -380,6 +381,48 @@ export class AcpAccountError extends Error {
   }
 }
 
+const ACP_NETWORK_ERRNO_RE = /\b(?:ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|ENETUNREACH|EHOSTUNREACH|EPIPE|EAI_AGAIN)\b/;
+const ACP_DISPLAYABLE_PROXY_RE = /^(?:(?:https?|socks4a?|socks5h?):\/\/)?(?:localhost|\d+(?:\.\d+){3}|\[[0-9a-f:.]+\])(?::\d+)?$/i;
+
+function formatAcpNetworkErrorMessage(classified: AcpCindyError, detail?: string): string {
+  const proxy = classified.proxy;
+  const endpoint = proxy && ACP_DISPLAYABLE_PROXY_RE.test(proxy) ? ` ${proxy}` : '';
+  const message = proxy
+    ? `upstream unreachable via outbound proxy${endpoint}`
+    : 'Network error: upstream unreachable';
+  const errno = detail?.match(ACP_NETWORK_ERRNO_RE)?.[0];
+  return errno ? `${message} (${errno})` : message;
+}
+
+/**
+ * The agent could not reach its upstream or outbound proxy (`error.data._meta.cindy.kind === 'network-error'`).
+ * Kept separate from `AcpAccountError` so connectivity failures never cool an account or mark a
+ * resumed conversation as unresumable.
+ */
+export class AcpNetworkError extends Error {
+  readonly proxy?: string;
+  constructor(classified: AcpCindyError, cause?: unknown) {
+    const detail = cause instanceof AcpRpcError ? cause.peerMessage : undefined;
+    super(formatAcpNetworkErrorMessage(classified, detail));
+    this.name = 'AcpNetworkError';
+    if (classified.proxy) this.proxy = classified.proxy;
+  }
+}
+
+/**
+ * The task requested an explicit model when opening a fresh ACP session, but the agent exposed no
+ * usable model options and no active default model. Failing fast preserves the task's stored model
+ * instead of dispatching a prompt into a model-less session.
+ */
+export class AcpModelCatalogUnavailableError extends Error {
+  constructor(readonly requestedModel: string, readonly cause?: unknown) {
+    super(
+      `The plugin engine did not load any available models when starting this session, so model "${requestedModel}" could not be selected (network error or outbound proxy unreachable). Your selected model has been kept; check connectivity and retry.`,
+    );
+    this.name = 'AcpModelCatalogUnavailableError';
+  }
+}
+
 /** The agent cannot connect to an MCP server this task depends on. */
 export class AcpRequiredMcpUnavailableError extends Error {
   constructor(readonly servers: readonly string[]) {
@@ -419,6 +462,7 @@ export function filterMcpServers(
 
 function authAware(error: unknown, init: AcpInitializeResult): unknown {
   const classified = error instanceof AcpRpcError ? readAcpCindyError(error.data) : null;
+  if (classified?.kind === 'network-error') return new AcpNetworkError(classified, error);
   if (classified && classified.kind !== 'auth-required') return new AcpAccountError(classified, error);
   return error instanceof AcpRpcError && (error.code === ACP_ERROR_AUTH_REQUIRED || classified?.kind === 'auth-required')
     ? new AcpAuthRequiredError(init.authMethods)
@@ -568,7 +612,9 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
       } catch (error) {
         const mapped = authAware(error, init);
         if (mapped instanceof AcpAuthRequiredError || mapped instanceof AcpAccountError
+          || mapped instanceof AcpNetworkError
           || error instanceof AcpConnectionClosedError) throw mapped;
+        if (error instanceof AcpRpcError && error.peerMessage && isNetworkishErrorMessage(error.peerMessage)) throw error;
         throw new AcpResumeUnavailableError(opts.resumeSessionId, 'failed', error);
       }
       sessionId = opts.resumeSessionId;
@@ -1769,11 +1815,26 @@ export class AcpSession {
     permissionMode?: PermissionMode,
     planMode?: boolean,
   ): Promise<void> {
-    if (model && model !== this.model) {
+    const requestedModel = model?.trim();
+    if (requestedModel && requestedModel !== this.model) {
       try {
-        await this.setModel(model);
+        await this.setModel(requestedModel);
       } catch (error) {
+        const mapped = authAware(error, this.initializeResult);
+        if (mapped instanceof AcpAuthRequiredError || mapped instanceof AcpAccountError
+          || mapped instanceof AcpNetworkError || error instanceof AcpConnectionClosedError) {
+          throw mapped;
+        }
         if (this.requireSelectedModel) throw error;
+        const modelOption = findModelOption(this.configOptions);
+        if (
+          this.resumeOutcome === 'new' &&
+          requestedModel !== 'default' &&
+          !this.model &&
+          (!modelOption || modelOption.options.length === 0)
+        ) {
+          throw new AcpModelCatalogUnavailableError(requestedModel, error);
+        }
         this.logger?.warn('acp: stored model not applied; keeping the agent default', { error: String(error) });
       }
     }
@@ -2270,6 +2331,13 @@ export class AcpSession {
     const classified = error instanceof AcpRpcError ? readAcpCindyError(error.data) : null;
     if (error instanceof AcpRpcError && (error.code === ACP_ERROR_AUTH_REQUIRED || classified?.kind === 'auth-required')) {
       return { error: 'The agent needs you to sign in again.', reason: 'acp-auth-required' };
+    }
+    if (classified?.kind === 'network-error') {
+      const detail = error instanceof AcpRpcError ? error.peerMessage : undefined;
+      return {
+        error: formatAcpNetworkErrorMessage(classified, detail),
+        reason: 'acp-request-failed',
+      };
     }
     if (classified) {
       const detail = error instanceof AcpRpcError ? error.peerMessage : undefined;
