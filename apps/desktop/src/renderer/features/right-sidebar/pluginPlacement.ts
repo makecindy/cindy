@@ -49,13 +49,13 @@ const log = createLogger('rightSidebar.pluginPlacement');
 const placementIntentSeq = new Map<string, number>();
 const inFlightPopoutSeq = new Map<string, number>();
 
-function bumpPlacementIntent(instanceId: string): number {
+export function bumpPluginPlacementIntent(instanceId: string): number {
   const next = (placementIntentSeq.get(instanceId) ?? 0) + 1;
   placementIntentSeq.set(instanceId, next);
   return next;
 }
 
-function isPlacementIntentCurrent(instanceId: string, seq: number): boolean {
+export function isPluginPlacementIntentCurrent(instanceId: string, seq: number): boolean {
   return placementIntentSeq.get(instanceId) === seq;
 }
 
@@ -101,7 +101,7 @@ export async function openPluginInSidebar(
 ): Promise<void> {
   const instanceId = installedGhostStoragePart(ghost);
   const ownerGen = getDataOwnerGeneration();
-  const intentSeq = bumpPlacementIntent(instanceId);
+  const intentSeq = bumpPluginPlacementIntent(instanceId);
   // 立即作废任何在途的独立窗口打开意图，避免共享同一次握手时旧弹窗回调抢先弹出。
   rememberPluginWindowPlacement(instanceId, false);
   // 仅当整页视图(/apps/<id>)会被 useSingleInstanceViewGuard 卸载时才提前发 will-detach:
@@ -121,7 +121,7 @@ export async function openPluginInSidebar(
     }).catch(() => undefined);
     if (
       !isDataOwnerGenerationCurrent(ownerGen) ||
-      !isPlacementIntentCurrent(instanceId, intentSeq)
+      !isPluginPlacementIntentCurrent(instanceId, intentSeq)
     ) {
       return;
     }
@@ -132,7 +132,7 @@ export async function openPluginInSidebar(
   await returnPluginTabFromWindow(tab.id);
   if (
     !isDataOwnerGenerationCurrent(ownerGen) ||
-    !isPlacementIntentCurrent(instanceId, intentSeq)
+    !isPluginPlacementIntentCurrent(instanceId, intentSeq)
   ) {
     return;
   }
@@ -147,7 +147,7 @@ export function openPluginInWindow(ghost: InstalledGhost): void {
   const instanceId = installedGhostStoragePart(ghost);
   const api = window.electronAPI?.sidebarTabWindow;
   if (!api) {
-    bumpPlacementIntent(instanceId);
+    bumpPluginPlacementIntent(instanceId);
     addGlobalPluginTab(instanceId, { ghost, view: 'main' });
     return;
   }
@@ -155,7 +155,7 @@ export function openPluginInWindow(ghost: InstalledGhost): void {
   // 且不记「窗口放置」(记了用户看不到窗口,后续点击还会按这份记忆继续尝试开窗)。
   const openApi = api.open;
   if (isSidebarTabWindow() || !openApi) {
-    bumpPlacementIntent(instanceId);
+    bumpPluginPlacementIntent(instanceId);
     const tab = addGlobalPluginTab(instanceId, { ghost, view: 'main' });
     if (!tab) return;
     const activation = capturePluginViewIntent(instanceId, 'panel');
@@ -165,7 +165,7 @@ export function openPluginInWindow(ghost: InstalledGhost): void {
   }
   const existing = findGlobalTabByInstance(instanceId);
   if (existing && isTabPoppedOut(existing.id)) {
-    bumpPlacementIntent(instanceId);
+    bumpPluginPlacementIntent(instanceId);
     const tab = addGlobalPluginTab(instanceId, { ghost, view: 'main' });
     if (!tab) return;
     const activation = capturePluginViewIntent(instanceId, 'panel');
@@ -177,11 +177,11 @@ export function openPluginInWindow(ghost: InstalledGhost): void {
     return;
   }
   const activePopoutSeq = inFlightPopoutSeq.get(instanceId);
-  if (activePopoutSeq !== undefined && isPlacementIntentCurrent(instanceId, activePopoutSeq)) {
+  if (activePopoutSeq !== undefined && isPluginPlacementIntentCurrent(instanceId, activePopoutSeq)) {
     return;
   }
 
-  const intentSeq = bumpPlacementIntent(instanceId);
+  const intentSeq = bumpPluginPlacementIntent(instanceId);
   const activation = capturePluginViewIntent(instanceId, 'panel');
   const openWindow = (tabId: string) => {
     void openApi({
@@ -194,7 +194,7 @@ export function openPluginInWindow(ghost: InstalledGhost): void {
       .catch((err) => {
         // 没开成:撤销窗口放置记忆,页签回到侧边栏,避免留下错误记忆。
         log.warn('pop out plugin view failed', { instanceId, err });
-        if (isPlacementIntentCurrent(instanceId, intentSeq)) {
+        if (isPluginPlacementIntentCurrent(instanceId, intentSeq)) {
           rememberPluginWindowPlacement(instanceId, false);
           setActiveGlobalTabId(tabId);
           acceptPluginViewIntent(activation, ghost);
@@ -230,7 +230,7 @@ export function openPluginInWindow(ghost: InstalledGhost): void {
         mainViewInstanceIds,
       }).catch(() => undefined);
       if (!isDataOwnerGenerationCurrent(ownerGen)) return;
-      if (!isPlacementIntentCurrent(instanceId, intentSeq)) return;
+      if (!isPluginPlacementIntentCurrent(instanceId, intentSeq)) return;
       if (!isPluginWindowPlacement(instanceId)) return;
       if (hadExistingTabId && !findGlobalTab(hadExistingTabId)) return;
       const tab = addGlobalPluginTab(instanceId, { ghost, view: 'main' });
@@ -251,12 +251,12 @@ export function openPluginInWindow(ghost: InstalledGhost): void {
 export async function resetPluginPlacementAndReturn(ghost: InstalledGhost): Promise<void> {
   const instanceId = installedGhostStoragePart(ghost);
   const ownerGen = getDataOwnerGeneration();
-  const intentSeq = bumpPlacementIntent(instanceId);
+  const intentSeq = bumpPluginPlacementIntent(instanceId);
   const existing = findGlobalTabByInstance(instanceId);
   if (existing) await returnPluginTabFromWindow(existing.id);
   if (
     !isDataOwnerGenerationCurrent(ownerGen) ||
-    !isPlacementIntentCurrent(instanceId, intentSeq)
+    !isPluginPlacementIntentCurrent(instanceId, intentSeq)
   ) {
     return;
   }
@@ -267,7 +267,9 @@ export async function resetPluginPlacementAndReturn(ghost: InstalledGhost): Prom
 export function focusExistingPluginTab(ghost: InstalledGhost, view: PluginViewKind = 'main'): boolean {
   const existing = existingPluginViewTab(ghost, view);
   if (!existing) return false;
-  const activation = capturePluginViewIntent(installedGhostStoragePart(ghost), 'panel');
+  const instanceId = installedGhostStoragePart(ghost);
+  bumpPluginPlacementIntent(instanceId);
+  const activation = capturePluginViewIntent(instanceId, 'panel');
   if (isTabPoppedOut(existing.id)) {
     void window.electronAPI?.sidebarTabWindow?.focus(existing.id)
       .then(() => acceptPluginViewIntent(activation, ghost)).catch(() => undefined);

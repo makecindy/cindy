@@ -43,6 +43,10 @@ export interface PrepareGhostPanelsForDetachOptions {
    * (those registered without a `tabId`), without touching sidebar/task tabs of the same plugin.
    */
   mainViewInstanceIds?: readonly string[];
+  /** Optional panel webviews already prepared in an earlier pass of the same operation. */
+  excludeWebviews?: ReadonlySet<GhostPanelWebviewHandle>;
+  /** Optional set populated with every panel webview prepared during this call. */
+  recordPreparedWebviews?: Set<GhostPanelWebviewHandle>;
 }
 
 export type GhostPanelDetachOutcomeStatus =
@@ -123,11 +127,13 @@ function findMatchingEntries(
   tabIds: readonly string[],
   withinElements?: readonly (Element | null | undefined)[],
   mainViewInstanceIds?: readonly string[],
+  excludeWebviews?: ReadonlySet<GhostPanelWebviewHandle>,
 ): RegisteredGhostPanelEntry[] {
   const tabIdSet = new Set(tabIds);
   const mainViewInstanceIdSet = mainViewInstanceIds ? new Set(mainViewInstanceIds) : null;
   const matches: RegisteredGhostPanelEntry[] = [];
   for (const entry of registeredPanels) {
+    if (excludeWebviews?.has(entry.webview)) continue;
     if (!entry.getSupportsDetachHandshake()) continue;
     if (!isEntryAlive(entry)) continue;
     const tabId = entry.getTabId();
@@ -228,11 +234,16 @@ export function hasGhostPanelsForDetach(
   tabIds: readonly string[],
   options: Pick<
     PrepareGhostPanelsForDetachOptions,
-    'reason' | 'withinElements' | 'mainViewInstanceIds'
+    'reason' | 'withinElements' | 'mainViewInstanceIds' | 'excludeWebviews'
   > = {},
 ): boolean {
   const reason = options.reason ?? 'move';
-  const matches = findMatchingEntries(tabIds, options.withinElements, options.mainViewInstanceIds);
+  const matches = findMatchingEntries(
+    tabIds,
+    options.withinElements,
+    options.mainViewInstanceIds,
+    options.excludeWebviews,
+  );
   return matches.some((entry) => !isSkippedPreparedEntry(entry, reason));
 }
 
@@ -442,9 +453,19 @@ export async function prepareGhostPanelsForDetach(
 ): Promise<PrepareGhostPanelsForDetachResult> {
   const reason = options.reason ?? 'move';
   const deadlineMs = resolveDeadlineMs(options.deadlineMs);
-  const targets = findMatchingEntries(tabIds, options.withinElements, options.mainViewInstanceIds);
+  const targets = findMatchingEntries(
+    tabIds,
+    options.withinElements,
+    options.mainViewInstanceIds,
+    options.excludeWebviews,
+  );
   if (targets.length === 0) {
     return { waitedCount: 0, ackedCount: 0, timedOutCount: 0, outcomes: [] };
+  }
+  if (options.recordPreparedWebviews) {
+    for (const entry of targets) {
+      options.recordPreparedWebviews.add(entry.webview);
+    }
   }
 
   const outcomes = await Promise.all(

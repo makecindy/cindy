@@ -31,11 +31,18 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 
-import { swapRootSplitChildrenByKind, type LayoutNode } from '../../shared/layoutTree';
+import { GHOST_PANEL_DETACH_DEADLINE_MS } from '@cindy/plugin-protocol';
+
+import {
+  swapRootSplitChildrenByKind,
+  type Layout,
+  type LayoutNode,
+} from '../../shared/layoutTree';
 import {
   collectGhostPanelTabIdsInElements,
   hasGhostPanelsForDetach,
   prepareGhostPanelsForDetach,
+  type GhostPanelWebviewHandle,
 } from '@/cindy-brain/ghostPanelDetach';
 import { toast } from '@/lib/toast';
 
@@ -417,26 +424,64 @@ export function PanelDragController({
                 })
               ) {
                 void (async () => {
-                  try {
-                    await prepareGhostPanelsForDetach(affectedTabIds, {
-                      reason: 'move',
-                      withinElements: swappedRootElements,
-                    });
-                  } catch {
-                    // 握手异常不改变原布局换位结果。
-                  }
-                  if (commitSeqRef.current !== seq) return;
-                  try {
-                    const latestLayout = window.electronAPI.layout.getStateSync().layout;
-                    const latestOp = swapRootSplitChildrenByKind(
-                      latestLayout,
+                  const startedAt = Date.now();
+                  const preparedWebviews = new Set<GhostPanelWebviewHandle>();
+                  let pendingTabIds = affectedTabIds;
+                  let pendingRootElements = swappedRootElements;
+                  let remainingMs = GHOST_PANEL_DETACH_DEADLINE_MS;
+                  while (true) {
+                    const preparedBefore = preparedWebviews.size;
+                    try {
+                      await prepareGhostPanelsForDetach(pendingTabIds, {
+                        reason: 'move',
+                        deadlineMs: remainingMs,
+                        withinElements: pendingRootElements,
+                        excludeWebviews: preparedWebviews,
+                        recordPreparedWebviews: preparedWebviews,
+                      });
+                    } catch {
+                      // 握手异常不改变原布局换位结果。
+                    }
+                    if (commitSeqRef.current !== seq) return;
+                    let latestLayout: Layout;
+                    let latestOp: ReturnType<typeof swapRootSplitChildrenByKind>;
+                    try {
+                      latestLayout = window.electronAPI.layout.getStateSync().layout;
+                      latestOp = swapRootSplitChildrenByKind(
+                        latestLayout,
+                        sourceKind,
+                        targetKindNow,
+                      );
+                    } catch {
+                      toast.error(t('settings.appearance.layout.saveFailed'));
+                      return;
+                    }
+                    if (!latestOp.applied) return;
+                    // 提交前重新核对最新受影响面板集合：若握手期间新挂载了声明型插件或最新布局
+                    // 把其它面板纳入换位范围，在剩余 1500ms 预算内补充握手，且不重复通知已握手面板。
+                    const latestRootElements = collectSwappedRootElements(
+                      latestLayout.content,
                       sourceKind,
                       targetKindNow,
                     );
-                    if (!latestOp.applied) return;
-                    commitLayout(latestOp.layout);
-                  } catch {
-                    toast.error(t('settings.appearance.layout.saveFailed'));
+                    const latestTabIds = collectGhostPanelTabIdsInElements(latestRootElements);
+                    const nextRemainingMs =
+                      GHOST_PANEL_DETACH_DEADLINE_MS - (Date.now() - startedAt);
+                    if (
+                      nextRemainingMs <= 0 ||
+                      preparedWebviews.size === preparedBefore ||
+                      !hasGhostPanelsForDetach(latestTabIds, {
+                        reason: 'move',
+                        withinElements: latestRootElements,
+                        excludeWebviews: preparedWebviews,
+                      })
+                    ) {
+                      commitLayout(latestOp.layout);
+                      return;
+                    }
+                    pendingTabIds = latestTabIds;
+                    pendingRootElements = latestRootElements;
+                    remainingMs = nextRemainingMs;
                   }
                 })();
               } else {

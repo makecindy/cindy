@@ -165,7 +165,11 @@ import {
   rememberPluginWindowPlacement,
   removeGlobalTab,
 } from '@/features/right-sidebar/globalTabs';
-import { openPluginInSidebar, openPluginInWindow } from '@/features/right-sidebar/pluginPlacement';
+import {
+  focusExistingPluginTab,
+  openPluginInSidebar,
+  openPluginInWindow,
+} from '@/features/right-sidebar/pluginPlacement';
 import { detachRightSidebarTab } from '@/features/right-sidebar/lib/detachSidebarTab';
 import { mergeSidebarWindowBack } from '@/features/right-sidebar/lib/mergeSidebarWindowBack';
 import { _resetStore, importTabSnapshot } from '@/features/right-sidebar/store';
@@ -480,6 +484,150 @@ describe('PanelDragController detach handshake contract (SC2)', () => {
       { type: 'split' }
     >;
     expect(committedContent.children.map((c) => c.fraction)).toEqual([0.5, 0.25, 0.25]);
+  });
+
+  it('re-collects newly mounted opt-in panels before layout.set within remaining 1500ms budget during panel drag swap', async () => {
+    const order: string[] = [];
+    const base = createDefaultLayout();
+    const content = base.content as Extract<Layout['content'], { type: 'split' }>;
+    // 右栏位于聊天区左侧：[right-tabs, chat-main]
+    const leftRightLayout: Layout = {
+      ...base,
+      content: {
+        ...content,
+        children: [
+          { fraction: 0.35, node: { type: 'pane', id: 'right', panelKind: 'right-tabs' } },
+          { fraction: 0.65, node: { type: 'pane', id: 'chat', panelKind: 'chat-main', minWidth: 400 } },
+        ],
+      },
+    };
+    const layoutSet = vi.fn(async (next: Layout) => {
+      order.push('layout.set');
+      return { layout: next, persisted: true };
+    });
+    window.electronAPI = {
+      layout: {
+        getStateSync: () => ({ layout: leftRightLayout }),
+        set: layoutSet,
+      },
+    } as unknown as Window['electronAPI'];
+
+    const rowRef = createRef<HTMLDivElement>();
+    const sidebarBlockRef = createRef<HTMLDivElement>();
+    const ghostA = makeOptInGhost('mivo-a', true);
+    const ghostB = makeOptInGhost('mivo-b', true);
+    const renderTree = (includeB: boolean) =>
+      createElement(
+        'div',
+        { ref: rowRef },
+        createElement(
+          'aside',
+          { 'data-panel-drag-root': 'right-tabs' },
+          createElement('div', { 'data-panel-drag-handle': 'true' }),
+          createElement(
+            'div',
+            { 'data-testid': 'panel-a' },
+            createElement(GhostWebviewBody, {
+              ghost: ghostA,
+              html: 'main-view.html',
+              tabId: 'g_mivo_a',
+              supportsDetachHandshake: true,
+            }),
+          ),
+          includeB
+            ? createElement(
+                'div',
+                { 'data-testid': 'panel-b' },
+                createElement(GhostWebviewBody, {
+                  ghost: ghostB,
+                  html: 'main-view.html',
+                  tabId: 'g_mivo_b',
+                  supportsDetachHandshake: true,
+                }),
+              )
+            : null,
+        ),
+        createElement('main', { 'data-panel-drag-root': 'chat-main' }),
+        createElement(PanelDragController, { rowRef, sidebarBlockRef, enabled: true }),
+      );
+
+    const rendered = render(renderTree(false));
+    const rightEl = rendered.container.querySelector('[data-panel-drag-root="right-tabs"]')!;
+    const chatEl = rendered.container.querySelector('[data-panel-drag-root="chat-main"]')!;
+    vi.spyOn(rightEl, 'getBoundingClientRect').mockReturnValue(makeRect(0, 0, 360, 600));
+    vi.spyOn(chatEl, 'getBoundingClientRect').mockReturnValue(makeRect(360, 0, 600, 600));
+    const spyA = attachSendSpy(screen.getByTestId('panel-a'));
+    spyA.send.mockImplementation((channel: string, payload: GhostPanelLifecycleMessage) => {
+      spyA.sent.push({ channel, payload });
+      order.push('will-detach:a');
+    });
+    const handle = rendered.container.querySelector('[data-panel-drag-handle]')!;
+
+    fireEvent.pointerDown(handle, { button: 0, clientX: 100, clientY: 20 });
+    fireEvent.pointerMove(document, { clientX: 600, clientY: 100 });
+    fireEvent.pointerUp(document, { clientX: 600, clientY: 100 });
+
+    await flushMicrotasks();
+    expect(spyA.sent).toHaveLength(1);
+    expect(layoutSet).not.toHaveBeenCalled();
+
+    // 等待 400ms 期间用户在同一栏打开声明了 detachHandshake 的插件 B。
+    await vi.advanceTimersByTimeAsync(400);
+    rendered.rerender(renderTree(true));
+    const spyB = attachSendSpy(screen.getByTestId('panel-b'));
+    spyB.send.mockImplementation((channel: string, payload: GhostPanelLifecycleMessage) => {
+      spyB.sent.push({ channel, payload });
+      order.push('will-detach:b');
+    });
+
+    // A 回执后不得跳过 B 直接提交 layout.set，也不得重复通知 A；B 必须在剩余 1100ms 预算内握手。
+    order.push('detach-ready:a');
+    spyA.replyDetachReady(spyA.sent[0].payload.requestId);
+    await flushMicrotasks(6);
+    expect(layoutSet).not.toHaveBeenCalled();
+    expect(spyA.sent).toHaveLength(1);
+    expect(spyB.sent).toHaveLength(1);
+    expect(spyB.sent[0].payload).toMatchObject({
+      phase: 'will-detach',
+      reason: 'move',
+      deadlineMs: GHOST_PANEL_DETACH_DEADLINE_MS - 400,
+    });
+
+    order.push('detach-ready:b');
+    spyB.replyDetachReady(spyB.sent[0].payload.requestId);
+    await flushMicrotasks(6);
+    expect(layoutSet).toHaveBeenCalledTimes(1);
+    expect(order).toEqual([
+      'will-detach:a',
+      'detach-ready:a',
+      'will-detach:b',
+      'detach-ready:b',
+      'layout.set',
+    ]);
+
+    // 二轮补握手若无回执，仍在总 1500ms 预算到期时放行提交（不得重新给满 1500ms）。
+    layoutSet.mockClear();
+    rendered.rerender(renderTree(false));
+    fireEvent.pointerDown(handle, { button: 0, clientX: 100, clientY: 20 });
+    fireEvent.pointerMove(document, { clientX: 600, clientY: 100 });
+    fireEvent.pointerUp(document, { clientX: 600, clientY: 100 });
+    await flushMicrotasks();
+    expect(spyA.sent).toHaveLength(2);
+
+    await vi.advanceTimersByTimeAsync(600);
+    rendered.rerender(renderTree(true));
+    const spyB2 = attachSendSpy(screen.getByTestId('panel-b'));
+    spyA.replyDetachReady(spyA.sent[1].payload.requestId);
+    await flushMicrotasks(6);
+    expect(spyB2.sent).toHaveLength(1);
+    expect(spyB2.sent[0].payload.deadlineMs).toBe(GHOST_PANEL_DETACH_DEADLINE_MS - 600);
+    expect(layoutSet).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(GHOST_PANEL_DETACH_DEADLINE_MS - 600 - 1);
+    expect(layoutSet).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await flushMicrotasks(6);
+    expect(layoutSet).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -1089,6 +1237,77 @@ describe('moveTabToGroup, openPluginInWindow, detachRightSidebarTab & mergeSideb
     await flushMicrotasks();
     expect(open).toHaveBeenCalledTimes(1);
     expect(isPluginWindowPlacement('mivo')).toBe(true);
+  });
+
+  it('shares placement intent sequence between detachRightSidebarTab and pluginPlacement so the latest choice wins', async () => {
+    const open = vi.fn(async (_req: unknown) => {});
+    window.electronAPI = {
+      sidebarTabWindow: { open, focus: vi.fn(), returnTab: vi.fn(async () => {}) },
+    } as unknown as Window['electronAPI'];
+    const ghost = makeOptInGhost('mivo', true);
+    const tab = addGlobalPluginTab('mivo', { ghost, view: 'main' })!;
+    const { container } = render(
+      createElement(GhostWebviewBody, {
+        ghost,
+        html: 'main-view.html',
+        tabId: tab.id,
+        supportsDetachHandshake: true,
+      }),
+    );
+    const spy = attachSendSpy(container);
+
+    // 1) 页签菜单/拖出调用 detachRightSidebarTab 后，在回执前改选「在侧边栏中打开」：
+    //    后者清掉窗口放置记忆并作废旧弹出意图，回执到达后不得仍弹出并把记忆写回 true。
+    detachRightSidebarTab({
+      tabId: tab.id,
+      sessionId: null,
+      context: { workdir: null, remoteHostId: null },
+    });
+    expect(spy.sent).toHaveLength(1);
+    expect(spy.sent[0].payload.reason).toBe('popout');
+
+    await openPluginInSidebar(ghost, 'main');
+    expect(isPluginWindowPlacement('mivo')).toBe(false);
+
+    spy.replyDetachReady(spy.sent[0].payload.requestId);
+    await flushMicrotasks(6);
+    expect(open).not.toHaveBeenCalled();
+    expect(isPluginWindowPlacement('mivo')).toBe(false);
+
+    // 2) 弹出 -> 侧栏 -> 回执前再次弹出：被作废的旧在途锁不得吞掉用户最新弹出选择，且不重复发 will-detach。
+    detachRightSidebarTab({
+      tabId: tab.id,
+      sessionId: null,
+      context: { workdir: null, remoteHostId: null },
+    });
+    await openPluginInSidebar(ghost, 'main');
+    detachRightSidebarTab({
+      tabId: tab.id,
+      sessionId: null,
+      context: { workdir: null, remoteHostId: null },
+    });
+    expect(spy.sent).toHaveLength(2);
+    expect(open).not.toHaveBeenCalled();
+
+    spy.replyDetachReady(spy.sent[1].payload.requestId);
+    await flushMicrotasks(6);
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(isPluginWindowPlacement('mivo')).toBe(true);
+
+    // 3) 弹出等待期间在左侧栏聚焦已有侧栏页签：同样作废在途弹出意图。
+    open.mockClear();
+    rememberPluginWindowPlacement('mivo', false);
+    detachRightSidebarTab({
+      tabId: tab.id,
+      sessionId: null,
+      context: { workdir: null, remoteHostId: null },
+    });
+    expect(spy.sent).toHaveLength(3);
+    expect(focusExistingPluginTab(ghost, 'main')).toBe(true);
+    spy.replyDetachReady(spy.sent[2].payload.requestId);
+    await flushMicrotasks(6);
+    expect(open).not.toHaveBeenCalled();
+    expect(isPluginWindowPlacement('mivo')).toBe(false);
   });
 
   it('forwards main-window mergeSidebarWindowBack handshake to detached SidebarWindowLayout before setDetached(false) destroys the window', async () => {
