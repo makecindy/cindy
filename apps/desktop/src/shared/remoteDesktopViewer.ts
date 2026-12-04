@@ -107,6 +107,8 @@ export interface RemoteViewerState {
   target: RemoteViewerTarget | null;
   active: boolean;
   generation: number;
+  /** Monotonic counter bumped whenever the linked task session binding changes on this window. */
+  sessionBindingGen?: number;
   resume?: boolean;
 }
 export type RemoteViewerReply = { ok: true; result: unknown } | { ok: false; code: string };
@@ -230,11 +232,19 @@ export interface RemoteDesktopViewerApi {
     action: 'settings' | 'enable' | 'disable' | 'unlock' | 'biometric',
     enabled?: boolean,
   ): Promise<RemoteViewerCredentialState>;
-  /** Captures the viewer's current frame and hands it off to the linked/active task. Blocked during sensitive input-handoff. */
+  /**
+   * Requests a host-authorized frame for the currently viewed display or plugin screen and
+   * hands it off to the linked/active task in one atomic check+capture step.
+   * Fails closed on lock/privacy/disabled/sensitive-handoff/probe error with zero media writes.
+   */
   sendFrameToTask?(
     generation: number,
-    payload: { dataBase64: string; mimeType: 'image/png' | 'image/jpeg' },
+    options?: {
+      displayId?: string;
+      sessionBindingGen?: number;
+      screen?: { plugin: string; id: string; pluginIdentity?: string };
+    },
   ): Promise<void>;
   /** Sends a clear "manual operation finished, hand back to Agent" continuation to the linked/active task. */
-  handBackToAgent?(generation: number): Promise<void>;
+  handBackToAgent?(generation: number, sessionBindingGen?: number): Promise<void>;
 }

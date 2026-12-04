@@ -183,14 +183,23 @@ export class RemoteDesktopViewerWindows {
         e.connection.target.handoff === target.handoff,
     );
     if (!entry) entry = [...this.entries].find((e) => !e.connection.target) ?? this.create();
-    if (!entry.connection.active)
+    const nextSessionId = target.sessionId?.trim() || undefined;
+    const nextSessionTitle = target.sessionTitle || undefined;
+    if (!entry.connection.active) {
       entry.connection.bind({
         deviceId: target.deviceId,
         name: target.name,
         ...(target.handoff ? { handoff: target.handoff } : {}),
-        ...(target.sessionId ? { sessionId: target.sessionId.trim() } : {}),
-        ...(target.sessionTitle ? { sessionTitle: target.sessionTitle } : {}),
+        ...(target.screen ? { screen: target.screen } : {}),
+        ...(nextSessionId ? { sessionId: nextSessionId } : {}),
+        ...(nextSessionTitle ? { sessionTitle: nextSessionTitle } : {}),
       });
+    } else if (entry.connection.rebindSession(nextSessionId, nextSessionTitle)) {
+      const win = entry.window;
+      if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
+        win.webContents.send(REMOTE_VIEWER.ACTIVE, entry.connection.snapshot());
+      }
+    }
     entry.controller.open(sender);
     // The spare shell is created off the next click path, never connects to a peer.
     this.prewarm();
@@ -507,7 +516,7 @@ export class RemoteDesktopViewerWindows {
         );
       }
     });
-    ipcMain.handle(REMOTE_VIEWER.SEND_FRAME_TO_TASK, async (event, generation, payload) => {
+    ipcMain.handle(REMOTE_VIEWER.SEND_FRAME_TO_TASK, async (event, generation, rawOptions) => {
       const entry = this.entry(event);
       entry.connection.check(generation);
       const target = entry.connection.target;
@@ -517,54 +526,142 @@ export class RemoteDesktopViewerWindows {
         throwIpcError('PERMISSION_DENIED', 'HANDOFF_SENSITIVE_BLOCKED');
       }
       if (
-        !payload ||
-        typeof payload !== 'object' ||
-        Array.isArray(payload) ||
-        typeof (payload as { dataBase64?: unknown }).dataBase64 !== 'string' ||
-        !['image/png', 'image/jpeg'].includes(String((payload as { mimeType?: unknown }).mimeType))
+        rawOptions !== undefined &&
+        (rawOptions === null || typeof rawOptions !== 'object' || Array.isArray(rawOptions))
       ) {
-        throwIpcError('INVALID_PARAMS', 'Invalid remote desktop frame payload');
+        throwIpcError('INVALID_PARAMS', 'Invalid remote desktop frame capture options');
       }
-      const dataBase64 = (payload as { dataBase64: string }).dataBase64;
-      if (dataBase64.length === 0 || dataBase64.length > 6 * 1024 * 1024) {
-        throwIpcError('INVALID_PARAMS', 'Remote desktop frame exceeds size limit');
+      const opts = (rawOptions ?? {}) as {
+        displayId?: unknown;
+        sessionBindingGen?: unknown;
+        screen?: unknown;
+      };
+      if (
+        opts.sessionBindingGen !== undefined &&
+        (!Number.isInteger(opts.sessionBindingGen) ||
+          opts.sessionBindingGen !== entry.connection.sessionBindingGen)
+      ) {
+        throwIpcError('PRECONDITION_FAILED', 'TASK_BINDING_CHANGED');
       }
-      // Best-effort check on host for active password input-handoff; older hosts without
-      // the thumbnail channel simply skip this extra probe.
-      try {
-        const probe = await remoteInvoke(target.deviceId, REMOTE_DESKTOP_THUMBNAIL_CHANNEL, [
-          { version: 1, maxWidth: 160, format: 'jpeg' },
-        ]);
-        if (probe.ok) {
-          const parsed = parseRemoteDesktopThumbnailResponse(probe.result);
-          if (parsed?.attention?.activeHandoffPassword) {
-            throwIpcError('PERMISSION_DENIED', 'HANDOFF_SENSITIVE_BLOCKED');
-          }
+      let displayId: string | undefined;
+      if (opts.displayId !== undefined) {
+        if (
+          typeof opts.displayId !== 'string' ||
+          !opts.displayId.trim() ||
+          opts.displayId.length > 128
+        ) {
+          throwIpcError('INVALID_PARAMS', 'Invalid displayId');
         }
-      } catch (error) {
-        if (extractIpcError(error)?.message === 'HANDOFF_SENSITIVE_BLOCKED') throw error;
+        displayId = opts.displayId.trim();
       }
+      let screenTarget: { plugin: string; id: string; pluginIdentity?: string } | undefined =
+        target.screen
+          ? {
+              plugin: target.screen.plugin,
+              id: target.screen.id,
+              ...(target.screen.pluginIdentity
+                ? { pluginIdentity: target.screen.pluginIdentity }
+                : {}),
+            }
+          : undefined;
+      if (!screenTarget && opts.screen !== undefined) {
+        if (!opts.screen || typeof opts.screen !== 'object' || Array.isArray(opts.screen)) {
+          throwIpcError('INVALID_PARAMS', 'Invalid screen target');
+        }
+        const s = opts.screen as Record<string, unknown>;
+        if (
+          typeof s.plugin !== 'string' ||
+          !s.plugin.trim() ||
+          s.plugin.length > 128 ||
+          typeof s.id !== 'string' ||
+          !s.id.trim() ||
+          s.id.length > 128 ||
+          (s.pluginIdentity !== undefined &&
+            (typeof s.pluginIdentity !== 'string' ||
+              !s.pluginIdentity.trim() ||
+              s.pluginIdentity.length > 256))
+        ) {
+          throwIpcError('INVALID_PARAMS', 'Invalid screen target');
+        }
+        screenTarget = {
+          plugin: s.plugin.trim(),
+          id: s.id.trim(),
+          ...(typeof s.pluginIdentity === 'string' && s.pluginIdentity.trim()
+            ? { pluginIdentity: s.pluginIdentity.trim() }
+            : {}),
+        };
+      }
+      const originBindingGen = entry.connection.sessionBindingGen;
+      const originSessionId = target.sessionId;
+      const originDeviceName = target.name;
+
+      // Single atomic host authorization + capture operation: fail closed on any probe
+      // failure, timeout, unparseable payload, lock, privacy cover, disabled state, or
+      // active sensitive password handoff — never fall back to viewer-cached pixels.
+      let probe: Awaited<ReturnType<typeof remoteInvoke>>;
+      try {
+        probe = await remoteInvoke(target.deviceId, REMOTE_DESKTOP_THUMBNAIL_CHANNEL, [
+          {
+            version: 1,
+            maxWidth: 640,
+            format: 'jpeg',
+            ...(screenTarget ? { screen: screenTarget } : displayId ? { displayId } : {}),
+          },
+        ]);
+      } catch {
+        throwIpcError('PRECONDITION_FAILED', 'FRAME_CAPTURE_UNAVAILABLE');
+      }
+      if (!probe.ok) {
+        throwIpcError('PRECONDITION_FAILED', 'FRAME_CAPTURE_UNAVAILABLE');
+      }
+      const parsed = parseRemoteDesktopThumbnailResponse(probe.result);
+      if (!parsed) {
+        throwIpcError('PRECONDITION_FAILED', 'FRAME_CAPTURE_UNAVAILABLE');
+      }
+      if (parsed.status === 'sensitive-handoff' || parsed.attention?.activeHandoffPassword) {
+        throwIpcError('PERMISSION_DENIED', 'HANDOFF_SENSITIVE_BLOCKED');
+      }
+      if (parsed.status !== 'ok') {
+        throwIpcError('PRECONDITION_FAILED', `FRAME_CAPTURE_${parsed.status.toUpperCase().replace(/-/g, '_')}`);
+      }
+      // Re-verify connection & task binding after async capture before writing any media.
       entry.connection.check(generation);
-      const buffer = Buffer.from(dataBase64, 'base64');
+      if (
+        entry.connection.sessionBindingGen !== originBindingGen ||
+        entry.connection.target?.sessionId !== originSessionId
+      ) {
+        throwIpcError('PRECONDITION_FAILED', 'TASK_BINDING_CHANGED');
+      }
+      const buffer = Buffer.from(parsed.dataBase64, 'base64');
       const image = nativeImage.createFromBuffer(buffer);
       if (image.isEmpty()) {
-        throwIpcError('INVALID_PARAMS', 'Remote desktop frame is empty');
+        throwIpcError('PRECONDITION_FAILED', 'FRAME_CAPTURE_UNAVAILABLE');
       }
       await handOffRemoteDesktopFrameToTask(image, {
-        sessionId: target.sessionId,
-        deviceName: target.name,
+        sessionId: originSessionId,
+        deviceName: originDeviceName,
       });
     });
-    ipcMain.handle(REMOTE_VIEWER.HAND_BACK_TO_AGENT, async (event, generation) => {
-      const entry = this.entry(event);
-      entry.connection.check(generation);
-      const target = entry.connection.target;
-      if (!target) throwIpcError('PRECONDITION_FAILED', 'DESKTOP_STOPPED');
-      handBackRemoteDesktopToAgent({
-        sessionId: target.sessionId,
-        deviceName: target.name,
-      });
-    });
+    ipcMain.handle(
+      REMOTE_VIEWER.HAND_BACK_TO_AGENT,
+      async (event, generation, expectedBindingGen) => {
+        const entry = this.entry(event);
+        entry.connection.check(generation);
+        const target = entry.connection.target;
+        if (!target) throwIpcError('PRECONDITION_FAILED', 'DESKTOP_STOPPED');
+        if (
+          expectedBindingGen !== undefined &&
+          (!Number.isInteger(expectedBindingGen) ||
+            expectedBindingGen !== entry.connection.sessionBindingGen)
+        ) {
+          throwIpcError('PRECONDITION_FAILED', 'TASK_BINDING_CHANGED');
+        }
+        handBackRemoteDesktopToAgent({
+          sessionId: target.sessionId,
+          deviceName: target.name,
+        });
+      },
+    );
     ipcMain.handle(REMOTE_VIEWER.ICE, async (event, generation, attempt) => {
       const entry = this.entry(event);
       let peerDeviceId: string;

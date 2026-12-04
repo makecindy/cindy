@@ -9,13 +9,26 @@ const fixture = vi.hoisted(() => ({
   debug: vi.fn(),
   canUseDeviceLink: true,
   persistedMode: 'cloud',
+  thumbnailResponder: null as null | ((...args: any[]) => Promise<any>),
+  handOffFrame: vi.fn<(...args: any[]) => Promise<void>>(async () => {}),
+  handBackToAgent: vi.fn<(...args: any[]) => void>(),
 }));
 vi.mock('electron', () => ({
   BrowserWindow: { fromWebContents: () => null },
   powerMonitor: new EventEmitter(),
   screen: { getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1080 } }) },
   clipboard: { readText: () => '', writeText: vi.fn() },
+  nativeImage: {
+    createFromBuffer: (buf: Buffer) => ({
+      isEmpty: () => !buf || buf.byteLength === 0,
+      toPNG: () => buf,
+    }),
+  },
   ipcMain: { on: vi.fn(), handle: (name: string, fn: Function) => fixture.handlers.set(name, fn) },
+}));
+vi.mock('../../region-screenshot/compose', () => ({
+  handOffRemoteDesktopFrameToTask: (...args: any[]) => fixture.handOffFrame(...args),
+  handBackRemoteDesktopToAgent: (...args: any[]) => fixture.handBackToAgent(...args),
 }));
 vi.mock('../../logger', () => ({
   createLogger: () => ({ warn: vi.fn(), error: vi.fn(), info: vi.fn(), debug: fixture.debug }),
@@ -53,6 +66,9 @@ vi.mock('../../device-link/index', () => ({
   remoteInvoke: vi.fn(async (...args: any[]) => {
     args[3]?.preSend?.();
     fixture.calls.push(args);
+    if (args[1] === 'device-link:remote-desktop:thumbnail:v1' && fixture.thumbnailResponder) {
+      return fixture.thumbnailResponder(...args);
+    }
     return { ok: true, result: { lease: 'lease-' + args[0] } };
   }),
 }));
@@ -129,6 +145,9 @@ afterEach(() => {
   fixture.owner = 'a:1';
   fixture.canUseDeviceLink = true;
   fixture.persistedMode = 'cloud';
+  fixture.thumbnailResponder = null;
+  fixture.handOffFrame.mockClear();
+  fixture.handBackToAgent.mockClear();
   fixture.debug.mockClear();
   vi.restoreAllMocks();
 });
@@ -604,20 +623,164 @@ it.each(['pending', 'live'] as const)(
 
 // 测试价值：经真实 RemoteDesktopViewerWindows.register() 的 SEND_FRAME_TO_TASK IPC 入口，
 // 验证敏感 input-handoff 窗口视图下主进程硬拒绝抓帧（PERMISSION_DENIED: HANDOFF_SENSITIVE_BLOCKED），
-// 守住 docs/product-rules/input-handoff.md 密码输入态不留痕红线。
-it('rejects SEND_FRAME_TO_TASK at main IPC boundary when viewer target is a sensitive input-handoff window', async () => {
+// 且宿主超时、回包不可解析或返回 locked/privacy-covered/disabled/sensitive-handoff 时均 fail-closed、零媒体写入。
+it('rejects SEND_FRAME_TO_TASK with zero media writes on sensitive handoff, probe failure, unparseable payload, or blocked host status', async () => {
   const opener = { id: 1 } as never;
   manager = new RemoteDesktopViewerWindows((value) => value === opener);
   manager.register();
   manager.open(opener, { deviceId: 'remote-mac', name: 'Studio', handoff: 'req-secret-1', sessionId: 'sess-1' });
+  const handoffWin = fixture.windows[0]!;
+  call(REMOTE_VIEWER.READY, handoffWin);
+  call(REMOTE_VIEWER.PRESENTED, handoffWin);
+  const handoffState = call(REMOTE_VIEWER.STATE, handoffWin);
+  await expect(
+    call(REMOTE_VIEWER.SEND_FRAME_TO_TASK, handoffWin, handoffState.generation, {
+      sessionBindingGen: handoffState.sessionBindingGen,
+    }),
+  ).rejects.toThrow(/HANDOFF_SENSITIVE_BLOCKED/);
+  expect(fixture.handOffFrame).not.toHaveBeenCalled();
+
+  // Normal full-desktop viewer: fail closed on every non-ok host outcome with zero media writes.
+  manager.open(opener, { deviceId: 'remote-mac', name: 'Studio', sessionId: 'sess-1' });
+  const win = fixture.windows.find((w) => w !== handoffWin && call(REMOTE_VIEWER.STATE, w).target?.handoff === undefined)!;
+  call(REMOTE_VIEWER.READY, win);
+  call(REMOTE_VIEWER.PRESENTED, win);
+  const state = call(REMOTE_VIEWER.STATE, win);
+
+  const failCases: Array<{ name: string; responder: () => Promise<any>; match: RegExp }> = [
+    { name: 'timeout/throw', responder: async () => { throw new Error('TIMEOUT'); }, match: /FRAME_CAPTURE_UNAVAILABLE/ },
+    { name: 'invoke ok:false', responder: async () => ({ ok: false, error: { code: 'TIMEOUT' } }), match: /FRAME_CAPTURE_UNAVAILABLE/ },
+    { name: 'unparseable payload', responder: async () => ({ ok: true, result: { garbage: true } }), match: /FRAME_CAPTURE_UNAVAILABLE/ },
+    {
+      name: 'locked',
+      responder: async () => ({
+        ok: true,
+        result: { version: 1, status: 'locked', capturedAt: '2026-12-03T10:00:00.000Z' },
+      }),
+      match: /FRAME_CAPTURE_LOCKED/,
+    },
+    {
+      name: 'privacy-covered',
+      responder: async () => ({
+        ok: true,
+        result: { version: 1, status: 'privacy-covered', capturedAt: '2026-12-03T10:00:00.000Z' },
+      }),
+      match: /FRAME_CAPTURE_PRIVACY_COVERED/,
+    },
+    {
+      name: 'disabled',
+      responder: async () => ({
+        ok: true,
+        result: { version: 1, status: 'disabled', capturedAt: '2026-12-03T10:00:00.000Z' },
+      }),
+      match: /FRAME_CAPTURE_DISABLED/,
+    },
+    {
+      name: 'sensitive-handoff',
+      responder: async () => ({
+        ok: true,
+        result: { version: 1, status: 'sensitive-handoff', capturedAt: '2026-12-03T10:00:00.000Z' },
+      }),
+      match: /HANDOFF_SENSITIVE_BLOCKED/,
+    },
+  ];
+  for (const item of failCases) {
+    fixture.thumbnailResponder = item.responder;
+    await expect(
+      call(REMOTE_VIEWER.SEND_FRAME_TO_TASK, win, state.generation, {
+        sessionBindingGen: state.sessionBindingGen,
+        displayId: 'display-2',
+      }),
+    ).rejects.toThrow(item.match);
+  }
+  expect(fixture.handOffFrame).not.toHaveBeenCalled();
+
+  // Only an explicit host-authorized status=ok writes the host-delivered frame to media.
+  fixture.thumbnailResponder = async () => ({
+    ok: true,
+    result: {
+      version: 1,
+      status: 'ok',
+      format: 'jpeg',
+      dataBase64: Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString('base64'),
+      width: 640,
+      height: 360,
+      capturedAt: '2026-12-03T10:00:00.000Z',
+      displayId: 'display-2',
+    },
+  });
+  await call(REMOTE_VIEWER.SEND_FRAME_TO_TASK, win, state.generation, {
+    sessionBindingGen: state.sessionBindingGen,
+    displayId: 'display-2',
+  });
+  expect(fixture.handOffFrame).toHaveBeenCalledTimes(1);
+  expect(fixture.handOffFrame).toHaveBeenCalledWith(expect.anything(), {
+    sessionId: 'sess-1',
+    deviceName: 'Studio',
+  });
+});
+
+// 测试价值：经真实 RemoteDesktopViewerWindows.open() 复用同一设备已激活窗口，
+// 验证从任务 B 打开后立即重绑 sessionId 并递增 sessionBindingGen，使旧任务 A 的同步与在途动作均失效。
+it('rebinds linked task session when reusing an active viewer window and invalidates stale task actions', async () => {
+  const opener = { id: 1 } as never;
+  manager = new RemoteDesktopViewerWindows((value) => value === opener);
+  manager.register();
+  manager.open(opener, { deviceId: 'remote-mac', name: 'Studio', sessionId: 'task-A', sessionTitle: 'Task A' });
   const win = fixture.windows[0]!;
   call(REMOTE_VIEWER.READY, win);
   call(REMOTE_VIEWER.PRESENTED, win);
-  const { generation } = call(REMOTE_VIEWER.STATE, win);
-  await expect(
-    call(REMOTE_VIEWER.SEND_FRAME_TO_TASK, win, generation, {
-      dataBase64: Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString('base64'),
-      mimeType: 'image/jpeg',
+  const stateA = call(REMOTE_VIEWER.STATE, win);
+  expect(stateA.target?.sessionId).toBe('task-A');
+
+  // Start an in-flight capture under Task A, then open the same device from Task B before it resolves.
+  let resolveFrame!: (value: any) => void;
+  fixture.thumbnailResponder = () =>
+    new Promise((resolve) => {
+      resolveFrame = resolve;
+    });
+  const inFlightTaskA = call(REMOTE_VIEWER.SEND_FRAME_TO_TASK, win, stateA.generation, {
+    sessionBindingGen: stateA.sessionBindingGen,
+  });
+
+  win.webContents.send.mockClear();
+  manager.open(opener, { deviceId: 'remote-mac', name: 'Studio', sessionId: 'task-B', sessionTitle: 'Task B' });
+  const stateB = call(REMOTE_VIEWER.STATE, win);
+  expect(stateB.target?.sessionId).toBe('task-B');
+  expect(stateB.sessionBindingGen).toBeGreaterThan(stateA.sessionBindingGen);
+  expect(win.webContents.send).toHaveBeenCalledWith(
+    REMOTE_VIEWER.ACTIVE,
+    expect.objectContaining({
+      target: expect.objectContaining({ sessionId: 'task-B' }),
+      sessionBindingGen: stateB.sessionBindingGen,
     }),
-  ).rejects.toThrow(/HANDOFF_SENSITIVE_BLOCKED/);
+  );
+
+  // Resolving Task A's in-flight capture after rebind must fail with zero media writes.
+  resolveFrame({
+    ok: true,
+    result: {
+      version: 1,
+      status: 'ok',
+      format: 'jpeg',
+      dataBase64: Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString('base64'),
+      width: 640,
+      height: 360,
+      capturedAt: '2026-12-03T10:00:00.000Z',
+    },
+  });
+  await expect(inFlightTaskA).rejects.toThrow(/TASK_BINDING_CHANGED/);
+  expect(fixture.handOffFrame).not.toHaveBeenCalled();
+
+  // Stale Task A hand-back is rejected; Task B hand-back routes cleanly to Task B.
+  await expect(
+    call(REMOTE_VIEWER.HAND_BACK_TO_AGENT, win, stateA.generation, stateA.sessionBindingGen),
+  ).rejects.toThrow(/TASK_BINDING_CHANGED/);
+  expect(fixture.handBackToAgent).not.toHaveBeenCalled();
+
+  await call(REMOTE_VIEWER.HAND_BACK_TO_AGENT, win, stateB.generation, stateB.sessionBindingGen);
+  expect(fixture.handBackToAgent).toHaveBeenCalledWith({
+    sessionId: 'task-B',
+    deviceName: 'Studio',
+  });
 });

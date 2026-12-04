@@ -1127,6 +1127,8 @@ export async function requestRemoteDesktop(
     : remoteDesktop.request(peer, value, source);
 }
 
+let pendingInteractionCountReader: (() => number) | null = null;
+
 const thumbnailHandler = createRemoteDesktopThumbnailHandler({
   readSettings: () => readDeviceLinkSettings(),
   isPrivacyCovered: () =>
@@ -1150,7 +1152,6 @@ const thumbnailHandler = createRemoteDesktopThumbnailHandler({
   },
   readAttention: () => {
     const snapshots = getInputHandoffService()?.pendingSnapshots() ?? [];
-    if (snapshots.length === 0) return { pendingHandoffCount: 0, activeHandoffPassword: false };
     const activeHandoffPassword = snapshots.some(({ request }) =>
       request.controls.some(
         (control) =>
@@ -1158,18 +1159,46 @@ const thumbnailHandler = createRemoteDesktopThumbnailHandler({
           (control.contentType === 'password' || control.contentType === 'one-time-code'),
       ),
     );
+    const rawPendingInteractionCount = pendingInteractionCountReader?.() ?? 0;
+    const pendingInteractionCount =
+      Number.isInteger(rawPendingInteractionCount) && rawPendingInteractionCount > 0
+        ? rawPendingInteractionCount
+        : 0;
     return {
       pendingHandoffCount: snapshots.length,
+      pendingInteractionCount,
       activeHandoffPassword,
     };
   },
-  captureDisplay: async (requestedDisplayId, maxWidth) => {
+  captureDisplay: async (requestedDisplayId, maxWidth, requestedScreen) => {
+    if (requestedScreen) {
+      const session = liveSession;
+      if (
+        !session ||
+        !videoLease ||
+        !remoteDesktop.hasLease(videoLease) ||
+        session.plugin !== requestedScreen.plugin ||
+        session.id !== requestedScreen.id ||
+        (requestedScreen.pluginIdentity !== undefined &&
+          session.screen.pluginIdentity !== requestedScreen.pluginIdentity)
+      ) {
+        return null;
+      }
+      const result = await requestHost(
+        { id: randomUUID(), op: 'frame', lease: videoLease },
+        2000,
+      ).catch(() => null);
+      if (typeof result !== 'string' || !result) return null;
+      const image = nativeImage.createFromBuffer(Buffer.from(result, 'base64'));
+      if (image.isEmpty()) return null;
+      return { image };
+    }
     const displays = screen.getAllDisplays();
     if (displays.length === 0) return null;
-    const targetDisplay =
-      (requestedDisplayId
-        ? displays.find((display) => String(display.id) === requestedDisplayId)
-        : null) ?? screen.getPrimaryDisplay() ?? displays[0]!;
+    const targetDisplay = requestedDisplayId
+      ? displays.find((display) => String(display.id) === requestedDisplayId) ?? null
+      : screen.getPrimaryDisplay() ?? displays[0] ?? null;
+    if (!targetDisplay) return null;
     const targetId = String(targetDisplay.id);
     // Avoid Wayland portal prompt dialogs during passive monitor-wall thumbnail probes.
     if (portalWayland()) return null;
@@ -1694,9 +1723,11 @@ export function registerRemoteDesktopIpc(
   isVoiceInputOwner?: Parameters<typeof denyAppDesktopCapture>[1],
   controllers?: RemoteDesktopControllerDirectory,
   liveScreens?: () => LiveScreenProvider,
+  readPendingInteractionCount?: () => number,
 ): void {
   controllerDirectory = controllers ?? null;
   liveScreenProvider = liveScreens ?? null;
+  pendingInteractionCountReader = readPendingInteractionCount ?? null;
   denyAppDesktopCapture(session.defaultSession, isVoiceInputOwner);
   const timer = setInterval(() => {
     remoteDesktop.tick();

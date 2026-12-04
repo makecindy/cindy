@@ -5,6 +5,7 @@ import {
   parseRemoteDesktopThumbnailRequest,
   type RemoteDesktopThumbnailAttention,
   type RemoteDesktopThumbnailResponse,
+  type RemoteDesktopThumbnailScreenTarget,
 } from '@cindy/device-link';
 
 /** Structural subset of Electron NativeImage so host encoding is unit-testable without Electron. */
@@ -88,6 +89,7 @@ export interface RemoteDesktopThumbnailDeps {
   captureDisplay(
     displayId: string | undefined,
     maxWidth: number,
+    screen?: RemoteDesktopThumbnailScreenTarget,
   ): Promise<ThumbnailCaptureResult | null>;
   now?: () => number;
 }
@@ -96,10 +98,12 @@ export interface RemoteDesktopThumbnailDeps {
  * Host-side handler for `device-link:remote-desktop:thumbnail:v1`.
  *
  * Fail-closed guarantees:
- *  - Checks authorization, remoteDesktopEnabled, privacy/away cover, OS lock state,
- *    and screen recording permission BEFORE capturing any pixels.
- *  - Re-checks remoteDesktopEnabled, privacy cover, and lock state AFTER async capture
- *    to close TOCTOU windows so zero pixels leak if the host locks mid-capture.
+ *  - Checks authorization, remoteDesktopEnabled, privacy/away cover, sensitive input-handoff,
+ *    OS lock state (only explicit 'unlocked' passes), and screen recording permission
+ *    (only explicit 'granted' / 'notRequired' passes) BEFORE capturing any pixels.
+ *  - Re-checks ALL of those guards AFTER async capture to close TOCTOU windows so zero pixels
+ *    leak if the host locks, enables privacy cover, revokes permission, or enters sensitive
+ *    handoff mid-capture.
  *  - Coalesces concurrent same-parameter captures to avoid redundant host CPU spikes.
  */
 export function createRemoteDesktopThumbnailHandler(deps: RemoteDesktopThumbnailDeps) {
@@ -128,11 +132,54 @@ export function createRemoteDesktopThumbnailHandler(deps: RemoteDesktopThumbnail
         ...(attention ? { attention } : {}),
       };
     }
-    const lockState = await deps.readLockState();
+    let lockState: 'locked' | 'unlocked' | 'unavailable';
+    try {
+      lockState = await deps.readLockState();
+    } catch {
+      lockState = 'unavailable';
+    }
     if (lockState === 'locked') {
       return {
         version: 1,
         status: 'locked',
+        capturedAt: isoNow(),
+        ...(attention ? { attention } : {}),
+      };
+    }
+    if (lockState !== 'unlocked') {
+      return {
+        version: 1,
+        status: 'unavailable',
+        capturedAt: isoNow(),
+        ...(attention ? { attention } : {}),
+      };
+    }
+    let permission: 'granted' | 'missing' | 'notRequired' | 'unknown';
+    try {
+      permission = await deps.readScreenPermission();
+    } catch {
+      permission = 'unknown';
+    }
+    if (permission === 'missing') {
+      return {
+        version: 1,
+        status: 'permission-required',
+        capturedAt: isoNow(),
+        ...(attention ? { attention } : {}),
+      };
+    }
+    if (permission !== 'granted' && permission !== 'notRequired') {
+      return {
+        version: 1,
+        status: 'unavailable',
+        capturedAt: isoNow(),
+        ...(attention ? { attention } : {}),
+      };
+    }
+    if (attention?.activeHandoffPassword) {
+      return {
+        version: 1,
+        status: 'sensitive-handoff',
         capturedAt: isoNow(),
         ...(attention ? { attention } : {}),
       };
@@ -154,23 +201,17 @@ export function createRemoteDesktopThumbnailHandler(deps: RemoteDesktopThumbnail
     const blockedBefore = await checkBlocked(attention);
     if (blockedBefore) return blockedBefore;
 
-    const permission = await deps.readScreenPermission();
-    if (permission === 'missing') {
-      return {
-        version: 1,
-        status: 'permission-required',
-        capturedAt: isoNow(),
-        ...(attention ? { attention } : {}),
-      };
-    }
-
-    const key = `${request.displayId ?? ''}:${request.maxWidth}`;
+    const screenKey = request.screen
+      ? `screen:${request.screen.plugin}:${request.screen.id}:${request.screen.pluginIdentity ?? ''}`
+      : `display:${request.displayId ?? ''}`;
+    const key = `${screenKey}:${request.maxWidth}`;
     const existing = inFlight.get(key);
     if (existing) return existing;
 
     const task = (async (): Promise<RemoteDesktopThumbnailResponse> => {
-      const captured = await deps.captureDisplay(request.displayId, request.maxWidth);
-      // Re-verify privacy/lock/enablement after async capture before emitting any pixels.
+      const captured = await deps.captureDisplay(request.displayId, request.maxWidth, request.screen);
+      // Re-verify privacy/lock/enablement/permission/sensitive-handoff after async capture
+      // before emitting any pixels.
       const latestAttention = deps.readAttention?.() ?? attention;
       const blockedAfter = await checkBlocked(latestAttention);
       if (blockedAfter) return blockedAfter;

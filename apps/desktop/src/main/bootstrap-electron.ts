@@ -1023,6 +1023,7 @@ import {
   setGoalAskAnswerObserver,
   withSendToSessionLock,
   pendingRequestForAlert,
+  getPendingInteractionCount,
 } from './maker-ipc/register.js';
 import { buildPermissionAlert, buildQuestionAlert } from './device-link/mobileNotify.js';
 import { getPermissionAlertQuestion } from './sessionNotificationCopy.js';
@@ -11909,6 +11910,7 @@ app.on('ready', async () => {
       notifyRemoteDesktopSessionChanged,
     },
     getLiveScreenHost,
+    getPendingInteractionCount,
   );
   void startupPurgeDrain
     .then(({ purged, pending }) => {

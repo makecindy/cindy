@@ -11,6 +11,10 @@ import {
 import { NativeRemoteDesktopView } from "./NativeRemoteDesktopView";
 import { RemoteDesktopSession } from "./RemoteDesktopScreen";
 import { logDesktopNavigation } from "./remoteDesktopNavigationDebug";
+import {
+  clearComposerAnnotationInbox,
+  clearRemoteDesktopHandBackInbox,
+} from "@/session/composerAttachmentInbox";
 
 type Session = {
   account: string;
@@ -64,6 +68,14 @@ export function RemoteDesktopHost({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
   const [visible, setVisible] = useState(true);
   const restorePending = useRef<Session | null>(null);
+  const prevAccountRef = useRef<string | undefined>(account);
+  useEffect(() => {
+    if (prevAccountRef.current !== account) {
+      prevAccountRef.current = account;
+      clearRemoteDesktopHandBackInbox();
+      clearComposerAnnotationInbox();
+    }
+  }, [account]);
   useEffect(() => {
     if (!NativeRemoteDesktopView || !account) {
       setSession(null);

@@ -4814,9 +4814,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       // handler 就位才 drain(review P1):虽然 ref 在首次 render 就已赋值、focus
       // 回调必然晚于它,但这是脆弱的时序耦合——ref 为空时把信箱留到下次 focus,
       // 提交永不静默丢失。
+      const currentAccountKey = auth.user?.id
+        ? `${auth.user.id}:${auth.accountGeneration}`
+        : undefined;
       const annotationsApi = composerAnnotationsRef.current;
       if (annotationsApi) {
-        const submissions = drainComposerAnnotationSubmissions(sessionId);
+        const submissions = drainComposerAnnotationSubmissions(sessionId, currentAccountKey);
         if (submissions.length > 0) {
           // 串行逐条 await(review P1):并发 void 发起会让多条提交在各自第一个
           // await 之前同步读到同一份"入队前"剩余槎位数,绕过附件上限;串行后

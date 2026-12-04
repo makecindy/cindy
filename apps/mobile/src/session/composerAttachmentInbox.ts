@@ -23,6 +23,11 @@ export interface ComposerAnnotationSubmission {
   naturalWidth?: number;
   naturalHeight?: number;
   /**
+   * 发起投递时的账号代次（`userId:accountGeneration`）。设置后仅在同账号会话页
+   * 领取，切账号时丢弃迟到投递。
+   */
+  accountKey?: string;
+  /**
    * 处理失败后的回投次数(消费方维护):提交失败(槽满 / 读源失败 / 烧录失败)
    * 时把 submission 回投信箱等下次 focus 重试,用户画的笔迹不静默丢;达到上限
    * 后放弃(失败多为确定性原因,Alert 已提示,无限回投只会反复弹错)。
@@ -43,14 +48,22 @@ export function queueComposerAnnotationSubmission(
   annotationInbox.set(key, list);
 }
 
-/** 领取并清空该会话的待烧录标注提交(幂等:无货返回空数组)。 */
+/**
+ * 领取并清空该会话的待烧录标注提交(幂等:无货返回空数组)。
+ * 当提交带有 `accountKey` 时，仅当调用方传入匹配的 `accountKey` 才返回，否则丢弃。
+ */
 export function drainComposerAnnotationSubmissions(
   sessionId: string,
+  accountKey?: string,
 ): ComposerAnnotationSubmission[] {
   const key = sessionId.trim();
   const list = annotationInbox.get(key) ?? [];
   annotationInbox.delete(key);
-  return list;
+  return list.filter((item) => !item.accountKey || (Boolean(accountKey) && item.accountKey === accountKey));
+}
+
+export function clearComposerAnnotationInbox(): void {
+  annotationInbox.clear();
 }
 
 export function queueComposerAttachment(sessionId: string, attachment: RemoteSerializedAttachment): void {

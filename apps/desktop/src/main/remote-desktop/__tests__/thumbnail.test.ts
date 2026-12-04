@@ -195,6 +195,104 @@ describe('createRemoteDesktopThumbnailHandler', () => {
       );
     }
   });
+
+  it('fails closed with zero pixels when lock state or screen permission is unknown, or permission/sensitive-handoff changes mid-capture', async () => {
+    // 1) Unknown lock state pre-capture -> unavailable, never captures.
+    const captureOnUnknownLock = vi.fn(async () => ({
+      image: fakeImage(640, 360, 0.05),
+      displayId: '1',
+      displayCount: 1,
+    }));
+    const unknownLockHandler = createRemoteDesktopThumbnailHandler({
+      readSettings: () => ({
+        remoteControlEnabled: true,
+        remoteDesktopEnabled: true,
+        revokedControllers: [],
+      }),
+      isPrivacyCovered: () => false,
+      readLockState: async () => 'unavailable',
+      readScreenPermission: async () => 'granted',
+      captureDisplay: captureOnUnknownLock,
+      now: () => Date.UTC(2026, 11, 3, 10, 0, 0),
+    });
+    const unknownLockRes = await unknownLockHandler('peer-1', { version: 1 });
+    expect(unknownLockRes.status).toBe('unavailable');
+    expect('dataBase64' in unknownLockRes).toBe(false);
+    expect(captureOnUnknownLock).not.toHaveBeenCalled();
+
+    // 2) Active password handoff pre-capture -> sensitive-handoff, zero pixels.
+    const captureOnSensitive = vi.fn(async () => ({
+      image: fakeImage(640, 360, 0.05),
+      displayId: '1',
+      displayCount: 1,
+    }));
+    const sensitiveHandler = createRemoteDesktopThumbnailHandler({
+      readSettings: () => ({
+        remoteControlEnabled: true,
+        remoteDesktopEnabled: true,
+        revokedControllers: [],
+      }),
+      isPrivacyCovered: () => false,
+      readLockState: async () => 'unlocked',
+      readScreenPermission: async () => 'granted',
+      readAttention: () => ({
+        pendingHandoffCount: 1,
+        pendingInteractionCount: 2,
+        activeHandoffPassword: true,
+      }),
+      captureDisplay: captureOnSensitive,
+      now: () => Date.UTC(2026, 11, 3, 10, 0, 0),
+    });
+    const sensitiveRes = await sensitiveHandler('peer-1', { version: 1 });
+    expect(sensitiveRes.status).toBe('sensitive-handoff');
+    expect('dataBase64' in sensitiveRes).toBe(false);
+    expect(sensitiveRes.attention).toEqual({
+      pendingHandoffCount: 1,
+      pendingInteractionCount: 2,
+      activeHandoffPassword: true,
+    });
+    expect(captureOnSensitive).not.toHaveBeenCalled();
+
+    // 3) Mid-capture permission revocation & mid-capture sensitive handoff both discard pixels.
+    let permission: 'granted' | 'missing' = 'granted';
+    let sensitiveNow = false;
+    const midCaptureHandler = createRemoteDesktopThumbnailHandler({
+      readSettings: () => ({
+        remoteControlEnabled: true,
+        remoteDesktopEnabled: true,
+        revokedControllers: [],
+      }),
+      isPrivacyCovered: () => false,
+      readLockState: async () => 'unlocked',
+      readScreenPermission: async () => permission,
+      readAttention: () => ({
+        pendingHandoffCount: sensitiveNow ? 1 : 0,
+        pendingInteractionCount: 1,
+        activeHandoffPassword: sensitiveNow,
+      }),
+      captureDisplay: async (_displayId, _maxWidth, screen) => {
+        if (screen?.id === 'revoke-perm') permission = 'missing';
+        if (screen?.id === 'enter-sensitive') sensitiveNow = true;
+        return { image: fakeImage(640, 360, 0.05) };
+      },
+      now: () => Date.UTC(2026, 11, 3, 10, 0, 0),
+    });
+
+    const permRevokedRes = await midCaptureHandler('peer-1', {
+      version: 1,
+      screen: { plugin: 'sim', id: 'revoke-perm' },
+    });
+    expect(permRevokedRes.status).toBe('permission-required');
+    expect('dataBase64' in permRevokedRes).toBe(false);
+
+    permission = 'granted';
+    const sensitiveMidRes = await midCaptureHandler('peer-1', {
+      version: 1,
+      screen: { plugin: 'sim', id: 'enter-sensitive' },
+    });
+    expect(sensitiveMidRes.status).toBe('sensitive-handoff');
+    expect('dataBase64' in sensitiveMidRes).toBe(false);
+  });
 });
 
 describe('dispatch same-account gate for thumbnail channel', () => {

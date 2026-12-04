@@ -4656,6 +4656,25 @@ export function RemoteDesktopSession({
                   sessionId={sessionId}
                   accountKey={`${auth.user.id}:${auth.accountGeneration}`}
                   ready={frameReady}
+                  active={focused}
+                  displayId={
+                    lease?.screen || screenTarget
+                      ? undefined
+                      : lease?.display.id || recovery.current.displayId || undefined
+                  }
+                  screen={
+                    lease?.screen
+                      ? {
+                          plugin: lease.screen.plugin,
+                          id: lease.screen.id,
+                          ...(lease.screen.pluginIdentity
+                            ? { pluginIdentity: lease.screen.pluginIdentity }
+                            : {}),
+                        }
+                      : screenTarget
+                        ? { plugin: screenTarget.plugin, id: screenTarget.id }
+                        : undefined
+                  }
                   sensitiveHandoffActive={Boolean(handoff)}
                   invoke={link.invoke}
                   onReturnToTask={onBack}

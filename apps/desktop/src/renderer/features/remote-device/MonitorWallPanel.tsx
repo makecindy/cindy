@@ -103,6 +103,17 @@ function CardPlaceholder({
     );
   }
 
+  if (status === 'sensitive-handoff') {
+    return (
+      <div className="flex flex-col items-center justify-center gap-1.5 px-3 text-center text-[var(--text-secondary)]">
+        <Lock size={20} aria-hidden />
+        <span className="text-12 font-medium">
+          {t('remoteDesktop.aiBar.captureBlockedSensitive')}
+        </span>
+      </div>
+    );
+  }
+
   if (status === 'disabled') {
     return (
       <div className="flex flex-col items-center justify-center gap-1.5 px-3 text-center text-[var(--text-tertiary)]">

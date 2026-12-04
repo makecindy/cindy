@@ -302,7 +302,7 @@ describe('MobileMonitorWall & RemoteDesktopAiActionBar', () => {
     });
     expect(invoke).not.toHaveBeenCalled();
 
-    // 2) Normal mode -> capture sends frame to annotation inbox & returns; hand-back queues account-scoped signal.
+    // 2) Normal mode -> forwards active displayId, tags accountKey, and drops cross-account drains.
     await act(async () => {
       root.render(
         createElement(RemoteDesktopAiActionBar, {
@@ -310,6 +310,7 @@ describe('MobileMonitorWall & RemoteDesktopAiActionBar', () => {
           sessionId: 'sess-1',
           accountKey: 'user-a:1',
           ready: true,
+          displayId: 'display-2',
           sensitiveHandoffActive: false,
           invoke,
           onReturnToTask,
@@ -322,19 +323,111 @@ describe('MobileMonitorWall & RemoteDesktopAiActionBar', () => {
       sendBtn.click();
     });
     expect(invoke).toHaveBeenCalledWith('mac-1', REMOTE_DESKTOP_THUMBNAIL_CHANNEL, [
-      { version: 1, maxWidth: 640, format: 'jpeg' },
+      { version: 1, maxWidth: 640, format: 'jpeg', displayId: 'display-2' },
     ]);
     expect(onReturnToTask).toHaveBeenCalledTimes(1);
-    const submissions = drainComposerAnnotationSubmissions('sess-1');
+    // Cross-account drain must discard account-scoped frame.
+    expect(drainComposerAnnotationSubmissions('sess-1', 'user-b:2')).toEqual([]);
+
+    // Re-capture and verify same-account drain receives the frame.
+    await act(async () => {
+      sendBtn.click();
+    });
+    const submissions = drainComposerAnnotationSubmissions('sess-1', 'user-a:1');
     expect(submissions).toHaveLength(1);
     expect(submissions[0]?.displayUri).toBe(`data:image/jpeg;base64,${SMALL_JPEG_B64}`);
+    expect(submissions[0]?.accountKey).toBe('user-a:1');
+
+    // 3) Plugin live screen forwards screen target and never falls back to displayId.
+    invoke.mockClear();
+    await act(async () => {
+      root.render(
+        createElement(RemoteDesktopAiActionBar, {
+          deviceId: 'mac-1',
+          sessionId: 'sess-1',
+          accountKey: 'user-a:1',
+          ready: true,
+          screen: { plugin: 'sim', id: 'iphone-1' },
+          sensitiveHandoffActive: false,
+          invoke,
+          onReturnToTask,
+          onNotice,
+        }),
+      );
+    });
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="remoteDesktop.aiSendFrame"]')!.click();
+    });
+    expect(invoke).toHaveBeenCalledWith('mac-1', REMOTE_DESKTOP_THUMBNAIL_CHANNEL, [
+      { version: 1, maxWidth: 640, format: 'jpeg', screen: { plugin: 'sim', id: 'iphone-1' } },
+    ]);
+    drainComposerAnnotationSubmissions('sess-1', 'user-a:1');
+
+    // 4) Switching account or leaving viewer while capture is in flight discards the late result (no inbox write, no navigation).
+    let resolveLate!: (value: unknown) => void;
+    const slowInvoke = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          resolveLate = resolve;
+        }),
+    );
+    onReturnToTask.mockClear();
+    await act(async () => {
+      root.render(
+        createElement(RemoteDesktopAiActionBar, {
+          deviceId: 'mac-1',
+          sessionId: 'sess-1',
+          accountKey: 'user-a:1',
+          ready: true,
+          displayId: 'display-2',
+          sensitiveHandoffActive: false,
+          invoke: slowInvoke,
+          onReturnToTask,
+          onNotice,
+        }),
+      );
+    });
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="remoteDesktop.aiSendFrame"]')!.click();
+    });
+    // Account changes before host responds.
+    await act(async () => {
+      root.render(
+        createElement(RemoteDesktopAiActionBar, {
+          deviceId: 'mac-1',
+          sessionId: 'sess-1',
+          accountKey: 'user-b:2',
+          ready: true,
+          displayId: 'display-2',
+          sensitiveHandoffActive: false,
+          invoke: slowInvoke,
+          onReturnToTask,
+          onNotice,
+        }),
+      );
+    });
+    await act(async () => {
+      resolveLate({
+        version: 1,
+        status: 'ok',
+        format: 'jpeg',
+        dataBase64: SMALL_JPEG_B64,
+        width: 640,
+        height: 360,
+        capturedAt: '2026-12-03T10:00:00.000Z',
+      });
+      await Promise.resolve();
+    });
+    expect(onReturnToTask).not.toHaveBeenCalled();
+    expect(drainComposerAnnotationSubmissions('sess-1', 'user-a:1')).toEqual([]);
+    expect(drainComposerAnnotationSubmissions('sess-1', 'user-b:2')).toEqual([]);
 
     const handBackBtn = host.querySelector<HTMLButtonElement>('[data-testid="remoteDesktop.aiHandBack"]')!;
     await act(async () => {
       handBackBtn.click();
     });
-    expect(onReturnToTask).toHaveBeenCalledTimes(2);
+    expect(onReturnToTask).toHaveBeenCalledTimes(1);
     // Wrong account must not receive the signal.
-    expect(drainRemoteDesktopHandBack('sess-1', 'user-b:2')).toBeNull();
+    expect(drainRemoteDesktopHandBack('sess-1', 'user-a:1')).toBeNull();
   });
 });

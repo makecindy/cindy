@@ -47,7 +47,7 @@ export async function liveScreenStream(
   read: (keyframe: boolean) => Promise<Uint8Array[] | null>,
   alive: () => boolean,
   failed: () => void,
-): Promise<{ stream: MediaStream; stop(): void }> {
+): Promise<{ stream: MediaStream; frame(): string | null; stop(): void }> {
   const canvas = document.createElement('canvas');
   const context = canvas.getContext('2d');
   if (!context) throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
@@ -246,5 +246,15 @@ export async function liveScreenStream(
     clearTimeout(timer);
   }
   if (stopped) throw new Error('DESKTOP_VIDEO_STOPPED');
-  return { stream, stop };
+  const frame = (): string | null => {
+    if (!painted || stopped || canvas.width <= 0 || canvas.height <= 0) return null;
+    try {
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+      const comma = dataUrl.indexOf(',');
+      return comma >= 0 ? dataUrl.slice(comma + 1) : null;
+    } catch {
+      return null;
+    }
+  };
+  return { stream, frame, stop };
 }

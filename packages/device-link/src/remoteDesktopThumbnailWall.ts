@@ -102,6 +102,8 @@ export class RemoteDesktopThumbnailWallController {
   private generation = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private waveRunning = false;
+  private currentWave: Promise<void> | null = null;
+  private queuedManualRefresh = false;
   private disposed = false;
 
   private entries = new Map<string, MonitorWallCardEntry>();
@@ -190,11 +192,21 @@ export class RemoteDesktopThumbnailWallController {
     }
   }
 
-  /** Explicit user-triggered refresh while visible. */
+  /**
+   * Explicit user-triggered refresh while visible.
+   * Never spawns an overlapping wave on top of in-flight requests: if a wave is already
+   * running, queues at most one coalesced follow-up wave so live concurrency stays <= maxConcurrency.
+   */
   async refreshNow(): Promise<void> {
     if (this.disposed || !this.visible || !this.accountKey) return;
     this.unsupportedDevices.clear();
-    await this.runWave({ force: true });
+    if (this.waveRunning && this.currentWave) {
+      this.queuedManualRefresh = true;
+      await this.currentWave;
+      if (this.currentWave) await this.currentWave;
+      return;
+    }
+    await this.runWave();
   }
 
   /** Cancels timers, invalidates in-flight results, and clears all snapshots from memory. */
@@ -211,6 +223,8 @@ export class RemoteDesktopThumbnailWallController {
     this.generation += 1;
     this.clearTimer();
     this.waveRunning = false;
+    this.currentWave = null;
+    this.queuedManualRefresh = false;
     this.unsupportedDevices.clear();
     if (this.entries.size > 0) {
       this.entries.clear();
@@ -245,14 +259,14 @@ export class RemoteDesktopThumbnailWallController {
     }, this.intervalMs);
   }
 
-  private async runWave(options?: { force?: boolean }): Promise<void> {
-    if (this.disposed || !this.visible || !this.accountKey) return;
-    if (this.waveRunning && !options?.force) return;
+  private runWave(): Promise<void> {
+    if (this.disposed || !this.visible || !this.accountKey) return Promise.resolve();
+    if (this.waveRunning) return this.currentWave ?? Promise.resolve();
 
     this.clearTimer();
-    const generation = options?.force ? ++this.generation : this.generation;
+    const generation = this.generation;
     const targets = this.deviceIds.filter((id) => !this.unsupportedDevices.has(id));
-    if (targets.length === 0) return;
+    if (targets.length === 0) return Promise.resolve();
 
     this.waveRunning = true;
     let loadingChanged = false;
@@ -288,14 +302,25 @@ export class RemoteDesktopThumbnailWallController {
     };
 
     const workerCount = Math.min(this.maxConcurrency, targets.length);
-    try {
-      await Promise.all(Array.from({ length: workerCount }, () => worker()));
-    } finally {
-      if (generation === this.generation) {
-        this.waveRunning = false;
-        this.scheduleNext(generation);
+    let wavePromise!: Promise<void>;
+    wavePromise = (async () => {
+      try {
+        await Promise.all(Array.from({ length: workerCount }, () => worker()));
+      } finally {
+        if (this.currentWave === wavePromise) this.currentWave = null;
+        if (generation === this.generation) {
+          this.waveRunning = false;
+          if (this.queuedManualRefresh && !this.disposed && this.visible && this.accountKey) {
+            this.queuedManualRefresh = false;
+            void this.runWave();
+          } else {
+            this.scheduleNext(generation);
+          }
+        }
       }
-    }
+    })();
+    this.currentWave = wavePromise;
+    return wavePromise;
   }
 
   private async fetchOne(

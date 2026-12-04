@@ -124,6 +124,17 @@ function CardStatusOverlay({
     );
   }
 
+  if (status === 'sensitive-handoff') {
+    return (
+      <View style={styles.placeholder}>
+        <Lock color={colors.textSecondary} size={iconSize.action} strokeWidth={iconStroke.regular} />
+        <Text style={styles.placeholderTitle}>
+          {t('remoteDesktop.aiBar.captureBlockedSensitive')}
+        </Text>
+      </View>
+    );
+  }
+
   if (status === 'disabled') {
     return (
       <View style={styles.placeholder}>
@@ -313,7 +324,7 @@ export function MobileMonitorWall({
                     style={styles.attentionBadge}
                     testID={`monitorWall.attention.${device.deviceId}`}
                   >
-                    <Bell color={colors.ctaText} size={11} strokeWidth={iconStroke.regular} />
+                    <Bell color={colors.ctaText} size={iconSize.xs} strokeWidth={iconStroke.regular} />
                     <Text numberOfLines={1} style={styles.attentionBadgeText}>
                       {pendingHandoff
                         ? t('remoteDesktop.monitorWall.badge.pendingHandoff')

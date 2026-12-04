@@ -260,4 +260,99 @@ describe("RemoteDesktopThumbnailWallController", () => {
 
     controller.dispose();
   });
+
+  it("coalesces manual refreshNow while a wave is in flight so live concurrency never exceeds 4", async () => {
+    let active = 0;
+    let peak = 0;
+    const resolvers: Array<() => void> = [];
+    const invoke = vi.fn(() => {
+      active += 1;
+      peak = Math.max(peak, active);
+      return new Promise((resolve) => {
+        resolvers.push(() => {
+          active -= 1;
+          resolve({
+            version: 1,
+            status: "ok",
+            format: "jpeg",
+            dataBase64: SMALL_JPEG_B64,
+            width: 320,
+            height: 180,
+            capturedAt: "2026-12-03T00:00:00.000Z",
+          });
+        });
+      });
+    });
+
+    const controller = new RemoteDesktopThumbnailWallController({
+      invoke,
+      maxConcurrency: 4,
+    });
+    controller.setContext({
+      visible: true,
+      accountKey: "acct-a",
+      deviceIds: ["d1", "d2", "d3", "d4", "d5"],
+    });
+    expect(active).toBe(4);
+    expect(peak).toBe(4);
+
+    // Repeated manual refreshes while wave 1 is running must NOT spawn overlapping parallel requests.
+    const r1 = controller.refreshNow();
+    const r2 = controller.refreshNow();
+    expect(active).toBe(4);
+    expect(peak).toBe(4);
+    expect(invoke).toHaveBeenCalledTimes(4);
+
+    // Drain wave 1 + the single coalesced follow-up wave (5 + 5 = 10 total, peak strictly <= 4).
+    const flush = async () => {
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+    };
+    while (resolvers.length > 0) {
+      resolvers.shift()!();
+      await flush();
+    }
+    await Promise.all([r1, r2]);
+    expect(peak).toBe(4);
+    expect(invoke).toHaveBeenCalledTimes(10);
+
+    controller.dispose();
+  });
+
+  it("validates optional plugin screen target and rejects sensitive-handoff responses carrying pixels", () => {
+    expect(
+      parseRemoteDesktopThumbnailRequest({
+        version: 1,
+        maxWidth: 640,
+        screen: { plugin: "sim", id: "iphone-1", pluginIdentity: "sim-id" },
+      }),
+    ).toEqual({
+      version: 1,
+      maxWidth: 640,
+      format: "jpeg",
+      screen: { plugin: "sim", id: "iphone-1", pluginIdentity: "sim-id" },
+    });
+    expect(() =>
+      parseRemoteDesktopThumbnailRequest({ version: 1, screen: { plugin: "", id: "x" } }),
+    ).toThrow("INVALID_REQUEST");
+
+    expect(
+      parseRemoteDesktopThumbnailResponse({
+        version: 1,
+        status: "sensitive-handoff",
+        capturedAt: "2026-12-03T00:00:00.000Z",
+      }),
+    ).toEqual({
+      version: 1,
+      status: "sensitive-handoff",
+      capturedAt: "2026-12-03T00:00:00.000Z",
+    });
+    expect(
+      parseRemoteDesktopThumbnailResponse({
+        version: 1,
+        status: "sensitive-handoff",
+        dataBase64: SMALL_JPEG_B64,
+        capturedAt: "2026-12-03T00:00:00.000Z",
+      }),
+    ).toBeNull();
+  });
 });

@@ -5,13 +5,14 @@
  *    标注/图片通路交接给关联任务。严禁在敏感 input-handoff 密码输入态下启用抓帧，守住不留痕红线。
  * 2. 「人工操作完成，交还给 Agent」：一键向关联任务投递明确的继续信号并回到任务页。
  */
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { Camera, CheckCircle2, Lock } from 'lucide-react-native';
 import {
   REMOTE_DESKTOP_THUMBNAIL_CHANNEL,
   parseRemoteDesktopThumbnailResponse,
+  type RemoteDesktopThumbnailScreenTarget,
 } from '@cindy/device-link';
 import { Text } from '@/components/AppText';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
@@ -37,6 +38,12 @@ export interface MobileRemoteDesktopAiActionBarProps {
   sessionId: string;
   accountKey: string;
   ready: boolean;
+  /** True while this viewer screen is currently focused/foreground. Leaving discards late captures. */
+  active?: boolean;
+  /** Active display ID currently viewed on the host; forwarded so multi-monitor captures match what the user sees. */
+  displayId?: string;
+  /** Active plugin live screen currently viewed; forwarded so plugin captures never fall back to host desktop. */
+  screen?: RemoteDesktopThumbnailScreenTarget;
   /** True when opened from a sensitive input-handoff request or host reports active password handoff. */
   sensitiveHandoffActive: boolean;
   invoke: (deviceId: string, channel: string, args: unknown[]) => Promise<unknown>;
@@ -49,6 +56,9 @@ export function RemoteDesktopAiActionBar({
   sessionId,
   accountKey,
   ready,
+  active = true,
+  displayId,
+  screen,
   sensitiveHandoffActive,
   invoke,
   onReturnToTask,
@@ -59,8 +69,57 @@ export function RemoteDesktopAiActionBar({
   const styles = useThemedStyles(makeStyles);
   const [busyAction, setBusyAction] = useState<'frame' | 'handBack' | null>(null);
 
-  const captureDisabled = !ready || sensitiveHandoffActive || busyAction !== null;
-  const handBackDisabled = !ready || busyAction !== null;
+  const screenKey = screen
+    ? `${screen.plugin}|${screen.id}|${screen.pluginIdentity ?? ''}`
+    : '';
+  const scopeRef = useRef({
+    mounted: true,
+    active,
+    accountKey,
+    sessionId,
+    deviceId,
+  });
+  scopeRef.current = {
+    mounted: scopeRef.current.mounted,
+    active,
+    accountKey,
+    sessionId,
+    deviceId,
+  };
+  const actionGenRef = useRef(0);
+
+  useEffect(() => {
+    actionGenRef.current += 1;
+    setBusyAction(null);
+  }, [accountKey, sessionId, deviceId, active]);
+
+  useEffect(() => {
+    scopeRef.current.mounted = true;
+    return () => {
+      scopeRef.current.mounted = false;
+      actionGenRef.current += 1;
+    };
+  }, []);
+
+  const captureDisabled = !ready || !active || sensitiveHandoffActive || busyAction !== null;
+  const handBackDisabled = !ready || !active || busyAction !== null;
+
+  const isStillCurrent = (
+    originGen: number,
+    originAccountKey: string,
+    originSessionId: string,
+    originDeviceId: string,
+  ): boolean => {
+    const cur = scopeRef.current;
+    return (
+      cur.mounted &&
+      cur.active &&
+      actionGenRef.current === originGen &&
+      cur.accountKey === originAccountKey &&
+      cur.sessionId === originSessionId &&
+      cur.deviceId === originDeviceId
+    );
+  };
 
   const handleSendFrame = async () => {
     if (captureDisabled) {
@@ -69,13 +128,32 @@ export function RemoteDesktopAiActionBar({
       }
       return;
     }
+    const originGen = actionGenRef.current;
+    const originAccountKey = accountKey;
+    const originSessionId = sessionId;
+    const originDeviceId = deviceId;
+    const originDisplayId = displayId;
+    const originScreen = screen ? { ...screen } : undefined;
     setBusyAction('frame');
     try {
-      const raw = await invoke(deviceId, REMOTE_DESKTOP_THUMBNAIL_CHANNEL, [
-        { version: 1, maxWidth: 640, format: 'jpeg' },
+      const raw = await invoke(originDeviceId, REMOTE_DESKTOP_THUMBNAIL_CHANNEL, [
+        {
+          version: 1,
+          maxWidth: 640,
+          format: 'jpeg',
+          ...(originScreen
+            ? { screen: originScreen }
+            : originDisplayId
+              ? { displayId: originDisplayId }
+              : {}),
+        },
       ]);
+      // Discard late results if the user switched account, changed task, or left the viewer.
+      if (!isStillCurrent(originGen, originAccountKey, originSessionId, originDeviceId)) {
+        return;
+      }
       const parsed = parseRemoteDesktopThumbnailResponse(raw);
-      if (parsed?.attention?.activeHandoffPassword) {
+      if (parsed?.status === 'sensitive-handoff' || parsed?.attention?.activeHandoffPassword) {
         onNotice?.(t('remoteDesktop.aiBar.captureBlockedSensitive'));
         return;
       }
@@ -83,34 +161,57 @@ export function RemoteDesktopAiActionBar({
         onNotice?.(t('remoteDesktop.aiBar.captureFailed'));
         return;
       }
-      queueComposerAnnotationSubmission(sessionId, {
+      queueComposerAnnotationSubmission(originSessionId, {
         displayUri: `data:image/${parsed.format};base64,${parsed.dataBase64}`,
         strokes: [],
         mimeType: `image/${parsed.format}`,
         naturalWidth: parsed.width,
         naturalHeight: parsed.height,
+        accountKey: originAccountKey,
       });
-      onReturnToTask();
+      if (isStillCurrent(originGen, originAccountKey, originSessionId, originDeviceId)) {
+        onReturnToTask();
+      }
     } catch {
-      onNotice?.(t('remoteDesktop.aiBar.captureFailed'));
+      if (isStillCurrent(originGen, originAccountKey, originSessionId, originDeviceId)) {
+        onNotice?.(t('remoteDesktop.aiBar.captureFailed'));
+      }
     } finally {
-      setBusyAction(null);
+      if (
+        scopeRef.current.mounted &&
+        actionGenRef.current === originGen &&
+        scopeRef.current.accountKey === originAccountKey
+      ) {
+        setBusyAction(null);
+      }
     }
   };
 
   const handleHandBack = () => {
     if (handBackDisabled) return;
+    const originGen = actionGenRef.current;
+    const originAccountKey = accountKey;
+    const originSessionId = sessionId;
+    const originDeviceId = deviceId;
     setBusyAction('handBack');
     try {
-      queueRemoteDesktopHandBack(sessionId, {
-        accountKey,
+      if (!isStillCurrent(originGen, originAccountKey, originSessionId, originDeviceId)) {
+        return;
+      }
+      queueRemoteDesktopHandBack(originSessionId, {
+        accountKey: originAccountKey,
         text: t('remoteDesktop.aiBar.handBackPrompt'),
       });
-      onReturnToTask();
+      if (isStillCurrent(originGen, originAccountKey, originSessionId, originDeviceId)) {
+        onReturnToTask();
+      }
     } finally {
-      setBusyAction(null);
+      if (scopeRef.current.mounted && actionGenRef.current === originGen) {
+        setBusyAction(null);
+      }
     }
   };
+  void screenKey;
 
   return (
     <View style={styles.bar} testID="remoteDesktop.aiActionBar">

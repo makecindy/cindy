@@ -187,9 +187,12 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
     }
     if (command.op === 'frame') {
       try {
-        void api
-          .reply(command.id, command.lease ? portal.frame(command.lease) : null)
-          .catch(() => {});
+        const captured = !command.lease
+          ? null
+          : live && command.lease === activeLease
+            ? live.frame()
+            : portal.frame(command.lease);
+        void api.reply(command.id, captured).catch(() => {});
       } catch {
         void api.reply(command.id, { error: 'DESKTOP_VIDEO_UNAVAILABLE' }).catch(() => {});
       }

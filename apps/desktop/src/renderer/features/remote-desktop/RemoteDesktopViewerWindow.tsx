@@ -122,6 +122,7 @@ export function RemoteDesktopViewerWindow() {
   const [modes, setModes] = useState<RemoteDesktopDisplayMode[]>([]);
   const [modesStatus, setModesStatus] = useState<'idle' | 'loading' | 'failed'>('idle');
   const generation = useRef(-1);
+  const sessionBindingGen = useRef(0);
   const latestState = useRef<ViewerSnapshot | null>(null);
   const activePanel = useRef(settings);
   const safetyNotice = state?.safety.notice;
@@ -198,6 +199,9 @@ export function RemoteDesktopViewerWindow() {
     const off = api.onActive((value) => {
       if (value.generation !== generation.current || !value.active) setCloseGeneration(null);
       generation.current = value.generation;
+      if (typeof value.sessionBindingGen === 'number') {
+        sessionBindingGen.current = value.sessionBindingGen;
+      }
       if (!value.active) {
         setSettings(null);
         setSelectOpen(false);
@@ -236,6 +240,9 @@ export function RemoteDesktopViewerWindow() {
       .state()
       .then((value) => {
         generation.current = Math.max(generation.current, value.generation);
+        if (typeof value.sessionBindingGen === 'number') {
+          sessionBindingGen.current = Math.max(sessionBindingGen.current, value.sessionBindingGen);
+        }
       })
       .catch(() => {});
     // The quiet connecting shell is renderable content; network setup never gates opening the window.
@@ -1013,15 +1020,39 @@ export function RemoteDesktopViewerWindow() {
                 toast.info(t('remoteDesktop.aiBar.captureBlockedSensitive'));
                 return;
               }
-              const frame = controller.current?.captureDisplayedFrame();
-              if (!frame) {
-                toast.error(t('remoteDesktop.aiBar.captureFailed'));
-                return;
-              }
+              const originGen = generation.current;
+              const originBindingGen = sessionBindingGen.current;
+              const activeScreen = state.screen ?? state.target?.screen;
               try {
-                await api.sendFrameToTask?.(generation.current, frame);
-                toast.success(t('remoteDesktop.aiBar.frameSent'));
+                await api.sendFrameToTask?.(originGen, {
+                  sessionBindingGen: originBindingGen,
+                  ...(activeScreen
+                    ? {
+                        screen: {
+                          plugin: activeScreen.plugin,
+                          id: activeScreen.id,
+                          ...(activeScreen.pluginIdentity
+                            ? { pluginIdentity: activeScreen.pluginIdentity }
+                            : {}),
+                        },
+                      }
+                    : state.displayId
+                      ? { displayId: state.displayId }
+                      : {}),
+                });
+                if (
+                  generation.current === originGen &&
+                  sessionBindingGen.current === originBindingGen
+                ) {
+                  toast.success(t('remoteDesktop.aiBar.frameSent'));
+                }
               } catch (error) {
+                if (
+                  generation.current !== originGen ||
+                  sessionBindingGen.current !== originBindingGen
+                ) {
+                  return;
+                }
                 const parsed = extractIpcError(error);
                 if (parsed?.message === 'HANDOFF_SENSITIVE_BLOCKED') {
                   toast.info(t('remoteDesktop.aiBar.captureBlockedSensitive'));
@@ -1031,11 +1062,23 @@ export function RemoteDesktopViewerWindow() {
               }
             }}
             onHandBackToAgent={async () => {
+              const originGen = generation.current;
+              const originBindingGen = sessionBindingGen.current;
               try {
-                await api.handBackToAgent?.(generation.current);
-                toast.success(t('remoteDesktop.aiBar.handBackSent'));
+                await api.handBackToAgent?.(originGen, originBindingGen);
+                if (
+                  generation.current === originGen &&
+                  sessionBindingGen.current === originBindingGen
+                ) {
+                  toast.success(t('remoteDesktop.aiBar.handBackSent'));
+                }
               } catch {
-                toast.error(t('remoteDesktop.aiBar.handBackFailed'));
+                if (
+                  generation.current === originGen &&
+                  sessionBindingGen.current === originBindingGen
+                ) {
+                  toast.error(t('remoteDesktop.aiBar.handBackFailed'));
+                }
               }
             }}
           />
