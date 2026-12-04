@@ -4304,7 +4304,9 @@ async function handleInvoke(
   const fingerprint = JSON.stringify(payload) ?? '';
   const admissionFailure = currentRemoteInvokeAdmissionFailure(src, client);
   if (admissionFailure) {
-    if (!await sendAuthorizedInvokeResultSafe(
+    // Direct denial produced by this admission check (REMOTE_DISABLED / ACCESS_REVOKED / etc.):
+    // send immediately without re-entering async Bot authorization or a second admission re-check.
+    if (!sendInvokeResultSafe(
       client,
       src,
       requestId,
@@ -4432,15 +4434,28 @@ async function handleInvoke(
     // Settled synchronously with the install below: no workdir move can slip between them.
     const admission = settle?.();
     const result = handleSubscriptionFrame(src, admission?.payload ?? payload, admission?.verifiedFsWatchTopics, client);
-    if (!await sendAuthorizedInvokeResultSafe(
-      client,
-      src,
-      requestId,
-      result,
-      payload.channel,
-      payload.args,
-      fingerprint,
-    )) {
+    const isDirectAdmissionDenial =
+      !result.ok && (result.error.code === 'REMOTE_DISABLED' || result.error.code === 'ACCESS_REVOKED');
+    const sent = isDirectAdmissionDenial
+      ? sendInvokeResultSafe(
+        client,
+        src,
+        requestId,
+        result,
+        payload.channel,
+        payload.args,
+        fingerprint,
+      )
+      : await sendAuthorizedInvokeResultSafe(
+        client,
+        src,
+        requestId,
+        result,
+        payload.channel,
+        payload.args,
+        fingerprint,
+      );
+    if (!sent) {
       throw new DeviceLinkError('BACKPRESSURE', 'subscription invoke-result could not be queued');
     }
     return;
@@ -4751,12 +4766,28 @@ function postAwaitInvokeResultStillAuthorized(
   if ((activeClient !== null && activeClient !== client) || (remoteInvokeLinkEpoch.get(src) ?? 0) !== invokeLinkEpoch) {
     return null;
   }
-  if (!result.ok) return result;
   const admission = currentRemoteInvokeAdmissionFailure(src, client);
-  if ((activeClient !== null && activeClient !== client) || (remoteInvokeLinkEpoch.get(src) ?? 0) !== invokeLinkEpoch) {
+  if (activeClient !== null && activeClient !== client) {
     return null;
   }
-  return admission ?? result;
+  if (admission) {
+    // If an ordinary peer is already restored (neither globally disabled nor currently in
+    // revokedControllers), admission rejected a stale pre-revocation link and already sent
+    // closeLink('revoked') — drop the old reply so nothing is sent or queued under the
+    // restored version. Otherwise return the sanitized admission denial (REMOTE_DISABLED /
+    // ACCESS_REVOKED) without leaking the handler's result or business error.
+    if (!isScopedPeer(src)) {
+      const settings = readDeviceLinkSettings();
+      if (settings.remoteControlEnabled && !settings.revokedControllers?.includes(src)) {
+        return null;
+      }
+    }
+    return admission;
+  }
+  if ((remoteInvokeLinkEpoch.get(src) ?? 0) !== invokeLinkEpoch) {
+    return null;
+  }
+  return result;
 }
 
 function remoteListingFlightKey(src: string, payload: InvokePayload): string {
@@ -5036,16 +5067,14 @@ async function sendAuthorizedInvokeResultSafe(
   const [client, src] = args;
   const epoch = remoteInvokeLinkEpoch.get(src) ?? 0;
   const owner = broadcastTap.captureDataOwnerBroadcastScope();
-  const originalOk = args[3].ok;
   args[3] = await authorizeRemoteBotResult(args[4], args[5], args[3]);
-  if (activeClient !== client || (remoteInvokeLinkEpoch.get(src) ?? 0) !== epoch || !broadcastTap.isDataOwnerBroadcastScopeCurrent(owner)) return true;
-  if (originalOk) {
-    const admission = currentRemoteInvokeAdmissionFailure(src, client);
-    // Re-check epoch AFTER admission: stale retained-state cleanup may have purged the
-    // pre-revocation cache and advanced remoteInvokeLinkEpoch while still returning null.
-    if (activeClient !== client || (remoteInvokeLinkEpoch.get(src) ?? 0) !== epoch || !broadcastTap.isDataOwnerBroadcastScopeCurrent(owner)) return true;
-    if (admission) args[3] = admission;
-  }
+  if ((activeClient !== null && activeClient !== client) || (remoteInvokeLinkEpoch.get(src) ?? 0) !== epoch || !broadcastTap.isDataOwnerBroadcastScopeCurrent(owner)) return true;
+  const admission = currentRemoteInvokeAdmissionFailure(src, client);
+  // Re-check epoch AFTER admission for BOTH ok:true and ok:false business replies:
+  // stale retained-state cleanup may have purged the pre-revocation cache and advanced
+  // remoteInvokeLinkEpoch while still returning null.
+  if ((activeClient !== null && activeClient !== client) || (remoteInvokeLinkEpoch.get(src) ?? 0) !== epoch || !broadcastTap.isDataOwnerBroadcastScopeCurrent(owner)) return true;
+  if (admission) args[3] = admission;
   return sendInvokeResultSafe(...args);
 }
 
