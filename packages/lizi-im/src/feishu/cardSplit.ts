@@ -238,20 +238,7 @@ function canCutBefore(lines: readonly LineInfo[], k: number): boolean {
 }
 
 /** 从 `text` 开头切下装得下的最大一段; 切不动(任何前缀都装不下)时返回 null。 */
-export function cutMarkdownPrefix(
-  text: string,
-  fits: (chunk: string) => boolean,
-  source?: { maxLength: number; minimumLineLength: number },
-): Cut | null {
-  // DingTalk balances its own inline spans after selecting a raw source cut.
-  // Feishu keeps the original fence/table reconstruction by default.
-  if (source) {
-    const rawCut = (at: number): Cut => ({ chunk: text.slice(0, at), rest: text.slice(at) });
-    const cut = largestFitting(Math.min(text.length - 1, source.maxLength), (i) => rawCut(i + 1), text, fits);
-    if (!cut) return null;
-    const line = text.lastIndexOf('\n', cut.chunk.length);
-    return line >= source.minimumLineLength ? rawCut(line) : cut;
-  }
+export function cutMarkdownPrefix(text: string, fits: (chunk: string) => boolean): Cut | null {
   const lines = scanLines(text);
   const lineCuts: number[] = [];
   const blockCuts: number[] = [];
