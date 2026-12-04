@@ -19,6 +19,7 @@ import { Archive, ArchiveRestore, ChevronDown, FolderMinus, Pencil, Check, Monit
 import { useTranslation } from "react-i18next";
 import * as Clipboard from "expo-clipboard";
 import {
+  HOST_PROJECT_SETTINGS_VERSION_NOTIFICATIONS_MUTED,
   PROJECT_ALIASES_GET_CHANNEL,
   isProjectImage,
   isProjectImageDraft,
@@ -35,10 +36,12 @@ import {
   defaultProjectLetters,
   defaultProjectColor,
   resolveProjectIcon,
+  resolveProjectNotificationsMuted,
   resolveProjectSettingsNamePatch,
   projectAliasComparisonKey,
   validProjectIcon,
 } from "@cindy/maker-shared/project-alias-sync";
+import { SettingsGroup, SettingsSwitchRow } from "./SettingsGroupRows";
 import { useDeviceLink } from "@/device-link/DeviceLinkContext";
 import {
   getMobileAuthOwner,
@@ -183,6 +186,9 @@ export function ProjectSettingsSheet({
   const [initialDirectories, setInitialDirectories] = useState<
     readonly ProjectDirectory[]
   >([]);
+  const [notificationsMuted, setNotificationsMuted] = useState(false);
+  const [initialNotificationsMuted, setInitialNotificationsMuted] =
+    useState(false);
   const [icon, setIcon] = useState<string | null>(null);
   const [initial, setInitial] = useState<{
     name: string;
@@ -207,6 +213,9 @@ export function ProjectSettingsSheet({
       const roots = resolveProjectDirectories(snapshot, projectKey) ?? [];
       setDirectories(roots);
       setInitialDirectories(roots);
+      const muted = resolveProjectNotificationsMuted(snapshot, projectKey);
+      setNotificationsMuted(muted);
+      setInitialNotificationsMuted(muted);
     }
   }, [snapshot, initial, title, projectKey]);
   const initializedCreationKey = useRef(projectKey);
@@ -229,6 +238,7 @@ export function ProjectSettingsSheet({
     const savedIcon = resolveProjectIcon(snapshot, projectKey);
     const savedDirectories =
       resolveProjectDirectories(snapshot, projectKey) ?? [];
+    const savedMuted = resolveProjectNotificationsMuted(snapshot, projectKey);
     if (directory) {
       setName((current) =>
         !current.trim() || !nameEdited.current
@@ -242,9 +252,21 @@ export function ProjectSettingsSheet({
         ? savedDirectories
         : current,
     );
+    setNotificationsMuted((current) =>
+      current === initialNotificationsMuted ? savedMuted : current,
+    );
     setInitial({ name: savedName, icon: savedIcon });
     setInitialDirectories(savedDirectories);
-  }, [create, projectKey, directory, snapshot, initial, initialDirectories]);
+    setInitialNotificationsMuted(savedMuted);
+  }, [
+    create,
+    projectKey,
+    directory,
+    snapshot,
+    initial,
+    initialDirectories,
+    initialNotificationsMuted,
+  ]);
   const [stage, setStage] = useState<"profile" | "icon">("profile");
   const [mode, setMode] = useState<"symbols" | "emoji" | "letters" | "image">(
     "symbols",
@@ -281,6 +303,9 @@ export function ProjectSettingsSheet({
       mounted.current = false;
     };
   }, []);
+  const canEditMute =
+    (snapshot?.settingsVersion ?? 0) >=
+    HOST_PROJECT_SETTINGS_VERSION_NOTIFICATIONS_MUTED;
   const available =
     !!initial && (snapshot?.settingsVersion ?? 0) >= (create ? 6 : 2);
   const dirty =
@@ -288,6 +313,7 @@ export function ProjectSettingsSheet({
     ((create && (!!directory.trim() || !!repositoryUrl.trim())) ||
       name.trim() !== initial.name ||
       icon !== initial.icon ||
+      (canEditMute && notificationsMuted !== initialNotificationsMuted) ||
       JSON.stringify(directories) !== JSON.stringify(initialDirectories));
   const disabled = busy || imageBusy || !available;
   const close = () => {
@@ -335,6 +361,7 @@ export function ProjectSettingsSheet({
     const value: {
       name?: string;
       icon?: string | null;
+      notificationsMuted?: boolean;
       directories?: readonly ProjectDirectory[];
     } = {};
     const nextName = resolveProjectSettingsNamePatch({
@@ -347,6 +374,9 @@ export function ProjectSettingsSheet({
     });
     if (nextName !== undefined) value.name = nextName;
     if (icon !== initial!.icon) value.icon = icon;
+    if (canEditMute && notificationsMuted !== initialNotificationsMuted) {
+      value.notificationsMuted = notificationsMuted;
+    }
     if (
       (create &&
         resolveProjectDirectories(snapshot, projectKey) === undefined) ||
@@ -788,6 +818,17 @@ export function ProjectSettingsSheet({
                   }
                 />)}
               </View>
+              {canEditMute && (
+                <SettingsGroup footer={label("muteNotificationsHint")}>
+                  <SettingsSwitchRow
+                    label={label("muteNotifications")}
+                    value={notificationsMuted}
+                    onValueChange={setNotificationsMuted}
+                    disabled={disabled}
+                    switchTestID="projectSettings.muteNotificationsSwitch"
+                  />
+                </SettingsGroup>
+              )}
               {!create && directory && !projectKey.startsWith("remote:") ? (
                 <View
                   style={[styles.manageSection, { borderTopColor: colors.border }]}
