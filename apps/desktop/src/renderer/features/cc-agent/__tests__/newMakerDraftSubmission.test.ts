@@ -448,7 +448,7 @@ async function submit(options: {
     pluginEngineSessionCreateFields,
     pluginEnginePermissionMode,
     NO_PROVIDERS: [],
-    hasAcknowledgedRemoteSessionSubscription: async () => true,
+    ensureActiveRemoteSessionSubscription: async () => true,
     setAlternateModel: vi.fn(),
     localModelIssueText: options.localModelIssueText ?? null,
     rememberedPluginEngineDeviceId: runInNewContext(pluginEngineSelectionCode, {

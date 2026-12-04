@@ -200,8 +200,12 @@ let prStatusService: PrStatusService | null = null;
 let githubReadService: GithubReadService | null = null;
 /** Runs the schedules that follow a PR as soon as a status refresh sees that PR change. */
 const prFollowWatch = new PrFollowWatch({
-  // A passive instance (dev beside a release build on the same data) never starts runs by itself.
-  autoRunAllowed: () => getSchedulerIfInitialized()?.isPassive() === false,
+  // A passive instance (dev beside a release build on the same data) never starts runs by itself,
+  // and a stopping scheduler (app quit / account switch) must not take status events as new runs.
+  autoRunAllowed: () => {
+    const scheduler = getSchedulerIfInitialized();
+    return scheduler?.isPassive() === false && !scheduler.isStopping();
+  },
   listActive: async () => (await getSchedulerIfInitialized()?.list({ status: 'active' })) ?? [],
   hasSuccessfulPrRunSince: async (id, since) => (await getScheduleStorageIfInitialized()?.hasSuccessfulPrRunSince(id, since)) ?? false,
   lastSuccessfulMrObservation: async id => (await getScheduleStorageIfInitialized()?.lastSuccessfulMrObservation(id)) ?? null,

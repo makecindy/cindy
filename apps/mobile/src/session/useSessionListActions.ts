@@ -49,13 +49,6 @@ import type { RemoteSession } from '@/session/types';
 import { withNewSessionCreationRemoval } from '@/session/newSessionCreation';
 import { confirmArchiveWithSchedules, loadActiveBoundScheduleNames } from '@/session/archiveScheduleConfirm';
 import { playHaptic, type HapticKind } from '@/platform/haptics';
-import {
-  inboxCelebrationRowKey,
-  markInboxDisposition,
-  markInboxSwipeDisposition,
-  settleInboxDisposition,
-  type InboxDisposition,
-} from '@/session/inboxClearCelebration';
 import type {
   SessionRemovalAdvanceHandle,
   SessionRemovalAdvanceOptions,
@@ -413,22 +406,10 @@ export function useSessionListActions(options?: {
     options: {
       skipScheduleConfirm?: boolean;
       inboxComplete?: boolean;
-      disposition?: { rowKey: string; attempt: InboxDisposition } | null;
       advance?: SessionRemovalAdvanceHandle | null;
       hapticOnSuccess?: HapticKind;
     } = {},
   ) => {
-    const disposition = options.disposition !== undefined
-      ? options.disposition
-      : action === 'archive' && isInboxModeRef.current()
-        ? (() => {
-            const rowKey = inboxCelebrationRowKey(session);
-            return {
-              rowKey,
-              attempt: options.hapticOnSuccess ? markInboxSwipeDisposition(rowKey, null) : markInboxDisposition(rowKey, null),
-            };
-          })()
-        : null;
     const haptic = createSwipeHapticReceipt(options.hapticOnSuccess);
     if (action === 'restore') {
       const devices = resolveSessionWriteDevices(session.id, session, preferredRpcDeviceId);
@@ -454,12 +435,8 @@ export function useSessionListActions(options?: {
             includeArchived: action === 'delete' && session.status === 'archived',
           }) ?? null
         : null;
-    const settleDisposition = (succeeded: boolean) => {
-      if (disposition) settleInboxDisposition(disposition.rowKey, disposition.attempt, succeeded);
-    };
     const settleAndAdvance = (succeeded: boolean) => {
       if (succeeded) haptic.fireOnce();
-      settleDisposition(succeeded);
       if (succeeded) advance?.commit();
       else advance?.cancel();
     };
@@ -739,36 +716,20 @@ export function useSessionListActions(options?: {
     const session = snoozeSessionTarget;
     if (!session) return;
     setSnoozeSessionTarget(null);
-    // Present any save error or celebration only after the native sheet has finished dismissing.
+    // Present any save error only after the native sheet has finished dismissing.
     pendingSnoozeActionRef.current = () => {
-      const disposition = isInboxModeRef.current()
-        ? (() => {
-            const rowKey = inboxCelebrationRowKey(session);
-            return { rowKey, attempt: markInboxDisposition(rowKey, null) };
-          })()
-        : null;
-      const settleDisposition = (succeeded: boolean) => {
-        if (disposition) settleInboxDisposition(disposition.rowKey, disposition.attempt, succeeded);
-      };
       if (isInboxModeRef.current() && isSessionHostOffline(session)) {
-        const queued = applyOfflineInboxAction(session, 'snooze', until);
-        if (queued) void queued.then(settleDisposition);
-        else settleDisposition(false);
+        void applyOfflineInboxAction(session, 'snooze', until);
         return;
       }
       void patchSession(session, { snoozedUntil: until }).then(
-        (succeeded) => {
-          settleDisposition(succeeded);
-        },
+        () => {},
         (err: unknown) => {
           if (isInboxModeRef.current() && isOfflineInboxTransientError(err)) {
-            const queued = applyOfflineInboxAction(session, 'snooze', until);
-            if (queued) {
-              void queued.then(settleDisposition);
+            if (applyOfflineInboxAction(session, 'snooze', until)) {
               return;
             }
           }
-          settleDisposition(false);
           Alert.alert(t('devices.list.alert.actionFailed'), t('devices.list.menu.inbox.snoozeFailed'));
         },
       );
@@ -859,12 +820,9 @@ export function useSessionListActions(options?: {
   // Done settles this round without archiving a pinned task or recycling an automation's worktree.
   const completeSession = useCallback((session: RemoteSession) => {
     const advance = prepareSessionRemovalAdvanceRef.current?.(session, { preferInboxPending: true }) ?? null;
-    const rowKey = inboxCelebrationRowKey(session);
-    const disposition = { rowKey, attempt: markInboxSwipeDisposition(rowKey) };
     const haptic = createSwipeHapticReceipt('success');
     const finishComplete = (succeeded: boolean) => {
       if (succeeded) haptic.fireOnce();
-      settleInboxDisposition(disposition.rowKey, disposition.attempt, succeeded);
       if (succeeded) advance?.commit();
       else advance?.cancel();
     };
@@ -901,7 +859,6 @@ export function useSessionListActions(options?: {
             runSwipeAction(session, 'archive', {
               skipScheduleConfirm: true,
               inboxComplete: true,
-              disposition,
               advance,
               hapticOnSuccess: 'success',
             });
@@ -910,7 +867,6 @@ export function useSessionListActions(options?: {
             runSwipeAction(session, 'archive', {
               skipScheduleConfirm: true,
               inboxComplete: true,
-              disposition,
               advance,
               hapticOnSuccess: 'success',
             });
@@ -921,7 +877,6 @@ export function useSessionListActions(options?: {
     runSwipeAction(session, 'archive', {
       skipScheduleConfirm: true,
       inboxComplete: true,
-      disposition,
       advance,
       hapticOnSuccess: 'success',
     });

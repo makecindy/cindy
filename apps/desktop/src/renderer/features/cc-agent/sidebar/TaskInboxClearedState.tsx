@@ -1,34 +1,38 @@
-import { Armchair, Coffee, Headphones, MoonStar, Sprout, Sun, type LucideIcon } from 'lucide-react';
+import { useReducedMotion } from '@/hooks/useReducedMotion';
+import { useLayoutEffect, useState, type RefObject } from 'react';
+import { INBOX_CLEARED_MOODS } from '@cindy/maker-shared/inbox-cleared-mood';
 import { useTranslation } from 'react-i18next';
+import { useIsDarkMode } from '@/components/markdown/useIsDarkMode';
+import './inboxCleared.css';
 
-/**
- * 待处理清空后的鼓励（task-inbox.md「清空待处理」）：一个安静的线性图标加两行文案，
- * 每次清空随机挑一套，让用户知道事情都处理完了、可以歇一会儿。只用中性色，不加动画。
- */
-const CLEARED_MOODS = [
-  { id: 'coffee', Icon: Coffee },
-  { id: 'sun', Icon: Sun },
-  { id: 'moon', Icon: MoonStar },
-  { id: 'sprout', Icon: Sprout },
-  { id: 'armchair', Icon: Armchair },
-  { id: 'music', Icon: Headphones },
-] as const satisfies readonly { id: string; Icon: LucideIcon }[];
+export { randomClearedMood } from '@cindy/maker-shared/inbox-cleared-mood';
 
-export function randomClearedMood(random = Math.random, exclude?: string): string {
-  const pool = exclude ? CLEARED_MOODS.filter(item => item.id !== exclude) : CLEARED_MOODS;
-  const list = pool.length > 0 ? pool : CLEARED_MOODS;
-  return list[Math.floor(random() * list.length) % list.length].id;
-}
+const ARTWORK_URLS = import.meta.glob<string>('../../../../../../../packages/maker-shared/inbox-art/*.webp', {
+  eager: true,
+  query: '?url',
+  import: 'default',
+});
 
-export function TaskInboxClearedState({ moodId }: { moodId: string }) {
+export function TaskInboxClearedState({ moodId, entryPlayed }: { moodId: string; entryPlayed?: RefObject<boolean> }) {
   const { t } = useTranslation();
-  const mood = CLEARED_MOODS.find(item => item.id === moodId) ?? CLEARED_MOODS[0];
-  const { Icon } = mood;
+  const mood = INBOX_CLEARED_MOODS.find(item => item.id === moodId) ?? INBOX_CLEARED_MOODS[0];
+  const mode = useIsDarkMode() ? 'dark' : 'light';
+  const reduced = useReducedMotion();
+  const [entryTheme, setEntryTheme] = useState(() => !entryPlayed?.current && !reduced ? mode : null);
+  const animate = entryTheme === mode && !reduced;
+  useLayoutEffect(() => {
+    if (entryPlayed) entryPlayed.current = true;
+  }, [entryPlayed]);
+  useLayoutEffect(() => {
+    if (!animate) setEntryTheme(null);
+  }, [animate]);
+  const variant = animate ? 'entry' : 'still';
+  const artwork = ARTWORK_URLS[`../../../../../../../packages/maker-shared/inbox-art/${mood.id}-${mode}-${variant}.webp`];
   return (
-    <div data-inbox-cleared={mood.id} className="flex flex-col items-center gap-2 px-4 pt-4 pb-5 text-center">
-      <div className="flex size-12 items-center justify-center rounded-full bg-sidebar-item-hover">
-        <Icon size={22} strokeWidth={1.5} className="text-[var(--sidebar-list-muted)]" aria-hidden />
-      </div>
+    <div data-inbox-cleared={mood.id} data-inbox-entry={animate || undefined} className="flex flex-col items-center gap-2 px-4 pt-4 pb-5 text-center">
+      <span className="relative size-12" aria-hidden="true">
+        <img className="inbox-cleared-art" alt="" src={artwork} />
+      </span>
       <p className="mt-1 text-sm font-medium text-foreground">{t(`ccAgent.sidebar.inbox.cleared.${mood.id}.title`)}</p>
       <p className="max-w-[220px] text-xs leading-relaxed text-[var(--sidebar-list-muted)]">
         {t(`ccAgent.sidebar.inbox.cleared.${mood.id}.body`)}
