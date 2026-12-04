@@ -4716,8 +4716,10 @@ export class AgentInputCoordinator {
       // This copy comes from the main process's saved active turn (or restored
       // active-turn receipt). Queue-head failures have never crossed that boundary.
       // A retry continues a turn that already started. Do not persist its original start deadline.
-      delete item.expiresAtMs;
-      for (const replayItem of [item, ...replayFollowers]) this.acceptedHistoryReplays.add(replayItem);
+      for (const replayItem of [item, ...replayFollowers]) {
+        delete replayItem.expiresAtMs;
+        this.acceptedHistoryReplays.add(replayItem);
+      }
       if (continueItem && reconnectNote) this.reconnectRecoveryNotes.set(item, reconnectNote);
       inheritTelegramQuestionRetry(recovery.item, item);
       if ((opts?.auto && attemptToken !== null) || usageWait) {
@@ -4820,9 +4822,13 @@ export class AgentInputCoordinator {
     return this.removeQueuedInput(sessionId, clientId);
   }
 
+  private isPendingSessionInputExpired(item: AgentInputQueuedMessage): boolean {
+    return item.expiresAtMs !== undefined && item.origin?.kind === 'session'
+      && (this.deps.now?.() ?? Date.now()) >= item.expiresAtMs;
+  }
+
   private expirePendingSessionInput(sessionId: string, item: AgentInputQueuedMessage): boolean {
-    if (item.expiresAtMs === undefined || item.origin?.kind !== 'session') return false;
-    if ((this.deps.now?.() ?? Date.now()) < item.expiresAtMs) return false;
+    if (!this.isPendingSessionInputExpired(item)) return false;
     this.removeQueuedInput(sessionId, item.clientId, false, true);
     return true;
   }
@@ -6799,7 +6805,8 @@ export class AgentInputCoordinator {
     if (replay) {
       // Retry copies are never batch candidates by source; only the copies made together join.
       for (const [index, item] of state.pendingQueue.slice(1, 1 + replay.followers.length).entries()) {
-        if (item !== replay.followers[index] || item.held || state.queueEditLocks.includes(item.clientId)) break;
+        if (item !== replay.followers[index] || item.held || state.queueEditLocks.includes(item.clientId)
+          || this.isPendingSessionInputExpired(item)) break;
         if (compact && !compact.waitForClientIds.includes(item.clientId)) break;
         if (state.queuePaused && state.queuePausedByRestore && !this.restoredOrcaReports.has(item)) break;
         targets.push(item);
@@ -6813,7 +6820,8 @@ export class AgentInputCoordinator {
       || this.remoteAccountFallbackUsed.has(item) || this.priorityInputs.has(item);
     if (!source || individuallyDispatched(head)) return targets;
     for (const item of state.pendingQueue.slice(1)) {
-      if (targets.length >= QUEUE_BATCH_MAX_ITEMS || item.held || state.queueEditLocks.includes(item.clientId)) break;
+      if (targets.length >= QUEUE_BATCH_MAX_ITEMS || item.held || state.queueEditLocks.includes(item.clientId)
+        || this.isPendingSessionInputExpired(item)) break;
       if (compact && !compact.waitForClientIds.includes(item.clientId)) break;
       if (individuallyDispatched(item)) break;
       if (queuedTurnBatchSource(item) !== source || !sameQueueBatchDispatchOptions(head, item)) break;
@@ -6836,15 +6844,24 @@ export class AgentInputCoordinator {
 
   /** The single-input retry copy: dispatched on its own, it supersedes the original row
    * once the vendor accepts it (a row that never landed has nothing to supersede). */
-  private storedRowRetryCopy(member: AgentInputQueuedMessage): AgentInputQueuedMessage {
+  private storedRowRetryCopy(sessionId: string, member: AgentInputQueuedMessage, confirmedPersisted: boolean): AgentInputQueuedMessage {
     const clientId = crypto.randomUUID();
-    const copy = acceptTaskActionRecoveryCopy(member, {
+    const draft: AgentInputQueuedMessage = {
       ...member,
       clientId,
       retrySourceClientId: member.retrySourceClientId ?? member.supersedesUserClientId ?? member.clientId,
       supersedesUserClientId: member.clientId,
       chatMessage: { ...member.chatMessage, clientId, createdAt: new Date().toISOString() },
-    });
+    };
+    // A write still in flight may fail. Do not infer a durable acceptance and
+    // waive the original delivery authorization or deadline for such a copy.
+    const copy = confirmedPersisted ? acceptTaskActionRecoveryCopy(member, draft) : draft;
+    if (confirmedPersisted) {
+      delete copy.expiresAtMs;
+    } else {
+      const guard = taskActionInputGuard(sessionId, member);
+      if (guard) bindTaskActionInput(sessionId, copy, guard);
+    }
     this.acceptedHistoryReplays.add(copy);
     return copy;
   }
@@ -6860,10 +6877,11 @@ export class AgentInputCoordinator {
   ): AgentInputQueuedMessage[] {
     const restored = members.map((member) => {
       if (!this.mayHoldStoredRow(active, member)) return member;
-      if (active.batchPersistedClientIds?.has(member.clientId)) {
+      const confirmedPersisted = active.batchPersistedClientIds?.has(member.clientId) === true;
+      if (confirmedPersisted) {
         this.notifyUndispatchedUserTurn(sessionId, member, 'cancelled');
       }
-      return this.storedRowRetryCopy(member);
+      return this.storedRowRetryCopy(sessionId, member, confirmedPersisted);
     });
     this.restoreBatchRows(state, restored);
     return restored;
@@ -6896,6 +6914,10 @@ export class AgentInputCoordinator {
   private requeueAfterRevokedMember(sessionId: string, state: SessionInputState, active: ActiveTurn, revoked: AgentInputQueuedMessage): boolean {
     const items = active.batchItems;
     if (!items || items.length < 2) return false;
+    // Do not leave a startup lease attached to the revoked copy.
+    if (state.remoteStartupLease?.clientId === revoked.clientId) {
+      this.cancelRemoteStartupLease(state, { clearProjection: true });
+    }
     state.activeTurn = null;
     this.clearCredentialSwitchWait(state);
     this.persistedBatchFollowers.delete(items[0]!);
@@ -7115,6 +7137,11 @@ export class AgentInputCoordinator {
         head = items[0]!;
         active.item = head;
         active.replyInputClientIds = items.map(member => member.clientId);
+        // A replayed head can hold the startup lease; release it as screening does.
+        const revokedState = this.getState(sessionId);
+        if (revokedState.remoteStartupLease?.clientId === item.clientId) {
+          this.cancelRemoteStartupLease(revokedState, { clearProjection: true });
+        }
         this.notifyRejectedUserTurn(sessionId, item);
         this.deps.onDiscardedQueuedMessage?.(sessionId, item);
         this.emit(sessionId);

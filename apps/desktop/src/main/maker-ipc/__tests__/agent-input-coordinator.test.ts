@@ -2574,6 +2574,7 @@ function createHarness(opts?: {
   claimExternalAutomaticRecovery?: AgentInputCoordinatorDeps['claimExternalAutomaticRecovery'];
   sendToSessionHint?: AgentInputCoordinatorDeps['sendToSessionHint'];
   supportsSameTurnSteer?: AgentInputCoordinatorDeps['supportsSameTurnSteer'];
+  remoteStartupRecovery?: AgentInputCoordinatorDeps['remoteStartupRecovery'];
 }) {
   let running = false;
   let liveRunningOverride: boolean | null | 'unknown' = null;
@@ -2745,6 +2746,7 @@ function createHarness(opts?: {
     supersedeRetriedUserTurn,
     isTurnRunning: () => running,
     ...(opts?.supportsSameTurnSteer ? { supportsSameTurnSteer: opts.supportsSameTurnSteer } : {}),
+    ...(opts?.remoteStartupRecovery ? { remoteStartupRecovery: opts.remoteStartupRecovery } : {}),
     isLiveTurnRunning: () => {
       if (liveRunningOverride === 'unknown') return undefined;
       return liveRunningOverride === null ? running : liveRunningOverride;
@@ -9062,6 +9064,53 @@ describe('AgentInputCoordinator send transaction', () => {
     await replayed.promise;
     expect(restored.sendToAgent).toHaveBeenCalledOnce();
     expect(restored.sendToAgent.mock.calls[0]?.[1]).toEqual({ type: 'user', content: 'one\n\n---\n\ntwo' });
+  });
+
+  // 测试价值：经真实 drain / onTurnEvent / runSessionExecutionAction(retry) 与远端启动恢复入口。整批重试
+  // （#15296）时，控制重试把授权绑在重放队首上，它可能持有远端启动占位，到期重试时与后续副本同批；
+  // 逐条授权撤下它时须像筛查拦截一样当场释放占位，否则其余行被拦下、队列已空后占位与重试令牌一直残留。
+  // 最小输入：两行任务来源批次零产出失败，控制重试的重放在远端启动失败；占位到期后在 pre-check 或落库前复查
+  // （发送返回未派发）撤销授权、跟随行被筛查拦下。tier: unit。
+  it.each(['pre-check', 'before-persistence'] as const)('releases the startup lease when a revoked control-retry head leaves its replay batch (%s)', async stage => {
+    let fireLease: (() => void) | undefined;
+    const h = createHarness({ remoteStartupRecovery: {
+      isEligible: async () => true,
+      setTimer: (fn) => { fireLease = fn; return 0 as unknown as ReturnType<typeof setTimeout>; },
+      clearTimer: () => {},
+    } });
+    const sid = 'replay-lease-revoked';
+    h.setHasAssistantProgressAfter(async () => false);
+    const remote = { ...makeItem('x', 'x').createOpts!, agentDeviceId: 'share:s1' };
+    h.setRunning(true);
+    for (const key of ['a', 'b']) h.coordinator.enqueue(sid, makeSessionBatchItem(key, { createOpts: remote }));
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    await vi.waitFor(() => expect(h.onDispatchedUserTurn).toHaveBeenCalledTimes(2));
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', 'turn failed');
+    await flush();
+    let current = true;
+    const beforeMutation = async () => { if (!current) throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED'); };
+    h.sendToAgent.mockResolvedValueOnce(hostSendFailure('LAZY_CREATE_FAILED', '[TIMEOUT] remote restarting'));
+    await runSessionExecutionAction({ targetSessionId: sid, action: 'retry', beforeMutation }, {
+      coordinator: h.coordinator, persist: async () => {}, compact: async () => {},
+    });
+    await vi.waitFor(() => expect(h.coordinator.getAutoResumeAttemptToken(sid)).not.toBeNull());
+    expect(queuedSendClientIds(h.sendToAgent.mock.calls[1]![3])).toHaveLength(2);
+    h.setScreenUserMessage(async () => current ? { action: 'allow' }
+      : { action: 'block', ghostId: 'g', ghostName: 'guard', reason: 'blocked' });
+    if (stage === 'pre-check') current = false;
+    else h.sendToAgent.mockImplementationOnce(async (_session, _message, _create, sendOpts) => {
+      current = false;
+      try { await sendOpts[MCP_APP_MESSAGE_GUARD]?.(); } catch { return sessionDispatchFailure('guard revoked'); }
+      return sendSuccess();
+    });
+    fireLease!();
+    await vi.waitFor(() => expect(h.onDiscardedQueuedMessage).toHaveBeenCalledTimes(2));
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(stage === 'pre-check' ? 2 : 3);
+    expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+    expect(h.coordinator.getAutoResumeAttemptToken(sid)).toBeNull();
   });
 
   it.each(['confirmed-rejection', 'uncertain'] as const)(
