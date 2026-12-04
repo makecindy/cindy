@@ -84,8 +84,10 @@ import {
 } from './SlashCommandDecoration';
 import { detectTrigger, type TriggerState } from './composerTrigger';
 
+const NONE_TRIGGER: TriggerState = { kind: 'none' };
+
 import { cn } from '@/lib/utils';
-import { markComposerTypingActivity } from '@/lib/composerTypingActivity';
+import { clearComposerTypingActivity, markComposerTypingActivity } from '@/lib/composerTypingActivity';
 import { Spinner } from '@/components/ui/spinner';
 import { toast } from '@/lib/toast';
 import { mapIpcErrorToI18nKey } from '@/utils/ipcError';
@@ -1632,9 +1634,24 @@ export function ChatInput({
       setToolbarWidthMode((currentMode) => (currentMode === nextMode ? currentMode : nextMode));
     };
     update();
-    const ro = new ResizeObserver(update);
+    let rafId: number | null = null;
+    const scheduleUpdate = () => {
+      if (typeof requestAnimationFrame === 'undefined') {
+        update();
+        return;
+      }
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        update();
+      });
+    };
+    const ro = new ResizeObserver(scheduleUpdate);
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      ro.disconnect();
+      if (rafId !== null) cancelAnimationFrame(rafId);
+    };
   }, []);
   const toolbarWidthMeasured = toolbarWidthMode !== 'unmeasured';
   const autoNarrowToolbar =
@@ -3409,7 +3426,7 @@ export function ChatInput({
   const installedGhosts = useInstalledGhosts(deviceLinkDeviceId === null);
   const installedGhostsRef = useRef(installedGhosts);
   installedGhostsRef.current = installedGhosts;
-  const trigger: TriggerState = editor ? detectTrigger(editor.state, buddy?.name) : { kind: 'none' };
+  const trigger: TriggerState = editor ? detectTrigger(editor.state, buddy?.name) : NONE_TRIGGER;
   const pluginCompletionKey = pluginUiCandidates.completion.length && trigger.kind !== 'none' &&
     (trigger.kind === 'at' || trigger.sigil === '/') && !remoteHostId && !deviceLinkDeviceId
     ? JSON.stringify([storageKey, pluginCompletionAuthority, trigger.kind, trigger.from, trigger.query]) : '';
@@ -6654,6 +6671,7 @@ export function ChatInput({
             // 选择发送，保证本 turn 与 UI/SQLite 的 effort 相同。
             effortForSend = coordinator.getCommittedEffort(sessionId) ?? sendEffort;
           }
+          clearComposerTypingActivity();
           result = await onSend(
             routedText,
             sendModel,
@@ -9556,10 +9574,25 @@ export function ChatInput({
     };
     measure();
     if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(measure);
+    let rafId: number | null = null;
+    const scheduleMeasure = () => {
+      if (typeof requestAnimationFrame === 'undefined') {
+        measure();
+        return;
+      }
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        measure();
+      });
+    };
+    const observer = new ResizeObserver(scheduleMeasure);
     observer.observe(card);
     observer.observe(editorBlock);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      if (rafId !== null) cancelAnimationFrame(rafId);
+    };
   }, [showPromptPreview]);
   // 可见推荐本身就是一次可发送输入：按钮点击时会先把它同步写入正文，再走现有发送链。
   const canSend = hasComposerPayload || showRecommendationOverlay;

@@ -44,7 +44,7 @@ import {
  * 仅在分片真正变化时才换新数组(满足 getSnapshot 引用稳定性,否则无限重渲染)。
  */
 
-import { useSyncExternalStore } from 'react';
+import { useCallback, useSyncExternalStore } from 'react';
 import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
 import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
 import type { DeviceLinkConnectionStatus, Session } from '@/lib/ccAgent.types';
@@ -54,6 +54,7 @@ import type { ListStatusFilter } from '@/lib/sessionService';
 import type { AutomationScheduleSessionInfo } from '../cc-agent/lib/automationSidebarGrouping';
 import { buildBindingMap, type ScheduleBinding } from '../scheduler/lib/scheduleBindingIndex';
 import { clearCachedMessages } from './mirrorCacheClient';
+import { getStickySessionDeviceId } from './stickySessionOrigin';
 
 export type RemoteSessionStatus = Exclude<ListStatusFilter, 'all'>;
 
@@ -1795,6 +1796,31 @@ export function useRemoteSessionTitle(sessionId: string | undefined, deviceId?: 
 /** 组件内订阅:返回扁平远端会话快照(喂给 sidebar 合并点)。 */
 export function useRemoteProjectSessions(): Session[] {
   return useSyncExternalStore(subscribe, actions.getVisibleMergedRemoteSessions);
+}
+
+/** Per-session selector over remoteProjectsStore: avoids re-rendering the active view when unrelated remote tasks update. */
+export function useRemoteProjectSessionById(sessionId: string | undefined): Session | null {
+  const getSnapshot = useCallback((): Session | null => {
+    if (!sessionId) return null;
+    return actions.getVisibleMergedRemoteSessions().find((s) => s.id === sessionId) ?? null;
+  }, [sessionId]);
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+export function useRemoteSessionDeviceId(sessionId: string | undefined): string | undefined {
+  const getSnapshot = useCallback(
+    (): string | undefined => (sessionId ? actions.getSessionDeviceId(sessionId) : undefined),
+    [sessionId],
+  );
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+export function useStickyRemoteSessionDeviceId(sessionId: string | undefined): string | undefined {
+  const getSnapshot = useCallback(
+    (): string | undefined => (sessionId ? getStickySessionDeviceId(sessionId) : undefined),
+    [sessionId],
+  );
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
 /** Initial discovery settled, was cancelled, or exceeded the startup route's wait budget. */

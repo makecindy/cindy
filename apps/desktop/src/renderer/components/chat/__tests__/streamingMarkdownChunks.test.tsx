@@ -326,6 +326,25 @@ describe('流式标题 id（MarkdownRenderer）', () => {
     }
   });
 
+  it('含 HTML/JSX/XML/注释与引用定义行的围栏代码块不会迫使整篇退回单块解析，围栏外仍保持单块', () => {
+    const fencedMarkdown = [
+      '# Section 1',
+      '```tsx\n<div className="box">\n  <Badge />\n</div>\n```',
+      '```html\n<!-- comment at column 0 -->\n[ref]: https://example.com\n```',
+      '# Section 2',
+      'tail paragraph',
+    ].join('\n\n');
+    const chunks = splitStreamingMarkdownChunks(fencedMarkdown);
+    expect(chunks.length).toBeGreaterThan(1);
+    expect(chunks.map((c) => c.content).join('')).toBe(fencedMarkdown);
+
+    // 围栏外的真实 HTML 块或引用链接定义（含行首内联反引号串之后）仍需整篇上下文。
+    const outsideHtml = '# Section 1\n\n<div class="raw">hello</div>\n\n# Section 2';
+    expect(splitStreamingMarkdownChunks(outsideHtml)).toHaveLength(1);
+    const outsideRefAfterInlineCode = '[link][ref]\n\n```inline```\n\n[ref]: https://example.com';
+    expect(splitStreamingMarkdownChunks(outsideRefAfterInlineCode)).toHaveLength(1);
+  });
+
   it('流式中途出现的同名标题拿到递增后缀，已显示标题的元素与 id 保持不变', () => {
     vi.useFakeTimers({
       toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame', 'performance', 'Date'],

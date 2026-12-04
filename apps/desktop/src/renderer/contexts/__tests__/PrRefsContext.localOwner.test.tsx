@@ -1089,3 +1089,91 @@ it('only escalates expired configured GitLab credentials (including fallback no-
   );
   view.unmount();
 });
+
+it('backs off remote git-context:pr-refs:list per device when peer returns DEVICE_LINK_CHANNEL_NOT_ALLOWED', async () => {
+  const invoke = vi.fn().mockRejectedValue(
+    new Error("[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel 'git-context:pr-refs:list' not allowed remotely"),
+  );
+  window.electronAPI = {
+    gitContext: {
+      listAllPrRefs: vi.fn().mockResolvedValue([]),
+      listPrRefs: vi.fn().mockResolvedValue([]),
+      onPrRefsChanged: vi.fn(() => () => undefined),
+      onPrStatusChanged: vi.fn(() => () => undefined),
+      getPrStatuses: vi.fn().mockResolvedValue([]),
+    },
+    deviceLink: { invoke },
+  } as unknown as typeof window.electronAPI;
+
+  function Probe() {
+    const { registerPrConsumer, invalidateRemotePrRefs } = usePrActions();
+    useEffect(() => registerPrConsumer('remote-old-sess', 'old-peer-device'), [registerPrConsumer]);
+    return (
+      <div>
+        <button onClick={() => registerPrConsumer('remote-old-sess-2', 'old-peer-device')}>register-second</button>
+        <button onClick={() => invalidateRemotePrRefs('remote-old-sess')}>invalidate</button>
+      </div>
+    );
+  }
+
+  const view = render(
+    <PrRefsProvider>
+      <Probe />
+    </PrRefsProvider>,
+  );
+  await waitFor(() => expect(invoke).toHaveBeenCalledTimes(1));
+
+  // Window focus and additional consumers on the same peer connection must not re-fire doomed RPCs.
+  await act(async () => {
+    window.dispatchEvent(new Event('focus'));
+    fireEvent.click(screen.getByRole('button', { name: 'register-second' }));
+  });
+  expect(invoke).toHaveBeenCalledTimes(1);
+
+  // Explicit invalidation clears the negative backoff so upgrades/retries can reprobe.
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'invalidate' }));
+  });
+  await waitFor(() => expect(invoke).toHaveBeenCalledTimes(2));
+  view.unmount();
+});
+
+it('does not back off remote git-context:pr-refs:list on recoverable transport policy refusals', async () => {
+  const invoke = vi.fn().mockRejectedValue(
+    new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] Encrypted transport required'),
+  );
+  window.electronAPI = {
+    gitContext: {
+      listAllPrRefs: vi.fn().mockResolvedValue([]),
+      listPrRefs: vi.fn().mockResolvedValue([]),
+      onPrRefsChanged: vi.fn(() => () => undefined),
+      onPrStatusChanged: vi.fn(() => () => undefined),
+      getPrStatuses: vi.fn().mockResolvedValue([]),
+    },
+    deviceLink: { invoke },
+  } as unknown as typeof window.electronAPI;
+
+  function Probe() {
+    const { registerPrConsumer } = usePrActions();
+    useEffect(() => registerPrConsumer('remote-policy-sess', 'policy-peer-device'), [registerPrConsumer]);
+    return (
+      <button onClick={() => registerPrConsumer('remote-policy-sess-2', 'policy-peer-device')}>
+        register-second-policy
+      </button>
+    );
+  }
+
+  const view = render(
+    <PrRefsProvider>
+      <Probe />
+    </PrRefsProvider>,
+  );
+  await waitFor(() => expect(invoke).toHaveBeenCalledTimes(1));
+
+  // Recoverable transport policy errors must NOT trigger the 10-minute peer-allowlist backoff.
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'register-second-policy' }));
+  });
+  await waitFor(() => expect(invoke).toHaveBeenCalledTimes(2));
+  view.unmount();
+});

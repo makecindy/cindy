@@ -4,6 +4,12 @@ import { getPluginModelPickerAgents, isPluginModelPickerRouteAvailable } from '.
 import { captureManualPiBillingRecovery, scheduledBillingHold } from '../scheduler-host/billingHolds.js';
 import { assertSessionTreeOwner, navigateAndRehydrateSessionTree } from './sessionTreeNavigation.js';
 import { selectMakerBroadcastTargets } from './broadcastTargets.js';
+import {
+  clearAllLocalDeltaBroadcasts,
+  discardLocalDeltaBroadcastForSession,
+  flushLocalDeltaBroadcastForSession,
+  localMakerDeltaBatcher,
+} from './localDeltaBroadcast.js';
 import { bindSessionUsageAccount } from '../usage/sessionUsageOwner.js';
 import { readContextRecoverySessionWithPorts, classifyCodexHistoryWithPorts, commitContextRecoveryWithPorts, replayContextRecoveryWithPorts, contextRecoveryRebuilt } from './contextRecoveryAssembly.js';
 import { desktopContextRecoveryAbortSignal } from './contextRecoveryAssembly.desktop.js';
@@ -3816,7 +3822,10 @@ const issueConfirmBridge = new IssueConfirmBridge({
 const mcpSetupBridge = new McpSetupBridge({
   broadcast: (channel, payload) => broadcastToAllWindows(channel, payload),
 });
-onAppSessionInvalidated(() => mcpSetupBridge.cleanupAll());
+onAppSessionInvalidated(() => {
+  mcpSetupBridge.cleanupAll();
+  clearAllLocalDeltaBroadcasts();
+});
 
 export function requestMcpSetupForSession(
   sessionId: string, sessionInstanceId: string, proposal: McpSetupProposal,
@@ -6819,6 +6828,7 @@ function cleanupClosedSessionRuntime(session: WiredSession): void {
   // 后台活动检测:会话进程已关闭(closeSession / 删除),清账并广播横幅熄灭。
   clearClaudeSessionBackgroundActivity(session.id);
   clearSessionPersistState(session.id);
+  discardLocalDeltaBroadcastForSession(session.id);
   const subagentRewindStateCleared = clearSubagentObservationRewindState(session.id);
   if (!subagentRewindStateCleared) {
     log.warn('session close deferred active Subagent Rewind cleanup', {
@@ -8948,6 +8958,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
   );
 
+  const inFlightAgentSkillLists = new Map<string, Promise<unknown>>();
+
   ipcMain.handle(
     MAKER_INVOKE.LIST_AGENT_SKILLS,
     async (event, agentKind: unknown, params: unknown) => {
@@ -8962,30 +8974,67 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         // `acp`: a plugin-engine task's `/` menu, read from the engine itself (the list it expands
         // `/<skill>` from). Older computers reject it, and their engines do not expand either.
         const kind = agentKind === 'acp' ? 'acp' : requireAgentKind(agentKind);
-        const skillParams = (params ?? {}) as {
+        const skillParams = { ...((params ?? {}) as {
           workingDir?: string;
           remoteHostId?: string;
           forceReload?: boolean;
           sessionId?: string;
-        };
-        return await runWithManagedSkillsRequestScope(async () => {
-          const linksChanged = skillParams.remoteHostId
-            ? false
-            : await measureTraceOperation('maker:list-agent-skills:project-links',
-              () => preparePaletteProjectSkillLinks(skillParams.workingDir));
+        }) };
+        const coalesceKey =
+          skillParams.forceReload === true || isAppSessionBoundaryPending()
+            ? null
+            : JSON.stringify([
+                captureDataOwnerBroadcastScope(),
+                isDeviceLinkInvoke(),
+                kind,
+                skillParams.workingDir ?? null,
+                skillParams.remoteHostId ?? null,
+                skillParams.sessionId ?? null,
+              ]);
+        if (coalesceKey !== null) {
+          const existing = inFlightAgentSkillLists.get(coalesceKey);
+          if (existing) return await existing;
+        }
+        const runPromise = runWithManagedSkillsRequestScope(async () => {
+          const resolvedHomeDir = path.resolve(os.homedir());
+          const resolvedWorkingDir =
+            typeof skillParams.workingDir === 'string' && skillParams.workingDir.trim().length > 0
+              ? path.resolve(skillParams.workingDir)
+              : null;
+          const isHomeWorkingDir =
+            resolvedWorkingDir !== null &&
+            (process.platform === 'win32'
+              ? resolvedWorkingDir.toLowerCase() === resolvedHomeDir.toLowerCase()
+              : resolvedWorkingDir === resolvedHomeDir);
+          const prepareGlobalAssets = () =>
+            measureTraceOperation('maker:list-agent-skills:global-assets', async () => {
+              if (kind === 'codex' && !skillParams.remoteHostId) {
+                await desktopCodexAuthAdapter.ensureGlobalCodexSkillsForListing();
+              } else {
+                // Pi scans ~/.agents/skills directly. Refresh the managed projection here so a
+                // Codex-only skill added after Cindy startup is visible without using another agent
+                // or restarting the app first. Claude keeps the same shared-root refresh semantics.
+                await desktopClaudeAuthAdapter.ensureSharedGlobalSkills();
+              }
+            });
+          const prepareProjectLinks = () =>
+            skillParams.remoteHostId
+              ? Promise.resolve(false)
+              : measureTraceOperation('maker:list-agent-skills:project-links', () =>
+                  preparePaletteProjectSkillLinks(skillParams.workingDir),
+                );
+          let linksChanged = false;
+          if (isHomeWorkingDir) {
+            // workingDir === os.homedir() mutates ~/.agents/skills and ~/.claude/skills,
+            // the same directories touched by global asset preparation; keep them serialized.
+            await prepareGlobalAssets();
+            linksChanged = await prepareProjectLinks();
+          } else {
+            [linksChanged] = await Promise.all([prepareProjectLinks(), prepareGlobalAssets()]);
+          }
           if (kind === 'codex' && linksChanged) {
             skillParams.forceReload = true;
           }
-          await measureTraceOperation('maker:list-agent-skills:global-assets', async () => {
-            if (kind === 'codex' && !skillParams.remoteHostId) {
-              await desktopCodexAuthAdapter.ensureGlobalCodexSkillsForListing();
-            } else {
-              // Pi scans ~/.agents/skills directly. Refresh the managed projection here so a
-              // Codex-only skill added after Cindy startup is visible without using another agent
-              // or restarting the app first. Claude keeps the same shared-root refresh semantics.
-              await desktopClaudeAuthAdapter.ensureSharedGlobalSkills();
-            }
-          });
           let descriptors: Awaited<ReturnType<typeof readBuiltInSkillDescriptorsInRequestScope>> | undefined;
           let disabled: ReadonlySet<string> | undefined;
           const readActivation = async () => {
@@ -9019,6 +9068,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             skills: await markCindyOfficialSkills(activeSkills, skillParams.remoteHostId),
           };
         });
+        const trackedPromise =
+          coalesceKey === null
+            ? runPromise
+            : runPromise.finally(() => {
+                if (inFlightAgentSkillLists.get(coalesceKey) === trackedPromise) {
+                  inFlightAgentSkillLists.delete(coalesceKey);
+                }
+              });
+        if (coalesceKey !== null) {
+          inFlightAgentSkillLists.set(coalesceKey, trackedPromise);
+        }
+        return await trackedPromise;
       } catch (err) {
         return toAgentSkillListFailure(err, {
           reportError: (error) => {
@@ -25241,6 +25302,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           isRemoteInvoke: remoteInvoke,
         });
         const projection = inputCoordinator.clearSession(sid, clearBoundary);
+        discardLocalDeltaBroadcastForSession(sid);
         clearSessionRuntimeRouteChange(sid);
         handoffProvisioningHolder?.enforceLockIfBlocked(sid);
         cindyMakeManager.cancelTasksForSession(sid);
@@ -26202,6 +26264,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (result.cancelled) return { tree: result.tree, draftText: result.draftText, cancelled: true };
       clearSessionThinkingSnapshots(sessionId);
       resetTurnPersistState(sessionId);
+      discardLocalDeltaBroadcastForSession(sessionId);
 
       // 多窗口与 device-link 控制端先清旧投影，再按 DB 真相补当前活动路径。
       if (hiddenClientIds.length > 0) {
@@ -26865,6 +26928,21 @@ function emitWorkDirMissingError(
   });
 }
 
+function sendToLocalMakerWindows(
+  channel: string,
+  payload: unknown,
+  ownerStamp: ReturnType<typeof getActiveDataOwnerPushStamp> | undefined,
+): void {
+  for (const win of selectMakerBroadcastTargets(BrowserWindow.getAllWindows())) {
+    try {
+      if (ownerStamp === undefined) win.webContents.send(channel, payload);
+      else win.webContents.send(channel, payload, ownerStamp);
+    } catch (e) {
+      log.warn(`broadcast to window failed: ${String(e)}`);
+    }
+  }
+}
+
 function broadcastToAllWindows(
   channel: string,
   payload: unknown,
@@ -26903,14 +26981,29 @@ function broadcastToAllWindows(
       error: err instanceof Error ? err.message : String(err),
     });
   }
-  for (const win of selectMakerBroadcastTargets(BrowserWindow.getAllWindows())) {
-    try {
-      if (ownerStamp === undefined) win.webContents.send(channel, payload);
-      else win.webContents.send(channel, payload, ownerStamp);
-    } catch (e) {
-      log.warn(`broadcast to window failed: ${String(e)}`);
+  if (channel === MAKER_PUSH.EVENT) {
+    const effectiveOwnerScope = ownerScope ?? captureDataOwnerBroadcastScope();
+    if (
+      localMakerDeltaBatcher.tryCoalesce({
+        payload,
+        ownerStamp,
+        ownerScope: effectiveOwnerScope,
+        send: (batchedPayload, batchedStamp) =>
+          sendToLocalMakerWindows(MAKER_PUSH.EVENT, batchedPayload, batchedStamp),
+        isOwnerScopeCurrent: isDataOwnerBroadcastScopeCurrent,
+      })
+    ) {
+      return;
     }
   }
+  if (
+    payload &&
+    typeof payload === 'object' &&
+    typeof (payload as { sessionId?: unknown }).sessionId === 'string'
+  ) {
+    flushLocalDeltaBroadcastForSession((payload as { sessionId: string }).sessionId);
+  }
+  sendToLocalMakerWindows(channel, payload, ownerStamp);
 }
 
 /**

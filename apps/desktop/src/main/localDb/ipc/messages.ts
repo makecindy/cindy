@@ -75,6 +75,11 @@ import { capReferenceMessageRows, clampAroundRadius, requireReferenceContentChar
 import type { Message, MessageRole, AgentMeta } from '../../../renderer/lib/ccAgent.types';
 import { scheduleBotRemoteResourceChangedForSession } from '../../maker-ipc/botRemoteResourceInvalidation';
 import { assertTrustedAppRendererEvent } from '../../security/trustedAppRenderer';
+import { selectMakerBroadcastTargets } from '../../maker-ipc/broadcastTargets';
+import {
+  discardLocalDeltaBroadcastForSession,
+  flushLocalDeltaBroadcastForSession,
+} from '../../maker-ipc/localDeltaBroadcast';
 import { MAX_HISTORY_SCAN_ROWS, type HistoryPageShape } from './historyViewReader';
 import {
   createLocalHistoryViewReader,
@@ -184,8 +189,14 @@ function broadcastOwnedPayload(
       broadcastTap.tapWindowBroadcast(channel, payload);
     }
   }
-  for (const win of BrowserWindow.getAllWindows()) {
-    if (win.isDestroyed()) continue;
+  if (
+    payload &&
+    typeof payload === 'object' &&
+    typeof (payload as { sessionId?: unknown }).sessionId === 'string'
+  ) {
+    flushLocalDeltaBroadcastForSession((payload as { sessionId: string }).sessionId);
+  }
+  for (const win of selectMakerBroadcastTargets(BrowserWindow.getAllWindows())) {
     try {
       if (includeOwnerStamp) {
         win.webContents.send(channel, payload, ownerStamp);
@@ -1126,8 +1137,8 @@ export function broadcastMessageDeleted(
     broadcastTap.tapWindowBroadcast('local-db:messages:deleted', payload, ownerStamp);
   }
   const hasCapturedScope = ownerScope !== undefined && ownerScope !== null;
-  for (const win of BrowserWindow.getAllWindows()) {
-    if (win.isDestroyed()) continue;
+  discardLocalDeltaBroadcastForSession(payload.sessionId);
+  for (const win of selectMakerBroadcastTargets(BrowserWindow.getAllWindows())) {
     try {
       if (hasCapturedScope) win.webContents.send('local-db:messages:deleted', payload, ownerStamp);
       else if (ownerStamp === undefined) win.webContents.send('local-db:messages:deleted', payload);

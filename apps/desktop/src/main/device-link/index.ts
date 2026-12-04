@@ -2759,11 +2759,13 @@ let busyTimer: ReturnType<typeof setInterval> | null = null;
 function startBusyReporting(): void {
   if (busyTimer) return;
   busyTimer = setInterval(() => {
+    // 一次 tick 共用一份 settings 读取，避免 5s 定时器里重复触发同步 stat/read。
+    const latestSettings = readDeviceLinkSettings();
     // keep-awake 与 relay 持有权无关,所有实例都跟随共享 settings:先于 client 守卫执行,
     // 避免被动实例(client 恒 null)漏应用其它实例对 keepAwake 的改写。
-    pollExternalKeepAwakeChange();
+    pollExternalKeepAwakeChange(latestSettings);
     if (!client) return;
-    pollExternalSettingsChange();
+    pollExternalSettingsChange(latestSettings);
     // Another instance may have changed the master switch, a revocation or the SSH access choice (cheap compare).
     sshAccessTarget?.settingsChanged();
     sshAccessController?.settingsChanged();
@@ -2796,10 +2798,13 @@ function refreshAppliedSettingsSnapshot(): void {
  * 移除撤销 → 补发一次 presence 让控制端重试订阅自动恢复(对齐 restoreController)。
  * 本实例自己的修改在各 mutator 里已即时生效并同步快照,不会走到这里重复应用。
  */
-function pollExternalSettingsChange(): void {
+function pollExternalSettingsChange(
+  prefetchedSettings?: ReturnType<typeof readDeviceLinkSettings>,
+): void {
   if (!client || !arbiter?.isOwner()) return;
   const prev = appliedSettingsSnapshot;
-  const { remoteControlEnabled, remoteDesktopEnabled, revokedControllers } = readDeviceLinkSettings();
+  const { remoteControlEnabled, remoteDesktopEnabled, revokedControllers } =
+    prefetchedSettings ?? readDeviceLinkSettings();
   appliedSettingsSnapshot = {
     remoteControlEnabled,
     remoteDesktopEnabled,
@@ -2860,8 +2865,10 @@ function pollExternalSettingsChange(): void {
  * 共享 settings 里 keepAwake 翻转 → 本进程 start/stop 自己的 blocker。apply 幂等,
  * 基线相等时直接短路。本实例自己的修改在 setKeepAwakeEnabled 里已即时应用并同步基线。
  */
-function pollExternalKeepAwakeChange(): void {
-  const { keepAwake } = readDeviceLinkSettings();
+function pollExternalKeepAwakeChange(
+  prefetchedSettings?: ReturnType<typeof readDeviceLinkSettings>,
+): void {
+  const { keepAwake } = prefetchedSettings ?? readDeviceLinkSettings();
   if (keepAwake === appliedKeepAwake) return;
   appliedKeepAwake = keepAwake;
   keepAwakeController.apply(keepAwake);

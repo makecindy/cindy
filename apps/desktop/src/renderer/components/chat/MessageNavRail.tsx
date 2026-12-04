@@ -37,6 +37,7 @@
  */
 
 import {
+  memo,
   useCallback,
   useEffect,
   useRef,
@@ -151,7 +152,7 @@ function PreviewHeading({ entry, sessionId }: { entry: NavRailEntry; sessionId?:
   );
 }
 
-export function MessageNavRail({
+export const MessageNavRail = memo(function MessageNavRail({
   entries,
   scrollRef,
   contentMaxWidth,
@@ -906,4 +907,4 @@ export function MessageNavRail({
       </Tooltip.Provider>
     </nav>
   );
-}
+});

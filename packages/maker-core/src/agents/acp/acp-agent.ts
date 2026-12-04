@@ -327,7 +327,15 @@ export class AcpAgent extends BaseAgent {
         });
       }
     }
+    let bridgeDisposed = false;
     const disposeBridge = (): void => {
+      if (bridgeDisposed) return;
+      bridgeDisposed = true;
+      try {
+        extra?.closeSessionInstance?.();
+      } catch (error) {
+        logger.warn('acp: tool bridge instance close failed', { message: String(error) });
+      }
       try {
         extra?.disposeSessionCtx?.();
       } catch (error) {

@@ -3365,6 +3365,9 @@ export const WorkGroupRenderItemView = memo(function WorkGroupRenderItemView({
   );
 });
 
+const NOOP_HISTORY_VIEW_SUBSCRIBE = () => () => undefined;
+const NOOP_HISTORY_VIEW_SNAPSHOT = () => null;
+
 export function MessageStream({
   header,
   footer,
@@ -3425,9 +3428,9 @@ export function MessageStream({
   const pluginUi = usePluginUiMessageCandidates(sessionId);
   const historyView = sessionId ? getRemoteHistoryView(sessionId) : undefined;
   const fullHistorySnapshot = useSyncExternalStore(
-    historyView?.subscribe ?? (() => () => undefined),
-    historyView?.getSnapshot ?? (() => null),
-    historyView?.getSnapshot ?? (() => null),
+    historyView?.subscribe ?? NOOP_HISTORY_VIEW_SUBSCRIBE,
+    historyView?.getSnapshot ?? NOOP_HISTORY_VIEW_SNAPSHOT,
+    historyView?.getSnapshot ?? NOOP_HISTORY_VIEW_SNAPSHOT,
   );
   const historySnapshot = useMemo(() => historyAfter(fullHistorySnapshot, historyVisibleAfter), [fullHistorySnapshot, historyVisibleAfter]);
   const hasMoreMessages = historyVisibleAfter !== undefined && historySnapshot
@@ -4022,14 +4025,34 @@ export function MessageStream({
   // 镜像 ref：unmount cleanup / ResizeObserver / 落定回调里读最新值（闭包会 stale）。
   const visibleRenderItemsRef = useRef(visibleRenderItems);
   visibleRenderItemsRef.current = visibleRenderItems;
-  // Keep complex/stateful cards alive. Plain historical message bodies can be
-  // replaced by measured-height placeholders without browser display locking.
-  const viewportEntries = useMemo(() => visibleRenderItems.map((item) => ({
-    key: item.key,
-    retain: item.type !== 'message' || item.message.isStreaming === true || Boolean(item.message.systemCardType) ||
-      (item.message.role !== 'user' && item.message.role !== 'assistant') ||
-      item.message.clientId === focusMessageClientId,
-  })), [visibleRenderItems, focusMessageClientId]);
+  // Keep complex/stateful cards alive. Plain historical message bodies (and
+  // settled collapsed thinking blocks) can be replaced by measured-height
+  // placeholders without browser display locking. Derive from
+  // visibleMetadataItems so streaming text deltas keep viewportEntries
+  // referentially identical and avoid forcing geometry.refresh() on every token.
+  const prevViewportEntriesRef = useRef<Array<{ key: string; retain: boolean }>>([]);
+  const viewportEntries = useMemo(() => {
+    const next = visibleMetadataItems.map((item) => ({
+      key: item.key,
+      retain:
+        item.type !== 'message' ||
+        item.message.isStreaming === true ||
+        Boolean(item.message.systemCardType) ||
+        (item.message.role !== 'user' &&
+          item.message.role !== 'assistant' &&
+          item.message.role !== 'thinking') ||
+        item.message.clientId === focusMessageClientId,
+    }));
+    const prev = prevViewportEntriesRef.current;
+    if (
+      prev.length === next.length &&
+      prev.every((entry, index) => entry.key === next[index].key && entry.retain === next[index].retain)
+    ) {
+      return prev;
+    }
+    prevViewportEntriesRef.current = next;
+    return next;
+  }, [visibleMetadataItems, focusMessageClientId]);
   const messageViewportRef = useRef<MessageViewportApi>(null);
   // Child layout effects run before this ancestor's DOM ref attaches on mount.
   // Connecting here schedules the initial measurement before the first paint.
@@ -5768,7 +5791,11 @@ export function MessageStream({
     if (scrollbarDragStartTopRef.current != null) return;
     const generation = beginProgrammaticScroll();
     suppressScrollbarActivation(el);
-    el.scrollTop = el.scrollHeight;
+    if (messageViewportRef.current) {
+      messageViewportRef.current.writeOwnedScrollTop(el.scrollHeight);
+    } else {
+      el.scrollTop = el.scrollHeight;
+    }
     // Layout effects already flush their state updates before paint. Observer
     // and input callbacks need an explicit commit before the next scroll event.
     if (fromLayout) reconcileMessageViewport();
@@ -7227,7 +7254,7 @@ export function MessageStream({
                   initialHeights: restoringRef.current ? restoreSnapshotRef.current?.itemHeights?.byKey : undefined,
                   disabled: shareSelectionActive,
                   // Refresh ownership before virtualization mutates the DOM.
-                  onProgrammaticScroll: () => handleScroll(),
+                  onProgrammaticScroll: handleScroll,
                   runProgrammaticScroll: runViewportProgrammaticScroll,
                 }}>{(messageViewport) => (
                     <div

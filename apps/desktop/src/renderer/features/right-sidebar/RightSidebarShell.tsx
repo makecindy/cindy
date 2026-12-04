@@ -20,6 +20,7 @@
  */
 
 import {
+  memo,
   Suspense,
   useCallback,
   useEffect,
@@ -200,7 +201,7 @@ interface RightSidebarShellProps {
   onAllTabsClosed?: () => void;
 }
 
-export function RightSidebarShell({
+export const RightSidebarShell = memo(function RightSidebarShell({
   groupId = DEFAULT_TAB_GROUP,
   sessionId,
   workdir,
@@ -440,7 +441,7 @@ export function RightSidebarShell({
   }, [activeTabId, pinnedTabIds, sessionId]);
 
   useEffect(() => {
-    if (!bucket.hydrated || !sessionId) return;
+    if (!shellVisible || !bucket.hydrated || !sessionId) return;
     const pendingTabIds = tabs
       .map((tab) => tab.id)
       .filter((tabId) => tabId !== activeTabId && !deferredMountedTabIds.has(tabId));
@@ -475,7 +476,7 @@ export function RightSidebarShell({
       if (idleId !== null) window.cancelIdleCallback(idleId);
       if (timeoutId !== null) clearTimeout(timeoutId);
     };
-  }, [activeTabId, bucket.hydrated, deferredMountedTabIds, sessionId, tabs]);
+  }, [activeTabId, bucket.hydrated, deferredMountedTabIds, sessionId, shellVisible, tabs]);
 
   // If an unavailable tab owned the active marker, move the persisted marker
   // to a visible tab (or null), while preserving the hidden tab state.
@@ -1052,7 +1053,7 @@ export function RightSidebarShell({
       </div>
     </div>
   );
-}
+});
 
 interface PluginBodyHostProps {
   tab: TabState;
@@ -1074,7 +1075,7 @@ interface PluginBodyHostProps {
  * sessionId 为 null 时 host 也已经在上层 short-circuit 到 EmptyState,不会跑到这里;
  * 但类型上 ctx.sessionId 是 string,需断言。
  */
-function PluginBodyHost({
+const PluginBodyHost = memo(function PluginBodyHost({
   tab,
   active,
   sessionId,
@@ -1160,7 +1161,7 @@ function PluginBodyHost({
       )}
     </div>
   );
-}
+});
 
 /** Plugin 未注册的兜底。 */
 function PlaceholderBody({ tab, t }: { tab: TabState; t: ReturnType<typeof useTranslation>['t'] }) {
