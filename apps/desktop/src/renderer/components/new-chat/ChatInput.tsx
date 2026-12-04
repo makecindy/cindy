@@ -268,8 +268,7 @@ import {
 import { upgradePastedPathsToChips, type PendingPathRange } from './pathPaste';
 import {
   composerDocIsEmpty,
-  composerDocIsMultiline,
-  isMultilineComposerText,
+  isSmartComposerDraftMultiline,
 } from './composerDocState';
 import { canUseLocalAttachmentPicker } from './localAttachmentPicker';
 import {
@@ -1462,6 +1461,7 @@ export function ChatInput({
   // 完整输入框空判断:不仅检查 ProseMirror 文档是否为空,还检查附件、浏览器评论和语音稿。
   // 避免在用户放好了附件/评论/语音稿但正文为空时,仍发起付费的 predictNextPrompt 调用。
   const voiceDraftTextRef = useRef('');
+  const voiceBusyOnCurrentComposerRef = useRef(false);
   const composerFullyEmptyRef = useRef<() => boolean>(() => true);
   composerFullyEmptyRef.current = () => {
     const ed = editorRef.current;
@@ -3046,7 +3046,11 @@ export function ChatInput({
         const isMultiline =
           event.key === 'Enter' &&
           getComposerSendShortcutPreference() === 'smart' &&
-          composerDocIsMultiline(view.state.doc);
+          isSmartComposerDraftMultiline({
+            doc: view.state.doc,
+            voiceBusyOnCurrentComposer: voiceBusyOnCurrentComposerRef.current,
+            voiceDraftText: voiceDraftTextRef.current,
+          });
 
         // Newline keys follow the send preference for both structured lists
         // and plain Markdown restored from old drafts or pasted text.
@@ -3119,7 +3123,12 @@ export function ChatInput({
       const nextRenderSnapshot = composerRenderSnapshot(
         composerTriggerSnapshotOf(ed),
         !composerDocIsEmpty(ed.state.doc),
-        getComposerSendShortcutPreference() === 'smart' && composerDocIsMultiline(ed.state.doc),
+        getComposerSendShortcutPreference() === 'smart' &&
+          isSmartComposerDraftMultiline({
+            doc: ed.state.doc,
+            voiceBusyOnCurrentComposer: voiceBusyOnCurrentComposerRef.current,
+            voiceDraftText: voiceDraftTextRef.current,
+          }),
       );
       if (shouldRefreshComposerRender(renderSnapshotRef.current, nextRenderSnapshot)) {
         renderSnapshotRef.current = nextRenderSnapshot;
@@ -3601,6 +3610,7 @@ export function ChatInput({
     ownerStorageKey: voiceOwnerStorageKeyRef.current,
     currentStorageKey: storageKeyForDraftRef.current,
   });
+  voiceBusyOnCurrentComposerRef.current = voiceBusyOnCurrentComposer;
   const composerMutationLocked = composerEditorLocked || voiceBusyOnCurrentComposer;
   const canReceiveComposerDrag = () => !!sessionId && storageKey === sessionId && !sharedGuest &&
     !composerMutationLocked && !remoteHostId && !deviceLinkDeviceId && !getSessionDeviceId(sessionId) &&
@@ -3820,12 +3830,11 @@ export function ChatInput({
         multiline:
           event.key === 'Enter' &&
           sendShortcutPreference === 'smart' &&
-          (Boolean(
-            editorForEnter &&
-              !editorForEnter.isDestroyed &&
-              composerDocIsMultiline(editorForEnter.state.doc),
-          ) ||
-            isMultilineComposerText(voiceDraftTextRef.current)),
+          isSmartComposerDraftMultiline({
+            doc: editorForEnter && !editorForEnter.isDestroyed ? editorForEnter.state.doc : null,
+            voiceBusyOnCurrentComposer: voiceBusyOnCurrentComposerRef.current,
+            voiceDraftText: voiceDraftTextRef.current,
+          }),
       });
       const isModifiedEnter = hasComposerModifier(event, platform);
       if (
@@ -9461,8 +9470,11 @@ export function ChatInput({
   const hasMessage = !isEditorEmpty(editor);
   const smartDraftMultiline =
     composerSendShortcutPreference === 'smart' &&
-    (Boolean(editor && !editor.isDestroyed && composerDocIsMultiline(editor.state.doc)) ||
-      (voiceBusyOnCurrentComposer && isMultilineComposerText(voiceInput.draftText)));
+    isSmartComposerDraftMultiline({
+      doc: editor && !editor.isDestroyed ? editor.state.doc : null,
+      voiceBusyOnCurrentComposer,
+      voiceDraftText: voiceInput.draftText,
+    });
   renderSnapshotRef.current = composerRenderSnapshot(trigger, hasMessage, smartDraftMultiline);
   const composerSendShortcutLabel = getComposerSendShortcutLabel(
     composerSendShortcutPreference,

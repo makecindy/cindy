@@ -38,7 +38,7 @@ import {
   resolvePromptRecommendationPrediction,
 } from '@/lib/promptRecommendationStore';
 
-const h = vi.hoisted(() => ({ t: (key: string, _options?: { shortcut?: string }) => key, confirm: vi.fn(), editor: null as Editor | null, listening: false, stop: vi.fn().mockResolvedValue(undefined),
+const h = vi.hoisted(() => ({ t: (key: string, _options?: { shortcut?: string }) => key, confirm: vi.fn(), editor: null as Editor | null, listening: false, voiceDraftText: '', stop: vi.fn().mockResolvedValue(undefined),
   cancel: vi.fn().mockResolvedValue(undefined),
   setModel: vi.fn(), selectModel: undefined as undefined | ((id: string) => Promise<void | boolean>), selectEffort: undefined as string | null | undefined, remoteProviders: [] as ProviderView[],
   setThinkingEnabled: vi.fn(), selectThinking: undefined as undefined | ((enabled: boolean) => void | boolean | Promise<void | boolean>), thinkingValue: undefined as boolean | undefined,
@@ -116,7 +116,7 @@ vi.mock('@/voice-input/VoiceInputPointerHintLayer', () => ({ VoiceInputPointerHi
 vi.mock('@/voice-input/VoiceInputStatusNotice', () => ({ VoiceInputStatusNotice: () => null }));
 vi.mock('@/voice-input/useVoiceInput', () => ({ useVoiceInput: (editor: Editor | null) => {
   h.editor = editor;
-  return { state: h.processing ?? (h.listening ? 'listening' : 'idle'), isListening: h.listening, isBusy: h.listening || h.processing !== null, draftText: '', start: vi.fn(), stop: h.stop, cancel: h.cancel };
+  return { state: h.processing ?? (h.listening ? 'listening' : 'idle'), isListening: h.listening, isBusy: h.listening || h.processing !== null, draftText: h.voiceDraftText, start: vi.fn(), stop: h.stop, cancel: h.cancel };
 } }));
 vi.mock('@/hooks/useProviders', () => ({ useProviders: () => ({ providers: h.localProviders, loading: false }) }));
 vi.mock('@/hooks/useDeviceProviders', () => ({ useDeviceProviders: () => ({ providers: [], loading: false, unsupported: false }) }));
@@ -155,7 +155,7 @@ const attachments: ComponentProps<typeof ChatInput>['attachmentState'] = {
   pendingFileMentionsVersion: 0, consumePendingFileMentions: () => [],
   removeFile: noOp, updateFile: noOp, discardFiles: noOp, clearFiles: noOp, restoreFiles: (files) => [...files],
 };
-beforeEach(() => { h.platform = 'darwin'; h.listening = false; h.processing = null; h.stop.mockClear(); h.cancel.mockClear(); h.selectEffort = undefined; window.electronAPI = api; vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} }); });
+beforeEach(() => { h.platform = 'darwin'; h.listening = false; h.voiceDraftText = ''; h.processing = null; h.stop.mockClear(); h.cancel.mockClear(); h.selectEffort = undefined; window.electronAPI = api; vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} }); });
 afterEach(() => { cleanup(); clearDraft('queue-shortcut'); clearPromptRecommendationSession('queue-shortcut'); h.remoteProviders = []; h.localProviders = []; h.remoteStatus = 'ready'; h.sshCatalogHosts = []; h.sshCodex = undefined; h.setModel.mockReset(); h.confirm.mockReset(); h.ghosts = []; h.showPluginChoices = false; h.providerCall.mockReset(); h.subscriptionAccounts = undefined; h.t = (key) => key; vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 const props = {
@@ -1555,6 +1555,66 @@ it.each([
     expect(screen.getByRole('tooltip').textContent).toBe(
       `newChat.sendButton.queue · ${modifierLabel}`,
     );
+  },
+);
+
+// 测试价值
+// - 生产入口与可观察结果：真实 ChatInput 在 smart 模式 + 语音 listening + 多行 partial 语音草稿下，
+//   编辑器内普通 Enter 不应结束录音并发送，平台组合键（⌘+Enter / Ctrl+Enter）才触发结束并发送，且发送按钮悬停提示与按键一致。
+// - Bug／规则依据：PR #15190 review（MagicLizi P1）指出编辑器 handleKeyDown 漏计语音草稿导致普通 Enter 直接发送多行语音，
+//   与窗口捕获监听和悬停提示口径分裂（DESIGN.md §11.4 / issue #14105）。
+// - 现有覆盖缺口：此前仅测试纯编辑器文档多行，未覆盖语音 partial 多行草稿场景。
+// - 最小失败输入：smart 模式 + listening + `voiceDraftText = 'Line 1\nLine 2'` + 空编辑器文档，分别在编辑器派发 Enter 与 ⌘/Ctrl+Enter。
+// - tier：unit/jsdom。
+it.each([
+  { platform: 'darwin', modifierKey: { metaKey: true }, modifierLabel: '⌘+Enter' },
+  { platform: 'win32', modifierKey: { ctrlKey: true }, modifierLabel: 'Ctrl+Enter' },
+] as const)(
+  'keeps plain Enter from sending multiline voice drafts in smart mode and requires $modifierLabel ($platform)',
+  async ({ platform, modifierKey, modifierLabel }) => {
+    localStorage.clear();
+    _resetComposerFollowUpPreferenceForTests();
+    _resetComposerSendShortcutPreferenceForTests();
+    h.platform = platform;
+    h.listening = true;
+    h.voiceDraftText = 'Voice line 1\nVoice line 2';
+    localStorage.setItem(COMPOSER_SEND_SHORTCUT_STORAGE_KEY, 'smart');
+    vi.useFakeTimers();
+    const onSend = vi.fn().mockResolvedValue(true);
+    const view = render(
+      <ChatInput
+        {...companionProps()}
+        sessionId={`smart-voice-multiline-${platform}`}
+        onSend={onSend}
+      />,
+    );
+
+    const editable = view.container.querySelector('[contenteditable]') as HTMLElement;
+    expect(editable).toBeTruthy();
+
+    const send = screen.getByRole('button', { name: 'newChat.sendButton.send' });
+    await act(async () => {
+      fireEvent.pointerMove(send, { pointerType: 'mouse' });
+      await vi.advanceTimersByTimeAsync(600);
+    });
+    expect(screen.getByRole('tooltip').textContent).toBe(
+      `newChat.chatInput.voiceInput.finishAndSend · ${modifierLabel}`,
+    );
+
+    await act(async () => {
+      fireEvent.keyDown(editable, { key: 'Enter', code: 'Enter' });
+      // 同时覆盖 Tiptap 编辑器 handleKeyDown 路径（例如语音锁定切换瞬间或编辑器仍接收按键时）
+      const editorPlainEnter = new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true });
+      Object.defineProperty(editorPlainEnter, 'target', { value: editable });
+      h.editor!.view.props.handleKeyDown?.(h.editor!.view, editorPlainEnter);
+    });
+    expect(h.stop).not.toHaveBeenCalled();
+    expect(onSend).not.toHaveBeenCalled();
+
+    await act(async () => {
+      fireEvent.keyDown(editable, { key: 'Enter', code: 'Enter', ...modifierKey });
+    });
+    expect(h.stop).toHaveBeenCalledTimes(1);
   },
 );
 

@@ -12,6 +12,7 @@ import {
   docContainsAtomChip,
   docContainsStructuredList,
   isMultilineComposerText,
+  isSmartComposerDraftMultiline,
 } from '@/components/new-chat/composerDocState';
 import HardBreak from '@tiptap/extension-hard-break';
 import { ComposerBulletList, ComposerListItem } from '@/components/new-chat/ComposerListNodes';
@@ -200,5 +201,27 @@ describe('composerDocState', () => {
     expect(isMultilineComposerText('line 1\nline 2')).toBe(true);
     expect(isMultilineComposerText('~~~python')).toBe(true);
     expect(isMultilineComposerText('```code```')).toBe(false);
+
+    expect(
+      isSmartComposerDraftMultiline({
+        doc: single.state.doc,
+        voiceBusyOnCurrentComposer: true,
+        voiceDraftText: 'voice 1\nvoice 2',
+      }),
+    ).toBe(true);
+    expect(
+      isSmartComposerDraftMultiline({
+        doc: single.state.doc,
+        voiceBusyOnCurrentComposer: false,
+        voiceDraftText: 'voice 1\nvoice 2',
+      }),
+    ).toBe(false);
+    expect(
+      isSmartComposerDraftMultiline({
+        doc: multiParagraph.state.doc,
+        voiceBusyOnCurrentComposer: false,
+        voiceDraftText: '',
+      }),
+    ).toBe(true);
   });
 });

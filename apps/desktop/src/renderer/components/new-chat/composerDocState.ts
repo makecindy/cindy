@@ -94,3 +94,16 @@ export function composerDocIsMultiline(doc: ProseMirrorNode): boolean {
   }
   return false;
 }
+
+/**
+ * 统一判定当前输入框草稿是否处于多行/结构化编辑状态（供智能发送模式在编辑器按键、
+ * 窗口捕获监听、渲染门与发送按钮提示四处共用，避免编辑器文档与语音草稿口径分裂）。
+ */
+export function isSmartComposerDraftMultiline(input: {
+  doc?: ProseMirrorNode | null;
+  voiceBusyOnCurrentComposer: boolean;
+  voiceDraftText: string;
+}): boolean {
+  if (input.doc && composerDocIsMultiline(input.doc)) return true;
+  return input.voiceBusyOnCurrentComposer && isMultilineComposerText(input.voiceDraftText);
+}
