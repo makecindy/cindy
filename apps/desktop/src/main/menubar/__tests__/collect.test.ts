@@ -427,6 +427,25 @@ describe('collectMenubarInputs', () => {
     expect(collected.tasks[0].valueToday).toBe(0);
   });
 
+  // #14802, unit: 账本里的模型行是按规范键汇总的（usageHistory 用同一个 resolver 把
+  // 供应商前缀、大小写都折掉），会话元数据里的却是路由原始写法。按原始写法查单价表必然
+  // miss，有估值的任务也显示 0 —— 两边必须用同一份身份。
+  it('prices a plugin engine task whose session model is a raw route alias', async () => {
+    // 会话元数据里的模型就是路由的原始写法；账本那一行已经折成 `gpt-5.5`。
+    const input = usage([{ ...task('acp-task'), model: 'OpenAI/GPT-5.5' }]);
+    const base = input.modelDaily[0];
+    const estimate = { ...base.money, amount: 2, kind: 'value-estimate' } as const;
+    input.modelDaily = [{ ...base, agentKind: 'acp', money: estimate,
+      apiMoney: { ...estimate, amount: 0 }, acpHasEstimate: true }];
+    const collected = await collectMenubarInputs(deps({
+      readUsage: async () => input,
+      sessionRow: async () => ({ title: 'ACP task', model: 'OpenAI/GPT-5.5', agentKind: 'acp' }),
+    }));
+    expect(collected.tasks[0].harness).toBe('acp');
+    // 100 tokens at 2/1000 — 折不到单价就是 0，那样这条断言会直接失败。
+    expect(collected.tasks[0].valueToday).toBeCloseTo(0.2, 5);
+  });
+
   it('keeps the other sources when one reader fails', async () => {
     const errors: string[] = [];
     const collected = await collectMenubarInputs(deps({ onError: (scope) => errors.push(scope) }));

@@ -1027,7 +1027,10 @@ async function collectTasks(
   // 插件引擎(ACP)的参考估值按模型单独记,不与内置引擎的同名模型混算(#14802)。
   // 账本的金额行按 (天,引擎,模型,币种) 汇总,同名连接各自的报价在账本层已经并成一行,
   // 菜单栏拿到的只有这一行,只能按模型折算。
+  // 键用规范化后的模型身份:账本行是 usageHistory 用同一个 resolver 折过的,会话元数据里
+  // 还是路由原始写法(供应商前缀、大小写),按原样查必然 miss。
   const acpRates = new Map<string, { money: number; tokens: number }>();
+  const acpModelKey = (model: string) => `acp\u0000${usageModelIdentity(model)}`;
   for (const row of usage?.modelDaily ?? []) {
     if (row.agentKind === 'auxiliary') continue;
     if (row.day !== today) continue;
@@ -1037,10 +1040,11 @@ async function collectTasks(
       // 当天不给插件引擎任务折算金额。acpHasEstimate 为 false 的行同样不用:那不是账本
       // 币种里的值估算,跟顶部「今日金额」不是同一口径。
       if (row.acpMissingPrice || row.acpHasEstimate === false) continue;
-      const acpRate = acpRates.get(row.model) ?? { money: 0, tokens: 0 };
+      const key = acpModelKey(row.model);
+      const acpRate = acpRates.get(key) ?? { money: 0, tokens: 0 };
       acpRate.money += finite(row.money?.amount);
       acpRate.tokens += finite(row.tokens);
-      acpRates.set(row.model, acpRate);
+      acpRates.set(key, acpRate);
       continue;
     }
     const model = usageModelIdentity(row.model);
@@ -1079,7 +1083,7 @@ async function collectTasks(
         const identity = resolveModel(model);
         const rate = rates.get(identity.model);
         const harness = harnessOf(row?.agentKind ?? rate?.harness);
-        const valueRate = harness === 'acp' ? acpRates.get(model) : rate;
+        const valueRate = harness === 'acp' ? acpRates.get(acpModelKey(model)) : rate;
         const running = activity ? isSessionActivityRunning(activity) : false;
         return {
           sessionId,
