@@ -2439,6 +2439,10 @@ function writeProfileAppearance(patch: unknown) {
 }
 
 const ipcLog = createLogger('host-ipc');
+const assertHostIpcWritable = () => {
+  const held = inputQueue.profileHoldReason();
+  if (held) throw holdError(held);
+};
 /** Registered desktop IPC channels; local bearer callers only (see ipc-route.mjs). */
 const ipcRoute = createHostIpcRoute({
   instanceId,
@@ -2455,6 +2459,7 @@ const ipcRoute = createHostIpcRoute({
       const now = getActiveDataOwnerPushStamp();
       return now.dataOwnerId === ingress.dataOwnerId && now.ownerGeneration === ingress.ownerGeneration;
     },
+    assertWritable: assertHostIpcWritable,
     getCodexHome: () => path.join(profileDir, 'codex-home'),
     getCodexBinaryPath: () => activeCodexBinaryPath,
     getSelectableCatalog: () => agentGraph?.modelContext.getSelectableCatalog() ?? getActiveCatalog(),
@@ -2475,10 +2480,7 @@ const ipcRoute = createHostIpcRoute({
   }),
   readOwnerStamp: getActiveDataOwnerPushStamp,
   isOwnerBoundaryPending: isAppSessionBoundaryPending,
-  assertWritable: () => {
-    const held = inputQueue.profileHoldReason();
-    if (held) throw holdError(held);
-  },
+  assertWritable: assertHostIpcWritable,
   // Every window call passes here: successes at debug, anything else stays visible.
   log: event => (event.outcome === 'ok' ? ipcLog.debug('ipc call', event) : ipcLog.warn('ipc call', event)),
 });

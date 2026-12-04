@@ -94,6 +94,12 @@ async function setupBatch2Harness(t, opts = {}) {
     readSessionContextWindowBudget,
     logger: { warn() {} },
   });
+  const assertWritable = () => {
+    if (held) throw Object.assign(new Error(`[PRECONDITION_FAILED] ${releaseFailure().message}`), {
+      code: 'PRECONDITION_FAILED',
+      reason: 'HOST_PROFILE_RELEASE_FAILED',
+    });
+  };
   const ownerStamp = () => getActiveDataOwnerPushStamp();
   const bindings = createHostIpcBindings({
     getLiveSession: () => undefined,
@@ -108,6 +114,7 @@ async function setupBatch2Harness(t, opts = {}) {
       const now = ownerStamp();
       return now.dataOwnerId === ingress.dataOwnerId && now.ownerGeneration === ingress.ownerGeneration;
     },
+    assertWritable,
     getCodexHome: () => null,
     getCodexBinaryPath: () => null,
     getSelectableCatalog: () => getActiveCatalog(),
@@ -136,12 +143,7 @@ async function setupBatch2Harness(t, opts = {}) {
     bindings,
     readOwnerStamp: ownerStamp,
     isOwnerBoundaryPending: () => false,
-    assertWritable: () => {
-      if (held) throw Object.assign(new Error(`[PRECONDITION_FAILED] ${releaseFailure().message}`), {
-        code: 'PRECONDITION_FAILED',
-        reason: 'HOST_PROFILE_RELEASE_FAILED',
-      });
-    },
+    assertWritable,
     log: event => events.push(event),
   });
 
@@ -515,4 +517,53 @@ test('context-window mutations classify owner-switch during refresh as PRECONDIT
   configureHostOwner({ userDataDir: h.profileDir, ownerId: 'owner-batch2-race-a' });
   h.syncProxyOwner();
   assert.equal((await h.invoke('maker:model-context-limit:get', target)).compaction.isCustomized, false);
+});
+
+test('queued context-window mutations refuse writes when profileHold activates before dequeue', { timeout: TEST_TIMEOUT_MS }, async t => {
+  let releaseFirstRefresh;
+  let firstRefreshEnteredResolve;
+  const firstRefreshEntered = new Promise(resolve => { firstRefreshEnteredResolve = resolve; });
+  const firstRefreshGate = new Promise(resolve => { releaseFirstRefresh = resolve; });
+  let refreshCalls = 0;
+
+  const h = await setupBatch2Harness(t, {
+    ownerId: 'owner-batch2-queued-hold',
+    onRefreshContextSettings: async () => {
+      refreshCalls += 1;
+      if (refreshCalls === 1) {
+        firstRefreshEnteredResolve();
+        await firstRefreshGate;
+      }
+    },
+  });
+  const target = {
+    agent: 'claude-code',
+    providerId: h.claudeProvider.id,
+    modelId: h.claudeModel.id,
+  };
+  const owner = h.ownerStamp();
+
+  // Start mutation #1 and pause it inside refreshContextSettings.
+  const firstPromise = h.invoke('maker:model-context-limit:set', target, 180_000, owner);
+  await firstRefreshEntered;
+
+  // Enqueue mutation #2 and #3 while the profile is still writable so both pass route ingress assertWritable().
+  const queuedReset = h.invoke('maker:model-context-limit:reset', target, owner);
+  const queuedCompaction = h.invoke('maker:model-compaction:set', target, 72, owner);
+
+  // Give both HTTP requests a moment to reach enqueueMutation behind #1, then engage profileHold.
+  await new Promise(resolve => setTimeout(resolve, 40));
+  h.setHeld(true);
+  releaseFirstRefresh();
+
+  const firstView = await firstPromise;
+  assert.equal(firstView.limit, 180_000);
+  await assert.rejects(queuedReset, err => err.code === 'PRECONDITION_FAILED');
+  await assert.rejects(queuedCompaction, err => err.code === 'PRECONDITION_FAILED');
+
+  // Disk state and refresh count must reflect only mutation #1 (neither queued write ran).
+  assert.equal(refreshCalls, 1, 'queued mutations rejected by profileHold must not refresh live sessions');
+  const after = await h.invoke('maker:model-context-limit:get', target);
+  assert.equal(after.limit, 180_000, 'queued reset must not overwrite limit while profile is held');
+  assert.equal(after.compaction.isCustomized, false, 'queued compaction must not persist while profile is held');
 });

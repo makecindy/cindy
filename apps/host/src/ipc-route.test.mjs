@@ -244,6 +244,7 @@ const STUB_BINDINGS_DEPS = {
   resolveDbPathForUser: () => '',
   isOwnerBoundaryPending: () => false,
   isOwnerCurrent: () => true,
+  assertWritable: () => {},
   getCodexHome: () => null,
   getCodexBinaryPath: () => null,
   getSelectableCatalog: () => ({ providers: [], modelRegistry: {} }),

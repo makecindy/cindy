@@ -77,6 +77,7 @@ export interface MakerContextWindowDeps {
   readonly listProviderViews: () => Promise<ProviderView[]>;
   readonly isOwnerBoundaryPending: () => boolean;
   readonly isOwnerCurrent: (ingress: HostIpcOwnerStamp) => boolean;
+  readonly assertWritable: () => void;
   readonly assertReviewSettingsUnlocked: (sessionId: string) => Promise<void>;
   readonly updateSessionContextWindowBudget: (sessionId: string, budget: number | null) => Promise<void>;
   readonly refreshContextSettings: (targets?: readonly ModelPriceOverrideTarget[]) => Promise<void>;
@@ -216,6 +217,11 @@ export function makerContextWindowIpcBindings(deps: MakerContextWindowDeps): Rec
     }
   };
 
+  const assertCanWrite = (ctx: HostIpcHandlerContext, message: string) => {
+    deps.assertWritable();
+    assertStillCurrent(ctx, message);
+  };
+
   const rethrowContextMutationError = (error: unknown, ctx: HostIpcHandlerContext, fallbackMessage: string): never => {
     assertStillCurrent(ctx, 'active account changed during context mutation');
     if (error instanceof Error && (error.message === 'OWNER_CHANGED' || error.message === 'PROVIDER_OWNER_CHANGED')) {
@@ -290,8 +296,9 @@ export function makerContextWindowIpcBindings(deps: MakerContextWindowDeps): Rec
         );
       }
       return enqueueMutation(async () => {
+        assertCanWrite(ctx, 'active account changed before setting compaction');
         if (pctInput !== null) await requireTargetsInCatalog(targets);
-        assertStillCurrent(ctx, 'active account changed before setting compaction');
+        assertCanWrite(ctx, 'active account changed before setting compaction');
         const catalog = getActiveCatalog();
         const identities = targets.map((target) => {
           const provider = catalog.providers.find((entry) => entry.id === target.providerId);
@@ -377,7 +384,7 @@ export function makerContextWindowIpcBindings(deps: MakerContextWindowDeps): Rec
       const targets = parseContextTargets(input);
       assertNotManagedLlamaCpp(targets);
       return enqueueMutation(async () => {
-        assertStillCurrent(ctx, 'active account changed before resetting context limit override');
+        assertCanWrite(ctx, 'active account changed before resetting context limit override');
         try {
           await writeModelContextLimitsWithRefresh(
             targets,
@@ -406,9 +413,10 @@ export function makerContextWindowIpcBindings(deps: MakerContextWindowDeps): Rec
       }
       const limit = limitInput as number | null;
       return enqueueMutation(async () => {
+        assertCanWrite(ctx, 'active account changed before setting context limit override');
         if (limit !== null) {
           await requireTargetsInCatalog(targets);
-          assertStillCurrent(ctx, 'active account changed before preparing Codex context catalog');
+          assertCanWrite(ctx, 'active account changed before preparing Codex context catalog');
           const codexTargets = targets.filter((target) => target.agent === 'codex');
           if (codexTargets.length > 0) {
             const binaryPath = deps.getCodexBinaryPath();
@@ -426,7 +434,7 @@ export function makerContextWindowIpcBindings(deps: MakerContextWindowDeps): Rec
             }
           }
         }
-        assertStillCurrent(ctx, 'active account changed before persisting context limit override');
+        assertCanWrite(ctx, 'active account changed before persisting context limit override');
         try {
           await writeModelContextLimitsWithRefresh(
             targets,
@@ -443,7 +451,7 @@ export function makerContextWindowIpcBindings(deps: MakerContextWindowDeps): Rec
       });
     },
 
-    'maker:set-context-window-budget': async ([rawSessionId, rawBudget]) => {
+    'maker:set-context-window-budget': async ([rawSessionId, rawBudget], ctx) => {
       if (typeof rawSessionId !== 'string' || rawSessionId.length === 0) {
         throwIpcError('INVALID_PARAMS', 'sessionId required');
       }
@@ -461,6 +469,7 @@ export function makerContextWindowIpcBindings(deps: MakerContextWindowDeps): Rec
         );
       }
       await deps.assertReviewSettingsUnlocked(rawSessionId);
+      assertCanWrite(ctx, 'active account changed before updating context window budget');
       await deps.updateSessionContextWindowBudget(rawSessionId, rawBudget as number | null);
     },
   };
