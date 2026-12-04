@@ -105,7 +105,7 @@ export interface MenubarCollectDeps {
   /** Models of the local execution leases for this exact account, not aggregate token history. */
   readLocalPluginAccountQuotaModels?(engineKey: string, accountId: string, nowMs: number): readonly string[];
   /** Reads one plugin engine's current account usage; null when unreadable or empty. */
-  readPluginEngineUsage?(key: string): Promise<GhostHarnessUsage | null>;
+  readPluginEngineUsage?(key: string, providerId: string): Promise<GhostHarnessUsage | null>;
   /** Subscriptions on the user's other computers, already read and mapped. */
   readRemoteSubscriptions?(): Promise<MenubarSubscriptionInput[]>;
   /** Effective smart-routing config (merged providers expanded); absent or null keeps the flat view. */
@@ -231,7 +231,7 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
         accountId => deps.readLocalPluginAccountQuotaModels?.(engine.accountProviderOf ?? engine.key, accountId, deps.nowMs) ?? [],
       );
     }
-    const usage = await safe(`plugin:${engine.key}`, async () => deps.readPluginEngineUsage?.(engine.key), null);
+    const usage = await safe(`plugin:${engine.key}`, async () => deps.readPluginEngineUsage?.(engine.key, engine.providerId), null);
     return usage ? [pluginEngineSource(engine, usage, deps.nowMs)] : [];
   });
   for (const source of [...(await Promise.all(subscriptionReads)).flat(), ...(await Promise.all(pluginEngineReads)).flat()]) {

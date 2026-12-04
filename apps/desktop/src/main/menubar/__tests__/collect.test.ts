@@ -404,6 +404,41 @@ describe('collectMenubarInputs', () => {
     })),
   };
 
+  it.each(['disabled members', 'removed model', 'removed merged provider'] as const)(
+    'keeps an unreadable route row without counting its saved account when it has %s',
+    async (state) => {
+      const fallback = { agentKind: 'codex' as const, providerId: 'openai', model: 'gpt-5.5', accountId: 'default' };
+      const config: ModelGroupsConfig = {
+        sourceRoutes: state === 'removed merged provider' ? [] : [
+          { id: 'auto:openai', name: 'OpenAI', strategy: 'expiring', sources: [{ providerId: 'openai' }] },
+        ],
+        routes: [{
+          id: 'daily', name: 'Daily', strategy: 'expiring', candidates: [
+            { ...fallback, merged: { id: 'auto:openai', model: 'gpt-5.5' } },
+            { ...fallback, model: 'gpt-5.5-mini', accountId: 'extra' },
+          ],
+        }],
+      };
+      if (state !== 'removed model') config.routes.push({
+        id: 'auto:openai:gpt-5.5', name: 'OpenAI', strategy: 'expiring',
+        parent: { id: 'auto:openai', name: 'OpenAI', model: 'gpt-5.5' },
+        candidates: [{ ...fallback, off: state === 'disabled members' }],
+      });
+      const routing = (await panel(deps({
+        listProviders: async () => [provider({ id: 'openai', name: 'OpenAI' })],
+        readSubscriptionPool: async () => pool,
+        readRoutes: () => config,
+      }))).routing!;
+      const route = routing.nodes['r:daily'];
+      expect(route.cell.value).toBe('65');
+      expect(route.childIds).toHaveLength(2);
+      expect(JSON.parse(JSON.stringify(routing.nodes[route.childIds[0]]))).toMatchObject({
+        cell: { logoSvg: expect.stringMatching(/<svg/), value: null, fill: null },
+        childIds: [],
+      });
+    },
+  );
+
   it('shows each pooled account with its own plan, quota and running marker', async () => {
     const collected = await collectMenubarInputs(deps({
       listProviders: async () => [provider({ id: 'openai', openAiAccount: { identity: 'wrong@example.com' } } as never)],

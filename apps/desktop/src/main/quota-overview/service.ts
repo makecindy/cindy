@@ -97,7 +97,7 @@ import {
   type QuotaRoutingSnapshot,
 } from '../menubar/snapshot.js';
 import { buildMenubarUiStrings, createMenubarTranslate } from '../menubar/strings.js';
-import { nextResetDeadlineMs } from './resetDeadline.js';
+import { nextResetDeadlineMs, quotaResetReads, type QuotaResetReads } from './resetDeadline.js';
 import { buildUsageWidgetSnapshot } from './widgetSnapshot.js';
 
 const log = createLogger('quota-overview');
@@ -222,7 +222,8 @@ export class QuotaOverviewService {
   private remoteRetryTimer: ReturnType<typeof setTimeout> | null = null;
   private periodicTimer: ReturnType<typeof setInterval> | null = null;
   private interactiveTimer: ReturnType<typeof setInterval> | null = null;
-  private resetTimer: ReturnType<typeof setTimeout> | null = null;
+  private resetTimer: { handle: ReturnType<typeof setTimeout>; resetsAtMs: number; generation: number } | null = null;
+  private resetReadsNext: QuotaResetReads | null = null;
   private building = false;
   private rebuildQueued = false;
   private collectionSeq = 0;
@@ -394,11 +395,18 @@ export class QuotaOverviewService {
       this.scheduleRebuild(0, force);
       return;
     }
+    this.refreshLegacySubscriptions(force);
+    this.scheduleRebuild(0, force);
+  }
+
+  private refreshLegacySubscriptions(force: boolean, providersToRefresh?: ReadonlySet<string>): void {
+    if (providersToRefresh?.size === 0) return;
     void getDesktopProviderService()
       .listProviders({ allowSideEffects: false })
       .then((providers) => {
         for (const provider of providers) {
           if (!provider.connected || provider.suspended || provider.removed) continue;
+          if (providersToRefresh && !providersToRefresh.has(provider.id)) continue;
           // Pool reads below own their refresh; the legacy readers update a
           // different cache and may refer to a migrated provider alias.
           if (provider.subscriptionPoolAlias || provider.subscriptionPool || provider.subscriptionAccountPool
@@ -411,7 +419,6 @@ export class QuotaOverviewService {
         }
       })
       .catch((error) => log.warn('quota refresh could not list providers', { error: errorMessage(error) }));
-    this.scheduleRebuild(0, force);
   }
 
   private updateRunning(): void {
@@ -462,6 +469,7 @@ export class QuotaOverviewService {
           this.usageCache.clear();
           this.remote = null;
           this.remoteSeen = null;
+          this.resetReadsNext = null;
           this.resets.clear();
           this.pluginUsage.clear();
         }
@@ -513,8 +521,9 @@ export class QuotaOverviewService {
     this.periodicTimer = null;
     if (this.interactiveTimer) clearInterval(this.interactiveTimer);
     this.interactiveTimer = null;
-    if (this.resetTimer) clearTimeout(this.resetTimer);
+    if (this.resetTimer) clearTimeout(this.resetTimer.handle);
     this.resetTimer = null;
+    this.resetReadsNext = null;
     if (this.rebuildTimer) clearTimeout(this.rebuildTimer);
     this.rebuildTimer = null;
     if (this.remoteRetryTimer) clearTimeout(this.remoteRetryTimer);
@@ -593,6 +602,8 @@ export class QuotaOverviewService {
     this.building = true;
     const force = this.forceNext;
     this.forceNext = false;
+    const resetReads = this.resetReadsNext;
+    this.resetReadsNext = null;
     const remoteMaxAgeOverrideMs = this.remoteMaxAgeOverrideMs;
     this.remoteMaxAgeOverrideMs = null;
     let stale = false;
@@ -607,7 +618,7 @@ export class QuotaOverviewService {
       } else {
         await this.collectAndPublish(nowMs, force, () => {
           stale = true;
-        }, remoteMaxAgeOverrideMs);
+        }, remoteMaxAgeOverrideMs, resetReads);
       }
     } catch (error) {
       log.warn('quota overview rebuild failed', { error: errorMessage(error) });
@@ -636,6 +647,7 @@ export class QuotaOverviewService {
     force: boolean,
     markStale: () => void,
     remoteMaxAgeOverrideMs: number | null = null,
+    resetReads: QuotaResetReads | null = null,
   ): Promise<void> {
     const generation = getActiveAppSession().generation;
     const accountsRevision = this.accountsRevision;
@@ -644,21 +656,22 @@ export class QuotaOverviewService {
     let stale = false;
     let remotePromise: Promise<{ sources: MenubarSubscriptionInput[]; pools: QuotaRoutingPoolSummary[] }> | null = null;
     const readRemoteOnce = () => {
-      remotePromise ??= this.readRemote(force, nowMs, remoteMaxAgeOverrideMs);
+      remotePromise ??= this.readRemote(force, nowMs, remoteMaxAgeOverrideMs, resetReads?.remote);
       return remotePromise;
     };
+    const forceProvider = (providerId: string) => force || resetReads?.providers.has(providerId) === true;
     const collected = await collectMenubarInputs({
       nowMs,
       now: Date.now,
       listProviders: () => getDesktopProviderService().listProviders({ allowSideEffects: false }),
       listPluginEngines: () => listPluginEngineViews(),
-      readPluginEnginePool: (providerId) => readPluginEnginePoolView(providerId, undefined, force),
+      readPluginEnginePool: (providerId) => readPluginEnginePoolView(providerId, undefined, forceProvider(providerId)),
       readLocalPluginAccountQuotaModels,
-      readPluginEngineUsage: (key) => this.readPluginUsage(key, force, nowMs),
-      readSubscriptionPool: (providerId) => force ? refreshSubscriptionPool(providerId, true) : readSubscriptionPool(providerId),
-      readKimi: (providerId) => readKimiCodingAccountUsage({ providerId, forceRefresh: force }),
-      readOpenCodeGo: (providerId) => readOpenCodeGoAccountUsage({ providerId, forceRefresh: force }),
-      readZhipu: (providerId) => readZhipuCodingPlanAccountUsage({ providerId, forceRefresh: force }),
+      readPluginEngineUsage: (key, providerId) => this.readPluginUsage(key, forceProvider(providerId), nowMs),
+      readSubscriptionPool: (providerId) => forceProvider(providerId) ? refreshSubscriptionPool(providerId, true) : readSubscriptionPool(providerId),
+      readKimi: (providerId) => readKimiCodingAccountUsage({ providerId, forceRefresh: forceProvider(providerId) }),
+      readOpenCodeGo: (providerId) => readOpenCodeGoAccountUsage({ providerId, forceRefresh: forceProvider(providerId) }),
+      readZhipu: (providerId) => readZhipuCodingPlanAccountUsage({ providerId, forceRefresh: forceProvider(providerId) }),
       readCodex: (providerId) => readCodexAccountUsageSnapshot(providerId),
       readClaude: (providerId) => readClaudeSubscriptionUsageSnapshotForDeviceLink(providerId),
       readXai: (providerId) => readXaiSubscriptionUsageSnapshotForDeviceLink(providerId),
@@ -666,7 +679,7 @@ export class QuotaOverviewService {
       readRemoteSubscriptions: () => readRemoteOnce().then((result) => result.sources),
       readRemoteRoutingPools: () => readRemoteOnce().then((result) => result.pools),
       readRoutes: () => readMenubarRouteConfig(),
-      readBalance: () => this.readBalance(force, nowMs),
+      readBalance: () => this.readBalance(force, nowMs, resetReads?.periodQuota),
       readUsage: async (scope: MenubarUsageScope) => {
         const payload = await this.readUsage(scope, force, nowMs, currency);
         if (payload.stale) {
@@ -700,6 +713,7 @@ export class QuotaOverviewService {
       return;
     }
     this.collectionSeq += 1;
+    this.scheduleResetRefresh(collected.sources, nowMs);
     this.publish(collected, nowMs, stale);
   }
 
@@ -740,7 +754,6 @@ export class QuotaOverviewService {
       ownerId: getActiveAppSession().dataOwnerId,
     };
     this.lastBuild = build;
-    this.scheduleResetRefresh(gate ? [] : input.sources);
     for (const listener of [...this.listeners]) {
       try {
         listener(build);
@@ -751,18 +764,30 @@ export class QuotaOverviewService {
   }
 
   /** Automatically re-reads right after the earliest subscription/quota reset passes, so tubes roll over without a manual refresh button. */
-  private scheduleResetRefresh(sources: readonly MenubarSourceInput[]): void {
-    if (this.resetTimer) clearTimeout(this.resetTimer);
+  private scheduleResetRefresh(sources: readonly MenubarSourceInput[], readStartedAtMs: number): void {
+    const now = Date.now();
+    const { generation } = getActiveAppSession();
+    if (this.resetTimer?.generation === generation && this.resetTimer.resetsAtMs <= now) return;
+    if (this.resetTimer) clearTimeout(this.resetTimer.handle);
     this.resetTimer = null;
     if (!this.started) return;
-    const now = Date.now();
-    const nextReset = nextResetDeadlineMs(sources, now);
+    const nextReset = nextResetDeadlineMs(sources, readStartedAtMs);
     if (nextReset === null) return;
-    const delayMs = Math.min(Math.max(1_000, nextReset - now + RESET_DEADLINE_GRACE_MS), MAX_TIMER_DELAY_MS);
-    this.resetTimer = setTimeout(() => {
+    const deadline = nextReset + RESET_DEADLINE_GRACE_MS;
+    const delayMs = Math.min(Math.max(1_000, deadline - now), MAX_TIMER_DELAY_MS);
+    const handle = setTimeout(() => {
       this.resetTimer = null;
-      if (this.started) this.refresh(false);
+      if (!this.started || isAppSessionBoundaryPending() || getActiveAppSession().generation !== generation) return;
+      const firedAtMs = Date.now();
+      if (firedAtMs < deadline) {
+        this.scheduleResetRefresh(sources, readStartedAtMs);
+        return;
+      }
+      this.resetReadsNext = quotaResetReads(sources, nextReset, firedAtMs);
+      this.refreshLegacySubscriptions(false, this.resetReadsNext.providers);
+      this.scheduleRebuild(0);
     }, delayMs);
+    this.resetTimer = { handle, resetsAtMs: nextReset, generation };
   }
 
   /** Cached usage history; a stale payload is re-read on the next build. */
@@ -795,6 +820,7 @@ export class QuotaOverviewService {
     force: boolean,
     nowMs: number,
     maxAgeOverrideMs: number | null = null,
+    resetDue = false,
   ): Promise<{ sources: MenubarSubscriptionInput[]; pools: QuotaRoutingPoolSummary[] }> {
     // Same gate as the device-link IPC: no device directory or peer link without an account.
     if (!getAppCapabilities().canUseDeviceLink) {
@@ -806,7 +832,7 @@ export class QuotaOverviewService {
     const cached = this.remote?.ownerId === ownerId ? this.remote : null;
     const baseMaxAge = cached?.incomplete ? REMOTE_RETRY_MS : this.interactive ? REMOTE_FRESH_WHILE_OPEN_MS : REMOTE_FRESH_WHILE_CLOSED_MS;
     const maxAge = maxAgeOverrideMs !== null ? Math.min(baseMaxAge, maxAgeOverrideMs) : baseMaxAge;
-    if (cached && !force && nowMs - cached.readAtMs < maxAge) return cached.value;
+    if (cached && !force && (!resetDue || cached.incomplete) && nowMs - cached.readAtMs < maxAge) return cached.value;
     let incomplete = false;
     // Joined only by callers of the same account; after a switch the new account reads its own.
     const value = await this.remoteInFlight.run(ownerId, async () => {
@@ -903,7 +929,7 @@ export class QuotaOverviewService {
       getClientEndpoint('modelAccessApiBaseUrl')]);
   }
 
-  private async readBalance(force: boolean, nowMs: number): Promise<MenubarBalanceReading | null> {
+  private async readBalance(force: boolean, nowMs: number, resetDue = false): Promise<MenubarBalanceReading | null> {
     const accountKey = this.balanceAccountKey();
     if (!accountKey) {
       this.balance = null;
@@ -912,7 +938,8 @@ export class QuotaOverviewService {
     }
     const cached = this.balance?.accountKey === accountKey ? this.balance : null;
     const maxAge = this.interactive ? BALANCE_FRESH_WHILE_OPEN_MS : BALANCE_FRESH_WHILE_CLOSED_MS;
-    if (cached && !force && nowMs - cached.fetchedAtMs < maxAge) return cached.reading;
+    const refreshPeriod = resetDue && accountKey.startsWith('quota:');
+    if (cached && !force && !refreshPeriod && nowMs - cached.fetchedAtMs < maxAge) return cached.reading;
     if (this.balanceBackoff && this.balanceBackoff.accountKey !== accountKey) {
       this.balanceBackoff = null;
     }
@@ -924,7 +951,7 @@ export class QuotaOverviewService {
     return await this.balanceInFlight.run(accountKey, async () => {
       try {
         const reading = accountKey.startsWith('quota:')
-          ? await this.fetchQuota(accountKey, force)
+          ? await this.fetchQuota(accountKey, force || refreshPeriod)
           : await this.fetchBalance(accountKey);
         // A sign-out or account switch while the request was out drops the result.
         if (this.balanceAccountKey() !== accountKey) return null;

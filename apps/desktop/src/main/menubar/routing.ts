@@ -29,7 +29,6 @@ import {
 } from '../../shared/menubarQuota.js';
 import {
   modelGroupSourceKey,
-  type ModelGroupCandidate,
   type ModelGroupsConfig,
   type ModelGroupSource,
 } from '../../shared/modelGroups.js';
@@ -137,13 +136,15 @@ export function menubarRouteInputs(config: ModelGroupsConfig, catalog: MenubarRo
         return { model, name: nameOf(candidate.providerId), logoSvg: logoOf(candidate.providerId), members: [member(candidate, { models: [model] })] };
       }
       // A row that points at a merged provider's model: its members are whoever serves that model there.
-      const child = expanded.find((item) => item.parent?.id === candidate.merged!.id && item.parent.model === candidate.merged!.model);
-      const real: ModelGroupCandidate[] = child ? child.candidates.filter((item) => !item.off) : [candidate];
+      const merged = candidate.merged;
+      const child = mergedNames.has(merged.id)
+        ? expanded.find((item) => item.parent?.id === merged.id && (item.parent.model ?? item.id) === merged.model)
+        : undefined;
       return {
         model,
-        name: mergedNames.get(candidate.merged.id) ?? nameOf(candidate.providerId),
+        name: mergedNames.get(merged.id) ?? nameOf(candidate.providerId),
         logoSvg: logoOf(candidate.providerId),
-        members: real.map((item) => member(item, { models: [modelRef(item.model)] })),
+        members: child?.candidates.filter((item) => !item.off).map((item) => member(item, { models: [modelRef(item.model)] })) ?? [],
       };
     });
     if (sources.length > 0) routes.push({ kind: 'custom', id: route.id, name: route.name, sources });
@@ -320,15 +321,15 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
   };
 
   /** A member the panel has no source for: listed so the route's make-up stays complete. */
-  const unread = (id: string, member: MenubarRouteMemberInput): Built => {
+  const unread = (id: string, name: string, logoSvg: string): Built => {
     const node: MenubarRouteNode = {
       id,
       cell: {
-        id, kind: 'subscription', logoSvg: member.logoSvg, name: member.name, value: null, valueUnit: null, valueLabel: '—',
+        id, kind: 'subscription', logoSvg, name, value: null, valueUnit: null, valueLabel: '—',
         level: 'normal', fill: null, reserve: false, emphasized: false, active: false,
-        when: t('routing.unreadable'), whenLevel: 'normal', accessibilityLabel: t('a11y.noData', { name: member.name }),
+        when: t('routing.unreadable'), whenLevel: 'normal', accessibilityLabel: t('a11y.noData', { name }),
       },
-      title: member.name, subtitle: '', headlinePrimary: '', headlineSecondary: null, headlineAlert: false, childIds: [],
+      title: name, subtitle: '', headlinePrimary: '', headlineSecondary: null, headlineAlert: false, childIds: [],
     };
     return keep({ node, value: null, accountIds: new Set<string>(), expiring: [], nextResetAtMs: null, order: Number.MAX_SAFE_INTEGER });
   };
@@ -442,7 +443,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
         accounts.push(leaf(`${prefix}/a:${source.id}`, source, item.models));
       }
     }
-    if (accounts.length === 0) return options.listUnread ? unread(prefix, { ...members[0]!, name }) : null;
+    if (accounts.length === 0) return options.listUnread ? unread(prefix, name, logoSvg) : null;
     if (accounts.length === 1) {
       // One account is the member: keep the account's own tube and detail under the member's id.
       const only = accounts[0]!;

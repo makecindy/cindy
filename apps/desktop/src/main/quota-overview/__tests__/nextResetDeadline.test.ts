@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { MenubarSourceInput } from '../../menubar/snapshot.js';
-import { nextResetDeadlineMs } from '../resetDeadline.js';
+import { nextResetDeadlineMs, quotaResetReads } from '../resetDeadline.js';
 
 // 测试价值
 // - 生产入口与可观察结果：nextResetDeadlineMs 决定 QuotaOverviewService 去掉手动刷新按钮后，
@@ -63,6 +63,18 @@ describe('nextResetDeadlineMs', () => {
       },
     ];
     expect(nextResetDeadlineMs(sources, NOW)).toBe(NOW + 60_000);
+    const local = sources[0];
+    if (local.kind !== 'subscription') throw new Error('Expected a subscription fixture');
+    const remote: MenubarSourceInput = {
+      ...local, id: 'peer-claude', device: { id: 'peer', name: 'Peer' },
+      windows: [{ ...local.windows[0], resetsAtMs: NOW + 70_000 }],
+    };
+    expect(quotaResetReads([...sources, remote], NOW + 60_000, NOW + 70_000)).toEqual({
+      providers: new Set(), remote: true, periodQuota: true,
+    });
+    expect(quotaResetReads([...sources, remote], NOW + 120_000, NOW + 121_500)).toEqual({
+      providers: new Set(['anthropic']), remote: false, periodQuota: false,
+    });
   });
 
   it('returns null when every reset time is already in the past or absent', () => {
