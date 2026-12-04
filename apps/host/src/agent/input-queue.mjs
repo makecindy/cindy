@@ -122,6 +122,8 @@ function composeInput(item, stored, handoff, remoteAssignment) {
   if (handoff) {
     // Only the in-process handoff adapter supplies this argument.
     result.autoReviewUserText = handoff.autoReviewUserText;
+    if (handoff.feishuCardReply) result.feishuCardReply = handoff.feishuCardReply;
+    if (handoff.feishuGuestScope) result.feishuGuestScope = handoff.feishuGuestScope;
     result.origin = handoff.origin;
     result.sourcePlugin = handoff.sourcePlugin;
     result.createOpts = {
@@ -942,6 +944,20 @@ export function createInputQueue(deps) {
         assertCurrent();
         return known?.has(clientId) ? 'recorded' : 'unknown';
       }),
+      async enqueueFeishuCard(id, item, check, feishuGuestScope, feishuCardReply) {
+        const target = await api.enqueue(id, item, {
+          feishuCard: true, feishuGuestScope, feishuCardReply,
+          autoReviewUserText: { kind: 'delegated-continuation' }, inheritTargetPlanMode: true,
+          validateTarget: async () => {
+            const stored = await deps.readSession(id, { forHandoff: true, forFeishuCard: true });
+            check();
+            return stored ? { ok: true } : { ok: false, errorCode: 'CARD_TARGET_GONE' };
+          },
+          taskActionDeliveryGuard: async () => { check(); },
+          requireDurable: true,
+        });
+        if (!target?.ok) throw new Error('CARD_TARGET_GONE');
+      },
       async enqueueCompanion(id, item, assertHome) {
         if (getDeviceLinkInvokeContext()?.sharedTask)
           throwIpcError('PERMISSION_DENIED', 'Companion input requires a same-account device');
@@ -1143,7 +1159,7 @@ export function createInputQueue(deps) {
           return api.projection(id);
         };
         const enqueue = async (state, routeSignal) => {
-          const readOptions = handoff ? { forHandoff: true } : ordinaryInput ? { forUserInput: true } : undefined;
+          const readOptions = handoff ? { forHandoff: true, ...(handoff.feishuCard && { forFeishuCard: true }) } : ordinaryInput ? { forUserInput: true } : undefined;
           const candidate = claimsRemoteAssignment || assertCompanionInput ? await deps.readSession(id, readOptions) : undefined;
           const check = () => assertAdmitted(state);
           const checkCompanion = stored => {
@@ -1256,7 +1272,7 @@ export function createInputQueue(deps) {
             accepted = true;
             if (prepared.ownerId) attachmentOwnership.activateCurrentOwner(id, item.clientId, prepared.ownerId);
             await flushed(id);
-            if ((remoteAssignment || handoff?.companion || assertCompanionInput) && state.persistenceError) throw state.persistenceError;
+            if ((remoteAssignment || handoff?.companion || handoff?.requireDurable || assertCompanionInput) && state.persistenceError) throw state.persistenceError;
             await attachmentOwnership.markDurable(id, item.clientId, prepared.ownerId ?? undefined);
             commitAutoTitle?.();
             if (routeSignal) wakeAfterRouteLock = true;
