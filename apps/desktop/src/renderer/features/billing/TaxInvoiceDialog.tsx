@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { Copy, Mail, X } from 'lucide-react';
+import { Copy, Mail } from 'lucide-react';
 import { Trans, useTranslation } from 'react-i18next';
 
 import { Button } from '@/components/ui/button';
@@ -336,26 +336,13 @@ function TaxInvoiceRequestForm({
             }
           }}
         >
-          <div className="flex shrink-0 items-start justify-between gap-4 px-6 pb-1 pt-5">
-            <div>
-              <Dialog.Title className="text-lg font-medium">
-                {t('billing.orders.invoice.title')}
-              </Dialog.Title>
-              <p className="mt-1 text-12 leading-[1.5] text-[var(--text-secondary)]">
-                {t('billing.orders.invoice.selfService.subtitle')}
-              </p>
-            </div>
-            <Dialog.Close asChild>
-              <Button
-                variant="secondary"
-                size="md"
-                disabled={busy}
-                className="w-8 shrink-0 border-transparent bg-transparent px-0 text-[var(--text-tertiary)]"
-                aria-label={t('billing.actions.close')}
-              >
-                <X size={16} aria-hidden />
-              </Button>
-            </Dialog.Close>
+          <div className="shrink-0 px-6 pb-1 pt-5">
+            <Dialog.Title className="text-lg font-medium">
+              {t('billing.orders.invoice.title')}
+            </Dialog.Title>
+            <p className="mt-1 text-12 leading-[1.5] text-[var(--text-secondary)]">
+              {t('billing.orders.invoice.selfService.subtitle')}
+            </p>
           </div>
 
           <div className="flex min-h-0 flex-col gap-4 overflow-y-auto px-6 pb-1 pt-3.5">
@@ -570,6 +557,7 @@ function TaxInvoiceDetailView({
 }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage ?? i18n.language;
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
   const mountedRef = useRef(true);
   const [canceling, setCanceling] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -630,6 +618,10 @@ function TaxInvoiceDetailView({
         onEscapeKeyDown={(event) => {
           if (canceling) event.preventDefault();
         }}
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          closeButtonRef.current?.focus();
+        }}
         className={cn(
           'modal-panel fixed left-1/2 top-1/2 z-modal-raised flex max-h-[calc(100dvh-40px)] w-[calc(100vw-40px)] max-w-[460px] flex-col',
           '-translate-x-1/2 -translate-y-1/2 overflow-hidden',
@@ -637,26 +629,13 @@ function TaxInvoiceDetailView({
         )}
         aria-describedby={undefined}
       >
-        <div className="flex shrink-0 items-start justify-between gap-4 px-6 pb-1 pt-5">
-          <div>
-            <Dialog.Title className="text-lg font-medium">
-              {t('billing.orders.invoice.selfService.detailTitle')}
-            </Dialog.Title>
-            <p className="mt-1 text-12 leading-[1.5] text-[var(--text-secondary)]">
-              {t(`billing.orders.invoice.selfService.statusHints.${invoice.status}`)}
-            </p>
-          </div>
-          <Dialog.Close asChild>
-            <Button
-              variant="secondary"
-              size="md"
-              disabled={canceling}
-              className="w-8 shrink-0 border-transparent bg-transparent px-0 text-[var(--text-tertiary)]"
-              aria-label={t('billing.actions.close')}
-            >
-              <X size={16} aria-hidden />
-            </Button>
-          </Dialog.Close>
+        <div className="shrink-0 px-6 pb-1 pt-5">
+          <Dialog.Title className="text-lg font-medium">
+            {t('billing.orders.invoice.selfService.detailTitle')}
+          </Dialog.Title>
+          <p className="mt-1 text-12 leading-[1.5] text-[var(--text-secondary)]">
+            {t(`billing.orders.invoice.selfService.statusHints.${invoice.status}`)}
+          </p>
         </div>
 
         <div className="flex min-h-0 flex-col gap-4 overflow-y-auto px-6 pb-1 pt-3.5">
@@ -728,6 +707,7 @@ function TaxInvoiceDetailView({
             )}
           </div>
           <Button
+            ref={closeButtonRef}
             type="button"
             variant="primary"
             disabled={canceling}

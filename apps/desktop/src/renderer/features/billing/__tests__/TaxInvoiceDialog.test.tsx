@@ -111,6 +111,28 @@ describe('TaxInvoiceDialog', () => {
     });
   });
 
+  // DESIGN.md §4 permits one visible cancel action. Existing unit tests cover pending
+  // Esc and request completion, so exercise the idle close button on each dialog.
+  it.each([
+    ['request', sampleOrder()],
+    ['detail', sampleOrder({ taxInvoice: sampleInvoice() })],
+  ])('exposes one working close button in the %s dialog', (_view, order) => {
+    const onClose = vi.fn();
+    render(
+      <TaxInvoiceDialog
+        order={order}
+        defaultEmail=""
+        onClose={onClose}
+        onInvoiceChange={vi.fn()}
+        onRefresh={vi.fn()}
+        onFallbackToMail={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '关闭' }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
   it('submits a personal invoice request with prefilled email and updates order state', async () => {
     const created = sampleInvoice();
     mocks.createTaxInvoice.mockResolvedValue({ ok: true, invoice: created });
@@ -211,6 +233,8 @@ describe('TaxInvoiceDialog', () => {
 
     expect(screen.getByText('开票进度')).toBeTruthy();
     expect(screen.getByText('待开票')).toBeTruthy();
+    // Focus the safe exit on open so Enter doesn't withdraw the request.
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: '关闭' }));
 
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: '撤回申请' }));
