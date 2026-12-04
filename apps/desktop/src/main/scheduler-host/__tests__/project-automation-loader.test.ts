@@ -12,6 +12,7 @@ import {
   type ProjectScheduleConfig,
 } from '../project-automation-loader';
 import { scheduleCreateToRow, schedulePatchToRow, scheduleToCamel } from '../../localDb/mapper';
+import { schedules, sessions } from '../../localDb/schema';
 import { PROJECT_AUTOMATION_REL_SEGMENTS } from '../../../shared/projectAutomationPaths';
 
 const workingDir = 'C:\\project';
@@ -168,6 +169,10 @@ async function withConcurrentProject(
     dir: string;
     loader: ProjectAutomationLoader;
     stored: Map<string, Schedule>;
+    scheduler: Scheduler;
+    sessionDirs: string[];
+    sessionProjectDirs: Array<string | null>;
+    sessionRemoteHostIds: Array<string | null>;
     validate: ReturnType<typeof vi.fn<(schedule: Schedule) => Promise<void>>>;
     setDeleted: () => void;
     files: Map<string, string>;
@@ -180,6 +185,9 @@ async function withConcurrentProject(
   const files = new Map([[fileKey(path.join(dir, ...PROJECT_AUTOMATION_REL_SEGMENTS)),
     JSON.stringify({ version: 1, schedules: [projectConfig()] })]]);
   const stored = new Map<string, Schedule>();
+  const sessionDirs: string[] = [];
+  const sessionProjectDirs: Array<string | null> = [];
+  const sessionRemoteHostIds: Array<string | null> = [];
   const validate = vi.fn<(schedule: Schedule) => Promise<void>>().mockResolvedValue();
   const storage = {
     list: async () => [...stored.values()].map((s) => ({ ...s })),
@@ -206,7 +214,21 @@ async function withConcurrentProject(
     scheduler,
     storage: storage as ConstructorParameters<typeof ProjectAutomationLoader>[0]['storage'],
     getDb: () => ({
-      select: () => ({ from: () => ({ where: () => ({ limit: async () => [] }) }) }),
+      select: (projection: { projectDir?: unknown; remoteHostId?: unknown } = {}) => ({
+        from: (table: unknown) => ({
+          where: () => {
+            if (table === sessions) return 'projectDir' in projection
+              ? sessionDirs.map((workingDir, index) => ({
+                workingDir,
+                projectDir: sessionProjectDirs[index] ?? null,
+                remoteHostId: sessionRemoteHostIds[index] ?? null,
+              }))
+              : sessionDirs.map((workingDir) => ({ workingDir }));
+            if (table === schedules) return [...stored.values()].filter((s) => s.source === 'project');
+            return { limit: async () => [] };
+          },
+        }),
+      }),
       insert: () => ({ values: () => ({ onConflictDoUpdate: async () => {} }) }),
     }) as unknown as ReturnType<ConstructorParameters<typeof ProjectAutomationLoader>[0]['getDb']>,
     logger: { warn: vi.fn() },
@@ -227,12 +249,177 @@ async function withConcurrentProject(
       files.delete(fileKey(String(from)));
     });
     vi.spyOn(fs, 'rm').mockImplementation(async (file) => { files.delete(fileKey(String(file))); });
-    await run({ dir, loader, stored, validate, setDeleted: () => { deleted = true; }, files, fileKey });
+    await run({ dir, loader, stored, scheduler, sessionDirs, sessionProjectDirs, sessionRemoteHostIds, validate,
+      setDeleted: () => { deleted = true; }, files, fileKey });
   } finally {
     vi.restoreAllMocks();
     await fs.rm(dir, { recursive: true, force: true });
   }
 }
+
+// #11839 / unit: exercise discovery, stale confirmation and scheduler deletion with
+// the same manual definition in a project and a managed copy. Ordinary import and
+// alias coverage alone cannot catch the extra pending item or its return after deletion.
+it.each(['.cindy-worktrees', '.xdt-worktrees'])('skips project automation imports from %s', async (container) => {
+  await withConcurrentProject(async ({ dir, loader, stored, scheduler, sessionDirs, files, fileKey }) => {
+    const project = path.join(dir, 'ordinary');
+    const worktree = path.join(project, container, 'review');
+    const nested = path.join(worktree, 'packages', 'app');
+    const alias = path.join(dir, 'worktree-alias');
+    const independent = path.join(project, '.worktrees', 'intentional');
+    const config = projectConfig({ manual: true });
+    const content = JSON.stringify({ version: 1, schedules: [config] });
+    const configHash = loader.computeHash(content);
+    for (const cwd of [project, worktree, nested, alias, independent]) {
+      files.set(fileKey(path.join(cwd, ...PROJECT_AUTOMATION_REL_SEGMENTS)), content);
+    }
+    const realpath = fs.realpath.bind(fs);
+    vi.spyOn(fs, 'realpath').mockImplementation(async (cwd) => fileKey(String(cwd)) === fileKey(alias)
+      ? worktree : realpath(cwd));
+    sessionDirs.push(project, alias, worktree, nested, independent);
+
+    expect((await loader.listPendingImports()).map((pending) => pending.workingDir)).toEqual([project, independent]);
+    expect((await loader.reconcile(project, configHash)).inserted).toBe(1);
+    expect((await loader.reconcile(independent, configHash)).inserted).toBe(1);
+    expect((await loader.reconcile(alias, configHash)).inserted).toBe(0);
+
+    // Explicit editor saves remain supported. A previously saved copy stays paused
+    // even if the checked-in definition changes, and deleting its row cannot reoffer it.
+    await loader.upsertSchedule(worktree, config);
+    const saved = [...stored.values()].find((schedule) => schedule.workingDir === worktree)!;
+    await scheduler.pause(saved.id);
+    const changedContent = JSON.stringify({ version: 1, schedules: [{ ...config, name: 'Changed' }] });
+    const worktreeFile = fileKey(path.join(worktree, ...PROJECT_AUTOMATION_REL_SEGMENTS));
+    files.set(worktreeFile, changedContent);
+    await loader.reconcileAll();
+    expect(await loader.reconcile(worktree, loader.computeHash(changedContent))).toMatchObject({
+      inserted: 0, updated: 0, deleted: 0,
+    });
+    expect(stored.get(saved.id)).toMatchObject({ name: config.name, status: 'paused', manual: true, workingDir: worktree });
+    await scheduler.delete(saved.id);
+    expect(await loader.listPendingImports()).toEqual([]);
+    expect(files.get(worktreeFile)).toBe(changedContent);
+    expect([...stored.values()].map((schedule) => schedule.workingDir)).toEqual([project, independent]);
+  });
+});
+
+// Test value
+// - Production entry and visible result: listPendingImports shows the ordinary project's preview;
+//   reconcile imports its manual schedule only after the matching hash is confirmed.
+// - Bug / rule basis: PR #14971 review thread; worktreePaths.test.ts requires exact-case managed
+//   directory matching so a case variant remains grouping-only.
+// - Coverage gap: existing #11839 cases covered only canonical managed directory spellings.
+// - Minimum failing input: Windows path `C:/Repo/.CINDY-WORKTREES/topic` with a valid config.
+// - Tier: unit; in-memory DB and file fixtures exercise the production loader.
+// - Single-file command wall time: approximately 2.1 seconds.
+it('keeps case-variant worktree directories eligible for project automation imports', async () => {
+  await withConcurrentProject(async ({ dir, loader, stored, sessionDirs, files, fileKey }) => {
+    const workingDir = path.join(dir, '.CINDY-WORKTREES', 'intentional');
+    const config = projectConfig({ manual: true });
+    const content = JSON.stringify({ version: 1, schedules: [config] });
+    const configHash = loader.computeHash(content);
+    files.set(fileKey(path.join(workingDir, ...PROJECT_AUTOMATION_REL_SEGMENTS)), content);
+    sessionDirs.push(workingDir);
+
+    expect((await loader.listPendingImports()).map((pending) => pending.workingDir)).toEqual([workingDir]);
+    expect(await loader.reconcile(workingDir, configHash)).toMatchObject({ inserted: 1 });
+    expect([...stored.values()]).toMatchObject([{ workingDir, manual: true, status: 'active' }]);
+  });
+});
+
+// Test value
+// - Production entry and visible result: listPendingImports finds the base project's preview
+//   through a session whose execution cwd is a managed worktree; reconcile imports only on hash confirmation.
+// - Bug / rule basis: PR #14971 review thread; worktree execution must not hide ordinary project imports.
+// - Coverage gap: #11839 covered ordinary-cwd sessions, not sessions running only in a managed worktree.
+// - Minimum failing input: one session with a managed worktree workingDir and configured projectDir.
+// - Tier: unit; in-memory DB and fixture exercise the production loader.
+// - Single-file command wall time: approximately 2.1 seconds.
+it('discovers base project automations when a session runs in a managed worktree', async () => {
+  await withConcurrentProject(async ({ dir, loader, stored, sessionDirs, sessionProjectDirs, files, fileKey }) => {
+    const projectDir = path.join(dir, 'ordinary-project');
+    const worktreeDir = path.join(projectDir, '.cindy-worktrees', 'task');
+    const config = projectConfig({ manual: true });
+    const content = JSON.stringify({ version: 1, schedules: [config] });
+    const configHash = loader.computeHash(content);
+    files.set(fileKey(path.join(projectDir, ...PROJECT_AUTOMATION_REL_SEGMENTS)), content);
+    sessionDirs.push(worktreeDir);
+    sessionProjectDirs.push(projectDir);
+
+    expect((await loader.listPendingImports()).map((pending) => pending.workingDir)).toEqual([projectDir]);
+    expect(await loader.reconcile(projectDir, configHash)).toMatchObject({ inserted: 1 });
+    expect([...stored.values()]).toMatchObject([{ workingDir: projectDir, manual: true, status: 'active' }]);
+    expect(await loader.listPendingImports()).toEqual([]);
+  });
+});
+
+// Test value: #11839 / unit. A migrated session can have a managed execution
+// directory but no project_dir (the nullable column was added without backfill).
+// The explicit-project test above cannot catch a missing base-project preview.
+it('discovers the base project for a managed worktree session without projectDir', async () => {
+  await withConcurrentProject(async ({ dir, loader, stored, sessionDirs, files, fileKey }) => {
+    const projectDir = path.join(dir, 'ordinary-project');
+    const worktreeDir = path.join(projectDir, '.cindy-worktrees', 'old-task');
+    const content = JSON.stringify({ version: 1, schedules: [projectConfig({ manual: true })] });
+    const configHash = loader.computeHash(content);
+    files.set(fileKey(path.join(projectDir, ...PROJECT_AUTOMATION_REL_SEGMENTS)), content);
+    sessionDirs.push(worktreeDir);
+
+    expect((await loader.listPendingImports()).map((pending) => pending.workingDir)).toEqual([projectDir]);
+    expect(await loader.reconcile(projectDir, configHash)).toMatchObject({ inserted: 1 });
+    expect([...stored.values()]).toMatchObject([{ workingDir: projectDir, manual: true, status: 'active' }]);
+    expect(await loader.listPendingImports()).toEqual([]);
+  });
+});
+
+// Test value: repeated local sessions must not delay the import preview with one
+// filesystem resolution per historical row. The existing base-project case uses
+// only one session, so it cannot detect redundant serial realpath calls.
+// #11839 review regression / unit: two sessions share one base project, with
+// both execution and project paths pointing to it.
+it('resolves each repeated project spelling once while discovering imports', async () => {
+  await withConcurrentProject(async ({ dir, loader, sessionDirs, sessionProjectDirs, files, fileKey }) => {
+    const projectDir = path.join(dir, 'ordinary-project');
+    files.set(fileKey(path.join(projectDir, ...PROJECT_AUTOMATION_REL_SEGMENTS)),
+      JSON.stringify({ version: 1, schedules: [projectConfig({ manual: true })] }));
+    sessionDirs.push(projectDir, projectDir);
+    sessionProjectDirs.push(projectDir, projectDir);
+    const realpath = fs.realpath.bind(fs);
+    const resolutions: string[] = [];
+    vi.spyOn(fs, 'realpath').mockImplementation(async (cwd) => {
+      resolutions.push(String(cwd));
+      return realpath(cwd);
+    });
+
+    expect((await loader.listPendingImports()).map((pending) => pending.workingDir)).toEqual([projectDir]);
+    // The preview also resolves the chosen project for its normal import checks.
+    // Only one of these three lookups belongs to discovery.
+    expect(resolutions.filter((cwd) => fileKey(cwd) === fileKey(projectDir))).toHaveLength(3);
+  });
+});
+
+// Test value
+// - Production entry and visible result: listPendingImports never presents a local configuration for a remote SSH session.
+// - Bug / rule basis: PR #14971 review thread; SSH session paths belong to the remote host, while this loader reads local disk.
+// - Coverage gap: the base-project candidate added for managed worktree sessions did not retain the session host identity.
+// - Minimum failing input: a managed-worktree SSH session whose remote project path also has a local fixture configuration.
+// - Tier: unit; the production loader's path selection is exercised with a colliding in-memory fixture.
+// - Single-file command wall time: approximately 2.3 seconds.
+it('does not discover local project automations from SSH session paths', async () => {
+  await withConcurrentProject(async ({
+    dir, loader, sessionDirs, sessionProjectDirs, sessionRemoteHostIds, files, fileKey,
+  }) => {
+    const remoteProjectDir = path.join(dir, 'remote-project');
+    const remoteWorktreeDir = path.join(remoteProjectDir, '.cindy-worktrees', 'task');
+    files.set(fileKey(path.join(remoteProjectDir, ...PROJECT_AUTOMATION_REL_SEGMENTS)),
+      JSON.stringify({ version: 1, schedules: [projectConfig({ manual: true })] }));
+    sessionDirs.push(remoteWorktreeDir);
+    sessionProjectDirs.push(remoteProjectDir);
+    sessionRemoteHostIds.push('ssh-host');
+
+    expect(await loader.listPendingImports()).toEqual([]);
+  });
+});
 
 function deferredValidation() {
   let entered!: () => void;

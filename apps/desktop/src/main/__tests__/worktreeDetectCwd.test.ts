@@ -842,10 +842,12 @@ describe('detectCwd → isInsideWorktree (I-1 fix)', () => {
       expect(await detectCwd(nonGitDir)).toMatchObject({ isGitRepo: true, repoRoot: nonGitDir });
       expect(gitExecMock).toHaveBeenCalledTimes(callsBeforeNonGit + 2);
 
-      // Within TTL: hits cache (0 spawns); after TTL (5s) expires, probe refreshes.
+      // Within stat-validated 60s TTL (e.g. composing a prompt for 30s): hits cache (0 spawns);
+      // after TTL expires, probe refreshes.
+      await vi.advanceTimersByTimeAsync(30_000);
       expect(await detectCwd(nonGitDir)).toMatchObject({ isGitRepo: true, repoRoot: nonGitDir });
       expect(gitExecMock).toHaveBeenCalledTimes(callsBeforeNonGit + 2);
-      await vi.advanceTimersByTimeAsync(5_001);
+      await vi.advanceTimersByTimeAsync(30_001);
       gitExecMock.mockResolvedValueOnce({ stdout: `${nonGitDir}\nmain\n.git\n.git\n`, stderr: '' });
       await detectCwd(nonGitDir);
       expect(gitExecMock).toHaveBeenCalledTimes(callsBeforeNonGit + 3);

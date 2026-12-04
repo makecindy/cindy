@@ -19,6 +19,7 @@
 import { useRef, useState, type ReactElement, type MouseEvent } from 'react';
 import { GitPullRequest, Globe, Link2, PanelRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { readLocalSessionInFlight } from '@/lib/localSessionReadFlight';
 
 import {
   MAX_STATUS_QUERIES,
@@ -107,7 +108,7 @@ export function useOpenWithMenu({ sessionId }: { sessionId?: string }): UseOpenW
       if (!deviceId && !session) {
         // Absence from the list is not proof of local ownership. Confirm the row
         // before any write; a missing/disconnected remote task must not fall back.
-        session = await window.electronAPI.localDb.sessions.get(requestSessionId);
+        session = await readLocalSessionInFlight(requestSessionId);
         if (!session) throw new Error('Task unavailable');
         deviceId = session.deviceLinkDeviceId ?? getStickySessionDeviceId(requestSessionId);
       }

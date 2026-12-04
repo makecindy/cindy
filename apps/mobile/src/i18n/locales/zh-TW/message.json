@@ -38,18 +38,24 @@
     },
     "hint": {
       "speakNow": "直接開口說話即可",
-      "muted": "已靜音，點按麥克風恢復發言"
+      "muted": "已靜音，點按麥克風恢復發言",
+      "tapForMore": "直接開口說話 · 點此查看記錄與設定"
     },
     "actions": {
       "mute": "靜音",
       "unmute": "取消靜音",
       "interrupt": "打斷",
+      "stopTask": "停止目前任務",
       "end": "結束通話",
       "reconnect": "重新連線",
       "dismiss": "關閉提示",
       "showTranscript": "展開通話紀錄",
       "hideTranscript": "收合通話紀錄",
-      "openConversation": "回到對話"
+      "openConversation": "回到對話",
+      "collapse": "收合為懸浮膠囊",
+      "expand": "展開通話列",
+      "sendUtterance": "立即傳送這句話",
+      "more": "更多"
     },
     "notice": {
       "reconnecting": "語音連線已中斷，正在自動重連（{{attempt}}/{{max}}）…",
@@ -66,10 +72,11 @@
       "permission": "未取得麥克風權限，請在系統設定中開啟後重試。",
       "microphone": "麥克風啟動或收音異常，請檢查裝置後重試。",
       "busy": "目前已有正在進行的語音通話，請先結束原通話。",
-      "modelUnavailable": "電腦端尚未設定可用的即時語音模型，請在電腦端夥伴語音設定中檢查。",
+      "modelUnavailable": "電腦端尚未設定可用的語音模型，請在「設定 → 語音」中檢查。",
       "hostOffline": "電腦已離線或連線已中斷，恢復連線後可重新開始。",
       "invalidCompanion": "目前對話不支援夥伴語音通話。",
-      "connection": "語音連線已中斷，請點按重新連線。"
+      "connection": "語音連線已中斷，請點按重新連線。",
+      "invalidSession": "目前任務不可用或不支援語音通話。"
     },
     "settings": {
       "title": "語音通話設定",
@@ -79,8 +86,8 @@
       "cindyProvider": "Cindy AI",
       "cindyStandard": "即時語音 · Cindy AI",
       "cindyPro": "即時語音 Pro · Cindy AI",
-      "cindyStandardHint": "標準輕量方案 · 回應快、費用較低",
-      "cindyProHint": "進階高配方案 · 理解更強，單價高於標準方案，依實際用量計費",
+      "cindyStandardHint": "標準方案 · 通常約 {{price}} / 分鐘（回應快，依實際用量計費）",
+      "cindyProHint": "進階方案 · 通常約 {{price}} / 分鐘（理解更強，單價高於標準方案，依實際用量計費）",
       "byokBadge": "自備 API Key（BYOK）",
       "modelSection": "即時語音模型",
       "protocolSection": "即時介面協定",
@@ -101,7 +108,19 @@
       "hostUpgrade": "「{{device}}」上的 Cindy 版本暫不支援從手機修改語音設定，請升級電腦端後重試。",
       "loadFailed": "無法讀取語音設定，請重試。",
       "saveFailed": "儲存失敗，請重試。",
-      "retry": "重試"
+      "retry": "重試",
+      "globalCurrentSection": "目前全域語音設定",
+      "editGlobalVoice": "修改全域語音設定",
+      "voiceFallbackNotice": "先前儲存的夥伴自訂音色與目前全域模型不相容，已回退為全域音色。",
+      "companionModeSection": "夥伴對話方式",
+      "companionVoiceSection": "夥伴音色",
+      "followGlobal": "跟隨全域",
+      "modeRealtime": "即時語音",
+      "modeRealtimeShort": "低延遲全雙工即時對話",
+      "modeSpeech": "語音合成",
+      "modeSpeechShort": "沿用任務對話模型與 TTS 朗讀",
+      "restoreFollowGlobal": "恢復跟隨全域",
+      "companionOverrideFootnote": "此處僅儲存該夥伴的對話方式與音色覆蓋；模型、語速與逐句朗讀統一於全域語音設定中管理。"
     }
   },
   "piSubagentControl": {
@@ -420,7 +439,7 @@
       "handoffTitleEnglishSource": "交接內容——整理後傳送給後續對話的上下文摘要，原文為英文（不計入對話記錄，僅在此展示）"
     },
     "compact": {
-      "savedTokens": "節省 {{tokens}} tokens",
+      "tokensBeforeAfter": "{{before}} → {{after}} tokens",
       "manual": "手動壓縮",
       "auto": "自動壓縮",
       "aria": "對話已壓縮"

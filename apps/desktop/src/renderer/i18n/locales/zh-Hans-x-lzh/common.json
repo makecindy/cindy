@@ -961,6 +961,11 @@
       "deleted": "已删 {{provider}} 之机组"
     }
   },
+  "schedulerNodeMissing": {
+    "generate": "请装 Node.js，将其执行档所在目录加入启动 Cindy 所用之 PATH，再启 Cindy，重制执行前检查。",
+    "title": "下列自动化须用 Node.js",
+    "repair": "Cindy 于 PATH 中未寻得 node。若未安装，先装 Node.js。于终端机执行 node -p process.execPath 以取绝对路径。逐项编辑，仅以引号括此路径替换 xdt-node，余参数照旧。测试执行前检查后储存。"
+  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "适宽",
@@ -970,6 +975,7 @@
     "hint": "点击择窗口或元素，拖曳框选 · 滚轮易范围 · 空白键择全窗 · C 录颜色 · Esc 终",
     "hintWithLast": "点击择窗口或元素，拖曳框选 · 滚轮易范围 · 空白键择全窗 · R 前次区域 · C 录颜色 · Esc 终",
     "copy": "录之",
+    "composerEntry": "截图…",
     "cancel": "终截屏",
     "captureFailed": "不能截取屏幕",
     "permission": {
@@ -1008,6 +1014,7 @@
     },
     "ai": {
       "ask": "问 {{appName}}",
+      "attach": "附于书牍框",
       "translate": "译之",
       "explain": "释之",
       "extract": "撷文字"
@@ -1581,6 +1588,25 @@
       "sentence": "{{text}}。",
       "joiner": "，"
     },
+    "verdict": {
+      "none": "余量尽矣",
+      "unread": "余量未得读",
+      "empty": "尚无带余量之名籍",
+      "low": "{{n}} 名籍将见底",
+      "usedOne": "{{name}} 已尽",
+      "usedMany": "{{n}} 名籍已尽",
+      "fineOne": "{{name}} 余量尚裕",
+      "fineBoth": "两名籍余量皆裕",
+      "fineAll": "{{n}} 名籍余量皆裕",
+      "count": "名籍凡 {{n}}"
+    },
+    "pool": {
+      "lowAll": "皆将见底",
+      "low": "{{n}} 将见底",
+      "usedAll": "皆已尽",
+      "used": "{{n}} 已尽",
+      "nextReset": "最早重置"
+    },
     "cell": {
       "payg": "计量",
       "plan": "订阅",
@@ -1720,7 +1746,8 @@
     "harness": {
       "claude-code": "Claude Code",
       "codex": "Codex",
-      "pi": "Pi"
+      "pi": "Pi",
+      "acp": "法器引擎"
     },
     "usage": {
       "recordedSpend": "所记支出 {{amount}}",
@@ -1730,7 +1757,8 @@
       "deviceSynced": "{{name}}（同步至 {{date}}）",
       "deviceNotSynced": "{{name}}（尚未同步）",
       "deviceJoiner": " + ",
-      "allDevices": "诸机＝{{list}}。"
+      "allDevices": "诸机＝{{list}}。",
+      "spendLine": "所记支出 {{spent}} · 订阅估值 {{value}}"
     },
     "manage": {
       "balance": "余资 · 不自回满",
@@ -1791,7 +1819,8 @@
       "harness": {
         "claude-code": "Claude Code",
         "codex": "Codex",
-        "pi": "Pi"
+        "pi": "Pi",
+        "acp": "法器引擎"
       },
       "dailyAverage": "日均",
       "paid": "实付",
@@ -1822,7 +1851,11 @@
       "showSource": "于菜单中显 {{name}}",
       "reorderHint": "拖之，或以操作菜单调其次序",
       "moveUp": "上移",
-      "moveDown": "下移"
+      "moveDown": "下移",
+      "needsInput_other": "{{n}} 件差事待君定夺",
+      "unreadCount_other": "{{n}} 件未阅",
+      "moreRunning": "+{{n}} 件方行",
+      "runningCount_other": "{{n}} 件方行"
     }
   },
   "settings": {
@@ -1857,7 +1890,7 @@
       "usage": "耗用史",
       "personalization": "个性",
       "apiKeys": "工具密钥",
-      "voiceInput": "声入",
+      "voiceInput": "声语",
       "shortcuts": "快捷键",
       "agentIsland": "灵动岛",
       "import": "差事导入",
@@ -1900,7 +1933,7 @@
       "linkOpen": "启链接",
       "streamFade": "应答之态",
       "compatMode": "小诀",
-      "voiceInput": "声入",
+      "voiceInput": "声语",
       "import": "差事导入",
       "providers": "模型供方",
       "remote": "远方之机",
@@ -3138,8 +3171,8 @@
       "hideKey": "隐密钥"
     },
     "voiceInput": {
-      "title": "语音输入",
-      "description": "设识别语言、麦克风、快捷键、语音润色，及语音输入时静音。",
+      "title": "声语",
+      "description": "设全局语音对谈、共参辨识（麦克风、语言、声纹、词典）及语音听写所好。",
       "saveFailed": "语音输入之设未能存：{{message}}",
       "sections": {
         "serviceSource": "服务之源",
@@ -3148,7 +3181,11 @@
         "preferences": "所好",
         "usageData": "耗用",
         "speakerFilter": "声纹滤别",
-        "offlineAsr": "离线辨识"
+        "offlineAsr": "离线辨识",
+        "conversation": "语音对谈",
+        "shared": "共参辨识与音频",
+        "dictionary": "私家语音词典",
+        "dictation": "语音听写"
       },
       "serviceSource": {
         "label": "语音服务",
@@ -3303,7 +3340,7 @@
       },
       "interactionSound": {
         "label": "交互示音",
-        "hint": "语音输入始末时，奏短提示音。",
+        "hint": "语音输入始末，及通话启始、断绝与复通时，奏短提示音。",
         "ariaLabel": "启闭交互示音"
       },
       "fastActivation": {
@@ -3332,7 +3369,7 @@
         },
         "dictionary": {
           "label": "自定词典",
-          "hint": "录常用人名、产品名、术语或易误识之词，润色时优先参酌。",
+          "hint": "录常用人名、产品名、术语或易误识之词，语音对谈与听写润色皆优先参酌。",
           "ariaLabel": "自定词典",
           "autoLearning": {
             "label": "自学",
@@ -3565,6 +3602,41 @@
             "unavailable": "暂不能得辨识模型，稍后再试。"
           }
         }
+      },
+      "conversation": {
+        "caption": "通用于诸般常事之语音模式与讯息朗读；伙伴常随此处，亦得别定对谈之法或音色。",
+        "mode": {
+          "label": "常例对谈之法",
+          "hint": "实时语音双工低延直通；语音合成则承本事之模型配 TTS 朗读。",
+          "realtime": "实时语音",
+          "speech": "语音合成"
+        },
+        "realtimeModel": {
+          "label": "实时语音模型",
+          "hint": "供双工实时语音对谈之用。"
+        },
+        "speechModel": {
+          "label": "语音合成模型",
+          "hint": "供语音合成对谈与讯息朗读之用。"
+        },
+        "voice": {
+          "label": "常例音色",
+          "hint": "选单之中即可试听其声。"
+        },
+        "sentencePlayback": {
+          "label": "语音合成逐句朗读"
+        },
+        "openingGreeting": {
+          "label": "开场问候",
+          "hint": "入场示音既毕，由 AI 致简短开场问候，示已就绪可言。"
+        },
+        "byok": {
+          "label": "理模型供应商（BYOK）"
+        },
+        "secondarySpeechTitle": "备用：语音合成与讯息朗读",
+        "secondarySpeechHint": "供讯息朗读及别择语音合成之伙伴用。",
+        "secondaryRealtimeTitle": "备用：实时语音模型与音色",
+        "secondaryRealtimeHint": "供别择实时语音之伙伴用。"
       }
     },
     "sessionImport": {
@@ -4419,6 +4491,7 @@
           "engines": "引擎所支",
           "enginesHint": "兼容模式由 Cindy 于此机转换请求，预设为阖，可依需启之。",
           "engineUnsupported": "不可",
+          "searchModelUnavailable": "此模型须以 Chat Completions 携 web_search_options。Cindy 对话引擎今未能传此参数。",
           "engineNotConfigured": "尚未设",
           "engineNoFast": "无 Fast",
           "vision": {
@@ -4664,7 +4737,22 @@
         },
         "retryPlugin": "再试",
         "officialModelPlugins": "官方模型法器",
-        "moreLocal": "更多此机服务"
+        "moreLocal": "更多此机服务",
+        "googleGeminiSubscription": {
+          "subtitle": "借官方 Antigravity 法器以通 Google Gemini 订阅，无须 API key。",
+          "preparing": "方备 Antigravity 法器…",
+          "enabling": "方启 Antigravity 法器…",
+          "installing": "方装 Antigravity 法器…",
+          "awaitingConsent": "请于确认视窗准许安装 Antigravity 法器。",
+          "cancelledNote": "既装 Antigravity 法器，即得通 Google Gemini 订阅。",
+          "installAction": "安装 Antigravity 法器",
+          "detecting": "方察 Google Gemini 运行之境…",
+          "connectedHeading": "已通之 Google 名籍",
+          "signInWithGoogle": "以 Google 名籍登录",
+          "addAnotherAccount": "登录他个 Google 名籍",
+          "signingInHint": "请于所启浏览器视窗竟 Google 登录。",
+          "cliSetupHint": "于下安装本机 Antigravity CLI 后，将自进 Google 登录。"
+        }
       },
       "local": {
         "title": "Ollama",
@@ -10006,6 +10094,7 @@
         "deleteDone": "作品数据已移入回收站",
         "deleteFailed": "删之未成",
         "pickFailed": "所择之处不可用",
+        "noFileIdentity": "此磁盘不供文件身份之识，作品库于此不能稳妥读写；请择本机硬盘上之目录（NTFS / APFS）",
         "installLocationLabel": "作品库存放之处",
         "installLocationDefault": "常例(Cindy 所管之处)",
         "installLocationPickedPrefix": "已择：",
@@ -10201,7 +10290,27 @@
         "downloadExplanation": "累计下载请求次数：每成功取得安装包下载地址，计一次，含更新、重新安装及重取地址之重试；非成功安装之数。",
         "downloadsValue": "取下 {{value}}",
         "usesValue": "用 {{value}}",
-        "usesExplanation": "今共享范围内各版本累计之工具调用次数。"
+        "usesExplanation": "今共享范围内各版本累计之工具调用次数。",
+        "author": {
+          "title": "活跃装置",
+          "average": "近 7 日均数",
+          "caption": "以 UTC 计日。一装置可见于数项，总数每日仅计每装置一次。",
+          "kind": "分项",
+          "below_minimum": "少于 5",
+          "suppressed": "已隐",
+          "unavailable": "尚无资料",
+          "kinds": {
+            "total": "总数",
+            "tool": "工具调用",
+            "execution": "执行",
+            "main-view": "法器页",
+            "panel": "侧栏面板",
+            "task-view": "任务页",
+            "card-action": "卡片操作",
+            "control-point": "控制点",
+            "engine-turn": "引擎回合"
+          }
+        }
       },
       "contribution": {
         "unreadReview": "有新处置之果",
@@ -11624,7 +11733,6 @@
     "historyForwardUnavailable": "无后一差事",
     "minimize": "敛之",
     "maximize": "展尽",
-
     "restore": "复原",
     "close": "阖",
     "menuItems": {
@@ -14328,11 +14436,15 @@
         "add": "增实时声模型",
         "off": "用语音合成",
         "proTitle": "实时语音·上阶",
-        "proCostHint": "上阶之选，听辨解意尤精，资费高于常阶，悉按实耗自计。",
+        "standardCostHint": "常阶应答迅捷而费省，通常约每分钟 {{price}}（按实际 token 用量计费，随对话疏密与时长浮动）。",
+        "proCostHint": "上阶（Pro）听辨解意尤精，通常约每分钟 {{price}}（按实际 token 用量计费，单价高于常阶，随对话疏密与时长浮动）。",
+        "standardOptionHint": "通常约每分钟 {{price}} · 常阶，应答迅捷、按实耗计费",
+        "proOptionHint": "通常约每分钟 {{price}} · 上阶，听辨解意尤精、按实耗计费",
         "byokHint": "亦许自备 OpenAI、阿里云百炼、智谱 GLM 及诸兼容驿站之密钥。",
         "manageByok": "自备密钥"
       },
       "openConversation": "启言谈",
+      "dragFloatingBar": "曳以移位，再击复原",
       "inCallWith": "正与 {{name}} 通话",
       "showDetails": "展通话录",
       "hideDetails": "收通话录",
@@ -14352,6 +14464,9 @@
       },
       "settingsTitle": "声",
       "openSettings": "语音规制",
+      "expand": "展",
+      "collapse": "收",
+      "tapForMoreHint": "点此览通语录并调设置",
       "startConversation": "始语音言谈",
       "settingsHint": "以合成语音通话，则通话与诵读消息同用下列模型及音色。",
       "previewNeedsChat": "与同伴始言谈后方可试听。",
@@ -14448,6 +14563,20 @@
       "callHistoryTitle": "声通",
       "you": "君",
       "companion": "同伴",
+      "companionOverride": {
+        "globalSummaryTitle": "今全局语音之设",
+        "globalUnconfigured": "未设可用语音模型",
+        "openGlobalSettings": "修全局语音之设",
+        "modeLabel": "对谈之法",
+        "modeHint": "常随全局；若欲此伙伴独用实时语音或语音合成，可于此别定。",
+        "followGlobalMode": "随全局（{{mode}}）",
+        "voiceLabel": "伙伴音色",
+        "followGlobalVoice": "随全局（{{voice}}）",
+        "voiceFallbackNotice": "前所存自定音色与今全局模型不合，已复归全局音色，君可另择之。",
+        "modeModelUnavailable": "此对谈之法未设可用模型，请先赴全局语音设之。",
+        "resetToGlobal": "复归随全局",
+        "footerHint": "此处唯存此伙伴之对谈法与音色别定；模型、语速与逐句朗读皆统于「设置 → 声语」。"
+      },
       "callInProgress": "方通话",
       "callSendFailed": "遣送未成，原话已留。",
       "handoff": {
@@ -14460,7 +14589,15 @@
       "taskFromCall": "通话所生之事",
       "viewTaskProgress": "览进度",
       "liveDraft": "方辨识",
-      "questionDraft": "待确认"
+      "questionDraft": "待确认",
+      "refreshModels": "刷新语音模型",
+      "protocols": {
+        "openai": "OpenAI 语音合成",
+        "elevenlabs": "ElevenLabs",
+        "minimax": "MiniMax",
+        "qwen-tts": "Qwen3-TTS",
+        "dashscope-tts": "DashScope 语音合成"
+      }
     },
     "dmThread": {
       "newReply": "有新答",
@@ -16975,6 +17112,7 @@
     "jumpToBottom": "至底",
     "prevMessageJump": "至上一问：{{preview}}",
     "askUserQuestion": {
+      "recommended": "所荐",
       "unanswered": "未答",
       "withdrawn": "无须再答",
       "withdrawnDraft": "此问无须再答。\n{{reason}}\n草稿尚存，可另作补充发送。",
@@ -17745,7 +17883,7 @@
         }
       },
       "compact": {
-        "savedTokens": "省 {{tokens}} tokens",
+        "tokensBeforeAfter": "{{before}} → {{after}} tokens",
         "manual": "手压缩",
         "auto": "自压缩",
         "aria": "言谈已压缩"
@@ -17920,6 +18058,7 @@
       "botSentNamed": "同伴「{{name}}」所遣",
       "groupThreadSent": "「{{name}}」于群聊「{{group}}」之话题所遣",
       "groupRequestSent": "自群「{{group}}」· {{name}}",
+      "groupViewChat": "观群议",
       "orcaFromLead": "Lead 之讯",
       "orcaFromWorker": "Worker 之讯",
       "orcaFromWorkerBatch": "系统所报 Worker 结果凡 {{count}}",
@@ -24032,6 +24171,12 @@
     "presetReference": "备考"
   },
   "pluginDeviceAuthorization": {
+    "slackTitle": "准传文件至 Slack",
+    "slackAccess": "准于 {{team}} 传文件。",
+    "slackDm": "所选私信",
+    "slackChannel": "所选频道",
+    "slackSendThread": "既允，将于 {{team}} 之{{target}}原帖下附 {{file}} 作答。",
+    "slackSend": "既允，将传 {{file}} 至 {{team}} 之 {{target}}。",
     "title": "授法器登门",
     "description": "于此设备启 {{host}}，为行此差事之法器授权。凭证存于发起授权之设备。"
   },
@@ -25104,8 +25249,11 @@
       "detached": "已解智能路由常管，仍用今之模型",
       "autoTab": "自动",
       "routeDefault": "路定",
-      "taskEffortHint": "独施此务，路「{{name}}」常设不易",
-      "draftEffortHint": "独施此新务，路「{{name}}」常设不易"
+      "taskEffortHint": "仅此务",
+      "draftEffortHint": "仅此务",
+      "routeSettings": "路由之设",
+      "customEffort": "自定",
+      "restoreCustomEffort": "复归自定"
     },
     "why": {
       "expiringQuota": "限额尚余 {{left}}%，{{reset}} 重设，故先用之",
@@ -25170,10 +25318,13 @@
       "moreStrategies": "他法",
       "retiredStrategies": "今已不设",
       "effort": "思之深浅",
-      "effortUnset": "不指定",
-      "effortHint": "所择模型不支此档时，依其常例而行。",
+      "effortHint": "未别设之源皆从此档；所择模型不支此档时，自动就近配档而行。",
       "weight": "权",
       "weightAria": "「{{name}}」之权",
+      "invalidKey": "密钥已失效",
+      "temporarilyUnavailable": "暂不可用",
+      "billingRecovery": "余资不足，验连通乃复",
+      "quotaResetTime": "额尽，{{time}} 复",
       "weightHint": "按比例分时，数愈大得新差事愈多，一至一千。",
       "sources": "可用之源",
       "sourcesEmpty": "可纳不同模型 · 实用何者皆书于差事之中 · 于下增已连线之模型",
@@ -25422,7 +25573,12 @@
     "sourceShort_blank": "空白项目",
     "sourceShort_existing": "已有文件夹",
     "sourceShort_repository": "仓库导入",
-    "automaticMain": "主目录 · 自动创建",
+    "folderExists": "已有同名目录",
+    "pathOccupied": "此名已用",
+    "useExistingFolder": "用既有目录",
+    "createNamedFolder": "新建 {{name}}",
+    "checkLocationFailed": "未能查此处，请重试。",
+    "automaticMain": "拟建于此。若已有同名目录，则于名末依次缀 -2、-3 等。",
     "source_local": "本地文件夹",
     "sourceShort_local": "本地文件夹",
     "sourceHint_local": "填写名称自动创建，也可以选择已有文件夹。",
