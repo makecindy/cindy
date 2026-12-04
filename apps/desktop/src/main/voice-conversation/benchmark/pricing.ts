@@ -134,46 +134,51 @@ export function estimateVoiceConductorCost(
   const profile = resolveRealtimePricingProfile(modelId, serverModel);
   if (!profile) return undefined;
 
-  const hasTextAudioSplit =
-    tokens.totalInputTextTokens > 0 ||
-    tokens.totalInputAudioTokens > 0 ||
-    tokens.totalOutputTextTokens > 0 ||
-    tokens.totalOutputAudioTokens > 0;
-
-  let runUsd = 0;
-  if (hasTextAudioSplit) {
-    const cachedText = Math.min(tokens.totalCachedTextTokens, tokens.totalInputTextTokens);
-    const cachedAudio = Math.min(tokens.totalCachedAudioTokens, tokens.totalInputAudioTokens);
-    // Some providers report total cached_tokens without splitting cached text vs audio.
-    const unattributedCached = Math.max(0, tokens.totalCachedTokens - cachedText - cachedAudio);
-    const extraCachedText = Math.min(unattributedCached, Math.max(0, tokens.totalInputTextTokens - cachedText));
-    const extraCachedAudio = Math.min(
-      Math.max(0, unattributedCached - extraCachedText),
-      Math.max(0, tokens.totalInputAudioTokens - cachedAudio),
+  // A provider can report only one side's modality details. Price the
+  // unattributed remainder on each side with the conservative fallback:
+  // input text and output audio.
+  const inputTextTokens =
+    tokens.totalInputTextTokens +
+    Math.max(
+      0,
+      tokens.totalInputTokens - tokens.totalInputTextTokens - tokens.totalInputAudioTokens,
     );
-    const totalCachedText = cachedText + extraCachedText;
-    const totalCachedAudio = cachedAudio + extraCachedAudio;
-    const uncachedText = Math.max(0, tokens.totalInputTextTokens - totalCachedText);
-    const uncachedAudio = Math.max(0, tokens.totalInputAudioTokens - totalCachedAudio);
+  const inputAudioTokens = tokens.totalInputAudioTokens;
+  const outputTextTokens = tokens.totalOutputTextTokens;
+  const outputAudioTokens =
+    tokens.totalOutputAudioTokens +
+    Math.max(
+      0,
+      tokens.totalOutputTokens - tokens.totalOutputTextTokens - tokens.totalOutputAudioTokens,
+    );
 
-    runUsd =
-      (uncachedText * profile.inputTextPer1M +
-        totalCachedText * profile.cachedTextPer1M +
-        uncachedAudio * profile.inputAudioPer1M +
-        totalCachedAudio * profile.cachedAudioPer1M +
-        tokens.totalOutputTextTokens * profile.outputTextPer1M +
-        tokens.totalOutputAudioTokens * profile.outputAudioPer1M) /
-      1_000_000;
-  } else if (tokens.totalInputTokens > 0 || tokens.totalOutputTokens > 0) {
-    const cached = Math.min(tokens.totalCachedTokens, tokens.totalInputTokens);
-    const uncached = Math.max(0, tokens.totalInputTokens - cached);
-    // Conservative fallback when provider omits modality details: input=text, output=audio.
-    runUsd =
-      (uncached * profile.inputTextPer1M +
-        cached * profile.cachedTextPer1M +
-        tokens.totalOutputTokens * profile.outputAudioPer1M) /
-      1_000_000;
-  }
+  const totalCached = Math.min(tokens.totalCachedTokens, inputTextTokens + inputAudioTokens);
+  const cachedText = Math.min(tokens.totalCachedTextTokens, inputTextTokens, totalCached);
+  const cachedAudio = Math.min(
+    tokens.totalCachedAudioTokens,
+    inputAudioTokens,
+    Math.max(0, totalCached - cachedText),
+  );
+  // Some providers report total cached_tokens without splitting cached text vs audio.
+  const unattributedCached = Math.max(0, totalCached - cachedText - cachedAudio);
+  const extraCachedText = Math.min(unattributedCached, Math.max(0, inputTextTokens - cachedText));
+  const extraCachedAudio = Math.min(
+    Math.max(0, unattributedCached - extraCachedText),
+    Math.max(0, inputAudioTokens - cachedAudio),
+  );
+  const totalCachedText = cachedText + extraCachedText;
+  const totalCachedAudio = cachedAudio + extraCachedAudio;
+  const uncachedText = Math.max(0, inputTextTokens - totalCachedText);
+  const uncachedAudio = Math.max(0, inputAudioTokens - totalCachedAudio);
+
+  const runUsd =
+    (uncachedText * profile.inputTextPer1M +
+      totalCachedText * profile.cachedTextPer1M +
+      uncachedAudio * profile.inputAudioPer1M +
+      totalCachedAudio * profile.cachedAudioPer1M +
+      outputTextTokens * profile.outputTextPer1M +
+      outputAudioTokens * profile.outputAudioPer1M) /
+    1_000_000;
 
   const cacheRatio =
     typeof tokens.finalCacheHitPct === 'number'

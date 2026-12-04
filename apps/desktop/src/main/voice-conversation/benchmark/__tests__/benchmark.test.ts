@@ -707,4 +707,48 @@ describe('Voice Conductor Benchmark suite', () => {
       })?.pricingKey,
     ).toBe('openai-gpt-realtime-mini');
   });
+
+  it('falls back to aggregate totals per side when modality details are incomplete', () => {
+    const base = {
+      totalResponses: 1,
+      totalTokens: 1_500,
+      totalInputTokens: 1_000,
+      totalOutputTokens: 500,
+      totalCachedTokens: 0,
+      totalThoughtsTokens: 0,
+      totalInputTextTokens: 0,
+      totalInputAudioTokens: 0,
+      totalCachedTextTokens: 0,
+      totalCachedAudioTokens: 0,
+      totalOutputTextTokens: 0,
+      totalOutputAudioTokens: 0,
+      finalInputTokens: 1_000,
+      finalCachedTokens: 0,
+      finalCacheHitPct: 0,
+    };
+    const costFor = (overrides: Partial<typeof base>) =>
+      estimateVoiceConductorCost('cindy/realtime', { ...base, ...overrides })!.runUsd;
+
+    // Input detail present, output detail missing: the 500 output tokens are priced as audio.
+    expect(costFor({ totalInputTextTokens: 1_000 })).toBeCloseTo(0.0106, 6);
+    // Output detail present, input detail missing: the 1,000 input tokens are priced as text.
+    expect(
+      costFor({
+        totalTokens: 1_100,
+        totalOutputTokens: 100,
+        totalOutputTextTokens: 100,
+      }),
+    ).toBeCloseTo(0.00084, 6);
+    // Both sides partially attributed: each remainder uses its own fallback.
+    expect(
+      costFor({
+        totalTokens: 1_200,
+        totalInputTextTokens: 400,
+        totalInputAudioTokens: 100,
+        totalOutputTokens: 200,
+        totalOutputTextTokens: 100,
+        totalOutputAudioTokens: 50,
+      }),
+    ).toBeCloseTo(0.00378, 6);
+  });
 });
