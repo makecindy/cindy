@@ -38,7 +38,8 @@ import type { Effort, PermissionMode, UserContentBlock, UserMessage } from '../.
 import type { ContextUsageData } from '../../types/context-usage.js';
 import type { AgentEvent, InteractionRequest, InteractionResolver, UsageSnapshot } from '../../types/events.js';
 import { createAsyncQueue } from '../shared/async-queue.js';
-import { compressImageBuffer, MODEL_IMAGE_PREVIEW_BUDGET } from '../shared/image-compressor.js';
+import { detectSupportedImageMime } from '../shared/image-compressor.js';
+import { getDefaultImageResizer } from '../shared/image-resizer.js';
 import type { ReviewableAction } from '../shared/auto-review.js';
 import {
   annotatePermissionRequestForAutoReview,
@@ -1061,7 +1062,7 @@ export class AcpSession {
     this.steeringOffered = init.init.steering;
     this.capabilitiesSnapshot = this.buildCapabilities();
     this.logger = init.options.logger;
-    this.readImage = init.options.readFile ?? ((path) => fsReadFile(path));
+    this.readImage = init.options.readFile ?? (async (path) => fsReadFile(await getDefaultImageResizer().process(path)));
     this.expandSlashInvocation = this.reviewMode ? undefined : init.options.expandSlashInvocation;
     this.cancelGraceMs = init.options.cancelGraceMs ?? DEFAULT_CANCEL_GRACE_MS;
     this.onVendorOptionsChange = init.options.onVendorOptionsChange;
@@ -3504,13 +3505,11 @@ export class AcpSession {
         const mimeType = block.mimeType ?? IMAGE_MIME_BY_EXTENSION[extname(block.path).toLowerCase()];
         if (this.initializeResult.agentCapabilities.promptCapabilities.image && mimeType) {
           const source = await this.readImage(block.path);
-          const preview = await compressImageBuffer({
-            bytes: Buffer.from(source.buffer, source.byteOffset, source.byteLength), mimeType, budget: MODEL_IMAGE_PREVIEW_BUDGET,
-          });
-          if (remainingImageBytes !== undefined && 4 * Math.ceil(preview.bytes.length / 3) > remainingImageBytes) {
+          if (remainingImageBytes !== undefined && 4 * Math.ceil(source.byteLength / 3) > remainingImageBytes) {
             throw oversizedImagePrompt();
           }
-          return { type: 'image', data: preview.bytes.toString('base64'), mimeType: preview.mimeType };
+          const bytes = Buffer.from(source.buffer, source.byteOffset, source.byteLength);
+          return { type: 'image', data: bytes.toString('base64'), mimeType: detectSupportedImageMime(bytes) ?? mimeType };
         }
         return { type: 'resource_link', uri: pathToFileURL(block.path).href, name: basename(block.path), ...(mimeType ? { mimeType } : {}) };
       }

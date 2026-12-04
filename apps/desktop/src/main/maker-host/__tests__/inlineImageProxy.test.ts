@@ -1,4 +1,3 @@
-import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
@@ -19,6 +18,15 @@ const decode = (value: string) => {
   const [header, data] = value.split(',');
   return { mime: header.slice(5, header.indexOf(';')), bytes: Buffer.from(data, 'base64') };
 };
+function seededPixels(width: number, height: number): Buffer {
+  const raw = Buffer.alloc(width * height * 3);
+  let seed = 17;
+  for (let i = 0; i < raw.length; i += 3) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    raw.fill(seed >>> 24, i, i + 3);
+  }
+  return raw;
+}
 type Body = { model: string; input: Array<{ role: string; content: Array<{ type: string; image_url?: string; text?: string }> }> };
 const bodyFor = (images: string[]): Body => ({ model: 'gpt-6-astra', input: [{ role: 'user', content: [{ type: 'input_text', text: 'keep this text' }, ...images.map(image_url => ({ type: 'input_image', image_url }))] }] });
 
@@ -99,7 +107,7 @@ it.each([
 // Unit regression: an oversized JPEG used to cross the upstream HTTP boundary
 // unchanged on every tool turn. Exercise a repeated real request with EXIF rotation.
 it('forwards the same bounded, oriented JPEG preview on history replay', async () => {
-  const photo = await sharp(randomBytes(1800 * 200 * 3), { raw: { width: 1800, height: 200, channels: 3 } })
+  const photo = await sharp(seededPixels(1800, 200), { raw: { width: 1800, height: 200, channels: 3 } })
     .withMetadata({ orientation: 6 }).jpeg({ quality: 99, chromaSubsampling: '4:4:4' }).toBuffer();
   expect(photo.length).toBeGreaterThan(300_000);
   const body = bodyFor([uri(photo, 'image/jpeg')]);
@@ -160,12 +168,7 @@ it('honors enable -> disable -> enable through the real proxy and its cache', as
 // Regression: the 400 retry must start from the original of only the image
 // still above the learned limit, not re-encode an already-small prepared image.
 it('retries only the still-oversized image from its original bytes and MIME', async () => {
-  const raw = Buffer.alloc(128 * 96 * 3);
-  let seed = 17;
-  for (let i = 0; i < raw.length; i += 3) {
-    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-    raw.fill(seed >>> 24, i, i + 3);
-  }
+  const raw = seededPixels(128, 96);
   const png = await sharp(raw, { raw: { width: 128, height: 96, channels: 3 } }).png({ compressionLevel: 0 }).toBuffer();
   const small = await sharp({ create: { width: 200, height: 120, channels: 3, background: '#572193' } }).png({ compressionLevel: 0 }).toBuffer();
   const limit = 8192;
