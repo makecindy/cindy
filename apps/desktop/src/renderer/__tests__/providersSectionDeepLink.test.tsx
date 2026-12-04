@@ -112,7 +112,8 @@ vi.mock('@/lib/customProviders', () => ({
   updateCustomProvider: vi.fn(),
 }));
 
-vi.mock('@/lib/providerModels', () => ({
+vi.mock('@/lib/providerModels', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/providerModels')>()),
   providerMonogram: () => 'X',
 }));
 
