@@ -22,6 +22,7 @@ vi.mock('../../localDb/client/current.js', async () => {
 import {
   buildMemberTurnPrompt,
   createBotGroupChatService,
+  dispatchFailureCode,
   resolveGroupMentions,
   rotateResponders,
   settleBotGroupLaneTerminal,
@@ -686,6 +687,15 @@ describe('group mention and prompt helpers', () => {
   it('rotates the starting speaker per circle', () => {
     expect(rotateResponders(['a', 'b', 'c'], 1)).toEqual(['b', 'c', 'a']);
     expect(rotateResponders(['a', 'b', 'c'], 3)).toEqual(['a', 'b', 'c']);
+  });
+
+  // 冷启动失败是从 dispatch 抛出来的异常，不是返回的拒绝；组步骤只有拿到这个 code
+  // 才会显示「工作目录不可用」，其它任何准备失败都应保持通用的成员失败。
+  it('keeps the workdir code when dispatch throws it, and only that code', () => {
+    expect(dispatchFailureCode(Object.assign(new Error('分工的工作目录不可用'), { code: 'BOT_GROUP_WORKDIR_UNAVAILABLE' })))
+      .toBe('BOT_GROUP_WORKDIR_UNAVAILABLE');
+    expect(dispatchFailureCode(new Error('rehydrate failed'))).toBe('DISPATCH_FAILED');
+    expect(dispatchFailureCode(Object.assign(new Error('busy'), { code: 'SESSION_RUNNING' }))).toBe('DISPATCH_FAILED');
   });
 
   it('keeps group messages inside the untrusted data block', () => {

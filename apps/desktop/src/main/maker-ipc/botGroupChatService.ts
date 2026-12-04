@@ -94,6 +94,17 @@ type DispatchResult =
   | { ok: true; targetSessionId: string; wakeKind: string }
   | { ok: false; errorCode: string; message: string };
 
+/**
+ * A lane's work directory that cannot be read surfaces as `BotPlanWorkDirUnavailableError` thrown
+ * out of the dispatch call, not as a returned refusal. Keep its code so the step shows the workdir
+ * notice instead of degrading every preparation failure to `member-failed`.
+ */
+export function dispatchFailureCode(error: unknown): string {
+  return (error as { code?: unknown } | null)?.code === 'BOT_GROUP_WORKDIR_UNAVAILABLE'
+    ? 'BOT_GROUP_WORKDIR_UNAVAILABLE'
+    : 'DISPATCH_FAILED';
+}
+
 /** `permissionSynced`: the lane was reused and its permission reconciled just now (`syncLanePermission`). */
 type LaneResult = { ok: true; sessionId: string; created?: boolean; replacedSessionId?: string; permissionSynced?: boolean } | { ok: false; errorCode: string; message: string };
 
@@ -1177,7 +1188,8 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
         onAccepted: () => { waiter.accepted = true; },
       });
     } catch (error) {
-      dispatched = { ok: false, errorCode: 'DISPATCH_FAILED', message: error instanceof Error ? error.message : String(error) };
+      dispatched = { ok: false, errorCode: dispatchFailureCode(error),
+        message: error instanceof Error ? error.message : String(error) };
     }
     if (!dispatched.ok) {
       if (waiters.get(turn.sessionId) === waiter) waiters.delete(turn.sessionId);
