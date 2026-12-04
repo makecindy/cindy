@@ -13,6 +13,7 @@ export const WINDOW_NAVIGATION_GESTURE_CHANNEL = 'window-navigation-gesture';
 
 /** 主进程 → 内置浏览器 Guest Preload：guest webContents 的滚动手势边界信号。 */
 export const GUEST_SCROLL_LIFECYCLE_CHANNEL = 'rsb:browser-scroll-lifecycle';
+export const RSB_POPUP_SWIPE_ENABLE_CHANNEL = 'rsb:popup-swipe-enable';
 
 /** 内置浏览器 Guest Preload → 宿主 `<webview>` `ipc-message`：手势进度与触发信号。 */
 export const RSB_BROWSER_SWIPE_HOST_CHANNEL = 'rsb:browser-swipe';
@@ -182,19 +183,19 @@ export function hardwareKeyToNavigationDirection(
  *     已经在滚动边界时（如 `scrollLeft === 0` 且向右滑后退），允许进入手势跟踪。
  */
 export function isHorizontalSwipeBlockedByTarget(
-  target: EventTarget | null,
+  target: HorizontalSwipeTarget,
   direction: NavigationGestureDirection,
   options?: { excludeDialogs?: boolean },
 ): boolean {
-  if (typeof Element === 'undefined' || !(target instanceof Element)) return false;
+  if (typeof Element === 'undefined') return false;
   const excludeDialogs = options?.excludeDialogs ?? true;
   const getStyle =
     typeof window !== 'undefined' && typeof window.getComputedStyle === 'function'
       ? window.getComputedStyle.bind(window)
       : null;
 
-  let current: Element | null = target;
-  while (current) {
+  const path: readonly EventTarget[] = Array.isArray(target) ? target : [];
+  const blocks = (current: Element): boolean => {
     if (
       current.hasAttribute('data-swipe-nav-ignore') ||
       current.hasAttribute('data-cindy-trackpad') ||
@@ -237,19 +238,28 @@ export function isHorizontalSwipeBlockedByTarget(
           if (overscrollX === 'none' || overscrollX === 'contain') {
             return true;
           }
-          if (direction === 'back' && current.scrollLeft > 1) {
+          const offsetFromLeft = current.scrollLeft + (style?.direction === 'rtl' ? maxScrollLeft : 0);
+          if (direction === 'back' && offsetFromLeft > 1) {
             return true;
           }
-          if (direction === 'forward' && current.scrollLeft < maxScrollLeft - 1) {
+          if (direction === 'forward' && offsetFromLeft < maxScrollLeft - 1) {
             return true;
           }
         }
       }
     }
+    return false;
+  };
+  if (path.length) return path.some((entry) => entry instanceof Element && blocks(entry));
+  let current = target instanceof Element ? target : null;
+  while (current) {
+    if (blocks(current)) return true;
     current = current.parentElement;
   }
   return false;
 }
+
+type HorizontalSwipeTarget = EventTarget | readonly EventTarget[] | null;
 
 export interface HorizontalSwipeWheelInput {
   deltaX: number;
@@ -260,7 +270,8 @@ export interface HorizontalSwipeWheelInput {
   altKey: boolean;
   shiftKey: boolean;
   buttons?: number;
-  target: EventTarget | null;
+  defaultPrevented?: boolean;
+  target: HorizontalSwipeTarget;
 }
 
 export interface HorizontalSwipeGestureOptions {
@@ -272,7 +283,7 @@ export interface HorizontalSwipeGestureOptions {
   axisRatio?: number;
   /** 触发导航所需的最少连续 wheel 采样帧数（过滤离散鼠标左右拨轮单格跳变），默认 2。 */
   minSamples?: number;
-  /** 手指稳停抬起（无惯性）或 X11 无 scroll-end 时的结算静默超时（ms），默认 90。 */
+  /** 未收到 scroll-begin 时的结算静默超时（ms），默认 90。 */
   idleEndMs?: number;
   /** 触发后忽略惯性尾滑的静默解锁毫秒数，默认 150。 */
   momentumSilenceMs?: number;
@@ -282,7 +293,7 @@ export interface HorizontalSwipeGestureOptions {
   canNavigate: (direction: NavigationGestureDirection) => boolean;
   /** 返回光标下目标是否应优先消费横向滚动或禁止手势。 */
   isBlockedTarget: (
-    target: EventTarget | null,
+    target: HorizontalSwipeTarget,
     direction: NavigationGestureDirection,
   ) => boolean;
   /** 可选全局拦截条件（如交互锁定 / 评论模式开启）。 */
@@ -313,8 +324,7 @@ type GesturePhase = 'idle' | 'evaluating' | 'tracking' | 'locked-scroll' | 'cool
  *     └─ 水平主导且可导航 → tracking（1:1 实时上报 progress；跨过 commitThresholdPx 后高亮 ready，支持回推取消）
  *   tracking（ready=true）结算时机（满足任一即切换，不等漫长惯性尾滑）：
  *     1) 收到原生 `scroll-end`（end / fling）；
- *     2) 检测到手指抬起后的惯性单调衰减（连续 3 帧递减且速度回落，或极小尾帧）；
- *     3) 稳停松手后静默 90ms。
+ *     2) 仅在未收到 scroll-begin 时，检测惯性衰减或静默 90ms。
  *   触发后立即进入 cooldown 吞掉剩余惯性尾滑；冷却期结束后若检测到新一轮明显加速（新落指快滑）
  *   立即解锁，保证连续多次后退/前进同样顺畅。
  */
@@ -343,7 +353,7 @@ export function createHorizontalSwipeGesture(
   let lastDeltaAlong = 0;
   let decayStreak = 0;
   let indicatorVisible = false;
-  let nativeTouchActive = false;
+  let scrollInProgress = false;
   let momentumActive = false;
   let cooldownUntil = 0;
   let lastCooldownAbsDx = Infinity;
@@ -474,34 +484,15 @@ export function createHorizontalSwipeGesture(
 
   return {
     onScrollBegin(exact = false) {
-      if (exact) {
-        // 原生 AppKit NSEventPhaseBegan：手指刚落上触控板。立即结束上一轮惯性/冷却，
-        // 并在整段贴指期间禁用静默超时——手不放开，图标绝不提前消失也不提前触发。
-        clearTimer();
-        nativeTouchActive = true;
-        momentumActive = false;
-        if (phase !== 'idle') {
-          phase = 'idle';
-          resetTrackingMetrics();
-          hideIndicator();
-        }
-        return;
-      }
-      if (phase === 'cooldown') {
-        if (now() >= cooldownUntil) {
-          clearTimer();
-          phase = 'idle';
-        }
-        return;
-      }
-      if (phase !== 'idle') {
-        resetToIdle();
-      }
+      if (!exact && phase === 'cooldown' && now() < cooldownUntil) return;
+      resetToIdle();
+      scrollInProgress = true;
+      momentumActive = false;
     },
 
     onScrollEnd(reason, exact = false) {
+      scrollInProgress = false;
       if (exact) {
-        nativeTouchActive = false;
         if (reason === 'cancel') {
           momentumActive = false;
           resetToIdle();
@@ -564,7 +555,7 @@ export function createHorizontalSwipeGesture(
       }
 
       // 原生 AppKit 明确处于抬手惯性阶段：完全忽略，绝不误开新一轮手势。
-      if (momentumActive && !nativeTouchActive) {
+      if (momentumActive && !scrollInProgress) {
         return;
       }
 
@@ -592,6 +583,7 @@ export function createHorizontalSwipeGesture(
 
       // 修饰键（Shift 横滚、Ctrl 捏合缩放等）、按键拖拽、非像素模式一律放行给页面。
       if (
+        input.defaultPrevented ||
         input.deltaMode !== 0 ||
         input.ctrlKey ||
         input.metaKey ||
@@ -603,7 +595,7 @@ export function createHorizontalSwipeGesture(
           resetToIdle();
         }
         phase = 'locked-scroll';
-        if (!nativeTouchActive) scheduleTimer(idleEndMs, resetToIdle);
+        if (!scrollInProgress) scheduleTimer(idleEndMs, resetToIdle);
         return;
       }
 
@@ -612,7 +604,7 @@ export function createHorizontalSwipeGesture(
       if (deltaX === 0 && deltaY === 0) return;
 
       if (phase === 'locked-scroll') {
-        if (!nativeTouchActive) scheduleTimer(idleEndMs, resetToIdle);
+        if (!scrollInProgress) scheduleTimer(idleEndMs, resetToIdle);
         return;
       }
 
@@ -632,14 +624,14 @@ export function createHorizontalSwipeGesture(
         // 只要垂直位移先到阈值或明显占优，立刻锁定普通纵向滚动，整次手势绝不误翻页。
         if (absY >= activationThresholdPx && absX < absY * axisRatio) {
           phase = 'locked-scroll';
-          if (!nativeTouchActive) scheduleTimer(idleEndMs, resetToIdle);
+          if (!scrollInProgress) scheduleTimer(idleEndMs, resetToIdle);
           return;
         }
 
         if (absX >= activationThresholdPx) {
           if (absX < absY * axisRatio) {
             phase = 'locked-scroll';
-            if (!nativeTouchActive) scheduleTimer(idleEndMs, resetToIdle);
+            if (!scrollInProgress) scheduleTimer(idleEndMs, resetToIdle);
             return;
           }
           const candidate: NavigationGestureDirection = evalDx < 0 ? 'back' : 'forward';
@@ -648,7 +640,7 @@ export function createHorizontalSwipeGesture(
             options.isBlockedTarget(input.target, candidate)
           ) {
             phase = 'locked-scroll';
-            if (!nativeTouchActive) scheduleTimer(idleEndMs, resetToIdle);
+            if (!scrollInProgress) scheduleTimer(idleEndMs, resetToIdle);
             return;
           }
           phase = 'tracking';
@@ -658,11 +650,11 @@ export function createHorizontalSwipeGesture(
           peakDeltaAlong = Math.max(0, along);
           lastDeltaAlong = Math.max(0, along);
           emitProgress();
-          if (!nativeTouchActive) scheduleTimer(idleEndMs, () => settleGesture(true));
+          if (!scrollInProgress) scheduleTimer(idleEndMs, () => settleGesture(true));
           return;
         }
 
-        if (!nativeTouchActive) scheduleTimer(idleEndMs, resetToIdle);
+        if (!scrollInProgress) scheduleTimer(idleEndMs, resetToIdle);
         return;
       }
 
@@ -675,7 +667,7 @@ export function createHorizontalSwipeGesture(
         Math.min(maxTrackedSignedPx, signedProgressPx + deltaAlongDirection),
       );
       emitProgress();
-      if (!nativeTouchActive) {
+      if (!scrollInProgress) {
         if (detectFlickRelease(deltaAlongDirection)) {
           settleGesture(true);
           return;
@@ -685,14 +677,14 @@ export function createHorizontalSwipeGesture(
     },
 
     cancel() {
-      nativeTouchActive = false;
+      scrollInProgress = false;
       momentumActive = false;
       resetToIdle();
     },
 
     dispose() {
       clearTimer();
-      nativeTouchActive = false;
+      scrollInProgress = false;
       momentumActive = false;
       indicatorVisible = false;
       phase = 'idle';

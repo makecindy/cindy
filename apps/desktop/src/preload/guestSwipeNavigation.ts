@@ -20,6 +20,7 @@ import {
   parseGuestScrollLifecycleEvent,
   RSB_BROWSER_SWIPE_HOST_CHANNEL,
   type GuestBrowserSwipeMessage,
+  type NavigationGestureDirection,
 } from '../shared/navigationGestures';
 
 export interface InstallGuestSwipeNavigationOptions {
@@ -27,6 +28,7 @@ export interface InstallGuestSwipeNavigationOptions {
   isDisabled?: () => boolean;
   /** 可选平台覆写（默认 process.platform，供单测验证跨平台行为）。 */
   platform?: string;
+  navigatePopupHistory?: (direction: NavigationGestureDirection) => void;
 }
 
 export function installGuestSwipeNavigation(
@@ -34,6 +36,7 @@ export function installGuestSwipeNavigation(
 ): () => void {
   const platform =
     options.platform ?? (typeof process !== 'undefined' ? process.platform : '');
+  const navigatePopupHistory = options.navigatePopupHistory;
   const post = (message: GuestBrowserSwipeMessage): void => {
     try {
       ipcRenderer.sendToHost(RSB_BROWSER_SWIPE_HOST_CHANNEL, message);
@@ -54,6 +57,7 @@ export function installGuestSwipeNavigation(
       isHorizontalSwipeBlockedByTarget(target, direction, { excludeDialogs: false }),
     isDisabled: options.isDisabled,
     onProgress: ({ direction, progress, ready }) => {
+      if (navigatePopupHistory) return;
       const quantized = Math.round(progress * 50) / 50;
       if (
         direction === lastEmittedDirection &&
@@ -68,13 +72,15 @@ export function installGuestSwipeNavigation(
       post({ type: 'progress', direction, progress, ready });
     },
     onEnd: () => {
+      if (navigatePopupHistory) return;
       lastEmittedDirection = null;
       lastEmittedProgress = -1;
       lastEmittedReady = false;
       post({ type: 'end' });
     },
     onTrigger: (direction) => {
-      post({ type: 'navigate', direction, source: 'wheel' });
+      if (navigatePopupHistory) navigatePopupHistory(direction);
+      else post({ type: 'navigate', direction, source: 'wheel' });
     },
   });
 
@@ -108,11 +114,6 @@ export function installGuestSwipeNavigation(
   };
 
   const onWheel = (event: WheelEvent): void => {
-    // 网页自身已消费（如画布/地图平移）则不介入。
-    if (event.defaultPrevented) {
-      gesture.cancel();
-      return;
-    }
     gesture.onWheel({
       deltaX: event.deltaX,
       deltaY: event.deltaY,
@@ -122,7 +123,8 @@ export function installGuestSwipeNavigation(
       altKey: event.altKey,
       shiftKey: event.shiftKey,
       buttons: event.buttons,
-      target: event.target,
+      defaultPrevented: event.defaultPrevented,
+      target: event.composedPath(),
     });
   };
 
@@ -161,10 +163,12 @@ export function installGuestSwipeNavigation(
   ipcRenderer.on(GUEST_SCROLL_LIFECYCLE_CHANNEL, onLifecycle);
   // 冒泡阶段被动监听：既不阻塞页面滚动，又能看到网页自己是否对 wheel 调了 preventDefault。
   window.addEventListener('wheel', onWheel, { passive: true });
-  window.addEventListener('mousedown', onMouseDownOrAuxClick, true);
-  window.addEventListener('auxclick', onMouseDownOrAuxClick, true);
-  window.addEventListener('mouseup', onMouseUp, true);
-  window.addEventListener('keydown', onKeyDown, true);
+  if (!navigatePopupHistory) {
+    window.addEventListener('mousedown', onMouseDownOrAuxClick, true);
+    window.addEventListener('auxclick', onMouseDownOrAuxClick, true);
+    window.addEventListener('mouseup', onMouseUp, true);
+    window.addEventListener('keydown', onKeyDown, true);
+  }
   window.addEventListener('blur', onBlur);
 
   return () => {

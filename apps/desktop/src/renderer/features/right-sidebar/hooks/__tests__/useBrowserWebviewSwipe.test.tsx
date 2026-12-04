@@ -164,4 +164,48 @@ describe('useBrowserWebviewSwipe + guestSwipeNavigation', () => {
     expect(ipcMocks.sendToHost).not.toHaveBeenCalled();
     disposeWin();
   });
+
+  it('gives a horizontal scroller inside an open shadow root priority over guest navigation', () => {
+    const host = document.body.appendChild(document.createElement('div'));
+    const container = host.attachShadow({ mode: 'open' }).appendChild(document.createElement('div'));
+    container.style.overflowX = 'auto';
+    Object.defineProperty(container, 'scrollWidth', { value: 400 });
+    Object.defineProperty(container, 'clientWidth', { value: 200 });
+    container.scrollLeft = 100;
+    const dispose = installGuestSwipeNavigation();
+
+    try {
+      ipcMocks.listeners.get(GUEST_SCROLL_LIFECYCLE_CHANNEL)?.({}, { type: 'scroll-begin' });
+      for (const deltaX of [-45, -45]) {
+        container.dispatchEvent(new WheelEvent('wheel', { deltaX, bubbles: true, composed: true }));
+      }
+      ipcMocks.listeners.get(GUEST_SCROLL_LIFECYCLE_CHANNEL)?.({}, { type: 'scroll-end', reason: 'end' });
+      expect(ipcMocks.sendToHost).not.toHaveBeenCalled();
+    } finally {
+      dispose();
+      host.remove();
+    }
+  });
+
+  it('navigates popup history on release without a webview host', () => {
+    const historyGo = vi.spyOn(window.history, 'go').mockImplementation(() => undefined);
+    const dispose = installGuestSwipeNavigation({
+      navigatePopupHistory: (direction) => window.history.go(direction === 'back' ? -1 : 1),
+    });
+
+    try {
+      ipcMocks.listeners.get(GUEST_SCROLL_LIFECYCLE_CHANNEL)?.({}, { type: 'scroll-begin' });
+      for (const deltaX of [-45, -45]) {
+        window.dispatchEvent(new WheelEvent('wheel', { deltaX, bubbles: true }));
+      }
+      vi.advanceTimersByTime(500);
+      expect(historyGo).not.toHaveBeenCalled();
+      ipcMocks.listeners.get(GUEST_SCROLL_LIFECYCLE_CHANNEL)?.({}, { type: 'scroll-end', reason: 'end' });
+      expect(historyGo).toHaveBeenCalledExactlyOnceWith(-1);
+      expect(ipcMocks.sendToHost).not.toHaveBeenCalled();
+    } finally {
+      dispose();
+      historyGo.mockRestore();
+    }
+  });
 });

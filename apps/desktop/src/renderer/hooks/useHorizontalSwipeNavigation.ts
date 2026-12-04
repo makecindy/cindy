@@ -96,11 +96,6 @@ export function useHorizontalSwipeNavigation(
     });
 
     const onWheel = (event: WheelEvent): void => {
-      // 已被局部交互（如 PDF 缩放、自定义画布）显式消费的 wheel 不介入。
-      if (event.defaultPrevented) {
-        gesture.cancel();
-        return;
-      }
       gesture.onWheel({
         deltaX: event.deltaX,
         deltaY: event.deltaY,
@@ -110,7 +105,8 @@ export function useHorizontalSwipeNavigation(
         altKey: event.altKey,
         shiftKey: event.shiftKey,
         buttons: event.buttons,
-        target: event.target,
+        defaultPrevented: event.defaultPrevented,
+        target: event.composedPath(),
       });
     };
 

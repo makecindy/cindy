@@ -28,6 +28,7 @@ import { installBrowserGuestNavigationGestures } from './windowNavigationGesture
 
 import { app, BrowserWindow, session, type Session, type WebContents } from 'electron';
 import { CURRENT_APP_ID } from '../shared/brandRegion';
+import { RSB_POPUP_SWIPE_ENABLE_CHANNEL } from '../shared/navigationGestures.js';
 
 import {
   BROWSER_PARTITION,
@@ -79,6 +80,16 @@ import {
  */
 export function getBrowserCommentPreloadPath(): string {
   return path.join(__dirname, 'browserCommentPreload.js');
+}
+
+function installBrowserPopupSwipePreload(browserSession: Session): void {
+  const id = 'rsb-popup-swipe';
+  if (browserSession.getPreloadScripts().some((script) => script.id === id)) return;
+  browserSession.registerPreloadScript({
+    id,
+    type: 'frame',
+    filePath: path.join(__dirname, 'browserPopupSwipePreload.js'),
+  });
 }
 
 /**
@@ -881,6 +892,9 @@ export function installBrowserGuestHandlers(
         }
         // Popup-of-popup keeps the same security and WindowProxy semantics.
         installBrowserGuestHandlers(hostContents, popupContents);
+        popupContents.on('dom-ready', () => {
+          if (!popupContents.isDestroyed()) popupContents.send(RSB_POPUP_SWIPE_ENABLE_CHANNEL);
+        });
         routeBrowserPopup(hostContents, guestContents.id, {
           url: details.url,
           disposition: details.disposition,
@@ -1117,7 +1131,9 @@ export function installWebviewHardener(): void {
         pendingCaptchaAttach = true;
         return;
       }
-      installBrowserVideoReferrer(session.fromPartition(BROWSER_PARTITION));
+      const browserSession = session.fromPartition(BROWSER_PARTITION);
+      installBrowserVideoReferrer(browserSession);
+      installBrowserPopupSwipePreload(browserSession);
       applyWebviewHardening(
         webPreferences as unknown as Record<string, unknown>,
         params,

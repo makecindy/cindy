@@ -54,7 +54,6 @@ describe('createHorizontalSwipeGesture', () => {
       onTrigger,
     });
 
-    gesture.onScrollBegin();
     gesture.onWheel(wheel(-24));
     gesture.onWheel(wheel(-32));
     gesture.onWheel(wheel(-36)); // total = 92 >= 84 -> ready=true, waits for finger finish
@@ -108,6 +107,13 @@ describe('createHorizontalSwipeGesture', () => {
     gesture.onWheel(wheel(-32));
     gesture.onWheel(wheel(-32)); // total = 96 >= 84 -> ready=true
     expect(progressEvents.at(-1)?.ready).toBe(true);
+
+    gesture.onWheel(wheel(-24));
+    gesture.onWheel(wheel(-16));
+    gesture.onWheel(wheel(-8));
+    vi.advanceTimersByTime(500);
+    expect(onTrigger).not.toHaveBeenCalled();
+    expect(onEnd).not.toHaveBeenCalled();
 
     // Pull fingers back before releasing -> unarms.
     gesture.onWheel(wheel(40));
@@ -305,6 +311,17 @@ describe('isHorizontalSwipeBlockedByTarget', () => {
     const rightEdge = makeScrollableDiv({ scrollWidth: 600, clientWidth: 200, scrollLeft: 400 });
     expect(isHorizontalSwipeBlockedByTarget(rightEdge, 'back')).toBe(true);
     expect(isHorizontalSwipeBlockedByTarget(rightEdge, 'forward')).toBe(false);
+  });
+
+  it.each([
+    [-400, false, true],
+    [-200, true, true],
+    [0, true, false],
+  ])('respects both physical scroll boundaries in RTL at scrollLeft=%i', (scrollLeft, back, forward) => {
+    const container = makeScrollableDiv({ scrollWidth: 600, clientWidth: 200, scrollLeft });
+    container.style.direction = 'rtl';
+    expect(isHorizontalSwipeBlockedByTarget(container, 'back')).toBe(back);
+    expect(isHorizontalSwipeBlockedByTarget(container, 'forward')).toBe(forward);
   });
 
   it('blocks scrollable containers with overscroll-behavior-x: contain/none even at edge', () => {
