@@ -11,7 +11,7 @@ import { RoomStyledText } from './RoomStyledText';
 import { AnswerBlock } from './AnswerBlock';
 import { TaskTodoCard } from './TaskTodoCard';
 import { TaskWorkActivity } from './TaskWorkActivity';
-import { TaskAnswerCards } from '../services/richCards';
+import { AnswerImageActions, TaskAnswerCards } from '../services/richCards';
 import { workElapsed, messageBlocks, messageSpans, MessageBlock, MessageSpan } from '../services/taskModel';
 
 @Component
@@ -26,6 +26,8 @@ export struct MessageBody {
   onMember: (id: string, x: number, y: number) => void = () => {};
   @Prop messageKey:string = '';
   cards?:TaskAnswerCards;
+  images?:AnswerImageActions;
+  @Prop linked:boolean = false;
   @Prop files: boolean = false;
   openLink: (url: string) => void = () => {};
   aboutToAppear(): void { this.refreshBlocks(); }
@@ -41,7 +43,8 @@ export struct MessageBody {
     Column({ space: 7 }) {
       ForEach(this.prepared || this.blocks, (b: MessageBlock, index: number) => {
         if (b.kind === 'rich') {
-          AnswerBlock({cards:this.cards,identity:this.messageKey + ':' + b.key,source:this.blocks[index]?.text || '',complete:this.blocks[index]?.complete === true,openLink:this.openLink})
+          AnswerBlock({cards:this.cards,identity:this.messageKey + ':' + b.key,source:this.blocks[index]?.text || '',
+            complete:this.blocks[index]?.complete === true,openLink:this.openLink,images:this.images,linked:this.linked})
         } else if (b.kind === 'code') {
           Column() {
           Button($r('app.string.copy_code')).height(44).alignSelf(ItemAlign.End).fontSize(13 * this.uiScale).fontColor($r('app.color.muted'))
@@ -293,7 +296,8 @@ export struct HistoryMessage {
       Column({ space: 4 }) {
         this.media()
         if (this.item.messageText || !this.item.media?.length) {
-          MessageBody({ value: this.item.messageText ?? this.item.title, cards:this.cards,messageKey:this.item.clientId || this.item.id, files: this.files, openLink: this.openLink })
+          MessageBody({ value: this.item.messageText ?? this.item.title, cards:this.cards,messageKey:this.item.clientId || this.item.id,
+            files: this.files, openLink: this.openLink, linked:this.linked, images:{load:this.loadImage, open:this.preview} })
         }
       }.alignItems(HorizontalAlign.Start).width('100%')
     } else {

@@ -553,7 +553,7 @@ struct Index {
   }
 
   private openMessagePreview(row: Item, file: MediaInfo, thumbnail: string): void {
-    this.previewItems = galleryItems(this.view.cloudCompanion ? [row] : this.view.messages, !!this.view.cloudCompanion);
+    this.previewItems = file.slot === undefined ? [] : galleryItems(this.view.cloudCompanion ? [row] : this.view.messages, !!this.view.cloudCompanion);
     this.previewIndex = this.previewItems.findIndex((a: MediaInfo) => a.messageId === file.messageId && a.slot === file.slot);
     this.loadPreview(file, '', thumbnail);
   }

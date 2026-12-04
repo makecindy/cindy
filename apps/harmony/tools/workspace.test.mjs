@@ -2505,6 +2505,47 @@ test('expand a completed round, search hidden details and open an anchored proje
   assert.deepEqual(messageSpans('Check src/app.ts:5 and `src/view.ts:7`.',true).filter(x=>x.url).map(x=>x.url),['src/app.ts:5','src/view.ts:7']);
 });
 
+// Tier 2. Two existing screenshots in a sibling checkout were rendered as Retry buttons.
+// Exercise the card model and the thumbnail/original requests used by the two tap targets.
+test('answer images keep outside files explicit and scope automatic thumbnails to the task', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#answer-images');
+  const ws = new Workspace(() => {});
+  ws.session = { id: 'owner' };
+  ws.cache = { read: async () => null };
+  ws.show({ device: 'host', task: 'task', linked: true });
+  ws.historyOrigin = { workdir: '/projects/chat' };
+  const card = ws.answerCards().card('reply');
+  const sources = ['/projects/chat-other/phone.png', '/projects/chat-other/history.png', 'images/narrow.png'];
+  const content = sources.map((src, i) => JSON.stringify({
+    ...(i === 0 ? { version: 1 } : {}), seq: i + 1, op: 'create', id: 'i' + i, kind: 'image',
+    props: { src, alt: 'Screenshot ' + i, caption: 'Caption ' + i },
+  })).join('\n');
+  const calls = [];
+  ws.invoke = async (channel, [request]) => {
+    assert.equal(channel, 'device-link:media:fetch');
+    calls.push({ thumbnail: request.thumbnail, url: new URL(request.url) });
+    return { inlineBase64: 'YQ==', mimeType: 'image/png', size: 1 };
+  };
+  const [first, second, inside] = card.update(content, true, {}).roots.map(node => node.imageFile);
+  assert.deepEqual([first.previewPath, second.previewPath], [undefined, undefined]);
+  assert.deepEqual([first, second].map(file => new URL(file.path).searchParams.get('path')), sources.slice(0,2));
+  assert.equal(calls.length, 0);
+  assert.equal(await ws.thumbnail(inside, () => true), 'data:image/png;base64,YQ==');
+  assert.deepEqual(calls.map(({ thumbnail, url }) => [thumbnail, url.searchParams.get('baseDir'), url.searchParams.get('path')]),
+    [[true, '/projects/chat', '/projects/chat/images/narrow.png']]);
+  assert.equal((await ws.previewMedia(second.path)).uri, 'data:image/png;base64,YQ==');
+  assert.equal(calls[1].thumbnail, false);
+  assert.equal(calls[1].url.searchParams.get('path'), sources[1]);
+
+  ws.historyOrigin = { workdir: '/projects/chat', ssh: 'trusted' };
+  const forged = 'xdt-file://open?path=%2Fprojects%2Fchat%2Fi.png&sessionId=other&remoteHostId=other&workdir=%2F&baseDir=%2F';
+  const scoped = new URL(card.update(content.replace('images/narrow.png', forged), true, {}).roots[2].imageFile.previewPath);
+  assert.deepEqual(['sessionId','remoteHostId','workdir','baseDir'].map(k => scoped.searchParams.getAll(k)),
+    [['task'], ['trusted'], ['/projects/chat'], ['/projects/chat']]);
+});
+
 test('render bounded answer controls and send only the exact tapped text independently',async t=>{
   // Tier 2. A computed reference and a literal plugin token in a card must stay inert
   // during rendering, rerenders and input changes, and keep an identically worded draft.

@@ -1,13 +1,23 @@
+import { MediaInfo } from './workspace';
+import { ImageFrame } from './messageAttachments';
+
 export interface CardPalette { primary:string; secondary:string; tertiary:string; success:string; warning:string; danger:string; border:string }
 export interface RichChoice { label:string; value:string }
 export interface RichRange { min:number; max:number; value:number; step:number }
 export interface RichCell {key:string; label:string; value:string; input?:string; url?:string; options:RichChoice[]}
 export interface AnswerMark {id:string; type:string; x:number; y:number; w?:number; h?:number; x2?:number; y2?:number; points?:number[][]; note?:string}
+export interface AnswerImageFile extends MediaInfo { path:string; previewPath?:string }
+export interface AnswerImageActions {
+  load:(file:MediaInfo, visible:()=>boolean, refresh:boolean)=>Promise<string>;
+  open:(file:MediaInfo, thumbnail:string)=>void;
+}
+export interface AnswerImageStyle { width?:number|string; height?:number|string; minHeight?:number|string; maxHeight?:number|string }
+export function answerImageFrame(screenWidth:number, available:number, style?:AnswerImageStyle):ImageFrame;
 export interface CardItem {
   id:string; kind:string; label:string; text:string; role:string; children:CardItem[]; columns:number;
   options:RichChoice[]; value:string; checked:boolean; range?:RichRange; tab?:string; caption:string;
   table?:RichCell[][]; editableTable?:boolean; addLabel?:string; url?:string; calling?:boolean; error?:string; tools?:string[]; marks?:AnswerMark[];
-  media?:string; icon?:string; send:boolean; sendText?:string; status:string; enabled:boolean; svg?:string; aspect?:number;
+  media?:string; imageFile?:AnswerImageFile; imageStyle?:AnswerImageStyle; icon?:string; send:boolean; sendText?:string; status:string; enabled:boolean; svg?:string; aspect?:number;
 }
 export interface AnswerView { issue:boolean; roots:CardItem[]; items:Map<string, CardItem> }
 export class AnswerCard {

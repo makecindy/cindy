@@ -175,6 +175,9 @@ const bundle = await build({
       export { BOT_AVATAR_MAX_BYTES, isManagedBotAvatarUrl } from './apps/desktop/src/shared/botAvatarValue.ts';
       export { sniffMediaMime } from './apps/desktop/src/main/cindy-media/sniffMediaMime.ts';
       export { classifyChatPathLinkTarget, classifyInlineCodePathCandidate, findBareFilePathMatch, resolveChatAbsPath, toWorkdirRel } from './apps/mobile/src/session/chatPathCandidate.ts';
+      export { mobileMarkdownImageUrlForWorkdir, mobileMarkdownManagedImagePreviewUrl } from './apps/mobile/src/session/markdownImageSource.ts';
+      export { buildMessageContentLayout } from './apps/mobile/src/session/messageContentLayout.ts';
+      export { richVisualStyle } from './packages/maker-shared/src/richAnswer.ts';
       export { getFileVisualKind } from './packages/maker-shared/src/filePresentation.ts';
       export { isPayloadDesktopLocalMediaUrl } from './packages/maker-shared/src/payloadSummary.ts';
       export { buildMobileVoiceDictionaryEntryViews, isFresherSameHostMobileVoiceDictionarySnapshot } from './apps/mobile/src/session/mobileVoiceDictionarySnapshot.ts';

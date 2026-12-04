@@ -1,12 +1,14 @@
 import { RichAnswerStream, RichInteractionMemory, RichSubmissionController, richResolvedValues,
   richAction, richSendText, richLabel, richOptions, richRange, richChart, richLinePlot, richVector, richMediaSource, richTableColumns, richTableRows, richDisplay, richSafeUrl,
   richOpenTarget, richRepeat, richRepeatScope, richCallPreview, richCallOptions, RichCallController,
-  richMarkTools, richMarks, richMarksValue, richNextMarkId } from './protocol.generated';
+  richMarkTools, richMarks, richMarksValue, richNextMarkId, richVisualStyle, buildMessageContentLayout,
+  mobileMarkdownImageUrlForWorkdir, mobileMarkdownManagedImagePreviewUrl, parseAttachmentOssRef } from './protocol.generated';
 
 export class TaskAnswerCards {
-  constructor(storage, sender, canSend = () => true, media, caller) {
+  constructor(storage, sender, canSend = () => true, media, caller, imageOrigin) {
     this.canSend = canSend;
     this.media = media;
+    this.imageOrigin = imageOrigin;
     this.memory = new RichInteractionMemory(storage);
     this.submissions = new RichSubmissionController(this.memory);
     this.sender = sender;
@@ -14,6 +16,32 @@ export class TaskAnswerCards {
     this.calls = new RichCallController(this.memory);
   }
   card(key) { return new AnswerCard(this,key); }
+}
+
+function answerImageFile(src, name, origin, key) {
+  if (!origin || !src) return;
+  let previewPath, path;
+  if (/^https:\/\//i.test(src) || parseAttachmentOssRef(src)) {
+    previewPath = path = src;
+  } else if (!/^http:\/\//i.test(src)) {
+    const {workdir, ssh, task} = origin;
+    previewPath = mobileMarkdownManagedImagePreviewUrl(src, workdir, key, ssh, task);
+    // Keep the scoped URL for both sizes. An outside file only has an explicit-open URL.
+    path = previewPath || mobileMarkdownImageUrlForWorkdir(src, workdir, key, ssh, task);
+  }
+  if (path) return { name, path, previewPath: previewPath || undefined, image: true, mimeType: 'image/*' };
+}
+
+export function answerImageFrame(screenWidth, available, style) {
+  const layout = buildMessageContentLayout({screenWidth});
+  const column = Math.max(1, available);
+  const requested = typeof style?.width === 'number' ? style.width : style?.width === 'auto' ? column :
+    typeof style?.width === 'string' ? column * parseFloat(style.width) / 100 : layout.imagePreviewWidth;
+  const width = Math.min(column, Math.max(1, requested));
+  const natural = width * layout.imagePreviewHeight / layout.imagePreviewWidth;
+  const height = Math.min(typeof style?.maxHeight === 'number' ? style.maxHeight : Infinity,
+    Math.max(typeof style?.minHeight === 'number' ? style.minHeight : 0, typeof style?.height === 'number' ? style.height : natural));
+  return {width, height: Math.max(1, height)};
 }
 const clean = value => String(value ?? '').replace(/[&<>"']/g, s => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;'}[s]));
 function vectorXml(node,palette) {
@@ -87,11 +115,16 @@ export class AnswerCard {
           value:richDisplay(row?.[col.key]), url:col.link ? richSafeUrl(row?.[col.link]) : undefined,
           input:typeof p.bind === 'string' && col.value === undefined ? col.input : undefined, options:col.options || []})));
       }
-      const item = { id,kind:n.kind,label:String(p.label??p.alt??''),text,role:p.style?.color||'',children,
+      const media = ['image','video','audio','annotate'].includes(n.kind) ? richMediaSource(n,values) : undefined;
+      const label = String(n.kind === 'image' ? p.alt || p.label || '' : p.label ?? p.alt ?? '');
+      const item = { id,kind:n.kind,label,text,role:p.style?.color||'',children,
         columns:Math.min(4,Math.max(1,Number(p.mobileColumns)||1)), options:richOptions(n),
         value:v===undefined?'':String(v), checked:v===true, range:n.kind==='range'?richRange(n,v):undefined,
         tab:n.kind==='tabs' && !n.children.includes(v)?n.children[0]:v, caption:String(p.caption||''),
-        media:['image','video','audio','annotate'].includes(n.kind)?richMediaSource(n,values):undefined,
+        media, ...(n.kind === 'image' && media ? {
+          imageFile: answerImageFile(media, label, this.scope.imageOrigin?.(), this.key + ':' + id),
+          imageStyle: richVisualStyle(n),
+        } : {}),
         table, editableTable: n.kind === 'table' && typeof p.bind === 'string', addLabel: typeof p.addLabel === 'string' ? p.addLabel : '', url, calling, error:callState?.error || callState?.errorCode,
         tools:n.kind==='annotate'?richMarkTools(n):undefined, marks:n.kind==='annotate'?richMarks(v):undefined,
         icon:p.name,send:shouldSend,sendText,status,enabled: opening ? !!url : calling ? !!request && !!this.scope.caller && this.complete && this.scope.canSend() && status !== 'calling' && !(richCallOptions(n).once && status === 'done') : !shouldSend||(this.complete && this.scope.canSend() && !!sendText && !['sending','sent'].includes(status)),

@@ -1,5 +1,5 @@
 import { MediaInfo, Row as Item } from '../services/workspace';
-import { AttachmentSizes, fileVisual, messageAttachments } from '../services/messageAttachments';
+import { AttachmentSizes, ImageFrame, fileVisual, messageAttachments } from '../services/messageAttachments';
 
 function fileGlyph(file: MediaInfo): Resource {
   switch (fileVisual(file)) {
@@ -17,10 +17,11 @@ function fileGlyph(file: MediaInfo): Resource {
 }
 
 @Component
-struct MessageAttachment {
+export struct MessageAttachment {
   @StorageProp('uiTypeScale') private uiScale: number = 1;
   @Prop file: MediaInfo = { name: '' };
   @Prop alignEnd: boolean = false;
+  @Prop answerFrame?: ImageFrame;
   @Prop @Watch('linkChanged') linked: boolean = false;
   sizes?: AttachmentSizes;
   @Prop identify: boolean = false;
@@ -83,7 +84,7 @@ struct MessageAttachment {
 
   @Builder
   pixels(source: string) {
-    Image(source).width('100%').height('100%').objectFit(ImageFit.Contain)
+    Image(source).width('100%').height('100%').objectFit(this.answerFrame ? ImageFit.Cover : ImageFit.Contain)
       .onComplete(event => {
         if (this.source === source && event && event.width > 0 && event.height > 0) {
           this.naturalWidth = event.width; this.naturalHeight = event.height;
@@ -104,6 +105,11 @@ struct MessageAttachment {
       Button({ type: ButtonType.Normal }) {
         if (this.source) {
           this.pixels(this.source)
+        } else if (this.failed && this.answerFrame) {
+          Column({ space: 2 }) {
+            Text($r('app.string.image')).fontSize(12 * this.uiScale).fontColor($r('app.color.faint'))
+            Text($r('app.string.attachment_image_unavailable')).fontSize(12 * this.uiScale).fontColor($r('app.color.muted')).maxLines(2)
+          }.width('100%').alignItems(HorizontalAlign.Start).padding(8)
         } else if (this.failed) {
           Column({ space: 4 }) {
             SymbolGlyph($r('sys.symbol.picture')).fontSize(20).fontColor([$r('app.color.muted')])
@@ -111,8 +117,9 @@ struct MessageAttachment {
           }.padding(8)
         }
       }.id('task-image-' + this.file.name)
-        .width(this.naturalWidth && this.naturalHeight ? Math.max(1, Math.min(280, this.naturalWidth, 180 * this.naturalWidth / this.naturalHeight)) : 280)
-        .constraintSize({ maxWidth: '100%' }).aspectRatio(this.naturalWidth && this.naturalHeight ? this.naturalWidth / this.naturalHeight : 280 / 180)
+        .width(this.answerFrame?.width ?? (this.naturalWidth && this.naturalHeight ? Math.max(1, Math.min(280, this.naturalWidth, 180 * this.naturalWidth / this.naturalHeight)) : 280))
+        .constraintSize({ maxWidth: '100%' }).aspectRatio(this.answerFrame ? this.answerFrame.width / this.answerFrame.height :
+          this.naturalWidth && this.naturalHeight ? this.naturalWidth / this.naturalHeight : 280 / 180)
         .padding(0).borderRadius(12).clip(true).backgroundColor(this.source ? Color.Transparent : $r('app.color.chip'))
         .accessibilityText($r('app.string.preview_image_named', this.file.name)).onClick(() => this.open(this.file, this.source))
         .onVisibleAreaChange([0, 0.01], (visible: boolean, ratio: number) => {

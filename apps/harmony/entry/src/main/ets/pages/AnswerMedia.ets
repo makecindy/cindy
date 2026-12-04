@@ -94,8 +94,7 @@ export struct AnswerMedia {
             })
           }
         }
-      } else if(this.url && this.node.kind==='image'){Image(this.url).width('100%').height(170).objectFit(ImageFit.Contain).accessibilityText(this.node.label)}
-      else if(this.url){Video({src:this.url}).width('100%').height(this.node.kind==='audio'?54:180).controls(true).autoPlay(false)}
+      } else if(this.url){Video({src:this.url}).width('100%').height(this.node.kind==='audio'?54:180).controls(true).autoPlay(false)}
       else if(this.failed){Button($r('app.string.attachment_retry')).onClick(()=>this.reload())}
       else{LoadingProgress().width(20).height(20)}
       if(this.node.caption){Text(this.node.caption).fontColor($r('app.color.muted'))}

@@ -1,12 +1,15 @@
 import util from '@ohos.util';
-import { AnswerCard, AnswerView, RichCell, CardItem, CardPalette, TaskAnswerCards, RichChoice } from '../services/richCards';
+import { AnswerCard, AnswerView, RichCell, CardItem, CardPalette, TaskAnswerCards, RichChoice, AnswerImageActions } from '../services/richCards';
 import { MessageSpan, messageSpans } from '../services/taskModel';
 import { AnswerMedia } from './AnswerMedia';
+import { AnswerImage } from './AnswerImage';
 import { AnswerFormula } from './AnswerFormula';
 
 @Component
 export struct AnswerBlock {
   cards?: TaskAnswerCards;
+  images?: AnswerImageActions;
+  @Prop @Watch('refresh') linked: boolean = false;
   @Prop identity: string = '';
   @Prop @Watch('refresh') source: string = '';
   @Prop @Watch('refresh') complete: boolean = false;
@@ -40,7 +43,8 @@ export struct AnswerBlock {
   build() {
     Column({space:6}) {
       ForEach(this.view.roots,(node:CardItem) => {
-        AnswerItem({ initial:node, card:this.card,ink:this.ink,openLink:this.openLink, change:(id:string,v:string|number|boolean)=>this.change(id,v),send:(id:string)=>this.send(id) })
+        AnswerItem({ initial:node, card:this.card,ink:this.ink,openLink:this.openLink,images:this.images,linked:this.linked,
+          change:(id:string,v:string|number|boolean)=>this.change(id,v),send:(id:string)=>this.send(id) })
       },(n:CardItem)=>n.id)
       if (this.view.issue) { Text($r('app.string.answer_incomplete')).fontSize(12).fontColor($r('app.color.muted')) }
     }.id('message-answer-card').width('100%').alignItems(HorizontalAlign.Start)
@@ -50,6 +54,8 @@ export struct AnswerBlock {
 @Component
 struct AnswerItem {
   @Prop initial: CardItem;
+  images?: AnswerImageActions;
+  @Prop linked: boolean = false;
   @Consume('richAnswerItems') private items: Map<string, CardItem>;
   card?: AnswerCard;
   @Prop ink: string = '';
@@ -58,13 +64,15 @@ struct AnswerItem {
   openLink: (url:string)=>void = ()=>{};
   build() {
     // A keyed ForEach keeps the control and its focus. Read its current model by ID on every update.
-    AnswerNode({node:this.items.get(this.initial.id) || this.initial, card:this.card, ink:this.ink,
+    AnswerNode({node:this.items.get(this.initial.id) || this.initial, card:this.card, ink:this.ink,images:this.images,linked:this.linked,
       change:this.change, send:this.send, openLink:this.openLink})
   }
 }
 
 @Component
 struct AnswerNode {
+  images?: AnswerImageActions;
+  @Prop linked: boolean = false;
   @Prop node: CardItem;
   card?:AnswerCard;
   @Prop ink:string = '';
@@ -100,7 +108,7 @@ struct AnswerNode {
     }
   }
   @Builder child(node:CardItem) {
-    AnswerItem({initial:node,card:this.card,ink:this.ink,openLink:this.openLink,change:this.change,send:this.send})
+    AnswerItem({initial:node,card:this.card,ink:this.ink,openLink:this.openLink,images:this.images,linked:this.linked,change:this.change,send:this.send})
   }
   @Builder childrenList() {
     ForEach(this.node.children,(child:CardItem)=>{ this.child(child) },(n:CardItem)=>n.id)
@@ -194,7 +202,9 @@ struct AnswerNode {
       } else if (this.node.svg) {
         if (this.node.label) {Text(this.node.label).fontColor(this.role())}
         Image(this.vector(this.node.svg)).width('100%').aspectRatio(this.node.aspect || 1.5).objectFit(ImageFit.Contain).accessibilityText(this.node.label)
-      } else if (['image','video','audio','annotate'].includes(this.node.kind) && this.node.media) {
+      } else if (this.node.kind === 'image' && this.node.media) {
+        AnswerImage({node:this.node, actions:this.images, linked:this.linked})
+      } else if (['video','audio','annotate'].includes(this.node.kind) && this.node.media) {
         AnswerMedia({node:this.node,card:this.card,changed:()=>this.change('',true)})
       } else if (this.node.kind==='icon') {
         Row({space:6}) { SymbolGlyph(this.icon()).fontSize(20).fontColor([this.role()]); Text(this.node.label || this.node.text).fontColor(this.role()) }

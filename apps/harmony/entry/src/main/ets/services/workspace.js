@@ -194,7 +194,7 @@ export class Workspace {
           this.guard(version);
           if (!this.ready || !this.state.linked || !this.state.task || this.botSession) throw feedbackError('action_unavailable');
           return this.invoke(RICH_ANSWER_CALL_CHANNEL,[this.state.task,request],version);
-        });
+        }, () => this.version === version && this.state.task ? { ...this.historyOrigin, task: this.state.task } : undefined);
     }
     return this.cardMemory;
   }
