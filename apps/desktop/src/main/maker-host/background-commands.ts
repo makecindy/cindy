@@ -257,6 +257,11 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
     for (const entry of running.values()) if (entry.active) n += 1;
     return n;
   };
+  // 回注投递状态:已退出但完成报告还在重试/失败/被丢弃的条目。生命周期独立于
+  // running(治理收尾会删条目,retry 循环可能仍在跑);get_background_commands 读它,
+  // 把「报告滞留队列」从完全静默变成可查询(2026-12-04 打包会话事故:报告入队后
+  // 未派发,日志零痕迹,任务方无从核对)。
+  const pendingReports = new Map<string, BackgroundCommandPendingReport>();
   // 切账号时置位:在途报告(含 retry 循环)不再投递——旧账号会话的回注不能落进新账号。
   let disposed = false;
   // 孤儿日志巡检只随服务起一次(start 可能多次),dispose 收。
@@ -398,11 +403,24 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
     tail: string;
   }): Promise<void> {
     let attempts = 0;
+    const textPreview = params.command.length > 120 ? `${params.command.slice(0, 120)}…` : params.command;
+    const setPending = (state: BackgroundCommandPendingReport['state']) => {
+      pendingReports.set(params.runId, {
+        runId: params.runId,
+        sessionId: params.sessionId,
+        textPreview,
+        attempts,
+        state,
+        sinceMs: Date.now(),
+      });
+    };
+    setPending('retrying');
     const attempt = async (): Promise<void> => {
       attempts += 1;
       const { text, persistedContent } = buildReport(params);
       if (disposed) {
         // 服务已被账号边界作废:报告丢弃,也不再排下一次 retry。
+        setPending('discarded');
         deps.logger.warn?.('[background-command] report dropped: service disposed (account boundary)', {
           runId: params.runId,
         });
@@ -424,6 +442,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
         });
       } catch (error) {
         // 会话被删/归档时这里会抛;报告无处投递,记日志后放弃。
+        setPending('failed');
         deps.logger.warn?.('[background-command] report delivery failed', {
           runId: params.runId,
           error: error instanceof Error ? error.message : String(error),
@@ -431,6 +450,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
         return;
       }
       if (result && 'retry' in result) {
+        setPending('retrying');
         // retry 是等待型(队列未恢复/用户暂停,只有用户显式操作解除):不按次数
         // 放弃——旧上限 10 分钟会把暂停超时的完成报告永久丢掉。任务被删/归档
         // 时 enqueueReport 会 throw,走上方的放弃分支,这里不会空转。60s 起步
@@ -438,8 +458,19 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
         const base = deps.reportRetryDelayMs ?? REPORT_RETRY_DELAY_MS;
         const cap = deps.reportRetryMaxDelayMs ?? REPORT_RETRY_MAX_DELAY_MS;
         const delay = Math.min(base * 2 ** (attempts - 1), cap);
+        if (attempts === 1) {
+          // 首次 retry 打点:此前投递停滞完全静默(2026-12-04 打包会话事故日志零痕迹),
+          // 从这条起宿主日志可查「报告滞留队列」。
+          deps.logger.warn?.(
+            '[background-command] report delivery retrying: session queue did not accept (busy or paused)',
+            { runId: params.runId, sessionId: params.sessionId, attempts, nextDelayMs: delay },
+          );
+        }
         const timer = setTimeout(() => void attempt(), delay);
         timer.unref?.();
+      } else {
+        // clientId(已受理)或 duplicate(幂等去重)都算投递收尾:状态表清除。
+        pendingReports.delete(params.runId);
       }
     };
     // 返回 attempt:遗言/对账路径要 await 首次投递(退出窗口内必须落队);
@@ -866,6 +897,32 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
     },
 
     /**
+     * get_background_commands 的数据源:运行中条目 + 回注未收尾条目。已退出且
+     * 报告已受理的条目只剩治理收尾(杀树计时),对状态查询是噪音,不列。
+     */
+    getStatusSnapshot(): BackgroundCommandStatusSnapshot {
+      // failed/discarded 诊断条目 2h 过期;retrying 由退避循环维持,进程重启后
+      // 随内存消失,由启动对账接管。
+      const now = Date.now();
+      for (const [key, value] of pendingReports) {
+        if (value.state !== 'retrying' && now - value.sinceMs > 2 * 3600_000) pendingReports.delete(key);
+      }
+      return {
+        entries: [...running.values()]
+          .filter((entry) => entry.active || pendingReports.has(entry.runId))
+          .map((entry) => ({
+            runId: entry.runId,
+            sessionId: entry.sessionId,
+            commandPreview: entry.command.length > 120 ? `${entry.command.slice(0, 120)}…` : entry.command,
+            startedAt: entry.startedAt,
+            logPath: entry.logPath,
+            active: entry.active,
+          })),
+        pendingReports: [...pendingReports.values()],
+      };
+    },
+
+    /**
      * 账号边界作废:杀掉在途进程树、清掉硬顶计时器、丢弃待投递报告。
      * 切号后旧账号的运行不能继续占用并发名额(否则新账号直接 TOO_MANY_RUNS),
      * 报告也不能投进新账号;单例引用由调用方清空,下次懒建全新服务。
@@ -959,3 +1016,32 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
 }
 
 export type BackgroundCommandService = ReturnType<typeof createBackgroundCommandService>;
+
+/** get_background_commands 的单条状态：运行中、或已退出且回注未收尾的条目。 */
+export interface BackgroundCommandStatusEntry {
+  runId: string;
+  sessionId: string;
+  /** 命令前 120 字 + 省略号；完整命令看任务消息与日志。 */
+  commandPreview: string;
+  startedAt: number;
+  logPath: string;
+  /** true=仍在运行；false=已退出、治理收尾中。 */
+  active: boolean;
+}
+
+/** 已退出但完成回注尚未被任务队列受理（或投递失败/被丢弃）的条目。 */
+export interface BackgroundCommandPendingReport {
+  runId: string;
+  sessionId: string;
+  textPreview: string;
+  attempts: number;
+  /** retrying=退避重试中；failed=投递异常已放弃；discarded=服务作废丢弃。 */
+  state: 'retrying' | 'failed' | 'discarded';
+  /** 进入当前状态的时刻（Date.now()），用于快照侧的过期清理与展示。 */
+  sinceMs: number;
+}
+
+export interface BackgroundCommandStatusSnapshot {
+  entries: BackgroundCommandStatusEntry[];
+  pendingReports: BackgroundCommandPendingReport[];
+}

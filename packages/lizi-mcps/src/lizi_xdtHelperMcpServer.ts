@@ -63,6 +63,7 @@ import { registerGrokLoginTools, type GrokLoginCallbacks } from './xdt-helper/gr
 import { INPUT_HANDOFF_TOOL_NAME, registerInputHandoffTool, type InputHandoffCallbacks } from './xdt-helper/input_handoff.js';
 import {
   registerBackgroundCommandTool,
+  type BackgroundCommandStatusSnapshot,
   type BackgroundCommandToolDeps,
 } from './xdt-helper/backgroundCommand.js';
 import { jsonObjectArg } from './json-object-arg.js';
@@ -515,6 +516,8 @@ export interface XdtHelperMcpDeps {
   /** 代输入: hand an on-screen step to the owner; values stay on the host. */
   inputHandoff?: InputHandoffCallbacks;
   backgroundCommands?: BackgroundCommandToolDeps['start'];
+  /** 后台命令状态快照；缺失时 get_background_commands 不注册。 */
+  backgroundCommandsStatus?: () => Promise<BackgroundCommandStatusSnapshot>;
   /**
    * Host-owned runtime classification. `bot-main` is a local Bot's main task: it sees
    * the ordinary task surface plus Bot tools, and every call is judged by `authorizeCall`.
@@ -726,6 +729,7 @@ export function createXdtHelperMcpServer(
     registerBackgroundCommandTool(registry, {
       getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
       start: deps.backgroundCommands,
+      ...(deps.backgroundCommandsStatus ? { status: deps.backgroundCommandsStatus } : {}),
     });
   }
   registerGetCurrentSessionIdTool(registry, {

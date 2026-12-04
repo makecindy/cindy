@@ -52,7 +52,17 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  await rm(logDir, { recursive: true, force: true });
+  // Windows 上刚被杀的进程树可能仍持着日志文件句柄，rm 立即跑会 EBUSY；
+  // 有限重试等句柄释放（清理时机问题，不是断言问题）。
+  for (let i = 0; i < 6; i += 1) {
+    try {
+      await rm(logDir, { recursive: true, force: true });
+      break;
+    } catch (error) {
+      if (i === 5) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+  }
 });
 
 function buildService(
@@ -350,6 +360,89 @@ it('名额让出后治理仍在：win32 硬顶到点留痕，POSIX 组探测等�
     );
   }
 });
+
+it('get_background_commands：运行中条目可见，dispose 丢弃的回注进入诊断态', async () => {
+  const warn = vi.fn();
+  const capture = vi.fn();
+  const service = buildService(capture, undefined, { logger: { info: () => {}, warn } });
+  const result = await service.start({
+    sessionId: 'sess-1',
+    command: `${JSON.stringify(process.execPath)} -e "setTimeout(() => process.exit(0), 30_000)"`,
+    cwd: logDir,
+  });
+  expect(result.ok).toBe(true);
+  if (!result.ok) throw new Error('start should succeed');
+  // 运行中：条目在册且 active；报告未生成，无滞留项。
+  const running = service.getStatusSnapshot();
+  expect(running.entries).toHaveLength(1);
+  expect(running.entries[0]).toMatchObject({ runId: result.runId, sessionId: 'sess-1', active: true });
+  expect(running.entries[0].logPath).toBe(result.logPath);
+  expect(running.pendingReports).toHaveLength(0);
+  // dispose（切号/退出）：运行条目清空；运行中的报告被静默丢弃（切号边界不投旧账号）。
+  service.dispose();
+  const disposed = service.getStatusSnapshot();
+  expect(disposed.entries).toHaveLength(0);
+  expect(disposed.pendingReports).toHaveLength(0);
+}, 10_000);
+
+it('get_background_commands：回注 retry 对快照可见，受理后收尾；首次 retry 留痕', async () => {
+  const warn = vi.fn();
+  let calls = 0;
+  const capture = vi.fn(async () => {
+    calls += 1;
+    return calls <= 2 ? ({ retry: true } as const) : { clientId: 'c1' };
+  });
+  const service = buildService(capture, undefined, {
+    logger: { info: () => {}, warn },
+    reportRetryDelayMs: 200,
+    reportRetryMaxDelayMs: 200,
+  });
+  const result = await service.start({
+    sessionId: 'sess-1',
+    command: `${JSON.stringify(process.execPath)} -e "setTimeout(() => process.exit(0), 250)"`,
+    cwd: logDir,
+  });
+  expect(result.ok).toBe(true);
+  // 退出后第一次投递被队列拒收：滞留对快照可见（retrying），首次 retry 有宿主日志。
+  await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+  const pending = service.getStatusSnapshot().pendingReports;
+  expect(pending).toHaveLength(1);
+  expect(pending[0]).toMatchObject({ runId: result.runId, sessionId: 'sess-1', state: 'retrying', attempts: 1 });
+  expect(warn).toHaveBeenCalledWith(
+    '[background-command] report delivery retrying: session queue did not accept (busy or paused)',
+    expect.objectContaining({ runId: result.runId, attempts: 1 }),
+  );
+  // 第二次仍 retry（不再重复打点），第三次受理：滞留项收尾清空。
+  await vi.waitFor(() => expect(service.getStatusSnapshot().pendingReports).toHaveLength(0), {
+    timeout: 10_000,
+  });
+  expect(capture).toHaveBeenCalledTimes(3);
+  expect(warn).toHaveBeenCalledTimes(1);
+}, 10_000);
+
+it('get_background_commands：滞留报告遇 dispose 落 discarded 诊断态', async () => {
+  const capture = vi.fn(async () => ({ retry: true } as const));
+  const service = buildService(capture, undefined, {
+    reportRetryDelayMs: 200,
+    reportRetryMaxDelayMs: 200,
+  });
+  const result = await service.start({
+    sessionId: 'sess-1',
+    command: `${JSON.stringify(process.execPath)} -e "setTimeout(() => process.exit(0), 250)"`,
+    cwd: logDir,
+  });
+  expect(result.ok).toBe(true);
+  await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+  // 报告滞留期间服务被作废：下一次 attempt 看到 disposed，落 discarded 诊断态
+  // （get_background_commands 能查到「报告被丢弃」，不再无声消失）。
+  service.dispose();
+  await vi.waitFor(
+    () => expect(service.getStatusSnapshot().pendingReports).toMatchObject([
+      { runId: result.runId, state: 'discarded' },
+    ]),
+    { timeout: 10_000 },
+  );
+}, 10_000);
 
 it('队列暂停 retry 不按次数丢弃:退避轮询直到投递成功', async () => {
   // 前 12 次返回 retry(超过旧上限 10 次 = 暂停超 10 分钟),之后恢复受理:

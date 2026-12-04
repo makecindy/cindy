@@ -1235,6 +1235,8 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         }
         return (await getBackgroundCommandService()).start(request);
       },
+      // get_background_commands:状态只读,不验过期实例(看的是全局单例的实时状态)。
+      backgroundCommandsStatus: async () => (await getBackgroundCommandService()).getStatusSnapshot(),
       ...createProjectToolCallbacks({
         deviceId: () => getDeviceId(),
         withAccountDataAccess: (sessionId, operation) => {
