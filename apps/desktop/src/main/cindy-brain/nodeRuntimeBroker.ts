@@ -920,6 +920,7 @@ export class GhostNodeRuntimeBroker {
               // NETWORK also covers resolver timeouts. Keep the existing Node error
               // envelope and never expose resolver details or invalidate the account.
               if (resolved.error === 'NETWORK') return errorResult('INTERNAL', 'OAuth 令牌刷新网络连接失败或超时，请检查网络或代理后重试');
+              if (resolved.error === 'REFRESH_FAILED') return errorResult('INTERNAL', 'OAuth 令牌暂时刷新失败，请稍后重试');
               return errorResult('PERMISSION_DENIED', '账号不可用，请在插件详情页检查授权');
             }
             value = resolved.accessToken;
