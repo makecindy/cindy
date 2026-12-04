@@ -2945,6 +2945,20 @@ export class MakerScheduleRunner implements ScheduleRunner {
       }
     }
 
+    // 自定义提示词「保存即失效」:软退役挂起的会话在派发前先软关闭。
+    // closed 则就地重建(Maker.createSession 会等关停并重建句柄,新运行时读到
+    // 最新启动提示词);deferred(后台仍在跑)按原运行时投递,由回合收口/空闲
+    // 回收收敛 —— 与 makerSendTransaction 的派发预检分支同口径。必须在 waiter
+    // 与 IPC 广播绑定到实例之前换实例,否则重建后的回复不进本轮监听。
+    if (session.hasPendingSoftRetirement()) {
+      if (await session.closeAfterCurrentTurn({ soft: true }) === 'closed') {
+        this.deps.logger.info?.('[runner] startup prompt retired, rebuilding runtime before scheduled dispatch', { sessionId: session.id });
+        session = await this.deps.maker.createSession({ ...createSessionOpts });
+        // 同 recycle 重建:wireSessionToIpc 按 Session 实例幂等,换实例需重接。
+        this.runtime.wireSessionToIpc(session);
+      }
+    }
+
     // 直发降级路径兜底围栏：若并发竞态令 createSession 仍返回旧目录上的活会话，绝不向
     // 失效目录发送或注入/消费“已切换至备用目录”的恢复说明。
     const workingDirRecovered =
