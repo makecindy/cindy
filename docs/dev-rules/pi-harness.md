@@ -226,7 +226,8 @@ Cindy 显式设置:models.json、`settings.json` 的 `transport:sse` 与 `retry.
 `packages/maker-core/src/agents/pi/index.ts` 的 `switchModel` 末尾，
 回归见 `pi-provider-routing.test.ts` 的 thinking-level 用例。跨引擎切换提交时还会把这次选择写进
 本机偏好镜像（普通 send 走 lazy-create 只读镜像、不经过 bootstrap），避免远端推送未回流时新建会话
-用旧值。**仍未覆盖**：Bot 设置保存、agent/scheduler/IM 回滚等**旁路入口**热切 Pi 模型时没有 thinking
+用旧值。定时任务临时覆盖期间的显式点选也会保存这项选择，在下次手动发送恢复时传给 Pi，不修改临时会话。
+**仍未覆盖**：Bot 设置保存、agent/scheduler/IM 等**旁路入口**自行热切 Pi 模型时没有 thinking
 载体（`SessionRuntimeProfile` 不含该字段）。按目标快照收敛保证推理模型不丢通道；用户明确关过的
 思考（`setThinkingEnabled(false)` / 显式 `thinkingEnabled:false` / 启动关闭）由运行期意图标记
 保护，无载体切换不会重新开启。剩下的是本机偏好镜像里的 per-model 开关意图（记忆里关了、运行期

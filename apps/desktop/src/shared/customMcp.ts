@@ -7,7 +7,7 @@
  * （`mcp_token_<id>`，见 providerSecrets 的 customMcpSecretStorageKey）。
  */
 
-import type { AgentKind } from '@cindy/maker-core';
+import type { AgentKind, EngineKind } from '@cindy/maker-core';
 import type { BotModelRoute } from './botModelChain.js';
 import type { StdioMcpConfig } from './stdioMcp.js';
 
@@ -38,7 +38,7 @@ export interface CustomMcpConfig {
 
 /** Optional runtime projection for capability pickers; omitted for configuration CRUD. */
 export interface CustomMcpListContext {
-  agentKind: AgentKind;
+  agentKind: EngineKind;
   /** Preview a canonical Bot's next turn, optionally including an unsaved model chain. */
   botSessionId?: string;
   modelChain?: BotModelRoute[];
@@ -51,8 +51,10 @@ export interface CustomMcpListEntry extends CustomMcpConfig {
 
 export interface CustomMcpListResult {
   servers: CustomMcpListEntry[];
-  /** Authoritative route used for this catalog; absent for raw configuration queries. */
+  /** Built-in catalog used to evaluate MCP and toolset availability. */
   agentKind?: AgentKind;
+  /** Local skill discovery engine when it differs from the MCP catalog. */
+  engineKind?: EngineKind;
 }
 
 export type McpDuplicateChoice = 'cindy' | 'claude' | 'both';

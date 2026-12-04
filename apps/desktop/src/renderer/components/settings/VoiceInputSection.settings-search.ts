@@ -174,8 +174,10 @@ export const voiceInputSettings = defineSettings({
     titleKey: 'settings.voiceInput.shortcut.label',
     sectionKey: 'settings.tabs.voiceInput',
     descriptionKey: 'settings.voiceInput.shortcut.hint',
-    descriptionKeyForContext: ({ platform }) => platform === 'linux'
-      ? 'settings.voiceInput.shortcut.linuxUnsupported' : undefined,
+    descriptionKeyForContext: ({ platform, voiceGlobalShortcutSupported }) => {
+      const supported = voiceGlobalShortcutSupported ?? (platform !== 'linux');
+      return supported ? undefined : 'settings.voiceInput.shortcut.linuxUnsupported';
+    },
   },
   serviceSource: {
     id: 'voiceInput.serviceSource',
