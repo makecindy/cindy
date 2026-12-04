@@ -1760,7 +1760,19 @@
       "deviceSub": "君之他機",
       "full": "滿額",
       "notStarted": "尚未啟計",
-      "fromDevice": "出自 {{name}}"
+      "fromDevice": "出自 {{name}}",
+      "weeklyCapacity": "週滿額約估",
+      "monthlyCapacity": "月滿額約估",
+      "windowCapacity": "期滿額約估",
+      "capacitySub": "餘 {{remaining}} · 約 {{tokens}} token",
+      "capacityTokensOnly": "約 {{tokens}} token",
+      "capacityLeftOnly": "餘 {{remaining}}",
+      "capacityLocalOnly": "本機參估",
+      "capacityDetail": "依公開 API 參價與本機 {{samples}} 次限額之變（累 {{delta}}%）推算，他機耗用不計入校準。",
+      "capacityDetailCache": "依公開 API 參價與本機 {{samples}} 次限額之變（累 {{delta}}%，快取命中約 {{cache}}%）推算，他機耗用不計入校準。",
+      "capacityWarmingProgress": "已採 {{current}}% / {{target}}%",
+      "capacityWarmingEmpty": "尚待續用以校準",
+      "capacityWarmingDetail": "本機累觀 {{target}}% 限額耗用後，即自動呈其約估，唯於本地推算。"
     },
     "action": {
       "newTask": "以 {{name}} 新開差事",
@@ -1887,7 +1899,13 @@
       "needsInput_other": "{{n}} 件差事待君定奪",
       "unreadCount_other": "{{n}} 件未閱",
       "moreRunning": "+{{n}} 件方行",
-      "runningCount_other": "{{n}} 件方行"
+      "runningCount_other": "{{n}} 件方行",
+      "listPlans": "方案體量",
+      "plansNote": "依公開 API 參價與本機所觀限額之變於本地推算，實得 token 數隨模型與快取比例而異。"
+    },
+    "plans": {
+      "meta": "餘 {{remaining}} · 約 {{tokens}} token · {{percent}}%",
+      "metaNoTokens": "餘 {{remaining}} · {{percent}}%"
     }
   },
   "settings": {
@@ -11602,7 +11620,9 @@
     "paceTrendFast": "依今均速，偏快（約略之勢）",
     "paceTrendNormal": "依今均速，如常（約略之勢）",
     "paceTrendSlow": "依今均速，偏慢（約略之勢）",
-    "includedLabel": "內含 {{name}}"
+    "includedLabel": "內含 {{name}}",
+    "capacityLine": "尚餘 {{remaining}} / 滿額 {{full}}（約 {{tokens}} token）",
+    "capacityLineNoTokens": "尚餘 {{remaining}} / 滿額 {{full}}"
   },
   "usageDetails": {
     "durationSeconds": "{{value}}秒",
@@ -25240,7 +25260,19 @@
     "quotaUpdating": "餘量待新",
     "quotaResetSoon": "將重置",
     "quotaAverageHint": "週限額 · 諸帳號等權均值",
-    "quotaResetHint": "依今耗速，重置時或尚有餘：距重置 24 小時內示黃，6 小時內示紅。"
+    "quotaResetHint": "依今耗速，重置時或尚有餘：距重置 24 小時內示黃，6 小時內示紅。",
+    "capacity": {
+      "weeklyLabel": "週滿額參估",
+      "monthlyLabel": "月滿額參估",
+      "readyFull": "{{full}}（尚餘 {{remaining}} · 約 {{tokens}} token）",
+      "readyTokens": "{{full}}（約 {{tokens}} token）",
+      "readyRemaining": "{{full}}（尚餘 {{remaining}}）",
+      "warmingProgress": "採錄中（{{current}}% / {{target}}%）",
+      "warmingEmpty": "採錄中，續用乃估",
+      "provenance": "據本機 {{samples}} 次限額之變（累 {{delta}}%）依公開 API 參價推算；實得 token 數隨模型與快取命中而浮動。",
+      "provenanceCache": "據本機 {{samples}} 次限額之變（累 {{delta}}%，快取命中約 {{cache}}%）依公開 API 參價推算；實得 token 數隨模型與快取命中而浮動。",
+      "warmingDetail": "本機累觀 {{target}}% 限額耗用後，即自動呈其參估。"
+    }
   },
   "sessionNotify": {
     "finished": "此差事此輪已畢，終答如下：",

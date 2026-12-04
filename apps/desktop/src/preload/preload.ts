@@ -9472,6 +9472,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
         device?: string;
         forceRefresh?: boolean;
       }): Promise<unknown> => ipcRenderer.invoke('maker:usage:history', opts),
+      /** 本机订阅套餐容量估算（只读、无敏感信息）。 */
+      getSubscriptionCapacity: (query: {
+        providerId?: string | null;
+        sessionId?: string | null;
+      }): Promise<import('@cindy/maker-shared/subscription-capacity').SubscriptionCapacityEstimate[]> =>
+        ipcRenderer.invoke('maker:usage:subscription-capacity', query),
       /** Claude USD 推送 (per-turn, agentKind=claude-code 时订阅它)。 */
       onTodaySpendChanged: fanOutMakerUsageTodaySpend,
       /** Codex token 推送 (per-turn, agentKind=codex 时订阅它)。 */
