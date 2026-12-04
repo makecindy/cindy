@@ -750,6 +750,29 @@ test('overview layout keeps 2-column before/after pairs, natural height, and vis
   assert.match(html, /<div class="pair"><figure class="empty" aria-hidden="true"><\/figure><figure><figcaption>new-only · now<\/figcaption>/);
 });
 
+test('overview pages split a single long variant without losing its title, order, or columns', () => {
+  for (const { compare, viewportWidth, columns, pairsPerPage } of [
+    { compare: true, viewportWidth: 760, columns: 2, pairsPerPage: 6 },
+    { compare: false, viewportWidth: 1280, columns: 2, pairsPerPage: 12 },
+    { compare: false, viewportWidth: 760, columns: 3, pairsPerPage: 18 },
+  ]) {
+    const pairs = Array.from({ length: pairsPerPage + 1 }, (_, index) => [
+      ...(compare && index < pairsPerPage ? [{ src: 'before/step-' + index + '.png', label: 'before ' + index }] : []),
+      { src: 'step-' + index + '.png', label: 'now ' + index },
+    ]);
+    const row = { title: 'chat-bidi · lists', compare, viewportWidth, pairs };
+    const pages = chunkOverviewRows([row]);
+    assert.deepEqual(pages.map(([part]) => part.pairs), [pairs.slice(0, pairsPerPage), pairs.slice(pairsPerPage)]);
+    const continuation = overviewHtml(pages[1]);
+    assert.match(continuation, /chat-bidi · lists/);
+    if (compare) {
+      assert.ok(continuation.includes('<div class="pair"><figure class="empty" aria-hidden="true"></figure><figure>'));
+    } else {
+      assert.ok(continuation.includes('grid-template-columns:repeat(' + columns + ',minmax(0,1fr))'));
+    }
+  }
+});
+
 test('overview.png renders at 2x Retina width without giant vertical whitespace', async () => {
   const file = await entry('overview-retina', `mountPage({render:()=> <main className="p-6 text-14">Readable overview check</main>});`);
   const result = await run(['--entry', file, '--viewport', '1280x760', '--json']);

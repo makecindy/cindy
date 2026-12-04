@@ -159,16 +159,11 @@ function compareOverlay(ref) {
 function overviewColumnsFor(row) {
   const isCompare = row.compare ?? row.pairs.some((pair) => pair.length > 1);
   if (isCompare) return { isCompare: true, cols: 2 };
+  if (row.overviewColumns) return { isCompare: false, cols: row.overviewColumns };
   const count = row.pairs.flat().length;
   if (count <= 1) return { isCompare: false, cols: 1 };
   if (count === 2) return { isCompare: false, cols: 2 };
   return { isCompare: false, cols: row.viewportWidth && row.viewportWidth <= 800 ? 3 : 2 };
-}
-
-function overviewVisualRows(row) {
-  const { isCompare, cols } = overviewColumnsFor(row);
-  if (isCompare) return Math.max(1, row.pairs.length);
-  return Math.max(1, Math.ceil(row.pairs.flat().length / cols));
 }
 
 /**
@@ -180,14 +175,23 @@ export function chunkOverviewRows(rows, maxVisualRows = OVERVIEW_ROWS) {
   let current = [];
   let used = 0;
   for (const row of rows) {
-    const cost = overviewVisualRows(row);
-    if (current.length > 0 && (used + cost > maxVisualRows || current.length >= maxVisualRows)) {
-      chunks.push(current);
-      current = [];
-      used = 0;
+    const { isCompare, cols } = overviewColumnsFor(row);
+    const pairs = isCompare ? row.pairs : row.pairs.flat().map((image) => [image]);
+    const perLine = isCompare ? 1 : cols;
+    const perPage = maxVisualRows * perLine;
+    for (let start = 0; start < Math.max(1, pairs.length); start += perPage) {
+      const part = pairs.slice(start, start + perPage);
+      const cost = Math.max(1, Math.ceil(part.length / perLine));
+      if (used > 0 && used + cost > maxVisualRows) {
+        chunks.push(current);
+        current = [];
+        used = 0;
+      }
+      current.push(pairs.length <= perPage ? row : {
+        ...row, compare: isCompare, overviewColumns: cols, pairs: part,
+      });
+      used += cost;
     }
-    current.push(row);
-    used += cost;
   }
   if (current.length > 0) chunks.push(current);
   return chunks;
