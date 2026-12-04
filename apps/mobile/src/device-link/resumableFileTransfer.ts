@@ -296,6 +296,7 @@ export function createMobileResumableFileTransferManager(
   const nextId = deps.nextId ?? defaultNextId;
   const transfers = new Map<string, InternalMobileTransfer>();
   const listeners = new Set<(records: MobileFileTransferRecord[]) => void>();
+  const sentRemoteCancels = new Set<string>();
   let generation = 0;
   let lastResetAllowsRemoteCancel = true;
 
@@ -366,10 +367,13 @@ export function createMobileResumableFileTransferManager(
     epoch: TransferEpoch,
     allowRemoteCancel: boolean,
   ): Promise<void> => {
-    if (!transferId || !canSendRemoteCancel(epoch, allowRemoteCancel)) return;
+    if (!transferId || sentRemoteCancels.has(transferId) || !canSendRemoteCancel(epoch, allowRemoteCancel)) {
+      return;
+    }
     if (!peerDeviceId || isSharedTaskPeer(peerDeviceId) || isProviderSharePeer(peerDeviceId)) {
       return;
     }
+    sentRemoteCancels.add(transferId);
     await deps
       .invokePeer(
         peerDeviceId,
@@ -442,6 +446,10 @@ export function createMobileResumableFileTransferManager(
       const isChunk = req.action === 'chunk';
       const preSend = () => {
         assertEpochCurrent(epoch);
+        // Bind cleanup to the EXACT connection on which the packet is actually sent (after
+        // DeviceLinkContext's reconnect wait). After viewer exit, assertEpochCurrent throws
+        // so the binding stays frozen at the connection that transmitted `init`.
+        epoch.refreshCleanupConnection();
       };
       const result = (await deps.invokePeer(
         peerDeviceId,

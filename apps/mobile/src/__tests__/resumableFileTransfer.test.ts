@@ -1219,4 +1219,209 @@ describe('Mobile resumableFileTransfer adapter', () => {
       authOwnerTesting.reset();
     }
   });
+
+  it('binds late-init cleanup to the post-reconnect connection at preSend time: cancels once on same connection, zero times if connection is replaced again after exit', async () => {
+    const RECONN_UP_ID = '11111111-2222-4333-8444-555555555555';
+    const RECONN_DL_ID = '66666666-7777-4888-8999-aaaaaaaaaaaa';
+    const REPLACED_UP_ID = 'bbbbbbbb-cccc-4ddd-8eee-ffffffffffff';
+    const bytes = new Uint8Array(8 * 1024);
+    bytes.fill(42);
+    const hash = bytesToHex(sha256(bytes));
+
+    authOwnerTesting.reset();
+    try {
+      setMobileAuthOwner('acct-reconn-init', 'global');
+
+      // --- Part A: wait for reconnect (1 -> 2) -> preSend & send init on epoch 2 -> exit -> init resolves -> EXACTLY ONE cancel on epoch 2 ---
+      let liveEpoch = 1;
+      let releaseReconnect!: () => void;
+      const reconnectWait = new Promise<void>((r) => {
+        releaseReconnect = r;
+      });
+      let upSentOnNewConn!: () => void;
+      let dlSentOnNewConn!: () => void;
+      const upSent = new Promise<void>((r) => {
+        upSentOnNewConn = r;
+      });
+      const dlSent = new Promise<void>((r) => {
+        dlSentOnNewConn = r;
+      });
+      let resolveUpInit!: (snap: ResumableTransferSnapshot) => void;
+      let resolveDlInit!: (snap: ResumableTransferSnapshot) => void;
+      const sentCancels: Array<{ transferId: string; epoch: number }> = [];
+
+      const memA = createMemoryStorage({ 'file:///mobile/reconn-init.bin': bytes });
+      const mgrA = createMobileResumableFileTransferManager({
+        storage: memA.storage,
+        capturePeerGuards: () => ({
+          isPeerNotUserClosed: () => true,
+          snapshotConnectionCurrent: () => {
+            const snapped = liveEpoch;
+            return () => liveEpoch === snapped;
+          },
+        }),
+        invokePeer: async (_peer, _channel, args, opts) => {
+          const req = args[0] as ResumableFileTransferRequest;
+          if (req.action === 'cancel' && req.transferId) {
+            opts?.preSend?.();
+            sentCancels.push({ transferId: req.transferId, epoch: liveEpoch });
+            return { transferId: req.transferId, state: 'cancelled' };
+          }
+          if (req.action === 'init') {
+            // Simulate DeviceLinkContext waiting for reconnect BEFORE calling opts.preSend()!
+            await reconnectWait;
+            opts?.preSend?.();
+            if (req.direction === 'upload') {
+              upSentOnNewConn();
+              return await new Promise<ResumableTransferSnapshot>((r) => {
+                resolveUpInit = r;
+              });
+            }
+            dlSentOnNewConn();
+            return await new Promise<ResumableTransferSnapshot>((r) => {
+              resolveDlInit = r;
+            });
+          }
+          opts?.preSend?.();
+          return {};
+        },
+      });
+
+      const upP = mgrA.sendFile({
+        peerDeviceId: 'desktop-mac-1',
+        uri: 'file:///mobile/reconn-init.bin',
+        fileName: 'reconn-init.bin',
+      });
+      const dlP = mgrA.receiveFile({
+        peerDeviceId: 'desktop-mac-1',
+        source: { kind: 'clipboard', token: VALID_UUID },
+      });
+
+      // Reconnect finishes on epoch 2; both inits call preSend() and transmit on epoch 2.
+      liveEpoch = 2;
+      releaseReconnect();
+      await Promise.all([upSent, dlSent]);
+
+      const dlStagingKeyA = [...memA.files.keys()].find((k) => k.startsWith('mem://staging/'));
+      expect(dlStagingKeyA).toBeDefined();
+
+      // User exits viewer while both inits are still awaiting responses on epoch 2.
+      mgrA.reset({ allowRemoteCancel: true });
+
+      // Both init responses arrive late on epoch 2 (still same connection & same account).
+      resolveUpInit({
+        transferId: RECONN_UP_ID,
+        direction: 'upload',
+        fileName: 'reconn-init.bin',
+        size: bytes.length,
+        sha256: hash,
+        chunkSize: 8 * 1024,
+        receivedBytes: 0,
+        state: 'active',
+        createdAt: 1,
+        updatedAt: 1,
+        expiresAt: 100_000,
+      });
+      resolveDlInit({
+        transferId: RECONN_DL_ID,
+        direction: 'download',
+        fileName: 'reconn-dl.bin',
+        size: bytes.length,
+        sha256: hash,
+        chunkSize: 8 * 1024,
+        receivedBytes: 0,
+        state: 'active',
+        createdAt: 1,
+        updatedAt: 1,
+        expiresAt: 100_000,
+      });
+
+      await expect(upP).rejects.toThrow('FILE_TRANSFER_CANCELLED');
+      await expect(dlP).rejects.toThrow('FILE_TRANSFER_CANCELLED');
+      await vi.waitFor(() => {
+        expect(sentCancels).toHaveLength(2);
+      });
+      // Exactly one cancel per transferId, both on the post-reconnect epoch 2 connection.
+      expect(sentCancels.map((c) => c.transferId).sort()).toEqual([RECONN_UP_ID, RECONN_DL_ID].sort());
+      expect(sentCancels.every((c) => c.epoch === 2)).toBe(true);
+      expect(memA.files.has(dlStagingKeyA!)).toBe(false);
+
+      // --- Part B: wait for reconnect (1 -> 2) -> send init on epoch 2 -> exit -> connection replaced AGAIN (2 -> 3) -> init resolves -> ZERO cancels ---
+      let liveEpochB = 1;
+      let releaseReconnB!: () => void;
+      const reconnWaitB = new Promise<void>((r) => {
+        releaseReconnB = r;
+      });
+      let sentOnEpoch2!: () => void;
+      const sentB = new Promise<void>((r) => {
+        sentOnEpoch2 = r;
+      });
+      let resolveInitB!: (snap: ResumableTransferSnapshot) => void;
+      const cancelsB: string[] = [];
+
+      const memB = createMemoryStorage({ 'file:///mobile/reconn-b.bin': bytes });
+      const mgrB = createMobileResumableFileTransferManager({
+        storage: memB.storage,
+        capturePeerGuards: () => ({
+          isPeerNotUserClosed: () => true,
+          snapshotConnectionCurrent: () => {
+            const snapped = liveEpochB;
+            return () => liveEpochB === snapped;
+          },
+        }),
+        invokePeer: async (_peer, _channel, args, opts) => {
+          const req = args[0] as ResumableFileTransferRequest;
+          if (req.action === 'cancel' && req.transferId) {
+            opts?.preSend?.();
+            cancelsB.push(req.transferId);
+            return { transferId: req.transferId, state: 'cancelled' };
+          }
+          if (req.action === 'init') {
+            await reconnWaitB;
+            opts?.preSend?.();
+            sentOnEpoch2();
+            return await new Promise<ResumableTransferSnapshot>((r) => {
+              resolveInitB = r;
+            });
+          }
+          opts?.preSend?.();
+          return {};
+        },
+      });
+
+      const pB = mgrB.sendFile({
+        peerDeviceId: 'desktop-mac-1',
+        uri: 'file:///mobile/reconn-b.bin',
+        fileName: 'reconn-b.bin',
+      });
+      liveEpochB = 2;
+      releaseReconnB();
+      await sentB;
+
+      // User exits viewer (binding frozen at epoch 2), THEN connection is replaced again (2 -> 3).
+      mgrB.reset({ allowRemoteCancel: true });
+      liveEpochB = 3;
+
+      resolveInitB({
+        transferId: REPLACED_UP_ID,
+        direction: 'upload',
+        fileName: 'reconn-b.bin',
+        size: bytes.length,
+        sha256: hash,
+        chunkSize: 8 * 1024,
+        receivedBytes: 0,
+        state: 'active',
+        createdAt: 1,
+        updatedAt: 1,
+        expiresAt: 100_000,
+      });
+
+      await expect(pB).rejects.toThrow('FILE_TRANSFER_CANCELLED');
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(cancelsB).toEqual([]);
+    } finally {
+      authOwnerTesting.reset();
+    }
+  });
 });
