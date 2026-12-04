@@ -2564,8 +2564,11 @@ export class DeviceLinkClient {
     )).catch(logAdmissionError);
   }
 
-  private supportsSynchronousEphemeralSend(): boolean {
-    return this.ws !== null && this.ws.asyncQueuedSend !== true;
+  private supportsSynchronousEphemeralSend(dst?: string): boolean {
+    const peer = dst ? this.peerTransport.get(dst) : undefined;
+    const direct = dst && peer ? this.directChannelForSend(dst, peer, true) : null;
+    if (direct) return true;
+    return this.status === 'online' && this.ws !== null && this.ws.asyncQueuedSend !== true;
   }
 
   /** 被控端:回 invoke-result(对应入站 invoke 的 id) */
@@ -2593,10 +2596,10 @@ export class DeviceLinkClient {
       sendFallbackOrDrop();
       return;
     }
-    // 异步排队型底层连接（如 AgentNetWorkerSocket / AgentNetSocket）只将整帧投递到
-    // Worker 或异步发送队列，无法在不可延迟的提交边界复核发送授权。瞬态像素回复在
-    // 入队前直接 fail-closed，改回无像素 fallbackPayload。
-    if (options?.ephemeral && !this.supportsSynchronousEphemeralSend()) {
+    // 异步排队型底层连接（如 AgentNetWorkerSocket / AgentNetSocket 或仅剩跨进程 IPC 的
+    // WebRTC 直连桥）无法在不可延迟的提交边界复核主线程发送授权。瞬态像素回复在入队前
+    // 直接 fail-closed，改回无像素 fallbackPayload。
+    if (options?.ephemeral && !this.supportsSynchronousEphemeralSend(dst)) {
       sendFallbackOrDrop();
       return;
     }
@@ -5048,8 +5051,8 @@ export class DeviceLinkClient {
     // 真会发送时仍在驱逐/腾位之前预检(旧 P1:先驱逐再拒会清空镜像历史)。
     const additionalFrames = Math.max(1, frames.length);
     const previousBaseSeq = this.getTransportBaseSeq(peer);
-    // 走直连的帧不占 relay 的拥塞预算与 socket 缓冲。
-    const viaDirect = this.directChannelForSend(env.dst, peer) !== null;
+    // 走直连的帧不占 relay 的拥塞预算与 socket 缓冲；瞬态像素回复跳过跨进程异步 IPC 直连桥。
+    const viaDirect = this.directChannelForSend(env.dst, peer, resultOptions?.ephemeral === true) !== null;
     const burstBudget = this.relayBurstBudgetForSend();
     const burstAllowed = viaDirect || !burstBudget || burstBudget.canTake(
       env.dst, additionalFrames, this.getRelayBurstPeers(env.dst), this.monotonicNow(),
@@ -5297,7 +5300,7 @@ export class DeviceLinkClient {
       outboundDeadlineMs,
     );
     const wireBytes = this.measureReliableFrames(frames);
-    const direct = this.directChannelForSend(pending.envelope.dst!, peer);
+    const direct = this.directChannelForSend(pending.envelope.dst!, peer, pending.ephemeral === true);
     if (direct) {
       const sentDirect = this.sendReliableFramesDirect(peer, pending, frames, wireBytes, direct);
       // null: 一帧都没写进直连且通道已撤下，本次立即改走 relay。
@@ -5365,7 +5368,10 @@ export class DeviceLinkClient {
         if (
           pending.envelope.kind === 'invoke-result'
           && !isTransportSkipPayload(pending.envelope.payload)
-          && !isInvokeResultSendAuthorized(pending.authorizeSend)
+          && (
+            !isInvokeResultSendAuthorized(pending.authorizeSend)
+            || (pending.ephemeral === true && (!this.ws || this.ws.asyncQueuedSend === true))
+          )
         ) {
           if (sent === 0) this.dropReliablePendingForRequest(pending.envelope.dst!, pending.envelope.id!);
           break;
@@ -5429,9 +5435,15 @@ export class DeviceLinkClient {
   // ─── 内部:直连选路(直连优先、中继兜底) ─────────────────────────────────────
 
   /** 可靠帧此刻能否走直连：双方已提交可靠链路、本机发送方向就绪且接入了通道。 */
-  private directChannelForSend(dst: string, peer: PeerTransportState): DeviceLinkDirectChannel | null {
+  private directChannelForSend(
+    dst: string,
+    peer: PeerTransportState,
+    requireSynchronous = false,
+  ): DeviceLinkDirectChannel | null {
     if (!peer.reliable || !this.isPeerSendReady(peer)) return null;
-    return this.usableDirectPath(dst);
+    const channel = this.usableDirectPath(dst);
+    if (channel && requireSynchronous && channel.asyncQueuedSend === true) return null;
+    return channel;
   }
 
   /**
@@ -5445,6 +5457,9 @@ export class DeviceLinkClient {
     wireBytes: number,
     channel: DeviceLinkDirectChannel,
   ): number | null {
+    if (pending.ephemeral && channel.asyncQueuedSend === true) {
+      return null;
+    }
     this.assertTransportAllowed();
     const dst = pending.envelope.dst!;
     const buffered = channel.bufferedAmount ?? 0;
