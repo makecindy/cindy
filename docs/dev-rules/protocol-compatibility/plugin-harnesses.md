@@ -54,6 +54,8 @@ Renderer 读到的字段相同；图标数据 URL 单个最多 64 KiB、一次�
 按需读取。旧被控端没有这两条准入 → `CHANNEL_NOT_ALLOWED`，控制端按「没有插件引擎」隐藏入口；旧控制端不调用。走既有 invoke 帧，
 自建中转无需改动。桌面控制端按账号和引擎所在电脑共享目录：任务列表存在该电脑的插件引擎任务或打开插件任务／模型选择器时共用一次 `maker:list-plugin-engines` 读取，断线保留已缓存图标、重连刷新、撤权或移除时驱逐（见 `usePluginEngines.ts`、`useDeviceLinkRemoteProjects.ts` 与 `pluginEngineVendorIcon.test.tsx`）。
 伙伴和协同 Worker 的目录与派发准入仅需要模型信息，调用同一接口时可传一个可选对象 `{ includeIcons: false }`。新版被控端在发送前省略所有 `iconDataUrl`，其余字段不变。旧被控端忽略参数并照常返回，旧控制端及界面选择器不传参数，仍获得原图标。自建中转透明传递现有 invoke 参数，无需改动或升级。
+列表条目可选带 `harnessBrand`（仅 `antigravity`），供新版桌面与手机在供应商名称／图标已投影为 Google Gemini 后仍能展示 Antigravity 任务引擎。
+新版读取旧端目录时仍按稳定 ID 或旧引擎名称识别，旧客户端忽略此字段；不影响插件批准、任务路由或中转。
 同引擎模型变更沿用 `maker:set-model`，按稳定设备归属发往被控端并使用该端的任务变更推送回显。引擎提供的模型标识在 256 字符
 以内原样缓存，超限项目不进入目录，展示名称另行限长。
 
@@ -204,9 +206,10 @@ Lead 的工具可显式选择同账号工作电脑和模型来源电脑，按[�
    - 既有 `usage` 追加可选参数 `accountDir`（只发给声明了登录方式的引擎；旧插件收不到，避免把原有登录的用量当成每个账号的用量）；
      窗口追加可选 `windowMinutes`（1–527040，窗口长度，用于按急迫度排序）与 `models`（该窗口只约束这些模型，缺省约束全部模型）。
 4. **错误类型**：入口在 `session/new`、`session/load`、`session/resume`、`session/prompt` 的 JSON-RPC 错误里可带
-   `error.data._meta.cindy = { kind: 'usage-limit' | 'auth-required' | 'overloaded', resetsAt?: 毫秒, model?: string }`。maker-core 把会话打开时的分类映射为
+   `error.data._meta.cindy = { kind: 'usage-limit' | 'auth-required' | 'overloaded' | 'network-error', resetsAt?: 毫秒, model?: string, proxy?: string }`。maker-core 把会话打开时的账号分类映射为
    `AcpAccountError`（消息用 Cindy 稳定码 `[SUBSCRIPTION_ACCOUNT_LIMITED]` / `[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED]`，并立即结束这个入口进程，让账号池能换下一个账号），
-   运行中的分类映射为终态错误字段 `usageLimit` + `usageResetAt` / reason `acp-auth-required` / `errorStatus: 529`。既有 `-32000` 仍按需要重新登录处理；
+   运行中的账号分类映射为终态错误字段 `usageLimit` + `usageResetAt` / reason `acp-auth-required` / `errorStatus: 529`；
+   `network-error`（2026-12-04 追加，`proxy` 可选且只保留脱敏后的 `host:port` 或不含凭证的代理地址）用于上游或出站代理不可达：会话打开与恢复时映射为 `AcpNetworkError`（不触发账号冷却、不把 `session/resume` 误报为 `AcpResumeUnavailableError`，并过滤可能误触发账号冷却或含代理凭证的原始文本），运行中以 `acp-request-failed` 透传且保证消息带标准网络不可达特征以便自愈与错误横幅识别。旧版 Cindy 会把 `session/load`/`session/resume` 的非账号错误统一包成 `AcpResumeUnavailableError`，因此兼容旧宿主的插件应优先在 `session/new` 与 `session/prompt` 返回 `network-error`（或通过 `minCindyVersion` 隔离）。另外，新建会话显式指定了非 `default` 模型但 `session/new` 未返回任何可用模型选项且无当前默认模型时，maker-core 以 `AcpModelCatalogUnavailableError` 快速失败并保留已选模型（不静默放行到 `session/prompt`）；单模型插件若不在 `session/new` 返回 `model` 配置项，应继续不发布 `models` 列表而使用 `default`。既有 `-32000` 仍按需要重新登录处理；
    不认识的 `kind` 按普通错误处理；旧 Cindy 忽略 `data`。插件给的 `resetsAt` 是普通任务等重置后自动继续的唯一时间来源，不解析插件错误原文。
    例外（2026-12-02，Slack 用户反馈）：agy 对没有产品许可的 Google 账号不报 JSON-RPC 错误，而是以 `end_turn` 回一句
    「⚠ You do not have a valid license of this product. … (#3501)」（Google 的 `SUBSCRIPTION_REQUIRED`，2026-09 起上游反复出现）。
@@ -490,7 +493,7 @@ ACP 连接可以在模型选择项（含分组中的具体选项）的 `_meta.ci
 
 插件引擎无需新增扩展即可通过 `agent_message_chunk`、`agent_thought_chunk`、`tool_call` / `tool_call_update` 与回合末 `PromptResponse.usage` 获得实时生成速度与轮次结束后的消息级速度曲线（口径见 [live-generation-speed.md](live-generation-speed.md)）。
 
-能观察到每次内部模型请求完成的入口（例如官方 Antigravity 插件），可在 `session/update` 的 `usage_update` 中附带可选扩展 `_meta.cindy.requestUsage = { outputTokens, thoughtTokens?, durationMs? }`（其中 `outputTokens` 为该次模型请求的正整数输出 token，含思考；`thoughtTokens`、`durationMs` 可选；也可在省略 `used`/`size` 时单独发送）。该字段仅供实时测速与速度曲线打点，不参与计费、额度或上下文窗口统计；计费与用量账本仍只以 `PromptResponse.usage` 结算。
+能观察到每次内部模型请求完成的入口（例如官方 Antigravity 插件），可在 `session/update` 的 `usage_update` 中附带可选扩展 `_meta.cindy.requestUsage = { outputTokens, thoughtTokens?, durationMs? }`（其中 `outputTokens` 为该次模型请求的正整数输出 token，含思考；`thoughtTokens`（亦兼容 `reasoningTokens` 别名）、`durationMs` 可选；也可在省略 `used`/`size` 时单独发送）。该字段仅供实时测速与速度曲线打点，不参与计费、额度或上下文窗口统计；计费与用量账本仍只以 `PromptResponse.usage` 结算。当中间步骤未提供逐请求 `thoughtTokens` 或存在未配对工具步时，若回合末 `PromptResponse.usage` 上报了整轮 `thoughtTokens`（或 `reasoningTokens`），宿主将其写入可选的 `GenerationTrace.reportedThinkingTokens` 与 `reportedOutputTokens` 以展示整轮推理占比，且不在 `marks` 上伪造逐次推理笔画。
 
 - **旧 Host 兼容**：旧版 Host 的 `usage_update` 处理只读取 `used`/`size`/`cost`，忽略 `_meta`，缺 `used`/`size` 时直接返回且不改变后台活跃态，无任何副作用。
 - **旧插件 / 无扩展引擎兼容**：不上报 `_meta.cindy.requestUsage` 时，新 Host 按标准 ACP 流式增量与 `PromptResponse.usage` 测速，含未流式工具步骤的混合回合对 `durationMs` fail-closed，不虚高速度。自建中转透明透传既有 `status.data.tokenSpeed` 与 `turnUsageDetails`。

@@ -64,7 +64,7 @@ import { createAutomaticContinueEligibility } from '../automaticContinueEligibil
 import { createBotModelSelectionCoordinator } from '../botModelSelectionCoordinator.js';
 import { acquireSendToSessionLock, withSendToSessionLock } from '../sendToSessionLock.js';
 import * as dbCurrent from '../../localDb/client/current.js';
-import { prepareBotPermissionDispatch, retryBotWelcomePermissionDispatch, withBotPermissionChangeForBot } from '../botPermissionDispatch.js';
+import { awaitBotPermissionDispatch, prepareBotPermissionDispatch, retryBotWelcomePermissionDispatch, withBotPermissionChangeForBot } from '../botPermissionDispatch.js';
 import { GitSnapshotCoordinator, type GitSnapshotCoordinatorDeps } from '../../git-snapshot/gitSnapshotCoordinator.js';
 import { UsageLimitAutoResume, USAGE_LIMIT_MAX_CONSECUTIVE_RESUMES } from '../usageLimitAutoResume.js';
 import { MCP_APP_MESSAGE_CLIENT_PREFIX, MCP_APP_MESSAGE_GUARD } from '../../mcp-apps/message.js';
@@ -2511,6 +2511,47 @@ function unsupportedChatBridgeImageError(feature = "input content part 'input_im
     `Chat Completions bridge: ${feature}, url: http://127.0.0.1/v1/responses`
   );
 }
+
+// #14901, unit: the real coordinator keeps A/B in order while the production
+// admission gate waits. The Session/final-guard edge is exercised separately in
+// sessionPermissionPersistence; no provider, native IM or user DB is touched.
+it.each(['success', 'stop', 'clear'] as const)('ordinary permission admission preserves queued inputs after %s', async boundary => {
+  vi.useFakeTimers();
+  const h = createHarness();
+  const sid = 'permission-queue';
+  const owner = { client: { query: async (sql: string) => sql.includes('AS botId') ? [{ botId: 'permission-bot' }] : [{}] } };
+  const snapshot = vi.spyOn(dbCurrent, 'getCurrentDbClientSnapshot').mockReturnValue(owner as never);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const writer = withBotPermissionChangeForBot('permission-bot', () => gate);
+  const original = h.sendToAgent.getMockImplementation()!;
+  const admitted: string[] = [];
+  h.sendToAgent.mockImplementation(async (...args) => {
+    await awaitBotPermissionDispatch(args[0], args[3].signal);
+    admitted.push(args[3].persistUserMessage!.clientId);
+    return original(...args);
+  });
+  try {
+    h.setRunning(true);
+    h.coordinator.enqueue(sid, makeItem('A', 'first'));
+    h.coordinator.enqueue(sid, makeItem('B', 'second'));
+    h.setRunning(false);
+    h.coordinator.wakeSession(sid, 'idle');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(admitted).toEqual([]);
+    if (boundary === 'stop') await h.coordinator.stop(sid);
+    if (boundary === 'clear') h.coordinator.clearSession(sid);
+    release(); await writer;
+    await vi.advanceTimersByTimeAsync(0);
+    if (boundary === 'success') {
+      expect(admitted).toEqual(['A']);
+      h.setRunning(false); h.coordinator.onTurnEvent(sid, 'done');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(admitted).toEqual(['A', 'B']);
+      expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+    } else expect(admitted).toEqual([]);
+  } finally { release(); await writer; h.coordinator.clearSession(sid); snapshot.mockRestore(); vi.useRealTimers(); }
+});
 
 function createHarness(opts?: {
   now?: () => number;

@@ -190,7 +190,8 @@ export interface CcMeta {
   queuedBatchHeadClientId?: string;
   /** Host-owned authorization evidence; IPC callers cannot mint or replace it. */
   autoReviewUserText?: string
-    | { text: string; acceptedAt: number }
+    | { text: string; acceptedAt: number; replyClientId?: string }
+    | { kind: 'pending' }
     | { kind: 'scheduled-continuation' }
     | AgentRequestReceipt;
 

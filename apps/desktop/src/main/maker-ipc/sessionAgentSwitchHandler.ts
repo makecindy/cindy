@@ -55,6 +55,7 @@ import type { IpcHandlerRegistry } from './ipcHandlerRegistry.js';
 import {
   buildHandoff,
   buildUserReplayHandoff,
+  resolvePluginHandoffMaxUtf8Bytes,
   type BuildHandoffOptions,
   type UserReplayHandoff,
   type HandoffCoverage,
@@ -872,6 +873,12 @@ export async function relocateForFreshStart(
       : await deps.resolveHandoffWindow?.({
           sessionId, agent: dbToMakerAgentKind(dbKind), model, providerId, agentDeviceId,
         }),
+    ...(dbKind === 'acp'
+      ? (() => {
+          const maxUtf8Bytes = resolvePluginHandoffMaxUtf8Bytes(providerId ?? row.providerId);
+          return maxUtf8Bytes !== undefined ? { maxUtf8Bytes } : {};
+        })()
+      : {}),
     ...(await switchCompanionRecall(deps, sessionId)),
   };
   const full = buildHandoff(source, handoffOptions);
@@ -1636,7 +1643,15 @@ export async function performSessionAgentSwitch(
             providerId: normalizedProviderId === undefined ? row.providerId : normalizedProviderId,
             agentDeviceId: null,
           }), signal),
-    ...(!builtinTarget ? { nextInputChars: params.nextInputChars } : {}),
+    ...(!builtinTarget
+      ? (() => {
+          const maxUtf8Bytes = resolvePluginHandoffMaxUtf8Bytes(normalizedProviderId ?? row.providerId);
+          return {
+            nextInputChars: params.nextInputChars,
+            ...(maxUtf8Bytes !== undefined ? { maxUtf8Bytes } : {}),
+          };
+        })()
+      : {}),
     ...(await readBeforeAgentSwitch(switchCompanionRecall(deps, sessionId), signal)),
   };
   let full: ReturnType<typeof buildHandoff> | undefined;
