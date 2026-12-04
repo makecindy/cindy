@@ -1661,7 +1661,6 @@
     },
     "alert": {
       "none": "Everything is used up",
-      "low": "{{n}} running low",
       "used": "{{n}} used up",
       "usedOne": "{{name}} is used up"
     },

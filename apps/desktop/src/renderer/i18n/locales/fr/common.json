@@ -1693,7 +1693,6 @@
     },
     "alert": {
       "none": "Tout est épuisé",
-      "low": "{{n}} presque épuisés",
       "used": "{{n}} épuisés",
       "usedOne": "{{name}} est épuisé"
     },

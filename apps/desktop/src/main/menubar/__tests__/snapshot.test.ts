@@ -444,10 +444,12 @@ describe('buildMenubarView', () => {
   // now), an empty window whose account still has a balance (PR #97 review) or that credits keep
   // working (not low), used-up subscriptions beside a Cindy balance (PR #14974 review), and nothing
   // left while an unreachable computer's account resets first (the reset named can be used from
-  // here; PR #14974 review). Tier: unit.
+  // here; PR #14974 review). Running low is not called out (owner decision 2026-12-05, the tube's
+  // color says it): two tubes in yellow and red raise nothing, and beside a used-up account they
+  // are neither counted nor named (both used to read "2 running low"). Tier: unit.
   it.each([
-    { name: 'one low', sources: () => [codex('alpha', 80), codex('beta', 20)], alert: { level: 'warn', badge: '1 running low', detail: 'Codex · alpha is running low.' } },
-    { name: 'several low, emptiest first', sources: () => [codex('alpha', 80), codex('beta', 95), codex('gamma', 20)], alert: { level: 'error', badge: '2 running low', detail: 'Codex · beta is running low, Codex · alpha is running low.' } },
+    { name: 'running low, none used up', sources: () => [codex('alpha', 80), codex('beta', 95), codex('gamma', 20)], alert: undefined },
+    { name: 'one used up beside one running low', sources: () => [codex('alpha', 100), codex('beta', 95), codex('gamma', 20)], alert: { level: 'error', badge: '1 used up', detail: 'Codex · alpha resets in 3 days.' } },
     { name: 'one used up', sources: () => [codex('alpha', 100), codex('beta', 20)], alert: { level: 'error', badge: '1 used up', detail: 'Codex · alpha resets in 3 days.' } },
     { name: 'one used up, reset unknown', sources: () => [codex('alpha', 100, { windows: [{ kind: 'week', usedPercent: 100, resetsAtMs: null, windowMinutes: 10_080 }] }), codex('beta', 20)], alert: { level: 'error', badge: '1 used up', detail: 'Codex · alpha is used up.' } },
     { name: 'all fine', sources: () => [codex('alpha', 69), codex('beta', 20)], alert: undefined },
@@ -463,8 +465,8 @@ describe('buildMenubarView', () => {
   });
 
   it('localizes the quota alert', () => {
-    expect(buildMenubarView(input([codex('alpha', 80), codex('beta', 95), codex('gamma', 20)], { locale: 'zh-CN' })).quotaAlert)
-      .toEqual({ level: 'error', badge: '2 个快见底', detail: 'Codex · beta 快见底，Codex · alpha 快见底。' });
+    expect(buildMenubarView(input([codex('alpha', 100), codex('beta', 100), codex('gamma', 20)], { locale: 'zh-CN' })).quotaAlert)
+      .toEqual({ level: 'error', badge: '2 个已用完', detail: 'Codex · alpha 3 天后重置，Codex · beta 3 天后重置。' });
   });
 });
 
@@ -939,7 +941,8 @@ describe('buildMenubarView routing tree', () => {
   // account). Real entry: buildMenubarView → routing scopes and nodes. Gap: the flat table judges
   // accounts only. Minimal failing inputs: one empty account behind a merged provider that still
   // averages 46% (no alert at the top, "1 used up" inside it), and a merged provider averaging
-  // under 30% (one tube running low at the top). Tier: unit.
+  // under 30% with no account used up (running low is not called out on either layer; owner
+  // decision 2026-12-05). Tier: unit.
   it('judges the quota alert on the tubes of each layer', () => {
     const routing = routed([...anthropicPool, codex('solo', 40)], [anthropicRoute]).routing!;
     expect(routing.scopes[0]!.quotaAlert).toBeUndefined();
@@ -947,8 +950,9 @@ describe('buildMenubarView routing tree', () => {
     expect(routing.nodes['a:solo'].quotaAlert).toBeUndefined();
 
     const low = routed([pooled('anthropic', 'anthropic', 80), pooled('anthropic:account:sub2', 'anthropic', 75), codex('solo', 40)], [anthropicRoute]).routing!;
-    expect(low.scopes[0]!.quotaAlert).toEqual({ level: 'warn', badge: '1 running low', detail: 'Anthropic is running low.' });
-    expect(low.nodes['m:auto:anthropic'].quotaAlert).toMatchObject({ level: 'warn', badge: '2 running low' });
+    expect(low.nodes['m:auto:anthropic'].cell).toMatchObject({ level: 'warn', low: true });
+    expect(low.scopes[0]!.quotaAlert).toBeUndefined();
+    expect(low.nodes['m:auto:anthropic'].quotaAlert).toBeUndefined();
   });
 
   // PR #15360 review (Codex, the group cell in routing.ts). Rule: same document, "Quota alert" (low

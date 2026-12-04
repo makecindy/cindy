@@ -1693,7 +1693,6 @@
     },
     "alert": {
       "none": "Todo está agotado",
-      "low": "{{n}} se están agotando",
       "used": "{{n}} agotadas",
       "usedOne": "{{name}} se ha agotado"
     },

@@ -51,7 +51,7 @@ struct MBCell: Decodable, Identifiable, Equatable {
   let accessibilityLabel: String
 }
 
-/// What needs the user among the tubes on screen (used up, only the balance left, running low).
+/// What needs the user among the tubes on screen (everything used up, only the balance left, some used up).
 /// Main judges it per layer; the helper only draws the pill beside the expiring one.
 struct MBQuotaAlert: Decodable, Equatable {
   let level: String
@@ -3485,7 +3485,7 @@ struct ExpiringPill: View {
   }
 }
 
-/// What needs the user among the tubes on screen, beside the expiring pill: "2 running low",
+/// What needs the user among the tubes on screen, beside the expiring pill: "2 used up",
 /// "Everything is used up", "Subscriptions are used up". A status, not a button: the tubes right
 /// below carry the colors, and the tooltip and VoiceOver say which ones or when quota is back.
 struct QuotaAlertPill: View {

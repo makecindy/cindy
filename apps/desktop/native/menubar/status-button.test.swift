@@ -162,7 +162,7 @@ enum StatusButtonTests {
       // The quota alert is judged per layer like the expiring items: the scope's alert is about its own tubes.
       let scope: [String: Any] = ["id": "merged", "label": "Providers", "headlinePrimary": "", "headlineAlert": false,
                                   "nodeIds": ["provider", "sibling"],
-                                  "quotaAlert": ["level": "warn", "badge": "1 running low", "detail": "Sibling is running low."],
+                                  "quotaAlert": ["level": "error", "badge": "1 used up", "detail": "Sibling resets in 3 days."],
                                   "expiringItems": parentExpiring ? [item("account"), item("sibling")] : [item("sibling")]]
       return try view(extra: ["routing": ["defaultScope": "merged", "scopes": [scope],
                                           "nodes": ["provider": parent, "account": leaf, "sibling": sibling]],
@@ -176,7 +176,7 @@ enum StatusButtonTests {
     store.openExpiring()
     check(store.routeLayer(before.routing!)?.expiringItems.map { $0.id } == ["account"], "drilled-in layer shows its own expiring accounts")
     // Minimal failure: reading `parent?.quotaAlert ?? scope.quotaAlert` put the scope's
-    // "1 running low" (about a sibling tube) over a provider whose own accounts all have room.
+    // "1 used up" (about a sibling tube) over a provider whose own accounts all have room.
     check(store.routeLayer(before.routing!)?.quotaAlert == nil, "drilled-in layer never borrows the scope's quota alert")
 
     let after = try snapshot(parentExpiring: false)
@@ -185,7 +185,7 @@ enum StatusButtonTests {
     check(store.routeLayer(after.routing!)?.expiringItems.isEmpty == true, "drilled-in layer never borrows sibling expiring accounts")
     store.popRoute(to: 0)
     check(store.routeLayer(after.routing!)?.expiringItems.map { $0.id } == ["sibling"], "scope root still lists its expiring accounts")
-    check(store.routeLayer(after.routing!)?.quotaAlert?.badge == "1 running low", "scope root shows its own quota alert")
+    check(store.routeLayer(after.routing!)?.quotaAlert?.badge == "1 used up", "scope root shows its own quota alert")
     print("PASS: expiring refresh and quota alert stay in the selected route layer")
   }
 

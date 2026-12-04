@@ -1661,7 +1661,6 @@
     },
     "alert": {
       "none": "Semuanya sudah habis",
-      "low": "{{n}} hampir habis",
       "used": "{{n}} sudah habis",
       "usedOne": "{{name}} sudah habis"
     },

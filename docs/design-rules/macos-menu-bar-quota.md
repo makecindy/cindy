@@ -121,9 +121,11 @@ instead of passing to the next one (PR #15360 review).
     brings quota back here, or says to wait for subscriptions to reset.
   - **Subscriptions are used up** (red, `订阅都用完了`): only the Cindy balance or period quota is left; the tooltip says it
     still works.
-  - **{n} running low** / **{n} used up** (`{n} 个快见底` / `{n} 个已用完`; yellow, red when any of them is red): the tooltip
-    names them, emptiest first, and when an empty one resets.
-  Low means colored by the shared quota rule, read from a computer that can be reached, and not kept working by credits or the
+  - **{n} used up** (red, `{n} 个已用完`): the tooltip names them and when each resets.
+  Running low is not called out (owner decision, 2026-12-05: it does not need a line of its own, the tube's yellow or red
+  already says it). Until then the same pill read `{n} running low` (`{n} 个快见底`) for tubes that were low but not empty,
+  and counted the empty ones in with them.
+  Used up means empty and low, where low means colored by the shared quota rule, read from a computer that can be reached, and not kept working by credits or the
   account's own balance; a merged provider, a pool or a route is likewise not low while credits or a balance keep one of
   the accounts below it running, whatever its average reads (PR #15360 review: the layer above must not raise what the
   account's own layer leaves out). An unreachable computer's last reading says nothing about now and is left out, and so is a

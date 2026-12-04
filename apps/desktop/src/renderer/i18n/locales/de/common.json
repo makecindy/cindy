@@ -1661,7 +1661,6 @@
     },
     "alert": {
       "none": "Alles ist aufgebraucht",
-      "low": "{{n}} gehen zur Neige",
       "used": "{{n}} aufgebraucht",
       "usedOne": "{{name}} ist aufgebraucht"
     },
