@@ -3896,6 +3896,40 @@
       }
     },
     "providers": {
+      "tasksInUse": {
+        "count": {
+          "running_other": "{{count}} berjalan",
+          "awaiting_other": "{{count}} menunggu tanggapan Anda",
+          "error_other": "{{count}} gagal",
+          "idle_other": "{{count}} tugas menggunakan",
+          "awaitingAtLeast": "{{amount}}+ menunggu tanggapan Anda",
+          "errorAtLeast": "{{amount}}+ gagal",
+          "idleAtLeast": "{{amount}}+ tugas menggunakan"
+        },
+        "status": {
+          "running": "Berjalan",
+          "awaiting": "Menunggu tanggapan Anda",
+          "error": "Gagal",
+          "idle": "Menganggur"
+        },
+        "close": "Tutup",
+        "title": "Tugas yang menggunakan {{provider}}",
+        "total_other": "Total {{count}}",
+        "menu": "Tugas yang menggunakan",
+        "activeGroup_other": "Aktif (<qty>{{count}}</qty>)",
+        "idleGroup_other": "Menganggur (<qty>{{count}}</qty>)",
+        "tip_other": "{{count}} tugas menggunakan penyedia ini. Klik untuk melihat",
+        "tipRunning_other": "{{count}} tugas menggunakan penyedia ini; {{running}} berjalan. Klik untuk melihat",
+        "allShown_other": "Semua {{count}} tugas ditampilkan",
+        "smartRouting": "Grup model",
+        "hint": "Untuk mengurangi penggunaan penyedia ini, buka tugas dan ganti modelnya. Untuk tugas bertanda “Grup model”, lebih efektif menyesuaikan perutean.",
+        "totalAtLeast": "Total {{amount}}+",
+        "activeGroupAtLeast": "Aktif (<qty>{{amount}}+</qty>)",
+        "idleGroupAtLeast": "Menganggur (<qty>{{amount}}+</qty>)",
+        "tipAtLeast": "{{amount}}+ tugas menggunakan penyedia ini. Klik untuk melihat",
+        "tipRunningAtLeast": "{{amount}}+ tugas menggunakan penyedia ini; {{running}} berjalan. Klik untuk melihat",
+        "recentShown_other": "Menampilkan {{count}} tugas yang terakhir aktif"
+      },
       "llamacpp": {
         "ownedElsewhere": "Layanan model sedang berjalan di instans Cindy lain. Unduh model atau ubah konteks di sana, atau hentikan layanannya lebih dulu.",
         "primaryPick": "Pilihan utama · coba ini dulu",

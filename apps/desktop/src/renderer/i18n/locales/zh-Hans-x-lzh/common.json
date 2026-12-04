@@ -3855,6 +3855,40 @@
       }
     },
     "providers": {
+      "tasksInUse": {
+        "count": {
+          "running_other": "{{count}} 件方行",
+          "awaiting_other": "{{count}} 件待君",
+          "error_other": "{{count}} 件有误",
+          "idle_other": "{{count}} 件差事在用",
+          "awaitingAtLeast": "{{amount}}+ 件待君",
+          "errorAtLeast": "{{amount}}+ 件有误",
+          "idleAtLeast": "{{amount}}+ 件差事在用"
+        },
+        "status": {
+          "running": "方行",
+          "awaiting": "待君处置",
+          "error": "有误",
+          "idle": "闲置"
+        },
+        "close": "阖",
+        "title": "方用 {{provider}} 之差事",
+        "total_other": "凡 {{count}} 件",
+        "menu": "在用之差事",
+        "activeGroup_other": "方动 <qty>{{count}}</qty>",
+        "idleGroup_other": "闲置 <qty>{{count}}</qty>",
+        "tip_other": "凡 {{count}} 件差事用此供方。点阅之",
+        "tipRunning_other": "凡 {{count}} 件差事用此供方，{{running}} 件方行。点阅之",
+        "allShown_other": "已悉示 {{count}} 件",
+        "smartRouting": "智能路由",
+        "hint": "欲少用此供方，启差事而易模型。标「智能路由」者由路由分配，调其路由更有效。",
+        "totalAtLeast": "凡 {{amount}}+ 件",
+        "activeGroupAtLeast": "方动 <qty>{{amount}}+</qty>",
+        "idleGroupAtLeast": "闲置 <qty>{{amount}}+</qty>",
+        "tipAtLeast": "凡 {{amount}}+ 件差事用此供方。点阅之",
+        "tipRunningAtLeast": "凡 {{amount}}+ 件差事用此供方，{{running}} 件方行。点阅之",
+        "recentShown_other": "已示近动 {{count}} 件"
+      },
       "llamacpp": {
         "ownedElsewhere": "模型服务方行于他一 Cindy 实例中。请于彼处取下模型或改上下文，或先止该实例之服务。",
         "primaryPick": "首荐 · 先试此",

@@ -3899,6 +3899,51 @@
       }
     },
     "providers": {
+      "tasksInUse": {
+        "count": {
+          "running_one": "{{count}} aktiv",
+          "running_other": "{{count}} aktiv",
+          "awaiting_one": "{{count}} wartet auf Eingabe",
+          "awaiting_other": "{{count}} warten auf Eingabe",
+          "error_one": "{{count}} fehlerhaft",
+          "error_other": "{{count}} fehlerhaft",
+          "idle_one": "{{count}} Aufgabe in Nutzung",
+          "idle_other": "{{count}} Aufgaben in Nutzung",
+          "awaitingAtLeast": "{{amount}}+ warten auf Eingabe",
+          "errorAtLeast": "{{amount}}+ fehlerhaft",
+          "idleAtLeast": "{{amount}}+ Aufgaben in Nutzung"
+        },
+        "status": {
+          "running": "Aktiv",
+          "awaiting": "Wartet auf Eingabe",
+          "error": "Fehler",
+          "idle": "Inaktiv"
+        },
+        "close": "Schließen",
+        "title": "Aufgaben mit {{provider}}",
+        "total_one": "{{count}} insgesamt",
+        "total_other": "{{count}} insgesamt",
+        "menu": "Aufgaben in Nutzung",
+        "activeGroup_one": "Aktiv (<qty>{{count}}</qty>)",
+        "activeGroup_other": "Aktiv (<qty>{{count}}</qty>)",
+        "idleGroup_one": "Inaktiv (<qty>{{count}}</qty>)",
+        "idleGroup_other": "Inaktiv (<qty>{{count}}</qty>)",
+        "tip_one": "{{count}} Aufgabe nutzt diesen Anbieter. Zum Anzeigen klicken",
+        "tip_other": "{{count}} Aufgaben nutzen diesen Anbieter. Zum Anzeigen klicken",
+        "tipRunning_one": "{{count}} Aufgabe nutzt diesen Anbieter; {{running}} aktiv. Zum Anzeigen klicken",
+        "tipRunning_other": "{{count}} Aufgaben nutzen diesen Anbieter; {{running}} aktiv. Zum Anzeigen klicken",
+        "allShown_one": "{{count}} Aufgabe angezeigt",
+        "allShown_other": "Alle {{count}} Aufgaben angezeigt",
+        "smartRouting": "Smartes Routing",
+        "hint": "Um diesen Anbieter weniger zu nutzen, öffne eine Aufgabe und wähle ein anderes Modell. Bei Aufgaben mit „Smartes Routing“ ist eine Anpassung des Routings wirksamer.",
+        "totalAtLeast": "{{amount}}+ insgesamt",
+        "activeGroupAtLeast": "Aktiv (<qty>{{amount}}+</qty>)",
+        "idleGroupAtLeast": "Inaktiv (<qty>{{amount}}+</qty>)",
+        "tipAtLeast": "{{amount}}+ Aufgaben nutzen diesen Anbieter. Zum Anzeigen klicken",
+        "tipRunningAtLeast": "{{amount}}+ Aufgaben nutzen diesen Anbieter; {{running}} aktiv. Zum Anzeigen klicken",
+        "recentShown_one": "{{count}} zuletzt aktive Aufgabe angezeigt",
+        "recentShown_other": "{{count}} zuletzt aktive Aufgaben angezeigt"
+      },
       "llamacpp": {
         "ownedElsewhere": "Der Modelldienst läuft in einer anderen Cindy-Instanz. Lade dort Modelle herunter oder ändere den Kontext, oder beende zuerst den dortigen Dienst.",
         "primaryPick": "Erste Wahl · zuerst ausprobieren",

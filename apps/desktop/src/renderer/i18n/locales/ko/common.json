@@ -3855,6 +3855,40 @@
       }
     },
     "providers": {
+      "tasksInUse": {
+        "count": {
+          "running_other": "{{count}}개 실행 중",
+          "awaiting_other": "{{count}}개 응답 대기",
+          "error_other": "{{count}}개 오류",
+          "idle_other": "{{count}}개 작업에서 사용 중",
+          "awaitingAtLeast": "{{amount}}+개 응답 대기",
+          "errorAtLeast": "{{amount}}+개 오류",
+          "idleAtLeast": "{{amount}}+개 작업에서 사용 중"
+        },
+        "status": {
+          "running": "실행 중",
+          "awaiting": "응답 대기",
+          "error": "오류",
+          "idle": "유휴"
+        },
+        "close": "닫기",
+        "title": "{{provider}} 사용 중인 작업",
+        "total_other": "총 {{count}}개",
+        "menu": "사용 중인 작업",
+        "activeGroup_other": "활성 <qty>{{count}}</qty>개",
+        "idleGroup_other": "유휴 <qty>{{count}}</qty>개",
+        "tip_other": "이 제공자를 사용하는 작업은 {{count}}개입니다. 클릭하여 보기",
+        "tipRunning_other": "이 제공자를 사용하는 작업 {{count}}개 중 {{running}}개 실행 중입니다. 클릭하여 보기",
+        "allShown_other": "전체 {{count}}개 표시됨",
+        "smartRouting": "스마트 라우팅",
+        "hint": "이 제공자의 사용을 줄이려면 작업을 열고 모델을 변경하세요. ‘스마트 라우팅’ 작업은 라우팅에서 조정하는 편이 더 효과적입니다.",
+        "totalAtLeast": "총 {{amount}}+개",
+        "activeGroupAtLeast": "활성 <qty>{{amount}}+</qty>개",
+        "idleGroupAtLeast": "유휴 <qty>{{amount}}+</qty>개",
+        "tipAtLeast": "이 제공자를 사용하는 작업은 {{amount}}+개입니다. 클릭하여 보기",
+        "tipRunningAtLeast": "이 제공자를 사용하는 작업 {{amount}}+개 중 {{running}}개 실행 중입니다. 클릭하여 보기",
+        "recentShown_other": "최근 활성 작업 {{count}}개 표시됨"
+      },
       "llamacpp": {
         "ownedElsewhere": "다른 Cindy 인스턴스에서 모델 서비스가 실행 중입니다. 해당 인스턴스에서 모델을 다운로드하거나 컨텍스트를 변경하거나, 먼저 서비스를 중지하세요.",
         "primaryPick": "우선 선택 · 먼저 사용",
