@@ -28,7 +28,12 @@ const h = vi.hoisted(() => ({
 
 vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
-  useTranslation: () => ({ t: (key: string, args?: { count?: number }) => (args?.count !== undefined ? `${key}:${args.count}` : key), i18n: { language: 'zh-CN' } }),
+  useTranslation: () => ({
+    t: (key: string, args?: { count?: number; time?: string }) => {
+      return args?.time ?? (args?.count !== undefined ? `${key}:${args.count}` : key);
+    },
+    i18n: { language: 'zh-CN' },
+  }),
 }));
 vi.mock('@/hooks/useProviders', () => ({
   useProviders: () => ({ providers: h.providers }),
@@ -78,9 +83,9 @@ vi.mock('../ModelGroupRoutePreview', async (importOriginal) => {
   };
 });
 
-import { ProviderAllocationRows, SourceRouteDetail, SourceRouteRow, useSourceOptions, WholeProviderAddRow } from '../ModelGroupsAutoRoutes';
+import { ProviderAllocationRows, SourceRouteDetail, SourceRouteRow, useSourceOptions, WholeProviderAddRow, type SourceOption } from '../ModelGroupsAutoRoutes';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { normalizeModelGroupsConfig, type ModelGroupsConfig } from '../../../../shared/modelGroups';
+import { modelGroupSourceKey, normalizeModelGroupsConfig, type ModelGroupsConfig } from '../../../../shared/modelGroups';
 import { ProviderOpenerContext } from '../ProviderLink';
 import { useModelGroups } from '@/features/model-groups/modelGroupsClient';
 
@@ -264,7 +269,7 @@ it('lists local and shared ACP plugin engines in WholeProviderAddRow and emits t
   Element.prototype.scrollIntoView ??= () => undefined;
   const onAdd = vi.fn();
   function Harness() {
-    const options = useSourceOptions();
+    const { options } = useSourceOptions();
     return <WholeProviderAddRow options={options} taken={[]} onAdd={onAdd} />;
   }
   render(<Harness />);
@@ -403,7 +408,7 @@ it('renders flattened local accounts as individual toggleable sources with flat 
     };
     const onAdd = vi.fn();
     function Harness() {
-      const options = useSourceOptions();
+      const { options } = useSourceOptions();
       return (
         <>
           <SourceRouteDetail
@@ -493,7 +498,7 @@ it('lets the user choose which models a provider route shows, following the memb
   const changes: ModelGroupsConfig[] = [];
   const save = vi.fn(async (change: (latest: ModelGroupsConfig) => ModelGroupsConfig) => { changes.push(change(config)); return true; });
   function Harness() {
-    const options = useSourceOptions();
+    const { options } = useSourceOptions();
     return (<>
       <SourceRouteRow route={route as never} config={config} options={options} onOpen={() => undefined} />
       <SourceRouteDetail route={route as never} config={config} options={options} save={save} onBack={() => undefined} />
@@ -689,9 +694,9 @@ it('shows standalone received shared plugin engines in ProviderAllocationRows an
       ownerDisplayName: '朋友',
       paused: true,
     }];
-    let capturedOptions: ReturnType<typeof useSourceOptions> = [];
+    let capturedOptions: SourceOption[] = [];
     function OptionsProbe() {
-      capturedOptions = useSourceOptions([shareDeviceId]);
+      capturedOptions = useSourceOptions([shareDeviceId]).options;
       return null;
     }
     const probe = render(<OptionsProbe />);
@@ -755,7 +760,7 @@ it('displays default priority tiers per source in automatic routes and persists 
       return true;
     });
     function Harness({ strategy = 'expiring' as const }: { strategy?: 'expiring' | 'order' }) {
-      const options = useSourceOptions();
+      const { options } = useSourceOptions();
       const base = latestConfig.sourceRoutes![0];
       const route = { ...base, strategy, sources: latestConfig.autoSources?.['auto:openai'] ?? base.sources };
       return <SourceRouteDetail route={route} config={latestConfig} options={options} save={save} onBack={() => undefined} />;
@@ -812,7 +817,7 @@ it.each([true, false])('can pin any tier and restore per-engine defaults for a m
   });
   const source = () => config.autoSources?.[routeId]?.[0] ?? config.sourceRoutes![0].sources[0];
   function Harness() {
-    const options = useSourceOptions();
+    const { options } = useSourceOptions();
     const route = { ...config.sourceRoutes![0], sources: [source()] };
     return <SourceRouteDetail route={route} config={config} options={options} save={save} onBack={() => undefined} />;
   }
@@ -844,4 +849,112 @@ it.each([true, false])('can pin any tier and restore per-engine defaults for a m
   } finally {
     h.providers = previousProviders;
   }
+});
+
+// Tier: unit. Whole-provider details must distinguish a confirmed billing hold from a missing remote catalog.
+// A switch stays on in both cases. An unread catalog is insufficient to mark a source unavailable.
+it('shows a billing hold and preserves its weight while waiting for an unknown source', () => {
+  const source = { providerId: 'openai', accountId: 'key', weight: 2 };
+  const unknown = { providerId: 'other', agentDeviceId: 'unread-device' };
+  const ready = { providerId: 'ready' };
+  const route = { id: 'auto:test', auto: true as const, name: 'Demo', strategy: 'weighted' as const, sources: [source, unknown, ready] };
+  const options: SourceOption[] = [
+    { key: modelGroupSourceKey({ providerId: 'openai' }), providerId: 'openai', label: 'Pool', usable: true,
+      pool: { providerId: 'openai', configured: true, strategy: 'order' as const, accounts: [
+        { id: 'key', paused: false, status: 'unavailable' as const, running: 0, limit: 1, weight: 1, directory: '',
+          apiKey: { connectionId: 'key-connection', checks: [{ agent: 'codex' as const, blocked: true as const,
+            result: { ok: false, code: 'QUOTA_EXCEEDED' as const } }] } },
+      ] } },
+    { key: modelGroupSourceKey(source), ...source, label: 'Demo key', usable: false },
+    { key: modelGroupSourceKey(ready), ...ready, label: 'Demo subscription', usable: true },
+  ];
+  const props = { config: { routes: [], sourceRoutes: [route] }, options, save: async () => true, onBack: () => {} };
+  const view = render(<SourceRouteDetail {...props} route={route} />);
+  expect(screen.getByText('modelGroups.settings.billingRecovery')).toBeTruthy();
+  expect(view.container.querySelector('[data-source-route-member="0"]')!.className).toContain('opacity-60');
+  const unread = view.container.querySelector('[data-source-route-member="1"]')!;
+  expect(unread.textContent).not.toContain('modelGroups.settings.temporarilyUnavailable');
+  expect(unread.querySelector('[role="switch"]')?.getAttribute('aria-checked')).toBe('true');
+  const keyRow = view.container.querySelector('[data-source-route-member="0"]')!;
+  expect(keyRow.querySelector('input')?.value).toBe('2');
+  expect(keyRow.querySelector('[role="switch"]')?.getAttribute('aria-checked')).toBe('true');
+  view.rerender(<SourceRouteDetail {...props} route={{ ...route, sources: [{ ...source, off: true }, unknown, ready] }} />);
+  expect(keyRow.querySelector('[role="switch"]')?.getAttribute('aria-checked')).toBe('false');
+  expect(keyRow.textContent).not.toContain('modelGroups.why.off');
+  expect(keyRow.textContent).not.toContain('modelGroups.settings.billingRecovery');
+  const pool = options[0]!.pool!;
+  const account = pool.accounts[0]!;
+  const rateLimited = { agent: 'codex' as const, result: { ok: false, code: 'RATE_LIMITED' as const } };
+  const invalidKey = { agent: 'pi' as const, blocked: true as const, result: { ok: false, code: 'AUTH_INVALID' as const } };
+  const changeChecks = (checks: NonNullable<typeof account.apiKey>['checks']) => {
+    const updated = { ...pool, accounts: [{ ...account, apiKey: { ...account.apiKey!, checks } }] };
+    view.rerender(<SourceRouteDetail {...props} route={route} options={[{ ...options[0]!, pool: updated }, ...options.slice(1)]} />);
+  };
+  const ordinaryText = keyRow.textContent;
+  for (const checks of [[rateLimited], [{ ...rateLimited, blocked: true as const }], [rateLimited, invalidKey]]) {
+    changeChecks(checks);
+    expect(keyRow.className).not.toContain('opacity-60');
+    expect(keyRow.textContent).toBe(ordinaryText);
+  }
+  changeChecks([invalidKey]);
+  expect(keyRow.className).toContain('opacity-60');
+  expect(screen.getByText('modelGroups.settings.invalidKey')).toBeTruthy();
+});
+
+// A saved source stays in the route after local removal. Wait for its own catalog
+// before reporting a disconnect; a remote catalog or an unread pool proves nothing.
+it('marks a removed local provider and named account once their catalogs are known', () => {
+  const route = { id: 'auto:demo', name: 'Demo', strategy: 'order' as const, sources: [
+    { providerId: 'deleted' }, { providerId: 'pool', accountId: 'gone' }, { providerId: 'remote', agentDeviceId: 'elsewhere' },
+  ] };
+  const parent = { key: modelGroupSourceKey({ providerId: 'pool' }), providerId: 'pool', label: 'Pool', usable: true };
+  const detail = (localProvidersLoaded: boolean, options: SourceOption[]) => <SourceRouteDetail route={route}
+    config={{ routes: [], sourceRoutes: [route] }} options={options} localProvidersLoaded={localProvidersLoaded}
+    save={async () => true} onBack={() => {}} />;
+  const view = render(detail(false, [parent]));
+  expect(screen.queryByText('modelGroups.settings.notConnected')).toBeNull();
+  view.rerender(detail(true, [parent]));
+  const row = (index: number) => view.container.querySelector(`[data-source-route-member="${index}"]`)!;
+  expect(row(0).textContent).toContain('modelGroups.settings.notConnected');
+  expect(row(1).textContent).not.toContain('modelGroups.settings.notConnected');
+  view.rerender(detail(true, [{ ...parent, pool: { providerId: 'pool', configured: true, strategy: 'order', accounts: [] } }]));
+  expect(row(1).textContent).toContain('modelGroups.settings.notConnected');
+  expect(row(2).textContent).not.toContain('modelGroups.settings.notConnected');
+});
+
+// Tier: unit. The combined-provider detail must show a spent subscription’s reset time and
+// restore it on a pool update, including OpenAI accounts with credits and a separate, unspent model bucket.
+it('shows the quota reset until the subscription recovers', () => {
+  const source = { providerId: 'pool', accountId: 'sub' };
+  const ready = { providerId: 'other' };
+  const route = { id: 'auto:pool', name: 'Pool', strategy: 'rotate' as const, sources: [source, ready] };
+  const reset = Math.floor(Date.now() / 1000) + 3600;
+  const time = new Date(reset * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  const renderDetail = (status: 'limited' | 'ready', credits: 'available' | 'unknown' | null = null, resetsAt: number | null = reset) => {
+    const bucket = (id: string, usedPercent: number) => ({
+      limitId: id, limitName: id, updatedAt: Date.now(), secondary: null, primary: { windowMinutes: 300, usedPercent, resetsAt },
+    });
+    const options: SourceOption[] = [
+      { key: modelGroupSourceKey({ providerId: 'pool' }), providerId: 'pool', label: 'Pool', usable: true,
+        pool: { providerId: 'pool', kind: credits ? 'openai' : 'anthropic', configured: true, strategy: 'order', accounts: [
+          { id: 'sub', status, weight: 1, limit: 1, paused: false, running: 0, directory: '',
+            usage: credits ? { codex: { buckets: { codex: bucket('codex', status === 'limited' ? 100 : 20), spark: bucket('gpt-spark', 10) }, credits: credits === 'available' ? { hasCredits: true, unlimited: false, balance: '10' } : null } }
+              : { claude: { fiveHour: { utilization: 100, resetsAt } } } },
+        ] } },
+      { key: modelGroupSourceKey(source), ...source, label: 'Subscription', usable: true },
+      { key: modelGroupSourceKey(ready), ...ready, label: 'Other', usable: true },
+    ];
+    return <SourceRouteDetail config={{ routes: [] }} route={route} options={options} save={async () => true} onBack={() => {}} />;
+  };
+  const view = render(renderDetail('limited'));
+  expect(screen.getByText(time)).toBeTruthy();
+  view.rerender(renderDetail('ready'));
+  expect(screen.queryByText(time)).toBeNull();
+  view.rerender(renderDetail('limited', 'available'));
+  expect(screen.getByText(time)).toBeTruthy();
+  view.rerender(renderDetail('limited', 'unknown'));
+  expect(screen.getByText(time)).toBeTruthy();
+  expect(screen.queryByText('modelGroups.settings.temporarilyUnavailable')).toBeNull();
+  view.rerender(renderDetail('limited', null, null));
+  expect(view.container.querySelector('[data-source-route-member="0"]')!.className).not.toContain('opacity-60');
 });

@@ -162,7 +162,7 @@ import { modernLocaleOf, type SupportedLocale } from '../../shared/locale.js';
 
 export interface HookSessionRunnerPorts {
   attachmentRoot(): string;
-  prepareBotSessionForImSend?(sessionId: string): Promise<string | null>;
+  prepareBotSessionForImSend?(sessionId: string, signal?: AbortSignal): Promise<string | null>;
   prepareNewSession?(options: Parameters<ImRuntimePorts['createSession']>[0]): Promise<void>;
   createDraft: typeof import('../maker-host/session-storage.js').desktopSessionStorage.create;
   createMessage: typeof import('../localDb/ipc/messages.js').createMessage;
@@ -1317,6 +1317,9 @@ export function createMakerHookSessionRunner(
             await ports.setSessionSourceInDb(req.sessionId, createOnlySessionSource);
           }
           assertAccount?.();
+          if (resolved?.modelGroupStart && accountStillCurrent()) {
+            getModelGroupStartBridge()?.attach(req.sessionId, resolved.modelGroupStart);
+          }
           await recordNewTaskDefaultRoute(req.sessionId);
           assertAccount?.();
           await ports.touchUserSendInDb(req.sessionId).catch((err) => {
@@ -1370,6 +1373,13 @@ export function createMakerHookSessionRunner(
               createOpts.model = admitted.model;
               if (admitted.providerId !== null) createOpts.providerId = admitted.providerId;
               if (admitted.effort !== undefined) createOpts.effort = admitted.effort || undefined;
+              // 须在 startSession 前按 req.sessionId 绑定智能路由（与引擎类型无关，含 acp）：
+              // 1) 让 withPluginEngineAccounts / withSubscriptionAccounts 在首轮启动时读到展开账号槽位；
+              // 2) 避免被下方仅面向内置 session-provider-store 的 `agentKind !== 'acp'` 守卫跳过，
+              //    导致首轮 ACP 撞配额时查不到路由绑定而无法换源。
+              if (resolved?.modelGroupStart && accountStillCurrent()) {
+                getModelGroupStartBridge()?.attach(req.sessionId, resolved.modelGroupStart);
+              }
               return startSession({
                 ...createOpts,
                 model: admitted.model,
@@ -1436,9 +1446,6 @@ export function createMakerHookSessionRunner(
         if (req.isNew) {
           if (sessionProviderId && accountStillCurrent()) {
             setSessionProvider(session.id, sessionProviderId);
-          }
-          if (resolved?.modelGroupStart && accountStillCurrent()) {
-            getModelGroupStartBridge()?.attach(session.id, resolved.modelGroupStart);
           }
         } else {
           hydrateSessionProvider(session.id, rowProviderId);
@@ -2422,12 +2429,16 @@ export function createMakerHookSessionRunner(
           let releaseRetryLock = (): void => {};
           let retryTurnChangeSetStarted = false;
           try {
+            const directSendLockOptions = {
+              ...(hasImages ? { hasImages: true } : {}),
+              ...(recovery.action === 'retry-same-source' ? { skipPrepareUnhealthySession: true } : {}),
+            };
             releaseRetryLock = await readImRuntimePorts().sessionControl.acquirePendingAgentSwitchForDirectSend(
               req.sessionId,
               undefined,
               undefined,
               undefined,
-              hasImages ? { hasImages: true } : undefined,
+              Object.keys(directSendLockOptions).length > 0 ? directSendLockOptions : undefined,
             );
               let retryHandoff: string | undefined;
               const retryOption = !useContinuationPrompt
@@ -2436,8 +2447,18 @@ export function createMakerHookSessionRunner(
                     onHandoff: (_full: string, forRetry: string) => { retryHandoff = forRetry; },
                   }
                 : undefined;
-              const needsRouteRefresh = recovery.action === 'switch-model-group'
-                || await readImRuntimePorts().sessionControl.prepareUnhealthySessionForSend(req.sessionId, retryOption);
+              const preparedUnhealthy = recovery.action === 'retry-same-source'
+                ? await readImRuntimePorts().sessionControl.prepareUnhealthySessionForSend(req.sessionId, retryOption)
+                : false;
+              if (recovery.action === 'retry-same-source' && recovery.requireAccountSwitch && !preparedUnhealthy) {
+                log.warn(
+                  `hook account-switch retry aborted: replacement account no longer available (session=${session.id.slice(-8)})`,
+                );
+                releaseRetryLock();
+                releaseRetryLock = (): void => {};
+                return await failTerminally();
+              }
+              const needsRouteRefresh = recovery.action === 'switch-model-group' || preparedUnhealthy;
               if (needsRouteRefresh) {
                 createOpts.resumeSessionId = undefined;
                 const recovered = await getSessionRowSnapshotStrict(req.sessionId);
@@ -2482,7 +2503,7 @@ export function createMakerHookSessionRunner(
                   if (runtimeOverride.model || recovered.effort !== undefined) {
                     setSessionEffort(req.sessionId, nextEffort);
                   }
-                  if (recovery.action === 'switch-model-group') {
+                  if (recovery.action === 'switch-model-group' || preparedUnhealthy) {
                     setSessionProvider(req.sessionId, nextProviderId);
                   }
                 }
@@ -2495,7 +2516,7 @@ export function createMakerHookSessionRunner(
               }
               session = await startSession(createOpts);
               if (session.agentKind !== 'acp') {
-                if (recovery.action === 'switch-model-group') {
+                if (recovery.action === 'switch-model-group' || preparedUnhealthy) {
                   setSessionProvider(session.id, sessionProviderId);
                 } else {
                   hydrateSessionProvider(session.id, sessionProviderId);
@@ -2711,7 +2732,7 @@ export function createMakerHookSessionRunner(
     async run(req) {
       if (req.isNew) return runner.run(req);
       if (req.companionBotId) {
-        const blocked = await ports.prepareBotSessionForImSend?.(req.sessionId);
+        const blocked = await ports.prepareBotSessionForImSend?.(req.sessionId, req.cancelSignal);
         if (blocked) return { status: 'error' as const, finalText: '', errorMessage: blocked, durationMs: 0 };
       }
       // 切换可能重建引擎，必须先应用选择，再读 meta、建会话和挂观察器。

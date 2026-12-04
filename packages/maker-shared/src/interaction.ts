@@ -1,4 +1,5 @@
 import { formatCommandArguments } from './commandDisplay.js';
+import { findInlineCodeRanges } from './mathMarkdown.js';
 import { presentationText, type PresentationLocalizer } from './presentationLocalization.js';
 export { splitQuestionReferences } from './questionReferences.js';
 
@@ -27,6 +28,73 @@ export interface AskQuestionOption {
   label: string;
   description?: string;
   preview?: string;
+  recommended?: boolean;
+}
+
+const recommendationWord = /recommended|推荐|推薦/i;
+const recommendationPrefix = /^(?:\s*(?:recommended|推荐|推薦)\s*(?:[:：—–]|-[ \t]))+\s*/i;
+const recommendationSuffix = /(?:[ \t]-[ \t]+|[–—·]\s*)(?:recommended|推荐|推薦)\s*$/i;
+const recommendationBrackets: Record<string, string> = { '(': ')', '（': '）', '[': ']', '【': '】', '{': '}' };
+// A bare tag ends at its closing bracket. For a reason, remove just the word and
+// its separator so nested punctuation, code and the original explanation survive.
+const bracketedRecommendation = /([ \t]?)([([（【{])\s*(?:recommended|推荐|推薦)\s*(?:([)\]）】}])([ \t]?)|[,，、:：—–-][ \t]*)/gi;
+
+/** Only paired brackets in prose can enclose a tag; a closing bracket inside code doesn't count. */
+function optionBracketPairs(label: string): Set<number> {
+  const pairs = new Set<number>();
+  const stack: number[] = [];
+  const codeRanges = findInlineCodeRanges(label);
+  let rangeIndex = 0;
+  for (const match of label.matchAll(/[()[\]{}（）【】]/g)) {
+    const bracket = match[0];
+    const index = match.index;
+    while (rangeIndex < codeRanges.length && codeRanges[rangeIndex][1] <= index) rangeIndex++;
+    if (codeRanges[rangeIndex]?.[0] <= index) continue;
+    if (recommendationBrackets[bracket]) {
+      stack.push(index);
+    } else {
+      const open = stack.at(-1);
+      if (open !== undefined && recommendationBrackets[label[open]] === bracket) {
+        pairs.add(open);
+        stack.pop();
+      }
+    }
+  }
+  return pairs;
+}
+
+/** Display projection only. Selection, drafts and answers use the original option.label. */
+export function parseRecommendedOptionLabel(label: string, explicitRecommended = false) {
+  if (!recommendationWord.test(label)) return { displayLabel: label, recommended: explicitRecommended === true };
+
+  const pairs = optionBracketPairs(label);
+  const stripped = label.replace(bracketedRecommendation, (
+    match, left: string, open: string, close: string | undefined, right: string | undefined, offset: number,
+  ) => {
+    if (!pairs.has(offset + left.length) || (close && close !== recommendationBrackets[open])) return match;
+    if (!close) return left + open;
+    const before = label[offset - 1] ?? '';
+    const after = label[offset + match.length] ?? '';
+    if (!before || !after || /^[：:，,.。;；!?！？)）]/.test(after)) return '';
+    const joinsWords = /[a-z0-9]/i.test(before) && /[a-z0-9]/i.test(after);
+    return left || right || joinsWords ? ' ' : '';
+  });
+  const cleaned = stripped.replace(recommendationPrefix, '').replace(recommendationSuffix, '');
+  const detected = cleaned !== label;
+  return { displayLabel: detected ? cleaned.trim() || label : label, recommended: detected || explicitRecommended === true };
+}
+
+/** Only a byte-for-byte match with an offered choice can mark an answer as recommended. */
+export function presentAskAnswerItem(answer: string, options: readonly AskQuestionOption[]) {
+  const option = options.find(({ label }) => label === answer);
+  return option ? parseRecommendedOptionLabel(option.label, option.recommended) : { displayLabel: answer, recommended: false };
+}
+
+/** Prefer a spoken raw label, then its display alias. Callers handle ambiguous aliases explicitly. */
+export function matchSpokenAskOptionIndices(value: string, labels: readonly string[], normalize: (label: string) => string): number[] {
+  const exact = labels.flatMap((label, index) => normalize(label) === value ? [index] : []);
+  return exact.length ? exact : labels.flatMap((label, index) =>
+    normalize(parseRecommendedOptionLabel(label).displayLabel) === value ? [index] : []);
 }
 
 export interface AskQuestionResponder {
@@ -112,8 +180,12 @@ export function isAnsweredAsyncQuestionClientId(clientId: unknown): boolean {
 function asyncQuestionReplies(questions: readonly AskQuestion[], answers: Record<string, string>) {
   return questions.flatMap((q) => {
     const answer = answers[answerKey(q)] ?? answers[q.question] ?? (q.header ? answers[q.header] : undefined);
-    return typeof answer === 'string' && answer.trim()
-      ? [{ ...(q.id ? { questionItemId: q.id } : {}), question: q.question, answer: answer.trim() }] : [];
+    if (typeof answer !== 'string' || !answer.trim()) return [];
+    return [{
+      ...(q.id ? { questionItemId: q.id } : {}),
+      question: q.question,
+      answer: q.options?.some(({ label }) => label === answer) ? answer : answer.trim(),
+    }];
   });
 }
 
@@ -154,18 +226,49 @@ export function formatAsyncQuestionReplyDisplay(
   return readableQuestionReplies(resolvedReplies);
 }
 
+/**
+ * Parse a Cindy-wrapped async question reply back to its exact display text and whether
+ * any reply carried user-authored answer text (as opposed to a pure-image quote of only
+ * the agent's question). Returns null when `text` is not a recognized Cindy reply wrapper.
+ */
+export function parseAsyncQuestionReplyWireText(
+  text: string,
+): { displayText: string; hasAuthoredAnswer: boolean; isNativeFormat: boolean } | null {
+  const hasLateContext = text.endsWith(LATE_ANSWER_CONTEXT);
+  const body = hasLateContext ? text.slice(0, -LATE_ANSWER_CONTEXT.length) : text;
+  if (body.startsWith(NATIVE_REPLY_OPEN) && body.endsWith(NATIVE_REPLY_CLOSE)) {
+    try {
+      const replies: unknown = JSON.parse(body.slice(NATIVE_REPLY_OPEN.length, -NATIVE_REPLY_CLOSE.length));
+      if (
+        Array.isArray(replies) &&
+        replies.length > 0 &&
+        replies.every(
+          (reply): reply is { question: string; answer: string } =>
+            isRecord(reply) && typeof reply.question === 'string' && typeof reply.answer === 'string',
+        )
+      ) {
+        return {
+          displayText: readableQuestionReplies(replies),
+          hasAuthoredAnswer: replies.some((reply) => reply.answer.trim().length > 0),
+          isNativeFormat: true,
+        };
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+  if (!hasLateContext || !body) return null;
+  // Non-native late reply: `> question\n\nanswer`, or `> question` for pure-image attachment.
+  const hasAuthoredAnswer = body.split('\n').some((line) => line.length > 0 && !line.startsWith('> '));
+  return { displayText: body, hasAuthoredAnswer, isNativeFormat: false };
+}
+
 /** Rows saved before the display text existed hold the model's copy; read them back as question and answer. */
 export function asyncQuestionReplyDisplayText(text: string): string {
-  const body = text.endsWith(LATE_ANSWER_CONTEXT) ? text.slice(0, -LATE_ANSWER_CONTEXT.length) : text;
-  if (!body.startsWith(NATIVE_REPLY_OPEN) || !body.endsWith(NATIVE_REPLY_CLOSE)) return body;
-  try {
-    const replies: unknown = JSON.parse(body.slice(NATIVE_REPLY_OPEN.length, -NATIVE_REPLY_CLOSE.length));
-    if (Array.isArray(replies) && replies.length && replies.every((reply): reply is { question: string; answer: string } =>
-      isRecord(reply) && typeof reply.question === 'string' && typeof reply.answer === 'string')) {
-      return readableQuestionReplies(replies);
-    }
-  } catch { /* Not the native reply format: show the text as written. */ }
-  return body;
+  const parsed = parseAsyncQuestionReplyWireText(text);
+  if (parsed) return parsed.displayText;
+  return text.endsWith(LATE_ANSWER_CONTEXT) ? text.slice(0, -LATE_ANSWER_CONTEXT.length) : text;
 }
 
 /** Keep selected choices and typed text editable when an obsolete card becomes a supplement. */
@@ -1313,8 +1416,8 @@ export function normalizeAskQuestions(value: unknown): AskQuestion[] {
     const options = Array.isArray(item.options)
       ? item.options.flatMap((option) => {
         if (!isRecord(option)) return [];
-        const label = answerConstraints?.choices && typeof option.label === 'string' ? option.label : readString(option.label);
-        if (!label) return [];
+        const label = option.label;
+        if (typeof label !== 'string' || !label || (!answerConstraints?.choices && !label.trim())) return [];
         const description = readString(option.description);
         const preview = typeof option.preview === 'string' && option.preview.trim().length > 0
           ? option.preview
@@ -1323,6 +1426,7 @@ export function normalizeAskQuestions(value: unknown): AskQuestion[] {
           label,
           ...(description ? { description } : {}),
           ...(preview ? { preview } : {}),
+          ...(option.recommended === true ? { recommended: true } : {}),
         }];
       })
       : undefined;
@@ -1463,18 +1567,25 @@ export function buildAskUserQuestionDecision(
   };
 }
 
-export function parseAskAnswerItems(answer: string): string[] {
+export function parseAskAnswerItems(answer: string, question?: AskQuestion): string[] {
   const trimmed = answer.trim();
   if (!trimmed) return [];
   try {
     const parsed: unknown = JSON.parse(trimmed);
     if (Array.isArray(parsed)) {
-      return parsed.map((it) => String(it).trim()).filter((s) => s !== '');
+      const options = question?.options;
+      if (!question?.multiSelect && options?.length) {
+        // A single choice (or a typed answer) can itself be JSON. Only the
+        // structured [selected option, additional text] form represents two items.
+        const offered = (value: unknown) => options.some(({ label }) => label === value);
+        if (offered(answer) || parsed.length !== 2 || !offered(parsed[0])) return [answer];
+      }
+      return parsed.map(String).filter((s) => s.trim() !== '');
     }
   } catch {
     // Plain single-select label or custom answer string.
   }
-  return [trimmed];
+  return [answer];
 }
 
 /**
@@ -1517,7 +1628,7 @@ export function classifyAskUserCard(input: {
         : (questions.length === 1 && input.questions?.length !== 1 && typeof input.legacyReply === 'string'
           ? input.legacyReply
           : undefined);
-    const answerItems = typeof raw === 'string' ? parseAskAnswerItems(raw) : [];
+    const answerItems = typeof raw === 'string' ? parseAskAnswerItems(raw, question) : [];
 
     let status: AskQuestionItemStatus;
     if (answerItems.length > 0) {

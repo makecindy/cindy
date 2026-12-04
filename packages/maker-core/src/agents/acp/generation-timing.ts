@@ -91,6 +91,7 @@ export class AcpGenerationTiming {
   private stepPairedByContinuation = false;
   private currentStepUnstreamed = false;
   private unpairedSteps = 0;
+  private observedSteps = 0;
   private lastToolBoundaryAt: number | null = null;
   private lastToolStepPaired = false;
   private interactionContinuedToolBatch = false;
@@ -151,6 +152,7 @@ export class AcpGenerationTiming {
     this.stepPairedByContinuation = false;
     this.currentStepUnstreamed = false;
     this.unpairedSteps = 0;
+    this.observedSteps = 0;
     this.lastToolBoundaryAt = null;
     this.lastToolStepPaired = false;
     this.interactionContinuedToolBatch = false;
@@ -418,6 +420,7 @@ export class AcpGenerationTiming {
     }
 
     const finalOutput = usage?.outputTokens;
+    let settledFinalStep = false;
     if (finalOutput !== undefined && finalOutput > this.settledRequestOutput && !hadUnpaired) {
       const stepThought = this.resolveFinalThoughtTokens(thoughtTokens);
       const requestWallMs = this.unsettledActiveWallMs
@@ -426,10 +429,26 @@ export class AcpGenerationTiming {
       this.unsettledActiveWallMs = 0;
       this.settledRequestOutput = finalOutput;
       this.reportedOutputTokens = finalOutput;
+      settledFinalStep = true;
     } else if (this.settledRequestCount > 0 && this.stepStreamed) {
       this.meter.finishUnreportedRequest(now);
     }
     this.meter.stop(hadUnpaired ? undefined : finalOutput, now);
+    // Preserve provider-reported whole-turn thoughtTokens when intermediate steps lacked
+    // per-request thought splits (e.g. Antigravity requestUsage or unpaired tool steps),
+    // without fabricating per-request strokes on `marks`.
+    const coveredByPerRequestThought = thoughtTokens !== undefined && (
+      (settledFinalStep && (this.settledRequestCount === 0 || this.allSettledRequestsReportedThought))
+      || (!hadUnpaired && this.settledRequestCount > 0 && this.allSettledRequestsReportedThought
+        && finalOutput !== undefined && finalOutput <= this.settledRequestOutput)
+    );
+    if (thoughtTokens !== undefined && finalOutput !== undefined && finalOutput > 0 && !coveredByPerRequestThought) {
+      const fallbackRequests = Math.max(
+        1,
+        this.observedSteps + (this.stepStreamed || this.currentStepUnstreamed ? 1 : 0),
+      );
+      this.meter.setTurnThinkingSummary(thoughtTokens, finalOutput, fallbackRequests);
+    }
 
     const finalSnapshot = this.meter.snapshot(now);
     const trace = this.meter.trace();
@@ -501,6 +520,9 @@ export class AcpGenerationTiming {
 
   private closeToolPauseBoundary(now: number, allowContinuation: boolean): void {
     const wasUnpaired = this.currentStepIsUnpaired();
+    if (!this.stepPairedByContinuation) {
+      this.observedSteps += 1;
+    }
     if (wasUnpaired) {
       this.unpairedSteps += 1;
       this.lastUnpairedStep = {

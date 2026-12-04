@@ -1,30 +1,12 @@
 import { createHmac } from 'node:crypto';
 import { BUNDLED_CATALOG, PROVIDER_MODEL_CATALOG, type Catalog } from '@cindy/model-providers';
 import type { DbClient } from '../localDb/client/DbClient.js';
+import { BYOK_PREFIX, LAST_RESORT_TIER, modelCandidates } from '../../shared/usageModelIdentity.js';
+import { decodeAcpLedgerModel, MODEL_FAMILY_RE, normalizeHarness, PLUGIN_SOURCE_RE } from './dimensions.js';
 
 export type Counts = [number, number, number, number];
-export type Harness = 'claude-code' | 'codex' | 'pi' | 'auxiliary' | 'unknown';
-export type ModelFamily =
-  | 'anthropic'
-  | 'openai'
-  | 'google'
-  | 'deepseek'
-  | 'xai'
-  | 'qwen'
-  | 'glm'
-  | 'minimax'
-  | 'kimi'
-  | 'seed'
-  | 'hunyuan'
-  | 'mimo'
-  | 'meta'
-  | 'nvidia'
-  | 'cindy'
-  | 'mixed'
-  | 'other'
-  | 'unknown';
-const KNOWN_HARNESSES = new Set<string>(['claude-code', 'codex', 'pi', 'auxiliary']);
-export const KNOWN_MODEL_FAMILIES = new Set<string>([
+export type ModelFamily = string;
+const KNOWN_MODEL_FAMILIES = new Set([
   'anthropic',
   'openai',
   'google',
@@ -39,16 +21,21 @@ export const KNOWN_MODEL_FAMILIES = new Set<string>([
   'mimo',
   'meta',
   'nvidia',
-  'cindy',
-  'mixed',
-  'other',
-  'unknown',
+  'mistral', 'amazon', 'cohere', 'stepfun', 'baichuan', 'yi', 'perplexity',
+  'microsoft', 'ibm', 'poolside', 'iflytek',
 ]);
-export function normalizeHarness(raw?: string | null): Harness {
-  return raw && KNOWN_HARNESSES.has(raw) ? (raw as Harness) : 'unknown';
-}
-export function normalizeModelFamily(raw?: string | null): ModelFamily {
-  return raw && KNOWN_MODEL_FAMILIES.has(raw) ? (raw as ModelFamily) : 'unknown';
+const FAMILY_ALIASES: Readonly<Record<string, string>> = {
+  claude: 'anthropic', 'anthropic-claude': 'anthropic',
+  gpt: 'openai', codex: 'openai', chatgpt: 'openai',
+  gemini: 'google', 'x-ai': 'xai', 'x-ai-grok': 'xai', grok: 'xai',
+  'deepseek-ai': 'deepseek', alibaba: 'qwen', 'z-ai': 'glm', zhipu: 'glm', 'zai-org': 'glm',
+  moonshotai: 'kimi', moonshot: 'kimi', bytedance: 'seed', 'bytedance-seed': 'seed',
+  tencent: 'hunyuan', xiaomi: 'mimo', xiaomimimo: 'mimo', 'meta-llama': 'meta',
+  mistralai: 'mistral', '01-ai': 'yi',
+};
+function canonicalFamily(raw?: string): string | undefined {
+  const key = raw?.trim().toLowerCase();
+  if (key && MODEL_FAMILY_RE.test(key)) return Object.hasOwn(FAMILY_ALIASES, key) ? FAMILY_ALIASES[key] : key;
 }
 interface LedgerRow {
   day: string;
@@ -74,7 +61,7 @@ export interface Contribution {
   source: string;
   billing: string;
   model: string;
-  harness: Harness;
+  harness: string;
   modelFamily: ModelFamily;
   counts: Counts;
 }
@@ -135,18 +122,18 @@ const BUILTIN_PUBLIC_MODELS = [
   'voyage/voyage-context-4',
 ] as const;
 
-const VENDOR_ID_PREFIX =
-  /^(?:chatgpt|codex|x-ai|x-ai-grok|xai|anthropic-claude|anthropic|openai|google|deepseek-ai|deepseek|z-ai|zhipu|zai-org|moonshotai|moonshot|minimax|qwen|alibaba|bytedance-seed|bytedance|tencent|xiaomimimo|xiaomi|meta-llama|meta|nvidia)\//i;
-
-const TRAILING_VERSION_OR_TIER = /(?:-(?:20\d{6}|\d{4})|:(?:free|thinking|fast|beta|batch|auto))$/i;
-
 interface PublicCatalogIndex {
   sources: Set<string>;
   models: Map<string, string>;
   modelsLower: Map<string, string>;
+  exactRoutes: Map<string, string>;
+  registeredModels: Map<string, string>;
+  families: Map<string, string | null>;
+  publicFamilies: Set<string>;
 }
 
-function addCatalogToIndex(catalog: Catalog, sources: Set<string>, models: Map<string, string>) {
+function addCatalogToIndex(catalog: Catalog, index: PublicCatalogIndex) {
+  const { sources, models, exactRoutes, registeredModels, families, publicFamilies } = index;
   for (const preset of catalog.presets ?? []) sources.add('preset:' + preset.id);
   for (const provider of catalog.providers ?? []) {
     for (const entries of Object.values(provider.models ?? {})) {
@@ -167,8 +154,35 @@ function addCatalogToIndex(catalog: Catalog, sources: Set<string>, models: Map<s
     }
   }
   const registry = catalog.modelRegistry;
+  const baseFamilies = new Map<string, string>();
+  const groupFamilies = new Map<string, string | null>();
+  const baseAliases = new Map<string, string | null>();
+  function associate(target: Map<string, string | null>, key: string, family: string) {
+    const lower = key.toLowerCase();
+    target.set(lower, target.has(lower) && target.get(lower) !== family ? null : family);
+  }
+  for (const base of registry?.baseModels ?? []) {
+    for (const alias of [base.id, ...(base.aliases ?? []), base.id.split('/').at(-1)!]) {
+      associate(baseAliases, alias, base.id);
+    }
+    const prefix = base.id.includes('/') ? canonicalFamily(base.id.split('/')[0]) : undefined;
+    if (!prefix) continue;
+    baseFamilies.set(base.id.toLowerCase(), prefix);
+    publicFamilies.add(prefix);
+    if (base.defaults.group) associate(groupFamilies, base.defaults.group, prefix);
+  }
+  for (const base of registry?.baseModels ?? []) {
+    const group = canonicalFamily(base.defaults.group);
+    const groupFamily = group ? groupFamilies.get(base.defaults.group!.trim().toLowerCase()) : undefined;
+    const family = baseFamilies.get(base.id.toLowerCase()) ??
+      (groupFamily === undefined && group && KNOWN_MODEL_FAMILIES.has(group) ? group : groupFamily);
+    if (!family) continue;
+    baseFamilies.set(base.id.toLowerCase(), family);
+    for (const alias of [base.id, ...(base.aliases ?? [])]) associate(families, alias, family);
+  }
   const routeAliases = new Map<string, string>();
   for (const m of registry?.models ?? []) {
+    const family = m.modelRef ? baseFamilies.get(m.modelRef.toLowerCase()) : undefined;
     for (const alias of [
       m.id,
       m.id.split('/').slice(1).join('/'),
@@ -177,15 +191,17 @@ function addCatalogToIndex(catalog: Catalog, sources: Set<string>, models: Map<s
       if (!alias) continue;
       const prior = routeAliases.get(alias);
       routeAliases.set(alias, prior && prior !== m.id ? alias : m.id);
+      if (family) associate(families, alias, family);
     }
   }
-  for (const [alias, id] of routeAliases) models.set(alias, id);
-  for (const m of registry?.baseModels ?? []) {
-    for (const alias of [m.id, ...(m.aliases ?? [])]) models.set(alias, m.id);
+  for (const [alias, id] of routeAliases) {
+    exactRoutes.set(alias, id);
+    registeredModels.set(alias.toLowerCase(), id);
   }
+  for (const [alias, id] of baseAliases) if (id) registeredModels.set(alias, id);
   for (const m of registry?.localModels?.models ?? []) {
     for (const variant of m.variants ?? [])
-      if (variant.libraryName) models.set(variant.libraryName, m.id);
+      if (variant.libraryName) registeredModels.set(variant.libraryName.toLowerCase(), m.id);
   }
 }
 
@@ -193,8 +209,16 @@ const catalogIndexCache = new WeakMap<Catalog, PublicCatalogIndex>();
 function getPublicIndex(officialCatalog: Catalog = BUNDLED_CATALOG): PublicCatalogIndex {
   const cached = catalogIndexCache.get(officialCatalog);
   if (cached) return cached;
-  const sources = new Set(['xd', 'openai', 'anthropic', 'xai']);
-  const models = new Map<string, string>();
+  const index: PublicCatalogIndex = {
+    sources: new Set(['xd', 'openai', 'anthropic', 'xai']),
+    models: new Map(),
+    modelsLower: new Map(),
+    exactRoutes: new Map(),
+    registeredModels: new Map(),
+    families: new Map(),
+    publicFamilies: new Set(KNOWN_MODEL_FAMILIES),
+  };
+  const { models } = index;
   for (const [provider, entries] of Object.entries(PROVIDER_MODEL_CATALOG.providers)) {
     for (const m of entries) {
       models.set(m.id, m.id);
@@ -202,44 +226,45 @@ function getPublicIndex(officialCatalog: Catalog = BUNDLED_CATALOG): PublicCatal
     }
   }
   for (const id of BUILTIN_PUBLIC_MODELS) models.set(id, id);
-  addCatalogToIndex(BUNDLED_CATALOG, sources, models);
+  addCatalogToIndex(BUNDLED_CATALOG, index);
   if (officialCatalog !== BUNDLED_CATALOG) {
-    addCatalogToIndex(officialCatalog, sources, models);
+    addCatalogToIndex(officialCatalog, index);
   }
-  const modelsLower = new Map<string, string>();
-  for (const [key, canonical] of models) {
-    const lower = key.toLowerCase();
-    if (!modelsLower.has(lower)) modelsLower.set(lower, canonical);
+  for (const [alias, model] of models) {
+    const lower = alias.toLowerCase();
+    if (!index.modelsLower.has(lower)) index.modelsLower.set(lower, model);
   }
-  const index = { sources, models, modelsLower };
   catalogIndexCache.set(officialCatalog, index);
   return index;
 }
 
+function matchPublicCatalog(index: PublicCatalogIndex, candidates: Iterable<string>): string | undefined {
+  let listed: string | undefined;
+  for (const candidate of candidates) {
+    const key = candidate.toLowerCase();
+    const exactListed = index.models.get(candidate);
+    const preserveListedSpelling = candidate !== key && exactListed && !index.exactRoutes.has(candidate);
+    const registered = preserveListedSpelling ? undefined : index.registeredModels.get(key);
+    if (registered) return registered;
+    listed ??= exactListed ?? index.modelsLower.get(key);
+  }
+  return listed;
+}
+
 export function publicModel(raw: string, officialCatalog: Catalog = BUNDLED_CATALOG): string {
-  if (!raw || raw === 'unknown') return 'unknown';
-  // Organization BYOK aliases must never be unwrapped into public model IDs.
-  if (/^byok-[^/]+\//i.test(raw)) return 'other';
+  raw = raw.trim();
+  if (!raw || raw.toLowerCase() === 'unknown') return 'unknown';
+  if (BYOK_PREFIX.test(raw)) return 'byok';
   const index = getPublicIndex(officialCatalog);
-  const bare = raw.replace(/\[\d+[km]\]$/i, '');
-  const candidates: string[] = [bare];
-  const normalizedXai = bare.replace(/^x-ai\//i, 'xai/');
-  if (normalizedXai !== bare) candidates.push(normalizedXai);
-  const stripped = bare.replace(VENDOR_ID_PREFIX, '');
-  if (stripped !== bare) candidates.push(stripped);
-  for (const cand of [...candidates]) {
-    const withoutDateOrTier = cand.replace(TRAILING_VERSION_OR_TIER, '');
-    if (withoutDateOrTier !== cand) candidates.push(withoutDateOrTier);
-  }
-  for (const cand of candidates) {
-    const exact = index.models.get(cand);
-    if (exact) return exact;
-  }
-  for (const cand of candidates) {
-    const ci = index.modelsLower.get(cand.toLowerCase());
-    if (ci) return ci;
-  }
-  return 'other';
+  // Resolve directory entries and equivalent route aliases before stripping edition suffixes.
+  const exact = matchPublicCatalog(index, modelCandidates([raw], 'aliases'));
+  if (exact) return exact;
+  const candidates = [...modelCandidates([raw])];
+  const variant = matchPublicCatalog(index, candidates);
+  if (variant) return variant;
+  const fallback = candidates.map(candidate => candidate.replace(LAST_RESORT_TIER, ''))
+    .filter((candidate, position) => candidate !== candidates[position]);
+  return matchPublicCatalog(index, modelCandidates(fallback)) ?? 'other';
 }
 
 export function inferPublicModelFamily(rawModel: string): ModelFamily {
@@ -249,7 +274,9 @@ export function inferPublicModelFamily(rawModel: string): ModelFamily {
   if (trimmed === 'auto' || trimmed.startsWith('cindy/')) return 'cindy';
   // Strip org BYOK namespace prefix before local stem inspection so an org slug
   // can never falsely match a public family. Only the closed enum ever leaves the device.
-  const raw = trimmed.replace(/^byok-[^/]+\//, '');
+  const raw = trimmed.replace(BYOK_PREFIX, '');
+  const prefix = canonicalFamily(raw.split(/[/.]/)[0]);
+  if (prefix && KNOWN_MODEL_FAMILIES.has(prefix) && /[/.]/.test(raw)) return prefix;
   if (
     raw.startsWith('anthropic/') ||
     raw.startsWith('anthropic-claude/') ||
@@ -364,6 +391,8 @@ export function resolveModelFamily(
   rawModel: string,
   publicModelId: string,
   magpieOwners?: readonly string[],
+  officialCatalog: Catalog = BUNDLED_CATALOG,
+  group?: string,
 ): ModelFamily {
   if (publicModelId === 'unknown') return 'unknown';
   if (publicModelId === 'auto') return 'cindy';
@@ -377,8 +406,20 @@ export function resolveModelFamily(
     if (families.size > 1) return 'mixed';
     if (families.size === 1) return [...families][0]!;
   }
-  if (publicModelId !== 'other') return inferPublicModelFamily(publicModelId);
-  return inferPublicModelFamily(rawModel);
+  if (publicModelId.startsWith('cindy/')) return 'cindy';
+  const index = getPublicIndex(officialCatalog);
+  const unwrapped = rawModel.trim().replace(BYOK_PREFIX, '');
+  const lookup = publicModelId === 'other' || publicModelId === 'byok' ? unwrapped : publicModelId;
+  const knownFamily = index.families.get(lookup.toLowerCase()) ??
+    index.families.get(publicModel(unwrapped, officialCatalog).toLowerCase());
+  if (knownFamily) return knownFamily;
+  const hint = publicModelFamilyHint(group, officialCatalog);
+  return hint ?? inferPublicModelFamily(lookup);
+}
+
+export function publicModelFamilyHint(group: string | undefined, officialCatalog: Catalog): string | undefined {
+  const hint = canonicalFamily(group);
+  if (hint && getPublicIndex(officialCatalog).publicFamilies.has(hint)) return hint;
 }
 
 function digest(secret: string, parts: string[]) {
@@ -420,7 +461,8 @@ export function contribution(
     return null;
   const officialCatalog = opts?.officialCatalog ?? BUNDLED_CATALOG;
   const index = getPublicIndex(officialCatalog);
-  const model = publicModel(row.model, officialCatalog);
+  const decoded = decodeAcpLedgerModel(row.model, row.harness);
+  const model = publicModel(decoded.model, officialCatalog);
   const magpieOwners =
     row.provider === 'preset:magpie'
       ? opts?.magpieHints?.get(row.model.trim().toLowerCase())
@@ -429,7 +471,7 @@ export function contribution(
     day: row.day,
     reporter: digest(grant.secret, ['reporter', row.day]),
     cell,
-    source: index.sources.has(row.provider)
+    source: index.sources.has(row.provider) || PLUGIN_SOURCE_RE.test(row.provider)
       ? row.provider
       : row.provider === 'unknown'
         ? 'unknown'
@@ -439,7 +481,7 @@ export function contribution(
       : 'unknown',
     model,
     harness: normalizeHarness(row.harness),
-    modelFamily: resolveModelFamily(row.model, model, magpieOwners),
+    modelFamily: resolveModelFamily(decoded.model, model, magpieOwners, officialCatalog, decoded.family),
     counts: delta,
   };
 }

@@ -44,6 +44,7 @@ export function VoiceCallTranscript({
   unsent = '',
   questionDraft = '',
   transcript = '',
+  assistantLabel,
   onOpenTask,
 }: {
   record?: VoiceCallRecord;
@@ -51,6 +52,7 @@ export function VoiceCallTranscript({
   unsent?: string;
   questionDraft?: string;
   transcript?: string;
+  assistantLabel?: string;
   onOpenTask?(clientId: string): void;
 }) {
   const { t } = useTranslation();
@@ -94,7 +96,9 @@ export function VoiceCallTranscript({
           return (
             <div key={turn.id} className="voice-call-turn" data-role={turn.role}>
               <p className="sr-only">
-                {t(turn.role === 'user' ? 'bots.voiceMode.you' : 'bots.voiceMode.companion')}
+                {turn.role === 'user'
+                  ? t('bots.voiceMode.you')
+                  : assistantLabel || t('bots.voiceMode.companion')}
               </p>
               <p className="voice-call-turn-body whitespace-pre-wrap text-[var(--text-primary)]">
                 {turn.text}
@@ -170,7 +174,13 @@ export function VoiceCallTranscript({
 }
 
 /** A single durable timeline entry; expansion never starts capture or inference. */
-export function VoiceCallCard({ record }: { record: VoiceCallRecord }) {
+export function VoiceCallCard({
+  record,
+  assistantLabel,
+}: {
+  record: VoiceCallRecord;
+  assistantLabel?: string;
+}) {
   const { t, i18n } = useTranslation();
   const [open, setOpen] = useState(false);
   const transcriptId = `voice-history-${record.callId}`;
@@ -208,7 +218,7 @@ export function VoiceCallCard({ record }: { record: VoiceCallRecord }) {
       </Button>
       <Collapse open={open} inert={!open}>
         <div id={transcriptId} className="voice-call-card-body">
-          <VoiceCallTranscript record={record} />
+          <VoiceCallTranscript record={record} assistantLabel={assistantLabel} />
         </div>
       </Collapse>
     </div>

@@ -3657,6 +3657,28 @@ describe('Scheduler', () => {
     await expect(h.scheduler.update(saved.id, { modelAgentDeviceId: 'other' })).rejects.toThrow('host');
   });
 
+  // #14702 / unit: create-only coverage misses a binding-only edit retaining the fresh
+  // task's explicit plugin route. Reload the stored rule before firing its next turn.
+  it('follows the bound task after a fresh ACP schedule changes only its binding', async () => {
+    const route = { agentKind: 'acp', modelAgentKind: 'acp', model: 'old-model',
+      providerId: 'acp-plugin:test:engine', effort: 'high', agentDeviceId: 'old-device',
+      modelAgentDeviceId: 'old-device' } as const;
+    const saved = await h.scheduler.create({ ...baseInput, ...route });
+    await h.scheduler.update(saved.id, { targetSessionId: 'buddy' });
+
+    const reloaded = makeHarness({ storage: h.storage });
+    const follows = { targetSessionId: 'buddy', modelAgentKind: undefined, model: undefined,
+      providerId: undefined, effort: undefined, fastMode: false, agentDeviceId: undefined,
+      modelAgentDeviceId: undefined };
+    expect(await reloaded.scheduler.get(saved.id)).toMatchObject(follows);
+    await reloaded.scheduler.runNow(saved.id);
+    expect(reloaded.fireCalls.map(call => call.schedule)).toMatchObject([follows]);
+
+    const explicit = await h.scheduler.create({ ...baseInput, ...route });
+    await expect(h.scheduler.update(explicit.id, { targetSessionId: 'buddy', ...route }))
+      .resolves.toMatchObject(route);
+  });
+
   // Plugin engines (docs/plans/acp-plugin-bridge.md, 2026-11-19; bound switch & remote 2026-11-26):
   // unit through Scheduler.create / update. A plugin engine runs as a fresh task (with optional
   // worktree and/or another computer) or bound to an ordinary task; persistent/script shapes,
