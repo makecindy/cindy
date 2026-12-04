@@ -244,11 +244,12 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
     timeoutMs: number,
   ): Promise<FeishuLocalCliResult> {
     return new Promise<FeishuLocalCliResult>((resolve) => {
+      const needsCmdShell = platform === 'win32' && path.extname(binary).toLowerCase() === '.cmd';
       const child = spawnFn(binary, argv, {
         cwd,
         env,
         stdio: ['ignore', 'pipe', 'pipe'],
-        shell: false,
+        shell: needsCmdShell,
         windowsHide: true,
       });
       const stdout: Buffer[] = [];
@@ -306,6 +307,8 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
     const fixed = platform === 'win32'
       ? [
           path.join(home, 'AppData', 'Local', 'pnpm', 'lark-cli.exe'),
+          path.join(home, 'AppData', 'Local', 'pnpm', 'lark-cli.cmd'),
+          path.join(home, 'AppData', 'Roaming', 'npm', 'lark-cli.cmd'),
           path.join(home, 'AppData', 'Roaming', 'npm', 'lark-cli.exe'),
           path.join(home, '.local', 'share', 'pnpm', 'bin', 'lark-cli'),
         ]

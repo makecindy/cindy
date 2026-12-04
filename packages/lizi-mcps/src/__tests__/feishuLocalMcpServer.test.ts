@@ -199,6 +199,57 @@ describe('cindy_feishu_local MCP server', () => {
     noRawOutput(write);
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：经真实 MCP server 完成 dry-run，再把工具自己签发的超长 confirmation_token 原样回传；写入成功且无原始 CLI 输出。
+  // - Bug／规则依据：输入 schema 允许长表名、显示名表格名；token 是 payload 的 UTF-8/base64url 编码，2048 字符上限会拒绝工具刚签发的 token。
+  // - 现有覆盖缺口：既有 token 回归只用短 fixture 参数，覆盖不了超出 2048 字符的签发结果，也未覆盖 clear_cells 的对称写入路径。
+  // - 最小失败输入：sheet_name/spreadsheet/display_name 取接近上限的中文字符，令 token > 2048；dry_run=false 原样回传 token。
+  // - tier：unit（真实 MCP handler + 进程内 fake port，无真实 CLI、网络或飞书写入）。
+  // - 实测耗时：pnpm --filter @cindy/mcps exec vitest run src/__tests__/feishuLocalMcpServer.test.ts，441ms。
+  it.each([
+    {
+      name: 'set_cell_image',
+      args: {
+        spreadsheet: '表'.repeat(1024),
+        sheet: { sheet_name: '表'.repeat(256) },
+        cell: 'I92',
+        row_range: 'A92:K92',
+        expected_row_hash: rowHash([['identity']]),
+        image_ref: `cindy-media://blobs/${'a'.repeat(980)}.png`,
+        display_name: '名'.repeat(255),
+      },
+      write: {} as Record<string, unknown>,
+    },
+    {
+      name: 'clear_cells',
+      args: {
+        spreadsheet: '表'.repeat(1024),
+        sheet: { sheet_name: '表'.repeat(256) },
+        range: 'I85',
+        row_range: 'A85:K85',
+        expected_row_hash: rowHash([['identity']]),
+        scope: 'content',
+      },
+      write: { confirm: true } as Record<string, unknown>,
+    },
+  ])('accepts its own long confirmation token for $name', async ({ name, args, write }) => {
+    const { port } = makeFakePort();
+    const dryRun = await callTool(port, name, args);
+    expect(dryRun.ok).toBe(true);
+    expect(typeof dryRun.confirmation_token).toBe('string');
+    expect((dryRun.confirmation_token as string).length).toBeGreaterThan(2048);
+    noRawOutput(dryRun);
+
+    const result = await callTool(port, name, {
+      ...args,
+      dry_run: false,
+      confirmation_token: dryRun.confirmation_token,
+      ...write,
+    });
+    expect(result.ok).toBe(true);
+    noRawOutput(result);
+  });
+
   it('rejects raw filesystem paths with PATH_HANDOFF_REJECTED', async () => {
     const { port } = makeFakePort();
     const result = await callTool(port, 'set_cell_image', {

@@ -14,20 +14,28 @@ function archive(text: string): string {
   return JSON.stringify({ v: 1, files: [{ rel: 'auth.json', data: Buffer.from(text, 'utf8').toString('base64') }] });
 }
 
+type SpawnOptions = { env?: Record<string, string | undefined>; shell?: boolean; windowsHide?: boolean };
+
 function fakeSpawn(
-  handler: (argv: string[], env: Record<string, string | undefined>, child: FakeChild) => void,
+  handler: (argv: string[], env: Record<string, string | undefined>, child: FakeChild, options: SpawnOptions) => void,
 ) {
-  return vi.fn((_binary: string, argv: string[], options: { env?: Record<string, string | undefined> }) => {
+  return vi.fn((_binary: string, argv: string[], options: SpawnOptions) => {
     const child = new EventEmitter() as FakeChild;
     child.stdout = new EventEmitter();
     child.stderr = new EventEmitter();
     child.kill = vi.fn(() => true);
-    handler(argv, options.env ?? {}, child);
+    handler(argv, options.env ?? {}, child, options);
     return child;
   });
 }
 
-async function createPort(options: { spawnFn: ReturnType<typeof fakeSpawn>; initial?: string | null }) {
+async function createPort(options: {
+  spawnFn: ReturnType<typeof fakeSpawn>;
+  initial?: string | null;
+  platform?: string;
+  managedBinaryPath?: string | null;
+  additionalBinaryPaths?: string[];
+}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-feishu-local-node-port-'));
   roots.push(root);
   const binary = path.join(root, 'lark-cli');
@@ -52,12 +60,13 @@ async function createPort(options: { spawnFn: ReturnType<typeof fakeSpawn>; init
     },
   };
   const port = createNodeFeishuLocalPort({
-    platform: 'linux',
+    platform: options.platform ?? 'linux',
     homeDir,
     profileDir: root,
     deviceId: () => 'device-fixture',
     credentials,
-    managedBinaryPath: binary,
+    ...(options.managedBinaryPath === null ? {} : { managedBinaryPath: options.managedBinaryPath ?? binary }),
+    ...(options.additionalBinaryPaths ? { additionalBinaryPaths: options.additionalBinaryPaths } : {}),
     resolveManagedImage: async () => null,
     spawnFn: options.spawnFn as never,
   });
@@ -93,6 +102,36 @@ describe('Feishu local CLI Node port', () => {
     expect(result.reasonCode).toBe('CLI_FAILED');
     expect(result.outputTruncated).toBe(true);
     expect(result.stdout.length).toBeLessThanOrEqual(MAX_OUTPUT_BYTES);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：probeBinary() 从固定的 Windows npm shim 路径返回 installed=true，并以 shell 启动 --version。
+  // - Bug／规则依据：Windows npm 全局安装生成 lark-cli.cmd；engineering-conventions.md §4 要求区分 .cmd / .exe 与 shell:true。
+  // - 现有覆盖缺口：既有测试只注入 Linux managed binary，未覆盖 Windows 固定候选路径和 .cmd 启动差异。
+  // - 最小失败输入：platform=win32，仅存在 AppData/Roaming/npm/lark-cli.cmd，无 managedBinaryPath。
+  // - tier：unit（进程内 fs fake 与 spawn fake，不依赖真实 Windows 或真实 CLI）。
+  // - 实测耗时：pnpm --filter @cindy/mcps exec vitest run src/__tests__/feishuLocalNodePort.test.ts，304ms。
+  it('probes a Windows npm .cmd shim without scanning PATH', async () => {
+    const spawnFn = fakeSpawn((_argv, _env, child) => {
+      setImmediate(() => {
+        child.stdout.emit('data', Buffer.from('1.0.57\n'));
+        child.emit('close', 0);
+      });
+    });
+    const { port, homeDir } = await createPort({
+      spawnFn,
+      initial: null,
+      platform: 'win32',
+      managedBinaryPath: null,
+    });
+    const npmDir = path.join(homeDir, 'AppData', 'Roaming', 'npm');
+    await fs.mkdir(npmDir, { recursive: true });
+    const cmd = path.join(npmDir, 'lark-cli.cmd');
+    await fs.writeFile(cmd, '@echo off', { mode: 0o755 });
+    const probe = await port.probeBinary();
+    expect(probe.installed).toBe(true);
+    expect(probe.binary_source).toBe('fixed-path');
+    expect(spawnFn).toHaveBeenCalledWith(cmd, ['--version'], expect.objectContaining({ shell: true, windowsHide: true }));
   });
 
   it('does not probe or project a terminal identity before setup', async () => {
