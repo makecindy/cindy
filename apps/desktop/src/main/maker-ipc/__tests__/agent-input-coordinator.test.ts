@@ -8616,12 +8616,34 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(h.sendToAgent).toHaveBeenCalledOnce();
     const [, message, , opts] = h.sendToAgent.mock.calls[0]!;
     expect(queuedSendClientIds(opts)).toEqual(rows.map(row => row.clientId));
-    expect(message).toEqual({ type: 'user', content: rows.map(row => row.text).join('\n\n---\n\n') +
+    expect(message).toEqual({ type: 'user', content: '[4 worker reports, in the order they were sent]\n\n' + rows.map(row => row.text).join('\n\n---\n\n') +
       '\n\n---\n(Queue note: 1 more collaboration message is queued behind this one:\n- queued_message_id: later | from: "A" | starts: later message)' });
     const persisted = [opts.persistUserMessage!, ...opts[QUEUED_TURN_BATCH]!];
     expect(persisted.map(row => row.origin)).toEqual(rows.map(row => row.origin));
     expect(persisted.map(row => row.content)).toEqual(rows.map(row => row.persistedContent));
     expect(h.coordinator.getProjection(sid).pendingQueue.map(row => row.clientId)).toEqual(['human', 'later']);
+  });
+
+  // 1d 字符预算：原有上限测试只覆盖系统兜底回报；两条主动回报的正文加分隔符恰好
+  // 到上限，新批次头会超限。真实 drain 应只派发首条且不加批次头。tier: unit。
+  it('counts the explicit Worker report header in the batch character budget', async () => {
+    const h = createHarness();
+    const sid = 'worker-report-header-budget';
+    const dispatched = trackDispatches(h);
+    h.setRunning(true);
+    const a = makeWorkerReportBatchItem('a', 'one', 'A');
+    const emptyB = makeWorkerReportBatchItem('b', '', 'B');
+    const b = makeWorkerReportBatchItem('b', 'x'.repeat(32_000 - a.text.length - emptyB.text.length - '\n\n---\n\n'.length), 'B');
+    h.coordinator.enqueue(sid, a);
+    h.coordinator.enqueue(sid, b);
+    finishTurn(h, sid);
+    await dispatched.next('a');
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    expect(queuedSendClientIds(h.sendToAgent.mock.calls[0]![3])).toEqual(['a']);
+    expect(h.sendToAgent.mock.calls[0]![1]).not.toEqual(expect.objectContaining({
+      content: expect.stringContaining('worker reports, in the order they were sent'),
+    }));
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(row => row.clientId)).toEqual(['b']);
   });
 
   // 测试价值：同一发件人也不能跨主动/兜底/派活边界，保留设置、暂停和其它来源的分界。
@@ -8885,7 +8907,7 @@ describe('AgentInputCoordinator send transaction', () => {
     await replaced.promise;
     expect(h.sendToAgent).toHaveBeenCalledTimes(2);
     const original = [makeWorkerReportBatchItem('a', 'one', 'A'), makeWorkerReportBatchItem('b', 'two', 'B')];
-    expect(h.sendToAgent.mock.calls[1]?.[1]).toEqual({ type: 'user', content: original.map(row => row.text).join('\n\n---\n\n') });
+    expect(h.sendToAgent.mock.calls[1]?.[1]).toEqual({ type: 'user', content: '[2 worker reports, in the order they were sent]\n\n' + original.map(row => row.text).join('\n\n---\n\n') });
     const replayOpts = h.sendToAgent.mock.calls[1]![3];
     expect([replayOpts.persistUserMessage!, ...replayOpts[QUEUED_TURN_BATCH]!].map(row => row.origin))
       .toEqual(original.map(row => row.origin));

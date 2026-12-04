@@ -73,7 +73,9 @@ export function sameQueueBatchDispatchOptions(a: AgentInputQueuedMessage, b: Age
 }
 
 function batchHeader(count: number, source: string | null): string {
-  return source === 'orca-auto-bridge' ? workerHeader(count) : '';
+  if (source === 'orca-auto-bridge') return workerHeader(count);
+  if (source === 'orca-worker-report') return `[${count} worker reports, in the order they were sent]\n\n`;
+  return '';
 }
 
 export function queueBatchTextLength(items: readonly AgentInputQueuedMessage[], source: string): number {
