@@ -71,3 +71,44 @@ FROM (
   SELECT json_extract(value, '$.id') AS id FROM json_each(?)
 ) AS payload
 WHERE sessions.id = payload.id`;
+
+/** Resolve the same channel for task reads and before archived messages are purged. */
+export const SESSION_LIST_IM_CHANNEL_SQL = `(
+  CASE
+    WHEN sessions.source = 'plugin' THEN COALESCE(
+      NULLIF(NULLIF(trim(sessions.im_channel), ''), 'im'),
+      (
+        SELECT CASE
+          WHEN json_valid(m.agent_meta) AND json_type(m.agent_meta, '$.sourcePlugin.relay.platform') = 'text'
+            THEN NULLIF(trim(json_extract(m.agent_meta, '$.sourcePlugin.relay.platform')), '')
+        END
+        FROM messages m
+        WHERE m.session_id = sessions.id AND m.role = 'user'
+        ORDER BY m.created_at ASC, m.rowid ASC LIMIT 1
+      ),
+      NULLIF(trim(sessions.im_channel), ''),
+      (
+        SELECT CASE
+          WHEN json_valid(r.payload) AND json_extract(r.payload, '$.imProject') IS NOT NULL THEN 'im'
+        END
+        FROM plugin_task_requests r
+        WHERE r.id = sessions.id AND r.operation = 'create'
+      )
+    )
+    WHEN sessions.source = 'desktop' THEN COALESCE(
+      NULLIF(trim(sessions.im_channel), ''),
+      (
+        SELECT CASE
+          WHEN json_valid(m.agent_meta) AND json_type(m.agent_meta, '$.hookSource.im') = 'text'
+            THEN NULLIF(trim(json_extract(m.agent_meta, '$.hookSource.im')), '')
+          WHEN json_valid(m.agent_meta) AND json_type(m.agent_meta, '$.imSource.im') = 'text'
+            THEN NULLIF(trim(json_extract(m.agent_meta, '$.imSource.im')), '')
+        END
+        FROM messages m
+        WHERE m.session_id = sessions.id AND m.role = 'user'
+        ORDER BY m.created_at ASC, m.rowid ASC LIMIT 1
+      )
+    )
+    ELSE NULLIF(trim(sessions.im_channel), '')
+  END
+)`;

@@ -1,5 +1,5 @@
 import { matchesPluginSessionSource } from '@cindy/maker-shared/mcp-apps';
-import { groupAutomationListItems, isAutomationSidebarSession } from '@cindy/maker-shared/session-list';
+import { groupAutomationListItems, isAutomationSidebarSession, isImSidebarSession } from '@cindy/maker-shared/session-list';
 import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
 import {
   activeContentFilterCount,
@@ -33,6 +33,7 @@ export function createHomeContentFilter(
 ): ((item: RemoteSessionListItem) => RemoteSessionListItem | null) | null {
   if (
     !filters.hideAutomations
+    && !filters.hideIm
     && !filters.hideTaskCreated
     && (filters.vendor === 'all' || filters.vendor.length === 0)
     && filters.lastActivity === 'all'
@@ -44,6 +45,7 @@ export function createHomeContentFilter(
     : nowMs - LAST_ACTIVITY_DAYS[filters.lastActivity] * DAY_MS;
   const keep = (item: RemoteSessionListItem): boolean => {
     if (filters.hideAutomations && isAutomationSidebarSession(item.session)) return false;
+    if (filters.hideIm && isImSidebarSession(item.session)) return false;
     if (filters.hideTaskCreated && isTaskCreatedSession(item.session)) return false;
     if (filters.teammates === 'none') {
       if (filters.teammateKey?.(item)) return false;
