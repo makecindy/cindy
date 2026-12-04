@@ -245,7 +245,6 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
     logPath: string;
     metaPath: string | null;
     terminationDelivered: boolean;
-    hostTerminating: boolean;
     timeoutTimer: NodeJS.Timeout;
     groupPoll: NodeJS.Timeout | null;
     killTree: () => void;
@@ -400,7 +399,8 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
       spawnError?: string;
       hostTerminated?: boolean;
     };
-    tail: string;
+    preset?: { text: string; persistedContent: string };
+    metaPath?: string;
   }): Promise<void> {
     let attempts = 0;
     const textPreview = params.command.length > 120 ? `${params.command.slice(0, 120)}…` : params.command;
@@ -417,7 +417,9 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
     setPending('retrying');
     const attempt = async (): Promise<void> => {
       attempts += 1;
-      const { text, persistedContent } = buildReport(params);
+      // preset(启动对账从 settled meta 读出的定格报告)存在时直接用:补投的是
+      // 当时的真实结果,不是按当前日志重新拼的。
+      const { text, persistedContent } = params.preset ?? buildReport(params);
       if (disposed) {
         // 服务已被账号边界作废:报告丢弃,也不再排下一次 retry。
         setPending('discarded');
@@ -469,8 +471,11 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
         const timer = setTimeout(() => void attempt(), delay);
         timer.unref?.();
       } else {
-        // clientId(已受理)或 duplicate(幂等去重)都算投递收尾:状态表清除。
+        // clientId(已受理)或 duplicate(幂等去重)都算投递收尾:状态表清除;
+        // meta 投递责任凭证完成使命,队列受理即删。retry/失败/作废路径不删,
+        // 重启对账还靠它兜底。
         pendingReports.delete(params.runId);
+        if (params.metaPath) void unlink(params.metaPath).catch(() => {});
       }
     };
     // 返回 attempt:遗言/对账路径要 await 首次投递(退出窗口内必须落队);
@@ -518,6 +523,8 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
               runId?: string;
               logPath?: string;
               startedAt?: number;
+              state?: string;
+              report?: { text?: string; persistedContent?: string };
             };
             try {
               meta = JSON.parse(await readFile(full, 'utf8'));
@@ -527,7 +534,26 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
             if (!meta.sessionId || !meta.command || !meta.runId || !meta.logPath) {
               return void unlink(full).catch(() => {});
             }
-            await unlink(full).catch(() => {});
+            await unlink(full).catch(() => {}); // 先认领:多实例并发对账只投一份。
+            if (meta.state === 'settled' && meta.report?.text && meta.report?.persistedContent) {
+              // settle 后、队列受理前的窗口内宿主死亡:补投 settle 时定格的真实
+              // 结果,不再按「结果未知」降级(2026-12-04 事故正是这个窗口)。
+              deliverReport({
+                sessionId: meta.sessionId,
+                runId: meta.runId,
+                command: meta.command,
+                logPath: meta.logPath,
+                logTruncated: false,
+                durationMs: Math.max(0, now - (meta.startedAt ?? now)),
+                exit: { code: null, signal: null, timedOut: false },
+                tail: '',
+                preset: {
+                  text: meta.report.text,
+                  persistedContent: meta.report.persistedContent,
+                },
+              });
+              return;
+            }
             deliverReport({
               sessionId: meta.sessionId,
               runId: meta.runId,
@@ -679,8 +705,13 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
         signal: NodeJS.Signals | null;
         timedOut: boolean;
         spawnError?: string;
-      }) => {
-        if (reportSent) return;
+      }, preset?: { text: string; persistedContent: string }) => {
+        if (reportSent) {
+          // 宽限窗同步消费:结果已随工具结果返回,投递责任解除——meta 一并清掉,
+          // 否则下次启动对账会补投一份已消费过的结果。
+          void unlink(metaPath).catch(() => {});
+          return;
+        }
         reportSent = true;
         void deliverReport({
           sessionId: input.sessionId,
@@ -691,6 +722,8 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
           durationMs: durationMs(),
           exit,
           tail: readLogTail(),
+          preset,
+          metaPath,
         });
       };
 
@@ -726,6 +759,9 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
         groupPoll.unref?.();
       }
       let timedOut = false;
+      // 宿主主动终止标记：dispose 杀树前置位，settle 据此用「宿主失去观察」口径
+      // 定格报告（命令是宿主杀的，不是自己败的）。硬顶杀树不走 killTree，不置位。
+      let hostKilled = false;
       const timeoutTimer = setTimeout(() => {
         timedOut = true;
         // child 已退出时 killProcessTree 不再按 PID 查杀后代(仓库既有约定,防
@@ -777,9 +813,6 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
 
       // 结算以 exit(进程退出)为准。注意：结算只管报告，名额在 exit 让出
       // （releaseSlot），治理由 timeoutTimer/组探测继续，不随后代一起结束。
-      // settle/心跳引用的在跑条目:对象建好后回填,保证 settle 里能读到
-      // hostTerminating(宿主终止时不删 meta,留给启动对账)。
-      let activeEntry: { hostTerminating: boolean } | null = null;
       let settled = false;
       // 受理宽限窗的等待端:settle 时通知 start() 里的 race;start 已返回(转后台)
       // 后无人等待,通知落空即可。
@@ -810,25 +843,62 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
       }) => {
         if (settled) return;
         settled = true;
-        // meta 完成使命：退出已被本实例观察到，崩溃对账不再需要它。宿主终止例外：
-        // 遗言可能没进队列（队列暂停/退出预算耗尽），meta 留给下次启动对账——心跳
-        // 已随本实例消失，mtime 自然过期。
-        if (activeEntry?.hostTerminating !== true) void unlink(metaPath).catch(() => {});
         notifySettled?.(exit);
+        // 报告在 settle 时刻定格一次(尾部/耗时/exit),reportOnce 与 meta 共用同一份。
+        // meta 从「运行中凭证」升级为「投递责任凭证」:完成报告还没被队列受理之前
+        // (内存 retry 循环/滞留队列),崩溃或重启后启动对账凭它补投真实结果——
+        // 2026-12-04 事故的丢失窗口正是「settle 即删 meta,reportOnce 还在内存重试」:
+        // 宿主一死,报告无凭证无持久化,永久丢失。写入失败只少这层兑底(退化为
+        // running meta,对账按「观察中断」补投),不阻断回注。
+        // 宿主主动终止(dispose/杀树)触发的 exit 带 hostTerminated:报告用「宿主失去
+        // 观察」口径,不能把被杀命令定格成普通完成——命令是宿主杀的,不是自己败的。
+        const preset = buildReport({
+          command,
+          logPath,
+          logTruncated: exit.outputCapped,
+          durationMs: Date.now() - startedAt,
+          exit: { ...exit, hostTerminated: hostKilled },
+          tail: readLogTail(),
+        });
+        try {
+          writeFileSync(
+            metaPath,
+            JSON.stringify({
+              sessionId: input.sessionId,
+              command,
+              runId,
+              logPath,
+              startedAt,
+              state: 'settled',
+              report: preset,
+            }),
+            'utf8',
+          );
+        } catch {
+          deps.logger.warn?.('[background-command] settled meta write failed', { runId });
+        }
         // stdio 直写文件后没有 pipe EOF 要等;短延迟只为读尾部时避开杀毒/索引器
         // 的瞬时文件锁。同步消费(start 在宽限窗内拿到结果)时 reportSent 已置位,
-        // 这里的回注定时器是空操作。
-        const grace = setTimeout(() => reportOnce(exit), SETTLE_READ_DELAY_MS);
+        // 这里的回注定时器在 reportOnce 里解除投递责任并清掉 meta。
+        const grace = setTimeout(() => reportOnce(exit, preset), SETTLE_READ_DELAY_MS);
         grace.unref?.();
       };
 
-      // meta 旁车:崩溃对账的凭据(sessionId/command 只活在内存注册表,宿主一死
-      // 报告就没了)。写失败不阻断运行,只少一份崩溃兜底。
+      // meta 旁车:投递责任凭证。running=崩溃对账按「观察中断」补投;settled(settle
+      // 时重写)=按定格的真实报告补投。受理后由 deliverReport 删除。写失败不阻断
+      // 运行,只少一份兑底。
       const metaPath = `${logPath}.meta.json`;
       try {
         writeFileSync(
           metaPath,
-          JSON.stringify({ sessionId: input.sessionId, command, runId, logPath, startedAt }),
+          JSON.stringify({
+            sessionId: input.sessionId,
+            command,
+            runId,
+            logPath,
+            startedAt,
+            state: 'running',
+          }),
           'utf8',
         );
       } catch {
@@ -842,14 +912,15 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
         logPath,
         metaPath,
         terminationDelivered: false,
-        hostTerminating: false,
         timeoutTimer,
         groupPoll,
         capPoll,
-        killTree: () => killProcessTree(child.pid, child, () => {}),
+        killTree: () => {
+          hostKilled = true;
+          killProcessTree(child.pid, child, () => {});
+        },
         active: true,
       };
-      activeEntry = entry;
       running.set(runId, entry);
       child.once('exit', (code, signal) => {
         // 命令已退出即让出并发名额：报告跟着回注，新命令不被死名额堵住。
@@ -926,10 +997,10 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
      * 账号边界作废:杀掉在途进程树、清掉硬顶计时器、丢弃待投递报告。
      * 切号后旧账号的运行不能继续占用并发名额(否则新账号直接 TOO_MANY_RUNS),
      * 报告也不能投进新账号;单例引用由调用方清空,下次懒建全新服务。
+     * 被杀命令的 settle 会把定格报告写进 meta:切回本账号时启动对账补投真实
+     * 结果(「被信号终止」而非「观察中断」)。
      */
     dispose(): void {
-      // 宿主终止路径：meta 不随 exit 删除，留给下次启动对账按「结果未知」补投。
-      for (const entry of running.values()) entry.hostTerminating = true;
       disposed = true;
       if (orphanPoll) clearInterval(orphanPoll);
       for (const [runId, entry] of running) {
@@ -960,7 +1031,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
       );
       for (const entry of pending) {
         entry.terminationDelivered = true;
-        entry.hostTerminating = true; // settle 不删 meta：没进队列时留给启动对账。
+        // settle 不删 meta（投递受理才删）：遗言没进队列时 meta 留给启动对账。
       }
       await Promise.allSettled(
         pending.map(async (entry) => {

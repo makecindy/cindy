@@ -26,6 +26,10 @@
  *   事故：报告所有权只在发起实例内存里，宿主一死会话永久等待）——退出遗言
  *   （flushTerminationReports 萰持久队列，重启后送达）与启动对账（meta 心跳
  *   过期的孤儿补投，投后删 meta 一次性；新鲜心跳跳过多实例活写者）。
+ * - 2026-12-04 打包事故（报告入队后滞留，宿主重启即永久丢失）补充的第二层：
+ *   meta 从「运行中凭证」升级为「投递责任凭证」——settle 时把定格的真实报告
+ *   写进 meta（不删），队列受理成功才删；崩溃/重启落在投递窗口内时，启动对账
+ *   凭 meta 补投真实结果而非「结果未知」。
  * - 实测耗时：本机 < 40s（18 用例，含 5MB 输出用例、名额让出等待、宽限窗（同步完成/超限/超时）、宿主中断遗言与启动对账、两个 shell 用例）。
  */
 
@@ -60,6 +64,7 @@ afterEach(async () => {
       break;
     } catch (error) {
       if (i === 5) throw error;
+      // real-wait: 清理重试等待被杀进程树的句柄释放，无事件可等。
       await new Promise((resolve) => setTimeout(resolve, 250));
     }
   }
@@ -224,10 +229,10 @@ it('暂停队列时退出：遗言没进队列就不删 meta，留给下次启�
   const metaPath = `${started.logPath}.meta.json`;
   await expect(access(metaPath)).resolves.toBeUndefined(); // start 写了旁车
   await service.flushTerminationReports(); // 队列暂停：预算内等不进队列
-  // 遗言没进队列：meta 保留（hostTerminating → settle 不删），交给下次启动对账。
+  // 遗言没进队列：meta 保留（settle 只在队列受理后删），交给下次启动对账。
   await expect(access(metaPath)).resolves.toBeUndefined();
   expect(capture).not.toHaveBeenCalled();
-  service.dispose(); // 杀树触发的 exit 也不删 meta
+  service.dispose(); // 杀树触发的 exit 会把定格报告写进 meta：仍保留，切回账号时补投
   // real-wait: 断言 meta 未被删除是负向观察，需等杀树引发的 exit 回调走完。
   await new Promise((resolve) => setTimeout(resolve, 400));
   await expect(access(metaPath)).resolves.toBeUndefined();
@@ -243,6 +248,87 @@ it('暂停队列时退出：遗言没进队列就不删 meta，留给下次启�
   expect(report.text).toContain('观察中断');
   revived.dispose();
 });
+
+it('投递责任凭证：settle 定格报告进 meta，队列受理后才删；崩溃窗口内重启补投真实结果', async () => {
+  // 前半段：报告滞留（队列恒拒）时 meta 带真实结果存活——宿主此刻崩溃也不丢。
+  const capture = vi.fn();
+  let calls = 0;
+  capture.mockImplementation(async () => {
+    calls += 1;
+    return calls <= 1 ? ({ retry: true } as const) : { clientId: 'c1' };
+  });
+  const service = buildService(capture, undefined, {
+    // 真实退避 60s 起步，用例注入短退避验证「retry→受理→删 meta」完整生命周期；
+    // 800ms 的滞留窗足够轮询读到 settled 内容，不会和受理竞速。
+    reportRetryDelayMs: 800,
+    reportRetryMaxDelayMs: 800,
+  });
+  const started = await service.start({
+    sessionId: 'sess-ledger',
+    command: `${JSON.stringify(process.execPath)} -e "console.log('ledger-tail-line'); process.exit(7)"`,
+    cwd: logDir,
+  });
+  if (!started.ok) throw new Error('start should succeed');
+  const metaPath = `${started.logPath}.meta.json`;
+  // settle 后 meta 仍在，且已从 running 翻转为 settled + 定格真实报告。
+  await vi.waitFor(
+    async () => {
+      const raw = await readFile(metaPath, 'utf8');
+      expect(raw).toContain('"settled"');
+    },
+    { timeout: 10_000 },
+  );
+  const settled = JSON.parse(await readFile(metaPath, 'utf8')) as {
+    state?: string;
+    report?: { text?: string; persistedContent?: string };
+  };
+  expect(settled.state).toBe('settled');
+  expect(settled.report?.text).toContain('exit 7');
+  expect(settled.report?.text).toContain('ledger-tail-line');
+  expect(settled.report?.persistedContent).toContain('后台命令完成');
+  // 队列受理成功 → 投递责任解除，meta 才删除。
+  await vi.waitFor(() => expect(access(metaPath)).rejects.toThrow(), { timeout: 10_000 });
+  service.dispose();
+
+  // 后半段：手工落一份「崩溃窗口」的 settled meta（模拟：settle 之后、队列受理
+  // 之前宿主死亡——上一段的 meta 已随受理删除，正好说明责任链闭合）。
+  const crashLog = path.join(logDir, 'bg-crashwindow.log');
+  const crashMeta = `${crashLog}.meta.json`;
+  await writeFile(
+    crashMeta,
+    JSON.stringify({
+      sessionId: 'sess-ledger',
+      command: 'crash-window-cmd',
+      runId: 'crashwindow1',
+      logPath: crashLog,
+      startedAt: Date.now() - 60_000,
+      state: 'settled',
+      report: {
+        text: '〔后台命令完成〕崩溃窗口定格 失败（exit 7） 尾行 crash-tail-line',
+        persistedContent: '崩溃窗口定格',
+      },
+    }),
+    'utf8',
+  );
+  const longAgo = new Date(Date.now() - 60_000);
+  await utimes(crashMeta, longAgo, longAgo); // 心跳随旧实例死亡已过期
+  const capture2 = vi.fn();
+  const revived = buildService(capture2, () => logDir);
+  await vi.waitFor(() => expect(capture2).toHaveBeenCalledTimes(1), { timeout: 5_000 });
+  const report = capture2.mock.calls[0]?.[0] as {
+    sessionId?: string;
+    text?: string;
+    persistedContent?: string;
+  };
+  expect(report.sessionId).toBe('sess-ledger');
+  expect(report.text).toContain('崩溃窗口定格');
+  expect(report.text).toContain('crash-tail-line');
+  expect(report.text).not.toContain('观察中断');
+  expect(report.persistedContent).toContain('崩溃窗口定格');
+  // 一次性认领：meta 已删，重启不再补投第二份。
+  await expect(access(crashMeta)).rejects.toThrow();
+  revived.dispose();
+}, 20_000);
 
 it('受理宽限窗：窗口内退出的命令结果同步返回，不再回注（秒败不占轮次）', async () => {
   const capture = vi.fn();
@@ -260,8 +346,10 @@ it('受理宽限窗：窗口内退出的命令结果同步返回，不再回注�
   // 工具结果即报告：不再有「后台命令完成」回注；名额随 exit 即时让出。
   expect(capture).not.toHaveBeenCalled();
   expect(service.runningCount()).toBe(0);
-  // settle 已删 meta 旁车：崩溃对账不再需要它。
-  await expect(access(`${failed.logPath}.meta.json`)).rejects.toThrow();
+  // 同步消费解除投递责任：200ms 定格延迟后 meta 删除，崩溃对账不再需要它。
+  await vi.waitFor(() => expect(access(`${failed.logPath}.meta.json`)).rejects.toThrow(), {
+    timeout: 2_000,
+  });
 });
 
 it('受理宽限窗内被体量巡检杀树：同步结果带 outputCapped，不回注', async () => {
