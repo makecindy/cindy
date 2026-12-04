@@ -69,7 +69,7 @@ function historyRow(over: Record<string, unknown> = {}) {
   };
 }
 
-function run(rows: unknown[], req: Record<string, unknown>, catalog: unknown[] = [], leavingCatalog: unknown[] = [], sshCatalog: unknown[] = []) {
+function run(rows: unknown[], req: Record<string, unknown>, catalog: unknown[] = [], leavingCatalog: unknown[] = [], sshCatalog: unknown[] = [], extra: Record<string, unknown> = {}) {
   const draft = getDraft();
   const prefs = draft.lastByVendor[draft.vendor];
   const noop = () => {};
@@ -108,8 +108,42 @@ function run(rows: unknown[], req: Record<string, unknown>, catalog: unknown[] =
     setRemoteDraftPluginEngine: noop, forgetRemoteAlternateDraftModel: noop,
     evictDeviceCapabilities: noop, evictDeviceProviders: noop, evictDeviceGitSafetySettings: noop,
     prefetchDeviceCapabilities: noop, prefetchDeviceProviders: noop, prefetchDeviceGitSafetySettings: noop,
+    localAlternate: null, setAlternateModel: noop,
+    ...extra,
   });
   fn(req);
+}
+
+function extractCallback(name: string, bindings: Record<string, unknown>): (...args: never[]) => unknown {
+  let expression: ts.Node | undefined;
+  const visit = (node: ts.Node) => {
+    if (!expression && ts.isVariableDeclaration(node) && node.name.getText(source) === name
+      && node.initializer && ts.isCallExpression(node.initializer)) {
+      expression = node.initializer.arguments[0];
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  if (!expression) throw new Error(`${name} not found`);
+  const code = ts.transpileModule(`const callback = ${expression.getText(source)};`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const keys = Object.keys(bindings);
+  return new Function(...keys, code + ';return callback;')(...Object.values(bindings)) as (...args: never[]) => unknown;
+}
+
+function extractSshRestoreSeedEffect(bindings: Record<string, unknown>): () => void {
+  const text = source.getText();
+  const anchor = text.indexOf('const pending = pendingSshRestoreRef.current;');
+  const arrowStart = text.lastIndexOf('useEffect(() => {', anchor);
+  const end = text.indexOf('}, [sshCodexDraftHostId, sshCodexDraft.status, patchSshDraftSelection]);', anchor);
+  if (anchor < 0 || arrowStart < 0 || end < 0) throw new Error('ssh restore seed effect not found');
+  const body = text.slice(arrowStart + 'useEffect('.length, end + 1);
+  const code = ts.transpileModule(`const effect = ${body};`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const keys = Object.keys(bindings);
+  return new Function(...keys, code + ';return effect;')(...Object.values(bindings)) as () => void;
 }
 
 const TO_SSH = { deviceId: null, deviceName: null, workingDir: SSH_PROJECT, remoteHostId: SSH_HOST };
@@ -350,5 +384,49 @@ describe('#14669 互斥清理 / SSH 不污染控制端 / 切换后 Agent 归属'
     );
     expect(getDraft().vendor).toBe('pi');
     expect(getDraft().lastByVendor.pi.model).toBe(MODEL);
+  });
+});
+
+describe('#14669 临时替代模型与手动改选不得被历史恢复覆盖', () => {
+  beforeEach(() => {
+    clearDraft();
+    patchDraft({ vendor: 'cc', workingDir: '/Users/me/local', remoteHostId: null, deviceLinkDeviceId: null });
+    patchVendorPrefs('cc', { model: 'claude-opus-5-5', effort: 'medium' });
+  });
+
+  it('localAlternate 生效时恢复只写本次 overlay，不改保存的默认', () => {
+    const savedBefore = JSON.stringify(getDraft().lastByVendor);
+    const alternate = {
+      ownerGeneration: 1, pageKey: 'page', vendor: 'cc' as const,
+      prefs: { model: 'alt-model', providerId: null, effort: 'low' as const },
+      fast: false, favoriteUid: null,
+    };
+    const setAlternateModel = vi.fn();
+    run(
+      [historyRow({ workingDir: '/Users/me/proj', remoteHostId: null, deviceLinkDeviceId: null, agentDeviceId: null })],
+      { deviceId: null, deviceName: null, workingDir: '/Users/me/proj' },
+      [], [], [],
+      { localAlternate: alternate, setAlternateModel },
+    );
+    expect(setAlternateModel).toHaveBeenCalledTimes(1);
+    const next = setAlternateModel.mock.calls[0][0] as { vendor: string; prefs: { model: string } };
+    expect(next.vendor).toBe('pi');
+    expect(next.prefs.model).toBe('gpt-6.1-sol');
+    expect(JSON.stringify(getDraft().lastByVendor)).toBe(savedBefore);
+  });
+
+  it('手动改选 SSH 模型后，待播种的历史恢复失效（目录就绪不再回放旧组合）', () => {
+    const pendingSshRestoreRef = { current: { hostId: SSH_HOST, model: 'old-model', effort: 'high', fastMode: true } as unknown };
+    const patchSshDraftSelection = vi.fn();
+    const manual = extractCallback('selectSshDraftManually', { pendingSshRestoreRef, patchSshDraftSelection }) as (p: unknown) => void;
+    manual({ model: 'user-model', effort: undefined, fastMode: false });
+    expect(pendingSshRestoreRef.current).toBeNull();
+    expect(patchSshDraftSelection).toHaveBeenCalledWith({ model: 'user-model', effort: undefined, fastMode: false });
+    const seed = extractSshRestoreSeedEffect({
+      pendingSshRestoreRef, sshCodexDraftHostId: SSH_HOST,
+      sshCodexDraft: { status: 'ready' }, patchSshDraftSelection,
+    });
+    seed();
+    expect(patchSshDraftSelection).toHaveBeenCalledTimes(1);
   });
 });

@@ -212,6 +212,7 @@ function harness(options: {
     sessionsStore: { getByFilter: () => [] },
     getFastModeForModel: () => false,
     patchVendorPrefs: vi.fn(), setEffortForModel: vi.fn(), setFastModeForModel: vi.fn(),
+    pendingSshRestoreRef: { current: null }, localAlternate: null, setAlternateModel: vi.fn(),
   };
   const applyDraftTarget = callback<(request: unknown) => void>('applyDraftTarget', bindings);
   const add = callback<(target: RemoteProjectTarget) => Promise<void>>('handleRemoteProjectAdded', { ...bindings, applyDraftTarget });
