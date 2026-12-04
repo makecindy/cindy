@@ -489,6 +489,24 @@ describe("DingTalkIM", () => {
     }
   });
 
+  it("preserves autolink routing and keeps its formatted chunks whole", async () => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const prefix = `# Result\n${"a".repeat(3480)}`;
+    const link = "<https://example.com/a-long-path>";
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text: link, terminal: "done" });
+      await im.commitFinal({ userId: "owner-1", text: prefix + link, terminal: "done" });
+      const bodies = fetcher.mock.calls.filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(String(init?.body)));
+      expect(bodies.map((body) => body.msgKey)).toEqual(["sampleText", "sampleMarkdown", "sampleMarkdown"]);
+      expect(JSON.parse(bodies[0].msgParam).content).toBe(link);
+      expect(bodies.slice(1).map((body) => JSON.parse(body.msgParam).text)).toEqual([prefix, link]);
+    } finally { await im.dispose(); }
+  });
+
   // #14742 review: a spaced thematic break must not create list frames.
   // Real commitFinal chunks expose the bad prefix; quote/outer-list controls
   // retain genuine containers. Unit fixtures, no network or new test tier.
@@ -1073,6 +1091,15 @@ describe("DingTalkIM", () => {
     ["invalid relative title is literal", '[docs](../guide.md bad `) ![alt](https://example.com/image.png) tail`', false],
     ["real code before relative link", '`[docs](../guide.md "tip") ![alt](https://example.com/image.png) tail`', false],
     ["real enclosing code", "`[docs](https://example.com/) ![alt](https://example.com/image.png)`", false],
+    ["URI autolink", "<https://example.com/`> ![alt](https://example.com/image.png) tail`", true],
+    ["email autolink", "<reader`note@example.com> ![alt](https://example.com/image.png) tail`", true],
+    ["custom URI autolink", "<app:item`> ![alt](https://example.com/image.png) tail`", true],
+    ["invalid spaced autolink", "<https://example.com/ `> ![alt](https://example.com/image.png) tail`", false],
+    ["escaped autolink opener", "\\<https://example.com/`> ![alt](https://example.com/image.png) tail`", false],
+    ["earlier code owns autolink", "`<https://example.com/> ![alt](https://example.com/image.png) tail`", false],
+    ["literal autolink backslash", "<https://example.com/`\\> ![alt](https://example.com/image.png) tail`", true],
+    ["oversized URI autolink", `<https://example.com/${"q".repeat(2050)}\`> ![alt](https://example.com/image.png) tail\``, true],
+    ["autolink deactivates outer link", "[<https://example.com/>](https://example.com/`) ![alt](https://example.com/image.png) tail`", false],
     ["code closed in apparent URL", "`[docs](https://example.com/`) ![alt](https://example.com/image.png) tail`", true],
     ["code opened in label", "[docs `label](https://example.com/) ![alt](https://example.com/image.png) tail`", false],
   ])("keeps the image boundary with %s", async (_name, content, escapeImage) => {

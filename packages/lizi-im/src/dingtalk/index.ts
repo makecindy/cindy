@@ -1736,10 +1736,19 @@ function scanMarkdownInline(text: string, blockContext: MarkdownBlocks): {
   const parens: Array<{ start: number }> = [];
   const spaces: Array<{ start: number }> = [];
   const angles: Array<{ start: number }> = [];
+  const autolinkEnds = new Map<number, number>();
+  let autolinkOpen: number | undefined;
   // Index destination syntax once, including oversized links. Length limits
   // constrain chunk atoms, not whether URL punctuation can manufacture code.
   for (const match of text.matchAll(/\\[\s\S]|[()<>\s]/g)) {
     const char = match[0];
+    // Autolink delimiters are literal even after a backslash. Reuse this
+    // indexing pass; only the nearest '<' can precede a valid closing '>'.
+    if (char.endsWith("<")) autolinkOpen = match.index + char.length - 1;
+    else if (char.endsWith(">") && autolinkOpen !== undefined) {
+      autolinkEnds.set(autolinkOpen, match.index + char.length - 1);
+      autolinkOpen = undefined;
+    }
     if (char.length !== 1) continue;
     if (char === "(" || char === ")") parens.push({ start: match.index });
     if (char === "(") parentheses.push(match.index);
@@ -1773,6 +1782,22 @@ function scanMarkdownInline(text: string, blockContext: MarkdownBlocks): {
       }
     }
     const char = syntax[index];
+    const autolinkEnd = char === "<" ? autolinkEnds.get(index) : undefined;
+    if (autolinkEnd !== undefined) {
+      const address = text.slice(index + 1, autolinkEnd);
+      let uri = /^[a-z][a-z\d+.-]{1,31}:/i.test(address);
+      if (uri) for (const char of address) {
+        if (char <= " ") { uri = false; break; }
+      }
+      const email = /^[a-z\d.!#$%&'*+/=?^_`{|}~-]+@[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?(?:\.[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?)*$/i.test(address);
+      if (uri || email) {
+        opaque.push({ start: index, end: autolinkEnd + 1 });
+        if (address.length <= 2048) atoms.push({ start: index, end: autolinkEnd + 1, opening: "", closing: "" });
+        activeLinkStart = index;
+        index = autolinkEnd;
+        continue;
+      }
+    }
     if (char === "\\" && syntax[index + 1] !== "\n" && syntax[index + 1] !== "\r") {
       if (syntax[index + 1] !== "`") index += 1;
       continue;
