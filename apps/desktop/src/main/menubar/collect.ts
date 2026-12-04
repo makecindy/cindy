@@ -1034,16 +1034,37 @@ async function collectTasks(
   }
   const meta = new Map((usage?.tasks ?? []).filter((task) => task.deviceId === 'local').map((task) => [task.sessionId, task]));
   const rates = new Map<string, { money: number; tokens: number; harness: MenubarHarness }>();
+  // 插件引擎(ACP)的参考估值按模型单独记,不与内置引擎的同名模型混算(#14802)。
+  // 账本的金额行按 (天,引擎,模型,币种) 汇总,同名连接各自的报价在账本层已经并成一行,
+  // 菜单栏拿到的只有这一行,只能按模型折算。
+  // 键用 `usageModelResolver` 的身份:账本行就是它折出来的,连 catalog 兜底也在内
+  // (`gemini-4-neon-xhigh` → `gemini-4-neon`);只用 `usageModelIdentity` 会漏掉那类兜底,
+  // 会话元数据里的原始写法查不到账本那一行。
+  const resolveModel = usageModelResolver();
+  const acpRates = new Map<string, { money: number; tokens: number }>();
+  const acpModelKey = (raw: string) => `acp\u0000${resolveModel(raw).model}`;
   for (const row of usage?.modelDaily ?? []) {
-    if (row.agentKind === 'auxiliary' || row.agentKind === 'acp') continue;
+    if (row.agentKind === 'auxiliary') continue;
     if (row.day !== today) continue;
+    if (row.agentKind === 'acp') {
+      // 缺价回合按协议不计入估值:账本这一行只累加了有价回合的金额,token 却是全部回合的,
+      // 折不出「每 token 多少钱」—— 硬折会让缺价回合也分到钱、把有价回合摊薄。这种行
+      // 当天不给插件引擎任务折算金额。acpHasEstimate 为 false 的行同样不用:那不是账本
+      // 币种里的值估算,跟顶部「今日金额」不是同一口径。
+      if (row.acpMissingPrice || row.acpHasEstimate === false) continue;
+      const key = acpModelKey(row.model);
+      const acpRate = acpRates.get(key) ?? { money: 0, tokens: 0 };
+      acpRate.money += finite(row.money?.amount);
+      acpRate.tokens += finite(row.tokens);
+      acpRates.set(key, acpRate);
+      continue;
+    }
     const model = usageModelIdentity(row.model);
     const rate = rates.get(model) ?? { money: 0, tokens: 0, harness: harnessOf(row.agentKind) };
     rate.money += finite(row.money?.amount);
     rate.tokens += finite(row.tokens);
     rates.set(model, rate);
   }
-  const resolveModel = usageModelResolver();
 
   const activities = new Map(deps.activities().map((activity) => [activity.sessionId, activity]));
   const ids = new Set(tokensBySession.keys());
@@ -1073,6 +1094,7 @@ async function collectTasks(
         const identity = resolveModel(model);
         const rate = rates.get(identity.model);
         const harness = harnessOf(row?.agentKind ?? rate?.harness);
+        const valueRate = harness === 'acp' ? acpRates.get(acpModelKey(identity.model)) : rate;
         const running = activity ? isSessionActivityRunning(activity) : false;
         return {
           sessionId,
@@ -1080,7 +1102,7 @@ async function collectTasks(
           harness,
           model: info?.modelLabel ?? identity.modelLabel ?? (model ? formatModelShort(model) : ''),
           tokensToday: tokens,
-          valueToday: harness !== 'acp' && rate && rate.tokens > 0 ? ((conversationTokensBySession.get(sessionId) ?? 0) * rate.money) / rate.tokens : 0,
+          valueToday: valueRate && valueRate.tokens > 0 ? ((conversationTokensBySession.get(sessionId) ?? 0) * valueRate.money) / valueRate.tokens : 0,
           contextPercent: info && info.contextWindow > 0 ? clampPercent((info.contextTokens / info.contextWindow) * 100) : null,
           running,
           startedAtMs: running ? (activity?.startedAtMs ?? null) : null,

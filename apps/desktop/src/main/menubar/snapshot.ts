@@ -1809,10 +1809,16 @@ class Builder {
     const scope = this.input.usage.scopes[this.input.settings.scope];
     const today = scope.daily[scope.daily.length - 1];
     const running = this.input.tasks.filter((task) => task.running);
+    // 插件引擎(ACP)的参考估值不在 `money` 的三个内置槽里,它单独记在 `acpEstimate`。
+    // 顶部「今日金额」要跟订阅估值同一口径,所以把它一起加进去;实付部分仍在 `paid` 里,
+    // 不重复计入(#14802)。
+    const todayTotal = today
+      ? today.money.reduce((sum, value) => sum + value, 0) + (today.acpEstimate ?? 0)
+      : 0;
     return {
       icon: null,
       lowest: tightest ? `${Math.round(this.remaining(tightest) ?? 0)}%` : hasSubscriptions ? '0%' : null,
-      today: today ? this.money(today.money.reduce((sum, value) => sum + value, 0)) : null,
+      today: today ? this.money(todayTotal) : null,
       task: running.length ? this.money(running.reduce((sum, task) => sum + task.valueToday, 0), this.taskMoneySymbol()) : null,
     };
   }

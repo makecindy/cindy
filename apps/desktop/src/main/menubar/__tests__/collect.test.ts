@@ -402,6 +402,93 @@ describe('collectMenubarInputs', () => {
     expect(collected.tasks[0].valueToday).toBeCloseTo(0.1);
   });
 
+  // #14802, unit: a plugin engine (ACP) task records a reference-price estimate per
+  // model. The task list must price the task's tokens at that rate instead of
+  // showing no amount at all, and must not borrow a built-in engine's rate for a
+  // model of the same name. Both engines use the same model name here with
+  // different rates, so a rate table that mixed them would price both tasks at
+  // the same blended rate and this case would still pass.
+  it('prices a plugin engine task at its own reference estimate rate', async () => {
+    const input = usage([task('builtin-task'), task('acp-task')]);
+    const base = input.modelDaily[0];
+    const estimate = { ...base.money, amount: 2, kind: 'value-estimate' } as const;
+    input.modelDaily = [
+      { ...base, agentKind: 'codex', money: base.money, apiMoney: base.money },
+      { ...base, agentKind: 'acp', money: estimate, apiMoney: { ...estimate, amount: 0 }, acpHasEstimate: true },
+    ];
+    const collected = await collectMenubarInputs(deps({
+      readUsage: async () => input,
+      sessionRow: async (sessionId) => ({
+        title: sessionId,
+        model: 'gpt-5.5',
+        agentKind: sessionId === 'acp-task' ? 'acp' : 'codex',
+      }),
+    }));
+    const bySession = new Map(collected.tasks.map((entry) => [entry.sessionId, entry]));
+    expect(bySession.get('builtin-task')?.harness).toBe('codex');
+    expect(bySession.get('acp-task')?.harness).toBe('acp');
+    // 100 tokens at 1/1000 for the built-in engine, 99 tokens at 2/1000 for the
+    // plugin engine — each task keeps its own engine's rate.
+    expect(bySession.get('builtin-task')?.valueToday).toBeCloseTo(0.1);
+    expect(bySession.get('acp-task')?.valueToday).toBeCloseTo(0.198);
+  });
+
+  // #14802, unit: a plugin engine turn without a valid quote keeps its tokens but
+  // contributes no estimate, so the model row ends up with priced money and the
+  // tokens of every turn. That row has no per-token price: using it would hand
+  // money to the unpriced task and dilute the priced one.
+  it('leaves a plugin engine task unpriced when the model row has unpriced usage', async () => {
+    const input = usage([task('acp-task')]);
+    const estimate = { ...input.modelDaily[0].money, amount: 2, kind: 'value-estimate' } as const;
+    input.modelDaily = [{ ...input.modelDaily[0], agentKind: 'acp', money: estimate,
+      apiMoney: { ...estimate, amount: 0 }, acpHasEstimate: true, acpMissingPrice: true }];
+    const collected = await collectMenubarInputs(deps({
+      readUsage: async () => input,
+      sessionRow: async () => ({ title: 'ACP task', model: 'gpt-5.5', agentKind: 'acp' }),
+    }));
+    expect(collected.tasks[0].harness).toBe('acp');
+    expect(collected.tasks[0].valueToday).toBe(0);
+  });
+
+  // #14802, unit: 账本里的模型行是按规范键汇总的（usageHistory 用同一个 resolver 把
+  // 供应商前缀、大小写都折掉），会话元数据里的却是路由原始写法。按原始写法查单价表必然
+  // miss，有估值的任务也显示 0 —— 两边必须用同一份身份。
+  it('prices a plugin engine task whose session model is a raw route alias', async () => {
+    // 会话元数据里的模型就是路由的原始写法；账本那一行已经折成 `gpt-5.5`。
+    const input = usage([{ ...task('acp-task'), model: 'OpenAI/GPT-5.5' }]);
+    const base = input.modelDaily[0];
+    const estimate = { ...base.money, amount: 2, kind: 'value-estimate' } as const;
+    input.modelDaily = [{ ...base, agentKind: 'acp', money: estimate,
+      apiMoney: { ...estimate, amount: 0 }, acpHasEstimate: true }];
+    const collected = await collectMenubarInputs(deps({
+      readUsage: async () => input,
+      sessionRow: async () => ({ title: 'ACP task', model: 'OpenAI/GPT-5.5', agentKind: 'acp' }),
+    }));
+    expect(collected.tasks[0].harness).toBe('acp');
+    // 100 tokens at 2/1000 — 折不到单价就是 0，那样这条断言会直接失败。
+    expect(collected.tasks[0].valueToday).toBeCloseTo(0.2, 5);
+  });
+
+  // #14802, unit: catalog 兜底也得算进身份。账本行已经是 `gemini-4-neon`
+  // （`usageModelResolver` 把 ACP 的 `-xhigh` 档位折回基础模型），只做非兜底别名规范化
+  // 查不到它 —— 这类插件引擎任务同样会显示 0。
+  it('prices a plugin engine task whose model needs the catalog fallback', async () => {
+    // 会话元数据是 ACP 的档位写法，账本那一行已经折成基础模型 `gemini-4-neon`。
+    const input = usage([{ ...task('acp-task'), model: 'gemini-4-neon-xhigh', providerId: 'acp-plugin:agy:agy' }]);
+    const base = input.modelDaily[0];
+    const estimate = { ...base.money, amount: 2, kind: 'value-estimate' } as const;
+    input.modelDaily = [{ ...base, agentKind: 'acp', model: 'gemini-4-neon', money: estimate,
+      apiMoney: { ...estimate, amount: 0 }, acpHasEstimate: true }];
+    const collected = await collectMenubarInputs(deps({
+      readUsage: async () => input,
+      sessionRow: async () => ({ title: 'ACP task', model: 'gemini-4-neon-xhigh', agentKind: 'acp' }),
+    }));
+    expect(collected.tasks[0].harness).toBe('acp');
+    // 任务行显示的是 catalog 的基础模型名 —— 只看非兜底规范化会显示成 `gemini-4-neon-xhigh`。
+    expect(collected.tasks[0].model).toBe('Gemini 4 Neon');
+    expect(collected.tasks[0].valueToday).toBeCloseTo(0.2, 5);
+  });
+
   it('keeps the other sources when one reader fails', async () => {
     const errors: string[] = [];
     const collected = await collectMenubarInputs(deps({ onError: (scope) => errors.push(scope) }));
