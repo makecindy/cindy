@@ -19553,7 +19553,8 @@
         "compactResumeFirst": "Envía un mensaje para reanudar esta tarea antes de compactar su contexto.",
         "compactNothing": "Aún no hay nada que compactar",
         "sessionBranches": "Ramas de la sesión",
-        "copySessionLink": "Copiar enlace de la sesión"
+        "copySessionLink": "Copiar enlace de la sesión",
+        "mutedByProject": "Del proyecto"
       },
       "sessionBranches": {
         "title": "Ramas de la sesión",
@@ -25961,7 +25962,13 @@
     "sourceShort_local": "Carpeta local",
     "sourceHint_local": "Escribe un nombre para crear una carpeta o elige una existente.",
     "chooseExistingFolder": "Elegir carpeta existente",
-    "changeMainDirectory": "Cambiar"
+    "changeMainDirectory": "Cambiar",
+    "muteNotifications": "Silenciar notificaciones",
+    "muteNotificationsHint": "Las tareas de este proyecto permanecen en silencio por defecto: al completarse normalmente no envían notificaciones, no muestran punto de no leído ni entran en Pendientes. Los errores y confirmaciones siguen avisando con normalidad.",
+    "mutedToast": "Notificaciones silenciadas para este proyecto",
+    "unmutedToast": "Notificaciones permitidas para este proyecto",
+    "muteFailed": "No se pudo actualizar el ajuste de notificaciones del proyecto. Inténtalo de nuevo.",
+    "alreadyMutedByProject": "Este proyecto ya está silenciado. Desactívalo en la configuración del proyecto."
   },
   "taskManagement": {
     "scope": "Solo se aplica a esta cuenta en este ordenador.",

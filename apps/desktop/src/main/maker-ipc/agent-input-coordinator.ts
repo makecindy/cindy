@@ -340,6 +340,8 @@ export interface AgentInputSendOpts {
     [FORWARDED_REQUEST_RECEIPT]?: AgentInputQueuedMessage['autoReviewUserText'];
     botTaskCoordination?: AgentInputQueuedMessage['botTaskCoordination'];
     sharedTaskAuthor?: AgentInputQueuedMessage['sharedTaskAuthor'];
+    /** Host-owned marker for preset-silent inputs (excluded from owner intervention SQL & carries wire note). */
+    silentInput?: true;
     /** 插件来源:写入 agentMeta.sourcePlugin 并生成 `[消息来源]`(不传给 maker-core)。 */
     sourcePlugin?: AgentInputQueuedMessage['sourcePlugin'];
     clientId: string;
@@ -2641,9 +2643,9 @@ export class AgentInputCoordinator {
       if (state.recovery?.kind !== 'queue-head') {
         this.deps.onUiRetry?.(sessionId, item.clientId, 'manual');
       }
-    } else if (automaticOrigin && !preservesAutoResume) {
+    } else if ((automaticOrigin || item.silent === true) && !preservesAutoResume) {
       this.deps.onAutomaticEnqueue?.(sessionId, item);
-    } else if (!automaticOrigin) {
+    } else if (!automaticOrigin && item.silent !== true) {
       this.deps.onUserEnqueue?.(sessionId);
       // Only the owner's own message closes their card, not a guest, a plugin, a teammate bot or an App card.
       if (!item.autoResume && isOwnerOwnMessage({ ...item, appMessageGuard: queuedAppMessageGuard(item) }) && !getDeviceLinkInvokeContext()?.sharedTask) {
@@ -2718,7 +2720,7 @@ export class AgentInputCoordinator {
     // 入队若 bump 它,接下来 10 分钟内同会话其它心跳会被误当"用户正在远程控制"
     // 而静默顺延(PR #972 review P2)。侧栏排序的 bump 语义保留在派发时刻 ——
     // runner 的 accepted 回调按直发路径同款调 touchUserSendInDb(ctx.firedAt)。
-    if (!automaticOrigin) {
+    if (!automaticOrigin && item.silent !== true) {
       if (isUiContinuationItem(item)) this.noteUserAction(sessionId);
       else this.touchUserSend(sessionId, opts?.sendAtMs);
     }
@@ -2732,7 +2734,7 @@ export class AgentInputCoordinator {
     if (this.getDrainableHead(sessionId, state) === item) {
       // 只预览马上要派发的队首。排队项若也预览,删除较早项会把整份岛快照滚回去,
       // 抹掉后来的预览和期间事件。合成 Continue 同样不预览内部 prompt。
-      if (!automaticOrigin && !isUiContinuationItem(item)) {
+      if (!automaticOrigin && !isUiContinuationItem(item) && item.silent !== true) {
         this.deps.previewQueuedUserTurn?.(sessionId, item);
       }
       void this.drain(sessionId, 'enqueue-immediate');
@@ -6370,6 +6372,8 @@ export class AgentInputCoordinator {
     delete projected.autoReviewUserText;
     delete projected.directSessionRecovery;
     delete projected.botTaskCoordination;
+    delete projected.silent;
+    delete projected.quietArchiveOnSilentComplete;
     // Model-only reference attachments carry Host paths and are not part of the visible message.
     delete projected.contextFiles;
     delete projected.fromDeviceLinkClient;
@@ -7181,6 +7185,7 @@ export class AgentInputCoordinator {
           ...(typeof head.autoReviewUserText === 'object' ? { [FORWARDED_REQUEST_RECEIPT]: head.autoReviewUserText } : {}),
           ...(head.botTaskCoordination ? { botTaskCoordination: head.botTaskCoordination } : {}),
           ...(head.sharedTaskAuthor ? { sharedTaskAuthor: head.sharedTaskAuthor } : {}),
+          ...(head.silent ? { silentInput: true as const } : {}),
           ...(head.sourcePlugin ? { sourcePlugin: head.sourcePlugin } : {}),
           clientId: head.clientId,
           content: head.persistedContent,
@@ -8829,7 +8834,7 @@ export class AgentInputCoordinator {
     // 各自的续跑归属，不按无关用户输入处理。
     if (isAutomaticOriginItem(item)) {
       if (!isSchedulerOriginItem(item)) this.deps.onAutomaticEnqueue?.(sessionId, item);
-    } else if (!isUiContinuationItem(item)) {
+    } else if (!isUiContinuationItem(item) && item.silent !== true) {
       this.deps.onUserEnqueue?.(sessionId);
       this.deps.previewQueuedUserTurn?.(sessionId, item);
     }

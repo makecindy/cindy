@@ -5,7 +5,7 @@ import { useFocusedCompanionWallpaper } from '@/theme/useFocusedCompanionWallpap
 import { companionWallpaperKey, useWallpaper } from '@/theme/wallpaper';
 import { ProjectSettingsSheet } from '@/session/ProjectSettingsSheet';
 import { useRemoteProjectAliases } from '@/session/remoteProjectAliases';
-import { projectAliasComparisonKey, projectDirectoryName } from '@cindy/maker-shared/project-alias-sync';
+import { projectAliasComparisonKey, projectDirectoryName, resolveProjectNotificationsMuted } from '@cindy/maker-shared/project-alias-sync';
 import { isRemoteSessionDeletionUnknown } from '@cindy/device-link';
 import { ProjectPickerIcon } from '@/session/ProjectPickerIcon';
 import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
@@ -89,6 +89,7 @@ import { takeRefinementContextTail, truncateRefinementReply } from '@cindy/voice
 import {
   ArrowDown,
   AudioLines,
+  BellOff,
   Camera,
   Check,
   ChevronDown,
@@ -13502,6 +13503,7 @@ function SessionHeaderBar({
   const projectComparison = projectInfo && hostProjectKey && projectAliasComparisonKey(hostProjectKey, projectInfo.platform);
   const projectName = projectInfo?.aliases.find(row => projectAliasComparisonKey(row.projectKey, projectInfo.platform) === projectComparison)?.alias
     || (projectDirectory ? projectDirectoryName(projectDirectory) : '');
+  const projectNotificationsMuted = resolveProjectNotificationsMuted(projectInfo, hostProjectKey);
   const [projectSettingsOpen, setProjectSettingsOpen] = useState(false);
   useEffect(() => setProjectSettingsOpen(false), [deviceId, hostProjectKey]);
   const canShowProject = !messageOnly && !isDeviceAccessRevoked && !sharedTaskEnded
@@ -13517,14 +13519,22 @@ function SessionHeaderBar({
           <MessagesSquare size={iconSize.md} strokeWidth={iconStroke.thin} color={colors.textSecondary} />
         </View>
       : canShowProject && projectDirectory
-        ? <Pressable accessibilityRole="button" accessibilityLabel={t('settings.projectInfo.title')}
+        ? <Pressable accessibilityRole="button"
+            accessibilityLabel={projectNotificationsMuted
+              ? `${t('settings.projectInfo.title')} · ${t('settings.projectInfo.mutedBadge')}`
+              : t('settings.projectInfo.title')}
             onPress={() => setProjectSettingsOpen(true)} hitSlop={12}
-            style={{ width: 20, height: 20, alignItems: 'center', justifyContent: 'center' }}>
-            <ProjectPickerIcon deviceId={deviceId} workingDir={projectDirectory}
-              remoteHostId={currentSession?.remoteHostId} size={iconSize.action} />
+            style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.xs }}>
+            <View style={{ width: 20, height: 20, alignItems: 'center', justifyContent: 'center' }}>
+              <ProjectPickerIcon deviceId={deviceId} workingDir={projectDirectory}
+                remoteHostId={currentSession?.remoteHostId} size={iconSize.action} />
+            </View>
+            {projectNotificationsMuted ? (
+              <BellOff size={iconSize.xs} strokeWidth={iconStroke.regular} color={colors.textTertiary} />
+            ) : null}
           </Pressable>
         : null
-    : null, [messageOnly, isDeviceAccessRevoked, sharedTaskEnded, currentSession?.workspaceKind, currentSession?.remoteHostId, canShowProject, projectDirectory, colors.textSecondary, deviceId, t]);
+    : null, [messageOnly, isDeviceAccessRevoked, sharedTaskEnded, currentSession?.workspaceKind, currentSession?.remoteHostId, canShowProject, projectDirectory, projectNotificationsMuted, colors.textSecondary, colors.textTertiary, deviceId, t]);
   const overview = currentSession
     ? summarizeSessionOverview({
         diffCount,

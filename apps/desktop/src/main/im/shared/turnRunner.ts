@@ -138,7 +138,7 @@ import { beginTelegramReplyMediaScope, beginChannelToolScope, readChannelToolSco
 import { prependHandoffToUserMessage, prependNoteToWireUserMessage } from '../../maker-ipc/agentHandoff';
 import { buildPlanReconcileNote, summarizeOpenPlan } from '../../maker-ipc/planReconcile';
 import { peekGoalInactiveNote } from '../../goal-host/inactiveNote';
-import { isSilencedSchedulerTurn } from '../../scheduler-host/silent-output';
+import { isSilencedTurnEvent } from '../../maker-ipc/turnNotificationState';
 import { captureImAccountGeneration, isImAccountGenerationCurrent } from '../accountBoundary';
 import { telegramQuestionOrigin } from '../../maker-ipc/telegramQuestionReply.js';
 import { isRelayedChannelTurnSource, type ChannelTurnSource } from '../../maker-ipc/channelTurnSignal';
@@ -4151,7 +4151,7 @@ export function createTurnRunner(
           ? ui.agent.scheduledTaskHeader(origin.scheduleName ?? null)
           : null,
         origin,
-        held: isSilencedSchedulerTurn(origin),
+        held: isSilencedTurnEvent(state.makerSession.id, event),
         activity: createTurnActivity(Date.now()),
         activityTicker: null,
         buffer: '',
@@ -4253,7 +4253,7 @@ export function createTurnRunner(
     // 静默须在终态事件同步读(run 此时仍在跑)。失败照发；已开卡的不留半截卡。
     // A teammate's channel lane exists to talk in this chat: a scheduled run there always posts its
     // result (owner 2026-11-22); silence only quiets desktop notifications.
-    const silenced = !errMsg && state.botLane !== 'channel' && isSilencedSchedulerTurn(t.origin);
+    const silenced = !errMsg && state.botLane !== 'channel' && isSilencedTurnEvent(state.makerSession.id, { turnOrigin: t.origin });
     state.pendingTranspondFinals += 1;
     clearSilentStopSettleWait(t);
     clearTranspondTicker(t);

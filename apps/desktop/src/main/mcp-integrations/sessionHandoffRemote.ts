@@ -27,6 +27,7 @@ export interface RemoteSessionHandoffRequest {
   sender: { sessionId: string; title?: string } | { kind: 'plugin'; pluginId: string; name?: string };
   requestSource?: ForwardedRequestSource;
   taskActionReceipt?: string;
+  silent?: boolean;
 }
 
 export type RemoteSessionHandoffResult =
@@ -147,6 +148,7 @@ export function createRemoteSessionHandoff(deps: {
       /** 在账号记录之后读取，使来源查询也落在同一道 owner 检查之内。 */
       sender(): Promise<RemoteSessionHandoffRequest['sender']>;
       create?(): Promise<RemoteSessionCreation>;
+      silent?: boolean;
     },
   ): Promise<RemoteSessionHandoffResult> => {
     const notSent = (): RemoteSessionHandoffResult => ({
@@ -195,7 +197,7 @@ export function createRemoteSessionHandoff(deps: {
       const capability = support.result as {
         taskActionVersion?: unknown; plainRequestBody?: unknown; ordinaryCreateVersion?: unknown;
         ordinaryCreatePluginEngine?: unknown; ordinaryCreateAutoTitle?: unknown; pluginCaller?: unknown;
-        ordinaryCreateBaseRef?: unknown;
+        ordinaryCreateBaseRef?: unknown; silentDelivery?: unknown;
       } | null;
       if (capability?.taskActionVersion !== 1)
         return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'The other computer must support task-action authorization before a message can be sent.' };
@@ -207,6 +209,8 @@ export function createRemoteSessionHandoff(deps: {
       // default branch. Refuse before anything is created.
       if (creation?.baseRef !== undefined && capability.ordinaryCreateBaseRef !== 1)
         return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'Update the destination computer to support base_ref for new task worktrees. No task was created.' };
+      if (request.silent === true && capability.silentDelivery !== 1)
+        return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'Update the destination computer to support silent delivery (silent=true). No message was sent.' };
       if ('pluginId' in sender && capability.pluginCaller !== 1)
         return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'The other computer does not support Plugin callers; no message was sent.' };
       assertCurrent();
@@ -230,6 +234,7 @@ export function createRemoteSessionHandoff(deps: {
           ? { requestSource: source } : {}),
         sender,
         taskActionReceipt,
+        ...(request.silent === true ? { silent: true } : {}),
       };
       mutationStarted = true;
       response = await deps.invoke(target.deviceId, DL_SESSION_HANDOFF_CHANNEL, [wire], {

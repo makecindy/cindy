@@ -1,4 +1,8 @@
 import { isTeammateOwnInboxTask, taskInboxSection, taskInboxSignalsFromRank, taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
+import {
+  isSessionProjectNotificationsMuted,
+  type ProjectAliasesByDevice,
+} from '@cindy/maker-shared/project-alias-sync';
 import { getSessionArchivedActivityAt } from '@cindy/maker-shared/session-activity';
 import { getMobileOfflineInboxIntent } from './offlineInboxIntents';
 import { orcaLeadSessionKey } from '@cindy/maker-shared/orca-team';
@@ -668,6 +672,7 @@ export function buildInboxHomeSections(
   priorityContext: HomeListPriorityContext,
   nowMs: number,
   extraFollowingSessionKeys?: ReadonlySet<string>,
+  projectAliases?: ProjectAliasesByDevice,
 ): HomeSection[] {
   const original = buildHomeSections(home, false, true, {
     groupDialogue: false, groupCindyMake: false, sortBy: 'priority', priorityContext,
@@ -698,6 +703,7 @@ export function buildInboxHomeSections(
           // A teammate's own conversations and its project's tasks are listed only while they need
           // the user or run (2026-11-18); a task it opened elsewhere is the user's work (2026-11-22).
           teammate: isTeammateOwnInboxTask(task as RemoteSession),
+          projectMuted: isSessionProjectNotificationsMuted(task, projectAliases),
         }, nowMs);
         if (!group) continue;
         const offlineIntent = getMobileOfflineInboxIntent(

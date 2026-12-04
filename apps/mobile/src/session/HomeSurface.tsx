@@ -75,6 +75,8 @@ import { useSharedTasks } from '@/device-link/useSharedTasks';
 import { splitSharedHomeGroup, type SharedHomeRole } from '@/session/sharedHomeGroup';
 import {
   Archive,
+  Bell,
+  BellOff,
   Check,
   ChevronDown,
   ChevronRight,
@@ -240,7 +242,13 @@ import {
   shouldReplaceListWithSearchResults,
 } from '@/session/conversationSearch';
 import { useConversationSearch } from '@/session/useConversationSearch';
-import { hydrateRemoteProjectAliases, remoteProjectAliasesSnapshot, useRemoteProjectAliases } from '@/session/remoteProjectAliases';
+import { hydrateRemoteProjectAliases, refreshRemoteProjectAliases, remoteProjectAliasesSnapshot, useRemoteProjectAliases } from '@/session/remoteProjectAliases';
+import {
+  HOST_PROJECT_SETTINGS_VERSION_NOTIFICATIONS_MUTED,
+  PROJECT_ALIASES_GET_CHANNEL,
+  PROJECT_SETTINGS_SET_CHANNEL,
+  resolveProjectNotificationsMuted,
+} from '@cindy/maker-shared/project-alias-sync';
 import {
   buildMobileHomePresentation,
   excludeOrcaWorkerSessions,
@@ -955,6 +963,11 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     onOpenProject(): void;
     onSearchProject(): void;
     onSettings?: () => void;
+    muteAction?: {
+      muted: boolean;
+      deviceId: string;
+      hostKey: string;
+    };
   } | null>(null);
   const pendingProjectOptionActionRef = useRef<(() => void) | null>(null);
   const [deviceOptionsTarget, setDeviceOptionsTarget] = useState<{
@@ -2952,9 +2965,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   }, []);
   const inboxSectionsRaw = useMemo(
     () => (taskListMode === 'inbox'
-      ? buildInboxHomeSections(filteredHome, EMPTY_INBOX_COLLAPSED, priorityContext, inboxNow, orcaLeadFollowingKeys)
+      ? buildInboxHomeSections(filteredHome, EMPTY_INBOX_COLLAPSED, priorityContext, inboxNow, orcaLeadFollowingKeys, projectAliases)
       : null),
-    [taskListMode, filteredHome, priorityContext, inboxNow, orcaLeadFollowingKeys],
+    [taskListMode, filteredHome, priorityContext, inboxNow, orcaLeadFollowingKeys, projectAliases],
   );
   const inboxPendingCount = inboxSectionsRaw?.find(section => section.key === 'inbox-inbox')?.data.length ?? 0;
   const sortedHomeSections = useMemo(
@@ -3680,10 +3693,48 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     onOpenProject(): void;
     onSearchProject(): void;
     onSettings?: () => void;
+    muteAction?: {
+      muted: boolean;
+      deviceId: string;
+      hostKey: string;
+    };
   }) => {
     swipeRegistry.closeOpenRow();
     setProjectOptionsTarget(target);
   }, [swipeRegistry]);
+  const toggleProjectMuteFromOptions = useCallback(async (input: {
+    deviceId: string;
+    hostKey: string;
+    nextMuted: boolean;
+  }) => {
+    const owner = getMobileAuthOwner();
+    const snapshot = remoteProjectAliasesSnapshot().get(input.deviceId);
+    if (!snapshot?.ownerStamp) {
+      Alert.alert(t('settings.projectInfo.muteFailed'));
+      return;
+    }
+    try {
+      await invoke(input.deviceId, PROJECT_SETTINGS_SET_CHANNEL, [
+        {
+          projectKey: input.hostKey,
+          field: 'notificationsMuted',
+          value: input.nextMuted,
+          ...snapshot.ownerStamp,
+        },
+      ]);
+      if (!isMobileAuthOwnerCurrent(owner)) return;
+      await refreshRemoteProjectAliases(
+        input.deviceId,
+        () => invoke(input.deviceId, PROJECT_ALIASES_GET_CHANNEL, []),
+        () => isMobileAuthOwnerCurrent(owner),
+        true,
+      );
+    } catch {
+      if (isMobileAuthOwnerCurrent(owner)) {
+        Alert.alert(t('settings.projectInfo.muteFailed'));
+      }
+    }
+  }, [invoke, t]);
   const closeProjectOptions = useCallback(() => {
     setProjectOptionsTarget(null);
   }, []);
@@ -4898,6 +4949,24 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
               testID: 'home.projectOptions.search',
               onPress: () => runAfterProjectOptionsClose(target.onSearchProject),
             },
+            ...(target.muteAction ? [{
+              id: 'toggleMute',
+              title: t(
+                target.muteAction.muted
+                  ? 'settings.projectInfo.unmuteNotifications'
+                  : 'settings.projectInfo.muteNotifications',
+              ),
+              sfSymbol: target.muteAction.muted ? 'bell' : 'bell.slash',
+              icon: target.muteAction.muted ? Bell : BellOff,
+              testID: 'home.projectOptions.toggleMute',
+              onPress: () => runAfterProjectOptionsClose(() => {
+                void toggleProjectMuteFromOptions({
+                  deviceId: target.muteAction!.deviceId,
+                  hostKey: target.muteAction!.hostKey,
+                  nextMuted: !target.muteAction!.muted,
+                });
+              }),
+            }] : []),
             ...(target.onSettings ? [{
               id: 'settings',
               title: t('settings.projectInfo.title'),
@@ -5385,6 +5454,11 @@ function ProjectRow({
     onOpenProject(): void;
     onSearchProject(): void;
     onSettings?: () => void;
+    muteAction?: {
+      muted: boolean;
+      deviceId: string;
+      hostKey: string;
+    };
   }) => void;
   onOpenSession(item: RemoteSessionListItem): void;
   onToggle(): void;
@@ -5403,6 +5477,15 @@ function ProjectRow({
   const hostKeys = new Set(project.sessions.map(item => item.session.remoteHostId
     ? `remote:${encodeURIComponent(item.session.remoteHostId)}:${project.workingDir}` : `local:${project.workingDir}`));
   const hostKey = hostKeys.size === 1 ? Array.from(hostKeys)[0]! : null;
+  const projectAliases = useRemoteProjectAliases();
+  const projectSnapshot = project.deviceId ? projectAliases.get(project.deviceId) : undefined;
+  const projectMuted = kind === 'project' && resolveProjectNotificationsMuted(projectSnapshot, hostKey);
+  const canToggleProjectMute =
+    kind === 'project' &&
+    !!hostKey &&
+    !!project.deviceId &&
+    !!projectSnapshot?.ownerStamp &&
+    (projectSnapshot.settingsVersion ?? 0) >= HOST_PROJECT_SETTINGS_VERSION_NOTIFICATIONS_MUTED;
   const styles = useHomeStyles();
   const { colors } = useTheme();
   const { t } = useTranslation();
@@ -5428,12 +5511,12 @@ function ProjectRow({
   // 与桌面侧栏收起项目同一规则:仅收起时汇总组内全部任务——任一在跑则组头图标橙色呼吸,
   // 右槽只放一颗点(出错红 > 等你回复蓝 > 完成未读绿);展开后由子行各自显示,组头不重复。
   // 运行态命令式读取,依赖 homeStatusVersion 兜底感知变化(理由同上方折叠豁免)。
-  const collapsedStatus = useMemo(
-    () => (collapsed
+  const collapsedStatus = useMemo(() => {
+    const raw = collapsed
       ? resolveMobileCollapsedGroupStatus(project.sessions, (sessionId) => remoteSessionStore.isSessionRunning(sessionId))
-      : null),
-    [collapsed, homeStatusVersion, project.sessions],
-  );
+      : null;
+    return raw && projectMuted && raw.dot === 'done' ? { ...raw, dot: null } : raw;
+  }, [collapsed, homeStatusVersion, project.sessions, projectMuted]);
   const groupIconColor = collapsedStatus?.running ? colors.statusAccent : colors.textSecondary;
   // 组头按钮是单个无障碍元素(子节点标签不会被读出),汇总状态挂在按钮自身的 value 上。
   const collapsedStatusA11y = [
@@ -5508,8 +5591,11 @@ function ProjectRow({
       onOpenProject,
       onSearchProject,
       onSettings: hostKey && project.deviceId ? () => setSettingsOpen(true) : undefined,
+      ...(canToggleProjectMute && hostKey && project.deviceId
+        ? { muteAction: { muted: projectMuted, deviceId: project.deviceId, hostKey } }
+        : {}),
     });
-  }, [actionable, hostKey, onNewTask, onOpenProject, onSearchProject, onShowOptions, project.deviceId, project.title]);
+  }, [actionable, canToggleProjectMute, hostKey, onNewTask, onOpenProject, onSearchProject, onShowOptions, project.deviceId, project.title, projectMuted]);
   useEffect(() => {
     if (!optionOpenersRef || kind !== 'project' || !actionable || !onShowOptions) return;
     const map = optionOpenersRef.current;
@@ -5612,6 +5698,13 @@ function ProjectRow({
       </SessionStatusPulse>
       <View style={styles.projectLabel}>
         <Text style={[styles.projectTitle, styles.projectFolderTitle]} numberOfLines={1}>{project.title}</Text>
+        {projectMuted ? (
+          <BellOff
+            color={colors.textTertiary}
+            size={iconSize.sm}
+            strokeWidth={iconStroke.regular}
+          />
+        ) : null}
         {machineIdentity ? <HomeProjectMachineLabel identity={machineIdentity} /> : null}
       </View>
       <Text style={styles.projectCount} numberOfLines={1}>{project.sessionCount}</Text>

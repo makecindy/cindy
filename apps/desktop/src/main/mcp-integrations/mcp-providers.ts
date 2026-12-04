@@ -1726,9 +1726,10 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       // 目标在另一台电脑(deviceId::sessionId):交给那台电脑按它本机的同一条通路投递。
       ...(remoteSessionHandoff
         ? {
-            sendToRemoteSession: async ({ deviceId, sessionId, message, dispatcherSessionId }) => {
+            sendToRemoteSession: async ({ deviceId, sessionId, message, dispatcherSessionId, silent }) => {
               const result = await remoteSessionHandoff({ deviceId, sessionId }, {
                 message, sender: () => remoteHandoffSender(dispatcherSessionId),
+                ...(silent === true ? { silent: true } : {}),
               });
               if (!result.ok) return result;
               if (result.wakeKind === 'created') return { ok: false, errorCode: 'DELIVERY_UNKNOWN', message: 'Unexpected creation receipt for an existing task.' };
@@ -1736,6 +1737,15 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             },
           }
         : {}),
+      turnNotification: {
+        setCurrentTurnNotification: ({ sessionId, mode }) => {
+          const svc = tryGetOrcaCollabService();
+          if (!svc) {
+            return { ok: false, errorCode: 'HOST_NOT_READY', message: 'session service not initialized' };
+          }
+          return svc.setCurrentTurnNotification({ sessionId, mode });
+        },
+      },
       sendToSharedTask: createSharedTaskDelivery({ ...sharedTaskCallerAccess, invoke: deps.invokeRemote, assertActionCurrent: assertTaskActionCurrent }),
       sendToSession: async ({
         expiresAtMs,
@@ -1755,6 +1765,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         effort,
         fast,
         agentDeviceId,
+        silent,
       }) => {
         if (!targetSessionId && device && device !== 'local' && device !== getDeviceId()) {
           if (modelGroup !== undefined) {
@@ -1790,6 +1801,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           const openedByPlugin = captureRemotePluginTaskOpener(dispatcherSessionId);
           const create = () => remoteSessionHandoff({ deviceId: device, sessionId: id }, {
             message, sender: () => remoteHandoffSender(dispatcherSessionId),
+            ...(silent === true ? { silent: true } : {}),
             create: async () => {
               if (isSessionSharedTaskActive(dispatcherSessionId)) throw new Error('Shared tasks cannot create remote tasks');
               const [source] = await getDbClient().drizzle.select({ permissionMode: sessions.permissionMode })
@@ -1858,6 +1870,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
               : {}),
             ...(agentDeviceId !== undefined ? { agentDeviceId } : {}),
             ...(modelGroup !== undefined ? { modelGroup } : {}),
+            ...(silent === true ? { silent: true } : {}),
           }, true);
           const localCreated = result.ok && (result.wakeKind === 'created' || result.wakeKind === 'provisioning');
           if (localCreated && dispatcherSessionId)

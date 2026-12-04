@@ -38,6 +38,7 @@ import {
 } from '../../../desktop/src/main/localDb/sessionFlagRegistry.js';
 import { isKnownOrcaWorkerSession } from '../../../desktop/src/main/maker-ipc/orcaManualInterrupt.js';
 import { isSilencedSchedulerTurn } from '../../../desktop/src/main/scheduler-host/silent-output.js';
+import { isEventMarkedSilentCompletion } from '../../../desktop/src/main/maker-ipc/turnNotificationState.js';
 
 type AgentIslandSessionMeta = Parameters<typeof applyAgentIslandEvent>[1];
 
@@ -311,7 +312,7 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
       || event.agentMeta?.botGroupLane === true
       || event.turnOrigin?.surface === 'im'
       || silencedSessionRunIds.has(sessionId)
-      || isSilencedSchedulerTurn(event.turnOrigin);
+      || isEventMarkedSilentCompletion(event);
   };
 
   const getInflightSilencedRunId = (sessionId: string, event?: AgentEvent): string | null => {
@@ -319,6 +320,9 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
     if (tracked && !silencedRunClearTimers.has(tracked)) return tracked;
     if (event && isSilencedSchedulerTurn(event.turnOrigin) && event.turnOrigin?.kind === 'scheduler' && event.turnOrigin.runId) {
       return event.turnOrigin.runId;
+    }
+    if (event?.agentMeta?.quietArchivePending === true) {
+      return `silent-turn:${sessionId}`;
     }
     return null;
   };
@@ -808,6 +812,13 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
 
     getSessionActivityMap(): Map<string, HostSessionActivitySummary> {
       return buildActivityMap();
+    },
+
+    releaseSilentTurnHold(sessionId: string): void {
+      if (disposed || !sessionId) return;
+      if (silencedRelayHolds.release(sessionId)) {
+        publishNow();
+      }
     },
 
     getForegroundTaskActivity(onlyIfChanged = false): ForegroundHostTaskActivity | null {

@@ -67,6 +67,17 @@ import { getCindyGhostsMcpDeps } from '../mcp-integrations/ghost.desktop.js';
 import { pluginAppResult } from '../mcp-apps/pluginCards.js';
 import { restorePluginPageSession } from '../mcp-apps/pluginPageCall.js';
 import { getSchedulerIfInitialized, getScheduleStorageIfInitialized, resumeInterruptedScheduleRun } from '../scheduler-host/index.desktop.js';
+import { archiveQuietSilentTask } from '../scheduler-host/quietRunArchive.desktop.js';
+import {
+  createTurnNotificationRegistry,
+  setTurnSilenceProbe,
+  type TurnNotificationMode,
+} from './turnNotificationState.js';
+import {
+  isProjectKeyMutedSync,
+  isSessionProjectMutedSync,
+  sessionHostProjectKey,
+} from '../projectNotificationMuteStore.js';
 import { setVoiceTaskDispatch, setVoiceSessionController, setVoiceCallMemoryReader, setVoiceCallUserMemoryReader, setVoiceCallUserNameReader } from '../voice-conversation/taskBridge.js';
 import {
   createVoiceSessionController,
@@ -457,6 +468,7 @@ import {
   type AgentInputQueuedMessage,
   type AgentInputSessionRef,
   type AgentInputSessionReferenceContext,
+  type QuietTurnArchiveInput,
 } from '../../shared/agentInputQueue.js';
 import { getManagedWorktreeBasePath } from '../../shared/managedWorktreePaths.js';
 import { normalizeWorkingDirForProjectSettings } from '../../shared/workingDir.js';
@@ -740,6 +752,7 @@ import {
   setSessionStatusPatchedListener,
   setSessionSnoozePatchedListener,
   touchSessionActivityInDb,
+  touchUserSendInDb,
   captureSessionRecycleScope,
   clearSessionContextInDb,
   createSessionRemoteHostIdReader,
@@ -1767,7 +1780,7 @@ import {
   isDataOwnerBroadcastScopeCurrent,
   tapWindowBroadcast,
 } from '../device-link/broadcast-tap.js';
-import { emitSessionCreated } from '../localDb/ipc/sessionCreatedBroadcast.js';
+import { emitSessionCreated, type SessionCreatedBroadcastOptions } from '../localDb/ipc/sessionCreatedBroadcast.js';
 import { setBusyProbe as setDeviceLinkBusyProbe } from '../device-link/index.js';
 import {
   markRemoteSettingPersistedInsideHandler,
@@ -2922,8 +2935,11 @@ export async function applyCodexSpawnConfigChangeWithRestart<T extends object>(
 // ─── Sessions push helpers ────────────────────────────────────────────────
 // maker-ipc 会话创建路径与 scheduler-host 共享此导出，统一走 emitSessionCreated。
 // renderer sessionsStore.onCreated 收到后 forceRefreshAll 重拉所有桶。
-export function broadcastSessionCreated(sessionId: string): void {
-  emitSessionCreated(sessionId);
+export function broadcastSessionCreated(
+  sessionId: string,
+  options?: SessionCreatedBroadcastOptions,
+): void {
+  emitSessionCreated(sessionId, options);
 }
 
 /**
@@ -3230,7 +3246,15 @@ interface OrcaCollabService {
     origin?: AgentInputQueuedMessage['origin'];
     /** Host-owned create defaults for non-session callers such as scheduler script tasks. */
     createDefaults?: SendToSessionCreateDefaults;
+    /** True = silence completion notification / unread dot / inbox promotion for this dispatched turn. */
+    silent?: boolean;
   }, fromSessionTool?: true) => Promise<SendToSessionResult>;
+  setCurrentTurnNotification: (params: {
+    sessionId: string;
+    mode: TurnNotificationMode;
+  }) =>
+    | { ok: true; sessionId: string; mode: TurnNotificationMode }
+    | { ok: false; errorCode: 'NOT_FOUND' | 'HOST_NOT_READY'; message: string };
   enableOrca: (
     leadSessionId: string,
     opts: EnableOrcaOptions,
@@ -5275,6 +5299,10 @@ const sessionTurnActivityTracker = new SessionTurnActivityTracker();
 const sessionListActivityTracker = new SessionListActivityTracker((sessionId, atMs) => {
   void touchSessionActivityInDb(sessionId, atMs, true);
 });
+const turnNotificationRegistry = createTurnNotificationRegistry({
+  isProjectKeyMuted: isProjectKeyMutedSync,
+});
+setTurnSilenceProbe((sessionId) => turnNotificationRegistry.isSilenced(sessionId));
 let providerGroupLeaseReporter: ProviderGroupLeaseReporter | null = null;
 const reviewRunOwner: ReviewRunOwner = { instanceId: randomUUID(), processId: process.pid };
 const sessionTurnLeaseTracker = new SessionTurnLeaseTracker({
@@ -6721,6 +6749,8 @@ const sessionBindings = createSessionBindingLifecycle<WiredSession, WiredSession
       clearTurnState: () => {
         sessionTurnActivityTracker.deleteSession(session.id);
         sessionListActivityTracker.deleteSession(session.id);
+        turnNotificationRegistry.clearSession(session.id);
+        getAgentIslandService()?.releaseSilentTurnHold(session.id);
         sessionTurnBoundaryGenerationById.delete(session.id);
         markSessionTurnEnded(session.id, undefined, {
           sessionInstanceId: session.instanceId, sessionTurnGeneration: session.getTurnGeneration(),
@@ -6737,6 +6767,7 @@ const sessionBindings = createSessionBindingLifecycle<WiredSession, WiredSession
 export function releaseSessionBindingsForOwnerBoundary(): void {
   sessionBindings.releaseForOwnerBoundary();
   clearSilentContinuationMarkers();
+  turnNotificationRegistry.clearAll();
 }
 
 let pluginTaskServiceForCurrentOwner: (() => PluginTaskService) | null = null;
@@ -7003,6 +7034,30 @@ const sessionEventDependencies: Omit<SessionEventDependencies, 'handleSilentStop
     return markTurnEndedAfterPersistDrain;
   },
   sessionListActivityTracker,
+  turnNotificationRegistry,
+  onQuietSilentTurnArchive: (sessionId: string, policy: { startedAtMs: number; priorArchivedAt?: number | null }) => {
+    const ownerScope = captureDataOwnerBroadcastScope();
+    void (async () => {
+      try {
+        await drainPersistQueue();
+        if (!isDataOwnerBroadcastScopeCurrent(ownerScope)) return;
+        await archiveQuietSilentTask(sessionId, policy.startedAtMs, policy.priorArchivedAt ?? null);
+      } catch (error) {
+        log.warn('quiet silent-turn archive failed', {
+          sessionId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      } finally {
+        getAgentIslandService()?.releaseSilentTurnHold(sessionId);
+      }
+    })();
+  },
+  onPresetSilentTurnNotified: (sessionId: string) => {
+    void touchUserSendInDb(sessionId).catch(() => undefined);
+  },
+  onSilentTurnSettled: (sessionId: string) => {
+    getAgentIslandService()?.releaseSilentTurnHold(sessionId);
+  },
   get contextOverflowRolloverHolder() {
     return contextOverflowRolloverHolder;
   },
@@ -13658,6 +13713,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     pluginReply?: MessageSourcePluginReply;
     /** Host-only hook to record a new local task before its first input is dispatched. */
     beforeLocalTaskDispatch?: (taskId: string) => Promise<void>;
+    /** True = dispatch this turn silently (skip notifications, unread dot, list bump, and inbox promotion). */
+    silent?: boolean;
+    /** Host-only policy to auto-archive a newly created silent task on quiet completion. */
+    quietArchiveOnSilentComplete?: QuietTurnArchiveInput;
   }, hostDispatch?: 'bot' | 'group' | 'group-assistant', localSessionTool = false): Promise<SendToSessionInternalResult> {
     await assertTaskActionCurrent();
     if (hasTaskActionAuthorization()) params = { ...params, forceQueue: true };
@@ -13799,6 +13858,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     // (调用方)session 的配置后投递首条消息,把新 id 回传给调用方建立关联。
     // 新 id 是 fresh 的,不存在并发竞争,因此不进 sendToSessionLocks。
     if (!targetSessionId) {
+      const silentCreateArchive: QuietTurnArchiveInput | undefined =
+        params.silent === true
+          ? (params.quietArchiveOnSilentComplete ?? {
+              startedAtMs: Date.now(),
+              createdForSilentDispatch: true,
+            })
+          : undefined;
       if (!dispatcherSessionId && !createDefaults) {
         return {
           ok: false,
@@ -14118,9 +14184,23 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                   sourcePlugin,
                   autoReviewUserText: params.autoReviewUserText,
                   taskActionDeliveryGuard: params.taskActionDeliveryGuard,
+                  ...(params.silent === true
+                    ? { silent: true, quietArchiveOnSilentComplete: silentCreateArchive }
+                    : {}),
                 });
                 await awaitAgentInputQueueSnapshotPersistence(provisionedSessionId).catch(() => undefined);
-                broadcastSessionCreated(provisionedSessionId);
+                if (params.silent === true) {
+                  notifyAgentIslandUserPrompt(
+                    { id: provisionedSessionId, agentKind: inherited.agentKind, workDir: targetMeta.workDir },
+                    persistedContent ?? message,
+                    { source: 'send_to_session:silent-create:provisioning', clientId },
+                  );
+                }
+                if (params.silent === true) {
+                  broadcastSessionCreated(provisionedSessionId, { silentPendingArchive: true });
+                } else {
+                  broadcastSessionCreated(provisionedSessionId);
+                }
                 if (!params.sourcePlugin && !title?.trim() && titleOwner === getCurrentDbClientSnapshot()) {
                   void refineCreatedTaskTitle(provisionedSessionId, message, { initialTitle: newTitle });
                 }
@@ -14165,8 +14245,22 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 sourcePlugin,
                 autoReviewUserText: params.autoReviewUserText,
                 taskActionDeliveryGuard: params.taskActionDeliveryGuard,
+                ...(params.silent === true
+                  ? { silent: true, quietArchiveOnSilentComplete: silentCreateArchive }
+                  : {}),
               });
-              broadcastSessionCreated(provisionedSessionId);
+              if (params.silent === true) {
+                notifyAgentIslandUserPrompt(
+                  { id: provisionedSessionId, agentKind: inherited.agentKind, workDir: targetMeta.workDir },
+                  persistedContent ?? message,
+                  { source: 'send_to_session:silent-create:fast-path', clientId },
+                );
+              }
+              if (params.silent === true) {
+                broadcastSessionCreated(provisionedSessionId, { silentPendingArchive: true });
+              } else {
+                broadcastSessionCreated(provisionedSessionId);
+              }
               if (!params.sourcePlugin && !title?.trim() && titleOwner === getCurrentDbClientSnapshot()) {
                 void refineCreatedTaskTitle(provisionedSessionId, message, { initialTitle: newTitle });
               }
@@ -14325,7 +14419,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (!inheritedAgentDeviceId && !session.remoteHostId && params.beforeLocalTaskDispatch) {
           await params.beforeLocalTaskDispatch(session.id);
         }
-        if (verifiedOwnerRequestText(params.autoReviewUserText) !== undefined) {
+        if (verifiedOwnerRequestText(params.autoReviewUserText) !== undefined || params.silent === true) {
           // New tasks need the same accepted-input provenance as busy and idle
           // recipients, so further handoffs cannot lose the original request.
           const meta = await maker.getSessionMeta(session.id);
@@ -14334,7 +14428,22 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           await enqueueSendToSessionMessage({ targetSessionId: session.id, message,
             persistedContent: persistedContent ?? message, clientId, meta, dbRow,
             origin: queuedOrigin, sourcePlugin, autoReviewUserText: params.autoReviewUserText,
-            onAccepted: async () => { broadcastSessionCreated(session.id); },
+            ...(params.silent === true
+              ? { silent: true, quietArchiveOnSilentComplete: silentCreateArchive }
+              : {}),
+            onAccepted: async () => {
+              if (params.silent === true) {
+                notifyAgentIslandUserPrompt(session, persistedContent ?? message, {
+                  source: 'send_to_session:silent-create:onAccepted',
+                  clientId,
+                });
+              }
+              if (params.silent === true) {
+                broadcastSessionCreated(session.id, { silentPendingArchive: true });
+              } else {
+                broadcastSessionCreated(session.id);
+              }
+            },
             taskActionDeliveryGuard: params.taskActionDeliveryGuard,
           });
         } else {
@@ -14533,7 +14642,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       // Only Claude Code takes the queued shared reconnect path. Other engines keep the direct failure and manual retry.
       const sharedReconnectTarget = targetAgentKind === 'claude-code' && reconnectTarget?.agentKind === 'claude-code'
         && reconnectTarget.hasReclaimedSharedRun() && !reconnectTarget.isTurnRunning() ? reconnectTarget : undefined;
-      if (params.expiresAtMs !== undefined || deferredRouteUntilIdle || sharedReconnectTarget || params.files?.length || params.contextFiles?.length || params.forceQueue || verifiedOwnerRequestText(params.autoReviewUserText) !== undefined || explicitClientId?.startsWith('bot-dm:') || explicitClientId?.startsWith(BOT_GROUP_CLIENT_ID_PREFIX) || explicitClientId?.startsWith('bot-authorization-resume:') || inputCoordinator.shouldQueueNewTurn(targetSessionId) || agentSwitchPending.get(targetSessionId) || handoffProvisioningHolder?.isBlocked(targetSessionId)) {
+      if (params.silent === true || params.expiresAtMs !== undefined || deferredRouteUntilIdle || sharedReconnectTarget || params.files?.length || params.contextFiles?.length || params.forceQueue || verifiedOwnerRequestText(params.autoReviewUserText) !== undefined || explicitClientId?.startsWith('bot-dm:') || explicitClientId?.startsWith(BOT_GROUP_CLIENT_ID_PREFIX) || explicitClientId?.startsWith('bot-authorization-resume:') || inputCoordinator.shouldQueueNewTurn(targetSessionId) || agentSwitchPending.get(targetSessionId) || handoffProvisioningHolder?.isBlocked(targetSessionId)) {
         lockStage = 'enqueue-queued-message';
         const qClientId = explicitClientId ?? createId();
         const durableScriptDelivery = qClientId.startsWith('schedule-delivery:');
@@ -14569,6 +14678,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           pastedTextRanges: params.pastedTextRanges,
           inheritTargetPlanMode: params.inheritTargetPlanMode,
           taskActionDeliveryGuard: params.taskActionDeliveryGuard,
+          ...(params.silent === true ? { silent: true } : {}),
+          ...(params.quietArchiveOnSilentComplete
+            ? { quietArchiveOnSilentComplete: params.quietArchiveOnSilentComplete }
+            : {}),
           ...(sharedReconnectTarget ? { sharedReconnectTarget } : {}),
         });
         if (durableScriptDelivery) await awaitAgentInputQueueSnapshotPersistence(targetSessionId);
@@ -17938,6 +18051,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     authorizationGuard?: BotAuthorizationInputGuard;
     /** Host-only fence checked synchronously at the final enqueue boundary. */
     assertDispatchCurrent?: () => void;
+    /** True = dispatch this queued turn silently without notifications or inbox promotion. */
+    silent?: boolean;
+    /** Host-only auto-archive policy for a newly created silent task. */
+    quietArchiveOnSilentComplete?: QuietTurnArchiveInput;
   }): Promise<void> {
     const queued = await buildSessionControlInputItem(params);
     if (params.expiresAtMs !== undefined) queued.expiresAtMs = params.expiresAtMs;
@@ -17986,6 +18103,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     /** Host-accepted task text or a forwarded request receipt. */
     autoReviewUserText?: AgentInputQueuedMessage['autoReviewUserText'];
     toolsDisabled?: boolean;
+    silent?: boolean;
+    quietArchiveOnSilentComplete?: QuietTurnArchiveInput;
   }): Promise<AgentInputQueuedMessage> {
     const createOpts = await buildCreateOptsForQueuedSession(params.targetSessionId, params.meta, params.inheritTargetPlanMode);
     const imageAttachments: NonNullable<AgentInputQueuedMessage['chatMessage']['images']> = [];
@@ -18037,6 +18156,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       ...(hiddenTriggerForAgent ? { agentOmitsTriggerPrefix: true as const } : {}),
       ...(params.autoReviewUserText !== undefined ? { autoReviewUserText: params.autoReviewUserText } : {}),
       ...(params.toolsDisabled === true ? { toolsDisabled: true } : {}),
+      ...(params.silent === true ? { silent: true as const } : {}),
+      ...(params.quietArchiveOnSilentComplete
+        ? { quietArchiveOnSilentComplete: params.quietArchiveOnSilentComplete }
+        : {}),
       persistedContent,
       model: createOpts.model,
       effort: createOpts.effort ?? '',
@@ -20520,6 +20643,28 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     enableOrca: enableOrcaInternal,
     disableOrca: disableOrcaInternal,
+    setCurrentTurnNotification: ({ sessionId, mode }) => {
+      const scheduler = getSchedulerIfInitialized();
+      const inflightRunId = scheduler?.resolveInflightRunForSession(sessionId);
+      const hasActiveTurn =
+        Boolean(inflightRunId) ||
+        maker.getSession(sessionId)?.isTurnRunning() === true ||
+        sessionTurnActivityTracker.isSessionInTurn(sessionId) ||
+        Boolean(agentInputCoordinatorHolder?.getActiveInputClientId(sessionId));
+      if (!hasActiveTurn) {
+        return {
+          ok: false as const,
+          errorCode: 'NOT_FOUND' as const,
+          message: 'No active turn is running in the current session.',
+        };
+      }
+      if (scheduler && inflightRunId) {
+        if (mode === 'silent') scheduler.silenceRun(inflightRunId);
+        else scheduler.notifyRun(inflightRunId);
+      }
+      turnNotificationRegistry.setMode(sessionId, mode);
+      return { ok: true as const, sessionId, mode };
+    },
     // MCP worker 派活必须经 OrcaTeamService，确保 running、resume idle、广播和
     // 公开错误码映射都与 IPC handler WORKER_SEND_TO 保持同一套状态机。
     sendToWorker: (params) => orcaTeamService.sendToWorker(params),
@@ -22516,6 +22661,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
       sessionTurnActivityTracker.deleteSession(sessionId);
       sessionListActivityTracker.deleteSession(sessionId);
+      turnNotificationRegistry.clearSession(sessionId);
+      getAgentIslandService()?.releaseSilentTurnHold(sessionId);
       void sessionTurnLeaseTracker.markTurnEnded(sessionId);
       notifyGoalIdleAfterTurnSettled(sessionId);
       try {
@@ -22577,6 +22724,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       });
     }
     sessionTurnActivityTracker.setSessionInTurn(sessionId, false);
+    turnNotificationRegistry.clearSession(sessionId);
+    getAgentIslandService()?.releaseSilentTurnHold(sessionId);
     void sessionTurnLeaseTracker.markTurnEnded(sessionId);
     // 与正常 product-terminal 事件共享同一条 Goal idle 唤醒语义。direct abort
     // 与 coordinator 的 authoritative-idle 都从本 reconciliation 成功出口经过；
@@ -23142,7 +23291,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     // 插话并入正在运行的 turn,不开启新 turn:排队时登记的「新 turn 接管」回调不再适用,
     // 只释放登记(不运行),否则会给已在跑的 worker 另建一份 running/auto-bridge 身份。
     onSteerAccepted: async (sessionId, item) => {
-      if (!item.autoResume && item.origin?.kind !== 'scheduler') void touchSessionActivityInDb(sessionId);
+      if (!item.autoResume && !item.silent && item.origin?.kind !== 'scheduler') void touchSessionActivityInDb(sessionId);
       void settleTaskActionInput(item).catch(() => undefined);
       orcaInterAgentDispatcher.discardQueuedOrcaInterAgentAcceptedCallback(item.clientId);
     },
@@ -23164,6 +23313,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       // 已派发 → 该项不会再走 discard,释放 scheduler 的 discard 监听防泄漏。
       schedulerQueuedPromptDiscardWatchers.delete(item.clientId);
       schedulerQueuedPromptPreparations.delete(item.clientId);
+      const liveSessionForSilence = maker.getSession(sessionId);
+      const silenceProjectKey = sessionHostProjectKey({
+        workingDir: item.workingDir ?? item.createOpts?.workingDir ?? liveSessionForSilence?.workDir ?? null,
+        remoteHostId: item.createOpts?.remoteHostId ?? liveSessionForSilence?.remoteHostId ?? null,
+      });
+      turnNotificationRegistry.beginTurn(sessionId, {
+        mode: item.silent === true ? 'silent' : 'notify',
+        presetSilent: item.silent === true,
+        projectKey: silenceProjectKey,
+        clientId: item.clientId,
+        quietArchive: item.quietArchiveOnSilentComplete,
+        preserveExistingForAutoResume: item.autoResume === true,
+      });
       // 返回 promise 让 coordinator 在 onPersisted 链路里 await —— worker 运行态与
       // pending auto-bridge 副作用必须先于 turn 启动完成；失败仍吞错落日志，不拦派发。
       await orcaInterAgentDispatcher.runQueuedOrcaInterAgentAcceptedCallback(sessionId, item, restoredFromSnapshot,
@@ -23190,7 +23352,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       settleQueuedAttachmentPersistenceFailure(sessionId, item.clientId, opts.retainForRetry);
     },
     onDispatchedUserTurn: async (sessionId, item, preVendorDispatchAt): Promise<void> => {
-      if (!item.autoResume && item.origin?.kind !== 'scheduler') {
+      if (!item.autoResume && !item.silent && item.origin?.kind !== 'scheduler') {
         void touchSessionActivityInDb(sessionId, preVendorDispatchAt);
       }
       void settleTaskActionInput(item).catch(() => undefined);
@@ -23231,7 +23393,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     noteSessionClearBoundary,
     // 复用真人活跃边界：队首 Retry / Continue 和新输入尚未落库时也开始新限额周期。
-    onUserAction: (sessionId) => usageLimitAutoResume.noteUserAction(sessionId),
+    onUserAction: (sessionId) => {
+      usageLimitAutoResume.noteUserAction(sessionId);
+      turnNotificationRegistry.onUserAction(sessionId);
+    },
     // 失败 turn 重试 → hook 侧把这一轮接回渠道那条已收口的消息。source 区分
     // 人工与自动续跑：只有真人接手才作废 scheduler waiter，自动路径不能取消自己。
     onUiRetry: (sessionId, clientId, source, attemptToken) => {
@@ -23277,6 +23442,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     previewQueuedUserTurn: (sessionId, item) => {
       if (item.botTaskCoordination) return;
+      if (
+        isSessionProjectMutedSync({
+          workingDir: item.workingDir ?? item.createOpts?.workingDir ?? null,
+          remoteHostId: item.createOpts?.remoteHostId ?? null,
+        })
+      ) {
+        return;
+      }
       notifyAgentIslandUserPrompt(
         { id: sessionId, agentKind: item.createOpts?.agentKind, workDir: item.workingDir },
         // 预览给人看的正文:落库可见内容优先(发给模型的 text 可能带来源 / 回执前缀);
@@ -23308,6 +23481,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }));
       welcomeDispatchReceipts.settle(sessionId, item.clientId, false);
       rollbackAgentIslandUserPrompt(sessionId, item.clientId, 'rejected');
+      if (turnNotificationRegistry.getActiveRecord(sessionId)?.clientId === item.clientId) {
+        turnNotificationRegistry.clearSession(sessionId);
+        getAgentIslandService()?.releaseSilentTurnHold(sessionId);
+      }
       interruptedTurnAutoResumeHooks.onRejectedUserTurn(sessionId, item);
     },
     persistTerminalSendError: (sessionId, message, attemptToken) => {
@@ -23864,6 +24041,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     delete normalized.sharedTaskAuthor;
     delete normalized.autoReviewUserText;
     delete normalized.botTaskCoordination;
+    delete normalized.silent;
+    delete normalized.quietArchiveOnSilentComplete;
     // Only the Host's plugin dispatch may attach model-only references.
     delete normalized.contextFiles;
     delete normalized.orcaReportDelivery;
@@ -24804,6 +24983,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     // 这三类续跑撤销都是同步操作，必须早于 goal/DB await；
     // 否则退避 timer 能在用户已点 Stop 后抢先发出下一轮。
     resetAutomaticRecoveryForExplicitStop(sid);
+    turnNotificationRegistry.onUserAction(sid);
     // pauseGoal 调用同步 detach listener/timer，持久化可以与 vendor abort 并行；真正的
     // turn/interrupt 先启动，IPC 回执再等待 paused 落盘。
     const goalPause = pauseGoalBeforeExplicitStop(sid);

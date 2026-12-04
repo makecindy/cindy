@@ -17,6 +17,7 @@ import {
   type SendToSessionCallback,
   type SendToSessionDeps,
 } from '../xdt-helper/send_to_session.js';
+import { registerTurnNotificationTools } from '../xdt-helper/turn_notification.js';
 
 type SendResult = Awaited<ReturnType<SendToSessionCallback>>;
 
@@ -1136,5 +1137,78 @@ describe('send_to_session · sessionUrl receipt', () => {
       expect(rejected).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
     }
     expect(sendToSession).toHaveBeenCalledTimes(1);
+  });
+
+  // Unit: send_to_session forwards silent=true for local create/jump and remote jump,
+  // and fails closed with UNSUPPORTED_CAPABILITY for shared tasks.
+  it('forwards silent=true on local and remote deliveries and rejects silent=true on shared tasks', async () => {
+    const { registry, sendToSession, sendToRemoteSession, sendToSharedTask } = setupWithUrl({
+      sharedReceipt: {
+        ok: true,
+        target_session_id: 'cindy://session/shared?device=scoped',
+        task_link: 'cindy://session/shared?device=scoped',
+        delivery_id: 'delivery-1',
+        delivery_state: 'pending',
+        wake_kind: 'queued',
+      },
+    });
+
+    const created = parse(await registry.call('send_to_session', { message: 'Quiet task', silent: true }));
+    expect(sendToSession).toHaveBeenLastCalledWith(expect.objectContaining({ message: 'Quiet task', silent: true }));
+    expect(created).toMatchObject({ ok: true, silent: true });
+
+    const jumped = parse(await registry.call('send_to_session', { target_session_id: UUID, message: 'Quiet jump', silent: true }));
+    expect(sendToSession).toHaveBeenLastCalledWith(expect.objectContaining({ targetSessionId: UUID, silent: true }));
+    expect(jumped).toMatchObject({ ok: true, silent: true });
+
+    const remote = parse(await registry.call('send_to_session', { target_session_id: `mac-2::${UUID}`, message: 'Quiet remote', silent: true }));
+    expect(sendToRemoteSession).toHaveBeenLastCalledWith(expect.objectContaining({ deviceId: 'mac-2', sessionId: UUID, silent: true }));
+    expect(remote).toMatchObject({ ok: true, silent: true });
+
+    const shared = parse(await registry.call('send_to_session', { target_session_id: 'cindy://session/shared?device=scoped', message: 'Quiet shared', silent: true }));
+    expect(shared).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+    expect(sendToSharedTask).not.toHaveBeenCalled();
+  });
+});
+
+// Unit: universal turn notification control tools (`silence_current_turn` / `notify_current_turn`)
+// are strictly caller-owned, reject plugin/contextless calls, and forward mode toggles to the host.
+describe('silence_current_turn & notify_current_turn', () => {
+  it('switches the active calling session turn between silent and notify and enforces caller ownership', async () => {
+    let ctx: { sessionId?: string; hostCaller?: { kind: 'plugin'; pluginId: string; callId: string } } = { sessionId: 'sess-live' };
+    const setCurrentTurnNotification = vi.fn(({ sessionId, mode }: { sessionId: string; mode: 'silent' | 'notify' }) =>
+      sessionId === 'sess-live'
+        ? { ok: true as const, sessionId, mode }
+        : { ok: false as const, errorCode: 'NOT_FOUND' as const, message: 'No active turn' },
+    );
+    const registry = new XdtHelperToolRegistry();
+    registerTurnNotificationTools(registry, {
+      getSessionContext: () => ctx,
+      setCurrentTurnNotification,
+    });
+
+    expect(parse(await registry.call('silence_current_turn', {}))).toEqual({
+      ok: true,
+      session_id: 'sess-live',
+      mode: 'silent',
+      silenced: true,
+    });
+    expect(parse(await registry.call('notify_current_turn', {}))).toEqual({
+      ok: true,
+      session_id: 'sess-live',
+      mode: 'notify',
+      notified: true,
+    });
+    expect(setCurrentTurnNotification).toHaveBeenNthCalledWith(1, { sessionId: 'sess-live', mode: 'silent' });
+    expect(setCurrentTurnNotification).toHaveBeenNthCalledWith(2, { sessionId: 'sess-live', mode: 'notify' });
+
+    ctx = { sessionId: 'sess-idle' };
+    expect(parse(await registry.call('silence_current_turn', {}))).toMatchObject({ ok: false, errorCode: 'NOT_FOUND' });
+
+    ctx = {};
+    expect(parse(await registry.call('silence_current_turn', {}))).toMatchObject({ ok: false, errorCode: 'NO_SESSION_CONTEXT' });
+
+    ctx = { hostCaller: { kind: 'plugin', pluginId: 'p1', callId: 'c1' } };
+    expect(parse(await registry.call('notify_current_turn', {}))).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
   });
 });

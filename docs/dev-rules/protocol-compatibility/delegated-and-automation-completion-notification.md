@@ -23,3 +23,14 @@
 V1 伙伴后台任务退役后（2026-11-08，见[「伙伴后台任务（委派）退役」](teammate-background-task-delegation-retirement.md)），新执行端不再发出 `pending` / `teammate`：
 宿主不再判定「同一委派执行结果已交回伙伴」，完成通知按普通任务处理。控制端继续识别旧执行端
 发来的这两个值，不改字段或枚举。
+
+### 通用轮次静默通知（2026-12-04）
+
+- 轮次级静默（`send_to_session(..., silent: true)`、Orca `send_to_lead(..., silent: true)`、以及任务内
+  `cindy_helper` 的 `silence_current_turn` / `notify_current_turn`）在完成事件上统一复用了既有的
+  `SessionActivityPayload.completionNotification: 'silent'` 与 `SilencedRelayHoldRegistry`（`done` 时若携带
+  `agentMeta.quietArchivePending: true` 则在远端活动流保持 `running` 直到静默归档提交，避免远端桌面与手机端
+  收件箱一闪进「待处理」）；无需新增活动字段、服务端变更或 Mobile 协议变更。
+- 跨电脑 `send_to_session`（`maker:session:handoff`）新增可选请求字段 `silent?: boolean`，由接收端能力位
+  `SESSION_HANDOFF_CAPABILITY.silentDelivery: 1` 门控：仅当发送端显式传 `silent: true` 且目标电脑未声明
+  `silentDelivery: 1` 时，在发出前 fail-closed 返回 `REMOTE_UNSUPPORTED`；不传 `silent` 时与旧版目标电脑完全兼容。

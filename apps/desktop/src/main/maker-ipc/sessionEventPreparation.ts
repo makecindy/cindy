@@ -4,6 +4,11 @@ import { NATIVE_SUBSCRIPTION_ACCOUNT } from '@cindy/maker-core';
 import { taskResultClientIdForInput } from '../../shared/botCollaboration.js';
 import { readChannelToolScope } from '../im/shared/channelToolScope.js';
 import { isQuietScheduledOutput, revealScheduledOutput } from '../scheduler-host/silent-output.js';
+import {
+  isEventMarkedSilentCompletion,
+  type TurnNotificationRegistry,
+} from './turnNotificationState.js';
+import { sessionHostProjectKey } from '../projectNotificationMuteStore.js';
 import { captureTurnUsageContext, type TurnUsageContext } from './turnUsageContext.js';
 import { contextSnapshotForStatus, isContextCompactionSnapshot } from './sessionContextSnapshot.js';
 import type { BotCompactRuntimeRefreshCoordinator } from './botCompactRuntimeRefresh.js';
@@ -19,8 +24,10 @@ import { createLogger } from '../logger.js';
 import { t } from '../i18n.desktop.js';
 import type { GitSnapshotCoordinator } from '../git-snapshot/gitSnapshotCoordinator.js';
 import { markSessionTurnStarted } from '../localDb/sessionActiveTurn.js';
+import { isSuccessfulAssistantReplyDoneData } from '../cindy-brain/assistantReplyHook.js';
 import {
   backgroundTurnPredatesSessionClear,
+  isSuccessfulCodexDoneEventData,
   noteAgentMeta,
   noteTurnStarted,
   onStandaloneTextEvent,
@@ -123,6 +130,11 @@ export interface PrepareSessionEventDeps extends InteractionDismissedDeps {
    * 下一轮要整体重发一次;缺省(未注入)不去重,行为同旧版。
    */
   readonly wireNoteMemory?: { reset(sessionId: string): void };
+  /** Unified per-turn notification policy registry (stamps `silentCompletion` / `quietArchivePending` on terminal `done`). */
+  readonly turnNotificationRegistry?: Pick<
+    TurnNotificationRegistry,
+    'isSilenced' | 'hasQuietArchivePending' | 'bindTurnGeneration'
+  > & Partial<Pick<TurnNotificationRegistry, 'bindProjectKey'>> | null;
 }
 
 export function prepareSessionEvent(
@@ -214,8 +226,48 @@ export function prepareSessionEvent(
       ...attributedEvent, agentMeta: { ...attributedEvent.agentMeta, replyToClientId: inputClientId },
     };
   }
+  if (
+    event.type === 'status' &&
+    event.turnScope !== 'background' &&
+    (event.data as { isRunning?: unknown } | null)?.isRunning === true &&
+    !(event.source === 'codex' && (event.data as { manualCompact?: boolean } | null)?.manualCompact === true)
+  ) {
+    deps.turnNotificationRegistry?.bindProjectKey?.(
+      session.id,
+      sessionHostProjectKey({
+        workingDir: session.workDir,
+        remoteHostId: session.remoteHostId,
+      }),
+    );
+    if (typeof event.sessionTurnGeneration === 'number') {
+      deps.turnNotificationRegistry?.bindTurnGeneration(session.id, event.sessionTurnGeneration);
+    }
+  }
   const opusPlanErrorData = claudeOpusPlanTerminalErrorData(deps, session, event);
   if (opusPlanErrorData) attributedEvent = { ...attributedEvent, data: opusPlanErrorData };
+  const isFinalNonErrorDoneForSilence =
+    event.type === 'done' &&
+    event.turnScope !== 'background' &&
+    !isTurnContinuationBoundaryEvent(event) &&
+    !isTerminalTurnErrorEvent(event) &&
+    !deps.pendingFailedTurnAssistantPersistId.has(session.id) &&
+    isSuccessfulAssistantReplyDoneData(event.data) &&
+    (event.source !== 'codex' || isSuccessfulCodexDoneEventData(event.data)) &&
+    (event.data as { silentStop?: boolean } | null)?.silentStop !== true;
+  if (
+    isFinalNonErrorDoneForSilence &&
+    (deps.turnNotificationRegistry?.isSilenced(session.id, attributedEvent) ?? isEventMarkedSilentCompletion(attributedEvent))
+  ) {
+    const quietArchivePending = deps.turnNotificationRegistry?.hasQuietArchivePending(session.id) === true;
+    attributedEvent = {
+      ...attributedEvent,
+      agentMeta: {
+        ...attributedEvent.agentMeta,
+        silentCompletion: true,
+        ...(quietArchivePending ? { quietArchivePending: true } : {}),
+      },
+    };
+  }
   const broadcastEvent = deps.redactEventForRenderer(attributedEvent);
   if (event.type === 'done' && broadcastEvent.data && typeof broadcastEvent.data === 'object'
     && NATIVE_HISTORY_CHECKPOINT in broadcastEvent.data) {

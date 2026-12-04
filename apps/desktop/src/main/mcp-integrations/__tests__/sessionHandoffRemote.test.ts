@@ -438,4 +438,36 @@ describe('cross-device send_to_session sender', () => {
     expect(late).toMatchObject({ ok: false, errorCode: 'DELIVERY_UNKNOWN' });
     expect(JSON.stringify(late)).not.toContain('old account task');
   });
+
+  // Unit/protocol: silent=true must fail closed with REMOTE_UNSUPPORTED against older peers lacking
+  // silentDelivery: 1 (without sending the message) and send silent: true when supported.
+  it('gates silent=true behind silentDelivery capability and forwards it when supported', async () => {
+    const oldPeer = vi.fn(async (_device: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
+      if ((args[0] as { action?: string }).action === 'task-action-capability') {
+        return { ok: true, result: { taskActionVersion: 1, plainRequestBody: 1 } };
+      }
+      return { ok: true, result: accepted };
+    });
+    const sendOld = createRemoteSessionHandoff({ invoke: oldPeer, captureAccess: () => () => {} });
+    const refused = await sendOld(
+      { deviceId: 'mbp', sessionId: 's9' },
+      { message: 'quiet ping', sender: async () => ({ sessionId: 'me' }), silent: true },
+    );
+    expect(refused).toMatchObject({ ok: false, errorCode: 'REMOTE_UNSUPPORTED' });
+    expect(oldPeer).toHaveBeenCalledTimes(1);
+
+    const newPeer = vi.fn(async (_device: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
+      if ((args[0] as { action?: string }).action === 'task-action-capability') {
+        return { ok: true, result: { taskActionVersion: 1, plainRequestBody: 1, silentDelivery: 1 } };
+      }
+      issued.push((args[0] as { taskActionReceipt: string }).taskActionReceipt);
+      return { ok: true, result: accepted };
+    });
+    const sendNew = createRemoteSessionHandoff({ invoke: newPeer, captureAccess: () => () => {} });
+    expect(await sendNew(
+      { deviceId: 'mbp', sessionId: 's9' },
+      { message: 'quiet ping', sender: async () => ({ sessionId: 'me' }), silent: true },
+    )).toEqual(accepted);
+    expect(newPeer.mock.calls[1]?.[2][0]).toMatchObject({ sessionId: 's9', message: 'quiet ping', silent: true });
+  });
 });

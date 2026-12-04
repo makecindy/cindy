@@ -107,6 +107,7 @@ function harness() {
     handleAgentIslandInteractionAfterBroadcast: vi.fn(), handleAgentIslandInteractionDismissed: vi.fn(),
     dismissRendererInteraction: dismiss, persistInteractionDecision: vi.fn(),
     goalAskAnswerObserver: null,
+    turnNotificationRegistry: { onUserAction: vi.fn() },
     ghostSetupInteractionBridge: { cleanupForSession: vi.fn(), pendingSnapshots: () => pendingSetup },
   };
   const runtime = new Function(...Object.keys(deps), compiled)(...Object.values(deps)) as {

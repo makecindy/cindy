@@ -22,6 +22,11 @@ vi.mock('../../localDb/sessionFlagRegistry', () => ({
   isSessionNotificationsMutedSync: (sessionId: string) => isSessionNotificationsMutedSync(sessionId),
 }));
 
+const isSessionProjectMutedSync = vi.fn((_input: { workingDir?: string | null }): boolean => false);
+vi.mock('../../projectNotificationMuteStore', () => ({
+  isSessionProjectMutedSync: (input: { workingDir?: string | null }) => isSessionProjectMutedSync(input),
+}));
+
 const schedule = {
   id: 'schedule-1',
   name: '每日检查',
@@ -75,6 +80,37 @@ describe('DesktopNotifier desktop status mapping', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     isSessionNotificationsMutedSync.mockReset().mockReturnValue(false);
+    isSessionProjectMutedSync.mockReset().mockReturnValue(false);
+  });
+
+  it('「项目免打扰」(Plan B) 静默正常完成通知，但失败时照常推送桌面/飞书/手机告警', async () => {
+    isSessionProjectMutedSync.mockReturnValue(true);
+    const { notifier, sendMarkdownText, publishMarkdown } = createNotifier();
+    const projectSchedule = {
+      ...schedule,
+      workingDir: '/repo/muted',
+      notify: { desktop: true, feishu: true, wecomGroup: true },
+    } as Schedule;
+
+    await notifier.notify(projectSchedule, run('success'));
+    expect(isSessionProjectMutedSync).toHaveBeenCalledWith({ workingDir: '/repo/muted' });
+    expect(showDesktopSessionEvent).not.toHaveBeenCalled();
+    expect(sendMarkdownText).not.toHaveBeenCalled();
+    expect(sendMobileSessionNotify).not.toHaveBeenCalled();
+    expect(publishMarkdown).toHaveBeenCalledTimes(1);
+
+    vi.clearAllMocks();
+    isSessionProjectMutedSync.mockReturnValue(true);
+    await notifier.notify(projectSchedule, { ...run('failed'), errorMsg: '任务失败' });
+    expect(showDesktopSessionEvent).toHaveBeenCalledWith(expect.any(Function), {
+      sessionId: 'session-1',
+      title: '每日检查',
+      kind: 'error',
+    });
+    expect(sendMarkdownText).toHaveBeenCalledTimes(1);
+    expect(sendMobileSessionNotify).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'error', detail: '任务失败' }),
+    );
   });
 
   it('「消息免打扰」任务只断个人提醒，共享群通知照旧', async () => {

@@ -4,6 +4,7 @@ import type { HookSessionRunner } from './dispatcher';
 import type { HookBindingStore } from './bindings';
 import { providerForExternalKey } from './providerRouting.js';
 import { isSilencedSchedulerTurn } from '../scheduler-host/silent-output.js';
+import { isTurnSilencedByProbe } from '../maker-ipc/turnNotificationState.js';
 import { isRelayedChannelTurnSource, type ChannelTurnSource } from '../maker-ipc/channelTurnSignal.js';
 
 /** Shares the normal observer/final attachment collector; no task replay or outbox. */
@@ -41,8 +42,10 @@ export function createBackgroundResults(deps: {
         onClaim() {}, onProgress() {},
         onSettling(origin) {
           relay ??= origin?.kind === 'scheduler'
-            ? (isSilencedSchedulerTurn(origin) ? 'failure' : 'all')
-            : isRelayedChannelTurnSource(source) ? 'all' : 'none';
+            ? (isSilencedSchedulerTurn(origin) || isTurnSilencedByProbe(sessionId) ? 'failure' : 'all')
+            : isTurnSilencedByProbe(sessionId)
+              ? 'failure'
+              : isRelayedChannelTurnSource(source) ? 'all' : 'none';
           detach();
         },
         onAbandon: () => { state.active = false; detach(); },

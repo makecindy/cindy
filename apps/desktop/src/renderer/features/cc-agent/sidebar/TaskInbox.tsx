@@ -8,6 +8,8 @@ import {
   taskSnoozeUntil,
   type TaskInboxSection,
 } from '@cindy/maker-shared/live-task-priority';
+import { isSessionProjectNotificationsMuted } from '@cindy/maker-shared/project-alias-sync';
+import { useAllProjectInfo } from '../hooks/useProjectInfo';
 import { getSessionArchivedActivityAt } from '@cindy/maker-shared/session-activity';
 import {
   getRemoteSessionActivity,
@@ -92,6 +94,7 @@ export function TaskInbox({
   ...rows
 }: TaskInboxProps) {
   const { t, i18n } = useTranslation();
+  const { local: localProjectInfo, remote: remoteProjectInfo } = useAllProjectInfo();
   const followingSessions = useActiveFollowUpSessions(sessions);
   const inflightSilencedSessions = useSyncExternalStore(
     subscribeInflightSilencedSessionIds,
@@ -174,6 +177,9 @@ export function TaskInbox({
           following: followingSessions.has(session)
             || (!session.deviceLinkDeviceId && inflightSilencedSessions.has(session.id)),
           teammate: isTeammateTask?.(session) === true,
+          projectMuted: isSessionProjectNotificationsMuted(session, remoteProjectInfo, {
+            localSnapshot: localProjectInfo,
+          }),
         },
         now,
       );
@@ -188,7 +194,7 @@ export function TaskInbox({
     // The open task moves like any other (a reply sends it to Working at once); its row does not
     // scroll the sidebar after it (useScrollActiveRowIntoView).
     return { groups: result, workingByRow };
-  }, [sortedSessions, inboxContext, now, followingSessions, inflightSilencedSessions, isTeammateTask, settledWhileOpen]);
+  }, [sortedSessions, inboxContext, now, followingSessions, inflightSilencedSessions, isTeammateTask, settledWhileOpen, localProjectInfo, remoteProjectInfo]);
   const pendingCount = groups.get('inbox')!.length;
   const lastPendingCount = useRef(pendingCount);
   const workingRegistryOwnerRef = useRef<object>({});

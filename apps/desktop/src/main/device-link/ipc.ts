@@ -1854,11 +1854,12 @@ function sanitizeInboundProjectAliases(
   scanState: SessionListScanState,
 ): { projectAliases?: CachedProjectAliases; chargedBytes: number } {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { chargedBytes: 0 };
-  const source = raw as { platform?: unknown; aliases?: unknown };
+  const source = raw as { platform?: unknown; aliases?: unknown; mutedProjects?: unknown };
   if (
     typeof source.platform !== 'string'
     || source.platform.length > 64
     || !Array.isArray(source.aliases)
+    || (source.mutedProjects !== undefined && !Array.isArray(source.mutedProjects))
   ) {
     return { chargedBytes: 0 };
   }
@@ -1867,7 +1868,9 @@ function sanitizeInboundProjectAliases(
     return { chargedBytes: 0 };
   }
   const structural = measureStructuralBudget(
-    source.aliases,
+    source.mutedProjects !== undefined
+      ? { aliases: source.aliases, mutedProjects: source.mutedProjects }
+      : source.aliases,
     MIRROR_CACHE_PROJECT_ALIASES_STRUCTURAL_BUDGET,
   );
   const structuralWork = structuralWorkBytes(
@@ -1883,7 +1886,11 @@ function sanitizeInboundProjectAliases(
   if (!reserveScanBudget(scanState, structuralWork)) {
     return { chargedBytes: 0 };
   }
-  const parsed = cachedProjectAliases({ platform: source.platform, aliases: source.aliases });
+  const parsed = cachedProjectAliases({
+    platform: source.platform,
+    aliases: source.aliases,
+    ...(source.mutedProjects !== undefined ? { mutedProjects: source.mutedProjects } : {}),
+  });
   if (!parsed) return { chargedBytes: structuralWork };
   let bytes: number;
   try {

@@ -7,6 +7,7 @@ import { installCompanyUsageCapture, installExecutionReporting } from '../../usa
 import { botLearningTracker } from '../botLearningTracker.js';
 import { learningTurnIdentity } from '../botLearningFeedback.js';
 import { beginQuietScheduledOutput, setSilencedRunProbe } from '../../scheduler-host/silent-output.js';
+import { createTurnNotificationRegistry } from '../turnNotificationState.js';
 import type { TurnUsageContext } from '../turnUsageContext.js';
 import { Session, type AgentEvent, type AgentSessionHandle } from '@cindy/maker-core';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
@@ -744,6 +745,85 @@ describe('production Session event pipeline', () => {
       expect(current.deps.noteSessionListActivity).toHaveBeenCalledExactlyOnceWith('task', 30_000);
     } finally {
       setSilencedRunProbe(null);
+      await current.dispose();
+    }
+  });
+  // Regression: unified turnNotificationRegistry stamps silentCompletion/quietArchivePending on done,
+  // skips list activity bump, triggers quiet archive on quiet done, and wakes snoozed/preset-silent
+  // tasks when the turn explicitly calls notify or terminates with an error.
+  it('applies unified turnNotificationRegistry silence, quiet archive, notify override, and error fail-safe', async () => {
+    const turnNotificationRegistry = createTurnNotificationRegistry(() => 'silent-tok');
+    const onQuietSilentTurnArchive = vi.fn();
+    const onPresetSilentTurnNotified = vi.fn();
+    const onSilentTurnSettled = vi.fn();
+    const current = harness();
+    Object.assign(current.deps, {
+      turnNotificationRegistry,
+      onQuietSilentTurnArchive,
+      onPresetSilentTurnNotified,
+      onSilentTurnSettled,
+    });
+    current.deps.redactEventForRenderer.mockImplementation(value => value);
+    try {
+      // 1. Preset-silent created turn completes quietly -> stamps silentCompletion + quietArchivePending,
+      // skips list activity bump, and schedules quiet archive.
+      turnNotificationRegistry.beginTurn('task', {
+        mode: 'silent',
+        presetSilent: true,
+        quietArchive: { startedAtMs: 5_000, createdForSilentDispatch: true },
+      });
+      current.emit(event('status', { isRunning: true }, { sessionTurnGeneration: 1 }));
+      vi.setSystemTime(10_000);
+      current.emit(event('done', { result: 'all clear' }, { sessionTurnGeneration: 1 }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(current.deps.noteSessionListActivity).not.toHaveBeenCalled();
+      expect(current.deps.broadcastToAllWindows).toHaveBeenCalledWith('maker:event', expect.objectContaining({
+        event: expect.objectContaining({
+          type: 'done',
+          agentMeta: expect.objectContaining({ silentCompletion: true, quietArchivePending: true }),
+        }),
+      }));
+      expect(onQuietSilentTurnArchive).toHaveBeenCalledExactlyOnceWith(
+        'task',
+        { startedAtMs: 5_000, createdForSilentDispatch: true },
+        'silent-tok',
+      );
+      expect(onPresetSilentTurnNotified).not.toHaveBeenCalled();
+
+      // 2. Preset-silent turn calls notify mid-turn -> wakes task, advances list activity, does not archive.
+      onQuietSilentTurnArchive.mockClear();
+      current.deps.broadcastToAllWindows.mockClear();
+      turnNotificationRegistry.beginTurn('task', {
+        mode: 'silent',
+        presetSilent: true,
+        quietArchive: { startedAtMs: 15_000, createdForSilentDispatch: true },
+      });
+      current.emit(event('status', { isRunning: true }, { sessionTurnGeneration: 2 }));
+      turnNotificationRegistry.setMode('task', 'notify');
+      vi.setSystemTime(20_000);
+      current.emit(event('done', { result: 'needs attention' }, { sessionTurnGeneration: 2 }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(current.deps.noteSessionListActivity).toHaveBeenCalledExactlyOnceWith('task', 20_000);
+      expect(onQuietSilentTurnArchive).not.toHaveBeenCalled();
+      expect(onPresetSilentTurnNotified).toHaveBeenCalledExactlyOnceWith('task');
+      expect(onSilentTurnSettled).toHaveBeenCalledWith('task', 'silent-tok');
+
+      // 3. Preset-silent turn errors -> fail-safe wakes task and never archives.
+      current.deps.noteSessionListActivity.mockClear();
+      onPresetSilentTurnNotified.mockClear();
+      turnNotificationRegistry.beginTurn('task', {
+        mode: 'silent',
+        presetSilent: true,
+        quietArchive: { startedAtMs: 25_000, createdForSilentDispatch: true },
+      });
+      current.emit(event('status', { isRunning: true }, { sessionTurnGeneration: 3 }));
+      vi.setSystemTime(30_000);
+      current.emit(event('error', { message: 'boom', isTerminal: true }, { sessionTurnGeneration: 3 }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(current.deps.noteSessionListActivity).toHaveBeenCalledExactlyOnceWith('task', 30_000);
+      expect(onQuietSilentTurnArchive).not.toHaveBeenCalled();
+      expect(onPresetSilentTurnNotified).toHaveBeenCalledExactlyOnceWith('task');
+    } finally {
       await current.dispose();
     }
   });

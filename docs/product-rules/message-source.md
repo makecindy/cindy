@@ -50,7 +50,7 @@
 - 首句声明不是用户消息（`[客户端说明]`、`[渠道说明]`），或本身就是来源事实
   （`[消息来源] 本条由任务「X」(session_id: …) 发送，不是用户本人输入。`）；宿主已核实代表用户的转交见下文「已核实的转交」。
 - 现有说明：`[客户端说明]`（手机 / 另一台电脑）、`[消息来源]`（任务 / 伙伴 / 插件 /
-  共享成员）、`[Scheduled run context]` 内的 `schedule:` 行、Orca
+  共享成员）、`[静默轮次]`（`send_to_session(..., silent: true)` 或 Orca `send_to_lead(..., silent: true)` 触发的预设静默轮次，仅告知本轮静默及如需提醒用户可调用 `notify_current_turn`）、`[Scheduled run context]` 内的 `schedule:` 行、Orca
   `[From Orca Lead]` / `[From Orca Worker <角色> (worker_id: …)]`、IM `[渠道说明]`。
   Orca 系统兜底合批另加 `[Auto-bridged batch: N worker reports]`，界面用数量型标题，不把整批归到首个 Worker。
 - 切换引擎、上下文滚动、重建式分叉从落库数据重建交接摘要时，按 `agentMeta` 重新生成

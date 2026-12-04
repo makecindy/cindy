@@ -1,6 +1,7 @@
 import type { BrowserWindow } from 'electron';
 import { showDesktopSessionEvent } from '../notificationService';
 import { isSessionNotificationsMutedSync } from '../localDb/sessionFlagRegistry';
+import { isSessionProjectMutedSync } from '../projectNotificationMuteStore';
 import { getMobileNotifyGeneration, sendMobileSessionNotify } from '../device-link';
 import { ScheduleNotifier, type ScheduleNotifierDeps } from './notifier';
 
@@ -13,6 +14,7 @@ export class DesktopNotifier extends ScheduleNotifier {
     super(deps, {
       getMobileNotifyGeneration: () => getMobileNotifyGeneration(),
       isSessionNotificationsMutedSync: id => isSessionNotificationsMutedSync(id),
+      isProjectMutedSync: workingDir => isSessionProjectMutedSync({ workingDir }),
       showSessionNotification: payload => showDesktopSessionEvent(deps.getMainWindow, payload),
       sendMobileSessionNotify: payload => sendMobileSessionNotify(payload),
     });
