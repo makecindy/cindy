@@ -125,6 +125,7 @@ import { usePendingRelayJoinIntent } from '@/device-link/relayJoinIntent';
 import { removeLegacyClipboardInvitationHistory } from '@/device-link/legacyClipboardInvitationHistory';
 import { useHomeStartupSplashRelease } from '@/session/useHomeMode';
 import { prefetchCachedHomeListState } from '@/session/mobileHomeListCache';
+import { prefetchHistoryDiskIndex } from '@/session/remoteHistoryDiskCache';
 import { RemoteDesktopHost } from '@/remote-desktop/RemoteDesktopHost';
 import { ChatInviteHost } from '@/chat/ChatInviteHost';
 import { GiftCardHost } from '@/gift-card/GiftCardHost';
@@ -235,6 +236,7 @@ function NavigationGate() {
   useEffect(() => {
     if (auth.isAuthenticated && auth.user?.id) {
       prefetchCachedHomeListState(auth.user.id);
+      prefetchHistoryDiskIndex();
     }
   }, [auth.isAuthenticated, auth.user?.id]);
 

@@ -443,4 +443,28 @@ describe('side chat summary count', () => {
       expect(readPendingIds).toHaveBeenLastCalledWith(new Set());
     } finally { ui.close(); }
   });
+
+  it('matches side-chat membership and pending drafts on a re-linked stale shard via canonicalDeviceId', async () => {
+    const listSideChats = vi.fn(async () => [] as { id: string }[]);
+    const ui = mount({ listSideChats });
+    const notify = async (rows: any[]) => act(async () => {
+      summaryStore.rows = rows; summaryStore.listeners.forEach(listener => listener());
+    });
+    try {
+      await ui.render();
+      expect(ui.count()).toBe(0);
+      await notify([{
+        ...child,
+        id: 'pending-relinked',
+        pendingLocalCreation: true,
+        deviceLinkDeviceId: 'old-device',
+        canonicalDeviceId: 'device',
+      }]);
+      expect(listSideChats).toHaveBeenCalledTimes(2);
+      expect(ui.count()).toBe(1);
+    } finally {
+      summaryStore.rows = [];
+      ui.close();
+    }
+  });
 });
