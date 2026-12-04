@@ -26,10 +26,54 @@ import {
 } from '@cindy/maker-shared/message-render';
 
 import { TodoListCard } from '@/components/chat/TodoListCard';
+import { isStreamingTextOnlyUpdate } from '@/components/chat/streamingMessageProjection';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import { cn } from '@/lib/utils';
 
 const COMPLETED_PLAN_VISIBLE_MS = 2_000;
+
+export interface PinnedPlanState {
+  todoState: ReturnType<typeof getLatestMessageTodoState>;
+  /** Index of the latest real user turn; a later turn supersedes an older plan. */
+  latestPlanUserBoundaryIndex: number;
+}
+
+/**
+ * Plan derivation for one mounted panel. The panel receives the live message
+ * list, which changes on every 32ms stream flush; deriving the plan rescans
+ * every row and re-parses Task results each time. The plan only reads tool,
+ * tool-result and user rows (string content of other rows is never parsed),
+ * so a flush that only grows the streaming answer or thinking tail reuses the
+ * previous state. Any other change derives again.
+ */
+export function createPinnedPlanStateProjection() {
+  let previous:
+    | { messages: readonly ChatMessage[]; taskHistoryMayBeIncomplete: boolean; state: PinnedPlanState }
+    | undefined;
+  return (messages: readonly ChatMessage[], taskHistoryMayBeIncomplete: boolean): PinnedPlanState => {
+    if (
+      previous &&
+      previous.taskHistoryMayBeIncomplete === taskHistoryMayBeIncomplete &&
+      isStreamingTextOnlyUpdate(previous.messages, messages)
+    ) {
+      previous = { ...previous, messages };
+      return previous.state;
+    }
+    let latestPlanUserBoundaryIndex = -1;
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      if (isPlanUserBoundary(messages[index])) {
+        latestPlanUserBoundaryIndex = index;
+        break;
+      }
+    }
+    const state = {
+      todoState: getLatestMessageTodoState(messages, { taskHistoryMayBeIncomplete }),
+      latestPlanUserBoundaryIndex,
+    };
+    previous = { messages, taskHistoryMayBeIncomplete, state };
+    return state;
+  };
+}
 
 export function PinnedPlanPanel({
   sessionId,
@@ -63,21 +107,16 @@ export function PinnedPlanPanel({
   inlinePlanVisibility?: { key: string; visible: boolean } | null;
   className?: string;
 }): React.ReactElement | null {
-  const todoState = useMemo(
-    () => getLatestMessageTodoState(messages, { taskHistoryMayBeIncomplete }),
-    [messages, taskHistoryMayBeIncomplete],
-  );
-  const insertion = todoState.insertion;
+  const planStateProjection = useMemo(createPinnedPlanStateProjection, [sessionId]);
   // `streaming` is session-wide, but a plan belongs to the user turn that last
   // updated it. A later real user turn supersedes the old snapshot unless the
   // agent explicitly calls update_plan again. Steer, scheduler/auto-resume, and
   // subagent user rows are continuations rather than ownership boundaries.
-  const latestPlanUserBoundaryIndex = useMemo(() => {
-    for (let index = messages.length - 1; index >= 0; index -= 1) {
-      if (isPlanUserBoundary(messages[index])) return index;
-    }
-    return -1;
-  }, [messages]);
+  const { todoState, latestPlanUserBoundaryIndex } = planStateProjection(
+    messages,
+    taskHistoryMayBeIncomplete,
+  );
+  const insertion = todoState.insertion;
   const planBelongsToLatestTurn =
     todoState.latestInsertionIndex < 0 ||
     latestPlanUserBoundaryIndex <= todoState.latestInsertionIndex;
