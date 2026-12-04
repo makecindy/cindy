@@ -30,6 +30,7 @@ import {
 } from '../index';
 import { createInboundDispatch } from '../../device-link/dispatch';
 import { createRemoteControlAccess } from '../../device-link/remoteControlAccessCore';
+import { createDeviceLinkSettingsStore } from '../../device-link/settings-store';
 
 vi.mock('../../logger', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
@@ -2257,6 +2258,212 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
       result: { moved: true, displayId: 'vd-1' },
     });
     expect(h.routeBrowserSpy).toHaveBeenCalledTimes(1);
+  });
+
+  /**
+   * Cross-instance regression (tier: unit).
+   * Uses two independent DeviceLinkSettingsStore + RemoteControlAccess instances sharing the
+   * same settings directory on disk, verifying that a passive instance's disable->re-enable or
+   * revoke->restore cycle fences queued work in the connection-holding instance without relying
+   * on an intermediate snapshot or harming unaffected peers.
+   */
+  it('fences queued requests across two independent instances after remote control is disabled and re-enabled externally', async () => {
+    const sharedDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-vd-cross-global-'));
+    try {
+      const storeHolder = createDeviceLinkSettingsStore({
+        getUserDataDir: () => sharedDir,
+        withAvailabilityPolicyMutation: (_providerId, work) => work(),
+      });
+      const storeExternal = createDeviceLinkSettingsStore({
+        getUserDataDir: () => sharedDir,
+        withAvailabilityPolicyMutation: (_providerId, work) => work(),
+      });
+      await storeHolder.writeDeviceLinkSetting('remoteControlEnabled', true);
+
+      const accessHolder = createRemoteControlAccess({
+        readDeviceLinkSettings: storeHolder.readDeviceLinkSettings,
+      });
+      const accessExternal = createRemoteControlAccess({
+        readDeviceLinkSettings: storeExternal.readDeviceLinkSettings,
+      });
+
+      const h = createHarness();
+      const handleRemoteHolder = createAiVirtualDisplayRemoteHandler({
+        service: h.service,
+        readDeviceLinkSettings: storeHolder.readDeviceLinkSettings,
+        remoteControlAccessGeneration: accessHolder.remoteControlAccessGeneration,
+        deviceAccessGeneration: accessHolder.deviceAccessGeneration,
+        isControllerAccessAllowed: accessHolder.isControllerAccessAllowed,
+        noteControllerAccessDenied: accessHolder.noteControllerAccessDenied,
+      });
+
+      const createHold = h.holdNextCreate();
+      const createPromise = h.service.create({ width: 1280, height: 800 });
+      await createHold.entered;
+
+      const staleRoutePromise = handleRemoteHolder('peer-a', {
+        op: 'route-window',
+        target: 'window',
+        pid: 7001,
+      });
+      const staleDestroyPromise = handleRemoteHolder('peer-a', { op: 'destroy' });
+
+      // Passive instance disables and immediately re-enables remote control on shared disk;
+      // the holder never sees the intermediate `remoteControlEnabled: false` snapshot.
+      await storeExternal.writeDeviceLinkSetting('remoteControlEnabled', false);
+      accessExternal.syncRemoteControlAccessGeneration();
+      await storeExternal.writeDeviceLinkSetting('remoteControlEnabled', true);
+      accessExternal.syncRemoteControlAccessGeneration();
+
+      createHold.release();
+      const [created, staleRoute, staleDestroy] = await Promise.all([
+        createPromise,
+        staleRoutePromise,
+        staleDestroyPromise,
+      ]);
+      expect(created.created).toBe(true);
+      expect(staleRoute).toMatchObject({
+        ok: false,
+        errorCode: 'VIRTUAL_DISPLAY_PERMISSION_REQUIRED',
+      });
+      expect(staleDestroy).toMatchObject({
+        ok: false,
+        errorCode: 'VIRTUAL_DISPLAY_PERMISSION_REQUIRED',
+      });
+      expect(h.routeWindowSpy).not.toHaveBeenCalled();
+      expect(h.destroySpy).not.toHaveBeenCalled();
+
+      // Fresh requests issued under the restored authorization succeed cleanly.
+      const freshRoute = await handleRemoteHolder('peer-a', {
+        op: 'route-window',
+        target: 'window',
+        pid: 7002,
+      });
+      expect(freshRoute).toMatchObject({
+        ok: true,
+        op: 'route-window',
+        result: { moved: true, displayId: 'vd-1' },
+      });
+      expect(h.routeWindowSpy).toHaveBeenCalledExactlyOnceWith({
+        pid: 7002,
+        windowId: undefined,
+        title: undefined,
+      });
+
+      const freshDestroy = await handleRemoteHolder('peer-a', { op: 'destroy' });
+      expect(freshDestroy).toMatchObject({ ok: true, op: 'destroy', destroyed: true });
+      expect(h.destroySpy).toHaveBeenCalledTimes(1);
+    } finally {
+      await fs.rm(sharedDir, { recursive: true, force: true });
+    }
+  });
+
+  it('fences queued requests across two independent instances after a peer is revoked and restored externally without affecting neighbors', async () => {
+    const sharedDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-vd-cross-peer-'));
+    try {
+      const storeHolder = createDeviceLinkSettingsStore({
+        getUserDataDir: () => sharedDir,
+        withAvailabilityPolicyMutation: (_providerId, work) => work(),
+      });
+      const storeExternal = createDeviceLinkSettingsStore({
+        getUserDataDir: () => sharedDir,
+        withAvailabilityPolicyMutation: (_providerId, work) => work(),
+      });
+      await storeHolder.writeDeviceLinkSetting('remoteControlEnabled', true);
+
+      const accessHolder = createRemoteControlAccess({
+        readDeviceLinkSettings: storeHolder.readDeviceLinkSettings,
+      });
+      const accessExternal = createRemoteControlAccess({
+        readDeviceLinkSettings: storeExternal.readDeviceLinkSettings,
+      });
+
+      const h = createHarness();
+      const handleRemoteHolder = createAiVirtualDisplayRemoteHandler({
+        service: h.service,
+        readDeviceLinkSettings: storeHolder.readDeviceLinkSettings,
+        remoteControlAccessGeneration: accessHolder.remoteControlAccessGeneration,
+        deviceAccessGeneration: accessHolder.deviceAccessGeneration,
+        isControllerAccessAllowed: accessHolder.isControllerAccessAllowed,
+        noteControllerAccessDenied: accessHolder.noteControllerAccessDenied,
+      });
+
+      const createHold = h.holdNextCreate();
+      const createPromise = h.service.create({ width: 1280, height: 800 });
+      await createHold.entered;
+
+      const stalePeerARoutePromise = handleRemoteHolder('peer-a', {
+        op: 'route-window',
+        target: 'window',
+        pid: 8001,
+      });
+      const stalePeerADestroyPromise = handleRemoteHolder('peer-a', { op: 'destroy' });
+      const neighborPeerBRoutePromise = handleRemoteHolder('peer-b', {
+        op: 'route-window',
+        target: 'window',
+        pid: 9001,
+      });
+
+      // Passive instance revokes and immediately restores peer-a on shared disk;
+      // the holder never sees peer-a in `revokedControllers`.
+      await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) => [...ids, 'peer-a']);
+      accessExternal.bumpDeviceAccessGeneration('peer-a');
+      await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) =>
+        ids.filter((id) => id !== 'peer-a'),
+      );
+      accessExternal.noteControllerAccessAllowed('peer-a');
+
+      createHold.release();
+      const [created, stalePeerARoute, stalePeerADestroy, neighborPeerBRoute] = await Promise.all([
+        createPromise,
+        stalePeerARoutePromise,
+        stalePeerADestroyPromise,
+        neighborPeerBRoutePromise,
+      ]);
+      expect(created.created).toBe(true);
+      expect(stalePeerARoute).toMatchObject({
+        ok: false,
+        errorCode: 'VIRTUAL_DISPLAY_PERMISSION_REQUIRED',
+      });
+      expect(stalePeerADestroy).toMatchObject({
+        ok: false,
+        errorCode: 'VIRTUAL_DISPLAY_PERMISSION_REQUIRED',
+      });
+      expect(neighborPeerBRoute).toMatchObject({
+        ok: true,
+        op: 'route-window',
+        result: { moved: true, displayId: 'vd-1' },
+      });
+      expect(h.routeWindowSpy).toHaveBeenCalledExactlyOnceWith({
+        pid: 9001,
+        windowId: undefined,
+        title: undefined,
+      });
+      expect(h.destroySpy).not.toHaveBeenCalled();
+
+      // Fresh requests issued by peer-a after restore succeed cleanly.
+      const freshPeerARoute = await handleRemoteHolder('peer-a', {
+        op: 'route-window',
+        target: 'window',
+        pid: 8002,
+      });
+      expect(freshPeerARoute).toMatchObject({
+        ok: true,
+        op: 'route-window',
+        result: { moved: true, displayId: 'vd-1' },
+      });
+      expect(h.routeWindowSpy).toHaveBeenLastCalledWith({
+        pid: 8002,
+        windowId: undefined,
+        title: undefined,
+      });
+
+      const freshPeerADestroy = await handleRemoteHolder('peer-a', { op: 'destroy' });
+      expect(freshPeerADestroy).toMatchObject({ ok: true, op: 'destroy', destroyed: true });
+      expect(h.destroySpy).toHaveBeenCalledTimes(1);
+    } finally {
+      await fs.rm(sharedDir, { recursive: true, force: true });
+    }
   });
 });
 

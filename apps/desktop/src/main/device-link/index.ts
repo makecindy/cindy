@@ -214,7 +214,7 @@ export { broadcast };
 import { parseModelCatalogKey } from '../../shared/controlledModelCatalog.js';
 import { handleProviderMetadataSourcePush, invokeProviderMetadataContinuity, invalidateProviderMetadataContinuity, onProviderDirectoryDenied, onProviderMetadataDenied, isTemporaryProviderMetadataFailure } from './providerMetadataContinuity.js';
 import { retireControlOffRetention } from './controlOffRetention.js';
-import { bumpDeviceAccessGeneration, noteControllerAccessAllowed, syncRemoteControlAccessGeneration } from './remoteControlAccess.js';
+import { bumpDeviceAccessGeneration, deviceAccessGeneration, noteControllerAccessAllowed, syncRemoteControlAccessGeneration } from './remoteControlAccess.js';
 import { createOrcaCatalogAuthority } from './orcaCatalogAuthority.js';
 import {
   isProviderShareRefusal,
@@ -718,6 +718,8 @@ let appliedSettingsSnapshot: {
   remoteControlEnabled: boolean;
   remoteDesktopEnabled: boolean;
   revokedControllers: string[];
+  remoteControlRevocationVersion: number;
+  controllerRevocationVersions: Record<string, number>;
 } | null = null;
 /**
  * 「保持电脑唤醒」已应用基线。与被控授权不同:keepAwake 是**每个进程各自持有**一个
@@ -2782,11 +2784,19 @@ function refreshAppliedSettingsSnapshot(): void {
     appliedSettingsSnapshot = null;
     return;
   }
-  const { remoteControlEnabled, remoteDesktopEnabled, revokedControllers } = readDeviceLinkSettings();
+  const {
+    remoteControlEnabled,
+    remoteDesktopEnabled,
+    revokedControllers,
+    remoteControlRevocationVersion,
+    controllerRevocationVersions,
+  } = readDeviceLinkSettings();
   appliedSettingsSnapshot = {
     remoteControlEnabled,
     remoteDesktopEnabled,
     revokedControllers: [...revokedControllers],
+    remoteControlRevocationVersion: remoteControlRevocationVersion ?? 0,
+    controllerRevocationVersions: { ...(controllerRevocationVersions ?? {}) },
   };
 }
 
@@ -2799,11 +2809,21 @@ function refreshAppliedSettingsSnapshot(): void {
 function pollExternalSettingsChange(): void {
   if (!client || !arbiter?.isOwner()) return;
   const prev = appliedSettingsSnapshot;
-  const { remoteControlEnabled, remoteDesktopEnabled, revokedControllers } = readDeviceLinkSettings();
+  const {
+    remoteControlEnabled,
+    remoteDesktopEnabled,
+    revokedControllers,
+    remoteControlRevocationVersion: rawControlRevocationVersion,
+    controllerRevocationVersions: rawControllerRevocationVersions,
+  } = readDeviceLinkSettings();
+  const remoteControlRevocationVersion = rawControlRevocationVersion ?? 0;
+  const controllerRevocationVersions = { ...(rawControllerRevocationVersions ?? {}) };
   appliedSettingsSnapshot = {
     remoteControlEnabled,
     remoteDesktopEnabled,
     revokedControllers: [...revokedControllers],
+    remoteControlRevocationVersion,
+    controllerRevocationVersions,
   };
   // Apply the same permission boundary for an external settings write before
   // the link teardown below, so a lost close frame cannot leave old M
@@ -2822,6 +2842,16 @@ function pollExternalSettingsChange(): void {
     log.info(
       `remote control ${remoteControlEnabled ? 'enabled' : 'disabled'} (external settings change)`,
     );
+  } else if (remoteControlRevocationVersion > prev.remoteControlRevocationVersion) {
+    // Another instance toggled remote control off and back on before this poll saw `false`.
+    // Tear down pre-revocation links and re-announce current presence.
+    dropAllControllers(client, 'toggle-off');
+    client.sendPresence({
+      remoteControlEnabled,
+      ...(prev.remoteDesktopEnabled !== remoteDesktopEnabled ? { remoteDesktopEnabled } : {}),
+    });
+    taskActivityShareChanged?.();
+    log.info('remote control revoked and re-enabled externally; dropped stale controller links');
   } else if (prev.remoteDesktopEnabled !== remoteDesktopEnabled) {
     client.sendPresence({ remoteDesktopEnabled });
     log.info(
@@ -2847,11 +2877,39 @@ function pollExternalSettingsChange(): void {
     log.info(`access revoked for controller ${shortDeviceRef(deviceId)} (external settings change)`);
   }
 
+  const revokedAndRestored = Object.entries(controllerRevocationVersions)
+    .filter(
+      ([deviceId, version]) =>
+        !revokedControllers.includes(deviceId) &&
+        version > (prev.controllerRevocationVersions[deviceId] ?? 0),
+    )
+    .map(([deviceId]) => deviceId);
+  for (const deviceId of revokedAndRestored) {
+    // Sync the observed revocation version without double-bumping a fresh post-restore grant.
+    deviceAccessGeneration(deviceId);
+    pluginSyncAccess.invalidate(deviceId);
+    try {
+      client.closeLink(deviceId, 'revoked', 'inbound');
+    } catch (err) {
+      log.warn(
+        `closeLink failed while applying external revoke/restore for ${shortDeviceRef(deviceId)}: ${String(err)}`,
+      );
+    }
+    forgetControllerInvokeState(deviceId);
+    handleControllerOffline(deviceId);
+    remoteControlConsent.peerGone(deviceId);
+    purgeRevokedController(deviceId);
+    noteControllerAccessAllowed(deviceId);
+    log.info(`access revoked and restored externally for controller ${shortDeviceRef(deviceId)}`);
+  }
+
   const restored = prev.revokedControllers.filter((id) => !revokedControllers.includes(id));
-  if (restored.length > 0) {
+  if (restored.length > 0 || revokedAndRestored.length > 0) {
     for (const deviceId of restored) noteControllerAccessAllowed(deviceId);
     client.sendPresence({ remoteControlEnabled });
-    log.info(`access restored for ${restored.length} controller(s) (external settings change)`);
+    if (restored.length > 0) {
+      log.info(`access restored for ${restored.length} controller(s) (external settings change)`);
+    }
   }
 }
 

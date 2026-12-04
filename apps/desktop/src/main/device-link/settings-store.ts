@@ -67,6 +67,17 @@ export interface DeviceLinkSettings {
    * 跟随默认（Cindy 云电脑开、其它电脑关），恢复默认即删除。登录时不写入。
    */
   sshAccessEnabled?: boolean;
+  /**
+   * 跨实例全局远控撤销版本：在共享写锁内每次把 `remoteControlEnabled` 从 true 切到 false 时递增，
+   * 使未观测到中间关闭快照的连接持有者实例也能识别“先关后开”并使旧授权失效。为 0 时省略。
+   */
+  remoteControlRevocationVersion?: number;
+  /**
+   * 跨实例逐设备撤销版本（deviceId -> 单调递增版本号）：在共享写锁内每次把某设备加入
+   * `revokedControllers` 时递增，并在恢复授权后保留，使连接持有者实例能识别“先撤销后恢复”
+   * 且不误伤其他控制端。为空时省略。
+   */
+  controllerRevocationVersions?: Record<string, number>;
 }
 export interface DeviceLinkSettingsStorePorts {
 getUserDataDir: () => string;
@@ -86,6 +97,10 @@ function inspectDeviceLinkSettings() {
       sshAccessEnabled: isSettingBoolean,
       revokedControllers: isSettingStringList, disabledControlDeviceIds: isSettingStringList,
       lastKnownDeviceNames: (value) => isSettingsObject(value) && Object.values(value).every((name) => typeof name === 'string'),
+      remoteControlRevocationVersion: (value) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0,
+      controllerRevocationVersions: (value) =>
+        isSettingsObject(value) &&
+        Object.values(value).every((v) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0),
     }),
   });
 }
@@ -125,11 +140,40 @@ function normalize(raw: unknown): DeviceLinkSettings {
     lastKnownDeviceNames: normalizeDeviceNameMap(r.lastKnownDeviceNames),
     ...optional('peerPathPreferences', normalizePeerPathPreferences(r.peerPathPreferences)),
     ...(typeof r.sshAccessEnabled === 'boolean' ? { sshAccessEnabled: r.sshAccessEnabled } : {}),
+    ...optional('remoteControlRevocationVersion', normalizeRevocationVersion(r.remoteControlRevocationVersion)),
+    ...optional('controllerRevocationVersions', normalizeControllerRevocationVersions(r.controllerRevocationVersions)),
   };
 }
 
-function optional<K extends 'agentNetChangedBy' | 'agentNetPendingSwitch' | 'peerPathPreferences'>(key: K, value: DeviceLinkSettings[K]): Partial<Pick<DeviceLinkSettings, K>> {
+function optional<
+  K extends
+    | 'agentNetChangedBy'
+    | 'agentNetPendingSwitch'
+    | 'peerPathPreferences'
+    | 'remoteControlRevocationVersion'
+    | 'controllerRevocationVersions',
+>(key: K, value: DeviceLinkSettings[K]): Partial<Pick<DeviceLinkSettings, K>> {
   return value ? { [key]: value } as Partial<Pick<DeviceLinkSettings, K>> : {};
+}
+
+const MAX_CONTROLLER_REVOCATION_VERSIONS = 4096;
+
+function normalizeRevocationVersion(raw: unknown): number | undefined {
+  if (typeof raw !== 'number' || !Number.isSafeInteger(raw) || raw <= 0) return undefined;
+  return raw;
+}
+
+function normalizeControllerRevocationVersions(raw: unknown): Record<string, number> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out = new Map<string, number>();
+  for (const [deviceId, version] of Object.entries(raw as Record<string, unknown>)) {
+    if (!deviceId || typeof version !== 'number' || !Number.isSafeInteger(version) || version <= 0) continue;
+    if (out.size >= MAX_CONTROLLER_REVOCATION_VERSIONS && !out.has(deviceId)) {
+      out.delete(out.keys().next().value!);
+    }
+    out.set(deviceId, version);
+  }
+  return out.size > 0 ? Object.fromEntries(out) : undefined;
 }
 
 function normalizePeerPathPreferences(raw: unknown): Record<string, 'direct' | 'relay'> | undefined {
@@ -365,7 +409,34 @@ function writeMergedOnce<K extends keyof DeviceLinkSettings>(
   const current = readDeviceLinkSettings(true);
   if (cachedUnreadable) throw new Error('device-link settings file is unreadable; refusing to overwrite it');
   const nextValue = updater(current[key]);
-  const next = { ...current, [key]: nextValue };
+  const next: DeviceLinkSettings = { ...current, [key]: nextValue };
+  if (key === 'remoteControlEnabled') {
+    if (current.remoteControlEnabled && nextValue === false) {
+      next.remoteControlRevocationVersion = (current.remoteControlRevocationVersion ?? 0) + 1;
+    }
+  } else if (key === 'revokedControllers') {
+    const prevRevoked = new Set(current.revokedControllers);
+    const nextRevoked = Array.isArray(nextValue)
+      ? nextValue.filter((x): x is string => typeof x === 'string')
+      : [];
+    const added = [...new Set(nextRevoked)].filter((id) => id && !prevRevoked.has(id));
+    if (added.length > 0) {
+      const versions = new Map<string, number>(
+        Object.entries(current.controllerRevocationVersions ?? {}),
+      );
+      for (const deviceId of added) {
+        const nextVersion = (versions.get(deviceId) ?? 0) + 1;
+        versions.delete(deviceId);
+        if (versions.size >= MAX_CONTROLLER_REVOCATION_VERSIONS) {
+          versions.delete(versions.keys().next().value!);
+        }
+        versions.set(deviceId, nextVersion);
+      }
+      if (versions.size > 0) {
+        next.controllerRevocationVersions = Object.fromEntries(versions);
+      }
+    }
+  }
   const tmp = `${file}.${process.pid}.${tag}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf-8');
   fs.renameSync(tmp, file);
