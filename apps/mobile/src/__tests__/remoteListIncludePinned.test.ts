@@ -27,7 +27,7 @@ describe('mobile remote session bootstrap', () => {
     expect(eventSource).toContain('noteScheduleEventInIndexCache(deviceId, {');
     expect(eventSource).toContain('invalidate: projection.refresh.sessionIndex || projection.refresh.scheduleList || clearsUnread,');
     const indexSource = readFileSync(resolve(process.cwd(), 'src/session/scheduleIndex.ts'), 'utf8');
-    expect(indexSource).toContain('if (change.invalidate) invalidateScheduleIndexForDevice(deviceId);');
+    expect(indexSource).toMatch(/if \(change\.invalidate\)\s*(?:\{\s*)?invalidateScheduleIndexForDevice\(deviceId\);/);
     expect(detailSource).toContain('scheduleEventSnapshot.scheduleListVersion,');
     expect(detailSource).toContain('scheduleEventSnapshot.unreadClearVersion,');
   });

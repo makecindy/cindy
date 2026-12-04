@@ -5,9 +5,11 @@
  * 不提供 `utf8`:Hermes 上没有可靠的 TextEncoder,由共享包的纯 JS 编码器处理。
  * 与电脑端的 node:crypto 实现逐字节兼容(Ed25519 签名是确定性的)。
  */
+import { eddsa } from '@noble/curves/abstract/edwards';
 import { ed25519 } from '@noble/curves/ed25519';
 import { hmac } from '@noble/hashes/hmac';
 import { sha256 } from '@noble/hashes/sha256';
+import { sha512 } from '@noble/hashes/sha512';
 import { bytesToHex } from '@noble/hashes/utils';
 import { getRandomBytes } from 'expo-crypto';
 import type { RelayAuthCrypto } from '@cindy/device-link';
@@ -20,6 +22,8 @@ import type { RelayAuthCrypto } from '@cindy/device-link';
  */
 const verifiedSignatures = new Map<string, true>();
 const VERIFIED_SIGNATURES_LIMIT = 512;
+// 同一设备 ID 和公钥编码沿用同一公钥对象。换钥或移除设备后，旧对象及其预计算可回收。
+const relayFrameVerifiers = new WeakMap<Uint8Array, typeof ed25519.verify>();
 function signatureKey(publicKey: Uint8Array, message: Uint8Array, signature: Uint8Array): string {
   const all = new Uint8Array(publicKey.length + signature.length + message.length);
   all.set(publicKey); all.set(signature, publicKey.length); all.set(message, publicKey.length + signature.length);
@@ -43,7 +47,7 @@ export function rememberVerifiedSignature(publicKey: Uint8Array, message: Uint8A
   return true;
 }
 
-export const mobileRelayAuthCrypto: RelayAuthCrypto = {
+export const mobileRelayAuthCrypto = {
   sha256: (data) => sha256(data),
   hmacSha256: (key, data) => hmac(sha256, key, data),
   ed25519PublicKey: (seed) => ed25519.getPublicKey(seed),
@@ -61,5 +65,27 @@ export const mobileRelayAuthCrypto: RelayAuthCrypto = {
       return false;
     }
   },
+  ed25519VerifyFrame(publicKey, message, signature) {
+    try {
+      let verify = relayFrameVerifiers.get(publicKey);
+      if (!verify) {
+        // 小窗口减少首次验签时构建乘法表的开销，后续帧复用这张表。
+        const signer = ed25519.Point.fromBytes(publicKey, false).precompute(3);
+        const signerHex = bytesToHex(publicKey);
+        // noble 会复制公钥字节。严格模式下只为完全相同的编码复用已解压的点。
+        class CachedSignerPoint extends ed25519.Point {
+          static override fromBytes(bytes: Uint8Array, zip215?: boolean) {
+            if (zip215 === false && bytesToHex(bytes) === signerHex) return signer;
+            return super.fromBytes(bytes, zip215);
+          }
+        }
+        verify = eddsa(CachedSignerPoint, sha512).verify;
+        relayFrameVerifiers.set(publicKey, verify);
+      }
+      return verify(signature, message, publicKey, { zip215: false });
+    } catch {
+      return false;
+    }
+  },
   randomBytes: (size) => getRandomBytes(size),
-};
+} satisfies RelayAuthCrypto;

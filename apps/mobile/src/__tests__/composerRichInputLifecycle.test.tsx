@@ -269,7 +269,6 @@ it.each([false, true])('restores queue-edit draft without losing later typing or
     composerDocumentRef, draftRef: { current: '' }, pendingSkillSelectionRef: { current: null },
     composerDocumentProjectedText, composerDraftSource: source, sessionId: 'task',
     voiceDictionaryLearningTrackerRef: { current: null }, saveComposerDocumentDraft, saveComposerDraft,
-    inspectVoiceRefinementUndoDraft: vi.fn(),
   });
   onChangeDocument.mockImplementation(pageCallback('applyRichComposerChange', { applyComposerDocument, queueEditingRef, messageEditingRef: { current: null } }));
   const exitQueueEdit = pageCallback('exitQueueEdit', {
@@ -667,7 +666,6 @@ it.each(['empty', 'follow-up', 'not-cleared', 'cancelled'] as const)('preserves 
     composerDocumentRef, draftRef: { current: '' }, pendingSkillSelectionRef: { current: null },
     composerDocumentProjectedText, composerDraftSource: source, sessionId: 'task',
     voiceDictionaryLearningTrackerRef: { current: null }, saveComposerDocumentDraft, saveComposerDraft: vi.fn(),
-    inspectVoiceRefinementUndoDraft: vi.fn(),
   });
   const editing = { clientId: 'queue-1' };
   const restore = pageCallback('restoreDraftAfterFailure', {
@@ -714,6 +712,7 @@ it('dismisses the new-task keyboard on Send before async preparation finishes', 
   const createMessageSession = pageCallback('createMessageSession', {
     leaveForeignOutboxRecovery: () => false,
     creatingRef: { current: false },
+    mainCheckoutBusyRef: { current: false },
     voicePermissionRequestInFlightRef: { current: false },
     voiceStartupInFlightRef: { current: false },
     voiceStopInFlightRef: { current: false },

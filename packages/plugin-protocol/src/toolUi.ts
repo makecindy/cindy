@@ -74,8 +74,16 @@ export function parseGhostUi(
         try {
           const origins = validateCspDomains(resource.csp[key] as string[] | undefined);
           for (const origin of origins) {
-            const hostname = new URL(origin.replace(/:\*(\/?)$/, ':443$1')).hostname.toLowerCase();
-            if (!hosts.some(pattern => hostname === pattern || (pattern.startsWith('*.') && hostname.endsWith(pattern.slice(1)) && hostname.length > pattern.length - 1))) return null;
+            const wildcardPort = /:\*\/?$/.test(origin);
+            const url = new URL(origin.replace(/:\*(\/?)$/, ':443$1'));
+            const hostname = url.hostname.toLowerCase();
+            if (!hosts.some(pattern => {
+              // network.hosts validates exact origins in canonical URL.origin form.
+              // Do not let the wildcard-port placeholder match an exact grant.
+              if (pattern.includes('://')) return !wildcardPort && !hostname.includes('*') && pattern === url.origin;
+              // Keep historical hostname-only matching for domain declarations.
+              return hostname === pattern || (pattern.startsWith('*.') && hostname.endsWith(pattern.slice(1)) && hostname.length > pattern.length - 1);
+            })) return null;
           }
         } catch { return null; }
       }

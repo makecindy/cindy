@@ -235,7 +235,7 @@ describe('chat interaction controls', () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     onTestFinished(() => { vi.useRealTimers(); });
     let documentHidden = false, broadcast = (_hidden: boolean) => {};
-    const visibility = vi.spyOn(document, 'hidden', 'get').mockImplementation(() => documentHidden);
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => documentHidden ? 'hidden' : 'visible');
     onTestFinished(() => visibility.mockRestore());
     Object.assign(window.electronAPI, { onWindowHiddenChange: (listener: (hidden: boolean) => void) => { broadcast = listener; return () => {}; } });
     const setHidden = (hidden: boolean) => act(async () => {
@@ -254,6 +254,38 @@ describe('chat interaction controls', () => {
     // A visible page keeps reading for scheduled windows.
     await act(async () => { vi.advanceTimersByTime(15_000); });
     await waitFor(() => expect(mocks.mask).toHaveBeenCalledTimes(3));
+  });
+  it('shares group mention refreshes while either topic is visible and stops when both hide', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    onTestFinished(() => { vi.useRealTimers(); });
+    mocks.mask.mockResolvedValue({ ok: true, state: maskState() });
+    const topics = (firstVisible: boolean, secondVisible: boolean) => <>
+      <GroupMaskProvider groupId="room" visible={firstVisible}><MaskProbe /></GroupMaskProvider>
+      <GroupMaskProvider groupId="room" visible={secondVisible}><MaskProbe /></GroupMaskProvider>
+    </>;
+    const view = renderWithPersonalReplies(topics(true, true));
+    await waitFor(() => expect(screen.getAllByText('Config ready')).toHaveLength(2));
+    expect(mocks.mentions).toHaveBeenCalledTimes(1);
+
+    await act(async () => view.rerender(<Tooltip.Provider>{topics(false, true)}</Tooltip.Provider>));
+    await act(async () => { vi.advanceTimersByTime(15_000); });
+    expect(mocks.mentions).toHaveBeenCalledTimes(2);
+    await act(async () => view.rerender(<Tooltip.Provider>{topics(false, false)}</Tooltip.Provider>));
+    await act(async () => { vi.advanceTimersByTime(45_000); });
+    expect(mocks.mentions).toHaveBeenCalledTimes(2);
+    expect(screen.getAllByText('Config ready')).toHaveLength(2);
+
+    await act(async () => view.rerender(<Tooltip.Provider>{topics(true, false)}</Tooltip.Provider>));
+    expect(mocks.mentions).toHaveBeenCalledTimes(3);
+  });
+  it('keeps group settings available when mention history fails to load', async () => {
+    mocks.mask.mockResolvedValue({ ok: true, state: maskState() });
+    mocks.mentions.mockRejectedValueOnce(new Error('Connection lost'));
+    renderWithPersonalReplies(<GroupMaskProvider groupId="room"><MaskProbe /></GroupMaskProvider>);
+    expect(await screen.findByRole('button', { name: 'Disable reply' })).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toBe('Save failed');
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Retry mask' })));
+    expect(screen.queryByRole('alert')).toBeNull();
   });
   it.each(['Participate', 'Read original'])('retains a failed save after successful %s and retries that save', async operation => {
     let state = maskState(), fail = true;
@@ -298,9 +330,12 @@ describe('chat interaction controls', () => {
     }
     render(<GroupMaskProvider groupId="room"><Inbox /></GroupMaskProvider>);
     fireEvent.click(await screen.findByTestId('group-attention-hint'));
+    const readsBeforeMark = mocks.mentions.mock.calls.filter(([input]) => !input.readIds).length;
     fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.mask.catchup.markAll' }));
     expect((await screen.findByRole('alert')).textContent).toContain('bots.groupChat.mask.catchup.markReadFailed');
     expect(screen.getByText('Please confirm')).toBeTruthy();
+    // Initial-batch failure (e.g. 429) must not fire an immediate GET /mentions reload into the throttle.
+    expect(mocks.mentions.mock.calls.filter(([input]) => !input.readIds)).toHaveLength(readsBeforeMark);
 
     fireEvent.click(screen.getByRole('button', { name: 'commonUi.retry' }));
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());

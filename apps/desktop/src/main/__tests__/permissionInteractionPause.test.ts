@@ -3,6 +3,7 @@ import ts from 'typescript';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { InteractionDecision, InteractionRequest, InteractionResolver } from '@cindy/maker-core';
 import { selectMakerBroadcastTargets } from '../maker-ipc/broadcastTargets';
+import { flushLocalDeltaBroadcastForSession } from '../maker-ipc/localDeltaBroadcast';
 import { createSharedPermission, guardSharedPermissionAnswer, type SharedPermission } from '../maker-ipc/sharedPermission';
 import { schedulePendingInteractionTimeout } from '../maker-ipc/interactionTimeout';
 import { beginInteractionRoute, installDesktopInteractionHandler, type InteractionHandler, type InteractionSession } from '../maker-ipc/interactionRouter';
@@ -16,7 +17,7 @@ const names = new Set([
   'schedulePendingPermissionTimeout',
   'resolvePendingInteraction', 'cancelPendingInteraction', 'defaultDecisionForPending',
   'cleanupPendingAgentInteractionsForSession', 'takePendingInteractionsForSession',
-  'bindSharedPermission', 'broadcastToAllWindows', 'getPendingInteractionsForSession',
+  'bindSharedPermission', 'broadcastToAllWindows', 'sendToLocalMakerWindows', 'getPendingInteractionsForSession',
 ]);
 const functions = ast.statements.filter((node) => ts.isFunctionDeclaration(node)
   && node.name && names.has(node.name.text)).map(node => node.getText(ast).replace(/^export /, ''));
@@ -84,6 +85,7 @@ function harness() {
     ghostGrantConfirmBridge: emptyBridge,
     getInputHandoffService: () => undefined,
     usageLimitAutoResume: { noteUserAction: vi.fn() },
+    networkRecoveryAutoResume: { noteUserAction: vi.fn() },
     pendingInteractionResolvers: entries,
     isKnownOrcaWorkerSession: (id: string) => id === 'worker',
     broadcastSessionPatched: vi.fn(),
@@ -95,6 +97,7 @@ function harness() {
     redactToolInputForUntrustedBoundary: (_tool: string, input: unknown) => input,
     BrowserWindow: { getAllWindows: () => [] },
     selectMakerBroadcastTargets,
+    flushLocalDeltaBroadcastForSession,
     getActiveDataOwnerPushStamp: () => undefined,
     isDataOwnerBroadcastScopeCurrent: () => true,
     tapWindowBroadcast: vi.fn(),
@@ -142,6 +145,20 @@ function harness() {
 
 beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(0); });
 afterEach(() => { setSharedTaskInteractionReader(null); vi.clearAllTimers(); vi.useRealTimers(); });
+
+// #14791 (unit): stopping one of two pending tasks leaves the other card live in the IPC handler.
+it.each(['permission', 'ask_user_question'] as const)('isolates parallel %s cards during stop and reply', async kind => {
+  const h = harness();
+  const first = h.request('a', 'first', kind);
+  const second = h.request('b', 'second', kind);
+  h.cleanup('first', 'session_aborted');
+  await expect(first.promise).resolves.toMatchObject(kind === 'permission' ? { behavior: 'deny' } : { dismissed: true });
+  expect(second.settled).not.toHaveBeenCalled();
+  const decision: InteractionDecision = kind === 'permission'
+    ? { kind, behavior: 'allow' } : { kind, answers: { choice: 'yes' } };
+  await expect(h.resolveFromIpc({}, 'b', decision)).resolves.toEqual({ accepted: true });
+  await expect(second.promise).resolves.toEqual(decision);
+});
 
 it('publishes the Worker list badge with Island disabled until its last question is answered', async () => {
   const h = harness();

@@ -3333,6 +3333,30 @@ describe('direct server group presentation', () => {
     expect(byId('botGroup.settings.delete')?.disabled).toBe(true);
     expect(byId('botGroup.settings.replyMode.mentioned')?.disabled).toBe(true);
   });
+  // Regression: server-backed groups keep canQueue=true even while merely viewing, so the top
+  // offline banner previously reused message.queue.waitingForNetwork ("Sends when you're back
+  // online") with no pending send. Unit via real BotGroupChatScreen; existing offline test only
+  // checked non-null banner presence for a computer-bridged group.
+  it('shows server connection copy in the top offline banner while keeping queue copy on pending rows', async () => {
+    vi.useFakeTimers();
+    const pendingRow = {
+      accountId: 'acc',
+      createdAt: 1,
+      item: { clientId: 'c1', text: 'queued hi', createdAt: 1 },
+      state: 'queued' as const,
+      chat: { roomId: 'g1', after: 2, input: { text: 'queued hi', mentions: [] } },
+    };
+    h.chat = { pending: [], ...h.chat, server: true, online: false, canQueue: true };
+    await render();
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(byId('botGroup.offlineNote')?.textContent).toBe('groupChat.server.offline');
+    expect(h.row.editable).toBe(true);
+    h.chat = { ...h.chat, pending: [pendingRow] };
+    await render();
+    expect(byId('botGroup.offlineNote')?.textContent).toBe('groupChat.server.offline');
+    expect(byId('botGroup.pending.c1')?.textContent).toContain('message.queue.waitingForNetwork');
+    vi.useRealTimers();
+  });
   // PR #7145 r4371434691: a pushed task leaves the group mounted. Unit,
   // real page + native layout/focus/AppState events; old tests only scrolled rows.
   it.each(['ios', 'android'])('suspends previews on blur/background and restores the viewport (%s)', async platform => {

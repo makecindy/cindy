@@ -24,6 +24,7 @@ import { remoteAgentLimitUsage, revalidateRemoteModelAccess } from './dispatch.d
  * Renderer 的命令通道。账号操作只接受本机应用窗口，不能经设备互联从别的电脑调用。
  */
 import { app, BrowserWindow, ipcMain, Notification } from 'electron';
+import { showLocalDesktopNotification } from '../localDesktopNotification.js';
 import { PROVIDER_MEDIA_FIELDS } from '@cindy/model-providers';
 
 import {
@@ -128,6 +129,7 @@ import {
   notifyReceivedShareCatalogChanged,
   previewProviderShare,
   parseProviderShareAgentDeviceId,
+  providerShareDirectoryRegion,
   refreshReceivedShares,
   resolveRemoteAgentTargetWhenReady,
   sendProviderShareRequest,
@@ -193,7 +195,6 @@ let directForgetWork: Promise<void> | null = null;
 let directForgetAgain = false;
 let directForgetCursor = 0;
 let directForgetEpoch = 0;
-const liveNotifications = new Set<Notification>();
 let notificationSequence = 0;
 
 function emit(channel: string, payload: unknown): void {
@@ -218,8 +219,11 @@ function appInForeground(): boolean {
 async function notify(title: string, body: string, onClick: () => void): Promise<void> {
   if (appInForeground() || !Notification.isSupported()) return;
   try {
-    const { getDesktopNotificationsEnabled } = await import('../notificationService.js');
-    if (!getDesktopNotificationsEnabled()) return;
+    const [{ getDesktopNotificationsEnabled }, { isLocalPrivacyScreenActive }] = await Promise.all([
+      import('../notificationService.js'),
+      import('../remote-desktop/privacyScreenPresence.js'),
+    ]);
+    if (!getDesktopNotificationsEnabled() || isLocalPrivacyScreenActive()) return;
   } catch {
     return;
   }
@@ -228,18 +232,15 @@ async function notify(title: string, body: string, onClick: () => void): Promise
   const sequence = ++notificationSequence;
   const trace = (phase: string) => log.info('share notification lifecycle', { sequence, phase });
   trace('created');
-  liveNotifications.add(notification);
-  const release = () => liveNotifications.delete(notification);
   notification.on('show', () => trace('show'));
   notification.on('click', () => {
     trace('click');
     focusMainWindow();
     onClick();
-    release();
   });
-  notification.on('close', () => { trace('close'); release(); });
-  notification.on('failed', () => { trace('failed'); release(); });
-  notification.show();
+  notification.on('close', () => trace('close'));
+  notification.on('failed', () => trace('failed'));
+  showLocalDesktopNotification(notification);
 }
 
 function format(template: string, values: Record<string, string>): string {
@@ -1541,10 +1542,10 @@ async function execute(command: ProviderShareCommand, assertCurrent: () => void 
     case 'get-credential-consent':
       return { skip: isProviderShareCredentialConsentSkipped(command.shareId) };
     case 'set-credential-consent': {
-      // 只能对现在还在名单里的分享设置；分享的区域记下来，清理时按已确认区域判断。
+      // 只能对现在还在名单里的分享设置；记录它实际所属的权威名单区域，清理时按已确认区域判断。
       const share = findReceivedShare(command.shareId);
       if (!share) throwIpcError('NOT_FOUND', 'This shared provider is no longer available');
-      await setProviderShareCredentialConsentFromIpc(command.shareId, share.owner.region, command.skip);
+      await setProviderShareCredentialConsentFromIpc(command.shareId, providerShareDirectoryRegion(share), command.skip);
       return { skip: isProviderShareCredentialConsentSkipped(command.shareId) };
     }
   }

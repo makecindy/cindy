@@ -957,7 +957,7 @@ export interface BotGroupFailure {
   message: string;
 }
 
-export type BotGroupListResult = { ok: true; groups: BotGroupSummary[] } | BotGroupFailure;
+export type BotGroupListResult = { ok: true; groups: BotGroupSummary[] } | (BotGroupFailure & { retryAt?: number });
 export type BotGroupGetResult = { ok: true; group: BotGroupDetail } | (BotGroupFailure & { retryAt?: number });
 export type BotGroupCreateResult = { ok: true; groupId: string } | BotGroupFailure;
 export type BotGroupMutationResult = {

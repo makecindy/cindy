@@ -2,6 +2,25 @@
 
 > 通用规则与 Review 清单见[跨端协议兼容](../protocol-compatibility.md)；本文件只记录这一项能力的协议约定。
 
+## 远端供应商重启优雅通知与无通知回退（2026-12-02）
+
+远端供应商电脑优雅退出／重启时，宿主 `dropAllControllers(client, 'shutdown')` 在 `abortAll('app-quit')` 之前收集
+当前仍有活跃会话或运行中远程 Agent 的点对点控制端（上限 64 个），复用意图既有的点对点 `link-close(reason: 'shutdown')`
+（Device-Link 与 Agent-Net 均只沿已有活动会话发送，不广播、不建新连接；无活跃控制端时零发包、零关闭开销）。
+
+控制端新增内存有界跟踪器 `PeerRestartNoticeTracker`（2 分钟 TTL、256 条 LRU，账号切换／断链即重置；将作用域分享对端
+`providerShareHostPeer(shareId, deviceId)` 同时映射到 `share:<shareId>`；对端重新上线或建链时立即清除「正在重启等待」态并唤醒等待方，
+同时保留重启后授权恢复资格 `wasRecentlyRestarted` 直到首次有效 `poll`／`caps` 成功或 TTL 到期才清除，
+遇到 `revoked`／`toggle-off`／`user` 等终态关闭则立刻全清且不唤醒）。
+
+会话投影的可选 `AutoResumeInfo` 追加可选布尔字段 `providerRestarting?: true`：有明确重启通知时桌面端在低调状态条
+与输入栏展示“供应商正在重启，等待恢复并自动重试（attempt/total）”，不阻塞任务、不弹出“无法在原电脑上恢复任务”切机弹窗。
+不新增 wire 帧、IPC channel、错误码或中继接口；自建中转无需改动；旧版桌面与手机查看端忽略 `providerRestarting`
+并沿用原有重连文案，新控制端连接旧宿主机时自动走无通知回退路径。
+回归见 `peerRestartNotice.test.ts`、`providerShareDispatch.test.ts`、`poll.test.ts`、`sharedTaskRecovery.test.ts`、
+`provider-group/directory.test.ts`、`provider-group/service.test.ts`、`remoteStartupRestartRecovery.test.ts`、
+`autoResumePresentation.test.ts`、`SystemCard.i18n.test.tsx` 与 Host `device-link.test.mjs`。
+
 ## 模型切换准备状态与逐条来源（2026-11-27）
 
 既有 `agentSwitchIntent` 推送与 `maker:get-session-agent-switch-intent` 响应追加可选
@@ -648,6 +667,7 @@ Codex 原生图片恢复（#6412）在既有 `maker:remote-agent:v1` 上追加�
     Maker 把事件流结束当成句柄已死、自动关闭任务，下次发送照常重建并带原生会话 id 接回(本机后台命令随句柄结束)；
     新 A 不关句柄，与连接池让出名额同一状态(released)，本机部分保留，下次要 B 干活时连回。中转时组所在电脑把这个字段
     原样转给受邀者(`relayClosed`)，`ended` 本来就在正常收尾的原因里，不触发换电脑。
+  - **本机目录遍历审批**：控制端在既有 poll 任务项可选携带 `walkApproval: { connId, requestId }`，仅在本机正在询问该次 `fs/walk` 时发送。执行端匹配本任务、连接与仍未回复的遍历编号，为当前 turn/start 续期 30 秒，可跨过普通链路进展的 5 分钟总上限。用户决定或断链后停止续期，过期回到原有期限。组内中转只转发当前尝试的连接编号，来源连续三个长轮询周期未更新即失效。旧控制端省略、旧接收端忽略此字段。自建中转沿用原有不透明调用转发，无需改变服务端协议。
   - **A 报 hold**：`poll` 的每个任务项和 `push` 请求可选 `hold: true`，表示 A 这边还有 B 看不到的工作(当前只有 Codex 经执行环境在 A 上起的、
     仍在运行的进程，`ExecServerRelay.busy()`)。本机进程的启动回包随 `push` 立即报 hold，不必等下一批 poll；组所在电脑逐跳接着报。
     B 收到后在控制端的 3 分钟存活窗口内按忙处理，后续 poll 未带 hold 就解除，
