@@ -13,10 +13,12 @@ export async function runSessionExecutionAction(params: {
     setExecutionPaused(id: string, paused: boolean): void;
     isExecutionPaused(id: string): boolean;
     isQueuePaused(id: string): boolean;
-    getWorkdirBlockedQueueHead(id: string): string | undefined;
+    getQueueBlockAfterResume(id: string): { code: string; queuedMessageId: string; nextAction: string; message: string } | undefined;
     resume(id: string): unknown;
-    retryLastError(id: string, expectedQueueHeadClientId?: string, expectedSwitchRevision?: number,
-      guards?: { beforeMutation: () => Promise<void>; beforeDelivery: () => Promise<void> }): Promise<unknown>;
+    retryLastErrorWithOutcome(id: string, expectedQueueHeadClientId?: string, expectedSwitchRevision?: number,
+      guards?: { beforeMutation?: () => Promise<void>; beforeDelivery?: () => Promise<void>; ownerConfirmed?: boolean }): Promise<{
+        outcome: 'resumed' | 'superseded' | 'no-progress';
+      }>;
   };
   persist(id: string): Promise<void>;
   compact(id: string, instructions: string | undefined, beforeMutation: () => Promise<void>, beforeDelivery: () => Promise<void>): Promise<unknown>;
@@ -60,18 +62,23 @@ export async function runSessionExecutionAction(params: {
       } else deps.interactions!.resumeTimeout(requestId);
     }
     if (!paused) coordinator.resume(id);
-  } else await coordinator.retryLastError(id, undefined, undefined, { beforeMutation, beforeDelivery });
+  } else {
+    const { outcome } = await coordinator.retryLastErrorWithOutcome(id, undefined, undefined,
+      { beforeMutation, beforeDelivery, ownerConfirmed: false });
+    if (outcome !== 'resumed') {
+      await beforeMutation();
+      return { ok: false as const, errorCode: 'RETRY_NOT_STARTED',
+        message: 'No retry was scheduled. The recoverable input is unavailable, has changed, or cannot be safely retried.' };
+    }
+  }
   await deps.persist(id);
   await beforeMutation();
-  const blockedHead = action === 'resume' ? coordinator.getWorkdirBlockedQueueHead(id) : undefined;
+  const queueBlock = action === 'resume' ? coordinator.getQueueBlockAfterResume(id) : undefined;
   return { ok: true as const, result: {
+    // Recovery has entered the queue; dispatch may still be paused or waiting.
+    ...(action === 'retry' ? { status: 'requested' as const } : {}),
     executionPaused: coordinator.isExecutionPaused(id),
     queuePaused: coordinator.isQueuePaused(id),
-    ...(blockedHead ? { queueBlock: {
-      code: 'WORKDIR_MISSING',
-      queuedMessageId: blockedHead,
-      nextAction: 'retry',
-      message: 'Restore the working directory, then retry the queued message.',
-    } } : {}),
+    ...(queueBlock ? { queueBlock } : {}),
   } };
 }

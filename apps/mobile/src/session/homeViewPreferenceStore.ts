@@ -14,6 +14,7 @@ import {
   normalizeTaskInfoFields,
   normalizeVendorFilter,
   normalizeViewMode,
+  serializeVendorFilter,
   type HomeFilterSelection,
   type HomeModeDisplayPreferences,
   type HomeLastActivityFilter,
@@ -37,6 +38,8 @@ export interface HomeViewPreferences {
   pinnedOrder: string[];
   /** 缺省关,与手机端「对话」同一默认:自动化运行的任务收进「自动化」目录。 */
   groupAutomation: boolean;
+  /** 缺省关,与手机端「自动化」同一默认:来自 IM 的任务收进「IM」目录。 */
+  groupIm: boolean;
   sortBy: HomeListSortBy;
   statusFilter: HomeStatusFilter;
   /** 缺省按最近活动;手动时项目行按 manualProjectOrder,对话仍跟任务排序。 */
@@ -52,6 +55,8 @@ export interface HomeViewPreferences {
   vendorFilter: HomeVendorFilter;
   lastActivityFilter: HomeLastActivityFilter;
   hideAutomations?: boolean;
+  hideIm?: boolean;
+  hideTaskCreated?: boolean;
   /** 旧记录的顶层筛选属于普通任务列表；收件箱的选择单独保存。 */
   inboxFilters?: HomeModeDisplayPreferences;
   taskListMode?: 'tasks' | 'inbox';
@@ -71,6 +76,7 @@ export interface HomeViewPreferencePatch {
   pinnedSort?: HomePinnedSort;
   pinnedOrder?: { owner: string; keys: string[] };
   groupAutomation?: boolean;
+  groupIm?: boolean;
   sortBy?: HomeListSortBy;
   statusFilter?: HomeStatusFilter;
   projectOrder?: HomeProjectOrder;
@@ -82,6 +88,8 @@ export interface HomeViewPreferencePatch {
   vendorFilter?: HomeVendorFilter;
   lastActivityFilter?: HomeLastActivityFilter;
   hideAutomations?: boolean;
+  hideIm?: boolean;
+  hideTaskCreated?: boolean;
   taskListMode?: 'tasks' | 'inbox';
   viewMode?: HomeListViewMode;
   taskInfoFields?: HomeTaskInfoField[];
@@ -138,6 +146,7 @@ async function writeHomeViewPreferences(patch: HomeViewPreferencePatch, filterMo
   assign('groupByProject', patch.groupByProject);
   assign('groupDialogue', patch.groupDialogue);
   assign('groupAutomation', patch.groupAutomation);
+  assign('groupIm', patch.groupIm);
   assign('sortBy', patch.sortBy);
   assign('statusFilter', patch.statusFilter);
   assign('projectOrder', patch.projectOrder);
@@ -169,14 +178,19 @@ async function writeHomeViewPreferences(patch: HomeViewPreferencePatch, filterMo
       filters.pluginFilterOwner = patch.pluginFilter.owner;
     }
   }
-  for (const field of ['vendorFilter', 'lastActivityFilter'] as const) {
-    const value = patch[field];
-    if (value === undefined) continue;
-    if (value === 'all') delete filters[field];
-    else filters[field] = value;
+  if (patch.vendorFilter !== undefined) {
+    const serialized = serializeVendorFilter(patch.vendorFilter);
+    if (serialized === undefined) delete filters.vendorFilter;
+    else filters.vendorFilter = serialized;
   }
-  if (patch.hideAutomations === true) filters.hideAutomations = true;
-  if (patch.hideAutomations === false) delete filters.hideAutomations;
+  if (patch.lastActivityFilter !== undefined) {
+    if (patch.lastActivityFilter === 'all') delete filters.lastActivityFilter;
+    else filters.lastActivityFilter = patch.lastActivityFilter;
+  }
+  for (const field of ['hideAutomations', 'hideIm', 'hideTaskCreated'] as const) {
+    if (patch[field] === true) filters[field] = true;
+    if (patch[field] === false) delete filters[field];
+  }
   if (filterMode === 'inbox') {
     if (Object.keys(filters).length) record.inboxFilters = filters;
     else delete record.inboxFilters;
@@ -217,6 +231,7 @@ function emptyPreferences(): HomeViewPreferences {
     pinnedOrder: [],
     groupDialogue: false,
     groupAutomation: false,
+    groupIm: false,
     selectedDevice: null,
     sortBy: 'recency',
     statusFilter: 'active',
@@ -242,6 +257,8 @@ function readFilters(record: Record<string, unknown>, owner: string): HomeFilter
     vendorFilter: normalizeVendorFilter(record.vendorFilter),
     lastActivityFilter: normalizeLastActivityFilter(record.lastActivityFilter),
     ...(record.hideAutomations === true ? { hideAutomations: true } : {}),
+    ...(record.hideIm === true ? { hideIm: true } : {}),
+    ...(record.hideTaskCreated === true ? { hideTaskCreated: true } : {}),
   };
 }
 
@@ -267,6 +284,7 @@ function normalizeStoredPreferences(value: unknown, owner: string): HomeViewPref
     pinnedOrder: readStringList(readRecord(record.pinnedOrders)?.[owner]),
     groupDialogue: record.groupDialogue === true,
     groupAutomation: record.groupAutomation === true,
+    groupIm: record.groupIm === true,
     selectedDevice: deviceId
       ? { deviceId, name: deviceName || deviceId }
       : null,
@@ -334,11 +352,15 @@ export interface LastTeammateIdentity {
   resourceKind: 'bot';
   resourceId: string;
 }
+export type HomeTeammatesViewMode = 'list' | 'icons';
+
 export interface HomeNavigationPreferences {
   /** Preselects the computer when creating another teammate; launch never reopens it. */
   lastTeammate?: LastTeammateIdentity;
   /** The task home's teammate section: expanded rows or collapsed header. */
   teammatesCollapsed?: boolean;
+  /** The task home's teammate presentation: list rows or horizontal avatar strip. */
+  teammatesViewMode?: HomeTeammatesViewMode;
   /** Explicit account override; absent defaults to showing the collapsed avatar strip. */
   showCollapsedTeammateAvatars?: boolean;
   inboxShowCollapsedTeammateAvatars?: boolean;
@@ -352,10 +374,14 @@ export function normalizeHomeNavigationPreferences(value: unknown): HomeNavigati
   const identityFields = ['deviceId', 'collectionId', 'resourceId'] as const;
   const validLast = last?.resourceKind === 'bot' && identityFields.every((field) =>
     typeof last[field] === 'string' && last[field].trim().length > 0 && last[field].length <= 256);
+  const teammatesViewMode = record.teammatesViewMode === 'icons' || record.teammatesViewMode === 'list'
+    ? record.teammatesViewMode
+    : undefined;
   // The retired tasks/teammates `mode` is dropped here, so the next write clears it.
   return {
     ...(typeof record.inboxShowCollapsedTeammateAvatars === 'boolean' ? { inboxShowCollapsedTeammateAvatars: record.inboxShowCollapsedTeammateAvatars } : {}),
     ...(typeof record.showCollapsedTeammateAvatars === 'boolean' ? { showCollapsedTeammateAvatars: record.showCollapsedTeammateAvatars } : {}),
+    ...(teammatesViewMode ? { teammatesViewMode } : {}),
     ...(typeof record.teammatesCollapsed === 'boolean' ? { teammatesCollapsed: record.teammatesCollapsed } : {}),
     ...(validLast ? { lastTeammate: {
       deviceId: last!.deviceId as string,

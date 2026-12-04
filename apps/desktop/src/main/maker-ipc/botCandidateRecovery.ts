@@ -4,8 +4,14 @@ import {
   isAccountUsageLimitReachedText,
   isProviderSafetyRefusalError,
   matchesDeterministicUsageExhaustionText,
+  TLS_CERTIFICATE_ERROR_REASON,
 } from '@cindy/maker-shared/error-redaction';
-import { isAcceptedTurnContinuationOnlyReason, isRemoteAgentRouteLostReason, type InterruptedTurnErrorSignals } from './interruptedTurnAutoResume.js';
+import {
+  isAcceptedTurnContinuationOnlyReason,
+  isAcpTransientEntityNotFoundError,
+  isRemoteAgentRouteLostReason,
+  type InterruptedTurnErrorSignals,
+} from './interruptedTurnAutoResume.js';
 import { isBillingDepletionError } from '../../shared/usageLimitRecovery.js';
 import type { ModelGroupSwitchOffer } from '../../shared/modelGroups.js';
 
@@ -21,10 +27,14 @@ export const BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON = 'bot-subscription-start
 const PROVIDER_TURN_FAILURE_REASONS = new Set([
   'pi-gateway-drop', 'upstream-overload', 'acp-overloaded', 'empty-response', 'turn-failed', 'acp-request-failed',
   'acp-agent-exited', 'acp-auth-required',
+  TLS_CERTIFICATE_ERROR_REASON,
+  'provider-rejected-before-dispatch',
   'provider_auth_or_access', 'provider_quota_limit', 'provider_rate_limit',
   'provider_server_error', 'model_unavailable', 'user_model_access_denied', 'agent-start-failed',
   BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON,
 ]);
+
+const NON_FALLBACK_PRE_DISPATCH_DIAGNOSTIC_RE = /\b(?:acp-image-prompt-too-large|pi-retry-history-frame-too-large)\b/i;
 
 /** A failed provider may be replaced, even when retrying that provider is forbidden. */
 export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals): boolean {
@@ -44,6 +54,7 @@ export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals):
   }
   // Explicit product/control failures must never be reinterpreted from their text.
   if (reason && !PROVIDER_TURN_FAILURE_REASONS.has(reason)) return false;
+  if ([400, 413, 422].includes(signals.errorStatus ?? 0) || NON_FALLBACK_PRE_DISPATCH_DIAGNOSTIC_RE.test(message)) return false;
   // Exhaustion forbids retrying this account, not trying the user's configured
   // backups. The caller requires a successful route change before resuming.
   if (signals.codexErrorInfo === 'sessionBudgetExceeded') return false;
@@ -56,7 +67,7 @@ export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals):
   ) {
     return true;
   }
-  if (reason && reason !== 'turn-failed' && reason !== 'acp-request-failed') return true;
+  if (reason && reason !== 'turn-failed' && reason !== 'acp-request-failed' && reason !== 'provider-rejected-before-dispatch') return true;
   if (['authentication_failed', 'authentication_error', 'rate_limit', 'server_error', 'billing_error',
     'model_not_found', 'user_model_access_denied', 'agent_start_failed'].includes(tag)) return true;
   if (/user (?:denied|rejected)|approval (?:denied|required)|context.{0,20}(?:overflow|too long)|prompt too long/i.test(message)) return false;
@@ -70,6 +81,7 @@ export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals):
   // A known input/control error must not be reclassified from this text alone.
   const sessionLimit = (!tag || tag === 'unknown') && /\byou['’]ve hit your session limit\b/i.test(message);
   return sessionLimit || isNetworkishErrorMessage(message) || isOverloadErrorMessage(message, signals.errorStatus)
+    || isAcpTransientEntityNotFoundError(signals)
     || /invalid api key|missing bearer token|no available oauth accounts|credit balance too low|rate.limit exceeded|model.{0,80}(?:not found|does not exist|unavailable)|(?:failed to (?:start|spawn)|could not start) (?:the )?(?:agent|pi|codex|claude)/i.test(message);
 }
 
@@ -104,13 +116,19 @@ function leadingHttpStatus(text: string): number | undefined {
  */
 const MODEL_GROUP_STARTUP_FAILURE_REASONS = new Set(['LAZY_CREATE_FAILED', 'REHYDRATE_FAILED']);
 
+/** Pre-dispatch remote startup transient failure (provider restarting / temporarily offline). */
+export const REMOTE_STARTUP_RESTART_RECOVERY_REASON = 'remote-startup-restart-recovery';
+
 /**
  * The takeover owns a queue head whose startup was refused before dispatch, so the input coordinator resends that
- * same queued input instead of a continuation: a Bot's subscription admission, or a routed task's source that
- * would not start (only model-group recovery takes these host codes, see modelGroupFailureScope).
+ * same queued input instead of a continuation: a Bot's subscription admission, a routed task's source that
+ * would not start (only model-group recovery takes these host codes, see modelGroupFailureScope), or a remote
+ * provider transiently restarting before launch.
  */
 export function isStartupTakeoverReason(reason: string | undefined): boolean {
-  return reason === BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON || MODEL_GROUP_STARTUP_FAILURE_REASONS.has(reason ?? '');
+  return reason === BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON
+    || reason === REMOTE_STARTUP_RESTART_RECOVERY_REASON
+    || MODEL_GROUP_STARTUP_FAILURE_REASONS.has(reason ?? '');
 }
 /**
  * The host could not resume the task yet and says to try again shortly: retry in place, not a source problem.
@@ -161,8 +179,8 @@ export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): Mode
     ['sessionBudgetExceeded', 'contextWindowExceeded', 'cyberPolicy', 'misalignmentPolicyViolation'].includes(input.codexErrorInfo ?? '') ||
     ['invalid_request', 'invalid_request_error', 'context_length_exceeded', 'content_filter'].includes(tag) ||
     isProviderSafetyRefusalError(input.message ?? '', reason)) return null;
-  if (reason === 'acp-usage-limit') return 'connection';
-  if (isRemoteAgentRouteLostReason(reason)) return 'model';
+  if (reason === 'acp-usage-limit' || reason === TLS_CERTIFICATE_ERROR_REASON) return 'connection';
+  if (isRemoteAgentRouteLostReason(reason) || reason === 'remote_agent_restarted') return 'model';
   if (reason === UPSTREAM_STREAM_INTERRUPTED_REASON || isAcceptedTurnContinuationOnlyReason(reason)) return 'transient';
   // Only provider/agent failure envelopes can use the unknown-error default.
   // A distinct host/control reason (Stop, tool loop, preparation, etc.) keeps its existing owner.
@@ -174,7 +192,8 @@ export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): Mode
   const message = input.message ?? tag;
   const status = input.errorStatus ?? leadingHttpStatus(message);
   if ([400, 413, 422].includes(status ?? 0) ||
-    isContextOverflowErrorMessage(message) || MODEL_GROUP_REJECTED_REQUEST_TEXT.test(message)) return null;
+    isContextOverflowErrorMessage(message) || MODEL_GROUP_REJECTED_REQUEST_TEXT.test(message) ||
+    NON_FALLBACK_PRE_DISPATCH_DIAGNOSTIC_RE.test(message)) return null;
   const signals = status !== undefined && input.errorStatus === undefined ? { ...input, errorStatus: status } : input;
   const accountUsageLimit = signals.usageLimit === true && !isTransientRateLimitOnly(signals, message);
   if (isModelGroupConnectionOutOfCredit(signals)
@@ -188,12 +207,14 @@ export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): Mode
     || /missing bearer token|no available oauth accounts|\byou['’]ve hit your session limit\b/i.test(message)
     // 供应商里的账号池没有能接的账号(都撞了额度、都不可用或都满了)：换账号已经轮不到，交给路由换来源(§4.1)。
     // OpenAI 的账号池只给一句普通的话，原来落到「原地再试」，同一个来源白试两次才换(2026-11-26 排查)。
+    || Boolean(signals.providerGroupUsageLimit)
+    || /\[REMOTE_AGENT_GROUP_USAGE_LIMIT\]/.test(message)
     || /\[SUBSCRIPTION_(?:ACCOUNT_LIMITED|POOL_MODEL_LIMITED|ACCOUNT_UNAVAILABLE|ACCOUNTS_FULL)\]|\bno subscription account is available\b/i.test(message)
     // 任务绑定的订阅账号要重新登录或正在登录：账号池没能换号才会报到这里，换来源(§4.1)，不在原来源白试两次。
     || SUBSCRIPTION_LOGIN_TEXT.test(message)) {
     return 'connection';
   }
-  if (['model_unavailable', 'user_model_access_denied', 'agent-start-failed', 'acp-agent-exited', 'pi-gateway-drop',
+  if (['model_unavailable', 'user_model_access_denied', 'agent-start-failed', 'pi-gateway-drop',
     BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON].includes(reason) ||
     ['model_not_found', 'user_model_access_denied', 'agent_start_failed'].includes(tag) ||
     status === 403 || extractNonSecretErrorSignals(message).errorStatus === 403 ||
@@ -225,6 +246,12 @@ export interface ModelGroupRecovery {
   manualOffer?: ModelGroupSwitchOffer;
   /** The provider group refused the whole group for this model (REMOTE_AGENT_GROUP_USAGE_LIMIT): skip its other own-computer members. */
   providerGroupExhausted?: true;
+  /**
+   * Zero-output channel replay clientId: when a cross-engine switch builds a handoff for a turn whose
+   * user message is already persisted and will be replayed verbatim on the new engine, pass its clientId
+   * so `buildUserReplayHandoff` excludes that message from the handoff transcript.
+   */
+  retryClientId?: string;
 }
 
 /** The activity line's cause, the same words as a provider group's computer switch (agentInputQueue.ts AutoResumeAgentSwitchCause). */
@@ -235,9 +262,9 @@ export function modelGroupSwitchCause(signals: InterruptedTurnErrorSignals, scop
   const tag = signals.sdkError ?? '';
   const text = signals.message ?? (typeof signals.sdkError === 'string' ? signals.sdkError : '');
   const accountUsageLimit = signals.usageLimit === true && !isTransientRateLimitOnly(signals, text);
-  if (accountUsageLimit || signals.codexErrorInfo === 'usageLimitExceeded' || reason === 'acp-usage-limit'
+  if (accountUsageLimit || Boolean(signals.providerGroupUsageLimit) || signals.codexErrorInfo === 'usageLimitExceeded' || reason === 'acp-usage-limit'
     || reason === 'provider_quota_limit' || matchesDeterministicUsageExhaustionText(signals.message ?? '')
-    || /\[SUBSCRIPTION_(?:ACCOUNT|POOL_MODEL)_LIMITED\]/.test(text)
+    || /\[REMOTE_AGENT_GROUP_USAGE_LIMIT\]|\[SUBSCRIPTION_(?:ACCOUNT|POOL_MODEL)_LIMITED\]/.test(text)
     || isModelGroupConnectionOutOfCredit(signals)) return 'usage-limit';
   if (['provider_auth_or_access', 'acp-auth-required'].includes(reason) || ['authentication_failed', 'authentication_error'].includes(tag)
     || (signals.errorStatus ?? leadingHttpStatus(text)) === 401 || MODEL_GROUP_AUTH_TEXT.test(text)
@@ -247,7 +274,8 @@ export function modelGroupSwitchCause(signals: InterruptedTurnErrorSignals, scop
       ['upstream-overload', 'acp-overloaded', 'provider_rate_limit', 'provider_server_error'].includes(reason) ||
       [429, 500, 502, 503, 504, 529].includes(signals.errorStatus ?? leadingHttpStatus(text) ?? 0) ||
       ['rate_limit', 'server_error'].includes(tag) || isOverloadErrorMessage(text, signals.errorStatus)))) return 'overload';
-  if (isRemoteAgentRouteLostReason(signals.reason) || ['model_unavailable', 'user_model_access_denied', 'agent-start-failed'].includes(reason)
+  if (isRemoteAgentRouteLostReason(signals.reason) || reason === 'remote_agent_restarted'
+    || ['model_unavailable', 'user_model_access_denied', 'agent-start-failed'].includes(reason)
     || tag === 'model_not_found') return 'unavailable';
   return 'failed';
 }

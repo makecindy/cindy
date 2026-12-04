@@ -15,6 +15,12 @@
  */
 export const SETUP_TRANSFER_CHANNEL = 'maker:setup-transfer';
 export const SETUP_TRANSFER_VERSION = 1;
+/** Protocol version that also supports chunked encrypted transfer of local/handwritten skills. */
+export const SETUP_TRANSFER_SKILLS_VERSION = 2;
+/** Raw zip chunk size before base64 + AES-GCM wrapping (stays safely under the 2 MiB relay frame). */
+export const SETUP_TRANSFER_SKILL_CHUNK_BYTES = 700 * 1024;
+/** Maximum packed zip archive size per local skill (matches SkillHub's 10 MiB limit). */
+export const SETUP_TRANSFER_SKILL_MAX_BYTES = 10 * 1024 * 1024;
 /** Waiting for a person on the other computer, then up to a few SSH servers at a time. */
 export const SETUP_TRANSFER_TIMEOUT_MS = 5 * 60_000;
 /** How long the other computer waits for its confirmation before refusing. */
@@ -26,6 +32,8 @@ export const SETUP_TRANSFER_LIMITS = {
   builtinKeys: 16,
   plugins: 300,
   sshHosts: 64,
+  skills: 100,
+  skillChunks: 32,
   /** Sealed reply budget, kept below the relay frame together with the envelope. */
   sealedBytes: 1_400_000,
 } as const;
@@ -59,6 +67,18 @@ export type SetupTransferRequest =
       publicKey: string;
       secrets: SetupTransferSecretsRequest | null;
       ssh: SetupTransferSshRequest | null;
+      /** Local/handwritten skill names to authorize for encrypted chunked transfer (v2+). */
+      skills?: string[] | null;
+    }
+  | {
+      action: 'skill-chunk';
+      requestId: string;
+      skillName: string;
+      chunkIndex: number;
+    }
+  | {
+      action: 'skill-done';
+      requestId: string;
     };
 
 export interface SetupTransferCaps {
@@ -74,12 +94,41 @@ export interface SetupTransferSshResult {
   code?: string;
 }
 
+export type SetupTransferSkillOutcome = 'approved' | 'failed';
+
+export interface SetupTransferSkillResult {
+  name: string;
+  outcome: SetupTransferSkillOutcome;
+  /** Stable code when the skill could not be approved/packed (e.g. `SKILL_NOT_FOUND`). */
+  code?: string;
+}
+
 export interface SetupTransferReply {
   /** X25519 public key of the other computer for this request; null when no secrets were asked. */
   publicKey: string | null;
   /** AES-GCM sealed `SetupSecretBundle`; null when no secrets were asked. */
   sealed: string | null;
   ssh: SetupTransferSshResult[] | null;
+  /** Approved or unavailable local skills when `skills` were requested (v2+). */
+  skills?: SetupTransferSkillResult[] | null;
+}
+
+/** One sealed chunk of a local skill zip archive, encrypted for the approved request key. */
+export interface SetupTransferSkillChunkReply {
+  publicKey: string;
+  sealed: string;
+}
+
+/** Plain chunk payload, only ever inside `SetupTransferSkillChunkReply.sealed` and Main memory. */
+export interface SetupTransferSkillChunkPayload {
+  skillName: string;
+  chunkIndex: number;
+  totalChunks: number;
+  totalBytes: number;
+  /** SHA-256 hex digest of the complete packed zip archive. */
+  sha256: string;
+  /** Base64-encoded bytes of this chunk. */
+  dataBase64: string;
 }
 
 /** Plain secret values, only ever inside `sealed` and the target's Main memory. */
@@ -105,14 +154,22 @@ export interface SetupSecretBundle {
 export const SETUP_TRANSFER_BUILTIN_KEY_IDS: readonly string[] = ['brave', 'tavily', 'mivo', 'gemini', 'openai-images'];
 
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@%+~-]{0,255}$/;
+const SKILL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/;
 const REQUEST_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 const X25519_SPKI_RE = /^[A-Za-z0-9_-]{59}$/;
 const SSH_ALIAS_RE = /^[A-Za-z0-9._@:+-]{1,255}$/;
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+const BASE64_RE = /^[A-Za-z0-9+/]*={0,2}$/;
+const MAX_SKILL_CHUNK_BASE64_LEN = Math.ceil(SETUP_TRANSFER_SKILL_CHUNK_BYTES / 3) * 4;
 /** Only the key type this feature generates. */
 const ED25519_PUBLIC_KEY_RE = /^ssh-ed25519 [A-Za-z0-9+/]{68}(?: [A-Za-z0-9._@+-]{1,128})?$/;
 
 export function isSetupTransferPublicKeyLine(value: unknown): value is string {
   return typeof value === 'string' && ED25519_PUBLIC_KEY_RE.test(value);
+}
+
+export function isSetupTransferSkillName(value: unknown): value is string {
+  return typeof value === 'string' && SKILL_NAME_RE.test(value) && !value.includes('..');
 }
 
 export function setupTransferCapsVersion(value: unknown): number {
@@ -124,6 +181,32 @@ export function setupTransferCapsVersion(value: unknown): number {
 export function parseSetupTransferRequest(value: unknown): SetupTransferRequest {
   if (!isRecord(value)) throw new Error('SETUP_TRANSFER_INVALID');
   if (value.action === 'caps') return { action: 'caps' };
+  if (value.action === 'skill-chunk') {
+    if (typeof value.requestId !== 'string' || !REQUEST_ID_RE.test(value.requestId)) {
+      throw new Error('SETUP_TRANSFER_INVALID');
+    }
+    if (!isSetupTransferSkillName(value.skillName)) throw new Error('SETUP_TRANSFER_INVALID');
+    if (
+      typeof value.chunkIndex !== 'number' ||
+      !Number.isInteger(value.chunkIndex) ||
+      value.chunkIndex < 0 ||
+      value.chunkIndex >= SETUP_TRANSFER_LIMITS.skillChunks
+    ) {
+      throw new Error('SETUP_TRANSFER_INVALID');
+    }
+    return {
+      action: 'skill-chunk',
+      requestId: value.requestId,
+      skillName: value.skillName,
+      chunkIndex: value.chunkIndex,
+    };
+  }
+  if (value.action === 'skill-done') {
+    if (typeof value.requestId !== 'string' || !REQUEST_ID_RE.test(value.requestId)) {
+      throw new Error('SETUP_TRANSFER_INVALID');
+    }
+    return { action: 'skill-done', requestId: value.requestId };
+  }
   if (value.action !== 'transfer') throw new Error('SETUP_TRANSFER_INVALID');
   if (typeof value.requestId !== 'string' || !REQUEST_ID_RE.test(value.requestId)) {
     throw new Error('SETUP_TRANSFER_INVALID');
@@ -133,8 +216,23 @@ export function parseSetupTransferRequest(value: unknown): SetupTransferRequest 
   }
   const secrets = value.secrets === null || value.secrets === undefined ? null : parseSecretsRequest(value.secrets);
   const ssh = value.ssh === null || value.ssh === undefined ? null : parseSshRequest(value.ssh);
-  if (!secrets && !ssh) throw new Error('SETUP_TRANSFER_INVALID');
-  return { action: 'transfer', requestId: value.requestId, publicKey: value.publicKey, secrets, ssh };
+  const skills = value.skills === null || value.skills === undefined ? null : parseSkillsRequest(value.skills);
+  if (!secrets && !ssh && (!skills || skills.length === 0)) throw new Error('SETUP_TRANSFER_INVALID');
+  return {
+    action: 'transfer',
+    requestId: value.requestId,
+    publicKey: value.publicKey,
+    secrets,
+    ssh,
+    ...(skills ? { skills } : {}),
+  };
+}
+
+function parseSkillsRequest(value: unknown): string[] {
+  if (!Array.isArray(value)) throw new Error('SETUP_TRANSFER_INVALID');
+  const names = [...new Set(value.filter(isSetupTransferSkillName))].slice(0, SETUP_TRANSFER_LIMITS.skills);
+  if (names.length === 0) throw new Error('SETUP_TRANSFER_INVALID');
+  return names;
 }
 
 function parseSecretsRequest(value: unknown): SetupTransferSecretsRequest {
@@ -187,7 +285,73 @@ export function parseSetupTransferReply(value: unknown): SetupTransferReply {
         return [{ host: item.host, outcome, ...(code ? { code } : {}) }];
       })
     : null;
-  return { publicKey, sealed, ssh };
+  const skills = Array.isArray(value.skills)
+    ? value.skills.slice(0, SETUP_TRANSFER_LIMITS.skills).flatMap((item): SetupTransferSkillResult[] => {
+        if (!isRecord(item) || !isSetupTransferSkillName(item.name)) return [];
+        const outcome = item.outcome;
+        if (outcome !== 'approved' && outcome !== 'failed') return [];
+        const code = typeof item.code === 'string' && /^[A-Z][A-Z0-9_]{1,63}$/.test(item.code) ? item.code : undefined;
+        return [{ name: item.name, outcome, ...(code ? { code } : {}) }];
+      })
+    : undefined;
+  return { publicKey, sealed, ssh, ...(skills !== undefined ? { skills } : {}) };
+}
+
+export function parseSetupTransferSkillChunkReply(value: unknown): SetupTransferSkillChunkReply {
+  if (!isRecord(value)) throw new Error('SETUP_TRANSFER_INVALID');
+  const publicKey =
+    typeof value.publicKey === 'string' && X25519_SPKI_RE.test(value.publicKey) ? value.publicKey : null;
+  const sealed =
+    typeof value.sealed === 'string' &&
+    value.sealed.length > 0 &&
+    value.sealed.length <= SETUP_TRANSFER_LIMITS.sealedBytes &&
+    /^[A-Za-z0-9_-]+$/.test(value.sealed)
+      ? value.sealed
+      : null;
+  if (!publicKey || !sealed) throw new Error('SETUP_TRANSFER_INVALID');
+  return { publicKey, sealed };
+}
+
+export function parseSetupTransferSkillChunkPayload(value: unknown): SetupTransferSkillChunkPayload {
+  if (!isRecord(value)) throw new Error('SETUP_TRANSFER_INVALID');
+  if (!isSetupTransferSkillName(value.skillName)) throw new Error('SETUP_TRANSFER_INVALID');
+  const { chunkIndex, totalChunks, totalBytes, sha256, dataBase64 } = value;
+  if (
+    typeof totalBytes !== 'number' ||
+    !Number.isInteger(totalBytes) ||
+    totalBytes <= 0 ||
+    totalBytes > SETUP_TRANSFER_SKILL_MAX_BYTES
+  ) {
+    throw new Error('SETUP_TRANSFER_INVALID');
+  }
+  if (
+    typeof totalChunks !== 'number' ||
+    !Number.isInteger(totalChunks) ||
+    totalChunks < 1 ||
+    totalChunks > SETUP_TRANSFER_LIMITS.skillChunks
+  ) {
+    throw new Error('SETUP_TRANSFER_INVALID');
+  }
+  if (
+    typeof chunkIndex !== 'number' ||
+    !Number.isInteger(chunkIndex) ||
+    chunkIndex < 0 ||
+    chunkIndex >= totalChunks
+  ) {
+    throw new Error('SETUP_TRANSFER_INVALID');
+  }
+  if (typeof sha256 !== 'string' || !SHA256_HEX_RE.test(sha256)) {
+    throw new Error('SETUP_TRANSFER_INVALID');
+  }
+  if (
+    typeof dataBase64 !== 'string' ||
+    dataBase64.length === 0 ||
+    dataBase64.length > MAX_SKILL_CHUNK_BASE64_LEN ||
+    !BASE64_RE.test(dataBase64)
+  ) {
+    throw new Error('SETUP_TRANSFER_INVALID');
+  }
+  return { skillName: value.skillName, chunkIndex, totalChunks, totalBytes, sha256, dataBase64 };
 }
 
 /** Bounds a decrypted bundle; anything malformed is dropped, never applied. */

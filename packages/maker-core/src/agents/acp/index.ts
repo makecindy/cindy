@@ -41,10 +41,12 @@ export {
   type NormalizeAcpToolCallContext,
   type ResolvedAcpMcpApprovalTarget,
 } from './auto-review.js';
-export { ACP_PERMISSION_MODES, buildAcpCapabilities, describeAcpModels } from './capabilities.js';
+export { ACP_PERMISSION_MODES, buildAcpCapabilities, describeAcpModels, supportsAcpAutoReview } from './capabilities.js';
 export {
   AcpAccountError,
   AcpAuthRequiredError,
+  AcpModelCatalogUnavailableError,
+  AcpNetworkError,
   AcpProtocolVersionError,
   AcpRequiredMcpUnavailableError,
   AcpResumeUnavailableError,
@@ -70,6 +72,7 @@ export {
 } from './acp-agent.js';
 export {
   CINDY_PLUGIN_GATEWAY_MCP_SERVER,
+  CINDY_SCHEDULER_MCP_SERVER,
   collectPluginEngineSkillNames,
   defusePluginEngineHandoffPrefix,
   defusePluginEngineSlashMentions,
@@ -81,14 +84,21 @@ export {
   isLeadingSlashCommand,
   renderPluginEngineCapabilityBriefing,
   type PluginEngineBriefingSkill,
+  type PluginEngineDirectoryGrantFormatOptions,
   type PluginEngineWireMessage,
 } from './briefing.js';
 export {
   ACP_MCP_RECEIPT_MAX_TEXT_CHARS,
   canonicalizeMcpToolInput,
+  clipMcpToolResultText,
   createAcpMcpResultBackfiller,
   createMcpToolResultBucket,
+  extractHostPresentationTokens,
+  hasHostPresentationTokens,
   parseAcpMcpToolName,
+  preservesHostPresentationTokens,
+  shouldAttachHostMcpProcessMedia,
+  shouldUseHostMcpReceipt,
   type CreateMcpToolResultBucketOptions,
   type McpToolResultBucket,
   type ParsedAcpMcpToolName,

@@ -14,8 +14,12 @@ import {
   DeviceLinkError,
   DEVICE_LINK_CAPABILITY_COMPACT_MESSAGE_HISTORY_V1,
   CONTROLLER_CAPABILITY_SET_MODEL_EXPLICIT_PROVIDER_NULL_V1,
+  CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1,
   DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
+  DL_SESSION_HANDOFF_CHANNEL,
   DL_SUBSCRIBE_CHANNEL,
+  DL_UNSUBSCRIBE_CHANNEL,
+  SESSION_ACTIVITY_CHANNEL,
   MAX_FRAME_BYTES,
   PROTOCOL_VERSION,
   REMOTE_RESOURCE_INVOKE_CHANNEL,
@@ -30,6 +34,9 @@ import {
 import { versionMessageBody } from '../sessionMessageReuse';
 import { createIpcError } from '../../../shared/ipc-errors';
 import { encodeHistoryViewDelta } from '../historyViewDelta';
+import { GITHUB_PLUGIN_ORIGIN_CAPABILITY, GITHUB_READ_CHANNEL } from '../../../shared/githubReadInvoke';
+import { handleGithubReadInvoke } from '../../git-context/githubToolRouting';
+import { setGithubReadRuntime } from '../../git-context/githubReadRuntime';
 
 vi.mock('electron', () => ({
   app: {
@@ -54,9 +61,9 @@ vi.mock('../settings-store.desktop', () => ({
   readDeviceLinkSettings: () => deviceLinkSettings.value,
 }));
 
-import { __testing, dropAllControllers, runInvoke, wireInboundDispatch, setHistoryToolNameReader, setRemoteTurnChangeAction } from '../dispatch.desktop';
+import { __testing, dropAllControllers, getActiveControllers, getUpdateRelaunchControllers, runInvoke, setRemoteDesktopSessionActivity, wireInboundDispatch, setHistoryToolNameReader, setRemoteTurnChangeAction } from '../dispatch.desktop';
 import { __testing as registry } from '../invoke-registry';
-import { setRemoteBotSessionLookup } from '../remoteBotSessionBoundary';
+import { setRemoteBotSessionLookup, type RemoteSessionLookupKind } from '../remoteBotSessionBoundary';
 import { botDeleteResponse } from '../../localDb/ipc/botRemoteSettingsResource';
 import { currentDbRpcAdmissionClass } from '../../localDb/client/rpcAdmission';
 import { getDeviceLinkInvokeContext } from '../invoke-context';
@@ -100,6 +107,43 @@ beforeEach(() => {
     revokedControllers: [],
   };
   __testing.reset();
+});
+
+// Unit / GitHub plugin attribution: subscribe metadata supplied by an old
+// Renderer cannot attest Host writes. A new link-open can, and the authority
+// expires if the accepted link changes before the write.
+it('admits attributed GitHub writes only on the originating Host link', async () => {
+  const client = { ...mkClient(), getConnectionEpoch: () => 1, getPeerLinkGeneration: () => 1 };
+  __testing.setActiveClient(client as never);
+  registry.register(GITHUB_READ_CHANNEL, (_event, payload) => handleGithubReadInvoke(
+    payload, 'same-account', () => {}, getDeviceLinkInvokeContext()?.assertGithubPluginWriteAccess,
+  ));
+  const controller = 'github-peer';
+  const open = (capabilities: string[]) => __testing.handleLinkOpen(client as never, controller, 'open', {
+    controllerName: 'Desktop', protocolVersion: 1, appVersion: '1.0.0', capabilities,
+  });
+  let replaceLink = false;
+  const manage = vi.fn<Parameters<typeof setGithubReadRuntime>[0]['manage']>(async (_sessionId, _args, origin, assertCurrent) => {
+    if (replaceLink) open([]);
+    assertCurrent?.();
+    return { ok: true, associationOrigin: origin };
+  });
+  setGithubReadRuntime({ read: vi.fn(), find: vi.fn(), manage });
+  const write = () => runInvoke(controller, { channel: GITHUB_READ_CHANNEL, args: [
+    { method: 'manage_plugin_session_prs', args: { session_id: 's1', action: 'detach' }, pluginId: 'dashboard' },
+  ] });
+
+  open([]);
+  __testing.handleSubscriptionFrame(controller, {
+    channel: DL_SUBSCRIBE_CHANNEL, args: [{ topics: ['sessions'], capabilities: [GITHUB_PLUGIN_ORIGIN_CAPABILITY] }],
+  });
+  await expect(write()).resolves.toMatchObject({ ok: false, error: { message: expect.stringContaining('PERMISSION_DENIED') } });
+  expect(manage).not.toHaveBeenCalled();
+
+  open([GITHUB_PLUGIN_ORIGIN_CAPABILITY]);
+  await expect(write()).resolves.toMatchObject({ ok: true, result: { associationOrigin: 'plugin:dashboard' } });
+  replaceLink = true;
+  await expect(write()).resolves.toMatchObject({ ok: false, error: { message: expect.stringContaining('access changed') } });
 });
 
 // Test value: public push dispatch must deliver the new metadata invalidation to both controllers.
@@ -314,6 +358,38 @@ describe('history detail interest', () => {
     client.sendLinkAccept.mockImplementation(() => { throw new Error('backpressure'); });
     __testing.handleLinkOpen(client as never, 'ctrl', 'failed-open', undefined);
     expect(subscriptions.hasHistoryView('ctrl', 's1')).toBe(true);
+    __testing.reset();
+  });
+  /** 测试价值
+   * - 生产入口与可观察结果：Desktop `handleLinkOpen`；同一 link-open 再到一份、client 只原样重发了 accept 时，不清掉该控制端
+   *   已建立的历史视图，入站控制端守卫（`captureInboundController`）在推进后的链路代次上仍有效。
+   * - Bug／规则依据：2026-12-01 Nara SYNC_TIMEOUT；控制端在连接被换掉后以原 id 重发 link-open，原件也可能已送到。
+   * - 现有覆盖缺口：只测了 accept 失败与换新 link 时的历史视图，没有同 id 重复 open。
+   * - 最小失败输入：open-1 建链并建好历史视图，本机再向同一对端建好出站链路（互控，共享链路代次 +1），然后又收到 open-1；
+   *   对照：client 已重建入站链路（没有重发）时的 open-1 与新 id open-2 仍清历史视图。
+   * - tier：unit，真实 dispatch 与订阅表，假 client。 */
+  it('keeps working history when the same link-open arrives again on its active link', () => {
+    let generation = 1;
+    const client = { ...mkClient(), getConnectionEpoch: () => 1, getPeerLinkGeneration: vi.fn(() => generation) };
+    const historyAfter = (requestId: string, replayedAccept: boolean) => {
+      subscriptions.subscribe('ctrl', ['session:s1']);
+      subscriptions.prepareHistoryView('ctrl', 's1')!.update(['work']);
+      client.sendLinkAccept.mockReturnValueOnce(replayedAccept);
+      __testing.handleLinkOpen(client as never, 'ctrl', requestId, undefined);
+      return subscriptions.hasHistoryView('ctrl', 's1');
+    };
+    __testing.setActiveClient(client as never);
+    client.sendLinkAccept.mockReturnValueOnce(false);
+    __testing.handleLinkOpen(client as never, 'ctrl', 'open-1', undefined);
+    const firstLinkCurrent = __testing.captureInboundController('ctrl');
+    generation = 2; // An outbound accept to the same peer advanced the shared generation; the inbound link is unchanged.
+    expect(historyAfter('open-1', true)).toBe(true);
+    expect(client.sendLinkAccept).toHaveBeenCalledTimes(2);
+    // The repeat keeps the same accepted link, so guards captured before and after it stay current.
+    expect(firstLinkCurrent()).toBe(true);
+    expect(__testing.captureInboundController('ctrl')()).toBe(true);
+    expect(historyAfter('open-1', false)).toBe(false); // The client reset the inbound link and opened a new one.
+    expect(historyAfter('open-2', false)).toBe(false);
     __testing.reset();
   });
   it.each([false, true])('restores full pushes on a replacement link (offline first=%s)', (offline) => {
@@ -1163,7 +1239,7 @@ describe('remote companion Session visibility at the device-link boundary', () =
   it.each(['hidden', 'missing'] as const)('rejects a private thread when the viewer Bot is %s, using Bot identity rather than the opaque thread ID', async (access) => {
     const handler = vi.fn(() => ({ ok: true, thread: { messages: [{ content: 'private' }] } }));
     registry.register('maker:bot-direct-message-thread:get', handler);
-    const lookup = vi.fn(async (id: string, kind?: 'session' | 'bot') =>
+    const lookup = vi.fn(async (id: string, kind?: RemoteSessionLookupKind) =>
       kind === 'bot' && id === 'viewer-bot' ? access : 'ordinary' as const);
     setRemoteBotSessionLookup(lookup);
     expect(await runInvoke('ctrl-1', { channel: 'maker:bot-direct-message-thread:get', args: ['opaque-thread', 'viewer-bot'] }))
@@ -1652,5 +1728,340 @@ describe('history delta bases follow the Host closing a controller', () => {
       off();
       client.stop();
     }
+  });
+});
+
+/**
+ * 回归覆盖：区分「查看本机」与「发出命令正在本机执行」，以及现代控制端首次 link-open 不得回退 legacy '*'。
+ * - 生产入口：handleLinkOpen / handleSubscriptionFrame / runInvoke / forwardPush / setRemoteDesktopSessionActivity / getActiveControllers
+ * - 现有覆盖缺口：此前仅测试了带 BACKGROUND_LINK_V1 的 link-open，未覆盖不含 BACKGROUND_LINK_V1 的现代桌面客户端，也未区分 viewing 与 executing 活动强度。
+ * - tier: unit（纯内存假时钟与桩 handler）
+ */
+describe('modern link-open and viewing vs executing controller activity', () => {
+  it('modern topic-capable controller opening without BACKGROUND_LINK_V1 does not install legacy wildcard', () => {
+    const client = mkClient();
+    __testing.setActiveClient(client as never);
+
+    __testing.handleLinkOpen(client as never, 'mac-studio-3', 'open-1', {
+      controllerName: 'Dash Mac Studio (3)',
+      protocolVersion: PROTOCOL_VERSION,
+      appVersion: '0.1.155',
+      capabilities: [CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1],
+    });
+
+    expect(subscriptions.__testing.topicsOf('mac-studio-3')).toEqual([]);
+    expect(getActiveControllers()).toEqual([]);
+
+    // 侧边栏订阅 sessions 仍不进入 controlledBy。
+    expect(__testing.handleSubscriptionFrame('mac-studio-3', {
+      channel: DL_SUBSCRIBE_CHANNEL,
+      args: [{ topics: ['sessions'], controllerName: 'Dash Mac Studio (3)' }],
+    })).toEqual({ ok: true, result: { ok: true } });
+    expect(getActiveControllers()).toEqual([]);
+  });
+
+  it('distinguishes viewing a session from executing a remote-dispatched command until the turn ends', async () => {
+    vi.useFakeTimers();
+    const client = mkClient();
+    __testing.setActiveClient(client as never);
+    let resolveEnqueue!: (value: unknown) => void;
+    registry.register('maker:input:enqueue', () => new Promise((resolve) => { resolveEnqueue = resolve; }));
+    registry.register('local-db:messages:list', () => []);
+    try {
+      // 1. 仅订阅 session:<id> 且做只读查询：保持 viewing（不带 activity: 'executing'）。
+      __testing.handleSubscriptionFrame('mac-3', {
+        channel: DL_SUBSCRIBE_CHANNEL,
+        args: [{ topics: ['session:s-1'], controllerName: 'Mac Studio (3)' }],
+      });
+      await expect(runInvoke('mac-3', { channel: 'local-db:messages:list', args: ['s-1'] }))
+        .resolves.toMatchObject({ ok: true });
+      expect(getActiveControllers()).toEqual([{ deviceId: 'mac-3', name: 'Mac Studio (3)' }]);
+
+      // 2. 发起远程执行命令：在途即升级为 executing。
+      const pending = runInvoke('mac-3', {
+        channel: 'maker:input:enqueue',
+        args: ['s-1', { text: 'run tests' }],
+      });
+      expect(getActiveControllers()).toEqual([
+        { deviceId: 'mac-3', name: 'Mac Studio (3)', activity: 'executing' },
+      ]);
+
+      // 3. 入队返回后进入运行态；即便控制端此刻离开会话（退订 session:s-1），只要本机还在跑它发的任务仍保持 executing。
+      resolveEnqueue({ ok: true });
+      await expect(pending).resolves.toMatchObject({ ok: true });
+      __testing.forwardPush(SESSION_ACTIVITY_CHANNEL, { sessionId: 's-1', phase: 'running' });
+      __testing.handleSubscriptionFrame('mac-3', {
+        channel: DL_UNSUBSCRIBE_CHANNEL,
+        args: [{ topics: ['session:s-1'] }],
+      });
+      expect(getActiveControllers()).toEqual([
+        { deviceId: 'mac-3', name: 'Mac Studio (3)', activity: 'executing' },
+      ]);
+
+      // 4. 任务完成后立即清空 executing；未订阅者直接移出 controlledBy。
+      __testing.forwardPush(SESSION_ACTIVITY_CHANNEL, { sessionId: 's-1', phase: 'completed' });
+      expect(getActiveControllers()).toEqual([]);
+
+      // 5. 若命令未真的拉起 turn，启动宽限期满自动收敛，不永久卡在 executing。
+      registry.register('maker:input:resume', () => ({ ok: true }));
+      await expect(runInvoke('mac-3', { channel: 'maker:input:resume', args: ['s-idle'] }))
+        .resolves.toMatchObject({ ok: true });
+      expect(getActiveControllers()).toEqual([
+        { deviceId: 'mac-3', name: 'Mac Studio (3)', activity: 'executing' },
+      ]);
+      vi.advanceTimersByTime(15_000);
+      expect(getActiveControllers()).toEqual([]);
+
+      // 6. 若命令在 invoke 返回前就已完成整个 turn，不额外残留 15s 启动宽限态。
+      registry.register('maker:send', () => {
+        __testing.forwardPush(SESSION_ACTIVITY_CHANNEL, { sessionId: 's-fast', phase: 'running' });
+        __testing.forwardPush(SESSION_ACTIVITY_CHANNEL, { sessionId: 's-fast', phase: 'completed' });
+        return { ok: true };
+      });
+      await expect(runInvoke('mac-3', { channel: 'maker:send', args: ['s-fast', 'ping'] }))
+        .resolves.toMatchObject({ ok: true });
+      expect(getActiveControllers()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    { isTerminal: false },
+    { willRetry: true },
+  ])('keeps the remote controller executing through a retryable error (%j)', async (retryFlags) => {
+    const client = mkClient();
+    __testing.setActiveClient(client as never);
+    registry.register('maker:input:enqueue', () => ({ ok: true }));
+    const executing = [{ deviceId: 'mac-3', name: 'mac-3', activity: 'executing' }];
+
+    await expect(runInvoke('mac-3', {
+      channel: 'maker:input:enqueue',
+      args: ['s-retry', { text: 'run tests' }],
+    })).resolves.toMatchObject({ ok: true });
+    __testing.forwardPush(SESSION_ACTIVITY_CHANNEL, { sessionId: 's-retry', phase: 'running' });
+    __testing.forwardPush('maker:event', {
+      sessionId: 's-retry',
+      event: { type: 'error', data: { message: 'retrying', ...retryFlags } },
+    });
+    expect(getActiveControllers()).toEqual(executing);
+    expect(getUpdateRelaunchControllers()).toEqual(executing);
+
+    __testing.forwardPush('maker:event', {
+      sessionId: 's-retry',
+      event: { type: 'error', data: { message: 'retry attempts exhausted' } },
+    });
+    expect(getActiveControllers()).toEqual([]);
+    expect(getUpdateRelaunchControllers()).toEqual([]);
+  });
+
+  it.each([false, true])('restores remote execution after a local interaction response (wait before invoke returns: %s)', async (waitBeforeReturn) => {
+    vi.useFakeTimers();
+    try {
+      __testing.setActiveClient(mkClient() as never);
+      const sessionId = 's-interaction';
+      const deviceId = 'mac-3';
+      const controller = { deviceId, name: deviceId };
+      const activity = (phase: string) => __testing.forwardPush(SESSION_ACTIVITY_CHANNEL, { sessionId, phase });
+      __testing.handleSubscriptionFrame(deviceId, {
+        channel: DL_SUBSCRIBE_CHANNEL,
+        args: [{ topics: [`session:${sessionId}`], controllerName: deviceId }],
+      });
+      registry.register('maker:input:enqueue', () => {
+        activity('running');
+        if (waitBeforeReturn) activity('needs-interaction');
+        return { ok: true };
+      });
+      await expect(runInvoke(deviceId, { channel: 'maker:input:enqueue', args: [sessionId, { text: 'run tests' }] }))
+        .resolves.toMatchObject({ ok: true });
+      if (!waitBeforeReturn) activity('needs-interaction');
+      expect(getActiveControllers()).toEqual([controller]);
+      __testing.forwardPush('maker:event', { sessionId, event: { type: 'status', data: { isRunning: true } } });
+      expect(getActiveControllers()).toEqual([controller]);
+      __testing.handleSubscriptionFrame(deviceId, {
+        channel: DL_UNSUBSCRIBE_CHANNEL,
+        args: [{ topics: [`session:${sessionId}`] }],
+      });
+      vi.advanceTimersByTime(15_001);
+      expect(getActiveControllers()).toEqual([]);
+
+      activity('running');
+      const executing = [{ ...controller, activity: 'executing' }];
+      expect(getActiveControllers()).toEqual(executing);
+      expect(getUpdateRelaunchControllers()).toEqual(executing);
+
+      activity('needs-interaction');
+      activity('completed');
+      activity('running');
+      expect(getActiveControllers()).toEqual([]);
+      expect(getUpdateRelaunchControllers()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps execution through both continuation markers and late background events until product completion', async () => {
+    __testing.setActiveClient(mkClient() as never);
+    const sessionId = 's-continuation';
+    registry.register('maker:input:enqueue', () => ({ ok: true }));
+    await expect(runInvoke('mac-3', { channel: 'maker:input:enqueue', args: [sessionId, { text: 'run tests' }] }))
+      .resolves.toMatchObject({ ok: true });
+    __testing.forwardPush(SESSION_ACTIVITY_CHANNEL, { sessionId, phase: 'running' });
+    const executing = [{ deviceId: 'mac-3', name: 'mac-3', activity: 'executing' }];
+    for (const event of [
+      { type: 'status', data: { isRunning: false }, turnContinuationId: 0 },
+      { type: 'done', turnContinuationId: 0 },
+      { type: 'status', data: { isRunning: false }, turnScope: 'background' },
+      { type: 'done', turnScope: 'background' },
+      { type: 'error', turnScope: 'background', data: { message: 'previous turn failed' } },
+    ]) {
+      __testing.forwardPush('maker:event', { sessionId, event });
+      expect(getActiveControllers()).toEqual(executing);
+      expect(getUpdateRelaunchControllers()).toEqual(executing);
+    }
+    __testing.forwardPush('maker:event', { sessionId, event: { type: 'done' } });
+    expect(getActiveControllers()).toEqual([]);
+    expect(getUpdateRelaunchControllers()).toEqual([]);
+  });
+
+  it('tracks remote desktop viewing vs active control separately and protects remote desktop from idle relaunch', () => {
+    setRemoteDesktopSessionActivity({ peer: 'mac-rd', controlling: false });
+    expect(getActiveControllers()).toEqual([{ deviceId: 'mac-rd', name: 'mac-rd' }]);
+    expect(getUpdateRelaunchControllers()).toEqual([{ deviceId: 'mac-rd', name: 'mac-rd' }]);
+
+    setRemoteDesktopSessionActivity({ peer: 'mac-rd', controlling: true });
+    expect(getActiveControllers()).toEqual([
+      { deviceId: 'mac-rd', name: 'mac-rd', activity: 'executing' },
+    ]);
+    expect(getUpdateRelaunchControllers()).toEqual([
+      { deviceId: 'mac-rd', name: 'mac-rd', activity: 'executing' },
+    ]);
+
+    setRemoteDesktopSessionActivity(null);
+    expect(getActiveControllers()).toEqual([]);
+    expect(getUpdateRelaunchControllers()).toEqual([]);
+  });
+
+  it.each([
+    { name: 'goal clear', channel: 'maker:goal:clear', args: ['s-control'], result: undefined },
+    { name: 'goal pause', channel: 'maker:goal:pause', args: ['s-control'], result: undefined },
+    {
+      name: 'handoff execution pause',
+      channel: DL_SESSION_HANDOFF_CHANNEL,
+      args: [{ action: 'control-session', sessionId: 's-control', control: { action: 'pause' } }],
+      result: { ok: true, result: { executionPaused: true, queuePaused: true } },
+    },
+    {
+      name: 'handoff graceful stop',
+      channel: DL_SESSION_HANDOFF_CHANNEL,
+      args: [{ action: 'stop-turn', sessionId: 's-control' }],
+      result: { ok: true, status: 'waiting-for-safe-point', turnGeneration: 1 },
+    },
+  ])('keeps a running remote turn after $name until its terminal event', async ({ channel, args, result }) => {
+    __testing.setActiveClient(mkClient() as never);
+    registry.register('maker:send', () => ({ ok: true }));
+    registry.register(channel, () => result);
+    const deviceId = 'mac-3';
+    const sessionId = 's-control';
+    const executing = [{ deviceId, name: deviceId, activity: 'executing' }];
+
+    await expect(runInvoke(deviceId, { channel: 'maker:send', args: [sessionId, 'hi'] }))
+      .resolves.toMatchObject({ ok: true });
+    __testing.forwardPush(SESSION_ACTIVITY_CHANNEL, { sessionId, phase: 'running' });
+
+    await expect(runInvoke(deviceId, { channel, args })).resolves.toMatchObject({ ok: true });
+    expect(getActiveControllers()).toEqual(executing);
+    expect(getUpdateRelaunchControllers()).toEqual(executing);
+
+    __testing.forwardPush(SESSION_ACTIVITY_CHANNEL, { sessionId, phase: 'completed' });
+    expect(getActiveControllers()).toEqual([]);
+    expect(getUpdateRelaunchControllers()).toEqual([]);
+  });
+
+  it.each(['maker:input:enqueue', 'maker:input:steer'])('tracks the next remote input from %s separately from the current turn', async (channel) => {
+    __testing.setActiveClient(mkClient() as never);
+    const sessionId = 's-queue';
+    const input = { clientId: 'next-input', text: 'next' };
+    let sequence = 0;
+    const project = (pendingQueue: Array<typeof input>, dispatchClientId: string | null) => {
+      const projection = { sessionId, pendingQueue, queueSnapshot: { host: 'host', sequence: ++sequence, dispatchClientId } };
+      __testing.forwardPush('maker:input:projection', projection);
+      return projection;
+    };
+    registry.register('maker:send', () => ({ ok: true }));
+    registry.register(channel, () => {
+      const projection = project([input], null);
+      return channel === 'maker:input:enqueue' ? projection : true;
+    });
+
+    await expect(runInvoke('mac-3', { channel: 'maker:send', args: [sessionId, 'first'] }))
+      .resolves.toMatchObject({ ok: true });
+    __testing.forwardPush(SESSION_ACTIVITY_CHANNEL, { sessionId, phase: 'running' });
+    await expect(runInvoke('mac-4', { channel, args: [sessionId, input] }))
+      .resolves.toMatchObject({ ok: true });
+    expect(getUpdateRelaunchControllers()).toEqual([{ deviceId: 'mac-3', name: 'mac-3', activity: 'executing' }]);
+
+    __testing.forwardPush('maker:event', { sessionId, event: { type: 'done' } });
+    expect(getUpdateRelaunchControllers()).toEqual([]);
+
+    project([], input.clientId);
+    __testing.forwardPush(SESSION_ACTIVITY_CHANNEL, { sessionId, phase: 'completed' });
+    __testing.forwardPush(SESSION_ACTIVITY_CHANNEL, { sessionId, phase: 'running' });
+    const executing = [{ deviceId: 'mac-4', name: 'mac-4', activity: 'executing' }];
+    expect(getActiveControllers()).toEqual(executing);
+    expect(getUpdateRelaunchControllers()).toEqual(executing);
+
+    __testing.forwardPush(SESSION_ACTIVITY_CHANNEL, { sessionId, phase: 'needs-interaction' });
+    expect(getUpdateRelaunchControllers()).toEqual([]);
+    __testing.forwardPush(SESSION_ACTIVITY_CHANNEL, { sessionId, phase: 'running' });
+    expect(getUpdateRelaunchControllers()).toEqual(executing);
+    project([], null);
+    expect(getActiveControllers()).toEqual([]);
+    expect(getUpdateRelaunchControllers()).toEqual([]);
+  });
+
+  it('does not restore a withdrawn remote input when a stale enqueue reply arrives', async () => {
+    __testing.setActiveClient(mkClient() as never);
+    const sessionId = 's-withdrawn';
+    const input = { clientId: 'removed-input', text: 'do not run' };
+    registry.register('maker:input:enqueue', () => {
+      const accepted = { sessionId, pendingQueue: [input], queueSnapshot: { host: 'host', sequence: 1, dispatchClientId: null } };
+      __testing.forwardPush('maker:input:projection', accepted);
+      __testing.forwardPush('maker:input:projection', {
+        ...accepted, pendingQueue: [], queueSnapshot: { ...accepted.queueSnapshot, sequence: 2 },
+      });
+      return accepted;
+    });
+
+    await expect(runInvoke('mac-3', { channel: 'maker:input:enqueue', args: [sessionId, input] }))
+      .resolves.toMatchObject({ ok: true });
+    __testing.forwardPush(SESSION_ACTIVITY_CHANNEL, { sessionId, phase: 'running' });
+    expect(getActiveControllers()).toEqual([]);
+    expect(getUpdateRelaunchControllers()).toEqual([]);
+  });
+
+  it('tracks maker:review:start via reviewerSessionId and ignores read-only session handoff probes', async () => {
+    const client = mkClient();
+    __testing.setActiveClient(client as never);
+    registry.register('maker:review:start', () => ({ ok: true, runId: 'r-1', reviewerSessionId: 'rev-s1' }));
+    registry.register(DL_SESSION_HANDOFF_CHANNEL, () => ({ ok: true, valid: true }));
+
+    // Read-only handoff probe (validate-task-action / task-action-capability) must not mark executing.
+    await expect(runInvoke('mac-3', {
+      channel: DL_SESSION_HANDOFF_CHANNEL,
+      args: [{ action: 'validate-task-action', targetSessionId: 's-1', receiptId: 'rcpt-1' }],
+    })).resolves.toMatchObject({ ok: true });
+    expect(getActiveControllers()).toEqual([]);
+
+    // maker:review:start tracks reviewerSessionId until the review turn finishes.
+    await expect(runInvoke('mac-3', {
+      channel: 'maker:review:start',
+      args: [{ workingDir: '/tmp/repo' }],
+    })).resolves.toMatchObject({ ok: true });
+    expect(getActiveControllers()).toEqual([
+      { deviceId: 'mac-3', name: 'mac-3', activity: 'executing' },
+    ]);
+    __testing.forwardPush(SESSION_ACTIVITY_CHANNEL, { sessionId: 'rev-s1', phase: 'completed' });
+    expect(getActiveControllers()).toEqual([]);
   });
 });

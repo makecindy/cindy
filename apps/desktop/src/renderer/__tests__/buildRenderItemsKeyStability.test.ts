@@ -894,37 +894,42 @@ describe('buildRenderItems — key stability', () => {
   // 真机验收:伙伴对话里只看到工程 diff 卡「已更改 1 个文件 +137 −0 撤销/审查」,
   // 交付物卡一次都没出现。根因就在这里 —— changeSet 把本轮文件从产出候选里排它
   // 剔除,再自己渲染成 turn_changes。伙伴会话的方向是反的。
-  // Tier: behavior. A teammate's started tasks were reachable only through its reply text; the
-  // chat now lists them from the send_to_session receipts of the turn (2026-11-10).
-  it('lists the tasks a teammate turn started or handed work to, once each, in teammate chats only', () => {
+  // Tier: behavior. Tasks started or handed work to via send_to_session are surfaced from tool
+  // receipts in both teammate chats and ordinary tasks (suppressed only for shared-task guests).
+  it('lists the tasks a turn started or handed work to in both teammate and ordinary tasks, and suppresses them for shared guests', () => {
     const receipt = (id: string, wake: string, title: string) => JSON.stringify({ ok: true, target_session_id: id, wake_kind: wake, target_title: title });
     const messages = [
       mkUser('u1'),
       mkTool('send-1', 'mcp__cindy_helper__call_tool', { name: 'send_to_session', args: { title: 'Fix login' } }),
       mkResult('send-1-r', 'tu-send-1', receipt('s-a', 'created', 'Fix login')),
       mkTool('send-2', 'mcp:cindy_helper:call_tool', JSON.stringify({ name: 'send_to_session', args: {} })),
-      mkResult('send-2-r', 'tu-send-2', receipt('s-b', 'resumed', 'Release notes')),
+      mkResult('send-2-r', 'tu-send-2', receipt('s-b', 'queued', 'Release notes')),
       mkTool('send-3', 'mcp__cindy_helper__call_tool', { name: 'send_to_session', args: {} }),
       mkResult('send-3-r', 'tu-send-3', receipt('s-a', 'already-active', 'Fix login · running')),
       mkTool('other', 'mcp__cindy_helper__call_tool', { name: 'list_sessions', args: {} }),
       mkResult('other-r', 'tu-other', receipt('s-c', 'created', 'Not a hand-off')),
       mkUser('u2'),
     ];
-    const started = (botSessionId?: string) => buildRenderItems(messages, undefined, undefined, { botSessionId })
-      .items.filter((item) => item.type === 'bot_started_tasks');
-    expect(started('bot-chat')).toEqual([{ type: 'bot_started_tasks', key: 'started-tasks-u1', tasks: [
+    const expected = [{ type: 'bot_started_tasks', key: 'started-tasks-u1', tasks: [
       { sessionId: 's-a', title: 'Fix login · running', created: true },
       { sessionId: 's-b', title: 'Release notes', created: false },
-    ] }]);
-    expect(started(undefined)).toEqual([]);
+    ] }];
+    const started = (opts?: { botSessionId?: string; suppressStartedTasks?: boolean }) =>
+      buildRenderItems(messages, undefined, undefined, opts)
+        .items.filter((item) => item.type === 'bot_started_tasks');
+    expect(started({ botSessionId: 'bot-chat' })).toEqual(expected);
+    expect(started(undefined)).toEqual(expected);
+    expect(started({ suppressStartedTasks: true })).toEqual([]);
 
-    // The owner reads them at the foot of the reply that announced them; a turn with no
-    // reply yet keeps them as a row of their own.
-    const withReply = [...messages.slice(0, -1), mkAssistant('reply', 'Started it.'), mkUser('u2')];
-    const attached = attachBotStartedTasks(buildRenderItems(withReply, undefined, undefined, { botSessionId: 'bot-chat' }).items);
-    expect(attached.some((item) => item.type === 'bot_started_tasks')).toBe(false);
-    const reply = attached.find((item) => item.type === 'message' && item.message.clientId === 'reply');
-    expect(reply?.type === 'message' ? reply.message.botStartedTasks?.map((task) => task.sessionId) : null).toEqual(['s-a', 's-b']);
+    // The owner reads them at the foot of the reply that announced them (in both teammate and
+    // ordinary tasks); a turn with no reply yet keeps them as a row of their own.
+    const withReply = [...messages.slice(0, -1), mkAssistant('reply', '完成，结果已发送至原任务，目前已入队。'), mkUser('u2')];
+    for (const botSessionId of ['bot-chat', undefined]) {
+      const attached = attachBotStartedTasks(buildRenderItems(withReply, undefined, undefined, { botSessionId }).items);
+      expect(attached.some((item) => item.type === 'bot_started_tasks')).toBe(false);
+      const reply = attached.find((item) => item.type === 'message' && item.message.clientId === 'reply');
+      expect(reply?.type === 'message' ? reply.message.botStartedTasks?.map((task) => task.sessionId) : null).toEqual(['s-a', 's-b']);
+    }
     expect(attachBotStartedTasks(buildRenderItems(messages, undefined, undefined, { botSessionId: 'bot-chat' }).items)
       .filter((item) => item.type === 'bot_started_tasks')).toHaveLength(1);
   });
@@ -1873,7 +1878,7 @@ describe('groupWorkRuns — work-group collapsing', () => {
     expect(group.children.map((c) => c.type)).toEqual(['agent_task']);
   });
 
-  it('keeps assistant progress visible and uses it to close the preceding live group', () => {
+  it('folds the finished phase under a running summary and keeps the current text below it', () => {
     const items = build(
       [
         mkUser('u1'),
@@ -1883,9 +1888,12 @@ describe('groupWorkRuns — work-group collapsing', () => {
       ],
       true,
     );
-    expect(items.map((it) => it.type)).toEqual(['message', 'message', 'work_group', 'message']);
-    const group = items[2] as Extract<RenderItem, { type: 'work_group' }>;
-    expect(group.key).toBe('work-t1');
+    expect(items.map((it) => it.key)).toEqual(['msg-u1', 'work-summary-t1', 'msg-a-final']);
+    const fold = items[1] as Extract<RenderItem, { type: 'work_group' }>;
+    expect(fold.isStreaming).toBe(true);
+    expect(fold.children.map((c) => c.key)).toEqual(['msg-a-draft', 'work-t1']);
+    // The text that closed the live group still closes it inside the fold.
+    const group = fold.children[1] as Extract<RenderItem, { type: 'work_group' }>;
     expect(group.children.map((c) => c.type)).toEqual(['tool_segment']);
     expect(group.isStreaming).toBe(false);
   });
@@ -1900,14 +1908,17 @@ describe('groupWorkRuns — work-group collapsing', () => {
       mkTool('t2', 'Read'),
     ];
     const active = build(activeMessages, true);
-    expect(active.map((it) => it.type)).toEqual([
-      'message',
-      'message',
-      'work_group',
-      'message',
-      'work_group',
+    // Running: finished phases fold at once; the current text and live group stay open below.
+    expect(active.map((it) => it.key)).toEqual(['msg-u1', 'work-summary-t1']);
+    const activeFold = active[1] as Extract<RenderItem, { type: 'work_group' }>;
+    expect([activeFold.isStreaming, activeFold.openTail]).toEqual([true, 2]);
+    expect(activeFold.children.map((child) => child.key)).toEqual([
+      'msg-a-progress-1',
+      'work-t1',
+      'msg-a-progress-2',
+      'work-th2',
     ]);
-    const activeGroups = active.filter(
+    const activeGroups = activeFold.children.filter(
       (it): it is Extract<RenderItem, { type: 'work_group' }> => it.type === 'work_group',
     );
     expect(activeGroups.map((group) => [group.key, group.isStreaming])).toEqual([
@@ -2100,7 +2111,7 @@ describe('groupWorkRuns — work-group collapsing', () => {
     expect(group.children.map((c) => c.key)).toEqual(['msg-a-draft']);
   });
 
-  it('keeps trailing work separate when no final answer follows it', () => {
+  it('keeps the last text and trailing work open when no final answer follows it', () => {
     const items = build(
       [
         mkUser('u1'),
@@ -2110,16 +2121,11 @@ describe('groupWorkRuns — work-group collapsing', () => {
       ],
       false,
     );
-    expect(items.map((it) => it.type)).toEqual([
-      'message',
-      'work_group',
-      'message',
-      'work_group',
-    ]);
-    const groups = items.filter(
-      (it): it is Extract<RenderItem, { type: 'work_group' }> => it.type === 'work_group',
-    );
-    expect(groups.map((group) => group.key)).toEqual(['work-t1', 'work-t2']);
+    expect(items.map((it) => it.key)).toEqual(['msg-u1', 'work-summary-t1']);
+    const fold = items[1] as Extract<RenderItem, { type: 'work_group' }>;
+    expect(fold.children.map((child) => child.key)).toEqual(['work-t1', 'msg-a-progress', 'work-t2']);
+    // Stopped, not running: the last text and group stay visible below the closed summary.
+    expect([fold.isStreaming, fold.openTail]).toEqual([false, 2]);
   });
 
   it('tool_media stays outside the group and does not trigger collapse by itself while streaming', () => {
@@ -2275,7 +2281,9 @@ describe('groupWorkRuns — work-group collapsing', () => {
     const beforeGroup = before.find((it) => it.type === 'work_group');
     const afterGroup = after.find((it) => it.type === 'work_group');
     expect(beforeGroup?.key).toBe('work-t1');
-    expect(afterGroup?.key).toBe('work-t1'); // 尾部新 run 不影响已折叠组的 key
+    // 尾部新 run 把前一阶段折进摘要;内层组 key 不变,摘要 key 与完成态同源
+    expect(afterGroup?.key).toBe('work-summary-t1');
+    expect(afterGroup?.type === 'work_group' && afterGroup.children[0]?.key).toBe('work-t1');
   });
 
   // ── 关键结论保护:最后一段 thinking 之后的 assistant 正文留可见,thinking 仍折 ──

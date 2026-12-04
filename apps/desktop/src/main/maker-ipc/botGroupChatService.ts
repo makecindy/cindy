@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { BOT_GROUP_BROADCAST_MENTION_LABELS, stripLeadingBotGroupMentions } from '@cindy/maker-shared/botGroupMentions';
 import { groupTaskName } from './groupTaskNaming.desktop.js';
 import type { GroupTaskTopic } from './groupTaskNaming.js';
 import { readPersistedReplyText as readGroupReplyText, readPersistedInputSenderTask as readGroupInputSenderTask } from './groupTaskPersistence.js';
@@ -244,6 +245,8 @@ export interface BotGroupChatServiceDeps {
   onAccountPreferenceChanged?: (key: string) => void;
   /** Cloud companions (cloud-companions.md); absent keeps the Chat Server per-computer only. */
   companionCloud?: import('../companion-cloud/runtime.js').CompanionCloudHost;
+  /** This computer's Cindy display name (user-assigned name if cached, else OS ComputerName / hostname). */
+  deviceName?: () => string;
   now?: () => number;
   createId?: () => string;
   memberTurnTimeoutMs?: number;
@@ -608,6 +611,8 @@ export function buildMemberTurnPrompt(input: {
   lines.push(
     'It is your turn in the group. Use your memory, skills and tools as usual if they help.',
     'Your final reply is posted to the group exactly as written: one concise message in your own voice, in the language the group is using, without repeating what others already said.',
+    'To send a file, or an image you made, to the group, link it in your reply as Markdown with a path inside your working directory; it is delivered as a group attachment.',
+    'A path outside your working directory is not uploaded and the group cannot see it: copy the file into your working directory first, then link it.',
     'If you have nothing useful to add, reply with exactly NO_REPLY.',
   );
   return lines.join('\n');
@@ -1044,8 +1049,9 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
     round: ActiveRound,
     mentioned: 'you' | 'everyone' | null,
     scope: DataOwnerBroadcastScope | undefined,
+    subject?: string,
   ): Promise<TurnOutcome> => {
-    const lane = await deps.ensureLane({ botId: member.botId, groupId: group.id, ...groupTaskName(group.name, member.name) });
+    const lane = await deps.ensureLane({ botId: member.botId, groupId: group.id, ...groupTaskName(group.name, member.name, subject) });
     if (round.cancelled || !scopeIsCurrent(scope)) return { kind: 'cancelled' };
     if (!lane.ok) return unavailableLaneOutcome(lane.errorCode, lane.message);
     // A lane must never act on a stale, looser permission profile than its Bot now has.
@@ -1198,6 +1204,7 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
     /** A broadcast question: the first circle answers it independently and concurrently. */
     parallelFirstCircle: boolean;
     scope: DataOwnerBroadcastScope | undefined;
+    subject?: string;
   }): Promise<void> => {
     const runtime = runtimeFor(input.groupId);
     const round: ActiveRound = { id: createId(), cancelled: false, speakers: new Map(), dropped: new Set() };
@@ -1216,7 +1223,7 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
       // Removed, paused or deleted since the round started: skip quietly.
       if (!member || member.status !== 'active') return false;
       const mentioned = input.mentions.all ? 'everyone' : input.mentions.botIds.includes(botId) ? 'you' : null;
-      const outcome = await runMemberTurn(group, member, members, round, mentioned, input.scope);
+      const outcome = await runMemberTurn(group, member, members, round, mentioned, input.scope, input.subject);
       round.speakers.delete(botId);
       if (!live()) return false;
       let spoke = false;
@@ -1283,6 +1290,7 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
     mentions: BotGroupMention;
     parallelFirstCircle: boolean;
     scope?: DataOwnerBroadcastScope;
+    subject?: string;
   }) => {
     if (input.responders.length === 0) return;
     void runRound({ ...input, scope: input.scope });
@@ -2191,6 +2199,7 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
           mentions,
           parallelFirstCircle: isParallelBroadcast(group, mentions, responders),
           scope,
+          subject: stripLeadingBotGroupMentions(text, { members, allLabels: BOT_GROUP_BROADCAST_MENTION_LABELS }),
         });
         // Mention-only applies to planning too: ordinary messages must not wake
         // the organizer. Human broadcasts stay quiet; explicit arrangements remain actionable.
@@ -2330,4 +2339,5 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
 
 export type BotGroupChatService = ReturnType<typeof createBotGroupChatService> & {
   chatServer?: import('../../shared/botGroupChat.js').ChatServerApi;
+  agentTools?: import('./chatServerAgentTools.js').GroupChatAgentService;
 };

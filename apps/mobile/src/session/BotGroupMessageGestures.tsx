@@ -14,13 +14,12 @@ import { playHaptic } from '@/platform/haptics';
 import { fontWeight, iconSize, iconStroke, lineHeight, motionDuration, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { BlurBackdrop } from './BlurBackdrop';
 import { BotGroupChildLongPressContext, BotGroupMessageLongPressTriggerContext, BotGroupSwipeSuppressionContext } from './botGroupMessageGestureContext';
-import { CHAT_REACTION_EMOJIS, type ChatReaction } from '@cindy/maker-shared/optimistic-reactions';
+import { useQuickGroupReactions } from '@/chat/optimisticReactions';
+import type { ChatReaction } from '@cindy/maker-shared/optimistic-reactions';
 import { CompanionSheet } from './CompanionSheet';
 import { MarkdownSelectableText } from './MarkdownSelectableText';
 import { copyMessageText, type CopyMessageStatus } from './messageActions';
 import { useLiquidGlassAvailable } from './useLiquidGlassAvailable';
-
-const QUICK_REACTION_EMOJIS = CHAT_REACTION_EMOJIS.slice(0, 6);
 
 const SWIPE_REPLY_THRESHOLD = 52;
 const SWIPE_MAX_DRAG = 80;
@@ -285,6 +284,7 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
   const { colors, mode } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const insets = useSafeAreaInsets();
+  const quickReactions = useQuickGroupReactions();
   const { height: windowHeight } = useWindowDimensions();
 
   const [renderedTarget, setRenderedTarget] = useState<BotGroupMessageOverlayTarget | null>(target);
@@ -413,7 +413,7 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
             {showQuickBar ? (
               <GlassCard pill style={styles.quickBarWrap} testID="botGroup.messageMenu.quickReactions">
                 <View style={styles.quickBar}>
-                  {QUICK_REACTION_EMOJIS.map(emoji => {
+                  {quickReactions.map(emoji => {
                     const selected = activeEmojis.has(emoji);
                     return (
                       <Pressable

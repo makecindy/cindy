@@ -14,3 +14,30 @@
 "activity.inProgress" = "進行中";
 "activity.pendingCount %lld" = "等你處理 %lld";
 "activity.unreadCount %lld" = "未讀結果 %lld";
+
+// iOS 18+ Controls (Action Button, Control Center, Lock Screen)
+"Buddy" = "夥伴";
+"Default Buddy" = "預設夥伴";
+"Cindy or your preferred Buddy" = "Cindy 或你偏好的夥伴";
+"Destination" = "目標頁面";
+"Pending Tasks" = "待處理任務";
+"New Task" = "新建任務";
+"Remote Desktop" = "遠端桌面";
+"Usage & Quota" = "用量與餘量";
+"Automations" = "自動化";
+"Home" = "首頁";
+"Launch Cindy Control" = "啟動 Cindy 控制項";
+"Action" = "動作";
+"Computer ID" = "電腦 ID";
+"Buddy ID" = "夥伴 ID";
+"Voice New Task" = "語音新建任務";
+"Choose which computer starts the voice task." = "選擇用哪台電腦開始語音任務。";
+"Open Cindy and start voice input immediately." = "打開 Cindy 並立即開始語音輸入。";
+"Voice Call" = "夥伴語音通話";
+"Choose which Buddy to call." = "選擇要通話的夥伴。";
+"Start a real-time voice call with Cindy or a chosen Buddy." = "與 Cindy 或指定夥伴發起即時語音通話。";
+"Choose which computer receives the new task." = "選擇在哪台電腦上新建任務。";
+"Jump straight to creating a new Cindy task." = "直達新建任務畫面。";
+"Open Cindy" = "打開 Cindy";
+"Choose which Cindy screen to open." = "選擇要打開的 Cindy 頁面。";
+"Jump to Pending Tasks, Remote Desktop, Usage, or Automations." = "直達待處理任務、遠端桌面、用量或自動化。";

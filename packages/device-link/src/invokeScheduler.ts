@@ -178,6 +178,11 @@ export class InvokeScheduler {
     });
   }
 
+  hasQueued(peerId: string): boolean {
+    const state = this.peers.get(capacityKey(peerId));
+    return !!state && state.jobs.some((job) => job.peerId === peerId);
+  }
+
   /** Keep active slots until their promises settle, including across reconnects. */
   cancel(peerId: string, error: DeviceLinkError): void {
     const deviceId = capacityKey(peerId);

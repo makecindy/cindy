@@ -12,16 +12,27 @@ import { parseSessionPrUrl, prStatusKey, sessionPrUrl } from '@cindy/maker-share
 import { schedulePrTriggers, type PrChange } from '@cindy/maker-scheduler';
 import type { MrRunObservation, Schedule, ScheduleRunTrigger } from '@cindy/maker-scheduler';
 import { runTaskActionRequest } from '../maker-ipc/taskActionAuthorization';
+import { PR_FOLLOW_END_GRACE_MS } from '../scheduler-host/prFollowEnd';
 
 import type { PrStatusQuery } from './prStatusService';
 
 export const PR_WATCH_SOURCE = 'pr-status';
 /** Two host triggers of one schedule at least this far apart; the cron covers the rest. */
 export const MIN_RETRIGGER_MS = 60_000;
+/** Cap exponential backoff when a schedule is repeatedly deferred because its bound session is busy. */
+export const MAX_DEFER_BACKOFF_MS = 15 * 60_000;
+/** Short poll interval only while waiting for a free local concurrency slot / inflight run. */
+const CAPACITY_RETRY_MS = 5_000;
 /** Bounded fallback when GitHub metadata lacks updated_at across repeated overflow batches; preserves 30m human-wait backoff. */
 export const RECONCILE_FALLBACK_MS = 30 * 60_000;
 /** How many PR baselines are kept (LRU by insertion). */
 const MAX_TRACKED = 500;
+
+/** Exponential retry delay on consecutive busy deferrals (1m → 2m → 4m → 8m → 15m cap). */
+export function computeDeferredBackoffMs(deferCount: number): number {
+  if (deferCount <= 1) return MIN_RETRIGGER_MS;
+  return Math.min(MAX_DEFER_BACKOFF_MS, MIN_RETRIGGER_MS * 2 ** (deferCount - 1));
+}
 
 export interface PrFollowWatchDeps {
   /** Active schedules (CRUD view, bot routines excluded). */
@@ -35,6 +46,8 @@ export interface PrFollowWatchDeps {
   autoRunAllowed(): boolean;
   /** The scheduler has a free concurrency slot right now. */
   hasCapacity(): boolean;
+  /** Optional probe for whether the schedule's bound target session is currently running a turn/busy. */
+  isSessionBusy?(sessionId: string): boolean;
   runNow(id: string, trigger: ScheduleRunTrigger, expected: Schedule, observation?: MrRunObservation): Promise<{ runId: string; deferred?: boolean } | null>;
   now?: () => number;
   log?: { info?: (msg: string, meta?: unknown) => void; warn?: (msg: string, meta?: unknown) => void };
@@ -108,6 +121,29 @@ function withBenignGithubBaseline(previous: string, current: string): string {
   return parts.join('|');
 }
 
+function parseCheckCounts(checks: string): [number, number, number, number, number] | null {
+  if (!checks) return null;
+  const parts = checks.split(',').map(Number);
+  if (parts.length !== 5 || parts.some((n) => !Number.isFinite(n))) return null;
+  return parts as [number, number, number, number, number];
+}
+
+/**
+ * Pure mid-flight CI count ticks (jobs registering or passing while other checks remain
+ * pending, with unchanged failure count) do not need immediate full-snapshot wakeups.
+ * Wakes still fire immediately whenever `failed` changes, when all pending checks finish
+ * (`pending: >0 -> 0`), or when completed check counts change while `pending === 0`.
+ */
+function isNonActionableCiProgress(oldChecks: string, checks: string): boolean {
+  const prev = parseCheckCounts(oldChecks);
+  const next = parseCheckCounts(checks);
+  if (!prev || !next) return false;
+  const [, oldFailed, , oldPending] = prev;
+  const [, failed, , pending] = next;
+  if (failed !== oldFailed || pending === 0) return false;
+  return oldPending >= 0 && pending > 0;
+}
+
 export function changesBetween(previous: string | undefined, current: string | undefined, provider?: PrStatusQuery['provider']): PrChange[] {
   if (!previous || !current || previous === current) return [];
   // When detail first becomes available, establish its baseline without treating it as a change.
@@ -120,9 +156,34 @@ export function changesBetween(previous: string | undefined, current: string | u
     previous = withBenignGithubBaseline(previous, current);
     if (previous === current) return [];
   }
+  const [oldStatus, oldHead, oldChecks, oldThreads, oldMergeState, oldConflicts, oldReview, oldNotes, oldPipeline, oldBlocking, oldPipelineId, oldFinishedAt] = previous.split('|');
+  const [status, head, checks, threads, mergeState, conflicts, review, notes, pipeline, blocking, pipelineId, finishedAt] = current.split('|');
+  const onlyChecksOrMergeabilityChanged =
+    oldStatus === status &&
+    oldHead === head &&
+    oldThreads === threads &&
+    oldReview === review &&
+    oldNotes === notes &&
+    oldPipeline === pipeline &&
+    oldBlocking === blocking &&
+    oldPipelineId === pipelineId &&
+    oldFinishedAt === finishedAt;
+  // Draft PRs stay silent on CI/mergeability churn; leaving draft, closing/merging, new commits,
+  // or human review/thread changes still wake immediately.
+  if (oldStatus === 'draft' && status === 'draft' && onlyChecksOrMergeabilityChanged) {
+    return [];
+  }
+  // Suppress mid-flight CI count ticks (e.g. pending 40 -> 39) when nothing else changed.
+  if (
+    onlyChecksOrMergeabilityChanged &&
+    oldMergeState === mergeState &&
+    oldConflicts === conflicts &&
+    oldChecks !== checks &&
+    isNonActionableCiProgress(oldChecks, checks)
+  ) {
+    return [];
+  }
   const changes: PrChange[] = ['any'];
-  const [oldStatus, , oldChecks, oldThreads, , , oldReview, oldNotes, oldPipeline, oldBlocking, oldPipelineId, oldFinishedAt] = previous.split('|');
-  const [status, , checks, threads, , , review, notes, pipeline, blocking, pipelineId, finishedAt] = current.split('|');
   if (oldStatus !== status && status === 'merged') changes.push('merged');
   if ((checks && checks !== oldChecks) || (pipeline && pipeline !== oldPipeline) ||
       (pipelineId && pipelineId !== oldPipelineId) || (finishedAt && finishedAt !== oldFinishedAt)) changes.push('ci');
@@ -156,14 +217,30 @@ function watchesChange(schedule: Schedule, url: string, changes: readonly WatchC
     && !!schedule.preRunHook && new RegExp(`${escapeRegExp(url)}(?![0-9])`, 'i').test(schedule.preRunHook.command);
 }
 
+interface PendingWakeup {
+  retry: () => Promise<void>;
+  notBefore: number;
+  targetSessionId?: string;
+  /** True when deferred before executing (session busy / runner deferred), eligible for immediate idle wakeup. */
+  busyDeferred?: boolean;
+}
+
+interface ObservedMergedState {
+  mergedAt: number;
+  observedAt: number;
+}
+
 export class PrFollowWatch {
   private readonly signatures = new Map<string, string>();
+  private readonly mergedStateByKey = new Map<string, ObservedMergedState>();
   private readonly reconciledUpdatedAt = new Map<string, string>();
   private readonly lastReconciledAt = new Map<string, number>();
   private readonly lastTriggered = new Map<string, number>();
+  private readonly consecutiveDeferrals = new Map<string, number>();
   /** Keep one doorbell per schedule, so retrying a busy follower cannot rerun its siblings. */
-  private readonly pending = new Map<string, () => Promise<void>>();
+  private readonly pending = new Map<string, PendingWakeup>();
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
+  private retryTimerAt: number | undefined;
   private drainingPending = false;
   private retryPendingAgain = false;
   private readonly now: () => number;
@@ -174,12 +251,15 @@ export class PrFollowWatch {
 
   reset(): void {
     this.signatures.clear();
+    this.mergedStateByKey.clear();
     this.reconciledUpdatedAt.clear();
     this.lastReconciledAt.clear();
     this.lastTriggered.clear();
+    this.consecutiveDeferrals.clear();
     this.pending.clear();
     if (this.retryTimer) clearTimeout(this.retryTimer);
     this.retryTimer = undefined;
+    this.retryTimerAt = undefined;
     this.drainingPending = false;
     this.retryPendingAgain = false;
     this.generation++;
@@ -187,11 +267,53 @@ export class PrFollowWatch {
 
   private generation = 0;
 
+  /** Wake deferred schedules bound to a session that just finished its turn without waiting for busy backoff. */
+  notifySessionIdle(sessionId: string): void {
+    if (!sessionId || this.pending.size === 0) return;
+    const now = this.now();
+    let matched = false;
+    for (const [id, entry] of this.pending) {
+      if (entry.targetSessionId !== sessionId) continue;
+      matched = true;
+      this.consecutiveDeferrals.delete(id);
+      if (entry.busyDeferred) {
+        // Prior attempt deferred before running the turn/hook, so allow immediate wakeup now that the session is idle.
+        this.lastTriggered.delete(id);
+      }
+      entry.notBefore = now;
+    }
+    if (matched) {
+      this.retryPending();
+    }
+  }
+
+  private recordMergedState(key: string, result: PrStatusResult): void {
+    if (!result.ok) return;
+    if (result.status !== 'merged') {
+      this.mergedStateByKey.delete(key);
+      return;
+    }
+    const now = this.now();
+    const existing = this.mergedStateByKey.get(key);
+    const parsedMergedAt = Date.parse(String(result.metadata?.merged_at ?? ''));
+    const mergedAt = Number.isFinite(parsedMergedAt) ? parsedMergedAt : existing?.mergedAt;
+    if (mergedAt === undefined) return;
+    this.mergedStateByKey.delete(key);
+    this.mergedStateByKey.set(key, {
+      mergedAt,
+      observedAt: existing?.observedAt ?? now,
+    });
+    if (this.mergedStateByKey.size > MAX_TRACKED) {
+      this.mergedStateByKey.delete(this.mergedStateByKey.keys().next().value!);
+    }
+  }
+
   /** Record a fresh status; trigger the watching schedules when it changed. Never throws. */
   observe(query: PrStatusQuery, result: PrStatusResult): void {
     const fresh = prStatusSignature(result);
     if (fresh === null) return;
     const key = prStatusKey(query);
+    this.recordMergedState(key, result);
     const previous = this.signatures.get(key);
     const signature = query.provider === 'gitlab'
       ? withKnownMrSummary(fresh, previous)
@@ -291,18 +413,37 @@ export class PrFollowWatch {
     await this.trigger(url, [change], isCurrent);
   }
 
-  private scheduleRetryTimer(): void {
-    // This only checks local scheduler capacity; it makes no GitHub API requests.
-    // A comment must not depend on another status change to be noticed after a busy run.
-    if (!this.retryTimer) {
-      this.retryTimer = setTimeout(() => this.retryPending(), 5_000);
-      this.retryTimer.unref?.();
+  private scheduleRetryTimer(minDelayMs = 0): void {
+    // This only schedules local checks; it makes no GitHub API requests.
+    if (this.pending.size === 0) {
+      if (this.retryTimer) clearTimeout(this.retryTimer);
+      this.retryTimer = undefined;
+      this.retryTimerAt = undefined;
+      return;
     }
+    const now = this.now();
+    let earliest = Infinity;
+    for (const entry of this.pending.values()) {
+      if (entry.notBefore < earliest) earliest = entry.notBefore;
+    }
+    const targetAt = Math.max(earliest, now + minDelayMs);
+    if (this.retryTimer && this.retryTimerAt !== undefined && this.retryTimerAt <= targetAt) {
+      return;
+    }
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimerAt = targetAt;
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = undefined;
+      this.retryTimerAt = undefined;
+      this.retryPending();
+    }, Math.max(0, targetAt - now));
+    this.retryTimer.unref?.();
   }
 
   private retryPending(): void {
     if (this.retryTimer) clearTimeout(this.retryTimer);
     this.retryTimer = undefined;
+    this.retryTimerAt = undefined;
     if (this.drainingPending) {
       this.retryPendingAgain = true;
       return;
@@ -310,35 +451,48 @@ export class PrFollowWatch {
     if (this.pending.size === 0) return;
     this.drainingPending = true;
     const generation = this.generation;
-    // Drain sequentially and re-check capacity before each schedule so a backlog
+    // Drain due entries sequentially and re-check capacity before each schedule so a backlog
     // cannot burst past maxConcurrentRuns in a single microtask wave.
     void (async () => {
+      let capacityBlocked = false;
       try {
         do {
           this.retryPendingAgain = false;
-          for (const [id, retry] of Array.from(this.pending)) {
+          capacityBlocked = false;
+          const now = this.now();
+          for (const [id, entry] of Array.from(this.pending)) {
             if (generation !== this.generation) return;
+            if (entry.notBefore > now) continue;
             if (!this.deps.hasCapacity()) {
-              this.scheduleRetryTimer();
+              capacityBlocked = true;
               return;
             }
             this.pending.delete(id);
-            await retry().catch(() => undefined);
+            await entry.retry().catch(() => undefined);
           }
         } while (this.retryPendingAgain && this.pending.size > 0 && generation === this.generation);
       } finally {
         if (generation === this.generation) {
           this.drainingPending = false;
-          if (this.pending.size > 0 && !this.retryTimer) {
-            this.scheduleRetryTimer();
+          if (this.pending.size > 0) {
+            this.scheduleRetryTimer(capacityBlocked ? CAPACITY_RETRY_MS : 0);
           }
         }
       }
     })();
   }
 
-  private defer(id: string, retry: () => Promise<void>): void {
-    this.pending.set(id, retry);
+  private defer(
+    id: string,
+    retry: () => Promise<void>,
+    opts: { notBefore: number; targetSessionId?: string; busyDeferred?: boolean },
+  ): void {
+    this.pending.set(id, {
+      retry,
+      notBefore: opts.notBefore,
+      targetSessionId: opts.targetSessionId,
+      busyDeferred: opts.busyDeferred,
+    });
     this.scheduleRetryTimer();
   }
 
@@ -359,20 +513,69 @@ export class PrFollowWatch {
     const schedules = (await this.deps.listActive()).filter((schedule) =>
       (!onlyScheduleId || schedule.id === onlyScheduleId) && watchesChange(schedule, url, changes));
     const now = this.now();
+    const knownMerge =
+      mergedAt !== undefined
+        ? { mergedAt, observedAt: now }
+        : ref
+          ? this.mergedStateByKey.get(prStatusKey(ref))
+          : undefined;
     for (const schedule of schedules) {
       if (!isCurrent() || this.generation !== generation) return;
-      if (schedule.status !== 'active' || (schedule.expireAt !== undefined && schedule.expireAt <= now) || (!schedule.prTrigger && (!schedule.recurring || schedule.manual))) continue;
-      if (mergedAt !== undefined) {
-        if (schedule.createdAt >= mergedAt || await this.deps.hasSuccessfulPrRunSince?.(schedule.id, mergedAt)) continue;
-        if (!isCurrent() || this.generation !== generation) return;
+      if (schedule.status !== 'active' || (schedule.expireAt !== undefined && schedule.expireAt <= now) || (!schedule.prTrigger && (!schedule.recurring || schedule.manual))) {
+        this.consecutiveDeferrals.delete(schedule.id);
+        continue;
+      }
+      if (knownMerge) {
+        const createdAfterMerge = schedule.createdAt >= knownMerge.mergedAt;
+        if (mergedAt !== undefined && createdAfterMerge) continue;
+        if (!createdAfterMerge && (mergedAt !== undefined || (schedule.recurring && !schedule.manual))) {
+          if (await this.deps.hasSuccessfulPrRunSince?.(schedule.id, knownMerge.mergedAt)) {
+            this.consecutiveDeferrals.delete(schedule.id);
+            continue;
+          }
+          if (!isCurrent() || this.generation !== generation) return;
+          if (
+            mergedAt === undefined &&
+            schedule.recurring &&
+            !schedule.manual &&
+            now - knownMerge.observedAt >= PR_FOLLOW_END_GRACE_MS
+          ) {
+            this.consecutiveDeferrals.delete(schedule.id);
+            continue;
+          }
+        }
       }
       // Explicit App triggers own the event filter and durable queue. Do not run
       // the same task again through the implicit PR-follow wakeup path.
       if (schedule.webhookTrigger?.source?.preset === 'github-app') continue;
       const retry = () => this.trigger(url, changes, isCurrent, schedule.id, mergedAt, mrRecovery);
+      const targetSessionId = schedule.targetSessionId;
+      // Avoid churning scheduler/preRunHook when the bound session is already running a turn:
+      // park one wakeup with exponential backoff and wake immediately on session idle.
+      if (targetSessionId && this.deps.isSessionBusy?.(targetSessionId)) {
+        const deferCount = (this.consecutiveDeferrals.get(schedule.id) ?? 0) + 1;
+        this.consecutiveDeferrals.set(schedule.id, deferCount);
+        this.defer(schedule.id, retry, {
+          notBefore: now + computeDeferredBackoffMs(deferCount),
+          targetSessionId,
+          busyDeferred: true,
+        });
+        continue;
+      }
+      if (this.deps.inflight(schedule.id) > 0 || !this.deps.hasCapacity()) {
+        this.defer(schedule.id, retry, {
+          notBefore: now + CAPACITY_RETRY_MS,
+          targetSessionId,
+        });
+        continue;
+      }
       const last = this.lastTriggered.get(schedule.id);
-      if (this.deps.inflight(schedule.id) > 0 || (last !== undefined && now - last < MIN_RETRIGGER_MS) || !this.deps.hasCapacity()) {
-        this.defer(schedule.id, retry);
+      const minDelay = computeDeferredBackoffMs(this.consecutiveDeferrals.get(schedule.id) ?? 0);
+      if (last !== undefined && now - last < minDelay) {
+        this.defer(schedule.id, retry, {
+          notBefore: last + minDelay,
+          targetSessionId,
+        });
         continue;
       }
       this.pending.delete(schedule.id);
@@ -393,9 +596,20 @@ export class PrFollowWatch {
           observation,
         ))
         .then(result => {
-          // The next cron tick only checks status. Keep the event after a runner defers its work.
-          if (result?.deferred && isCurrent() && this.generation === generation && !this.pending.has(schedule.id)) {
-            this.defer(schedule.id, retry);
+          // The next cron tick only checks status. Keep the event after a runner defers its work,
+          // applying bounded exponential backoff (1m → 2m → 4m → 8m → 15m) until idle wakeup.
+          if (result?.deferred) {
+            if (isCurrent() && this.generation === generation && !this.pending.has(schedule.id)) {
+              const deferCount = (this.consecutiveDeferrals.get(schedule.id) ?? 0) + 1;
+              this.consecutiveDeferrals.set(schedule.id, deferCount);
+              this.defer(schedule.id, retry, {
+                notBefore: this.now() + computeDeferredBackoffMs(deferCount),
+                targetSessionId,
+                busyDeferred: true,
+              });
+            }
+          } else {
+            this.consecutiveDeferrals.delete(schedule.id);
           }
         })
         .catch((error) => {

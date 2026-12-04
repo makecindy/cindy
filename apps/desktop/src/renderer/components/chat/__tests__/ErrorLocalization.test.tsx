@@ -10,6 +10,7 @@ import fr from '@/i18n/locales/fr/common.json';
 import de from '@/i18n/locales/de/common.json';
 import ptPT from '@/i18n/locales/pt-PT/common.json';
 import ptBR from '@/i18n/locales/pt-BR/common.json';
+import id from '@/i18n/locales/id/common.json';
 import lzh from '@/i18n/locales/zh-Hant-x-lzh/common.json';
 import lzhHans from '@/i18n/locales/zh-Hans-x-lzh/common.json';
 import en from '@/i18n/locales/en/common.json';
@@ -35,12 +36,57 @@ import { clearDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/com
 import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
 import { getDraft as getNewMakerDraft, patchDraft } from '@/state/newMakerDraft';
 
-const locales = { en, 'zh-CN': zhCN, 'zh-TW': zhTW, ja, ko, es, fr, de, 'pt-PT': ptPT, 'pt-BR': ptBR, 'zh-Hant-x-lzh': lzh, 'zh-Hans-x-lzh': lzhHans };
+const locales = { en, 'zh-CN': zhCN, 'zh-TW': zhTW, ja, ko, es, fr, de, 'pt-PT': ptPT, 'pt-BR': ptBR, id, 'zh-Hant-x-lzh': lzh, 'zh-Hans-x-lzh': lzhHans };
 const raw = JSON.stringify({ error: {
   message: 'X-OpenAI-Internal-Codex-Responses-Lite requires `parallel_tool_calls` to be false.',
   type: 'invalid_request_error', code: 'unsupported_value', param: 'parallel_tool_calls',
 } });
 afterEach(cleanup);
+
+// #14904 / unit: the same provider rejection can follow a short message in a full task.
+// Reopening an old error without a reason must preserve the guidance and avoid blind continuation.
+it.each(['context-overflow', 'context_length_exceeded', undefined])('guides a request overflow to a new task (%s)', async reason => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const message = 'API Error: 400 maximum context length exceeded (493214 input + 65536 output > 524288)';
+  const { rerender } = render(<I18nextProvider i18n={i18n}>
+    <ErrorBanner error={message} errorReason={reason} agentKind="cc"
+      onRetry={vi.fn()} onContinueAfterError={vi.fn()} />
+  </I18nextProvider>);
+  expect(screen.getByText(/本次请求超过了模型的上下文上限。可以新建任务/)).toBeTruthy();
+  expect(screen.queryByTitle(zhCN.chat.errorBanner.retryTitle)).toBeNull();
+  rerender(<I18nextProvider i18n={i18n}>
+    <ErrorTailErrorBanner errorText={message} errorReason={reason} onContinue={vi.fn()} onDismiss={vi.fn()} />
+  </I18nextProvider>);
+  expect(screen.getByText(/本次请求超过了模型的上下文上限。可以新建任务/)).toBeTruthy();
+  expect(screen.queryByTitle(zhCN.chat.errorBanner.retryTitle)).toBeNull();
+  rerender(<I18nextProvider i18n={i18n}>
+    <ErrorMessageCard message={message} reason={reason} />
+  </I18nextProvider>);
+  expect(screen.getByText(/本次请求超过了模型的上下文上限。可以新建任务/)).toBeTruthy();
+});
+
+// #15408, unit: a failed selection still owns the queue head. Re-picking must
+// open this task's selector without sending. Once replaced, the same input can retry.
+it('offers model selection until the refused window is reselected', async () => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const error = '[MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN] The target context window cannot be verified; choose the model again';
+  const retry = vi.fn();
+  const choose = vi.fn();
+  const banner = (onReselectFailedModel?: () => void) => <I18nextProvider i18n={i18n}>
+    <ErrorBanner error={error} agentKind="pi" retryText="original" onRetry={retry} onReselectFailedModel={onReselectFailedModel} />
+  </I18nextProvider>;
+  const { rerender } = render(banner(choose));
+  expect(screen.getByText(zhCN.ipcError.MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN)).toBeTruthy();
+  expect(screen.queryByTitle(zhCN.chat.errorBanner.retryTitle)).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: zhCN.chat.forkRecovery.selectModel }));
+  expect(choose).toHaveBeenCalledOnce();
+  expect(retry).not.toHaveBeenCalled();
+  rerender(banner());
+  fireEvent.click(screen.getByTitle(zhCN.chat.errorBanner.retryTitle));
+  expect(retry).toHaveBeenCalledWith('original');
+});
 
 // #12924, unit: the live and historical notices name an upstream 5xx status —
 // the exact empty HTTP 550 and any other message naming "550 status code" get
@@ -68,17 +114,29 @@ it.each([
 // #12240, unit: the live banner must explain both options for a retained
 // queue head. The same network error without that recovery cannot promise
 // that the original input is still waiting to be sent.
-it.each([true, false])('describes the original input only for a queue-head retry (%s)', async queuedSendRecovery => {
+const cleanupFailure = 'Codex runtime cleanup failed: app-server exit was not confirmed after SIGKILL';
+const remoteFailure = 'LAZY_CREATE_FAILED: [REMOTE_AGENT_UNAVAILABLE] not online within 1500ms';
+// #14861: local cleanup can fail on either side of acceptance. Only the
+// retained manual queue head gives the banner evidence to offer the original.
+it.each([
+  [remoteFailure, 'other-computer', true],
+  [remoteFailure, 'other-computer', false],
+  [cleanupFailure, undefined, true],
+  [cleanupFailure, undefined, false],
+] as const)('describes the original input only for a queue-head retry (%s, %s, %s)', async (error, agentDeviceId, queuedSendRecovery) => {
   const i18n = createInstance();
   await i18n.init({ lng: 'en', resources: { en: { translation: en } } });
   const retry = vi.fn();
   render(<I18nextProvider i18n={i18n}>
-    <ErrorBanner error="LAZY_CREATE_FAILED: [REMOTE_AGENT_UNAVAILABLE] not online within 1500ms"
-      agentKind="codex" agentDeviceId="other-computer" queuedSendRecovery={queuedSendRecovery}
+    <ErrorBanner error={error}
+      agentKind="codex" agentDeviceId={agentDeviceId} queuedSendRecovery={queuedSendRecovery}
       retryText="original input" onRetry={retry} />
   </I18nextProvider>);
   const hint = screen.queryByText('Your message wasn’t sent. Select Retry to send it as is. Sending a new message will replace it.');
   expect(Boolean(hint)).toBe(queuedSendRecovery);
+  if (error === cleanupFailure) {
+    expect(screen.getByText(queuedSendRecovery ? en.newChat.pendingQueue.queued : en.chat.errorBanner.replyFailed)).toBeTruthy();
+  }
   fireEvent.click(screen.getByRole('button', { name: en.chat.errorBanner.retry }));
   expect(retry).toHaveBeenCalledExactlyOnceWith('original input');
 });
@@ -374,6 +432,18 @@ describe.each(SUPPORTED_LOCALES)('error presentation in %s', locale => {
     expect(screen.getByText(locales[locale].chat.ghostHook.blockedFallback)).toBeTruthy();
     expect(screen.queryByText(locales[locale].chat.errorBanner.replyFailed)).toBeNull();
     expect(screen.queryByText(locales[locale].chat.errorBanner.networkShowRaw)).toBeNull();
+  });
+
+  // #14225, unit: a route with all sources off was shown as a provider/model failure.
+  it.each(['Daily', ''])('explains why the selected route cannot send (name=%j)', async (name) => {
+    const i18n = createInstance();
+    await i18n.init({ lng: locale, resources: { [locale]: { translation: locales[locale] } } });
+    const message = '[MODEL_SELECTION_UNAVAILABLE] Route unavailable: ' + JSON.stringify({ name, reasons: name ? ['off'] : [] });
+    render(<I18nextProvider i18n={i18n}><ErrorMessageCard message={message} /></I18nextProvider>);
+    const summary = name ? i18n.t('modelGroups.picker.switchUnavailable', { name }) + ' ' + i18n.t('modelGroups.why.off')
+      : i18n.t('modelGroups.picker.selectedRouteUnavailable');
+    expect(screen.getByText(summary)).toBeTruthy();
+    expect(screen.queryByText(i18n.t('chat.remoteError.MODEL_SELECTION_UNAVAILABLE'))).toBeNull();
   });
 
   it.each(['REMOTE_AGENT_TIMEOUT', 'REMOTE_AGENT_LINK_BUSY', 'REMOTE_AGENT_UNRESPONSIVE', 'REMOTE_AGENT_OFFLINE', 'REMOTE_AGENT_ACCESS_DENIED', 'REMOTE_LOCAL_ONLY_PROVIDER', 'DEVICE_LINK_MEDIA_TRANSFER_FAILED', 'DEVICE_LINK_MEDIA_ACCESS_DENIED', 'DEVICE_LINK_BUSY', 'MCP_APPROVAL_CONFIRMATION_TIMEOUT', 'SSH_HARNESS_SWITCH_UNSUPPORTED', 'MODEL_SELECTION_UNAVAILABLE', 'MODEL_CATALOG_UNCONFIRMED', 'HARNESS_SWITCH_NOT_READY'])('preserves curated %s guidance and follows language changes', async code => {
@@ -694,4 +764,15 @@ it.each([
   </I18nextProvider>);
   expect(screen.getByText(expected)).toBeTruthy();
   expect(screen.queryByText(rawMessage)).toBeNull();
+});
+
+// #14915 unit: a native Pi certificate failure must remain identifiable after dismissal.
+it.each(['live', 'history'] as const)('shows certificate guidance in %s', async surface => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const message = 'Connection error.: unable to get local issuer certificate (UNABLE_TO_GET_ISSUER_CERT_LOCALLY)';
+  render(<I18nextProvider i18n={i18n}>{surface === 'history'
+    ? <ErrorMessageCard message={message} reason="pi-gateway-drop" />
+    : <ErrorBanner error={message} agentKind="pi" onRetry={vi.fn()} />}</I18nextProvider>);
+  expect(screen.getByText(zhCN.providerError.CERT_ERROR)).toBeTruthy();
 });

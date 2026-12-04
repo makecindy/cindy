@@ -3,7 +3,11 @@ import { removeRefsExceptHash } from '../cindy-media/ledger';
 import { sniffMediaMime } from '../cindy-media/sniffMediaMime';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current';
 import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent } from '../device-link/broadcast-tap';
-import { copyFileToClipboardMacOS, copyFileToClipboardWindows } from '../fileClipboard';
+import {
+  copyFileToClipboardLinux,
+  copyFileToClipboardMacOS,
+  copyFileToClipboardWindows,
+} from '../fileClipboard';
 import { createLogger } from '../logger';
 import { validRecordingBytes } from '../../shared/regionCapture';
 
@@ -13,7 +17,8 @@ const REF = 'recording-clipboard:latest';
 /** Retain the last successfully copied clip beyond preview close/app exit.
  * Replacement releases only our old reference; shared bytes use normal recycling. */
 export async function copyRegionRecording(bytes: Uint8Array, format: 'webm' | 'gif', isCurrent: () => boolean): Promise<void> {
-  if (process.platform !== 'win32' && process.platform !== 'darwin') throw new Error('Recording clipboard unavailable');
+  if (process.platform !== 'win32' && process.platform !== 'darwin' && process.platform !== 'linux')
+    throw new Error('Recording clipboard unavailable');
   const mimeType = sniffMediaMime(bytes);
   if (!validRecordingBytes(bytes, format) || mimeType !== (format === 'gif' ? 'image/gif' : 'video/webm'))
     throw new Error('Invalid recording');
@@ -33,7 +38,8 @@ export async function copyRegionRecording(bytes: Uint8Array, format: 'webm' | 'g
   try {
     assertStillValid();
     if (process.platform === 'win32') await copyFileToClipboardWindows(media.absPath);
-    else await copyFileToClipboardMacOS(media.absPath);
+    else if (process.platform === 'darwin') await copyFileToClipboardMacOS(media.absPath);
+    else await copyFileToClipboardLinux(media.absPath);
   } catch (error) {
     await media.rollbackRef().catch(() => { log.warn('recording clipboard reference rollback failed'); });
     throw error;

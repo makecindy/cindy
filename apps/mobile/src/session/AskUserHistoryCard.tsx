@@ -6,6 +6,8 @@ import {
   answerKey,
   askQuestionOptions,
   encodeMultiSelectAnswer,
+  parseRecommendedOptionLabel,
+  presentAskAnswerItem,
   type AskQuestion,
   type AskQuestionContextMessage,
   type AskQuestionContextTarget,
@@ -14,6 +16,7 @@ import {
 } from '@cindy/maker-shared/interaction';
 import { parseToolResultPayload } from '@cindy/maker-shared';
 import { Text, TextInput } from '@/components/AppText';
+import { AskOptionTitle } from './AskOptionRecommendation';
 import type { RemoteMessage } from '@/session/types';
 import {
   fontWeight,
@@ -59,43 +62,44 @@ function readAskUserRequestId(content: unknown): string | undefined {
   return undefined;
 }
 
-/** Project Mobile RemoteMessages into lightweight context descriptors for source-jump links. */
-export function toMobileAskQuestionContextMessages(
-  messages: readonly RemoteMessage[],
-): AskQuestionContextMessage[] {
-  return messages.map((msg) => {
-    const clientId = msg.clientId || msg.id;
-    if (msg.role === 'tool_result') {
-      const raw = typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content ?? '');
-      const payload = parseToolResultPayload(raw);
-      const imageRefs: string[] = [];
-      if (payload && payload._xdt_render_image !== false) {
-        if (Array.isArray(payload.xdt_media_produced)) {
-          for (const url of payload.xdt_media_produced) {
-            if (typeof url === 'string' && url.trim()) imageRefs.push(url.trim());
-          }
+const mobileAskQuestionContextCache = new WeakMap<RemoteMessage, AskQuestionContextMessage>();
+
+function toMobileAskQuestionContextMessage(msg: RemoteMessage): AskQuestionContextMessage {
+  const cached = mobileAskQuestionContextCache.get(msg);
+  if (cached) return cached;
+  const clientId = msg.clientId || msg.id;
+  let result: AskQuestionContextMessage;
+  if (msg.role === 'tool_result') {
+    const raw = typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content ?? '');
+    const payload = parseToolResultPayload(raw);
+    const imageRefs: string[] = [];
+    if (payload && payload._xdt_render_image !== false) {
+      if (Array.isArray(payload.xdt_media_produced)) {
+        for (const url of payload.xdt_media_produced) {
+          if (typeof url === 'string' && url.trim()) imageRefs.push(url.trim());
         }
-        const processMedia = (payload as { cindy_process_media?: unknown }).cindy_process_media;
-        if (Array.isArray(processMedia)) {
-          for (const entry of processMedia) {
-            if (!entry || typeof entry !== 'object') continue;
-            const rec = entry as { kind?: unknown; url?: unknown };
-            if (rec.kind === 'image' && typeof rec.url === 'string' && rec.url.trim()) {
-              imageRefs.push(rec.url.trim());
-            }
+      }
+      const processMedia = (payload as { cindy_process_media?: unknown }).cindy_process_media;
+      if (Array.isArray(processMedia)) {
+        for (const entry of processMedia) {
+          if (!entry || typeof entry !== 'object') continue;
+          const rec = entry as { kind?: unknown; url?: unknown };
+          if (rec.kind === 'image' && typeof rec.url === 'string' && rec.url.trim()) {
+            imageRefs.push(rec.url.trim());
           }
         }
       }
-      return {
-        clientId,
-        id: msg.id,
-        role: msg.role,
-        ...(msg.toolUseId ? { toolUseId: msg.toolUseId } : {}),
-        hasImage: imageRefs.length > 0,
-        ...(imageRefs.length > 0 ? { imageRefs } : {}),
-      };
     }
-    return {
+    result = {
+      clientId,
+      id: msg.id,
+      role: msg.role,
+      ...(msg.toolUseId ? { toolUseId: msg.toolUseId } : {}),
+      hasImage: imageRefs.length > 0,
+      ...(imageRefs.length > 0 ? { imageRefs } : {}),
+    };
+  } else {
+    result = {
       clientId,
       id: msg.id,
       role: msg.role,
@@ -103,7 +107,16 @@ export function toMobileAskQuestionContextMessages(
       ...(msg.toolUseId ? { toolUseId: msg.toolUseId } : {}),
       ...(msg.role === 'ask_user' ? { askUserRequestId: readAskUserRequestId(msg.content) } : {}),
     };
-  });
+  }
+  mobileAskQuestionContextCache.set(msg, result);
+  return result;
+}
+
+/** Project Mobile RemoteMessages into lightweight context descriptors for source-jump links. */
+export function toMobileAskQuestionContextMessages(
+  messages: readonly RemoteMessage[],
+): AskQuestionContextMessage[] {
+  return messages.map(toMobileAskQuestionContextMessage);
 }
 
 interface AskUserHistoryCardProps {
@@ -168,7 +181,7 @@ export function AskUserHistoryCard({
         }
       } else {
         const custom = (customTexts[k] ?? '').trim();
-        const chosen = (draftAnswers[k] ?? '').trim();
+        const chosen = draftAnswers[k] ?? '';
         const value = custom || chosen;
         if (value) out[k] = value;
       }
@@ -198,11 +211,34 @@ export function AskUserHistoryCard({
   };
 
   const showSourceLink = Boolean(sourceContextTarget && sourceContextTarget.kind === 'image' && onJumpToMessage);
+  const hasHeaderBadges = Boolean(collaboratorLabel || partialLabel || followUpEntry || showSourceLink);
+  const inlineFirstFollowUp = !hasHeaderBadges && allowFollowUp && classification.items.length > 0;
+
+  const followUpToggle = allowFollowUp ? (
+    <Pressable
+      accessibilityRole="button"
+      hitSlop={4}
+      onPress={() => setFollowUpOpen((open) => !open)}
+      style={({ pressed }) => [
+        followUpEntry ? styles.followUpToggleQuiet : styles.followUpToggle,
+        pressed && styles.pressed,
+      ]}
+      testID="message.askUserCard.followUpToggle"
+    >
+      <Text style={followUpEntry ? styles.followUpToggleQuietText : styles.followUpToggleText}>
+        {followUpOpen
+          ? t('interaction.panel.cancelFollowUp')
+          : followUpEntry
+            ? t('interaction.panel.addFollowUp')
+            : t('interaction.panel.answerAsFollowUp')}
+      </Text>
+    </Pressable>
+  ) : null;
 
   return (
     <View style={styles.card} testID="message.askUserCard">
-      {(collaboratorLabel || partialLabel || followUpEntry || showSourceLink || allowFollowUp) ? (
-        <View style={styles.headerRow}>
+      {(hasHeaderBadges || (allowFollowUp && !inlineFirstFollowUp)) ? (
+        <View style={[styles.headerRow, classification.items.length > 0 && styles.headerRowBorder]}>
           <View style={styles.badges}>
             {partialLabel ? (
               <View style={styles.partialPill} testID="message.askUserCard.partialBadge">
@@ -247,30 +283,14 @@ export function AskUserHistoryCard({
               </Pressable>
             ) : null}
           </View>
-          {allowFollowUp ? (
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => setFollowUpOpen((open) => !open)}
-              style={({ pressed }) => [
-                followUpEntry ? styles.followUpToggleQuiet : styles.followUpToggle,
-                pressed && styles.pressed,
-              ]}
-              testID="message.askUserCard.followUpToggle"
-            >
-              <Text style={followUpEntry ? styles.followUpToggleQuietText : styles.followUpToggleText}>
-                {followUpOpen
-                  ? t('interaction.panel.cancelFollowUp')
-                  : followUpEntry
-                    ? t('interaction.panel.addFollowUp')
-                    : t('interaction.panel.answerAsFollowUp')}
-              </Text>
-            </Pressable>
-          ) : null}
+          {followUpToggle}
         </View>
       ) : null}
 
       {classification.items.map((item, index) => {
         const options = askQuestionOptions(item.question);
+        const showInlineToggleOnQuestion = inlineFirstFollowUp && index === 0 && Boolean(item.question.question);
+        const showInlineToggleOnAnswer = inlineFirstFollowUp && index === 0 && !item.question.question;
         return (
           <View
             key={`${item.key}:${index}`}
@@ -285,6 +305,7 @@ export function AskUserHistoryCard({
                     {item.question.question}
                   </Text>
                 </View>
+                {showInlineToggleOnQuestion ? followUpToggle : null}
               </View>
             ) : null}
 
@@ -308,61 +329,70 @@ export function AskUserHistoryCard({
                     {t('interaction.panel.questionSkipped')}
                   </Text>
                 ) : (
-                  item.answerItems.map((ans, ansIndex) => (
-                    <Text key={ansIndex} selectable style={styles.answerText}>
-                      {ans}
-                    </Text>
-                  ))
+                  item.answerItems.map((answer, ansIndex) => {
+                    const { displayLabel, recommended } = presentAskAnswerItem(answer, options);
+                    return recommended ? (
+                      <View key={ansIndex} accessible accessibilityLabel={t('interaction.panel.recommendedOption', { label: displayLabel })}>
+                        <AskOptionTitle displayLabel={displayLabel} recommended selectable style={styles.answerText} />
+                      </View>
+                    ) : <Text key={ansIndex} selectable style={styles.answerText}>{displayLabel}</Text>;
+                  })
                 )}
               </View>
+              {showInlineToggleOnAnswer ? followUpToggle : null}
             </View>
 
             {followUpOpen && item.status === 'unanswered' ? (
               <View style={styles.followUpEditor} testID={`message.askUserCard.editor.${index}`}>
                 {options.map((opt, optIdx) => {
+                  const { displayLabel, recommended } = parseRecommendedOptionLabel(opt.label, opt.recommended);
                   const selected = item.question.multiSelect
                     ? (multiSelections[item.key] ?? []).includes(opt.label)
                     : draftAnswers[item.key] === opt.label && !(customTexts[item.key] ?? '').trim();
                   return (
-                    <View
+                    <Pressable
                       key={`${opt.label}:${optIdx}`}
-                      style={[styles.optionCard, selected && styles.optionCardSelected]}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected, disabled: submitting }}
+                      accessibilityLabel={recommended
+                        ? [t('interaction.panel.recommendedOption', { label: displayLabel }), opt.description].filter(Boolean).join(' ')
+                        : undefined}
+                      disabled={submitting}
+                      onPress={() => {
+                        if (item.question.multiSelect) {
+                          setMultiSelections((prev) => {
+                            const next = new Set(prev[item.key] ?? []);
+                            if (next.has(opt.label)) next.delete(opt.label);
+                            else next.add(opt.label);
+                            return { ...prev, [item.key]: [...next] };
+                          });
+                        } else {
+                          setDraftAnswers((prev) => ({ ...prev, [item.key]: opt.label }));
+                          setCustomTexts((prev) => ({ ...prev, [item.key]: '' }));
+                        }
+                      }}
+                      style={({ pressed }) => [
+                        styles.optionCard,
+                        selected && styles.optionCardSelected,
+                        pressed && styles.pressed,
+                      ]}
                     >
-                      <Pressable
-                        accessibilityRole="button"
-                        disabled={submitting}
-                        onPress={() => {
-                          if (item.question.multiSelect) {
-                            setMultiSelections((prev) => {
-                              const next = new Set(prev[item.key] ?? []);
-                              if (next.has(opt.label)) next.delete(opt.label);
-                              else next.add(opt.label);
-                              return { ...prev, [item.key]: [...next] };
-                            });
-                          } else {
-                            setDraftAnswers((prev) => ({ ...prev, [item.key]: opt.label }));
-                            setCustomTexts((prev) => ({ ...prev, [item.key]: '' }));
-                          }
-                        }}
-                        style={styles.optionTapArea}
+                      <View
+                        style={[
+                          styles.indicator,
+                          item.question.multiSelect ? styles.indicatorSquare : styles.indicatorRound,
+                          selected && styles.indicatorSelected,
+                        ]}
                       >
-                        <View
-                          style={[
-                            styles.indicator,
-                            item.question.multiSelect ? styles.indicatorSquare : styles.indicatorRound,
-                            selected && styles.indicatorSelected,
-                          ]}
-                        >
-                          {selected ? (
-                            <Check color={colors.ctaText} size={iconSize.xs} strokeWidth={iconStroke.bold} />
-                          ) : null}
-                        </View>
-                        <View style={styles.optionCopy}>
-                          <Text style={styles.optionTitle}>{opt.label}</Text>
-                          {opt.description ? <Text style={styles.optionDesc}>{opt.description}</Text> : null}
-                        </View>
-                      </Pressable>
-                    </View>
+                        {selected ? (
+                          <Check color={colors.ctaText} size={iconSize.xs} strokeWidth={iconStroke.bold} />
+                        ) : null}
+                      </View>
+                      <View style={styles.optionCopy}>
+                        <AskOptionTitle displayLabel={displayLabel} recommended={recommended} style={styles.optionTitle} />
+                        {opt.description ? <Text style={styles.optionDesc}>{opt.description}</Text> : null}
+                      </View>
+                    </Pressable>
                   );
                 })}
                 <TextInput
@@ -435,6 +465,11 @@ const makeStyles = (colors: ThemeColors) =>
       justifyContent: 'space-between',
       flexWrap: 'wrap',
       gap: spacing.xs,
+    },
+    headerRowBorder: {
+      borderBottomColor: colors.border,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      paddingBottom: spacing.sm,
     },
     badges: {
       flexDirection: 'row',
@@ -541,19 +576,13 @@ const makeStyles = (colors: ThemeColors) =>
       borderColor: colors.border,
       borderRadius: radius.control,
       borderWidth: StyleSheet.hairlineWidth,
-      padding: spacing.sm,
+      minHeight: 44,
+      paddingHorizontal: spacing.sm,
+      paddingVertical: spacing.sm,
     },
     optionCardSelected: {
       backgroundColor: colors.surfaceChip,
       borderColor: colors.borderStrong,
-    },
-    optionTapArea: {
-      flex: 1,
-      minWidth: 0,
-      minHeight: 40,
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: spacing.sm,
     },
     indicator: {
       alignItems: 'center',
@@ -656,8 +685,8 @@ const makeStyles = (colors: ThemeColors) =>
     followUpToggleQuiet: {
       borderRadius: radius.pill,
       paddingHorizontal: spacing.sm,
-      paddingVertical: 4,
-      minHeight: 28,
+      paddingVertical: spacing.xs,
+      minHeight: 32,
       justifyContent: 'center',
     },
     followUpToggleQuietText: {

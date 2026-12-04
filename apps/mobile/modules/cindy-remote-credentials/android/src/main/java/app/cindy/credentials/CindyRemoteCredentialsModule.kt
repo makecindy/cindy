@@ -21,13 +21,30 @@ class CindyRemoteCredentialsModule : Module() {
   }
   override fun definition() = ModuleDefinition {
     Name("CindyRemoteCredentials")
+    // Same capability flag as iOS: identities are local descriptors, so JS needs no access token.
+    // Older Android shells lack it and the unlock methods, which keeps automatic unlock hidden there.
+    Constant("localUnlockIdentity") { true }
     Events("invalidated")
+    // Names, argument order and result shapes match the iOS module exactly.
+    AsyncFunction("savedUnlockSettings") Coroutine { realm: String, member: String, authDevice: String, target: String ->
+      guarded { client.savedSettings(realm, member, authDevice, target) }
+    }
+    AsyncFunction("forgetSavedUnlock") Coroutine { realm: String, member: String, authDevice: String, target: String ->
+      guarded { client.forgetSaved(realm, member, authDevice, target) }
+    }
+    AsyncFunction("setSavedUnlockBiometric") Coroutine { realm: String, member: String, authDevice: String, target: String,
+      enabled: Boolean, locale: String ->
+      guarded { client.changeBiometric(realm, member, authDevice, target, enabled, locale) }
+    }
+    AsyncFunction("beginUnlock") Coroutine { target: String, setup: Boolean, biometric: Boolean, descriptor: String ->
+      guarded { client.begin(target, descriptor, setup, !setup, biometric) }
+    }
     AsyncFunction("configure") Coroutine { realm: String, member: String, authDevice: String, token: String ->
       guarded { client.configure(realm, member, authDevice, token) }
     }
     AsyncFunction("updateToken") Coroutine { realm: String, member: String, token: String -> guarded { client.updateToken(realm, member, token) } }
     AsyncFunction("relayHeaders") Coroutine { -> guarded { client.headers() } }
-    AsyncFunction("pushHeaders") Coroutine { method: String, body: Map<String, String> -> guarded { client.headers(method, body) } }
+    AsyncFunction("pushHeaders") Coroutine { _: String, _: Map<String, String> -> guarded { client.headers() } }
     AsyncFunction("begin") Coroutine { target: String -> guarded { client.begin(target) } }
     AsyncFunction("accept") Coroutine { handle: String, offer: String -> guarded { client.accept(handle, offer) } }
     AsyncFunction("receive") Coroutine { handle: String, ciphertext: String -> guarded { client.receive(handle, ciphertext) } }

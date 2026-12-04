@@ -1,9 +1,11 @@
 import type { ChatMessage } from '@/lib/makerChatStore';
+import type { HistoryReadingTail } from '@cindy/maker-shared/message-window';
 import { groupWorkRuns, isCompletedAssistantMessage, type RenderItem } from './messageWorkGroups';
 
 export interface MessageRenderProjection {
   items: RenderItem[];
   singleResultMap: Map<string, string>;
+  readingTail?: HistoryReadingTail;
 }
 
 function sameFieldsExcept<T extends object>(previous: T, next: T, ignored: keyof T): boolean {
@@ -48,6 +50,43 @@ export function isStreamingTextOnlyUpdate(
       (beforeRow.content !== afterRow.content || !sameFieldsExcept(beforeRow, afterRow, 'content'))
     )
       return false;
+  }
+  return true;
+}
+
+/**
+ * Shell-level metadata guard: returns true when ONLY a streaming assistant or
+ * thinking message's text content grew, with all message identities, roles,
+ * counts, and non-content fields unchanged.
+ */
+export function isStreamingContentOnlyUpdate(
+  previous: readonly ChatMessage[],
+  next: readonly ChatMessage[],
+): boolean {
+  if (previous === next) return true;
+  if (previous.length === 0 || previous.length !== next.length) return false;
+  let changedIndex = -1;
+  for (let index = next.length - 1; index >= 0; index--) {
+    const beforeRow = previous[index];
+    const afterRow = next[index];
+    if (beforeRow === afterRow) continue;
+    if (beforeRow.content === afterRow.content) {
+      if (!sameFieldsExcept(beforeRow, afterRow, 'content')) return false;
+      continue;
+    }
+    if (changedIndex !== -1) return false;
+    const isStreamableText =
+      (beforeRow.role === 'assistant' && !beforeRow.systemCardType && beforeRow.content.trim().length > 0 && afterRow.content.trim().length > 0) ||
+      beforeRow.role === 'thinking';
+    if (
+      !isStreamableText ||
+      beforeRow.isStreaming !== true ||
+      afterRow.isStreaming !== true ||
+      !sameFieldsExcept(beforeRow, afterRow, 'content')
+    ) {
+      return false;
+    }
+    changedIndex = index;
   }
   return true;
 }
@@ -133,7 +172,7 @@ export function createStreamingMessageProjection() {
             ...item,
             message: item.message === before ? after : { ...item.message, content: after.content },
           };
-          result = { items, singleResultMap: previous.result.singleResultMap };
+          result = { ...previous.result, items };
         }
       }
     }

@@ -3,6 +3,7 @@ import { describeToolUse, createdPathsFromDescriptor } from '@cindy/maker-shared
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import type { HistoryMessageSource } from '@cindy/maker-shared/message-window';
 import { extractCommandOutputPathCandidates } from '../../../shared/commandOutputPaths';
+import { GHOST_CALL_TOOL_NAMES } from '../../../shared/ghost';
 import { messages } from '../schema';
 
 /** Read-model headers only. Full content is read by ID after visible items are selected.
@@ -16,6 +17,11 @@ import { messages } from '../schema';
  */
 export function historyOutlineContent(): SQL<string> {
   const body = messages.content;
+  const callNames = sql.join(GHOST_CALL_TOOL_NAMES.map(name => sql`${name}`), sql`, `);
+  const pluginTarget = (path: string) => sql`CASE WHEN json_type(${body}, ${`${path}.namespace`}) IS NULL
+    THEN json_object('ghost_id', json_extract(${body}, ${`${path}.ghost_id`}))
+    ELSE json_object('ghost_id', json_extract(${body}, ${`${path}.ghost_id`}),
+      'namespace', json_extract(${body}, ${`${path}.namespace`})) END`;
   return sql<string>`CASE
     WHEN ${messages.role} = 'tool_result' AND NOT json_valid(${body})
       AND NOT (length(${body}) <= 16384
@@ -33,6 +39,16 @@ export function historyOutlineContent(): SQL<string> {
         json_extract(${body}, '$.input.args.outPath'), json_extract(${body}, '$.input.args.out_path'),
         json_extract(${body}, '$.input.args.outputPath'), json_extract(${body}, '$.input.args.output_path')) IS NOT NULL
       ) THEN ${body}
+    WHEN ${messages.role} = 'tool_use' AND (
+      json_extract(${body}, '$.toolName') IN (${callNames})
+      OR (json_extract(${body}, '$.toolName') = 'cindy_mcp_call_tool'
+        AND ('mcp:' || json_extract(${body}, '$.input.server') || ':' || json_extract(${body}, '$.input.tool')) IN (${callNames})))
+      THEN json_object('toolName', json_extract(${body}, '$.toolName'),
+        'toolUseId', json_extract(${body}, '$.toolUseId'),
+        'input', CASE WHEN json_extract(${body}, '$.toolName') = 'cindy_mcp_call_tool'
+          THEN json_object('server', json_extract(${body}, '$.input.server'),
+            'tool', json_extract(${body}, '$.input.tool'), 'args', ${pluginTarget('$.input.args')})
+          ELSE ${pluginTarget('$.input')} END)
     WHEN ${messages.role} = 'tool_use' THEN json_object(
       'toolName', json_extract(${body}, '$.toolName'),
       'toolUseId', json_extract(${body}, '$.toolUseId'),
@@ -101,12 +117,102 @@ function cachedCommandArtifacts(id: string, command: string): readonly string[] 
   return paths;
 }
 
+/**
+ * Tool-use outline cache: avoids repeating `parseMessageToolUse`, `describeToolUse`,
+ * command truncation, and artifact extraction when switching back to or paginating
+ * the same immutable rows. Keyed by `(id, toolUseId, historyContentStamp, contentHash)`
+ * so an in-place rewrite of the same row id (even equal-length with the same 24-char
+ * tail) always misses instead of serving stale artifacts.
+ */
+interface CachedToolUseArtifactSpec {
+  readonly path: string;
+  readonly source: 'command' | 'tool';
+  readonly exclude?: 'command' | 'all';
+  readonly toolUseId?: string;
+}
+
+interface CachedToolUseOutline {
+  readonly isCommand: boolean;
+  readonly truncatedInput: Readonly<Record<string, unknown>> | null;
+  /** True when `truncatedInput` contains nested objects/arrays (e.g. `changes`, `args`). */
+  readonly truncatedInputHasNested: boolean;
+  readonly artifacts: readonly CachedToolUseArtifactSpec[];
+}
+
+const TOOL_USE_OUTLINE_CACHE_LIMIT = 4096;
+const toolUseOutlineCache = new Map<string, CachedToolUseOutline>();
+
+function hashStringPair(text: string): string {
+  let forward = 2166136261;
+  let backward = 3245307887;
+  const last = text.length - 1;
+  for (let index = 0; index <= last; index += 1) {
+    forward = Math.imul(forward ^ text.charCodeAt(index), 16777619);
+    backward = Math.imul(backward ^ text.charCodeAt(last - index), 604107029);
+  }
+  return `${text.length}:${forward >>> 0}:${backward >>> 0}`;
+}
+
+function hashToolUseContent(content: unknown): string {
+  if (typeof content === 'string') return `s:${hashStringPair(content)}`;
+  if (!content || typeof content !== 'object' || Array.isArray(content)) {
+    return `j:${hashStringPair(JSON.stringify(content) ?? '')}`;
+  }
+  const record = content as Record<string, unknown>;
+  const input = record.input;
+  // Avoid copying huge command strings through JSON.stringify just to key the cache.
+  if (input && typeof input === 'object' && !Array.isArray(input)) {
+    const inp = input as Record<string, unknown>;
+    const keys = Object.keys(inp);
+    const parts: string[] = [
+      typeof record.toolName === 'string' ? record.toolName : '',
+      typeof record.toolUseId === 'string' ? record.toolUseId : '',
+    ];
+    for (const key of keys) {
+      const value = inp[key];
+      if (typeof value === 'string') {
+        parts.push(`${key}=s:${hashStringPair(value)}`);
+      } else if (value === null || value === undefined || typeof value === 'number' || typeof value === 'boolean') {
+        parts.push(`${key}=p:${String(value)}`);
+      } else {
+        parts.push(`${key}=j:${hashStringPair(JSON.stringify(value) ?? '')}`);
+      }
+    }
+    return `o:${parts.join('\u0001')}`;
+  }
+  return `j:${hashStringPair(JSON.stringify(content) ?? '')}`;
+}
+
+function toolUseOutlineCacheKey(row: HistoryMessageSource): string {
+  return `${row.id}\u0000${row.toolUseId ?? ''}\u0000${row.historyContentStamp ?? ''}\u0000${hashToolUseContent(row.content)}`;
+}
+
+function getCachedToolUseOutline(key: string): CachedToolUseOutline | undefined {
+  const hit = toolUseOutlineCache.get(key);
+  if (!hit) return undefined;
+  toolUseOutlineCache.delete(key);
+  toolUseOutlineCache.set(key, hit);
+  return hit;
+}
+
+function setCachedToolUseOutline(key: string, entry: CachedToolUseOutline): void {
+  if (toolUseOutlineCache.size >= TOOL_USE_OUTLINE_CACHE_LIMIT) {
+    const oldest = toolUseOutlineCache.keys().next().value;
+    if (oldest !== undefined) toolUseOutlineCache.delete(oldest);
+  }
+  toolUseOutlineCache.set(key, entry);
+}
+
 /** Test seam: cache occupancy, and a reset so individual tests start cold. */
 export function commandArtifactCacheSize(): number {
   return commandArtifactCache.size;
 }
+export function toolUseOutlineCacheSize(): number {
+  return toolUseOutlineCache.size;
+}
 export function resetCommandArtifactCache(): void {
   commandArtifactCache.clear();
+  toolUseOutlineCache.clear();
 }
 
 /**
@@ -130,19 +236,62 @@ export function historyOutlineContentStamp(): SQL<string> {
     END`;
 }
 
+function cloneTruncatedInput(
+  input: Readonly<Record<string, unknown>> | null,
+  hasNested: boolean,
+): Record<string, unknown> {
+  if (!input) return {};
+  return hasNested ? structuredClone(input) as Record<string, unknown> : { ...input };
+}
+
+function materializeToolUseOutline<T extends HistoryMessageSource>(
+  row: T,
+  cached: CachedToolUseOutline,
+): T & Pick<HistoryMessageSource, 'historyArtifacts'> {
+  const outlined = cached.isCommand
+    ? {
+        ...row,
+        content: {
+          ...(row.content as object),
+          input: cloneTruncatedInput(cached.truncatedInput, cached.truncatedInputHasNested),
+        },
+      }
+    : row;
+  if (!cached.artifacts.length) return outlined;
+  return {
+    ...outlined,
+    historyArtifacts: cached.artifacts.map((spec) => ({
+      path: spec.path,
+      source: spec.source,
+      ...(spec.exclude ? { exclude: spec.exclude } : {}),
+      createdAt: row.createdAt,
+      toolUseId: spec.toolUseId,
+    })),
+  };
+}
+
 /** File content/patches never cross the outline query; commands yield only paths on the wire. */
 export function withHistoryArtifacts<T extends HistoryMessageSource>(row: T): T & Pick<HistoryMessageSource, 'historyArtifacts'> {
   // SDK routing/usage bookkeeping is repeated on thousands of hidden child rows.
-  // It has no grouping meaning, but used to exhaust the scan's byte budget before
-  // reaching their Agent header. Full bodies and metadata still come from hydrate.
+  // Keep explicit turn ownership only for folded plugin calls. Other SDK
+  // bookkeeping still stays out of the outline scan budget.
   if (row.agentMeta) {
     const { uuid: _uuid, sdkSessionId: _sdkSessionId, requestId: _requestId,
-      replyToClientId: _replyToClientId, usage: _usage, ...agentMeta } = row.agentMeta as Record<string, unknown>;
+      replyToClientId, usage: _usage, ...agentMeta } = row.agentMeta as Record<string, unknown>;
+    if (typeof replyToClientId === 'string' && row.role === 'tool_use'
+      && GHOST_CALL_TOOL_NAMES.some(name => name === parseMessageToolUse(row).toolName)) {
+      agentMeta.replyToClientId = replyToClientId;
+    }
     row = { ...row, agentMeta };
   }
   if (row.role !== 'tool_use') return row;
+  const cacheKey = toolUseOutlineCacheKey(row);
+  const cached = getCachedToolUseOutline(cacheKey);
+  if (cached) return materializeToolUseOutline(row, cached);
   const tool = parseMessageToolUse(row);
-  const descriptor = describeToolUse(tool.toolName, tool.input);
+  // Outline rows never render human command intent; skipping it eliminates full shell
+  // lexing / shape analysis across hundreds of Bash/exec rows on the main thread.
+  const descriptor = describeToolUse(tool.toolName, tool.input, { includeCommandIntent: false });
   const paths = descriptor.kind === 'command'
     ? [...cachedCommandArtifacts(String(row.id), descriptor.command)] : createdPathsFromDescriptor(descriptor);
   const exclusions = descriptor.kind === 'file' && descriptor.action === 'edit'
@@ -152,15 +301,35 @@ export function withHistoryArtifacts<T extends HistoryMessageSource>(row: T): T 
   // Extract from the complete command first: output paths may occur after a
   // long script/heredoc. Only the bounded outline enters the scan budget/cache;
   // visible messages and expanded details are hydrated from the original row.
-  const outlined = descriptor.kind === 'command' ? { ...row, content: {
-    ...row.content as object,
-    input: Object.fromEntries(Object.entries((tool.input ?? {}) as Record<string, unknown>).map(([key, value]) =>
-      [key, (key === 'command' || key === 'displayCommand') && typeof value === 'string'
-        ? value.slice(0, 256) : value])),
-  } } : row;
-  if (!paths.length && !exclusions.length) return outlined;
-  return { ...outlined, historyArtifacts: [...paths.map((path) => ({ path,
-    source: descriptor.kind === 'command' ? 'command' : 'tool',
-    createdAt: row.createdAt, toolUseId: tool.toolUseId,
-  } as const)), ...exclusions.map((file) => ({ ...file, source: 'tool' as const, createdAt: row.createdAt, toolUseId: tool.toolUseId }))] };
+  const isCommand = descriptor.kind === 'command';
+  let truncatedInputHasNested = false;
+  const truncatedInput = isCommand
+    ? Object.fromEntries(Object.entries((tool.input ?? {}) as Record<string, unknown>).map(([key, value]) => {
+        const next = (key === 'command' || key === 'displayCommand') && typeof value === 'string'
+          ? value.slice(0, 256) : value;
+        if (next !== null && typeof next === 'object') truncatedInputHasNested = true;
+        return [key, next];
+      }))
+    : null;
+  const artifacts: CachedToolUseArtifactSpec[] = [
+    ...paths.map((path) => ({
+      path,
+      source: (isCommand ? 'command' : 'tool') as 'command' | 'tool',
+      toolUseId: tool.toolUseId,
+    })),
+    ...exclusions.map((file) => ({
+      path: file.path,
+      exclude: file.exclude,
+      source: 'tool' as const,
+      toolUseId: tool.toolUseId,
+    })),
+  ];
+  const entry: CachedToolUseOutline = {
+    isCommand,
+    truncatedInput: truncatedInputHasNested && truncatedInput ? structuredClone(truncatedInput) : truncatedInput,
+    truncatedInputHasNested,
+    artifacts,
+  };
+  setCachedToolUseOutline(cacheKey, entry);
+  return materializeToolUseOutline(row, entry);
 }

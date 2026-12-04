@@ -3,8 +3,11 @@ import { isAccessRevokedRemoteError as isAccessRevokedError } from '@cindy/maker
 import type { RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import { listRemoteCollection, normalizeRemoteCollectionItems } from '@/device-link/remoteResources';
 import { readCompanionTask } from './companionTaskReads';
+import { runHomeDeviceSyncBatch } from './homeDeviceSync';
 import { isTeammateTask, parseTaskCompanion, type TaskTeammate } from './teammateTaskSource';
 import type { RemoteSession } from './types';
+
+const BOT_DELEGATIONS_CONCURRENCY = 4;
 
 /** Released hosts expose these read APIs even when sessions:list omits bot lanes.
  * Caller supplies its account/query fence; no process-global results or per-row reads. */
@@ -74,20 +77,40 @@ export async function readTeammateTasks(input: {
     if (response.collectionId !== 'teammates' || !Array.isArray(response.items)) throw new Error('Invalid buddies');
     const items = normalizeRemoteCollectionItems(response, 'teammates').filter(item => item.ref.kind === 'bot');
     rosterRead = true;
+    const delegationTargets: Array<{ bot: TaskTeammate; sessionId: string }> = [];
     for (const item of items) {
       const bot: TaskTeammate = { id: item.ref.id, name: resolveRemoteText(item.display.title), avatar: item.display.avatar };
       owners.set(bot.id, bot);
       const session = item.links?.find(link => link.rel === 'conversation' && link.target.kind === 'session')?.target;
-      if (session?.kind !== 'session') continue;
-      if (!current()) return [];
-      try {
-        const reply = await invoke<{ ok: boolean; delegations: Array<{ requestingBotId: string; childSessionId: string }> }>(
-          deviceId, 'maker:bot-delegations:list', [session.sessionId]);
-        if (!current()) return [];
-        if (!reply?.ok || !Array.isArray(reply.delegations)) continue;
-        checked.add(bot.id);
-        for (const task of reply.delegations) if (task.requestingBotId === bot.id && typeof task.childSessionId === 'string') creators.set(task.childSessionId, bot);
-      } catch (error) { if (isAccessRevokedError(error)) throw error; }
+      if (session?.kind === 'session') delegationTargets.push({ bot, sessionId: session.sessionId });
+    }
+    const delegationResults = await runHomeDeviceSyncBatch(
+      delegationTargets,
+      async ({ bot, sessionId }) => {
+        if (!current()) return null;
+        try {
+          const reply = await invoke<{ ok: boolean; delegations: Array<{ requestingBotId: string; childSessionId: string }> }>(
+            deviceId, 'maker:bot-delegations:list', [sessionId]);
+          if (!current()) return null;
+          if (!reply?.ok || !Array.isArray(reply.delegations)) return null;
+          return { bot, delegations: reply.delegations };
+        } catch (error) {
+          if (isAccessRevokedError(error)) throw error;
+          return null;
+        }
+      },
+      BOT_DELEGATIONS_CONCURRENCY,
+      { stopOnError: true },
+    );
+    if (!current()) return [];
+    for (const result of delegationResults) {
+      if (!result) continue;
+      checked.add(result.bot.id);
+      for (const task of result.delegations) {
+        if (task.requestingBotId === result.bot.id && typeof task.childSessionId === 'string') {
+          creators.set(task.childSessionId, result.bot);
+        }
+      }
     }
   } catch (error) { if (isAccessRevokedError(error)) throw error; }
   if (!current()) return [];

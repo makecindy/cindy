@@ -170,6 +170,8 @@ function providerRecoveryHarness() {
     invalidatePluginOauth: () => {}, handleControllerOffline: () => {}, remoteControlConsent: { peerGone: () => {} },
     broadcast: () => {}, DEVICE_LINK_PUSH, sharedHostStreams: new Map(), sharedHostSourceEpoch: 0,
     replayActiveSubscriptions: () => {}, deactivateAllControllers: () => {}, transportTimeoutReopen: { disposeWhere: () => {} },
+    peerRestartTracker: { noteRecovered: () => {}, noteRestarting: () => {}, noteTerminallyClosed: () => {}, noteAuthorized: () => {} },
+    primaryPeerRestartObserver: { observeFrame: () => {}, onPeerStreamAccepted: () => {}, onPeerRouteStateChanged: () => {}, onDisconnected: () => {} },
     flushMakerEventBatchesOnReconnect: () => {}, snapshotSubscriptions: () => [], flushRemoteInvokeResultOutboxOnReconnect: () => {},
   });
   routeOfflineRegistration.runInContext(context);
@@ -312,7 +314,15 @@ describe('provider-share recovery bootstrap', () => {
 });
 const dispatchSource = ts.createSourceFile('dispatch.ts',
   readFileSync(resolve(mainRoot, 'device-link/dispatch.ts'), 'utf8'), ts.ScriptTarget.Latest, true);
+function findModernTopicCapabilities(node: ts.Node): ts.VariableStatement | undefined {
+  if (ts.isVariableStatement(node) && node.declarationList.declarations.some((declaration) =>
+    ts.isIdentifier(declaration.name) && declaration.name.text === 'MODERN_TOPIC_CONTROLLER_CAPABILITIES')) return node;
+  return ts.forEachChild(node, findModernTopicCapabilities);
+}
+const modernTopicCapabilities = findModernTopicCapabilities(dispatchSource);
+if (!modernTopicCapabilities) throw new Error('Missing production constant: MODERN_TOPIC_CONTROLLER_CAPABILITIES');
 const inboundDispatch = new Script(ts.transpileModule([
+  modernTopicCapabilities.getText(dispatchSource),
   productionFunction(dispatchSource, 'sanitizeControllerCapabilities'),
   productionFunction(dispatchSource, 'handleLinkOpen'),
   'handleLinkOpen;',
@@ -418,9 +428,13 @@ function recoveryDesktop(relay: RecoveryRelay, id: string) {
     // admission observer so the actual handleLinkOpen can reach its replay callback.
     noteControllerAccessAllowed: noOp,
     MAX_CONTROLLER_CAPABILITIES: 32, MAX_CONTROLLER_CAPABILITY_LEN: 80,
-    topicSubscriptionControllers: new Set(), acceptedLinkControllers: new Set(),
+    topicSubscriptionControllers: new Set(), acceptedLinkControllers: new Map(),
     DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, DEVICE_LINK_CAPABILITY_GITHUB_READ_V1,
     DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
+    CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1: deviceLink.CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1,
+    CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1: deviceLink.CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1,
+    CONTROLLER_CAPABILITY_HISTORY_RELINK_FOLDED_V1: deviceLink.CONTROLLER_CAPABILITY_HISTORY_RELINK_FOLDED_V1,
+    CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1: deviceLink.CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
     app: { getVersion: () => 'test' }, computeAllowlistHash: () => 'test', LEGACY_TOPIC: registry.LEGACY_TOPIC,
     markControllerLinkActive: noOp, syncForwarding: noOp, flushRemoteInvokeResultOutbox: noOp,
     flushMakerEventBatchesFor: noOp, drainOfflinePushQueueTo: noOp,
@@ -532,6 +546,8 @@ describe('mobile voice credential sync desktop bootstrap path', () => {
       sharedHostSourceEpoch: 1,
       presenceOnlineByDevice: new Map(),
       presenceAvailableByDevice: new Map(),
+      peerRestartTracker: { noteRecovered: () => {}, noteRestarting: () => {}, noteTerminallyClosed: () => {}, noteAuthorized: () => {} },
+    primaryPeerRestartObserver: { observeFrame: () => {}, onPeerStreamAccepted: () => {}, onPeerRouteStateChanged: () => {}, onDisconnected: () => {} },
       broadcast, DEVICE_LINK_PUSH,
     });
     expect(callbacks).toHaveLength(1);
@@ -718,11 +734,16 @@ describe('mobile voice credential sync desktop bootstrap path', () => {
 
     const presenceHandler = deviceLinkHost.indexOf('client.onPresenceChanged');
     const applyPresenceName = deviceLinkHost.indexOf(
-      'applyControllerDisplayNamePresence({',
+      'noteControllerDisplayName(snap.deviceId, snap.deviceName,',
       presenceHandler,
     );
     expect(presenceHandler).toBeGreaterThanOrEqual(0);
     expect(applyPresenceName).toBeGreaterThan(presenceHandler);
+    const nameUpdater = deviceLinkHost.slice(
+      deviceLinkHost.indexOf('export function noteControllerDisplayName('),
+      deviceLinkHost.indexOf('async function readSshAccessDeviceDirectory('),
+    );
+    expect(nameUpdater).toContain('applyControllerDisplayNamePresence({');
 
     // guard 不写缓存时，dispatch 继续按「数据库名 → 自报名 → 短 ID」回退。
     expect(dispatch).toContain(

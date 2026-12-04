@@ -9,10 +9,16 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { PluginPublisherConfirmPayload } from '../../../../shared/pluginPublisher';
+import { audienceOf, audienceOverLimit, draftOf } from '../audience/audienceDraft';
 import { PluginPublisherConfirmHost } from '../PluginPublisherConfirmHost';
 
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }),
+  useTranslation: () => ({
+    t: (key: string, options?: { kind?: string; count?: number; max?: number }) => options?.kind
+      ? `${key} ${options.kind} ${options.count}/${options.max}`
+      : key,
+    i18n: { language: 'en' },
+  }),
 }));
 vi.mock('@/contexts/dataOwnerGeneration', () => ({
   isDataOwnerPushStampCurrent: (stamp: { dataOwnerId: string }) => stamp.dataOwnerId === 'owner-a',
@@ -310,25 +316,47 @@ describe('PluginPublisherConfirmHost', () => {
     await waitFor(() => expect(author.departments.mock.calls.length).toBe(reads + 1));
   });
 
-  // Greptile review on #12495: an audience over the protocol's per-kind limit (500) was only
-  // rejected after the upload. Minimal failing input: 501 emails — the screen says which kind is
-  // over and publishing stays disabled; at 500 it may publish.
-  it('blocks publishing an audience over the per-kind limit and says which kind', async () => {
-    const emails = (count: number) => Array.from({ length: count }, (_, index) => `u${index}@acme.com`);
-    render(<PluginPublisherConfirmHost />);
-    const over = deliver(request({
-      kind: 'editable', isNew: true, current: { type: 'all' }, initial: { type: 'matchAny', emails: emails(501) }, members: [], unresolved: [],
-    }));
-    expect(within(over).getByText(`${audience}.tooMany`)).toBeTruthy();
-    expect(within(over).getByRole('button', { name: 'settings.ghosts.publish.confirm' })).toHaveProperty('disabled', true);
-    fireEvent.click(within(over).getByRole('button', { name: 'settings.ghosts.publish.cancel' }));
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  // Greptile review on #12495: 501 emails blocks publishing; 500 may publish.
+  // CI run 46676500878: two large trees plus broad accessible-name queries exceeded 5s.
+  // Exercise the exact boundary through the same production predicate used by the Host and
+  // editor; only the integration case below needs the real 501-chip DOM. No copied predicate,
+  // component mock or extra timeout window. Keep these in the existing file (unit/jsdom tier).
+  it.each([500, 501])('checks the production audience boundary for %i emails', (count) => {
+    const emails = Array.from({ length: count }, (_, index) => `u${index}@acme.com`);
+    const draft = draftOf({ type: 'matchAny', emails });
+    expect(audienceOverLimit(draft)).toEqual(count === 500 ? null : { kind: 'emails', count: 501, max: 500 });
+    expect(audienceOf(draft)).toEqual({ type: 'matchAny', emails });
+  });
 
-    const within500 = deliver(request({
-      kind: 'editable', isNew: true, current: { type: 'all' }, initial: { type: 'matchAny', emails: emails(500) }, members: [], unresolved: [],
+  // Real preload -> Host -> editor: 501 is disabled with the kind/count shown; cancelling
+  // clears the request, warning and draft before a fresh request can actually publish.
+  it('blocks an over-limit audience and clears it on cancellation before the next request', async () => {
+    const emails = Array.from({ length: 501 }, (_, index) => `u${index}@acme.com`);
+    render(<PluginPublisherConfirmHost />);
+    const dialog = deliver(request({
+      kind: 'editable', isNew: true, current: { type: 'all' }, initial: { type: 'matchAny', emails }, members: [], unresolved: [],
+    }));
+    const publish = within(dialog).getByText('settings.ghosts.publish.confirm', { selector: 'button' });
+    expect(within(dialog).getByRole('alert').textContent).toBe(`${audience}.tooMany ${audience}.picker.emails 501/500`);
+    expect(publish).toHaveProperty('disabled', true);
+    fireEvent.click(publish);
+    expect(resolveConfirm).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByText('settings.ghosts.publish.cancel', { selector: 'button' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(resolveConfirm).toHaveBeenCalledWith('request-1', false, undefined);
+
+    const next = deliver(request({
+      kind: 'editable', isNew: true, current: { type: 'all' }, initial: { type: 'matchAny', emails: ['fresh@acme.com'] }, members: [], unresolved: [],
     }, 'request-2'));
-    expect(within(within500).queryByText(`${audience}.tooMany`)).toBeNull();
-    expect(within(within500).getByRole('button', { name: 'settings.ghosts.publish.confirm' })).toHaveProperty('disabled', false);
+    expect(within(next).getByText('fresh@acme.com')).toBeTruthy();
+    expect(within(next).queryByText('u0@acme.com')).toBeNull();
+    expect(within(next).queryByRole('alert')).toBeNull();
+    const nextPublish = within(next).getByText('settings.ghosts.publish.confirm', { selector: 'button' });
+    expect(nextPublish).toHaveProperty('disabled', false);
+    fireEvent.click(nextPublish);
+    await waitFor(() => expect(resolveConfirm).toHaveBeenCalledWith('request-2', true, {
+      type: 'matchAny', emails: ['fresh@acme.com'],
+    }));
   });
 
   // Greptile review on #12469: adding by email waited for a successful colleague search. Minimal

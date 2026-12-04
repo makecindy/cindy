@@ -21,7 +21,12 @@ import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { readdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { pluginSkillProjectionRoot, matchSkillProjection, shellQuotePath } from './hookCommandCore.js';
-export { stabilizeManagedSkillLinks, stabilizeHookCommand } from './hookCommandCore.js';
+export {
+  remapMissingPluginSkillProjection,
+  stabilizeManagedSkillLinks,
+  stabilizeHookCommand,
+  type PluginSkillProjectionRemapTarget,
+} from './hookCommandCore.js';
 
 import type { AgentKind, Maker } from '@cindy/maker-core';
 import type { PreRunHookRunResult } from '@cindy/maker-scheduler';
@@ -74,8 +79,7 @@ export interface HookScriptGeneratorDeps {
   ) => Promise<UtilityTextResult>;
   /**
    * 测试注入;缺省走 hook-runtimes.hasSystemNode(探测系统 node)。
-   * false → 生成的命令用 `xdt-node` 前缀(app 自带 Electron 运行时兜底,
-   * 见 pre-run-hook.resolveHookCommand),裸机用户也能跑。
+   * false → 生成或写文件之前报告依赖缺失。
    */
   hasSystemNode?: () => Promise<boolean>;
 }
@@ -294,12 +298,11 @@ export function resolveHookScriptPath(input: {
 
 /**
  * 由落盘路径拼回命令(可测):项目内用相对路径(cwd=workingDir),否则绝对
- * 路径做平台 shell 转义。runner='xdt-node' = 系统无 node 时的 app 自带运行时兜底前缀。
+ * 路径做平台 shell 转义。
  */
 export function buildHookCommand(
   filePath: string,
   workingDir?: string,
-  runner: 'node' | 'xdt-node' = 'node',
 ): string {
   if (workingDir?.trim()) {
     const rel = path.relative(workingDir, filePath);
@@ -310,24 +313,17 @@ export function buildHookCommand(
       // 必须转义;生成器自产路径(slug + scripts/schedule-checks/)恒为安全字符集。
       const relPosix = rel.split(path.sep).join('/');
       return /^[A-Za-z0-9_\-./]+$/.test(relPosix)
-        ? `${runner} ${relPosix}`
-        : `${runner} ${shellQuotePath(relPosix)}`;
+        ? `node ${relPosix}`
+        : `node ${shellQuotePath(relPosix)}`;
     }
   }
-  return `${runner} ${shellQuotePath(filePath)}`;
+  return `node ${shellQuotePath(filePath)}`;
 }
 
-/**
- * 选定脚本执行方:系统 node 可用 → 'node';否则 'xdt-node'(app 自带运行时兜底)。
- * 探测异常时维持 'node' 旧行为(探测函数本身不 throw,此兜底只防测试桩异常)。
- */
-async function resolveRunner(deps: HookScriptGeneratorDeps): Promise<'node' | 'xdt-node'> {
-  try {
-    const probe =
-      deps.hasSystemNode ?? (await import('./hook-runtimes.js')).hasSystemNode;
-    return (await probe()) ? 'node' : 'xdt-node';
-  } catch {
-    return 'node';
+async function requireNodeForGeneration(deps: HookScriptGeneratorDeps): Promise<void> {
+  const probe = deps.hasSystemNode ?? (await import('./hook-runtimes.js')).hasSystemNode;
+  if (!(await probe({ forceProbe: true }))) {
+    throw Object.assign(new Error('Node.js is required to generate a pre-run check. Install Node.js, add its executable directory to the PATH used to launch Cindy, restart Cindy and try again.'), { code: 'HOOK_NODE_REQUIRED' });
   }
 }
 
@@ -342,6 +338,7 @@ export async function generateHookScript(
   if (!deps.maker && !deps.requestText) {
     throw new Error('hook script generation failed: maker not ready');
   }
+  await requireNodeForGeneration(deps);
   const requestText =
     deps.requestText ??
     (await import('../utility-model/oneShotCandidates.js')).requestUtilityText;
@@ -400,7 +397,7 @@ export async function generateHookScript(
   }, content);
 
   // Persist an absolute path so a later session/workdir rebind cannot retarget the script.
-  const command = buildHookCommand(filePath, undefined, await resolveRunner(deps));
+  const command = buildHookCommand(filePath);
   deps.logger?.info?.('[hook-script-generator] script written', {
     filePath,
     command,
@@ -444,6 +441,7 @@ export async function installHookScript(
   let written: GenerateHookScriptResult;
   const script = input.script?.trim();
   if (script) {
+    await requireNodeForGeneration(deps);
     // script 模式:内容由调用方提供,代码只做确定性部分。
     const parsed = parseGeneratedScriptPath(input.currentCommand);
     let reusePath: string | null = null;
@@ -466,7 +464,7 @@ export async function installHookScript(
     // script 模式内容同为 Node ESM(工具契约),执行方同样按探测结果选
     written = {
       // Persist an absolute path so a later session/workdir rebind cannot retarget the script.
-      command: buildHookCommand(filePath, undefined, await resolveRunner(deps)),
+      command: buildHookCommand(filePath),
       filePath,
       content,
     };

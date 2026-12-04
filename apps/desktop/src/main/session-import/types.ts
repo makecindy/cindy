@@ -6,11 +6,12 @@
  * 适配器给出的结论，不再各写一套判断。
  */
 
-import type { ImportSourceId, NativeHarness } from '../../shared/sessionImport.js';
+import type { ImportSourceId, ImportTargetHarness, NativeHarness } from '../../shared/sessionImport.js';
 
 export {
   IMPORT_SOURCE_IDS,
   isImportSourceId,
+  SESSION_IMPORT_KEY_RE,
   type HiddenCategory,
   type ImportCandidate,
   type ImportItemIssue,
@@ -20,6 +21,7 @@ export {
   type ImportJobView,
   type ImportScanResult,
   type ImportSourceId,
+  type ImportTargetHarness,
   type NativeHarness,
 } from '../../shared/sessionImport.js';
 
@@ -44,6 +46,11 @@ export interface SourceSession {
   unsupportedVersion?: string;
   /** 记录是某个 Cindy 自己运行的任务（带 Cindy 附加的说明），默认隐藏。 */
   ranByCindy?: boolean;
+  /**
+   * 编排外壳（T3 Code / Orca / Paseo）对应的底层原生来源键（如 `claude:<uuid>`、`codex:<uuid>`）。
+   * 扫描阶段按此键跨源去重：原生记录已在 Cindy 或刚被扫到时不重复列出，原生仅剩占位标题时可借用外壳标题。
+   */
+  underlyingNativeKey?: string;
 }
 
 /** 扫描时的上下文。 */
@@ -119,6 +126,11 @@ export interface SourceAdapter {
   label: string;
   /** 能原样续做时对应的 Cindy 引擎；未设置 = 换引擎续做。 */
   native?: NativeHarness;
+  /**
+   * 换引擎续做时优先匹配的本地已启用 ACP 插件引擎类别（如 Antigravity / DeepSeek Harness）。
+   * 未安装或停用时按新任务默认路线回退，不阻断导入。
+   */
+  preferredPluginEngine?: 'antigravity' | 'deepseek';
   list(ctx: ScanContext): Promise<SourceListResult>;
   /** 流式读取完整历史。 */
   read(session: SourceSession, ctx: ReadContext): AsyncIterable<NormalizedMessage>;

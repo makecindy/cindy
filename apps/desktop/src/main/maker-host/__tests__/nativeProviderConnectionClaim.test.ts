@@ -88,6 +88,9 @@ vi.mock('../claude-native-cli.desktop.js', () => ({
     return { loggedIn: h.claudeCredentialPresent };
   },
 }));
+vi.mock('../claude-native-cli-status.js', () => ({
+  peekClaudeCliLoginStatus: () => ({ loggedIn: h.claudeCredentialPresent, email: 'claude@example.test' }),
+}));
 vi.mock('../grok-oauth-login.desktop.js', () => ({
   grokAccountIdentity: () => 'grok@example.test',
   hasGrokOAuthLoginUnbound: () => h.grokCredentialPresent,
@@ -245,7 +248,7 @@ describe('native provider connection claim on read', () => {
     expect(h.codexLoginWithSideEffects).not.toHaveBeenCalled();
     await service.listProviders({ allowSideEffects: false });
     expect(h.readClaudeStatus).toHaveBeenCalledTimes(1);
-    expect(h.readNativeLogin).toHaveBeenCalledTimes(1);
+    expect(h.readNativeLogin).not.toHaveBeenCalled();
   });
   it('read-only service acquisition skips legacy migration even for eligible cloud owners', async () => {
     h.legacyCloudOwner = true;
@@ -273,12 +276,17 @@ describe('native provider connection claim on read', () => {
     expect(after.find((p) => p.id === 'xai')?.subscriptionAccount).toEqual({
       source: 'oauth', identity: 'grok@example.test',
     });
+    expect(after.find((p) => p.id === 'xai')?.subscriptionAccountKeys).toEqual(['xai:grok@example.test']);
+    // Snapshot reads used by model-groups resolver still project bound xAI account keys without probing CLI.
+    const snap = await getDesktopProviderService({ allowSideEffects: false }).listProviders({ allowSideEffects: false, snapshotOnly: true });
+    expect(snap.find((p) => p.id === 'xai')?.subscriptionAccountKeys).toEqual(['xai:grok@example.test']);
     h.dataOwnerId = 'owner-b';
     h.generation += 1;
     const switched = await listProviders(false);
     for (const id of ['anthropic', 'xai']) {
       expect(switched.find((p) => p.id === id)?.subscriptionAccount?.identity).toBeUndefined();
     }
+    expect(switched.find((p) => p.id === 'xai')?.subscriptionAccountKeys).toBeUndefined();
   });
   it('认领本机 anthropic 登录并补载一次磁盘清单(修「已连接 + 零模型」)', async () => {
     expect(isNativeProviderAuthBound('anthropic')).toBe(false);

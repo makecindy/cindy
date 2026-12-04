@@ -25,6 +25,8 @@ export interface PluginEngineAccountConfig {
   limit: number;
   limitSet?: true;
   weight: number;
+  /** Optional owner-chosen display label for this account. */
+  label?: string;
   /** Display identity the plugin last confirmed; kept across sign-out so the row stays recognisable. */
   lastConfirmedIdentity?: string;
   /**
@@ -73,6 +75,7 @@ function strategyOf(value: unknown): RouteStrategy {
 function normalizeAccount(raw: unknown): PluginEngineAccountConfig | null {
   const account = raw as Partial<PluginEngineAccountConfig> | null;
   if (!account || !isPluginEngineAccountId(account.id)) return null;
+  const label = typeof account.label === 'string' ? account.label.trim() : '';
   const identity = typeof account.lastConfirmedIdentity === 'string' ? account.lastConfirmedIdentity.trim() : '';
   const relogin = typeof account.reloginIdentity === 'string' ? account.reloginIdentity.trim() : '';
   return {
@@ -81,6 +84,7 @@ function normalizeAccount(raw: unknown): PluginEngineAccountConfig | null {
     limit: Number.isInteger(account.limit) && account.limit! >= 1 && account.limit! <= 16 ? account.limit! : 4,
     ...(account.limitSet === true ? { limitSet: true as const } : {}),
     weight: Number.isInteger(account.weight) && account.weight! >= 1 && account.weight! <= 100 ? account.weight! : 1,
+    ...(label && label.length <= 64 && !/[\u0000-\u001F\u007F]/.test(label) ? { label } : {}),
     ...(identity && identity.length <= IDENTITY_MAX ? { lastConfirmedIdentity: identity } : {}),
     ...(relogin && relogin.length <= IDENTITY_MAX ? { reloginIdentity: relogin } : {}),
   };
@@ -185,11 +189,14 @@ export async function writePluginEngineBindings(
   });
 }
 
-/** Account ids any task of this engine has used; their history stays even after removal. */
-export function readBoundPluginEngineAccountIds(engineKey: string): ReadonlySet<string> {
+export function hasPluginEngineAccountBinding(engineKey: string, accountId: string): boolean {
+  store.invalidateIfChanged();
   const prefix = `${engineKey}|`;
-  return new Set(Object.entries(store.read().bindings)
-    .filter(([key]) => key.startsWith(prefix)).map(([, binding]) => binding.accountId));
+  const { bindings } = store.read();
+  for (const key in bindings) {
+    if (key.startsWith(prefix) && bindings[key]?.accountId === accountId) return true;
+  }
+  return false;
 }
 
 /** Uninstall: the plugin's engines lose the accounts Cindy added, their settings and directories. */
