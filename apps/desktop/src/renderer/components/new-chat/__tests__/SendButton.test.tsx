@@ -185,6 +185,86 @@ describe('SendButton launch and settle motion state', () => {
     expect(button.dataset.settling).toBe('true');
   });
 
+  it('awaits async send acceptance and avoids false or double launch during long preflight', async () => {
+    vi.useFakeTimers();
+
+    // Case 1: async preflight (e.g. waitForFolders / dictation refinement) fails -> never launches.
+    let resolveFailed!: (accepted: boolean) => void;
+    const failedSend = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveFailed = resolve;
+        }),
+    );
+    const { rerender } = render(<SendButton disabled={false} onClick={failedSend} />);
+    const button = screen.getByRole('button');
+
+    fireEvent.click(button);
+    expect(button.dataset.launchPhase).toBeUndefined();
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(button.dataset.launchPhase).toBeUndefined();
+    await act(async () => {
+      resolveFailed(false);
+      await Promise.resolve();
+    });
+    expect(button.dataset.launchPhase).toBeUndefined();
+
+    // Case 2: long preflight (>650ms) then streaming starts -> launches ONCE with click source,
+    // and resolving the promise afterwards does not trigger a second launch.
+    let resolveStream!: (accepted: boolean) => void;
+    const streamSend = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveStream = resolve;
+        }),
+    );
+    rerender(<SendButton disabled={false} onClick={streamSend} />);
+    fireEvent.click(button);
+    act(() => {
+      vi.advanceTimersByTime(1200);
+    });
+    expect(button.dataset.launchPhase).toBeUndefined();
+
+    rerender(<SendButton disabled={false} isStreaming onClick={streamSend} />);
+    expect(button.dataset.launchPhase).toBe('depart');
+    expect(button.dataset.launchSource).toBe('click');
+
+    act(() => {
+      vi.advanceTimersByTime(400);
+    });
+    expect(button.dataset.launchPhase).toBeUndefined();
+
+    await act(async () => {
+      resolveStream(true);
+      await Promise.resolve();
+    });
+    expect(button.dataset.launchPhase).toBeUndefined();
+
+    // Case 3: async non-streaming send accepted -> launches on resolve, skipped if switched to voice.
+    rerender(<SendButton disabled={false} isStreaming={false} onClick={vi.fn()} />);
+    act(() => {
+      vi.advanceTimersByTime(700);
+    });
+    let resolveNonStream!: (accepted: boolean) => void;
+    const nonStreamSend = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveNonStream = resolve;
+        }),
+    );
+    rerender(<SendButton disabled={false} onClick={nonStreamSend} />);
+    fireEvent.click(button);
+    expect(button.dataset.launchPhase).toBeUndefined();
+    await act(async () => {
+      resolveNonStream(true);
+      await Promise.resolve();
+    });
+    expect(button.dataset.launchPhase).toBe('depart');
+    expect(button.dataset.launchSource).toBe('click');
+  });
+
   it('cancels in-flight launch immediately when switching to voice, save, or alternate glyph', () => {
     vi.useFakeTimers();
 

@@ -35,12 +35,12 @@ its horizontal tail axis (`--motion-enter`), and press coils it deeper (`-1.8px`
 `scale(0.95, 1.02)`, `--motion-instant`). Send → Stop (click or Enter-to-send): a single
 left→right conveyor relay (`1.9 × --motion-base`, 380ms; Enter-to-send adds a brief 12% recoil
 before launch) slingshots the plane out the right rim with two faint horizontal slipstream wakes
-(`.composer-send-wake`), followed after a ~55ms breath (50%) by the 10px square gliding in from
-the left rim with a light braking settle (`1.5px` micro-overshoot registered here for this relay),
+(`.composer-send-wake`), followed after a ~55ms breath (50%) by the 10px square gliding smoothly in
+from the left rim to center (`--motion-ease-out`, no overshoot),
 while the working glow blooms in; if a send stays non-streaming past the 650ms IPC wait, the plane
 glides back in from the left (`1.25 × --motion-base`). When the turn ends or Stop is pressed, the
 square exits right (`--motion-fast`), the plane glides back from the left rim (`1.35 × --motion-base`
-after `0.5 × --motion-instant`, matching braking settle), the glow keeps turning while it fades
+after `0.5 × --motion-instant`, `--motion-ease-out`, no overshoot), the glow keeps turning while it fades
 out, and only then does an empty composer dim back to 40% (delayed by `--motion-enter`). The main
 slot keeps one mounted button for send, stop and call so these transitions can play and focus
 survives. A secondary Stop opens from zero width (`--motion-base`) without moving dictation or

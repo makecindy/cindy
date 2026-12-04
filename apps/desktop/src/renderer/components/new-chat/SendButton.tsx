@@ -8,10 +8,11 @@ interface SendButtonProps {
   disabled: boolean;
   /**
    * The event lets callers read modifier keys (modifier+click sends the other way).
-   * Returning `false` reports that the click was not accepted (e.g. a blocked default
-   * delivery mode while an alternate mode keeps the button enabled), skipping launch motion.
+   * Returning `false` or a Promise resolving to `false` reports that the click was not
+   * accepted (e.g. blocked delivery, failed folder wait, or aborted dictation), so
+   * SendButton skips the launch choreography.
    */
-  onClick: (event: MouseEvent<HTMLButtonElement>) => boolean | void;
+  onClick: (event: MouseEvent<HTMLButtonElement>) => boolean | Promise<boolean | void> | void;
   /** When true, renders the streaming Stop variant. */
   isStreaming?: boolean;
   /** Highlighted while voice long-press is hovering over this button as a release target. */
@@ -87,6 +88,15 @@ function isMotionReduced(element?: HTMLElement | null): boolean {
   return readMotionBaseMs(element) <= 0;
 }
 
+function isPromiseLike<T>(value: unknown): value is PromiseLike<T> {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'then' in value &&
+    typeof (value as { then?: unknown }).then === 'function'
+  );
+}
+
 /**
  * Send / Stop button — 30×30 circle (DESIGN.md §14.4「Desktop composer send / stop」).
  *
@@ -122,6 +132,18 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
   const lastAlternateGlyph = useRef<'steer' | 'queue'>('steer');
   if (alternateGlyph) lastAlternateGlyph.current = alternateGlyph;
   const canLaunch = currentAction === 'send' && !showAlternate;
+  const canLaunchRef = useRef(canLaunch);
+  canLaunchRef.current = canLaunch;
+  const isStreamingRef = useRef(isStreaming);
+  isStreamingRef.current = isStreaming;
+  const clickAttemptSeqRef = useRef(0);
+  const pendingClickAttemptRef = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      pendingClickAttemptRef.current = null;
+    },
+    [],
+  );
   // Derived during render so data-settling / data-launch-phase land in the same commit
   // as isStreaming / action transitions (no 1-frame glow jump or stale launch overlap).
   const [prevStreaming, setPrevStreaming] = useState(isStreaming);
@@ -139,10 +161,22 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
       if (launch !== null) setLaunch(null);
     } else {
       setSettling(false);
+      const hasPendingClick = pendingClickAttemptRef.current !== null;
+      if (hasPendingClick) {
+        pendingClickAttemptRef.current = null;
+      }
       if (launch?.phase === 'return') {
         setLaunch(null);
-      } else if (launch === null && prevCanLaunch && !isMotionReduced(buttonRef.current)) {
-        setLaunch({ phase: 'depart', source: 'stream', startedAt: performance.now() });
+      } else if (
+        launch === null &&
+        (prevCanLaunch || hasPendingClick) &&
+        !isMotionReduced(buttonRef.current)
+      ) {
+        setLaunch({
+          phase: 'depart',
+          source: hasPendingClick ? 'click' : 'stream',
+          startedAt: performance.now(),
+        });
       }
     }
   }
@@ -231,8 +265,38 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
         const initialAction = pressedAction.current;
         pressedAction.current = null;
         if (initialAction !== null && initialAction !== currentAction) return;
-        const accepted = onClick(event);
-        if (accepted !== false && canLaunch && !isMotionReduced(buttonRef.current)) {
+        const result = onClick(event);
+        if (!canLaunch || isMotionReduced(buttonRef.current)) return;
+        if (isPromiseLike<boolean | void>(result)) {
+          const attempt = ++clickAttemptSeqRef.current;
+          pendingClickAttemptRef.current = attempt;
+          void Promise.resolve(result).then(
+            (accepted) => {
+              if (pendingClickAttemptRef.current !== attempt) return;
+              pendingClickAttemptRef.current = null;
+              if (
+                accepted === false ||
+                !canLaunchRef.current ||
+                isStreamingRef.current ||
+                isMotionReduced(buttonRef.current)
+              ) {
+                return;
+              }
+              setSettling(false);
+              setLaunch(
+                (prev) =>
+                  prev ?? { phase: 'depart', source: 'click', startedAt: performance.now() },
+              );
+            },
+            () => {
+              if (pendingClickAttemptRef.current === attempt) {
+                pendingClickAttemptRef.current = null;
+              }
+            },
+          );
+          return;
+        }
+        if (result !== false) {
           setSettling(false);
           setLaunch(
             (prev) => prev ?? { phase: 'depart', source: 'click', startedAt: performance.now() },
@@ -332,7 +396,6 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
             )}
           </span>
           <span
-            // design: intrinsic-geometry — the stop glyph's softened corner, not a control frame
             data-send-icon="stop"
             onAnimationEnd={(event) => {
               if (
@@ -343,6 +406,7 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
                 setLaunch(null);
               }
             }}
+            // design: intrinsic-geometry — the stop glyph's softened corner, not a control frame
             className="col-start-1 row-start-1 block h-[10px] w-[10px] rounded-[1.5px] bg-[var(--send-btn-icon)]"
           />
         </span>

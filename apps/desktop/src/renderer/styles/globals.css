@@ -860,8 +860,8 @@ html:lang(ko) {
 }
 /* Kinetic spring-loaded Send ↔ Stop conveyor relay (100% GPU transform + opacity):
    Hover draws the plane back along its tail axis; Press coils it tight; Release slingshots it
-   out the right rim while the Stop square reels in simultaneously from the left rim and catches
-   center with a crisp braking settle. Stop → Send reverses seamlessly along the same left→right flow. */
+   out the right rim while the Stop square reels in simultaneously from the left rim and settles
+   smoothly to center. Stop → Send reverses seamlessly along the same left→right flow. */
 .composer-send[data-send-action='send']:not([data-send-alternate='true']):not([data-launch-phase]):not([data-settling='true']):enabled:hover
   [data-send-icon='plane'] {
   transform: translate3d(-1px, 0, 0);
@@ -969,11 +969,6 @@ html:lang(ko) {
   58% {
     opacity: 1;
   }
-  82% {
-    opacity: 1;
-    transform: translate3d(1.5px, 0, 0) scaleX(0.96);
-    animation-timing-function: var(--motion-ease-out);
-  }
   100% {
     opacity: 1;
     transform: translate3d(0, 0, 0) scaleX(1);
@@ -1073,11 +1068,6 @@ html:lang(ko) {
   }
   22% {
     opacity: 1;
-  }
-  70% {
-    opacity: 1;
-    transform: translate3d(1.5px, 0, 0) scaleX(0.97);
-    animation-timing-function: var(--motion-ease-out);
   }
   100% {
     opacity: 1;
