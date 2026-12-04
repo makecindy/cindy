@@ -28,6 +28,7 @@ const IDENTITY_SEPARATOR: Record<string, string> = {
   'pt-PT': ', ',
   'pt-BR': ', ',
   id: ', ',
+  it: ', ',
   'zh-Hant-x-lzh': '、',
   'zh-Hans-x-lzh': '、',
 };
