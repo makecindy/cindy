@@ -323,6 +323,8 @@ export type ModelGroupException =
 export interface ModelGroupRoute {
   id: string;
   name: string;
+  /** 用户写的用途说明（仅自定义路由）：让用户和 AI 在选模型时知道这条路由适合干什么。 */
+  note?: string;
   strategy: ModelGroupStrategy;
   candidates: ModelGroupCandidate[];
   exceptions?: ModelGroupException[];
@@ -490,7 +492,19 @@ export type ModelGroupEffort = (typeof MODEL_GROUP_EFFORTS)[number];
 /** 自定义智能路由默认目标推理强度：新建路由与旧版未指定强度的路由默认落此档，确保每条路由始终有明确档位。 */
 export const DEFAULT_MODEL_GROUP_EFFORT: ModelGroupEffort = 'medium';
 
-export const MODEL_GROUP_LIMITS = { routes: 32, candidates: 16, exceptions: 8, name: 40, id: 64, field: 256, effort: 32, weight: 1000 } as const;
+export const MODEL_GROUP_LIMITS = { routes: 32, candidates: 16, exceptions: 8, name: 40, note: 300, id: 64, field: 256, effort: 32, weight: 1000 } as const;
+
+/** 清理自定义路由的用途说明：保留换行、去除其他控制字符、去首尾空白并限长 300 字符；空字符串视为未设置。 */
+export function sanitizeModelGroupNote(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const cleaned = value
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+    .trim()
+    .slice(0, MODEL_GROUP_LIMITS.note)
+    .trim();
+  return cleaned || undefined;
+}
 
 /** 草稿与选择器里选中的那一项。旧版的 type: 'mode' 读取时按没有选处理。 */
 export interface ModelGroupSelection {
@@ -978,8 +992,9 @@ function normalizeModelGroupRoute(raw: unknown): ModelGroupRoute | null {
         void _invalidEffort;
         return rest;
       });
+  const note = !isExpanded ? sanitizeModelGroupNote(value.note) : undefined;
   return {
-    id, name, strategy, candidates: normalizedCandidates,
+    id, name, ...(note ? { note } : {}), strategy, candidates: normalizedCandidates,
     ...(exceptions.length > 0 ? { exceptions } : {}),
     ...(resolvedEffort ? { effort: resolvedEffort } : {}),
     ...(value.autoSwitch === false ? { autoSwitch: false as const } : {}),
