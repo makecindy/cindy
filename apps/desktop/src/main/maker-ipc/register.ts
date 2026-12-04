@@ -4,6 +4,7 @@ import { getQuotaOverviewService } from '../quota-overview/service.js';
 import { createBailianPersonalUsageAdapter } from '../maker-host/bailian-personal-usage.desktop.js';
 import { mutateBailianPersonalUsage, setBailianPersonalUsageAdapter } from '../maker-host/provider-account-usage.js';
 import { createSessionModelChoiceStore, finalizeAppliedSessionModelChoice, parseSessionModelChoice, type SessionModelChoiceCommit } from '../localDb/sessionModelChoice.js';
+import { bindFeishuCardInput } from '../im/feishu/taskCards.js';
 import { companionMergeIds, companionSwitchOptions, registerCompanionCloudControl } from '../companion-cloud/control.js';
 import { getPluginModelPickerAgents, isPluginModelPickerRouteAvailable } from '../cindy-brain/ghostModelPicker.js';
 import { captureManualPiBillingRecovery, scheduledBillingHold } from '../scheduler-host/billingHolds.js';
@@ -579,6 +580,10 @@ import {
   showComputerPermissionGuideWindow,
   startComputerPermissionAppDrag,
 } from '../computer-permission-guide/window.js';
+import {
+  beginComputerDriverMaintenance,
+  isComputerDriverMaintenancePaused,
+} from '../host-platform/computer-maintenance-lease.js';
 import { MAC_ACCESSIBILITY_SETTINGS_URL, parseComputerPermissionGrantRequest } from '../computer-permission-guide/request.js';
 import { getComputerPermissionGuideMode } from './computerPermissionGuideEligibility.js';
 import {
@@ -14785,6 +14790,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   async function sendToSessionInternal(params: {
     expiresAtMs?: number;
+    feishuGuestScope?: AgentInputQueuedMessage['feishuGuestScope'];
+    feishuCardReply?: AgentInputQueuedMessage['feishuCardReply'];
     taskActionDeliveryGuard?: TaskActionDeliveryGuard;
     botTaskCoordination?: BotTaskCoordination;
     targetSessionId?: string;
@@ -15742,6 +15749,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           origin: queuedOrigin,
           sourcePlugin,
           autoReviewUserText: params.autoReviewUserText,
+          feishuGuestScope: params.feishuGuestScope,
+          feishuCardReply: params.feishuCardReply,
           botTaskCoordination: params.botTaskCoordination,
           authorizationGuard: params.authorizationGuard,
           assertDispatchCurrent: params.assertDispatchCurrent,
@@ -16532,6 +16541,26 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       input.release,
       explainSourceControlDisabled,
     ),
+  });
+
+  bindFeishuCardInput(async (targetSessionId, clientId, message, check, _companion, feishuGuestScope, feishuCardReply) => {
+    await inputCoordinator.ensureQueueRestored(targetSessionId);
+    check();
+    if (inputCoordinator.hasKnownClientId(targetSessionId, clientId) ||
+        (await getPersistedInputClientIds(targetSessionId, [clientId])).has(clientId)) {
+      await awaitAgentInputQueueSnapshotPersistence(targetSessionId);
+      check();
+      return;
+    }
+    check();
+    const result = await sendToSessionInternal({ targetSessionId, clientId, message, feishuGuestScope, feishuCardReply,
+      autoReviewUserText: { kind: 'delegated-continuation' }, inheritTargetPlanMode: true,
+      forceQueue: true, resumeWithStoredPermissionMode: true, assertDispatchCurrent: check,
+      authorizationGuard: { validate: async () => { check(); }, assertCurrent: check },
+    });
+    if (!result.ok) throw new Error('CARD_INPUT_UNAVAILABLE');
+    await awaitAgentInputQueueSnapshotPersistence(targetSessionId);
+    check();
   });
 
   initializeBotAuthorizationHost(async (card, validate, assertAuthorizationCurrent) => {
@@ -19114,6 +19143,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   async function enqueueSendToSessionMessage(params: {
     expiresAtMs?: number;
+    feishuGuestScope?: AgentInputQueuedMessage['feishuGuestScope'];
+    feishuCardReply?: AgentInputQueuedMessage['feishuCardReply'];
     taskActionDeliveryGuard?: TaskActionDeliveryGuard;
     botTaskCoordination?: BotTaskCoordination;
     targetSessionId: string;
@@ -19171,6 +19202,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   }
 
   async function buildSessionControlInputItem(params: {
+    feishuGuestScope?: AgentInputQueuedMessage['feishuGuestScope'];
+    feishuCardReply?: AgentInputQueuedMessage['feishuCardReply'];
     taskActionDeliveryGuard?: TaskActionDeliveryGuard;
     botTaskCoordination?: BotTaskCoordination;
     targetSessionId: string;
@@ -19238,6 +19271,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       ...(hiddenTriggerForAgent ? { agentOmitsTriggerPrefix: true as const } : {}),
       ...(params.autoReviewUserText !== undefined ? { autoReviewUserText: params.autoReviewUserText } : {}),
       ...(params.toolsDisabled === true ? { toolsDisabled: true } : {}),
+      ...(params.feishuCardReply && { feishuCardReply: params.feishuCardReply }),
+      ...(params.feishuGuestScope && { feishuGuestScope: params.feishuGuestScope }),
       persistedContent,
       model: createOpts.model,
       effort: createOpts.effort ?? '',
@@ -25366,6 +25401,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (normalized.durableDelivery !== true) delete normalized.durableDelivery;
     // Only Main-created welcomes and restored host snapshots may carry this policy.
     delete normalized.toolsDisabled;
+    delete normalized.feishuCardReply;
     delete normalized.directSessionRecovery;
     delete normalized.uiLanguage;
     delete normalized.classicalStyle;
@@ -28095,10 +28131,17 @@ export function registerComputerUseIpc(): void {
   );
 
   ipcMain.handle(MAKER_INVOKE.COMPUTER_INSTALL_DRIVER, async () => {
+    let releaseMaintenance: (() => void) | null = null;
     try {
+      releaseMaintenance = beginComputerDriverMaintenance();
       return await installComputerDriver();
     } catch (err) {
+      if ((err as { code?: unknown })?.code === 'DESKTOP_CLIENT_UPGRADING') {
+        throwIpcError('PRECONDITION_FAILED', err instanceof Error ? err.message : String(err));
+      }
       throwIpcError('INTERNAL', err instanceof Error ? err.message : String(err));
+    } finally {
+      releaseMaintenance?.();
     }
   });
 
@@ -28108,14 +28151,17 @@ export function registerComputerUseIpc(): void {
     if (!options) {
       throwIpcError('INVALID_PARAMS', 'Invalid Computer Use permission request');
     }
-    const generation = ++permissionGrantGeneration;
-    const guideMode = getComputerPermissionGuideMode({
-      systemVersion: process.platform === 'darwin' ? process.getSystemVersion?.() : undefined,
-      platform: process.platform,
-      showGuide: options.showGuide,
-      appBundlePath: getComputerDriverAppBundlePath(),
-    });
+    let releaseMaintenance: (() => void) | null = null;
+    let guideMode: ReturnType<typeof getComputerPermissionGuideMode> | null = null;
     try {
+      releaseMaintenance = beginComputerDriverMaintenance();
+      const generation = ++permissionGrantGeneration;
+      guideMode = getComputerPermissionGuideMode({
+        systemVersion: process.platform === 'darwin' ? process.getSystemVersion?.() : undefined,
+        platform: process.platform,
+        showGuide: options.showGuide,
+        appBundlePath: getComputerDriverAppBundlePath(),
+      });
       // Permission snapshots are mutable TCC state and cannot be accepted from
       // Renderer. Re-establish the state in Main immediately before guide side
       // effects, bypassing both daemon and probe caches.
@@ -28160,7 +28206,12 @@ export function registerComputerUseIpc(): void {
       return await grantComputerDriverPermissions(initialStatus);
     } catch (err) {
       if (guideMode === 'drag') closeComputerPermissionGuideWindow();
+      if ((err as { code?: unknown })?.code === 'DESKTOP_CLIENT_UPGRADING') {
+        throwIpcError('PRECONDITION_FAILED', err instanceof Error ? err.message : String(err));
+      }
       throwIpcError('INTERNAL', err instanceof Error ? err.message : String(err));
+    } finally {
+      releaseMaintenance?.();
     }
   });
 
@@ -28180,6 +28231,7 @@ export function registerComputerUseIpc(): void {
   ipcMain.on(
     MAKER_SEND.COMPUTER_PERMISSION_APP_DRAG_START,
     (_event, payload?: { iconDataUrl?: unknown }) => {
+      if (isComputerDriverMaintenancePaused()) return;
       startComputerPermissionAppDrag(_event.sender, payload?.iconDataUrl);
     },
   );
@@ -28225,7 +28277,12 @@ export function registerComputerUseIpc(): void {
   ipcMain.handle(
     MAKER_INVOKE.COMPUTER_UPDATE_DRIVER,
     async (_event, opts?: { joinOnly?: boolean }) => {
+      const joinOnly = opts?.joinOnly === true;
+      let releaseMaintenance: (() => void) | null = null;
       try {
+        if (!joinOnly) {
+          releaseMaintenance = beginComputerDriverMaintenance();
+        }
         return await updateComputerDriver(
           (progress) => {
             for (const win of BrowserWindow.getAllWindows()) {
@@ -28234,10 +28291,15 @@ export function registerComputerUseIpc(): void {
               }
             }
           },
-          { joinOnly: opts?.joinOnly === true },
+          { joinOnly },
         );
       } catch (err) {
+        if ((err as { code?: unknown })?.code === 'DESKTOP_CLIENT_UPGRADING') {
+          throwIpcError('PRECONDITION_FAILED', err instanceof Error ? err.message : String(err));
+        }
         throwIpcError('INTERNAL', err instanceof Error ? err.message : String(err));
+      } finally {
+        releaseMaintenance?.();
       }
     },
   );

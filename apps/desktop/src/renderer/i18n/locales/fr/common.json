@@ -14275,6 +14275,8 @@
       "title": "Créer un ami",
       "generate": "Créer l’ami",
       "modelRequired": "Choisissez un modèle disponible ci-dessus pour continuer.",
+      "remoteDefaultModelRequired": "Choisissez un modèle par défaut disponible pour les amis sur {{device}}, puis réessayez.",
+      "remoteCreateUnconfirmed": "La création sur {{device}} reste à confirmer. Réessayez pour ouvrir le même ami.",
       "modelFollowsDefault": "Suit le modèle par défaut des amis.",
       "modelForThisBot": "Ce choix s'applique uniquement à cet ami.",
       "duplicateName": "Ce nom est déjà pris. Choisissez un nom facile à distinguer.",

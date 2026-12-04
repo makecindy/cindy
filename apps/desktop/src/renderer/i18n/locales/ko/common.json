@@ -14104,6 +14104,8 @@
       "title": "동반자 만들기",
       "generate": "동반자 만들기",
       "modelRequired": "위에서 사용 가능한 모델을 선택한 후 계속해 주세요.",
+      "remoteDefaultModelRequired": "{{device}}에서 사용할 수 있는 동반자 기본 모델을 설정한 후 다시 시도하세요.",
+      "remoteCreateUnconfirmed": "{{device}}에서 생성되었는지 확인할 수 없습니다. 같은 동반자를 열려면 다시 시도하세요.",
       "modelFollowsDefault": "동반자 기본 모델을 따릅니다.",
       "modelForThisBot": "이 선택은 이 동반자에게만 적용됩니다.",
       "duplicateName": "같은 이름의 동반자가 있습니다. 구분하기 쉬운 이름을 선택해 주세요.",

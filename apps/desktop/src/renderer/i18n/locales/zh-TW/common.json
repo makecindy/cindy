@@ -14104,6 +14104,8 @@
       "title": "建立夥伴",
       "generate": "產生夥伴",
       "modelRequired": "請在上方選擇可用模型後繼續。",
+      "remoteDefaultModelRequired": "請先在「{{device}}」設定可用的夥伴預設模型，再試一次。",
+      "remoteCreateUnconfirmed": "尚未確認是否已在「{{device}}」建立。重試可開啟同一位夥伴。",
       "modelFollowsDefault": "跟隨夥伴預設模型。",
       "modelForThisBot": "此選擇僅用於這位夥伴。",
       "duplicateName": "已有同名夥伴，換一個更容易分辨的名字吧。",

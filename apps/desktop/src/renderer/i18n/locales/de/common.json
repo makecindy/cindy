@@ -14158,6 +14158,8 @@
       "title": "Freund erstellen",
       "generate": "Freund erstellen",
       "modelRequired": "Wähle oben ein verfügbares Modell, um fortzufahren.",
+      "remoteDefaultModelRequired": "Lege auf {{device}} ein verfügbares Standardmodell für Freunde fest und versuche es erneut.",
+      "remoteCreateUnconfirmed": "Die Erstellung auf {{device}} ist unbestätigt. Versuche es erneut, um denselben Freund zu öffnen.",
       "modelFollowsDefault": "Verwendet das Standardmodell für Freunde.",
       "modelForThisBot": "Diese Auswahl gilt nur für diesen Freund.",
       "duplicateName": "Dieser Name ist vergeben. Wähle einen Namen, den du leicht unterscheiden kannst.",

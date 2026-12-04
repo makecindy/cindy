@@ -13,7 +13,7 @@ import type {
   MemoryMcpDeps,
   LspMcpDeps,
 } from './types.js';
-import { createFeishuBotMcpServer } from './cindy_feishuBotMcpServer.js';
+import { createFeishuBotMcpServer, createFeishuCardOnlyMcpServer } from './cindy_feishuBotMcpServer.js';
 import { createFeishuLocalMcpServer } from './cindy_feishuLocalMcpServer.js';
 import type { FeishuLocalHostPort } from './feishu-local/types.js';
 import { createWechatMcpServer } from './cindy_wechatMcpServer.js';
@@ -42,6 +42,8 @@ export interface CreateLiziMcpProvidersOptions {
   /** Local desktop computer-use tools backed by a host-managed external driver. */
   computer?: ComputerMcpDeps;
   feishuBot?: FeishuBotMcpHostDeps;
+  feishuInteractiveCard?: NonNullable<FeishuBotMcpHostDeps['interactiveCard']>;
+  feishuInteractiveCardEnabled?: () => boolean;
   /** First-party Host-owned Feishu local CLI toolset; injected by Desktop Main and Node Host. */
   feishuLocal?: FeishuLocalHostPort;
   /** Resolve a session that actually has an interactive setup surface. Omitted hosts fail closed. */
@@ -246,6 +248,7 @@ export function createLiziMcpProviders(
         type: 'sdk',
         name: 'cindy_feishu_bot',
         instance: createFeishuBotMcpServer({
+          ...(opts.feishuBot!.interactiveCard ? { interactiveCard: input => opts.feishuBot!.interactiveCard!(input, resolveLiziMcpSessionContext(ctx)) } : {}),
           // 每个 host dep 都带上当前 tool-call 的 session:宿主据此选出这一轮真正要
           // 出站的 bot(个人设置页那份,或触发本轮的伙伴自有连接)。
           getChatId: async () => {
@@ -275,6 +278,14 @@ export function createLiziMcpProviders(
         }),
       }),
     });
+  }
+
+  if (!opts.feishuBot && opts.feishuInteractiveCard && selected(enabled, 'cindy_feishu_bot')) {
+    const run = opts.feishuInteractiveCard;
+    providers.push({ name: 'cindy_feishu_bot', isEnabled: opts.feishuInteractiveCardEnabled, toClaudeSdkConfig: ctx => ({
+      type: 'sdk', name: 'cindy_feishu_bot', instance: createFeishuCardOnlyMcpServer(
+        input => run(input, resolveLiziMcpSessionContext(ctx))),
+    }) });
   }
 
   if (opts.feishuLocal && selected(enabled, 'cindy_feishu_local')) {

@@ -215,7 +215,15 @@ import { useMobileMakerTransport } from '@/device-link/useMobileMakerTransport';
 import { findRemoteHistoryView, useRemoteHistoryView } from '@/session/remoteHistoryView';
 import { HistoryViewHandoff, historyAfter, isHistoryViewUnavailable } from '@cindy/maker-shared/message-window';
 import { ErrorNotice, ErrorNoticeAction } from '@/components/ErrorNotice';
-import { readPendingSideChats, runSideChatCreation, sideChatErrorKey, startSideChatCreation } from '@/session/sideChatCreation';
+import {
+  consumePendingSideChatMenuAction,
+  readPendingSideChatIds,
+  readPendingSideChats,
+  runSideChatCreation,
+  sideChatErrorKey,
+  startSideChatCreation,
+  type PendingSideChatMenuState,
+} from '@/session/sideChatCreation';
 import { SideChatsSheet } from '@/session/SideChatsSheet';
 import { useSideChatCount } from '@/session/useSideChatCount';
 import { SessionTaskLayout, type SessionTaskChrome } from '@/session/SessionTaskLayout';
@@ -1673,11 +1681,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [menuInitialView, setMenuInitialView] = useState<SessionMenuView>('menu');
   const [sideChatsOpen, setSideChatsOpen] = useState(false);
-  const [sideChatsPendingOpen, setSideChatsPendingOpen] = useState(false);
+  const sideChatMenuPendingRef = useRef<PendingSideChatMenuState>({ pending: false });
   const sideChatCreatingRef = useRef(false);
   useEffect(() => {
     setSideChatsOpen(false);
-    setSideChatsPendingOpen(false);
+    sideChatMenuPendingRef.current.pending = false;
   }, [deviceId, sessionId]);
   const [sessionSearchPendingOpen, setSessionSearchPendingOpen] = useState(false);
   // inline 排队区:展开操作行的条目(同时只展开一条;null=全收起)。
@@ -3526,19 +3534,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
   }, [voiceState]);
   const openSessionMenu = useCallback((view: SessionMenuView = 'menu') => {
+    sideChatMenuPendingRef.current.pending = false;
     setMenuInitialView(view);
     setSettingsOpen(true);
   }, []);
-  const handleSessionMenuClosed = useCallback(() => {
-    if (sideChatsPendingOpen) {
-      setSideChatsPendingOpen(false);
-      setSideChatsOpen(true);
-    }
-    if (sessionSearchPendingOpen) {
-      setSessionSearchPendingOpen(false);
-      setSearchOpen(true);
-    }
-  }, [sessionSearchPendingOpen, sideChatsPendingOpen]);
   const measureSendButtonTarget = useCallback(() => {
     sendButtonRef.current?.measureInWindow((x, y, width, height) => {
       sendButtonFrameRef.current = { x, y, width, height };
@@ -5927,10 +5926,19 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const canUseSideChats = !!currentSession && !sessionManagedByHost && !currentSession.remoteHostId
     && !isSharedTaskPeer(deviceId) && !['bot', 'review'].includes(currentSession.source ?? '')
     && !currentSession.pendingLocalCreation;
+  const readSideChatDraftIds = useCallback(
+    (hostIds?: ReadonlySet<string>) => readPendingSideChatIds(deviceId, sessionId, hostIds),
+    [deviceId, sessionId],
+  );
   const sideChatCount = useSideChatCount({ deviceId, sessionId, maker, owner: outboxOwner,
-    enabled: !creationBlocksReads && canUseSideChats && currentSession?.source !== 'side-chat' && remoteHistoryAvailable,
+    enabled: !creationBlocksReads && canUseSideChats && currentSession?.source !== 'side-chat',
+    remoteAvailable: remoteHistoryAvailable,
     refreshKey: `${connectionEpoch}:${sideChatsOpen}`,
+    readPendingIds: readSideChatDraftIds,
   });
+  const sideChatSummaryAvailable = !companionChat && !shareSelectionActive
+    && sessionOperationLayout.composerSlot === 'editable';
+  const useSideChatPickerFallback = !remoteHistoryAvailable || (!sideChatSummaryAvailable && sideChatCount > 0);
   const openSideChat = useCallback((row: RemoteSession) => {
     if (!messageScreenFocusedRef.current || !isMobileAuthOwnerCurrent(outboxOwner)) return;
     // Native dismissal can finish after the fork. Never put its stale preview
@@ -5974,6 +5982,30 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       if (child && messageScreenFocusedRef.current) openSideChat(child);
     });
   }, [createSideChat, openSideChat]);
+  const sideChatMenuTargetRef = useRef({
+    canUseSideChats,
+    usePickerFallback: useSideChatPickerFallback,
+    session: currentSession,
+    askInSideChat,
+  });
+  sideChatMenuTargetRef.current = {
+    canUseSideChats,
+    usePickerFallback: useSideChatPickerFallback,
+    session: currentSession,
+    askInSideChat,
+  };
+  const handleSessionMenuClosed = useCallback(() => {
+    const action = consumePendingSideChatMenuAction(sideChatMenuPendingRef.current, sideChatMenuTargetRef.current);
+    if (action === 'create') {
+      sideChatMenuTargetRef.current.askInSideChat();
+    } else if (action === 'picker') {
+      setSideChatsOpen(true);
+    }
+    if (sessionSearchPendingOpen) {
+      setSessionSearchPendingOpen(false);
+      setSearchOpen(true);
+    }
+  }, [sessionSearchPendingOpen]);
   const selectSlashCommand = useCallback((command: MobileSlashCommand) => {
     // 点选 agent-skill 时记录名字+会话 id:palette 关闭后 slashCommands 被清,发送侧
     // 凭此 ref 识别「用户明确选中的 skill」;sid 绑定防止切换会话后旧点选残留。
@@ -12067,7 +12099,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               },
             ] : undefined}
             onOpenSideChats={canUseSideChats ? () => {
-              setSideChatsPendingOpen(true);
+              sideChatMenuPendingRef.current.pending = true;
               setSettingsOpen(false);
             } : undefined}
             tagDeviceId={deviceId}
@@ -12152,7 +12184,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             }</MountOnFirstOpen>
         {currentSession ? (
             <SideChatsSheet key={`${deviceId}:${sessionId}`} visible={sideChatsOpen}
-          session={currentSession} maker={maker} onClose={() => setSideChatsOpen(false)}
+          session={currentSession} cachedParent={sideChatParent} maker={maker} remoteAvailable={remoteHistoryAvailable} onClose={() => setSideChatsOpen(false)}
           onCreate={parent => createSideChat(undefined, undefined, parent)} readPending={readSideChatDrafts} onSelect={openSideChat} />
           ) : null}
         <SessionSearchSheet
@@ -13291,8 +13323,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   <Text style={styles.queueEditBarText}>{composerAgentAuthHint}</Text>
                 </View>
               ) : null}
-              {sideChatCount > 0 && !companionChat && !shareSelectionActive
-                && sessionOperationLayout.composerSlot === 'editable' ? (
+              {sideChatCount > 0 && sideChatSummaryAvailable ? (
                 <Pressable accessibilityRole="button" accessibilityLabel={t('session.sideChat.summary', { count: sideChatCount })}
                   onPress={() => { Keyboard.dismiss(); setModelSheetOpen(false); setSideChatsOpen(true); }}
                   style={({ pressed }) => [styles.queueEditBar,
