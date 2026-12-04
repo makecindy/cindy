@@ -2126,6 +2126,11 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
             />
           );
         }
+        if (isMermaidCodeChild(firstChild)) {
+          const codeChildren = (firstChild as { props: { children?: ReactNode } }).props.children;
+          const raw = nodeToText(codeChildren);
+          return <MarkdownMermaidBlock raw={raw} streaming={isStreaming} />;
+        }
         const basePre = baseComponents.pre;
         return basePre
           ? (basePre as unknown as (p: Record<string, unknown>) => ReactNode)({
@@ -2390,7 +2395,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
   // 顺序重排 id。只查询带 data-slug-text 的标题，开销与标题数成正比。
   useLayoutEffect(() => {
     if (isStreaming && markdownRootRef.current) assignStreamingHeadingIds(markdownRootRef.current);
-  });
+  }, [isStreaming, renderedContent]);
   const urlTransform = resolveImageSrc
     ? allowlistedImageUrlTransform
     : allowPrivilegedLinks ? trustedUrlTransform : previewSafeUrlTransform;
@@ -2403,9 +2408,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
             key={chunk.start}
             sourceKey={String(chunk.start)}
             content={chunk.content}
-            remarkPlugins={
-              allowPrivilegedLinks ? REMARK_PLUGINS_PRIVILEGED : REMARK_PLUGINS
-            }
+            remarkPlugins={remarkPlugins}
             rehypePlugins={STREAMING_REHYPE_PLUGINS}
             components={components}
             urlTransform={urlTransform}

@@ -59,6 +59,13 @@ import { transferDesktopClipboardContent } from '../remote-desktop/clipboard.js'
 
 const log = createLogger('remote-viewer');
 
+/**
+ * Closed bound viewer windows stay warm briefly so immediate re-opens reuse the
+ * same window, then get disposed so old devices do not accumulate hidden
+ * Chromium renderer processes alongside the single unbound prewarmed spare.
+ */
+export const DEFAULT_INACTIVE_BOUND_VIEWER_IDLE_MS = 5 * 60_000;
+
 async function requestRemote<T>(device: string, request: unknown, check: () => void): Promise<T> {
   check();
   if (!getAppCapabilities().canUseDeviceLink || isAppSessionBoundaryPending())
@@ -117,6 +124,7 @@ type Entry = {
   connection: RemoteViewerConnection;
   /** The remote keyboard surface owns shortcuts, including Cmd/Ctrl+W. */
   inputCaptured: boolean;
+  idleDisposeTimer: ReturnType<typeof setTimeout> | null;
 };
 
 /** Reuses the existing auxiliary-window lifecycle. One window per remote computer plus
@@ -137,11 +145,13 @@ export class RemoteDesktopViewerWindows {
   constructor(
     private readonly isOpenSender: (sender: WebContents) => boolean,
     private readonly isRelayHost: (sender: WebContents) => boolean = isOpenSender,
+    private readonly inactiveBoundIdleMs = DEFAULT_INACTIVE_BOUND_VIEWER_IDLE_MS,
   ) {}
   prewarm(): void {
     // Remote desktop needs a Cindy account, so local and signed-out profiles
     // never keep a spare shell. A persisted cloud intent still prewarms while
     // auth is verifying at startup; a later sign-in opens the first viewer cold.
+    if (isAppSessionBoundaryPending()) return;
     if (!getAppCapabilities().canUseDeviceLink && getPersistedAppSessionMode() !== 'cloud') return;
     if (![...this.entries].some((e) => e.connection.target === null))
       this.create().controller.prewarm();
@@ -169,6 +179,7 @@ export class RemoteDesktopViewerWindows {
     // the existing window instead of opening a duplicate (including 代输入 views).
     let entry = [...this.entries].find((e) => e.connection.target?.deviceId === deviceId);
     if (!entry) entry = [...this.entries].find((e) => !e.connection.target) ?? this.create();
+    this.clearIdleDisposeTimer(entry);
     const normalized: RemoteViewerTarget = {
       deviceId,
       name: target.name,
@@ -196,12 +207,44 @@ export class RemoteDesktopViewerWindows {
   reset(): void {
     this.pluginViews?.endAll();
     this.embedded.endAll();
-    for (const e of this.entries) {
+    const entries = [...this.entries];
+    this.entries.clear();
+    for (const e of entries) {
+      this.clearIdleDisposeTimer(e);
       e.connection.deactivate();
       e.controller.dispose();
+      this.clearIdleDisposeTimer(e);
     }
-    this.entries.clear();
     disposeIdleViewerCredentials();
+  }
+  private clearIdleDisposeTimer(entry: Entry): void {
+    if (!entry.idleDisposeTimer) return;
+    clearTimeout(entry.idleDisposeTimer);
+    entry.idleDisposeTimer = null;
+  }
+  private scheduleIdleDispose(entry: Entry): void {
+    this.clearIdleDisposeTimer(entry);
+    if (!this.entries.has(entry) || this.inactiveBoundIdleMs <= 0 || entry.connection.target === null) {
+      return;
+    }
+    entry.idleDisposeTimer = setTimeout(() => {
+      entry.idleDisposeTimer = null;
+      if (!this.entries.has(entry) || entry.connection.active || entry.connection.target === null) {
+        return;
+      }
+      if (entry.window && !entry.window.isDestroyed() && entry.window.isVisible()) {
+        // macOS fullscreen close leaves fullscreen asynchronously before hiding;
+        // reschedule instead of permanently abandoning idle disposal.
+        this.scheduleIdleDispose(entry);
+        return;
+      }
+      this.entries.delete(entry);
+      entry.connection.deactivate();
+      entry.controller.dispose();
+      this.clearIdleDisposeTimer(entry);
+      this.prewarm();
+    }, this.inactiveBoundIdleMs);
+    entry.idleDisposeTimer.unref?.();
   }
   private setInputCaptured(entry: Entry, captured: boolean): void {
     entry.inputCaptured = captured;
@@ -266,7 +309,13 @@ export class RemoteDesktopViewerWindows {
       request: requestRemote,
       credentials,
     });
-    const entry: Entry = { window: null, connection, controller: null!, inputCaptured: false };
+    const entry: Entry = {
+      window: null,
+      connection,
+      controller: null!,
+      inputCaptured: false,
+      idleDisposeTimer: null,
+    };
     entry.controller = new ResourceUsageWindowController({
       isOpenSender: this.isOpenSender,
       // Independent top-level windows do not follow main-window minimize/hide.
@@ -282,7 +331,12 @@ export class RemoteDesktopViewerWindows {
         [connection.target?.name, t('remoteDesktop.title')].filter(Boolean).join(' · '),
       onActivityChanged: (win, active) => {
         connection.setActive(active);
-        if (!active) this.setInputCaptured(entry, false);
+        if (active) {
+          this.clearIdleDisposeTimer(entry);
+        } else {
+          this.setInputCaptured(entry, false);
+          this.scheduleIdleDispose(entry);
+        }
       },
       createWindow: () => {
         const win = createResourceUsageWindow(undefined, {
@@ -314,6 +368,7 @@ export class RemoteDesktopViewerWindows {
         // Local navigation/reloads/crashes immediately retire authority, including in-flight starts.
         // A retired renderer can no longer report focus loss, so its shortcut capture ends too.
         const retire = () => {
+          this.clearIdleDisposeTimer(entry);
           this.setInputCaptured(entry, false);
           connection.deactivate();
         };
