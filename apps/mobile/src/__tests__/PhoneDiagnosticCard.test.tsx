@@ -7,14 +7,17 @@ const fixture = vi.hoisted(() => ({
   enabled: false,
   openedAt: undefined as number | undefined,
   listeners: new Set<() => void>(),
-  read: vi.fn(async () => '{"at":1,"args":["redacted"]}\n'),
+  read: vi.fn(),
+  appStateListeners: new Set<(state: string) => void>(),
   setEnabled: vi.fn(),
   upload: vi.fn(),
   enqueue: vi.fn(),
   resolve: vi.fn(),
   prepare: vi.fn(),
   dismiss: vi.fn(),
-  file: { name: 'diagnostics.ndjson.gz', uri: 'file:///cache/diagnostics.ndjson.gz', exists: true, write: vi.fn(), delete: vi.fn() },
+  file: { name: 'diagnostics.ndjson.gz', uri: 'file:///cache/diagnostics.ndjson.gz', exists: true, open: vi.fn(), delete: vi.fn() },
+  writeBytes: vi.fn(),
+  closeFile: vi.fn(),
 }));
 
 vi.mock('react-native', async () => {
@@ -22,7 +25,10 @@ vi.mock('react-native', async () => {
   return {
     View: ({ children }: { children: ReactNode }) => createElement('div', {}, children),
     ActivityIndicator: () => null,
-    AppState: { addEventListener: () => ({ remove() {} }) },
+    AppState: { addEventListener: (_event: string, listener: (state: string) => void) => {
+      fixture.appStateListeners.add(listener);
+      return { remove: () => fixture.appStateListeners.delete(listener) };
+    } },
     StyleSheet: { create: (styles: unknown) => styles },
   };
 });
@@ -60,7 +66,7 @@ vi.mock('@/session/remoteSessionStore', () => ({
 }));
 vi.mock('@/debug/mobileDebugFiles', () => ({
   DEBUG_FILE_BYTES: 1024 * 1024, DEBUG_FILE_COUNT: 8, DEBUG_RETENTION_MS: 7 * 86400_000,
-  readMobileDebugRange: fixture.read,
+  compressMobileDebugRange: fixture.read,
   createDiagnosticUploadFile: () => fixture.file,
 }));
 vi.mock('@/debug/localDiagnostics', () => ({
@@ -97,6 +103,13 @@ beforeEach(() => {
   fixture.enabled = false;
   fixture.openedAt = undefined;
   fixture.listeners.clear();
+  fixture.appStateListeners.clear();
+  fixture.file.open.mockReturnValue({ writeBytes: fixture.writeBytes, close: fixture.closeFile });
+  fixture.writeBytes.mockResolvedValue(undefined);
+  fixture.read.mockImplementation(async (_since, _until, options) => {
+    await options?.onChunk?.(new Uint8Array([1, 2, 3]));
+    return 3;
+  });
   fixture.setEnabled.mockImplementation(async (_value, card) => {
     fixture.enabled = true;
     fixture.openedAt = Date.now();
@@ -146,12 +159,57 @@ describe('phone diagnostic consent card', () => {
     expect(button('upload').disabled).toBe(true);
     await click('upload');
     expect(fixture.upload).toHaveBeenCalledOnce();
+    expect(fixture.writeBytes).toHaveBeenCalledWith(new Uint8Array([1, 2, 3]));
+    expect(fixture.closeFile).toHaveBeenCalledOnce();
     await act(async () => finishUpload(attachment));
     expect(fixture.prepare).toHaveBeenCalledWith(expect.objectContaining({ id: 'task' }), expect.any(String),
       expect.any(Date), 'phone-diagnostics:' + requestId, { attachments: [attachment] });
     expect(fixture.enqueue).toHaveBeenCalledWith('task', expect.objectContaining({ files: [attachment], durableDelivery: true }), expect.any(Object));
     expect(fixture.resolve).toHaveBeenCalledWith(requestId, { kind: 'phone_diagnostics', action: 'uploaded' });
     expect(fixture.file.delete).toHaveBeenCalledOnce();
+  });
+  it('refreshes the estimate at most once per 30 seconds on foreground transitions', async () => {
+    fixture.enabled = true;
+    const now = vi.spyOn(Date, 'now').mockReturnValue(100_000);
+    const activate = async () => act(async () => {
+      for (const listener of fixture.appStateListeners) listener('active');
+    });
+    try {
+      await mount();
+      expect(fixture.read).toHaveBeenCalledOnce();
+      await activate();
+      now.mockReturnValue(129_999);
+      await activate();
+      expect(fixture.read).toHaveBeenCalledOnce();
+      now.mockReturnValue(130_000);
+      await activate();
+      expect(fixture.read).toHaveBeenCalledTimes(2);
+    } finally { now.mockRestore(); }
+  });
+  // A restarted desktop can explicitly answer that the request no longer exists.
+  // The card must disappear rather than offer an impossible retry, regardless
+  // of whether a durable attachment message was already accepted.
+  it.each(['declined', 'uploaded'] as const)('closes a stale request after %s', async action => {
+    fixture.enabled = action === 'uploaded';
+    fixture.resolve.mockResolvedValueOnce({ accepted: false });
+    await mount();
+    await click(action === 'uploaded' ? 'upload' : 'noThanks');
+    expect(fixture.dismiss).toHaveBeenCalledWith('task', requestId);
+    expect(button('retry')).toBeUndefined();
+    expect(fixture.enqueue).toHaveBeenCalledTimes(action === 'uploaded' ? 1 : 0);
+  });
+  it('retries only the lost terminal receipt, without sending the attachment again', async () => {
+    fixture.enabled = true;
+    fixture.resolve.mockRejectedValueOnce(new Error('offline'));
+    fixture.resolve.mockResolvedValueOnce({ accepted: false });
+    await mount();
+    await click('upload');
+    expect(button('retry')).toBeDefined();
+    expect(fixture.dismiss).not.toHaveBeenCalled();
+    await click('retry');
+    expect(fixture.upload).toHaveBeenCalledOnce();
+    expect(fixture.enqueue).toHaveBeenCalledOnce();
+    expect(fixture.dismiss).toHaveBeenCalledWith('task', requestId);
   });
   it('offers a retry after a file transfer failure without sending an incomplete message', async () => {
     fixture.enabled = true;

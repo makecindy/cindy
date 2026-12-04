@@ -73,11 +73,18 @@ describe("local journal persistence", () => {
       expect(log.diagnosticsEnabled()).toBe(true);
       expect(log.diagnosticCardOpenedAt("card")).toBe(now - 1000);
       expect(log.diagnosticCardOpenedAt("other")).toBeUndefined();
+      // The card and settings screen subscribe to this state, not to the timer.
+      const states: Array<{ enabled: boolean; openedAt: number | undefined }> = [];
+      const unsubscribe = log.subscribeDiagnosticsRecording(() => states.push({
+        enabled: log.diagnosticsEnabled(), openedAt: log.diagnosticCardOpenedAt("card"),
+      }));
       await vi.advanceTimersByTimeAsync(2000);
       await log.flushDiagnostics();
       expect(log.diagnosticsEnabled()).toBe(false);
       expect(JSON.parse(storage.setItem.mock.calls.at(-1)![1])).toMatchObject({ enabled: false });
       expect(log.diagnosticCardOpenedAt("card")).toBeUndefined();
+      expect(states).toEqual([{ enabled: false, openedAt: undefined }]);
+      unsubscribe();
     } finally { stop(); }
   });
   it("does not record when a persisted deadline expired while the app was stopped", async () => {

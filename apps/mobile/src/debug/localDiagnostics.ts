@@ -255,6 +255,8 @@ function expireCardRecording(): void {
   cardRequestId = undefined;
   autoCloseAt = undefined;
   dirty = true;
+  // updateDebugSink also notifies all recording state subscribers, before
+  // storage I/O; settings and open cards must not show an expired consent.
   updateDebugSink();
   void flushDiagnostics().catch(() => {});
 }

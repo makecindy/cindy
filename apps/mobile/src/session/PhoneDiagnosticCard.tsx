@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, AppState, StyleSheet, View } from 'react-native';
 import type { File } from 'expo-file-system';
-import { gzip } from 'pako';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '@/auth/AuthContext';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
@@ -15,7 +14,7 @@ import { MainWindowActionButton } from '@/components/MobilePrimitives';
 import { NativeSwitch } from '@/platform/chrome';
 import { useTheme, useThemedStyles, fontWeight, lineHeight, type ThemeColors } from '@/theme';
 import { spacing, typeScale } from '@/theme/tokens';
-import { DEBUG_FILE_BYTES, DEBUG_FILE_COUNT, DEBUG_RETENTION_MS, createDiagnosticUploadFile, readMobileDebugRange } from '@/debug/mobileDebugFiles';
+import { DEBUG_FILE_BYTES, DEBUG_FILE_COUNT, DEBUG_RETENTION_MS, createDiagnosticUploadFile, compressMobileDebugRange } from '@/debug/mobileDebugFiles';
 import {
   diagnosticCardOpenedAt, diagnosticsEnabled, flushDiagnostics, hydrateDiagnostics,
   setDiagnosticsEnabled, subscribeDiagnosticsRecording,
@@ -23,6 +22,7 @@ import {
 
 const MAX_BYTES = DEBUG_FILE_BYTES * DEBUG_FILE_COUNT;
 const THIRTY_MINUTES = 30 * 60_000;
+const ESTIMATE_REFRESH_INTERVAL_MS = 30_000;
 
 export function PhoneDiagnosticCard({ deviceId, sessionId, item }: {
   deviceId: string; sessionId: string; item: PendingInteraction;
@@ -49,6 +49,7 @@ export function PhoneDiagnosticCard({ deviceId, sessionId, item }: {
   const busyRef = useRef(false);
   const live = useRef(true);
   const abort = useRef<AbortController | null>(null);
+  const estimateAbort = useRef<AbortController | null>(null);
   useEffect(() => {
     live.current = true;
     const sync = () => { setEnabled(diagnosticsEnabled()); setOpenedAt(diagnosticCardOpenedAt(requestId)); };
@@ -64,26 +65,41 @@ export function PhoneDiagnosticCard({ deviceId, sessionId, item }: {
   const range = openedAt !== undefined ? t('interaction.phoneDiagnostics.sinceEnabled')
     : t(all ? 'interaction.phoneDiagnostics.all' : 'interaction.phoneDiagnostics.recent', { days: DEBUG_RETENTION_MS / 86400_000 });
   useEffect(() => {
-    if (!ready || !enabled) return;
+    if (!ready || !enabled || !requestId || sent) return;
     let current = true;
+    let lastRefreshAt = -Infinity;
     const refresh = async () => {
+      if (!current || busyRef.current || estimateAbort.current ||
+          Date.now() - lastRefreshAt < ESTIMATE_REFRESH_INTERVAL_MS) return;
+      lastRefreshAt = Date.now();
+      const controller = new AbortController();
+      estimateAbort.current = controller;
       try {
         await flushDiagnostics();
         const now = Date.now();
-        const data = await readMobileDebugRange(since(now), now);
-        const size = Math.ceil(gzip(data).byteLength / 1024);
-        if (current) setEstimate({ rangeKey, kb: size });
-      } catch { if (current) setEstimate({ rangeKey, kb: null }); }
+        const bytes = await compressMobileDebugRange(since(now), now, { signal: controller.signal });
+        if (current && !controller.signal.aborted) setEstimate({ rangeKey, kb: Math.ceil(bytes / 1024) });
+      } catch {
+        if (current && !controller.signal.aborted) setEstimate({ rangeKey, kb: null });
+      } finally {
+        if (estimateAbort.current === controller) estimateAbort.current = null;
+      }
     };
     setEstimate(null);
     void refresh();
     const listener = AppState.addEventListener('change', state => { if (state === 'active') void refresh(); });
-    return () => { current = false; listener.remove(); };
-  }, [ready, enabled, all, openedAt, rangeKey, estimateRetry]);
+    return () => {
+      current = false;
+      listener.remove();
+      estimateAbort.current?.abort();
+      estimateAbort.current = null;
+    };
+  }, [ready, enabled, requestId, all, openedAt, rangeKey, estimateRetry, sent]);
 
   const run = async (action: 'enable' | 'upload' | 'declined') => {
     if (!requestId || !ready || busyRef.current || (action === 'upload' && !sent && estimatedKb === null)) return;
     busyRef.current = true;
+    estimateAbort.current?.abort();
     setBusy(true);
     setFailedAction(null);
     setPhase('working');
@@ -109,19 +125,26 @@ export function PhoneDiagnosticCard({ deviceId, sessionId, item }: {
         // A manual setting change invalidates this displayed range; ask again
         // rather than expanding the user's chosen range behind their back.
         if (actualOpenedAt !== openedAt) throw new Error('Recording range changed');
-        const bytes = gzip(await readMobileDebugRange(Math.max(now - DEBUG_RETENTION_MS,
-          actualOpenedAt ?? now - (all ? DEBUG_RETENTION_MS : THIRTY_MINUTES)), now));
-        if (bytes.byteLength > MAX_BYTES) throw new Error('Diagnostic archive too large');
-        assertCurrent();
         const session = remoteSessionStore.getSessions().find(s => s.id === sessionId && s.deviceLinkDeviceId === deviceId && s.status === 'active');
         if (!session) throw new Error('Task no longer available');
         file = createDiagnosticUploadFile(requestId);
-        file.write(bytes);
+        const archive = file.open();
+        let bytes: number;
+        try {
+          bytes = await compressMobileDebugRange(Math.max(now - DEBUG_RETENTION_MS,
+            actualOpenedAt ?? now - (all ? DEBUG_RETENTION_MS : THIRTY_MINUTES)), now, {
+            signal: controller.signal,
+            onChunk: async chunk => { assertCurrent(); await archive.writeBytes(chunk); },
+          });
+        } finally {
+          archive.close();
+        }
+        assertCurrent();
         const token = await auth.getAccessToken();
         assertCurrent();
         setPhase('uploading');
         const attachment = await uploadMobileAttachmentFromFile(
-          { name: file.name, size: bytes.byteLength, mimeType: 'application/gzip' }, file.uri,
+          { name: file.name, size: bytes, mimeType: 'application/gzip' }, file.uri,
           { token, deviceId, signal: controller.signal },
         );
         assertCurrent();
@@ -139,7 +162,9 @@ export function PhoneDiagnosticCard({ deviceId, sessionId, item }: {
       assertCurrent();
       const result = await maker.resolveInteraction(requestId, { kind: 'phone_diagnostics', action: action === 'declined' ? 'declined' : 'uploaded' });
       assertCurrent();
-      if (result?.accepted !== true) throw new Error('Diagnostic request not accepted');
+      // A definitive negative receipt means the desktop forgot or replaced this
+      // request. Close locally just like success; only ambiguous/network failures retry.
+      if (typeof result?.accepted !== 'boolean') throw new Error('Diagnostic request receipt unavailable');
       remoteSessionStore.settleOptimisticInteractionDismiss(sessionId, requestId, { kind: 'confirmed' });
       remoteSessionStore.dismissInteraction(sessionId, requestId);
     } catch {
