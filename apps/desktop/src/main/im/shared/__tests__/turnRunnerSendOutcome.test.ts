@@ -4986,6 +4986,148 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     });
   });
 
+describe('issue #1558: 回挂目标按逻辑 turn 归属(beginOutboundTurn / endOutboundTurn)', () => {
+  const beginOutboundTurn = vi.fn();
+  const endOutboundTurn = vi.fn();
+  const turnIm = mocks.feishuIm as unknown as Record<string, unknown>;
+
+  beforeEach(() => {
+    beginOutboundTurn.mockReset().mockReturnValue('turn-token-1');
+    endOutboundTurn.mockReset();
+    turnIm.beginOutboundTurn = beginOutboundTurn;
+    turnIm.endOutboundTurn = endOutboundTurn;
+    mocks.createSession.mockRejectedValue(new Error('unexpected create'));
+    mocks.touchUserSent.mockResolvedValue(undefined);
+    mocks.persistUserMessage.mockResolvedValue(undefined);
+    mocks.persistAssistantMessage.mockResolvedValue(undefined);
+    mocks.feishuIm.reactToMessage.mockResolvedValue('reaction-1');
+    mocks.feishuIm.removeMessageReaction.mockResolvedValue(undefined);
+    mocks.feishuIm.sendText.mockResolvedValue(undefined);
+    mocks.feishuIm.sendMarkdownText.mockResolvedValue(undefined);
+    mocks.feishuIm.consumePendingOpenerCard.mockResolvedValue(false);
+    mocks.feishuIm.getPendingOpenerTrigger.mockReturnValue(undefined);
+    mocks.feishuIm.takeNotedFallbackOpenerId.mockReturnValue(undefined);
+    mocks.feishuIm.startStreamingText.mockResolvedValue({
+      messageId: 'stream-1',
+      append: vi.fn(),
+      replace: vi.fn(),
+      finalize: vi.fn(),
+      close: vi.fn(),
+    });
+    mocks.takePendingInteractionsForSession.mockReturnValue([]);
+    mocks.cancelPending.mockReturnValue(null);
+    mocks.checkDestructiveToolCall.mockReturnValue({ destructive: false });
+    mocks.materializeLocalMarkdownImages.mockResolvedValue({ absPaths: [], text: '' });
+  });
+
+  afterEach(async () => {
+    await runner?.disposeAllSessions();
+    runner = null;
+    delete turnIm.beginOutboundTurn;
+    delete turnIm.endOutboundTurn;
+  });
+
+  it('派发时领取 turn 令牌, 首段流式带同一令牌, done 收口后恰好释放一次', async () => {
+    const h = setupSession(async () => ({ accepted: true }));
+    const onTurnComplete = vi.fn();
+    await runDefaultTurn(onTurnComplete);
+    expect(beginOutboundTurn).toHaveBeenCalledTimes(1);
+    expect(beginOutboundTurn).toHaveBeenCalledWith('ou_user');
+    expect(endOutboundTurn).not.toHaveBeenCalled();
+
+    h.emit({ type: 'text', data: { text: 'answer', isFinal: true } });
+    await flushMicrotasks();
+    expect(mocks.feishuIm.startStreamingText).toHaveBeenCalledWith(
+      'ou_user',
+      undefined,
+      expect.objectContaining({ turn: 'turn-token-1' }),
+    );
+    // 流式段开始不释放 turn(交互卡收口后的续流仍属于本 turn)
+    expect(endOutboundTurn).not.toHaveBeenCalled();
+
+    h.emit({ type: 'done', data: {} });
+    await waitForAssertion(() => {
+      expect(onTurnComplete).toHaveBeenCalledTimes(1);
+      expect(endOutboundTurn).toHaveBeenCalledTimes(1);
+    });
+    expect(endOutboundTurn).toHaveBeenCalledWith('turn-token-1');
+  });
+
+  it('终态 error 同样释放 turn 令牌', async () => {
+    const h = setupSession(async () => ({ accepted: true }));
+    const onTurnComplete = vi.fn();
+    await runDefaultTurn(onTurnComplete);
+    expect(beginOutboundTurn).toHaveBeenCalledTimes(1);
+
+    h.emit({ type: 'error', data: { message: 'terminal failure' } });
+    await waitForAssertion(() => {
+      expect(onTurnComplete).toHaveBeenCalledTimes(1);
+      expect(endOutboundTurn).toHaveBeenCalledTimes(1);
+    });
+    expect(endOutboundTurn).toHaveBeenCalledWith('turn-token-1');
+  });
+
+  it('session 清理时释放仍在途 turn 的令牌, 且不重复释放', async () => {
+    setupSession(async () => ({ accepted: true }));
+    await runDefaultTurn();
+    expect(beginOutboundTurn).toHaveBeenCalledTimes(1);
+
+    await getRunner().disposeAllSessions();
+    expect(endOutboundTurn).toHaveBeenCalledTimes(1);
+    expect(endOutboundTurn).toHaveBeenCalledWith('turn-token-1');
+  });
+
+  it('SESSION_RUNNING 竞态回队重试沿用同一 turn 令牌: 不重复 begin, 终态前不 end', async () => {
+    vi.useFakeTimers();
+    try {
+      const err = new Error('SESSION_RUNNING: race') as Error & { code?: string };
+      err.code = 'SESSION_RUNNING';
+      const h = setupSession(async () => ({ accepted: true }));
+      h.send.mockRejectedValueOnce(err);
+      const onTurnComplete = vi.fn();
+      await runDefaultTurn(onTurnComplete);
+      await flushMicrotasks();
+      expect(h.send).toHaveBeenCalledTimes(1);
+      expect(beginOutboundTurn).toHaveBeenCalledTimes(1);
+      expect(endOutboundTurn).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(600);
+      expect(h.send).toHaveBeenCalledTimes(2);
+      // 重试派发没有再向渠道领取第二个令牌
+      expect(beginOutboundTurn).toHaveBeenCalledTimes(1);
+      expect(endOutboundTurn).not.toHaveBeenCalled();
+
+      h.emit({ type: 'text', data: { text: 'answer', isFinal: true } });
+      await flushMicrotasks();
+      expect(mocks.feishuIm.startStreamingText).toHaveBeenCalledWith(
+        'ou_user',
+        undefined,
+        expect.objectContaining({ turn: 'turn-token-1' }),
+      );
+      h.emit({ type: 'done', data: {} });
+      await vi.runOnlyPendingTimersAsync();
+      expect(onTurnComplete).toHaveBeenCalledTimes(1);
+      expect(endOutboundTurn).toHaveBeenCalledTimes(1);
+      expect(endOutboundTurn).toHaveBeenCalledWith('turn-token-1');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('渠道不支持 turn 归属时不传令牌, 保持旧行为', async () => {
+    delete turnIm.beginOutboundTurn;
+    delete turnIm.endOutboundTurn;
+    const h = setupSession(async () => ({ accepted: true }));
+    await runDefaultTurn();
+    h.emit({ type: 'text', data: { text: 'answer', isFinal: true } });
+    await flushMicrotasks();
+    const opts = mocks.feishuIm.startStreamingText.mock.calls[0]?.[2] as Record<string, unknown>;
+    expect(opts).toBeDefined();
+    expect('turn' in opts).toBe(false);
+    h.emit({ type: 'done', data: {} });
+  });
+});
+
 describe('初始流式输出面创建失败的收口降级(#2164)', () => {
   it('settles an invalidated error without claiming the next identity opener and drains queued work', async () => {
     const start = deferred<void>();
@@ -6597,7 +6739,12 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
     // Even with interruptedTurnsResume=false, zero-output + in-turn overload retry must immediately
     // switch cross-engine (codex -> acp) BEFORE acquiring the send lock, survive session:closed during
     // switch, rebuild the acp session from DB, replay with replay handoff, and not duplicate user rows.
-    it('switches Smart Routing cross-engine immediately at 0ms for single-account zero-output overload even when interruptedTurnsResume=false', async () => {
+    // #14864 (unit): exercise the channel terminal event and replay, including the original overload contract.
+    it.each([
+      ['overload', { message: 'Selected model is at capacity. Please try a different model.', reason: 'upstream-overload' }],
+      ['usage-limit', { sdkError: 'rate_limit', message: "You've hit your 5-hour limit · resets tomorrow" }],
+      ['usage-limit', { sdkError: 'rate_limit', message: 'Rate limit exceeded', usageResetAt: 1900000000000 }],
+    ] as const)('recovers after %s without duplicating the original input', async (cause, error) => {
       mocks.interruptedTurnsResume.mockReturnValue(false);
       const handle = {
         messageId: 'stream-smart-routing-zero',
@@ -6697,19 +6844,20 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       expect(mocks.startSessionRuntimeFallbackTurn).toHaveBeenCalledWith(SESSION_ID);
 
       // 底层引擎先发非终态过载重试通知，再发终态 upstream-overload（零产出）。
+      if (cause === 'overload') {
+        codexHarness.emit({
+          type: 'error',
+          data: {
+            message: 'Selected model is at capacity. (auto-retry 1/4)',
+            isTerminal: false,
+            willRetry: true,
+          },
+        });
+      }
       codexHarness.emit({
         type: 'error',
         data: {
-          message: 'Selected model is at capacity. (auto-retry 1/4)',
-          isTerminal: false,
-          willRetry: true,
-        },
-      });
-      codexHarness.emit({
-        type: 'error',
-        data: {
-          message: 'Selected model is at capacity. Please try a different model.',
-          reason: 'upstream-overload',
+          ...error,
           isTerminal: true,
         },
       });
@@ -6721,6 +6869,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
         SESSION_ID,
         expect.objectContaining({
           hasImages: false,
+          ...(cause === 'usage-limit' ? { fallbackReason: cause, accountUnavailable: true } : {}),
           retryClientId: 'orig-im-client-id',
         }),
       );
@@ -6740,7 +6889,9 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       expect(mocks.startSessionRuntimeFallbackTurn).toHaveBeenCalledTimes(1);
       expect(
         handle.replace.mock.calls.some(([body]) =>
-          String(body).includes('gpt-6.2-astra · OpenAI-Codex 的服务繁忙，已换到 claude-opus-5-5 · Claude 继续'),
+          String(body).includes(cause === 'overload'
+            ? 'gpt-6.2-astra · OpenAI-Codex 的服务繁忙，已换到 claude-opus-5-5 · Claude 继续'
+            : 'gpt-6.2-astra · OpenAI-Codex 已达到用量上限，已换到 claude-opus-5-5 · Claude 继续'),
         ),
       ).toBe(true);
 
@@ -6750,6 +6901,14 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       await vi.waitFor(() => expect(onTurnComplete).toHaveBeenCalledTimes(1));
       expect(handle.finalize).toHaveBeenCalledTimes(1);
       expect(String(handle.finalize.mock.calls[0][0])).toContain('Claude 已接手完成。');
+      // A follow-up in the same Feishu topic reaches the replacement session once.
+      await localRunner.runAgentTurn({
+        botContextId: BOT_ID, userId: USER_ID, text: '继续', attachments: [], userMessageId: 'msg-im-smart-2',
+      });
+      expect(sentToCodex).toHaveLength(1);
+      expect(sentToAcp).toHaveLength(2);
+      expect(String((sentToAcp[1] as { content: unknown }).content)).toContain('继续');
+      acpHarness.emit({ type: 'done', data: {} });
       await localRunner.disposeAllSessions();
     });
 
@@ -6859,7 +7018,13 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       }
     });
 
-    it('settles terminally with error when Smart Routing candidates are exhausted', async () => {
+    it.each([
+      ['Selected model is at capacity.', true, 1],
+      ["You've hit your weekly limit", true, 1],
+      ["You've hit your 5-hour limit", false, 0],
+      ['Too many requests', false, 0],
+      ['Unknown terminal error', false, 0],
+    ] as const)('settles %s once when autoSwitch=%s and the group has no candidate', async (message, autoSwitch, switches) => {
       const handle = {
         messageId: 'stream-smart-routing-exhausted',
         append: vi.fn(),
@@ -6873,7 +7038,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       const tryModelGroupOverloadFallback = vi.fn(async () => ({ outcome: 'exhausted' as const }));
       const localRunner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards, {
         canSwitchAccount: vi.fn(async () => false),
-        canUseModelGroupOverloadFallback: vi.fn(async () => true),
+        canUseModelGroupOverloadFallback: vi.fn(async () => autoSwitch),
         tryModelGroupOverloadFallback,
       });
       const onTurnComplete = vi.fn();
@@ -6892,10 +7057,10 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       });
       harness.emit({
         type: 'error',
-        data: { message: 'Selected model is at capacity.', reason: 'upstream-overload', isTerminal: true },
+        data: { message, isTerminal: true },
       });
       await vi.waitFor(() => expect(onTurnComplete).toHaveBeenCalledTimes(1));
-      expect(tryModelGroupOverloadFallback).toHaveBeenCalledTimes(1);
+      expect(tryModelGroupOverloadFallback).toHaveBeenCalledTimes(switches);
       expect(harness.send).toHaveBeenCalledTimes(1);
       await localRunner.disposeAllSessions();
     });
@@ -7265,6 +7430,137 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       thirdHarness.emit({ type: 'done', data: {} });
       await vi.waitFor(() => expect(onTurnComplete).toHaveBeenCalledTimes(1));
       await localRunner.disposeAllSessions();
+    });
+
+    // 依据：P1-2 / P1-3 审查回归：个人 IM 在仅接 canSwitchAccount（无智能路由/伙伴回落）时，
+    // 须放行非过载账号限额进入重试、先持 send 锁（skipPrepareUnhealthySession: true）再调一次
+    // prepareUnhealthySession(id, retryOption)，且切号返回 false 时不得在原耗尽账号上重发。
+    // 最小失败输入与 tier：unit，Third-party quota reached + canSwitchAccount=true + prepareUnhealthy true/false。
+    it('switches sibling account inside send lock on non-overload quota limit and aborts when switch returns false', async () => {
+      vi.useFakeTimers();
+      try {
+        const quotaError = {
+          message: 'ACP session/prompt failed (-32603): Third-party quota reached. Resets in 4h7m52s.',
+          reason: 'acp-request-failed',
+          isTerminal: true,
+        };
+        const sentMessages: unknown[] = [];
+        const callOrder: string[] = [];
+        const firstHarness = createSessionHarness(async (msg) => {
+          sentMessages.push(msg);
+          return { accepted: true };
+        }, SESSION_ID);
+        const secondHarness = createSessionHarness(async (msg) => {
+          sentMessages.push(msg);
+          return { accepted: true };
+        }, SESSION_ID);
+        let activeSession = firstHarness.session;
+        mocks.getMaker.mockReturnValue({
+          getSession: vi.fn(() => activeSession),
+          createSession: vi.fn(async () => activeSession),
+          recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
+          on: vi.fn((listener: (event: MakerEvent) => void) => {
+            makerEventListeners.push(listener);
+            return () => {
+              makerEventListeners = makerEventListeners.filter((c) => c !== listener);
+            };
+          }),
+        });
+        mocks.desktopSessionRows.mockResolvedValue([{
+          id: SESSION_ID,
+          status: 'active',
+          agentKind: 'acp',
+          workingDir: '/tmp/workspace',
+          model: 'claude-opus-5-5',
+          effort: 'high',
+          permissionMode: 'default',
+          fastMode: false,
+          providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+          agentDeviceId: null,
+          sdkSessionId: null,
+        }]);
+
+        const acquirePendingAgentSwitch = vi.fn(async (_id: string, opts?: object) => {
+          callOrder.push(`lock:${JSON.stringify(opts ?? {})}`);
+          return () => { callOrder.push('unlock'); };
+        });
+        const prepareUnhealthySession = vi.fn(async (_id: string, retry?: { userClientId: string; onHandoff(full: string, forRetry: string): void }) => {
+          callOrder.push(retry ? `prepare:${retry.userClientId}` : 'prepare:initial');
+          if (!retry) return false;
+          // 模拟切号期间关闭旧 session（非 runtime-refresh 关闭原因同样须受 expectedSessionCloses 保护）。
+          activeSession = secondHarness.session;
+          for (const listener of [...makerEventListeners]) {
+            listener({ type: 'session:closed', sessionId: SESSION_ID, session: firstHarness.session, reason: 'agent-switch' } as MakerEvent);
+          }
+          retry.onHandoff('FULL-HANDOFF', 'DEDUP-HANDOFF');
+          return true;
+        });
+
+        // 仅注入 canSwitchAccount（不注入 canUseModelGroupOverloadFallback / canUseBotRuntimeFallback）。
+        const localRunner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards, {
+          canSwitchAccount: vi.fn(async () => true),
+          acquirePendingAgentSwitch,
+          prepareUnhealthySession,
+        });
+        const onTurnComplete = vi.fn();
+        await localRunner.runAgentTurn({
+          botContextId: BOT_ID,
+          userId: USER_ID,
+          text: '帮我查日志',
+          attachments: [],
+          userMessageId: 'msg-acp-im-1',
+          prePersistedUserMessage: { sessionId: SESSION_ID, clientId: 'client-im-1' },
+          onTurnComplete,
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        callOrder.length = 0;
+
+        firstHarness.emit({ type: 'error', data: quotaError });
+        await vi.advanceTimersByTimeAsync(1_600);
+
+        expect(acquirePendingAgentSwitch).toHaveBeenLastCalledWith(SESSION_ID, {
+          channelOwned: false,
+          skipPrepareUnhealthySession: true,
+        });
+        expect(callOrder.slice(0, 2)).toEqual([
+          'lock:{"channelOwned":false,"skipPrepareUnhealthySession":true}',
+          'prepare:client-im-1',
+        ]);
+        expect(sentMessages).toHaveLength(2);
+        const retryWire = String((sentMessages[1] as { content: unknown }).content);
+        expect(retryWire).toContain('DEDUP-HANDOFF');
+        expect(retryWire).not.toContain('FULL-HANDOFF');
+        expect(retryWire).toContain('帮我查日志');
+
+        secondHarness.emit({ type: 'text', data: { text: '切号成功。', isFinal: true } });
+        secondHarness.emit({ type: 'done', data: {} });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(onTurnComplete).toHaveBeenCalledTimes(1);
+
+        // Case 2: prepareUnhealthySession 返回 false 时直接以终态错误收口，不得再次 send。
+        sentMessages.length = 0;
+        prepareUnhealthySession.mockResolvedValue(false);
+        const onTurnComplete2 = vi.fn();
+        await localRunner.runAgentTurn({
+          botContextId: BOT_ID,
+          userId: USER_ID,
+          text: '切号失败时别重发',
+          attachments: [],
+          userMessageId: 'msg-acp-im-2',
+          prePersistedUserMessage: { sessionId: SESSION_ID, clientId: 'client-im-2' },
+          onTurnComplete: onTurnComplete2,
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        secondHarness.emit({ type: 'error', data: quotaError });
+        await vi.advanceTimersByTimeAsync(1_600);
+
+        expect(sentMessages).toHaveLength(1);
+        expect(onTurnComplete2).toHaveBeenCalledTimes(1);
+        await localRunner.disposeAllSessions();
+      } finally {
+        mocks.desktopSessionRows.mockResolvedValue([]);
+        vi.useRealTimers();
+      }
     });
   });
 });

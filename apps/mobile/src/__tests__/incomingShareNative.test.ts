@@ -259,3 +259,11 @@ it('returns only valid file:// share container URIs from the native module', () 
   native.getShareContainerUri.mockImplementationOnce(() => { throw new Error('unavailable'); });
   expect(getShareContainerUri()).toBeNull();
 });
+
+it('rejects acknowledgement or discard of a non-empty array with no captured native snapshot', () => {
+  const uncaptured = [{ shareType: 'text' as const, value: 'not read from native' }];
+  expect(() => clearSharedPayloads(uncaptured)).toThrow('INCOMING_SHARE_ACK_FAILED');
+  expect(() => discardSharedPayloads(uncaptured)).toThrow('INCOMING_SHARE_ACK_FAILED');
+  expect(native.clearSnapshot).not.toHaveBeenCalled();
+  expect(native.discardSnapshot).not.toHaveBeenCalled();
+});

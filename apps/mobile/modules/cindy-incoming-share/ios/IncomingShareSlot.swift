@@ -57,22 +57,37 @@ enum IncomingShareSlot {
     }
   }
 
-  static func withLock<T>(at url: URL, wait: Bool = true, _ operation: () throws -> T) throws -> T {
+  static func withLock<T>(at url: URL, wait: Bool = true, retryTimeoutMs: Int = 0, _ operation: () throws -> T) throws -> T {
     let fd = open(url.path, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
     guard fd >= 0 else { throw POSIXError(.EIO) }
     defer { close(fd) }
-    // Synchronous JS callers must never wait for the extension process.
-    guard flock(fd, wait ? LOCK_EX : LOCK_EX | LOCK_NB) == 0 else {
-      throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+    // Synchronous JS callers must never block indefinitely behind the extension process,
+    // but an explicit short retry window absorbs brief contention with background reads.
+    if wait {
+      guard flock(fd, LOCK_EX) == 0 else {
+        throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+      }
+    } else {
+      let deadline = retryTimeoutMs > 0
+        ? DispatchTime.now().uptimeNanoseconds + UInt64(retryTimeoutMs) * 1_000_000
+        : 0
+      while flock(fd, LOCK_EX | LOCK_NB) != 0 {
+        let code = errno
+        if (code == EWOULDBLOCK || code == EAGAIN) && deadline > 0 && DispatchTime.now().uptimeNanoseconds < deadline {
+          usleep(5_000)
+          continue
+        }
+        throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+      }
     }
     defer { flock(fd, LOCK_UN) }
     return try operation()
   }
 
-  static func withDefaults<T>(group: String, wait: Bool = true, _ operation: (UserDefaults) throws -> T) throws -> T {
+  static func withDefaults<T>(group: String, wait: Bool = true, retryTimeoutMs: Int = 0, _ operation: (UserDefaults) throws -> T) throws -> T {
     guard let root = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group),
           let defaults = UserDefaults(suiteName: group) else { throw POSIXError(.ENOENT) }
-    return try withLock(at: root.appendingPathComponent(".cindy-incoming-share.lock"), wait: wait) {
+    return try withLock(at: root.appendingPathComponent(".cindy-incoming-share.lock"), wait: wait, retryTimeoutMs: retryTimeoutMs) {
       // Refresh the process cache while holding the same lock as the writer.
       guard defaults.synchronize() else { throw POSIXError(.EIO) }
       return try operation(defaults)

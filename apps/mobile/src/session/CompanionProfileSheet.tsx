@@ -80,6 +80,7 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
   const pendingTask = useRef<string | null>(null);
   const pendingDeleted = useRef<string | null>(null);
   const pendingWallpaper = useRef<{ key: string; name: string } | null>(null);
+  const pendingGlobalVoice = useRef<string | null>(null);
   const wallpaperKey =
     resource?.ref.kind === 'bot'
       ? companionWallpaperKey(resource.ref.id, deviceId, props.isCloudCompanion)
@@ -408,7 +409,21 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
       botName={name}
       online={online}
       onClose={() => setModelStage('closing-voice')}
-      onClosed={() => setModelStage('profile')}
+      onOpenGlobalVoiceSettings={() => {
+        pendingGlobalVoice.current = deviceId;
+        setModelStage('closing-voice');
+      }}
+      onClosed={() => {
+        const targetDeviceId = pendingGlobalVoice.current;
+        pendingGlobalVoice.current = null;
+        if (targetDeviceId) {
+          onClose();
+          props.onClosed?.();
+          router.push({ pathname: '/settings/voice', params: { deviceId: targetDeviceId } });
+          return;
+        }
+        setModelStage('profile');
+      }}
     />
   ) : null;
   const openArtifactTask = (taskId: string) => { pendingTask.current = taskId; onClose(); };
