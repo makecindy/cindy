@@ -2154,6 +2154,49 @@ it('shows per-minute cost hints for Cindy Realtime and Realtime Pro in global vo
   expect(screen.queryByText('bots.voiceMode.realtime.estimatedPerMinute: $0.06–$0.15')).toBeNull();
 });
 
+// Unit: verify both the visible label and the saved option key for two
+// colon-qualified variants, using the actual global settings component.
+it.each([
+  { guideState: 'with a guide', hasGuide: true, voice: 'oak' },
+  { guideState: 'without a guide', hasGuide: false, voice: '' },
+])('shows and saves distinct colon-qualified models $guideState', async ({ hasGuide, voice }) => {
+  const base = { providerId: 'xd', providerName: 'Cindy AI', protocol: 'openai-realtime' as const, protocolLocked: true };
+  const realtimeVoice = {
+    voices: [{ id: 'oak', name: 'Oak' }], defaultVoiceId: 'oak',
+    tools: { supported: true }, inputTranscription: { supported: false },
+  };
+  const first = { ...base, id: 'example/realtime:one', name: 'Voice One', realtimeVoice: hasGuide ? realtimeVoice : undefined };
+  const second = { ...base, id: 'example/realtime:two', name: 'Voice Two', realtimeVoice };
+  const api = window.electronAPI.voiceConversation;
+  let pref = {
+    mode: 'realtime' as const, modeCustomized: false, realtimeSelection: {
+      mode: 'realtime' as const, providerId: 'xd', modelId: second.id, protocol: base.protocol, voice: '',
+    }, speechSelection: null, sentencePlayback: true, sentencePlaybackCustomized: false,
+    openingGreeting: true, openingGreetingCustomized: false, customized: true,
+  };
+  Object.assign(api, {
+    realtimeModels: vi.fn(async () => [first, second]),
+    globalPreference: vi.fn(async () => pref),
+    setGlobalMode: vi.fn(async () => pref),
+    setGlobalRealtimePreference: vi.fn(async (selection: typeof pref.realtimeSelection) => {
+      pref = { ...pref, realtimeSelection: selection };
+      return pref;
+    }),
+  });
+  const view = render(<MemoryRouter><VoiceConversationGlobalSettingsCard /></MemoryRouter>);
+  const picker = await screen.findByRole<HTMLSelectElement>('combobox', { name: 'settings.voiceInput.conversation.realtimeModel.label' });
+  await waitFor(() => expect(picker.disabled).toBe(false));
+  expect(picker.selectedOptions[0]?.text).toBe('Voice Two · Cindy AI');
+  fireEvent.change(picker, { target: { value: voiceModelKey(first) } });
+  await waitFor(() => expect(api.setGlobalRealtimePreference).toHaveBeenCalledWith(
+    expect.objectContaining({ modelId: first.id, voice })));
+  view.unmount();
+  render(<MemoryRouter><VoiceConversationGlobalSettingsCard /></MemoryRouter>);
+  await waitFor(() => expect(screen.getByRole<HTMLSelectElement>('combobox', {
+    name: 'settings.voiceInput.conversation.realtimeModel.label',
+  }).selectedOptions[0]?.text).toBe('Voice One · Cindy AI'));
+});
+
 it('edits a manual realtime voice directly from the inherited companion choice', async () => {
   const model = {
     id: 'custom-realtime', name: 'Custom Realtime', providerId: 'byok', providerName: 'BYOK',

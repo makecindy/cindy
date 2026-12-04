@@ -464,7 +464,8 @@ export function VoiceConversationGlobalSettingsCard() {
                   voice: model.providerId === 'xd' ? model.realtimeVoice?.defaultVoiceId ?? ''
                     : (model.systemVoices ?? realtimeSystemVoices(protocol, model.id))[0]?.id ?? '',
                 };
-                if (model.protocol && next.voice) handleRealtimeSave(next);
+                // A Gateway model without a guide uses the server's default voice.
+                if (model.protocol && (model.providerId === 'xd' || next.voice)) handleRealtimeSave(next);
                 else setRtDraft(next);
               }}
             />

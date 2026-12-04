@@ -8,6 +8,7 @@ import {
   updateCompanionVoiceOverride,
   updateCompanionVoicePreference,
   updateGlobalOpeningGreeting,
+  updateGlobalRealtimePreference,
   updateGlobalVoiceMode,
   updateRealtimeVoicePreference,
   updateSentencePlaybackPreference,
@@ -429,4 +430,37 @@ it('falls back to speech when the directory withdraws a saved Gateway model', ()
   expect(resolveEffectiveVoiceCallConfig({ settings, realtimeModels: [], speechModels: [] }))
     .toMatchObject({ mode: 'speech', realtimeSelection: null, modeAutoFallback: true });
   expect(settings.defaultRealtimeSelection?.modelId).toBe('cindy/realtime');
+});
+
+// Unit: round-trip the persisted global route and companion key without
+// conflating two variants of the same model prefix.
+it('preserves colon-qualified global selections and companion overrides after reload', () => {
+  const modelId = 'example/realtime:two';
+  const selection = { mode: 'realtime', providerId: 'xd', modelId, protocol: 'openai-realtime', voice: 'elm', speed: 1.4 } as const;
+  const override = { realtimeVoice: 'oak', realtimeProtocol: selection.protocol, realtimeModelKey: voiceModelKey(selection) };
+  let settings = normalizeVoiceInputSettings({});
+  settings = normalizeVoiceInputSettings({ ...settings, ...updateGlobalRealtimePreference(settings, selection) });
+  settings = normalizeVoiceInputSettings(JSON.parse(JSON.stringify({
+    ...settings, ...updateCompanionVoiceOverride(settings, 'buddy', override),
+  })));
+  expect(globalVoicePreference(settings).realtimeSelection).toEqual(selection);
+  expect(companionVoicePreference(settings, 'buddy').companionOverride).toEqual(override);
+  const voices = [{ id: 'elm', name: 'Elm' }, { id: 'oak', name: 'Oak' }];
+  const model: RealtimeVoiceModel = {
+    id: modelId, name: 'Variant two', providerId: 'xd', providerName: 'Cindy AI', protocol: selection.protocol, protocolLocked: true,
+    systemVoices: voices,
+    realtimeVoice: {
+      voices,
+      defaultVoiceId: 'elm', speed: { min: 0.5, max: 2, default: 1 },
+      tools: { supported: true }, inputTranscription: { supported: false },
+    },
+  };
+  const config = { settings, realtimeModels: [{ ...model, id: 'example/realtime:one' }, model], speechModels: [] };
+  expect(resolveEffectiveVoiceCallConfig(config).selection).toEqual(selection);
+  expect(resolveEffectiveVoiceCallConfig({
+    ...config,
+    settings: normalizeVoiceInputSettings({}),
+  }).selection).toMatchObject({ modelId: 'example/realtime:one' });
+  expect(resolveEffectiveVoiceCallConfig({ ...config, botId: 'buddy' }).selection)
+    .toEqual({ ...selection, voice: 'oak' });
 });

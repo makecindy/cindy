@@ -3,6 +3,8 @@ import {
   REMOTE_CINDY_REALTIME_MODEL_ID,
   REMOTE_CINDY_REALTIME_PRO_MODEL_ID,
   type RemoteVoiceCallModelOption,
+  parseRemoteVoiceCallRequest,
+  voiceModelKey,
 } from '@cindy/device-link';
 import {
   buildSelectionForModel,
@@ -323,4 +325,25 @@ it('parses append-only openingGreeting and playInteractionSound flags cleanly an
   expect(olderHost?.openingGreeting).toBeUndefined();
   expect(olderHost?.openingGreetingCustomized).toBeUndefined();
   expect(olderHost?.playInteractionSound).toBeUndefined();
+});
+
+// Unit: the same full ID must survive a mobile settings response and both
+// global/companion writes; an adjacent variant must not become selected.
+it('matches colon-qualified models in mobile settings and sends their complete Device Link identities', () => {
+  const first = { ...cindyStandard, id: 'example/realtime:one', name: 'Voice One' };
+  const second = { ...cindyStandard, id: 'example/realtime:two', name: 'Voice Two' };
+  const selection = { ...buildSelectionForModel(second, null), speed: 1.4 };
+  const override = { realtimeVoice: selection.voice, realtimeProtocol: selection.protocol, realtimeModelKey: voiceModelKey(selection) };
+  const settings = parseRemoteVoiceSettingsResult(JSON.parse(JSON.stringify({
+    models: [first, second], resolvedDefault: buildSelectionForModel(first, null),
+    globalRealtimeSelection: selection, companionOverride: override,
+  })));
+  expect(visibleRemoteVoiceModels(settings?.models ?? [], selection, null)).toEqual([first, second]);
+  expect(findRemoteVoiceModel(settings?.models ?? [], settings?.globalRealtimeSelection ?? null)).toEqual(second);
+  expect(settings?.resolvedDefault?.modelId).toBe(first.id);
+  const global = { op: 'set-settings', scope: 'global', realtimeSelection: settings?.globalRealtimeSelection };
+  const companion = { op: 'set-settings', botId: 'buddy', override: settings?.companionOverride };
+  expect(parseRemoteVoiceCallRequest(global)).toEqual({ ...global, realtimeSelection: selection });
+  expect(parseRemoteVoiceCallRequest(companion)).toEqual({ ...companion, override });
+  expect(JSON.parse(override.realtimeModelKey)).toEqual(['xd', '', second.id]);
 });

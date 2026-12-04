@@ -1,4 +1,6 @@
 import { expect, it, vi } from 'vitest';
+import { parseModelsSyncPayload } from '../../model-access/modelsSyncRefresh.js';
+import { createRealtimeVoiceGuides } from '../../model-access/realtimeVoiceGuides.js';
 import {
   BUNDLED_CATALOG,
   buildUserProvider,
@@ -409,6 +411,47 @@ it('admits a new Gateway model ID without a client update and excludes ineligibl
     expect(() => resolveRealtimeConnection(deps, {
       providerId: 'xd', modelId, protocol: 'openai-realtime',
     })).toThrow('realtime_model_unavailable');
+  }
+});
+
+// Unit: the V5 catalog, single-guide fetch and dial resolver must keep the
+// full ID. Two variants of the same prefix expose truncation or double escaping.
+it('keeps distinct colon-qualified routes through V5, guide reads and WebSocket URLs', async () => {
+  const ids = ['example/realtime:one', 'example/realtime:two'];
+  const parsed = parseModelsSyncPayload({
+    schemaVersion: 5,
+    accountTier: 'paid',
+    models: ids.map(id => ({ ...gatewayRow(id), agents: [], currency: 'USD' })),
+  });
+  if (!parsed.ok) throw new Error(parsed.error);
+  const { deps } = gatewayRealtimeFixture([]);
+  deps.gatewayModels = parsed.models;
+  const fetchGuide = vi.fn(async (path: string) => {
+    const modelId = new URL(path, 'https://example.test').searchParams.get('modelId');
+    return { modelId, guide: {
+      schemaVersion: 1, kind: 'realtime_voice',
+      realtimeVoice: {
+        voices: [{ id: modelId === ids[0] ? 'oak' : 'elm', name: 'Example voice' }],
+        defaultVoiceId: modelId === ids[0] ? 'oak' : 'elm',
+        tools: { supported: true }, inputTranscription: { supported: false },
+      },
+    } };
+  });
+  const guides = createRealtimeVoiceGuides(() => ({ owner: 'test-owner', catalog: parsed.models }), fetchGuide);
+  deps.realtimeGuide = guides.peek;
+  await Promise.all(ids.map(id => guides.load(id)));
+
+  const paths = ['example%2Frealtime%3Aone', 'example%2Frealtime%3Atwo'];
+  expect(fetchGuide.mock.calls.map(([path]) => path)).toEqual(paths.map(path =>
+    `/api/model-access/invocation-guide?modelId=${path}`));
+  const models = realtimeModels(deps);
+  expect(models.map(model => [model.id, model.realtimeVoice?.defaultVoiceId])).toEqual([
+    [ids[0], 'oak'], [ids[1], 'elm'],
+  ]);
+  for (const [index, modelId] of ids.entries()) {
+    const { url } = resolveRealtimeConnection(deps, { providerId: 'xd', modelId, protocol: 'openai-realtime' });
+    expect(url).toBe(`wss://gateway.test/v1/realtime?model=${paths[index]}`);
+    expect(new URL(url).searchParams.get('model')).toBe(modelId);
   }
 });
 
