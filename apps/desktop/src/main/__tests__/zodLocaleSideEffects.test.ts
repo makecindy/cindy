@@ -101,35 +101,28 @@ describe('zodLocaleSideEffectsPlugin', () => {
     }
   });
 
-  it('only sets moduleSideEffects on non-external Zod default-locale entry files', async () => {
+  it('marks only Zod default-locale entry files as having side effects', () => {
     const plugin = zodLocaleSideEffectsPlugin();
-    const resolveId = plugin.resolveId as (
-      this: { resolve: (s: string, i?: string, o?: unknown) => Promise<{ id: string; external?: boolean } | null> },
-      source: string,
-      importer?: string,
-      options?: unknown,
-    ) => Promise<{ id: string; moduleSideEffects?: boolean } | null>;
+    const transform = plugin.transform as (
+      code: string,
+      id: string,
+    ) => { code: string; moduleSideEffects?: boolean } | null;
 
-    const matched = await resolveId.call(
-      { resolve: async () => ({ id: '/repo/node_modules/zod/v4/classic/external.js' }) },
-      './v4/classic/external.js',
-    );
-    expect(matched).toEqual({
-      id: '/repo/node_modules/zod/v4/classic/external.js',
+    expect(transform('', '/repo/node_modules/zod/v4/classic/external.js')).toMatchObject({
       moduleSideEffects: true,
     });
+    expect(transform('', '/repo/node_modules/zod/index.js')).toMatchObject({
+      moduleSideEffects: true,
+    });
+    expect(transform('', 'C:\\repo\\node_modules\\zod\\v4\\classic\\index.js')).toMatchObject({
+      moduleSideEffects: true,
+    });
+    expect(transform('', '/repo/node_modules/zod/v4/locales/zh-CN.js')).toBeNull();
+    expect(transform('', '/repo/src/app.ts')).toBeNull();
+  });
 
-    const externalMatch = await resolveId.call(
-      { resolve: async () => ({ id: '/repo/node_modules/zod/index.js', external: true }) },
-      'zod',
-    );
-    expect(externalMatch).toBeNull();
-
-    const unrelated = await resolveId.call(
-      { resolve: async () => ({ id: '/repo/node_modules/zod/v4/locales/zh-CN.js' }) },
-      'zod/v4/locales/zh-CN.js',
-    );
-    expect(unrelated).toBeNull();
+  it('leaves module resolution untouched so unrelated imports resolve only once', () => {
+    expect(zodLocaleSideEffectsPlugin().resolveId).toBeUndefined();
   });
 
   it.each(['vite.main.config.ts', 'vite.preload.config.ts', 'vite.renderer.config.ts'])(
@@ -141,9 +134,7 @@ describe('zodLocaleSideEffectsPlugin', () => {
         DESKTOP_ROOT,
       );
       expect(loaded).not.toBeNull();
-      expect(flattenPluginNames(loaded?.config.plugins)).toContain(
-        'cindy-zod-locale-side-effects',
-      );
+      expect(flattenPluginNames(loaded?.config.plugins)).toContain('cindy-zod-locale-side-effects');
     },
   );
 });

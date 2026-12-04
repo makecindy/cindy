@@ -21,17 +21,18 @@ function isZodDefaultLocaleEntry(id: string): boolean {
  * side effects, Rollup skips evaluating `external.js` whenever callers only use
  * re-exported schema builders, collapsing every validation issue message to
  * `"Invalid input"`.
+ *
+ * Rollup honours `moduleSideEffects` from a `transform` result, so every module is
+ * inspected by its already-known id instead of resolving each import first. That
+ * keeps the plugin off the module-resolution path of the whole graph.
  */
 export function zodLocaleSideEffectsPlugin(): Plugin {
   return {
     name: 'cindy-zod-locale-side-effects',
     enforce: 'pre',
-    async resolveId(source, importer, options) {
-      const resolved = await this.resolve(source, importer, { ...options, skipSelf: true });
-      if (resolved && !resolved.external && isZodDefaultLocaleEntry(resolved.id)) {
-        return { ...resolved, moduleSideEffects: true };
-      }
-      return null;
+    transform(code, id) {
+      if (!isZodDefaultLocaleEntry(id)) return null;
+      return { code, map: null, moduleSideEffects: true };
     },
   };
 }
