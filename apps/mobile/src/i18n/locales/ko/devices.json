@@ -54,6 +54,36 @@
       "lastSeen": "최근 접속",
       "deviceId": "기기 ID"
     },
+    "platform": {
+      "macos": "macOS",
+      "linux": "Linux",
+      "windows": "Windows",
+      "cloud": "클라우드 컴퓨터",
+      "unknown": "컴퓨터"
+    },
+    "connection": {
+      "direct": "E2EE 직접 연결",
+      "relay": "E2EE 릴레이",
+      "deviceLink": "Device Link",
+      "offline": "오프라인",
+      "pending": "경로 미확인"
+    },
+    "signal": {
+      "excellent": "매우 좋음",
+      "good": "좋음",
+      "fair": "보통",
+      "slow": "느림",
+      "unavailable": "지연 시간 미측정",
+      "rttUnavailable": "—",
+      "rtt": "{{value}} ms"
+    },
+    "transport": {
+      "udp": "UDP",
+      "webrtc": "WebRTC",
+      "websocket": "WebSocket",
+      "peerRelay": "상대 측 {{transport}}",
+      "turn": "WebRTC (TURN)"
+    },
     "quickActionsSection": "빠른 작업",
     "infoSection": "기기 정보",
     "manageSection": "관리",
@@ -997,7 +1027,7 @@
   "companionImport": {
     "title": "동반자 가져오기",
     "entry": "Agent에서 가져오기",
-    "description": "Hermes 또는 OpenClaw에서 가져올 내용을 선택하세요.",
+    "description": "Hermes, OpenClaw 또는 Grok Bot에서 가져올 항목을 선택하세요.",
     "empty": "이 컴퓨터에서 설치된 Agent를 찾지 못했습니다.",
     "personality": "성격과 업무 습관",
     "memory": "기억",
@@ -1061,7 +1091,12 @@
     "bots": "메시지 봇",
     "botsNote": "가져온 후 {{source}}의 이 봇들은 중지되고 동반자가 이어받습니다.",
     "sourceDisabled": "이미 사용 중지됨",
-    "botOwner": "소유자 ID {{id}}"
+    "botOwner": "소유자 ID {{id}}",
+    "grokBotExportInvalid": "유효한 Grok Bot 내보내기 데이터를 읽지 못했습니다. Bot의 전체 JSON 답변을 복사하거나 내보내기 파일(.json / .zip)을 선택하세요.",
+    "grokBotExportSecrets": "내보내기 데이터에 키 또는 토큰이 포함되어 있어 차단되었습니다. 민감한 정보를 제거한 뒤 다시 내보내세요.",
+    "grokBotReviewNote": "선택하지 않은 기억과 자동화는 바로 기록되지 않으며, 생성 후 대화에서 동반자가 맥락을 함께 검토해 정리합니다.",
+    "grokBotPausedNote": "직접 가져온 자동화는 일시 중지 상태로 생성됩니다. 여기에서 켜기 전에 Grok Bot의 기존 작업을 먼저 꺼 주세요.",
+    "loading": "설치된 Agent 확인 중…"
   },
   "glance": {
     "open": "{{name}}의 근황",

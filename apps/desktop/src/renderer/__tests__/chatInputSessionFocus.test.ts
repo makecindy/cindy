@@ -97,7 +97,7 @@ describe('ChatInput session switch focus contract', () => {
   ])('hardware ownership with focus=%s route=%s mode=%s visible=%s is %s',
     (paneFocused, ownsRoute, navigationMode, viewVisible, expected) => {
       const predicate = extractBetween(sessionViewSource,
-        'const ownsHardwareTaskActions =', 'const showComposerControlledBanner');
+        'const ownsHardwareTaskActions =', 'const isMac =');
       expect(runInNewContext(
         '(function () { ' + predicate + '; return ownsHardwareTaskActions; })()',
         { paneFocused, ownsRoute, navigationMode, viewVisible, sessionId: 'companion-chat' },
@@ -110,8 +110,9 @@ describe('ChatInput session switch focus contract', () => {
       'const ownsRoute = paneFocused && (routeOwner ?? (!sessionIdProp && !isCompactRail && !isOrcaMode));',
     );
     expect(sessionViewSource).toContain('focusOnStorageKeyChange={ownsRoute || focusComposerOnOpen}');
+    expect(sessionViewSource).toContain('keyboardShortcutsEnabled={ownsHardwareTaskActions}');
     expect(sessionViewSource).toContain(
-      'ownsHardwareComposerActions={ownsHardwareTaskActions && !voiceModeOpen}',
+      'ownsHardwareComposerActions={ownsHardwareTaskActions}',
     );
     expect(chatInputSource).toContain('workLouderVoiceGestureRef.current?.cancelHeldPress();');
     expect(sessionViewSource).toContain(
@@ -237,9 +238,7 @@ describe('ChatInput session switch focus contract', () => {
     expect(chatInputSource).toContain('findGhostByCommand(eligibleGhosts, ghostCommandToken.word, ghostCommandToken.namespace)');
     expect(chatInputSource).toContain('onAccepted: markRecentPluginUsage');
     expect(successfulSendBlock).toContain('markRecentPluginUsage();');
-    // 本机首条 / worktree 首条 / 远程普通首条直接发送 / 远程普通视图交接 /
-    // 本机插件引擎（普通 / 独立工作区）/ 远程插件引擎直接发送 / 远程视图交接 八处受理点。
-    expect(newMakerDraftRouteSource.match(/opts\?\.onAccepted\?\.\(\);/g)).toHaveLength(8);
+    expect(newMakerDraftRouteSource.match(/opts\?\.onAccepted\?\.\(\);/g)).toHaveLength(10);
     expect(newMakerDraftRouteSource).toContain('if (accepted) opts?.onAccepted?.();\n              else restoreEngineFirstMessageDraft();');
     expect(newMakerDraftRouteSource).toContain(
       'if (accepted) {\n                remoteProjectsStore.clearCreationPreview(remoteSessionId);\n                opts?.onAccepted?.();\n                return;\n              }',

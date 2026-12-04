@@ -27,6 +27,8 @@ import { acquireSendToSessionLock, withSendToSessionLock } from '../../maker-ipc
 import type { IpcHandler } from '../../maker-ipc/ipcHandlerRegistry.js';
 import { MAKER_INVOKE } from '../../maker-ipc/channels.js';
 import { createSharedTaskSettingGuard } from '../../maker-ipc/sharedTaskSetting.js';
+import { applyScheduledBaselineSelection } from '../../maker-ipc/scheduledBaselineSelection.js';
+import { parseScheduledModelBaseline } from '../../../shared/scheduledModelBaseline.js';
 
 // Execute the full production closures, not copied branches or source assertions.
 // Electron ingress, owner, catalog metadata and UI broadcasts are fixture inputs;
@@ -71,6 +73,8 @@ export function createCodexPickerHarness(input: {
     ...providers, ...efforts, ...routeGuard, ...control, ...axes, ...relink, ...windowGate, ...overflow,
     maker, sessions, eq, log, agentSwitchPending: pending,
     // Active local fixture: no scheduled model override or pending window budget.
+    parseScheduledModelBaseline,
+    applyScheduledBaselineSelection,
     scheduledModelScope: { restore: asyncNoop },
     updateScheduledPreference: asyncNoop,
     isUserPendingAgentSwitchIntent, restoreArchivedSessionForSend: asyncNoop,
@@ -87,6 +91,7 @@ export function createCodexPickerHarness(input: {
     throwIpcError: (code: string, message: string) => { throw new Error(`${code}: ${message}`); },
     dbToMakerAgentKind: (kind: string) => kind, getSessionDbAgentKind: () => 'codex',
     assertModelRouteUsable: asyncNoop, shouldApplyExclusiveProviderRerouteLive: () => false,
+    readUsableAgentDeviceProviders: async () => [],
     clearPendingCredentialSwitchForSession: noop, registerPendingCredentialSwitchForSession: noop,
     getPendingCredentialSwitchTarget: () => undefined, pendingCredentialSwitchHolder: null,
     wakeSessionInputAfterCredentialSwitch: noop, broadcastSessionPatched: noop,

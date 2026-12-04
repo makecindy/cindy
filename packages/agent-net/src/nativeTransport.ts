@@ -2,11 +2,11 @@ import {
   AGENT_NET_SESSION_V1, AGENT_NET_SESSION_V2, ChannelEvents, EARLY_BODY_EVENT_BYTES, MAX_EARLY_SESSION_BYTES,
   SESSION_BODY_HEADER_BYTES, SESSION_BODY_KIND,
   SESSION_LANE_KINDS, SESSION_LANE_PRIORITY, candidatePriorityRank, classifyNatMapping, formatPeerRelayDiagnosticsLog,
-  formatTransportDiagnosticsLog, isPrivateCandidateAddress, isUsableIpv6Candidate,
+  formatPeerRouteEventLog, formatTransportDiagnosticsLog, isPrivateCandidateAddress, isUsableIpv6Candidate,
   type PeerChannel, type PortMapController, type PortMappingEntry, type RosterEntry, type SessionBodyWriter, type SessionLaneName,
   type SessionWire, type Transport, type TransportDiagnostics, type TransportOptions, type RelayRoute, type PathPreference, type PeerPathMetrics, type UdpRebindReason,
 } from './types.js';
-import { PathRouter } from './pathRouter.js';
+import { PathRouter, type PathRouteEvent } from './pathRouter.js';
 import { concatBytes, decodeUtf8, fromBase64Url, keyHex, toBase64Url, utf8 } from './portableBytes.js';
 import { AGENT_NET_WEBRTC_CONTROL_MAX_BYTES, AgentNetWebRtcOverlay, type AgentNetRtcPeerPort } from './webrtcOverlay.js';
 
@@ -408,6 +408,10 @@ export class NativeTransport implements Transport {
       directRttMs: info.directRttMs,
       relayRttMs: info.relayRttMs,
     }));
+  }
+  logPeerRouteEvent(remoteId: string, event: PathRouteEvent): void {
+    if (!this.options.onLog) return;
+    this.options.onLog('info', formatPeerRouteEventLog(this.options.relayIdOf?.(remoteId) ?? remoteId, event));
   }
   private computeCandidates(): Address[] {
     const port = this.identity.udpPort;
@@ -1149,6 +1153,8 @@ class NativeChannel implements PeerChannel {
       writeControl: (line) => { this.control.push(utf8(line)); owner.wake(); },
       localRelayVia: () => owner.relayRoute()?.via ?? null,
       onRelayDiagnostics: (info) => owner.logPeerRelayDiagnostics(remoteId, info),
+      wireBytes: () => (this.state ? this.state.sent + this.state.received : null),
+      onRouteEvent: (event) => owner.logPeerRouteEvent(remoteId, event),
     }, NATIVE_REPROBE_MS) : null;
     this.router?.start();
   }
@@ -1447,6 +1453,8 @@ class NativeChannel implements PeerChannel {
       if (tag !== this.reportedPath) {
         this.reportedPath = tag;
         const current = this.path();
+        // At once rather than at the next status read: a fall back to the relay gets its quick direct reprobe (pathRouter.ts).
+        this.router?.observePath(current);
         for (const handler of this.pathHandlers) handler(current);
       }
     }
@@ -1563,29 +1571,20 @@ class NativeChannel implements PeerChannel {
     }
   }
   /** Both paths' round trips as last measured and this side's preference (types.ts `PeerPathMetrics`). */
-  pathMetrics(): PeerPathMetrics {
+  pathMetrics(mode?: 'passive'): PeerPathMetrics {
     const isLink = Boolean(this.state?.path && 'link' in this.state.path);
     const rtcRoute = isLink && this.webrtcDeviceId ? (this.owner.webrtcOverlay?.webrtcRoute(this.webrtcDeviceId) ?? null) : null;
-    const webrtcRtt = isLink && this.webrtcDeviceId ? this.owner.webrtcOverlay?.rttMs(this.webrtcDeviceId) ?? null : null;
-    const coreRtt = (this.state?.rttUs ?? 0) > 0 ? this.state!.rttUs / 1000 : null;
-    if (this.router) {
-      const base = this.router.pathMetrics();
-      if (rtcRoute === 'direct') {
-        return { ...base, directRttMs: webrtcRtt ?? coreRtt ?? base.directRttMs, directTransport: 'webrtc' };
-      }
-      if (rtcRoute === 'turn') {
-        return { ...base, peerRelayVia: 'webrtc' };
-      }
-      return base;
-    }
+    const webrtcRttMs = rtcRoute && this.webrtcDeviceId ? this.owner.webrtcOverlay?.rttMs(this.webrtcDeviceId) ?? null : null;
     const path = this.path();
-    return {
-      directRttMs: path === 'direct' ? (rtcRoute === 'direct' ? (webrtcRtt ?? coreRtt) : coreRtt) : null,
-      relayRttMs: path === 'relay' && rtcRoute !== 'turn' ? coreRtt : null,
+    const coreRtt = (this.state?.rttUs ?? 0) > 0 ? this.state!.rttUs / 1000 : null;
+    const base: PeerPathMetrics = this.router?.pathMetrics(mode) ?? {
+      directRttMs: path === 'direct' && !rtcRoute ? coreRtt : null,
+      relayRttMs: path === 'relay' && !rtcRoute ? coreRtt : null,
       preference: 'auto',
-      ...(rtcRoute === 'turn' ? { peerRelayVia: 'webrtc' as const } : {}),
-      ...(rtcRoute === 'direct' ? { directTransport: 'webrtc' as const } : {}),
     };
+    if (rtcRoute === 'direct') return { ...base, directRttMs: webrtcRttMs, directTransport: 'webrtc', webrtcRttMs };
+    if (rtcRoute === 'turn') return { ...base, peerRelayVia: 'webrtc', webrtcRttMs };
+    return base;
   }
   /** Prefer the direct or the relay path, or choose by round trip (`auto`); the peer is told and follows. */
   setPathPreference(preference: PathPreference): void {

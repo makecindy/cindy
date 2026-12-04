@@ -55,6 +55,13 @@
   },
   "authFailedTitle": "Login tidak berlaku",
   "authFailedHint": "Status login sudah kedaluwarsa. Keluar lalu masuk lagi.",
+  "avatarConnection": {
+    "label": "Koneksi komputer",
+    "connecting": "Menghubungkan",
+    "waiting": "Menunggu komputer yang tersedia",
+    "connected": "Terhubung ke komputer",
+    "offline": "Terputus"
+  },
   "replacedTitle": "Koneksi digantikan",
   "replacedHint": "Koneksi perangkat ini digantikan dari tempat lain. Menyambung ulang.",
   "tooManyConnectionsTitle": "Koneksi mencapai batas",

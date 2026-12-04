@@ -1,12 +1,12 @@
 /**
- * useRemoteConnectionV2 —— 「新版连接」开关(设置 → 远程连接)。
+ * useRemoteConnectionV2 —— 「Agent-Net」连接开关(设置 → 远程连接 / 设备状态弹窗)。
  * ---------------------------------------------------------------------------
- * 产品裁决(docs/product-rules/agent-net.md):V2 与 V1 并存,按设备切换,默认关闭,
- * 关闭时与现有 device-link 完全一致。真实宿主通过受信 IPC 保存偏好并重连传输；
- * localStorage 仅作为展示快照和无宿主 UI 预览，不再拥有传输设置的真相。
+ * 默认开启 Agent-Net（端到端加密与直连优化）；关闭后回退旧版 Device Link（向下兼容）。
+ * 真实宿主通过受信 IPC 保存偏好并重连传输；localStorage 仅作为展示快照和无宿主 UI 预览，
+ * 不再拥有传输设置的真相。
  *
  * 持久化规则(docs/dev-rules/configuration-and-overrides.md):只存 override ——
- * 打开写 'on',关闭就删 key;模块级内存值做同页即时生效,`storage` 事件跨窗口同步
+ * 关写 'off',开(默认值)就删 key;模块级内存值做同页即时生效,`storage` 事件跨窗口同步
  * (与 useStreamFadePreference 同一模式)。
  */
 
@@ -30,13 +30,13 @@ let storageSubscribed = false;
 let offHost: (() => void) | null = null;
 let hostEpoch = 0;
 
-/** 同步读;非 hook 路径用。坏数据 / 不可用一律当默认值 false。 */
+/** 同步读;非 hook 路径用。缺省或坏数据一律当默认值 true。 */
 export function getRemoteConnectionV2Enabled(): boolean {
   if (memoryValue !== null) return memoryValue;
   try {
-    return (memoryValue = localStorage.getItem(STORAGE_KEY) === 'on');
+    return (memoryValue = localStorage.getItem(STORAGE_KEY) !== 'off');
   } catch {
-    return false;
+    return true;
   }
 }
 
@@ -54,7 +54,7 @@ function onStorage(e: StorageEvent): void {
     }).catch(() => undefined);
     return;
   }
-  memoryValue = e.newValue === 'on';
+  memoryValue = e.newValue !== 'off';
   notify();
 }
 
@@ -92,8 +92,8 @@ function applyView(next: boolean, onlyEncrypted = onlyEncryptedValue): void {
   memoryValue = next;
   onlyEncryptedValue = onlyEncrypted;
   try {
-    if (next) localStorage.setItem(STORAGE_KEY, 'on');
-    else localStorage.removeItem(STORAGE_KEY); // 关 = 清除 override,不写默认值快照
+    if (!next) localStorage.setItem(STORAGE_KEY, 'off');
+    else localStorage.removeItem(STORAGE_KEY); // 开 = 默认值,清除 override,不写默认值快照
   } catch {
     // localStorage 不可用:内存值已生效,只缺跨窗口同步。
   }

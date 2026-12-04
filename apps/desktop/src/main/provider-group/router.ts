@@ -29,7 +29,7 @@ import type { ProviderGroupBinding } from './bindings.desktop.js';
 import type { ProviderGroupDirectory, ResolvedProviderGroupMember } from './directory.js';
 import { applyRouteWeightStep, fiveHourTightFor, pickRouteMember, routeMembersFull, type SchedulableMember } from './scheduler.js';
 import { createGuestSupportReader } from './sharedStatus.js';
-import { providerGroupMemberUsageState, providerGroupRebalanceTarget, PROVIDER_GROUP_USAGE_READ_TIMEOUT_MS } from './usage.js';
+import { providerGroupMemberUsageState, providerGroupRebalanceTarget, providerGroupUsageMatches, PROVIDER_GROUP_USAGE_READ_TIMEOUT_MS, type ProviderGroupUsageInvalidation } from './usage.js';
 import { coolingScope, currentCooling, PROVIDER_GROUP_COOLING_SCOPE_CAP, type ProviderGroupPersistedCooling } from './cooling.js';
 export { PROVIDER_GROUP_FAILURE_COOLDOWN_MS, type ProviderGroupPersistedCooling } from './cooling.js';
 
@@ -84,6 +84,11 @@ export interface ProviderGroupRouterDeps {
   externalRunning?(providerId: string, memberKey: string): number;
   /** 同账号控制端／受邀者尚未到执行端的预选，已包含在 externalRunning 中。 */
   externalPending?(providerId: string, memberKey: string): number;
+  /**
+   * 成员上已感知的空闲驻留负载（如尚未释放的空闲受邀者中转会话数）。
+   * 仅作 `expiring` 运行数平局时的次级排序参考，不计入 `running` 与并发上限。
+   */
+  externalResident?(providerId: string, memberKey: string): number;
   /** 冷却的落盘位置；不提供 = 只在本次运行内有效。 */
   coolingStore?: {
     read(): ProviderGroupPersistedCooling;
@@ -171,7 +176,9 @@ function coolKey(providerId: string, memberKey: string): string {
   return `${providerId}\u0000${memberKey}`;
 }
 
-export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): ProviderGroupRouter {
+export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): ProviderGroupRouter & {
+  invalidatePreviewSchedules(scope?: ProviderGroupUsageInvalidation): void;
+} {
   const guestSupportReader = deps.readCaps ? createGuestSupportReader(deps.readCaps) : null;
   const cooling = new Map<string, Record<string, number>>();
   let hasLegacyCooling = false;
@@ -374,6 +381,11 @@ export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): Provid
   }
 
   return {
+    invalidatePreviewSchedules(scope) {
+      for (const key of previewSchedules.keys()) {
+        if (providerGroupUsageMatches(key, scope)) previewSchedules.delete(key);
+      }
+    },
     async pick(input) {
       await deps.prepareGroup?.(input.providerId);
       const config = deps.readGroup(input.providerId);
@@ -426,7 +438,8 @@ export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): Provid
             ? providerGroupImageModelId(r.view, input.providerId, input.model) : input.model;
           if (!model) return;
           const options = poolReadOptions(input, r.member);
-          const factsKey = [input.providerId, r.member.key, model, options.remote, options.ownComputer, input.capability ?? ''].join('\u0000');
+          const factsKey = JSON.stringify([r.member.agentDeviceId ?? '', r.member.providerId,
+            input.providerId, r.member.key, model, options.remote, options.ownComputer, input.capability]);
           const known = previewSchedules.get(factsKey);
           if (input.preview && known && deps.now() - known.at < PROVIDER_GROUP_PREVIEW_FACTS_MS) {
             schedules.set(r.member.key, known.summary);
@@ -443,7 +456,13 @@ export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): Provid
             ]);
             if (summary) {
               schedules.set(r.member.key, summary);
-              previewSchedules.set(factsKey, { at: deps.now(), summary });
+              // Local admission can recover before a catalog notification. Remote
+              // probes retain the per-peer TTL until its catalog/account changes.
+              if (r.member.kind === 'local' && summary.accounts === 0 && !summary.full) {
+                previewSchedules.delete(factsKey);
+              } else {
+                previewSchedules.set(factsKey, { at: deps.now(), summary });
+              }
               if (previewSchedules.size > 256) for (const [entry, item] of previewSchedules) {
                 if (deps.now() - item.at >= PROVIDER_GROUP_PREVIEW_FACTS_MS) previewSchedules.delete(entry);
               }
@@ -470,6 +489,7 @@ export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): Provid
             && offersModel(r, input)
             && cooledUntil(r.member.key) === null
           : usable(r);
+        const residentLoad = deps.externalResident?.(input.providerId, r.member.key) ?? 0;
         return {
           key: r.member.key,
           // 分享的额度只代表分享者的一个账号、不按模型，只用于新任务排先后，不作为任务进行中换号的依据。
@@ -478,6 +498,7 @@ export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): Provid
               && !!quota.quota && !fiveHourTightFor({ ...quota, running: physicalRunning }))),
           paused: paused(r),
           running: physicalRunning,
+          ...(residentLoad > 0 ? { residentLoad } : {}),
           limit: accountFull ? 0 : effectiveConcurrencyLimit(r.member),
           ...(schedule?.accounts ? {
             selectionRunning: schedule.running + Math.max(pendingLocalRunning(input.providerId, r.member.key)
@@ -500,6 +521,7 @@ export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): Provid
         roundPicks: roundPicks.get(input.providerId),
         weightCounters: weightCounters.get(input.providerId),
         keepUnknownQuota: true,
+        rotateTies: true,
       });
       const key = picked.key;
       if (!key) {

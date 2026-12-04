@@ -26,9 +26,17 @@ import { ContentHeaderSlot } from '@/components/layout/ContentHeader';
 import { rightSidebarOwnsRailChromeActions as resolveRightSidebarRailChromeActionsOwner } from '@/components/layout/railChromeActions';
 import { FadeSwitcher } from '@/components/layout/FadeSwitcher';
 import { RightSidebar, type RightSidebarHandle } from '@/components/layout/RightSidebar';
-import { RightSidebarToggle } from '@/components/layout/RightSidebarToggle';
+import { RightSidebarToggleWithOrcaAttention } from '@/components/layout/RightSidebarToggleWithOrcaAttention';
 import { Sidebar } from '@/components/sidebar/Sidebar';
 import { companionChatTarget } from '@/features/bots/companionChatTarget';
+import {
+  isBotGroupSidebarSessionId,
+  topicKeyForTab,
+} from '@/features/bots/botGroupSidebarSession';
+import {
+  RightSidebarHostProvider,
+  type RightSidebarHostBridge,
+} from '@/features/right-sidebar/lib/rightSidebarHostContext';
 import { getSplitSessionIds, useSplitGroup } from '@/features/cc-agent/splitGroupStore';
 import { LayoutRoot } from '@/layout/LayoutRoot';
 import { PanelDragController } from '@/layout/PanelDragController';
@@ -47,7 +55,11 @@ import { useLegalTermsGateBlocking } from '@/components/auth/legalTermsGateState
 import { StartupRecoveryDialogs } from '@/components/log-support/StartupRecoveryDialogs';
 import { GlobalDropImportListener } from '@/components/layout/GlobalDropImportListener';
 import { SessionShareImportWizard } from '@/components/settings/SessionShareImportWizard';
-import { ControlledBanner } from '@/features/remote-device/ControlledBanner';
+import {
+  DeviceConnectionIndicator,
+  NewDeviceArrivalNotice,
+} from '@/features/remote-device/DeviceConnectionIndicator';
+import { DeviceStatusModal } from '@/features/remote-device/DeviceStatusModal';
 import { DeviceIdentityConflictNotice } from '@/features/device-link/DeviceIdentityConflict';
 import { TaskRemoteDesktopButton } from '@/features/remote-desktop/TaskRemoteDesktopButton';
 import {
@@ -466,6 +478,10 @@ export function MainLayout() {
   >(undefined);
   const rightSidebarSessionIdRef = useRef(rightSidebarSessionId);
   rightSidebarSessionIdRef.current = rightSidebarSessionId;
+  // 群聊复用 RightSidebar 的虚拟桶（bot-group:<id>），不是真实任务 UUID；任务专用入口只读 taskRightSidebarSessionId。
+  const taskRightSidebarSessionId = isBotGroupSidebarSessionId(rightSidebarSessionId)
+    ? null
+    : rightSidebarSessionId;
   const detachedHostSessionIdRef = useRef<string | null>(null);
   const isRightSidebarCollapsedRef = useRef(isRightSidebarCollapsed);
   isRightSidebarCollapsedRef.current = isRightSidebarCollapsed;
@@ -623,7 +639,10 @@ export function MainLayout() {
   const contentFeatureKey = companionChatTarget(location.pathname, location.search)
     ? 'cc-agent'
     : location.pathname.split('/')[1] || 'root';
-  const isSettingsRoute = location.pathname === '/settings' || location.pathname === '/cloud-settings';
+  const isSettingsRoute =
+    location.pathname === '/settings'
+    || location.pathname === '/cloud-settings'
+    || location.pathname === '/device-settings';
 
   // 任务浏览栈与它的快捷键监听挂在常驻壳层:设置页会整个卸载左上按钮簇
   // (下面的 `!isSettingsRoute && <ChromeActions>`)，快捷键不能跟着一起消失——
@@ -1092,8 +1111,11 @@ export function MainLayout() {
     void pullChatInvitations();
   }, [handleDeepLinkPayload, pullChatInvitations]);
 
-  // 全局截图「问 Cindy / 翻译 / 解释 / 提取文字」: 挂载时与每次唤醒时各取一次,
+  // 全局截图「问 Cindy / 添加到输入框 / 翻译 / 解释 / 提取文字」: 挂载时与每次唤醒时各取一次,
   // main 侧 take 是原子的(且只认主窗 sender), 副窗无需额外发 IPC。
+  // 「添加到输入框」按取到时的路由决定目标任务, 路由用 ref 读, 换页不重复取。
+  const composePathnameRef = useRef(location.pathname);
+  composePathnameRef.current = location.pathname;
   useEffect(() => {
     if (isSecondaryWindow()) return;
     const compose = window.electronAPI.regionScreenshotCompose;
@@ -1102,7 +1124,7 @@ export function MainLayout() {
       void compose
         .take()
         .then((request) => {
-          if (request) applyScreenshotComposeRequest(request, navigate);
+          if (request) applyScreenshotComposeRequest(request, navigate, composePathnameRef.current);
         })
         .catch(() => undefined);
     };
@@ -1255,12 +1277,14 @@ export function MainLayout() {
       }
       if (targetSessionId === currentSessionId) {
         // 前台路径:走 UI + 持久化；全局具名页没有任务时只更新本窗口折叠态。
+        // 无论 prev 是否已等于 targetCollapsed，都落盘当前会话的展开/折叠偏好，
+        // 避免切走再切回时读不到本次打开记录而退回默认折叠。
+        writeCollapsedFor(targetSessionId, targetCollapsed);
         setIsRightSidebarCollapsed((prev) => {
           if (prev === targetCollapsed) return prev;
           if (shouldAnimateSidebarVisibilityRequest(opts)) {
             rightSidebarRef.current?.requestAnimateNextChange();
           }
-          writeCollapsedFor(targetSessionId, targetCollapsed);
           return targetCollapsed;
         });
       } else if (targetSessionId) {
@@ -1327,7 +1351,7 @@ export function MainLayout() {
       detached: rsbDetached,
     });
   const {
-    onActiveTabChange: handleRightSidebarActiveTabChange,
+    onActiveTabChange: rememberRightSidebarActiveTab,
     toggleMaximize: handleMaximizeRightSidebar,
     exitMaximize: exitRightSidebarMaximize,
   } = useRememberedPluginMaximize({
@@ -1527,8 +1551,16 @@ export function MainLayout() {
     if (!tab) return;
     // 窗口真的建出来之后才释放主窗里的浏览器 webview / 标记终端已分离:
     // 开窗失败(main 抛错)时页面状态原样留在侧栏,不被销毁重载。
+    const topicKey = topicKeyForTab(tab, sessionId);
     void api
-      .open({ tabId, sessionId, context, handoff: getTabSnapshot(sessionId), ...target })
+      .open({
+        tabId,
+        sessionId,
+        context,
+        handoff: getTabSnapshot(sessionId),
+        ...(topicKey ? { topicKey } : {}),
+        ...target,
+      })
       .then(() => {
         if (tab.kind === 'web-browser') browserWebviewPool.release(tabId);
         if (tab.kind === 'terminal') markPtyDetached(tabId);
@@ -1744,7 +1776,7 @@ export function MainLayout() {
   );
 
   const openTerminalForCurrentTask = useCallback((): boolean => {
-    const sessionId = rightSidebarSessionId;
+    const sessionId = taskRightSidebarSessionId;
     if (!rightSidebarAvailable || !sessionId) return false;
     openTerminalShortcutAbortRef.current?.abort();
     const abortController = new AbortController();
@@ -1774,7 +1806,7 @@ export function MainLayout() {
         }
       });
     return true;
-  }, [rightSidebarAvailable, rightSidebarSessionId]);
+  }, [rightSidebarAvailable, taskRightSidebarSessionId]);
 
   useAppShortcut('open-terminal', openTerminalForCurrentTask, { allowInTerminal: true });
 
@@ -1956,11 +1988,15 @@ export function MainLayout() {
     handleToggleRightSidebar();
     return true;
   });
-  useAppShortcut('toggle-review-tab', () => {
-    if (!rightSidebarAvailable) return false;
-    dispatchInputDeviceAction({ type: 'command', commandId: 'toggleReviewTab' });
-    return true;
-  });
+  useAppShortcut(
+    'toggle-review-tab',
+    () => {
+      if (!rightSidebarAvailable) return false;
+      dispatchInputDeviceAction({ type: 'command', commandId: 'toggleReviewTab' });
+      return true;
+    },
+    { yieldToCodeMirror: true },
+  );
   useAppShortcut('open-file-browser', handleToggleFileBrowser);
   useAppShortcut('open-browser-tab', () => {
     if (!rightSidebarAvailable) return false;
@@ -2076,7 +2112,13 @@ export function MainLayout() {
         }
         case 'toggleReviewTab': {
           const sessionId = rightSidebarSessionIdRef.current;
-          if (!sessionId || rightSidebarWorkdirInfoRef.current.deviceLinkDeviceId === undefined) return false;
+          if (
+            !sessionId ||
+            isBotGroupSidebarSessionId(sessionId) ||
+            rightSidebarWorkdirInfoRef.current.deviceLinkDeviceId === undefined
+          ) {
+            return false;
+          }
           void (async () => {
             const routed = await routeSidebarCommand({ type: 'toggle-review-tab', sessionId });
             if (routed !== 'attached') return;
@@ -2194,6 +2236,46 @@ export function MainLayout() {
   // unrelated updates from invalidating the entire routed conversation again.
   const { settings: pluginSettings, sidebarSections: pluginSidebarSections,
     titlebarEntries: pluginTitlebarEntries, onGhostsChanged: handleInstalledGhostsChange } = usePluginUiWindowCandidates();
+  const rightSidebarCollapsedListenersRef = useRef(new Set<() => void>());
+  const rightSidebarActiveTabRef = useRef<{ sessionId: string | null; tabId: string | null }>(null);
+  const rightSidebarActiveTabListeners = useRef(new Set<() => void>());
+  const handleRightSidebarActiveTabChange = useCallback((tabId: string | null) => {
+    const sessionId = rightSidebarSessionId;
+    const previous = rightSidebarActiveTabRef.current;
+    if (previous?.sessionId !== sessionId || previous.tabId !== tabId) {
+      rightSidebarActiveTabRef.current = { sessionId, tabId };
+      for (const listener of rightSidebarActiveTabListeners.current) listener();
+    }
+    rememberRightSidebarActiveTab(tabId);
+  }, [rememberRightSidebarActiveTab, rightSidebarSessionId]);
+  const rightSidebarVisuallyCollapsed = rsbDetached || isRightSidebarCollapsed;
+  useLayoutEffect(() => {
+    for (const listener of rightSidebarCollapsedListenersRef.current) listener();
+  }, [rightSidebarVisuallyCollapsed]);
+  const rightSidebarHostBridge = useMemo<RightSidebarHostBridge>(
+    () => ({
+      isCollapsed: () => rsbDetachedRef.current || isRightSidebarCollapsedRef.current,
+      subscribeCollapsed: (listener) => {
+        rightSidebarCollapsedListenersRef.current.add(listener);
+        return () => {
+          rightSidebarCollapsedListenersRef.current.delete(listener);
+        };
+      },
+      getVisibleTabId: (sessionId) => {
+        const active = rightSidebarActiveTabRef.current;
+        return active?.sessionId === sessionId ? active.tabId : null;
+      },
+      subscribeVisibleTab: (listener) => {
+        rightSidebarActiveTabListeners.current.add(listener);
+        return () => { rightSidebarActiveTabListeners.current.delete(listener); };
+      },
+      setAvailable: setRightSidebarAvailable,
+      setSessionId: declareRightSidebarSessionId,
+      setWorkdir: setRightSidebarWorkdir,
+    }),
+    [declareRightSidebarSessionId, setRightSidebarWorkdir],
+  );
+
   const outletContext = useMemo(() => ({
     sidebarWidth,
     pluginSettings,
@@ -2267,7 +2349,7 @@ export function MainLayout() {
             {sidebarPeek.peekState === 'pinning' && <SidebarPinSpacer width={sidebarWidth} />}
             <Sidebar
               pluginSections={pluginSidebarSections}
-              pluginSessionId={rightSidebarSessionId}
+              pluginSessionId={taskRightSidebarSessionId}
               isCollapsed={isSidebarCollapsed}
               // peek 抽屉恒以展开态呈现(预览完整列表),rail 视觉在 peek 期强制关闭。
               isRail={sidebarPeek.isPeekVisible ? false : isRailMode}
@@ -2352,14 +2434,19 @@ export function MainLayout() {
                   // mac:远程桌面入口落在顶栏右端,紧挨窗口右上角的右栏开关(右栏展开时
                   // 仍在聊天区顶栏右端)。Windows 走下方内容区 chip 栈。
                   trailing={
-                    pluginTitlebarEntries.length > 0 || (isMac && remoteDesktopDeviceId) ? (
+                    pluginTitlebarEntries.length > 0 ||
+                    (isMac && remoteDesktopDeviceId) ||
+                    (!isSettingsRoute && isSidebarCollapsed) ? (
                       <>
                         {pluginTitlebarEntries.length > 0 && (
                           <PluginUiSlotControls
                             entries={pluginTitlebarEntries}
-                            sessionId={rightSidebarSessionId}
+                            sessionId={taskRightSidebarSessionId}
                             appearance="titlebar"
                           />
+                        )}
+                        {!isSettingsRoute && isSidebarCollapsed && (
+                          <DeviceConnectionIndicator variant="header" className="mr-1" />
                         )}
                         {isMac && remoteDesktopDeviceId && (
                           <>
@@ -2423,19 +2510,21 @@ export function MainLayout() {
                         </>
                       )}
                       {showWindowsRightSidebarTrigger && (
-                        <RightSidebarToggle
+                        <RightSidebarToggleWithOrcaAttention
                           action="toggle"
                           collapsed={rsbDetached ? !rsbWindow.open : isRightSidebarCollapsed}
                           onToggle={handleToggleRightSidebar}
+                          sessionId={rightSidebarSessionId}
                           side={rightSidebarSide}
                         />
                       )}
                     </div>
                   )}
-                  <VoiceCallFloatingSlot />
-                  <FadeSwitcher key={contentFeatureKey}>
-                    <Outlet context={outletContext} />
-                  </FadeSwitcher>
+                  <RightSidebarHostProvider value={rightSidebarHostBridge}>
+                    <FadeSwitcher key={contentFeatureKey}>
+                      <Outlet context={outletContext} />
+                    </FadeSwitcher>
+                  </RightSidebarHostProvider>
                 </ContentHeaderSlot>
                 {/* 开关属于聊天区；窗口向右扩宽时留在原地，再次点击收起侧栏。 */}
                 {isMac && rightSidebarPaneAvailable && rsbWindow.loaded && (
@@ -2444,10 +2533,11 @@ export function MainLayout() {
                     className="absolute right-0 top-0 z-float flex h-[46px] items-center pr-2"
                     style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
                   >
-                    <RightSidebarToggle
+                    <RightSidebarToggleWithOrcaAttention
                       action="toggle"
                       collapsed={rsbDetached ? !rsbWindow.open : isRightSidebarCollapsed}
                       onToggle={handleToggleRightSidebar}
+                      sessionId={rightSidebarSessionId}
                       side={rightSidebarSide}
                     />
                   </div>
@@ -2531,7 +2621,7 @@ export function MainLayout() {
         {/* 意识面板「点图看大图」承接端:main 拦下面板 /preview/ 导航过闸后
             推送到本窗口,这里弹标准 ImageLightbox(整窗一份,纯监听无 UI)。
             sessionId = 当前聊天会话 → lightbox 里「发送到对话」可用。 */}
-        <GhostMediaLightboxHost sessionId={rightSidebarSessionId ?? undefined} />
+        <GhostMediaLightboxHost sessionId={taskRightSidebarSessionId ?? undefined} />
         {/* Windows 顶层浮层 chrome：窗口控制按钮(min/max/close)，所有路由常驻
             （含设置页），永远钉在窗口角，开/关右栏都不动 —— 解决「右栏作为 <main>
             sibling 会把窗口按钮挤左」的问题。no-drag（按钮可点），周围窗口拖拽区由
@@ -2555,6 +2645,8 @@ export function MainLayout() {
         ownsPrerequisiteDialogs={isSettingsRoute}
         onOpenVersionNotice={openVersionNotice}
       />
+      {/* 语音悬浮条挂在窗口级浮层，不参与 <main> 文档流，进入设置或切路由不引起布局下移。 */}
+      <VoiceCallFloatingSlot />
       {/* Update notice dialog -- mounted inside FeatureSidebarSlotProvider (ThemeProvider scope) */}
       {releaseNotes && (
         <UpdateNoticeDialog
@@ -2595,8 +2687,9 @@ export function MainLayout() {
           单例 + vanilla DOM,这里只挂一个空 React 节点,Phase 6 maximize 时
           会在这里加 layout 控制。 */}
       <BrowserWebviewPool />
-      {/* 实际存在内联提示（含伙伴 / 折叠态）时组件自行退让，其余页面保留兜底。 */}
-      <ControlledBanner />
+      {/* 统一设备状态与管理弹窗 + 新设备首次连入一次性提醒（取代旧的输入框宽胶囊 ControlledBanner）。 */}
+      <DeviceStatusModal />
+      <NewDeviceArrivalNotice sidebarVisible={!isSettingsRoute && !isSidebarCollapsed && !isRailMode} />
       {/* 另一台电脑在用本机设备身份时提醒一次，带用户去「我的设备」处理。 */}
       <DeviceIdentityConflictNotice />
       {/* 协议更新确认:同意过旧版协议的个人账号须先确认新版才能继续使用(各窗口都挡)。 */}
@@ -2604,7 +2697,7 @@ export function MainLayout() {
       <CommandPaletteDialog
         open={commandPaletteState.open && !legalTermsGateBlocking}
         mode={commandPaletteState.mode}
-        activeSessionId={rightSidebarSessionId}
+        activeSessionId={taskRightSidebarSessionId}
         onClose={() => setCommandPaletteState((prev) => ({ ...prev, open: false }))}
       />
       <ShortcutCheatSheetDialog

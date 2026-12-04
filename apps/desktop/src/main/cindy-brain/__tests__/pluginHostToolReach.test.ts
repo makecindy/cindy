@@ -47,7 +47,8 @@ function hostFixture(): Parameters<typeof createXdtHelperMcpServer>[0] {
     logger: undefined,
     sessionControl: {
       updateQueuedMessage: reject, cancelQueuedMessage: reject, steerQueuedMessage: reject,
-      moveQueuedMessage: reject, steerSession: reject, stopSessionTurn: reject,
+      moveQueuedMessage: reject, holdQueuedMessage: reject, releaseQueueHold: reject,
+      steerSession: reject, stopSessionTurn: reject,
       getSessionRuntime: reject, setSessionRuntime: reject, controlSession: reject,
     },
     terminal: { call: success },
