@@ -971,8 +971,11 @@ export function MessageActionBar({
  * inside, and on touch screens. The reaction picker takes its place while open. The bubble must be `relative`.
  * Private ThreadPanel keeps this toolbar in flow below content; group topics retain the outer rail.
  */
-export function BubbleHoverToolbar({ side, open = false, marker, children }: {
-  side: 'left' | 'right'; open?: boolean;
+export function BubbleHoverToolbar({ side, placement = 'side', open = false, marker, children }: {
+  side: 'left' | 'right';
+  /** `side` hangs outside a message bubble; `overlay` floats at top-right of a bare thread row. */
+  placement?: 'side' | 'overlay';
+  open?: boolean;
   /** A data attribute that names this toolbar for its caller's tests and checks. */
   marker?: `data-${string}`;
   children: ReactNode;
@@ -980,8 +983,12 @@ export function BubbleHoverToolbar({ side, open = false, marker, children }: {
   const left = side === 'left';
   return (
     <div data-chat-copy-exclude {...{ [SHARE_EXCLUDE_ATTR]: '' }} {...(marker ? { [marker]: '' } : {})} data-open={open ? '' : undefined}
-      className={cn('chat-bubble-toolbar pointer-events-none absolute top-0 z-raised w-max rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] p-0.5 opacity-0 transition-opacity duration-[var(--motion-fast)] ease-[var(--motion-ease-out)] has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100 group-hover/message:pointer-events-auto group-hover/message:opacity-100 motion-reduce:transition-none [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100',
-        left ? 'right-full mr-1.5' : 'left-full ml-1.5')}>
+      className={cn(
+        'chat-bubble-toolbar pointer-events-none absolute z-raised w-max rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] p-0.5 opacity-0 transition-opacity duration-[var(--motion-fast)] ease-[var(--motion-ease-out)] has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100 group-hover/message:pointer-events-auto group-hover/message:opacity-100 motion-reduce:transition-none [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100',
+        placement === 'overlay'
+          ? 'chat-thread-hover-toolbar -top-2 right-0'
+          : cn('top-0', left ? 'right-full mr-1.5' : 'left-full ml-1.5'),
+      )}>
       {children}
     </div>
   );

@@ -42,27 +42,33 @@ export default {
     }
     const panel = page.locator('aside');
     if (ui.case === 'group-actions') {
-      // UI tier: old in-flow topic CSS put actions inside the bubble over the read mark.
-      // Existing long-root/table cases had no own-message receipt. No source-string assertions.
+      // UI tier: bare thread rows use full content width, inline read marks in the header,
+      // and a top-right overlay toolbar inside the panel bounds.
       await panel.getByTestId('read-receipt').first().waitFor();
-      // Review #4559581985: long self mask messages (with/without reactions) used to
-      // lose their menu beyond the panel edge. Exercise real geometry and menu hit testing.
       for (const id of ['root', 'reply-bot', 'reply-self', 'reply-mask-reactions', 'reply-mask']) {
         const message = panel.locator(`[data-bot-group-message-id="${id}"]`);
         await message.hover();
         const toolbar = message.locator('[data-bot-group-message-actions]');
         await toolbar.waitFor({ state: 'visible' });
         const geometry = await message.evaluate(el => {
-          const bubble = el.querySelector('[data-testid="bot-group-self-bubble"], [data-testid="bot-group-bubble"]').getBoundingClientRect();
+          const body = el.querySelector('[data-thread-bare]');
+          const bodyStyle = getComputedStyle(body);
+          const bodyBox = body.getBoundingClientRect();
+          const colBox = body.parentElement.getBoundingClientRect();
+          const articleBox = el.querySelector('article').getBoundingClientRect();
           const actions = el.querySelector('[data-bot-group-message-actions]').getBoundingClientRect();
           const receipt = el.querySelector('[data-testid="read-receipt"]')?.getBoundingClientRect();
-          const panel = el.closest('aside').getBoundingClientRect();
-          const self = !!el.querySelector('[data-testid="bot-group-self-bubble"]');
-          return { outside: self ? actions.right <= bubble.left : actions.left >= bubble.right,
-            top: Math.abs(actions.top - bubble.top), insidePanel: actions.left >= panel.left && actions.right <= panel.right,
-            separate: !receipt || actions.right <= receipt.left || actions.left >= receipt.right || actions.bottom <= receipt.top || actions.top >= receipt.bottom };
+          const panelBox = el.closest('aside').getBoundingClientRect();
+          return {
+            bare: bodyStyle.borderTopWidth === '0px' && bodyStyle.backgroundColor === 'rgba(0, 0, 0, 0)',
+            fullWidth: Math.abs(colBox.width - bodyBox.width) <= 1,
+            topRight: actions.top >= articleBox.top - 10 && actions.top <= articleBox.top + 2 && Math.abs(actions.right - articleBox.right) <= 2,
+            insidePanel: actions.left >= panelBox.left && actions.right <= panelBox.right,
+            separate: !receipt || actions.right <= receipt.left || actions.left >= receipt.right || actions.bottom <= receipt.top || actions.top >= receipt.bottom,
+          };
         });
-        assert.ok(geometry.outside && geometry.top < 2, 'toolbar uses main-chat outer top alignment');
+        assert.ok(geometry.bare && geometry.fullWidth, `${id}: thread row renders without outer bubble and fills column width`);
+        assert.ok(geometry.topRight, `${id}: overlay toolbar aligns to top-right of the thread row`);
         assert.ok(geometry.insidePanel && geometry.separate, `${id}: toolbar fits the topic and does not overlap the read receipt`);
         await ui.capture(id);
         const more = message.getByRole('button', { name: await ui.t('chat.messageActionBar.moreActions'), exact: true });
@@ -129,17 +135,17 @@ export default {
         const column = el.parentElement.parentElement.getBoundingClientRect();
         const files = [...el.querySelectorAll('[data-testid="bot-group-message-attachments"] button, [data-testid="bot-group-message-attachments"] [role="status"]')];
         const table = el.querySelector('table'), cell = table.querySelector('tbody td');
-        const toolbar = el.querySelector('[data-bot-group-message-actions]').getBoundingClientRect();
+        const article = el.closest('article');
+        const toolbar = article.querySelector('[data-bot-group-message-actions]').getBoundingClientRect();
         return { unused: column.width - box.width, toolbarWidth: toolbar.width,
-          filesInside: files.length === 2 && files.every(file => file.getBoundingClientRect().right <= box.right - 10),
+          filesInside: files.length === 2 && files.every(file => file.getBoundingClientRect().right <= box.right + 1),
           cellWidth: cell.getBoundingClientRect().width,
           tableScrolls: table.parentElement.scrollWidth > table.parentElement.clientWidth,
-          actionsOutside: toolbar.left >= box.right && toolbar.right <= el.closest('aside').getBoundingClientRect().right };
+          actionsInsidePanel: toolbar.left >= el.closest('aside').getBoundingClientRect().left && toolbar.right <= el.closest('aside').getBoundingClientRect().right + 1 };
       });
-      // PR #9182 restores the main-chat side rail; table/file readability remains required.
-      assert.ok(layout.unused >= layout.toolbarWidth + 6, 'topic reserves room for the outer toolbar');
-      assert.ok(layout.filesInside, 'loaded and pending file chips stay inside the bubble');
-      assert.ok(layout.cellWidth > 50 && layout.tableScrolls, 'table keeps readable columns and scrolls inside the bubble');
+      assert.ok(Math.abs(layout.unused) <= 1, 'bare topic content spans the full column width');
+      assert.ok(layout.filesInside, 'loaded and pending file chips stay within the content column');
+      assert.ok(layout.cellWidth > 50 && layout.tableScrolls, 'table keeps readable columns and scrolls inside the content column');
       // #11312 follow-up: the markdown inline-code wrap must not leak into
       // thread table cells. Those cells deliberately stay `overflow-wrap: normal`
       // so wide columns scroll instead of splitting a date/id/domain into single
@@ -153,7 +159,7 @@ export default {
           // A code box must not collapse to one character nor overflow its cell.
           return style.overflowWrap === 'normal' && codeWidth > 8 && codeWidth <= cellWidth + 1;
         })), 'inline code inside thread table cells keeps cell wrapping semantics');
-      assert.ok(layout.actionsOutside, 'message actions stay outside the bubble and inside the panel');
+      assert.ok(layout.actionsInsidePanel, 'message actions stay inside the panel');
       assert.ok(await panel.locator('table').evaluate(table => {
         const scroller = table.parentElement;
         scroller.scrollLeft = scroller.scrollWidth;
