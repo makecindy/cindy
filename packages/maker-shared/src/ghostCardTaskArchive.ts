@@ -102,7 +102,7 @@ export function createGhostCardTaskAutoArchive(): GhostCardTaskAutoArchive {
   };
   const getState = (sessionId: string): GhostCardTaskAutoArchiveState => {
     if (!enabledViews.has(sessionId) || !armed.has(sessionId)) return 'inactive';
-    return cancelled.has(sessionId) || enabledViews.get(sessionId)?.continuedWithoutCard ? 'cancelled' : 'pending';
+    return cancelled.has(sessionId) ? 'cancelled' : 'pending';
   };
   const isPending = (sessionId: string) => getState(sessionId) === 'pending';
   const cancel = (sessionId: string): void => {
@@ -143,8 +143,12 @@ export function createGhostCardTaskAutoArchive(): GhostCardTaskAutoArchive {
       if (on) {
         if (!entry) {
           const view = enabledViews.get(sessionId);
-          if (view && observedMerge) view.continuedWithoutCard = false;
           armed.set(sessionId, { cards: new Set([cardId]), baseline: lastUserMessage.get(sessionId) });
+          // Once the card qualifies, the task's cancellation owns the reply protection.
+          if (view?.continuedWithoutCard) {
+            view.continuedWithoutCard = false;
+            if (!observedMerge) cancelled.add(sessionId);
+          }
           changed(sessionId);
         } else entry.cards.add(cardId);
         return;

@@ -559,7 +559,7 @@ describe("rich plugin card hints", () => {
   it.each([false, true])('shows the right archive hint after a reply (saw open PR=%s)', async (sawOpen) => {
     const { taskAutoArchive } = await import('../plugins/taskAutoArchive');
     const sessionId = `archive-merge-evidence-${sawOpen}`;
-    const disable = taskAutoArchive.enable(sessionId);
+    let disable = taskAutoArchive.enable(sessionId);
     const container = document.createElement('div'), root = createRoot(container);
     unmount = () => { act(() => root.unmount()); taskAutoArchive.setArmed(sessionId, 'c', false); disable(); };
     const render = (status: 'open' | 'merged') => act(async () => root.render(createElement(PluginCardActions, {
@@ -574,6 +574,16 @@ describe("rich plugin card hints", () => {
     taskAutoArchive.noteUserMessage(sessionId, 'reply');
     await render('merged');
     expect(container.textContent).toContain(sawOpen ? 'plugins.taskArchive.pending' : 'plugins.taskArchive.cancelled');
+    await act(async () => {
+      disable();
+      disable = taskAutoArchive.enable(sessionId);
+    });
+    expect(container.textContent).toContain(sawOpen ? 'plugins.taskArchive.pending' : 'plugins.taskArchive.cancelled');
+    if (!sawOpen) {
+      await render('open');
+      await render('merged');
+      expect(container.textContent).toContain('plugins.taskArchive.pending');
+    }
   });
 
   it('draws a PR link with its own status, never another PR\'s', async () => {
