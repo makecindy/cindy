@@ -54,6 +54,7 @@ import {
   type RemoteResource,
   type RemoteResourceRef,
 } from '@cindy/device-link';
+import type { DeviceConnectionReading } from '@/device-link/deviceManagementConnection';
 import type { MobileUser } from '@/auth/AuthContext';
 import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { refreshRemoteProjectAliases, setRemoteProjectAliasesAccount } from '@/session/remoteProjectAliases';
@@ -95,6 +96,7 @@ import { prCardVisualFixture } from '@/debug/prCardVisualFixture';
 import { mailDraftCardFixture, mailVisualFixture, VISUAL_MAIL_DRAFT_CALL_ID, VISUAL_MAIL_DRAFT_SESSION_ID } from '@/debug/mailVisualFixture';
 import { teammateVisualFixture, teammateVisualReplyAt, VISUAL_TEAMMATE_SESSION_ID, VISUAL_TEAMMATE_THREAD_ROOT_ID, visualTeammateThreads } from '@/debug/teammateVisualFixture';
 import { markdownPreviewFixture } from '@/debug/markdownPreviewFixture';
+import { providerShareVisualInvoke, providerShareVisualProviders } from '@/debug/providerShareVisualFixture';
 import type { InputProjection, PendingInteraction, QueuedRemoteMessage, RemoteMessage, RemoteSession } from '@/session/types';
 
 export const VISUAL_MOCK_DEVICE_ID = 'cindy-visual-mock-mac';
@@ -219,6 +221,21 @@ let workerRoles: Array<{ role: string; [key: string]: unknown }> = [
   { role: 'reviewer' }, { role: 'developer' }, { role: 'tester' },
 ];
 
+// Extra computers belong to the management screen and its detail route only.
+const managementSamples = [
+  { deviceId: 'visual-manage-linux', name: 'Build Station', platform: 'linux', route: { path: 'relay', transport: 'udp', rttMs: 72 } },
+  { deviceId: 'visual-manage-windows', name: 'Windows Studio', platform: 'win32', route: { path: 'direct', transport: 'webrtc', rttMs: 156 } },
+  { deviceId: 'cloud-device-0102030405060708090a0b0c', name: 'Cloud Runner', platform: 'linux', route: { path: 'relay', transport: 'websocket', rttMs: 286 } },
+  { deviceId: 'visual-manage-legacy', name: 'Office Workstation', platform: null, route: { path: 'deviceLink', transport: 'websocket', rttMs: null } },
+] satisfies { deviceId: string; name: string; platform: string | null; route: DeviceConnectionReading }[];
+
+const mockConnectionRoutes = new Map<string, DeviceConnectionReading>([
+  [VISUAL_MOCK_DEVICE_ID, { path: 'direct', transport: 'udp', rttMs: 18 }],
+  [VISUAL_MOCK_WINDOWS_DEVICE_ID, { path: 'relay', transport: 'webrtc', rttMs: 115 }],
+  [VISUAL_MOCK_LAPTOP_DEVICE_ID, { path: 'direct', transport: 'udp', rttMs: 26 }],
+  ...managementSamples.map(({ deviceId, route }) => [deviceId, route] as const),
+]);
+
 const mockUpdatedVersions = new Map<string, string>();
 const mockPeerUpdateProgress = new Map<string, { targetVersion: string; startedAt: number }>();
 
@@ -306,7 +323,7 @@ function visualMockPeerUpdateStatus(deviceId: string): PeerAppUpdateStatus {
   };
 }
 
-export function visualMockDevices(): DeviceView[] {
+export function visualMockDevices(includeManagementSamples = false): DeviceView[] {
   const realData = realDataSnapshot;
   const awaitingRealData = MOBILE_VISUAL_MOCK_REALDATA_URL && !didWarnRealDataLoad;
   const desktopDevice = realData
@@ -389,6 +406,10 @@ export function visualMockDevices(): DeviceView[] {
         isSelf: false,
       },
     ] : []),
+    ...(includeManagementSamples && !realData && !awaitingRealData ? managementSamples.map(({ deviceId, name, platform }) => ({
+      deviceId, name, platform, appVersion: '0.0.0-visual-mock', lastSeenAt: ISO_NOW,
+      online: true, busy: false, remoteControlEnabled: true, isSelf: false,
+    })) : []),
     // Opt-in six-computer glance scene; regular mocks and imported data stay unchanged.
     ...(!realData && !awaitingRealData && process.env.EXPO_PUBLIC_CINDY_GLANCE_MULTI_DEVICE_DEMO === '1'
       ? ['Studio', 'MacBook Pro', 'Windows PC', 'Mac mini', 'Linux Desktop'].map((name, index) => ({
@@ -458,7 +479,7 @@ function resolveVisualMockGitRoot(rawCwd: string): string | null {
   return matched;
 }
 const visualForkReceipts = new Map<string, { fingerprint: string; receipt: ForkReceipt<RemoteSession> }>();
-const visualForkedSessions = new Map<string, RemoteSession>();
+const visualForkedSessions = new Map<string, { session: RemoteSession; messages: RemoteMessage[] }>();
 let visualForkSeq = 0;
 
 function forkVisualSession(
@@ -467,7 +488,11 @@ function forkVisualSession(
   target?: ForkTarget,
 ): RemoteSession {
   const source = visualMockSession(sourceSessionId);
+  const history = visualMockMessages(sourceSessionId);
+  const anchor = messageClientId ? history.findIndex(row => row.clientId === messageClientId) : history.length - 1;
+  if (messageClientId && anchor < 0) throw new DeviceLinkError('NOT_FOUND', 'Fork message not found');
   const id = `visual-fork-${++visualForkSeq}`;
+  const messages = history.slice(0, anchor + 1).map((row, index) => ({ ...row, id: `${id}:${index}`, sessionId: id }));
   const nowIso = new Date().toISOString();
   const agentKind: RemoteSession['agentKind'] = target
     ? (target.agentKind === 'claude-code' ? 'cc' : target.agentKind)
@@ -477,6 +502,7 @@ function forkVisualSession(
     id,
     title: `Fork of ${source.title}`,
     parentSessionId: source.id,
+    _count: { messages: messages.length },
     ...(messageClientId ? { forkedAtMessageId: messageClientId } : {}),
     agentKind,
     ...(target?.model ? { model: target.model } : {}),
@@ -487,7 +513,7 @@ function forkVisualSession(
     createdAt: nowIso,
     updatedAt: nowIso,
   };
-  visualForkedSessions.set(id, forked);
+  visualForkedSessions.set(id, { session: forked, messages });
   return forked;
 }
 
@@ -588,6 +614,15 @@ export function createVisualMockDeviceLinkContext(): DeviceLinkContextValue {
     status: 'online',
     recoveringDeviceIds: new Set(),
     readDeviceList: async () => ({ devices: visualMockDevices() }),
+    getDeviceConnections(ids) {
+      const readings = new Map<string, DeviceConnectionReading>();
+      if (realData || awaitingRealData) return readings;
+      for (const id of ids) {
+        const route = mockConnectionRoutes.get(id);
+        if (route) readings.set(id, route);
+      }
+      return readings;
+    },
     connectionIssue: null,
     presenceVersion: 1,
     connectionEpoch: 1,
@@ -656,6 +691,11 @@ async function visualMockInvoke<T = unknown>(
       } as T;
     }
     return visualMockPeerUpdateStatus(_deviceId) as T;
+  }
+  // 「我分享的供应商」演示(另加开关才启用)：只接分享管理与组视图，其余 provider-group 请求照旧。
+  if (channel === 'provider-group:remote') {
+    const reply = providerShareVisualInvoke(_deviceId, args[0]);
+    if (reply !== undefined) return reply as T;
   }
   if (channel === DEVICE_LINK_USAGE_WIDGET_SNAPSHOT_CHANNEL && _deviceId === VISUAL_MOCK_DEVICE_ID) {
     const now = new Date();
@@ -1130,7 +1170,16 @@ async function visualMockInvoke<T = unknown>(
     case 'maker:list-available-agents':
       return ['claude-code', 'codex', 'pi'] as T;
     case 'maker:provider:list':
-      return { providers: realDataSnapshot ? [] : visualPickerProviders() } as T;
+      {
+        // 「我分享的供应商」演示(另加开关才启用)：用它建了组、允许被远程调用的 Anthropic 顶替示例里的同名供应商；
+        // 不开演示时与原来相同(真实数据快照下不放示例供应商)。
+        const listed = realDataSnapshot ? [] : visualPickerProviders();
+        const shared = providerShareVisualProviders() as Array<{ id: string }>;
+        return { providers: [
+          ...listed.map((provider) => shared.find((entry) => entry.id === provider.id) ?? provider),
+          ...shared.filter((entry) => !listed.some((provider) => provider.id === entry.id)),
+        ] } as T;
+      }
     case 'model-groups:get':
       return visualPickerModelGroups() as T;
     case 'model-groups:resolve':
@@ -1435,11 +1484,11 @@ async function visualMockInvoke<T = unknown>(
   }
 }
 
-export async function visualMockApiFetch<T>(path: string, options?: Omit<ApiFetchOptions, 'token'>): Promise<T> {
+export async function visualMockApiFetch<T>(path: string, options?: Omit<ApiFetchOptions, 'token'>, includeManagementSamples = false): Promise<T> {
   await loadVisualRealDataSnapshot();
-  if (path === '/api/device-link/devices') return { devices: visualMockDevices() } as T;
+  if (path === '/api/device-link/devices') return { devices: visualMockDevices(includeManagementSamples) } as T;
   if (path.startsWith('/api/device-link/devices/')) {
-    const device = visualMockDevices().find((item) => path === `/api/device-link/devices/${encodeURIComponent(item.deviceId)}`);
+    const device = visualMockDevices(includeManagementSamples).find((item) => path === `/api/device-link/devices/${encodeURIComponent(item.deviceId)}`);
     if (!device) throw new ApiError('NOT_FOUND', 404, 'Device not found');
     if (options?.method === 'DELETE') {
       if (device.online) throw new ApiError('ALREADY_EXISTS', 409, 'Device is online');
@@ -1569,7 +1618,7 @@ function visualMockSessions(statusFilter?: string): RemoteSession[] {
   const catalogBase = getUiMockRows().sessions.map(catalogSession);
   const richBase = catalogBase.find(session => session.id === 'ui-mock-rich-answer')!;
   const allSessions = [
-    ...[...visualForkedSessions.values()].reverse(),
+    ...[...visualForkedSessions.values()].reverse().map(fork => fork.session),
     visualMockSession(AUDIO_ATTACHMENT_FIXTURE),
     { ...richBase, id: retainedInputSession,
       title: '评审记录', preview: '先核对今天的交付时间。', _count: { messages: 2 } },
@@ -1625,7 +1674,7 @@ function catalogSession(row: UiMockSessionRow): RemoteSession {
 }
 
 function visualMockSession(id: string): RemoteSession {
-  const forked = visualForkedSessions.get(id);
+  const forked = visualForkedSessions.get(id)?.session;
   if (forked) return { ...forked, ...taskMetaOverrides.get(id) };
   if (id === outboxConfirmationSession || id === outboxFailureSession || id === outboxRetrySession) {
     return { ...visualMockSession('ui-mock-rich-answer'), id,
@@ -1676,9 +1725,7 @@ function sessionFromShared(
 
 function visualMockMessages(sessionId: string): RemoteMessage[] {
   const forked = visualForkedSessions.get(sessionId);
-  if (forked?.parentSessionId) {
-    return visualMockMessages(forked.parentSessionId).map((msg) => ({ ...msg, sessionId }));
-  }
+  if (forked) return forked.messages;
   if (sessionId === 'visual-teammate-handoff') {
     const target = 'ui-mock-showcase-feedback-zh';
     const title = '试玩反馈整理';

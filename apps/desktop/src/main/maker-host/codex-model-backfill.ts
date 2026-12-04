@@ -17,6 +17,10 @@
  * ChatGPT 订阅的模型清单要等用户打开设置页 / 模型选择器才出现(全新机器首启的实际表现)。
  * coordinator 把「没试过」与「试过没成」分开记账:未授权不消费机会,授权就绪后由 auth 事件
  * 再次驱动;真跑过 app-server 的失败才计入尝试次数并最终封顶,避免无授权抖动导致反复 spawn。
+ *
+ * **有模型但清单过期也要补拉**:OpenAI 订阅的成员只来自账号清单,启动读到的 models_cache
+ * 若是很久以前或更旧的 Codex 写的,里面可能没有上游新上的型号(更新 Cindy 后 gpt-6.2 任务显示
+ * 「模型信息暂不可用」即此)。`isModelListStale` 报过期时,即使已有模型也走一次 live 拉取。
  */
 
 export interface CodexBackfillDeps {
@@ -24,6 +28,8 @@ export interface CodexBackfillDeps {
   hasCodexLogin(): Promise<boolean>;
   /** 当前 catalog 是否已有 codex 模型(非空则无需补拉,避免重复 spawn app-server)。 */
   hasCodexModels(): boolean;
+  /** 已有模型时,它们来自的清单是否已过期(过期则仍补拉);不提供即视为不过期。 */
+  isModelListStale?(): Promise<boolean>;
   /** live 拉取(生产 = maker.refreshAgentLocalModels('codex')),返回是否成功注入。 */
   refreshLive(): Promise<boolean>;
   /** 成功注入后回调(生产 = 广播 PROVIDER_CHANGED 让 renderer refetch)。 */
@@ -47,8 +53,8 @@ export type CodexBackfillOutcome =
 export async function maybeBackfillCodexModels(deps: CodexBackfillDeps): Promise<CodexBackfillOutcome> {
   try {
     if (!(await deps.hasCodexLogin())) return 'skipped-unauthed';
-    // 已有模型(启动读磁盘 cache 命中,或其它路径已注入)→ 不重复起 app-server。
-    if (deps.hasCodexModels()) return 'skipped-has-models';
+    // 已有且未过期的模型(启动读磁盘 cache 命中,或其它路径已注入)→ 不重复起 app-server。
+    if (deps.hasCodexModels() && !(await deps.isModelListStale?.())) return 'skipped-has-models';
     const applied = await deps.refreshLive();
     if (applied) {
       deps.onApplied();
@@ -73,8 +79,9 @@ export interface CodexModelBackfillCoordinator {
   /**
    * 评估并(必要时)执行一次补拉。并发调用复用同一次在途拉取——补拉会 spawn
    * codex app-server,几个 auth 事件同时到达时绝不能各起一个。
+   * 登录已将实时清单写入目录时，复用该结果，空目录仍可补拉。
    */
-  request(): Promise<CodexBackfillOutcome>;
+  request(options?: { liveModelsApplied?: boolean }): Promise<CodexBackfillOutcome>;
   /**
    * 作废当前这一代:清失败计数,并让**已在途**的那次拉取不再写回目录。
    * **只在 auth 边界真的变了时调**(登录 / 登出 / 换账号 / 凭证失效):新边界下
@@ -114,16 +121,30 @@ export function createCodexModelBackfillCoordinator(
   let liveAttempts = 0;
   let inflight: Promise<CodexBackfillOutcome> | null = null;
   let generation = 0;
+  // 本代已有一次 live 清单落地:cache 回写可能晚于 model/list 返回,随后的 auth 事件不能
+  // 再因「cache 仍过期」重复起 app-server。清单被清空时 hasCodexModels 为 false,照常补拉。
+  let liveAppliedInGeneration = false;
 
   return {
-    request(): Promise<CodexBackfillOutcome> {
+    request({ liveModelsApplied = false } = {}): Promise<CodexBackfillOutcome> {
+      if (liveModelsApplied) liveAppliedInGeneration = true;
       if (liveAttempts >= maxLiveAttempts) return Promise.resolve('skipped-exhausted');
       if (inflight) return inflight;
       const startedAt = generation;
+      const isModelListStale = deps.isModelListStale;
       // onApplied 在 deps 里包一层代号校验:广播必须与「结果是否该落地」同一个判据,
       // 否则会出现「目录没更新但 renderer 收到了 PROVIDER_CHANGED」这种半落地状态。
       const flight = maybeBackfillCodexModels({
         ...deps,
+        ...(isModelListStale
+          ? {
+              isModelListStale: async () => {
+                if (liveAppliedInGeneration) return false;
+                const stale = await isModelListStale();
+                return stale && generation === startedAt && !liveAppliedInGeneration;
+              },
+            }
+          : {}),
         onApplied: () => {
           if (generation !== startedAt) {
             deps.log.warn('codex model backfill result dropped: auth boundary changed mid-flight');
@@ -138,6 +159,7 @@ export function createCodexModelBackfillCoordinator(
           // not-applied / error 都真起过(或试图起过)app-server,计入封顶;
           // applied / has-models 是成功路径;skipped-unauthed 根本没试。
           if (outcome === 'not-applied' || outcome === 'error') liveAttempts += 1;
+          if (outcome === 'applied') liveAppliedInGeneration = true;
           return outcome;
         })
         .finally(() => {
@@ -148,6 +170,7 @@ export function createCodexModelBackfillCoordinator(
     },
     reset(): void {
       liveAttempts = 0;
+      liveAppliedInGeneration = false;
       // 递增代号即作废在途那次的写回权;inflight 置 null 只是让下一次 request 能立刻起新的。
       generation += 1;
       inflight = null;
