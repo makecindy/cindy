@@ -508,6 +508,33 @@ it('lets the cloud-management adapter read the catalog without a renderer sender
   await expect(harness.invoke(MAKER_INVOKE.MCP_CUSTOM_LIST)).rejects.toThrow('PERMISSION_DENIED');
 });
 
+// Codex P1: the cloud-management adapter stores an endpoint per row (`new URL(server.url)`),
+// so a saved stdio row (no URL) throws there and Cloud Settings loses every MCP entry.
+// A stdio command belongs to this computer and cannot migrate, so that view omits those rows.
+it('leaves local stdio rows out of the cloud-management catalog', async () => {
+  mountDb();
+  const harness = new IpcHarness();
+  const deps = makeDeps();
+  registerMcpHandlers(harness, deps);
+  vi.mocked(assertTrustedAppRendererEvent).mockImplementation(() => {});
+  await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_CREATE, { ...validConfig, id: 'local-command', transport: 'stdio', url: '',
+    stdio: { command: 'node', args: [], env: {} } });
+  await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_CREATE, { ...validConfig, id: 'remote-endpoint' });
+
+  vi.mocked(assertTrustedAppRendererEvent).mockImplementation(() => { throw new Error('PERMISSION_DENIED'); });
+  vi.mocked(isCloudManagementInvocation).mockReturnValue(true);
+  const cloud = await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_LIST);
+  expect(cloud.servers.map((server: { id: string }) => server.id)).toEqual(['remote-endpoint']);
+  for (const server of cloud.servers) expect(() => new URL(server.url)).not.toThrow();
+
+  // The app's own settings form still sees and edits its local command.
+  vi.mocked(isCloudManagementInvocation).mockReturnValue(false);
+  vi.mocked(assertTrustedAppRendererEvent).mockImplementation(() => {});
+  const local = await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_LIST);
+  expect(local.servers.map((server: { id: string }) => server.id).sort())
+    .toEqual(['local-command', 'remote-endpoint']);
+});
+
 // Codex P1: the list payload carries the local command's decrypted args/env (and HTTP
 // headers) for the settings form. Only the app's own renderer may read it; an untrusted
 // sender must not be able to recover what the store encrypted for Main.

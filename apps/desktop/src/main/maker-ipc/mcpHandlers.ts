@@ -129,7 +129,8 @@ export function registerMcpHandlers(registry: IpcHandlerRegistry, deps: McpHandl
     // A managed cloud instance reads the same catalog through Main's own cloud-management
     // adapter (host-settings/managementData.ts) instead of a renderer sender; that path
     // never carries the renderer payload this check protects.
-    if (!isCloudManagementInvocation(event)) {
+    const cloudManagement = isCloudManagementInvocation(event);
+    if (!cloudManagement) {
       assertTrustedAppRendererEvent(event as Parameters<typeof assertTrustedAppRendererEvent>[0]);
     }
     const parsed = context === undefined ? undefined : listContextSchema.safeParse(context);
@@ -139,7 +140,12 @@ export function registerMcpHandlers(registry: IpcHandlerRegistry, deps: McpHandl
       ? await deps.resolveBotContext(input.botSessionId, input.modelChain)
       : input ? { agentKind: input.agentKind } : undefined;
     if (input?.botSessionId && !runtime) throwIpcError('NOT_FOUND', 'Canonical Bot task not found');
-    const servers = await listCustomMcpServers();
+    const stored = await listCustomMcpServers();
+    // The cloud-management adapter builds each entry from its endpoint (`new URL(server.url)`),
+    // and a local stdio row has none: one saved stdio MCP would throw there and hide every MCP
+    // entry. A stdio command is this computer's own tool and cannot move to another machine, so
+    // the cloud-management view simply leaves those rows out.
+    const servers = cloudManagement ? stored.filter((server) => server.transport !== 'stdio') : stored;
     if (!runtime) return { servers };
     const engineKind = runtime.agentKind;
     const agentKind = engineKind === 'acp' ? 'pi' : engineKind;

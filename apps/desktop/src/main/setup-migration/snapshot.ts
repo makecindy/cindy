@@ -142,8 +142,10 @@ export async function collectSetupSnapshot(deps: SetupSnapshotSourceDeps): Promi
   const skills = await guard('skills', [] as SetupSnapshotSkill[], () => deps.readSkills());
   const mcpServers = await guard('mcpServers', [] as SetupSnapshotMcpServer[], async () =>
     (await deps.readMcpServers())
-      .slice(0, SETUP_SNAPSHOT_LIMITS.mcpServers)
-      .flatMap((server) => projectMcpServer(server) ?? []),
+      // Project first: a stdio command or a credential-only row stays on this computer, so it
+      // must not consume the portability budget ahead of a remote server that can migrate.
+      .flatMap((server) => projectMcpServer(server) ?? [])
+      .slice(0, SETUP_SNAPSHOT_LIMITS.mcpServers),
   );
   const providers = await guard('providers', [] as SetupSnapshotProvider[], async () =>
     (await deps.readProviders())

@@ -325,3 +325,17 @@ it('omits local commands from a setup snapshot while retaining remote MCPs', asy
   expect(JSON.stringify(result)).not.toContain('fixture-secret');
   expect(parseSetupSnapshot(JSON.parse(JSON.stringify(result)))).toEqual(result);
 });
+
+// Unit: the 100-entry cap must count only rows that can actually migrate. A local command has
+// no endpoint, so letting it consume the budget would silently drop a remote MCP behind it.
+it('counts only portable MCP rows against the snapshot limit', async () => {
+  const local = Array.from({ length: 100 }, (_, index) => ({
+    id: `local-${index}`, name: `Local ${index}`, transport: 'stdio' as const, url: '', headers: {},
+    hasToken: false, stdio: { command: 'node', args: [], env: {} },
+  }));
+  const result = await collectSetupSnapshot(deps({ readMcpServers: async () => [
+    ...local,
+    { id: 'remote', name: 'Remote', transport: 'sse' as const, url: 'https://example.test/mcp', headers: {}, hasToken: false },
+  ] }));
+  expect(result.mcpServers.map(server => server.id)).toEqual(['remote']);
+});
