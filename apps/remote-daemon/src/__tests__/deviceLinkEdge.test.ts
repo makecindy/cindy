@@ -29,6 +29,7 @@ import {
   DEVICE_LINK_TRANSPORT_ACK_CHANNEL,
   MACHINE_STATUS_CHANNEL,
   MAX_FRAME_BYTES,
+  MAX_TRANSPORT_PENDING_MESSAGES,
   DeviceLinkError,
   PROTOCOL_VERSION,
   REMOTE_DESKTOP_CHANNEL,
@@ -965,7 +966,7 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     await waitOnline();
 
     // 1. Authorized same-account controller -> pixel-free unavailable, zero upstream invoke.
-    const openReliableLink = async (requestId: string) => {
+    const openReliableLink = async (requestId: string): Promise<string> => {
       const acceptPromise = transport.nextFrame((env) => env.kind === 'link-accept' && env.dst === 'ctrl-thumb');
       transport.sendToDaemon({
         v: PROTOCOL_VERSION,
@@ -983,20 +984,20 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
       });
       const acceptFrame = await acceptPromise;
       const streamId = (acceptFrame.payload as { transportStreamId?: string } | undefined)?.transportStreamId;
-      if (streamId) {
-        transport.sendToDaemon({
-          v: PROTOCOL_VERSION,
-          kind: 'push',
-          src: 'ctrl-thumb',
-          dst: 'daemon-dev-1',
-          payload: {
-            channel: DEVICE_LINK_TRANSPORT_ACK_CHANNEL,
-            payload: { streamId, ackSeq: 0, linkRequestId: requestId },
-          },
-        });
-      }
+      expect(streamId).toBeTruthy();
+      transport.sendToDaemon({
+        v: PROTOCOL_VERSION,
+        kind: 'push',
+        src: 'ctrl-thumb',
+        dst: 'daemon-dev-1',
+        payload: {
+          channel: DEVICE_LINK_TRANSPORT_ACK_CHANNEL,
+          payload: { streamId: streamId!, ackSeq: 0, linkRequestId: requestId },
+        },
+      });
+      return streamId!;
     };
-    await openReliableLink('open-thumb-1');
+    const daemonStreamId = await openReliableLink('open-thumb-1');
 
     const thumbReq = [{ version: 1, maxWidth: 320, format: 'jpeg' }];
     const decodeResult = (env: Envelope) => {
@@ -1055,15 +1056,20 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     expect(revokedReply).toMatchObject({ ok: false, error: { code: 'ACCESS_REVOKED' } });
     expect(JSON.stringify(revokedReply)).not.toContain(SYNTHETIC_JPEG);
 
-    // 4. Backpressure + relay disconnect & reconnect -> reliable pending queue and replayed reply carry zero pixels.
+    // 4a. Real freshly-full reliable queue BACKPRESSURE -> deferred fallback is retained and the ORIGINAL
+    // requestId (`thumb-bp`) is delivered once an ACK frees queue capacity, with zero pixels anywhere.
     await server.updateSettings({ revokedControllers: [] });
-    const originalSend = running.client.sendInvokeResult.bind(running.client);
-    const backpressureSpy = vi.fn((peer: string, id: string, reply: Parameters<typeof originalSend>[2]) => {
-      expect(JSON.stringify(reply)).not.toContain(SYNTHETIC_JPEG);
-      if (id === 'thumb-bp') throw new DeviceLinkError('BACKPRESSURE', 'simulated backpressure');
-      originalSend(peer, id, reply);
-    });
-    running.client.sendInvokeResult = backpressureSpy;
+    const peerTransport = (running.client as unknown as {
+      peerTransport: Map<string, {
+        nextSeq: number;
+        pending: Map<number, { envelope: Envelope }>;
+        deferredEphemeralFallbacks?: Map<string, { payload: unknown; expiresAt: number }>;
+      }>;
+    }).peerTransport.get('ctrl-thumb')!;
+    while (peerTransport.pending.size < MAX_TRANSPORT_PENDING_MESSAGES) {
+      running.client.sendInvokeResult('ctrl-thumb', `fill-${peerTransport.pending.size}`, { ok: true, result: 'busy' });
+    }
+    const maxFilledSeq = peerTransport.nextSeq - 1;
     for (const frame of encodeReliableFrames(
       {
         v: PROTOCOL_VERSION,
@@ -1078,17 +1084,66 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     )) {
       transport.sendToDaemon(frame);
     }
-    await vi.waitFor(() => expect(backpressureSpy).toHaveBeenCalledWith(
-      'ctrl-thumb',
-      'thumb-bp',
-      expect.objectContaining({
-        ok: true,
-        result: expect.objectContaining({ version: 1, status: 'unavailable' }),
-      }),
-    ));
-    running.client.sendInvokeResult = originalSend;
+    await vi.waitFor(() => expect(peerTransport.deferredEphemeralFallbacks?.has('thumb-bp')).toBe(true));
+    expect(JSON.stringify(Array.from(peerTransport.pending.values()))).not.toContain(SYNTHETIC_JPEG);
+    expect(JSON.stringify(Array.from(peerTransport.deferredEphemeralFallbacks!.values()))).not.toContain(SYNTHETIC_JPEG);
 
-    // Drop relay and reconnect; inspect pending queue and post-reconnect reply for zero pixels.
+    // Controller ACKs the saturated queue -> ORIGINAL `thumb-bp` pixel-free unavailable is emitted on wire.
+    const bpReplyPromise = transport.nextFrame((env) => env.kind === 'invoke-result' && env.id === 'thumb-bp');
+    transport.sendToDaemon({
+      v: PROTOCOL_VERSION,
+      kind: 'push',
+      src: 'ctrl-thumb',
+      dst: 'daemon-dev-1',
+      payload: {
+        channel: DEVICE_LINK_TRANSPORT_ACK_CHANNEL,
+        payload: { streamId: daemonStreamId, ackSeq: maxFilledSeq },
+      },
+    });
+    const bpReply = decodeResult(await bpReplyPromise);
+    expect(bpReply).toEqual({
+      ok: true,
+      result: { version: 1, status: 'unavailable', capturedAt: expect.any(String) },
+    });
+    expect(JSON.stringify(bpReply)).not.toContain(SYNTHETIC_JPEG);
+    expect(peerTransport.deferredEphemeralFallbacks?.size ?? 0).toBe(0);
+
+    // 4b. Un-ACKed discardable push + shared socket BACKPRESSURE + relay disconnect & reconnect ->
+    // replayPending drops stale push and delivers the ORIGINAL deferred `thumb-bp-reconnect` unavailable without any new ACK or pixels.
+    transport.sendToDaemon({
+      v: PROTOCOL_VERSION,
+      kind: 'push',
+      src: 'ctrl-thumb',
+      dst: 'daemon-dev-1',
+      payload: {
+        channel: DEVICE_LINK_TRANSPORT_ACK_CHANNEL,
+        payload: { streamId: daemonStreamId, ackSeq: peerTransport.nextSeq - 1 },
+      },
+    });
+    await vi.waitFor(() => expect(peerTransport.pending.size).toBe(0));
+    running.client.sendPush('ctrl-thumb', 'maker:event', { idx: 0 });
+    expect(peerTransport.pending.size).toBe(1);
+    const activeClientWs = (running.client as unknown as { ws: { bufferedAmount: number } | null }).ws!;
+    Object.defineProperty(activeClientWs, 'bufferedAmount', {
+      value: 32 * 1024 * 1024,
+      configurable: true,
+    });
+    for (const frame of encodeReliableFrames(
+      {
+        v: PROTOCOL_VERSION,
+        kind: 'invoke',
+        src: 'ctrl-thumb',
+        dst: 'daemon-dev-1',
+        id: 'thumb-bp-reconnect',
+        payload: { channel: REMOTE_DESKTOP_THUMBNAIL_CHANNEL, args: thumbReq },
+      },
+      'stream-ctrl-thumb',
+      4,
+    )) {
+      transport.sendToDaemon(frame);
+    }
+    await vi.waitFor(() => expect(peerTransport.deferredEphemeralFallbacks?.has('thumb-bp-reconnect')).toBe(true));
+
     const reconnectHello = transport.nextFrame((env) => env.kind === 'hello');
     const reconnectedOnline = new Promise<void>((resolve) => {
       let sawOffline = false;
@@ -1103,34 +1158,20 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     transport.dropConnection();
     await reconnectHello;
     await reconnectedOnline;
-    const peerTransport = (running.client as unknown as {
-      peerTransport: Map<string, { pending: Map<number, { envelope: Envelope }> }>;
-    }).peerTransport.get('ctrl-thumb');
-    const pendingSnapshot = peerTransport ? Array.from(peerTransport.pending.values()) : [];
-    expect(JSON.stringify(pendingSnapshot)).not.toContain(SYNTHETIC_JPEG);
+    expect(JSON.stringify(Array.from(peerTransport.pending.values()))).not.toContain(SYNTHETIC_JPEG);
+    expect(JSON.stringify(Array.from(peerTransport.deferredEphemeralFallbacks!.values()))).not.toContain(SYNTHETIC_JPEG);
 
+    const replyAfterReconnectPromise = transport.nextFrame(
+      (env) => env.kind === 'invoke-result' && env.id === 'thumb-bp-reconnect',
+    );
     await openReliableLink('open-thumb-2');
-    const replyAfterReconnectPromise = transport.nextFrame((env) => env.kind === 'invoke-result' && env.id === 'thumb-reconnect');
-    for (const frame of encodeReliableFrames(
-      {
-        v: PROTOCOL_VERSION,
-        kind: 'invoke',
-        src: 'ctrl-thumb',
-        dst: 'daemon-dev-1',
-        id: 'thumb-reconnect',
-        payload: { channel: REMOTE_DESKTOP_THUMBNAIL_CHANNEL, args: thumbReq },
-      },
-      'stream-ctrl-thumb',
-      4,
-    )) {
-      transport.sendToDaemon(frame);
-    }
     const replyAfterReconnect = decodeResult(await replyAfterReconnectPromise);
     expect(replyAfterReconnect).toEqual({
       ok: true,
       result: { version: 1, status: 'unavailable', capturedAt: expect.any(String) },
     });
     expect(JSON.stringify(replyAfterReconnect)).not.toContain(SYNTHETIC_JPEG);
+    expect(peerTransport.deferredEphemeralFallbacks?.size ?? 0).toBe(0);
     expect(onInvoke).not.toHaveBeenCalled();
 
     // 5. Defense-in-depth: even direct bridgeClient.handleInvoke strips synthetic pixels before crossing IPC.

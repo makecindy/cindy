@@ -25,6 +25,7 @@ import {
   type PresenceSnapshot,
   type PushOwnerStamp,
   type PushPayload,
+  type SendInvokeResultOptions,
   type WsLike,
 } from '@cindy/device-link';
 import type {
@@ -646,13 +647,21 @@ export class DeviceLinkEdge {
           });
           return;
         }
-        this.sendInvokeResult(src, env.id, {
+        const fallbackReply: InvokeResultPayload = {
           ok: true,
           result: {
             version: 1,
             status: 'unavailable',
             capturedAt: new Date().toISOString(),
           },
+        };
+        // 复用 DeviceLinkClient 的有界无像素暂存补发（deferredEphemeralFallbacks）：
+        // 若可靠队列刚满或共享 socket 暂时背压，在原请求期限内等 ACK 腾位或排水恢复后补发原 requestId，
+        // 避免丢包把控制端监工墙槽位拖到超时，且全程零像素。
+        this.sendInvokeResult(src, env.id, fallbackReply, {
+          ephemeral: true,
+          authorizeSend: () => false,
+          fallbackPayload: fallbackReply,
         });
         return;
       }
@@ -679,10 +688,19 @@ export class DeviceLinkEdge {
     }
   }
 
-  private sendInvokeResult(peer: string, id: string, reply: InvokeResultPayload): void {
+  private sendInvokeResult(
+    peer: string,
+    id: string,
+    reply: InvokeResultPayload,
+    options?: SendInvokeResultOptions,
+  ): void {
     for (const candidate of [reply, OVERSIZED_INVOKE_RESULT]) {
       try {
-        this.client.sendInvokeResult(peer, id, candidate);
+        if (candidate === reply && options) {
+          this.client.sendInvokeResult(peer, id, candidate, options);
+        } else {
+          this.client.sendInvokeResult(peer, id, candidate);
+        }
         return;
       } catch (error) {
         if (error instanceof DeviceLinkError) {
