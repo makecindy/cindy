@@ -961,6 +961,11 @@
       "deleted": "已刪 {{provider}} 之機組"
     }
   },
+  "schedulerNodeMissing": {
+    "generate": "請裝 Node.js，將其執行檔所在目錄加入啟動 Cindy 所用之 PATH，再啟 Cindy，重製執行前檢查。",
+    "title": "下列自動化須用 Node.js",
+    "repair": "Cindy 於 PATH 中未尋得 node。若未安裝，先裝 Node.js。於終端機執行 node -p process.execPath 以取絕對路徑。逐項編輯，僅以引號括此路徑替換 xdt-node，餘參數照舊。測試執行前檢查後儲存。"
+  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "適寬",
@@ -970,6 +975,7 @@
     "hint": "點擊擇視窗或元素，拖曳框選 · 滾輪易範圍 · 空白鍵擇全窗 · C 錄顏色 · Esc 終",
     "hintWithLast": "點擊擇視窗或元素，拖曳框選 · 滾輪易範圍 · 空白鍵擇全窗 · R 前次區域 · C 錄顏色 · Esc 終",
     "copy": "錄之",
+    "composerEntry": "截圖…",
     "cancel": "終截圖",
     "captureFailed": "不能擷取螢幕",
     "permission": {
@@ -1008,6 +1014,7 @@
     },
     "ai": {
       "ask": "問 {{appName}}",
+      "attach": "附於書牘框",
       "translate": "譯之",
       "explain": "釋之",
       "extract": "擷文字"
@@ -1739,7 +1746,8 @@
     "harness": {
       "claude-code": "Claude Code",
       "codex": "Codex",
-      "pi": "Pi"
+      "pi": "Pi",
+      "acp": "法器引擎"
     },
     "usage": {
       "recordedSpend": "所記支出 {{amount}}",
@@ -1811,7 +1819,8 @@
       "harness": {
         "claude-code": "Claude Code",
         "codex": "Codex",
-        "pi": "Pi"
+        "pi": "Pi",
+        "acp": "法器引擎"
       },
       "dailyAverage": "日均",
       "paid": "實付",
@@ -4482,6 +4491,7 @@
           "engines": "引擎所支",
           "enginesHint": "相容模式由 Cindy 於此機轉換請求，預設為闔，可依需啟之。",
           "engineUnsupported": "不可",
+          "searchModelUnavailable": "此模型須以 Chat Completions 攜 web_search_options。Cindy 對話引擎今未能傳此參數。",
           "engineNotConfigured": "尚未設",
           "engineNoFast": "無 Fast",
           "vision": {
@@ -7839,7 +7849,9 @@
         "updateAria": "察理「{{name}}」之更新",
         "offlineReason": "此器已離線",
         "controlOffReason": "未許遙控此器",
-        "notReadyReason": "今狀不可用"
+        "notReadyReason": "今狀不可用",
+        "menuAria": "「{{name}}」之餘者",
+        "deleteOnlineReason": "此器離線方可刪"
       },
       "updateDialog": {
         "title": "更新 · {{name}}",
@@ -10091,6 +10103,7 @@
         "deleteDone": "作品資料已移入回收站",
         "deleteFailed": "刪之未成",
         "pickFailed": "所擇之處不可用",
+        "noFileIdentity": "此磁碟不供檔案身分之識，作品庫於此不能穩妥讀寫；請擇本機硬碟上之目錄（NTFS / APFS）",
         "installLocationLabel": "作品庫存放之處",
         "installLocationDefault": "常例(Cindy 所管之處)",
         "installLocationPickedPrefix": "已擇：",
@@ -10286,7 +10299,27 @@
         "downloadExplanation": "累計下載請求次數：每成功取得安裝包下載位址，計一次，含更新、重新安裝及重取位址之重試；非成功安裝之數。",
         "downloadsValue": "取下 {{value}}",
         "usesValue": "用 {{value}}",
-        "usesExplanation": "今共享範圍內各版本累計之工具呼叫次數。"
+        "usesExplanation": "今共享範圍內各版本累計之工具呼叫次數。",
+        "author": {
+          "title": "活躍裝置",
+          "average": "近 7 日均數",
+          "caption": "以 UTC 計日。一裝置可見於數項，總數每日僅計每裝置一次。",
+          "kind": "分項",
+          "below_minimum": "少於 5",
+          "suppressed": "已隱",
+          "unavailable": "尚無資料",
+          "kinds": {
+            "total": "總數",
+            "tool": "工具呼叫",
+            "execution": "執行",
+            "main-view": "法器頁",
+            "panel": "側欄面板",
+            "task-view": "任務頁",
+            "card-action": "卡片操作",
+            "control-point": "控制點",
+            "engine-turn": "引擎回合"
+          }
+        }
       },
       "contribution": {
         "unreadReview": "有新處置之果",
@@ -17223,11 +17256,15 @@
       "label_other": "新訊 {{count}} 條"
     },
     "messageNavRail": {
+      "onlyMine": "但觀吾問",
+      "showAll": "盡顯諸問",
       "you": "君",
       "aria": "問目導覽",
       "jumpAria": "至第 {{index}} 問：{{preview}}",
       "attachmentOnly_one": "附卷 {{count}} 件",
       "attachmentOnly_other": "附卷 {{count}} 件",
+      "hiddenEarlierOwn_one": "其前尚有汝 {{count}} 問",
+      "hiddenEarlierOwn_other": "其前尚有汝 {{count}} 問",
       "hiddenEarlier_one": "其前尚有 {{count}} 問",
       "hiddenEarlier_other": "其前尚有 {{count}} 問"
     },
@@ -17859,7 +17896,7 @@
         }
       },
       "compact": {
-        "savedTokens": "省 {{tokens}} tokens",
+        "tokensBeforeAfter": "{{before}} → {{after}} tokens",
         "manual": "手壓縮",
         "auto": "自壓縮",
         "aria": "言談已壓縮"
@@ -24147,6 +24184,12 @@
     "presetReference": "備考"
   },
   "pluginDeviceAuthorization": {
+    "slackTitle": "准傳文件至 Slack",
+    "slackAccess": "准於 {{team}} 傳文件。",
+    "slackDm": "所選私信",
+    "slackChannel": "所選頻道",
+    "slackSendThread": "既允，將於 {{team}} 之{{target}}原帖下附 {{file}} 作答。",
+    "slackSend": "既允，將傳 {{file}} 至 {{team}} 之 {{target}}。",
     "title": "授法器登門",
     "description": "於此裝置啟 {{host}}，為行此差事之法器授權。憑證存於發起授權之裝置。"
   },
@@ -25291,6 +25334,10 @@
       "effortHint": "未別設之源皆從此檔；所擇模型不支此檔時，自動就近配檔而行。",
       "weight": "權",
       "weightAria": "「{{name}}」之權",
+      "invalidKey": "密鑰已失效",
+      "temporarilyUnavailable": "暫不可用",
+      "billingRecovery": "餘資不足，驗連通乃復",
+      "quotaResetTime": "額盡，{{time}} 復",
       "weightHint": "按比例分時，數愈大得新差事愈多，一至一千。",
       "sources": "可用之源",
       "sourcesEmpty": "可納不同模型 · 實用何者皆書於差事之中 · 於下增已連線之模型",

@@ -2348,27 +2348,25 @@ export class PiAgent extends BaseAgent {
     // 远端:baseUrl 用 host 注入的 upstream endpoint(remoteEndpoint,gateway key 同源),
     // 不用本地 loopback compat proxy(远端够不到)。订阅 OAuth 的 loopback 分流远端不可达,
     // 远端恒走 gateway-key(见 docs/research/pi-ssh-remote-feasibility.md §2)。
-    const endpoint = opts.remote ? this.deps.runtimeConfig.remoteEndpoint : this.deps.runtimeConfig.endpoint;
-    if (!endpoint) {
-      // 远端缺 remoteEndpoint(host 未装配/网关凭据未就绪):
-      // - 有 BYOM native provider → 不 throw(BYOM 用自己的 baseUrl + env key 可跑);
-      //   cindy gateway 块写 127.0.0.1:0(无调用方选它, 纯摆设, 与本地缺 endpoint 同款)。
-      // - 纯 gateway(无 BYOM)→ fail-fast,不静默写 127.0.0.1:0 让会话「看似启动、
-      //   首回合网络错误」(对齐 CC 的 [REMOTE_GATEWAY_ENDPOINT_UNAVAILABLE] guard)。
-      // 轮 42 P1(codex-connector):BYOM-only 用户不该被 XD gateway 凭据挡住。
-      if (opts.remote && nativeProviders.length === 0) {
-        throw new Error(
-          '[REMOTE_GATEWAY_ENDPOINT_UNAVAILABLE] Remote Pi sessions need the XD gateway endpoint issued after sign-in (runtimeConfig.remoteEndpoint is empty)',
-        );
-      }
-      this.deps.logger.warn('pi: runtimeConfig.endpoint missing — models.json will have no usable provider');
+    const endpoint = opts.remote
+      ? this.deps.runtimeConfig.remoteEndpoint?.trim()
+      : this.deps.runtimeConfig.endpoint;
+    const remoteGatewayUnavailable = opts.remote && !endpoint;
+    if (remoteGatewayUnavailable && nativeProviders.length === 0) {
+      throw new Error(
+        '[REMOTE_GATEWAY_ENDPOINT_UNAVAILABLE] Remote Pi sessions need the XD gateway endpoint issued after sign-in (runtimeConfig.remoteEndpoint is empty)',
+      );
     }
-    const gatewayModels = opts.omitGatewayModels
+    if (!opts.remote && !endpoint) {
+      this.deps.logger.warn('pi: runtimeConfig.endpoint missing');
+    }
+    const omitGatewayModels = opts.omitGatewayModels || remoteGatewayUnavailable;
+    const gatewayModels = omitGatewayModels
       ? []
       : this.deps.resolvePiRuntimeModels?.() ?? this.capabilities.availableModels;
     const publicModels = opts.allowedModelIds ? gatewayModels.filter(model => opts.allowedModelIds!.includes(model.id)) : gatewayModels;
     const runtimeModels =
-      !opts.omitGatewayModels && retainedRuntimeModel && (!opts.allowedModelIds || opts.allowedModelIds.includes(retainedRuntimeModel.id)) && !publicModels.some((m) => m.id === retainedRuntimeModel.id)
+      !omitGatewayModels && retainedRuntimeModel && (!opts.allowedModelIds || opts.allowedModelIds.includes(retainedRuntimeModel.id)) && !publicModels.some((m) => m.id === retainedRuntimeModel.id)
         ? [...publicModels, retainedRuntimeModel]
         : publicModels;
     const gatewayImageInputByModel = new Map<string, boolean>();
@@ -2476,8 +2474,9 @@ export class PiAgent extends BaseAgent {
         },
       }];
     });
-    const providers: Record<string, unknown> = {
-      [PI_PROVIDER_ID]: {
+    const providers: Record<string, unknown> = {};
+    if (!remoteGatewayUnavailable) {
+      providers[PI_PROVIDER_ID] = {
         name: 'Cindy AI',
         baseUrl: endpoint ?? 'http://127.0.0.1:0',
         // Structural provider default for Pi's models.json schema only. Every selectable Cindy
@@ -2495,8 +2494,8 @@ export class PiAgent extends BaseAgent {
               },
             }),
         models,
-      },
-    };
+      };
+    }
     for (const np of nativeProviders) {
       if (np.id === PI_PROVIDER_ID) {
         this.deps.logger.warn('pi: native provider id collides with gateway provider "cindy" — skipped', { id: np.id });

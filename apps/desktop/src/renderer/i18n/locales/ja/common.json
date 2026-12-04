@@ -961,6 +961,11 @@
       "deleted": "{{provider}} のコンピューターグループを削除しました"
     }
   },
+  "schedulerNodeMissing": {
+    "generate": "Node.js をインストールし、実行ファイルのディレクトリを Cindy の起動時の PATH に追加してください。Cindy を再起動して事前チェックを再生成してください。",
+    "title": "次の自動化には Node.js が必要です",
+    "repair": "Cindy の PATH に node がありません。必要なら Node.js をインストールし、端末で node -p process.execPath を実行してください。各自動化の xdt-node だけを引用符付きの絶対パスに置き換え、引数は保持してください。事前チェックをテストして保存します。"
+  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "幅に合わせる",
@@ -970,6 +975,7 @@
     "hint": "クリックでウィンドウや要素を選択、ドラッグで範囲を選択 · スクロールで範囲を切り替え · Space でウィンドウ全体を選択 · C で色をコピー · Esc で終了",
     "hintWithLast": "クリックでウィンドウや要素を選択、ドラッグで範囲を選択 · スクロールで範囲を切り替え · Space でウィンドウ全体を選択 · R で前回の範囲 · C で色をコピー · Esc で終了",
     "copy": "コピー",
+    "composerEntry": "スクリーンショットを撮る…",
     "cancel": "スクリーンショットを終了",
     "captureFailed": "画面をキャプチャできませんでした",
     "permission": {
@@ -1008,6 +1014,7 @@
     },
     "ai": {
       "ask": "{{appName}} に聞く",
+      "attach": "入力欄に追加",
       "translate": "翻訳",
       "explain": "説明",
       "extract": "テキストを抽出"
@@ -1739,7 +1746,8 @@
     "harness": {
       "claude-code": "Claude Code",
       "codex": "Codex",
-      "pi": "Pi"
+      "pi": "Pi",
+      "acp": "プラグインエンジン"
     },
     "usage": {
       "recordedSpend": "記録済みの支出 {{amount}}",
@@ -1811,7 +1819,8 @@
       "harness": {
         "claude-code": "Claude Code",
         "codex": "Codex",
-        "pi": "Pi"
+        "pi": "Pi",
+        "acp": "プラグインエンジン"
       },
       "dailyAverage": "1 日平均",
       "paid": "支払額",
@@ -4482,6 +4491,7 @@
           "engines": "エンジン対応",
           "enginesHint": "互換モードでは Cindy がローカルでリクエストを変換します。初期状態ではオフですが、必要に応じて有効にできます。",
           "engineUnsupported": "非対応",
+          "searchModelUnavailable": "このモデルには Chat Completions の web_search_options が必要です。Cindy のチャットエンジンはこのパラメーターを送信できません。",
           "engineNotConfigured": "未設定",
           "engineNoFast": "Fast なし",
           "vision": {
@@ -7839,7 +7849,9 @@
         "updateAria": "「{{name}}」の更新を確認・管理",
         "offlineReason": "デバイスがオフラインです",
         "controlOffReason": "「これを操作」がオフです",
-        "notReadyReason": "現在の状態では利用できません"
+        "notReadyReason": "現在の状態では利用できません",
+        "menuAria": "「{{name}}」のその他の操作",
+        "deleteOnlineReason": "デバイスがオフラインになると削除できます"
       },
       "updateDialog": {
         "title": "更新 · {{name}}",
@@ -10105,6 +10117,7 @@
         "deleteDone": "作品データをごみ箱へ移動しました",
         "deleteFailed": "削除に失敗しました",
         "pickFailed": "選択された場所は使用できません",
+        "noFileIdentity": "このディスクはファイル ID を提供していないため、ここではライブラリを確実に読み書きできません。ローカルドライブ上の場所（NTFS / APFS）を選んでください。",
         "installLocationLabel": "ライブラリの保存場所",
         "installLocationDefault": "既定(Cindy 管理の場所)",
         "installLocationPickedPrefix": "選択済み:",
@@ -10300,7 +10313,27 @@
         "downloadExplanation": "ダウンロード URL の累計リクエスト数です。パッケージ URL の発行成功ごとに 1 回と数え、更新、再インストール、新しい URL を取得する再試行も含みます。インストール成功数ではありません。",
         "downloadsValue": "{{value}} ダウンロード",
         "usesValue": "{{value}} 利用",
-        "usesExplanation": "許可された共有範囲の全バージョンにおける累計ツール呼び出し数です。"
+        "usesExplanation": "許可された共有範囲の全バージョンにおける累計ツール呼び出し数です。",
+        "author": {
+          "title": "アクティブなデバイス",
+          "average": "過去 7 日間の 1 日平均",
+          "caption": "日付は UTC 基準です。同じデバイスが複数の項目に含まれる場合があります。合計ではデバイスごとに 1 日 1 回数えます。",
+          "kind": "項目",
+          "below_minimum": "5 未満",
+          "suppressed": "非表示",
+          "unavailable": "データなし",
+          "kinds": {
+            "total": "合計",
+            "tool": "ツール呼び出し",
+            "execution": "実行",
+            "main-view": "プラグインページ",
+            "panel": "サイドパネル",
+            "task-view": "タスクページ",
+            "card-action": "カード操作",
+            "control-point": "制御ポイント",
+            "engine-turn": "エンジンのターン"
+          }
+        }
       },
       "contribution": {
         "unreadReview": "新しい処理結果があります",
@@ -17232,11 +17265,15 @@
       "label_other": "{{count}} 件の新着"
     },
     "messageNavRail": {
+      "onlyMine": "自分の質問だけ表示",
+      "showAll": "すべての質問を表示",
       "you": "あなた",
       "aria": "質問ナビゲーション",
       "jumpAria": "{{index}} 番目の質問へ移動：{{preview}}",
       "attachmentOnly_one": "添付ファイル {{count}} 件",
       "attachmentOnly_other": "添付ファイル {{count}} 件",
+      "hiddenEarlierOwn_one": "これより前にあなたの質問が {{count}} 件",
+      "hiddenEarlierOwn_other": "これより前にあなたの質問が {{count}} 件",
       "hiddenEarlier_one": "これより前に {{count}} 件の質問",
       "hiddenEarlier_other": "これより前に {{count}} 件の質問"
     },
@@ -17868,7 +17905,7 @@
         }
       },
       "compact": {
-        "savedTokens": "{{tokens}} トークンを節約",
+        "tokensBeforeAfter": "{{before}} → {{after}} トークン",
         "manual": "手動圧縮",
         "auto": "自動圧縮",
         "aria": "会話を圧縮しました"
@@ -24147,6 +24184,12 @@
     "presetReference": "資料"
   },
   "pluginDeviceAuthorization": {
+    "slackTitle": "Slack へのファイル送信を許可",
+    "slackAccess": "{{team}} でのファイル送信を許可します。",
+    "slackDm": "指定したダイレクトメッセージ",
+    "slackChannel": "指定したチャンネル",
+    "slackSendThread": "許可すると、{{team}} の{{target}}のスレッドに {{file}} を添付して返信します。",
+    "slackSend": "許可すると、{{file}} を {{team}} の {{target}} に送信します。",
     "title": "プラグインのログインを認証",
     "description": "このデバイスで {{host}} を開き、このタスクを実行するプラグインを認証します。認証情報は認証を開始したデバイスに保存されます。"
   },
@@ -25291,6 +25334,10 @@
       "effortHint": "個別設定のないソースの既定値です。モデルが非対応の場合は最も近い対応レベルを使用します。",
       "weight": "重み",
       "weightAria": "「{{name}}」の重み",
+      "invalidKey": "API キーが無効です",
+      "temporarilyUnavailable": "一時的に利用できません",
+      "billingRecovery": "残高不足です。接続テストに成功すると再開します",
+      "quotaResetTime": "利用枠を使い切りました。{{time}} にリセットされます",
       "weightHint": "比率で配分するとき、数値が大きいほど多くの新しいタスクを割り振ります。1–1000。",
       "sources": "使えるソース",
       "sourcesEmpty": "異なるモデルを一緒に入れられます · 実際に使ったものはタスクに表示されます · 下から接続済みのモデルを追加",

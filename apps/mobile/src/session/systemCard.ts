@@ -175,8 +175,12 @@ function formatCompactCard(data: Record<string, unknown> | undefined): SystemCar
   const parts = [i18n.t(data?.trigger === 'manual'
     ? 'message.systemCard.compact.manual'
     : 'message.systemCard.compact.auto')];
-  if (preTokens !== undefined && postTokens !== undefined && preTokens > postTokens) {
-    parts.push(i18n.t('message.systemCard.compact.savedTokens', { tokens: formatCompactTokens(preTokens - postTokens) }));
+  // Codex reports zeros, and an engine that compacted on its own may know only the size before.
+  if (preTokens !== undefined && postTokens !== undefined && postTokens > 0 && preTokens > postTokens) {
+    parts.push(i18n.t('message.systemCard.compact.tokensBeforeAfter', {
+      before: formatCompactTokens(preTokens),
+      after: formatCompactTokens(postTokens),
+    }));
   }
   if (durationMs) {
     parts.push(durationMs >= 3_600_000

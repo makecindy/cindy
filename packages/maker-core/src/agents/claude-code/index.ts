@@ -5156,10 +5156,13 @@ export class ClaudeCodeAgent extends BaseAgent {
     // Claude CLI 可能把 steer 缓存在 stdin 里，直到工具/当前 turn 结束才消费；
     // 用户按 Stop 时若只调 q.interrupt()，CLI 会在中断旧 turn 后立刻消费缓冲 steer 拉起新 turn。
     let lastSteerTurnGeneration: number | null = null;
-    // 本 Query 上已推入 steer()、但尚未观测到任何新顶层模型请求（message_start 或新 message.id 的
-    // assistant）的 messageUuid。Stop 退休 Query 时这些消息确定未被模型消费，随事件回传退回队列。
+    // Await an input-specific native consumption receipt. A new API request or
+    // product generation alone cannot identify which buffered steers it used.
+    // Keep the Query retirement marker above until replacement/Stop, including
+    // UUID-less input: interrupt must not release buffered stdin into a new turn.
     let unconsumedSteeredMessageUuids: string[] = [];
     let lastTopLevelApiMessageId: string | null = null;
+    let requestingSteers: { uuids: string[]; afterApiMessageId: string | null } | null = null;
     // RemoteQuery.close() is asynchronous. User Stop records the in-flight
     // close promise here so an immediate send/rewind can wait for the remote
     // session to become dead before creating its replacement Query.
@@ -6093,10 +6096,6 @@ export class ClaudeCodeAgent extends BaseAgent {
         }
       }
       turnInFlight = false;
-      if (lastSteerTurnGeneration !== null && turnState.generation > lastSteerTurnGeneration) {
-        lastSteerTurnGeneration = null;
-        unconsumedSteeredMessageUuids = [];
-      }
       startPendingBashContinuationGrace();
       clearUpstreamResponseIdle();
       // 本轮已经是静默 /compact。瞬时失败由 onCompactCanceled 打开重试，等下一轮用户
@@ -6172,6 +6171,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       lastSteerTurnGeneration = null;
       unconsumedSteeredMessageUuids = [];
       lastTopLevelApiMessageId = null;
+      requestingSteers = null;
       // Any successfully installed replacement Query isolates the cancelled
       // provider tail. This also covers rewind / invalid-resume rebuilds, so a
       // later send must not create a redundant intermediate Query.
@@ -6303,34 +6303,53 @@ export class ClaudeCodeAgent extends BaseAgent {
             )?.parent_tool_use_id;
             const isTopLevelProviderActivity =
               typeof rawParentToolUseId !== 'string' || rawParentToolUseId.length === 0;
+            if (isTopLevelProviderActivity && rawType === 'system' && rawSubtype === 'status' && rawStatus === 'requesting') {
+              // A typed initial prompt is stamped only once on reply frames.
+              // Later tool-loop requests instead expose the cumulative input
+              // UUIDs here (CLI 2.1.321). Snapshot only these specific steers;
+              // requesting alone is not yet proof that a model responded.
+              const inputUuids = (rawMsg as { user_message_uuids?: unknown }).user_message_uuids;
+              requestingSteers = {
+                uuids: Array.isArray(inputUuids)
+                  ? unconsumedSteeredMessageUuids.filter(id => inputUuids.includes(id)) : [],
+                afterApiMessageId: lastTopLevelApiMessageId,
+              };
+            }
+            if (isTopLevelProviderActivity && rawType === 'result') requestingSteers = null;
             if (
               isTopLevelProviderActivity &&
               (rawType === 'assistant' || rawType === 'stream_event')
             ) {
-              resumedStartupQueries.delete(currentQ);
-              if (rawType === 'stream_event') {
-                const streamEvent = (rawMsg as {
-                  event?: { type?: unknown; message?: { id?: unknown } };
-                } | null)?.event;
-                if (streamEvent?.type === 'message_start') {
-                  const msgId =
-                    typeof streamEvent.message?.id === 'string' && streamEvent.message.id.length > 0
-                      ? streamEvent.message.id
-                      : null;
-                  if (msgId) lastTopLevelApiMessageId = msgId;
+              const frame = rawMsg as {
+                user_message_uuid?: unknown; user_message_uuids?: unknown;
+                message?: { id?: unknown };
+                event?: { type?: unknown; message?: { id?: unknown } };
+              };
+              const rawApiId = rawType === 'assistant' ? frame.message?.id
+                : frame.event?.type === 'message_start' ? frame.event.message?.id : undefined;
+              const apiId = typeof rawApiId === 'string' && rawApiId.length > 0 ? rawApiId : null;
+              // Native requesting precedes this request's streamed start. A
+              // proxy may reuse the previous response ID, so the paired start
+              // is also a receipt; a late full envelope with that old ID is not.
+              const startsRequestedResponse = rawType === 'stream_event' && frame.event?.type === 'message_start';
+              const requestReceipt = requestingSteers && apiId &&
+                (apiId !== requestingSteers.afterApiMessageId || startsRequestedResponse)
+                ? requestingSteers : null;
+              // Consume only native input receipts, never all steers merely
+              // because a new request/generation starts. A late old-request
+              // frame or a steer submitted after requesting cannot consume it.
+              if (unconsumedSteeredMessageUuids.length > 0 &&
+                  (requestReceipt || typeof frame.user_message_uuid === 'string' || Array.isArray(frame.user_message_uuids))) {
+                const consumed = new Set(requestReceipt?.uuids);
+                if (Array.isArray(frame.user_message_uuids)) {
+                  for (const id of frame.user_message_uuids) if (typeof id === 'string') consumed.add(id);
                 }
-              } else {
-                const rawAssistantMsgId = (rawMsg as { message?: { id?: unknown } } | null)?.message?.id;
-                const msgId =
-                  typeof rawAssistantMsgId === 'string' && rawAssistantMsgId.length > 0
-                    ? rawAssistantMsgId
-                    : null;
-                if (msgId) {
-                  if (msgId !== lastTopLevelApiMessageId) {
-                    lastTopLevelApiMessageId = msgId;
-                  }
-                }
+                if (typeof frame.user_message_uuid === 'string') consumed.add(frame.user_message_uuid);
+                unconsumedSteeredMessageUuids = unconsumedSteeredMessageUuids.filter(id => !consumed.has(id));
               }
+              if (requestReceipt) requestingSteers = null;
+              if (apiId) lastTopLevelApiMessageId = apiId;
+              resumedStartupQueries.delete(currentQ);
             }
             const noTurnProgress =
               turnState.apiCalls === 0 &&
@@ -6400,13 +6419,6 @@ export class ClaudeCodeAgent extends BaseAgent {
                 sdkSessionId,
               });
               beginNewTurn(mutableFastMode ? 'priority' : 'standard');
-              // A new top-level provider turn is the consumption boundary for
-              // same-turn steer input. A message_start from the previous
-              // request is not evidence that a buffered steer was consumed.
-              if (lastSteerTurnGeneration !== null && turnState.generation > lastSteerTurnGeneration) {
-                lastSteerTurnGeneration = null;
-                unconsumedSteeredMessageUuids = [];
-              }
               resetToolLoopGuards();
               turnInFlight = true;
               // An API-error envelope produces no text/thinking/tool event. Tell
@@ -7523,10 +7535,6 @@ export class ClaudeCodeAgent extends BaseAgent {
         // 兜底重置 currentTurn —— 上一 turn 异常 / abort 时 endTurn 可能没跑,
         // 防止 currentTurn 残留累加到下一 turn (lastApi / contextWindow / cost 跨 turn 保留)
         beginNewTurn(mutableFastMode ? 'priority' : 'standard');
-        if (lastSteerTurnGeneration !== null && turnState.generation > lastSteerTurnGeneration) {
-          lastSteerTurnGeneration = null;
-          unconsumedSteeredMessageUuids = [];
-        }
         lastExplicitSendGeneration = turnState.generation;
         if (hasPendingBashContinuation()) {
           pendingBashContinuationBehindTurn = true;
