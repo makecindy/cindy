@@ -2372,6 +2372,7 @@ export function MainLayout() {
                             entries={pluginTitlebarEntries}
                             sessionId={rightSidebarSessionId}
                             appearance="titlebar"
+                            className={rightSidebarAvailable ? 'mr-1' : 'mr-2'}
                           />
                         )}
                         {!isSettingsRoute && isSidebarCollapsed && (

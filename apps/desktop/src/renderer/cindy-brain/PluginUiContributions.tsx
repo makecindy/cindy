@@ -705,16 +705,16 @@ function ComposerHeaderControls({ entries, sessionId, clientId }: Parameters<typ
   </span>;
 }
 
-export function PluginUiSlotControls({ entries, sessionId = null, clientId, appearance }: {
+export function PluginUiSlotControls({ entries, sessionId = null, clientId, appearance, className }: {
   entries: readonly PluginUiEntry[]; sessionId?: string | null; clientId?: string;
-  appearance?: ControlAppearance;
+  appearance?: ControlAppearance; className?: string;
 }) {
   if (appearance === 'composer-header') return <ComposerHeaderControls entries={entries} sessionId={sessionId} clientId={clientId} />;
-  return <ObservedPluginUiSlotControls entries={entries} sessionId={sessionId} clientId={clientId} appearance={appearance} />;
+  return <ObservedPluginUiSlotControls entries={entries} sessionId={sessionId} clientId={clientId} appearance={appearance} className={className} />;
 }
 
-function ObservedPluginUiSlotControls({ entries, sessionId = null, clientId, appearance }: {
-  entries: readonly PluginUiEntry[]; sessionId?: string | null; clientId?: string; appearance?: ControlAppearance;
+function ObservedPluginUiSlotControls({ entries, sessionId = null, clientId, appearance, className }: {
+  entries: readonly PluginUiEntry[]; sessionId?: string | null; clientId?: string; appearance?: ControlAppearance; className?: string;
 }) {
   const root = useRef<HTMLSpanElement>(null);
   const [active, setActive] = useState(false);
@@ -727,10 +727,10 @@ function ObservedPluginUiSlotControls({ entries, sessionId = null, clientId, app
   }, [hasInline]);
   return <span ref={root}
     data-plugin-composer-toolbar={appearance === 'composer-toolbar' ? '' : undefined}
-    className={appearance === 'navigation'
+    className={[appearance === 'navigation'
     ? 'flex min-w-0 flex-col gap-0.5 [-webkit-app-region:no-drag]'
     : appearance === 'titlebar' ? 'inline-flex min-w-0 max-w-[min(16rem,30vw)] flex-nowrap items-center gap-1 overflow-x-auto [-webkit-app-region:no-drag]'
-      : `inline-flex min-w-0 flex-wrap items-center gap-1 [-webkit-app-region:no-drag] ${appearance === 'composer-toolbar' ? 'empty:hidden' : ''}`}>
+      : `inline-flex min-w-0 flex-wrap items-center gap-1 [-webkit-app-region:no-drag] ${appearance === 'composer-toolbar' ? 'empty:hidden' : ''}`, className].filter(Boolean).join(' ')}>
     {entries.map(entry => <EntryControl key={`${entry.instanceId}:${entry.contribution.id}`} entry={entry}
       sessionId={sessionId} clientId={clientId} active={active} appearance={appearance} />)}
   </span>;
