@@ -38,8 +38,11 @@ export default {
     }
     const members = [0, 1, 2, 3].map((i) => page.locator(`[data-source-route-member="${i}"]`));
     await members[0].waitFor();
-    await page.getByText('OpenAI · account-a@example.com').waitFor();
-    await page.getByText('OpenAI · account-b@example.com').waitFor();
+    await page.getByText('account-a@example.com').waitFor();
+    await page.getByText('account-b@example.com').waitFor();
+    // 2026-12-05 (3B): same-brand route rows lead with the account without repeating the "OpenAI ·" prefix.
+    assert.doesNotMatch((await members[0].textContent()) ?? '', /OpenAI · account-a@example\.com/);
+    assert.doesNotMatch((await members[1].textContent()) ?? '', /OpenAI · account-b@example\.com/);
     // Zero nested account or computer auto-routing rows anywhere on the page.
     assert.equal(await page.locator('[data-auto-route^="accounts:"]').count(), 0);
     assert.equal(await page.locator('[data-auto-route^="computers:"]').count(), 0);
