@@ -1095,11 +1095,13 @@ it('only escalates expired configured GitLab credentials (including fallback no-
 });
 
 // 测试价值
-// - 生产入口与可观察结果：PrRefsProvider 的远程任务行注册与聚焦刷新，deviceLink.invoke 走真实 preload
-//   `createRemoteReadBridge`；观察发往 main 的 device-link:invoke 次数、PrRefsContext 告警、行的失败标记与归档资格。
+// - 生产入口与可观察结果：PrRefsProvider 的远程任务行注册、聚焦刷新、显式失效与迟到的同设备消费者，deviceLink.invoke
+//   走真实 preload `createRemoteReadBridge`；观察发往 main 的 device-link:invoke 次数、PrRefsContext 告警、行的失败标记
+//   与归档资格。
 // - Bug／规则依据：2026-12-04 Mac Studio 单日 108 组 `[WARN] [r:PrRefsContext] remote pr refs fetch failed` +
 //   main `[ERROR] Error occurred in handler for 'device-link:invoke'`，对端是没有 git-context handler 的 Cindy Host；
-//   remote-and-mobile-adaptation.md「桌面后台只读通道的缺失回执」。
+//   remote-and-mobile-adaptation.md「桌面后台只读通道的缺失回执」。能力缺失只由 preload 按链路代次记忆，
+//   这里同时承接 #15459 两例的意图：同对端明确拒绝后不再发帧；可恢复的传输策略拒绝不记忆、下次照常发送。
 // - 现有覆盖缺口：相邻用例只用 fake invoke 模拟超时，未覆盖对端明确不支持时的重复发送与告警，
 //   也未确认此时任务保持失败标记、不会被判为可归档。
 // - 最小失败输入：同一 Host 上两个任务，聚焦刷新三轮，对端每次答 `channel 'git-context:pr-refs:list' not allowed remotely`；
@@ -1112,11 +1114,15 @@ it('asks a Host without PR references once per link, keeps its tasks unarchivabl
   const ipcEvents = new EventEmitter();
   const ref = (sessionId: string) => ({ id: `pr-${sessionId}`, sessionId, owner: 'a', repo: 'b', prNumber: 1,
     url: 'https://github.com/a/b/pull/1', firstSeenAt: 1, lastSeenAt: 1 });
-  let peer: 'host' | 'flaky' | 'upgraded' = 'host';
+  const transient = {
+    timeout: '[DEVICE_LINK_TIMEOUT] no result within 30000ms',
+    policy: '[DEVICE_LINK_CHANNEL_NOT_ALLOWED] Encrypted transport required',
+  };
+  let peer: 'host' | keyof typeof transient | 'upgraded' = 'host';
   const fail = (message: string) => new Error(`Error invoking remote method 'device-link:invoke': Error: ${message}`);
   const ipcInvoke = vi.fn(async (_method: string, request: { channel: string; args: unknown[] }) => {
     if (peer === 'host') throw fail(`[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel '${request.channel}' not allowed remotely`);
-    if (peer === 'flaky') throw fail('[DEVICE_LINK_TIMEOUT] no result within 30000ms');
+    if (peer !== 'upgraded') throw fail(transient[peer]);
     const query = request.args[0] as { sessionId: string } | string;
     return request.channel === 'git-context:pr-refs:list'
       ? [ref(query as string)]
@@ -1128,33 +1134,46 @@ it('asks a Host without PR references once per link, keeps its tasks unarchivabl
     deviceLink: { invoke: bridge.invoke },
   } as unknown as typeof window.electronAPI;
   function Row({ sessionId }: { sessionId: string }) {
-    const { registerPrConsumer } = usePrActions();
+    const { registerPrConsumer, invalidateRemotePrRefs } = usePrActions();
     const { refreshError } = usePrStatuses(sessionId);
     const { eligible } = useTaskPrArchiveEligibility(sessionId);
     useEffect(() => registerPrConsumer(sessionId, 'host-device'), [registerPrConsumer, sessionId]);
-    return <span>{sessionId}:{refreshError ? 'stale' : 'fresh'}:{eligible ? 'archivable' : 'kept'}</span>;
+    return (
+      <button onClick={() => invalidateRemotePrRefs(sessionId)}>
+        {sessionId}:{refreshError ? 'stale' : 'fresh'}:{eligible ? 'archivable' : 'kept'}
+      </button>
+    );
   }
+  const tree = (ids: string[]) => <PrRefsProvider>{ids.map((id) => <Row key={id} sessionId={id} />)}</PrRefsProvider>;
   const refsWarnings = () => mocks.log.warn.mock.calls.filter(([message]) => message === 'remote pr refs fetch failed');
   const refocus = () => act(async () => window.dispatchEvent(new Event('focus')));
-  const { unmount } = render(<PrRefsProvider><Row sessionId="a" /><Row sessionId="b" /></PrRefsProvider>);
+  const { rerender, unmount } = render(tree(['a', 'b']));
   try {
     await act(async () => {});
     for (let round = 0; round < 3; round++) await refocus();
+    // 任务数据失效（PR 操作、协作卡更新）与同设备迟到的消费者都不改变对端能力，不再发出注定被拒的帧。
+    await act(async () => fireEvent.click(screen.getByText('a:stale:kept')));
+    rerender(tree(['a', 'b', 'c']));
+    await refocus();
     expect(ipcInvoke).toHaveBeenCalledOnce();
     expect(refsWarnings()).toHaveLength(0);
-    expect(screen.getByText('a:stale:kept')).toBeTruthy();
-    expect(screen.getByText('b:stale:kept')).toBeTruthy();
+    for (const id of ['a', 'b', 'c']) expect(screen.getByText(`${id}:stale:kept`)).toBeTruthy();
 
-    // 重连后的瞬态失败照常告警并在下一次触发时重试。
+    // 重连后重新探测；超时与本机传输策略拒绝都不记忆，照常告警并在下一次触发时重试。
     ipcEvents.emit(DEVICE_LINK_PUSH.PEER_LINK_RESET, {}, { deviceId: 'host-device' });
-    peer = 'flaky';
-    await refocus();
-    expect(ipcInvoke).toHaveBeenCalledTimes(3);
-    expect(refsWarnings()).toHaveLength(2);
+    let sends = 1;
+    for (const failure of ['timeout', 'policy', 'policy'] as const) {
+      peer = failure;
+      await refocus();
+      sends += 3;
+      expect(ipcInvoke).toHaveBeenCalledTimes(sends);
+      expect(refsWarnings()).toHaveLength(sends - 1);
+    }
     peer = 'upgraded';
     await refocus();
     expect(await screen.findByText('a:fresh:archivable')).toBeTruthy();
     expect(screen.getByText('b:fresh:archivable')).toBeTruthy();
+    expect(screen.getByText('c:fresh:archivable')).toBeTruthy();
   } finally {
     unmount();
     focus.mockRestore();

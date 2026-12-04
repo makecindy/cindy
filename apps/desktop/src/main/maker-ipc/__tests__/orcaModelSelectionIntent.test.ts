@@ -611,7 +611,7 @@ describe('complete selection commit boundaries', () => {
     if (route === 'ordinary') {
       const prepareSpy = vi.fn(async () => false);
       const skipAdapter = compile(directSendAdapter, {
-        takeOverLocalAgentVisibleSession, scheduledModelScope: { restore: vi.fn(async () => {}), begin: vi.fn() },
+        takeOverLocalAgentVisibleSession, scheduledModelScope: { restoreBeforeSend: vi.fn(async () => {}), begin: vi.fn() },
         acquireSendToSessionLock, agentSwitchPending: new Map(),
         isUserPendingAgentSwitchIntent, reconcileBotModelRoute: vi.fn(),
         applyPendingAgentSwitchIfIdle: vi.fn(), agentSwitchDeps: {},
@@ -642,7 +642,7 @@ describe('complete selection commit boundaries', () => {
     const rebuild = vi.fn(async () => {});
     const adapter = compile(directSendAdapter, {
       takeOverLocalAgentVisibleSession, acquireSendToSessionLock,
-      scheduledModelScope: { restore }, agentSwitchPending: new Map(),
+      scheduledModelScope: { restoreBeforeSend: restore }, agentSwitchPending: new Map(),
       isUserPendingAgentSwitchIntent, reconcileBotModelRoute: vi.fn(),
       applyPendingAgentSwitchIfIdle: rebuild, agentSwitchDeps: {},
       recoverRenamedSessionModelOnSend: vi.fn(),
@@ -689,7 +689,7 @@ describe('complete selection commit boundaries', () => {
       bootstrapSwitchedSession: vi.fn(), log: { warn: vi.fn() } } as unknown as MakerSessionAgentSwitchHandlerDeps;
     const directSend = compile(directSendAdapter, { agentSwitchPending: pending, acquireSendToSessionLock,
       takeOverLocalAgentVisibleSession,
-      scheduledModelScope: { restore: vi.fn(async () => {}) },
+      scheduledModelScope: { restoreBeforeSend: vi.fn(async () => {}) },
       restoreArchivedSessionForSend: async () => { status = 'active'; },
       reconcileBotModelRoute: vi.fn(), applyPendingAgentSwitchIfIdle, isUserPendingAgentSwitchIntent,
       recoverRenamedSessionModelOnSend: vi.fn(async () => {}),
@@ -792,7 +792,7 @@ describe('Orca model-only picker intent admission', () => {
       log: { info: vi.fn(), warn: vi.fn() } } as unknown as MakerSessionAgentSwitchHandlerDeps;
     const directSend = compile(directSendAdapter, {
       takeOverLocalAgentVisibleSession,
-      scheduledModelScope: { restore: vi.fn(async () => {}) },
+      scheduledModelScope: { restoreBeforeSend: vi.fn(async () => {}) },
       agentSwitchPending: pending, restoreArchivedSessionForSend: restore,
       acquireSendToSessionLock: acquire, reconcileBotModelRoute: vi.fn(),
       applyPendingAgentSwitchIfIdle, isUserPendingAgentSwitchIntent, agentSwitchDeps: deps, prepareUnhealthySessionForSend: vi.fn(async () => false),

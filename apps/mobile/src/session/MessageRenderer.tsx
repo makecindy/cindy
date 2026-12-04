@@ -6547,6 +6547,8 @@ function MobileAutoResumeActionRow({
     ? t('chat.geminiRateLimit.retried')
     : info.usageLimitReset
     ? t('message.systemCard.autoResume.usageReset')
+    : info.networkRecovery
+    ? t('message.systemCard.autoResume.networkRecovered')
     : state === 'live'
     ? hasProgress
       ? t(reconnectStalled ? 'message.systemCard.autoResume.continuingWithProgress' : 'message.systemCard.autoResume.pendingWithProgress', {

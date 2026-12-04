@@ -64,6 +64,7 @@ import { createLogger } from '@/lib/logger';
 import { extractRemoteOptionalReadMiss } from '@/utils/ipcError';
 
 const log = createLogger('PrRefsContext');
+const REMOTE_PR_REFS_CHANNEL = 'git-context:pr-refs:list';
 
 /**
  * 对端明确不提供这条只读通道（如 Cindy Host 没有 git-context handler）。preload `remoteReadBridge`
@@ -698,7 +699,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
       try {
         const refs = (await remoteLanes.run(deviceId, async () => {
           if (gen !== ownerGenRef.current || !prConsumers.current.has(sessionId)) return;
-          return window.electronAPI.deviceLink.invoke(deviceId, 'git-context:pr-refs:list', [
+          return window.electronAPI.deviceLink.invoke(deviceId, REMOTE_PR_REFS_CHANNEL, [
             sessionId,
           ]);
         })) as SessionPrRef[] | undefined;
@@ -721,7 +722,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
         if (gen === ownerGenRef.current && !remoteRefsInvalidated.current.has(sessionId)) {
           store.setRefreshError(sessionId, 'refs', true);
         }
-        logRemoteReadFailure('remote pr refs fetch failed', err, 'git-context:pr-refs:list');
+        logRemoteReadFailure('remote pr refs fetch failed', err, REMOTE_PR_REFS_CHANNEL);
       } finally {
         // 身份匹配释放(同 inFlightSessions):旧代请求 settle 不得误删新代标记。
         if (remoteRefsInFlight.current.get(sessionId) === gen) {

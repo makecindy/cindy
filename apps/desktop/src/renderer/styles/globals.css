@@ -1887,6 +1887,29 @@ body.resizing-pane [data-ghost-webview] {
   }
 }
 
+/* 主题签名书写(主题包 decorations.signature;动效例外登记见 exceptions/motion.md「Theme
+   decorations」):遮罩里的笔画按顺序画出,时长与延迟由组件按主题数据逐笔设置。只在启动品牌
+   画布上播一次,写完即撤遮罩;减少动效直接显示完整签名。 */
+@keyframes cindy-signature-pen {
+  from {
+    stroke-dashoffset: 1;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+.cindy-signature-pen {
+  animation-name: cindy-signature-pen;
+  animation-timing-function: var(--motion-ease-out);
+  animation-fill-mode: both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .cindy-signature-pen {
+    animation: none;
+    stroke-dashoffset: 0 !important;
+  }
+}
+
 /* 意识卡片 running 扫光(卡槽③):主机盖在意识画布上的斜向光带。
    transform-only(规则 7 compositor-only);仅 running 挂载,settle 即卸,
    历史卡永远静止(净化器已剥意识自带动画,动感统一由主机供给)。 */
