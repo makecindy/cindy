@@ -2187,6 +2187,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
                 remoteMediaOrigin,
                 ownershipPending: Boolean(currentSessionId) && sessionFileCtx.localConfirmed !== true,
               });
+              if (!allowPrivilegedLinks && !normalized) return alt || null;
               if (isManagedMarkdownVideoUrl(normalized)) {
                 // 远程会话里视频 URL 同样指向远端机器，先按来源改写到 cindy-remote-media://
                 // 再交给 ChatVideoView(与下面的图片分支同一条改写路径)。

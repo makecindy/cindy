@@ -23,7 +23,7 @@ import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore'
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { revealOrcaWorkersTab } from '@/features/right-sidebar/plugins/orca-workers/actions';
 import { buildSessionDeepLink } from '@/lib/deepLink';
-import { originDeviceId, type SessionFileOrigin } from '@/lib/sessionFileOrigin';
+import { LOCAL_FILE_ORIGIN, originDeviceId, type SessionFileOrigin } from '@/lib/sessionFileOrigin';
 import { sessionsStore } from '@/lib/sessionsStore';
 import { toast } from '@/lib/toast';
 import type { AgentMessageOpenAction } from './AgentMessage';
@@ -34,6 +34,13 @@ interface SenderTarget {
   sessionId: string;
   deviceId?: string;
 }
+
+const UNATTRIBUTED_REPORT_FILES: ChatSessionFileContextValue = {
+  sessionId: undefined,
+  workingDir: '',
+  origin: LOCAL_FILE_ORIGIN,
+  localConfirmed: false,
+};
 
 function senderTarget(sender: MessageSender): SenderTarget | null {
   if (sender.kind === 'workers' || !sender.sessionId) return null;
@@ -60,10 +67,9 @@ export function agentSenderFileContext(
   senderWorkingDir: string | null,
   viewerDeviceId?: string | null,
 ): ChatSessionFileContextValue {
-  if (!target) {
-    // No single sender (merged reports) or an old row: never borrow the receiving task's directory.
-    return { ...host, workingDir: '', localConfirmed: false };
-  }
+  if (!target) return UNATTRIBUTED_REPORT_FILES;
+  if (!target.deviceId && host.origin.kind === 'local' && !host.localConfirmed) return UNATTRIBUTED_REPORT_FILES;
+  if (!target.deviceId && host.origin.kind === 'ssh' && !senderWorkingDir) return UNATTRIBUTED_REPORT_FILES;
   const elsewhere = target.deviceId && target.deviceId !== viewerDeviceId && target.deviceId !== 'local';
   if (target.deviceId && target.deviceId !== originDeviceId(host.origin)) {
     const origin: SessionFileOrigin = elsewhere

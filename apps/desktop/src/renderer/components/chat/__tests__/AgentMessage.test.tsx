@@ -50,12 +50,17 @@ function Location() {
   return <output data-testid="location">{useLocation().pathname}</output>;
 }
 
-function renderRow(content: string, origin?: Record<string, unknown>, onSessionNavigate?: SessionNavigationIntentReporter) {
+function renderRow(
+  content: string,
+  origin?: Record<string, unknown>,
+  onSessionNavigate?: SessionNavigationIntentReporter,
+  receiverOrigin: ChatSessionFileContextValue['origin'] = { kind: 'local' },
+) {
   return render(
     <MemoryRouter initialEntries={['/cc-agent/lead-1']}>
       <SessionNavigationModeProvider mode={onSessionNavigate ? 'split-pane' : 'route-owner'} onSessionNavigate={onSessionNavigate}
         sidebarTargetSessionId="lead-1">
-        <ChatSessionFileProvider value={{ sessionId: 'lead-1', workingDir: '/workspace', origin: { kind: 'local' }, localConfirmed: true }}>
+        <ChatSessionFileProvider value={{ sessionId: 'lead-1', workingDir: '/workspace', origin: receiverOrigin, localConfirmed: receiverOrigin.kind === 'local' }}>
           <UserMessage pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} content={content} workingDir="/workspace"
             sessionId="lead-1" messageClientId="m-1" automationOrigin={toMessageAutomationOrigin(origin)} />
         </ChatSessionFileProvider>
@@ -98,6 +103,26 @@ describe('agent messages in a collaboration', () => {
     // Not the person's own input: no fork, edit, rewind or delete.
     expect(screen.queryByRole('button', { name: 'chat.messageActionBar.fork' })).toBeNull();
   });
+
+  it.each<ChatSessionFileContextValue['origin']>([{ kind: 'local' }, { kind: 'device', deviceId: 'receiver' }])(
+    'never loads managed media from a $kind receiver for a merged report',
+    async (receiver) => {
+      const body = [
+        '![managed](xdt-file://open?path=%2Fworkspace%2Fresult.png)',
+        '[audio](xdt-audio://open?path=%2Fworkspace%2Fresult.mp3)',
+        '![public](https://fixture.invalid/result.png)',
+      ].join('\n\n');
+      await act(async () => {
+        renderRow(report(body), { kind: 'orca', autoBridge: true, autoBridgeBatchCount: 2 }, undefined, receiver);
+      });
+      const merged = document.querySelector('[data-agent-sender="workers"]')!;
+      expect(merged.querySelector('img[alt="managed"], audio')).toBeNull();
+      expect(screen.getByText('managed')).toBeTruthy();
+      expect(screen.getByText('audio')).toBeTruthy();
+      expect(screen.queryByRole('link', { name: 'audio' })).toBeNull();
+      expect(merged.querySelector('img[alt="public"]')?.getAttribute('src')).toBe('https://fixture.invalid/result.png');
+    },
+  );
 
   it('folds a body taller than five lines and expands it from the sender row or the arrow', () => {
     const heights = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
@@ -210,7 +235,7 @@ describe('agent messages in a collaboration', () => {
 describe('agent message file context', () => {
   const host: ChatSessionFileContextValue = { sessionId: 'lead-1', workingDir: '/lead', origin: { kind: 'local' }, localConfirmed: true };
   it.each<[string, Parameters<typeof agentSenderFileContext>[1], string | null, string | undefined, Partial<ChatSessionFileContextValue>]>([
-    ['merged reports borrow no directory', null, null, undefined, { sessionId: 'lead-1', workingDir: '', origin: { kind: 'local' }, localConfirmed: false }],
+    ['merged reports borrow no receiving task', null, null, undefined, { sessionId: undefined, workingDir: '', origin: { kind: 'local' }, localConfirmed: false }],
     ['same-device sender with its own directory', { sessionId: 'w-1' }, '/worktree', undefined,
       { sessionId: 'w-1', workingDir: '/worktree', origin: { kind: 'local' }, localConfirmed: true }],
     ['same-device sender not loaded yet: relative paths stay unresolved', { sessionId: 'w-1' }, null, undefined,
@@ -221,6 +246,16 @@ describe('agent message file context', () => {
       { sessionId: 'w-2', workingDir: '', origin: { kind: 'local' } }],
   ])('%s', (_name, target, dir, viewer, expected) => {
     expect(agentSenderFileContext(host, target, dir, viewer)).toMatchObject(expected);
+  });
+
+  it.each<ChatSessionFileContextValue>([
+    { ...host, localConfirmed: false },
+    { ...host, origin: { kind: 'ssh', remoteHostId: 'receiver' }, localConfirmed: false },
+  ])('keeps files disabled until the sender has a usable $origin.kind origin', (receiver) => {
+    expect(agentSenderFileContext(receiver, { sessionId: 'worker-1' }, null)).toMatchObject({
+      sessionId: undefined,
+      workingDir: '',
+    });
   });
 
   it("finds the Lead's Worker by its local task or its real task on the execution device", () => {

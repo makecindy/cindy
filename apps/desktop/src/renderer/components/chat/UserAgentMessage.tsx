@@ -43,8 +43,8 @@ export function UserAgentMessage({
           <MarkdownRenderer
             content={body}
             workingDir={fileContext.workingDir}
-            currentSessionId={hostSessionId}
-            allowPrivilegedLinks={allowPrivilegedLinks}
+            currentSessionId={fileContext.sessionId ? hostSessionId : undefined}
+            allowPrivilegedLinks={Boolean(fileContext.sessionId) && allowPrivilegedLinks !== false}
           />
         </ChatSessionFileProvider>
       )}
