@@ -81,9 +81,9 @@ const invoke = vi.fn(async (_d: string, channel: string) => {
   if (channel === 'local-db:sessions:get') return h.hostSessionStatus && { id: session.id, status: h.hostSessionStatus };
   throw new Error(`unexpected ${channel}`);
 });
-const Page = ({ id, messages = [] }: { id: string; messages?: unknown[] }) => {
+const Page = ({ id, messages = [], historyLoaded = true }: { id: string; messages?: unknown[]; historyLoaded?: boolean }) => {
   useTaskAutoArchive({ session: { ...session, id } as never, deviceId: 'mac', invoke: invoke as never, enabled: true,
-    historyLoaded: true, messages: messages as never, archive: () => {}, patchSession: patchSession as never });
+    historyLoaded, messages: messages as never, archive: () => {}, patchSession: patchSession as never });
   return null;
 };
 const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
@@ -141,7 +141,7 @@ describe('auto-archive when leaving the phone task page', () => {
 
   // #14888, unit: a reply cancels the current merged cycle even without a card.
   // Only an authoritative loss of eligibility ends the cancelled cycle, not a generic disabled response.
-  it.each(['waiting', 'opted-out'] as const)('preserves cancellation across card-free visits until the host confirms %s', async (reset) => {
+  it.each(['waiting', 'opted-out', 'card-merge'] as const)('preserves cancellation across visits until confirmed %s', async (reset) => {
     vi.useFakeTimers();
     try {
       patches.length = 0;
@@ -168,6 +168,16 @@ describe('auto-archive when leaving the phone task page', () => {
       h.hostAuto = true;
       await visit();
       expect(patches).toEqual([]);
+      if (reset === 'card-merge') {
+        const root = createRoot(document.createElement('div'));
+        await act(async () => root.render(createElement(Page, { id: 's' })));
+        // The post-cancellation revisit observes an open PR, then its merge.
+        taskAutoArchive.setArmed('s', 'card', false);
+        taskAutoArchive.setArmed('s', 'card', true, true);
+        await act(async () => root.unmount());
+        expect(patches.map(({ patch }) => patch.status)).toEqual(['archived']);
+        return;
+      }
       h.hostAuto = reset;
       await visit();
       expect(patches).toEqual([]);
@@ -178,6 +188,21 @@ describe('auto-archive when leaving the phone task page', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  // #14888, unit: the first sync can already contain the just-sent message.
+  // With no mounted card there is no earlier transcript baseline to compare.
+  it.each([false, true])('keeps a task only when the initial history includes an explicit new send (%s)', async (sent) => {
+    h.sessions = [session];
+    patches.length = 0;
+    const root = createRoot(document.createElement('div'));
+    await act(async () => root.render(createElement(Page, { id: 's', historyLoaded: false })));
+    if (sent) taskAutoArchive.cancelPending('s');
+    await act(async () => root.render(createElement(Page, {
+      id: 's', messages: [{ role: 'user', clientId: 'first-synced-message' }],
+    })));
+    await act(async () => root.unmount());
+    expect(patches.map(({ patch }) => patch.status)).toEqual(sent ? [] : ['archived']);
   });
 
   // The phone already left before the PR merged. No card component was mounted in either phase.

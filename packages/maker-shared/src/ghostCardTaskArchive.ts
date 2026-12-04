@@ -55,7 +55,7 @@ export interface GhostCardTaskAutoArchive {
   isPending(sessionId: string): boolean;
   /** 本次不自动归档(用户点了取消,或在任务里发了消息)。 */
   cancel(sessionId: string): void;
-  /** 用户在这个任务里发了消息:只取消已经待生效的自动归档;还没待生效的不受影响。 */
+  /** 真人发送入口，不依赖历史加载。未确认合并时先记在本次访问。 */
   cancelPending(sessionId: string): void;
   /**
    * 任务页报告最后一条用户发的消息。待生效之后它变了就取消本次;待生效时还不知道的,以第一次
@@ -86,10 +86,10 @@ export function createGhostCardTaskAutoArchive(): GhostCardTaskAutoArchive {
   const changed = (sessionId: string): void => {
     for (const listener of changeListeners) listener(sessionId);
   };
-  const clearCycle = (sessionId: string): void => {
+  const clearCycle = (sessionId: string): boolean => {
     const wasArmed = armed.delete(sessionId);
     const wasCancelled = cancelled.delete(sessionId);
-    if (wasArmed || wasCancelled) changed(sessionId);
+    return wasArmed || wasCancelled;
   };
   const getState = (sessionId: string): GhostCardTaskAutoArchiveState => {
     if (!enabledViews.has(sessionId) || !armed.has(sessionId)) return 'inactive';
@@ -134,6 +134,9 @@ export function createGhostCardTaskAutoArchive(): GhostCardTaskAutoArchive {
       if (on) {
         if (!entry) {
           const view = enabledViews.get(sessionId);
+          // A card that actually observed the merge starts a new cycle. Merely
+          // loading an already-merged card must not clear a card-free cancellation.
+          if (observedMerge && view) clearCycle(sessionId);
           armed.set(sessionId, { cards: new Set([cardId]), baseline: view?.lastMessage });
           // Once the card qualifies, the task's cancellation owns the reply protection.
           if (view?.continuedWithoutCard) {
@@ -146,7 +149,7 @@ export function createGhostCardTaskAutoArchive(): GhostCardTaskAutoArchive {
       }
       if (!entry?.cards.delete(cardId) || entry.cards.size > 0) return;
       // 任务里最后一张符合条件的卡片也退出了:清除本次取消状态,下次重新开始。
-      clearCycle(sessionId);
+      if (clearCycle(sessionId)) changed(sessionId);
     },
     armedCards(sessionId) {
       return [...(armed.get(sessionId)?.cards ?? [])];
@@ -189,7 +192,7 @@ export function createGhostCardTaskAutoArchive(): GhostCardTaskAutoArchive {
         if ((status === 'waiting' && hasUnmergedPr) || (status === 'disabled' && optedOut)) {
           confirmedMerged = false;
           continuedWithoutCard = false;
-          clearCycle(sessionId);
+          if (clearCycle(sessionId)) changed(sessionId);
         }
         if (status === 'disabled' || cancelled.has(sessionId)) return 'disabled';
         baseline ??= humanRevision;
