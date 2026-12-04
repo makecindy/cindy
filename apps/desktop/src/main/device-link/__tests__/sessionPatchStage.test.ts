@@ -132,7 +132,7 @@ describe('session patch backpressure', () => {
           stage.dispose();
         },
       ),
-      { numRuns: Number(process.env.INVARIANT_RUNS ?? 100) },
+      { seed: Number(process.env.INVARIANT_SEED ?? 0x4c50), numRuns: Number(process.env.INVARIANT_RUNS ?? 100) },
     );
   });
 });

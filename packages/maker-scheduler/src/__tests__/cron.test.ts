@@ -1,4 +1,3 @@
-import fc from 'fast-check';
 import { describe, it, expect } from 'vitest';
 import fc from 'fast-check';
 import { parseCron, nextRun, cronToHuman, fromWallClock, wallClock, type WallClock } from '../engine/cron.js';
@@ -398,7 +397,7 @@ describe('nextRun DST property', () => {
           }
         },
       ),
-      { numRuns: Number(process.env.INVARIANT_RUNS ?? 120) },
+      { seed: Number(process.env.INVARIANT_SEED ?? 0x4c10), numRuns: Number(process.env.INVARIANT_RUNS ?? 120) },
     );
   });
 });

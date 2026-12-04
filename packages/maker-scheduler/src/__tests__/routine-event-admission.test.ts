@@ -89,6 +89,6 @@ it('admits exactly what the policy model admits under arbitrary sequences', () =
         }
       }
     }),
-    { numRuns: Number(process.env.INVARIANT_RUNS ?? 200) },
+    { seed: Number(process.env.INVARIANT_SEED ?? 0x4c20), numRuns: Number(process.env.INVARIANT_RUNS ?? 200) },
   );
 });

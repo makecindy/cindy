@@ -793,7 +793,7 @@ describe('布局树操作的模型化性质', () => {
           layout = result.layout;
         }
       }),
-      { numRuns: Number(process.env.INVARIANT_RUNS ?? 300) },
+      { seed: Number(process.env.INVARIANT_SEED ?? 0x4c40), numRuns: Number(process.env.INVARIANT_RUNS ?? 300) },
     );
   });
 });

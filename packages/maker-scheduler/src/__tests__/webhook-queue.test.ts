@@ -866,7 +866,7 @@ describe('ScheduleWebhookQueue model', () => {
   it('keeps counters, the maxRuns breaker and accepted events consistent under arbitrary interleavings', async () => {
     await fc.assert(
       fc.asyncProperty(fc.array(opArb, { maxLength: 60, size: 'max' }), runModel),
-      { numRuns: Number(process.env.INVARIANT_RUNS ?? 80) },
+      { seed: Number(process.env.INVARIANT_SEED ?? 0x4c30), numRuns: Number(process.env.INVARIANT_RUNS ?? 80) },
     );
   });
 });

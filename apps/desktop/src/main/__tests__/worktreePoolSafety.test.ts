@@ -636,7 +636,7 @@ describe('WorktreePool safety', () => {
           }
         }
       }),
-      { numRuns: Number(process.env.INVARIANT_RUNS ?? 60) },
+      { seed: Number(process.env.INVARIANT_SEED ?? 0x4c60), numRuns: Number(process.env.INVARIANT_RUNS ?? 60) },
     );
   });
 
@@ -687,7 +687,7 @@ describe('WorktreePool safety', () => {
         expect(createWorktreeMock).not.toHaveBeenCalled();
         expect(result).toMatchObject({ ok: true, meta: { path: left[0].path } });
       }),
-      { numRuns: Number(process.env.INVARIANT_RUNS ?? 60) },
+      { seed: Number(process.env.INVARIANT_SEED ?? 0x4c61), numRuns: Number(process.env.INVARIANT_RUNS ?? 60) },
     );
   });
 });
