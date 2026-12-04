@@ -1,3 +1,4 @@
+import { queuedSendClientIds, retainQueuedBatchCallbacks } from '../../../desktop/src/main/maker-ipc/queuedTurnBatch.js';
 import type { HostOrca } from './orca.js';
 import type { AgentInputCoordinator, AgentInputCoordinatorDeps } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
 import type { AgentInputQueuedMessage } from '../../../desktop/src/shared/agentInputQueue.ts';
@@ -179,8 +180,11 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
         await deps.getOrca?.()?.dispatcher.settleQueuedOrcaInterAgentAcceptedCallback(id, sendOpts, result);
         return result;
       } catch (error) {
-        await ctx.acceptedCallbacks.rollback(id, clientId);
-        await deps.getOrca?.()?.dispatcher.rollbackQueuedOrcaInterAgentAcceptedCallback(id, clientId);
+        const ids = queuedSendClientIds(sendOpts);
+        for (const clientId of ids.reverse()) {
+          await ctx.acceptedCallbacks.rollback(id, clientId, retainQueuedBatchCallbacks(sendOpts, error));
+          await deps.getOrca?.()?.dispatcher.rollbackQueuedOrcaInterAgentAcceptedCallback(id, clientId, retainQueuedBatchCallbacks(sendOpts, error));
+        }
         throw error;
       }
     },
@@ -368,9 +372,13 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
     canRestoreOrcaReport: (id, item) => deps.getOrca?.()?.canRestoreReport(id, item) ?? Promise.resolve(false),
     // Host sessions are not stamped with a reconciled send_to_session route, so no hint is projected.
     sendToSessionHint: undefined,
-    // The usage-limit resume arrives with the third batch (release table).
+    // The usage-limit and desktop network-outage recovery waits arrive with the third batch (release table).
     onUsageLimitedTurnError: undefined,
+    onNetworkRecoverableError: undefined,
     isScheduledQuotaInput: undefined,
+    // Queue-head scheduler recovery claims only exist alongside those waits, so the Host has
+    // no pending run to register here yet; bound with the same release-table batch.
+    onSchedulerQueueHeadRetryClaim: undefined,
     onUserAction: undefined,
     // Provider-group tasks are refused at Host admission.
     providerGroupSwitchCandidate: undefined,

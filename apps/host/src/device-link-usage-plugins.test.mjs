@@ -1,0 +1,1324 @@
+/*
+ * Test value (engineering-conventions §3.2)
+ * - Production entry and observable result: createHostDeviceLink + registerHostUsageAndPluginChannels
+ *   over the loopback classic relay and real owner SQLite database; real DeviceLinkClient invokes
+ *   usage, subscription-accounts, model-catalog, model-favorites, composer-list, plugins:list,
+ *   and answer-plugin-call channels and observes wire payloads, pushes, validation errors, and
+ *   coexistence plan A profile-hold refusals.
+ * - Bug / rule basis: PR D (feat/host-usage-and-plugins), architecture-invariants §5,
+ *   coexistence plan A (profileHold refuses writes while keeping read-only operations allowed),
+ *   and lifting Phase 1 usage push filtering.
+ * - Coverage gap: device-link.test.mjs previously verified only core session/worktree/pricing
+ *   channels and asserted subscription-accounts/api-key:present returned CHANNEL_NOT_ALLOWED.
+ * - Minimal failing input: invoking any PR D channel without registration returns CHANNEL_NOT_ALLOWED;
+ *   omitting refuseWhileHeld lets a write succeed while a desktop holds the profile.
+ * - Tier: Host unit (node:test), single file-level fixture with loopback listen(0) relay and temp profile.
+ */
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test, { after, before } from 'node:test';
+import WebSocket from 'ws';
+import {
+  DeviceLinkClient,
+  MODEL_FAVORITES_APPLY,
+  MODEL_FAVORITES_CHANGED,
+  MODEL_FAVORITES_GET,
+  PROTOCOL_VERSION,
+} from '@cindy/device-link';
+import { RICH_ANSWER_CALL_CHANNEL } from '@cindy/maker-shared/rich-answer';
+import { CLAUDE_QUOTA_STATE_READ } from '../../desktop/src/shared/claudeQuotaState.ts';
+import { CONTROLLED_MODEL_CATALOG_CHANNEL } from '../../desktop/src/shared/controlledModelCatalog.ts';
+import {
+  GHOST_COMPOSER_LIST_CHANNEL,
+  projectGhostComposerEntries,
+} from '../../desktop/src/shared/ghostComposer.ts';
+import {
+  DEFAULT_ACCOUNT_USAGE_SCOPE,
+  SUBSCRIPTION_ACCOUNTS_CHANGED,
+  SUBSCRIPTION_ACCOUNTS_CHANNEL,
+} from '../../desktop/src/shared/subscriptionAccounts.ts';
+import { configureAppDataDir } from '../../desktop/src/main/userDataPath.ts';
+import { openOwnerDatabase } from '../../desktop/src/main/localDb/startupCore.ts';
+import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../desktop/src/main/localDb/client/current.ts';
+import { composerIconRef } from '../../desktop/src/main/cindy-brain/ghostComposerIpcCore.ts';
+import { MAKER_INVOKE, MAKER_PUSH } from '../../desktop/src/main/maker-ipc/channels.ts';
+import {
+  forgetClaudeSessionRoute,
+  recordClaudeSessionRoute,
+} from '../../desktop/src/main/maker-host/claude-session-route-registry.ts';
+import {
+  bindNativeProviderAuth,
+  unbindNativeProviderAuth,
+} from '../../desktop/src/main/maker-host/nativeProviderAuthBinding.ts';
+import { accountOwnerPrefix, readPool, updatePool, writeAccountBindings } from '../../desktop/src/main/subscription-accounts/store.ts';
+import { createSubscriptionProvider } from '../../desktop/src/main/subscription-accounts/placement.ts';
+import { codexAccountDisplayKey } from '../../desktop/src/main/maker-host/codex-auth-identity.ts';
+import {
+  accountUsageStorageKey,
+  readStoredAccountUsage,
+  writeStoredAccountUsage,
+} from '../../desktop/src/main/usage/accountUsageStorage.ts';
+import { decodeUsageDeviceRowsResponse } from '../../desktop/src/main/usage/usageDeviceRows.ts';
+import { createHostEnterpriseQuotaReader } from './agent/enterprise-quota.ts';
+import {
+  createHostDefaultClaudeSubscriptionUsagePort,
+  resolveHostPooledCodexAuthEnv,
+  resolveHostPooledCodexAuthState,
+} from './device-link-usage-plugins.ts';
+import {
+  readClaudeSubscriptionUsageSnapshot,
+  recordClaudeSubscriptionUsageSnapshot,
+  recordCodexAccountUsageSnapshot,
+  recordCodexTurnUsage,
+  recordTurnSpend,
+  recordXaiSubscriptionUsageSnapshot,
+} from '../../desktop/src/main/usageBroadcasterCore.ts';
+import { activeOwnerScopeKey } from '../../desktop/src/main/appSessionState.ts';
+import { bindUsageBroadcastPorts } from '../../desktop/src/main/usageBroadcastPorts.ts';
+import { setActiveLedgerCurrency } from '../../desktop/src/main/usage/ledgerCurrency.ts';
+import { configureHostOwner } from './agent/claude-auth.mjs';
+import { resetHostModelFavoritesForTest } from './agent/model-favorites.ts';
+import { createHostWorktreeLifecycle } from './agent/worktree-lifecycle.ts';
+import { createHostDeviceLink } from './device-link.ts';
+import { createEventHub } from './events.mjs';
+import { hostRuntimeLayout } from './runtime-layout.mjs';
+import { startClassicDeviceLinkRelay } from './test-support/classic-device-link-relay.mjs';
+
+const OWNER_ID = 'host-usage-plugins-owner';
+const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-usage-plugins-')));
+const savedShared = process.env.XDT_OFFICIAL_SHARED_PROFILE;
+delete process.env.XDT_OFFICIAL_SHARED_PROFILE;
+
+configureAppDataDir(path.join(root, 'app-data'));
+configureHostOwner({ userDataDir: root, ownerId: OWNER_ID });
+const layout = hostRuntimeLayout();
+const opened = await openOwnerDatabase({
+  userDataDir: root,
+  ownerId: OWNER_ID,
+  isPackaged: false,
+  drizzleDir: layout.drizzleDir,
+  sqliteVecExtPath: layout.sqliteVecPath,
+});
+const rawDbClient = createDbClientForHandle({
+  db: opened.db,
+  drizzle: opened.drizzle,
+  dispose: async () => opened.db.close(),
+});
+let onBeforeAccountUsageQueryOneReturn = null;
+const dbClient = {
+  ...rawDbClient,
+  async queryOne(sql, params) {
+    const row = await rawDbClient.queryOne(sql, params);
+    if (onBeforeAccountUsageQueryOneReturn && typeof sql === 'string' && sql.includes('account_usage_snapshots')) {
+      await onBeforeAccountUsageQueryOneReturn(sql, params, row);
+    }
+    return row;
+  },
+};
+setCurrentDbClient(dbClient, OWNER_ID);
+setActiveLedgerCurrency('USD');
+bindUsageBroadcastPorts({
+  getAllWindows: () => [],
+  getGatewayModelPricing: async () => null,
+});
+
+const waitFor = async (predicate, timeoutMs = 4_000) => {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    // real-wait: poll loopback WebSocket push delivery across relay hops
+    await new Promise(resolve => setTimeout(resolve, 15));
+  }
+  throw new Error('Timed out waiting for condition');
+};
+
+let held = null;
+let apiKeyPresent = true;
+const codexRateLimitReads = [];
+let onBeforeCodexRateLimitReturn = null;
+let onReadCodexAccountIdentity = null;
+let claudeSubscriptionReaderOverride = null;
+let orgAccount = true;
+let enterpriseEndpoint = 'https://model-access.test';
+let enterpriseQuotaPayload = {
+  spend: 12.5,
+  maxBudget: 100,
+  currency: 'USD',
+  budgetResetAt: '2027-01-01T00:00:00.000Z',
+  dailyLimitEnabled: true,
+  todaySpend: 3.25,
+};
+let enterpriseQuotaFetches = 0;
+const enterpriseQuota = createHostEnterpriseQuotaReader({
+  isOrgAccount: () => orgAccount,
+  modelAccessApiBaseUrl: () => enterpriseEndpoint,
+  isProfileHeld: () => Boolean(held),
+  fetchQuota: async () => {
+    enterpriseQuotaFetches += 1;
+    return enterpriseQuotaPayload;
+  },
+});
+const answerCalls = [];
+const consumedResets = [];
+const catalogInvokes = [];
+let relay;
+let host;
+let controller;
+const pushes = [];
+
+const sampleGhost = {
+  manifest: {
+    schemaVersion: 2,
+    id: 'art',
+    name: 'Art',
+    version: '1.0.0',
+    kind: 'chip',
+    entry: 'main.js',
+    command: 'art',
+    tools: [{ name: 'draw', description: 'Draw', parameters: { type: 'object' } }],
+  },
+  dir: path.join(root, 'private-plugin-dir'),
+  enabled: true,
+  iconDataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+  approval: { state: 'approved', revision: '00000000-0000-4000-8000-000000000001' },
+};
+const sampleProjectDir = path.join(root, 'project-alpha');
+
+before(async () => {
+  relay = await startClassicDeviceLinkRelay({ devices: ['host', 'desktop'] });
+  const hub = createEventHub();
+  host = createHostDeviceLink({
+    profileDir: root,
+    worktree: createHostWorktreeLifecycle(root),
+    version: 'test',
+    getWsUrl: () => relay.url,
+    getToken: async () => 'synthetic-host',
+    canRegister: () => true,
+    invoke: async () => ({ status: 200, body: {} }),
+    subscribe: hub.subscribe,
+    publish: hub.publish,
+    sessionInTurn: () => false,
+    isBusyForProjectArchive: () => false,
+    onProjectTaskStatus: () => {},
+    preparePiSkillRuntime: async () => {},
+    createRuntimeSession: async () => ({}),
+    closeRuntimeSession: async () => {},
+    send: async () => ({}),
+    assertRemoteInputControlBoundary: async () => ({}),
+    setExtraDirs: async () => [],
+    isSessionClaimed: async () => false,
+    disableShareAvailability: async () => {},
+    profileHold: () => held,
+    listAccountDeviceViews: async () => ({
+      devices: [
+        {
+          deviceId: 'host',
+          name: 'Host',
+          platform: 'linux',
+          online: true,
+          remoteControlEnabled: true,
+        },
+        {
+          deviceId: 'peer-mac',
+          name: 'Peer Mac',
+          platform: 'darwin',
+          online: true,
+          remoteControlEnabled: true,
+        },
+      ],
+    }),
+    createWebSocket: (address, headers) => new WebSocket(address, { headers }),
+    usage: {
+      readApiKey: () => (apiKeyPresent ? 'sk-gateway-fixture' : null),
+      readClaudeAccountUsageSnapshot: () => enterpriseQuota.readSnapshot(),
+      readClaudeAccountQuotaClear: () => enterpriseQuota.readQuotaClear(),
+      triggerClaudeAccountUsageRefresh: (force) => enterpriseQuota.triggerRefresh(force),
+      readClaudeSubscriptionUsageSnapshot: async (providerId, options) => {
+        if (claudeSubscriptionReaderOverride) {
+          return claudeSubscriptionReaderOverride(providerId, options);
+        }
+        if (providerId && providerId !== 'anthropic') return null;
+        return options?.fresh === true ? null : readClaudeSubscriptionUsageSnapshot();
+      },
+      codexRateLimits: {
+        isOpenAiSubscriptionProviderId: (id) => id === 'openai-legacy-1',
+        readRateLimits: async (providerId) => {
+          codexRateLimitReads.push(providerId ?? 'openai');
+          if (onBeforeCodexRateLimitReturn) onBeforeCodexRateLimitReturn(providerId ?? 'openai');
+          return {
+            rateLimits: {
+              limitId: 'codex',
+              limitName: 'Codex',
+              primary: { usedPercent: 42, windowMinutes: 300, resetsAt: 1_900_000_000 },
+              secondary: null,
+              planType: 'plus',
+            },
+            rateLimitResetCredits: {
+              availableCount: 1,
+              credits: [
+                {
+                  id: 'credit-1',
+                  status: 'available',
+                  resetType: 'codexRateLimits',
+                  grantedAt: 1_800_000_000,
+                  expiresAt: 1_950_000_000,
+                  title: 'Reset',
+                  description: 'Reset limit',
+                },
+              ],
+            },
+          };
+        },
+        consumeResetCredit: async (params, providerId) => {
+          consumedResets.push({ params, providerId });
+          return { outcome: 'reset' };
+        },
+        readAccountIdentity: async (providerId) => {
+          if (onReadCodexAccountIdentity) await onReadCodexAccountIdentity(providerId);
+          return {
+            email: providerId?.startsWith('openai-account:') ? 'pooled@example.com' : 'owner@example.com',
+            accountId: providerId?.startsWith('openai-account:') ? 'acct-pooled999999' : 'acct-1234567890',
+          };
+        },
+      },
+    },
+    modelCatalog: {
+      invoke: async (deviceId, channel, invokeArgs) => {
+        catalogInvokes.push({ deviceId, channel, invokeArgs });
+        return { ok: true, result: [{ id: 'xd', name: 'Cindy AI', models: {} }] };
+      },
+    },
+    composerPlugins: {
+      listAvailableGhosts: async () => [sampleGhost],
+      disabledIds: (dir) => (dir === sampleProjectDir ? ['art'] : []),
+    },
+    pluginList: {
+      isBotToolsetAvailable: (input) => input.toolsetId === 'browser',
+    },
+    mcpApps: {
+      invoke: async () => ({}),
+      answerPluginCall: async (caller, sessionId, raw) => {
+        answerCalls.push({ caller, sessionId, raw });
+        return { ok: true, result: { echoed: raw } };
+      },
+      releaseCaller: async () => {},
+    },
+  });
+  await host.setEnabled(true);
+  await waitFor(() => host.state().status === 'online');
+
+  controller = new DeviceLinkClient({
+    getWsUrl: () => relay.url,
+    getToken: async () => 'synthetic-desktop',
+    getHello: () => ({ deviceName: 'desktop', platform: 'darwin', appVersion: 'test', remoteControlEnabled: false }),
+    createWebSocket: (address, headers) => new WebSocket(address, { headers }),
+  });
+  controller.onFrame(frame => {
+    if (frame.kind === 'push') pushes.push(frame.payload);
+  });
+  controller.start();
+  await waitFor(() => controller.getStatus() === 'online');
+  await controller.openLink('host', {
+    controllerName: 'desktop',
+    protocolVersion: PROTOCOL_VERSION,
+    appVersion: 'test',
+  });
+  await controller.invoke('host', {
+    channel: 'device-link:subscribe',
+    args: [{ topics: ['sessions', 'session:sess-route'] }],
+  });
+});
+
+after(async () => {
+  forgetClaudeSessionRoute('sess-route');
+  unbindNativeProviderAuth('anthropic');
+  await resetHostModelFavoritesForTest().catch(() => {});
+  controller?.stop();
+  await host?.stop();
+  await relay?.close();
+  clearCurrentDbClient(dbClient);
+  await dbClient.dispose();
+  if (savedShared === undefined) delete process.env.XDT_OFFICIAL_SHARED_PROFILE;
+  else process.env.XDT_OFFICIAL_SHARED_PROFILE = savedShared;
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('usage reads, device-rows, codex rate limits/resets, subscription usage, session route and api-key:present', async () => {
+  await recordTurnSpend({ amount: 1.25, currency: 'USD', approximate: false, kind: 'actual-cost' });
+  recordCodexTurnUsage({ promptTokens: 100, completionTokens: 25 });
+  await recordCodexAccountUsageSnapshot({
+    limitId: 'codex',
+    primary: { usedPercent: 18, windowMinutes: 300, resetsAt: 1_900_000_000 },
+    source: 'codex-app-server',
+    updatedAt: Date.now(),
+  });
+  await recordClaudeSubscriptionUsageSnapshot({
+    fiveHour: { utilization: 31, resetsAt: 1_900_000_000 },
+    source: 'oauth-endpoint',
+    updatedAt: Date.now(),
+  });
+  await recordXaiSubscriptionUsageSnapshot({
+    planLabel: 'SuperGrok',
+    creditUsagePercent: 12,
+    resetsAt: 1_900_000_000,
+    productUsage: [],
+    prepaidBalance: null,
+    source: 'xai-usage',
+    updatedAt: Date.now(),
+    accountFingerprint: 'fp-1',
+  });
+
+  const todayClaude = await controller.invoke('host', { channel: MAKER_INVOKE.USAGE_TODAY, args: ['claude-code'] });
+  assert.equal(todayClaude.ok, true, JSON.stringify(todayClaude));
+  assert.equal(todayClaude.result.costUsd, 1.25);
+
+  const todayCodex = await controller.invoke('host', { channel: MAKER_INVOKE.USAGE_TODAY, args: ['codex'] });
+  assert.equal(todayCodex.ok, true);
+  assert.equal(todayCodex.result.totalTokens, 125);
+
+  const badToday = await controller.invoke('host', { channel: MAKER_INVOKE.USAGE_TODAY, args: [123] });
+  assert.equal(badToday.ok, false);
+  assert.match(badToday.error.message, /\[INVALID_PARAMS\]/);
+
+  const accountCodex = await controller.invoke('host', { channel: MAKER_INVOKE.USAGE_ACCOUNT, args: ['codex'] });
+  assert.equal(accountCodex.ok, true, JSON.stringify(accountCodex));
+  assert.equal(accountCodex.result.primary.usedPercent, 18);
+
+  const rowsReply = await controller.invoke('host', { channel: MAKER_INVOKE.USAGE_DEVICE_ROWS, args: [{}] });
+  assert.equal(rowsReply.ok, true, JSON.stringify(rowsReply));
+  const decodedRows = await decodeUsageDeviceRowsResponse(rowsReply.result);
+  assert.equal(decodedRows?.kind, 'rows');
+  assert.equal(decodedRows.rows.spendDays.length, 1);
+
+  const badRows = await controller.invoke('host', {
+    channel: MAKER_INVOKE.USAGE_DEVICE_ROWS,
+    args: [{ sinceDay: 'not-a-date' }],
+  });
+  assert.equal(badRows.ok, false);
+  assert.match(badRows.error.message, /\[INVALID_PARAMS\]/);
+
+  const claudeSub = await controller.invoke('host', { channel: MAKER_INVOKE.USAGE_CLAUDE_SUBSCRIPTION, args: [] });
+  assert.equal(claudeSub.ok, true, JSON.stringify(claudeSub));
+  assert.equal(claudeSub.result.fiveHour.utilization, 31);
+
+  // Without a live reader, fresh: true (wire args[1] === true) must not pretend a stale cache is fresh.
+  const claudeSubFresh = await controller.invoke('host', {
+    channel: MAKER_INVOKE.USAGE_CLAUDE_SUBSCRIPTION,
+    args: ['anthropic', true],
+  });
+  assert.equal(claudeSubFresh.ok, true, JSON.stringify(claudeSubFresh));
+  assert.equal(claudeSubFresh.result, null);
+
+  const xaiSub = await controller.invoke('host', { channel: MAKER_INVOKE.USAGE_XAI_SUBSCRIPTION, args: [] });
+  assert.equal(xaiSub.ok, true, JSON.stringify(xaiSub));
+  assert.equal(xaiSub.result.planLabel, 'SuperGrok');
+
+  // Enterprise period quota (claude-code): finite snapshot, unlimited clear, invalidated clear.
+  const orgFinite = await controller.invoke('host', {
+    channel: MAKER_INVOKE.USAGE_ACCOUNT,
+    args: ['claude-code', CLAUDE_QUOTA_STATE_READ],
+  });
+  assert.equal(orgFinite.ok, true, JSON.stringify(orgFinite));
+  assert.equal(orgFinite.result.spend, 12.5);
+  assert.equal(orgFinite.result.maxBudget, 100);
+  assert.equal(orgFinite.result.todaySpend, 3.25);
+  assert.equal(orgFinite.result.dailyLimitEnabled, true);
+
+  enterpriseQuotaPayload = { spend: 5, maxBudget: null, currency: 'USD', budgetResetAt: null };
+  enterpriseQuota.invalidate();
+  const orgInvalidated = await controller.invoke('host', {
+    channel: MAKER_INVOKE.USAGE_ACCOUNT,
+    args: ['claude-code', CLAUDE_QUOTA_STATE_READ],
+  });
+  assert.equal(orgInvalidated.ok, true, JSON.stringify(orgInvalidated));
+  assert.deepEqual(orgInvalidated.result, { quotaState: 'unlimited' });
+  // Without capability flag, legacy callers receive null (never the quotaState object).
+  const orgLegacyUnlimited = await controller.invoke('host', {
+    channel: MAKER_INVOKE.USAGE_ACCOUNT,
+    args: ['claude-code'],
+  });
+  assert.equal(orgLegacyUnlimited.ok, true);
+  assert.equal(orgLegacyUnlimited.result, null);
+
+  const limits = await controller.invoke('host', { channel: MAKER_INVOKE.USAGE_CODEX_RATE_LIMITS, args: [] });
+  assert.equal(limits.ok, true, JSON.stringify(limits));
+  assert.equal(limits.result.account.email, 'ow***@example.com');
+  assert.ok(limits.result.resetOffer?.idempotencyKey);
+  // Host without CodexResetAutoUse executor omits autoUse rather than falsely claiming it is active.
+  assert.equal(limits.result.autoUse, undefined);
+
+  const badReset = await controller.invoke('host', {
+    channel: MAKER_INVOKE.USAGE_CODEX_RATE_LIMIT_RESET,
+    args: ['not-a-uuid'],
+  });
+  assert.equal(badReset.ok, false);
+  assert.match(badReset.error.message, /\[INVALID_PARAMS\]/);
+
+  const resetReply = await controller.invoke('host', {
+    channel: MAKER_INVOKE.USAGE_CODEX_RATE_LIMIT_RESET,
+    args: [limits.result.resetOffer.idempotencyKey],
+  });
+  assert.equal(resetReply.ok, true, JSON.stringify(resetReply));
+  assert.equal(resetReply.result.outcome, 'reset');
+  assert.equal(consumedResets.length, 1);
+
+  const badAutoUse = await controller.invoke('host', {
+    channel: MAKER_INVOKE.USAGE_CODEX_RESET_AUTO_USE,
+    args: [{ badKey: true }, 'acct-key'],
+  });
+  assert.equal(badAutoUse.ok, false);
+  assert.match(badAutoUse.error.message, /\[INVALID_PARAMS\]/);
+
+  // Without an active CodexResetAutoUse executor on Host, auto-use writes must fail with UNSUPPORTED_CAPABILITY.
+  const autoUse = await controller.invoke('host', {
+    channel: MAKER_INVOKE.USAGE_CODEX_RESET_AUTO_USE,
+    args: [{ enabled: true }, 'acct-key'],
+  });
+  assert.equal(autoUse.ok, false);
+  assert.match(autoUse.error.message, /\[UNSUPPORTED_CAPABILITY\]/);
+
+  // Pooled openai-account:<accountId> resolves against owner's OpenAI pool (never fails legacy validator).
+  const pooledAccountId = `cindy-${accountOwnerPrefix()}-00000000-0000-4000-8000-000000000002`;
+  await updatePool('openai', pool => ({
+    ...pool,
+    disconnected: false,
+    accounts: [
+      ...pool.accounts.filter(a => a.id !== pooledAccountId),
+      { id: pooledAccountId, paused: false, weight: 1, lastConfirmedIdentity: 'pooled@example.com' },
+    ],
+  }));
+  const pooledLimits = await controller.invoke('host', {
+    channel: MAKER_INVOKE.USAGE_CODEX_RATE_LIMITS,
+    args: [`openai-account:${pooledAccountId}`],
+  });
+  assert.equal(pooledLimits.ok, true, JSON.stringify(pooledLimits));
+  assert.equal(pooledLimits.result.providerId, `openai-account:${pooledAccountId}`);
+  assert.equal(pooledLimits.result.account.email, 'po***@example.com');
+
+  const missingPooledLimits = await controller.invoke('host', {
+    channel: MAKER_INVOKE.USAGE_CODEX_RATE_LIMITS,
+    args: [`openai-account:cindy-${accountOwnerPrefix()}-00000000-0000-4000-8000-000000000099`],
+  });
+  assert.equal(missingPooledLimits.ok, false);
+  assert.match(missingPooledLimits.error.message, /\[PRECONDITION_FAILED\]/);
+
+  // Claude session route read + change push
+  pushes.length = 0;
+  recordClaudeSessionRoute('sess-route', 'gateway');
+  const route = await controller.invoke('host', {
+    channel: MAKER_INVOKE.CLAUDE_SESSION_ROUTE_GET,
+    args: ['sess-route'],
+  });
+  assert.equal(route.ok, true);
+  assert.equal(route.result, 'gateway');
+  await waitFor(() => pushes.some(p => p.channel === MAKER_PUSH.CLAUDE_SESSION_ROUTE_CHANGED && p.payload?.sessionId === 'sess-route'));
+
+  const keyPresent = await controller.invoke('host', { channel: MAKER_INVOKE.API_KEY_PRESENT, args: [] });
+  assert.deepEqual(keyPresent, { ok: true, result: { present: true } });
+  apiKeyPresent = false;
+  const keyAbsent = await controller.invoke('host', { channel: MAKER_INVOKE.API_KEY_PRESENT, args: [] });
+  assert.deepEqual(keyAbsent, { ok: true, result: { present: false } });
+  apiKeyPresent = true;
+});
+
+test('subscription-accounts and subscription-pool:quota support reads, reject pool mutations with UNSUPPORTED_CAPABILITY, and enforce secret refusal', async () => {
+  bindNativeProviderAuth('anthropic');
+  await updatePool('anthropic', pool => ({ ...pool, disconnected: false }));
+  await writeAccountBindings(['task:sess-sub-1'], 'anthropic', 'default');
+
+  const usageView = await controller.invoke('host', {
+    channel: SUBSCRIPTION_ACCOUNTS_CHANNEL,
+    args: [{ action: 'usage', providerId: 'anthropic' }],
+  });
+  assert.equal(usageView.ok, true, JSON.stringify(usageView));
+  assert.equal(usageView.result.scope, 'local');
+  assert.equal(usageView.result.accounts.length, 1);
+  assert.equal(usageView.result.accounts[0].provider, 'anthropic');
+
+  const poolRead = await controller.invoke('host', {
+    channel: SUBSCRIPTION_ACCOUNTS_CHANNEL,
+    args: [{ action: 'read', providerId: 'anthropic', taskId: 'sess-sub-1' }],
+  });
+  assert.equal(poolRead.ok, true, JSON.stringify(poolRead));
+  assert.equal(poolRead.result.providerId, 'anthropic');
+  assert.equal(poolRead.result.boundAccountId, 'default');
+
+  const sessionRead = await controller.invoke('host', {
+    channel: SUBSCRIPTION_ACCOUNTS_CHANNEL,
+    args: [{ action: 'session', providerId: 'anthropic', sessionId: 'sess-sub-1' }],
+  });
+  assert.equal(sessionRead.ok, true, JSON.stringify(sessionRead));
+  assert.equal(sessionRead.result.state, 'bound');
+  assert.equal(sessionRead.result.account.isDefault, true);
+
+  // Host does not dispatch native Claude/Codex tasks through multi-account pools yet, so
+  // pool-scheduling & login mutations must reject truthfully with UNSUPPORTED_CAPABILITY.
+  const configureUnsupported = await controller.invoke('host', {
+    channel: SUBSCRIPTION_ACCOUNTS_CHANNEL,
+    args: [{ action: 'configure', providerId: 'anthropic', accountId: 'default', paused: true }],
+  });
+  assert.equal(configureUnsupported.ok, false);
+  assert.match(configureUnsupported.error.message, /\[UNSUPPORTED_CAPABILITY\]/);
+  assert.equal(readPool('anthropic')?.accounts.find(a => a.id === 'default')?.paused, false);
+
+  // Remote plugin engine login secrets are forbidden over device-link.
+  const secretRejected = await controller.invoke('host', {
+    channel: SUBSCRIPTION_ACCOUNTS_CHANNEL,
+    args: [{
+      action: 'add',
+      providerId: 'acp-plugin:demo-plugin:engine-a',
+      loginKey: 'login-1',
+      secret: 'top-secret-key',
+    }],
+  });
+  assert.equal(secretRejected.ok, false);
+  assert.match(secretRejected.error.message, /\[PERMISSION_DENIED\]/);
+
+  // Pool quota projects { claudeUsage } / { codexUsage } for the requested provider's own members,
+  // and omits schedulingVersion / returns null for scheduling & availability without runtime ports.
+  const poolQuota = await controller.invoke('host', {
+    channel: 'maker:subscription-pool:quota',
+    args: ['anthropic'],
+  });
+  assert.equal(poolQuota.ok, true, JSON.stringify(poolQuota));
+  assert.equal(poolQuota.result.pooled, true);
+  assert.equal(poolQuota.result.schedulingVersion, undefined);
+  assert.equal(poolQuota.result.usage?.claudeUsage?.fiveHour?.utilization, 31);
+
+  // Created provider pool projects its own member's codexUsage rather than default account's snapshot.
+  const pooledAccountId = `cindy-${accountOwnerPrefix()}-00000000-0000-4000-8000-000000000002`;
+  const createdOpenAi = await createSubscriptionProvider(
+    'openai',
+    pooledAccountId,
+    'Second OpenAI Pool',
+    () => 'deadbeef',
+  );
+  await writeStoredAccountUsage('openai', pooledAccountId, {
+    appServerBuckets: {
+      codex: {
+        limitId: 'codex',
+        limitName: 'Codex',
+        updatedAt: Date.now(),
+        primary: { usedPercent: 27, windowMinutes: 300, resetsAt: Math.floor(Date.now() / 1000) + 3600 },
+        secondary: null,
+        planType: 'pro',
+      },
+    },
+    updatedAt: Date.now(),
+  });
+  const createdPoolQuota = await controller.invoke('host', {
+    channel: 'maker:subscription-pool:quota',
+    args: [createdOpenAi],
+  });
+  assert.equal(createdPoolQuota.ok, true, JSON.stringify(createdPoolQuota));
+  assert.equal(createdPoolQuota.result.pooled, true);
+  assert.equal(createdPoolQuota.result.schedulingVersion, undefined);
+  assert.equal(createdPoolQuota.result.usage?.codexUsage?.nativeAccountPool, true);
+  assert.equal(createdPoolQuota.result.usage?.codexUsage?.appServerBuckets?.codex?.primary?.usedPercent, 27);
+
+  const poolAvail = await controller.invoke('host', {
+    channel: 'maker:subscription-pool:quota',
+    args: ['anthropic', 'claude-sonnet-4-6'],
+  });
+  assert.equal(poolAvail.ok, true);
+  assert.equal(poolAvail.result.available, null);
+
+  const poolSched = await controller.invoke('host', {
+    channel: 'maker:subscription-pool:quota',
+    args: ['anthropic', 'claude-sonnet-4-6', { scheduling: 1, ownComputer: true }],
+  });
+  assert.equal(poolSched.ok, true, JSON.stringify(poolSched));
+  assert.equal(poolSched.result.scheduling, null);
+});
+
+test('model-catalog:read and model-favorites get/apply/CAS/push work end-to-end', async () => {
+  const locations = await controller.invoke('host', {
+    channel: CONTROLLED_MODEL_CATALOG_CHANNEL,
+    args: [{ op: 'locations' }],
+  });
+  assert.equal(locations.ok, true, JSON.stringify(locations));
+  assert.deepEqual(locations.result, {
+    status: 'complete',
+    locations: [{ agentDeviceId: 'peer-mac', name: 'Peer Mac' }],
+  });
+
+  const catalog = await controller.invoke('host', {
+    channel: CONTROLLED_MODEL_CATALOG_CHANNEL,
+    args: [{ op: 'read', agentDeviceId: 'peer-mac', channel: 'maker:provider:list', args: [] }],
+  });
+  assert.equal(catalog.ok, true, JSON.stringify(catalog));
+  assert.equal(catalog.result[0].id, 'xd');
+  assert.equal(catalogInvokes.length, 1);
+
+  const badCatalog = await controller.invoke('host', {
+    channel: CONTROLLED_MODEL_CATALOG_CHANNEL,
+    args: [{ op: 'read', agentDeviceId: 'peer-mac', channel: 'maker:not-allowed', args: [] }],
+  });
+  assert.equal(badCatalog.ok, false);
+  assert.match(badCatalog.error.message, /\[INVALID_PARAMS\]/);
+
+  // Model favorites CRUD + CAS + push
+  const initialFavs = await controller.invoke('host', { channel: MODEL_FAVORITES_GET, args: [] });
+  assert.deepEqual(initialFavs, { ok: true, result: [] });
+
+  pushes.length = 0;
+  const added = await controller.invoke('host', {
+    channel: MODEL_FAVORITES_APPLY,
+    args: [{ kind: 'add', item: { providerId: 'xd', modelId: 'claude-sonnet-4-6', agent: 'cc', effort: 'high' } }],
+  });
+  assert.equal(added.ok, true, JSON.stringify(added));
+  assert.equal(added.result.length, 1);
+  assert.equal(added.result[0].uid, 'fav-1');
+  await waitFor(() => pushes.some(p => p.channel === MODEL_FAVORITES_CHANGED));
+
+  const updated = await controller.invoke('host', {
+    channel: MODEL_FAVORITES_APPLY,
+    args: [{
+      kind: 'update',
+      expected: added.result[0],
+      item: { providerId: 'xd', modelId: 'claude-sonnet-4-6', agent: 'cc', effort: 'low', fast: true },
+    }],
+  });
+  assert.equal(updated.ok, true, JSON.stringify(updated));
+  assert.equal(updated.result[0].effort, 'low');
+  assert.equal(updated.result[0].fast, true);
+
+  // Stale expected must fail CAS with PRECONDITION_FAILED.
+  const stale = await controller.invoke('host', {
+    channel: MODEL_FAVORITES_APPLY,
+    args: [{ kind: 'remove', expected: added.result[0] }],
+  });
+  assert.equal(stale.ok, false);
+  assert.match(stale.error.message, /\[PRECONDITION_FAILED\]/);
+
+  const removed = await controller.invoke('host', {
+    channel: MODEL_FAVORITES_APPLY,
+    args: [{ kind: 'remove', expected: updated.result[0] }],
+  });
+  assert.deepEqual(removed, { ok: true, result: [] });
+});
+
+test('ghosts:composer-list, maker:plugins:list, and maker:answer-plugin-call:v1 work and validate inputs', async () => {
+  const iconTag = composerIconRef(sampleGhost.iconDataUrl);
+  // Existing approved plugin parity (#11084): Desktop projection and Host remote composer list
+  // expose the same approved plugin; legacy callers receive inline iconDataUrl (no iconRef),
+  // cold modern callers receive iconRef + iconDataUrl, and warm modern callers omit known icons.
+  const desktopEntries = projectGhostComposerEntries([sampleGhost], []);
+  assert.equal(desktopEntries.length, 1);
+  assert.equal(desktopEntries[0].manifest.id, 'art');
+  assert.equal(desktopEntries[0].iconDataUrl, sampleGhost.iconDataUrl);
+
+  const legacyComposerList = await controller.invoke('host', {
+    channel: GHOST_COMPOSER_LIST_CHANNEL,
+    args: [sampleProjectDir],
+  });
+  assert.equal(legacyComposerList.ok, true, JSON.stringify(legacyComposerList));
+  assert.equal(legacyComposerList.result.length, 1);
+  assert.equal(legacyComposerList.result[0].manifest.id, 'art');
+  assert.equal(legacyComposerList.result[0].iconRef, undefined, 'legacy controller must not receive iconRef');
+  assert.equal(legacyComposerList.result[0].iconDataUrl, sampleGhost.iconDataUrl, 'legacy controller must receive inline icon');
+
+  const coldModernComposerList = await controller.invoke('host', {
+    channel: GHOST_COMPOSER_LIST_CHANNEL,
+    args: [sampleProjectDir, { iconRefs: 1 }],
+  });
+  assert.equal(coldModernComposerList.ok, true, JSON.stringify(coldModernComposerList));
+  assert.equal(coldModernComposerList.result[0].iconRef, iconTag);
+  assert.equal(coldModernComposerList.result[0].iconDataUrl, sampleGhost.iconDataUrl, 'cold modern controller must receive inline icon');
+
+  const composerList = await controller.invoke('host', {
+    channel: GHOST_COMPOSER_LIST_CHANNEL,
+    args: [sampleProjectDir, { iconRefs: 1, knownIcons: [iconTag] }],
+  });
+  assert.equal(composerList.ok, true, JSON.stringify(composerList));
+  assert.equal(composerList.result.length, 1);
+  assert.equal(composerList.result[0].manifest.id, 'art');
+  assert.equal(composerList.result[0].enabled, false);
+  assert.equal(composerList.result[0].iconRef, iconTag);
+  assert.equal(composerList.result[0].iconDataUrl, undefined, 'known icon must be omitted');
+  assert.equal(JSON.stringify(composerList.result).includes('private-plugin-dir'), false);
+
+  const badComposer = await controller.invoke('host', {
+    channel: GHOST_COMPOSER_LIST_CHANNEL,
+    args: [sampleProjectDir, { iconRefs: 99 }],
+  });
+  assert.equal(badComposer.ok, false);
+  assert.match(badComposer.error.message, /\[INVALID_PARAMS\]/);
+
+  const pluginList = await controller.invoke('host', {
+    channel: MAKER_INVOKE.PLUGINS_LIST,
+    args: [sampleProjectDir, true, { botId: 'bot-1', agentKind: 'claude-code' }],
+  });
+  assert.equal(pluginList.ok, true, JSON.stringify(pluginList));
+  assert.ok(Array.isArray(pluginList.result) && pluginList.result.length > 0);
+  const browserEntry = pluginList.result.find(item => item.id === 'browser');
+  assert.ok(browserEntry);
+  assert.equal(typeof browserEntry.available, 'boolean');
+
+  const badPluginList = await controller.invoke('host', {
+    channel: MAKER_INVOKE.PLUGINS_LIST,
+    args: [sampleProjectDir, false, { botId: '' }],
+  });
+  assert.equal(badPluginList.ok, false);
+  assert.match(badPluginList.error.message, /\[INVALID_PARAMS\]/);
+
+  const answerReply = await controller.invoke('host', {
+    channel: RICH_ANSWER_CALL_CHANNEL,
+    args: ['sess-1', { plugin: 'art', tool: 'draw', args: { color: 'blue' } }],
+  });
+  assert.equal(answerReply.ok, true, JSON.stringify(answerReply));
+  assert.deepEqual(answerReply.result, {
+    ok: true,
+    result: { echoed: { plugin: 'art', tool: 'draw', args: { color: 'blue' } } },
+  });
+  assert.equal(answerCalls[0].caller, 'device:desktop');
+
+  const badAnswer = await controller.invoke('host', {
+    channel: RICH_ANSWER_CALL_CHANNEL,
+    args: [123, { plugin: 'art', tool: 'draw' }],
+  });
+  assert.equal(badAnswer.ok, false);
+  assert.match(badAnswer.error.message, /\[INVALID_PARAMS\]/);
+});
+
+test('coexistence plan A: read-only channels stay allowed while held, codex-rate-limits writes zero SQLite, and every write channel is refused', async () => {
+  const snapshotRows = () => opened.db.prepare(
+    `SELECT agent_kind, snapshot, updated_at FROM account_usage_snapshots WHERE agent_kind IN ('codex', 'sub:openai:default') ORDER BY agent_kind`,
+  ).all();
+  const readsBeforeHold = codexRateLimitReads.length;
+  const fetchesBeforeHold = enterpriseQuotaFetches;
+  const rowsBeforeHold = snapshotRows();
+
+  held = 'HOST_PROFILE_IN_USE_BY_DESKTOP: Desktop holds this profile';
+  try {
+    // Read-only channels stay allowed while held.
+    for (const request of [
+      { channel: MAKER_INVOKE.USAGE_TODAY, args: ['claude-code'] },
+      { channel: MAKER_INVOKE.USAGE_ACCOUNT, args: ['codex'] },
+      { channel: MAKER_INVOKE.USAGE_ACCOUNT, args: ['claude-code', CLAUDE_QUOTA_STATE_READ] },
+      { channel: MAKER_INVOKE.USAGE_DEVICE_ROWS, args: [{}] },
+      { channel: MAKER_INVOKE.USAGE_CODEX_RATE_LIMITS, args: [] },
+      { channel: MAKER_INVOKE.USAGE_CLAUDE_SUBSCRIPTION, args: [] },
+      { channel: MAKER_INVOKE.USAGE_XAI_SUBSCRIPTION, args: [] },
+      { channel: MAKER_INVOKE.CLAUDE_SESSION_ROUTE_GET, args: ['sess-route'] },
+      { channel: MAKER_INVOKE.API_KEY_PRESENT, args: [] },
+      { channel: SUBSCRIPTION_ACCOUNTS_CHANNEL, args: [{ action: 'read', providerId: 'anthropic' }] },
+      { channel: SUBSCRIPTION_ACCOUNTS_CHANNEL, args: [{ action: 'usage', providerId: 'anthropic' }] },
+      { channel: 'maker:subscription-pool:quota', args: ['anthropic'] },
+      { channel: CONTROLLED_MODEL_CATALOG_CHANNEL, args: [{ op: 'locations' }] },
+      { channel: MODEL_FAVORITES_GET, args: [] },
+      { channel: GHOST_COMPOSER_LIST_CHANNEL, args: [sampleProjectDir] },
+      { channel: MAKER_INVOKE.PLUGINS_LIST, args: [sampleProjectDir] },
+    ]) {
+      const reply = await controller.invoke('host', request);
+      assert.equal(reply.ok, true, `${request.channel} must remain allowed while held: ${JSON.stringify(reply)}`);
+    }
+
+    // P1 regression: maker:usage:codex-rate-limits while held must not issue RPCs or write SQLite,
+    // and enterprise quota must not trigger network fetches while held.
+    assert.equal(codexRateLimitReads.length, readsBeforeHold, 'held codex-rate-limits must not issue app-server RPC');
+    assert.equal(enterpriseQuotaFetches, fetchesBeforeHold, 'held enterprise quota must not trigger network fetch');
+    assert.deepEqual(snapshotRows(), rowsBeforeHold, 'held codex-rate-limits must not write account_usage_snapshots');
+
+    // Write channels must be refused while held.
+    for (const request of [
+      { channel: MAKER_INVOKE.USAGE_CODEX_RATE_LIMIT_RESET, args: ['00000000-0000-4000-8000-000000000001'] },
+      { channel: MAKER_INVOKE.USAGE_CODEX_RESET_AUTO_USE, args: [{ enabled: false }, 'key'] },
+      { channel: SUBSCRIPTION_ACCOUNTS_CHANNEL, args: [{ action: 'configure', providerId: 'anthropic', accountId: 'default', paused: true }] },
+      { channel: MODEL_FAVORITES_APPLY, args: [{ kind: 'add', item: { providerId: 'xd', modelId: 'claude-sonnet-4-6', agent: 'cc' } }] },
+      { channel: RICH_ANSWER_CALL_CHANNEL, args: ['sess-1', { plugin: 'art', tool: 'draw' }] },
+    ]) {
+      const reply = await controller.invoke('host', request);
+      assert.equal(reply.ok, false, `${request.channel} must be refused while held`);
+      assert.match(reply.error.message, /Desktop holds this profile/, `${request.channel}: ${JSON.stringify(reply)}`);
+    }
+  } finally {
+    held = null;
+  }
+
+  // Mid-flight hold regression: if Desktop acquires the profile hold during readRateLimits RPC,
+  // recordRateLimitSnapshot must recheck profileHold and write nothing to account_usage_snapshots.
+  opened.db.prepare(`DELETE FROM account_usage_snapshots WHERE agent_kind IN ('codex', 'sub:openai:default')`).run();
+  assert.deepEqual(snapshotRows(), []);
+  onBeforeCodexRateLimitReturn = () => {
+    held = 'HOST_PROFILE_IN_USE_BY_DESKTOP: Desktop holds this profile';
+  };
+  try {
+    const midFlight = await controller.invoke('host', { channel: MAKER_INVOKE.USAGE_CODEX_RATE_LIMITS, args: [] });
+    assert.equal(midFlight.ok, true, JSON.stringify(midFlight));
+    assert.deepEqual(snapshotRows(), [], 'mid-flight hold must suppress account_usage_snapshots SQLite write');
+  } finally {
+    onBeforeCodexRateLimitReturn = null;
+    held = null;
+  }
+});
+
+test('round-2 & round-5 regressions: disconnected scopes to built-in only, pool mutations return UNSUPPORTED_CAPABILITY without mutating state, pooled auth resolves, and enterprise quota throttles after failure', async () => {
+  const pooledId = `cindy-${accountOwnerPrefix()}-00000000-0000-4000-8000-000000000003`;
+  const linkedDir = path.join(root, 'linked-pooled-codex');
+  fs.mkdirSync(linkedDir, { recursive: true });
+  const fakeJwtPayload = Buffer.from(JSON.stringify({ email: 'pool3@example.com' })).toString('base64url');
+  const fakeAuthJson = JSON.stringify({
+    tokens: {
+      access_token: 'fixture-access-token',
+      id_token: `hdr.${fakeJwtPayload}.sig`,
+      account_id: 'acct-pool-3',
+    },
+  });
+  fs.writeFileSync(path.join(linkedDir, 'auth.json'), fakeAuthJson, 'utf8');
+
+  await updatePool('openai', pool => ({
+    ...pool,
+    disconnected: true,
+    accounts: [
+      ...pool.accounts.filter(a => a.id !== pooledId),
+      {
+        id: pooledId,
+        paused: false,
+        weight: 1,
+        lastConfirmedIdentity: 'pool3@example.com',
+        linkedLogin: { directory: linkedDir, identity: 'pool3@example.com', accountKey: 'a'.repeat(64) },
+      },
+    ],
+  }));
+  const createdId = await createSubscriptionProvider('openai', pooledId, 'Isolated Pool', () => 'cafebabe');
+  await writeAccountBindings(['task:sess-isolated'], 'openai', pooledId, createdId);
+  await writeStoredAccountUsage('openai', pooledId, {
+    appServerBuckets: {
+      codex: {
+        limitId: 'codex',
+        limitName: 'Codex',
+        updatedAt: Date.now(),
+        primary: { usedPercent: 19, windowMinutes: 300, resetsAt: Math.floor(Date.now() / 1000) + 3600 },
+        secondary: null,
+        planType: 'pro',
+      },
+    },
+    updatedAt: Date.now(),
+  });
+
+  // 1. P2: openai-account:<id> auth state & env both resolve the same pool member directory.
+  const pooledState = await resolveHostPooledCodexAuthState(`openai-account:${pooledId}`);
+  assert.equal(pooledState.authenticated, true, JSON.stringify(pooledState));
+  assert.equal(pooledState.authSource, 'oauth');
+  assert.deepEqual(resolveHostPooledCodexAuthEnv(`openai-account:${pooledId}`), { CODEX_HOME: linkedDir });
+  const missingState = await resolveHostPooledCodexAuthState(`openai-account:cindy-${accountOwnerPrefix()}-00000000-0000-4000-8000-000000000098`);
+  assert.equal(missingState.authenticated, false);
+  assert.equal(missingState.errorReason, 'not_connected');
+
+  // 2. P2: pool.disconnected on built-in 'openai' must NOT hide independent created provider members.
+  const createdRead = await controller.invoke('host', {
+    channel: SUBSCRIPTION_ACCOUNTS_CHANNEL,
+    args: [{ action: 'read', providerId: createdId }],
+  });
+  assert.equal(createdRead.ok, true, JSON.stringify(createdRead));
+  assert.equal(createdRead.result.configured, true);
+  assert.equal(createdRead.result.accounts.length, 1);
+  assert.equal(createdRead.result.accounts[0].id, pooledId);
+
+  const createdUsage = await controller.invoke('host', {
+    channel: SUBSCRIPTION_ACCOUNTS_CHANNEL,
+    args: [{ action: 'usage', providerId: createdId }],
+  });
+  assert.equal(createdUsage.ok, true, JSON.stringify(createdUsage));
+  assert.equal(createdUsage.result.accounts.length, 1);
+  assert.equal(createdUsage.result.accounts[0].providerId, createdId);
+
+  const createdSession = await controller.invoke('host', {
+    channel: SUBSCRIPTION_ACCOUNTS_CHANNEL,
+    args: [{ action: 'session', providerId: 'openai', routeProviderId: createdId, sessionId: 'sess-isolated' }],
+  });
+  assert.equal(createdSession.ok, true, JSON.stringify(createdSession));
+  assert.equal(createdSession.result.state, 'bound');
+
+  const createdQuota = await controller.invoke('host', {
+    channel: 'maker:subscription-pool:quota',
+    args: [createdId],
+  });
+  assert.equal(createdQuota.ok, true, JSON.stringify(createdQuota));
+  assert.equal(createdQuota.result.pooled, true);
+  assert.equal(createdQuota.result.usage?.codexUsage?.appServerBuckets?.codex?.primary?.usedPercent, 19);
+
+  // 3. Round-5 P1: every pool-scheduling / login mutation rejects truthfully with UNSUPPORTED_CAPABILITY
+  //    and leaves the pool untouched until Host dispatches native tasks via account pools.
+  for (const mutation of [
+    { action: 'configure', providerId: createdId, accountId: pooledId, paused: true },
+    { action: 'place', providerId: createdId, accountId: pooledId, target: 'openai' },
+    { action: 'merge', providerId: createdId, target: 'openai' },
+    { action: 'reorder', providerId: 'openai', accountIds: ['default', pooledId] },
+    { action: 'remove', providerId: createdId, accountId: pooledId },
+    { action: 'remove-provider', providerId: createdId },
+    { action: 'add', providerId: 'openai', loginKey: 'login-key-1' },
+    { action: 'login', providerId: createdId, accountId: pooledId, loginKey: 'login-key-2' },
+  ]) {
+    const reply = await controller.invoke('host', {
+      channel: SUBSCRIPTION_ACCOUNTS_CHANNEL,
+      args: [mutation],
+    });
+    assert.equal(reply.ok, false, `${mutation.action} must reject with UNSUPPORTED_CAPABILITY`);
+    assert.match(reply.error.message, /\[UNSUPPORTED_CAPABILITY\]/, `${mutation.action}: ${JSON.stringify(reply)}`);
+  }
+  assert.equal(readPool('openai')?.accounts.find(a => a.id === pooledId)?.paused, false);
+  assert.equal(fs.existsSync(path.join(linkedDir, 'auth.json')), true, 'native login directory must be preserved');
+
+  // 4. P2: enterprise quota throttles repeated refreshes for 10s even after a failed initial fetch.
+  let clock = 1_000_000;
+  let failingAttempts = 0;
+  const failingQuota = createHostEnterpriseQuotaReader({
+    isOrgAccount: () => true,
+    modelAccessApiBaseUrl: () => 'https://model-access.fail.test',
+    isProfileHeld: () => false,
+    fetchQuota: async () => {
+      failingAttempts += 1;
+      throw new Error('HTTP 503');
+    },
+    now: () => clock,
+  });
+  await failingQuota.triggerRefresh(true);
+  await failingQuota.triggerRefresh(true);
+  assert.equal(failingAttempts, 1, 'failed initial fetch must honor 10s cooldown even with force=true');
+  clock += 10_001;
+  await failingQuota.triggerRefresh(true);
+  assert.equal(failingAttempts, 2, 'retry should proceed once 10s cooldown elapses');
+});
+
+test('round-3 regressions: legacy quota & subscriptionSessionId routing and pooled reset bucket persistence + push', async () => {
+  const prefix = accountOwnerPrefix();
+  const secondaryId = `cindy-${prefix}-00000000-0000-4000-8000-000000000010`;
+  const otherProviderAcctId = `cindy-${prefix}-00000000-0000-4000-8000-000000000011`;
+
+  bindNativeProviderAuth('openai');
+  await updatePool('openai', () => ({
+    strategy: 'order',
+    disconnected: false,
+    accounts: [
+      { id: 'default', paused: false, weight: 1 },
+      { id: secondaryId, paused: false, weight: 1, lastConfirmedIdentity: 'secondary@example.com' },
+      { id: otherProviderAcctId, paused: false, weight: 1, lastConfirmedIdentity: 'other@example.com' },
+    ],
+  }));
+  await createSubscriptionProvider('openai', otherProviderAcctId, 'Other Pool', () => '11223344');
+
+  const now = Date.now();
+  const resetsAt = Math.floor(now / 1000) + 3600;
+  await writeStoredAccountUsage('openai', 'default', {
+    appServerBuckets: {
+      codex: { limitId: 'codex', limitName: 'Codex', updatedAt: now, primary: { usedPercent: 100, windowMinutes: 300, resetsAt }, secondary: null, planType: 'plus' },
+    },
+    updatedAt: now,
+  });
+  await writeStoredAccountUsage('openai', secondaryId, {
+    appServerBuckets: {
+      codex: { limitId: 'codex', limitName: 'Codex', updatedAt: now, primary: { usedPercent: 14, windowMinutes: 300, resetsAt }, secondary: null, planType: 'pro' },
+    },
+    updatedAt: now,
+  });
+  await recordCodexAccountUsageSnapshot({
+    source: 'codex-app-server',
+    updatedAt: now,
+    accountId: 'acct-default',
+    primary: { usedPercent: 95, windowMinutes: 300, resetsAt },
+    secondary: null,
+  });
+  await writeAccountBindings(['native:sdk-secondary-1'], 'openai', secondaryId);
+
+  // 1. [P1] Legacy controller without scope sees pool-available quota (14%, not exhausted default 100%).
+  const legacyPoolCodex = await controller.invoke('host', {
+    channel: MAKER_INVOKE.USAGE_ACCOUNT,
+    args: ['codex'],
+  });
+  assert.equal(legacyPoolCodex.ok, true, JSON.stringify(legacyPoolCodex));
+  assert.equal(legacyPoolCodex.result.primary?.usedPercent, 14);
+
+  // Explicit default-subscription-account scope preserves single default-account read (95%).
+  const explicitDefault = await controller.invoke('host', {
+    channel: MAKER_INVOKE.USAGE_ACCOUNT,
+    args: ['codex', 'openai', DEFAULT_ACCOUNT_USAGE_SCOPE],
+  });
+  assert.equal(explicitDefault.ok, true, JSON.stringify(explicitDefault));
+  assert.equal(explicitDefault.result.primary?.usedPercent, 95);
+
+  // subscriptionSessionId resolves the bound secondary pooled account with nativeAccountPool: true.
+  const sessionScoped = await controller.invoke('host', {
+    channel: MAKER_INVOKE.USAGE_ACCOUNT,
+    args: ['codex', 'openai', { subscriptionSessionId: 'sdk-secondary-1' }],
+  });
+  assert.equal(sessionScoped.ok, true, JSON.stringify(sessionScoped));
+  assert.equal(sessionScoped.result.primary?.usedPercent, 14);
+  assert.equal(sessionScoped.result.nativeAccountPool, true);
+
+  // 2. [P2] Pooled Codex reset redemption refreshes & persists buckets and emits resetAccountId.
+  const pooledLimits = await controller.invoke('host', {
+    channel: MAKER_INVOKE.USAGE_CODEX_RATE_LIMITS,
+    args: [`openai-account:${secondaryId}`],
+  });
+  assert.equal(pooledLimits.ok, true, JSON.stringify(pooledLimits));
+  assert.ok(pooledLimits.result.resetOffer?.idempotencyKey);
+  pushes.length = 0;
+  const pooledReset = await controller.invoke('host', {
+    channel: MAKER_INVOKE.USAGE_CODEX_RATE_LIMIT_RESET,
+    args: [pooledLimits.result.resetOffer.idempotencyKey, `openai-account:${secondaryId}`],
+  });
+  assert.equal(pooledReset.ok, true, JSON.stringify(pooledReset));
+  assert.equal(pooledReset.result.outcome, 'reset');
+  const persistedAfterReset = await readStoredAccountUsage('openai', secondaryId);
+  assert.equal(persistedAfterReset?.appServerBuckets?.codex?.primary?.usedPercent, 42);
+  assert.equal(
+    persistedAfterReset?.accountFingerprint,
+    codexAccountDisplayKey('pooled@example.com', 'acct-pooled999999'),
+    'post-redemption pooled snapshot must preserve verified accountFingerprint',
+  );
+  await waitFor(() => pushes.some(
+    p => p.channel === SUBSCRIPTION_ACCOUNTS_CHANGED
+      && p.payload?.providerId === 'openai'
+      && p.payload?.resetAccountId === secondaryId,
+  ));
+
+  // Removing the bound secondary account from the pool makes subscriptionSessionId fail closed (null).
+  await updatePool('openai', pool => ({
+    ...pool,
+    accounts: pool.accounts.filter(a => a.id !== secondaryId),
+  }));
+  const removedSessionScoped = await controller.invoke('host', {
+    channel: MAKER_INVOKE.USAGE_ACCOUNT,
+    args: ['codex', 'openai', { subscriptionSessionId: 'sdk-secondary-1' }],
+  });
+  assert.equal(removedSessionScoped.ok, true, JSON.stringify(removedSessionScoped));
+  assert.equal(removedSessionScoped.result, null);
+});
+
+test('issue #14821 profileHold regressions: held Claude account switch never leaks old snapshot, and mid-write hold aborts writeStoredAccountUsage', async () => {
+  // 1. Read under profileHold: Account A leaves cached snapshot -> Desktop takes hold & switches
+  // to Account B -> normal maker:usage:claude-subscription read returns null (never A's snapshot);
+  // after hold release, syncForCredentialChange runs and Account B's fresh snapshot is returned.
+  let claudeLoggedIn = true;
+  let claudeFp = 'fp-claude-a';
+  let syncCalls = 0;
+  const snapshotA = {
+    fiveHour: { utilization: 31, resetsAt: 1_900_000_000 },
+    sevenDay: { utilization: 12, resetsAt: 1_900_100_000 },
+    source: 'oauth-endpoint',
+    updatedAt: Date.now(),
+    accountFingerprint: 'fp-claude-a',
+  };
+  const snapshotB = {
+    fiveHour: { utilization: 77, resetsAt: 1_900_200_000 },
+    sevenDay: { utilization: 44, resetsAt: 1_900_300_000 },
+    source: 'oauth-endpoint',
+    updatedAt: Date.now(),
+    accountFingerprint: 'fp-claude-b',
+  };
+  await recordClaudeSubscriptionUsageSnapshot(snapshotA);
+  const claudePort = createHostDefaultClaudeSubscriptionUsagePort({
+    activeOwnerScopeKey,
+    isProfileHeld: () => Boolean(held),
+    hasClaudeNativeLogin: () => claudeLoggedIn,
+    currentAccountFingerprint: () => claudeFp,
+    readCachedSnapshot: () => readClaudeSubscriptionUsageSnapshot(),
+    readLive: async () => (claudeFp === 'fp-claude-b' ? snapshotB : snapshotA),
+    syncForCredentialChange: async () => {
+      syncCalls += 1;
+      await recordClaudeSubscriptionUsageSnapshot(snapshotB);
+    },
+    markActivity: () => {},
+    triggerRefresh: () => {},
+  });
+  claudePort.noteRecorded();
+  claudeSubscriptionReaderOverride = (providerId, options) => claudePort.readSnapshot(providerId, options);
+  try {
+    held = 'HOST_PROFILE_IN_USE_BY_DESKTOP: Desktop holds this profile';
+    // Same account while held still serves verified snapshot A.
+    const sameAccountHeld = await controller.invoke('host', {
+      channel: MAKER_INVOKE.USAGE_CLAUDE_SUBSCRIPTION,
+      args: [],
+    });
+    assert.equal(sameAccountHeld.ok, true, JSON.stringify(sameAccountHeld));
+    assert.equal(sameAccountHeld.result?.fiveHour?.utilization, 31);
+
+    // Desktop switches Claude account from A -> B while profile is held; SQLite still holds A.
+    claudeFp = 'fp-claude-b';
+    const switchedHeld = await controller.invoke('host', {
+      channel: MAKER_INVOKE.USAGE_CLAUDE_SUBSCRIPTION,
+      args: [],
+    });
+    assert.equal(switchedHeld.ok, true, JSON.stringify(switchedHeld));
+    assert.equal(switchedHeld.result, null, 'must never return Account A snapshot after switching to B while held');
+    assert.equal(syncCalls, 0, 'must not sync/write while held');
+
+    // Desktop releases hold: next read flushes deferred invalidation and returns Account B.
+    held = null;
+    const afterRelease = await controller.invoke('host', {
+      channel: MAKER_INVOKE.USAGE_CLAUDE_SUBSCRIPTION,
+      args: [],
+    });
+    assert.equal(afterRelease.ok, true, JSON.stringify(afterRelease));
+    assert.equal(syncCalls, 1, 'deferred syncForCredentialChange must run after hold lifts');
+    assert.equal(afterRelease.result?.fiveHour?.utilization, 77);
+    assert.equal(afterRelease.result?.accountFingerprint, 'fp-claude-b');
+
+    // Disconnecting Claude during hold also fails closed (null).
+    held = 'HOST_PROFILE_IN_USE_BY_DESKTOP: Desktop holds this profile';
+    claudeLoggedIn = false;
+    const loggedOutHeld = await controller.invoke('host', {
+      channel: MAKER_INVOKE.USAGE_CLAUDE_SUBSCRIPTION,
+      args: [],
+    });
+    assert.equal(loggedOutHeld.ok, true);
+    assert.equal(loggedOutHeld.result, null);
+  } finally {
+    claudeSubscriptionReaderOverride = null;
+    held = null;
+  }
+
+  // 2. Write under profileHold: during pooled Codex reset post-redemption persistence, Desktop
+  // acquires profileHold AFTER writeStoredAccountUsage's SELECT and BEFORE its DB write.
+  // The snapshot row must stay unchanged and no SUBSCRIPTION_ACCOUNTS_CHANGED push may fire.
+  const midWriteAcctId = `cindy-${accountOwnerPrefix()}-00000000-0000-4000-8000-000000000033`;
+  await updatePool('openai', pool => ({
+    ...pool,
+    disconnected: false,
+    accounts: [
+      ...pool.accounts.filter(a => a.id !== midWriteAcctId),
+      { id: midWriteAcctId, paused: false, weight: 1, lastConfirmedIdentity: 'pooled@example.com' },
+    ],
+  }));
+  const initialSnapshot = {
+    appServerBuckets: {
+      codex: {
+        limitId: 'codex',
+        limitName: 'Codex',
+        updatedAt: 1_700_000_000_000,
+        primary: { usedPercent: 14, windowMinutes: 300, resetsAt: 1_900_000_000 },
+        secondary: null,
+        planType: 'pro',
+      },
+    },
+    accountFingerprint: codexAccountDisplayKey('pooled@example.com', 'acct-pooled999999'),
+    updatedAt: 1_700_000_000_000,
+  };
+  await writeStoredAccountUsage('openai', midWriteAcctId, initialSnapshot);
+
+  const limitsBefore = await controller.invoke('host', {
+    channel: MAKER_INVOKE.USAGE_CODEX_RATE_LIMITS,
+    args: [`openai-account:${midWriteAcctId}`],
+  });
+  assert.equal(limitsBefore.ok, true, JSON.stringify(limitsBefore));
+  assert.ok(limitsBefore.result.resetOffer?.idempotencyKey);
+
+  pushes.length = 0;
+  let interceptedSelect = false;
+  const expectedStorageKey = accountUsageStorageKey('openai', midWriteAcctId);
+  onBeforeAccountUsageQueryOneReturn = (_sql, params) => {
+    if (Array.isArray(params) && params[0] === expectedStorageKey) {
+      interceptedSelect = true;
+      held = 'HOST_PROFILE_IN_USE_BY_DESKTOP: Desktop acquired profile mid-write';
+    }
+  };
+  try {
+    const resetRes = await controller.invoke('host', {
+      channel: MAKER_INVOKE.USAGE_CODEX_RATE_LIMIT_RESET,
+      args: [limitsBefore.result.resetOffer.idempotencyKey, `openai-account:${midWriteAcctId}`],
+    });
+    assert.equal(resetRes.ok, true, JSON.stringify(resetRes));
+    assert.equal(interceptedSelect, true, 'must intercept SELECT inside writeStoredAccountUsage');
+    const rowAfter = await readStoredAccountUsage('openai', midWriteAcctId);
+    assert.equal(
+      rowAfter?.appServerBuckets?.codex?.primary?.usedPercent,
+      14,
+      'snapshot row must remain unchanged when profileHold starts between SELECT and write',
+    );
+    assert.equal(
+      pushes.some(p => p.channel === SUBSCRIPTION_ACCOUNTS_CHANGED && p.payload?.resetAccountId === midWriteAcctId),
+      false,
+      'must not emit SUBSCRIPTION_ACCOUNTS_CHANGED after profileHold',
+    );
+  } finally {
+    onBeforeAccountUsageQueryOneReturn = null;
+    held = null;
+  }
+});
+
+test('round-4 regressions: codexResetProviderId preserves legacy connection IDs, and mid-flight profileHold or controller revocation aborts before consumeResetCredit', async () => {
+  const prefix = accountOwnerPrefix();
+  const legacyAcctId = `cindy-${prefix}-00000000-0000-4000-8000-000000000020`;
+  const nativeAcctId = `cindy-${prefix}-00000000-0000-4000-8000-000000000021`;
+
+  // 1. [P2] codexResetProviderId maps migrated legacy members to their original legacy provider ID.
+  await updatePool('openai', () => ({
+    strategy: 'order',
+    disconnected: false,
+    legacyCodexAccounts: { 'openai-legacy-1': legacyAcctId },
+    accounts: [
+      { id: 'default', paused: false, weight: 1 },
+      { id: legacyAcctId, paused: false, weight: 1 },
+      { id: nativeAcctId, paused: false, weight: 1 },
+    ],
+  }));
+  const openaiView = await controller.invoke('host', {
+    channel: SUBSCRIPTION_ACCOUNTS_CHANNEL,
+    args: [{ action: 'read', providerId: 'openai' }],
+  });
+  assert.equal(openaiView.ok, true, JSON.stringify(openaiView));
+  const resetIds = Object.fromEntries(openaiView.result.accounts.map(a => [a.id, a.codexResetProviderId]));
+  assert.equal(resetIds.default, 'openai');
+  assert.equal(resetIds[legacyAcctId], 'openai-legacy-1');
+  assert.equal(resetIds[nativeAcctId], `openai-account:${nativeAcctId}`);
+
+  // 2. [P1] Mid-flight profileHold during async readAccountIdentity aborts BEFORE consumeResetCredit.
+  const offerForHold = await controller.invoke('host', {
+    channel: MAKER_INVOKE.USAGE_CODEX_RATE_LIMITS,
+    args: ['openai-legacy-1'],
+  });
+  assert.equal(offerForHold.ok, true, JSON.stringify(offerForHold));
+  assert.ok(offerForHold.result.resetOffer?.idempotencyKey);
+  const consumesBeforeHold = consumedResets.length;
+  let identityCalls = 0;
+  onReadCodexAccountIdentity = async () => {
+    identityCalls += 1;
+    // Trigger profileHold during the service.consume internal identity read (2nd readAccountIdentity).
+    if (identityCalls === 2) {
+      held = 'HOST_PROFILE_IN_USE_BY_DESKTOP: Desktop holds this profile';
+    }
+  };
+  try {
+    const midHoldReset = await controller.invoke('host', {
+      channel: MAKER_INVOKE.USAGE_CODEX_RATE_LIMIT_RESET,
+      args: [offerForHold.result.resetOffer.idempotencyKey, 'openai-legacy-1'],
+    });
+    assert.equal(midHoldReset.ok, false, 'mid-flight profileHold must reject reset');
+    assert.match(midHoldReset.error.message, /Desktop holds this profile/);
+    assert.equal(consumedResets.length, consumesBeforeHold, 'consumeResetCredit must NOT run after mid-flight profileHold');
+  } finally {
+    onReadCodexAccountIdentity = null;
+    held = null;
+  }
+
+  // 3. [P1] Mid-flight controller revocation during async readAccountIdentity aborts BEFORE consumeResetCredit.
+  const offerForRevoke = await controller.invoke('host', {
+    channel: MAKER_INVOKE.USAGE_CODEX_RATE_LIMITS,
+    args: ['openai-legacy-1'],
+  });
+  assert.equal(offerForRevoke.ok, true, JSON.stringify(offerForRevoke));
+  assert.ok(offerForRevoke.result.resetOffer?.idempotencyKey);
+  const consumesBeforeRevoke = consumedResets.length;
+  identityCalls = 0;
+  onReadCodexAccountIdentity = async () => {
+    identityCalls += 1;
+    if (identityCalls === 2) {
+      await host.revoke('desktop');
+    }
+  };
+  try {
+    const midRevokeReset = await controller.invoke('host', {
+      channel: MAKER_INVOKE.USAGE_CODEX_RATE_LIMIT_RESET,
+      args: [offerForRevoke.result.resetOffer.idempotencyKey, 'openai-legacy-1'],
+    });
+    assert.equal(midRevokeReset.ok, false, 'mid-flight controller revocation must reject reset');
+    assert.equal(consumedResets.length, consumesBeforeRevoke, 'consumeResetCredit must NOT run after mid-flight revocation');
+  } finally {
+    onReadCodexAccountIdentity = null;
+  }
+});

@@ -414,6 +414,26 @@ export async function shouldUseMultibox(
 }
 
 /**
+ * `git multibox` 执行环境变量：通过 `GIT_CONFIG_*` 禁掉 `core.fsmonitor`。
+ *
+ * `git-multibox` 内部会再拉起 `git diff-tree` 等子进程，它们会继承环境变量而
+ * 不一定会收到外层额外的 CLI 参数。主仓开了 `core.fsmonitor = true` 且
+ * `git fsmonitor--daemon` 死锁时，这些子进程读 index 会永久卡在 IPC `read()`。
+ * 在已有 `GIT_CONFIG_COUNT` 后追加条目，避免覆盖调用方其它配置。
+ */
+export function buildMultiboxGitEnv(
+  baseEnv: NodeJS.ProcessEnv = process.env,
+): Record<string, string> {
+  const existing = Number.parseInt(baseEnv.GIT_CONFIG_COUNT ?? '', 10);
+  const start = Number.isSafeInteger(existing) && existing > 0 ? existing : 0;
+  return {
+    GIT_CONFIG_COUNT: String(start + 1),
+    [`GIT_CONFIG_KEY_${start}`]: 'core.fsmonitor',
+    [`GIT_CONFIG_VALUE_${start}`]: 'false',
+  };
+}
+
+/**
  * `git multibox add` 参数。与 buildWorktreeAddArgs 保持同一分支边界（`--no-track`），
  * 但去掉 `--no-checkout`（见文件头）；`--json` 让结果可解析。
  */

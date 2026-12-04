@@ -1752,6 +1752,7 @@ describe('pi translator', () => {
             expect.objectContaining({
               id: 'pi-compact:1',
               model: 'claude-sonnet-4-6',
+              modelConfirmed: false,
               inputTokens: 800,
               outputTokens: 350,
               cacheReadTokens: 40_000,
@@ -1789,6 +1790,7 @@ describe('pi translator', () => {
         result: {
           tokensBefore: 160_000,
           estimatedTokensAfter: 30_000,
+          model: 'claude-sonnet-4-6',
           usage: {
             input: 1_000,
             output: 400,
@@ -1819,7 +1821,7 @@ describe('pi translator', () => {
         inputTokens: 1_000,
         outputTokens: 400,
         cacheReadTokens: 50_000,
-        segments: [expect.objectContaining({ id: 'pi-compact:1', model: 'claude-sonnet-4-6' })],
+        segments: [expect.objectContaining({ id: 'pi-compact:1', model: 'claude-sonnet-4-6', modelConfirmed: true })],
       },
     });
   });

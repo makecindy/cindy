@@ -1,3 +1,12 @@
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { getTableConfig } from 'drizzle-orm/sqlite-core';
+import { setCurrentDbClient, clearCurrentDbClient } from '../../localDb/client/current.js';
+import type { DbClient } from '../../localDb/client/DbClient.js';
+import { messages, sessions } from '../../localDb/schema.js';
+import { readAutoReviewHistoryPage } from '../../localDb/agentHandoffHistory.js';
+import { QUEUED_TURN_BATCH } from '../queuedTurnBatch.js';
+import * as imPorts from '../../im/shared/runtimePorts.js';
 import { createHash } from 'node:crypto';
 import * as logger from '../../logger.js';
 import { createImageCacheStore } from '../../imageCacheStore.js';
@@ -149,7 +158,10 @@ describe('local application task takeover', () => {
     let finish!: () => void;
     const pending = new Promise<void>(resolve => { finish = resolve; });
     const observed = vi.fn(() => { finish(); });
-    if (point === 'turn') deps.prepareRuntimeTurn = () => pending.then(() => ({ options: {} }));
+    if (point === 'turn') deps.prepareRuntimeTurn = (_id, _message, _signal, onPreparation) => {
+      onPreparation?.();
+      return pending.then(() => ({ options: {} }));
+    };
     if (point === 'prompt') deps.prepareRuntimePrompt = () => pending;
     if (point === 'context') deps.composeRuntimeContext = () => pending.then(() => 'Reference only');
     await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'Welcome', undefined,
@@ -157,6 +169,63 @@ describe('local application task takeover', () => {
     expect(observed).toHaveBeenCalledOnce();
     expect(session.send).toHaveBeenCalledOnce();
     expect(vi.mocked(session.send).mock.calls[0][1]).not.toHaveProperty('onRuntimePreparation');
+  });
+
+  // Unit: an asynchronous ownership probe for another companion is not plugin
+  // preparation and must leave the welcome retry receipt eligible.
+  it('keeps an unrelated welcome eligible for recovery after a companion grant probe', async () => {
+    const { deps, session } = createDeps();
+    const screen = vi.fn();
+    const observed = vi.fn();
+    const readCompanionPayloadTargets = vi.fn(async () => []);
+    const service = createTaskRuntimePlugins({
+      control: createRuntimePluginControl({ readSettings: () => undefined, captureOwner: () => () => true, screen }),
+      readSettings: () => undefined, hasCompanionPayloadPlugins: () => true, readCompanionPayloadTargets,
+      readRoute: vi.fn(), routeAvailable: vi.fn(), applyRoute: vi.fn(), changed: vi.fn(),
+    });
+    deps.prepareRuntimeTurn = (id, message, signal, onPreparation) =>
+      service.prepare(id, message, signal, onPreparation)?.then(options => ({ options }));
+    await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'Welcome', undefined,
+      { toolsDisabled: true, onRuntimePreparation: observed });
+    expect(readCompanionPayloadTargets).toHaveBeenCalledOnce();
+    expect(observed).not.toHaveBeenCalled();
+    expect(screen).not.toHaveBeenCalled();
+    expect(session.send).toHaveBeenCalledOnce();
+  });
+
+  // Unit: the real turn entry carries the Pi payload hook based on the destination
+  // alone, including when an IM message or schedule targets that conversation.
+  it.each([
+    { origin: undefined, label: 'desktop' },
+    { origin: { kind: 'im', channel: 'telegram' }, label: 'IM' },
+    { origin: { kind: 'scheduler', scheduleId: 'daily', runId: 'now' }, label: 'scheduler' },
+  ] as const)('prepares scoped Pi payload for $label only in the canonical session', async ({ origin }) => {
+    const screen = vi.fn(async () => ({ action: 'allow' as const }));
+    const service = createTaskRuntimePlugins({
+      control: createRuntimePluginControl({ readSettings: () => undefined, captureOwner: () => () => true, screen }),
+      readSettings: () => undefined, hasCompanionPayloadPlugins: () => true,
+      readCompanionPayloadTargets: async id => id === 'main' ? [{
+        pluginId: 'folder', onFailure: 'allow',
+        payloadScope: { grant: 'grant', isConversationCurrent: async () => true, isGrantCurrent: () => true },
+      }] : [],
+      readRoute: async () => ({ agentKind: 'pi', providerId: 'p', model: 'm1' }),
+      routeAvailable: vi.fn(), applyRoute: vi.fn(), changed: vi.fn(),
+    });
+    for (const id of ['main', 'independent']) {
+      const { deps, session } = createDeps({}, createSession({ id, agentKind: 'pi' }));
+      deps.prepareRuntimeTurn = (id, message, signal, onPreparation) =>
+        service.prepare(id, message, signal, onPreparation)?.then(options => ({ options }));
+      const result = await createMakerSendTransaction(deps).sendToAgentAccepted(id, 'message', undefined, { origin });
+      expect(result.accepted).toBe(true);
+      const callback = vi.mocked(session.send).mock.lastCall?.[1]?.[MODEL_REQUEST_CONTROL];
+      if (id === 'main') {
+        expect(callback).toBeTypeOf('function');
+        await callback!({ phase: 'payload', providerId: 'p', model: 'm1', request: { model: 'm1', input: 'body' } });
+      } else {
+        expect(callback).toBeUndefined();
+      }
+    }
+    expect(screen).toHaveBeenCalledOnce();
   });
 
   // Runtime context, unit: reference material reaches the normal message body,
@@ -539,7 +608,7 @@ it('keeps the Telegram answer destination across successive question turns', asy
 
 // Unit regression: a guest answer in an idle Full Access task must receive the
 // original sealed policy and the same temporary runtime mode as its IM turn.
-it.each(['done', 'rejected', 'thrown', 'user-change'])('reapplies guest policy and cleans up on %s', async (outcome) => {
+it.each(['done', 'rejected', 'thrown', 'user-change', 'feishu-card'])('reapplies guest policy and cleans up on %s', async (outcome) => {
   const { deps, session } = createDeps();
   let mode = { mode: 'bypassPermissions', generation: 0 };
   const listeners = new Set<(event: AgentEvent) => void>();
@@ -569,20 +638,27 @@ it.each(['done', 'rejected', 'thrown', 'user-change'])('reapplies guest policy a
   Object.defineProperty(session, 'stablePermissionModeState', { get: () => mode });
   const policy = { origin: { kind: 'im', channel: 'telegram' }, confirmationSurface: 'desktop' } as const;
   const origin = telegramQuestionOrigin(() => {}, { session: session as unknown as Session, policy: policy as never });
+  const isCard = outcome === 'feishu-card';
+  const imMaker = isCard ? vi.spyOn(imPorts, 'getImMaker').mockReturnValue({
+    getSession: () => session,
+  } as unknown as ReturnType<typeof imPorts.getImMaker>) : undefined;
   vi.mocked(session.send).mockImplementation(async (_message, options) => {
     await options?.afterTurnReserved?.();
     expect(mode.mode).toBe('auto');
-    expect(options?.turnPermissionPolicy).toBe(policy);
+    if (isCard) expect(options?.turnPermissionPolicy).toMatchObject({
+      origin: { kind: 'im', channel: 'feishu' }, autoReviewContext: { requesterAuthority: 'guest', source: 'group' },
+    });
+    else expect(options?.turnPermissionPolicy).toBe(policy);
     if (outcome === 'thrown') throw new Error('provider refused');
     if (outcome === 'rejected') return { accepted: false, reason: 'cancelled-before-dispatch' };
     options?.onDispatching?.();
     return { accepted: true };
   });
   const tx = createMakerSendTransaction(deps);
-  const answer = tx.sendToAgentAccepted(session.id, 'guest answer', undefined, { [TELEGRAM_QUESTION_ORIGIN]: origin });
+  const answer = tx.sendToAgentAccepted(session.id, 'guest answer', undefined, isCard ? { feishuGuestScope: 'mutating' } : { [TELEGRAM_QUESTION_ORIGIN]: origin });
   if (outcome === 'thrown') await expect(answer).rejects.toThrow('provider refused');
   else await answer;
-  if (outcome === 'done' || outcome === 'user-change') {
+  if (outcome === 'done' || outcome === 'user-change' || isCard) {
     for (const listener of [...listeners]) listener({ type: 'done', data: {} } as AgentEvent);
     expect(release).not.toHaveBeenCalled();
     // A prior answer shares this exact origin. Neither a provider's old generation
@@ -604,6 +680,7 @@ it.each(['done', 'rejected', 'thrown', 'user-change'])('reapplies guest policy a
     if (outcome === 'user-change') mode = { mode: 'ask', generation: mode.generation + 1 };
     for (const listener of [...listeners]) listener({ type: 'done', data: {}, turnOrigin: origin, sessionTurnGeneration: 2, sessionInstanceId: session.instanceId });
   }
+  imMaker?.mockRestore();
   await vi.waitFor(() => expect(release).toHaveBeenCalledOnce());
   expect(mode.mode).toBe(outcome === 'user-change' ? 'ask' : 'bypassPermissions');
 });
@@ -638,6 +715,115 @@ it('inherits provider-wake delivery from an admitted question answer and clears 
 // Production entry: sendToAgentAccepted; minimal input: one turn with an async
 // startup write that completes, rejects, or is invalidated. Unit: injected I/O.
 describe('launcher pre-provider persistence', () => {
+  // 规则：orca-team-architecture 1d，排队批次的每条消息必须独立落库。
+  // 生产入口为真实 send transaction；coordinator 的 fake 无法验证真实 createDbMessage
+  // 循环及 vendor 边界。最小失败输入为两个 clientId，tier: unit。
+  it.each(['accepted', 'second-write-failed'] as const)('persists all queued rows before the single provider send: %s', async phase => {
+    const { deps, session } = createDeps();
+    const receipts: string[] = [];
+    const rows: string[] = [];
+    const provider = vi.fn();
+    vi.mocked(deps.createDbMessage).mockImplementation(async (_id, body) => {
+      if (phase === 'second-write-failed' && body.clientId === 'b') throw new Error('second row failed');
+      rows.push(body.clientId);
+      return {} as Awaited<ReturnType<typeof deps.createDbMessage>>;
+    });
+    vi.mocked(session.send).mockImplementation(async (_message, opts) => {
+      await opts?.onAccepted?.();
+      provider();
+      return { accepted: true };
+    });
+    const send = createMakerSendTransaction(deps).sendToAgentAccepted('session-1', {
+      type: 'user', content: 'first\n\n---\n\nsecond',
+    }, undefined, {
+      persistUserMessage: { clientId: 'a', content: 'first', onPersisted: () => receipts.push('a') },
+      [QUEUED_TURN_BATCH]: [{ clientId: 'b', content: 'second', onPersisted: () => receipts.push('b') }],
+    });
+    if (phase === 'accepted') {
+      await expect(send).resolves.toMatchObject({ accepted: true });
+      expect(rows).toEqual(['a', 'b']);
+      expect(receipts).toEqual(['a', 'b']);
+      expect(provider).toHaveBeenCalledOnce();
+    } else {
+      await expect(send).rejects.toThrow('second row failed');
+      expect(rows).toEqual(['a']);
+      expect(receipts).toEqual(['a']);
+      expect(provider).not.toHaveBeenCalled();
+    }
+    expect(session.send).toHaveBeenCalledOnce();
+  });
+
+  // Batch rows use the same persisted authorization receipts as independent
+  // sends; aggregate wire text is not an individual message's evidence.
+  // The real history reader previously observed fabricated empty receipts.
+  // Minimal differing inputs: captured text, absent receipt, intentional empty
+  // receipt, valid desktop proof. Tier: unit + in-memory SQLite.
+  it('persists the exact per-row Auto review evidence for individual and batch sends', async () => {
+    const sqlite = new Database(':memory:');
+    for (const table of [sessions, messages]) {
+      const { name, columns } = getTableConfig(table);
+      sqlite.exec(`CREATE TABLE "${name}" (${columns.map(column => `"${column.name}" ${column.getSQLType()}`).join(', ')})`);
+    }
+    const db = drizzle(sqlite);
+    const client = { drizzle: db } as unknown as DbClient;
+    setCurrentDbClient(client, 'auto-review-fixture');
+    try {
+      for (const id of ['separate', 'combined']) db.insert(sessions).values({
+        id, title: id, workingDir: '/repo', model: 'test', createdAt: 1, updatedAt: 1,
+      }).run();
+      const authored = '允许本地修改和测试，禁止 push。';
+      const command = 'pi install example';
+      const rows = [
+        { clientId: 'a', content: 'display A', [AUTO_REVIEW_SOURCE_CONTENT]: authored },
+        { clientId: 'b', content: 'display B', [AUTO_REVIEW_SOURCE_CONTENT]: undefined },
+        { clientId: 'c', content: 'display C', [AUTO_REVIEW_SOURCE_CONTENT]: '' },
+        { clientId: 'd', content: command, [AUTO_REVIEW_SOURCE_CONTENT]: undefined,
+          agentFacingWireContent: { type: 'user', content: command },
+          origin: { kind: 'desktop', [TRUSTED_DESKTOP_QUEUE_ORIGIN]: { clientId: 'd', persistedContent: command, text: command } } },
+      ];
+      let createdAt = 2;
+      const make = (id: string) => createDeps({
+        createDbMessage: vi.fn(async (sessionId, row) => {
+          db.insert(messages).values({ id: sessionId + row.clientId, clientId: row.clientId,
+            sessionId, role: 'user', content: typeof row.content === 'string' ? row.content : JSON.stringify(row.content),
+            agentMeta: JSON.stringify(row.agentMeta), createdAt: createdAt++ }).run();
+        }),
+      }, createSession({ id }));
+      const separate = make('separate');
+      for (const row of rows) await createMakerSendTransaction(separate.deps).sendToAgentAccepted('separate', row.content, undefined, {
+        [AUTO_REVIEW_SOURCE_CONTENT]: row[AUTO_REVIEW_SOURCE_CONTENT] ?? '',
+        persistUserMessage: row,
+      });
+      const combined = make('combined');
+      await createMakerSendTransaction(combined.deps).sendToAgentAccepted('combined', 'combined wire', undefined, {
+        [AUTO_REVIEW_SOURCE_CONTENT]: authored,
+        persistUserMessage: rows[0],
+        [QUEUED_TURN_BATCH]: rows.slice(1),
+      });
+      const read = async (sessionId: string) => (await readAutoReviewHistoryPage(sessionId)).messages.map(row => ({
+        clientId: row.clientId,
+        text: row.agentMeta?.autoReviewUserText,
+        hasReceipt: Object.hasOwn(row.agentMeta ?? {}, 'autoReviewUserText'),
+        content: row.content,
+      }));
+      const expected = [
+        { clientId: 'a', text: authored, hasReceipt: true, content: 'display A' },
+        { clientId: 'b', text: undefined, hasReceipt: false, content: 'display B' },
+        { clientId: 'c', text: '', hasReceipt: true, content: 'display C' },
+        { clientId: 'd', text: command, hasReceipt: true, content: command },
+      ];
+      expect(await read('separate')).toEqual(expected);
+      expect(await read('combined')).toEqual(expected);
+      expect(combined.deps.createDbMessage).toHaveBeenCalledTimes(4);
+      expect(vi.mocked(combined.deps.createDbMessage).mock.calls.map(([, row]) => row.agentMeta?.queuedBatchHeadClientId))
+        .toEqual(['a', 'a', 'a', 'a']);
+      expect(vi.mocked(separate.deps.createDbMessage).mock.calls.every(([, row]) => !row.agentMeta?.queuedBatchHeadClientId)).toBe(true);
+    } finally {
+      clearCurrentDbClient(client);
+      sqlite.close();
+    }
+  });
+
   // Unit: real send transaction + quota guard. A restored run has no live runner
   // to stop it when its schedule is revoked during remote preparation.
   it.each(['active', 'unbound', 'rebound', 'paused', 'deleted', 'takeover'] as const)('checks restored quota ownership after preparation: %s', async phase => {
@@ -2150,7 +2336,11 @@ describe('maker SEND transaction', () => {
       content: [{ type: 'text', text: 'read this' }, { type: 'file', path: filePath }],
     }, undefined, { persistUserMessage: { clientId: 'attachment-input', content: 'read this' } });
 
-    for (const brokenPath of ['', 'clipboard://paste-1', 'xdt-image://private', 'cindy-media://private']) {
+    // A source-less attachment needs replacing, so it must not read as a retryable transfer failure.
+    for (const brokenPath of ['', 'clipboard://paste-1']) {
+      await expect(send(brokenPath)).rejects.toMatchObject({ code: 'DEVICE_LINK_MEDIA_ACCESS_DENIED' });
+    }
+    for (const brokenPath of ['xdt-image://private', 'cindy-media://private']) {
       await expect(send(brokenPath)).rejects.toMatchObject({
         code: 'DEVICE_LINK_MEDIA_TRANSFER_FAILED',
         message: '[DEVICE_LINK_MEDIA_TRANSFER_FAILED] Attachment transfer failed',
@@ -5756,7 +5946,7 @@ describe('session-agent-switch handoff injection', () => {
       const pending = new Map([['session-1', { targetAgentKind }]]);
       const beforeSend = vi.fn(async () => undefined);
       const bindings = {
-        scheduledModelScope: { restore: vi.fn(async () => undefined) },
+        scheduledModelScope: { restoreBeforeSend: vi.fn(async () => undefined) },
         applySilentGatewaySwitchForSend: vi.fn(async () => undefined),
         // UI-origin cross-engine preparation can return without clearing the intent.
         applyPendingAgentSwitchIfIdle: vi.fn(async () => undefined),
@@ -5802,6 +5992,93 @@ describe('session-agent-switch handoff injection', () => {
       expect(bindings.getSessionRowSnapshotStrict).toHaveBeenCalledTimes(1);
     },
   );
+
+  // #15408, unit: exercise the picker, deferred landing and actual send transaction
+  // on one native history. An unverified Pi rebuild must never dispatch either route.
+  it('recovers the original failed input by picking its source and dispatches a verified target once', async () => {
+    const { createHandleSetModel } = await import('../sessionRuntimeSelectionApply');
+    const { createSelectSameAgentModel } = await import('../sessionRuntimeSelectionLanding');
+    const { createSharedTaskSettingGuard } = await import('../sharedTaskSetting');
+    const { setCurrentDbClient, clearCurrentDbClient } = await import('../../localDb/client/current');
+    const { setSessionProvider, clearSessionProvider } = await import('../../maker-host/session-provider-store');
+    const { resolveVerifiedContextWindow } = await import('../../../shared/sessionContextWindow');
+    type Ports = import('../sessionRuntimeSelectionApply').SessionRuntimeSelectionPorts;
+    const id = 'reselect-history';
+    const row = { id, status: 'active', agentKind: 'pi', sdkSessionId: 'native-history',
+      model: 'old', providerId: 'source', contextTokens: 1024, fastMode: false, effort: 'high' };
+    const catalog = { providers: ['source', 'target'].map((id, index) => ({
+      id, connected: true, routing: { pi: {} }, agents: ['pi'], models: { pi: [{
+        id: index ? 'next' : 'old', efforts: ['high'], defaultEffort: 'high',
+        contextWindow: 128000, contextWindowVerified: !index,
+      }] },
+    })) };
+    const transcript = ['existing question', 'existing answer'];
+    const delivered = vi.fn((route: string, input: string) => { transcript.push(input); });
+    const runtime = { ...createSession({ id, agentKind: 'pi' }), model: row.model,
+      getUsageSnapshot: () => ({ contextTokens: row.contextTokens, contextWindow: 128000 }),
+      previewModelSwitch: vi.fn(async () => ({ action: catalog.providers[1]!.models.pi[0]!.contextWindowVerified ? 'hot' : 'rebuild' })),
+      setModel: vi.fn(async (model: string) => { runtime.model = model; }), setFastMode: vi.fn(),
+    };
+    const originalSend = runtime.send;
+    runtime.send = async (message, options) => {
+      delivered(row.providerId, String(message));
+      return originalSend(message, options);
+    };
+    const db = { drizzle: { select: () => ({ from: () => ({ where: () => ({ limit: async () => [row] }) }) }) } };
+    const pending = createPendingAgentSwitchRegistry();
+    const log = { info: vi.fn(), warn: vi.fn(), debug: vi.fn() };
+    const selector = createHandleSetModel(() => ({
+      maker: { getSession: () => runtime, listActiveSessions: () => [], getSessionMeta: async () => row, closeSession: vi.fn() },
+      agentSwitchPending: pending, agentSwitchDeps: {}, log,
+      assertReviewSettingsUnlocked: vi.fn(), assertModelRouteUsable: vi.fn(),
+      captureSharedTaskSettingGuard: () => createSharedTaskSettingGuard(undefined, id, { admitted: false }),
+      getSessionDbAgentKind: () => 'pi', isSessionInTurn: () => false, getCodexProxyAuthInjectionState: () => null,
+      readStoredSessionContextWindowBudget: async () => null,
+      resolveConfiguredContextWindow: (_catalog: unknown, kind: 'pi', provider: string, model: string) =>
+        resolveVerifiedContextWindow(catalog as unknown as Parameters<typeof resolveVerifiedContextWindow>[0], kind, provider, model),
+      getDesktopProviderService: () => ({ listProviders: async () => catalog.providers }),
+      localModelWindowSwitchErrorCode: (code: string) => code,
+      clearPendingCredentialSwitchForSession: vi.fn(), wakeSessionInputAfterCredentialSwitch: vi.fn(),
+      getPendingCredentialSwitchTarget: vi.fn(), recordSessionContextSnapshot: vi.fn(async () => {}),
+      persistSessionFields: async (_id: string, patch: object) => { Object.assign(row, patch); },
+      updateScheduledPreference: vi.fn(async () => {}), broadcastSessionPatched: vi.fn(),
+      broadcastSessionRuntimeProjection: vi.fn(async () => {}),
+      reconcileBotModelRoute: { acceptTaskChoice: vi.fn(async () => {}) },
+    } as unknown as Ports));
+    const switchDeps = { pendingSwitches: pending, getLiveSession: () => runtime, getSessionRow: async () => row, log,
+      selectSameAgentModel: createSelectSameAgentModel({ applySessionRuntimeSelection: (id, model, provider, selection, options) =>
+        selector(id, model, provider, undefined, selection, options) }),
+    } as unknown as MakerSessionAgentSwitchHandlerDeps;
+    const pick = (model: string, providerId: string) => performSessionAgentSwitch(switchDeps, {
+      sessionId: id, model, providerId, targetAgentKind: 'pi', effort: 'high', fastMode: false,
+    });
+    const { deps } = createDeps({ getSession: () => runtime,
+      applyPendingAgentSwitch: (id, opts) => applyPendingAgentSwitchIfIdle(switchDeps, id, opts) });
+    const tx = createMakerSendTransaction(deps);
+    const send = (text: string) => tx.sendToAgentAccepted(id, text);
+    setCurrentDbClient(db as never, 'fixture-owner');
+    setSessionProvider(id, row.providerId);
+    try {
+      await pick('next', 'target');
+      await expect(send('failed input')).rejects.toHaveProperty('code', 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN');
+      await expect(send('failed input')).rejects.toHaveProperty('code', 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN');
+      expect(runtime.previewModelSwitch).toHaveBeenCalledOnce();
+      expect(delivered).not.toHaveBeenCalled();
+      expect(row).toMatchObject({ model: 'old', providerId: 'source', sdkSessionId: 'native-history' });
+      await pick('old', 'source');
+      await send('failed input');
+      catalog.providers[1]!.models.pi[0]!.contextWindowVerified = true;
+      await pick('next', 'target');
+      await send('new input');
+      expect(delivered.mock.calls).toEqual([['source', 'failed input'], ['target', 'new input']]);
+      expect(transcript).toEqual(['existing question', 'existing answer', 'failed input', 'new input']);
+      expect(row.sdkSessionId).toBe('native-history');
+      expect(pending.get(id)).toBeUndefined();
+    } finally {
+      clearSessionProvider(id);
+      clearCurrentDbClient();
+    }
+  });
 
   const orcaAgentKinds = ['claude-code', 'codex', 'pi'] as const;
   const orcaSwitchCases = (['lead', 'worker'] as const).flatMap((role) =>

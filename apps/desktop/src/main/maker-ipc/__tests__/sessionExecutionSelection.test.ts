@@ -44,6 +44,29 @@ describe('ordinary Session model selection', () => {
     expect(await resolve({})).toEqual(panel);
     expect(deps.readCaller).not.toHaveBeenCalled();
   });
+  // PR #13895: remote deferred dialogue omits providerId to use the host default route.
+  // Passing sourceSessionId=null must resolve from catalog alone and never borrow the
+  // local New Maker draft's providerId or effort when both target the same model. Tier: unit.
+  it('resolves from catalog alone when sourceSessionId is null without inheriting the local draft', async () => {
+    const customDraft = { agentKind: 'claude-code' as const, model: panel.model, providerId: 'custom-draft', effort: 'high' as const, fastMode: false };
+    const { deps, resolve } = setup({
+      readDefault: vi.fn(() => customDraft),
+      readProviderRouting: async () => ({
+        ...routing,
+        availability: {
+          ...routing.availability,
+          'claude-code': [
+            { id: 'xd', name: 'Cindy AI', models: [panel.model] },
+            { id: 'custom-draft', name: 'Custom Draft', models: [panel.model] },
+          ],
+        },
+        resolveDefaultProviderIdForModel: () => 'xd',
+      }),
+    });
+    await expect(resolve({ agentKind: 'cc', model: panel.model }, null))
+      .resolves.toMatchObject({ agentKind: 'claude-code', model: panel.model, providerId: 'xd', effort: 'medium' });
+    expect(deps.readDefault).not.toHaveBeenCalled();
+  });
   it('an explicit plugin selection works independently of a missing caller', async () => {
     const { deps, resolve } = setup({ readCaller: vi.fn(async () => { throw Error('gone'); }) });
     expect(await resolve(caller, 'caller')).toEqual(caller);

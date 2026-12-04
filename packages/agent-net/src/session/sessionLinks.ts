@@ -14,9 +14,9 @@ import {
   InvokeResultCache, InvokeScheduler, PROTOCOL_VERSION, RemoteListingReadCoalescer, RetiredInvokeTracker, SessionMessageReuse, acceptedPushDeflateDictionaries,
   bypassInvokeScheduling, decodeModelSpeedPayload, decodePushTransfer, decodeSessionTagCatalog, encodeInvokeResultTransfer,
   encodeModelSpeedPayload, encodePushTransfer, isEncodedPushPayload, isHistoryViewDeltaMiss, pushDeflateCapabilities,
-  isFilePeerStreamRead, isFilePeerStreamTransfer, isPeerResetRetryableInvoke, isPeerResetRetryableReadChannel, isRemoteAgentUploadChunk, isScopedPeer, isUnlinkedPushChannel, DL_VOICE_CALL_CHANNEL, REMOTE_DESKTOP_CHANNEL, requestSessionTagCatalog, resolveInvokePriority,
+  isFilePeerStreamRead, isFilePeerStreamTransfer, isPeerResetRetryableInvoke, isPeerResetRetryableReadChannel, isRemoteAgentUploadChunk, isScopedPeer, isUnlinkedPushChannel, DL_REMOTE_TERMINAL_CHANNEL, DL_REMOTE_TERMINAL_EVENT_CHANNEL, DL_VOICE_CALL_CHANNEL, REMOTE_DESKTOP_CHANNEL, requestSessionTagCatalog, resolveInvokePriority,
   type ListingUnderlyingControls, type DeviceLinkErrorCode, type DeviceLinkPeerLinkSnapshot, type DeviceLinkPeerRouteStateChanged, type DeviceLinkTransferCodec,
-  type Envelope, type InvokePayload, type InvokeResultPayload, type LinkAcceptPayload, type LinkCloseReason, type PresenceSnapshot,
+  type Envelope, type InvokePayload, type InvokeResultPayload, type LinkAcceptPayload, type LinkCloseReason, type OutboundSendGuard, type PresenceSnapshot,
   type PushPayload, diagnosticChannel, invokeIntendedHoldMs, shortDeviceRef,
 } from '@cindy/device-link';
 import { SessionError, newSessionRequestId, type SessionHandle, type SessionHandlers, type SessionRequest, type SessionResult } from './peer.js';
@@ -730,7 +730,16 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     return false;
   }
 
-  sendInvokeResult(dst: string, requestId: string, payload: InvokeResultPayload): void {
+  sendInvokeResult(
+    dst: string,
+    requestId: string,
+    payload: InvokeResultPayload,
+    sendGuard?: OutboundSendGuard,
+  ): void {
+    if (sendGuard && !sendGuard.isAuthorized()) {
+      if (!sendGuard.revokedPayload) return;
+      payload = sendGuard.revokedPayload;
+    }
     const session = this.requireSession(dst);
     const transfer = this.options.transferCodec ? this.inboundTransfer.get(dst, requestId) : undefined;
     if (transfer) payload = encodeInvokeResultTransfer(transfer, payload, this.options.transferCodec!, { src: dst, bases: this.deltaBases });
@@ -743,7 +752,15 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     if (peer) peer.sentAt = performance.now();
   }
 
-  sendPush(dst: string, channel: string, payload: unknown, ownerStamp?: PushOwnerStamp): void {
+  sendPush(
+    dst: string,
+    channel: string,
+    payload: unknown,
+    ownerStamp?: PushOwnerStamp,
+    sendGuard?: OutboundSendGuard,
+  ): void {
+    if (channel === DL_REMOTE_TERMINAL_EVENT_CHANNEL) return;
+    if (sendGuard && !sendGuard.isAuthorized()) return;
     const session = this.live(dst);
     if (!session) return;
     let push: PushPayload = { channel, payload: encodeModelSpeedPayload(channel, payload), ...(ownerStamp ? { ownerStamp } : {}) };
@@ -827,6 +844,24 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
   }
 
   private receiveRequest(src: string, request: SessionRequest): void | Promise<void> {
+    // 远程终端仅允许经 Device Link 传输（由 DeviceLinkClient 统一执行出站队列写线前撤权门禁），
+    // 不进入 Agent-Net 会话的底层字节流缓冲。
+    if (request.channel === DL_REMOTE_TERMINAL_CHANNEL) {
+      const session = this.live(src);
+      try {
+        session?.respond(request.id, {
+          ok: true,
+          result: {
+            ok: false,
+            error: {
+              code: 'CHANNEL_NOT_ALLOWED',
+              message: 'remote terminal requires Device Link transport',
+            },
+          },
+        });
+      } catch { /* session already gone */ }
+      return;
+    }
     const peer = this.peer(src);
     peer.requests.add(request.id);
     if (peer.requests.size > MAX_TRACKED_REQUESTS) peer.requests.delete(peer.requests.values().next().value!);
@@ -840,6 +875,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
   }
 
   private receivePush(src: string, channel: string, raw: unknown): void | Promise<void> {
+    if (channel === DL_REMOTE_TERMINAL_EVENT_CHANNEL) return;
     // 和 Device Link 一样：推送只在本机开着的控制链路上收，少数不需要链路的同账号请求与同步除外（isUnlinkedPushChannel）。
     // 2026-11-17 排查：会话上原来什么推送都收，同账号的一台电脑没建链也能往这台的业务里推任意通道。
     let push: PushPayload = isRecord(raw) && typeof raw.channel === 'string' ? raw as unknown as PushPayload : { channel, payload: raw };

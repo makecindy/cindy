@@ -15,6 +15,7 @@ import {
 import { resumeInputDeviceTaskSlots } from './input-devices/registry.js';
 import {
   assertTrustedAppRendererEvent,
+  guardTrustedAppRendererIpcOnEvent,
   isTrustedAppRendererWindow,
 } from './security/trustedAppRenderer.js';
 import { isAppContentWindow } from './windowFocusClassifier.js';
@@ -52,11 +53,23 @@ configureSidebarSettingsPlatform({
 
 export function registerSidebarSettingsIpc(): void {
   ipcMain.on('sidebar-settings:claim-renderer-legacy-owner-sync', (event) => {
-    assertTrustedAppRendererEvent(event);
+    if (
+      !guardTrustedAppRendererIpcOnEvent(
+        event,
+        'sidebar-settings:claim-renderer-legacy-owner-sync',
+      )
+    ) {
+      // sendSync 必须回值，否则渲染进程永久阻塞；preload 对 null 回落为未认领安全默认值。
+      event.returnValue = null;
+      return;
+    }
     event.returnValue = claimLegacyRendererSidebarOwner();
   });
   ipcMain.on('sidebar-settings:load-snapshot-sync', (event) => {
-    assertTrustedAppRendererEvent(event);
+    if (!guardTrustedAppRendererIpcOnEvent(event, 'sidebar-settings:load-snapshot-sync')) {
+      event.returnValue = null;
+      return;
+    }
     event.returnValue = loadSidebarSettingsSnapshot();
   });
   ipcMain.handle('sidebar-settings:save-pinned-order', (event, request) => {

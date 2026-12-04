@@ -162,8 +162,12 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     grok.resetGrokOAuthMemoryCache();
     await codexAccounts.close();
   };
+  const readHeaders = (id: string, agent: string) => {
+    const value = readStrict(customProviderHeaderStorageKey(storedCustomProviderId(id), agent));
+    return value === null ? null : parseCustomProviderHeaders(value);
+  };
   const api = {
-    list, readKey, oauth, grok, builtinStore,
+    list, readKey, readHeaders, oauth, grok, builtinStore,
     // Browser recipes whose renewal rotates the refresh token are not read while held (held-credentials.ts).
     recipeSecretIo: holdRecipeSecrets(oauthStorage, () => options.isProfileHeld?.() === true), codexAccounts, claudeNative, cancelLogins,
     async close() {
@@ -221,10 +225,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     },
   };
   setCustomProviderKeyReader(readKey);
-  setCustomProviderHeaderReader((id, agent) => {
-    const value = readStrict(customProviderHeaderStorageKey(storedCustomProviderId(id), agent));
-    return value === null ? null : parseCustomProviderHeaders(value);
-  });
+  setCustomProviderHeaderReader(readHeaders);
   setOAuthTokenReader(id => {
     check();
     const provider = getActiveCatalog().providers.find(p => p.id === id);

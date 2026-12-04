@@ -3566,6 +3566,8 @@ describe('官方飞书 / Lark provider lane', () => {
       HOOK_FEATURE_MESSAGE_OPS,
       'feishu-progress-ops-v1',
       'feishu-final-ops-v1',
+      'feishu-cards-v1',
+      'im-outbound-v1',
       HOOK_FEATURE_IM_QUESTIONS,
     ]);
     expect((opts.buildHello().features ?? []).some((feature) => feature.startsWith('telegram-'))).toBe(false);

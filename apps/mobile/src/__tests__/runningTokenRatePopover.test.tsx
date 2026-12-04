@@ -289,6 +289,7 @@ it.each(["onPress", "onLongPress"])(
       );
     for (const inactive of [
       { sideTaskRunning: true },
+      { preparationLabel: "Preparing…" },
       ...[undefined, "overload", "rate-limit"].map((kind) => ({
         reconnectAttempt: { kind, attempt: 1, maxAttempts: 3 },
       })),
@@ -312,9 +313,12 @@ it.each(["onPress", "onLongPress"])(
         expect(host.textContent).toContain("1s");
         if (
           !("sideTaskRunning" in inactive) &&
-          !("reconnectAttempt" in inactive)
+          !("reconnectAttempt" in inactive) &&
+          !("preparationLabel" in inactive)
         ) {
           expect(host.textContent).toContain("session.screen.tokenCount");
+        } else {
+          expect(host.textContent).not.toContain("session.screen.tokenCount");
         }
       }
       await renderStatus({
