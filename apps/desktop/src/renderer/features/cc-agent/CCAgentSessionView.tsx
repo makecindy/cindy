@@ -263,7 +263,6 @@ import { ackErrorAlertHandled } from '@/lib/errorAlertAck';
 import { cleanupRemovedCachedImage, useAttachments } from '@/hooks/useAttachments';
 import { useCCSessions } from '@/hooks/useCCSessions';
 import { SessionContentHeaderRegistration } from './SessionContentHeader';
-import type { InboxClearOrigin } from './sidebar/inboxClearCelebration';
 import { LinkedSideChatOrigin } from './LinkedSideChatOrigin';
 import { resolveSessionInterruptCandidate } from './sessionInterruptBannerModel';
 import { useSessionBinding } from '@/hooks/useSessionBinding';
@@ -1424,7 +1423,10 @@ function CCAgentSessionContent({
     void subscription.subscribe().catch(() => undefined);
     return subscription.release;
   }, [viewVisible, remoteDeviceId, sessionId]);
-  const remoteSync = useRemoteSessionSync(confirmedSessionId, remoteDeviceId);
+  const remoteSync = useRemoteSessionSync(
+    viewVisible ? confirmedSessionId : undefined,
+    viewVisible ? remoteDeviceId : undefined,
+  );
   // 远程会话连接健康(本机断链重连中 / 被控端离线)→ 顶部 banner 提示 + 手动重新同步。
   const remoteConn = useRemoteSessionConnection(remoteDeviceId);
   const remoteLinkIssue = useDeviceLinkConnectionIssue(!!remoteDeviceId, remoteDeviceId);
@@ -2024,7 +2026,6 @@ function CCAgentSessionContent({
     onDeferredAccepted?: () => void;
     literalText?: boolean;
     resolveSubmission?: (accepted: boolean) => void;
-    sendOrigin?: InboxClearOrigin;
   } | null>(null);
 
   useEffect(() => () => {
@@ -2916,11 +2917,22 @@ function CCAgentSessionContent({
     ? activeReconnect.groupSwitchPending
       ? t('chat.systemCard.autoResumePending.groupSwitch')
       : activeReconnect.attempt !== undefined && activeReconnect.maxAttempts !== undefined
-      ? t(activeReconnect.reconnectStalled ? 'chat.systemCard.autoResumePending.continuingWithProgress' : 'chat.systemCard.autoResumePending.labelWithProgress', {
-          attempt: activeReconnect.attempt,
-          total: activeReconnect.maxAttempts,
-        })
-      : t('chat.systemCard.autoResumePending.label')
+      ? t(
+          activeReconnect.providerRestarting
+            ? 'chat.systemCard.autoResumePending.providerRestartingWithProgress'
+            : activeReconnect.reconnectStalled
+            ? 'chat.systemCard.autoResumePending.continuingWithProgress'
+            : 'chat.systemCard.autoResumePending.labelWithProgress',
+          {
+            attempt: activeReconnect.attempt,
+            total: activeReconnect.maxAttempts,
+          },
+        )
+      : t(
+          activeReconnect.providerRestarting
+            ? 'chat.systemCard.autoResumePending.providerRestarting'
+            : 'chat.systemCard.autoResumePending.label',
+        )
     : null;
   const taskLocation = statusAgentLocation(session?.agentDeviceId, pendingAgentDeviceId, false);
   // A pending switch belongs to the next send, never to an already running turn.
@@ -4822,14 +4834,10 @@ function CCAgentSessionContent({
               pendingPastedTextRanges?.length ||
               pendingSlashCommandRanges !== undefined ||
               pending.onRemoteOptimisticFailure !== undefined ||
-              pending.onDeferredAccepted !== undefined ||
-              pending.sendOrigin !== undefined
+              pending.onDeferredAccepted !== undefined
               ? {
                   ...(pending.vendorOptions ? { vendorOptions: pending.vendorOptions } : {}),
                   ...(pending.quotesEncoded ? { quotesEncoded: true } : {}),
-                  ...(pending.deliveryMode !== 'steer' && session?.status !== 'archived' && pending.sendOrigin
-                    ? { sendOrigin: pending.sendOrigin }
-                    : {}),
                   ...(pendingAgentReferences?.length
                     ? { agentReferences: pendingAgentReferences }
                     : {}),
@@ -5070,7 +5078,6 @@ function CCAgentSessionContent({
         onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
         onDeferredAccepted?: () => void;
         annotationBurnFailure?: 'abort';
-        sendOrigin?: InboxClearOrigin;
         firstMessageIdentity?: { clientId: string; createdAt: string };
       },
     ) => {
@@ -5399,7 +5406,6 @@ function CCAgentSessionContent({
             ? { onRemoteOptimisticFailure: opts.onRemoteOptimisticFailure }
             : {}),
           ...(opts?.onDeferredAccepted ? { onDeferredAccepted: opts.onDeferredAccepted } : {}),
-          ...(opts?.sendOrigin ? { sendOrigin: opts.sendOrigin } : {}),
         };
         setFolderPickerOpen(true);
         return submission;
@@ -5496,9 +5502,6 @@ function CCAgentSessionContent({
           ? { onRemoteOptimisticFailure: opts.onRemoteOptimisticFailure }
           : {}),
         ...(opts?.onDeferredAccepted ? { onDeferredAccepted: opts.onDeferredAccepted } : {}),
-        ...(deliveryMode !== 'steer' && session.status !== 'archived' && opts?.sendOrigin
-          ? { sendOrigin: opts.sendOrigin }
-          : {}),
         // 输入框在返回 false 时会原样恢复草稿:标注烧录失败可安全中止(见 SendMessageOpts)。
         ...(opts?.annotationBurnFailure
           ? { annotationBurnFailure: opts.annotationBurnFailure }
@@ -6362,14 +6365,19 @@ function CCAgentSessionContent({
       // 锁在它们之外的话,这两个窗口里用户补发的消息会抢在目标首轮之前跑
       // (codex P2 第四轮)。pendingGoal 只有远程草稿会登记,所以无条件上锁。
       setRemoteHandoffPreparing(true);
+      const deviceId = getStickySessionDeviceId(sessionId);
+      const goalSubscription = deviceId
+        ? createRemoteSessionSubscription(deviceId, sessionId)
+        : null;
       try {
         // 归属必须走**粘滞**解析:relay 瞬断会 clear 掉 remoteProjectsStore 的注册表,
         // 非粘滞版此刻返回 undefined → 跳过订阅;而下面的 goalApiFor 走的是粘滞归属,
         // setGoal 照样发到被控端 —— 于是目标首轮的 maker:event/status 推送落在
-        // 没有订阅者的窗口里(greptile P1)。这正是本 PR 不变量 #3 的一处漏网。
-        const deviceId = getStickySessionDeviceId(sessionId);
-        if (deviceId) {
-          await window.electronAPI.deviceLink.subscribe(deviceId, [`session:${sessionId}`]);
+        // 没有订阅者的窗口里(greptile P1)。这里用托管租约复用并确认 ACK,
+        // 结束后在 finally 释放:视图仍在时由 useRemoteSessionSync 继续持有,
+        // 若用户中途离开则自动退订,不再永久泄漏 session:<id>。
+        if (goalSubscription) {
+          await goalSubscription.subscribe({ reuse: true });
         }
         // 与首条消息同款:目标首轮同样要排在协同之后(见上方 pending 消费的注释)。
         if (pendingGoal.remoteCollab) {
@@ -6419,6 +6427,7 @@ function CCAgentSessionContent({
         }
       } finally {
         setRemoteHandoffPreparing(false);
+        goalSubscription?.release();
       }
     })();
   }, [historyLoaded, restoreRecoverableHandoff, sessionId, t]);
@@ -7462,6 +7471,7 @@ function CCAgentSessionContent({
                       onCancel={() => cancelPlanReview(pendingPlanReview.requestId)}
                     />
                     <PlanActionCard
+                      keyboardShortcutsEnabled={ownsHardwareTaskActions}
                       requestId={pendingPlanReview.requestId}
                       onRespond={respondToPlanReview}
                       onCancel={cancelPlanReview}
@@ -7470,11 +7480,13 @@ function CCAgentSessionContent({
                 ) : pendingPermission ? (
                   <PermissionPrompt
                     permission={pendingPermission}
+                    keyboardShortcutsEnabled={ownsHardwareTaskActions}
                     companion={botChatIdentity}
                     onRespond={respondToPermission}
                   />
                 ) : pendingAskUser ? (
                   <AskUserQuestionPrompt
+                    keyboardShortcutsEnabled={ownsHardwareTaskActions}
                     voiceBridge={voiceModeOpen && voiceQuestionVisible ? voiceQuestionBridge : undefined}
                     voiceShortcutPreferred={isOrcaLeadSessionView}
                     hostVisible={viewVisible}
@@ -7513,6 +7525,7 @@ function CCAgentSessionContent({
                   />
                 ) : pendingRenameSessionsConfirm ? (
                   <RenameSessionsConfirmCard
+                    keyboardShortcutsEnabled={ownsHardwareTaskActions}
                     pending={pendingRenameSessionsConfirm}
                     onRespond={respondToRenameSessionsConfirm}
                   />

@@ -14,12 +14,6 @@ import type { RemoteSession } from '@/session/types';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import { markDeviceAccessRevoked, clearDeviceAccessRevoked } from '@/device-link/accessRevoked';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
-import {
-  inboxCelebrationRowKey,
-  recordInboxOrigin,
-  resetInboxClearCelebrationForTest,
-  takeInboxClear,
-} from '@/session/inboxClearCelebration';
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -78,7 +72,6 @@ beforeEach(() => {
   mocks.online = true;
   mocks.presenceEpochs.clear();
   resetScheduleIndexThrottleForTesting();
-  resetInboxClearCelebrationForTest();
   remoteSessionStore.clear();
   mocks.invoke.mockImplementation(async (_device: string, channel: string) => {
     if (channel === 'maker:schedule:list') return [];
@@ -723,77 +716,6 @@ it.each(['confirmed', 'missing', 'wrong host', 'hidden', 'unknown', 'timeout', '
   }
 });
 
-describe('inbox clear celebration disposition settling', () => {
-  it('waits for Done RPC before settling success and keeps the touch origin', async () => {
-    const original = { ...task, id: 'inbox-done', status: 'active' } as RemoteSession;
-    const key = inboxCelebrationRowKey(original);
-    remoteSessionStore.upsertDeviceSession('old-shard', 'Computer', original);
-    vi.mocked(withNewSessionCreationRemoval).mockImplementation(async (_id, _host, _status, run) => run());
-    let resolvePatch!: (value: RemoteSession) => void;
-    mocks.invoke.mockImplementation((_host, channel) => {
-      if (channel === 'local-db:sessions:patch-meta') {
-        return new Promise<RemoteSession>((resolve) => { resolvePatch = resolve; });
-      }
-      return Promise.resolve([]);
-    });
-    function InboxProbe() {
-      actions = useSessionListActions({ inboxMode: true });
-      return null;
-    }
-    act(() => root.render(createElement(InboxProbe)));
-    recordInboxOrigin({ x: 310, y: 260 });
-    await act(async () => {
-      actions.sessionSwipeControls.onComplete?.(original);
-    });
-    await vi.waitFor(() => expect(resolvePatch).toBeDefined());
-    expect(takeInboxClear([key])).toEqual({ status: 'waiting' });
-
-    await act(async () => {
-      resolvePatch({ ...original, status: 'archived' });
-    });
-    expect(takeInboxClear([key])).toEqual({ status: 'success', origin: { x: 310, y: 260 }, skipCelebrationHaptic: true });
-  });
-
-  it('invalidates disposition when Done RPC fails and settles null origin after Snooze sheet closes', async () => {
-    const failedTask = { ...task, id: 'inbox-fail', status: 'active' } as RemoteSession;
-    const snoozeTask = { ...task, id: 'inbox-snooze', status: 'active' } as RemoteSession;
-    remoteSessionStore.upsertDeviceSession('old-shard', 'Computer', failedTask);
-    remoteSessionStore.upsertDeviceSession('old-shard', 'Computer', snoozeTask);
-    vi.mocked(withNewSessionCreationRemoval).mockImplementation(async (_id, _host, _status, run) => run());
-    const until = '2026-12-05T09:00:00.000Z';
-    mocks.invoke.mockImplementation(async (_host, channel, args) => {
-      if (channel === 'local-db:sessions:patch-meta') {
-        if (args[0] === 'inbox-fail') throw new Error('WRITE_FAILED');
-        return { ...snoozeTask, snoozedUntil: until };
-      }
-      return [];
-    });
-    function InboxProbe() {
-      actions = useSessionListActions({ inboxMode: true });
-      return null;
-    }
-    act(() => root.render(createElement(InboxProbe)));
-    recordInboxOrigin({ x: 200, y: 200 });
-    await act(async () => {
-      actions.sessionSwipeControls.onComplete?.(failedTask);
-    });
-    expect(takeInboxClear([inboxCelebrationRowKey(failedTask)])).toEqual({ status: 'invalid' });
-
-    // Snooze via sheet settles with null origin so HomeSurface uses the Pending header center.
-    recordInboxOrigin({ x: 99, y: 99 });
-    await act(async () => {
-      actions.sessionSwipeControls.onSnooze?.(snoozeTask);
-    });
-    await act(async () => {
-      actions.confirmSnooze(until);
-    });
-    await act(async () => {
-      actions.handleSnoozeClosed();
-    });
-    expect(takeInboxClear([inboxCelebrationRowKey(snoozeTask)])).toEqual({ status: 'success', origin: null });
-  });
-});
-
 // Unit regression: dual-pane sidebar archive and inbox complete (online archive,
 // pinned/automation mark-read, offline queue) must prepare the advance snapshot
 // up front and commit it only once the action actually applies/succeeds.
@@ -1110,7 +1032,7 @@ describe('swipe action dispatch haptics', () => {
     }
     act(() => root.render(createElement(InboxHapticProbe)));
 
-    // Online archive completion plays 'success' immediately on onRequestWritten and marks clear celebration deduplicated.
+    // Online archive completion plays 'success' immediately on onRequestWritten.
     let resolvePatch!: (value: RemoteSession) => void;
     let triggerPatchWritten!: () => void;
     let resolvePinnedRead!: () => void;
@@ -1150,11 +1072,6 @@ describe('swipe action dispatch haptics', () => {
     expect(mocks.playHaptic.mock.calls).toEqual([['success']]);
     await act(async () => { resolvePatch({ ...onlineTask, status: 'archived' }); });
     expect(mocks.playHaptic).toHaveBeenCalledTimes(1);
-    expect(takeInboxClear([inboxCelebrationRowKey(onlineTask)])).toEqual({
-      status: 'success',
-      origin: null,
-      skipCelebrationHaptic: true,
-    });
 
     // Pinned inbox Done plays 'success' once immediately when attention-clear writes out (never 'read').
     mocks.playHaptic.mockClear();
@@ -1205,15 +1122,12 @@ describe('swipe action dispatch haptics', () => {
       });
       mount();
       await act(async () => { actions.sessionSwipeControls.onComplete?.(activeTask); });
-      const rowKey = inboxCelebrationRowKey(activeTask);
-      expect(takeInboxClear([rowKey])).toEqual({ status: 'waiting' });
 
       vi.advanceTimersByTime(5_000);
       act(() => write());
       vi.advanceTimersByTime(1_000);
       await act(async () => { finish(); });
       expect(mocks.playHaptic).not.toHaveBeenCalled();
-      expect(takeInboxClear([rowKey])).toEqual({ status: 'success', origin: null, skipCelebrationHaptic: true });
     } finally {
       vi.useRealTimers();
     }
