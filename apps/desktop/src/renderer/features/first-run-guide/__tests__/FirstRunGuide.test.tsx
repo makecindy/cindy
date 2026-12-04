@@ -5,10 +5,16 @@
  * Minimal failures: Cindy AI already connected; balance resolves on the finish step. Tier: unit. Standalone Vitest duration: 2.42s (403ms tests).
  */
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import { FirstRunGuide } from '../FirstRunGuide';
-import { closeFirstRunGuide, getFirstRunGuideState, openFirstRunGuide, parkFirstRunGuide, parkFirstRunGuideForConnection, useFirstRunGuideConnectionDialog } from '../firstRunGuideStore';
+import { closeFirstRunGuide, getFirstRunGuideState, notifyFirstRunGuideCompanionImported, openFirstRunGuide, parkFirstRunGuide, parkFirstRunGuideForConnection, useFirstRunGuideConnectionDialog } from '../firstRunGuideStore';
+import {
+  closeSetupMigration,
+  getSetupMigrationState,
+  startSetupMigrationWalkthrough,
+  stopSetupMigrationWalkthrough,
+} from '@/features/setup-migration/setupMigrationStore';
 
 const mock = vi.hoisted(() => ({
   providers: [{ id: 'xd', name: 'Cindy AI', connected: true }, { id: 'openai', name: 'OpenAI', connected: false }],
@@ -27,7 +33,15 @@ vi.mock('@/components/branding/ThemeBrandLockup', () => ({ ThemeBrandLockup: () 
 vi.mock('@/themes/theme-service', () => ({ themeService: { getCurrentTheme: () => 'light', onDidChangeTheme: () => () => {} } }));
 vi.mock('@/features/billing/api', () => ({ billingApi: { getBalance: mock.balance } }));
 
-afterEach(() => { cleanup(); closeFirstRunGuide(); vi.clearAllMocks(); mock.providers = [{ id: 'xd', name: 'Cindy AI', connected: true }, { id: 'openai', name: 'OpenAI', connected: false }]; mock.preset = false; });
+afterEach(() => {
+  cleanup();
+  closeFirstRunGuide();
+  closeSetupMigration();
+  stopSetupMigrationWalkthrough();
+  vi.clearAllMocks();
+  mock.providers = [{ id: 'xd', name: 'Cindy AI', connected: true }, { id: 'openai', name: 'OpenAI', connected: false }];
+  mock.preset = false;
+});
 
 async function showModels() {
   Object.assign(window, { electronAPI: {
@@ -149,4 +163,237 @@ it('ignores an old dialog completion after the guide is closed and reopened', as
     callbacks.complete?.();
   });
   expect(getFirstRunGuideState().parked).toBe(true);
+});
+
+it('does not auto-resume the guide over Settings when Migration Assistant starts the checklist walkthrough (P0-1)', async () => {
+  Object.assign(window, {
+    electronAPI: {
+      localDb: { sessionImport: { scan: async () => ({ candidates: [], sources: [] }) } },
+      companionImport: { sources: async () => [] },
+      setupMigration: { state: async () => ({ lastRun: null }) },
+    },
+  });
+  openFirstRunGuide({
+    manual: false,
+    migration: true,
+    legacyMigrated: false,
+    recommendedSource: {
+      deviceId: 'dev-old',
+      name: 'Mac mini',
+      platform: 'darwin',
+      plugins: 2,
+      skills: 1,
+      providers: 0,
+      mcpServers: 0,
+      sshHosts: 0,
+      settings: 0,
+    },
+  });
+  render(<MemoryRouter><FirstRunGuide /></MemoryRouter>);
+  await act(async () => {});
+  // Clicking the recommended source opens Migration Assistant directly with autoPreview.
+  fireEvent.click(screen.getByRole('button', { name: 'firstRunGuide.migration.startFrom' }));
+  expect(getFirstRunGuideState().parked).toBe(true);
+  expect(getSetupMigrationState()).toMatchObject({ open: true, initialDeviceId: 'dev-old', autoPreview: true });
+
+  // Closing Migration Assistant after starting the checklist walkthrough must NOT re-open the guide.
+  act(() => {
+    startSetupMigrationWalkthrough(['provider-sign-in:anthropic']);
+    closeSetupMigration();
+  });
+  await act(async () => {});
+  expect(getFirstRunGuideState().parked).toBe(true);
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it('re-checks offline desktops in place from the migration step and upgrades to direct migration once online', async () => {
+  const firstRunGuideApi = vi.fn(async () => ({
+    show: true,
+    migration: true,
+    legacyMigrated: false,
+    hasOtherDesktops: true,
+    recommendedSource: {
+      deviceId: 'dev-old',
+      name: 'Mac mini',
+      platform: 'darwin',
+      plugins: 1,
+      skills: 0,
+      providers: 0,
+      mcpServers: 0,
+      sshHosts: 0,
+      settings: 0,
+    },
+    otherDesktops: [{ deviceId: 'dev-old', name: 'Mac mini', platform: 'darwin', online: true, lastSeenAt: null }],
+  }));
+  Object.assign(window, {
+    electronAPI: {
+      localDb: { sessionImport: { scan: async () => ({ candidates: [], sources: [] }) } },
+      companionImport: { sources: async () => [] },
+      setupMigration: { state: async () => ({ lastRun: null }), firstRunGuide: firstRunGuideApi },
+    },
+  });
+  openFirstRunGuide({
+    manual: false,
+    migration: false,
+    legacyMigrated: false,
+    hasOtherDesktops: true,
+    recommendedSource: null,
+    otherDesktops: [
+      { deviceId: 'dev-old', name: 'Mac mini', platform: 'darwin', online: false, lastSeenAt: null, unavailable: 'offline' },
+    ],
+  });
+  render(<MemoryRouter><FirstRunGuide /></MemoryRouter>);
+  await act(async () => {});
+  expect(screen.getByText('firstRunGuide.migration.unavailableBody')).toBeTruthy();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'firstRunGuide.migration.recheck' }));
+  });
+  expect(firstRunGuideApi).toHaveBeenCalledWith({ recheck: true });
+  expect(screen.getByRole('button', { name: 'firstRunGuide.migration.startFrom' })).toBeTruthy();
+});
+
+it('preserves currently displayed desktops when recheck returns show: false on transient Main failure', async () => {
+  const firstRunGuideApi = vi.fn(async () => ({
+    show: false,
+    migration: false,
+    legacyMigrated: false,
+  }));
+  Object.assign(window, {
+    electronAPI: {
+      localDb: { sessionImport: { scan: async () => ({ candidates: [], sources: [] }) } },
+      companionImport: { sources: async () => [] },
+      setupMigration: { state: async () => ({ lastRun: null }), firstRunGuide: firstRunGuideApi },
+    },
+  });
+  openFirstRunGuide({
+    manual: false,
+    migration: false,
+    legacyMigrated: false,
+    hasOtherDesktops: true,
+    recommendedSource: null,
+    otherDesktops: [
+      { deviceId: 'dev-old', name: 'Mac mini', platform: 'darwin', online: false, lastSeenAt: null, unavailable: 'offline' },
+    ],
+  });
+  render(<MemoryRouter><FirstRunGuide /></MemoryRouter>);
+  await act(async () => {});
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'firstRunGuide.migration.recheck' }));
+  });
+  expect(screen.getByText('Mac mini')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'firstRunGuide.migration.recheck' })).toBeTruthy();
+});
+
+function LocationProbe() {
+  const location = useLocation();
+  return <div data-testid="location-probe">{`${location.pathname}${location.search}`}</div>;
+}
+
+it('shows scrollable recent active tasks default unchecked, opens ready imported task on finish, and deep-links companion rows', async () => {
+  mock.balance.mockResolvedValue(null);
+  let progressListener: ((view: unknown) => void) | undefined;
+  let candidatesExhausted = false;
+  const startMock = vi.fn(async (keys: string[]) => ({
+    requestId: 'req-1',
+    status: 'completed' as const,
+    startedAt: Date.now(),
+    finishedAt: Date.now(),
+    items: keys.map((key, idx) => ({
+      key,
+      source: 'claude' as const,
+      title: `Recent task ${idx + 1}`,
+      status: 'ready' as const,
+      step: null,
+      messagesWritten: 4,
+      mode: 'native' as const,
+      harness: 'cc' as const,
+      issue: null,
+      sessionId: `sess-${idx + 1}`,
+    })),
+  }));
+  const candidates = Array.from({ length: 12 }, (_, idx) => ({
+    key: `claude:task-${idx + 1}`,
+    source: 'claude' as const,
+    id: `task-${idx + 1}`,
+    title: `Recent task ${idx + 1}`,
+    cwd: '/workspace/demo',
+    groupKey: '/workspace/demo',
+    groupName: 'demo',
+    groupPath: '/workspace/demo',
+    dialogue: false,
+    updatedAt: Date.now() - idx * 60_000,
+    archived: false,
+    sizeBytes: 2048,
+    missingDir: false,
+    hidden: null,
+    unsupportedVersion: null,
+  }));
+  Object.assign(window, {
+    electronAPI: {
+      localDb: {
+        sessionImport: {
+          scan: async () => ({
+            candidates: candidatesExhausted ? [] : candidates,
+            hiddenCounts: { cindy: 0, temp: 0, internal: 0, imported: 0 },
+            sources: [{ id: 'claude', label: 'Claude Code', count: 12 }],
+            sourceErrors: [],
+            scannedAt: Date.now(),
+          }),
+          start: startMock,
+          status: async () => null,
+          onProgress: (cb: (view: unknown) => void) => {
+            progressListener = cb;
+            return () => { progressListener = undefined; };
+          },
+        },
+      },
+      companionImport: { sources: async () => [{ id: 'openclaw:main', kind: 'openclaw', name: 'Atlas' }] },
+      setupMigration: { state: async () => ({ lastRun: null }) },
+    },
+  });
+
+  openFirstRunGuide({ manual: false, migration: false, legacyMigrated: false });
+  render(<MemoryRouter><FirstRunGuide /><LocationProbe /></MemoryRouter>);
+  await act(async () => {});
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'firstRunGuide.intro.start' })); });
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'firstRunGuide.next' })); });
+
+  // All 12 recent tasks render in the scrollable recent tab and start unchecked.
+  const boxes = screen.getAllByRole('checkbox') as HTMLInputElement[];
+  expect(boxes).toHaveLength(12);
+  expect(boxes.every((box) => !box.checked)).toBe(true);
+
+  // Clicking a specific companion row deep-links straight to its import preview.
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Atlas/ })); });
+  expect(screen.getByTestId('location-probe').textContent).toBe('/bots/roster?import=1&source=openclaw%3Amain');
+  expect(getFirstRunGuideState().parked).toBe(true);
+
+  // Importing a buddy notifies the guide; resuming shows the buddy imported confirmation.
+  await act(async () => {
+    notifyFirstRunGuideCompanionImported('Atlas');
+    fireEvent.click(screen.getByRole('button', { name: 'firstRunGuide.resume.back' }));
+  });
+  expect(screen.getByText('firstRunGuide.import.buddyImported')).toBeTruthy();
+
+  // Check one recent task, start import, and verify Finish step offers direct-open + blank session CTA.
+  fireEvent.click(screen.getAllByRole('checkbox')[0]!);
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'settings.sessionImport.importCount' }));
+  });
+  expect(startMock).toHaveBeenCalledWith(['claude:task-1']);
+  expect(progressListener).toBeTypeOf('function');
+
+  act(() => parkFirstRunGuide());
+  candidatesExhausted = true;
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'firstRunGuide.resume.back' })); });
+  expect(screen.getByText('firstRunGuide.import.readySummary')).toBeTruthy();
+  expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
+
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'firstRunGuide.next' })); });
+  expect(screen.getByRole('button', { name: 'firstRunGuide.finish.newBlank' })).toBeTruthy();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'firstRunGuide.finish.openImported' }));
+  });
+  expect(screen.getByTestId('location-probe').textContent).toBe('/cc-agent/sess-1');
+  expect(getFirstRunGuideState().open).toBe(false);
 });

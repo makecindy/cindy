@@ -145,6 +145,7 @@
   "directConnection": "机之直连",
   "videoRelay": "服务器影之中继",
   "screenshotRelay": "服务器截图中转",
+  "packetLoss": "失包 {{value}}",
   "roundTrip": "延迟 {{ms}} ms",
   "frameTime": "画面之备 {{ms}} ms",
   "rotate": "转屏",

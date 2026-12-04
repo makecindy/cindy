@@ -1,4 +1,23 @@
 import { ghostCardSessionLinkId } from '@cindy/maker-shared/ghost-card-form';
+export {
+  GHOST_HOST_CAPABILITIES_PROTOCOL_VERSION,
+  GHOST_SESSION_TASK_KINDS,
+  buildGhostHostCapabilities,
+  deriveGhostSessionContext,
+  deriveGhostSessionTaskKind,
+  toGhostSessionContextSnapshot,
+  type BuildGhostHostCapabilitiesInput,
+  type GhostHostCapabilitiesResult,
+  type GhostHostCatalogServiceEntry,
+  type GhostHostDeclaredToolService,
+  type GhostHostFeatureFlags,
+  type GhostHostKind,
+  type GhostHostSurfaces,
+  type GhostSessionContextInjected,
+  type GhostSessionContextSnapshotInput,
+  type GhostSessionRawSnapshot,
+  type GhostSessionTaskKind,
+} from '@cindy/plugin-protocol';
 import { getGhostGithubReleaseRepository, declaredGhostHostToolGroups, isGhostCindyModelActionsDeclaration } from '@cindy/plugin-protocol';
 import { isValidGhostNetworkHostPattern as isValidPluginNetworkHostPattern, ghostNetworkTargetMatches } from '@cindy/plugin-protocol';
 export { ghostNetworkTargetMatches } from '@cindy/plugin-protocol';
@@ -989,7 +1008,7 @@ export const GHOST_RUNTIME_DEFAULT_ON_HOOKS: readonly GhostSubscribeHook[] = ['w
 /** network 槽:域名白名单条数上限(声明面越小越好,超了说明设计有问题)。 */
 export const GHOST_NETWORK_MAX_HOSTS = 8;
 /** network 槽:凭证声明条数上限。 */
-export const GHOST_NETWORK_MAX_SECRETS = 4;
+export const GHOST_NETWORK_MAX_SECRETS = 6;
 /** network 槽:多连接(connections)声明条数上限(一段意识通常只对接一种自建服务)。 */
 export const GHOST_NETWORK_MAX_CONNECTION_DECLS = 2;
 /** network 槽:每条连接声明下用户可添加的连接数上限(同时是 maxConnections 缺省值)。 */
@@ -6151,10 +6170,12 @@ function validateGhostManifestInput(
       }
     }
     if (Object.keys(subscribe).length === 0) {
-      return { ok: false, reason: 'subscribe 订阅详单不能是空对象' };
+      if (subRaw.defaultOn === undefined) return { ok: false, reason: 'subscribe 订阅详单不能是空对象' };
+      // The only field was a discarded historical defaultOn: no subscription remains.
+      subscribe = undefined;
     }
     // 只有消息钩子挡在用户发送热路径上、要求常驻；控制节点有独立时限，可按需唤醒。
-    if (subscribe.hooks?.some((hook) => (GHOST_MESSAGE_HOOKS as readonly string[]).includes(hook)) && raw.launch !== 'resident') {
+    if (subscribe?.hooks?.some((hook) => (GHOST_MESSAGE_HOOKS as readonly string[]).includes(hook)) && raw.launch !== 'resident') {
       return {
         ok: false,
         reason:
@@ -7616,6 +7637,11 @@ export type GhostPipeHostRequest =
       kind: 'app-context';
     }
   | {
+      /** Tier 0 零权统一宿主能力协商（Desktop / Node Host 同构）。 */
+      type: 'host-request';
+      kind: 'capabilities';
+    }
+  | {
       type: 'host-request';
       kind: 'cindy-preference';
       /** 只能读取本插件已声明的媒体能力配置。 */
@@ -7947,65 +7973,9 @@ export type GhostPipeNodeResult =
     };
 
 /**
- * session-context 槽注入到 tool-call args.session_context 的形态(主机铸造,
- * snake_case 与 dir_deposit / save_deposit 同风格)。
- *
- * workdir_is_local 是本注入的位置安全核心:只有主机能证明「该会话不是远程工作区
- * (sessions.remoteHostId 为空)」时才为 true;证明不了(远程会话 / 查无会话 /
- * 无 sessionId 语境)一律 false——插件此时**不得**把 workdir 当本机路径交给
- * Node 侧读写(fail closed,见 docs/dev-rules/plugin-security-and-authoring.md §6)。
- * workdir_is_read_only 则由同一份会话 permission / plan 状态铸造;为 true 时
- * 插件不得修改当前 workdir。证明不了会话状态时同样 fail closed 为 true。
+ * session-context 槽注入体与推导纯函数正本已收口至 `@cindy/plugin-protocol`
+ * (`packages/plugin-protocol/src/hostCapabilities.ts`)，并在本文件顶部原样再导出。
  */
-export interface GhostSessionContextInjected {
-  session_id: string | null;
-  workdir: string | null;
-  workdir_is_local: boolean;
-  workdir_is_read_only: boolean;
-  /** 仅当宿主实证该会话当前存在活跃 /goal（active 或 usageLimited）时为 true；旧宿主或无活跃目标时省略。 */
-  goal_active?: boolean;
-}
-
-/**
- * session-context 注入体推导(纯函数;main 侧查会话快照后调用):
- * - 无 sessionId 语境 / 查无会话:回落 ALS workdir,但恒 workdir_is_local=false
- *   且 workdir_is_read_only=true(证明不了就不许当本机路径或修改,fail closed);
- * - 有快照:workdir 取会话真身,只有 remoteHostId 为空且 workdir 非空才算本地。
- */
-export function deriveGhostSessionContext(
-  sessionId: string | null,
-  fallbackWorkdir: string | null,
-  snapshot: {
-    workingDir: string | null;
-    remoteHostId: string | null;
-    workdirIsReadOnly: boolean;
-    goalActive?: boolean;
-  } | null,
-): GhostSessionContextInjected {
-  if (!sessionId) {
-    return {
-      session_id: null,
-      workdir: fallbackWorkdir,
-      workdir_is_local: false,
-      workdir_is_read_only: true,
-    };
-  }
-  if (!snapshot) {
-    return {
-      session_id: sessionId,
-      workdir: fallbackWorkdir,
-      workdir_is_local: false,
-      workdir_is_read_only: true,
-    };
-  }
-  return {
-    session_id: sessionId,
-    workdir: snapshot.workingDir,
-    workdir_is_local: snapshot.remoteHostId === null && snapshot.workingDir !== null,
-    workdir_is_read_only: snapshot.workdirIsReadOnly,
-    ...(snapshot.goalActive === true ? { goal_active: true } : {}),
-  };
-}
 
 /** pick 槽:标题(选择框里的用途说明)长度上限。 */
 export const GHOST_PICK_TITLE_MAX_CHARS = 80;

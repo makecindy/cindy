@@ -125,6 +125,46 @@ describe('desktop task digest route identity', () => {
     });
     expect(suggestRoute).not.toHaveBeenCalled();
   });
+
+  // Unit: remote maker:list-active summary rows carrying activity timestamps populate elapsed_minutes
+  // and idle_minutes on get_task_digest; older peers omitting them still yield null.
+  it('computes elapsed_minutes and idle_minutes from remote active-session summary timestamps', async () => {
+    const { host, deps } = setup('running');
+    const now = 1_800_000_000_000;
+    deps.now = () => now;
+    const sessionId = 'remote-timed-task';
+    const key = `fixture-device::${sessionId}`;
+    const taskRow = { ...row, agentKind: 'acp', model: 'gemini-4-neon', providerId: 'acp-plugin:fixture:agy' };
+    vi.mocked(host.invokeRemote).mockImplementation(async (_device, channel) => ({
+      ok: true,
+      result: channel === 'local-db:sessions:get'
+        ? taskRow
+        : channel === 'maker:list-active'
+          ? {
+              format: 'active-sessions-v2',
+              sessions: [{
+                sessionId,
+                isTurnRunning: true,
+                activityPhase: 'running',
+                activityAttention: false,
+                activityStartedAtMs: now - 42 * 60_000,
+                activityLastActivityAtMs: now - 7 * 60_000,
+              }],
+            }
+          : [],
+    }));
+    const read = createTaskDigestReader(deps);
+    const result = await read({ sessionId: key });
+    expect(result).toMatchObject({
+      ok: true,
+      digest: {
+        session_id: key,
+        phase: 'running',
+        elapsed_minutes: 42,
+        idle_minutes: 7,
+      },
+    });
+  });
 });
 
 describe('desktop task digest error sources', () => {

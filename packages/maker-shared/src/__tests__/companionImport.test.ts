@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { companionImportErrorCode, companionImportReasonKey, COMPANION_IMPORT_CHUNK_LENGTH, compactCompanionImportSelection, remoteCompanionImportApi, areCompanionImportEntriesSelected, toggleCompanionImportEntries, type CompanionImportEntry, type CompanionImportPreview } from '../companionImport.js';
+import { companionImportErrorCode, companionImportReasonKey, companionImportSourceLabel, COMPANION_IMPORT_CHUNK_LENGTH, compactCompanionImportSelection, remoteCompanionImportApi, areCompanionImportEntriesSelected, toggleCompanionImportEntries, type CompanionImportEntry, type CompanionImportPreview } from '../companionImport.js';
 const entries: CompanionImportEntry[] = [
   { id: 'work', name: 'Work', category: 'connections', selected: false, exclusiveWith: ['personal'] },
   { id: 'personal', name: 'Personal', category: 'connections', selected: false, exclusiveWith: ['work'] },
@@ -137,4 +137,17 @@ it('retries a disconnected 100,000-entry sparse selection upload under the same 
   await expect(api.start(selection)).resolves.toEqual(result);
   expect(JSON.parse(text)).toEqual(selection);
   expect(calls).toBeGreaterThan(10);
+});
+
+it('accepts grok-bot remote sources, formats source labels, and maps Grok Bot export error codes', async () => {
+  const api = remoteCompanionImportApi(
+    async () => ({ blocks: [{ primitive: 'companion-import', data: { sources: [{ id: 'gb-1', kind: 'grok-bot', name: 'Scout' }] } }] }),
+    async () => {},
+  );
+  await expect(api.sources()).resolves.toEqual([{ id: 'gb-1', kind: 'grok-bot', name: 'Scout' }]);
+  expect(companionImportSourceLabel('hermes')).toBe('Hermes');
+  expect(companionImportSourceLabel('openclaw')).toBe('OpenClaw');
+  expect(companionImportSourceLabel('grok-bot')).toBe('Grok Bot');
+  expect(companionImportReasonKey(companionImportErrorCode({ code: 'SOURCE_EXPORT_INVALID' }))).toBe('grokBotExportInvalid');
+  expect(companionImportReasonKey(companionImportErrorCode({ code: 'SOURCE_EXPORT_CONTAINS_SECRETS' }))).toBe('grokBotExportSecrets');
 });

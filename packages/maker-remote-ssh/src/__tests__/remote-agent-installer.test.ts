@@ -25,7 +25,9 @@ describe('remote agent installer', () => {
    * layout, then run the real probe + install path through Git Bash with every
    * download stubbed, so an upgrade request cannot reach the network.
    */
-  const runReadinessScenario = async (complete: boolean, version: string) => {
+  const runReadinessScenario = async (
+    complete: boolean, version: string, getProxySetup?: () => Promise<string>,
+  ) => {
     const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-codex-readiness-'));
     try {
       const installDir = path.join(root, '.xdt-server', 'v1');
@@ -40,17 +42,24 @@ describe('remote agent installer', () => {
         chmodSync(target, 0o755);
       }
       writeFileSync(path.join(installDir, '.installed-codex'), '');
+      // #14420: observe an actual download subprocess without network access or
+      // ambient credentials. The original curl function stub only checked readiness.
+      const downloader = path.join(root, 'curl');
+      writeFileSync(downloader, '#!/bin/sh\nprintf "child-proxy=%s\\n" "$https_proxy"\nexit 1\n');
+      chmodSync(downloader, 0o755);
       const outputs: string[] = [];
       const host = {
         exec: async (command: string, opts: { input?: string }) => {
           const args = [...command.matchAll(/'([^']*)'/g)].map((match) => match[1]);
           expect(args).toContain(PINNED_CODEX_RELEASE_VERSION);
+          expect(command).not.toContain('.invalid');
           const result = spawnSync(bash, ['-s', '--', ...args], {
             cwd: root, encoding: 'utf8',
             // Hook timers cannot interrupt spawnSync. Bound each of the two
             // real calls below the existing 60s setup budget, including cold start.
             timeout: 20_000, killSignal: 'SIGKILL', windowsHide: true,
-            input: 'export HOME="$PWD"\ncurl() { return 1; }\nwget() { return 1; }\n' + opts.input,
+            env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
+            input: 'export HOME="$PWD" PATH="$PWD:$PATH" https_proxy=http://ambient.invalid\nwget() { return 1; }\n' + opts.input,
           });
           expect(result.error).toBeUndefined();
           outputs.push(result.stdout);
@@ -58,7 +67,7 @@ describe('remote agent installer', () => {
         },
       } as Pick<RemoteHost, 'exec'> as RemoteHost;
       const probe = await probeRemoteAgent(host, 'codex');
-      const install = await installRemoteAgent(host, 'codex');
+      const install = await installRemoteAgent(host, 'codex', undefined, getProxySetup);
       return { probe, install, outputs };
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -186,21 +195,29 @@ describe('remote agent installer', () => {
   });
 
   it.each([
-    { name: 'legacy standalone', complete: false, version: PINNED_CODEX_RELEASE_VERSION, ready: false },
-    { name: 'old full package', complete: true, version: '0.0.1', ready: false },
-    { name: 'current full package', complete: true, version: PINNED_CODEX_RELEASE_VERSION, ready: true },
-  ])('probe and bootstrap agree on $name readiness', async ({ complete, version, ready }) => {
-    const { probe, install, outputs } = await runReadinessScenario(complete, version);
+    { name: 'legacy standalone', complete: false, version: PINNED_CODEX_RELEASE_VERSION, ready: false, proxy: 'ambient' },
+    { name: 'old full package', complete: true, version: '0.0.1', ready: false, proxy: 'configured' },
+    { name: 'current full package', complete: true, version: PINNED_CODEX_RELEASE_VERSION, ready: true, proxy: 'unavailable' },
+  ])('probe and bootstrap agree on $name readiness', async ({ complete, version, ready, proxy }) => {
+    const getProxySetup = proxy === 'ambient' ? undefined : async () => {
+      if (proxy === 'unavailable') throw new Error('cached install attempted to start the proxy');
+      return 'export https_proxy=http://configured.invalid\n';
+    };
+    const { probe, install, outputs } = await runReadinessScenario(complete, version, getProxySetup);
     expect(probe.installed).toBe(ready);
     expect(install.ready).toBe(ready);
     if (complete && !ready) {
       // A runnable stale release needs an upgrade, not binary-failure diagnostics.
-      expect(outputs[1]).toContain(`version codex-cli ${version} does not match managed pin`);
-      expect(outputs[1]).not.toContain('[verify-fail file]');
-      expect(outputs[1]).not.toContain('[verify-fail head]');
+      expect(outputs.at(-1)).toContain(`version codex-cli ${version} does not match managed pin`);
+      expect(outputs.at(-1)).not.toContain('[verify-fail file]');
+      expect(outputs.at(-1)).not.toContain('[verify-fail head]');
     }
-    if (!ready) expect(outputs[1]).toContain('INSTALL_START codex-package');
-    else expect(outputs[1]).not.toContain('INSTALL_START');
+    if (ready) {
+      expect(outputs.at(-1)).not.toContain('INSTALL_START');
+    } else {
+      expect(outputs.at(-1)).toContain('INSTALL_START codex-package');
+      expect(outputs.at(-1)).toContain(`child-proxy=http://${proxy}.invalid`);
+    }
   });
 
   it('probes pi binary presence + version match', async () => {
