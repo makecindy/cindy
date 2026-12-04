@@ -1471,7 +1471,7 @@ export function createMakerHookSessionRunner(
       let fenceRetired = false;
       // 终止已开始时 hasPendingSoftRetirement 翻 false，但栅栏软关仍可能刚落
       // 进来 —— 已在关停就直接重建（评审 PRRT_kwDOTgdRUs6_1Uq4）。
-      if (session.hasStartedClosing()) {
+      if (session.hasStartedClosing?.()) {
         fenceRetired = true;
       } else if ((session.hasPendingSoftRetirement?.() ?? false) && !session.isTurnRunning()) {
         const retired = await session
