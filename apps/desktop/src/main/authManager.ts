@@ -1,4 +1,5 @@
 import { isDefinitiveRefreshError } from './authRefreshError.js';
+import { clearActiveDesktopOrgSplash, syncDesktopOrgSplashCache } from './orgSplashCache.js';
 import { mapMembershipToAuthUser, type User, type CurrentUser } from '../shared/authUser.js';
 import { HOST_NOT_STARTED, readHostUnavailableReason, type HostUnavailable } from '../shared/hostStartFailure.js';
 import { createIpcError } from '../shared/ipc-errors.js';
@@ -1606,6 +1607,12 @@ async function rememberResourceSession(
     },
     { waitWhileBusyAfterRotation: true },
   );
+  if (!isPassiveSharedUserDataInstance() && options.markActive !== false) {
+    void syncDesktopOrgSplashCache({
+      userDataPath: app.getPath('userData'),
+      membership: pair.membership,
+    });
+  }
 }
 
 type ResourceSessionReplacementResult = 'stored' | 'stale' | 'missing';
@@ -4406,6 +4413,7 @@ function clearAuth(
         'passive shared-userData instance keeps the persisted refresh token (local sign-out only)',
       );
     } else {
+      clearActiveDesktopOrgSplash(app.getPath('userData'));
       removeSafe(AUTH_SESSION_KEY);
       removeSafe(LEGACY_RESOURCE_REFRESH_TOKEN_KEY);
       removeSafe(LEGACY_ACCOUNT_REFRESH_TOKEN_KEY);
@@ -5404,6 +5412,17 @@ export async function reloadCurrentMembershipProfile(): Promise<void> {
   const realm = activeAuthRealm;
   const me = await runProtectedAuthRequest(() => createAuthClient(realm).getMe(token));
   const membership = me.membership;
+  if (
+    authStateEpoch === epochAtStart &&
+    currentUser !== null &&
+    currentUser.id === membership.id &&
+    !isPassiveSharedUserDataInstance()
+  ) {
+    void syncDesktopOrgSplashCache({
+      userDataPath: app.getPath('userData'),
+      membership,
+    });
+  }
   if (
     authStateEpoch !== epochAtStart ||
     currentUser === null ||

@@ -196,7 +196,7 @@ function NavigationGate() {
   const segments = useSegments();
   useEffect(() => { void removeLegacyClipboardInvitationHistory(); }, []);
   const { mode, colors, preferenceReady } = useTheme();
-  const { releaseSplash, splashActive } = useStartupSplash();
+  const { releaseSplash, splashActive, splashStatusBarStyle } = useStartupSplash();
   // 状态栏样式由 react-native-screens 的 screenOptions 统一驱动（iOS 走 VC-based 通道，
   // Android 经 ScreenWindowTraits -> WindowInsetsControllerCompat 在每次切页时同步，
   // 防止远程桌面等全屏页设置 statusBarHidden 后把 didSetStatusBarAppearance 置位并让
@@ -213,6 +213,7 @@ function NavigationGate() {
     showNativeBridge: splashHandoff.showNativeBridge,
     stageTheme,
     inAuthGroup: isLoginStageSegment(segments[0]),
+    customSplashStatusBarStyle: splashStatusBarStyle,
   });
   useAndroidStatusBarSync(statusBarStyle);
   const navigationTheme = useMemo(

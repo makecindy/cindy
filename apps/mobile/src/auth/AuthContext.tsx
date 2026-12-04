@@ -11,7 +11,11 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { AppState, Keyboard, Linking, Platform } from 'react-native';
+import { AppState, Dimensions, Keyboard, Linking, Platform } from 'react-native';
+import {
+  clearActiveMobileOrgSplash,
+  syncMobileOrgSplashCache,
+} from '@/auth/orgSplashCache';
 import {
   AuthApiError,
   CAPTCHA_CHALLENGE_PAGE_PATH,
@@ -897,6 +901,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setMobileAuthOwner(next?.id, activeAuthRealmRef.current);
       userRef.current = next;
       setUser(next);
+      if (!next || next.membershipKind !== 'org') {
+        clearActiveMobileOrgSplash();
+      }
       void serializeUserProfileMutation(() =>
         writeCachedUserProfile(next, profileAccountKey),
       );
@@ -974,6 +981,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           identityResult.value.passportId,
         );
         applyUser(next);
+        const win = Dimensions?.get?.('window');
+        const isTablet = Boolean(win && Math.min(win.width, win.height) >= 600);
+        void syncMobileOrgSplashCache(identityResult.value.membership, { isTablet });
         void patchMobileAccountMetadata({
           realm: activeAuthRealmRef.current,
           passportId: identityResult.value.passportId,
@@ -1222,6 +1232,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
                     passportId || undefined,
                   ),
                 );
+                {
+                  const win = Dimensions?.get?.('window');
+                  const isTablet = Boolean(win && Math.min(win.width, win.height) >= 600);
+                  void syncMobileOrgSplashCache(outcome.membership, { isTablet });
+                }
                 additionalLoginRef.current = false;
                 sessionRecoverySuspendedRef.current = false;
                 setAccountGeneration((value) => value + 1);
@@ -3124,6 +3139,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
                         metadata.passportId,
                       ),
                     );
+                    {
+                      const win = Dimensions?.get?.('window');
+                      const isTablet = Boolean(win && Math.min(win.width, win.height) >= 600);
+                      void syncMobileOrgSplashCache(pair!.membership, { isTablet });
+                    }
                     sessionRecoverySuspendedRef.current = false;
                     updateLoginState(null);
                     setAccountGeneration((value) => value + 1);

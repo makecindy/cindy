@@ -364,6 +364,7 @@ import {
   type RelaunchBusyActivitySources,
 } from './relaunchBusyActivity';
 import { hasPersistedSessionHint } from './authSessionHint';
+import { readActiveDesktopOrgSplashSync } from './orgSplashCache';
 import {
   hasExclusiveSharedLegacyUserDataAccess,
   warmStaleProcessProvenance,
@@ -6147,6 +6148,12 @@ const registerIpcHandlers = () => {
   // 亮色首帧。必须 sendSync——判定发生在首帧之前,异步 IPC 赶不上。
   ipcMain.on('auth:has-persisted-session-hint-sync', (event) => {
     event.returnValue = hasPersistedSessionHint({ userDataPath: app.getPath('userData') });
+  });
+
+  // 企业定制启动图同步缓存读取(见 orgSplashCache.ts):renderer 首帧挂载 LoginBrandStage
+  // 前必须同步得知是否存在已落盘的企业启动图，否则冷启动会出现 Cindy 默认图→企业图闪切。
+  ipcMain.on('auth:get-org-splash-sync', (event) => {
+    event.returnValue = readActiveDesktopOrgSplashSync(app.getPath('userData'));
   });
 
   ipcMain.on('get-app-display-version-info', (event) => {

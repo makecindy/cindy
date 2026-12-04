@@ -15,11 +15,12 @@
  * privilege 保持 stream:false);图片请求不带 Range 头,行为不变。
  */
 
-import { protocol, type CustomScheme } from 'electron';
+import { app, protocol, type CustomScheme } from 'electron';
 
 import * as blobStore from './blobStore.desktop';
 import * as ledger from './ledger';
 import { buildRangedFileResponse, buildRangedMediaResponse } from './rangeResponse';
+import { parseOrgSplashMediaUrl, readOrgSplashMediaFile } from '../orgSplashCache';
 import { createLogger } from '../logger';
 
 const log = createLogger('cindyMediaProtocol');
@@ -42,6 +43,15 @@ export const cindyMediaSchemePrivilege: CustomScheme = {
 export function registerCindyMediaProtocolHandler(): void {
   protocol.handle(SCHEME, async (request) => {
     try {
+      if (parseOrgSplashMediaUrl(request.url)) {
+        const { buffer, mimeType } = await readOrgSplashMediaFile(app.getPath('userData'), request.url);
+        return buildRangedMediaResponse({
+          buffer,
+          mimeType,
+          rangeHeader: request.headers.get('range'),
+          cacheControl: 'public, max-age=31536000, immutable',
+        });
+      }
       if (blobStore.parseClientWallpaperUrl(request.url)?.ext === '.mp4') {
         return await buildRangedFileResponse({
           ...(await blobStore.openClientWallpaperVideo(request.url)),
