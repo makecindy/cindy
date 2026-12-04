@@ -523,7 +523,7 @@ describe("DingTalkIM", () => {
     },
   );
 
-  it.each(["#", "-", ">", "```", "* * *", "2.", "    plain"])(
+  it.each(["#", "-", ">", "```", "* * *", "2.", "    plain", "[ref]: https://target\n[secret][ref]", '[ref]: <../target> "tip"\n[secret][ref]'])(
     "keeps the mid-line %s marker literal after a hard split", async (marker) => {
       const { host } = makeHost();
       const fetcher = outboundImageFetcher();
@@ -1326,7 +1326,14 @@ describe("DingTalkIM", () => {
     ["inline block tag stays inline", 'lead <table>\n`\n![alt](https://example.com/image.png) tail`', false],
     ["escaped image exposes HTTP link", '![alt](https://example.com/[secret](https://target))', false, true],
     ["escaped image exposes relative link", '![alt](https://example.com/[secret](../target))', false, true],
-    ["real enclosing link stays normal", '[![alt](https://example.com/image.png)](https://target)', true],
+    // #14972: destination-only ownership missed links inside escaped alt text.
+    ["escaped image label exposes HTTP link", '![[secret](https://target)](https://image.example/x)', false, true],
+    ["escaped image label exposes relative link", '![first](https://image.example/first) ![[secret](../target)](https://image.example/x)', false, true],
+    ["escaped image label exposes autolink", '![<https://target>](https://image.example/x)', false, true],
+    ["later image label exposes link", '![first](https://image.example/first) ![[secret](https://target)](https://image.example/x)', false, true],
+    ["escaped image label retains emphasis", '![**alt**](https://image.example/x)', true],
+    ["nested escaped image retains plain label", '![![alt](https://image.example/inner)](https://image.example/outer)', true],
+    ["enclosing link target changes after image escape", '[![alt](https://example.com/image.png)](https://target)', false, true],
     ["HTML soft-line comment", "lead <!-- `\nsoft --> ![alt](https://example.com/image.png) tail`", true],
     ["code closed in apparent URL", "`[docs](https://example.com/`) ![alt](https://example.com/image.png) tail`", true],
     ["code opened in label", "[docs `label](https://example.com/) ![alt](https://example.com/image.png) tail`", false],

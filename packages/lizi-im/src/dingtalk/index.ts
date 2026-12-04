@@ -1166,6 +1166,18 @@ function markdownSpanAt<T extends { start: number; end: number }>(spans: readonl
   return span && at < span.end ? span : undefined;
 }
 
+function mergeMarkdownSpans<T extends { start: number; end: number }>(spans: T[]): T[] {
+  spans.sort((left, right) => left.start - right.start);
+  let count = 0;
+  for (const span of spans) {
+    const previous = spans[count - 1];
+    if (previous && span.start < previous.end) previous.end = Math.max(previous.end, span.end);
+    else spans[count++] = span;
+  }
+  spans.length = count;
+  return spans;
+}
+
 function safeMarkdownChunkBoundary(
   boundary: number,
   chunkStart: number,
@@ -1228,10 +1240,13 @@ function safeMarkdownChunkBoundary(
 
     const lineStart = text.lastIndexOf("\n", result - 1) + 1;
     if (result < text.length && lineStart < result && text[result] !== "\n") {
-      const nextLine = text.slice(result, result + OUTBOUND_CHUNK_SIZE).split(/\r?\n/, 1)[0];
+      const sourceTail = text.slice(result, result + OUTBOUND_CHUNK_SIZE);
+      const nextLine = sourceTail.split(/\r?\n/, 1)[0];
       const exposed = nextLine.trimStart();
+      MARKDOWN_REFERENCE_DEFINITION.lastIndex = 0;
+      const definition = exposed.startsWith("[") && MARKDOWN_REFERENCE_DEFINITION.test(sourceTail);
       if (startsMarkdownBlock(exposed) || markdownListPrefix(exposed) || exposed.startsWith(">") ||
-        /^(?: {4}| {0,3}\t)/.test(nextLine)) {
+        definition || /^(?: {4}| {0,3}\t)/.test(nextLine)) {
         let previous = result - 1;
         while (previous > chunkStart && /[ \t]/.test(text[previous])) previous -= 1;
         if (previous >= lineStart) {
@@ -1410,14 +1425,7 @@ function analyzeMarkdown(text: string, blocks = scanMarkdownBlocks(text), extraA
     }
     links.push({ start: markerStart, end: markerStart + prefix.literalMarker.length, opening: "", closing: "" });
   }
-  links.sort((left, right) => left.start - right.start);
-  let atomicCount = 0;
-  for (const span of links) {
-    const previous = links[atomicCount - 1];
-    if (previous && span.start < previous.end) previous.end = Math.max(previous.end, span.end);
-    else links[atomicCount++] = span;
-  }
-  links.length = atomicCount;
+  mergeMarkdownSpans(links);
   return {
     blocks,
     code,
@@ -1467,6 +1475,7 @@ function startsMarkdownBlock(content: string, setext = false): boolean {
 
 // Shared with inline ownership below; recognizing HTML never enables rendering.
 const MARKDOWN_HTML_TOKEN = /<!--(?:-?>|[\s\S]*?-->)|<\/[a-zA-Z][\w:-]*\s*>|<[a-zA-Z][\w-]*(?:\s+[a-zA-Z:_][\w.:-]*(?:\s*=\s*"[^"]*"|\s*=\s*'[^']*'|\s*=\s*[^\s"'=<>`]+)?)*?\s*\/?>|<\?[\s\S]*?\?>|<![a-zA-Z]+\s[\s\S]*?>|<!\[CDATA\[[\s\S]*?\]\]>/y;
+const MARKDOWN_REFERENCE_DEFINITION = / {0,3}\[((?!\s*\])(?:\\[\s\S]|[^[\]\\])+)\]: *(?:\n[ \t]*)?([^<\s][^\s]*|<.*?>)(?:(?: +(?:\n[ \t]*)?| *\n[ \t]*)("(?:\\"?|[^"\\])*"|'[^'\n]*(?:\n[^'\n]+)*\n?'|\([^()]*\)))? *(?:\n+|$)/y;
 
 function scanMarkdownBlocks(text: string, definitions?: MarkdownBlocks["opaque"]): MarkdownBlocks {
   const boundaries = new Set<number>();
@@ -1779,7 +1788,7 @@ function scanMarkdownBlocks(text: string, definitions?: MarkdownBlocks["opaque"]
   // Reuse the renderer's definition grammar over the existing block/container
   // view. Definitions cannot interrupt a paragraph, and their labels, URLs
   // and optional multiline titles do not participate in inline code pairing.
-  const definition = / {0,3}\[((?!\s*\])(?:\\[\s\S]|[^[\]\\])+)\]: *(?:\n[ \t]*)?([^<\s][^\s]*|<.*?>)(?:(?: +(?:\n[ \t]*)?| *\n[ \t]*)("(?:\\"?|[^"\\])*"|'[^'\n]*(?:\n[^'\n]+)*\n?'|\([^()]*\)))? *(?:\n+|$)/y;
+  const definition = MARKDOWN_REFERENCE_DEFINITION;
   const foundDefinitions: MarkdownBlocks["opaque"] = [];
   let previousDefinitionEnd = -1;
   for (let first = 0; first < referenceLines.length;) {
@@ -1815,7 +1824,7 @@ function scanMarkdownInline(text: string, blockContext: MarkdownBlocks): {
   code: Array<{ start: number; end: number; block?: boolean }>;
   links: MarkdownChunkSpan[];
   atoms: MarkdownChunkSpan[];
-  opaque: Array<{ start: number; end: number; image?: boolean }>;
+  opaque: Array<{ start: number; end: number; image?: boolean; imageStart?: number }>;
 } {
   const ranges: Array<{ start: number; end: number; block?: boolean }> = blockContext.code.slice();
   const blockBoundaries = blockContext.boundaries;
@@ -1846,7 +1855,7 @@ function scanMarkdownInline(text: string, blockContext: MarkdownBlocks): {
   const syntax = maskMarkdownCode(text, blocks);
   const linksFound: MarkdownChunkSpan[] = [];
   const atoms: MarkdownChunkSpan[] = blockContext.opaque.map((range) => ({ ...range, opening: "", closing: "" }));
-  const opaque: Array<{ start: number; end: number; image?: boolean }> = blockContext.opaque.slice();
+  const opaque: Array<{ start: number; end: number; image?: boolean; imageStart?: number }> = blockContext.opaque.slice();
   const parentheses: number[] = [];
   const destinationEnds = new Map<number, number>();
   const parens: Array<{ start: number }> = [];
@@ -1988,7 +1997,7 @@ function scanMarkdownInline(text: string, blockContext: MarkdownBlocks): {
     const tail = text.slice(afterDestination).match(linkTail);
     if (!tail || /\r?\n[ \t]*\r?\n/.test(tail[0])) continue;
     const linkEnd = afterDestination + tail[0].length;
-    opaque.push({ start: index + 1, end: linkEnd, image });
+    opaque.push({ start: index + 1, end: linkEnd, image, imageStart: image ? start - 1 : undefined });
     const atom = { start: start - Number(image), end: linkEnd, opening: "", closing: "" };
     atoms.push(atom);
     if (!image && index - start > 1 && index - start <= 513 && end - destinationStart <= 2048 &&
@@ -2033,10 +2042,15 @@ function escapeMarkdownImages(text: string, analysis: ReturnType<typeof analyzeM
   // Reuse the one escaped-text analysis for both chunking and URL preservation.
   // A new formatting span may close outside the old image destination.
   const reparsed = analyzeMarkdown(escaped, undefined, analysis.links.map(remap));
-  const images = opaque.filter((range) => range.image).map(remap);
+  const images = mergeMarkdownSpans(opaque.filter((range) => range.image)
+    .map((range) => remap({ start: range.imageStart!, end: range.end })));
   const spanKey = (span: { start: number; end: number; opening?: string }) =>
     `${span.start}:${span.end}:${span.opening ?? "code"}`;
-  const original = new Set([...analysis.code, ...analysis.formatting, ...analysis.opaque].map((span) => spanKey(remap(span))));
+  // Links in an image label were not live links before the image was escaped.
+  // Keep code/emphasis controls, but do not count image-owned opaque syntax
+  // as an already-visible construct. Merged ranges keep lookup logarithmic.
+  const original = new Set([...analysis.code.map(remap), ...analysis.formatting.map(remap),
+    ...opaque.map(remap).filter((span) => !markdownSpanAt(images, span.start, true))].map(spanKey));
   const literalFallback = [...reparsed.code, ...reparsed.formatting, ...reparsed.opaque].some((span) => {
     const image = images[markdownSpanIndex(images, span.end) - 1];
     return image && image.end > span.start && !original.has(spanKey(span));
