@@ -280,6 +280,33 @@ describe('nextRun', () => {
     expect(nextHalf).toBe(Date.UTC(2026, 2, 9, 6, 30, 0));
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：nextRun 返回 scheduler 写入 nextFireAt 的下一槽位；漏掉的槽位整轮不触发。
+  // - Bug／规则依据：fromWallClock 约定重复壁钟取较晚一次、不存在的壁钟不触发，nextRun 应返回满足该约定的最早槽位。
+  // - 现有覆盖缺口：既有用例只覆盖 from 位于重复段第二遍、整小时 gap 且请求恰为 gap 起点；未覆盖 from 位于第一遍、
+  //   Chatham 的 :45 gap、Troll 的两小时 gap。
+  // - 最小失败输入：见下表，均由 fast-check 在 2026 年全部 IANA 时区的切换点附近找到后手工缩小。
+  // - tier：unit；直接调用公开 nextRun，无外部 I/O。
+  it('DST 切换附近不跳过合法槽位，也不在重复段第一遍提前触发', () => {
+    const cases = [
+      // from 在伦敦回拨的第一遍 01:37 BST：01:00 GMT..01:35 GMT 都还没到，旧实现跳到 01:40 GMT。
+      ['*/5 1 * * *', 'Europe/London', '2026-10-25T00:37:36Z', '2026-10-25T01:00:00Z'],
+      // 第一遍 03:15 CHADT 会在 03:15 CHAST 再出现一次，按约定只在较晚一次触发。
+      ['15,45 3 * * *', 'Pacific/Chatham', '2026-04-04T13:29:16Z', '2026-04-04T14:30:00Z'],
+      // Chatham 02:45 跳到 03:45：03:00 夹到 04:00 再加一小时，旧实现跳过整个 04 点。
+      ['0-10 * * * *', 'Pacific/Chatham', '2026-09-26T13:59:59Z', '2026-09-26T14:15:00Z'],
+      // 同一 gap：03:45..03:59 存在，旧实现把 03:00 夹到 04:00 后改到次日。
+      ['45 3 * * *', 'Pacific/Chatham', '2026-09-26T13:30:00Z', '2026-09-26T14:00:00Z'],
+      // Troll 01:00 跳到 03:00：旧实现把 02:00 夹到 04:00，跳过整个 03 点。
+      ['10 2-3 * * *', 'Antarctica/Troll', '2026-03-28T23:17:23Z', '2026-03-29T01:10:00Z'],
+    ] as const;
+    for (const [expr, tz, from, expected] of cases) {
+      expect(new Date(nextRun(expr, Date.parse(from), tz)).toISOString(), `${expr} ${tz}`).toBe(
+        new Date(expected).toISOString(),
+      );
+    }
+  });
+
   it('every-minute cron never moves backwards across both 2026 NY transition days', () => {
     for (const dayStart of [Date.UTC(2026, 2, 8), Date.UTC(2026, 10, 1)]) {
       let cur = dayStart;
