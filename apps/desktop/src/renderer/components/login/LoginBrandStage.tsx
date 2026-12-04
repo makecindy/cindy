@@ -64,7 +64,7 @@ export function LoginBrandStage() {
   // 暗色画布用白字版字标/SLOGAN(figma 532:585 CINDY_Standard_White / SLOGAN #FBFBFB;
   // 深浅判定同 useBrandLogo:跟随 theme-service 挂的 dark class)。立绘两模式同资产。
   const isDark = useIsDarkMode();
-  const [orgSplash] = useState(() => readInitialDesktopOrgSplash());
+  const orgSplash = handoff.startSignals?.splashExitCompleted ? null : readInitialDesktopOrgSplash();
   const [customSplashError, setCustomSplashError] = useState(false);
   const customSplashSrc =
     orgSplash && !customSplashError && handoff.brandLayout === 'splash'

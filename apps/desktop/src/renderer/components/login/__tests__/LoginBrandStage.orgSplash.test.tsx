@@ -7,6 +7,7 @@ import type { DesktopActiveOrgSplash } from '../../../../shared/orgSplash';
 const handoffState = vi.hoisted(() => ({
   brandStageMounted: true,
   brandLayout: 'splash' as 'splash' | 'login',
+  startSignals: { splashExitCompleted: false },
   brandExiting: false,
   sloganRevealed: false,
   isPlaying: false,
@@ -44,6 +45,7 @@ describe('LoginBrandStage custom enterprise splash', () => {
     resetDesktopOrgSplashCacheForTest();
     handoffState.brandStageMounted = true;
     handoffState.brandLayout = 'splash';
+    handoffState.startSignals.splashExitCompleted = false;
     darkState.isDark = false;
     (window as unknown as { electronAPI?: Record<string, unknown> }).electronAPI = {
       authGetOrgSplashSync: () => null,
@@ -82,6 +84,20 @@ describe('LoginBrandStage custom enterprise splash', () => {
     fireEvent.error(screen.getByTestId('org-splash-artwork'));
     expect(screen.getByTestId('login-brand-canvas')).toBeTruthy();
     expect(screen.queryByTestId('org-splash-artwork')).toBeNull();
+  });
+
+  // Regression for PR #15452: a later account cover reuses splash layout after the first
+  // exit. The brand stage must not reveal the previous owner's cached image (unit).
+  it('does not reuse the first enterprise image on a later startup cover', () => {
+    window.electronAPI = { authGetOrgSplashSync: () => SAMPLE_SPLASH } as typeof window.electronAPI;
+    const first = render(<LoginBrandStage />);
+    expect(screen.getByTestId('org-splash-artwork')).toBeTruthy();
+    handoffState.startSignals.splashExitCompleted = true;
+    first.rerender(<LoginBrandStage />);
+    expect(screen.queryByTestId('org-splash-artwork')).toBeNull();
+    first.unmount();
+    render(<LoginBrandStage />);
+    expect(screen.getByTestId('login-brand-canvas')).toBeTruthy();
   });
 
   it('reverts to default Cindy brand canvas on login layout', () => {

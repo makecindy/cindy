@@ -471,7 +471,7 @@ export function SplashScreen() {
           : null;
   const isEnvFailed = displayPhase === 'splash_failed';
   const showSpinner = !startupMaintenanceActive && dialogKind === null && !isEnvFailed;
-  const orgSplash = readInitialDesktopOrgSplash();
+  const orgSplash = handoff.startSignals?.splashExitCompleted ? null : readInitialDesktopOrgSplash();
   const useCompactOrgSplashPill = Boolean(
     orgSplash
       && !startupMaintenanceActive
@@ -552,7 +552,7 @@ export function SplashScreen() {
           <div
             role="status"
             aria-label={title ?? t('splash.tips.waking')}
-            className="inline-flex items-center gap-2.5 rounded-full border border-[var(--border-default)] bg-[var(--surface-elevated)]/90 px-4 py-2 backdrop-blur-md"
+            className="inline-flex items-center gap-2.5 rounded-full border border-[var(--login-panel-border)] bg-[var(--login-panel-bg)]/90 px-4 py-2 backdrop-blur-md"
           >
             <span
               data-testid="splash-loading-ring"
@@ -563,7 +563,7 @@ export function SplashScreen() {
               }}
             />
             {title !== null && (
-              <span className="text-13 leading-snug text-[var(--text-secondary)]">
+              <span className="text-13 leading-snug text-[var(--login-secondary-text)]">
                 {title}
               </span>
             )}
