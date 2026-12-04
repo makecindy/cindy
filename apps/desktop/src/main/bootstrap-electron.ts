@@ -5423,7 +5423,7 @@ const createWindow = () => {
       remoteDesktopViewerWindows.prewarm();
       // 只在有设备的 ssh 别名可用时才备一扇隐藏终端窗口。
       deviceTerminalWindows.setLocale(currentApplicationMenuLocale ?? getInitialApplicationLocale());
-      void deviceTerminalWindows.prewarm();
+      void deviceTerminalWindows.syncSpare();
       cloudLoginWindowLifecycle.setLocale(currentApplicationMenuLocale ?? getPreferredApplicationLocale());
       // 侧栏「弹出」已改为按页签弹出(sidebar tab window):预热一扇未指派的隐藏
       // 窗口,弹出时直接指派 → 首份内容 → show。整栏子窗口(rsbWindowController)

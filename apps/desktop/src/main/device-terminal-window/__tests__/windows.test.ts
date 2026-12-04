@@ -21,6 +21,8 @@ const fixture = vi.hoisted(() => ({
   canUseDeviceLink: true,
   /** Whether some device has a ready alias for the background spare (off: no spare is prepared). */
   prewarm: true,
+  /** Main-side listeners of "the hosts kept for the person's other devices changed". */
+  hostsChanged: new Set<() => void>(),
 }));
 
 vi.mock('electron', () => ({
@@ -41,6 +43,10 @@ vi.mock('../../device-link/index', () => ({ getSelfDeviceId: () => 'self' }));
 vi.mock('../../ssh-access/ipc.desktop', () => ({
   readyDeviceSshAlias: async (deviceId: string) => fixture.aliases.get(deviceId) ?? null,
   hasReadyDeviceSshAlias: async () => fixture.prewarm && fixture.aliases.size > 0,
+  onSshDeviceHostsChanged: (listener: () => void) => {
+    fixture.hostsChanged.add(listener);
+    return () => fixture.hostsChanged.delete(listener);
+  },
 }));
 vi.mock('../../security/trustedAppRenderer', () => ({
   assertTrustedAppRendererEvent: () => {},
@@ -153,7 +159,10 @@ afterEach(() => {
   fixture.spawns = [];
   fixture.canUseDeviceLink = true;
   fixture.prewarm = true;
+  fixture.hostsChanged.clear();
 });
+
+const hostsChanged = () => fixture.hostsChanged.forEach((listener) => listener());
 
 it('opens only for the app window and only for a device whose ssh alias is ready', async () => {
   setup();
@@ -250,6 +259,25 @@ it('focuses the open window for the same device, keeps one hidden window for reu
   expect(live()).toHaveLength(1);
   expect(live()[0].isVisible()).toBe(false);
   expect(call(DEVICE_TERMINAL.STATE, live()[0]).target).toBeNull();
+});
+
+it('keeps the hidden spare only while some device is reachable over ssh', async () => {
+  setup();
+  const live = () => fixture.windows.filter((w) => !w.isDestroyed());
+  // Access that becomes ready after start prepares the spare.
+  fixture.aliases.set('cloud', 'cindy-singapore');
+  hostsChanged();
+  await vi.waitFor(() => expect(live()).toHaveLength(1));
+  await manager!.open(mainSender, { deviceId: 'cloud', name: 'Cloud' });
+  const win = fixture.windows[0];
+  await call(DEVICE_TERMINAL.START, win, call(DEVICE_TERMINAL.STATE, win).generation, 80, 24);
+  await vi.waitFor(() => expect(live()).toHaveLength(2));
+
+  // No device is reachable any more: the hidden spare is released, the open window keeps its session.
+  fixture.aliases.clear();
+  hostsChanged();
+  await vi.waitFor(() => expect(live()).toEqual([win]));
+  expect(fixture.spawns[0].pty.killed).toBe(false);
 });
 
 it('hides a closed window for reuse when no spare waits', async () => {

@@ -148,9 +148,18 @@ export function broadcastSshAccessChanged(): void {
   }
 }
 
-/** Main → Cindy's own app windows: the hosts kept for the person's other devices changed. */
+const deviceHostsListeners = new Set<() => void>();
+
+/** Main-side subscribers of the same change (the device terminal windows keep their spare by it). */
+export function onSshDeviceHostsChanged(listener: () => void): () => void {
+  deviceHostsListeners.add(listener);
+  return () => deviceHostsListeners.delete(listener);
+}
+
+/** Main → Cindy's own app windows and main-side subscribers: the hosts kept for the person's other devices changed. */
 export function broadcastSshDeviceHostsChanged(): void {
   for (const window of BrowserWindow.getAllWindows()) {
     if (!window.isDestroyed() && isTrustedAppRendererWindow(window)) window.webContents.send(SSH_DEVICE_HOSTS_CHANGED_CHANNEL);
   }
+  for (const listener of deviceHostsListeners) listener();
 }

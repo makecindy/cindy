@@ -5,7 +5,8 @@
  * - Lifecycle: the auxiliary window baseline (resource-usage-window/controller.ts), shaped like the remote desktop
  *   viewer: one window per device plus at most one unbound, hidden spare. Opening the same device again focuses its
  *   window; closing a window ends its SSH session and hides the window for reuse, or releases it when a spare waits. The spare is only kept while some
- *   device has a ready alias, so people who never use SSH do not pay for a hidden renderer.
+ *   device has a ready alias, so people who never use SSH do not pay for a hidden renderer: it is checked again whenever
+ *   the SSH hosts change, prepared once a device becomes reachable and released once none is.
  * - Authority: the main window asks with a device id only. Main reads the alias from the SSH access controller (the
  *   same ready state the device panel uses to show `ssh <alias>`), validates it and spawns OpenSSH with it as the only
  *   argument, without a shell. The terminal window can only start, type into and resize its own session, and every
@@ -35,7 +36,7 @@ import {
   isTrustedCindyRendererWindow,
   isTrustedTopLevelCindyRendererEvent,
 } from '../security/trustedAppRenderer.js';
-import { hasReadyDeviceSshAlias, readyDeviceSshAlias } from '../ssh-access/ipc.desktop.js';
+import { hasReadyDeviceSshAlias, onSshDeviceHostsChanged, readyDeviceSshAlias } from '../ssh-access/ipc.desktop.js';
 import type { PtySpawnFn } from '../terminal/ptyFactory.js';
 import { PtyManager } from '../terminal/ptyManager.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -88,8 +89,10 @@ export class DeviceTerminalWindows {
   private locale: SupportedLocale | null = null;
   /** Shared across windows, so a generation names one binding of one window. */
   private generation = 0;
-  /** Bumped by reset(); an asynchronous prewarm or open that started before it does nothing afterwards. */
+  /** Bumped by reset(); an asynchronous spare check or open that started before it does nothing afterwards. */
   private epoch = 0;
+  /** Spare checks overlap when the SSH hosts change quickly; only the latest one acts. */
+  private spareCheck = 0;
 
   constructor(
     private readonly isOpenSender: (sender: WebContents) => boolean,
@@ -112,13 +115,23 @@ export class DeviceTerminalWindows {
     });
   }
 
-  /** Keeps one hidden, unbound window ready while some device can be reached over SSH. */
-  async prewarm(): Promise<void> {
-    if (!available() || [...this.entries].some((e) => !e.target)) return;
+  /** Keeps one hidden, unbound window ready while some device can be reached over SSH, and none otherwise. */
+  async syncSpare(): Promise<void> {
+    if (!available()) return;
     const epoch = this.epoch;
-    if (!(await hasReadyDeviceSshAlias())) return;
-    if (epoch !== this.epoch || !available() || [...this.entries].some((e) => !e.target)) return;
-    this.create().controller.prewarm();
+    const check = ++this.spareCheck;
+    const reachable = await hasReadyDeviceSshAlias();
+    if (epoch !== this.epoch || check !== this.spareCheck || !available()) return;
+    // An unbound window is always hidden: open() binds before showing, close() hides before unbinding.
+    const spares = [...this.entries].filter((e) => !e.target);
+    if (reachable) {
+      if (spares.length === 0) this.create().controller.prewarm();
+      return;
+    }
+    for (const spare of spares) {
+      this.entries.delete(spare);
+      spare.controller.dispose();
+    }
   }
 
   async open(sender: WebContents, raw: unknown): Promise<void> {
@@ -141,7 +154,7 @@ export class DeviceTerminalWindows {
       this.bind(entry, { ...target, alias });
     }
     entry.controller.open(sender);
-    void this.prewarm();
+    void this.syncSpare();
   }
 
   setLocale(locale: SupportedLocale): void {
@@ -161,6 +174,7 @@ export class DeviceTerminalWindows {
   }
 
   register(): void {
+    onSshDeviceHostsChanged(() => void this.syncSpare());
     ipcMain.handle(DEVICE_TERMINAL.OPEN, (event, target) => {
       assertTrustedAppRendererEvent(event);
       return this.open(event.sender, target);
