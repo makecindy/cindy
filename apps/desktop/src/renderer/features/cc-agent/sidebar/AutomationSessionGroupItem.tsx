@@ -67,6 +67,7 @@ export interface AutomationSessionGroupItemProps {
   inboxMode?: boolean;
   hideInboxActions?: boolean;
   activeSessionId?: string;
+  navigationActiveSessionId?: string | null;
   runningSessionIds: ReadonlySet<string>;
   attachedSessionIds: ReadonlySet<string>;
   notifications: ReadonlySet<string>;
@@ -122,6 +123,7 @@ export const AutomationSessionGroupItem = withSidebarNavigation<AutomationSessio
     inboxMode = false,
     hideInboxActions = false,
     activeSessionId,
+    navigationActiveSessionId = activeSessionId,
     runningSessionIds,
     attachedSessionIds,
     notifications,
@@ -954,6 +956,7 @@ export const AutomationSessionGroupItem = withSidebarNavigation<AutomationSessio
                 inboxMode,
                 hideInboxActions,
                 isActive: session.id === activeSessionId,
+                isNavigationActive: session.id === navigationActiveSessionId,
                 isRunning: runningSessionIds.has(session.id),
                 isAttached: attachedSessionIds.has(session.id),
                 hasAttentionNotification: notifications.has(session.id),

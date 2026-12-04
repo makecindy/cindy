@@ -35,6 +35,54 @@ const UPSTREAM_STATUS_SUFFIX_RE =
 const ANCHORED_UPSTREAM_SAFETY_TEXT_RE =
   /^(?:this request was flagged for (?:possible|potential) (?:cybersecurity|cbrn|biological|biosecurity) risk(?:\b|$)|output blocked by content filtering policy(?:\b|$)|(?:invalid prompt:\s*)?(?:your prompt|this request|the response|the output) (?:was )?(?:rejected as a result of our safety system|blocked by our safety system|flagged as potentially violating our usage polic(?:y|ies)|violates our usage polic(?:y|ies))(?:\b|$)|openai(?:'s)? safety system (?:has )?blocked the output stream\b[^\r\n]*\bsafety_violation\b|\[?(?:content_policy_violation|moderation_blocked|cyber_policy_violation|misalignment_policy_violation)\]?(?:\s*[:—.-]|$)|(?:the )?response was blocked due to (?:safety|prohibited content)(?:\b|$)|FinishReason\.SAFETY(?:\b|$))/i;
 
+export const TLS_CERTIFICATE_ERROR_REASON = 'tls-certificate-error';
+
+/** Node TLS certificate validation codes (https://nodejs.org/api/tls.html).
+ * Exclude protocol/cipher errors and OUT_OF_MEM, which is a resource failure. */
+const CERTIFICATE_CODES = new Set([
+  'CERT_HAS_EXPIRED',
+  'CERT_NOT_YET_VALID',
+  'CERT_REJECTED',
+  'CERT_REVOKED',
+  'CERT_CHAIN_TOO_LONG',
+  'CERT_SIGNATURE_FAILURE',
+  'CRL_HAS_EXPIRED',
+  'CRL_NOT_YET_VALID',
+  'CRL_SIGNATURE_FAILURE',
+  'ERROR_IN_CERT_NOT_AFTER_FIELD',
+  'ERROR_IN_CERT_NOT_BEFORE_FIELD',
+  'ERROR_IN_CRL_LAST_UPDATE_FIELD',
+  'ERROR_IN_CRL_NEXT_UPDATE_FIELD',
+  'HOSTNAME_MISMATCH',
+  'INVALID_CA',
+  'INVALID_PURPOSE',
+  'PATH_LENGTH_EXCEEDED',
+  'UNABLE_TO_DECODE_ISSUER_PUBLIC_KEY',
+  'UNABLE_TO_DECRYPT_CERT_SIGNATURE',
+  'UNABLE_TO_DECRYPT_CRL_SIGNATURE',
+  'UNABLE_TO_GET_CRL',
+  'CERT_UNTRUSTED',
+  'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'ERR_TLS_CERT_ALTNAME_INVALID',
+  'SELF_SIGNED_CERT_IN_CHAIN',
+  'UNABLE_TO_GET_ISSUER_CERT',
+  'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+]);
+
+export function isTlsCertificateErrorCode(code: string): boolean {
+  return CERTIFICATE_CODES.has(code);
+}
+
+const CERTIFICATE_ERROR_MESSAGE = new RegExp(
+  `\\b(?:${[...CERTIFICATE_CODES].join('|')}|unable to get local issuer certificate)\\b`,
+  'i',
+);
+
+export function isTlsCertificateError(message: string, reason?: unknown): boolean {
+  return reason === TLS_CERTIFICATE_ERROR_REASON || CERTIFICATE_ERROR_MESSAGE.test(message);
+}
+
 function unwrapUpstreamErrorBody(sample: string): string {
   const withoutSuffix = sample.trim().replace(UPSTREAM_STATUS_SUFFIX_RE, '').trim();
   return withoutSuffix.replace(UPSTREAM_ERROR_WRAPPER_PREFIX_RE, '').trim();
@@ -291,8 +339,9 @@ const ACCOUNT_USAGE_LIMIT_REACHED_PATTERNS = [
   /\busage[\s_-]?limit[\s_-]?(?:reached|exceeded)\b/i,
   /\bhas\s+reached\s+its\s+usage\s+limit\b/i,
   // Antigravity & plugin engines: "Individual quota reached. ... Resets in 2h13m2s.",
-  // "You have exhausted your quota", "subscription/model/daily/weekly quota reached/exhausted/exceeded".
-  /\b(?:individual|subscription|model|daily|weekly|monthly)\s+quota\s+(?:reached|exhausted|exceeded)\b/i,
+  // "Third-party quota reached. ... Resets in 4h7m52s.",
+  // "You have exhausted your quota", "subscription/model/daily/weekly/third-party quota reached/exhausted/exceeded".
+  /\b(?:individual|third[- ]?party|subscription|model|daily|weekly|monthly)\s+quota\s+(?:reached|exhausted|exceeded)\b/i,
   /\byou\s+have\s+exhausted\s+your\s+quota\b/i,
 ];
 

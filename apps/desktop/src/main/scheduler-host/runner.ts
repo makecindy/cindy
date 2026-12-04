@@ -361,7 +361,7 @@ export interface SchedulerQueueDeps {
     }) => void | Promise<void>;
     onAcceptedRollback?: (reason?: 'cancelled-before-dispatch') => void | Promise<void>;
     onDiscarded?: () => void;
-  }): Promise<{ clientId: string } | { duplicate: true } | { retry: true }>;
+  }): Promise<{ clientId: string; queuedBehindBusy?: boolean } | { duplicate: true } | { retry: true }>;
   removeQueuedPrompt(sessionId: string, clientId: string): void;
   releasePrompt?(sessionId: string, clientId: string): void;
   /**
@@ -1403,16 +1403,42 @@ export class MakerScheduleRunner implements ScheduleRunner {
       }
     }
 
-    // Short-circuit before running preRunHook when a previous passed fire for this exact
-    // schedule is already waiting in the bound session's queue: running the hook again can only
-    // end in deferFire('already-queued') and wastes external API calls (e.g. PR gate polls).
-    if (
-      schedule.source !== 'bot' &&
-      schedule.targetSessionId &&
-      this.canDefer(schedule, ctx) &&
-      this.deps.schedulerQueue?.hasQueuedPrompt(schedule.targetSessionId, schedule.id)
-    ) {
-      return this.deferFire(schedule, schedule.targetSessionId, 'already-queued');
+    // Short-circuit before running preRunHook when the bound session cannot accept this fire
+    // right now: running the hook (e.g. PR gate GraphQL snapshots) only to immediately defer on
+    // already-queued / user-active / session-running wastes external API quota on every retry.
+    if (schedule.source !== 'bot' && schedule.targetSessionId && this.canDefer(schedule, ctx)) {
+      if (this.deps.schedulerQueue?.hasQueuedPrompt(schedule.targetSessionId, schedule.id)) {
+        return this.deferFire(schedule, schedule.targetSessionId, 'already-queued');
+      }
+      if (confirmedBoundSessionId && schedule.preRunHook?.command?.trim()) {
+        const lastUserActionAt = Math.max(
+          boundTarget?.userSendAt ?? 0,
+          this.deps.schedulerQueue?.getLastUserActionAt?.(confirmedBoundSessionId) ?? 0,
+        );
+        const recentlyUserDriven =
+          lastUserActionAt > 0 && Date.now() - lastUserActionAt < ACTIVE_YIELD_WINDOW_MS;
+        if (recentlyUserDriven && this.runtime.isSessionInTurn(confirmedBoundSessionId)) {
+          return this.deferFire(schedule, confirmedBoundSessionId, 'user-active');
+        }
+        const targetInTurn =
+          this.runtime.isSessionInTurn(confirmedBoundSessionId) ||
+          this.deps.maker.getSession(confirmedBoundSessionId)?.isTurnRunning?.() === true;
+        if (targetInTurn) {
+          return this.deferFire(schedule, confirmedBoundSessionId, 'session-running');
+        }
+        const hasExplicitSelection = Boolean(schedule.modelAgentKind && schedule.model?.trim());
+        const isPrStatusWatch = ctx.trigger?.source === 'pr-status';
+        if ((hasExplicitSelection || isPrStatusWatch) && this.deps.schedulerQueue) {
+          const restorePending = await this.restoreBoundQueue(schedule, ctx, confirmedBoundSessionId);
+          if (restorePending) return restorePending;
+          if (this.deps.schedulerQueue.hasQueuedPrompt(confirmedBoundSessionId, schedule.id)) {
+            return this.deferFire(schedule, confirmedBoundSessionId, 'already-queued');
+          }
+          if (this.deps.schedulerQueue.isSessionBusy(confirmedBoundSessionId)) {
+            return this.deferFire(schedule, confirmedBoundSessionId, 'session-running');
+          }
+        }
+      }
     }
 
     // 1.5 前置检查脚本(Pre-run Hook):放在 worktree 创建 / session 创建
@@ -2828,6 +2854,9 @@ export class MakerScheduleRunner implements ScheduleRunner {
         {
           sessionAlreadyBound: true,
           enqueuePrompt,
+          // A freshly created session owns a live process and can never be behind a prior turn.
+          // Bound targets rely on `enqueueResult.queuedBehindBusy` (captured after queue restore).
+          holdSlotUntilDispatch: !isHeartbeat,
           onAccepted: !isHeartbeat
             ? () => {
                 try {
@@ -3494,7 +3523,13 @@ export class MakerScheduleRunner implements ScheduleRunner {
       resolvedSelection?: ScheduledModelSelection;
       providerId: string | null;
     },
-    options?: { sessionAlreadyBound?: boolean; onAccepted?: () => void; enqueuePrompt?: SchedulerQueueDeps['enqueuePrompt'] },
+    options?: {
+      sessionAlreadyBound?: boolean;
+      onAccepted?: () => void;
+      enqueuePrompt?: SchedulerQueueDeps['enqueuePrompt'];
+      /** Keep the execution slot until dispatch (freshly created sessions are never behind a prior turn). */
+      holdSlotUntilDispatch?: boolean;
+    },
   ): Promise<FireResult> {
     const headlessTurn = {
       closed: false,
@@ -3547,7 +3582,13 @@ export class MakerScheduleRunner implements ScheduleRunner {
       providerId: string | null;
     },
     markHeadlessTurnDispatched: () => void,
-    options?: { sessionAlreadyBound?: boolean; onAccepted?: () => void; enqueuePrompt?: SchedulerQueueDeps['enqueuePrompt'] },
+    options?: {
+      sessionAlreadyBound?: boolean;
+      onAccepted?: () => void;
+      enqueuePrompt?: SchedulerQueueDeps['enqueuePrompt'];
+      /** Keep the execution slot until dispatch (freshly created sessions are never behind a prior turn). */
+      holdSlotUntilDispatch?: boolean;
+    },
   ): Promise<FireResult> {
     const sq = this.deps.schedulerQueue;
     if (!sq) throw new Error('fireHeartbeatViaQueue requires schedulerQueue dep');
@@ -3979,25 +4020,33 @@ export class MakerScheduleRunner implements ScheduleRunner {
     const stopWaitingForRecovery = sq.onAutoResumeFailed?.(sessionId, ctx.runId, (error) => {
       if (!dispatched) failDispatch(new Error(formatAutoResumeFailure(error || pendingRecoveryFailure)));
     });
-    this.deps.logger.info?.('[runner] heartbeat prompt queued behind busy session', {
-      scheduleId: schedule.id,
-      runId: ctx.runId,
-      sessionId,
-      clientId,
-    });
+    const releaseSlotWhileQueued = options?.holdSlotUntilDispatch
+      ? false
+      : (enqueueResult.queuedBehindBusy ?? sq.isSessionBusy(sessionId));
+    this.deps.logger.info?.(
+      releaseSlotWhileQueued
+        ? '[runner] heartbeat prompt queued behind busy session'
+        : '[runner] scheduled prompt queued for immediate dispatch',
+      {
+        scheduleId: schedule.id,
+        runId: ctx.runId,
+        sessionId,
+        clientId,
+      },
+    );
 
     // 从这里到 dispatchGate 结束是**纯等待**:没有 agent 子进程、没有 MCP 注册、
     // 不烧 token。告知引擎把本 run 从并发闸门里摘出去,否则一个长时间忙碌(或卡住)
     // 的会话会通过它的排队者占满全局槽位,拖死所有其它任务(2026-07-29 实事故)。
     //
-    // **只在还没被派发时进入纯等待**(review #944 第四轮):目标会话若在上面那些
-    // metadata / 崩溃恢复 await 期间恰好空闲下来,coordinator 可以在 enqueuePrompt
-    // resolve **之前**就 drain 掉该项并调用 onAccepted(既有注释明确允许这个顺序)。
-    // 那时 onAccepted 里的 endQueueWait(true) 因 inQueueWait 还是 false 而 no-op,
-    // 若这里再无条件切进 'queued',这条**已经在执行**的 run 就永久停在 queued ——
-    // 不再计入 maxConcurrentRuns(后续 tick 会超发,正是本 PR 要防的)、也被排除在
-    // 卡死守卫之外。
-    if (!dispatched) startQueueWait();
+    // **只在还没被派发且确实排队在忙碌会话之后时进入纯等待**:
+    // - 目标会话若在上面那些 await 期间恰好空闲,coordinator 可以在 enqueuePrompt
+    //   resolve **之前**就 drain 掉该项并调用 onAccepted(review #944 第四轮);
+    // - 刚创建好的独立新会话或空闲会话(releaseSlotWhileQueued=false)已经拉起进程并
+    //   进入立即派发,只是 coordinator 异步 drain 尚未回调 onAccepted:此时绝不能
+    //   让出执行槽,否则并发打满时几十毫秒内就会被别的等待任务抢走槽位,导致本轮
+    //   发前取消顺延并留下 0 消息空会话。
+    if (!dispatched && releaseSlotWhileQueued) startQueueWait();
     let queuedAt = Date.now();
 
     // pause/delete abort:等待期撤掉队列项并**直接**解锁派发等待 —— 不依赖

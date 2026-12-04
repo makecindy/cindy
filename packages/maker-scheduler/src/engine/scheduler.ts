@@ -832,6 +832,14 @@ export class Scheduler extends EventEmitter {
   private readonly scheduleMutationTails = new Map<string, Promise<void>>();
   private tickHandle: ReturnType<typeof setInterval> | null = null;
   private started = false;
+  /**
+   * stop() 已开始、尚未再次 start()。与 `started` 分开:实例构造后、start() 完成前
+   * runNow 照常可用(被动实例、启动期手动触发),只有 stop() 之后才拒收新的触发。
+   * 退出时 stop() 在同步阶段先于 Maker 拒绝建会话执行;不设这道栅栏,stop 之后
+   * 才到的自动触发(PR 状态监听、Webhook)会登记新 run、跑完检查脚本再撞上
+   * 「Maker is shutting down」,被记成执行失败并弹出运行受阻告警。
+   */
+  private stopRequested = false;
   // In-flight run 心跳定时器:inflight registry 非空时运行(fireOne / runNow /
   // passive 实例的手动触发都靠它续租),清空时停,见 startHeartbeatLoopIfNeeded。
   private heartbeatHandle: ReturnType<typeof setInterval> | null = null;
@@ -1077,6 +1085,7 @@ export class Scheduler extends EventEmitter {
 
   async start(): Promise<void> {
     if (this.started) return;
+    this.stopRequested = false;
     // 隔离名单只描述本次运行周期里看到的存量坏记录。stop() 后再 start()
     // 必须从持久化事实重新判定，不能把已删除或已修正任务的 id 带进新周期。
     this.invalidScheduleIds.clear();
@@ -1182,6 +1191,7 @@ export class Scheduler extends EventEmitter {
   }
 
   async stop(options?: { interrupted?: boolean }): Promise<void> {
+    this.stopRequested = true;
     if (this.tickHandle) {
       clearInterval(this.tickHandle);
       this.tickHandle = null;
@@ -2616,6 +2626,13 @@ export class Scheduler extends EventEmitter {
     const automaticRunNow = Boolean(
       options?.webhook || (options?.deferToCaller && options?.trigger?.source === 'pr-status'),
     );
+    // stop() 之后不再接新 run:自动触发交回调用方自己的队列(无副作用、可重试,
+    // 下次启动由 PR 监听 / Webhook 队列重新对账);手动触发直接报错,与
+    // runNowInner 里「登记期间被 stop」的守卫同一语义。
+    if (this.stopRequested) {
+      if (automaticRunNow) return { runId, deferred: true };
+      throw new Error(`scheduler stopped; refusing runNow (scheduleId=${id})`);
+    }
     if (automaticRunNow && (this.inflightByschedule.has(id)
       || this.countSlotsInUse() >= this.maxConcurrentRuns)) return { runId, deferred: true };
     this.beginInflightAttempt({
@@ -3235,6 +3252,17 @@ export class Scheduler extends EventEmitter {
     } else if ((patch as { agentDeviceId?: string | null }).agentDeviceId === null) {
       updates.agentDeviceId = undefined;
     }
+    // A fresh ACP task needs an explicit startup route. Binding it to an existing
+    // task without selecting a model should follow that task's current route.
+    const routeFields = ['modelAgentKind', 'model', 'providerId', 'effort', 'fastMode',
+      'modelAgentDeviceId', 'agentDeviceId', 'modelGroup'] as const;
+    if (existing.modelAgentKind === 'acp' && !existing.targetSessionId && !existing.persistentSession
+      && patch.targetSessionId && !patch.persistentSession
+      && !routeFields.some(key => Object.prototype.hasOwnProperty.call(patch, key))
+      && (patch.agentKind === undefined || patch.agentKind === existing.agentKind)) {
+      for (const key of routeFields) updates[key] = undefined;
+      updates.fastMode = false;
+    }
     const candidate: Schedule = { ...existing, ...updates };
     validateScheduleExecutionShape(
       candidate,
@@ -3612,6 +3640,11 @@ export class Scheduler extends EventEmitter {
     return this.passive;
   }
 
+  /** stop() has begun (app quit / account switch); no new run may start on this instance. */
+  isStopping(): boolean {
+    return this.stopRequested;
+  }
+
   /** A run started now would get a slot under maxConcurrentRuns (run-now itself never waits for one). */
   hasFreeSlot(): boolean {
     return this.countSlotsInUse() < this.maxConcurrentRuns;
@@ -3687,13 +3720,14 @@ export class Scheduler extends EventEmitter {
     if (!this.inflightControllers.has(runId)) return false;
     const scheduleId = this.findInflightScheduleId(runId);
     if (!scheduleId) return false;
+    const wasCindySilenced = this.isRunCindyCompletionSilenced(runId);
     this.silencedRuns.delete(runId);
     if ((options?.reason ?? 'agent-report') === 'agent-report') {
       this.explicitlyReportedRuns.add(runId);
     }
-    const sessionId = this.runIdToSessionId.get(runId) ?? this.runIdToBoundSessionId.get(runId);
-    if (sessionId && !this.isRunCindyCompletionSilenced(runId)) {
-      this.emitEvent({ type: 'notified', scheduleId, runId, sessionId });
+    if (wasCindySilenced && !this.isRunCindyCompletionSilenced(runId)) {
+      const sessionId = this.runIdToSessionId.get(runId) ?? this.runIdToBoundSessionId.get(runId);
+      if (sessionId) this.emitEvent({ type: 'notified', scheduleId, runId, sessionId });
     }
     return true;
   }

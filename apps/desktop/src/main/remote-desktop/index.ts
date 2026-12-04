@@ -72,7 +72,11 @@ import {
 } from './waylandCapture';
 import { encodeDesktopFrame, encodeNativeRelayFrame } from './frame';
 import { transferDesktopClipboard, transferDesktopClipboardContent } from './clipboard';
-import { NativeDesktopCapture, x11CaptureDisplay } from './nativeCapture';
+import {
+  NativeDesktopCapture,
+  clearX11CaptureDisplayCache,
+  resolveX11CaptureDisplay,
+} from './nativeCapture';
 import { HyprlandCapture, supportsHyprlandCapture } from './hyprlandCapture';
 import { readLinuxDesktopInputSupport, isX11Desktop, x11PhysicalBounds } from './linuxInput';
 import { LinuxDesktopAudio, probeRawOutputArgs, supportsLinuxAudio } from './linuxAudio';
@@ -137,6 +141,7 @@ import {
 } from './windowsHost';
 import {
   DesktopInputHost,
+  clearSavedX11DisplayMode,
   readDesktopDisplayModes,
   isEditableDesktopPoint,
   setDesktopDisplayMode,
@@ -241,7 +246,9 @@ async function ensurePortalCapture(lease: string): Promise<void> {
 const captureWindow = new DesktopCaptureWindow(() =>
   remoteDesktop.stop(undefined, undefined, 'capture-exited'),
 );
-const nativeCapture = new NativeDesktopCapture();
+// Demand encoding: the helper encodes only frames the capture surface pulls,
+// never every screen update, and names an unchanged picture instead of resending it.
+const nativeCapture = new NativeDesktopCapture({ encodeOnRequest: true });
 const hyprlandCapture = new HyprlandCapture();
 const linuxAudio = new LinuxDesktopAudio();
 const linuxMute = new LinuxDesktopMute();
@@ -252,7 +259,7 @@ const nativeWayland = () => wayland() && supportsHyprlandCapture();
 const x11CursorCapture = async (displayId?: string) =>
   isX11Desktop() &&
   (await readLinuxX11CaptureSupport()) &&
-  (displayId === undefined || x11CaptureDisplay(displayId) !== null);
+  (displayId === undefined || (await resolveX11CaptureDisplay(displayId)) !== null);
 /** GNOME Shell's own screen-cast/remote-desktop APIs replace the portal picker
  * once their probe succeeds (gnomeDesktop.ts). */
 const gnomeWayland = () => wayland() && !nativeWayland() && gnomeDesktopReady();
@@ -381,6 +388,7 @@ export interface RemoteDesktopControllerDirectory {
   name(peer: string): string | undefined;
   revoke(peer: string): Promise<void>;
   notifyRemoteDesktopEnabled?(enabled: boolean): void;
+  notifyRemoteDesktopSessionChanged?(state: { peer: string; controlling: boolean } | null): void;
 }
 let controllerDirectory: RemoteDesktopControllerDirectory | null = null;
 // The privacy masks replace the overlay for as long as they are requested.
@@ -390,6 +398,9 @@ function syncControlledOverlay(): void {
   const displayId = remoteDesktop.displayId;
   // A new lease decides again in its own offer.
   if (!state) x11LocalCapture = false;
+  controllerDirectory?.notifyRemoteDesktopSessionChanged?.(
+    state && !liveSession ? { peer: state.peer, controlling: state.controlling } : null,
+  );
   // A phone using a plugin screen controls nothing on this desktop.
   controlledOverlay.update(
     (supportsNativePrivacyScreen() || x11LocalCapture) &&
@@ -427,6 +438,9 @@ function linuxAudioPowerMonitorUnlocked(): boolean {
   }
 }
 const LINUX_AUDIO_LOCK_INTERVAL_MS = 250;
+// After unlock, give macOS this long to finish switching login state before a
+// new capture helper queries ScreenCaptureKit; failures then back off further.
+const UNLOCK_CAPTURE_SETTLE_MS = 750;
 let linuxAudioLock: ReturnType<typeof watchLogindAudioLock> | null = null;
 
 /** Electron does not emit Linux lock/unlock events on all desktops. Poll only
@@ -569,6 +583,19 @@ function pauseVideo(): boolean {
 async function resumeVideo(display: RemoteDesktopDisplay): Promise<boolean> {
   if (!videoPaused || !videoLease || !host || host.isDestroyed()) return false;
   const lease = videoLease;
+  const generation = offerGeneration;
+  if (isX11Desktop()) {
+    const supported = await x11CursorCapture(display.id);
+    if (
+      !supported ||
+      !videoPaused ||
+      videoLease !== lease ||
+      generation !== offerGeneration ||
+      !host ||
+      host.isDestroyed()
+    )
+      return false;
+  }
   nativeDisplay = display.id;
   // Helpers bind their capture geometry at start; the next frame restarts them.
   nativeCapture.stop();
@@ -609,6 +636,7 @@ function stopVideo(): void {
   nativeAudioActive = false;
   nativeSettings = undefined;
   nativeCapture.stop();
+  clearX11CaptureDisplayCache();
   nativeCapture.setWindow(null);
   hyprlandCapture.stop();
   linuxAudioLock?.stop();
@@ -1206,20 +1234,38 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
     // Viewers read capabilities before offering audio: settle the pw-record
     // flag here, asynchronously, so starting capture never blocks.
     if (enabled && usesLinuxNativeAudio()) await probeRawOutputArgs();
+    const x11Cursor = enabled && (await x11CursorCapture());
     const x11Modes =
       enabled &&
       isX11Desktop() &&
-      (await linuxX11Modes
-        .available(
-          screen.getAllDisplays().flatMap((display, _index, displays) => {
+      (await (async () => {
+        const displays = screen.getAllDisplays();
+        const mixed =
+          displays.length > 1 &&
+          displays.some((display) => display.scaleFactor !== displays[0]?.scaleFactor);
+        const randr = mixed ? await linuxX11Modes.readOutputs().catch(() => null) : undefined;
+        const space = randr ? ('absolute' as const) : ('normalized' as const);
+        const primaryId = screen.getPrimaryDisplay?.()?.id;
+        return linuxX11Modes.available(
+          displays.flatMap((display) => {
             try {
-              return [x11PhysicalBounds(displays, String(display.id))];
+              return [
+                {
+                  bounds: x11PhysicalBounds(
+                    displays,
+                    String(display.id),
+                    randr ?? undefined,
+                    primaryId,
+                  ),
+                  space,
+                },
+              ];
             } catch {
               return [];
             }
           }),
-        )
-        .catch(() => false));
+        );
+      })().catch(() => false));
     return {
       version: 1,
       windowActions: Boolean(linuxDisplays),
@@ -1230,7 +1276,7 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
         (process.platform === 'win32' && windowsAvailable) ||
         Boolean(enabled && nativeWayland() && (await readLinuxCursorSupport())) ||
         Boolean(enabled && gnomeWayland()) ||
-        Boolean(enabled && (await x11CursorCapture())),
+        Boolean(x11Cursor),
       lockOnExit:
         process.platform === 'darwin' ||
         (process.platform === 'win32' && WINDOWS_PRIVACY_SCREEN_ENABLED) ||
@@ -1259,7 +1305,7 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
       liveDisplaySwitch:
         process.platform === 'darwin' ||
         (process.platform === 'win32' && windowsAvailable) ||
-        Boolean(enabled && (nativeWayland() || gnomeWayland())),
+        Boolean(enabled && (nativeWayland() || gnomeWayland() || x11Cursor)),
       displayModes:
         process.platform === 'darwin' ||
         Boolean(linuxDisplays?.length) ||
@@ -1448,7 +1494,9 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
         ? monitors.length === 1
         : monitors.some((m) => linuxDisplay(m).id === displayId);
     }
-    return screen.getAllDisplays().some((display) => String(display.id) === displayId);
+    const present = screen.getAllDisplays().some((display) => String(display.id) === displayId);
+    if (!present) clearSavedX11DisplayMode(displayId);
+    return present;
   },
   resolution: async (displayId, modeId, beforeChange, expected) => {
     await setDesktopDisplayMode(displayId, modeId, beforeChange, false, Boolean(expected));
@@ -1633,12 +1681,14 @@ export function registerRemoteDesktopIpc(
       });
   };
   screen.on('display-removed', (_event, display) => {
+    clearX11CaptureDisplayCache();
     linuxLayoutChanged();
     if (remoteDesktop.changingDisplay) return;
     if (String(display.id) === remoteDesktop.displayId)
       remoteDesktop.stop(undefined, undefined, 'display-changed');
   });
   screen.on('display-added', () => {
+    clearX11CaptureDisplayCache();
     linuxLayoutChanged();
     // A new screen invalidates mask coverage, not the selected capture geometry.
     // Include masks still being prepared, before the controller reports enabled.
@@ -1650,8 +1700,10 @@ export function registerRemoteDesktopIpc(
       metrics.some(
         (metric) => metric === 'bounds' || metric === 'scaleFactor' || metric === 'rotation',
       )
-    )
+    ) {
+      clearX11CaptureDisplayCache();
       linuxLayoutChanged();
+    }
     if (remoteDesktop.changingDisplay) return;
     // Managed resolution changes can deliver scaleFactor after preparation
     // finishes. Matching logical geometry keeps input coordinates valid;
@@ -1677,6 +1729,11 @@ export function registerRemoteDesktopIpc(
   const sessionChanged = (unlock = false) => {
     const transition = ++sessionTransition;
     nativeCapture.stop(); // do not retain pixels from the previous OS session state
+    clearX11CaptureDisplayCache();
+    // ScreenCaptureKit rejects content queries while macOS is still switching
+    // login state; restarting capture in that window fails the helper (code 5).
+    if (unlock && process.platform === 'darwin')
+      nativeCapture.deferRestart(UNLOCK_CAPTURE_SETTLE_MS);
     hyprlandCapture.stop();
     linuxAudioLock?.invalidate();
     linuxAudio.stop(); // Clear buffered PCM as well as pixels across lock transitions.
@@ -1736,7 +1793,7 @@ export function registerRemoteDesktopIpc(
     sessionChanged(true);
     void linuxWindows.unlock().catch(() => {});
   });
-  ipcMain.handle(DESKTOP_LOCAL.NATIVE_FRAME, async (event, lease: unknown) => {
+  ipcMain.handle(DESKTOP_LOCAL.NATIVE_FRAME, async (event, lease: unknown, keyframe: unknown) => {
     captureWindow.assertSender(event);
     if (
       event.sender !== host ||
@@ -1752,7 +1809,9 @@ export function registerRemoteDesktopIpc(
     const jpeg = await (
       nativeWayland()
         ? hyprlandCapture.frame(nativeDisplay, nativeOverlay, nativeSettings)
-        : nativeCapture.frame(nativeDisplay, nativeOverlay, nativeSettings)
+        : typeof keyframe === 'boolean'
+          ? nativeCapture.frame(nativeDisplay, nativeOverlay, nativeSettings, { unchanged: true, keyframe })
+          : nativeCapture.frame(nativeDisplay, nativeOverlay, nativeSettings)
     ).catch(() => null);
     if (generation !== offerGeneration || !remoteDesktop.hasLease(lease)) return null;
     return jpeg;

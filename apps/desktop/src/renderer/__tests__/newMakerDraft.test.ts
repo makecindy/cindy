@@ -17,6 +17,7 @@
  * 独立模块实例(secondWindow),两者只共享 localStorage。
  */
 
+import { sharedTaskHostPeer } from '@cindy/device-link';
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import { pluginEngineSessionCreateFields, remotePluginEngineChoices, resolveActivePluginEngine } from '@/lib/pluginEngineSelection';
 import type { PluginEngineView } from '../../shared/pluginEngines';
@@ -800,9 +801,94 @@ describe('newMakerDraft store', () => {
     store.patchCollab(collab);
     const restored = await reloadModule();
     expect(restored.getDraft().collab).toMatchObject(collab);
+    expect(restored.getDraft().collab.workerConfig?.agentDeviceId).toBeNull();
     restored.patchDraft({ remoteHostId: 'ssh-1', workingDir: '/project' });
     expect(restored.getDraft().collab.enabled).toBe(false);
     expect(restored.getDraft().collab.workerConfig).toBeUndefined();
+  });
+
+  // 远控草稿保留同机 ACP Worker（含跨机 agentDeviceId），换机/SSH/共享访客重置；重启后本机 ACP 保留显式本机位置、远端 ACP 清空。
+  it('keeps Device Link ACP collab on the same host and preserves explicit local ACP location on reload', async () => {
+    const store = await loadModule();
+    store.patchDraft({ deviceLinkDeviceId: 'dev-a', deviceLinkDeviceName: 'Studio Mac', workingDir: '/host-a/proj' });
+    store.patchCollab({
+      enabled: true, worker: 'acp',
+      workerConfig: { role: 'advisor', providerId: 'acp-plugin:agy:agy', model: 'gemini-4-neon', agentDeviceId: 'model-pc' },
+    });
+    expect(store.getDraft().collab).toMatchObject({
+      enabled: true, worker: 'acp',
+      workerConfig: { role: 'advisor', providerId: 'acp-plugin:agy:agy', model: 'gemini-4-neon', agentDeviceId: 'model-pc' },
+    });
+    store.patchDraft({ deviceLinkDeviceId: 'dev-a', deviceLinkDeviceName: 'Studio Mac', workingDir: '/host-a/other' });
+    expect(store.getDraft().collab.enabled).toBe(true);
+    expect(store.getDraft().collab.worker).toBe('acp');
+    // 显式带 agentDeviceId 的 ACP 草稿不受 Lead 换位置影响；省略 agentDeviceId 的旧宿主 ACP 在 Lead 切到他机/分享后须重置。
+    store.patchDraft({ agentDeviceId: 'other-pc', agentDeviceName: 'Other PC' });
+    expect(store.getDraft().collab.enabled).toBe(true);
+    expect(store.getDraft().collab.workerConfig?.agentDeviceId).toBe('model-pc');
+    store.patchDraft({ agentDeviceId: null, agentDeviceName: null });
+    store.patchCollab({
+      enabled: true, worker: 'acp',
+      workerConfig: { role: 'advisor', providerId: 'acp-plugin:dsh:dsh', model: 'dsh-pro' },
+    });
+    expect(store.getDraft().collab.enabled).toBe(true);
+    store.patchDraft({ agentDeviceId: 'other-pc', agentDeviceName: 'Other PC' });
+    expect(store.getDraft().collab).toEqual({ enabled: false, worker: 'codex' });
+    store.patchDraft({ agentDeviceId: null, agentDeviceName: null });
+    store.patchCollab({
+      enabled: true, worker: 'acp',
+      workerConfig: { role: 'advisor', providerId: 'acp-plugin:agy:agy', model: 'gemini-4-neon', agentDeviceId: 'model-pc' },
+    });
+    store.patchDraft({ deviceLinkDeviceId: 'dev-b', deviceLinkDeviceName: 'Laptop', workingDir: '/host-b/proj' });
+    expect(store.getDraft().collab).toEqual({ enabled: false, worker: 'codex' });
+
+    const sharedPeer = sharedTaskHostPeer('st-1', 'dev-b');
+    store.patchDraft({ deviceLinkDeviceId: sharedPeer, workingDir: '/shared/proj' });
+    store.patchCollab({
+      enabled: true, worker: 'acp',
+      workerConfig: { role: 'advisor', providerId: 'acp-plugin:agy:agy', model: 'gemini-4-neon' },
+    });
+    expect(store.getDraft().collab).toEqual({ enabled: false, worker: 'codex' });
+
+    store.clearDraft();
+    store.patchDraft({
+      vendor: 'codex',
+      agentDeviceId: 'model-pc',
+      remoteModelChoice: { deviceId: 'model-pc', vendor: 'codex', model: 'gpt-5.5', providerId: 'openai', effort: 'high', fastMode: false },
+    });
+    // 本机草稿的 Lead 在远端、Worker 选了不支持独立 Agent 位置的云端/独立运行设备（省略 agentDeviceId）时，须保留 ACP 协同。
+    store.patchCollab({
+      enabled: true, worker: 'acp',
+      workerConfig: { role: 'developer', providerId: 'acp-plugin:dsh:dsh', model: 'dsh-pro', executionDeviceId: 'cloud-cindy-1' },
+    });
+    expect(store.getDraft().collab).toMatchObject({
+      enabled: true, worker: 'acp',
+      workerConfig: { providerId: 'acp-plugin:dsh:dsh', executionDeviceId: 'cloud-cindy-1' },
+    });
+    expect(store.getDraft().collab.workerConfig).not.toHaveProperty('agentDeviceId');
+    store.patchCollab({
+      enabled: true, worker: 'acp',
+      workerConfig: { role: 'developer', providerId: 'acp-plugin:agy:agy', model: 'gemini-4-neon', agentDeviceId: null },
+    });
+    const reloadedLocal = await reloadModule();
+    expect(reloadedLocal.getDraft().agentDeviceId).toBe('model-pc');
+    expect(reloadedLocal.getDraft().collab).toMatchObject({
+      enabled: true, worker: 'acp',
+      workerConfig: { providerId: 'acp-plugin:agy:agy', model: 'gemini-4-neon', agentDeviceId: null },
+    });
+
+    reloadedLocal.patchCollab({
+      enabled: true, worker: 'acp',
+      workerConfig: { role: 'developer', providerId: 'acp-plugin:agy:agy', model: 'gemini-4-neon', agentDeviceId: 'model-pc' },
+    });
+    const reloadedRemote = await reloadModule();
+    expect(reloadedRemote.getDraft().collab).toEqual({ enabled: false, worker: 'codex' });
+
+    reloadedRemote.patchCollab({
+      enabled: true, worker: 'acp',
+      workerConfig: { role: 'developer', providerId: 'acp-plugin:agy:agy', model: 'gemini-4-neon', executionDeviceId: 'work-pc', agentDeviceId: null },
+    });
+    expect((await reloadModule()).getDraft().collab).toEqual({ enabled: false, worker: 'codex' });
   });
 
   it('preserves the Worker model group when the collaboration draft moves to SSH', async () => {
@@ -2643,6 +2729,46 @@ describe('applyPluginEngineDraftRoute', () => {
     expect(draftStore.consumePendingLocalPluginEngineNavigation()).toBe(true);
     expect(draftStore.consumePendingLocalPluginEngineNavigation()).toBe(false);
     expect(draftStore.applyPluginEngineDraftRoute({ providerId: 'anthropic', modelId: 'claude-opus-5' })).toBe(false);
+  });
+
+  /*
+   * Test value (engineering-conventions §3.2)
+   * - Production entry: state/newMakerDraft.ts per-project worktree preference (`setProjectWorktreePreference` / `resolveProjectWorktreeEnabled`).
+   * - Bug/rule basis: global worktreeEnabled leaked across unrelated repositories; toggling ON for repo A forced repo B into worktree too.
+   * - Existing coverage gap: newMakerDraft.test.ts only tested global `setWorktreePreference`.
+   * - Minimal failing inputs: setting repo A = true and repo B = false, verifying isolation, trailing-slash normalization, reload persistence, and cross-window storage sync.
+   */
+  it('按项目独立记忆 worktree 开关，未设过的项目回退全局默认，支持重启恢复与跨窗口同步', async () => {
+    const store = await loadModule();
+    // Default global is false; unseen project falls back to false.
+    expect(store.resolveProjectWorktreeEnabled(store.getDraft(), '/repo/alpha')).toBe(false);
+
+    // Turning ON for repo A must not leak into repo B.
+    store.setProjectWorktreePreference('/repo/alpha/', true);
+    expect(store.resolveProjectWorktreeEnabled(store.getDraft(), '/repo/alpha')).toBe(true);
+    expect(store.resolveProjectWorktreeEnabled(store.getDraft(), '/repo/beta')).toBe(false);
+
+    // Explicit false override on repo B stays false even if global worktreeEnabled is true.
+    store.setWorktreePreference(true);
+    store.setProjectWorktreePreference('/repo/beta', false);
+    expect(store.resolveProjectWorktreeEnabled(store.getDraft(), '/repo/beta')).toBe(false);
+    expect(store.resolveProjectWorktreeEnabled(store.getDraft(), '/repo/gamma')).toBe(true);
+
+    // Persists across reload.
+    const reloaded = await reloadModule();
+    expect(reloaded.resolveProjectWorktreeEnabled(reloaded.getDraft(), '/repo/alpha')).toBe(true);
+    expect(reloaded.resolveProjectWorktreeEnabled(reloaded.getDraft(), '/repo/beta')).toBe(false);
+
+    // Syncs across windows via storage event.
+    const win2 = await openSecondWindow();
+    win2.setProjectWorktreePreference('/repo/alpha', false);
+    const raw = memStorage.getItem(store.__STORAGE_KEY);
+    onStorage?.({ key: store.__STORAGE_KEY, newValue: raw } as StorageEvent);
+    expect(store.resolveProjectWorktreeEnabled(store.getDraft(), '/repo/alpha')).toBe(false);
+
+    // Windows drive-letter paths normalize slashes and case identically.
+    store.setProjectWorktreePreference('C:\\Work\\MyRepo\\', true);
+    expect(store.resolveProjectWorktreeEnabled(store.getDraft(), 'c:/work/myrepo')).toBe(true);
   });
 });
 

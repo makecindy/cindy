@@ -60,6 +60,10 @@ import { SubscriptionSignInChoices, type SubscriptionSignInTarget } from './Subs
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import type { OfficialModelPlugin } from '../../../shared/pluginMarket';
 import { OfficialModelPluginStep } from './OfficialModelPluginStep';
+import {
+  GOOGLE_GEMINI_SUBSCRIPTION_NAME,
+  GoogleGeminiSubscriptionStep,
+} from './GoogleGeminiSubscriptionStep';
 import { useOfficialModelPlugins } from './useOfficialModelPlugins';
 import { cardIcon, ProviderRow } from './ProviderRow';
 import { LocalOllamaInstall, offersManagedOllamaInstall } from './LocalOllamaInstall';
@@ -112,6 +116,8 @@ interface AddProviderWizardProps {
   providers: ProviderView[];
   entry?: WizardEntry;
   showOfficialModelPlugins?: boolean;
+  /** Jump to the Plugins tab when an existing Antigravity install requires manual recovery. */
+  onOpenPluginPage?: (ghostInstanceId?: string) => void;
   /** 连接失败已在向导内提示；父级只恢复草稿，不再提示目录目标失效。 */
   onEntryUnavailable?: (reason?: 'target-unavailable' | 'connection-failed') => void;
   /** 「自定义端点」卡片 → 关闭向导并打开完整表单。 */
@@ -126,7 +132,12 @@ type Selection =
   | { kind: 'preset'; preset: ProviderPreset }
   /** 内置 API-key 供应商(如 Gemini 图像来源,2026-07):保存 key 即连接,无自定义供应商落库。 */
   | { kind: 'builtinApiKey'; provider: ProviderView }
-  | { kind: 'ollama-onboarding' };
+  | { kind: 'ollama-onboarding' }
+  | {
+      kind: 'google-gemini-subscription';
+      owner: ReturnType<typeof getDataOwnerGeneration>;
+      knownPlugin?: OfficialModelPlugin;
+    };
 
 type PresetBaseUrls = Partial<Record<AgentKind, string>>;
 
@@ -330,6 +341,7 @@ export function AddProviderWizard({
   entry,
   onEntryUnavailable,
   showOfficialModelPlugins,
+  onOpenPluginPage,
   onOpenCustomForm: openCustomForm,
   onClose: notifyClosed,
   onDone: notifyDone,
@@ -360,11 +372,16 @@ export function AddProviderWizard({
   }, [entry]);
   const [pluginStep, setPluginStep] = useState<{ item: OfficialModelPlugin; owner: ReturnType<typeof getDataOwnerGeneration> }>();
   const [query, setQuery] = useState('');
+  const supportsGoogleGeminiSubscription = Boolean(showOfficialModelPlugins && !setupSource);
+  const directGoogleGeminiEntry = entry?.kind === 'google-gemini-subscription' && supportsGoogleGeminiSubscription;
   // entry(左栏检测建议 / 引导卡直达):目录里找得到该渠道才直达授权步,否则回落目录页。
   const entryProvider =
     entry?.kind === 'builtin' ? providers.find((x) => x.id === entry.providerId) : undefined;
   const [sel, setSel] = useState<Selection | null>(() => {
     if (detected) return { kind: 'preset', preset: detected.preset };
+    if (directGoogleGeminiEntry) {
+      return { kind: 'google-gemini-subscription', owner: getDataOwnerGeneration() };
+    }
     if (!entryProvider) return null;
     return entryProvider.auth?.method === 'apiKey'
       ? { kind: 'builtinApiKey', provider: entryProvider }
@@ -399,7 +416,7 @@ export function AddProviderWizard({
     browserLoginRef: accountLoginRef,
   });
   // Step 3 拉取态
-  const [step, setStep] = useState<1 | 2 | 3>(entryProvider || detected ? 2 : 1);
+  const [step, setStep] = useState<1 | 2 | 3>(entryProvider || detected || directGoogleGeminiEntry ? 2 : 1);
   const [fetchState, setFetchState] = useState<
     | { status: 'idle' }
     | { status: 'fetching' }
@@ -540,8 +557,19 @@ export function AddProviderWizard({
   const q = query.trim().toLowerCase();
   const activePluginStep = pluginStep && isDataOwnerGenerationCurrent(pluginStep.owner) ? pluginStep : undefined;
   const officialPlugins = useOfficialModelPlugins(step === 1 && !activePluginStep && !!showOfficialModelPlugins, i18n.language);
-  const matchingPlugins = officialPlugins.items.filter(item =>
-    !q || [item.name, item.ghostId, item.description].some(value => value?.toLowerCase().includes(q)));
+  const knownAntigravityPlugin = useMemo(
+    () => officialPlugins.items.find(item => isAntigravityPluginId(item.ghostId) || isAntigravityPluginName(item.name)),
+    [officialPlugins.items],
+  );
+  const googleGeminiSearchHaystack = `${GOOGLE_GEMINI_SUBSCRIPTION_NAME} antigravity agy ${t('settings.providers.wizard.metaOAuth')}`.toLowerCase();
+  const showGoogleGeminiSubscription = supportsGoogleGeminiSubscription
+    && (!q || q.split(/\s+/).every(token => googleGeminiSearchHaystack.includes(token)));
+  const matchingPlugins = officialPlugins.items.filter(item => {
+    if (supportsGoogleGeminiSubscription && (isAntigravityPluginId(item.ghostId) || isAntigravityPluginName(item.name))) {
+      return false;
+    }
+    return !q || [item.name, item.ghostId, item.description].some(value => value?.toLowerCase().includes(q));
+  });
   const filteredOauth = q
     ? oauthChoices.filter((p) => p.name.toLowerCase().includes(q))
     : oauthChoices;
@@ -650,6 +678,22 @@ export function AddProviderWizard({
     setApiKey('');
     setStep(2);
   }, [consumePresetEntry]);
+  const pickGoogleGeminiSubscription = useCallback(() => {
+    if (savingRef.current) return;
+    consumePresetEntry();
+    const draft = oauthDraftRef.current;
+    oauthDraftRef.current = null;
+    if (draft) void api.deleteCustomProvider(draft.id).catch(() => undefined);
+    fetchSeqRef.current += 1;
+    setManualModelIds({});
+    setSel({
+      kind: 'google-gemini-subscription',
+      owner: getDataOwnerGeneration(),
+      knownPlugin: knownAntigravityPlugin,
+    });
+    setApiKey('');
+    setStep(2);
+  }, [consumePresetEntry, knownAntigravityPlugin]);
   const pickBuiltinApiKey = useCallback((provider: ProviderView) => {
     if (savingRef.current) return;
     consumePresetEntry();
@@ -763,7 +807,8 @@ export function AddProviderWizard({
 
   useEffect(() => {
     if (entry?.kind === 'builtin' && !providers.some(p => p.id === entry.providerId)) onEntryUnavailable?.();
-  }, [entry, providers, onEntryUnavailable]);
+    if (entry?.kind === 'google-gemini-subscription' && !supportsGoogleGeminiSubscription) onEntryUnavailable?.();
+  }, [entry, providers, supportsGoogleGeminiSubscription, onEntryUnavailable]);
 
   const llamaCppEntryConsumed = useRef(false);
   useEffect(() => {
@@ -1678,7 +1723,9 @@ export function AddProviderWizard({
                       ? presetDisplayName(sel.preset, i18n.language)
                       : sel.kind === 'ollama-onboarding'
                         ? t('settings.providers.local.title')
-                        : sel.provider.name,
+                        : sel.kind === 'google-gemini-subscription'
+                          ? GOOGLE_GEMINI_SUBSCRIPTION_NAME
+                          : sel.provider.name,
                 })
               : t('settings.providers.wizard.title');
 
@@ -1705,7 +1752,7 @@ export function AddProviderWizard({
       >
         {activePluginStep ? (
           <OfficialModelPluginStep item={activePluginStep.item} owner={activePluginStep.owner}
-            onBack={() => setPluginStep(undefined)} onDone={() => onDone()} />
+            onBack={() => setPluginStep(undefined)} onDone={(providerId) => onDone(providerId)} />
         ) : <>
         {/* 头部:标题居左 + 步骤指示居右,同一行(2026-07 定稿原型形态)。 */}
         <div className="flex items-center justify-between gap-4 px-4 pb-3 pt-4">
@@ -1856,7 +1903,7 @@ export function AddProviderWizard({
                     ))}
                   </>
                 )}
-                {listedOauth.length > 0 && (
+                {(listedOauth.length > 0 || showGoogleGeminiSubscription) && (
                   <>
                     <GroupLabel>{t('settings.providers.wizard.groupSubscription')}</GroupLabel>
                     {listedOauth.map((p) => (
@@ -1868,6 +1915,15 @@ export function AddProviderWizard({
                         onClick={() => pickOauth(p)}
                       />
                     ))}
+                    {showGoogleGeminiSubscription && (
+                      <ProviderRow
+                        key="google-gemini-subscription"
+                        icon={cardIcon({ providerId: GEMINI_API_PRESET_ID, name: GOOGLE_GEMINI_SUBSCRIPTION_NAME })}
+                        name={GOOGLE_GEMINI_SUBSCRIPTION_NAME}
+                        meta={t('settings.providers.wizard.metaOAuth')}
+                        onClick={pickGoogleGeminiSubscription}
+                      />
+                    )}
                   </>
                 )}
 
@@ -1924,7 +1980,7 @@ export function AddProviderWizard({
                     })}
                   </>
                 )}
-                {showOfficialModelPlugins && (matchingPlugins.length > 0 || officialPlugins.failed || officialPlugins.hasMore) && (
+                {showOfficialModelPlugins && (matchingPlugins.length > 0 || officialPlugins.failed || officialPlugins.hasMore || officialPlugins.loading) && (
                   <>
                     <GroupLabel>{t('settings.providers.wizard.officialModelPlugins')}</GroupLabel>
                     {matchingPlugins.map(item => (
@@ -1940,6 +1996,7 @@ export function AddProviderWizard({
                     ))}
                   </>
                 )}
+                {officialPlugins.loading && <p role="status" className="px-3 py-2 text-13 text-[var(--text-secondary)]">{t('settings.providers.wizard.pluginLoading')}</p>}
                 {officialPlugins.hasMore && (
                   <Button variant="secondary" data-settings-search-action="Load the next page of official model plugins" onClick={officialPlugins.loadMore}>
                     {t('settings.ghosts.contribution.loadMore')}
@@ -1989,6 +2046,22 @@ export function AddProviderWizard({
               </span>
               <LocalOllamaInstall canInstall={ollamaCanInstall} onReady={() => connectOllama()} />
             </div>
+          )}
+          {step === 2 && sel?.kind === 'google-gemini-subscription' && (
+            <GoogleGeminiSubscriptionStep
+              owner={sel.owner}
+              knownPlugin={sel.knownPlugin}
+              onUseApiKey={
+                presets.some((preset) => preset.id === GEMINI_API_PRESET_ID)
+                  ? () => {
+                      const geminiPreset = presets.find((preset) => preset.id === GEMINI_API_PRESET_ID);
+                      if (geminiPreset) pickPreset(geminiPreset, true);
+                    }
+                  : undefined
+              }
+              onOpenPluginPage={onOpenPluginPage}
+              onDone={(providerId) => onDone(providerId)}
+            />
           )}
           {step === 2 && sel?.kind === 'oauth' && (
             <div className="flex flex-col gap-4">

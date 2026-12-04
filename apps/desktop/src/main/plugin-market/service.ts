@@ -76,7 +76,7 @@ import {
   PLUGIN_MARKET_CUSTOM_ICON_SOURCE_TOKEN_LENGTH,
   pluginMarketCustomIconProjectionToken,
 } from '../../shared/pluginMarket.js';
-import { getAuthState, getCurrentUserId } from '../authManager.js';
+import { getAccessToken, getActiveAuthRealm, getAuthState, getCurrentUserId } from '../authManager.js';
 import {
   confirmLegacyLibraryReattach,
   getGhostManager,
@@ -1885,9 +1885,21 @@ export class PluginMarketService {
       if (endpoint !== getClientEndpoint('pluginApiBaseUrl')) throwIpcError('PRECONDITION_FAILED', 'Plugin endpoint changed');
     };
     assertCurrent();
-    const page = await this.api.catalog({ scope: 'public', limit: 100, cursor, counts: cursor === null });
+    const page = await this.api.catalog({ scope: 'public', limit: 100, cursor, counts: cursor === null, filter: 'official-model-engines' }).catch(error => {
+      assertCurrent();
+      if (error?.statusCode === 401 || error?.statusCode === 403)
+        throwIpcError('PERMISSION_DENIED', 'Plugin catalog access denied');
+      if (cursor && error?.statusCode === 400 && error?.code === 'INVALID_PARAMS')
+        throwIpcError('PLUGIN_LIST_CHANGED', 'Plugin catalog cursor changed');
+      throw error;
+    });
     assertCurrent();
     const candidates = (page.legacyQueryPlugins ?? page.plugins).filter(plugin => plugin.scope === 'public' && plugin.publisherKind === 'official');
+    if (page.filterApplied === 'official-model-engines') {
+      return { items: candidates.map(plugin => ({ pluginId: plugin.id, ghostId: plugin.ghostId,
+        ...deliveryNamespaceFields(plugin), name: plugin.name, description: plugin.description })),
+        nextCursor: page.nextCursor, officialIds: candidates.map(plugin => plugin.id), totalOfficial: null };
+    }
     const items: OfficialModelPluginPage['items'] = [];
     let incomplete = false;
     for (const plugin of candidates) {
@@ -2608,6 +2620,19 @@ export class PluginMarketService {
     }
   }
 
+  private async readCatalogDetail(
+    pluginId: string, includeReadme: boolean, includeUpdates: boolean, usage: 'none' | 'week',
+  ) {
+    try {
+      return await this.api.detail(pluginId, ...detailRequestArgs(includeReadme, includeUpdates, usage));
+    } catch (error) {
+      if (error && typeof error === 'object' && 'statusCode' in error && error.statusCode === 404) {
+        throwIpcError('NOT_FOUND', 'Plugin is unavailable to the active account');
+      }
+      throw error;
+    }
+  }
+
   /** 未登录只读公开插件详情；安装仍必须走 owner 门禁。 */
   private async detailPublicCatalogWithoutOwner(
     pluginId: string,
@@ -2619,7 +2644,7 @@ export class PluginMarketService {
     const requested = catalog.plugins.find(
       (plugin) => plugin.id === pluginId && plugin.scope === 'public',
     );
-    const plugin = await this.api.detail(pluginId, ...detailRequestArgs(includeReadme, includeUpdates, usage));
+    const plugin = await this.readCatalogDetail(pluginId, includeReadme, includeUpdates, usage);
     // Plugin Server resolves canonical/historical IDs into the active regional view.
     const summary = requested ?? catalog.plugins.find(
       (item) => item.id === plugin.id && item.scope === 'public',
@@ -2699,7 +2724,7 @@ export class PluginMarketService {
       if (!requested && listed.organizationAccessError) {
         throwListedPluginUnavailable(listed.organizationAccessError);
       }
-      const plugin = await this.api.detail(pluginId, ...detailRequestArgs(includeReadme, includeUpdates, usage));
+      const plugin = await this.readCatalogDetail(pluginId, includeReadme, includeUpdates, usage);
       requireSameMarketOwner(owner);
       const summary = requested ?? catalog.find((candidate) => candidate.id === plugin.id);
       if (!summary) throwListedPluginUnavailable(listed.organizationAccessError);
@@ -2720,6 +2745,28 @@ export class PluginMarketService {
         manifest: compatible.manifest,
         ...serverReadmeField(plugin, includeReadme),
         ...(includeUpdates ? { updates: plugin.updates ?? [] } : {}),
+      });
+    });
+  }
+
+  /** Read the server's author-authorized aggregate, independent of catalog visibility. */
+  async authorUsage(pluginId: string) {
+    if (!isValidPluginResourceId(pluginId) || !canCaptureMarketOwner()) return null;
+    return this.runForOwner(async owner => {
+      if (owner.mode !== 'cloud') return null;
+      const userId = getCurrentUserId();
+      const token = getAccessToken();
+      const realm = getActiveAuthRealm();
+      const serverRoot = getClientEndpoint('pluginApiBaseUrl').replace(/\/+$/, '');
+      if (!userId || userId !== owner.dataOwnerId || !token || !serverRoot) return null;
+      return this.api.authorUsage(pluginId, {
+        token, serverRoot, ownerScope: JSON.stringify([realm, owner.dataOwnerId, owner.generation]),
+        assertCurrent: () => {
+          requireSameMarketOwner(owner);
+          if (getCurrentUserId() !== userId || getActiveAuthRealm() !== realm ||
+              getClientEndpoint('pluginApiBaseUrl').replace(/\/+$/, '') !== serverRoot)
+            throwIpcError('PRECONDITION_FAILED', 'Plugin usage scope changed');
+        },
       });
     });
   }

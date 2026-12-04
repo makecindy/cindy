@@ -1120,3 +1120,539 @@ describe('scheduled baseline permissionMode preservation', () => {
     )).toThrow('SSH automation targets must keep their current Harness');
   });
 });
+
+// 测试价值
+// - 生产入口与可观察结果：经 createHandleSetModel（maker:set-model 真实业务体）与
+//   createSelectSameAgentModel，在任务处于定时任务临时覆盖期间（DB 行是临时引擎，
+//   scheduled_model_baseline 保存用户原引擎）修改模型或思考强度时：
+//   (1) 直接对所见插件引擎基线校验并更新 scheduled_model_baseline，不误用临时引擎目录报
+//       provider unavailable，也不改动 DB 临时行与运行中临时会话；
+//   (2) 远端插件引擎基线走 admitRemotePluginEngineTarget；
+//   (3) 内置引擎基线（如 claude-code，临时行在 acp/codex）同样按基线引擎目录校验并更新基线；
+//   (4) 跨切到临时行同引擎（acp 基线 -> codex，经 switchSessionAgent -> selectSameAgentModel）
+//       走存量路由，不被拦截进 acp 基线，正确暂存 codex 意图。
+// - Bug／规则依据：2026-12-03 线上回归（定时任务把 acp 任务临时切到 codex 后，任务界面显示
+//   acp 模型与推理强度，但调节推理强度或切换模型触发 maker:set-model 落入 codex 目录校验报错
+//   provider "acp-plugin:..." is unavailable / 未能切换模型）。
+// - 现有覆盖缺口：既有测试只覆盖了 maker:set-effort/set-fast-mode（updateSavedScheduledAxis）与
+//   scheduledModelScope.begin/restore，未覆盖存在 scheduled_model_baseline 时的 maker:set-model。
+// - 最小失败输入：sessions.agent_kind='codex' + scheduled_model_baseline={agentKind:'acp',
+//   providerId:'acp-plugin:_root__cindy-antigravity-acp:agy', model:'gemini-4-neon', effort:'xhigh'}，
+//   调用 handleSetModel(id, 'gemini-4-neon', 'acp-plugin:...', undefined, {effort:'high', fastMode:false}, {source:'user'})。
+// - tier：unit（进程内 fake DB 与端口注入，零 Electron / 网络 / 外部进程）。
+describe('maker:set-model while a temporary scheduledModelBaseline is active', () => {
+  async function setupSetModelHarness(
+    rowOverrides: {
+      agentKind: string;
+      model: string;
+      providerId: string | null;
+      effort?: string | null;
+      fastMode?: boolean;
+      scheduledModelBaseline: string | null;
+      remoteHostId?: string | null;
+      agentDeviceId?: string | null;
+    },
+    portOverrides: {
+      disableRemotePluginAdmission?: boolean;
+      disableRemoteProviders?: boolean;
+      remoteProviders?: unknown[];
+    } = {},
+  ) {
+    const { createHandleSetModel } = await import('../sessionRuntimeSelectionApply.js');
+    const { createSelectSameAgentModel } = await import('../sessionRuntimeSelectionLanding.js');
+    const { createSharedTaskSettingGuard } = await import('../sharedTaskSetting.js');
+    const { createPendingAgentSwitchRegistry } = await import('../sessionAgentSwitchHandler.js');
+    const { setCurrentDbClient, clearCurrentDbClient } = await import('../../localDb/client/current.js');
+    type SelectionPorts = import('../sessionRuntimeSelectionApply.js').SessionRuntimeSelectionPorts;
+
+    const id = 'scheduled-override-task';
+    const row = {
+      status: 'active',
+      source: 'desktop',
+      orcaRole: null,
+      orcaRemoteLead: null,
+      remoteHostId: null,
+      agentDeviceId: null,
+      sdkSessionId: 'sdk-temp',
+      effort: 'high',
+      fastMode: false,
+      updatedAt: 1,
+      workingDir: '/tmp/project',
+      contextTokens: 0,
+      contextWindow: 0,
+      ...rowOverrides,
+    };
+    const db = {
+      drizzle: {
+        select: () => ({
+          from: () => ({
+            where: () => ({
+              limit: async () => [row],
+            }),
+          }),
+        }),
+      },
+    };
+    setCurrentDbClient(db as never, 'fixture-owner');
+    const pending = createPendingAgentSwitchRegistry();
+    const persistSessionFields = vi.fn(async () => {});
+    const broadcastSessionPatched = vi.fn();
+    const broadcastSessionRuntimeProjection = vi.fn(async () => {});
+    const assertModelRouteUsable = vi.fn(async (agent: string, _model: string, pid: string | null) => {
+      if (pid?.startsWith('acp-plugin:')) {
+        throw new Error(`[INVALID_PARAMS] provider "${pid}" is unavailable; select an available provider before sending`);
+      }
+      if (agent === 'codex' && pid === 'anthropic') {
+        throw new Error('[INVALID_PARAMS] provider "anthropic" is unavailable for codex');
+      }
+      return undefined;
+    });
+    const admitPluginEngineTarget = vi.fn((target: { providerId: string; model: string; effort?: unknown }) => ({
+      model: target.model,
+      effort: typeof target.effort === 'string' ? target.effort : '',
+      engineName: 'Antigravity',
+    }));
+    const admitRemotePluginEngineTarget = vi.fn(async (_deviceId: string, target: { providerId: string; model: string; effort?: unknown }) => ({
+      model: target.model,
+      effort: typeof target.effort === 'string' ? target.effort : '',
+      engineName: 'Remote Antigravity',
+    }));
+    const updateScheduledPreference = vi.fn(async (
+      _sessionId: string,
+      patch: Record<string, unknown> | null,
+      expectedBaseline?: string | null,
+    ) => {
+      if (expectedBaseline !== undefined && row.scheduledModelBaseline !== expectedBaseline) return false;
+      if (patch === null) {
+        row.scheduledModelBaseline = null;
+      } else if (row.scheduledModelBaseline) {
+        row.scheduledModelBaseline = JSON.stringify({ ...JSON.parse(row.scheduledModelBaseline), ...patch });
+      }
+      return true;
+    });
+    const runtimeSetModel = vi.fn();
+    const maker = {
+      getSession: () => ({
+        id,
+        agentKind: row.agentKind === 'cc' ? 'claude-code' : row.agentKind,
+        model: row.model,
+        isTurnRunning: () => false,
+        setModel: runtimeSetModel,
+      }),
+      getSessionMeta: async () => ({
+        agentKind: row.agentKind === 'cc' ? 'claude-code' : row.agentKind,
+      }),
+      closeSession: vi.fn(),
+    };
+    const providers = [
+      {
+        id: 'anthropic',
+        connected: true,
+        agents: ['claude-code'],
+        models: {
+          'claude-code': [
+            { id: 'claude-opus-4-6', name: 'Claude Opus 4.6', mode: 'chat', efforts: ['low', 'high', 'max'], defaultEffort: 'high', supportsFastMode: false },
+          ],
+        },
+      },
+      {
+        id: 'openai',
+        connected: true,
+        agents: ['codex'],
+        models: {
+          codex: [
+            { id: 'gpt-6.2-astra', name: 'GPT-6.2 Astra', mode: 'chat', efforts: ['low', 'high', 'max'], defaultEffort: 'high', supportsFastMode: false },
+          ],
+        },
+      },
+    ];
+    const readUsableAgentDeviceProviders = vi.fn(async () => (portOverrides.remoteProviders ?? providers));
+    const handleSetModel = createHandleSetModel(() => ({
+      maker,
+      agentSwitchPending: pending,
+      agentSwitchDeps: {
+        admitPluginEngineTarget,
+        ...(portOverrides.disableRemotePluginAdmission ? {} : { admitRemotePluginEngineTarget }),
+        onPendingSwitchChanged: vi.fn(),
+      },
+      broadcastSessionRuntimeProjection,
+      assertReviewSettingsUnlocked: async () => {},
+      canApplyAutomaticRuntimeSelection: () => true,
+      applyAgentDeviceRuntimeSelection: vi.fn(),
+      assertModelRouteUsable,
+      ...(portOverrides.disableRemoteProviders ? {} : { readUsableAgentDeviceProviders }),
+      resolvePendingRuntimeAxisPatch: vi.fn(),
+      rehydrateColdPiRuntimeForWindowVerification: vi.fn(),
+      updateScheduledPreference,
+      reconcileBotModelRoute: { acceptTaskChoice: vi.fn(async () => {}) },
+      log: { info: vi.fn(), warn: vi.fn(), debug: vi.fn(), error: vi.fn() },
+      localModelWindowSwitchErrorCode: (code: string) => code,
+      wakeSessionInputAfterCredentialSwitch: vi.fn(),
+      pendingCredentialSwitchHolder: null,
+      clearPendingCredentialSwitchForSession: vi.fn(),
+      isSessionInTurn: () => false,
+      contextOverflowRolloverHolder: null,
+      getPendingCredentialSwitchTarget: () => undefined,
+      captureSharedTaskSettingGuard: () => createSharedTaskSettingGuard(undefined, id, { admitted: false }),
+      registerPendingCredentialSwitchForSession: vi.fn(),
+      agentInputCoordinatorHolder: null,
+      getSessionDbAgentKind: () => (row.agentKind as 'cc' | 'codex' | 'pi'),
+      broadcastSessionPatched,
+      persistSessionFields,
+      markRemoteSettingPersistedInsideHandler: vi.fn(),
+      getDesktopProviderService: () => ({ listProviders: async () => providers }),
+      resolveConfiguredContextWindow: () => undefined,
+      readStoredSessionContextWindowBudget: async () => null,
+      listSshCodexProviders: vi.fn(async () => []),
+      getCodexProxyAuthInjectionState: () => null,
+      recordSessionContextSnapshot: vi.fn(async () => {}),
+    } as unknown as SelectionPorts));
+    const selectSameAgentModel = createSelectSameAgentModel({
+      applySessionRuntimeSelection: (sessionId, model, providerId, selection, options) =>
+        handleSetModel(sessionId, model, providerId, undefined, selection, options),
+    });
+    return {
+      id,
+      row,
+      pending,
+      handleSetModel,
+      selectSameAgentModel,
+      assertModelRouteUsable,
+      admitPluginEngineTarget,
+      admitRemotePluginEngineTarget,
+      readUsableAgentDeviceProviders,
+      updateScheduledPreference,
+      persistSessionFields,
+      broadcastSessionPatched,
+      runtimeSetModel,
+      cleanup: () => clearCurrentDbClient(),
+    };
+  }
+
+  it('updates a saved ACP plugin baseline on effort and model changes without hitting the temporary codex catalog', async () => {
+    const AGY = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const initialBaseline = JSON.stringify({
+      scopeId: 'sched-scope-1',
+      agentKind: 'acp',
+      agentDeviceId: null,
+      model: 'gemini-4-neon',
+      providerId: AGY,
+      effort: 'xhigh',
+      fastMode: false,
+      permissionMode: 'bypassPermissions',
+    });
+    const h = await setupSetModelHarness({
+      agentKind: 'codex',
+      model: 'auto',
+      providerId: 'xd',
+      effort: 'high',
+      scheduledModelBaseline: initialBaseline,
+    });
+    try {
+      // 1. Adjust effort on the same plugin model (exact path of the reasoning slider).
+      const effortResult = await h.handleSetModel(
+        h.id, 'gemini-4-neon', AGY, undefined,
+        { effort: 'high', fastMode: false, taskChoice: true },
+        { source: 'user' },
+      );
+      expect(effortResult).toMatchObject({
+        deferred: false,
+        superseded: false,
+        persistedRoute: true,
+        effectiveModelId: 'gemini-4-neon',
+        effectiveProviderId: AGY,
+      });
+      expect(h.assertModelRouteUsable).not.toHaveBeenCalled();
+      expect(h.persistSessionFields).not.toHaveBeenCalled();
+      expect(h.runtimeSetModel).not.toHaveBeenCalled();
+      expect(JSON.parse(h.row.scheduledModelBaseline!)).toMatchObject({
+        agentKind: 'acp',
+        providerId: AGY,
+        model: 'gemini-4-neon',
+        effort: 'high',
+        fastMode: false,
+        permissionMode: 'bypassPermissions',
+      });
+
+      // 2. Switch to another model within the same plugin engine and clear any stale switch intent.
+      await h.pending.set(h.id, { targetAgentKind: 'claude-code', model: 'claude-opus-4-6', providerId: 'anthropic' });
+      const modelResult = await h.handleSetModel(
+        h.id, 'gemini-4-pro', AGY, undefined,
+        { effort: 'medium', fastMode: false },
+        { source: 'user' },
+      );
+      expect(modelResult).toMatchObject({
+        deferred: false,
+        superseded: false,
+        persistedRoute: true,
+        effectiveModelId: 'gemini-4-pro',
+        effectiveProviderId: AGY,
+      });
+      expect(JSON.parse(h.row.scheduledModelBaseline!)).toMatchObject({
+        model: 'gemini-4-pro',
+        effort: 'medium',
+      });
+      expect(h.pending.get(h.id)).toBeUndefined();
+
+      // 3. Reject mismatched provider, Fast mode, and supersede on concurrent baseline CAS mismatch.
+      await expect(
+        h.handleSetModel(h.id, 'gemini-4-pro', 'acp-plugin:other:eng', undefined, { effort: 'medium', fastMode: false }, { source: 'user' }),
+      ).rejects.toThrow('cannot switch to another engine or model source');
+      await expect(
+        h.handleSetModel(h.id, 'gemini-4-pro', AGY, undefined, { effort: 'medium', fastMode: true }, { source: 'user' }),
+      ).rejects.toThrow('Fast is unavailable for plugin engines');
+
+      h.updateScheduledPreference.mockResolvedValueOnce(false);
+      await expect(
+        h.handleSetModel(h.id, 'gemini-4-pro', AGY, undefined, { effort: 'low', fastMode: false }, { source: 'user' }),
+      ).resolves.toMatchObject({ deferred: false, superseded: true });
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('validates a remote ACP plugin baseline through admitRemotePluginEngineTarget', async () => {
+    const AGY = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const h = await setupSetModelHarness({
+      agentKind: 'codex',
+      model: 'auto',
+      providerId: 'xd',
+      scheduledModelBaseline: JSON.stringify({
+        scopeId: 'sched-remote-1',
+        agentKind: 'acp',
+        agentDeviceId: 'studio-mac',
+        model: 'gemini-4-neon',
+        providerId: AGY,
+        effort: 'xhigh',
+        fastMode: false,
+      }),
+    });
+    try {
+      const result = await h.handleSetModel(
+        h.id, 'gemini-4-pro', AGY, undefined,
+        { effort: 'high', fastMode: false },
+        { source: 'user' },
+      );
+      expect(result).toMatchObject({ deferred: false, superseded: false, effectiveModelId: 'gemini-4-pro' });
+      expect(h.admitRemotePluginEngineTarget).toHaveBeenCalledWith('studio-mac', {
+        providerId: AGY,
+        model: 'gemini-4-pro',
+        effort: 'high',
+      });
+      expect(h.admitPluginEngineTarget).not.toHaveBeenCalled();
+      expect(JSON.parse(h.row.scheduledModelBaseline!)).toMatchObject({
+        agentDeviceId: 'studio-mac',
+        model: 'gemini-4-pro',
+        effort: 'high',
+      });
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('validates and updates a built-in scheduled baseline even while the DB row is temporarily on another engine', async () => {
+    const h = await setupSetModelHarness({
+      agentKind: 'acp',
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      scheduledModelBaseline: JSON.stringify({
+        scopeId: 'sched-builtin-1',
+        agentKind: 'claude-code',
+        agentDeviceId: null,
+        model: 'claude-sonnet-4-6',
+        providerId: 'anthropic',
+        effort: 'low',
+        fastMode: false,
+      }),
+    });
+    try {
+      // providerId=undefined means "keep the projected baseline's provider (anthropic)".
+      const result = await h.handleSetModel(
+        h.id, 'claude-opus-4-6', undefined, undefined,
+        { effort: 'high', fastMode: false },
+        { source: 'user' },
+      );
+      expect(result).toMatchObject({
+        deferred: false,
+        superseded: false,
+        persistedRoute: true,
+        effectiveModelId: 'claude-opus-4-6',
+        effectiveProviderId: 'anthropic',
+      });
+      expect(h.assertModelRouteUsable).toHaveBeenCalledWith('claude-code', 'claude-opus-4-6', 'anthropic');
+      expect(JSON.parse(h.row.scheduledModelBaseline!)).toMatchObject({
+        agentKind: 'claude-code',
+        providerId: 'anthropic',
+        model: 'claude-opus-4-6',
+        effort: 'high',
+        fastMode: false,
+      });
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it.each([true, false])('restores an explicit Pi thinking choice (%s) from the persisted baseline', async thinking => {
+    const baseline: ScheduledModelSelection = {
+      agentKind: 'pi', agentDeviceId: null, model: 'owner-pi', providerId: 'pi-provider', effort: 'high', fastMode: false,
+    };
+    const targetModel = { id: 'next-pi', name: 'Next Pi', mode: 'chat', efforts: ['high'], defaultEffort: 'high', supportsFastMode: false } as CatalogModel;
+    const piProvider = { ...provider('pi-provider'), agents: ['pi'], models: { pi: [targetModel] } } satisfies ProviderView;
+    const harness = await setupSetModelHarness({
+      agentKind: 'pi', model: 'temporary-pi', providerId: 'temporary-provider',
+      scheduledModelBaseline: JSON.stringify({ ...baseline, agentDeviceId: 'studio', scopeId: 'sched-pi' }),
+    }, { remoteProviders: [piProvider] });
+    try {
+      await expect(harness.handleSetModel(harness.id, targetModel.id, 'pi-provider', undefined,
+        { effort: 'high', fastMode: false, thinking }, { source: 'user' })).resolves.toMatchObject({ persistedRoute: true });
+      expect(harness.runtimeSetModel).not.toHaveBeenCalled();
+      const scope = createScheduledModelScope({
+        createId: () => 'unused',
+        read: async () => ({ profile: selection, baseline: harness.row.scheduledModelBaseline }),
+        write: async (_id, saved) => { harness.row.scheduledModelBaseline = saved ? JSON.stringify(saved) : null; },
+        isBusy: () => false,
+        apply: async (_id, saved) => applyScheduledModelSelection(saved, {
+          getTarget: async () => ({ agentKind: 'pi', agentDeviceId: null, status: 'active' }),
+          isBusy: () => false,
+          resolveSelection: async (route) => resolveScheduledModelSelection(route, [piProvider]),
+          switchHarness: async (route) => {
+            expect(route).toMatchObject({ model: targetModel.id, thinking });
+            return { engineReady: true };
+          },
+          applyModel: async (route) => { expect(route).toMatchObject({ model: targetModel.id, thinking }); },
+        }),
+      });
+      await scope.restore(harness.id);
+      expect(harness.row.scheduledModelBaseline).toBeNull();
+    } finally {
+      harness.cleanup();
+    }
+  });
+
+  it('still allows switchSessionAgent -> selectSameAgentModel to stage a pick targeting the temporary DB engine', async () => {
+    const AGY = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const initialBaseline = JSON.stringify({
+      scopeId: 'sched-cross-1',
+      agentKind: 'acp',
+      agentDeviceId: null,
+      model: 'gemini-4-neon',
+      providerId: AGY,
+      effort: 'xhigh',
+      fastMode: false,
+    });
+    const h = await setupSetModelHarness({
+      agentKind: 'codex',
+      model: 'auto',
+      providerId: 'xd',
+      scheduledModelBaseline: initialBaseline,
+    });
+    try {
+      const staged = await h.selectSameAgentModel(
+        h.id,
+        {
+          targetAgentKind: 'codex',
+          model: 'gpt-6.2-astra',
+          providerId: 'openai',
+          effort: 'max',
+          fastMode: false,
+          sameAgentSelection: true,
+        },
+        false,
+      );
+      expect(staged).toMatchObject({ deferred: true, superseded: false });
+      expect(h.pending.get(h.id)).toMatchObject({
+        sameAgentSelection: true,
+        targetAgentKind: 'codex',
+        model: 'gpt-6.2-astra',
+        providerId: 'openai',
+        effort: 'max',
+      });
+      // Original baseline stays intact until the user's staged choice lands on send.
+      expect(h.row.scheduledModelBaseline).toBe(initialBaseline);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('fails closed for remote baselines without remote admission and validates remote/legacy built-in axes', async () => {
+    const AGY = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    // 1. Remote ACP baseline without admitRemotePluginEngineTarget (e.g. Node Host) fails closed.
+    const hostAcp = await setupSetModelHarness({
+      agentKind: 'codex',
+      model: 'auto',
+      providerId: 'xd',
+      scheduledModelBaseline: JSON.stringify({
+        scopeId: 'sched-host-acp',
+        agentKind: 'acp',
+        agentDeviceId: 'studio-mac',
+        model: 'gemini-4-neon',
+        providerId: AGY,
+        effort: 'xhigh',
+        fastMode: false,
+      }),
+    }, { disableRemotePluginAdmission: true });
+    try {
+      await expect(
+        hostAcp.handleSetModel(hostAcp.id, 'gemini-4-pro', AGY, undefined, { effort: 'high', fastMode: false }, { source: 'user' }),
+      ).rejects.toThrow('switching to a plugin engine on another computer is not available here');
+    } finally {
+      hostAcp.cleanup();
+    }
+
+    // 2. Remote built-in baseline without readUsableAgentDeviceProviders fails closed; with it, rejects unsupported axes.
+    const remoteBaseline = JSON.stringify({
+      scopeId: 'sched-remote-builtin',
+      agentKind: 'claude-code',
+      agentDeviceId: 'studio-mac',
+      model: 'claude-sonnet-4-6',
+      providerId: 'anthropic',
+      effort: 'high',
+      fastMode: true,
+    });
+    const noRemoteBuiltIn = await setupSetModelHarness({
+      agentKind: 'codex',
+      model: 'auto',
+      providerId: 'xd',
+      scheduledModelBaseline: remoteBaseline,
+    }, { disableRemoteProviders: true });
+    try {
+      await expect(
+        noRemoteBuiltIn.handleSetModel(noRemoteBuiltIn.id, 'claude-opus-4-6', undefined, undefined, { effort: 'high', fastMode: false }, { source: 'user' }),
+      ).rejects.toThrow('remote execution is not available here');
+    } finally {
+      noRemoteBuiltIn.cleanup();
+    }
+
+    const withRemoteBuiltIn = await setupSetModelHarness({
+      agentKind: 'codex',
+      model: 'auto',
+      providerId: 'xd',
+      scheduledModelBaseline: remoteBaseline,
+    });
+    try {
+      await expect(
+        withRemoteBuiltIn.handleSetModel(withRemoteBuiltIn.id, 'claude-opus-4-6', undefined, undefined, { effort: 'high', fastMode: true }, { source: 'user' }),
+      ).rejects.toThrow('Fast is unavailable');
+      // 3. Empty model is rejected without corrupting the saved baseline.
+      await expect(
+        withRemoteBuiltIn.handleSetModel(withRemoteBuiltIn.id, '   ', undefined, undefined, undefined, { source: 'user' }),
+      ).rejects.toThrow('model is required');
+      expect(withRemoteBuiltIn.row.scheduledModelBaseline).toBe(remoteBaseline);
+
+      // 4. Legacy non-atomic SET_MODEL clamps unsupported inherited fastMode=true -> false against target catalog.
+      const clamped = await withRemoteBuiltIn.handleSetModel(
+        withRemoteBuiltIn.id, 'claude-opus-4-6', undefined, undefined, undefined, { source: 'user' },
+      );
+      expect(clamped).toMatchObject({ deferred: false, superseded: false, effectiveModelId: 'claude-opus-4-6' });
+      expect(withRemoteBuiltIn.readUsableAgentDeviceProviders).toHaveBeenCalledWith('studio-mac', 'claude-code', 'claude-opus-4-6', 'anthropic');
+      expect(JSON.parse(withRemoteBuiltIn.row.scheduledModelBaseline!)).toMatchObject({
+        model: 'claude-opus-4-6',
+        providerId: 'anthropic',
+        effort: 'high',
+        fastMode: false,
+      });
+    } finally {
+      withRemoteBuiltIn.cleanup();
+    }
+  });
+});

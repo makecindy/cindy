@@ -328,9 +328,9 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     broadcastSessionPatched,
     projectModelGroupBinding,
   }));
-  const broadcastSessionRuntimeProjection: typeof publishProjection = (id, baseline) => {
+  const broadcastSessionRuntimeProjection: typeof publishProjection = (id, baseline, opts) => {
     settlement.observeControl(id);
-    return publishProjection(id, baseline);
+    return publishProjection(id, baseline, opts);
   };
   // The task read projector (register.ts setSessionRuntimeProjector), which bindHostSessionRuntimeHooks
   // installs: every task read shows what the task runs on, an accepted runtime override included.
@@ -655,6 +655,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       });
     },
     assertModelRouteUsable,
+    readUsableAgentDeviceProviders: (...args) => readUsableAgentDeviceProviders(...args),
     agentSwitchDeps,
     resolvePendingRuntimeAxisPatch,
     rehydrateColdPiRuntimeForWindowVerification,
@@ -1216,10 +1217,12 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       event: Parameters<typeof persistAgentPlanModeChangeWith>[2],
     ) => persistAgentPlanModeChangeWith(explicitPorts<Parameters<typeof persistAgentPlanModeChangeWith>[0]>({ ...ports, persistSessionFields, log: deps.log }), session, event),
     /** A model change a client asks for: the desktop's set-model (source 'user'). */
-    setModel(sessionId: string, model: unknown, providerId: unknown, revision: unknown, selection: unknown) {
+    setModel(sessionId: string, model: unknown, providerId: unknown, revision: unknown, selection: unknown,
+      settings?: Pick<InternalRuntimeSelectionOptions, 'useStoredRoute'>) {
       deps.inputQueue.cancelUsageLimitWait(sessionId);
       const options: InternalRuntimeSelectionOptions = {
-        source: 'user', assertSelectionCurrent: getDeviceLinkInvokeContext()?.assertSessionModelSelectionAccess,
+        source: 'user', useStoredRoute: settings?.useStoredRoute,
+        assertSelectionCurrent: getDeviceLinkInvokeContext()?.assertSessionModelSelectionAccess,
       };
       return handleSetModel(sessionId, model, providerId, revision, selection, options);
     },
@@ -1298,7 +1301,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
           {
             readSession: (sid) => modelGroups.readBeforeSendSessionRow(sid),
             evaluateTurnRouting: (sid, current, turn) => modelGroups.evaluateTurnRouting(sid, current, turn),
-            applySameEngineRoute: ({ sessionId: sid, model, providerId, effort, fastMode, routeChangeAttribution }) =>
+            applySameEngineRoute: ({ sessionId: sid, model, providerId, effort, fastMode, effortExplicit, fastExplicit, routeChangeAttribution }) =>
               applySessionRuntimeSelection(
                 sid,
                 model,
@@ -1310,8 +1313,8 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
                   configStaged: true,
                   persistRoute: true,
                   preserveModelGroupBinding: true,
-                  effortExplicit: Boolean(effort),
-                  fastExplicit: Boolean(fastMode),
+                  effortExplicit: effortExplicit ?? Boolean(effort),
+                  fastExplicit: fastExplicit ?? Boolean(fastMode),
                   routeChangeAttribution,
                 },
               ),
