@@ -212,7 +212,7 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
 
   private async detectBackend(): Promise<
     | { kind: 'hyprland'; python: string; script: string }
-    | { kind: 'xvfb'; xvfb: string }
+    | { kind: 'xvfb'; xvfb: string; hasPeerCredVerifier: boolean }
     | null
   > {
     if (this.deps.platform !== 'linux') return null;
@@ -228,9 +228,12 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
       }
     }
 
-    const xvfb = await this.deps.findExecutable('Xvfb');
+    const [xvfb, python] = await Promise.all([
+      this.deps.findExecutable('Xvfb'),
+      this.deps.findExecutable('python3'),
+    ]);
     if (xvfb) {
-      return { kind: 'xvfb', xvfb };
+      return { kind: 'xvfb', xvfb, hasPeerCredVerifier: Boolean(python) };
     }
 
     return null;
@@ -291,10 +294,16 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
       supported: true,
       platform: 'linux',
       backend: 'linux-xvfb',
+      ...(detected.hasPeerCredVerifier
+        ? {}
+        : {
+            unsupportedReason:
+              'Xvfb is available for creating an isolated display, but verified browser routing requires python3 (for SO_PEERCRED X11 socket peer verification). Install python3 to enable verified browser routing.',
+          }),
       capabilities: {
         create: true,
         routeWindow: false,
-        routeBrowser: true,
+        routeBrowser: detected.hasPeerCredVerifier,
         remoteDesktopView: false,
         nonFocusStealing: true,
       },

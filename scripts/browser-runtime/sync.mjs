@@ -1827,14 +1827,19 @@ async function pageTargetId(page: Page): Promise<string | null> {
     launchOptions,
   );`,
       replace: `  const resolveCurrentLaunchDisplay = () => {
-    const displayEnv = process.platform === "linux" ? getBrowserLaunchDisplayEnv() : null;
+    const usesCallerEnv = Boolean(launchOptions.env);
+    const displayEnv =
+      !usesCallerEnv && process.platform === "linux" ? getBrowserLaunchDisplayEnv() : null;
+    const baseEnv = usesCallerEnv
+      ? omitChromeProxyEnv(launchOptions.env!)
+      : omitChromeProxyEnv(process.env);
     const env: NodeJS.ProcessEnv = {
-      ...omitChromeProxyEnv(process.env),
+      ...baseEnv,
       ...(displayEnv
         ? { DISPLAY: displayEnv.DISPLAY, XAUTHORITY: displayEnv.XAUTHORITY }
         : {}),
       // Reduce accidental sharing with the user's env.
-      HOME: os.homedir(),
+      HOME: usesCallerEnv ? (baseEnv.HOME ?? os.homedir()) : os.homedir(),
     };
     if (process.platform === "linux") {
       const chromiumStateDir = path.join(resolvePreferredOpenClawTmpDir(), ".chromium");
@@ -1843,13 +1848,13 @@ async function pageTargetId(page: Page): Promise<string | null> {
     }
     const effectiveOptions: ManagedBrowserHeadlessOptions = {
       ...launchOptions,
-      env: launchOptions.env ?? env,
+      env,
     };
     return { displayEnv, env, launchOptions: effectiveOptions };
   };
   let activeLaunchDisplay = resolveCurrentLaunchDisplay();
   const initialLaunchDisplayEnv = activeLaunchDisplay.displayEnv;
-  const headlessMode = resolveManagedBrowserHeadlessMode(
+  let headlessMode = resolveManagedBrowserHeadlessMode(
     resolved,
     profile,
     activeLaunchDisplay.launchOptions,
@@ -2440,55 +2445,63 @@ import { monitorChromeStartup } from "../../../../shim/chrome-startup.js";`,
       env.XDG_CONFIG_HOME ??= chromiumStateDir;
       env.XDG_CACHE_HOME ??= chromiumStateDir;
     }`,
-          `    // Re-read and verify the live virtual display endpoint right before spawning
-    // Chrome so a display exit or replacement during async preparation never spawns
-    // against stale DISPLAY/XAUTHORITY or spills onto the physical desktop.
-    activeLaunchDisplay = resolveCurrentLaunchDisplay();
-    if (initialLaunchDisplayEnv && !activeLaunchDisplay.displayEnv && !launchOptions.env) {
-      throw new BrowserProfileUnavailableError(
-        \`Browser profile "\${profile.name}" cannot launch: AI virtual display exited before Chrome started.\`,
+          `    // Re-read and verify the live virtual display endpoint immediately before
+    // EVERY spawn attempt (including executable rediscovery retries) so a display
+    // exit or replacement never spawns against stale DISPLAY/XAUTHORITY or reports
+    // a mismatched headlessMode.
+    const prepareSpawnAttempt = async () => {
+      activeLaunchDisplay = resolveCurrentLaunchDisplay();
+      if (initialLaunchDisplayEnv && !activeLaunchDisplay.displayEnv) {
+        throw new BrowserProfileUnavailableError(
+          \`Browser profile "\${profile.name}" cannot launch: AI virtual display exited before Chrome started.\`,
+        );
+      }
+      if (activeLaunchDisplay.displayEnv?.verify) {
+        let endpointValid = false;
+        try {
+          endpointValid = Boolean(await activeLaunchDisplay.displayEnv.verify());
+        } catch {
+          endpointValid = false;
+        }
+        if (!endpointValid) {
+          throw new BrowserProfileUnavailableError(
+            \`Browser profile "\${profile.name}" cannot launch: AI virtual display endpoint is no longer valid.\`,
+          );
+        }
+        // Re-read synchronously after async verify so an exit during verification fails closed.
+        const postVerify = resolveCurrentLaunchDisplay();
+        if (
+          !postVerify.displayEnv ||
+          postVerify.displayEnv.DISPLAY !== activeLaunchDisplay.displayEnv.DISPLAY ||
+          postVerify.displayEnv.XAUTHORITY !== activeLaunchDisplay.displayEnv.XAUTHORITY
+        ) {
+          throw new BrowserProfileUnavailableError(
+            \`Browser profile "\${profile.name}" cannot launch: AI virtual display changed during verification.\`,
+          );
+        }
+        activeLaunchDisplay = postVerify;
+      }
+      const spawnMissingDisplayError = getManagedBrowserMissingDisplayError(
+        resolved,
+        profile,
+        activeLaunchDisplay.launchOptions,
       );
-    }
-    if (activeLaunchDisplay.displayEnv?.verify && !launchOptions.env) {
-      let endpointValid = false;
-      try {
-        endpointValid = Boolean(await activeLaunchDisplay.displayEnv.verify());
-      } catch {
-        endpointValid = false;
+      if (spawnMissingDisplayError) {
+        throw new BrowserProfileUnavailableError(spawnMissingDisplayError);
       }
-      if (!endpointValid) {
-        throw new BrowserProfileUnavailableError(
-          \`Browser profile "\${profile.name}" cannot launch: AI virtual display endpoint is no longer valid.\`,
-        );
-      }
-      // Re-read synchronously after async verify so an exit during verification fails closed.
-      const postVerify = resolveCurrentLaunchDisplay();
-      if (
-        !postVerify.displayEnv ||
-        postVerify.displayEnv.DISPLAY !== activeLaunchDisplay.displayEnv.DISPLAY ||
-        postVerify.displayEnv.XAUTHORITY !== activeLaunchDisplay.displayEnv.XAUTHORITY
-      ) {
-        throw new BrowserProfileUnavailableError(
-          \`Browser profile "\${profile.name}" cannot launch: AI virtual display changed during verification.\`,
-        );
-      }
-      activeLaunchDisplay = postVerify;
-    }
-    const spawnMissingDisplayError = getManagedBrowserMissingDisplayError(
-      resolved,
-      profile,
-      activeLaunchDisplay.launchOptions,
-    );
-    if (spawnMissingDisplayError) {
-      throw new BrowserProfileUnavailableError(spawnMissingDisplayError);
-    }
-    const args = buildOpenClawChromeLaunchArgs({
-      resolved,
-      profile,
-      userDataDir,
-      ...activeLaunchDisplay.launchOptions,
-    });
-    const env = activeLaunchDisplay.env;`,
+      headlessMode = resolveManagedBrowserHeadlessMode(
+        resolved,
+        profile,
+        activeLaunchDisplay.launchOptions,
+      );
+      const args = buildOpenClawChromeLaunchArgs({
+        resolved,
+        profile,
+        userDataDir,
+        ...activeLaunchDisplay.launchOptions,
+      });
+      return { args, env: activeLaunchDisplay.env };
+    };`,
         ],
         [
           `    const preparedSpawn = prepareOomScoreAdjustedSpawn(exe.path, args, {
@@ -2499,6 +2512,7 @@ import { monitorChromeStartup } from "../../../../shim/chrome-startup.js";`,
       env: preparedSpawn.env,
     }) as unknown as ChildProcessWithoutNullStreams;`,
           `    while (true) {
+      const { args, env } = await prepareSpawnAttempt();
       const preparedSpawn = prepareOomScoreAdjustedSpawn(exe.path, args, { env });
       let proc: ChildProcess | undefined;
       let stderrOutput = "";

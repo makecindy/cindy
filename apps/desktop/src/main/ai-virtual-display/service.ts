@@ -217,6 +217,22 @@ export class AiVirtualDisplayService {
       }
 
       if (request.target === 'browser') {
+        const probe = await this.backend.probe();
+        context?.assertAuthorized?.();
+        const liveActive = this.backend.getActiveDisplay();
+        if (!liveActive) {
+          throw new AiVirtualDisplayError(
+            'VIRTUAL_DISPLAY_NOT_ACTIVE',
+            'AI virtual display is not running. Start it first before routing windows.',
+          );
+        }
+        if (!probe.capabilities.routeBrowser) {
+          throw new AiVirtualDisplayError(
+            'VIRTUAL_DISPLAY_DEPENDENCY_MISSING',
+            probe.unsupportedReason ??
+              'Verified browser routing is unavailable on this host because required dependencies are missing.',
+          );
+        }
         if (!this.hooks.routeBrowserToDisplay) {
           throw new AiVirtualDisplayError(
             'VIRTUAL_DISPLAY_ROUTE_FAILED',
@@ -224,7 +240,7 @@ export class AiVirtualDisplayService {
           );
         }
         return this.hooks.routeBrowserToDisplay(
-          active,
+          liveActive,
           this.getLaunchDisplayEnv(),
           context?.assertAuthorized,
         );

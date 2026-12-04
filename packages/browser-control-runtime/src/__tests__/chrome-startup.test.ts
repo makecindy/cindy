@@ -586,6 +586,67 @@ describe('managed Chrome startup failures', () => {
     }
   });
 
+  it('re-verifies the virtual display before retrying after async ENOENT executable rediscovery and does not spawn a second process when Xvfb exits', async () => {
+    useLinux();
+    vi.stubEnv('OPENCLAW_CHILD_OOM_SCORE_ADJ', '0');
+    vi.stubEnv('DISPLAY', ':0');
+    vi.stubEnv('XAUTHORITY', path.join(os.tmpdir(), 'main-session-xauth'));
+    const xvfbAuth = path.join(os.tmpdir(), 'cindy-xvfb-99', 'Xauthority');
+    setBrowserLaunchDisplayEnvProvider(() => {
+      // Virtual display is active during preflight and attempt 1, then exits before attempt 2.
+      if (vi.mocked(spawn).mock.calls.length === 0) {
+        return {
+          DISPLAY: ':99',
+          XAUTHORITY: xvfbAuth,
+          verify: async () => vi.mocked(spawn).mock.calls.length === 0,
+        };
+      }
+      return null;
+    });
+    try {
+      plans = ['ENOENT', 'ready'];
+      await expect(launch(undefined, undefined, false)).rejects.toThrow(
+        /AI virtual display exited before Chrome started/i,
+      );
+      expect(spawn).toHaveBeenCalledTimes(1);
+    } finally {
+      setBrowserLaunchDisplayEnvProvider(null);
+    }
+  });
+
+  it('uses explicit launchOptions.env consistently for headless calculation, args, and spawn without leaking virtual display env', async () => {
+    useLinux();
+    vi.stubEnv('DISPLAY', ':0');
+    const verifySpy = vi.fn(async () => true);
+    setBrowserLaunchDisplayEnvProvider(() => ({
+      DISPLAY: ':99',
+      XAUTHORITY: path.join(os.tmpdir(), 'cindy-xvfb-99', 'Xauthority'),
+      verify: verifySpy,
+    }));
+    try {
+      plans = ['ready'];
+      const resolved = resolveBrowserConfig({
+        defaultProfile: 'Cindy',
+        profiles: { Cindy: { cdpPort: 18800, color: '#00D9C5' } },
+      });
+      const profile = resolveProfile(resolved, 'Cindy');
+      if (!profile) throw new Error('test profile missing');
+      const customAuth = path.join(os.tmpdir(), 'custom-caller-xauth');
+      const running = await launchOpenClawChrome(resolved, profile, {
+        env: { DISPLAY: ':42', XAUTHORITY: customAuth },
+      });
+      expect(running.headless).toBe(false);
+      expect(verifySpy).not.toHaveBeenCalled();
+      const chromeSpawnOptions = vi.mocked(spawn).mock.calls[0]?.[2] as {
+        env?: NodeJS.ProcessEnv;
+      };
+      expect(chromeSpawnOptions?.env?.DISPLAY).toBe(':42');
+      expect(chromeSpawnOptions?.env?.XAUTHORITY).toBe(customAuth);
+    } finally {
+      setBrowserLaunchDisplayEnvProvider(null);
+    }
+  });
+
   it.each(['global', 'profile'] as const)('keeps explicit Linux %s preference after wrapped disappearance', async (scope) => {
     useLinux();
     plans = [{ exitCode: 127, removeExecutable: true, stderr: 'exec: Chrome: not found' }];

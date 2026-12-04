@@ -482,7 +482,8 @@ describe('LinuxAiVirtualDisplayBackend', () => {
       platform: 'linux',
       env: {},
       // Note: xauth is NOT installed; Node writes the 0o600 binary Xauthority directly.
-      findExecutable: async (name) => (name === 'Xvfb' ? '/usr/bin/Xvfb' : null),
+      // python3 is installed for SO_PEERCRED verification of X11 socket peer identity.
+      findExecutable: async (name) => (name === 'Xvfb' || name === 'python3' ? name : null),
       exists: async (target) => occupied.has(target),
       mkdtemp: async () => path.join('/tmp', 'cindy-xvfb-test'),
       writeFile: async (target, data, mode) => {
@@ -955,6 +956,67 @@ describe('LinuxAiVirtualDisplayBackend', () => {
       backend.create({ width: 1280, height: 800, label: 'Cindy AI Canvas' }, vi.fn()),
     ).rejects.toMatchObject({ errorCode: 'VIRTUAL_DISPLAY_UNAVAILABLE' });
     expect(backend.getActiveDisplay()).toBeNull();
+  });
+
+  it('keeps Xvfb display creation on Xvfb-only Linux hosts without python3 but reports routeBrowser=false with explicit diagnostic', async () => {
+    const socketDir = path.join(os.tmpdir(), `cindy-xvfb-no-py-${process.pid}`);
+    let spawned = false;
+    const occupied = new Set<string>();
+    const backend = new LinuxAiVirtualDisplayBackend({
+      platform: 'linux',
+      env: {},
+      // Minimal Linux host: only Xvfb is installed, python3 is absent.
+      findExecutable: async (name) => (name === 'Xvfb' ? 'Xvfb' : null),
+      exists: async (target) => occupied.has(target) || (spawned && target === path.join(socketDir, 'X99')),
+      mkdtemp: async () => path.join(socketDir, 'auth'),
+      writeFile: async (target) => {
+        occupied.add(target);
+      },
+      rm: async () => undefined,
+      spawnProcess: () => {
+        spawned = true;
+        return createFakeHelper(undefined, 6300).proc;
+      },
+      verifyXvfbSocketOwner: async ({ pid }) => pid === 6300,
+      sleep: async () => undefined,
+      x11SocketDir: socketDir,
+      x11LockDir: socketDir,
+    });
+
+    const probe = await backend.probe();
+    expect(probe).toMatchObject({
+      supported: true,
+      platform: 'linux',
+      backend: 'linux-xvfb',
+      capabilities: {
+        create: true,
+        routeWindow: false,
+        routeBrowser: false,
+        remoteDesktopView: false,
+        nonFocusStealing: true,
+      },
+    });
+    expect(probe.unsupportedReason).toMatch(/python3/i);
+
+    const routeBrowserSpy = vi.fn();
+    const service = new AiVirtualDisplayService(backend, {
+      routeBrowserToDisplay: routeBrowserSpy,
+    });
+
+    // Display creation still succeeds on Xvfb-only hosts.
+    const created = await service.create({ width: 1280, height: 800 });
+    expect(created.created).toBe(true);
+    expect(created.status.active).toBe(true);
+    expect(created.status.capabilities.routeBrowser).toBe(false);
+
+    // Browser routing fails closed with VIRTUAL_DISPLAY_DEPENDENCY_MISSING instead of misleading moved=false.
+    await expect(service.routeWindow({ target: 'browser' })).rejects.toMatchObject({
+      errorCode: 'VIRTUAL_DISPLAY_DEPENDENCY_MISSING',
+      message: expect.stringMatching(/python3/i),
+    });
+    expect(routeBrowserSpy).not.toHaveBeenCalled();
+
+    await service.destroy();
   });
 });
 
