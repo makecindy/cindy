@@ -382,6 +382,10 @@ export function prepareSessionEvent(
       ) {
         deps.turnModelPromiseBySession.set(session.id, deps.readSessionModelForUsage(session.id));
       }
+      if (session.agentKind === 'acp' && !wasInTurn && !session.remoteHostId && !session.agentDeviceId
+        && admitUsage?.() !== false) {
+        beginCompanyTurn(session, getSessionProvider(session.id), 'acp', event.sessionTurnGeneration ?? session.getTurnGeneration());
+      }
       if ((event.source === 'pi' || event.source === 'codex' || event.source === 'claude-code')
         && admitUsage?.() !== false && (!wasInTurn || !deps.turnUsageContextBySession.has(session.id))) {
         const context = captureTurnUsageContext(session.id, undefined, event.source, session.model);

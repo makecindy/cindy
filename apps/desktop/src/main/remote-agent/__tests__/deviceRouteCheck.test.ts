@@ -44,6 +44,28 @@ describe('checkDeviceRoute', () => {
       .resolves.toBeNull();
   });
 
+  // Refs #15302: a signed-out subscription still lists its models. Existing cases only
+  // cover absent sources. Exercise the selection precheck with an in-memory catalog (unit).
+  it('keeps an explicit subscription pinned when its connection changes', async () => {
+    const model = 'gpt-6.2-sol';
+    const subscription = view('mac-subscription', { codex: [model] });
+    const other = view('other-connection', { codex: [model] });
+    const readViews = async () => [subscription, other];
+    await expect(checkDeviceRoute(readViews, 'codex', subscription.id, model)).resolves.toBeNull();
+    subscription.connected = false;
+    await expect(checkDeviceRoute(readViews, 'codex', subscription.id, model)).resolves.toBe('provider-disconnected');
+    await expect(checkDeviceRoute(readViews, 'codex', null, model)).resolves.toBeNull();
+    subscription.removed = true;
+    await expect(checkDeviceRoute(readViews, 'codex', subscription.id, model)).resolves.toBe('not-offered');
+  });
+
+  it('defers member selection for a remote group and requires the saved model on a disconnected member', async () => {
+    const member = { ...view('sub', { codex: ['glm-5.2'] }), connected: false };
+    const group = { ...member, group: { members: [{ kind: 'device', agentDeviceId: 'other-pc', providerId: 'sub' }] } };
+    await expect(checkDeviceRoute(async () => [group], 'codex', 'sub', 'glm-5.2')).resolves.toBeNull();
+    await expect(checkDeviceRoute(async () => [member], 'codex', 'sub', 'glm-5.2[1m]')).resolves.toBe('not-offered');
+  });
+
   it('分享来的供应商不可用时保留分享原因', async () => {
     for (const code of ['REMOTE_AGENT_SHARE_PAUSED', 'REMOTE_AGENT_SHARE_REMOVED', 'REMOTE_AGENT_SHARE_UNAVAILABLE']) {
       await expect(checkDeviceRoute(async () => { throw new Error(`[${code}] nope`); }, 'claude-code', null, 'x'))

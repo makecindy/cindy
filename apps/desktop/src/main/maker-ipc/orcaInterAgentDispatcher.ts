@@ -304,6 +304,7 @@ export interface OrcaInterAgentDispatcher {
   rollbackQueuedOrcaInterAgentAcceptedCallback: (
     sessionId: string,
     clientId: string | undefined,
+    retain?: boolean,
   ) => Promise<void>;
   settleQueuedOrcaInterAgentAcceptedCallback: (
     sessionId: string,

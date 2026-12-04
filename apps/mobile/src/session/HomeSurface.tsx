@@ -3121,11 +3121,12 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const avatarValue = t(`deviceLink.avatarConnection.${avatarConnection}`);
   const avatarName = user?.name.trim() || user?.email;
   const avatarImage = user?.avatar;
+  const homeMenuAvatarSize = Platform.OS === 'ios' ? 'regular' : 'compact';
   const menuAvatar = useMemo(() => homeCacheUserId ? {
-    artwork: <HomeConnectionAvatar size="compact" imageUrl={avatarImage} name={avatarName}
-      connection={avatarConnection} visible={!chromeMenuOpen} />,
+    artwork: <HomeConnectionAvatar size={homeMenuAvatarSize} surface={Platform.OS === 'ios' ? 'glass' : 'plain'}
+      imageUrl={avatarImage} name={avatarName} connection={avatarConnection} visible={!chromeMenuOpen} />,
     value: avatarValue,
-  } : undefined, [homeCacheUserId, avatarImage, avatarName, avatarConnection, chromeMenuOpen, avatarValue]);
+  } : undefined, [homeCacheUserId, homeMenuAvatarSize, avatarImage, avatarName, avatarConnection, chromeMenuOpen, avatarValue]);
   // This phone was removed on the official network: the row offers 「重新加入」 instead of a resync.
   const homeRejoin = useMobileDeviceRejoin(networkUnavailable ? null : activeConnectionIssue);
   // Cached rows and failed hydration are not proof that a computer is offline.
@@ -4648,7 +4649,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         <HomeHeaderGlassButton
           accessibilityLabel={t('devices.list.a11y.openMenu')}
           accessibilityValue={menuAvatar?.value}
-          artworkSize={menuAvatar ? iconSize.display : iconSize.action}
+          artworkSize={menuAvatar ? (Platform.OS === 'ios' ? navigationChrome.target : iconSize.display) : iconSize.action}
           onPress={openChromeMenu}
           testID="home.chromeMenu"
         >

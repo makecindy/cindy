@@ -204,7 +204,9 @@
     "checkFailedDetail": "檢查更新失敗：{{detail}}",
     "checkFailed": "檢查更新失敗，請稍後重試",
     "currentLabel": "目前版本",
-    "pairedDesktopLabel": "配套桌面版本"
+    "pairedDesktopLabel": "配套桌面版本",
+    "tryBetaHint": "想提前體驗新版本？前往官網查看 ›",
+    "tryBetaHintAccessibility": "在瀏覽器開啟官網下載頁查看搶先體驗版"
   },
   "betaChannel": {
     "title": "Beta 測試管道",

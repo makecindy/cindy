@@ -44,6 +44,25 @@
     }
   },
   "providerAccountUsage": {
+    "bailian": {
+      "dashboard": "打开百炼用量页",
+      "title": "百炼账号余量",
+      "connect": "连接百炼",
+      "disconnect": "断开百炼",
+      "cliMissing": "请先安装百炼官方 CLI（bl），再连接。",
+      "note": "显示已登录的百炼账号余量，不校验模型 Key 归属。退出应用后需要重新授权。",
+      "error": {
+        "no-credentials": "请先连接百炼账号以查看余量。",
+        "auth": "百炼官方 CLI 授权失败，请重新连接百炼账号。",
+        "rate-limited": "百炼限制了余量查询频率，请稍后重试。",
+        "network": "Cindy 无法连接百炼余量服务，请检查网络。",
+        "server": "百炼暂时无法返回余量，请稍后重试。",
+        "invalid-response": "百炼 CLI 返回了无法读取的余量数据。",
+        "throttled": "刚刚查询过百炼余量，请稍后重试。",
+        "unknown": "Cindy 无法读取百炼账号余量，请重试。",
+        "updating": "百炼连接状态已变化，请刷新余量。"
+      }
+    },
     "kimi": {
       "refresh": "刷新配额",
       "usage": "查看 Kimi Code 用量",
@@ -961,6 +980,11 @@
       "deleted": "已删除 {{provider}} 的电脑组"
     }
   },
+  "schedulerNodeMissing": {
+    "generate": "请安装 Node.js，将其可执行文件所在目录加入启动 Cindy 时使用的 PATH，然后重启 Cindy 并重新生成前置检查。",
+    "title": "以下自动化的前置检查需要 Node.js",
+    "repair": "Cindy 的 PATH 中找不到 node。如未安装，请先安装 Node.js。在终端运行 node -p process.execPath 获取绝对路径。编辑每项自动化，仅将 xdt-node 替换为加引号的该路径，保留后续参数。在「前置检查」中点「测试」，再保存。"
+  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "适合宽度",
@@ -1131,6 +1155,19 @@
   },
   "appBadge": {
     "attentionCount": "需要关注的任务：{{count}}"
+  },
+  "deviceTerminal": {
+    "title": "终端",
+    "openFailed": "打不开终端",
+    "ended": "SSH 连接已结束",
+    "disconnected": "连接已断开（退出码 {{code}}）",
+    "reconnect": "重新连接",
+    "retry": "重试",
+    "errors": {
+      "SSH_NOT_READY": "这台设备的 SSH 还没准备好",
+      "SSH_NOT_FOUND": "这台电脑上没有找到 ssh 命令",
+      "SPAWN_FAILED": "终端没能启动"
+    }
   },
   "remoteDesktop": {
     "windowsTitle": "锁屏控制",
@@ -1741,7 +1778,8 @@
     "harness": {
       "claude-code": "Claude Code",
       "codex": "Codex",
-      "pi": "Pi"
+      "pi": "Pi",
+      "acp": "插件引擎"
     },
     "usage": {
       "recordedSpend": "已记录支出 {{amount}}",
@@ -1813,7 +1851,8 @@
       "harness": {
         "claude-code": "Claude Code",
         "codex": "Codex",
-        "pi": "Pi"
+        "pi": "Pi",
+        "acp": "插件引擎"
       },
       "dailyAverage": "日均",
       "paid": "实付",
@@ -7835,7 +7874,9 @@
         "updateAria": "查看并管理「{{name}}」的更新",
         "offlineReason": "设备离线",
         "controlOffReason": "已关闭「控制它」",
-        "notReadyReason": "当前状态不可用"
+        "notReadyReason": "当前状态不可用",
+        "menuAria": "「{{name}}」的更多操作",
+        "deleteOnlineReason": "设备离线后才能删除"
       },
       "updateDialog": {
         "title": "更新 · {{name}}",
@@ -10292,6 +10333,42 @@
         "noProjects": "这台电脑还没有可选项目。",
         "projectLoading": "正在读取项目开关…",
         "projectReadFailed": "项目开关读取失败，请重试。"
+      },
+      "reviews": {
+        "tab": "评价",
+        "edit": "修改评价",
+        "noText": "暂无文字评论",
+        "moderationPending": "审核中 · 仅自己可见",
+        "moderationRejected": "未通过审核 · 仅自己可见",
+        "noPublicReviews": "暂无公开评价",
+        "title": "评分与评价",
+        "view": "查看评价",
+        "mine": "我的评价",
+        "all": "全部评价",
+        "reviewPlugin": "评价 {{name}}",
+        "rating": "评分",
+        "stars_one": "{{count}} 星",
+        "stars_other": "{{count}} 星",
+        "textOptional": "评价文字（选填）",
+        "submit": "提交评价",
+        "update": "更新评价",
+        "cancel": "取消",
+        "action": "评价",
+        "distribution": "评分分布",
+        "open": "评价插件",
+        "collapse": "收起评价",
+        "choosePlugin": "选择要评价的插件",
+        "loading": "正在读取评价…",
+        "loadFailed": "无法读取或保存评价。",
+        "notInstalled": "安装此插件后即可评价。",
+        "more": "加载更多",
+        "count": "{{count}} 人评分",
+        "score": "{{value}} · {{count}} 人评分",
+        "anonymousToggle": "匿名",
+        "anonymousAuthor": "匿名用户",
+        "noReviews": "暂无评价",
+        "publicName": "将以 {{name}} 公开",
+        "signIn": "登录后即可评价此插件。"
       },
       "usage": {
         "downloadExplanation": "累计下载请求次数：成功获取安装包下载地址后计一次，包括更新、重装及重新获取地址的重试；不代表成功安装次数。",
@@ -17249,11 +17326,15 @@
       "label_other": "{{count}} 条新消息"
     },
     "messageNavRail": {
+      "onlyMine": "只看我的提问",
+      "showAll": "显示全部提问",
       "you": "你",
       "aria": "提问导航",
       "jumpAria": "跳转到第 {{index}} 条提问：{{preview}}",
       "attachmentOnly_one": "附件 {{count}} 件",
       "attachmentOnly_other": "附件 {{count}} 件",
+      "hiddenEarlierOwn_one": "更早还有 {{count}} 条你的提问",
+      "hiddenEarlierOwn_other": "更早还有 {{count}} 条你的提问",
       "hiddenEarlier_one": "更早还有 {{count}} 条提问",
       "hiddenEarlier_other": "更早还有 {{count}} 条提问"
     },
@@ -19385,7 +19466,7 @@
             "body": "需要你动手的事都处理完了，起来走走，晒晒太阳。"
           },
           "moon": {
-            "title": "可以安心休息了",
+            "title": "享受片刻宁静",
             "body": "暂时没有等你处理的任务，有新进展会再出现在这里。"
           },
           "sprout": {
