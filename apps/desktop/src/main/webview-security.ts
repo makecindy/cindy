@@ -24,8 +24,9 @@
 
 import path from 'node:path';
 import { installNativeTrackpad } from './nativeTrackpad';
+import { installBrowserGuestNavigationGestures } from './windowNavigationGestures.js';
 
-import { app, session, type BrowserWindow, type Session, type WebContents } from 'electron';
+import { app, BrowserWindow, session, type Session, type WebContents } from 'electron';
 import { CURRENT_APP_ID } from '../shared/brandRegion';
 
 import {
@@ -836,6 +837,11 @@ export function installBrowserGuestHandlers(
   guestContents: WebContents,
 ): void {
   installNativeTrackpad(hostContents, guestContents);
+  const ownerWindow =
+    typeof BrowserWindow?.fromWebContents === 'function'
+      ? BrowserWindow.fromWebContents(hostContents)
+      : null;
+  installBrowserGuestNavigationGestures(guestContents, ownerWindow);
   guestContents.setWindowOpenHandler((details) => {
     if (!isRoutablePopupUrl(details.url) && !isInitialBlankPopupUrl(details.url)) {
       return { action: 'deny' };
