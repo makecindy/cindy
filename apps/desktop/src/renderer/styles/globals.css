@@ -1304,41 +1304,25 @@ body.resizing-pane [data-ghost-webview] {
   to { transform: rotate(1turn); }
 }
 
-/* A moving mask and an equal counter-translation keep the highlighted letters stationary.
-   Only transforms animate; both copies truncate identically at narrow widths. */
-.work-group-title { position: relative; }
-.work-group-sheen {
-  position: absolute;
-  inset: 0 auto 0 0;
-  width: 50%;
-  overflow: hidden;
-  pointer-events: none;
-  mask-image: linear-gradient(90deg, transparent, currentColor, transparent);
-  animation: work-group-sheen 2.6s linear infinite;
-}
-.work-group-sheen::after {
-  content: attr(data-label);
-  display: block;
-  width: 200%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: var(--text-primary);
-  animation: work-group-sheen-text 2.6s linear infinite;
-}
-@keyframes work-group-sheen {
-  from { transform: translateX(-100%); }
-  55%, to { transform: translateX(200%); }
-}
-@keyframes work-group-sheen-text {
-  from { transform: translateX(50%); }
-  55%, to { transform: translateX(-100%); }
-}
-
 .work-step {
   --step-content-inset: 22px; /* 16px heading glyph plus its 6px label gap */
   --step-center-y: max(12px, calc(0.5lh + 2px));
+  /* The beam is the theme's emphasis colour pushed apart from grey text: a vivid mid-tone on
+     light surfaces, a bright tint on dark ones. A hue-less emphasis (the Cindy monochrome
+     themes) has nothing to saturate, so `min(c * 12, 1)` fades the target back to plain
+     contrast: near-black on light, near-white on dark. Light L 0.5 with chroma capped at 0.22
+     keeps the lit text above 4.5:1 on light surfaces. */
+  --work-step-beam: var(--text-primary-emphasis);
   position: relative;
   min-width: 0;
+}
+@supports (color: oklch(from red l c h)) {
+  .work-step {
+    --work-step-beam: oklch(from var(--accent-emphasis) calc(0.15 + min(c * 12, 1) * 0.35) calc(min(c * 2, 0.22) * min(c * 12, 1)) h);
+  }
+  .dark .work-step {
+    --work-step-beam: oklch(from var(--accent-emphasis) calc(0.97 - min(c * 12, 1) * 0.13) calc(c * 1.5) h);
+  }
 }
 .work-step::before, .work-step:not([data-step-last])::after {
   content: '';
@@ -1373,6 +1357,7 @@ body.resizing-pane [data-ghost-webview] {
   background: transparent;
   opacity: 1;
 }
+/* The live dot marks where the run is now. It stays lit and still; the motion is the beam on its text. */
 .work-step[data-step-live] .work-step-dot {
   border: 0;
   color: var(--text-primary);
@@ -1385,21 +1370,60 @@ body.resizing-pane [data-ghost-webview] {
   border-radius: 0;
   opacity: 1;
 }
-.work-step[data-step-live] .work-step-dot::after {
-  content: '';
+/* A step's verb and target share one box, so one beam crosses both. */
+.work-step-text {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+/* One beam crosses the live step's text, then rests. Unlit text sits at the soft secondary
+   tone so the beam reads clearly even where the beam is near-black; the beam is a window onto
+   a copy of the same text. The window slides right while the copy slides left by the same
+   distance, so the letters hold still and only transforms animate. Row hover only lifts the
+   surface, so the text never brightens into the beam's colour. */
+.work-step[data-step-live] .work-step-text > .work-step-label { color: var(--text-secondary); }
+.work-step-sheen {
+  --sheen-width: 0.32;
   position: absolute;
-  inset: 0;
-  /* design: intrinsic-geometry — the echo expands from the circular marker. */
-  border-radius: 50%;
-  background: currentColor;
-  opacity: 0;
-  animation: work-step-halo 2.4s var(--motion-ease-out) infinite;
+  inset: 0 auto 0 0;
+  width: calc(100% * var(--sheen-width));
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  color: var(--text-primary);
+  mask-image: linear-gradient(90deg, transparent, currentColor 35%, currentColor 65%, transparent);
+  animation: work-step-sheen 2.4s linear infinite;
 }
-@keyframes work-step-halo {
-  from { opacity: 0.3; transform: scale(1); }
-  65%, to { opacity: 0; transform: scale(2.6); }
+.work-step-sheen-text {
+  position: absolute;
+  inset: 0 auto 0 0;
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  width: calc(100% / var(--sheen-width));
+  animation: work-step-sheen-text 2.4s linear infinite;
 }
-.work-step[data-step-live] :is(.work-step-label, [data-agent-action-raw-command]) { color: var(--text-primary); }
+/* The copy repaints letters only: chip fills and borders stay transparent (keeping their
+   space), so a translucent chip is not painted twice under the beam. */
+.work-step-sheen-text * {
+  color: var(--work-step-beam);
+  background: none;
+  border-color: transparent;
+}
+/* The copy's letters are generated, so the step text exists once in the DOM. */
+.work-step-sheen-text [data-sheen-text]::before { content: attr(data-sheen-text); }
+@keyframes work-step-sheen {
+  from { transform: translateX(-100%); }
+  60%, to { transform: translateX(calc(100% / var(--sheen-width))); }
+}
+@keyframes work-step-sheen-text {
+  from { transform: translateX(calc(100% * var(--sheen-width))); }
+  60%, to { transform: translateX(-100%); }
+}
 @media (hover: hover) and (pointer: fine) {
   .work-step-chevron { opacity: 0; }
   .work-step-button:is(:hover, :focus-visible, [aria-expanded='true']) .work-step-chevron { opacity: 1; }
@@ -1414,7 +1438,7 @@ body.resizing-pane [data-ghost-webview] {
   }
   .work-step::before, .work-step::after { background: GrayText; }
   .work-step[data-step-live] .work-step-dot { color: Highlight; outline: 1px solid Highlight; outline-offset: 2px; }
-  .work-group-sheen, .work-step-dot::after { display: none; }
+  .work-step-sheen { display: none; }
 }
 
 /* 选了「光球」状态动画时的状态文字(DESIGN.md §2 Orb status palette / §14.4,2026-12-01):
@@ -1640,9 +1664,8 @@ body.resizing-pane [data-ghost-webview] {
   .star-spark-b,
   .star-inner,
   .work-group-ring,
-  .work-group-sheen,
-  .work-group-sheen::after,
-  .work-step-dot::after,
+  .work-step-sheen,
+  .work-step-sheen-text,
   .status-text-sweep,
   .status-dots-hop > i,
   .stream-word,
@@ -1658,7 +1681,9 @@ body.resizing-pane [data-ghost-webview] {
     will-change: auto;
   }
 
-  .work-group-sheen { display: none; }
+  /* Without the beam, the live step is told apart by standing one notch brighter. */
+  .work-step-sheen { display: none; }
+  .work-step[data-step-live] .work-step-text > .work-step-label { color: var(--text-primary); }
   .work-group-glyph::after, .work-group-orbit, .work-step-chevron svg { transition: none; }
 
   .task-mode-toggle [data-mode-icon],
@@ -1704,9 +1729,8 @@ body.resizing-pane [data-ghost-webview] {
 [data-app-hidden='true'] .star-spark-b,
 [data-app-hidden='true'] .star-inner,
 [data-app-hidden='true'] .work-group-ring,
-[data-app-hidden='true'] .work-group-sheen,
-[data-app-hidden='true'] .work-group-sheen::after,
-[data-app-hidden='true'] .work-step-dot::after,
+[data-app-hidden='true'] .work-step-sheen,
+[data-app-hidden='true'] .work-step-sheen-text,
 [data-app-hidden='true'] .status-text-sweep,
 [data-app-hidden='true'] .status-dots-hop > i,
 [data-app-hidden='true'] .ghost-card-sweep,

@@ -857,6 +857,11 @@ export interface PluginMarketSnapshotOptions {
   onDeferredReconciliationSettled?: () => void;
   /** Main-only completion signal; it is not part of the Renderer snapshot. */
   onDefaultReconciliationOutcome?: (outcome: 'completed' | 'failed') => void;
+  /**
+   * Main-only: rediscover and reconcile custom sources without the official catalog.
+   * Used after a background Git refresh whose cycle already ran the official pass.
+   */
+  customSourcesOnly?: boolean;
   /** Main-only signal when the remote market catalog failed or was skipped due to HTTP 429. */
   onRateLimited?: (info: PluginMarketRateLimitEvent) => void;
   /**
@@ -1460,6 +1465,8 @@ export class PluginMarketService {
   private readonly countDeductionMaxBatches = MARKET_COUNT_DEDUCTION_MAX_BATCHES;
   private lastMaintenanceCatalog: { owner: string; fingerprint: string } | null = null;
   private readonly mutations = new Map<string, Promise<unknown>>();
+  /** Process-local retry budget; source incarnation and owner generation cannot share it. */
+  private readonly customGitRefreshRetries = new Map<string, { failures: number; retryAfter: number }>();
   private ledgerMutation: Promise<void> = Promise.resolve();
   private readonly pendingRemovalNotices = new Map<string, PluginRemovalUserNotice>();
   /**
@@ -2243,7 +2250,8 @@ export class PluginMarketService {
     if (options.onConsentHoldsChanged) this.consentHoldsChangedListener = options.onConsentHoldsChanged;
     const owner = getActiveAppSession();
     const ownerKey = marketOwnerKey(owner);
-    const key = JSON.stringify([ownerKey, !!options.discoveryOnly, !!options.deferReconciliation, ...(options.legacyCatalog ? [true] : [])]);
+    const key = JSON.stringify([ownerKey, !!options.discoveryOnly, !!options.deferReconciliation,
+      ...(options.legacyCatalog ? [true] : []), ...(options.customSourcesOnly ? ['custom-only'] : [])]);
     const generation = this.installGeneration();
     const existing = this.snapshotFlights.get(key);
     // 只读的发现快照只并入同代次的在途读取；带对账的快照照旧合并（保持对账的串行与执行顺序）。
@@ -2364,7 +2372,8 @@ export class PluginMarketService {
       }
       const local = await this.localInstallSnapshotAsync(owner, ledger, refresh);
       requireSameMarketOwner(owner);
-      if (!options.discoveryOnly) {
+      // A custom-only pass follows an official pass; it must not resume namespace work offline.
+      if (!options.discoveryOnly && !options.customSourcesOnly) {
         getGhostManager().resumePendingResidentsOffline?.(local.ghosts);
       }
       const snapshot: PluginMarketSnapshot = {
@@ -2389,11 +2398,12 @@ export class PluginMarketService {
       }
       return snapshot;
     };
-    if (!getClientEndpoint('pluginApiBaseUrl')) {
+    const endpointConfigured = !!getClientEndpoint('pluginApiBaseUrl');
+    if (!endpointConfigured || options.customSourcesOnly) {
       const customDiscovery = await customDiscoveryPromise;
       return customOnlySnapshot(
         customDiscovery,
-        customSourceNames.length > 0 ? null : 'not-configured',
+        endpointConfigured || customSourceNames.length > 0 ? null : 'not-configured',
       );
     }
     let plugins: VisiblePluginSummary[];
@@ -3207,7 +3217,11 @@ export class PluginMarketService {
     return this.runForOwner((owner) =>
       this.withMutation(SOURCE_MUTATION_KEY, async () => {
         requireSameMarketOwner(owner);
-        return this.sourceManagerForOwner(owner).removeSource(name);
+        const store = this.sourceStore.bind(ownerScopedUserDataPath('plugin-market', 'sources.v1.json'));
+        const config = store.get(name);
+        const result = await this.sourceManagerForOwner(owner).removeSource(name);
+        if (config) this.customGitRefreshRetries.delete(this.customGitRefreshRetryKey(owner, config));
+        return result;
       }),
     );
   }
@@ -3216,9 +3230,72 @@ export class PluginMarketService {
     return this.runForOwner((owner) =>
       this.withMutation(SOURCE_MUTATION_KEY, async () => {
         requireSameMarketOwner(owner);
-        return this.sourceManagerForOwner(owner).refreshSource(name);
+        const store = this.sourceStore.bind(ownerScopedUserDataPath('plugin-market', 'sources.v1.json'));
+        const config = store.get(name);
+        const result = await this.sourceManagerForOwner(owner).refreshSource(name);
+        // A successful explicit retry starts a fresh normal refresh interval.
+        if (config) this.customGitRefreshRetries.delete(this.customGitRefreshRetryKey(owner, config));
+        return result;
       }),
     );
+  }
+
+  private customGitRefreshRetryKey(owner: ActiveAppSession, config: MarketSourceConfig): string {
+    return JSON.stringify([owner.mode, owner.dataOwnerId, owner.generation,
+      config.name, config.addedAt, marketSourceKey(config.source)]);
+  }
+
+  /** Background-only network refresh; ordinary snapshots keep reading the existing cache. */
+  async refreshCustomGitSourcesForBackground(
+    options: PluginMarketSnapshotOptions = {},
+  ): Promise<PluginMarketSnapshot | null> {
+    const owner = captureMarketOwner();
+    const store = this.sourceStore.bind(ownerScopedUserDataPath('plugin-market', 'sources.v1.json'));
+    const configs = store.list().filter(config => config.source.type === 'git');
+    // Retain only this owner's current source incarnations. Repeated switches or
+    // replacements cannot accumulate unreachable entries in this process singleton.
+    const liveRetryKeys = new Set(configs.map(config => this.customGitRefreshRetryKey(owner, config)));
+    for (const key of this.customGitRefreshRetries.keys()) {
+      if (!liveRetryKeys.has(key)) this.customGitRefreshRetries.delete(key);
+    }
+    const refreshIntervalMs = 30 * 60 * 1000;
+    let refreshed = false;
+    for (const config of configs) {
+      requireSameMarketOwner(owner);
+      const sourceKey = marketSourceKey(config.source);
+      const retryKey = this.customGitRefreshRetryKey(owner, config);
+      await this.withMutation(SOURCE_MUTATION_KEY, async () => {
+        requireSameMarketOwner(owner);
+        // A manual refresh/removal may have won while we waited for the source lock.
+        const current = store.get(config.name);
+        if (!current || current.addedAt !== config.addedAt ||
+            marketSourceKey(current.source) !== sourceKey) return;
+        const now = Date.now();
+        const syncedAt = Date.parse(current.lastSyncedAt ?? '');
+        if (Number.isFinite(syncedAt) && now - syncedAt < refreshIntervalMs) return;
+        const retry = this.customGitRefreshRetries.get(retryKey);
+        if (retry && now < retry.retryAfter) return;
+        try {
+          await this.sourceManagerForOwner(owner).refreshSource(config.name);
+          requireSameMarketOwner(owner);
+          this.customGitRefreshRetries.delete(retryKey);
+          refreshed = true;
+        } catch (error) {
+          requireSameMarketOwner(owner);
+          const failures = (retry?.failures ?? 0) + 1;
+          const retryAfter = Date.now() + Math.min(refreshIntervalMs * 2 ** Math.min(failures - 1, 4), 6 * 60 * 60 * 1000);
+          this.customGitRefreshRetries.set(retryKey, { failures, retryAfter });
+          // Do not log Git URLs, stderr or credentials. The old cache remains usable.
+          log.warn('custom marketplace background refresh failed', {
+            code: isIpcError(error) ? error.code : 'INTERNAL', failures, retryAfter,
+          });
+        }
+      });
+    }
+    requireSameMarketOwner(owner);
+    // Reconcile the newly discovered versions through the existing install policy.
+    // The caller's cycle already reconciled the official catalog; do not request it again.
+    return refreshed ? this.snapshot({ ...options, customSourcesOnly: true }) : null;
   }
 
   async gitPreflight(): Promise<GitPreflightResult> {

@@ -271,7 +271,6 @@ import { useProviders } from '@/hooks/useProviders';
 import { useAvailableAgents } from '@/hooks/useAvailableAgents';
 import { chatEligibleSourcesForModel, getModel } from '@cindy/model-providers';
 import { useAuth } from '@/contexts/AuthContext';
-import { notifySharedTaskEnded } from '@/features/device-link/SharedTaskEndedNotice';
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
@@ -315,7 +314,7 @@ import { REMOTE_LOADING_DELAY_MS, useRemoteSessionLoading } from '@/features/cc-
 import { RemoteSessionBanner } from './RemoteSessionBanner';
 import { AuxiliaryModelHealthBanner } from './AuxiliaryModelHealthBanner';
 import { WorkingDirectoryTip } from './WorkingDirectoryTip';
-import { decideRemoteSessionExit } from './remoteSessionExit';
+import { useRemoteSessionExit } from './hooks/useRemoteSessionExit';
 import { RemoteSessionLoading } from './RemoteSessionLoading';
 import {
   commandsForHelpCard,
@@ -1442,6 +1441,14 @@ function CCAgentSessionContent({
     lastRemoteSessionIdRef.current = sessionId;
     wasRemoteSessionRef.current = false;
   }
+  // 粘滞:本机 relay 瞬时重连会 clear() 掉镜像(含当前会话 origin)。此时回退到最后已知 deviceId,
+  // 让当前远程会话在重连窗口内不被判成"已结束"——视图保留、RemoteSessionBanner 显示「重连中」、
+  // 同步引擎仍绑定该设备(relay 回 online 自动重订阅 + 对账),子组件继续按远程处理。
+  //
+  // 走共享的 stickySessionOrigin,而不是本视图自己记一份 ref(greptile P1):那份模块级缓存
+  // 正是 makerApiForSticky 等消费方读的同一份,而它只在被查询时预热。视图各记各的,会出现
+  // 「视图这份热了、模块那份还是冷的」—— 用户在**首次开启协同之前**撞上 relay 瞬断,
+  // makerApiForSticky 就会退回本机,在控制端建出 team。一份缓存,不会有两份各自预热的问题。
   const remoteDeviceId = useStickyRemoteSessionDeviceId(sessionId);
   // 右栏本地-only 能力需要区分三态：字符串=远端、null=已确认本机、undefined=归属尚未解析。
   // 冷启动 / bootstrap 竞态期间宁可暂时禁用系统文件打开，也不能把被控端 file:// 交给控制端。
@@ -1640,38 +1647,25 @@ function CCAgentSessionContent({
     });
   }, [remoteDeviceId, remoteModelMemoryScopeKey]);
 
-  // device-link 边界:正在查看的远程会话 origin 从 remoteProjectsStore 消失 → 优雅退回 /cc-agent,
-  // 避免停留在 session=null 的失效视图。但必须区分"消失"的来因(以 store 真相 + 本机链路状态判定):
-  //   - 本机 relay 瞬时重连(remoteConn==='reconnecting'):origin 是被本机断链 clear() 清掉的,
-  //     不是被控端没了 → **不退回**,保留视图让 banner 显示「重连中」,等 relay 回 online 再判定。
-  //   - relay 在线但 origin 仍没了:会话/设备真没了 →「被控端设备分片是否仍在」区分后退回:
-  //       · 会话被删/归档(分片仍在)→ 静默退回(删除流程自身已导航)。
-  //       · 设备掉线/关被控(整片移除)→ 提示「远程设备已离线」并退回。
-  useEffect(() => {
-    if (!sessionId) return;
-    if (storeRemoteDeviceId !== undefined) {
-      wasRemoteSessionRef.current = true;
-      return;
-    }
-    const dev0 = getStickySessionDeviceId(sessionId);
-    const decision = decideRemoteSessionExit({
-      hasOrigin: false,
-      wasRemote: wasRemoteSessionRef.current,
-      reconnecting: remoteConn === 'reconnecting',
-      deviceStillOnline: dev0 ? remoteProjectsStore.getDeviceIds().includes(dev0) : false,
-    });
-    if (!decision.exit) return;
-    wasRemoteSessionRef.current = false;
-    const sharedTaskEnded = ownsWindowRoute && notifySharedTaskEnded(dev0);
-    if (decision.toastOffline && !sharedTaskEnded) {
+  // device-link 边界:正在查看的远程会话 origin 从 remoteProjectsStore 消失时按真实来因决定去留
+  // (整库 clear/HMR/重连不退回也不误报;设备明确 removeDevice 且 ownsWindowRoute 时提示并退回)。
+  useRemoteSessionExit({
+    sessionId,
+    storeRemoteDeviceId,
+    remoteDeviceId,
+    mirroredSession: sessionFromList,
+    remoteConn,
+    ownsWindowRoute,
+    onToastEnded: () => {
       toast.warning(t('settings.devices.toast.remoteSessionEnded'));
-    }
-    if (!ownsWindowRoute) {
-      log.info('remote session exit ignored by embedded sidebar view', { sessionId });
-      return;
-    }
-    navigate('/cc-agent', { replace: true });
-  }, [sessionId, storeRemoteDeviceId, remoteConn, navigate, ownsWindowRoute, t]);
+    },
+    onExit: () => {
+      navigate('/cc-agent', { replace: true });
+    },
+    onIgnoredByEmbeddedView: (ignoredSessionId) => {
+      log.info('remote session exit ignored by embedded sidebar view', { sessionId: ignoredSessionId });
+    },
+  });
 
   // F-COLLAB / 通用 stale 修复: serverSession 只在 sessionId 变化时拉一次, 之后
   // 永不更新; 而 `session = serverSession ?? sessionFromList`, serverSession 一旦

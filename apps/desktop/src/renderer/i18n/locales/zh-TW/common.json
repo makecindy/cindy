@@ -44,6 +44,25 @@
     }
   },
   "providerAccountUsage": {
+    "bailian": {
+      "dashboard": "開啟百煉用量頁",
+      "title": "百煉帳號餘量",
+      "connect": "連接百煉",
+      "disconnect": "中斷百煉連線",
+      "cliMissing": "請先安裝百煉官方 CLI（bl），再連接。",
+      "note": "顯示已登入的百煉帳號餘量，不驗證模型 Key 歸屬。退出應用程式後需重新授權。",
+      "error": {
+        "no-credentials": "請先連接百煉帳號以查看餘量。",
+        "auth": "百煉官方 CLI 授權失敗，請重新連接百煉帳號。",
+        "rate-limited": "百煉限制了餘量查詢頻率，請稍後重試。",
+        "network": "Cindy 無法連接百煉餘量服務，請檢查網路。",
+        "server": "百煉暫時無法回傳餘量，請稍後重試。",
+        "invalid-response": "百煉 CLI 回傳了無法讀取的餘量資料。",
+        "throttled": "剛剛查詢過百煉餘量，請稍後重試。",
+        "unknown": "Cindy 無法讀取百煉帳號餘量，請重試。",
+        "updating": "百煉連線狀態已變更，請重新整理餘量。"
+      }
+    },
     "kimi": {
       "refresh": "重新整理配額",
       "usage": "查看 Kimi Code 用量",
@@ -1136,6 +1155,19 @@
   },
   "appBadge": {
     "attentionCount": "需要關注的任務：{{count}}"
+  },
+  "deviceTerminal": {
+    "title": "終端",
+    "openFailed": "無法開啟終端",
+    "ended": "SSH 連線已結束",
+    "disconnected": "連線已中斷（退出碼 {{code}}）",
+    "reconnect": "重新連線",
+    "retry": "重試",
+    "errors": {
+      "SSH_NOT_READY": "這台裝置的 SSH 尚未就緒",
+      "SSH_NOT_FOUND": "這台電腦上找不到 ssh 指令",
+      "SPAWN_FAILED": "終端無法啟動"
+    }
   },
   "remoteDesktop": {
     "windowsTitle": "鎖定畫面控制",
@@ -19397,7 +19429,7 @@
             "body": "需要你動手的事都處理完了，起來走走，曬曬太陽。"
           },
           "moon": {
-            "title": "可以安心休息了",
+            "title": "享受片刻寧靜",
             "body": "暫時沒有等你處理的任務，有新進展會再出現在這裡。"
           },
           "sprout": {

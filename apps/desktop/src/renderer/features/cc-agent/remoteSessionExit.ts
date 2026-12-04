@@ -13,14 +13,20 @@ export interface RemoteSessionExitParams {
   wasRemote: boolean;
   /** 本机到 relay 的链路正在瞬时重连(linkStatus != online)。 */
   reconnecting: boolean;
-  /** 最后已知的被控设备此刻是否仍在镜像里(整片移除=掉线/关被控)。 */
-  deviceStillOnline: boolean;
+  /** 权威会话快照确认缺席，或收到该会话的删除推送。 */
+  sessionConfirmedMissing: boolean;
+  /**
+   * 最后已知的被控设备是否被明确移出镜像(访问撤销 / 关闭被控 / 停用控制 / 权威列表删除 / 共享结束)。
+   * 区分「设备明确离场」与「整库 clear()（如渲染层重挂、HMR、退出前清理）」，
+   * 避免整库重置时把连接未断的会话误判成「远程设备已结束本次远程连接」。
+   */
+  deviceExplicitlyRemoved: boolean;
 }
 
 export interface RemoteSessionExitDecision {
   /** 是否退回 /cc-agent。 */
   exit: boolean;
-  /** 退回时是否提示「远程设备已离线」(仅设备整片移除时)。 */
+  /** 退回时是否提示「远程设备已结束本次远程连接」(仅设备被明确移出镜像时)。 */
   toastOffline: boolean;
 }
 
@@ -29,10 +35,14 @@ export interface RemoteSessionExitDecision {
  *  - 仍有 origin / 从来不是远程会话 → 不退回。
  *  - 本机 relay 瞬时重连(origin 是断链 clear() 清掉的,被控端没真没)→ **不退回**(保留视图,
  *    让 banner 显示「重连中」,等 relay 回 online 再判)。
- *  - relay 在线但 origin 仍没了(真没了)→ 退回;设备整片移除(deviceStillOnline=false)才提示离线。
+ *  - relay 在线但 origin 没了:
+ *      · 该会话被权威数据确认已删/移出 → 静默退回,不弹离线提示。
+ *      · 设备被明确 removeDevice(撤销/关被控/删设备/共享结束)→ 退回并提示。
+ *      · 整库 clear() 清空(渲染层重挂/HMR/停服竞态)→ **不退回也不提示**,等待镜像重建后再判。
  */
 export function decideRemoteSessionExit(p: RemoteSessionExitParams): RemoteSessionExitDecision {
-  if (p.hasOrigin || !p.wasRemote) return { exit: false, toastOffline: false };
-  if (p.reconnecting) return { exit: false, toastOffline: false };
-  return { exit: true, toastOffline: !p.deviceStillOnline };
+  if (p.hasOrigin || !p.wasRemote || p.reconnecting) return { exit: false, toastOffline: false };
+  if (p.sessionConfirmedMissing) return { exit: true, toastOffline: false };
+  if (p.deviceExplicitlyRemoved) return { exit: true, toastOffline: true };
+  return { exit: false, toastOffline: false };
 }
