@@ -1117,7 +1117,9 @@ export function RemoteDesktopSession({
     (
       preserveFrame = false,
       exiting = false,
-      forceLock = false,
+      // The connection ends for good though the screen stays (background without
+      // picture-in-picture): protect like leaving, as 「退出后保护电脑」 says.
+      ended = false,
       preserveLease = false,
     ) => {
       timing.current?.("stopped");
@@ -1145,13 +1147,7 @@ export function RemoteDesktopSession({
       const previous = active.current;
       abandonChannelRequests();
       icePrefetch.current = null;
-      setExitLockPending(
-        Boolean(
-          previous &&
-          ((exiting && exitLock.current) ||
-            (forceLock && capsRef.current?.value.lockOnExit === true)),
-        ),
-      );
+      setExitLockPending(Boolean(previous && (exiting || ended) && exitLock.current));
       active.current = null;
       pendingVideoSettings.current = null;
       if (previous) pendingMediaOffers.current.delete(previous);
@@ -1177,10 +1173,7 @@ export function RemoteDesktopSession({
         setKeyboard(false);
         setBusy(false);
       }
-      const lockScreen = Boolean(
-        (exiting && exitLock.current) ||
-        (forceLock && capsRef.current?.value.lockOnExit === true),
-      );
+      const lockScreen = Boolean((exiting || ended) && exitLock.current);
       return viewerSession
         .current!.stop(lockScreen, preserveLease)
         .then(() => {})
