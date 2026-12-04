@@ -19991,6 +19991,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return plugin && source ? { source, assertCurrent: () => plugin.assertCurrent() } : undefined;
     },
     sessionExists: async (sessionId) => (await maker.getSessionMeta(sessionId)) !== null,
+    isPluginEngineTask: async (sessionId) => {
+      const meta = await maker.getSessionMeta(sessionId);
+      return !!meta && !hasBuiltinAgentKind(meta);
+    },
     getLiveSession: (sessionId) => maker.getSession(sessionId) ?? null,
     getSessionActivitySnapshot: readCanonicalSessionActivity,
     getSessionRuntimeDetails: async (sessionId) => {
