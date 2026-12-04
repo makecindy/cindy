@@ -100,7 +100,7 @@ import type {
   RemoteDaemonEdgeState,
 } from '../../../../remote-daemon/src/protocol.js';
 import { readRelaySecrets } from './selfHostedRelayConfig.js';
-import { officialAgentNetBase, officialAgentNetSlot } from './agentNetOfficial.js';
+import { ensureOfficialAgentNetClient, officialAgentNetBase, officialAgentNetSlot, OFFICIAL_AGENT_NET_RENEWAL_MARGIN_MS } from './agentNetOfficial.js';
 import { sanitizeSourceName, type MessageSourceHostDevice } from '@cindy/maker-shared/message-source';
 import * as authManager from '../authManager';
 import { remoteCredentialHost } from '../remote-desktop/credentialHost';
@@ -1064,7 +1064,7 @@ function recoverFromRelayAuthFailure(crossAccount = false, freshRejection = true
 /** Only revive currently owned, officially authenticated connections rejected with 401. */
 function reconnectAfterAccessTokenRefresh(): void {
   if (delegatedToDaemon) {
-    void syncDesktopEdgeConfigToDaemon();
+    void syncDesktopEdgeConfigToDaemon(true);
     return;
   }
   // Read the live client synchronously: no captured client/owner may survive a
@@ -1134,7 +1134,7 @@ function decodeJwtExpiresAtMs(token: string): number | undefined {
  *   3. Legacy official V1 relay: short-lived access token kept in daemon memory ONLY.
  * Never reads or exports `refreshToken`.
  */
-export async function buildDesktopRemoteDaemonEdgeConfig(): Promise<RemoteDaemonEdgeConfig | null> {
+export async function buildDesktopRemoteDaemonEdgeConfig(renewOfficial = false): Promise<RemoteDaemonEdgeConfig | null> {
   if (!authManager.getAuthState().isAuthenticated || isAppSessionBoundaryPending()) {
     return null;
   }
@@ -1175,8 +1175,16 @@ export async function buildDesktopRemoteDaemonEdgeConfig(): Promise<RemoteDaemon
       const base = officialAgentNetBase();
       if (base) {
         const secrets = readRelaySecrets(officialAgentNetSlot(base));
-        const enrolled = secrets?.agentNet;
-        if (enrolled && enrolled.certificate.expiresAt > now) {
+        let enrolled = secrets?.agentNet;
+        if (renewOfficial && enrolled && enrolled.certificate.expiresAt - now <= OFFICIAL_AGENT_NET_RENEWAL_MARGIN_MS) {
+          try {
+            await ensureOfficialAgentNetClient(reportedName);
+            enrolled = readRelaySecrets(officialAgentNetSlot(base), { fresh: true })?.agentNet;
+          } catch {
+            return null;
+          }
+        }
+        if (enrolled && enrolled.certificate.expiresAt > Date.now()) {
           const fallbackToken = allowsLegacy ? authManager.getAccessToken() : null;
           return {
             mode: 'agent-net',
@@ -1229,15 +1237,17 @@ export async function buildDesktopRemoteDaemonEdgeConfig(): Promise<RemoteDaemon
   };
 }
 
-export async function syncDesktopEdgeConfigToDaemon(): Promise<void> {
+export async function syncDesktopEdgeConfigToDaemon(allowRenewal = false): Promise<void> {
   if (!delegatedToDaemon || !isRemoteDesktopDelegatedToDaemon() ||
       !authManager.getAuthState().isAuthenticated || isAppSessionBoundaryPending()) return;
+  const renewOfficial = allowRenewal && daemonEdgeState?.issue !== 'device-removed';
   const owner = activeOwnerScopeKey();
   const selection = agentNetSelectionKey();
-  const config = await buildDesktopRemoteDaemonEdgeConfig();
+  const config = await buildDesktopRemoteDaemonEdgeConfig(renewOfficial);
   if (!delegatedToDaemon || !isRemoteDesktopDelegatedToDaemon() ||
       !authManager.getAuthState().isAuthenticated || isAppSessionBoundaryPending() ||
-      owner !== activeOwnerScopeKey() || selection !== agentNetSelectionKey()) return;
+      owner !== activeOwnerScopeKey() || selection !== agentNetSelectionKey() ||
+      (renewOfficial && daemonEdgeState?.issue === 'device-removed')) return;
   if (config || !agentNetAllowsLegacy()) syncEdgeConfigToRemoteDaemon(config);
 }
 
@@ -1256,7 +1266,7 @@ export function setDeviceLinkDelegatedToDaemon(delegated: boolean): void {
     // Release Desktop's embedded connection ownership before daemon takes over.
     void stopArbitrationAndTeardown().finally(() => {
       if (delegatedToDaemon && authManager.getAuthState().isAuthenticated) {
-        void syncDesktopEdgeConfigToDaemon();
+        void syncDesktopEdgeConfigToDaemon(true);
       }
     });
   } else {

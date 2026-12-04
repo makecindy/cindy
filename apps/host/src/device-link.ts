@@ -2121,11 +2121,14 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       daemonEdgeStatus = edge;
     },
     async buildRemoteDaemonEdgeConfig() {
-      if (!current() || !deps.canRegister()) return null;
+      const renew = daemonEdgeStatus?.issue !== 'device-removed';
+      const canSync = () => current() && deps.canRegister() && (!renew || daemonEdgeStatus?.issue !== 'device-removed');
+      if (!canSync()) return null;
       const reportedName = normalizeAgentNetReportedName(deviceName());
-      const enrolled = await agentNet?.exportEnrolledIdentity().catch(() => null);
-      if (enrolled && current() && deps.canRegister()) {
+      const enrolled = await agentNet?.exportEnrolledIdentity(renew).catch(() => null);
+      if (enrolled && canSync()) {
         const fallbackToken = await deps.getToken().catch(() => null);
+        if (!canSync()) return null;
         return {
           mode: 'agent-net' as const,
           deviceName: reportedName,
@@ -2145,7 +2148,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         };
       }
       const accessToken = await deps.getToken();
-      if (!accessToken || !current() || !deps.canRegister()) return null;
+      if (!accessToken || !canSync()) return null;
       return {
         mode: 'delegated-relay' as const,
         deviceName: reportedName,

@@ -374,21 +374,37 @@ export class RemoteDaemonEdgeManager {
       return;
     }
 
-    // Zero-drop in-place update for identical Agent-Net cert + refreshed memory-only fallback token.
+    const previous = this.activeConfig;
+    const activeEdge = this.activeEdge;
     if (
-      this.activeEdge &&
-      this.activeConfig?.mode === 'agent-net' &&
+      activeEdge &&
+      previous?.mode === 'agent-net' &&
       next.mode === 'agent-net' &&
-      this.activeConfig.relayUrl === next.relayUrl &&
-      this.activeConfig.deviceName === next.deviceName &&
-      this.activeConfig.certificate.serial === next.certificate.serial &&
-      this.activeConfig.fallbackWsUrl === next.fallbackWsUrl &&
-      this.activeConfig.fallbackAuthorizationScheme === next.fallbackAuthorizationScheme &&
-      isDeepStrictEqual(this.activeConfig.fallbackRelayIdentity, next.fallbackRelayIdentity) &&
+      previous.relayUrl === next.relayUrl &&
+      previous.deviceName === next.deviceName &&
+      previous.rootPublicKey === next.rootPublicKey &&
+      previous.certificate.networkId === next.certificate.networkId &&
+      previous.certificate.subject === next.certificate.subject &&
+      previous.certificate.deviceId === next.certificate.deviceId &&
+      previous.certificate.signingKey === next.certificate.signingKey &&
+      previous.certificate.transportKey === next.certificate.transportKey &&
+      previous.fallbackWsUrl === next.fallbackWsUrl &&
+      previous.fallbackAuthorizationScheme === next.fallbackAuthorizationScheme &&
+      isDeepStrictEqual(previous.fallbackRelayIdentity, next.fallbackRelayIdentity) &&
       (next.fallbackAuthorizationScheme !== 'CindyRelay' ||
-        this.activeConfig.fallbackAccessToken === next.fallbackAccessToken)
+        previous.fallbackAccessToken === next.fallbackAccessToken)
     ) {
+      const renewed = previous.certificate.signature !== next.certificate.signature;
+      if (renewed && next.certificate.issuedAt <= previous.certificate.issuedAt) return;
       this.activeConfig = next;
+      if (renewed) {
+        const liveSocket = activeEdge.getActiveAgentNetSocket();
+        const replacement = liveSocket?.replaceClient(this.createAgentNetClient(next)).catch(() => {});
+        if (this.credentialStore) {
+          await this.credentialStore.write(sanitizeAgentNetForPersistence(next)).catch(() => {});
+        }
+        await replacement;
+      }
       return;
     }
 
@@ -417,6 +433,11 @@ export class RemoteDaemonEdgeManager {
     const edge = this.createEdge(next);
     this.activeEdge = edge;
     edge.start();
+  }
+
+  private createAgentNetClient(config: Extract<RemoteDaemonEdgeConfig, { mode: 'agent-net' }>): AgentNetClient {
+    return new AgentNetClient(config.relayUrl, buildAgentNetIdentity(config, this.now()), config.certificate,
+      config.rootPublicKey, undefined, { fetch: this.fetchImpl });
   }
 
   private createEdge(config: RemoteDaemonEdgeConfig): DeviceLinkEdge {
@@ -467,15 +488,6 @@ export class RemoteDaemonEdgeManager {
     }
 
     // `agent-net`: revocable Ed25519/X25519 device certificate.
-    const identity = buildAgentNetIdentity(config, this.now());
-    const agentNetClient = new AgentNetClient(
-      config.relayUrl,
-      identity,
-      config.certificate,
-      config.rootPublicKey,
-      undefined,
-      { fetch: this.fetchImpl },
-    );
     const signedFallback = config.fallbackAuthorizationScheme === 'CindyRelay';
     const fallbackIdentity = signedFallback && config.fallbackWsUrl && config.fallbackAccessToken && config.fallbackRelayIdentity
       ? {
@@ -486,7 +498,7 @@ export class RemoteDaemonEdgeManager {
       : null;
     let frameAuth: DeviceLinkFrameAuth | null = null;
 
-    return new DeviceLinkEdge({
+    const edge: DeviceLinkEdge = new DeviceLinkEdge({
       daemon: this.daemon,
       deviceName: config.deviceName,
       authorizationScheme: config.fallbackAuthorizationScheme ?? 'Bearer',
@@ -508,21 +520,41 @@ export class RemoteDaemonEdgeManager {
         fallbackToRelayWs: Boolean(config.fallbackWsUrl) && (!signedFallback || Boolean(fallbackIdentity)),
         openSocket: async () => {
           const cur = this.activeConfig;
-          if (!cur || cur.mode !== 'agent-net' || cur.certificate.expiresAt <= this.now()) {
+          if (this.activeEdge !== edge || !cur || cur.mode !== 'agent-net' || cur.certificate.expiresAt <= this.now()) {
             return null;
           }
-          if (this.openAgentNetSocket) {
-            return this.openAgentNetSocket(agentNetClient);
-          }
-          return AgentNetSocket.open({
-            client: agentNetClient,
+          const client = this.createAgentNetClient(cur);
+          const socket = await (this.openAgentNetSocket ? this.openAgentNetSocket(client) : AgentNetSocket.open({
+            client,
             userId: cur.certificate.subject,
-          });
+          }));
+          if (!socket) return null;
+          const latest = this.activeConfig;
+          if (this.activeEdge !== edge || latest?.mode !== 'agent-net') {
+            socket.close();
+            return null;
+          }
+          if (latest.certificate.signature !== cur.certificate.signature) {
+            try {
+              await socket.replaceClient(this.createAgentNetClient(latest));
+            } catch (error) {
+              socket.close();
+              throw error;
+            }
+            const current = this.activeConfig;
+            if (this.activeEdge !== edge || current?.mode !== 'agent-net' ||
+                current.certificate.signature !== latest.certificate.signature) {
+              socket.close();
+              return null;
+            }
+          }
+          return socket;
         },
       },
       createWebSocket: this.createWebSocket,
       onConnectionIssue,
     });
+    return edge;
   }
 
   private createSelfHostedFrameAuth(

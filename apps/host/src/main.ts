@@ -682,7 +682,6 @@ async function resolveAccountUser(expectedOwner: string | null = runtime.owner):
   }
   if (expectedOwner && expectedOwner !== membership.id) throw new HostAccountMismatchError();
   currentSessionToken = sessionToken;
-  void syncHostRemoteDaemonEdgeConfig();
   if (process.platform==='linux' && endpoints.modelAccessApiBaseUrl) {
     const base=endpoints.modelAccessApiBaseUrl;
     confirmCloudGuestWhenOnline(() => base, () => currentSessionToken, hostAuthFetch);
@@ -867,6 +866,7 @@ async function performAuthRefresh(): Promise<boolean> {
       account = { authenticated: true, realm: account.realm ?? resolveHostRegion() };
       eventHub.publish({ type: 'auth_changed', ...projectAuthState() });
       scheduleAuthRefresh(epoch);
+      void syncHostRemoteDaemonEdgeConfig();
       return true;
     }
     deferAuthRefresh(epoch, null);

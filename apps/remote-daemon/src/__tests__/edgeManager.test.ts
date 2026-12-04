@@ -14,6 +14,7 @@
  */
 import crypto from 'node:crypto';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -163,30 +164,32 @@ function createMemoryCredentialStore() {
 
 function createSignedAgentNetConfig(options: {
   relayUrl: string;
+  rootKey?: crypto.KeyObject;
+  identity?: Extract<RemoteDaemonEdgeConfig, { mode: 'agent-net' }>;
   now?: number;
   expiresInMs?: number;
   tamperSignature?: boolean;
 }): Extract<RemoteDaemonEdgeConfig, { mode: 'agent-net' }> {
   const now = options.now ?? Date.now();
-  const rootKeys = crypto.generateKeyPairSync('ed25519');
-  const signingKeys = crypto.generateKeyPairSync('ed25519');
-  const transportKeys = crypto.generateKeyPairSync('x25519');
+  const rootKey = options.rootKey ?? crypto.generateKeyPairSync('ed25519').privateKey;
+  const signingKey = options.identity ? crypto.createPrivateKey(options.identity.signingPrivateKey) : crypto.generateKeyPairSync('ed25519').privateKey;
+  const transportKey = options.identity ? crypto.createPrivateKey(options.identity.transportPrivateKey) : crypto.generateKeyPairSync('x25519').privateKey;
   const unsigned: Omit<DeviceCertificate, 'signature'> = {
     v: 2,
     networkId: 'account:user-dash',
     subject: 'user-dash',
     deviceId: 'dev-daemon-cert-1',
-    signingKey: publicBytes(signingKeys.privateKey),
-    transportKey: publicBytes(transportKeys.privateKey),
+    signingKey: publicBytes(signingKey),
+    transportKey: publicBytes(transportKey),
     role: 'owner',
     issuedAt: now - 60_000,
     expiresAt: now + (options.expiresInMs ?? 7 * 24 * 60 * 60 * 1000),
-    serial: 'cert-serial-1',
+    serial: options.identity ? 'cert-serial-2' : 'cert-serial-1',
   };
   const signature = options.tamperSignature
     ? Buffer.alloc(64, 7).toString('base64url')
     : crypto
-        .sign(null, Buffer.from(certificatePayload(unsigned)), rootKeys.privateKey)
+        .sign(null, Buffer.from(certificatePayload(unsigned)), rootKey)
         .toString('base64url');
 
   return {
@@ -194,9 +197,9 @@ function createSignedAgentNetConfig(options: {
     deviceName: 'Dash-Mac-Studio',
     relayUrl: options.relayUrl,
     certificate: { ...unsigned, signature },
-    rootPublicKey: publicBytes(rootKeys.privateKey),
-    signingPrivateKey: signingKeys.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
-    transportPrivateKey: transportKeys.privateKey
+    rootPublicKey: publicBytes(rootKey),
+    signingPrivateKey: signingKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+    transportPrivateKey: transportKey
       .export({ type: 'pkcs8', format: 'pem' })
       .toString(),
   };
@@ -523,6 +526,40 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
     // Revoking clears stored Agent-Net device certificate.
     await edgeManager.revoke('logout');
     expect(credStore.stored).toBeNull();
+  });
+
+  it.each(['connected', 'opening'] as const)('keeps the Agent-Net edge during certificate renewal (%s)', async (phase) => {
+    const now = Date.now();
+    const rootKey = crypto.generateKeyPairSync('ed25519').privateKey;
+    const relayUrl = 'https://fixture.example.test';
+    const initial = createSignedAgentNetConfig({ relayUrl, rootKey, now: now - 5_000 });
+    const renewed = createSignedAgentNetConfig({ relayUrl, rootKey, now, identity: initial });
+    const socket = Object.assign(new EventEmitter(), { close: vi.fn(), replaceClient: vi.fn(async () => {}) });
+    let finishOpen = () => {};
+    const opening = new Promise<void>((resolve) => { finishOpen = resolve; });
+    const openAgentNetSocket = vi.fn(async () => { await opening; return socket as never; });
+    daemon = new RemoteDaemonServer({ rootDir: path.join(tmpRoot, 'daemon-renewal'), version: '0.1.0',
+      adapter: { platform: 'linux', listDisplays: async () => [], canControl: async () => false },
+      initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
+    });
+    edgeManager = new RemoteDaemonEdgeManager({ daemon, openAgentNetSocket });
+    daemon.attachEdgeManager(edgeManager);
+    await daemon.start();
+    await edgeManager.applyConfig(initial);
+    const edge = edgeManager.edge;
+    await vi.waitFor(() => expect(openAgentNetSocket).toHaveBeenCalledTimes(1));
+    if (phase === 'connected') {
+      finishOpen();
+      await vi.waitFor(() => expect(edge?.getActiveAgentNetSocket()).toBe(socket));
+    }
+    await edgeManager.applyConfig(renewed);
+    finishOpen();
+    await vi.waitFor(() => expect(edge?.getActiveAgentNetSocket()).toBe(socket));
+    await edgeManager.applyConfig(initial);
+    expect(edgeManager.edge).toBe(edge);
+    expect(socket.replaceClient).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ certificate: renewed.certificate }));
+    expect(socket.close).not.toHaveBeenCalled();
+    expect(openAgentNetSocket).toHaveBeenCalledTimes(1);
   });
 
   it('requires complete authorization after daemon startup and keeps authorized remote desktop alive after bridge disconnects', async () => {
