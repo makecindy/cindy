@@ -933,7 +933,7 @@ describe('properties from fix history', () => {
 
   // 061568865f8 (max < window), 9fa5a49c8b1 (stale Ultrafast), 361ebd8496a (stale cost),
   // d069d52063d (stale empty effort list), 08f9433b1ab (stale reasoning inventory).
-  it('property: a refresh keeps user rows and order and reflects only the latest response', () => {
+  it('property: a refresh keeps user rows and order, reflects only the latest response, and is idempotent', () => {
     fc.assert(
       fc.property(existingArb, discoveredArb, (existing, discovered) => {
         const before = structuredClone(existing);
@@ -974,6 +974,10 @@ describe('properties from fix history', () => {
             expect(meta.supportsReasoning).toBeUndefined();
           }
         }
+        // Refreshing twice with the same response changes nothing. Minimal failure before the fix:
+        // saved efforts ['low'] without a reasoning inventory, then a response declaring only
+        // supportsReasoning — the first refresh kept the stale levels, the second dropped them.
+        expect(mergeDiscoveredRuntimeModels(merged, discovered)).toEqual(merged);
       }),
       { seed: 0x7d05, numRuns: 500 },
     );
