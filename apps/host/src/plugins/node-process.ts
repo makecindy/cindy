@@ -22,13 +22,16 @@ export function createNodePluginProcessFactory(workerEntry: string) {
     inheritEnv = false,
     _harnessProxy?: string,
     resolveExtraEnv?: ResolvePluginChildExtraEnv,
+    overrideEnv?: Readonly<Record<string, string>>,
   ) => {
     // Declared child entries are ordinary Node programs: their real stdin and
     // natural exit must not be kept alive by the worker's private control pipe.
     if (childArgs !== undefined) {
       const env = pluginNodeEnvironment(ghostId, process.env, inheritEnv);
+      mergeMissingEnv(env, resolveExtraEnv?.(env));
+      if (overrideEnv) Object.assign(env, overrideEnv);
       const child = spawn(process.execPath, [entryPath, ...childArgs], {
-        cwd: os.tmpdir(), env: mergeMissingEnv(env, resolveExtraEnv?.(env)),
+        cwd: os.tmpdir(), env,
         stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
       });
       const events = new EventEmitter();

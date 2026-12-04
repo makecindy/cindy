@@ -53,6 +53,7 @@ export interface ControlledOverlayTarget {
   /** Device id of the viewer holding the lease. */
   peer: string;
   name?: string;
+  noticeOnly?: boolean;
 }
 
 /** Isolated data page: mirrors surface / border / text / chip-neutral / Thinking Orange tokens (DESIGN.md §2, §10). */
@@ -64,14 +65,14 @@ function overlayHtml(text: string, label: string, dark: boolean, peer: string): 
 :root.dark{color-scheme:dark;--surface:#2c2c2a;--border:#3c3c3a;--text-primary:#d4d4d4;--chip:#3c3c3a}
 html,body{margin:0;height:100%;overflow:hidden;background:transparent}
 body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;user-select:none;cursor:default;-webkit-app-region:drag}
-main{display:inline-flex;align-items:center;gap:10px;box-sizing:border-box;height:${HEIGHT}px;padding:0 4px 0 16px;border:1px solid var(--border);border-radius:9999px;background:var(--surface);color:var(--text-primary);font-size:14px;font-weight:500;white-space:nowrap}
+main{display:inline-flex;align-items:center;gap:10px;box-sizing:border-box;height:${HEIGHT}px;padding:0 ${label ? 4 : 16}px 0 16px;border:1px solid var(--border);border-radius:9999px;background:var(--surface);color:var(--text-primary);font-size:14px;font-weight:500;white-space:nowrap}
 i{flex:none;width:8px;height:8px;border-radius:50%;background:var(--accent);animation:breathe 1.5s ease-in-out infinite}
 span{max-width:320px;overflow:hidden;text-overflow:ellipsis}
 a{flex:none;-webkit-app-region:no-drag;display:inline-flex;align-items:center;height:28px;padding:0 12px;border-radius:9999px;background:var(--chip);color:var(--text-primary);font-size:13px;text-decoration:none;-webkit-user-drag:none}
 a:hover{opacity:.8}
 @keyframes breathe{0%,100%{opacity:.3}50%{opacity:1}}
 @media(prefers-reduced-motion:reduce){i{animation:none}}
-</style></head><body><main><i></i><span>${escapeHtml(text)}</span><a href="${escapeHtml(DISCONNECT_URL + encodeURIComponent(peer))}" draggable="false">${escapeHtml(label)}</a></main></body></html>`;
+</style></head><body><main><i></i><span>${escapeHtml(text)}</span>${label ? `<a href="${escapeHtml(DISCONNECT_URL + encodeURIComponent(peer))}" draggable="false">${escapeHtml(label)}</a>` : ''}</main></body></html>`;
 }
 
 /** Isolated disconnect confirmation: mirrors the shared ConfirmDialog's standard presentation
@@ -200,6 +201,10 @@ export class ControlledOverlay {
       this.stop();
       return;
     }
+    if (this.target && Boolean(this.target.noticeOnly) !== Boolean(target.noticeOnly)) {
+      this.failures = 0;
+      this.stop();
+    }
     this.target = target;
     const window = this.window;
     if (!window) {
@@ -222,7 +227,7 @@ export class ControlledOverlay {
    * never gets its later events through to the hidden windows. */
   viewerPointer(points: { x: number; y: number }[]): () => void {
     const windows = this.localOnlyWindows();
-    if (!this.target) return () => {};
+    if (!this.target || this.target.noticeOnly) return () => {};
     const over = points.some((point) =>
       windows.some((window) => {
         const { x, y, width, height } = window.getBounds();
@@ -287,7 +292,7 @@ export class ControlledOverlay {
       this.viewerOverAt = Date.now();
       this.setPassThrough(true);
     }
-    window.setIgnoreMouseEvents(this.passThrough);
+    window.setIgnoreMouseEvents(this.passThrough || this.target?.noticeOnly === true);
   }
 
   private setPassThrough(on: boolean): void {
@@ -384,7 +389,7 @@ export class ControlledOverlay {
           target.controlling ? 'remoteDesktop.controlledByDevice' : 'remoteDesktop.viewedByDevice',
         ).replaceAll('{{name}}', target.name)
       : t(target.controlling ? 'remoteDesktop.beingControlled' : 'remoteDesktop.beingViewed');
-    const label = t('remoteDesktop.disconnect');
+    const label = target.noticeOnly ? '' : t('remoteDesktop.disconnect');
     const dark = overlayIsDark();
     const key = JSON.stringify([text, label, dark, target.peer]);
     if (key === this.loadedKey) {
@@ -644,7 +649,7 @@ export class ControlledOverlay {
     window.webContents.on('will-navigate', (event) => {
       event.preventDefault();
       const peer = linkedPeer(event.url);
-      if (peer && this.window === window && !this.viewerMayHaveClicked())
+      if (peer && this.window === window && !this.target?.noticeOnly && !this.viewerMayHaveClicked())
         void this.confirmDisconnect(peer);
     });
     window.webContents.on('render-process-gone', () =>
