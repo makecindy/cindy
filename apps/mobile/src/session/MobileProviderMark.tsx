@@ -47,8 +47,14 @@ const GLYPH_INSET = { x: (MARK_SIZE - GLYPH_SIZE) / 2, y: (MARK_SIZE - GLYPH_SIZ
 const XD_INSET = { x: (MARK_SIZE - XD_WIDTH) / 2, y: (MARK_SIZE - XD_WIDTH * XD_ASPECT) / 2 };
 const MONOGRAM_INSET = { x: 0, y: 0 };
 
-/** 智能路由角标使用桌面 RouteSourceMark 的 Lucide Sparkle 路径。 */
+/**
+ * 智能路由角标：一颗细线空心四角星(Lucide Sparkle 的主星)，不带两颗小星。几何移植自桌面
+ * RouteSourceMark 在 13px 图标上的角标，两端同值。不画实心星：Google Gemini 的品牌图形本身是
+ * 一颗实心四角星，实心角标叠在旁边像第二个 Gemini。
+ */
 const ROUTED_BADGE_SIZE = 9;
+/** 24 单位画布里 1pt 的长度：线宽按屏幕 pt 定，再换算进画布。 */
+const ROUTED_BADGE_UNIT = 24 / ROUTED_BADGE_SIZE;
 const ROUTED_BADGE_PATH =
   'M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962'
   + 'L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0'
@@ -76,18 +82,18 @@ function withRemote(
           style={{
             position: 'absolute',
             right: Math.max(-4, inset.x - 5),
-            top: Math.max(-3, inset.y - 4),
+            top: Math.max(-4, inset.y - 5),
           }}
         >
           <Svg height={ROUTED_BADGE_SIZE} viewBox="0 0 24 24" width={ROUTED_BADGE_SIZE}>
-            {/* 描边随 24 单位画布缩放，与桌面实心四角星的几何一致。 */}
+            {/* 线宽是角标自己的图形几何(0.6pt，与桌面同值)，不是阶梯图标描边。 */}
             <Path
               d={ROUTED_BADGE_PATH}
-              fill={color}
+              fill="none"
               stroke={color}
               strokeLinecap="round"
               strokeLinejoin="round"
-              strokeWidth={0.6}
+              strokeWidth={0.6 * ROUTED_BADGE_UNIT}
             />
           </Svg>
         </View>

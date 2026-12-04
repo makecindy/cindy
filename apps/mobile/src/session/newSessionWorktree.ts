@@ -56,6 +56,8 @@ export interface NewSessionWorktreeProbeSnapshot {
   eligibility: NewSessionWorktreeEligibility;
   /** Raw host capability, independent from the current cwd's eligibility. */
   supportsRecoveryKeyDiscard?: boolean;
+  /** Explicit opt-in for switching the main checkout; old hosts omit this. */
+  supportsCheckout?: boolean;
 }
 
 /** 用户显式选择的源分支只属于发起选择时的设备 + 工作目录，不得跨目标复用。 */

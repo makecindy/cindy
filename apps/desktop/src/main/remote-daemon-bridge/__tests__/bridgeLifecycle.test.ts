@@ -1,0 +1,757 @@
+/**
+ * 测试价值
+ * - 生产入口与可观察结果：验证 Desktop 侧 `remote-daemon-bridge` 的完整闭环：
+ *   (1) 挂载运行中独立守护进程后自动同步初始设置、并在发现更高版本内置发布包时自动暂存（活跃远桌下延迟至空闲再升）；
+ *   (2) `prepareRemoteDaemonForDesktopUpgrade` 同时通知守护进程进入上游升级态并落盘控制端 5 分钟续连提示，
+ *       重启后 `restoreViewerResumeAfterUpgrade` 按同账号一次性消费恢复。
+ * - Bug／规则依据：docs/remote-daemon-architecture.md（Desktop 桥接 + Viewer 升级续连 + 守护进程无人连才升级）。
+ * - 现有覆盖缺口：自动暂存升级、Viewer 升级提示落盘，以及 daemon 正常重启后重连并同步当前设置（#15119）。
+ * - 最小失败输入：Desktop 不退出，旧 daemon 正常关闭，设置变化后以同一目录启动新版 daemon。
+ * - tier：unit（本地 loopback 0 端口 + 临时目录，无真实等待，运行 < 1s）。
+ */
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { REMOTE_DESKTOP_CHANNEL } from '@cindy/device-link';
+import { RemoteDaemonBridgeClient } from '../../../../../remote-daemon/src/bridgeClient.js';
+import { RemoteDaemonServer } from '../../../../../remote-daemon/src/edge/daemonServer.js';
+import { computeDirectorySha256, VersionedDaemonStore } from '../../../../../remote-daemon/src/upgrade/versionedStore.js';
+import { spawnDetachedCurrentDaemon } from '../../../../../remote-daemon/src/service/serviceManager.js';
+import { stageRemoteDaemonExtraResource } from '../../../../forge-remote-daemon.js';
+import { createDeviceLinkSettingsStore, type DeviceLinkSettingsStorePorts } from '../../device-link/settings-store.js';
+
+let mockedUserDataDir = '';
+let mockedPackagedExecutable: string | null = null;
+const target = { platform: process.platform, arch: process.arch };
+
+async function writeBundleFixture(root: string, includeNative = true) {
+  const version = '0.2.0';
+  const sourceDir = path.join(root, version);
+  const native = path.join(sourceDir, 'native');
+  await fs.mkdir(native, { recursive: true });
+  await fs.writeFile(path.join(sourceDir, 'daemon.mjs'), '// v0.2.0\n');
+  await fs.writeFile(path.join(sourceDir, 'version.json'), JSON.stringify({ version, ...target }));
+  if (includeNative) {
+    const media = process.platform === 'win32' ? 'cindy-remote-media.exe' : 'cindy-remote-media';
+    const capture = process.platform === 'win32' ? 'cindy-windows-desktop-input.exe'
+      : process.platform === 'darwin' ? 'cindy-macos-h264-capture' : 'cindy-linux-desktop-capture';
+    await fs.writeFile(path.join(native, media), 'media');
+    await fs.writeFile(path.join(native, capture), 'capture');
+    if (process.platform === 'darwin') {
+      await fs.writeFile(path.join(native, 'cindy-macos-desktop-input'), 'input');
+    }
+  }
+  const sha256 = await computeDirectorySha256(sourceDir);
+  await fs.writeFile(sourceDir + '.manifest.json', JSON.stringify({ version, ...target, sha256 }));
+  return { sourceDir, version, sha256 };
+}
+
+vi.mock('electron', () => ({
+  app: {
+    get isPackaged() { return mockedPackagedExecutable !== null; },
+    getVersion: () => '2.1.0',
+    getPath: (name: string) => name === 'exe' ? mockedPackagedExecutable ?? process.execPath : mockedUserDataDir,
+    getAppPath: () => mockedUserDataDir,
+  },
+}));
+
+vi.mock('../../logger.js', () => ({
+  createLogger: () => ({
+    info: vi.fn(),
+    warn: vi.fn(),
+    error: vi.fn(),
+    debug: vi.fn(),
+  }),
+}));
+
+vi.mock('../../../../../remote-daemon/src/service/serviceManager.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../../../remote-daemon/src/service/serviceManager.js')>(),
+  spawnDetachedCurrentDaemon: vi.fn(),
+}));
+
+describe('Desktop remote-daemon-bridge lifecycle', () => {
+  let tmpRoot = '';
+  let daemon: RemoteDaemonServer | null = null;
+
+  beforeEach(async () => {
+    tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-desktop-rd-bridge-'));
+    mockedUserDataDir = path.join(tmpRoot, 'userData');
+    await fs.mkdir(mockedUserDataDir, { recursive: true });
+  });
+
+  afterEach(async () => {
+    const mod = await import('../index.desktop.js');
+    mod.registerActiveViewerTargetProvider(null);
+    mod.getActiveRemoteDaemonBridge()?.disconnect();
+    mockedPackagedExecutable = null;
+    if (daemon) await daemon.close();
+    daemon = null;
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  });
+
+  it('starts one detached supervisor and attaches both callers when cold starts overlap', async () => {
+    const mod = await import('../index.desktop.js');
+    const rootDir = path.join(tmpRoot, 'cold-daemon');
+    const bundle = await writeBundleFixture(path.join(tmpRoot, 'bundled'));
+    const store = new VersionedDaemonStore(rootDir);
+    await store.stageVersion({
+      version: bundle.version, sourceDir: bundle.sourceDir, expectedSha256: bundle.sha256, runningVersion: '0.0.0',
+    });
+    await store.activateStagedVersion('0.0.0');
+
+    const launched = Promise.withResolvers<void>();
+    const waitingForEndpoint = Promise.withResolvers<void>();
+    const connect = RemoteDaemonBridgeClient.prototype.connect;
+    const observeConnect = vi.spyOn(RemoteDaemonBridgeClient.prototype, 'connect').mockImplementation(function (
+      this: RemoteDaemonBridgeClient, previousInstanceId,
+    ) {
+      if (observeConnect.mock.calls.length === 4) waitingForEndpoint.resolve();
+      return connect.call(this, previousInstanceId);
+    });
+    const spawn = vi.mocked(spawnDetachedCurrentDaemon).mockImplementation(() => {
+      launched.resolve();
+      return { pid: undefined, entryPath: store.paths.supervisorFile };
+    });
+    try {
+      const options = {
+        rootDir, bundledRelease: bundle, nodeExecutable: process.execPath, onInvoke: async () => null,
+      };
+      const attachments = Promise.all([
+        mod.ensureAndAttachIndependentRemoteDaemon(options),
+        mod.ensureAndAttachIndependentRemoteDaemon(options),
+      ]);
+      await launched.promise;
+      await waitingForEndpoint.promise;
+      daemon = new RemoteDaemonServer({
+        rootDir, version: bundle.version,
+        adapter: { platform: process.platform, listDisplays: async () => [], canControl: async () => true },
+      });
+      await daemon.start();
+      expect(await attachments).toEqual([true, true]);
+      expect(spawn).toHaveBeenCalledTimes(1);
+      expect(mod.getActiveRemoteDaemonBridge()?.connectedDaemonVersion).toBe(bundle.version);
+    } finally {
+      observeConnect.mockRestore();
+      spawn.mockReset();
+    }
+  });
+
+  it('attaches to running daemon, syncs initial settings, auto-stages newer daemon release while deferring active remote desktop, and persists viewer upgrade resume hint', async () => {
+    const mod = await import('../index.desktop.js');
+
+    const daemonRoot = path.join(tmpRoot, 'daemon');
+    daemon = new RemoteDaemonServer({
+      rootDir: daemonRoot,
+      version: '0.1.0',
+      initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
+      adapter: {
+        platform: 'darwin',
+        listDisplays: async () => [{ id: '1', name: 'Main', width: 1280, height: 720 }],
+        canControl: async () => true,
+      },
+    });
+    await daemon.start();
+
+    // Start an active remote desktop session BEFORE Desktop attaches with a newer bundled daemon v0.2.0.
+    const started = (await daemon.routeInboundInvoke('viewer-mac', REMOTE_DESKTOP_CHANNEL, [
+      { op: 'start', displayId: '1', control: true },
+    ])) as { lease: string };
+    expect(started.lease).toBeTruthy();
+
+    const fixture = await writeBundleFixture(tmpRoot);
+    expect(await mod.resolveBundledRemoteDaemonRelease({ devDir: fixture.sourceDir })).toEqual(fixture);
+    const packagedDir = path.join(tmpRoot, 'remote-daemon');
+    await stageRemoteDaemonExtraResource(fixture.sourceDir, packagedDir, target);
+    const bundled = await mod.resolveBundledRemoteDaemonRelease({ packagedDir });
+    expect(bundled).toEqual({ ...fixture, sourceDir: path.join(packagedDir, 'release') });
+
+    const onRemoteDesktopChanged = vi.fn();
+    const attached = await mod.attachToIndependentRemoteDaemon({
+      rootDir: daemonRoot,
+      onInvoke: async (_src, channel) => ({ ok: true, channel }),
+      onRemoteDesktopChanged,
+      getSettings: () => ({
+        remoteControlEnabled: true,
+        remoteDesktopEnabled: true,
+        revokedControllers: ['revoked-peer'],
+      }),
+      bundledRelease: bundled,
+    });
+    expect(attached).toBe(true);
+    expect(mod.isRemoteDesktopDelegatedToDaemon()).toBe(true);
+    expect(onRemoteDesktopChanged).toHaveBeenLastCalledWith(expect.objectContaining({ lease: started.lease }));
+
+    // Wait briefly via event loop for async stage + settings-sync frames to land.
+    await vi.waitFor(() => {
+      expect(daemon!.getSettings().revokedControllers).toEqual(['revoked-peer']);
+      expect(daemon!.upgradeController.getSnapshot().stagedVersion).toBe('0.2.0');
+    });
+    expect(daemon.upgradeController.getSnapshot().status).toBe('staged-waiting-idle');
+    expect(daemon.upgradeController.getSnapshot().blockReasons).toEqual(['remote-desktop-active']);
+
+    // Register an active Viewer target and trigger Desktop upgrade preparation!
+    mod.registerActiveViewerTargetProvider(() => ({
+      ownerKey: 'owner-dash',
+      deviceId: 'mac-mini-office',
+      deviceName: 'Mac mini',
+    }));
+    mod.prepareRemoteDaemonForDesktopUpgrade('2.2.0');
+
+    await vi.waitFor(async () => {
+      const exists = await fs
+        .access(mod.viewerResumeHintPath())
+        .then(() => true)
+        .catch(() => false);
+      expect(exists).toBe(true);
+      expect(daemon!.getStatus().upstream.upgrading).toBe(true);
+    });
+
+    // After upgrade relaunch, same owner restores hint once and consumes it.
+    const restored = await mod.restoreViewerResumeAfterUpgrade('owner-dash');
+    expect(restored?.deviceId).toBe('mac-mini-office');
+    expect(restored?.deviceName).toBe('Mac mini');
+    expect(await mod.restoreViewerResumeAfterUpgrade('owner-dash')).toBeNull();
+
+    // A different owner cannot read a saved hint and purges it fail-closed.
+    await mod.persistViewerResumeBeforeUpgrade({
+      ownerKey: 'owner-dash',
+      deviceId: 'mac-mini-office',
+    });
+    expect(await mod.restoreViewerResumeAfterUpgrade('other-owner')).toBeNull();
+    expect(await mod.restoreViewerResumeAfterUpgrade('owner-dash')).toBeNull();
+  });
+
+  it('reattaches to a restarted daemon and sends current settings without restarting Desktop', async () => {
+    const mod = await import('../index.desktop.js');
+    const rootDir = path.join(tmpRoot, 'daemon');
+    const adapter = {
+      platform: process.platform,
+      listDisplays: async () => [],
+      canControl: async () => false,
+    };
+    const settings = {
+      remoteControlEnabled: true,
+      remoteDesktopEnabled: true,
+      revokedControllers: ['old-peer'],
+    };
+    daemon = new RemoteDaemonServer({ rootDir, adapter, version: '0.1.0' });
+    await daemon.start();
+    expect(await mod.ensureAndAttachIndependentRemoteDaemon({
+      rootDir,
+      autoStart: false,
+      bundledRelease: null,
+      onInvoke: async () => null,
+      getSettings: () => settings,
+    })).toBe(true);
+    await vi.waitFor(() => expect(daemon?.getSettings()).toEqual(settings));
+    const oldBridge = mod.getActiveRemoteDaemonBridge();
+
+    await daemon.close();
+    expect(mod.isRemoteDesktopDelegatedToDaemon()).toBe(false);
+    settings.remoteControlEnabled = false;
+    settings.remoteDesktopEnabled = false;
+    settings.revokedControllers = ['newly-revoked-peer'];
+    mod.syncSettingsToRemoteDaemon();
+
+    daemon = new RemoteDaemonServer({ rootDir, adapter, version: '0.2.0' });
+    await daemon.start();
+    await vi.waitFor(() => {
+      expect(mod.getActiveRemoteDaemonBridge()).not.toBe(oldBridge);
+      expect(mod.getActiveRemoteDaemonBridge()?.connectedDaemonVersion).toBe('0.2.0');
+      expect(mod.isRemoteDesktopDelegatedToDaemon()).toBe(true);
+      expect(daemon?.getSettings()).toEqual(settings);
+    });
+    settings.revokedControllers = ['changed-again'];
+    mod.syncSettingsToRemoteDaemon();
+    await vi.waitFor(() => expect(daemon?.getSettings().revokedControllers).toEqual(['changed-again']));
+  });
+
+  it('does not restore embedded Device Link when a Host replaces the Desktop bridge', async () => {
+    const mod = await import('../index.desktop.js');
+    const rootDir = path.join(tmpRoot, 'superseded-daemon');
+    daemon = new RemoteDaemonServer({
+      rootDir,
+      adapter: { platform: process.platform, listDisplays: async () => [], canControl: async () => true },
+    });
+    await daemon.start();
+    const delegations: boolean[] = [];
+    expect(await mod.attachToIndependentRemoteDaemon({
+      rootDir,
+      onInvoke: async () => null,
+      onDelegationChanged: (delegated) => delegations.push(delegated),
+    })).toBe(true);
+
+    const replacement = new RemoteDaemonBridgeClient({
+      rootDir,
+      kind: 'host',
+      appVersion: '2.1.0',
+      onInvoke: async () => null,
+    });
+    try {
+      await replacement.connect();
+      await vi.waitFor(() => expect(mod.getActiveRemoteDaemonBridge()).toBeNull());
+      expect(replacement.isConnected).toBe(true);
+      expect(delegations).toEqual([true]);
+    } finally {
+      replacement.disconnect();
+    }
+  });
+
+  it('applies shared authorization changes through the current bridge without resending unchanged settings', async () => {
+    const mod = await import('../index.desktop.js');
+    const rootDir = path.join(tmpRoot, 'shared-settings-daemon');
+    const ports: DeviceLinkSettingsStorePorts = {
+      getUserDataDir: () => mockedUserDataDir,
+      withAvailabilityPolicyMutation: (_providerId, work) => work(),
+    };
+    const attachedSettings = createDeviceLinkSettingsStore(ports);
+    const standbySettings = createDeviceLinkSettingsStore(ports);
+    await standbySettings.writeDeviceLinkSetting('remoteControlEnabled', true);
+    await standbySettings.writeDeviceLinkSetting('remoteDesktopEnabled', true);
+    const onSettingsChanged = vi.fn();
+    daemon = new RemoteDaemonServer({
+      rootDir,
+      adapter: { platform: process.platform, listDisplays: async () => [], canControl: async () => false },
+      onSettingsChanged,
+    });
+    await daemon.start();
+    expect(await mod.attachToIndependentRemoteDaemon({
+      rootDir,
+      onInvoke: async () => null,
+      getSettings: () => {
+        const { remoteControlEnabled, remoteDesktopEnabled, revokedControllers } = attachedSettings.readDeviceLinkSettings();
+        return { remoteControlEnabled, remoteDesktopEnabled, revokedControllers };
+      },
+    })).toBe(true);
+    await vi.waitFor(() => expect(onSettingsChanged).toHaveBeenCalledTimes(1));
+
+    await standbySettings.writeDeviceLinkSetting('revokedControllers', ['revoked-by-standby']);
+    mod.syncSettingsToRemoteDaemon();
+    mod.syncSettingsToRemoteDaemon();
+    await vi.waitFor(() => expect(daemon?.getSettings().revokedControllers).toEqual(['revoked-by-standby']));
+
+    await standbySettings.writeDeviceLinkSetting('remoteDesktopEnabled', false);
+    await standbySettings.writeDeviceLinkSetting('remoteControlEnabled', false);
+    mod.syncSettingsToRemoteDaemon();
+    await vi.waitFor(() => expect(daemon?.getSettings()).toEqual({
+      remoteControlEnabled: false,
+      remoteDesktopEnabled: false,
+      revokedControllers: ['revoked-by-standby'],
+    }));
+    expect(onSettingsChanged).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not use a runtime or attach to a daemon located in the packaged app install', async () => {
+    const mod = await import('../index.desktop.js');
+    const install = path.join(tmpRoot, process.platform === 'darwin' ? 'Cindy.app' : 'Cindy');
+    const appExecutableDir = process.platform === 'darwin' ? path.join(install, 'Contents', 'MacOS') : install;
+    const resources = process.platform === 'darwin' ? path.join(install, 'Contents', 'Resources') : path.join(install, 'resources');
+    await fs.mkdir(appExecutableDir, { recursive: true });
+    await fs.mkdir(resources, { recursive: true });
+    mockedPackagedExecutable = path.join(appExecutableDir, 'cindy');
+    await fs.writeFile(mockedPackagedExecutable, 'app');
+    const bundledNode = path.join(resources, 'node');
+    await fs.writeFile(bundledNode, 'bundled');
+    const independentNode = path.join(tmpRoot, 'independent-node');
+    await fs.writeFile(independentNode, 'independent');
+    expect(mod.resolveIndependentNodeExecutable(bundledNode)).not.toBe(bundledNode);
+    expect(mod.resolveIndependentNodeExecutable(independentNode)).toBe(await fs.realpath(independentNode));
+
+    const resourcesAlias = path.join(tmpRoot, 'resources-alias');
+    await fs.symlink(resources, resourcesAlias, process.platform === 'win32' ? 'junction' : 'dir');
+    expect(mod.resolveIndependentNodeExecutable(path.join(resourcesAlias, 'node')))
+      .not.toBe(await fs.realpath(bundledNode));
+    await expect(mod.ensureAndAttachIndependentRemoteDaemon({
+      rootDir: path.join(resourcesAlias, 'not-yet-created'),
+      onInvoke: async () => null,
+      bundledRelease: await writeBundleFixture(path.join(tmpRoot, 'release-for-root-check')),
+      nodeExecutable: independentNode,
+    })).resolves.toBe(false);
+    await expect(fs.stat(path.join(resources, 'not-yet-created'))).rejects.toMatchObject({ code: 'ENOENT' });
+    daemon = new RemoteDaemonServer({ rootDir: path.join(resources, 'daemon'), adapter: {
+      platform: process.platform,
+      listDisplays: async () => [],
+      canControl: async () => false,
+    } });
+    await daemon.start();
+    await expect(mod.attachToIndependentRemoteDaemon({
+      rootDir: path.join(resourcesAlias, 'daemon'),
+      onInvoke: async () => null,
+    })).resolves.toBe(false);
+  });
+
+  it('rejects JS-only, wrong-target, and tampered daemon releases before staging', async () => {
+    const mod = await import('../index.desktop.js');
+    const incomplete = await writeBundleFixture(path.join(tmpRoot, 'incomplete'), false);
+    expect(await mod.resolveBundledRemoteDaemonRelease({ devDir: incomplete.sourceDir })).toBeNull();
+    await expect(stageRemoteDaemonExtraResource(incomplete.sourceDir, path.join(tmpRoot, 'rejected'), target))
+      .rejects.toThrow();
+
+    const complete = await writeBundleFixture(path.join(tmpRoot, 'complete'));
+    await expect(stageRemoteDaemonExtraResource(complete.sourceDir, path.join(tmpRoot, 'wrong-target'), {
+      ...target, arch: target.arch === 'arm64' ? 'x64' : 'arm64',
+    })).rejects.toThrow('REMOTE_DAEMON_RELEASE_TARGET_MISMATCH');
+
+    await fs.appendFile(path.join(complete.sourceDir, 'daemon.mjs'), '\n// changed after manifest\n');
+    await expect(stageRemoteDaemonExtraResource(complete.sourceDir, path.join(tmpRoot, 'tampered'), target))
+      .rejects.toThrow('REMOTE_DAEMON_RELEASE_DIGEST_MISMATCH');
+  });
+
+  it('pushes edge config on attach/reattach, notifies single-owner delegation transitions, and revokes on logout (#15119)', async () => {
+    const mod = await import('../index.desktop.js');
+    const { RemoteDaemonEdgeManager } = await import(
+      '../../../../../remote-daemon/src/edge/edgeManager.js'
+    );
+    const { WebSocketServer } = await import('ws');
+    const { PROTOCOL_VERSION } = await import('@cindy/device-link');
+
+    const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    await new Promise<void>((resolve) => wss.once('listening', () => resolve()));
+    const addr = wss.address();
+    if (!addr || typeof addr === 'string') throw new Error('relay bind failed');
+    wss.on('connection', (sock) => {
+      sock.on('message', (raw) => {
+        const env = JSON.parse(raw.toString('utf8')) as { kind?: string };
+        if (env.kind === 'hello') {
+          sock.send(
+            JSON.stringify({
+              v: PROTOCOL_VERSION,
+              kind: 'hello-ack',
+              payload: {
+                serverProtocolVersion: PROTOCOL_VERSION,
+                deviceId: 'desktop-delegated-1',
+                userId: 'user-dash',
+                serverTime: Date.now(),
+              },
+            }),
+          );
+        }
+      });
+    });
+
+    const rootDir = path.join(tmpRoot, 'daemon-edge-handoff');
+    const adapter = {
+      platform: process.platform,
+      listDisplays: async () => [],
+      canControl: async () => true,
+    };
+    const delegations: boolean[] = [];
+    const edgeStates: Array<{ mode: string | null; connected: boolean }> = [];
+    let currentEdgeToken = 'short-jwt-initial';
+
+    try {
+      daemon = new RemoteDaemonServer({ rootDir, adapter, version: '0.1.0' });
+      const edge1 = new RemoteDaemonEdgeManager({ daemon });
+      daemon.attachEdgeManager(edge1);
+      await daemon.start();
+
+      const attached = await mod.ensureAndAttachIndependentRemoteDaemon({
+        rootDir,
+        autoStart: false,
+        bundledRelease: null,
+        onInvoke: async () => ({ ok: true }),
+        getSettings: () => ({ remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] }),
+        getEdgeConfig: async () => ({
+          mode: 'delegated-relay',
+          deviceName: 'Dash-Mac',
+          wsUrl: `ws://127.0.0.1:${addr.port}`,
+          accessToken: currentEdgeToken,
+          expiresAt: Date.now() + 60_000,
+        }),
+        onDelegationChanged: (delegated) => delegations.push(delegated),
+        onEdgeStateChanged: (state) => {
+          if (state) edgeStates.push({ mode: state.mode, connected: state.connected });
+        },
+      });
+      expect(attached).toBe(true);
+      expect(delegations).toEqual([true]);
+
+      await vi.waitFor(() => {
+        expect(mod.getRemoteDaemonEdgeState()?.connected).toBe(true);
+        expect(edgeStates.some((s) => s.mode === 'delegated-relay' && s.connected)).toBe(true);
+      });
+
+      // Logout revokes the daemon edge cleanly.
+      await mod.revokeRemoteDaemonEdge('logout');
+      await vi.waitFor(() => {
+        expect(daemon?.getStatus().deviceLinkConnected).toBe(false);
+        expect(daemon?.getStatus().edgeAuthMode).toBeNull();
+        expect(mod.getRemoteDaemonEdgeState()).toBeNull();
+      });
+
+      // Restart daemon -> Desktop reattaches and re-pushes current edge config automatically!
+      currentEdgeToken = 'short-jwt-after-restart';
+      await daemon.close();
+      expect(mod.isRemoteDesktopDelegatedToDaemon()).toBe(false);
+
+      daemon = new RemoteDaemonServer({ rootDir, adapter, version: '0.2.0' });
+      const edge2 = new RemoteDaemonEdgeManager({ daemon });
+      daemon.attachEdgeManager(edge2);
+      await daemon.start();
+
+      await vi.waitFor(() => {
+        expect(mod.isRemoteDesktopDelegatedToDaemon()).toBe(true);
+        expect(mod.getRemoteDaemonEdgeState()?.connected).toBe(true);
+      });
+      expect(delegations).toEqual([true, true]);
+    } finally {
+      for (const sock of wss.clients) sock.terminate();
+      await new Promise<void>((resolve) => wss.close(() => resolve()));
+    }
+  });
+
+  it('forwards outbound control, inbound link snapshots, and guarded pushes via the active Desktop bridge and fails closed when superseded (#15119)', async () => {
+    const mod = await import('../index.desktop.js');
+    const { RemoteDaemonEdgeManager } = await import(
+      '../../../../../remote-daemon/src/edge/edgeManager.js'
+    );
+    const { WebSocketServer } = await import('ws');
+    const {
+      DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
+      DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
+      MACHINE_STATUS_CHANNEL,
+      PROTOCOL_VERSION,
+    } = await import('@cindy/device-link');
+
+    const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    await new Promise<void>((resolve) => wss.once('listening', () => resolve()));
+    const addr = wss.address();
+    if (!addr || typeof addr === 'string') throw new Error('relay bind failed');
+
+    let relaySock: import('ws').WebSocket | null = null;
+    const relayedFrames: Array<Record<string, unknown>> = [];
+    wss.on('connection', (sock) => {
+      relaySock = sock;
+      sock.on('message', (raw) => {
+        const env = JSON.parse(raw.toString('utf8')) as Record<string, unknown>;
+        relayedFrames.push(env);
+        if (env.kind === 'hello') {
+          sock.send(
+            JSON.stringify({
+              v: PROTOCOL_VERSION,
+              kind: 'hello-ack',
+              payload: {
+                serverProtocolVersion: PROTOCOL_VERSION,
+                deviceId: 'desktop-delegated-2',
+                userId: 'user-dash',
+                serverTime: Date.now(),
+              },
+            }),
+          );
+          return;
+        }
+        if (env.kind === 'link-open' && env.dst === 'remote-peer' && env.id) {
+          sock.send(
+            JSON.stringify({
+              v: PROTOCOL_VERSION,
+              kind: 'link-accept',
+              id: env.id,
+              src: 'remote-peer',
+              dst: 'desktop-delegated-2',
+              payload: {
+                appVersion: '2.1.0',
+                allowlistHash: 'hash-1',
+                capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
+              },
+            }),
+          );
+          return;
+        }
+        if (env.kind === 'invoke' && env.dst === 'remote-peer' && env.id) {
+          sock.send(
+            JSON.stringify({
+              v: PROTOCOL_VERSION,
+              kind: 'invoke-result',
+              id: env.id,
+              src: 'remote-peer',
+              dst: 'desktop-delegated-2',
+              payload: { ok: true, result: { host: 'remote-peer' } },
+            }),
+          );
+        }
+      });
+    });
+
+    const rootDir = path.join(tmpRoot, 'daemon-bidirectional');
+    daemon = new RemoteDaemonServer({
+      rootDir,
+      version: '0.1.0',
+      adapter: { platform: process.platform, listDisplays: async () => [], canControl: async () => true },
+    });
+    const edgeManager = new RemoteDaemonEdgeManager({ daemon });
+    daemon.attachEdgeManager(edgeManager);
+    await daemon.start();
+
+    const acceptedLinks: Array<{ srcDeviceId: string; connectionEpoch: number; linkGeneration: number }> = [];
+    const closedLinks: Array<{ srcDeviceId: string; reason: string }> = [];
+    const presences: Array<{ deviceId: string; online: boolean }> = [];
+    const remotePushes: Array<{ srcDeviceId: string; channel: string; payload: unknown }> = [];
+    const remoteCloses: Array<{ srcDeviceId: string; reason?: string }> = [];
+    let replacement: RemoteDaemonBridgeClient | null = null;
+
+    try {
+      const attached = await mod.attachToIndependentRemoteDaemon({
+        rootDir,
+        capabilities: [DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
+        onInvoke: async () => ({ ok: true }),
+        getSettings: () => ({ remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] }),
+        getEdgeConfig: async () => ({
+          mode: 'delegated-relay',
+          deviceName: 'Dash-Mac',
+          wsUrl: `ws://127.0.0.1:${addr.port}`,
+          accessToken: 'short-jwt-bidir',
+          expiresAt: Date.now() + 60_000,
+        }),
+        onInboundLinkAccepted: (link) => acceptedLinks.push(link),
+        onInboundLinkClosed: (ev) => closedLinks.push(ev),
+        onPeerPresence: (snap) => presences.push({ deviceId: snap.deviceId, online: snap.online }),
+        onRemotePush: (ev) => remotePushes.push(ev),
+        onRemoteLinkClose: (ev) => remoteCloses.push(ev),
+      });
+      expect(attached).toBe(true);
+      await vi.waitFor(() => expect(mod.getRemoteDaemonEdgeState()?.connected).toBe(true));
+
+      // Outbound open -> invoke -> close via Desktop bridge helpers.
+      const openRes = await mod.openOutboundLinkViaRemoteDaemon('remote-peer', {
+        controllerName: 'Dash-Mac',
+        protocolVersion: PROTOCOL_VERSION,
+        appVersion: '2.1.0',
+        capabilities: [],
+      });
+      expect(openRes.capabilities).toEqual([DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1]);
+
+      const invRes = await mod.invokeOutboundViaRemoteDaemon('remote-peer', {
+        channel: MACHINE_STATUS_CHANNEL,
+        args: [],
+      });
+      expect(invRes).toEqual({ ok: true, result: { host: 'remote-peer' } });
+
+      mod.closeOutboundLinkViaRemoteDaemon('remote-peer', 'user');
+      await vi.waitFor(() => {
+        expect(relayedFrames).toContainEqual(
+          expect.objectContaining({ kind: 'link-close', dst: 'remote-peer', payload: { reason: 'user' } }),
+        );
+      });
+
+      // Inbound controller link-open advertises Desktop's capabilities and delivers guarded push!
+      relaySock!.send(
+        JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'link-open',
+          id: 'open-in-1',
+          src: 'mobile-viewer',
+          dst: 'desktop-delegated-2',
+          payload: { controllerName: 'iPhone', protocolVersion: PROTOCOL_VERSION, appVersion: '2.0.0', capabilities: [] },
+        }),
+      );
+      await vi.waitFor(() => expect(acceptedLinks).toHaveLength(1));
+      const link = acceptedLinks[0];
+      expect(relayedFrames).toContainEqual(
+        expect.objectContaining({
+          kind: 'link-accept',
+          dst: 'mobile-viewer',
+          payload: expect.objectContaining({
+            capabilities: [DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
+          }),
+        }),
+      );
+
+      // Mismatched guard push is dropped; matching guard push is sent to relay.
+      mod.sendPushViaRemoteDaemon('mobile-viewer', 'sessions:changed', { drop: true }, {
+        connectionEpoch: link.connectionEpoch,
+        linkGeneration: link.linkGeneration + 99,
+      });
+      mod.sendPushViaRemoteDaemon('mobile-viewer', 'sessions:changed', { keep: true }, {
+        connectionEpoch: link.connectionEpoch,
+        linkGeneration: link.linkGeneration,
+      });
+      await vi.waitFor(() => {
+        expect(relayedFrames).toContainEqual(
+          expect.objectContaining({
+            kind: 'push',
+            dst: 'mobile-viewer',
+            payload: { channel: 'sessions:changed', payload: { keep: true } },
+          }),
+        );
+      });
+      expect(
+        relayedFrames.some(
+          (f) => f.kind === 'push' && (f.payload as { payload?: { drop?: boolean } })?.payload?.drop === true,
+        ),
+      ).toBe(false);
+
+      // The modern owner stamp must survive the daemon bridge end to end.
+      const ownerStamp = { dataOwnerId: 'account-user', ownerGeneration: 7 };
+      mod.sendPushViaRemoteDaemon('mobile-viewer', 'sessions:changed', { stamped: true }, {
+        connectionEpoch: link.connectionEpoch,
+        linkGeneration: link.linkGeneration,
+      }, ownerStamp);
+      await vi.waitFor(() => {
+        expect(relayedFrames).toContainEqual(
+          expect.objectContaining({
+            kind: 'push',
+            dst: 'mobile-viewer',
+            payload: { channel: 'sessions:changed', payload: { stamped: true }, ownerStamp },
+          }),
+        );
+      });
+
+      // Incoming presence, push, and link-close events arrive on Desktop bridge callbacks.
+      relaySock!.send(
+        JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'presence-changed',
+          payload: { deviceId: 'remote-peer', online: true, remoteControlEnabled: true, busy: false },
+        }),
+      );
+      relaySock!.send(
+        JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'push',
+          src: 'remote-peer',
+          dst: 'desktop-delegated-2',
+          payload: { channel: 'sessions:changed', payload: { ok: 1 }, ownerStamp: { dataOwnerId: 'account-user', ownerGeneration: 9 } },
+        }),
+      );
+      relaySock!.send(
+        JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'link-close',
+          src: 'mobile-viewer',
+          dst: 'desktop-delegated-2',
+          payload: { reason: 'user' },
+        }),
+      );
+      await vi.waitFor(() => {
+        expect(presences).toContainEqual({ deviceId: 'remote-peer', online: true });
+        expect(remotePushes).toContainEqual({
+          srcDeviceId: 'remote-peer',
+          channel: 'sessions:changed',
+          payload: { ok: 1 },
+          ownerStamp: { dataOwnerId: 'account-user', ownerGeneration: 9 },
+        });
+        expect(remoteCloses).toContainEqual({ srcDeviceId: 'mobile-viewer', reason: 'user' });
+        expect(closedLinks).toContainEqual(expect.objectContaining({ srcDeviceId: 'mobile-viewer', reason: 'user' }));
+      });
+
+      // When superseded by a replacement Host bridge, outbound calls fail closed with NOT_CONNECTED.
+      replacement = new RemoteDaemonBridgeClient({
+        rootDir,
+        kind: 'host',
+        appVersion: '2.1.0',
+        onInvoke: async () => null,
+      });
+      await replacement.connect();
+      await vi.waitFor(() => expect(mod.getActiveRemoteDaemonBridge()).toBeNull());
+      await expect(
+        mod.invokeOutboundViaRemoteDaemon('remote-peer', { channel: MACHINE_STATUS_CHANNEL, args: [] }),
+      ).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+    } finally {
+      replacement?.disconnect();
+      edgeManager.dispose();
+      for (const sock of wss.clients) sock.terminate();
+      await new Promise<void>((resolve) => wss.close(() => resolve()));
+    }
+  });
+});

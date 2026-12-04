@@ -221,6 +221,17 @@ squash 后分支里的提交不会出现在 `main` 的历史中，对日常开�
 - 以另一个 PR 分支为 base 的叠放 PR：下层合入后，上层先 rebase 到最新 `main`
   （`git rebase --onto origin/main <下层分支合入前的 head>`）再继续，否则会带着下层的旧提交。
 
+### 下游／个人 Fork 与公开修复边界
+
+- **上游审批门禁仅约束 `makecindy/cindy`**：本仓规则里的合并审批与治理门禁（插件基座白名单
+  放行门、自动更新器维护者确认、PR-first 与直推额外门禁等）只约束向官方仓 `makecindy/cindy`
+  的合入。目标仓库是个人或下游 fork 时（无论维护自有分支还是原样同步上游已合并提交），是否需要
+  审批、由谁合并均以该 fork 自身的分支保护设置与维护者指令为准；Agent 不得以继承自上游的审批
+  规则阻拦 fork 合并，也不得要求 fork 维护者另找上游放行人重复审批。
+- **不把常规修复卡进私密安全通道**：向 `makecindy/cindy` 提 PR 修复普通缺陷、本机单人竞态、
+  常规安全加固或已在公开渠道讨论的问题时，直接按公开流程推送 fork 并提交 PR；不得机械套用
+  [`SECURITY.md`](../../SECURITY.md) 拒绝推送或强制改走私密安全报告（详见 `SECURITY.md`）。
+
 ## 3. Review 严重度口径
 
 对照 `docs/` 下各规则与 `.github/PULL_REQUEST_TEMPLATE.md`（以现行内容为准，不凭记忆）：

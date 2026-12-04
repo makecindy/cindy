@@ -150,12 +150,14 @@ describe('plugin model projection', () => {
     expect(after.ok && after.models.map(m => m.agent)).toEqual(['codex', 'pi']);
   });
   // 回归依据：/agent-models 此前用 !route.parent 过滤掉所有合并供应商路由（src:...），导致插件页面看不到这些路由。
+  // 主干 #14869 已经通过此端点返回自定义路由用途说明。带 note 的自定义路由用于保证合并后保留此字段。
   // 最小失败输入：1 条自定义路由 + 1 条可见合并供应商路由 + 1 条隐藏合并路由。tier: unit。
   it('projects both custom and visible merged-provider model groups while excluding hidden routes', () => {
     const routes: ModelGroupRoute[] = [
       {
         id: 'custom-pr',
         name: 'PR Follow',
+        note: 'Review pull requests',
         strategy: 'order',
         effort: 'high',
         candidates: [
@@ -183,7 +185,14 @@ describe('plugin model projection', () => {
       },
     ];
     expect(projectGhostModelGroups(routes)).toEqual([
-      { id: 'custom-pr', name: 'PR Follow', strategy: 'order', candidateCount: 1, effort: 'high' },
+      {
+        id: 'custom-pr',
+        name: 'PR Follow',
+        note: 'Review pull requests',
+        strategy: 'order',
+        candidateCount: 1,
+        effort: 'high',
+      },
       {
         id: 'src:auto:openai:gpt-6.2-sol',
         name: 'GPT-6.2-Sol',

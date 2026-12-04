@@ -6,6 +6,7 @@ import { PluginAuthorUsageSection, PluginSharedUsage } from '../PluginSharedUsag
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import usageFixture from '../../../../../../../docs/fixtures/plugin-usage-v2.json';
 import type { PluginMarketItem } from '../../../../shared/pluginMarket';
+vi.mock('@/contexts/AuthContext', () => ({ useOptionalDataOwnerGeneration: () => 0 }));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string, options?: { value?: string }) =>
@@ -24,6 +25,17 @@ const shared = {
   downloadStatistics: { requestCount: '12' },
   usageStatistics: { usageCount: '10', usageCountLast7Days: '5', asOf: '2026-10-13T00:00:00Z' },
 } as PluginMarketItem;
+
+// Contract §4.3: scores arrive in the list DTO, including the zero/absent distinction.
+it('shows a score and real count from one rating, but hides zero or missing statistics', () => {
+  const view = render(<PluginSharedUsage detail={{ ...shared, ratingStatistics: { average: 4, count: 1 } }} variant="list" />);
+  expect(screen.getByText('4.0')).toBeTruthy();
+  expect(screen.getByText('(1)')).toBeTruthy();
+  view.rerender(<PluginSharedUsage detail={{ ...shared, ratingStatistics: { average: null, count: 0 } }} variant="list" />);
+  expect(screen.queryByText('4.0')).toBeNull();
+  view.rerender(<PluginSharedUsage detail={shared} variant="list" />);
+  expect(screen.queryByText('(0)')).toBeNull();
+});
 
 it('shows author-only UTC days, precise zeros and suppressed averages, and discards them on account change', async () => {
   const previousOwner = getDataOwnerGeneration();

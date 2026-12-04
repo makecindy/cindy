@@ -190,7 +190,7 @@ export function attachMenuHighlight(
     active = target;
   };
 
-  // Nearest row by vertical distance across the whole panel.
+  // Nearest visible item, including actions sharing a row.
   const nearest = (x: number, y: number): HTMLElement | null => {
     const p = panel.getBoundingClientRect();
     if (x < p.left || x > p.right || y < p.top || y > p.bottom) return null;
@@ -198,8 +198,10 @@ export function attachMenuHighlight(
     let dist = Infinity;
     for (const row of rows()) {
       const r = visibleBox(row);
-      if (r.height <= 0) continue;
-      const d = y < r.top ? r.top - y : y > r.bottom ? y - r.bottom : 0;
+      if (r.height <= 0 || r.width <= 0) continue;
+      const dx = Math.max(r.left - x, 0, x - r.right);
+      const dy = Math.max(r.top - y, 0, y - r.bottom);
+      const d = dx * dx + dy * dy;
       if (d < dist) {
         dist = d;
         best = row;

@@ -40,7 +40,7 @@ import sliderCss from '@/components/ui/slider.css?inline';
  * 历史卡片纯静态(净化器已剥 CSS 动画之外的一切动源,iframe 无脚本)。
  */
 
-import { useCallback, useEffect, useLayoutEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Check, ChevronDown, Copy, FolderOpen, Ghost, Loader2 } from 'lucide-react';
 
@@ -80,7 +80,6 @@ import {
   cancelGhostCardTaskAutoArchive,
   getGhostCardTaskAutoArchiveState,
   type GhostCardTaskAutoArchiveState,
-  markGhostCardTaskSeen,
   onGhostCardTaskAutoArchiveChange,
   requestGhostCardTaskArchive,
   setGhostCardTaskAutoArchiveArmed,
@@ -432,7 +431,6 @@ function GhostCardCanvas({
   const [taskAutoArchive, setTaskAutoArchive] = useState(false);
   // 待生效与已取消分别展示；只有待生效时记为「看过」。
   const [autoArchiveState, setAutoArchiveState] = useState<GhostCardTaskAutoArchiveState>('inactive');
-  const autoArchivePending = autoArchiveState === 'pending';
   const autoArchiveStateRef = useRef(autoArchiveState);
   autoArchiveStateRef.current = autoArchiveState;
   const fillPrStatus = useCallback((doc: Document) => {
@@ -463,11 +461,23 @@ function GhostCardCanvas({
   // 同一任务里可能有好几张卡:只在这张卡变成(或不再是)可自动归档时改登记,卸载不撤销
   // (离开任务会卸载卡片,那正是要归档的时候)。
   const taskAutoArchiveRef = useRef(false);
+  const unmergedArchivePr = useRef<string | null>(null);
   useEffect(() => {
     const was = taskAutoArchiveRef.current;
     taskAutoArchiveRef.current = taskAutoArchive;
-    if (sessionId && taskAutoArchive !== was) setGhostCardTaskAutoArchiveArmed(sessionId, callId, taskAutoArchive);
-  }, [sessionId, callId, taskAutoArchive]);
+    if (!sessionId || !prSlotKey) {
+      unmergedArchivePr.current = null;
+      if (sessionId && was) setGhostCardTaskAutoArchiveArmed(sessionId, callId, false);
+      return;
+    }
+    const key = JSON.stringify([sessionId, callId, prSlotKey]);
+    const pr = prStatuses.get(qualifiedCardPrKey(prSlotKey)!) ?? prStatuses.get(prSlotKey);
+    if (pr?.ok && (pr.status === 'open' || pr.status === 'draft')) unmergedArchivePr.current = key;
+    if (taskAutoArchive === was) return;
+    const observedMerge = taskAutoArchive && pr?.ok && pr.status === 'merged' && unmergedArchivePr.current === key;
+    if (taskAutoArchive) unmergedArchivePr.current = null;
+    setGhostCardTaskAutoArchiveArmed(sessionId, callId, taskAutoArchive, observedMerge === true);
+  }, [sessionId, callId, taskAutoArchive, prSlotKey, prStatuses]);
   useEffect(() => {
     if (!sessionId) return;
     const sync = (id: string) => {
@@ -476,29 +486,6 @@ function GhostCardCanvas({
     sync(sessionId);
     return onGhostCardTaskAutoArchiveChange(sync);
   }, [sessionId]);
-  // 「看过」= 这张符合条件、待生效的卡片在可见、聚焦的窗口里进入视野(别的卡片进入视野不算:
-  // 用户没看到已合并那张卡及其取消提示);用户离开任务时任务页据此决定是否归档。
-  useEffect(() => {
-    if (!sessionId || !autoArchivePending || !taskAutoArchive || !taskArchiveEligible) return;
-    const el = anchorRef.current;
-    if (!el || typeof IntersectionObserver === 'undefined') return;
-    let inView = false;
-    const check = () => {
-      if (inView && document.visibilityState === 'visible' && document.hasFocus()) markGhostCardTaskSeen(sessionId);
-    };
-    const observer = new IntersectionObserver((entries) => {
-      inView = entries.some((entry) => entry.isIntersecting);
-      check();
-    });
-    observer.observe(el);
-    window.addEventListener('focus', check);
-    document.addEventListener('visibilitychange', check);
-    return () => {
-      observer.disconnect();
-      window.removeEventListener('focus', check);
-      document.removeEventListener('visibilitychange', check);
-    };
-  }, [sessionId, autoArchivePending, taskAutoArchive, taskArchiveEligible]);
   const gallerySrcs = useMemo(
     () => extractGhostCardGallerySrcs(renderedCardHtml),
     [renderedCardHtml],
@@ -1265,7 +1252,7 @@ function GhostCardCanvas({
   );
 }
 
-export function GhostToolCard({
+export const GhostToolCard = memo(function GhostToolCard({
   callId,
   ghostId,
   toolName,
@@ -1494,4 +1481,4 @@ export function GhostToolCard({
       })}
     </div>
   );
-}
+});

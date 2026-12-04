@@ -5,6 +5,8 @@
     "refresh": "QR 코드 새로고침"
   },
   "runtimePlugins": {
+    "companionPayloadTitle": "기본 대화 플러그인",
+    "companionPayloadDescription": "이 컴퓨터에서 지원되는 모델 연결을 사용할 때 선택한 플러그인이 이 팀원의 기본 대화에서 모델 요청 본문을 읽고 수정하도록 허용합니다.",
     "save": "저장",
     "promptUnsupported": "이 Pi 실행 위치는 시스템 지시 추가를 지원하지 않습니다.",
     "nativeHooksUnsupported": "도구 훅은 로컬 Claude Code와 Pi만 지원합니다.",
@@ -44,6 +46,28 @@
     }
   },
   "providerAccountUsage": {
+    "stepFunPlan": {
+      "allowance": "요금제 한도"
+    },
+    "bailian": {
+      "dashboard": "바이롄 사용량 페이지 열기",
+      "title": "바이롄 계정 잔여 한도",
+      "connect": "바이롄 연결",
+      "disconnect": "바이롄 연결 해제",
+      "cliMissing": "연결하려면 공식 바이롄 CLI(bl)를 설치하세요.",
+      "note": "로그인한 바이롄 계정의 한도를 표시합니다. 모델 키 소유자는 확인하지 않으며, 인증은 현재 앱 세션에만 적용됩니다.",
+      "error": {
+        "no-credentials": "사용량을 보려면 바이롄 계정을 연결하세요.",
+        "auth": "공식 CLI 세션을 인증하지 못했습니다. 바이롄 계정을 다시 연결하세요.",
+        "rate-limited": "바이롄 사용량 조회가 제한되고 있습니다. 나중에 다시 시도하세요.",
+        "network": "바이롄 사용량 서비스에 연결할 수 없습니다. 네트워크를 확인하세요.",
+        "server": "바이롄에서 지금 사용량을 반환할 수 없습니다. 나중에 다시 시도하세요.",
+        "invalid-response": "바이롄 CLI가 Cindy에서 읽을 수 없는 사용량 데이터를 반환했습니다.",
+        "throttled": "사용량이 최근에 새로 고쳐졌습니다. 나중에 다시 시도하세요.",
+        "unknown": "바이롄 계정 사용량을 불러오지 못했습니다. 다시 시도하세요.",
+        "updating": "바이롄 연결이 변경되었습니다. 새로 고쳐 사용량을 불러오세요."
+      }
+    },
     "kimi": {
       "refresh": "할당량 새로고침",
       "usage": "Kimi Code 사용량 보기",
@@ -1137,6 +1161,19 @@
   "appBadge": {
     "attentionCount": "확인이 필요한 세션: {{count}}"
   },
+  "deviceTerminal": {
+    "title": "터미널",
+    "openFailed": "터미널을 열 수 없습니다",
+    "ended": "SSH 연결이 종료되었습니다",
+    "disconnected": "연결이 끊어졌습니다 (종료 코드 {{code}})",
+    "reconnect": "다시 연결",
+    "retry": "다시 시도",
+    "errors": {
+      "SSH_NOT_READY": "이 기기의 SSH가 아직 준비되지 않았습니다",
+      "SSH_NOT_FOUND": "이 컴퓨터에서 ssh 명령을 찾을 수 없습니다",
+      "SPAWN_FAILED": "터미널을 시작할 수 없습니다"
+    }
+  },
   "remoteDesktop": {
     "windowsTitle": "잠금 화면 제어",
     "windowsready": "현재 Cindy 실행에 허용되었습니다. Cindy를 다시 시작하면 관리자 승인이 다시 필요합니다.",
@@ -1728,7 +1765,19 @@
       "deviceSub": "내 다른 컴퓨터",
       "full": "가득 참",
       "notStarted": "사용 시 시작",
-      "fromDevice": "{{name}}에서"
+      "fromDevice": "{{name}}에서",
+      "weeklyCapacity": "주간 용량 추정",
+      "monthlyCapacity": "월간 용량 추정",
+      "windowCapacity": "기간 용량 추정",
+      "capacitySub": "{{remaining}} 남음 · 약 {{tokens}} 토큰",
+      "capacityTokensOnly": "약 {{tokens}} 토큰",
+      "capacityLeftOnly": "{{remaining}} 남음",
+      "capacityLocalOnly": "로컬 참고 추정",
+      "capacityDetail": "공개 API 참고가와 이 기기의 {{samples}}회 할당량 변화(누적 {{delta}}%)로 로컬 추정합니다. 다른 기기 사용량은 보정에서 제외됩니다.",
+      "capacityDetailCache": "공개 API 참고가와 이 기기의 {{samples}}회 할당량 변화(누적 {{delta}}%, 캐시 적중 {{cache}}%)로 로컬 추정합니다. 다른 기기 사용량은 보정에서 제외됩니다.",
+      "capacityWarmingProgress": "{{current}}% / {{target}}% 수집됨",
+      "capacityWarmingEmpty": "로컬 사용량으로 보정 중",
+      "capacityWarmingDetail": "이 기기에서 누적 {{target}}% 할당량 소모가 관측되면 추정치가 표시됩니다."
     },
     "action": {
       "newTask": "{{name}}(으)로 새 작업 시작",
@@ -1751,14 +1800,11 @@
     },
     "usage": {
       "recordedSpend": "기록된 지출 {{amount}}",
-      "subscriptionEstimate": "구독 추정 가치 {{amount}}",
-      "estimateNote": "구독 환산 = 구독에서 쓴 양을 API 참고 가격으로 환산한 금액이며, 청구서가 아니에요.",
       "deviceSelf": "이 {{name}}(실시간)",
       "deviceSynced": "{{name}}({{date}}까지 동기화)",
       "deviceNotSynced": "{{name}}(아직 동기화 안 됨)",
       "deviceJoiner": " + ",
-      "allDevices": "모든 기기 = {{list}}.",
-      "spendLine": "지출 {{spent}} · 구독 환산 {{value}}"
+      "allDevices": "모든 기기 = {{list}}."
     },
     "manage": {
       "balance": "잔액 · 자동으로 채워지지 않음",
@@ -1813,6 +1859,7 @@
       "back": "뒤로",
       "usageTitle": "사용량",
       "wideCaptionMoney_other": "최근 {{n}}일 · 구독 환산",
+      "wideCaptionTokens_other": "최근 {{n}}일 · 토큰 사용량",
       "scopeLocal": "이 컴퓨터",
       "scopeAll": "모든 기기",
       "noUsage": "사용량 없음",
@@ -1855,7 +1902,13 @@
       "needsInput_other": "작업 {{n}}개 확인 대기",
       "unreadCount_other": "읽지 않음 {{n}}개",
       "moreRunning": "+{{n}}개 실행 중",
-      "runningCount_other": "{{n}}개 실행 중"
+      "runningCount_other": "{{n}}개 실행 중",
+      "listPlans": "플랜",
+      "plansNote": "공개 API 참고가와 이 컴퓨터에서 관측한 할당량 변화를 바탕으로 로컬에서 추정했습니다."
+    },
+    "plans": {
+      "meta": "{{remaining}} 남음 · 약 {{tokens}} 토큰 · {{percent}}%",
+      "metaNoTokens": "{{remaining}} 남음 · {{percent}}%"
     }
   },
   "settings": {
@@ -2410,6 +2463,7 @@
         "visibilityHint": "0%에서는 배경화면을 숨기고, 100%에서는 원본 그대로 표시합니다.",
         "desktopVisibilityLabel": "바탕 화면 투명도",
         "desktopVisibilityHint": "Cindy 뒤의 바탕 화면과 창이 비칩니다. 텍스트와 컨트롤은 선명하게 유지됩니다.",
+        "desktopVisibilityHintWindows": "Cindy 뒤의 바탕 화면과 창이 비칩니다. 텍스트와 컨트롤은 선명하게 유지됩니다. 켠 후에도 바탕 화면이 비치지 않으면 변경 사항을 적용하려면 앱을 다시 시작해야 합니다.",
         "desktopBlurLabel": "바탕 화면 흐림",
         "desktopBlurHint": "창 뒤의 바탕 화면을 흐리게 합니다. 0이면 꺼지고 값이 클수록 더 흐려집니다. 강도 조절을 지원하지 않는 시스템은 기본 효과를 사용합니다.",
         "desktopBlurSwitchHint": "Windows 시스템 효과로 창 뒤의 바탕 화면을 흐리게 합니다. Windows 11 버전 22H2 이상이 필요합니다. 끈 후에는 변경 사항을 적용하려면 앱을 다시 시작해야 합니다.",
@@ -5899,10 +5953,16 @@
     "composer": {
       "title": "메시지 입력",
       "sendShortcut": {
-        "label": "{{shortcut}}로 보내기",
+        "label": "전송 단축키",
         "hint": "Enter로 전송하고 Shift+Enter로 줄을 바꿉니다.",
-        "ariaLabel": "{{shortcut}}로 메시지 보내기",
-        "hintModifierEnter": "{{shortcut}}로 전송하고 Enter로 줄을 바꿉니다."
+        "hintSmart": "한 줄일 때는 Enter로 전송하고, 여러 줄일 때는 {{shortcut}}로 전송하며 Enter로 줄을 바꿉니다.",
+        "ariaLabel": "메시지 전송 단축키",
+        "hintModifierEnter": "{{shortcut}}로 전송하고 Enter로 줄을 바꿉니다.",
+        "options": {
+          "enter": "Enter",
+          "smart": "스마트",
+          "modifierEnter": "{{shortcut}}"
+        }
       },
       "followUp": {
         "label": "실행 중 전송 방식",
@@ -7804,7 +7864,8 @@
         "deleteFailed": "삭제에 실패했습니다",
         "disconnected": "모든 원격 연결을 끊었습니다",
         "disconnectFailed": "원격 연결 끊기에 실패했습니다",
-        "remoteSessionEnded": "원격 기기가 이 세션을 종료했습니다"
+        "remoteSessionEnded": "원격 기기가 이 세션을 종료했습니다",
+        "remotePowerControlToggleFailed": "원격 절전 및 재시작 설정을 업데이트하지 못했습니다"
       },
       "control": "제어",
       "standbyHint": "이 컴퓨터의 다른 Cindy 인스턴스가 원격 연결을 사용하고 있습니다. 그것을 닫으면 이 인스턴스가 자동으로 이어받습니다.",
@@ -7883,6 +7944,31 @@
         "activityTasksAndBackground_one": "현재 {{count}}개의 작업과 백그라운드 명령·생성·예약 작업이 진행 중입니다. 대화 작업은 업데이트 후 이어갈 수 있지만 백그라운드 명령과 진행 중인 생성은 중단됩니다.",
         "activityTasksAndBackground_other": "현재 {{count}}개의 작업과 백그라운드 명령·생성·예약 작업이 진행 중입니다. 대화 작업은 업데이트 후 이어갈 수 있지만 백그라운드 명령과 진행 중인 생성은 중단됩니다.",
         "activityBackgroundOnly": "진행 중인 대화 작업은 없지만 백그라운드 명령·생성·예약 작업이 실행 중이며, 재시작 시 중단됩니다."
+      },
+      "remotePowerControl": "원격 절전 및 재시작 허용",
+      "remotePowerControlHint": "실수로 전원이 꺼지는 것을 방지하기 위해 기본적으로 꺼져 있습니다. 켜면 같은 계정의 다른 기기가 확인 후 이 컴퓨터의 절전 또는 재시작을 요청할 수 있습니다. Wake-on-LAN은 이 설정 없이도 작동합니다.",
+      "wol": {
+        "wakeButton": "원격 깨우기",
+        "wakeAria": "LAN으로 {{name}} 깨우기",
+        "waking": "깨우는 중…",
+        "waitingOnline": "연결 대기 중…",
+        "sent": "“{{name}}”에 Wake-on-LAN 패킷을 보냈습니다. 온라인 상태가 되기를 기다리는 중…",
+        "alreadyOnline": "“{{name}}”이(가) 이미 온라인 상태입니다.",
+        "proxyUpdateRequired": "Wake-on-LAN을 사용하려면 같은 LAN의 온라인 컴퓨터에서 Cindy를 업데이트하세요.",
+        "rateLimited": "요청이 너무 많습니다. 잠시 후 다시 시도하세요.",
+        "noLanProxy": "같은 LAN에서 이 기기를 깨울 수 있는 온라인 Cindy 컴퓨터가 없습니다.",
+        "failed": "“{{name}}”을(를) 깨우지 못했습니다.",
+        "sleepButton": "원격 절전",
+        "sleepAria": "{{name}}을(를) 절전 모드로 전환",
+        "sleepConfirmTitle": "“{{name}}”을(를) 절전 모드로 전환할까요?",
+        "sleepConfirmDescription": "“{{name}}”이(가) 절전 모드로 들어가고 원격 연결이 일시 중지됩니다. 실행 중인 작업이 중단될 수 있습니다.",
+        "sleepConfirmAction": "절전 모드로 전환",
+        "sleepSent": "“{{name}}”에 절전 명령을 보냈습니다.",
+        "sleepDisabled": "“{{name}}”에서 원격 절전이 꺼져 있습니다.",
+        "sleepFailed": "“{{name}}”을(를) 절전 모드로 전환하지 못했습니다.",
+        "trustedProxy": "깨우기 프록시",
+        "trustedProxyAria": "{{name}}이(가) 이 컴퓨터의 Wake-on-LAN 네트워크 정보를 캐시하도록 허용",
+        "trustedProxyFailed": "깨우기 프록시 권한을 업데이트하지 못했습니다."
       }
     },
     "imBot": {
@@ -10302,6 +10388,42 @@
         "projectLoading": "프로젝트 설정을 읽는 중…",
         "projectReadFailed": "프로젝트 설정을 읽지 못했습니다. 다시 시도하세요."
       },
+      "reviews": {
+        "tab": "리뷰",
+        "edit": "리뷰 수정",
+        "noText": "아직 작성된 댓글이 없습니다",
+        "moderationPending": "심사 중 · 나만 볼 수 있음",
+        "moderationRejected": "심사 미통과 · 나만 볼 수 있음",
+        "noPublicReviews": "아직 공개된 리뷰가 없습니다",
+        "title": "평점 및 리뷰",
+        "view": "리뷰 보기",
+        "mine": "내 리뷰",
+        "all": "모든 리뷰",
+        "reviewPlugin": "{{name}} 평가",
+        "rating": "평점",
+        "stars_one": "별 {{count}}개",
+        "stars_other": "별 {{count}}개",
+        "textOptional": "리뷰 내용 (선택 사항)",
+        "submit": "리뷰 제출",
+        "update": "리뷰 수정",
+        "cancel": "취소",
+        "action": "리뷰",
+        "distribution": "평점 분포",
+        "open": "플러그인 평가",
+        "collapse": "리뷰 닫기",
+        "choosePlugin": "평가할 플러그인 선택",
+        "loading": "리뷰 불러오는 중…",
+        "loadFailed": "리뷰를 불러오거나 저장할 수 없습니다.",
+        "notInstalled": "이 플러그인을 설치하면 평가할 수 있습니다.",
+        "more": "더 불러오기",
+        "count": "평가 {{count}}개",
+        "score": "{{value}} · 평가 {{count}}개",
+        "anonymousToggle": "익명",
+        "anonymousAuthor": "익명 사용자",
+        "noReviews": "아직 리뷰가 없습니다",
+        "publicName": "{{name}} 이름으로 공개됩니다",
+        "signIn": "로그인하면 이 플러그인을 평가할 수 있습니다."
+      },
       "usage": {
         "downloadExplanation": "누적 다운로드 URL 요청 수입니다. 패키지 URL 발급 성공마다 1회로 집계하며 업데이트, 재설치, 새 URL을 요청하는 재시도도 포함합니다. 설치 완료 횟수가 아닙니다.",
         "downloadsValue": "{{value}} 다운로드",
@@ -11506,6 +11628,7 @@
     "modelWeeklyLabel": "{{model}} 주간",
     "usedPercent": "사용 {{percent}}%",
     "remainingPercent": "남은 {{percent}}%",
+    "exhausted": "한도 소진",
     "resetIn": "{{duration}} 후 초기화",
     "resetPending": "초기화 정보 업데이트 대기 중",
     "resetAt": "{{at}} 재설정",
@@ -11528,7 +11651,9 @@
     "paceTrendFast": "현재 평균 사용 속도는 빠른 편입니다(대략적인 추세)",
     "paceTrendNormal": "현재 평균 사용 속도는 보통입니다(대략적인 추세)",
     "paceTrendSlow": "현재 평균 사용 속도는 느린 편입니다(대략적인 추세)",
-    "includedLabel": "그중 {{name}}"
+    "includedLabel": "그중 {{name}}",
+    "capacityLine": "{{remaining}} 남음 / 전체 {{full}}(약 {{tokens}} 토큰)",
+    "capacityLineNoTokens": "{{remaining}} 남음 / 전체 {{full}}"
   },
   "usageDetails": {
     "durationSeconds": "{{value}}초",
@@ -15954,6 +16079,7 @@
       "addRemoteProject": "원격 프로젝트 추가"
     },
     "modelSelector": {
+      "accountPoolAlias": "계정 풀 별칭",
       "displayPricing": {
         "components": {
           "text": "텍스트",
@@ -17353,6 +17479,9 @@
       "usageLimitAutoContinueTitle": "사용량 한도가 재설정될 때까지 별도 조치가 없으면 이 작업을 자동으로 계속합니다",
       "usageLimitAutoContinueCancel": "취소",
       "usageLimitAutoContinueCancelTitle": "자동 계속 취소(오류와 다시 시도는 유지됩니다)",
+      "networkRecoveryAutoContinue": "네트워크 복구 후 자동으로 계속",
+      "networkRecoveryRemoteDeviceAutoContinue": "기기 재연결 후 자동으로 계속",
+      "networkRecoveryAutoContinueTitle": "네트워크가 복구되면 직접 처리하지 않은 경우 이 작업이 자동으로 계속됩니다",
       "usageLimitReached": "모델 계정이 사용량 한도에 도달했습니다",
       "usageLimitReachedWithReset": "모델 계정이 사용량 한도에 도달했습니다. {{resetAt}}에 한도가 재설정될 예정입니다.",
       "usageLimitReachedNoReset": "모델 계정이 사용량 한도에 도달했습니다. 한도 재설정을 기다리거나 다른 모델로 전환한 후 다시 시도하세요.",
@@ -17476,6 +17605,10 @@
       "later": "나중에",
       "continueFailed_one": "세션 {{count}}개를 이어서 진행하지 못했습니다. 세션을 열어 다시 시도하세요.",
       "continueFailed_other": "세션 {{count}}개를 이어서 진행하지 못했습니다. 세션을 열어 다시 시도하세요."
+    },
+    "interruptedAutoResume": {
+      "resumedToast": "이전에 중단된 작업 {{count}}개를 자동으로 계속했습니다",
+      "waitingNetworkToast": "이전에 중단된 작업 {{count}}개를 발견했습니다. 네트워크가 복구되면 자동으로 계속합니다"
     },
     "unreadFailedScheduleBanner": {
       "modelCatalogUnconfirmed": "모델 목록을 확인할 수 없습니다. 선택한 모델은 유지됩니다. 모델 목록을 새로 고친 후 다시 시도하세요.",
@@ -17908,6 +18041,7 @@
         "labelFailed": "다시 연결하지 못했습니다",
         "labelNeutral": "다시 연결",
         "labelUsageReset": "사용량이 복구되어 자동으로 계속했습니다",
+        "labelNetworkRecovered": "네트워크가 복구되어 자동으로 계속했습니다",
         "detail": {
           "reason": "중단 원인",
           "attempt": "이번 재시도 {{attempt}}/{{total}}",
@@ -18078,6 +18212,18 @@
       "orcaFromWorker": "Worker에서 온 메시지",
       "orcaFromWorkerBatch": "시스템이 반환한 Worker 결과 {{count}}개",
       "orcaFromWorkerNamed": "Worker \"{{role}}\"에서 온 메시지",
+      "agentSender": {
+        "lead": "Lead",
+        "worker": "Worker",
+        "workers": "Worker 보고 {{count}}개",
+        "task": "다른 작업",
+        "autoDone": "Worker 완료 후 자동으로 반환됨",
+        "autoFailed": "Worker 비정상 종료 · 자동으로 반환됨",
+        "openWorker": "협업 패널에서 보기",
+        "openTask": "작업 열기",
+        "expand": "전체 보기",
+        "collapse": "접기"
+      },
       "hookChannelFrom": "{{channel}}에서",
       "deviceSentMobileNamed": "휴대폰 \"{{name}}\"에서 보냄",
       "deviceSentMobile": "휴대폰에서 보냄",
@@ -18107,6 +18253,7 @@
       "editStopTimeout": "작업 중지 대기 시간이 초과되었습니다. 다시 시도하세요",
       "editQueueNotEmpty": "이 세션에 대기 중인 메시지가 있습니다. 먼저 전송하거나 제거한 후 편집하세요",
       "editNotLast": "세션에 더 새로운 메시지가 있어 이 메시지는 더 이상 최신이 아니므로 편집하여 재전송할 수 없습니다",
+      "editQueuedBatchFollower": "이 메시지는 앞선 메시지와 같은 턴에서 전송되었습니다. 해당 턴을 되돌린 후 다시 보내세요.",
       "editPendingPersist": "이 메시지는 아직 전송되지 않아 편집하여 재전송할 수 없습니다",
       "editFailed": "편집 재전송에 실패했습니다. 다시 시도하세요",
       "editCancel": "취소",
@@ -18162,9 +18309,11 @@
         "summaryEmpty": "이 메시지 이후의 채팅이 삭제됩니다. 프로젝트 파일은 변경되지 않았습니다.",
         "summaryEmptyWithNote": "이 메시지 이후의 대화는 폐기됩니다.",
         "runningNotice": "작업이 아직 실행 중입니다. 확인하면 작업을 중지한 뒤 최신 상태를 기준으로 되돌립니다.",
+        "batchRunningNotice": "작업이 실행 중입니다. 작업을 중지한 후 이 메시지 그룹을 되돌리세요.",
         "runningQueueNotice": "대기 중인 메시지는 일시 중지된 상태로 유지되며 자동 전송되지 않습니다.",
         "summaryPrefix": "총 {{count}}개 파일, ",
         "linesSuffix": "라인",
+        "queuedBatchMessages": "같은 턴에서 함께 취소될 메시지:",
         "errorHint": "팁: 새 세션을 fork 하여 편집을 계속할 수 있습니다.",
         "cancel": "취소",
         "confirm": "되돌리기 확인",
@@ -18935,12 +19084,14 @@
         "flat": "평면 목록",
         "device": "기기",
         "dialogue": "대화",
-        "automation": "자동화"
+        "automation": "자동화",
+        "im": "IM"
       },
       "filterGroupByHint": {
         "device": "최상위",
         "dialogue": "프로젝트가 없는 세션",
-        "automation": "자동화 실행"
+        "automation": "자동화 실행",
+        "im": "IM 채널의 작업"
       },
       "filterGroupByDeviceManualTip": "수동 정렬 중에는 기기별 그룹을 사용할 수 없습니다",
       "deviceGroup": {
@@ -19000,7 +19151,8 @@
       "hideOptions": {
         "automations": "자동화 작업",
         "taskCreated": "다른 작업에서 만든 작업",
-        "teammates": "동반자의 작업"
+        "teammates": "동반자의 작업",
+        "im": "IM 작업"
       },
       "filterCreatorsNone": "모두 숨기기",
       "filterSelectedCreators": "{{count}}명 선택됨",
@@ -19320,6 +19472,10 @@
         "rename": "프로젝트 이름 변경",
         "pin": "프로젝트 고정",
         "unpin": "프로젝트 고정 해제",
+        "hideProject": "프로젝트 숨기기",
+        "hideProjectTitle": "프로젝트 목록에서 {{name}}을(를) 숨길까요?",
+        "hideProjectDescription": "{{path}}의 파일과 작업 기록은 유지됩니다. 보관된 작업을 포함한 이전 작업은 검색에서 열 수 있습니다.",
+        "hideProjectFailed": "프로젝트를 숨길 수 없습니다.",
         "removeFromSidebar": "Cindy에서 프로젝트 제거…",
         "removeFromSidebarConfirmTitle": "Cindy에서 {{name}} 프로젝트를 제거할까요?",
         "removeFromSidebarConfirmDescription": "보관되지 않은 작업 {{count}}개는 대화에서 계속 사용할 수 있습니다.",
@@ -19356,7 +19512,8 @@
         "project": "프로젝트",
         "dialogue": "대화",
         "automation": "자동화",
-        "device": "기기"
+        "device": "기기",
+        "im": "IM"
       },
       "taskStatusHeading": "세션 상태",
       "taskStatus": {
@@ -19397,7 +19554,7 @@
             "body": "직접 처리할 일은 모두 끝났어요. 잠깐 나가서 햇볕을 쬐어 보세요."
           },
           "moon": {
-            "title": "편히 쉬어도 돼요",
+            "title": "잠시 고요함을 즐겨요",
             "body": "기다리는 작업이 없어요. 새 결과가 생기면 여기에 표시돼요."
           },
           "sprout": {
@@ -22479,7 +22636,8 @@
       "complete": "완료",
       "budgetLimited": "한도 도달",
       "usageLimited": "사용량 제한",
-      "capacityLimited": "모델 서비스 혼잡"
+      "capacityLimited": "모델 서비스 혼잡",
+      "networkWaiting": "네트워크 복구 대기 중"
     },
     "turns": "{{used}} 턴",
     "turnsWithMax": "{{used}} / {{max}} 턴",
@@ -22506,6 +22664,7 @@
     "capacityRetryAt": "{{time}}에 다시 시도",
     "usageResumeNotice": "사용량이 회복되어 목표를 재개합니다",
     "capacityRetryNotice": "모델 서비스가 혼잡했습니다. 목표를 다시 시도합니다",
+    "networkResumeNotice": "네트워크가 복구되어 목표를 계속 진행합니다",
     "complete": {
       "record": "목표 달성 · {{turns}}턴 · {{duration}}"
     },
@@ -22888,6 +23047,64 @@
           "contact": "담당자",
           "phone": "전화번호",
           "email": "이메일"
+        },
+        "selfService": {
+          "subtitle": "세금계산서 정보를 입력하면 발급 절차가 자동으로 진행됩니다.",
+          "orderSummaryLabel": "주문 정보",
+          "titleTypeLabel": "발급 명의 유형",
+          "personalTab": "개인 명의",
+          "companyTab": "기업 명의",
+          "titlePlaceholder": "성명 또는 “개인”",
+          "deliveryEmail": "수신 이메일",
+          "emailPlaceholder": "name@example.com",
+          "contactOptional": "담당자(선택)",
+          "contactPlaceholder": "담당자 성명",
+          "phoneOptional": "연락처(선택)",
+          "phonePlaceholder": "전화번호",
+          "holdHint": "결제 후 7일이 지나면 재무팀에 자동 전달되며, 발급 완료 시 위 이메일로 발송됩니다.",
+          "companyMailHint": "회사 직인이 날인된 경비 정산 설명서와 주문 정보를 아래 주소로 보내 주세요:",
+          "submitAction": "신청 제출",
+          "submitting": "제출 중…",
+          "detailTitle": "발급 현황",
+          "statusLabel": "상태",
+          "invoiceNumber": "계산서 번호",
+          "copyNumber": "계산서 번호 복사",
+          "issuedAt": "발급일",
+          "cancelAction": "신청 철회",
+          "canceling": "철회 중…",
+          "statuses": {
+            "REQUESTED": "발급 대기",
+            "SENT": "발급 중",
+            "ISSUED": "발급 완료",
+            "VOID_REQUESTED": "취소 처리 중",
+            "VOIDED": "취소됨",
+            "REJECTED": "반려됨",
+            "CANCELED": "철회됨"
+          },
+          "statusHints": {
+            "REQUESTED": "결제 후 7일이 지나면 재무팀에 자동 전달됩니다. 그전까지 철회할 수 있습니다.",
+            "SENT": "재무팀에 발급 요청이 전달되었습니다. 발급되면 이메일로 발송됩니다.",
+            "ISSUED": "세금계산서가 발급되어 수신 이메일로 발송되었습니다.",
+            "VOID_REQUESTED": "재무팀의 취소 처리를 기다리고 있습니다.",
+            "VOIDED": "이 세금계산서는 취소되었습니다.",
+            "REJECTED": "신청이 반려되었습니다. 다시 신청할 수 있습니다.",
+            "CANCELED": "신청이 철회되었습니다. 다시 신청할 수 있습니다."
+          },
+          "toasts": {
+            "submitted": "세금계산서 신청이 제출되었습니다",
+            "canceled": "세금계산서 신청이 철회되었습니다",
+            "numberCopied": "계산서 번호가 복사되었습니다",
+            "numberCopyFailed": "계산서 번호 복사에 실패했습니다"
+          },
+          "errors": {
+            "titleRequired": "발급 명의를 입력해 주세요",
+            "emailInvalid": "유효한 수신 이메일을 입력해 주세요",
+            "invalidParams": "발급 명의와 이메일을 확인한 후 다시 시도해 주세요",
+            "notAvailable": "현재 이 주문은 세금계산서를 신청할 수 없습니다",
+            "submitFailed": "신청 제출에 실패했습니다. 잠시 후 다시 시도해 주세요",
+            "cancelNotAllowed": "이미 재무 처리 단계에 들어가 철회할 수 없습니다",
+            "cancelFailed": "신청 철회에 실패했습니다. 새로고침 후 다시 시도해 주세요"
+          }
         }
       },
       "states": {
@@ -25152,7 +25369,19 @@
     "quotaUpdating": "잔여량 업데이트 대기",
     "quotaResetSoon": "곧 초기화",
     "quotaAverageHint": "주간 할당량 · 계정별 동일 가중 평균",
-    "quotaResetHint": "현재 사용 속도라면 초기화 시 할당량이 남을 수 있습니다. 24시간 이내는 노란색, 6시간 이내는 빨간색입니다."
+    "quotaResetHint": "현재 사용 속도라면 초기화 시 할당량이 남을 수 있습니다. 24시간 이내는 노란색, 6시간 이내는 빨간색입니다.",
+    "capacity": {
+      "weeklyLabel": "주간 용량 참고",
+      "monthlyLabel": "월간 용량 참고",
+      "readyFull": "{{full}}({{remaining}} 남음 · 약 {{tokens}} 토큰)",
+      "readyTokens": "{{full}}(약 {{tokens}} 토큰)",
+      "readyRemaining": "{{full}}({{remaining}} 남음)",
+      "warmingProgress": "수집 중({{current}}% / {{target}}%)",
+      "warmingEmpty": "수집 중, 계속 사용하면 추정됩니다",
+      "provenance": "이 기기의 {{samples}}회 할당량 변화(누적 {{delta}}%)를 공개 API 참고가로 환산했습니다. 실제 토큰 수는 모델과 캐시 비율에 따라 달라집니다.",
+      "provenanceCache": "이 기기의 {{samples}}회 할당량 변화(누적 {{delta}}%, 캐시 적중 {{cache}}%)를 공개 API 참고가로 환산했습니다. 실제 토큰 수는 모델과 캐시 비율에 따라 달라집니다.",
+      "warmingDetail": "이 컴퓨터에서 누적 {{target}}% 할당량 소모가 관측되면 참고 추정치가 표시됩니다."
+    }
   },
   "sessionNotify": {
     "finished": "이 작업이 이번 턴을 마쳤습니다. 최종 답변:",
@@ -25313,6 +25542,9 @@
       "back": "스마트 라우팅으로 돌아가기",
       "name": "이름",
       "nameHint": "모델 선택에 표시되는 이름입니다.",
+      "note": "용도 메모",
+      "noteHint": "이 라우트를 언제 쓰면 좋은지 적어 두면 AI가 모델을 고를 때 참고합니다.",
+      "notePlaceholder": "예: 복잡한 설계·까다로운 디버깅, 또는 일상적인 가벼운 작업",
       "routeType": "라우트 유형",
       "routeTypeModel": "사용자 지정 라우트",
       "routeTypeProvider": "묶은 제공자",

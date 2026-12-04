@@ -58,6 +58,7 @@ export function projectGhostModelGroups(
     .map((route) => ({
       id: route.id,
       name: route.name,
+      ...(route.note ? { note: route.note } : {}),
       strategy: route.strategy,
       candidateCount: route.candidates.filter((c) => !c.off).length,
       ...(route.effort ? { effort: route.effort } : {}),

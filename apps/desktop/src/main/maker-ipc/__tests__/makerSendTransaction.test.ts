@@ -157,7 +157,10 @@ describe('local application task takeover', () => {
     let finish!: () => void;
     const pending = new Promise<void>(resolve => { finish = resolve; });
     const observed = vi.fn(() => { finish(); });
-    if (point === 'turn') deps.prepareRuntimeTurn = () => pending.then(() => ({ options: {} }));
+    if (point === 'turn') deps.prepareRuntimeTurn = (_id, _message, _signal, onPreparation) => {
+      onPreparation?.();
+      return pending.then(() => ({ options: {} }));
+    };
     if (point === 'prompt') deps.prepareRuntimePrompt = () => pending;
     if (point === 'context') deps.composeRuntimeContext = () => pending.then(() => 'Reference only');
     await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'Welcome', undefined,
@@ -165,6 +168,63 @@ describe('local application task takeover', () => {
     expect(observed).toHaveBeenCalledOnce();
     expect(session.send).toHaveBeenCalledOnce();
     expect(vi.mocked(session.send).mock.calls[0][1]).not.toHaveProperty('onRuntimePreparation');
+  });
+
+  // Unit: an asynchronous ownership probe for another companion is not plugin
+  // preparation and must leave the welcome retry receipt eligible.
+  it('keeps an unrelated welcome eligible for recovery after a companion grant probe', async () => {
+    const { deps, session } = createDeps();
+    const screen = vi.fn();
+    const observed = vi.fn();
+    const readCompanionPayloadTargets = vi.fn(async () => []);
+    const service = createTaskRuntimePlugins({
+      control: createRuntimePluginControl({ readSettings: () => undefined, captureOwner: () => () => true, screen }),
+      readSettings: () => undefined, hasCompanionPayloadPlugins: () => true, readCompanionPayloadTargets,
+      readRoute: vi.fn(), routeAvailable: vi.fn(), applyRoute: vi.fn(), changed: vi.fn(),
+    });
+    deps.prepareRuntimeTurn = (id, message, signal, onPreparation) =>
+      service.prepare(id, message, signal, onPreparation)?.then(options => ({ options }));
+    await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'Welcome', undefined,
+      { toolsDisabled: true, onRuntimePreparation: observed });
+    expect(readCompanionPayloadTargets).toHaveBeenCalledOnce();
+    expect(observed).not.toHaveBeenCalled();
+    expect(screen).not.toHaveBeenCalled();
+    expect(session.send).toHaveBeenCalledOnce();
+  });
+
+  // Unit: the real turn entry carries the Pi payload hook based on the destination
+  // alone, including when an IM message or schedule targets that conversation.
+  it.each([
+    { origin: undefined, label: 'desktop' },
+    { origin: { kind: 'im', channel: 'telegram' }, label: 'IM' },
+    { origin: { kind: 'scheduler', scheduleId: 'daily', runId: 'now' }, label: 'scheduler' },
+  ] as const)('prepares scoped Pi payload for $label only in the canonical session', async ({ origin }) => {
+    const screen = vi.fn(async () => ({ action: 'allow' as const }));
+    const service = createTaskRuntimePlugins({
+      control: createRuntimePluginControl({ readSettings: () => undefined, captureOwner: () => () => true, screen }),
+      readSettings: () => undefined, hasCompanionPayloadPlugins: () => true,
+      readCompanionPayloadTargets: async id => id === 'main' ? [{
+        pluginId: 'folder', onFailure: 'allow',
+        payloadScope: { grant: 'grant', isConversationCurrent: async () => true, isGrantCurrent: () => true },
+      }] : [],
+      readRoute: async () => ({ agentKind: 'pi', providerId: 'p', model: 'm1' }),
+      routeAvailable: vi.fn(), applyRoute: vi.fn(), changed: vi.fn(),
+    });
+    for (const id of ['main', 'independent']) {
+      const { deps, session } = createDeps({}, createSession({ id, agentKind: 'pi' }));
+      deps.prepareRuntimeTurn = (id, message, signal, onPreparation) =>
+        service.prepare(id, message, signal, onPreparation)?.then(options => ({ options }));
+      const result = await createMakerSendTransaction(deps).sendToAgentAccepted(id, 'message', undefined, { origin });
+      expect(result.accepted).toBe(true);
+      const callback = vi.mocked(session.send).mock.lastCall?.[1]?.[MODEL_REQUEST_CONTROL];
+      if (id === 'main') {
+        expect(callback).toBeTypeOf('function');
+        await callback!({ phase: 'payload', providerId: 'p', model: 'm1', request: { model: 'm1', input: 'body' } });
+      } else {
+        expect(callback).toBeUndefined();
+      }
+    }
+    expect(screen).toHaveBeenCalledOnce();
   });
 
   // Runtime context, unit: reference material reaches the normal message body,
@@ -2267,7 +2327,11 @@ describe('maker SEND transaction', () => {
       content: [{ type: 'text', text: 'read this' }, { type: 'file', path: filePath }],
     }, undefined, { persistUserMessage: { clientId: 'attachment-input', content: 'read this' } });
 
-    for (const brokenPath of ['', 'clipboard://paste-1', 'xdt-image://private', 'cindy-media://private']) {
+    // A source-less attachment needs replacing, so it must not read as a retryable transfer failure.
+    for (const brokenPath of ['', 'clipboard://paste-1']) {
+      await expect(send(brokenPath)).rejects.toMatchObject({ code: 'DEVICE_LINK_MEDIA_ACCESS_DENIED' });
+    }
+    for (const brokenPath of ['xdt-image://private', 'cindy-media://private']) {
       await expect(send(brokenPath)).rejects.toMatchObject({
         code: 'DEVICE_LINK_MEDIA_TRANSFER_FAILED',
         message: '[DEVICE_LINK_MEDIA_TRANSFER_FAILED] Attachment transfer failed',
@@ -5873,7 +5937,7 @@ describe('session-agent-switch handoff injection', () => {
       const pending = new Map([['session-1', { targetAgentKind }]]);
       const beforeSend = vi.fn(async () => undefined);
       const bindings = {
-        scheduledModelScope: { restore: vi.fn(async () => undefined) },
+        scheduledModelScope: { restoreBeforeSend: vi.fn(async () => undefined) },
         applySilentGatewaySwitchForSend: vi.fn(async () => undefined),
         // UI-origin cross-engine preparation can return without clearing the intent.
         applyPendingAgentSwitchIfIdle: vi.fn(async () => undefined),

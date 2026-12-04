@@ -507,7 +507,11 @@ describe('Chat Server result delivery and refresh', () => {
     const identity = [...prompt.matchAll(/<untrusted-data>\n(.*?)\n<\/untrusted-data>/g)]
       .map(match => JSON.parse(match[1])).find(block => block.representedMember);
     expect(identity).toMatchObject({ representedMember: { id: selfId, name: 'Represented member' } });
-    expect(deps.ensureLane).toHaveBeenCalledWith(expect.objectContaining({ chatAccess: { mode: 'tools', revision: 1, maskOwnerId: selfId } }));
+    expect(deps.ensureLane).toHaveBeenCalledWith(expect.objectContaining({
+      chatAccess: { mode: 'tools', revision: 1, maskOwnerId: selfId },
+      title: `Group chat·Bot · ${t('bots.groupChat.mask.title')} · Room`,
+    }));
+    expect(vi.mocked(deps.ensureLane).mock.calls[0][0].topic).toBeUndefined();
     await expect(authorizeGroupTool('lane', 'local-bot', 'read-self')).resolves.toBeDefined();
     await expect(authorizeGroupTool('lane', 'local-bot', 'owner-action')).rejects.toMatchObject({ code: 'GROUP_AUTHORIZATION_REQUIRED' });
     downgraded = true;
@@ -1874,6 +1878,81 @@ describe('Chat Server result delivery and refresh', () => {
     expect(await shownDir()).toBe('/projects/cindy');
 
   });
+
+  // Basis: task-and-conversation-naming.md「新建任务的自动标题」— main-group @bot tasks
+  // derive their title from the triggering message (stripping leading @mentions, falling back
+  // to quote excerpt then room name) and refine only on creation. Unit tier, faked host.
+  it('names main-group companion tasks from the first request, falls back to quote/room, and preserves title on reuse', async () => {
+    deps.refineTopicTitle = vi.fn();
+    const catMember = {
+      id: botId, kind: 'bot', name: '小助理🐈‍⬛', displayName: '小助理🐈‍⬛', state: 'joined', role: 'member',
+      avatar: null, nickname: null, ownerActorId: selfId, ownerName: 'Chris', guestAccess: 'none', accessRevision: 1,
+    };
+    const humanMember = { id: selfId, kind: 'human', name: 'Chris', state: 'joined', role: 'owner',
+      ownerActorId: selfId, orgName: 'Acme', showOrgName: true };
+    const quotedCard = buildBotGroupQuoteCard({
+      messageId: '00000000-0000-4000-8000-0000000000aa', authorName: 'Ann', authorKind: 'user',
+      excerpt: 'M4 无法使用', sequence: 1, attachmentCount: 0, attachmentName: null,
+    });
+    const makeMsg = (seq: number, text: string, extraContent: unknown[] = []) => ({
+      id: `00000000-0000-4000-8000-0000000000a${seq}`, seq: String(seq), authorId: selfId,
+      author: { kind: 'human', name: 'Chris' }, origin: 'user', deleted: false, threadRootId: null,
+      createdAt: '2026-12-04T00:00:00Z', mentions: [botId],
+      content: [{ type: 'text', text }, ...extraContent],
+    });
+    const roomMessages = [
+      makeMsg(1, '@小助理🐈‍⬛ (Chris) @Chris · Acme 排查 429 报错'),
+      makeMsg(2, '@小助理🐈‍⬛ 顺便看另一个问题'),
+      makeMsg(3, '@小助理🐈‍⬛ (Chris) @Chris · Acme', [quotedCard]),
+      makeMsg(4, '@All buddies @Chris'),
+    ];
+    const execs = [
+      { ...execution, id: '00000000-0000-4000-8000-0000000000e1', source_message_id: roomMessages[0]!.id, context_seq: '1', access_mode: 'owner', access_revision: 1 },
+      { ...execution, id: '00000000-0000-4000-8000-0000000000e2', source_message_id: roomMessages[1]!.id, context_seq: '2', access_mode: 'owner', access_revision: 1 },
+      { ...execution, id: '00000000-0000-4000-8000-0000000000e3', source_message_id: roomMessages[2]!.id, context_seq: '3', access_mode: 'owner', access_revision: 2 },
+      { ...execution, id: '00000000-0000-4000-8000-0000000000e4', source_message_id: roomMessages[3]!.id, context_seq: '4', access_mode: 'owner', access_revision: 3 },
+    ];
+    let nextIdx = 0;
+    const laneByRev = new Map<number, string>();
+    deps.ensureLane = vi.fn(async input => {
+      const rev = input.chatAccess?.revision ?? 1;
+      const existing = laneByRev.get(rev);
+      if (existing) return { ok: true as const, sessionId: existing, created: false };
+      const sessionId = `cat-lane-${rev}`;
+      laneByRev.set(rev, sessionId);
+      return { ok: true as const, sessionId, created: true };
+    });
+    fixture.handle.mockImplementation(route => {
+      if (route === '/executions/claim') return { body: { execution: execs[nextIdx++] ?? null } };
+      if (route.endsWith('/snapshot')) return { body: { room: room(roomId), members: [catMember, humanMember], messages: roomMessages, cursor: '4' } };
+      if (route.includes('/messages?')) return { body: roomMessages };
+      return response(route);
+    });
+    fixture.profiles = [{ id: 'local-bot', displayName: '小助理🐈‍⬛', avatar: null, status: 'active' }];
+    await vi.advanceTimersByTimeAsync(2000);
+    for (const idx of [0, 1, 2, 3]) {
+      const call = vi.mocked(deps.dispatch).mock.calls[idx]?.[0];
+      expect(call).toBeDefined();
+      await service.settleLaneTurn({
+        sessionId: call!.targetSessionId, activeInputClientId: call!.clientId ?? null,
+        outcome: 'done', resultText: 'OK',
+      });
+      await vi.advanceTimersByTimeAsync(2000);
+    }
+    const calls = vi.mocked(deps.ensureLane).mock.calls.map(([arg]) => arg);
+    expect(calls[0]).toMatchObject({ title: 'Group chat·小助理🐈‍⬛ · 排查 429 报错', topic: { channel: 'Group chat', participant: '小助理🐈‍⬛', text: '排查 429 报错' } });
+    expect(calls[2]).toMatchObject({ title: 'Group chat·小助理🐈‍⬛ · M4 无法使用', topic: { channel: 'Group chat', participant: '小助理🐈‍⬛', text: 'M4 无法使用' } });
+    expect(calls[3]).toMatchObject({ title: 'Group chat·小助理🐈‍⬛ · Room', topic: { channel: 'Group chat', participant: '小助理🐈‍⬛', text: '' } });
+    expect(deps.refineTopicTitle).toHaveBeenCalledWith('cat-lane-1', 'Group chat·小助理🐈‍⬛ · 排查 429 报错',
+      { channel: 'Group chat', participant: '小助理🐈‍⬛', text: '排查 429 报错' });
+    // Reused lane passes initialTitle=undefined so an already-named task is never overwritten.
+    expect(deps.refineTopicTitle).toHaveBeenCalledWith('cat-lane-1', undefined,
+      { channel: 'Group chat', participant: '小助理🐈‍⬛', text: '顺便看另一个问题' });
+    expect(deps.refineTopicTitle).toHaveBeenCalledWith('cat-lane-2', 'Group chat·小助理🐈‍⬛ · M4 无法使用',
+      { channel: 'Group chat', participant: '小助理🐈‍⬛', text: 'M4 无法使用' });
+    expect(deps.refineTopicTitle).toHaveBeenCalledWith('cat-lane-3', 'Group chat·小助理🐈‍⬛ · Room',
+      { channel: 'Group chat', participant: '小助理🐈‍⬛', text: '' });
+  });
   // bot-group-chat.md §7.5 (2026-11-14 request): choosing this computer's folder first left the
   // group's repository empty, so other members' computers did not know the project. A folder that is
   // a GitHub checkout now names it (a fork's upstream first) when the group has none and you manage
@@ -3028,7 +3107,7 @@ describe('Chat Server result delivery and refresh', () => {
       await ask(5, '@Cindy please fix it');
       expect(fixture.requests.some(r => r.url.endsWith('/v1/executions/claim') && r.actor === cindyId)).toBe(true);
       expect(fixture.urls.some(url => url.includes('/mask/'))).toBe(false);
-      expect(deps.ensureGroupAssistantSession).toHaveBeenCalledExactlyOnceWith({ title: 'Group chat·Cindy · Room', projectDir: null });
+      expect(deps.ensureGroupAssistantSession).toHaveBeenCalledExactlyOnceWith({ title: 'Group chat·Cindy · please fix it', projectDir: null });
       const [input] = dispatched();
       expect(input).toMatchObject({ groupAssistantTask: true, targetSessionId: 'group-task-1', resumeWithStoredPermissionMode: true,
         message: `@Cindy please fix it\n\n${t('bots.groupChat.assistant.groupRecent')}\nAnn：The build is red again`,
@@ -3120,6 +3199,8 @@ describe('Chat Server result delivery and refresh', () => {
         { channel: 'Group chat', participant: 'Cindy', text: 'Topic A' });
       expect(deps.refineTopicTitle).toHaveBeenCalledWith(b.targetSessionId, 'Group chat·Cindy · Work B',
         { channel: 'Group chat', participant: 'Cindy', text: 'Topic B' });
+      expect(deps.refineTopicTitle).toHaveBeenCalledWith(main.targetSessionId, undefined,
+        { channel: 'Group chat', participant: 'Cindy', text: 'Work main' });
       expect(main.targetSessionId).toBe('legacy-main');
       expect(a.message).toContain('A background');
       expect(a.message).not.toContain('Topic B');
@@ -3174,18 +3255,18 @@ describe('Chat Server result delivery and refresh', () => {
       deps.validateProjectDir = vi.fn(async (dir: string) => ({ ok: true as const, dir }));
       history.push(message(2, peerId, 'Old news'));
       await ask(3, 'first');
-      expect(deps.ensureGroupAssistantSession).toHaveBeenLastCalledWith({ title: 'Group chat·Cindy · Room', projectDir: '/projects/cindy' });
+      expect(deps.ensureGroupAssistantSession).toHaveBeenLastCalledWith({ title: 'Group chat·Cindy · first', projectDir: '/projects/cindy' });
       await service.settleLaneTurn({ ...terminal, sessionId: 'group-task-1', activeInputClientId: dispatched()[0]!.clientId, resultText: 'Done' });
       history.push(message(4, cindyId, 'Done', { content: [{ type: 'text', text: 'Done' }, { type: 'card', namespace: 'cindy.work-record', schemaRevision: 1, fallback: '',
         data: { groupId: roomId, executionId: request(3).id, sessionId: 'group-task-1', clientId: dispatched()[0]!.clientId } }] }));
       history.push(message(6, peerId, 'New news'));
       await ask(7, 'second');
-      expect(deps.ensureGroupAssistantSession).toHaveBeenLastCalledWith({ sessionId: 'group-task-1', title: 'Group chat·Cindy · Room', projectDir: '/projects/cindy' });
+      expect(deps.ensureGroupAssistantSession).toHaveBeenLastCalledWith({ sessionId: 'group-task-1', title: 'Group chat·Cindy · second', projectDir: '/projects/cindy' });
       expect(dispatched()[1]).toMatchObject({ targetSessionId: 'group-task-1', message: `second\n\n${t('bots.groupChat.assistant.groupNew')}\nAnn：New news` });
       await service.settleLaneTurn({ ...terminal, sessionId: 'group-task-1', activeInputClientId: dispatched()[1]!.clientId, resultText: 'Done' });
       workspaceSettings.set(roomId, { projectDir: '/projects/chosen', plans: {} });
       await ask(8, 'third');
-      expect(deps.ensureGroupAssistantSession).toHaveBeenLastCalledWith({ title: 'Group chat·Cindy · Room', projectDir: '/projects/chosen' });
+      expect(deps.ensureGroupAssistantSession).toHaveBeenLastCalledWith({ title: 'Group chat·Cindy · third', projectDir: '/projects/chosen' });
       expect(dispatched()[2]).toMatchObject({ targetSessionId: 'group-task-2' });
       expect(assistantStore.value[roomId]).toMatchObject({ sessionId: 'group-task-2', projectDir: '/projects/chosen', deliveredSeq: { main: '8' } });
     });
@@ -3195,7 +3276,7 @@ describe('Chat Server result delivery and refresh', () => {
       deps.findProjectDirsForRepo = vi.fn(async () => []);
       deps.executorProject = vi.fn(async () => '/buddy/cindy');
       await ask(5, 'Where are the docs?');
-      expect(deps.ensureGroupAssistantSession).toHaveBeenLastCalledWith({ title: 'Group chat·Cindy · Room', projectDir: '/buddy/cindy' });
+      expect(deps.ensureGroupAssistantSession).toHaveBeenLastCalledWith({ title: 'Group chat·Cindy · Where are the docs?', projectDir: '/buddy/cindy' });
       expect(deps.executorProject).toHaveBeenCalledWith('cindy-default');
     });
 
