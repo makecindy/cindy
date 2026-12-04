@@ -17315,6 +17315,7 @@
       "codexUsageLimitWithReset": "今所连之 Codex 名籍，耗用已达上限，预计于 {{resetAt}} 恢复。",
       "codexUsageLimit": "今所连之 Codex 名籍，耗用已达上限。请俟上限重置，或易他可用名籍，再试。",
       "gatewayQuotaExhausted": "Cindy AI 余资不足，请储值后续之",
+      "gatewayUpstreamQuotaExhausted": "此模型上游供方之限额不可用，请易他模型再试。",
       "viewBalance": "览余资",
       "pluginEngineSignIn": "去登录",
       "viewBalanceTitle": "开「耗用与计费」，览余资并储值",

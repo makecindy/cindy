@@ -17519,6 +17519,7 @@
       "codexUsageLimitWithReset": "Le compte Codex connecté a atteint sa limite d'utilisation. La réinitialisation est prévue à {{resetAt}}.",
       "codexUsageLimit": "Le compte Codex connecté a atteint sa limite d'utilisation. Attendez la réinitialisation de la limite ou passez à un autre compte disponible avant de réessayer.",
       "gatewayQuotaExhausted": "Votre solde Cindy AI est épuisé. Ajoutez des fonds pour continuer.",
+      "gatewayUpstreamQuotaExhausted": "Le quota du fournisseur du modèle est indisponible. Passez à un autre modèle et réessayez.",
       "viewBalance": "Voir le solde",
       "pluginEngineSignIn": "Se connecter",
       "viewBalanceTitle": "Ouvrir Facturation pour consulter votre solde et ajouter des fonds",
