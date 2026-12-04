@@ -217,21 +217,25 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
   // (e.g. Windows NTFS ~15.6ms ticks) when another handle atomically replaces the registry file.
   let cachedFileSignature: string | null = null;
   let cachedData: WolRegistryFileData | null = null;
-  // In-process revocation tombstones guarantee a removed/revoked device, pruned unregistered
-  // device, or cleared account is immediately blocked for this process even if disk read or
-  // persistence (write/rename) temporarily fails.
-  const tombstonedByScope = new Map<string, Set<string>>();
-  // Per-account, per-directoryScope allowlists so directory-absence pruning only removes
-  // records covered by that specific member directory (preserving other relays & unknown-source
-  // legacy records) even across consecutive disk read/write failures.
-  const pendingScopedPruneAllowlistsByAccount = new Map<string, Map<string, Set<string>>>();
-  // Per-account, per-directoryScope confirmed untagged members whose existing untagged records
-  // should adopt `directoryScope` (applied BEFORE pruning in `applyTombstones` so a subsequent
-  // removal in the same directory still cleanly deletes the record without claiming records
-  // already owned by another relay).
-  const pendingScopedAdoptUntaggedByAccount = new Map<string, Map<string, Set<string>>>();
-  const pendingScopedAttachByAccount = new Map<string, Map<string, Set<string>>>();
-  const clearedScopes = new Set<string>();
+  // Chronological log of unpersisted mutations (account clears, explicit device revocations,
+  // confirmed directory scope attachments, and per-scope membership adopt/prune reconciliations).
+  // Replaying in exact arrival order guarantees that recovery after consecutive disk read/write
+  // failures reproduces the exact same state as healthy-disk execution (e.g. a later offline
+  // directory row cannot resurrect a record whose last scope was already pruned, and an
+  // invalidated pending scope attachment never evicts unrelated scopes against the 16-scope cap).
+  type PendingRegistryOp =
+    | { kind: 'clear_account'; scopeKey: string }
+    | { kind: 'remove_device'; scopeKey: string; deviceId: string }
+    | { kind: 'attach_scope'; scopeKey: string; deviceId: string; directoryScope: string }
+    | {
+      kind: 'reconcile_scope';
+      scopeKey: string;
+      directoryScope: string;
+      registeredIds: ReadonlySet<string>;
+      tagRegisteredMembers: boolean;
+    };
+
+  const pendingOps: PendingRegistryOp[] = [];
   let pendingPersist = false;
   let lastPersistErrorCode: string | null = null;
 
@@ -248,151 +252,136 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     return `${stat.mtimeMs}:${stat.size}:${stat.ctimeMs}:${stat.ino}`;
   }
 
+  function clearPendingMutations(): void {
+    pendingOps.length = 0;
+    pendingPersist = false;
+    lastPersistErrorCode = null;
+  }
+
   function syncPathCache(targetPath: string): void {
     if (cachedPath !== targetPath) {
       cachedPath = targetPath;
       cachedFileSignature = null;
       cachedData = null;
-      tombstonedByScope.clear();
-      pendingScopedPruneAllowlistsByAccount.clear();
-      pendingScopedAdoptUntaggedByAccount.clear();
-      pendingScopedAttachByAccount.clear();
-      clearedScopes.clear();
-      pendingPersist = false;
-      lastPersistErrorCode = null;
+      clearPendingMutations();
     }
   }
 
-  function clearPendingMutations(): void {
-    tombstonedByScope.clear();
-    pendingScopedPruneAllowlistsByAccount.clear();
-    pendingScopedAdoptUntaggedByAccount.clear();
-    pendingScopedAttachByAccount.clear();
-    clearedScopes.clear();
-    pendingPersist = false;
-    lastPersistErrorCode = null;
+  function setsEqual(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+    if (a.size !== b.size) return false;
+    for (const item of a) {
+      if (!b.has(item)) return false;
+    }
+    return true;
   }
 
-  function recordScopedTagMembers(
-    targetMap: Map<string, Map<string, Set<string>>>,
-    accountScopeKey: string,
-    directoryScope: string,
-    memberIds: Iterable<string>,
-  ): void {
-    let byDirectory = targetMap.get(accountScopeKey);
-    if (!byDirectory) {
-      byDirectory = new Map<string, Set<string>>();
-      targetMap.set(accountScopeKey, byDirectory);
-    }
-    let set = byDirectory.get(directoryScope);
-    if (!set) {
-      set = new Set<string>();
-      byDirectory.set(directoryScope, set);
-    }
-    for (const id of memberIds) {
-      set.add(id);
-    }
-  }
-
-  function recordScopedPruneAllowlist(
-    accountScopeKey: string,
-    directoryScope: string,
-    registeredDeviceIds: ReadonlySet<string>,
-  ): void {
-    let byDirectory = pendingScopedPruneAllowlistsByAccount.get(accountScopeKey);
-    if (!byDirectory) {
-      byDirectory = new Map<string, Set<string>>();
-      pendingScopedPruneAllowlistsByAccount.set(accountScopeKey, byDirectory);
-    }
-    const existingAllowlist = byDirectory.get(directoryScope);
-    if (existingAllowlist) {
-      // Accumulate unpersisted removals across consecutive directory refreshes for the SAME
-      // directory scope during read/write failure by intersecting surviving allowlists so a
-      // device removed and later re-registered never resurrects its stale pre-removal profile.
-      const intersected = new Set<string>();
-      for (const id of existingAllowlist) {
-        if (registeredDeviceIds.has(id)) {
-          intersected.add(id);
-        }
+  function enqueuePendingOp(op: PendingRegistryOp): void {
+    const prev = pendingOps[pendingOps.length - 1];
+    if (prev && prev.kind === op.kind && prev.scopeKey === op.scopeKey) {
+      if (op.kind === 'clear_account') return;
+      if (prev.kind === 'remove_device' && op.kind === 'remove_device' && prev.deviceId === op.deviceId) return;
+      if (
+        prev.kind === 'attach_scope'
+        && op.kind === 'attach_scope'
+        && prev.deviceId === op.deviceId
+        && prev.directoryScope === op.directoryScope
+      ) {
+        return;
       }
-      byDirectory.set(directoryScope, intersected);
-    } else {
-      byDirectory.set(directoryScope, new Set(registeredDeviceIds));
+      if (
+        prev.kind === 'reconcile_scope'
+        && op.kind === 'reconcile_scope'
+        && prev.directoryScope === op.directoryScope
+        && prev.tagRegisteredMembers === op.tagRegisteredMembers
+        && setsEqual(prev.registeredIds, op.registeredIds)
+      ) {
+        return;
+      }
     }
+    pendingOps.push(op);
   }
 
-  function applyTombstones(data: WolRegistryFileData): WolRegistryFileData {
-    if (
-      clearedScopes.size === 0
-      && tombstonedByScope.size === 0
-      && pendingScopedPruneAllowlistsByAccount.size === 0
-      && pendingScopedAdoptUntaggedByAccount.size === 0
-      && pendingScopedAttachByAccount.size === 0
-    ) {
+  function hasPendingRemove(scopeKey: string, deviceId: string): boolean {
+    return pendingOps.some(
+      (op) => op.kind === 'remove_device' && op.scopeKey === scopeKey && op.deviceId === deviceId,
+    );
+  }
+
+  function hasPendingClear(scopeKey: string): boolean {
+    return pendingOps.some((op) => op.kind === 'clear_account' && op.scopeKey === scopeKey);
+  }
+
+  function applyPendingOps(data: WolRegistryFileData): WolRegistryFileData {
+    if (pendingOps.length === 0) {
       return data;
     }
     const accounts: Record<string, Record<string, WolStoredDeviceRecord>> = {};
     for (const [scopeKey, bucket] of Object.entries(data.accounts)) {
-      if (clearedScopes.has(scopeKey)) continue;
-      const tombstoned = tombstonedByScope.get(scopeKey);
-      const scopedAllowlists = pendingScopedPruneAllowlistsByAccount.get(scopeKey);
-      const scopedAdoptUntagged = pendingScopedAdoptUntaggedByAccount.get(scopeKey);
-      const scopedAttach = pendingScopedAttachByAccount.get(scopeKey);
-      if (
-        (!tombstoned || tombstoned.size === 0)
-        && (!scopedAllowlists || scopedAllowlists.size === 0)
-        && (!scopedAdoptUntagged || scopedAdoptUntagged.size === 0)
-        && (!scopedAttach || scopedAttach.size === 0)
-      ) {
-        accounts[scopeKey] = bucket;
+      const clonedBucket: Record<string, WolStoredDeviceRecord> = {};
+      for (const [id, rec] of Object.entries(bucket)) {
+        clonedBucket[id] = {
+          ...rec,
+          ...(rec.directoryScopes ? { directoryScopes: [...rec.directoryScopes] } : {}),
+        };
+      }
+      accounts[scopeKey] = clonedBucket;
+    }
+
+    for (const op of pendingOps) {
+      if (op.kind === 'clear_account') {
+        delete accounts[op.scopeKey];
         continue;
       }
-      const filtered: Record<string, WolStoredDeviceRecord> = {};
-      for (const [id, rec] of Object.entries(bucket)) {
-        if (tombstoned?.has(id)) continue;
-        let nextScopes: string[] | undefined = rec.directoryScopes ? [...rec.directoryScopes] : undefined;
-        let scopesMutated = false;
-        // Adopt untagged records FIRST (never claiming records already owned by another relay)
-        // so a subsequent removal in the same directory scope cleanly prunes the record below.
-        if ((!nextScopes || nextScopes.length === 0) && scopedAdoptUntagged && scopedAdoptUntagged.size > 0) {
-          for (const [dirScope, memberIds] of scopedAdoptUntagged.entries()) {
-            if (!memberIds.has(id)) continue;
-            if (!nextScopes) {
-              nextScopes = [dirScope];
-              scopesMutated = true;
-            } else if (!nextScopes.includes(dirScope)) {
-              nextScopes = [...nextScopes, dirScope].slice(-MAX_DIRECTORY_SCOPES_PER_DEVICE);
-              scopesMutated = true;
-            }
-          }
+      const bucket = accounts[op.scopeKey];
+      if (!bucket) continue;
+      if (op.kind === 'remove_device') {
+        delete bucket[op.deviceId];
+        if (Object.keys(bucket).length === 0) {
+          delete accounts[op.scopeKey];
         }
-        if (scopedAttach && scopedAttach.size > 0) {
-          for (const [dirScope, memberIds] of scopedAttach.entries()) {
-            if (!memberIds.has(id)) continue;
-            if (!nextScopes) {
-              nextScopes = [dirScope];
-              scopesMutated = true;
-            } else if (!nextScopes.includes(dirScope)) {
-              nextScopes = [...nextScopes, dirScope].slice(-MAX_DIRECTORY_SCOPES_PER_DEVICE);
-              scopesMutated = true;
-            }
-          }
-        }
-        if (scopedAllowlists && scopedAllowlists.size > 0 && nextScopes && nextScopes.length > 0) {
-          const survivingScopes = nextScopes.filter((dirScope) => {
-            const allowlist = scopedAllowlists.get(dirScope);
-            return !allowlist || allowlist.has(id);
-          });
-          if (survivingScopes.length === 0) continue;
-          if (survivingScopes.length < nextScopes.length) {
-            nextScopes = survivingScopes;
-            scopesMutated = true;
-          }
-        }
-        filtered[id] = scopesMutated && nextScopes ? { ...rec, directoryScopes: nextScopes } : rec;
+        continue;
       }
-      if (Object.keys(filtered).length > 0) {
-        accounts[scopeKey] = filtered;
+      if (op.kind === 'attach_scope') {
+        const rec = bucket[op.deviceId];
+        if (!rec) continue;
+        // Defer applying `MAX_DIRECTORY_SCOPES_PER_DEVICE` until after all queued ops finish
+        // replaying so an attachment later pruned before recovery never evicts older valid scopes.
+        if (!rec.directoryScopes) {
+          rec.directoryScopes = [op.directoryScope];
+        } else if (!rec.directoryScopes.includes(op.directoryScope)) {
+          rec.directoryScopes.push(op.directoryScope);
+        }
+        continue;
+      }
+      // `reconcile_scope`: adopt confirmed untagged records and prune absent records owned by
+      // `op.directoryScope` in chronological order; once a record's last scope is removed it is
+      // deleted immediately so subsequent offline directory listings cannot resurrect it.
+      for (const [id, rec] of Object.entries(bucket)) {
+        if (op.registeredIds.has(id)) {
+          if (op.tagRegisteredMembers && (!rec.directoryScopes || rec.directoryScopes.length === 0)) {
+            rec.directoryScopes = [op.directoryScope];
+          }
+          continue;
+        }
+        if (!rec.directoryScopes || !rec.directoryScopes.includes(op.directoryScope)) continue;
+        const surviving = rec.directoryScopes.filter((s) => s !== op.directoryScope);
+        if (surviving.length === 0) {
+          delete bucket[id];
+        } else {
+          rec.directoryScopes = surviving;
+        }
+      }
+      if (Object.keys(bucket).length === 0) {
+        delete accounts[op.scopeKey];
+      }
+    }
+
+    // Enforce the per-device scope cap ONCE after all queued attachments and prunes settle.
+    for (const bucket of Object.values(accounts)) {
+      for (const rec of Object.values(bucket)) {
+        if (rec.directoryScopes && rec.directoryScopes.length > MAX_DIRECTORY_SCOPES_PER_DEVICE) {
+          rec.directoryScopes = rec.directoryScopes.slice(-MAX_DIRECTORY_SCOPES_PER_DEVICE);
+        }
       }
     }
     return { version: 1, accounts };
@@ -477,15 +466,6 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     }
   }
 
-  function addTombstone(scopeKey: string, deviceId: string): void {
-    let set = tombstonedByScope.get(scopeKey);
-    if (!set) {
-      set = new Set<string>();
-      tombstonedByScope.set(scopeKey, set);
-    }
-    set.add(deviceId);
-  }
-
   function upsertDeviceProfile(
     rawAccountScope: string,
     deviceId: string,
@@ -520,7 +500,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
       // read error; when preserving a newer record with a confirmed directory scope, queue the
       // scope attachment so disk recovery attaches it without overwriting newer interfaces.
       if (preserveExisting && directoryScope) {
-        recordScopedTagMembers(pendingScopedAttachByAccount, scopeKey, directoryScope, [id]);
+        enqueuePendingOp({ kind: 'attach_scope', scopeKey, deviceId: id, directoryScope });
         pendingPersist = true;
       }
       lastPersistErrorCode = loaded.errorCode;
@@ -531,7 +511,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
         errorCode: loaded.errorCode,
       };
     }
-    const data = applyTombstones(loaded.data);
+    const data = applyPendingOps(loaded.data);
     const bucket = data.accounts[scopeKey] ?? {};
     const existing = bucket[id];
     let nextDirectoryScopes: string[] | undefined = existing?.directoryScopes
@@ -546,7 +526,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     }
 
     if (preserveExisting && existing) {
-      if (directoryScopesEqual(existing.directoryScopes, nextDirectoryScopes)) {
+      if (!directoryScope || existing.directoryScopes?.includes(directoryScope)) {
         if (!pendingPersist) {
           return { outcome: 'preserved', persisted: true, interfacesPersisted: false };
         }
@@ -558,23 +538,9 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
           ...(res.errorCode ? { errorCode: res.errorCode } : {}),
         };
       }
-      const nextBucket: Record<string, WolStoredDeviceRecord> = {
-        ...bucket,
-        [id]: {
-          ...existing,
-          ...(nextDirectoryScopes ? { directoryScopes: nextDirectoryScopes } : {}),
-        },
-      };
-      const res = writeData({
-        version: 1,
-        accounts: {
-          ...data.accounts,
-          [scopeKey]: nextBucket,
-        },
-      });
-      if (!res.persisted && directoryScope) {
-        recordScopedTagMembers(pendingScopedAttachByAccount, scopeKey, directoryScope, [id]);
-      }
+      enqueuePendingOp({ kind: 'attach_scope', scopeKey, deviceId: id, directoryScope });
+      const merged = applyPendingOps(loaded.data);
+      const res = writeData(merged);
       return {
         outcome: 'preserved',
         persisted: res.persisted,
@@ -643,7 +609,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     if (!scope || !id) return null;
     const loaded = loadDiskState();
     if (loaded.status !== 'loaded') return null;
-    const data = applyTombstones(loaded.data);
+    const data = applyPendingOps(loaded.data);
     const record = data.accounts[hashWolAccountScope(scope)]?.[id];
     if (!record) return null;
     return {
@@ -659,7 +625,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     if (!scope) return [];
     const loaded = loadDiskState();
     if (loaded.status !== 'loaded') return [];
-    const data = applyTombstones(loaded.data);
+    const data = applyPendingOps(loaded.data);
     const bucket = data.accounts[hashWolAccountScope(scope)];
     if (!bucket) return [];
     return Object.values(bucket).map((record) => ({
@@ -679,27 +645,27 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     if (loaded.status === 'read_failed') {
       // Block this device immediately in-process and queue persistence until disk can be read
       // cleanly and merged without clobbering unrelated accounts.
-      addTombstone(scopeKey, id);
+      enqueuePendingOp({ kind: 'remove_device', scopeKey, deviceId: id });
       pendingPersist = true;
       lastPersistErrorCode = loaded.errorCode;
       return { removed: true, persisted: false, errorCode: loaded.errorCode };
     }
     if (loaded.status === 'missing') {
-      const wasTombstoned = tombstonedByScope.get(scopeKey)?.has(id) === true;
+      const wasTombstoned = hasPendingRemove(scopeKey, id);
       clearPendingMutations();
       return { removed: wasTombstoned, persisted: true };
     }
-    const data = applyTombstones(loaded.data);
+    const data = applyPendingOps(loaded.data);
     const bucket = data.accounts[scopeKey];
-    const alreadyTombstoned = tombstonedByScope.get(scopeKey)?.has(id) === true;
+    const alreadyTombstoned = hasPendingRemove(scopeKey, id);
     const existed = Boolean(bucket && id in bucket);
     if (!existed && !alreadyTombstoned) {
       return { removed: false, persisted: true };
     }
     // Block this device immediately in-process BEFORE touching disk so write/rename failures
     // can never allow subsequent probes or wakes in this process to read the revoked record.
-    addTombstone(scopeKey, id);
-    const merged = applyTombstones(loaded.data);
+    enqueuePendingOp({ kind: 'remove_device', scopeKey, deviceId: id });
+    const merged = applyPendingOps(loaded.data);
     const persist = writeData(merged);
     return {
       removed: true,
@@ -721,10 +687,13 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     const tagMembers = options?.tagRegisteredMembers === true;
     const loaded = loadDiskState();
     if (loaded.status === 'read_failed') {
-      if (tagMembers && registeredDeviceIds.size > 0) {
-        recordScopedTagMembers(pendingScopedAdoptUntaggedByAccount, scopeKey, directoryScope, registeredDeviceIds);
-      }
-      recordScopedPruneAllowlist(scopeKey, directoryScope, registeredDeviceIds);
+      enqueuePendingOp({
+        kind: 'reconcile_scope',
+        scopeKey,
+        directoryScope,
+        registeredIds: new Set(registeredDeviceIds),
+        tagRegisteredMembers: tagMembers,
+      });
       pendingPersist = true;
       lastPersistErrorCode = loaded.errorCode;
       return { removedIds: [], persisted: false, errorCode: loaded.errorCode };
@@ -733,7 +702,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
       clearPendingMutations();
       return { removedIds: [], persisted: true };
     }
-    const data = applyTombstones(loaded.data);
+    const data = applyPendingOps(loaded.data);
     const bucket = data.accounts[scopeKey];
     if (!bucket) {
       if (!pendingPersist) return { removedIds: [], persisted: true };
@@ -764,7 +733,15 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     }
     if (prunedScopeIds.length === 0 && newlyTaggedIds.length === 0) {
       if (!pendingPersist) return { removedIds: [], prunedScopeIds: [], persisted: true };
-      const persist = writeData(data);
+      enqueuePendingOp({
+        kind: 'reconcile_scope',
+        scopeKey,
+        directoryScope,
+        registeredIds: new Set(registeredDeviceIds),
+        tagRegisteredMembers: tagMembers,
+      });
+      const merged = applyPendingOps(loaded.data);
+      const persist = writeData(merged);
       return {
         removedIds: [],
         prunedScopeIds: [],
@@ -772,13 +749,14 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
         ...(persist.errorCode ? { errorCode: persist.errorCode } : {}),
       };
     }
-    if (newlyTaggedIds.length > 0) {
-      recordScopedTagMembers(pendingScopedAdoptUntaggedByAccount, scopeKey, directoryScope, newlyTaggedIds);
-    }
-    if (prunedScopeIds.length > 0) {
-      recordScopedPruneAllowlist(scopeKey, directoryScope, registeredDeviceIds);
-    }
-    const merged = applyTombstones(loaded.data);
+    enqueuePendingOp({
+      kind: 'reconcile_scope',
+      scopeKey,
+      directoryScope,
+      registeredIds: new Set(registeredDeviceIds),
+      tagRegisteredMembers: tagMembers,
+    });
+    const merged = applyPendingOps(loaded.data);
     const persist = writeData(merged);
     return {
       removedIds,
@@ -801,20 +779,20 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     const loaded = loadDiskState();
     if (loaded.status !== 'loaded') {
       if (loaded.status === 'read_failed') {
-        recordScopedTagMembers(pendingScopedAttachByAccount, scopeKey, directoryScope, [id]);
+        enqueuePendingOp({ kind: 'attach_scope', scopeKey, deviceId: id, directoryScope });
         pendingPersist = true;
         lastPersistErrorCode = loaded.errorCode;
       }
       return false;
     }
-    const data = applyTombstones(loaded.data);
+    const data = applyPendingOps(loaded.data);
     const existing = data.accounts[scopeKey]?.[id];
     if (!existing) return false;
     if (existing.directoryScopes?.includes(directoryScope)) {
       return !pendingPersist ? false : writeData(data).persisted;
     }
-    recordScopedTagMembers(pendingScopedAttachByAccount, scopeKey, directoryScope, [id]);
-    const merged = applyTombstones(loaded.data);
+    enqueuePendingOp({ kind: 'attach_scope', scopeKey, deviceId: id, directoryScope });
+    const merged = applyPendingOps(loaded.data);
     return writeData(merged).persisted;
   }
 
@@ -824,22 +802,22 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     const scopeKey = hashWolAccountScope(scope);
     const loaded = loadDiskState();
     if (loaded.status === 'read_failed') {
-      clearedScopes.add(scopeKey);
+      enqueuePendingOp({ kind: 'clear_account', scopeKey });
       pendingPersist = true;
       lastPersistErrorCode = loaded.errorCode;
       return { cleared: true, persisted: false, errorCode: loaded.errorCode };
     }
     if (loaded.status === 'missing') {
-      const wasCleared = clearedScopes.has(scopeKey);
+      const wasCleared = hasPendingClear(scopeKey);
       clearPendingMutations();
       return { cleared: wasCleared, persisted: true };
     }
-    const data = applyTombstones(loaded.data);
-    const alreadyCleared = clearedScopes.has(scopeKey);
+    const data = applyPendingOps(loaded.data);
+    const alreadyCleared = hasPendingClear(scopeKey);
     const existed = scopeKey in data.accounts;
     if (!existed && !alreadyCleared) return { cleared: false, persisted: true };
-    clearedScopes.add(scopeKey);
-    const merged = applyTombstones(loaded.data);
+    enqueuePendingOp({ kind: 'clear_account', scopeKey });
+    const merged = applyPendingOps(loaded.data);
     const persist = writeData(merged);
     return {
       cleared: true,
@@ -860,7 +838,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
       clearPendingMutations();
       return { persisted: true };
     }
-    const merged = applyTombstones(loaded.data);
+    const merged = applyPendingOps(loaded.data);
     return writeData(merged);
   }
 

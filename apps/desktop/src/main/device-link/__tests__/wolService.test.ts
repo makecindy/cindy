@@ -3005,4 +3005,214 @@ describe('WolService & WolRegistryStore', () => {
       interfaces: [{ mac: 'A4:83:E7:55:00:99', broadcastAddress: '10.0.9.255', subnetCidr: '10.0.9.0/24' }],
     });
   });
+
+  // Regression (PR #15380): chronological replay of pending registry ops during continuous EIO:
+  // (A) An untagged profile confirmed and then removed by directory A MUST NOT be resurrected by
+  //     a later offline listing of the same device ID in directory B (with no profile RPC).
+  // (B) If directory B already held independent ownership before A's removal, B's profile survives.
+  // Tier: unit.
+  it('does not resurrect a pruned untagged profile when another directory lists the offline device later during continuous EIO, while preserving pre-existing independent ownership', async () => {
+    let continuousReadEio = false;
+    const h = makeHarness({
+      registryFsOps: {
+        statSync: ((...args: Parameters<typeof fs.statSync>) => {
+          if (continuousReadEio) {
+            throw Object.assign(new Error('injected continuous statSync EIO'), { code: 'EIO' });
+          }
+          return fs.statSync(...args);
+        }) as typeof fs.statSync,
+      },
+      invokePeerWol: async () => ({
+        version: 1,
+        interfaces: [{ mac: 'A4:83:E7:66:00:01', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+        remotePowerEnabled: false,
+      }),
+    });
+
+    const selfRow: WolAccountDevice = {
+      deviceId: 'proxy-mac',
+      online: true,
+      platform: 'darwin',
+      remoteControlEnabled: true,
+      controlEnabled: true,
+      isSelf: true,
+    };
+    const makePeer = (deviceId: string, online: boolean): WolAccountDevice => ({
+      deviceId,
+      online,
+      platform: 'win32',
+      remoteControlEnabled: true,
+      controlEnabled: true,
+      isSelf: false,
+    });
+
+    // Save untagged record for `peer-no-resurrect` via partial sync, and seed `peer-preowned-b`
+    // with pre-existing dual ownership `['official', 'relay:bbb']`.
+    await h.service.syncOnlinePeers({
+      authoritative: false,
+      directoryScope: 'official',
+      pruneAuthoritative: false,
+      devices: [selfRow, makePeer('peer-no-resurrect', true)],
+    });
+    expect(h.registryStore.getDevice('global:user-1', 'peer-no-resurrect')?.directoryScopes).toBeUndefined();
+
+    h.registryStore.upsertDevice('global:user-1', 'peer-preowned-b', [
+      { mac: 'A4:83:E7:66:00:02', broadcastAddress: '10.0.6.255', subnetCidr: '10.0.6.0/24' },
+    ], undefined, { directoryScope: 'official' });
+    h.registryStore.attachDirectoryScope('global:user-1', 'peer-preowned-b', 'relay:bbb');
+    expect(h.registryStore.getDevice('global:user-1', 'peer-preowned-b')?.directoryScopes).toEqual([
+      'official',
+      'relay:bbb',
+    ]);
+
+    // Continuous EIO:
+    // 1. Directory A (`'official'`) confirms `peer-no-resurrect` (offline) and `peer-preowned-b`.
+    // 2. Directory A (`'official'`) removes BOTH.
+    // 3. Directory B (`'relay:bbb'`) lists BOTH offline (no profile RPC occurs).
+    continuousReadEio = true;
+    await h.service.syncOnlinePeers({
+      authoritative: true,
+      directoryScope: 'official',
+      devices: [selfRow, makePeer('peer-no-resurrect', false), makePeer('peer-preowned-b', false)],
+    });
+    await h.service.syncOnlinePeers({
+      authoritative: true,
+      directoryScope: 'official',
+      devices: [selfRow],
+    });
+    await h.service.syncOnlinePeers({
+      authoritative: false,
+      directoryScope: 'relay:bbb',
+      devices: [selfRow, makePeer('peer-no-resurrect', false), makePeer('peer-preowned-b', false)],
+    });
+
+    // Disk recovers & flushes: `peer-no-resurrect` MUST be deleted (not resurrected under `'relay:bbb'`),
+    // while `peer-preowned-b` (which already belonged to `'relay:bbb'` before A's removal) survives.
+    continuousReadEio = false;
+    expect(h.registryStore.flushPendingChanges()).toEqual({ persisted: true });
+    const freshReader = createWolRegistryStore({ getUserDataDir: () => tempDir });
+    expect(freshReader.getDevice('global:user-1', 'peer-no-resurrect')).toBeNull();
+    expect(freshReader.getDevice('global:user-1', 'peer-preowned-b')).toMatchObject({
+      directoryScopes: ['relay:bbb'],
+      interfaces: [{ mac: 'A4:83:E7:66:00:02', broadcastAddress: '10.0.6.255', subnetCidr: '10.0.6.0/24' }],
+    });
+  });
+
+  // Regression (PR #15380): an invalidated pending scope attachment queued during `statSync EIO`
+  // MUST NOT evict unrelated older scopes (e.g. `'official'`) when a device is already at the
+  // 16-scope cap; the cap is enforced only AFTER queued attachments and subsequent prunes settle.
+  // Tier: unit.
+  it('does not evict existing official scope at the 16-scope cap when a pending relay attachment is pruned before recovery', async () => {
+    let readEio = false;
+    const pendingByPeer = new Map<string, Array<(val: unknown) => void>>();
+    const h = makeHarness({
+      registryFsOps: {
+        statSync: ((...args: Parameters<typeof fs.statSync>) => {
+          if (readEio) {
+            throw Object.assign(new Error('injected statSync EIO'), { code: 'EIO' });
+          }
+          return fs.statSync(...args);
+        }) as typeof fs.statSync,
+      },
+      invokePeerWol: (deviceId) =>
+        new Promise((resolve) => {
+          const list = pendingByPeer.get(deviceId) ?? [];
+          list.push(resolve);
+          pendingByPeer.set(deviceId, list);
+        }),
+    });
+
+    const selfRow: WolAccountDevice = {
+      deviceId: 'proxy-mac',
+      online: true,
+      platform: 'darwin',
+      remoteControlEnabled: true,
+      controlEnabled: true,
+      isSelf: true,
+    };
+    const peerRow: WolAccountDevice = {
+      deviceId: 'peer-16-scopes',
+      online: true,
+      platform: 'win32',
+      remoteControlEnabled: true,
+      controlEnabled: true,
+      isSelf: false,
+    };
+
+    // Seed 16 scopes with `'official'` as the oldest entry plus 15 self-hosted relays.
+    const selfHostedScopes = Array.from({ length: 15 }, (_, idx) => `relay:r${String(idx + 1).padStart(2, '0')}`);
+    const initial16Scopes = ['official', ...selfHostedScopes];
+    h.registryStore.upsertDevice('global:user-1', 'peer-16-scopes', [
+      { mac: 'A4:83:E7:77:00:01', broadcastAddress: '10.0.7.255', subnetCidr: '10.0.7.0/24' },
+    ], undefined, { directoryScope: 'official' });
+    for (const s of selfHostedScopes) {
+      h.registryStore.attachDirectoryScope('global:user-1', 'peer-16-scopes', s);
+    }
+    expect(h.registryStore.getDevice('global:user-1', 'peer-16-scopes')?.directoryScopes).toEqual(initial16Scopes);
+
+    // 1. Start earlier self-hosted `'relay:temp'` sync (rpcSeq = 1) and later `'official'` sync (rpcSeq = 2).
+    const syncTemp = h.service.syncOnlinePeers({
+      authoritative: false,
+      directoryScope: 'relay:temp',
+      devices: [selfRow, peerRow],
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    const syncOfficial = h.service.syncOnlinePeers({
+      authoritative: true,
+      directoryScope: 'official',
+      devices: [selfRow, peerRow],
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const resolveTemp = pendingByPeer.get('peer-16-scopes')!.shift()!;
+    const resolveOfficial = pendingByPeer.get('peer-16-scopes')!.shift()!;
+
+    // 2. Newer `'official'` returns first -> advances accepted seq so `'relay:temp'` takes the preserve/attach path.
+    resolveOfficial({
+      version: 1,
+      interfaces: [{ mac: 'A4:83:E7:77:00:02', broadcastAddress: '10.0.7.255', subnetCidr: '10.0.7.0/24' }],
+      remotePowerEnabled: false,
+    });
+    await syncOfficial;
+    expect(h.registryStore.getDevice('global:user-1', 'peer-16-scopes')?.directoryScopes).toEqual(initial16Scopes);
+
+    // 3. During `statSync EIO`, `'relay:temp'` reply arrives (queues attach_scope), then `'relay:temp'`
+    //    removes the device before disk recovers.
+    readEio = true;
+    resolveTemp({
+      version: 1,
+      interfaces: [{ mac: 'A4:83:E7:77:00:99', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+      remotePowerEnabled: false,
+    });
+    await syncTemp;
+    await h.service.syncOnlinePeers({
+      authoritative: false,
+      directoryScope: 'relay:temp',
+      devices: [selfRow],
+    });
+
+    // 4. Disk recovers & flushes -> original 16 scopes (including oldest `'official'`) MUST stay untouched.
+    readEio = false;
+    expect(h.registryStore.flushPendingChanges()).toEqual({ persisted: true });
+    const freshReader = createWolRegistryStore({ getUserDataDir: () => tempDir });
+    expect(freshReader.getDevice('global:user-1', 'peer-16-scopes')).toMatchObject({
+      directoryScopes: initial16Scopes,
+      interfaces: [{ mac: 'A4:83:E7:77:00:02', broadcastAddress: '10.0.7.255', subnetCidr: '10.0.7.0/24' }],
+    });
+
+    // 5. Removing all 15 self-hosted relay scopes leaves `'official'` intact on disk.
+    for (const s of selfHostedScopes) {
+      await h.service.syncOnlinePeers({
+        authoritative: false,
+        directoryScope: s,
+        devices: [selfRow],
+      });
+    }
+    expect(freshReader.getDevice('global:user-1', 'peer-16-scopes')).toMatchObject({
+      directoryScopes: ['official'],
+      interfaces: [{ mac: 'A4:83:E7:77:00:02', broadcastAddress: '10.0.7.255', subnetCidr: '10.0.7.0/24' }],
+    });
+  });
 });
