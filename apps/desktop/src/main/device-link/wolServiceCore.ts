@@ -431,6 +431,7 @@ export function createWolService(ports: WolServicePorts) {
   const deviceGeneration = new Map<string, number>();
   const deviceScopeGeneration = new Map<string, number>();
   const activeSyncCountByPeerAndScope = new Map<string, Map<string, number>>();
+  const activeWakeTargets = new Map<string, number>();
   let activeProfileRpcCount = 0;
   const profileSlotWaiters: Array<() => void> = [];
   const pendingPowerActions = new Map<number, { controllerDeviceId: string; cancel: () => void }>();
@@ -454,6 +455,17 @@ export function createWolService(ports: WolServicePorts) {
 
   function getDeviceScopeGeneration(scopeKey: string, deviceId: string): number {
     return deviceScopeGeneration.get(scopedPeerKey(scopeKey, deviceId)) ?? 0;
+  }
+
+  function captureDeviceScopeGenerations(deviceId: string): Map<string, number> {
+    const captured = new Map<string, number>();
+    const suffix = `\0${deviceId}`;
+    for (const [key, gen] of deviceScopeGeneration.entries()) {
+      if (key.endsWith(suffix)) {
+        captured.set(key.slice(0, -suffix.length), gen);
+      }
+    }
+    return captured;
   }
 
   function bumpDeviceScopeGeneration(scopeKey: string, deviceId: string): void {
@@ -501,6 +513,7 @@ export function createWolService(ports: WolServicePorts) {
       deviceGeneration.clear();
       deviceScopeGeneration.clear();
       activeSyncCountByPeerAndScope.clear();
+      activeWakeTargets.clear();
       rateLimiter.reset();
       cancelPendingPowerActions();
       wakeProfileSlotWaiters(true);
@@ -559,20 +572,19 @@ export function createWolService(ports: WolServicePorts) {
   ): void {
     const registeredIds = new Set(devices.map((d) => d.deviceId));
     const pruned = registry.pruneUnregisteredDevices(accountScope, registeredIds, directoryScope);
-    // Devices whose ONLY covering directory scope was `directoryScope` were deleted from disk:
-    // bump global deviceGeneration so any active wake/sync for them aborts immediately.
-    for (const removedId of pruned.removedIds) {
-      peerSyncedAtByScope.delete(scopedPeerKey(directoryScope, removedId));
-      deviceGeneration.set(removedId, getDeviceGeneration(removedId) + 1);
-      bumpDeviceScopeGeneration(directoryScope, removedId);
-    }
-    // Also invalidate queued / in-flight first-time syncs and cooldown entries belonging to THIS
-    // `directoryScope` when absent from this directory — without touching syncs or cached profiles
-    // owned by other relays or unknown-source legacy records.
+    // Directory absence ONLY invalidates syncs, cooldowns, and wakes bound to THIS `directoryScope`.
+    // Global `deviceGeneration` is reserved for explicit cross-scope revocations (`forgetDevice`,
+    // online-disabled, `WOL_PROFILE_FORBIDDEN`) so removing a device from directory A never drops
+    // an in-flight profile sync or active wake belonging to directory B.
+    const invalidatedInScope = new Set<string>(pruned.prunedScopeIds ?? pruned.removedIds);
     for (const [activePeerId, byScope] of activeSyncCountByPeerAndScope.entries()) {
       if (byScope.has(directoryScope) && !registeredIds.has(activePeerId)) {
-        peerSyncedAtByScope.delete(scopedPeerKey(directoryScope, activePeerId));
-        bumpDeviceScopeGeneration(directoryScope, activePeerId);
+        invalidatedInScope.add(activePeerId);
+      }
+    }
+    for (const activeWakePeerId of activeWakeTargets.keys()) {
+      if (!registeredIds.has(activeWakePeerId)) {
+        invalidatedInScope.add(activeWakePeerId);
       }
     }
     const prefix = `${directoryScope}\0`;
@@ -580,9 +592,12 @@ export function createWolService(ports: WolServicePorts) {
       if (!key.startsWith(prefix)) continue;
       const peerId = key.slice(prefix.length);
       if (!registeredIds.has(peerId)) {
-        peerSyncedAtByScope.delete(key);
-        bumpDeviceScopeGeneration(directoryScope, peerId);
+        invalidatedInScope.add(peerId);
       }
+    }
+    for (const peerId of invalidatedInScope) {
+      peerSyncedAtByScope.delete(scopedPeerKey(directoryScope, peerId));
+      bumpDeviceScopeGeneration(directoryScope, peerId);
     }
     if (!pruned.persisted) {
       log.warn('wol unregistered profile prune blocked in-memory; disk deletion failed and will retry', {
@@ -657,6 +672,9 @@ export function createWolService(ports: WolServicePorts) {
     const { accountScope, selfDeviceId } = requireAccountContext();
     const capturedAccountGen = accountGeneration;
     const capturedTargetGen = getDeviceGeneration(normalizedTarget);
+    const capturedScopeGensBeforeRead = captureDeviceScopeGenerations(normalizedTarget);
+    let wakeDirectoryScope: string | undefined;
+    let capturedWakeScopeGen: number | null = null;
     if (normalizedTarget === selfDeviceId) {
       throw new Error('[WOL_INVALID_TARGET] Cannot wake the current device');
     }
@@ -672,116 +690,135 @@ export function createWolService(ports: WolServicePorts) {
       }
       if (
         getDeviceGeneration(normalizedTarget) !== capturedTargetGen
+        || (
+          wakeDirectoryScope !== undefined
+          && capturedWakeScopeGen !== null
+          && getDeviceScopeGeneration(wakeDirectoryScope, normalizedTarget) !== capturedWakeScopeGen
+        )
         || (requireCachedProfile && !registry.getDevice(accountScope, normalizedTarget))
       ) {
         throw new Error('[WOL_TARGET_UNKNOWN] Target Wake-on-LAN profile was revoked or removed');
       }
     };
 
-    assertWakeStillValid(false);
-    const { devices, authoritative } = await readDirectorySnapshot();
-    assertWakeStillValid(false);
+    activeWakeTargets.set(normalizedTarget, (activeWakeTargets.get(normalizedTarget) ?? 0) + 1);
+    try {
+      assertWakeStillValid(false);
+      const { devices, authoritative, directoryScope } = await readDirectorySnapshot();
+      wakeDirectoryScope = directoryScope?.trim() || undefined;
+      capturedWakeScopeGen = wakeDirectoryScope !== undefined
+        ? (capturedScopeGensBeforeRead.get(wakeDirectoryScope) ?? 0)
+        : null;
+      assertWakeStillValid(false);
 
-    const targetDevice = devices.find((d) => d.deviceId === normalizedTarget);
-    if (!targetDevice) {
-      if (!authoritative) {
-        throw new Error('[WOL_UNAVAILABLE] Account device directory is temporarily incomplete');
+      const targetDevice = devices.find((d) => d.deviceId === normalizedTarget);
+      if (!targetDevice) {
+        if (!authoritative) {
+          throw new Error('[WOL_UNAVAILABLE] Account device directory is temporarily incomplete');
+        }
+        throw new Error('[WOL_TARGET_NOT_REGISTERED] Target device does not belong to this account');
       }
-      throw new Error('[WOL_TARGET_NOT_REGISTERED] Target device does not belong to this account');
-    }
-    if (targetDevice.isSelf || isMobilePlatform(targetDevice.platform)) {
-      throw new Error('[WOL_INVALID_TARGET] Target device is not eligible for Wake-on-LAN');
-    }
-    if (targetDevice.online) {
-      if (isExplicitlyDisabledOnline(targetDevice, authoritative)) {
-        invalidateTargetProfile(accountScope, normalizedTarget);
+      if (targetDevice.isSelf || isMobilePlatform(targetDevice.platform)) {
+        throw new Error('[WOL_INVALID_TARGET] Target device is not eligible for Wake-on-LAN');
       }
+      if (targetDevice.online) {
+        if (isExplicitlyDisabledOnline(targetDevice, authoritative)) {
+          invalidateTargetProfile(accountScope, normalizedTarget);
+        }
+        return {
+          version: WOL_PROTOCOL_VERSION,
+          targetDeviceId: normalizedTarget,
+          proxyDeviceId: selfDeviceId,
+          alreadyOnline: true,
+          packetsSent: 0,
+          port,
+          subnetCidrs: [],
+          sentAt: now(),
+        };
+      }
+
+      const stored = registry.getDevice(accountScope, normalizedTarget);
+      if (!stored || stored.interfaces.length === 0) {
+        throw new Error('[WOL_TARGET_UNKNOWN] No Wake-on-LAN profile is cached for this device on this proxy');
+      }
+
+      const localInterfaces = getLocalInterfaces();
+      const matched = matchWolInterfacesBySubnet(localInterfaces, stored.interfaces);
+      if (matched.length === 0) {
+        throw new Error('[WOL_LAN_MISMATCH] Target device is not on the same local subnet as this proxy');
+      }
+
+      assertWakeStillValid(true);
+      const limit = rateLimiter.checkWake(controllerDeviceId, normalizedTarget);
+      if (!limit.allowed) {
+        throw new Error(`[WOL_RATE_LIMITED] Wake rate limit exceeded; retry after ${Math.ceil(limit.retryAfterMs / 1000)}s`);
+      }
+      // Synchronously reserve the rate-limit slot BEFORE awaiting UDP I/O so concurrent
+      // wake requests for the same target cannot bypass per-target cooldown or window caps.
+      rateLimiter.recordWake(controllerDeviceId, normalizedTarget);
+
+      let packetsSent = 0;
+      const sentCidrs: string[] = [];
+      for (const iface of matched) {
+        assertWakeStillValid(true);
+        const packet = buildWolMagicPacket(iface.mac);
+        let abortedByGuard = false;
+        const beforeSend = () => {
+          try {
+            assertWakeStillValid(true);
+          } catch (err) {
+            abortedByGuard = true;
+            throw err;
+          }
+        };
+        try {
+          await sendUdpPacket(packet, iface.broadcastAddress, port, beforeSend);
+          packetsSent += 1;
+          if (!sentCidrs.includes(iface.subnetCidr)) {
+            sentCidrs.push(iface.subnetCidr);
+          }
+        } catch (error) {
+          if (abortedByGuard || isWakeAbortError(error)) {
+            throw error;
+          }
+          // Continue trying remaining matched interfaces if multiple NICs share the LAN.
+        }
+      }
+
+      if (packetsSent === 0) {
+        log.warn('wol magic packet broadcast failed', {
+          target: shortRef(normalizedTarget),
+          controller: shortRef(controllerDeviceId),
+          port,
+        });
+        throw new Error('[WOL_SEND_FAILED] Failed to send Wake-on-LAN magic packet');
+      }
+
+      const sentAt = now();
+      log.info('wol magic packet sent', {
+        target: shortRef(normalizedTarget),
+        controller: shortRef(controllerDeviceId),
+        packetsSent,
+        port,
+      });
       return {
         version: WOL_PROTOCOL_VERSION,
         targetDeviceId: normalizedTarget,
         proxyDeviceId: selfDeviceId,
-        alreadyOnline: true,
-        packetsSent: 0,
+        alreadyOnline: false,
+        packetsSent,
         port,
-        subnetCidrs: [],
-        sentAt: now(),
+        subnetCidrs: sentCidrs,
+        sentAt,
       };
-    }
-
-    const stored = registry.getDevice(accountScope, normalizedTarget);
-    if (!stored || stored.interfaces.length === 0) {
-      throw new Error('[WOL_TARGET_UNKNOWN] No Wake-on-LAN profile is cached for this device on this proxy');
-    }
-
-    const localInterfaces = getLocalInterfaces();
-    const matched = matchWolInterfacesBySubnet(localInterfaces, stored.interfaces);
-    if (matched.length === 0) {
-      throw new Error('[WOL_LAN_MISMATCH] Target device is not on the same local subnet as this proxy');
-    }
-
-    assertWakeStillValid(true);
-    const limit = rateLimiter.checkWake(controllerDeviceId, normalizedTarget);
-    if (!limit.allowed) {
-      throw new Error(`[WOL_RATE_LIMITED] Wake rate limit exceeded; retry after ${Math.ceil(limit.retryAfterMs / 1000)}s`);
-    }
-    // Synchronously reserve the rate-limit slot BEFORE awaiting UDP I/O so concurrent
-    // wake requests for the same target cannot bypass per-target cooldown or window caps.
-    rateLimiter.recordWake(controllerDeviceId, normalizedTarget);
-
-    let packetsSent = 0;
-    const sentCidrs: string[] = [];
-    for (const iface of matched) {
-      assertWakeStillValid(true);
-      const packet = buildWolMagicPacket(iface.mac);
-      let abortedByGuard = false;
-      const beforeSend = () => {
-        try {
-          assertWakeStillValid(true);
-        } catch (err) {
-          abortedByGuard = true;
-          throw err;
-        }
-      };
-      try {
-        await sendUdpPacket(packet, iface.broadcastAddress, port, beforeSend);
-        packetsSent += 1;
-        if (!sentCidrs.includes(iface.subnetCidr)) {
-          sentCidrs.push(iface.subnetCidr);
-        }
-      } catch (error) {
-        if (abortedByGuard || isWakeAbortError(error)) {
-          throw error;
-        }
-        // Continue trying remaining matched interfaces if multiple NICs share the LAN.
+    } finally {
+      const nextCount = (activeWakeTargets.get(normalizedTarget) ?? 0) - 1;
+      if (nextCount > 0) {
+        activeWakeTargets.set(normalizedTarget, nextCount);
+      } else {
+        activeWakeTargets.delete(normalizedTarget);
       }
     }
-
-    if (packetsSent === 0) {
-      log.warn('wol magic packet broadcast failed', {
-        target: shortRef(normalizedTarget),
-        controller: shortRef(controllerDeviceId),
-        port,
-      });
-      throw new Error('[WOL_SEND_FAILED] Failed to send Wake-on-LAN magic packet');
-    }
-
-    const sentAt = now();
-    log.info('wol magic packet sent', {
-      target: shortRef(normalizedTarget),
-      controller: shortRef(controllerDeviceId),
-      packetsSent,
-      port,
-    });
-    return {
-      version: WOL_PROTOCOL_VERSION,
-      targetDeviceId: normalizedTarget,
-      proxyDeviceId: selfDeviceId,
-      alreadyOnline: false,
-      packetsSent,
-      port,
-      subnetCidrs: sentCidrs,
-      sentAt,
-    };
   }
 
   function assertRemoteControllerAuthorized(
@@ -1430,6 +1467,7 @@ export function createWolService(ports: WolServicePorts) {
     deviceGeneration.clear();
     deviceScopeGeneration.clear();
     activeSyncCountByPeerAndScope.clear();
+    activeWakeTargets.clear();
     rateLimiter.reset();
     cancelPendingPowerActions();
     wakeProfileSlotWaiters(true);

@@ -20,8 +20,8 @@
   执行（多批重叠同步共享同一 4 路上限且不会被挂起的同步吞掉），Desktop 后台重连目录刷新与 IPC
   目录刷新共用逐设备 presence 新鲜度与控制证据判定（不因旧目录行覆盖更新的实时启用 presence），
   并在通过账号、序号、完整性及 `Array.isArray(result.devices)` 校验后提交成员更新；档案记录按所属
-  成员目录范围（`directoryScopes`：官方目录 `'official'`、自建中转 `'relay:<hash>'`；历史遗留或
-  `encryptedOnly` 传输子集同步档案不写来源标签）裁剪——最新、完整且新鲜的目录（`!partial && !stale && isLatestDirectorySnapshot`，非 `encryptedOnly`，含显式 `devices: []`）仅按自身覆盖范围裁剪对应目录的档案并失效同范围在途同步，保留本次目录覆盖不到的其他中转档案与来源未知的旧档案；`op: "profile"` / `wake` 仅将完整新鲜的**全账号官方目录**（`accountDirectory`）的缺席视作账号外除名，自建中转、`encryptedOnly`、部分、过期、被取代或未就绪目录遇缺席代理/目标时返回可重试的 `[WOL_UNAVAILABLE]` 而非触发清档的 `[WOL_PROFILE_FORBIDDEN]`；删除设备、同目录范围权威除名（含首次尚未落盘的在途同步与权威空目录）、切换账号、Desktop 与 Node Host 收到已认证的在线禁用 presence 或目录明确在线禁用（与控制路径瞬时不可达严格分离，不因 UI 投影 `controlAvailable === false`
+  目录范围（`directoryScopes`：官方目录 `'official'`、自建中转 `'relay:<hash>'`；历史遗留或
+  `encryptedOnly` 传输子集同步档案不写来源标签）裁剪——最新、完整且新鲜的目录（`!partial && !stale && isLatestDirectorySnapshot`，非 `encryptedOnly`，含显式 `devices: []`）仅按自身覆盖范围裁剪对应目录的档案并只递增同目录代次（失效同目录的在途同步与在途唤醒，不递增全局代次，避免 A 目录除名误丢 B 目录正在返回的有效档案），保留本次目录覆盖不到的其他中转档案与来源未知的旧档案；`op: "profile"` / `wake` 仅将完整新鲜的**全账号官方目录**（`accountDirectory`）的缺席视作账号外除名，自建中转、`encryptedOnly`、部分、过期、被取代或未就绪目录遇缺席代理/目标时返回可重试的 `[WOL_UNAVAILABLE]` 而非触发清档的 `[WOL_PROFILE_FORBIDDEN]`；删除设备、同目录范围权威除名（含首次尚未落盘的在途同步与权威空目录）、切换账号、Desktop 与 Node Host 收到已认证的在线禁用 presence 或目录明确在线禁用（与控制路径瞬时不可达严格分离，不因 UI 投影 `controlAvailable === false`
   误删）、或目标机在后续同步中显式拒绝（`WOL_PROFILE_FORBIDDEN` / `WOL_ACCESS_REVOKED` /
   `ACCESS_REVOKED` / `REMOTE_DISABLED`）时立即跨范围清理缓存与持久化档案（含来源未知旧档案）并使等待槽位及在途同步/唤醒
   失效（注册表严格区分文件不存在、成功读取与读取失败：读/写/重命名失败时进程内立即写入撤权墓碑

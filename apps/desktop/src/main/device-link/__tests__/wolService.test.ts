@@ -31,6 +31,7 @@ import {
   sendWolMagicPacketUdp,
   updateTrustedWolProxyMapForAccount,
   type WolAccountDevice,
+  type WolAccountDevicesResult,
   type WolUdpSocketLike,
 } from '../wolServiceCore.js';
 import { createInboundDispatch } from '../dispatch.js';
@@ -52,7 +53,7 @@ describe('WolService & WolRegistryStore', () => {
     accountScope?: string | null;
     selfDeviceId?: string;
     devices?: WolAccountDevice[];
-    listAccountDevices?: () => Promise<readonly WolAccountDevice[]>;
+    listAccountDevices?: () => Promise<WolAccountDevicesResult>;
     localNetworks?: Record<string, Array<{ address: string; netmask: string; family: 'IPv4'; mac: string; internal: boolean }>>;
     remotePowerEnabled?: boolean;
     isControllerAuthorized?: (controllerDeviceId: string) => boolean;
@@ -1930,5 +1931,148 @@ describe('WolService & WolRegistryStore', () => {
     // Explicit revocation (`forgetDevice`) DOES immediately delete legacy unknown-source records.
     h.service.forgetDevice('legacy-unknown-pc');
     expect(h.registryStore.getDevice('global:user-1', 'legacy-unknown-pc')).toBeNull();
+  });
+
+  // Regression (PR #15380): removing a device from directory A (even when A was its only on-disk
+  // tag) MUST NOT bump global deviceGeneration and drop an in-flight profile reply for the SAME
+  // device arriving from directory B; meanwhile an in-flight wake bound to directory A (even when
+  // the device still has directory B on disk) MUST abort in `beforeSend` with 0 packets sent once
+  // directory A removes the device, while directory B's profile and wake remain intact.
+  // Minimal failing inputs: (1) target persisted under A only + in-flight B profile + A prune;
+  // (2) dual-scope [A,B] target + UDP-suspended wake on A + A prune before beforeSend.
+  // Tier: unit.
+  it('isolates cross-directory generation checks: A prune preserves in-flight B sync while aborting in-flight A wake before UDP send', async () => {
+    let releaseBProfile!: (val: unknown) => void;
+    let releaseUdpSend!: () => void;
+    let udpBeforeSendRan = 0;
+    let packetsActuallySent = 0;
+    let activeDirectorySnapshot: {
+      authoritative: boolean;
+      directoryScope: string;
+      devices: WolAccountDevice[];
+    } = {
+      authoritative: false,
+      directoryScope: 'relay:aaa',
+      devices: [],
+    };
+    let suspendNextUdp = false;
+
+    const h = makeHarness({
+      listAccountDevices: async () => activeDirectorySnapshot,
+      invokePeerWol: (deviceId) => {
+        if (deviceId === 'same-device-ab') {
+          return new Promise((resolve) => {
+            releaseBProfile = resolve;
+          });
+        }
+        throw new Error(`unexpected invokePeerWol: ${deviceId}`);
+      },
+      sendUdpPacket: async (_packet, _broadcast, _port, beforeSend) => {
+        if (suspendNextUdp) {
+          suspendNextUdp = false;
+          await new Promise<void>((resolve) => {
+            releaseUdpSend = resolve;
+          });
+        }
+        udpBeforeSendRan += 1;
+        beforeSend?.();
+        packetsActuallySent += 1;
+      },
+    });
+
+    const selfRow: WolAccountDevice = {
+      deviceId: 'proxy-mac',
+      online: true,
+      platform: 'darwin',
+      remoteControlEnabled: true,
+      controlEnabled: true,
+      isSelf: true,
+    };
+    const makePeer = (deviceId: string, online: boolean): WolAccountDevice => ({
+      deviceId,
+      online,
+      platform: 'win32',
+      remoteControlEnabled: true,
+      controlEnabled: true,
+      isSelf: false,
+    });
+
+    // --- Part 1: Same device persisted ONLY under A ('relay:aaa'), B ('official') sync in flight ---
+    h.registryStore.upsertDevice('global:user-1', 'same-device-ab', [
+      { mac: 'A4:83:E7:11:22:33', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+    ], undefined, { directoryScope: 'relay:aaa' });
+
+    const bSyncPromise = h.service.syncOnlinePeers({
+      authoritative: true,
+      directoryScope: 'official',
+      devices: [selfRow, makePeer('same-device-ab', true)],
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Directory A refreshes omitting same-device-ab -> deletes A's sole persisted tag on disk,
+    // but MUST NOT bump global deviceGeneration so B's in-flight profile reply still lands.
+    await h.service.syncOnlinePeers({
+      authoritative: false,
+      directoryScope: 'relay:aaa',
+      devices: [selfRow],
+    });
+    expect(h.registryStore.getDevice('global:user-1', 'same-device-ab')).toBeNull();
+
+    // B's in-flight profile reply succeeds -> MUST persist under 'official' (not dropped!).
+    releaseBProfile({
+      version: 1,
+      interfaces: [{ mac: 'A4:83:E7:44:55:66', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+      remotePowerEnabled: false,
+    });
+    await bSyncPromise;
+    const savedFromB = h.registryStore.getDevice('global:user-1', 'same-device-ab');
+    expect(savedFromB?.interfaces[0]?.mac).toBe('A4:83:E7:44:55:66');
+    expect(savedFromB?.directoryScopes).toEqual(['official']);
+
+    // --- Part 2: Dual-scope [A, B] device; wake on A suspends before UDP beforeSend; A removes it ---
+    h.registryStore.upsertDevice('global:user-1', 'dual-wake-target', [
+      { mac: 'A4:83:E7:77:88:99', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+    ], undefined, { directoryScope: 'relay:aaa' });
+    h.registryStore.upsertDevice('global:user-1', 'dual-wake-target', [
+      { mac: 'A4:83:E7:77:88:99', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+    ], undefined, { directoryScope: 'official' });
+
+    activeDirectorySnapshot = {
+      authoritative: false,
+      directoryScope: 'relay:aaa',
+      devices: [selfRow, makePeer('dual-wake-target', false)],
+    };
+    suspendNextUdp = true;
+    const wakeAPromise = h.service.executeLocalWake('dual-wake-target', 'controller-ios');
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // While wake A is suspended pre-beforeSend, directory A removes dual-wake-target.
+    // Profile remains on disk under 'official', yet wake A MUST be aborted in beforeSend!
+    await h.service.syncOnlinePeers({
+      authoritative: false,
+      directoryScope: 'relay:aaa',
+      devices: [selfRow],
+    });
+    expect(h.registryStore.getDevice('global:user-1', 'dual-wake-target')?.directoryScopes).toEqual(['official']);
+
+    releaseUdpSend();
+    await expect(wakeAPromise).rejects.toThrow('[WOL_TARGET_UNKNOWN]');
+    expect(udpBeforeSendRan).toBe(1);
+    expect(packetsActuallySent).toBe(0);
+
+    // Directory B's profile and wake for dual-wake-target remain completely intact.
+    activeDirectorySnapshot = {
+      authoritative: true,
+      directoryScope: 'official',
+      devices: [selfRow, makePeer('dual-wake-target', false)],
+    };
+    // Advance past per-target cooldown reserved by the aborted attempt before verifying wake on B.
+    h.advanceClock(11_000);
+    const wakeB = await h.service.executeLocalWake('dual-wake-target', 'controller-2');
+    expect(wakeB.packetsSent).toBe(1);
+    expect(packetsActuallySent).toBe(1);
   });
 });

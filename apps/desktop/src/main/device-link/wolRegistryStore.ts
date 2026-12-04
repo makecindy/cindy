@@ -69,6 +69,8 @@ export interface WolRegistryRemoveResult extends WolRegistryPersistResult {
 
 export interface WolRegistryPruneResult extends WolRegistryPersistResult {
   removedIds: string[];
+  /** Device IDs whose `directoryScope` tag was stripped (including `removedIds` and multi-scope records). */
+  prunedScopeIds?: string[];
 }
 
 export interface WolRegistryClearResult extends WolRegistryPersistResult {
@@ -578,22 +580,23 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
       };
     }
     const removedIds: string[] = [];
-    let scopeMutated = false;
+    const prunedScopeIds: string[] = [];
     for (const [id, rec] of Object.entries(bucket)) {
       if (registeredDeviceIds.has(id)) continue;
       // Preserve records outside this directory's coverage scope as well as legacy / unknown-source
       // records (`directoryScopes === undefined`); explicit revocations use `removeDevice`.
       if (!rec.directoryScopes || !rec.directoryScopes.includes(directoryScope)) continue;
-      scopeMutated = true;
+      prunedScopeIds.push(id);
       if (rec.directoryScopes.length === 1) {
         removedIds.push(id);
       }
     }
-    if (!scopeMutated) {
-      if (!pendingPersist) return { removedIds: [], persisted: true };
+    if (prunedScopeIds.length === 0) {
+      if (!pendingPersist) return { removedIds: [], prunedScopeIds: [], persisted: true };
       const persist = writeData(data);
       return {
         removedIds: [],
+        prunedScopeIds: [],
         persisted: persist.persisted,
         ...(persist.errorCode ? { errorCode: persist.errorCode } : {}),
       };
@@ -603,6 +606,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     const persist = writeData(merged);
     return {
       removedIds,
+      prunedScopeIds,
       persisted: persist.persisted,
       ...(persist.errorCode ? { errorCode: persist.errorCode } : {}),
     };
