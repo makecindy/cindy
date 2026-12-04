@@ -2552,3 +2552,133 @@ describe('local multi-account pool overload failover', () => {
     expect(h.router.coolingUntil('anthropic', 'local', MODEL)).toBeNull();
   });
 });
+
+describe('unbound remote & plugin-engine provider restart silent wait', () => {
+  // Unit: non-grouped remote tasks (shared providers, plugin engines `acp`, standalone remote devices)
+  // must skip extra RPCs when healthy, and silently wait with `providerRestarting: true` progress and
+  // instant recovery wakeup when a restart notice is active.
+  it('skips probing unbound healthy remote sessions, and waits with providerRestarting progress when restarting', async () => {
+    const h = harness();
+    let restarting = false;
+    let wakeCb: (() => void) | null = null;
+    const progress = vi.fn();
+    let resolveSleep!: () => void;
+    const service = createProviderGroupService({
+      ...h.deps,
+      readSessionRow: async () => null,
+      readRemoteSessionRow: async () => ({
+        agentKind: 'acp',
+        model: MODEL,
+        providerId: 'acp-plugin:cindy-antigravity:agy',
+        agentDeviceId: 'share:s1',
+        remoteHostId: null,
+        sdkSessionId: null,
+      }),
+      isPeerRestarting: () => restarting,
+      isPeerLocallyOffline: () => false,
+      onPeerRecovered: (_id, wake) => {
+        wakeCb = wake;
+        return () => { if (wakeCb === wake) wakeCb = null; };
+      },
+      sleep: () => new Promise<void>((r) => { resolveSleep = r; }),
+    });
+
+    // Healthy fast path: zero probes.
+    await service.beforeSend('s-acp', { progress });
+    expect(h.probe).not.toHaveBeenCalled();
+    expect(progress).not.toHaveBeenCalled();
+
+    // Restart noticed: probes with agentKind='acp', reports providerRestarting progress, and wakes immediately on recovery.
+    restarting = true;
+    h.probe.mockResolvedValueOnce('offline').mockResolvedValueOnce('ok');
+    const pending = service.beforeSend('s-acp', { progress });
+    await vi.waitFor(() => expect(wakeCb).toBeTypeOf('function'));
+    expect(progress).toHaveBeenCalledWith({ attempt: 1, maxAttempts: 6, providerRestarting: true });
+    expect(h.probe).toHaveBeenCalledWith('share:s1', 'acp-plugin:cindy-antigravity:agy', { agentKind: 'acp' });
+
+    wakeCb!();
+    await pending;
+    expect(h.probe).toHaveBeenCalledTimes(2);
+    resolveSleep?.();
+  });
+
+  // Unit: in-turn `remote_agent_restarted` also works for plugin engines (`acp`) without a built-in providerId,
+  // even when built-in `readSessionRow` returns null (production `readProviderGroupSessionRow` excludes `acp`).
+  it('recovers in-turn remote_agent_restarted for plugin engine (acp) sessions even when providerId is null', async () => {
+    const h = harness();
+    const service = createProviderGroupService({
+      ...h.deps,
+      readSessionRow: async () => null,
+      readRemoteSessionRow: async () => ({
+        agentKind: 'acp',
+        model: MODEL,
+        providerId: null,
+        agentDeviceId: 'share:acp-1',
+        remoteHostId: null,
+        sdkSessionId: null,
+      }),
+    });
+    const reconnecting = vi.fn();
+    h.probe.mockResolvedValueOnce('ok');
+    await service.onTurnError('s-acp-turn', { reason: 'remote_agent_restarted' }, 1, { reconnecting });
+    expect(h.probe).toHaveBeenCalledWith('share:acp-1', '', { agentKind: 'acp' });
+    expect(reconnecting).toHaveBeenCalledWith(1, PROVIDER_GROUP_RECONNECT_MAX_ATTEMPTS, { providerRestarting: true });
+    expect(h.deps.continueSession).toHaveBeenCalledOnce();
+  });
+
+  // Regression (R6-B #1): an unbound same-account remote built-in Codex task with `providerId: null`
+  // (resolved via the remote device's default source for its agentKind + model) must wait on
+  // `beforeSend` and auto-recover on mid-turn `remote_agent_restarted` after receiving shutdown,
+  // instead of returning `gone` before the first probe or bailing out at `:1450`.
+  it('waits on beforeSend and auto-recovers mid-turn for unbound same-account remote Codex tasks with providerId=null', async () => {
+    const h = harness();
+    let restarting = true;
+    let wakeCb: (() => void) | null = null;
+    const progress = vi.fn();
+    let resolveSleep!: () => void;
+    const codexRow = {
+      agentKind: 'codex' as const,
+      model: 'gpt-5.4',
+      providerId: null,
+      agentDeviceId: 'dev-remote-codex',
+      remoteHostId: null,
+      sdkSessionId: 'sdk-codex-1',
+    };
+    const service = createProviderGroupService({
+      ...h.deps,
+      readSessionRow: async () => codexRow,
+      readRemoteSessionRow: async () => codexRow,
+      isPeerRestarting: () => restarting,
+      isPeerLocallyOffline: () => false,
+      onPeerRecovered: (_id, wake) => {
+        wakeCb = wake;
+        return () => { if (wakeCb === wake) wakeCb = null; };
+      },
+      sleep: () => new Promise<void>((r) => { resolveSleep = r; }),
+    });
+
+    // 1) beforeSend: waits while remote Codex computer is restarting, then wakes and proceeds.
+    h.probe.mockResolvedValueOnce('offline').mockResolvedValueOnce('ok');
+    const pendingSend = service.beforeSend('s-codex-default', { progress });
+    await vi.waitFor(() => expect(wakeCb).toBeTypeOf('function'));
+    expect(progress).toHaveBeenCalledWith({ attempt: 1, maxAttempts: 6, providerRestarting: true });
+    expect(h.probe).toHaveBeenCalledWith('dev-remote-codex', '', { agentKind: 'codex', model: 'gpt-5.4' });
+    wakeCb!();
+    await pendingSend;
+    expect(h.probe).toHaveBeenCalledTimes(2);
+    resolveSleep?.();
+
+    // 2) mid-turn `remote_agent_restarted`: probes default source on the same device and continues.
+    h.probe.mockClear();
+    h.probe.mockResolvedValueOnce('offline').mockResolvedValueOnce('ok');
+    const reconnecting = vi.fn();
+    const pendingTurn = service.onTurnError('s-codex-default-turn', { reason: 'remote_agent_restarted' }, 2, { reconnecting });
+    await vi.waitFor(() => expect(wakeCb).toBeTypeOf('function'));
+    expect(h.probe).toHaveBeenCalledWith('dev-remote-codex', '', { agentKind: 'codex', model: 'gpt-5.4' });
+    expect(reconnecting).toHaveBeenCalledWith(1, 6, { providerRestarting: true });
+    wakeCb!();
+    await pendingTurn;
+    expect(h.deps.continueSession).toHaveBeenCalledOnce();
+    restarting = false;
+  });
+});

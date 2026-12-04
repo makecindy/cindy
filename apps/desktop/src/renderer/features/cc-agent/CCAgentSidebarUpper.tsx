@@ -285,7 +285,6 @@ import {
   railPanelStore,
 } from './sidebar/railPanelStore';
 import { SessionEntryList } from './sidebar/SessionEntryList';
-import { markInboxDisposition, settleInboxDisposition } from './sidebar/inboxClearCelebration';
 import { getInboxWorkingRow } from './sidebar/inboxWorkingRegistry';
 import { sessionRowKey } from './sidebar/sessionRowKey';
 import { useInboxUnread } from './sidebar/useInboxUnread';
@@ -3623,42 +3622,33 @@ function ExpandedView({
           const rowKey = sessionRowKey(session ?? { id: sessionId });
           if (isInbox && (!session || getInboxWorkingRow(rowKey) !== false)) return false;
           const action = isInbox ? 'complete' : 'archive';
-          // Offline archive already shows its own notice with Undo.
           const queuesOfflineArchive = !isInbox && canQueueOfflineSessionArchive(session);
-          const attempt = isInbox ? markInboxDisposition(rowKey) : null;
-          let succeeded = false;
-          void (async () => {
-            try {
-              const result = await handleActionClick(sessionId, action, undefined, session);
-              succeeded = result === 'handled' || result === 'marked-read';
-              if (result === 'handled' && !queuesOfflineArchive) {
-                toast.info(
-                  t(
-                    isInbox
-                      ? 'shortcuts.toast.taskCompleted'
-                      : 'shortcuts.toast.taskArchived',
-                  ),
-                  {
-                    duration: 5000,
-                    action: {
-                      label: t('shortcuts.toast.undo'),
-                      onClick: () => {
-                        void handleActionClick(sessionId, 'unarchive', undefined, session).then(
-                          () => {
-                            void handleSessionClick(sessionId);
-                          },
-                        );
-                      },
+          void handleActionClick(sessionId, action, undefined, session).then((result) => {
+            if (result === 'handled' && !queuesOfflineArchive) {
+              toast.info(
+                t(
+                  isInbox
+                    ? 'shortcuts.toast.taskCompleted'
+                    : 'shortcuts.toast.taskArchived',
+                ),
+                {
+                  duration: 5000,
+                  action: {
+                    label: t('shortcuts.toast.undo'),
+                    onClick: () => {
+                      void handleActionClick(sessionId, 'unarchive', undefined, session).then(
+                        () => {
+                          void handleSessionClick(sessionId);
+                        },
+                      );
                     },
                   },
-                );
-              } else if (result === 'marked-read') {
-                toast.info(t('shortcuts.toast.taskMarkedDone'));
-              }
-            } finally {
-              if (attempt) settleInboxDisposition(rowKey, attempt, succeeded);
+                },
+              );
+            } else if (result === 'marked-read') {
+              toast.info(t('shortcuts.toast.taskMarkedDone'));
             }
-          })();
+          });
           return true;
         }
         if (command.type === 'session-next-attention') {
@@ -4329,12 +4319,6 @@ function ExpandedView({
                   inboxLocalUrgentSessionIds={inboxLocalUrgentSessionIds}
                   inboxPriorityContext={inboxPriorityContext}
                   onInboxAction={handleInboxAction}
-                  inboxCelebrationScope={JSON.stringify([
-                    sidebarSettingsSnapshot.dataOwnerId ?? '',
-                    sidebarSettingsSnapshot.ownerGeneration,
-                    selectedMachineId,
-                  ])}
-                  inboxSearchActive={searchActive}
                   isInboxTeammateTask={isInboxTeammateTask}
                   inboxHealthAlerts={inboxEnvironmentHealth.alerts}
                   onInboxHealthAlertAction={inboxEnvironmentHealth.onAction}
@@ -5094,6 +5078,7 @@ function RailPanels({
 
   const entryListShared = {
     activeSessionId: visibilityActiveId,
+    navigationActiveSessionId: activeSessionId ?? null,
     runningSessionIds,
     attachedSessionIds,
     notifications: panelNotifications,

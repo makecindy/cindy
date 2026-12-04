@@ -1564,3 +1564,74 @@ it('disposes a superseded peer session with SESSION_REPLACED on channel takeover
     socket.close();
   }
 });
+
+/** 测试价值
+ * - 生产入口与可观察结果：`AgentNetSocket` 收到目录/委托更新后，`scopedPeerTarget` 热路径重复查询不再重复触发
+ *   `verifyDelegation` 验签；委托过期或系统时钟回拨超出 `issuedAt - 30s` 窗口时立即重新校验并返回 `null`。
+ * - Bug／规则依据：热路径 `scopedPeerTarget` 避免重复 Ed25519 验签，同时严格遵守过期时间与时钟回拨窗口。
+ * - 现有覆盖缺口：原用例未验证 `updateDirectory` 预热缓存后热路径 0 次重复验签以及时钟回拨失效边界。
+ * - 最小失败输入：连续调用 50 次 `scopedPeerTarget` 验证 `verifyDelegation` 仅被调用 1 次，再将 `Date.now()` 推进至过期或回拨至签发前。
+ * - tier：unit（内存传输替身）。
+ */
+it('avoids redundant verifyDelegation calls on hot scopedPeerTarget lookups and enforces expiry and clock-rollback windows', async () => {
+  const local = generateIdentity('host-cache-p'), guest = generateIdentity('guest-cache-p');
+  const { root, bootstrap } = createPrivateNetwork('Delegation cache window', local);
+  const now = Date.now();
+  const delegation = createDelegation(local, bootstrap.ownerCertificate, {
+    kind: 'provider-share', resourceId: 'share-cache', guest,
+    scope: { memberId: 'member-cache', guestSubject: 'guest-sub', memberVersion: 1 },
+    now, lifetimeMs: 120_000,
+  });
+  const { providerShareGuestPeer } = await import('@cindy/device-link');
+  const guestPeer = providerShareGuestPeer('share-cache', 'member-cache', guest.deviceId);
+  const verifyDelegationSpy = vi.fn((r: string, d: unknown, n?: number) => verifyDelegation(r, d, n ?? Date.now()));
+  const uplink = Object.assign(new EventEmitter(), {
+    kind: 'agent-net' as const,
+    devices: [{ certificate: bootstrap.ownerCertificate, name: 'Host', online: true, remoteControlEnabled: true, capabilities: [] } as DeviceView],
+    delegations: [delegation],
+    send() {}, presence() {}, onDatagram() {}, close() {},
+  });
+  const socket = await AgentNetSocket.openWithBindings({
+    client: {
+      base: 'https://relay.example.test',
+      rootPublicKey: bootstrap.rootPublicKey,
+      certificate: bootstrap.ownerCertificate,
+      identity: local,
+      connect: async () => uplink,
+    },
+    userId: bootstrap.ownerCertificate.subject,
+    scoped: true,
+    bindings: {
+      verifyCertificate,
+      verifyDelegation: (r, d, n): d is Delegation => verifyDelegationSpy(r, d, n),
+      createTransport: async () => ({
+        id: 'local', dial: {}, close: async () => undefined,
+        connect: async () => { throw new Error('unused'); },
+      }),
+    },
+  });
+  const dateNowSpy = vi.spyOn(Date, 'now');
+  try {
+    dateNowSpy.mockReturnValue(now + 1_000);
+    // Already verified once during initial updateDirectory; 50 hot lookups do 0 additional verifies.
+    expect(verifyDelegationSpy).toHaveBeenCalledTimes(1);
+    for (let i = 0; i < 50; i++) {
+      expect(socket.scopedPeerTarget(guestPeer)?.delegation.signature).toBe(delegation.signature);
+    }
+    expect(verifyDelegationSpy).toHaveBeenCalledTimes(1);
+
+    // Clock rollback before issuedAt - 30s immediately fails and re-checks.
+    dateNowSpy.mockReturnValue(delegation.issuedAt - 30_001);
+    expect(socket.scopedPeerTarget(guestPeer)).toBeNull();
+    expect(verifyDelegationSpy).toHaveBeenCalledTimes(2);
+
+    // Valid again once clock returns; then expiry immediately returns null.
+    dateNowSpy.mockReturnValue(now + 10_000);
+    expect(socket.scopedPeerTarget(guestPeer)?.delegation.signature).toBe(delegation.signature);
+    dateNowSpy.mockReturnValue(delegation.expiresAt);
+    expect(socket.scopedPeerTarget(guestPeer)).toBeNull();
+  } finally {
+    dateNowSpy.mockRestore();
+    socket.close();
+  }
+});

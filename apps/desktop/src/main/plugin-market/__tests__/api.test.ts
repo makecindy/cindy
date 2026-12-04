@@ -165,6 +165,17 @@ describe('PluginMarketApi 旧服务端兼容', () => {
       .toEqual(['/api/plugins/defaults?limit=100&usage=none']);
   });
 
+  // Unit: a rollback during paging must signal a restart before using the local offset format.
+  it.each([404, 405])('restarts filtered paging after HTTP %i confirms a legacy endpoint', async status => {
+    const fetcher = legacyServer([summary(PLUGIN_A, 'alpha')], () => { throw httpError(status); });
+    const api = new PluginMarketApi(fetcher);
+    const options = { scope: 'public', filter: 'official-model-engines' } as const;
+    await expect(api.catalog({ ...options, cursor: 'server-cursor' })).rejects.toMatchObject({ code: 'PLUGIN_LIST_CHANGED' });
+    await expect(api.catalog({ ...options, cursor: 'server-cursor' })).rejects.toMatchObject({ code: 'PLUGIN_LIST_CHANGED' });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    await expect(api.catalog(options)).resolves.toMatchObject({ plugins: [{ id: PLUGIN_A }], nextCursor: null });
+  });
+
   it('falls back when only resolve is missing (404) and probes again after the memo expires', async () => {
     let now = 0;
     const fetcher = legacyServer([summary(PLUGIN_A, 'alpha')]);
@@ -242,6 +253,26 @@ describe('PluginMarketApi', () => {
     expect(result.nextCursor).toBe('next-page');
     expect(fetcher).toHaveBeenCalledTimes(1);
     expect(fetcher.mock.calls[0]![0]).toContain('/api/plugins/catalog?');
+  });
+
+  // Unit: the optional filter acknowledgement is the compatibility boundary. An ignored query must remain distinguishable.
+  it.each([undefined, 'official-model-engines'] as const)('preserves filter acknowledgement %s', async filterApplied => {
+    const fetcher = pagedFetcher({ plugins: [{ ...summary(PLUGIN_A, 'alpha'), publisherKind: 'official' }],
+      nextCursor: null, counts: null, ...(filterApplied ? { filterApplied } : {}) });
+    const result = await new PluginMarketApi(fetcher).catalog({ scope: 'public', filter: 'official-model-engines' });
+    expect(result.filterApplied).toBe(filterApplied);
+    expect(result.plugins).toHaveLength(1);
+    expect(fetcher.mock.calls[0]![0]).toContain('filter=official-model-engines');
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  // Response capabilities must match the originating request, including ordinary market sorts.
+  it.each([undefined, 'updated'])('rejects a filter acknowledgement for an unfiltered %s request', async sort => {
+    const fetcher = pagedFetcher({ plugins: [{ ...summary(PLUGIN_A, 'alpha'), publisherKind: 'official' }],
+      nextCursor: null, counts: null, filterApplied: 'official-model-engines' });
+    await expect(new PluginMarketApi(fetcher).catalog({ scope: 'public', ...(sort ? { sort } : {}) }))
+      .rejects.toThrow(/filter/i);
+    expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
   // Unit: the HTTP catalog adapter must preserve the new optional wire value

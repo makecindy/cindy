@@ -1,3 +1,5 @@
+import { parseSessionDeepLinkUrl } from './sessionLinks';
+
 export interface MobileBotStartedTask {
   sessionId: string;
   /** Title from the receipt; the live title wins when known. */
@@ -64,7 +66,10 @@ export function startedTaskFromTool(toolName: string, input: unknown, content: s
   if (!projected && !isSendToSessionTool(toolName, input)) return null;
   const receipt = readReceiptObject(content);
   if (!receipt || (projected && typeof receipt.wake_kind !== 'string')) return null;
-  const sessionId = (receipt.target_session_id as string).trim();
+  const taskLink = typeof receipt.task_link === 'string' && parseSessionDeepLinkUrl(receipt.task_link.trim())
+    ? receipt.task_link.trim()
+    : null;
+  const sessionId = taskLink ?? (receipt.target_session_id as string).trim();
   const title = typeof receipt.target_title === 'string' && receipt.target_title.trim()
     ? receipt.target_title.trim()
     : null;

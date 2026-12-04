@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 
 const viewportHarness = vi.hoisted(() => ({ list: null as any, finishReveal: null as any, renders: 0, expanded: false, scrollToEnd: vi.fn() }));
+const cardHarness = vi.hoisted(() => ({ read: vi.fn(() => ({})) }));
 
 // Keep site-video's native surface out of this Node message-rendering test.
 // Window geometry is a native boundary; preview placement has its own production-hook suite.
@@ -80,7 +81,7 @@ vi.mock('@/theme', async () => {
 });
 vi.mock('@/components/AppText', async () => ({ Text: (await import('react-native')).Text, MAX_FONT_SIZE_MULTIPLIER: 2 }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: 1 }) }));
-vi.mock('@/session/usePluginResultCard', () => ({ usePluginResultCard: () => ({}), useSessionPluginResource: () => ({ title: 'Art' }) }));
+vi.mock('@/session/usePluginResultCard', () => ({ usePluginResultCard: cardHarness.read, useSessionPluginResource: () => ({ title: 'Art' }) }));
 vi.mock('@/session/remoteMediaDiskCacheExpo', () => ({ downloadRemoteMediaShareTemp: vi.fn() }));
 vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => true }));
 vi.mock('@/session/expandedBlockMemory', () => ({ useFoldableExpandedState: () => [viewportHarness.expanded, vi.fn()] }));
@@ -106,6 +107,26 @@ import { buildMobileMessageRenderItems } from '@/session/messageRenderModel';
 import { companionConversationItems, companionProcessItems } from '@/session/companionConversationPresentation';
 import type { RemoteMessage } from '@/session/types';
 const msg = (id: string, role: RemoteMessage['role'], content: unknown, extra: Partial<RemoteMessage> = {}): RemoteMessage => ({ id, clientId: id, sessionId: 's', role, content, toolUseId: null, agentMeta: null, createdAt: '2026-01-01T00:00:00Z', ...extra });
+
+// #14908, unit: run the production normalizer/model/renderer with a root-only
+// history anchor. Previous content tests already knew each card ID and missed
+// the child mount. Discovery/data lifecycle are covered by usePluginResultCard.
+it.each([false, true])('renders discovered action results once (child already anchored=%s)', anchored => {
+  cardHarness.read.mockImplementation((...args: unknown[]) => args[2] === 'card-root'
+    ? { blocks: [{ id: 'text', primitive: 'markdown', fallbackMarkdown: 'Parent card' }], spawnCallIds: ['card-root::sp1'] }
+    : { blocks: [{ id: 'text', primitive: 'markdown', fallbackMarkdown: 'Action result' }], spawnCallIds: [] });
+  try {
+    const items = buildMobileMessageRenderItems([
+      msg('call', 'tool_use', { toolName: 'mcp__cindy__ghost_call', input: {}, toolUseId: 'call' }),
+      msg('result', 'tool_result', JSON.stringify({ xdt_card_id: 'card-root', ...(anchored ? { xdt_anchor_card_id: 'card-root::sp1' } : {}) }), { toolUseId: 'call' }),
+    ]);
+    const html = renderToStaticMarkup(<MessageRenderer items={items} />);
+    expect(html).toContain('Parent card');
+    expect(html).toContain('Action result');
+    expect(html.split('Action result')).toHaveLength(2);
+    expect(html.indexOf('Parent card')).toBeLessThan(html.indexOf('Action result'));
+  } finally { cardHarness.read.mockImplementation(() => ({})); }
+});
 
 function render(companion = false, settled = false, withCall = true, kind: 'file' | 'image' = 'file') {
   const messages = [msg('u', 'user', JSON.stringify(kind === 'file' ? { text: '', files: [{ name: 'sample.txt', path: '/tmp/sample.txt' }] } : { text: '', images: [{ url: 'https://example.com/sample.png', originalName: 'sample.png', mimeType: 'image/png' }] }))];

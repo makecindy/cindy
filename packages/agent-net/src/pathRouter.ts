@@ -15,6 +15,8 @@
  *   同一天真机上在慢 3 倍的直连上停了两个小时。现在每轮重验时发现就按 `RETURN_TO_RELAY_WAITS_MS` 等一会儿再验中转、通了换回去；
  *   本机和对端到中转的走法都至少稳定 `RELAY_LEG_STABLE_MS`。回去后很快又掉才越等越久，在中转上撑过 `RETURN_TO_RELAY_RESET_MS`
  *   就从头算：偶尔断一下的中转照样用，真不稳的中转不来回跳。
+ * - 不是选路要中转、核心自己退到了中转时（直连连续超时，或跟着对端去了中转），约 1 秒后就把直连再验一轮，不等常规重探
+ *   （`FALLBACK_REPROBE_MS`，2026-12-03）。
  * - 两端的偏好经控制流同步（`{"pathPreference":…,"autoRelay":…}`）：一端指定了就按它，两端都自动时任一端要中转就走中转。
  * - 两端各自到中转走 UDP 还是 WebSocket 也经控制流告诉对方（`{"relayVia":"udp"|"websocket"}`，2026-11-27 用户要求：
  *   拓扑图经中转的线上写对方那一段的走法，本机那一段写在本机到中转的线上）。控制流一准备好就说一次，之后每轮重验时
@@ -52,6 +54,16 @@ export const AUTO_DIRECT_RECOVER_RATIO = 1;
 export const PROBES_PER_ROUND = 4;
 /** 持续走中转时直连重探的有界退避倍数（默认 10s → 20s → 40s → 60s），避免不可直连对端永久高频空探。 */
 const REPROBE_BACKOFF_MULTIPLIERS = [1, 2, 4, 6] as const;
+/**
+ * 不是选路要中转、核心自己从直连退到了中转（直连连续超时，或空闲时跟着对端去了中转）后，过这么久就把刚才在用的直连再验一轮，
+ * 不等常规重探（10 秒起、之后 20／40／60 秒）。同一段直连里接连再退，等待逐次翻倍，最多到常规重探间隔；直连稳定满
+ * {@link FALLBACK_STREAK_RESET_MS} 后从头算。验证没通过不换路径，直连真断了也只是多几个验证小包。
+ * 2026-12-03 局域网现场：旧端（v0.1.150）在约 200ms 内回到直连。空闲对端可能已跟到中转，要等下一轮重探才会再验直连。
+ */
+export const FALLBACK_REPROBE_MS = 1_000;
+/** 直连连续用满这么久，上面的翻倍从头算。 */
+export const FALLBACK_STREAK_RESET_MS = 60_000;
+
 /**
  * 连接在一段时间里平均收发超过这么多（字节/秒）就算在忙：这时在用线路的往返含排队，不拿它和空测的备用线路比。
  * 远程任务的文字来往远低于这个量，传文件、同步大量数据时才会超过。
@@ -188,6 +200,14 @@ export class PathRouter<R> {
   private reprobeStep = 0;
   private lastRelayDegradeProbeAt = Number.NEGATIVE_INFINITY;
   private running = false;
+  /** 正在跑常规重探这一轮：这一轮自己会验直连，这时看到退回中转不另排快速回探。 */
+  private reprobing = false;
+  /** 见 FALLBACK_REPROBE_MS：快速回探的计时器、这段直连里已经接连退了几次、最近一次看到走直连从什么时候起。 */
+  private fallbackReprobe: ReturnType<typeof setTimeout> | null = null;
+  private fallbackStreak = 0;
+  private directSince = Number.NEGATIVE_INFINITY;
+  /** 路径变了、`pathMetrics` 还没据此补测备用路径：变化可能先由传输报来（observePath），不只在读状态时发现。 */
+  private pathChangePending = false;
   private standbyMeasure: ReturnType<typeof setInterval> | null = null;
   private initialStandbyTimer: ReturnType<typeof setTimeout> | null = null;
   /** Sanitized direct-connect failure tracking (emitted at most once per distinct blocker reason). */
@@ -240,6 +260,54 @@ export class PathRouter<R> {
     this.standbyMeasure = null;
     if (this.initialStandbyTimer) clearTimeout(this.initialStandbyTimer);
     this.initialStandbyTimer = null;
+    this.cancelFallbackReprobe();
+  }
+
+  /**
+   * 传输看到数据路径变了（或者读状态时发现变了）时调。从直连退到中转、又不是选路要中转时，按 FALLBACK_REPROBE_MS 很快把直连再验一轮；
+   * 回到直连时取消。返回路径是否和上次看到的不同。
+   */
+  observePath(active: 'direct' | 'relay' | null = this.port.path()): boolean {
+    if (active === null || active === this.lastObservedPath) return false;
+    const previous = this.lastObservedPath;
+    this.lastObservedPath = active;
+    this.pathChangePending = true;
+    const now = this.now();
+    if (active === 'direct') {
+      this.cancelFallbackReprobe();
+      this.directSince = now;
+      const addr = this.port.closed() ? null : this.port.directAddress();
+      if (addr) this.lastDirectAddress = addr;
+    } else if (previous === 'direct') {
+      this.scheduleFallbackReprobe(now);
+    }
+    return true;
+  }
+
+  private scheduleFallbackReprobe(now: number): void {
+    if (!this.running || this.reprobing || this.port.closed() || this.effectivePreferRelay() || this.fallbackReprobe) return;
+    if (now - this.directSince >= FALLBACK_STREAK_RESET_MS) this.fallbackStreak = 0;
+    const delay = Math.min(this.reprobeMs, FALLBACK_REPROBE_MS * 2 ** Math.min(this.fallbackStreak, 16));
+    this.fallbackStreak += 1;
+    this.fallbackReprobe = setTimeout(() => {
+      this.fallbackReprobe = null;
+      if (!this.running || this.port.closed() || this.port.path() !== 'relay' || this.effectivePreferRelay()) return;
+      const targets = this.pickDirectTargets();
+      if (targets.length === 0) return;
+      // 和常规重探一样：自动模式先只测速，测出直连不比中转明显慢才由 onProbeRtt 换过去。
+      const measureFirst = this.localPreference === 'auto' && this.port.relayAddress() !== null;
+      for (const target of targets) {
+        if (measureFirst) this.port.measure(target);
+        else this.port.probe(target);
+      }
+      this.scheduleReprobe();
+    }, delay);
+    (this.fallbackReprobe as { unref?: () => void }).unref?.();
+  }
+
+  private cancelFallbackReprobe(): void {
+    if (this.fallbackReprobe) clearTimeout(this.fallbackReprobe);
+    this.fallbackReprobe = null;
   }
 
   private scheduleReprobe(): void {
@@ -251,19 +319,27 @@ export class PathRouter<R> {
     this.reprobe = setTimeout(() => {
       this.reprobe = null;
       if (!this.running || this.port.closed()) return;
-      const probedOnDegrade = this.announceRelayVia();
-      const autoSwitchedToDirect = this.localPreference === 'auto' && this.evaluateAutoRoute(true) && !this.effectivePreferRelay();
-      const current = this.port.path();
-      if (current === 'direct') {
-        this.resetRelayDiagnostics();
-        this.reprobeStep = 0;
-      } else if (current === 'relay' && !this.effectivePreferRelay() && !probedOnDegrade && !autoSwitchedToDirect && this.candidates.length > 0) {
-        this.probeCandidates();
-        this.reprobeStep = Math.min(this.reprobeStep + 1, REPROBE_BACKOFF_MULTIPLIERS.length - 1);
-      }
-      if (current === 'relay') {
-        this.relayReprobeTicks += 1;
-        this.maybeReportRelayBlocker();
+      this.reprobing = true;
+      try {
+        const probedOnDegrade = this.announceRelayVia();
+        const autoSwitchedToDirect = this.localPreference === 'auto' && this.evaluateAutoRoute(true) && !this.effectivePreferRelay();
+        const current = this.port.path();
+        this.observePath(current);
+        if (current === 'direct') {
+          this.resetRelayDiagnostics();
+          this.reprobeStep = 0;
+        } else if (current === 'relay' && !this.effectivePreferRelay() && !probedOnDegrade && !autoSwitchedToDirect && this.candidates.length > 0) {
+          // 这一轮就验直连，先前排的快速回探不用再跑。
+          this.cancelFallbackReprobe();
+          this.probeCandidates();
+          this.reprobeStep = Math.min(this.reprobeStep + 1, REPROBE_BACKOFF_MULTIPLIERS.length - 1);
+        }
+        if (current === 'relay') {
+          this.relayReprobeTicks += 1;
+          this.maybeReportRelayBlocker();
+        }
+      } finally {
+        this.reprobing = false;
       }
       this.keepOnPreferredRelay();
       this.scheduleReprobe();
@@ -473,8 +549,9 @@ export class PathRouter<R> {
     const now = this.now();
     const active = this.port.path();
     const activeRtt = this.port.activeRttMs();
-    const pathChanged = mode !== 'passive' && active !== null && active !== this.lastObservedPath;
-    if (pathChanged) this.lastObservedPath = active;
+    if (mode !== 'passive') this.observePath(active);
+    const pathChanged = mode !== 'passive' && active !== null && this.pathChangePending;
+    if (pathChanged) this.pathChangePending = false;
     const activeDirectAddress = mode !== 'passive' && active === 'direct' && !this.port.closed() ? this.port.directAddress() : null;
     if (mode !== 'passive' && active !== null) {
       this.observeTraffic(now);
@@ -551,6 +628,8 @@ export class PathRouter<R> {
     this.nextCandidate = 0;
     this.resetRelayDiagnostics();
     this.reprobeStep = 0;
+    this.cancelFallbackReprobe();
+    this.fallbackStreak = 0;
     if (this.running) this.scheduleReprobe();
     if (this.port.path() === 'relay') {
       if (this.effectivePreferRelay()) this.measureStandbyPath();

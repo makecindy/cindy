@@ -6,6 +6,7 @@ import { parseAgentMetaRecord, patchMessageAgentMetaWithResultRow, findVisibleTo
 import type { MessageAgentMetaPatchResult, VisibleToolUseMessageLink } from '../messageMutations.js';
 export type { MessageAgentMetaPatchResult, VisibleToolUseMessageLink } from '../messageMutations.js';
 import { broadcastSubagentRunsInvalidated } from './subagentRuns.js';
+import { invalidateSessionGetFlight } from './sessionGetSingleFlight.js';
 import { writeMessageRow } from '../messageWrite.js';
 import { scheduleNativeHistoryBackupCleanup } from '../../remote-agent/controller/nativeHistoryBackup.js';
 /**
@@ -991,18 +992,25 @@ export async function commitMessageDeletion(
   preview: string | null;
 }> {
   const now = Date.now();
-  const result = await getDbClient().tx('message.delete', {
-    sessionId,
-    clientIds,
-    ...(subagentTurnWindow ? { subagentTurnWindow } : {}),
-    contextMarker: {
-      id: createId(),
-      clientId: `context-rebuild:${createId()}`,
-      content: JSON.stringify({ handoff, handoffCoverage, consumed: false, reason: 'message-deletion' }),
-      createdAt: now,
-    },
-    updatedAt: now,
-  });
+  const result = await (async () => {
+    invalidateSessionGetFlight(sessionId);
+    try {
+      return await getDbClient().tx('message.delete', {
+        sessionId,
+        clientIds,
+        ...(subagentTurnWindow ? { subagentTurnWindow } : {}),
+        contextMarker: {
+          id: createId(),
+          clientId: `context-rebuild:${createId()}`,
+          content: JSON.stringify({ handoff, handoffCoverage, consumed: false, reason: 'message-deletion' }),
+          createdAt: now,
+        },
+        updatedAt: now,
+      });
+    } finally {
+      invalidateSessionGetFlight(sessionId);
+    }
+  })();
 
   // 当前生产聊天附件主要是 session-attachment 粗粒度引用，不能因删除一轮
   // 误删同 session 其它气泡仍在用的 blob。这里只释放明确以消息 id/clientId
@@ -1203,9 +1211,14 @@ export async function supersedeRetriedUserTurn(
   sessionId: string,
   args: { supersededUserClientId: string; retryUserClientId: string },
 ): Promise<string[]> {
-  return supersedeRetriedUserTurnWithPorts(sessionId, args, {
-    captureOwnerBroadcastScope, isOwnerBroadcastScopeCurrent, broadcastMessageDeleted,
-  });
+  invalidateSessionGetFlight(sessionId);
+  try {
+    return await supersedeRetriedUserTurnWithPorts(sessionId, args, {
+      captureOwnerBroadcastScope, isOwnerBroadcastScopeCurrent, broadcastMessageDeleted,
+    });
+  } finally {
+    invalidateSessionGetFlight(sessionId);
+  }
 }
 
 /** Settle media publication off the global message queue, using its captured DB. */
@@ -1274,8 +1287,14 @@ export async function discardPersistedAssistantMessage(
   const ownerScope = captureOwnerBroadcastScope();
   const dbClient = getDbClient();
   if (!isCurrent() || !isOwnerBroadcastScopeCurrent(ownerScope)) return false;
-  const row = await rollbackAssistantMessageRow(dbClient, sessionId, clientId,
-    () => isCurrent() && isOwnerBroadcastScopeCurrent(ownerScope));
+  invalidateSessionGetFlight(sessionId);
+  let row: Awaited<ReturnType<typeof rollbackAssistantMessageRow>>;
+  try {
+    row = await rollbackAssistantMessageRow(dbClient, sessionId, clientId,
+      () => isCurrent() && isOwnerBroadcastScopeCurrent(ownerScope));
+  } finally {
+    invalidateSessionGetFlight(sessionId);
+  }
   if (!row) return false;
   await reconcileAssistantDerivedState(row, dbClient,
     () => isCurrent() && isOwnerBroadcastScopeCurrent(ownerScope), ownerScope, true);
@@ -1298,7 +1317,13 @@ export async function updateMessageContent(
       eq(messages.clientId, clientId), eq(messages.role, 'assistant'), isNull(messages.rewindAt))).limit(1)
     : [];
   if (finalSnapshot && (!original || !isCurrent())) return null;
-  const updated = await writeMessageContentRow(dbClient, sessionId, clientId, content, autoReviewAnswer);
+  invalidateSessionGetFlight(sessionId);
+  let updated: Awaited<ReturnType<typeof writeMessageContentRow>>;
+  try {
+    updated = await writeMessageContentRow(dbClient, sessionId, clientId, content, autoReviewAnswer);
+  } finally {
+    invalidateSessionGetFlight(sessionId);
+  }
   const row: MessageRow | undefined = updated
     ? (await restoreTaskImageRows(dbClient, [updated]))[0] : undefined;
   if (row && (!finalSnapshot || isCurrent())) {
@@ -1394,7 +1419,14 @@ export async function createMessage(
   },
 ): Promise<Message> {
   const dbClient = getDbClient();
-  const { row, created } = await writeMessageRow(dbClient, sessionId, body, opts);
+  invalidateSessionGetFlight(sessionId);
+  let writeResult: Awaited<ReturnType<typeof writeMessageRow>>;
+  try {
+    writeResult = await writeMessageRow(dbClient, sessionId, body, opts);
+  } finally {
+    invalidateSessionGetFlight(sessionId);
+  }
+  const { row, created } = writeResult;
   if (!created) return messageToCamel(row);
   const [restoredRow] = await restoreTaskImageRows(dbClient, [row]);
   const msg = messageToCamel(restoredRow);
