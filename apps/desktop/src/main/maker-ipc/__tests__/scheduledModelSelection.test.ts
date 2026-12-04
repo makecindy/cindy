@@ -1369,7 +1369,12 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
       applySessionRuntimeSelection: (id, m, p, s, options) => h.handleSetModel(id, m, p, undefined, s, options),
       runtimeSelectionRequiresModelWindowConfirmation: () => false,
     });
-    const control = createSessionControlService({ setSessionRuntime: writer, sessionExists: async () => true, getLiveSession: () => null } as never);
+    const control = createSessionControlService({
+      setSessionRuntime: writer,
+      sessionExists: async () => true,
+      isPluginEngineTask: async () => false,
+      getLiveSession: () => null,
+    } as never);
     const staleSelection = vi.fn(async () => { throw new Error('fixture route unavailable'); });
     const persisted = vi.fn();
     const dispatched = vi.fn();
