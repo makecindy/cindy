@@ -440,6 +440,7 @@ export function applyControllerPresenceListSnapshot(
       if (isMobilePlatform(platform)) handleMobilePeerOnline(deviceId);
       else handleDesktopPeerOnline(deviceId);
       replayActiveSubscriptions('directory-online', deviceId);
+      emitConnectivitySignal({ kind: 'peer-online', deviceId });
     },
   });
   return evidence;
@@ -567,6 +568,39 @@ function syncAgentNetRelayIssue(): void {
 }
 onAgentNetRelayChange(syncAgentNetRelayIssue);
 const directDataPeers = new Set<string>();
+export type DeviceLinkConnectivitySignal =
+  | { kind: 'network-changed' }
+  | { kind: 'relay-online' }
+  | { kind: 'peer-online'; deviceId: string };
+
+const connectivitySignalListeners = new Set<(signal: DeviceLinkConnectivitySignal) => void>();
+
+function emitConnectivitySignal(signal: DeviceLinkConnectivitySignal): void {
+  for (const listener of connectivitySignalListeners) {
+    try {
+      listener(signal);
+    } catch {
+      /* isolate connectivity wake listeners */
+    }
+  }
+}
+
+/** Subscribe to OS network/proxy changes, relay reconnects, and peer online events. */
+export function onDeviceLinkConnectivitySignal(
+  listener: (signal: DeviceLinkConnectivitySignal) => void,
+): () => void {
+  connectivitySignalListeners.add(listener);
+  return () => {
+    connectivitySignalListeners.delete(listener);
+  };
+}
+
+/** Fast in-memory check whether a remote execution device is currently reachable. */
+export function isDeviceLinkPeerOnline(deviceId: string): boolean {
+  if (!deviceId || isAppSessionBoundaryPending()) return false;
+  return presenceOnlineByDevice.get(deviceId) === true || hasOfflineDirectPath(deviceId);
+}
+
 /** UI readiness follows authenticated usable data, independently of relay status. */
 export function getDirectDataDeviceIds(): string[] {
   if (isAppSessionBoundaryPending()) return [];
@@ -1652,6 +1686,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       // 重连即投递被控端积压的 invoke-result:离线期间 outbox 只做慢速 TTL 出清,
       // 不再自旋重试,上线事件是它的主投递触发点。
       flushRemoteInvokeResultOutboxOnReconnect();
+      emitConnectivitySignal({ kind: 'relay-online' });
     }
   });
   // 独立的跨账号连接只影响它承载的 peer,不改主线路状态,也不打扰设置页的连接提示。
@@ -1761,6 +1796,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     if (available && wasAvailable !== true) {
       peerRestartTracker.noteRecovered(snap.deviceId);
       replayActiveSubscriptions(`presence-online:${shortDeviceRef(snap.deviceId)}`, snap.deviceId);
+      emitConnectivitySignal({ kind: 'peer-online', deviceId: snap.deviceId });
     }
     // 词典同步不看「允许被控」开关(push 帧不是控制类帧,这是自己设备之间的数据
     // 流动),但撤销过的设备必须排除 —— 判定统一走 shouldExchangeDictionaryWith,
@@ -2122,6 +2158,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
         agentNetNetworkChanged();
         wakeAgentNetSharing();
         wakeLinkedProviderShares('network-changed');
+        emitConnectivitySignal({ kind: 'network-changed' });
       }, { readProxy: readSystemProxy });
       // 可靠帧可能在 ownership 接管前到达(那时非持有者,重建被 shouldAbort 挡掉):
       // 接管后对本机仍在控制、且 link 未就绪的设备补发一次重建,避免启动竞态留下

@@ -54,6 +54,7 @@ import {
   InterruptedTurnAutoResumeGuard,
 } from './interruptedTurnAutoResume.js';
 import type { UsageLimitAutoResume } from './usageLimitAutoResume.js';
+import type { NetworkRecoveryAutoResume } from './networkRecoveryAutoResume.js';
 import { isBotGroupClientId } from '../../shared/botGroupChat.js';
 import {
   claudeOpusPlanTerminalErrorData,
@@ -74,6 +75,8 @@ export interface PrepareSessionEventDeps extends InteractionDismissedDeps {
   > & Partial<Pick<InterruptedTurnAutoResumeGuard, 'hasObservedProgress'>>;
   /** 限额自动继续：有实质产出时重算连续自动继续次数。 */
   readonly usageLimitAutoResume?: Pick<UsageLimitAutoResume, 'noteProgress'>;
+  /** 断网恢复自动继续：有实质产出时清空连续在线重试计数，并确认连通已恢复。 */
+  readonly networkRecoveryAutoResume?: Pick<NetworkRecoveryAutoResume, 'noteProgress'>;
   readonly redactEventForRenderer: (event: AgentEvent) => AgentEvent;
   /** Starts live delivery; resolves with the tool events it published (never rejects). */
   readonly deliverCodexGeneratedImage: (sessionId: string, event: AgentEvent) => Promise<readonly AgentEvent[]>;
