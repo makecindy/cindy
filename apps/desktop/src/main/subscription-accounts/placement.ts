@@ -191,6 +191,13 @@ export function readCreatedSubscriptionProviders(): Readonly<Record<string, Crea
   return file.read().providers ?? {};
 }
 
+/** A drag can arrive after deletion commits but before the catalog republishes. */
+export function orderableProviderIds(providers: readonly { id: string; subscriptionPool?: SubscriptionProvider }[]): string[] {
+  const created = readCreatedSubscriptionProvidersIfReadable();
+  return providers.filter(provider => !provider.subscriptionPool || provider.id === provider.subscriptionPool
+    || created?.[provider.id]?.kind === provider.subscriptionPool).map(provider => provider.id);
+}
+
 /** Preserve an already-published list on an unreadable file; missing or valid empty files clear it. */
 export function readCreatedSubscriptionProvidersIfReadable(): Readonly<Record<string, CreatedSubscriptionProvider>> | null {
   // Explicit catalog publication refreshes immediately, including external removal/damage.

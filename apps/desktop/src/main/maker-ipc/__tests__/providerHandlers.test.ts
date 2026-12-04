@@ -4168,7 +4168,7 @@ describe('provider:custom:* CRUD handlers', () => {
   it('drops a deleted subscription from the agent provider list and preserves the other slots', async () => {
     mountDb();
     raw!.exec('CREATE TABLE account_usage_snapshots (agent_kind TEXT PRIMARY KEY, snapshot TEXT, updated_at INTEGER)');
-    const { createSubscriptionProvider, readCreatedSubscriptionProviders } = await import('../../subscription-accounts/placement.js');
+    const { createSubscriptionProvider, orderableProviderIds, readCreatedSubscriptionProviders } = await import('../../subscription-accounts/placement.js');
     const { readAccountBinding, readPool, updatePool, writeAccountBindings } = await import('../../subscription-accounts/store.js');
     const { runSubscriptionAccountCommand } = await import('../../subscription-accounts/runtime.js');
     const { DEFAULT_SUBSCRIPTION_ACCOUNT } = await import('../../../shared/subscriptionAccounts.js');
@@ -4182,13 +4182,20 @@ describe('provider:custom:* CRUD handlers', () => {
     await writeAccountBindings(['task:retained'], 'anthropic', accountA, a);
     onTestFinished(() => { orderTesting.reset(); });
     setProviderOrder(['xd', b, a, 'hidden']);
-    configureModelSettingsActions(registerProviderHandlers(new IpcHarness(), makeDeps({
+    const harness = new IpcHarness();
+    const published = [a, b].map(id => ({ id, subscriptionPool: 'anthropic' as const }));
+    configureModelSettingsActions(registerProviderHandlers(harness, makeDeps({
       listProviders: async () => Object.keys(readCreatedSubscriptionProviders()).map(id => fakeView(id, true)),
+      listProviderIds: () => orderableProviderIds(published),
+      setProviderOrder,
       getProviderOrder: readProviderOrder,
     })));
     const list = () => manageAppModels({ operation: 'list' }, async () => {});
     expect(await list()).toMatchObject({ providers: [{ id: a }, { id: b }], providerOrder: ['xd', b, a, 'hidden'] });
     await runSubscriptionAccountCommand({ action: 'remove-provider', providerId: a });
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_ORDER_SET, {
+      dataOwnerId: null, ownerGeneration: 0, providerIds: [a, b],
+    })).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
     expect(await list()).toMatchObject({ providers: [{ id: b }], providerOrder: ['xd', b, 'hidden'] });
     expect(readPool('anthropic')?.accounts.map(account => account.id)).toEqual([accountB]);
     expect(readAccountBinding('task:retained', 'anthropic')).toMatchObject({ accountId: accountA, via: a });
