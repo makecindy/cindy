@@ -3,6 +3,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { sharedTaskGuestPeer } from '@cindy/device-link';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { __resetTabGroupsForTest } from '../../tabGroups';
+import {
+  __resetGlobalTabsForTest,
+  addGlobalPluginTab,
+  getActiveGlobalTabId,
+  setActiveGlobalTabId,
+  subscribeRevealSessionTab,
+} from '../../globalTabs';
 
 const mocks = vi.hoisted(() => ({
   create: vi.fn(), list: vi.fn(), pin: vi.fn(), merge: vi.fn(), add: vi.fn(), patchTab: vi.fn(), getWindow: vi.fn(),
@@ -68,6 +75,7 @@ describe('side chat task entry', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     __resetTabGroupsForTest();
+    __resetGlobalTabsForTest();
     __resetPendingSideChatsForTest();
     window.localStorage.clear();
     setDataOwnerGeneration('owner', 1);
@@ -608,5 +616,28 @@ describe('side chat task entry', () => {
     mocks.create.mockRejectedValueOnce(new Error(wireError));
     expect(await openSideChatTab('parent')).toBe(true);
     await vi.waitFor(() => expect(mocks.error).toHaveBeenCalledWith(expectedKey));
+  });
+
+  it('reveals the new side-chat tab over an active global plugin tab in the same group', async () => {
+    const rightGlobal = addGlobalPluginTab('plugin-right', { groupId: 'right' })!;
+    setActiveGlobalTabId(rightGlobal.id);
+    const revealed: Array<[string, string]> = [];
+    const unsubscribe = subscribeRevealSessionTab((sid, tabId) => {
+      revealed.push([sid, tabId]);
+    });
+
+    try {
+      expect(await openSideChatTab('parent')).toBe(true);
+      expect(getActiveGlobalTabId()).toBeNull();
+      expect(revealed).toEqual([['parent', 'tab-0']]);
+
+      const leftGlobal = addGlobalPluginTab('plugin-left', { groupId: 'left' })!;
+      setActiveGlobalTabId(leftGlobal.id);
+      expect(await openSideChatTab('parent')).toBe(true);
+      expect(getActiveGlobalTabId()).toBe(leftGlobal.id);
+      expect(revealed).toEqual([['parent', 'tab-0'], ['parent', 'tab-1']]);
+    } finally {
+      unsubscribe();
+    }
   });
 });

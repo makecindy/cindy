@@ -882,6 +882,14 @@ interface ChatInputProps {
    */
   focusRequest?: unknown;
   /**
+   * Focus this composer at the end once it becomes editable, hydrated, and
+   * visible. Used by newly opened side-chat / thread panels whose container
+   * may mount collapsed and reveal asynchronously. Fires at most once per
+   * editor instance after focus actually lands, so subsequent window
+   * blur/refocus cycles do not steal focus back.
+   */
+  focusOnOpen?: boolean;
+  /**
    * Whether this composer should consume hardware send / voice / text commands.
    * Split panes keep every ChatInput mounted; only the focused owner may act.
    */
@@ -1315,6 +1323,7 @@ export function ChatInput({
   disableAutofocus = false,
   focusOnStorageKeyChange = false,
   focusRequest,
+  focusOnOpen = false,
   ownsHardwareComposerActions = true,
   extraDirs,
   writableDirs,
@@ -1450,7 +1459,7 @@ export function ChatInput({
   const onComposerTypingRef = useRef(onComposerTyping);
   onComposerTypingRef.current = onComposerTyping;
   // session 切换时 ChatInput/Editor 会复用；推荐资格必须等目标草稿完成水合后再判断。
-  const [, setComposerHydrationGeneration] = useState(0);
+  const [composerHydrationGeneration, setComposerHydrationGeneration] = useState(0);
   // 完整输入框空判断:不仅检查 ProseMirror 文档是否为空,还检查附件、浏览器评论和语音稿。
   // 避免在用户放好了附件/评论/语音稿但正文为空时,仍发起付费的 predictNextPrompt 调用。
   const voiceDraftTextRef = useRef('');
@@ -4550,6 +4559,51 @@ export function ChatInput({
     if (focusRequest == null || !editor || editor.isDestroyed || !editor.isEditable || editor.isFocused) return;
     editor.commands.focus();
   }, [editor, focusRequest]);
+
+  const focusedOnOpenEditorRef = useRef<Editor | null>(null);
+  useEffect(() => {
+    if (!focusOnOpen || disableAutofocus || composerTypingLocked) return;
+    if (!editor || editor.isDestroyed || !hasHydratedRef.current) return;
+    if (focusedOnOpenEditorRef.current === editor) return;
+
+    const focusAtEndIfNeeded = (): boolean => {
+      if (editor.isDestroyed || !editor.isEditable) return false;
+      if (editor.isFocused) {
+        focusedOnOpenEditorRef.current = editor;
+        return true;
+      }
+      const endSelection = Selection.atEnd(editor.state.doc);
+      if (!editor.state.selection.eq(endSelection)) {
+        editor.view.dispatch(editor.state.tr.setSelection(endSelection).scrollIntoView());
+      } else {
+        editor.commands.scrollIntoView();
+      }
+      if (editor.view.dom.isConnected) {
+        editor.view.focus();
+      }
+      const activeEl = editor.view.dom.ownerDocument.activeElement;
+      if (
+        editor.isFocused ||
+        (activeEl !== null && editor.view.dom.contains(activeEl))
+      ) {
+        focusedOnOpenEditorRef.current = editor;
+        return true;
+      }
+      return false;
+    };
+
+    if (focusAtEndIfNeeded()) return;
+
+    let cancelled = false;
+    const frame = window.requestAnimationFrame(() => {
+      if (cancelled) return;
+      focusAtEndIfNeeded();
+    });
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(frame);
+    };
+  }, [composerHydrationGeneration, composerTypingLocked, disableAutofocus, editor, focusOnOpen]);
 
   // ── External draft writes for the CURRENT session (e.g. rewind / fork
   // pre-fill called saveComposerDraft from outside) ──

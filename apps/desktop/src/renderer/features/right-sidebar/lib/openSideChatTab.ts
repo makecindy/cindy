@@ -35,7 +35,9 @@ import type { NavigateFunction } from 'react-router-dom';
 import { addTab, closeTab, ensureHydrated, getBucket, patchTabState, setActiveTab, subscribe } from '../store';
 import { mergeSidebarWindowBack } from './mergeSidebarWindowBack';
 import { requestRightSidebarVisibility } from './sidebarCommands';
-import type { TabGroupId } from '../tabGroups';
+import { getActiveGlobalTabId, requestRevealSessionTab, setActiveGlobalTabId } from '../globalTabs';
+import { getTabGroup, setGroupActiveTabId, type TabGroupId } from '../tabGroups';
+import { isTabPoppedOut } from '@/lib/sidebarTabWindowState';
 import { hydrateSideChatState } from '../plugins/side-chat/state';
 import {
   buildPreviewSideChatSession,
@@ -468,6 +470,17 @@ export async function openSideChatTab(
       },
     });
     if (!registeredTabId) registerForTab(tab.id);
+    // Ensure a newly opened side chat takes the foreground tab slot even if a
+    // pinned global plugin tab was active in the same group.
+    if (!options.placement?.onOptimisticAdd) {
+      const groupId = options.placement?.groupId ?? getTabGroup(tab.id);
+      setGroupActiveTabId(groupId, sessionId, tab.id);
+      const globalTabId = getActiveGlobalTabId();
+      if (globalTabId && getTabGroup(globalTabId) === groupId && !isTabPoppedOut(globalTabId)) {
+        setActiveGlobalTabId(null);
+      }
+    }
+    requestRevealSessionTab(sessionId, tab.id);
     // Menus in other groups or popout windows already own their visible host.
     if (!options.placement?.onOptimisticAdd && (!options.placement?.groupId || options.placement.groupId === 'right')) {
       requestRightSidebarVisibility('open', { sessionId, userInitiated: true });
