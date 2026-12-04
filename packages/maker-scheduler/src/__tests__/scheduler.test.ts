@@ -11847,4 +11847,48 @@ describe('resident lifecycle (持续运行)', () => {
     expect(h.fireCalls.length).toBe(2);
     await h.scheduler.stop();
   });
+
+  it('r7 守卫：重试递归在写库前抛出时恢复缓存行与执行体', async () => {
+    const clock = new FakeClock();
+    let ensureCalls = 0;
+    let releaseCalls = 0;
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => {
+        ensureCalls += 1;
+      },
+      releaseResidentExecutor: async () => {
+        releaseCalls += 1;
+        // 并发写落在拆除窗口内（释放钩子等待期）：外轮 CAS 判空 → 递归轮
+        // fresh read 拿到并发版 → expected 守卫在递归轮自己的写库之前抛出。
+        await h.storage.update(s.id, { nextFireAt: (s.nextFireAt ?? 0) + 1 });
+      },
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    await tickOnce(h, clock);
+    expect(h.fireCalls.length).toBe(1);
+    ensureCalls = 0;
+    releaseCalls = 0;
+    const before = await h.scheduler.get(s.id);
+    await expect(
+      h.scheduler.update(s.id, { residentConfig: { heartbeatIntervalMs: 20_000, heartbeatTimeoutMs: 60_000 } }, { ...before! }),
+    ).rejects.toThrow('Schedule changed; refresh before executing the approved action');
+    // 外轮已摘表放掉执行体；递归 throw 出口必须恢复缓存行（并发版）并补拉。
+    await yieldUntil(() => ensureCalls >= 1);
+    expect(releaseCalls).toBe(1);
+    const cached = (h.scheduler as unknown as {
+      activeSchedules: Map<string, { status: string; nextFireAt?: number }>;
+    }).activeSchedules;
+    expect(cached.get(s.id)?.status).toBe('active');
+    expect(cached.get(s.id)?.nextFireAt).toBe((s.nextFireAt ?? 0) + 1);
+    const fences = (h.scheduler as unknown as {
+      residentTeardownFences: Map<string, number>;
+    }).residentTeardownFences;
+    expect(fences.size).toBe(0);
+    // 恢复后任务继续投递（用的是并发版行）。
+    await tickOnce(h, clock);
+    expect(h.fireCalls.length).toBe(2);
+    await h.scheduler.stop();
+  });
 });

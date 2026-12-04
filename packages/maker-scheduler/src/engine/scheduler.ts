@@ -3531,6 +3531,28 @@ export class Scheduler extends EventEmitter {
     return { ...plugin, pluginId: this.resolvePreRunPlugin(plugin.pluginId) };
   }
 
+  /** 拆除后回滚（review r2 P2-2 / r4 Codex P2-D / r7 Codex P2）：行仍在库里且
+   * active 时把缓存行放回调度表；已放掉执行体的还要按行上配置补拉。在飞拉起
+   * 或持有已在册时不重复拉起——回滚 catch 串联（递归轮自身写库拒绝已回滚、
+   * 外轮再回滚）时不会二次调钩子。 */
+  private rollbackResidentTeardown(row: Schedule, now: number, shouldEnsure: boolean): void {
+    if (row.status === 'active' && !this.activeSchedules.has(row.id)) {
+      this.activeSchedules.set(row.id, this.keepInvalidScheduleQuarantined(row, now));
+    }
+    if (
+      shouldEnsure && row.lifecycle === 'resident' && row.status === 'active' &&
+      this.canManageAutomaticSchedule?.(row) !== false &&
+      !this.residentExecutorHolders.has(row.id)
+    ) {
+      const pending = this.residentEnsureControllers.get(row.id);
+      if (!pending || pending.size === 0) {
+        void this.ensureResidentExecutorQuiet(row, {
+          budgetMs: resolveResidentConfig(row.residentConfig).startTimeoutMs,
+        });
+      }
+    }
+  }
+
   private async updateUnlocked(
     id: string,
     patch: UpdateScheduleInput,
@@ -3777,13 +3799,9 @@ export class Scheduler extends EventEmitter {
       } catch (err) {
         // 摘出后写库失败：把旧行放回调度表，否则该任务最长 30s 无执行体也无调度
         // （review r2 P2-2）。已放掉的还要按旧配置补拉执行体——回滚的是「这次
-        // 编辑」，不是「已放掉」这个事实（review r4 Codex P2-D）。
-        this.activeSchedules.set(id, existing);
-        if (residentImpacted || internal?.residentReleased) {
-          void this.ensureResidentExecutorQuiet(existing, {
-            budgetMs: resolveResidentConfig(existing.residentConfig).startTimeoutMs,
-          });
-        }
+        // 编辑」，不是「已放掉」这个事实（review r4 Codex P2-D）。统一走
+        // rollbackResidentTeardown（review r7 Codex P2）。
+        this.rollbackResidentTeardown(existing, now, residentImpacted || internal?.residentReleased);
         throw err;
       }
       // Do not reuse scheduling or validation decisions after a concurrent write.
@@ -3791,9 +3809,22 @@ export class Scheduler extends EventEmitter {
       if (!updated) {
         // 重试轮递归：守卫 throw 会穿过外层 finally 退栅栏（review r4）；栅栏
         // 深度让内外两轮安全共用同一栅栏。
-        return this.updateUnlocked(id, patch, expected, {
-          residentReleased: (internal?.residentReleased ?? false) || residentImpacted,
-        });
+        // 递归轮在自身写库之前抛出（fresh read 守卫不匹配 / 校验拒绝 / 行已删）
+        // 不经过它自己的写库 catch：外轮已摘表放掉执行体，这里若行仍在库里且
+        // active 就按回滚语义恢复缓存行与执行体；行已删则保持收尾态
+        // （review r7 Codex P2）。递归轮自身的写库拒绝已由它自己的 catch 回滚，
+        // rollbackResidentTeardown 靠持有/在飞拉起在册检查去重，不会二次调钩子。
+        try {
+          return await this.updateUnlocked(id, patch, expected, {
+            residentReleased: (internal?.residentReleased ?? false) || residentImpacted,
+          });
+        } catch (retryErr) {
+          const fresh = await this.get(id);
+          if (fresh) {
+            this.rollbackResidentTeardown(fresh, now, (internal?.residentReleased ?? false) || residentImpacted);
+          }
+          throw retryErr;
+        }
       }
       this.refreshAutomaticDispatchSchedules(updated);
       if (updated.status === 'active') {
