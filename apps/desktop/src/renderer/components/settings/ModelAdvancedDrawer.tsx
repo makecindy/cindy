@@ -417,9 +417,10 @@ export function ModelAdvancedDrawer({
     reasoningDraft.join(',') !== declaredReasoningEfforts.join(',') ||
     reasoningDefault !== savedReasoningDefault ||
     (!explicitReasoning && reasoningDraft.length > 0) ||
-    // No tiers projected and none stored: only an explicit user action makes the empty
-    // declaration ("do not send an effort") dirty enough to save.
-    (reasoningTouched && !explicitReasoning && declaredReasoningEfforts.length === 0 && reasoningDraft.length === 0);
+    // No visible tier is projected or stored (hidden-only declarations included): an
+    // explicit on-then-off action makes the empty declaration ("do not send an effort")
+    // dirty enough to save, even for an already-enabled reasoning declaration.
+    (reasoningTouched && declaredReasoningEfforts.length === 0 && reasoningDraft.length === 0);
   const saveReasoningEfforts = async () => {
     if (!row || !canEditProtocol || !canDeclareReasoningEfforts || reasoningSaving
       || configSaveInFlightRef.current) return;

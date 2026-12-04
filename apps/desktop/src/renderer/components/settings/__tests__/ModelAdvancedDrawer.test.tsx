@@ -721,6 +721,39 @@ describe('model advanced editor', () => {
     }
   });
 
+  it('lets a hidden-only Pi declaration be cleared explicitly', async () => {
+    const update = vi.fn(async (...args: unknown[]) => {
+      void args;
+      return { ok: true };
+    });
+    const previous = window.electronAPI;
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: { updateCustomProvider: update } } });
+    const source = { ...buildUserProvider({ id: 'relay', name: 'Relay', auth: { method: 'apiKey' }, runtimes: {
+      pi: { baseUrl: 'https://chat.example.invalid/v1', models: [{
+        id: 'private-chat', name: 'Private', reasoning: true,
+        reasoningEfforts: ['minimal'], reasoningDefaultEffort: 'minimal',
+      }] },
+    } }), connected: true } as ProviderView;
+    try {
+      const primary = source.models.pi![0]!;
+      render(<ModelAdvancedDrawer provider={source} row={{ id: primary.id, name: primary.name, avail: ['pi'], byAgent: { pi: primary } }} open
+        onOpenChange={vi.fn()} pricePresentationOf={() => null} onDisable={vi.fn()} disabled={false} paymentRequired={false} />);
+      const save = screen.getByRole('button', { name: 'settings.providers.custom.save' });
+      // 只有隐藏档位时可见勾选为空，用户勾选再取消即明确清空声明。
+      expect(save.hasAttribute('disabled')).toBe(true);
+      fireEvent.click(screen.getByRole('checkbox', { name: 'effortLevels.low' }));
+      fireEvent.click(screen.getByRole('checkbox', { name: 'effortLevels.low' }));
+      expect(save.hasAttribute('disabled')).toBe(false);
+      fireEvent.click(save);
+      await waitFor(() => expect(update).toHaveBeenCalledOnce());
+      const config = update.mock.calls[0]![0] as Parameters<typeof buildUserProvider>[0];
+      expect(config.runtimes.pi!.models[0]).toMatchObject({ reasoning: false });
+      expect(config.runtimes.pi!.models[0]).not.toHaveProperty('reasoningEfforts');
+    } finally {
+      Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous });
+    }
+  });
+
   it('keeps the effective model default when no explicit default is stored', () => {
     const source = { ...buildUserProvider({ id: 'relay', name: 'Relay', auth: { method: 'apiKey' }, runtimes: {
       pi: { baseUrl: 'https://chat.example.invalid/v1', models: [{
