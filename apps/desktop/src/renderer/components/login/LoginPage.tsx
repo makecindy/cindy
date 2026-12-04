@@ -157,8 +157,8 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
   } = login;
   const { t, i18n } = useTranslation();
   const [credentialHelpOpen, setCredentialHelpOpen] = useState(false);
-  // Client mode: the Host serving this window did not start. The window shows why and offers no sign-in or
-  // skip sign-in of its own (Main refuses both too, authManager.ts hostNotStartedInClientMode).
+  // Client mode: the Host serving this window did not start. The window shows why and offers no local
+  // sign-in or skip sign-in (Main refuses local auth writes in client mode via S6).
   const hostNotStarted = hostUnavailableReason !== null;
   const credentialStoreFailed =
     credentialStoreUnavailable ||

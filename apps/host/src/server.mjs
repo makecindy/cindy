@@ -529,8 +529,12 @@ export function createHostServer(input) {
     deps.webAuth.clear();
     return Promise.all([cancelPendingAuth(), Promise.allSettled([...ownerRequests])]);
   };
+  const resumeOwnerRequests = () => {
+    ownerPaused = false;
+    authDrain = undefined;
+  };
   server.once('close', () => unsubscribeSessions?.());
-  return Object.assign(server, { stopAccepting, pauseOwnerRequests });
+  return Object.assign(server, { stopAccepting, pauseOwnerRequests, resumeOwnerRequests });
 }
 
 /** Bound request memory before parsing; aborted requests must not hang forever. */

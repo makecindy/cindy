@@ -76,7 +76,17 @@ import { assertTaskActionCurrent } from '../../desktop/src/main/maker-ipc/taskAc
 import { isIpcError } from '../../desktop/src/shared/ipc-errors.js';
 import { explicitPorts } from './agent/explicit-ports.js';
 import { createSkillProjectionBoundaryObserver, readSkillProjectionBoundaryStatus } from './agent/skill-projection-boundary.js';
-import { refuseSkillProjectionOwnerCommit, sweepOwnerSkillProjectionsAtLogout } from './agent/skill-projection-owner.js';
+import {
+  reconcileHostSkillProjectionOwner,
+  refuseSkillProjectionOwnerCommit,
+  sweepOwnerSkillProjectionsAtLogout,
+} from './agent/skill-projection-owner.js';
+import { readGhostSkillProjectionBoundaryState } from '../../desktop/src/main/authBoundaryQuarantine.ts';
+import { readStoredActiveAccountFromVault } from '../../desktop/src/main/authAccountVaultCore.ts';
+import { createHostAccountSwitcher } from './auth/account-switch.ts';
+import { createHostLoginFlow } from './auth/login-flow.ts';
+import { resolveHostStartupOwner } from './auth/startup-owner.ts';
+import { getOrCreateHostDeviceId } from './auth/device-identity.mjs';
 import { createHostSharedGlobalSkills } from './agent/shared-global-skills.js';
 import { createHostAgentSkillList } from './agent/agent-skills.js';
 import { resolveRuntimeDeviceId } from '../../desktop/src/main/deviceId.js';
@@ -313,12 +323,25 @@ async function parseRemoteCommand(command: string, rest: string[]): Promise<{ ac
   return fail();
 }
 
-/** The status command's boundary category: the running Host's, else a lock-free read of the profile. */
-function readStatusSkillProjectionBoundary(processStatus: { running: boolean | null; runtime?: { skillProjectionBoundary?: string } }) {
+/** The status command's boundary category: the running Host's, else a lock-free read of the profile (session-authoritative §3.3). */
+async function readStatusSkillProjectionBoundary(processStatus: { running: boolean | null; runtime?: { skillProjectionBoundary?: string } }) {
   if (processStatus.running) return processStatus.runtime?.skillProjectionBoundary ?? null;
-  const owner = process.env.CINDY_HOST_OWNER?.trim() || discoverHostOwner(resolveHostDataDir()).ownerId;
+  const dataDir = resolveHostDataDir();
+  let owner = process.env.CINDY_HOST_OWNER?.trim() || null;
+  if (!owner) {
+    try {
+      const store = await createCredentialStore({
+        userDataDir: dataDir,
+        keyringApplication: process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined,
+      });
+      owner = readStoredActiveAccountFromVault(store)?.ownerId ?? null;
+    } catch {
+      owner = null;
+    }
+  }
+  if (!owner) owner = discoverHostOwner(dataDir).ownerId;
   if (!owner) return null;
-  configureUserDataDir(resolveHostDataDir());
+  configureUserDataDir(dataDir);
   return readSkillProjectionBoundaryStatus(owner);
 }
 
@@ -354,7 +377,7 @@ if (command === '--help' || command === '-h') {
     }).catch(() => ({ authenticated: null, realm: null, credentialStoreUnavailable: true }));
     const processStatus = await readHostProcessStatus(resolveHostDataDir());
     const state = { ...login, ...processStatus,
-      skillProjectionBoundary: readStatusSkillProjectionBoundary(processStatus) };
+      skillProjectionBoundary: await readStatusSkillProjectionBoundary(processStatus) };
     const json = process.argv.includes('--json');
     if (json) {
       console.log(JSON.stringify(state));
@@ -709,6 +732,7 @@ let runtimeLease: HostRuntimeLease | null = null;
 let refreshTimer: NodeJS.Timeout | null = null;
 
 let authClosed = false;
+let logoutInFlight = false;
 let authRefreshFlight: Promise<boolean> | null = null;
 /** Advanced when the session ends or the runtime is disposed: a later timer or result of the old one does nothing. */
 let authRefreshEpoch = 0;
@@ -2399,9 +2423,47 @@ const serverDeps = {
     const ok = await refreshAuthSession();
     return { ok, ...projectAuthState() };
   },
+  authAccounts: {
+    list: async () => {
+      await startup.catch(() => undefined);
+      return accountSwitcher.listAccounts();
+    },
+    sync: async () => {
+      await startup.catch(() => undefined);
+      return accountSwitcher.syncAccounts();
+    },
+    switchAccount: async (input: { accountKey?: unknown; interruptConfirmed?: boolean }) => {
+      await startup.catch(() => undefined);
+      return accountSwitcher.switchAccount({
+        accountKey: input.accountKey,
+        interruptConfirmed: input.interruptConfirmed,
+      });
+    },
+    beginAdd: async () => {
+      await startup.catch(() => undefined);
+      return loginFlow.begin();
+    },
+    dispatchLoginAction: async (action: unknown) => {
+      await startup.catch(() => undefined);
+      return loginFlow.dispatchAction(action);
+    },
+    getLoginState: async () => {
+      await startup.catch(() => undefined);
+      return loginFlow.getState();
+    },
+    getCaptchaChallengeUrl: () => loginFlow.getCaptchaChallengeUrl(),
+    cancelAdd: () => loginFlow.cancel(),
+  },
   logout: async () => {
     await startup;
+    logoutInFlight = true;
     authClosed = true;
+    // Cancel any unsealed login flow immediately, then wait for any in-flight account switch
+    // or sealed login adoption to settle before entering logout's own owner boundary (P1 #4).
+    loginFlow.cancel();
+    await accountSwitcher.waitForIdle();
+    authClosed = true;
+    loginFlow.dispose();
     const outgoingOwner = activeOwner;
     // Read before the runtime is disposed (disposal releases the hold with the input queue).
     const heldAtLogout = inputQueue.isHeldForDesktop();
@@ -2462,6 +2524,7 @@ const serverDeps = {
         }
       }
       finally {
+        logoutInFlight = false;
         // An explicit sign-out ends what the last failed start reported (disposal keeps it).
         if (loggedOut) runtime.unavailable = null;
         commitVolatileAppSession('signed-out', null, true);
@@ -2998,6 +3061,116 @@ async function disposeOwnerRuntime(): Promise<void> {
   if (errors.length) throw new AggregateError(errors, 'Owner runtime cleanup failed');
 }
 let startup: Promise<void> = Promise.resolve();
+
+const createHostAuthClient = (realm: 'cn' | 'global') => {
+  const endpoints = readAuthEndpoints(realm);
+  return new CindyAuthClient({
+    baseUrl: endpoints.authApiBaseUrl,
+    region: realm,
+    deviceId: getOrCreateHostDeviceId(resolveHostDataDir()),
+    clientType: 'desktop',
+    fetch: (input, init) => hostAuthFetch(input, init),
+  });
+};
+
+const accountSwitcher = createHostAccountSwitcher({
+  userDataDir: resolveHostDataDir(),
+  packageRegion: hostPackageRegion(),
+  getDeviceId: () => getOrCreateHostDeviceId(resolveHostDataDir()),
+  openStore: () => createCredentialStore({
+    userDataDir: resolveHostDataDir(),
+    keyringApplication: process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined,
+  }),
+  withVaultLock: hostAccountVaultLock(resolveHostDataDir()),
+  createAuthClient: createHostAuthClient,
+  isProfileHeld: () => inputQueue.isHeldForDesktop(),
+  isLogoutInFlight: () => logoutInFlight,
+  isLoginCommitSealed: () => loginFlow.isCommitSealed(),
+  hasActiveRuntime: () => activeOwner !== null,
+  hasRunningTurns: () => inputQueue.hasRunningTurns(),
+  getCurrentAccount: () => (
+    activeOwner && (account.realm === 'cn' || account.realm === 'global')
+      ? { ownerId: activeOwner, realm: account.realm }
+      : null
+  ),
+  readProjectionBoundaryState: () => {
+    configureUserDataDir(resolveHostDataDir());
+    return readGhostSkillProjectionBoundaryState();
+  },
+  runBoundary: async (steps) => {
+    const releaseBoundary = beginAppSessionBoundary();
+    try {
+      return await runOwnerBoundary(ownerBoundary, steps);
+    } finally {
+      server.resumeOwnerRequests();
+      releaseBoundary();
+    }
+  },
+  resumeOwnerRequests: () => server.resumeOwnerRequests(),
+  beforeDispose: async () => {
+    endAuthRefreshes();
+    await deviceLink?.sshAccessSignedOut().catch(() => undefined);
+    const requestsDrained = server.pauseOwnerRequests();
+    // Cancel pending user waits before draining HTTP owner requests so a pending confirmation
+    // or interaction prompt cannot deadlock the account-switch boundary (matches invalidateHostSession).
+    fileConfirmation.cleanupAll('session_closed');
+    plugins?.authorization.bridge.cleanupAll('session_closed');
+    stopPluginAuthorization?.();
+    stopPluginAuthorization = null;
+    plugins?.authorization.cancelPending();
+    interactionBroker.dispose();
+    await pluginGateway?.host.reset();
+    await requestsDrained;
+    await authRefreshFlight;
+    if (invalidation) await invalidation.catch(() => undefined);
+  },
+  disposeRuntime: disposeOwnerRuntime,
+  activateRuntime: async ({ ownerId, realm, pair }) => {
+    if (invalidation) await invalidation.catch(() => undefined);
+    authClosed = false;
+    currentSessionToken = pair.accessToken;
+    currentDeviceId = getOrCreateHostDeviceId(resolveHostDataDir());
+    remoteIdentityReady = true;
+    accountUser = { ...mapMembershipToAuthUser(pair.membership), orgSlug: decodeAccessTokenOrgSlug(pair.accessToken) };
+    account = { authenticated: true, realm };
+    await ensureRuntime(ownerId);
+    startDeviceLink();
+    void orca?.startRemoteWorkers().catch(error =>
+      console.warn('[host] Orca remote Worker restore deferred:', error instanceof Error ? error.message : String(error)));
+    scheduleAuthRefresh();
+    server.resumeOwnerRequests();
+  },
+  reopenPreviousRuntime: async ({ ownerId, realm }) => {
+    authClosed = false;
+    account = { authenticated: false, realm };
+    await ensureRuntime(ownerId);
+    startDeviceLink();
+    void orca?.startRemoteWorkers().catch(error =>
+      console.warn('[host] Orca remote Worker restore deferred:', error instanceof Error ? error.message : String(error)));
+    scheduleAuthRefresh();
+  },
+  commitVolatileCloud: (ownerId) => commitVolatileAppSession('cloud', ownerId),
+  enterErrorState: (reason) => {
+    commitVolatileAppSession('signed-out', null, true);
+    runtime.state = 'error';
+    runtime.detail = reason;
+    runtime.unavailable = reason;
+  },
+  clearUnavailable: () => { runtime.unavailable = null; },
+  clearEvents: () => eventHub.clear(),
+  publishAuthChanged: () => eventHub.publish({ type: 'auth_changed', ...projectAuthState() }),
+  log: (level, message, fields) => hostLog[level](message, fields),
+});
+
+const loginFlow = createHostLoginFlow({
+  buildRegion: hostPackageRegion(),
+  isProfileHeld: () => inputQueue.isHeldForDesktop(),
+  createAuthClient: createHostAuthClient,
+  getEndpoints: (realm) => readAuthEndpoints(realm),
+  openBrowser: (url) => openSystemBrowser(url),
+  completeLogin: (input) => accountSwitcher.adoptCompletedLogin(input),
+  log: (level, message, fields) => hostLog[level](message, fields),
+});
 
 const service = createHostService(serverDeps);
 const server = createHostServer({ ...serverDeps, service, platformClient: () => platformClient,
@@ -3655,34 +3828,34 @@ server.listen(PORT, '127.0.0.1', () => {
     // The loopback endpoint already answers /health while a cold PAC loads.
     await proxyWarmup;
     if (shuttingDown) return;
-    let owner = process.env.CINDY_HOST_OWNER?.trim() || '';
-    let initialUser: AccountUser | null = null;
-    if (!owner) {
-      const discovered = discoverHostOwner(resolveHostDataDir());
-      if (discovered.ownerId) {
-        owner = discovered.ownerId;
-        if (!existsSync(ownerDatabasePath(resolveHostDataDir(), owner))) throw new OwnerDatabaseError('DB_INIT_FAILED', 'owner database is missing');
-      } else {
-        // A newly signed-in preview has credentials but no database yet. Resolve
-        // the authenticated membership before creating its first owner database;
-        // never invent an owner or copy the running desktop's account files.
-        const state = await readAdoptedSessionState({
-          userDataDir: resolveHostDataDir(),
-          keyringApplication: process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined,
-        });
-        account = { authenticated: false, realm: state.realm };
-        if (state.authenticated) initialUser = await resolveAccountUser();
-        if (!initialUser) {
-          warnIfNoAgentBinaries(harnessBinaries.status());
-          runtime.detail = discovered.reason ?? 'owner is unknown';
-          return;
-        }
-        owner = initialUser.id;
-      }
+    const dataDir = resolveHostDataDir();
+    // §3.3 & §8.3: always discover owner from the committed session (never by DB file count),
+    // reconciling the Skill projection boundary via the §3.1 scoped capability when needed.
+    const resolved = await resolveHostStartupOwner({
+      explicitOwner: process.env.CINDY_HOST_OWNER,
+      userDataDir: dataDir,
+      readAdoptedSessionState: () => readAdoptedSessionState({
+        userDataDir: dataDir,
+        keyringApplication: process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined,
+      }),
+      setAccountRealm: (realm) => { account = { authenticated: false, realm }; },
+      resolveAccountUser: (expectedOwner) => resolveAccountUser(expectedOwner),
+      scanDesktops: () => createDesktopScanner(dataDir)(),
+      configureDirs: () => {
+        configureUserDataDir(dataDir);
+        configureAppDataDir(resolveHostAppDataDir());
+      },
+      reconcileOwner: reconcileHostSkillProjectionOwner,
+    });
+    if (resolved.mode === 'signed-out') {
+      warnIfNoAgentBinaries(harnessBinaries.status());
+      runtime.detail = resolved.reason;
+      return;
     }
-    if (initialUser) {
-      accountUser = initialUser;
-      account = { authenticated: true, realm: account.realm };
+    const owner = resolved.ownerId;
+    if (resolved.mode === 'session') {
+      accountUser = resolved.user;
+      account = { authenticated: true, realm: resolved.realm };
     }
     await ensureRuntime(owner);
     startDeviceLink();
@@ -3690,7 +3863,7 @@ server.listen(PORT, '127.0.0.1', () => {
       console.warn('[host] Orca remote Worker restore deferred:', error instanceof Error ? error.message : String(error)));
     if (account.authenticated) { scheduleAuthRefresh(); return; }
     const state = await readAdoptedSessionState({
-      userDataDir: resolveHostDataDir(),
+      userDataDir: dataDir,
       keyringApplication: process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined,
     });
     account = { authenticated: false, realm: state.realm };
@@ -3713,6 +3886,7 @@ const stop = () => {
   if (shuttingDown) return;
   shuttingDown = true;
   authClosed = true;
+  loginFlow.dispose();
   endAuthRefreshes();
   let releaseOwnerBoundary = () => {};
   const errors: unknown[] = [];
