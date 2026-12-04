@@ -511,7 +511,8 @@ describe("DingTalkIM", () => {
     ["<https://example.com/![preview]>", "<https://example.com/![preview]>"],
     ["[docs](https://example.com/![preview])", "[docs](https://example.com/![preview])"],
     ['[docs](../guide.md "![preview]")', '[docs](../guide.md "![preview]")'],
-    ["![alt](https://example.com/![preview])", "!\\[alt](https://example.com/![preview])"],
+    ["![alt](https://example.com/![preview])", "!\\[alt](https://example.com/!\\[preview])"],
+    ["![alt](https://example.com/![preview](https://example.com/image.png))", "!\\[alt](https://example.com/!\\[preview](https://example.com/image.png))"],
     ["lead <![CDATA[`]]> ![alt](https://example.com/image.png) tail`", "lead <![CDATA[`]]> !\\[alt](https://example.com/image.png) tail`"],
   ])("preserves image-shaped text owned by %s", async (content, expected) => {
     const { host } = makeHost();
@@ -541,6 +542,23 @@ describe("DingTalkIM", () => {
       const chunks = bodies.map((body) => JSON.parse(body.msgParam).text as string);
       expect(chunks.join("")).toBe(text.replace("![alt]", "!\\[alt]"));
       expect(chunks.every((chunk) => chunk.length <= 3500)).toBe(true);
+    } finally { await im.dispose(); }
+  });
+
+  it.each(["autolink", "HTML"])("falls back before splitting oversized opaque %s syntax", async (kind) => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const prefix = kind === "autolink" ? "# Result\n<https://example.com/" : '# Result\nlead <span title="';
+    const text = prefix + "q".repeat(3500 - prefix.length) + "![preview](https://example.com/image.png)" +
+      (kind === "autolink" ? ">" : '">x</span>');
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      const bodies = fetcher.mock.calls.filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(String(init?.body)));
+      expect(bodies.every((body) => body.msgKey === "sampleText")).toBe(true);
+      expect(bodies.map((body) => JSON.parse(body.msgParam).content).join("")).toBe(text);
     } finally { await im.dispose(); }
   });
 
@@ -1146,6 +1164,10 @@ describe("DingTalkIM", () => {
     ["earlier code owns HTML", '`lead <span title="x"> ![alt](https://example.com/image.png) tail`', false],
     ["invalid HTML is literal", 'lead <span title="` ![alt](https://example.com/image.png) tail`', false],
     ["escaped HTML opener", 'lead \\<span title="`"> ![alt](https://example.com/image.png) tail`', false],
+    ["HTML comment across a blank block", "lead <!-- `\n\n![alt](https://example.com/image.png)\n--> tail`", true],
+    ["HTML comment across a heading", "lead <!-- `\n# cut\n![alt](https://example.com/image.png)\n--> tail`", true],
+    ["HTML instruction across a blank block", "lead <?x `\n\n![alt](https://example.com/image.png)\n?> tail`", true],
+    ["HTML soft-line comment", "lead <!-- `\nsoft --> ![alt](https://example.com/image.png) tail`", true],
     ["code closed in apparent URL", "`[docs](https://example.com/`) ![alt](https://example.com/image.png) tail`", true],
     ["code opened in label", "[docs `label](https://example.com/) ![alt](https://example.com/image.png) tail`", false],
   ])("keeps the image boundary with %s", async (_name, content, escapeImage) => {

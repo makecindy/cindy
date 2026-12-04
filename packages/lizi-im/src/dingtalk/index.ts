@@ -1701,7 +1701,7 @@ function scanMarkdownInline(text: string, blockContext: MarkdownBlocks): {
   code: Array<{ start: number; end: number; block?: boolean }>;
   links: MarkdownChunkSpan[];
   atoms: MarkdownChunkSpan[];
-  opaque: Array<{ start: number; end: number }>;
+  opaque: Array<{ start: number; end: number; image?: boolean }>;
 } {
   const ranges: Array<{ start: number; end: number; block?: boolean }> = blockContext.code.slice();
   const blockBoundaries = blockContext.boundaries;
@@ -1713,10 +1713,10 @@ function scanMarkdownInline(text: string, blockContext: MarkdownBlocks): {
   });
   const next = new Map<number, number>();
   const closing = new Map<number, number>();
-  const boundaries = [...blockBoundaries];
+  const boundaries = [...blockBoundaries].map((start) => ({ start }));
   let boundaryIndex = boundaries.length - 1;
   for (let index = ticks.length - 1; index >= 0; index -= 1) {
-    while (boundaryIndex >= 0 && boundaries[boundaryIndex] >= ticks[index].index) {
+    while (boundaryIndex >= 0 && boundaries[boundaryIndex].start >= ticks[index].index) {
       next.clear();
       boundaryIndex -= 1;
     }
@@ -1732,7 +1732,7 @@ function scanMarkdownInline(text: string, blockContext: MarkdownBlocks): {
   const syntax = maskMarkdownCode(text, blocks);
   const linksFound: MarkdownChunkSpan[] = [];
   const atoms: MarkdownChunkSpan[] = [];
-  const opaque: Array<{ start: number; end: number }> = [];
+  const opaque: Array<{ start: number; end: number; image?: boolean }> = [];
   const parentheses: number[] = [];
   const destinationEnds = new Map<number, number>();
   const parens: Array<{ start: number }> = [];
@@ -1740,17 +1740,19 @@ function scanMarkdownInline(text: string, blockContext: MarkdownBlocks): {
   const angles: Array<{ start: number }> = [];
   const autolinkEnds = new Map<number, number>();
   let autolinkOpen: number | undefined;
-  const htmlEnds = { tag: -1, comment: -1, instruction: -1, cdata: -1 };
-  // Index destination syntax once, including oversized links. Length limits
-  // constrain chunk atoms, not whether URL punctuation can manufacture code.
+  const htmlEnds: Record<"tag" | "comment" | "instruction" | "cdata", Array<{ start: number }>> = {
+    tag: [], comment: [], instruction: [], cdata: [],
+  };
+  // Index destination syntax once, including oversized links. Support limits
+  // do not relax syntax ownership or atomic chunk protection.
   for (const match of text.matchAll(/\\[\s\S]|[()<>\s]/g)) {
     const char = match[0];
     if (char.endsWith(">")) {
       const end = match.index + char.length;
-      htmlEnds.tag = end - 1;
-      if (text.endsWith("-->", end)) htmlEnds.comment = end - 1;
-      if (text.endsWith("?>", end)) htmlEnds.instruction = end - 1;
-      if (text.endsWith("]]>", end)) htmlEnds.cdata = end - 1;
+      htmlEnds.tag.push({ start: end - 1 });
+      if (text.endsWith("-->", end)) htmlEnds.comment.push({ start: end - 1 });
+      if (text.endsWith("?>", end)) htmlEnds.instruction.push({ start: end - 1 });
+      if (text.endsWith("]]>", end)) htmlEnds.cdata.push({ start: end - 1 });
     }
     // Autolink delimiters are literal even after a backslash. Reuse this
     // indexing pass; only the nearest '<' can precede a valid closing '>'.
@@ -1772,6 +1774,7 @@ function scanMarkdownInline(text: string, blockContext: MarkdownBlocks): {
   let tickIndex = 0;
   const labelOpeners: number[] = [];
   let activeLinkStart = 0;
+  let htmlBlock: { start: number; end: number; text: string } | undefined;
   // Reuse the existing Markdown renderer's inline-tag grammar. This only
   // assigns syntax ownership; it does not enable HTML rendering or support.
   const html = /<!--(?:-?>|[\s\S]*?-->)|<\/[a-zA-Z][\w:-]*\s*>|<[a-zA-Z][\w-]*(?:\s+[a-zA-Z:_][\w.:-]*(?:\s*=\s*"[^"]*"|\s*=\s*'[^']*'|\s*=\s*[^\s"'=<>`]+)?)*?\s*\/?>|<\?[\s\S]*?\?>|<![a-zA-Z]+\s[\s\S]*?>|<!\[CDATA\[[\s\S]*?\]\]>/y;
@@ -1805,25 +1808,30 @@ function scanMarkdownInline(text: string, blockContext: MarkdownBlocks): {
       const email = /^[a-z\d.!#$%&'*+/=?^_`{|}~-]+@[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?(?:\.[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?)*$/i.test(address);
       if (uri || email) {
         opaque.push({ start: index, end: autolinkEnd + 1 });
-        if (address.length <= 2048) atoms.push({ start: index, end: autolinkEnd + 1, opening: "", closing: "" });
+        atoms.push({ start: index, end: autolinkEnd + 1, opening: "", closing: "" });
         activeLinkStart = index;
         index = autolinkEnd;
         continue;
       }
     }
     if (char === "<") {
+      if (!htmlBlock || index >= htmlBlock.end) {
+        const end = boundaries[markdownSpanIndex(boundaries, index)]?.start ?? text.length;
+        htmlBlock = { start: index, end, text: text.slice(index, end) };
+      }
       // Unclosed comments/PI/CDATA must not rescan the remaining reply for
       // every '<'. Their possible terminators were indexed in the same pass.
-      const closer = text.startsWith("<!--", index) && !text.startsWith("<!-->", index) && !text.startsWith("<!--->", index)
+      const ends = text.startsWith("<!--", index) && !text.startsWith("<!-->", index) && !text.startsWith("<!--->", index)
         ? htmlEnds.comment : text.startsWith("<?", index) ? htmlEnds.instruction
           : text.startsWith("<![CDATA[", index) ? htmlEnds.cdata : htmlEnds.tag;
-      if (closer < index) continue;
-      html.lastIndex = index;
-      const tag = html.exec(text);
+      const closer = ends[markdownSpanIndex(ends, index)]?.start;
+      if (closer === undefined || closer >= htmlBlock.end) continue;
+      html.lastIndex = index - htmlBlock.start;
+      const tag = html.exec(htmlBlock.text);
       if (tag) {
         const end = index + tag[0].length;
         opaque.push({ start: index, end });
-        if (tag[0].length <= 2048) atoms.push({ start: index, end, opening: "", closing: "" });
+        atoms.push({ start: index, end, opening: "", closing: "" });
         index = end - 1;
         continue;
       }
@@ -1860,12 +1868,11 @@ function scanMarkdownInline(text: string, blockContext: MarkdownBlocks): {
     const tail = text.slice(afterDestination).match(/^(?:[ \t\r\n]+(?:"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\((?:\\[\s\S]|[^()\\])*\)))?[ \t\r\n]*\)/);
     if (!tail || /\r?\n[ \t]*\r?\n/.test(tail[0])) continue;
     const linkEnd = afterDestination + tail[0].length;
-    opaque.push({ start: index + 1, end: linkEnd });
-    if (index - start <= 513 && end - destinationStart <= 2048) {
-      const atom = { start: start - Number(image), end: linkEnd, opening: "", closing: "" };
-      atoms.push(atom);
-      if (!image && index - start > 1 && /^https?:\/\//i.test(text.slice(destinationStart, end))) linksFound.push(atom);
-    }
+    opaque.push({ start: index + 1, end: linkEnd, image });
+    const atom = { start: start - Number(image), end: linkEnd, opening: "", closing: "" };
+    atoms.push(atom);
+    if (!image && index - start > 1 && index - start <= 513 && end - destinationStart <= 2048 &&
+      /^https?:\/\//i.test(text.slice(destinationStart, end))) linksFound.push(atom);
     // Deactivate earlier link labels without discarding image descriptions,
     // which may contain links. A position threshold avoids rescanning ancestors.
     if (!image) activeLinkStart = index;
@@ -1894,7 +1901,7 @@ function escapeMarkdownImages(text: string, analysis: ReturnType<typeof analyzeM
     while (code[codeIndex] && code[codeIndex].end <= index) codeIndex += 1;
     while (opaque[opaqueIndex] && opaque[opaqueIndex].end <= index) opaqueIndex += 1;
     if (markdownEscaped(text, index) || (code[codeIndex] && code[codeIndex].start <= index) ||
-      (opaque[opaqueIndex] && opaque[opaqueIndex].start <= index)) return opener;
+      (opaque[opaqueIndex] && !opaque[opaqueIndex].image && opaque[opaqueIndex].start <= index)) return opener;
     insertions.push({ start: index + 1 });
     return "!\\[";
   });
