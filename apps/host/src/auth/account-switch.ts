@@ -103,7 +103,7 @@ export interface HostAccountSwitcherDeps {
   readonly openStore: () => Promise<AuthVaultStore>;
   readonly withVaultLock: <T>(task: () => Promise<T>) => Promise<T>;
   readonly createAuthClient: (realm: AuthRegion) => HostAccountAuthClient;
-  readonly isProfileHeld: () => boolean;
+  readonly isProfileHeld: () => boolean | Promise<boolean>;
   readonly isLogoutInFlight: () => boolean;
   readonly isLoginCommitSealed: () => boolean;
   readonly hasActiveRuntime: () => boolean;
@@ -184,6 +184,10 @@ async function requestResourceRefresh(
 export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
   let switchInFlight = false;
   let activeMutation: Promise<unknown> | null = null;
+  // Shared per-passport single-flight renewal across syncAccounts() and preflightTargetAccount()
+  // so concurrent callers never double-submit a single-use Passport accountRefreshToken, and the
+  // rotated token is persisted under the vault lock BEFORE the flight resolves.
+  const passportRefreshFlights = new Map<string, Promise<{ accountToken: string; accountRefreshToken: string }>>();
   const runWithOwnerCommit = deps.commitOwner ?? withHostOwnerCommit;
   const runReconcileOwner = deps.reconcileOwner ?? reconcileHostSkillProjectionOwner;
 
@@ -194,43 +198,101 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
     }
   };
 
+  async function refreshPassportSingleFlight(
+    store: AuthVaultStore,
+    realm: AuthRegion,
+    passportId: string,
+  ): Promise<{ accountToken: string; accountRefreshToken: string }> {
+    const key = passportVaultKey(realm, passportId);
+    const existing = passportRefreshFlights.get(key);
+    if (existing) return existing;
+
+    const flight = (async () => {
+      const latestBefore = readAuthAccountVaultFromStore(store);
+      const currentPassport = latestBefore.passports[key];
+      if (!currentPassport) {
+        throw new AuthApiError('ACCOUNT_REAUTH_REQUIRED', 401, 'Saved passport session is missing');
+      }
+      const consumedToken = currentPassport.accountRefreshToken;
+      const client = deps.createAuthClient(realm);
+      const pair = await client.refreshAccount(consumedToken);
+      // Persist rotated accountRefreshToken immediately under lock BEFORE returning (Passport tokens
+      // have no replay grace window, so a later getMemberships/exchange failure must not lose it).
+      try {
+        await deps.withVaultLock(async () => {
+          const latest = readAuthAccountVaultFromStore(store);
+          const status = replacePassportSessionInVault(latest, {
+            realm,
+            passportId,
+            expectedAccountRefreshToken: consumedToken,
+            accountRefreshToken: pair.accountRefreshToken,
+          });
+          if (status === 'stored') {
+            writeAuthAccountVaultToStore(store, latest);
+          }
+        });
+      } catch {
+        throw new AuthApiError('CREDENTIAL_STORE_UNAVAILABLE', 503, 'Could not persist rotated passport session');
+      }
+      return {
+        accountToken: pair.accountToken,
+        accountRefreshToken: pair.accountRefreshToken,
+      };
+    })();
+
+    passportRefreshFlights.set(key, flight);
+    try {
+      return await flight;
+    } finally {
+      if (passportRefreshFlights.get(key) === flight) {
+        passportRefreshFlights.delete(key);
+      }
+    }
+  }
+
   async function listAccounts(): Promise<DesktopAccountSwitcherSnapshot> {
     const store = await deps.openStore();
     const vault = readAuthAccountVaultFromStore(store, { allowUnreadable: true });
     const current = deps.getCurrentAccount();
     const activeKey = current ? accountVaultKey(current.realm, current.ownerId) : null;
-    return listSavedAccountsFromVault(vault, activeKey, !deps.isProfileHeld() && !isBusy());
+    const held = await deps.isProfileHeld();
+    return listSavedAccountsFromVault(vault, activeKey, !held && !isBusy());
   }
 
   async function syncAccounts(): Promise<DesktopAccountSwitcherSnapshot> {
-    if (deps.isProfileHeld()) {
+    if (await deps.isProfileHeld()) {
       throw new HostAccountError('HOST_PROFILE_IN_USE_BY_DESKTOP', 409);
     }
     const store = await deps.openStore();
     await syncSavedAccountsCore({
       readVault: () => readAuthAccountVaultFromStore(store),
       refreshPassport: async (passport) => {
-        const client = deps.createAuthClient(passport.realm);
-        const pair = await client.refreshAccount(passport.accountRefreshToken);
+        if (await deps.isProfileHeld()) {
+          throw new HostAccountError('HOST_PROFILE_IN_USE_BY_DESKTOP', 409);
+        }
+        const pair = await refreshPassportSingleFlight(store, passport.realm, passport.passportId);
         return {
           accountToken: pair.accountToken,
-          expectedAccountRefreshToken: passport.accountRefreshToken,
+          expectedAccountRefreshToken: pair.accountRefreshToken,
           accountRefreshToken: pair.accountRefreshToken,
+          tokenPersisted: true,
         };
       },
       getMemberships: async (realm, accountToken) => {
         const client = deps.createAuthClient(realm);
         return client.getAccountMemberships(accountToken);
       },
-      replacePassportIfCurrent: async (input) =>
-        deps.withVaultLock(async () => {
+      replacePassportIfCurrent: async (input) => {
+        if (await deps.isProfileHeld()) return 'stale';
+        return deps.withVaultLock(async () => {
           const vault = readAuthAccountVaultFromStore(store);
           const status = replacePassportSessionInVault(vault, input);
           if (status === 'stored') {
             writeAuthAccountVaultToStore(store, vault);
           }
           return status;
-        }),
+        });
+      },
       onTransientError: (realm, error) => {
         deps.log?.('warn', 'host account membership sync failed transiently', {
           realm,
@@ -345,25 +407,15 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
       }
       let accountPair: { accountToken: string; accountRefreshToken: string };
       try {
-        accountPair = await client.refreshAccount(passport.accountRefreshToken);
+        // Share per-passport single-flight with syncAccounts() so concurrent callers never replay a
+        // single-use Passport token; rotated accountRefreshToken is persisted under lock before resolve.
+        accountPair = await refreshPassportSingleFlight(store, realm, passport.passportId);
       } catch (error) {
         if (isDefinitiveRefreshError(error)) {
           throw new HostAccountError('ACCOUNT_REAUTH_REQUIRED', 401);
         }
         throw new HostAccountError(toFixedErrorCode(error, 'AUTH_SERVICE_UNAVAILABLE'), toHttpStatus(error, 503));
       }
-      // Persist rotated passport token immediately under lock before membership exchange.
-      const expectedPassportToken = passport.accountRefreshToken;
-      await deps.withVaultLock(async () => {
-        const latest = readAuthAccountVaultFromStore(store);
-        const status = replacePassportSessionInVault(latest, {
-          realm,
-          passportId: passport.passportId,
-          expectedAccountRefreshToken: expectedPassportToken,
-          accountRefreshToken: accountPair.accountRefreshToken,
-        });
-        if (status === 'stored') writeAuthAccountVaultToStore(store, latest);
-      });
 
       let exchanged: AuthTokenPair;
       try {
@@ -437,9 +489,29 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
       return boundary.phase === 'stable' ? boundary.ownerId : (boundary.previousOwnerId ?? null);
     })();
     const previousRealm = input.previousAccount?.realm ?? null;
-    const previousActiveKey = input.previousAccount
-      ? accountVaultKey(input.previousAccount.realm, input.previousAccount.ownerId)
-      : null;
+    // Capture prior vault active/logout state BEFORE writeNextSessionAndOwner() mutates it so
+    // error-state recovery (where `previousAccount` is null because activeOwner is null, yet
+    // `previousSessionRaw` still holds account A's session) restores A cleanly on failure.
+    const previousVaultSnapshot = (() => {
+      try {
+        const currentVault = readAuthAccountVaultFromStore(input.store, { allowUnreadable: true });
+        return {
+          activeAccountKey: input.previousAccount
+            ? accountVaultKey(input.previousAccount.realm, input.previousAccount.ownerId)
+            : currentVault.activeAccountKey,
+          signedOutAt: currentVault.signedOutAt,
+          loggedOutAccountKeys: currentVault.loggedOutAccountKeys ? [...currentVault.loggedOutAccountKeys] : undefined,
+        };
+      } catch {
+        return {
+          activeAccountKey: input.previousAccount
+            ? accountVaultKey(input.previousAccount.realm, input.previousAccount.ownerId)
+            : null,
+          signedOutAt: undefined,
+          loggedOutAccountKeys: undefined,
+        };
+      }
+    })();
 
     const writeNextSessionAndOwner = async (): Promise<void> => {
       await runWithOwnerCommit(async (commitOwner) => {
@@ -489,8 +561,19 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
         else input.store.write(AUTH_SESSION_KEY, input.previousSessionRaw);
         try {
           const latest = readAuthAccountVaultFromStore(input.store, { allowUnreadable: true });
-          latest.activeAccountKey = previousActiveKey;
-          if (previousActiveKey) delete latest.signedOutAt;
+          latest.activeAccountKey = previousVaultSnapshot.activeAccountKey;
+          if (previousVaultSnapshot.activeAccountKey) {
+            delete latest.signedOutAt;
+          } else if (previousVaultSnapshot.signedOutAt !== undefined) {
+            latest.signedOutAt = previousVaultSnapshot.signedOutAt;
+          } else {
+            delete latest.signedOutAt;
+          }
+          if (previousVaultSnapshot.loggedOutAccountKeys) {
+            latest.loggedOutAccountKeys = [...previousVaultSnapshot.loggedOutAccountKeys];
+          } else {
+            delete latest.loggedOutAccountKeys;
+          }
           writeAuthAccountVaultToStore(input.store, latest);
         } catch {
           // Keep session record rollback authoritative even if vault cannot be rewritten.
@@ -564,27 +647,34 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
 
     // No active runtime (signed-out, invalidated, or error state — §3.5): skip runOwnerBoundary.
     if (!deps.hasActiveRuntime()) {
+      if (await deps.isProfileHeld()) {
+        throw new HostAccountError('HOST_PROFILE_IN_USE_BY_DESKTOP', 409);
+      }
       await writeNextSessionAndOwner();
       try {
         await deps.activateRuntime({ ownerId: nextOwnerId, realm: input.realm, pair: input.pair });
       } catch (error) {
         try { await deps.disposeRuntime(); } catch { /* ignore */ }
-        // Roll back session & owner if this was replacing an error-state session, else clear session & active key.
-        if (previousOwnerId && input.previousSessionRaw !== null) {
-          await restoreSessionRecordToPrevious();
-        } else {
-          await deps.withVaultLock(async () => {
-            input.store.remove(AUTH_SESSION_KEY);
-            try {
-              const latest = readAuthAccountVaultFromStore(input.store, { allowUnreadable: true });
-              if (latest.activeAccountKey !== null) {
-                latest.activeAccountKey = null;
-                writeAuthAccountVaultToStore(input.store, latest);
-              }
-            } catch {
-              // Keep session removal authoritative even if vault cannot be rewritten.
-            }
-          });
+        // Roll back session, vault active key, and projection owner whenever a previous session
+        // existed (including error-state recovery where activeOwner was null, so previousOwnerId
+        // is null but previousSessionRaw still holds account A's valid session).
+        await restoreSessionRecordToPrevious();
+        if (
+          input.previousSessionRaw !== null &&
+          previousBoundaryOwnerId &&
+          previousBoundaryOwnerId !== nextOwnerId
+        ) {
+          try {
+            await runReconcileOwner({
+              userDataDir: deps.userDataDir,
+              ownerId: previousBoundaryOwnerId,
+              previousOwnerId: nextOwnerId,
+            });
+          } catch (reconcileError) {
+            deps.log?.('warn', 'failed to restore previous skill projection owner after recovery failure', {
+              code: toFixedErrorCode(reconcileError, 'HOST_START_FAILED'),
+            });
+          }
         }
         const reason: HostStartFailureReason = classifyHostStartFailure(error) ?? 'HOST_START_FAILED';
         deps.enterErrorState(reason);
@@ -603,6 +693,9 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
     }
 
     // Active runtime present: execute full owner boundary (§7, §8.1 step 3).
+    if (await deps.isProfileHeld()) {
+      throw new HostAccountError('HOST_PROFILE_IN_USE_BY_DESKTOP', 409);
+    }
     // §8.1 step 4: clearEvents() and publishAuthChanged() MUST run AFTER runBoundary() returns
     // so server.resumeOwnerRequests(), releaseBoundary(), and turn-ended suppression release have
     // already completed before windows react to `auth_changed`.
@@ -666,7 +759,7 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
   }): Promise<{ switched: boolean }> {
     const parsedKey = parseDesktopAccountKey(input.accountKey);
     if (!parsedKey) throw new HostAccountError('INVALID_AUTH_ACTION', 400);
-    if (deps.isProfileHeld()) throw new HostAccountError('HOST_PROFILE_IN_USE_BY_DESKTOP', 409);
+    if (await deps.isProfileHeld()) throw new HostAccountError('HOST_PROFILE_IN_USE_BY_DESKTOP', 409);
     if (isBusy()) throw new HostAccountError('AUTH_FLOW_SUPERSEDED', 409);
 
     const current = deps.getCurrentAccount();
@@ -714,7 +807,7 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
     accountRefreshToken?: string | null;
     memberships?: readonly (AuthMembership | AccountMembership | StoredAccountMetadata)[];
   }): Promise<void> {
-    if (deps.isProfileHeld()) throw new HostAccountError('HOST_PROFILE_IN_USE_BY_DESKTOP', 409);
+    if (await deps.isProfileHeld()) throw new HostAccountError('HOST_PROFILE_IN_USE_BY_DESKTOP', 409);
     if (switchInFlight || deps.isLogoutInFlight()) throw new HostAccountError('AUTH_FLOW_SUPERSEDED', 409);
     switchInFlight = true;
     let run: Promise<void> | null = null;

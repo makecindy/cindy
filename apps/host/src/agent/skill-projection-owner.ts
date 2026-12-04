@@ -191,8 +191,10 @@ export async function commitLoginSessionAndOwner(input: {
   await input.withVaultLock(async () => {
     const previousRecord = input.store.read(input.sessionKey);
     const restoreVault = input.writeVault?.();
-    input.store.write(input.sessionKey, input.record);
+    let sessionWritten = false;
     try {
+      input.store.write(input.sessionKey, input.record);
+      sessionWritten = true;
       await input.commitOwner({
         previousOwnerId: input.previousOwnerId,
         nextOwnerId: input.nextOwnerId,
@@ -202,8 +204,14 @@ export async function commitLoginSessionAndOwner(input: {
         commit: () => undefined,
       });
     } catch (error) {
-      if (previousRecord === null) input.store.remove(input.sessionKey);
-      else input.store.write(input.sessionKey, previousRecord);
+      if (sessionWritten) {
+        try {
+          if (previousRecord === null) input.store.remove(input.sessionKey);
+          else input.store.write(input.sessionKey, previousRecord);
+        } catch {
+          /* surface the primary commit error */
+        }
+      }
       try { restoreVault?.(); } catch { /* surface the primary commit error */ }
       throw error;
     }

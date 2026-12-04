@@ -16,7 +16,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { accountVaultKey, AuthApiError, parseAuthSessionRecord } from '@cindy/auth-client';
+import { accountVaultKey, AuthApiError, parseAuthSessionRecord, passportVaultKey } from '@cindy/auth-client';
 import {
   configureProjectionBoundaryOwnerCommit,
   readGhostSkillProjectionBoundaryState,
@@ -695,5 +695,153 @@ test('sanitizes non-fixed AuthApiError.code containing raw text or whitespace (P
       assert.equal(error.message.includes('SECRET_123'), false);
       return true;
     },
+  );
+});
+
+test('syncAccounts persists rotated accountRefreshToken immediately even when getAccountMemberships fails', async (t) => {
+  const h = await createSwitchHarness(t, {
+    onGetMemberships: async () => {
+      throw new AuthApiError('AUTH_SERVICE_UNAVAILABLE', 503, 'memberships timeout');
+    },
+  });
+  await h.switcher.syncAccounts();
+  const vaultAfter = readAuthAccountVaultFromStore(h.store);
+  assert.equal(
+    vaultAfter.passports[passportVaultKey('global', 'passport-owner-a')].accountRefreshToken,
+    'pass-ref-a-1-rot',
+    'rotated passport A refresh token must survive membership-fetch failure',
+  );
+  assert.equal(
+    vaultAfter.passports[passportVaultKey('global', 'passport-owner-b')].accountRefreshToken,
+    'pass-ref-b-1-rot',
+    'rotated passport B refresh token must survive membership-fetch failure',
+  );
+});
+
+test('concurrent syncAccounts and passport-fallback switchAccount share single-flight passport refresh', async (t) => {
+  let releasePassportRefresh;
+  let refreshPassportBStartedResolve;
+  const refreshPassportBStarted = new Promise((r) => { refreshPassportBStartedResolve = r; });
+  let refreshAccountBCalls = 0;
+
+  const h = await createSwitchHarness(t, {
+    onRefreshAccount: async (token) => {
+      if (token === 'pass-ref-b-1') {
+        refreshAccountBCalls += 1;
+        refreshPassportBStartedResolve();
+        await new Promise((r) => { releasePassportRefresh = r; });
+        return { accountToken: 'acct-tok-b-shared', accountRefreshToken: 'pass-ref-b-2' };
+      }
+      return { accountToken: `acct-tok-${token}`, accountRefreshToken: `${token}-rot` };
+    },
+  });
+
+  // Remove B's resource session so switchAccount falls back to passport B refresh + exchange.
+  const vault = readAuthAccountVaultFromStore(h.store);
+  delete vault.resources[h.keyB];
+  writeAuthAccountVaultToStore(h.store, vault);
+
+  const syncPromise = h.switcher.syncAccounts();
+  await refreshPassportBStarted;
+  // Trigger switchAccount to B while syncAccounts is mid-flight refreshing passport B.
+  const switchPromise = h.switcher.switchAccount({ accountKey: h.keyB });
+  await Promise.resolve();
+  releasePassportRefresh();
+
+  const [syncSnapshot, switchResult] = await Promise.all([syncPromise, switchPromise]);
+  assert.equal(switchResult.switched, true);
+  assert.equal(refreshAccountBCalls, 1, 'concurrent sync and switch must share one single-flight refreshAccount call');
+  assert.ok(syncSnapshot.accounts.some((a) => a.accountKey === h.keyB));
+  const vaultAfter = readAuthAccountVaultFromStore(h.store);
+  assert.equal(vaultAfter.passports[passportVaultKey('global', 'passport-owner-b')].accountRefreshToken, 'pass-ref-b-2');
+});
+
+test('error-state recovery login preserves A session, vault activeAccountKey, and projection owner when B runtime fails', async (t) => {
+  const h = await createSwitchHarness(t, {
+    initialOwner: null,
+    seedBoundary: false,
+    onActivateRuntime: async () => {
+      throw new OwnerDatabaseError('DB_SCHEMA_LOCKED', 'locked');
+    },
+  });
+  // Seed error state: activeOwner is null (no active runtime), yet disk still holds account A's
+  // valid session, vault activeAccountKey = A, and projection boundary stable(owner-a).
+  await reconcileHostSkillProjectionOwner({ userDataDir: h.dir, ownerId: 'owner-a' });
+  const vaultBefore = readAuthAccountVaultFromStore(h.store);
+  vaultBefore.activeAccountKey = h.keyA;
+  writeAuthAccountVaultToStore(h.store, vaultBefore);
+  const previousSessionRaw = serializeHostSession('global', 'ref-a-1', 'host-device-1');
+  h.store.write(AUTH_SESSION_KEY, previousSessionRaw);
+
+  await assert.rejects(
+    h.switcher.adoptCompletedLogin({
+      outcome: {
+        status: 'ok',
+        accessToken: 'acc-b-new',
+        refreshToken: 'ref-b-new',
+        membership: makeMembership('owner-b'),
+      },
+      realm: 'global',
+    }),
+    (error) => error.code === 'HOST_DATABASE_LOCKED',
+  );
+
+  assert.equal(h.store.read(AUTH_SESSION_KEY), previousSessionRaw, 'account A session must NOT be deleted on failed recovery login');
+  const vaultAfter = readAuthAccountVaultFromStore(h.store);
+  assert.equal(vaultAfter.activeAccountKey, h.keyA, 'vault activeAccountKey must roll back to account A');
+  assert.equal(vaultAfter.resources[h.keyB]?.refreshToken, 'ref-b-new', 'account B fresh credentials remain saved in vault');
+  assert.equal(readGhostSkillProjectionBoundaryState(h.dir)?.ownerId, 'owner-a', 'projection owner must roll back to account A');
+  assert.equal(readGhostSkillProjectionBoundaryState(h.dir)?.phase, 'stable');
+});
+
+test('async isProfileHeld blocks sync, switch, and adoptCompletedLogin before auth calls or credential writes', async (t) => {
+  const h = await createSwitchHarness(t, { initialOwner: null, seedBoundary: false });
+  // Simulate a refused-start / no-runtime Host whose async live coexistence scan detects desktop.
+  const switcherWithAsyncHold = createHostAccountSwitcher({
+    userDataDir: h.dir,
+    packageRegion: 'global',
+    getDeviceId: () => 'host-device-1',
+    openStore: async () => h.store,
+    withVaultLock: async (task) => task(),
+    createAuthClient: () => {
+      throw new Error('auth client must not be called while profile is held');
+    },
+    isProfileHeld: async () => true,
+    isLogoutInFlight: () => false,
+    isLoginCommitSealed: () => false,
+    hasActiveRuntime: () => false,
+    hasRunningTurns: () => false,
+    getCurrentAccount: () => null,
+    readProjectionBoundaryState: () => null,
+    runBoundary: async () => ({ result: undefined, errors: [] }),
+    beforeDispose: async () => undefined,
+    disposeRuntime: async () => undefined,
+    activateRuntime: async () => { throw new Error('activateRuntime must not run'); },
+    reopenPreviousRuntime: async () => undefined,
+    commitVolatileCloud: () => undefined,
+    enterErrorState: () => undefined,
+    clearUnavailable: () => undefined,
+    clearEvents: () => undefined,
+    publishAuthChanged: () => undefined,
+  });
+
+  const snap = await switcherWithAsyncHold.listAccounts();
+  assert.equal(snap.mutationAllowed, false);
+  await assert.rejects(switcherWithAsyncHold.syncAccounts(), (e) => e.code === 'HOST_PROFILE_IN_USE_BY_DESKTOP');
+  await assert.rejects(
+    switcherWithAsyncHold.switchAccount({ accountKey: h.keyB }),
+    (e) => e.code === 'HOST_PROFILE_IN_USE_BY_DESKTOP',
+  );
+  await assert.rejects(
+    switcherWithAsyncHold.adoptCompletedLogin({
+      outcome: {
+        status: 'ok',
+        accessToken: 'acc-b',
+        refreshToken: 'ref-b',
+        membership: makeMembership('owner-b'),
+      },
+      realm: 'global',
+    }),
+    (e) => e.code === 'HOST_PROFILE_IN_USE_BY_DESKTOP',
   );
 });

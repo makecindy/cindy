@@ -346,9 +346,10 @@ export function listSavedAccountsFromVault(
 /**
  * Shared Passport renewal & membership sync core (docs/host/client-mode-account-switch.md §8.4, §9.6):
  * 1. Read vault snapshot outside the lock.
- * 2. Refresh each saved passport & fetch its memberships outside the lock.
- * 3. Persist rotated passport credentials & updated memberships via `replacePassportIfCurrent`,
- *    which acquires the lock, re-reads the vault, and writes only if the consumed token is still current.
+ * 2. Refresh each saved passport outside the lock, and IMMEDIATELY persist the rotated
+ *    `accountRefreshToken` before fetching memberships (Passport tokens have no replay grace window).
+ * 3. Fetch updated memberships outside the lock, then persist them via `replacePassportIfCurrent`,
+ *    which acquires the lock, re-reads the vault, and writes only if the rotated token is still current.
  */
 export async function syncSavedAccountsCore(ports: {
   readVault(): AuthAccountVault;
@@ -356,6 +357,8 @@ export async function syncSavedAccountsCore(ports: {
     accountToken: string;
     expectedAccountRefreshToken: string;
     accountRefreshToken: string;
+    /** Set true when `refreshPassport` itself already persisted the rotated token under lock. */
+    tokenPersisted?: boolean;
   }>;
   getMemberships(realm: AuthRegion, accountToken: string): Promise<AccountMembership[]>;
   replacePassportIfCurrent(input: {
@@ -363,7 +366,7 @@ export async function syncSavedAccountsCore(ports: {
     passportId: string;
     expectedAccountRefreshToken: string;
     accountRefreshToken: string;
-    memberships: AccountMembership[];
+    memberships?: AccountMembership[];
   }): Promise<'stored' | 'stale' | 'write-failed'>;
   onTransientError?(realm: AuthRegion, error: unknown): void;
 }): Promise<void> {
@@ -371,11 +374,25 @@ export async function syncSavedAccountsCore(ports: {
   for (const passport of Object.values(initial.passports)) {
     try {
       const pair = await ports.refreshPassport(passport);
+      if (!pair.tokenPersisted) {
+        const tokenStored = await ports.replacePassportIfCurrent({
+          realm: passport.realm,
+          passportId: passport.passportId,
+          expectedAccountRefreshToken: pair.expectedAccountRefreshToken,
+          accountRefreshToken: pair.accountRefreshToken,
+        });
+        if (tokenStored === 'write-failed') {
+          throw new AuthApiError('CREDENTIAL_STORE_UNAVAILABLE', 503, 'Could not persist rotated passport session');
+        }
+        if (tokenStored === 'stale') {
+          continue;
+        }
+      }
       const memberships = await ports.getMemberships(passport.realm, pair.accountToken);
       const stored = await ports.replacePassportIfCurrent({
         realm: passport.realm,
         passportId: passport.passportId,
-        expectedAccountRefreshToken: pair.expectedAccountRefreshToken,
+        expectedAccountRefreshToken: pair.accountRefreshToken,
         accountRefreshToken: pair.accountRefreshToken,
         memberships,
       });

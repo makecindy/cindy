@@ -3073,6 +3073,30 @@ const createHostAuthClient = (realm: 'cn' | 'global') => {
   });
 };
 
+const isHostProfileHeldSync = (): boolean =>
+  inputQueue.isHeldForDesktop() || (runtime.state === 'blocked' && runtime.coexistence?.state === 'desktop-running');
+
+const checkHostProfileHeldForAuth = async (): Promise<boolean> => {
+  if (isHostProfileHeldSync()) return true;
+  if (coexistenceMonitor !== null) {
+    return runtime.coexistence?.state === 'desktop-running';
+  }
+  // No active runtime / coexistence monitor (signed-out, error, or startup refused): run a live
+  // desktop profile scan before allowing any auth request or shared-credential write.
+  try {
+    const desktops = await createDesktopScanner(resolveHostDataDir())();
+    if (desktops.length > 0) {
+      runtime.coexistence = { state: 'desktop-running', desktops };
+      return true;
+    }
+    runtime.coexistence = { state: 'clear', desktops: [] };
+    return false;
+  } catch {
+    runtime.coexistence = { state: 'desktop-running', desktops: [] };
+    return true;
+  }
+};
+
 const accountSwitcher = createHostAccountSwitcher({
   userDataDir: resolveHostDataDir(),
   packageRegion: hostPackageRegion(),
@@ -3083,7 +3107,7 @@ const accountSwitcher = createHostAccountSwitcher({
   }),
   withVaultLock: hostAccountVaultLock(resolveHostDataDir()),
   createAuthClient: createHostAuthClient,
-  isProfileHeld: () => inputQueue.isHeldForDesktop(),
+  isProfileHeld: checkHostProfileHeldForAuth,
   isLogoutInFlight: () => logoutInFlight,
   isLoginCommitSealed: () => loginFlow.isCommitSealed(),
   hasActiveRuntime: () => activeOwner !== null,
@@ -3164,7 +3188,7 @@ const accountSwitcher = createHostAccountSwitcher({
 
 const loginFlow = createHostLoginFlow({
   buildRegion: hostPackageRegion(),
-  isProfileHeld: () => inputQueue.isHeldForDesktop(),
+  isProfileHeld: checkHostProfileHeldForAuth,
   createAuthClient: createHostAuthClient,
   getEndpoints: (realm) => readAuthEndpoints(realm),
   openBrowser: (url) => openSystemBrowser(url),
@@ -3828,11 +3852,12 @@ server.listen(PORT, '127.0.0.1', () => {
     // The loopback endpoint already answers /health while a cold PAC loads.
     await proxyWarmup;
     if (shuttingDown) return;
+    let owner = process.env.CINDY_HOST_OWNER?.trim() || null;
     const dataDir = resolveHostDataDir();
     // §3.3 & §8.3: always discover owner from the committed session (never by DB file count),
     // reconciling the Skill projection boundary via the §3.1 scoped capability when needed.
     const resolved = await resolveHostStartupOwner({
-      explicitOwner: process.env.CINDY_HOST_OWNER,
+      explicitOwner: owner ?? undefined,
       userDataDir: dataDir,
       readAdoptedSessionState: () => readAdoptedSessionState({
         userDataDir: dataDir,
@@ -3852,7 +3877,7 @@ server.listen(PORT, '127.0.0.1', () => {
       runtime.detail = resolved.reason;
       return;
     }
-    const owner = resolved.ownerId;
+    owner = resolved.ownerId;
     if (resolved.mode === 'session') {
       accountUser = resolved.user;
       account = { authenticated: true, realm: resolved.realm };

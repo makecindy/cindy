@@ -23,6 +23,7 @@ import {
 } from '../../../desktop/src/main/authBoundaryQuarantine.ts';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import {
+  commitLoginSessionAndOwner,
   reconcileHostSkillProjectionOwner,
   refuseSkillProjectionOwnerCommit,
   withHostOwnerCommit,
@@ -173,4 +174,53 @@ test('after a scoped Host owner commit fails, refusal holds and leaked capabilit
   assert.equal(readGhostSkillProjectionBoundaryState()?.ownerId, 'owner-b');
   // Already stable -> no-op.
   assert.deepEqual(await reconcileHostSkillProjectionOwner({ userDataDir, ownerId: 'owner-b' }), { reconciled: false });
+});
+
+test('commitLoginSessionAndOwner rolls back vault when session write fails', async (t) => {
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-skill-owner-'));
+  t.after(() => fs.rmSync(userDataDir, { recursive: true, force: true }));
+
+  const vaultState = { activeAccountKey: 'global:owner-a', tombstones: ['global:owner-b'] };
+  const sessionRecords = new Map([['auth:session', 'session-a']]);
+  let commitOwnerCalled = false;
+  let restoreVaultCalled = false;
+
+  await assert.rejects(
+    () => commitLoginSessionAndOwner({
+      userDataDir,
+      record: 'session-b',
+      nextOwnerId: 'owner-b',
+      previousOwnerId: 'owner-a',
+      sessionKey: 'auth:session',
+      withVaultLock: async (task) => task(),
+      store: {
+        read: (key) => sessionRecords.get(key) ?? null,
+        write: () => {
+          throw new Error('ENOSPC: no space left on device');
+        },
+        remove: (key) => { sessionRecords.delete(key); },
+      },
+      writeVault: () => {
+        const previousActive = vaultState.activeAccountKey;
+        const previousTombstones = [...vaultState.tombstones];
+        vaultState.activeAccountKey = 'global:owner-b';
+        vaultState.tombstones = [];
+        return () => {
+          restoreVaultCalled = true;
+          vaultState.activeAccountKey = previousActive;
+          vaultState.tombstones = previousTombstones;
+        };
+      },
+      commitOwner: async () => {
+        commitOwnerCalled = true;
+      },
+    }),
+    /ENOSPC/,
+  );
+
+  assert.equal(commitOwnerCalled, false, 'commitOwner must not run after session write throws');
+  assert.equal(restoreVaultCalled, true, 'restoreVault must roll back vault when session write throws');
+  assert.equal(vaultState.activeAccountKey, 'global:owner-a');
+  assert.deepEqual(vaultState.tombstones, ['global:owner-b']);
+  assert.equal(sessionRecords.get('auth:session'), 'session-a');
 });

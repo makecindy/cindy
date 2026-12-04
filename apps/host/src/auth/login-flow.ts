@@ -83,7 +83,7 @@ export interface HostLoginAuthClient {
 
 export interface HostLoginFlowDeps {
   readonly buildRegion: AuthRegion;
-  readonly isProfileHeld: () => boolean;
+  readonly isProfileHeld: () => boolean | Promise<boolean>;
   readonly createAuthClient: (realm: AuthRegion) => HostLoginAuthClient;
   readonly getEndpoints: (realm: AuthRegion) => {
     readonly authApiBaseUrl: string;
@@ -451,6 +451,10 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
       await endRefusedSession(client, outcome.accessToken);
       assertFlowCurrent(expectedEpoch);
     }
+    if (await deps.isProfileHeld()) {
+      await endRefusedSession(client, outcome.accessToken);
+      throw new AuthApiError('HOST_PROFILE_IN_USE_BY_DESKTOP', 409, 'Profile is in use by desktop');
+    }
     try {
       assertHostSessionRegion({
         packageRegion: deps.buildRegion,
@@ -572,7 +576,7 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
   }
 
   async function begin(): Promise<DesktopLoginActionResult> {
-    if (deps.isProfileHeld()) {
+    if (await deps.isProfileHeld()) {
       return { success: false, code: 'HOST_PROFILE_IN_USE_BY_DESKTOP', state: null };
     }
     if (commitSealedEpoch !== null) {
@@ -600,11 +604,11 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
 
   async function getState(): Promise<DesktopLoginActionResult> {
     expireIfIdle();
+    if (await deps.isProfileHeld()) {
+      return { success: false, code: 'HOST_PROFILE_IN_USE_BY_DESKTOP', state: null };
+    }
     if (loginFlowState) {
       return { success: true, state: sanitizeLoginState(loginFlowState)! };
-    }
-    if (deps.isProfileHeld()) {
-      return { success: false, code: 'HOST_PROFILE_IN_USE_BY_DESKTOP', state: null };
     }
     const expectedEpoch = flowEpoch;
     try {
@@ -638,7 +642,7 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
   }
 
   async function dispatchAction(rawAction: unknown): Promise<DesktopLoginActionResult> {
-    if (deps.isProfileHeld()) {
+    if (await deps.isProfileHeld()) {
       return { success: false, code: 'HOST_PROFILE_IN_USE_BY_DESKTOP', state: null };
     }
     expireIfIdle();
