@@ -115,15 +115,28 @@ export function createInlineImagePreprocessor(
       pending.set(key, work);
       void work.finally(() => pending.delete(key));
     }
-    // Abort returns promptly, but encoding retains its semaphore until finished.
+    // A preview timeout covers both queued and running work. Keep the shared
+    // job and its slot until encoding finishes so a slow encoder cannot increase concurrency.
     return new Promise(resolve => {
-      const abort = () => { input.signal.removeEventListener('abort', abort); resolve({ result: null, cacheable: false }); };
-      input.signal.addEventListener('abort', abort, { once: true });
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const cleanup = () => {
+        clearTimeout(timer);
+        input.signal.removeEventListener('abort', fallback);
+      };
+      const fallback = () => {
+        cleanup();
+        resolve({ result: null, cacheable: false });
+      };
+      input.signal.addEventListener('abort', fallback, { once: true });
+      if (needsPreview) {
+        timer = setTimeout(fallback, 5_000);
+        timer.unref?.();
+      }
       void work!.then(result => {
-        input.signal.removeEventListener('abort', abort);
+        cleanup();
         const usable = !input.signal.aborted && enabled();
         resolve({ result: usable ? result : null, cacheable: usable && cache.has(key), cacheKey: key });
-      }, () => abort());
+      }, fallback);
     });
   };
 
