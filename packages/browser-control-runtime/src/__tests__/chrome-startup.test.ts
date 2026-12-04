@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -831,6 +831,78 @@ describe('Linux /proc/<pid>/cmdline exact managed Chrome matching', () => {
       vi.mocked(fs.readFileSync).mockReset();
       vi.mocked(fs.writeFileSync).mockReset();
       vi.mocked(fs.readdirSync).mockReset();
+    }
+  });
+
+  it('requires independent launch-time owner proof on Darwin flat ps command lines', () => {
+    const expectedDir = '/Users/test/Library/Application Support/Cindy/browser/Cindy/user-data';
+    const ownerFilePath = path.join(expectedDir, MANAGED_CHROME_OWNER_FILE);
+    const candidatePid = 7777;
+    const liveStartTime = 'Fri Dec  4 12:00:00 2026';
+
+    vi.stubGlobal('process', {
+      ...process,
+      platform: 'darwin',
+      kill: vi.fn((pid: number, signal?: string | number) => pid === candidatePid && signal === 0),
+    });
+    vi.mocked(execFileSync).mockImplementation(((file: string, args?: readonly string[]) => {
+      if (file === 'ps' && args?.includes('command=')) {
+        // Ambiguous Darwin flat ps string where sibling directory contains " --v2".
+        return `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --remote-debugging-port=18800 --user-data-dir=${expectedDir} --v2 --silent-launch\n`;
+      }
+      if (file === 'ps' && args?.includes('lstart=')) {
+        return `${liveStartTime}\n`;
+      }
+      throw new Error(`unexpected execFileSync ${file}`);
+    }) as typeof execFileSync);
+
+    try {
+      // 1. Missing owner record -> fails closed (cannot prove ownership from flat ps string).
+      vi.mocked(fs.readFileSync).mockImplementation(((target: fs.PathOrFileDescriptor) => {
+        throw Object.assign(new Error(`ENOENT ${String(target)}`), { code: 'ENOENT' });
+      }) as typeof fs.readFileSync);
+      expect(
+        pidIsManagedChromeForProfile({ pid: candidatePid, cdpPort: 18800, userDataDir: expectedDir }),
+      ).toBe(false);
+
+      // 2. Stale recycled-PID owner record (different lstart) -> fails closed.
+      vi.mocked(fs.readFileSync).mockImplementation(((target: fs.PathOrFileDescriptor) => {
+        if (String(target) === ownerFilePath) {
+          return JSON.stringify({
+            pid: candidatePid,
+            startTime: 'Thu Dec  3 09:00:00 2026',
+            cdpPort: 18800,
+            userDataDir: expectedDir,
+            hostname: os.hostname(),
+          });
+        }
+        throw Object.assign(new Error(`ENOENT ${String(target)}`), { code: 'ENOENT' });
+      }) as typeof fs.readFileSync);
+      expect(
+        pidIsManagedChromeForProfile({ pid: candidatePid, cdpPort: 18800, userDataDir: expectedDir }),
+      ).toBe(false);
+
+      // 3. Matching launch-time owner record -> verified true.
+      vi.mocked(fs.readFileSync).mockImplementation(((target: fs.PathOrFileDescriptor) => {
+        if (String(target) === ownerFilePath) {
+          return JSON.stringify({
+            pid: candidatePid,
+            startTime: liveStartTime,
+            cdpPort: 18800,
+            userDataDir: expectedDir,
+            hostname: os.hostname(),
+          });
+        }
+        throw Object.assign(new Error(`ENOENT ${String(target)}`), { code: 'ENOENT' });
+      }) as typeof fs.readFileSync);
+      expect(
+        pidIsManagedChromeForProfile({ pid: candidatePid, cdpPort: 18800, userDataDir: expectedDir }),
+      ).toBe(true);
+    } finally {
+      vi.mocked(execFileSync).mockReset().mockImplementation(() => {
+        throw new Error('no registered default browser');
+      });
+      vi.mocked(fs.readFileSync).mockReset();
     }
   });
 });

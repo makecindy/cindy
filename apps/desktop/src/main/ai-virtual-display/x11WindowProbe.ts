@@ -73,6 +73,90 @@ export function encodeXauthorityRecords(
 }
 
 /**
+ * Parse `/proc/net/unix` and return the socket inodes of listening (`SO_ACCEPTCON`,
+ * `SOCK_STREAM`, `SS_UNCONNECTED`) Unix domain sockets bound to `socketPath`.
+ */
+export function parseListeningUnixSocketInodes(procNetUnix: string, socketPath: string): Set<string> {
+  const inodes = new Set<string>();
+  for (const rawLine of procNetUnix.split(/\r?\n/).slice(1)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const match =
+      /^[0-9a-f]+:\s+[0-9a-f]+\s+[0-9a-f]+\s+([0-9a-f]+)\s+([0-9a-f]+)\s+([0-9a-f]+)\s+(\d+)\s+(.+)$/i.exec(
+        line,
+      );
+    if (!match) continue;
+    const flags = Number.parseInt(match[1]!, 16);
+    const type = match[2]!;
+    const state = match[3]!;
+    const inode = match[4]!;
+    const boundPath = match[5]!.trim();
+    if ((flags & 0x10000) !== 0 && type === '0001' && state === '01' && boundPath === socketPath) {
+      inodes.add(inode);
+    }
+  }
+  return inodes;
+}
+
+/**
+ * Verify via Linux kernel `/tmp/.X<N>-lock` + `/proc/net/unix` + `/proc/<pid>/fd/*`
+ * that the listening X11 Unix domain socket at `socketPath` is owned by `pid`.
+ */
+export async function isX11SocketOwnedByPid(params: {
+  pid: number;
+  socketPath: string;
+  lockPath?: string;
+  readFile?: (filePath: string, encoding: 'utf8') => Promise<string>;
+  readdir?: (dirPath: string) => Promise<string[]>;
+  readlink?: (linkPath: string) => Promise<string>;
+}): Promise<boolean> {
+  if (!Number.isSafeInteger(params.pid) || params.pid <= 0) return false;
+  const readFile = params.readFile ?? ((p, enc) => fs.readFile(p, enc));
+  const readdir = params.readdir ?? ((p) => fs.readdir(p));
+  const readlink = params.readlink ?? ((p) => fs.readlink(p));
+
+  if (params.lockPath) {
+    let lockText: string;
+    try {
+      lockText = await readFile(params.lockPath, 'utf8');
+    } catch {
+      return false;
+    }
+    const lockPid = Number.parseInt(lockText.trim(), 10);
+    if (lockPid !== params.pid) return false;
+  }
+
+  let procNetUnix: string;
+  try {
+    procNetUnix = await readFile('/proc/net/unix', 'utf8');
+  } catch {
+    return false;
+  }
+  const targetInodes = parseListeningUnixSocketInodes(procNetUnix, params.socketPath);
+  if (targetInodes.size === 0) return false;
+
+  let fds: string[];
+  try {
+    fds = await readdir(`/proc/${params.pid}/fd`);
+  } catch {
+    return false;
+  }
+  for (const fd of fds) {
+    let target: string;
+    try {
+      target = await readlink(`/proc/${params.pid}/fd/${fd}`);
+    } catch {
+      continue;
+    }
+    const match = /^socket:\[(\d+)\]$/.exec(target);
+    if (match && targetInodes.has(match[1]!)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
  * Parse a standard binary Xauthority file and extract the MIT-MAGIC-COOKIE-1
  * entry matching `displayNumber` (e.g. `"99"` for `:99`).
  */
@@ -238,9 +322,14 @@ export interface X11WindowProbeParams {
   display: string;
   xauthority: string;
   pid: number;
+  /** Optional owning Xvfb server PID: verified against socket/lock ownership before sending the Xauthority cookie. */
+  expectedServerPid?: number;
   x11SocketDir?: string;
+  x11LockDir?: string;
   /** Optional explicit IPC endpoint override (allows cross-platform tests using Windows named pipes). */
   socketPath?: string;
+  /** Optional override for socket-ownership check (defaults to Linux kernel /proc/net/unix + lock verification). */
+  verifySocketOwner?: (params: { pid: number; socketPath: string; lockPath?: string }) => Promise<boolean>;
   timeoutMs?: number;
 }
 
@@ -248,7 +337,8 @@ export interface X11WindowProbeParams {
  * Connects directly to the target X11 Unix socket using the provided XAUTHORITY
  * cookie (never mutating `process.env`) and verifies that at least one currently
  * viewable (`IsViewable`) X11 window on that display carries `_NET_WM_PID === pid`.
- * Fails closed (`false`) on any connection, auth, or protocol error.
+ * When `expectedServerPid` is supplied, verifies socket ownership BEFORE connecting
+ * or transmitting the Xauthority cookie. Fails closed (`false`) on any error.
  */
 export async function hasViewableX11WindowForPid(params: X11WindowProbeParams): Promise<boolean> {
   const match = /^:(\d+)(?:\.\d+)?$/.exec(params.display.trim());
@@ -267,6 +357,18 @@ export async function hasViewableX11WindowForPid(params: X11WindowProbeParams): 
 
   const socketPath =
     params.socketPath ?? path.join(params.x11SocketDir ?? '/tmp/.X11-unix', `X${displayNum}`);
+  if (params.expectedServerPid !== undefined) {
+    const lockPath = params.socketPath
+      ? undefined
+      : path.join(params.x11LockDir ?? '/tmp', `.X${displayNum}-lock`);
+    const verifyOwner = params.verifySocketOwner ?? isX11SocketOwnedByPid;
+    const owned = await verifyOwner({
+      pid: params.expectedServerPid,
+      socketPath,
+      lockPath,
+    }).catch(() => false);
+    if (!owned) return false;
+  }
   const timeoutMs = params.timeoutMs ?? X11_PROBE_TIMEOUT_MS;
 
   let socket: net.Socket | null = null;

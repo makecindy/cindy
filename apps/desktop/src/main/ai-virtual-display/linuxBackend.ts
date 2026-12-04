@@ -19,7 +19,7 @@ import {
   type AiVirtualDisplayRouteWindowOptions,
 } from './types';
 import { HelperRpcClient, type HelperRpcProcess } from './helperRpc';
-import { encodeXauthorityRecords } from './x11WindowProbe';
+import { encodeXauthorityRecords, isX11SocketOwnedByPid } from './x11WindowProbe';
 
 export const LINUX_DEPENDENCY_MISSING_REASON =
   'No Linux virtual display backend found. Install Xvfb (e.g. `sudo apt install xvfb` or `xorg-server-xvfb`) or run inside a Hyprland session with `hyprctl` and `python3`.';
@@ -44,6 +44,11 @@ export interface LinuxAiVirtualDisplayDeps {
   randomHex?: (bytes: number) => string;
   hostname?: () => string;
   helperReplyTimeoutMs?: number;
+  verifyXvfbSocketOwner?: (params: {
+    pid: number;
+    socketPath: string;
+    lockPath: string;
+  }) => Promise<boolean>;
   x11SocketDir?: string;
   x11LockDir?: string;
 }
@@ -133,6 +138,7 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
       randomHex: deps.randomHex ?? ((bytes) => randomBytes(bytes).toString('hex')),
       hostname: deps.hostname ?? (() => os.hostname()),
       helperReplyTimeoutMs: deps.helperReplyTimeoutMs ?? HELPER_REPLY_TIMEOUT_MS,
+      verifyXvfbSocketOwner: deps.verifyXvfbSocketOwner ?? isX11SocketOwnedByPid,
       x11SocketDir: deps.x11SocketDir ?? '/tmp/.X11-unix',
       x11LockDir: deps.x11LockDir ?? '/tmp',
     };
@@ -155,13 +161,21 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
     return this.authFile;
   }
 
-  /** Returns host-local X11 DISPLAY + XAUTHORITY for launching managed apps onto Xvfb. */
+  /** Returns host-local X11 DISPLAY + XAUTHORITY (+ owning Xvfb PID) for launching managed apps onto Xvfb. */
   getLaunchDisplayEnv(): AiVirtualDisplayLaunchEnv | null {
     if (this.activeMode !== 'xvfb') return null;
     const display = this.activeDisplay?.x11Display;
     const xauthority = this.authFile;
     if (!display || !xauthority) return null;
-    return { DISPLAY: display, XAUTHORITY: xauthority };
+    const serverPid =
+      typeof this.child?.pid === 'number' && Number.isSafeInteger(this.child.pid) && this.child.pid > 0
+        ? this.child.pid
+        : undefined;
+    return {
+      DISPLAY: display,
+      XAUTHORITY: xauthority,
+      ...(serverPid !== undefined ? { serverPid } : {}),
+    };
   }
 
   private async detectBackend(): Promise<
@@ -382,6 +396,7 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
     assertAuthorized?.();
     const displayStr = `:${displayNum}`;
     const socketPath = path.join(this.deps.x11SocketDir, `X${displayNum}`);
+    const lockPath = path.join(this.deps.x11LockDir, `.X${displayNum}-lock`);
 
     let authDir: string | null = null;
     let authFile: string | null = null;
@@ -454,6 +469,14 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
     child.on('exit', handleExit);
 
     try {
+      const childPid = child.pid;
+      if (typeof childPid !== 'number' || !Number.isSafeInteger(childPid) || childPid <= 0) {
+        throw new AiVirtualDisplayError(
+          'VIRTUAL_DISPLAY_UNAVAILABLE',
+          `Xvfb failed to start with a valid process ID on ${displayStr}.`,
+        );
+      }
+
       let ready = false;
       for (let i = 0; i < XVFB_READY_ATTEMPTS; i++) {
         assertAuthorized?.();
@@ -463,17 +486,29 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
             `Xvfb failed to start on ${displayStr}.`,
           );
         }
-        if (await this.deps.exists(socketPath)) {
+        // Bind readiness strictly to THIS spawned Xvfb child owning both the X11
+        // lock file and listening Unix socket, so a losing concurrent instance
+        // can never claim another instance's display or transmit its cookie there.
+        if (
+          (await this.deps.exists(socketPath)) &&
+          (await this.deps.verifyXvfbSocketOwner({ pid: childPid, socketPath, lockPath }))
+        ) {
           ready = true;
           break;
         }
         await this.deps.sleep(XVFB_READY_INTERVAL_MS);
       }
       assertAuthorized?.();
-      if (!ready) {
+      if (
+        !ready ||
+        exitedEarly ||
+        this.closing ||
+        this.child !== child ||
+        !(await this.deps.verifyXvfbSocketOwner({ pid: childPid, socketPath, lockPath }))
+      ) {
         throw new AiVirtualDisplayError(
           'VIRTUAL_DISPLAY_UNAVAILABLE',
-          `Timed out waiting for Xvfb socket ${socketPath} to become ready.`,
+          `Timed out waiting for Xvfb process ${childPid} to own ${socketPath}.`,
         );
       }
 

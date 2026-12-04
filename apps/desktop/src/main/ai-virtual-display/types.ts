@@ -50,6 +50,8 @@ export interface AiVirtualDisplayRouteWindowOptions {
 export interface AiVirtualDisplayLaunchEnv {
   DISPLAY: string;
   XAUTHORITY: string;
+  /** Host-local owning Xvfb PID used to verify socket ownership before probing with Xauthority. */
+  serverPid?: number;
 }
 
 /**

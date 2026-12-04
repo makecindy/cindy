@@ -45,6 +45,8 @@ export {
 export {
   encodeXauthorityRecords,
   hasViewableX11WindowForPid,
+  isX11SocketOwnedByPid,
+  parseListeningUnixSocketInodes,
   parseXauthorityCookie,
   type X11WindowProbeParams,
 } from './x11WindowProbe';

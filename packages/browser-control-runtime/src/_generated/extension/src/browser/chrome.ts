@@ -250,15 +250,29 @@ export function parseLinuxProcCmdline(
   };
 }
 
+function readManagedProcessStartTime(pid: number): string | null {
+  if (process.platform === "linux") {
+    return readLinuxProcessStartTime(pid);
+  }
+  if (process.platform === "darwin") {
+    return readPsStartTime(pid);
+  }
+  return null;
+}
+
 function recordManagedChromeOwner(params: {
   userDataDir: string;
   pid: number;
   cdpPort: number;
 }): void {
-  if (process.platform !== "linux" || !Number.isSafeInteger(params.pid) || params.pid <= 0) {
+  if (
+    (process.platform !== "linux" && process.platform !== "darwin") ||
+    !Number.isSafeInteger(params.pid) ||
+    params.pid <= 0
+  ) {
     return;
   }
-  const startTime = readLinuxProcessStartTime(params.pid);
+  const startTime = readManagedProcessStartTime(params.pid);
   if (!startTime) {
     return;
   }
@@ -275,7 +289,7 @@ function recordManagedChromeOwner(params: {
       { mode: 0o600 },
     );
   } catch {
-    // Best-effort; without a matching owner record, collapsed Linux cmdlines fail closed.
+    // Best-effort; without a matching owner record, flat/collapsed cmdlines fail closed.
   }
 }
 
@@ -317,7 +331,6 @@ function readManagedProcessCommandLine(pid: number): {
   argv: string[] | null;
   text: string;
   startTime: string | null;
-  collapsedLinuxCmdline?: boolean;
 } | null {
   if (process.platform === "linux") {
     const argv = readLinuxProcessArgv(pid);
@@ -335,7 +348,6 @@ function readManagedProcessCommandLine(pid: number): {
     return {
       ...parsed,
       startTime,
-      collapsedLinuxCmdline: parsed.argv === null,
     };
   }
   if (process.platform === "darwin") {
@@ -594,7 +606,6 @@ function commandMatchesManagedProfileIdentity(params: {
     argv: string[] | null;
     text: string;
     startTime: string | null;
-    collapsedLinuxCmdline?: boolean;
   };
   pid: number;
   cdpPort: number;
@@ -607,11 +618,13 @@ function commandMatchesManagedProfileIdentity(params: {
   ) {
     return false;
   }
-  // When Linux Chrome collapses /proc/<pid>/cmdline into a single space-joined
-  // string, textual delimiters alone cannot distinguish "<dir> --v2" from "<dir>"
-  // followed by flag "--v2". Require independent launch-time ownership proof
-  // recorded in userDataDir matching (pid, kernel startTime, cdpPort, userDataDir, hostname).
-  if (command.collapsedLinuxCmdline) {
+  // Whenever original argv boundaries are absent — Darwin (`ps` yields a flat
+  // string) or Linux Chrome builds that collapse `/proc/<pid>/cmdline` into a
+  // single string — textual delimiters alone cannot distinguish "<dir> --v2"
+  // from "<dir>" followed by flag "--v2". Require independent launch-time
+  // ownership proof recorded in userDataDir matching (pid, startTime, cdpPort,
+  // userDataDir, hostname).
+  if (command.argv === null) {
     return matchesRecordedManagedChromeOwner({
       userDataDir,
       pid,

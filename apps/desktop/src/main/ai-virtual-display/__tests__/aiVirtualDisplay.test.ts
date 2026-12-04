@@ -18,6 +18,7 @@ import {
   WindowsAiVirtualDisplayBackend,
   encodeXauthorityRecords,
   hasViewableX11WindowForPid,
+  isX11SocketOwnedByPid,
   parseProcEnviron,
   parseXauthorityCookie,
   resolveManagedBrowserPid,
@@ -35,8 +36,12 @@ vi.mock('../../logger', () => ({
  * Deterministic in-memory child process stub for macOS / Linux native helper tests.
  * No real child processes or wall-clock sleeps are used.
  */
-function createFakeHelper(onLine?: (line: string, emitOut: (obj: unknown) => void) => void) {
+function createFakeHelper(
+  onLine?: (line: string, emitOut: (obj: unknown) => void) => void,
+  pid = 43210,
+) {
   const proc = new EventEmitter() as EventEmitter & MacOsHelperProcess & LinuxHelperProcess;
+  proc.pid = pid;
   const stdout = new EventEmitter() as EventEmitter & NodeJS.ReadableStream;
   const stdin = new EventEmitter() as EventEmitter & NodeJS.WritableStream;
   const writes: string[] = [];
@@ -335,8 +340,12 @@ describe('LinuxAiVirtualDisplayBackend', () => {
       spawnProcess: (_file, args) => {
         spawnedArgs = args;
         occupied.add(path.join('/tmp/.X11-unix', 'X100'));
-        return createFakeHelper().proc;
+        return createFakeHelper(undefined, 43210).proc;
       },
+      verifyXvfbSocketOwner: async ({ pid, socketPath, lockPath }) =>
+        pid === 43210 &&
+        socketPath === path.join('/tmp/.X11-unix', 'X100') &&
+        lockPath === path.join('/tmp', '.X100-lock'),
       randomHex: () => cookieHex,
       hostname: () => 'cindy-linux-host',
       now: () => 1_700_000_000_100,
@@ -376,6 +385,7 @@ describe('LinuxAiVirtualDisplayBackend', () => {
     expect(backend.getLaunchDisplayEnv()).toEqual({
       DISPLAY: ':100',
       XAUTHORITY: path.join('/tmp', 'cindy-xvfb-test', 'Xauthority'),
+      serverPid: 43210,
     });
 
     await expect(backend.routeWindow({ pid: 123 })).rejects.toMatchObject({
@@ -533,6 +543,139 @@ describe('LinuxAiVirtualDisplayBackend', () => {
     ).rejects.toMatchObject({ errorCode: 'VIRTUAL_DISPLAY_UNAVAILABLE' });
     expect(spawnProcess).not.toHaveBeenCalled();
     expect(removed).toEqual(['/tmp/cindy-xvfb-fail']);
+  });
+
+  it('prevents a losing concurrent Xvfb startup from claiming another instance socket', async () => {
+    const existingPaths = new Set<string>();
+    const socketOwners = new Map<string, number>();
+    const removedA: string[] = [];
+    const removedB: string[] = [];
+    const x99Socket = path.join('/tmp/.X11-unix', 'X99');
+    const x99Lock = path.join('/tmp', '.X99-lock');
+
+    const winnerProc = createFakeHelper(undefined, 5001).proc;
+    const loserProc = createFakeHelper(undefined, 5002).proc;
+    let loserPolls = 0;
+
+    const winner = new LinuxAiVirtualDisplayBackend({
+      platform: 'linux',
+      env: {},
+      findExecutable: async (name) => (name === 'Xvfb' ? '/usr/bin/Xvfb' : null),
+      exists: async (target) => existingPaths.has(target),
+      mkdtemp: async () => '/tmp/cindy-xvfb-winner',
+      writeFile: async () => undefined,
+      rm: async (target) => {
+        removedA.push(target);
+      },
+      spawnProcess: () => {
+        // Winner binds :99 and takes ownership of /tmp/.X11-unix/X99 + /tmp/.X99-lock.
+        existingPaths.add(x99Socket);
+        existingPaths.add(x99Lock);
+        socketOwners.set(x99Socket, 5001);
+        return winnerProc;
+      },
+      verifyXvfbSocketOwner: async ({ pid, socketPath, lockPath }) =>
+        socketOwners.get(socketPath) === pid && lockPath === x99Lock,
+      randomHex: () => '11111111111111111111111111111111',
+      now: () => 1_700_000_000_100,
+      sleep: async () => undefined,
+      x11SocketDir: '/tmp/.X11-unix',
+      x11LockDir: '/tmp',
+    });
+
+    const loser = new LinuxAiVirtualDisplayBackend({
+      platform: 'linux',
+      env: {},
+      findExecutable: async (name) => (name === 'Xvfb' ? '/usr/bin/Xvfb' : null),
+      // Loser initially observes :99 as free during display allocation, then sees X99 exist
+      // (created by winner) during readiness polling while loserProc has not exited yet.
+      exists: async (target) => existingPaths.has(target),
+      mkdtemp: async () => '/tmp/cindy-xvfb-loser',
+      writeFile: async () => undefined,
+      rm: async (target) => {
+        removedB.push(target);
+      },
+      spawnProcess: () => loserProc,
+      verifyXvfbSocketOwner: async ({ pid, socketPath, lockPath }) => {
+        loserPolls += 1;
+        // Even after several polls with X99 already present on disk, socket belongs to 5001 != 5002.
+        if (loserPolls >= 2) {
+          queueMicrotask(() => loserProc.emit('exit', 1));
+        }
+        return socketOwners.get(socketPath) === pid && lockPath === x99Lock;
+      },
+      randomHex: () => '22222222222222222222222222222222',
+      now: () => 1_700_000_000_101,
+      sleep: async () => undefined,
+      x11SocketDir: '/tmp/.X11-unix',
+      x11LockDir: '/tmp',
+    });
+
+    const [winnerRes, loserRes] = await Promise.allSettled([
+      winner.create({ width: 1920, height: 1080, label: 'Winner' }, vi.fn()),
+      loser.create({ width: 1920, height: 1080, label: 'Loser' }, vi.fn()),
+    ]);
+
+    expect(winnerRes.status).toBe('fulfilled');
+    if (winnerRes.status === 'fulfilled') {
+      expect(winnerRes.value.displayId).toBe('xvfb::99');
+    }
+    expect(winner.getLaunchDisplayEnv()?.serverPid).toBe(5001);
+
+    // Losing instance must fail closed, never publish :99, and clean up only its own auth dir.
+    expect(loserRes.status).toBe('rejected');
+    if (loserRes.status === 'rejected') {
+      expect(loserRes.reason).toMatchObject({ errorCode: 'VIRTUAL_DISPLAY_UNAVAILABLE' });
+    }
+    expect(loser.getActiveDisplay()).toBeNull();
+    expect(loser.getLaunchDisplayEnv()).toBeNull();
+    expect(removedB).toEqual(['/tmp/cindy-xvfb-loser']);
+    expect(removedA).toEqual([]);
+
+    await winner.destroy();
+  });
+
+  it('refuses to connect or transmit Xauthority cookie when expectedServerPid does not own the X11 socket', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-x11-owner-guard-'));
+    const authFile = path.join(tmpDir, 'Xauthority');
+    const lockFile = path.join(tmpDir, '.X99-lock');
+    const cookie = Buffer.from('0123456789abcdef0123456789abcdef', 'hex');
+    await fs.writeFile(authFile, encodeXauthorityRecords('99', cookie, 'test-host'), { mode: 0o600 });
+    await fs.writeFile(lockFile, `${process.pid}\n`, 'utf8');
+
+    const socketPath =
+      process.platform === 'win32'
+        ? `\\\\.\\pipe\\cindy-x11-owner-guard-${process.pid}-${Date.now()}`
+        : path.join(tmpDir, 'X99');
+    const onConnection = vi.fn((sock: net.Socket) => sock.destroy());
+    const server = net.createServer(onConnection);
+    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+
+    try {
+      const probed = await hasViewableX11WindowForPid({
+        display: ':99',
+        xauthority: authFile,
+        pid: 8002,
+        expectedServerPid: 5002,
+        socketPath,
+        verifySocketOwner: async () => false,
+      });
+      expect(probed).toBe(false);
+      // Zero connections -> Xauthority cookie was never transmitted to the foreign socket.
+      expect(onConnection).not.toHaveBeenCalled();
+
+      if (process.platform === 'linux') {
+        expect(
+          await isX11SocketOwnedByPid({ pid: process.pid, socketPath, lockPath: lockFile }),
+        ).toBe(true);
+        expect(
+          await isX11SocketOwnedByPid({ pid: process.pid + 1, socketPath, lockPath: lockFile }),
+        ).toBe(false);
+      }
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -1081,6 +1224,34 @@ describe('AiVirtualDisplayService', () => {
         },
       ),
     ).toBeNull();
+
+    // Port-fallback candidate whose profile ownership cannot be proven (e.g. Darwin flat ps
+    // string without matching launch-time owner proof) must fail closed without calling routeWindow.
+    const fallbackVerifySpy = vi.fn(() => false);
+    await expect(
+      routeManagedBrowserToVirtualDisplay(
+        display,
+        null,
+        { routeWindow: routeWindowSpy },
+        {
+          getManagedBrowserIdentity: () => ({
+            cdpPort: 18800,
+            cdpHttpUrl: 'http://127.0.0.1:18800',
+            managedUserDataDir: '/Users/test/Library/Application Support/Cindy/browser/Cindy/user-data',
+            useRealProfile: false,
+          }),
+          readProfileOwnerPid: () => null,
+          findPortOwners: async () => [9001],
+          verifyManagedChromePid: fallbackVerifySpy,
+        },
+      ),
+    ).rejects.toMatchObject({ errorCode: 'VIRTUAL_DISPLAY_WINDOW_NOT_FOUND' });
+    expect(fallbackVerifySpy).toHaveBeenCalledWith({
+      pid: 9001,
+      cdpPort: 18800,
+      userDataDir: '/Users/test/Library/Application Support/Cindy/browser/Cindy/user-data',
+    });
+    expect(routeWindowSpy).not.toHaveBeenCalled();
 
     await expect(
       routeManagedBrowserToVirtualDisplay(

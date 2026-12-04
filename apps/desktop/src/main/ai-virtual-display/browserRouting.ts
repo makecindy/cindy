@@ -219,6 +219,7 @@ export async function routeManagedBrowserToVirtualDisplay(
       display: display.x11Display,
       xauthority: launchEnv.XAUTHORITY,
       pid,
+      ...(launchEnv.serverPid !== undefined ? { expectedServerPid: launchEnv.serverPid } : {}),
     });
     assertAuthorized?.();
 

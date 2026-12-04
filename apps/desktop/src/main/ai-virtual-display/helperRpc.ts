@@ -1,6 +1,7 @@
 import { AiVirtualDisplayError } from './types';
 
 export interface HelperRpcProcess {
+  pid?: number;
   stdin: NodeJS.WritableStream & {
     end(): void;
     on(event: string, listener: (...args: unknown[]) => void): unknown;
