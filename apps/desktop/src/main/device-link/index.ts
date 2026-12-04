@@ -29,7 +29,7 @@ import { tryPeerInvoke, stopFilePeers, stopFilePeerStreams, setFilePeerStreamTra
 import { desktopDirectRuntime } from './directLink';
 import { assertBackgroundLinkAccepted, linkOpenCapabilities } from './backgroundLink';
 import { deviceName, initializeDeviceName, localDeviceNameCandidates } from './deviceName';
-import { buildDeviceInfo } from './deviceInfoCore';
+import { buildDeviceInfo, warmDeviceModelLabel } from './deviceInfoCore';
 import {
   createDeviceIdentityConflictMonitor,
   type DeviceIdentityConflict,
@@ -1644,6 +1644,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
   onQuit('notification-dismissals', () => { stopDismissals(); dismissalPublisher.dispose(); });
   onQuit('device-link-traffic', () => flushLinkTraffic(), 'post-async');
   const deviceNameReady = initializeDeviceName();
+  const deviceModelReady = warmDeviceModelLabel();
   let activityEndpointUnsupported = false;
   let lastActivityUpload: { key: string; at: number } | undefined;
   const taskActivityPublisher = createTaskActivityPublisher(async signal => {
@@ -1751,8 +1752,12 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     // 自建中转:每条对端消息签名,收到的对端消息核对签名(中转无法冒充设备);官方中转返回 null,行为不变。
     frameAuth: currentRelayFrameAuth,
     getToken: async () => {
-      // Prepare the name before the first hello without blocking Electron's main thread.
-      await deviceNameReady;
+      // Prepare the name and hardware model before the first hello without blocking Electron's main thread.
+      // Cap model detection wait so slow Windows WMI/PowerShell probes never delay initial connection.
+      await Promise.all([
+        deviceNameReady,
+        Promise.race([deviceModelReady, new Promise<void>((resolve) => setTimeout(resolve, 500))]),
+      ]);
       const relay = activeSelfHostedRelay();
       // 只走 V2 的网络没有旧版凭证:不建旧版连接(主连接由 V2 承载)。
       if (relay) return authManager.getAuthState().isAuthenticated && relay.credential ? relay.credential : null;
@@ -1768,7 +1773,16 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     frameAuth: () => primaryUsesEncryptedTransport ? null : currentRelayFrameAuth(),
     verifyTransportAttestation: (peer, requestId, proof) => primaryUsesEncryptedTransport
       || verifyAgentNetTransportAttestation(peer, requestId, proof),
-    getToken: async () => isAgentNetActive() || agentNetRequiresEncryption() ? 'agent-net-local-node' : legacyConnectionOptions.getToken(),
+    getToken: async () => {
+      if (isAgentNetActive() || agentNetRequiresEncryption()) {
+        await Promise.all([
+          deviceNameReady,
+          Promise.race([deviceModelReady, new Promise<void>((resolve) => setTimeout(resolve, 500))]),
+        ]);
+        return 'agent-net-local-node';
+      }
+      return legacyConnectionOptions.getToken();
+    },
     createWebSocket: async (url, headers) => {
       const attempt = ++primaryTransportAttempt;
       primaryUsesEncryptedTransport = false;
@@ -1792,7 +1806,10 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       getHello: () => hello(currentBusy()),
       getWsUrl: officialWsUrl,
       getToken: async () => {
-        await deviceNameReady;
+        await Promise.all([
+          deviceNameReady,
+          Promise.race([deviceModelReady, new Promise<void>((resolve) => setTimeout(resolve, 500))]),
+        ]);
         return accountToken();
       },
     },

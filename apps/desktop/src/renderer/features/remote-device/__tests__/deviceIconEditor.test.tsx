@@ -1,0 +1,230 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CINDY_MARK_EARRING_COLOR } from '@cindy/model-providers/branding';
+import { __testing as ownerTesting, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { DeviceIcon, renderDevicePresetGlyph } from '../DeviceIcon';
+import { DeviceIconEditorDialog } from '../DeviceIconEditorDialog';
+import { resolveAutoDevicePreset } from '../deviceIconResolver';
+import {
+  DEVICE_PRESET_ICON_IDS,
+  __resetDeviceIconStoreForTests,
+  forgetDeviceCustomIcon,
+  getDeviceCustomIcon,
+  isDeviceCustomImage,
+  recordKnownCloudDeviceIds,
+  setDeviceCustomIcon,
+} from '../deviceIconStore';
+
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
+
+vi.mock('@/components/ui/tooltip', () => ({
+  Tip: ({ children }: { children: React.ReactNode }) => children,
+}));
+
+describe('DeviceIcon & DeviceIconEditorDialog', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    ownerTesting.reset();
+    __resetDeviceIconStoreForTests();
+  });
+
+  afterEach(() => {
+    cleanup();
+    localStorage.clear();
+    ownerTesting.reset();
+    __resetDeviceIconStoreForTests();
+  });
+
+  it('默认按 OS 平台渲染，官方云主机默认渲染 Cindy 图标，且按账号隔离持久化', () => {
+    setDataOwnerGeneration('account-a', 1);
+    const cloudView = render(
+      <DeviceIcon deviceId="cloud-device-0123456789abcdef01234567" platform="linux" size={18} />,
+    );
+    expect(cloudView.container.innerHTML).toContain(CINDY_MARK_EARRING_COLOR);
+    cloudView.unmount();
+
+    // 通过已知云主机列表标记的云主机同样走 Cindy 图标
+    recordKnownCloudDeviceIds(['managed-cloud-1']);
+    const managedView = render(
+      <DeviceIcon deviceId="managed-cloud-1" platform="linux" size={18} />,
+    );
+    expect(managedView.container.innerHTML).toContain(CINDY_MARK_EARRING_COLOR);
+    managedView.unmount();
+
+    // 自定义图标按账号隔离，切换账号不串号
+    setDeviceCustomIcon('mac-1', 'laptop');
+    expect(getDeviceCustomIcon('mac-1')).toBe('laptop');
+    setDataOwnerGeneration('account-b', 2);
+    expect(getDeviceCustomIcon('mac-1')).toBeNull();
+    setDataOwnerGeneration('account-a', 3);
+    expect(getDeviceCustomIcon('mac-1')).toBe('laptop');
+
+    forgetDeviceCustomIcon('mac-1');
+    expect(getDeviceCustomIcon('mac-1')).toBeNull();
+  });
+
+  it('校验非法自定义图片格式，拒绝非 48x48 PNG data URL', () => {
+    expect(isDeviceCustomImage('https://example.com/icon.png')).toBe(false);
+    expect(isDeviceCustomImage('data:image/svg+xml;base64,PHN2Zy8+')).toBe(false);
+    setDeviceCustomIcon('mac-1', 'https://evil.example/x.png' as never);
+    expect(getDeviceCustomIcon('mac-1')).toBeNull();
+  });
+
+  it('弹窗可选择预设图标并保存，也能一键恢复默认', () => {
+    const onClose = vi.fn();
+    render(
+      <DeviceIconEditorDialog
+        target={{
+          deviceId: 'mac-studio',
+          name: 'Dash的Mac Studio',
+          platform: 'darwin',
+          isCloudHost: false,
+        }}
+        onClose={onClose}
+      />,
+    );
+
+    const saveBtn = screen.getByRole('button', { name: 'remoteDevice.iconEditor.save' });
+    expect((saveBtn as HTMLButtonElement).disabled).toBe(true);
+
+    // 选择预设「rocket」后保存按钮可用，保存即落盘
+    fireEvent.click(screen.getByRole('radio', { name: 'remoteDevice.iconEditor.presets.rocket' }));
+    expect((saveBtn as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(saveBtn);
+    expect(getDeviceCustomIcon('mac-studio')).toBe('rocket');
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // 再次打开并恢复默认
+    cleanup();
+    onClose.mockClear();
+    render(
+      <DeviceIconEditorDialog
+        target={{
+          deviceId: 'mac-studio',
+          name: 'Dash的Mac Studio',
+          platform: 'darwin',
+          isCloudHost: false,
+        }}
+        onClose={onClose}
+      />,
+    );
+    fireEvent.click(screen.getByRole('radio', { name: 'remoteDevice.iconEditor.default' }));
+    fireEvent.click(screen.getByRole('button', { name: 'remoteDevice.iconEditor.save' }));
+    expect(getDeviceCustomIcon('mac-studio')).toBeNull();
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('每个预设都有自己的图标，不会落到兜底的显示器图标', () => {
+    const markupOf = (id: string) =>
+      renderToStaticMarkup(<>{renderDevicePresetGlyph(id as never, 16)}</>);
+    const fallback = markupOf('__not-a-preset__');
+    const markup = DEVICE_PRESET_ICON_IDS.map(markupOf);
+
+    expect(markup).not.toContain(fallback);
+    expect(new Set(markup).size).toBe(DEVICE_PRESET_ICON_IDS.length);
+  });
+
+  it('按 Mac 形态、Windows 形态与 Linux 发行版/特色硬件自动识别默认图标，且硬件型号优先于设备名', () => {
+    // 官方云主机最高优先
+    expect(
+      resolveAutoDevicePreset({
+        platform: 'linux',
+        isCloudHost: true,
+        modelLabel: 'Ubuntu 24.04 · Docker',
+      }),
+    ).toBe('cindy');
+
+    // macOS 形态识别 + modelLabel 优先于误导性设备名
+    expect(
+      resolveAutoDevicePreset({
+        platform: 'darwin',
+        modelLabel: 'Mac Studio (M5 Ultra)',
+        name: 'My MacBook Backup',
+      }),
+    ).toBe('mac-studio');
+    expect(resolveAutoDevicePreset({ platform: 'darwin', modelLabel: 'Mac mini (M4)' })).toBe(
+      'mac-mini',
+    );
+    expect(
+      resolveAutoDevicePreset({ platform: 'darwin', modelLabel: 'MacBook Air (15-inch, M3)' }),
+    ).toBe('macbook');
+    expect(resolveAutoDevicePreset({ platform: 'darwin', modelLabel: 'iMac (24-inch)' })).toBe(
+      'imac',
+    );
+    expect(resolveAutoDevicePreset({ platform: 'darwin', modelLabel: 'Mac Pro (2023)' })).toBe(
+      'mac-pro',
+    );
+    // 旧版未上报 modelLabel 时按设备名轻度兜底
+    expect(resolveAutoDevicePreset({ platform: 'darwin', name: 'Macbook 14' })).toBe('macbook');
+    expect(resolveAutoDevicePreset({ platform: 'darwin', name: 'Office Mac' })).toBeNull();
+
+    // iPad 识别
+    expect(resolveAutoDevicePreset({ platform: 'ios', isMobile: true, name: "Dash's iPad" })).toBe(
+      'tablet',
+    );
+
+    // Windows 形态与特色机型
+    expect(resolveAutoDevicePreset({ platform: 'win32', modelLabel: 'ASUS ROG Ally X' })).toBe(
+      'handheld',
+    );
+    expect(
+      resolveAutoDevicePreset({ platform: 'win32', modelLabel: 'Microsoft Surface Pro 9' }),
+    ).toBe('tablet');
+    expect(
+      resolveAutoDevicePreset({ platform: 'win32', modelLabel: 'Beelink SER8 · Mini PC' }),
+    ).toBe('mini-pc');
+    expect(
+      resolveAutoDevicePreset({ platform: 'win32', modelLabel: 'LENOVO ThinkPad X1 Carbon' }),
+    ).toBe('laptop');
+    expect(resolveAutoDevicePreset({ platform: 'win32', modelLabel: 'Windows Desktop' })).toBe(
+      'pc-case',
+    );
+    expect(
+      resolveAutoDevicePreset({ platform: 'win32', modelLabel: 'VMware Virtual Platform' }),
+    ).toBe('cloud');
+
+    // Linux 特色硬件优先于发行版，再按发行版，再按形态
+    expect(
+      resolveAutoDevicePreset({
+        platform: 'linux',
+        modelLabel: 'Raspberry Pi 5 Model B · Debian 12',
+      }),
+    ).toBe('raspberry-pi');
+    expect(resolveAutoDevicePreset({ platform: 'linux', modelLabel: 'Steam Deck · SteamOS' })).toBe(
+      'handheld',
+    );
+    expect(resolveAutoDevicePreset({ platform: 'linux', modelLabel: 'Synology NAS' })).toBe('nas');
+    expect(
+      resolveAutoDevicePreset({ platform: 'linux', modelLabel: 'Ubuntu 24.04 · Docker' }),
+    ).toBe('docker');
+    expect(resolveAutoDevicePreset({ platform: 'linux', modelLabel: 'Ubuntu 24.04 · WSL' })).toBe(
+      'terminal',
+    );
+    expect(
+      resolveAutoDevicePreset({
+        platform: 'linux',
+        modelLabel: 'Ubuntu 24.04 LTS · Tencent Cloud',
+      }),
+    ).toBe('ubuntu');
+    expect(resolveAutoDevicePreset({ platform: 'linux', modelLabel: 'Debian GNU/Linux 12' })).toBe(
+      'debian',
+    );
+    expect(resolveAutoDevicePreset({ platform: 'linux', modelLabel: 'Arch Linux · Omarchy' })).toBe(
+      'arch',
+    );
+    expect(resolveAutoDevicePreset({ platform: 'linux', modelLabel: 'Fedora Linux 41' })).toBe(
+      'fedora',
+    );
+    expect(resolveAutoDevicePreset({ platform: 'linux', modelLabel: 'NixOS 24.11' })).toBe('nixos');
+    expect(resolveAutoDevicePreset({ platform: 'linux', modelLabel: 'Alpine Linux 3.20' })).toBe(
+      'alpine',
+    );
+    expect(
+      resolveAutoDevicePreset({ platform: 'linux', app: 'cindy-host', name: 'worker-01' }),
+    ).toBe('server');
+  });
+});
