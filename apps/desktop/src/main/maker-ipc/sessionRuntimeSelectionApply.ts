@@ -82,6 +82,7 @@ export type InternalRuntimeSelectionOptions = {
   /** 系统配置对齐(IM 渠道默认跟随 / 伙伴模型对齐)登记: 落地时不打「脱离跟随」标记。 */
   configStaged?: boolean;
   assertSelectionCurrent?: () => void;
+  assertScheduledModelCurrent?: () => void;
   beforeMutation?: () => Promise<void>;
   /** Internal calls from the send / switch transaction already own the route lock. */
   sessionLockHeld?: boolean;

@@ -1663,6 +1663,27 @@ describe('MakerScheduleRunner model selection', () => {
       expect(h.send).toHaveBeenCalledTimes(calls);
     });
 
+    // Unit, #15631: a normal bound fire owns the remote model call through its single send.
+    // A local-only scheduler fixture could not detect a dropped ownership guard.
+    it('passes the current fire guard to the remote model switch before sending once', async () => {
+      const h = createSessionHarness();
+      Object.assign(h.session, { agentDeviceId: 'executor' });
+      const harness = createRunnerHarness(h, HEARTBEAT_META, { sessionAlive: true, resolveModelSelection: async route => route });
+      const ctx = createFireContext();
+      const canDispatch = vi.fn(() => true);
+      const task = baseSchedule({ model: 'claude-opus-4-8', targetSessionId: h.session.id });
+      const fire = harness.runner.fire(task, { ...ctx, canDispatch });
+      await vi.waitFor(() => expect(h.send).toHaveBeenCalledOnce());
+      const options = h.setModel.mock.calls[0]?.[1] as { assertScheduledModelCurrent(): void };
+      expect(options.assertScheduledModelCurrent).not.toThrow();
+      canDispatch.mockReturnValueOnce(false);
+      expect(options.assertScheduledModelCurrent).toThrow('no longer current');
+      h.emit({ type: 'done', data: {} });
+      await fire;
+      expect(h.setModel).toHaveBeenCalledOnce();
+      expect(h.send).toHaveBeenCalledOnce();
+    });
+
     it('schedule.model 显式设置时优先于绑定 session 的 meta.model，并同步给运行时 + 落库', async () => {
       const h = createSessionHarness();
       const harness = createRunnerHarness(h, HEARTBEAT_META);
@@ -3159,7 +3180,7 @@ describe('Bot project schedule model inheritance', () => {
     await fireToCompletion(harness, h, review({ persistentSession: true, targetSessionId: 'scheduler-session' }));
     expect(acquire).toHaveBeenCalledWith('scheduler-session', expect.any(AbortSignal), expect.objectContaining({
       agentKind: 'codex', model: 'new-model', providerId: 'openai', agentDeviceId: 'remote', effort: 'high',
-    }));
+    }), undefined, expect.any(Function));
   });
 
   // An ordinary project may use the same ID. Missing project files must keep its old defaults.

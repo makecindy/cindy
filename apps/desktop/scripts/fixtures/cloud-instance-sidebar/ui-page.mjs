@@ -4,7 +4,7 @@ export default {
   entry: './fixture.tsx',
   cases: {
     'scope-menu': {
-      about: 'The task scope menu offers remote connection settings, with sidebar settings on its own button',
+      about: 'The task scope menu offers device management modal entry, with sidebar settings on its own button',
     },
     default: {
       about: 'Project area lists no separate cloud instance entries; an online instance header is any device header, with no cloud settings shortcut',
@@ -35,7 +35,7 @@ export default {
       await page.keyboard.press('Escape');
       await scope.click();
       const menu = page.getByRole('menu');
-      await menu.getByRole('menuitem', { name: await ui.t('ccAgent.sidebar.machineSwitcher.remoteSettings') }).waitFor();
+      await menu.getByRole('menuitem', { name: await ui.t('ccAgent.sidebar.machineSwitcher.manageDevices') }).waitFor();
       assert.equal(await menu.getByRole('menuitem', { name: await ui.t('ccAgent.sidebar.organizeSidebar') }).count(), 0);
       return;
     }
