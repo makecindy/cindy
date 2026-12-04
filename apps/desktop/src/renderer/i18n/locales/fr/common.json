@@ -19891,7 +19891,8 @@
         "compactResumeFirst": "Envoyez un message pour reprendre cette session avant de compacter son contexte.",
         "compactNothing": "Rien à compacter pour l'instant",
         "sessionBranches": "Branches de la session",
-        "copySessionLink": "Copier le lien de la session"
+        "copySessionLink": "Copier le lien de la session",
+        "mutedByProject": "Du projet"
       },
       "sessionBranches": {
         "title": "Branches de la session",
@@ -26379,7 +26380,13 @@
     "sourceShort_local": "Dossier local",
     "sourceHint_local": "Saisissez un nom pour créer un dossier ou choisissez un dossier existant.",
     "chooseExistingFolder": "Choisir un dossier existant",
-    "changeMainDirectory": "Modifier"
+    "changeMainDirectory": "Modifier",
+    "muteNotifications": "Couper les notifications",
+    "muteNotificationsHint": "Les tâches de ce projet restent silencieuses par défaut : les fins normales n’envoient aucune notification, n’affichent pas de point non lu et n’entrent pas dans À traiter. Les erreurs et demandes de confirmation continuent d’alerter normalement.",
+    "mutedToast": "Notifications coupées pour ce projet",
+    "unmutedToast": "Notifications autorisées pour ce projet",
+    "muteFailed": "Impossible de mettre à jour les notifications du projet. Veuillez réessayer.",
+    "alreadyMutedByProject": "Ce projet est déjà en mode silencieux. Désactivez-le dans les paramètres du projet."
   },
   "taskManagement": {
     "scope": "Uniquement pour ce compte sur cet ordinateur.",

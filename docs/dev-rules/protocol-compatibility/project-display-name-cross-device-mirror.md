@@ -1,5 +1,11 @@
 # 项目显示名的跨设备镜像
 
+## 项目消息免打扰（settingsVersion 9）
+
+v9 快照增加可选 `mutedProjects?: readonly string[]`（仅含主机 `local:` / `remote:` 身份，按平台与 worktree 归一去重，空时省略），`sidebar-settings:set-project-info` 同步支持独立字段 `field: 'notificationsMuted'`（布尔值）以及 `field: 'profile'` 内的可选 `notificationsMuted?: boolean`（省略保留原值，其他字段失败时原子回滚）。持久化存于账号隔离的 `project-notification-mutes.json`，变更沿既有 `local-db:project-aliases:changed` 广播，不新增 IPC 通道、relay 帧或数据库迁移。开启免打扰的项目按方案 B 默认静默普通完成轮次（不发个人通知/提示音/灵动岛/手机推送，不亮未读绿点，也不进入收件箱「待处理」），出错（红点）与等待用户确认（蓝点）始终照常提醒并进入「待处理」。旧控制端忽略 `mutedProjects`，新控制端连接 `settingsVersion < 9` 的旧主机时隐藏项目免打扰入口。
+
+回归见 `projectAliasSync.test.ts`、`liveTaskPriority.test.ts`、`projectNotificationMuteStore.test.ts`、`projectInfoCore.test.ts`、`projectAliasesBroadcast.test.ts`、`turnNotificationState.test.ts`、`notifier.test.ts`、`ProjectSettingsDialog.test.tsx`、`TaskInbox.test.tsx` 与 `homeSections.test.ts`。
+
 ## 创建前检查同名文件夹（settingsVersion 8）
 
 v8 控制端在提交自动创建的本地文件夹前，通过现有 `sidebar-settings:get-project-aliases` 读取一次，带可选 `{ previewName }`。主机自行取得创建根目录并净化名称，只检查对应名称和连续编号项的元数据，返回 `folderAvailability` 的 `requestedPath`、`existingKind` 和 `availablePath`。该结果不产生目录授权。旧端不带参数，旧主机沿用 v7 自动编号；无新增 relay 消息或服务端调用。实际创建仍原子分配并以回执为准。

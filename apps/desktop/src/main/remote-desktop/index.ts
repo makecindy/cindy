@@ -324,12 +324,21 @@ const privacyScreen = new PrivacyScreen(
     privacyCoverToggleEpoch += 1;
     applyExcludedWindows();
   },
+  // Someone here chose 「断开连接」: the only remote-session end that really locks.
   () => {
     return remoteDesktop
       .stopPrivacyByUser()
       .catch((error) => console.error('[remote-desktop] privacy exit lock failed', error));
   },
   pauseInputForPrivacy,
+  undefined,
+  {
+    // The masks or their input guard could not be restored: end like a lost connection.
+    failed: () =>
+      remoteDesktop
+        .privacyFailed()
+        .catch((error) => console.error('[remote-desktop] privacy failure protection failed', error)),
+  },
 );
 let linuxAwayAwake: number | null = null;
 const setLinuxAwayAwake = (awake: boolean) => {
@@ -344,7 +353,10 @@ const linuxPrivacy = new LinuxPrivacyScreen(
   () => remoteDesktop.stopPrivacyByUser(),
   pauseInputForPrivacy,
   undefined,
-  setLinuxAwayAwake,
+  // A cover left by a remote exit keeps the display awake only while 「用隐私屏代替锁屏」
+  // is on; otherwise the system's own sleep and lock apply behind it.
+  (awake) => setLinuxAwayAwake(awake && privacyScreenEnabled()),
+  () => remoteDesktop.privacyFailed(),
 );
 export function isLinuxAwayCoverUp(): boolean {
   return linuxPrivacy.inputShielded;
@@ -1696,8 +1708,10 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
             keepWhileWorking: privacyScreenEnabled() && displayNeededForWork(),
           }),
         exitCoverUp: () => isAwayCoverUp() || linuxPrivacy.inputShielded,
+        // Every protected end covers wherever a privacy screen exists, whatever this
+        // computer's own setting; that setting only decides whether the display stays awake.
         exitProtection: (): 'privacy-screen' | 'lock' | undefined =>
-          !privacyScreenAvailable() ? undefined : privacyScreenEnabled() ? 'privacy-screen' : 'lock',
+          privacyScreenAvailable() ? 'privacy-screen' : undefined,
       }
     : {}),
   ...(supportsRemoteExitPrivacy() || nativeWayland()
@@ -1706,8 +1720,8 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
           await input.release();
           if (!isCurrent() || signal.aborted) throw new Error('DESKTOP_LEASE_EXPIRED');
           try {
-            // 「用隐私屏代替锁屏」 off on this computer: a protected exit is a real lock.
-            if (!privacyScreenEnabled()) return await lockDesktopScreen(isCurrent, signal);
+            // A remote session ending is not someone here leaving the privacy screen: cover,
+            // even with 「用隐私屏代替锁屏」 off (the system's own sleep and lock then apply).
             if (process.platform === 'linux') await linuxPrivacy.coverOnExit(isCurrent);
             else await coverRemoteDesktopExit();
             return 'covered';
@@ -1815,10 +1829,15 @@ export function registerRemoteDesktopIpc(
   screen.on('display-added', () => {
     clearX11CaptureDisplayCache();
     linuxLayoutChanged();
-    // A new screen invalidates mask coverage, not the selected capture geometry.
-    // Include masks still being prepared, before the controller reports enabled.
+    // A new screen invalidates mask coverage, not the selected capture geometry: cover it
+    // too (masks still being prepared finish first). Only a screen that cannot be covered
+    // ends the lease, protected like any other end.
     if (privacyScreen.active && !remoteDesktop.changingDisplay)
-      remoteDesktop.stop(undefined, undefined, 'display-changed');
+      void privacyScreen.extend().catch((error) => {
+        console.warn('[remote-desktop] privacy masks could not cover a new display', error);
+        if (privacyScreen.active && !remoteDesktop.changingDisplay)
+          remoteDesktop.stop(undefined, undefined, 'display-changed');
+      });
   });
   screen.on('display-metrics-changed', (_event, display, metrics) => {
     if (

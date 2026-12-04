@@ -19680,7 +19680,8 @@
         "compactResumeFirst": "Sende zuerst eine Nachricht, um diese Aufgabe fortzusetzen, bevor du den Kontext komprimierst.",
         "compactNothing": "Noch nichts zu komprimieren",
         "sessionBranches": "Sitzungszweige",
-        "copySessionLink": "Sitzungslink kopieren"
+        "copySessionLink": "Sitzungslink kopieren",
+        "mutedByProject": "Vom Projekt"
       },
       "sessionBranches": {
         "title": "Sitzungszweige",
@@ -26089,7 +26090,13 @@
     "sourceShort_local": "Lokaler Ordner",
     "sourceHint_local": "Einen Namen zum Erstellen eingeben oder einen vorhandenen Ordner wählen.",
     "chooseExistingFolder": "Vorhandenen Ordner wählen",
-    "changeMainDirectory": "Ändern"
+    "changeMainDirectory": "Ändern",
+    "muteNotifications": "Benachrichtigungen stummschalten",
+    "muteNotificationsHint": "Aufgaben in diesem Projekt bleiben standardmäßig still: normale Abschlüsse senden keine Benachrichtigungen, zeigen keinen ungelesenen Punkt und landen nicht in Ausstehend. Fehler und Rückfragen melden sich wie gewohnt.",
+    "mutedToast": "Benachrichtigungen für dieses Projekt stummgeschaltet",
+    "unmutedToast": "Benachrichtigungen für dieses Projekt erlaubt",
+    "muteFailed": "Projektbenachrichtigungen konnten nicht aktualisiert werden. Bitte erneut versuchen.",
+    "alreadyMutedByProject": "Dieses Projekt ist bereits stummgeschaltet. In den Projekteinstellungen deaktivieren."
   },
   "taskManagement": {
     "scope": "Nur für dieses Konto auf diesem Computer.",
