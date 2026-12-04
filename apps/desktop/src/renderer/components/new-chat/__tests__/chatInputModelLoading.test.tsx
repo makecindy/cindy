@@ -312,33 +312,40 @@ it.each([['@', ''], ['/', ''], ['@', 'suffix'], ['/', 'suffix']] as const)('inse
 // Smallest failure: `@fo|obar, please` + select `foobar` used to send
 // `@foobar, please`, swallowing the comma into the path. Retained in this
 // existing component suite to reuse its mounted editor fixture (unit).
-// Measured standalone file wall time: 8.30s on this checkout.
+// Resource descriptions are metadata, not completion names: `@my| notes for later`
+// must keep that text when selecting a window whose app name is `my notes`.
+// Measured standalone file wall time: 7.02s on this checkout.
 it.each([
   { query: '', tail: 'word rest', name: 'foobar', type: 'agent', expected: ' word rest' },
   { query: 'fo', tail: 'obar rest', name: 'forest', type: 'file', expected: ' obar rest' },
   { query: 'fo', tail: 'obar', name: 'foobar', type: 'file', expected: ' ' },
   { query: 'fo', tail: 'obar, please', name: 'foobar', type: 'file', expected: ', please', expectedTail: ', please', expectedSerialized: '@"foobar", please' },
   { query: 'Al', tail: 'pha Folder/Widget rest', name: 'Widget', relPath: 'Alpha Folder/Widget', type: 'file', expected: ' rest' },
+  { query: 'my', tail: ' notes for later', name: 'my window', relPath: 'cindy://desktop-window/1/2?app=my%20notes', description: 'my notes', type: 'desktop-window', expected: ' notes for later' },
   { query: 'fo', tail: 'word rest', name: 'foobar', type: 'dir', expected: '@foobar/ word rest' },
   { query: '', tail: 'word rest', name: 'extraDirs.addFiles', type: 'action', expected: 'word rest' },
 ] as const)('selects $type $name at @$query|$tail without deleting unrelated draft text', async scenario => {
   const { query, tail, name, type, expected } = scenario;
   const relPath = 'relPath' in scenario ? scenario.relPath : name;
+  const item = { type, name, relPath, ...('description' in scenario ? { description: scenario.description } : {}) };
   vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] });
   h.showPluginChoices = true;
   const mockApi = window.electronAPI;
   window.electronAPI = new Proxy(mockApi, { get: (target, key) => key === 'maker'
     ? new Proxy(target.maker, { get: (maker, method) => method === 'scanAtResources'
-      ? async () => ({ success: true, items: type === 'action' ? [] : [{ type, name, relPath }], truncated: false })
-      : Reflect.get(maker, method) })
+      ? async () => ({ success: true, items: type === 'action' || type === 'desktop-window' ? [] : [item], truncated: false })
+      : method === 'listAtContext' && type === 'desktop-window'
+        ? async () => ({ success: true, browserTabs: [], desktopWindows: [{ windowId: 2, pid: 1, appName: 'my notes', title: name }], unavailable: [] })
+        : Reflect.get(maker, method) })
     : Reflect.get(target, key) });
   render(<ChatInput {...props} deviceLinkDeviceId={null} onSend={vi.fn()} />);
   const editor = h.editor!;
   editor.view.setProps({ handleScrollToSelection: () => true });
   await act(async () => {
-    editor.commands.setContent(`<p>${tail}</p>`);
+    editor.commands.setContent('<p></p>');
     editor.commands.setTextSelection(1);
-    editor.commands.insertContent(`@${query}`);
+    editor.commands.insertContent(`@${query}${tail}`);
+    editor.commands.setTextSelection(2 + query.length);
   });
   const choice = await screen.findByRole('button', { name });
   await act(async () => { fireEvent.click(choice); });

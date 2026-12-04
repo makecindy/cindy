@@ -5613,12 +5613,11 @@ export function ChatInput({
     (selectedItem: AtResourceItem) => {
       if (!editor || !effectiveAt) return;
       const directoryQuery = getAtDirectoryCompletionQuery(selectedItem);
-      const { name, relPath, type, description } = selectedItem;
+      const { name, relPath, type } = selectedItem;
       const range = resolveEffectiveAtRange([
         name, name.replace(/\.md$/, ''), relPath,
         ...(directoryQuery ? [directoryQuery, `${name}/`] : []),
         ...(type === 'agent' ? [relPath.split('/').pop() ?? ''] : []),
-        ...((type === 'browser-tab' || type === 'desktop-window') && description ? [description] : []),
       ]);
       if (!range) return;
       const { from, to } = range;
