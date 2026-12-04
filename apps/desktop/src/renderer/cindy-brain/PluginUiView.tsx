@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { McpAppCard } from '@/components/chat/McpAppCard';
+import { getPluginToolUi } from '@cindy/plugin-protocol';
 import { getApprovedGhostHostUi, type InstalledGhost } from '../../shared/ghost';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity';
 import { pluginUiSelection } from './pluginUiContext';
@@ -15,16 +16,18 @@ function sameContext(left: unknown, right: unknown, depth = 1): boolean {
     sameContext((left as Record<string, unknown>)[key], (right as Record<string, unknown>)[key], depth - 1));
 }
 
-export function PluginUiView({ ghost, viewId, composerPlacement, composerAction, sessionId: requestedSessionId, input, context, onUnavailable, chrome = 'card', sizing = 'content' }: {
+export function PluginUiView({ ghost, viewId, composerPlacement, composerAction, sessionId: requestedSessionId, input, context, onUnavailable, onRevealStateChange, chrome = 'card', sizing = 'content' }: {
   ghost: InstalledGhost; viewId: string; sessionId: string | null; context?: Record<string, unknown> | (() => Record<string, unknown>);
   input?: Record<string, unknown>;
   composerPlacement?: string;
   composerAction?: McpAppResourceSource['composerAction'];
   onUnavailable?(): void;
-  chrome?: 'card' | 'panel'; sizing?: 'content' | 'fill' | 'sidebar-section';
+  onRevealStateChange?(state: 'loading' | 'ready' | 'error'): void;
+  chrome?: 'card' | 'panel'; sizing?: 'content' | 'fill' | 'sidebar-section' | 'popover';
 }) {
   const host = getApprovedGhostHostUi(ghost);
   const view = host?.views?.find(view => view.id === viewId);
+  const resource = view ? getPluginToolUi(ghost.manifest)?.resources.find(item => item.uri === view.resourceUri) : undefined;
   const sessionId = view?.scope === 'task' ? requestedSessionId : null;
   const instanceId = installedGhostStoragePart(ghost);
   const contextRef = useRef(context); contextRef.current = context;
@@ -67,7 +70,8 @@ export function PluginUiView({ ghost, viewId, composerPlacement, composerAction,
   if (!view) return null;
   return <McpAppCard key={`${instanceId}:${viewId}:${ghost.approval.state === 'approved' ? ghost.approval.revision : ''}`}
     source={{ instanceId, viewId, ...(composerAction ? { composerAction } : {}) }} composerPlacement={composerPlacement}
-    contextSource={contextSource} onUnavailable={onUnavailable}
+    contextSource={contextSource} onUnavailable={onUnavailable} onRevealStateChange={onRevealStateChange}
+    initialHeight={resource?.initialHeight}
     sessionId={view.scope === 'task' ? sessionId : null} clientId={`${instanceId}:${viewId}`}
     chrome={chrome} sizing={sizing} title={view.title} plugin={{ name: ghost.manifest.name, source: ghost.installationSource ?? { kind: 'unknown' } }} />;
 }

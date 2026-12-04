@@ -625,6 +625,64 @@ it('reopens the same sidebar section at its measured height in memory', async ()
   }
 });
 
+it('honors declared initialHeight, remembers measured height, and reports reveal state for plugin popovers', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+  vi.stubGlobal('matchMedia', () => ({ matches: false }));
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private callback: (entries: Array<{ isIntersecting: boolean }>) => void) {}
+    observe(element: Element) { state.intersections.set(element, this.callback); }
+    disconnect() {}
+  });
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const onRevealStateChange = vi.fn();
+  const height = () => container.querySelector<HTMLElement>('dialog > div:last-child')?.style.height;
+  const popover = (placement: string, initialHeight?: number) => (
+    <McpAppCard sessionId="task-a" clientId="demo:popover" title="Quota"
+      chrome="panel" sizing="popover" composerPlacement={placement}
+      initialHeight={initialHeight}
+      onRevealStateChange={onRevealStateChange}
+      source={{ instanceId: 'demo', viewId: 'popover' }} />
+  );
+  setDataOwnerGeneration('popover-owner');
+  const persist = vi.spyOn(Storage.prototype, 'setItem');
+  try {
+    await act(async () => root.render(popover('with-initial', 168)));
+    expect(height()).toBe('168px');
+    const dialog = container.querySelector('dialog')!;
+    await act(async () => state.intersections.get(dialog)!([{ isIntersecting: true }]));
+    expect(onRevealStateChange).toHaveBeenCalledWith('loading');
+    const controller = state.controllers.at(-1)!;
+    await act(async () => {
+      controller.message({ method: 'ui/notifications/initialized' });
+      controller.message({ method: 'ui/notifications/size-changed', params: { height: 214 } });
+    });
+    expect(height()).toBe('214px');
+    expect(onRevealStateChange).toHaveBeenLastCalledWith('ready');
+
+    await act(async () => root.render(null));
+    await act(async () => root.render(popover('with-initial', 168)));
+    expect(height()).toBe('214px');
+
+    await act(async () => root.render(popover('no-initial')));
+    expect(height()).toBe('48px');
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    expect(persist).not.toHaveBeenCalled();
+
+    await act(async () => root.render(null));
+    setDataOwnerGeneration('another-popover-owner');
+    await act(async () => root.render(popover('with-initial', 168)));
+    expect(height()).toBe('168px');
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    setDataOwnerGeneration(null);
+  }
+});
 it('restores the measured height before opening a historical card in a fresh renderer at a matching width', async () => {
   vi.useFakeTimers();
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
