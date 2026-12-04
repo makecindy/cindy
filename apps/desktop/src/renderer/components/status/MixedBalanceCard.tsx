@@ -73,11 +73,16 @@ function splitRemainingPercentTemplate(t: TFunction): { before: string; unit: st
 }
 
 /**
- * 指示器上的那一段：有多个可读成员时按来源顺序列出各成员剩余百分比（「剩余 1% · 4% · 78%」），
+ * 指示器上的那一段：有足够横向空间且存在多个可读成员时，按来源顺序列出各成员剩余百分比（「剩余 1% · 4% · 78%」），
  * 超过 4 个成员时展示前 3 个并折成 `+N`；每个百分比各自按余额着色，分隔符与前后文案保持中性。
- * 只有 1 个可读成员或缺少成员明细时退回单个「剩余 N%」。有额度快过期还没用完时跟一个小饼图和「快过期」。
+ * 窄窗/紧凑面板（`options.compact`）或只有 1 个可读成员 / 缺少成员明细时退回单个「剩余 N%」。
+ * 有额度快过期还没用完时跟一个小饼图和「快过期」。
  */
-export function mixedBalanceSegments(balance: RouteBalance, t: TFunction): React.ReactNode[] {
+export function mixedBalanceSegments(
+  balance: RouteBalance,
+  t: TFunction,
+  options?: { compact?: boolean },
+): React.ReactNode[] {
   const left = balance.left ?? 0;
   const members = (balance.usageCard?.windows ?? [])
     .map((row) => {
@@ -89,7 +94,7 @@ export function mixedBalanceSegments(balance: RouteBalance, t: TFunction): React
   const soon = expiringLeft(balance.resetSoon);
 
   let valueNode: React.ReactNode;
-  if (members.length >= 2) {
+  if (!options?.compact && members.length >= 2) {
     const collapsed = members.length > MIXED_INDICATOR_MAX_MEMBERS;
     const shown = collapsed ? members.slice(0, MIXED_INDICATOR_COLLAPSED_MEMBERS) : members;
     const overflow = members.length - shown.length;
@@ -115,7 +120,7 @@ export function mixedBalanceSegments(balance: RouteBalance, t: TFunction): React
       </>
     );
   } else {
-    const singleLeft = members[0]?.remaining ?? left;
+    const singleLeft = members.length === 1 ? members[0].remaining : left;
     const level = remainingQuotaLevel(singleLeft);
     const text = `${singleLeft}${unit}`;
     valueNode = (

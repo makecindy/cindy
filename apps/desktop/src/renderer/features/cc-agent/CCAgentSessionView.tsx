@@ -979,6 +979,9 @@ export function CCAgentSessionView(props: CCAgentSessionViewProps) {
   );
 }
 
+/** 输入区宽度低于此阈值（与 ChatInput TOOLBAR_DENSE_MAX_WIDTH=520 对齐，覆盖 360px 副窗与紧凑分栏）时，底栏混合余额收起为单数。 */
+const SESSION_STATUS_BAR_BREAKPOINTS = [520] as const;
+
 function CCAgentSessionContent({
   messageStreamHeader,
   sessionIdProp,
@@ -1170,10 +1173,13 @@ function CCAgentSessionContent({
     inputWidth,
     inputPad,
     isCompact,
+    inputWidthBand,
     getMessageWidth,
   } = useProportionalWidth(STANDARD_CHAT_MESSAGE_WIDTH, {
     compact: isCompactRail,
+    responsiveBreakpoints: SESSION_STATUS_BAR_BREAKPOINTS,
   });
+  const compactMixedBalance = isCompactRail || inputWidthBand === 0;
   const { sessions: allSessions, refreshSessions, patchLocal: patchLocalSession } = useCCSessions();
   // /ctr 接管态: attached=true 时把 ChatInput 替换为 TakeoverMask, 防止 desktop
   // 用户跟 IM 端 race; permission/ask/plan 三个 prompt 不替换 — 它们是 SDK 反向触
@@ -7883,7 +7889,8 @@ function CCAgentSessionContent({
                         modelId={pluginEngineSwitchIntent?.model ?? session?.model ?? null}
                         modelName={pluginEngineModelName(usageEngine, pluginEngineSwitchIntent?.model ?? session?.model ?? '') ?? null}
                         running={agentStatus.isRunning} hosted={borrowedPluginEngine} sessionId={pluginUsageSessionId ?? undefined}
-                        mixedBalance={mixedBalance} />
+                        mixedBalance={mixedBalance}
+                        compact={compactMixedBalance} />
                     )}
                     {!pluginUsageKey && (!pluginEngineTask || agentSwitchIntent) && (
                       <TodaySpendChip
@@ -7899,6 +7906,7 @@ function CCAgentSessionContent({
                         deviceLinkDeviceId={remoteDeviceId ?? null}
                         usageAccount={usageAccount}
                         mixedBalance={mixedBalance}
+                        compact={compactMixedBalance}
                       />
                     )}
                     </>)}</TaskMixedBalanceScope>
