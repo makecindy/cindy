@@ -106,6 +106,7 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
         ...(deviceLinkModelSelectionOrigin ? { deviceLinkModelSelectionOrigin } : {}),
         ...(internalOptions.runtimeSource ? { runtimeSource: internalOptions.runtimeSource } : {}),
         ...(internalOptions.configStaged === true ? { configStaged: true } : {}),
+        ...(internalOptions.preserveModelGroupBinding ? { preserveModelGroupBinding: true } : {}),
         ...(internalOptions.modelGroupPickedKey ? { modelGroupPickedKey: internalOptions.modelGroupPickedKey } : {}),
         ...(internalOptions.routeChangeAttribution ? { routeChangeAttribution: internalOptions.routeChangeAttribution } : {}),
         sameAgentSelection: true,
@@ -124,7 +125,9 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
           ? { targetAgentDeviceId: runtimeStatus.agentDeviceId, rememberRemoteSelection: true as const }
           : {}),
       };
-      await agentSwitchPending.set(sessionId, remoteChoice);
+      await agentSwitchPending.set(sessionId, remoteChoice, {
+        beforeMutation: internalOptions.beforeMutation, assertSelectionCurrent: assertRuntimeOwnerCurrent,
+      });
       agentSwitchDeps.onPendingSwitchChanged?.(sessionId, projectPendingAgentSwitchIntent(remoteChoice));
       wakeSessionInputAfterCredentialSwitch(sessionId);
       const response = { deferred: true, superseded: false, pendingUntilSend: true };

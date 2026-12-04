@@ -441,4 +441,79 @@ describe('createProcessMonitorSampler', () => {
 
     expect(entryByPid(await sampler.sample(), 501)?.kind).toBe('agent-claude');
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：createProcessMonitorSampler 对已登记的 ACP harness Electron utilityProcess
+  //   聚合完整子进程树(utility + agy + 构建子进程)为 agent-acp 条目(带引擎展示名与任务标题),去重 Chromium
+  //   utility 条目,同时把未登记的共享插件 worker 留在 utility 且拒绝命令行形态不符的假冒登记。
+  // - Bug／规则依据：ACP 进程此前在活动监视器只暴露薄壳 utilityProcess,丢失 agy 及子命令 CPU/内存。
+  // - 现有覆盖缺口：sampler.test 此前仅覆盖 claude / codex / pi 三种内置引擎。
+  // - 最小失败输入：同命令行形态的两个 Electron NodeService utilityProcess(一个已登记 ACP、一个未登记共享 worker)。
+  // - tier：unit(内存快照注入)。
+  it('aggregates registered ACP harness trees as agent-acp, deduplicates Chromium utility, and leaves shared plugin workers untouched', async () => {
+    const nodeServiceCmd =
+      '/applications/cindy.app/contents/frameworks/electron helper --type=utility --utility-sub-type=node.mojom.nodeservice';
+    const { sampler } = makeHarness({
+      metrics: [
+        metric({ pid: 801, type: 'Utility', serviceName: 'cindy-ghost-node:_root__agy:child' }),
+        metric({ pid: 810, type: 'Utility', serviceName: 'cindy-ghost-node:_root__agy' }),
+      ],
+      snapshot: snapshotOf([
+        osRow({ pid: 801, ppid: SELF_PID, cmdLineLower: nodeServiceCmd, cpuPercent: 1, memoryKb: 50 }),
+        osRow({ pid: 802, ppid: 801, cmdLineLower: '/users/me/.local/bin/agy acp', cpuPercent: 5, memoryKb: 250 }),
+        osRow({ pid: 803, ppid: 802, cmdLineLower: 'node tsc --noemit', cpuPercent: 120, memoryKb: 900 }),
+        // 未登记的共享插件 worker(同命令行形态):必须保留在 utility,绝不认成 agent-acp
+        osRow({ pid: 810, ppid: SELF_PID, cmdLineLower: nodeServiceCmd, cpuPercent: 2, memoryKb: 80 }),
+        // 已登记但命令行不是 NodeService utility:必须拒绝
+        osRow({ pid: 820, ppid: SELF_PID, cmdLineLower: '/usr/bin/unrelated-helper', cpuPercent: 1, memoryKb: 10 }),
+      ]),
+      deps: {
+        resolveAgentProcessRegistration: (pid) => {
+          if (pid === 801) {
+            return {
+              kind: 'acp',
+              role: 'task-host',
+              sessionId: 'sess-acp-1',
+              label: 'Antigravity',
+              instanceId: 'acp-gen-1',
+            };
+          }
+          if (pid === 820) {
+            return {
+              kind: 'acp',
+              role: 'task-host',
+              sessionId: null,
+              label: 'Spoofed',
+              instanceId: 'acp-gen-2',
+            };
+          }
+          return null;
+        },
+        resolveSessionLabel: (sessionId) => (sessionId === 'sess-acp-1' ? '修构建卡顿' : null),
+      },
+    });
+
+    const first = await sampler.sample();
+    // 首帧后台触发标题查询,再采一帧拿到缓存标题
+    await Promise.resolve();
+    const second = await sampler.sample();
+
+    expect(first.entries.filter((e) => e.pid === 801)).toHaveLength(1);
+    expect(entryByPid(second, 801)).toMatchObject({
+      kind: 'agent-acp',
+      label: 'Antigravity',
+      sessionLabel: '修构建卡顿',
+      cpuPercent: 126,
+      memoryKb: 1200,
+      processCount: 3,
+      terminable: true,
+      processInstanceId: 'acp-gen-1',
+    });
+    expect(entryByPid(second, 810)).toMatchObject({
+      kind: 'utility',
+      label: 'cindy-ghost-node:_root__agy',
+      terminable: false,
+    });
+    expect(entryByPid(second, 820)).toBeUndefined();
+  });
 });

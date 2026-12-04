@@ -39,7 +39,8 @@ describe('Plugin Market IPC error boundary', () => {
     expect(body).toContain('isPluginMarketPassthroughErrorCode(error.code)');
     expect(body).toContain("throwIpcError(error.code, 'Plugin market operation failed');");
     expect(body).toContain("throwIpcError('INTERNAL', 'Plugin market operation failed');");
-    expect(registerSource.match(/return invokePluginMarket\(/g)?.length).toBe(19);
+    // Keep the review and author statistics handlers behind the same sanitized boundary.
+    expect(registerSource.match(/return invokePluginMarket\(/g)?.length).toBe(24);
 
     // Author statistics must pass the trusted-window check before the read.
     const authorStart = registerSource.indexOf("ipcMain.handle('plugin-market:author-usage'");
@@ -116,6 +117,10 @@ describe('Plugin Market IPC error boundary', () => {
     const syncEnd = registerSource.indexOf('\n}\n\n/**\n * Preserve stable IPC errors', syncStart);
     const syncBody = registerSource.slice(syncStart, syncEnd);
     expect(syncBody).toContain('const snapshot = await snapshotAndSignalRemovalNotice({');
+    expect(syncBody).toContain('void service().refreshCustomGitSourcesForBackground({');
+    expect(syncBody.indexOf('await snapshotAndSignalRemovalNotice({')).toBeLessThan(
+      syncBody.indexOf('void service().refreshCustomGitSourcesForBackground({'),
+    );
     expect(syncBody).toContain('onDefaultReconciliationOutcome: (outcome) => {');
     expect(syncBody).toContain("reconciliationOutcome ?? 'completed'");
     expect(syncBody).toContain('defaultMarketPluginSyncOutcome(');

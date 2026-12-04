@@ -19,7 +19,7 @@ import {
 import { effectiveXdGatewayBaseUrl } from '../model-access/effectiveEndpoint.js';
 import { getActiveCatalog } from './active-catalog.js';
 import { readModelDisableOverrides } from './model-disable-store.js';
-import { claudeBehaviorFlagsForSpawn } from './claude-behavior-flags.js';
+import { claudeBehaviorFlagsForSpawn, claudeToolSearchMode } from './claude-behavior-flags.js';
 import { isAnthropicWireModel } from './claude-gateway-config.js';
 import { hasClaudeNativeLogin } from './claude-native-auth.js';
 import { readUserToolSearchOverride } from './claude-user-tool-search.js';
@@ -313,23 +313,29 @@ export function createAgentRuntimeConfigs(ports: AgentRuntimeConfigPorts) {
       // behaviorFlags 用函数形态:env-builder 在每次 spawn 时传入凭证形态与来源。
       // gateway-key spawn 保持禁归因且不读钥匙串;Tool Search 仅对 XD/Anthropic 开启。
       // 会话中途连/断订阅只影响新 spawn —— 与 cc 子进程凭证冻结语义一致。
-      behaviorFlags: (ctx) => ({
-        ...claudeBehaviorFlagsForSpawn({
+      behaviorFlags: (ctx) => {
+        const provider = getActiveCatalog().providers.find(entry => entry.id === ctx.sessionProviderId);
+        const flags = claudeBehaviorFlagsForSpawn({
           credentialMode: ctx.credentialMode,
           providerId: ctx.sessionProviderId,
-          nativeAuth: getActiveCatalog().providers.find(p => p.id === ctx.sessionProviderId)?.auth.native,
+          nativeAuth: provider?.auth.native,
+          supportsDeferredTools: provider?.routing['claude-code']?.supportsDeferredTools,
           // 独立 Claude 账号已停用,只有本机 Claude Code 登录算「连了订阅」。
-          oauthConnected: () => getActiveCatalog().providers.find(p => p.id === ctx.sessionProviderId)?.auth.native === 'claude'
+          oauthConnected: () => provider?.auth.native === 'claude'
             ? false : hasClaudeNativeLogin(),
-          // 用户显式配置的 ENABLE_TOOL_SEARCH 压过来源默认值(#7524);只对本机 spawn 读。
-          userToolSearch: ctx.spawnMode === 'remote' ? undefined : () => readUserToolSearchOverride(),
-        }),
+        });
         // 工具链限核 env(agent 资源占用治理):只对本机 spawn 注入 —— 值按本机
         // 核数算,远端机器的资源不归本设置管。设置关闭时为空对象,零影响。
-        ...(ctx.spawnMode === 'remote' ? {} : toolchainThreadCapEnv()),
-      }),
+        return ctx.spawnMode === 'remote' ? flags : { ...flags, ...toolchainThreadCapEnv() };
+      },
       // 代输入: sudo / ssh / git password prompts of this task go to the owner.
       taskShellEnv: inputHandoffTaskShellEnv,
+      resolveClaudeToolSearch: async ctx => {
+        const override = ctx.spawnMode === 'remote' ? undefined : await readUserToolSearchOverride();
+        const provider = getActiveCatalog().providers.find(entry => entry.id === ctx.sessionProviderId);
+        return override ?? claudeToolSearchMode(ctx.sessionProviderId, ctx.credentialMode,
+          provider?.auth.native, provider?.routing['claude-code']?.supportsDeferredTools);
+      },
       // 产品身份 + Skill 来源优先级 + Claude 专属段，按顺序拼接后给 maker-core append。
       systemPrompt: composeHostPrompt(claudeSystemPrompt),
       answerDeliveryPrompt: ANSWER_DELIVERY_PROMPT,

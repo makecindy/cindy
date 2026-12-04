@@ -36,8 +36,15 @@ vi.mock('@/components/ui/confirm-dialog-provider', () => ({ useConfirmDialog: ()
 vi.mock('@/hooks/useModelRouteDevices', () => ({ useModelRouteDevices: () => ({}) }));
 // 与真实 hook 一样返回稳定的函数(真实实现经 useCallback)。
 // 别的电脑上的来源：目录里那台电脑的供应商带着账号池(自己的电脑才有)，位置写它的 id。
-const namesOf = (candidate: { model: string; providerId: string; agentDeviceId?: string }) => ({
-  provider: candidate.agentDeviceId ? { subscriptionAccountPool: candidate.providerId } : undefined,
+const namesOf = (candidate: { agentKind?: string; model: string; providerId: string; agentDeviceId?: string }) => ({
+  provider: candidate.agentKind !== 'acp' && candidate.agentDeviceId ? { subscriptionAccountPool: candidate.providerId } : undefined,
+  pluginEngine: candidate.agentKind === 'acp'
+    ? {
+        providerId: candidate.providerId,
+        name: candidate.providerId,
+        ...(candidate.providerId.includes('antigravity') ? { accounts: { methods: [{ id: 'oauth', label: 'Sign in' }] } } : {}),
+      }
+    : undefined,
   modelName: candidate.model, sourceName: candidate.providerId,
   sourceLabel: candidate.providerId, known: true, connected: true,
   ...(candidate.agentDeviceId ? { location: candidate.agentDeviceId } : {}),
@@ -306,6 +313,66 @@ describe('ModelGroupsOverview accounts on another computer of the user', () => {
     expect(mini.getAttribute('aria-label')).not.toContain('modelGroups.why.off');
     expect(onlyThere?.getAttribute('aria-label')).not.toContain('modelGroups.why.off');
     expect(lineTo(mini, onlyThere!)?.getAttribute('stroke-dasharray')).toBeNull();
+  });
+
+  // 2026-12-04 用户要求(model-groups.md §3.5)：自己另一台电脑上声明了账号的插件引擎(如 Antigravity · Cindy's Mac mini)
+  // 也要把读得到的账号画在最右侧、与同指纹登录去重；未声明账号的插件引擎和别人分享来的不发账号池读取。
+  it('reads and draws accounts for own remote plugin engines that declare accounts, deduplicates by accountKey, and skips engines without accounts or shares', async () => {
+    const SHARE = 'share:22222222-2222-4222-8222-222222222222';
+    const AGY = 'acp-plugin:antigravity:agy';
+    const GROK = 'acp-plugin:grok:harness';
+    const agy = (agentDeviceId?: string) => ({ agentKind: 'acp', providerId: AGY, model: 'gemini-4-neon', ...(agentDeviceId ? { agentDeviceId } : {}) }) as const;
+    const grok = (agentDeviceId: string) => ({ agentKind: 'acp', providerId: GROK, model: 'grok-4', agentDeviceId }) as const;
+    const routed = {
+      routes: [{
+        id: 'r-acp',
+        name: 'Plugin',
+        strategy: 'order',
+        candidates: [agy('cindy-mini'), agy('studio'), agy(SHARE), grok('cindy-mini')],
+      }],
+    } as unknown as ModelGroupsConfig;
+    const pluginUsage = (remaining: number) => ({
+      plugin: {
+        windows: [{ label: 'Gemini', remainingPercent: remaining, resetsAt: Date.now() + 3_600_000, models: ['gemini-4-neon'] }],
+      },
+    });
+    const pluginAccount = (id: string, identity: string, accountKey: string, remaining: number) => ({
+      id, identity, accountKey, paused: false, limit: 4, weight: 1, directory: id, status: 'ready', running: 0, usage: pluginUsage(remaining),
+    });
+    const remotePools: Record<string, unknown[]> = {
+      'cindy-mini': [
+        pluginAccount('acc-1', 'shared-agy@huang.co', 'plugin:antigravity:agy:fp-shared', 99),
+        pluginAccount('acc-2', 'mini-only@huang.co', 'plugin:antigravity:agy:fp-mini', 84),
+      ],
+      studio: [
+        pluginAccount('acc-studio', 'shared-agy@huang.co', 'plugin:antigravity:agy:fp-shared', 99),
+      ],
+    };
+    const invoke = vi.fn(async (deviceId: string, _channel: string, args: unknown[]) => {
+      const cmd = args[0] as { providerId?: string };
+      return remotePools[deviceId] && cmd?.providerId === AGY
+        ? { providerId: AGY, configured: true, strategy: 'expiring', accounts: remotePools[deviceId] }
+        : Promise.reject(new Error('not readable'));
+    });
+    Object.assign(window, { electronAPI: {
+      modelGroups: { resolve: vi.fn().mockResolvedValue(null), decisions: vi.fn().mockResolvedValue([]) },
+      deviceLink: { invoke, onRemotePush: () => () => {}, onPresenceChanged: () => () => {} },
+    } });
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+
+    render(<ModelGroupsOverview config={routed} onOpenRoute={vi.fn()} />);
+
+    const accountCells = () => [...document.querySelectorAll('[data-model-group-node^="account:"]')].map((cell) => cell.getAttribute('data-model-group-node'));
+    await waitFor(() => expect(accountCells()).toEqual([
+      `account:cindy-mini\u0000${AGY}\u0000acc-1`,
+      `account:cindy-mini\u0000${AGY}\u0000acc-2`,
+    ]));
+    const miniOnly = [...document.querySelectorAll('[data-model-group-node^="account:"]')]
+      .find((cell) => cell.getAttribute('data-model-group-node') === `account:cindy-mini\u0000${AGY}\u0000acc-2`);
+    expect(miniOnly?.textContent).toMatch(/mini-only@huang\.co.*84%.*cindy-mini/);
+    // 只读了两台同账号电脑上声明了账号的 Antigravity；未声明账号的 Grok 与别人分享来的都不请求。
+    expect(invoke.mock.calls.map(([deviceId, , args]) => [deviceId, (args as [{ providerId: string }])[0].providerId]).sort())
+      .toEqual([['cindy-mini', AGY], ['studio', AGY]]);
   });
 });
 

@@ -3,9 +3,9 @@ import * as React from 'react';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { projectWorkTimeline } from '@cindy/maker-shared/work-activity-projection';
+import { pickLiveWorkPreview, projectWorkTimeline } from '@cindy/maker-shared/work-activity-projection';
 import { formatToolRowText } from '@cindy/maker-shared/message-presentation';
-import { WorkTimelineHeading, WorkTimelineTrack, workStepLayout, workStepStatusKey } from '@/session/WorkTimeline';
+import { WorkStepText, WorkTimelineHeading, WorkTimelineTrack, workStepLayout, workStepStatusKey } from '@/session/WorkTimeline';
 import { ToolActivityRow } from '@/session/ToolActivityRow';
 import { useTranslation } from 'react-i18next';
 import { readFailedImageDelivery, readToolProcessMedia, readToolProcessText } from '@cindy/maker-shared/tool-process-media';
@@ -15,7 +15,7 @@ import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
 import { mobileToolRowWording } from '@/i18n/toolWording';
 import { useFoldableExpandedState, __test_internals } from '@/session/expandedBlockMemory';
 import { summarizeToolRowPresentation, summarizeWorkGroupPresentation } from '@/session/messagePresentation';
-import { mobileWorkActivityKey, projectMobileWorkActivities, projectRecentMobileWorkActivities } from '@/session/workActivityProjection';
+import { mobileWorkActivityKey, projectLiveMobileWorkActivities, projectMobileWorkActivities } from '@/session/workActivityProjection';
 import { buildMessageHierarchyLayout } from '@/session/messageHierarchyLayout';
 import { buildMessageContentLayout } from '@/session/messageContentLayout';
 import { normalizeRemoteMessages } from '@/session/messageNormalize';
@@ -27,8 +27,10 @@ import { executeRenderer, rendererFunction, rendererSource } from './fixtures/me
 // §3.2: actual component bodies, React hooks and shared folding memory protect
 // lazy work-detail reads, retained pending lines and generic tool input fallback.
 // The prior source/geometry scans never exercised these visible transitions.
-function View({ children, testID, onPress, disabled, accessibilityValue }: any) {
-  return React.createElement(onPress ? 'button' : 'div', { 'data-testid': testID, onClick: onPress, disabled, 'aria-valuetext': accessibilityValue?.text }, children);
+function View({ children, testID, onPress, disabled, accessibilityValue, onLayout }: any) {
+  // A laid-out box reports a width, which the live step's beam needs before it starts.
+  const ref = onLayout ? () => onLayout({ nativeEvent: { layout: { width: 120 } } }) : undefined;
+  return React.createElement(onPress ? 'button' : 'div', { 'data-testid': testID, onClick: onPress, disabled, 'aria-valuetext': accessibilityValue?.text, ref }, children);
 }
 const motion = vi.hoisted(() => ({
   reduced: true, listeners: new Set<(reduced: boolean) => void>(),
@@ -58,6 +60,7 @@ vi.mock('@/theme', async () => ({
   ...await import('@/theme/tokens'), useTheme: () => ({ colors: lightColors }),
   useThemedStyles: () => ({}),
 }));
+vi.mock('@/platform/haptics', () => ({ playHaptic: vi.fn() }));
 vi.mock('@/components/AppText', () => ({ Text: (props: any) => View(props) }));
 vi.mock('lucide-react-native', () => ({ Check: () => null, ChevronDown: () => null, ChevronRight: () => null, CircleAlert: () => null, LoaderCircle: () => null }));
 const leaf = () => null;
@@ -80,8 +83,8 @@ const components = executeRenderer<Record<string, React.ComponentType<any>>>(sou
   CompactActivityIndicator: leaf, WorkGroupElapsed: leaf, PluginInvocationHeader: leaf,
   Rail: View, RenderItemView: child, ExpandedWorkThinkingRow: child,
   MessageContentOpenButton: View,
-  projectWorkTimeline, mobileWorkActivityKey, projectMobileWorkActivities, projectRecentMobileWorkActivities,
-  WorkTimelineHeading, WorkTimelineTrack, workStepLayout, workStepStatusKey, formatToolRowText,
+  projectWorkTimeline, pickLiveWorkPreview, mobileWorkActivityKey, projectMobileWorkActivities, projectLiveMobileWorkActivities,
+  WorkStepText, WorkTimelineHeading, WorkTimelineTrack, workStepLayout, workStepStatusKey, formatToolRowText,
   ThinkingInlineText: ({ content }: { content: string }) => content,
   FoldablePanel: ({ children, collapsedBody, controlledExpanded, onControlledToggle, testID, heading }: any) =>
     React.createElement('div', null,
@@ -123,9 +126,10 @@ function decodedReadImageTool() {
 }
 describe('message detail lifecycle', () => {
   // Basis: the live marker follows execution through a fast result; reduced motion still shows its position.
+  // P4-1: only the heading ring and the live step's text beam loop (no title sweep, no dot halo).
   // Gap: a projection-only test cannot see a stale memoized row or a loop surviving a setting change.
   // Minimum: a running line before a completed tail, then the first result arrives. Tier: unit.
-  it('moves the visible live marker, stops its three native cycles, and lands only on witnessed completion', () => {
+  it('moves the visible live marker, stops its two native cycles, and lands only on witnessed completion', () => {
     const tool = (key: string, status: 'done' | 'running') => ({
       kind: 'tool', key, toolName: 'Read', descriptor: { kind: 'file', action: 'read', filePath: key, fileName: key }, status,
     });
@@ -140,7 +144,7 @@ describe('message detail lifecycle', () => {
     const current = () => h.host.querySelector('[data-testid$=".live"]')?.closest('button');
     try {
       expect(current()?.textContent).toContain('slow');
-      expect(motion.start.mock.calls.map(([cfg]) => cfg.duration).sort()).toEqual([1100, 2400, 2600]);
+      expect(motion.start.mock.calls.map(([cfg]) => cfg.duration).sort()).toEqual([1100, 2400]);
       expect(motion.start.mock.calls.every(([cfg]) => cfg.useNativeDriver && cfg.isInteraction === false)).toBe(true);
       h.update(props(true, false));
       expect(current()?.textContent).toContain('fast');
@@ -148,7 +152,7 @@ describe('message detail lifecycle', () => {
 
       motion.stop.mockClear();
       setReducedMotion(true);
-      expect(motion.stop.mock.calls.map(([ms]) => ms).sort()).toEqual([1100, 2400, 2600]);
+      expect(motion.stop.mock.calls.map(([ms]) => ms).sort()).toEqual([1100, 2400]);
       expect(current()?.textContent).toContain('fast');
       h.update(props(false, false));
       expect(current()).toBeUndefined();

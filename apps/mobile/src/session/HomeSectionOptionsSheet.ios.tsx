@@ -9,6 +9,7 @@ import { ComposerSectionSettingsHeader } from './composerSectionHeader';
 import type { HomeSectionOptionsSheetProps } from './HomeSectionOptionsSheet';
 
 const ROW_INSETS = [listRowInsets({ top: 0, bottom: 0, leading: spacing.lg, trailing: spacing.lg })];
+const MULTILINE_ROW_INSETS = [listRowInsets({ top: spacing.sm, bottom: spacing.sm, leading: spacing.lg, trailing: spacing.lg })];
 const LEADING_ICON_WIDTH = 24;
 
 /** Native iOS bottom sheet shared by Home section & category headers. */
@@ -46,7 +47,7 @@ export function HomeSectionOptionsSheet({
             {section.items.map((item) => (
               <ComposerNativeRow
                 key={item.id}
-                modifiers={ROW_INSETS}
+                modifiers={item.subtitle ? MULTILINE_ROW_INSETS : ROW_INSETS}
                 leading={item.sfSymbol ? (
                   <Image
                     systemName={item.sfSymbol as never}
