@@ -3356,11 +3356,21 @@ const accountSwitcher = createHostAccountSwitcher({
     } finally {
       server.resumeOwnerRequests();
       releaseBoundary();
+      // Re-attach Remote Daemon only AFTER releaseBoundary() clears boundary-pending,
+      // matching startup and covering both switch success (B) and Tier 2 rollback (A).
+      if (deviceLink && !remoteDaemonBridge && runtime.state === 'ready') {
+        void maybeAttachHostRemoteDaemon();
+      }
     }
   },
   resumeOwnerRequests: () => server.resumeOwnerRequests(),
   beforeDispose: async () => {
     endAuthRefreshes();
+    // Revoke and dispose the outgoing account's Remote Daemon bridge so A's remote
+    // edge authorization and active remote-desktop sessions terminate before B opens.
+    await remoteDaemonBridge?.revokeEdgeAndWait('logout').catch(() => undefined);
+    remoteDaemonBridge?.dispose();
+    remoteDaemonBridge = null;
     await deviceLink?.sshAccessSignedOut().catch(() => undefined);
     const requestsDrained = server.pauseOwnerRequests();
     // Cancel pending user waits before draining HTTP owner requests so a pending confirmation
@@ -3387,6 +3397,7 @@ const accountSwitcher = createHostAccountSwitcher({
     account = { authenticated: true, realm };
     await ensureRuntime(ownerId);
     startDeviceLink();
+    if (!isAppSessionBoundaryPending()) void maybeAttachHostRemoteDaemon();
     void orca?.startRemoteWorkers().catch(error =>
       console.warn('[host] Orca remote Worker restore deferred:', error instanceof Error ? error.message : String(error)));
     scheduleAuthRefresh();
@@ -4436,6 +4447,16 @@ server.listen(PORT, '127.0.0.1', () => {
       warnIfNoAgentBinaries(harnessBinaries.status());
       runtime.detail = resolved.reason;
       return;
+    }
+    if (resolved.mode === 'blocked') {
+      runtime.state = 'blocked';
+      runtime.owner = null;
+      runtime.storage = 'unopened';
+      runtime.coexistence = { state: 'desktop-running', desktops: resolved.desktops };
+      runtime.detail = resolved.scanErrorCode
+        ? `cannot tell whether a Cindy desktop app uses this profile (${resolved.scanErrorCode}); quit it and start cindy-host again`
+        : `${HOST_PROFILE_IN_USE_BY_DESKTOP}: Cindy desktop is using this profile (pid ${resolved.desktops.join(', ')}); quit it and start cindy-host again`;
+      throw new HostProfileInUseError(runtime.detail);
     }
     owner = resolved.ownerId;
     if (resolved.mode === 'session') {

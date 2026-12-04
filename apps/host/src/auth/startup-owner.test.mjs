@@ -124,23 +124,47 @@ test('crash point (i): session B on disk with boundary stable(A) or pending reco
   assert.equal(readGhostSkillProjectionBoundaryState(dir)?.phase, 'stable');
 });
 
-test('desktop coexistence hold prevents startup boundary reconciliation from touching shared projections', async (t) => {
+test('desktop coexistence hold or scan failure refuses startup BEFORE refreshing shared credentials or reconciling projections', async (t) => {
   const dir = setupProfileDir(t);
   await reconcileHostSkillProjectionOwner({ userDataDir: dir, ownerId: 'owner-a' });
+  let resolveUserCalled = false;
   let reconcileCalled = false;
 
   const resolved = await resolveHostStartupOwner({
     userDataDir: dir,
     readAdoptedSessionState: async () => ({ authenticated: true, realm: 'global' }),
     setAccountRealm: () => {},
-    resolveAccountUser: async () => ({ id: 'owner-b' }),
+    resolveAccountUser: async () => {
+      resolveUserCalled = true;
+      return { id: 'owner-b' };
+    },
     scanDesktops: async () => [4242],
     reconcileOwner: async () => {
       reconcileCalled = true;
       return { reconciled: true };
     },
   });
-  assert.equal(resolved.mode, 'session');
+  assert.deepEqual(resolved, { mode: 'blocked', realm: 'global', desktops: [4242] });
+  assert.equal(resolveUserCalled, false, 'must not refresh/rotate shared credentials while desktop holds profile');
   assert.equal(reconcileCalled, false, 'must not reconcile shared projections while desktop holds profile');
   assert.equal(readGhostSkillProjectionBoundaryState(dir)?.ownerId, 'owner-a');
+
+  const scanError = Object.assign(new Error('cannot scan'), { code: 'EACCES' });
+  const failedScan = await resolveHostStartupOwner({
+    userDataDir: dir,
+    readAdoptedSessionState: async () => ({ authenticated: true, realm: 'cn' }),
+    setAccountRealm: () => {},
+    resolveAccountUser: async () => {
+      resolveUserCalled = true;
+      return { id: 'owner-b' };
+    },
+    scanDesktops: async () => { throw scanError; },
+    reconcileOwner: async () => {
+      reconcileCalled = true;
+      return { reconciled: true };
+    },
+  });
+  assert.deepEqual(failedScan, { mode: 'blocked', realm: 'cn', desktops: [], scanErrorCode: 'EACCES' });
+  assert.equal(resolveUserCalled, false, 'must fail closed on scan failure before refreshing shared credentials');
+  assert.equal(reconcileCalled, false);
 });

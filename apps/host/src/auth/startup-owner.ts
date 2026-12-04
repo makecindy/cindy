@@ -22,6 +22,7 @@ export interface StartupResolvedUser {
 export type StartupOwnerResolution<U extends StartupResolvedUser = StartupResolvedUser> =
   | { readonly mode: 'explicit'; readonly ownerId: string }
   | { readonly mode: 'signed-out'; readonly realm: AuthRegion | null; readonly reason: string }
+  | { readonly mode: 'blocked'; readonly realm: AuthRegion | null; readonly desktops: number[]; readonly scanErrorCode?: string }
   | { readonly mode: 'session'; readonly ownerId: string; readonly user: U; readonly realm: AuthRegion | null };
 
 export async function resolveHostStartupOwner<U extends StartupResolvedUser>(deps: {
@@ -45,27 +46,32 @@ export async function resolveHostStartupOwner<U extends StartupResolvedUser>(dep
     return { mode: 'signed-out', realm: state.realm, reason: 'no signed-in session' };
   }
 
+  // Check shared-profile desktop coexistence BEFORE calling resolveAccountUser(null):
+  // production resolveAccountUser() refreshes and writes back the shared session token, so
+  // running it before the desktop scan would mutate credentials owned by a live embedded Desktop.
+  let desktops: number[];
+  try {
+    desktops = await deps.scanDesktops();
+  } catch (error) {
+    return {
+      mode: 'blocked',
+      realm: state.realm,
+      desktops: [],
+      scanErrorCode: (error as NodeJS.ErrnoException)?.code ?? 'unreadable',
+    };
+  }
+  if (desktops.length > 0) {
+    return { mode: 'blocked', realm: state.realm, desktops };
+  }
+
   const user = await deps.resolveAccountUser(null);
   if (!user) {
     return { mode: 'signed-out', realm: state.realm, reason: 'owner is unknown' };
   }
 
-  // Only reconcile the Skill projection boundary when no embedded desktop holds this profile.
-  // If a desktop holds the profile (or the scan fails), defer to ensureRuntime() which refuses
-  // with HostProfileInUseError without mutating shared projections.
-  let desktopBlocking = false;
-  try {
-    const desktops = await deps.scanDesktops();
-    desktopBlocking = desktops.length > 0;
-  } catch {
-    desktopBlocking = true;
-  }
-
-  if (!desktopBlocking) {
-    deps.configureDirs?.();
-    const reconcile = deps.reconcileOwner ?? reconcileHostSkillProjectionOwner;
-    await reconcile({ userDataDir: deps.userDataDir, ownerId: user.id });
-  }
+  deps.configureDirs?.();
+  const reconcile = deps.reconcileOwner ?? reconcileHostSkillProjectionOwner;
+  await reconcile({ userDataDir: deps.userDataDir, ownerId: user.id });
 
   return { mode: 'session', ownerId: user.id, user, realm: state.realm };
 }
