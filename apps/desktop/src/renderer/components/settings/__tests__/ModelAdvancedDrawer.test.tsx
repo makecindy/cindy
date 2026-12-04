@@ -615,6 +615,75 @@ describe('model advanced editor', () => {
     }
   });
 
+  it('keeps an inherited hidden Pi tier when saving a changed declaration', async () => {
+    const update = vi.fn(async (...args: unknown[]) => {
+      void args;
+      return { ok: true };
+    });
+    const previous = window.electronAPI;
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: { updateCustomProvider: update } } });
+    const source = { ...buildUserProvider({ id: 'relay', name: 'Relay', auth: { method: 'apiKey' }, runtimes: {
+      pi: { baseUrl: 'https://chat.example.invalid/v1', models: [{
+        id: 'private-chat', name: 'Private', reasoning: true,
+        discoveredMetadata: { efforts: ['minimal', 'low', 'high'], defaultEffort: 'minimal' },
+      }] },
+    } }), connected: true } as ProviderView;
+    try {
+      const primary = source.models.pi![0]!;
+      expect(primary.efforts).toEqual(['minimal', 'low', 'high']);
+      render(<ModelAdvancedDrawer provider={source} row={{ id: primary.id, name: primary.name, avail: ['pi'], byAgent: { pi: primary } }} open
+        onOpenChange={vi.fn()} pricePresentationOf={() => null} onDisable={vi.fn()} disabled={false} paymentRequired={false} />);
+      fireEvent.click(screen.getByRole('checkbox', { name: 'effortLevels.max' }));
+      fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.save' }));
+      await waitFor(() => expect(update).toHaveBeenCalledOnce());
+      const config = update.mock.calls[0]![0] as Parameters<typeof buildUserProvider>[0];
+      // 未存列表时 minimal 来自投影档位，改动可见档位后同样要保留。
+      expect(config.runtimes.pi!.models[0]).toMatchObject({
+        reasoning: true,
+        reasoningEfforts: expect.arrayContaining(['minimal', 'low', 'high', 'max']),
+        reasoningDefaultEffort: 'minimal',
+      });
+    } finally {
+      Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous });
+    }
+  });
+
+  it('keeps Pi-only tiers out of the edits sent to other engines', async () => {
+    const update = vi.fn(async (...args: unknown[]) => {
+      void args;
+      return { ok: true };
+    });
+    const previous = window.electronAPI;
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: { updateCustomProvider: update } } });
+    const source = { ...buildUserProvider({ id: 'relay', name: 'Relay', auth: { method: 'apiKey' }, runtimes: {
+      pi: { baseUrl: 'https://chat.example.invalid/v1', models: [{
+        id: 'private-chat', name: 'Private', reasoning: true,
+        reasoningEfforts: ['minimal', 'low', 'high'], reasoningDefaultEffort: 'minimal',
+      }] },
+      codex: { baseUrl: 'https://chat.example.invalid/v1', models: [{
+        id: 'private-chat', name: 'Private', reasoning: true,
+        reasoningEfforts: ['low', 'high'], reasoningDefaultEffort: 'high',
+      }] },
+    } }), connected: true } as ProviderView;
+    try {
+      const piModel = source.models.pi![0]!;
+      const codexModel = source.models.codex![0]!;
+      render(<ModelAdvancedDrawer provider={source}
+        row={{ id: piModel.id, name: piModel.name, avail: ['pi', 'codex'], byAgent: { pi: piModel, codex: codexModel } }}
+        open onOpenChange={vi.fn()} pricePresentationOf={() => null} onDisable={vi.fn()} disabled={false} paymentRequired={false} />);
+      fireEvent.click(screen.getByRole('checkbox', { name: 'effortLevels.max' }));
+      fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.save' }));
+      await waitFor(() => expect(update).toHaveBeenCalledOnce());
+      const config = update.mock.calls[0]![0] as Parameters<typeof buildUserProvider>[0];
+      expect(config.runtimes.pi!.models[0].reasoningEfforts).toEqual(expect.arrayContaining(['minimal', 'low', 'high', 'max']));
+      // 非 Pi 引擎不接受 minimal；混进同一条编辑会让主进程校验整单拒绝。
+      expect(config.runtimes.codex!.models[0].reasoningEfforts).toEqual(expect.arrayContaining(['low', 'high', 'max']));
+      expect(config.runtimes.codex!.models[0].reasoningEfforts).not.toContain('minimal');
+    } finally {
+      Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous });
+    }
+  });
+
   it('keeps the effective model default when no explicit default is stored', () => {
     const source = { ...buildUserProvider({ id: 'relay', name: 'Relay', auth: { method: 'apiKey' }, runtimes: {
       pi: { baseUrl: 'https://chat.example.invalid/v1', models: [{

@@ -409,15 +409,17 @@ export function ModelAdvancedDrawer({
   const saveReasoningEfforts = async () => {
     if (!row || !canEditProtocol || !canDeclareReasoningEfforts || reasoningSaving
       || configSaveInFlightRef.current) return;
-    // Stored tiers this editor does not show (Pi's `minimal`) must survive a save the
-    // user made for other tiers. Clearing every visible tier still means "send none",
-    // which is an explicit action and does drop them.
+    // Tiers this editor does not show (Pi's `minimal`) must survive a save the user made
+    // for other tiers, whether they come from the stored declaration or a projected
+    // catalog/interface list. Clearing every visible tier still means "send none".
     const clearingAll = reasoningTouched && reasoningDraft.length === 0;
-    const hiddenStoredEfforts = clearingAll || !explicitReasoning
+    const hiddenEfforts = clearingAll
       ? []
-      : (primaryModel?.userModelConfig?.reasoningEfforts ?? [])
-          .filter((effort) => !DECLARABLE_EFFORTS.includes(effort));
-    const efforts = [...new Set([...reasoningDraft, ...hiddenStoredEfforts])];
+      : [...new Set([
+          ...(primaryModel?.userModelConfig?.reasoningEfforts ?? []),
+          ...(primaryModel?.efforts ?? []),
+        ])].filter((effort) => !DECLARABLE_EFFORTS.includes(effort));
+    const efforts = [...new Set([...reasoningDraft, ...hiddenEfforts])];
     // The default selector cannot show a hidden tier, so keep the stored hidden default
     // unless the user picked a default explicitly.
     const storedDefaultCandidate = explicitReasoning
@@ -431,10 +433,22 @@ export function ModelAdvancedDrawer({
         : null;
     const defaultEffort = hiddenStoredDefault
       ?? (reasoningDefault && efforts.includes(reasoningDefault) ? reasoningDefault : efforts[0] ?? null);
-    const edit: CustomModelEdit = { kind: 'reasoning-efforts', efforts, defaultEffort };
+    // Pi-only tiers are invalid on the Cindy runtimes: the main-process validator rejects
+    // the whole config, so keep them out of the edits sent to those engines.
     const edits = chatAgents.flatMap((agent) => {
       const model = row.byAgent[agent];
-      return model ? [{ agent, modelId: model.id, edit }] : [];
+      if (!model) return [];
+      const agentEfforts = agent === 'pi'
+        ? efforts
+        : efforts.filter((effort) => DECLARABLE_EFFORTS.includes(effort));
+      const agentDefault = defaultEffort && agentEfforts.includes(defaultEffort)
+        ? defaultEffort
+        : agentEfforts[0] ?? null;
+      return [{
+        agent,
+        modelId: model.id,
+        edit: { kind: 'reasoning-efforts' as const, efforts: agentEfforts, defaultEffort: agentDefault },
+      }];
     });
     configSaveInFlightRef.current = true;
     setConfigSaving(true);
