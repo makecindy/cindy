@@ -1,0 +1,609 @@
+#!/usr/bin/env node
+/**
+ * check-engineering-guards.mjs — Executable CI gate replacing prose-only rules from:
+ *   - docs/dev-rules/architecture-invariants.md (§1, §2, §5)
+ *   - docs/dev-rules/electron-security-and-process-boundaries.md (§2, §3, §4, §7)
+ *   - docs/dev-rules/engineering-conventions.md (§1, §2, §3.4/§4, §7, §8.5)
+ *   - docs/dev-rules/database-and-migrations.md (sync SQLite outside localDb)
+ *
+ * Usage:
+ *   node scripts/check-engineering-guards.mjs            # Check (CI blocking)
+ *   node scripts/check-engineering-guards.mjs --update   # Tighten baseline (ratchet only)
+ *   node scripts/check-engineering-guards.mjs --init     # Initialize missing baseline
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import process from 'node:process';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const BASELINE_REL = 'scripts/engineering-guards-baseline.json';
+const BASELINE_PATH = path.join(ROOT, BASELINE_REL);
+const SKIP_DIRS = new Set([
+  'node_modules',
+  '.git',
+  'dist',
+  'out',
+  'build',
+  'coverage',
+  '.vite',
+  '.expo',
+  '.turbo',
+  'vendor',
+  '__tests__',
+  'fixtures',
+]);
+
+const requireDesktop = createRequire(new URL('../apps/desktop/package.json', import.meta.url));
+let cachedTs;
+function loadTs() {
+  if (!cachedTs) cachedTs = requireDesktop('typescript');
+  return cachedTs;
+}
+
+export const STRICT_RULES = [
+  'pkgNoAppImports',
+  'rendererNoPrivilegedImports',
+  'sharedCoreNoElectron',
+  'browserWindowSecurity',
+  'preloadNoRawIpcRenderer',
+  'singleCspHeadersListener',
+  'forgeFusesLocked',
+  'noIpcErrorCodeCast',
+  'noManualIpcErrorRegex',
+  'noSvgDirectAnimation',
+];
+
+export const RATCHET_RULES = [
+  'noBareConsoleLog',
+  'noMainDynamicImport',
+  'prodNonBigintInode',
+  'noNewSendSync',
+  'noMainSyncSqliteOutsideLocalDb',
+];
+
+const LOCKED_BW_BOOLEANS = {
+  sandbox: true,
+  contextIsolation: true,
+  nodeIntegration: false,
+  nodeIntegrationInSubFrames: false,
+  nodeIntegrationInWorker: false,
+  webSecurity: true,
+  allowRunningInsecureContent: false,
+  experimentalFeatures: false,
+  plugins: false,
+  navigateOnDragDrop: false,
+};
+
+const REQUIRED_FORGE_FUSES = {
+  RunAsNode: false,
+  EnableCookieEncryption: true,
+  EnableNodeOptionsEnvironmentVariable: false,
+  EnableNodeCliInspectArguments: false,
+  EnableEmbeddedAsarIntegrityValidation: true,
+  OnlyLoadAppFromAsar: true,
+};
+
+const SVG_ICON_TAGS = new Set([
+  'svg',
+  'Loader',
+  'Loader2',
+  'LoaderCircle',
+  'RefreshCw',
+  'RefreshCcw',
+  'RotateCw',
+  'RotateCcw',
+  'Sparkles',
+]);
+const COMPOSITOR_ANIM_CLASS_RE = /\banimate-(?:spin|pulse|bounce|ping)\b/;
+const STAT_FUNC_NAMES = new Set(['stat', 'lstat', 'fstat', 'statSync', 'lstatSync', 'fstatSync']);
+
+function toPosix(p) {
+  return p.replace(/\\/g, '/');
+}
+
+function isTestFile(rel) {
+  return (
+    rel.includes('/__tests__/') ||
+    /\.(?:test|spec)\.[cm]?[jt]sx?$/.test(rel) ||
+    rel.includes('.bench.')
+  );
+}
+
+function parseSource(ts, filePath, code) {
+  const kind = filePath.endsWith('.tsx') || filePath.endsWith('.jsx')
+    ? ts.ScriptKind.TSX
+    : ts.ScriptKind.TS;
+  return ts.createSourceFile(filePath, code, ts.ScriptTarget.Latest, true, kind);
+}
+
+function lineOf(sf, node) {
+  return sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+}
+
+function getPropName(ts, nameNode) {
+  if (!nameNode) return null;
+  if (ts.isIdentifier(nameNode) || ts.isStringLiteral(nameNode) || ts.isNumericLiteral(nameNode)) {
+    return nameNode.text;
+  }
+  return null;
+}
+
+function getBooleanLiteral(ts, expr) {
+  if (!expr) return undefined;
+  if (expr.kind === ts.SyntaxKind.TrueKeyword) return true;
+  if (expr.kind === ts.SyntaxKind.FalseKeyword) return false;
+  return undefined;
+}
+
+function hasBigintTrueOption(ts, callExpr) {
+  for (const arg of callExpr.arguments) {
+    if (ts.isObjectLiteralExpression(arg)) {
+      for (const prop of arg.properties) {
+        if (ts.isPropertyAssignment(prop) && getPropName(ts, prop.name) === 'bigint') {
+          if (getBooleanLiteral(ts, prop.initializer) === true) return true;
+        }
+      }
+    } else if (ts.isIdentifier(arg) && /bigint/i.test(arg.text)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function inspectBrowserWindowExpr(ts, sf, node, add) {
+  const arg = node.arguments?.[0];
+  if (!arg || !ts.isObjectLiteralExpression(arg)) return;
+  const wpProp = arg.properties.find(
+    (p) => ts.isPropertyAssignment(p) && getPropName(ts, p.name) === 'webPreferences',
+  );
+  if (!wpProp || !ts.isPropertyAssignment(wpProp)) {
+    add('browserWindowSecurity', lineOf(sf, node), 'new BrowserWindow() missing explicit webPreferences');
+    return;
+  }
+  const init = wpProp.initializer;
+  if (ts.isCallExpression(init)) {
+    const calleeText = init.expression.getText(sf);
+    if (calleeText === 'createSecureWebPreferences' || calleeText.endsWith('.createSecureWebPreferences')) {
+      return;
+    }
+  }
+  if (!ts.isObjectLiteralExpression(init)) {
+    add('browserWindowSecurity', lineOf(sf, init), 'BrowserWindow webPreferences must use createSecureWebPreferences() or explicit security object literal');
+    return;
+  }
+
+  let spreadLockedIndex = -1;
+  const seen = new Map();
+  init.properties.forEach((prop, idx) => {
+    if (ts.isSpreadAssignment(prop)) {
+      const exprText = prop.expression.getText(sf);
+      if (exprText === 'LOCKED_SECURE_WEB_PREFERENCES' || exprText.endsWith('.LOCKED_SECURE_WEB_PREFERENCES')) {
+        spreadLockedIndex = idx;
+      }
+      return;
+    }
+    if (!ts.isPropertyAssignment(prop)) return;
+    const key = getPropName(ts, prop.name);
+    if (!key) return;
+    if (key === 'enableBlinkFeatures') {
+      add('browserWindowSecurity', lineOf(sf, prop), 'BrowserWindow webPreferences must never set enableBlinkFeatures');
+      return;
+    }
+    if (key in LOCKED_BW_BOOLEANS) {
+      seen.set(key, { value: getBooleanLiteral(ts, prop.initializer), idx, node: prop });
+    }
+  });
+
+  for (const [key, expected] of Object.entries(LOCKED_BW_BOOLEANS)) {
+    const entry = seen.get(key);
+    if (entry) {
+      if (entry.value !== expected && entry.idx > spreadLockedIndex) {
+        add('browserWindowSecurity', lineOf(sf, entry.node), `BrowserWindow webPreferences.${key} must be ${expected}`);
+      }
+    } else if (spreadLockedIndex === -1) {
+      add('browserWindowSecurity', lineOf(sf, init), `BrowserWindow webPreferences missing explicit ${key}: ${expected}`);
+    }
+  }
+}
+
+function inspectForgeFuses(ts, sf, add) {
+  let foundFuses = false;
+  const seen = new Map();
+  function visit(node) {
+    if (ts.isNewExpression(node) && node.expression.getText(sf) === 'FusesPlugin') {
+      foundFuses = true;
+      const arg = node.arguments?.[0];
+      if (arg && ts.isObjectLiteralExpression(arg)) {
+        for (const prop of arg.properties) {
+          if (!ts.isPropertyAssignment(prop)) continue;
+          const nameText = prop.name.getText(sf);
+          const m = /FuseV1Options\.([A-Za-z0-9_]+)/.exec(nameText);
+          if (m) {
+            seen.set(m[1], getBooleanLiteral(ts, prop.initializer));
+          }
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(sf);
+  if (!foundFuses) {
+    add('forgeFusesLocked', 1, 'apps/desktop/forge.config.ts missing FusesPlugin configuration');
+    return;
+  }
+  for (const [fuse, expected] of Object.entries(REQUIRED_FORGE_FUSES)) {
+    if (seen.get(fuse) !== expected) {
+      add('forgeFusesLocked', 1, `Electron Fuse ${fuse} must be ${expected} (got ${String(seen.get(fuse))})`);
+    }
+  }
+}
+
+/**
+ * Scan a single file's source text and return structured rule hits.
+ * Exported for unit testing.
+ */
+export function scanFileSource(relPath, code) {
+  const rel = toPosix(relPath);
+  const ts = loadTs();
+  const sf = parseSource(ts, rel, code);
+  const hits = [];
+  const add = (rule, line, detail) => hits.push({ rule, file: rel, line, detail });
+
+  if (rel === 'apps/desktop/forge.config.ts') {
+    inspectForgeFuses(ts, sf, add);
+    return hits;
+  }
+
+  const inPackages = rel.startsWith('packages/');
+  const inDesktopRenderer = rel.startsWith('apps/desktop/src/renderer/');
+  const inDesktopMain = rel.startsWith('apps/desktop/src/main/');
+  const inDesktopPreload = rel.startsWith('apps/desktop/src/preload/');
+  const isSharedCore = inDesktopMain && rel.endsWith('Core.ts');
+  const isLoggerFile = rel.endsWith('/logger.ts') || rel === 'apps/desktop/src/main/logger.ts';
+  const inLocalDb = rel.startsWith('apps/desktop/src/main/localDb/') || rel.startsWith('apps/desktop/drizzle/');
+
+  // Track .ino access vs non-bigint stat calls within file (production files)
+  let fileReadsIno = false;
+  const nonBigintStatLines = [];
+
+  function checkImportSpecifier(spec, isTypeOnly, node) {
+    if (inPackages && !isTypeOnly) {
+      if (/(?:^|\/)apps\/(?:desktop|mobile)(?:\/|$)/.test(spec)) {
+        add('pkgNoAppImports', lineOf(sf, node), `package must not import app module: ${spec}`);
+      }
+    }
+    if (inDesktopRenderer && !isTypeOnly) {
+      if (spec === 'electron' || spec.startsWith('electron/') || spec.startsWith('node:')) {
+        add('rendererNoPrivilegedImports', lineOf(sf, node), `renderer runtime import of privileged module: ${spec}`);
+      }
+    }
+    if (isSharedCore && !isTypeOnly) {
+      if (spec === 'electron' || spec.startsWith('electron/') || /\.desktop(?:\.[cm]?[jt]s)?$/.test(spec)) {
+        add('sharedCoreNoElectron', lineOf(sf, node), `*Core.ts must stay Electron-free (imported ${spec})`);
+      }
+    }
+  }
+
+  function visit(node) {
+    // 1. Static imports / exports
+    if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
+      const clause = node.importClause;
+      const isTypeOnly = Boolean(clause?.isTypeOnly) || (
+        clause && !clause.name && clause.namedBindings && ts.isNamedImports(clause.namedBindings) &&
+        clause.namedBindings.elements.length > 0 &&
+        clause.namedBindings.elements.every((el) => el.isTypeOnly)
+      );
+      checkImportSpecifier(node.moduleSpecifier.text, Boolean(isTypeOnly), node);
+    }
+
+    // 2. Dynamic import() and require()
+    if (ts.isCallExpression(node)) {
+      if (node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+        if (inDesktopMain) {
+          add('noMainDynamicImport', lineOf(sf, node), 'runtime dynamic import() in Desktop main');
+        }
+        const first = node.arguments[0];
+        if (first && ts.isStringLiteral(first)) {
+          checkImportSpecifier(first.text, false, node);
+        }
+      }
+
+      if (ts.isIdentifier(node.expression) && node.expression.text === 'require') {
+        const first = node.arguments[0];
+        if (first && ts.isStringLiteral(first)) {
+          checkImportSpecifier(first.text, false, node);
+        }
+      }
+
+      // Bare console.log(...)
+      if (
+        (inDesktopMain || inDesktopRenderer) &&
+        !isLoggerFile &&
+        ts.isPropertyAccessExpression(node.expression) &&
+        ts.isIdentifier(node.expression.expression) &&
+        node.expression.expression.text === 'console' &&
+        node.expression.name.text === 'log'
+      ) {
+        add('noBareConsoleLog', lineOf(sf, node), 'use unified logger instead of bare console.log');
+      }
+
+      // Preload raw ipcRenderer exposure & sendSync
+      if (inDesktopPreload && ts.isPropertyAccessExpression(node.expression)) {
+        const obj = node.expression.expression.getText(sf);
+        const prop = node.expression.name.text;
+        if (obj === 'contextBridge' && prop === 'exposeInMainWorld') {
+          const exposed = node.arguments[1];
+          if (exposed && ts.isIdentifier(exposed) && exposed.text === 'ipcRenderer') {
+            add('preloadNoRawIpcRenderer', lineOf(sf, node), 'must not expose raw ipcRenderer in exposeInMainWorld');
+          }
+          if (exposed && ts.isObjectLiteralExpression(exposed)) {
+            for (const p of exposed.properties) {
+              if (ts.isShorthandPropertyAssignment(p) && p.name.text === 'ipcRenderer') {
+                add('preloadNoRawIpcRenderer', lineOf(sf, p), 'must not expose raw ipcRenderer');
+              }
+              if (ts.isPropertyAssignment(p) && ts.isIdentifier(p.initializer) && p.initializer.text === 'ipcRenderer') {
+                add('preloadNoRawIpcRenderer', lineOf(sf, p), 'must not expose raw ipcRenderer');
+              }
+              if (
+                ts.isPropertyAssignment(p) &&
+                ts.isPropertyAccessExpression(p.initializer) &&
+                p.initializer.expression.getText(sf) === 'ipcRenderer' &&
+                ['on', 'once', 'send', 'invoke', 'sendSync'].includes(p.initializer.name.text)
+              ) {
+                add('preloadNoRawIpcRenderer', lineOf(sf, p), `must not directly expose ipcRenderer.${p.initializer.name.text}`);
+              }
+            }
+          }
+        }
+        // ipcRenderer.on(channel, rawCallbackIdentifier) leaks IpcRendererEvent
+        if (obj === 'ipcRenderer' && (prop === 'on' || prop === 'once' || prop === 'addListener')) {
+          const listenerArg = node.arguments[1];
+          if (listenerArg && ts.isIdentifier(listenerArg)) {
+            // Check whether it's an inline wrapper declared locally (heuristic: only flag direct callback forwarding if named callback/cb/listener/handler)
+            if (/^(?:cb|callback|fn)$/i.test(listenerArg.text)) {
+              add('preloadNoRawIpcRenderer', lineOf(sf, node), `wrap ipcRenderer.${prop} listener to strip IpcRendererEvent`);
+            }
+          }
+        }
+      }
+
+      // ipcRenderer.sendSync in renderer/preload
+      if (
+        (inDesktopRenderer || inDesktopPreload) &&
+        ts.isPropertyAccessExpression(node.expression) &&
+        node.expression.name.text === 'sendSync'
+      ) {
+        add('noNewSendSync', lineOf(sf, node), 'avoid synchronous ipcRenderer.sendSync on hot paths');
+      }
+
+      // webRequest.onHeadersReceived outside main/security/csp.ts
+      if (
+        inDesktopMain &&
+        rel !== 'apps/desktop/src/main/security/csp.ts' &&
+        ts.isPropertyAccessExpression(node.expression) &&
+        node.expression.name.text === 'onHeadersReceived'
+      ) {
+        add('singleCspHeadersListener', lineOf(sf, node), 'onHeadersReceived must only be registered in main/security/csp.ts');
+      }
+
+      // Renderer manual [CODE] regex on error.message
+      if (
+        inDesktopRenderer &&
+        ts.isPropertyAccessExpression(node.expression) &&
+        node.expression.name.text === 'match' &&
+        ts.isPropertyAccessExpression(node.expression.expression) &&
+        node.expression.expression.name.text === 'message'
+      ) {
+        const arg0 = node.arguments[0];
+        if (arg0 && ts.isRegularExpressionLiteral(arg0) && /\\\[.*\\\]/.test(arg0.text)) {
+          add('noManualIpcErrorRegex', lineOf(sf, node), 'use extractIpcError() instead of manual err.message.match(/\\[...\\]/)');
+        }
+      }
+
+      // Sync better-sqlite3 .prepare(...) outside localDb/
+      if (
+        inDesktopMain &&
+        !inLocalDb &&
+        ts.isPropertyAccessExpression(node.expression) &&
+        node.expression.name.text === 'prepare' &&
+        node.arguments.length === 1 &&
+        (ts.isStringLiteral(node.arguments[0]) || ts.isNoSubstitutionTemplateLiteral(node.arguments[0]) || ts.isTemplateExpression(node.arguments[0]))
+      ) {
+        const sqlArg = node.arguments[0].getText(sf);
+        if (/\b(?:SELECT|INSERT|UPDATE|DELETE|CREATE|ALTER|DROP|PRAGMA)\b/i.test(sqlArg)) {
+          add('noMainSyncSqliteOutsideLocalDb', lineOf(sf, node), 'use async DbClient API instead of synchronous better-sqlite3 prepare() outside localDb/');
+        }
+      }
+
+      // stat/lstat/fstat calls for prodNonBigintInode
+      let statName = null;
+      if (ts.isIdentifier(node.expression) && STAT_FUNC_NAMES.has(node.expression.text)) {
+        statName = node.expression.text;
+      } else if (ts.isPropertyAccessExpression(node.expression) && STAT_FUNC_NAMES.has(node.expression.name.text)) {
+        statName = node.expression.name.text;
+      }
+      if (statName && !hasBigintTrueOption(ts, node)) {
+        nonBigintStatLines.push(lineOf(sf, node));
+      }
+    }
+
+    // 3. new BrowserWindow(...)
+    if (inDesktopMain && ts.isNewExpression(node) && node.expression.getText(sf) === 'BrowserWindow') {
+      inspectBrowserWindowExpr(ts, sf, node, add);
+    }
+
+    // 4. `as IpcErrorCode` outside shared/ipc-errors.ts
+    if (
+      rel !== 'apps/desktop/src/shared/ipc-errors.ts' &&
+      ts.isAsExpression(node) &&
+      node.type.getText(sf) === 'IpcErrorCode'
+    ) {
+      add('noIpcErrorCodeCast', lineOf(sf, node), 'extend IpcErrorCode union instead of casting `as IpcErrorCode`');
+    }
+
+    // 5. SVG / Lucide icon direct animation class
+    if (inDesktopRenderer && (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node))) {
+      const tagName = node.tagName.getText(sf);
+      if (SVG_ICON_TAGS.has(tagName)) {
+        for (const attr of node.attributes.properties) {
+          if (ts.isJsxAttribute(attr) && attr.name.getText(sf) === 'className' && attr.initializer) {
+            const text = attr.initializer.getText(sf);
+            if (COMPOSITOR_ANIM_CLASS_RE.test(text)) {
+              add('noSvgDirectAnimation', lineOf(sf, attr), `do not animate SVG/icon <${tagName}> directly; wrap in an HTML <span>`);
+            }
+          }
+        }
+      }
+    }
+
+    // 6. Track `.ino` property access
+    if (ts.isPropertyAccessExpression(node) && node.name.text === 'ino') {
+      fileReadsIno = true;
+    }
+
+    ts.forEachChild(node, visit);
+  }
+
+  visit(sf);
+
+  if (fileReadsIno && nonBigintStatLines.length > 0) {
+    for (const ln of nonBigintStatLines) {
+      add('prodNonBigintInode', ln, 'pass { bigint: true } to stat*/lstat*/fstat* when reading .ino (64-bit NTFS inode precision)');
+    }
+  }
+
+  return hits;
+}
+
+function walkSourceFiles(rootDir) {
+  const files = [];
+  const scanRoots = ['apps', 'packages'];
+  function walk(dir) {
+    if (!fs.existsSync(dir)) return;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (SKIP_DIRS.has(entry.name)) continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (/\.[cm]?[jt]sx?$/.test(entry.name)) {
+        const rel = toPosix(path.relative(rootDir, full));
+        if (!isTestFile(rel)) files.push(rel);
+      }
+    }
+  }
+  for (const r of scanRoots) walk(path.join(rootDir, r));
+  return files.sort();
+}
+
+const FAST_PREFILTER_RE =
+  /apps\/(?:desktop|mobile)|['"`](?:electron|node:)|\bimport\s*\(|\bconsole\.log\b|\bBrowserWindow\b|\bonHeadersReceived\b|\bIpcErrorCode\b|\.message\.match\b|\banimate-(?:spin|pulse|bounce|ping)\b|\bsendSync\b|\.prepare\s*\(|\.ino\b/;
+
+export function scanRepository(rootDir = ROOT) {
+  const allHits = [];
+  for (const rel of walkSourceFiles(rootDir)) {
+    const code = fs.readFileSync(path.join(rootDir, rel), 'utf8');
+    if (
+      rel !== 'apps/desktop/forge.config.ts' &&
+      !rel.startsWith('apps/desktop/src/preload/') &&
+      !rel.endsWith('Core.ts') &&
+      !FAST_PREFILTER_RE.test(code)
+    ) {
+      continue;
+    }
+    allHits.push(...scanFileSource(rel, code));
+  }
+  return allHits;
+}
+
+function buildRatchetCounts(hits) {
+  const counts = {};
+  for (const rule of RATCHET_RULES) counts[rule] = {};
+  for (const h of hits) {
+    if (!RATCHET_RULES.includes(h.rule)) continue;
+    counts[h.rule][h.file] = (counts[h.rule][h.file] ?? 0) + 1;
+  }
+  // Sort keys deterministically
+  for (const rule of RATCHET_RULES) {
+    const sorted = {};
+    for (const k of Object.keys(counts[rule]).sort()) sorted[k] = counts[rule][k];
+    counts[rule] = sorted;
+  }
+  return counts;
+}
+
+export function evaluateAgainstBaseline(hits, baseline) {
+  const errors = [];
+  const strictHits = hits.filter((h) => STRICT_RULES.includes(h.rule));
+  for (const h of strictHits) {
+    errors.push(`[STRICT:${h.rule}] ${h.file}:${h.line} — ${h.detail}`);
+  }
+
+  const currentRatchet = buildRatchetCounts(hits);
+  for (const rule of RATCHET_RULES) {
+    const allowedMap = baseline?.rules?.[rule] ?? {};
+    for (const [file, count] of Object.entries(currentRatchet[rule])) {
+      const limit = allowedMap[file] ?? 0;
+      if (count > limit) {
+        errors.push(`[RATCHET:${rule}] ${file}: ${count} violation(s) exceeds baseline ${limit}`);
+      }
+    }
+  }
+  return { ok: errors.length === 0, errors, currentRatchet, strictCount: strictHits.length };
+}
+
+function main(argv) {
+  const update = argv.includes('--update');
+  const init = argv.includes('--init');
+  const hits = scanRepository(ROOT);
+  const currentRatchet = buildRatchetCounts(hits);
+
+  if (init) {
+    const strictHits = hits.filter((h) => STRICT_RULES.includes(h.rule));
+    if (strictHits.length > 0) {
+      for (const h of strictHits) {
+        console.error(`[STRICT:${h.rule}] ${h.file}:${h.line} — ${h.detail}`);
+      }
+      console.error(`Cannot initialize baseline while ${strictHits.length} strict rule violation(s) exist.`);
+      return 1;
+    }
+    const payload = { version: 1, rules: currentRatchet };
+    fs.writeFileSync(BASELINE_PATH, JSON.stringify(payload, null, 2) + '\n');
+    console.log(`Initialized ${BASELINE_REL}`);
+    return 0;
+  }
+
+  if (!fs.existsSync(BASELINE_PATH)) {
+    console.error(`Missing ${BASELINE_REL}. Run with --init to create.`);
+    return 1;
+  }
+
+  const baseline = JSON.parse(fs.readFileSync(BASELINE_PATH, 'utf8'));
+  const result = evaluateAgainstBaseline(hits, baseline);
+  if (!result.ok) {
+    for (const err of result.errors) console.error(err);
+    console.error(`\n❌ Engineering guards failed (${result.errors.length} violation(s)).`);
+    return 1;
+  }
+
+  if (update) {
+    const payload = { version: 1, rules: currentRatchet };
+    fs.writeFileSync(BASELINE_PATH, JSON.stringify(payload, null, 2) + '\n');
+    console.log(`✅ Tightened ${BASELINE_REL}.`);
+    return 0;
+  }
+
+  const ratchetTotals = Object.fromEntries(
+    RATCHET_RULES.map((r) => [r, Object.values(currentRatchet[r]).reduce((a, b) => a + b, 0)]),
+  );
+  console.log(
+    `✅ Engineering guards passed: ${STRICT_RULES.length} strict rules (0 violations), ${RATCHET_RULES.length} ratcheted rules within baseline ${JSON.stringify(ratchetTotals)}.`,
+  );
+  return 0;
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  process.exit(main(process.argv.slice(2)));
+}

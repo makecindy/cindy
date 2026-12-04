@@ -8,6 +8,7 @@ import {
   type Rectangle,
 } from 'electron';
 import { createLogger } from '../logger';
+import { createSecureWebPreferences } from '../security/secureWebPreferences';
 import { t } from '../i18n.desktop';
 import { resolveAppThemeIsDark } from '../resolved-app-theme';
 import { readWindowThemeSnapshot } from '../window-theme-mode-store';
@@ -461,7 +462,10 @@ export class ControlledOverlay {
           maximizable: false,
           fullscreenable: false,
           skipTaskbar: true,
-          webPreferences: this.webPreferences(),
+          webPreferences: createSecureWebPreferences({
+            session: this.overlaySession(),
+            devTools: false,
+          }),
         });
       } catch (error) {
         log.warn('disconnect choice unavailable', error);
@@ -559,7 +563,7 @@ export class ControlledOverlay {
   }
 
   /** Isolated partition: no remote resources or privileges; confirmation has one hash-pinned script. */
-  private webPreferences(): Electron.WebPreferences {
+  private overlaySession(): Electron.Session {
     const partition = session.fromPartition('cindy-desktop-overlay', { cache: false });
     if (!this.partitionConfigured) {
       partition.setPermissionCheckHandler(() => false);
@@ -571,20 +575,7 @@ export class ControlledOverlay {
       );
       this.partitionConfigured = true;
     }
-    return {
-      session: partition,
-      sandbox: true,
-      contextIsolation: true,
-      nodeIntegration: false,
-      nodeIntegrationInSubFrames: false,
-      nodeIntegrationInWorker: false,
-      webSecurity: true,
-      allowRunningInsecureContent: false,
-      experimentalFeatures: false,
-      plugins: false,
-      navigateOnDragDrop: false,
-      devTools: false,
-    };
+    return partition;
   }
 
   private async create(generation: number): Promise<void> {
@@ -610,7 +601,10 @@ export class ControlledOverlay {
         maximizable: false,
         fullscreenable: false,
         skipTaskbar: true,
-        webPreferences: this.webPreferences(),
+        webPreferences: createSecureWebPreferences({
+          session: this.overlaySession(),
+          devTools: false,
+        }),
       });
     } catch (error) {
       log.warn('overlay unavailable', error);
