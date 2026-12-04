@@ -63,7 +63,11 @@ export const unresponsiveDevicesStore = {
 };
 
 export function useUnresponsiveDevices(): ReadonlySet<string> {
-  return useSyncExternalStore(unresponsiveDevicesStore.subscribe, unresponsiveDevicesStore.getSnapshot);
+  return useSyncExternalStore(
+    unresponsiveDevicesStore.subscribe,
+    unresponsiveDevicesStore.getSnapshot,
+    unresponsiveDevicesStore.getSnapshot,
+  );
 }
 
 /**

@@ -120,6 +120,22 @@
         "wordmark": "Logótipo da Cindy",
         "mark": "Símbolo da Cindy"
       }
+    },
+    "readingScale": {
+      "title": "Tamanho de leitura",
+      "options": {
+        "xs": "Muito pequeno",
+        "sm": "Pequeno",
+        "md": "Predefinido",
+        "lg": "Grande",
+        "xl": "Muito grande"
+      },
+      "preview": "Reuni os pontos principais para poderes voltar a lê-los mais tarde.",
+      "saveFailed": "Não foi possível guardar esta definição."
+    },
+    "colorBlindFriendly": {
+      "title": "Cores de estado acessíveis",
+      "saveFailed": "Não foi possível guardar esta definição."
     }
   },
   "language": {
@@ -566,7 +582,12 @@
     "sourceShort_blank": "Novo",
     "sourceShort_existing": "Pasta",
     "sourceShort_repository": "Repositório",
-    "automaticMain": "Principal · Automático",
+    "folderExists": "A pasta já existe",
+    "pathOccupied": "Nome em utilização",
+    "useExistingFolder": "Utilizar pasta existente",
+    "createNamedFolder": "Criar {{name}}",
+    "checkLocationFailed": "Não foi possível verificar a localização. Tente novamente.",
+    "automaticMain": "Localização prevista. Se a pasta já existir, a Cindy acrescenta -2, -3 e assim sucessivamente ao nome.",
     "source_local": "Pasta local",
     "sourceShort_local": "Pasta local",
     "sourceHint_local": "Introduza um nome para criar uma pasta ou escolha uma existente.",

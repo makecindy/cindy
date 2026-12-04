@@ -120,6 +120,22 @@
         "wordmark": "Cindy wordmark",
         "mark": "Cindy symbol"
       }
+    },
+    "readingScale": {
+      "title": "Reading size",
+      "options": {
+        "xs": "Extra small",
+        "sm": "Small",
+        "md": "Default",
+        "lg": "Large",
+        "xl": "Extra large"
+      },
+      "preview": "I’ve gathered the main points so you can read them again later.",
+      "saveFailed": "Could not save this appearance setting."
+    },
+    "colorBlindFriendly": {
+      "title": "Color-blind friendly status colors",
+      "saveFailed": "Could not save this appearance setting."
     }
   },
   "language": {
@@ -566,7 +582,12 @@
     "sourceShort_blank": "Blank",
     "sourceShort_existing": "Folder",
     "sourceShort_repository": "Repository",
-    "automaticMain": "Primary · Automatic",
+    "folderExists": "Folder already exists",
+    "pathOccupied": "Name already in use",
+    "useExistingFolder": "Use existing folder",
+    "createNamedFolder": "Create {{name}}",
+    "checkLocationFailed": "Couldn’t check the folder name. Try again.",
+    "automaticMain": "Expected location. If the folder already exists, Cindy adds -2, -3, and so on.",
     "source_local": "Local folder",
     "sourceShort_local": "Local folder",
     "sourceHint_local": "Enter a name to create a folder, or choose an existing one.",

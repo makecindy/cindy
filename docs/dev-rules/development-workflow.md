@@ -173,11 +173,15 @@ worktree 建成空目录或自动切到项目根继续修改代码。
     重型 workspace 在本次 runner 内独占；这些边界不限制其它 session。
     可用 `--workspace-concurrency=1` 调低同一次运行的 workspace 并发；需要不同 worker
     配额时，可直接调用目标包 Vitest 的 `--maxWorkers` 参数。
-  - **跨 worktree 排队默认关闭**：只有主动传 `--lock` 的本地重型测试命令才参与同仓共享
-    loopback TCP 锁。`--no-lock` 保留兼容，不能与 `--lock` 同时使用。直接运行 Desktop
-    Vitest 也不再隐式加第二层锁。选择排队后，等待超过 15 分钟以退出码 `75` 结束，表示
-    测试尚未执行；`guard` 和 CI 不参与。锁只协调同样选择 `--lock` 的进程，不能管理
-    未选择排队的任务；有意统一预算时由使用者或宿主协调各入口。
+  - **跨 worktree 排队默认关闭**：只有主动传 `--lock` 或在本机显式设置环境变量
+    `CINDY_TEST_GATE_LOCK=1`（非空且非 `0`/`false`，大小写不敏感；见
+    `scripts/test-gate-lock.mjs`）的本地重型测试命令才参与同仓共享 loopback TCP 锁。
+    优先级为：CI（`CI` / `GITHUB_ACTIONS`）始终禁用 > CLI `--no-lock` 显式关闭 >
+    CLI `--lock` / `CINDY_TEST_GATE_LOCK` 启用；`--lock` 与 `--no-lock` 不能同时使用。
+    `test-workspaces.mjs` 启动子进程时会剥离 `CINDY_TEST_GATE_LOCK`，避免嵌套 runner
+    自锁或污染测试。直接运行 Desktop Vitest 也不再隐式加第二层锁。选择排队后，等待超过
+    15 分钟以退出码 `75` 结束，表示测试尚未执行；`guard` 和 CI 不参与。锁只协调同样选择
+    排队的进程，不能管理未选择排队的任务；有意统一预算时由使用者或宿主协调各入口。
   - **Agent 环境变量**：workspace runner 启动测试前清掉 Agent 终端可能带着、会改变测试结果
     但不属于被测代码的变量（`NODE_ENV`、`NODE_DEBUG`、`CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL`、
     `CINDY_INPUT_HANDOFF_ROUTE`），并在输出里列出清掉了哪些。新发现同类变量时加进
@@ -226,6 +230,8 @@ squash 后分支里的提交不会出现在 `main` 的历史中，对日常开�
   变化的 PR 无需修改文档，也无需另写经验总结。
 - **经验回写到已有依据**：纠正和排障发现说明错误或不完整时修原文；说明正确但入口遗漏时
   补入口或触发条件；能自动验证的问题优先补回归测试。一次环境故障不默认升级为长期规则。
+- **新增或改写测试**：按 [通用工程规范](engineering-conventions.md#32-新增测试的价值门槛) §3
+  核对价值门槛、性能预算、跨平台路径与防抖确定性（§3.4）。
 
 - **P0**（不改不能合）：红线／崩溃／数据丢失／跨平台失效／安全。
 - **P1**（本次必须修但不阻断流程）：明显 bug／规范违反／影响面没处理干净。

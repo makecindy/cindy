@@ -65,6 +65,7 @@
     "label": "Mentionner un ami",
     "avatarHint": "Mentionne cet ami à la fin du brouillon.",
     "allBots": "Tous les amis",
+    "groupBuddyTag": "Ami du groupe",
     "allBotsHint": "Amis uniquement"
   },
   "composer": {
@@ -90,6 +91,8 @@
   "timeline": {
     "newMessages_one": "{{count}} nouveau message",
     "newMessages_other": "{{count}} nouveaux messages",
+    "today": "Aujourd’hui",
+    "yesterday": "Hier",
     "emptyTitle": "Aucun message dans ce groupe",
     "emptyDescription": "Dites quelque chose pour commencer et vos amis se joindront à la conversation. Mentionnez un ami avec @ pour que lui seul réponde.",
     "roundEnded": "Les amis ont terminé",
@@ -583,6 +586,7 @@
   "groupSettings": {
     "assistantComputer": "Ordinateur d’exécution",
     "chooseComputer": "Choisir un ordinateur",
+    "thisComputer": "Cet ordinateur",
     "tabSettings": "Paramètres",
     "youAreOwner": "Vous êtes propriétaire",
     "youAreAdmin": "Vous êtes administrateur",

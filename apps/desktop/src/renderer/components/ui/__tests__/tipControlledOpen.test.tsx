@@ -156,4 +156,27 @@ describe('tooltip close requests', () => {
 
     expect(onOpenChange.mock.calls).toEqual([[false]]);
   });
+
+  // Unit: Tip renders an aria-hidden keycap when shortcut is provided and omits it when empty.
+  it('renders shortcut keycap only when shortcut is non-empty', async () => {
+    const view = render(
+      <Tip text="Collapse sidebar" shortcut="⌘B" delay={0}>
+        <button type="button">toggle</button>
+      </Tip>,
+    );
+    fireEvent.keyDown(document.body, { key: 'Tab' });
+    fireEvent.focus(screen.getByRole('button'));
+    const tip = await screen.findByRole('tooltip');
+    expect(tip.textContent).toContain('Collapse sidebar');
+    const kbd = tip.querySelector('kbd');
+    expect(kbd?.textContent).toBe('⌘B');
+    expect(kbd?.getAttribute('aria-hidden')).toBe('true');
+
+    view.rerender(
+      <Tip text="Collapse sidebar" shortcut="" delay={0}>
+        <button type="button">toggle</button>
+      </Tip>,
+    );
+    expect(screen.getByRole('tooltip').querySelector('kbd')).toBeNull();
+  });
 });

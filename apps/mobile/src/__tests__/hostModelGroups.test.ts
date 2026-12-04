@@ -28,6 +28,7 @@ import {
   stageHostSessionModelGroup,
   applyHostModelGroupRoute,
   buildHostModelGroupRouteNote,
+  formatHostModelGroupSwitchOfferModel,
   cachedHostModelGroups,
   cachedHostModelGroupsPayload,
   markHostModelGroupsStale,
@@ -42,6 +43,8 @@ import {
   implicitMobileSourceRouteSelection,
   isMobileSourceRouteProviderId,
   parseHostModelGroupsPayload,
+  resolveMobileSourceRouteStoredIdentity,
+  withMobileSourceRoutePluginEngines,
   withMobileSourceRouteProviders,
 } from '@/session/sourceRouteProviders';
 import { parseCompanionModelGroups } from '@/session/companionProfileData';
@@ -341,7 +344,9 @@ describe('host model group strategies', () => {
     expect(reason('usageHabit')).toBe('models.modelGroups.why.usageHabit');
     expect(reason('autoBalance')).toBe('models.modelGroups.why.autoBalance');
     expect(reason('lessBusy')).toBe('models.modelGroups.why.lessBusy');
+    expect(reason('secondaryFallback')).toBe('models.modelGroups.why.secondaryFallback');
     expect(reason('paygFallback')).toBe('models.modelGroups.why.paygFallback');
+    expect(reason('tierFallback')).toBe('models.modelGroups.why.tierFallback');
   });
 
   it('preserves route fastMode, parses sourceRoutes + expandedRoutes, and parses binding / switchOffer', async () => {
@@ -670,6 +675,172 @@ describe('host model group strategies', () => {
     expect(listed.providers.find((item) => item.id === 'sroute:auto:xai')?.name).toBe('xAI · 智能路由（2 个来源）');
     expect(listed.providers.find((item) => item.id === 'sroute:manual:team')?.name).toBe('团队 xAI · 智能路由（1 个来源）');
   });
+
+  // 协议兼容（handlersCore.ts accountId / providerGroupExhausted）：多账号本地选路/切换提议透传 accountId，
+  // 跨机路由剥离 accountId；供应商组撞上限时 switch-offer 附带 providerGroupExhausted: true。tier: unit。
+  it('forwards local accountId on bind and providerGroupExhausted on switch-offer', async () => {
+    const parsed = parseHostModelGroupResult({
+      outcome: 'routed',
+      groupName: 'Daily',
+      decisionId: 'dec-acc',
+      route: { agentKind: 'codex', providerId: 'openai', model: 'gpt-6', accountId: 'acct-2' },
+      modelName: 'GPT-6',
+      sourceName: 'OpenAI #2',
+      why: 'headroom',
+    });
+    expect(parsed?.outcome === 'routed' && parsed.route.accountId).toBe('acct-2');
+
+    // 跨机路由不携带本机 accountId（与宿主 handlersCore 校验一致）。
+    const remoteParsed = parseHostModelGroupResult({
+      outcome: 'routed',
+      groupName: 'Daily',
+      route: { agentKind: 'codex', providerId: 'openai', model: 'gpt-6', agentDeviceId: 'mac-2', accountId: 'acct-2' },
+      modelName: 'GPT-6',
+      sourceName: 'Mac 2',
+      why: 'order',
+    });
+    expect(remoteParsed?.outcome === 'routed' && remoteParsed.route.accountId).toBeUndefined();
+
+    const offer = parseHostModelGroupSwitchOffer({
+      selection: { type: 'route', id: 'daily' },
+      groupName: 'Daily',
+      agentKind: 'codex',
+      providerId: 'openai',
+      model: 'gpt-6',
+      accountId: 'acct-3',
+      modelName: 'GPT-6',
+      sourceName: 'OpenAI #3',
+      crossEngine: false,
+    });
+    expect(offer?.accountId).toBe('acct-3');
+
+    const invoke = vi.fn(async () => null) as unknown as RemoteInvoke;
+    const maker = createMobileMakerTransport({ deviceId: 'desk', invoke });
+    await applyHostModelGroupResult(maker, 'sess-acc', 'daily', parsed, null);
+    expect(invoke).toHaveBeenCalledWith('desk', 'model-groups:bind-session', [{
+      sessionId: 'sess-acc',
+      selection: { type: 'route', id: 'daily' },
+      route: { agentKind: 'codex', providerId: 'openai', model: 'gpt-6', accountId: 'acct-2' },
+    }]);
+
+    await maker.getModelGroupSwitchOffer('sess-acc', { providerGroupExhausted: true });
+    expect(invoke).toHaveBeenCalledWith('desk', 'model-groups:switch-offer', [{
+      sessionId: 'sess-acc',
+      providerGroupExhausted: true,
+    }]);
+  });
+
+  // 合并插件引擎（ACP）供应商路由 + 隐式挂接边界（sameModelsOnly / hidden parent）+ sroute: 身份还原。tier: unit。
+  it('merges plugin engine source routes, honors sameModelsOnly/hidden parents, and resolves stored sroute identity', () => {
+    const localAgy = {
+      key: 'antigravity:agy',
+      providerId: 'acp-plugin:antigravity:agy',
+      name: 'Antigravity',
+      availability: { state: 'available' as const },
+      models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['high' as const] }],
+      permissionModes: [],
+      defaultPermissionMode: 'ask',
+    };
+    const sharedAgy = { ...localAgy, deviceId: 'share:s1', deviceName: 'Alice' };
+    const payload = parseHostModelGroupsPayload({
+      routes: [],
+      sourceRoutes: [
+        {
+          id: 'auto:agy',
+          name: 'Antigravity',
+          sources: [
+            { providerId: 'acp-plugin:antigravity:agy' },
+            { providerId: 'acp-plugin:antigravity:agy', agentDeviceId: 'share:s1' },
+          ],
+        },
+        {
+          id: 'auto:claude',
+          name: 'Claude',
+          sources: [
+            { providerId: 'anthropic' },
+            { providerId: 'acp-plugin:antigravity:agy', sameModelsOnly: true },
+          ],
+        },
+        {
+          id: 'auto:hidden',
+          name: 'Hidden',
+          hidden: true,
+          sources: [{ providerId: 'acp-plugin:other:eng' }],
+        },
+      ],
+      expandedRoutes: [
+        {
+          id: 'auto:agy:gemini-4-neon',
+          name: 'Gemini 4 Neon',
+          parent: { id: 'auto:agy', name: 'Antigravity' },
+          candidates: [
+            { agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy', model: 'gemini-4-neon' },
+            { agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy', model: 'gemini-4-neon', agentDeviceId: 'share:s1' },
+          ],
+        },
+        {
+          id: 'auto:claude:opus',
+          name: 'Claude Opus',
+          parent: { id: 'auto:claude', name: 'Claude' },
+          candidates: [
+            { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus' },
+            { agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy', model: 'claude-opus' },
+          ],
+        },
+        {
+          id: 'auto:hidden:m1',
+          name: 'M1',
+          parent: { id: 'auto:hidden', name: 'Hidden' },
+          candidates: [{ agentKind: 'acp', providerId: 'acp-plugin:other:eng', model: 'm1' }],
+        },
+      ],
+    });
+
+    const merged = withMobileSourceRoutePluginEngines(
+      [localAgy, sharedAgy],
+      payload,
+      (name, count) => `${name} (${count})`,
+    );
+    // 虚拟合并条目排在前面，真实成员照常保留；混有内置供应商的 auto:claude 不重复拼出插件合并条目。
+    expect(merged.engines.map((item) => [item.providerId, item.deviceId ?? null])).toEqual([
+      ['sroute:auto:agy', null],
+      ['acp-plugin:antigravity:agy', null],
+      ['acp-plugin:antigravity:agy', 'share:s1'],
+    ]);
+    expect(merged.engines[0].name).toBe('Antigravity (2)');
+    expect(merged.hit('sroute:auto:agy', 'gemini-4-neon')?.route.id).toBe('auto:agy:gemini-4-neon');
+    expect(merged.shownAs('acp-plugin:antigravity:agy', 'auto:agy:gemini-4-neon')).toBe('sroute:auto:agy');
+    expect(merged.mergedOf('acp-plugin:antigravity:agy', 'gemini-4-neon', 'share:s1')).toEqual({
+      providerId: 'sroute:auto:agy',
+      modelId: 'gemini-4-neon',
+    });
+
+    // 隐式路由支持 ACP 合并成员，但排除 sameModelsOnly 独立来源与隐藏的父路由。
+    expect(implicitMobileSourceRouteSelection(payload, {
+      providerId: 'acp-plugin:antigravity:agy',
+      model: 'gemini-4-neon',
+    })).toEqual({ type: 'route', id: 'auto:agy:gemini-4-neon' });
+    expect(implicitMobileSourceRouteSelection(payload, {
+      providerId: 'acp-plugin:antigravity:agy',
+      model: 'claude-opus',
+    })).toBeNull();
+    expect(implicitMobileSourceRouteSelection(payload, {
+      providerId: 'acp-plugin:other:eng',
+      model: 'm1',
+    })).toBeNull();
+
+    // 虚拟 sroute: 身份还原为真实成员，不泄漏 sroute:。
+    const anthropic = {
+      id: 'anthropic', name: 'Anthropic', agents: ['claude-code'], connected: true, routing: {},
+      models: { 'claude-code': [{ id: 'claude-opus', name: 'Claude Opus', efforts: [] }] },
+    } as unknown as import('@cindy/model-providers').ProviderView;
+    const mergedBuiltIn = withMobileSourceRouteProviders([anthropic], payload);
+    expect(resolveMobileSourceRouteStoredIdentity(mergedBuiltIn, 'sroute:auto:claude', 'claude-opus')).toEqual({
+      providerId: 'anthropic',
+      modelId: 'claude-opus',
+      agentDeviceId: null,
+    });
+  });
 });
 
 // #14225, unit: existing-task picker must use the legacy concrete-model
@@ -717,4 +888,32 @@ it.each([
   } else {
     expect(bind).toHaveBeenCalledWith(expect.objectContaining({ selection: { type: 'route', id: 'r' }, deferSelection: {} }));
   }
+});
+
+// 2026-12-03 回归：
+// - 生产入口与结果：formatHostModelGroupSwitchOfferModel 格式化移动端「换到 X 继续」按钮里的模型与来源，
+//   跨电脑或分享来源带出位置名，本机来源保持原样。
+// - 回归依据：Mobile 会话页此前直接拼接 `${offer.modelName} · ${offer.sourceName}` 忽略 agentDeviceId。
+// - 最小输入：本机、另一台电脑、分享三条 switchOffer；tier: unit。
+it('formats mobile switch-offer labels with remote computer or share location names', () => {
+  const t = ((key: string, values?: Record<string, unknown>) =>
+    key === 'models.modelGroups.sourceOnDevice'
+      ? `${values?.provider} · ${values?.device}`
+      : key) as never;
+  const deviceName = (id: string) => (id === 'share:s1' ? '来自 Dash 的分享' : 'Mac mini');
+  expect(formatHostModelGroupSwitchOfferModel(
+    { modelName: 'Fable 5.2', sourceName: 'Anthropic · sub2@huang.co' },
+    t,
+    deviceName,
+  )).toBe('Fable 5.2 · Anthropic · sub2@huang.co');
+  expect(formatHostModelGroupSwitchOfferModel(
+    { modelName: 'Fable 5.2', sourceName: 'Anthropic', agentDeviceId: 'mac-mini' },
+    t,
+    deviceName,
+  )).toBe('Fable 5.2 · Anthropic · Mac mini');
+  expect(formatHostModelGroupSwitchOfferModel(
+    { modelName: 'Fable 5.2', sourceName: 'Anthropic', agentDeviceId: 'share:s1' },
+    t,
+    deviceName,
+  )).toBe('Fable 5.2 · Anthropic · 来自 Dash 的分享');
 });

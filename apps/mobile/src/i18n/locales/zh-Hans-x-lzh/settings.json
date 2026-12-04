@@ -120,6 +120,22 @@
         "wordmark": "Cindy 字标",
         "mark": "Cindy 符记"
       }
+    },
+    "readingScale": {
+      "title": "阅字大小",
+      "options": {
+        "xs": "至小",
+        "sm": "小",
+        "md": "常",
+        "lg": "大",
+        "xl": "至大"
+      },
+      "preview": "已撮所议之要，备君后览。",
+      "saveFailed": "此观感设置未能存之。"
+    },
+    "colorBlindFriendly": {
+      "title": "色盲友好状态色",
+      "saveFailed": "此观感设置未能存之。"
     }
   },
   "language": {
@@ -566,7 +582,12 @@
     "sourceShort_blank": "空白项目",
     "sourceShort_existing": "已有文件夹",
     "sourceShort_repository": "仓库导入",
-    "automaticMain": "主目录 · 自动创建",
+    "folderExists": "已有同名目录",
+    "pathOccupied": "此名已用",
+    "useExistingFolder": "用既有目录",
+    "createNamedFolder": "新建 {{name}}",
+    "checkLocationFailed": "未能查此处，请重试。",
+    "automaticMain": "拟建于此。若已有同名目录，则于名末依次缀 -2、-3 等。",
     "source_local": "本地文件夹",
     "sourceShort_local": "本地文件夹",
     "sourceHint_local": "填写名称自动创建，也可以选择已有文件夹。",

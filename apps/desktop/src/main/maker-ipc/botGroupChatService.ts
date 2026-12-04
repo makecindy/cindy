@@ -244,6 +244,8 @@ export interface BotGroupChatServiceDeps {
   onAccountPreferenceChanged?: (key: string) => void;
   /** Cloud companions (cloud-companions.md); absent keeps the Chat Server per-computer only. */
   companionCloud?: import('../companion-cloud/runtime.js').CompanionCloudHost;
+  /** This computer's Cindy display name (user-assigned name if cached, else OS ComputerName / hostname). */
+  deviceName?: () => string;
   now?: () => number;
   createId?: () => string;
   memberTurnTimeoutMs?: number;
@@ -2332,4 +2334,5 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
 
 export type BotGroupChatService = ReturnType<typeof createBotGroupChatService> & {
   chatServer?: import('../../shared/botGroupChat.js').ChatServerApi;
+  agentTools?: import('./chatServerAgentTools.js').GroupChatAgentService;
 };

@@ -14,6 +14,8 @@ import {
   readChatActors, readChatMe, readChatMessages, readChatRooms, readChatSnapshot, type ChatRequest, type Message, type Room,
 } from '../../../desktop/src/main/maker-ipc/chatServerGroupCore.js';
 import { isShareableThreadReply } from '../../../desktop/src/main/maker-ipc/chatServerThreads.js';
+import { createChatGroupQuote } from '../../../desktop/src/main/maker-ipc/chatGroupQuote.js';
+import { createChatServerAgentTools } from '../../../desktop/src/main/maker-ipc/chatServerAgentTools.js';
 import { CHAT_AUTH_RETRY_MS, ChatResponseError, chatErrorDiagnostic, chatGroupFailure, retryableResponse } from '../../../desktop/src/main/maker-ipc/chatServerErrors.js';
 import { chatWorkBackoffMs } from '../../../desktop/src/main/maker-ipc/chatWorkPolling.js';
 import type { BotGroupLaneTerminal } from '../../../desktop/src/main/maker-ipc/botGroupChatService.js';
@@ -21,6 +23,7 @@ import type { Execution } from '../../../desktop/src/main/maker-ipc/chatExecutio
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { botGroupStopRunEpoch, readBotGroupThreadShareCard, type BotGroupDetail } from '@cindy/maker-shared/botGroupChat';
+import { createConversationListState } from '@cindy/maker-shared/chatConversationList';
 import { settleBounded } from '../../../desktop/src/main/maker-ipc/chatTaskAttachments.js';
 import type WebSocket from 'ws';
 import { createHostGroupChanges } from './group-changes.js';
@@ -93,10 +96,16 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     current: () => !disposed && !isAppSessionBoundaryPending(), changed: emitChanged,
     identityDenied: () => { stopExecution(); identityCache.invalidate(); emitChanged(''); },
   }) : null;
+  let latestIdentity: Identity | undefined;
+  let personalList = createConversationListState();
+  let personalListSyncedAt = -Infinity;
   const invalidate = (refreshViews = false) => {
     authGeneration++;
     seenUnmatchedActiveBots.clear();
     identityCache.invalidate();
+    latestIdentity = undefined;
+    personalList = createConversationListState();
+    personalListSyncedAt = -Infinity;
     clearGroupReads();
     changes?.ownerChanged(refreshViews);
   };
@@ -564,6 +573,68 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       return {};
     }),
   };
+  const agentRequest: ChatRequest = async <T>(route: string, method = 'GET', body?: unknown, actorId?: string): Promise<T> => {
+    const current = captureScope();
+    const assertCurrent = () => {
+      if (!current() || (method !== 'GET' && ports.profileHeld())) throw new Error('OWNER_CHANGED');
+    };
+    assertCurrent();
+    const result = await ports.request<T>(route, new AbortController().signal, method, body, actorId, assertCurrent);
+    assertCurrent();
+    return result;
+  };
+  const agentTools = createChatServerAgentTools({
+    async ensureReady() {
+      const nextIdentity = await identity();
+      if (latestIdentity && latestIdentity.self !== nextIdentity.self) {
+        personalList = createConversationListState();
+        personalListSyncedAt = -Infinity;
+      }
+      latestIdentity = nextIdentity;
+      if (
+        chatGroupCapabilities(latestIdentity.me).supportsListRemoval &&
+        now() - personalListSyncedAt >= LIST_TTL_MS
+      ) {
+        await personalList.sync((route, method, body) => agentRequest(route, method, body));
+        personalListSyncedAt = now();
+      }
+    },
+    selfId: () => latestIdentity?.self ?? '',
+    supportsMessageSearch: () => (latestIdentity?.me.capabilities as { messageSearch?: number } | undefined)?.messageSearch === 1,
+    supportsListRemoval: () => latestIdentity ? chatGroupCapabilities(latestIdentity.me).supportsListRemoval : false,
+    supportsPublicAddress: () => latestIdentity ? chatGroupCapabilities(latestIdentity.me).supportsPublicAddress : false,
+    caps: () => {
+      const serverCaps = latestIdentity ? chatGroupCapabilities(latestIdentity.me) : null;
+      return {
+        independentReplies: serverCaps?.independentReplies === true,
+        supportsMemberMentionAll: serverCaps?.supportsMemberMentionAll === true,
+        supportsMentionAudiences: serverCaps?.supportsMentionAudiences === true,
+        supportsPersonalMentionHistory: serverCaps?.supportsPersonalMentionHistory === true,
+      };
+    },
+    api: agentRequest,
+    changed: emitChanged,
+    isHiddenRoom: roomId => personalList.hidden(roomId),
+    recentSnapshot: id => validatedSnapshot(agentRequest, id),
+    quoteSnapshot: (roomId, messageId, members, direct) =>
+      createChatGroupQuote(agentRequest, latestIdentity!.projection)(roomId, messageId, members, direct),
+    projection: {
+      memberName: (member, members) => latestIdentity!.projection.memberName(member, members),
+      shownMessages: (messages, members, assistantDeviceId) =>
+        latestIdentity!.projection.shownMessages(messages, members, assistantDeviceId),
+      isAssistant: member => latestIdentity!.projection.isAssistant(member),
+      attachmentName: block => chatAttachmentName(block, ports.untitledAttachment ?? (() => 'Attachment')),
+    },
+    localBot: actorId => latestIdentity?.executionDirectory.localBot(actorId),
+    assistantSessions: () => ({}),
+    taskCards: () => ({}),
+  });
+  const hostAgentTools: typeof agentTools = {
+    ...agentTools,
+    defaultGroupForSession: sessionId =>
+      (execution?.current() ? execution.defaultGroupForSession(sessionId) : undefined) ??
+      agentTools.defaultGroupForSession(sessionId),
+  };
   const provider = createBotGroupRemoteResourceProvider(() => disposed ? null : service, {
     captureScope,
     captureWrite(context) { return ports.captureAccess(context.controllerDeviceId, true); },
@@ -587,6 +658,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     hostExecutionReady: () => execution?.current() === true,
   });
   return { ...provider, refreshExecution, stopExecution,
+    agentTools: hostAgentTools,
     executionReady: () => execution?.current() === true,
     settleLaneTurn: (terminal: BotGroupLaneTerminal) => execution?.settleLaneTurn(terminal),
     isTaskCardOpener: (taskId: string, openerTaskId: string) => execution?.isTaskCardOpener(taskId, openerTaskId) === true,

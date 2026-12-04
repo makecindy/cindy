@@ -120,6 +120,22 @@
         "wordmark": "Cindy ロゴタイプ",
         "mark": "Cindy シンボル"
       }
+    },
+    "readingScale": {
+      "title": "メッセージの文字サイズ",
+      "options": {
+        "xs": "極小",
+        "sm": "小",
+        "md": "標準",
+        "lg": "大",
+        "xl": "特大"
+      },
+      "preview": "あとで読み返せるように、話し合った内容をまとめました。",
+      "saveFailed": "外観設定を保存できません。"
+    },
+    "colorBlindFriendly": {
+      "title": "色覚に配慮した状態色",
+      "saveFailed": "外観設定を保存できません。"
     }
   },
   "language": {
@@ -566,7 +582,12 @@
     "sourceShort_blank": "新規",
     "sourceShort_existing": "フォルダ",
     "sourceShort_repository": "リポジトリ",
-    "automaticMain": "メイン · 自動作成",
+    "folderExists": "同名のフォルダがあります",
+    "pathOccupied": "この名前は使用済みです",
+    "useExistingFolder": "既存のフォルダを使用",
+    "createNamedFolder": "{{name}} を作成",
+    "checkLocationFailed": "保存先を確認できませんでした。もう一度お試しください。",
+    "automaticMain": "作成予定の場所。同名のフォルダがある場合、末尾に -2、-3 などの番号が付きます。",
     "source_local": "ローカルフォルダ",
     "sourceShort_local": "ローカルフォルダ",
     "sourceHint_local": "名前を入力して作成するか、既存のフォルダを選択します。",

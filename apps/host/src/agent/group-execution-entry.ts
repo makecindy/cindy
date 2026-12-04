@@ -114,6 +114,21 @@ export function createHostGroupExecutionEntry(scope: HostGroupExecutionScope, po
     actPlan: (input: unknown, name: string) => action(() => control.actPlan(input, name)),
     settleLaneTurn: executor.core.settleLaneTurn,
     isTaskCardOpener: executor.core.isTaskCardOpener,
+    defaultGroupForSession(sessionId: string): string | undefined {
+      for (const [key, record] of Object.entries(local.assistantSessionStore().read())) {
+        if (record.sessionId === sessionId) {
+          const roomId = key.split(':thread:')[0] ?? '';
+          if (chatId.safeParse(roomId).success) return roomId;
+        }
+      }
+      const rooms = new Set<string>();
+      for (const card of Object.values(local.taskCardStore().read())) {
+        if (card.deviceId === null && card.taskId === sessionId && chatId.safeParse(card.roomId).success) {
+          rooms.add(card.roomId);
+        }
+      }
+      return rooms.size === 1 ? [...rooms][0] : undefined;
+    },
     setAutoContinue(roomId: string, autoContinue: boolean) {
       local.workspaces().save(roomId, { projectDir: null, plans: {}, ...local.workspaces().read(roomId), autoContinue });
       executor.trackAutoContinueRoom(roomId, autoContinue);

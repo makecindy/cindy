@@ -64,6 +64,7 @@ import {
   collectXdtFileLinks,
   collectXdtImageUrls,
 } from '../xdtRefs.js';
+import { hasTrailingSharedBotSignature } from '../sharedBotAttribution.js';
 
 const PATCH_THROTTLE_MS = 1500;
 /** Feishu caps serialized card request bodies at 30 KB. */
@@ -91,14 +92,15 @@ function fitsOneCard(card: unknown, markdown: string): boolean {
  * 写作中的中间帧只有一张卡片可用: 装不下时展示装得下的开头(切在内容边界上,
  * 代码块与表格保持完整), 并说明写完后会分条完整发送。
  */
-function fitIntermediateCard(text: string): unknown {
-  const full = buildMarkdownCardV2(text);
+function fitIntermediateCard(text: string, footerNote?: string): unknown {
+  const effectiveFooter = footerNote && !hasTrailingSharedBotSignature(text) ? footerNote : undefined;
+  const full = buildMarkdownCardV2(text, effectiveFooter);
   if (fitsOneCard(full, text)) return full;
   const suffix = transportMessages.streaming.replyContinues;
   const cut = cutMarkdownPrefix(text, (chunk) =>
-    fitsOneCard(buildMarkdownCardV2(`${chunk}${suffix}`), chunk),
+    fitsOneCard(buildMarkdownCardV2(`${chunk}${suffix}`, effectiveFooter), chunk),
   );
-  return buildMarkdownCardV2(cut ? `${cut.chunk}${suffix}` : suffix.trim());
+  return buildMarkdownCardV2(cut ? `${cut.chunk}${suffix}` : suffix.trim(), effectiveFooter);
 }
 
 /** 终稿的一段: 一张卡片承载的正文与尾部图片。 */
@@ -110,31 +112,33 @@ interface FinalPart {
 /**
  * 把终稿排成一张或多张卡片。整篇装得下就是一张(与以前逐字一致); 装不下时
  * 正文按内容边界分段, 尾部图片挂在最后一段后面、挂不下就另起卡片分批发。
- * 过程记录只在第一张, 多张时每张底部带页码。
+ * 过程记录只在第一张, 共享 Bot 群聊署名只在最后一张, 多张时每张底部带页码。
  */
 function buildFinalCards(
   text: string,
   imageMap: Map<string, string> | null,
   extraImageKeys: readonly string[],
   process: StreamingProcessRecord | undefined,
+  footerNote?: string,
 ): unknown[] {
-  const cardOf = (part: FinalPart, first: boolean, partNote?: string): unknown =>
+  const effectiveFooter = footerNote && !hasTrailingSharedBotSignature(text) ? footerNote : undefined;
+  const cardOf = (part: FinalPart, first: boolean, partNote?: string, cardFooter?: string): unknown =>
     buildReplyCardV2({
       text: part.text,
       imageMap,
       appendImageKeys: part.extras,
       ...(first && process ? { process } : {}),
       ...(partNote ? { partNote } : {}),
+      ...(cardFooter ? { footerNote: cardFooter } : {}),
     });
-  const whole = cardOf({ text, extras: extraImageKeys }, true);
+  const whole = cardOf({ text, extras: extraImageKeys }, true, undefined, effectiveFooter);
   if (fitsOneCard(whole, text)) return [whole];
 
-  // 页码要等分完才知道总数: 先按最长的页码占位(中间页的文案比末页长), 保证填上
-  // 真页码后仍装得下。
+  // 页码与末卡署名要等分完才知道总数: 先按最长的页码与署名占位, 保证填上后仍装得下。
   const reserve = transportMessages.streaming.partNote(98, 99);
   const parts: FinalPart[] = text.trim()
     ? splitMarkdownForCards(text, (chunk, index) =>
-        fitsOneCard(cardOf({ text: chunk, extras: [] }, index === 0, reserve), chunk),
+        fitsOneCard(cardOf({ text: chunk, extras: [] }, index === 0, reserve, effectiveFooter), chunk),
       ).map((chunk) => ({ text: chunk, extras: [] }))
     : [];
 
@@ -142,7 +146,7 @@ function buildFinalCards(
   const last = parts[parts.length - 1];
   if (last && pending.length > 0 && pending.length <= EXTRA_IMAGES_PER_CARD) {
     const withImages: FinalPart = { text: last.text, extras: pending };
-    if (fitsOneCard(cardOf(withImages, parts.length === 1, reserve), last.text)) {
+    if (fitsOneCard(cardOf(withImages, parts.length === 1, reserve, effectiveFooter), last.text)) {
       parts[parts.length - 1] = withImages;
       pending = [];
     }
@@ -151,7 +155,10 @@ function buildFinalCards(
     let take = Math.min(pending.length, EXTRA_IMAGES_PER_CARD);
     while (
       take > 1 &&
-      !fitsOneCard(cardOf({ text: '', extras: pending.slice(0, take) }, parts.length === 0, reserve), '')
+      !fitsOneCard(
+        cardOf({ text: '', extras: pending.slice(0, take) }, parts.length === 0, reserve, effectiveFooter),
+        '',
+      )
     ) {
       take = Math.floor(take / 2);
     }
@@ -161,15 +168,17 @@ function buildFinalCards(
 
   const total = parts.length;
   return parts.map((part, index) => {
+    const isLast = index === total - 1;
     const card = cardOf(
       part,
       index === 0,
       total > 1 ? transportMessages.streaming.partNote(index + 1, total) : undefined,
+      isLast ? effectiveFooter : undefined,
     );
     // 切不动的极端内容(单个不可再分的片段就超限)仍给一句明确说明, 不发会被拒的卡。
     return cardRequestBytes(card) <= FEISHU_CARD_REQUEST_MAX_BYTES
       ? card
-      : buildMarkdownCardV2(transportMessages.streaming.deliveryFailed);
+      : buildMarkdownCardV2(transportMessages.streaming.deliveryFailed, isLast ? effectiveFooter : undefined);
   });
 }
 
@@ -207,6 +216,8 @@ export interface FeishuStreamingDeps {
     sendFile(absPath: string, name: string | undefined): Promise<void>;
   };
   log: { debug(message: string): void; warn(message: string): void; error(message: string): void };
+  /** 共享官方 Bot 群聊卡片底部的归属署名（私聊与个人 Bot 省略）。 */
+  footerNote?: string;
   /** 把内部的异步入口绑到创建时的连接作用域(个人 bot 的事件可能来自别的作用域)。 */
   bind?<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => R;
 }
@@ -351,7 +362,7 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
     const snapshot = this.buffer;
     this.inFlight = (async () => {
       try {
-        const card = fitIntermediateCard(text);
+        const card = fitIntermediateCard(text, this.deps.footerNote);
         if (this.messageIdValue === null) this.messageIdValue = await this.deps.createCard(card);
         else await this.deps.updateCard(this.messageIdValue, card);
         this.flushed = snapshot;
@@ -490,14 +501,15 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
         null,
         [],
         this.process,
+        deps.footerNote,
       );
     } else if (hasAnyImage) {
       // 文本空但有图(画完图没说话) — 不要在图上面塞 "(空回复)" 占位, 让图自己说话。
-      cards = buildFinalCards(cardText, imageMap, extraImageKeys, this.process);
+      cards = buildFinalCards(cardText, imageMap, extraImageKeys, this.process, deps.footerNote);
     } else if (cardTextTrimmed.length > 0) {
-      cards = buildFinalCards(cardText, null, [], this.process);
+      cards = buildFinalCards(cardText, null, [], this.process, deps.footerNote);
     } else {
-      cards = [buildMarkdownCardV2(transportMessages.streaming.deliveryFailed)];
+      cards = [buildMarkdownCardV2(transportMessages.streaming.deliveryFailed, deps.footerNote)];
       answered = false;
     }
     try {

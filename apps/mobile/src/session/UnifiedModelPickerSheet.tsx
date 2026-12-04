@@ -86,6 +86,8 @@ import { remoteFilterId } from "./remoteSourceFilters";
 import {
   MODEL_GROUPS_FILTER_ID,
   isMobileSourceRouteProviderId,
+  resolveMobileSourceRouteStoredIdentity,
+  withMobileSourceRoutePluginEngines,
   withMobileSourceRouteProviders,
   type HostModelGroupsPayload,
 } from "./sourceRouteProviders";
@@ -109,13 +111,16 @@ function remoteParameterOverride(
   memory: MobileModelMemoryAccessors | undefined,
   entry: UnifiedModelEntry,
   agents: readonly AgentKind[],
+  target?: { providerId: string; modelId: string },
 ): boolean {
   if (!memory) return false;
   return agents.some((agent) => {
     const capability = entry.capabilities[agent];
     if (!capability) return false;
-    const effort = memory.getEffort(agent, entry.providerId, capability.wireModelId);
-    const fast = memory.getFast(agent, entry.providerId, capability.wireModelId);
+    const providerId = target?.providerId ?? entry.providerId;
+    const modelId = target?.modelId ?? capability.wireModelId;
+    const effort = memory.getEffort(agent, providerId, modelId);
+    const fast = memory.getFast(agent, providerId, modelId);
     return (
       (effort !== undefined &&
         (!!memory.clearEffort ||
@@ -632,6 +637,49 @@ export function UnifiedModelPickerSheet(
       t,
     ],
   );
+  const sourceRoutePluginEngines = useMemo(
+    () =>
+      withMobileSourceRoutePluginEngines(
+        pluginEngineOptions?.engines ?? [],
+        modelGroupOptions?.sourceRoutesPayload,
+        (name, count) =>
+          t("models.modelGroups.sourceRouteTitle", {
+            name,
+            count,
+            defaultValue: `${name} (${count})`,
+          }),
+      ),
+    [pluginEngineOptions?.engines, modelGroupOptions?.sourceRoutesPayload, t],
+  );
+  const shownMergedPluginEngineId = pluginEngineOptions?.active
+    ? sourceRoutePluginEngines.shownAs(
+        pluginEngineOptions.active.providerId,
+        modelGroupOptions?.activeRouteId,
+        pluginEngineOptions.active.deviceId ?? null,
+      )
+    : null;
+  const effectivePluginEngineOptions = useMemo(() => {
+    if (!pluginEngineOptions) return undefined;
+    let active = pluginEngineOptions.active;
+    if (active && shownMergedPluginEngineId) {
+      const mapped = sourceRoutePluginEngines.mergedOf(
+        active.providerId,
+        active.modelId,
+        active.deviceId ?? null,
+      );
+      active = {
+        ...active,
+        providerId: shownMergedPluginEngineId,
+        deviceId: undefined,
+        ...(mapped?.providerId === shownMergedPluginEngineId ? { modelId: mapped.modelId } : {}),
+      };
+    }
+    return {
+      ...pluginEngineOptions,
+      engines: sourceRoutePluginEngines.engines,
+      active,
+    };
+  }, [pluginEngineOptions, sourceRoutePluginEngines, shownMergedPluginEngineId]);
   const displayProviders = sourceRoutes.providers;
   // 混合余额：路由和被控电脑上几个账号的供应商写它一共剩多少(成员的平均)，与 Desktop 同一套算法。
   const mixedMemberName = (deviceId: string | null, providerId: string) => {
@@ -947,14 +995,42 @@ export function UnifiedModelPickerSheet(
   ): UnifiedMobileRow => {
     const provider = displayProviders.find((item) => item.id === entry.providerId);
     const routed = isMobileSourceRouteProviderId(entry.providerId);
+    const stored = routed
+      ? resolveMobileSourceRouteStoredIdentity(sourceRoutes, entry.providerId, entry.modelId)
+      : null;
+    const rowMemory: MobileModelMemoryAccessors | undefined = routed
+      ? (() => {
+          if (!stored) return undefined;
+          const baseMemory = stored.agentDeviceId
+            ? (rememberRemote ? remoteAgentModelMemoryFor(stored.agentDeviceId) : undefined)
+            : p.modelMemory;
+          if (!baseMemory) return undefined;
+          return {
+            getEffort: (agent, _pid, _mid) => baseMemory.getEffort(agent, stored.providerId, stored.modelId),
+            setEffort: (agent, _pid, _mid, effort) => baseMemory.setEffort(agent, stored.providerId, stored.modelId, effort),
+            getFast: (agent, _pid, _mid) => baseMemory.getFast(agent, stored.providerId, stored.modelId),
+            setFast: (agent, _pid, _mid, fast) => baseMemory.setFast(agent, stored.providerId, stored.modelId, fast),
+            ...(baseMemory.clearEffort
+              ? { clearEffort: (agent: AgentKind, _pid: string | null | undefined, _mid: string) => baseMemory.clearEffort!(agent, stored.providerId, stored.modelId) }
+              : {}),
+            ...(baseMemory.clearFast
+              ? { clearFast: (agent: AgentKind, _pid: string | null | undefined, _mid: string) => baseMemory.clearFast!(agent, stored.providerId, stored.modelId) }
+              : {}),
+          };
+        })()
+      : p.modelMemory;
     const selected =
       entry.providerId === sourceId && matchesEntry(entry, p.activeModelId);
     const config = resolveMobileModelConfig(entry, {
       favorite,
       live: !favorite && selected ? selection : undefined,
       pinned: p.existingSessionRoute ? p.agentKind : undefined,
-      override: prefs.value.engines[modelKey(entry.providerId, entry.modelId)],
-      memory: p.modelMemory,
+      override: routed
+        ? (stored && !stored.agentDeviceId
+            ? prefs.value.engines[modelKey(stored.providerId, stored.modelId)]
+            : undefined)
+        : prefs.value.engines[modelKey(entry.providerId, entry.modelId)],
+      memory: rowMemory,
       fastCapable,
     });
     return {
@@ -1177,7 +1253,26 @@ export function UnifiedModelPickerSheet(
     if (isPluginEngineFavoriteProviderId(item.providerId)) {
       if (!pluginEngineOptions) return [];
       const resolved = resolveMobilePluginEngineFavorite(item, pluginEngineOptions.engines, pluginEngineLabels);
-      return resolved ? [{ kind: "pluginEngine", row: resolved }] : [];
+      if (!resolved) return [];
+      const mergedPlugin = sourceRoutePluginEngines.mergedOf(resolved.providerId, resolved.modelId, resolved.deviceId);
+      const mergedEngine = mergedPlugin
+        ? sourceRoutePluginEngines.engines.find((engine) => !engine.deviceId && engine.providerId === mergedPlugin.providerId)
+        : undefined;
+      if (mergedPlugin && mergedEngine && sourceRoutePluginEngines.hit(mergedPlugin.providerId, mergedPlugin.modelId)) {
+        return [{
+          kind: "pluginEngine",
+          row: {
+            ...resolved,
+            providerId: mergedPlugin.providerId,
+            deviceId: undefined,
+            remoteDevice: undefined,
+            modelId: mergedPlugin.modelId,
+            subtitle: mergedEngine.name,
+            engineName: mergedEngine.name,
+          },
+        }];
+      }
+      return [{ kind: "pluginEngine", row: resolved }];
     }
     const source = parseAgentDeviceFavoriteSource(item.providerId);
     if (source) {
@@ -1370,16 +1465,16 @@ export function UnifiedModelPickerSheet(
                 : rawLabel || t("session.menu.usage.quota"),
       },
     );
-  const matchingPluginEngines = pluginEngineOptions
+  const matchingPluginEngines = effectivePluginEngineOptions
     ? all
-      ? pluginEngineOptions.engines
-      : pluginEngineOptions.engines.filter(
+      ? effectivePluginEngineOptions.engines
+      : effectivePluginEngineOptions.engines.filter(
           (engine) => pluginEngineFilterId(engine.providerId, engine.deviceId) === listFilter,
         )
     : [];
-  const pluginEngineGroups = pluginEngineOptions && matchingPluginEngines.length
+  const pluginEngineGroups = effectivePluginEngineOptions && matchingPluginEngines.length
     ? buildPluginEngineGroups(
-        { engines: matchingPluginEngines, active: pluginEngineOptions.active },
+        { engines: matchingPluginEngines, active: effectivePluginEngineOptions.active },
         query,
         {
           defaultModel: t("models.pluginEngines.defaultModel"),
@@ -1451,33 +1546,56 @@ export function UnifiedModelPickerSheet(
   };
   // 这一行存进收藏时用的来源:被控电脑自己的供应商照旧;同账号另一台电脑把电脑编进去。
   // 分享来的供应商用 Desktop 同一套键(分享、成员、供应商、区域),并且必须能经收藏通道往返。
-  const favoriteSourceOf = (value: UnifiedMobileRow): string | null => {
-    const device = value.remoteDevice;
-    if (!device) return value.entry.providerId;
-    if (isProviderShareAgentDeviceId(device.deviceId)) {
-      const identity = remoteCatalogs.find((item) => item.deviceId === device.deviceId)?.favoriteSource;
-      if (!identity || identity.providerId !== value.entry.providerId) return null;
+  // 虚拟 sroute: 条目还原为展开路由的真实成员身份，避免把 sroute: 写入跨设备收藏。
+  const encodeRemoteFavoriteSource = (deviceId: string, providerId: string): string | null => {
+    if (isProviderShareAgentDeviceId(deviceId)) {
+      const identity = remoteCatalogs.find((item) => item.deviceId === deviceId)?.favoriteSource;
+      if (!identity || identity.providerId !== providerId) return null;
       return providerShareFavoriteWireKey(identity);
     }
     try {
-      return agentDeviceFavoriteSource({
-        deviceId: device.deviceId,
-        providerId: value.entry.providerId,
-      });
+      return agentDeviceFavoriteSource({ deviceId, providerId });
     } catch {
       return null;
     }
   };
+  const storedRowIdentity = row && !row.remoteDevice && isMobileSourceRouteProviderId(row.entry.providerId)
+    ? resolveMobileSourceRouteStoredIdentity(sourceRoutes, row.entry.providerId, row.entry.modelId)
+    : null;
+  const favoriteSourceOf = (value: UnifiedMobileRow): string | null => {
+    const device = value.remoteDevice;
+    if (device) return encodeRemoteFavoriteSource(device.deviceId, value.entry.providerId);
+    if (isMobileSourceRouteProviderId(value.entry.providerId)) {
+      const stored = resolveMobileSourceRouteStoredIdentity(sourceRoutes, value.entry.providerId, value.entry.modelId);
+      if (!stored) return null;
+      return stored.agentDeviceId
+        ? encodeRemoteFavoriteSource(stored.agentDeviceId, stored.providerId)
+        : stored.providerId;
+    }
+    return value.entry.providerId;
+  };
   const favoriteSource = row ? favoriteSourceOf(row) : null;
+  const storedFavoriteModelId = row
+    ? (storedRowIdentity?.modelId ?? (row.entry.enginePreferenceId ?? row.entry.modelId))
+    : "";
   // A source model can have several saved configurations. Missing effort is the
   // catalog default (seeded favorites store none). A non-empty effort the catalog
   // no longer offers stays unmatched, so a retired tier is not this default row.
   const favoriteEntries = row?.remoteDevice
     ? remoteDirectories.find(directory => directory.catalog.deviceId === row.remoteDevice!.deviceId)?.entries ?? []
-    : entries;
+    : storedRowIdentity?.agentDeviceId
+      ? remoteDirectories.find(directory => directory.catalog.deviceId === storedRowIdentity.agentDeviceId)?.entries ?? []
+      : entries;
   const storedFavoriteMatches = (item: MobileModelFavorite): boolean => {
     if (!row || favoriteSource === null || item.providerId !== favoriteSource) return false;
-    if (resolveStoredModelEntry(favoriteEntries, row.entry.providerId, item.modelId) !== row.entry) return false;
+    if (storedRowIdentity) {
+      const concreteEntry = resolveStoredModelEntry(favoriteEntries, storedRowIdentity.providerId, item.modelId);
+      const matchesConcrete = item.modelId === storedRowIdentity.modelId
+        || (concreteEntry !== undefined && concreteEntry.modelId === storedRowIdentity.modelId);
+      if (!matchesConcrete) return false;
+    } else if (resolveStoredModelEntry(favoriteEntries, row.entry.providerId, item.modelId) !== row.entry) {
+      return false;
+    }
     const capability = row.entry.capabilities[item.agent];
     const effort = item.effort
       ? item.effort
@@ -1513,35 +1631,45 @@ export function UnifiedModelPickerSheet(
   const resetAgents = row
     ? [...new Set([row.config.agent, recommendedConfig!.agent])]
     : [];
+  const storedLocalResetTarget = row && !row.remoteDevice
+    ? (isMobileSourceRouteProviderId(row.entry.providerId)
+        ? (storedRowIdentity && !storedRowIdentity.agentDeviceId ? storedRowIdentity : null)
+        : { providerId: row.entry.providerId, modelId: row.entry.modelId, agentDeviceId: null })
+    : null;
   const localCanReset =
     !!row &&
     (!sameConfiguration(row.config, recommendedConfig!) ||
-      prefs.value.engines[modelKey(row.entry.providerId, row.entry.modelId)] !==
-        undefined ||
-      resetAgents.some((agent) => {
-        const capability = row.entry.capabilities[agent];
-        if (!capability) return false;
-        const effort = p.modelMemory?.getEffort(
-          agent,
-          row.entry.providerId,
-          capability.wireModelId,
-        );
-        const fast = p.modelMemory?.getFast(
-          agent,
-          row.entry.providerId,
-          capability.wireModelId,
-        );
-        // Session mirrors cannot delete remote preferences. Like Desktop, those
-        // accessors restore values; their default-valued echoes are not overrides.
-        return (
-          (effort !== undefined &&
-            (!!p.modelMemory?.clearEffort ||
-              effort !==
-                (capability.defaultEffort ?? capability.efforts[0] ?? ""))) ||
-          (fast !== undefined && (!!p.modelMemory?.clearFast || fast))
-        );
-      }));
-  // 另一台电脑:推荐值以外的档位 / Fast,或这次打开里改过的引擎,都可以恢复推荐。
+      (storedLocalResetTarget !== null &&
+        (prefs.value.engines[
+          modelKey(storedLocalResetTarget.providerId, storedLocalResetTarget.modelId)
+        ] !== undefined ||
+          resetAgents.some((agent) => {
+            const capability = row.entry.capabilities[agent];
+            if (!capability) return false;
+            const memoryModelId = isMobileSourceRouteProviderId(row.entry.providerId)
+              ? storedLocalResetTarget.modelId
+              : capability.wireModelId;
+            const effort = p.modelMemory?.getEffort(
+              agent,
+              storedLocalResetTarget.providerId,
+              memoryModelId,
+            );
+            const fast = p.modelMemory?.getFast(
+              agent,
+              storedLocalResetTarget.providerId,
+              memoryModelId,
+            );
+            // Session mirrors cannot delete remote preferences. Like Desktop, those
+            // accessors restore values; their default-valued echoes are not overrides.
+            return (
+              (effort !== undefined &&
+                (!!p.modelMemory?.clearEffort ||
+                  effort !==
+                    (capability.defaultEffort ?? capability.efforts[0] ?? ""))) ||
+              (fast !== undefined && (!!p.modelMemory?.clearFast || fast))
+            );
+          }))));
+  // 另一台电脑(含虚拟合并行指向的远程成员):推荐值以外的档位 / Fast,或已保存的远程记忆覆盖,都可以恢复推荐。
   const canReset = row?.remoteDevice
     ? !sameConfiguration(row.config, recommendedConfig!) ||
       remoteParameterOverride(
@@ -1549,7 +1677,15 @@ export function UnifiedModelPickerSheet(
         row.entry,
         resetAgents,
       )
-    : localCanReset;
+    : row && storedRowIdentity?.agentDeviceId
+      ? !sameConfiguration(row.config, recommendedConfig!) ||
+        remoteParameterOverride(
+          rememberRemote ? remoteAgentModelMemoryFor(storedRowIdentity.agentDeviceId) : undefined,
+          row.entry,
+          resetAgents,
+          { providerId: storedRowIdentity.providerId, modelId: storedRowIdentity.modelId },
+        )
+      : localCanReset;
   const pluginEngineFavoriteWireKey = (engine: MobilePluginEngine): string | null => {
     if (!engine.deviceId) return engine.providerId;
     if (isProviderShareAgentDeviceId(engine.deviceId)) {
@@ -1566,8 +1702,8 @@ export function UnifiedModelPickerSheet(
     }
   };
   const activePluginEngine =
-    pluginTarget && pluginEngineOptions
-      ? pluginEngineOptions.engines.find((engine) => isSamePluginEngineChoice(engine, pluginTarget))
+    pluginTarget && effectivePluginEngineOptions
+      ? effectivePluginEngineOptions.engines.find((engine) => isSamePluginEngineChoice(engine, pluginTarget))
       : undefined;
   const originPluginFavorite = pluginTarget?.uid
     ? prefs.value.favorites.find((item) => item.uid === pluginTarget.uid)
@@ -1581,8 +1717,8 @@ export function UnifiedModelPickerSheet(
       : activePluginEngine.models.find((item) => item.id === pluginTarget.modelId);
     if (!isDefault && !model) return undefined;
     const selected =
-      isSamePluginEngineChoice(pluginEngineOptions?.active, activePluginEngine) &&
-      pluginEngineOptions?.active?.modelId === pluginTarget.modelId;
+      isSamePluginEngineChoice(effectivePluginEngineOptions?.active, activePluginEngine) &&
+      effectivePluginEngineOptions?.active?.modelId === pluginTarget.modelId;
     const rememberedEffort =
       !originPluginFavorite && !selected
         ? pluginEfforts.get(pluginEffortKey(activePluginEngine, pluginTarget.modelId))
@@ -1596,7 +1732,7 @@ export function UnifiedModelPickerSheet(
           : resolvePluginEngineEffort(
               activePluginEngine,
               pluginTarget.modelId,
-              selected ? pluginEngineOptions?.active?.effort : rememberedEffort,
+              selected ? effectivePluginEngineOptions?.active?.effort : rememberedEffort,
             );
     const choiceKey = pluginEngineChoiceKey(activePluginEngine);
     const deviceLabel = activePluginEngine.deviceId
@@ -1623,10 +1759,27 @@ export function UnifiedModelPickerSheet(
       ...(originPluginFavorite ? { favorite: originPluginFavorite } : {}),
     };
   })();
-  const pluginFavoriteSource = activePluginEngine ? pluginEngineFavoriteWireKey(activePluginEngine) : null;
+  const storedPluginFavoriteTarget = (() => {
+    if (!activePluginEngine || !activePluginRow) return null;
+    if (!isMobileSourceRouteProviderId(activePluginEngine.providerId)) {
+      const source = pluginEngineFavoriteWireKey(activePluginEngine);
+      return source ? { source, modelId: activePluginRow.modelId } : null;
+    }
+    const mergedHit = sourceRoutePluginEngines.hit(activePluginEngine.providerId, activePluginRow.modelId);
+    if (!mergedHit) return null;
+    const concreteEngine = pluginEngineOptions?.engines.find(
+      (engine) =>
+        engine.providerId === mergedHit.candidate.providerId
+        && (engine.deviceId ?? null) === (mergedHit.candidate.agentDeviceId ?? null),
+    );
+    const source = concreteEngine ? pluginEngineFavoriteWireKey(concreteEngine) : null;
+    return source ? { source, modelId: mergedHit.candidate.model } : null;
+  })();
+  const pluginFavoriteSource = storedPluginFavoriteTarget?.source ?? null;
+  const pluginFavoriteModelId = storedPluginFavoriteTarget?.modelId ?? activePluginRow?.modelId ?? "";
   const pluginFavoriteMatches = (item: MobileModelFavorite): boolean => {
     if (!activePluginRow || !activePluginEngine || pluginFavoriteSource === null) return false;
-    if (item.providerId !== pluginFavoriteSource || item.modelId !== activePluginRow.modelId) return false;
+    if (item.providerId !== pluginFavoriteSource || item.modelId !== pluginFavoriteModelId) return false;
     const itemEffort = resolvePluginEngineEffort(activePluginEngine, activePluginRow.modelId, item.effort);
     return itemEffort === activePluginRow.effort;
   };
@@ -1753,15 +1906,47 @@ export function UnifiedModelPickerSheet(
     if (row.disabled || !pluginEngineOptions) return;
     void transact(async (isCurrent) => {
       const nextEffort = effort ?? row.effort ?? undefined;
-      const apply = effort !== undefined
-        ? (pluginEngineOptions.onConfigure ?? pluginEngineOptions.onSelect)
-        : pluginEngineOptions.onSelect;
-      const applied = await apply({
-        providerId: row.providerId,
-        ...(row.deviceId ? { deviceId: row.deviceId } : {}),
-        modelId: row.modelId,
-        ...(nextEffort ? { effort: nextEffort } : {}),
-      });
+      const mergedHit = !row.deviceId
+        ? sourceRoutePluginEngines.hit(row.providerId, row.modelId)
+        : null;
+      let applied: boolean | void;
+      if (mergedHit) {
+        if (modelGroupOptions?.onPickMerged) {
+          applied = await modelGroupOptions.onPickMerged(mergedHit.route.id, {
+            agent: p.agentKind,
+            providerId: mergedHit.candidate.providerId,
+            modelId: mergedHit.candidate.model,
+            effort: nextEffort ?? "",
+            fast: false,
+          });
+        } else {
+          const apply = effort !== undefined
+            ? (pluginEngineOptions.onConfigure ?? pluginEngineOptions.onSelect)
+            : pluginEngineOptions.onSelect;
+          applied = await apply({
+            providerId: mergedHit.candidate.providerId,
+            ...(mergedHit.candidate.agentDeviceId ? { deviceId: mergedHit.candidate.agentDeviceId } : {}),
+            modelId: mergedHit.candidate.model,
+            ...(nextEffort ? { effort: nextEffort } : {}),
+          });
+          if (applied !== false && isCurrent()) {
+            modelGroupOptions?.onAttach?.(mergedHit.route.id);
+          }
+        }
+      } else {
+        const apply = effort !== undefined
+          ? (pluginEngineOptions.onConfigure ?? pluginEngineOptions.onSelect)
+          : pluginEngineOptions.onSelect;
+        applied = await apply({
+          providerId: row.providerId,
+          ...(row.deviceId ? { deviceId: row.deviceId } : {}),
+          modelId: row.modelId,
+          ...(nextEffort ? { effort: nextEffort } : {}),
+        });
+        if (applied !== false && isCurrent()) {
+          modelGroupOptions?.onAttach?.(null);
+        }
+      }
       if (applied !== false && isCurrent()) {
         setPluginEfforts((current) => {
           const key = pluginEffortKey(row, row.modelId);
@@ -1809,9 +1994,9 @@ export function UnifiedModelPickerSheet(
     const key = pluginEffortKey(activePluginRow, activePluginRow.modelId);
     const liveFavorite =
       !!originPluginFavorite &&
-      isSamePluginEngineChoice(pluginEngineOptions.active, activePluginRow) &&
-      pluginEngineOptions.active?.modelId === activePluginRow.modelId &&
-      resolvePluginEngineEffort(activePluginEngine, activePluginRow.modelId, pluginEngineOptions.active?.effort) ===
+      isSamePluginEngineChoice(effectivePluginEngineOptions?.active, activePluginRow) &&
+      effectivePluginEngineOptions?.active?.modelId === activePluginRow.modelId &&
+      resolvePluginEngineEffort(activePluginEngine, activePluginRow.modelId, effectivePluginEngineOptions?.active?.effort) ===
         activePluginRow.effort;
     const savedNotice = t(
       pluginTarget?.uid && pluginFavoriteToRemove
@@ -1820,13 +2005,32 @@ export function UnifiedModelPickerSheet(
     );
     if (activePluginRow.selected || liveFavorite) {
       void transact(async (isCurrent) => {
-        const configurePlugin = pluginEngineOptions.onConfigure ?? pluginEngineOptions.onSelect;
-        const applied = await configurePlugin({
-          providerId: activePluginRow.providerId,
-          ...(activePluginRow.deviceId ? { deviceId: activePluginRow.deviceId } : {}),
-          modelId: activePluginRow.modelId,
-          effort: nextEffort,
-        });
+        const mergedHit = !activePluginRow.deviceId
+          ? sourceRoutePluginEngines.hit(activePluginRow.providerId, activePluginRow.modelId)
+          : null;
+        let applied: boolean | void;
+        if (mergedHit && modelGroupOptions?.onPickMerged) {
+          applied = await modelGroupOptions.onPickMerged(mergedHit.route.id, {
+            agent: p.agentKind,
+            providerId: mergedHit.candidate.providerId,
+            modelId: mergedHit.candidate.model,
+            effort: nextEffort,
+            fast: false,
+          });
+        } else {
+          const configurePlugin = pluginEngineOptions.onConfigure ?? pluginEngineOptions.onSelect;
+          applied = await configurePlugin({
+            providerId: mergedHit ? mergedHit.candidate.providerId : activePluginRow.providerId,
+            ...((mergedHit ? mergedHit.candidate.agentDeviceId : activePluginRow.deviceId)
+              ? { deviceId: mergedHit ? mergedHit.candidate.agentDeviceId : activePluginRow.deviceId }
+              : {}),
+            modelId: mergedHit ? mergedHit.candidate.model : activePluginRow.modelId,
+            effort: nextEffort,
+          });
+          if (applied !== false && isCurrent()) {
+            modelGroupOptions?.onAttach?.(mergedHit ? mergedHit.route.id : null);
+          }
+        }
         if (applied !== false && isCurrent()) {
           setPluginEfforts((current) => {
             if (!current.has(key)) return current;
@@ -1939,48 +2143,69 @@ export function UnifiedModelPickerSheet(
       // write for a panel that closed or changed its binding while waiting.
       if (!isCurrent()) return;
       try {
-        const engines = { ...prefs.value.engines };
-        const key = modelKey(row.entry.providerId, row.entry.modelId);
-        if (reset) delete engines[key];
-        else engines[key] = config.agent;
-        await prefs.save({ ...prefs.value, engines });
-        if (reset) {
-          // Reset the model's overrides, including the previous engine's
-          // parameters. Other models and saved favorite copies stay intact.
-          for (const agent of resetAgents) {
-            const capability = row.entry.capabilities[agent];
-            if (!capability) continue;
-            const modelId = capability.wireModelId;
-            const effort =
-              capability.defaultEffort ?? capability.efforts[0] ?? "";
-            if (p.modelMemory?.clearEffort)
-              p.modelMemory.clearEffort(agent, config.providerId, modelId);
-            else if (effort)
+        const stored = isMobileSourceRouteProviderId(row.entry.providerId)
+          ? resolveMobileSourceRouteStoredIdentity(sourceRoutes, row.entry.providerId, row.entry.modelId)
+          : { providerId: row.entry.providerId, modelId: row.entry.modelId, agentDeviceId: null };
+        if (stored && !stored.agentDeviceId) {
+          const engines = { ...prefs.value.engines };
+          const key = modelKey(stored.providerId, stored.modelId);
+          if (reset) delete engines[key];
+          else engines[key] = config.agent;
+          await prefs.save({ ...prefs.value, engines });
+          if (reset) {
+            // Reset the model's overrides, including the previous engine's
+            // parameters. Other models and saved favorite copies stay intact.
+            for (const agent of resetAgents) {
+              const capability = row.entry.capabilities[agent];
+              if (!capability) continue;
+              const modelId = isMobileSourceRouteProviderId(row.entry.providerId)
+                ? stored.modelId
+                : capability.wireModelId;
+              const effort =
+                capability.defaultEffort ?? capability.efforts[0] ?? "";
+              if (p.modelMemory?.clearEffort)
+                p.modelMemory.clearEffort(agent, stored.providerId, modelId);
+              else if (effort)
+                p.modelMemory?.setEffort(
+                  agent,
+                  stored.providerId,
+                  modelId,
+                  effort,
+                );
+              if (p.modelMemory?.clearFast)
+                p.modelMemory.clearFast(agent, stored.providerId, modelId);
+              else
+                p.modelMemory?.setFast(agent, stored.providerId, modelId, false);
+            }
+          } else {
+            const targetModelId = isMobileSourceRouteProviderId(row.entry.providerId)
+              ? stored.modelId
+              : config.modelId;
+            if (config.effort)
               p.modelMemory?.setEffort(
-                agent,
-                config.providerId,
-                modelId,
-                effort,
+                config.agent,
+                stored.providerId,
+                targetModelId,
+                config.effort,
               );
-            if (p.modelMemory?.clearFast)
-              p.modelMemory.clearFast(agent, config.providerId, modelId);
-            else
-              p.modelMemory?.setFast(agent, config.providerId, modelId, false);
-          }
-        } else {
-          if (config.effort)
-            p.modelMemory?.setEffort(
+            p.modelMemory?.setFast(
               config.agent,
-              config.providerId,
-              config.modelId,
-              config.effort,
+              stored.providerId,
+              targetModelId,
+              config.fast,
             );
-          p.modelMemory?.setFast(
-            config.agent,
-            config.providerId,
-            config.modelId,
-            config.fast,
-          );
+          }
+        } else if (stored?.agentDeviceId && rememberRemote) {
+          const memory = remoteAgentModelMemoryFor(stored.agentDeviceId);
+          if (reset) {
+            for (const agent of resetAgents) {
+              memory.clearEffort?.(agent, stored.providerId, stored.modelId);
+              memory.clearFast?.(agent, stored.providerId, stored.modelId);
+            }
+          } else {
+            if (config.effort) memory.setEffort(config.agent, stored.providerId, stored.modelId, config.effort);
+            memory.setFast(config.agent, stored.providerId, stored.modelId, config.fast);
+          }
         }
         if (!isCurrent() || !detail) return;
         if (target?.config) setTarget({ ...target, config });
@@ -2115,24 +2340,30 @@ export function UnifiedModelPickerSheet(
         },
       })),
   );
-  const visiblePluginEnginesForSources = (pluginEngineOptions?.engines ?? []).filter((engine) => {
-    const active = isSamePluginEngineChoice(pluginEngineOptions?.active, engine) ? pluginEngineOptions?.active : null;
+  const visiblePluginEnginesForSources = (effectivePluginEngineOptions?.engines ?? []).filter((engine) => {
+    const active = isSamePluginEngineChoice(effectivePluginEngineOptions?.active, engine) ? effectivePluginEngineOptions?.active : null;
     if ((!isPluginEngineSelectable(engine) || engine.hidden) && !active) return false;
     return pluginEngineModelRows(engine, active?.modelId).length > 0;
   });
+  const mergedPluginFilters: UnifiedMobilePickerViewProps["filters"] = [];
   const localPluginFilters: UnifiedMobilePickerViewProps["filters"] = [];
   const remotePluginFilters: (UnifiedMobilePickerViewProps["filters"][number] & {
     remote: NonNullable<UnifiedMobilePickerViewProps["filters"][number]["remote"]>;
   })[] = [];
   for (const engine of visiblePluginEnginesForSources) {
     const choiceKey = pluginEngineChoiceKey(engine);
-    const quota = pluginEngineQuotaOf(choiceKey);
-    const filterQuota = quota
-      ? {
-          ...(quota.remaining !== undefined ? { remaining: quota.remaining } : {}),
-          label: quota.sourceLabel ?? quota.summary,
-        }
-      : undefined;
+    const isMergedPlugin = !engine.deviceId && isMobileSourceRouteProviderId(engine.providerId);
+    const filterQuota: UnifiedMobileQuota | undefined = isMergedPlugin
+      ? mixedQuota(engine.providerId)
+      : (() => {
+          const quota = pluginEngineQuotaOf(choiceKey);
+          return quota
+            ? {
+                ...(quota.remaining !== undefined ? { remaining: quota.remaining } : {}),
+                label: quota.sourceLabel ?? quota.summary,
+              }
+            : undefined;
+        })();
     const pluginEngineMark = {
       name: engine.name,
       ...(engine.iconDataUrl ? { iconDataUrl: engine.iconDataUrl } : {}),
@@ -2150,6 +2381,14 @@ export function UnifiedModelPickerSheet(
           deviceName,
           providerLabel: engine.name,
         },
+      });
+    } else if (isMergedPlugin) {
+      mergedPluginFilters.push({
+        id,
+        label: engine.name,
+        ...(filterQuota ? { quota: filterQuota } : {}),
+        pluginEngineMark,
+        routeBlock: true as const,
       });
     } else {
       localPluginFilters.push({
@@ -2231,6 +2470,7 @@ export function UnifiedModelPickerSheet(
       ? [{ id: MODEL_GROUPS_FILTER_ID, label: t("models.modelGroups.picker.autoTab"), routeBlock: true as const }]
       : []),
     ...listedProviders.filter((provider) => isMobileSourceRouteProviderId(provider.id)).map(providerFilter),
+    ...mergedPluginFilters,
     ...localPluginFilters,
     ...listedProviders.filter((provider) => !isMobileSourceRouteProviderId(provider.id)).map(providerFilter),
   ];
@@ -2241,8 +2481,8 @@ export function UnifiedModelPickerSheet(
       ? remoteFilterId(selectedDeviceId, selectedSourceId)
       : null;
   const boundFilter = boundGroup ? groupFilterOf(boundGroup) : null;
-  const selectedPluginFilter = pluginEngineOptions?.active
-    ? pluginEngineFilterId(pluginEngineOptions.active.providerId, pluginEngineOptions.active.deviceId)
+  const selectedPluginFilter = effectivePluginEngineOptions?.active
+    ? pluginEngineFilterId(effectivePluginEngineOptions.active.providerId, effectivePluginEngineOptions.active.deviceId)
     : null;
   // 打开时默认定位到当前选中项所在那一栏（含对应厂商二级页签，2026-12-02 用户裁决）。
   const allFilterIds = new Set([
@@ -2453,8 +2693,16 @@ export function UnifiedModelPickerSheet(
           }
         : {})}
       busy={busy || !!p.disabled || !prefs.ready}
-      error={error ?? (selectedDeviceId === null && p.providersReady && modelNeedsReselection(p.modelVisibilityOverrides, p.agentKind, p.activeModelId, p.selectedProviderId)
-        ? t('session.common.modelHiddenReselect', { model: p.activeModelId }) : null)}
+      error={error ?? (
+        selectedDeviceId === null
+        && !modelGroupActive
+        && !shownMergedSourceId
+        && !pluginEngineActive
+        && p.providersReady
+        && modelNeedsReselection(p.modelVisibilityOverrides, p.agentKind, p.activeModelId, p.selectedProviderId)
+          ? t('session.common.modelHiddenReselect', { model: p.activeModelId })
+          : null
+      )}
       loading={!!p.loading}
       emptyHint={!query.trim() && offlineShareFilterIds.has(shownFilter)
         ? t("providerShare.picker.offlineNote")
@@ -2567,7 +2815,7 @@ export function UnifiedModelPickerSheet(
                             ...config,
                             providerId: item.providerId,
                             modelId: item.providerId === favoriteSource
-                              ? row.entry.enginePreferenceId ?? row.entry.modelId
+                              ? storedFavoriteModelId
                               : item.modelId,
                             uid: item.uid,
                           }
@@ -2600,7 +2848,7 @@ export function UnifiedModelPickerSheet(
                         {
                           ...row.config,
                           providerId: favoriteSource,
-                          modelId: row.entry.enginePreferenceId ?? row.entry.modelId,
+                          modelId: storedFavoriteModelId,
                         },
                         createFavoriteUid(),
                       ),
@@ -2727,7 +2975,7 @@ export function UnifiedModelPickerSheet(
                         prefs.value,
                         {
                           providerId: pluginFavoriteSource,
-                          modelId: activePluginRow.modelId,
+                          modelId: pluginFavoriteModelId,
                           agent: PLUGIN_ENGINE_MOBILE_WIRE_AGENT,
                           effort: activePluginRow.effort ?? "",
                           fast: false,

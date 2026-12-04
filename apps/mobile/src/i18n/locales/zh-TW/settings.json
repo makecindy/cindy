@@ -120,6 +120,22 @@
         "wordmark": "Cindy 字標",
         "mark": "Cindy 符號"
       }
+    },
+    "readingScale": {
+      "title": "閱讀字號",
+      "options": {
+        "xs": "特小",
+        "sm": "小",
+        "md": "預設",
+        "lg": "大",
+        "xl": "特大"
+      },
+      "preview": "我整理好了這次討論的重點，方便你稍後閱讀。",
+      "saveFailed": "無法儲存此外觀設定。"
+    },
+    "colorBlindFriendly": {
+      "title": "色盲友善狀態色",
+      "saveFailed": "無法儲存此外觀設定。"
     }
   },
   "language": {
@@ -566,7 +582,12 @@
     "sourceShort_blank": "空白專案",
     "sourceShort_existing": "現有資料夾",
     "sourceShort_repository": "儲存庫匯入",
-    "automaticMain": "主目錄 · 自動建立",
+    "folderExists": "已有同名資料夾",
+    "pathOccupied": "這個名稱已被使用",
+    "useExistingFolder": "使用現有資料夾",
+    "createNamedFolder": "新增 {{name}}",
+    "checkLocationFailed": "無法檢查目標位置，請重試。",
+    "automaticMain": "預計位置。若資料夾已存在，Cindy 會在名稱後依序加上 -2、-3 等編號。",
     "source_local": "本機資料夾",
     "sourceShort_local": "本機資料夾",
     "sourceHint_local": "填寫名稱自動建立，也可以選擇現有資料夾。",

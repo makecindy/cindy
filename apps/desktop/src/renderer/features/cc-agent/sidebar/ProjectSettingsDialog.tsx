@@ -3,7 +3,10 @@ import { extractIpcError } from '@/utils/ipcError';
 import {
   isExplicitProjectRepositoryAddress,
   parseProjectRepository,
-  projectCreationFolderName,
+  projectCreationDirectoryPreview,
+  type ProjectFolderAvailability,
+  type HostProjectAliasesSnapshot,
+  PROJECT_ALIASES_GET_CHANNEL,
 } from '@cindy/maker-shared/project-alias-sync';
 import { deviceLinkProjectKey } from '../../../../shared/projectKeys';
 import { AddRemoteProjectDialog } from '@/components/new-chat/AddRemoteProjectDialog';
@@ -41,6 +44,7 @@ import {
   defaultProjectLetters,
   defaultProjectColor,
   resolveProjectIcon,
+  resolveProjectSettingsNamePatch,
   projectAliasComparisonKey,
   validProjectIcon,
 } from '@cindy/maker-shared/project-alias-sync';
@@ -127,8 +131,18 @@ export function ProjectSettingsDialog({
   };
   const repositoryCreation = create && (snapshot?.settingsVersion ?? 0) >= 7;
   const automaticDirectory = repositoryCreation && !directory;
+  const [conflict, setConflict] = useState<ProjectFolderAvailability | null>(null);
+  const formEpoch = useRef(0);
+  useEffect(() => {
+    setConflict(null);
+    return () => { formEpoch.current++; };
+  }, [project.deviceLinkDeviceId, name, directory, source, snapshot?.creationRoot, snapshot?.ownerStamp?.ownerGeneration]);
   const directoryPreview = automaticDirectory
-    ? `${snapshot?.creationRoot ?? ''}/${projectCreationFolderName(name || parseProjectRepository(repositoryUrl)?.name || 'Project')}`
+    ? projectCreationDirectoryPreview(
+        snapshot?.creationRoot,
+        snapshot?.platform,
+        name || parseProjectRepository(repositoryUrl)?.name || 'Project',
+      )
     : directory;
   const changeRepository = (value: string) => {
     const previous = parseProjectRepository(repositoryUrl);
@@ -232,7 +246,27 @@ export function ProjectSettingsDialog({
     }
     leave();
   };
-  const save = async () => {
+  const useExisting = async () => {
+    if (conflict?.existingKind !== 'directory' || busy) return;
+    if (project.deviceLinkDeviceId) {
+      setDirectory(conflict.requestedPath);
+      return;
+    }
+    const epoch = formEpoch.current;
+    setBusy(true);
+    try {
+      const picked = await window.electronAPI.dialog.showOpenDirectory({
+        projectGrantScope, defaultPath: conflict.requestedPath,
+      });
+      if (epoch === formEpoch.current && isDataOwnerGenerationCurrent(owner) && picked.success && picked.path)
+        setDirectory(picked.path);
+    } catch {
+      if (epoch === formEpoch.current) setError(label('failed'));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const save = async (createNumbered = false) => {
     if (
       lock.current ||
       !available ||
@@ -254,8 +288,15 @@ export function ProjectSettingsDialog({
       icon?: string | null;
       directories?: readonly ProjectDirectory[];
     } = {};
-    if (name.trim() !== initial!.name) value.name = name.trim() === defaultName ? '' : name.trim();
-    if (create && !directory && name.trim()) value.name = name.trim();
+    const nextName = resolveProjectSettingsNamePatch({
+      create,
+      directory,
+      name,
+      initialName: initial!.name,
+      defaultName,
+      nameEdited: nameEdited.current,
+    });
+    if (nextName !== undefined) value.name = nextName;
     if (icon !== initial!.icon) value.icon = icon;
     if (
       (create && resolveProjectDirectories(snapshot, key) === undefined) ||
@@ -263,6 +304,22 @@ export function ProjectSettingsDialog({
     )
       value.directories = directories;
     try {
+      if (automaticDirectory && !repositoryExpanded && (snapshot.settingsVersion ?? 0) >= 8 && !createNumbered) {
+        const epoch = formEpoch.current;
+        const reply = (project.deviceLinkDeviceId
+          ? await window.electronAPI.deviceLink.invoke(project.deviceLinkDeviceId, PROJECT_ALIASES_GET_CHANNEL, [{ previewName: name }])
+          : await window.electronAPI.localDb.projectAliases.snapshot({ previewName: name })) as HostProjectAliasesSnapshot;
+        if (formEpoch.current !== epoch || !isDataOwnerGenerationCurrent(owner)) return;
+        if (!reply?.folderAvailability || reply.ownerStamp?.dataOwnerId !== snapshot.ownerStamp.dataOwnerId ||
+            reply.ownerStamp?.ownerGeneration !== snapshot.ownerStamp.ownerGeneration) {
+          setError(label("checkLocationFailed"));
+          return;
+        }
+        if (reply.folderAvailability.existingKind) {
+          setConflict(reply.folderAvailability);
+          return;
+        }
+      }
       const request = {
         create,
         ...(create && repositoryUrl.trim() ? { repositoryUrl: repositoryUrl.trim() } : {}),
@@ -567,7 +624,21 @@ export function ProjectSettingsDialog({
                       <Monitor size={15} />
                       <span>{project.deviceLinkDeviceName || label('thisComputer')}</span>
                     </div>
-                    <ProjectDirectoriesEditor
+                    {conflict && (
+                      <div className="flex flex-col gap-2" role="status">
+                        <p className="select-text break-all text-13">{label(conflict.existingKind === 'directory' ? 'folderExists' : 'pathOccupied')} {conflict.requestedPath}</p>
+                        <p className="select-text break-all text-12 text-[var(--text-secondary)]">{conflict.availablePath}</p>
+                        <div className="flex flex-wrap gap-2">
+                          {conflict.existingKind === 'directory' && (
+                            <Button variant="cta" disabled={busy} onClick={() => void useExisting()}>{label('useExistingFolder')}</Button>
+                          )}
+                          <Button variant="secondary" disabled={busy} onClick={() => void save(true)}>
+                            {t('projectSettings.createNamedFolder', { name: projectDirectoryName(conflict.availablePath) })}
+                          </Button>
+                        </div>
+                      </div>
+                    )}
+                    {!conflict && (<ProjectDirectoriesEditor
                       mainDirectory={directoryPreview}
                       automatic={automaticDirectory}
                       onChooseMainDirectory={
@@ -619,7 +690,7 @@ export function ProjectSettingsDialog({
                           ? () => setRemoteBrowse(directoryPreview ? 'additional' : 'main')
                           : undefined
                       }
-                    />
+                    />)}
                   </div>
                 {onTogglePin && (
                   <div className="flex flex-col items-start gap-1 border-t border-[var(--border-default)] pt-3">
@@ -897,7 +968,7 @@ export function ProjectSettingsDialog({
                   disabled={
                     !available ||
                     (stage === 'profile'
-                      ? !dirty ||
+                      ? !!conflict || !dirty ||
                         (create && (snapshot?.settingsVersion ?? 0) < 7 && !directory.trim())
                       : pickerInvalid)
                   }

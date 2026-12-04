@@ -120,6 +120,22 @@
         "wordmark": "Logotype Cindy",
         "mark": "Symbole Cindy"
       }
+    },
+    "readingScale": {
+      "title": "Taille de lecture",
+      "options": {
+        "xs": "Très petit",
+        "sm": "Petit",
+        "md": "Par défaut",
+        "lg": "Grand",
+        "xl": "Très grand"
+      },
+      "preview": "J’ai rassemblé les points principaux pour que vous puissiez les relire.",
+      "saveFailed": "Impossible d’enregistrer ce réglage."
+    },
+    "colorBlindFriendly": {
+      "title": "Couleurs d’état accessibles",
+      "saveFailed": "Impossible d’enregistrer ce réglage."
     }
   },
   "language": {
@@ -566,7 +582,12 @@
     "sourceShort_blank": "Nouveau",
     "sourceShort_existing": "Dossier",
     "sourceShort_repository": "Dépôt",
-    "automaticMain": "Principal · Automatique",
+    "folderExists": "Ce dossier existe déjà",
+    "pathOccupied": "Nom déjà utilisé",
+    "useExistingFolder": "Utiliser le dossier existant",
+    "createNamedFolder": "Créer {{name}}",
+    "checkLocationFailed": "Impossible de vérifier cet emplacement. Réessayez.",
+    "automaticMain": "Emplacement prévu. Si le dossier existe déjà, Cindy ajoute -2, -3, etc. à son nom.",
     "source_local": "Dossier local",
     "sourceShort_local": "Dossier local",
     "sourceHint_local": "Saisissez un nom pour créer un dossier ou choisissez un dossier existant.",

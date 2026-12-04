@@ -77,6 +77,7 @@ import { useResyncAgentIslandSettingsAfterLogin } from '@/hooks/useAgentIslandSe
 import {
   getDraft,
   getDraftForOwnerPreferenceSync,
+  getDraftPermissionPreference,
   applyAppDefaultModelSelection,
   appDefaultModelRouteForDraft,
   applyPluginEngineDraftRoute,
@@ -171,7 +172,7 @@ function syncNewMakerPrefs(appDefaultModelRequestId?: string) {
   window.electronAPI.syncDesktopCcPrefs({
     model: cc.model,
     effort: cc.effort,
-    permissionMode: cc.permissionMode,
+    permissionMode: draft.newChatDefaultPermissionMode ?? cc.permissionMode,
     fastMode: (draft.fastModeByModel[cc.model] ?? false),
     // /ctr 新建会话需要与模型配套的供应商路由；缺省会走隐式路由落到官方网关，
     // 用户供应商专有的模型（如 deepseek-v4-pro）会被网关 400 拒绝。
@@ -184,25 +185,29 @@ function syncNewMakerPrefs(appDefaultModelRequestId?: string) {
   window.electronAPI.syncNewMakerDraft({
     ...(appDefaultModelRequestId ? { appDefaultModelRequestId } : {}),
     ownerStamp: { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation },
-    selectedPluginEngine: draft.pluginEngine ?? undefined,
+    selectedPluginEngine: draft.pluginEngine && draft.newChatDefaultPermissionMode
+      ? { ...draft.pluginEngine, permissionMode: draft.newChatDefaultPermissionMode }
+      : draft.pluginEngine ?? undefined,
+    selectedModelGroup: draft.modelGroup ?? undefined,
+    permissionMode: getDraftPermissionPreference(draft),
     selectedRoute: appDefaultModelRouteForDraft(draft),
     lastByVendor: {
       cc: {
         model: draft.lastByVendor.cc.model,
         effort: draft.lastByVendor.cc.effort,
-        permissionMode: draft.lastByVendor.cc.permissionMode,
+        permissionMode: draft.newChatDefaultPermissionMode ?? draft.lastByVendor.cc.permissionMode,
         providerId: draft.lastByVendor.cc.providerId ?? null,
       },
       codex: {
         model: draft.lastByVendor.codex.model,
         effort: draft.lastByVendor.codex.effort,
-        permissionMode: draft.lastByVendor.codex.permissionMode,
+        permissionMode: draft.newChatDefaultPermissionMode ?? draft.lastByVendor.codex.permissionMode,
         providerId: draft.lastByVendor.codex.providerId ?? null,
       },
       pi: {
         model: draft.lastByVendor.pi.model,
         effort: draft.lastByVendor.pi.effort,
-        permissionMode: draft.lastByVendor.pi.permissionMode,
+        permissionMode: draft.newChatDefaultPermissionMode ?? draft.lastByVendor.pi.permissionMode,
         providerId: draft.lastByVendor.pi.providerId ?? null,
       },
     },

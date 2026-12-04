@@ -120,6 +120,22 @@
         "wordmark": "Wordmark Cindy",
         "mark": "Simbol Cindy"
       }
+    },
+    "readingScale": {
+      "title": "Ukuran teks bacaan",
+      "options": {
+        "xs": "Sangat kecil",
+        "sm": "Kecil",
+        "md": "Default",
+        "lg": "Besar",
+        "xl": "Sangat besar"
+      },
+      "preview": "Aku sudah merangkum poin-poin utama agar bisa kamu baca lagi nanti.",
+      "saveFailed": "Pengaturan tampilan ini gagal disimpan."
+    },
+    "colorBlindFriendly": {
+      "title": "Warna status ramah buta warna",
+      "saveFailed": "Pengaturan tampilan ini gagal disimpan."
     }
   },
   "language": {
@@ -566,7 +582,12 @@
     "sourceShort_blank": "Proyek kosong",
     "sourceShort_existing": "Folder yang ada",
     "sourceShort_repository": "Impor repositori",
-    "automaticMain": "Direktori utama · dibuat otomatis",
+    "folderExists": "Folder sudah ada",
+    "pathOccupied": "Nama sudah digunakan",
+    "useExistingFolder": "Gunakan folder yang ada",
+    "createNamedFolder": "Buat {{name}}",
+    "checkLocationFailed": "Lokasi tidak dapat diperiksa. Coba lagi.",
+    "automaticMain": "Perkiraan lokasi. Jika folder sudah ada, Cindy menambahkan -2, -3, dan seterusnya pada namanya.",
     "source_local": "Folder lokal",
     "sourceShort_local": "Folder lokal",
     "sourceHint_local": "Isi nama untuk membuat otomatis, atau pilih folder yang sudah ada.",
