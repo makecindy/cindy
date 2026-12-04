@@ -612,13 +612,16 @@ export function createResumableFileTransferHost(deps: ResumableFileTransferHostD
     partPath: string,
     meta: StagedUploadMeta,
     trimTail: boolean,
+    assertAuthorized?: () => void,
   ): Promise<number | null> {
     const stat = await fs.lstat(partPath).catch(() => null);
     if (!stat || stat.isSymbolicLink() || !stat.isFile()) return null;
     const committed = Math.min(stat.size, meta.receivedBytes, meta.size);
     if (trimTail && stat.size > committed) {
+      assertAuthorized?.();
       const handle = await fs.open(partPath, constants.O_RDWR | O_NOFOLLOW);
       try {
+        assertAuthorized?.();
         await handle.truncate(committed);
       } finally {
         await handle.close().catch(() => {});
@@ -825,6 +828,7 @@ export function createResumableFileTransferHost(deps: ResumableFileTransferHostD
                     partFilePath(root, existing.transferId),
                     existing,
                     true,
+                    check,
                   );
                   check();
                   if (committed !== null) {
@@ -1139,7 +1143,7 @@ export function createResumableFileTransferHost(deps: ResumableFileTransferHostD
       if (request.action === 'resume') {
         if (meta.state === 'cancelled') throw new Error('FILE_TRANSFER_CANCELLED');
         if (meta.state !== 'completed') {
-          const committed = await reconcileCommittedPartSize(partPath, meta, true);
+          const committed = await reconcileCommittedPartSize(partPath, meta, true, check);
           check();
           if (committed === null) {
             await removeUploadArtifacts(root, transferId);
@@ -1272,7 +1276,7 @@ export function createResumableFileTransferHost(deps: ResumableFileTransferHostD
           await removeUploadArtifacts(root, transferId);
           throw new Error('FILE_TRANSFER_INTEGRITY');
         }
-        const committed = await reconcileCommittedPartSize(partPath, meta, true);
+        const committed = await reconcileCommittedPartSize(partPath, meta, true, check);
         check();
         if (committed === null || committed !== meta.size) {
           throw new Error('FILE_TRANSFER_INTEGRITY');

@@ -84,6 +84,15 @@ export interface MobileFileHandleLike {
   close(): void;
 }
 
+export interface MobileCommitPublishHooks {
+  /** Re-verify cancel / epoch / auth immediately before touching the destination file. */
+  assertAllowed(): void;
+  /** Called synchronously immediately before the irreversible publish mutation. */
+  enterPublish(): void;
+  /** Called synchronously if the publish mutation fails so cancellation reopens. */
+  rollbackPublish(): void;
+}
+
 export interface MobileFileStoragePort {
   readFileInfo(uri: string): Promise<{ size: number; exists: boolean }>;
   openRead(uri: string): Promise<MobileFileHandleLike> | MobileFileHandleLike;
@@ -96,6 +105,7 @@ export interface MobileFileStoragePort {
     stagedUri: string,
     fileName: string,
     conflictPolicy: FileConflictPolicy,
+    hooks?: MobileCommitPublishHooks,
   ): Promise<{ savedUri: string; finalName: string }>;
 }
 
@@ -105,8 +115,9 @@ function splitFileName(fileName: string): { stem: string; ext: string } {
   return { stem: fileName.slice(0, dot), ext: fileName.slice(dot) };
 }
 
-function createExpoFileStoragePort(): MobileFileStoragePort {
-  const loadFs = () => import('expo-file-system');
+export function createExpoFileStoragePort(
+  loadFs: () => Promise<typeof import('expo-file-system')> = () => import('expo-file-system'),
+): MobileFileStoragePort {
   const stagingDir = async () => {
     const { Directory, Paths } = await loadFs();
     const dir = new Directory(Paths.cache, 'resumable-transfers');
@@ -147,17 +158,18 @@ function createExpoFileStoragePort(): MobileFileStoragePort {
         size: () => (file.exists ? (file.size ?? 0) : 0),
       };
     },
-    async commitStagedFile(stagedUri, fileName, conflictPolicy) {
+    async commitStagedFile(stagedUri, fileName, conflictPolicy, hooks) {
+      hooks?.assertAllowed();
       const { File } = await loadFs();
+      hooks?.assertAllowed();
       const safeName = sanitizeTransferFileName(fileName);
       if (!safeName) throw new Error('FILE_TRANSFER_PATH_ESCAPE');
       const dir = await receiveDir();
+      hooks?.assertAllowed();
       const source = new File(stagedUri);
       const pickDest = (): { dest: InstanceType<typeof File>; finalName: string } => {
         if (conflictPolicy === 'overwrite') {
-          const dest = new File(dir, safeName);
-          if (dest.exists) dest.delete();
-          return { dest, finalName: safeName };
+          return { dest: new File(dir, safeName), finalName: safeName };
         }
         const first = new File(dir, safeName);
         if (!first.exists) return { dest: first, finalName: safeName };
@@ -171,7 +183,43 @@ function createExpoFileStoragePort(): MobileFileStoragePort {
         throw new Error('FILE_TRANSFER_EXISTS');
       };
       const { dest, finalName } = pickDest();
-      source.move(dest);
+      hooks?.assertAllowed();
+      if (conflictPolicy === 'overwrite' && dest.exists) {
+        const backup = new File(
+          dir,
+          `.cindy-backup-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}.tmp`,
+        );
+        hooks?.enterPublish();
+        let movedOriginalToBackup = false;
+        try {
+          dest.move(backup);
+          movedOriginalToBackup = true;
+          source.move(dest);
+        } catch (error) {
+          if (movedOriginalToBackup && !dest.exists && backup.exists) {
+            try {
+              backup.move(dest);
+            } catch {
+              /* best-effort restore */
+            }
+          }
+          hooks?.rollbackPublish();
+          throw error;
+        }
+        try {
+          if (backup.exists) backup.delete();
+        } catch {
+          /* best-effort backup cleanup */
+        }
+        return { savedUri: dest.uri, finalName };
+      }
+      hooks?.enterPublish();
+      try {
+        source.move(dest);
+      } catch (error) {
+        hooks?.rollbackPublish();
+        throw error;
+      }
       return { savedUri: dest.uri, finalName };
     },
   };
@@ -749,17 +797,24 @@ export function createMobileResumableFileTransferManager(
               throw new Error('FILE_TRANSFER_INTEGRITY');
             }
             assertDownloadCommitAllowed();
-            item.commitLocked = true;
-            let committed: { savedUri: string; finalName: string };
-            try {
-              committed = await storage.commitStagedFile(
-                staged.uri,
-                meta.fileName,
-                params.conflictPolicy ?? 'rename',
-              );
-            } catch (error) {
-              item.commitLocked = false;
-              throw error;
+            let enteredViaStorage = false;
+            const committed = await storage.commitStagedFile(
+              staged.uri,
+              meta.fileName,
+              params.conflictPolicy ?? 'rename',
+              {
+                assertAllowed: assertDownloadCommitAllowed,
+                enterPublish: () => {
+                  enteredViaStorage = true;
+                  item.commitLocked = true;
+                },
+                rollbackPublish: () => {
+                  item.commitLocked = false;
+                },
+              },
+            );
+            if (!enteredViaStorage) {
+              item.commitLocked = true;
             }
             item.record.fileName = committed.finalName;
             item.record.savedUri = committed.savedUri;

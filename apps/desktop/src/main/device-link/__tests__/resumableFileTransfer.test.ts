@@ -1890,6 +1890,54 @@ describe('resumableFileTransferCore + dispatch security boundaries', () => {
         )) as { receivedBytes: number };
         expect(replayed.receivedBytes).toBe(19);
       }
+
+      // 8. Revoking authorization while `reconcileCommittedPartSize` is opening `.part` inside
+      //    `resume` must reject before `handle.truncate`, leaving both `.part` length and `.meta.json` untouched.
+      {
+        authorized = true;
+        const tailBytes = Buffer.from('uncommitted-19-byte', 'utf8');
+        const tailSha = sha256(tailBytes);
+        const init = (await host.handle(
+          'peer-1',
+          {
+            action: 'init',
+            direction: 'upload',
+            fileName: 'trim-auth-check.txt',
+            size: tailBytes.length,
+            sha256: tailSha,
+            target: { kind: 'workdir', workdir },
+            conflictPolicy: 'rename',
+          },
+          assertAuthorized,
+        )) as { transferId: string };
+        const txId = init.transferId;
+        const metaPath = path.join(stagingRoot, `${txId}.meta.json`);
+        const partPath = path.join(stagingRoot, `${txId}.part`);
+        await fs.writeFile(partPath, tailBytes);
+        const metaBefore = await fs.readFile(metaPath, 'utf8');
+        expect((await fs.stat(partPath)).size).toBe(19);
+
+        let openHits = 0;
+        const realOpen = fs.open.bind(fs);
+        const openSpy = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+          const handle = await realOpen(...args);
+          if (String(args[0]) === partPath) {
+            openHits += 1;
+            authorized = false;
+          }
+          return handle;
+        });
+        try {
+          await expect(
+            host.handle('peer-1', { action: 'resume', transferId: txId }, assertAuthorized),
+          ).rejects.toThrow(/FILE_TRANSFER_DENIED/);
+        } finally {
+          openSpy.mockRestore();
+        }
+        expect(openHits).toBe(1);
+        expect((await fs.stat(partPath)).size).toBe(19);
+        expect(await fs.readFile(metaPath, 'utf8')).toBe(metaBefore);
+      }
     } finally {
       await host.dispose();
       await fs.rm(root, { recursive: true, force: true });

@@ -23,6 +23,7 @@ import {
 } from '@cindy/device-link';
 import {
   base64ToUint8Array,
+  createExpoFileStoragePort,
   createMobileResumableFileTransferManager,
   uint8ArrayToBase64,
   type MobileFileHandleLike,
@@ -1707,6 +1708,255 @@ describe('Mobile resumableFileTransfer adapter', () => {
         expect(mgr.cancel(failed!.id)).toBe(true);
         expect(mgr.list().find((r) => r.id === failed!.id)?.state).toBe('cancelled');
         expect(mem.committed.size).toBe(0);
+      }
+    } finally {
+      authOwnerTesting.reset();
+    }
+  });
+
+  // Test value (engineering-conventions §3.2)
+  // - Basis: PR #15382 review — production `createExpoFileStoragePort` must keep cancellation/disconnect/exit/account-switch
+  //   open while asynchronously loading expo-file-system and preparing the receive directory (never saving files after
+  //   disconnect), and explicit `overwrite` must preserve the original destination file when `source.move(dest)` fails.
+  // - Coverage gap: prior tests used `createMemoryStorage()` and did not exercise production `createExpoFileStoragePort`
+  //   async receive-dir prep or `overwrite` move-failure preservation.
+  // - Minimal failing input: locking `commitLocked` before `receiveDir()` saved the file after disconnect during dir prep;
+  //   deleting `dest` before `source.move(dest)` destroyed the original file on move failure.
+  // - Tier: unit (real `createExpoFileStoragePort` + real `createMobileResumableFileTransferManager` with fake Expo FS).
+  it('blocks save on disconnect/exit/account-switch/cancel during Expo receive-dir prep and preserves original file on overwrite move failure', async () => {
+    authOwnerTesting.reset();
+    try {
+      const payload = new Uint8Array(4 * 1024);
+      for (let i = 0; i < payload.length; i++) payload[i] = (i * 29 + 3) & 0xff;
+      const payloadHash = bytesToHex(sha256(payload));
+      const payloadB64 = uint8ArrayToBase64(payload);
+
+      const makeFakeExpoFs = (opts?: {
+        onReceiveDirLoad?: () => Promise<void>;
+        failMoveFromUri?: (srcUri: string, dstUri: string) => boolean;
+      }) => {
+        const fsFiles = new Map<string, Uint8Array>();
+        const joinUri = (base: string, seg: string) => `${base.replace(/\/$/, '')}/${seg}`;
+        class FakeDirectory {
+          uri: string;
+          constructor(parent: string | FakeDirectory, name: string) {
+            const p = typeof parent === 'string' ? parent : parent.uri;
+            this.uri = joinUri(p, name);
+          }
+          create() {}
+        }
+        class FakeFile {
+          uri: string;
+          constructor(first: string | FakeDirectory, second?: string) {
+            this.uri =
+              typeof first === 'string'
+                ? second
+                  ? joinUri(first, second)
+                  : first
+                : joinUri(first.uri, second ?? '');
+          }
+          get exists() {
+            return fsFiles.has(this.uri);
+          }
+          get size() {
+            return fsFiles.get(this.uri)?.length ?? 0;
+          }
+          create() {
+            if (!fsFiles.has(this.uri)) fsFiles.set(this.uri, new Uint8Array(0));
+          }
+          delete() {
+            fsFiles.delete(this.uri);
+          }
+          move(dest: FakeFile) {
+            if (opts?.failMoveFromUri?.(this.uri, dest.uri)) {
+              throw new Error('EIO: simulated move failure');
+            }
+            const data = fsFiles.get(this.uri);
+            if (!data) throw new Error(`ENOENT: ${this.uri}`);
+            fsFiles.set(dest.uri, new Uint8Array(data));
+            fsFiles.delete(this.uri);
+          }
+          open() {
+            const uri = this.uri;
+            let pos = 0;
+            return {
+              get offset() {
+                return pos;
+              },
+              set offset(v: number | null) {
+                pos = v ?? 0;
+              },
+              async readBytes(length: number) {
+                const data = fsFiles.get(uri) ?? new Uint8Array(0);
+                const slice = data.subarray(pos, pos + length);
+                pos += slice.length;
+                return new Uint8Array(slice);
+              },
+              writeBytesSync(bytes: Uint8Array) {
+                const existing = fsFiles.get(uri) ?? new Uint8Array(0);
+                const nextLen = Math.max(existing.length, pos + bytes.length);
+                const next = new Uint8Array(nextLen);
+                next.set(existing, 0);
+                next.set(bytes, pos);
+                fsFiles.set(uri, next);
+                pos += bytes.length;
+              },
+              close() {},
+            };
+          }
+        }
+        let loadCount = 0;
+        const loadFs = async () => {
+          loadCount += 1;
+          // Calls 1-2: createStagingFile; Call 3: commitStagedFile loadFs; Call 4: receiveDir loadFs.
+          if (loadCount === 4 && opts?.onReceiveDirLoad) {
+            await opts.onReceiveDirLoad();
+          }
+          return {
+            File: FakeFile,
+            Directory: FakeDirectory,
+            Paths: { cache: 'file:///cache', document: 'file:///doc' },
+          } as unknown as typeof import('expo-file-system');
+        };
+        return { fsFiles, loadFs };
+      };
+
+      const makeInvoke = (transferId: string, fileName: string) => async (
+        _peer: string,
+        _channel: string,
+        args: unknown[],
+        opts?: { preSend?: () => void },
+      ) => {
+        opts?.preSend?.();
+        const req = args[0] as ResumableFileTransferRequest;
+        if (req.action === 'init') {
+          return {
+            transferId,
+            direction: 'download',
+            fileName,
+            size: payload.length,
+            sha256: payloadHash,
+            chunkSize: 8 * 1024,
+            receivedBytes: 0,
+            state: 'active',
+            createdAt: 1,
+            updatedAt: 1,
+            expiresAt: 100_000,
+          } satisfies ResumableTransferSnapshot;
+        }
+        if (req.action === 'chunk') {
+          return {
+            transferId,
+            offset: 0,
+            data: payloadB64,
+            chunkSha256: payloadHash,
+            eof: true,
+            totalSize: payload.length,
+          };
+        }
+        return { transferId, state: 'cancelled' };
+      };
+
+      // Part A: Explicit disconnect, viewer exit, account switch, and user cancel during receiveDir prep
+      //         must all abort before touching destination files.
+      for (const mode of ['disconnect', 'exit', 'account-switch', 'cancel'] as const) {
+        authOwnerTesting.reset();
+        setMobileAuthOwner(`mobile-owner-prep-${mode}`);
+        let closeEpoch = 1;
+        let enteredPrep!: () => void;
+        const prepPaused = new Promise<void>((r) => {
+          enteredPrep = r;
+        });
+        let releasePrep!: () => void;
+        const prepGate = new Promise<void>((r) => {
+          releasePrep = r;
+        });
+        let prepHits = 0;
+
+        const fake = makeFakeExpoFs({
+          onReceiveDirLoad: async () => {
+            prepHits += 1;
+            enteredPrep();
+            await prepGate;
+          },
+        });
+        const storage = createExpoFileStoragePort(fake.loadFs);
+        const mgr = createMobileResumableFileTransferManager({
+          storage,
+          capturePeerGuards: () => {
+            const snap = closeEpoch;
+            return { isPeerNotUserClosed: () => closeEpoch === snap };
+          },
+          invokePeer: makeInvoke('44444444-4444-4444-8444-444444444444', `prep-${mode}.bin`),
+        });
+
+        const dlPromise = mgr.receiveFile({
+          peerDeviceId: 'desktop-mac-1',
+          source: { kind: 'workdir', workdir: '/repo', relPath: `prep-${mode}.bin` },
+          conflictPolicy: 'rename',
+        });
+        await prepPaused;
+        expect(prepHits).toBe(1);
+
+        if (mode === 'disconnect') {
+          closeEpoch = 2;
+        } else if (mode === 'exit') {
+          mgr.reset({ allowRemoteCancel: true });
+        } else if (mode === 'account-switch') {
+          invalidateMobileAuthOwnerForSwitch();
+        } else {
+          const active = mgr.list()[0];
+          expect(active?.state).toBe('verifying');
+          expect(mgr.cancel(active!.id)).toBe(true);
+        }
+        releasePrep();
+
+        await expect(dlPromise).rejects.toThrow(/FILE_TRANSFER_CANCELLED/);
+        expect(fake.fsFiles.has(`file:///doc/cindy-received/prep-${mode}.bin`)).toBe(false);
+        if (mode === 'cancel') {
+          expect(mgr.list()[0]?.state).toBe('cancelled');
+        }
+      }
+
+      // Part B: Explicit `overwrite` when `source.move(dest)` fails preserves the original destination
+      //         file content intact and rolls back commitLocked so cancel() succeeds afterwards.
+      {
+        authOwnerTesting.reset();
+        setMobileAuthOwner('mobile-owner-overwrite-fail');
+        const originalBytes = new TextEncoder().encode('ORIGINAL-MOBILE-FILE-CONTENT');
+        let moveFailHits = 0;
+        const fake = makeFakeExpoFs({
+          failMoveFromUri: (srcUri, dstUri) => {
+            if (srcUri.endsWith('.part') && dstUri === 'file:///doc/cindy-received/target.bin') {
+              moveFailHits += 1;
+              return true;
+            }
+            return false;
+          },
+        });
+        fake.fsFiles.set('file:///doc/cindy-received/target.bin', new Uint8Array(originalBytes));
+
+        const storage = createExpoFileStoragePort(fake.loadFs);
+        const mgr = createMobileResumableFileTransferManager({
+          storage,
+          invokePeer: makeInvoke('55555555-5555-4555-8555-555555555555', 'target.bin'),
+        });
+
+        const dlPromise = mgr.receiveFile({
+          peerDeviceId: 'desktop-mac-1',
+          source: { kind: 'workdir', workdir: '/repo', relPath: 'target.bin' },
+          conflictPolicy: 'overwrite',
+        });
+        await expect(dlPromise).rejects.toThrow(/simulated move failure/);
+        expect(moveFailHits).toBe(1);
+        // Original destination file is preserved and readable with exact original bytes!
+        expect(fake.fsFiles.get('file:///doc/cindy-received/target.bin')).toEqual(originalBytes);
+        // No backup temp file left behind.
+        expect([...fake.fsFiles.keys()].filter((k) => k.includes('.cindy-backup-'))).toEqual([]);
+        const failed = mgr.list()[0];
+        expect(failed?.state).toBe('failed');
+        expect(mgr.cancel(failed!.id)).toBe(true);
+        expect(mgr.list().find((r) => r.id === failed!.id)?.state).toBe('cancelled');
       }
     } finally {
       authOwnerTesting.reset();
