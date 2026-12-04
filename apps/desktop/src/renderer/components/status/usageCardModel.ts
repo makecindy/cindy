@@ -1,3 +1,4 @@
+import { currentStepFunPlanBuckets, type StepFunPlanUsageSnapshot } from '../../../shared/stepFunPlanUsage';
 import type { BailianPersonalUsageSnapshot } from '../../../shared/bailianPersonalUsage';
 /** Provider snapshots are adapted here; the card renders only this common presentation model. */
 import type { CommandCodeUsageSnapshot } from '../../../shared/commandCodeUsage';
@@ -496,5 +497,28 @@ export function buildBailianPersonalUsageCard(snapshot: BailianPersonalUsageSnap
     }] : [],
     updatedAt: current?.fetchedAt,
     emptyText: current ? undefined : t('quotaCard.waiting'),
+  };
+}
+
+export function buildStepFunPlanUsageCard(
+  snapshot: StepFunPlanUsageSnapshot | null,
+  t: TFunction,
+  locale: string,
+  now = Date.now(),
+): UsageCardAccount {
+  const format = new Intl.NumberFormat(locale);
+  const windows = currentStepFunPlanBuckets(snapshot, now).map((bucket, index) => ({
+    key: `stepfun-plan-${index}`,
+    title: t('providerAccountUsage.stepFunPlan.allowance'),
+    showRemaining: true,
+    window: { utilization: bucket.usedPercent, resetsAt: bucket.resetsAt === null ? null : bucket.resetsAt / 1000 },
+
+  }));
+  return {
+    title: 'Step Plan', windows, updatedAt: snapshot?.fetchedAt,
+    details: currentStepFunPlanBuckets(snapshot, now).map(bucket =>
+      `${format.format(BigInt(bucket.remaining))} / ${format.format(BigInt(bucket.total))} Credits`,
+    ),
+    emptyText: windows.length ? undefined : t(snapshot ? 'quotaCard.noWindows' : 'quotaCard.waiting'),
   };
 }

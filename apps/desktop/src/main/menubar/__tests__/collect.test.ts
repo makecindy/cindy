@@ -20,6 +20,7 @@ import {
   type MenubarCollectDeps,
   modelDisplayNames,
   opencodeGoSource,
+  stepFunPlanSource,
   subscriptionPoolSources,
   usageScope,
 } from '../collect';
@@ -50,6 +51,27 @@ function provider(overrides: Partial<ProviderView> & { id: string }): ProviderVi
 }
 
 describe('source mapping', () => {
+  it('projects only current Step Plan allowance to the overview and widget without a fabricated reset', () => {
+    const source = stepFunPlanSource(provider({ id: 'stepfun-plan-cn' }), {
+      status: 'ready', stale: false, snapshot: {
+        kind: 'stepfun-plan-quota', fetchedAt: NOW, buckets: [
+          { total: '100', remaining: '83', usedPercent: 17, resetsAt: null, expiresAt: NOW + 1000 },
+          { total: '100', remaining: '0', usedPercent: 100, resetsAt: null, expiresAt: NOW },
+        ],
+      },
+    }, NOW);
+    expect(source.windows).toEqual([{ kind: 'custom', label: 'Step Plan', usedPercent: 17, resetsAtMs: null, windowMinutes: 0 }]);
+    const raw = (key: string) => rawMainString(key, 'en');
+    const view = buildMenubarView({
+      sources: [source], tasks: [], updatedAtMs: NOW, usage: { days: [], scopes: { all: { daily: [], models: { '7': [], '30': [], '90': [] }, devices: [] }, local: { daily: [], models: { '7': [], '30': [], '90': [] }, devices: [] } } }, nowMs: NOW, locale: 'en', moneySymbol: '$', settings: DEFAULT_MENUBAR_SETTINGS,
+      harnessLogos: MENUBAR_HARNESS_LOGOS, uiStrings: buildMenubarUiStrings(mainStringKeysUnder('menubar.ui'), raw, 'en'),
+      t: createMenubarTranslate('en', raw),
+    });
+    expect(buildUsageWidgetSnapshot(view, NOW, raw)?.sources).toEqual([
+      expect.objectContaining({ id: 'stepfun-plan-cn', value: '83', resetsAtMs: null }),
+    ]);
+  });
+
   it('reads the generic Codex bucket and its credits', () => {
     const source = codexSource(
       provider({ id: 'codex-a', openAiAccount: { identity: 'a@example.com' } } as never),

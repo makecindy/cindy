@@ -44,6 +44,9 @@
     }
   },
   "providerAccountUsage": {
+    "stepFunPlan": {
+      "allowance": "Quota du forfait"
+    },
     "bailian": {
       "dashboard": "Ouvrir le tableau de bord Bailian",
       "title": "Quota du compte Bailian",

@@ -44,6 +44,9 @@
     }
   },
   "providerAccountUsage": {
+    "stepFunPlan": {
+      "allowance": "套餐额度"
+    },
     "bailian": {
       "dashboard": "打开百炼用量页",
       "title": "百炼账号余量",

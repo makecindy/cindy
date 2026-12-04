@@ -44,6 +44,9 @@
     }
   },
   "providerAccountUsage": {
+    "stepFunPlan": {
+      "allowance": "요금제 한도"
+    },
     "bailian": {
       "dashboard": "바이롄 사용량 페이지 열기",
       "title": "바이롄 계정 잔여 한도",

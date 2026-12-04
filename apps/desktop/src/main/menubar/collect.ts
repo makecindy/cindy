@@ -1,5 +1,6 @@
 import { isBailianPersonalUsageRoute } from '../../shared/bailianPersonalUsage.js';
 import { isAntigravityEngine } from '@cindy/maker-shared/branding';
+import { currentStepFunPlanBuckets, isStepFunPlanProvider } from '../../shared/stepFunPlanUsage.js';
 import { isZhipuCodingPlanRoute, type ProviderAccountUsageResult } from '../../shared/providerAccountUsage.js';
 import { formatClaudeSubscriptionPlanLabel, formatCodexPlanLabel } from '@cindy/maker-shared/subscription-usage';
 import { codexAccountDisplayKey } from '../maker-host/codex-auth-identity.js';
@@ -95,6 +96,7 @@ export interface MenubarCollectDeps {
   readSubscriptionPool?(providerId: string): Promise<SubscriptionPoolView | null>;
   readBailianPersonal?(providerId: string): Promise<ProviderAccountUsageResult>;
   readKimi?(providerId: string): Promise<ProviderAccountUsageResult>;
+  readStepFunPlan?(providerId: string): Promise<ProviderAccountUsageResult>;
   readOpenCodeGo?(providerId: string): Promise<ProviderAccountUsageResult>;
   readZhipu?(providerId: string): Promise<ProviderAccountUsageResult>;
   readCodex(providerId: string): Promise<CodexAccountUsagePayload | RateLimitSnapshot | null>;
@@ -179,6 +181,10 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
         }
         return accounts;
       }
+    }
+    if (isStepFunPlanProvider(provider)) {
+      const result = await safe(`stepfun-plan:${provider.id}`, async () => await deps.readStepFunPlan?.(provider.id) ?? null, null);
+      return stepFunPlanSource(provider, result, deps.nowMs);
     }
     if (deps.readBailianPersonal && provider.source === 'user' && provider.auth.method === 'apiKey'
       && Object.values(provider.routing).some(isBailianPersonalUsageRoute)) {
@@ -1275,5 +1281,18 @@ export function bailianPersonalSource(provider: ProviderView, result: ProviderAc
     logoSvg: familyLogo('bailian-personal'), brand: 'Bailian Token Plan', account: null, plan: null,
     windows: [{ kind: 'period', label: 'monthly', usedPercent: quota.usedPercent, resetsAtMs: quota.resetsAt, windowMinutes: 0 }],
     credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: quota.fetchedAt,
+  };
+}
+
+export function stepFunPlanSource(provider: ProviderView, result: ProviderAccountUsageResult | null, nowMs: number): MenubarSubscriptionInput {
+  const snapshot = result?.status === 'ready' && !result.stale && result.snapshot.kind === 'stepfun-plan-quota' ? result.snapshot : null;
+  return {
+    kind: 'subscription', id: provider.id, providerId: provider.id, family: 'stepfun-plan',
+    logoSvg: familyLogo('stepfun-plan'), brand: provider.name || 'Step Plan', account: null, plan: null,
+    windows: currentStepFunPlanBuckets(snapshot, nowMs).map(bucket => ({
+      kind: 'custom', label: 'Step Plan', usedPercent: bucket.usedPercent,
+      resetsAtMs: bucket.resetsAt, windowMinutes: 0,
+    })),
+    credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: snapshot?.fetchedAt ?? null,
   };
 }

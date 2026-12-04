@@ -1,3 +1,4 @@
+import { currentStepFunPlanBuckets, isStepFunPlanProvider } from '../../../shared/stepFunPlanUsage';
 import { kimiUsageWindowMinutes } from '../../../shared/kimiCodingUsage';
 import { opencodeGoUsageWindowMinutes } from '../../../shared/opencodeGoUsage';
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
@@ -120,9 +121,10 @@ export function ModelSourceUsageProvider({
         const readerDeviceId =
           group?.kind === 'running' && group.usage ? group.usage.scope.deviceId : deviceId;
         const source = providerWeeklyQuotaSource(provider);
-        if (provider.auth?.method !== 'oauth' && source !== 'kimi' && source !== 'opencode-go')
+        const stepFun = isStepFunPlanProvider(provider);
+        if (provider.auth?.method !== 'oauth' && source !== 'kimi' && source !== 'opencode-go' && !stepFun)
           return content;
-        if (!source || provider.subscriptionAccount?.reconnectRequired) return content;
+        if ((!source && !stepFun) || provider.subscriptionAccount?.reconnectRequired) return content;
         return (
           <SourceUsageProvider
             key={`${readerDeviceId ?? ''}:${provider.id}:${row.id}`}
@@ -179,6 +181,15 @@ function modelSourceQuota(
           resetsAt: w.resetsAt === null ? null : w.resetsAt / 1000,
           windowMinutes: kimiUsageWindowMinutes(w.id),
         })) ?? [],
+    };
+  if (usage.source === 'stepfun-plan')
+    return {
+      plan: null,
+      windows: currentStepFunPlanBuckets(usage.stepFunPlan, nowMs).map(window => ({
+        labelKey: 'providerAccountUsage.stepFunPlan.allowance',
+        usedPercent: window.usedPercent,
+        resetsAt: window.resetsAt === null ? null : window.resetsAt / 1000,
+      })),
     };
   if (usage.source === 'opencode-go')
     return {

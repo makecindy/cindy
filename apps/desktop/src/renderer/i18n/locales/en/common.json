@@ -44,6 +44,9 @@
     }
   },
   "providerAccountUsage": {
+    "stepFunPlan": {
+      "allowance": "Plan allowance"
+    },
     "bailian": {
       "dashboard": "Open Bailian quota dashboard",
       "title": "Bailian account quota",

@@ -44,6 +44,9 @@
     }
   },
   "providerAccountUsage": {
+    "stepFunPlan": {
+      "allowance": "套額"
+    },
     "bailian": {
       "dashboard": "啟百煉用量頁",
       "title": "百煉帳戶餘量",
