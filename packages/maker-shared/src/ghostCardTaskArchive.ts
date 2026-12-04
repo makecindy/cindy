@@ -7,13 +7,15 @@
  * - 合并后自动归档:普通任务页登记「这里离开时可以自动归档」;任务里有卡片(可以不止一张)
  *   上有插件标了 -auto 的 PR，且宿主确认任务全部关联 PR 已合并时，自动归档进入待生效，卡片上显示提示和
  *   「取消」。
- *   - 待生效的卡片在用户眼前显示过就记下「看过」;用户离开这个任务时任务页取走它,条件都满足
- *     才归档。
+ *   - 打开并离开任务后重新向宿主核对资格。尚未合并的 PR 随后再查，重新打开任务则取消在途检查。
  *   - 用户点了「取消」,或待生效之后这个任务里出现了用户发的消息(电脑、手机、IM 都算,
  *     自动化与插件代发的不算),本次就取消:提示改为「本次不会自动归档」,离开时不归档,手动的归档按钮照旧可用。
  *     取消一直保留到任务里不再有符合条件的卡片(PR 重新打开、关了开关),之后重新开始。
- *   状态只在内存里,重启或刷新后不保留:没有确定看过就不归档。
+ *   状态只在内存里,重启或刷新后不保留:下次打开任务时重新登记。
  */
+
+export type TaskPrArchiveStatus = 'disabled' | 'waiting' | 'ready';
+type LeaveCheck = (isCurrent: () => boolean) => Promise<'waiting' | void>;
 
 type Listener = (sessionId: string) => void;
 
@@ -44,10 +46,8 @@ export interface GhostCardTaskAutoArchive {
    * 报告为准。只在历史加载完成后报告,免得「还没读到」被当成「来了新消息」。
    */
   noteUserMessage(sessionId: string, clientId: string | null): void;
-  /** 待生效的卡片在用户眼前显示过。 */
-  markSeen(sessionId: string): void;
-  /** 离开任务时取走「看过」标记;只取一次,没有自动归档成就要等用户再看一次。 */
-  takeSeen(sessionId: string): boolean;
+  /** Last view left. Only an explicitly enabled, unmerged PR warrants a later check. */
+  checkAfterLeave(sessionId: string, check: LeaveCheck): void;
 }
 
 export function createGhostCardTaskAutoArchive(): GhostCardTaskAutoArchive {
@@ -62,7 +62,11 @@ export function createGhostCardTaskAutoArchive(): GhostCardTaskAutoArchive {
   const armed = new Map<string, { cards: Set<string>; baseline: string | null | undefined }>();
   /** 任务里最后一条用户发的消息(由任务页在历史加载完成后报告)。 */
   const lastUserMessage = new Map<string, string | null>();
-  const seen = new Set<string>();
+  const left = new Map<string, { timer?: ReturnType<typeof setTimeout> }>();
+  const stopChecking = (id: string) => {
+    clearTimeout(left.get(id)?.timer);
+    left.delete(id);
+  };
   const cancelled = new Set<string>();
 
   const changed = (sessionId: string): void => {
@@ -74,7 +78,7 @@ export function createGhostCardTaskAutoArchive(): GhostCardTaskAutoArchive {
   };
   const isPending = (sessionId: string) => getState(sessionId) === 'pending';
   const cancel = (sessionId: string): void => {
-    seen.delete(sessionId);
+    stopChecking(sessionId);
     if (cancelled.has(sessionId)) return;
     cancelled.add(sessionId);
     changed(sessionId);
@@ -93,6 +97,7 @@ export function createGhostCardTaskAutoArchive(): GhostCardTaskAutoArchive {
       return () => { changeListeners.delete(listener); };
     },
     enable(sessionId) {
+      stopChecking(sessionId);
       enabledViews.set(sessionId, (enabledViews.get(sessionId) ?? 0) + 1);
       changed(sessionId);
       return () => {
@@ -112,9 +117,8 @@ export function createGhostCardTaskAutoArchive(): GhostCardTaskAutoArchive {
         return;
       }
       if (!entry?.cards.delete(cardId) || entry.cards.size > 0) return;
-      // 任务里最后一张符合条件的卡片也退出了:忘掉看过和取消,下次重新开始。
+      // 任务里最后一张符合条件的卡片也退出了:清除本次取消状态,下次重新开始。
       armed.delete(sessionId);
-      seen.delete(sessionId);
       cancelled.delete(sessionId);
       changed(sessionId);
     },
@@ -134,11 +138,24 @@ export function createGhostCardTaskAutoArchive(): GhostCardTaskAutoArchive {
       if (entry.baseline === undefined) entry.baseline = clientId;
       else if (entry.baseline !== clientId) cancel(sessionId);
     },
-    markSeen(sessionId) {
-      if (isPending(sessionId)) seen.add(sessionId);
-    },
-    takeSeen(sessionId) {
-      return seen.delete(sessionId) && isPending(sessionId);
+    checkAfterLeave(sessionId, check) {
+      if (enabledViews.has(sessionId) || cancelled.has(sessionId)) return;
+      stopChecking(sessionId);
+      const visit: { timer?: ReturnType<typeof setTimeout> } = {};
+      left.set(sessionId, visit);
+      const current = () => left.get(sessionId) === visit;
+      const run = async () => {
+        try {
+          if (await check(current) === 'waiting' && current()) {
+            visit.timer = setTimeout(() => void run(), 5 * 60_000);
+            return;
+          }
+        } catch {
+          // Unknown eligibility or a departed owner never authorizes an archive.
+        }
+        if (current()) stopChecking(sessionId);
+      };
+      void run();
     },
   };
 }

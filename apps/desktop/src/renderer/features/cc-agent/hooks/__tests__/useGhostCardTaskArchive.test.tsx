@@ -7,7 +7,6 @@ import {
   cancelGhostCardTaskAutoArchive,
   cancelPendingGhostCardTaskAutoArchive,
   isGhostCardTaskAutoArchivePending,
-  markGhostCardTaskSeen,
   requestGhostCardTaskArchive,
   setGhostCardTaskAutoArchiveArmed,
 } from '@/cindy-brain/ghostCardTaskArchive';
@@ -65,8 +64,8 @@ const chatChanged = (messages: Msg[], historyLoaded = true) => {
   for (const cb of mocks.chatListeners) cb();
 };
 
-// Rule (2026-11-06, PR card auto-archive): a merged PR's task is archived only after the user saw the
-// merged card and left, only when nothing could be lost, and not once the user cancelled it on the card
+// Rule (2026-11-06, PR card auto-archive): a merged PR's task is archived only after the user opened the
+// task and left, only when nothing could be lost, and not once the user cancelled it on the card
 // or wrote in the task after it became pending. Production entry: the task page's hook, left by
 // unmounting, with the card side driven through the same module the card uses.
 describe('useGhostCardTaskArchive', () => {
@@ -82,22 +81,53 @@ describe('useGhostCardTaskArchive', () => {
     mocks.runSessionAction.mockImplementation(async (_id: string, _action: string, options: { prepareArchive: (isCurrent: () => boolean) => Promise<boolean> }) =>
       (await options.prepareArchive(() => true)) ? true : undefined);
     (window as unknown as { electronAPI: unknown }).electronAPI = {
+      localDb: { sessions: { get: async () => session } },
+      ghosts: { taskArchiveStatus: async () => mocks.eligible ? 'ready' : 'waiting' },
       binding: { resolveSession: async () => ({ attached: mocks.attached }) },
     };
   });
 
-  /** Open the task page, let the card arm (and optionally be seen), run `during`, then leave. */
-  const visit = async ({ seen = true, autoArchive = true, during = () => {} }: { seen?: boolean; autoArchive?: boolean; during?: () => void } = {}) => {
+  /** Open the task page, let the card arm, run `during`, then leave. */
+  const visit = async ({ autoArchive = true, during = () => {} }: { autoArchive?: boolean; during?: () => void } = {}) => {
     const archive = vi.fn(async () => {});
     const hook = renderHook(() => useGhostCardTaskArchive({ session, archive, remoteWritesBlocked: false, autoArchive }));
     setGhostCardTaskAutoArchiveArmed(session.id, 'card-1', true);
-    if (seen) markGhostCardTaskSeen(session.id);
     during();
     await act(async () => { hook.unmount(); });
     return archive;
   };
 
-  it('archives a seen task on leaving and offers undo', async () => {
+  it('rechecks a pre-merge visit after leaving, without a mounted card', async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.eligible = false;
+      const view = renderHook(() => useGhostCardTaskArchive({ session, archive: vi.fn(), remoteWritesBlocked: false, autoArchive: true }));
+      await act(async () => view.unmount());
+      expect(mocks.runSessionAction).not.toHaveBeenCalled();
+      mocks.eligible = true;
+      await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000); });
+      expect(mocks.toastSuccess).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // #14888, unit: a PR follow-up schedule may still be active at the first merged result.
+  it('archives after the PR follow-up schedule finishes without another visit', async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.schedules = ['PR follow-up'];
+      await visit();
+      expect(mocks.toastSuccess).not.toHaveBeenCalled();
+      mocks.schedules = [];
+      await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000); });
+      expect(mocks.toastSuccess).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('archives an opened task on leaving and offers undo', async () => {
     await visit({ during: () => expect(isGhostCardTaskAutoArchivePending(session.id)).toBe(true) });
     expect(mocks.runSessionAction).toHaveBeenCalledWith(session.id, 'archive', expect.objectContaining({ activeSessionId: null }));
     expect(mocks.toastSuccess).toHaveBeenCalledTimes(1);
@@ -133,7 +163,6 @@ describe('useGhostCardTaskArchive', () => {
   });
 
   it.each([
-    ['not seen', { seen: false }],
     ['cancelled on the card', { during: () => cancelGhostCardTaskAutoArchive(session.id) }],
     ['someone wrote through an official IM hook after it became pending', { during: () => chatChanged([{ role: 'user', clientId: 'u1' }, { role: 'user', clientId: 'h1', automationOrigin: { kind: 'scheduler', scheduleId: 'hook:slack:team' } }]) }],
     ['the user wrote after it became pending', { during: () => chatChanged([{ role: 'user', clientId: 'u1' }, { role: 'user', clientId: 'u2' }]) }],
@@ -175,7 +204,6 @@ describe('useGhostCardTaskArchive', () => {
       session: task, archive: vi.fn(async () => {}), remoteWritesBlocked: false, autoArchive: true, ...view,
     }));
     setGhostCardTaskAutoArchiveArmed(task.id, 'card-1', true);
-    markGhostCardTaskSeen(task.id);
     expect(isGhostCardTaskAutoArchivePending(task.id)).toBe(promised);
     await act(async () => { hook.unmount(); });
     expect(mocks.runSessionAction.mock.calls.length > 0).toBe(promised);
@@ -200,7 +228,6 @@ describe('useGhostCardTaskArchive', () => {
     const hook = renderHook(({ current }) => useGhostCardTaskArchive({ session: current, archive, remoteWritesBlocked: false, autoArchive: true }),
       { initialProps: { current: session } });
     setGhostCardTaskAutoArchiveArmed(session.id, 'card-1', true);
-    markGhostCardTaskSeen(session.id);
     await act(async () => { hook.rerender({ current: other }); });
     expect(mocks.runSessionAction).toHaveBeenCalledWith(session.id, 'archive', expect.anything());
     expect(mocks.toastSuccess.mock.calls[0][0]).toBe('chat.ghostCall.taskAutoArchived');
@@ -216,7 +243,6 @@ describe('useGhostCardTaskArchive', () => {
     const archive = vi.fn(async () => {});
     const hook = renderHook(() => useGhostCardTaskArchive({ session: another, archive, remoteWritesBlocked: false, autoArchive: true }));
     setGhostCardTaskAutoArchiveArmed(another.id, 'card-1', true);
-    markGhostCardTaskSeen(another.id);
     cancelPendingGhostCardTaskAutoArchive(another.id);
     await act(async () => { hook.unmount(); });
     expect(mocks.runSessionAction).toHaveBeenCalledTimes(1);
@@ -228,7 +254,6 @@ describe('useGhostCardTaskArchive', () => {
     const hook = renderHook(() => useGhostCardTaskArchive({ session, archive, remoteWritesBlocked: false, autoArchive: true }));
     setGhostCardTaskAutoArchiveArmed(session.id, 'card-1', true);
     setGhostCardTaskAutoArchiveArmed(session.id, 'card-2', true);
-    markGhostCardTaskSeen(session.id);
     setGhostCardTaskAutoArchiveArmed(session.id, 'card-1', false);
     expect(isGhostCardTaskAutoArchivePending(session.id)).toBe(true);
     await act(async () => { hook.unmount(); });

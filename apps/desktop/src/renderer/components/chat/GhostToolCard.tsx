@@ -84,7 +84,6 @@ import {
   cancelGhostCardTaskAutoArchive,
   getGhostCardTaskAutoArchiveState,
   type GhostCardTaskAutoArchiveState,
-  markGhostCardTaskSeen,
   onGhostCardTaskAutoArchiveChange,
   requestGhostCardTaskArchive,
   setGhostCardTaskAutoArchiveArmed,
@@ -437,7 +436,6 @@ function GhostCardCanvas({
   const [taskAutoArchive, setTaskAutoArchive] = useState(false);
   // 待生效与已取消分别展示；只有待生效时记为「看过」。
   const [autoArchiveState, setAutoArchiveState] = useState<GhostCardTaskAutoArchiveState>('inactive');
-  const autoArchivePending = autoArchiveState === 'pending';
   const autoArchiveStateRef = useRef(autoArchiveState);
   autoArchiveStateRef.current = autoArchiveState;
   const fillPrStatus = useCallback((doc: Document) => {
@@ -481,29 +479,6 @@ function GhostCardCanvas({
     sync(sessionId);
     return onGhostCardTaskAutoArchiveChange(sync);
   }, [sessionId]);
-  // 「看过」= 这张符合条件、待生效的卡片在可见、聚焦的窗口里进入视野(别的卡片进入视野不算:
-  // 用户没看到已合并那张卡及其取消提示);用户离开任务时任务页据此决定是否归档。
-  useEffect(() => {
-    if (!sessionId || !autoArchivePending || !taskAutoArchive || !taskArchiveEligible) return;
-    const el = anchorRef.current;
-    if (!el || typeof IntersectionObserver === 'undefined') return;
-    let inView = false;
-    const check = () => {
-      if (inView && document.visibilityState === 'visible' && document.hasFocus()) markGhostCardTaskSeen(sessionId);
-    };
-    const observer = new IntersectionObserver((entries) => {
-      inView = entries.some((entry) => entry.isIntersecting);
-      check();
-    });
-    observer.observe(el);
-    window.addEventListener('focus', check);
-    document.addEventListener('visibilitychange', check);
-    return () => {
-      observer.disconnect();
-      window.removeEventListener('focus', check);
-      document.removeEventListener('visibilitychange', check);
-    };
-  }, [sessionId, autoArchivePending, taskAutoArchive, taskArchiveEligible]);
   const gallerySrcs = useMemo(
     () => extractGhostCardGallerySrcs(renderedCardHtml),
     [renderedCardHtml],

@@ -2,7 +2,6 @@
 import { act, createElement, forwardRef, useImperativeHandle, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { MessageListVisibility, MessageListVisibilityContext } from "../session/messageListVisibility";
 import { PluginCardActions } from "../plugins/PluginCardActions";
 import { pluginCardPlainText } from "../plugins/pluginCardText";
 import { pendingGhostCardFormDelivery } from "@cindy/maker-shared/ghost-card-form";
@@ -33,13 +32,9 @@ vi.mock('lucide-react-native', async () => {
   return Object.fromEntries(['Settings', 'RotateCcw', 'ChevronDown', 'ExternalLink', 'GitBranch', 'GitPullRequest', 'GitMerge', 'GitPullRequestClosed', 'GitPullRequestDraft', 'Check', 'CircleMinus', 'CircleX', 'Clock'].map((name) => [name, icon(name)]));
 });
 
-const h = vi.hoisted(() => ({ noticeFrame: { y: 400, height: 24 }, invoke: vi.fn(), pick: vi.fn(), resolve: vi.fn(), inject: vi.fn(), web: {} as any, preview: {} as any, mode: 'light', focused: true, status: 'online', appStateChange: (_state: string) => {} }));
+const h = vi.hoisted(() => ({ invoke: vi.fn(), pick: vi.fn(), resolve: vi.fn(), inject: vi.fn(), web: {} as any, preview: {} as any, mode: 'light', focused: true, status: 'online', appStateChange: (_state: string) => {} }));
 vi.mock("react-native", () => {
-  // The notice's frame comes from h.noticeFrame; every other View ignores its ref.
-  const View = ({ children, ref }: { children?: ReactNode; ref?: { current: unknown } }) =>
-    createElement("div", { ref: (el: HTMLElement | null) => {
-      if (ref) ref.current = el && Object.assign(el, { measureInWindow: (cb: (x: number, y: number, w: number, h: number) => void) => cb(0, h.noticeFrame.y, 300, h.noticeFrame.height) });
-    } }, children);
+  const View = ({ children }: { children?: ReactNode }) => createElement("div", {}, children);
   return {
     View,
     KeyboardAvoidingView: View,
@@ -153,7 +148,6 @@ afterEach(() => {
   h.mode = 'light';
   h.focused = true;
   h.status = 'online';
-  h.noticeFrame = { y: 400, height: 24 };
   vi.clearAllMocks();
 });
 // Unit: the phone used to show the PR card as a raw URL, identical grey buttons and "开启「…」"
@@ -500,12 +494,12 @@ describe("rich plugin card hints", () => {
     await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="plugins.taskArchive.now"]')!.click());
     expect(requested).toHaveBeenCalledWith('s-archive');
     // Shown in the focused task page: leaving would archive. Cancelling keeps the result visible and the button usable.
-    expect(taskAutoArchive.takeSeen('s-archive')).toBe(true);
+    expect(taskAutoArchive.isPending('s-archive')).toBe(true);
     await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="plugins.taskArchive.cancel"]')!.click());
     expect(container.textContent).toContain('plugins.taskArchive.cancelled');
     expect(container.querySelector('[aria-label="plugins.taskArchive.cancel"]')).toBeNull();
     expect(container.querySelector('[aria-label="plugins.taskArchive.now"]')).not.toBeNull();
-    expect(taskAutoArchive.takeSeen('s-archive')).toBe(false);
+    expect(taskAutoArchive.isPending('s-archive')).toBe(false);
     // The host no longer says done (e.g. a PR reopened): no button, and the cancellation is forgotten.
     await card();
     expect(container.querySelector('[aria-label="plugins.taskArchive.now"]')).toBeNull();
@@ -530,31 +524,6 @@ describe("rich plugin card hints", () => {
 
   // Bug (review of #9325): a row passes the list's 5% visibility with a tall neighbour card on screen, so an armed card
   // below the window was marked "seen" and archived without its notice or Cancel ever being shown.
-  it('marks the task seen only when the notice itself is inside the window', async () => {
-    const { taskAutoArchive } = await import('../plugins/taskAutoArchive');
-    const disable = taskAutoArchive.enable('s-seen');
-    const container = document.createElement('div'), root = createRoot(container);
-    unmount = () => { act(() => root.unmount()); disable(); taskAutoArchive.setArmed('s-seen', 'c', false); };
-    const list = new MessageListVisibility(() => ({ top: 80, bottom: 600 }));
-    h.noticeFrame = { y: 1200, height: 24 };
-    await act(async () => root.render(createElement(MessageListVisibilityContext.Provider, { value: list },
-      createElement(PluginCardActions, {
-        deviceId: 'device', sessionId: 's-seen', callId: 'c', text: '#9 Fix login',
-        data: { pluginId: 'cindy-github', revision: '1', items: [], taskArchive: { auto: true } },
-      }))));
-    expect(container.textContent).toContain('plugins.taskArchive.pending');
-    expect(taskAutoArchive.takeSeen('s-seen')).toBe(false);
-    // Unit regression: the row stays viewable throughout a scroll. The composer still covers the notice at y=650.
-    for (const y of [650, 20]) {
-      h.noticeFrame = { y, height: 24 };
-      list.viewportChanged();
-      expect(taskAutoArchive.takeSeen('s-seen')).toBe(false);
-    }
-    h.noticeFrame = { y: 300, height: 24 };
-    list.viewportChanged();
-    expect(taskAutoArchive.takeSeen('s-seen')).toBe(true);
-  });
-
   it('draws PR checks, a live state, a primary action, a link by its host and settings as switches', async () => {
     const dispatch = vi.fn(async (_input: unknown) => ({ effects: [] }));
     h.invoke.mockImplementation(async (_d: string, _c: string, args: any[]) => {

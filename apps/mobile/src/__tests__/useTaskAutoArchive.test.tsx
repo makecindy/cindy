@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   sessions: [] as Array<Record<string, unknown>>,
   running: false,
-  hostAuto: true as boolean | 'error',
+  hostAuto: true as boolean | 'error' | 'waiting',
   bound: [] as string[] | null,
   draft: null as string | null,
   preview: { hasWorktree: true, dirty: false } as unknown,
@@ -19,9 +19,12 @@ vi.mock('expo-router', () => ({ useIsFocused: () => h.focused, usePathname: () =
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@/auth/authOwnerGeneration', () => ({ getMobileAuthOwner: () => ({}), isMobileAuthOwnerCurrent: () => true }));
 vi.mock('@/device-link/remoteResources', () => ({
-  getRemoteResource: async () => {
+  getRemoteResource: async (_invoke: unknown, _device: unknown, _ref: unknown, _locale: unknown, _primitives: unknown, query?: string) => {
     await h.gate;
     if (h.hostAuto === 'error') throw new Error('NOT_CONNECTED');
+    if (query === 'task-auto-archive') return { blocks: [{ id: 'archive', data: {
+      archiveStatus: h.hostAuto === 'waiting' ? 'waiting' : h.hostAuto ? 'ready' : 'disabled',
+    } }] };
     return { blocks: [{ primitive: 'plugin-card-actions', data: { taskArchive: { auto: h.hostAuto } } }] };
   },
 }));
@@ -68,7 +71,6 @@ async function leaveAfterSeeing(): Promise<unknown[]> {
   const root = createRoot(document.createElement('div'));
   await act(async () => root.render(createElement(Page, { id: 's' })));
   taskAutoArchive.setArmed('s', 'card', true);
-  taskAutoArchive.markSeen('s');
   await act(async () => root.unmount());
   await settle();
   return patches.map(({ patch }) => patch);
@@ -89,6 +91,25 @@ describe('auto-archive when leaving the phone task page', () => {
     expect(patches.map(({ patch }) => patch)).toEqual([{ status: 'archived' }]);
   });
 
+  // The phone already left before the PR merged. No card component was mounted in either phase.
+  it('archives after a later merge without opening the task again', async () => {
+    vi.useFakeTimers();
+    try {
+      h.hostAuto = 'waiting';
+      h.sessions = [session];
+      patches.length = 0;
+      const root = createRoot(document.createElement('div'));
+      await act(async () => root.render(createElement(Page, { id: 's' })));
+      await act(async () => root.unmount());
+      expect(patches).toEqual([]);
+      h.hostAuto = true;
+      await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000); });
+      expect(patches.map(({ patch }) => patch)).toEqual([{ status: 'archived' }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   // Rule: same leave-time conditions as Desktop (useGhostCardTaskArchive); the phone had no auto-archive at all.
   it('archives silently and offers undo once the host still allows it and nothing would be lost', async () => {
     expect(await leaveAfterSeeing()).toEqual([{ status: 'archived' }]);
@@ -107,7 +128,6 @@ describe('auto-archive when leaving the phone task page', () => {
     const root = createRoot(document.createElement('div'));
     await act(async () => root.render(createElement(Page, { id: 's' })));
     taskAutoArchive.setArmed('s', 'card', true);
-    taskAutoArchive.markSeen('s');
     await act(async () => root.render(createElement(Page, { id: 'other' })));
     await settle();
     expect(patches.map(({ session: target, patch }) => [target.id, patch.status])).toEqual([['s', 'archived']]);
@@ -149,7 +169,6 @@ describe('auto-archive when leaving the phone task page', () => {
     h.sessions = [session];
     await render();
     taskAutoArchive.setArmed('s', 'card', true);
-    taskAutoArchive.markSeen('s');
     Object.assign(h, { focused: false, pathname: '/files/s' });
     await render();
     await settle();
@@ -169,7 +188,6 @@ describe('auto-archive when leaving the phone task page', () => {
     h.sessions = [session];
     await render();
     taskAutoArchive.setArmed('s', 'card', true);
-    taskAutoArchive.markSeen('s');
     let release!: () => void;
     h.gate = new Promise<void>((resolve) => { release = resolve; });
     Object.assign(h, { focused: false, pathname: '/sessions/other' });

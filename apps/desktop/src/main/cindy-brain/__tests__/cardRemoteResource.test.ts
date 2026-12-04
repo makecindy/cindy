@@ -18,6 +18,23 @@ const audio = `cindy-media://blobs/${'c'.repeat(64)}.mp3`;
 const request = { ref: { collectionId: 'plugin-results', kind: 'card', id: JSON.stringify(['s', 'c']) }, client: { protocolVersion: 1, primitives: [] } };
 const context = { controllerDeviceId: 'phone' };
 
+// #14888, unit: a phone that never loaded the card needs the host decision. A later
+// owner change must invalidate the response even if the first permission check passed.
+it('reads only the task archive decision and rechecks access before returning it', async () => {
+  let current = true;
+  const authorize = vi.fn(async () => {});
+  const archiveStatus = vi.fn(async () => 'ready' as const);
+  const readCard = vi.fn();
+  const provider = createGhostCardRemoteProvider({ readCard, authorize, archiveStatus, captureScope: () => () => current });
+  const query = { ...request, query: 'task-auto-archive', ref: { ...request.ref, id: 's' } };
+  const response = await provider.get!(context, query);
+  expect(response.blocks?.map(block => block.data)).toEqual([{ archiveStatus: 'ready' }]);
+  expect(authorize.mock.calls).toEqual([['s'], ['s']]);
+  expect(readCard).not.toHaveBeenCalled();
+  archiveStatus.mockImplementationOnce(async () => { current = false; return 'ready'; });
+  await expect(provider.get!(context, query)).rejects.toThrow('Task unavailable');
+});
+
 // #14908, unit: list the persisted children of an authorized root without
 // exporting markup or another task/plugin's cards. Existing get tests cannot
 // detect an unmounted child; the smallest failure is one root and one child.

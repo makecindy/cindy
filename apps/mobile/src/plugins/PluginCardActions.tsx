@@ -1,6 +1,6 @@
 import { cardPrLinkKey } from '@cindy/maker-shared';
 import { ghostCardSessionLinkId } from '@cindy/maker-shared/ghost-card-form';
-import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { prStatusItemKeys, type PrStatusKind, type PrStatusResult } from "@cindy/maker-shared";
 import {
   parseGhostCardForm,
@@ -31,9 +31,7 @@ import {
   Pressable,
   StyleSheet,
   Switch,
-  useWindowDimensions,
   View,
-  type ViewInstance,
 } from "react-native";
 import { useIsFocused } from "expo-router";
 import { useTranslation } from "react-i18next";
@@ -73,7 +71,6 @@ import { PluginNativeIntent } from "./PluginNativeIntent";
 import { FileTypeIcon } from '@/components/FileTypeIcon';
 import { Check, CircleMinus, CircleX, Clock, ExternalLink, GitBranch, RotateCcw, Settings, ChevronDown } from 'lucide-react-native';
 import { prStatusVisual } from '@/session/prStatusVisual';
-import { MessageListItemViewableContext, MessageListVisibilityContext } from '@/session/messageListVisibility';
 import { taskAutoArchive } from './taskAutoArchive';
 import { formatByteSize } from '@cindy/maker-shared/file-preview';
 
@@ -395,43 +392,6 @@ function CardControls({
     taskAutoArchive.onChange,
     () => taskAutoArchive.getState(sessionId),
   );
-  // "Seen": this armed card was on screen in the focused task page with the app in front, not merely mounted.
-  // The message row is only the first gate (a row can hold several cards and passes at 5%): the notice itself must be
-  // inside the scrolling viewport, including when it enters later without changing the row's visibility.
-  const viewable = useContext(MessageListItemViewableContext) ?? true;
-  const list = useContext(MessageListVisibilityContext);
-  const { height: windowHeight } = useWindowDimensions();
-  const noticeRef = useRef<ViewInstance>(null);
-  const measureNotice = useRef<(() => void) | null>(null);
-  const checkNoticeSeen = useCallback(() => measureNotice.current?.(), []);
-  const watchNotice = autoArchive && autoArchiveState === "pending" && viewable && focused && foreground;
-  useLayoutEffect(() => {
-    if (!watchNotice) return;
-    let active = true;
-    const measure = () => {
-      const notice = noticeRef.current;
-      notice?.measureInWindow((_x, y, _width, height) => {
-        if (!active || notice !== noticeRef.current) return;
-        const viewport = list?.viewport?.();
-        if (list?.viewport && !viewport) return;
-        const top = viewport?.top ?? 0;
-        const bottom = viewport?.bottom ?? windowHeight;
-        if (bottom > top && height > 0 && y + height > top && y < bottom) {
-          active = false;
-          unsubscribe?.();
-          taskAutoArchive.markSeen(sessionId);
-        }
-      });
-    };
-    const unsubscribe = list?.onViewportChange(measure);
-    measureNotice.current = () => { if (active) measure(); };
-    measure();
-    return () => {
-      active = false;
-      measureNotice.current = null;
-      unsubscribe?.();
-    };
-  }, [watchNotice, list, windowHeight, sessionId, callId]);
   const archiveHint = autoArchive && autoArchiveState !== "inactive" ? autoArchiveState : undefined;
   const [prompt, setPrompt] = useState<Action>();
   const [draft, setDraft] = useState("");
@@ -1280,7 +1240,7 @@ function CardControls({
           <Text key={index} style={styles.note}>{note}</Text>
         )) : null}
         </View> : null}
-        {archiveHint ? <View ref={noticeRef} onLayout={checkNoticeSeen} style={styles.archiveHint} accessibilityLiveRegion="polite">
+        {archiveHint ? <View style={styles.archiveHint} accessibilityLiveRegion="polite">
           <Text style={[styles.note, styles.archiveHintText]}>{t(archiveHint === "pending" ? "plugins.taskArchive.pending" : "plugins.taskArchive.cancelled")}</Text>
           {archiveHint === "pending" ? <Pressable accessibilityRole="button" accessibilityLabel={t("plugins.taskArchive.cancel")}
             hitSlop={{ top: spacing.xs, bottom: spacing.xs }}
