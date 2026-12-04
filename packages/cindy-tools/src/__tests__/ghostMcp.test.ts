@@ -2584,8 +2584,11 @@ describe('personal community author MCP transport', () => {
           { type: 'text', text: expect.stringMatching(/arguments.*use.*args/i) },
         ] });
       }
-      expect((await invoke({ args: '{}' })).isError).toBe(true);
       expect(callGhostTool).not.toHaveBeenCalled();
+
+      // A bridge may serialize the contents of args as JSON (#12445).
+      expect((await invoke({ args: '{}' })).isError).toBeFalsy();
+      expect(callGhostTool).toHaveBeenLastCalledWith(expect.objectContaining({ args: {} }));
 
       const setupStep = { id: 's', requirement_refs: ['r'], title: 'Connect', description: 'Connect account', action_id: 'a' };
       const handoff = {
