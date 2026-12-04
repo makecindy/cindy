@@ -28,7 +28,7 @@ function toDisplayReason(error: unknown): string | undefined {
 /**
  * 单模型思考档位的本地目录 override。
  *
- * 与 `useModelCatalogImageInput` 同一套纪律：请求不跨 target 存活(generation 守卫)、
+ * 与模型价格/上下文上限 hook 同一套纪律：请求不跨 target 存活(generation 守卫)、
  * 不跨账号存活(owner 守卫)、失败时回读真值而不是把乐观值留在界面上。写入成功后 main 会
  * 广播 PROVIDER_CHANGED，这里同时订阅该事件，让「跟随供应商」的括注随目录变化刷新。
  *
@@ -189,7 +189,7 @@ export function useModelCatalogThinking(target: ModelCatalogThinkingTarget | nul
     });
     // 目录刷新(远端 sync / 账号切换)后重新读回：跟随供应商的显示值可能已经变了。
     // 可选链是必需的：设置抽屉的既有测试只桩了部分 electronAPI，硬调用会让整个抽屉崩掉
-    // （与 useModelCatalogImageInput 同一处理）。
+    // （与模型价格/上下文上限 hook 同一处理）。
     // 远端设置页的目录刷新不广播本机的 PROVIDER_CHANGED：订阅本机事件会误读本机值。
     const unsubscribe = source
       ? undefined

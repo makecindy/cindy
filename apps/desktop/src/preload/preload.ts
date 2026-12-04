@@ -8070,15 +8070,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
         defaultEffort: defaultTier ?? null,
       }),
 
-    getModelCatalogImageInput: (
-      target: import('../shared/modelCatalogImageInput').ModelCatalogImageInputTarget,
-    ): Promise<import('../shared/modelCatalogImageInput').ModelCatalogImageInputView> =>
-      ipcRenderer.invoke('maker:model-catalog-image-input:get', target),
-    setModelCatalogImageInput: (
-      target: import('../shared/modelCatalogImageInput').ModelCatalogImageInputTarget,
-      value: boolean | null,
-    ): Promise<import('../shared/modelCatalogImageInput').ModelCatalogImageInputView> =>
-      ipcRenderer.invoke('maker:model-catalog-image-input:set', { ...target, value }),
     resetModelContextLimit: (
       target: import('../shared/modelContextLimit').ModelContextLimitTarget,
       owner: import('../shared/modelContextLimit').ModelContextLimitOwner,

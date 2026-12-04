@@ -1565,10 +1565,8 @@ import {
 } from '../maker-host/model-context-limit-store.js';
 import { refreshAnthropicModelsFromProbe } from '../maker-host/model-discovery/anthropic.js';
 import {
-  readModelCatalogImageInput,
   readModelCatalogThinking,
   setModelCatalogThinking,
-  setModelCatalogImageInput,
 } from '../maker-host/model-catalog-override-store.js';
 import { refreshOpenAiMediaModels } from '../maker-host/model-discovery/openai-media.js';
 import { refreshXaiMediaModels } from '../maker-host/model-discovery/xai-media.js';
@@ -9470,21 +9468,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         })),
         tiers,
         defaultEffort,
-      );
-    },
-    readModelCatalogImageInput: (target) =>
-      readModelCatalogImageInput({
-        providerId: target.providerId,
-        modelId: target.modelId,
-        agent: target.agent,
-      }),
-    writeModelCatalogImageInput: async (targets, value) => {
-      await setModelCatalogImageInput(
-        targets.map((target) => ({
-          providerId: target.providerId,
-          modelId: target.modelId,
-        })),
-        value,
       );
     },
     syncLocalCatalogOverrides: () => syncLocalCatalogOverridesIntoActiveCatalog(),

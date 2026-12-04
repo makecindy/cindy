@@ -6715,13 +6715,6 @@ interface ElectronAPI {
       tiers: string[] | null,
       defaultTier?: string | null,
     ) => Promise<void>;
-    getModelCatalogImageInput: (
-      target: import('../shared/modelCatalogImageInput').ModelCatalogImageInputTarget,
-    ) => Promise<import('../shared/modelCatalogImageInput').ModelCatalogImageInputView>;
-    setModelCatalogImageInput: (
-      target: import('../shared/modelCatalogImageInput').ModelCatalogImageInputTarget,
-      value: boolean | null,
-    ) => Promise<import('../shared/modelCatalogImageInput').ModelCatalogImageInputView>;
     resetModelContextLimit: (
       target: import('../shared/modelContextLimit').ModelContextLimitTarget,
       owner: import('../shared/modelContextLimit').ModelContextLimitOwner,

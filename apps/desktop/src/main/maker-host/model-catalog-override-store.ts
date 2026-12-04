@@ -15,8 +15,7 @@
  * active-catalog 合并,是路由/能力派生的输入,MCP create_worker / scheduler 等
  * 无窗口路径也要一致生效,真源必须 main 可靠可读。
  *
- * 写入面:只开「模型级图片输入能力」(setModelCatalogImageInput)与
- * 「模型级思考档位」(setModelCatalogThinking)两组字段——「未声明」与「声明错误」
+ * 写入面:只开「模型级思考档位」(setModelCatalogThinking)一组字段——「未声明」与「声明错误」
  * 都是真实状态,用户必须能自己显式声明(见 model-metadata-precedence.md 的字段
  * 继承与用户显式覆盖)。仍然**不开通用 patch 写入口**:那会让任意目录字段可从
  * renderer 改写,超出当前需求;价格、defaultEnabled、routing 依旧不在此列。用户仍
@@ -117,15 +116,8 @@ export function readModelCatalogOverrides(): ModelCatalogOverrides {
   return store.read();
 }
 
-/** 模型级图片输入能力的 override 目标。agent 只影响读取时的有效值(base + perAgent 合并)。 */
-export interface ModelCatalogImageInputTarget {
-  providerId: string;
-  modelId: string;
-  agent?: AgentKind;
-}
-
 /**
- * 模型级思考档位的 override 目标。形状与图片输入那份**逐字段相同**，语义也相同:
+ * 模型级思考档位的 override 目标。形状与价格/上下文上限的目标同构，语义也相同:
  * 写入只用 (providerId, modelId) 拼 key；`agent` 只影响读取时的有效值合成
  * (base + perAgent 合并)与目录成员校验。
  */
@@ -180,7 +172,7 @@ function assertNoPatchEntriesWouldBeLost(): void {
     throw new ModelCatalogOverrideLossError(
       'model-catalog-overrides.json 里有本版本无法保留的 patches 条目' +
         `（${[...new Set([...lostKeys, ...patchSectionInvalid])].slice(0, 5).join(', ')}）；` +
-        '请先修正该文件再在设置里改动图片输入能力，以免手改内容被静默丢弃。',
+        '请先修正该文件再在设置里改动这些 override，以免手改内容被静默丢弃。',
     );
   }
 }
@@ -203,104 +195,6 @@ function widenAgentsForDeclaredTargets(
   if (missing.length === 0) return;
   entry.agents = [...declared, ...missing];
 }
-
-/** 从条目里拿指定 agent 的有效图片能力声明（perAgent 覆盖 base，与合并侧一致）。 */
-function effectiveImageInput(
-  entry: ModelCatalogOverrideEntry | undefined,
-  agent: AgentKind | undefined,
-): boolean | undefined {
-  const perAgentValue = agent ? entry?.perAgent?.[agent]?.supportsImageInput : undefined;
-  const baseValue = entry?.base?.supportsImageInput;
-  const value = perAgentValue !== undefined ? perAgentValue : baseValue;
-  return typeof value === 'boolean' ? value : undefined;
-}
-
-/**
- * 声明图片输入能力：`true`/`false` 写 base patch，`null` 删除该覆盖回到「跟随供应商」。
- * 缺字段继承、false 明确关闭，所以三态必须都能表达。
- *
- * 写 base 而不是 perAgent：图片能力是公共字段(model-metadata-precedence.md 的公共
- * 字段范围)，运行期门按解析后的模型读它；perAgent 留给真正逐引擎不同的场景。
- * 调用方一次传该行的**全部引擎 id**（桥接两端 id 不同，只写主展示引擎会让运行期读不到）。
- * perAgent 里残留的 supportsImageInput 会遮蔽 base（导致 UI 显示与运行期不一致），连同
- * 本次写入一起清掉；条目里其它字段与其它条目原样保留。
- */
-export async function setModelCatalogImageInput(
-  target: ModelCatalogImageInputTarget | readonly ModelCatalogImageInputTarget[],
-  value: boolean | null,
-): Promise<ModelCatalogOverrides> {
-  const targets = Array.isArray(target) ? target : [target as ModelCatalogImageInputTarget];
-  const keys = [...new Set(targets.map((t) => patchKey(t.providerId, t.modelId)))];
-  // 一个 key 可能对应多个引擎（调用方传该行的全部引擎），按键归组供下面拓宽作用范围。
-  const agentsByKey = new Map<string, AgentKind[]>();
-  for (const t of targets) {
-    if (!t.agent) continue;
-    const key = patchKey(t.providerId, t.modelId);
-    agentsByKey.set(key, [...(agentsByKey.get(key) ?? []), t.agent]);
-  }
-  const agentsForKey = (key: string): AgentKind[] => agentsByKey.get(key) ?? [];
-  return store.updateAtomic((current) => {
-    assertNoPatchEntriesWouldBeLost();
-    const patches: Record<string, ModelCatalogOverrideEntry> = { ...current.value.patches };
-    for (const key of keys) {
-      const entry: ModelCatalogOverrideEntry = { ...patches[key] };
-      const base = { ...entry.base };
-      if (value === null) delete base.supportsImageInput;
-      else base.supportsImageInput = value;
-      if (Object.keys(base).length > 0) entry.base = base;
-      else delete entry.base;
-      widenAgentsForDeclaredTargets(entry, agentsForKey(key));
-      if (entry.perAgent) {
-        const perAgent = { ...entry.perAgent };
-        for (const agent of Object.keys(perAgent) as AgentKind[]) {
-          const fields = { ...perAgent[agent] };
-          if (fields.supportsImageInput === undefined) continue;
-          delete fields.supportsImageInput;
-          if (Object.keys(fields).length > 0) perAgent[agent] = fields;
-          else delete perAgent[agent];
-        }
-        if (Object.keys(perAgent).length > 0) entry.perAgent = perAgent;
-        else delete entry.perAgent;
-      }
-      // 条目空掉就整条删除：不留 "{} 条目" 噪音，也让文件能回到"无覆盖"状态。
-      if (entry.base || entry.perAgent || entry.agents) patches[key] = entry;
-      else delete patches[key];
-    }
-    assertPatchCountWithinLimit(patches);
-    return { patches };
-  });
-}
-
-/**
- * 写入面挡住条目数超限：sanitize 只保留按键排序后的前 MAX_OVERRIDE_ENTRIES_PER_SECTION 条，
- * 超出的尾部（含本次新写的）下次读就被丢掉，且丢失检查随后会把文件判为不可写，
- * 用户必须手改文件才能继续在设置里保存（评审 P2）。这里提前拒绝本次保存。
- */
-function assertPatchCountWithinLimit(patches: Record<string, ModelCatalogOverrideEntry>): void {
-  const count = Object.keys(patches).length;
-  if (count <= MAX_OVERRIDE_ENTRIES_PER_SECTION) return;
-  throw new ModelCatalogOverrideLossError(
-    `model-catalog-overrides.json 的 patches 条目已达上限 ${MAX_OVERRIDE_ENTRIES_PER_SECTION}，` +
-      `本次保存后将有 ${count} 条；超出上限的条目下次启动就会被丢弃。` +
-      '请先在文件里删掉不再需要的条目再保存。',
-  );
-}
-
-/**
- * 读该模型的图片输入 override。`isCustomized` 让 UI 能区分「跟随供应商」与
- * 「显式声明了一个刚好等于目录的值」—— 只报 value 会让「恢复跟随供应商」无从表达。
- * 给了 agent 就按合并语义算有效值(base + perAgent[agent])，否则只看 base。
- */
-export function readModelCatalogImageInput(target: ModelCatalogImageInputTarget): {
-  value: boolean | null;
-  isCustomized: boolean;
-} {
-  const overrides = readModelCatalogOverrides();
-  const entry = overrides.patches[patchKey(target.providerId, target.modelId)];
-  const value = effectiveImageInput(entry, target.agent);
-  return value === undefined ? { value: null, isCustomized: false } : { value, isCustomized: true };
-}
-
 
 /** 从条目里拿指定 agent 的有效思考档位声明（perAgent 覆盖 base，与合并侧一致）。 */
 function effectiveThinking(
